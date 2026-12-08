@@ -2290,6 +2290,13 @@ pub fn po_starte_domova() {
     }
 }
 
+/// **H71:** pokoj – čas od posledného klávesu ovládača (bez klávesu od spustenia služby); `None` = služba nebeží.
+/// Predohrev domova S3 po štarte Domova čaká na [`ROZOHRIATIE_PO`] pokoja ako rozohriatie plagátov.
+pub fn pokoj() -> Option<Duration> {
+    let v = &sluzba()?.v;
+    Some(v.posledny_klaves().map_or_else(|| v.od.elapsed(), |k| k.elapsed()))
+}
+
 /// **H65:** Domov má obrazovku (`false` = má ju prehrávač – film): bez obrazovky sa z karty vopred nič nenačítava
 /// ([`Plagaty::obrazovka`]).
 pub fn obrazovka(ma: bool) {

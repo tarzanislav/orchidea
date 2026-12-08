@@ -2066,8 +2066,16 @@ pub fn prikaz() -> i32 {
 fn spusti_s3(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::s3::PrikazS3>, String> {
     let disk = crate::s3::disk_karty().ok_or("karta s nastavením ORCHIDEA nie je")?;
     let miesto = crate::s3::OddielKarty::spustacieho_disku(&disk).map_err(|e| format!("karta: {e}"))?;
+    vlakno_s3_na(miesto, odosli).map_err(|e| format!("vlákno: {e}"))
+}
+
+/// R434 + H71: vlákno S3 na oddieloch karty so spoločnou pamäťou domova procesu ([`pamat_s3`]).
+fn vlakno_s3_na(
+    miesto: crate::s3::OddielKarty,
+    odosli: &mpsc::Sender<Vstup>,
+) -> std::io::Result<mpsc::Sender<crate::s3::PrikazS3>> {
     let tx = odosli.clone();
-    crate::s3::spusti_vlakno(
+    crate::s3::spusti_vlakno_s_pamatou(
         miesto,
         Box::new(|m| {
             let (s, suhrn) = crate::s3::profil_krabicky(m);
@@ -2075,11 +2083,35 @@ fn spusti_s3(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::s3::Pri
             s
         }),
         Box::new(crate::s3::klient_siete),
+        pamat_s3().clone(),
         Box::new(move |s| {
             let _ = tx.send(Vstup::S3(s));
         }),
     )
-    .map_err(|e| format!("vlákno: {e}"))
+}
+
+/// **H71:** pamäť domova servera S3 procesu TV – vlákno S3 do nej píše (obnova, predohrev), otvorenie S3 z nej
+/// ukáže domov hneď ([`crate::s3::RelaciaS3::nova_z_pamate`]).
+fn pamat_s3() -> &'static crate::s3::PamatDomovaS3 {
+    static P: std::sync::OnceLock<crate::s3::PamatDomovaS3> = std::sync::OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+/// **H71:** vlákno S3 spustené na pozadí po štarte Domova (vlákno skúšky spojenia) – hlavná slučka si ho prevezme
+/// pri prvom použití ([`vlakno_s3_z_pozadia`]); disk karty sa tak nehľadá pri kliknutí.
+static VLAKNO_S3_POZADIE: Mutex<Option<mpsc::Sender<crate::s3::PrikazS3>>> = Mutex::new(None);
+
+/// H71: prevezme vlákno S3 spustené na pozadí, ak slučka ešte vlastné nemá.
+fn vlakno_s3_z_pozadia(s3_vlakno: &mut Option<mpsc::Sender<crate::s3::PrikazS3>>) {
+    if s3_vlakno.is_none() {
+        *s3_vlakno = VLAKNO_S3_POZADIE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+thread_local! {
+    /// H71: obrazovka domova S3 (a jej obraz) z posledného zatvorenia – ďalšie otvorenie ju ukáže hneď (len hlavná
+    /// slučka Domova otvára a zatvára reláciu S3).
+    static ODLOZENY_S3: std::cell::RefCell<Option<crate::s3::OdlozenyDomovS3>> = const { std::cell::RefCell::new(None) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2671,6 +2703,10 @@ fn otvor_s3(
     v: &Vzhlad,
     st: StupnicaTv,
 ) {
+    // H71: rozpis otvorenia – vlákno (spustené už na pozadí?), relácia (obrazovka z pamäte), prvý obraz
+    let zaciatok = std::time::Instant::now();
+    vlakno_s3_z_pozadia(s3_vlakno);
+    let na_pozadi = s3_vlakno.is_some();
     if s3_vlakno.is_none() {
         match spusti_s3(odosli) {
             Ok(t) => *s3_vlakno = Some(t),
@@ -2680,20 +2716,39 @@ fn otvor_s3(
     if s3_vlakno.is_none() {
         return;
     }
-    let (r, prikazy) = if na_nastavenia {
-        crate::s3::RelaciaS3::nova_na_nastaveniach(st, o.mierka)
+    let po_vlakne = std::time::Instant::now();
+    let (r, krok) = if na_nastavenia {
+        let (r, prikazy) = crate::s3::RelaciaS3::nova_na_nastaveniach(st, o.mierka);
+        let zaznam = vec!["S3: otvorené (Nastavenia)".into()];
+        (r, crate::s3::VysledokS3 { krok: crate::s3::KrokS3::Nic, prikazy, zaznam })
     } else {
-        crate::s3::RelaciaS3::nova(st, o.mierka)
+        // H71: domov servera hneď – obrazovka z minulého zatvorenia, inak z pamäte (RAM, karta); obnova na pozadí
+        let odlozeny = ODLOZENY_S3.with(|x| x.borrow_mut().take());
+        let (r, mut krok) = crate::s3::RelaciaS3::nova_z_pamate(st, o.mierka, pamat_s3().citaj(), odlozeny);
+        krok.zaznam.insert(0, "S3: otvorené".into());
+        (r, krok)
     };
+    let z_pamate = krok.krok == crate::s3::KrokS3::Kresli;
     *s3 = Some(r);
+    let po_relacii = std::time::Instant::now();
     // H65: prvé viditeľné plagáty S3 (domov) sú úvod – rozohriatie po ďalšom štarte ich načíta najprv
     crate::plagaty::otvorena("s3");
-    let krok = crate::s3::VysledokS3 {
-        krok: crate::s3::KrokS3::Nic,
-        prikazy,
-        zaznam: vec![if na_nastavenia { "S3: otvorené (Nastavenia)" } else { "S3: otvorené" }.into()],
-    };
     vykonaj_s3(krok, s3_vlakno.as_ref(), s3, o, d, v);
+    let ms = |a: std::time::Instant, b: std::time::Instant| b.saturating_duration_since(a).as_millis();
+    let teraz = std::time::Instant::now();
+    // H71: riadok „TV S3: otvorenie z pamäte X ms“ – po obnove zo servera ešte raz s „obnova Y ms · zmien Z“
+    if z_pamate && let Some(r) = s3.as_mut() {
+        r.otvorene_za(ms(zaciatok, teraz));
+    }
+    println!(
+        "TV S3: otvorenie {} {} ms (vlákno {} {} ms, relácia {} ms, obraz {} ms)",
+        if z_pamate { "z pamäte" } else { "bez pamäte – obraz až po údajoch servera; príprava" },
+        ms(zaciatok, teraz),
+        if na_pozadi { "z pozadia" } else { "spustené teraz" },
+        ms(zaciatok, po_vlakne),
+        ms(po_vlakne, po_relacii),
+        ms(po_relacii, teraz)
+    );
 }
 
 /// H72: koniec relácie (IPTV, doplnky) pre službu plagátov – pri každom odchode z funkcie relácie (aj `?`).
@@ -2756,6 +2811,10 @@ fn vykonaj_s3(
             if let Some(r) = relacia.as_mut()
                 && let Some(k) = r.kresli(vz)
             {
+                // H71: pohyb, ktorý kreslí celé – dôvod do riadku merania odozvy (posun radov, nová strana)
+                if let Some(m) = r.vezmi_dovod_celeho() {
+                    o.meno = m;
+                }
                 o.prenes(&k);
                 r.vrat_kreslic(k);
             }
@@ -2763,6 +2822,7 @@ fn vykonaj_s3(
         // H57-3: pohyb na domove a v knižnici – len zmenené časti (meranie „TV vstup (S3, oblasť)“); keď ich
         // relácia nedá alebo je na obraze ešte Domov TV, celé kreslenie
         crate::s3::KrokS3::KresliOblast { casti } => {
+            let domov_tv = o.domov_na_obrazovke;
             let casti = if o.domov_na_obrazovke {
                 None
             } else {
@@ -2778,12 +2838,20 @@ fn vykonaj_s3(
             } else if let Some(r) = relacia.as_mut()
                 && let Some(k) = r.kresli(vz)
             {
+                // H71: prečo výrez nešiel – do riadku merania odozvy
+                let dovod = r.vezmi_dovod_celeho();
+                o.meno =
+                    if domov_tv { "S3, celé – Domov TV na obraze" } else { dovod.unwrap_or("S3, celé") };
                 o.prenes(&k);
                 // H62: obraz na televízore si drží relácia (výrezy, návrat zo zásobníka)
                 r.vrat_kreslic(k);
             }
         }
         crate::s3::KrokS3::Zavriet => {
+            // H71: obrazovka domova S3 (a jej obraz) pre ďalšie otvorenie
+            if let Some(odlozeny) = relacia.as_mut().and_then(|r| r.odloz()) {
+                ODLOZENY_S3.with(|x| *x.borrow_mut() = Some(odlozeny));
+            }
             *relacia = None;
             // H72: riadok dávky plagátov hneď (aj plagáty len z RAM)
             crate::plagaty::zatvorena("s3");
@@ -4186,6 +4254,19 @@ fn beh(
         if let Some(r) = crate::s3::skuska_spojenia(&miesto, &vytvor) {
             println!("TV {r}");
         }
+        // H71: vlákno S3 hneď (spí na kanáli – hlavná slučka si ho prevezme) a po 5 s pokoja predohrev: domov
+        // S3 z karty do RAM, zo servera v chlade – prvé kliknutie na Server médií bez čakania
+        let Ok(t) = vlakno_s3_na(miesto, &tx_dlazdica) else { return };
+        let predohrev = t.clone();
+        *VLAKNO_S3_POZADIE.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+        loop {
+            let pokoj = crate::plagaty::pokoj().unwrap_or(crate::plagaty::ROZOHRIATIE_PO);
+            if pokoj >= crate::plagaty::ROZOHRIATIE_PO {
+                break;
+            }
+            std::thread::sleep(crate::plagaty::ROZOHRIATIE_PO - pokoj);
+        }
+        let _ = predohrev.send(crate::s3::PrikazS3::Predohrev);
     });
     let mut minuta = d.udaje().cas;
     // A14: okno výberu miesta pre Počasie (kraj → obec z miestneho zoznamu) – miesto do záznamu ani von nejde
@@ -4374,6 +4455,12 @@ fn beh(
                 }
             }
             Ok(Vstup::S3(sprava)) => {
+                // H71: bez relácie (predohrev domova S3 na pozadí) – len riadky do záznamu
+                if s3.is_none()
+                    && let crate::s3::SpravaS3::Zaznam(z) = &sprava
+                {
+                    println!("TV {z}");
+                }
                 if let Some(r) = s3.as_mut() {
                     let plagat = matches!(sprava, crate::s3::SpravaS3::Obrazok(..));
                     let mut krok = r.sprava(sprava);
@@ -4570,6 +4657,7 @@ fn beh(
                     }
                     continue;
                 }
+                let zamerany_pred = d.zamerany();
                 let mut akcia = d.udalost(Udalost::Kluc(k));
                 // H70 (vlastník 7. 12.: „občas musím dvakrát kliknúť“): kláves bez odozvy na Domove do záznamu –
                 // šípka na okraji, Späť, číslica … (pri ďalšej skúške je vidieť, či prišiel a na ktorom prvku)
@@ -4592,6 +4680,15 @@ fn beh(
                         }
                     }
                     o.kresli_oblast(&d, &v, oblast);
+                }
+                // H71: zameranie prišlo na dlaždicu Server médií – predohrev domova S3 (vlákno: z karty do RAM, zo
+                // servera najviac raz za 5 min a len v chlade) – kliknutie potom bez čakania
+                let server_medii = orchidea_tv::PrvokDomova::Aplikacia(Aplikacia::MedialnyServer);
+                if d.zamerany() == server_medii && zamerany_pred != server_medii {
+                    vlakno_s3_z_pozadia(&mut s3_vlakno);
+                    if let Some(t) = s3_vlakno.as_ref() {
+                        let _ = t.send(crate::s3::PrikazS3::Predohrev);
+                    }
                 }
                 match akcia {
                     Akcia::Nic => {}

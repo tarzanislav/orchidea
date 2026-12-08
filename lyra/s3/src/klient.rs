@@ -285,6 +285,9 @@ fn s_parametrom(u: &Url, k: &str, v: &str) -> Url {
     Url { cesta: format!("{cesta}?{}", casti.join("&")), ..u.clone() }
 }
 
+/// H71: surové telo odpovede a jej `ETag` (RFC 9110 8.8.3), ak ho server poslal – [`Klient::domov_podmienene`].
+pub type TeloSEtag = (Vec<u8>, Option<String>);
+
 /// Klient servera S3.
 ///
 /// Adresu servera dáva volajúci (vlastník ju zadá raz, uloží sa vedľa tokenov) – nikde nie je napísaná.
@@ -580,10 +583,13 @@ impl Klient {
             return self.posli(z, None, navyse);
         }
         let t = self.platne_tokeny()?;
-        let o = self.posli(z, Some(&t.pristupovy), navyse)?;
+        let mut o = self.posli(z, Some(&t.pristupovy), navyse)?;
         if o.stav() != 401 {
             return Ok(o);
         }
+        // H71: krátke telo odpovede 401 dočítať – spojenie sa vráti do bazéna (H54) a požiadavka zopakovaná po
+        // obnove tokenov ide po ňom bez novej výmeny TLS (obnova sama ide vždy na novom spojení)
+        let _ = o.cele(NAJVIAC_BAJTOV_CHYBY);
         drop(o);
         self.obnov()?;
         let t = self.platne_tokeny()?;
@@ -744,6 +750,24 @@ impl Klient {
     pub fn domov(&mut self) -> Result<Domov, Chyba> {
         let b = self.telo(&ziadosti::domov())?;
         rozober_domov(&b)
+    }
+
+    /// **H71:** domov podmienene – s `ETag` z minulej odpovede v poli `If-None-Match` (RFC 9110 13.1.2): `Ok(None)` =
+    /// 304, obsah sa nezmenil; inak **surové telo** (rozbor [`rozober_domov`] – volajúci ho zmeria a pri rovnakom
+    /// tele vynechá) a nový `ETag`, ak ho server poslal. \[H\] Či server S3 `ETag` posiela, popis rozhrania neurčuje
+    /// – bez neho vždy celé telo.
+    pub fn domov_podmienene(&mut self, etag: Option<&str>) -> Result<Option<TeloSEtag>, Chyba> {
+        let navyse: Vec<(&str, &str)> = etag.map(|e| ("If-None-Match", e)).into_iter().collect();
+        let mut o = self.vykonaj(&ziadosti::domov(), &navyse)?;
+        if o.stav() == 304 {
+            let _ = o.cele(NAJVIAC_BAJTOV_CHYBY);
+            return Ok(None);
+        }
+        if !o.uspech() {
+            return Err(Chyba::Server(o.problem()));
+        }
+        let etag = o.hlavicka.pole("etag").map(str::to_string);
+        Ok(Some((o.cele(self.najviac_bajtov)?, etag)))
     }
 
     /// Rozloženie domova (`GET /me/home-layout`) – poradie a skryté bloky.

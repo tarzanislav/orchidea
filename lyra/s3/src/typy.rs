@@ -1025,6 +1025,115 @@ pub fn rozober_domov(telo: &[u8]) -> Result<Domov, Chyba> {
     Ok(d)
 }
 
+/// **H71:** domov na uloženie (pamäť krabičky, vlákno A, 7. 12. 2026 – server médií sa otvorí z pamäte): JSON
+/// v tvare odpovede servera, ktorý [`rozober_domov`] rozloží späť na ten istý obsah obrazovky – bloky len s `id`,
+/// `type`, nadpisom (`title`), textom (`text`) a identifikátormi položiek (`item_ids`), súhrny položiek len so
+/// známymi poliami ([`SuhrnPolozky`]); neznáme bloky a celé objekty blokov ([`Blok::surovy`]) nie. Adresy obrázkov
+/// prejdú cez `odkaz` – volajúci z nich odstráni podpis (`None` = adresa sa nezapíše). Tokeny ani adresa servera
+/// v domove nie sú. Zápis je ustálený (mapa položiek podľa identifikátora) – rovnaký obsah = rovnaký text.
+pub fn domov_na_ulozenie(d: &Domov, odkaz: &dyn Fn(&str) -> Option<String>) -> Json {
+    let mut o: Vec<(String, Json)> = Vec::new();
+    if let Some(v) = &d.verzia {
+        o.push(("version".into(), v.as_str().into()));
+    }
+    let polozky = d.polozky.iter().map(|(id, s)| (id.clone(), suhrn_na_ulozenie(s, odkaz))).collect();
+    o.push(("items".into(), Json::Objekt(polozky)));
+    let bloky = d
+        .bloky
+        .iter()
+        .map(|b| {
+            let mut x: Vec<(String, Json)> =
+                vec![("id".into(), b.id.as_str().into()), ("type".into(), b.druh.text().into())];
+            if let Some(n) = &b.nazov {
+                x.push(("title".into(), n.as_str().into()));
+            }
+            if let Some(t) = &b.text {
+                x.push(("text".into(), t.as_str().into()));
+            }
+            x.push(("item_ids".into(), Json::Pole(b.polozky.iter().map(|i| i.as_str().into()).collect())));
+            Json::Objekt(x)
+        })
+        .collect();
+    o.push(("blocks".into(), Json::Pole(bloky)));
+    Json::Objekt(o)
+}
+
+/// H71: desatinné číslo do JSON (`Display` f64 – najkratší zápis bez exponentu, rozbor ho vráti presne).
+fn desatinne_json(v: f64) -> Json {
+    Json::Cislo(format!("{v}"))
+}
+
+/// H71: súhrn položky v tvare servera (len známe polia) – [`domov_na_ulozenie`].
+fn suhrn_na_ulozenie(s: &SuhrnPolozky, odkaz: &dyn Fn(&str) -> Option<String>) -> Json {
+    let mut o: Vec<(String, Json)> = vec![
+        ("id".into(), s.id.as_str().into()),
+        ("kind".into(), s.druh.text().into()),
+        ("title".into(), s.nazov.as_str().into()),
+    ];
+    let mut text = |k: &str, v: &Option<String>| {
+        if let Some(v) = v {
+            o.push((k.into(), v.as_str().into()));
+        }
+    };
+    text("original_title", &s.povodny_nazov);
+    text("overview", &s.popis);
+    text("series_id", &s.serial_id);
+    text("series_title", &s.serial_nazov);
+    let cisla = [
+        ("year", s.rok),
+        ("season_number", s.cislo_sezony),
+        ("episode_number", s.cislo_dielu),
+        ("episode_number_end", s.cislo_dielu_do),
+        ("versions", s.pocet_verzii),
+    ];
+    for (k, v) in cisla {
+        if let Some(v) = v {
+            o.push((k.into(), v.into()));
+        }
+    }
+    if let Some(h) = s.hodnotenie {
+        o.push(("rating".into(), desatinne_json(h)));
+    }
+    let obrazky: Vec<(String, Json)> = [
+        ("poster", &s.obrazky.plagat),
+        ("backdrop", &s.obrazky.pozadie),
+        ("logo", &s.obrazky.logo),
+        ("still", &s.obrazky.zaber),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| Some((k.to_string(), Json::from(odkaz(v.as_deref()?)?))))
+    .collect();
+    if !obrazky.is_empty() {
+        o.push(("images".into(), Json::Objekt(obrazky)));
+    }
+    o.push(("available".into(), s.dostupne.into()));
+    if !s.odznaky.is_empty() {
+        o.push(("badges".into(), Json::Pole(s.odznaky.iter().map(|x| x.as_str().into()).collect())));
+    }
+    if s.zamknute {
+        o.push(("locked".into(), true.into()));
+    }
+    let p = &s.pouzivatel;
+    let mut u: Vec<(String, Json)> = Vec::new();
+    if let Some(x) = p.pozicia_ms {
+        u.push(("position_ms".into(), x.into()));
+    }
+    if let Some(x) = p.priebeh {
+        u.push(("progress".into(), desatinne_json(x)));
+    }
+    u.push(("watched".into(), p.pozrete.into()));
+    if let Some(x) = p.pocet_pozreti {
+        u.push(("watch_count".into(), x.into()));
+    }
+    u.push(("favorite".into(), p.oblubene.into()));
+    u.push(("watchlist".into(), p.na_neskor.into()));
+    if let Some(x) = p.nepozretych {
+        u.push(("unwatched_count".into(), x.into()));
+    }
+    o.push(("user_data".into(), Json::Objekt(u)));
+    Json::Objekt(o)
+}
+
 /// Blok rozloženia domova (`GET/PUT /me/home-layout`): `{id, title, hidden}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlokRozlozenia {
@@ -1683,6 +1792,45 @@ mod skusky {
         assert!(e.zamknute && !e.dostupne);
         assert_eq!((e.cislo_dielu, e.cislo_dielu_do), (Some(2), Some(3)));
         assert_eq!(d.polozky.len(), 2);
+    }
+
+    /// H71: domov na uloženie → rozbor dá ten istý obsah obrazovky (bloky bez surového objektu); adresy obrázkov
+    /// cez funkciu volajúceho (podpis preč), zápis ustálený.
+    #[test]
+    fn domov_na_ulozenie_a_spat_h71() {
+        let telo = br#"{"version":"7","blocks":[
+                {"id":"b1","type":"row","heading":"Pokracovat","entries":["i1",{"id":"i2"},"chyba"],"x":{"y":1}},
+                {"id":"b3","type":"notice","message":"Udrzba o 22:00"},
+                {"id":"b4","type":"banner","title":"Tip","item_id":"i2"},
+                {"id":"b5","type":"hologram","items":["i1"]}],
+              "items":{"i1":{"id":"i1","kind":"movie","title":"Film \"A\"","original_title":"Film A","year":2024,
+                             "overview":"Dej\nfilmu","rating":7.9,"badges":["4K","HDR"],"versions":2,
+                             "images":{"poster":"/api/v1/images/p1?uid=u&sig=x","backdrop":"https://cudzi.example/b.jpg"},
+                             "user_data":{"progress":0.4,"position_ms":120000,"watch_count":1,"favorite":true}},
+                       "i2":{"kind":"episode","title":"Diel","series_id":"s1","series_title":"Serial",
+                             "season_number":1,"episode_number":2,"episode_number_end":3,"locked":true,
+                             "available":false,"user_data":{"watched":true,"unwatched_count":4,"watchlist":true}}}}"#;
+        let d = rozober_domov(telo).unwrap();
+        let bez_podpisu =
+            |a: &str| (!a.contains("://")).then(|| a.split('?').next().unwrap_or(a).to_string());
+        let j = domov_na_ulozenie(&d, &bez_podpisu).zapis();
+        assert!(!j.contains("sig=") && !j.contains("uid=") && !j.contains("cudzi"), "{j}");
+        assert!(!j.contains("hologram") && !j.contains("\"x\""), "neznáme bloky a voľné polia nie: {j}");
+        let d2 = rozober_domov(j.as_bytes()).unwrap();
+        assert_eq!(domov_na_ulozenie(&d2, &bez_podpisu).zapis(), j, "ustálený zápis");
+        assert_eq!(d2.verzia, d.verzia);
+        type Kostra = Vec<(String, DruhBloku, Option<String>, Option<String>, Vec<String>)>;
+        let kostra = |d: &Domov| -> Kostra {
+            d.bloky
+                .iter()
+                .map(|b| (b.id.clone(), b.druh.clone(), b.nazov.clone(), b.text.clone(), b.polozky.clone()))
+                .collect()
+        };
+        assert_eq!(kostra(&d2), kostra(&d));
+        let mut ocakavane = d.polozky.clone();
+        let i1 = ocakavane.get_mut("i1").unwrap();
+        i1.obrazky = Obrazky { plagat: Some("/api/v1/images/p1".into()), ..Obrazky::default() };
+        assert_eq!(d2.polozky, ocakavane, "súhrny celé, adresy bez podpisu, cudzia adresa vynechaná");
     }
 
     #[test]

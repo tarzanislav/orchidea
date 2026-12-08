@@ -143,6 +143,12 @@ const TITULKY: &str = "titulky";
 const NEOVERENA: &str = "server-neovereny";
 /// Najdlhšia adresa servera.
 const NAJDLHSIA_ADRESA: usize = 200;
+/// H71: posledný domov servera (slot v pamäti S3 – [`MiestoS3::otvor_pamat`]).
+const DOMOV: &str = "domov";
+/// H71: najviac bajtov uloženého domova (278 položiek s popisom deja ≈ 150 kB).
+const NAJVIAC_DOMOVA: usize = 2 << 20;
+/// H71: priečinok pamäte S3 na 2. oddiele karty (vedľa `PAMAT/PLAGATY/` – H60).
+pub const PRIECINOK_PAMATE_S3: &str = "ORCHIDEA/PAMAT/S3";
 
 // ---------------------------------------------------------------------------------------------------------------
 // R429: dva sloty s poradovým číslom a CRC-32
@@ -165,14 +171,15 @@ fn zakoduj_slot(poradie: u64, udaje: &[u8]) -> Vec<u8> {
     v
 }
 
-/// Platný slot → (poradové číslo, údaje); poškodený, neúplný alebo cudzí → `None`.
-fn rozober_slot(d: &[u8]) -> Option<(u64, Vec<u8>)> {
+/// Platný slot → (poradové číslo, údaje); poškodený, neúplný alebo cudzí → `None`. H71: najviac `najviac` bajtov
+/// údajov (tokeny a adresa [`NAJVIAC_UDAJOV`], domov servera [`NAJVIAC_DOMOVA`]).
+fn rozober_slot(d: &[u8], najviac: usize) -> Option<(u64, Vec<u8>)> {
     if d.len() < HLAVICKA_SLOTU + 4 || &d[..4] != ZNACKA_SLOTU {
         return None;
     }
     let poradie = u64::from_le_bytes(d[4..12].try_into().ok()?);
     let dlzka = u32::from_le_bytes(d[12..16].try_into().ok()?) as usize;
-    if dlzka > NAJVIAC_UDAJOV || d.len() != HLAVICKA_SLOTU + dlzka + 4 {
+    if dlzka > najviac || d.len() != HLAVICKA_SLOTU + dlzka + 4 {
         return None;
     }
     let (obsah, c) = d.split_at(HLAVICKA_SLOTU + dlzka);
@@ -184,19 +191,19 @@ fn cesta_slotu(priecinok: &Path, meno: &str, i: u8) -> PathBuf {
     priecinok.join(format!("{meno}-{i}"))
 }
 
-/// Oba sloty: (číslo slotu, poradie, údaje) platných.
-fn sloty(priecinok: &Path, meno: &str) -> io::Result<Vec<(u8, u64, Vec<u8>)>> {
+/// Oba sloty: (číslo slotu, poradie, údaje) platných (H71: najviac `najviac` bajtov údajov).
+fn sloty(priecinok: &Path, meno: &str, najviac: usize) -> io::Result<Vec<(u8, u64, Vec<u8>)>> {
     let mut v = Vec::new();
     for i in [1u8, 2] {
         let mut d = Vec::new();
         match File::open(cesta_slotu(priecinok, meno, i)) {
             Ok(f) => {
-                f.take((HLAVICKA_SLOTU + NAJVIAC_UDAJOV + 4 + 1) as u64).read_to_end(&mut d)?;
+                f.take((HLAVICKA_SLOTU + najviac + 4 + 1) as u64).read_to_end(&mut d)?;
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         }
-        if let Some((p, u)) = rozober_slot(&d) {
+        if let Some((p, u)) = rozober_slot(&d, najviac) {
             v.push((i, p, u));
         }
     }
@@ -205,16 +212,30 @@ fn sloty(priecinok: &Path, meno: &str) -> io::Result<Vec<(u8, u64, Vec<u8>)>> {
 
 /// Platný obsah s vyšším poradovým číslom; `None` = nič, prázdne (zmazané) alebo oba sloty poškodené.
 pub fn citaj_slot(priecinok: &Path, meno: &str) -> io::Result<Option<Vec<u8>>> {
-    Ok(sloty(priecinok, meno)?.into_iter().max_by_key(|s| s.1).map(|s| s.2).filter(|u| !u.is_empty()))
+    citaj_slot_najviac(priecinok, meno, NAJVIAC_UDAJOV)
+}
+
+/// H71: [`citaj_slot`] s iným najväčším obsahom (domov servera).
+fn citaj_slot_najviac(priecinok: &Path, meno: &str, najviac: usize) -> io::Result<Option<Vec<u8>>> {
+    Ok(sloty(priecinok, meno, najviac)?
+        .into_iter()
+        .max_by_key(|s| s.1)
+        .map(|s| s.2)
+        .filter(|u| !u.is_empty()))
 }
 
 /// Zapíše obsah do staršieho (alebo neplatného) slotu s poradovým číslom o 1 vyšším než najvyššie platné, `fsync`
 /// súboru aj priečinka. Vráti nové poradové číslo.
 pub fn zapis_slot(priecinok: &Path, meno: &str, udaje: &[u8]) -> io::Result<u64> {
-    if udaje.len() > NAJVIAC_UDAJOV {
+    zapis_slot_najviac(priecinok, meno, udaje, NAJVIAC_UDAJOV)
+}
+
+/// H71: [`zapis_slot`] s iným najväčším obsahom (domov servera).
+fn zapis_slot_najviac(priecinok: &Path, meno: &str, udaje: &[u8], najviac: usize) -> io::Result<u64> {
+    if udaje.len() > najviac {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "priveľa údajov pre slot S3"));
     }
-    let platne = sloty(priecinok, meno)?;
+    let platne = sloty(priecinok, meno, najviac)?;
     let najnovsi = platne.iter().max_by_key(|s| s.1);
     let poradie = najnovsi.map_or(1, |s| s.1 + 1);
     // do slotu, ktorý NIE je najnovší platný (pri výpadku ostane najnovší celý)
@@ -241,11 +262,16 @@ pub fn zapis_slot(priecinok: &Path, meno: &str, udaje: &[u8]) -> io::Result<u64>
 /// Zmaže obsah: značka „prázdne“ do oboch slotov (najprv starší, potom druhý), aby sa starý obsah neobjavil ani po
 /// výpadku medzi zápismi.
 pub fn zmaz_slot(priecinok: &Path, meno: &str) -> io::Result<()> {
-    if sloty(priecinok, meno)?.is_empty() {
+    zmaz_slot_najviac(priecinok, meno, NAJVIAC_UDAJOV)
+}
+
+/// H71: [`zmaz_slot`] s iným najväčším obsahom (domov servera).
+fn zmaz_slot_najviac(priecinok: &Path, meno: &str, najviac: usize) -> io::Result<()> {
+    if sloty(priecinok, meno, najviac)?.is_empty() {
         return Ok(());
     }
-    zapis_slot(priecinok, meno, &[])?;
-    zapis_slot(priecinok, meno, &[])?;
+    zapis_slot_najviac(priecinok, meno, &[], najviac)?;
+    zapis_slot_najviac(priecinok, meno, &[], najviac)?;
     Ok(())
 }
 
@@ -257,6 +283,12 @@ pub fn zmaz_slot(priecinok: &Path, meno: &str) -> io::Result<()> {
 pub trait MiestoS3 {
     /// Pripraví priečinok S3 (pripojí oddiel, vytvorí `S3/`); pripojenie trvá, kým žije [`Otvorene`].
     fn otvor(&self) -> io::Result<Otvorene>;
+
+    /// **H71:** priečinok vyrovnávacej pamäte S3 (posledný domov servera – dá sa kedykoľvek zmazať): na karte
+    /// s 2. oddielom spoločný `ORCHIDEA/PAMAT/S3/` (H60), inak ten istý ako [`MiestoS3::otvor`].
+    fn otvor_pamat(&self) -> io::Result<Otvorene> {
+        self.otvor()
+    }
 }
 
 /// Otvorený priečinok S3; pri zániku sa oddiel odpojí (jadro pritom zapíše všetko) a pustí sa zámok zápisu karty.
@@ -336,6 +368,11 @@ impl MiestoS3 for OddielKarty {
     /// H76: `ORCHIDEA/NASTAVENIA/S3/` na 2. oddiele (prechod zo `S3/`, bez 2. oddielu `S3/` ako doteraz).
     fn otvor(&self) -> io::Result<Otvorene> {
         crate::nastavenia_oddiel::otvor(self, PRIECINOK_NA_NOSICI)
+    }
+
+    /// H71: na dátovom oddiele `ORCHIDEA/PAMAT/S3/`, bez neho `S3/` na prvom.
+    fn otvor_pamat(&self) -> io::Result<Otvorene> {
+        if self.ma_datovy() { self.otvor_na_datovom(PRIECINOK_PAMATE_S3) } else { self.otvor() }
     }
 }
 
@@ -472,6 +509,8 @@ pub const CITAJ_ORCHIDEA: &str = "ORCHIDEA – spoločný priečinok krabičky (
 Verzia štruktúry: VERZIA.TXT\r
 \r
 PAMAT\\           vyrovnávacia pamäť – dá sa kedykoľvek zmazať, krabička si ju stiahne znova\r
+  S3\\            posledný domov servera médií (domov-1, domov-2: položky, názvy a cesty plagátov bez\r
+                 podpisov a tokenov) – Server médií sa otvorí hneď aj po reštarte\r
   PLAGATY\\       plagáty a logá zmenšené na veľkosť karty (JPEG, PNG) v podpriečinkoch 0 až f;\r
                  STAV.TXT – šírky kariet, zmenšenia serverov, ktoré nejdú, a počty použití z karty\r
                  podľa veku (bez adries); ZMAZANE.TXT – mená súborov zmazaných pre vek za 30 dní\r
@@ -585,12 +624,16 @@ pub fn uloz_adresu_servera(m: &impl MiestoS3, adresa: &str) -> io::Result<()> {
 
 /// Zabudne adresu servera aj tokeny (vlastník zmenil server alebo chce krabičku odpojiť od S3).
 pub fn zabudni(m: &impl MiestoS3) -> io::Result<()> {
-    let o = m.otvor()?;
-    zmaz_slot(o.priecinok(), TOKENY)?;
-    zmaz_slot(o.priecinok(), SIET)?;
-    zmaz_slot(o.priecinok(), PROFIL)?;
-    zmaz_slot(o.priecinok(), NEOVERENA)?;
-    zmaz_slot(o.priecinok(), SERVER)
+    {
+        let o = m.otvor()?;
+        zmaz_slot(o.priecinok(), TOKENY)?;
+        zmaz_slot(o.priecinok(), SIET)?;
+        zmaz_slot(o.priecinok(), PROFIL)?;
+        zmaz_slot(o.priecinok(), NEOVERENA)?;
+        zmaz_slot(o.priecinok(), SERVER)?;
+    }
+    // H71: aj posledný domov servera (iný server alebo používateľ) – až po odpojení `S3/` (jeden bod pripojenia)
+    zmaz_domov(m)
 }
 
 /// Text chyby bez adresy servera: meno hostiteľa aj adresy IP nahradené – do záznamu (denník zberača sa
@@ -1357,6 +1400,282 @@ pub fn plagat_pre_ziadost(
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// H71: Server médií sa otvorí okamžite – domov servera z pamäte (RAM, karta), obnova na pozadí, rozpis času
+// ---------------------------------------------------------------------------------------------------------------
+
+/// H71: značka uloženého domova (verzia zápisu) – iná značka = zápis sa nepoužije.
+const ZNACKA_DOMOVA: &str = "s3-domov-1";
+/// H71: profil schopností overený (odoslaný alebo nezmenený) platí v pamäti vlákna deň – dovtedy pri otvorení S3
+/// bez V4L2, karty a riadku profilu.
+const PLATNOST_PROFILU: Duration = Duration::from_secs(24 * 3600);
+/// H71: predohrev sa zo servera pýta najviac raz za tento čas (inak len karta → RAM).
+pub const PREDOHREV_PO: Duration = Duration::from_secs(5 * 60);
+/// H71: predohrev zo servera len pod cieľom strážcu o toľko °C (ako predčítanie plagátov – H58).
+const PREDOHREV_POD_CIELOM: f64 = 3.0;
+
+/// H71: adresa obrázka na uloženie – len relatívna adresa servera **bez podpisu** (`sig`, `uid`, `exp` … – tie
+/// isté parametre ako kľúč pamäte plagátov, [`crate::plagaty::kluc_adresy`]; plagát z karty sa tak nájde aj podľa
+/// uloženého domova). Absolútna adresa (meno servera, cudzí server) sa neuloží.
+pub fn odkaz_na_ulozenie(odkaz: &str) -> Option<String> {
+    (!odkaz.contains("://") && !odkaz.starts_with("//")).then(|| crate::plagaty::kluc_adresy(odkaz))
+}
+
+/// H71: odtlačok bajtov (FNV-1a 64 b) – rovnaký zápis = rovnaký obsah.
+fn odtlacok_bajtov(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ u64::from(x)).wrapping_mul(0x0000_0100_0000_01B3))
+}
+
+/// H71: domov na uloženie (JSON so značkou – [`lyra_s3::typy::domov_na_ulozenie`]: adresy obrázkov bez podpisu,
+/// bez tokenov a adresy servera) a **odtlačok obsahu** – ten istý pre domov s inými podpismi adries.
+pub fn domov_na_ulozenie(d: &lyra_s3::Domov) -> (String, u64) {
+    let mut j = lyra_s3::typy::domov_na_ulozenie(d, &odkaz_na_ulozenie);
+    if let orchidea_media::json::Json::Objekt(o) = &mut j {
+        o.insert(0, ("orchidea".into(), ZNACKA_DOMOVA.into()));
+    }
+    let t = j.zapis();
+    let h = odtlacok_bajtov(t.as_bytes());
+    (t, h)
+}
+
+/// H71: domov z uloženého zápisu (iná značka, poškodený → `None`) a odtlačok obsahu.
+fn domov_z_ulozenia(b: &[u8]) -> Option<(lyra_s3::Domov, u64)> {
+    if !b.starts_with(format!("{{\"orchidea\":\"{ZNACKA_DOMOVA}\"").as_bytes()) {
+        return None;
+    }
+    let d = lyra_s3::typy::rozober_domov(b).ok()?;
+    let h = domov_na_ulozenie(&d).1;
+    Some((d, h))
+}
+
+/// H71: uloží zápis domova na kartu (slot `domov` v pamäti S3 – [`MiestoS3::otvor_pamat`]; dva sloty s CRC –
+/// výpadok nechá predošlý celý).
+pub fn uloz_domov(m: &impl MiestoS3, zapis: &str) -> io::Result<()> {
+    let o = m.otvor_pamat()?;
+    zapis_slot_najviac(o.priecinok(), DOMOV, zapis.as_bytes(), NAJVIAC_DOMOVA).map(|_| ())
+}
+
+/// H71: posledný domov z karty a odtlačok jeho obsahu.
+pub fn nacitaj_domov(m: &impl MiestoS3) -> io::Result<Option<(lyra_s3::Domov, u64)>> {
+    let b = {
+        let o = m.otvor_pamat()?;
+        citaj_slot_najviac(o.priecinok(), DOMOV, NAJVIAC_DOMOVA)?
+    };
+    Ok(b.and_then(|b| domov_z_ulozenia(&b)))
+}
+
+/// H71: zmaže posledný domov z karty (odhlásenie, iný server).
+pub fn zmaz_domov(m: &impl MiestoS3) -> io::Result<()> {
+    let o = m.otvor_pamat()?;
+    zmaz_slot_najviac(o.priecinok(), DOMOV, NAJVIAC_DOMOVA)
+}
+
+/// H71: odkiaľ je domov v pamäti.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZdrojDomova {
+    /// zo servera v tomto behu procesu
+    Server,
+    /// z karty (po reštarte procesu – predohrev)
+    Karta,
+}
+
+impl ZdrojDomova {
+    /// Text do záznamu.
+    pub fn text(self) -> &'static str {
+        match self {
+            ZdrojDomova::Server => "RAM",
+            ZdrojDomova::Karta => "karta",
+        }
+    }
+}
+
+/// H71: domov servera v pamäti procesu TV – údaje, odtlačok obsahu, kedy a odkiaľ.
+#[derive(Clone)]
+pub struct UlozenyDomov {
+    pub domov: lyra_s3::Domov,
+    /// odtlačok obsahu bez podpisov adries ([`domov_na_ulozenie`])
+    pub obsah: u64,
+    pub od: Instant,
+    pub zdroj: ZdrojDomova,
+}
+
+impl std::fmt::Debug for UlozenyDomov {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "UlozenyDomov(položiek {}, {}, vek {:?})",
+            self.domov.polozky.len(),
+            self.zdroj.text(),
+            self.od.elapsed()
+        )
+    }
+}
+
+/// **H71:** pamäť domova servera S3 – spoločná pre vlákno S3 (zapisuje po obnove zo servera a pri predohreve
+/// z karty) a hostiteľa (číta pri otvorení S3 **bez čakania na vlákno**). Len RAM procesu `klic --tv`.
+#[derive(Clone, Default)]
+pub struct PamatDomovaS3(std::sync::Arc<std::sync::Mutex<Option<UlozenyDomov>>>);
+
+impl PamatDomovaS3 {
+    /// Posledný domov (kópia), ak je.
+    pub fn citaj(&self) -> Option<UlozenyDomov> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn nastav(&self, d: Option<UlozenyDomov>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = d;
+    }
+
+    /// Odtlačok obsahu a zdroj (bez kópie údajov).
+    fn obsah(&self) -> Option<(u64, ZdrojDomova)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|u| (u.obsah, u.zdroj))
+    }
+}
+
+impl std::fmt::Debug for PamatDomovaS3 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PamatDomovaS3({:?})", self.obsah().map(|x| x.1))
+    }
+}
+
+/// H71: predohrev zo servera smie? Teplota neznáma alebo pod cieľom strážcu o [`PREDOHREV_POD_CIELOM`] °C.
+pub fn chladne_na_predohrev(teplota: Option<f64>, ciel: f64) -> bool {
+    teplota.is_none_or(|t| t < ciel - PREDOHREV_POD_CIELOM)
+}
+
+/// H71: krabička je teplá – predohrev nepôjde na server (čidlo jadra a cieľ strážcu ako služba plagátov).
+fn je_teplo_krabicky() -> bool {
+    let t = crate::plagaty::Teplo::krabicky();
+    !chladne_na_predohrev((t.citaj)(), t.ciel)
+}
+
+/// H71: meranie jednej požiadavky S3 – druh cesty, stav a časy; nikdy adresa ani identifikátor.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct MeranieZiadosti {
+    /// metóda a druh cesty (`GET home`, `POST auth/refresh`)
+    co: String,
+    /// stav HTTP (0 = bez odpovede)
+    stav: u16,
+    /// nové spojenie (TCP, pri `https://` aj výmena TLS); inak znovu použité z bazéna (H54)
+    nove: bool,
+    dns: Duration,
+    tcp: Duration,
+    tls: Duration,
+    /// od odoslania po hlavičku odpovede (cesta a práca servera)
+    server: Duration,
+}
+
+thread_local! {
+    /// H71: merania požiadaviek S3 vo vlákne od posledného výberu ([`vezmi_merania`])
+    static MERANIA_S3: std::cell::RefCell<Vec<MeranieZiadosti>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// H71: čas prekladu mien S3 vo vlákne (prekladač [`klient_siete`])
+    static DNS_S3: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    /// H71: čítanie tiel odpovedí S3 vo vlákne – (čas, bajty)
+    static PRENOS_S3: std::cell::Cell<(Duration, u64)> = const { std::cell::Cell::new((Duration::ZERO, 0)) };
+}
+
+/// H71: merania požiadaviek a čítanie tiel vo vlákne od posledného výberu (potom od nuly).
+fn vezmi_merania() -> (Vec<MeranieZiadosti>, (Duration, u64)) {
+    let m = MERANIA_S3.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    let p = PRENOS_S3.with(|p| p.replace((Duration::ZERO, 0)));
+    (m, p)
+}
+
+/// H71: druh cesty rozhrania do rozpisu – prvá časť cesty za predponou rozhrania (`auth/…` aj s druhou), len
+/// malé písmená a `-` (identifikátor položky ani podpis nie).
+fn druh_cesty(cesta: &str) -> String {
+    let c = cesta.split('?').next().unwrap_or(cesta);
+    let c = c.split_once("/v1/").map_or(c.trim_start_matches('/'), |(_, z)| z);
+    let mut casti = c.split('/');
+    let slovo = |x: Option<&str>| -> String {
+        x.filter(|x| !x.is_empty() && x.len() <= 24 && x.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))
+            .unwrap_or("…")
+            .to_string()
+    };
+    match casti.next() {
+        Some("auth") => format!("auth/{}", slovo(casti.next())),
+        prva => slovo(prva),
+    }
+}
+
+/// **H71:** prenos S3 s meraním (rozpis času otvorenia): druh cesty, DNS, TCP, TLS, čas po hlavičku a čítanie tela
+/// – do merania vlákna ([`vezmi_merania`]). Len čísla.
+struct PrenosSMeranim<P> {
+    vnutri: P,
+}
+
+impl<P: lyra_s3::Prenos> lyra_s3::Prenos for PrenosSMeranim<P> {
+    fn posli(
+        &mut self,
+        metoda: orchidea_siet::http::Metoda,
+        url: &orchidea_siet::http::Url,
+        polia: &[(&str, &str)],
+        telo: Option<&[u8]>,
+    ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+        let _ = orchidea_siet::http::casy_spojenia();
+        let dns_pred = DNS_S3.with(|d| d.get());
+        let t = Instant::now();
+        let r = self.vnutri.posli(metoda, url, polia, telo);
+        let spolu = t.elapsed();
+        let (tcp, tls) = orchidea_siet::http::casy_spojenia();
+        let dns = DNS_S3.with(|d| d.get()).saturating_sub(dns_pred);
+        let m = MeranieZiadosti {
+            co: format!("{} {}", format!("{metoda:?}").to_uppercase(), druh_cesty(&url.cesta)),
+            stav: r.as_ref().map_or(0, |o| o.hlavicka.stav),
+            nove: !tcp.is_zero(),
+            dns,
+            tcp,
+            tls,
+            server: spolu.saturating_sub(dns + tcp + tls),
+        };
+        MERANIA_S3.with(|x| x.borrow_mut().push(m));
+        r.map(|o| lyra_s3::Odpoved { hlavicka: o.hlavicka, telo: Box::new(CitacSMeranim { vnutri: o.telo }) })
+    }
+}
+
+/// H71: telo odpovede s meraním času čítania (prenos, pri `https://` aj dešifrovanie).
+struct CitacSMeranim {
+    vnutri: Box<dyn Read + Send>,
+}
+
+impl Read for CitacSMeranim {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let t = Instant::now();
+        let r = self.vnutri.read(buf);
+        let n = r.as_ref().map_or(0, |&n| n as u64);
+        PRENOS_S3.with(|p| {
+            let (d, b) = p.get();
+            p.set((d + t.elapsed(), b + n));
+        });
+        r
+    }
+}
+
+/// H71: text rozpisu požiadaviek (len čísla): počet a druh, spojenia nové/znova (H54), DNS, TCP, TLS, server,
+/// prenos tela.
+fn text_rozpisu(m: &[MeranieZiadosti], prenos: (Duration, u64)) -> String {
+    if m.is_empty() {
+        return "bez požiadavky".into();
+    }
+    let ms = |d: Duration| d.as_millis();
+    let sucet = |f: fn(&MeranieZiadosti) -> Duration| m.iter().map(f).sum::<Duration>();
+    let nove = m.iter().filter(|x| x.nove).count();
+    let zoznam: Vec<String> = m.iter().map(|x| format!("{} {}", x.co, x.stav)).collect();
+    format!(
+        "požiadavky {} po sebe ({}) – spojenia nové {nove}, znova {}; dns {} ms, tcp {} ms, tls {} ms, server {} ms, \
+         prenos {} ms ({} kB)",
+        m.len(),
+        zoznam.join(", "),
+        m.len() - nove,
+        ms(sucet(|x| x.dns)),
+        ms(sucet(|x| x.tcp)),
+        ms(sucet(|x| x.tls)),
+        ms(sucet(|x| x.server)),
+        ms(prenos.0),
+        prenos.1 / 1024
+    )
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // R433: vlákno S3 – sieť mimo slučky obrazovky
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1421,6 +1740,10 @@ pub enum PrikazS3 {
     Prehravac(String),
     /// R437: prehrávač skončil (koniec relácie HLS)
     KoniecFilmu,
+    /// **H71:** predohrev – domov S3 do pamäte pred kliknutím (Domov zameraný na dlaždicu Server médií, nečinnosť
+    /// po štarte Domova): karta → RAM, zo servera najviac raz za [`PREDOHREV_PO`], len spárované a v chlade;
+    /// relácii nič (len riadok do záznamu)
+    Predohrev,
     /// odhlásiť a zabudnúť server, tokeny aj merania
     #[cfg_attr(not(test), allow(dead_code))] // nastavenia S3 (C, S3-3) ešte nie sú
     Zabudni,
@@ -1823,11 +2146,18 @@ pub fn klient_siete(
     use orchidea_siet::dns::ChybaPrekladu;
     use orchidea_siet::http;
     let preloz: lyra_s3::klient::Prekladac = Box::new(|meno: &str| {
-        http::preloz_systemom(meno).map_err(|e| http::Chyba::Preklad(ChybaPrekladu::Zlyhanie(e.to_string())))
+        // H71: čas prekladu do rozpisu (DNS)
+        let t = Instant::now();
+        let r = http::preloz_systemom(meno)
+            .map_err(|e| http::Chyba::Preklad(ChybaPrekladu::Zlyhanie(e.to_string())));
+        DNS_S3.with(|d| d.set(d.get() + t.elapsed()));
+        r
     });
     let prenos = lyra_s3::PrenosSiete::novy(overenie).s_prekladom(preloz);
     // H52: plán, titulky, obrázky a priebeh s opakovaním po dočasnej chybe siete
     let prenos = PrenosSOpakovanim { vnutri: prenos, spi: std::thread::sleep };
+    // H71: rozpis času (druh cesty, DNS, TCP, TLS, server, prenos) – len čísla
+    let prenos = PrenosSMeranim { vnutri: prenos };
     lyra_s3::Klient::novy(adresa, Box::new(prenos), ulozenie)
 }
 
@@ -2299,25 +2629,50 @@ fn adresa_tmdb(odkaz: &str, sirka: usize) -> Option<String> {
 }
 
 /// R433: spustí vlákno S3. `profil` = profil krabičky (v prevádzke `profil_krabicky(m).0`), `posli` = vloží
-/// správu do kanála hostiteľa. Vlákno skončí, keď hostiteľ zahodí odosielač príkazov.
+/// správu do kanála hostiteľa. Vlákno skončí, keď hostiteľ zahodí odosielač príkazov. H71: v prevádzke
+/// [`spusti_vlakno_s_pamatou`] (pamäť domova spoločná s hostiteľom).
+#[cfg(test)]
 pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
     miesto: M,
     profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
     vytvor: VytvorKlienta,
     posli: Box<dyn Fn(SpravaS3) + Send>,
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
-    spusti_vlakno_so_sledovanim(miesto, profil, vytvor, Box::new(crate::pozrete::klient_na_citanie), posli)
+    spusti_vlakno_s_pamatou(miesto, profil, vytvor, PamatDomovaS3::default(), posli)
+}
+
+/// **H71:** [`spusti_vlakno`] so spoločnou pamäťou domova (hostiteľ ju číta pri otvorení S3 – [`RelaciaS3::nova_z_pamate`]).
+pub fn spusti_vlakno_s_pamatou<M: MiestoS3 + Clone + Send + 'static>(
+    miesto: M,
+    profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
+    vytvor: VytvorKlienta,
+    pamat: PamatDomovaS3,
+    posli: Box<dyn Fn(SpravaS3) + Send>,
+) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
+    spusti_vlakno_cele(miesto, profil, vytvor, Box::new(crate::pozrete::klient_na_citanie), pamat, posli)
 }
 
 /// Klient služby sledovania na čítanie zoznamov (v prevádzke z karty – [`crate::pozrete::klient_na_citanie`]).
 pub type VytvorSledovanie = Box<dyn FnMut() -> Option<lyra_pozrete::Klient> + Send>;
 
 /// [`spusti_vlakno`] s vlastným klientom služby sledovania (skúšky: falošný server).
+#[cfg(test)]
 pub fn spusti_vlakno_so_sledovanim<M: MiestoS3 + Clone + Send + 'static>(
     miesto: M,
     profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
     vytvor: VytvorKlienta,
     vytvor_sledovanie: VytvorSledovanie,
+    posli: Box<dyn Fn(SpravaS3) + Send>,
+) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
+    spusti_vlakno_cele(miesto, profil, vytvor, vytvor_sledovanie, PamatDomovaS3::default(), posli)
+}
+
+fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
+    miesto: M,
+    profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
+    vytvor: VytvorKlienta,
+    vytvor_sledovanie: VytvorSledovanie,
+    pamat_domova: PamatDomovaS3,
     posli: Box<dyn Fn(SpravaS3) + Send>,
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
     let (tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
@@ -2350,6 +2705,15 @@ pub fn spusti_vlakno_so_sledovanim<M: MiestoS3 + Clone + Send + 'static>(
             pamat_zoznamov: std::collections::HashMap::new(),
             originaly_obrazkov: false,
             pamat_obrazkov: PamatObrazkov::default(),
+            pamat_domova,
+            etag_domova: None,
+            telo_domova: None,
+            domov_na_karte: None,
+            obnova_domova: None,
+            profil_overeny: None,
+            // skúšky: teplota stroja nerozhoduje
+            teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
+            predohrev_naprazdno: None,
         };
         let mut odlozeny: Option<PrikazS3> = None;
         // skúška 6. 12.: obrázky nesmú zdržať iné príkazy (detail, plán, knižnica) – idú, až keď nič iné nečaká
@@ -2439,6 +2803,22 @@ struct VlaknoS3<M> {
     originaly_obrazkov: bool,
     /// stiahnuté obrázky (bajty) – ten istý plagát sa znova nesťahuje
     pamat_obrazkov: PamatObrazkov,
+    /// H71: pamäť domova servera (spoločná s hostiteľom – otvorenie S3 bez čakania)
+    pamat_domova: PamatDomovaS3,
+    /// H71: `ETag` a odtlačok tela poslednej odpovede domova (304 alebo rovnaké telo sa znova nerozoberá)
+    etag_domova: Option<String>,
+    telo_domova: Option<u64>,
+    /// H71: odtlačok obsahu domova na karte (zapíše sa len pri zmene)
+    domov_na_karte: Option<u64>,
+    /// H71: posledná obnova domova zo servera (predohrev nie častejšie ako [`PREDOHREV_PO`])
+    obnova_domova: Option<Instant>,
+    /// H71: profil schopností overený – kedy a pre ktoré zariadenie (deň bez V4L2 a karty – [`PLATNOST_PROFILU`])
+    profil_overeny: Option<(Instant, String)>,
+    /// H71: krabička je teplá (predohrev nejde na server)
+    teplo: fn() -> bool,
+    /// H71: posledný predohrev bez domova v pamäti a bez klienta (S3 nenastavené) – karta sa potom skúša najviac
+    /// raz za [`PREDOHREV_PO`] (každé zameranie dlaždice by inak pripájalo oddiely)
+    predohrev_naprazdno: Option<Instant>,
 }
 
 /// S3-6 (d): okno merania od prvého riadku `S3_SIET` (prehrávač ich posiela každé 2 s počas prvých 60 s – D).
@@ -2804,8 +3184,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
         };
         let doterajsia = adresa_servera(&self.m).ok().flatten();
-        if doterajsia.as_deref() != Some(adresa.as_str()) && zabudni(&self.m).is_err() {
-            return self.chyba("adresa", "karta");
+        if doterajsia.as_deref() != Some(adresa.as_str()) {
+            // H71: iný server – domov v RAM preč (kartu zmaže `zabudni`)
+            self.zabudni_domov(false);
+            if zabudni(&self.m).is_err() {
+                return self.chyba("adresa", "karta");
+            }
         }
         if uloz_adresu_servera(&self.m, &adresa).is_err() {
             return self.chyba("adresa", "karta");
@@ -2816,14 +3200,265 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     }
 
     fn stav(&mut self) {
-        let server = adresa_servera(&self.m).ok().flatten().is_some();
-        let sparovane = server
-            && TokenyNaKarte::nove(self.m.clone())
-                .nacitaj()
-                .ok()
-                .flatten()
-                .is_some_and(|t| t.zariadenie.is_some());
+        // H71: s klientom v pamäti bez karty (tokeny drží klient – z karty len prvýkrát); inak z karty
+        let (server, sparovane) = match self.klient.as_mut() {
+            Some(k) => (true, k.zariadenie().ok().flatten().is_some()),
+            None => {
+                let server = adresa_servera(&self.m).ok().flatten().is_some();
+                let sparovane = server
+                    && TokenyNaKarte::nove(self.m.clone())
+                        .nacitaj()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|t| t.zariadenie.is_some());
+                (server, sparovane)
+            }
+        };
         (self.posli)(SpravaS3::Stav { server, sparovane });
+    }
+
+    /// R432 + H71: profil schopností – overený profil (odoslaný alebo nezmenený) platí v pamäti vlákna deň pre to
+    /// isté zariadenie: vtedy nič (bez V4L2, karty a riadku profilu). Inak profil krabičky, porovnanie s kartou
+    /// a pri zmene odoslanie (R432); do záznamu čas.
+    fn profil_prikaz(&mut self) {
+        let zariadenie = self.klient.as_mut().and_then(|k| k.zariadenie().ok().flatten());
+        if let (Some((kedy, z)), Some(teraz)) = (&self.profil_overeny, &zariadenie)
+            && kedy.elapsed() < PLATNOST_PROFILU
+            && z == teraz
+        {
+            return;
+        }
+        let od = Instant::now();
+        let s = (self.profil)(&self.m);
+        let m = self.m.clone();
+        let Some(k) = self.klient() else { return self.chyba("profil", "bez servera") };
+        let r = posli_profil(k, &m, &s);
+        let zariadenie = k.zariadenie().ok().flatten();
+        match r {
+            Ok(b) => {
+                self.profil_overeny = zariadenie.map(|z| (Instant::now(), z));
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: profil schopností overený za {} ms (V4L2, karta{}) – ďalší deň z pamäte",
+                    od.elapsed().as_millis(),
+                    if b { ", server" } else { "" }
+                )));
+                (self.posli)(SpravaS3::Profil(b))
+            }
+            Err(_) => self.chyba("profil", "server alebo karta"),
+        }
+    }
+
+    /// H71: zabudne domov v pamäti (RAM, `ETag`, stav obnovy, overený profil); s `karta` aj zápis na karte –
+    /// odhlásenie, iný server, server zariadenie odhlásil.
+    fn zabudni_domov(&mut self, karta: bool) {
+        self.pamat_domova.nastav(None);
+        self.etag_domova = None;
+        self.telo_domova = None;
+        self.domov_na_karte = None;
+        self.obnova_domova = None;
+        self.profil_overeny = None;
+        if karta && zmaz_domov(&self.m).is_err() {
+            self.chyba("domov", "karta");
+        }
+    }
+
+    /// R433 + **H71:** domov servera – podmienene (`ETag`, RFC 9110 13.1.2), rovnaké telo sa znova nerozoberá;
+    /// výsledok do pamäte (RAM vždy, karta len pri zmene obsahu – až po relácii), relácii (nie pri predohreve)
+    /// a riadok s rozpisom času – klient, požiadavky (DNS, TCP, TLS, server, prenos), JSON, obsah, karta.
+    fn domov(&mut self, predohrev: bool) {
+        let od = Instant::now();
+        let _ = vezmi_merania();
+        let etag = self.etag_domova.clone();
+        let pamat = self.pamat_domova.citaj();
+        let Some(k) = self.klient() else {
+            if !predohrev {
+                self.chyba("domov", "bez servera");
+            }
+            return;
+        };
+        let klient_ms = od.elapsed().as_millis();
+        let r = k.domov_podmienene(etag.as_deref());
+        let mut json = Duration::ZERO;
+        let mut telo_kb = 0;
+        let z_ram = pamat.filter(|u| u.zdroj == ZdrojDomova::Server);
+        let (d, ako) = match r {
+            // 304 – nezmenený (RAM zo servera v tomto behu)
+            Ok(None) if z_ram.is_some() => (z_ram.map(|u| u.domov).unwrap_or_default(), "304"),
+            Ok(Some((telo, etag))) if z_ram.is_some() && self.telo_domova == Some(odtlacok_bajtov(&telo)) => {
+                self.etag_domova = etag;
+                (z_ram.map(|u| u.domov).unwrap_or_default(), "telo rovnaké")
+            }
+            Ok(x) => {
+                let Some((telo, etag)) = x else {
+                    // 304 bez domova v pamäti (nemalo by nastať) – nabudúce bez ETag
+                    self.etag_domova = None;
+                    return self.chyba("domov", "nečakaná odpoveď");
+                };
+                telo_kb = telo.len() / 1024;
+                let t = Instant::now();
+                let d = match lyra_s3::typy::rozober_domov(&telo) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        let d = druh_chyby(&e);
+                        return self.chyba("domov", d);
+                    }
+                };
+                json = t.elapsed();
+                self.etag_domova = etag;
+                self.telo_domova = Some(odtlacok_bajtov(&telo));
+                (self.dopln_domov(d), "rozobraté")
+            }
+            Err(e) => {
+                let druh = druh_chyby(&e);
+                // H71: server zariadenie odhlásil – pamäť preč, relácia dostane stav (párovanie)
+                if matches!(e, lyra_s3::Chyba::Odhlasene(_) | lyra_s3::Chyba::Nesparovane) {
+                    self.zabudni_domov(true);
+                    if !predohrev {
+                        self.chyba("domov", druh);
+                    }
+                    return self.stav();
+                }
+                if predohrev {
+                    return (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: predohrev – domov zo servera nie ({druh})"
+                    )));
+                }
+                return self.chyba("domov", druh);
+            }
+        };
+        let siet_ms = od.elapsed().as_millis();
+        let t = Instant::now();
+        let (zapis, obsah) = domov_na_ulozenie(&d);
+        let obsah_ms = t.elapsed().as_millis();
+        let predtym = self.pamat_domova.obsah();
+        let zmena = predtym.map(|x| x.0) != Some(obsah);
+        let n = d.polozky.len();
+        if predohrev {
+            self.pamat_domova.nastav(Some(UlozenyDomov {
+                domov: d,
+                obsah,
+                od: Instant::now(),
+                zdroj: ZdrojDomova::Server,
+            }));
+        } else {
+            self.pamat_domova.nastav(Some(UlozenyDomov {
+                domov: d.clone(),
+                obsah,
+                od: Instant::now(),
+                zdroj: ZdrojDomova::Server,
+            }));
+            (self.posli)(SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(d))));
+        }
+        self.obnova_domova = Some(Instant::now());
+        // karta až po relácii (obrazovka na zápis nečaká), len pri zmene obsahu
+        let karta = if self.domov_na_karte == Some(obsah) {
+            "bez zmeny".to_string()
+        } else {
+            let t = Instant::now();
+            match uloz_domov(&self.m, &zapis) {
+                Ok(()) => {
+                    self.domov_na_karte = Some(obsah);
+                    format!("zapísaný za {} ms ({} kB)", t.elapsed().as_millis(), zapis.len() / 1024)
+                }
+                Err(e) => format!("nezapísaný ({:?})", e.kind()),
+            }
+        };
+        let (m, prenos) = vezmi_merania();
+        (self.posli)(SpravaS3::Zaznam(format!(
+            "S3: domov{} – {siet_ms} ms po údaje: klient {klient_ms} ms · {} · telo {telo_kb} kB {ako}, JSON {} ms · \
+             obsah {} ({n} položiek, odtlačok {obsah_ms} ms; v pamäti bol: {}) · karta {karta}",
+            if predohrev { " (predohrev)" } else { "" },
+            text_rozpisu(&m, prenos),
+            json.as_millis(),
+            if zmena { "zmenený" } else { "nezmenený" },
+            predtym.map_or("nič", |x| x.1.text()),
+        )));
+    }
+
+    /// R433: domov zo servera – diagnostika blokov (raz za beh) a záchranné rady KLÍČa, keď bloky nemajú karty.
+    fn dopln_domov(&mut self, d: lyra_s3::Domov) -> lyra_s3::Domov {
+        // diagnostika blokov bez názvov a hodnôt (6. 12.: domov servera bez kariet) – tvary raz
+        let diag = d.diagnostika();
+        let n = if self.domov_opisany { 1 } else { diag.len() };
+        self.domov_opisany = true;
+        for r in diag.into_iter().take(n) {
+            (self.posli)(SpravaS3::Zaznam(format!("S3: {r}")));
+        }
+        // vlastník 6. 12.: rady domova nikdy prázdne – keď sa bloky servera nespárovali, KLÍČ zostaví
+        // Pokračovať · Ďalšia epizóda · Chcem vidieť (z user_data) a Novo pridané filmy/seriály
+        let mut d = d;
+        if !d.ma_karty() {
+            let novo = |k: &mut lyra_s3::Klient, druh: &str| {
+                let f = lyra_s3::FilterPoloziek {
+                    druh: Some(druh.into()),
+                    triedenie: Some("added".into()),
+                    poradie: Some("desc".into()),
+                    limit: Some(20),
+                    ..Default::default()
+                };
+                k.polozky(&f).map(|s| s.polozky).unwrap_or_default()
+            };
+            let (filmy, serialy) = match self.klient() {
+                Some(k) => (novo(k, "movie"), novo(k, "series")),
+                None => (Vec::new(), Vec::new()),
+            };
+            let pred = d.bloky.len();
+            d.pridaj_rady_klica(filmy, serialy);
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: domov – rady KLÍČa {} (bloky servera bez kariet)",
+                d.bloky.len() - pred
+            )));
+        }
+        d
+    }
+
+    /// **H71:** predohrev – domov S3 do pamäte pred kliknutím: karta → RAM (bez siete), keď RAM nemá nič; potom
+    /// zo servera, ak posledná obnova je staršia ako [`PREDOHREV_PO`], krabička nie je teplá a je spárovaná (bez
+    /// adresy alebo tokenov nič – ani chyba): najprv profil schopností (raz za beh – [`PLATNOST_PROFILU`]), potom
+    /// domov. Relácii nič – len riadky do záznamu.
+    fn predohrev(&mut self) {
+        if self.pamat_domova.obsah().is_none() && self.klient.is_none() {
+            if self.predohrev_naprazdno.is_some_and(|t| t.elapsed() < PREDOHREV_PO) {
+                return;
+            }
+            self.predohrev_naprazdno = Some(Instant::now());
+        }
+        if self.pamat_domova.obsah().is_none() {
+            let t = Instant::now();
+            match nacitaj_domov(&self.m) {
+                Ok(Some((d, obsah))) => {
+                    let n = d.polozky.len();
+                    self.pamat_domova.nastav(Some(UlozenyDomov {
+                        domov: d,
+                        obsah,
+                        od: Instant::now(),
+                        zdroj: ZdrojDomova::Karta,
+                    }));
+                    self.domov_na_karte = Some(obsah);
+                    (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: predohrev – domov z karty do RAM ({n} položiek) za {} ms",
+                        t.elapsed().as_millis()
+                    )));
+                }
+                Ok(None) => {}
+                Err(e) => (self.posli)(SpravaS3::Zaznam(format!("S3: predohrev – karta ({:?})", e.kind()))),
+            }
+        }
+        if self.obnova_domova.is_some_and(|t| t.elapsed() < PREDOHREV_PO) {
+            return;
+        }
+        if (self.teplo)() {
+            return (self.posli)(SpravaS3::Zaznam("S3: predohrev – krabička je teplá, server počká".into()));
+        }
+        if self.klient.is_none() && adresa_servera(&self.m).ok().flatten().is_none() {
+            return;
+        }
+        let sparovane = self.klient().and_then(|k| k.zariadenie().ok().flatten()).is_some();
+        if sparovane {
+            // profil schopností raz po štarte (V4L2, karta) – otvorenie S3 ho potom má v pamäti vlákna
+            self.profil_prikaz();
+            self.domov(true);
+        }
     }
 
     fn prikaz(&mut self, p: PrikazS3) {
@@ -2831,59 +3466,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             PrikazS3::Stav => self.stav(),
             PrikazS3::Adresa(a) => self.adresa(a),
             PrikazS3::Parovanie { .. } => {}
-            PrikazS3::Profil => {
-                let s = (self.profil)(&self.m);
-                let m = self.m.clone();
-                let Some(k) = self.klient() else { return self.chyba("profil", "bez servera") };
-                match posli_profil(k, &m, &s) {
-                    Ok(b) => (self.posli)(SpravaS3::Profil(b)),
-                    Err(_) => self.chyba("profil", "server alebo karta"),
-                }
-            }
-            PrikazS3::Domov => {
-                let Some(k) = self.klient() else { return self.chyba("domov", "bez servera") };
-                match k.domov() {
-                    Ok(d) => {
-                        // diagnostika blokov bez názvov a hodnôt (6. 12.: domov servera bez kariet) – tvary raz
-                        let diag = d.diagnostika();
-                        let n = if self.domov_opisany { 1 } else { diag.len() };
-                        self.domov_opisany = true;
-                        for r in diag.into_iter().take(n) {
-                            (self.posli)(SpravaS3::Zaznam(format!("S3: {r}")));
-                        }
-                        // vlastník 6. 12.: rady domova nikdy prázdne – keď sa bloky servera nespárovali, KLÍČ zostaví
-                        // Pokračovať · Ďalšia epizóda · Chcem vidieť (z user_data) a Novo pridané filmy/seriály
-                        let mut d = d;
-                        if !d.ma_karty() {
-                            let novo = |k: &mut lyra_s3::Klient, druh: &str| {
-                                let f = lyra_s3::FilterPoloziek {
-                                    druh: Some(druh.into()),
-                                    triedenie: Some("added".into()),
-                                    poradie: Some("desc".into()),
-                                    limit: Some(20),
-                                    ..Default::default()
-                                };
-                                k.polozky(&f).map(|s| s.polozky).unwrap_or_default()
-                            };
-                            let (filmy, serialy) = match self.klient() {
-                                Some(k) => (novo(k, "movie"), novo(k, "series")),
-                                None => (Vec::new(), Vec::new()),
-                            };
-                            let pred = d.bloky.len();
-                            d.pridaj_rady_klica(filmy, serialy);
-                            (self.posli)(SpravaS3::Zaznam(format!(
-                                "S3: domov – rady KLÍČa {} (bloky servera bez kariet)",
-                                d.bloky.len() - pred
-                            )));
-                        }
-                        (self.posli)(SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(d))))
-                    }
-                    Err(e) => {
-                        let d = druh_chyby(&e);
-                        self.chyba("domov", d)
-                    }
-                }
-            }
+            // H71: profil deň z pamäte vlákna; domov podmienene, do pamäte a s rozpisom času
+            PrikazS3::Profil => self.profil_prikaz(),
+            PrikazS3::Domov => self.domov(false),
+            PrikazS3::Predohrev => self.predohrev(),
             PrikazS3::Obrazok { ziadost, mierka } => {
                 let sirka = ((ziadost.sirka as f32 * mierka).ceil() as usize).max(1);
                 let zmensene = !self.originaly_obrazkov;
@@ -2953,6 +3539,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 if chyba {
                     self.chyba("odhlásiť", "karta");
                 }
+                // H71: domov odhláseného používateľa preč (RAM aj karta)
+                self.zabudni_domov(true);
                 (self.posli)(SpravaS3::Zaznam("S3: odhlásené – adresa servera ostáva".into()));
                 self.stav();
             }
@@ -3040,6 +3628,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
                 self.klient = None;
                 self.overenie_od = None;
+                // H71: domov v RAM preč (kartu zmaže `zabudni`)
+                self.zabudni_domov(false);
                 if zabudni(&self.m).is_err() {
                     self.chyba("zabudni", "karta");
                 }
@@ -3339,6 +3929,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             return self.chyba("meranie siete", "karta");
         }
         let tok = meranie.tok_bps();
+        // H71: nové meranie – profil sa overí znova (aj pri ďalšom otvorení)
+        self.profil_overeny = None;
         (self.posli)(SpravaS3::Zaznam(format!(
             "S3: meranie siete počas filmu – {}.{} Mb/s, uložené",
             tok / 1_000_000,
@@ -3616,6 +4208,9 @@ pub struct RelaciaS3 {
     /// plátna, výška, body po riadkoch); časť, ktorá pod pás siaha, sa smie preniesť len za ním, ak sa obsah
     /// pod pásom nezmenil
     obsah_pod_menu: Option<(usize, usize, Vec<u32>)>,
+    /// H71: prečo pohyb kreslí celú obrazovku (posun radov, nová strana, zamerané menu, iný obsah pod pásom
+    /// menu) – hostiteľ ho dá do riadku merania odozvy namiesto „S3“ ([`RelaciaS3::vezmi_dovod_celeho`])
+    dovod_celeho: std::cell::Cell<Option<&'static str>>,
     /// H57-6 (C c3e3007): kreslič na celé kreslenie a výrezy – plátno aj písmo sa znova použijú
     kreslic: Option<orchidea_vzhlad::kreslic::Kreslic>,
     /// H62: obraz na televízore (po celom kreslení ho hostiteľ vráti – [`RelaciaS3::vrat_kreslic`]; výrezy a pás
@@ -3629,6 +4224,36 @@ pub struct RelaciaS3 {
     obrazy: Vec<UlozenyObraz>,
     /// H62: návrat na obrazovku so zhodným obrazom – najbližšie kreslenie ho len vráti
     navrat: Option<UlozenyObraz>,
+    /// H71: domov sa ukázal z pamäte – po stave „spárované“ ho obnoviť zo servera (profil, domov)
+    obnova_domova: bool,
+    /// H71: obrazovka domova a jej obraz pre ďalšie otvorenie – odložené pri zatvorení ([`RelaciaS3::odloz`])
+    odlozeny: Option<OdlozenyDomovS3>,
+    /// H71: domov ukázaný z pamäte – kedy a za koľko ms bol obraz na TV (hostiteľ –
+    /// [`RelaciaS3::otvorene_za`]); po obnove zo servera riadok „otvorenie z pamäte · obnova · zmien“
+    otvorenie_z_pamate: Option<(Instant, Option<u128>)>,
+}
+
+/// H71: časť obdĺžnika na obrazovke 1920 × 1080 (body návrhu); celá mimo → `None`.
+fn na_obrazovke(o: &orchidea_tv::navigacia::Obdlznik) -> Option<orchidea_tv::navigacia::Obdlznik> {
+    let (x0, y0) = (o.x.max(0.0), o.y.max(0.0));
+    let (x1, y1) = ((o.x + o.w).min(1920.0), (o.y + o.h).min(1080.0));
+    (x1 > x0 && y1 > y0).then(|| orchidea_tv::navigacia::Obdlznik::novy(x0, y0, x1 - x0, y1 - y0))
+}
+
+/// **H71:** obrazovka domova servera po zatvorení relácie (aj s plagátmi, zameraním a obrazom na TV, ak
+/// zodpovedá jej verzii) – ďalšie otvorenie ju ukáže hneď ([`RelaciaS3::nova_z_pamate`]). Platí pre tú istú
+/// stupnicu a mierku; obraz len pre ten istý vzhľad a šírku ľavého menu.
+pub struct OdlozenyDomovS3 {
+    domov: Box<orchidea_tv::s3::DomovS3>,
+    obraz: Option<UlozenyObraz>,
+    stupnica: orchidea_vzhlad::miery::StupnicaTv,
+    mierka: f32,
+}
+
+impl std::fmt::Debug for OdlozenyDomovS3 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OdlozenyDomovS3(obraz {}, mierka {})", self.obraz.is_some(), self.mierka)
+    }
 }
 
 /// Výsledok kroku relácie.
@@ -3692,17 +4317,142 @@ impl RelaciaS3 {
                 cakaju_nastavenia: false,
                 pas_menu: None,
                 obsah_pod_menu: None,
+                dovod_celeho: std::cell::Cell::new(None),
                 kreslic: None,
                 obraz: None,
                 obraz_meta: None,
                 cakajuci_meta: None,
                 obrazy: Vec::new(),
                 navrat: None,
+                obnova_domova: false,
+                odlozeny: None,
+                otvorenie_z_pamate: None,
                 stupnica,
                 mierka,
             },
             vec![PrikazS3::Stav],
         )
+    }
+
+    /// **H71 – Server médií sa otvorí okamžite** (vlastník 7. 12. 20:48: „nech hneď nabehne aplikácia a pri každej
+    /// nech to funguje tak“): nová relácia, ktorá ukáže domov servera **hneď** – obrazovku z posledného zatvorenia
+    /// (`odlozeny` – zameranie, plagáty, a ak sa nič nezmenilo, aj jej obraz: kreslenie ho len vráti), inak domov
+    /// z pamäte (`pamat` – RAM procesu alebo karta po reštarte). Údaje sa potom obnovia na pozadí: stav → profil
+    /// (deň z pamäte vlákna) → domov; prekreslí sa len zmena ([`orchidea_tv::s3::DomovS3::obnov_udaje`]). Bez
+    /// pamäte ako [`RelaciaS3::nova`] (čaká sa na server). Výsledok: kreslenie, príkazy vláknu, riadok do záznamu.
+    pub fn nova_z_pamate(
+        stupnica: orchidea_vzhlad::miery::StupnicaTv,
+        mierka: f32,
+        pamat: Option<UlozenyDomov>,
+        odlozeny: Option<OdlozenyDomovS3>,
+    ) -> (RelaciaS3, VysledokS3) {
+        let (mut r, prikazy) = RelaciaS3::nova(stupnica, mierka);
+        let mut v = VysledokS3 { krok: KrokS3::Nic, prikazy, zaznam: Vec::new() };
+        let odlozeny = odlozeny.filter(|o| o.stupnica == stupnica && o.mierka == mierka);
+        let (domov, obraz, mut opis) = match (odlozeny, pamat) {
+            (Some(o), pamat) => {
+                let mut dm = o.domov;
+                let mut obraz = o.obraz;
+                // novší domov v pamäti (predohrev, obnova po zatvorení) – zmena = obraz neplatí
+                if let Some(u) = pamat
+                    && dm.obnov_udaje(u.domov) != orchidea_tv::s3::AkciaS3::Nic
+                {
+                    obraz = None;
+                }
+                (dm, obraz, "obrazovka z minulého otvorenia".to_string())
+            }
+            (None, Some(u)) => (
+                Box::new(orchidea_tv::s3::DomovS3::novy(u.domov, stupnica)),
+                None,
+                format!("domov z pamäte ({}, vek {} s)", u.zdroj.text(), u.od.elapsed().as_secs()),
+            ),
+            (None, None) => return (r, v),
+        };
+        r.obrazovka = ObrazovkaS3::Domov(domov);
+        r.okraj_obrazovky();
+        if let (Some(u), Some(ver)) = (obraz, r.verzia_obrazovky())
+            && u.verzia == ver
+            && u.menu_sirka == r.menu.sirka()
+        {
+            r.navrat = Some(u);
+            opis += ", obraz z pamäte";
+        }
+        r.obnova_domova = true;
+        r.otvorenie_z_pamate = Some((Instant::now(), None));
+        v.zaznam.push(format!("S3: {opis} – obnova zo servera na pozadí"));
+        v.krok = KrokS3::Kresli;
+        r.ziadosti(&mut v, false);
+        (r, v)
+    }
+
+    /// **H71:** obrazovka domova odložená pri zatvorení relácie (pre ďalšie otvorenie – hostiteľ si ju drží).
+    pub fn odloz(&mut self) -> Option<OdlozenyDomovS3> {
+        self.odlozeny.take()
+    }
+
+    /// **H71:** hostiteľ zmeral otvorenie z pamäte (od stlačenia po obraz na TV) – do riadku po obnove zo servera.
+    pub fn otvorene_za(&mut self, ms: u128) {
+        if let Some((_, x)) = self.otvorenie_z_pamate.as_mut() {
+            *x = Some(ms);
+        }
+    }
+
+    /// H71: riadok „S3: otvorenie z pamäte X ms · obnova zo servera Y ms · zmien Z“ (raz za otvorenie z pamäte;
+    /// `zmien` = `None` – obnova zlyhala, `druh` chyby).
+    fn riadok_obnovy(&mut self, zmien: Result<usize, &str>, v: &mut VysledokS3) {
+        let Some((od, x)) = self.otvorenie_z_pamate.take() else { return };
+        let x = x.map_or("?".to_string(), |x| x.to_string());
+        let y = od.elapsed().as_millis();
+        v.zaznam.push(match zmien {
+            Ok(z) => format!("S3: otvorenie z pamäte {x} ms · obnova zo servera {y} ms · zmien {z}"),
+            Err(druh) => {
+                format!("S3: otvorenie z pamäte {x} ms · obnova zo servera zlyhala po {y} ms ({druh})")
+            }
+        });
+    }
+
+    /// H71: pri zatvorení – obrazovka domova servera (aj spod knižnice či detailu) a jej obraz na TV: obraz len keď je
+    /// domov na TV, zodpovedá jeho verzii a zameraný je obsah; domov zo zásobníka s obrazom zo zásobníka (H62).
+    fn odloz_domov(&mut self) -> Option<OdlozenyDomovS3> {
+        let verzia = self.verzia_obrazovky();
+        let v_menu = self.menu.v_menu();
+        let na_tv = matches!(self.obrazovka, ObrazovkaS3::Domov(_));
+        let (mut domov, mut obraz) = match std::mem::replace(&mut self.obrazovka, ObrazovkaS3::Ziadna) {
+            ObrazovkaS3::Domov(d) => {
+                let obraz = match (self.obraz.take(), self.obraz_meta.take()) {
+                    (Some(k), Some((ver, vzhlad, menu_sirka))) if !v_menu && verzia == Some(ver) => {
+                        Some(UlozenyObraz {
+                            verzia: ver,
+                            vzhlad,
+                            menu_sirka,
+                            k,
+                            obsah_pod_menu: self.obsah_pod_menu.take(),
+                        })
+                    }
+                    _ => None,
+                };
+                (Some(d), obraz)
+            }
+            ina => {
+                self.obrazovka = ina;
+                (None, None)
+            }
+        };
+        if domov.is_none()
+            && let Some(i) = self.spat.iter().position(|o| matches!(o, ObrazovkaS3::Domov(_)))
+            && let ObrazovkaS3::Domov(d) = self.spat.remove(i)
+        {
+            let ver = d.verzia_obrazu();
+            obraz = self.obrazy.iter().position(|u| u.verzia == ver).map(|j| self.obrazy.remove(j));
+            domov = Some(d);
+        }
+        let mut d = domov?;
+        // ďalšie otvorenie: zameraný obsah (nie ľavé menu) – zmena obrazu
+        if v_menu && na_tv {
+            d.nastav_aktivny(true);
+            obraz = None;
+        }
+        Some(OdlozenyDomovS3 { domov: d, obraz, stupnica: self.stupnica, mierka: self.mierka })
     }
 
     /// Vlastník 6. 12.: Nastavenia → Server médií – adresa, odhlásenie, jazyky. Bez adresy zadanie adresy, bez
@@ -3794,6 +4544,13 @@ impl RelaciaS3 {
         self.obraz_meta = self.cakajuci_meta.take();
     }
 
+    /// **H71:** prečo posledný pohyb kreslil celú obrazovku (napr. „S3, celé – posun radov“) – raz, potom `None`.
+    /// Hostiteľ ho dá do riadku merania odozvy klávesu (`TV vstup (…)`) – na krabičke sa tak zmeria, ktoré pohyby
+    /// ešte kreslia celé a prečo.
+    pub fn vezmi_dovod_celeho(&self) -> Option<&'static str> {
+        self.dovod_celeho.take()
+    }
+
     /// H62: verzia obrazu aktuálnej obrazovky (C 5020d9f); `None` = obrazovka ju nemá (obraz sa neukladá).
     fn verzia_obrazovky(&self) -> Option<u64> {
         match &self.obrazovka {
@@ -3831,8 +4588,15 @@ impl RelaciaS3 {
         casti: &[orchidea_tv::navigacia::Obdlznik],
     ) -> Option<Vec<(orchidea_tv::navigacia::Obdlznik, orchidea_pismo::Platno)>> {
         if self.menu.v_menu() || self.menu.oblast().w >= 1920.0 || casti.is_empty() {
+            self.dovod_celeho.set(Some(if self.menu.v_menu() {
+                "S3, celé – zamerané menu"
+            } else {
+                "S3, celé – menu nad obsahom"
+            }));
             return None;
         }
+        // H71: bez obsahu pod pásom menu (prvé kreslenie) – celé
+        self.dovod_celeho.set(Some("S3, celé – bez obsahu pod menu"));
         // nezamerané menu kreslí len svoj pás s tieňom podložiek (C 1235af3: šírka + 40) – a ten sa pri pohybe
         // nemení. Časť, ktorá pod pás siaha (pás nadpisu radu cez celú šírku, tieň prvej karty), sa nakreslí od
         // ľavého okraja; ak sa jej obsah pod pásom nezmenil (porovnanie s obsahom z posledného celého kreslenia),
@@ -3862,25 +4626,31 @@ impl RelaciaS3 {
         };
         self.kreslic = Some(kr);
         let (za, vyska, pod_menu) = self.obsah_pod_menu.as_ref()?;
+        let za = *za;
+        // H71: odtiaľ `None` = časť siaha pod spodok plátna
+        self.dovod_celeho.set(Some("S3, celé – časť mimo plátna"));
         let mut vysledok = Vec::with_capacity(vyrezy.len());
+        // H71: časti, pod ktorými sa obsah pod pásom menu zmenil (posun radu, tieň prvej karty) – (časť, x0, y0, obraz)
+        let mut zmenene = Vec::new();
         for (r, p) in vyrezy {
             let x0 = (r.x * m).round().max(0.0) as usize;
             let y0 = (r.y * m).round().max(0.0) as usize;
-            if x0 >= *za {
+            if x0 >= za {
                 vysledok.push((r, p));
                 continue;
             }
+            if y0 + p.vyska > *vyska {
+                return None;
+            }
             // stĺpce pod pásom menu: obsah ten istý ako pri poslednom celom kreslení?
-            let pod = (*za - x0).min(p.sirka);
-            for y in 0..p.vyska {
-                if y0 + y >= *vyska {
-                    return None;
-                }
-                let nove = &p.body[y * p.sirka..y * p.sirka + pod];
-                let stare = &pod_menu[(y0 + y) * za + x0..(y0 + y) * za + x0 + pod];
-                if nove != stare {
-                    return None;
-                }
+            let pod = (za - x0).min(p.sirka);
+            let rovnake = (0..p.vyska).all(|y| {
+                p.body[y * p.sirka..y * p.sirka + pod]
+                    == pod_menu[(y0 + y) * za + x0..(y0 + y) * za + x0 + pod]
+            });
+            if !rovnake {
+                zmenene.push((r, x0, y0, p));
+                continue;
             }
             if pod == p.sirka {
                 continue;
@@ -3894,6 +4664,27 @@ impl RelaciaS3 {
             let r2 = orchidea_tv::navigacia::Obdlznik::novy((x0 + pod) as f32 / m, r.y, w as f32 / m, r.h);
             vysledok.push((r2, o));
         }
+        // H71 (pohyb v S3 bez celej obrazovky): obsah pod pásom menu sa zmenil – predtým celé kreslenie (02:
+        // 150–210 ms). Teraz: nový obsah do pamäte pod menu, menu (podložky s tieňom a položky – skladá sa bod po
+        // bode na obsah pod ním) na kreslič s práve nakreslenými časťami a časť sa vyreže aj s menu – bod po bode
+        // ako celé kreslenie (skúška `h57_3_casti_s3_ako_cele_kreslenie`)
+        if !zmenene.is_empty() {
+            let (_, _, pod_menu) = self.obsah_pod_menu.as_mut()?;
+            for (_, x0, y0, p) in &zmenene {
+                let pod = (za - x0).min(p.sirka);
+                for y in 0..p.vyska {
+                    let i = (y0 + y) * za + x0;
+                    pod_menu[i..i + pod].copy_from_slice(&p.body[y * p.sirka..y * p.sirka + pod]);
+                }
+            }
+            let mut kr = self.kreslic.take()?;
+            self.menu.kresli_na(&mut kr, v);
+            for (r, ..) in zmenene {
+                vysledok.push(orchidea_tv::kreslenie::vyrez(&kr, r));
+            }
+            self.kreslic = Some(kr);
+        }
+        self.dovod_celeho.set(None);
         // H62: výrezy aj do obrazu na televízore – ten potom zodpovedá aktuálnej verzii obrazovky
         if self.obraz_meta.is_some() {
             for (r, p) in &vysledok {
@@ -4158,8 +4949,12 @@ impl RelaciaS3 {
         }
     }
 
-    /// Koniec relácie – späť na Domov TV; iný príkaz ukončí otázky párovania vo vlákne.
+    /// Koniec relácie – späť na Domov TV; iný príkaz ukončí otázky párovania vo vlákne. H71: obrazovka domova
+    /// (a jej obraz) ostane pre ďalšie otvorenie ([`RelaciaS3::odloz`]).
     fn zavri(&mut self, v: &mut VysledokS3) {
+        self.odlozeny = self.odloz_domov();
+        self.obnova_domova = false;
+        self.otvorenie_z_pamate = None;
         self.obrazovka = ObrazovkaS3::Ziadna;
         self.spat.clear();
         self.hladanie = None;
@@ -4354,7 +5149,17 @@ impl RelaciaS3 {
                     || v.prikazy
                         .iter()
                         .any(|p| matches!(p, PrikazS3::Polozky(_) | PrikazS3::PolozkyZoznamu { .. }));
-                v.krok = if strana { KrokS3::Kresli } else { KrokS3::KresliOblast { casti } };
+                // H71: posun radov (oblasť cez celú obrazovku) – rovno celé kreslenie: výrez celej obrazovky by sa
+                // nakreslil a pri inom obsahu pod pásom menu zahodil (na 02 tak dvakrát celé kreslenie)
+                let cela = casti.iter().any(|c| c.x <= 0.0 && c.y <= 0.0 && c.w >= 1920.0 && c.h >= 1080.0);
+                self.dovod_celeho.set(if strana {
+                    Some("S3, celé – nová strana")
+                } else if cela {
+                    Some("S3, celé – posun radov")
+                } else {
+                    None
+                });
+                v.krok = if strana || cela { KrokS3::Kresli } else { KrokS3::KresliOblast { casti } };
                 return v;
             }
         }
@@ -4538,6 +5343,26 @@ impl RelaciaS3 {
 
     /// Správa z vlákna S3.
     pub fn sprava(&mut self, s: SpravaS3) -> VysledokS3 {
+        // H71: správa bez kreslenia (obnova domova bez zmeny, stav, obrázok mimo obrazovky) obraz na TV nezmenila,
+        // hoci obrazovka zmenila verziu (žiadosti o obrázky) – obraz platí ďalej (ako pri klávese – H62); inak by
+        // sa pri zatvorení neodložil a ďalšie otvorenie S3 by kreslilo celú obrazovku
+        let pred = self.verzia_obrazovky();
+        let druh = std::mem::discriminant(&self.obrazovka);
+        let zasobnik = self.spat.len();
+        let v = self.sprava_obrazovky(s);
+        let teraz = self.verzia_obrazovky();
+        if v.krok == KrokS3::Nic
+            && druh == std::mem::discriminant(&self.obrazovka)
+            && zasobnik == self.spat.len()
+            && let (Some(meta), Some(pred), Some(teraz)) = (self.obraz_meta.as_mut(), pred, teraz)
+            && meta.0 == pred
+        {
+            meta.0 = teraz;
+        }
+        v
+    }
+
+    fn sprava_obrazovky(&mut self, s: SpravaS3) -> VysledokS3 {
         self.navrat = None;
         let mut v = VysledokS3::nic();
         // H57: obsah sa mohol zmeniť (plagát, údaje) – aj keď hostiteľ kreslenie odloží (plagáty), pás menu z pamäte
@@ -4545,6 +5370,7 @@ impl RelaciaS3 {
         self.pas_menu = None;
         match s {
             SpravaS3::Stav { server: false, .. } => {
+                self.obnova_domova = false;
                 // R436: bez adresy → zadanie adresy (server vlastníka používa HTTPS – predvyplnené)
                 if !matches!(self.obrazovka, ObrazovkaS3::Adresa(_)) {
                     v.zaznam.push("S3: server nie je zadaný – zadanie adresy".into());
@@ -4564,6 +5390,7 @@ impl RelaciaS3 {
                 }
             }
             SpravaS3::Stav { server: true, sparovane: false } => {
+                self.obnova_domova = false;
                 if !matches!(self.obrazovka, ObrazovkaS3::Parovanie(_)) {
                     let (o, a) = orchidea_tv::s3::ObrazovkaParovania::nova(self.stupnica);
                     self.spat.clear();
@@ -4579,6 +5406,9 @@ impl RelaciaS3 {
                 ) {
                     let ciel = if self.na_nastavenia { PrikazS3::Nastavenia } else { PrikazS3::Domov };
                     v.prikazy.extend([PrikazS3::Profil, ciel]);
+                } else if std::mem::take(&mut self.obnova_domova) {
+                    // H71: domov z pamäte je na TV – obnova zo servera na pozadí
+                    v.prikazy.extend([PrikazS3::Profil, PrikazS3::Domov]);
                 }
             }
             SpravaS3::Parovanie(u) => {
@@ -4595,12 +5425,35 @@ impl RelaciaS3 {
             }
             SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(d)) => {
                 match &mut self.obrazovka {
+                    // H71: obnova (domov z pamäte, po filme) – nič, len zmenené karty, alebo celá obrazovka
                     ObrazovkaS3::Domov(dm) => {
-                        let a = dm.udalost(orchidea_tv::s3::UdalostDomovaS3::Udaje(d));
-                        self.akcia(a, &mut v);
+                        let a = dm.obnov_udaje(*d);
+                        let zmien = dm.zmien_pri_obnove();
+                        match a {
+                            orchidea_tv::s3::AkciaS3::Prekresli(oblast) => {
+                                let c = dm.casti_prekreslenia();
+                                let casti = if c.is_empty() { vec![oblast] } else { c.to_vec() };
+                                v.krok = if casti.iter().any(|c| c.w >= 1920.0 && c.h >= 1080.0) {
+                                    KrokS3::Kresli
+                                } else {
+                                    KrokS3::KresliOblast { casti }
+                                };
+                            }
+                            a => self.akcia(a, &mut v),
+                        }
+                        self.riadok_obnovy(Ok(zmien), &mut v);
                     }
-                    // domov je dole v zásobníku (knižnica, detail) – nevytvárať nový
-                    _ if self.spat.iter().any(|o| matches!(o, ObrazovkaS3::Domov(_))) => {}
+                    // domov je dole v zásobníku (knižnica, detail) – nevytvárať nový; H71: údaje doň (obraz pri
+                    // návrate podľa verzie – zmena = nové kreslenie)
+                    _ if self.spat.iter().any(|o| matches!(o, ObrazovkaS3::Domov(_))) => {
+                        if let Some(ObrazovkaS3::Domov(dm)) =
+                            self.spat.iter_mut().find(|o| matches!(o, ObrazovkaS3::Domov(_)))
+                        {
+                            let _ = dm.obnov_udaje(*d);
+                            let zmien = dm.zmien_pri_obnove();
+                            self.riadok_obnovy(Ok(zmien), &mut v);
+                        }
+                    }
                     _ => {
                         v.zaznam.push(format!("S3: domov servera – položiek {}", d.polozky.len()));
                         self.spat.clear();
@@ -4694,24 +5547,30 @@ impl RelaciaS3 {
             SpravaS3::Obrazok(id, p) => {
                 // H42: prišiel – zo zoznamu poslaného vláknu (ďalší zoznam sa tak pošle len pri skutočnej zmene)
                 self.poslane_obrazky.retain(|z| z.id != id);
-                let a = match &mut self.obrazovka {
-                    ObrazovkaS3::Domov(dm) => dm.udalost(orchidea_tv::s3::UdalostDomovaS3::Obrazok(id, p)),
-                    ObrazovkaS3::Kniznica(kn) => kn.udalost(orchidea_tv::s3::UdalostKniznice::Obrazok(id, p)),
-                    ObrazovkaS3::Detail(detail) => {
-                        detail.udalost(orchidea_tv::s3::UdalostDetailuS3::Obrazok(id, p))
+                let (a, s_vyrezmi) = match &mut self.obrazovka {
+                    ObrazovkaS3::Domov(dm) => {
+                        (dm.udalost(orchidea_tv::s3::UdalostDomovaS3::Obrazok(id, p)), true)
                     }
-                    _ => orchidea_tv::s3::AkciaS3::Nic,
+                    ObrazovkaS3::Kniznica(kn) => {
+                        (kn.udalost(orchidea_tv::s3::UdalostKniznice::Obrazok(id, p)), true)
+                    }
+                    ObrazovkaS3::Detail(detail) => {
+                        (detail.udalost(orchidea_tv::s3::UdalostDetailuS3::Obrazok(id, p)), false)
+                    }
+                    _ => (orchidea_tv::s3::AkciaS3::Nic, false),
                 };
                 match a {
-                    // H72 (A): plagát domova a knižnice mení len svoju kartu – výrez (H57-3), nie celé kreslenie
-                    // (meranie H72 na x86: celé 30 ms, karta 0,7 ms; 02 celé 150–210 ms)
-                    orchidea_tv::s3::AkciaS3::Prekresli(o)
-                        if matches!(self.obrazovka, ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_)) =>
-                    {
-                        v.krok = KrokS3::KresliOblast { casti: vec![o] };
+                    // H72 (A) + H71: plagát domova a knižnice mení len svoju kartu – výrez (H57-3), nie celé kreslenie
+                    // (meranie H72 na x86: celé 30 ms, karta 0,7 ms; 02 celé 150–210 ms); karta mimo obrazovky – nič
+                    orchidea_tv::s3::AkciaS3::Prekresli(oblast) if s_vyrezmi => {
+                        if let Some(c) = na_obrazovke(&oblast) {
+                            v.krok = KrokS3::KresliOblast { casti: vec![c] };
+                        }
                     }
                     a => self.akcia(a, &mut v),
                 }
+                // H71: obrázok bez kreslenia (karta mimo obrazovky, položka mimo radov) – obraz platí ďalej
+                // ([`RelaciaS3::sprava`])
             }
             SpravaS3::Zaznam(z) => v.zaznam.push(z),
             // patrí Domovu (dlaždica) – relácia nič
@@ -4729,6 +5588,10 @@ impl RelaciaS3 {
             SpravaS3::AdresaPrehravaca(_) => {}
             SpravaS3::Chyba { operacia, druh } => {
                 v.zaznam.push(format!("S3: {operacia} – chyba ({druh})"));
+                // H71: obnova domova ukázaného z pamäte zlyhala – obrazovka z pamäte ostáva
+                if operacia == "domov" {
+                    self.riadok_obnovy(Err(druh), &mut v);
+                }
                 if operacia == "prehrať" {
                     self.film = None;
                 }
@@ -5150,7 +6013,7 @@ pub fn skuska(argumenty: &[String]) -> i32 {
 
 /// Poradové číslo platného slotu (skúška).
 fn citaj_jeden(p: &Path) -> Option<u64> {
-    rozober_slot(&fs::read(p).ok()?).map(|s| s.0)
+    rozober_slot(&fs::read(p).ok()?, NAJVIAC_UDAJOV).map(|s| s.0)
 }
 
 #[cfg(test)]
@@ -5192,19 +6055,19 @@ mod skusky {
     #[test]
     fn slot_kodovanie() {
         let s = zakoduj_slot(7, b"abc");
-        assert_eq!(rozober_slot(&s), Some((7, b"abc".to_vec())));
-        assert_eq!(rozober_slot(&zakoduj_slot(1, b"")), Some((1, Vec::new())));
+        assert_eq!(rozober_slot(&s, NAJVIAC_UDAJOV), Some((7, b"abc".to_vec())));
+        assert_eq!(rozober_slot(&zakoduj_slot(1, b""), NAJVIAC_UDAJOV), Some((1, Vec::new())));
         // poškodenie: každý bajt, skrátenie, predĺženie, cudzí súbor
         for i in 0..s.len() {
             let mut z = s.clone();
             z[i] ^= 0x40;
-            assert_eq!(rozober_slot(&z), None, "bajt {i}");
+            assert_eq!(rozober_slot(&z, NAJVIAC_UDAJOV), None, "bajt {i}");
         }
-        assert_eq!(rozober_slot(&s[..s.len() - 1]), None);
+        assert_eq!(rozober_slot(&s[..s.len() - 1], NAJVIAC_UDAJOV), None);
         let mut dlhy = s.clone();
         dlhy.push(0);
-        assert_eq!(rozober_slot(&dlhy), None);
-        assert_eq!(rozober_slot(b"{\"access_token\":\"x\"}"), None);
+        assert_eq!(rozober_slot(&dlhy, NAJVIAC_UDAJOV), None);
+        assert_eq!(rozober_slot(b"{\"access_token\":\"x\"}", NAJVIAC_UDAJOV), None);
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926, "CRC-32 kontrolná hodnota");
     }
 
@@ -6166,11 +7029,11 @@ mod skusky {
         assert!(matches!(dalsia(), SpravaS3::Parovanie(U::Stav(lyra_s3::StavParovania::Schvalene(_)))));
         assert_eq!(dalsia(), SpravaS3::Stav { server: true, sparovane: true });
         assert_eq!(otazok.load(std::sync::atomic::Ordering::SeqCst), 2);
-        // profil raz, potom nezmenený
+        // profil raz (riadok s časom), potom deň z pamäte vlákna – nič (H71: bez V4L2, karty a správy)
         tx.send(PrikazS3::Profil).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.starts_with("S3: profil schopností overený za")));
         assert_eq!(dalsia(), SpravaS3::Profil(true));
         tx.send(PrikazS3::Profil).unwrap();
-        assert_eq!(dalsia(), SpravaS3::Profil(false));
         // domov a plagát pre DomovS3; najprv diagnostika blokov (bez názvov a hodnôt)
         tx.send(PrikazS3::Domov).unwrap();
         assert!(
@@ -6178,6 +7041,18 @@ mod skusky {
         );
         match dalsia() {
             SpravaS3::Domov(D::Udaje(d)) => assert!(d.polozky.contains_key("m1")),
+            x => panic!("{x:?}"),
+        }
+        // H71: rozpis času a domov na karte (prvý raz – zmena)
+        match dalsia() {
+            SpravaS3::Zaznam(z) => {
+                assert!(
+                    z.starts_with("S3: domov – ")
+                        && z.contains("obsah zmenený")
+                        && z.contains("karta zapísaný"),
+                    "{z}"
+                )
+            }
             x => panic!("{x:?}"),
         }
         let z = orchidea_tv::s3::ZiadostObrazka {
@@ -6790,7 +7665,12 @@ mod skusky {
                     }
                 };
             let mut s_castami = 0;
-            for kl in [Kluc::Vpravo, Kluc::Vpravo, Kluc::Dole, Kluc::Vpravo, Kluc::Hore, Kluc::Vpravo] {
+            // H71: aj posun radu doprava (obsah pod pásom menu sa mení) – časti s menu, nie celé kreslenie
+            let mut klavesy =
+                vec![Kluc::Vpravo, Kluc::Vpravo, Kluc::Dole, Kluc::Vpravo, Kluc::Hore, Kluc::Vpravo];
+            klavesy.extend([Kluc::Vpravo; 9]);
+            klavesy.extend([Kluc::Vlavo; 9]);
+            for kl in klavesy {
                 let krok = r.kluc(kl).krok;
                 assert_eq!(vzor.kluc(kl).krok, krok, "{meno} {kl:?}");
                 match krok {
@@ -6800,7 +7680,7 @@ mod skusky {
                             s_castami += 1;
                             prenes(&mut tv, &c);
                         }
-                        None => tv = r.kresli(&v).unwrap().p.body,
+                        None => panic!("{meno} {kl:?}: celé kreslenie ({:?})", r.vezmi_dovod_celeho()),
                     },
                     KrokS3::Kresli => tv = r.kresli(&v).unwrap().p.body,
                     x => panic!("{meno} {kl:?}: {x:?}"),
@@ -6809,7 +7689,7 @@ mod skusky {
                 let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
                 assert_eq!(rozdiel, 0, "{meno} {kl:?}: {rozdiel} bodov iných ako celé kreslenie");
             }
-            assert!(s_castami >= 3, "{meno}: krokov len s časťami {s_castami}");
+            assert!(s_castami >= 20, "{meno}: krokov len s časťami {s_castami}");
             // dva kroky naraz (podržaná šípka) – časti oboch klávesov; aj od prvej karty (tieň pod menu → celé)
             for zaciatok in [false, true] {
                 if zaciatok {
@@ -8356,5 +9236,488 @@ mod skusky {
             let _ = r.kresli_casti(&v, &[karta]);
         });
         println!("knižnica 1080p: celé kreslenie {cele:?}, výrez jednej karty {vyrez:?} ({karta:?})");
+    }
+
+    // ------------------------------------------------------------------------------------------------------- H71
+
+    /// H71: domov ako u vlastníka (denník 7. 12.: blokov 5 (row 5), s kartami 5, položiek 278) – popis deja,
+    /// podpísané adresy plagátov (`podpis` – server ho môže meniť pri každej odpovedi), `nazov0` = názov `m0`.
+    fn domov_vlastnika(podpis: &str, nazov0: &str) -> String {
+        let n = 278;
+        let polozky: Vec<String> = (0..n)
+            .map(|i| {
+                let nazov = if i == 0 { nazov0.to_string() } else { format!("Film číslo {i}") };
+                format!(
+                    r#""m{i}":{{"id":"m{i}","kind":"movie","title":"{nazov}","year":{},"rating":7.{},
+                    "overview":"Dej filmu {i}: meteorologička na odľahlej stanici za polárnym kruhom zachytí signál, ktorý tam nemá čo robiť. Kým príde jar, musí zistiť, kto ho vysiela.",
+                    "images":{{"poster":"/api/v1/images/p{i}?uid=u1&exp=4102444800&sig={podpis}",
+                               "backdrop":"/api/v1/images/b{i}?uid=u1&exp=4102444800&sig={podpis}"}},
+                    "user_data":{{"progress":0.25,"position_ms":600000}}}}"#,
+                    2000 + i % 25,
+                    i % 10
+                )
+            })
+            .collect();
+        let bloky: Vec<String> = (0..5)
+            .map(|b| {
+                let ids: Vec<String> = (b * 56..((b + 1) * 56).min(n)).map(|i| format!("\"m{i}\"")).collect();
+                format!(
+                    r#"{{"id":"b{b}","type":"row","title":"Rad {b}","layout":"poster","item_ids":[{}]}}"#,
+                    ids.join(",")
+                )
+            })
+            .collect();
+        format!(r#"{{"version":"1","blocks":[{}],"items":{{{}}}}}"#, bloky.join(","), polozky.join(","))
+    }
+
+    /// H71: skúšobný server – domov s oneskorením (`GET /home` čaká `oneskorenie_ms`), profil, obrázky; zapisuje
+    /// požiadavky.
+    struct ServerH71 {
+        domov: std::sync::Arc<std::sync::Mutex<String>>,
+        oneskorenie_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        log: Ziadosti,
+    }
+
+    impl lyra_s3::Prenos for ServerH71 {
+        fn posli(
+            &mut self,
+            metoda: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            telo: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            let t = String::from_utf8_lossy(telo.unwrap_or(&[])).into_owned();
+            self.log.lock().unwrap().push((format!("{metoda:?}"), url.cesta.clone(), t));
+            let (typ, data): (&str, Vec<u8>) = match url.cesta.as_str() {
+                "/api/v1/home" => {
+                    let ms = self.oneskorenie_ms.load(std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(ms));
+                    ("application/json", self.domov.lock().unwrap().clone().into_bytes())
+                }
+                c if c.starts_with("/api/v1/images/") => {
+                    ("image/png", orchidea_pismo::Platno::nove(40, 60, 0x10_20_30).png())
+                }
+                _ => ("application/json", b"{}".to_vec()),
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav: 200,
+                    dovod: "OK".into(),
+                    polia: vec![("content-type".into(), typ.into())],
+                },
+                telo: Box::new(io::Cursor::new(data)),
+            })
+        }
+    }
+
+    /// H71: druh správy vlákna pre skúšku (bez údajov).
+    fn druh_spravy(s: &SpravaS3) -> String {
+        match s {
+            SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(_)) => "domov".into(),
+            SpravaS3::Obrazok(..) => "obrázok".into(),
+            SpravaS3::Zaznam(z) => format!("záznam {z}"),
+            SpravaS3::Stav { .. } => "stav".into(),
+            SpravaS3::Profil(_) => "profil".into(),
+            SpravaS3::Chyba { operacia, druh } => format!("chyba {operacia} {druh}"),
+            _ => "iná".into(),
+        }
+    }
+
+    /// H71: hostiteľ v skúške (ako `vykonaj_s3`): príkazy kroku vláknu, kreslenie celé (obraz späť relácii) alebo
+    /// výrezy; správy vlákna relácii, kým `koniec` (druh správy) nie je pravda alebo neuplynie `najdlhsie`.
+    /// Vráti (druh správy, krok) a riadky záznamu.
+    fn h71_hostitel(
+        r: &mut RelaciaS3,
+        prvy: VysledokS3,
+        tx: &std::sync::mpsc::Sender<PrikazS3>,
+        rx: &std::sync::mpsc::Receiver<SpravaS3>,
+        koniec: impl Fn(&str) -> bool,
+        najdlhsie: Duration,
+    ) -> (Vec<(String, KrokS3)>, Vec<String>) {
+        let vz = vzhlad();
+        let mut kroky = Vec::new();
+        let mut zaznam = Vec::new();
+        let vykonaj = |r: &mut RelaciaS3, v: VysledokS3, zaznam: &mut Vec<String>| -> KrokS3 {
+            zaznam.extend(v.zaznam);
+            for p in v.prikazy {
+                let _ = tx.send(p);
+            }
+            match &v.krok {
+                KrokS3::Kresli | KrokS3::KresliMenu => {
+                    if let Some(k) = r.kresli(&vz) {
+                        r.vrat_kreslic(k);
+                    }
+                }
+                KrokS3::KresliOblast { casti } => {
+                    if r.kresli_casti(&vz, casti).is_none()
+                        && let Some(k) = r.kresli(&vz)
+                    {
+                        r.vrat_kreslic(k);
+                    }
+                }
+                _ => {}
+            }
+            v.krok
+        };
+        vykonaj(r, prvy, &mut zaznam);
+        let od = Instant::now();
+        while let Ok(s) = rx.recv_timeout(najdlhsie.saturating_sub(od.elapsed())) {
+            let druh = druh_spravy(&s);
+            let v = r.sprava(s);
+            let k = vykonaj(r, v, &mut zaznam);
+            let hotovo = koniec(&druh);
+            kroky.push((druh, k));
+            if hotovo {
+                break;
+            }
+        }
+        (kroky, zaznam)
+    }
+
+    /// **H71 – Server médií sa otvorí okamžite, zakaždým** (falošný server s oneskorením domova 3 s): pred H71
+    /// obraz až po údajoch (≥ 3 s); s H71 druhé a ďalšie otvorenie z pamäte < 100 ms (obrazovka s obrazom – len
+    /// prenos), obnova na pozadí – rovnaký obsah (nový podpis adries) nič nekreslí, zmenená karta len výrezy;
+    /// profil sa neposiela znova ani nepočíta; po reštarte procesu predohrev z karty a prvý obraz < 100 ms; na
+    /// karte žiadne tokeny, podpisy ani adresa servera; odhlásenie pamäť zmaže.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá vlákna ani dočasný priečinok")]
+    fn h71_otvorenie_z_pamate_bez_cakania() {
+        use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+        use std::sync::{Arc, Mutex};
+        let d = docasny("h71");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        let tokeny = Tokeny {
+            pristupovy: "PRISTUPOVY-TAJNY-71".into(),
+            obnovovaci: "OBNOVOVACI-TAJNY-71".into(),
+            plati_s: Some(900),
+            zariadenie: Some("zar-71".into()),
+            druh: Some("Bearer".into()),
+            obnova_odoslana: false,
+        };
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
+        let domov = Arc::new(Mutex::new(domov_vlastnika("PODPIS-TAJNY-1", "Prvý film")));
+        let oneskorenie = Arc::new(AtomicU64::new(3000));
+        let log: Ziadosti = Default::default();
+        let profilov = Arc::new(AtomicU32::new(0));
+        let spusti = |pamat: PamatDomovaS3| {
+            let (dm, o, l, pr) = (domov.clone(), oneskorenie.clone(), log.clone(), profilov.clone());
+            let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+                let server = ServerH71 { domov: dm.clone(), oneskorenie_ms: o.clone(), log: l.clone() };
+                lyra_s3::Klient::novy(adresa, Box::new(PrenosSMeranim { vnutri: server }), ulozenie)
+            });
+            let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+            let tx = spusti_vlakno_s_pamatou(
+                m.clone(),
+                Box::new(move |m: &Priecinok| {
+                    pr.fetch_add(1, Ordering::SeqCst);
+                    lyra_s3::Schopnosti::nove()
+                        .video("h264", 1920, 1080, 8)
+                        .max_bitrate(max_bitrate(m, strop_toku(TriedaDosky::Rpi3)))
+                }),
+                vytvor,
+                pamat,
+                Box::new(move |s| {
+                    let _ = stx.send(s);
+                }),
+            )
+            .unwrap();
+            (tx, srx)
+        };
+        // riadok rozpisu obnovy domova relácie (nie predohrevu) – posledná správa domova
+        let doma = |z: &str| z.starts_with("záznam S3: domov – ") && z.contains(" ms po údaje");
+        let zbytok = |srx: &std::sync::mpsc::Receiver<SpravaS3>| {
+            while srx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+        };
+        let st = stupnica();
+        let vz = vzhlad();
+        let pamat = PamatDomovaS3::default();
+        let (tx, srx) = spusti(pamat.clone());
+        let nic = |prikazy| VysledokS3 { krok: KrokS3::Nic, prikazy, zaznam: Vec::new() };
+
+        // (0) PRED H71: relácia bez pamäte – obraz domova až po stave, profile a domove zo servera
+        let t = Instant::now();
+        let (mut r, p) = RelaciaS3::nova(st, 1.0);
+        let (kroky, _) = h71_hostitel(&mut r, nic(p), &tx, &srx, |x| x == "domov", Duration::from_secs(20));
+        let pred = t.elapsed();
+        assert_eq!(kroky.last().map(|x| (x.0.as_str(), &x.1)), Some(("domov", &KrokS3::Kresli)), "{kroky:?}");
+        assert!(pred >= Duration::from_millis(3000), "{pred:?}");
+        let (_, z) = h71_hostitel(&mut r, nic(Vec::new()), &tx, &srx, doma, Duration::from_secs(20));
+        let rozpis = z.iter().find(|x| x.contains(" ms po údaje")).cloned().unwrap_or_default();
+        assert!(
+            rozpis.contains("požiadavky 1 po sebe (GET home 200)")
+                && rozpis.contains("obsah zmenený (278 položiek")
+                && rozpis.contains("karta zapísaný"),
+            "{rozpis}"
+        );
+        eprintln!("H71 pred: prvý obraz {} ms · {rozpis}", pred.as_millis());
+        // zatvoriť: obrazovka domova a jej obraz ostanú pre ďalšie otvorenie
+        let v = r.kluc(orchidea_tv::Kluc::Domov);
+        assert_eq!(v.krok, KrokS3::Zavriet);
+        let odlozeny = r.odloz();
+        assert!(odlozeny.as_ref().is_some_and(|o| o.obraz.is_some()), "{odlozeny:?}");
+        for p in v.prikazy {
+            tx.send(p).unwrap();
+        }
+        zbytok(&srx);
+
+        // (1) DRUHÉ OTVORENIE: obrazovka z minulého otvorenia s obrazom – kreslenie ho len vráti
+        *domov.lock().unwrap() = domov_vlastnika("PODPIS-TAJNY-2", "Prvý film");
+        let t = Instant::now();
+        let (mut r, v) = RelaciaS3::nova_z_pamate(st, 1.0, pamat.citaj(), odlozeny);
+        assert_eq!(v.krok, KrokS3::Kresli);
+        let k = r.kresli(&vz).expect("obraz");
+        let po_1 = t.elapsed();
+        r.vrat_kreslic(k);
+        // cieľ < 100 ms (tu 5 ms); hranica voľnejšia – ladiaci preklad na stroji s mnohými prekladmi naraz
+        assert!(po_1 < Duration::from_millis(1000), "druhé otvorenie {po_1:?}");
+        assert!(v.zaznam[0].contains("obrazovka z minulého otvorenia, obraz z pamäte"), "{:?}", v.zaznam);
+        assert!(r.kresli_sa());
+        // obnova na pozadí: stav → profil (deň z pamäte vlákna – nič) → domov po 3 s; nový podpis → nič nekresliť
+        let t = Instant::now();
+        let (kroky, z) = h71_hostitel(&mut r, nic(v.prikazy), &tx, &srx, doma, Duration::from_secs(20));
+        let obnova = t.elapsed();
+        let domov_krok: Vec<&KrokS3> = kroky.iter().filter(|x| x.0 == "domov").map(|x| &x.1).collect();
+        assert_eq!(domov_krok, [&KrokS3::Nic], "rovnaký obsah, iný podpis: {kroky:?}");
+        assert!(!kroky.iter().any(|x| x.0 == "profil"), "profil z pamäte vlákna – bez správy: {kroky:?}");
+        let rozpis = z.iter().find(|x| x.contains(" ms po údaje")).cloned().unwrap_or_default();
+        assert!(rozpis.contains("obsah nezmenený") && rozpis.contains("karta bez zmeny"), "{rozpis}");
+        assert!(
+            z.iter().any(|x| x.starts_with("S3: otvorenie z pamäte ? ms · obnova zo servera ")
+                && x.ends_with(" · zmien 0")),
+            "{z:?}"
+        );
+        eprintln!(
+            "H71 po (2. otvorenie): prvý obraz {} µs · obnova na pozadí {} ms · {rozpis}",
+            po_1.as_micros(),
+            obnova.as_millis()
+        );
+        let v = r.kluc(orchidea_tv::Kluc::Domov);
+        let odlozeny = r.odloz();
+        let obrazkov = kroky.iter().filter(|x| x.0 == "obrázok").count();
+        assert!(
+            odlozeny.as_ref().is_some_and(|o| o.obraz.is_some()),
+            "obraz po {obrazkov} obrázkoch: {kroky:?}"
+        );
+        for p in v.prikazy {
+            tx.send(p).unwrap();
+        }
+        zbytok(&srx);
+
+        // (2) ZMENA NA SERVERI: názov prvej karty – obraz z pamäte hneď, po obnove len výrezy zmenenej karty
+        *domov.lock().unwrap() = domov_vlastnika("PODPIS-TAJNY-3", "Celkom nový názov");
+        oneskorenie.store(300, Ordering::SeqCst);
+        let t = Instant::now();
+        let (mut r, v) = RelaciaS3::nova_z_pamate(st, 1.0, pamat.citaj(), odlozeny);
+        let k = r.kresli(&vz).expect("obraz");
+        let po_2 = t.elapsed();
+        r.vrat_kreslic(k);
+        r.otvorene_za(po_2.as_millis());
+        assert!(v.zaznam[0].contains("obraz z pamäte"), "obraz bez kreslenia: {:?}", v.zaznam);
+        assert!(po_2 < Duration::from_millis(1000), "tretie otvorenie {po_2:?}");
+        let (kroky, z) = h71_hostitel(&mut r, nic(v.prikazy), &tx, &srx, doma, Duration::from_secs(20));
+        let riadok = format!("S3: otvorenie z pamäte {} ms · obnova zo servera ", po_2.as_millis());
+        assert!(z.iter().any(|x| x.starts_with(&riadok) && x.ends_with(" · zmien 1")), "{z:?}");
+        let domov_krok: Vec<&KrokS3> = kroky.iter().filter(|x| x.0 == "domov").map(|x| &x.1).collect();
+        match domov_krok.as_slice() {
+            [KrokS3::KresliOblast { casti }] => {
+                let plocha: f32 = casti.iter().map(|c| c.w * c.h).sum();
+                assert!(plocha < 1920.0 * 1080.0 * 0.25, "len zmenená karta: {casti:?}");
+            }
+            x => panic!("zmena karty → výrezy: {x:?}"),
+        }
+        let profil_put = log.lock().unwrap().iter().filter(|x| x.1.ends_with("/capabilities")).count();
+        assert_eq!(
+            (profil_put, profilov.load(Ordering::SeqCst)),
+            (1, 1),
+            "profil raz – odoslaný aj počítaný"
+        );
+        let domov_get = log.lock().unwrap().iter().filter(|x| x.1 == "/api/v1/home").count();
+        assert_eq!(domov_get, 3, "domov raz za otvorenie (na pozadí)");
+        let v = r.kluc(orchidea_tv::Kluc::Domov);
+        for p in v.prikazy {
+            tx.send(p).unwrap();
+        }
+        zbytok(&srx);
+        drop(tx);
+
+        // (3) REŠTART PROCESU: nová pamäť a vlákno – predohrev z karty do RAM, prvé otvorenie z pamäte
+        let pamat = PamatDomovaS3::default();
+        let (tx, srx) = spusti(pamat.clone());
+        oneskorenie.store(3000, Ordering::SeqCst);
+        tx.send(PrikazS3::Predohrev).unwrap();
+        let karta = srx.recv_timeout(Duration::from_secs(10)).map(|s| druh_spravy(&s)).unwrap_or_default();
+        assert!(karta.starts_with("záznam S3: predohrev – domov z karty do RAM (278 položiek)"), "{karta}");
+        let u = pamat.citaj().expect("domov z karty v RAM");
+        assert_eq!(u.zdroj, ZdrojDomova::Karta);
+        assert_eq!(u.domov.polozky["m0"].nazov, "Celkom nový názov");
+        let t = Instant::now();
+        let (mut r, v) = RelaciaS3::nova_z_pamate(st, 1.0, pamat.citaj(), None);
+        let k = r.kresli(&vz).expect("obraz");
+        let po_3 = t.elapsed();
+        r.vrat_kreslic(k);
+        assert!(v.zaznam[0].contains("domov z pamäte (karta"), "{:?}", v.zaznam);
+        eprintln!(
+            "H71 po (po reštarte z karty): prvý obraz {} ms (DomovS3 a celé kreslenie)",
+            po_3.as_millis()
+        );
+        // celé kreslenie (ladiaci preklad) – nečaká na server (3 s)
+        assert!(po_3 < Duration::from_millis(3000), "po reštarte z karty {po_3:?}");
+        // predohrev ide aj na server (chladno, spárované) – relácia potom ešte raz; profil sa po reštarte počíta
+        // raz, ale neposiela (karta ho pozná)
+        let (_, z) = h71_hostitel(&mut r, nic(v.prikazy), &tx, &srx, doma, Duration::from_secs(20));
+        assert!(z.iter().any(|x| x.starts_with("S3: domov (predohrev) – ")), "{z:?}");
+        zbytok(&srx);
+        let profil_put = log.lock().unwrap().iter().filter(|x| x.1.ends_with("/capabilities")).count();
+        assert_eq!(profil_put, 1, "profil nezmenený – neposiela sa");
+        // na karte len obsah domova – bez tokenov, podpisov a adresy servera
+        for i in [1, 2] {
+            let b = fs::read(d.join(format!("{DOMOV}-{i}"))).unwrap_or_default();
+            let t = String::from_utf8_lossy(&b);
+            for tajne in ["TAJNY", "sig=", "uid=", "10.0.0.5", "Bearer"] {
+                assert!(!t.contains(tajne), "domov-{i} obsahuje {tajne}");
+            }
+        }
+        assert!(nacitaj_domov(&m).unwrap().is_some());
+        // (4) odhlásenie – domov preč z RAM aj z karty
+        tx.send(PrikazS3::Odhlas).unwrap();
+        let (kroky, _) =
+            h71_hostitel(&mut r, nic(Vec::new()), &tx, &srx, |x| x == "stav", Duration::from_secs(10));
+        assert_eq!(kroky.last().map(|x| x.0.as_str()), Some("stav"));
+        assert!(pamat.citaj().is_none() && nacitaj_domov(&m).unwrap().is_none());
+        drop(tx);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// H71 (pohyby v S3): posun radov domova kreslí rovno celú obrazovku (nie výrez celej obrazovky, ktorý by sa
+    /// pri inom obsahu pod pásom menu zahodil a kreslil znova) a dôvod ide hostiteľovi do merania odozvy; pohyb
+    /// v rade bez posunu ostáva výrez.
+    #[test]
+    fn h71_posun_radov_rovno_cele() {
+        let d = lyra_s3::typy::rozober_domov(domov_vlastnika("x", "Prvý film").as_bytes()).unwrap();
+        let u = UlozenyDomov { domov: d, obsah: 0, od: Instant::now(), zdroj: ZdrojDomova::Karta };
+        let vz = vzhlad();
+        let (mut r, v) = RelaciaS3::nova_z_pamate(stupnica(), 1.0, Some(u), None);
+        assert_eq!(v.krok, KrokS3::Kresli);
+        let k = r.kresli(&vz).expect("obraz");
+        r.vrat_kreslic(k);
+        let v = r.kluc(orchidea_tv::Kluc::Vpravo);
+        assert!(matches!(v.krok, KrokS3::KresliOblast { .. }), "{:?}", v.krok);
+        assert_eq!(r.vezmi_dovod_celeho(), None, "pohyb v rade bez posunu – výrez");
+        let mut posun = false;
+        for _ in 0..5 {
+            let v = r.kluc(orchidea_tv::Kluc::Dole);
+            if v.krok == KrokS3::Nic {
+                break;
+            }
+            if v.krok == KrokS3::Kresli {
+                assert_eq!(r.vezmi_dovod_celeho(), Some("S3, celé – posun radov"));
+                assert_eq!(r.vezmi_dovod_celeho(), None, "dôvod len raz");
+                posun = true;
+                let k = r.kresli(&vz).expect("obraz");
+                r.vrat_kreslic(k);
+            } else {
+                assert!(matches!(v.krok, KrokS3::KresliOblast { .. }), "{:?}", v.krok);
+            }
+        }
+        assert!(posun, "5 radov sa na obrazovku nezmestí – aspoň jeden posun");
+    }
+
+    /// H71: rozpis času cez skutočnú sieť (vlastný server HTTP/1.1 na 127.0.0.1 s trvalým spojením): druhá
+    /// požiadavka domova ide po tom istom spojení z bazéna (H54 – bez nového TCP, pri `https://` bez novej výmeny
+    /// TLS); rozpis len čísla a druh cesty.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h71_rozpis_a_spojenie_z_bazena() {
+        use std::io::{BufRead, BufReader};
+        let telo = domov_vlastnika("p", "Prvý film");
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let prijatych = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let p2 = prijatych.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(s) = s else { continue };
+                p2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let telo = telo.clone();
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let mut s = s;
+                    loop {
+                        let mut riadok = String::new();
+                        loop {
+                            riadok.clear();
+                            if r.read_line(&mut riadok).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if riadok.trim().is_empty() {
+                                break;
+                            }
+                        }
+                        let h = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                            telo.len()
+                        );
+                        if s.write_all(h.as_bytes()).and_then(|_| s.write_all(telo.as_bytes())).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let mut k = klient_siete(
+            &format!("http://127.0.0.1:{port}"),
+            None,
+            Box::new(lyra_s3::PametTokenov::s_tokenmi(Tokeny {
+                pristupovy: "a".into(),
+                obnovovaci: "r".into(),
+                plati_s: None,
+                zariadenie: Some("z".into()),
+                druh: None,
+                obnova_odoslana: false,
+            })),
+        )
+        .unwrap();
+        let _ = vezmi_merania();
+        let (b, _) = k.domov_podmienene(None).unwrap().unwrap();
+        let t = Instant::now();
+        let d = lyra_s3::typy::rozober_domov(&b).unwrap();
+        let json = t.elapsed();
+        let (m1, p1) = vezmi_merania();
+        let t = Instant::now();
+        let (obsah_zapis, _) = domov_na_ulozenie(&d);
+        let odtlacok = t.elapsed();
+        k.domov_podmienene(None).unwrap().unwrap();
+        let (m2, p2) = vezmi_merania();
+        assert_eq!(
+            (m1.len(), m1[0].co.as_str(), m1[0].stav, m1[0].nove),
+            (1, "GET home", 200, true),
+            "{m1:?}"
+        );
+        assert_eq!((m2.len(), m2[0].nove), (1, false), "druhá požiadavka po tom istom spojení: {m2:?}");
+        assert!(m2[0].tcp.is_zero() && m2[0].tls.is_zero());
+        assert_eq!(prijatych.load(std::sync::atomic::Ordering::SeqCst), 1, "jedno spojenie TCP");
+        assert_eq!(p1.1, b.len() as u64);
+        let r1 = text_rozpisu(&m1, p1);
+        let r2 = text_rozpisu(&m2, p2);
+        assert!(
+            r1.contains("spojenia nové 1, znova 0") && r2.contains("spojenia nové 0, znova 1"),
+            "{r1} | {r2}"
+        );
+        assert!(!r1.contains("127.0.0.1") && !r1.contains(&port.to_string()), "{r1}");
+        eprintln!(
+            "H71 rozpis (x86, 127.0.0.1, {} kB, {} položiek): 1. {r1} · 2. {r2} · JSON {} ms · odtlačok a zápis {} ms ({} kB)",
+            b.len() / 1024,
+            d.polozky.len(),
+            json.as_millis(),
+            odtlacok.as_millis(),
+            obsah_zapis.len() / 1024
+        );
+        assert_eq!(druh_cesty("/api/v1/items/m1/children?x=1"), "items");
+        assert_eq!(druh_cesty("/api/v1/auth/refresh"), "auth/refresh");
+        assert_eq!(druh_cesty("/s3/api/v1/devices/zar-7/capabilities"), "devices");
+        assert_eq!(druh_cesty("/api/v1/X9/y"), "…");
+        assert!(chladne_na_predohrev(None, 70.0) && chladne_na_predohrev(Some(60.0), 70.0));
+        assert!(!chladne_na_predohrev(Some(67.5), 70.0));
     }
 }
