@@ -102,6 +102,35 @@ fn h98_media_kit_softverovy_h264() {
     }
 }
 
+/// H98 (CI so skúšobnými médiami `nastroje/skusobne_media.sh` – `SKLENIK_FILM_HEVC`, `SKLENIK_FILM_H264`: x265 a x264
+/// 640 × 360 23,976 snímok/s, 10 s, FLAC, kľúčový obraz každú sekundu): celý postup media_kit so softvérovým
+/// dekodérom (`lyra-dekoder=sw`) – rozmer, `hwdec-current=no`, posun, koniec, prehrávanie v reálnom čase.
+#[test]
+#[ignore]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn h98_film_softverovy_dekoder() {
+    for prem in ["SKLENIK_FILM_HEVC", "SKLENIK_FILM_H264"] {
+        let Ok(cesta) = std::env::var(prem) else { continue };
+        let v = spolocne::postup_s_volbami(
+            &api(),
+            &cesta,
+            10.0,
+            true,
+            &mut Softverove::nove(160, 90),
+            &[("lyra-dekoder", "sw")],
+        );
+        println!(
+            "{} hwdec-current={:?} rozmer={:?}",
+            riadok(&format!("h98-{prem}"), &v),
+            v.hwdec_current,
+            v.rozmer
+        );
+        assert_eq!(v.rozmer, (640, 360), "{prem}");
+        assert_eq!(v.hwdec_current.as_deref(), Some("no"), "{prem}");
+        assert!(v.snimok_pri_konci > 150, "{prem}: zobrazených snímok {}", v.snimok_pri_konci);
+    }
+}
+
 #[test]
 #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna (prehrávač beží vo vlákne)")]
 fn media_kit_samotny_zvuk() {
