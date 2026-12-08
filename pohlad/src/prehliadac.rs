@@ -207,6 +207,12 @@ pub enum Vstup {
         x: f32,
         y: f32,
     },
+    /// Pustenie ľavého tlačidla v bode (x, y). Ťahanie (posuvník, výber orezania) skončí hneď – nie až pri ďalšom
+    /// pohybe myši; jadro ho spracuje ako pohyb bez tlačidla v tom bode.
+    Pusti {
+        x: f32,
+        y: f32,
+    },
     /// Mierka prostredia (HiDPI): pixelov na bod rozhrania – 1 = 100 %, 1,5 = 150 %, 2 = 200 %. Ovládacie prvky
     /// sa kreslia v tejto mierke ostro, fotka vo fyzických pixeloch (priblíženie 100 % = 1 bod fotky na 1 pixel).
     Mierka(f32),
@@ -2557,6 +2563,11 @@ impl Prehliadac {
 
     /// Spracuje vstup; vráti, či treba prekresliť.
     pub fn vstup(&mut self, v: Vstup) -> bool {
+        // pustenie tlačidla = pohyb bez tlačidla v tom bode (skončí ťahanie, spustí plný výpočet po posuvníku)
+        let v = match v {
+            Vstup::Pusti { x, y } => Vstup::Mys { x, y },
+            v => v,
+        };
         // V2: živý náhľad posuvníka platí len počas ťahania – iný vstup (pustenie a pohyb, kláves, priblíženie…)
         // spustí plný výpočet (náhľad má upravené len úrovne pyramídy pre súčasnú mierku)
         if self.nahlad_tahu.is_some() && !matches!(v, Vstup::Tahaj { .. }) {
@@ -2611,8 +2622,8 @@ impl Prehliadac {
         let n = self.polozky.len();
         let povodny = self.aktualny;
         match v {
-            // mierku vybaví `vstup` skôr
-            Vstup::Znak(_) | Vstup::Mierka(_) => return false,
+            // mierku a pustenie (ako pohyb) vybaví `vstup` skôr
+            Vstup::Znak(_) | Vstup::Mierka(_) | Vstup::Pusti { .. } => return false,
             Vstup::Otvor(c) => {
                 self.predosle = None;
                 self.zaznamy_vysledkov.clear();
@@ -3030,7 +3041,13 @@ impl Prehliadac {
                 }
                 return false;
             }
-            Vstup::Tahaj { .. } | Vstup::Delic { .. } | Vstup::Posun { .. } | Vstup::Tik => return false,
+            Vstup::Tahaj { .. }
+            | Vstup::Delic { .. }
+            | Vstup::Posun { .. }
+            | Vstup::Tik
+            | Vstup::Pusti { .. } => {
+                return false;
+            }
         }
         if (self.aktualny, self.prvy_riadok) == povodny {
             return false;
@@ -3962,8 +3979,9 @@ mod skusky_mierky {
                 }
                 _ => assert!(pestrost(&nahlad) > pestrost(&pred), "mierka {m}: náhľad je hneď sýtejší"),
             }
-            // pustenie: pohyb bez tlačidla → plný výpočet, kým nepríde, ostáva náhľad
-            p.vstup(Vstup::Mys { x: x1, y });
+            // pustenie tlačidla → plný výpočet hneď (nie až pri ďalšom pohybe myši), kým nepríde, ostáva náhľad
+            p.vstup(Vstup::Pusti { x: x1, y });
+            assert!(p.tah_posuvnika.is_none(), "mierka {m}: ťahanie skončilo pustením");
             assert!(
                 p.cakajuce.iter().any(|z| matches!(z, Ziadost::Uprav(..))),
                 "mierka {m}: plný výpočet po pustení"

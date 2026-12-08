@@ -734,7 +734,13 @@ unsafe fn spracuj_spravu(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
             unsafe { ReleaseCapture() };
+            let (x, y) = xy(lp);
             s_stavom(|s| {
+                // ľavé: ťahanie (posuvník, výber orezania) skončí hneď pri pustení, nie až pri ďalšom pohybe myši
+                if m == WM_LBUTTONUP && s.tahanie.take().is_some() {
+                    let (bx, by) = (body(s, x), body(s, y));
+                    vstup(s, Vstup::Pusti { x: bx, y: by });
+                }
                 s.tahanie = None;
                 s.delenie = false;
                 s.posun = None;

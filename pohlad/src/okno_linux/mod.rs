@@ -868,6 +868,10 @@ impl Okno {
                 self.serial = serial;
                 let (x, y) = self.mys;
                 if stav == 0 {
+                    // ľavé: ťahanie (posuvník, výber orezania) skončí hneď pri pustení, nie až pri ďalšom pohybe
+                    if tlacidlo == BTN_LAVE && self.tahanie.take().is_some() {
+                        self.vstup(Vstup::Pusti { x: x as f32, y: (y - lista) as f32 });
+                    }
                     self.tahanie = None;
                     self.delenie = false;
                     self.posun = None;
