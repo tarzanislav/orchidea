@@ -275,19 +275,46 @@ fn tabulky() -> &'static (Vec<f32>, Vec<u8>) {
     })
 }
 
+/// `v.round()` pre v ≥ 0 bez volania `roundf` z knižnice (bit po bite rovnaké: v − trunc(v) je presné, polovica
+/// nahor ako `round`).
+#[inline]
+fn zaokruhli_nezaporne(v: f32) -> u32 {
+    let i = v as u32;
+    if v - i as f32 >= 0.5 { i + 1 } else { i }
+}
+
 fn polovica(w: usize, h: usize, d: &[[u8; 4]]) -> (usize, usize, Vec<[u8; 4]>) {
     let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
     let (dek, kod) = tabulky();
+    // krytie a / 255 tabuľkou (to isté delenie raz pre každú hodnotu)
+    static KRYTIE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let krytie = KRYTIE.get_or_init(|| std::array::from_fn(|a| a as f32 / 255.0));
+    let zakoduj = |l: f32| kod[zaokruhli_nezaporne(l.clamp(0.0, 1.0) * 4095.0) as usize];
     let mut v = vec![[0u8; 4]; nw * nh];
     paralel::pre_kusy(&mut v, nw, |y, riadok| {
         for (x, o) in riadok.iter_mut().enumerate() {
-            let body = [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)];
+            let (x0, y0) = (2 * x, 2 * y);
+            if x0 + 1 < w && y0 + 1 < h {
+                let (p, q, r, t) =
+                    (d[y0 * w + x0], d[y0 * w + x0 + 1], d[(y0 + 1) * w + x0], d[(y0 + 1) * w + x0 + 1]);
+                if p[3] & q[3] & r[3] & t[3] == 255 {
+                    // nepriehľadné (bežná fotka): a = 1 presne, s · 1 = s – to isté ako všeobecný výpočet
+                    for c in 0..3 {
+                        let s = ((dek[p[c] as usize] + dek[q[c] as usize]) + dek[r[c] as usize])
+                            + dek[t[c] as usize];
+                        o[c] = zakoduj(s / 4.0);
+                    }
+                    o[3] = 255;
+                    continue;
+                }
+            }
+            let body = [(x0, y0), (x0 + 1, y0), (x0, y0 + 1), (x0 + 1, y0 + 1)];
             let mut s = [0f32; 4];
             let mut n = 0.0;
             for (bx, by) in body {
                 if bx < w && by < h {
                     let p = d[by * w + bx];
-                    let a = p[3] as f32 / 255.0;
+                    let a = krytie[p[3] as usize];
                     for c in 0..3 {
                         s[c] += dek[p[c] as usize] * a;
                     }
@@ -298,9 +325,9 @@ fn polovica(w: usize, h: usize, d: &[[u8; 4]]) -> (usize, usize, Vec<[u8; 4]>) {
             let a = s[3] / n;
             for c in 0..3 {
                 let l = if s[3] > 0.0 { s[c] / s[3] } else { 0.0 };
-                o[c] = kod[(l.clamp(0.0, 1.0) * 4095.0).round() as usize];
+                o[c] = zakoduj(l);
             }
-            o[3] = (a * 255.0).round() as u8;
+            o[3] = zaokruhli_nezaporne(a * 255.0) as u8;
         }
     });
     (nw, nh, v)
@@ -5309,6 +5336,71 @@ mod skusky_mierky {
                 p.gpu = None;
             }
         }
+    }
+
+    /// Polovičné zmenšenie pyramídy (rýchla cesta pre nepriehľadné body, zaokrúhlenie bez `roundf`) dáva bit po bite
+    /// to isté ako pôvodný výpočet – nepárne rozmery, priehľadnosť, úplne priehľadné body.
+    #[test]
+    fn polovica_ako_povodna() {
+        fn povodna(w: usize, h: usize, d: &[[u8; 4]]) -> Vec<[u8; 4]> {
+            let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+            let (dek, kod) = tabulky();
+            let mut v = vec![[0u8; 4]; nw * nh];
+            for y in 0..nh {
+                for x in 0..nw {
+                    let o = &mut v[y * nw + x];
+                    let body =
+                        [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)];
+                    let mut s = [0f32; 4];
+                    let mut n = 0.0;
+                    for (bx, by) in body {
+                        if bx < w && by < h {
+                            let p = d[by * w + bx];
+                            let a = p[3] as f32 / 255.0;
+                            for c in 0..3 {
+                                s[c] += dek[p[c] as usize] * a;
+                            }
+                            s[3] += a;
+                            n += 1.0;
+                        }
+                    }
+                    let a = s[3] / n;
+                    for c in 0..3 {
+                        let l = if s[3] > 0.0 { s[c] / s[3] } else { 0.0 };
+                        o[c] = kod[(l.clamp(0.0, 1.0) * 4095.0).round() as usize];
+                    }
+                    o[3] = (a * 255.0).round() as u8;
+                }
+            }
+            v
+        }
+        let mut x: u32 = 12345;
+        let mut nahodne = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        for (w, h) in [(1, 1), (2, 2), (3, 5), (64, 48), (257, 129)] {
+            for druh in 0..3 {
+                let d: Vec<[u8; 4]> = (0..w * h)
+                    .map(|_| {
+                        let r = nahodne();
+                        let a = match druh {
+                            0 => 255,
+                            1 => [0u8, 1, 128, 254, 255][(r % 5) as usize],
+                            _ => (r >> 24) as u8,
+                        };
+                        [r as u8, (r >> 8) as u8, (r >> 16) as u8, a]
+                    })
+                    .collect();
+                assert_eq!(polovica(w, h, &d).2, povodna(w, h, &d), "{w} × {h}, druh {druh}");
+            }
+        }
+        // všetky hodnoty 0–255 v jednom obraze (každá úroveň jasu cez obe cesty)
+        let d: Vec<[u8; 4]> =
+            (0..256 * 4).map(|i| [(i % 256) as u8, (i / 4 % 256) as u8, (i * 7 % 256) as u8, 255]).collect();
+        assert_eq!(polovica(64, 16, &d).2, povodna(64, 16, &d));
     }
 
     /// Kurzor pri orezaní (plán V1 – kurzory pri úchopoch): okraj vodorovne / zvisle, rohy šikmo, vnútri posun, mimo
