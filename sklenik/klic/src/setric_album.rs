@@ -37,7 +37,7 @@ pub const NAJVIAC_FOTIEK: usize = 5000;
 pub const NAJVIAC_HLBKA: usize = 8;
 /// Najväčší súbor fotky, ktorý sa číta.
 pub const NAJVIAC_BAJTOV: u64 = 48 << 20;
-/// Koľko chybných súborov po sebe sa skúsi pri jednej žiadosti o fotku.
+/// Koľko súborov sa najviac skúsi pri jednej žiadosti o fotku (chybné, posledná zobrazená).
 const POKUSOV: usize = 8;
 
 /// Limity dekodéra (ako plagáty – 50 Mpx).
@@ -343,7 +343,7 @@ pub enum PrikazAlbumu {
 pub enum SpravaAlbumu {
     /// ďalšia fotka
     Fotka(Box<FotkaAlbumu>),
-    /// na karte nie je žiadna fotka (alebo sa žiadna nedá prečítať) – Domov ukáže doterajší šetrič
+    /// na karte nie je žiadna fotka (alebo sa žiadna nedá prečítať) – Domov ukáže doterajší čierny obraz
     Ziadna,
 }
 
@@ -367,6 +367,8 @@ struct Vlakno {
     rozmer: (usize, usize),
     /// vždy len ďalšia fotka
     pripravena: Option<(FotkaAlbumu, Casy)>,
+    /// posledná pripravená fotka (index) – po chybnom súbore na konci kolobehu sa hneď nezopakuje
+    posledna: Option<usize>,
     stat: Statistika,
     posli: Box<dyn Fn(SpravaAlbumu) + Send>,
     zaznam: Box<dyn Fn(String) + Send>,
@@ -380,13 +382,18 @@ impl Vlakno {
 
     /// Pripraví ďalšiu fotku podľa poradia (chybný súbor = ďalší, najviac [`POKUSOV`]); len počty, nikdy mená.
     fn priprav(&mut self) -> Option<(FotkaAlbumu, Casy)> {
-        for _ in 0..POKUSOV.min(self.zoznam.fotky.len()) {
-            let i = self.poradie.dalsia(self.zoznam.fotky.len(), self.odtlacok)?;
+        let n = self.zoznam.fotky.len();
+        for _ in 0..POKUSOV.min(2 * n + 1) {
+            let i = self.poradie.dalsia(n, self.odtlacok)?;
+            if n > 1 && Some(i) == self.posledna {
+                continue;
+            }
             let t = Instant::now();
             let data = self.zdroj.citaj(&self.zoznam.fotky[i]);
             let citanie = t.elapsed();
             match data.ok().and_then(|d| priprav_fotku(&d, self.rozmer.0, self.rozmer.1)) {
                 Some((f, dekodovanie, zmensenie)) => {
+                    self.posledna = Some(i);
                     return Some((f, Casy { citanie, dekodovanie, zmensenie }));
                 }
                 None => self.stat.chybnych += 1,
@@ -420,7 +427,7 @@ impl Vlakno {
             Ok(z) => z,
             Err(e) => {
                 (self.zaznam)(format!(
-                    "TV šetrič: album – karta sa nedá čítať ({:?}) – Nočná orchidea",
+                    "TV šetrič: album – karta sa nedá čítať ({:?}) – čierny obraz",
                     e.kind()
                 ));
                 (self.posli)(SpravaAlbumu::Ziadna);
@@ -432,7 +439,7 @@ impl Vlakno {
         let n = self.zoznam.fotky.len();
         if n == 0 {
             (self.zaznam)(format!(
-                "TV šetrič: album – na karte nie je žiadna fotka ({PRIECINOK_ALBUMU}/) – Nočná orchidea"
+                "TV šetrič: album – na karte nie je žiadna fotka ({PRIECINOK_ALBUMU}/) – čierny obraz"
             ));
             (self.posli)(SpravaAlbumu::Ziadna);
             return;
@@ -463,7 +470,7 @@ impl Vlakno {
             }
             None => {
                 (self.zaznam)(format!(
-                    "{r} – žiadna sa nedá prečítať (chybné súbory {}) – Nočná orchidea",
+                    "{r} – žiadna sa nedá prečítať (chybné súbory {}) – čierny obraz",
                     self.stat.chybnych
                 ));
                 (self.posli)(SpravaAlbumu::Ziadna);
@@ -539,6 +546,7 @@ impl SluzbaAlbumu {
                 poradie: Poradie::nove(semienko),
                 rozmer: (1920, 1080),
                 pripravena: None,
+                posledna: None,
                 stat: Statistika::default(),
                 posli,
                 zaznam,
@@ -717,7 +725,7 @@ mod skusky {
     }
 
     /// Služba: prvá fotka hneď, ďalšia pripravená vopred, chybný súbor sa preskočí; v denníku len počty a časy –
-    /// **nikdy mená súborov**; v teple sa ďalšia fotka odloží; prázdny album = Nočná orchidea.
+    /// **nikdy mená súborov**; v teple sa ďalšia fotka odloží; prázdny album = čierny obraz.
     #[test]
     fn h89_sluzba_albumu_bez_mien_v_denniku() {
         let d = docasny("sluzba");
@@ -754,8 +762,10 @@ mod skusky {
             let f = fotka(&rx).expect("ďalšia fotka");
             rozmery.push((f.obraz.w, f.obraz.h));
         }
-        // obe dobré fotky (na šírku aj na výšku), poškodená sa preskočila – každá žiadosť dostala fotku
+        // obe dobré fotky (na šírku aj na výšku), poškodená sa preskočila – každá žiadosť dostala fotku a tá istá
+        // fotka nejde dvakrát po sebe (ani po poškodenej na konci kolobehu)
         assert!(rozmery.contains(&(320, 240)) && rozmery.contains(&(240, 320)), "{rozmery:?}");
+        assert!(rozmery.windows(2).all(|w| w[0] != w[1]), "{rozmery:?}");
         s.posli(PrikazAlbumu::Koniec);
         drop(s);
         std::thread::sleep(Duration::from_millis(200));
@@ -777,7 +787,7 @@ mod skusky {
         drop(s);
         std::thread::sleep(Duration::from_millis(200));
         assert!(denn.lock().unwrap().iter().any(|r| r.contains("odložené v teple 1")));
-        // prázdny album – Nočná orchidea
+        // prázdny album – čierny obraz ako doteraz
         let prazdny = docasny("prazdny");
         let (tx, rx) = mpsc::channel();
         let s = SluzbaAlbumu::spusti(

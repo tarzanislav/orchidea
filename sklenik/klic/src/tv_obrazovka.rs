@@ -4374,7 +4374,7 @@ impl AlbumDomova {
 /// H89: vlákno albumu (pri prvom šetriči) – karta tohto procesu, teplota a cieľ strážcu; fotky idú do kanála slučky.
 fn spusti_album(odosli: &mpsc::Sender<Vstup>) -> Option<crate::setric_album::SluzbaAlbumu> {
     let Some(karta) = pd::karta() else {
-        println!("TV šetrič: album – karta nedostupná – Nočná orchidea");
+        println!("TV šetrič: album – karta nedostupná – čierny obraz");
         return None;
     };
     let tx = odosli.clone();
