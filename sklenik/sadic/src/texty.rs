@@ -882,6 +882,31 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "zrušené – karta nie je úplná, zapíšte ju znova",
         "cancelled – the card is incomplete, write it again",
     ),
+    // nastavenie zariadenia (balík karty) – chyby z polí Meno, Wi-Fi a heslo
+    (
+        "jadro.meno_zariadenia",
+        "jméno zařízení: 1 až 32 znaků a–z, 0–9 a pomlčka (ne na začátku ani na konci)",
+        "meno zariadenia: 1 až 32 znakov a–z, 0–9 a pomlčka (nie na začiatku ani na konci)",
+        "device name: 1 to 32 characters a–z, 0–9 and hyphen (not at the start or the end)",
+    ),
+    (
+        "jadro.nazov_wifi",
+        "název Wi-Fi: 1 až 32 bajtů, bez nových řádků",
+        "názov Wi-Fi: 1 až 32 bajtov, bez nových riadkov",
+        "Wi-Fi name: 1 to 32 bytes, no line breaks",
+    ),
+    (
+        "jadro.heslo_bez_wifi",
+        "heslo Wi-Fi bez názvu sítě",
+        "heslo Wi-Fi bez názvu siete",
+        "Wi-Fi password without a network name",
+    ),
+    (
+        "jadro.heslo_wifi",
+        "heslo Wi-Fi (WPA2): 8 až 63 znaků ASCII",
+        "heslo Wi-Fi (WPA2): 8 až 63 znakov ASCII",
+        "Wi-Fi password (WPA2): 8 to 63 ASCII characters",
+    ),
     // vzory s {parametrami}: hodnota parametra sa preloží tiež (vnorený text jadra)
     (
         "jadro.overenie_zlyhalo",
@@ -938,6 +963,99 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "{subor} nie je obraz disku (dĺžka {dlzka} B)",
         "{subor} is not a disk image (length {dlzka} B)",
     ),
+    // výsledky rozšíreného režimu (napálenie, formátovanie, kontrola karty) – po riadkoch
+    (
+        "jadro.napalene",
+        "vypáleno bit po bitu a ověřeno – otisk BLAKE3 {odtlacok}",
+        "napálené bit po bite a overené – odtlačok BLAKE3 {odtlacok}",
+        "burned bit by bit and verified – BLAKE3 fingerprint {odtlacok}",
+    ),
+    (
+        "jadro.rozbalene",
+        "Rozbaleno: {pocet} ({velkost}) na {oddiely}, tabulka {schema}. Start přes UEFI (nabídka startu bývá na \
+         F12, F11, F8 nebo Esc).",
+        "Rozbalené: {pocet} ({velkost}) na {oddiely}, tabuľka {schema}. Štart cez UEFI (ponuka štartu býva na F12, \
+         F11, F8 alebo Esc).",
+        "Unpacked: {pocet} ({velkost}) to {oddiely}, partition table {schema}. Boots via UEFI (the boot menu is \
+         usually on F12, F11, F8 or Esc).",
+    ),
+    (
+        "jadro.naformatovane",
+        "Naformátováno: {zhrnutie}",
+        "Naformátované: {zhrnutie}",
+        "Formatted: {zhrnutie}",
+    ),
+    (
+        "jadro.format_zhrnutie",
+        "{system} na celém disku ({velkost}), tabulka {schema}, cluster {klaster}, zarovnání {mib} MiB{menovka}",
+        "{system} na celom disku ({velkost}), tabuľka {schema}, klaster {klaster}, zarovnanie {mib} MiB{menovka}",
+        "{system} on the whole drive ({velkost}), {schema} partition table, cluster {klaster}, alignment {mib} MiB{menovka}",
+    ),
+    (
+        "jadro.format_po_kontrole",
+        "Formátování po kontrole selhalo: {chyba}",
+        "Formátovanie po kontrole zlyhalo: {chyba}",
+        "Formatting after the check failed: {chyba}",
+    ),
+    (
+        "jadro.falosna_kapacita",
+        "⚠ FALEŠNÁ KAPACITA: hlásí {hlasena}, ale spolehlivě uloží jen {skutocna}.",
+        "⚠ FALOŠNÁ KAPACITA: hlási {hlasena}, ale spoľahlivo uloží len {skutocna}.",
+        "⚠ FAKE CAPACITY: it reports {hlasena}, but reliably stores only {skutocna}.",
+    ),
+    (
+        "jadro.chybne_miesta",
+        "⚠ Médium má vadná místa ({chybnych} z {skusanych} zkoušených bloků).",
+        "⚠ Médium má chybné miesta ({chybnych} z {skusanych} skúšaných blokov).",
+        "⚠ The medium has bad spots ({chybnych} of {skusanych} tested blocks).",
+    ),
+    (
+        "jadro.kapacita_ok",
+        "✓ Kapacita {kapacita} je skutečná, bez chyb ({skusanych} zkoušených míst).",
+        "✓ Kapacita {kapacita} je skutočná, bez chýb ({skusanych} skúšaných miest).",
+        "✓ The capacity {kapacita} is real, no errors ({skusanych} spots tested).",
+    ),
+    (
+        "jadro.rychlost",
+        "Zápis {zapis} MB/s, čtení {citanie} MB/s – {trieda}.",
+        "Zápis {zapis} MB/s, čítanie {citanie} MB/s – {trieda}.",
+        "Write {zapis} MB/s, read {citanie} MB/s – {trieda}.",
+    ),
+    (
+        "jadro.radic_klame",
+        "{bloky} bloků se přečetlo z jiného místa – řadič lže o velikosti.",
+        "{bloky} blokov sa prečítalo z iného miesta – radič klame o veľkosti.",
+        "{bloky} blocks were read from a different place – the controller lies about the size.",
+    ),
+    // časti vnútri iných textov (len ako hodnota parametra – samostatný riadok sa nimi neprekladá)
+    (
+        "jadro.vnorene.triede",
+        "odpovídá třídě {trieda}",
+        "zodpovedá triede {trieda}",
+        "matches class {trieda}",
+    ),
+    (
+        "jadro.vnorene.pomalsie",
+        "pomalejší než třída C4 – pro systém nevhodné",
+        "pomalšie ako trieda C4 – na systém nevhodné",
+        "slower than class C4 – not suitable for the system",
+    ),
+    (
+        "jadro.vnorene.skusobne_exfat",
+        "{schema} – s exFAT je to zatím zkušební",
+        "{schema} – s exFAT je to zatiaľ skúšobné",
+        "{schema} – with exFAT this is still experimental",
+    ),
+    ("jadro.vnorene.menovka", ", jmenovka „{menovka}“", ", menovka „{menovka}“", ", label “{menovka}”"),
+    ("jadro.vnorene.suborov", "{n} souborů", "{n} súborov", "{n} files"),
+    ("jadro.vnorene.subory", "{n} soubory", "{n} súbory", "{n} files"),
+    ("jadro.vnorene.subor", "{n} soubor", "{n} súbor", "{n} file"),
+    (
+        "jadro.vnorene.dva_oddiely",
+        "FAT32 + {system} (soubory nad 4 GB)",
+        "FAT32 + {system} (súbory nad 4 GB)",
+        "FAT32 + {system} (files over 4 GB)",
+    ),
 ];
 
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
@@ -968,17 +1086,25 @@ pub fn text_s(j: Jazyk, kluc: &str, parametre: &[(&str, &str)]) -> String {
 /// so slovenským textom alebo so vzorom s `{parametrami}` (hodnoty parametrov sa prekladajú tiež – vnorená chyba);
 /// iný text ostane, ako je (po slovensky).
 pub fn preloz(j: Jazyk, sk_text: &str) -> String {
-    preloz_do_hlbky(j, sk_text, 3)
-}
-
-fn preloz_do_hlbky(j: Jazyk, sk_text: &str, hlbka: u8) -> String {
-    if j == Jazyk::Sk || hlbka == 0 || sk_text.is_empty() {
+    if j == Jazyk::Sk {
         return sk_text.to_string();
     }
-    for &(k, _, sk, _) in KATALOG.iter().filter(|(k, ..)| k.starts_with("jadro.")) {
+    // viacriadkový výsledok (napr. kontrola karty) po riadkoch
+    sk_text.split('\n').map(|r| preloz_do_hlbky(j, r, 3, false)).collect::<Vec<_>>().join("\n")
+}
+
+/// Preklad jedného riadka; `vnorene` = hodnota parametra iného textu (smú sa použiť aj vzory `jadro.vnorene.*`).
+fn preloz_do_hlbky(j: Jazyk, sk_text: &str, hlbka: u8, vnorene: bool) -> String {
+    if hlbka == 0 || sk_text.is_empty() {
+        return sk_text.to_string();
+    }
+    let vzory = KATALOG
+        .iter()
+        .filter(|(k, ..)| k.starts_with("jadro.") && (vnorene || !k.starts_with("jadro.vnorene.")));
+    for &(k, _, sk, _) in vzory {
         if let Some(hodnoty) = zhoda_vzoru(sk, sk_text) {
             let prelozene: Vec<(&str, String)> =
-                hodnoty.into_iter().map(|(p, h)| (p, preloz_do_hlbky(j, h, hlbka - 1))).collect();
+                hodnoty.into_iter().map(|(p, h)| (p, preloz_do_hlbky(j, h, hlbka - 1, true))).collect();
             let parametre: Vec<(&str, &str)> = prelozene.iter().map(|(p, h)| (*p, h.as_str())).collect();
             return text_s(j, k, &parametre);
         }
@@ -1127,6 +1253,9 @@ mod skusky {
             include_str!("main.rs"),
             include_str!("nastavenie_krabicky.rs"),
             include_str!("../../karta/src/lib.rs"),
+            include_str!("rozbal.rs"),
+            include_str!("kontrola.rs"),
+            include_str!("formatuj.rs"),
         ];
         for (k, _, sk, _) in KATALOG.iter().filter(|(k, ..)| k.starts_with("jadro.")) {
             if !sk.contains('{') {
@@ -1139,7 +1268,7 @@ mod skusky {
             let pevne: Vec<&str> =
                 sk.split(['{', '}']).step_by(2).filter(|c| c.trim().chars().count() >= 3).collect();
             assert!(!pevne.is_empty(), "{k}: vzor bez pevného textu");
-            for c in pevne {
+            for c in pevne.into_iter().map(str::trim) {
                 assert!(zdroje.iter().any(|z| z.contains(c)), "{k}: časť „{c}“ nie je v jadre");
             }
         }
@@ -1177,6 +1306,40 @@ mod skusky {
         assert_eq!(preloz(Jazyk::Sk, "disk 3: x (spustite ako správca)"), "disk 3: x (spustite ako správca)");
         // presná zhoda: dlhší text s tým istým začiatkom sa neprekladá
         assert_eq!(preloz(Jazyk::En, "nepotvrdené – nič sa nezapísalo!"), "nepotvrdené – nič sa nezapísalo!");
+        // skutočné chyby nastavenia zariadenia z balíka karty (krátke heslo, heslo bez siete)
+        let chyba =
+            |a: &[&str]| sklenik_karta::Nastavenie::z_argumentov(a.iter().copied()).err().unwrap_or_default();
+        assert_eq!(
+            preloz(Jazyk::En, &chyba(&["wifi=Domov", "wifi_heslo=kratke"])),
+            "Wi-Fi password (WPA2): 8 to 63 ASCII characters"
+        );
+        assert_eq!(preloz(Jazyk::Cs, &chyba(&["wifi_heslo=dlhsieheslo"])), "heslo Wi-Fi bez názvu sítě");
+        // výsledky rozšíreného režimu po riadkoch, vnorené časti len ako hodnoty parametrov
+        assert_eq!(
+            preloz(
+                Jazyk::En,
+                "✓ Kapacita 32 GB je skutočná, bez chýb (1024 skúšaných miest).\nZápis 12.5 MB/s, čítanie 40.1 MB/s – \
+                 zodpovedá triede C10 / U1 (≥ 10 MB/s).\nNaformátované: exFAT na celom disku (32 GB), tabuľka MBR, \
+                 klaster 128 KB, zarovnanie 4 MiB, menovka „FOTKY“"
+            ),
+            "✓ The capacity 32 GB is real, no errors (1024 spots tested).\nWrite 12.5 MB/s, read 40.1 MB/s – matches \
+             class C10 / U1 (≥ 10 MB/s).\nFormatted: exFAT on the whole drive (32 GB), MBR partition table, cluster \
+             128 KB, alignment 4 MiB, label “FOTKY”"
+        );
+        assert_eq!(
+            preloz(
+                Jazyk::Cs,
+                "Rozbalené: 5 súborov (4,7 GB) na FAT32 + exFAT (súbory nad 4 GB), tabuľka GPT – s exFAT je to zatiaľ \
+                 skúšobné. Štart cez UEFI (ponuka štartu býva na F12, F11, F8 alebo Esc)."
+            ),
+            "Rozbaleno: 5 souborů (4,7 GB) na FAT32 + exFAT (soubory nad 4 GB), tabulka GPT – s exFAT je to zatím \
+             zkušební. Start přes UEFI (nabídka startu bývá na F12, F11, F8 nebo Esc)."
+        );
+        assert_eq!(
+            preloz(Jazyk::En, "Vyberte súbor"),
+            "Vyberte súbor",
+            "vnorený vzor „{{n}} súbor“ nie na celý riadok"
+        );
         assert_eq!(zhoda_vzoru("a{x}b{y}", "a1b2"), Some(vec![("x", "1"), ("y", "2")]));
         assert_eq!(zhoda_vzoru("a{x}b", "a1c"), None);
         // texty jadra sú presne tie, ktoré vracia nastavenie krabičky

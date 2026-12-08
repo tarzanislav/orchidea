@@ -1365,7 +1365,7 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
         arg.push("rola=zberac".into());
     }
     let nastavenie = Nastavenie::z_argumentov(arg.iter().map(String::as_str))
-        .map_err(|e| txs(j, "okno.chyba.nastavenie", &[("chyba", &e)]))?;
+        .map_err(|e| txs(j, "okno.chyba.nastavenie", &[("chyba", &texty::preloz(j, &e))]))?;
     // H97: potvrdenie – ktorý disk a že sa zmaže všetko (vo všetkých jazykoch)
     let nazov_disku = popis_disku(j, &disk);
     let mut zhrnutie = format!(
@@ -2217,7 +2217,9 @@ fn hotovo(hwnd: Hwnd) {
                     tx(j, "okno.hotovo.karta").to_string()
                 }
             }
-            (Some(Ok(t)), _) => format!("✓ {}", t.lines().next().unwrap_or(tx(j, "okno.hotovo"))),
+            (Some(Ok(t)), _) => {
+                format!("✓ {}", texty::preloz(j, t.lines().next().unwrap_or(tx(j, "okno.hotovo"))))
+            }
             (Some(Err(e)), _) => {
                 format!("✗ {}", texty::preloz(j, e.lines().next().unwrap_or(tx(j, "okno.chyba"))))
             }
@@ -2260,7 +2262,7 @@ fn hotovo(hwnd: Hwnd) {
     }
     match r {
         Some(Ok(t)) if druh != 0 => {
-            sprava(hwnd, &format!("{}\n\n{t}", tx(j, "okno.hotovo")), MB_ICONINFORMATION)
+            sprava(hwnd, &format!("{}\n\n{}", tx(j, "okno.hotovo"), texty::preloz(j, &t)), MB_ICONINFORMATION)
         }
         Some(Ok(_)) => {
             // H69: API tokeny sa zapisujú, kým je táto správa otvorená (časovač beží aj v modálnom okne)
