@@ -597,6 +597,9 @@ fn prehraj_stanice(
                             dalsia.replace(Some(n));
                         }
                         st.kolo(pr, n);
+                        if let Some(t) = st.osd_zvuku(osd_cisla.jazyk()) {
+                            osd_cisla.zvuk(t);
+                        }
                         osd_cisla.kolo(cisla.try_iter().last(), kms);
                     },
                     najviac,
