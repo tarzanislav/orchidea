@@ -56,6 +56,7 @@ pub fn menu_doplnkov(
         aktivna,
         rozbalene,
     );
-    m.nastav_uzke(1920.0 - orchidea_vzhlad::miery::TV_OKRAJ_X - m.sirka_s_nazvami() < st.rozmer(1150.0));
+    // H116: obsah po bezpečnú plochu akcie (3,5 %) ako knižnica S3 a Živá TV
+    m.nastav_uzke(1920.0 - orchidea_vzhlad::miery::TV_AKCIA_X - m.sirka_s_nazvami() < st.rozmer(1150.0));
     m
 }

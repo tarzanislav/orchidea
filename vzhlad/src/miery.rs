@@ -90,6 +90,9 @@ pub const TV_TITUL: Rez = Rez { meno: "TV titul", velkost: 56.0, hrubka: 4.4 };
 /// rastú s mierkou ako ostatné rezy, pod referenciu sa nezmenšujú ([`StupnicaTv::nazov_karty`]).
 pub const TV_NAZOV_KARTY: Rez = Rez { meno: "TV názov karty", velkost: 16.0, hrubka: 1.45 };
 pub const TV_ROK_KARTY: Rez = Rez { meno: "TV rok karty", velkost: 14.0, hrubka: 1.3 };
+/// H116 (vlastník 8. 12., IPTV: „druhé menu – kategórie – o 1/3 užšie, menšie“): riadky stĺpca kategórií
+/// (TV text × 2/3); na malom televízore rastú s mierkou, pod referenciu nie ([`StupnicaTv::kategoria`]).
+pub const TV_KATEGORIA: Rez = Rez { meno: "TV kategória", velkost: 18.0, hrubka: 1.6 };
 /// H116: tučný rez (vlastník 8. 12.: „texty v menu daj hrubým písmom“) – hrubší ťah, pomer ako TEXT → TEXT SILNÝ.
 pub const TUCNE: f32 = 1.4;
 
@@ -294,6 +297,12 @@ impl StupnicaTv {
         if r.velkost < TV_ROK_KARTY.velkost { TV_ROK_KARTY } else { r }
     }
 
+    /// H116: rez riadkov stĺpca kategórií ([`TV_KATEGORIA`]) – rastie s mierkou, pod referenciu nie.
+    pub fn kategoria(&self) -> Rez {
+        let r = Self::rez_v(TV_KATEGORIA, self.mierka / TV_MIERKA_ROZLOZENIA);
+        if r.velkost < TV_KATEGORIA.velkost { TV_KATEGORIA } else { r }
+    }
+
     /// H116: rez textov ľavého menu – text stupnice tučne (vlastník 8. 12.).
     pub fn menu(&self) -> Rez {
         tucny(self.text)
@@ -466,6 +475,16 @@ mod skusky {
                     "{palce}″ {vp:?}: {n:?} {r:?}"
                 );
                 assert!(n.velkost >= TV_NAZOV_KARTY.velkost && r.velkost >= TV_ROK_KARTY.velkost);
+                // stĺpec kategórií IPTV: TV text × 2/3 (pod referenciu nie)
+                let kat = st.kategoria();
+                assert!(
+                    kat.velkost < st.text.velkost && kat.velkost >= TV_KATEGORIA.velkost,
+                    "{palce}″ {vp:?}"
+                );
+                assert!(
+                    kat == TV_KATEGORIA || (kat.velkost - st.text.velkost * 2.0 / 3.0).abs() <= 2.0,
+                    "{palce}″ {vp:?}: {kat:?}"
+                );
                 assert!(
                     n == TV_NAZOV_KARTY || (n.velkost - st.popis.velkost * 2.0 / 3.0).abs() <= 2.0,
                     "{palce}″ {vp:?}"

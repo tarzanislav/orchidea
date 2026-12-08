@@ -16,12 +16,15 @@ use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{StupnicaTv, TV_AKCIA_X, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova, rozstup_riadkov};
 use std::collections::{BTreeMap, BTreeSet};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
+/// H116 (vlastník 8. 12.: „nevyužité pásy vľavo a vpravo“): pravý okraj obsahu na hranici bezpečnej plochy akcie
+/// (3,5 %, ako knižnica S3 a Živá TV).
+const PRAVY: f32 = W - TV_AKCIA_X;
 const NAJVIAC_PLAGATOV: usize = 60;
 /// Medzera medzi kartami v riadku (bodov × mierka) – ako na domove servera médií.
 const MEDZERA_KARIET: f32 = 18.0;
@@ -263,7 +266,7 @@ impl PrehladDoplnkov {
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
         // rovnaký okraj: obraz aj verzia ostanú (hostiteľ ho volá po každej zmene obrazovky – F 7490904498)
-        let x = x.max(TV_OKRAJ_X);
+        let x = x.max(TV_AKCIA_X);
         if x == self.lavy {
             return;
         }
@@ -424,7 +427,7 @@ impl PrehladDoplnkov {
 
     fn kariet_v_riadku(&self, tvar: TvarKarty) -> usize {
         let (krok, _) = self.krok_riadku(tvar);
-        (((W - TV_OKRAJ_X - self.lavy + self.stupnica.rozmer(MEDZERA_KARIET)) / krok).floor() as usize).max(1)
+        (((PRAVY - self.lavy + self.stupnica.rozmer(MEDZERA_KARIET)) / krok).floor() as usize).max(1)
     }
 
     fn posun(&mut self) {
@@ -996,7 +999,7 @@ impl PrehladDoplnkov {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None);
-        let x1 = W - TV_OKRAJ_X;
+        let x1 = PRAVY;
         // hlavička: tlačidlá, vpravo „Doplnky“ alebo „Výsledky: text“
         let tl = self.tlacidla(k, j);
         let v_hlavicke = dnu(Obdlznik::novy(0.0, 0.0, W, TV_OKRAJ_Y + self.hlavicka_h() + 24.0));

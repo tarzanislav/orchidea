@@ -44,6 +44,16 @@ fn stlpec(st: StupnicaTv, x: f32) -> StlpecKategorii {
     )
 }
 
+/// H116: kategórie dvakrát (riadky stĺpca sú o 1/3 nižšie – 13 kategórií sa zmestí celých, posun treba dlhší zoznam).
+fn kategorie_dlhe() -> Vec<orchidea_tv::stlpec_kategorii::Kategoria> {
+    let mut v = ukazka::kategorie_iptv();
+    v.extend(ukazka::kategorie_iptv().into_iter().map(|mut k| {
+        k.nazov = format!("{} 2", k.nazov);
+        k
+    }));
+    v
+}
+
 #[test]
 fn menu_pohyb_ok_prepinac_a_mys() {
     let st = StupnicaTv::REFERENCNA;
@@ -112,7 +122,14 @@ fn menu_polozky_v_bezpecnej_ploche_bez_prekrytia() {
 #[test]
 fn stlpec_pohyb_vyber_posun_a_mys() {
     let st = StupnicaTv::REFERENCNA;
-    let mut s = stlpec(st, 300.0);
+    let mut s = StlpecKategorii::novy(
+        st,
+        300.0,
+        StlpecKategorii::odporucana_sirka(&st),
+        "Kategórie",
+        kategorie_dlhe(),
+    );
+    assert!(s.viditelnych() < kategorie_dlhe().len(), "zoznam dlhší ako stĺpec");
     assert!(s.zameraj(true).is_some());
     assert_eq!(s.zamerana(), Some(0));
     s.udalost(UdalostStlpca::Kluc(Kluc::Dole));
@@ -125,7 +142,7 @@ fn stlpec_pohyb_vyber_posun_a_mys() {
     assert_eq!(s.zamerana(), Some(4));
     // End: posledná kategória viditeľná
     s.udalost(UdalostStlpca::Kluc(Kluc::Koniec));
-    let n = ukazka::kategorie_iptv().len();
+    let n = kategorie_dlhe().len();
     assert_eq!(s.zamerana(), Some(n - 1));
     let o = s.riadok(n - 1);
     assert!(v_bezpecnej_ploche(o.x, o.y, o.w, o.h), "{o:?}");
@@ -235,9 +252,10 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                             merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
                         for m in &texty {
                             assert!(v_bezpecnej_ploche(m.x, m.y, m.w, m.h), "{meno}: „{}“ mimo", m.co);
+                            // H116: stĺpec kategórií o 1/3 menší (počty rezom názvu karty)
                             assert!(
-                                m.velkost + 1e-3 >= st.popis.velkost,
-                                "{meno}: „{}“ menší ako popis",
+                                m.velkost + 1e-3 >= st.nazov_karty().velkost,
+                                "{meno}: „{}“ menší ako názov karty",
                                 m.co
                             );
                         }

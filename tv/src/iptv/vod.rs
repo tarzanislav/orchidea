@@ -17,7 +17,7 @@ use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova, rozstup_riadkov};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -145,12 +145,14 @@ struct Rozlozenie {
 fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     let r = |b: f32| st.rozmer(b);
     let dva_stlpce = st.mierka <= MIERKA_RIADKOV;
-    let (x0, x1) = (TV_OKRAJ_X, W - TV_OKRAJ_X);
+    // H116 (vlastník 8. 12.: „nevyužité pásy vľavo a vpravo“): po bezpečnú plochu akcie (3,5 %) ako knižnica S3
+    let (x0, x1) = (TV_AKCIA_X, W - TV_AKCIA_X);
     let zalozky_y = TV_OKRAJ_Y;
     let zalozky_h = r(64.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(16.0));
     let hore = zalozky_y + zalozky_h + r(28.0);
     let dole = H - TV_OKRAJ_Y;
-    let sirka_kat = if dva_stlpce { r(380.0) } else { x1 - x0 };
+    // H116: stĺpec kategórií o 1/3 užší a s písmom o 1/3 menším (ako stĺpec kategórií Živej TV)
+    let sirka_kat = if dva_stlpce { r(254.0) } else { x1 - x0 };
     let kategorie = Obdlznik::novy(x0, hore, sirka_kat, dole - hore);
     let mx = if dva_stlpce { x0 + sirka_kat + r(32.0) } else { x0 };
     // vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.)
@@ -161,7 +163,7 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
         zalozky_y,
         zalozky_h,
         kategorie,
-        riadok_kategorie: st.text.velkost * (HORE - DOLE) + r(28.0),
+        riadok_kategorie: st.kategoria().velkost * (HORE - DOLE) + r(20.0),
         mriezka,
         stlpcov,
         karta_w,
@@ -816,7 +818,7 @@ impl KniznicaVod {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
-        let mut x = TV_OKRAJ_X;
+        let mut x = TV_AKCIA_X;
         (self.prva_zalozka()..ZALOZKY.len())
             .map(|i| {
                 let w = k.sirka(texty::text(j, ZALOZKY[i].1), st.text) + 2.0 * r(28.0);
@@ -894,8 +896,8 @@ impl KniznicaVod {
             }
         }
         // vpravo meno zdroja a aktívna kategória (čo sa zmestí)
-        let x1 = W - TV_OKRAJ_X;
-        let posledna = zal.last().map_or(TV_OKRAJ_X, |(_, o)| o.x + o.w);
+        let x1 = W - TV_AKCIA_X;
+        let posledna = zal.last().map_or(TV_AKCIA_X, |(_, o)| o.x + o.w);
         let volne = x1 - posledna - r(48.0);
         let kat = self.text_kategorie(j, self.aktivna_kategoria());
         let vpravo = [format!("{} · {kat}", self.u.zdroj), kat, self.u.zdroj.clone()]
@@ -925,8 +927,8 @@ impl KniznicaVod {
             ))
         {
             // jeden stĺpec: hlásenie pod kategóriami
-            let h = skrat(k, texty::text(j, self.text_prazdnej()), x1 - TV_OKRAJ_X, st.text);
-            k.text(&h, TV_OKRAJ_X, H - TV_OKRAJ_Y + DOLE * st.text.velkost, st.text, t.text_druhy);
+            let h = skrat(k, texty::text(j, self.text_prazdnej()), x1 - TV_AKCIA_X, st.text);
+            k.text(&h, TV_AKCIA_X, H - TV_OKRAJ_Y + DOLE * st.text.velkost, st.text, t.text_druhy);
         }
     }
 
@@ -940,14 +942,15 @@ impl KniznicaVod {
             o.h -= rozstup_riadkov(st.text) + r(16.0);
         }
         k.obdlznik(o.x, o.y, o.w, o.h, r(16.0), zmiesaj(t.okolie, t.plocha, 80));
-        let pod = r(12.0);
+        let pod = r(10.0);
+        let rez = st.kategoria();
         let m = ((o.h / ro.riadok_kategorie).floor() as usize).max(1);
         let aktivna = self.aktivna_kategoria();
         for (n, (i, p)) in
             self.polozky_kategorii().into_iter().enumerate().skip(self.prva_kat).take(m).enumerate()
         {
             let y = o.y + n as f32 * ro.riadok_kategorie;
-            let (x, w, h) = (o.x + pod, o.w - 2.0 * pod, ro.riadok_kategorie - r(6.0));
+            let (x, w, h) = (o.x + pod, o.w - 2.0 * pod, ro.riadok_kategorie - r(4.0));
             let zamerana = self.zona == ZonaVod::Kategorie && i == self.kat_i;
             if zamerana {
                 k.obdlznik(x, y, w, h, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
@@ -955,8 +958,8 @@ impl KniznicaVod {
             if p == aktivna {
                 k.obdlznik(x, y + h * 0.2, r(5.0), h * 0.6, r(2.0), t.akcent);
             }
-            let txt = skrat(k, &self.text_kategorie(j, p), w - r(40.0), st.text);
-            k.text(&txt, x + r(20.0), zakladna_v_strede(y, h, st.text), st.text, t.text);
+            let txt = skrat(k, &self.text_kategorie(j, p), w - r(32.0), rez);
+            k.text(&txt, x + r(16.0), zakladna_v_strede(y, h, rez), rez, t.text);
             if zamerana {
                 prvky_tv::zameranie(k, t, x, y, w, h, r(12.0));
             }
@@ -1016,11 +1019,11 @@ impl KniznicaVod {
         }
         let w = st.rozmer(prvky_tv::SIRKA_POSUVNIKA);
         let vyska = (vidno as f32 * ro.rad_h).min(ro.mriezka.h);
-        if dnu(Obdlznik::novy(W - TV_OKRAJ_X - w - 4.0, ro.mriezka.y - 4.0, w + 8.0, vyska + 8.0)) {
+        if dnu(Obdlznik::novy(W - TV_AKCIA_X - w - 4.0, ro.mriezka.y - 4.0, w + 8.0, vyska + 8.0)) {
             prvky_tv::posuvnik(
                 k,
                 t,
-                W - TV_OKRAJ_X - w,
+                W - TV_AKCIA_X - w,
                 ro.mriezka.y,
                 w,
                 vyska,

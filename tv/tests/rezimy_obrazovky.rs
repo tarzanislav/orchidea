@@ -101,7 +101,8 @@ fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
         })
         .collect();
     let zt = ZivaTv::nova(st, UdajeStanic { zdroj: "Domáca IPTV".into(), stanice, ..UdajeStanic::default() });
-    v.push(("Živá TV", p, Box::new(move |m| zt.kresli(&vzhlad(), m))));
+    // H116: mená staníc, stĺpec kategórií a hlavička o 1/3 menšie – najmenší rez názvu karty
+    v.push(("Živá TV", st.nazov_karty().velkost, Box::new(move |m| zt.kresli(&vzhlad(), m))));
     // Moje zoznamy
     let mut zo = ZoznamyS3::nova(st);
     zo.nastav_lavy_okraj(menu_s3(st, PolozkaNavigacie::MojeZoznamy, false).sirka());
