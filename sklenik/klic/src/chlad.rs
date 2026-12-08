@@ -64,7 +64,7 @@ impl Zhasinanie {
     }
 
     /// **H89 (šetrič – rodinný album, vlastník 7. 12.), H94 (aj Nočná orchidea – jedno pravidlo pre oba druhy):**
-    /// Domov ukazuje šetrič namiesto čierneho obrazu – „čierny“ (`OBRAZ cierny`, Domov ho premení na šetrič) po
+    /// Domov ukazuje šetrič namiesto čierneho obrazu – „čierny“ (`OBRAZ setric` – H101, Domov ho premení na šetrič) po
     /// `setric_po_min` minútach nečinnosti (`tv_obrazovka::setric_po_min` – „Zapnúť po“, `zhasni=` alebo predvolené);
     /// vypnutý (a televízor do pohotovosti cez CEC) najskôr [`SETRIC_NAJMENEJ_S`] po začiatku šetriča. `vypni=0`
     /// (nikdy) ostáva nikdy. Bez šetriča (`None`, 0) bez zmeny. Len Domov na 64-bitových doskách.

@@ -75,15 +75,21 @@
 //! - **Šetrič – rodinný album** (H89, 8. 12. 2026 – nápad vlastníka 7. 12.; obrazovka C `orchidea_tv::album`,
 //!   služba `setric_album.rs`): voľba v Nastaveniach (`PrikazSystemu::Setric` – slot `nastavenia` Domova,
 //!   `/api/nastavenia`, `API-TOKENY.TXT`, Zapisovač). Domov povie správcovi systému `SETRIC <min>` (H94) – ten potom
-//!   pošle `OBRAZ cierny` po „Zapnúť po“ (`chlad::Zhasinanie::so_setricom`) a Domov namiesto čierneho obrazu ukáže
+//!   pošle `OBRAZ setric` (H101; predtým `OBRAZ cierny`) po „Zapnúť po“ (`chlad::Zhasinanie::so_setricom`) a Domov
+//!   namiesto čierneho obrazu ukáže
 //!   fotky z karty (`ORCHIDEA/ALBUM/`); fotka každých N s, hodiny raz za minútu, snímky len počas prelínania, inak
 //!   slučka spí. Ľubovoľný kláves šetrič ukončí a nevykoná sa (H70); bez fotiek šetrič Nočná orchidea (H94).
 //!
 //! - **Šetrič – Nočná orchidea** (H94, 8. 12. 2026; obrazovka C `kreslenie::setric`): predvolený druh šetriča. Domov
 //!   povie správcovi `SETRIC <min>` ([`setric_po_min`] – „Zapnúť po“, inak `zhasni=` zo `SKLENIK.TXT`, inak 10 min);
-//!   po `OBRAZ cierny` nad Domovom ukáže Nočnú orchideu, prekreslí ju raz za minútu (hodiny a posun proti vypáleniu
+//!   po `OBRAZ setric` nad Domovom ukáže Nočnú orchideu, prekreslí ju raz za minútu (hodiny a posun proti vypáleniu
 //!   OLED), inak slučka spí. Kláves šetrič ukončí a nevykoná sa (H70). Obraz sa vypne najskôr 30 min po začiatku
 //!   šetriča – to isté pravidlo ako pri albume (`chlad::SETRIC_NAJMENEJ_S`).
+//!
+//! - **Šetrič len z nečinnosti a len nad Domovom** (H101, nálezy kontroly 1, 2, 5): `OBRAZ setric` posiela správca
+//!   len pri „čiernom“ zo zhasínania pri nečinnosti (`chlad::cierny_je_setric`); `OBRAZ cierny` (ochrana pamäte DDR
+//!   R164, skúška zvuku H67, spiaci televízor pri `vypni=0`) vždy zhasne rovinu, aj bežiaci šetrič ukončí. Nad S3,
+//!   oknom Počasia, IPTV, Doplnkami a Nastaveniami Domov hlási `SETRIC 0` – správca zhasína podľa `zhasni=`, `vypni=`.
 //!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
@@ -1198,7 +1204,7 @@ impl Obrazovka {
 
     /// **H89:** obraz šetriča (album, H94 aj Nočná orchidea) do buffra (iné kreslenie počas šetriča do buffra nejde –
     /// [`Obrazovka::setric`]). H94: rovina bola vypnutá alebo čierna (napr. televízor sa zobudil z pohotovosti
-    /// a správca systému poslal `OBRAZ cierny` po `vypnuty`) – po prvom obraze šetriča sa zapne, inak by ho nebolo
+    /// a správca systému poslal `OBRAZ setric` po `vypnuty`) – po prvom obraze šetriča sa zapne, inak by ho nebolo
     /// vidieť.
     fn prenes_setric(&mut self, k: &orchidea_vzhlad::kreslic::Kreslic) {
         let s = std::mem::replace(&mut self.setric, false);
@@ -4479,8 +4485,8 @@ fn relacia_doplnkov(
 // H89 (A, 8. 12. 2026): šetrič obrazovky – rodinný album (obrazovka C `orchidea_tv::album`, služba `setric_album`)
 // ---------------------------------------------------------------------------------------------------------------
 
-/// **H89:** bežiaci šetrič – rodinný album nad Domovom. Začne pri `OBRAZ cierny` (správca systému po „Zapnúť po“ –
-/// `SETRIC`), fotky dáva vlákno albumu ([`crate::setric_album::SluzbaAlbumu`]); slučka sa budí len na ďalšiu
+/// **H89:** bežiaci šetrič – rodinný album nad Domovom. Začne pri `OBRAZ setric` (H101; správca systému po
+/// „Zapnúť po“ – `SETRIC`), fotky dáva vlákno albumu ([`crate::setric_album::SluzbaAlbumu`]); slučka sa budí len na ďalšiu
 /// fotku (interval), na hodiny raz za minútu a počas prelínania na snímky – inak spí (chladný systém).
 struct AlbumDomova {
     setric: orchidea_tv::album::SetricAlbum,
@@ -4626,7 +4632,7 @@ fn zdroj_po_min(ulozeny: Option<NastaveniaSetrica>, zhasni_min: Option<u32>) -> 
     }
 }
 
-/// **H94:** čo Domov urobí pri `OBRAZ cierny|vypnuty` od správcu systému.
+/// **H94:** čo Domov urobí pri `OBRAZ setric|cierny|vypnuty` od správcu systému.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Zhasnutie {
     /// šetrič – rodinný album (H89)
@@ -6093,8 +6099,8 @@ pub struct RiadenieTv {
 /// H37: riadok Domova „spusti aplikáciu hybridu“ (`HYBRID <kód jazyka Domova>`) – Domov potom sám skončí.
 const RIADOK_HYBRID: &str = "HYBRID";
 /// **H89, H94:** riadok Domova pre správcu systému – šetrič po N minútach (`SETRIC N`, 0 = žiadny – `zhasni=`
-/// a `vypni=` ako doteraz; [`setric_po_min`]): „čierny“ obraz (`OBRAZ cierny`) je potom šetrič v Domove – rodinný
-/// album alebo Nočná orchidea ([`crate::chlad::Zhasinanie::so_setricom`]).
+/// a `vypni=` ako doteraz; [`setric_po_min`]): „čierny“ obraz z nečinnosti (`OBRAZ setric` – H101) je potom
+/// šetrič v Domove – rodinný album alebo Nočná orchidea ([`crate::chlad::Zhasinanie::so_setricom`]).
 const RIADOK_SETRIC: &str = "SETRIC";
 /// H37: argument `klic --tv` po návrate z hybridu – zameranie na dlaždicu aplikácie.
 const ARG_PO_HYBRIDE: &str = "--po-hybride";
