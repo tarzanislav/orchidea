@@ -193,6 +193,30 @@ pub struct StavPrehravania {
     pub caka_na_udaje: bool,
 }
 
+/// H81 (A, 8. 12. 2026): práca jadra prehrávania od otvorenia – kde ide čas procesora v slučke prehrávača
+/// (riadok `FILM_TEPLO` KLÍČA) a prečo sa snímky z dekodéra zahodili. Časy merané monotónnymi hodinami okolo
+/// volaní (`Instant`, pár desiatok ns na paket) – len súčty a najdlhšie jedno volanie.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PracaJadra {
+    /// čítanie paketov z kontajnera (rozbor MKV/MP4/TS; pri zdroji zo siete vo vlákne len odobratie z fronty)
+    pub demux_ns: u64,
+    /// najdlhšie jedno čítanie paketu (dlhé = čakanie na zdroj alebo zámok)
+    pub demux_najviac_ns: u64,
+    pub paketov: u64,
+    /// kontajner nemal paket, hoci súbor nekončí (zdroj zo siete ešte neposlal) – koľkokrát jadro chcelo a nedostalo
+    pub bez_udajov: u64,
+    /// dekódovanie zvuku (AC-3, AAC, …)
+    pub dekodovanie_zvuku_ns: u64,
+    /// prevod pre HDMI: zmiešanie na stereo alebo poradie kanálov a zaokrúhlenie (bez priechodu)
+    pub prevod_zvuku_ns: u64,
+    pub blokov_zvuku: u64,
+    /// zahodené snímky: pred cieľom presného posunu, plná fronta čakajúcich, dvakrát to isté `id`, neznáme `id`
+    pub zahodenych_pred_cielom: u64,
+    pub zahodenych_plna_fronta: u64,
+    pub zahodenych_dvojitych: u64,
+    pub zahodenych_neznamych: u64,
+}
+
 /// Výsledok posunu.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Posunute {
@@ -237,6 +261,8 @@ struct Zvuk {
     /// dekodér už dekódoval – ďalší paket s `prerusenie` (nespojitosť živého prúdu, nový článok Ogg, strata
     /// synchronizácie) ho vynuluje; prvý paket nie (pre-skip na začiatku toku zahodí dekodér sám)
     dekodoval: bool,
+    /// H81: buffer bajtov pre ďalší blok HDMI – vrátený prehrávačom ([`Prehravanie::vrat_zvuk`]), bez alokácie
+    volny: Vec<u8>,
 }
 
 /// Paket zvolenej stopy titulkov (obrazové PGS a pod.) s časom zobrazenia v ns osi kontajnera.
@@ -291,6 +317,13 @@ pub struct Prehravanie {
     /// Stav pred posledným výberom snímky – pre [`Prehravanie::vyber_neprijaty`].
     zaloha: Option<ZalohaVyberu>,
     stav: StavPrehravania,
+    /// H81: práca jadra (časy, dôvody zahodenia snímok)
+    praca: PracaJadra,
+}
+
+/// H81: nanosekundy od `od` (pre súčty v [`PracaJadra`]).
+fn ns_od(od: std::time::Instant) -> u64 {
+    od.elapsed().as_nanos().min(u64::MAX as u128) as u64
 }
 
 /// Kód jazyka na porovnanie: BCP 47 bez oblasti („sk-SK“ → „sk“), ISO 639-1 a 639-2/B → 639-2/T
@@ -408,6 +441,7 @@ impl Prehravanie {
                         bajtov: 0,
                         blok: BlokZvuku::f32(f, r),
                         dekodoval: false,
+                        volny: Vec::new(),
                     });
                     break;
                 }
@@ -445,6 +479,7 @@ impl Prehravanie {
                 koniec_zvuku: !ma_zvuk,
                 ..StavPrehravania::default()
             },
+            praca: PracaJadra::default(),
         })
     }
 
@@ -470,11 +505,20 @@ impl Prehravanie {
             if moja.is_none_or(|n| n > 0) || self.koniec_suboru || ina.is_some_and(|b| b > self.max_fronta) {
                 return Ok(());
             }
-            let Some(p) = self.k.dalsi_paket()? else {
+            let od = std::time::Instant::now();
+            let paket = self.k.dalsi_paket();
+            let trvanie = ns_od(od);
+            self.praca.demux_ns += trvanie;
+            self.praca.demux_najviac_ns = self.praca.demux_najviac_ns.max(trvanie);
+            let Some(p) = paket? else {
                 // živý prúd bez nových údajov nie je koniec – pokračuje sa pri ďalšej udalosti (nečaká sa)
                 self.koniec_suboru = !self.k.caka_na_udaje();
+                if !self.koniec_suboru {
+                    self.praca.bez_udajov += 1;
+                }
                 return Ok(());
             };
+            self.praca.paketov += 1;
             if let Some(v) = self.video.as_mut().filter(|v| v.index == p.stopa) {
                 v.bajtov += p.data.len();
                 v.fronta.push_back(p);
@@ -545,14 +589,22 @@ impl Prehravanie {
         let Some(v) = self.video.as_mut() else { return PrijatieSnimky::Zahod };
         let Some(pts) = v.odoslane.iter().find(|(i, _)| *i == id).map(|(_, t)| t.unwrap_or(i64::MIN)) else {
             self.stav.neznamych_snimok += 1;
+            self.praca.zahodenych_neznamych += 1;
             return PrijatieSnimky::Zahod;
         };
         // pred cieľom presného posunu, plná fronta, alebo druhá snímka s tým istým `id` (dve polia v jednom pakete)
-        if self.ciel_ns.is_some_and(|c| pts < c)
-            || v.cakajuce.len() >= MAX_CAKAJUCICH
-            || v.zobrazena == Some(id)
-            || v.cakajuce.iter().any(|&(_, i)| i == id)
-        {
+        // H81: dôvod do `PracaJadra` (X96 7. 12.: 693 zo 4062 zahodených pri pretáčaní – posun alebo výkon?)
+        let dovod = if self.ciel_ns.is_some_and(|c| pts < c) {
+            Some(&mut self.praca.zahodenych_pred_cielom)
+        } else if v.cakajuce.len() >= MAX_CAKAJUCICH {
+            Some(&mut self.praca.zahodenych_plna_fronta)
+        } else if v.zobrazena == Some(id) || v.cakajuce.iter().any(|&(_, i)| i == id) {
+            Some(&mut self.praca.zahodenych_dvojitych)
+        } else {
+            None
+        };
+        if let Some(n) = dovod {
+            *n += 1;
             return PrijatieSnimky::Zahod;
         }
         let i = v.cakajuce.partition_point(|&(t, _)| t <= pts);
@@ -662,7 +714,10 @@ impl Prehravanie {
                         d.reset();
                     }
                     z.dekodoval = true;
-                    if d.dekoduj(&p, &mut z.blok).is_err() {
+                    let od = std::time::Instant::now();
+                    let dekodovane = d.dekoduj(&p, &mut z.blok);
+                    self.praca.dekodovanie_zvuku_ns += ns_od(od);
+                    if dekodovane.is_err() {
                         self.stav.chybnych_paketov_zvuku += 1;
                         continue;
                     }
@@ -682,7 +737,13 @@ impl Prehravanie {
                     if z.blok.ramcov == 0 {
                         continue;
                     }
-                    z.prevodnik.pcm(&z.blok)?
+                    // H81: buffer vrátený prehrávačom ([`Prehravanie::vrat_zvuk`]) – bez alokácie v slučke
+                    let od = std::time::Instant::now();
+                    let mut data = std::mem::take(&mut z.volny);
+                    z.prevodnik.pcm_do(&z.blok, &mut data)?;
+                    self.praca.prevod_zvuku_ns += ns_od(od);
+                    self.praca.blokov_zvuku += 1;
+                    ZvukHdmi { data, ramcov: z.blok.ramcov, pts_ns: z.blok.pts_ns }
                 }
             };
             if von.ramcov == 0 {
@@ -700,6 +761,21 @@ impl Prehravanie {
             }
             return Ok(Some(von));
         }
+    }
+
+    /// H81: bajty bloku z [`Prehravanie::dalsi_zvuk`], ktoré sú už v zariadení – pamäť sa použije pre ďalší blok
+    /// (pri stálom formáte bez alokácie). Nevrátený buffer nevadí (ďalší blok si pamäť vypýta).
+    pub fn vrat_zvuk(&mut self, data: Vec<u8>) {
+        if let Some(z) = self.zvuk.as_mut()
+            && data.capacity() > z.volny.capacity()
+        {
+            z.volny = data;
+        }
+    }
+
+    /// H81: práca jadra od otvorenia (časy čítania kontajnera a zvuku, dôvody zahodenia snímok).
+    pub fn praca(&self) -> PracaJadra {
+        self.praca
     }
 
     /// Meranie zvukového zariadenia (R5c) – rámce od začiatku prehrávania alebo od posledného posunu.

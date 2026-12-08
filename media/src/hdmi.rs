@@ -219,15 +219,103 @@ pub fn stav_kanala(pcm: bool, frekvencia: u32, bitov: u8) -> [u8; 24] {
 
 /// Plávajúca vzorka na celé číslo s `bitov` bitmi (zaokrúhlenie polovicou nahor, orezanie, NaN → 0).
 fn f_na_cele(x: f64, bitov: u32) -> i64 {
-    let mierka = (1u64 << (bitov - 1)) as f64;
-    let y = x * mierka;
-    if y.is_nan() {
-        return 0;
+    let m = 1i64 << (bitov - 1);
+    zaokruhli(x * m as f64, -m, m - 1)
+}
+
+/// H81: už zmenšená vzorka `z` (v jednotkách výstupu) na celé číslo – zaokrúhlenie polovicou nahor a orezanie na
+/// `od..=po` bez vetvenia (`floor` je jedna inštrukcia; pretypovanie v Ruste je saturované, NaN → 0). Pre každé
+/// `z` rovnaké ako pôvodné `f_na_cele` (orezanie pred zaokrúhlením a po ňom dá to isté – skúška `zaokruhlenie_*`).
+#[inline]
+fn zaokruhli(z: f64, od: i64, po: i64) -> i64 {
+    ((z + 0.5).floor() as i64).clamp(od, po)
+}
+
+/// H81: zmiešanie na stereo sa počíta po kúskoch s takýmto počtom rámcov (sčítače na zásobníku – bez alokácie).
+const KUS_ZMIESANIA: usize = 256;
+
+/// H81: fixný bod pre celé vzorky do 24 bitov – koeficient má `61 − bitov` desatinných bitov. Súčin s vzorkou
+/// (najviac 2^(bitov−1)) a súčet koeficientov strany ≤ 1 (normované) sa zmestia do i64 (≤ 2^60). Chyba
+/// koeficientov je pod 2^−10 najnižšieho bitu výstupu – výsledok sa od výpočtu v `f64` líši najviac o 1 najnižší
+/// bit, a to len tesne pri hranici zaokrúhlenia (skúška `media/tests/zmiesanie.rs`).
+const FIXNY_BOD_DO_BITOV: u8 = 24;
+
+/// H81 (A, 8. 12. 2026): koeficienty zmiešania pripravené na výpočet po blokoch – pre každú stranu (ľavá, pravá)
+/// len **nenulové** koeficienty (LFE vypadne) v poradí kanálov zdroja. Súčet v tom istom poradí bez nulových členov
+/// je ten istý (pripočítanie ±0 hodnotu nemení), takže výsledok pre `f32` a celé vzorky nad 24 bitov je bit po bite
+/// rovnaký ako doterajší výpočet (`k · x` po vzorke s vetvením podľa druhu vzoriek pri každej vzorke a delením
+/// `x / 2^(b−1)` pri celých vzorkách). Jediný rozdiel: vzorka NaN/∞ v kanáli s nulovým koeficientom (LFE) už
+/// stranu nevynuluje.
+#[derive(Debug, Clone, Default)]
+struct ClenyZmiesania {
+    strany: [Vec<(usize, f64)>; 2],
+}
+
+impl ClenyZmiesania {
+    fn z_koeficientov(k: &[[f64; 2]]) -> ClenyZmiesania {
+        let strana =
+            |s: usize| k.iter().enumerate().filter(|(_, x)| x[s] != 0.0).map(|(c, x)| (c, x[s])).collect();
+        ClenyZmiesania { strany: [strana(0), strana(1)] }
     }
-    let y = y.clamp(-mierka, mierka) + 0.5;
-    let t = y as i64;
-    let t = if (t as f64) > y { t - 1 } else { t };
-    t.clamp(-(mierka as i64), mierka as i64 - 1)
+}
+
+/// H81: súčet členov jednej strany pre `m` rámcov od `od` (planárne údaje, `n` rámcov na kanál) v `f64` a
+/// zaokrúhlenie na výstup. `mierka` = 2^(o−1) / 2^(b−1) (celé vzorky) alebo 2^(o−1) (`f32`) – mocnina dvoch, preto
+/// `(k · mierka) · x` je presne `mierka · (k · x)` a súčet presne `mierka ·` doterajší súčet.
+#[allow(clippy::too_many_arguments)]
+fn strana_f64<T: Copy>(
+    cleny: &[(usize, f64)],
+    mierka: f64,
+    data: &[T],
+    n: usize,
+    od: usize,
+    vystup: &mut [i64],
+    hranice: (i64, i64),
+    na_f64: impl Fn(T) -> f64,
+) {
+    let m = vystup.len();
+    let mut sucet = [0.0f64; KUS_ZMIESANIA];
+    let sucet = &mut sucet[..m];
+    for &(c, k) in cleny {
+        let k = k * mierka;
+        for (s, &x) in sucet.iter_mut().zip(&data[c * n + od..c * n + od + m]) {
+            *s += k * na_f64(x);
+        }
+    }
+    for (v, &s) in vystup.iter_mut().zip(sucet.iter()) {
+        *v = zaokruhli(s, hranice.0, hranice.1);
+    }
+}
+
+/// H81: tá istá strana pre celé vzorky do 24 bitov vo fixnom bode ([`FIXNY_BOD_DO_BITOV`]). Vzorka mimo rozsahu
+/// `bitov` sa oreže (ako pri `cele_na`).
+fn strana_cela(
+    cleny: &[(usize, f64)],
+    bitov: u32,
+    na: u32,
+    data: &[i32],
+    n: usize,
+    od: usize,
+    vystup: &mut [i64],
+) {
+    let m = vystup.len();
+    let q = 61 - bitov;
+    let (xmin, xmax) = (-(1i32 << (bitov - 1)), (1i32 << (bitov - 1)) - 1);
+    let mut sucet = [0i64; KUS_ZMIESANIA];
+    let sucet = &mut sucet[..m];
+    for &(c, k) in cleny {
+        let kq = (k * (1u64 << q) as f64).round() as i64;
+        for (s, &x) in sucet.iter_mut().zip(&data[c * n + od..c * n + od + m]) {
+            *s += kq * x.clamp(xmin, xmax) as i64;
+        }
+    }
+    // hodnota = súčet / 2^(q + bitov − 1) plného rozsahu; výstup = hodnota · 2^(na − 1) → posun o q + bitov − na
+    let posun = q + bitov - na;
+    let polovica = 1i64 << (posun - 1);
+    let (od_v, po_v) = (-(1i64 << (na - 1)), (1i64 << (na - 1)) - 1);
+    for (v, &s) in vystup.iter_mut().zip(sucet.iter()) {
+        *v = ((s + polovica) >> posun).clamp(od_v, po_v);
+    }
 }
 
 /// Celá vzorka so `z` bitmi na `na` bitov (zúženie zaokrúhlením polovicou nahor a orezaním).
@@ -259,6 +347,8 @@ pub struct PrevodnikZvuku {
     /// Sloty CTA-861 → kanál zdroja (pri zmiešaní nepoužité).
     sloty: Vec<Option<usize>>,
     zmiesanie: Vec<[f64; 2]>,
+    /// H81: nenulové členy zmiešania po stranách (výpočet po blokoch).
+    cleny: ClenyZmiesania,
     /// Účinné bity zvuku a bajty kontajnera vzorky (2 alebo 4).
     bitov: u32,
     bajtov: usize,
@@ -290,6 +380,7 @@ impl PrevodnikZvuku {
             rozlozenie: z.rozlozenie,
             sloty: Vec::new(),
             zmiesanie: Vec::new(),
+            cleny: ClenyZmiesania::default(),
             bitov: 16,
             bajtov: 2,
             zakladna: stopa.zakladna,
@@ -368,6 +459,7 @@ impl PrevodnikZvuku {
             }
             None => {
                 p.zmiesanie = zmiesanie_stereo(z.rozlozenie);
+                p.cleny = ClenyZmiesania::z_koeficientov(&p.zmiesanie);
                 p.cesta = CestaZvuku::ZmiesanieNaStereo;
             }
         }
@@ -403,6 +495,14 @@ impl PrevodnikZvuku {
 
     /// Dekódovaný blok → prekladané rámce v poradí CTA-861 (alebo stereo zo zmiešania).
     pub fn pcm(&mut self, blok: &BlokZvuku) -> Vysledok<ZvukHdmi> {
+        let mut data = Vec::new();
+        self.pcm_do(blok, &mut data)?;
+        Ok(ZvukHdmi { data, ramcov: blok.ramcov, pts_ns: blok.pts_ns })
+    }
+
+    /// H81: ako [`PrevodnikZvuku::pcm`], ale bajty idú do `ciel` (najprv sa vyprázdni) – prehrávač vracia
+    /// zapísané buffre (`Prehravanie::vrat_zvuk`), takže pri stálom formáte sa v slučke nealokuje nič.
+    pub fn pcm_do(&mut self, blok: &BlokZvuku, ciel: &mut Vec<u8>) -> Vysledok<()> {
         if matches!(self.cesta, CestaZvuku::Priechod(_)) {
             return Err(Chyba::MimoRozsahu("pri priechode sa posielajú pakety, nie vzorky".into()));
         }
@@ -415,36 +515,74 @@ impl PrevodnikZvuku {
             )));
         }
         let n = blok.ramcov;
-        let mut data = Vec::with_capacity(n * self.bajtov_na_ramec());
-        let vzorka = |c: usize, i: usize| -> f64 {
-            match &blok.vzorky {
-                VzorkyZvuku::Cele { bitov, data } => data[c * n + i] as f64 / (1u64 << (*bitov - 1)) as f64,
-                VzorkyZvuku::F32(d) => d[c * n + i] as f64,
-            }
-        };
+        ciel.clear();
+        ciel.reserve(n * self.bajtov_na_ramec());
         if self.cesta == CestaZvuku::ZmiesanieNaStereo {
-            for i in 0..n {
-                for strana in 0..2 {
-                    let y: f64 =
-                        self.zmiesanie.iter().enumerate().map(|(c, k)| k[strana] * vzorka(c, i)).sum();
-                    self.zapis(f_na_cele(y, self.bitov), &mut data);
-                }
-            }
-        } else {
-            for i in 0..n {
-                for s in &self.sloty {
-                    let v = match (s, &blok.vzorky) {
-                        (None, _) => 0,
-                        (Some(c), VzorkyZvuku::Cele { bitov, data }) => {
-                            cele_na(data[c * n + i], *bitov as u32, self.bitov)
-                        }
-                        (Some(c), VzorkyZvuku::F32(d)) => f_na_cele(d[c * n + i] as f64, self.bitov),
-                    };
-                    self.zapis(v, &mut data);
-                }
+            self.zmiesaj(blok, ciel);
+            return Ok(());
+        }
+        for i in 0..n {
+            for s in &self.sloty {
+                let v = match (s, &blok.vzorky) {
+                    (None, _) => 0,
+                    (Some(c), VzorkyZvuku::Cele { bitov, data }) => {
+                        cele_na(data[c * n + i], *bitov as u32, self.bitov)
+                    }
+                    (Some(c), VzorkyZvuku::F32(d)) => f_na_cele(d[c * n + i] as f64, self.bitov),
+                };
+                self.zapis(v, ciel);
             }
         }
-        Ok(ZvukHdmi { data, ramcov: n, pts_ns: blok.pts_ns })
+        Ok(())
+    }
+
+    /// H81 (A, 8. 12. 2026): zmiešanie na stereo (ITU-R BS.775) **po kúskoch** [`KUS_ZMIESANIA`] rámcov: pre každý
+    /// člen strany sa prejde súvislý úsek kanála (planárne vzorky – bez vetvenia pri vzorke), sčítače na zásobníku,
+    /// potom zaokrúhlenie a zápis prekladaných rámcov naraz za kúsok. Celé vzorky do 24 bitov vo fixnom bode
+    /// (bez prevodu na `f64` a delenia pri každej vzorke), `f32` a celé nad 24 bitov v `f64` bit po bite ako predtým.
+    fn zmiesaj(&self, blok: &BlokZvuku, ciel: &mut Vec<u8>) {
+        let n = blok.ramcov;
+        let na = self.bitov;
+        let hranice = (-(1i64 << (na - 1)), (1i64 << (na - 1)) - 1);
+        let mierka_vystupu = (1u64 << (na - 1)) as f64;
+        let mut od = 0;
+        while od < n {
+            let m = (n - od).min(KUS_ZMIESANIA);
+            let mut lr = [[0i64; KUS_ZMIESANIA]; 2];
+            for (strana, vystup) in lr.iter_mut().enumerate() {
+                let cleny = &self.cleny.strany[strana];
+                let vystup = &mut vystup[..m];
+                match &blok.vzorky {
+                    VzorkyZvuku::Cele { bitov, data } if *bitov <= FIXNY_BOD_DO_BITOV => {
+                        strana_cela(cleny, *bitov as u32, na, data, n, od, vystup)
+                    }
+                    VzorkyZvuku::Cele { bitov, data } => {
+                        let mierka = mierka_vystupu / (1u64 << (*bitov - 1)) as f64;
+                        strana_f64(cleny, mierka, data, n, od, vystup, hranice, |x: i32| x as f64)
+                    }
+                    VzorkyZvuku::F32(d) => {
+                        strana_f64(cleny, mierka_vystupu, d, n, od, vystup, hranice, |x: f32| x as f64)
+                    }
+                }
+            }
+            // prekladané rámce kúska naraz (2 strany × najviac 4 bajty)
+            let mut bajty = [0u8; KUS_ZMIESANIA * 2 * 4];
+            let mut k = 0;
+            for i in 0..m {
+                for strana in &lr {
+                    let v = strana[i];
+                    if self.bajtov == 2 {
+                        bajty[k..k + 2].copy_from_slice(&(v as i16).to_le_bytes());
+                        k += 2;
+                    } else {
+                        bajty[k..k + 4].copy_from_slice(&((v << (32 - na)) as i32).to_le_bytes());
+                        k += 4;
+                    }
+                }
+            }
+            ciel.extend_from_slice(&bajty[..k]);
+            od += m;
+        }
     }
 
     /// Paket AC-3/E-AC-3 → dávky IEC 61937 (môže byť prázdne, kým E-AC-3 nenazbiera 6 blokov).
@@ -707,6 +845,61 @@ mod skusky {
         let v: Vec<i32> =
             p.pcm(&b).unwrap().data.chunks(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect();
         assert_eq!(v, [0x4000_0000, i32::MIN]);
+    }
+
+    /// Doterajšie `f_na_cele` (do H81) – vzor pre skúšku zaokrúhlenia bez vetvenia.
+    fn f_na_cele_povodne(x: f64, bitov: u32) -> i64 {
+        let mierka = (1u64 << (bitov - 1)) as f64;
+        let y = x * mierka;
+        if y.is_nan() {
+            return 0;
+        }
+        let y = y.clamp(-mierka, mierka) + 0.5;
+        let t = y as i64;
+        let t = if (t as f64) > y { t - 1 } else { t };
+        t.clamp(-(mierka as i64), mierka as i64 - 1)
+    }
+
+    #[test]
+    fn zaokruhlenie_bez_vetvenia_ako_povodne() {
+        let mut hodnoty = vec![
+            0.0,
+            -0.0,
+            0.5,
+            -0.5,
+            1.0,
+            -1.0,
+            1.5,
+            -1.5,
+            2.0,
+            -2.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MIN_POSITIVE,
+            1e300,
+            -1e300,
+        ];
+        // hranice polovice v jednotkách 16 a 24 bitov (± jeden krok f64) a pseudonáhodné hodnoty
+        for b in [16u32, 24, 32] {
+            let lsb = 1.0 / (1u64 << (b - 1)) as f64;
+            for j in -3i64..=3 {
+                let x = (j as f64 + 0.5) * lsb;
+                hodnoty.extend([x, f64::from_bits(x.to_bits() + 1), f64::from_bits(x.to_bits() - 1)]);
+            }
+        }
+        let mut s = 0x1234_5678_9ABC_DEF0u64;
+        for _ in 0..20_000 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            hodnoty.push((s >> 11) as f64 / (1u64 << 52) as f64 * 2.5 - 1.25);
+        }
+        for &x in &hodnoty {
+            for b in [8u32, 16, 20, 24, 32] {
+                assert_eq!(f_na_cele(x, b), f_na_cele_povodne(x, b), "x={x:e} bitov={b}");
+            }
+        }
     }
 
     fn ac3_ramec(bsmod: u8) -> Vec<u8> {
