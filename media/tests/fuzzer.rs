@@ -936,9 +936,13 @@ fn ramec_ac3(n: &mut Nahoda, ticho: bool) -> Vec<u8> {
         let deltbaie = n.mensie_ako(2) as u32;
         w.zapis(deltbaie, 1);
         if deltbaie == 1 {
+            // tabuľka 5.3: najprv kódy deltbae všetkých (väzbový, kanály), potom ich segmenty (H124 – doteraz
+            // prekladané, rámec s viac ako jedným kódom bol neplatný)
             for _ in 0..nfchans + cplinu as usize {
-                w.zapis(1, 2); // nové údaje: jeden segment
-                w.zapis(0, 3);
+                w.zapis(1, 2); // nové údaje
+            }
+            for _ in 0..nfchans + cplinu as usize {
+                w.zapis(0, 3); // jeden segment
                 w.zapis(n.mensie_ako(32) as u32, 5);
                 w.zapis(n.mensie_ako(16) as u32, 4);
                 w.zapis(n.mensie_ako(8) as u32, 3);
@@ -1307,4 +1311,209 @@ fn zivy_ts() {
         }
         assert!(z.prijatych() <= d.len() as u64);
     }
+}
+
+/// H124: crc1 a crc2 rámca AC-3 (A/52 §7.10.1) – ako `media_ac3 --uprav`: crc2 je posledné slovo, crc1 (slovo 1)
+/// sa nájde riešením sústavy 16 × 16 nad GF(2) (CRC je lineárne v bitoch crc1).
+fn nastav_crc_ac3(ramec: &mut [u8]) {
+    use orchidea_media::ac3::crc16;
+    let slov = ramec.len() / 2;
+    let pat = ((slov >> 1) + (slov >> 3)) * 2;
+    ramec[2] = 0;
+    ramec[3] = 0;
+    let ciel = crc16(&ramec[2..pat]);
+    let mut nuly = vec![0u8; pat - 2];
+    let mut riadky: Vec<(u16, u16)> = (0..16)
+        .map(|bit| {
+            nuly[..2].copy_from_slice(&(0x8000u16 >> bit).to_be_bytes());
+            (crc16(&nuly), 0x8000u16 >> bit)
+        })
+        .collect();
+    let (mut vysledok, mut zvysok) = (0u16, ciel);
+    for bit in (0..16).rev() {
+        let m = 1u16 << bit;
+        if let Some(p) = riadky.iter().position(|r| r.0 & m != 0) {
+            let pivot = riadky.remove(p);
+            for r in riadky.iter_mut().filter(|r| r.0 & m != 0) {
+                r.0 ^= pivot.0;
+                r.1 ^= pivot.1;
+            }
+            if zvysok & m != 0 {
+                zvysok ^= pivot.0;
+                vysledok ^= pivot.1;
+            }
+        }
+    }
+    assert_eq!(zvysok, 0, "crc1 bez riešenia");
+    ramec[2..4].copy_from_slice(&vysledok.to_be_bytes());
+    let n = ramec.len();
+    ramec[n - 2..].fill(0);
+    let c = crc16(&ramec[2..n - 2]);
+    ramec[n - 2..].copy_from_slice(&c.to_be_bytes());
+    assert!(crc16(&ramec[2..]) == 0 && crc16(&ramec[2..pat]) == 0);
+}
+
+/// H124: rámce generátora s 6 platnými blokmi (bap 0 – výstup je dither, náhodné blksw, dithflag, dynrng, väzba,
+/// rematrix), ktoré dekodér prijme; `filter` vyberie režim (hlavička).
+fn platne_ramce_ac3(
+    n: &mut Nahoda,
+    pocet: usize,
+    filter: impl Fn(&orchidea_media::ac3::Hlavicka) -> bool,
+) -> Vec<Vec<u8>> {
+    use orchidea_media::ac3::{DekoderAc3, Hlavicka};
+    let mut skuska = DekoderAc3::novy();
+    skuska.kontrola_crc = false;
+    let mut v = Vec::new();
+    for _ in 0..200 * pocet {
+        let r = ramec_ac3(n, true);
+        if Hlavicka::z_bajtov(&r).is_some_and(|h| filter(&h)) && skuska.dekoduj_ramec(&r).is_ok() {
+            v.push(r);
+            if v.len() == pocet {
+                break;
+            }
+        }
+    }
+    assert_eq!(v.len(), pocet, "generátor nedal dosť platných rámcov");
+    v
+}
+
+/// **H124:** dekódovanie so zmiešaním na stereo pred IMDCT (`DekoderAc3::dekoduj_ramec_stereo`) dá to isté ako
+/// dekódovanie všetkých kanálov a zmiešanie vzoriek v `f64` koeficientmi `hdmi::zmiesanie_stereo` – na rámcoch
+/// všetkých režimov kanálov (acmod 0–7, s LFE aj bez, zmena režimu medzi rámcami vynuluje prekrytie v oboch
+/// cestách), s ditherom (tá istá postupnosť), dynrng, väzbou, rematrixom a **rôznym blksw kanálov v bloku**.
+#[test]
+fn ac3_zvuk_stereo_pred_imdct_ramce() {
+    use orchidea_media::ac3::{DekoderAc3, Hlavicka};
+    let mut n = nahoda(124);
+    let ramce = platne_ramce_ac3(&mut n, 120, |_| true);
+    let (mut a, mut b) = (DekoderAc3::novy(), DekoderAc3::novy());
+    a.kontrola_crc = false;
+    b.kontrola_crc = false;
+    let mut von = vec![0f32; 2 * 1536];
+    let (mut max_rozdiel, mut max_hodnota, mut kratkych_zmiesanych) = (0f64, 0f64, 0u64);
+    for r in &ramce {
+        let h = Hlavicka::z_bajtov(r).expect("hlavička");
+        let k = orchidea_media::hdmi::zmiesanie_stereo(h.rozlozenie());
+        let k32: Vec<[f32; 2]> = k.iter().map(|x| [x[0] as f32, x[1] as f32]).collect();
+        let kanaly = a.dekoduj_ramec(r).expect("dekódovanie všetkých kanálov");
+        let pred = b.statistika().kratke;
+        b.dekoduj_ramec_stereo(r, &k32, &mut von).expect("dekódovanie so zmiešaním");
+        if h.nfchans() > 1 && b.statistika().kratke > pred {
+            kratkych_zmiesanych += 1;
+        }
+        for s in 0..2 {
+            for t in 0..1536 {
+                let ref_: f64 = kanaly.iter().zip(&k).map(|(c, kk)| kk[s] * c[t] as f64).sum();
+                max_rozdiel = max_rozdiel.max((ref_ - von[s * 1536 + t] as f64).abs());
+                max_hodnota = max_hodnota.max(ref_.abs());
+            }
+        }
+    }
+    assert!(kratkych_zmiesanych > 20, "rámce s krátkymi blokmi: {kratkych_zmiesanych}");
+    assert!(max_hodnota > 0.1, "skúška bez signálu: {max_hodnota}");
+    // zaokrúhlenie f32 (relatívne ~1e−7 na transformáciu): hlboko pod 1 LSB 16 bitov pri plnom rozsahu
+    assert!(max_rozdiel < 4e-6 * max_hodnota.max(1.0), "rozdiel {max_rozdiel:e} pri špičke {max_hodnota}");
+}
+
+/// **H124:** cesta prehrávača `vystup_zvuku` pri výstupe stereo (televízor s 2 kanálmi): dekodér AC-3 vracia už
+/// zmiešané stereo a prevodník HDMI robí obmedzovač a zaokrúhlenie – bajty pre ovládač sa od dnešnej cesty
+/// (dekodér všetkých kanálov + zmiešanie v prevodníku) líšia najviac o 1 najnižší bit 16 bitov (aj pri výstupe
+/// 24 bitov). Pri výstupe 5.1 a pri priechode IEC 61937 sa nemení nič (bit po bite).
+#[test]
+fn ac3_zvuk_stereo_vystup_zvuku() {
+    use orchidea_media::prehravanie::vystup_zvuku;
+    use orchidea_media::r5::{FormatVzoriekHdmi, SchopnostiHdmi};
+    use orchidea_media::zvuk::dekoder_zvuku;
+    use orchidea_media::{CestaZvuku, DekoderZvuku, PrevodnikZvuku, VolbyZvuku};
+    let mut n = nahoda(1241);
+    // súbor .ac3: 5.1 (3/2 + LFE), 48 kHz, so správnym CRC
+    let mut d = Vec::new();
+    for mut r in platne_ramce_ac3(&mut n, 40, |h| h.fscod == 0 && h.acmod == 7 && h.lfeon) {
+        nastav_crc_ac3(&mut r);
+        d.extend(r);
+    }
+    let mut k =
+        orchidea_media::kontajner::otvor(PametovyZdroj::novy(d), Limity::default()).expect("súbor .ac3");
+    let stopa = k.stopy()[0].clone();
+    assert_eq!(stopa.zvuk.expect("zvuk").rozlozenie, RozlozenieKanalov::S5_1);
+    let mut pakety = Vec::new();
+    while let Some(p) = k.dalsi_paket().expect("paket") {
+        pakety.push(p);
+    }
+    let tv = |formaty: Vec<FormatVzoriekHdmi>, kanalov: u8, priechod: bool| SchopnostiHdmi {
+        formaty,
+        max_kanalov: kanalov,
+        frekvencie: vec![],
+        max_bitov: 24,
+        priechod_ac3: priechod,
+        priechod_eac3: false,
+        oneskorenie_tv_ns: None,
+    };
+    let beh = |p: &mut PrevodnikZvuku, d: &mut dyn DekoderZvuku, rozlozenie: RozlozenieKanalov| -> Vec<u8> {
+        let mut blok = BlokZvuku::f32(48_000, RozlozenieKanalov::S5_1);
+        let mut von = Vec::new();
+        for paket in &pakety {
+            d.dekoduj(paket, &mut blok).expect("dekódovanie");
+            assert_eq!(blok.rozlozenie, rozlozenie);
+            von.extend(p.pcm(&blok).expect("prevod").data);
+        }
+        von
+    };
+    let volby = VolbyZvuku { priechod: true, stereo: false };
+    for (formaty, bajtov) in [(vec![FormatVzoriekHdmi::S16Le], 2usize), (vec![FormatVzoriekHdmi::S32Le], 4)] {
+        let sch = tv(formaty, 2, false);
+        // dnešná cesta: dekodér všetkých kanálov, zmiešanie v prevodníku
+        let mut d1 = dekoder_zvuku(&stopa).expect("dekodér");
+        let mut p1 = PrevodnikZvuku::novy(&stopa, &sch, volby).expect("prevodník");
+        let a = beh(&mut p1, d1.as_mut(), RozlozenieKanalov::S5_1);
+        // H124: zmiešanie v dekodéri pred IMDCT
+        let (mut p2, d2) = vystup_zvuku(&stopa, &sch, volby, None).expect("výstup");
+        let mut d2 = d2.expect("dekodér");
+        assert_eq!(p2.cesta(), CestaZvuku::ZmiesanieNaStereo);
+        assert_eq!(p2.nastavenie(), p1.nastavenie());
+        assert_eq!((d2.parametre().kanalov, d2.parametre().rozlozenie), (2, RozlozenieKanalov::STEREO));
+        let b = beh(&mut p2, d2.as_mut(), RozlozenieKanalov::STEREO);
+        assert_eq!(a.len(), b.len());
+        let vzorka = |x: &[u8]| -> i64 {
+            if bajtov == 2 {
+                i16::from_le_bytes([x[0], x[1]]) as i64
+            } else {
+                (i32::from_le_bytes([x[0], x[1], x[2], x[3]]) >> 8) as i64
+            }
+        };
+        let (mut max, mut rozne, mut spicka) = (0i64, 0usize, 0i64);
+        for (x, y) in a.chunks_exact(bajtov).zip(b.chunks_exact(bajtov)) {
+            let (x, y) = (vzorka(x), vzorka(y));
+            max = max.max((x - y).abs());
+            rozne += (x != y) as usize;
+            spicka = spicka.max(x.abs());
+        }
+        let vzoriek = a.len() / bajtov;
+        // 16 bitov: najviac 1 LSB pri hranici zaokrúhlenia (menej ako 1 % vzoriek); 24 bitov: rozdiel je na úrovni
+        // presnosti f32 (obe cesty počítajú IMDCT v f32 – dnešná ani nová nie je presná na 24 bitov), najviac
+        // 1 LSB 16 bitov (= 2^8 LSB 24 bitov) – rámce generátora sú hlasný šum (obmedzovač pracuje stále)
+        let hranica = if bajtov == 2 { 1 } else { 1 << 8 };
+        assert!(max <= hranica, "{bajtov} B: najväčší rozdiel {max} LSB ({rozne} z {vzoriek} vzoriek)");
+        assert!(bajtov == 4 || rozne * 100 < vzoriek, "{bajtov} B: {rozne} z {vzoriek} vzoriek iných");
+        assert!(spicka > 1000, "skúška bez signálu");
+        // obmedzovač pracuje v oboch cestách rovnako (zisk z tých istých špičiek až na zaokrúhlenie)
+        let (o1, o2) = (p1.obmedzenych_ramcov() as i64, p2.obmedzenych_ramcov() as i64);
+        assert!(o1 > 0 && (o1 - o2).abs() * 100 <= o1, "obmedzených rámcov {o1} a {o2}");
+    }
+    // výstup 5.1 (televízor s 8 kanálmi): dekodér všetkých kanálov – bit po bite ako dnes
+    let sch = tv(vec![FormatVzoriekHdmi::S32Le], 8, false);
+    let mut d1 = dekoder_zvuku(&stopa).expect("dekodér");
+    let mut p1 = PrevodnikZvuku::novy(&stopa, &sch, volby).expect("prevodník");
+    let (mut p2, d2) = vystup_zvuku(&stopa, &sch, volby, None).expect("výstup");
+    let mut d2 = d2.expect("dekodér");
+    assert_eq!(p2.cesta(), CestaZvuku::Pcm);
+    assert_eq!(d2.parametre().kanalov, 6);
+    assert_eq!(
+        beh(&mut p1, d1.as_mut(), RozlozenieKanalov::S5_1),
+        beh(&mut p2, d2.as_mut(), RozlozenieKanalov::S5_1)
+    );
+    // priechod: bez dekodéra
+    let (p, d) =
+        vystup_zvuku(&stopa, &tv(vec![FormatVzoriekHdmi::S16Le], 2, true), volby, None).expect("výstup");
+    assert!(matches!(p.cesta(), CestaZvuku::Priechod(_)) && d.is_none());
 }
