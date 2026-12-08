@@ -827,20 +827,46 @@ impl OsdS3 {
 
     /// Nakreslí OSD do kresliča (nad obsah, ktorý v ňom už je – napr. snímku filmu v návrhu).
     pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad) {
+        self.kresli_pozadie(k, v);
+        self.kresli_popredie(k, v);
+    }
+
+    /// H84: oblasť pozadia OSD (clona a panel) v bodoch – kým je OSD zobrazené, pozadie sa nemení, hostiteľ ho môže
+    /// držať nakreslené a prekresľovať len popredie ([`RovinaArgb::prekresli_s_pozadim`]). `None` = OSD bez pozadia
+    /// (skryté alebo zoznam stôp).
+    pub fn oblast_pozadia(&self) -> Option<Obdlznik> {
+        if !self.viditelne || self.je_zoznam() {
+            return None;
+        }
+        // clona siaha od panela nahor o prechod; +2 body – vyhladený okraj tvaru siaha bod za obdĺžnik
+        let y = self.roz.panel.y - self.stupnica.rozmer(220.0) - 2.0;
+        Some(Obdlznik::novy(-2.0, y, W + 4.0, H - y + 2.0))
+    }
+
+    /// H84: pozadie OSD – jemné stmavenie spodku obrazu a panel (prvá časť [`OsdS3::kresli_do`]).
+    pub fn kresli_pozadie(&self, k: &mut Kreslic, v: &Vzhlad) {
+        if self.oblast_pozadia().is_none() {
+            return;
+        }
+        let t = v.tema;
+        let pn = self.roz.panel;
+        let prechod = self.stupnica.rozmer(220.0);
+        k.clona_s_prechodom(0.0, pn.y, W, H - pn.y, 0x000000, 110, prechod, SmerPrechodu::Nahor);
+        k.obdlznik_a(pn.x, pn.y, pn.w, pn.h, R_VELKE, t.okolie, krytie_panelu(t));
+    }
+
+    /// H84: popredie OSD – názov, riadok času a tlačidlá, alebo zoznam stôp (druhá časť [`OsdS3::kresli_do`]).
+    pub fn kresli_popredie(&self, k: &mut Kreslic, v: &Vzhlad) {
         if !self.viditelne {
             return;
         }
         let (t, st) = (v.tema, &self.stupnica);
-        let r = |b: f32| st.rozmer(b);
         if self.je_zoznam() {
             self.kresli_zoznam(k, v);
             return;
         }
         let ro = &self.roz;
         let pn = ro.panel;
-        // jemné stmavenie spodku obrazu a panel
-        k.clona_s_prechodom(0.0, pn.y, W, H - pn.y, 0x000000, 110, r(220.0), SmerPrechodu::Nahor);
-        k.obdlznik_a(pn.x, pn.y, pn.w, pn.h, R_VELKE, t.okolie, krytie_panelu(t));
         let (x0, x1) = (pn.x + ro.p, pn.x + pn.w - ro.p);
         // názov (pri posune na osi ho nahradí bublina s časom)
         if self.ciel_ms.is_none() {
@@ -1091,21 +1117,177 @@ pub fn argb_roviny(mierka: f32, kresli: impl Fn(&mut Kreslic)) -> Vec<u32> {
     kresli(&mut cierne);
     let mut biele = Kreslic::novy(W, H, mierka, 0xFFFFFF);
     kresli(&mut biele);
-    cierne
-        .p
-        .body
-        .iter()
-        .zip(&biele.p.body)
-        .map(|(&c, &b)| {
-            // nad bielou je bod svetlejší o (1 − α)·255 v každej zložke
-            let rozdiel = (0..3)
-                .map(|i| ((b >> (8 * i)) & 0xFF) as i32 - ((c >> (8 * i)) & 0xFF) as i32)
-                .max()
-                .unwrap_or(0);
-            let a = (255 - rozdiel.clamp(0, 255)) as u32;
-            a << 24 | (c & 0x00FF_FFFF)
-        })
-        .collect()
+    cierne.p.body.iter().zip(&biele.p.body).map(|(&c, &b)| bod_argb(c, b)).collect()
+}
+
+/// Bod ARGB s predvynásobenou priehľadnosťou z bodu nakresleného nad čiernym (`c`) a nad bielym (`b`) podkladom.
+#[inline]
+fn bod_argb(c: u32, b: u32) -> u32 {
+    // nad bielou je bod svetlejší o (1 − α)·255 v každej zložke
+    let d = |s: u32| ((b >> s) & 0xFF) as i32 - ((c >> s) & 0xFF) as i32;
+    let rozdiel = d(0).max(d(8)).max(d(16));
+    let a = (255 - rozdiel.clamp(0, 255)) as u32;
+    a << 24 | (c & 0x00FF_FFFF)
+}
+
+/// H84: rovina ARGB nad videom (OSD, titulky) s trvalou pamäťou – prekreslí len zmenený výrez.
+///
+/// To isté ako [`argb_roviny`] (bod po bode rovnaké – skúšky `h84_*`), ale bez novej pamäte pri každom kreslení:
+/// dva kresliče (nad čiernym a nad bielym podkladom) aj bajty pre rovinu ostávajú a s nimi aj pamäť znakov písma.
+/// Kreslí sa len výrez ([`Kreslic::nastav_orez`]): výrez sa vráti na podklad a kreslenie mení len body v ňom.
+/// Pozadie, ktoré sa nemení (clona a panel OSD), sa nakreslí raz a potom sa len kopíruje
+/// ([`RovinaArgb::prekresli_s_pozadim`]). Pamäť: 3 × šírka × výška × 4 B (24 MB pri 1080p) a pozadie (pri OSD
+/// ~8 MB) – drží ju hostiteľ, kým je film otvorený.
+pub struct RovinaArgb {
+    cierne: Kreslic,
+    biele: Kreslic,
+    /// body ARGB celej roviny ako bajty v poradí pamäte (little-endian `u32`) – rovno pre rovinu DRM (ARGB8888)
+    bajty: Vec<u8>,
+    /// odložené pozadie ([`RovinaArgb::prekresli_s_pozadim`])
+    pozadie: Option<Pozadie>,
+}
+
+/// H84: pozadie pre [`RovinaArgb::prekresli_s_pozadim`] – oblasť v bodoch (zároveň kľúč) a jeho kreslenie.
+pub type PozadieRoviny<'a> = (Obdlznik, &'a dyn Fn(&mut Kreslic));
+
+/// H84: odložené pozadie roviny – oblasť (v bodoch, zároveň kľúč), jej výrez (x0, y0, x1, y1 v obrazových bodoch)
+/// a body pozadia nakresleného nad čiernym a nad bielym podkladom.
+struct Pozadie {
+    oblast: Obdlznik,
+    vyrez: (usize, usize, usize, usize),
+    cierne: Vec<u32>,
+    biele: Vec<u32>,
+}
+
+impl std::fmt::Debug for RovinaArgb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RovinaArgb").field("rozmer", &self.rozmer()).finish_non_exhaustive()
+    }
+}
+
+impl RovinaArgb {
+    /// Rovina 1920 × 1080 bodov návrhu v mierke `mierka` (1 = 1080p), celá priehľadná.
+    pub fn nova(mierka: f32) -> RovinaArgb {
+        let cierne = Kreslic::novy(W, H, mierka, 0x000000);
+        let biele = Kreslic::novy(W, H, mierka, 0xFFFFFF);
+        let bajty = vec![0u8; cierne.p.body.len() * 4];
+        RovinaArgb { cierne, biele, bajty, pozadie: None }
+    }
+
+    /// Rozmer v obrazových bodoch (šírka, výška).
+    pub fn rozmer(&self) -> (usize, usize) {
+        (self.cierne.p.sirka, self.cierne.p.vyska)
+    }
+
+    /// Výrez v obrazových bodoch (x, y, šírka, výška) pre obdĺžnik v bodoch návrhu (zaokrúhlený navonok, orezaný na
+    /// rovinu).
+    pub fn vyrez(&self, o: Obdlznik) -> (usize, usize, usize, usize) {
+        let m = self.cierne.mierka;
+        let (w, h) = self.rozmer();
+        let x0 = ((o.x * m).floor().max(0.0) as usize).min(w);
+        let y0 = ((o.y * m).floor().max(0.0) as usize).min(h);
+        let x1 = (((o.x + o.w) * m).ceil().max(0.0) as usize).clamp(x0, w);
+        let y1 = (((o.y + o.h) * m).ceil().max(0.0) as usize).clamp(y0, h);
+        (x0, y0, x1 - x0, y1 - y0)
+    }
+
+    /// Prekreslí výrez `(x, y, šírka, výška)` v obrazových bodoch tým, čo nakreslí `kresli` (to isté, čo by
+    /// nakreslilo celú rovinu); body mimo výrezu ostanú. Kreslenie nesmie závisieť od obsahu plátna (orezanie).
+    pub fn prekresli(&mut self, vyrez: (usize, usize, usize, usize), kresli: impl Fn(&mut Kreslic)) {
+        self.prekresli_s_pozadim(vyrez, None, kresli);
+    }
+
+    /// Ako [`RovinaArgb::prekresli`], ale s pozadím, ktoré sa nemení (clona a panel OSD): `pozadie` = (jeho oblasť
+    /// v bodoch, kreslenie pozadia), `popredie` = kreslenie všetkého nad ním. Pozadie sa nakreslí raz a odloží
+    /// (kľúčom je oblasť – pri inej sa nakreslí znova a prekreslí sa aj celá oblasť); vo výreze sa potom len
+    /// skopíruje a kreslí sa len popredie. Bod po bode rovnaké ako `prekresli` s kreslením pozadia a potom popredia,
+    /// ak pozadie mimo svojej oblasti nič nemení. Pri inom vzhľade treba pozadie zabudnúť
+    /// ([`RovinaArgb::zabudni_pozadie`]).
+    pub fn prekresli_s_pozadim(
+        &mut self,
+        (x, y, w, h): (usize, usize, usize, usize),
+        pozadie: Option<PozadieRoviny<'_>>,
+        popredie: impl Fn(&mut Kreslic),
+    ) {
+        let (sw, sv) = self.rozmer();
+        let (mut x0, mut y0) = (x.min(sw), y.min(sv));
+        let (mut x1, mut y1) = (x.saturating_add(w).min(sw), y.saturating_add(h).min(sv));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        if let Some((oblast, kresli_pozadie)) = pozadie
+            && self.pozadie.as_ref().is_none_or(|p| p.oblast != oblast)
+        {
+            // nové pozadie: nakreslí sa do svojej oblasti, odloží a prekreslí sa aj celá jeho oblasť
+            let (px, py, pw, ph) = self.vyrez(oblast);
+            let v = (px, py, px + pw, py + ph);
+            let mut p = self.pozadie.take().unwrap_or(Pozadie {
+                oblast,
+                vyrez: v,
+                cierne: Vec::new(),
+                biele: Vec::new(),
+            });
+            (p.oblast, p.vyrez) = (oblast, v);
+            for (k, pod, odlozene) in
+                [(&mut self.cierne, 0x000000, &mut p.cierne), (&mut self.biele, 0xFFFFFF, &mut p.biele)]
+            {
+                k.p.vypln(px as i32, py as i32, pw as i32, ph as i32, pod);
+                k.nastav_orez(Some(v));
+                kresli_pozadie(k);
+                k.nastav_orez(None);
+                odlozene.clear();
+                for r in v.1..v.3 {
+                    odlozene.extend_from_slice(&k.p.body[r * sw + v.0..r * sw + v.2]);
+                }
+            }
+            self.pozadie = Some(p);
+            if pw > 0 && ph > 0 {
+                (x0, y0, x1, y1) = (x0.min(v.0), y0.min(v.1), x1.max(v.2), y1.max(v.3));
+            }
+        }
+        let odlozene = self.pozadie.as_ref().filter(|_| pozadie.is_some());
+        for (k, pod, cierne) in [(&mut self.cierne, 0x000000, true), (&mut self.biele, 0xFFFFFF, false)] {
+            for r in y0..y1 {
+                let riadok = &mut k.p.body[r * sw..(r + 1) * sw];
+                riadok[x0..x1].fill(pod);
+                // výrez × oblasť pozadia: odložené pozadie
+                if let Some(p) = odlozene.filter(|p| r >= p.vyrez.1 && r < p.vyrez.3) {
+                    let (a, b) = (x0.max(p.vyrez.0), x1.min(p.vyrez.2));
+                    if a < b {
+                        let z = (r - p.vyrez.1) * (p.vyrez.2 - p.vyrez.0) - p.vyrez.0;
+                        let zdroj = if cierne { &p.cierne } else { &p.biele };
+                        riadok[a..b].copy_from_slice(&zdroj[z + a..z + b]);
+                    }
+                }
+            }
+            k.nastav_orez(Some((x0, y0, x1, y1)));
+            popredie(k);
+            k.nastav_orez(None);
+        }
+        for r in y0..y1 {
+            let (c, b) = (&self.cierne.p.body[r * sw..], &self.biele.p.body[r * sw..]);
+            let ciel = &mut self.bajty[(r * sw + x0) * 4..(r * sw + x1) * 4];
+            for ((d, &c), &b) in ciel.chunks_exact_mut(4).zip(&c[x0..x1]).zip(&b[x0..x1]) {
+                d.copy_from_slice(&bod_argb(c, b).to_le_bytes());
+            }
+        }
+    }
+
+    /// Zabudne odložené pozadie (iný vzhľad – téma, veľkosť písma).
+    pub fn zabudni_pozadie(&mut self) {
+        self.pozadie = None;
+    }
+
+    /// Body ARGB celej roviny ako bajty (riadok šírka × 4 B) – pre `Kms::zobraz_osd`.
+    pub fn bajty(&self) -> &[u8] {
+        &self.bajty
+    }
+
+    /// Bod ARGB (x, y) – skúšky.
+    pub fn bod(&self, x: usize, y: usize) -> u32 {
+        let i = (y * self.rozmer().0 + x) * 4;
+        u32::from_le_bytes([self.bajty[i], self.bajty[i + 1], self.bajty[i + 2], self.bajty[i + 3]])
+    }
 }
 
 /// Spojí odozvu OSD s akciou obrazoviek S3 (pre hostiteľa, ktorý ich spracúva spolu).

@@ -56,6 +56,9 @@ pub struct Kreslic {
     pub mierka: f32,
     /// merania kontrastu (len ak bolo pri vytvorení zapnuté [`merat_kontrast`])
     pub merania: Option<Vec<Meranie>>,
+    /// H84: kreslenie mení len body v tomto obdĺžniku (x0, y0, x1, y1 v obrazových bodoch, bez x1 a y1);
+    /// `None` = celé plátno. Pozri [`Kreslic::nastav_orez`].
+    orez: Option<(usize, usize, usize, usize)>,
 }
 
 impl Kreslic {
@@ -63,7 +66,24 @@ impl Kreslic {
     pub fn novy(w: f32, h: f32, mierka: f32, f: Farba) -> Kreslic {
         let (pw, ph) = ((w * mierka).round() as usize, (h * mierka).round() as usize);
         let merania = MERAT.with(Cell::get).then(Vec::new);
-        Kreslic { p: Platno::nove(pw, ph, f), pismo: Pismo::stonka(), mierka, merania }
+        Kreslic { p: Platno::nove(pw, ph, f), pismo: Pismo::stonka(), mierka, merania, orez: None }
+    }
+
+    /// H84: obmedzí kreslenie na obdĺžnik (x0, y0, x1, y1 v obrazových bodoch, bez x1 a y1; `None` = celé plátno) –
+    /// prekreslenie len zmeneného výrezu (OSD a titulky nad videom). Každý bod vnútri je bod po bode rovnaký ako pri
+    /// kreslení bez orezania (tvary počítajú každý bod samostatne, len sa preskočia body mimo); body mimo ostanú.
+    /// Neorezáva sa: [`Kreslic::potrebna_clona`] a merania kontrastu (čítajú aj body mimo) ani priamy prístup
+    /// k plátnu `p` – výrez preto len pre kreslenie, ktoré od obsahu plátna nezávisí.
+    pub fn nastav_orez(&mut self, orez: Option<(usize, usize, usize, usize)>) {
+        self.orez = orez;
+    }
+
+    /// Hranice kreslenia v obrazových bodoch (x0, y0, x1, y1) – orezanie ([`Kreslic::nastav_orez`]) v plátne.
+    fn hranice(&self) -> (i32, i32, i32, i32) {
+        let (w, h) = (self.p.sirka, self.p.vyska);
+        let (x0, y0, x1, y1) = self.orez.unwrap_or((0, 0, w, h));
+        let (x0, y0) = (x0.min(w), y0.min(h));
+        (x0 as i32, y0 as i32, x1.clamp(x0, w) as i32, y1.clamp(y0, h) as i32)
     }
 
     /// H57: pripraví kreslič na nové kreslenie `w × h` bodov v jeho mierke – pri rovnakom rozmere plátno aj písmo
@@ -141,10 +161,10 @@ impl Kreslic {
         d: impl Fn(f32, f32) -> f32,
         plne: impl Fn(f32, f32) -> bool,
     ) {
-        let (w, h) = (self.p.sirka as i32, self.p.vyska as i32);
+        let (ox0, oy0, ox1, oy1) = self.hranice();
         let plne_a = a.round() as u8;
-        for y in (y0.floor() as i32 - 1).max(0)..((y1.ceil() as i32) + 1).min(h) {
-            for x in (x0.floor() as i32 - 1).max(0)..((x1.ceil() as i32) + 1).min(w) {
+        for y in (y0.floor() as i32 - 1).max(oy0)..((y1.ceil() as i32) + 1).min(oy1) {
+            for x in (x0.floor() as i32 - 1).max(ox0)..((x1.ceil() as i32) + 1).min(ox1) {
                 let (bx, by) = (x as f32 + 0.5, y as f32 + 0.5);
                 if plne(bx, by) {
                     let i = y as usize * self.p.sirka + x as usize;
@@ -184,9 +204,9 @@ impl Kreslic {
         let (x, y, w, h, r) = (x * m, y * m, w * m, h * m, r * m);
         let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let r = r.min(hx).min(hy);
-        let (sw, sh) = (self.p.sirka as i32, self.p.vyska as i32);
-        for py in (y.floor() as i32 - 1).max(0)..((y + h).ceil() as i32 + 1).min(sh) {
-            for px in (x.floor() as i32 - 1).max(0)..((x + w).ceil() as i32 + 1).min(sw) {
+        let (ox0, oy0, sw, sh) = self.hranice();
+        for py in (y.floor() as i32 - 1).max(oy0)..((y + h).ceil() as i32 + 1).min(sh) {
+            for px in (x.floor() as i32 - 1).max(ox0)..((x + w).ceil() as i32 + 1).min(sw) {
                 let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
                 let k = (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0);
                 if k > 0.0 {
@@ -208,11 +228,11 @@ impl Kreslic {
         let (x, y, w, h, r, dy, roz) = (x * m, y * m, w * m, h * m, r * m, posun_y * m, rozsah * m);
         let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let r = r.min(hx).min(hy);
-        let (sw, sh) = (self.p.sirka as i32, self.p.vyska as i32);
+        let (ox0, oy0, sw, sh) = self.hranice();
         // H27: vnútro tvaru tieň nemá – vzdialenosť sa tam nepočíta
         let vnutri = vnutro_zaobleneho(cx, cy, hx, hy, r);
-        for py in ((y - roz).floor() as i32).max(0)..((y + h + dy + roz).ceil() as i32).min(sh) {
-            for px in ((x - roz).floor() as i32).max(0)..((x + w + roz).ceil() as i32).min(sw) {
+        for py in ((y - roz).floor() as i32).max(oy0)..((y + h + dy + roz).ceil() as i32).min(sh) {
+            for px in ((x - roz).floor() as i32).max(ox0)..((x + w + roz).ceil() as i32).min(sw) {
                 let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
                 if vnutri(bx, by) {
                     continue;
@@ -240,11 +260,11 @@ impl Kreslic {
         let (x, y, w, h, r, t) = (x * m, y * m, w * m, h * m, r * m, hrubka * m);
         let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let r = r.min(hx).min(hy);
-        let (sw, sh) = (self.p.sirka as i32, self.p.vyska as i32);
-        for py in (y.floor() as i32).max(0)..((y + h * 0.6).ceil() as i32).min(sh) {
+        let (ox0, oy0, sw, sh) = self.hranice();
+        for py in (y.floor() as i32).max(oy0)..((y + h * 0.6).ceil() as i32).min(sh) {
             let v = ((py as f32 + 0.5 - y) / (h * 0.6)).clamp(0.0, 1.0);
             let a = a_hore as f32 * (1.0 - v) * (1.0 - v);
-            for px in (x.floor() as i32).max(0)..((x + w).ceil() as i32).min(sw) {
+            for px in (x.floor() as i32).max(ox0)..((x + w).ceil() as i32).min(sw) {
                 let d = zaobleny(px as f32 + 0.5 - cx, py as f32 + 0.5 - cy, hx, hy, r);
                 let k = (0.5 - ((d + t / 2.0).abs() - t / 2.0)).clamp(0.0, 1.0);
                 if k > 0.0 && a > 0.0 {
@@ -360,10 +380,10 @@ impl Kreslic {
             }
             *t = v as u8;
         }
-        let (sw, sh) = (self.p.sirka as i32, self.p.vyska as i32);
+        let (ox0, oy0, sw, sh) = self.hranice();
         if ihx >= 1.0 && ihy >= 1.0 {
-            for py in ((icy - ihy).floor() as i32).max(0)..((icy + ihy).ceil() as i32).min(sh) {
-                for px in ((icx - ihx).floor() as i32).max(0)..((icx + ihx).ceil() as i32).min(sw) {
+            for py in ((icy - ihy).floor() as i32).max(oy0)..((icy + ihy).ceil() as i32).min(sh) {
+                for px in ((icx - ihx).floor() as i32).max(ox0)..((icx + ihx).ceil() as i32).min(sw) {
                     if vnutri(px as f32 + 0.5, py as f32 + 0.5) {
                         let i = py as usize * self.p.sirka + px as usize;
                         let b = self.p.body[i];
@@ -383,9 +403,11 @@ impl Kreslic {
         let vrstvy: Vec<_> = (0..n).map(vrstva).collect();
         let (x0, y0, w0, h0, ..) = vrstvy[0];
         let (sw_, sh_) = (sw, sh);
-        let px_od = (x0.floor() as i32 - 1).max(0);
+        // orezanie len zúži rozsahy: rovný úsek v nich je podmnožina rovného úseku celého tvaru (každá cesta výpočtu
+        // dá ten istý bod)
+        let px_od = (x0.floor() as i32 - 1).max(ox0);
         let px_do = (((x0 + w0).ceil() as i32) + 1).min(sw_);
-        let py_od = (y0.floor() as i32 - 1).max(0);
+        let py_od = (y0.floor() as i32 - 1).max(oy0);
         let py_do = (((y0 + h0).ceil() as i32) + 1).min(sh_);
         // rozsah celých bodov, kde platí pre všetky vrstvy |b − c| ≤ h − r (b = bod + 0,5)
         let rovny = |od: i32, po: i32, os: usize| -> (i32, i32) {
@@ -495,15 +517,19 @@ impl Kreslic {
             self.zmeraj(t, false, f, rez.velkost, x, zakladna - rez.velkost, w, rez.velkost);
         }
         let m = self.mierka;
+        let orez = self.hranice();
         let pismo = &self.pismo;
         let sklon = orchidea_pismo::SKLON_KURZIVY;
-        self.p.text_so_sklonom(pismo, t, x * m, zakladna * m, rez.velkost * m, rez.hrubka * m, f, sklon) / m
+        let r = (rez.velkost * m, rez.hrubka * m, sklon);
+        self.p.text_v_orezi(pismo, t, x * m, zakladna * m, r, f, orez) / m
     }
 
     fn text_bez_merania(&mut self, t: &str, x: f32, zakladna: f32, rez: Rez, f: Farba) -> f32 {
         let m = self.mierka;
+        let orez = self.hranice();
         let pismo = &self.pismo;
-        self.p.text(pismo, t, x * m, zakladna * m, rez.velkost * m, rez.hrubka * m, f) / m
+        self.p.text_v_orezi(pismo, t, x * m, zakladna * m, (rez.velkost * m, rez.hrubka * m, 0.0), f, orez)
+            / m
     }
 
     /// Šírka textu (v bodoch).
@@ -622,8 +648,10 @@ impl Kreslic {
         }
         let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let sirka = self.p.sirka;
-        let (px0, px1) = (x.floor().max(0.0) as usize, ((x + w).ceil() as usize).min(sirka));
-        let (py0, py1) = (y.floor().max(0.0) as usize, ((y + h).ceil() as usize).min(self.p.vyska));
+        let (ox0, oy0, ox1, oy1) = self.hranice();
+        let (ox0, oy0, ox1, oy1) = (ox0 as usize, oy0 as usize, ox1 as usize, oy1 as usize);
+        let (px0, px1) = ((x.floor().max(0.0) as usize).max(ox0), ((x + w).ceil() as usize).min(ox1));
+        let (py0, py1) = ((y.floor().max(0.0) as usize).max(oy0), ((y + h).ceil() as usize).min(oy1));
         let sx =
             |px: usize, dx: f32| ((px as f32 + dx - x) / w * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
         let sy =
@@ -758,23 +786,38 @@ impl Kreslic {
             SmerPrechodu::Nadol => (x, y, w, h + prechod),
             SmerPrechodu::Nahor => (x, y - prechod, w, h + prechod),
         };
-        let x0 = ((ox * m).floor().max(0.0) as usize).min(self.p.sirka);
-        let x1 = (((ox + ow) * m).ceil().max(0.0) as usize).min(self.p.sirka);
-        let y0 = ((oy * m).floor().max(0.0) as usize).min(self.p.vyska);
-        let y1 = (((oy + oh) * m).ceil().max(0.0) as usize).min(self.p.vyska);
+        let (hx0, hy0, hx1, hy1) = self.hranice();
+        let (hx0, hy0, hx1, hy1) = (hx0 as usize, hy0 as usize, hx1 as usize, hy1 as usize);
+        let x0 = ((ox * m).floor().max(0.0) as usize).clamp(hx0, hx1);
+        let x1 = (((ox + ow) * m).ceil().max(0.0) as usize).min(hx1).max(x0);
+        let y0 = ((oy * m).floor().max(0.0) as usize).clamp(hy0, hy1);
+        let y1 = (((oy + oh) * m).ceil().max(0.0) as usize).min(hy1);
+        // krytie bodu podľa vzdialenosti za obdĺžnikom (0 = v ňom)
+        let krytie = |za: f32| {
+            let v = (za / prechod.max(1e-3)).clamp(0.0, 1.0);
+            let k = 1.0 - v * v * (3.0 - 2.0 * v);
+            (a as f32 * k).round() as u8
+        };
+        let sirka = self.p.sirka;
         for py in y0..y1 {
             let by = (py as f32 + 0.5) / m;
-            for px in x0..x1 {
-                let bx = (px as f32 + 0.5) / m;
-                let za = match smer {
-                    SmerPrechodu::Doprava => bx - (x + w),
-                    SmerPrechodu::Nadol => by - (y + h),
-                    SmerPrechodu::Nahor => y - by,
-                };
-                let v = (za / prechod.max(1e-3)).clamp(0.0, 1.0);
-                let k = 1.0 - v * v * (3.0 - 2.0 * v);
-                let i = py * self.p.sirka + px;
-                self.p.body[i] = zmiesaj(self.p.body[i], f, (a as f32 * k).round() as u8);
+            // H84: nahor a nadol závisí krytie len od riadka – počíta sa raz na riadok (ten istý výpočet, bod po bode
+            // rovnako); krytie 0 bod nemení (`zmiesaj(b, f, 0) = b`)
+            let riadok = match smer {
+                SmerPrechodu::Doprava => None,
+                SmerPrechodu::Nadol => Some(krytie(by - (y + h))),
+                SmerPrechodu::Nahor => Some(krytie(y - by)),
+            };
+            let body = &mut self.p.body[py * sirka + x0..py * sirka + x1];
+            match riadok {
+                Some(0) => {}
+                Some(ka) => body.iter_mut().for_each(|b| *b = zmiesaj(*b, f, ka)),
+                None => {
+                    for (px, b) in (x0..x1).zip(body.iter_mut()) {
+                        let bx = (px as f32 + 0.5) / m;
+                        *b = zmiesaj(*b, f, krytie(bx - (x + w)));
+                    }
+                }
             }
         }
     }
@@ -957,6 +1000,132 @@ mod skusky {
         assert_eq!(jas[0], 255 - 200);
         assert!(jas.windows(2).all(|d| d[1] >= d[0] && d[1] - d[0] <= 10), "{jas:?}");
         assert_eq!(jas[99], 255);
+    }
+
+    /// H84: clona s prechodom (krytie raz na riadok) je bod po bode rovnaká ako pôvodný výpočet v každom bode.
+    #[test]
+    fn h84_clona_s_prechodom_ako_povodna() {
+        #[allow(clippy::too_many_arguments)]
+        fn povodna(
+            k: &mut Kreslic,
+            x: f32,
+            y: f32,
+            w: f32,
+            h: f32,
+            f: Farba,
+            a: u8,
+            prechod: f32,
+            smer: SmerPrechodu,
+        ) {
+            let m = k.mierka;
+            let (ox, oy, ow, oh) = match smer {
+                SmerPrechodu::Doprava => (x, y, w + prechod, h),
+                SmerPrechodu::Nadol => (x, y, w, h + prechod),
+                SmerPrechodu::Nahor => (x, y - prechod, w, h + prechod),
+            };
+            let x0 = ((ox * m).floor().max(0.0) as usize).min(k.p.sirka);
+            let x1 = (((ox + ow) * m).ceil().max(0.0) as usize).min(k.p.sirka);
+            let y0 = ((oy * m).floor().max(0.0) as usize).min(k.p.vyska);
+            let y1 = (((oy + oh) * m).ceil().max(0.0) as usize).min(k.p.vyska);
+            for py in y0..y1 {
+                let by = (py as f32 + 0.5) / m;
+                for px in x0..x1 {
+                    let bx = (px as f32 + 0.5) / m;
+                    let za = match smer {
+                        SmerPrechodu::Doprava => bx - (x + w),
+                        SmerPrechodu::Nadol => by - (y + h),
+                        SmerPrechodu::Nahor => y - by,
+                    };
+                    let v = (za / prechod.max(1e-3)).clamp(0.0, 1.0);
+                    let kr = 1.0 - v * v * (3.0 - 2.0 * v);
+                    let i = py * k.p.sirka + px;
+                    k.p.body[i] = zmiesaj(k.p.body[i], f, (a as f32 * kr).round() as u8);
+                }
+            }
+        }
+        for m in [1.0f32, 2.0 / 3.0, 2.0] {
+            for smer in [SmerPrechodu::Doprava, SmerPrechodu::Nadol, SmerPrechodu::Nahor] {
+                for &(x, y, w, h, a, pr) in &[
+                    (0.0, 120.0, 320.0, 60.0, 110u8, 90.0),
+                    (13.3, 40.7, 150.2, 33.1, 255, 0.0),
+                    (-5.0, 3.0, 90.0, 20.0, 7, 300.0),
+                ] {
+                    let mut p = Kreslic::novy(320.0, 180.0, m, 0);
+                    for (i, b) in p.p.body.iter_mut().enumerate() {
+                        *b = (i as u32).wrapping_mul(2_246_822_519) & 0xFF_FFFF;
+                    }
+                    let mut q = Kreslic::novy(320.0, 180.0, m, 0);
+                    q.p.body.clone_from(&p.p.body);
+                    p.clona_s_prechodom(x, y, w, h, 0x102030, a, pr, smer);
+                    povodna(&mut q, x, y, w, h, 0x102030, a, pr, smer);
+                    assert!(p.p.body == q.p.body, "clona {m} {smer:?} {x} {y} {w} {h} {a} {pr}");
+                }
+            }
+        }
+    }
+
+    /// H84: kreslenie s orezaním ([`Kreslic::nastav_orez`]) zmení len body vo výreze a tie sú bod po bode rovnaké
+    /// ako pri kreslení bez orezania – všetky tvary, text, kurzíva, čísla, ikony, obraz, tiene, clony; mierka 1, 2/3, 2.
+    #[test]
+    fn h84_orez_bod_po_bode() {
+        let o: Vec<Farba> = (0..37 * 23).map(|i| ((i as u64 * 2_654_435_761) & 0xFF_FFFF) as Farba).collect();
+        let scena = |k: &mut Kreslic| {
+            k.clona_s_prechodom(0.0, 140.0, 320.0, 40.0, 0x000000, 110, 60.0, SmerPrechodu::Nahor);
+            k.clona_s_prechodom(10.0, 10.0, 80.0, 40.0, 0x203040, 90, 50.0, SmerPrechodu::Doprava);
+            k.clona_s_prechodom(200.0, 5.0, 100.0, 20.0, 0x405060, 200, 30.0, SmerPrechodu::Nadol);
+            k.tien(30.0, 30.0, 120.0, 70.0, 12.0, 10.0, 18);
+            k.tien_mimo(170.0, 40.0, 90.0, 60.0, 14.0, 6.0, 12.0, 80);
+            k.obdlznik_a(20.0, 100.0, 280.0, 70.0, 24.0, 0x1A1B1E, 235.0);
+            k.obdlznik_s_prechodom(180.0, 20.0, 60.0, 50.0, 12.0, 0xFF0000, 0x0000FF);
+            k.lem_svetla(180.0, 20.0, 60.0, 50.0, 12.0, 1.5, 0xFFFFFF, 90);
+            k.ram(40.0, 110.0, 100.0, 40.0, 20.0, 3.0, 0xFFCC00);
+            k.kruh(250.0, 130.0, 14.0, 0xEEEEEE);
+            k.ciara((5.0, 170.0), (310.0, 95.0), 2.5, 0x00FF88);
+            k.mnohouholnik(&[(100.0, 10.0), (160.0, 60.0), (90.0, 80.0)], 0x8844FF);
+            k.text("Film – Žltý kôň 1:23:45", 30.0, 135.0, TEXT, 0xFFFFFF);
+            k.text_kurziva("kurzíva ťahá", 150.0, 160.0, TEXT, 0xCCCCCC);
+            k.cisla("–0:12:09", 200.0, 120.0, TEXT, 0xFFFFFF);
+            k.ikona(crate::ikony::Ikona::Pauza, 60.0, 40.0, 40.0, 0xFFFFFF);
+            k.ikona(crate::ikony::Ikona::Dalsia, 110.0, 120.0, 30.0, 0xFFFFFF);
+            k.obraz(&o, 37, 23, 260.0, 60.0, 50.0, 30.0, 6.0);
+            k.clona(0.0, 0.0, 50.0, 180.0, 0x000000, 60);
+        };
+        for m in [1.0f32, 2.0 / 3.0, 2.0] {
+            let mut cela = Kreslic::novy(320.0, 180.0, m, 0x112233);
+            scena(&mut cela);
+            let (pw, ph) = (cela.p.sirka, cela.p.vyska);
+            for &(x0, y0, x1, y1) in &[
+                (0, 0, pw, ph),
+                (pw / 4, ph / 3, pw / 2 + 7, ph * 3 / 4),
+                (0, ph / 2, pw, ph / 2 + 9),
+                (pw - 5, 0, pw + 40, ph),
+                (13, 17, 14, 18),
+                (30, 30, 30, 90),
+            ] {
+                let mut k = Kreslic::novy(320.0, 180.0, m, 0);
+                for (i, b) in k.p.body.iter_mut().enumerate() {
+                    *b = (i as u32).wrapping_mul(2_246_822_519) & 0xFF_FFFF;
+                }
+                let pred = k.p.body.clone();
+                let (vx1, vy1) = (x1.min(pw), y1.min(ph));
+                k.p.vypln(x0 as i32, y0 as i32, vx1 as i32 - x0 as i32, vy1 as i32 - y0 as i32, 0x112233);
+                k.nastav_orez(Some((x0, y0, x1, y1)));
+                scena(&mut k);
+                for py in 0..ph {
+                    for px in 0..pw {
+                        let i = py * pw + px;
+                        let vnutri = px >= x0 && px < vx1 && py >= y0 && py < vy1;
+                        let cakane = if vnutri { cela.p.body[i] } else { pred[i] };
+                        assert_eq!(
+                            k.p.body[i],
+                            cakane,
+                            "mierka {m} výrez {:?} bod {px} {py}",
+                            (x0, y0, x1, y1)
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// H27: zaoblený obdĺžnik s rýchlym vnútrom je bod po bode rovnaký ako tvar počítaný vzdialenosťou v každom bode.
