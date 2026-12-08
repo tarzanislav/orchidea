@@ -718,18 +718,42 @@ pub struct Prehliadac {
     gpu: Option<GpuFotky>,
 }
 
-/// Kreslenie fotky na GPU: zariadenie, kernel a výrez úrovne pyramídy v tvare pre kernel (snímka, úroveň, výrez,
-/// body) – pri rovnakom výreze (ťahanie posuvníka, zmena len rozhrania) sa nebalí znova.
+/// Kreslenie fotky na GPU: zariadenie a kernel; úroveň pyramídy zobrazenej fotky je v **trvalom bufferi** zariadenia
+/// (nahrá sa raz, pri každej snímke idú do zariadenia len tabuľky stĺpcov a riadkov). Drží najviac jeden trvalý
+/// buffer – uvoľní sa pri inej fotke alebo úrovni, bez fotky, v katalógu a pri zániku. Zariadenie bez trvalých
+/// bufferov (Direct3D 12, Metal – zatiaľ) alebo úroveň nad limit (`gpu::zariadenie::NAJVIAC_TRVALYCH_BAJTOV`,
+/// limit bufferu zariadenia): pri každej snímke sa nahrá len výrez, ktorý kernel číta.
 struct GpuFotky {
     zariadenie: Arc<dyn orchidea_gpu::zariadenie::Zariadenie>,
     kernel: orchidea_gpu::ir::Kernel,
+    /// snímka, úroveň a trvalý buffer (`None` – nahranie tejto úrovne zlyhalo, kreslí sa výrezom)
+    trvala: Option<(Arc<Snimka>, usize, Option<orchidea_gpu::BufferId>)>,
+    /// zariadenie trvalé buffery nevie
+    bez_trvalych: bool,
+    /// výrez úrovne pre kreslenie bez trvalého bufferu
     uroven: Option<VyrezGpu>,
 }
 
 /// Snímka, úroveň pyramídy, výrez (x0, y0, x1, y1) a jeho body pre kernel.
 type VyrezGpu = (Arc<Snimka>, usize, [u32; 4], Vec<u32>);
 
+impl Drop for GpuFotky {
+    fn drop(&mut self) {
+        self.uvolni();
+    }
+}
+
 impl GpuFotky {
+    fn nove(zariadenie: Arc<dyn orchidea_gpu::zariadenie::Zariadenie>) -> GpuFotky {
+        GpuFotky {
+            zariadenie,
+            kernel: crate::zobrazenie_gpu::kernel(),
+            trvala: None,
+            bez_trvalych: false,
+            uroven: None,
+        }
+    }
+
     /// Zariadenie podľa `ORCHIDEA_POHLAD_GPU`: prázdne / nenastavené = procesor (bez GPU), `vektor` = vektorový
     /// vykonávač (na skúšky), inak prvé GPU (Vulkan, Direct3D 12, Metal), ak je.
     fn z_prostredia() -> Option<GpuFotky> {
@@ -742,7 +766,16 @@ impl GpuFotky {
                 .into_iter()
                 .find(|d| d.popis().druh != orchidea_gpu::zariadenie::Druh::Procesor)?
         };
-        Some(GpuFotky { zariadenie, kernel: crate::zobrazenie_gpu::kernel(), uroven: None })
+        Some(GpuFotky::nove(zariadenie))
+    }
+
+    /// Uvoľní trvalý buffer a výrez (zatvorená fotka, katalóg) – v pamäti zariadenia neostane nič.
+    fn uvolni(&mut self) {
+        if let Some((_, _, Some(id))) = self.trvala.take() {
+            self.zariadenie.uvolni(id);
+        }
+        self.trvala = None;
+        self.uroven = None;
     }
 
     /// Nakreslí plochu fotky (body XRGB po riadkoch); `None` pri chybe zariadenia (kreslí potom procesor).
@@ -758,7 +791,38 @@ impl GpuFotky {
         prvy_riadok: u32,
         uprava: &crate::zobrazenie_gpu::UpravaBodov,
     ) -> Option<Vec<u32>> {
+        use orchidea_gpu::{DataVazby, VazbaBufferu};
         let t = b.tabulky_zobrazenia(ixs, iys, zp);
+        if !self.bez_trvalych {
+            let platna = self.trvala.as_ref().is_some_and(|(s, l, _)| Arc::ptr_eq(s, b) && *l == t.uroven);
+            if !platna {
+                // iná fotka alebo úroveň: starý buffer preč, nový nahrať raz
+                self.uvolni();
+                let mut body = crate::zobrazenie_gpu::zbal_uroven(b.body_urovne(t.uroven));
+                let id = match self.zariadenie.nahraj(&DataVazby::U32(&mut body)) {
+                    Ok(id) => Some(id),
+                    Err(orchidea_jadro::Chyba::Chybajuce(_)) => {
+                        self.bez_trvalych = true;
+                        None
+                    }
+                    Err(_) => None,
+                };
+                self.trvala = Some((b.clone(), t.uroven, id));
+            }
+            if let Some((_, _, Some(id))) = &self.trvala {
+                return crate::zobrazenie_gpu::kresli(
+                    self.zariadenie.as_ref(),
+                    &self.kernel,
+                    VazbaBufferu::Trvaly(*id),
+                    &t,
+                    pozadie,
+                    bunka,
+                    prvy_riadok,
+                    uprava,
+                )
+                .ok();
+            }
+        }
         // do zariadenia len výrez, ktorý kernel číta (pri priblížení časť úrovne); celá plocha mimo obrazu → 1 bod
         let r = crate::zobrazenie_gpu::rozsah_vyrezu(&t).unwrap_or([0; 4]);
         let platna =
@@ -772,7 +836,7 @@ impl GpuFotky {
         crate::zobrazenie_gpu::kresli(
             self.zariadenie.as_ref(),
             &self.kernel,
-            body,
+            VazbaBufferu::Data(DataVazby::U32(body)),
             &t,
             pozadie,
             bunka,
@@ -3724,6 +3788,10 @@ impl Prehliadac {
         k.mierka = self.mierka_ui;
         std::mem::swap(&mut k.p, p);
         if self.katalog {
+            // v katalógu sa fotka nekreslí – trvalý buffer zariadenia sa uvoľní
+            if let Some(g) = self.gpu.as_mut() {
+                g.uvolni();
+            }
             self.kresli_katalog(&mut k);
         } else {
             let mut vrstva = self.vrstva_fotky.take();
@@ -3780,8 +3848,11 @@ impl Prehliadac {
         let (b, uprava) = self.aktualna_s_upravou().map_or((None, None), |(b, u)| (Some(b), u));
         let a = self.oznaceny.and_then(|i| self.snimky.get(&i)).and_then(|r| r.as_ref().ok().cloned());
         if b.is_none() {
-            // bez fotky sa uložená plocha (a snímka, ktorú drží) uvoľní
+            // bez fotky sa uložená plocha (a snímka, ktorú drží) uvoľní, aj trvalý buffer zariadenia
             *vrstva = None;
+            if let Some(g) = gpu.as_mut() {
+                g.uvolni();
+            }
         }
         if let Some(b) = &b {
             let z = self.mierka(b);
@@ -4814,11 +4885,7 @@ mod skusky_mierky {
             // V3 krok 3: s GPU (vektorový vykonávač) procesor úrovne nepočíta, úpravu urobí kernel – okno bod po bode
             // rovnaké ako živý náhľad na procesore
             let mut q = prehliadac(&koren, ((1200.0 * m) as usize, (800.0 * m) as usize), m);
-            q.gpu = Some(GpuFotky {
-                zariadenie: Arc::new(orchidea_gpu::zariadenie::Procesor::vektorovy()),
-                kernel: crate::zobrazenie_gpu::kernel(),
-                uroven: None,
-            });
+            q.gpu = Some(GpuFotky::nove(Arc::new(orchidea_gpu::zariadenie::Procesor::vektorovy())));
             snimka(&mut q);
             q.vstup(Vstup::Klik { x: x0, y });
             q.vstup(Vstup::Tahaj { dx: x1 - x0, dy: 0.0 });
@@ -5296,7 +5363,7 @@ mod skusky_mierky {
                     let von = crate::zobrazenie_gpu::kresli(
                         z.as_ref(),
                         &kernel,
-                        &mut uroven,
+                        orchidea_gpu::VazbaBufferu::Data(orchidea_gpu::DataVazby::U32(&mut uroven)),
                         &t,
                         pozadie,
                         bunka,
@@ -5315,7 +5382,7 @@ mod skusky_mierky {
                         let von_v = crate::zobrazenie_gpu::kresli(
                             z.as_ref(),
                             &kernel,
-                            &mut vyrez,
+                            orchidea_gpu::VazbaBufferu::Data(orchidea_gpu::DataVazby::U32(&mut vyrez)),
                             &tv,
                             pozadie,
                             bunka,
@@ -5324,6 +5391,21 @@ mod skusky_mierky {
                         )
                         .unwrap();
                         assert!(von_v == ocak, "výrez {r:?}: z {zp}, ({ox}, {oy}), m {m}");
+                    }
+                    // trvalý buffer (nahraný raz) – to isté ako dáta pri volaní
+                    if let Ok(id) = z.nahraj(&orchidea_gpu::DataVazby::U32(&mut uroven)) {
+                        let von_t = crate::zobrazenie_gpu::kresli(
+                            z.as_ref(),
+                            &kernel,
+                            orchidea_gpu::VazbaBufferu::Trvaly(id),
+                            &t,
+                            pozadie,
+                            bunka,
+                            prvy,
+                            &crate::zobrazenie_gpu::UpravaBodov::Ziadna,
+                        );
+                        z.uvolni(id);
+                        assert!(von_t.unwrap() == von, "{meno}: trvalý buffer, z {zp}, ({ox}, {oy}), m {m}");
                     }
                     if meno == "vektor" || meno == "interpret" {
                         assert_eq!(zle, 0, "{meno}: z {zp}, ({ox}, {oy}), m {m}: {zle} bodov sa líši");
@@ -5417,7 +5499,7 @@ mod skusky_mierky {
                     let von = crate::zobrazenie_gpu::kresli(
                         z.as_ref(),
                         &kernel,
-                        &mut uroven,
+                        orchidea_gpu::VazbaBufferu::Data(orchidea_gpu::DataVazby::U32(&mut uroven)),
                         &t,
                         pozadie,
                         8,
@@ -5478,15 +5560,19 @@ mod skusky_mierky {
                 p.vrstva_fotky = None;
                 let cpu = snimka(&mut p);
                 for z in &zariadenia {
-                    p.gpu = Some(GpuFotky {
-                        zariadenie: z.clone(),
-                        kernel: crate::zobrazenie_gpu::kernel(),
-                        uroven: None,
-                    });
+                    p.gpu = Some(GpuFotky::nove(z.clone()));
                     p.vrstva_fotky = None;
                     let gpu = snimka(&mut p);
                     let zle = cpu.body.iter().zip(&gpu.body).filter(|(a, b)| a != b).count();
                     let meno = z.popis().to_string();
+                    if z.popis().druh == orchidea_gpu::zariadenie::Druh::Procesor
+                        || z.popis().druh == orchidea_gpu::zariadenie::Druh::Vulkan
+                    {
+                        assert!(
+                            p.gpu.as_ref().is_some_and(|g| matches!(g.trvala, Some((_, _, Some(_))))),
+                            "{meno}: úroveň v trvalom bufferi"
+                        );
+                    }
                     if meno.starts_with("Procesor") || meno.contains("llvmpipe") {
                         assert_eq!(zle, 0, "{meno}, mierka {m}, {krok:?}: {zle} bodov sa líši");
                     } else {
@@ -5505,6 +5591,76 @@ mod skusky_mierky {
                 p.gpu = None;
             }
         }
+    }
+
+    /// V3 krok 3: trvalý buffer úrovne sa uvoľní pri inej fotke (nahrá sa nový), v katalógu a pri zániku – v pamäti
+    /// zariadenia ostáva najviac jeden.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn trvaly_buffer_fotky_sa_uvolni() {
+        let koren = fotky("gpu_uvolni");
+        let zariadenie = Arc::new(orchidea_gpu::zariadenie::Procesor::vektorovy());
+        let mut p = prehliadac(&koren, (600, 400), 1.0);
+        p.gpu = Some(GpuFotky::nove(zariadenie.clone()));
+        snimka(&mut p);
+        let prva = p.gpu.as_ref().and_then(|g| g.trvala.as_ref().map(|t| (t.0.clone(), t.2)));
+        let (s1, id1) = prva.expect("úroveň prvej fotky v trvalom bufferi");
+        let id1 = id1.expect("nahraná");
+        p.vstup(Vstup::Povel(Povel::Dalsi));
+        cakaj(&mut p);
+        snimka(&mut p);
+        let (s2, id2) = p.gpu.as_ref().and_then(|g| g.trvala.as_ref().map(|t| (t.0.clone(), t.2))).unwrap();
+        assert!(!Arc::ptr_eq(&s1, &s2) && id2.is_some() && id2 != Some(id1), "druhá fotka – nový buffer");
+        // starý je uvoľnený: zariadenie ho už nepozná
+        let k = crate::zobrazenie_gpu::kernel();
+        let t = s2.tabulky_zobrazenia(&[0.5], &[0.5], 1.0);
+        let stary = crate::zobrazenie_gpu::kresli(
+            zariadenie.as_ref(),
+            &k,
+            orchidea_gpu::VazbaBufferu::Trvaly(id1),
+            &t,
+            0,
+            8,
+            0,
+            &crate::zobrazenie_gpu::UpravaBodov::Ziadna,
+        );
+        assert!(stary.is_err(), "buffer prvej fotky uvoľnený");
+        // katalóg: nič v pamäti zariadenia
+        p.katalog = true;
+        snimka(&mut p);
+        assert!(
+            p.gpu.as_ref().is_some_and(|g| g.trvala.is_none() && g.uroven.is_none()),
+            "v katalógu uvoľnené"
+        );
+        let id2 = id2.unwrap();
+        let s = crate::zobrazenie_gpu::kresli(
+            zariadenie.as_ref(),
+            &k,
+            orchidea_gpu::VazbaBufferu::Trvaly(id2),
+            &t,
+            0,
+            8,
+            0,
+            &crate::zobrazenie_gpu::UpravaBodov::Ziadna,
+        );
+        assert!(s.is_err(), "buffer druhej fotky uvoľnený v katalógu");
+        // zánik prehliadača uvoľní aj posledný
+        p.katalog = false;
+        p.vrstva_fotky = None; // uložená plocha fotky by sa len skopírovala
+        snimka(&mut p);
+        let id3 = p.gpu.as_ref().and_then(|g| g.trvala.as_ref().and_then(|t| t.2)).unwrap();
+        drop(p);
+        let s = crate::zobrazenie_gpu::kresli(
+            zariadenie.as_ref(),
+            &k,
+            orchidea_gpu::VazbaBufferu::Trvaly(id3),
+            &t,
+            0,
+            8,
+            0,
+            &crate::zobrazenie_gpu::UpravaBodov::Ziadna,
+        );
+        assert!(s.is_err(), "zánik prehliadača uvoľní buffer");
     }
 
     /// Polovičné zmenšenie pyramídy (rýchla cesta pre nepriehľadné body, zaokrúhlenie bez `roundf`) dáva bit po bite

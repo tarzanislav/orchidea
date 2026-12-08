@@ -13,7 +13,7 @@
 //! Úroveň pyramídy je v bufferi u32 (bajty R, G, B, A v poradí little-endian), výsledok XRGB (0xRRGGBB).
 
 use orchidea_gpu::ir::*;
-use orchidea_gpu::zariadenie::{DataVazby, Hodnota32, Zariadenie};
+use orchidea_gpu::zariadenie::{DataVazby, Hodnota32, VazbaBufferu, Zariadenie};
 
 /// Bod mimo obrazu v tabuľke (kernel zapíše pozadie).
 pub const MIMO: u32 = u32::MAX;
@@ -257,14 +257,14 @@ pub fn zbal_vyrez(body: &[[u8; 4]], sirka: usize, r: [u32; 4]) -> Vec<u32> {
         .collect()
 }
 
-/// Nakreslí plochu fotky `sirka × vyska` na zariadení (dnes s nahraním úrovne pri každom volaní – trvalé buffery
-/// v `gpu` sú ďalší krok). `prvy_riadok` = riadok obrazovky prvého riadku plochy (šachovnica), `bunka` = veľkosť
-/// bunky šachovnice v bodoch obrazovky.
+/// Nakreslí plochu fotky `sirka × vyska` na zariadení. Úroveň (u32) je trvalý buffer zariadenia (nahraný raz)
+/// alebo dáta z procesora (nahrajú sa pri volaní). `prvy_riadok` = riadok obrazovky prvého riadku plochy
+/// (šachovnica), `bunka` = veľkosť bunky šachovnice v bodoch obrazovky.
 #[allow(clippy::too_many_arguments)]
 pub fn kresli(
     z: &dyn Zariadenie,
     kernel: &Kernel,
-    uroven: &mut [u32],
+    uroven: VazbaBufferu<'_>,
     t: &Tabulky,
     pozadie: u32,
     bunka: u32,
@@ -279,13 +279,13 @@ pub fn kresli(
     let mut von = vec![0u32; sirka * vyska];
     {
         let mut vazby = [
-            DataVazby::U32(uroven),
-            DataVazby::U32(&mut stlpce),
-            DataVazby::U32(&mut riadky),
-            DataVazby::F32(&mut vahy),
-            DataVazby::U32(&mut von),
-            DataVazby::U32(&mut tab_u),
-            DataVazby::F32(&mut tab_f),
+            uroven,
+            VazbaBufferu::Data(DataVazby::U32(&mut stlpce)),
+            VazbaBufferu::Data(DataVazby::U32(&mut riadky)),
+            VazbaBufferu::Data(DataVazby::F32(&mut vahy)),
+            VazbaBufferu::Data(DataVazby::U32(&mut von)),
+            VazbaBufferu::Data(DataVazby::U32(&mut tab_u)),
+            VazbaBufferu::Data(DataVazby::F32(&mut tab_f)),
         ];
         let konst = [
             Hodnota32::U32(sirka as u32),
@@ -297,7 +297,7 @@ pub fn kresli(
             Hodnota32::U32(rezim),
         ];
         let skupiny = [(sirka as u32).div_ceil(SKUPINA), (vyska as u32).div_ceil(SKUPINA), 1];
-        z.spusti(kernel, &mut vazby, &konst, skupiny)?;
+        z.spusti_vazby(kernel, &mut vazby, &konst, skupiny)?;
     }
     Ok(von)
 }

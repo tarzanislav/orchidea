@@ -137,3 +137,180 @@ fn nasobenie_matic_na_gpu_je_bitovo_rovnake_ako_na_procesore() {
         }
     }
 }
+
+/// Trvalé buffery (V3 Pohľadu): nahrajú sa raz, kernel ich pri každom spustení len číta – výsledok ako s dátami
+/// z procesora; uvoľnený, cudzí a ten istý dvakrát sa odmietne; do trvalého sa nezapisuje; limit počtu (limit
+/// bajtov – skúška `limit_trvalych` v balíku, bez stoviek MB v pamäti).
+/// Zariadenie bez podpory (Direct3D 12, Metal – zatiaľ) to povie pri nahraní a dáta z procesora fungujú ďalej.
+#[test]
+fn trvale_buffery() {
+    use orchidea_gpu::zariadenie::{NAJVIAC_TRVALYCH, VazbaBufferu};
+    let mut n = Nahoda::zo_semienka(11);
+    let (m, nn, k) = (33usize, 17usize, 65usize);
+    let a = nahodne(&mut n, m * k);
+    let b = nahodne(&mut n, k * nn);
+    let referencia = nasob(&Procesor::default(), m, nn, k, &a, &b);
+    let kern = kernely::nasobenie_presne();
+    let konst = [Hodnota32::U32(m as u32), Hodnota32::U32(nn as u32), Hodnota32::U32(k as u32)];
+    let skupiny = [(nn as u32).div_ceil(16), (m as u32).div_ceil(16), 1];
+    let mut zariadenia: Vec<std::sync::Arc<dyn Zariadenie>> =
+        vec![std::sync::Arc::new(Procesor::default()), std::sync::Arc::new(Procesor::vektorovy())];
+    zariadenia.extend(gpu_zariadenia());
+    let mut s_podporou = 0;
+    for z in &zariadenia {
+        let z = z.as_ref();
+        let mut ak = a.clone();
+        let Ok(ta) = z.nahraj(&DataVazby::F32(&mut ak)) else {
+            // bez podpory: väzby len s dátami idú ako spusti
+            let (mut a2, mut b2, mut c) = (a.clone(), b.clone(), vec![f32::NAN; m * nn]);
+            z.spusti_vazby(
+                &kern,
+                &mut [
+                    VazbaBufferu::Data(DataVazby::F32(&mut a2)),
+                    VazbaBufferu::Data(DataVazby::F32(&mut b2)),
+                    VazbaBufferu::Data(DataVazby::F32(&mut c)),
+                ],
+                &konst,
+                skupiny,
+            )
+            .unwrap_or_else(|e| panic!("{}: {e}", z.popis()));
+            assert_eq!(
+                c.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                referencia.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+            );
+            eprintln!("{}: trvalé buffery nepodporuje", z.popis());
+            continue;
+        };
+        s_podporou += 1;
+        // nahraté dáta sa neviažu na pôvodný Vec
+        ak.fill(f32::NAN);
+        let mut bk = b.clone();
+        let tb = z.nahraj(&DataVazby::F32(&mut bk)).unwrap();
+        for _ in 0..3 {
+            let mut c = vec![f32::NAN; m * nn];
+            let mut b2 = b.clone();
+            z.spusti_vazby(
+                &kern,
+                &mut [
+                    VazbaBufferu::Trvaly(ta),
+                    VazbaBufferu::Data(DataVazby::F32(&mut b2)),
+                    VazbaBufferu::Data(DataVazby::F32(&mut c)),
+                ],
+                &konst,
+                skupiny,
+            )
+            .unwrap_or_else(|e| panic!("{}: {e}", z.popis()));
+            let zle = c.iter().zip(&referencia).filter(|(x, y)| x.to_bits() != y.to_bits()).count();
+            assert_eq!(zle, 0, "{}: trvalý a", z.popis());
+            let mut c = vec![f32::NAN; m * nn];
+            z.spusti_vazby(
+                &kern,
+                &mut [
+                    VazbaBufferu::Trvaly(ta),
+                    VazbaBufferu::Trvaly(tb),
+                    VazbaBufferu::Data(DataVazby::F32(&mut c)),
+                ],
+                &konst,
+                skupiny,
+            )
+            .unwrap_or_else(|e| panic!("{}: {e}", z.popis()));
+            let zle = c.iter().zip(&referencia).filter(|(x, y)| x.to_bits() != y.to_bits()).count();
+            assert_eq!(zle, 0, "{}: trvalé a, b", z.popis());
+        }
+        let mut c = vec![0f32; m * nn];
+        // ten istý dvakrát, zápis do trvalého
+        assert!(
+            z.spusti_vazby(
+                &kern,
+                &mut [
+                    VazbaBufferu::Trvaly(ta),
+                    VazbaBufferu::Trvaly(ta),
+                    VazbaBufferu::Data(DataVazby::F32(&mut c))
+                ],
+                &konst,
+                skupiny
+            )
+            .is_err()
+        );
+        let mut a2 = a.clone();
+        let mut b2 = b.clone();
+        let mut cc = vec![0f32; m * nn];
+        let tc = z.nahraj(&DataVazby::F32(&mut cc)).unwrap();
+        assert!(
+            z.spusti_vazby(
+                &kern,
+                &mut [
+                    VazbaBufferu::Data(DataVazby::F32(&mut a2)),
+                    VazbaBufferu::Data(DataVazby::F32(&mut b2)),
+                    VazbaBufferu::Trvaly(tc)
+                ],
+                &konst,
+                skupiny
+            )
+            .is_err(),
+            "{}: do trvalého bufferu sa nezapisuje",
+            z.popis()
+        );
+        // zlý typ (u32 namiesto f32)
+        let mut u = vec![0u32; m * k];
+        let tu = z.nahraj(&DataVazby::U32(&mut u)).unwrap();
+        assert!(
+            z.spusti_vazby(
+                &kern,
+                &mut [
+                    VazbaBufferu::Trvaly(tu),
+                    VazbaBufferu::Data(DataVazby::F32(&mut b2)),
+                    VazbaBufferu::Data(DataVazby::F32(&mut c))
+                ],
+                &konst,
+                skupiny
+            )
+            .is_err()
+        );
+        // uvoľnený sa odmietne
+        for id in [ta, tb, tc, tu] {
+            z.uvolni(id);
+        }
+        z.uvolni(ta); // druhé uvoľnenie nič nerobí
+        assert!(
+            z.spusti_vazby(
+                &kern,
+                &mut [
+                    VazbaBufferu::Trvaly(ta),
+                    VazbaBufferu::Data(DataVazby::F32(&mut b2)),
+                    VazbaBufferu::Data(DataVazby::F32(&mut c))
+                ],
+                &konst,
+                skupiny
+            )
+            .is_err()
+        );
+        // limit počtu a bajtov
+        let mut maly = vec![0u32; 4];
+        let ids: Vec<_> =
+            (0..NAJVIAC_TRVALYCH).map(|_| z.nahraj(&DataVazby::U32(&mut maly)).unwrap()).collect();
+        assert!(z.nahraj(&DataVazby::U32(&mut maly)).is_err(), "{}: najviac {NAJVIAC_TRVALYCH}", z.popis());
+        for id in ids {
+            z.uvolni(id);
+        }
+    }
+    // cudzí buffer (iného zariadenia) sa odmietne
+    let (p1, p2) = (Procesor::vektorovy(), Procesor::vektorovy());
+    let mut ak = a.clone();
+    let id = p1.nahraj(&DataVazby::F32(&mut ak)).unwrap();
+    let (mut b2, mut c) = (b.clone(), vec![0f32; m * nn]);
+    assert!(
+        p2.spusti_vazby(
+            &kern,
+            &mut [
+                VazbaBufferu::Trvaly(id),
+                VazbaBufferu::Data(DataVazby::F32(&mut b2)),
+                VazbaBufferu::Data(DataVazby::F32(&mut c))
+            ],
+            &konst,
+            skupiny
+        )
+        .is_err()
+    );
+    assert!(s_podporou >= 2);
+}

@@ -23,4 +23,4 @@ pub mod vulkan;
 pub mod zariadenie;
 
 pub use ir::Kernel;
-pub use zariadenie::{DataVazby, Hodnota32, Procesor, Zariadenie, vsetky_zariadenia};
+pub use zariadenie::{BufferId, DataVazby, Hodnota32, Procesor, VazbaBufferu, Zariadenie, vsetky_zariadenia};

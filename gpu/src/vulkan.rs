@@ -9,11 +9,13 @@
 
 #![allow(unsafe_code)]
 
+use crate::ir::Typ;
 use crate::ir::{Kernel, Pristup};
 use crate::kniznica::Kniznica;
 use crate::spirv;
 use crate::zariadenie::{
-    DataVazby, Druh, Hodnota32, PopisZariadenia, TypZariadenia, Zariadenie, over_argumenty,
+    BufferId, DataVazby, Druh, Hodnota32, PopisZariadenia, TypZariadenia, VazbaBufferu, Zariadenie,
+    over_len_citanie, over_limit_trvalych, over_typy_argumentov,
 };
 use orchidea_jadro::{Chyba, Odtlacok, Vysledok};
 use std::collections::HashMap;
@@ -483,6 +485,32 @@ struct Vnutro {
     programy: HashMap<Odtlacok, Program>,
     najviac_skupin: [u32; 3],
     najviac_bajtov_bufferu: u64,
+    /// trvalé buffery (pamäť viditeľná procesorom, prednostne v GPU) – do `uvolni` alebo zániku zariadenia
+    trvale: HashMap<BufferId, Trvaly>,
+}
+
+/// Trvalý buffer: objekty Vulkanu, typ a dĺžka (na kontrolu voči kernelu).
+struct Trvaly {
+    buffer: Nd,
+    pamat: Nd,
+    mapa: *mut c_void,
+    typ: Typ,
+    dlzka: usize,
+}
+
+impl Vnutro {
+    /// Zničí trvalý buffer.
+    fn znic_trvaly(&self, t: &Trvaly) {
+        let (f, d) = (&self.f, self.zariadenie);
+        // SAFETY: objekty patria bufferu; práca GPU je synchrónna (spusti čaká na plot), nič ho už nepoužíva.
+        unsafe {
+            if !t.mapa.is_null() {
+                (f.vkUnmapMemory)(d, t.pamat);
+            }
+            (f.vkDestroyBuffer)(d, t.buffer, null());
+            (f.vkFreeMemory)(d, t.pamat, null());
+        }
+    }
 }
 
 // SAFETY: k vnútru sa pristupuje len cez Mutex (Vulkan vyžaduje vonkajšiu synchronizáciu fronty a poolov).
@@ -495,6 +523,12 @@ impl Drop for Vnutro {
         // SAFETY: zariadenie je platné; čakáme na dokončenie práce, potom ničíme v opačnom poradí.
         unsafe {
             (f.vkDeviceWaitIdle)(d);
+        }
+        for t in self.trvale.values() {
+            self.znic_trvaly(t);
+        }
+        // SAFETY: ako vyššie – zariadenie je nečinné.
+        unsafe {
             for p in self.programy.values() {
                 (f.vkDestroyPipeline)(d, p.pipeline, null());
                 (f.vkDestroyPipelineLayout)(d, p.rozlozenie, null());
@@ -721,6 +755,7 @@ impl Vulkan {
                 programy: HashMap::new(),
                 najviac_skupin,
                 najviac_bajtov_bufferu,
+                trvale: HashMap::new(),
             }),
         })
     }
@@ -921,8 +956,66 @@ impl Zariadenie for Vulkan {
         konstanty: &[Hodnota32],
         skupiny: [u32; 3],
     ) -> Vysledok<()> {
-        over_argumenty(k, vazby, konstanty)?;
+        let mut v: Vec<VazbaBufferu<'_>> = vazby.iter_mut().map(|d| VazbaBufferu::Data(d.znovu())).collect();
+        self.spusti_vazby(k, &mut v, konstanty, skupiny)
+    }
+
+    fn nahraj(&self, data: &DataVazby<'_>) -> Vysledok<BufferId> {
         let mut v = self.vnutro.lock().unwrap_or_else(|e| e.into_inner());
+        let bajtov: u64 = v.trvale.values().map(|t| 4 * t.dlzka as u64).sum();
+        over_limit_trvalych(v.trvale.len(), bajtov, data.bajtov() as u64)?;
+        if data.dlzka() == 0 {
+            return Err(Chyba::MimoRozsahu("prázdny trvalý buffer".into()));
+        }
+        let b = Buffer::novy(&v, data)?;
+        let t =
+            Trvaly { buffer: b.buffer, pamat: b.pamat, mapa: b.mapa, typ: data.typ(), dlzka: data.dlzka() };
+        // objekty prevezme trvalý buffer (zničí ich `uvolni` alebo zánik zariadenia)
+        std::mem::forget(b);
+        let id = BufferId::novy();
+        v.trvale.insert(id, t);
+        Ok(id)
+    }
+
+    fn uvolni(&self, id: BufferId) {
+        let mut v = self.vnutro.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = v.trvale.remove(&id) {
+            v.znic_trvaly(&t);
+        }
+    }
+
+    fn spusti_vazby(
+        &self,
+        k: &Kernel,
+        vazby: &mut [VazbaBufferu<'_>],
+        konstanty: &[Hodnota32],
+        skupiny: [u32; 3],
+    ) -> Vysledok<()> {
+        let mut v = self.vnutro.lock().unwrap_or_else(|e| e.into_inner());
+        let mut typy = Vec::with_capacity(vazby.len());
+        for (i, x) in vazby.iter().enumerate() {
+            typy.push(match x {
+                VazbaBufferu::Data(d) => (d.typ(), d.dlzka()),
+                VazbaBufferu::Trvaly(id) => {
+                    over_len_citanie(k, i)?;
+                    let t =
+                        v.trvale.get(id).ok_or_else(|| Chyba::Chybajuce(format!("trvalý buffer {id:?}")))?;
+                    (t.typ, t.dlzka)
+                }
+            });
+        }
+        over_typy_argumentov(k, &typy, konstanty)?;
+        // ten istý trvalý buffer na dvoch väzbách sa odmietne (ako na procesore – rovnaké pravidlá všade)
+        let mut ids: Vec<BufferId> = vazby
+            .iter()
+            .filter_map(|x| if let VazbaBufferu::Trvaly(id) = x { Some(*id) } else { None })
+            .collect();
+        let pocet = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() != pocet {
+            return Err(Chyba::NezhodaTvaru("ten istý trvalý buffer na dvoch väzbách".into()));
+        }
         if skupiny.iter().zip(v.najviac_skupin).any(|(&s, m)| s > m) {
             return Err(Chyba::Limit(format!(
                 "počet skupín {skupiny:?} je nad limit zariadenia {:?}",
@@ -938,12 +1031,27 @@ impl Zariadenie for Vulkan {
         };
         let v = &*v;
         let (f, d) = (&v.f, v.zariadenie);
-        let buffery: Vec<Buffer<'_>> =
-            vazby.iter().map(|data| Buffer::novy(v, data)).collect::<Vysledok<_>>()?;
+        // dočasné buffery pre dáta (uvoľnia sa na konci), trvalé sa len pripoja
+        let docasne: Vec<Option<Buffer<'_>>> = vazby
+            .iter()
+            .map(|x| match x {
+                VazbaBufferu::Data(data) => Buffer::novy(v, data).map(Some),
+                VazbaBufferu::Trvaly(_) => Ok(None),
+            })
+            .collect::<Vysledok<_>>()?;
+        let rukovate: Vec<Nd> = vazby
+            .iter()
+            .zip(&docasne)
+            .map(|(x, b)| match (x, b) {
+                (_, Some(b)) => b.buffer,
+                (VazbaBufferu::Trvaly(id), None) => v.trvale.get(id).map_or(0, |t| t.buffer),
+                (VazbaBufferu::Data(_), None) => 0,
+            })
+            .collect();
 
         // sada deskriptorov
         let velkost =
-            DescriptorPoolSize { typ: DESCRIPTOR_STORAGE_BUFFER, descriptor_count: buffery.len() as u32 };
+            DescriptorPoolSize { typ: DESCRIPTOR_STORAGE_BUFFER, descriptor_count: rukovate.len() as u32 };
         let pool_info = DescriptorPoolCreateInfo {
             s_type: ST_DESCRIPTOR_POOL_CREATE_INFO,
             p_next: null(),
@@ -972,9 +1080,9 @@ impl Zariadenie for Vulkan {
         };
         let mut sada = 0;
         over(unsafe { (f.vkAllocateDescriptorSets)(d, &alloc, &mut sada) }, "sada deskriptorov")?;
-        let info_bufferov: Vec<DescriptorBufferInfo> = buffery
+        let info_bufferov: Vec<DescriptorBufferInfo> = rukovate
             .iter()
-            .map(|b| DescriptorBufferInfo { buffer: b.buffer, offset: 0, range: u64::MAX })
+            .map(|&b| DescriptorBufferInfo { buffer: b, offset: 0, range: u64::MAX })
             .collect();
         let zapisy: Vec<WriteDescriptorSet> = info_bufferov
             .iter()
@@ -1056,8 +1164,10 @@ impl Zariadenie for Vulkan {
             over((f.vkQueueSubmit)(v.fronta, 1, &odoslanie, v.plot), "odoslanie")?;
             over((f.vkWaitForFences)(d, 1, &v.plot, 1, 120_000_000_000), "čakanie na výsledok")?;
         }
-        for ((b, data), popis) in buffery.iter().zip(vazby.iter_mut()).zip(&k.vazby) {
-            if popis.pristup != Pristup::Citanie {
+        for ((b, x), popis) in docasne.iter().zip(vazby.iter_mut()).zip(&k.vazby) {
+            if let (Some(b), VazbaBufferu::Data(data)) = (b, x)
+                && popis.pristup != Pristup::Citanie
+            {
                 b.citaj(data)?;
             }
         }
