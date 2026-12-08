@@ -990,12 +990,17 @@ VARIANTY_HE = (0, 32768)
 VZOR_KANALA_HE = re.compile(r"^(al_sbr_\S+?)_([fsbl])(\d{2})$", re.I)
 
 
-def k_kanalov_he(nas, ref, v, ramec=2048):
-    """K každého kanála, prvý rámec HE-AAC (2048 vzoriek) s odchýlkou nad 2^-10 a počet takých rámcov."""
+def k_kanalov_he(nas, ref, v, ramec=2048, orez=False):
+    """K každého kanála, prvý rámec HE-AAC (2048 vzoriek) s odchýlkou nad 2^-10 a počet takých rámcov (`orez` ako
+    v `porovnaj`)."""
     n0, r0 = (v["posun"], 0) if v["posun"] >= 0 else (0, -v["posun"])
+    horna = 8388607 / 8388608
     von = []
     for c, j in enumerate(v["poradie"]):
-        d = [x - y for x, y in zip(nas[c][n0:n0 + v["n"]], ref[j][r0:r0 + v["n"]])]
+        a = nas[c][n0:n0 + v["n"]]
+        if orez:
+            a = [min(horna, max(-1.0, x)) for x in a]
+        d = [x - y for x, y in zip(a, ref[j][r0:r0 + v["n"]])]
         rms = math.sqrt(math.fsum(x * x for x in d) / len(d)) if d else math.inf
         zle = sorted({i // ramec for i, x in enumerate(d) if abs(x) > 2 ** -10})
         von.append(f"{presnost_k(rms, max(map(abs, d), default=math.inf))}"
@@ -1112,7 +1117,7 @@ def iso_he(adresar):
         ramce = " ".join(f"{m} {aac.get('sbr_' + m, 0)}" for m in ("var", "sin", "vaz", "pre", "reset"))
         if aac.get("ps", 0):
             ramce += " " + " ".join(f"{m} {aac.get(m, 0)}" for m in ("ps", "ps_34", "ps_ipd", "ps_jem", "ps_rb"))
-        po_kanaloch = k_kanalov_he(nas, vzor, v)
+        po_kanaloch = k_kanalov_he(nas, vzor, v, orez=vzor is not ff)
         if vzor is not ff and ff:
             vf = porovnaj(nas, ff, okno=16384, najviac=8192)
             proti_ff = "–" if "chyba" in vf else f"{vf['k']} ({vf['posun']})"
