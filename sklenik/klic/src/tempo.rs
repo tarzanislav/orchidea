@@ -220,8 +220,10 @@ mod skusky {
         b.posli(get, &url, &[], None).unwrap();
         a.posli(get, &url, &[], None).unwrap();
         let c = casy.lock().unwrap().clone();
+        // tempo plánuje odoslania 500 ms po sebe; čas sa tu zapisuje až vo vnútri prenosu, takže pri vyťaženom stroji
+        // (súbežné zostavenia, CI) môže skorší záznam meškať o pár ms – hranica s rezervou (488 ms sa už stalo)
         for w in c.windows(2) {
-            assert!(w[1] - w[0] >= Duration::from_millis(495), "{:?}", w[1] - w[0]);
+            assert!(w[1] - w[0] >= Duration::from_millis(450), "{:?}", w[1] - w[0]);
         }
         // 429 s Retry-After 5 s: druhý klient už nič nepošle (odstup dlhší ako 2 s → odložené)
         assert_eq!(b.posli(get, &url, &[], None).unwrap().stav(), 429);
