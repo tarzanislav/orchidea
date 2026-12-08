@@ -17,6 +17,12 @@
 //!   úloh); `STOP` aj ďalšia úloha prerušia aj otváranie stanice ([`PRERUSENE`]).
 //! - **H51b:** pred každou stanicou riadok `FILM_OTVARA najviac_s=30` ([`riadok_otvarania`]) – poistka KLÍČA po
 //!   prepnutí počká na otvorenie; nefatálne chyby (OSD) ako `FILM_UPOZORNENIE` – stanica hrá ďalej.
+//! - **H80 – jazyk zvuku za behu:** riadok `PRUD_ZVUK dalsi|predosly` od hostiteľa ([`StanicaPrudu::zvuk`]) prepne
+//!   zvukové vydanie HLS alebo zvukový PID MPEG-TS bez prerušenia obrazu (`lyra_prud::VolbaZvuku`). Do záznamu
+//!   `IPTV: zvukov N, hrá <jazyk> (i/N)` po otvorení a `IPTV: zvuk <jazyk> (i/N)` po prepnutí; hostiteľovi
+//!   `PRUD_ZVUK_VOLBA jazyk=<jazyk>` (zapamätá si ho pre stanicu). Zapamätaný jazyk prichádza v úlohe
+//!   (`PRUD_JAZYK_ZVUKU`). Nový zvuk s iným kodekom sa bez prerušenia prepnúť nedá – stanica sa otvorí znova
+//!   s novým jazykom ([`StanicaPrudu::znova_s_jazykom`]).
 //! - **Rozpísané číslo stanice nad obrazom** (I4, návrh F): riadky `PRUD_CISLO` od hostiteľa ([`lyra_prud::cislo_z_riadku`])
 //!   → panel C `tv::iptv::CisloStanice` v rovine OSD ([`OsdCisla`]); prekreslí sa len pri zmene, skrytie rovinu
 //!   vypne. Bez obrazovky (rádio) kreslí zoznam staníc hostiteľ.
@@ -26,8 +32,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lyra_prud::{
-    CisloPrudu, HlasenieObnovy, Obnova, OtvorenyPrud, UlohaPrudu, VolbyHls, VolbyVlakna, VolbyZiveho,
-    otvor_prud, predvoleny_rozpocet,
+    CisloPrudu, HlasenieObnovy, Obnova, OtvorenyPrud, UlohaPrudu, VolbaZvuku, VolbyHls, VolbyVlakna,
+    VolbyZiveho, otvor_prud, predvoleny_rozpocet, volba_zvuku,
 };
 use orchidea_media::kontajner::Kontajner;
 use orchidea_media::prehravanie::Prehravanie;
@@ -59,13 +65,28 @@ pub struct StanicaPrudu {
     uloha: UlohaPrudu,
     otvoreny: RefCell<Option<OtvorenyPrud>>,
     kolo: Cell<Option<Instant>>,
+    /// H80: voľba zvuku otvoreného prúdu a vydanie, ktoré už je v zázname
+    volba: RefCell<Option<Arc<VolbaZvuku>>>,
+    ohlasene: Cell<Option<usize>>,
+    /// H80: prepnutie si vyžiadal vlastník (po ňom `PRUD_ZVUK_VOLBA` hostiteľovi)
+    ziadane: Cell<bool>,
+    /// H80: správa o zvuku pre OSD (vybaví [`StanicaPrudu::osd_zvuku`])
+    osd: RefCell<Option<(Vec<lyra_prud::ZvukoveVydanie>, usize)>>,
 }
 
 impl StanicaPrudu {
     pub fn nova(uloha: UlohaPrudu) -> Result<StanicaPrudu, String> {
         // bez platného času sa HTTPS neoveruje – chyba hneď, nie až pri otvorení
         crate::prehravac_s3::overenie(&uloha.adresa)?;
-        Ok(StanicaPrudu { uloha, otvoreny: RefCell::new(None), kolo: Cell::new(None) })
+        Ok(StanicaPrudu {
+            uloha,
+            otvoreny: RefCell::new(None),
+            kolo: Cell::new(None),
+            volba: RefCell::new(None),
+            ohlasene: Cell::new(None),
+            ziadane: Cell::new(false),
+            osd: RefCell::new(None),
+        })
     }
 
     /// Otvorí kontajner (vo vlákne `lyra-prud`; tu sa čaká na prvé bajty). Druhé volanie (výstup zvuku sa nedal
@@ -79,9 +100,12 @@ impl StanicaPrudu {
         // H75: obnova po výpadku do záznamu (z vlákna siete – riadok je celý, println! zamyká výstup)
         let hlasenie: HlasenieObnovy = Arc::new(|o: &Obnova| println!("{}", o.riadok()));
         let zivy = VolbyZiveho { hlasenie_obnovy: Some(hlasenie.clone()), ..VolbyZiveho::default() };
+        // H80: voľba zvuku – zapamätaný jazyk stanice z úlohy, inak cs → sk → en
+        let volba = VolbaZvuku::nova(self.uloha.jazyk_zvuku.as_deref());
         let volby_hls = VolbyHls {
             hlasenie_obnovy: Some(hlasenie),
             hlasenie: Some(Arc::new(|r: &str| println!("{r}"))),
+            volba_zvuku: Some(volba.clone()),
             ..VolbyHls::default()
         };
         let mut o =
@@ -102,11 +126,78 @@ impl StanicaPrudu {
             std::thread::sleep(Duration::from_millis(20));
         };
         *self.otvoreny.borrow_mut() = Some(o);
+        volba.nastav_frontu(Arc::new(k.zasah_fronty()));
+        let v = volba.vydania();
+        if v.len() >= 2
+            && let Some(i) = volba.aktualne()
+        {
+            println!("IPTV: zvukov {}, hrá {}", v.len(), volba_zvuku::popis(&v, i));
+        }
+        self.ohlasene.set(volba.aktualne());
+        self.ziadane.set(false);
+        *self.volba.borrow_mut() = Some(volba);
         Ok(Box::new(k))
+    }
+
+    /// H80: vlastník chce ďalší (`krok` 1) alebo predošlý (−1) jazyk zvuku – prepne vlákno prúdu pri najbližšom
+    /// pakete (bez prerušenia obrazu). Stanica s jedným zvukom: len riadok do záznamu.
+    pub fn zvuk(&self, krok: isize) {
+        let Some(v) = self.volba.borrow().clone() else { return };
+        let vydania = v.vydania();
+        match v.dalsie(krok) {
+            Some(i) => {
+                self.ziadane.set(true);
+                println!("IPTV: zvuk – prepínam na {}", volba_zvuku::popis(&vydania, i));
+                // hneď na obrazovku (prepnutie trvá zlomok sekundy – stiahnutie nového zoznamu)
+                *self.osd.borrow_mut() = Some((vydania, i));
+            }
+            None => println!("IPTV: zvuk – stanica má jeden zvuk (nie je na výber)"),
+        }
+    }
+
+    /// H80: úloha tej istej stanice s novým jazykom, keď sa zvuk bez prerušenia prepnúť nedal (iný kodek) –
+    /// prehrávač ju otvorí znova (ako prepnutie stanice).
+    pub fn znova_s_jazykom(&self) -> Option<UlohaPrudu> {
+        let v = self.volba.borrow().clone()?;
+        let i = v.znova()?;
+        let jazyk = v.vydania().get(i)?.jazyk.clone()?;
+        println!("{}", volba_zvuku::riadok_volby(&jazyk));
+        Some(UlohaPrudu { jazyk_zvuku: Some(jazyk), ..self.uloha.clone() })
+    }
+
+    /// H80: text správy o zvuku pre OSD, ak sa od posledného volania zmenil (žiadosť alebo hotové prepnutie).
+    pub fn osd_zvuku(&self, j: orchidea_tv::texty::Jazyk) -> Option<String> {
+        let (v, i) = self.osd.borrow_mut().take()?;
+        Some(text_zvuku(&v, i, j))
+    }
+
+    /// H80: hlásenia voľby zvuku a hotové prepnutie (v každom kole – jeden zámok, nič nečaká).
+    fn kolo_zvuku(&self) {
+        let Some(v) = self.volba.borrow().clone() else { return };
+        for r in v.hlasenia() {
+            println!("{r}");
+        }
+        let a = v.aktualne();
+        if a == self.ohlasene.get() {
+            return;
+        }
+        self.ohlasene.set(a);
+        let vydania = v.vydania();
+        let Some(i) = a else { return };
+        println!("IPTV: zvuk {}", volba_zvuku::popis(&vydania, i));
+        if self.ziadane.get() {
+            *self.osd.borrow_mut() = Some((vydania.clone(), i));
+        }
+        if self.ziadane.get()
+            && let Some(j) = vydania.get(i).and_then(|x| x.jazyk.as_deref())
+        {
+            println!("{}", volba_zvuku::riadok_volby(j));
+        }
     }
 
     /// Volá slučka prehrávača v každom kole – názov skladby (ICY) najviac 2× za sekundu.
     pub fn kolo(&self, _p: &Prehravanie, _posunov: u64) {
+        self.kolo_zvuku();
         let teraz = Instant::now();
         if self.kolo.get().is_some_and(|k| teraz.duration_since(k) < KOLO) {
             return;
@@ -125,6 +216,7 @@ impl StanicaPrudu {
         if let Some(o) = self.otvoreny.borrow_mut().take() {
             o.zastav();
         }
+        *self.volba.borrow_mut() = None;
     }
 }
 
@@ -134,12 +226,87 @@ impl Drop for StanicaPrudu {
     }
 }
 
-/// Rozpísané číslo stanice nad obrazom (I4): drží panel C a kreslí ho do roviny OSD len pri zmene.
+/// Rozpísané číslo stanice nad obrazom (I4): drží panel C a kreslí ho do roviny OSD len pri zmene. H80: aj krátka
+/// správa o zvuku („Zvuk: Deutsch (3/3)“) vľavo hore, skryje sa po [`ZVUK_OSD`].
 pub struct OsdCisla {
     cislo: CisloStanice,
     vzhlad: Vzhlad<'static>,
     zapnute: bool,
     bez_osd: bool,
+    /// H80: správa o zvuku a odkedy je na obrazovke; nová čakajúca na kolo
+    zvuk: Option<(String, Instant)>,
+    zvuk_novy: Option<String>,
+}
+
+/// H80: ako dlho je správa o zvuku nad obrazom.
+pub const ZVUK_OSD: Duration = Duration::from_secs(3);
+
+/// H80: meno jazyka v ňom samom (rovnaké v každom jazyku obrazovky), inak meno vydania, inak kód.
+pub fn meno_jazyka(v: &lyra_prud::ZvukoveVydanie) -> String {
+    let endonym = match v.jazyk.as_deref() {
+        Some("cs") => "Čeština",
+        Some("sk") => "Slovenčina",
+        Some("en") => "English",
+        Some("de") => "Deutsch",
+        Some("hu") => "Magyar",
+        Some("pl") => "Polski",
+        Some("fr") => "Français",
+        Some("es") => "Español",
+        Some("it") => "Italiano",
+        _ => "",
+    };
+    if !endonym.is_empty() {
+        return endonym.into();
+    }
+    v.meno
+        .clone()
+        .filter(|m| !m.trim().is_empty())
+        .or_else(|| v.jazyk.as_ref().map(|j| j.to_uppercase()))
+        .unwrap_or_else(|| "?".into())
+}
+
+/// H80: text správy o zvuku: `Zvuk: Čeština (2/3)` (slovo „Zvuk“ v jazyku obrazovky).
+pub fn text_zvuku(v: &[lyra_prud::ZvukoveVydanie], i: usize, j: orchidea_tv::texty::Jazyk) -> String {
+    let meno = v.get(i).map_or_else(|| "?".into(), meno_jazyka);
+    format!("{}: {meno} ({}/{})", orchidea_tv::texty::text(j, "s3.osd.zvuk"), i + 1, v.len())
+}
+
+/// H80: panel správy o zvuku vľavo hore v bezpečnej ploche: (x, y, šírka, výška, účarie).
+fn panel_zvuku(k: &orchidea_vzhlad::kreslic::Kreslic, text: &str) -> (f32, f32, f32, f32, f32) {
+    use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+    let st = StupnicaTv::REFERENCNA;
+    let r = |b: f32| st.rozmer(b);
+    let w = (k.sirka(text, st.text) + 2.0 * r(28.0)).min(OSD_W as f32 / 2.0);
+    let zakladna = TV_OKRAJ_Y + r(16.0) + orchidea_pismo::HORE * st.text.velkost;
+    let h = zakladna - orchidea_pismo::DOLE * st.text.velkost + r(16.0) - TV_OKRAJ_Y;
+    (TV_OKRAJ_X, TV_OKRAJ_Y, w, h, zakladna)
+}
+
+/// H80: oblasť panela zvuku v bodoch roviny (s rezervou na tieň).
+fn oblast_zvuku(text: &str) -> (u32, u32, u32, u32) {
+    let k = orchidea_vzhlad::kreslic::Kreslic::novy(1.0, 1.0, 1.0, 0);
+    let (x, y, w, h, _) = panel_zvuku(&k, text);
+    let d = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA.rozmer(18.0) * 2.0 + 4.0;
+    obdlznik_roviny(x - d, y - d, w + 2.0 * d, h + 2.0 * d)
+}
+
+/// H80: nakreslí panel správy o zvuku (ako panel čísla stanice: plná vyššia plocha témy, tieň, rám).
+fn kresli_zvuk(k: &mut orchidea_vzhlad::kreslic::Kreslic, v: &Vzhlad, text: &str) {
+    let st = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA;
+    let t = v.tema;
+    let r = |b: f32| st.rozmer(b);
+    let (x, y, w, h, zakladna) = panel_zvuku(k, text);
+    k.tien(x, y, w, h, r(16.0), r(18.0), t.tien.max(4));
+    k.obdlznik(x, y, w, h, r(16.0), t.plocha_vyssia);
+    k.ram_dnu(x, y, w, h, r(16.0), 1.0, if t.vysoky_kontrast { t.okraj_silny } else { t.okraj });
+    k.text_v_strede(text, x, w, zakladna, st.text, t.text);
+}
+
+/// Spojenie dvoch obdĺžnikov roviny (x, y, šírka, výška).
+fn spoj_obdlzniky(a: (u32, u32, u32, u32), b: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    let (x0, y0) = (a.0.min(b.0), a.1.min(b.1));
+    let (x1, y1) = ((a.0 + a.2).max(b.0 + b.2), (a.1 + a.3).max(b.1 + b.3));
+    (x0, y0, x1 - x0, y1 - y0)
 }
 
 impl Default for OsdCisla {
@@ -159,7 +326,19 @@ impl OsdCisla {
             },
             zapnute: false,
             bez_osd: false,
+            zvuk: None,
+            zvuk_novy: None,
         }
+    }
+
+    /// H80: jazyk OSD (slovo „Zvuk“ v správe).
+    pub fn jazyk(&self) -> orchidea_tv::texty::Jazyk {
+        self.vzhlad.jazyk
+    }
+
+    /// H80: krátka správa o zvuku nad obrazom (nakreslí ju najbližšie kolo, skryje sa po [`ZVUK_OSD`]).
+    pub fn zvuk(&mut self, text: String) {
+        self.zvuk_novy = Some(text);
     }
 
     /// Kolo slučky: `nove` = posledný riadok `PRUD_CISLO` z kola (`None` = bez zmeny, `Some(None)` = skryť).
@@ -170,14 +349,31 @@ impl OsdCisla {
                 self.cislo.nastav(c.map(rozpisane));
             }
             self.zapnute = false;
+            self.zvuk = None;
+            self.zvuk_novy = None;
             return;
         };
-        let Some(c) = nove else { return };
-        let oblast = self.cislo.nastav(c.map(rozpisane));
+        // H80: správa o zvuku – nová, alebo po čase preč (oblasť starej aj novej)
+        let teraz = Instant::now();
+        let stara_zvuku = self.zvuk.as_ref().map(|(t, _)| oblast_zvuku(t));
+        let zmena_zvuku = if let Some(t) = self.zvuk_novy.take() {
+            let nova = oblast_zvuku(&t);
+            self.zvuk = Some((t, teraz));
+            Some(stara_zvuku.map_or(nova, |s| spoj_obdlzniky(s, nova)))
+        } else if self.zvuk.as_ref().is_some_and(|(_, od)| teraz.duration_since(*od) >= ZVUK_OSD) {
+            self.zvuk = None;
+            stara_zvuku
+        } else {
+            None
+        };
+        if nove.is_none() && zmena_zvuku.is_none() {
+            return;
+        }
+        let oblast = nove.and_then(|c| self.cislo.nastav(c.map(rozpisane)));
         if self.bez_osd || !kms.osd_mozne() {
             return;
         }
-        if self.cislo.cislo().is_none() {
+        if self.cislo.cislo().is_none() && self.zvuk.is_none() {
             if self.zapnute {
                 if let Err(e) = kms.skry_osd() {
                     println!("FILM_UPOZORNENIE OSD: {e}"); // H51b: stanica hrá ďalej bez čísla nad obrazom
@@ -186,12 +382,20 @@ impl OsdCisla {
             }
             return;
         }
-        let zmena = match (self.zapnute, oblast) {
-            (true, Some(o)) => obdlznik_roviny(o.x, o.y, o.w, o.h),
-            (true, None) => return,
-            (false, _) => (0, 0, OSD_W, OSD_H),
+        let oblast = oblast.map(|o| obdlznik_roviny(o.x, o.y, o.w, o.h));
+        let zmena = match (self.zapnute, oblast, zmena_zvuku) {
+            (true, Some(a), Some(b)) => spoj_obdlzniky(a, b),
+            (true, Some(a), None) | (true, None, Some(a)) => a,
+            (true, None, None) => return,
+            (false, ..) => (0, 0, OSD_W, OSD_H),
         };
-        let body = orchidea_tv::s3::argb_roviny(1.0, |k| self.cislo.kresli_do(k, &self.vzhlad));
+        let zvuk = self.zvuk.as_ref().map(|(t, _)| t.as_str());
+        let body = orchidea_tv::s3::argb_roviny(1.0, |k| {
+            self.cislo.kresli_do(k, &self.vzhlad);
+            if let Some(t) = zvuk {
+                kresli_zvuk(k, &self.vzhlad, t);
+            }
+        });
         let bajty: Vec<u8> = body.iter().flat_map(|b| b.to_le_bytes()).collect();
         match kms.zobraz_osd(&bajty, OSD_W, OSD_H, zmena) {
             Ok(()) => self.zapnute = true,
@@ -306,6 +510,33 @@ mod skusky {
         // zlá adresa: chyba pri otvorení, nie pád
         let st = StanicaPrudu::nova(UlohaPrudu::nova("http://127.0.0.1:1/x.ts", Vec::new())).unwrap();
         assert!(st.otvor(&|| false).is_err());
+    }
+
+    /// H80: správa o zvuku – meno jazyka v ňom samom, inak meno vydania, inak kód; panel vľavo hore v rovine.
+    #[test]
+    fn sprava_o_zvuku() {
+        use lyra_prud::ZvukoveVydanie;
+        let v = |j: Option<&str>, m: Option<&str>| ZvukoveVydanie {
+            jazyk: j.map(Into::into),
+            meno: m.map(Into::into),
+            ..ZvukoveVydanie::default()
+        };
+        let vydania = [
+            v(Some("en"), None),
+            v(Some("cs"), Some("Cesky")),
+            v(Some("tr"), Some("Türkçe")),
+            v(Some("xx"), None),
+        ];
+        let sk = orchidea_tv::texty::Jazyk::Sk;
+        assert_eq!(text_zvuku(&vydania, 1, sk), "Zvuk: Čeština (2/4)");
+        assert_eq!(text_zvuku(&vydania, 2, sk), "Zvuk: Türkçe (3/4)");
+        assert_eq!(text_zvuku(&vydania, 3, orchidea_tv::texty::Jazyk::En), "Audio: XX (4/4)");
+        let (x, y, w, h) = oblast_zvuku("Zvuk: Čeština (2/4)");
+        assert!(
+            x < 200 && y < 200 && w > 100 && h > 20 && x + w <= OSD_W && y + h <= OSD_H,
+            "{x} {y} {w} {h}"
+        );
+        assert_eq!(spoj_obdlzniky((10, 10, 10, 10), (30, 5, 10, 10)), (10, 5, 30, 15));
     }
 
     #[test]

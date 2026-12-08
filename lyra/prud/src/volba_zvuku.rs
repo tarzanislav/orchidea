@@ -1,0 +1,459 @@
+//! **H80 – voľba jazyka zvuku na živej stanici za behu** (HBO, Cinemax … majú viac jazykov).
+//!
+//! ```text
+//! prehrávač (KLÍČ) ── VolbaZvuku::dalsie(±1) ──▶ žiadosť ──▶ kontajner vo vlákne „lyra-prud“
+//!                                                              │ 1. FrontaZvuku::vymen_stopy – starý zvuk z fronty
+//!                                                              │    preč, poloha prehrávania zvuku T (obraz ostáva)
+//!                                                              │ 2a. HLS vydanie (EXT-X-MEDIA): nový zvukový zoznam
+//!                                                              │     od segmentu s časom T (hls.rs)
+//!                                                              │ 2b. MPEG-TS s viacerými PID: pakety nového PID
+//!                                                              │     z rezervy od T, potom živé ([`JedenZvuk`])
+//!                                                              ▼ 3. pakety nového zvuku do fronty podľa času
+//! ```
+//!
+//! - **Zoznam vydaní** ([`ZvukoveVydanie`]: jazyk, meno, kanály) a aktuálne vydanie vyplní kontajner pri otvorení;
+//!   prehrávač ho číta cez [`VolbaZvuku::vydania`] a [`VolbaZvuku::aktualne`].
+//! - **Poradie pri otvorení** ([`poradie_jazyka`]): zapamätaný jazyk stanice ([`VolbaZvuku::nova`]), potom
+//!   cs → sk → en (vlastník), potom predvolené, potom prvé.
+//! - **Jadro r5 vidí jednu zvukovú stopu** – prepnutie mení len to, odkiaľ jej pakety prichádzajú. Preto musí mať
+//!   nové vydanie rovnaký kodek, časovú základňu a parametre zvuku ([`zhodny_zvuk`]); inak sa prepnúť bez
+//!   prerušenia nedá a prehrávač otvorí stanicu znova s novým jazykom ([`VolbaZvuku::znova`]).
+//! - **Chladne:** žiadosť je jeden atomický príznak (kontajner sa pozrie pri každom pakete bez zámku); rezerva
+//!   ostatných PID je ohraničená ([`NAJVIAC_REZERVY`]) a nič sa nedekóduje navyše.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use orchidea_jadro::Vysledok;
+use orchidea_media::cas::na_ns;
+use orchidea_media::kontajner::{FormatKontajnera, Kontajner, Posun};
+use orchidea_media::stopa::DruhStopy;
+use orchidea_media::{Paket, Stopa};
+
+use crate::vlakno::FrontaZvuku;
+
+/// H80: poradie jazykov zvuku (vlastník: cs → sk → en → pôvodný).
+pub const PORADIE_JAZYKOV: [&str; 3] = ["cs", "sk", "en"];
+/// Rezerva paketov nevybratých zvukových PID (B) – pri 192 kb/s na PID ≈ 40 s pre dva ďalšie jazyky.
+pub const NAJVIAC_REZERVY: usize = 2 << 20;
+
+/// Základný jazyk zo značky BCP 47 alebo ISO 639-2 (`cs-CZ`, `ces`, `cze` → `cs`) – len písmená, najviac 8.
+pub fn zakladny_jazyk(j: &str) -> String {
+    let z: String = j
+        .split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .take(8)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match z.as_str() {
+        "ces" | "cze" => "cs".into(),
+        "slk" | "slo" => "sk".into(),
+        "eng" => "en".into(),
+        "deu" | "ger" => "de".into(),
+        "hun" => "hu".into(),
+        "pol" => "pl".into(),
+        _ => z,
+    }
+}
+
+/// Zvukové vydanie na výber (HLS `EXT-X-MEDIA:TYPE=AUDIO` alebo zvuková stopa MPEG-TS) – nikdy adresa.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ZvukoveVydanie {
+    /// základný jazyk ([`zakladny_jazyk`]), `None` = neznámy
+    pub jazyk: Option<String>,
+    /// meno vydania (`NAME`) alebo stopy
+    pub meno: Option<String>,
+    pub kanalov: Option<u32>,
+    /// predvolené (`DEFAULT=YES`, predvolená stopa)
+    pub predvolene: bool,
+}
+
+/// Index vydania podľa poradia: `preferovany` jazyk, potom cs → sk → en, potom predvolené, potom prvé.
+pub fn poradie_jazyka(v: &[ZvukoveVydanie], preferovany: Option<&str>) -> Option<usize> {
+    let pref = preferovany.map(zakladny_jazyk).filter(|j| !j.is_empty());
+    for j in pref.iter().map(String::as_str).chain(PORADIE_JAZYKOV) {
+        if let Some(i) = v.iter().position(|x| x.jazyk.as_deref() == Some(j)) {
+            return Some(i);
+        }
+    }
+    v.iter().position(|x| x.predvolene).or_else(|| (!v.is_empty()).then_some(0))
+}
+
+#[derive(Default)]
+struct StavVolby {
+    vydania: Vec<ZvukoveVydanie>,
+    aktualne: Option<usize>,
+    ziadost: Option<usize>,
+    fronta: Option<Arc<dyn FrontaZvuku>>,
+    /// prepnutie bez prerušenia nejde (iný kodek) – prehrávač otvorí stanicu znova s týmto vydaním
+    znova: Option<usize>,
+    /// riadky do záznamu prehrávača (len jazyky a počty)
+    hlasenia: Vec<String>,
+}
+
+/// H80: voľba zvuku zdieľaná medzi prehrávačom (slučka KLÍČA) a kontajnerom (vlákno sťahovania).
+pub struct VolbaZvuku {
+    preferovany: Option<String>,
+    stav: Mutex<StavVolby>,
+    /// rýchla otázka kontajnera pri každom pakete (bez zámku)
+    ziadost: AtomicBool,
+}
+
+impl std::fmt::Debug for VolbaZvuku {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = self.zamkni();
+        write!(f, "VolbaZvuku({} vydaní, aktuálne {:?})", s.vydania.len(), s.aktualne)
+    }
+}
+
+impl VolbaZvuku {
+    /// Nová voľba; `preferovany` = zapamätaný jazyk stanice (nastavenia IPTV).
+    pub fn nova(preferovany: Option<&str>) -> Arc<VolbaZvuku> {
+        Arc::new(VolbaZvuku {
+            preferovany: preferovany.map(zakladny_jazyk).filter(|j| !j.is_empty()),
+            stav: Mutex::new(StavVolby::default()),
+            ziadost: AtomicBool::new(false),
+        })
+    }
+
+    fn zamkni(&self) -> MutexGuard<'_, StavVolby> {
+        self.stav.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Zapamätaný jazyk stanice (ak bol).
+    pub fn preferovany(&self) -> Option<&str> {
+        self.preferovany.as_deref()
+    }
+
+    /// Vydania na výber (prázdne = stanica má jeden zvuk alebo sa ešte otvára).
+    pub fn vydania(&self) -> Vec<ZvukoveVydanie> {
+        self.zamkni().vydania.clone()
+    }
+
+    /// Práve hrajúce vydanie.
+    pub fn aktualne(&self) -> Option<usize> {
+        self.zamkni().aktualne
+    }
+
+    /// Fronta vlákna, z ktorej sa pri prepnutí zahodí starý zvuk (prehrávač ju nastaví po otvorení).
+    pub fn nastav_frontu(&self, f: Arc<dyn FrontaZvuku>) {
+        self.zamkni().fronta = Some(f);
+    }
+
+    /// Prepne na ďalšie (`krok` 1) alebo predošlé (−1) vydanie; vráti cieľ (`None` = nie je na výber).
+    pub fn dalsie(&self, krok: isize) -> Option<usize> {
+        let mut s = self.zamkni();
+        let n = s.vydania.len();
+        if n < 2 {
+            return None;
+        }
+        let od = s.ziadost.or(s.aktualne).unwrap_or(0) as isize;
+        let ciel = (od + krok).rem_euclid(n as isize) as usize;
+        s.ziadost = Some(ciel);
+        self.ziadost.store(true, Ordering::Release);
+        Some(ciel)
+    }
+
+    /// Prepne na vydanie `i`.
+    pub fn prepni(&self, i: usize) -> bool {
+        let mut s = self.zamkni();
+        if i >= s.vydania.len() {
+            return false;
+        }
+        s.ziadost = Some(i);
+        self.ziadost.store(true, Ordering::Release);
+        true
+    }
+
+    /// Prepnutie bez prerušenia nešlo (iný kodek) – vydanie, s ktorým treba stanicu otvoriť znova (raz).
+    pub fn znova(&self) -> Option<usize> {
+        self.zamkni().znova.take()
+    }
+
+    /// Riadky do záznamu od posledného volania.
+    pub fn hlasenia(&self) -> Vec<String> {
+        std::mem::take(&mut self.zamkni().hlasenia)
+    }
+
+    // --- strana kontajnera ---
+
+    pub(crate) fn nastav_vydania(&self, v: Vec<ZvukoveVydanie>, aktualne: Option<usize>) {
+        let mut s = self.zamkni();
+        s.vydania = v;
+        s.aktualne = aktualne;
+        s.ziadost = None;
+        self.ziadost.store(false, Ordering::Release);
+    }
+
+    /// Čakajúca žiadosť o prepnutie (zoberie ju).
+    pub(crate) fn ziadost(&self) -> Option<usize> {
+        if !self.ziadost.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        let mut s = self.zamkni();
+        s.ziadost.take().filter(|&i| Some(i) != s.aktualne)
+    }
+
+    pub(crate) fn fronta(&self) -> Option<Arc<dyn FrontaZvuku>> {
+        self.zamkni().fronta.clone()
+    }
+
+    pub(crate) fn hotovo(&self, i: usize, riadok: String) {
+        let mut s = self.zamkni();
+        s.aktualne = Some(i);
+        s.hlasenia.push(riadok);
+    }
+
+    pub(crate) fn nejde(&self, i: usize, riadok: String) {
+        let mut s = self.zamkni();
+        s.znova = Some(i);
+        s.hlasenia.push(riadok);
+    }
+}
+
+/// H80: riadok hostiteľ → prehrávač: `PRUD_ZVUK dalsi` (`krok` > 0) alebo `PRUD_ZVUK predosly`.
+pub fn riadok_ziadosti(krok: isize) -> String {
+    format!("PRUD_ZVUK {}", if krok >= 0 { "dalsi" } else { "predosly" })
+}
+
+/// H80: krok z riadku `PRUD_ZVUK …` (+1 / −1).
+pub fn ziadost_z_riadku(r: &str) -> Option<isize> {
+    match r.trim().strip_prefix("PRUD_ZVUK ")?.trim() {
+        "dalsi" => Some(1),
+        "predosly" => Some(-1),
+        _ => None,
+    }
+}
+
+/// H80: riadok prehrávač → hostiteľ po prepnutí na žiadosť vlastníka: `PRUD_ZVUK_VOLBA jazyk=<jazyk>` –
+/// hostiteľ si jazyk zapamätá pre stanicu.
+pub fn riadok_volby(jazyk: &str) -> String {
+    format!("PRUD_ZVUK_VOLBA jazyk={}", zakladny_jazyk(jazyk))
+}
+
+/// H80: jazyk z riadku `PRUD_ZVUK_VOLBA jazyk=…` (len písmená, [`zakladny_jazyk`]).
+pub fn volba_z_riadku(r: &str) -> Option<String> {
+    let j = zakladny_jazyk(r.trim().strip_prefix("PRUD_ZVUK_VOLBA jazyk=")?);
+    (!j.is_empty()).then_some(j)
+}
+
+/// Jadro môže nový zvuk dekódovať tým istým dekodérom a výstupom: rovnaký kodek, časová základňa a parametre.
+pub fn zhodny_zvuk(a: &Stopa, b: &Stopa) -> bool {
+    a.kodek == b.kodek && a.zakladna == b.zakladna && a.zvuk == b.zvuk
+}
+
+/// Text vydania do záznamu: `cs (2/3)`.
+pub fn popis(v: &[ZvukoveVydanie], i: usize) -> String {
+    let j = v.get(i).and_then(|x| x.jazyk.clone()).unwrap_or_else(|| "?".into());
+    format!("{j} ({}/{})", i + 1, v.len())
+}
+
+fn vydanie_stopy(s: &Stopa) -> ZvukoveVydanie {
+    ZvukoveVydanie {
+        jazyk: s.jazyk.as_deref().map(zakladny_jazyk).filter(|j| !j.is_empty()),
+        meno: s.meno.clone(),
+        kanalov: s.zvuk.map(|z| u32::from(z.kanalov)),
+        predvolene: s.predvolena,
+    }
+}
+
+/// H80: **MPEG-TS s viacerými zvukovými PID** (jeden jazyk na PID) – jadro dostane jednu zvukovú stopu, pakety
+/// ostatných PID idú do ohraničenej rezervy. Prepnutie: starý zvuk z fronty vlákna preč (poloha prehrávania T),
+/// pakety nového PID s časom za T z rezervy a potom živé – bez nového spojenia a bez prerušenia obrazu.
+pub struct JedenZvuk {
+    k: Box<dyn Kontajner>,
+    /// stopy pre jadro: všetky okrem zvukových + jedna zvuková na mieste prvej
+    stopy: Vec<Stopa>,
+    /// index vnútornej stopy → index pre jadro (`None` = zvuková stopa, rozhoduje [`JedenZvuk::vybrata`])
+    mapa: Vec<Option<usize>>,
+    /// vnútorné indexy zvukových stôp (poradie = poradie vydaní)
+    zvukove: Vec<usize>,
+    vybrata: usize,
+    /// index zvukovej stopy pre jadro
+    zvuk: usize,
+    rezerva: VecDeque<Paket>,
+    rezerva_bajtov: usize,
+    na_vydanie: VecDeque<Paket>,
+    /// čas posledného odovzdaného zvukového paketu (ns) – poloha bez fronty vlákna
+    posledny_zvuk: Option<i64>,
+    volba: Arc<VolbaZvuku>,
+}
+
+impl std::fmt::Debug for JedenZvuk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "JedenZvuk({} zvukových stôp, vybratá {}, {:?})", self.zvukove.len(), self.vybrata, self.k)
+    }
+}
+
+/// Obalí kontajner, ak má aspoň dve zvukové stopy a voľbu ešte nevyplnil (HLS so samostatnými vydaniami ju
+/// vyplní sám); inak ho vráti bez zmeny.
+pub fn obal(k: Box<dyn Kontajner>, volba: &Arc<VolbaZvuku>) -> Box<dyn Kontajner> {
+    let zvukove: Vec<usize> =
+        (0..k.stopy().len()).filter(|&i| k.stopy()[i].druh == DruhStopy::Zvuk).collect();
+    if zvukove.len() < 2 || !volba.vydania().is_empty() {
+        return k;
+    }
+    let vydania: Vec<ZvukoveVydanie> = zvukove.iter().map(|&i| vydanie_stopy(&k.stopy()[i])).collect();
+    let vybrata = poradie_jazyka(&vydania, volba.preferovany()).unwrap_or(0);
+    let mut stopy = Vec::new();
+    let mut mapa = Vec::new();
+    let mut zvuk = 0;
+    for (i, s) in k.stopy().iter().enumerate() {
+        if s.druh == DruhStopy::Zvuk {
+            mapa.push(None);
+            if i == zvukove[0] {
+                zvuk = stopy.len();
+                stopy.push(k.stopy()[zvukove[vybrata]].clone());
+            }
+        } else {
+            mapa.push(Some(stopy.len()));
+            stopy.push(s.clone());
+        }
+    }
+    volba.nastav_vydania(vydania, Some(vybrata));
+    Box::new(JedenZvuk {
+        k,
+        stopy,
+        mapa,
+        zvukove,
+        vybrata,
+        zvuk,
+        rezerva: VecDeque::new(),
+        rezerva_bajtov: 0,
+        na_vydanie: VecDeque::new(),
+        posledny_zvuk: None,
+        volba: volba.clone(),
+    })
+}
+
+impl JedenZvuk {
+    fn cas(&self, p: &Paket) -> Option<i64> {
+        na_ns(p.pts.or(p.dts)?, self.k.stopy().get(p.stopa)?.zakladna)
+    }
+
+    fn do_rezervy(&mut self, p: Paket) {
+        self.rezerva_bajtov += p.data.len();
+        self.rezerva.push_back(p);
+        while self.rezerva_bajtov > NAJVIAC_REZERVY {
+            match self.rezerva.pop_front() {
+                Some(x) => self.rezerva_bajtov -= x.data.len(),
+                None => break,
+            }
+        }
+    }
+
+    fn prepni(&mut self, i: usize) {
+        let vydania = self.volba.vydania();
+        let Some(&nova) = self.zvukove.get(i) else { return };
+        if !zhodny_zvuk(&self.stopy[self.zvuk], &self.k.stopy()[nova]) {
+            self.volba.nejde(
+                i,
+                format!(
+                    "TS: zvuk {} má iný kodek alebo parametre – stanica sa otvorí znova",
+                    popis(&vydania, i)
+                ),
+            );
+            return;
+        }
+        let t = self.volba.fronta().and_then(|f| f.vymen_stopy(&[self.zvuk])).or(self.posledny_zvuk);
+        // (poradie: zhoda kodeku je overená vyššie – starý zvuk sa z fronty zahodí, až keď nový určite pôjde)
+        // nevydané pakety starého zvuku (čakajúce) do rezervy – pri návrate späť sa zídu
+        let stara = self.zvukove[self.vybrata];
+        for mut p in std::mem::take(&mut self.na_vydanie) {
+            p.stopa = stara;
+            self.do_rezervy(p);
+        }
+        let mut nove = VecDeque::new();
+        let mut ostatne = VecDeque::new();
+        for p in std::mem::take(&mut self.rezerva) {
+            if p.stopa == nova {
+                if t.is_none_or(|t| self.cas(&p).is_some_and(|c| c > t)) {
+                    nove.push_back(p);
+                }
+            } else {
+                ostatne.push_back(p);
+            }
+        }
+        self.rezerva_bajtov = ostatne.iter().map(|p| p.data.len()).sum();
+        self.rezerva = ostatne;
+        let z_rezervy = nove.len();
+        self.na_vydanie = nove
+            .into_iter()
+            .map(|mut p| {
+                p.stopa = self.zvuk;
+                p
+            })
+            .collect();
+        self.vybrata = i;
+        self.volba.hotovo(
+            i,
+            format!(
+                "TS: zvuk prepnutý na {}, z rezervy {z_rezervy} paketov, od {} ms",
+                popis(&vydania, i),
+                t.map_or(-1, |t| t / 1_000_000)
+            ),
+        );
+    }
+}
+
+impl Kontajner for JedenZvuk {
+    fn format(&self) -> FormatKontajnera {
+        self.k.format()
+    }
+
+    fn stopy(&self) -> &[Stopa] {
+        &self.stopy
+    }
+
+    fn trvanie_ns(&self) -> Option<i64> {
+        self.k.trvanie_ns()
+    }
+
+    fn zaciatok_ns(&self) -> Option<i64> {
+        self.k.zaciatok_ns()
+    }
+
+    fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
+        if let Some(i) = self.volba.ziadost() {
+            self.prepni(i);
+        }
+        if let Some(p) = self.na_vydanie.pop_front() {
+            let t = na_ns(p.pts.or(p.dts).unwrap_or(0), self.stopy[self.zvuk].zakladna);
+            self.posledny_zvuk = t.or(self.posledny_zvuk);
+            return Ok(Some(p));
+        }
+        loop {
+            let Some(mut p) = self.k.dalsi_paket()? else { return Ok(None) };
+            match self.mapa.get(p.stopa).copied().flatten() {
+                Some(j) => {
+                    p.stopa = j;
+                    return Ok(Some(p));
+                }
+                None if p.stopa == self.zvukove[self.vybrata] => {
+                    self.posledny_zvuk = self.cas(&p).or(self.posledny_zvuk);
+                    p.stopa = self.zvuk;
+                    return Ok(Some(p));
+                }
+                None if self.zvukove.contains(&p.stopa) => self.do_rezervy(p),
+                None => {}
+            }
+        }
+    }
+
+    fn caka_na_udaje(&self) -> bool {
+        self.na_vydanie.is_empty() && self.k.caka_na_udaje()
+    }
+
+    fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64> {
+        self.rezerva.clear();
+        self.rezerva_bajtov = 0;
+        self.na_vydanie.clear();
+        self.posledny_zvuk = None;
+        self.k.posun(ciel_ns, sposob)
+    }
+}

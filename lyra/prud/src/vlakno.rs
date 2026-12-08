@@ -12,6 +12,9 @@
 //!   alebo chyba a keď je hotové otvorenie alebo posun – slučka (napr. `eventfd` KLÍČA) sa zobudí bez dopytovania.
 //! - **Zánik**: zahodenie [`KontajnerVoVlakne`] (alebo nedokončeného [`Otvaranie`]) vlákno zastaví – pri
 //!   najbližšej príležitosti (čítanie zo siete sa nepreruší, skončí limitom nečinnosti spojenia).
+//! - **H80 – prepnutie zvuku za behu** ([`FrontaZvuku`], [`ZasahFronty`]): pakety starého zvuku sa z fronty
+//!   zahodia (obraz vo fronte ostane – bez prerušenia), vráti sa poloha prehrávania zvuku (posledný vybraný paket)
+//!   a pakety nového zvuku sa do fronty **vkladajú podľa času** medzi pakety obrazu, kým nedobehnú koniec fronty.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -105,6 +108,10 @@ struct Stav {
     /// čas posledného vloženého a vybraného paketu stopy (ns) – pre [`StavFronty::dopredu_ns`]
     vlozeny_ns: Vec<Option<i64>>,
     vybraty_ns: Vec<Option<i64>>,
+    /// H80: stopy, ktorých pakety sa po prepnutí zvuku vkladajú do fronty podľa času (prázdne = na koniec)
+    podla_casu: Vec<usize>,
+    /// H80: od tohto miesta fronty hľadať miesto ďalšieho vloženého paketu (časy nového zvuku rastú)
+    vlozit_od: usize,
 }
 
 struct Spolocne {
@@ -311,7 +318,7 @@ where
                     }
                     budit = st.fronta.is_empty();
                     st.bajtov += p.data.len();
-                    st.fronta.push_back(p);
+                    vloz(&mut st, &stopy, p);
                     if naplnene(&st, &v) {
                         st.nasytene = true;
                     }
@@ -331,6 +338,81 @@ where
         if budit {
             sp.zobud();
         }
+    }
+}
+
+/// H80: paket do fronty – na koniec, alebo (po prepnutí zvuku, [`FrontaZvuku::vymen_stopy`]) podľa času medzi
+/// pakety ostatných stôp. Časy nového zvuku rastú, preto sa hľadá od miesta posledného vloženia (spolu najviac raz
+/// cez frontu). Keď paket patrí za koniec fronty, nový zvuk dobehol a ďalej sa pridáva na koniec.
+fn vloz(st: &mut Stav, stopy: &[Stopa], p: Paket) {
+    if !st.podla_casu.is_empty()
+        && st.podla_casu.contains(&p.stopa)
+        && let Some(t) = cas_paketu(stopy, &p)
+    {
+        let mut j = st.vlozit_od.min(st.fronta.len());
+        while j < st.fronta.len() && cas_paketu(stopy, &st.fronta[j]).is_none_or(|x| x <= t) {
+            j += 1;
+        }
+        if j < st.fronta.len() {
+            st.fronta.insert(j, p);
+            st.vlozit_od = j + 1;
+            return;
+        }
+        st.podla_casu.clear();
+    }
+    st.fronta.push_back(p);
+}
+
+/// H80: zásah do fronty pri prepnutí zvuku za behu (volá ho kontajner vo vlákne – [`crate::volba_zvuku`]).
+pub trait FrontaZvuku: Send + Sync {
+    /// Zahodí z fronty pakety stôp `stopy` a vráti polohu prehrávania týchto stôp – čas posledného paketu, ktorý
+    /// už volajúci (jadro) vybral (ns; `None` = zatiaľ nič). Ďalšie pakety týchto stôp sa vložia podľa času.
+    fn vymen_stopy(&self, stopy: &[usize]) -> Option<i64>;
+
+    /// Poloha prehrávania stôp `stopy` bez zásahu (ns) – na výber segmentu pred [`FrontaZvuku::vymen_stopy`].
+    fn poloha(&self, stopy: &[usize]) -> Option<i64>;
+}
+
+/// H80: zásah do fronty [`KontajnerVoVlakne`] ([`KontajnerVoVlakne::zasah_fronty`]).
+#[derive(Clone)]
+pub struct ZasahFronty(Arc<Spolocne>);
+
+impl std::fmt::Debug for ZasahFronty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ZasahFronty")
+    }
+}
+
+impl FrontaZvuku for ZasahFronty {
+    fn poloha(&self, stopy: &[usize]) -> Option<i64> {
+        let st = self.0.zamkni();
+        stopy.iter().filter_map(|&s| st.vybraty_ns.get(s).copied().flatten()).max()
+    }
+
+    fn vymen_stopy(&self, stopy: &[usize]) -> Option<i64> {
+        let mut st = self.0.zamkni();
+        let t = stopy.iter().filter_map(|&s| st.vybraty_ns.get(s).copied().flatten()).max();
+        let mut zahodene = 0usize;
+        st.fronta.retain(|p| {
+            let von = stopy.contains(&p.stopa);
+            if von {
+                zahodene += p.data.len();
+            }
+            !von
+        });
+        st.bajtov = st.bajtov.saturating_sub(zahodene);
+        for &s in stopy {
+            if let Some(v) = st.vlozeny_ns.get_mut(s) {
+                *v = t;
+            }
+        }
+        st.podla_casu = stopy.to_vec();
+        st.vlozit_od = 0;
+        // fronta sa zmenšila – vlákno smie čítať (nasýtenie sa nastaví znova pri ďalšom pakete)
+        st.nasytene = false;
+        drop(st);
+        self.0.vlakno.notify_all();
+        t
     }
 }
 
@@ -354,6 +436,11 @@ impl std::fmt::Debug for KontajnerVoVlakne {
 }
 
 impl KontajnerVoVlakne {
+    /// H80: zásah do fronty pre prepnutie zvuku za behu ([`FrontaZvuku`]).
+    pub fn zasah_fronty(&self) -> ZasahFronty {
+        ZasahFronty(self.sp.clone())
+    }
+
     /// Naplnenie fronty.
     pub fn stav_fronty(&self) -> StavFronty {
         let st = self.sp.zamkni();
@@ -405,6 +492,7 @@ impl Kontajner for KontajnerVoVlakne {
         if let Some(p) = st.fronta.pop_front() {
             st.bajtov -= p.data.len();
             st.naposledy_nic = false;
+            st.vlozit_od = st.vlozit_od.saturating_sub(1);
             if let Some(t) = cas_paketu(&self.udaje.stopy, &p)
                 && let Some(b) = st.vybraty_ns.get_mut(p.stopa)
             {
@@ -450,6 +538,8 @@ impl Kontajner for KontajnerVoVlakne {
         st.prikaz = Some((g, ciel_ns, sposob));
         st.vlozeny_ns.iter_mut().for_each(|t| *t = None);
         st.vybraty_ns.iter_mut().for_each(|t| *t = None);
+        st.podla_casu.clear();
+        st.vlozit_od = 0;
         self.sp.vlakno.notify_all();
         let do_kedy = Instant::now() + self.volby.cakanie_posunu;
         loop {

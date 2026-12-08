@@ -324,6 +324,8 @@ enum KrokZivej {
     Domov,
     /// príkaz prehrávaču (pauza, pokračovať)
     Prehravacu(ovladac::Prikaz),
+    /// H80: ďalší (+1) alebo predošlý (−1) jazyk zvuku
+    Zvuk(isize),
     Nic,
 }
 
@@ -332,8 +334,13 @@ enum KrokZivej {
 /// ⏭ ⏮ – `KEY_NEXT`, `KEY_PREVIOUS` ovládača X96), **OK = zoznam staníc** (predtým pauza – tá ostáva na ⏯ a Pauza),
 /// Späť a Stop zoznam staníc, Domov na Domov, číslica = číslo stanice. Posun (◀ ▶ ⏪ ⏩) nie – v živom HLS by čakal
 /// na úsek až 60 s (A H47).
+///
+/// H80: **jazyk zvuku** – tlačidlo výberu zvuku (CEC Sound Select, `KEY_SOUND`, `KEY_LANGUAGE`) a ▶ = ďalší jazyk,
+/// ◀ = predošlý. Ovládač X96 (mapa jadra `rc-x96max`) tlačidlo zvuku nemá a ◀ ▶ nechal H70 voľné.
 fn krok_zivej(t: Tlacidlo) -> KrokZivej {
     match t {
+        Tlacidlo::Zvuk | Tlacidlo::Vpravo => KrokZivej::Zvuk(1),
+        Tlacidlo::Vlavo => KrokZivej::Zvuk(-1),
         Tlacidlo::Cislo(c) => KrokZivej::Cislica(c),
         Tlacidlo::Dalsi | Tlacidlo::Hore | Tlacidlo::StranaHore => KrokZivej::Stanica(1),
         Tlacidlo::Predosly | Tlacidlo::Dole | Tlacidlo::StranaDole => KrokZivej::Stanica(-1),
@@ -2557,6 +2564,10 @@ fn prehraj_prud(
                 if !riadok.contains("://") {
                     println!("TV {riadok}");
                 }
+                // H80: vlastník prepol jazyk zvuku – zapamätať pre stanicu (nastavenia IPTV na karte)
+                if let (Some(j), Some(i)) = (lyra_prud::volba_zvuku::volba_z_riadku(&riadok), r.prehravana) {
+                    let _ = vlakno.send(crate::iptv::PrikazIptv::JazykZvuku(i, j));
+                }
                 // chyba prehrávača: zastaviť a vrátiť zoznam staníc (poistka, ak neskončí sám)
                 if chyba_prehravaca(&riadok) {
                     stop(&mut vstup_prehravaca);
@@ -2665,6 +2676,16 @@ fn prehraj_prud(
             }
             KrokZivej::Prehravacu(p) => {
                 let _ = writeln!(vstup_prehravaca, "{}", ovladac::riadok(p));
+                continue;
+            }
+            KrokZivej::Zvuk(k) => {
+                // H80: prehrávač prepne zvuk bez prerušenia obrazu a ohlási `IPTV: zvuk <jazyk> (i/N)`
+                println!(
+                    "TV IPTV: zvuk – {} jazyk ({tlacidlo:?}, {})",
+                    if k > 0 { "ďalší" } else { "predošlý" },
+                    if z_klavesu { "ovládač IR / klávesnica" } else { "ovládač TV (CEC)" }
+                );
+                let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::volba_zvuku::riadok_ziadosti(k));
                 continue;
             }
             KrokZivej::Nic => continue,
@@ -2920,6 +2941,7 @@ fn riadok_tlacidla_pre_prehravac(t: Tlacidlo) -> String {
         Tlacidlo::PrehrajPauza => 0x61,
         Tlacidlo::StranaHore => 0x30,
         Tlacidlo::StranaDole => 0x31,
+        Tlacidlo::Zvuk => 0x33,
     };
     format!("CEC {kod}")
 }
@@ -5767,6 +5789,7 @@ mod skusky {
             StranaDole,
             Zaciatok,
             Koniec,
+            Zvuk,
         ];
         vsetky.extend((0..=9).map(Cislo));
         for t in vsetky {
@@ -7362,8 +7385,11 @@ mod skusky {
             ("KLAVES 352", "CEC 0", KrokZivej::Zoznam),
             ("KLAVES 158", "CEC 13", KrokZivej::Zoznam),
             ("KLAVES 172", "CEC 9", KrokZivej::Domov),
-            ("KLAVES 105", "CEC 3", KrokZivej::Nic),
-            ("KLAVES 106", "CEC 4", KrokZivej::Nic),
+            // H80: ◀ ▶ = predošlý / ďalší jazyk zvuku
+            ("KLAVES 105", "CEC 3", KrokZivej::Zvuk(-1)),
+            ("KLAVES 106", "CEC 4", KrokZivej::Zvuk(1)),
+            // H80: tlačidlo výberu zvuku – KEY_LANGUAGE (0x170), CEC Sound Select (0x33)
+            ("KLAVES 368", "CEC 51", KrokZivej::Zvuk(1)),
             ("KLAVES 164", "CEC 97", KrokZivej::Prehravacu(ovladac::Prikaz::PauzaAleboPokracuj)),
             ("KLAVES 407", "CEC 48", KrokZivej::Stanica(1)),
             ("KLAVES 412", "CEC 49", KrokZivej::Stanica(-1)),

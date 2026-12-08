@@ -39,6 +39,9 @@ pub enum Tlacidlo {
     /// prvá / posledná položka zoznamu (Home / End na klávesnici)
     Zaciatok,
     Koniec,
+    /// H80: voľba zvuku (jazyka) – CEC „Sound Select“ 0x33 (HDMI 1.4b, tabuľka 27), `KEY_SOUND`, `KEY_LANGUAGE`;
+    /// pri živej stanici IPTV ďalší jazyk zvuku
+    Zvuk,
 }
 
 /// CEC `<User Control Pressed>` → tlačidlo (HDMI 1.4b CEC, tabuľka 27).
@@ -56,6 +59,7 @@ pub fn z_cec(kod: u8) -> Option<Tlacidlo> {
         0x20..=0x29 => Cislo(kod - 0x20),
         0x30 => StranaHore, // Channel Up
         0x31 => StranaDole, // Channel Down
+        0x33 => Zvuk,       // Sound Select (H80)
         0x41 => HlasitostHore,
         0x42 => HlasitostDole,
         0x43 | 0x65 | 0x66 => Ticho,
@@ -98,8 +102,9 @@ pub fn z_klavesu(kod: u16) -> Option<Tlacidlo> {
         115 => HlasitostHore,                        // KEY_VOLUMEUP
         114 => HlasitostDole,                        // KEY_VOLUMEDOWN
         113 => Ticho,                                // KEY_MUTE
-        11 | 0x200 => Cislo(0),                      // KEY_0, KEY_NUMERIC_0
-        2..=10 => Cislo((kod - 1) as u8),            // KEY_1 … KEY_9
+        213 | 0x170 => Zvuk,    // KEY_SOUND (CEC Sound Select v jadre), KEY_LANGUAGE (H80)
+        11 | 0x200 => Cislo(0), // KEY_0, KEY_NUMERIC_0
+        2..=10 => Cislo((kod - 1) as u8), // KEY_1 … KEY_9
         0x201..=0x209 => Cislo((kod - 0x200) as u8), // KEY_NUMERIC_1 … 9
         _ => return None,
     })
@@ -267,6 +272,9 @@ mod skusky {
         assert_eq!(z_cec(0x61), Some(Tlacidlo::PrehrajPauza));
         assert_eq!(z_cec(0x49), Some(Tlacidlo::Dopredu));
         assert_eq!(z_cec(0x40), None, "Power – nie je tlačidlo ovládania");
+        // H80: Sound Select (výber zvuku); 0x4C je Backward, nie zvuk
+        assert_eq!(z_cec(0x33), Some(Tlacidlo::Zvuk));
+        assert_eq!(z_cec(0x4C), Some(Tlacidlo::Predosly));
     }
 
     #[test]
@@ -298,6 +306,9 @@ mod skusky {
         assert_eq!(z_klavesu(2), Some(Tlacidlo::Cislo(1)));
         assert_eq!(z_klavesu(11), Some(Tlacidlo::Cislo(0)));
         assert_eq!(z_klavesu(0x203), Some(Tlacidlo::Cislo(3)));
+        assert_eq!(z_klavesu(213), Some(Tlacidlo::Zvuk), "KEY_SOUND (H80)");
+        assert_eq!(z_klavesu(0x170), Some(Tlacidlo::Zvuk), "KEY_LANGUAGE (H80)");
+        assert_eq!(z_klavesu(0x188), None, "KEY_AUDIO je prehliadač hudby (AL Audio Browser), nie jazyk");
         assert_eq!(z_klavesu(116), None, "KEY_POWER rieši KLÍČ sám");
         // H41: Home / End = prvá / posledná položka, Page Up/Down a CH± = strana, Domov = Windows a Home Page
         assert_eq!(z_klavesu(102), Some(Tlacidlo::Zaciatok));

@@ -7,6 +7,7 @@
 //! PRUD_ULOHA verzia=1 hls=<0|1>
 //! PRUD_NAZOV nazov=<text>                        (nepovinné – meno stanice)
 //! PRUD_HLAVICKA meno=<meno> hodnota=<text>       (0 až 16-krát: User-Agent, Referer …)
+//! PRUD_JAZYK_ZVUKU jazyk=<cs|sk|en|…>            (nepovinné – H80: zapamätaný jazyk zvuku stanice)
 //! PRUD_ADRESA <úplná adresa>
 //! PRUD_KONIEC
 //! ```
@@ -46,6 +47,8 @@ pub struct UlohaPrudu {
     pub nazov: Option<String>,
     /// hlavičky stanice (hodnoty nikdy do výpisu)
     pub hlavicky: Vec<(String, String)>,
+    /// H80: zapamätaný jazyk zvuku stanice (pred poradím cs → sk → en)
+    pub jazyk_zvuku: Option<String>,
 }
 
 impl std::fmt::Debug for UlohaPrudu {
@@ -69,7 +72,13 @@ impl UlohaPrudu {
     /// Úloha s adresou; HLS podľa prípony cesty `.m3u8`.
     pub fn nova(adresa: &str, hlavicky: Vec<(String, String)>) -> UlohaPrudu {
         let cesta = adresa.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
-        UlohaPrudu { adresa: adresa.trim().to_string(), hls: cesta.ends_with(".m3u8"), nazov: None, hlavicky }
+        UlohaPrudu {
+            adresa: adresa.trim().to_string(),
+            hls: cesta.ends_with(".m3u8"),
+            nazov: None,
+            hlavicky,
+            jazyk_zvuku: None,
+        }
     }
 
     /// Zapíše úlohu (hostiteľ → štandardný vstup prehrávača). Neplatné hlavičky sa vynechajú.
@@ -83,6 +92,11 @@ impl UlohaPrudu {
             self.hlavicky.iter().filter(|(m, h)| platne_meno(m) && platna_hodnota(h)).take(NAJVIAC_HLAVICIEK)
         {
             writeln!(w, "PRUD_HLAVICKA meno={m} hodnota={}", zakoduj(h))?;
+        }
+        if let Some(j) =
+            self.jazyk_zvuku.as_deref().map(crate::volba_zvuku::zakladny_jazyk).filter(|j| !j.is_empty())
+        {
+            writeln!(w, "PRUD_JAZYK_ZVUKU jazyk={j}")?;
         }
         writeln!(w, "PRUD_ADRESA {}", self.adresa.replace(['\n', '\r'], ""))?;
         writeln!(w, "PRUD_KONIEC")?;
@@ -148,6 +162,7 @@ impl CitacUloh {
                 hls: pole(&p, "hls") == Some("1"),
                 nazov: None,
                 hlavicky: Vec::new(),
+                jazyk_zvuku: None,
             });
             return RiadokUlohy::Cast;
         }
@@ -170,6 +185,10 @@ impl CitacUloh {
                 if u.hlavicky.len() < NAJVIAC_HLAVICIEK {
                     u.hlavicky.push((m.to_string(), h));
                 }
+            }
+            "PRUD_JAZYK_ZVUKU" => {
+                u.jazyk_zvuku =
+                    pole(&p, "jazyk").map(crate::volba_zvuku::zakladny_jazyk).filter(|j| !j.is_empty())
             }
             "PRUD_ADRESA" => u.adresa = r.strip_prefix("PRUD_ADRESA").unwrap_or_default().trim().to_string(),
             "PRUD_KONIEC" => {
@@ -207,7 +226,8 @@ impl OtvorenyPrud {
 }
 
 /// Otvorí úlohu: HLS cez [`hls::otvor`] (voľby `volby_hls` – H75: živý zoznam bez konca, hlásenie obnovy),
-/// inak [`ZivyPrud`] – oboje s hlavičkami stanice, kontajner vo vlákne.
+/// inak [`ZivyPrud`] – oboje s hlavičkami stanice, kontajner vo vlákne. H80: s [`VolbyHls::volba_zvuku`] dostane
+/// kontajner s viacerými zvukovými stopami (MPEG-TS, viac PID) obal [`crate::volba_zvuku::JedenZvuk`].
 pub fn otvor_prud(
     u: &UlohaPrudu,
     overenie: Option<Arc<dyn Overovac + Send + Sync>>,
@@ -217,17 +237,22 @@ pub fn otvor_prud(
 ) -> Vysledok<OtvorenyPrud> {
     let klient = KlientHttp::novy(overenie).s_hlavickami(u.hlavicky.clone());
     let a = u.adresa.clone();
+    let volba = volby_hls.volba_zvuku.clone();
+    let obal = move |k: Box<dyn Kontajner>| match &volba {
+        Some(v) => crate::volba_zvuku::obal(k, v),
+        None => k,
+    };
     if u.hls {
         let st: Arc<dyn hls::Stahovac> = Arc::new(klient);
         let otvaranie = Otvaranie::spusti(
-            move || Ok(Box::new(hls::otvor(st, &a, volby_hls)?) as Box<dyn Kontajner>),
+            move || Ok(obal(Box::new(hls::otvor(st, &a, volby_hls)?) as Box<dyn Kontajner>)),
             vlakno,
         )?;
         return Ok(OtvorenyPrud { otvaranie, zivy: None });
     }
     let prud = ZivyPrud::spusti(Arc::new(klient), &a, &zivy)?;
     let p = prud.clone();
-    let otvaranie = Otvaranie::spusti(move || p.otvor_kontajner(&zivy), vlakno)?;
+    let otvaranie = Otvaranie::spusti(move || p.otvor_kontajner(&zivy).map(obal), vlakno)?;
     Ok(OtvorenyPrud { otvaranie, zivy: Some(prud) })
 }
 
