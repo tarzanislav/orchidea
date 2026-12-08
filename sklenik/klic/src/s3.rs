@@ -3353,7 +3353,32 @@ pub fn spusti_vlakno_s_pamatou<M: MiestoS3 + Clone + Send + 'static>(
     pamat: PamatDomovaS3,
     posli: Box<dyn Fn(SpravaS3) + Send>,
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
-    spusti_vlakno_cele(miesto, profil, vytvor, Box::new(crate::pozrete::klient_na_citanie), pamat, posli)
+    spusti_vlakno_cele(
+        miesto,
+        profil,
+        vytvor,
+        Box::new(crate::pozrete::klient_na_citanie),
+        pamat,
+        PORADIE_JAZYKOV,
+        posli,
+    )
+}
+
+/// H83: poradie jazykov pre zvuk a titulky filmu – v prevádzke Domova (karta), v skúškach žiadne (voľba servera).
+const PORADIE_JAZYKOV: fn() -> Option<crate::nastavenia_krabicky::PoradieJazykov> =
+    if cfg!(test) { || None } else { || Some(crate::nastavenia_krabicky::poradie_jazykov_domova()) };
+
+/// **H117:** [`spusti_vlakno`] s daným poradím jazykov (skúšky voľby zvuku a titulkov filmu).
+#[cfg(test)]
+pub fn spusti_vlakno_s_poradim<M: MiestoS3 + Clone + Send + 'static>(
+    miesto: M,
+    profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
+    vytvor: VytvorKlienta,
+    poradie: fn() -> Option<crate::nastavenia_krabicky::PoradieJazykov>,
+    posli: Box<dyn Fn(SpravaS3) + Send>,
+) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
+    let sledovanie = Box::new(crate::pozrete::klient_na_citanie);
+    spusti_vlakno_cele(miesto, profil, vytvor, sledovanie, PamatDomovaS3::default(), poradie, posli)
 }
 
 /// Klient služby sledovania na čítanie zoznamov (v prevádzke z karty – [`crate::pozrete::klient_na_citanie`]).
@@ -3368,7 +3393,15 @@ pub fn spusti_vlakno_so_sledovanim<M: MiestoS3 + Clone + Send + 'static>(
     vytvor_sledovanie: VytvorSledovanie,
     posli: Box<dyn Fn(SpravaS3) + Send>,
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
-    spusti_vlakno_cele(miesto, profil, vytvor, vytvor_sledovanie, PamatDomovaS3::default(), posli)
+    spusti_vlakno_cele(
+        miesto,
+        profil,
+        vytvor,
+        vytvor_sledovanie,
+        PamatDomovaS3::default(),
+        PORADIE_JAZYKOV,
+        posli,
+    )
 }
 
 fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
@@ -3377,6 +3410,7 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
     vytvor: VytvorKlienta,
     vytvor_sledovanie: VytvorSledovanie,
     pamat_domova: PamatDomovaS3,
+    poradie: fn() -> Option<crate::nastavenia_krabicky::PoradieJazykov>,
     posli: Box<dyn Fn(SpravaS3) + Send>,
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
     let (tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
@@ -3421,7 +3455,7 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
             hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
-            poradie: if cfg!(test) { || None } else { || Some(crate::nastavenia_krabicky::poradie_jazykov_domova()) },
+            poradie,
             adresa_klienta: None,
             priecinok_s3: None,
             generacia_adresy: 0,
@@ -5087,8 +5121,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 },
                 subor: volby.subor.clone(),
             };
-            // len vypnuté titulky (zvuk servera ostáva) – nový plán netreba (vypnutie rieši úloha prehrávača)
-            let treba_plan = zvuk.is_some() || nove.titulky.is_some();
+            // zvuk servera ostáva a titulky prehrávač dostane súborom (externé, textové so súborom servera) alebo sú
+            // vypnuté – nový plán netreba (pri HLS by sa začínala druhá relácia prekódovania); rieši ich úloha
+            // prehrávača a `titulky_filmu` (R448)
+            let treba_plan = zmena_ziada_plan(&plan, &volby, &nove);
             let novy_plan = if treba_plan {
                 self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &nove)
             } else {
@@ -5096,7 +5132,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             };
             match novy_plan {
                 Ok((p2, u2)) => {
-                    if let (Some(rel), Some(k)) = (plan.relacia.clone(), self.klient()) {
+                    // prvá relácia HLS preč – len keď je naozaj nový plán (bez neho sa hrá tá istá relácia)
+                    if treba_plan
+                        && let Some(rel) =
+                            plan.relacia.clone().filter(|r| p2.relacia.as_deref() != Some(r.as_str()))
+                        && let Some(k) = self.klient()
+                    {
                         let _ = k.hls_koniec(&rel);
                     }
                     (self.posli)(SpravaS3::Zaznam(format!(
@@ -9101,6 +9142,20 @@ mod skusky {
                         "container":"mp4","duration_ms":6000,"stream_offset_ms":0,"session_id":"rel1","next_item_id":"e2"}"#
                         .to_vec(),
                 ),
+                // H117: poradie jazykov – HLS, zvuk podľa názvu položky, externé české a vložené PGS slovenské
+                "/api/v1/playback/plan" if t.contains("\"por_") => {
+                    let zvuk = if t.contains("\"por_cs\"") { "ces" } else { "eng" };
+                    let vybrane = t.contains("\"por_cs\"");
+                    let plan = format!(
+                        r#"{{"method":"remux","url":"/api/v1/hls/rel3/master.m3u8?sig=x","container":"mp4",
+                        "duration_ms":6000000,"session_id":"rel3","audio":{{"source_stream":1,"language":"{zvuk}"}},
+                        "audio_options":[{{"stream":1,"language":"{zvuk}","playable":"direct"}}],"subtitles":[
+                        {{"id":"emb_f_4","delivery":"embedded","format":"pgs","language":"slk"}},
+                        {{"id":"ext_7","delivery":"external","format":"subrip","language":"cze","selected":{vybrane},
+                         "url":"/api/v1/subtitles/e3.srt?sig=t"}}]}}"#
+                    );
+                    ("application/json", plan.into_bytes())
+                }
                 // H117: HLS s vloženými titulkami – textové so súborom servera, obrázkové PGS bez neho
                 "/api/v1/playback/plan" if t.contains("\"hlstit\"") => (
                     "application/json",
@@ -9136,6 +9191,105 @@ mod skusky {
                 telo: Box::new(io::Cursor::new(data)),
             })
         }
+    }
+
+    /// **H117 (vlastník 8. 12. 20:43, bod 12):** voľba titulkov podľa poradia jazykov sa naozaj uplatní – film so
+    /// zvukom EN: české titulky automaticky, externé idú súborom bez druhého plánu a relácia HLS ostáva; film so
+    /// zvukom CZ, kde server vybral české titulky: vypnuté, tiež bez druhého plánu.
+    #[test]
+    fn h117_vlakno_titulky_podla_poradia() {
+        let d = docasny("h117por");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("zar-7".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+            })
+            .unwrap();
+        let log: Ziadosti = Default::default();
+        let l = log.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            lyra_s3::Klient::novy(adresa, Box::new(ServerVlakna { otazok, log: l.clone() }), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno_s_poradim(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
+            vytvor,
+            || Some(crate::nastavenia_krabicky::PoradieJazykov::default()),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        // zvuk EN (detail: verzia zvolená, zvuk a titulky predvolené) → české titulky automaticky
+        tx.send(PrikazS3::PlanVolby {
+            polozka: "por_en".into(),
+            od_zaciatku: true,
+            subor: Some("f".into()),
+            zvuk: None,
+            titulky: None,
+        })
+        .unwrap();
+        let z = |x: SpravaS3| match x {
+            SpravaS3::Zaznam(z) => z,
+            x => panic!("{x:?}"),
+        };
+        assert_eq!(
+            z(dalsia()),
+            "S3: prehrať – poradie jazykov: zvuk servera eng → ostáva, titulky zapnuté (cze)"
+        );
+        assert_eq!(
+            z(dalsia()),
+            "S3: prehrať – stopy podľa poradia jazykov: zvuk servera, titulky zapnuté (cze) (bez nového plánu)"
+        );
+        assert!(z(dalsia()).contains("remux (HLS)"));
+        match dalsia() {
+            SpravaS3::Film(u) => {
+                let vybrane: Vec<&str> =
+                    u.popis.titulky.iter().filter(|t| t.vybrana).map(|t| t.id.as_str()).collect();
+                assert_eq!(vybrane, ["ext_7"], "v OSD vybrané české");
+            }
+            x => panic!("{x:?}"),
+        }
+        assert!(z(dalsia()).starts_with("S3: titulky ext_7 – "));
+        assert!(matches!(dalsia(), SpravaS3::Titulky(t) if t.id == "ext_7"));
+        // zvuk CZ, server vybral české titulky → vypnuté (bez druhého plánu)
+        tx.send(PrikazS3::KoniecFilmu).unwrap();
+        tx.send(PrikazS3::PlanVolby {
+            polozka: "por_cs".into(),
+            od_zaciatku: true,
+            subor: None,
+            zvuk: None,
+            titulky: None,
+        })
+        .unwrap();
+        assert_eq!(z(dalsia()), "S3: prehrať – poradie jazykov: zvuk servera ces → ostáva, titulky vypnuté");
+        assert!(z(dalsia()).ends_with("titulky vypnuté (bez nového plánu)"));
+        assert!(z(dalsia()).contains("remux (HLS)"));
+        assert!(matches!(dalsia(), SpravaS3::Film(u) if u.popis.titulky.iter().all(|t| !t.vybrana)));
+        tx.send(PrikazS3::Stav).unwrap();
+        loop {
+            match dalsia() {
+                SpravaS3::Stav { .. } => break,
+                SpravaS3::Titulky(_) => panic!("vypnuté titulky sa nesťahujú"),
+                _ => {}
+            }
+        }
+        let z = log.lock().unwrap().clone();
+        let plany = z.iter().filter(|x| x.1 == "/api/v1/playback/plan").count();
+        assert_eq!(plany, 2, "jeden plán na film: {z:?}");
+        let koniec: Vec<_> = z.iter().filter(|x| x.1.starts_with("/api/v1/hls/")).collect();
+        assert_eq!(koniec.len(), 1, "relácia HLS skončí len po filme (KoniecFilmu): {koniec:?}");
+        drop(tx);
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// **H117 (vlastník 8. 12. 20:43: „zapnutie titulkov dá čiernu obrazovku“):** HLS s vloženými textovými
