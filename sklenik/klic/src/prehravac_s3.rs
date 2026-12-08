@@ -14,6 +14,9 @@
 //!   pretáčanie) idú rovno do prehrávača. Zmena zvuku alebo titulkov → `S3_ZMENA poloha_ms=… zvuk=… titulky=…`,
 //!   ďalší diel → `S3_DALSI` a koniec. Keď karta rovinu OSD nemá, klávesy ostanú príkazmi bez OSD. Rovina sa
 //!   vypne hneď, keď OSD zmizne a nie sú titulky (chladný systém).
+//! - **Kreslenie roviny (H84, `RovinaArgb`):** trvalá pamäť roviny, prekreslí sa len zmenený výrez (riadok času,
+//!   panel, titulky) a pozadie OSD (clona a panel) sa len kopíruje; do KMS ide len ten výrez. Bez novej pamäte
+//!   v slučke – rovina vznikne raz na začiatku filmu (prvé kolo s OSD).
 //! - **Titulky (C, `TitulkyS3`) na tej istej rovine** (R446): súbor vybranej stopy pošle hostiteľ na vstup
 //!   (`S3_TITULKY_SUBOR`, adresa ostáva u neho); prehrávač ho ukáže, len kým je stopa vybraná, veľkosť z úlohy
 //!   (`S3_VELKOST_TITULKOV`). Čas titulkom ide len pri ich ďalšej zmene alebo po posune (bez časovača).
@@ -32,8 +35,10 @@ use orchidea_siet::tls::Overovac;
 use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::{
-    OsdS3, PrikazOsd, TitulkyS3, UdalostOsd, UdalostTitulkov, VelkostTitulkov, argb_roviny,
+    OsdS3, PrikazOsd, RovinaArgb, TitulkyS3, UdalostOsd, UdalostTitulkov, VelkostTitulkov,
 };
+
+use orchidea_vzhlad::kreslic::Kreslic;
 
 use crate::kms::Kms;
 use crate::ovladac::{Prikaz, Tlacidlo};
@@ -82,6 +87,10 @@ struct StavOsd {
     tit_zmena: Option<u64>,
     /// PGS: index ďalšieho segmentu na podanie (`None` = nájsť podľa polohy)
     pgs_index: Option<usize>,
+    /// H84: trvalá rovina (kreslí sa len zmenený výrez, bez novej pamäte) – od prvého zobrazenia do konca filmu
+    rovina: Option<RovinaArgb>,
+    /// H84: výrez nakreslený do roviny, ktorý ešte nešiel do KMS (rovina bola vypnutá) – pošle sa pri zapnutí
+    neodoslane: Option<(u32, u32, u32, u32)>,
 }
 
 /// Súbor titulkov od hostiteľa (`S3_TITULKY_SUBOR`), už rozložený.
@@ -188,7 +197,11 @@ fn zjednot(zmena: &mut Option<(u32, u32, u32, u32)>, r: orchidea_tv::navigacia::
     let x = r.x.max(0.0).floor() as u32;
     let y = r.y.max(0.0).floor() as u32;
     let (x2, y2) = (((r.x + r.w).ceil() as u32).min(OSD_W), ((r.y + r.h).ceil() as u32).min(OSD_H));
-    let novy = (x.min(OSD_W), y.min(OSD_H), x2.saturating_sub(x), y2.saturating_sub(y));
+    zjednot_px(zmena, (x.min(OSD_W), y.min(OSD_H), x2.saturating_sub(x), y2.saturating_sub(y)));
+}
+
+/// Výrez (x, y, šírka, výška) zjednotený s doterajšou zmenou.
+fn zjednot_px(zmena: &mut Option<(u32, u32, u32, u32)>, novy: (u32, u32, u32, u32)) {
     *zmena = Some(match *zmena {
         None => novy,
         Some((a, b, w, v)) => {
@@ -359,6 +372,9 @@ impl FilmS3 {
                 tit_cas: None,
                 tit_zmena: None,
                 pgs_index: None,
+                // H84: pamäť roviny hneď na začiatku filmu (prvé kolo), nie až pri prvom OSD či titulku uprostred
+                rovina: Some(RovinaArgb::nova(1.0)),
+                neodoslane: None,
             });
         }
         // súbory titulkov: drží sa posledný (hostiteľ posiela len vybranú stopu)
@@ -455,8 +471,31 @@ impl FilmS3 {
         }
         drop(h);
         self.kolo_titulkov(s, poloha_ms, &mut zmena);
-        // kreslenie: len pri zmene; rovina bez OSD aj titulkov sa vypne (číta pamäť stále – chladný systém)
-        if !s.osd.viditelne() && !s.tit_viditelne {
+        // H84 – kreslenie len pri zmene a len zmenený výrez do trvalej roviny (bez novej pamäte v slučke); pamäť roviny
+        // ostáva zhodná s obrazom aj pri vypnutej rovine. Nová rovina je celá priehľadná – to zodpovedá obrazu bez OSD
+        // a titulkov, preto ani na začiatku netreba kresliť celú, len zmenu.
+        let viditelna = s.osd.viditelne() || s.tit_viditelne;
+        if s.rovina.is_none() && viditelna {
+            s.rovina = Some(RovinaArgb::nova(1.0));
+        }
+        if let (Some(z), Some(rovina)) = (zmena.filter(|z| z.2 > 0 && z.3 > 0), s.rovina.as_mut()) {
+            let (osd, tit, vzhlad) = (&s.osd, &s.tit, &s.vzhlad);
+            // pozadie OSD (clona a panel) sa nemení – rovina ho drží nakreslené, kreslí sa len popredie; najprv OSD,
+            // potom titulky (clona OSD by ich stmavila)
+            let pozadie = |k: &mut Kreslic| osd.kresli_pozadie(k, vzhlad);
+            let oblast = osd.oblast_pozadia().map(|o| (o, &pozadie as &dyn Fn(&mut Kreslic)));
+            rovina.prekresli_s_pozadim(
+                (z.0 as usize, z.1 as usize, z.2 as usize, z.3 as usize),
+                oblast,
+                |k| {
+                    osd.kresli_popredie(k, vzhlad);
+                    tit.kresli_do(k, vzhlad);
+                },
+            );
+            zjednot_px(&mut s.neodoslane, z);
+        }
+        // rovina bez OSD aj titulkov sa vypne (číta pamäť stále – chladný systém)
+        if !viditelna {
             if s.zapnute {
                 if let Err(e) = kms.skry_osd() {
                     println!("FILM_UPOZORNENIE OSD: {e}"); // H51b: film hrá ďalej
@@ -465,17 +504,14 @@ impl FilmS3 {
             }
             return;
         }
-        let zmena = if s.zapnute { zmena } else { Some((0, 0, OSD_W, OSD_H)) };
-        if let Some(z) = zmena.filter(|z| z.2 > 0 && z.3 > 0) {
-            // najprv OSD, potom titulky (clona OSD by ich stmavila)
-            let body = argb_roviny(1.0, |k| {
-                if s.osd.viditelne() {
-                    s.osd.kresli_do(k, &s.vzhlad);
-                }
-                s.tit.kresli_do(k, &s.vzhlad);
-            });
-            let bajty: Vec<u8> = body.iter().flat_map(|b| b.to_le_bytes()).collect();
-            match kms.zobraz_osd(&bajty, OSD_W, OSD_H, z) {
+        // do KMS len nakreslený výrez (pri zapnutí aj to, čo sa nakreslilo počas vypnutej roviny)
+        let z = match s.neodoslane.take() {
+            Some(z) => z,
+            None if !s.zapnute => (0, 0, OSD_W, OSD_H),
+            None => return,
+        };
+        if let Some(rovina) = s.rovina.as_ref() {
+            match kms.zobraz_osd(rovina.bajty(), OSD_W, OSD_H, z) {
                 Ok(()) => s.zapnute = true,
                 Err(e) => {
                     // karta rovinu nad videom nemá: ďalej bez OSD
@@ -799,6 +835,8 @@ mod skusky {
             tit_cas: None,
             tit_zmena: None,
             pgs_index: None,
+            rovina: None,
+            neodoslane: None,
         };
         tx.send(subor("ext_1")).unwrap();
         *film.subor_titulkov.borrow_mut() = film.subory_titulkov.try_iter().last();
@@ -907,6 +945,8 @@ mod skusky {
             tit_cas: None,
             tit_zmena: None,
             pgs_index: None,
+            rovina: None,
+            neodoslane: None,
         };
         tx.send(SuborTitulkov { id: "pgs_1".into(), obsah }).unwrap();
         *film.subor_titulkov.borrow_mut() = film.subory_titulkov.try_iter().last();

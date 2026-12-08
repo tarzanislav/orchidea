@@ -500,6 +500,10 @@ fn vykresli(z: &Znak, velkost: f32, hrubka: f32, sklon: f32) -> Maska {
 pub type Farba = u32;
 
 /// Zmieša dve farby v pomere `a` (0–255 = 0–100 % farby `f`).
+///
+/// H84: `#[inline]` – volá sa pre každý bod kreslenia aj z iných balíkov (kreslič, OSD); bez neho sa medzi balíkmi
+/// nevloží a volanie stojí viac ako samotný výpočet.
+#[inline]
 pub fn zmiesaj(p: Farba, f: Farba, a: u8) -> Farba {
     if a == 255 {
         return f;
@@ -565,6 +569,26 @@ impl Platno {
         farba: Farba,
         sklon: f32,
     ) -> f32 {
+        let orez = (0, 0, self.sirka as i32, self.vyska as i32);
+        self.text_v_orezi(pismo, text, x, zakladna, (velkost, hrubka, sklon), farba, orez)
+    }
+
+    /// H84: ako [`Platno::text_so_sklonom`] (`rez` = veľkosť, hrúbka, sklon), ale mení len body v obdĺžniku `orez`
+    /// (x0, y0, x1, y1 v obrazových bodoch, bez x1 a y1) – prekreslenie výrezu roviny OSD. Body vnútri sú bod po bode
+    /// rovnaké ako pri kreslení celého textu.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_v_orezi(
+        &mut self,
+        pismo: &Pismo,
+        text: &str,
+        x: f32,
+        zakladna: f32,
+        (velkost, hrubka, sklon): (f32, f32, f32),
+        farba: Farba,
+        orez: (i32, i32, i32, i32),
+    ) -> f32 {
+        let (ox0, oy0) = (orez.0.max(0), orez.1.max(0));
+        let (ox1, oy1) = (orez.2.min(self.sirka as i32), orez.3.min(self.vyska as i32));
         let mut pero = x;
         let y = zakladna.round() as i32;
         for c in text.chars() {
@@ -573,13 +597,13 @@ impl Platno {
                 let (dx, dy) = (pero.round() as i32 - m.ox, y - m.oy);
                 for my in 0..m.vyska {
                     let py = dy + my as i32;
-                    if py < 0 || py >= self.vyska as i32 {
+                    if py < oy0 || py >= oy1 {
                         continue;
                     }
                     for mx in 0..m.sirka {
                         let a = m.kryt[my * m.sirka + mx];
                         let px = dx + mx as i32;
-                        if a == 0 || px < 0 || px >= self.sirka as i32 {
+                        if a == 0 || px < ox0 || px >= ox1 {
                             continue;
                         }
                         let i = py as usize * self.sirka + px as usize;

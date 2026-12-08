@@ -34,8 +34,8 @@ pub use navigacia::{
     NavigaciaS3, OdozvaNavigacie, PolozkaNavigacie, PrikazNavigacie, UdalostNavigacie, menu_s3,
 };
 pub use osd::{
-    KapitolaOsd, OdozvaOsd, OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd,
-    UdalostOsd, ZonaOsd, argb_roviny,
+    KapitolaOsd, OdozvaOsd, OsdS3, PozadieRoviny, PrikazOsd, RovinaArgb, StopaTitulkovOsd, StopaZvukuOsd,
+    TlacidloOsd, UdajeOsd, UdalostOsd, ZonaOsd, argb_roviny,
 };
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
 pub use plagat::{Plagat, ma_priehladnost, na_podklad, na_rozmer, plagat_z_bajtov, rozmaz};
