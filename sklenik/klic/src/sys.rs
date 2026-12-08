@@ -1102,6 +1102,17 @@ pub fn odpoj_s(ciel: &str, lenivo: bool) -> io::Result<()> {
     }
 }
 
+/// **H78:** zapíše na nosič všetko, čo čaká v pamäti pre súborový systém otvoreného súboru `f` (`syncfs(2)`) –
+/// plagáty držia oddiel karty počas obrazovky (`plagaty::DrzanaKarta`) a odpojenie bodu S3 vtedy nič nezapíše.
+pub fn zapis_suborovy_system(f: &std::fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn syncfs(fd: c_int) -> c_int;
+    }
+    // SAFETY: platný popisovač otvoreného súboru, žije počas volania; len celé číslo.
+    if unsafe { syncfs(f.as_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
 /// Hybrid (F3): trvalé zníženie práv volajúceho procesu – doplnkové skupiny, skupina a používateľ (všetky tri
 /// identity: skutočná, účinná, uložená), potom `no_new_privs` (ani program so setuid už práva nezíska).
 pub fn zniz_prava(uid: u32, gid: u32, skupiny: &[u32]) -> io::Result<()> {
