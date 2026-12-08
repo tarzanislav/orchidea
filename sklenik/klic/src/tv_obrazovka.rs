@@ -4700,6 +4700,22 @@ fn beh(
                                     if relacia_sparovania(&mut o, st, vstup, odosli, &v, &mut ine) {
                                         return Ok(());
                                     }
+                                    // H79: obec počasia zadaná z telefónu alebo PC – vlákno počasia ju dostane
+                                    // hneď (len pri zmene obce; jedno čítanie karty)
+                                    let obec = match &pocasie {
+                                        PocasieDomova::Caka(o) => Some(o.clone()),
+                                        PocasieDomova::Udaje(u) => Some(u.obec.clone()),
+                                        PocasieDomova::Bez => None,
+                                    };
+                                    if let (Some(t), Some(Ok(Some(VolbaPocasia::Miesto(m))))) =
+                                        (pocasie_vlakno.as_ref(), pd::karta().map(|k| pd::citaj(&k)))
+                                        && obec.as_deref() != Some(m.obec.as_str())
+                                    {
+                                        println!("TV počasie: miesto zadané z telefónu alebo PC");
+                                        pocasie = PocasieDomova::Caka(m.obec.clone());
+                                        let _ = t.send(PrikazPocasia::Volba(VolbaPocasia::Miesto(m)));
+                                        d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
+                                    }
                                 }
                                 KoniecNastaveni::ApiZadaj(druh) => {
                                     if relacia_zadania_api(

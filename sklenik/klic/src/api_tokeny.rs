@@ -1973,6 +1973,59 @@ mod skusky {
         srv.zastav_a_pockaj();
     }
 
+    /// **H79: lokálny server so všetkými sekciami** – GET ponúkne polia Zapisovača (H69), POST uloží token aj ďalšie
+    /// nastavenia naraz (S3 overený, IPTV, Wi-Fi s upozornením) a server sa vypne; potom GET heslo len maskou.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h79_server_vsetky_sekcie() {
+        use crate::nastavenia_krabicky::{NastaveniaKrabicky, POLIA, skusky::dalsie};
+        const HESLO: &str = "heslo-iptv-server-31";
+        let d = docasny("server-h79");
+        std::fs::create_dir_all(d.join("koren")).unwrap();
+        std::fs::write(d.join("koren").join("SKLENIK.TXT"), "meno=a\n").unwrap();
+        let ulozene = Arc::new(Mutex::new(Vec::new()));
+        let nove = || NastaveniaKrabicky {
+            tokeny: tokeny(ulozene.clone()),
+            dalsie: Some(dalsie(&d, Arc::new(Mutex::new(Vec::new())))),
+        };
+        let ns = NastavenieServera {
+            porty: vec![0],
+            port_objavenia: None,
+            meno: "Krabička 05".into(),
+            jazyk: Jazyk::Sk,
+        };
+        let srv = spusti(ns.clone(), Kod::pevny("135790", PLATNOST_KODU), Box::new(nove()), Box::new(|_| {}))
+            .unwrap();
+        let h = [("Host", "127.0.0.1"), (HLAVICKA_KODU, "135790")];
+        let (s, t) = ziadaj(srv.port(), "GET", "/api/nastavenia", &h, b"");
+        assert_eq!(s, 200, "{t}");
+        for id in ["tmdb", "sledovanie_token"].iter().chain(POLIA.iter()) {
+            assert!(t.contains(&format!("\"id\":\"{id}\"")), "{id}: {t}");
+        }
+        let telo = format!(
+            r#"{{"hodnoty":{{"tmdb":"{KLUC}","s3_adresa":"10.0.0.5:1","iptv_adresa":"iptv.example","iptv_meno":"ja","iptv_heslo":"{HESLO}","wifi":"Domov","wifi_heslo":"wifi-heslo-123"}},"odobrat":[]}}"#
+        );
+        let (s, t) = ziadaj(srv.port(), "POST", "/api/nastavenia", &h, telo.as_bytes());
+        assert!(s == 200 && t.contains("\"ulozene\":true"), "{s} {t}");
+        assert!(t.contains("Server S3: uložené a overené") && t.contains("IPTV – adresa: uložené"), "{t}");
+        assert!(t.contains("Wi-Fi: uložené – platí od ďalšieho štartu krabičky – spojenie cez Wi-Fi"), "{t}");
+        assert!(!t.contains(HESLO) && !t.contains(KLUC) && !t.contains("wifi-heslo"), "{t}");
+        assert_eq!(ulozene.lock().unwrap().len(), 1, "token uložený");
+        let od = Instant::now();
+        while srv.bezi() {
+            assert!(od.elapsed() < Duration::from_secs(5), "server sa nevypol");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // znova: zadané, heslo len maskou
+        let srv =
+            spusti(ns, Kod::pevny("135790", PLATNOST_KODU), Box::new(nove()), Box::new(|_| {})).unwrap();
+        let (s, t) = ziadaj(srv.port(), "GET", "/api/nastavenia", &h, b"");
+        assert!(s == 200 && t.contains("\"maska\":\"…r-31\"") && t.contains("\"maska\":\"Domov\""), "{t}");
+        assert!(!t.contains(HESLO) && !t.contains("iptv.example") && !t.contains("10.0.0.5"), "{t}");
+        srv.zastav_a_pockaj();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn stranka_v_jazykoch_bez_vlozeneho_html() {
         for j in Jazyk::VSETKY {
