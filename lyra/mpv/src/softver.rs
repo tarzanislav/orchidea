@@ -1303,37 +1303,60 @@ mod skusky {
         assert_eq!((z.zivych, z.volne.len()), (1, 0), "iný rozmer – nová zásoba");
     }
 
-    /// H98 (CI so skúšobnými médiami, `SKLENIK_HEVC_TOKY` – ako KLÍČ H50): HEVC za rozhraním prehrávača = dekodér
-    /// B priamo (MD5 každej snímky); rýchlosť len informatívne (x86 ≠ RPi).
-    #[test]
-    #[ignore]
-    fn h98_hevc_toky_ako_b() {
-        let Ok(priecinok) = std::env::var("SKLENIK_HEVC_TOKY") else { return };
+    /// Toky z priečinka v premennej `prem` s príponou `pripona` (zoradené); `None` = premenná nie je.
+    fn toky_z(prem: &str, pripona: &str) -> Option<Vec<std::path::PathBuf>> {
+        let priecinok = std::env::var(prem).ok()?;
         let mut toky: Vec<_> = std::fs::read_dir(&priecinok)
             .unwrap()
             .flatten()
             .map(|z| z.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "hevc"))
+            .filter(|p| p.extension().is_some_and(|e| e == pripona))
             .collect();
         toky.sort();
-        assert!(!toky.is_empty(), "žiadny tok v {priecinok}");
-        let n = Kodek::Hevc.vlakien();
+        assert!(!toky.is_empty(), "žiadny tok .{pripona} v {priecinok}");
+        Some(toky)
+    }
+
+    /// Každý tok cez cestu prehrávača = dekodér B priamo (MD5 každej snímky); riadok s rýchlosťou.
+    fn toky_ako_b(kodek: Kodek, toky: Vec<std::path::PathBuf>) {
+        let n = kodek.vlakien();
         for t in toky {
             let tok = std::fs::read(&t).unwrap();
             let meno = t.file_name().unwrap().to_string_lossy().into_owned();
-            let p = pakety(Kodek::Hevc, &tok);
-            let r = referencia(Kodek::Hevc, &p);
+            let p = pakety(kodek, &tok);
+            let r = referencia(kodek, &p);
             let start = Instant::now();
-            let (v, _) = prehraj(&mut dekoder(Kodek::Hevc, n), &p);
+            let (v, _) = prehraj(&mut dekoder(kodek, n), &p);
             let cas = start.elapsed().as_secs_f64();
             assert_eq!(v, r, "{meno}");
             println!(
-                "H98_HEVC tok={meno} snimok={} rozmer={}x{} zhoda_b=ano vlakien={n} obr/s={:.1} (x86 – len informatívne)",
+                "H98_SW {} tok={meno} snimok={} rozmer={}x{} zhoda_b=ano vlakien={n} obr/s={:.1} (x86 – len \
+                 informatívne)",
+                kodek.meno(),
                 v.len(),
                 v[0].1.0,
                 v[0].1.1,
                 v.len() as f64 / cas
             );
+        }
+    }
+
+    /// H98 (CI so skúšobnými médiami `nastroje/skusobne_media.sh`, `SKLENIK_HEVC_TOKY` – ako KLÍČ H50): HEVC za
+    /// rozhraním prehrávača = dekodér B priamo; rýchlosť len informatívne (x86 ≠ RPi).
+    #[test]
+    #[ignore]
+    fn h98_hevc_toky_ako_b() {
+        if let Some(t) = toky_z("SKLENIK_HEVC_TOKY", "hevc") {
+            toky_ako_b(Kodek::Hevc, t);
+        }
+    }
+
+    /// H98: to isté pre toky x264 (`SKLENIK_H264_TOKY` – ako KLÍČ H61; bitovú zhodu B s FFmpeg overuje CI B).
+    #[test]
+    #[ignore]
+    fn h98_h264_toky_ako_b() {
+        if let Some(t) = toky_z("SKLENIK_H264_TOKY", "h264") {
+            toky_ako_b(Kodek::H264, t);
         }
     }
 
@@ -1348,16 +1371,47 @@ mod skusky {
         let n = std::env::var("LYRA_SW_VLAKIEN").ok().and_then(|v| v.parse().ok()).unwrap_or(kodek.vlakien());
         let tok = std::fs::read(&cesta).unwrap();
         let p = pakety(kodek, &tok);
-        let start = Instant::now();
-        let (v, plny) = prehraj(&mut dekoder(kodek, n), &p);
-        let cas = start.elapsed().as_secs_f64();
-        println!(
-            "H98_VYKON {} snimok={} rozmer={}x{} vlakien={n} obr/s={:.1} plny_front={plny} (x86 – len informatívne)",
-            kodek.meno(),
-            v.len(),
-            v[0].1.0,
-            v[0].1.1,
-            v.len() as f64 / cas
-        );
+        for _ in 0..2 {
+            // dekodér B priamo (bez vlákna prehrávača a zásoby): jednotky NAL → obraz → zápis NV12
+            let start = Instant::now();
+            let mut d = Dek::novy(kodek, n);
+            let mut obrazy = VecDeque::new();
+            let mut pamat = Vec::new();
+            let mut zapis = |obrazy: &mut VecDeque<ObrazSw>| {
+                while let Some(o) = obrazy.pop_front() {
+                    let r = o.rozmer();
+                    let k = (r.0 as usize).div_ceil(2) * 2;
+                    pamat.resize(bajtov_nv12(r), 0);
+                    let (y, uv) = pamat.split_at_mut(k * r.1 as usize);
+                    o.zapis_nv12(y, k, uv, k).unwrap();
+                }
+            };
+            let mut priamo = 0;
+            for (pk, _) in &p {
+                for nal in orchidea_hevc::jednotky_annex_b(&pk.data) {
+                    d.nal_s_id(nal, pk.id, &mut obrazy);
+                }
+                priamo += obrazy.len();
+                zapis(&mut obrazy);
+            }
+            d.koniec(&mut obrazy);
+            priamo += obrazy.len();
+            zapis(&mut obrazy);
+            let cas_b = start.elapsed().as_secs_f64();
+            let start = Instant::now();
+            let (v, plny) = prehraj(&mut dekoder(kodek, n), &p);
+            let cas = start.elapsed().as_secs_f64();
+            assert_eq!(v.len(), priamo);
+            println!(
+                "H98_VYKON {} snimok={} rozmer={}x{} vlakien={n} obr/s={:.1} priamo_b_obr/s={:.1} plny_front={plny} \
+                 (x86 – len informatívne)",
+                kodek.meno(),
+                v.len(),
+                v[0].1.0,
+                v[0].1.1,
+                v.len() as f64 / cas,
+                priamo as f64 / cas_b
+            );
+        }
     }
 }

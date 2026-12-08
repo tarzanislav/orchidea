@@ -472,22 +472,24 @@ fn odhadni_fps(casy: &mut Vec<i64>, p: &PaketVidea) -> Option<f64> {
 }
 
 /// Hardvérový dekodér V4L2 pre tok (Linux 64-bit).
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn hardver(tok: TokVidea, rozmer: (u32, u32)) -> Result<Box<dyn DekoderVidea>, String> {
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-    return crate::video::V4l2Dekoder::otvor(tok, rozmer.0, rozmer.1)
-        .map(|d| Box::new(d) as Box<dyn DekoderVidea>);
-    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-    {
-        let _ = rozmer;
-        Err(format!("hardvérový dekodér {tok:?} (V4L2) je len na Linuxe 64-bit"))
-    }
+    crate::video::V4l2Dekoder::otvor(tok, rozmer.0, rozmer.1).map(|d| Box::new(d) as Box<dyn DekoderVidea>)
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+fn hardver(tok: TokVidea, _rozmer: (u32, u32)) -> Result<Box<dyn DekoderVidea>, String> {
+    Err(format!("hardvérový dekodér {tok:?} (V4L2) je len na Linuxe 64-bit"))
 }
 
 /// H98: vlastný softvérový dekodér HEVC alebo H.264 (vlákno B) vo vlastnom vlákne (Linux 64-bit ako KLÍČ).
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn softver(tok: TokVidea) -> Result<Box<dyn DekoderVidea>, String> {
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-    return crate::softver::SoftverovyDekoder::otvor(tok).map(|d| Box::new(d) as Box<dyn DekoderVidea>);
-    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    crate::softver::SoftverovyDekoder::otvor(tok).map(|d| Box::new(d) as Box<dyn DekoderVidea>)
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+fn softver(tok: TokVidea) -> Result<Box<dyn DekoderVidea>, String> {
     Err(format!("softvérový dekodér {tok:?} je len na Linuxe 64-bit"))
 }
 
