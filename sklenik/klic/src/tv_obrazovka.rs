@@ -1954,9 +1954,11 @@ fn je_plagat_s3(x: &Vstup) -> bool {
     matches!(x, Vstup::S3(crate::s3::SpravaS3::Obrazok(..)))
 }
 
+/// Údaje vlákna IPTV, ktoré len dopĺňajú obsah (plagáty, logá; H82: aj teraz/ďalej) – zlúčia sa do jedného kreslenia
+/// a to sa odloží, kým vlastník stláča klávesy.
 fn je_plagat_iptv(x: &Vstup) -> bool {
     use crate::iptv::SpravaIptv as S;
-    matches!(x, Vstup::Iptv(S::VodPlagat(..) | S::VodPlagatDetailu(_) | S::Logo(..)))
+    matches!(x, Vstup::Iptv(S::VodPlagat(..) | S::VodPlagatDetailu(_) | S::Logo(..) | S::Program { .. }))
 }
 
 fn je_plagat_doplnkov(x: &Vstup) -> bool {
@@ -2130,8 +2132,10 @@ fn spusti_iptv(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::iptv:
     let disk = crate::s3::disk_karty().ok_or("karta s nastavením ORCHIDEA nie je")?;
     let miesto = crate::s3::OddielKarty::spustacieho_disku(&disk).map_err(|e| format!("karta: {e}"))?;
     let tx = odosli.clone();
-    crate::iptv::spusti_vlakno(
-        Box::new(crate::iptv::UlozenieIptv(crate::iptv::MiestoIptv(miesto))),
+    // H82: pamäť staníc (ORCHIDEA/PAMAT/IPTV na 2. oddiele) – Živá TV hneď, zoznam zo siete na pozadí
+    crate::iptv::spusti_vlakno_s_pamatou(
+        Box::new(crate::iptv::UlozenieIptv(crate::iptv::MiestoIptv(miesto.clone()))),
+        Box::new(crate::iptv::PamatNaKarte(crate::iptv::MiestoIptv(miesto))),
         Box::new(crate::iptv::klient_siete),
         Box::new(move |s| {
             let _ = tx.send(Vstup::Iptv(s));
@@ -2204,9 +2208,22 @@ fn relacia_iptv(
     let mut minuta = i64::MIN;
     // H42: správa vybratá spolu s plagátmi – spracuje sa hneď po ich kreslení
     let mut navyse: Option<Vstup> = None;
+    // H82: kreslenie po údajoch (logá, plagáty, teraz/ďalej) sa odloží ako pri S3 (`termin_plagatov`): s ďalším
+    // klávesom ide spolu, inak po pokoji od klávesu a najčastejšie raz za chvíľu – kláves nečaká za kreslením údajov
+    let otvorene = std::time::Instant::now();
+    let mut datove: Option<std::time::Instant> = None;
+    let mut posledny_kluc = otvorene - Duration::from_secs(10);
+    let mut posledne_datove = otvorene - Duration::from_secs(10);
+    // H82: najdlhší čas, keď slučka nečakala na vstup (spracovanie a kreslenie) – blokovaný vstup; kategórie na
+    // obrazovke (ms od otvorenia) a riadok načítania raz
+    let blokovanie = BlokovanieIptv(otvorene, std::cell::Cell::new(Duration::ZERO));
+    let mut kategorie_ms: Option<u128> = None;
+    let mut nacitanie_vypisane = false;
     loop {
         let teraz_s = teraz_unix_ms().div_euclid(1000);
         let mut kroky = Vec::new();
+        let mut zaciatok = std::time::Instant::now();
+        let mut z_dat = false;
         if teraz_s.div_euclid(60) != minuta {
             minuta = teraz_s.div_euclid(60);
             kroky.push(r.minuta(teraz_s, posun_miestneho_casu(teraz_s)));
@@ -2217,11 +2234,20 @@ fn relacia_iptv(
             if let Some(t) = r.termin() {
                 cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
             }
+            // H82: odložené kreslenie údajov
+            if let Some(t) = datove {
+                cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
+            }
             let prijate = match z_odlozenych(&mut navyse) {
                 Some(x) => Ok(x),
                 None => prijmi_do(vstup, cakaj),
             };
+            zaciatok = std::time::Instant::now();
             let klaves = matches!(prijate, Ok(Vstup::Klaves(_) | Vstup::Tlacidlo(_)));
+            if klaves {
+                posledny_kluc = zaciatok;
+            }
+            z_dat = matches!(&prijate, Ok(x) if je_plagat_iptv(x));
             // H70: kláves pri zhasnutom obraze len prebudí (predtým sa v IPTV aj vykonal)
             match o.krok_obrazu(&prijate) {
                 KrokObrazu::Spracuj => {}
@@ -2326,6 +2352,8 @@ fn relacia_iptv(
                     println!("PREHRAVANIE 1");
                     let koniec = prehraj_prud(&u, vstup, odosli, vlakno, &mut r, v, ine);
                     println!("PREHRAVANIE 0");
+                    // H82: prehrávanie nie je blokovaný vstup
+                    zaciatok = std::time::Instant::now();
                     if koniec {
                         let _ = vlakno.send(crate::iptv::PrikazIptv::Odchod);
                         let o2 = Obrazovka::otvor()?;
@@ -2359,6 +2387,7 @@ fn relacia_iptv(
                     let (koniec, odlozene, _) =
                         prehraj_s3(&u, vstup, odosli, Some(&riadky_tx), &mut ine_vod, &mut titulky);
                     println!("PREHRAVANIE 0");
+                    zaciatok = std::time::Instant::now();
                     if let (Some(t), Some(d)) = (hlasit, u.dlzka_ms) {
                         let poloha = riadky_rx
                             .try_iter()
@@ -2407,6 +2436,24 @@ fn relacia_iptv(
                 }
             }
         }
+        // H82: údaje bez klávesu (logá, plagáty, program) – kreslenie odložiť; obraz na televízore už nezodpovedá
+        // obrazovke (výrezy klávesov ho nesmú vydávať za aktuálny)
+        if z_dat && (kresli || oblast.is_some()) {
+            kresli = false;
+            oblast = None;
+            r.obraz_neplatny();
+            datove.get_or_insert_with(|| termin_plagatov(posledny_kluc, posledne_datove));
+        }
+        if let Some(t) = datove {
+            // kláves medzitým: počkať na pokoj po ňom (pohyb má prednosť)
+            let t = t.max(posledny_kluc + PLAGATY_PO_KLAVESE);
+            if std::time::Instant::now() >= t {
+                kresli = true;
+                posledne_datove = std::time::Instant::now();
+            } else {
+                datove = Some(t);
+            }
+        }
         // H57-3: oblasť len vtedy, keď nič iné nekreslí (menu aj oblasť naraz → celé)
         let casti = match &oblast {
             Some(c) if !kresli && !kresli_menu && !o.domov_na_obrazovke => r.kresli_casti(v, c),
@@ -2416,6 +2463,7 @@ fn relacia_iptv(
             kresli = true;
         }
         if kresli {
+            datove = None;
             if let Some(k) = r.kresli(v) {
                 o.prenes(&k);
                 r.vrat_kreslic(k);
@@ -2440,10 +2488,37 @@ fn relacia_iptv(
                 o.domov_na_obrazovke = false;
                 o.meno = meno;
             } else if let Some(k) = r.kresli(v) {
+                datove = None;
                 o.prenes(&k);
                 r.vrat_kreslic(k);
             }
         }
+        // H82: blokovaný vstup (najdlhšie spracovanie a kreslenie) a riadok načítania, keď sú stanice na obrazovke
+        blokovanie.1.set(blokovanie.1.get().max(zaciatok.elapsed()));
+        if let Some((len_kategorie, n)) = r.vezmi_nacitanie() {
+            let ms = otvorene.elapsed().as_millis();
+            let kat = *kategorie_ms.get_or_insert(ms);
+            if !len_kategorie && !nacitanie_vypisane {
+                nacitanie_vypisane = true;
+                println!(
+                    "TV IPTV: načítanie – kategórie {kat} ms, stanice {ms} ms ({n}), blokovaný vstup {} ms",
+                    blokovanie.1.get().as_millis()
+                );
+            }
+        }
+    }
+}
+
+/// H82: pri odchode z IPTV (každou cestou) riadok s najdlhším blokovaným vstupom celej relácie.
+struct BlokovanieIptv(std::time::Instant, std::cell::Cell<Duration>);
+
+impl Drop for BlokovanieIptv {
+    fn drop(&mut self) {
+        println!(
+            "TV IPTV: blokovaný vstup najviac {} ms (relácia {} s)",
+            self.1.get().as_millis(),
+            self.0.elapsed().as_secs()
+        );
     }
 }
 
