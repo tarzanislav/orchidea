@@ -126,7 +126,8 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             .map(|t| k.sirka(t, st.text))
             .fold(0.0, f32::max);
         let h = self.vyska_polozky();
-        (r(16.0) + h * 0.5 + r(16.0) + najdlhsi + r(20.0)).min(1920.0 * 0.32)
+        // užšie (vlastník 7. 12. 21:15 – Živá TV): menšie okraje okolo ikony a textu
+        (r(12.0) + h * 0.5 + r(12.0) + najdlhsi + r(14.0)).min(1920.0 * 0.3)
     }
 
     /// Výška (a pri ikonách aj šírka) položky: text s okrajmi; pri malom TV a veľkom písme menšia, aby sa všetky

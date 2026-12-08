@@ -98,9 +98,9 @@ const POLE_HLADANIA: Pole = Pole {
     spat: "s3.spat_zrusit",
 };
 
-/// Najmenšia šírka karty stanice v bodoch × mierka – hustá mriežka (postreh vlastníka 6. 12. 16:35: pri 1080p
-/// a Bežnom písme ~8 stĺpcov × 6 radov ako v IPTV aplikáciách; kto horšie vidí, zvolí väčšie písmo).
-const KARTA_MIN: f32 = 140.0;
+/// Najmenšia šírka karty stanice v bodoch × mierka. 6. 12. 16:35 chcel vlastník hustejšiu mriežku (140 – 8 stĺpcov),
+/// 7. 12. 21:15 menej stĺpcov (okolo 5 pri 1080p a Bežnom písme) – väčšie logá.
+const KARTA_MIN: f32 = 186.0;
 /// Medzera medzi kartami (bodov × mierka).
 const MEDZERA_KARIET: f32 = 10.0;
 /// Výška plochy loga voči šírke karty (logá staníc sú široké; 2 : 1 namiesto 16 : 9 – o rad viac).

@@ -80,9 +80,10 @@ impl StlpecKategorii {
         s
     }
 
-    /// Odporúčaná šírka stĺpca pre stupnicu (pri väčšom písme širší, najviac tretina obrazovky).
+    /// Odporúčaná šírka stĺpca pre stupnicu (pri väčšom písme širší): 400 bodov × mierka, najviac 28 % obrazovky –
+    /// celé názvy kategórií (vlastník 7. 12. 21:15; 6. 12. bolo 320 a 24 %).
     pub fn odporucana_sirka(st: &StupnicaTv) -> f32 {
-        st.rozmer(320.0).min(1920.0 * 0.24)
+        st.rozmer(400.0).min(1920.0 * 0.28)
     }
 
     /// Poloha a šírka (napr. po prepnutí ľavého menu medzi ikonami a názvami).

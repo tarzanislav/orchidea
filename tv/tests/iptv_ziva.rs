@@ -425,8 +425,9 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
 
-/// Hustota mriežky (postreh vlastníka 6. 12. 16:35, zásada 16:46): pri televízore pri 05 (95 × 54 cm), 1080p
-/// a Bežnom písme aspoň 8 × 6 staníc (pred zmenou 5 × 3), pri Najväčšom písme stále aspoň 3 stĺpce.
+/// Hustota mriežky: 6. 12. 16:35 vlastník chcel hustejšiu (5 × 3 → 8 × 6), 7. 12. 21:15 menej stĺpcov (nie 7 –
+/// okolo 5 pri 1080p podľa veľkosti písma) a širší stĺpec kategórií. [F] TV pri 05 (95 × 54 cm), Bežné: 5 × 4 pri menu
+/// s ikonami, 4 × 4 s názvami; pri každej veľkosti písma a televízore aspoň 3 × 2.
 #[test]
 fn husta_mriezka_pri_beznom_pisme() {
     let stanice: Vec<StanicaZoznamu> = (0..100)
@@ -440,13 +441,15 @@ fn husta_mriezka_pri_beznom_pisme() {
         .collect();
     let o = ZivaTv::nova(stupnica(VelkostPisma::Bezne), UdajeStanic { stanice: stanice.clone(), ..udaje() });
     let (s, r) = o.rozmer_mriezky();
-    assert!(s >= 8 && r >= 6, "Bežné písmo: {s} × {r}");
+    assert!((5..=6).contains(&s) && r >= 4, "Bežné písmo: {s} × {r}");
     for vp in VelkostPisma::VSETKY {
         for (sw, sh) in [(95, 54), (71, 40), (121, 68)] {
             let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
-            let o = ZivaTv::nova(st, UdajeStanic { stanice: stanice.clone(), ..udaje() });
-            let (s, r) = o.rozmer_mriezky();
-            assert!(s >= 3 && r >= 2, "TV {sw}×{sh} {}: {s} × {r}", vp.text());
+            for menu_rozbalene in [false, true] {
+                let o = ZivaTv::nova(st, UdajeStanic { stanice: stanice.clone(), menu_rozbalene, ..udaje() });
+                let (s, r) = o.rozmer_mriezky();
+                assert!(s >= 3 && r >= 2, "TV {sw}×{sh} {} (názvy {menu_rozbalene}): {s} × {r}", vp.text());
+            }
         }
     }
 }
@@ -536,6 +539,8 @@ fn kresli_oblast_ako_kus_celeho() {
             let mut male = 0;
             for (n, &kl) in kroky.iter().enumerate() {
                 let odozva = k(&mut o, kl);
+                // časti hneď po klávese (odpoveď s programom a logami ich zmaže – potom platí celá oblasť)
+                let casti_hned = o.casti_prekreslenia().to_vec();
                 odpovedz(&mut o);
                 let cele = kresli(&o);
                 let Some(oblast) = odozva.prekresli else {
@@ -547,7 +552,8 @@ fn kresli_oblast_ako_kus_celeho() {
                 } else {
                     o.casti_prekreslenia().to_vec()
                 };
-                if casti.iter().map(|c| c.w * c.h).sum::<f32>() < 1920.0 * 1080.0 / 4.0 {
+                let plocha = if casti_hned.is_empty() { &casti } else { &casti_hned };
+                if plocha.iter().map(|c| c.w * c.h).sum::<f32>() < 1920.0 * 1080.0 / 4.0 {
                     male += 1;
                 }
                 let v_castiach = |bx: f32, by: f32| {
