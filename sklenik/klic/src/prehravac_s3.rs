@@ -14,6 +14,9 @@
 //!   pretáčanie) idú rovno do prehrávača. Zmena zvuku alebo titulkov → `S3_ZMENA poloha_ms=… zvuk=… titulky=…`,
 //!   ďalší diel → `S3_DALSI` a koniec. Keď karta rovinu OSD nemá, klávesy ostanú príkazmi bez OSD. Rovina sa
 //!   vypne hneď, keď OSD zmizne a nie sú titulky (chladný systém).
+//! - **Kreslenie roviny (H84, `RovinaArgb`):** trvalá pamäť roviny, prekreslí sa len zmenený výrez (riadok času,
+//!   panel, titulky) a pozadie OSD (clona a panel) sa len kopíruje; do KMS ide len ten výrez. Bez novej pamäte
+//!   v slučke – rovina vznikne raz pri prvom zobrazení OSD alebo titulkov.
 //! - **Titulky (C, `TitulkyS3`) na tej istej rovine** (R446): súbor vybranej stopy pošle hostiteľ na vstup
 //!   (`S3_TITULKY_SUBOR`, adresa ostáva u neho); prehrávač ho ukáže, len kým je stopa vybraná, veľkosť z úlohy
 //!   (`S3_VELKOST_TITULKOV`). Čas titulkom ide len pri ich ďalšej zmene alebo po posune (bez časovača).
@@ -468,14 +471,13 @@ impl FilmS3 {
         drop(h);
         self.kolo_titulkov(s, poloha_ms, &mut zmena);
         // H84 – kreslenie len pri zmene a len zmenený výrez do trvalej roviny (bez novej pamäte v slučke); pamäť roviny
-        // ostáva zhodná s obrazom aj pri vypnutej rovine. Celá sa kreslí len pri prvom zobrazení.
+        // ostáva zhodná s obrazom aj pri vypnutej rovine. Rovina vznikne pri prvom zobrazení celá priehľadná – to
+        // zodpovedá doterajšiemu obrazu (nič), preto ani vtedy netreba kresliť celú, len zmenu.
         let viditelna = s.osd.viditelne() || s.tit_viditelne;
-        let prva = s.rovina.is_none() && viditelna;
-        if prva {
+        if s.rovina.is_none() && viditelna {
             s.rovina = Some(RovinaArgb::nova(1.0));
         }
-        let vyrez = if prva { Some((0, 0, OSD_W, OSD_H)) } else { zmena.filter(|z| z.2 > 0 && z.3 > 0) };
-        if let (Some(z), Some(rovina)) = (vyrez, s.rovina.as_mut()) {
+        if let (Some(z), Some(rovina)) = (zmena.filter(|z| z.2 > 0 && z.3 > 0), s.rovina.as_mut()) {
             let (osd, tit, vzhlad) = (&s.osd, &s.tit, &s.vzhlad);
             // pozadie OSD (clona a panel) sa nemení – rovina ho drží nakreslené, kreslí sa len popredie; najprv OSD,
             // potom titulky (clona OSD by ich stmavila)

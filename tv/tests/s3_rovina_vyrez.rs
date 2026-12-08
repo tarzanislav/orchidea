@@ -232,9 +232,11 @@ fn h84_priebeh_s_odlozenym_pozadim() {
     for m in MIERKY {
         let mut s = Scena::nova();
         s.stav(61_000, false);
+        // nová rovina je celá priehľadná – ako kreslenie bez OSD a titulkov (prehrávač ju preto celú nekreslí)
         let mut r = RovinaArgb::nova(m);
         let (w, h) = r.rozmer();
-        s.prekresli(&mut r, (0, 0, w, h));
+        let prazdna = argb_roviny(m, |k| s.kresli(k));
+        assert!((0..w * h).all(|i| r.bod(i % w, i / w) == prazdna[i]), "nová rovina (mierka {m})");
         for (co, krok) in kroky {
             let oblasti = krok(&mut s);
             let Some(o) = spolu(&oblasti) else { continue };
