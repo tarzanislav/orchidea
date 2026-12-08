@@ -285,9 +285,10 @@ fn kluc_osd(t: Tlacidlo) -> Option<Kluc> {
     })
 }
 
-/// Posun z OSD (cieľ v čase média servera, ms) → príkaz slučky: H105 (nález 5 H103) presný cieľ v osi kontajnera
+/// Posun z OSD (cieľ v čase filmu, ms) → príkaz slučky: H105 (nález 5 H103) presný cieľ v osi kontajnera
 /// ([`Prikaz::PosunNa`]) – hneď a presne, nie cez zberač pretáčania (predtým `Posun(rozdiel)`: kapitola alebo
-/// „Preskočiť“ bližšie ako 10 s posunuli o 10 s a až po 800 ms; bez bežiacich hodín sa posun zahodil).
+/// „Preskočiť“ bližšie ako 10 s posunuli o 10 s a až po 800 ms; bez bežiacich hodín sa posun zahodil). H107: cieľ
+/// v osi kontajnera = začiatok osi + (čas filmu − `stream_offset_ms`) – [`HlasenieS3::cas_ns`].
 fn prikaz_posunu_osd(h: &HlasenieS3, ms: u64) -> Prikaz {
     Prikaz::PosunNa(h.cas_ns(ms))
 }
@@ -368,6 +369,8 @@ impl FilmS3 {
         };
         *self.ovladanie.borrow_mut() = o.ovladanie().cloned();
         *self.kapitoly.borrow_mut() = k.kapitoly().to_vec();
+        // H107: poloha pre server a OSD je čas filmu – MPEG-TS a HLS z TS nezačínajú PTS 0 (začiatok osi kontajnera)
+        self.hlasenie.borrow_mut().nastav_zaciatok_osi(k.zaciatok_ns());
         if let Some(ciel) = self.hlasenie.borrow().pokracovanie_ns() {
             k.posun(ciel, Posun::KlucovyPred).map_err(|e| format!("S3: pokračovanie: {e}"))?;
         }
@@ -719,6 +722,12 @@ impl FilmS3 {
     }
 }
 
+/// Vlastný zapisovač MPEG-TS pre skúšky (H107 – prúdy s časovou osou od 10 h).
+#[cfg(test)]
+#[allow(dead_code, clippy::too_many_arguments)]
+#[path = "../../../media/tests/spolocne/ts.rs"]
+mod ts_skusobny;
+
 /// Údaje OSD (C, `UdajeOsd`) z úlohy – samostatný proces prehrávača plán servera nemá, len úlohu na vstupe.
 pub fn udaje_osd(u: &UlohaS3) -> orchidea_tv::s3::UdajeOsd {
     use orchidea_tv::s3::{StopaTitulkovOsd, StopaZvukuOsd, UdajeOsd};
@@ -847,6 +856,182 @@ mod skusky {
         };
         let t = orchidea_media::cas::na_ns(p.pts.unwrap(), k.stopy()[0].zakladna).unwrap();
         assert!((2_000_000_000..=5_100_000_000).contains(&t), "pokračovanie od ~5 s, prvý paket {t} ns");
+        // H107: os od 0 (ADTS, MKV, MP4) – poloha pre server a OSD bez zmeny
+        assert_eq!(k.zaciatok_ns(), None);
+        assert_eq!(film.hlasenie.borrow().poloha_ms(t), (t / 1_000_000) as u64);
+    }
+
+    /// Prvý paket kontajnera (čaká na sieť) a jeho čas v osi kontajnera (ns).
+    fn prvy_cas(k: &mut dyn Kontajner) -> i64 {
+        let zaciatok = Instant::now();
+        let p = loop {
+            if let Some(p) = k.dalsi_paket().unwrap() {
+                break p;
+            }
+            assert!(zaciatok.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        orchidea_media::cas::na_ns(p.pts.or(p.dts).unwrap(), k.stopy()[p.stopa].zakladna).unwrap()
+    }
+
+    /// H107: 10 h + 1,4 s (FFmpeg) v tikoch 90 kHz – začiatok osi skúšobných prúdov MPEG-TS.
+    const OS_10_H: u64 = 36_000 * 90_000 + 126_000;
+    const SEK: i64 = 1_000_000_000;
+
+    /// Segment HLS `k` (2 s): MPEG-TS, H.264 25 snímok/s, IDR každú sekundu, čas od [`OS_10_H`].
+    fn segment_ts(k: u64) -> Vec<u8> {
+        let mut z = ts_skusobny::Zapisovac::novy(188);
+        z.pat(&[(1, 0x1000)]);
+        z.pmt(0x1000, 1, &[], &[(0x1B, 0x100, vec![])]);
+        for s in 0..50u64 {
+            let t = OS_10_H + (k * 50 + s) * 3600;
+            let idr = s % 25 == 0;
+            z.pes(0x100, 0xE0, Some(t), Some(t), idr, &ts_skusobny::h264(idr, 300, s as u8), false);
+        }
+        z.data
+    }
+
+    /// Server HTTP/1.1 so súbormi podľa cesty (bez otázky; iná cesta 404) – len na skúšku, vráti port.
+    fn server_suborov(subory: Vec<(String, Vec<u8>)>) -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let subory = Arc::new(subory);
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let subory = subory.clone();
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let mut cesta: Option<String> = None;
+                    loop {
+                        let mut riadok = String::new();
+                        if r.read_line(&mut riadok).unwrap_or(0) == 0 || riadok.trim().is_empty() {
+                            break;
+                        }
+                        cesta.get_or_insert_with(|| {
+                            let c = riadok.split(' ').nth(1).unwrap_or("/");
+                            c.split('?').next().unwrap_or(c).to_string()
+                        });
+                    }
+                    let mut s = s;
+                    match subory.iter().find(|(c, _)| Some(c) == cesta.as_ref()) {
+                        Some((_, d)) => {
+                            let _ = write!(
+                                s,
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                d.len()
+                            );
+                            let _ = s.write_all(d);
+                        }
+                        None => {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// H107: HLS z MPEG-TS s PTS od 10 h a `stream_offset_ms` 1 h (prekódovanie od polohy): pokračovanie, čas OSD,
+    /// `S3_PRIEBEH`, posun na kapitolu z OSD a `S3_ZMENA` sú v čase filmu. Predtým: poloha 1 h + 10 h, pokračovanie
+    /// aj kapitola (cieľ 5 s a 9,5 s v osi od 0 – pred začiatkom osi) skočili na začiatok prúdu.
+    #[test]
+    fn h107_hls_ts_od_10_h_cas_filmu() {
+        use crate::pretacanie::{CasovaOs, Pretacanie};
+        let z = orchidea_media::cas::na_ns(OS_10_H as i64, orchidea_media::cas::zakladna_90k()).unwrap();
+        let mut medialny = String::from(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n\
+             #EXT-X-PLAYLIST-TYPE:VOD\n",
+        );
+        let mut subory = Vec::new();
+        for k in 0..6u64 {
+            medialny.push_str(&format!("#EXTINF:2.000,\nseg{k}.ts\n"));
+            subory.push((format!("/api/v1/hls/r1/seg{k}.ts"), segment_ts(k)));
+        }
+        medialny.push_str("#EXT-X-ENDLIST\n");
+        subory.push(("/api/v1/hls/r1/media.m3u8".into(), medialny.into_bytes()));
+        subory.push((
+            "/api/v1/hls/r1/master.m3u8".into(),
+            b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nmedia.m3u8\n".to_vec(),
+        ));
+        let port = server_suborov(subory);
+        // film 1 h 12 s, prúd prekódovaný od 1 h, pokračovať od 1 h 5 s
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=1 dlzka_ms=3612000 pokracovat_ms=3605000 posun_prudu_ms=3600000 dalsi=0\n\
+             S3_ADRESA http://127.0.0.1:{port}/api/v1/hls/r1/master.m3u8?uid=1&exp=9&sig=podpis\nS3_KONIEC\n"
+        );
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
+        let film = FilmS3::novy(
+            u,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+        )
+        .unwrap();
+        let mut k = film.otvor().unwrap();
+        assert_eq!(k.zaciatok_ns(), Some(z), "os kontajnera od 10 h + 1,4 s");
+        // pokračovanie 5 s od začiatku prúdu → segment 4–6 s, kľúčová snímka na 4 s
+        let t = prvy_cas(&mut *k);
+        assert_eq!(t, z + 4 * SEK, "pokračovanie v osi kontajnera");
+        let mut h = film.hlasenie.borrow_mut();
+        assert_eq!(h.poloha_ms(t), 3_604_000, "čas OSD = čas filmu");
+        let a = h.tik(Some(t), false, Instant::now()).unwrap();
+        assert_eq!(riadok_priebehu(&a), "S3_PRIEBEH udalost=start poloha_ms=3604000");
+        // kapitola z OSD na 1 h 9,5 s → presný cieľ v osi kontajnera → kľúčová snímka na 8 s prúdu
+        let os = CasovaOs { zaciatok_ns: k.zaciatok_ns().unwrap_or(0), trvanie_ns: k.trvanie_ns() };
+        assert_eq!(os.trvanie_ns, Some(12 * SEK), "trvanie prúdu = dĺžka − stream_offset_ms");
+        let mut pret = Pretacanie::default();
+        pret.poloha(Some(t));
+        let (ciel, _) = pret.prikaz(prikaz_posunu_osd(&h, 3_609_500), Instant::now(), os).unwrap();
+        assert_eq!(ciel, z + 9_500_000_000);
+        k.posun(ciel, Posun::KlucovyPred).unwrap();
+        let t2 = prvy_cas(&mut *k);
+        assert_eq!(t2, z + 8 * SEK);
+        let b = h.posun(t2, Instant::now()).unwrap();
+        assert_eq!(riadok_priebehu(&b), "S3_PRIEBEH udalost=seek poloha_ms=3608000");
+        // zmena stopy a koniec: hostiteľ dostane čas filmu (nový plán od tejto polohy, pokračovanie servera)
+        assert_eq!(
+            riadok_zmeny(h.poloha_ms(t2), Some(2), None),
+            "S3_ZMENA poloha_ms=3608000 zvuk=2 titulky=-"
+        );
+        assert_eq!(
+            riadok_priebehu(&h.koniec(t2 + SEK, Instant::now()).unwrap()),
+            "S3_PRIEBEH udalost=stop poloha_ms=3609000"
+        );
+    }
+
+    /// H107: priamy prúd MPEG-TS s PTS od 10 h (bez `stream_offset_ms`): pokračovanie aj poloha v čase filmu.
+    #[test]
+    fn h107_priamy_ts_od_10_h() {
+        let (d, _) = ts_skusobny::typicky(188, 12, OS_10_H);
+        let port = server(d);
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=0 dlzka_ms=12000 pokracovat_ms=5000 posun_prudu_ms=- dalsi=0\n\
+             S3_ADRESA http://127.0.0.1:{port}/api/v1/stream/1?uid=1&exp=9&sig=podpis\nS3_KONIEC\n"
+        );
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
+        let film = FilmS3::novy(
+            u,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+        )
+        .unwrap();
+        let mut k = film.otvor().unwrap();
+        // začiatok osi = PTS prvej snímky (DTS + 1 snímka)
+        let z =
+            orchidea_media::cas::na_ns(OS_10_H as i64 + 3600, orchidea_media::cas::zakladna_90k()).unwrap();
+        assert_eq!(k.zaciatok_ns(), Some(z));
+        let t = prvy_cas(&mut *k);
+        assert!(
+            (z + 4 * SEK..=z + 5_100_000_000).contains(&t),
+            "pokračovanie od ~5 s osi, prvý paket {t} ns"
+        );
+        let h = film.hlasenie.borrow();
+        assert!((4_000..=5_100).contains(&h.poloha_ms(t)), "poloha {} ms", h.poloha_ms(t));
+        assert_eq!(h.cas_ns(1_000), z + SEK);
     }
 
     #[test]
