@@ -456,7 +456,7 @@ mod skusky {
     fn h116_okraj_akcie_nazov_karty_a_tucne() {
         // ITU-R BT.1848-1: 3,5 % – 1920 × 1080 → 68 × 40 bodov (hore na mriežku 4), 21 : 9 širší okraj
         assert_eq!(okraj_akcie(1920.0, 1080.0), (TV_AKCIA_X, TV_AKCIA_Y));
-        assert!(TV_AKCIA_X >= 0.035 * 1920.0 && TV_AKCIA_Y >= 0.035 * 1080.0 && TV_AKCIA_X < TV_OKRAJ_X);
+        const { assert!(TV_AKCIA_X >= 0.035 * 1920.0 && TV_AKCIA_Y >= 0.035 * 1080.0 && TV_AKCIA_X < TV_OKRAJ_X) };
         assert_eq!(okraj_akcie(2560.0, 1080.0), (92.0, 40.0));
         // názov karty = TV popis × 2/3, rok o stupeň menší, pod referenciu nie
         assert_eq!(TV_NAZOV_KARTY.velkost, TV_POPIS.velkost * 2.0 / 3.0);
