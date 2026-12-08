@@ -720,6 +720,48 @@ mod skusky {
         assert!(priprav_fotku(b"text", 1920, 1080).is_none());
     }
 
+    /// H89: meranie prípravy fotky 12 Mpx (4000 × 3000, JPEG) pre 1080p a 4K – len ručne
+    /// (`klic h89_meranie --ignored --nocapture`).
+    #[test]
+    #[ignore = "meranie – len ručne"]
+    fn h89_meranie_fotky_12mpx() {
+        let d = jpeg(4000, 3000, Some(1), Some("2020:01:01 12:00:00"));
+        for (sw, sh) in [(1920, 1080), (3840, 2160)] {
+            let mut casy = Vec::new();
+            for _ in 0..3 {
+                let t = Instant::now();
+                let (f, dek, zm) = priprav_fotku(&d, sw, sh).unwrap();
+                casy.push((t.elapsed().as_millis(), dek.as_millis(), zm.as_millis(), f.obraz.w, f.obraz.h));
+            }
+            println!("H89 meranie: {} kB JPEG 4000×3000 → {sw}×{sh}: {casy:?}", d.len() / 1024);
+            // kreslenie šetriča C (nová fotka – rozmazané pozadie, potom celý obraz s hodinami)
+            let n = orchidea_tv::nastavenia::NastaveniaSetrica {
+                druh: orchidea_tv::nastavenia::DruhSetrica::Album,
+                ..Default::default()
+            };
+            let st = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA;
+            let v = orchidea_tv::kreslenie::Vzhlad {
+                tema: orchidea_vzhlad::tema::TEMY[0],
+                pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+                jazyk: orchidea_tv::texty::Jazyk::Sk,
+            };
+            let mut a = orchidea_tv::album::SetricAlbum::novy(st, n);
+            let (f, _, _) = priprav_fotku(&d, sw, sh).unwrap();
+            let t = Instant::now();
+            a.udalost(orchidea_tv::album::UdalostAlbumu::Cas { hodina: 20, minuta: 15 });
+            a.udalost(orchidea_tv::album::UdalostAlbumu::Fotka(Box::new(f)));
+            let udalost = t.elapsed().as_millis();
+            let t = Instant::now();
+            let k = a.kresli(&v, sw as f32 / 1920.0);
+            println!(
+                "H89 meranie: šetrič C {sw}×{sh} – nová fotka {udalost} ms, kreslenie {} ms ({}×{})",
+                t.elapsed().as_millis(),
+                k.p.sirka,
+                k.p.vyska
+            );
+        }
+    }
+
     fn teplo(stupne: f64) -> Teplo {
         Teplo { citaj: Box::new(move || Some(stupne)), ciel: 55.0 }
     }
