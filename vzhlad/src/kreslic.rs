@@ -149,6 +149,9 @@ impl Kreslic {
 
     /// Ako [`Kreslic::tvar`], ale body (stred bodu), pre ktoré `plne` vráti `true`, tvar **iste celé pokrýva**
     /// (vzdialenosť ≤ −0,5) – vzdialenosť sa pre ne nepočíta (H27: chladný systém, odozva ovládača).
+    ///
+    /// H84: `plne` musí byť v každom riadku jeden súvislý úsek (vnútro zaobleného obdĺžnika – kríž – je) – úsek sa
+    /// nájde z oboch strán (každý bod mimo neho sa skúsi raz, ako doteraz) a vnútro sa vyplní bez ďalšieho výpočtu.
     #[allow(clippy::too_many_arguments)]
     fn tvar_s_vnutrom(
         &mut self,
@@ -163,18 +166,31 @@ impl Kreslic {
     ) {
         let (ox0, oy0, ox1, oy1) = self.hranice();
         let plne_a = a.round() as u8;
+        let (xa, xb) = ((x0.floor() as i32 - 1).max(ox0), ((x1.ceil() as i32) + 1).min(ox1));
+        if xa >= xb {
+            return;
+        }
+        let sirka = self.p.sirka;
         for y in (y0.floor() as i32 - 1).max(oy0)..((y1.ceil() as i32) + 1).min(oy1) {
-            for x in (x0.floor() as i32 - 1).max(ox0)..((x1.ceil() as i32) + 1).min(ox1) {
-                let (bx, by) = (x as f32 + 0.5, y as f32 + 0.5);
-                if plne(bx, by) {
-                    let i = y as usize * self.p.sirka + x as usize;
-                    self.p.body[i] = zmiesaj(self.p.body[i], f, plne_a);
-                    continue;
-                }
-                let k = (0.5 - d(bx, by)).clamp(0.0, 1.0);
+            let by = y as f32 + 0.5;
+            // úsek vnútra [vl, vp): zľava po prvý plný bod, sprava po posledný
+            let mut vl = xa;
+            while vl < xb && !plne(vl as f32 + 0.5, by) {
+                vl += 1;
+            }
+            let mut vp = xb;
+            while vp > vl && !plne((vp - 1) as f32 + 0.5, by) {
+                vp -= 1;
+            }
+            let riadok = &mut self.p.body[y as usize * sirka..(y as usize + 1) * sirka];
+            for b in &mut riadok[vl as usize..vp as usize] {
+                *b = zmiesaj(*b, f, plne_a);
+            }
+            for x in (xa..vl).chain(vp..xb) {
+                let k = (0.5 - d(x as f32 + 0.5, by)).clamp(0.0, 1.0);
                 if k > 0.0 {
-                    let i = y as usize * self.p.sirka + x as usize;
-                    self.p.body[i] = zmiesaj(self.p.body[i], f, (k * a).round() as u8);
+                    let i = x as usize;
+                    riadok[i] = zmiesaj(riadok[i], f, (k * a).round() as u8);
                 }
             }
         }
