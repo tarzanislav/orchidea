@@ -87,7 +87,7 @@ use orchidea_media::stopa::DruhStopy;
 use orchidea_media::zivy::ZivyZdroj;
 use orchidea_media::{Limity, Paket, Stopa};
 
-use crate::volba_zvuku::{self, VolbaZvuku, ZvukoveVydanie, zakladny_jazyk};
+use crate::volba_zvuku::{self, VolbaZvuku, Ziadost, ZvukoveVydanie, zakladny_jazyk};
 use crate::zvuk_vlakno::ZvukVoVlakne;
 
 /// Stiahnutie celého zdroja (zoznam, inicializácia, segment) – sieť ([`crate::http::KlientHttp`]) alebo skúšky.
@@ -1444,7 +1444,13 @@ impl Kontajner for KontajnerHls {
         self.spoj_caka = false;
         self.zvuk_caka_od = None;
         self.zvuk_sam = false;
-        self.prepinanie = None;
+        // H114: otváranie iného jazyka sa posunom zahodí – voľba to musí vedieť (◀ ▶ počíta od hrajúceho, OSD
+        // sa vráti na skutočný jazyk)
+        if let Some(p) = self.prepinanie.take()
+            && let Some(v) = &self.volby.volba_zvuku
+        {
+            v.nepodarilo(p.i, format!("HLS: prepnutie na {} zrušené posunom – hrá doterajší", p.popis));
+        }
         let mut neposunute = false;
         match self.zvuk.as_mut().filter(|_| !zvuk_variantu) {
             Some(Zvuk::Priamo(z)) => {
@@ -1566,12 +1572,15 @@ impl KontajnerHls {
     fn dalsi_spojeny(&mut self) -> Vysledok<Option<Paket>> {
         // H80: žiadosť prehrávača o iné zvukové vydanie
         if let Some(v) = self.volby.volba_zvuku.clone()
-            && let Some(i) = v.ziadost()
+            && let Some(z) = v.ziadost()
         {
-            if matches!(self.zvuk, Some(Zvuk::Vlakno(_))) {
-                self.zacni_prepnutie(&v, i);
-            } else {
-                self.prepni_zvuk(&v, i);
+            match z {
+                Ziadost::Prepni(i) if matches!(self.zvuk, Some(Zvuk::Vlakno(_))) => {
+                    self.zacni_prepnutie(&v, i)
+                }
+                Ziadost::Prepni(i) => self.prepni_zvuk(&v, i),
+                // H114: späť na hrajúci jazyk počas otvárania iného – otváranie preč (jeho vlákno sa zastaví)
+                Ziadost::Zrus => self.prepinanie = None,
             }
         }
         // H106: nové vydanie sa otvorilo (alebo nie) – dokončiť prepnutie
@@ -1872,11 +1881,18 @@ impl KontajnerHls {
 
     /// **H106:** zmena jazyka živého zvuku z vlákna – nové vydanie `i` sa začne otvárať vo vlastnom vlákne od
     /// segmentu polohy prehrávania (ako [`KontajnerHls::prepni_zvuk`]); obraz ani doterajší zvuk nečakajú na jeho
-    /// sieť. Dokončí [`KontajnerHls::dokonci_prepnutie`]. Ďalšia žiadosť počas otvárania nahradí túto.
+    /// sieť. Dokončí [`KontajnerHls::dokonci_prepnutie`]. Ďalšia žiadosť počas otvárania nahradí túto;
+    /// H114: žiadosť o hrajúci jazyk ju zruší, o ten istý ju nereštartuje ([`VolbaZvuku::prebieha`]).
     fn zacni_prepnutie(&mut self, v: &Arc<VolbaZvuku>, i: usize) {
         let popisy = v.vydania();
         let popis = volba_zvuku::popis(&popisy, i);
-        let Some(Zvuk::Vlakno(stary)) = &self.zvuk else { return };
+        // predošlé otváranie (iný jazyk) sa zahodí – jeho vlákno sa zastaví (H114: aj keď toto nové nepôjde –
+        // hrá doterajší, ako ukáže OSD po neúspechu)
+        self.prepinanie = None;
+        let Some(Zvuk::Vlakno(stary)) = &self.zvuk else {
+            v.nepodarilo(i, format!("HLS: zvuk {popis} nie je – hrá doterajší"));
+            return;
+        };
         let Some(a) = self.vydania_zvuku.get(i).and_then(|x| x.adresa.clone()) else {
             v.nepodarilo(i, format!("HLS: zvuk {popis} nie je – hrá doterajší"));
             return;
@@ -1894,8 +1910,6 @@ impl KontajnerHls {
             Some(z[i..].iter().map(|s| s.1).sum::<u64>())
         });
         let od = move |m: &MedialnyZoznam| segment_prepnutia(m, seg, t, zaciatok, od_konca);
-        // predošlé otváranie (iný jazyk) sa zahodí – jeho vlákno sa zastaví
-        self.prepinanie = None;
         match spusti_zvuk(&self.st, adresa, self.otazka.clone(), &self.volby, od) {
             Ok(z) => self.prepinanie = Some(Prepinanie { i, z, popis, seg, od: Instant::now() }),
             Err(_) => v.nepodarilo(i, format!("HLS: zvuk {popis} sa neotvoril – hrá doterajší")),
