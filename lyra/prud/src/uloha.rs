@@ -49,6 +49,8 @@ pub struct UlohaPrudu {
     pub hlavicky: Vec<(String, String)>,
     /// H80: zapamätaný jazyk zvuku stanice (pred poradím cs → sk → en)
     pub jazyk_zvuku: Option<String>,
+    /// H83: poradie jazykov zvuku z nastavení Domova (H79; prázdne = predvolené cs → sk → en → pôvodný)
+    pub poradie_jazykov: Vec<String>,
 }
 
 impl std::fmt::Debug for UlohaPrudu {
@@ -78,6 +80,7 @@ impl UlohaPrudu {
             nazov: None,
             hlavicky,
             jazyk_zvuku: None,
+            poradie_jazykov: Vec::new(),
         }
     }
 
@@ -97,6 +100,16 @@ impl UlohaPrudu {
             self.jazyk_zvuku.as_deref().map(crate::volba_zvuku::zakladny_jazyk).filter(|j| !j.is_empty())
         {
             writeln!(w, "PRUD_JAZYK_ZVUKU jazyk={j}")?;
+        }
+        // H83: poradie jazykov (len písmená a `povodny`, bez opakovania)
+        let poradie: Vec<String> = self
+            .poradie_jazykov
+            .iter()
+            .filter(|j| !j.is_empty() && j.len() <= 8 && j.bytes().all(|b| b.is_ascii_alphabetic()))
+            .map(|j| j.to_ascii_lowercase())
+            .collect();
+        if !poradie.is_empty() {
+            writeln!(w, "PRUD_PORADIE_JAZYKOV jazyky={}", poradie.join(","))?;
         }
         writeln!(w, "PRUD_ADRESA {}", self.adresa.replace(['\n', '\r'], ""))?;
         writeln!(w, "PRUD_KONIEC")?;
@@ -163,6 +176,7 @@ impl CitacUloh {
                 nazov: None,
                 hlavicky: Vec::new(),
                 jazyk_zvuku: None,
+                poradie_jazykov: Vec::new(),
             });
             return RiadokUlohy::Cast;
         }
@@ -189,6 +203,15 @@ impl CitacUloh {
             "PRUD_JAZYK_ZVUKU" => {
                 u.jazyk_zvuku =
                     pole(&p, "jazyk").map(crate::volba_zvuku::zakladny_jazyk).filter(|j| !j.is_empty())
+            }
+            "PRUD_PORADIE_JAZYKOV" => {
+                u.poradie_jazykov = crate::volba_zvuku::poradie_z_nastaveni(
+                    &pole(&p, "jazyky")
+                        .unwrap_or_default()
+                        .split(',')
+                        .map(str::to_string)
+                        .collect::<Vec<_>>(),
+                )
             }
             "PRUD_ADRESA" => u.adresa = r.strip_prefix("PRUD_ADRESA").unwrap_or_default().trim().to_string(),
             "PRUD_KONIEC" => {

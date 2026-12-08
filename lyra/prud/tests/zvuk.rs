@@ -297,3 +297,46 @@ fn zvuk_adts_bez_casu_posunuty_na_obraz() {
         "HLS: časy zvuku a obrazu sa líšia o 100 s – zvuk posunutý na začiatok obrazu"
     );
 }
+
+/// H83: poradie jazykov z nastavení Domova (H79) – HLS vydanie aj vydanie MPEG-TS; `povodny` = `DEFAULT=YES`.
+#[test]
+fn h83_poradie_jazykov_z_nastaveni() {
+    use lyra_prud::volba_zvuku::{POVODNY, ZvukoveVydanie, poradie_z_nastaveni, predvolene_poradie};
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+    assert_eq!(predvolene_poradie(), s(&["cs", "sk", "en", POVODNY]));
+    assert_eq!(poradie_z_nastaveni(&[]), predvolene_poradie());
+    assert_eq!(poradie_z_nastaveni(&s(&["eng", "ces", "en", "povodny"])), s(&["en", "cs", POVODNY]));
+    let v =
+        |j: &[(Option<&str>, bool)]| j.iter().map(|&(j, d)| vydanie(j, d, true, true)).collect::<Vec<_>>();
+    let hls = v(&[(Some("de"), true), (Some("en"), false), (Some("cs"), false)]);
+    // predvolené cs → sk → en
+    assert_eq!(lyra_prud::vyber_zvuk_poradie(&hls, "a", None, &predvolene_poradie()), Some(2));
+    // vlastník: en pred cs
+    assert_eq!(lyra_prud::vyber_zvuk_poradie(&hls, "a", None, &s(&["en", "cs"])), Some(1));
+    // pôvodný pred en = DEFAULT=YES (nemčina)
+    assert_eq!(lyra_prud::vyber_zvuk_poradie(&hls, "a", None, &s(&["sk", POVODNY, "en"])), Some(0));
+    // zapamätaný jazyk stanice má prednosť
+    assert_eq!(lyra_prud::vyber_zvuk_poradie(&hls, "a", Some("deu"), &s(&["en"])), Some(0));
+    // MPEG-TS (vydania kontajnera)
+    let ts = |j: &[(&str, bool)]| {
+        j.iter()
+            .map(|&(j, d)| ZvukoveVydanie { jazyk: Some(j.into()), predvolene: d, ..Default::default() })
+            .collect::<Vec<_>>()
+    };
+    let t = ts(&[("hu", true), ("en", false), ("sk", false)]);
+    assert_eq!(lyra_prud::poradie_jazyka(&t, None), Some(2));
+    assert_eq!(lyra_prud::poradie_jazyka_s(&t, None, &s(&["en", "sk"])), Some(1));
+    assert_eq!(lyra_prud::poradie_jazyka_s(&t, None, &s(&[POVODNY, "en"])), Some(0));
+    assert_eq!(lyra_prud::poradie_jazyka_s(&t, Some("sk"), &s(&["en"])), Some(2));
+    let volba = lyra_prud::VolbaZvuku::s_poradim(None, &s(&["eng", "slk"]));
+    assert_eq!(volba.poradie(), s(&["en", "sk"]));
+    // úloha prehrávača nesie poradie (hostiteľ → prehrávač)
+    let mut u = lyra_prud::UlohaPrudu::nova("http://iptv.test/kanal/hlavny.m3u8", Vec::new());
+    u.poradie_jazykov = s(&["en", "povodny", "c-s"]);
+    let mut w = Vec::new();
+    u.zapis(&mut w).unwrap();
+    let txt = String::from_utf8(w).unwrap();
+    assert!(txt.contains("PRUD_PORADIE_JAZYKOV jazyky=en,povodny\n"), "{txt}");
+    let n = lyra_prud::UlohaPrudu::citaj(&mut txt.as_bytes()).unwrap();
+    assert_eq!(n.poradie_jazykov, s(&["en", POVODNY]));
+}

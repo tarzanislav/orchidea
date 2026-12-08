@@ -69,7 +69,7 @@ use orchidea_media::kontajner::{self, FormatKontajnera, Kontajner, Posun};
 use orchidea_media::zivy::ZivyZdroj;
 use orchidea_media::{Limity, Paket, Stopa};
 
-use crate::volba_zvuku::{self, PORADIE_JAZYKOV, VolbaZvuku, ZvukoveVydanie, zakladny_jazyk};
+use crate::volba_zvuku::{self, VolbaZvuku, ZvukoveVydanie, zakladny_jazyk};
 
 /// Stiahnutie celého zdroja (zoznam, inicializácia, segment) – sieť ([`crate::http::KlientHttp`]) alebo skúšky.
 pub trait Stahovac: Send + Sync {
@@ -361,9 +361,22 @@ pub fn vyber_zvuk(vydania: &[Vydanie], skupina: &str) -> Option<usize> {
 
 /// H80: ako [`vyber_zvuk`], ale najprv `preferovany` jazyk (zapamätaný pre stanicu).
 pub fn vyber_zvuk_s(vydania: &[Vydanie], skupina: &str, preferovany: Option<&str>) -> Option<usize> {
+    vyber_zvuk_poradie(vydania, skupina, preferovany, &volba_zvuku::predvolene_poradie())
+}
+
+/// **H83:** ako [`vyber_zvuk_s`], ale s poradím jazykov z nastavení Domova (`povodny` = `DEFAULT=YES`, inak prvé).
+pub fn vyber_zvuk_poradie(
+    vydania: &[Vydanie],
+    skupina: &str,
+    preferovany: Option<&str>,
+    poradie: &[String],
+) -> Option<usize> {
     let v = zvukove(vydania, skupina);
     let pref = preferovany.map(zakladny_jazyk).filter(|j| !j.is_empty());
-    for j in pref.iter().map(String::as_str).chain(PORADIE_JAZYKOV) {
+    for j in pref.iter().chain(poradie).map(String::as_str) {
+        if j == volba_zvuku::POVODNY {
+            break;
+        }
         let mut kandidati = v
             .iter()
             .copied()
@@ -730,13 +743,16 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     let mut vydania_zvuku: Vec<Vydanie> = Vec::new();
     let mut zvuk_index = None;
     let pref = volby.volba_zvuku.as_ref().and_then(|v| v.preferovany().map(str::to_string));
+    // H83: poradie jazykov z nastavení Domova (bez voľby predvolené)
+    let poradie =
+        volby.volba_zvuku.as_ref().map_or_else(volba_zvuku::predvolene_poradie, |v| v.poradie().to_vec());
     let (adresa, zoznam) = match nacitaj_zoznam(&*st, adresa, op)? {
         Hls::Medialny(m) => (adresa.to_string(), m),
         Hls::Hlavny(h) => {
             let i = hls::vyber_variant(&h, &volby.moznosti)
                 .ok_or_else(|| Chyba::Chybajuce("HLS: hlavný zoznam nemá variant".into()))?;
             if let Some(g) = &h.varianty[i].zvuk {
-                let z = vyber_zvuk_s(&h.vydania, g, pref.as_deref());
+                let z = vyber_zvuk_poradie(&h.vydania, g, pref.as_deref(), &poradie);
                 hlas_text(&volby, &riadok_zvuku(&h.vydania, g, z));
                 adresa_zvuku =
                     z.and_then(|z| h.vydania[z].adresa.as_deref()).map(|a| s_otazkou(otazka.as_deref(), a));

@@ -2492,7 +2492,12 @@ fn prehraj_prud(
         let _ = dieta.wait();
         return false;
     };
-    if let Err(e) = uloha.zapis(&mut vstup_prehravaca) {
+    // H83: poradie jazykov zvuku z nastavení Domova (zapamätaný jazyk stanice má v prehrávači prednosť)
+    let s_poradim = |u: &lyra_prud::UlohaPrudu| lyra_prud::UlohaPrudu {
+        poradie_jazykov: crate::nastavenia_krabicky::poradie_jazykov_domova().zvuk,
+        ..u.clone()
+    };
+    if let Err(e) = s_poradim(uloha).zapis(&mut vstup_prehravaca) {
         println!("TV IPTV: úloha pre prehrávač sa nezapísala: {e}");
         let _ = dieta.kill();
         let _ = dieta.wait();
@@ -2605,7 +2610,7 @@ fn prehraj_prud(
             // prepnutie stanice: úloha ďalšej stanice tomu istému prehrávaču (obrazovku rádia uvoľniť)
             Ok(Vstup::Iptv(crate::iptv::SpravaIptv::Uloha(u))) => {
                 obraz_radia = None;
-                if let Err(e) = u.zapis(&mut vstup_prehravaca) {
+                if let Err(e) = s_poradim(&u).zapis(&mut vstup_prehravaca) {
                     println!("TV IPTV: úloha prepnutia sa nezapísala: {e}");
                 }
                 continue;
@@ -4829,6 +4834,8 @@ fn beh(
                                     // zahodí klienta a pamäť domova S3 (tá istá adresa = nič)
                                     // (obrazovka domova S3 z minulého otvorenia by mohla byť zo starého servera)
                                     ODLOZENY_S3.with(|x| x.borrow_mut().take());
+                                    // H83: poradie jazykov sa pri ďalšom filme alebo stanici prečíta z karty
+                                    crate::nastavenia_krabicky::zabudni_poradie_jazykov();
                                     vlakno_s3_z_pozadia(&mut s3_vlakno);
                                     if let Some(t) = s3_vlakno.as_ref() {
                                         let _ = t.send(crate::s3::PrikazS3::ZmenaNastaveni);

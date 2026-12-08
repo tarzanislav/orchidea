@@ -1999,6 +1999,61 @@ fn vybrane_titulky<'a>(plan: &'a lyra_s3::Plan, volba: Option<&'a str>, zvolene:
         .map(|t| t.id.as_str())
 }
 
+/// **H83:** zvuk a titulky filmu podľa poradia jazykov Domova (H79 – telefón alebo PC; predvolené cs → sk → en →
+/// pôvodný), keď ich vlastník v detaile nezvolil. Vráti zmenu oproti plánu servera: (zvukový prúd, id titulkov).
+/// - **Zvuk:** prvý jazyk poradia, ktorý plán ponúka (hrateľný, nie komentár); `povodny` = zvuk servera (pôvodný).
+///   Zvuk servera v tom istom jazyku ostáva (iné kanály – server vie lepšie).
+/// - **Titulky:** len keď výsledný zvuk nie je v jazyku poradia (vlastník ho „nechce“, napr. pôvodný japonský):
+///   prvé titulky v jazyku poradia titulkov (nie vynútené, radšej bez SDH); server už vybral iné než vynútené =
+///   jeho voľba ostáva.
+fn stopy_podla_poradia(
+    plan: &lyra_s3::Plan,
+    p: &crate::nastavenia_krabicky::PoradieJazykov,
+) -> (Option<u32>, Option<String>) {
+    use crate::nastavenia_krabicky::POVODNY;
+    use lyra_prud::volba_zvuku::zakladny_jazyk;
+    let jazyk = |j: &Option<String>| j.as_deref().map(zakladny_jazyk).filter(|j| !j.is_empty());
+    let zvuk_servera = plan.zvuk.as_ref().and_then(|z| z.zdrojovy_prud);
+    let jazyk_servera = plan.zvuk.as_ref().and_then(|z| jazyk(&z.jazyk));
+    let mut zvuk = None;
+    let mut jazyk_zvuku = jazyk_servera.clone();
+    for j in p.zvuk.iter().map(|j| if j == POVODNY { j.clone() } else { zakladny_jazyk(j) }) {
+        if j == POVODNY || jazyk_servera.as_deref() == Some(j.as_str()) {
+            break;
+        }
+        let m = plan.moznosti_zvuku.iter().find(|m| {
+            !m.komentar
+                && m.hratelnost != lyra_s3::Hratelnost::Nie
+                && m.prud.is_some()
+                && jazyk(&m.jazyk) == Some(j.clone())
+        });
+        if let Some(m) = m {
+            zvuk = m.prud.filter(|&x| Some(x) != zvuk_servera);
+            jazyk_zvuku = Some(j);
+            break;
+        }
+    }
+    let chceny =
+        jazyk_zvuku.as_ref().is_some_and(|j| p.zvuk.iter().any(|x| x != POVODNY && zakladny_jazyk(x) == *j));
+    let server_vybral = plan.titulky.iter().any(|t| t.vybrane && !t.vynutene);
+    let mut titulky = None;
+    if !chceny && !server_vybral {
+        'jazyky: for j in p.titulky.iter().filter(|j| *j != POVODNY).map(|j| zakladny_jazyk(j)) {
+            for sdh in [false, true] {
+                if let Some(t) = plan
+                    .titulky
+                    .iter()
+                    .find(|t| !t.vynutene && t.sdh == sdh && jazyk(&t.jazyk) == Some(j.clone()))
+                {
+                    titulky = Some(t.id.clone());
+                    break 'jazyky;
+                }
+            }
+        }
+    }
+    (zvuk, titulky)
+}
+
 /// R448: treba pre zmenu stôp nový plán? Áno pri inom zvuku; pri titulkách len pri HLS a vloženej stope (starej
 /// alebo novej – server ju môže napáliť). Priamy prúd: vložené (aj PGS kontajnera) číta prehrávač, externé hostiteľ.
 fn zmena_ziada_plan(plan: &lyra_s3::Plan, stare: &VolbyFilmu, nove: &VolbyFilmu) -> bool {
@@ -2780,6 +2835,7 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
             hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
+            poradie: if cfg!(test) { || None } else { || Some(crate::nastavenia_krabicky::poradie_jazykov_domova()) },
             adresa_klienta: None,
             priecinok_s3: None,
             generacia_adresy: 0,
@@ -2887,6 +2943,9 @@ struct VlaknoS3<M> {
     profil_overeny: Option<(Instant, String, u64)>,
     /// H83: generácia výstupu HDMI (v prevádzke [`generacia_hdmi`], v skúškach stála – iné skúšky ju nemenia)
     hdmi: fn() -> u64,
+    /// H83: poradie jazykov Domova pre zvuk a titulky filmu (v prevádzke [`crate::nastavenia_krabicky::poradie_jazykov_domova`],
+    /// v skúškach `None` – plán servera ako doteraz)
+    poradie: fn() -> Option<crate::nastavenia_krabicky::PoradieJazykov>,
     /// H83: adresa, pre ktorú je klient (a domov v pamäti), priečinok S3 a generácia adresy pri jeho vzniku
     /// ([`generacia_adresy`]) – zmena mimo vlákna = klient a pamäť nanovo
     adresa_klienta: Option<String>,
@@ -3939,13 +3998,45 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             (self.posli)(SpravaS3::Zaznam(format!("S3: prehrať – {BEZ_VIDEA}")));
             return self.chyba("prehrať", "bez dekodéra videa");
         }
-        let (plan, url) = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &volby) {
+        let (mut plan, mut url) = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &volby) {
             Ok(x) => x,
             Err(z) => {
                 (self.posli)(SpravaS3::Zaznam(format!("S3: prehrať – {z}")));
                 return self.chyba("prehrať", "plán");
             }
         };
+        let mut volby = volby;
+        // H83: zvuk a titulky podľa poradia jazykov Domova, keď ich vlastník v detaile nezvolil – iný výber ako
+        // servera = druhý plán (prvá relácia HLS sa ukončí); chyba druhého plánu = ostáva plán servera
+        if volby.zvuk.is_none()
+            && !volby.titulky_zvolene
+            && let Some(poradie) = (self.poradie)()
+            && let (zvuk, titulky) = stopy_podla_poradia(&plan, &poradie)
+            && (zvuk.is_some() || titulky.is_some())
+        {
+            let nove = VolbyFilmu {
+                zvuk: zvuk.or(volby.zvuk),
+                titulky_zvolene: titulky.is_some(),
+                titulky: titulky.clone(),
+                subor: volby.subor.clone(),
+            };
+            match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &nove) {
+                Ok((p2, u2)) => {
+                    if let (Some(rel), Some(k)) = (plan.relacia.clone(), self.klient()) {
+                        let _ = k.hls_koniec(&rel);
+                    }
+                    (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: prehrať – stopy podľa poradia jazykov: zvuk {}, titulky {}",
+                        zvuk.map_or("servera".to_string(), |z| z.to_string()),
+                        titulky.as_deref().unwrap_or("servera")
+                    )));
+                    (plan, url, volby) = (p2, u2, nove);
+                }
+                Err(z) => (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: prehrať – stopy podľa poradia jazykov nešli ({z}), plán servera"
+                ))),
+            }
+        }
         match lyra_prud::UlohaS3::z_planu(&plan, &url) {
             Ok(mut u) => {
                 // R442: názov a podnázov pre OSD – z plánu nie sú
@@ -9983,5 +10074,45 @@ mod skusky {
         assert_eq!((v.len(), v.last().map(String::as_str)), (n + 1, Some("http://10.0.0.7:8096")), "{v:?}");
         drop(tx);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// H83: zvuk a titulky filmu podľa poradia jazykov Domova (cs → sk → en → pôvodný a uložené z telefónu).
+    #[test]
+    fn h83_stopy_filmu_podla_poradia() {
+        use crate::nastavenia_krabicky::PoradieJazykov;
+        let plan = |zvuk: &str, titulky: &str| {
+            lyra_s3::typy::rozober_plan(
+                format!(
+                    r#"{{"method":"direct","url":"/s","audio":{{"source_stream":1,"language":"{zvuk}"}},
+                    "audio_options":[{{"stream":1,"language":"{zvuk}","playable":"direct"}},
+                      {{"stream":2,"language":"slk","playable":"transcode"}},
+                      {{"stream":3,"language":"ces","playable":"direct","is_commentary":true}},
+                      {{"stream":4,"language":"eng","playable":"no"}}],
+                    "subtitles":[{titulky}]}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        let tit = r#"{"id":"ext_1","language":"ces","is_sdh":true},{"id":"ext_2","language":"cze"},
+                     {"id":"emb_f_5","language":"slk","is_forced":true}"#;
+        let predvolene = PoradieJazykov::default();
+        // server dal japončinu: cs je len komentár → sk (prúd 2); zvuk v jazyku poradia = titulky nie
+        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &predvolene), (Some(2), None));
+        // server dal češtinu – ostáva
+        assert_eq!(stopy_podla_poradia(&plan("cze", tit), &predvolene), (None, None));
+        // vlastník chce zvuk en → pôvodný: en sa hrať nedá → pôvodný (japončina, nechcený) → titulky podľa poradia
+        // titulkov (predvolené cs → sk → en): české bez SDH (ext_2)
+        let mut p = PoradieJazykov { zvuk: vec!["en".into(), "povodny".into()], ..PoradieJazykov::default() };
+        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &p), (None, Some("ext_2".into())));
+        // titulky len sk → vynútené slovenské sa neberú, iné nie sú
+        p.titulky = vec!["sk".into()];
+        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &p), (None, None));
+        // server už vybral titulky (nie vynútené) – jeho voľba ostáva
+        p.titulky = vec!["cs".into()];
+        let vybrane = r#"{"id":"ext_9","language":"eng","selected":true},{"id":"ext_2","language":"cze"}"#;
+        assert_eq!(stopy_podla_poradia(&plan("jpn", vybrane), &p), (None, None));
+        // zvuk eng servera je v poradí (en) → titulky netreba
+        assert_eq!(stopy_podla_poradia(&plan("eng", tit), &p), (None, None));
     }
 }

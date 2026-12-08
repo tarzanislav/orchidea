@@ -38,7 +38,7 @@ pub mod zivy;
 
 pub use hls::{
     Hlasenie, HlasenieObnovy, KontajnerHls, Obnova, PosunMimo, Stahovac, VolbyHls, riadok_zvuku, vyber_zvuk,
-    vyber_zvuk_s,
+    vyber_zvuk_poradie, vyber_zvuk_s,
 };
 pub use http::{KlientHttp, OtvaracHttp};
 pub use rozpocet::{pamat_systemu, predvoleny_rozpocet, rozpocet_podla_pamate};
@@ -53,5 +53,5 @@ pub use s3::{
 pub use uloha::{CisloPrudu, cislo_z_riadku, riadok_cisla};
 pub use uloha::{CitacUloh, OtvorenyPrud, RiadokUlohy, UlohaPrudu, otvor_prud};
 pub use vlakno::{FrontaZvuku, KontajnerVoVlakne, Otvaranie, StavFronty, VolbyVlakna, ZasahFronty};
-pub use volba_zvuku::{JedenZvuk, VolbaZvuku, ZvukoveVydanie, poradie_jazyka};
+pub use volba_zvuku::{JedenZvuk, VolbaZvuku, ZvukoveVydanie, poradie_jazyka, poradie_jazyka_s};
 pub use zivy::{VolbyZiveho, ZivyPrud};

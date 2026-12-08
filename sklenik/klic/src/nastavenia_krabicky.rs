@@ -13,8 +13,9 @@
 //! | Wi-Fi | `wifi`, `wifi_heslo` | `SKLENIK.TXT` (1. oddiel) – `wifi=`, `wifi_psk=` (heslo nie, len kľúč WPA) | tvar |
 //!
 //! - **Párovanie S3 ostáva na TV** – adresa ho len predvyplní (S3 potom rovno ukáže kód párovania).
-//! - **Poradie jazykov** (predvolené cs → sk → en → pôvodný) sa zatiaľ len uloží ([`poradie_jazykov`]); výber stopy
-//!   v prehrávačoch S3 a IPTV ho zatiaľ nepoužíva (prehrávače mení H81, prúdy H80) – prepojenie je ďalší krok.
+//! - **Poradie jazykov** (predvolené cs → sk → en → pôvodný – [`poradie_jazykov`]) – H83: Domov ho drží v pamäti
+//!   ([`poradie_jazykov_domova`]) a dáva ho úlohe IPTV (výber zvuku živej stanice – zapamätaný jazyk stanice má
+//!   prednosť) a plánu filmu S3 (zvuk a titulky – [`crate::s3`] `stopy_podla_poradia`).
 //! - **Skryté skupiny IPTV** (slot `IPTV/skryte`) – H83: vlákno IPTV ich vynechá zo zoznamu kategórií pre
 //!   obrazovku ([`crate::iptv::skry_skupiny`]); stanice ostávajú (indexy staníc obrazovky C sú pozície v zozname).
 //! - **Wi-Fi** platí od ďalšieho štartu (KLÍČ číta `SKLENIK.TXT` pri štarte); odpoveď upozorní, že spojenie sa
@@ -342,6 +343,22 @@ pub fn poradie_jazykov<M: MiestoS3>(m: &M) -> PoradieJazykov {
         .flatten()
         .map(|b| PoradieJazykov::z_textu(&String::from_utf8_lossy(&b)))
         .unwrap_or_default()
+}
+
+/// **H83:** poradie jazykov procesu Domova (karta `DOMOV/jazyky`) – prečíta sa raz a drží v pamäti, kým ho
+/// [`zabudni_poradie_jazykov`] nezahodí (po uložení z telefónu alebo PC). Bez karty predvolené.
+pub fn poradie_jazykov_domova() -> PoradieJazykov {
+    let mut p = PORADIE_DOMOVA.lock().unwrap_or_else(|e| e.into_inner());
+    p.get_or_insert_with(|| crate::pocasie_domova::karta().map(|k| poradie_jazykov(&k)).unwrap_or_default())
+        .clone()
+}
+
+/// H83: poradie jazykov v pamäti procesu ([`poradie_jazykov_domova`]).
+static PORADIE_DOMOVA: std::sync::Mutex<Option<PoradieJazykov>> = std::sync::Mutex::new(None);
+
+/// **H83:** zahodí poradie jazykov z pamäte – ďalšie použitie ho prečíta z karty (zmena z telefónu alebo PC).
+pub fn zabudni_poradie_jazykov() {
+    *PORADIE_DOMOVA.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Skryté skupiny IPTV z textu („Šport, Deti“ alebo po riadkoch).
