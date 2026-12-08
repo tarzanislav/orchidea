@@ -636,3 +636,21 @@ fn tabulka_iptv_pred_43() {
         popis.velkost
     );
 }
+
+/// Snímky obrazoviek H116 na posúdenie očami (len ručne): `H116_SNIMKY=/tmp/snimky cargo test -p orchidea-tv --test
+/// rozlozenie_obrazovky snimky -- --ignored` – 43″ a 65″ pri Bežnom písme, slovensky.
+#[test]
+#[ignore]
+fn snimky() {
+    let Some(priecinok) = std::env::var_os("H116_SNIMKY") else { return };
+    let priecinok = std::path::PathBuf::from(priecinok);
+    std::fs::create_dir_all(&priecinok).expect("priečinok");
+    for (tv, sw, sh) in [("43", 95u8, 54u8), ("65", 144, 81)] {
+        let st = stupnica(sw, sh, VelkostPisma::Bezne);
+        for (meno, kresli) in obrazovky(st) {
+            let k = kresli(1.0, Jazyk::Sk);
+            let subor = format!("{tv}-{}.png", meno.replace(' ', "-"));
+            std::fs::write(priecinok.join(subor), k.p.png()).expect("zápis");
+        }
+    }
+}

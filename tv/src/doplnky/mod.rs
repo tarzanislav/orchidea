@@ -51,7 +51,7 @@ pub fn menu_doplnkov(
             p(CastDoplnkov::Hladat, Ikona::Hladat, "menu.hladat", 0, false),
             p(CastDoplnkov::Filmy, Ikona::Film, "menu.filmy", 1, false),
             p(CastDoplnkov::Serialy, Ikona::Serial, "menu.serialy", 1, false),
-            p(CastDoplnkov::Spravovat, Ikona::Nastavenia, "doplnky.spravovat", 2, true),
+            p(CastDoplnkov::Spravovat, Ikona::Nastavenia, "menu.spravovat", 2, true),
         ],
         aktivna,
         rozbalene,

@@ -165,7 +165,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     /// (vlastník 8. 12.: „písmo vnútri, neprekrýva orámovanie“).
     fn okraje_s_nazvom(&self, h: f32) -> (f32, f32, f32, f32) {
         let r = |b: f32| self.stupnica.rozmer(b);
-        (r(10.0), r(10.0), r(10.0), (h * 0.4).round())
+        (r(10.0), r(12.0), r(10.0), (h * 0.42).round())
     }
 
     fn zmeraj_sirku_mien(&self) -> f32 {
