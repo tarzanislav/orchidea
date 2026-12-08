@@ -252,7 +252,9 @@ where
         Ok(z) => z,
         Err(e) => {
             {
+                // chyba aj pre spájanie (posun = nové vlákno: zvuk skončil chybou → zvuk vo variante, H108 2)
                 let mut st = sp.zamkni();
+                st.chyba = Some(e.clone());
                 st.otvorene = Some(Err(e));
                 st.koniec = true;
             }
