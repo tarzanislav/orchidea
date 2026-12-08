@@ -460,6 +460,8 @@ impl OddielKarty {
     /// **H89:** priečinok `cesta` na dátovom oddiele **len na čítanie** (šetrič – rodinný album): ten istý výber
     /// oddielu ako [`Self::otvor_na_datovom`], ale nič sa nevytvorí ani nezapíše (ani opis `CITAJ.TXT`); priečinok,
     /// ktorý nie je, ostane neexistujúci (čítajúci ho uvidí prázdny). Oddiel je pripojený, kým žije [`Otvorene`].
+    /// Pripája sa s tými istými voľbami ako všetci (nie `MS_RDONLY`): iný proces KLÍČA (kontrola karty, hybrid) môže
+    /// ten istý oddiel súčasne pripájať na zápis a jadro by mu pri inom stave „len na čítanie“ vrátilo `EBUSY`.
     pub fn otvor_na_datovom_citanie(&self, cesta: &str) -> io::Result<Otvorene> {
         let zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
         let datove = &self.oddiely[..self.oddiely.len().saturating_sub(1)];
