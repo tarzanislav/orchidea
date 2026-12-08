@@ -505,9 +505,9 @@ struct FilmChladu {
 
 /// H86: **chladné prehrávanie** – počas filmu s hardvérovým dekodérom strážca proaktívne drží strop taktu (~60 %
 /// najvyššieho) a najviac 2 jadrá, nie až keď teplota prekročí cieľ. 02 X96 7. 12.: pri prehrávaní 57–61 °C, film
-/// MKV 5.1 až 64,5 °C (cieľ 55 °C, strop 65 °C), hoci video dekóduje hardvér a procesor má málo práce; vyťaženie pod
-/// 15 % regulátor považuje za nečinnosť (R110) a výkon neberie – špičky taktu (rozoberanie kontajnera, zvuk) idú až
-/// na najvyšší takt s najvyšším napätím.
+/// MKV 5.1 až 64,5 °C (cieľ 55 °C, strop 65 °C), hoci video dekóduje hardvér a procesor má málo práce. Vyťaženie pod
+/// 15 % regulátor považuje za nečinnosť (R110) a výkon neberie (kód); hypotéza: špičky taktu (rozoberanie kontajnera,
+/// zvuk) idú až na najvyšší takt s najvyšším napätím a všetky 4 jadrá unikajú prúd – overí `FILM_TEPLO takt_mhz`.
 ///
 /// - **Začiatok:** riadok `FILM verzia=… dekoder=meson-vdec|bcm2835-codec` → stupeň ~60 % ([`stupne_prehravania`]).
 ///   Softvérový dekodér režim nepoužíva.
