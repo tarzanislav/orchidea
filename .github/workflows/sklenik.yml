@@ -614,6 +614,13 @@ jobs:
           # R428: knižnice prehrávača LÝRA pre hybrid (Debian 13 arm64, glibc) – natívne na tomto bežci ARM64, z toho
           # istého commitu ako KLÍČ; v systéme krabičky stačí prehravac=lyra|sledovanie v HYBRID.TXT (nič na nosič)
           ORCHIDEA_CAS="$(git show -s --format=%ct HEAD)" cargo build --locked --release -p lyra-mpv -p lyra-sledovanie
+          # H98: softvérový dekodér HEVC a H.264 v LÝRA libmpv (S2 v hybride na RPi 3 B+ a RPi 5) – skúšobné toky bitovo
+          # ako dekodér B a filmy cez celý postup media_kit, natívne na ARM64 (rýchlosť len orientačne – bežec nie je RPi)
+          ( set -o pipefail
+            SKLENIK_HEVC_TOKY="$PWD/klic-vystup/hevc" SKLENIK_H264_TOKY="$PWD/klic-vystup/h264" \
+              SKLENIK_FILM_HEVC="$PWD/klic-vystup/film/film_hevc.mkv" SKLENIK_FILM_H264="$PWD/klic-vystup/film/film_h264.mkv" \
+              cargo test --locked --release -p lyra-mpv -- --ignored --nocapture h98_ \
+              | grep -E "^H98|^LYRA_VYSLEDOK|test result" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY" )
           mkdir -p "$b/usr/lib/orchidea/lyra"
           cp target/release/libmpv.so "$b/usr/lib/orchidea/lyra/libmpv.so.2"
           cp target/release/libmpv_sledovanie.so "$b/usr/lib/orchidea/lyra/sledovanie.so.2"
@@ -1563,6 +1570,17 @@ jobs:
             echo "### ⏭ Vydanie aktualizacia-klic preskočené: main má novšie CI ($zmenene súborov) – vydá ho novší beh" \
               | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
+          fi
+          # 8. 12. 2026: opakovaný starší beh (6e2b842) dobehol po novšom (ef915cf) a prepísal vydanie staršou verziou –
+          # krabičky dostali ponuku na návrat. Vydanie sa preto nenahradí, ak je terajšie z commitu, ktorý je potomkom tohto.
+          stary=$(gh api "repos/$GH_REPO/releases/tags/aktualizacia-klic" --jq .target_commitish 2>/dev/null) || stary=""
+          if [ -n "$stary" ] && [ "$stary" != "$GITHUB_SHA" ]; then
+            stav=$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...$stary" --jq .status 2>/dev/null) || stav=""
+            if [ "$stav" = "ahead" ]; then
+              echo "### ⏭ Vydanie aktualizacia-klic preskočené: terajšie vydanie ${stary::7} je novšie ako ${GITHUB_SHA::7}" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           gh release delete aktualizacia-klic --yes --cleanup-tag || true
           # Pre istotu (napr. push so zmenou CI práve teraz) sa tvorba skúsi až 4× s pauzou 20, 40, 60 s.
