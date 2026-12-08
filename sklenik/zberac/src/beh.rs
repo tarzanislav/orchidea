@@ -905,7 +905,8 @@ pub fn nazov(p: &Prehravanie) -> String {
 /// Riadky jednej krabičky: riadok s menom a súhrnom značiek, potom Prehrávanie, Rýchlosť, Stav (len čo je v denníku).
 pub fn riadky(k: &StavKrabicky, dnes: Den) -> Vec<Riadok> {
     let mut v: Vec<Riadok> = Vec::new();
-    let kedy = |c: Cas| prehlad::kedy(c, dnes);
+    // čas 1970 (hodiny krabičky ani servera ešte nenastavené a pred ním nič) – „–“
+    let kedy = |c: Cas| if c.0 >= 2000 { prehlad::kedy(c, dnes) } else { "–".into() };
     let mut pridaj = |co: &str, text: String, cas: Option<Cas>, znacka: Znacka, tip: String| {
         v.push(Riadok {
             co: co.into(),
@@ -1835,6 +1836,12 @@ mod skusky {
         assert_eq!(rpi[2].text, "✗ otvorenie bez pamäte (zo servera) 4393 ms");
         assert_eq!(rpi[4].text, "⚠ stále odložené – 25 h bez nečinnosti");
         assert_eq!(rpi[4].kedy, "11:00", "riadok s časom 1970 má čas predošlého riadku");
+        // 1970 bez predošlého riadku s platným časom
+        let v = suhrn(
+            &format!("1970-01-01 00:00:09  {X96}: meranie spustené pri nečinnosti (10 min)\n"),
+            &zoznam(),
+        );
+        assert_eq!(riadky(&v[0], (2026, 12, 8))[2].kedy, "–");
         assert_eq!(rpi[0].text, "✗ zlé: rýchlosť S3");
     }
 
