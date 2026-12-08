@@ -24,13 +24,13 @@ use crate::upravy::{self, Historia, Uprava};
 use orchidea_formaty::jpeg::bezstratovo::{self, Mriezka, Transformacia};
 use orchidea_formaty::obraz::{Limity, Obraz, Vzorky};
 use orchidea_jadro::paralel;
-use orchidea_lupen::{Akcia, Obdlznik, Plocha, Pozadie, Prvok, StavPlochy, TlacidloMysi};
+use orchidea_lupen::{Akcia, Klaves, Obdlznik, Plocha, Pozadie, Prvok, StavPlochy, TlacidloMysi};
 use orchidea_pismo::{Farba, Pismo, Platno};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::{POLE, R_MALE, STITOK, TEXT as TEXT_REZ};
 use orchidea_vzhlad::prvky::Druh;
-use orchidea_vzhlad::tema::Tema;
+use orchidea_vzhlad::tema::{TEMY, Tema};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -552,13 +552,13 @@ pub struct Prehliadac {
     nastavenia: Nastavenia,
     subor_nastaveni: Option<PathBuf>,
     /// Otvorená karta nastavení: riadok so zameraním a či sa ovláda klávesnicou (rámik zamerania).
-    karta_nastaveni: Option<(usize, bool)>,
+    /// otvorená karta nastavení so stavom Lupeňa (pod myšou, zameranie)
+    karta_nastaveni: Option<StavPlochy<Volba>>,
     /// Karta potvrdenia presunu do koša: (zameranie na Presunúť – predvolene Zrušiť, tlačidlo pod myšou).
     karta_kosa: Option<(bool, Option<bool>)>,
     /// Kôš na skúšky (inak kôš systému).
     #[cfg(all(unix, not(target_os = "android")))]
     kos_priecinok: Option<PathBuf>,
-    pod_mysou_nastaveni: Option<Volba>,
     chyba_nastaveni: Option<String>,
     pismo: Pismo,
     /// Počet vykreslení (na meranie chladu).
@@ -842,7 +842,6 @@ impl Prehliadac {
             karta_kosa: None,
             #[cfg(all(unix, not(target_os = "android")))]
             kos_priecinok: None,
-            pod_mysou_nastaveni: None,
             chyba_nastaveni: None,
             pismo: Pismo::stonka(),
             vykresleni: 0,
@@ -1847,6 +1846,7 @@ impl Prehliadac {
                 PrvokPanela::Obnovit => Prvok::odkaz("Obnoviť", Some(tip)),
                 PrvokPanela::Zmensit => tlacidlo(Druh::Druhe, None, Some("Zmenšiť na polovicu"), false),
                 PrvokPanela::Pomer(pm) => Prvok::Stitok {
+                    vzorka: None,
                     text: panel_uprav::POMERY
                         .iter()
                         .find(|(q, _)| *q == pm)
@@ -2430,7 +2430,6 @@ impl Prehliadac {
 
     fn zavri_nastavenia(&mut self) {
         self.karta_nastaveni = None;
-        self.pod_mysou_nastaveni = None;
         self.chyba_nastaveni = None;
         self.zmena = true;
     }
@@ -2440,11 +2439,6 @@ impl Prehliadac {
         if v == Volba::Zavriet {
             self.zavri_nastavenia();
             return;
-        }
-        if let Some(r) = v.riadok()
-            && let Some(k) = self.karta_nastaveni.as_mut()
-        {
-            k.0 = r;
         }
         if self.nastavenia.nastav(v) {
             self.chyba_nastaveni = match &self.subor_nastaveni {
@@ -2458,10 +2452,12 @@ impl Prehliadac {
     /// Vstup pri otvorenej karte nastavení (karta je modálna – iné vstupy okrem veľkosti okna, otvorenia súboru
     /// a časovača zachytí). Bez karty otvorí kartu povel Nastavenia.
     fn vstup_nastaveni(&mut self, v: &Vstup) -> Option<bool> {
-        let Some((riadok, _)) = self.karta_nastaveni else {
+        if self.karta_nastaveni.is_none() {
             if *v == Vstup::Povel(Povel::Nastavenia) && self.orezanie.is_none() && self.prezentacia.is_none()
             {
-                self.karta_nastaveni = Some((0, false));
+                // zameranie na vybranej téme, rámik až po klávesnici
+                let tema = Volba::v_riadku(0, self.nastavenia.vybrana(0));
+                self.karta_nastaveni = Some(StavPlochy { zamerany: Some(tema), ..StavPlochy::default() });
                 self.napoveda = false;
                 self.kluc_vstup = None;
                 self.rozmer_vstup = None;
@@ -2470,59 +2466,83 @@ impl Prehliadac {
                 return Some(true);
             }
             return None;
-        };
-        let karta = || nastavenia::rozloz(&self.pismo, self.sirka as f32, self.vyska as f32);
-        let posun = |s: &mut Self, o: isize| {
-            let n = Volba::pocet(riadok) as isize;
-            let i = (s.nastavenia.vybrana(riadok) as isize + o).clamp(0, n - 1) as usize;
-            if let Some(k) = s.karta_nastaveni.as_mut() {
-                k.1 = true;
-            }
-            s.zmen_nastavenie(Volba::v_riadku(riadok, i));
-            true
-        };
-        let r = match v {
+        }
+        let karta = nastavenia::rozloz(&self.pismo, self.sirka as f32, self.vyska as f32);
+        let klaves = |k| orchidea_lupen::Vstup::Klaves { klaves: k, mod_: Default::default() };
+        let vstup = match *v {
             Vstup::Velkost { .. } | Vstup::Otvor(_) | Vstup::Tik => return None,
             Vstup::Povel(Povel::Nastavenia | Povel::OrezPotvrd) | Vstup::Znak('\r') => {
                 self.zavri_nastavenia();
-                true
+                return Some(true);
             }
-            Vstup::Povel(Povel::Hore | Povel::Dole) => {
-                let r = if *v == Vstup::Povel(Povel::Hore) {
-                    riadok.saturating_sub(1)
-                } else {
-                    (riadok + 1).min(nastavenia::RIADKOV - 1)
-                };
-                self.karta_nastaveni = Some((r, true));
-                self.zmena = true;
-                true
+            Vstup::Klik { x, y } if !karta.obsahuje(x, y) => {
+                self.zavri_nastavenia();
+                return Some(true);
             }
-            Vstup::Povel(Povel::Dalsi) => posun(self, 1),
-            Vstup::Povel(Povel::Predosly) => posun(self, -1),
-            Vstup::Klik { x, y } => {
-                let k = karta();
-                match k.na_bode(*x, *y) {
-                    Some(volba) => {
-                        if let Some(c) = self.karta_nastaveni.as_mut() {
-                            c.1 = false;
-                        }
-                        self.zmen_nastavenie(volba);
-                    }
-                    None if !k.obsahuje(*x, *y) => self.zavri_nastavenia(),
-                    None => {}
-                }
-                true
-            }
-            Vstup::Mys { x, y } => {
-                let nova = karta().na_bode(*x, *y);
-                let zmena = nova != self.pod_mysou_nastaveni;
-                self.pod_mysou_nastaveni = nova;
-                self.zmena |= zmena;
-                zmena
-            }
-            _ => false,
+            // riadky sú skupiny volieb: hore a dole po riadkoch, vľavo a vpravo voľba v riadku
+            Vstup::Povel(Povel::Hore) => klaves(Klaves::Hore),
+            Vstup::Povel(Povel::Dole) => klaves(Klaves::Dole),
+            Vstup::Povel(Povel::Dalsi) => klaves(Klaves::Vpravo),
+            Vstup::Povel(Povel::Predosly) => klaves(Klaves::Vlavo),
+            Vstup::Klik { x, y } => orchidea_lupen::Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Lave },
+            Vstup::Mys { x, y } => orchidea_lupen::Vstup::Pohyb { x, y },
+            _ => return Some(false),
         };
-        Some(r)
+        let mut p = self.plocha_nastaveni(&karta);
+        let mut akcie = p.spracuj(vstup).akcie;
+        if let Vstup::Klik { x, y } = *v {
+            // karta koná pri stlačení; pustenie sa pošle hneď (ako lišta)
+            akcie
+                .extend(p.spracuj(orchidea_lupen::Vstup::Pusti { x, y, tlacidlo: TlacidloMysi::Lave }).akcie);
+        }
+        let stav = p.stav();
+        let mut zmena = self.karta_nastaveni.as_ref() != Some(&stav);
+        self.karta_nastaveni = Some(stav);
+        for a in akcie {
+            match a {
+                // voľba v riadku (kliknutie na už vybranú nič nemení – voľba ostáva)
+                Akcia::Prepnute(volba, true) | Akcia::Klik(volba) => {
+                    self.zmen_nastavenie(volba);
+                    zmena = true;
+                }
+                _ => {}
+            }
+        }
+        if zmena {
+            self.zmena = true;
+        }
+        Some(zmena)
+    }
+
+    /// V3: voľby karty nastavení na Lupeni – miesta z `nastavenia::rozloz`; každý riadok je skupina volieb, téma
+    /// so vzorkou farieb, Zavrieť; prvky na vyššej vrstve (karta). Pozadie, nadpisy a poznámku kreslí karta.
+    fn plocha_nastaveni(&self, karta: &nastavenia::Karta) -> Plocha<Volba> {
+        let hranice = Obdlznik::novy(karta.x, karta.y, karta.w, karta.h);
+        let mut p = Plocha::nova(hranice, Pozadie::Ziadne, self.mierka_ui);
+        p.nastav_klik_pri_stlaceni(true);
+        p.nastav_vyssiu_vrstvu(true);
+        for u in &karta.prvky {
+            let prvok = match u.volba {
+                Volba::Zavriet => Prvok::tlacidlo(&u.volba.text(), false),
+                v => Prvok::Stitok {
+                    text: v.text(),
+                    vybrany: v.riadok().is_some_and(|r| Volba::v_riadku(r, self.nastavenia.vybrana(r)) == v),
+                    tip: None,
+                    vzorka: match v {
+                        Volba::Tema(i) => TEMY.get(i).map(|t| (t.plocha, t.akcent)),
+                        _ => None,
+                    },
+                },
+            };
+            p.pridaj_na(&self.pismo, u.volba, prvok, Obdlznik::novy(u.x, u.y, u.w, u.h));
+            if let Some(r) = u.volba.riadok() {
+                p.nastav_skupinu(u.volba, r as u32);
+            }
+        }
+        if let Some(s) = &self.karta_nastaveni {
+            p.obnov_stav(s.clone());
+        }
+        p
     }
 
     /// Otvorená karta potvrdenia presunu do koša.
@@ -3505,13 +3525,8 @@ impl Prehliadac {
         self.kresli_listu(&mut k);
         if self.karta_nastaveni.is_some() {
             let karta = nastavenia::rozloz(&self.pismo, self.sirka as f32, self.vyska as f32);
-            let stav = nastavenia::StavKarty {
-                nastavenia: &self.nastavenia,
-                pod_mysou: self.pod_mysou_nastaveni,
-                zameranie: self.karta_nastaveni.filter(|k| k.1).map(|k| k.0),
-                chyba: self.chyba_nastaveni.as_deref(),
-            };
-            nastavenia::kresli(&mut k, self.tema(), &karta, &stav);
+            nastavenia::kresli(&mut k, self.tema(), &karta, self.chyba_nastaveni.as_deref());
+            self.plocha_nastaveni(&karta).kresli(&mut k, self.tema());
         }
         if let Some((presunut, pod_mysou)) = self.karta_kosa {
             let karta = crate::kos::rozloz(&self.pismo, self.sirka as f32, self.vyska as f32);
@@ -4665,6 +4680,49 @@ mod skusky_mierky {
             assert_eq!(p.zobrazene_kluce().len(), 1, "mierka {m}: slovo ostáva");
             klik(&mut p, PrvokMeta::Odober(0));
             assert!(p.zobrazene_kluce().is_empty(), "mierka {m}: × odobralo slovo");
+        }
+    }
+
+    /// V3 krok 2: karta nastavení na Lupeni – riadky sú skupiny volieb (hore a dole po riadkoch, vľavo a vpravo
+    /// voľba, rámik až po klávesnici), kliknutie vyberie, Zavrieť a kliknutie mimo kartu ju zavrú.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn karta_nastaveni_na_lupeni() {
+        let koren = fotky("nastavenia_lupen");
+        for m in [1.0, 2.0] {
+            let mut p = prehliadac(&koren, ((1000.0 * m) as usize, (700.0 * m) as usize), m);
+            assert!(p.vstup(Vstup::Povel(Povel::Nastavenia)));
+            assert!(p.karta_nastaveni());
+            let stav = |p: &Prehliadac| p.karta_nastaveni.clone().unwrap();
+            assert!(!stav(&p).zameranie_viditelne, "mierka {m}: rámik až po klávesnici");
+            // dole: riadok prezentácie na vybraný čas, vpravo ďalší čas
+            let cas = p.nastavenia().prezentacia_s;
+            p.vstup(Vstup::Povel(Povel::Dole));
+            assert_eq!(stav(&p).zamerany, Some(Volba::v_riadku(1, p.nastavenia().vybrana(1))), "mierka {m}");
+            assert!(stav(&p).zameranie_viditelne);
+            p.vstup(Vstup::Povel(Povel::Dalsi));
+            assert_ne!(p.nastavenia().prezentacia_s, cas, "mierka {m}: vpravo zmení čas");
+            p.vstup(Vstup::Povel(Povel::Predosly));
+            assert_eq!(p.nastavenia().prezentacia_s, cas, "mierka {m}");
+            // kliknutie na tému Ľan, na už vybranú nič nemení
+            let (x, y) = p.tlacidlo("tema_lan").unwrap();
+            p.vstup(Vstup::Mys { x, y });
+            assert_eq!(stav(&p).pod_mysou, Some(Volba::Tema(1)));
+            p.vstup(Vstup::Klik { x, y });
+            assert_eq!(p.tema().meno, "Ľan", "mierka {m}");
+            p.vstup(Vstup::Klik { x, y });
+            assert_eq!(p.tema().meno, "Ľan", "mierka {m}: voľba ostáva");
+            let _ = snimka(&mut p);
+            let (x, y) = p.tlacidlo("tema_noc").unwrap();
+            p.vstup(Vstup::Klik { x, y });
+            assert_eq!(p.tema().meno, "Noc");
+            let (x, y) = p.tlacidlo("nastavenia_zavriet").unwrap();
+            p.vstup(Vstup::Klik { x, y });
+            assert!(!p.karta_nastaveni(), "mierka {m}: Zavrieť");
+            // kliknutie mimo kartu ju zavrie
+            p.vstup(Vstup::Povel(Povel::Nastavenia));
+            p.vstup(Vstup::Klik { x: 2.0, y: 300.0 });
+            assert!(!p.karta_nastaveni(), "mierka {m}: kliknutie mimo");
         }
     }
 

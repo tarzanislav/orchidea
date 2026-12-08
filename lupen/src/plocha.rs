@@ -7,10 +7,10 @@ use orchidea_vzhlad::Ikona;
 use orchidea_vzhlad::kontrast::pomer;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{
-    IKONA, NADPIS, POLE, POPIS, Rez, STITOK, TEXT, TLACIDLO, TLACIDLO_MALE, TLACIDLO_REZ, UCHOP,
+    IKONA, NADPIS, POLE, POPIS, R_MALE, Rez, STITOK, TEXT, TLACIDLO, TLACIDLO_MALE, TLACIDLO_REZ, UCHOP,
     ZAMERANIE_HRUBKA, ZAMERANIE_ODSTUP,
 };
-use orchidea_vzhlad::prvky::{self, Stav};
+use orchidea_vzhlad::prvky::{self, Druh, Stav};
 use orchidea_vzhlad::tema::Tema;
 
 /// Medzera medzi riadkami stĺpca a prvkami riadku (mriežka 4 bodov).
@@ -34,6 +34,8 @@ const PRESAH_BUBLINY: f32 = 12.0;
 const HVIEZDA: f32 = 28.0;
 /// Časť štítka s odobratím pre × (vpravo).
 const ODOBRAT: f32 = 24.0;
+/// Farebná vzorka témy pred textom štítka (priemer kruhu).
+const VZORKA: f32 = 14.0;
 
 /// Obdĺžnik v bodoch.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -197,6 +199,8 @@ pub struct Plocha<I> {
     klik_pri_stlaceni: bool,
     /// bublina vždy pod prvkom s týmto odstupom (lišta nástrojov); inak nad ním, ak sa zmestí
     bublina_pod: Option<f32>,
+    /// prvky ležia na vyššej vrstve (karta, dialóg na ploche `plocha_vyssia`)
+    vyssia_vrstva: bool,
 }
 
 /// Rozloženie prvkov do stĺpca (riadky pod sebou) – vytvorí [`Plocha::stlpec`].
@@ -267,7 +271,14 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             zmeny: vec![hranice],
             klik_pri_stlaceni: false,
             bublina_pod: None,
+            vyssia_vrstva: false,
         }
+    }
+
+    /// Prvky ležia na vyššej vrstve (karta nastavení, dialóg): výplň štítka je o stupeň výraznejšia a bežné
+    /// tlačidlo má obrys – inak by v tmavých témach splývali s plochou karty.
+    pub fn nastav_vyssiu_vrstvu(&mut self, vyssia: bool) {
+        self.vyssia_vrstva = vyssia;
     }
 
     /// Tlačidlá, odkazy, prepínače a štítky konajú už pri stlačení myšou (ateliér, ktorého lišta to tak má) –
@@ -377,7 +388,10 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                 let h = if *male { TLACIDLO_MALE } else { TLACIDLO };
                 (self.sirka_tlacidla(pismo, ikona.is_some(), text.as_deref(), h), h)
             }
-            Prvok::Stitok { text, .. } => (sirka(pismo, self.mierka, text, TEXT) + 24.0, STITOK),
+            Prvok::Stitok { text, vzorka, .. } => {
+                let v = if vzorka.is_some() { VZORKA + 6.0 } else { 0.0 };
+                (sirka(pismo, self.mierka, text, TEXT) + 24.0 + v, STITOK)
+            }
             Prvok::Odkaz { text, .. } => (sirka(pismo, self.mierka, text, TEXT) + 6.0, VYSKA_ODKAZU),
             Prvok::Hviezda { .. } => (HVIEZDA, HVIEZDA),
             // slovo, 12 bodov okraj, × v časti 24 bodov a 6 bodov vzduchu
@@ -1046,6 +1060,9 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         match &z.prvok {
             Prvok::Tlacidlo { druh, ikona, text, vybrane, .. } => {
                 prvky::tlacidlo(k, t, *druh, stav, *vybrane, r.x, r.y, r.h, *ikona, text.as_deref());
+                if self.vyssia_vrstva && *druh == Druh::Druhe && !t.vysoky_kontrast {
+                    k.ram_dnu(r.x, r.y, r.w, r.h, R_MALE, 1.0, t.okraj_silny);
+                }
             }
             Prvok::Posuvnik {
                 meno,
@@ -1097,8 +1114,40 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                     prvky::zameranie(k, t, r.x, r.y, r.w, r.h, r.h / 2.0);
                 }
             }
-            Prvok::Stitok { text, vybrany, .. } => {
-                prvky::stitok(k, t, stav, r.x, r.y, text, *vybrany, r.h);
+            Prvok::Stitok { text, vybrany, vzorka, .. } => {
+                let (vypln, popredie) = match (*vybrany, stav) {
+                    (_, Stav::Vypnuty) => (t.prvok, t.text_vypnuty),
+                    (true, Stav::PodMysou) => (t.akcent_pod_mysou, t.akcent_text),
+                    (true, Stav::Stlaceny) => (t.akcent_stlaceny, t.akcent_text),
+                    (true, _) => (t.akcent, t.akcent_text),
+                    // na vyššej vrstve o stupeň výraznejší, aby bol viditeľný aj v tmavých témach
+                    (false, Stav::PodMysou | Stav::Stlaceny) if self.vyssia_vrstva => {
+                        (t.prvok_stlaceny, t.text)
+                    }
+                    (false, _) if self.vyssia_vrstva => (t.prvok_pod_mysou, t.text),
+                    (false, Stav::PodMysou) => (t.prvok_pod_mysou, t.text),
+                    (false, Stav::Stlaceny) => (t.prvok_stlaceny, t.text),
+                    (false, _) => (t.prvok, t.text),
+                };
+                k.obdlznik(r.x, r.y, r.w, r.h, r.h / 2.0, vypln);
+                if t.vysoky_kontrast && !*vybrany {
+                    k.ram_dnu(r.x, r.y, r.w, r.h, r.h / 2.0, 1.0, t.okraj_silny);
+                }
+                let mut vlavo = 12.0;
+                if let Some((plocha, akcent)) = *vzorka {
+                    // vzorka témy: plocha s akcentom v strede a okrajom (viditeľná na každej ploche)
+                    let (cx, cy) = (r.x + 10.0 + VZORKA / 2.0, r.y + r.h / 2.0);
+                    k.kruh(cx, cy, VZORKA / 2.0, t.okraj_silny);
+                    k.kruh(cx, cy, VZORKA / 2.0 - 1.0, plocha);
+                    k.kruh(cx, cy, 3.0, akcent);
+                    vlavo += VZORKA + 6.0;
+                }
+                // 0,5 bodu na zaokrúhlenie – štítok v šírke z rozloženia sa skráti len v úzkom okne
+                let text = k.pismo.skrat(text, r.w - vlavo - 12.0 + 0.5, TEXT.velkost, TEXT.hrubka);
+                k.text(&text, r.x + vlavo, zakladna_v_strede(r.y, r.h, TEXT), TEXT, popredie);
+                if stav == Stav::Zamerany {
+                    prvky::zameranie(k, t, r.x, r.y, r.w, r.h, r.h / 2.0);
+                }
             }
             Prvok::Nadpis(s) => {
                 prvky::nadpis(k, t, s, r.x, r.y);

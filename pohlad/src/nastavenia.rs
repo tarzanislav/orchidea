@@ -11,9 +11,8 @@
 //! a vpravo voľbu, Enter alebo Esc kartu zavrú.
 
 use orchidea_pismo::Pismo;
-use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::{NADPIS, NADPIS_VELKY, POPIS, R_VELKE, STITOK, TEXT, TLACIDLO};
-use orchidea_vzhlad::prvky::{self, Druh, Stav};
 use orchidea_vzhlad::tema::{self, NOC, TEMY, Tema};
 use std::path::Path;
 
@@ -295,18 +294,9 @@ pub fn rozloz(pismo: &Pismo, sirka: f32, vyska: f32) -> Karta {
     Karta { x: x0, y: y0, w, h, prvky, nadpisy: nadpisy.map(|n| n + y0), poznamka: poznamka + y0 }
 }
 
-/// Stav karty na kreslenie.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StavKarty<'a> {
-    pub nastavenia: &'a Nastavenia,
-    pub pod_mysou: Option<Volba>,
-    /// riadok so zameraním klávesnicou (rámik okolo vybranej voľby)
-    pub zameranie: Option<usize>,
-    pub chyba: Option<&'a str>,
-}
-
-/// Nakreslí kartu nastavení (modálne okno nad prehliadačom, ako nápoveda).
-pub fn kresli(k: &mut Kreslic, t: &Tema, karta: &Karta, s: &StavKarty) {
+/// Nakreslí kartu nastavení (modálne okno nad prehliadačom, ako nápoveda): plochu, nadpis, nadpisy riadkov
+/// a poznámku alebo chybu zápisu. Voľby a Zavrieť kreslí Lupeň (`Prehliadac::plocha_nastaveni`).
+pub fn kresli(k: &mut Kreslic, t: &Tema, karta: &Karta, chyba: Option<&str>) {
     let (x0, y0, w, h) = (karta.x, karta.y, karta.w, karta.h);
     k.tien(x0, y0, w, h, R_VELKE, 18.0, t.tien.max(4));
     k.obdlznik(x0, y0, w, h, R_VELKE, t.plocha_vyssia);
@@ -317,72 +307,12 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, karta: &Karta, s: &StavKarty) {
         let n = k.pismo.skrat(nadpis, w - 2.0 * OKRAJ, NADPIS.velkost, NADPIS.hrubka);
         k.text(&n, x0 + OKRAJ, karta.nadpisy[r], NADPIS, t.akcent_v_texte);
     }
-    for u in &karta.prvky {
-        let stav =
-            if s.zameranie.is_some() && s.zameranie == u.volba.riadok() && Some(u.volba) == vybrana(s, u) {
-                Stav::Zamerany
-            } else if s.pod_mysou == Some(u.volba) {
-                Stav::PodMysou
-            } else {
-                Stav::Bezny
-            };
-        match u.volba {
-            Volba::Zavriet => {
-                prvky::tlacidlo(k, t, Druh::Druhe, stav, false, u.x, u.y, u.h, None, Some("Zavrieť"));
-                if !t.vysoky_kontrast {
-                    k.ram_dnu(u.x, u.y, u.w, u.h, orchidea_vzhlad::miery::R_MALE, 1.0, t.okraj_silny);
-                }
-            }
-            Volba::Tema(i) => {
-                let vybrany = Some(u.volba) == vybrana(s, u);
-                kresli_stitok(k, t, stav, u, &u.volba.text(), vybrany);
-                // vzorka: plocha témy s akcentom v strede a okrajom (viditeľná na každej ploche)
-                let v = TEMY[i];
-                let (vx, vy) = (u.x + 10.0, u.y + (u.h - VZORKA) / 2.0);
-                k.kruh(vx + VZORKA / 2.0, vy + VZORKA / 2.0, VZORKA / 2.0, t.okraj_silny);
-                k.kruh(vx + VZORKA / 2.0, vy + VZORKA / 2.0, VZORKA / 2.0 - 1.0, v.plocha);
-                k.kruh(vx + VZORKA / 2.0, vy + VZORKA / 2.0, 3.0, v.akcent);
-            }
-            v => {
-                let vybrany = Some(v) == vybrana(s, u);
-                kresli_stitok(k, t, stav, u, &v.text(), vybrany);
-            }
-        }
-    }
-    let (text, farba) = match s.chyba {
+    let (text, farba) = match chyba {
         Some(c) => (format!("Nastavenia sa nepodarilo zapamätať: {c}"), t.chyba),
         None => (POZNAMKA.to_string(), t.text_druhy),
     };
     let text = k.pismo.skrat(&text, w - 2.0 * OKRAJ, POPIS.velkost, POPIS.hrubka);
     k.text(&text, x0 + OKRAJ, karta.poznamka, POPIS, farba);
-}
-
-/// Vybraná voľba riadku, v ktorom leží `u`.
-fn vybrana(s: &StavKarty, u: &Umiestnenie) -> Option<Volba> {
-    u.volba.riadok().map(|r| Volba::v_riadku(r, s.nastavenia.vybrana(r)))
-}
-
-/// Štítok s pevnou šírkou z rozloženia (text témy posunutý za vzorku).
-fn kresli_stitok(k: &mut Kreslic, t: &Tema, stav: Stav, u: &Umiestnenie, text: &str, vybrany: bool) {
-    let (vypln, popredie) = match (vybrany, stav) {
-        (true, Stav::PodMysou) => (t.akcent_pod_mysou, t.akcent_text),
-        (true, _) => (t.akcent, t.akcent_text),
-        // karta leží vo vyššej vrstve – štítok o stupeň výraznejší ako na ploche, aby bol viditeľný aj v tmavých témach
-        (false, Stav::PodMysou) => (t.prvok_stlaceny, t.text),
-        (false, _) => (t.prvok_pod_mysou, t.text),
-    };
-    k.obdlznik(u.x, u.y, u.w, u.h, u.h / 2.0, vypln);
-    if t.vysoky_kontrast && !vybrany {
-        k.ram_dnu(u.x, u.y, u.w, u.h, u.h / 2.0, 1.0, t.okraj_silny);
-    }
-    let vlavo = if matches!(u.volba, Volba::Tema(_)) { 12.0 + VZORKA + 6.0 } else { 12.0 };
-    // šírka štítka je z rozloženia podľa tej istej miery – skráti sa len v úzkom okne (0,5 bodu na zaokrúhlenie)
-    let text = k.pismo.skrat(text, u.w - vlavo - 12.0 + 0.5, TEXT.velkost, TEXT.hrubka);
-    let x = u.x + vlavo;
-    k.text(&text, x, zakladna_v_strede(u.y, u.h, TEXT), TEXT, popredie);
-    if stav == Stav::Zamerany {
-        prvky::zameranie(k, t, u.x, u.y, u.w, u.h, u.h / 2.0);
-    }
 }
 
 #[cfg(test)]

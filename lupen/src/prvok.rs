@@ -41,8 +41,10 @@ pub enum Prvok {
     Prepinac { meno: String, zapnute: bool },
     /// Pole s textom (pri `len_cisla` len číslice, mínus, čiarka a bodka) a jednotkou; meno vľavo, ak nie je prázdne.
     Pole { meno: String, text: String, jednotka: String, len_cisla: bool, najviac_znakov: usize },
-    /// Štítok – voľba, ktorá sa prepína (kľúčové slovo, formát, pomer strán); `tip` ukáže bublina pod myšou.
-    Stitok { text: String, vybrany: bool, tip: Option<String> },
+    /// Štítok – voľba, ktorá sa prepína (kľúčové slovo, formát, pomer strán); `tip` ukáže bublina pod myšou;
+    /// `vzorka` = farebná vzorka pred textom (plocha a akcent témy vzhľadu – voľba témy). Kreslí sa v šírke
+    /// obdĺžnika od ateliéru (dlhý text sa skráti).
+    Stitok { text: String, vybrany: bool, tip: Option<String>, vzorka: Option<(u32, u32)> },
     /// Nadpis skupiny (nedá sa zamerať).
     Nadpis(String),
     /// Hviezdička hodnotenia `n` (1–5) alebo odmietnutie (`n` = −1); `hodnota` = hodnotenie (0 = bez hodnotenia,
@@ -141,7 +143,7 @@ impl Prvok {
 
     /// Štítok.
     pub fn stitok(text: &str, vybrany: bool) -> Prvok {
-        Prvok::Stitok { text: text.to_string(), vybrany, tip: None }
+        Prvok::Stitok { text: text.to_string(), vybrany, tip: None, vzorka: None }
     }
 
     /// Hviezdička hodnotenia `n` (−1 = odmietnutie) pri hodnotení `hodnota`.
