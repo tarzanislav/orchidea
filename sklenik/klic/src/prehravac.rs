@@ -389,6 +389,11 @@ impl Snimky {
             k.zrus_snimku(s);
         }
     }
+
+    /// H122: vyberie snímku s buffrom `fb` (ostatné sa potom zrušia).
+    fn vezmi(&mut self, fb: u32) -> Option<SnimkaKms> {
+        self.kms.iter_mut().find(|s| s.as_ref().is_some_and(|s| s.fb == fb))?.take()
+    }
 }
 
 /// `klic --prehraj <súbor> [--sekund N]` – prehrá film na obrazovke (proces mimo správcu systému). Návratový kód:
@@ -592,7 +597,10 @@ fn riadok_siete(od: &orchidea_siet::odolnost::StavSiete) -> String {
 /// I2: stanice za sebou v jednom procese. Nová úloha na vstupe ukončí hranie stanice (príkaz `Stop`) a otvorí
 /// novú. Koniec: `STOP` od hostiteľa, zavretý vstup alebo (H51) stanica skončila sama – chybou alebo koncom prúdu –
 /// a ďalšia úloha nečaká. Fáza 2: obrazovka (KMS) ostáva otvorená medzi stanicami a režim sa nastaví znova len pri
-/// inej frekvencii – televízor sa pri prepnutí nesynchronizuje odznova (rovina videa sa medzi stanicami vypne).
+/// inej frekvencii – televízor sa pri prepnutí nesynchronizuje odznova. **H122:** rovina videa sa medzi stanicami
+/// nevypne – posledná snímka ostane na obrazovke, kým ďalšia stanica neukáže prvú (`Kms::drz_snimku`, riadok
+/// `IPTV: prepnutie stanice – prvá snímka X ms (stará snímka držaná)`); režim s násobkom snímkovej frekvencie
+/// ostáva (25p po 50p na 50 Hz – `kms::rezim_ostava`).
 ///
 /// H51 (6. 12. 2026, 05 RPi 400): predtým proces po chybe alebo konci prúdu spal na kanáli úloh. Domov po chybe
 /// posiela `STOP` – ten ide do kanála príkazov, ktorý spiaci proces nečítal (16:36:19 a 16:37:07: „neskončil do 3 s“,
@@ -662,6 +670,11 @@ fn prehraj_stanice(
                         st.kolo(pr, n);
                         if let Some(t) = st.osd_zvuku(osd_cisla.jazyk()) {
                             osd_cisla.zvuk(t);
+                        }
+                        let mut kms = kms;
+                        // H122: prvá snímka po prepnutí stanice nahradila držanú snímku predošlej
+                        if let Some(d) = kms.as_deref_mut().and_then(Kms::drzana_nahradena) {
+                            vypis(&crate::prehravac_prud::riadok_prepnutia(d));
                         }
                         osd_cisla.kolo(cisla.try_iter().last(), kms);
                     },
@@ -832,6 +845,8 @@ fn prehraj_vnutro(
     // odznova; H66: v novom procese to isté rozhodne `Kms::nastav` podľa režimu CRTC v jadre (len rovina, bez modesetu)
     let rovnaky = obrazovka.nastaveny_rezim().is_some_and(|(r, _)| {
         (r.sirka, r.vyska, r.obnova) == (rezimy[ri].sirka, rezimy[ri].vyska, rezimy[ri].obnova)
+            // H122: stanica – doterajší režim s násobkom snímkovej frekvencie ostáva (25p na 50 Hz, bez čiernej)
+            || (nazov == "prud" && kms::rezim_ostava(&r, &rezimy[ri], fps))
     });
     if !rovnaky {
         obrazovka.nastav_pre_video(ri).map_err(|e| format!("režim {}: {e}", rezimy[ri].popis()))?;
@@ -955,8 +970,15 @@ fn prehraj_vnutro(
     stat.obmedzenych = p.obmedzenych_ramcov_zvuku();
     riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
     drop(zvuk);
-    // upratanie: rovina videa preč, až potom snímky (obvod obrazu ich nesmie čítať po zrušení)
-    let _ = obrazovka.vypni_video();
+    // upratanie: rovina videa preč, až potom snímky (obvod obrazu ich nesmie čítať po zrušení). H122: stanica –
+    // posledná snímka ostane na rovine, kým ďalšia stanica neukáže prvú (karta drží jej buffer aj po zatvorení
+    // dekodéra); pri konci procesu ju zruší `Kms::drop`
+    match obrazovka.zobrazena_snimka().filter(|_| nazov == "prud").and_then(|fb| snimky.vezmi(fb)) {
+        Some(s) => obrazovka.drz_snimku(s),
+        None => {
+            let _ = obrazovka.vypni_video();
+        }
+    }
     snimky.zrus(obrazovka);
     drop(d);
     synchronizacia_do_vysledku(&p, v);
@@ -1380,8 +1402,11 @@ fn slucka(
         for u in d.spracuj().map_err(|e| format!("dekodér: {e}"))? {
             match u {
                 UdalostDekodera::ZmenaZdroja => {
-                    // staré snímky preč z obrazovky aj z dekodéra, potom nové podľa toho, čo dekodér rozobral
-                    let _ = obrazovka.vypni_video();
+                    // staré snímky preč z obrazovky aj z dekodéra, potom nové podľa toho, čo dekodér rozobral; H122:
+                    // prvá zmena (ešte bez snímok) rovinu nevypína – drží poslednú snímku predošlej stanice
+                    if !snimky.kms.is_empty() {
+                        let _ = obrazovka.vypni_video();
+                    }
                     snimky.zrus(obrazovka);
                     drzane.clear();
                     prepinana = None;

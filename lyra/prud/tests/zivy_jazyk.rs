@@ -39,15 +39,31 @@ fn ramce(k: u64) -> std::ops::Range<u64> {
     (k * 48_000).div_ceil(1024)..((k + 1) * 48_000).div_ceil(1024)
 }
 
-fn segment_obrazu(k: u64) -> Vec<u8> {
+/// Segment obrazu `k`: 25 snímok H.264 po `ramec` B (1 s).
+fn segment_obrazu(k: u64, ramec: usize) -> Vec<u8> {
     let mut z = ts::Zapisovac::novy(188);
     z.pat(&[(1, 0x1000)]);
     z.pmt(0x1000, 1, &[], &[(0x1B, 0x100, vec![])]);
     for s in 0..25 {
         let t = ZACIATOK + (k * 25 + s) * 3600;
-        z.pes(0x100, 0xE0, Some(t), Some(t), s == 0, &ts::h264(s == 0, 300, s as u8), false);
+        z.pes(0x100, 0xE0, Some(t), Some(t), s == 0, &ts::h264(s == 0, ramec, s as u8), false);
     }
     z.data
+}
+
+/// Telo odpovede s obmedzeným pásmom (B/s) – kus po kuse.
+struct Pomaly {
+    d: Cursor<Vec<u8>>,
+    pasmo: u64,
+}
+
+impl Read for Pomaly {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(16 << 10);
+        let n = self.d.read(&mut buf[..n])?;
+        std::thread::sleep(Duration::from_nanos(n as u64 * 1_000_000_000 / self.pasmo));
+        Ok(n)
+    }
 }
 
 /// Značka ID3v2.4 s rámcom PRIV – čas Packed Audio (RFC 8216 §3.4).
@@ -95,6 +111,21 @@ struct Stanica {
     start: Instant,
     oneskorenie: Duration,
     poziadavky: Mutex<Vec<(String, Instant)>>,
+    /// veľkosť snímky obrazu (B) a pásmo tela odpovede (B/s; 0 = bez obmedzenia)
+    ramec: usize,
+    pasmo: u64,
+}
+
+impl Stanica {
+    fn nova(oneskorenie: Duration, ramec: usize, pasmo: u64) -> Arc<Stanica> {
+        Arc::new(Stanica {
+            start: Instant::now(),
+            oneskorenie,
+            poziadavky: Mutex::new(Vec::new()),
+            ramec,
+            pasmo,
+        })
+    }
 }
 
 impl Stanica {
@@ -134,13 +165,16 @@ impl Stahovac for Stanica {
             "hlavny.m3u8" => Some(hlavny().into_bytes()),
             "obraz/index.m3u8" => Some(self.zoznam("o").into_bytes()),
             c if c.ends_with("/zvuk.m3u8") => Some(self.zoznam("z").into_bytes()),
-            c if c.starts_with("obraz/o") => segment(c).map(segment_obrazu),
+            c if c.starts_with("obraz/o") => segment(c).map(|k| segment_obrazu(k, self.ramec)),
             c => JAZYKY
                 .iter()
                 .find(|(j, _)| c.starts_with(&format!("{j}/z")))
                 .and_then(|(_, v)| segment(c).map(|k| segment_zvuku(k, *v))),
         };
         let d = d.ok_or_else(|| Chyba::VstupVystup("sieť: server odpovedal 404".into()))?;
+        if self.pasmo > 0 {
+            return Ok(Box::new(Pomaly { d: Cursor::new(d), pasmo: self.pasmo }));
+        }
         Ok(Box::new(Cursor::new(d)))
     }
 }
@@ -172,7 +206,7 @@ fn prehraj(
     prepnut: &[(u64, usize)],
     koniec_ms: u64,
 ) -> (Vec<Zmena>, Vec<(u128, String)>, u128) {
-    let s = Arc::new(Stanica { start: Instant::now(), oneskorenie, poziadavky: Mutex::new(Vec::new()) });
+    let s = Stanica::nova(oneskorenie, 300, 0);
     let riadky = Arc::new(Mutex::new(Vec::<(Instant, String)>::new()));
     let r = riadky.clone();
     let volba = VolbaZvuku::nova(None);
@@ -301,5 +335,51 @@ fn h122_start_stanice_cas_zo_znacky() {
     assert!(
         !riadky.iter().any(|(_, r)| r.starts_with("HLS: časy zvuku a obrazu sa líšia")),
         "zvuk so značkou ID3 je na osi obrazu – posun netreba: {riadky:?}"
+    );
+}
+
+/// **H122 (bod 25) – štart stanice po kusoch:** obraz 8 Mb/s (snímka 40 kB, segment 1 s ≈ 1 MiB), server 50 ms a
+/// 1,5 MB/s na spojenie. Čítačka dostáva segmenty po kusoch 64 KiB – 2 s obrazu sú hotové skôr, ako sa stiahne
+/// všetko po živý okraj (predtým: prvý segment, potom všetky ďalšie segmenty naraz, až potom ďalšie pakety).
+#[test]
+#[cfg_attr(target_os = "wasi", ignore = "WASI nemá vlákna")]
+fn h122_start_stanice_po_kusoch() {
+    let s = Stanica::nova(Duration::from_millis(50), 40_000, 1_500_000);
+    let zaciatok = Instant::now();
+    let st: Arc<dyn Stahovac> = s.clone();
+    let mut k = Otvaranie::spusti(
+        move || {
+            Ok(Box::new(hls::otvor(st, "http://iptv.test/kanal/hlavny.m3u8", VolbyHls::default())?)
+                as Box<dyn Kontajner>)
+        },
+        VolbyVlakna::default(),
+    )
+    .unwrap()
+    .cakaj(Duration::from_secs(20))
+    .unwrap();
+    let otvorene = zaciatok.elapsed();
+    let obraz = k.stopy().iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+    let mut snimok = 0usize;
+    let mut prva = None;
+    let mut dve_s = None;
+    while zaciatok.elapsed() < Duration::from_secs(10) && dve_s.is_none() {
+        match k.dalsi_paket().unwrap() {
+            Some(p) if p.stopa == obraz => {
+                snimok += 1;
+                prva.get_or_insert(zaciatok.elapsed());
+                if snimok == 50 {
+                    dve_s = Some(zaciatok.elapsed());
+                }
+            }
+            Some(_) => {}
+            None => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+    eprintln!("H122 meranie štartu: otvorené {otvorene:?}, prvá snímka {prva:?}, 2 s obrazu {dve_s:?}");
+    let dve_s = dve_s.expect("2 s obrazu");
+    // otvorenie: zoznamy + prvý segment (≈ 0,8 s); druhý segment po kusoch ≈ 0,7 s; predtým aj tretí (≈ 2,2 s)
+    assert!(
+        dve_s < otvorene + Duration::from_millis(1100),
+        "2 s obrazu až po {dve_s:?} (otvorené {otvorene:?})"
     );
 }
