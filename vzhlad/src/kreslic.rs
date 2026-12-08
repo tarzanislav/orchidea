@@ -78,6 +78,11 @@ impl Kreslic {
         self.orez = orez;
     }
 
+    /// H120: aktuálne orezanie ([`Kreslic::nastav_orez`]) – napr. podklad v pamäti sa kreslí celý bez neho.
+    pub fn orez(&self) -> Option<(usize, usize, usize, usize)> {
+        self.orez
+    }
+
     /// Hranice kreslenia v obrazových bodoch (x0, y0, x1, y1) – orezanie ([`Kreslic::nastav_orez`]) v plátne.
     fn hranice(&self) -> (i32, i32, i32, i32) {
         let (w, h) = (self.p.sirka, self.p.vyska);

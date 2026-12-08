@@ -1129,8 +1129,8 @@ impl ZivaTv {
         casti: &[Obdlznik],
         s_menu: bool,
     ) -> Vec<(Obdlznik, Platno)> {
-        let k = self.kresli_s(v, mierka, s_menu, Some(casti));
-        casti.iter().map(|&o| crate::kreslenie::vyrez(&k, o)).collect()
+        let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+        self.kresli_casti_do(&mut k, v, casti, s_menu)
     }
 
     /// H57 (A 7483156962 bod 4): obrazovka **bez ľavého menu** – menu ([`Self::menu`]) nakreslí hostiteľ na
@@ -1162,8 +1162,25 @@ impl ZivaTv {
         s_menu: bool,
     ) -> Vec<(Obdlznik, Platno)> {
         k.priprav(W, H, v.tema.okolie);
-        self.kresli_s_do(k, v, s_menu, Some(casti));
-        casti.iter().map(|&o| crate::kreslenie::vyrez(k, o)).collect()
+        // H120 (vlastník 8. 12., bod 24): každá časť zvlášť s orezaním (H84 `nastav_orez` – body vnútri bod po bode
+        // rovnako) – karty, ktoré do časti len zasahujú (rezerva na zväčšenie a tieň zameranej), kreslia len body
+        // v nej; predtým sa pri kroku v mriežke kreslilo celých ~12 kariet okolo a riadok kariet nad riadkom pod
+        // mriežkou
+        let (pw, ph, m) = (k.p.sirka, k.p.vyska, k.mierka);
+        let vysledok = casti
+            .iter()
+            .map(|&o| {
+                let x0 = ((o.x * m).floor().max(0.0) as usize).min(pw);
+                let y0 = ((o.y * m).floor().max(0.0) as usize).min(ph);
+                let x1 = (((o.x + o.w) * m).ceil().max(0.0) as usize).min(pw).max(x0);
+                let y1 = (((o.y + o.h) * m).ceil().max(0.0) as usize).min(ph).max(y0);
+                k.nastav_orez(Some((x0, y0, x1, y1)));
+                self.kresli_s_do(k, v, s_menu, Some(&[o]));
+                crate::kreslenie::vyrez(k, o)
+            })
+            .collect();
+        k.nastav_orez(None);
+        vysledok
     }
 
     /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len podklad).
@@ -1627,12 +1644,16 @@ fn podklad(
     if hotove {
         return;
     }
+    // H120: podklad do pamäte vždy celý (pri čiastočnom kreslení s orezaním by inak ostal nedokreslený)
+    let orez = k.orez();
+    k.nastav_orez(None);
     prvky_tv::pozadie_domova(k, v.tema, PozadieDomova::Farebne, None);
     s.kresli_podlozku(k, v);
     if let Some(m) = menu {
         m.kresli_podlozky(k, v);
     }
     PODKLAD.with(|c| *c.borrow_mut() = Some((kluc, k.p.body.clone())));
+    k.nastav_orez(orez);
 }
 
 /// H120 (vlastník 8. 12., bod 20 – náhľad „pôsobí pomaly“): pokoj v ľavom menu pred náhľadom časti. Stanice aj
