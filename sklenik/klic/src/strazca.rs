@@ -505,8 +505,9 @@ struct FilmChladu {
 ///   Softvérový dekodér režim nepoužíva.
 /// - **Adaptívne** podľa `FILM_TEPLO cast=usek` (každých 30 s): zhoršenie v úseku bez posunu – vynechané snímky,
 ///   obnovenia bez snímky nad základom filmu, najdlhšie kolo slučky nad periódu snímky, procesor blízko stropu →
-///   o stupeň vyššie (najviac normál) a dno sa zdvihne; pokoj a teplota nad cieľom − 3 °C → o stupeň nižšie, ak
-///   odhad po znížení (vyťaženie a kolo × pomer taktov) ostane pod hranicami.
+///   o stupeň vyššie (najviac normál); pri chýbajúcich snímkach sa zdvihne aj dno (na zlú úroveň sa film nevráti);
+///   pokoj a teplota nad cieľom − 3 °C → o stupeň nižšie, ak odhad po znížení (vyťaženie a kolo × pomer taktov)
+///   ostane pod hranicami – bez kmitania.
 /// - **Koniec** (`FILM_VYSLEDOK`, `FILM_CHYBA`), koniec prehrávania u hostiteľa alebo poistka – prehrávač mlčí
 ///   [`LEHOTA_ZIVOTA`] → normál.
 ///
@@ -674,6 +675,9 @@ impl ChladnePrehravanie {
         {
             zhorsenie.push(format!("bez snímky {} (základ {:.0})", u.bez_snimky, z * u.cas_s));
         }
+        // snímky chýbali – úroveň, kde sa to stalo, je pre tento film zlá (dno sa zdvihne); kolo a vyťaženie stráži
+        // pri znižovaní odhad (× pomer taktov), preto po nich dno ostáva (OSD po klávese nezdvihne strop na celý film)
+        let snimky_chybali = !zhorsenie.is_empty();
         // prvý úsek obsahuje rozbeh (prvé snímky, nastavenie obrazovky) – najdlhšie kolo sa hodnotí až potom
         if f.usekov > 1
             && let Some(k) = u.kolo_najviac_ms
@@ -696,7 +700,9 @@ impl ChladnePrehravanie {
                 return None;
             }
             f.uroven += 1;
-            f.dno = f.dno.max(f.uroven);
+            if snimky_chybali {
+                f.dno = f.dno.max(f.uroven);
+            }
             let uroven = f.uroven;
             return Some(
                 self.riadok_zmeny(&format!("zhoršenie: {}, úroveň {uroven}/{normal}", zhorsenie.join(", "))),
@@ -1297,9 +1303,14 @@ mod skusky_prehravania {
         assert_eq!(c.obmedz(plna()), plna(), "normál = bez obmedzenia");
         // ďalšie zhoršenie – vyššie už nie je
         assert_eq!(c.riadok(&teplo(0, 30, 0, 8, 90, 75), Some(58.0), X96, t0), None);
-        // pokoj a teplo – dno je nad úrovňou, kde sa zhoršilo: späť dole už nie
-        assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(60.0), X96, t0), None);
+        // pokoj a teplo pri normáli: hlavné vlákno 60 % × 1908/1512 = 76 % – odhad zníženie nedovolí
+        assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 70, 60), Some(60.0), X96, t0), None);
         assert_eq!(c.uroven(), Some(c.normal()));
+        // keby procesor zľahčil (iná scéna), späť na 1512 MHz – nižšie nie: tam chýbali snímky (dno)
+        assert!(c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(60.0), X96, t0).is_some());
+        assert_eq!(c.uroven(), Some(2));
+        assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(60.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(2));
     }
 
     #[test]
@@ -1320,6 +1331,26 @@ mod skusky_prehravania {
         let r = c.riadok(&teplo(0, 0, 420, 10, 20, 15), Some(50.0), X96, t0).unwrap();
         assert!(r.contains("bez snímky 420 (základ 360)"), "{r}");
         assert_eq!(c.uroven(), Some(3));
+    }
+
+    #[test]
+    fn dlhe_kolo_bez_chybajucich_snimok_dno_nezdvihne() {
+        let mut c = x96();
+        let t0 = Instant::now();
+        c.riadok(FILM_HW, Some(50.0), X96, t0);
+        c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(50.0), X96, t0);
+        // jedno dlhé kolo (OSD po klávese) → vyššie
+        assert!(c.riadok(&teplo(0, 0, 0, 60, 22, 16), Some(56.0), X96, t0).is_some());
+        assert_eq!(c.uroven(), Some(2));
+        // pokoj a teplo – späť (snímky nechýbali, odhad vydrží: kolo 8 ms × 1,26)
+        let r = c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(56.0), X96, t0).unwrap();
+        assert!(r.contains("strop 1200 MHz") && r.contains("pokoj"), "{r}");
+        assert_eq!(c.uroven(), Some(1));
+        // procesor blízko stropu → vyššie; v pokoji odhad (60 % × 1512/1200 = 76 %) zníženie nedovolí
+        assert!(c.riadok(&teplo(0, 0, 0, 8, 80, 72), Some(56.0), X96, t0).is_some());
+        assert_eq!(c.uroven(), Some(2));
+        assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 70, 60), Some(58.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(2));
     }
 
     #[test]
