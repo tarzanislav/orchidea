@@ -244,6 +244,13 @@ pub struct Snimka {
 /// Úroveň pyramídy: šírka, výška, body RGBA.
 type Uroven = (usize, usize, Vec<[u8; 4]>);
 
+/// Stĺpce obrazovky na úrovni pyramídy: úroveň, ostré body (od 2×), pre každý stĺpec (xa, xb, váha).
+struct Stlpce {
+    uroven: usize,
+    ostre: bool,
+    x: Vec<(usize, usize, f32)>,
+}
+
 fn rgba(o: &Obraz) -> Vec<[u8; 4]> {
     let Vzorky::U8(d) = &o.vzorky else { return Vec::new() };
     let k = o.kanaly();
@@ -433,6 +440,62 @@ impl Snimka {
             obraz: self.obraz.clone(),
             popis: self.popis.clone(),
         }
+    }
+
+    /// Stĺpce obrazovky pre [`Self::bod_stlpca`]: súradnice `ix` (plné rozlíšenie) → stĺpce úrovne pyramídy
+    /// a váhy – spočítané raz za snímku, nie pre každý bod (chladný systém).
+    fn stlpce(&self, ix: &[f32], z: f32) -> Stlpce {
+        if z >= 2.0 {
+            return Stlpce {
+                uroven: 0,
+                ostre: true,
+                x: ix.iter().map(|&x| (x.floor() as usize, 0, 0.0)).collect(),
+            };
+        }
+        let l = self.uroven(z);
+        let k = (1 << l) as f32;
+        let uw = self.urovne[l].0;
+        let cl = |v: f32, m: usize| (v.max(0.0) as usize).min(m - 1);
+        let x = ix
+            .iter()
+            .map(|&x| {
+                let fx = x / k - 0.5;
+                let x0 = fx.floor();
+                (cl(x0, uw), cl(x0 + 1.0, uw), fx - x0)
+            })
+            .collect();
+        Stlpce { uroven: l, ostre: false, x }
+    }
+
+    /// Riadok úrovne pyramídy a váha pre súradnicu `y` (plné rozlíšenie).
+    fn riadok_stlpcov(&self, s: &Stlpce, y: f32) -> (usize, usize, f32) {
+        if s.ostre {
+            return (y.floor() as usize, 0, 0.0);
+        }
+        let k = (1 << s.uroven) as f32;
+        let uh = self.urovne[s.uroven].1;
+        let fy = y / k - 0.5;
+        let y0 = fy.floor();
+        let cl = |v: f32, m: usize| (v.max(0.0) as usize).min(m - 1);
+        (cl(y0, uh), cl(y0 + 1.0, uh), fy - y0)
+    }
+
+    /// To isté ako [`Self::bod`] pre bod v obraze (stĺpec `x` zo [`Self::stlpce`], riadok
+    /// z [`Self::riadok_stlpcov`]) – bod po bode rovnaké, len bez opakovaného výpočtu súradníc.
+    fn bod_stlpca(&self, s: &Stlpce, x: usize, (ya, yb, ty): (usize, usize, f32)) -> [u8; 4] {
+        let (xa, xb, tx) = s.x[x];
+        if s.ostre {
+            return self.urovne[0].2[ya * self.sirka + xa];
+        }
+        let (uw, _, d) = &*self.urovne[s.uroven];
+        let (p, q, r, t) = (d[ya * uw + xa], d[ya * uw + xb], d[yb * uw + xa], d[yb * uw + xb]);
+        let mut o = [0u8; 4];
+        for c in 0..4 {
+            let hore = p[c] as f32 * (1.0 - tx) + q[c] as f32 * tx;
+            let dole = r[c] as f32 * (1.0 - tx) + t[c] as f32 * tx;
+            o[c] = (hore * (1.0 - ty) + dole * ty).round() as u8;
+        }
+        o
     }
 
     /// Farba bodu v súradniciach plného rozlíšenia pri mierke `z` (bodov obrazovky na bod obrazu).
@@ -3625,35 +3688,56 @@ impl Prehliadac {
                     p.body[i..i + px_w].copy_from_slice(r);
                 }
             } else {
-                paralel::pre_kusy(&mut p.body[px_hore * sw..(px_hore + px_h) * sw], sw, |y, riadok| {
-                    let iy = ((y as f32 + 0.5) / m - oy) / z;
-                    for (x, o) in riadok[..px_w].iter_mut().enumerate() {
-                        let ix = ((x as f32 + 0.5) / m - ox) / z;
-                        if ix < 0.0 || iy < 0.0 || ix >= b_ref.sirka as f32 || iy >= b_ref.vyska as f32 {
-                            continue;
+                if rezim == Rezim::Jeden || a_ref.is_none() {
+                    // jedna fotka: súradnice stĺpcov raz za snímku (bod po bode rovnaké ako `bod`)
+                    let ixs: Vec<f32> = (0..px_w).map(|x| ((x as f32 + 0.5) / m - ox) / z).collect();
+                    let stlpce = b_ref.stlpce(&ixs, zp);
+                    let (bw, bh) = (b_ref.sirka as f32, b_ref.vyska as f32);
+                    paralel::pre_kusy(&mut p.body[px_hore * sw..(px_hore + px_h) * sw], sw, |y, riadok| {
+                        let iy = ((y as f32 + 0.5) / m - oy) / z;
+                        if iy < 0.0 || iy >= bh {
+                            return;
                         }
-                        // A sa mapuje na rozmer B (rôzne veľké obrazy sa porovnajú v rovnakej polohe)
-                        let z_a = |s: &Snimka| {
-                            s.bod(
-                                ix * s.sirka as f32 / b_ref.sirka as f32,
-                                iy * s.vyska as f32 / b_ref.vyska as f32,
-                                zp,
-                            )
-                        };
-                        let bod = match (rezim, a_ref) {
-                            (Rezim::Deleny, Some(sa)) if x < delic => z_a(sa),
-                            (Rezim::Rozdiel, Some(sa)) => {
-                                let (u, v) = (z_a(sa), b_ref.bod(ix, iy, zp));
-                                let r = |c: usize| {
-                                    ((u[c] as i32 - v[c] as i32).unsigned_abs() * 8).min(255) as u8
-                                };
-                                [r(0), r(1), r(2), 255]
+                        let r = b_ref.riadok_stlpcov(&stlpce, iy);
+                        for (x, o) in riadok[..px_w].iter_mut().enumerate() {
+                            let ix = ixs[x];
+                            if ix < 0.0 || ix >= bw {
+                                continue;
                             }
-                            _ => b_ref.bod(ix, iy, zp),
-                        };
-                        *o = na_pozadi(bod, x, y + px_hore, m);
-                    }
-                });
+                            *o = na_pozadi(b_ref.bod_stlpca(&stlpce, x, r), x, y + px_hore, m);
+                        }
+                    });
+                } else {
+                    paralel::pre_kusy(&mut p.body[px_hore * sw..(px_hore + px_h) * sw], sw, |y, riadok| {
+                        let iy = ((y as f32 + 0.5) / m - oy) / z;
+                        for (x, o) in riadok[..px_w].iter_mut().enumerate() {
+                            let ix = ((x as f32 + 0.5) / m - ox) / z;
+                            if ix < 0.0 || iy < 0.0 || ix >= b_ref.sirka as f32 || iy >= b_ref.vyska as f32 {
+                                continue;
+                            }
+                            // A sa mapuje na rozmer B (rôzne veľké obrazy sa porovnajú v rovnakej polohe)
+                            let z_a = |s: &Snimka| {
+                                s.bod(
+                                    ix * s.sirka as f32 / b_ref.sirka as f32,
+                                    iy * s.vyska as f32 / b_ref.vyska as f32,
+                                    zp,
+                                )
+                            };
+                            let bod = match (rezim, a_ref) {
+                                (Rezim::Deleny, Some(sa)) if x < delic => z_a(sa),
+                                (Rezim::Rozdiel, Some(sa)) => {
+                                    let (u, v) = (z_a(sa), b_ref.bod(ix, iy, zp));
+                                    let r = |c: usize| {
+                                        ((u[c] as i32 - v[c] as i32).unsigned_abs() * 8).min(255) as u8
+                                    };
+                                    [r(0), r(1), r(2), 255]
+                                }
+                                _ => b_ref.bod(ix, iy, zp),
+                            };
+                            *o = na_pozadi(bod, x, y + px_hore, m);
+                        }
+                    });
+                }
                 let mut body = Vec::with_capacity(px_w * px_h);
                 for y in 0..px_h {
                     let i = (px_hore + y) * sw;
@@ -4451,6 +4535,10 @@ fn kresli_nahlad(k: &mut Kreslic, n: &Snimka, cx: i32, cy: i32) {
 
 /// Zloží bod s alfou na šachovnicu (políčka 8 × 8 bodov rozhrania; `x`, `y` a `m` v pixeloch).
 fn na_pozadi(b: [u8; 4], x: usize, y: usize, m: f32) -> Farba {
+    // nepriehľadný bod: (v · 255 + 127) / 255 = v – šachovnica netreba
+    if b[3] == 255 {
+        return ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+    }
     let bunka = ((8.0 * m).round() as usize).max(1);
     let s = if ((x / bunka) + (y / bunka)).is_multiple_of(2) { 0x3A } else { 0x2E };
     let a = b[3] as u32;
@@ -4907,6 +4995,56 @@ mod skusky_mierky {
                 assert!(a.body == b.body, "mierka {m}, {meno}: uložená plocha sa líši od nakreslenej nanovo");
                 predosla = p.vrstva_fotky.as_ref().map(|v| v.body.as_ptr());
             }
+        }
+    }
+
+    /// Súradnice stĺpcov raz za snímku (`stlpce`, `riadok_stlpcov`, `bod_stlpca`) dávajú bod po bode to isté ako
+    /// `bod` – pri zmenšení (rôzne úrovne pyramídy), 1 : 1, medzi 1 a 2 aj ostré body od 2× a pri polohe so zlomkom.
+    #[test]
+    fn stlpce_ako_bod() {
+        let (w, h) = (301usize, 203usize);
+        let mut v = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                v.extend_from_slice(&[
+                    (x * 7 + y) as u8,
+                    (y * 5) as u8,
+                    (x ^ y) as u8,
+                    if (x + y) % 9 == 0 { 128 } else { 255 },
+                ]);
+            }
+        }
+        let o = Obraz::novy(w, h, Model::Rgb, true, Vzorky::U8(v)).unwrap();
+        let s = Snimka::z_obrazu(o, String::new()).unwrap();
+        for zp in [0.07f32, 0.2, 0.33, 0.5, 0.77, 1.0, 1.5, 2.0, 3.25] {
+            for (ox, m) in [(0.0f32, 1.0f32), (-13.37, 1.0), (7.25, 2.0)] {
+                let ixs: Vec<f32> = (0..400).map(|x| ((x as f32 + 0.5) / m - ox) / zp).collect();
+                let st = s.stlpce(&ixs, zp);
+                for y in (0..300).step_by(7) {
+                    let iy = ((y as f32 + 0.5) / m + 3.3) / zp;
+                    if iy < 0.0 || iy >= h as f32 {
+                        continue;
+                    }
+                    let r = s.riadok_stlpcov(&st, iy);
+                    for (x, &ix) in ixs.iter().enumerate() {
+                        if ix < 0.0 || ix >= w as f32 {
+                            continue;
+                        }
+                        assert_eq!(
+                            s.bod_stlpca(&st, x, r),
+                            s.bod(ix, iy, zp),
+                            "z {zp}, ox {ox}, m {m}, ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+        // šachovnica: nepriehľadný bod bez nej, ako vzorec
+        for b in [[0, 0, 0, 255], [255, 128, 3, 255], [10, 20, 30, 128], [9, 9, 9, 0]] {
+            let a = b[3] as u32;
+            let c = |v: u8, s: u32| (v as u32 * a + s * (255 - a) + 127) / 255;
+            let ocak = (c(b[0], 0x3A) << 16) | (c(b[1], 0x3A) << 8) | c(b[2], 0x3A);
+            assert_eq!(na_pozadi(b, 0, 0, 1.0), ocak);
         }
     }
 
