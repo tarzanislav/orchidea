@@ -538,7 +538,9 @@ fn udalost(t: &str, zoznam: &[Zariadenie]) -> Option<Aktualizacia> {
 
 /// Udalosti aktualizácií z denníkov (server aj PC), **najnovšie prvé**. Riadky s časom 1970 (hodiny servera ešte
 /// nenastavené) dostanú čas predchádzajúceho riadku. „Z verzie“ sa doplní z ponuky tej istej verzie tej istej
-/// krabičke. Zberač na PC: „zberač spustený · verzia … X“ po inštalácii X = potvrdená.
+/// krabičke. Zberač na PC: „zberač spustený · verzia … X“ po inštalácii X = potvrdená. H90: to isté vydanie
+/// stiahnuté z GitHubu znova (server do H90 sťahoval balík krabičiek a zavádzacie súbory každé ~2 min) sa ukáže raz –
+/// prvé stiahnutie.
 pub fn aktualizacie(denniky: &[(&str, bool)], zoznam: &[Zariadenie]) -> Vec<Aktualizacia> {
     let mut v = Vec::new();
     for &(text, je_pc) in denniky {
@@ -571,7 +573,13 @@ pub fn aktualizacie(denniky: &[(&str, bool)], zoznam: &[Zariadenie]) -> Vec<Aktu
     v.sort_by_key(|a| poradie(a.cas));
     let mut ponuky: HashMap<(String, String), String> = HashMap::new();
     let mut instalovane: HashSet<String> = HashSet::new();
+    let mut stiahnute: HashSet<(String, String)> = HashSet::new();
     v.retain_mut(|a| {
+        if a.stav == StavAktualizacie::Stiahnuta
+            && !stiahnute.insert((a.poznamka.clone(), a.na_verziu.clone()))
+        {
+            return false;
+        }
         let kluc = (a.krabicka.clone(), a.na_verziu.clone());
         if a.poznamka == "\u{0}spustenie" {
             // spustenie bez predošlej inštalácie tej verzie sa neukazuje
@@ -1496,6 +1504,7 @@ mod skusky {
         let server = "\
 2026-11-29 12:57:11  GitHub: nové vydanie aktualizacia-klic → 1c0d2d9 stiahnuté a overené – ponúkam krabičkám
 2026-11-29 12:57:22  01 ODROID C4 (02-00-00-00-00-01): ponúkam aktualizáciu a77f37f → 1c0d2d9 (10.4 MB, R264)
+2026-11-29 12:59:30  GitHub: nové vydanie aktualizacia-klic → 1c0d2d9 stiahnuté a overené – ponúkam krabičkám
 2026-11-29 12:57:22  01 ODROID C4 (02-00-00-00-00-01): sťahuje aktualizáciu 1c0d2d9
 2026-11-29 12:57:32  01 ODROID C4 (02-00-00-00-00-01): aktualizácia 1c0d2d9 pripravená na karte – reštart hneď
 1970-01-01 00:00:04  zberač spustený · verzia 0.1.0 · 1c0d2d9 · priečinok /x · zariadení v zozname 3 · kľúč domácnosti ✓
@@ -1544,6 +1553,31 @@ mod skusky {
         assert!(v.iter().all(|a| !a.poznamka.contains('\u{0}')));
         assert_eq!(meno_krabicky("07 Raspberry Pi (b8-27-eb-00-00-07)", &zoznam()), "07 Raspberry Pi");
         assert_eq!(meno_krabicky("x (0000000000000003)", &zoznam()), "03 RPi 3 B+");
+    }
+
+    /// H90: denník servera 7.–8. 12. – to isté vydanie „stiahnuté“ každé ~2 min dvakrát (balík krabičiek a zavádzacie
+    /// súbory) → v prehľade raz, prvé stiahnutie; zavádzacie súbory (od H90 s vlastným menom) zvlášť.
+    #[test]
+    fn h90_opakovane_stiahnutie_raz() {
+        let server = "\
+2026-12-08 09:00:05  GitHub: nové vydanie aktualizacia-klic → a627bee stiahnuté a overené – ponúkam krabičkám
+2026-12-08 09:00:18  GitHub: nové vydanie aktualizacia-klic → a627bee stiahnuté a overené – ponúkam krabičkám
+2026-12-08 09:02:25  GitHub: nové vydanie aktualizacia-klic → a627bee stiahnuté a overené – ponúkam krabičkám
+2026-12-08 09:02:38  GitHub: nové vydanie aktualizacia-klic → a627bee stiahnuté a overené – ponúkam krabičkám
+2026-12-08 10:19:40  GitHub: nové vydanie aktualizacia-klic → c8e6510 stiahnuté a overené – ponúkam krabičkám
+2026-12-08 10:19:53  GitHub: nové vydanie aktualizacia-klic (zavádzacie súbory RPi) → c8e6510 stiahnuté a overené – ponúkam krabičkám
+";
+        let v = aktualizacie(&[(server, false)], &zoznam());
+        let s: Vec<(&str, &str)> = v.iter().map(|a| (a.na_verziu.as_str(), a.poznamka.as_str())).collect();
+        assert_eq!(
+            s,
+            [
+                ("c8e6510", "aktualizacia-klic (zavádzacie súbory RPi)"),
+                ("c8e6510", "aktualizacia-klic"),
+                ("a627bee", "aktualizacia-klic")
+            ]
+        );
+        assert_eq!(v[2].cas, (2026, 12, 8, 9, 0, 5));
     }
 
     /// H25: automatická inštalácia zberača v denníku PC – „inštaluje sa“ s dôvodom, po spustení potvrdená.
