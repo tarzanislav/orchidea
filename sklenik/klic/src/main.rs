@@ -7,8 +7,9 @@
 
 #![deny(unsafe_code)]
 
-// na iných systémoch sa strážca len skúša (simuláciou), riadi ho až Linux
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// na iných systémoch sa strážca len skúša (simuláciou), riadi ho až Linux; H86: chladné prehrávanie číta riadky
+// prehrávača, ktorý je len na 64-bitových doskách
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod strazca;
 
 // stavová obrazovka (rozloženie a formát bodov) – skúša sa na každom systéme
@@ -80,8 +81,9 @@ mod hevc_meranie;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod media;
 mod media_meranie;
-// H81 (A, 8. 12. 2026): meranie počas prehrávania filmu – takt jadier, zásah strážcu, čas procesora (`FILM_TEPLO`)
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// H81 (A, 8. 12. 2026): meranie počas prehrávania filmu – takt jadier, zásah strážcu, čas procesora (`FILM_TEPLO`);
+// H86: používa ho len prehrávač (64-bitové dosky) – na 32-bitových sa len skúša
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod meranie_filmu;
 // H67 (A, 7. 12. 2026): Domov hneď po zapnutí, meranie (rýchla skúška) až pri nečinnosti – stavový automat a príznak
 // prerušenia skúšok na pozadí (skúša sa na každom systéme s falošnými hodinami)

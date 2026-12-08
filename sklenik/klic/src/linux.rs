@@ -12,8 +12,8 @@ use crate::pokoj;
 use crate::radice;
 use crate::samomeranie::{self, NL, ZNACKA_NOSICA, ZNACKA_PORADIA, nadpis};
 use crate::strazca::{
-    Hardver, Profil, Regulator, Uroven, je_tv_krabicka, ma_chladnu_sadu, smie_parkovat, stupen_ventilatora,
-    urovne,
+    ChladnePrehravanie, Hardver, Profil, Regulator, Uroven, je_tv_krabicka, ma_chladnu_sadu, smie_parkovat,
+    stupen_ventilatora, takty_politiky, urovne,
 };
 use crate::sys;
 use crate::uloziska;
@@ -75,6 +75,33 @@ pub(crate) fn hlas(sprava: &str) {
 fn hlas_aj_zberacu(sprava: &str) {
     hlas(sprava);
     crate::zber::hlasenie(sprava);
+}
+
+/// H86: riadok prehrávača od hostiteľa (Domov, skúška A6) pre chladné prehrávanie – zmena do denníka aj zberaču
+/// a stav do súboru pre prehrávač (`FILM_TEPLO … chladne=`).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // prehrávač je len na 64-bitových doskách
+fn chladne_riadok(c: &mut Option<ChladnePrehravanie>, r: &str, teplota: Option<f64>, profil: Profil) {
+    if let Some(c) = c.as_mut()
+        && let Some(z) = c.riadok(r, teplota, profil, Instant::now())
+    {
+        hlas_aj_zberacu(&z);
+        zapis_chladne(c);
+    }
+}
+
+/// H86: stav chladného prehrávania pre prehrávač (`/run/sklenik/chladne`, tmpfs) – `<úroveň>/<normál>`, bez filmu
+/// súbor nie je.
+fn zapis_chladne(c: &ChladnePrehravanie) {
+    let cesta = format!("/{}", crate::strazca::SUBOR_CHLADNEHO);
+    match c.stav_pre_prehravac() {
+        Some(s) => {
+            let _ = fs::create_dir_all("/run/sklenik");
+            let _ = fs::write(&cesta, s);
+        }
+        None => {
+            let _ = fs::remove_file(&cesta);
+        }
+    }
 }
 
 /// R238: riadok len do záznamníka pádov (nie na obrazovku ani do merania) – tep hlavnej slučky raz za minútu.
@@ -244,15 +271,8 @@ impl Sysfs {
             .filter(|p| p.exists())
             .collect();
         let politika = format!("{CPU}/cpufreq/policy0");
-        let mut takty: Vec<u32> = citaj(format!("{politika}/scaling_available_frequencies"))
-            .map(|s| s.split_whitespace().filter_map(|x| x.parse().ok()).collect())
-            .unwrap_or_default();
-        if takty.is_empty() {
-            takty = ["cpuinfo_min_freq", "cpuinfo_max_freq"]
-                .iter()
-                .filter_map(|f| citaj(format!("{politika}/{f}"))?.parse().ok())
-                .collect();
-        }
+        // H86: čítanie dostupných taktov v strážcovi (skúšky nad vzorovými súbormi sysfs)
+        let takty = takty_politiky(Path::new(&politika));
         let jadier = citaj(format!("{CPU}/present"))
             .and_then(|s| s.rsplit('-').next()?.parse::<u32>().ok())
             .map_or(1, |n| n + 1);
@@ -2130,6 +2150,15 @@ pub fn spusti() {
     let mut regulator = Regulator::novy(urovne(&hw.takty(), hw.jadier()), profil);
     // R194: parkovať jadrá sa dá len tam, kde ich platforma vie vypnúť (RPi 1–3 nie, RPi 5 zle)
     let parkovat_mozno = !hw.vypinatelne.is_empty();
+    // H86: chladné prehrávanie – počas filmu s hardvérovým dekodérom nižší strop taktu a najviac 2 jadrá (TV krabičky,
+    // Odroid C4 a RPi s chladnou sadou; SKLENIK.TXT `chladne_prehravanie=nie` vypne)
+    let chladne_zapnute = ma_chladnu_sadu(&model) && novinka(&nastavenie, "chladne_prehravanie");
+    let mut chladne = if chladne_zapnute {
+        ChladnePrehravanie::nove(&hw.takty(), hw.jadier(), parkovat_mozno)
+    } else {
+        None
+    };
+    let _ = fs::remove_file(format!("/{}", crate::strazca::SUBOR_CHLADNEHO));
     // R123–R128: odhad okolia, zdroj tepla, predpoveď, úspora v horúcom okolí, tepelný rozpočet
     // R234: posun prvého merania nad izbou podľa zariadenia (zmerané s teplomerom 25. a 26. 11.)
     let posun_startu =
@@ -2163,6 +2192,24 @@ pub fn spusti() {
     ));
     hlas(&poda.riadok());
     hlas(&supis.riadok());
+    hlas(&match &chladne {
+        Some(c) => {
+            let (stupne, zaciatok, jadra) = c.stupne();
+            format!(
+                "strážca: chladné prehrávanie (H86) – pri hardvérovom dekodéri strop {} MHz, jadrá najviac {jadra}; \
+                 stupne {} MHz, potom normál",
+                stupne[zaciatok] / 1000,
+                stupne.iter().map(|t| (t / 1000).to_string()).collect::<Vec<_>>().join("/")
+            )
+        }
+        None if !ma_chladnu_sadu(&model) => {
+            "strážca: chladné prehrávanie nie – doska bez chladnej sady (H86)".into()
+        }
+        None if !chladne_zapnute => {
+            "strážca: chladné prehrávanie vypnuté (SKLENIK.TXT chladne_prehravanie=nie) – H86".into()
+        }
+        None => "strážca: chladné prehrávanie nie – takt sa nedá znížiť (H86)".into(),
+    });
     let pripravene = uptime();
     let zram_mb = if pid1 { zapni_zram(&poda) } else { None };
     // meranie rýchlosti karty na pozadí (pár sekúnd po štarte, aby nebrzdilo štart)
@@ -2505,6 +2552,15 @@ pub fn spusti() {
                 }
                 None => regulator.uroven(),
             };
+            // H86: chladné prehrávanie – poistka (hostiteľ už neprehráva, prehrávač mlčí), strop a dno počas filmu;
+            // v núdzi pod stropom (teplota pri strope − 3 °C alebo neznáma) len strop – bezpečnosť má prednosť
+            if let Some(c) = chladne.as_mut()
+                && let Some(t) = c.poistka(film.bezi() || tv_domov.prehrava(), Instant::now())
+            {
+                hlas_aj_zberacu(&t);
+                zapis_chladne(c);
+            }
+            let uroven = chladne.as_ref().map_or(uroven, |c| c.obmedz(uroven, regulator.nudza()));
             // KLÍČ žije – nakŕmiť strážny časovač
             if let Some(f) = strazny.as_mut() {
                 let _ = f.write_all(b"\0");
@@ -4014,6 +4070,8 @@ pub fn spusti() {
                 for t in hlasenia {
                     hlas(&t);
                     crate::zber::hlasenie(&t);
+                    // H86: začiatok filmu, úsek FILM_TEPLO, koniec – chladné prehrávanie
+                    chladne_riadok(&mut chladne, &t, teplota, profil);
                 }
                 match krok {
                     crate::prehravac::Krok::UvolniObrazovku => {
@@ -4078,6 +4136,8 @@ pub fn spusti() {
                 for t in hlasenia {
                     hlas(&t);
                     crate::zber::hlasenie(&t);
+                    // H86: riadky prehrávača preposlané Domovom (`TV FILM …`) – chladné prehrávanie
+                    chladne_riadok(&mut chladne, &t, teplota, profil);
                 }
                 // A8 (4. 12. 2026): film v Domove je činnosť – obraz ani televízor nezhasnú uprostred filmu
                 if tv_domov.prehrava() {

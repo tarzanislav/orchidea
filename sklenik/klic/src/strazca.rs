@@ -6,6 +6,12 @@
 //! za daný príkon dajú najviac práce. Znižuje rýchlo (bezpečnosť), zvyšuje pomaly (bez kmitania).
 //!
 //! Regulátor je čistá logika bez hardvéru – overuje sa na fyzikálnom modeli ohrevu (skúšky nižšie).
+//!
+//! H86 (A, 8. 12. 2026): **chladné prehrávanie** ([`ChladnePrehravanie`]) – počas filmu s hardvérovým dekodérom
+//! proaktívne nižší strop taktu a najviac 2 jadrá, adaptívne podľa riadkov prehrávača `FILM_TEPLO`.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Úroveň výkonu: koľko jadier smie pracovať a najvyšší takt.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -229,6 +235,14 @@ impl Regulator {
         self.urovne.len()
     }
 
+    /// H86: núdza pod stropom – teplota je pri strope (strop − 3 °C; regulátor ide hneď na najnižšiu úroveň) alebo
+    /// ešte nie je známa (aj bezpečný režim bez snímača). Vtedy nič (ani dno chladného prehrávania) nesmie držať
+    /// výkon vyššie. Predpoveď z rastu sa nepočíta: jeden skok snímača o 0,5 °C dá predpoveď o ~4,5 °C vyššie
+    /// a dno by pri filme len blikalo.
+    pub fn nudza(&self) -> bool {
+        self.posledna.is_none_or(|t| t >= self.profil.strop - NUDZA_POD_STROPOM)
+    }
+
     /// Teplota o 30 s pri terajšom raste (pre tepelný rozpočet programov – R127).
     pub fn predpoved_30s(&self) -> Option<f64> {
         self.posledna.map(|t| t + self.sklon.max(0.0) * HORIZONT_S)
@@ -354,6 +368,418 @@ pub trait Hardver {
     fn uplatni(&mut self, uroven: &Uroven);
 }
 
+/// Dostupné takty skupiny jadier (kHz) zo súborov cpufreq (`…/cpufreq/policy0`): `scaling_available_frequencies`,
+/// inak aspoň `cpuinfo_min_freq` a `cpuinfo_max_freq`; prázdne, ak sa takt nedá riadiť.
+pub fn takty_politiky(politika: &Path) -> Vec<u32> {
+    let citaj = |meno: &str| std::fs::read_to_string(politika.join(meno)).ok();
+    let mut takty: Vec<u32> = citaj("scaling_available_frequencies")
+        .map(|s| s.split_whitespace().filter_map(|x| x.parse().ok()).collect())
+        .unwrap_or_default();
+    if takty.is_empty() {
+        takty = ["cpuinfo_min_freq", "cpuinfo_max_freq"]
+            .iter()
+            .filter_map(|f| citaj(f)?.trim().parse().ok())
+            .collect();
+    }
+    takty
+}
+
+// ---------------------------------------------------------------- H86: chladné prehrávanie
+
+/// H86: ovládače hardvérových dekodérov videa (V4L2), pri ktorých procesor počas filmu len rozoberá kontajner,
+/// dekóduje zvuk a odovzdáva pakety (meson-vdec – S905X3: X96, Odroid C4; bcm2835-codec – Raspberry Pi). Softvérový
+/// dekodér (`sw-hevc`, `sw-h264` – `prehravac_sw`) potrebuje plný výkon, chladné prehrávanie ho nepoužíva.
+pub const HW_DEKODERY: [&str; 2] = ["meson-vdec", "bcm2835-codec"];
+
+/// H86: súbor stavu chladného prehrávania (tmpfs, ako `/run/sklenik/hlasitost`) – cesta od koreňa. Zapisuje KLÍČ
+/// (`<úroveň>/<najvyššia>` počas chladného prehrávania, inak súbor nie je), číta prehrávač do `FILM_TEPLO … chladne=`.
+pub const SUBOR_CHLADNEHO: &str = "run/sklenik/chladne";
+
+/// Stupne chladného prehrávania – podiely najvyššieho taktu (dno, začiatok, medzistupeň); nad nimi je normál.
+const PODIELY_STUPNOV: [f64; 3] = [0.4, 0.6, 0.8];
+/// Ktorý z [`PODIELY_STUPNOV`] je začiatok filmu (~60 % najvyššieho taktu – S905X3: 1200 z 1908 MHz).
+const STUPEN_ZACIATKU: usize = 1;
+/// Najviac jadier počas chladného prehrávania (len kde sa jadrá dajú vypnúť – R194).
+pub const JADIER_PRI_FILME: u32 = 2;
+/// Poistka: bez znamenia prehrávača (`FILM verzia=`, `FILM_TEPLO` každých 30 s) dlhšie → normál.
+pub const LEHOTA_ZIVOTA: Duration = Duration::from_secs(75);
+/// Kratší úsek (koniec filmu, prvé sekundy) sa nehodnotí.
+const NAJKRATSI_USEK_S: f64 = 10.0;
+/// Pri pokoji sa strop zníži, keď je teplota vyššia než cieľ − 3 °C.
+const POD_CIELOM_C: f64 = 3.0;
+/// Vyťaženie blízko stropu (% jedného jadra): hlavné vlákno slučky alebo celý proces na povolené jadro.
+const CPU_BLIZKO_STROPU: f64 = 70.0;
+/// Najmenej vynechaných snímok (alebo 0,5 % zobrazených) v úseku bez posunu = zhoršenie.
+const PRAH_VYNECHANYCH: u64 = 3;
+
+/// H86: je ovládač dekodéra hardvérový ([`HW_DEKODERY`])?
+pub fn hw_dekoder(ovladac: &str) -> bool {
+    HW_DEKODERY.contains(&ovladac)
+}
+
+/// H86: stupne chladného prehrávania z dostupných taktov – spomedzi taktov nižších než najvyšší takt najbližší
+/// k 40, 60 a 80 % najvyššieho (pri zhode nižší), bez opakovania. Vráti (stupne vzostupne, index začiatku ~60 %);
+/// `None`, keď nižší takt nie je (takt sa nedá riadiť). S905X3 (100–1908 MHz): 667, **1200**, 1512 MHz; RPi 3 B+
+/// (600, 1400 MHz): **600** MHz.
+pub fn stupne_prehravania(takty_khz: &[u32]) -> Option<(Vec<u32>, usize)> {
+    let mut takty: Vec<u32> = takty_khz.iter().copied().filter(|t| *t > 0).collect();
+    takty.sort_unstable();
+    takty.dedup();
+    let fmax = takty.pop()?;
+    if takty.is_empty() {
+        return None;
+    }
+    let najblizsi = |podiel: f64| -> u32 {
+        let ciel = podiel * fmax as f64;
+        let vzdialenost = |t: u32| (t as f64 - ciel).abs();
+        takty
+            .iter()
+            .copied()
+            .min_by(|a, b| vzdialenost(*a).total_cmp(&vzdialenost(*b)).then(a.cmp(b)))
+            .unwrap_or(fmax)
+    };
+    let vybrane: Vec<u32> = PODIELY_STUPNOV.iter().map(|p| najblizsi(*p)).collect();
+    let zaciatok = vybrane[STUPEN_ZACIATKU];
+    let mut stupne = vybrane;
+    stupne.sort_unstable();
+    stupne.dedup();
+    let i = stupne.iter().position(|t| *t == zaciatok)?;
+    Some((stupne, i))
+}
+
+/// H86: úsek filmu z riadku `FILM_TEPLO cast=usek` (H81, `meranie_filmu`) – rozdiely za ~30 s.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UsekFilmu {
+    pub cas_s: f64,
+    pub posunov: u64,
+    pub zobrazenych: u64,
+    pub vynechanych: u64,
+    pub bez_snimky: u64,
+    pub kolo_najviac_ms: Option<u64>,
+    /// proces prehrávača (všetky vlákna) na jedno jadro
+    pub cpu_pct: Option<f64>,
+    /// hlavné vlákno slučky
+    pub hlavne_pct: Option<f64>,
+}
+
+/// Hodnota poľa `kluc=` v riadku (polia oddelené medzerou).
+fn pole_riadku<'a>(r: &'a str, kluc: &str) -> Option<&'a str> {
+    r.split_whitespace().find_map(|x| x.strip_prefix(kluc)?.strip_prefix('='))
+}
+
+impl UsekFilmu {
+    /// Rozbor riadku (aj s predponou hostiteľa – `TV (A8): TV FILM_TEPLO …`, `film (A6): FILM_TEPLO …`); celok
+    /// filmu (`cast=celok`) nie.
+    pub fn z_riadku(r: &str) -> Option<UsekFilmu> {
+        let r = &r[r.find("FILM_TEPLO cast=usek ")?..];
+        let cislo = |k: &str| pole_riadku(r, k).and_then(|v| v.parse::<u64>().ok());
+        let pct = |k: &str| pole_riadku(r, k).and_then(|v| v.parse::<f64>().ok());
+        Some(UsekFilmu {
+            cas_s: pct("cas_s")?,
+            posunov: cislo("posunov").unwrap_or(0),
+            zobrazenych: cislo("zobrazenych").unwrap_or(0),
+            vynechanych: cislo("vynechanych").unwrap_or(0),
+            bez_snimky: cislo("bez_snimky").unwrap_or(0),
+            kolo_najviac_ms: cislo("kolo_najviac_ms"),
+            cpu_pct: pct("cpu_pct"),
+            hlavne_pct: pct("hlavne_pct"),
+        })
+    }
+}
+
+/// Stav jedného filmu s hardvérovým dekodérom.
+#[derive(Debug, Clone)]
+struct FilmChladu {
+    /// 0..=stupne.len(); `stupne.len()` = normál (bez obmedzenia)
+    uroven: usize,
+    /// najnižšia povolená úroveň – po zhoršení sa zdvihne nad úroveň, kde sa zhoršilo (bez kmitania)
+    dno: usize,
+    perioda_ms: f64,
+    /// posledné znamenie prehrávača
+    zivot: Instant,
+    usekov: u32,
+    /// najmenej obnovení bez snímky za sekundu v pokojných úsekoch bez posunu (pri 50 Hz a 25 snímkach/s je každé
+    /// druhé obnovenie bez novej snímky – to nie je zhoršenie)
+    bez_snimky_zaklad: Option<f64>,
+}
+
+/// H86: **chladné prehrávanie** – počas filmu s hardvérovým dekodérom strážca proaktívne drží strop taktu (~60 %
+/// najvyššieho) a najviac 2 jadrá, nie až keď teplota prekročí cieľ. 02 X96 7. 12.: pri prehrávaní 57–61 °C, film
+/// MKV 5.1 až 64,5 °C (cieľ 55 °C, strop 65 °C), hoci video dekóduje hardvér a procesor má málo práce. Vyťaženie pod
+/// 15 % regulátor považuje za nečinnosť (R110) a výkon neberie (kód); hypotéza: špičky taktu (rozoberanie kontajnera,
+/// zvuk) idú až na najvyšší takt s najvyšším napätím a všetky 4 jadrá unikajú prúd – overí `FILM_TEPLO takt_mhz`.
+///
+/// - **Začiatok:** riadok `FILM verzia=… dekoder=meson-vdec|bcm2835-codec` → stupeň ~60 % ([`stupne_prehravania`]).
+///   Softvérový dekodér režim nepoužíva.
+/// - **Adaptívne** podľa `FILM_TEPLO cast=usek` (každých 30 s): zhoršenie v úseku bez posunu – vynechané snímky,
+///   obnovenia bez snímky nad základom filmu, najdlhšie kolo slučky nad periódu snímky, procesor blízko stropu →
+///   o stupeň vyššie (najviac normál); pri chýbajúcich snímkach sa zdvihne aj dno (na zlú úroveň sa film nevráti);
+///   pokoj a teplota nad cieľom − 3 °C → o stupeň nižšie, ak odhad po znížení (vyťaženie a kolo × pomer taktov)
+///   ostane pod hranicami – bez kmitania.
+/// - **Koniec** (`FILM_VYSLEDOK`, `FILM_CHYBA`), koniec prehrávania u hostiteľa alebo poistka – prehrávač mlčí
+///   [`LEHOTA_ZIVOTA`] → normál.
+///
+/// Čistá logika bez hardvéru: uplatní sa na úroveň regulátora ([`ChladnePrehravanie::obmedz`]) – strop taktu
+/// a jadier a pod ním dno filmu (regulátor by pri vyťažení nad 15 % a teplote nad cieľom film zadusil); v núdzi
+/// pod stropom ([`Regulator::nudza`]) len strop – bezpečnosť regulátora ostáva nad všetkým.
+#[derive(Debug, Clone)]
+pub struct ChladnePrehravanie {
+    /// takty stupňov (kHz), vzostupne; všetky nižšie než najvyšší
+    stupne: Vec<u32>,
+    zaciatok: usize,
+    fmax: u32,
+    jadier: u32,
+    /// jadrá počas chladného prehrávania (všetky, kde sa jadrá nedajú vypnúť)
+    jadier_chlad: u32,
+    film: Option<FilmChladu>,
+}
+
+impl ChladnePrehravanie {
+    /// Z dostupných taktov a počtu jadier; `vypinatelne` = platforma vie vypnúť jadrá (R194). `None`, keď sa takt
+    /// nedá znížiť.
+    pub fn nove(takty_khz: &[u32], jadier: u32, vypinatelne: bool) -> Option<ChladnePrehravanie> {
+        let (stupne, zaciatok) = stupne_prehravania(takty_khz)?;
+        let fmax = takty_khz.iter().copied().max()?;
+        let jadier = jadier.max(1);
+        let jadier_chlad = if vypinatelne { jadier.min(JADIER_PRI_FILME) } else { jadier };
+        Some(ChladnePrehravanie { stupne, zaciatok, fmax, jadier, jadier_chlad, film: None })
+    }
+
+    /// Najvyššia úroveň = normál (bez obmedzenia).
+    pub fn normal(&self) -> usize {
+        self.stupne.len()
+    }
+
+    /// Takty stupňov (kHz) a index začiatku – do denníka pri štarte.
+    pub fn stupne(&self) -> (&[u32], usize, u32) {
+        (&self.stupne, self.zaciatok, self.jadier_chlad)
+    }
+
+    /// Beží chladné prehrávanie (film s hardvérovým dekodérom)?
+    #[cfg(test)]
+    pub fn aktivne(&self) -> bool {
+        self.film.is_some()
+    }
+
+    /// Terajšia úroveň (0 = dno, [`ChladnePrehravanie::normal`] = normál), ak beží.
+    #[cfg(test)]
+    pub fn uroven(&self) -> Option<usize> {
+        self.film.as_ref().map(|f| f.uroven)
+    }
+
+    /// Strop (jadrá, takt kHz) na úrovni; normál = bez obmedzenia.
+    fn strop_urovne(&self, uroven: usize) -> (u32, u32) {
+        match self.stupne.get(uroven) {
+            Some(&t) => (self.jadier_chlad, t),
+            None => (self.jadier, self.fmax),
+        }
+    }
+
+    /// Úroveň regulátora počas filmu: **strop** chladného prehrávania a pod ním **dno** – na chladnom stupni presne
+    /// ten stupeň, pri normáli najvyšší chladný stupeň. Bez filmu nezmenená.
+    ///
+    /// Prečo dno: pri nižšom takte a menej jadrách rastie vyťaženie; nad prahom nečinnosti (15 %, R110) by regulátor
+    /// pri teplote nad cieľom znižoval každé 2 s až po 1 jadro a najnižší takt a späť by išiel až pod cieľ − 4 °C –
+    /// film by sa zadusil, hoci procesor pri hardvérovom dekodéri hreje málo. Teplo pri filme rieši chladné
+    /// prehrávanie samo (pokoj a teplo → nižší stupeň až po dno). `nudza` ([`Regulator::nudza`] – teplota pri
+    /// strope − 3 °C alebo neznáma): bezpečnosť má prednosť – strop chladného prehrávania len znižuje úroveň
+    /// regulátora, dno neplatí.
+    pub fn obmedz(&self, u: Uroven, nudza: bool) -> Uroven {
+        let Some(f) = &self.film else { return u };
+        let (jadra_strop, takt_strop) = self.strop_urovne(f.uroven);
+        let (jadra_dno, takt_dno) =
+            if nudza { (1, 0) } else { self.strop_urovne(f.uroven.min(self.normal().saturating_sub(1))) };
+        let jadra = u.jadra.clamp(jadra_dno.min(jadra_strop), jadra_strop);
+        let takt_khz =
+            if u.takt_khz > 0 { u.takt_khz.clamp(takt_dno.min(takt_strop), takt_strop) } else { 0 };
+        if (jadra, takt_khz) == (u.jadra, u.takt_khz) {
+            return u;
+        }
+        // príkon a výkon rovnako ako v [`urovne`]
+        let f_ = if takt_khz > 0 { takt_khz as f64 / self.fmax as f64 } else { 1.0 };
+        let v = 0.8 + 0.2 * f_;
+        let podiel = jadra as f64 / self.jadier as f64;
+        Uroven { jadra, takt_khz, prikon: podiel * f_ * v * v, vykon: podiel * f_ }
+    }
+
+    /// Text pre prehrávač (`FILM_TEPLO … chladne=`): `<úroveň>/<normál>`; `None` = chladné prehrávanie nebeží.
+    pub fn stav_pre_prehravac(&self) -> Option<String> {
+        self.film.as_ref().map(|f| format!("{}/{}", f.uroven, self.normal()))
+    }
+
+    fn riadok_zmeny(&self, dovod: &str) -> String {
+        let (jadra, takt) = self.strop_urovne(self.film.as_ref().map_or(self.normal(), |f| f.uroven));
+        format!("strážca: chladné prehrávanie – strop {} MHz, jadrá {jadra} ({dovod})", takt / 1000)
+    }
+
+    /// Začiatok filmu s dekodérom `dekoder` (ovládač z riadku `FILM`) a snímkovou frekvenciou. Vráti riadok denníka.
+    pub fn zacni(&mut self, dekoder: &str, fps: Option<f64>, teraz: Instant) -> Option<String> {
+        if !hw_dekoder(dekoder) {
+            // softvérový dekodér potrebuje výkon; zvuk bez videa (`dekoder=-`) nič nemení
+            let mut r = None;
+            if self.film.is_some() {
+                r = self.skonci(&format!("dekodér {dekoder} – normál"));
+            } else if dekoder.starts_with("sw-") {
+                r = Some(format!(
+                    "strážca: chladné prehrávanie sa nepoužije – softvérový dekodér {dekoder} potrebuje výkon"
+                ));
+            }
+            return r;
+        }
+        let perioda_ms = fps.filter(|f| *f > 1.0 && *f < 300.0).map_or(40.0, |f| 1000.0 / f);
+        let predtym = self.film.as_ref().map(|f| f.uroven);
+        self.film = Some(FilmChladu {
+            uroven: self.zaciatok,
+            dno: 0,
+            perioda_ms,
+            zivot: teraz,
+            usekov: 0,
+            bez_snimky_zaklad: None,
+        });
+        (predtym != Some(self.zaciatok)).then(|| {
+            self.riadok_zmeny(&format!(
+                "začiatok filmu, {dekoder}, úroveň {}/{}",
+                self.zaciatok,
+                self.normal()
+            ))
+        })
+    }
+
+    /// Koniec filmu, chyba alebo poistka – normál. Vráti riadok denníka, ak chladné prehrávanie bežalo.
+    pub fn skonci(&mut self, dovod: &str) -> Option<String> {
+        self.film.take()?;
+        Some(self.riadok_zmeny(dovod))
+    }
+
+    /// Poistka v každom kroku strážcu: `prehrava` = hostiteľ prehráva (Domov `PREHRAVANIE 1`, skúška A6). Koniec
+    /// prehrávania alebo prehrávač bez znamenia [`LEHOTA_ZIVOTA`] (zaseknutý, pád bez konca hostiteľa) → normál.
+    pub fn poistka(&mut self, prehrava: bool, teraz: Instant) -> Option<String> {
+        let f = self.film.as_ref()?;
+        if !prehrava {
+            return self.skonci("prehrávanie skončilo – normál");
+        }
+        let ticho = teraz.saturating_duration_since(f.zivot);
+        if ticho > LEHOTA_ZIVOTA {
+            return self.skonci(&format!("prehrávač mlčí {} s – poistka, normál", ticho.as_secs()));
+        }
+        None
+    }
+
+    /// Úsek filmu (`FILM_TEPLO cast=usek`) a teplota teraz: zhoršenie → o stupeň vyššie, pokoj a teplo → nižšie.
+    pub fn usek(
+        &mut self,
+        u: &UsekFilmu,
+        teplota: Option<f64>,
+        profil: Profil,
+        teraz: Instant,
+    ) -> Option<String> {
+        let normal = self.normal();
+        let (jadra_teraz, takt_teraz) = {
+            let f = self.film.as_ref()?;
+            self.strop_urovne(f.uroven)
+        };
+        let f = self.film.as_mut()?;
+        f.zivot = teraz;
+        f.usekov += 1;
+        if u.cas_s < NAJKRATSI_USEK_S || u.posunov > 0 {
+            // pretáčanie zahadzuje snímky a predlžuje kolá – úsek sa nehodnotí
+            return None;
+        }
+        let mut zhorsenie: Vec<String> = Vec::new();
+        let prah = PRAH_VYNECHANYCH.max(u.zobrazenych / 200);
+        if u.vynechanych >= prah {
+            zhorsenie.push(format!("vynechaných {}", u.vynechanych));
+        }
+        if let Some(z) = f.bez_snimky_zaklad
+            && u.bez_snimky as f64 > z * u.cas_s + prah as f64
+        {
+            zhorsenie.push(format!("bez snímky {} (základ {:.0})", u.bez_snimky, z * u.cas_s));
+        }
+        // snímky chýbali – úroveň, kde sa to stalo, je pre tento film zlá (dno sa zdvihne); kolo a vyťaženie stráži
+        // pri znižovaní odhad (× pomer taktov), preto po nich dno ostáva (OSD po klávese nezdvihne strop na celý film)
+        let snimky_chybali = !zhorsenie.is_empty();
+        // prvý úsek obsahuje rozbeh (prvé snímky, nastavenie obrazovky) – najdlhšie kolo sa hodnotí až potom
+        if f.usekov > 1
+            && let Some(k) = u.kolo_najviac_ms
+            && k as f64 > f.perioda_ms
+        {
+            zhorsenie.push(format!("najdlhšie kolo {k} ms > snímka {:.0} ms", f.perioda_ms));
+        }
+        let strop_procesu = CPU_BLIZKO_STROPU * jadra_teraz as f64;
+        if u.hlavne_pct.is_some_and(|p| p >= CPU_BLIZKO_STROPU)
+            || u.cpu_pct.is_some_and(|p| p >= strop_procesu)
+        {
+            zhorsenie.push(format!(
+                "procesor {}/{} %",
+                u.cpu_pct.map_or("-".into(), |p| format!("{p:.0}")),
+                u.hlavne_pct.map_or("-".into(), |p| format!("{p:.0}"))
+            ));
+        }
+        if !zhorsenie.is_empty() {
+            if f.uroven >= normal {
+                return None;
+            }
+            f.uroven += 1;
+            if snimky_chybali {
+                f.dno = f.dno.max(f.uroven);
+            }
+            let uroven = f.uroven;
+            return Some(
+                self.riadok_zmeny(&format!("zhoršenie: {}, úroveň {uroven}/{normal}", zhorsenie.join(", "))),
+            );
+        }
+        let za_s = u.bez_snimky as f64 / u.cas_s;
+        f.bez_snimky_zaklad = Some(f.bez_snimky_zaklad.map_or(za_s, |z| z.min(za_s)));
+        let t = teplota?;
+        if t <= profil.ciel - POD_CIELOM_C || f.uroven <= f.dno {
+            return None;
+        }
+        // odhad po znížení: vyťaženie a najdlhšie kolo rastú s pomerom taktov (a pri menej jadrách proces na jadro)
+        let nizsia = f.uroven - 1;
+        let (jadra_nizsie, takt_nizsi) = match self.stupne.get(nizsia) {
+            Some(&t) => (self.jadier_chlad, t),
+            None => (self.jadier, self.fmax),
+        };
+        let pomer = takt_teraz as f64 / takt_nizsi.max(1) as f64;
+        let vydrzi = u.hlavne_pct.is_none_or(|p| p * pomer < CPU_BLIZKO_STROPU)
+            && u.cpu_pct.is_none_or(|p| p * pomer < CPU_BLIZKO_STROPU * jadra_nizsie as f64)
+            && u.kolo_najviac_ms.is_none_or(|k| f.usekov <= 1 || k as f64 * pomer <= f.perioda_ms);
+        if !vydrzi {
+            return None;
+        }
+        f.uroven = nizsia;
+        Some(self.riadok_zmeny(&format!(
+            "pokoj, {t:.1} °C nad cieľom − {POD_CIELOM_C:.0} °C, úroveň {nizsia}/{normal}"
+        )))
+    }
+
+    /// Riadok prehrávača od hostiteľa (Domov `TV (A8): TV FILM …`, skúška `film (A6): FILM …`): začiatok filmu,
+    /// úsek `FILM_TEPLO`, koniec alebo chyba. Vráti riadok denníka pri zmene.
+    pub fn riadok(
+        &mut self,
+        r: &str,
+        teplota: Option<f64>,
+        profil: Profil,
+        teraz: Instant,
+    ) -> Option<String> {
+        if let Some(i) = r.find("FILM verzia=") {
+            let film = &r[i..];
+            let dekoder = pole_riadku(film, "dekoder").unwrap_or("-");
+            let fps = pole_riadku(film, "fps").and_then(|f| f.parse::<f64>().ok());
+            self.zacni(dekoder, fps, teraz)
+        } else if r.contains("FILM_TEPLO cast=usek ") {
+            let u = UsekFilmu::z_riadku(r)?;
+            self.usek(&u, teplota, profil, teraz)
+        } else if r.contains("FILM_VYSLEDOK ") {
+            self.skonci("koniec filmu – normál")
+        } else if r.contains("FILM_CHYBA") {
+            self.skonci("chyba prehrávača – normál")
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -464,6 +890,25 @@ mod skusky {
         }
         assert!(r.index() < r.pocet_urovni() - 1);
         r.nastav_naplno(false);
+    }
+
+    #[test]
+    fn h86_nudza_pod_stropom() {
+        let mut r = Regulator::novy(urovne(&[1_000_000, 1_908_000], 4), Profil { ciel: 55.0, strop: 65.0 });
+        assert!(r.nudza(), "teplota ešte neznáma");
+        r.krok_s_vytazenim(58.0, 1.0, Some(0.1));
+        assert!(!r.nudza());
+        r.krok_s_vytazenim(58.0, 1.0, Some(0.1));
+        assert!(!r.nudza(), "nad cieľom, ale ďaleko od stropu");
+        // rýchly rast 58 → 60 °C (predpoveď o 30 s nad 62 °C) ešte nie je núdza – regulátor sám znižuje po krokoch
+        r.krok_s_vytazenim(60.0, 1.0, Some(0.1));
+        assert!(!r.nudza());
+        // bezpečný režim bez snímača (KLÍČ: krok so stropom + 5 °C)
+        r.krok(70.0, 1.0);
+        assert!(r.nudza());
+        let mut r = Regulator::novy(urovne(&[1_000_000, 1_908_000], 4), Profil { ciel: 55.0, strop: 65.0 });
+        r.krok_s_vytazenim(62.0, 1.0, Some(0.1));
+        assert!(r.nudza(), "strop − 3 °C");
     }
 
     #[test]
@@ -751,5 +1196,363 @@ mod skusky {
         r2.nastav_parkovanie(false);
         // vráti sa na úroveň pred zaparkovaním (v pokoji ju strážca medzitým zvyšoval)
         assert!(r2.index() >= p && r2.index() > 0);
+    }
+}
+
+/// H86: skúšky chladného prehrávania nad simulovanými riadkami prehrávača a vzorovými súbormi sysfs.
+#[cfg(test)]
+mod skusky_prehravania {
+    use super::*;
+
+    /// Takty S905X3 (X96 Max Plus, Odroid C4) – `scaling_available_frequencies`.
+    const S905X3: [u32; 12] = [
+        100_000, 250_000, 500_000, 667_000, 1_000_000, 1_200_000, 1_398_000, 1_512_000, 1_608_000, 1_704_000,
+        1_800_000, 1_908_000,
+    ];
+    const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
+
+    fn x96() -> ChladnePrehravanie {
+        ChladnePrehravanie::nove(&S905X3, 4, true).expect("takt sa dá znížiť")
+    }
+
+    fn plna() -> Uroven {
+        *urovne(&S905X3, 4).last().unwrap()
+    }
+
+    /// Riadok `FILM_TEPLO cast=usek` v tvare H81 (`meranie_filmu`) s predponou Domova.
+    fn teplo(posunov: u64, vynechanych: u64, bez_snimky: u64, kolo_ms: u64, cpu: u64, hlavne: u64) -> String {
+        format!(
+            "TV (A8): TV FILM_TEPLO cast=usek cas_s=30 teplota=57.0-58.5 takt_mhz=667/900/1200 strop_mhz=1200/1908 \
+             jadier=2/4 strazca=ano cpu_pct={cpu} hlavne_pct={hlavne} system_pct=12 cpu_ms=3000/600 demux_ms=200 \
+             demux_najviac_ms=3 bez_udajov=0 dekod_zvuku_ms=900 zmiesanie_ms=40 blokov_zvuku=900 kol=4000 \
+             praca_ms=2500 kolo_najviac_ms={kolo_ms} osd_ms=0 osd_najviac_ms=0 posunov={posunov} dekodovanych=719 \
+             zobrazenych=719 vynechanych={vynechanych} bez_snimky={bez_snimky} zahodenych=0 zahodenych_posun=0 \
+             zahodenych_plna=0 zahodenych_dvojitych=0 zahodenych_neznamych=0 zahodenych_brana=0 chladne=1/3"
+        )
+    }
+
+    const FILM_HW: &str = "TV (A8): TV FILM verzia=1 subor=s3 kontajner=mkv tok=H264 video=1920x1080 fps=23.976 \
+        dekoder=meson-vdec rezim=1920x1080@23.976 ciel=0,0,1920x1080 monotonne=ano zvuk=ac3";
+
+    #[test]
+    fn stupne_z_dostupnych_taktov() {
+        // ~60 % z 1908 MHz = 1145 MHz → najbližší nižší takt čipu 1200 MHz (zadanie: ~1,2 GHz pri S905X3)
+        assert_eq!(stupne_prehravania(&S905X3), Some((vec![667_000, 1_200_000, 1_512_000], 1)));
+        // RPi 3 B+: len 600 a 1400 MHz → jediný stupeň 600 MHz
+        assert_eq!(stupne_prehravania(&[600_000, 1_400_000]), Some((vec![600_000], 0)));
+        // RPi 4 (600–1500 MHz po 100)
+        let rpi4: Vec<u32> = (6..=15).map(|x| x * 100_000).collect();
+        assert_eq!(stupne_prehravania(&rpi4), Some((vec![600_000, 900_000, 1_200_000], 1)));
+        // takt sa nedá znížiť
+        assert_eq!(stupne_prehravania(&[1_500_000]), None);
+        assert_eq!(stupne_prehravania(&[]), None);
+        assert!(ChladnePrehravanie::nove(&[0, 1_200_000], 4, true).is_none());
+    }
+
+    #[test]
+    fn takty_zo_vzorovych_suborov_sysfs() {
+        let k = std::env::temp_dir().join(format!("h86-politika-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&k);
+        std::fs::create_dir_all(&k).unwrap();
+        // bez súborov – takt sa nedá riadiť
+        assert!(takty_politiky(&k).is_empty());
+        // len najnižší a najvyšší takt (cpufreq bez tabuľky)
+        std::fs::write(k.join("cpuinfo_min_freq"), "100000\n").unwrap();
+        std::fs::write(k.join("cpuinfo_max_freq"), "1908000\n").unwrap();
+        assert_eq!(takty_politiky(&k), vec![100_000, 1_908_000]);
+        // tabuľka X96 (medzera na konci riadku ako v jadre)
+        std::fs::write(
+            k.join("scaling_available_frequencies"),
+            "100000 250000 500000 667000 1000000 1200000 1398000 1512000 1608000 1704000 1800000 1908000 \n",
+        )
+        .unwrap();
+        let t = takty_politiky(&k);
+        assert_eq!(t, S905X3.to_vec());
+        let c = ChladnePrehravanie::nove(&t, 4, true).unwrap();
+        assert_eq!(c.stupne(), (&[667_000, 1_200_000, 1_512_000][..], 1, 2));
+        let _ = std::fs::remove_dir_all(&k);
+    }
+
+    #[test]
+    fn hw_dekoder_zacne_chladne_prehravanie_a_obmedzi_regulator() {
+        let mut c = x96();
+        let t0 = Instant::now();
+        assert!(!c.aktivne());
+        assert_eq!(c.obmedz(plna(), false), plna(), "bez filmu bez obmedzenia");
+        let r = c.riadok(FILM_HW, Some(56.0), X96, t0).expect("riadok denníka");
+        assert_eq!(
+            r,
+            "strážca: chladné prehrávanie – strop 1200 MHz, jadrá 2 (začiatok filmu, meson-vdec, úroveň 1/3)"
+        );
+        assert_eq!(c.stav_pre_prehravac().as_deref(), Some("1/3"));
+        let u = c.obmedz(plna(), false);
+        assert_eq!((u.jadra, u.takt_khz), (2, 1_200_000));
+        assert!(u.prikon < 0.3 && u.vykon < plna().vykon);
+        // regulátor nižšie (nad cieľom pri vyťažení nad 15 %) – dno chladného prehrávania drží stupeň filmu
+        let nizka = Uroven { jadra: 1, takt_khz: 500_000, prikon: 0.05, vykon: 0.07 };
+        let u = c.obmedz(nizka, false);
+        assert_eq!((u.jadra, u.takt_khz), (2, 1_200_000));
+        // núdza pod stropom – bezpečnosť má prednosť, len zníženie
+        assert_eq!(c.obmedz(nizka, true), nizka);
+        let u = c.obmedz(plna(), true);
+        assert_eq!((u.jadra, u.takt_khz), (2, 1_200_000));
+        // Raspberry Pi 3: jadrá sa vypnúť nedajú (R194) – len takt
+        let mut rpi3 = ChladnePrehravanie::nove(&[600_000, 1_400_000], 4, false).unwrap();
+        rpi3.zacni("bcm2835-codec", Some(25.0), t0);
+        let u = rpi3.obmedz(*urovne(&[600_000, 1_400_000], 4).last().unwrap(), false);
+        assert_eq!((u.jadra, u.takt_khz), (4, 600_000));
+    }
+
+    #[test]
+    fn regulator_nad_cielom_film_nezadusi_nudza_ma_prednost() {
+        // X96 pri 58 °C (nad cieľom 55 °C), vyťaženie pri 1200 MHz a 2 jadrách 30 % (nad prahom nečinnosti 15 %):
+        // regulátor sám znižuje každé 2 s až po najnižšiu úroveň – film drží dno chladného prehrávania
+        let mut r = Regulator::novy(urovne(&S905X3, 4), X96);
+        let mut c = x96();
+        let t0 = Instant::now();
+        c.riadok(FILM_HW, Some(58.0), X96, t0);
+        let mut vystup = plna();
+        for _ in 0..120 {
+            let u = r.krok_s_vytazenim(58.0, 1.0, Some(0.3));
+            vystup = c.obmedz(u, r.nudza());
+        }
+        assert_eq!(r.index(), 0, "regulátor sám na najnižšej úrovni");
+        assert_eq!((vystup.jadra, vystup.takt_khz), (2, 1_200_000), "film na stupni chladného prehrávania");
+        // núdza pod stropom (62 °C) – najnižšia úroveň regulátora
+        let u = r.krok_s_vytazenim(62.0, 1.0, Some(0.3));
+        assert!(r.nudza());
+        assert_eq!(c.obmedz(u, r.nudza()), r.uroven());
+        // koniec filmu – regulátor sám
+        c.riadok("TV (A8): TV FILM_VYSLEDOK cas_s=125.0 stav=ok", Some(62.0), X96, t0);
+        let u = r.krok_s_vytazenim(58.0, 1.0, Some(0.3));
+        assert_eq!(c.obmedz(u, r.nudza()), u);
+    }
+
+    #[test]
+    fn softverovy_dekoder_bez_zmeny() {
+        let mut c = x96();
+        let t0 = Instant::now();
+        let sw = FILM_HW.replace("dekoder=meson-vdec", "dekoder=sw-hevc vlakien=4");
+        let r = c.riadok(&sw, Some(60.0), X96, t0).unwrap();
+        assert!(r.contains("nepoužije") && r.contains("sw-hevc"), "{r}");
+        assert!(!c.aktivne());
+        assert_eq!(c.obmedz(plna(), false), plna());
+        // úseky ani koniec nič nemenia
+        assert_eq!(c.riadok(&teplo(0, 50, 0, 90, 99, 95), Some(60.0), X96, t0), None);
+        assert_eq!(c.riadok("TV (A8): TV FILM_VYSLEDOK cas_s=30.0 stav=ok", Some(60.0), X96, t0), None);
+        // softvérový dekodér počas chladného prehrávania (ďalšia stanica) → normál
+        c.riadok(FILM_HW, Some(56.0), X96, t0);
+        let r = c.riadok(&sw, Some(56.0), X96, t0).unwrap();
+        assert!(r.contains("strop 1908 MHz, jadrá 4") && r.contains("sw-hevc"), "{r}");
+        assert_eq!(c.obmedz(plna(), false), plna());
+        // zvuk bez videa – nič
+        let radio = FILM_HW.replace("dekoder=meson-vdec", "dekoder=-");
+        assert_eq!(c.riadok(&radio, Some(56.0), X96, t0), None);
+        assert!(!c.aktivne());
+    }
+
+    #[test]
+    fn zhorsenie_o_stupen_vyssie_najviac_normal() {
+        let mut c = x96();
+        let t0 = Instant::now();
+        c.riadok(FILM_HW, Some(56.0), X96, t0);
+        // vynechané snímky v úseku bez posunu → 1512 MHz
+        let r = c.riadok(&teplo(0, 12, 0, 8, 25, 18), Some(58.0), X96, t0).unwrap();
+        assert!(
+            r.starts_with(
+                "strážca: chladné prehrávanie – strop 1512 MHz, jadrá 2 (zhoršenie: vynechaných 12"
+            ),
+            "{r}"
+        );
+        assert_eq!(c.uroven(), Some(2));
+        // procesor blízko stropu (hlavné vlákno) → normál
+        let r = c.riadok(&teplo(0, 0, 0, 8, 90, 75), Some(58.0), X96, t0).unwrap();
+        assert!(r.contains("strop 1908 MHz, jadrá 4") && r.contains("procesor 90/75 %"), "{r}");
+        assert_eq!(c.uroven(), Some(c.normal()));
+        assert_eq!(c.obmedz(plna(), false), plna(), "normál = bez stropu");
+        // pri normáli regulátor voľne medzi najvyšším chladným stupňom (dno) a plným výkonom
+        let stredna = Uroven { jadra: 4, takt_khz: 1_608_000, prikon: 0.8, vykon: 0.84 };
+        assert_eq!(c.obmedz(stredna, false), stredna);
+        let u = c.obmedz(Uroven { jadra: 1, takt_khz: 100_000, prikon: 0.01, vykon: 0.01 }, false);
+        assert_eq!((u.jadra, u.takt_khz), (2, 1_512_000));
+        // ďalšie zhoršenie – vyššie už nie je
+        assert_eq!(c.riadok(&teplo(0, 30, 0, 8, 90, 75), Some(58.0), X96, t0), None);
+        // pokoj a teplo pri normáli: hlavné vlákno 60 % × 1908/1512 = 76 % – odhad zníženie nedovolí
+        assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 70, 60), Some(60.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(c.normal()));
+        // keby procesor zľahčil (iná scéna), späť na 1512 MHz – nižšie nie: tam chýbali snímky (dno)
+        assert!(c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(60.0), X96, t0).is_some());
+        assert_eq!(c.uroven(), Some(2));
+        assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(60.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(2));
+    }
+
+    #[test]
+    fn najdlhsie_kolo_a_bez_snimky_nad_zakladom() {
+        let mut c = x96();
+        let t0 = Instant::now();
+        c.riadok(FILM_HW, Some(50.0), X96, t0);
+        // prvý úsek (rozbeh): dlhé kolo sa nehodnotí; bez snímky 360 (50 Hz pri 25 snímkach/s) = základ
+        assert_eq!(c.riadok(&teplo(0, 0, 360, 120, 20, 15), Some(50.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(1));
+        // to isté bez snímky – nie zhoršenie
+        assert_eq!(c.riadok(&teplo(0, 0, 362, 10, 20, 15), Some(50.0), X96, t0), None);
+        // kolo 55 ms > snímka 41,7 ms (23,976 snímok/s) → vyššie
+        let r = c.riadok(&teplo(0, 0, 361, 55, 20, 15), Some(50.0), X96, t0).unwrap();
+        assert!(r.contains("najdlhšie kolo 55 ms > snímka 42 ms"), "{r}");
+        assert_eq!(c.uroven(), Some(2));
+        // obnovenia bez snímky nad základom → normál
+        let r = c.riadok(&teplo(0, 0, 420, 10, 20, 15), Some(50.0), X96, t0).unwrap();
+        assert!(r.contains("bez snímky 420 (základ 360)"), "{r}");
+        assert_eq!(c.uroven(), Some(3));
+    }
+
+    #[test]
+    fn dlhe_kolo_bez_chybajucich_snimok_dno_nezdvihne() {
+        let mut c = x96();
+        let t0 = Instant::now();
+        c.riadok(FILM_HW, Some(50.0), X96, t0);
+        c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(50.0), X96, t0);
+        // jedno dlhé kolo (OSD po klávese) → vyššie
+        assert!(c.riadok(&teplo(0, 0, 0, 60, 22, 16), Some(56.0), X96, t0).is_some());
+        assert_eq!(c.uroven(), Some(2));
+        // pokoj a teplo – späť (snímky nechýbali, odhad vydrží: kolo 8 ms × 1,26)
+        let r = c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(56.0), X96, t0).unwrap();
+        assert!(r.contains("strop 1200 MHz") && r.contains("pokoj"), "{r}");
+        assert_eq!(c.uroven(), Some(1));
+        // procesor blízko stropu → vyššie; v pokoji odhad (60 % × 1512/1200 = 76 %) zníženie nedovolí
+        assert!(c.riadok(&teplo(0, 0, 0, 8, 80, 72), Some(56.0), X96, t0).is_some());
+        assert_eq!(c.uroven(), Some(2));
+        assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 70, 60), Some(58.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(2));
+    }
+
+    #[test]
+    fn posun_v_useku_sa_nehodnoti() {
+        let mut c = x96();
+        let t0 = Instant::now();
+        c.riadok(FILM_HW, Some(58.0), X96, t0);
+        // pretáčanie: vynechané aj dlhé kolá – nie zhoršenie, ani pokoj
+        assert_eq!(c.riadok(&teplo(2, 40, 500, 300, 60, 50), Some(58.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(1));
+    }
+
+    #[test]
+    fn pokoj_a_teplo_o_stupen_nizsie_pokoj_a_chlad_bez_zmeny() {
+        let mut c = x96();
+        let t0 = Instant::now();
+        c.riadok(FILM_HW, Some(50.0), X96, t0);
+        // pokoj, 51 °C (pod cieľom − 3 °C) – bez zmeny
+        assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(51.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(1));
+        // pokoj, 53 °C → 667 MHz (odhad: hlavné 15 % × 1,8 = 27 % – vydrží)
+        let r = c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(53.0), X96, t0).unwrap();
+        assert_eq!(
+            r,
+            "strážca: chladné prehrávanie – strop 667 MHz, jadrá 2 (pokoj, 53.0 °C nad cieľom − 3 °C, úroveň 0/3)"
+        );
+        assert_eq!(c.stav_pre_prehravac().as_deref(), Some("0/3"));
+        // na dne ostáva
+        assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(58.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(0));
+        let u = c.obmedz(plna(), false);
+        assert_eq!((u.jadra, u.takt_khz), (2, 667_000));
+    }
+
+    #[test]
+    fn pokoj_ale_po_znizeni_by_procesor_nestacil() {
+        let mut c = x96();
+        let t0 = Instant::now();
+        c.riadok(FILM_HW, Some(50.0), X96, t0);
+        // hlavné vlákno 45 % pri 1200 MHz → pri 667 MHz ~81 % (nad 70 %) – nezníži, hoci je teplo
+        assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 60, 45), Some(60.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(1));
+        // najdlhšie kolo 30 ms × 1,8 = 54 ms > snímka 41,7 ms – tiež nie
+        assert_eq!(c.riadok(&teplo(0, 0, 0, 30, 20, 15), Some(60.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(1));
+    }
+
+    #[test]
+    fn zhorsenie_na_dne_zdvihne_dno_bez_kmitania() {
+        let mut c = x96();
+        let t0 = Instant::now();
+        c.riadok(FILM_HW, Some(50.0), X96, t0);
+        c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(58.0), X96, t0);
+        assert_eq!(c.uroven(), Some(0));
+        // na 667 MHz sa zhoršilo → 1200 MHz a dno 1
+        assert!(c.riadok(&teplo(0, 9, 0, 8, 30, 25), Some(58.0), X96, t0).is_some());
+        assert_eq!(c.uroven(), Some(1));
+        // pokoj a teplo – späť na 667 MHz už nie (v tomto filme)
+        for _ in 0..5 {
+            assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(60.0), X96, t0), None);
+        }
+        assert_eq!(c.uroven(), Some(1));
+        // ďalší film začína odznova
+        c.riadok("TV (A8): TV FILM_VYSLEDOK cas_s=600.0 stav=ok", Some(58.0), X96, t0);
+        c.riadok(FILM_HW, Some(58.0), X96, t0);
+        c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(58.0), X96, t0);
+        assert_eq!(c.uroven(), Some(0));
+    }
+
+    #[test]
+    fn koniec_filmu_chyba_a_poistka_normal() {
+        let t0 = Instant::now();
+        // koniec filmu
+        let mut c = x96();
+        c.riadok(FILM_HW, Some(56.0), X96, t0);
+        let r = c.riadok("TV (A8): TV FILM_VYSLEDOK cas_s=1800.0 stav=ok", Some(56.0), X96, t0).unwrap();
+        assert_eq!(r, "strážca: chladné prehrávanie – strop 1908 MHz, jadrá 4 (koniec filmu – normál)");
+        assert!(!c.aktivne() && c.stav_pre_prehravac().is_none());
+        assert_eq!(c.obmedz(plna(), false), plna());
+        // chyba prehrávača (skúška A6)
+        c.riadok(&FILM_HW.replace("TV (A8): TV ", "film (A6): "), Some(56.0), X96, t0);
+        assert!(c.aktivne());
+        let r =
+            c.riadok("film (A6): FILM_CHYBA dekodér: Invalid argument (os error 22)", None, X96, t0).unwrap();
+        assert!(r.contains("chyba prehrávača"), "{r}");
+        assert_eq!(c.obmedz(plna(), false), plna());
+        // hostiteľ už neprehráva (Domov `PREHRAVANIE 0`, pád Domova)
+        c.riadok(FILM_HW, Some(56.0), X96, t0);
+        assert_eq!(c.poistka(true, t0 + Duration::from_secs(10)), None);
+        let r = c.poistka(false, t0 + Duration::from_secs(11)).unwrap();
+        assert!(r.contains("prehrávanie skončilo"), "{r}");
+        assert_eq!(c.obmedz(plna(), false), plna());
+        // prehrávač mlčí (zaseknutý, pád bez konca hostiteľa): úsek každých 30 s drží režim, ticho 75 s → normál
+        c.riadok(FILM_HW, Some(56.0), X96, t0);
+        c.usek(
+            &UsekFilmu::z_riadku(&teplo(0, 0, 0, 8, 20, 15)).unwrap(),
+            Some(54.0),
+            X96,
+            t0 + Duration::from_secs(30),
+        );
+        assert_eq!(c.poistka(true, t0 + Duration::from_secs(100)), None);
+        let r = c.poistka(true, t0 + Duration::from_secs(106)).unwrap();
+        assert!(r.contains("prehrávač mlčí 76 s"), "{r}");
+        assert!(!c.aktivne());
+        // bez filmu poistka nič nehlási
+        assert_eq!(c.poistka(false, t0), None);
+    }
+
+    #[test]
+    fn rozbor_useku_z_riadku() {
+        let u = UsekFilmu::z_riadku(&teplo(1, 2, 3, 44, 55, 33)).unwrap();
+        assert_eq!(
+            u,
+            UsekFilmu {
+                cas_s: 30.0,
+                posunov: 1,
+                zobrazenych: 719,
+                vynechanych: 2,
+                bez_snimky: 3,
+                kolo_najviac_ms: Some(44),
+                cpu_pct: Some(55.0),
+                hlavne_pct: Some(33.0),
+            }
+        );
+        // celok filmu nie; pomlčky (bez /proc) = nevedno
+        assert!(UsekFilmu::z_riadku(&teplo(0, 0, 0, 1, 1, 1).replace("cast=usek", "cast=celok")).is_none());
+        let p = UsekFilmu::z_riadku("FILM_TEPLO cast=usek cas_s=30 cpu_pct=- hlavne_pct=- kolo_najviac_ms=0")
+            .unwrap();
+        assert_eq!((p.cpu_pct, p.hlavne_pct, p.kolo_najviac_ms), (None, None, Some(0)));
     }
 }
