@@ -5,13 +5,14 @@
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::net::IpAddr;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use orchidea_media::json::Json;
 use orchidea_siet::http::{self, Hlavicka, Metoda, Url};
 use orchidea_siet::tls::Overovac;
 
 use crate::chyba::Chyba;
+use crate::obrazky::{STANDARDNE_SIRKY, SirkyServera, povolene_sirky, sirka_na_skusku};
 use crate::schopnosti::Schopnosti;
 use crate::tokeny::UlozenieTokenov;
 use crate::typy::{
@@ -41,6 +42,82 @@ const PRVY_ODKLAD: Duration = Duration::from_secs(5);
 const NAJDLHSI_ODKLAD: Duration = Duration::from_secs(300);
 /// Najdlhší odklad podľa `Retry-After` servera.
 const NAJDLHSI_RETRY_AFTER: Duration = Duration::from_secs(3600);
+/// **H93:** prístupový token sa obnoví vopred, keď do konca jeho platnosti ostáva menej ako toto (najviac však
+/// štvrtina celej platnosti – krátko platný token sa neobnovuje pri každej požiadavke).
+pub const REZERVA_OBNOVY: Duration = Duration::from_secs(60);
+/// H93: hodiny skoršie ako 1. 11. 2026 0:00 UTC nie sú nastavené (krabička bez času zo siete) – podľa nich sa
+/// platnosť tokenu neposudzuje.
+const NAJSKORSIE_HODINY_S: u64 = 1_793_491_200;
+
+/// H93: hodiny pre platnosť tokenu (čas zo siete; `None` = čas ešte nie je známy).
+pub type Hodiny = Box<dyn Fn() -> Option<SystemTime> + Send>;
+
+/// **H93:** časy z prístupového tokenu JWT (RFC 7519 4.1.4 `exp`, 4.1.6 `iat` – s od 1. 1. 1970). Rozoberie sa len
+/// telo tokenu (JWS compact, RFC 7515 7.1: `hlavička.telo.podpis`, base64url bez výplne – RFC 4648 5) **bez
+/// overenia podpisu** – len na odhad, kedy token prestane platiť (o platnosti rozhoduje vždy server). Nepriehľadný
+/// token (nie JWT) → `None`.
+pub fn casy_jwt(token: &str) -> Option<(Option<u64>, Option<u64>)> {
+    let mut casti = token.split('.');
+    let (_, telo, _) = (casti.next()?, casti.next()?, casti.next()?);
+    // base64url: bez `+` a `/`; výplň `=` sa toleruje (doplní sa nanovo)
+    let telo = telo.trim_end_matches('=');
+    if casti.next().is_some() || telo.is_empty() || telo.len() > 8192 || telo.contains(['+', '/', '=']) {
+        return None;
+    }
+    let mut b64: String = telo
+        .chars()
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            c => c,
+        })
+        .collect();
+    while !b64.len().is_multiple_of(4) {
+        b64.push('=');
+    }
+    let j = orchidea_media::json::rozober(&orchidea_siet::korene::z_base64(&b64)?).ok()?;
+    let cas = |k: &str| {
+        let x = j.kluc(k)?;
+        x.cele().or_else(|| x.desatinne().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as u64))
+    };
+    matches!(j, Json::Objekt(_)).then(|| (cas("exp"), cas("iat")))
+}
+
+/// **H93:** koľko ešte platí prístupový token a celá jeho platnosť (na rezervu); `None` = nevie sa (súčasné
+/// správanie – obnova až po odpovedi 401).
+/// - `prijate` = token prišiel v tomto behu: (čas od prijatia, hodiny pri prijatí) – platnosť podľa monotónnych
+///   hodín: `expires_in`, inak `exp − iat`, inak `exp −` hodiny pri prijatí (zlé hodiny tu nevadia),
+/// - token z úložiska (po štarte) → len `exp` z JWT voči hodinám `teraz` (s od 1. 1. 1970; čas pred
+///   novembrom 2026 = hodiny nie sú nastavené → `None`). Hodiny napred dajú najviac jednu obnovu navyše – nový
+///   token už ide podľa monotónnych hodín.
+pub fn platnost_tokenu(
+    t: &Tokeny,
+    prijate: Option<(Duration, Option<u64>)>,
+    teraz: Option<u64>,
+) -> Option<(Duration, Option<Duration>)> {
+    let (exp, iat) = casy_jwt(&t.pristupovy).unwrap_or((None, None));
+    let cela = t.plati_s.or_else(|| exp?.checked_sub(iat?)).filter(|&s| s > 0).map(Duration::from_secs);
+    let nastavene = |s: Option<u64>| s.filter(|&s| s >= NAJSKORSIE_HODINY_S);
+    match prijate {
+        Some((od, _)) if cela.is_some() => Some((cela?.saturating_sub(od), cela)),
+        Some((od, pri_prijati)) => {
+            let zvysok = exp?.checked_sub(nastavene(pri_prijati)?).filter(|&s| s > 0)?;
+            Some((Duration::from_secs(zvysok).saturating_sub(od), Some(Duration::from_secs(zvysok))))
+        }
+        None => Some((Duration::from_secs(exp?.saturating_sub(nastavene(teraz)?)), cela)),
+    }
+}
+
+/// H93: obnoviť vopred – do konca platnosti ostáva menej ako [`REZERVA_OBNOVY`] (najviac štvrtina celej platnosti).
+pub fn obnovit_vopred(zostava: Duration, cela: Option<Duration>) -> bool {
+    let rezerva = cela.map_or(REZERVA_OBNOVY, |c| REZERVA_OBNOVY.min(c / 4));
+    zostava <= rezerva
+}
+
+/// H93: s od 1. 1. 1970 z hodín.
+fn sekundy(t: Option<SystemTime>) -> Option<u64> {
+    t?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
 
 /// Odpoveď servera: hlavička a telo na čítanie prúdom.
 pub struct Odpoved {
@@ -303,6 +380,12 @@ pub type TeloSEtag = (Vec<u8>, Option<String>);
 ///   neznámy: nikdy sa nepošle znova (ani po páde programu – značka), tokeny sa zabudnú a treba nové párovanie
 ///   ([`Chyba::Odhlasene`]) – radšej to ako odhlásenie celého zariadenia serverom,
 /// - server token odmietol (4xx, napr. 401 `refresh_token_reused`) → tokeny sa zabudnú.
+///
+/// **H93 – obnova vopred:** keď sa dá zistiť, dokedy prístupový token platí ([`platnost_tokenu`] – `expires_in`
+/// alebo `exp` z tela JWT), obnoví sa ešte pred požiadavkou, ak do konca ostáva menej ako [`REZERVA_OBNOVY`]
+/// (alebo je už po platnosti – predohrev po dlhej pauze) – bez zbytočnej odpovede 401, druhého spojenia
+/// a zopakovania. Tie isté pravidlá obnovy ako vyššie; keď obnova vopred nejde (sieť, odklad), požiadavka ide so
+/// starým tokenom (a pri 401 už bez druhej obnovy). Bez času platnosti ako doteraz.
 pub struct Klient {
     zaklad: Url,
     /// predpona rozhrania (predvolená [`PREDPONA`])
@@ -324,6 +407,12 @@ pub struct Klient {
     odklad_obnovy: Option<Instant>,
     /// odklad po ďalšej odpovedi 429 alebo 5xx bez `Retry-After`
     dalsi_odklad: Duration,
+    /// H93: súčasné tokeny prišli v tomto behu – kedy a hodiny vtedy (s od 1. 1. 1970); `None` = z úložiska
+    prijate: Option<(Instant, Option<u64>)>,
+    /// H93: hodiny pre platnosť tokenu z úložiska (predvolené systémové)
+    hodiny: Hodiny,
+    /// H93: posledná obnova vopred – koľko token ešte platil (pre záznam volajúceho, [`Klient::obnova_vopred`])
+    vopred: Option<Duration>,
 }
 
 impl std::fmt::Debug for Klient {
@@ -360,7 +449,28 @@ impl Klient {
             cakajuce: None,
             odklad_obnovy: None,
             dalsi_odklad: PRVY_ODKLAD,
+            prijate: None,
+            hodiny: Box::new(|| Some(SystemTime::now())),
+            vopred: None,
         })
+    }
+
+    /// H93: hodiny pre platnosť tokenu z úložiska (na krabičke čas zo siete – hodiny po štarte nemusia sedieť).
+    pub fn nastav_hodiny(&mut self, hodiny: Hodiny) {
+        self.hodiny = hodiny;
+    }
+
+    /// **H93:** posledná obnova tokenu vopred od minulého volania – koľko prístupový token ešte platil (záznam
+    /// `S3: token obnovený vopred`; token sám nikdy).
+    pub fn obnova_vopred(&mut self) -> Option<Duration> {
+        self.vopred.take()
+    }
+
+    /// H93: zostávajúca a celá platnosť súčasného prístupového tokenu (`None` = nevie sa).
+    fn platnost(&self, t: &Tokeny) -> Option<(Duration, Option<Duration>)> {
+        let prijate = self.prijate.map(|(kedy, hodiny)| (kedy.elapsed(), hodiny));
+        let teraz = if prijate.is_some() { None } else { sekundy((self.hodiny)()) };
+        platnost_tokenu(t, prijate, teraz)
     }
 
     /// Klient cez sieť ([`PrenosSiete`]).
@@ -440,6 +550,8 @@ impl Klient {
         self.tokeny = None;
         self.nacitane = true;
         self.cakajuce = Some(t);
+        // H93: platnosť nového tokenu podľa monotónnych hodín od prijatia
+        self.prijate = Some((Instant::now(), sekundy((self.hodiny)())));
         self.uloz_cakajuce()
     }
 
@@ -447,6 +559,7 @@ impl Klient {
     fn zabudni(&mut self) {
         self.tokeny = None;
         self.cakajuce = None;
+        self.prijate = None;
         self.nacitane = true;
         let _ = self.ulozenie.zmaz();
     }
@@ -488,7 +601,8 @@ impl Klient {
         Ok(self.platne_tokeny()?.zariadenie)
     }
 
-    /// Obnoví tokeny (`POST /auth/refresh`) – volá sa sama pri odpovedi 401; ručne napr. pred dlhým filmom.
+    /// Obnoví tokeny (`POST /auth/refresh`) – volá sa sama pri odpovedi 401 a (H93) pred požiadavkou, keď token
+    /// končí; ručne napr. pred dlhým filmom.
     /// Pravidlá výsledku pozri pri [`Klient`].
     pub fn obnov(&mut self) -> Result<(), Chyba> {
         if let Some(kedy) = self.odklad_obnovy {
@@ -577,14 +691,31 @@ impl Klient {
         self.prenos.posli(z.metoda, &url, &polia, z.telo.as_deref().map(str::as_bytes))
     }
 
-    /// Požiadavka s tokenom: pri 401 jedna obnova a jedno zopakovanie.
+    /// Požiadavka s tokenom: pri 401 jedna obnova a jedno zopakovanie. H93: token blízko konca platnosti (alebo
+    /// po nej) sa obnoví vopred – potom pri 401 už nie znova (najviac jedna obnova na požiadavku).
     fn vykonaj(&mut self, z: &Ziadost, navyse: &[(&str, &str)]) -> Result<Odpoved, Chyba> {
         if !z.s_tokenom {
             return self.posli(z, None, navyse);
         }
-        let t = self.platne_tokeny()?;
+        let mut t = self.platne_tokeny()?;
+        let mut obnovene = false;
+        if let Some((zostava, cela)) = self.platnost(&t)
+            && obnovit_vopred(zostava, cela)
+        {
+            match self.obnov() {
+                Ok(()) => {
+                    obnovene = true;
+                    self.vopred = Some(zostava);
+                }
+                // server zariadenie odhlásil alebo token odmietol – ako pri 401
+                Err(e @ Chyba::Odhlasene(_)) => return Err(e),
+                // sieť, odklad, preťaženie, úložisko – skúsi sa so starým tokenom (možno ešte platí)
+                Err(_) => {}
+            }
+            t = self.platne_tokeny()?;
+        }
         let mut o = self.posli(z, Some(&t.pristupovy), navyse)?;
-        if o.stav() != 401 {
+        if o.stav() != 401 || obnovene {
             return Ok(o);
         }
         // H71: krátke telo odpovede 401 dočítať – spojenie sa vráti do bazéna (H54) a požiadavka zopakovaná po
@@ -962,6 +1093,115 @@ impl Klient {
         let o = self.prenos.posli(metoda, url, &polia, None)?;
         if o.uspech() { Ok(o) } else { Err(Chyba::Server(o.problem())) }
     }
+
+    /// **H93:** overí, ktoré zmenšené obrázky (`?w=`) server dá ([`crate::obrazky`]) – na obrázku `odkaz` pre
+    /// kartu širokú `potrebna` bodov; `polia` = polia hlavičky ako pri bežnom sťahovaní (napr. `Accept`):
+    /// 1. šírka nahor na [`crate::obrazky::KROK_SIRKY`] – ide → [`SirkyServera::Lubovolne`],
+    /// 2. odpoveď 422 alebo 400 → raz najbližšia povolená šírka z tela odpovede, inak zo štandardných – ide →
+    ///    [`SirkyServera::Povolene`],
+    /// 3. inak (jednoznačné 4xx) originál – ide → [`SirkyServera::Nejdu`].
+    ///
+    /// Dočasná chyba (sieť, 5xx, 404, 408, 410, 429) → [`SirkyServera::Nezname`] (nerozhodnuté). Najviac tri
+    /// požiadavky; telá úspešných odpovedí sa dočítajú (spojenie ostane v bazéne).
+    pub fn over_sirky(&mut self, odkaz: &str, potrebna: usize, polia: &[(&str, &str)]) -> OverenieSiriek {
+        let mut v = OverenieSiriek::default();
+        let jednoznacne = |s: u16| (400..500).contains(&s) && !matches!(s, 404 | 408 | 410 | 429);
+        let w1 = SirkyServera::Lubovolne.sirka(potrebna);
+        let s1 = self.skus_obrazok(odkaz, w1, polia, &mut v);
+        if (200..300).contains(&s1) {
+            v.sirky = SirkyServera::Lubovolne;
+            return v;
+        }
+        if matches!(s1, 400 | 422) {
+            let mut z = v.chyba.as_ref().map(|(s, b)| povolene_sirky(b, *s, w1)).unwrap_or_default();
+            if z.is_empty() {
+                z = STANDARDNE_SIRKY.into_iter().filter(|&w| Some(w) != w1).collect();
+            }
+            let s2 = self.skus_obrazok(odkaz, sirka_na_skusku(&z, potrebna), polia, &mut v);
+            if (200..300).contains(&s2) {
+                v.sirky = SirkyServera::Povolene(z);
+                return v;
+            }
+            if !jednoznacne(s2) {
+                return v;
+            }
+        } else if !jednoznacne(s1) {
+            return v;
+        }
+        // zmenšené nejdú – rozhodne až originál (inak môže byť chyba v adrese či podpise, nie v šírke)
+        if (200..300).contains(&self.skus_obrazok(odkaz, None, polia, &mut v)) {
+            v.sirky = SirkyServera::Nejdu;
+        }
+        v
+    }
+
+    /// H93: jedna skúšobná požiadavka [`Klient::over_sirky`] – stav HTTP (0 = bez odpovede); úspech: obrázok,
+    /// prvá chyba 4xx: telo (najviac 8 kB).
+    fn skus_obrazok(
+        &mut self,
+        odkaz: &str,
+        w: Option<u32>,
+        polia: &[(&str, &str)],
+        v: &mut OverenieSiriek,
+    ) -> u16 {
+        let stav =
+            match self.adresa_obrazka(odkaz, w).and_then(|u| self.prenos.posli(Metoda::Get, &u, polia, None))
+            {
+                Ok(mut o) => {
+                    let stav = o.stav();
+                    if o.uspech() {
+                        match o.cele(NAJVIAC_BAJTOV_OBRAZKA) {
+                            Ok(b) => v.obrazok = Some((w, b)),
+                            Err(_) => {
+                                v.pokusy.push((w, 0));
+                                return 0;
+                            }
+                        }
+                    } else {
+                        let b = o.cele(NAJVIAC_BAJTOV_CHYBY_OBRAZKA).unwrap_or_default();
+                        if (400..500).contains(&stav) && v.chyba.is_none() {
+                            v.chyba = Some((stav, b));
+                        }
+                    }
+                    stav
+                }
+                Err(_) => 0,
+            };
+        v.pokusy.push((w, stav));
+        stav
+    }
+}
+
+/// H93: najväčší obrázok pri [`Klient::over_sirky`] (originál plagátu má stovky kB až jednotky MB).
+const NAJVIAC_BAJTOV_OBRAZKA: usize = 8 << 20;
+/// H93: najväčšie čítané telo chybovej odpovede obrázka.
+const NAJVIAC_BAJTOV_CHYBY_OBRAZKA: usize = 8 << 10;
+
+/// **H93:** výsledok [`Klient::over_sirky`] – bez adries (do záznamu len šírky, stavy a bezpečný opis tela).
+#[derive(Debug, Default)]
+pub struct OverenieSiriek {
+    /// nový stav; [`SirkyServera::Nezname`] = nerozhodnuté (dočasná chyba – overí sa nabudúce)
+    pub sirky: SirkyServera,
+    /// pokusy v poradí: šírka (`None` = originál) a stav HTTP (0 = bez odpovede)
+    pub pokusy: Vec<(Option<u32>, u16)>,
+    /// prvá chybová odpoveď 4xx: stav a telo (najviac 8 kB) – volajúci z neho do záznamu len bezpečný opis
+    pub chyba: Option<(u16, Vec<u8>)>,
+    /// posledný stiahnutý obrázok: šírka (`None` = originál) a bajty
+    pub obrazok: Option<(Option<u32>, Vec<u8>)>,
+}
+
+impl OverenieSiriek {
+    /// Pokusy do záznamu: `w 280 → 422, w 300 → 200, originál → 200`.
+    pub fn text_pokusov(&self) -> String {
+        self.pokusy
+            .iter()
+            .map(|(w, s)| {
+                let w = w.map_or("originál".to_string(), |w| format!("w {w}"));
+                if *s == 0 { format!("{w} → bez odpovede") } else { format!("{w} → {s}") }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 fn neprazdne(id: &str) -> Result<(), Chyba> {
@@ -1098,6 +1338,94 @@ mod skusky {
         {
             assert_eq!(rozober_rozsah(zly), None, "{zly}");
         }
+    }
+
+    /// base64url bez výplne (RFC 4648 5) – len pre skúšku.
+    fn b64url(d: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut s = String::new();
+        for k in d.chunks(3) {
+            let x = k.iter().enumerate().fold(0u32, |x, (i, &b)| x | (b as u32) << (16 - 8 * i));
+            for i in 0..=k.len() {
+                s.push(A[(x >> (18 - 6 * i) & 63) as usize] as char);
+            }
+        }
+        s
+    }
+
+    fn jwt(telo: &str) -> String {
+        format!("{}.{}.podpis", b64url(br#"{"alg":"HS256","typ":"JWT"}"#), b64url(telo.as_bytes()))
+    }
+
+    /// H93: `exp` a `iat` z tela JWT bez overenia podpisu; nepriehľadný alebo poškodený token → `None`.
+    #[test]
+    fn casy_z_jwt() {
+        assert_eq!(
+            casy_jwt(&jwt(r#"{"sub":"u1","iat":1800000000,"exp":1800000900}"#)),
+            Some((Some(1800000900), Some(1800000000)))
+        );
+        assert_eq!(casy_jwt(&jwt(r#"{"exp":1800000900.5}"#)), Some((Some(1800000900), None)));
+        assert_eq!(casy_jwt(&jwt(r#"{"sub":"u1"}"#)), Some((None, None)));
+        for zly in ["A1", "a.b", "a.b.c.d", "a..c", "a.+/+/.c", "a.!!!!.c", &jwt("[1]"), &jwt("nie json")] {
+            assert_eq!(casy_jwt(zly), None, "{zly}");
+        }
+        // výplň `=` sa toleruje
+        let t = jwt(r#"{"exp":1800000900}"#);
+        let (h, z) = t.split_once('.').unwrap();
+        let (telo, podpis) = z.split_once('.').unwrap();
+        let mut s_vyplnou = telo.to_string();
+        while s_vyplnou.len() % 4 != 0 {
+            s_vyplnou.push('=');
+        }
+        assert_eq!(casy_jwt(&format!("{h}.{s_vyplnou}.{podpis}")), Some((Some(1800000900), None)));
+    }
+
+    /// H93: platnosť – token prijatý v tomto behu podľa monotónnych hodín, z úložiska podľa `exp` a hodín.
+    #[test]
+    fn platnost_a_rezerva() {
+        let s = Duration::from_secs;
+        let t =
+            |pristupovy: String, plati_s: Option<u64>| Tokeny { pristupovy, plati_s, ..Tokeny::default() };
+        let j = jwt(r#"{"iat":1800000000,"exp":1800000900}"#);
+        // prijatý pred 850 s, expires_in 900 → ostáva 50 s (< 60 s) → obnoviť
+        let p = platnost_tokenu(&t(j.clone(), Some(900)), Some((s(850), None)), None).unwrap();
+        assert_eq!(p, (s(50), Some(s(900))));
+        assert!(obnovit_vopred(p.0, p.1));
+        // prijatý pred 100 s → nie
+        let p = platnost_tokenu(&t(j.clone(), Some(900)), Some((s(100), None)), None).unwrap();
+        assert!(!obnovit_vopred(p.0, p.1));
+        // bez expires_in: exp − iat
+        assert_eq!(
+            platnost_tokenu(&t(j.clone(), None), Some((s(10), None)), None),
+            Some((s(890), Some(s(900))))
+        );
+        // bez expires_in aj iat: exp − hodiny pri prijatí (zlé hodiny pri prijatí → nevie sa)
+        let len_exp = jwt(r#"{"exp":1800000900}"#);
+        assert_eq!(
+            platnost_tokenu(&t(len_exp.clone(), None), Some((s(100), Some(1_800_000_300))), None),
+            Some((s(500), Some(s(600))))
+        );
+        assert_eq!(platnost_tokenu(&t(len_exp.clone(), None), Some((s(1), Some(1_800_001_000))), None), None);
+        assert_eq!(platnost_tokenu(&t(len_exp.clone(), None), Some((s(1), Some(1000))), None), None);
+        // z úložiska: exp voči hodinám; po platnosti → 0; hodiny nenastavené → nevie sa
+        assert_eq!(
+            platnost_tokenu(&t(j.clone(), Some(900)), None, Some(1_800_000_500)),
+            Some((s(400), Some(s(900))))
+        );
+        assert_eq!(platnost_tokenu(&t(j.clone(), Some(900)), None, Some(1_900_000_000)).unwrap().0, s(0));
+        assert_eq!(platnost_tokenu(&t(j.clone(), Some(900)), None, Some(86_400)), None);
+        assert_eq!(platnost_tokenu(&t(j, Some(900)), None, None), None);
+        // nepriehľadný token z úložiska – nevie sa (súčasné správanie: obnova až po 401)
+        assert_eq!(platnost_tokenu(&t("A0".into(), Some(900)), None, Some(1_800_000_500)), None);
+        // nepriehľadný, ale prijatý teraz s expires_in – monotónne hodiny stačia
+        assert_eq!(
+            platnost_tokenu(&t("A0".into(), Some(900)), Some((s(0), None)), None),
+            Some((s(900), Some(s(900))))
+        );
+        // rezerva: 60 s, pri krátkej platnosti štvrtina
+        assert!(obnovit_vopred(s(60), Some(s(900))) && !obnovit_vopred(s(61), Some(s(900))));
+        assert!(obnovit_vopred(s(10), Some(s(40))) && !obnovit_vopred(s(11), Some(s(40))));
+        assert!(obnovit_vopred(s(0), None) && !obnovit_vopred(s(61), None));
     }
 
     #[test]

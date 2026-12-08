@@ -26,6 +26,7 @@
 
 pub mod chyba;
 pub mod klient;
+pub mod obrazky;
 pub mod schopnosti;
 pub mod tokeny;
 pub mod typy;
@@ -33,7 +34,10 @@ pub mod udalosti;
 pub mod ziadosti;
 
 pub use chyba::Chyba;
-pub use klient::{Klient, Odpoved, PLATFORMA, PREDPONA, Prenos, PrenosSiete, PrudUdalosti, RozsahObsahu};
+pub use klient::{
+    Klient, Odpoved, OverenieSiriek, PLATFORMA, PREDPONA, Prenos, PrenosSiete, PrudUdalosti, RozsahObsahu,
+};
+pub use obrazky::SirkyServera;
 pub use schopnosti::{Schopnosti, TitulkySchopnost, VideoSchopnost, ZvukSchopnost};
 pub use tokeny::{PametTokenov, SuborTokenov, UlozenieTokenov};
 pub use typy::{

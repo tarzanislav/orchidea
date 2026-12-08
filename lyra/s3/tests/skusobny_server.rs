@@ -80,6 +80,34 @@ struct Stav {
     otazok_prepojenia: usize,
     prepojeny_ucet: Option<String>,
     nastavenia_sluzby: Option<Json>,
+    /// H93: prístupové tokeny ako JWT s platnosťou toľko s (`iat` = `ZACIATOK_JWT` + poradie, `exp` = `iat` + platnosť)
+    jwt_s: Option<u64>,
+    /// H93: šírky zmenšených obrázkov (`?w=`), ktoré server berie (`None` = ľubovoľná); iná → 422
+    sirky_obrazkov: Option<Vec<u32>>,
+    /// H93: odpoveď 422 vymenuje povolené šírky v `errors[].message`
+    sirky_v_tele: bool,
+}
+
+/// H93: `iat` prvého tokenu JWT skúšobného servera (s od 1. 1. 1970).
+const ZACIATOK_JWT: u64 = 1_800_000_000;
+
+/// H93: base64url bez výplne (RFC 4648 5).
+fn b64url(d: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut s = String::new();
+    for k in d.chunks(3) {
+        let x = k.iter().enumerate().fold(0u32, |x, (i, &b)| x | (b as u32) << (16 - 8 * i));
+        for i in 0..=k.len() {
+            s.push(A[(x >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    s
+}
+
+/// H93: prístupový token JWT (podpis skúška neoveruje – klient ho tiež nie).
+fn jwt(iat: u64, exp: u64) -> String {
+    let telo = format!(r#"{{"sub":"u1","iat":{iat},"exp":{exp}}}"#);
+    format!("{}.{}.skusobny-podpis", b64url(br#"{"alg":"HS256","typ":"JWT"}"#), b64url(telo.as_bytes()))
 }
 
 impl Stav {
@@ -87,13 +115,19 @@ impl Stav {
         self.cislo += 1;
         self.pristupovy = format!("A{}", self.cislo);
         self.obnovovaci = format!("R{}", self.cislo);
+        let mut platnost = 900;
+        if let Some(s) = self.jwt_s {
+            let iat = ZACIATOK_JWT + u64::from(self.cislo);
+            self.pristupovy = jwt(iat, iat + s);
+            platnost = s;
+        }
         let pouzivatel = if s_pouzivatelom {
             r#","user":{"id":"u1","display_name":"Obyvacka","language":"sk","role":"user","disabled":false}"#
         } else {
             ""
         };
         format!(
-            r#"{{"access_token":"{}","expires_in":900,"refresh_token":"{}","device_id":"zar-7","token_type":"Bearer"{pouzivatel}}}"#,
+            r#"{{"access_token":"{}","expires_in":{platnost},"refresh_token":"{}","device_id":"zar-7","token_type":"Bearer"{pouzivatel}}}"#,
             self.pristupovy, self.obnovovaci
         )
     }
@@ -163,6 +197,7 @@ fn dovod(stav: u16) -> &'static str {
         404 => "Not Found",
         410 => "Gone",
         416 => "Range Not Satisfiable",
+        422 => "Unprocessable Content",
         429 => "Too Many Requests",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
@@ -236,6 +271,37 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
             return problem(&mut s, 403, "invalid_signature");
         }
         return medium(&mut s, &z, cesta);
+    }
+    // H93: podpísaný obrázok – zmenšený (`w`) len v povolených šírkach, inak 422 (RFC 9457 s `errors[]`)
+    if let Some(id) = cesta.strip_prefix("/images/")
+        && z.metoda == "GET"
+    {
+        if z.parameter("sig").is_none() {
+            return problem(&mut s, 403, "invalid_signature");
+        }
+        if id != "p1" {
+            return problem(&mut s, 404, "not_found");
+        }
+        let st = stav.lock().unwrap();
+        let w = z.parameter("w").map(|w| w.parse::<u32>().unwrap_or(0));
+        return match (w, &st.sirky_obrazkov) {
+            (None, _) => odpovedz(&mut s, 200, "image/jpeg", &[], b"JPEG-original-plnej-velkosti"),
+            (Some(w), Some(l)) if !l.contains(&w) => {
+                let sprava = if st.sirky_v_tele {
+                    format!(
+                        "w must be one of {}",
+                        l.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+                    )
+                } else {
+                    "unsupported value".to_string()
+                };
+                let t = format!(
+                    r#"{{"type":"about:blank","status":422,"code":"validation_failed","title":"Unprocessable Content","errors":[{{"field":"w","message":"{sprava}"}}]}}"#
+                );
+                odpovedz(&mut s, 422, "application/problem+json", &[], t.as_bytes())
+            }
+            (Some(w), _) => odpovedz(&mut s, 200, "image/webp", &[], format!("WEBP-{w}").as_bytes()),
+        };
     }
     let verejne = matches!(cesta, "/auth/pair/start" | "/auth/pair/poll" | "/auth/refresh");
     if !verejne {
@@ -995,6 +1061,146 @@ fn domov_podmienene_etag_h71() {
     assert_eq!(k.domov_podmienene(Some("\"iny\"")).unwrap().map(|x| x.1), Some(etag));
     let st = server.stav();
     assert_eq!(st.prijate_obnovovacie, ["R0"], "401 → jedna obnova");
+}
+
+/// **H93:** zmenšené obrázky – server berie ľubovoľnú šírku; len povolené (zoznam v odpovedi 422); len niektoré
+/// (bez zoznamu – štandardné šírky); žiadne (originál ide – „zmenšené nejdú“); obrázok, ktorý server nemá (404 –
+/// nerozhodnuté). `w` sa pripája za podpis (`&w=`), podpis ostane.
+#[test]
+fn zmensene_obrazky_422_h93() {
+    use lyra_s3::SirkyServera;
+    let plagat = "/api/v1/images/p1?uid=u1&exp=4102444800&sig=img";
+    let polia = [("Accept", "image/jpeg, image/png;q=0.9, image/webp;q=0.8")];
+
+    // ľubovoľná šírka
+    let server = spusti();
+    let (mut k, _) = sparovany(&server);
+    let v = k.over_sirky(plagat, 233, &polia);
+    assert_eq!(v.sirky, SirkyServera::Lubovolne);
+    assert_eq!(v.text_pokusov(), "w 240 → 200");
+    assert_eq!(v.obrazok, Some((Some(240), b"WEBP-240".to_vec())));
+    assert_eq!(server.stav().log, [format!("GET {plagat}&w=240")], "bez tokenu, podpis ostal, `&w=`");
+    assert!(server.stav().autorizacie.is_empty(), "podpísaný obrázok bez tokenu");
+
+    // len povolené šírky – zoznam v tele odpovede 422 → najbližšia ≥ potrebnej
+    let server = spusti();
+    {
+        let mut st = server.stav();
+        st.sirky_obrazkov = Some(vec![160, 320, 640]);
+        st.sirky_v_tele = true;
+    }
+    let (mut k, _) = sparovany(&server);
+    let v = k.over_sirky(plagat, 240, &polia);
+    assert_eq!(v.sirky, SirkyServera::Povolene(vec![160, 320, 640]));
+    assert_eq!(v.text_pokusov(), "w 240 → 422, w 320 → 200");
+    assert_eq!(v.sirky.sirka(240), Some(320));
+    let (stav, telo) = v.chyba.clone().unwrap();
+    assert_eq!(stav, 422);
+    assert!(String::from_utf8_lossy(&telo).contains("validation_failed"));
+
+    // povolené len niektoré, server nepovie ktoré – raz štandardné šírky
+    let server = spusti();
+    server.stav().sirky_obrazkov = Some(vec![300, 500]);
+    let (mut k, _) = sparovany(&server);
+    let v = k.over_sirky(plagat, 240, &polia);
+    assert_eq!(v.sirky, SirkyServera::Povolene(lyra_s3::obrazky::STANDARDNE_SIRKY.to_vec()));
+    assert_eq!(v.text_pokusov(), "w 240 → 422, w 300 → 200");
+
+    // zmenšené nejdú vôbec – originál áno → len originály
+    let server = spusti();
+    server.stav().sirky_obrazkov = Some(Vec::new());
+    let (mut k, _) = sparovany(&server);
+    let v = k.over_sirky(plagat, 240, &polia);
+    assert_eq!(v.sirky, SirkyServera::Nejdu);
+    assert_eq!(v.text_pokusov(), "w 240 → 422, w 300 → 422, originál → 200");
+    assert_eq!(v.obrazok, Some((None, b"JPEG-original-plnej-velkosti".to_vec())));
+    assert_eq!(server.stav().log.len(), 3, "najviac tri požiadavky");
+
+    // obrázok, ktorý server nemá (404) – nič sa nerozhodne
+    let v = k.over_sirky("/api/v1/images/chyba?sig=x", 240, &polia);
+    assert_eq!((&v.sirky, v.text_pokusov().as_str()), (&SirkyServera::Nezname, "w 240 → 404"));
+}
+
+/// **H93:** token z úložiska po platnosti (`exp` z JWT voči hodinám – predohrev po dlhej pauze) sa obnoví **vopred**:
+/// bez odpovede 401 a bez zopakovania (denník 02, 8. 12.: `GET home 401, POST auth/refresh 200, GET home 200`).
+/// Nový token už ide podľa monotónnych hodín – ďalšia požiadavka bez obnovy. Bez hodín ako doteraz (401 → obnova).
+#[test]
+fn token_obnoveny_vopred_bez_401_h93() {
+    let server = spusti();
+    {
+        let mut st = server.stav();
+        st.jwt_s = Some(900);
+        st.pristupovy = "NOVSI-NA-SERVERI".into();
+    }
+    let stary = jwt(ZACIATOK_JWT - 2000, ZACIATOK_JWT - 1100);
+    let p = PametTokenov::s_tokenmi(tokeny(&stary, "R0"));
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    k.nastav_hodiny(Box::new(|| Some(std::time::UNIX_EPOCH + Duration::from_secs(ZACIATOK_JWT))));
+    k.domov().unwrap();
+    let novy = jwt(ZACIATOK_JWT + 1, ZACIATOK_JWT + 901);
+    {
+        let st = server.stav();
+        assert_eq!(st.log, ["POST /api/v1/auth/refresh", "GET /api/v1/home"], "bez 401 a zopakovania");
+        assert_eq!(st.autorizacie, [format!("Bearer {novy}")]);
+        assert_eq!(st.prijate_obnovovacie, ["R0"]);
+    }
+    assert_eq!(k.obnova_vopred(), Some(Duration::ZERO), "token už bol po platnosti");
+    assert_eq!(k.obnova_vopred(), None, "hlásenie raz");
+    assert_eq!(p.tokeny().map(|t| t.pristupovy), Some(novy));
+    // nový token platí 900 s od prijatia – bez obnovy
+    k.domov().unwrap();
+    assert_eq!(server.stav().log.len(), 3);
+    assert_eq!(k.obnova_vopred(), None);
+
+    // bez času zo siete sa platnosť tokenu z úložiska neposudzuje – ako doteraz: 401 → obnova → zopakovanie
+    let server = spusti();
+    server.stav().pristupovy = "NOVSI-NA-SERVERI".into();
+    let p = PametTokenov::s_tokenmi(tokeny(&stary, "R0"));
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    k.nastav_hodiny(Box::new(|| None));
+    k.domov().unwrap();
+    assert_eq!(server.stav().log, ["GET /api/v1/home", "POST /api/v1/auth/refresh", "GET /api/v1/home"]);
+    assert_eq!(k.obnova_vopred(), None);
+}
+
+/// **H93:** token prijatý v tomto behu (`expires_in` 2 s – rezerva štvrtina, 0,5 s) sa obnoví vopred podľa
+/// monotónnych hodín; preťažený server (429) pri obnove vopred token zachová a požiadavka ide so starým tokenom,
+/// ďalšia obnova až po odklade (žiadna slučka).
+#[test]
+fn token_vopred_podla_monotonnych_hodin_a_pretazenie_h93() {
+    let server = spusti();
+    server.stav().jwt_s = Some(2);
+    let (mut k, p) = sparovany(&server);
+    k.obnov().unwrap();
+    k.ja().unwrap();
+    assert_eq!(k.obnova_vopred(), None, "token práve prišiel");
+    thread::sleep(Duration::from_millis(1600));
+    k.ja().unwrap();
+    let zostavalo = k.obnova_vopred().expect("obnova vopred");
+    assert!(zostavalo <= Duration::from_millis(500), "{zostavalo:?}");
+    {
+        let st = server.stav();
+        assert_eq!(
+            st.log,
+            ["POST /api/v1/auth/refresh", "GET /api/v1/me", "POST /api/v1/auth/refresh", "GET /api/v1/me"]
+        );
+        assert_eq!(st.prijate_obnovovacie, ["R0", "R1"]);
+    }
+    assert_eq!(p.tokeny().map(|t| t.obnovovaci).as_deref(), Some("R2"));
+
+    // preťaženie pri obnove vopred: token ostáva, požiadavka ide so starým (server ho ešte berie)
+    thread::sleep(Duration::from_millis(1600));
+    server.stav().pretazenie = vec![(429, Some("120"))];
+    server.stav().log.clear();
+    k.ja().unwrap();
+    k.ja().unwrap();
+    assert_eq!(
+        server.stav().log,
+        ["POST /api/v1/auth/refresh", "GET /api/v1/me", "GET /api/v1/me"],
+        "po 429 ďalšia obnova až po odklade"
+    );
+    assert_eq!(k.obnova_vopred(), None);
+    assert_eq!(p.tokeny().map(|t| t.obnovovaci).as_deref(), Some("R2"), "token zachovaný");
 }
 
 #[test]
