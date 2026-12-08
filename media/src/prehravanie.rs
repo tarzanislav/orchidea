@@ -20,10 +20,18 @@
 //!
 //! **Čas:** všetko na časovej osi média v ns. Hodiny prehrávania vzniknú z prvého bloku zvuku po začiatku alebo po
 //! posune (`HodinyPrehravania::zo_zvuku`); súbor bez zvuku má monotónne hodiny od prvého obnovenia displeja.
+//!
+//! **H111 – zvuk hladuje, obraz ide ďalej:** keď zariadenie zvuku dohrá všetko, čo dostalo, a ďalší zvuk nie je
+//! (fronta paketov zvuku je prázdna – živý prúd, výpadok zvuku – alebo ďalší blok je až za dierou v zvuku), hodiny
+//! pri obnovení displeja prejdú na monotónne ([`UdalostZvuku::Hladuje`]) a obraz ide ďalej v reálnom čase. Zvuk, ktorý
+//! potom príde, sa **dorovná k hodinám**: čo je pred nimi, sa zahodí (dekódovaný zvuk sa oreže na rámec), blok
+//! ďaleko pred nimi počká na svoj čas; prvý odovzdaný rámec je nová kotva hodín a hodiny zvuk prevezmú pri prvom
+//! meraní, keď ho zariadenie hrá ([`UdalostZvuku::Obnoveny`]). Obraz neskočí dozadu – hodiny po celý čas bežia.
+//! Bez videa (len zvuk) sa nič nemení.
 
 use crate::cas::na_ns;
 use crate::hdmi::{CestaZvuku, PrevodnikZvuku, VolbyZvuku};
-use crate::hodiny::{HodinyPrehravania, StatistikaSynchronizacie, Synchronizacia};
+use crate::hodiny::{HodinyPrehravania, RezimHodin, StatistikaSynchronizacie, Synchronizacia};
 use crate::kontajner::{FormatKontajnera, Kontajner, Posun};
 use crate::paket::Paket;
 use crate::r5::{
@@ -195,6 +203,34 @@ pub struct StavPrehravania {
     pub neznamych_snimok: u64,
     /// Živý prúd čaká na údaje zo siete (na zobrazenie „načítava sa“ v LÝRE).
     pub caka_na_udaje: bool,
+    /// H111: zvuk hladuje – hodiny bežia monotónne, kým zvuk znova nepríde a hodiny ho neprevezmú.
+    pub zvuk_hladuje: bool,
+}
+
+/// H111: prechod hladovania zvuku – pre riadky denníka prehrávača (`FILM_ZVUK_HLADUJE`, `FILM_ZVUK_OBNOVENY`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UdalostZvuku {
+    /// Zariadenie dohralo všetko, čo dostalo, a ďalší zvuk nie je: hodiny od času média `cas_ns` monotónne.
+    /// `prazdna_ns` = ako dlho bola fronta paketov zvuku prázdna (0 = nebola: ďalší blok je za dierou v zvuku).
+    Hladuje { prazdna_ns: i64, cas_ns: i64 },
+    /// Hodiny prevzali zvuk po `po_ns` hladovania; `zahodene_ns` zvuku pred hodinami sa zahodilo, `odchylka_ns` =
+    /// čas zvuku − monotónne hodiny pri prevzatí (kladná = zvuk bol vpredu; hodiny ho prevzali skokom).
+    Obnoveny { po_ns: i64, zahodene_ns: i64, odchylka_ns: i64 },
+}
+
+/// H111: diera v čase zvuku, nad ktorou blok počká na svoj čas (menšia ide hneď – ako doteraz).
+pub const PRAH_DIERY_NS: i64 = 100_000_000;
+/// H111: najdlhšia diera, na ktorú blok čaká; väčší skok času je nespojitosť prúdu (blok ide hneď).
+pub const NAJDLHSIA_DIERA_NS: i64 = 10_000_000_000;
+
+/// H111: jedna epizóda hladovania zvuku.
+#[derive(Debug, Clone, Copy)]
+struct Hlad {
+    /// monotónny čas začiatku
+    od: i64,
+    /// čas prvého bloku zvuku po hladovaní (pred zahodením) – na súčet zahodeného
+    prvy_pts: Option<i64>,
+    zahodene_ns: i64,
 }
 
 /// H81 (A, 8. 12. 2026): práca jadra prehrávania od otvorenia – kde ide čas procesora v slučke prehrávača
@@ -267,6 +303,8 @@ struct Zvuk {
     dekodoval: bool,
     /// H81: buffer bajtov pre ďalší blok HDMI – vrátený prehrávačom ([`Prehravanie::vrat_zvuk`]), bez alokácie
     volny: Vec<u8>,
+    /// H111: blok za dierou v zvuku – čaká na svoj čas
+    odlozeny: Option<ZvukHdmi>,
 }
 
 /// Paket zvolenej stopy titulkov (obrazové PGS a pod.) s časom zobrazenia v ns osi kontajnera.
@@ -323,6 +361,15 @@ pub struct Prehravanie {
     stav: StavPrehravania,
     /// H81: práca jadra (časy, dôvody zahodenia snímok)
     praca: PracaJadra,
+    /// H111: rámce zvuku odovzdané zariadeniu od začiatku alebo posunu (ako `MeranieZvuku::odovzdanych_ramcov`)
+    odovzdanych_ramcov: u64,
+    /// H111: posledný `dalsi_zvuk` nedostal paket (fronta zvuku prázdna, súbor nekončí) a odkedy (čas obnovenia)
+    bez_paketu: bool,
+    prazdna_od: Option<i64>,
+    /// H111: čas posledného obnovenia displeja (cieľ dorovnania zvuku pri hladovaní)
+    posledna_obnova: Option<i64>,
+    hlad: Option<Hlad>,
+    udalosti_zvuku: Vec<UdalostZvuku>,
 }
 
 /// H81: nanosekundy od `od` (pre súčty v [`PracaJadra`]).
@@ -447,6 +494,7 @@ impl Prehravanie {
                         blok: BlokZvuku::f32(f, r),
                         dekodoval: false,
                         volny: Vec::new(),
+                        odlozeny: None,
                     });
                     break;
                 }
@@ -485,6 +533,12 @@ impl Prehravanie {
                 ..StavPrehravania::default()
             },
             praca: PracaJadra::default(),
+            odovzdanych_ramcov: 0,
+            bez_paketu: false,
+            prazdna_od: None,
+            posledna_obnova: None,
+            hlad: None,
+            udalosti_zvuku: Vec::new(),
         })
     }
 
@@ -620,6 +674,11 @@ impl Prehravanie {
 
     /// Obnovenie displeja: ktorú snímku zobraziť (L6 – `Synchronizacia`).
     pub fn obnova(&mut self, o: Obnova) -> VyberSnimky {
+        if self.video.is_none() {
+            return VyberSnimky::default();
+        }
+        self.posledna_obnova = Some(o.monotonny_ns);
+        self.kontrola_hladu(o.monotonny_ns);
         let Some(v) = self.video.as_mut() else { return VyberSnimky::default() };
         if self.caka_na_obraz {
             let od = *self.caka_od.get_or_insert(o.monotonny_ns);
@@ -698,11 +757,28 @@ impl Prehravanie {
         if self.caka_na_obraz && self.video.is_some() {
             return Ok(None);
         }
+        // H111: blok za dierou v zvuku čaká na svoj čas
+        if let Some(b) = self.zvuk.as_mut().and_then(|z| z.odlozeny.take()) {
+            if !self.na_rade(&b, true) {
+                if let Some(z) = self.zvuk.as_mut() {
+                    z.odlozeny = Some(b);
+                }
+                return Ok(None);
+            }
+            return Ok(Some(self.odovzdaj(b)));
+        }
+        // H111: zvuk hladuje – čo je pred hodinami, sa zahodí (ako pred cieľom presného posunu)
+        let ciel_hladu = self.ciel_hladu();
+        let orez_do = match (self.ciel_ns, ciel_hladu) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
         loop {
             self.napln(false)?;
             let Some(z) = self.zvuk.as_mut() else { return Ok(None) };
             let Some(p) = z.fronta.pop_front() else {
                 self.stav.koniec_zvuku = self.koniec_suboru;
+                self.bez_paketu = !self.koniec_suboru;
                 return Ok(None);
             };
             z.bajtov -= p.data.len();
@@ -732,7 +808,12 @@ impl Prehravanie {
                         .pts
                         .and_then(|t| na_ns(t, z.stopa.zakladna))
                         .map(|t| t + p.orezat_zaciatok as i64 * 1_000_000_000 / f);
-                    if let (Some(c), Some(t)) = (self.ciel_ns, z.blok.pts_ns)
+                    if let (Some(h), Some(t)) =
+                        (self.hlad.as_mut().filter(|_| ciel_hladu.is_some()), z.blok.pts_ns)
+                    {
+                        h.prvy_pts.get_or_insert(t);
+                    }
+                    if let (Some(c), Some(t)) = (orez_do, z.blok.pts_ns)
                         && t < c
                     {
                         let zahod = ((c - t) as u128 * f as u128).div_ceil(1_000_000_000) as usize;
@@ -754,9 +835,15 @@ impl Prehravanie {
             if von.ramcov == 0 {
                 continue;
             }
-            // priechod: dávky pred cieľom presného posunu sa nezahrajú
-            if z.dekoder.is_none() && self.ciel_ns.zip(von.pts_ns).is_some_and(|(c, t)| t < c) {
-                continue;
+            // priechod: dávky pred cieľom presného posunu (H111: pred hodinami pri hladovaní) sa nezahrajú
+            if z.dekoder.is_none() {
+                if let (Some(h), Some(t)) = (self.hlad.as_mut().filter(|_| ciel_hladu.is_some()), von.pts_ns)
+                {
+                    h.prvy_pts.get_or_insert(t);
+                }
+                if orez_do.zip(von.pts_ns).is_some_and(|(c, t)| t < c) {
+                    continue;
+                }
             }
             if self.hodiny.is_none() {
                 self.hodiny = Some(HodinyPrehravania::zo_zvuku(
@@ -764,8 +851,99 @@ impl Prehravanie {
                     von.pts_ns.unwrap_or(0),
                 ));
             }
-            return Ok(Some(von));
+            // H111: diera v zvuku – blok ďaleko za koncom odovzdaného zvuku čaká na svoj čas (obraz ide ďalej)
+            if !self.na_rade(&von, false) {
+                if let Some(z) = self.zvuk.as_mut() {
+                    z.odlozeny = Some(von);
+                }
+                return Ok(None);
+            }
+            return Ok(Some(self.odovzdaj(von)));
         }
+    }
+
+    /// H111: cieľ dorovnania zvuku – čas hodín pri poslednom obnovení displeja, keď zvuk hladuje.
+    fn ciel_hladu(&self) -> Option<i64> {
+        let h = self.hodiny.as_ref().filter(|h| h.rezim() == RezimHodin::Hlad)?;
+        h.cas_ns(self.posledna_obnova?)
+    }
+
+    /// H111: blok `b` smie do zariadenia – nie je za dierou v zvuku (čas ďalej ako [`PRAH_DIERY_NS`] za koncom
+    /// odovzdaného zvuku, pri hladovaní za hodinami; najviac [`NAJDLHSIA_DIERA_NS`] – väčší skok je nespojitosť).
+    /// Odložený blok (`odlozeny`) ide, až keď zariadenie dohralo a hodiny dobehli jeho čas – zaznie načas.
+    fn na_rade(&self, b: &ZvukHdmi, odlozeny: bool) -> bool {
+        let (Some(h), Some(pts), Some(_)) = (self.hodiny.as_ref(), b.pts_ns, self.video.as_ref()) else {
+            return true;
+        };
+        let ocakavany = match h.rezim() {
+            RezimHodin::Zvuk | RezimHodin::Prevzatie => h.koniec_ns(self.odovzdanych_ramcov),
+            RezimHodin::Hlad => match self.ciel_hladu() {
+                Some(c) => c,
+                None => return true,
+            },
+            RezimHodin::Caka | RezimHodin::Monotonne => return true,
+        };
+        let diera = pts.saturating_sub(ocakavany);
+        if diera > NAJDLHSIA_DIERA_NS {
+            return true;
+        }
+        if odlozeny {
+            return h.rezim() == RezimHodin::Hlad && diera <= 0;
+        }
+        diera <= PRAH_DIERY_NS
+    }
+
+    /// Blok ide do zariadenia: rámce sa započítajú; po hladovaní je jeho prvý rámec nová kotva hodín (H111).
+    fn odovzdaj(&mut self, b: ZvukHdmi) -> ZvukHdmi {
+        self.bez_paketu = false;
+        let ciel = self.ciel_hladu();
+        if let Some(h) = self.hodiny.as_mut()
+            && h.rezim() == RezimHodin::Hlad
+        {
+            let zaciatok = b.pts_ns.or(ciel).unwrap_or_else(|| h.koniec_ns(self.odovzdanych_ramcov));
+            h.znova_zvuk(zaciatok, self.odovzdanych_ramcov);
+            if let Some(hl) = self.hlad.as_mut()
+                && let Some(prvy) = hl.prvy_pts.take()
+            {
+                hl.zahodene_ns += zaciatok.saturating_sub(prvy).max(0);
+            }
+        }
+        self.odovzdanych_ramcov += b.ramcov as u64;
+        b
+    }
+
+    /// H111: pri obnovení displeja – zariadenie dohralo všetko, čo dostalo, a ďalší zvuk nie je (fronta prázdna
+    /// alebo blok za dierou) → hodiny monotónne (len s videom, mimo pauzy, pred koncom zvuku).
+    fn kontrola_hladu(&mut self, t: i64) {
+        let Some(z) = self.zvuk.as_ref() else { return };
+        if self.bez_paketu {
+            self.prazdna_od.get_or_insert(t);
+        } else {
+            self.prazdna_od = None;
+        }
+        let diera = z.odlozeny.is_some();
+        if self.pauza || self.stav.koniec_zvuku || !(self.bez_paketu || diera) {
+            return;
+        }
+        let Some(h) = self.hodiny.as_mut() else { return };
+        if !matches!(h.rezim(), RezimHodin::Zvuk | RezimHodin::Prevzatie) {
+            return;
+        }
+        let Some(c) = h.cas_ns(t) else { return };
+        if c < h.koniec_ns(self.odovzdanych_ramcov) || !h.zacni_hlad(t) {
+            return;
+        }
+        // z prevzatia späť do hladu: tá istá epizóda (zvuk prišiel len na chvíľu)
+        if self.hlad.is_none() {
+            self.hlad = Some(Hlad { od: t, prvy_pts: None, zahodene_ns: 0 });
+            let prazdna_ns = self.prazdna_od.map_or(0, |p| t.saturating_sub(p));
+            self.udalosti_zvuku.push(UdalostZvuku::Hladuje { prazdna_ns, cas_ns: c });
+        }
+    }
+
+    /// H111: prechody hladovania zvuku od posledného volania (pre riadky denníka).
+    pub fn udalosti_zvuku(&mut self) -> Vec<UdalostZvuku> {
+        std::mem::take(&mut self.udalosti_zvuku)
     }
 
     /// H81: bajty bloku z [`Prehravanie::dalsi_zvuk`], ktoré sú už v zariadení – pamäť sa použije pre ďalší blok
@@ -789,6 +967,17 @@ impl Prehravanie {
             && self.zvuk.is_some()
         {
             h.meranie(&m);
+            // H111: hodiny prevzali zvuk po hladovaní
+            if let Some(odchylka_ns) = h.vezmi_prevzatie()
+                && h.rezim() == RezimHodin::Zvuk
+            {
+                let hl = self.hlad.take();
+                self.udalosti_zvuku.push(UdalostZvuku::Obnoveny {
+                    po_ns: hl.map_or(0, |hl| m.monotonny_ns.saturating_sub(hl.od)),
+                    zahodene_ns: hl.map_or(0, |hl| hl.zahodene_ns),
+                    odchylka_ns,
+                });
+            }
         }
     }
 
@@ -821,6 +1010,11 @@ impl Prehravanie {
         self.prva_snimka = true;
         // nové hodiny: zo zvuku z prvého bloku po posune, bez zvuku od prvej snímky
         self.hodiny = None;
+        // H111: zariadenie sa vyprázdni (rámce od nuly), hladovanie a odložený blok preč
+        self.odovzdanych_ramcov = 0;
+        self.bez_paketu = false;
+        self.prazdna_od = None;
+        self.hlad = None;
         let mut uvolni = Vec::new();
         if let Some(v) = self.video.as_mut() {
             v.fronta.clear();
@@ -835,6 +1029,7 @@ impl Prehravanie {
         if let Some(z) = self.zvuk.as_mut() {
             z.fronta.clear();
             z.bajtov = 0;
+            z.odlozeny = None;
             z.prevodnik.prerusenie();
             if let Some(d) = z.dekoder.as_mut() {
                 d.reset();
@@ -863,6 +1058,7 @@ impl Prehravanie {
         s.synchronizacia = *self.sync.statistika();
         s.skokov_hodin = self.hodiny.as_ref().map_or(0, |h| h.skokov());
         s.caka_na_udaje = self.k.caka_na_udaje();
+        s.zvuk_hladuje = self.hlad.is_some();
         s
     }
 }
@@ -883,6 +1079,8 @@ mod skusky {
         stopy: Vec<Stopa>,
         pakety: Vec<Paket>,
         i: usize,
+        /// H111: živý prúd – čas simulácie a čas príchodu každého paketu (pakety sú v poradí príchodu)
+        zivy: Option<(std::rc::Rc<std::cell::Cell<i64>>, Vec<i64>)>,
     }
 
     const SNIMOK: i64 = 240;
@@ -954,7 +1152,58 @@ mod skusky {
                     a += 1;
                 }
             }
-            Umely { stopy, pakety, i: 0 }
+            Umely { stopy, pakety, i: 0, zivy: None }
+        }
+
+        /// Čas paketu na osi média (video v ns, zvuk v rámcoch 48 kHz).
+        fn ns_paketu(&self, p: &Paket) -> i64 {
+            if self.stopy[p.stopa].druh == DruhStopy::Video {
+                p.pts.unwrap()
+            } else {
+                p.pts.unwrap() * 1_000_000_000 / 48_000
+            }
+        }
+
+        /// H111: zvuk s časom v `[od, do)` vypadne zo súboru (obraz v tom čase má).
+        fn bez_zvuku(mut self, od: i64, po: i64) -> Umely {
+            let pakety = std::mem::take(&mut self.pakety);
+            self.pakety = pakety
+                .into_iter()
+                .filter(|p| {
+                    let t = self.ns_paketu(p);
+                    self.stopy[p.stopa].druh == DruhStopy::Video || t < od || t >= po
+                })
+                .collect();
+            self
+        }
+
+        /// H111: živý prúd – paket príde `predstih` pred svojím časom (simulácia začína v čase `zaciatok`); zvuk
+        /// v `[od, do)` príde až s paketmi času `do` (oneskorený zvuk zo siete).
+        fn zivy(
+            mut self,
+            hodiny: &std::rc::Rc<std::cell::Cell<i64>>,
+            zaciatok: i64,
+            predstih: i64,
+            oneskoreny: Option<(i64, i64)>,
+        ) -> Umely {
+            let mut s_casom: Vec<(i64, Paket)> = std::mem::take(&mut self.pakety)
+                .into_iter()
+                .map(|p| {
+                    let mut t = self.ns_paketu(&p);
+                    if let Some((od, po)) = oneskoreny
+                        && self.stopy[p.stopa].druh == DruhStopy::Zvuk
+                        && (od..po).contains(&t)
+                    {
+                        t = po;
+                    }
+                    ((zaciatok + t - predstih).max(0), p)
+                })
+                .collect();
+            s_casom.sort_by_key(|(t, _)| *t);
+            let prichod = s_casom.iter().map(|(t, _)| *t).collect();
+            self.pakety = s_casom.into_iter().map(|(_, p)| p).collect();
+            self.zivy = Some((hodiny.clone(), prichod));
+            self
         }
     }
 
@@ -984,8 +1233,16 @@ mod skusky {
             Some(ns_snimky(SNIMOK))
         }
         fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
+            if let Some((hodiny, prichod)) = &self.zivy
+                && prichod.get(self.i).is_some_and(|&t| t > hodiny.get())
+            {
+                return Ok(None);
+            }
             self.i += 1;
             Ok(self.pakety.get(self.i - 1).cloned())
+        }
+        fn caka_na_udaje(&self) -> bool {
+            self.zivy.is_some() && self.i < self.pakety.len()
         }
         fn posun(&mut self, ciel_ns: i64, _sposob: Posun) -> Vysledok<i64> {
             // kľúčový paket videa ≤ cieľ (každá 24. snímka); zvuk od toho istého času
@@ -1043,6 +1300,13 @@ mod skusky {
         odmietni_kazdy: Option<u64>,
         vyberov: u64,
         odmietnutych: u64,
+        /// H111: čas simulácie pre živý prúd; bloky zvuku v zariadení (prvý rámec, čas média); zobrazené snímky
+        /// (čas obnovenia, poradie) a odchýlka obrazu od zvuku, ktorý práve znie (čas, pts − čas zvuku)
+        hodiny_prudu: Option<std::rc::Rc<std::cell::Cell<i64>>>,
+        bloky_zvuku: Vec<(u64, Option<i64>)>,
+        casy_snimok: Vec<(i64, u32)>,
+        av: Vec<(i64, i64)>,
+        udalosti: Vec<(i64, UdalostZvuku)>,
     }
 
     impl Simulacia {
@@ -1063,7 +1327,23 @@ mod skusky {
                 odmietni_kazdy: None,
                 vyberov: 0,
                 odmietnutych: 0,
+                hodiny_prudu: None,
+                bloky_zvuku: Vec::new(),
+                casy_snimok: Vec::new(),
+                av: Vec::new(),
+                udalosti: Vec::new(),
             }
+        }
+
+        /// H111: čas média zvuku, ktorý zariadenie práve hrá (`None` = zariadenie je prázdne).
+        fn cas_zvuku(&self) -> Option<i64> {
+            let r = self.zahranych as u64;
+            if r >= self.odovzdanych {
+                return None;
+            }
+            let i = self.bloky_zvuku.partition_point(|&(z, _)| z <= r).checked_sub(1)?;
+            let (z, pts) = self.bloky_zvuku[i];
+            pts.map(|p| p + ((r - z) * 1_000_000_000 / 48_000) as i64)
         }
 
         /// Beh `sekund` simulovaného času po krokoch obnovenia displeja.
@@ -1072,6 +1352,9 @@ mod skusky {
             let start = self.t;
             let mut pauza = false;
             while ((self.t - start) as f64) < sekund * 1e9 {
+                if let Some(h) = &self.hodiny_prudu {
+                    h.set(self.t);
+                }
                 if let Some(od) = pauza_od
                     && !pauza
                     && (self.t - start) as f64 >= od * 1e9
@@ -1113,6 +1396,7 @@ mod skusky {
                     while (self.odovzdanych as f64 - self.zahranych) < 24_000.0 {
                         match self.p.dalsi_zvuk().unwrap() {
                             Some(z) => {
+                                self.bloky_zvuku.push((self.odovzdanych, z.pts_ns));
                                 if self.prvy_ramec_zvuku.is_empty() {
                                     self.prvy_ramec_zvuku = z.data[..4]
                                         .chunks(2)
@@ -1150,7 +1434,15 @@ mod skusky {
                     } else {
                         self.drzane -= v.nahradena.is_some() as usize;
                         self.zobrazene.push(id);
+                        let n = self.obsah[&id];
+                        self.casy_snimok.push((self.t, n));
+                        if let Some(a) = self.cas_zvuku() {
+                            self.av.push((self.t, ns_snimky(n as i64) - a));
+                        }
                     }
+                }
+                for u in self.p.udalosti_zvuku() {
+                    self.udalosti.push((self.t, u));
                 }
                 self.t += perioda;
             }
@@ -1159,6 +1451,98 @@ mod skusky {
         fn poradove(&self) -> Vec<u32> {
             self.zobrazene.iter().map(|id| self.obsah[id]).collect()
         }
+    }
+
+    /// H111: priebeh filmu so zvukom, ktorý na 3 s vypadne – obraz ide v reálnom čase (čas obnovenia − pts snímky
+    /// sa nemení o viac ako 100 ms, každá snímka sa zobrazí), po návrate zvuku je odchýlka obrazu od zvuku do 100 ms;
+    /// práve jedno hladovanie a jedno prevzatie. Vráti udalosti.
+    fn vypadok_zvuku(k: Umely, hodiny: Option<std::rc::Rc<std::cell::Cell<i64>>>) -> Vec<UdalostZvuku> {
+        let p = Prehravanie::otvor(Box::new(k), &hdmi(), &VolbyPrehravania::default()).unwrap();
+        let mut s = Simulacia::nova(p);
+        s.hodiny_prudu = hodiny;
+        s.bez(12.0, None);
+        assert_eq!(s.poradove(), (0..SNIMOK as u32).collect::<Vec<_>>(), "každá snímka raz, v poradí");
+        // obraz v reálnom čase: od 2. sekundy (po nábehu) sa posun obnovenia voči pts nemení
+        let posun: Vec<i64> = s
+            .casy_snimok
+            .iter()
+            .filter(|&&(_, n)| ns_snimky(n as i64) >= 2_000_000_000)
+            .map(|&(t, n)| t - ns_snimky(n as i64))
+            .collect();
+        let (min, max) = (posun.iter().min().unwrap(), posun.iter().max().unwrap());
+        assert!(max - min < 100_000_000, "obraz stál alebo skákal: posun {min}..{max} ns");
+        // zvuk po návrate (≥ 7 s média): odchýlka obrazu od zvuku do 100 ms; zvuk naozaj hrá
+        let po: Vec<i64> =
+            s.av.iter()
+                .filter(|&&(t, _)| {
+                    s.casy_snimok.iter().any(|&(u, n)| u == t && ns_snimky(n as i64) >= 7_000_000_000)
+                })
+                .map(|&(_, d)| d)
+                .collect();
+        assert!(po.len() > 40, "zvuk po návrate nehrá: {} snímok so zvukom", po.len());
+        let najviac = po.iter().map(|d| d.abs()).max().unwrap();
+        assert!(najviac <= 100_000_000, "odchýlka A/V po návrate zvuku {najviac} ns");
+        // pred výpadkom bez zmeny (jadro ako doteraz)
+        let pred: Vec<i64> =
+            s.av.iter()
+                .filter(|&&(t, _)| {
+                    s.casy_snimok.iter().any(|&(u, n)| u == t && ns_snimky(n as i64) < 2_500_000_000)
+                })
+                .map(|&(_, d)| d.abs())
+                .collect();
+        assert!(pred.iter().all(|&d| d < 30_000_000), "{pred:?}");
+        let u: Vec<UdalostZvuku> = s.udalosti.iter().map(|&(_, u)| u).collect();
+        assert_eq!(u.len(), 2, "{u:?}");
+        let UdalostZvuku::Hladuje { cas_ns, .. } = u[0] else { panic!("{u:?}") };
+        assert!((cas_ns - 3_000_000_000).abs() < 60_000_000, "hladuje od {cas_ns}");
+        let UdalostZvuku::Obnoveny { po_ns, odchylka_ns, .. } = u[1] else { panic!("{u:?}") };
+        assert!(odchylka_ns.abs() < 60_000_000, "{u:?}");
+        assert!((1_500_000_000..4_000_000_000).contains(&po_ns), "{u:?}");
+        assert!(!s.p.stav(s.t).zvuk_hladuje);
+        assert_eq!(s.p.stav(s.t).skokov_hodin, 0, "bez skoku hodín");
+        u
+    }
+
+    /// H111: v súbore chýba zvuk 3–6 s (obraz má) – blok za dierou počká na svoj čas, nič sa nezahodí.
+    #[test]
+    fn h111_diera_v_zvuku_suboru() {
+        let k = Umely::novy(true, true).bez_zvuku(3_000_000_000, 6_000_000_000);
+        let u = vypadok_zvuku(k, None);
+        let UdalostZvuku::Hladuje { prazdna_ns, .. } = u[0] else { unreachable!() };
+        assert_eq!(prazdna_ns, 0, "fronta nebola prázdna – diera");
+        let UdalostZvuku::Obnoveny { zahodene_ns, .. } = u[1] else { unreachable!() };
+        assert_eq!(zahodene_ns, 0);
+    }
+
+    /// H111: živý prúd, zvuk 3–6 s sa zo siete stratí (obraz ide) – po návrate zvuk od hodín.
+    #[test]
+    fn h111_zivy_prud_strateny_zvuk() {
+        let h = std::rc::Rc::new(std::cell::Cell::new(0));
+        let k = Umely::novy(true, true).bez_zvuku(3_000_000_000, 6_000_000_000).zivy(
+            &h,
+            1_000_000_000,
+            1_000_000_000,
+            None,
+        );
+        let u = vypadok_zvuku(k, Some(h));
+        let UdalostZvuku::Hladuje { prazdna_ns, .. } = u[0] else { unreachable!() };
+        assert!(prazdna_ns > 200_000_000, "fronta prázdna {prazdna_ns}");
+    }
+
+    /// H111: živý prúd, zvuk 3–6 s príde zo siete až s časom 6 s (visiace spojenie) – čo je pred hodinami, sa
+    /// zahodí (≈ 2 s), obraz nečaká a neskočí dozadu.
+    #[test]
+    fn h111_zivy_prud_oneskoreny_zvuk() {
+        let h = std::rc::Rc::new(std::cell::Cell::new(0));
+        let k = Umely::novy(true, true).zivy(
+            &h,
+            1_000_000_000,
+            1_000_000_000,
+            Some((3_000_000_000, 6_000_000_000)),
+        );
+        let u = vypadok_zvuku(k, Some(h));
+        let UdalostZvuku::Obnoveny { zahodene_ns, .. } = u[1] else { unreachable!() };
+        assert!((1_500_000_000..2_500_000_000).contains(&zahodene_ns), "{u:?}");
     }
 
     /// Titulky PGS v kontajneri: pakety zvolenej stopy sa pri čítaní odložia s časom v ns, posun ich zahodí.

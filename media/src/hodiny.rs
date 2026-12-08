@@ -14,6 +14,13 @@
 //! (podtečenie, chyba) s hlásením – jedno odľahlé meranie sa zahodí. Pauza čas zastaví; bez zvuku bežia monotónne
 //! hodiny.
 //!
+//! **H111 – hladovanie zvuku:** keď zariadenie dohrá všetko, čo dostalo, a ďalší zvuk nie je (živý prúd, výpadok
+//! zvuku), jadro prehrávania prepne hodiny na monotónne od zverejneného času ([`HodinyPrehravania::zacni_hlad`]) –
+//! merania zariadenia sa nepoužijú (stojace zariadenie by čas zastavilo, po podtečení by ho počítadlo rámcov vrátilo
+//! späť o celý výpadok). Keď zvuk príde, dostane novú kotvu ([`HodinyPrehravania::znova_zvuk`]: čas média prvého
+//! nového rámca a počet rámcov zariadenia pred ním) a hodiny ho **prevezmú** pri prvom meraní, v ktorom zariadenie
+//! už hrá nové rámce – dovtedy bežia monotónne ďalej.
+//!
 //! [`Synchronizacia`]: pri každom obnovení displeja ([`Obnova`]) je cieľ `c = hodiny(t_v) + oneskorenie obrazu`;
 //! zobrazí sa snímka s najväčším `pts ≤ c + P/2`, staršie sa vynechajú, inak ostáva predošlá. **Hysterézia ±P/8**
 //! platí len proti udalosti opačnej k poslednej (po opakovaní treba na skrátenie či vynechanie rezervu +P/8, po
@@ -36,21 +43,30 @@ pub const DOROVNANIE: f64 = 0.005;
 /// Rozdiel, nad ktorým sa čas nastaví skokom.
 pub const SKOK_NS: i64 = 100_000_000;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Rezim {
+/// Režim hodín prehrávania.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RezimHodin {
     /// Čaká sa na prvé meranie zvuku.
     Caka,
     /// Čas podľa zvuku.
     Zvuk,
     /// Bez zvuku: monotónne hodiny.
     Monotonne,
+    /// H111: zvuk hladuje (zariadenie dohralo, čo dostalo) – monotónne hodiny, merania sa nepoužijú.
+    Hlad,
+    /// H111: zvuk sa po hladovaní vrátil (nová kotva) – monotónne hodiny, kým zariadenie nezačne hrať nové rámce.
+    Prevzatie,
 }
+
+use RezimHodin as Rezim;
 
 /// Hodiny prehrávania (iné meno ako `jadro::Hodiny` denníka zmien).
 #[derive(Debug, Clone)]
 pub struct HodinyPrehravania {
     frekvencia: u32,
     zaciatok_ns: i64,
+    /// H111: rámce zariadenia pred rámcom s časom `zaciatok_ns` (po hladovaní; inak 0).
+    kotva_ramcov: u64,
     rezim: Rezim,
     /// Odhad priamky: kotva (t, z) prvého merania, vážený počet, priemery a kovariancie voči kotve.
     kotva: (i64, i64),
@@ -72,6 +88,8 @@ pub struct HodinyPrehravania {
     /// Pauza: zastavený čas média.
     zastavene: Option<i64>,
     skokov: u64,
+    /// H111: odchýlka času zvuku od monotónnych hodín pri poslednom prevzatí (ns), kým si ju nikto nevezme.
+    prevzatie: Option<i64>,
 }
 
 impl HodinyPrehravania {
@@ -81,6 +99,7 @@ impl HodinyPrehravania {
         HodinyPrehravania {
             frekvencia: frekvencia.max(1),
             zaciatok_ns,
+            kotva_ramcov: 0,
             rezim: Rezim::Caka,
             kotva: (0, 0),
             vaha: 0.0,
@@ -97,6 +116,7 @@ impl HodinyPrehravania {
             pomer: 1.0,
             zastavene: None,
             skokov: 0,
+            prevzatie: None,
         }
     }
 
@@ -111,6 +131,7 @@ impl HodinyPrehravania {
     /// Nový začiatok po posune v súbore (počítadlo rámcov zariadenia začína znova od 0).
     pub fn posun(&mut self, zaciatok_ns: i64, t: i64) {
         self.zaciatok_ns = zaciatok_ns;
+        self.kotva_ramcov = 0;
         self.vaha = 0.0;
         self.ref_t = t;
         self.ref_m = zaciatok_ns;
@@ -118,17 +139,66 @@ impl HodinyPrehravania {
         if self.zastavene.is_some() {
             self.zastavene = Some(zaciatok_ns);
         }
-        if self.rezim == Rezim::Zvuk {
+        if matches!(self.rezim, Rezim::Zvuk | Rezim::Hlad | Rezim::Prevzatie) {
             self.rezim = Rezim::Caka;
         }
     }
 
     /// Čas média z merania zariadenia.
     pub fn cas_merania(&self, m: &MeranieZvuku) -> i64 {
-        let hrane = m.odovzdanych_ramcov.saturating_sub(m.oneskorenie_ramcov) as i128;
+        let hrane =
+            m.odovzdanych_ramcov.saturating_sub(m.oneskorenie_ramcov) as i128 - self.kotva_ramcov as i128;
+        self.cas_ramca(hrane)
+    }
+
+    /// Čas média rámca `r` (počítaného od kotvy) – zaokrúhlené na ns.
+    fn cas_ramca(&self, r: i128) -> i64 {
         let f = self.frekvencia as i128;
-        (self.zaciatok_ns as i128 + (hrane * 1_000_000_000 + f / 2) / f)
+        (self.zaciatok_ns as i128 + (r * 1_000_000_000 + f / 2).div_euclid(f))
             .clamp(i64::MIN as i128, i64::MAX as i128) as i64
+    }
+
+    /// H111: čas média konca rámcov, ktoré zariadenie dostalo (`odovzdanych` od začiatku alebo posunu, ako
+    /// v [`MeranieZvuku::odovzdanych_ramcov`]). Keď ho hodiny dobehnú, zariadenie už nemá čo hrať.
+    pub fn koniec_ns(&self, odovzdanych: u64) -> i64 {
+        self.cas_ramca(odovzdanych as i128 - self.kotva_ramcov as i128)
+    }
+
+    /// Režim hodín.
+    pub fn rezim(&self) -> RezimHodin {
+        self.rezim
+    }
+
+    /// H111: zvuk hladuje – od času `t` monotónne hodiny od zverejneného času (rýchlosťou 1), merania zariadenia sa
+    /// nepoužijú, kým zvuk nedostane novú kotvu ([`HodinyPrehravania::znova_zvuk`]). Vráti `false` (nič sa nezmení),
+    /// ak hodiny nebežia podľa zvuku (čakajú, bez zvuku, už hladujú) alebo stoja v pauze.
+    pub fn zacni_hlad(&mut self, t: i64) -> bool {
+        if !matches!(self.rezim, Rezim::Zvuk | Rezim::Prevzatie) || self.zastavene.is_some() {
+            return false;
+        }
+        let teraz = self.zverejneny(t);
+        self.ref_t = t;
+        self.ref_m = teraz;
+        self.sklon = 1.0;
+        self.rezim = Rezim::Hlad;
+        self.cakajuci_skok = None;
+        true
+    }
+
+    /// H111: zvuk po hladovaní znova ide – rámec zariadenia číslo `kotva_ramcov` (počítané ako
+    /// [`MeranieZvuku::odovzdanych_ramcov`]) má čas média `zaciatok_ns`. Hodiny bežia monotónne ďalej a zvuk
+    /// prevezmú pri prvom meraní, keď zariadenie hrá nové rámce. Mimo hladovania len nová kotva (nespojitosť).
+    pub fn znova_zvuk(&mut self, zaciatok_ns: i64, kotva_ramcov: u64) {
+        self.zaciatok_ns = zaciatok_ns;
+        self.kotva_ramcov = kotva_ramcov;
+        if self.rezim == Rezim::Hlad {
+            self.rezim = Rezim::Prevzatie;
+        }
+    }
+
+    /// H111: odchýlka času zvuku od monotónnych hodín pri poslednom prevzatí (ns; kladná = zvuk vpredu) – raz.
+    pub fn vezmi_prevzatie(&mut self) -> Option<i64> {
+        self.prevzatie.take()
     }
 
     /// Začne odhad priamky od merania (t, z); pomer kryštálov ostáva ako počiatočný odhad.
@@ -153,12 +223,19 @@ impl HodinyPrehravania {
 
     /// Spracuje meranie zvukového zariadenia; vráti veľkosť skoku (ns), ak sa čas musel nastaviť skokom.
     pub fn meranie(&mut self, m: &MeranieZvuku) -> Option<i64> {
-        if self.zastavene.is_some() || self.rezim == Rezim::Monotonne {
+        if self.zastavene.is_some() || matches!(self.rezim, Rezim::Monotonne | Rezim::Hlad) {
             return None;
         }
         let t = m.monotonny_ns;
         let z = self.cas_merania(m);
-        if self.rezim == Rezim::Caka || self.vaha == 0.0 {
+        if self.rezim == Rezim::Prevzatie {
+            // H111: zariadenie ešte nehrá nové rámce (štartuje, alebo dohráva staré) – hodiny ostávajú monotónne
+            if m.odovzdanych_ramcov.saturating_sub(m.oneskorenie_ramcov) <= self.kotva_ramcov {
+                return None;
+            }
+            self.prevzatie = Some(z.saturating_sub(self.zverejneny(t)));
+        }
+        if matches!(self.rezim, Rezim::Caka | Rezim::Prevzatie) || self.vaha == 0.0 {
             self.rezim = Rezim::Zvuk;
             self.zacni_odhad(t, z);
             self.ref_t = t;
@@ -240,7 +317,8 @@ impl HodinyPrehravania {
         match self.rezim {
             Rezim::Caka => None,
             Rezim::Monotonne => Some(self.ref_m.saturating_add(t.saturating_sub(self.ref_t))),
-            Rezim::Zvuk => Some(self.zverejneny(t)),
+            // H111: pri hladovaní a prevzatí je sklon 1 (monotónne od zverejneného času)
+            Rezim::Zvuk | Rezim::Hlad | Rezim::Prevzatie => Some(self.zverejneny(t)),
         }
     }
 
@@ -256,7 +334,8 @@ impl HodinyPrehravania {
         if let Some(z) = self.zastavene.take() {
             self.ref_t = t;
             self.ref_m = z;
-            self.sklon = if self.rezim == Rezim::Monotonne { 1.0 } else { self.pomer };
+            let monotonne = matches!(self.rezim, Rezim::Monotonne | Rezim::Hlad | Rezim::Prevzatie);
+            self.sklon = if monotonne { 1.0 } else { self.pomer };
             // odhad začne znova pri ďalšom meraní (zariadenie stálo; pomer kryštálov ostáva)
             self.vaha = 0.0;
         }
@@ -464,6 +543,53 @@ mod skusky {
         // po skoku čas pokračuje spojito od nového stavu
         let t = h.cas_ns(23 * 250_000_000).unwrap();
         assert!((t - (23 * 250_000_000 - 500_000_000)).abs() < 1_000_000);
+    }
+
+    /// H111: hladovanie – monotónne hodiny, merania sa nepoužijú; nová kotva, prevzatie až keď zariadenie hrá nové
+    /// rámce; pauza počas hladovania čas zastaví.
+    #[test]
+    fn hlad_a_prevzatie() {
+        let s = 1_000_000_000i64;
+        let mut h = HodinyPrehravania::zo_zvuku(48_000, 0);
+        assert!(!h.zacni_hlad(0), "bez merania (čaká) sa hladovať nedá");
+        for k in 0..12u64 {
+            h.meranie(&meranie(k * 12_000 + 24_000, 24_000, k as i64 * s / 4));
+        }
+        // dostal 3 s zvuku, zariadenie dohralo v čase 3 s
+        assert_eq!(h.koniec_ns(144_000), 3 * s);
+        assert!(h.zacni_hlad(3 * s));
+        assert_eq!(h.rezim(), RezimHodin::Hlad);
+        assert!(!h.zacni_hlad(3 * s), "už hladuje");
+        // stojace zariadenie (rovnaký počet zahraných rámcov) čas nezastaví ani nevráti
+        assert_eq!(h.meranie(&meranie(144_000, 0, 4 * s)), None);
+        assert_eq!(h.meranie(&meranie(144_000, 0, 4 * s + s / 4)), None);
+        let c = h.cas_ns(5 * s).unwrap();
+        assert!((c - 5 * s).abs() < 1_000_000, "{c}");
+        // pauza počas hladovania
+        h.pauza(5 * s);
+        assert_eq!(h.cas_ns(6 * s), Some(c));
+        h.pokracuj(6 * s);
+        assert_eq!(h.cas_ns(7 * s), Some(c + s));
+        // zvuk sa vrátil s časom média 6,05 s od rámca 144 000; prvé meranie: zariadenie ešte nehrá nové rámce
+        h.znova_zvuk(6 * s + 50_000_000, 144_000);
+        assert_eq!(h.rezim(), RezimHodin::Prevzatie);
+        assert_eq!(h.meranie(&meranie(144_000 + 4800, 4800, 7 * s)), None);
+        assert_eq!(h.rezim(), RezimHodin::Prevzatie);
+        assert_eq!(h.cas_ns(7 * s), Some(c + s));
+        assert_eq!(h.vezmi_prevzatie(), None);
+        // hrá 0,1 s nových rámcov → prevzatie (zvuk o 50 ms + 100 ms vpredu), ďalej podľa zvuku
+        h.meranie(&meranie(144_000 + 9600, 4800, 7 * s + s / 10));
+        assert_eq!(h.rezim(), RezimHodin::Zvuk);
+        let odchylka = h.vezmi_prevzatie().unwrap();
+        assert!((odchylka - (6 * s + 150_000_000 - (c + s + s / 10))).abs() < 1_000_000, "{odchylka}");
+        assert_eq!(h.vezmi_prevzatie(), None, "raz");
+        assert_eq!(h.cas_ns(7 * s + s / 10), Some(6 * s + 150_000_000));
+        assert_eq!(h.koniec_ns(144_000 + 9600), 6 * s + 250_000_000);
+        assert_eq!(h.skokov(), 0);
+        // posun: kotva od nuly
+        h.posun(s, 8 * s);
+        assert_eq!(h.rezim(), RezimHodin::Caka);
+        assert_eq!(h.koniec_ns(48_000), 2 * s);
     }
 
     #[test]
