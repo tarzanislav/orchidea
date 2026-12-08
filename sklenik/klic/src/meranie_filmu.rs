@@ -29,7 +29,8 @@
 //! - `osd_ms`, `osd_najviac_ms` – z toho kolo hostiteľa v slučke (S3: OSD, titulky, hlásenie priebehu; IPTV: číslo
 //!   stanice, správa o zvuku, názov skladby ICY). Do H84 sa OSD a titulky S3 (do H85 aj OSD IPTV) pri každej zmene
 //!   kreslili na celú rovinu 1920 × 1080 dvakrát (`argb_roviny`); od H84/H85 len zmenený výrez do trvalej roviny
-//!   (`RovinaArgb`) – tu sa ukáže, koľko to trvá na krabičke.
+//!   (`RovinaArgb`) – tu sa ukáže, koľko to trvá na krabičke. H87: meria aj slučka softvérového dekodéra
+//!   (`prehravac_sw`, HEVC a H.264) – `FILM_TEPLO cast=usek` každých 30 s aj tam; doteraz mala `osd_ms=0`.
 //! - `zahodenych_posun` – snímky pred cieľom presného posunu (pretáčanie), `zahodenych_brana` – vedúce obrazy po
 //!   bode prístupu (H74). Snímky, ktoré nestihli svoj čas, sú `vynechanych` (výkon), nie `zahodenych`.
 //!

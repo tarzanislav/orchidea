@@ -174,7 +174,7 @@ impl Vysledok {
 }
 
 /// H81: počty filmu pre `FILM_TEPLO` (rozdiel za úsek) – zobrazené a vynechané z jadra prehrávania.
-fn pocty_filmu(p: &Prehravanie, v: &Vysledok) -> crate::meranie_filmu::PoctyFilmu {
+pub(crate) fn pocty_filmu(p: &Prehravanie, v: &Vysledok) -> crate::meranie_filmu::PoctyFilmu {
     let st = p.stav(sys::monotonny_ns());
     crate::meranie_filmu::PoctyFilmu {
         posunov: u64::from(v.posunov),
@@ -858,13 +858,14 @@ fn prehraj_vnutro(
                 hlasenie: Duration::from_secs(crate::prehravac_sw::HLASENIE_S),
             };
             let mut stat = StatZvuku::default();
+            // H87: softvérová slučka meria ako hardvérová (kolo, kolo hostiteľa – OSD, `FILM_TEPLO` každých 30 s)
+            let m = &mut meranie;
             let (r, sw) = crate::prehravac_sw::prehraj(
                 &mut p, obrazovka, &mut zvuk, &mut stat, prikazy, kolo, par_sw, kodek, vlakien, najviac,
-                start, v, hlas,
+                start, v, hlas, m,
             );
             let r = r.map_err(|e| format!("{e} H50: posunov={} pauz={}", v.posunov, v.pauz));
             hlas(&crate::prehravac_sw::riadok_konca(kodek, &sw));
-            // H81: softvérová slučka má vlastné `FILM_SW` každých 10 s – tu len súhrn za film
             koniec_merania(&mut meranie, &p, v, hlas);
             riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
             drop(zvuk);
