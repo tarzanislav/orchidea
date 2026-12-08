@@ -26,6 +26,9 @@
 //! - **Rozpísané číslo stanice nad obrazom** (I4, návrh F): riadky `PRUD_CISLO` od hostiteľa ([`lyra_prud::cislo_z_riadku`])
 //!   → panel C `tv::iptv::CisloStanice` v rovine OSD ([`OsdCisla`]); prekreslí sa len pri zmene, skrytie rovinu
 //!   vypne. Bez obrazovky (rádio) kreslí zoznam staníc hostiteľ.
+//! - **H85 – kreslenie roviny OSD (`RovinaArgb`, ako S3 od H84):** trvalá pamäť roviny od prvého kola s obrazovkou
+//!   (aj medzi stanicami), prekreslí sa len zmenený výrez (panel čísla stanice, panel zvuku) a do KMS ide len ten
+//!   výrez – v slučke žiadna nová pamäť. Čas kola hostiteľa (OSD, ICY, zvuk) je v `FILM_TEPLO … osd_ms=` (H81).
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -39,6 +42,8 @@ use orchidea_media::kontajner::Kontajner;
 use orchidea_media::prehravanie::Prehravanie;
 use orchidea_tv::iptv::{CisloStanice, RozpisaneCislo};
 use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::navigacia::Obdlznik;
+use orchidea_tv::s3::RovinaArgb;
 
 use crate::kms::Kms;
 
@@ -228,6 +233,10 @@ impl Drop for StanicaPrudu {
 
 /// Rozpísané číslo stanice nad obrazom (I4): drží panel C a kreslí ho do roviny OSD len pri zmene. H80: aj krátka
 /// správa o zvuku („Zvuk: Deutsch (3/3)“) vľavo hore, skryje sa po [`ZVUK_OSD`].
+///
+/// H85: kreslí do trvalej roviny [`RovinaArgb`] (ako OSD S3, H84) – len zmenený výrez (panel čísla, panel zvuku)
+/// a do KMS ide len ten výrez; v slučke žiadna nová pamäť. Predtým každé prekreslenie kreslilo celú rovinu
+/// 1920 × 1080 dvakrát (`argb_roviny`) a robilo 8 MB `Vec<u8>`.
 pub struct OsdCisla {
     cislo: CisloStanice,
     vzhlad: Vzhlad<'static>,
@@ -236,6 +245,10 @@ pub struct OsdCisla {
     /// H80: správa o zvuku a odkedy je na obrazovke; nová čakajúca na kolo
     zvuk: Option<(String, Instant)>,
     zvuk_novy: Option<String>,
+    /// H85: trvalá rovina – od prvého kola s obrazovkou, ktorá rovinu OSD má, kým je obrazovka (aj medzi stanicami)
+    rovina: Option<RovinaArgb>,
+    /// H85: výrez nakreslený do roviny, ktorý ešte nešiel do KMS (rovina bola vypnutá) – pošle sa pri zapnutí
+    neodoslane: Option<(u32, u32, u32, u32)>,
 }
 
 /// H80: ako dlho je správa o zvuku nad obrazom.
@@ -282,12 +295,17 @@ fn panel_zvuku(k: &orchidea_vzhlad::kreslic::Kreslic, text: &str) -> (f32, f32, 
     (TV_OKRAJ_X, TV_OKRAJ_Y, w, h, zakladna)
 }
 
-/// H80: oblasť panela zvuku v bodoch roviny (s rezervou na tieň).
-fn oblast_zvuku(text: &str) -> (u32, u32, u32, u32) {
+/// H80: oblasť panela zvuku v bodoch návrhu (s rezervou na tieň). H85: body roviny dá [`RovinaArgb::vyrez`].
+fn oblast_zvuku(text: &str) -> Obdlznik {
     let k = orchidea_vzhlad::kreslic::Kreslic::novy(1.0, 1.0, 1.0, 0);
     let (x, y, w, h, _) = panel_zvuku(&k, text);
     let d = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA.rozmer(18.0) * 2.0 + 4.0;
-    obdlznik_roviny(x - d, y - d, w + 2.0 * d, h + 2.0 * d)
+    Obdlznik::novy(x - d, y - d, w + 2.0 * d, h + 2.0 * d)
+}
+
+/// H85: zjednotenie oblastí v bodoch návrhu (`None` = zatiaľ nič).
+fn zjednot(z: &mut Option<Obdlznik>, o: Obdlznik) {
+    *z = Some(z.map_or(o, |a| a.spoj(&o)));
 }
 
 /// H80: nakreslí panel správy o zvuku (ako panel čísla stanice: plná vyššia plocha témy, tieň, rám).
@@ -328,6 +346,8 @@ impl OsdCisla {
             bez_osd: false,
             zvuk: None,
             zvuk_novy: None,
+            rovina: None,
+            neodoslane: None,
         }
     }
 
@@ -341,6 +361,54 @@ impl OsdCisla {
         self.zvuk_novy = Some(text);
     }
 
+    /// H85: zmena stavu v kole – nové číslo (`nove`, ako pri [`OsdCisla::kolo`]), nová správa o zvuku alebo jej
+    /// koniec po [`ZVUK_OSD`] od `teraz`; vráti zmenenú oblasť v bodoch návrhu (stará aj nová, `None` = nič).
+    fn zmeny(&mut self, nove: Option<Option<CisloPrudu>>, teraz: Instant) -> Option<Obdlznik> {
+        let mut zmena = None;
+        // H80: správa o zvuku – nová, alebo po čase preč (oblasť starej aj novej)
+        let stara_zvuku = self.zvuk.as_ref().map(|(t, _)| oblast_zvuku(t));
+        if let Some(t) = self.zvuk_novy.take() {
+            zjednot(&mut zmena, oblast_zvuku(&t));
+            self.zvuk = Some((t, teraz));
+            stara_zvuku.into_iter().for_each(|o| zjednot(&mut zmena, o));
+        } else if self.zvuk.as_ref().is_some_and(|(_, od)| teraz.duration_since(*od) >= ZVUK_OSD) {
+            self.zvuk = None;
+            stara_zvuku.into_iter().for_each(|o| zjednot(&mut zmena, o));
+        }
+        if let Some(o) = nove.and_then(|c| self.cislo.nastav(c.map(rozpisane))) {
+            zjednot(&mut zmena, o);
+        }
+        zmena
+    }
+
+    /// H85: oblasť všetkého, čo je práve nad obrazom (panel čísla a panel zvuku), v bodoch návrhu.
+    fn oblast_panelov(&self) -> Option<Obdlznik> {
+        let st = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA;
+        let mut o = orchidea_tv::iptv::cislo::oblast(&st, self.cislo.cislo());
+        if let Some((t, _)) = &self.zvuk {
+            zjednot(&mut o, oblast_zvuku(t));
+        }
+        o
+    }
+
+    /// Nakreslí panel čísla a správu o zvuku – na celú rovinu alebo (H85) len do výrezu (kreslič s orezaním).
+    fn kresli(&self, k: &mut orchidea_vzhlad::kreslic::Kreslic) {
+        self.cislo.kresli_do(k, &self.vzhlad);
+        if let Some((t, _)) = &self.zvuk {
+            kresli_zvuk(k, &self.vzhlad, t);
+        }
+    }
+
+    /// H85: prekreslí oblasť `o` (body návrhu) v rovine `r`; vráti výrez v bodoch roviny (`None` = prázdny).
+    fn prekresli(&self, r: &mut RovinaArgb, o: Obdlznik) -> Option<(u32, u32, u32, u32)> {
+        let z = r.vyrez(o);
+        if z.2 == 0 || z.3 == 0 {
+            return None;
+        }
+        r.prekresli(z, |k| self.kresli(k));
+        Some((z.0 as u32, z.1 as u32, z.2 as u32, z.3 as u32))
+    }
+
     /// Kolo slučky: `nove` = posledný riadok `PRUD_CISLO` z kola (`None` = bez zmeny, `Some(None)` = skryť).
     pub fn kolo(&mut self, nove: Option<Option<CisloPrudu>>, kms: Option<&mut Kms>) {
         let Some(kms) = kms else {
@@ -351,26 +419,39 @@ impl OsdCisla {
             self.zapnute = false;
             self.zvuk = None;
             self.zvuk_novy = None;
+            // H85: bez obrazovky ani pamäť roviny; s obrazovkou vznikne nová a nakreslí sa do nej, čo práve je
+            self.rovina = None;
+            self.neodoslane = None;
             return;
         };
-        // H80: správa o zvuku – nová, alebo po čase preč (oblasť starej aj novej)
-        let teraz = Instant::now();
-        let stara_zvuku = self.zvuk.as_ref().map(|(t, _)| oblast_zvuku(t));
-        let zmena_zvuku = if let Some(t) = self.zvuk_novy.take() {
-            let nova = oblast_zvuku(&t);
-            self.zvuk = Some((t, teraz));
-            Some(stara_zvuku.map_or(nova, |s| spoj_obdlzniky(s, nova)))
-        } else if self.zvuk.as_ref().is_some_and(|(_, od)| teraz.duration_since(*od) >= ZVUK_OSD) {
-            self.zvuk = None;
-            stara_zvuku
-        } else {
-            None
-        };
-        if nove.is_none() && zmena_zvuku.is_none() {
+        // H85: trvalá rovina od prvého kola s obrazovkou, ktorá rovinu OSD má (ako S3, H84). Nová je celá
+        // priehľadná – nakreslí sa do nej len to, čo práve je (číslo zadané skôr, ako sa dalo kresliť); do KMS
+        // prvýkrát celá (pamäť obrazu roviny potom presne zodpovedá rovine)
+        if self.rovina.is_none() && !self.bez_osd && kms.osd_mozne() {
+            let mut r = RovinaArgb::nova(1.0);
+            if let Some(o) = self.oblast_panelov() {
+                self.prekresli(&mut r, o);
+            }
+            self.rovina = Some(r);
+            self.neodoslane = Some((0, 0, OSD_W, OSD_H));
+        }
+        let bez_noveho = nove.is_none();
+        let zmena = self.zmeny(nove, Instant::now());
+        if bez_noveho && zmena.is_none() {
             return;
         }
-        let oblast = nove.and_then(|c| self.cislo.nastav(c.map(rozpisane)));
-        if self.bez_osd || !kms.osd_mozne() {
+        if self.bez_osd {
+            return;
+        }
+        // H85: len zmenený výrez do trvalej roviny (bez novej pamäte); pamäť roviny ostáva zhodná so stavom aj pri
+        // vypnutej rovine – do KMS pôjde pri najbližšom zobrazení
+        if let (Some(o), Some(mut r)) = (zmena, self.rovina.take()) {
+            if let Some(z) = self.prekresli(&mut r, o) {
+                self.neodoslane = Some(self.neodoslane.map_or(z, |a| spoj_obdlzniky(a, z)));
+            }
+            self.rovina = Some(r);
+        }
+        if !kms.osd_mozne() {
             return;
         }
         if self.cislo.cislo().is_none() && self.zvuk.is_none() {
@@ -382,26 +463,19 @@ impl OsdCisla {
             }
             return;
         }
-        let oblast = oblast.map(|o| obdlznik_roviny(o.x, o.y, o.w, o.h));
-        let zmena = match (self.zapnute, oblast, zmena_zvuku) {
-            (true, Some(a), Some(b)) => spoj_obdlzniky(a, b),
-            (true, Some(a), None) | (true, None, Some(a)) => a,
-            (true, None, None) => return,
-            (false, ..) => (0, 0, OSD_W, OSD_H),
+        // do KMS len nakreslený výrez (pri zapnutí aj to, čo sa nakreslilo počas vypnutej roviny)
+        let z = match self.neodoslane.take() {
+            Some(z) => z,
+            None if !self.zapnute => (0, 0, OSD_W, OSD_H),
+            None => return,
         };
-        let zvuk = self.zvuk.as_ref().map(|(t, _)| t.as_str());
-        let body = orchidea_tv::s3::argb_roviny(1.0, |k| {
-            self.cislo.kresli_do(k, &self.vzhlad);
-            if let Some(t) = zvuk {
-                kresli_zvuk(k, &self.vzhlad, t);
-            }
-        });
-        let bajty: Vec<u8> = body.iter().flat_map(|b| b.to_le_bytes()).collect();
-        match kms.zobraz_osd(&bajty, OSD_W, OSD_H, zmena) {
+        let Some(r) = self.rovina.as_ref() else { return };
+        match kms.zobraz_osd(r.bajty(), OSD_W, OSD_H, z) {
             Ok(()) => self.zapnute = true,
             Err(e) => {
                 println!("FILM_UPOZORNENIE OSD: {e}"); // H51b: stanica hrá ďalej bez čísla nad obrazom
                 self.bez_osd = true;
+                self.rovina = None; // pamäť späť – rovina sa už nepoužije
             }
         }
     }
@@ -409,15 +483,6 @@ impl OsdCisla {
 
 fn rozpisane(c: CisloPrudu) -> RozpisaneCislo {
     RozpisaneCislo { cislo: c.cislo, cislic: c.cislic, meno: c.meno }
-}
-
-/// Obdĺžnik v bodoch roviny (zaokrúhlený navonok, orezaný na rovinu): (x, y, šírka, výška).
-fn obdlznik_roviny(x: f32, y: f32, w: f32, h: f32) -> (u32, u32, u32, u32) {
-    let x0 = x.floor().clamp(0.0, OSD_W as f32) as u32;
-    let y0 = y.floor().clamp(0.0, OSD_H as f32) as u32;
-    let x1 = (x + w).ceil().clamp(0.0, OSD_W as f32) as u32;
-    let y1 = (y + h).ceil().clamp(0.0, OSD_H as f32) as u32;
-    (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
 }
 
 #[cfg(test)]
@@ -531,18 +596,75 @@ mod skusky {
         assert_eq!(text_zvuku(&vydania, 1, sk), "Zvuk: Čeština (2/4)");
         assert_eq!(text_zvuku(&vydania, 2, sk), "Zvuk: Türkçe (3/4)");
         assert_eq!(text_zvuku(&vydania, 3, orchidea_tv::texty::Jazyk::En), "Audio: XX (4/4)");
-        let (x, y, w, h) = oblast_zvuku("Zvuk: Čeština (2/4)");
-        assert!(
-            x < 200 && y < 200 && w > 100 && h > 20 && x + w <= OSD_W && y + h <= OSD_H,
-            "{x} {y} {w} {h}"
-        );
+        let o = oblast_zvuku("Zvuk: Čeština (2/4)");
+        let (x, y, w, h) = (o.x, o.y, o.w, o.h);
+        assert!(x >= 0.0 && y >= 0.0 && x < 200.0 && y < 200.0 && w > 100.0 && h > 20.0, "{x} {y} {w} {h}");
+        assert!(x + w <= OSD_W as f32 && y + h <= OSD_H as f32, "{x} {y} {w} {h}");
         assert_eq!(spoj_obdlzniky((10, 10, 10, 10), (30, 5, 10, 10)), (10, 5, 30, 15));
     }
 
+    /// Výrez roviny 1080p pre oblasť v bodoch návrhu: zaokrúhlený navonok, orezaný na rovinu (H85:
+    /// `RovinaArgb::vyrez` namiesto vlastného prevodu).
     #[test]
-    fn obdlznik_roviny_navonok_a_orezany() {
-        assert_eq!(obdlznik_roviny(10.4, 20.6, 100.2, 50.1), (10, 20, 101, 51));
-        assert_eq!(obdlznik_roviny(-5.0, 1070.0, 30.0, 40.0), (0, 1070, 25, 10));
-        assert_eq!(obdlznik_roviny(1900.0, 0.0, 50.0, 10.0), (1900, 0, 20, 10));
+    fn vyrez_roviny_navonok_a_orezany() {
+        let r = RovinaArgb::nova(1.0);
+        assert_eq!(r.rozmer(), (OSD_W as usize, OSD_H as usize));
+        assert_eq!(r.vyrez(Obdlznik::novy(10.4, 20.6, 100.2, 50.1)), (10, 20, 101, 51));
+        assert_eq!(r.vyrez(Obdlznik::novy(-5.0, 1070.0, 30.0, 40.0)), (0, 1070, 25, 10));
+        assert_eq!(r.vyrez(Obdlznik::novy(1900.0, 0.0, 50.0, 10.0)), (1900, 0, 20, 10));
+    }
+
+    /// H85: rovina čísla stanice a správy o zvuku – prekreslenie len zmeneného výrezu do trvalej roviny je bod po
+    /// bode rovnaké ako kreslenie celej roviny (`argb_roviny`, doterajší spôsob) – v mierke 1 (1080p) aj 2/3 (720p).
+    /// Kroky: číslo, správa o zvuku, iné číslo (iná šírka), dlhšia a kratšia správa, skrytie čísla, koniec správy
+    /// po čase, nová rovina pri zadanom čísle (číslo zadané skôr, ako sa dalo kresliť).
+    #[test]
+    fn h85_vyrez_ako_cela_rovina() {
+        let cislo = |n: u32, cislic: u8, meno: Option<&str>| CisloPrudu {
+            cislo: n,
+            cislic,
+            meno: meno.map(Into::into),
+        };
+        for m in [1.0f32, 2.0 / 3.0] {
+            let mut osd = OsdCisla::nove();
+            osd.vzhlad.jazyk = orchidea_tv::texty::Jazyk::Sk;
+            let mut r = RovinaArgb::nova(m);
+            let (w, h) = r.rozmer();
+            let t0 = Instant::now();
+            let porovnaj = |osd: &OsdCisla, r: &RovinaArgb, co: &str| {
+                let cela = orchidea_tv::s3::argb_roviny(m, |k| osd.kresli(k));
+                let zle = (0..h)
+                    .flat_map(|y| (0..w).map(move |x| (x, y)))
+                    .filter(|&(x, y)| r.bod(x, y) != cela[y * w + x])
+                    .count();
+                assert_eq!(zle, 0, "{co} (mierka {m}): {zle} bodov iných");
+            };
+            let mut krok = |osd: &mut OsdCisla, nove, zvuk: Option<&str>, t: Instant, co: &str| {
+                if let Some(z) = zvuk {
+                    osd.zvuk(z.into());
+                }
+                let o = osd.zmeny(nove, t).unwrap_or_else(|| panic!("{co}: zmena bez oblasti"));
+                let z = osd.prekresli(&mut r, o).expect("výrez");
+                assert!((z.2 as usize) * (z.3 as usize) < w * h / 4, "{co} (mierka {m}): výrez {z:?}");
+                porovnaj(osd, &r, co);
+            };
+            krok(&mut osd, Some(Some(cislo(7, 1, Some("Jednotka")))), None, t0, "číslo");
+            krok(&mut osd, None, Some("Zvuk: Čeština (2/3)"), t0, "správa o zvuku");
+            krok(&mut osd, Some(Some(cislo(123, 3, None))), None, t0, "iné číslo");
+            krok(&mut osd, None, Some("Zvuk: Slovenčina, pôvodné vydanie (3/3)"), t0, "dlhšia správa");
+            krok(&mut osd, None, Some("Zvuk: EN (1/3)"), t0, "kratšia správa");
+            krok(&mut osd, Some(None), None, t0, "skrytie čísla");
+            assert!(osd.zmeny(None, t0 + ZVUK_OSD / 2).is_none(), "správa ešte ostáva");
+            krok(&mut osd, None, None, t0 + ZVUK_OSD, "koniec správy");
+            assert!(osd.oblast_panelov().is_none());
+            // nová rovina (ako v kole s obrazovkou): kreslí sa len oblasť toho, čo práve je
+            assert!(osd.zmeny(Some(Some(cislo(42, 2, Some("Dvojka")))), t0).is_some());
+            osd.zvuk("Zvuk: English (1/2)".into());
+            assert!(osd.zmeny(None, t0 + ZVUK_OSD).is_some());
+            let mut nova = RovinaArgb::nova(m);
+            let o = osd.oblast_panelov().expect("oblasť panelov");
+            osd.prekresli(&mut nova, o).expect("výrez");
+            porovnaj(&osd, &nova, "nová rovina");
+        }
     }
 }
