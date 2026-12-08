@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 /// Najviac paketov odoslaných vláknu dekodéra a ešte nespracovaných (zvyšok čaká v jadre prehrávania).
 pub const PAKETOV_V_RADE: usize = 6;
-/// Pamäť snímok NV12 v zásobe (B): 1080p ≈ 3,1 MB → 12 snímok, 2160p ≈ 12,4 MB → 4 snímky.
+/// Pamäť snímok NV12 v zásobe (bajty): 1080p ≈ 3,1 MB → 12 snímok, 2160p ≈ 12,4 MB → 4 snímky.
 pub const ROZPOCET_PAMATE: usize = 40 << 20;
 const NAJMENEJ_SNIMOK: usize = 4;
 const NAJVIAC_SNIMOK: usize = 12;

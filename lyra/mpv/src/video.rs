@@ -5,7 +5,7 @@
 //!   snímky NV12 z CAPTURE ako dmabuf; procesor ich číta len pri nahratí do textúry (KRESLENIE, cesta 1 – kópiou).
 //! - [`SyntetickyDekoder`] – skúšobný zdroj pre CI bez hardvéru: snímka za každý paket v poradí zobrazenia
 //!   (oneskorenie 2 snímky ako dekodér s B-snímkami), obsah = 8 farebných pruhov so známym Y'CbCr.
-//! - `SoftverovyDekoder` (Linux 64-bit, [`crate::softver`], H98) – vlastné softvérové dekodéry HEVC a H.264
+//! - `SoftverovyDekoder` (Linux 64-bit, modul `softver`, H98) – vlastné softvérové dekodéry HEVC a H.264
 //!   (vlákno B) vo vlastnom vlákne: snímky NV12 v pamäti procesu zo zásoby (pamäť sa vráti, keď snímku nikto nedrží).
 //! - [`PrazdnyDekoder`] – len čas (bez obrazu): `vid=no` alebo keď dekodér pre kodek nie je.
 //!
