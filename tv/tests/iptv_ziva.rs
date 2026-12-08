@@ -139,12 +139,22 @@ fn kategorie_mriezka_prehratie_a_oblubene() {
 fn prikazy_menu_a_prepinac() {
     let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
     do_zony(&mut o, ZonaZivej::Menu);
+    // H120: aktívna časť menu = obsah (Obľúbené) – zameranie v menu na nej
+    assert_eq!(o.menu().zamerana(), Some(CastIptv::Oblubene));
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Dole);
     assert_eq!(o.menu().zamerana(), Some(CastIptv::ZivaTv));
     k(&mut o, Kluc::Dole);
+    // H120: Filmy v tej istej obrazovke – kategórie VOD si vypýta od hostiteľa, zameranie do stĺpca kategórií
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Vod(DruhVod::Filmy)));
-    assert_eq!(o.menu().aktivna(), CastIptv::ZivaTv, "Živá TV ostáva aktívna, kým hostiteľ neotvorí Filmy");
+    assert_eq!(o.menu().aktivna(), CastIptv::Filmy, "aktívne sú Filmy (obsah ich ukazuje)");
+    assert_eq!(o.zameranie().0, ZonaZivej::Kategorie);
+    assert!(o.vod().is_some());
+    k(&mut o, Kluc::Vlavo);
     k(&mut o, Kluc::Dole);
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Vod(DruhVod::Serialy)));
+    k(&mut o, Kluc::Vlavo);
+    assert_eq!(o.menu().zamerana(), Some(CastIptv::Serialy));
     k(&mut o, Kluc::Hore);
     k(&mut o, Kluc::Hore);
     k(&mut o, Kluc::Hore);
@@ -214,7 +224,8 @@ fn h70_hladanie_vlavo_do_menu() {
     assert_eq!(o.zameranie().0, ZonaZivej::Menu);
     assert!(o.menu().v_menu());
     assert_eq!(o.menu().zamerana(), Some(CastIptv::Hladat));
-    assert_eq!(o.menu().aktivna(), CastIptv::ZivaTv);
+    // H120: aktívna časť menu = obsah (Obľúbené)
+    assert_eq!(o.menu().aktivna(), CastIptv::Oblubene);
     k(&mut o, Kluc::Ok);
     assert!(o.hladanie().is_some(), "OK v menu = hľadanie znova");
     k(&mut o, Kluc::Spat);
@@ -246,7 +257,8 @@ fn mys_menu_kategorie_a_karty() {
     let m = o.menu().polozka(4);
     let o2 = o.mys(Mys::Stlacenie { x: m.x + m.w / 2.0, y: m.y + m.h / 2.0 });
     assert_eq!(o2.prikaz, Some(PrikazStanic::Vod(DruhVod::Filmy)));
-    assert_eq!(o.zameranie().0, ZonaZivej::Menu);
+    // H120: Filmy v tej istej obrazovke – klik ako OK: zameranie do stĺpca kategórií VOD
+    assert_eq!(o.zameranie().0, ZonaZivej::Kategorie);
 }
 
 /// H116: vodorovne bezpečná plocha akcie (3,5 %, ako knižnica S3), zvislo 5 %.
@@ -297,8 +309,10 @@ fn historia_ako_kategoria() {
     assert_eq!(kat[i - 1], KategoriaStanic::Oblubene, "História hneď za Obľúbenými");
     // z menu: kategória História, zameranie v mriežke, poradie od najnovšej, bez opakovania a mimo zoznamu
     do_zony(&mut o, ZonaZivej::Menu);
+    // H120: zameranie v menu je na aktívnej časti (obsah – Obľúbené) – na Históriu od začiatku
+    k(&mut o, Kluc::Zaciatok);
     while o.menu().zamerana() != Some(CastIptv::Historia) {
-        k(&mut o, Kluc::Hore);
+        k(&mut o, Kluc::Dole);
     }
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, None);
     assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Historia);
@@ -309,8 +323,10 @@ fn historia_ako_kategoria() {
     let mut p = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
     assert!(!p.kategorie().contains(&KategoriaStanic::Historia));
     do_zony(&mut p, ZonaZivej::Menu);
+    // H120: zameranie na aktívnej časti (Obľúbené) – na Históriu od začiatku
+    k(&mut p, Kluc::Zaciatok);
     while p.menu().zamerana() != Some(CastIptv::Historia) {
-        k(&mut p, Kluc::Hore);
+        k(&mut p, Kluc::Dole);
     }
     k(&mut p, Kluc::Ok);
     assert!(p.kategorie().contains(&KategoriaStanic::Historia));
@@ -600,11 +616,8 @@ fn kresli_oblast_ako_kus_celeho() {
                     assert!(cele.p == pred, "krok {n} {kl:?}: bez prekreslenia, ale obraz sa zmenil");
                     continue;
                 };
-                let casti = if o.casti_prekreslenia().is_empty() {
-                    vec![oblast]
-                } else {
-                    o.casti_prekreslenia().to_vec()
-                };
+                // H120: odpoveď (program, logá) má vlastné časti – platia časti klávesu, inak jeho celá oblasť
+                let casti = if casti_hned.is_empty() { vec![oblast] } else { casti_hned.clone() };
                 let plocha = if casti_hned.is_empty() { &casti } else { &casti_hned };
                 if plocha.iter().map(|c| c.w * c.h).sum::<f32>() < 1920.0 * 1080.0 / 4.0 {
                     male += 1;
@@ -706,8 +719,10 @@ fn menu_bez_ok_v_zivej_tv() {
     odpovedz(&mut o);
     assert_eq!(o.potrebny_pokoj(), None, "zameranie v obsahu");
     do_zony(&mut o, ZonaZivej::Menu);
+    // H120: zameranie v menu je na aktívnej časti (obsah – Obľúbené) – na Históriu od začiatku
+    k(&mut o, Kluc::Zaciatok);
     while o.menu().zamerana() != Some(CastIptv::Historia) {
-        k(&mut o, Kluc::Hore);
+        k(&mut o, Kluc::Dole);
     }
     assert!(o.potrebny_pokoj().is_some());
     let r = o.udalost(UdalostStanic::Pokoj);

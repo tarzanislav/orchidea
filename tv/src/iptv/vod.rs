@@ -211,6 +211,8 @@ pub struct KniznicaVod {
     hladanie: Option<Box<ZadanieTextu>>,
     /// H57: časti poslednej oblasti `prekresli` (prázdne = celá oblasť) – [`KniznicaVod::casti_prekreslenia`]
     casti: Vec<Obdlznik>,
+    /// H120: vložená do Živej TV ([`KniznicaVod::vlozena`]) – bez záložiek a vlastného zoznamu kategórií
+    vlozena: bool,
 }
 
 impl KniznicaVod {
@@ -243,6 +245,7 @@ impl KniznicaVod {
             ziadane_plagaty: BTreeSet::new(),
             hladanie: None,
             casti: Vec::new(),
+            vlozena: false,
         }
     }
 
@@ -1031,6 +1034,157 @@ impl KniznicaVod {
                 vidno as f32,
                 self.pocet().div_ceil(n) as f32,
             );
+        }
+    }
+}
+
+/// H120: rozloženie vloženej knižnice – mriežka plagátov v obdĺžniku hostiteľa (Živá TV), bez záložiek a zoznamu
+/// kategórií (mriežka je vždy viditeľná).
+fn rozloz_vlozenu(st: &StupnicaTv, mriezka: Obdlznik) -> Rozlozenie {
+    let mut ro = rozloz(st);
+    let (stlpcov, karta_w, karta_h, rad_h) = mriezka_plagatov(st, mriezka);
+    ro.dva_stlpce = true;
+    ro.mriezka = mriezka;
+    ro.stlpcov = stlpcov;
+    ro.karta_w = karta_w;
+    ro.karta_h = karta_h;
+    ro.rad_h = rad_h;
+    ro
+}
+
+/// **H120 (vlastník 8. 12., bod 20): knižnica vložená do Živej TV.** Filmy a Seriály sa ukážu v tej istej obrazovke
+/// ako stanice – ľavé menu a stĺpec kategórií (kategórie VOD) kreslí a vybavuje Živá TV ([`super::ZivaTv`]), knižnica
+/// len mriežku plagátov vpravo, pohyb v nej, položky a plagáty. ◀ v prvom stĺpci, ▲ v prvom rade a Späť vybaví Živá
+/// TV skôr (do stĺpca kategórií), preto ich knižnica nedostane.
+impl KniznicaVod {
+    /// Vložená knižnica s mriežkou v obdĺžniku `mriezka` (body); zameraná mriežka až po
+    /// [`KniznicaVod::zameraj_mriezku`].
+    pub fn vlozena(mut self, mriezka: Obdlznik) -> KniznicaVod {
+        self.vlozena = true;
+        self.zona = ZonaVod::Kategorie;
+        self.umiestni_vlozenu(mriezka);
+        self
+    }
+
+    pub fn je_vlozena(&self) -> bool {
+        self.vlozena
+    }
+
+    /// Nový obdĺžnik mriežky (menu Živej TV s názvami alebo len ikony) – zameraná karta ostane viditeľná.
+    pub fn umiestni_vlozenu(&mut self, mriezka: Obdlznik) {
+        self.verzia = crate::domov::nova_verzia();
+        self.roz = rozloz_vlozenu(&self.stupnica, mriezka);
+        self.posun_do_pohladu();
+    }
+
+    /// Zameraná karta (index v mriežke) a počet stĺpcov.
+    pub fn poloha(&self) -> (usize, usize) {
+        (self.polozka_i, self.roz.stlpcov)
+    }
+
+    /// Je zameraná mriežka (karta s rámikom)?
+    pub fn mriezka_zamerana(&self) -> bool {
+        self.zona == ZonaVod::Mriezka
+    }
+
+    /// Zameranie do mriežky (`true`, len keď sú položky) alebo z nej (zameranie v menu alebo stĺpci Živej TV);
+    /// `true` = zmena.
+    pub fn zameraj_mriezku(&mut self, ano: bool) -> bool {
+        let z = if ano && self.pocet() > 0 { ZonaVod::Mriezka } else { ZonaVod::Kategorie };
+        if z == self.zona {
+            return false;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.zona = z;
+        true
+    }
+
+    /// Druh (Filmy, Seriály) – každý druh má svoju aktívnu kategóriu; prvá karta.
+    pub fn nastav_druh(&mut self, d: DruhVod) {
+        if d == self.druh {
+            return;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.druh = d;
+        self.zalozka_i = d.index() + 1;
+        self.polozka_i = 0;
+        self.prvy_rad = 0;
+        self.prva_kat = 0;
+        self.zamer_aktivnu();
+        self.posun_do_pohladu();
+    }
+
+    /// Kategórie od hostiteľa (z pamäte, potom zo siete): aktívna kategória ostane podľa id, inak Všetky.
+    pub fn nastav_udaje(&mut self, u: UdajeVod) {
+        if u == self.u {
+            return;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        for d in [DruhVod::Filmy, DruhVod::Serialy] {
+            if let PolozkaKategorii::Kategoria(i) = self.aktivna[d.index()] {
+                let stare = match d {
+                    DruhVod::Filmy => &self.u.kategorie_filmov,
+                    DruhVod::Serialy => &self.u.kategorie_serialov,
+                };
+                let nove = match d {
+                    DruhVod::Filmy => &u.kategorie_filmov,
+                    DruhVod::Serialy => &u.kategorie_serialov,
+                };
+                let id = stare.get(i).map(|k| k.id.as_str());
+                self.aktivna[d.index()] = nove
+                    .iter()
+                    .position(|k| Some(k.id.as_str()) == id)
+                    .map_or(PolozkaKategorii::Vsetky, PolozkaKategorii::Kategoria);
+            }
+        }
+        self.u = u;
+        self.zamer_aktivnu();
+    }
+
+    /// Kategória vybraná v stĺpci Živej TV (ako OK v zozname kategórií); Hľadať otvorí klávesnicu.
+    pub fn vyber_kategoriu(&mut self, p: PolozkaKategorii) -> OdozvaVod {
+        self.verzia = crate::domov::nova_verzia();
+        self.casti.clear();
+        let o = self.otvor_kategoriu(p);
+        self.zamer_aktivnu();
+        o
+    }
+
+    /// Text položky stĺpca kategórií v jazyku `j`.
+    pub fn text_polozky(&self, j: texty::Jazyk, p: PolozkaKategorii) -> String {
+        self.text_kategorie(j, p)
+    }
+
+    /// Počet titulov kategórie, ak je načítaná (Hľadať nemá).
+    pub fn pocet_polozky(&self, p: PolozkaKategorii) -> Option<u32> {
+        let n = match p {
+            PolozkaKategorii::Hladat => return None,
+            PolozkaKategorii::Vysledky => self.vysledky[self.druh.index()].as_ref()?.as_ref()?.len(),
+            p => self.nacitane.get(&self.ziadost(p)?)?.as_ref().ok()?.len(),
+        };
+        u32::try_from(n).ok()
+    }
+
+    /// Počet titulov aktívnej kategórie (`None` = načítava sa alebo chyba).
+    pub fn pocet_titulov(&self) -> Option<usize> {
+        self.polozky().map(<[PolozkaVod]>::len)
+    }
+
+    /// Meno zdroja (hlavička Živej TV).
+    pub fn zdroj(&self) -> &str {
+        &self.u.zdroj
+    }
+
+    /// Oblasť mriežky s rámikom a zväčšením zameranej karty (prekreslenie obsahu).
+    pub fn oblast_vlozenej(&self) -> Obdlznik {
+        self.oblast_mriezky().unwrap_or_else(|| Obdlznik::novy(0.0, 0.0, W, H))
+    }
+
+    /// Nakreslí len mriežku plagátov (s posuvníkom a hlásením prázdnej kategórie) – prvky, ktoré zasahujú do
+    /// `dnu`; pozadie, menu, stĺpec a hlavičku kreslí Živá TV.
+    pub fn kresli_vlozenu(&self, k: &mut Kreslic, v: &Vzhlad, dnu: &dyn Fn(Obdlznik) -> bool) {
+        if self.hladanie.is_none() {
+            self.kresli_mriezku(k, v, dnu);
         }
     }
 }

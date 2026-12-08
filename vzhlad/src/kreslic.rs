@@ -321,16 +321,34 @@ impl Kreslic {
         let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let r = r.min(hx).min(hy);
         let (ox0, oy0, sw, sh) = self.hranice();
+        // H120 (bod 24 – lem bol ~13 % kreslenia zoznamu staníc): vnútro ďalej ako t + 1 bod od hrany má krytie 0
+        // (|d + t/2| − t/2 ≥ 1) – vzdialenosť (hypot) sa tam nepočíta; bod po bode rovnako
+        let diera = vnutro_s_okrajom(cx, cy, hx, hy, r, t + 1.0);
+        let (px0, px1) = ((x.floor() as i32).max(ox0), ((x + w).ceil() as i32).min(sw));
         for py in (y.floor() as i32).max(oy0)..((y + h * 0.6).ceil() as i32).min(sh) {
             let v = ((py as f32 + 0.5 - y) / (h * 0.6)).clamp(0.0, 1.0);
             let a = a_hore as f32 * (1.0 - v) * (1.0 - v);
-            for px in (x.floor() as i32).max(ox0)..((x + w).ceil() as i32).min(sw) {
+            if a <= 0.0 {
+                continue;
+            }
+            let mut bod = |px: i32| {
                 let d = zaobleny(px as f32 + 0.5 - cx, py as f32 + 0.5 - cy, hx, hy, r);
                 let k = (0.5 - ((d + t / 2.0).abs() - t / 2.0)).clamp(0.0, 1.0);
-                if k > 0.0 && a > 0.0 {
+                if k > 0.0 {
                     let i = py as usize * self.p.sirka + px as usize;
                     self.p.body[i] = zmiesaj(self.p.body[i], f, (k * a).round() as u8);
                 }
+            };
+            // diera je v riadku jeden súvislý úsek: zľava po ňu, sprava po ňu – vnútro sa ani neprechádza
+            let mut px = px0;
+            while px < px1 && !diera(px as f32 + 0.5, py as f32 + 0.5) {
+                bod(px);
+                px += 1;
+            }
+            let mut q = px1 - 1;
+            while q > px && !diera(q as f32 + 0.5, py as f32 + 0.5) {
+                bod(q);
+                q -= 1;
             }
         }
     }
@@ -765,7 +783,9 @@ impl Kreslic {
                 let a = zmiesaj(o[r1 + s1], o[r1 + s2], 128);
                 let b = zmiesaj(o[r2 + s1], o[r2 + s2], 128);
                 let i = py * sirka + px;
-                self.p.body[i] = zmiesaj(self.p.body[i], zmiesaj(a, b, 128), (k * 255.0).round() as u8);
+                // H120: vnútro (k = 1) bez zaokrúhľovania – rovnaká hodnota 255
+                let kr = if k >= 1.0 { 255 } else { (k * 255.0).round() as u8 };
+                self.p.body[i] = zmiesaj(self.p.body[i], zmiesaj(a, b, 128), kr);
             }
         }
     }
@@ -935,6 +955,49 @@ fn zaobleny(dx: f32, dy: f32, hx: f32, hy: f32, r: f32) -> f32 {
 mod skusky {
     use super::*;
     use crate::miery::TEXT;
+
+    /// H120: svetlý lem s dierou (vnútro sa nepočíta) je bod po bode rovnaký ako lem počítaný v celej ploche
+    /// (doterajší spôsob) – rozmery, polomery, hrúbky, necelé polohy, mierky 1, 2/3 a 2.
+    #[test]
+    fn h120_lem_svetla_s_dierou_rovnaky() {
+        let povodny =
+            |k: &mut Kreslic, x: f32, y: f32, w: f32, h: f32, r: f32, hrubka: f32, f: Farba, a_hore: u8| {
+                let m = k.mierka;
+                let (x, y, w, h, r, t) = (x * m, y * m, w * m, h * m, r * m, hrubka * m);
+                let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+                let r = r.min(hx).min(hy);
+                let (ox0, oy0, sw, sh) = k.hranice();
+                for py in (y.floor() as i32).max(oy0)..((y + h * 0.6).ceil() as i32).min(sh) {
+                    let v = ((py as f32 + 0.5 - y) / (h * 0.6)).clamp(0.0, 1.0);
+                    let a = a_hore as f32 * (1.0 - v) * (1.0 - v);
+                    for px in (x.floor() as i32).max(ox0)..((x + w).ceil() as i32).min(sw) {
+                        let d = zaobleny(px as f32 + 0.5 - cx, py as f32 + 0.5 - cy, hx, hy, r);
+                        let kk = (0.5 - ((d + t / 2.0).abs() - t / 2.0)).clamp(0.0, 1.0);
+                        if kk > 0.0 && a > 0.0 {
+                            let i = py as usize * k.p.sirka + px as usize;
+                            k.p.body[i] = zmiesaj(k.p.body[i], f, (kk * a).round() as u8);
+                        }
+                    }
+                }
+            };
+        let tvary: [(f32, f32, f32, f32, f32, f32); 6] = [
+            (10.0, 12.0, 300.0, 80.0, 12.0, 1.0),
+            (20.5, 30.25, 186.0, 115.0, 24.0, 1.0),
+            (5.0, 5.0, 60.0, 60.0, 30.0, 2.0),
+            (100.3, 40.7, 400.0, 120.0, 0.0, 1.5),
+            (-20.0, -10.0, 200.0, 90.0, 16.0, 3.0),
+            (40.0, 50.0, 18.0, 12.0, 8.0, 1.0),
+        ];
+        for m in [1.0, 2.0 / 3.0, 2.0] {
+            for &(x, y, w, h, r, t) in &tvary {
+                let mut a = Kreslic::novy(500.0, 220.0, m, 0x203040);
+                let mut b = Kreslic::novy(500.0, 220.0, m, 0x203040);
+                a.lem_svetla(x, y, w, h, r, t, 0xFFFFFF, 130);
+                povodny(&mut b, x, y, w, h, r, t, 0xFFFFFF, 130);
+                assert!(a.p.body == b.p.body, "lem {x} {y} {w} {h} {r} {t} pri mierke {m}");
+            }
+        }
+    }
 
     /// H87: rám s dierou (vnútro sa nepočíta) je bod po bode rovnaký ako rám počítaný v celej ploche (doterajší
     /// spôsob) – rôzne rozmery, polomery (0 aj pilulka), hrúbky, necelé polohy, mierky 1, 2/3 a 2 a orezanie.

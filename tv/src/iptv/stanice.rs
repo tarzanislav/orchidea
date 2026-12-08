@@ -110,8 +110,14 @@ pub enum PrikazStanic {
     Oblubena(usize, bool),
     /// hľadať text v menách staníc → [`UdalostStanic::Vysledky`]
     Hladaj(String),
-    /// otvoriť knižnicu filmov alebo seriálov (záložka v hlavičke; len pri `UdajeStanic::vod`)
+    /// otvoriť knižnicu filmov alebo seriálov (záložka v hlavičke; len pri `UdajeStanic::vod`). H120: Živá TV ho
+    /// pošle, keď ukazuje Filmy alebo Seriály a kategórie VOD ešte nemá – hostiteľ ich načíta
+    /// (`ZivaTv::nastav_vod_udaje`)
     Vod(DruhVod),
+    /// H120: Filmy a Seriály v Živej TV – otvoriť detail filmu alebo seriálu (id zdroja)
+    VodDetail(DruhVod, u64),
+    /// H120: hľadať text v menách filmov alebo seriálov → `UdalostVod::Vysledky` (`ZivaTv::vod_udalost`)
+    VodHladaj(DruhVod, String),
     /// Živá TV – ľavé menu: história pozerania. **Od 6. 12. sa neposiela** – História je kategória
     /// obrazovky z [`UdajeStanic::historia`]; variant ostáva kvôli hostiteľovi.
     Historia,

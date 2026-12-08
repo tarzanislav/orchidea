@@ -2325,6 +2325,10 @@ fn relacia_iptv(
     // klávesom ide spolu, inak po pokoji od klávesu a najčastejšie raz za chvíľu – kláves nečaká za kreslením údajov
     let otvorene = std::time::Instant::now();
     let mut datove: Option<std::time::Instant> = None;
+    // H120 (bod 24): odložené údaje kreslia len zmenené časti (karta s logom, riadok s programom, mriežka plagátov),
+    // celé len keď to údaje potrebujú
+    let mut datove_casti: Vec<orchidea_tv::navigacia::Obdlznik> = Vec::new();
+    let mut datove_cele = false;
     let mut posledny_kluc = otvorene - Duration::from_secs(10);
     let mut posledne_datove = otvorene - Duration::from_secs(10);
     // H82: najdlhší čas, keď slučka nečakala na vstup (spracovanie a kreslenie) – blokovaný vstup; kategórie na
@@ -2437,12 +2441,21 @@ fn relacia_iptv(
                         .map(|k| r.kluc(k))
                         .collect()
                 }
-                Ok(Vstup::Klaves(kod)) => kluc_klavesu(kod).map(|k| r.kluc(k)).into_iter().collect(),
+                Ok(Vstup::Klaves(kod)) => {
+                    let k = kluc_klavesu(kod);
+                    if matches!(k, Some(orchidea_tv::Kluc::Cislica(_))) {
+                        hlas_prvu_cislicu(&r, true);
+                    }
+                    k.map(|k| r.kluc(k)).into_iter().collect()
+                }
                 Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if r.pise_text() => {
                     znaky.cislica(c, std::time::Instant::now()).into_iter().map(|k| r.kluc(k)).collect()
                 }
                 // číslica mimo písania = číslo stanice (zoznam ju odovzdá relácii)
-                Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) => vec![r.kluc(orchidea_tv::Kluc::Cislica(c))],
+                Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) => {
+                    hlas_prvu_cislicu(&r, false);
+                    vec![r.kluc(orchidea_tv::Kluc::Cislica(c))]
+                }
                 Ok(Vstup::Tlacidlo(t)) => kluc_domova(t).map(|k| r.kluc(k)).into_iter().collect(),
                 // vybavené vyššie (H70 – `krok_obrazu`)
                 Ok(Vstup::Obraz(_) | Vstup::Setric) => Vec::new(),
@@ -2578,17 +2591,33 @@ fn relacia_iptv(
         // H82: údaje bez klávesu (logá, plagáty, program) – kreslenie odložiť; obraz na televízore už nezodpovedá
         // obrazovke (výrezy klávesov ho nesmú vydávať za aktuálny)
         if z_dat && (kresli || oblast.is_some()) {
+            // H120 (bod 24): údaje, ktoré menia len časti (logo, program, plagát), sa odložia ako časti
+            match oblast.take() {
+                Some(c) if !kresli => datove_casti.extend(c),
+                _ => datove_cele = true,
+            }
             kresli = false;
-            oblast = None;
             r.obraz_neplatny();
             datove.get_or_insert_with(|| termin_plagatov(posledny_kluc, posledne_datove));
         }
         if let Some(t) = datove {
-            // kláves medzitým: počkať na pokoj po ňom (pohyb má prednosť)
+            // kláves medzitým: počkať na pokoj po ňom (pohyb má prednosť); H120: kláves, ktorý už čaká v rade,
+            // ide pred kreslenie údajov
             let t = t.max(posledny_kluc + PLAGATY_PO_KLAVESE);
-            if std::time::Instant::now() >= t {
-                kresli = true;
+            if std::time::Instant::now() >= t && !kluc_caka() {
+                datove = None;
                 posledne_datove = std::time::Instant::now();
+                if std::mem::take(&mut datove_cele) {
+                    datove_casti.clear();
+                    kresli = true;
+                } else if datove_casti.len() > NAJVIAC_CASTI_UDAJOV {
+                    // veľa častí (napr. všetky logá strany) – jeden obdĺžnik okolo nich, kreslenie bez menu
+                    if let Some(o) = datove_casti.drain(..).reduce(|a, b| a.spoj(&b)) {
+                        oblast.get_or_insert_with(Vec::new).push(o);
+                    }
+                } else {
+                    oblast.get_or_insert_with(Vec::new).append(&mut datove_casti);
+                }
             } else {
                 datove = Some(t);
             }
@@ -2603,6 +2632,8 @@ fn relacia_iptv(
         }
         if kresli {
             datove = None;
+            datove_casti.clear();
+            datove_cele = false;
             if let Some(k) = r.kresli(v) {
                 o.prenes(&k);
                 r.vrat_kreslic(k);
@@ -2649,6 +2680,20 @@ fn relacia_iptv(
                 );
             }
         }
+    }
+}
+
+/// H120 (bod 24): najviac častí odložených údajov (logá, program) kreslených zvlášť – viac sa spojí do jednej.
+const NAJVIAC_CASTI_UDAJOV: usize = 8;
+
+/// H120 (bod 23): prvá číslica čísla stanice – do záznamu, odkiaľ prišla (pri ďalšej skúške je vidieť, či číslice
+/// ovládača TV cez CEC a ovládača X96 prichádzajú).
+fn hlas_prvu_cislicu(r: &crate::iptv::RelaciaIptv, z_klavesu: bool) {
+    if !r.pise_cislo() && !r.pise_text() {
+        println!(
+            "TV IPTV: číslo stanice – prvá číslica ({})",
+            if z_klavesu { "ovládač IR / klávesnica" } else { "ovládač TV (CEC)" }
+        );
     }
 }
 
@@ -2730,6 +2775,8 @@ fn prehraj_prud(
         let _ = dieta.wait();
         return false;
     }
+    // H120: stanica hrá – číslo hrajúcej stanice ju nespúšťa znova
+    r.hra = true;
     let stop = |w: &mut std::process::ChildStdin| {
         let _ = writeln!(w, "{}", ovladac::riadok(ovladac::Prikaz::Stop));
     };
@@ -2749,8 +2796,10 @@ fn prehraj_prud(
                 match prijmi_do(vstup, t.saturating_duration_since(std::time::Instant::now())) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let k = r.cas_vyprsal(std::time::Instant::now());
-                        // panel čísla nad obrazom skryť (D 80b046d)
-                        let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(None));
+                        // panel čísla nad obrazom skryť (D 80b046d); H120: číslo, ktoré nie je v zozname, ostane
+                        // chvíľu s hlásením „nie je v zozname“
+                        let _ =
+                            writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(r.rozpisane_cislo()));
                         for z in k.zaznam {
                             println!("TV {z}");
                         }
@@ -2859,8 +2908,26 @@ fn prehraj_prud(
                 continue;
             }
         };
+        // H120 (bod 23): OK počas písania čísla stanice = stanica s týmto číslom hneď (nie zoznam staníc)
         let krok = match krok_zivej(tlacidlo) {
+            KrokZivej::Zoznam if tlacidlo == Tlacidlo::Ok && r.pise_cislo() => {
+                let k = r.potvrd_cislo();
+                let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(r.rozpisane_cislo()));
+                for z in k.zaznam {
+                    println!("TV {z}");
+                }
+                for p in k.prikazy {
+                    let _ = vlakno.send(p);
+                }
+                continue;
+            }
             KrokZivej::Cislica(c) => {
+                if !r.pise_cislo() {
+                    println!(
+                        "TV IPTV: číslo stanice – prvá číslica počas vysielania ({})",
+                        if z_klavesu { "ovládač IR / klávesnica" } else { "ovládač TV (CEC)" }
+                    );
+                }
                 let k = r.cislica(c, std::time::Instant::now());
                 // rozpísané číslo a meno stanice nad obrazom (panel C v rovine OSD prehrávača, D 80b046d)
                 let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(r.rozpisane_cislo()));
@@ -2931,6 +2998,7 @@ fn prehraj_prud(
     drop(obraz_radia);
     drop(vstup_prehravaca);
     let _ = dieta.wait();
+    r.hra = false;
     koniec_vstupu
 }
 
