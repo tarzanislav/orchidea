@@ -1698,6 +1698,11 @@ impl Prehliadac {
                 | PrvokPanela::NaVysku
                 | PrvokPanela::OrezPotvrd
                 | PrvokPanela::OrezZrus
+                | PrvokPanela::Hviezda(_)
+                | PrvokPanela::Kluc(_)
+                | PrvokPanela::Odober(_)
+                | PrvokPanela::Pridaj
+                | PrvokPanela::Vstup
         )
     }
 
@@ -1710,8 +1715,12 @@ impl Prehliadac {
         p.nastav_klik_pri_stlaceni(true);
         let suhrn = self.svetlo();
         let orez = self.orezanie.as_ref();
+        let hodnotenie = self.hodnotenie_a_kluce().and_then(|m| m.0);
+        let kluce = self.zobrazene_kluce();
+        let ukazane =
+            r.prvky.iter().filter(|(q, _)| matches!(q, PrvokPanela::Kluc(i) if *i != usize::MAX)).count();
         let mut prazdna = true;
-        for &(pr, [x, y, w, h]) in r.prvky.iter().filter(|(p, _)| Self::na_lupeni(*p)) {
+        for &(pr, [x, y, mut w, h]) in r.prvky.iter().filter(|(p, _)| Self::na_lupeni(*p)) {
             let (tip, klaves) = pr.tip();
             let tlacidlo = |druh, ikona, text: Option<&str>, vybrane| Prvok::Tlacidlo {
                 druh,
@@ -1782,18 +1791,57 @@ impl Prehliadac {
                         najviac_znakov: 5,
                     }
                 }
+                PrvokPanela::Hviezda(n) => Prvok::Hviezda {
+                    n,
+                    hodnota: hodnotenie.unwrap_or(0),
+                    tip: Some(panel::tip_meta(PrvokMeta::Hviezda(n), hodnotenie)),
+                },
+                // slovo a × sú jeden štítok s odobratím (označený ako odobratie – kliknutie na × slovo odoberie)
+                PrvokPanela::Odober(_) => continue,
+                PrvokPanela::Kluc(usize::MAX) => {
+                    Prvok::Popis(format!("+{}", kluce.len().saturating_sub(ukazane)))
+                }
+                PrvokPanela::Kluc(i) => {
+                    let Some(k) = kluce.get(i) else { continue };
+                    w += 24.0;
+                    let slovo = Prvok::Slovo {
+                        text: k.clone(),
+                        tip: Some(panel::tip_meta(PrvokMeta::Kluc(i), hodnotenie)),
+                        tip_odobrat: Some(panel::tip_meta(PrvokMeta::Odober(i), hodnotenie)),
+                    };
+                    let id = PrvokPanela::Odober(i);
+                    p.pridaj_na(&self.pismo, id, slovo, Obdlznik::novy(x, y, w, h));
+                    p.vypni(id, !self.prvok_panela_aktivny(id));
+                    continue;
+                }
+                PrvokPanela::Pridaj => Prvok::Pridat {
+                    text: "+ pridať".into(),
+                    tip: Some(panel::tip_meta(PrvokMeta::Pridaj, hodnotenie)),
+                },
+                // písanie slova vedie prehliadač (`kluc_vstup`), Lupeň ho ukazuje
+                PrvokPanela::Vstup => Prvok::Pole {
+                    meno: String::new(),
+                    text: self.kluc_vstup.clone().unwrap_or_default(),
+                    jednotka: String::new(),
+                    len_cisla: false,
+                    najviac_znakov: 100,
+                },
                 _ => tlacidlo(Druh::Druhe, None, Some("Zrušiť"), false),
             };
             p.pridaj_na(&self.pismo, pr, prvok, Obdlznik::novy(x, y, w, h));
             p.vypni(pr, !self.prvok_panela_aktivny(pr));
+            if let PrvokPanela::Hviezda(_) = pr {
+                p.nastav_skupinu(pr, 1);
+            }
             prazdna = false;
         }
         if prazdna {
             return None;
         }
         p.obnov_stav(self.stav_panela.clone());
-        // zameranie Lupeňa zatiaľ len pri písaní rozmeru (klávesnica v paneli – krok 2d)
-        p.zamer(self.rozmer_vstup.as_ref().map(|(q, _)| *q));
+        // zameranie Lupeňa zatiaľ len pri písaní rozmeru a kľúčového slova (klávesnica v paneli – krok 2 bod 5)
+        let pise = self.rozmer_vstup.as_ref().map(|(q, _)| *q);
+        p.zamer(pise.or(self.kluc_vstup.as_ref().map(|_| PrvokPanela::Vstup)));
         Some(p)
     }
 
@@ -1849,7 +1897,10 @@ impl Prehliadac {
         zmena |= self.pod_mysou_uprav.take().is_some() | self.pod_mysou.take().is_some();
         if let Vstup::Klik { .. } = v {
             self.klik_v_paneli = true;
-            zmena |= self.kluc_vstup.take().is_some();
+            // kliknutie mimo poľa slova (a mimo „+ pridať“) písanie slova zruší
+            if !matches!(stlacene_na, Some(PrvokPanela::Vstup | PrvokPanela::Pridaj)) {
+                zmena |= self.kluc_vstup.take().is_some();
+            }
             // kliknutie mimo poľa, do ktorého sa píše, písanie zruší
             if self.rozmer_vstup.as_ref().is_some_and(|(q, _)| Some(*q) != stlacene_na) {
                 self.rozmer_vstup = None;
@@ -1935,6 +1986,18 @@ impl Prehliadac {
                 true
             }
             Akcia::Klik(PrvokPanela::OrezZrus) => self.vstup(Vstup::Povel(Povel::OrezZrus)),
+            // hodnotenie (Lupeň už vybral nové: na nastavenom zruší) a kľúčové slová
+            Akcia::Hodnota { id: PrvokPanela::Hviezda(_), hodnota, .. } => {
+                self.polozky.get(self.aktualny).is_some()
+                    && self.zmen(ZmenaFotky::Hodnotenie((hodnota as i8).clamp(-1, 5)))
+            }
+            Akcia::Klik(PrvokPanela::Odober(i)) => self.akcia_meta(PrvokMeta::Odober(i)),
+            Akcia::Klik(PrvokPanela::Pridaj) => self.akcia_meta(PrvokMeta::Pridaj),
+            Akcia::ZacatePisanie(PrvokPanela::Vstup) => {
+                // písanie slova vedie prehliadač
+                self.stav_panela.uprava = None;
+                false
+            }
             _ => false,
         }
     }
@@ -4425,6 +4488,55 @@ mod skusky_mierky {
             p.vstup(Vstup::Klik { x, y });
             assert!(p.orezanie.is_none(), "mierka {m}: Zrušiť pri stlačení");
             p.vstup(Vstup::Pusti { x, y });
+        }
+    }
+
+    /// V3 krok 2: hodnotenie a kľúčové slová pravého panela na Lupeni – hviezdička nastaví a na nastavenej zruší,
+    /// odmietnutie, „+ pridať“ otvorí pole (kliknutie naň písanie nezruší), slovo sa kliknutím neodoberie, × áno.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn hodnotenie_a_slova_v_paneli_na_lupeni() {
+        let koren = fotky("meta_lupen");
+        for m in [1.0, 2.0] {
+            let mut p = prehliadac(&koren, ((1200.0 * m) as usize, (800.0 * m) as usize), m);
+            let stred =
+                |p: &Prehliadac, pr: PrvokPanela| p.rozlozenie_uprav().and_then(|r| r.stred(pr)).unwrap();
+            let klik = |p: &mut Prehliadac, pr: PrvokPanela| {
+                let (x, y) = stred(p, pr);
+                p.vstup(Vstup::Mys { x, y });
+                p.vstup(Vstup::Klik { x, y });
+                p.vstup(Vstup::Pusti { x, y });
+                cakaj(p);
+            };
+            let hodnotenie = |p: &Prehliadac| p.hodnotenie_a_kluce().and_then(|m| m.0).unwrap_or(0);
+            klik(&mut p, PrvokPanela::Hviezda(3));
+            assert_eq!(hodnotenie(&p), 3, "mierka {m}");
+            klik(&mut p, PrvokPanela::Hviezda(3));
+            assert_eq!(hodnotenie(&p), 0, "mierka {m}: na nastavenej hviezdičke zrušené");
+            klik(&mut p, PrvokPanela::Hviezda(-1));
+            assert_eq!(hodnotenie(&p), -1, "mierka {m}: odmietnutá");
+            // náhľad pod myšou
+            let (x, y) = stred(&p, PrvokPanela::Hviezda(4));
+            p.vstup(Vstup::Mys { x, y });
+            assert_eq!(p.stav_panela.pod_mysou, Some(PrvokPanela::Hviezda(4)), "mierka {m}");
+            // kľúčové slovo: „+ pridať“, písanie, Enter
+            klik(&mut p, PrvokPanela::Pridaj);
+            assert_eq!(p.kluc_vstup.as_deref(), Some(""), "mierka {m}: pole na slovo");
+            klik(&mut p, PrvokPanela::Vstup);
+            assert_eq!(p.kluc_vstup.as_deref(), Some(""), "mierka {m}: kliknutie do poľa písanie nezruší");
+            for c in "kvet\r".chars() {
+                p.vstup(Vstup::Znak(c));
+            }
+            cakaj(&mut p);
+            assert_eq!(p.zobrazene_kluce(), vec!["kvet".to_string()], "mierka {m}");
+            let _ = snimka(&mut p);
+            // kliknutie na slovo ho neodoberie, na × áno
+            klik(&mut p, PrvokPanela::Kluc(0));
+            assert_eq!(p.zobrazene_kluce().len(), 1, "mierka {m}: slovo ostáva");
+            klik(&mut p, PrvokPanela::Odober(0));
+            assert!(p.zobrazene_kluce().is_empty(), "mierka {m}: × odobralo slovo");
+            klik(&mut p, PrvokPanela::Hviezda(-1));
+            assert_eq!(hodnotenie(&p), 0, "mierka {m}");
         }
     }
 

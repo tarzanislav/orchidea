@@ -3,6 +3,8 @@
 use crate::prvok::Prvok;
 use crate::vstup::{Akcia, Klaves, TlacidloMysi, Vstup};
 use orchidea_pismo::Pismo;
+use orchidea_vzhlad::Ikona;
+use orchidea_vzhlad::kontrast::pomer;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{
     IKONA, NADPIS, POLE, POPIS, Rez, STITOK, TEXT, TLACIDLO, TLACIDLO_MALE, TLACIDLO_REZ, UCHOP,
@@ -28,6 +30,10 @@ const PRESAH: f32 = ZAMERANIE_ODSTUP + ZAMERANIE_HRUBKA + 2.0;
 const PRESAH_POSUVNIKA: f32 = 16.0;
 /// Presah bubliny: tieň siaha 6 bodov do strán a 9 nadol (je posunutý o polovicu rozsahu) + vyhladenie.
 const PRESAH_BUBLINY: f32 = 12.0;
+/// Hviezdička hodnotenia: štvorec s ikonou 20 bodov v strede.
+const HVIEZDA: f32 = 28.0;
+/// Časť štítka s odobratím pre × (vpravo).
+const ODOBRAT: f32 = 24.0;
 
 /// Obdĺžnik v bodoch.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -118,6 +124,8 @@ struct Zaznam<I> {
     r: Obdlznik,
     /// šírka bubliny (0 = prvok bublinu nemá) – zmeraná pri rozložení
     sirka_bubliny: f32,
+    /// šírka bubliny nad × štítka s odobratím
+    sirka_bubliny_odobrat: f32,
     /// skupina volieb (štítky, prepínače, tlačidlá s jednou voľbou) – pre klávesnicu jedna zastávka
     skupina: Option<u32>,
 }
@@ -133,6 +141,8 @@ pub struct StavPlochy<I> {
     pub tahanie: bool,
     /// písanie do zameraného poľa: (pôvodný text, napísaný text)
     pub uprava: Option<(String, String)>,
+    /// myš je nad × štítka s odobratím (prvok pod myšou)
+    pub na_odobrati: bool,
 }
 
 impl<I> Default for StavPlochy<I> {
@@ -144,8 +154,19 @@ impl<I> Default for StavPlochy<I> {
             zameranie_viditelne: false,
             tahanie: false,
             uprava: None,
+            na_odobrati: false,
         }
     }
+}
+
+/// Farba náhľadu hodnotenia pod myšou: svetlejšia (najviac o 70/255 do bielej), ale s kontrastom aspoň 3 : 1
+/// voči plochám témy (WCAG 1.4.11 – grafický prvok).
+fn farba_nahladu(t: &Tema, f: u32) -> u32 {
+    (0..=14u8)
+        .rev()
+        .map(|i| orchidea_pismo::zmiesaj(f, 0xFFFFFF, i * 5))
+        .find(|&c| pomer(c, t.plocha) >= 3.0 && pomer(c, t.plocha_vyssia) >= 3.0)
+        .unwrap_or(f)
 }
 
 /// Šírka textu v bodoch – rovnako ako pri kreslení (`Kreslic::sirka` v tej istej mierke).
@@ -169,6 +190,8 @@ pub struct Plocha<I> {
     tahanie: bool,
     /// pôvodný text poľa, ktoré sa práve upravuje (zamerané pole)
     uprava: Option<String>,
+    /// myš je nad × štítka s odobratím `pod_mysou`
+    na_odobrati: bool,
     zmeny: Vec<Obdlznik>,
     /// tlačidlá, odkazy, prepínače a štítky konajú už pri stlačení (ako lišta ateliéru), nie pri pustení
     klik_pri_stlaceni: bool,
@@ -240,6 +263,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             zameranie_viditelne: false,
             tahanie: false,
             uprava: None,
+            na_odobrati: false,
             zmeny: vec![hranice],
             klik_pri_stlaceni: false,
             bublina_pod: None,
@@ -288,6 +312,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         self.prvky.clear();
         (self.pod_mysou, self.stlaceny, self.zamerany, self.tahanie, self.uprava) =
             (None, None, None, false, None);
+        self.na_odobrati = false;
         self.zmeny.push(self.hranice);
     }
 
@@ -299,11 +324,24 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
 
     /// Pridá prvok na miesto `r`, ktoré určil ateliér (vlastné rozloženie); `pismo` zmeria bublinu.
     pub fn pridaj_na(&mut self, pismo: &Pismo, id: I, prvok: Prvok, r: Obdlznik) {
+        let m = self.mierka;
         let sirka_bubliny = prvok.tip().map_or(0.0, |(tip, klaves)| {
-            let kw = klaves.map(|s| sirka(pismo, self.mierka, s, POPIS) + 12.0);
-            sirka(pismo, self.mierka, tip, TEXT) + 20.0 + kw.map_or(0.0, |k| k + 8.0)
+            let kw = klaves.map(|s| sirka(pismo, m, s, POPIS) + 12.0);
+            sirka(pismo, m, tip, TEXT) + 20.0 + kw.map_or(0.0, |k| k + 8.0)
         });
-        self.prvky.push(Zaznam { id, prvok, vypnuty: false, r, sirka_bubliny, skupina: None });
+        let sirka_bubliny_odobrat = match &prvok {
+            Prvok::Slovo { tip_odobrat: Some(t), .. } => sirka(pismo, m, t, TEXT) + 20.0,
+            _ => 0.0,
+        };
+        self.prvky.push(Zaznam {
+            id,
+            prvok,
+            vypnuty: false,
+            r,
+            sirka_bubliny,
+            sirka_bubliny_odobrat,
+            skupina: None,
+        });
         self.zmena(self.prvky.len() - 1);
     }
 
@@ -319,9 +357,13 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
     /// Rozmer prvku na riadok stĺpca šírky `w`.
     fn rozmer(&self, pismo: &Pismo, p: &Prvok, w: f32) -> (f32, f32) {
         match p {
-            Prvok::Tlacidlo { .. } | Prvok::Stitok { .. } | Prvok::Odkaz { .. } => {
-                self.rozmer_v_riadku(pismo, p)
-            }
+            Prvok::Tlacidlo { .. }
+            | Prvok::Stitok { .. }
+            | Prvok::Odkaz { .. }
+            | Prvok::Hviezda { .. }
+            | Prvok::Slovo { .. }
+            | Prvok::Popis(_)
+            | Prvok::Pridat { .. } => self.rozmer_v_riadku(pismo, p),
             Prvok::Posuvnik { .. } => (w, VYSKA_POSUVNIKA),
             Prvok::Prepinac { .. } => (w, RIADOK_PREPINACA),
             Prvok::Pole { .. } => (w, POLE),
@@ -337,6 +379,11 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             }
             Prvok::Stitok { text, .. } => (sirka(pismo, self.mierka, text, TEXT) + 24.0, STITOK),
             Prvok::Odkaz { text, .. } => (sirka(pismo, self.mierka, text, TEXT) + 6.0, VYSKA_ODKAZU),
+            Prvok::Hviezda { .. } => (HVIEZDA, HVIEZDA),
+            // slovo, 12 bodov okraj, × v časti 24 bodov a 6 bodov vzduchu
+            Prvok::Slovo { text, .. } => (sirka(pismo, self.mierka, text, TEXT) + 18.0 + ODOBRAT, STITOK),
+            Prvok::Popis(text) => (sirka(pismo, self.mierka, text, TEXT) + 8.0, STITOK),
+            Prvok::Pridat { text, .. } => (sirka(pismo, self.mierka, text, TEXT) + 24.0, STITOK),
             _ => self.rozmer(pismo, p, SIRKA_V_RIADKU),
         }
     }
@@ -441,6 +488,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             zameranie_viditelne: self.zameranie_viditelne,
             tahanie: self.tahanie,
             uprava,
+            na_odobrati: self.na_odobrati,
         }
     }
 
@@ -451,6 +499,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         (self.pod_mysou, self.stlaceny, self.zamerany) = (ix(s.pod_mysou), ix(s.stlaceny), ix(s.zamerany));
         self.zameranie_viditelne = s.zameranie_viditelne;
         self.tahanie = s.tahanie && self.stlaceny.is_some();
+        self.na_odobrati = s.na_odobrati && self.pod_mysou.is_some();
         self.uprava = None;
         if let (Some((povodny, pisany)), Some(i)) = (s.uprava, self.zamerany)
             && let Prvok::Pole { text, .. } = &mut self.prvky[i].prvok
@@ -513,6 +562,28 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         self.zmeny.push(o);
     }
 
+    /// Zmena prvku; pri hviezdičke v skupine celej skupiny (náhľad hodnotenia pod myšou).
+    fn zmena_so_skupinou(&mut self, i: usize) {
+        match (&self.prvky[i].prvok, self.prvky[i].skupina) {
+            (Prvok::Hviezda { .. }, Some(s)) => {
+                for j in 0..self.prvky.len() {
+                    if self.prvky[j].skupina == Some(s) {
+                        self.zmena(j);
+                    }
+                }
+            }
+            _ => self.zmena(i),
+        }
+    }
+
+    /// Bod (x, y) je nad × štítka s odobratím `i`.
+    fn nad_odobratim(&self, i: Option<usize>, x: f32) -> bool {
+        i.is_some_and(|i| {
+            let z = &self.prvky[i];
+            matches!(z.prvok, Prvok::Slovo { .. }) && x >= z.r.x + z.r.w - ODOBRAT
+        })
+    }
+
     fn zmena_bubliny(&mut self) {
         if let Some((o, ..)) = self.bublina() {
             self.zmeny.push(o);
@@ -564,7 +635,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             Vstup::Stlac { x, y, .. } | Vstup::Pusti { x, y, .. } => self.index_na(x, y).is_some(),
             Vstup::Opustila => {
                 if !self.tahanie {
-                    self.nastav_pod_mysou(None);
+                    self.nastav_pod_mysou(None, false);
                 }
                 false
             }
@@ -574,17 +645,18 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         Odozva { akcie, spracovane }
     }
 
-    fn nastav_pod_mysou(&mut self, novy: Option<usize>) {
-        if novy == self.pod_mysou {
+    fn nastav_pod_mysou(&mut self, novy: Option<usize>, na_odobrati: bool) {
+        let na_odobrati = na_odobrati && novy.is_some();
+        if novy == self.pod_mysou && na_odobrati == self.na_odobrati {
             return;
         }
         self.zmena_bubliny();
         if let Some(i) = self.pod_mysou {
-            self.zmena(i);
+            self.zmena_so_skupinou(i);
         }
-        self.pod_mysou = novy;
+        (self.pod_mysou, self.na_odobrati) = (novy, na_odobrati);
         if let Some(i) = novy {
-            self.zmena(i);
+            self.zmena_so_skupinou(i);
         }
         self.zmena_bubliny();
     }
@@ -636,7 +708,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             return true;
         }
         let novy = self.index_na(x, y);
-        self.nastav_pod_mysou(novy);
+        self.nastav_pod_mysou(novy, self.nad_odobratim(novy, x));
         self.hranice.obsahuje(x, y) || self.stlaceny.is_some()
     }
 
@@ -658,7 +730,8 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             self.zmen_zameranie(None, false);
             return self.hranice.obsahuje(x, y);
         };
-        self.nastav_pod_mysou(Some(i));
+        let na_odobrati = self.nad_odobratim(Some(i), x);
+        self.nastav_pod_mysou(Some(i), na_odobrati);
         self.stlaceny = Some(i);
         self.zmen_zameranie(Some(i), false);
         self.zmena(i);
@@ -674,6 +747,8 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                     akcie.push(Akcia::ZacatePisanie(self.prvky[i].id));
                 }
             }
+            // slovo sa kliknutím neodoberie – len na ×
+            Prvok::Slovo { .. } if !na_odobrati => {}
             _ if self.klik_pri_stlaceni => akcie.extend(self.aktivuj(i)),
             _ => {}
         }
@@ -689,11 +764,14 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                 _ => 0.0,
             };
             akcie.extend(self.posuvnik_na(i, v, true));
-        } else if !self.klik_pri_stlaceni && self.index_na(x, y) == Some(i) {
+        } else if !self.klik_pri_stlaceni
+            && self.index_na(x, y) == Some(i)
+            && (!matches!(self.prvky[i].prvok, Prvok::Slovo { .. }) || self.nad_odobratim(Some(i), x))
+        {
             akcie.extend(self.aktivuj(i));
         }
         let novy = self.index_na(x, y);
-        self.nastav_pod_mysou(novy);
+        self.nastav_pod_mysou(novy, self.nad_odobratim(novy, x));
         true
     }
 
@@ -701,10 +779,26 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
     fn aktivuj(&mut self, i: usize) -> Option<Akcia<I>> {
         let id = self.prvky[i].id;
         let a = match &mut self.prvky[i].prvok {
-            Prvok::Tlacidlo { .. } | Prvok::Odkaz { .. } => Akcia::Klik(id),
+            Prvok::Tlacidlo { .. } | Prvok::Odkaz { .. } | Prvok::Slovo { .. } | Prvok::Pridat { .. } => {
+                Akcia::Klik(id)
+            }
             Prvok::Prepinac { zapnute: v, .. } | Prvok::Stitok { vybrany: v, .. } => {
                 *v = !*v;
                 Akcia::Prepnute(id, *v)
+            }
+            &mut Prvok::Hviezda { n, hodnota, .. } => {
+                // na nastavenom hodnotení ho zruší; hviezdičky skupiny dostanú nové hodnotenie
+                let nova = if hodnota == n { 0 } else { n };
+                let s = self.prvky[i].skupina;
+                for j in 0..self.prvky.len() {
+                    if (j == i || (s.is_some() && self.prvky[j].skupina == s))
+                        && let Prvok::Hviezda { hodnota, .. } = &mut self.prvky[j].prvok
+                    {
+                        *hodnota = nova;
+                        self.zmena(j);
+                    }
+                }
+                Akcia::Hodnota { id, hodnota: nova as f32, koniec: true }
             }
             _ => return None,
         };
@@ -757,7 +851,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             Prvok::Stitok { vybrany: true, .. }
                 | Prvok::Prepinac { zapnute: true, .. }
                 | Prvok::Tlacidlo { vybrane: true, .. }
-        )
+        ) || matches!(self.prvky[i].prvok, Prvok::Hviezda { n, hodnota, .. } if n == hodnota && hodnota != 0)
     }
 
     /// Vľavo / vpravo v skupine volieb: zameria a vyberie predošlý / ďalší prvok skupiny (na kraji nič).
@@ -837,7 +931,13 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                 akcie.push(Akcia::ZacatePisanie(self.prvky[i].id));
                 self.zmena(i);
             }
-            (Klaves::Enter | Klaves::Medzera, _) => akcie.extend(self.aktivuj(i)),
+            // štítok s odobratím: Backspace a Delete odoberú, Enter a medzera nič (slovo sa omylom neodoberie)
+            (Klaves::Backspace | Klaves::Delete, _) if matches!(self.prvky[i].prvok, Prvok::Slovo { .. }) => {
+                akcie.extend(self.aktivuj(i));
+            }
+            (Klaves::Enter | Klaves::Medzera, _) if !matches!(self.prvky[i].prvok, Prvok::Slovo { .. }) => {
+                akcie.extend(self.aktivuj(i));
+            }
             _ => return false,
         }
         true
@@ -884,9 +984,19 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         if self.stlaceny.is_some() || self.prvky[i].vypnuty {
             return None;
         }
-        let (tip, klaves) = self.prvky[i].prvok.tip()?;
-        let w = self.prvky[i].sirka_bubliny;
-        let (r, h) = (self.prvky[i].r, &self.hranice);
+        let z = &self.prvky[i];
+        let (tip, klaves, w, r) = match &z.prvok {
+            // nad × štítka s odobratím jeho bublina
+            Prvok::Slovo { tip_odobrat, .. } if self.na_odobrati => {
+                let r = Obdlznik::novy(z.r.x + z.r.w - ODOBRAT, z.r.y, ODOBRAT, z.r.h);
+                (tip_odobrat.as_deref()?, None, z.sirka_bubliny_odobrat, r)
+            }
+            p => {
+                let (tip, klaves) = p.tip()?;
+                (tip, klaves, z.sirka_bubliny, z.r)
+            }
+        };
+        let h = &self.hranice;
         let mut spodok = r.y - 6.0;
         if let Some(odstup) = self.bublina_pod {
             spodok = r.y + r.h + odstup + VYSKA_BUBLINY;
@@ -967,13 +1077,85 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                 if !meno.is_empty() {
                     k.text(meno, r.x, zakladna_v_strede(r.y, r.h, TEXT), TEXT, farba_mena);
                 }
-                prvky::pole(k, t, stav, r.x + r.w - pw, r.y, pw, text, jednotka);
+                // dlhý text (kľúčové slovo) sa skráti, aby nevyšiel z poľa
+                let text = k.pismo.skrat(text, pw - 30.0, TEXT.velkost, TEXT.hrubka);
+                prvky::pole(k, t, stav, r.x + r.w - pw, r.y, pw, &text, jednotka);
+            }
+            Prvok::Pridat { text, .. } => {
+                let vypln = match stav {
+                    Stav::PodMysou => Some(t.prvok_pod_mysou),
+                    Stav::Stlaceny => Some(t.prvok_stlaceny),
+                    _ => None,
+                };
+                if let Some(f) = vypln {
+                    k.obdlznik(r.x, r.y, r.w, r.h, r.h / 2.0, f);
+                }
+                k.ram_dnu(r.x, r.y, r.w, r.h, r.h / 2.0, 1.0, if vyp { t.okraj } else { t.okraj_silny });
+                let f = if vyp { t.text_vypnuty } else { t.text_druhy };
+                k.text(text, r.x + 12.0, zakladna_v_strede(r.y, r.h, TEXT), TEXT, f);
+                if stav == Stav::Zamerany {
+                    prvky::zameranie(k, t, r.x, r.y, r.w, r.h, r.h / 2.0);
+                }
             }
             Prvok::Stitok { text, vybrany, .. } => {
                 prvky::stitok(k, t, stav, r.x, r.y, text, *vybrany, r.h);
             }
             Prvok::Nadpis(s) => {
                 prvky::nadpis(k, t, s, r.x, r.y);
+            }
+            Prvok::Popis(s) => {
+                k.text(s, r.x + 4.0, zakladna_v_strede(r.y, r.h, TEXT), TEXT, t.text_druhy);
+            }
+            &Prvok::Hviezda { n, hodnota, .. } => {
+                // náhľad hodnotenia: hviezdička skupiny pod myšou
+                let nahlad = self.pod_mysou.and_then(|j| {
+                    let rovnaka = j == i || (z.skupina.is_some() && self.prvky[j].skupina == z.skupina);
+                    match self.prvky[j].prvok {
+                        Prvok::Hviezda { n: h, .. } if rovnaka => Some(h),
+                        _ => None,
+                    }
+                });
+                let h = nahlad.unwrap_or(hodnota);
+                let plna = if n < 0 { h == -1 } else { h >= n };
+                let (ik, f) = match (n < 0, plna, nahlad.is_some()) {
+                    _ if vyp => {
+                        (if n < 0 { Ikona::Odmietnut } else { Ikona::HviezdaPrazdna }, t.text_vypnuty)
+                    }
+                    (true, true, false) => (Ikona::Odmietnut, t.chyba),
+                    (true, true, true) => (Ikona::Odmietnut, farba_nahladu(t, t.chyba)),
+                    (true, false, _) => (Ikona::Odmietnut, t.okraj_silny),
+                    (false, true, false) => (Ikona::Hviezda, t.hviezda),
+                    (false, true, true) => (Ikona::Hviezda, farba_nahladu(t, t.hviezda)),
+                    (false, false, _) => (Ikona::HviezdaPrazdna, t.okraj_silny),
+                };
+                k.ikona(ik, r.x + (r.w - 20.0) / 2.0, r.y + (r.h - 20.0) / 2.0, 20.0, f);
+                if stav == Stav::Zamerany {
+                    prvky::zameranie(k, t, r.x, r.y, r.w, r.h, 6.0);
+                }
+            }
+            Prvok::Slovo { text, .. } => {
+                let pod = self.pod_mysou == Some(i);
+                let vypln = match (vyp, pod, self.stlaceny == Some(i) && self.na_odobrati) {
+                    (true, ..) => t.prvok,
+                    (_, true, true) => t.prvok_stlaceny,
+                    (_, true, false) => t.prvok_pod_mysou,
+                    _ => t.prvok,
+                };
+                k.obdlznik(r.x, r.y, r.w, r.h, r.h / 2.0, vypln);
+                if t.vysoky_kontrast {
+                    k.ram_dnu(r.x, r.y, r.w, r.h, r.h / 2.0, 1.0, t.okraj_silny);
+                }
+                let text = k.pismo.skrat(text, r.w - 18.0 - ODOBRAT, TEXT.velkost, TEXT.hrubka);
+                k.text(&text, r.x + 12.0, zakladna_v_strede(r.y, r.h, TEXT), TEXT, farba_mena);
+                let f = match (vyp, pod && self.na_odobrati) {
+                    (true, _) => t.text_vypnuty,
+                    (_, true) => t.chyba,
+                    _ => t.text_druhy,
+                };
+                k.ikona(Ikona::Zavriet, r.x + r.w - ODOBRAT + 2.0, r.y + (r.h - 14.0) / 2.0, 14.0, f);
+                if stav == Stav::Zamerany {
+                    prvky::zameranie(k, t, r.x, r.y, r.w, r.h, r.h / 2.0);
+                }
             }
             Prvok::Odkaz { text, .. } => {
                 let f = match stav {

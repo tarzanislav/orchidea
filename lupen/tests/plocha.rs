@@ -21,12 +21,17 @@ enum P {
     Sirka,
     Kvet,
     Strom,
+    Hviezda(i8),
+    Slovo,
+    Viac,
+    Pridaj,
 }
 
-/// Panel ako v Pohľade: nadpis, tlačidlá s ikonou, posuvníky, prepínač, pole, štítky, hlavná akcia.
+/// Panel ako v Pohľade: nadpis, tlačidlá s ikonou, posuvníky, prepínač, pole, štítky, hodnotenie, kľúčové slovo,
+/// hlavná akcia.
 fn panel(mierka: f32) -> Plocha<P> {
     let pismo = Pismo::stonka();
-    let mut p = Plocha::nova(Obdlznik::novy(0.0, 0.0, 320.0, 420.0), Pozadie::PlochaVyssia, mierka);
+    let mut p = Plocha::nova(Obdlznik::novy(0.0, 0.0, 320.0, 500.0), Pozadie::PlochaVyssia, mierka);
     let mut s = p.stlpec(&pismo, 20.0, 20.0, 280.0);
     s.prvok(P::Nadpis, Prvok::Nadpis("Svetlo".into()));
     s.riadok(vec![
@@ -42,7 +47,20 @@ fn panel(mierka: f32) -> Plocha<P> {
     s.prvok(P::Mriezka, Prvok::prepinac("Mriežka", false));
     s.prvok(P::Sirka, Prvok::pole_cisla("Šírka", "4000", "bodov"));
     s.riadok(vec![(P::Kvet, Prvok::stitok("kvet", true)), (P::Strom, Prvok::stitok("strom", false))]);
+    s.riadok(
+        [1, 2, 3, 4, 5, -1]
+            .map(|n| (P::Hviezda(n), Prvok::hviezda(n, 2, &format!("Hodnotenie {n}"))))
+            .to_vec(),
+    );
+    s.riadok(vec![
+        (P::Slovo, Prvok::slovo("orchidea", "Odobrať kľúčové slovo")),
+        (P::Viac, Prvok::Popis("+3".into())),
+        (P::Pridaj, Prvok::Pridat { text: "+ pridať".into(), tip: Some("Pridať kľúčové slovo".into()) }),
+    ]);
     s.prvok(P::Ulozit, Prvok::tlacidlo("Uložiť", true));
+    for n in [1, 2, 3, 4, 5, -1] {
+        p.nastav_skupinu(P::Hviezda(n), 7);
+    }
     p
 }
 
@@ -151,7 +169,20 @@ fn zameranie_klavesnicou_a_von_z_plochy() {
     }
     assert_eq!(
         poradie,
-        [P::Orez, P::Otoc, P::Jas, P::Teplota, P::Mriezka, P::Sirka, P::Kvet, P::Strom, P::Ulozit],
+        [
+            P::Orez,
+            P::Otoc,
+            P::Jas,
+            P::Teplota,
+            P::Mriezka,
+            P::Sirka,
+            P::Kvet,
+            P::Strom,
+            P::Hviezda(2),
+            P::Slovo,
+            P::Pridaj,
+            P::Ulozit
+        ],
         "nadpis sa nezameria"
     );
     assert_eq!(p.zamerany(), None);
@@ -273,6 +304,27 @@ fn krok(p: &mut Plocha<P>, krok: usize) {
             kl(p, Klaves::Enter, false);
             p.spracuj(Vstup::Znak('7'));
         }
+        // náhľad hodnotenia nad 4. hviezdičkou (prekreslí sa celá skupina), kliknutie, × slova a slovo
+        9 => {
+            let (x, y) = stred(p, P::Hviezda(4));
+            drop(p.spracuj(Vstup::Pohyb { x, y }));
+        }
+        10 => {
+            let (x, y) = stred(p, P::Hviezda(4));
+            drop(klik(p, x, y));
+        }
+        11 => {
+            let r = p.obdlznik(P::Slovo).unwrap();
+            drop(p.spracuj(Vstup::Pohyb { x: r.x + r.w - 10.0, y: r.y + 10.0 }));
+        }
+        12 => {
+            let r = p.obdlznik(P::Slovo).unwrap();
+            drop(p.spracuj(Vstup::Pohyb { x: r.x + 10.0, y: r.y + 10.0 }));
+        }
+        13 => {
+            p.zamer(Some(P::Hviezda(4)));
+            drop(kl(p, Klaves::Vpravo, false));
+        }
         _ => drop(p.spracuj(Vstup::Opustila)),
     }
 }
@@ -288,7 +340,7 @@ fn oblasti_zmien_su_bod_po_bode_ako_cele_kreslenie() {
             let mut postupne = Kreslic::novy(h.w, h.h, mierka, 0);
             p.kresli(&mut postupne, t);
             p.zmeny();
-            for k in 0..10 {
+            for k in 0..15 {
                 krok(&mut p, k);
                 for o in p.zmeny() {
                     p.kresli_oblast(&mut postupne, t, o);
@@ -307,7 +359,7 @@ fn oblasti_zmien_su_bod_po_bode_ako_cele_kreslenie() {
 fn kontrast_vo_vsetkych_temach() {
     let mut zle = Vec::new();
     for t in TEMY {
-        for k in 0..10 {
+        for k in 0..15 {
             let mut p = panel(1.0);
             for j in 0..=k {
                 krok(&mut p, j);
@@ -335,7 +387,7 @@ fn kreslenie_v_mierke_2_je_dvojnasobne() {
     let h = p.hranice();
     let mut k = Kreslic::novy(h.w, h.h, 2.0, 0);
     p.kresli(&mut k, &NOC);
-    assert_eq!((k.p.sirka, k.p.vyska), (640, 840));
+    assert_eq!((k.p.sirka, k.p.vyska), (640, 1000));
     // pozadie plochy vyplnené celé (roh mimo prvkov)
     assert_eq!(k.p.body[0], NOC.plocha_vyssia);
 }
@@ -501,4 +553,82 @@ fn skupiny_volieb() {
     kl(&mut p, Klaves::Hore);
     assert_eq!(p.zamerany(), Some(V::Tema(1)));
     assert_eq!(kl(&mut p, Klaves::Vlavo), vec![Akcia::Prepnute(V::Tema(0), true)]);
+}
+
+/// Hodnotenie hviezdičkami: kliknutie nastaví, na nastavenom zruší, odmietnutie; náhľad pod myšou prekreslí celú
+/// skupinu; klávesnica – skupina je jedna zastávka, vľavo a vpravo hodnotia.
+#[test]
+fn hodnotenie_hviezdickami() {
+    let mut p = panel(1.0);
+    let hodnota = |p: &Plocha<P>, n| match p.prvok(P::Hviezda(n)) {
+        Some(Prvok::Hviezda { hodnota, .. }) => *hodnota,
+        _ => panic!("hviezdička {n}"),
+    };
+    let (x, y) = stred(&p, P::Hviezda(3));
+    assert_eq!(klik(&mut p, x, y), vec![Akcia::Hodnota { id: P::Hviezda(3), hodnota: 3.0, koniec: true }]);
+    assert!([1, 2, 3, 4, 5, -1].iter().all(|&n| hodnota(&p, n) == 3), "celá skupina má nové hodnotenie");
+    assert_eq!(klik(&mut p, x, y), vec![Akcia::Hodnota { id: P::Hviezda(3), hodnota: 0.0, koniec: true }]);
+    let (x, y) = stred(&p, P::Hviezda(-1));
+    assert_eq!(klik(&mut p, x, y), vec![Akcia::Hodnota { id: P::Hviezda(-1), hodnota: -1.0, koniec: true }]);
+    // náhľad: prechod myšou z odmietnutia na 2. hviezdičku prekreslí všetky hviezdičky
+    p.zmeny();
+    let (x, y) = stred(&p, P::Hviezda(2));
+    p.spracuj(Vstup::Pohyb { x, y });
+    let zmeny = p.zmeny();
+    for n in [1, 2, 3, 4, 5, -1] {
+        let r = p.obdlznik(P::Hviezda(n)).unwrap();
+        assert!(zmeny.iter().any(|o| o.prienik(&r) == Some(r)), "hviezdička {n} v oblasti zmien");
+    }
+    // klávesnica: do skupiny na odmietnutie (vybrané), vľavo = 5 hviezdičiek
+    p.spracuj(Vstup::Opustila);
+    p.zamer(Some(P::Strom));
+    kl(&mut p, Klaves::Tab, false);
+    assert_eq!(p.zamerany(), Some(P::Hviezda(-1)));
+    assert_eq!(
+        kl(&mut p, Klaves::Vlavo, false),
+        vec![Akcia::Hodnota { id: P::Hviezda(5), hodnota: 5.0, koniec: true }]
+    );
+    assert_eq!(
+        kl(&mut p, Klaves::Enter, false),
+        vec![Akcia::Hodnota { id: P::Hviezda(5), hodnota: 0.0, koniec: true }]
+    );
+    kl(&mut p, Klaves::Tab, false);
+    assert_eq!(p.zamerany(), Some(P::Slovo), "skupina je jedna zastávka");
+}
+
+/// Štítok s odobratím: kliknutie na slovo nič, na × odobratie; bublina nad × ; klávesnica – Backspace a Delete
+/// odoberú, Enter nie; popis „+3“ sa nedá zamerať.
+#[test]
+fn slovo_s_odobratim() {
+    let mut p = panel(1.0);
+    let r = p.obdlznik(P::Slovo).unwrap();
+    assert!(klik(&mut p, r.x + 14.0, r.y + 10.0).is_empty(), "kliknutie na slovo ho neodoberie");
+    assert!(!p.stav().na_odobrati);
+    p.spracuj(Vstup::Pohyb { x: r.x + r.w - 10.0, y: r.y + 10.0 });
+    assert!(p.stav().na_odobrati);
+    assert_eq!(klik(&mut p, r.x + r.w - 10.0, r.y + 10.0), vec![Akcia::Klik(P::Slovo)]);
+    // bublina nad × (nad slovom nie – slovo tip nemá): oblasť nad × sa líši od kreslenia bez myši
+    let kresli = |p: &mut Plocha<P>, v: Vstup| {
+        p.spracuj(v);
+        let mut k = Kreslic::novy(320.0, 500.0, 1.0, 0);
+        p.kresli(&mut k, &NOC);
+        let (x0, y0) = ((r.x + r.w - 40.0) as usize, (r.y - 34.0) as usize);
+        (y0..y0 + 28)
+            .flat_map(|y| (x0..x0 + 56).map(move |x| (x, y)))
+            .map(|(x, y)| k.p.body[y * 320 + x])
+            .collect::<Vec<_>>()
+    };
+    let bez = kresli(&mut p, Vstup::Opustila);
+    assert_ne!(kresli(&mut p, Vstup::Pohyb { x: r.x + r.w - 10.0, y: r.y + 10.0 }), bez, "bublina nad ×");
+    assert_eq!(kresli(&mut p, Vstup::Pohyb { x: r.x + 10.0, y: r.y + 10.0 }), bez, "nad slovom bez bubliny");
+    // klávesnica
+    p.zamer(Some(P::Slovo));
+    assert!(kl(&mut p, Klaves::Enter, false).is_empty());
+    assert_eq!(kl(&mut p, Klaves::Backspace, false), vec![Akcia::Klik(P::Slovo)]);
+    assert_eq!(kl(&mut p, Klaves::Delete, false), vec![Akcia::Klik(P::Slovo)]);
+    kl(&mut p, Klaves::Tab, false);
+    assert_eq!(p.zamerany(), Some(P::Pridaj), "popis „+3“ sa preskočí");
+    assert_eq!(kl(&mut p, Klaves::Enter, false), vec![Akcia::Klik(P::Pridaj)]);
+    let (x, y) = stred(&p, P::Pridaj);
+    assert_eq!(klik(&mut p, x, y), vec![Akcia::Klik(P::Pridaj)]);
 }

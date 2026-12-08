@@ -45,6 +45,18 @@ pub enum Prvok {
     Stitok { text: String, vybrany: bool, tip: Option<String> },
     /// Nadpis skupiny (nedá sa zamerať).
     Nadpis(String),
+    /// Hviezdička hodnotenia `n` (1–5) alebo odmietnutie (`n` = −1); `hodnota` = hodnotenie (0 = bez hodnotenia,
+    /// −1 = odmietnuté). Kliknutie nastaví hodnotenie `n`, na už nastavenom ho zruší (akcia `Hodnota` s novým
+    /// hodnotením, koniec = áno). Hviezdičky jednej skupiny ([`crate::Plocha::nastav_skupinu`]) ukazujú pod myšou
+    /// náhľad hodnotenia a pre klávesnicu sú jedna zastávka (vľavo a vpravo hodnotia).
+    Hviezda { n: i8, hodnota: i8, tip: Option<String> },
+    /// Štítok s odobratím – kľúčové slovo a × vpravo. Kliknutie na × (pri zameraní Backspace alebo Delete) =
+    /// akcia `Klik`; kliknutie na slovo nič. `tip` ukáže bublina nad slovom, `tip_odobrat` nad ×.
+    Slovo { text: String, tip: Option<String>, tip_odobrat: Option<String> },
+    /// Popis – krátky text v druhej farbe (napr. „+3“ pri skrytých slovách); nedá sa zamerať.
+    Popis(String),
+    /// Pridanie do zoznamu štítkov („+ pridať“) – štítok s obrysom a textom v druhej farbe; kliknutie = `Klik`.
+    Pridat { text: String, tip: Option<String> },
 }
 
 impl Prvok {
@@ -102,9 +114,11 @@ impl Prvok {
             Prvok::Tlacidlo { tip: Some(t), klaves, .. } | Prvok::Posuvnik { tip: Some(t), klaves, .. } => {
                 Some((t.as_str(), klaves.as_deref()))
             }
-            Prvok::Odkaz { tip: Some(t), .. } | Prvok::Stitok { tip: Some(t), .. } => {
-                Some((t.as_str(), None))
-            }
+            Prvok::Odkaz { tip: Some(t), .. }
+            | Prvok::Stitok { tip: Some(t), .. }
+            | Prvok::Hviezda { tip: Some(t), .. }
+            | Prvok::Slovo { tip: Some(t), .. }
+            | Prvok::Pridat { tip: Some(t), .. } => Some((t.as_str(), None)),
             _ => None,
         }
     }
@@ -130,9 +144,19 @@ impl Prvok {
         Prvok::Stitok { text: text.to_string(), vybrany, tip: None }
     }
 
-    /// Dá sa zamerať a ovládať (nadpis nie).
+    /// Hviezdička hodnotenia `n` (−1 = odmietnutie) pri hodnotení `hodnota`.
+    pub fn hviezda(n: i8, hodnota: i8, tip: &str) -> Prvok {
+        Prvok::Hviezda { n, hodnota, tip: Some(tip.to_string()) }
+    }
+
+    /// Kľúčové slovo s ×.
+    pub fn slovo(text: &str, tip_odobrat: &str) -> Prvok {
+        Prvok::Slovo { text: text.to_string(), tip: None, tip_odobrat: Some(tip_odobrat.to_string()) }
+    }
+
+    /// Dá sa zamerať a ovládať (nadpis a popis nie).
     pub fn interaktivny(&self) -> bool {
-        !matches!(self, Prvok::Nadpis(_))
+        !matches!(self, Prvok::Nadpis(_) | Prvok::Popis(_))
     }
 
     /// Text hodnoty posuvníka (čísla s desatinnou čiarkou podľa slovenského zápisu, mínus U+2212).

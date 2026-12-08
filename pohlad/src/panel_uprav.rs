@@ -11,7 +11,7 @@ use crate::orezanie::Pomer;
 use crate::panel::PrvokMeta;
 use orchidea_pismo::Pismo;
 use orchidea_vzhlad::ikony::Ikona;
-use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::{
     NADPIS, PANEL, POLE, POPIS, R, STITOK, TEXT, TEXT_SILNY, TLACIDLO, TLACIDLO_MALE, TLACIDLO_REZ,
 };
@@ -327,8 +327,6 @@ pub struct Rozlozenie {
     y_rozmeru: f32,
     /// Obdĺžnik histogramu.
     pub histogram: Option<[f32; 4]>,
-    /// Texty štítkov (prvok `Kluc(i)` → text).
-    stitky: Vec<String>,
     /// Pod štítkami (y) – správa o chybe zápisu XMP.
     y_pod_stitkami: f32,
     /// Údaje (y základnej čiary prvého riadku, počet riadkov).
@@ -389,7 +387,6 @@ fn rozloz_s(
         oddelovace: Vec::new(),
         y_rozmeru: 0.0,
         histogram: None,
-        stitky: Vec::new(),
         y_pod_stitkami: 0.0,
         udaje: None,
         orezanie: None,
@@ -468,7 +465,6 @@ fn rozloz_s(
             let sy = yy + riadok as f32 * (STITOK + 8.0);
             r.prvky.push((PrvokPanela::Kluc(i), [cx, sy, kw - 24.0, STITOK]));
             r.prvky.push((PrvokPanela::Odober(i), [cx + kw - 24.0, sy, 24.0, STITOK]));
-            r.stitky.push(k.clone());
             cx += kw + 8.0;
         }
         if vynechane > 0 {
@@ -480,7 +476,6 @@ fn rozloz_s(
             }
             let sy = yy + riadok as f32 * (STITOK + 8.0);
             r.prvky.push((PrvokPanela::Kluc(usize::MAX), [cx, sy, tw, STITOK]));
-            r.stitky.push(t);
             cx += tw + 8.0;
         }
         let kh = if koncove.0 == PrvokPanela::Vstup { POLE } else { STITOK };
@@ -515,7 +510,6 @@ pub fn rozloz_orezanie(pismo: &Pismo, x: f32, y: f32, vyska: f32, bezstratovo: b
         oddelovace: Vec::new(),
         y_rozmeru: 0.0,
         histogram: None,
-        stitky: Vec::new(),
         y_pod_stitkami: 0.0,
         udaje: None,
         orezanie: None,
@@ -712,107 +706,21 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
         let c = k.pismo.skrat(c, w, POPIS.velkost, POPIS.hrubka);
         k.text(&c, sx, r.y_pod_stitkami + 16.0, POPIS, t.chyba);
     }
-    let nahlad = match s.pod_mysou {
-        Some(PrvokPanela::Hviezda(n)) => Some(n),
-        _ => None,
-    };
     for &y in &r.oddelovace {
         k.obdlznik(sx, y, w, 1.0, 0.0, t.okraj);
     }
-    for &(p, [x, y, pw, ph]) in &r.prvky {
-        // V3: Svetlo, Zmenšiť a panel orezania kreslí Lupeň – `Prehliadac::plocha_panela`
-        if matches!(
-            p,
-            PrvokPanela::Obnovit
-                | PrvokPanela::Posuvnik(_)
-                | PrvokPanela::Zmensit
-                | PrvokPanela::Retaz
-                | PrvokPanela::Pomer(_)
-                | PrvokPanela::NaSirku
-                | PrvokPanela::NaVysku
-                | PrvokPanela::OrezPotvrd
-                | PrvokPanela::OrezZrus
-        ) {
-            continue;
-        }
+    // V3: prvky panela kreslí Lupeň (`Prehliadac::plocha_panela`); panel kreslí len popisy nad poľami rozmeru
+    for &(p, [x, y, ..]) in &r.prvky {
         match p {
-            PrvokPanela::Hviezda(-1) => {
-                // odmietnutá: znak zákazu vo farbe chyby (pod myšou svetlejší), inak obrys ako neobsadená hviezda
-                let zapnute = nahlad.map_or(s.hodnotenie == Some(-1), |h| h == -1);
-                let f = match (zapnute, nahlad.is_some()) {
-                    (true, false) => t.chyba,
-                    (true, true) => orchidea_pismo::zmiesaj(t.chyba, 0xFFFFFF, 70),
-                    _ => t.okraj_silny,
-                };
-                k.ikona(Ikona::Odmietnut, x + 4.0, y + 4.0, 20.0, f);
-            }
-            PrvokPanela::Hviezda(n) => {
-                let plna = nahlad.map_or(s.hodnotenie.unwrap_or(0) >= n, |h| h >= n);
-                let (ik, f) = match (plna, nahlad.is_some()) {
-                    (true, false) => (Ikona::Hviezda, t.hviezda),
-                    (true, true) => (Ikona::Hviezda, orchidea_pismo::zmiesaj(t.hviezda, 0xFFFFFF, 70)),
-                    _ => (Ikona::HviezdaPrazdna, t.okraj_silny),
-                };
-                k.ikona(ik, x + 4.0, y + 4.0, 20.0, f);
-            }
-            PrvokPanela::Kluc(usize::MAX) => {
-                let i = r.prvky.iter().filter(|(q, _)| matches!(q, PrvokPanela::Kluc(_))).count() - 1;
-                if let Some(text) = r.stitky.get(i) {
-                    k.text(text, x + 4.0, zakladna_v_strede(y, ph, TEXT), TEXT, t.text_druhy);
-                }
-            }
-            PrvokPanela::Kluc(i) => {
-                // štítok aj s miestom na × (prvok Odober je jeho pravá časť)
-                let f = if matches!(s.pod_mysou, Some(PrvokPanela::Kluc(j) | PrvokPanela::Odober(j)) if j == i)
-                {
-                    t.prvok_pod_mysou
-                } else {
-                    t.prvok
-                };
-                k.obdlznik(x, y, pw + 24.0, ph, ph / 2.0, f);
-                if t.vysoky_kontrast {
-                    k.ram_dnu(x, y, pw + 24.0, ph, ph / 2.0, 1.0, t.okraj_silny);
-                }
-                if let Some(text) = r.stitky.get(i) {
-                    let text = k.pismo.skrat(text, pw - 18.0, TEXT.velkost, TEXT.hrubka);
-                    k.text(&text, x + 12.0, zakladna_v_strede(y, ph, TEXT), TEXT, t.text);
-                }
-            }
-            PrvokPanela::Odober(_) => {
-                let f = if s.pod_mysou == Some(p) { t.chyba } else { t.text_druhy };
-                k.ikona(Ikona::Zavriet, x + 2.0, y + (ph - 14.0) / 2.0, 14.0, f);
-            }
-            PrvokPanela::Pridaj => {
-                if s.pod_mysou == Some(p) {
-                    k.obdlznik(x, y, pw, ph, ph / 2.0, t.prvok_pod_mysou);
-                }
-                k.ram_dnu(x, y, pw, ph, ph / 2.0, 1.0, t.okraj_silny);
-                k.text("+ pridať", x + 12.0, zakladna_v_strede(y, ph, TEXT), TEXT, t.text_druhy);
-            }
-            PrvokPanela::Vstup => {
-                let text = k.pismo.skrat(s.vstup.unwrap_or(""), pw - 30.0, TEXT.velkost, TEXT.hrubka);
-                prvky::pole(k, t, Stav::Zamerany, x, y, pw, &text, "");
-            }
-            // kreslí Lupeň (vyššie preskočené)
-            PrvokPanela::Obnovit
-            | PrvokPanela::Posuvnik(_)
-            | PrvokPanela::Zmensit
-            | PrvokPanela::Retaz
-            | PrvokPanela::Pomer(_)
-            | PrvokPanela::NaSirku
-            | PrvokPanela::NaVysku
-            | PrvokPanela::OrezPotvrd
-            | PrvokPanela::OrezZrus => {}
             PrvokPanela::RozmerVyberu(strana) => {
-                // pole kreslí Lupeň, popis nad ním panel
                 let popis = if strana == Strana::Sirka { "Šírka" } else { "Výška" };
                 k.text(popis, x, y - 7.0, POPIS, t.text_druhy);
             }
             PrvokPanela::Rozmer(strana) => {
-                // pole kreslí Lupeň, popis nad ním panel
                 let popis = if strana == Strana::Sirka { "Šírka" } else { "Výška" };
                 k.text(popis, x, r.y_rozmeru, POPIS, t.text_druhy);
             }
+            _ => {}
         }
     }
 }

@@ -22,6 +22,7 @@ pub enum Klaves {
     Home,
     End,
     Backspace,
+    Delete,
 }
 
 /// Prepínacie klávesy pri stlačení.
