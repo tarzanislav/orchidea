@@ -144,7 +144,10 @@ impl KlientHttp {
             if matches!(o.hlavicka.stav, 301 | 302 | 303 | 307 | 308)
                 && let Some(kam) = o.hlavicka.pole("location")
             {
-                url = url.spoj(kam)?;
+                let novy = url.spoj(kam)?;
+                // H115: na iný pôvod bez Authorization, Proxy-Authorization a Cookie (http-header-fields)
+                http::polia_po_presmerovani(&mut polia, &url, &novy);
+                url = novy;
                 o.telo.zahod_zvysok(ZVYSOK_PRESMEROVANIA);
                 continue;
             }

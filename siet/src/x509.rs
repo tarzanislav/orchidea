@@ -50,6 +50,15 @@ const ROZ_INHIBIT_ANY: u8 = 54;
 
 /// Najdlhšia cesta (list + sprostredkujúce), ktorú klient skúsi.
 const NAJVIAC_CESTA: usize = 8;
+/// Najviac sprostredkujúcich certifikátov z odpovede servera, ktoré sa pri hľadaní cesty zvážia (ďalšie sa
+/// ignorujú; skutočné servery posielajú 1–4).
+const NAJVIAC_SPROSTREDKUJUCICH: usize = 10;
+/// Najviac overení podpisu certifikátu na jedno hľadanie cesty (bežná reťaz potrebuje 2–4).
+const NAJVIAC_OVERENI: u32 = 32;
+/// Najviac krokov hľadania do hĺbky na jedno hľadanie cesty.
+const NAJVIAC_KROKOV: u32 = 256;
+/// Chyba pri vyčerpanom rozpočte – hľadanie sa hneď končí (nehľadá sa ďalšia vetva).
+const VYCERPANE: &str = "príliš veľa možností pri hľadaní cesty certifikátov (rozpočet overení vyčerpaný)";
 
 // ---- DER (X.690) ----
 
@@ -139,23 +148,28 @@ fn bitovy_retazec(obsah: &[u8]) -> Result<&[u8], String> {
 }
 
 /// Čas (UTCTime alebo GeneralizedTime, RFC 5280 4.1.2.5) → sekundy od 1. 1. 1970.
+///
+/// Najprv sa overí celý tvar (len číslice ASCII a koncové „Z“), až potom sa číta po bajtoch – vstup zo siete
+/// (ne-ASCII znak, „+1“) nesmie spôsobiť pád ani prejsť cez `parse`.
 fn cas(znacka: u8, obsah: &[u8]) -> Result<i64, String> {
-    let t = std::str::from_utf8(obsah).map_err(|_| "čas: nie je text")?;
-    let (rok, zvysok) = match (znacka, t.len()) {
-        (0x17, 13) => {
-            let yy: i64 = t[..2].parse().map_err(|_| "čas: rok")?;
-            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &t[2..])
-        }
-        (0x18, 15) => (t[..4].parse().map_err(|_| "čas: rok")?, &t[4..]),
-        _ => return Err(format!("čas: neplatný tvar {t}")),
+    let zly = || format!("čas: neplatný tvar {}", String::from_utf8_lossy(obsah));
+    let cislice = match (znacka, obsah) {
+        (0x17 | 0x18, [cislice @ .., b'Z']) if cislice.iter().all(u8::is_ascii_digit) => cislice,
+        _ => return Err(zly()),
     };
-    if !zvysok.ends_with('Z') || !zvysok[..10].bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("čas: neplatný tvar {t}"));
-    }
-    let c = |i: usize| zvysok[i..i + 2].parse::<i64>().unwrap_or(-1);
+    let cislo = |d: &[u8]| d.iter().fold(0i64, |a, &b| a * 10 + (b - b'0') as i64);
+    let (rok, zvysok) = match (znacka, cislice.len()) {
+        (0x17, 12) => {
+            let yy = cislo(&cislice[..2]);
+            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &cislice[2..])
+        }
+        (0x18, 14) => (cislo(&cislice[..4]), &cislice[4..]),
+        _ => return Err(zly()),
+    };
+    let c = |i: usize| cislo(&zvysok[i..i + 2]);
     let (mesiac, den, h, m, s) = (c(0), c(2), c(4), c(6), c(8));
     if !(1..=12).contains(&mesiac) || !(1..=31).contains(&den) || h > 23 || m > 59 || s > 59 {
-        return Err(format!("čas: neplatná hodnota {t}"));
+        return Err(format!("čas: neplatná hodnota {}", String::from_utf8_lossy(obsah)));
     }
     // dni od 1. 1. 1970 (občiansky kalendár, H. Hinnant: chrono-Compatible Low-Level Date Algorithms)
     let y = if mesiac <= 2 { rok - 1 } else { rok };
@@ -664,6 +678,26 @@ impl Obmedzenia {
         });
         dns_ok && ip_ok
     }
+
+    /// Meno servera (DNS alebo adresa IP), pre ktoré sa certifikát overuje, je v povolenom priestore (RFC 5280
+    /// 4.2.1.10 – obmedzenia sa vzťahujú na meno, nie len na vzor s hviezdičkou v liste).
+    fn dovoli_meno(&self, meno: &str) -> bool {
+        match meno.parse::<IpAddr>() {
+            Ok(a) => {
+                let a = match a {
+                    IpAddr::V4(a) => a.octets().to_vec(),
+                    IpAddr::V6(a) => a.octets().to_vec(),
+                };
+                (!self.ma_povolene_ip || self.povolene_ip.iter().any(|s| v_strome_ip(&a, s)))
+                    && !self.zakazane_ip.iter().any(|s| v_strome_ip(&a, s))
+            }
+            Err(_) => {
+                let m = meno.trim_end_matches('.').to_ascii_lowercase();
+                (!self.ma_povolene_dns || self.povolene_dns.iter().any(|s| v_strome_dns(&m, s)))
+                    && !self.zakazane_dns.iter().any(|s| v_strome_dns(&m, s))
+            }
+        }
+    }
 }
 
 /// Zodpovedá meno servera menu v certifikáte (RFC 9525 6.3)? Hviezdička len ako celý ľavý štítok, pokrýva presne
@@ -683,11 +717,43 @@ fn meno_sedi(server: &str, vzor: &str) -> bool {
     !vzor.contains('*') && server == vzor
 }
 
+/// Stav jedného hľadania cesty: sprostredkujúce od servera, počítadlá rozpočtu a pamäť overených podpisov.
+struct Hladanie {
+    sprostredkujuce: Vec<Certifikat>,
+    overeni: u32,
+    krokov: u32,
+    /// (kľúč vydavateľa, DER certifikátu) → výsledok overenia podpisu
+    pamat: Vec<(VerejnyKluc, Vec<u8>, Result<(), String>)>,
+}
+
+impl Hladanie {
+    fn nove(sprostredkujuce: Vec<Certifikat>) -> Hladanie {
+        Hladanie { sprostredkujuce, overeni: 0, krokov: 0, pamat: Vec::new() }
+    }
+
+    /// Overí podpis certifikátu `c` kľúčom `kluc` (z pamäte, ak už bol overený). Vonkajšia chyba = vyčerpaný
+    /// rozpočet (hľadanie končí), vnútorná = podpis nesedí.
+    fn over(&mut self, kluc: &VerejnyKluc, c: &Certifikat) -> Result<Result<(), String>, String> {
+        if let Some((_, _, v)) = self.pamat.iter().find(|(k, d, _)| k == kluc && *d == c.der) {
+            return Ok(v.clone());
+        }
+        if self.overeni >= NAJVIAC_OVERENI {
+            return Err(VYCERPANE.into());
+        }
+        self.overeni += 1;
+        let v = over_podpis_certifikatu(kluc, c.algoritmus, c.tbs(), &c.podpis);
+        self.pamat.push((kluc.clone(), c.der.clone(), v.clone()));
+        Ok(v)
+    }
+}
+
 /// Overovač servera: dôveryhodné koreňové autority a aktuálny čas.
 pub struct Overenie {
     korene: Vec<Certifikat>,
     /// „nedôverovať po“ pre každý koreň (CKA_NSS_SERVER_DISTRUST_AFTER)
     po: Vec<Option<i64>>,
+    /// obmedzenie koreňa na podstromy DNS zo zoznamu (Mozilla, napr. TUBITAK len „.tr“)
+    stromy: Vec<Option<Obmedzenia>>,
     /// sekundy od 1. 1. 1970 – čas zo siete (SNTP); bez neho sa nič neoverí
     teraz: i64,
 }
@@ -703,25 +769,37 @@ impl Overenie {
     pub fn nove(korene: &[Vec<u8>], teraz: i64) -> (Overenie, usize) {
         let k: Vec<crate::korene::Koren> = korene
             .iter()
-            .map(|d| crate::korene::Koren { meno: String::new(), der: d.clone(), nedoverovat_po: None })
+            .map(|d| crate::korene::Koren {
+                meno: String::new(),
+                der: d.clone(),
+                nedoverovat_po: None,
+                povolene_dns: Vec::new(),
+            })
             .collect();
         Overenie::z_korenov(&k, teraz)
     }
 
-    /// Koreňové autority so „nedôverovať po“.
+    /// Koreňové autority so „nedôverovať po“ a obmedzením na podstromy DNS.
     pub fn z_korenov(korene: &[crate::korene::Koren], teraz: i64) -> (Overenie, usize) {
         let mut zle = 0;
-        let (mut c, mut po) = (Vec::new(), Vec::new());
+        let (mut c, mut po, mut stromy) = (Vec::new(), Vec::new(), Vec::new());
         for k in korene {
             match Certifikat::precitaj(&k.der) {
                 Ok(x) => {
                     c.push(x);
                     po.push(k.nedoverovat_po);
+                    // ako nameConstraints v koreni: len mená DNS v podstromoch, žiadna adresa IP
+                    stromy.push((!k.povolene_dns.is_empty()).then(|| Obmedzenia {
+                        povolene_dns: k.povolene_dns.clone(),
+                        ma_povolene_dns: true,
+                        ma_povolene_ip: true,
+                        ..Obmedzenia::default()
+                    }));
                 }
                 Err(_) => zle += 1,
             }
         }
-        (Overenie { korene: c, po, teraz }, zle)
+        (Overenie { korene: c, po, stromy, teraz }, zle)
     }
 
     /// Zoznam programu Mozilla CA vložený do programu (`siet::korene`).
@@ -743,23 +821,28 @@ impl Overenie {
         Ok(())
     }
 
-    /// Hľadá cestu od `cesta.last()` ku koreňu; `sprostredkujuce` = ďalšie certifikáty od servera.
-    fn cesta(&self, cesta: &mut Vec<Certifikat>, sprostredkujuce: &[Certifikat]) -> Result<(), String> {
+    /// Hľadá cestu od `cesta.last()` ku koreňu do hĺbky (sprostredkujúce = ďalšie certifikáty od servera).
+    ///
+    /// Obrana proti útoku hľadaním (H113): server pošle veľa autorít s rovnakým menom a kľúčom (napr. samopodpísané
+    /// „slučky“) a skúšanie všetkých poradí by trvalo hodiny. Preto (a) najviac [`NAJVIAC_OVERENI`] overení podpisu
+    /// na jedno hľadanie, potom chyba; (b) výsledok overenia (kľúč vydavateľa, certifikát) sa pamätá; (c) kandidát
+    /// s (subjekt, kľúč), ktorý už v ceste je, sa preskočí – v správnej ceste sa autorita nikdy neopakuje
+    /// (RFC 5280 6.1: cesta je postupnosť rôznych autorít; prehliadače to riešia rovnako).
+    fn cesta(&self, h: &mut Hladanie, cesta: &mut Vec<Certifikat>, meno: &str) -> Result<(), String> {
+        h.krokov += 1;
+        if h.krokov > NAJVIAC_KROKOV {
+            return Err(VYCERPANE.into());
+        }
         let posledny = cesta.last().ok_or("prázdna cesta")?.clone();
         // koreň, ktorý ho vydal (alebo je ním samotný)
         let mut chyba = String::from("chýba dôveryhodná autorita vydavateľa");
         for (i, koren) in self.korene.iter().enumerate() {
             if koren.der == posledny.der {
-                return self.skontroluj_cestu(cesta, None, self.po[i]);
+                return self.skontroluj_cestu(cesta, None, i, meno);
             }
             if koren.subjekt == posledny.vydavatel {
-                match over_podpis_certifikatu(
-                    &koren.kluc,
-                    posledny.algoritmus,
-                    posledny.tbs(),
-                    &posledny.podpis,
-                ) {
-                    Ok(()) => match self.skontroluj_cestu(cesta, Some(koren), self.po[i]) {
+                match h.over(&koren.kluc, &posledny)? {
+                    Ok(()) => match self.skontroluj_cestu(cesta, Some(koren), i, meno) {
                         Ok(()) => return Ok(()),
                         Err(e) => chyba = e,
                     },
@@ -770,18 +853,21 @@ impl Overenie {
         if cesta.len() >= NAJVIAC_CESTA {
             return Err("príliš dlhá cesta certifikátov".into());
         }
-        for s in sprostredkujuce {
-            if s.subjekt != posledny.vydavatel || cesta.iter().any(|c| c.der == s.der) {
-                continue;
-            }
-            if over_podpis_certifikatu(&s.kluc, posledny.algoritmus, posledny.tbs(), &posledny.podpis)
-                .is_err()
+        for j in 0..h.sprostredkujuce.len() {
+            let s = &h.sprostredkujuce[j];
+            if s.subjekt != posledny.vydavatel
+                || cesta.iter().any(|c| c.der == s.der || (c.subjekt == s.subjekt && c.kluc == s.kluc))
             {
                 continue;
             }
-            cesta.push(s.clone());
-            match self.cesta(cesta, sprostredkujuce) {
+            let s = s.clone();
+            if h.over(&s.kluc, &posledny)?.is_err() {
+                continue;
+            }
+            cesta.push(s);
+            match self.cesta(h, cesta, meno) {
                 Ok(()) => return Ok(()),
+                Err(e) if e == VYCERPANE => return Err(e),
                 Err(e) => chyba = e,
             }
             cesta.pop();
@@ -789,17 +875,26 @@ impl Overenie {
         Err(chyba)
     }
 
-    /// Kontroly celej cesty: platnosť, autority (cA, keyUsage, dĺžka cesty, účel), obmedzenia mien.
+    /// Kontroly celej cesty: platnosť, autority (cA, keyUsage, dĺžka cesty, účel), obmedzenia mien (mená v liste
+    /// aj skutočné meno servera `meno`).
     fn skontroluj_cestu(
         &self,
         cesta: &[Certifikat],
         koren: Option<&Certifikat>,
-        nedoverovat_po: Option<i64>,
+        i_koren: usize,
+        meno: &str,
     ) -> Result<(), String> {
         let list = &cesta[0];
-        if nedoverovat_po.is_some_and(|po| list.od > po) {
+        if self.po[i_koren].is_some_and(|po| list.od > po) {
             return Err(
                 "autorita už nie je dôveryhodná pre certifikáty vydané po dátume v zozname Mozilla".into()
+            );
+        }
+        if let Some(o) = &self.stromy[i_koren]
+            && !(o.dovoli(list) && o.dovoli_meno(meno))
+        {
+            return Err(
+                "meno servera mimo podstromu, na ktorý zoznam Mozilla obmedzuje koreňovú autoritu".into()
             );
         }
         for (i, c) in cesta.iter().enumerate() {
@@ -829,8 +924,9 @@ impl Overenie {
             if !je_koren && !a.sluzi_serveru() {
                 return Err("autorita nie je určená pre servery (extKeyUsage)".into());
             }
+            // H115: aj skutočné meno servera – hviezdička „*.x“ v liste by inak obišla vylúčený podstrom „tajne.x“
             if let Some(o) = &a.obmedzenia
-                && !o.dovoli(list)
+                && !(o.dovoli(list) && o.dovoli_meno(meno))
             {
                 return Err("meno servera mimo povoleného priestoru autority (nameConstraints)".into());
             }
@@ -858,11 +954,14 @@ impl Overovac for Overenie {
         if !sedi {
             return Err(format!("certifikát nepatrí menu {meno} (má {})", list.dns.join(", ")));
         }
-        let ostatne: Vec<Certifikat> =
-            retaz[1..].iter().filter_map(|d| Certifikat::precitaj(d).ok()).collect();
+        let ostatne: Vec<Certifikat> = retaz[1..]
+            .iter()
+            .take(NAJVIAC_SPROSTREDKUJUCICH)
+            .filter_map(|d| Certifikat::precitaj(d).ok())
+            .collect();
         let kluc = list.kluc.clone();
         let mut cesta = vec![list];
-        self.cesta(&mut cesta, &ostatne)?;
+        self.cesta(&mut Hladanie::nove(ostatne), &mut cesta, meno)?;
         Ok(kluc)
     }
 
@@ -1026,6 +1125,120 @@ mod skusky {
         assert!(o.over_podpis_tls12(&medzi.kluc, 0x0401, list.tbs(), &zly).is_err());
     }
 
+    /// H113/H115: 12 samopodpísaných autorít „Slucka“ s jedným kľúčom (útočník ich vyrobí bez akejkoľvek dôveryhodnej
+    /// autority). Hľadanie cesty skúšalo všetky poradia do dĺžky 8 – N!/(N−7)! overení podpisu (N = 7 → 20 s,
+    /// N = 12 → hodiny). Teraz skončí chybou hneď (do 100 ms) pre každé N.
+    #[test]
+    fn slucka_sprostredkujucich() {
+        let o = overenie();
+        let slucka: Vec<Vec<u8>> = vec![
+            der!("slucka-00"),
+            der!("slucka-01"),
+            der!("slucka-02"),
+            der!("slucka-03"),
+            der!("slucka-04"),
+            der!("slucka-05"),
+            der!("slucka-06"),
+            der!("slucka-07"),
+            der!("slucka-08"),
+            der!("slucka-09"),
+            der!("slucka-10"),
+            der!("slucka-11"),
+        ];
+        let n_max = std::env::var("H115_SLUCKA").ok().and_then(|n| n.parse().ok()).unwrap_or(slucka.len());
+        for n in 1..=n_max {
+            let mut retaz = vec![der!("slucka-list")];
+            retaz.extend(slucka[..n].iter().cloned());
+            let t = std::time::Instant::now();
+            let e = o.over_retaz(&retaz, "skuska.orchidea").unwrap_err();
+            let ms = t.elapsed().as_millis();
+            assert!(ms < 100, "N = {n}: {ms} ms ({e})");
+        }
+    }
+
+    /// H113/H115: autorita s vylúčeným podstromom (excludedSubtrees „tajne.skuska.orchidea“) – list s hviezdičkou
+    /// „*.skuska.orchidea“ nad ním nesmie platiť pre vylúčené meno (RFC 5280 4.2.1.10: obmedzenie platí pre meno,
+    /// ktoré sa overuje); pre iné meno pod hviezdičkou áno.
+    #[test]
+    fn vylucene_meno_cez_hviezdicku() {
+        let (o, _) = Overenie::nove(&[der!("b-koren")], TERAZ);
+        let autorita = der!("vyl-autorita");
+        let chyba = |list: Vec<u8>, meno: &str| o.over_retaz(&[list, autorita.clone()], meno).err();
+        let e = chyba(der!("vyl-priamo"), "tajne.skuska.orchidea").unwrap_or_default();
+        assert!(e.contains("nameConstraints"), "priamo: {e}");
+        let e = chyba(der!("vyl-hviezdicka"), "tajne.skuska.orchidea").unwrap_or_default();
+        assert!(e.contains("nameConstraints"), "cez hviezdičku: {e}");
+        let e = chyba(der!("vyl-hviezdicka"), "TAJNE.skuska.orchidea.").unwrap_or_default();
+        assert!(e.contains("nameConstraints"), "veľké písmená a bodka: {e}");
+        assert_eq!(chyba(der!("vyl-hviezdicka"), "verejne.skuska.orchidea"), None);
+    }
+
+    /// H113/H115: koreň obmedzený zoznamom na podstrom DNS (ako TUBITAK v zozname Mozilla len „.tr“) – list
+    /// priamo od koreňa s menom mimo podstromu (aj adresa IP) sa odmietne, mená pod „.tr“ platia.
+    #[test]
+    fn koren_obmedzeny_na_podstrom() {
+        let koren = |stromy: &[&str]| crate::korene::Koren {
+            meno: "B".into(),
+            der: der!("b-koren"),
+            nedoverovat_po: None,
+            povolene_dns: stromy.iter().map(|s| s.to_string()).collect(),
+        };
+        let (volny, _) = Overenie::z_korenov(&[koren(&[])], TERAZ);
+        volny.over_retaz(&[der!("b-list")], "skuska.orchidea").unwrap();
+        volny.over_retaz(&[der!("b-list")], "127.0.0.2").unwrap();
+        let (tr, _) = Overenie::z_korenov(&[koren(&["tr"])], TERAZ);
+        tr.over_retaz(&[der!("b-list-tr")], "web.tr").unwrap();
+        tr.over_retaz(&[der!("b-list-tr")], "a.web.tr").unwrap();
+        for meno in ["skuska.orchidea", "127.0.0.2"] {
+            let e = tr.over_retaz(&[der!("b-list")], meno).unwrap_err();
+            assert!(e.contains("podstromu"), "{meno}: {e}");
+        }
+        let (ine, _) = Overenie::z_korenov(&[koren(&["gov.tr"])], TERAZ);
+        let e = ine.over_retaz(&[der!("b-list-tr")], "web.tr").unwrap_err();
+        assert!(e.contains("podstromu"), "{e}");
+    }
+
+    /// H115: žiadny vstup zo siete nesmie spôsobiť pád – každý bajt certifikátov zmenený (4 spôsoby) a každé
+    /// skrátenie; celé overenie (aj podpisy s poškodeným kľúčom alebo podpisom) na každom 5. bajte.
+    #[test]
+    fn poskodene_certifikaty_bez_padu() {
+        let vsetky = [
+            der!("list"),
+            der!("medzi"),
+            der!("list-pss"),
+            der!("koren"),
+            der!("obmedzena"),
+            der!("nezname"),
+            der!("b-list"),
+        ];
+        for d in &vsetky {
+            for i in 0..d.len() {
+                let _ = Certifikat::precitaj(&d[..i]);
+                for x in [0x01u8, 0x80, 0xff] {
+                    let mut z = d.clone();
+                    z[i] ^= x;
+                    let _ = Certifikat::precitaj(&z);
+                }
+                let mut z = d.clone();
+                z[i] = 0;
+                let _ = Certifikat::precitaj(&z);
+            }
+        }
+        let o = overenie();
+        let (b, _) = Overenie::nove(&[der!("b-koren")], TERAZ);
+        let (list, medzi, b_list) = (der!("list"), der!("medzi"), der!("b-list"));
+        for i in (0..medzi.len()).step_by(5) {
+            let mut z = medzi.clone();
+            z[i] ^= 0x41;
+            let _ = o.over_retaz(&[list.clone(), z], "skuska.orchidea");
+        }
+        for i in (0..b_list.len()).step_by(5) {
+            let mut z = b_list.clone();
+            z[i] ^= 0x41;
+            let _ = b.over_retaz(&[z], "skuska.orchidea");
+        }
+    }
+
     #[test]
     fn der_dlzky() {
         assert_eq!(Der::novy(&[0x04, 0x02, 1, 2]).dalsi().unwrap().1, &[1, 2]);
@@ -1047,6 +1260,31 @@ mod skusky {
         assert_eq!(cas(0x18, b"20240229000000Z").unwrap(), 1_709_164_800, "priestupný deň");
         assert!(cas(0x17, b"261328103000Z").is_err());
         assert!(cas(0x18, b"20261128103000+0100").is_err());
+        // H113/H115: ne-ASCII znak (platné UTF-8) – rez reťazca mimo hranice znaku spôsobil pád; „+“ prijal parse
+        for (z, t) in [
+            (0x17, "€101000000Z"),
+            (0x17, "2€01000000Z"),
+            (0x17, "26€1000000Z"),
+            (0x17, "260101000€Z"),
+            (0x18, "20€101000000Z"),
+            (0x18, "202€01000000Z"),
+            (0x18, "2€0101000000Z"),
+            (0x17, "+10101000000Z"),
+            (0x18, "+0260101000000Z"),
+            (0x17, "26+101000000Z"),
+            (0x17, "260101000000z"),
+        ] {
+            assert_eq!(t.len(), if z == 0x17 { 13 } else { 15 }, "{t}");
+            let r = std::panic::catch_unwind(|| cas(z, t.as_bytes()));
+            assert!(matches!(r, Ok(Err(_))), "{t}: {r:?}");
+        }
+        // celý certifikát s takým časom: chyba, nie pád
+        let mut zly = der!("list");
+        let vzor = b"\x17\x0d260101000000Z";
+        let i = zly.windows(vzor.len()).position(|w| w == vzor).expect("UTCTime notBefore");
+        zly[i + 2..i + 5].copy_from_slice("€".as_bytes());
+        let r = std::panic::catch_unwind(|| Certifikat::precitaj(&zly).map(|_| ()));
+        assert!(matches!(r, Ok(Err(_))), "{r:?}");
     }
 
     #[test]

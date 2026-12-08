@@ -269,7 +269,8 @@ impl Bazen {
         Ok(Odpoved {
             hlavicka,
             telo: Telo {
-                telo: Some(http::Telo::nove(r, ramec)),
+                // H115: telo do konca spojenia cez TLS bez close_notify je neúplné
+                telo: Some(http::Telo::nove(r, ramec).s_kontrolou_konca(http::skratene_spojenie)),
                 ramec,
                 bazen: self,
                 vratit,

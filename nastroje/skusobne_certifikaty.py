@@ -5,7 +5,7 @@ Vytvára ich NEZÁVISLÁ knižnica (Python `cryptography` / OpenSSL) – rozhodc
 súbory DER v `siet/skusky/` (len certifikáty – súkromné kľúče sa neukladajú; živá skúška proti `openssl s_server`
 si reťaz vytvorí sama).
 
-Spustenie: python3 -I nastroje/skusobne_certifikaty.py   (platnosť 1. 1. 2026 – 1. 1. 2036; skúšky používajú
+Spustenie: python3 -I nastroje/skusobne_certifikaty.py [--len-bezpecnost]   (platnosť 1. 1. 2026 – 1. 1. 2036; skúšky používajú
 čas 28. 11. 2026)
 """
 
@@ -29,7 +29,7 @@ def meno(cn):
 
 
 def cert(subjekt, kluc, vydavatel, kluc_vydavatela, *, ca=None, eku=None, san=None, od=OD, do=DO,
-         hash_=hashes.SHA256(), pss=False, ku=None, obmedzenia=None, kriticke_nezname=False):
+         hash_=hashes.SHA256(), pss=False, ku=None, obmedzenia=None, vylucene=None, kriticke_nezname=False):
     b = (x509.CertificateBuilder().subject_name(meno(subjekt)).issuer_name(meno(vydavatel))
          .public_key(kluc.public_key()).serial_number(x509.random_serial_number())
          .not_valid_before(od).not_valid_after(do))
@@ -49,9 +49,10 @@ def cert(subjekt, kluc, vydavatel, kluc_vydavatela, *, ca=None, eku=None, san=No
     if san:
         mena = [x509.IPAddress(ipaddress.ip_address(m)) if m[0].isdigit() else x509.DNSName(m) for m in san]
         b = b.add_extension(x509.SubjectAlternativeName(mena), critical=False)
-    if obmedzenia:
-        b = b.add_extension(x509.NameConstraints(permitted_subtrees=[x509.DNSName(obmedzenia)],
-                                                 excluded_subtrees=None), critical=True)
+    if obmedzenia or vylucene:
+        b = b.add_extension(x509.NameConstraints(
+            permitted_subtrees=[x509.DNSName(obmedzenia)] if obmedzenia else None,
+            excluded_subtrees=[x509.DNSName(vylucene)] if vylucene else None), critical=True)
     if kriticke_nezname:
         b = b.add_extension(x509.UnrecognizedExtension(x509.ObjectIdentifier("1.3.6.1.4.1.99999.1"), b"\x05\x00"),
                             critical=True)
@@ -102,5 +103,33 @@ def main():
         uloz(nazov, c)
 
 
+def bezpecnost():
+    """H115 (nálezy bezpečnostnej kontroly H113): vlastný koreň „Koren B“, aby sa nemuseli meniť certifikáty vyššie.
+
+    - slučka: 12 autorít „Slucka“ s jedným kľúčom, každá podpísaná sama sebou (útočník nepotrebuje žiadnu
+      dôveryhodnú autoritu) a list vydaný „Slucka“ – hľadanie cesty nesmie skúšať všetky poradia;
+    - vylúčený podstrom (nameConstraints excludedSubtrees) a list s hviezdičkou nad ním;
+    - listy priamo od koreňa pre obmedzenie koreňa na podstrom DNS (ako Mozilla pri koreni TUBITAK – len .tr).
+    """
+    CIEL.mkdir(parents=True, exist_ok=True)
+    server = [ExtendedKeyUsageOID.SERVER_AUTH]
+    kk = ec.generate_private_key(ec.SECP256R1())
+    uloz("b-koren", cert("Koren B", kk, "Koren B", kk, ca=3))
+    lk = ec.generate_private_key(ec.SECP256R1())
+    sk = ec.generate_private_key(ec.SECP256R1())
+    uloz("slucka-list", cert("skuska.orchidea", lk, "Slucka", sk, eku=server, san=["skuska.orchidea"]))
+    for i in range(12):
+        uloz(f"slucka-{i:02}", cert("Slucka", sk, "Slucka", sk, ca=7))
+    vk = ec.generate_private_key(ec.SECP256R1())
+    uloz("vyl-autorita", cert("Vylucena", vk, "Koren B", kk, ca=0, eku=server, vylucene="tajne.skuska.orchidea"))
+    uloz("vyl-hviezdicka", cert("x", lk, "Vylucena", vk, eku=server, san=["*.skuska.orchidea"]))
+    uloz("vyl-priamo", cert("x", lk, "Vylucena", vk, eku=server, san=["tajne.skuska.orchidea"]))
+    uloz("b-list-tr", cert("web.tr", lk, "Koren B", kk, eku=server, san=["web.tr", "*.web.tr"]))
+    uloz("b-list", cert("skuska.orchidea", lk, "Koren B", kk, eku=server, san=["skuska.orchidea", "127.0.0.2"]))
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:] != ["--len-bezpecnost"]:
+        main()
+    bezpecnost()

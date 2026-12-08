@@ -167,6 +167,12 @@ impl Url {
         })
     }
 
+    /// H115: ten istý pôvod (RFC 6454 4 – schéma, hostiteľ, port). Po presmerovaní na iný pôvod sa polia
+    /// s prihlasovacími údajmi neposielajú ([`polia_po_presmerovani`]).
+    pub fn rovnaky_povod(&self, iny: &Url) -> bool {
+        self.zabezpecene == iny.zabezpecene && self.hostitel == iny.hostitel && self.port == iny.port
+    }
+
     /// Hodnota poľa `Host` (port len ak nie je predvolený – 80, pri HTTPS 443; IPv6 v hranatých zátvorkách).
     pub fn host(&self) -> String {
         let h =
@@ -401,7 +407,8 @@ pub fn precitaj_hlavicku_s_verziou<R: BufRead>(r: &mut R) -> Result<(Hlavicka, V
             _ => Verzia::Http11,
         };
         let (kod, dovod) = zvysok.split_once(' ').unwrap_or((zvysok, ""));
-        if kod.len() != 3 {
+        // presne 3 číslice ASCII (RFC 9112 4) – `parse` by prijal aj „+20“
+        if kod.len() != 3 || !kod.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Chyba::Poskodena("stavový kód"));
         }
         let stav: u16 = kod.parse().map_err(|_| Chyba::Poskodena("stavový kód"))?;
@@ -498,12 +505,23 @@ pub struct Telo<R> {
     ramec: Ramec,
     zostava: u64,
     kusy: StavKusov,
+    /// H115: kontrola konca tela „do konca spojenia“ ([`Telo::s_kontrolou_konca`])
+    neriadny_koniec: Option<fn(&R) -> bool>,
 }
 
 impl<R: BufRead> Telo<R> {
     pub fn nove(r: R, ramec: Ramec) -> Telo<R> {
         let zostava = if let Ramec::Dlzka(n) = ramec { n } else { 0 };
-        Telo { r, ramec, zostava, kusy: StavKusov::Velkost }
+        Telo { r, ramec, zostava, kusy: StavKusov::Velkost, neriadny_koniec: None }
+    }
+
+    /// H115 (nález H113): telo „do konca spojenia“ ([`Ramec::DoKonca`]) je celé, len keď spojenie skončilo
+    /// riadne – `neriadny(čítačka)` po konci povie, či nie (TLS bez close_notify – [`skratene_spojenie`]); vtedy je
+    /// koniec chyba `UnexpectedEof` (RFC 9112 9.8: odpoveď bez Content-Length a bez kúskov je úplná, len ak prišlo
+    /// platné close_notify). Telo s dĺžkou a po kúskoch sa nemení – ich koniec je v samom tele.
+    pub fn s_kontrolou_konca(mut self, neriadny: fn(&R) -> bool) -> Telo<R> {
+        self.neriadny_koniec = Some(neriadny);
+        self
     }
 
     pub fn ramec(&self) -> Ramec {
@@ -561,7 +579,16 @@ impl<R: BufRead> Read for Telo<R> {
         }
         match self.ramec {
             Ramec::Ziadne => Ok(0),
-            Ramec::DoKonca => self.r.read(buf),
+            Ramec::DoKonca => {
+                let n = self.r.read(buf)?;
+                if n == 0 && self.neriadny_koniec.is_some_and(|f| f(&self.r)) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "telo do konca spojenia bez close_notify (TLS) – môže byť skrátené",
+                    ));
+                }
+                Ok(n)
+            }
             Ramec::Dlzka(_) => {
                 if self.zostava == 0 {
                     return Ok(0);
@@ -708,6 +735,20 @@ impl Prud {
             Prud::Tls(t) => t.prud(),
         }
     }
+
+    /// H115: spojenie TLS skončilo bez close_notify ([`crate::tls::Tls::bez_close_notify`]); pri TCP bez TLS sa
+    /// skrátenie rozoznať nedá – vždy `false`.
+    pub fn bez_close_notify(&self) -> bool {
+        match self {
+            Prud::Tcp(_) => false,
+            Prud::Tls(t) => t.bez_close_notify(),
+        }
+    }
+}
+
+/// H115: kontrola konca tela cez spojenie so serverom ([`Telo::s_kontrolou_konca`]) – TLS bez close_notify.
+pub fn skratene_spojenie(r: &BufReader<Prud>) -> bool {
+    r.get_ref().bez_close_notify()
 }
 
 impl Read for Prud {
@@ -848,6 +889,21 @@ pub fn otazka_udp(kam: SocketAddr, data: &[u8]) -> io::Result<Vec<u8>> {
     Ok(b)
 }
 
+/// H115: pole hlavičky s prihlasovacími údajmi (`Authorization`, `Proxy-Authorization`, `Cookie`).
+pub fn je_pole_prihlasenia(meno: &str) -> bool {
+    ["authorization", "proxy-authorization", "cookie"].iter().any(|p| meno.trim().eq_ignore_ascii_case(p))
+}
+
+/// H115 (nález H113): polia hlavičky pre požiadavku po presmerovaní z `z` na `na` – pri inom pôvode
+/// ([`Url::rovnaky_povod`]) sa z `polia` odstránia prihlasovacie údaje ([`je_pole_prihlasenia`]; RFC 9110 15.4:
+/// pri presmerovaní zvážiť odstránenie polí, ktoré pridal volajúci, ako Authorization a Cookie). Odstránené
+/// ostanú odstránené aj pri návrate na pôvodný server (ako prehliadače). Volať v každej slučke presmerovaní.
+pub fn polia_po_presmerovani<K: AsRef<str>, H>(polia: &mut Vec<(K, H)>, z: &Url, na: &Url) {
+    if !z.rovnaky_povod(na) {
+        polia.retain(|(k, _)| !je_pole_prihlasenia(k.as_ref()));
+    }
+}
+
 /// Stiahne adresu: preklad mena (servery z `prekladac`), spojenie TCP, požiadavka GET, presmerovania 301, 302,
 /// 303, 307, 308 v rámci HTTP. Vráti odpoveď s telom na čítanie prúdom (aj chybové kódy 4xx a 5xx – rozhodne
 /// volajúci). `teraz` = monotónny čas volajúceho (platnosť pamäte prekladu), `nahoda` = čísla otázok DNS.
@@ -865,7 +921,8 @@ pub fn stiahni(
     stiahni_s(adresa, navyse, &mut preloz, nastavenie)
 }
 
-/// Ako [`stiahni`], ale mená prekladá `preloz` (napr. [`preloz_systemom`] mimo správcu systému).
+/// Ako [`stiahni`], ale mená prekladá `preloz` (napr. [`preloz_systemom`] mimo správcu systému). Pri
+/// presmerovaní na iný pôvod sa prihlasovacie polia z `navyse` neposielajú ([`polia_po_presmerovani`]).
 pub fn stiahni_s(
     adresa: &str,
     navyse: &[(&str, &str)],
@@ -873,10 +930,15 @@ pub fn stiahni_s(
     nastavenie: Nastavenie<'_>,
 ) -> Result<Odpoved<BufReader<Prud>>, Chyba> {
     let mut url = Url::rozober(adresa)?;
+    let mut polia = navyse.to_vec();
     for _ in 0..=nastavenie.presmerovani {
-        let o = ziadaj_raz(&url, navyse, preloz, &nastavenie)?;
+        let o = ziadaj_raz(&url, &polia, preloz, &nastavenie)?;
         match (o.hlavicka.stav, o.hlavicka.pole("location")) {
-            (301 | 302 | 303 | 307 | 308, Some(kam)) => url = url.spoj(kam)?,
+            (301 | 302 | 303 | 307 | 308, Some(kam)) => {
+                let novy = url.spoj(kam)?;
+                polia_po_presmerovani(&mut polia, &url, &novy);
+                url = novy;
+            }
             _ => return Ok(o),
         }
     }
@@ -891,7 +953,8 @@ pub fn ziadaj_raz(
     preloz: &mut dyn FnMut(&str) -> Result<Vec<IpAddr>, Chyba>,
     nastavenie: &Nastavenie<'_>,
 ) -> Result<Odpoved<BufReader<Prud>>, Chyba> {
-    ziadaj(otvor(url, preloz, nastavenie)?, url, navyse)
+    let o = ziadaj(otvor(url, preloz, nastavenie)?, url, navyse)?;
+    Ok(Odpoved { telo: o.telo.s_kontrolou_konca(skratene_spojenie), ..o })
 }
 
 /// Spojenie so serverom adresy: preklad mena, TCP a pri `https://` výmena TLS 1.3 s overením servera. Kým táto
@@ -1161,6 +1224,7 @@ mod testy {
         assert!(matches!(hlavicka("HTTP/1.1 20 OK\r\n\r\n"), Err(Chyba::Poskodena(_))));
         assert!(matches!(hlavicka("HTTP/1.1 200 OK\r\nZle meno: x\r\n\r\n"), Err(Chyba::Poskodena(_))));
         assert!(matches!(hlavicka("HTTP/1.1 200 OK\r\n"), Err(Chyba::Poskodena(_))), "koniec uprostred");
+        assert!(matches!(hlavicka("HTTP/1.1 +20 OK\r\n\r\n"), Err(Chyba::Poskodena(_))), "H115: znamienko");
         let dlha = format!("HTTP/1.1 200 OK\r\nX: {}\r\n\r\n", "a".repeat(NAJDLHSI_RIADOK));
         assert!(matches!(hlavicka(&dlha), Err(Chyba::Poskodena(_))));
     }
@@ -1185,6 +1249,24 @@ mod testy {
         let (_, mut t) = odpoved(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 50\r\n\r\n");
         assert_eq!(t.ramec(), Ramec::Ziadne);
         assert_eq!(t.cele(10).unwrap(), b"");
+    }
+
+    /// H115 (nález H113): telo do konca spojenia, ktoré skončilo neriadne (TLS bez close_notify), je neúplné –
+    /// chyba až na konci (dáta pred ním prídu); riadny koniec a TCP bez kontroly ako doteraz. Dĺžka a kúsky
+    /// kontrolu konca nepotrebujú (koniec je v tele).
+    #[test]
+    fn telo_do_konca_bez_close_notify() {
+        let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\n\r\nvsetko do konca");
+        let mut t = t.s_kontrolou_konca(|_| true);
+        let mut v = Vec::new();
+        let e = t.read_to_end(&mut v).unwrap_err();
+        assert_eq!((e.kind(), v.as_slice()), (io::ErrorKind::UnexpectedEof, &b"vsetko do konca"[..]));
+        let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\n\r\nvsetko do konca");
+        assert_eq!(t.s_kontrolou_konca(|_| false).cele(100).unwrap(), b"vsetko do konca", "riadny koniec");
+        let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nahoj!");
+        assert_eq!(t.s_kontrolou_konca(|_| true).cele(100).unwrap(), b"ahoj!", "dĺžka bez zmeny");
+        let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n");
+        assert_eq!(t.s_kontrolou_konca(|_| true).cele(100).unwrap(), b"ok", "kúsky bez zmeny");
     }
 
     #[test]
@@ -1299,6 +1381,89 @@ mod testy {
         assert_eq!(o.telo.cele(1000).unwrap(), b"#EXTM3U");
         assert_eq!(o.url.cesta, "/nove/zoznam.m3u");
         assert_eq!(server.join().unwrap(), ["GET /stare.m3u HTTP/1.1", "GET /nove/zoznam.m3u HTTP/1.1"]);
+    }
+
+    /// Skúšobný server pre presmerovania: prijme `n` spojení (jedna požiadavka na spojenie), zapamätá si celé
+    /// hlavičky požiadaviek; `/inam` → 302 na iné meno hostiteľa (iný pôvod), `/sem` → 302 na „/y“ (ten istý
+    /// pôvod), inak 200.
+    fn server_presmerovani(n: usize) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut ziadosti = Vec::new();
+            for s in l.incoming().take(n) {
+                let mut s = s.unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let (mut vsetko, mut riadok) = (String::new(), String::new());
+                while r.read_line(&mut riadok).unwrap() > 2 {
+                    vsetko += &riadok;
+                    riadok.clear();
+                }
+                let o = if vsetko.starts_with("GET /inam ") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://iny-hostitel.test:{port}/x\r\nContent-Length: 0\r\n\r\n"
+                    )
+                } else if vsetko.starts_with("GET /sem ") {
+                    "HTTP/1.1 302 Found\r\nLocation: /y\r\nContent-Length: 0\r\n\r\n".to_string()
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_string()
+                };
+                ziadosti.push(vsetko);
+                s.write_all(o.as_bytes()).unwrap();
+            }
+            ziadosti
+        });
+        (port, server)
+    }
+
+    /// H113/H115: presmerovanie na iný pôvod (schéma, hostiteľ, port) – polia s prihlasovacími údajmi
+    /// (Authorization, Proxy-Authorization, Cookie) sa ďalej neposielajú (RFC 9110 15.4); na ten istý pôvod áno.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn presmerovanie_inam_bez_prihlasenia() {
+        let polia = [
+            ("Authorization", "Bearer SKUSOBNY-TOKEN"),
+            ("proxy-authorization", "Basic SKUSOBNE-PROXY"),
+            ("Cookie", "relacia=SKUSOBNA"),
+            ("User-Agent", "ORCHIDEA-skuska"),
+        ];
+        let mut preloz = |_: &str| -> Result<Vec<IpAddr>, Chyba> { Ok(vec![IpAddr::from([127, 0, 0, 1])]) };
+        for (cesta, iny) in [("/inam", true), ("/sem", false)] {
+            let (port, server) = server_presmerovani(2);
+            let mut o = stiahni_s(
+                &format!("http://povodny.test:{port}{cesta}"),
+                &polia,
+                &mut preloz,
+                Nastavenie::default(),
+            )
+            .unwrap();
+            assert_eq!(o.telo.cele(10).unwrap(), b"ok");
+            let z = server.join().unwrap();
+            assert!(z[0].contains("SKUSOBNY-TOKEN") && z[0].contains("SKUSOBNA"), "{cesta}: prvá požiadavka");
+            for tajne in ["SKUSOBNY-TOKEN", "SKUSOBNE-PROXY", "SKUSOBNA"] {
+                assert_eq!(z[1].contains(tajne), !iny, "{cesta}: {tajne} po presmerovaní\n{}", z[1]);
+            }
+            assert!(z[1].contains("ORCHIDEA-skuska"), "ostatné polia ostanú");
+        }
+    }
+
+    #[test]
+    fn rovnaky_povod() {
+        let u = |t: &str| Url::rozober(t).unwrap();
+        assert!(u("http://a.test/x").rovnaky_povod(&u("http://A.test:80/y?z")));
+        assert!(!u("http://a.test/x").rovnaky_povod(&u("https://a.test/x")), "schéma");
+        assert!(!u("http://a.test/x").rovnaky_povod(&u("http://b.test/x")), "hostiteľ");
+        assert!(!u("http://a.test/x").rovnaky_povod(&u("http://a.test:8080/x")), "port");
+        let mut p =
+            vec![("Authorization", "a"), ("COOKIE", "c"), ("Accept", "*/*"), ("Proxy-Authorization", "p")];
+        polia_po_presmerovani(&mut p, &u("http://a.test/"), &u("http://a.test/iny"));
+        assert_eq!(p.len(), 4);
+        polia_po_presmerovani(&mut p, &u("http://a.test/"), &u("https://a.test/"));
+        assert_eq!(p, [("Accept", "*/*")]);
+        let mut s = vec![("authorization".to_string(), "a".to_string())];
+        polia_po_presmerovani(&mut s, &u("http://a.test/"), &u("http://b.test/"));
+        assert!(s.is_empty());
     }
 
     /// Verejné servery HTTPS s rôznymi autoritami a kľúčmi (RSA, ECDSA) – zoznam autorít Mozilla, preklad mien

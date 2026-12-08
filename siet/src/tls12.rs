@@ -668,6 +668,7 @@ pub(super) fn nadviaz<S: Read + Write>(
                 precitane: 0,
                 vymena: Vec::new(),
                 koniec: false,
+                skratene: false,
                 sada,
                 alpn,
             }),
@@ -720,7 +721,9 @@ pub(super) fn citaj<S: Read + Write>(t: &mut Tls<S>, buf: &mut [u8]) -> io::Resu
             Ok(z) => z,
             Err(Chyba::Spojenie(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
                 // spojenie skončilo bez close_notify – pri HTTP s dĺžkou tela to rozhodne vyššia vrstva
+                // (H115: telo do konca spojenia je neúplné – [`Tls::bez_close_notify`])
                 t.koniec = true;
+                t.skratene = true;
                 return Ok(0);
             }
             Err(e) => return Err(e.into()),
@@ -926,6 +929,67 @@ mod skusky {
         let mut dvakrat = bezne();
         dvakrat.push((ROZ_EXTENDED_MASTER_SECRET, vec![]));
         assert!(matches!(zle(server_hello(TLS12, &[1; 32], &[], 0xcca9, &dvakrat)), Chyba::Protokol(_)));
+    }
+
+    /// H115: žiadny vstup zo siete nesmie spôsobiť pád – rozbory správ výmeny TLS 1.3 aj TLS 1.2 na každom
+    /// skrátení a zmene každého bajtu platnej správy (4 spôsoby) a na pseudonáhodných vstupoch.
+    #[test]
+    fn poskodene_spravy_bez_padu() {
+        use crate::tls::{HRR, ROZ_KEY_SHARE, ROZ_SUPPORTED_VERSIONS};
+        let relacia = [5u8; 32];
+        let x25519 = [&[0x00, 0x1d, 0, 32][..], &[7; 32]].concat();
+        let v13 = vec![(ROZ_SUPPORTED_VERSIONS, vec![3, 4]), (ROZ_KEY_SHARE, x25519)];
+        let hrr = vec![(ROZ_SUPPORTED_VERSIONS, vec![3, 4]), (ROZ_KEY_SHARE, vec![0, 0x17])];
+        let mut alpn = bezne();
+        alpn.push((ROZ_ALPN, b"\x00\x09\x08http/1.1".to_vec()));
+        let mut ske = vec![NAMED_CURVE, 0x00, 0x1d, 32];
+        ske.extend([7u8; 32]);
+        ske.extend([0x04, 0x03, 0, 2, 1, 2]);
+        let vzory = [
+            server_hello(TLS12, &[1; 32], &[9; 32], 0xcca9, &alpn),
+            server_hello(0x0303, &[1; 32], &relacia, 0x1301, &v13),
+            server_hello(0x0303, &HRR, &relacia, 0x1301, &hrr),
+            vec![0, 0, 10, 0, 0, 7, 1, 2, 3, 4, 5, 6, 7],
+            vec![1, 1, 0, 2, 4, 3, 0, 0],
+            ske,
+        ];
+        let kluc = VerejnyKluc { algoritmus: OID_EC.to_vec(), parametre: Vec::new(), kluc: b"ec".to_vec() };
+        let vsetky = |t: &[u8]| {
+            let _ = precitaj_server_hello(t, &relacia);
+            let _ = zvolil_tls12(t);
+            let _ = super::super::precitaj_server_hello(t, &relacia, crate::tls::SKUPINA_X25519);
+            let _ = super::super::precitaj_hrr(t, &relacia, crate::tls::SKUPINA_X25519);
+            let _ = precitaj_certifikaty(t);
+            let _ = precitaj_ziadost(t);
+            let _ = over_ske(t, Sada::EcdsaChacha20Poly1305, &kluc, &Skusobny, &[1; 32], &[2; 32]);
+            let _ = varovanie(t);
+            let _ = super::super::upozornenie(t);
+        };
+        for v in &vzory {
+            vsetky(v);
+            for i in 0..v.len() {
+                vsetky(&v[..i]);
+                for x in [0x01u8, 0x80, 0xff] {
+                    let mut z = v.clone();
+                    z[i] ^= x;
+                    vsetky(&z);
+                }
+                let mut z = v.clone();
+                z[i] = 0xff;
+                vsetky(&z);
+            }
+        }
+        // pseudonáhodné vstupy (lineárny kongruenčný generátor – opakovateľné)
+        let mut x = 0x1234_5678u32;
+        for n in 0..2000usize {
+            let t: Vec<u8> = (0..n % 120)
+                .map(|_| {
+                    x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (x >> 16) as u8
+                })
+                .collect();
+            vsetky(&t);
+        }
     }
 
     // ---- skúšobný server TLS 1.2 (vlastný kód podľa RFC 5246, RFC 8422, RFC 7627) ----
@@ -1604,6 +1668,72 @@ mod skusky {
             }
         });
         (port, vymen)
+    }
+
+    /// H115: skúšobný server HTTPS (TLS 1.2 ako [`server_https`]) s telom „do konca spojenia“ (bez Content-Length
+    /// aj kúskov) – na každom spojení jedna požiadavka, potom close_notify (ak `close_notify`) a koniec TCP.
+    fn server_https_do_konca(telo: &'static [u8], close_notify: bool) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for tcp in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut tcp = tcp;
+                    let Ok((mut od_klienta, mut klientovi)) =
+                        vymena_servera(&mut tcp, Nastavenie::sada(0xcca9))
+                    else {
+                        return;
+                    };
+                    let mut prijate = Vec::new();
+                    while !prijate.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let Ok((_, h, z)) = citaj_zaznam(&mut tcp) else { return };
+                        match od_klienta.desifruj(&h, &z) {
+                            Ok((ZAZNAM_DATA, d)) => prijate.extend_from_slice(&d),
+                            _ => return,
+                        }
+                    }
+                    let mut o = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+                    o.extend_from_slice(telo);
+                    let mut von = klientovi.zasifruj(ZAZNAM_DATA, &o);
+                    if close_notify {
+                        von.extend(klientovi.zasifruj(ZAZNAM_UPOZORNENIE, &[1, 0]));
+                    }
+                    let _ = tcp.write_all(&von);
+                    let _ = tcp.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        });
+        port
+    }
+
+    /// H115 (nález H113): HTTPS – telo do konca spojenia bez close_notify je neúplné (útočník na ceste mohol
+    /// spojenie ukončiť skôr – RFC 9112 9.8) → chyba `UnexpectedEof`; s close_notify celé. Cez bazén
+    /// (`bazen::ziadaj`) aj bez neho (`http::stiahni_s` – `ziadaj_raz`).
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+    fn https_telo_do_konca_bez_close_notify() {
+        use crate::bazen::{self, Bazen};
+        use crate::http::{Metoda, Url};
+        let b: &'static Bazen =
+            Box::leak(Box::new(Bazen::novy(bazen::NA_HOSTITELA, bazen::SPOLU, bazen::NECINNOST)));
+        let n = crate::http::Nastavenie { overenie: Some(&Skusobny), ..Default::default() };
+        for close_notify in [true, false] {
+            let port = server_https_do_konca(b"cely zoznam", close_notify);
+            let adresa = format!("https://skuska.orchidea:{port}/zoznam.m3u");
+            let u = Url::rozober(&adresa).unwrap();
+            let mut o = bazen::ziadaj(b, Metoda::Get, &u, &[], None, &mut na_miestny, &n).unwrap();
+            assert_eq!(o.telo.ramec(), crate::http::Ramec::DoKonca);
+            let r = o.telo.cele(100);
+            let mut o = crate::http::stiahni_s(&adresa, &[], &mut na_miestny, n).unwrap();
+            let r2 = o.telo.cele(100);
+            for r in [r, r2] {
+                if close_notify {
+                    assert_eq!(r.unwrap(), b"cely zoznam");
+                } else {
+                    assert_eq!(r.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+                }
+            }
+        }
     }
 
     /// Preklad mena skúšobného servera na 127.0.0.1.

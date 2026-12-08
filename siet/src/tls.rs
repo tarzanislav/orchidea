@@ -789,6 +789,10 @@ fn citaj_server_hello_spravu<S: Read>(prud: &mut S) -> Result<(Vec<u8>, Vec<u8>)
             if buf[0] != SERVER_HELLO {
                 return Err(Chyba::Protokol("očakávaný ServerHello"));
             }
+            // H115: dĺžka zo siete (až 16 MiB) – ServerHello má desiatky bajtov, viac sa nezbiera do pamäte
+            if n > NAJVIAC_SPRAVA {
+                return Err(Chyba::Protokol("ServerHello je príliš dlhý"));
+            }
             if buf.len() >= 4 + n {
                 let s: Vec<u8> = buf.drain(..4 + n).collect();
                 break s;
@@ -836,6 +840,8 @@ pub struct Tls<S> {
     /// rozpracované správy výmeny po nadviazaní (NewSessionTicket, KeyUpdate)
     vymena: Vec<u8>,
     koniec: bool,
+    /// H115: spojenie skončilo koncom TCP bez upozornenia close_notify ([`Tls::bez_close_notify`])
+    skratene: bool,
     /// dohodnutá sada – aj verzia ([`Sada::je_tls12`])
     pub sada: Sada,
     /// dohodnutý protokol (ALPN), ak ho server zvolil
@@ -1113,6 +1119,7 @@ pub fn nadviaz<S: Read + Write>(
         precitane: 0,
         vymena: Vec::new(),
         koniec: false,
+        skratene: false,
         sada: sh.sada,
         alpn,
     })
@@ -1128,6 +1135,13 @@ impl<S> Tls<S> {
     /// a server spojenie neukončil (close_notify, koniec TCP). Len také smie čakať v bazéne na ďalšiu požiadavku.
     pub fn bez_zvysku(&self) -> bool {
         !self.koniec && self.precitane >= self.prijate.len() && self.vymena.is_empty()
+    }
+
+    /// H115 (nález H113): server ukončil spojenie koncom TCP **bez** upozornenia close_notify (RFC 8446 6.1,
+    /// RFC 5246 7.2.1) – koniec mohol podvrhnúť ktokoľvek na ceste (útok skrátením). Dáta pred ním sú overené,
+    /// ale nemusia byť celé: odpoveď HTTP „do konca spojenia“ je potom neúplná ([`crate::http::Telo`]).
+    pub fn bez_close_notify(&self) -> bool {
+        self.skratene
     }
 }
 
@@ -1184,7 +1198,9 @@ impl<S: Read + Write> Read for Tls<S> {
                 Ok(z) => z,
                 Err(Chyba::Spojenie(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
                     // spojenie skončilo bez close_notify – pri HTTP s dĺžkou tela to rozhodne vyššia vrstva
+                    // (H115: telo do konca spojenia je neúplné – [`Tls::bez_close_notify`])
                     self.koniec = true;
+                    self.skratene = true;
                     return Ok(0);
                 }
                 Err(e) => return Err(e.into()),
@@ -2123,6 +2139,48 @@ mod testy {
     const V: u8 = ZAZNAM_VYMENA;
     const D: u8 = ZAZNAM_DATA;
     const C: u8 = ZAZNAM_CCS;
+
+    /// H115: ServerHello s dĺžkou 16 MiB sa nezbiera do pamäte – chyba hneď po hlavičke správy.
+    #[test]
+    fn server_hello_dlzka_obmedzena() {
+        let mut z = zaznam_vymeny(&[SERVER_HELLO, 0xff, 0xff, 0xff, 3, 3], 0x0303);
+        z.extend(std::iter::repeat_n(0u8, 1000));
+        let e = citaj_server_hello_spravu(&mut &z[..]).unwrap_err();
+        assert!(matches!(e, Chyba::Protokol(t) if t.contains("príliš dlhý")), "{e}");
+        // obyčajný ServerHello v dvoch záznamoch prejde
+        let sprava = sprava_vymeny(SERVER_HELLO, &[1u8; 70]);
+        let z = [zaznam_vymeny(&sprava[..30], 0x0303), zaznam_vymeny(&sprava[30..], 0x0303)].concat();
+        let (s, zvysok) = citaj_server_hello_spravu(&mut &z[..]).unwrap();
+        assert_eq!((s, zvysok.len()), (sprava, 0));
+    }
+
+    /// H115 (nález H113): koniec prúdu bez close_notify si spojenie zapamätá ([`Tls::bez_close_notify`] – telo
+    /// HTTP do konca spojenia je potom neúplné); po close_notify nie. Ukončené spojenie nejde do bazéna.
+    #[test]
+    fn koniec_bez_close_notify() {
+        for close_notify in [false, true] {
+            let mut server = SkusobnyServer::novy(Scenar::default());
+            let mut x = 0x2545_f491_4f6c_dd1du64;
+            let mut nahoda = |b: &mut [u8]| {
+                for v in b.iter_mut() {
+                    x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    *v = (x >> 56) as u8;
+                }
+            };
+            let mut t = nadviaz(&mut server, "skuska.orchidea", &SkusobnyOverovac, &mut nahoda).unwrap();
+            t.write_all(b"ahoj").unwrap();
+            let mut b = [0u8; 4];
+            t.read_exact(&mut b).unwrap();
+            assert!(!t.bez_close_notify() && t.bez_zvysku());
+            if close_notify {
+                let z = t.prud.zapis.as_mut().unwrap().zasifruj(ZAZNAM_UPOZORNENIE, &[1, 0]);
+                t.prud.ku_klientovi.extend(z);
+            }
+            assert_eq!(t.read(&mut b).unwrap(), 0, "koniec");
+            assert_eq!(t.bez_close_notify(), !close_notify, "close_notify {close_notify}");
+            assert!(!t.bez_zvysku(), "ukončené spojenie do bazéna nejde");
+        }
+    }
 
     #[test]
     fn bez_hrr_x25519() {
