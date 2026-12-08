@@ -566,6 +566,7 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn usek_a_celok_z_ukazkovych_suborov() {
         let k = strom("usek");
         let t0 = Instant::now();
@@ -656,6 +657,7 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn bez_suborov_pomlcky() {
         let k = std::env::temp_dir().join(format!("h81-meranie-prazdny-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&k);

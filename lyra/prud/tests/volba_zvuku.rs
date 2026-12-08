@@ -185,6 +185,7 @@ fn tri_vydania_prepnutie_za_behu_bez_medzery() {
 }
 
 #[test]
+#[cfg_attr(target_os = "wasi", ignore = "WASI nemá vlákna")]
 fn prepnutie_vo_vlakne_zahodi_stary_zvuk_z_fronty() {
     let s = server(true);
     let volba = VolbaZvuku::nova(None);
@@ -204,8 +205,13 @@ fn prepnutie_vo_vlakne_zahodi_stary_zvuk_z_fronty() {
     let mut p = Vec::new();
     citaj(&mut k, obraz, 50, &mut p);
     let prepnute_po = p.iter().filter(|x| x.stopa != obraz).count();
-    // fronta má zvuk dopredu – po prepnutí ho už jadro nedostane
-    assert!(k.stav_fronty().paketov > 0);
+    // fronta má zvuk dopredu – po prepnutí ho už jadro nedostane. H88: vlákno frontu dopĺňa samo – čaká sa, kým
+    // v nej niečo je (čítanie práve mohlo frontu vyprázdniť; Linux 1 z 20 behov: prázdna)
+    let zaciatok = Instant::now();
+    while k.stav_fronty().paketov == 0 {
+        assert!(zaciatok.elapsed() < Duration::from_secs(10), "vlákno frontu nedoplnilo");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(volba.prepni(0), "angličtina");
     citaj(&mut k, obraz, usize::MAX, &mut p);
     // každý rámec raz: český do polohy prehrávania, potom anglický – starý zvuk z fronty sa zahodil, nový sa
@@ -315,6 +321,7 @@ fn riadky_hostitel_prehravac() {
 /// Živý zoznam (bez `EXT-X-ENDLIST`, IPTV) vo vlákne: čítačka stojí na živom okraji (vlákno sa pýta každých
 /// 20 ms) – prepnutie prebehne aj tak, zvuk nadviaže rámec za rámcom a obraz nečaká.
 #[test]
+#[cfg_attr(target_os = "wasi", ignore = "WASI nemá vlákna")]
 fn zivy_zoznam_vo_vlakne_prepnutie() {
     let s = server(false);
     let volba = VolbaZvuku::nova(None);

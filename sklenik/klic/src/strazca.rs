@@ -1250,6 +1250,7 @@ mod skusky_prehravania {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn takty_zo_vzorovych_suborov_sysfs() {
         let k = std::env::temp_dir().join(format!("h86-politika-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&k);
