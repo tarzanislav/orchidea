@@ -23,7 +23,9 @@ use lyra_s3::typy::{DruhUseku, Hratelnost, Plan, Usek};
 use orchidea_pismo::zmiesaj;
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, SmerPrechodu, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{
+    R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP,
+};
 use orchidea_vzhlad::prvky_tv;
 
 const W: f32 = 1920.0;
@@ -219,6 +221,18 @@ struct Rozlozenie {
     /// Preskočiť a Ďalší diel v samostatnom rade nad ostatnými (pri veľkom písme sa jeden rad nezmestí)
     dva_rady: bool,
     rad_a_y: f32,
+}
+
+/// H87: rozloženie riadkov zoznamu stôp (body): panel, okraj, účarie nadpisu, horný okraj prvého riadku, výška
+/// riadku, prvý viditeľný riadok a počet viditeľných.
+struct RiadkyZoznamu {
+    o: Obdlznik,
+    p: f32,
+    zn: f32,
+    hore: f32,
+    vyska_riadku: f32,
+    od: usize,
+    pocet: usize,
 }
 
 /// OSD prehrávača.
@@ -549,6 +563,77 @@ impl OsdS3 {
         Obdlznik::novy(W - TV_OKRAJ_X - w - 8.0, TV_OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * TV_OKRAJ_Y + 16.0)
     }
 
+    /// H87: oblasť panela zoznamu stôp s okrajom (vyhladený okraj tvaru) – pri otvorení a zatvorení zoznamu sa
+    /// prekreslí len ona (a oblasť dolného panela), nie celá rovina.
+    fn oblast_panela_zoznamu(&self) -> Obdlznik {
+        let o = self.obdlznik_zoznamu();
+        Obdlznik::novy(o.x - 8.0, o.y - 8.0, o.w + 16.0, o.h + 16.0)
+    }
+
+    /// H87: rozloženie riadkov zoznamu stôp – to isté, čo kreslí [`OsdS3::kresli_zoznam`] (ten ho používa).
+    fn riadky_zoznamu(&self) -> RiadkyZoznamu {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let o = self.obdlznik_zoznamu();
+        let (y, h) = (o.y, o.h);
+        let p = r(24.0);
+        let vyska_riadku = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(28.0);
+        let zn = y + p + orchidea_pismo::HORE * st.nadpis.velkost;
+        let hore = zn - orchidea_pismo::DOLE * st.nadpis.velkost + r(24.0);
+        let vidno = (((y + h - p - hore) / vyska_riadku + 1e-3).floor() as usize).max(1);
+        let n = self.pocet_v_zozname();
+        let pocet = n.min(vidno);
+        let od = self.riadok.saturating_sub(pocet.saturating_sub(1)).min(n - pocet);
+        RiadkyZoznamu { o, p, zn, hore, vyska_riadku, od, pocet }
+    }
+
+    /// H87: oblasť riadku `i` zoznamu (zvýraznenie, rámik zamerania a vyhladený okraj); `None` = riadok nevidno.
+    fn oblast_riadku(&self, z: &RiadkyZoznamu, i: usize) -> Option<Obdlznik> {
+        if i < z.od || i >= z.od + z.pocet {
+            return None;
+        }
+        let ry = z.hore + (i - z.od) as f32 * z.vyska_riadku;
+        let rh = z.vyska_riadku - self.stupnica.rozmer(8.0);
+        let (rx, rw) = (z.o.x + z.p / 2.0, z.o.w - z.p);
+        // rámik zamerania leží von z riadku (odstup + hrúbka), +4 body na vyhladenie
+        let m = TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA + 4.0;
+        Some(Obdlznik::novy(rx - m, ry - m, rw + 2.0 * m, rh + 2.0 * m))
+    }
+
+    /// H87: oblasť všetkých viditeľných riadkov zoznamu (posun zoznamu, zmena kapitoly).
+    fn oblast_riadkov(&self) -> Obdlznik {
+        let z = self.riadky_zoznamu();
+        let prvy = self.oblast_riadku(&z, z.od);
+        let posledny = self.oblast_riadku(&z, z.od + z.pocet.saturating_sub(1));
+        match (prvy, posledny) {
+            (Some(a), Some(b)) => a.spoj(&b),
+            _ => self.oblast_panela_zoznamu(),
+        }
+    }
+
+    /// H87: zameranie v zozname sa presunulo zo `stary` na terajší riadok – oblasť týchto dvoch riadkov; keď sa
+    /// zoznam posunul (iný prvý viditeľný riadok), všetky riadky.
+    fn oblast_presunu(&self, od_pred: usize, stary: usize) -> Obdlznik {
+        let z = self.riadky_zoznamu();
+        if z.od != od_pred {
+            return self.oblast_riadkov();
+        }
+        match (self.oblast_riadku(&z, stary), self.oblast_riadku(&z, self.riadok)) {
+            (Some(a), Some(b)) => a.spoj(&b),
+            _ => self.oblast_riadkov(),
+        }
+    }
+
+    /// H87: otvorenie alebo zatvorenie zoznamu – oblasť toho, čo zmizne (`pred`), spojená s tým, čo sa ukáže
+    /// (dolný panel s clonou alebo panel zoznamu).
+    fn oblast_prechodu(&self, pred: Option<Obdlznik>) -> Option<Obdlznik> {
+        let po = if self.je_zoznam() { Some(self.oblast_panela_zoznamu()) } else { self.oblast_pozadia() };
+        match (pred, po) {
+            (Some(a), Some(b)) => Some(a.spoj(&b)),
+            _ => Self::cela(),
+        }
+    }
+
     fn zobraz(&mut self) -> Option<Obdlznik> {
         self.aktivita_ms = self.cas_ms;
         if self.viditelne {
@@ -587,10 +672,20 @@ impl OsdS3 {
                 let tlacidla_pred = self.tlacidla();
                 let sekunda_pred = (self.poloha_ms / 1000, self.dlzka_ms / 1000);
                 let pauza_pred = self.pauza;
+                let kapitoly_pred = (self.aktualna_kapitola(), self.dlzka_ms >= 3_600_000);
                 self.poloha_ms = poloha_ms;
                 self.dlzka_ms = dlzka_ms;
                 self.pauza = pauza;
-                if !self.viditelne || self.je_zoznam() {
+                if !self.viditelne {
+                    return OdozvaOsd::default();
+                }
+                if self.je_zoznam() {
+                    // H87: v otvorenom zozname kapitol ide plný kruh s polohou filmu a zápis času s dĺžkou – len
+                    // riadky (doteraz ostal starý stav na obrazovke až do ďalšieho klávesu)
+                    let kapitoly = (self.aktualna_kapitola(), self.dlzka_ms >= 3_600_000);
+                    if self.zona == ZonaOsd::Kapitoly && kapitoly != kapitoly_pred {
+                        return OdozvaOsd { prikaz: None, prekresli: Some(self.oblast_riadkov()) };
+                    }
                     return OdozvaOsd::default();
                 }
                 let tlacidla = self.tlacidla();
@@ -638,7 +733,9 @@ impl OsdS3 {
         match self.zona {
             ZonaOsd::Zvuk | ZonaOsd::Titulky | ZonaOsd::Kapitoly => {
                 let n = self.pocet_v_zozname();
-                let zoznam = Some(self.oblast_zoznamu());
+                // H87: pred zmenou – prvý viditeľný riadok, zameraný riadok a panel zoznamu
+                let (od_pred, stary) = (self.riadky_zoznamu().od, self.riadok);
+                let zoznam = Some(self.oblast_panela_zoznamu());
                 match k {
                     Kluc::Hore if self.riadok > 0 => self.riadok -= 1,
                     Kluc::Dole if self.riadok + 1 < n => self.riadok += 1,
@@ -658,15 +755,17 @@ impl OsdS3 {
                             }
                         };
                         self.zona = ZonaOsd::Tlacidla;
-                        return OdozvaOsd { prikaz: Some(prikaz), prekresli: Self::cela() };
+                        // H87: panel zoznamu zmizne, dolný panel sa vráti – nie celá rovina
+                        return OdozvaOsd { prikaz: Some(prikaz), prekresli: self.oblast_prechodu(zoznam) };
                     }
                     Kluc::Spat | Kluc::Vlavo => {
                         self.zona = ZonaOsd::Tlacidla;
-                        return OdozvaOsd { prikaz: None, prekresli: Self::cela() };
+                        return OdozvaOsd { prikaz: None, prekresli: self.oblast_prechodu(zoznam) };
                     }
                     _ => return nic,
                 }
-                OdozvaOsd { prikaz: None, prekresli: zoznam }
+                // H87: pohyb v zozname – len dva zmenené riadky (pri posune zoznamu všetky riadky)
+                OdozvaOsd { prikaz: None, prekresli: Some(self.oblast_presunu(od_pred, stary)) }
             }
             ZonaOsd::Os => {
                 match k {
@@ -722,20 +821,25 @@ impl OsdS3 {
                             TlacidloOsd::Spat10 => Some(PrikazOsd::Posun(self.posun_o(false))),
                             TlacidloOsd::Dopredu10 => Some(PrikazOsd::Posun(self.posun_o(true))),
                             TlacidloOsd::PrehratPauza => Some(PrikazOsd::PauzaPrepni),
+                            // H87: otvorenie zoznamu – dolný panel s clonou zmizne a ukáže sa panel zoznamu; prekreslí
+                            // sa len ich spoločná oblasť, nie celá rovina
                             TlacidloOsd::Zvuk => {
+                                let pred = self.oblast_pozadia();
                                 self.zona = ZonaOsd::Zvuk;
                                 self.riadok = self.zvuk_vybrany.unwrap_or(0);
-                                return OdozvaOsd { prikaz: None, prekresli: Self::cela() };
+                                return OdozvaOsd { prikaz: None, prekresli: self.oblast_prechodu(pred) };
                             }
                             TlacidloOsd::Titulky => {
+                                let pred = self.oblast_pozadia();
                                 self.zona = ZonaOsd::Titulky;
                                 self.riadok = self.titulky_vybrane;
-                                return OdozvaOsd { prikaz: None, prekresli: Self::cela() };
+                                return OdozvaOsd { prikaz: None, prekresli: self.oblast_prechodu(pred) };
                             }
                             TlacidloOsd::Kapitoly => {
+                                let pred = self.oblast_pozadia();
                                 self.zona = ZonaOsd::Kapitoly;
                                 self.riadok = self.aktualna_kapitola().unwrap_or(0);
-                                return OdozvaOsd { prikaz: None, prekresli: Self::cela() };
+                                return OdozvaOsd { prikaz: None, prekresli: self.oblast_prechodu(pred) };
                             }
                         };
                         return OdozvaOsd { prikaz, prekresli: panel };
@@ -1055,10 +1159,9 @@ impl OsdS3 {
             ZonaOsd::Kapitoly => self.aktualna_kapitola(),
             _ => Some(self.titulky_vybrane),
         };
-        let o = self.obdlznik_zoznamu();
+        // H87: rozloženie riadkov spoločné s oblasťami prekreslenia (pohyb v zozname)
+        let RiadkyZoznamu { o, p, zn, hore, vyska_riadku, od, pocet } = self.riadky_zoznamu();
         let (x, y, w, h) = (o.x, o.y, o.w, o.h);
-        let p = r(24.0);
-        let vyska_riadku = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(28.0);
         k.obdlznik_a(x, y, w, h, R_VELKE, t.okolie, krytie_panelu(t));
         let nadpis = texty::text(
             j,
@@ -1068,13 +1171,7 @@ impl OsdS3 {
                 _ => "s3.osd.titulky",
             },
         );
-        let zn = y + p + orchidea_pismo::HORE * st.nadpis.velkost;
         k.text(&skrat(k, nadpis, w - 2.0 * p, st.nadpis), x + p, zn, st.nadpis, t.text);
-        let hore = zn - orchidea_pismo::DOLE * st.nadpis.velkost + r(24.0);
-        let vidno = (((y + h - p - hore) / vyska_riadku + 1e-3).floor() as usize).max(1);
-        let n = polozky.len();
-        let pocet = n.min(vidno);
-        let od = self.riadok.saturating_sub(pocet - 1).min(n - pocet);
         let vyber = zmiesaj(t.plocha_vyssia, t.akcent, 70);
         for (i, text) in polozky.iter().enumerate().skip(od).take(pocet) {
             let ry = hore + (i - od) as f32 * vyska_riadku;
@@ -1159,6 +1256,16 @@ struct Pozadie {
     vyrez: (usize, usize, usize, usize),
     cierne: Vec<u32>,
     biele: Vec<u32>,
+    /// H87: ktoré riadky výrezu sú už nakreslené (pozadie sa kreslí po pásoch, až keď ho pás potrebuje)
+    hotove: Vec<bool>,
+}
+
+/// H87: výsledok [`RovinaArgb::prekresli_cast`] – nakreslený pás a zvyšok výrezu (x, y, šírka, výška v obrazových
+/// bodoch); zvyšok `None` = výrez je celý nakreslený.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CastRoviny {
+    pub nakreslene: Option<(usize, usize, usize, usize)>,
+    pub zvysok: Option<(usize, usize, usize, usize)>,
 }
 
 impl std::fmt::Debug for RovinaArgb {
@@ -1207,20 +1314,37 @@ impl RovinaArgb {
     /// ([`RovinaArgb::zabudni_pozadie`]).
     pub fn prekresli_s_pozadim(
         &mut self,
-        (x, y, w, h): (usize, usize, usize, usize),
+        vyrez: (usize, usize, usize, usize),
         pozadie: Option<PozadieRoviny<'_>>,
         popredie: impl Fn(&mut Kreslic),
     ) {
+        let _ = self.prekresli_cast(vyrez, usize::MAX, pozadie, popredie);
+    }
+
+    /// H87: ako [`RovinaArgb::prekresli_s_pozadim`], ale nakreslí len horný pás výrezu – najviac `riadkov`
+    /// obrazových riadkov – a vráti zvyšok na ďalšie kolo slučky. Hostiteľ tak veľkú zmenu (otvorenie zoznamu stôp,
+    /// prvé zobrazenie OSD) rozloží do viacerých kôl a jedno kolo neprekročí čas obnovenia displeja. Pozadie sa
+    /// kreslí tiež po pásoch – len riadky, ktoré pás potrebuje a ešte nie sú odložené; pri novom pozadí sa zvyšok
+    /// rozšíri o celú jeho oblasť (ako pri `prekresli_s_pozadim`). Výsledok po všetkých pásoch je bod po bode rovnaký
+    /// ako jedno prekreslenie celého výrezu, ak sa medzitým zmenené oblasti pridajú k zvyšku.
+    pub fn prekresli_cast(
+        &mut self,
+        (x, y, w, h): (usize, usize, usize, usize),
+        riadkov: usize,
+        pozadie: Option<PozadieRoviny<'_>>,
+        popredie: impl Fn(&mut Kreslic),
+    ) -> CastRoviny {
         let (sw, sv) = self.rozmer();
         let (mut x0, mut y0) = (x.min(sw), y.min(sv));
         let (mut x1, mut y1) = (x.saturating_add(w).min(sw), y.saturating_add(h).min(sv));
         if x0 >= x1 || y0 >= y1 {
-            return;
+            return CastRoviny::default();
         }
-        if let Some((oblast, kresli_pozadie)) = pozadie
+        if let Some((oblast, _)) = pozadie
             && self.pozadie.as_ref().is_none_or(|p| p.oblast != oblast)
         {
-            // nové pozadie: nakreslí sa do svojej oblasti, odloží a prekreslí sa aj celá jeho oblasť
+            // nové pozadie: zatiaľ nič nie je nakreslené (riadky sa nakreslia, keď ich pás potrebuje) a prekreslí
+            // sa celá jeho oblasť
             let (px, py, pw, ph) = self.vyrez(oblast);
             let v = (px, py, px + pw, py + ph);
             let mut p = self.pozadie.take().unwrap_or(Pozadie {
@@ -1228,28 +1352,56 @@ impl RovinaArgb {
                 vyrez: v,
                 cierne: Vec::new(),
                 biele: Vec::new(),
+                hotove: Vec::new(),
             });
             (p.oblast, p.vyrez) = (oblast, v);
-            for (k, pod, odlozene) in
-                [(&mut self.cierne, 0x000000, &mut p.cierne), (&mut self.biele, 0xFFFFFF, &mut p.biele)]
-            {
-                k.p.vypln(px as i32, py as i32, pw as i32, ph as i32, pod);
-                k.nastav_orez(Some(v));
-                kresli_pozadie(k);
-                k.nastav_orez(None);
+            for odlozene in [&mut p.cierne, &mut p.biele] {
                 odlozene.clear();
-                for r in v.1..v.3 {
-                    odlozene.extend_from_slice(&k.p.body[r * sw + v.0..r * sw + v.2]);
-                }
+                odlozene.resize(pw * ph, 0);
             }
+            p.hotove.clear();
+            p.hotove.resize(ph, false);
             self.pozadie = Some(p);
             if pw > 0 && ph > 0 {
                 (x0, y0, x1, y1) = (x0.min(v.0), y0.min(v.1), x1.max(v.2), y1.max(v.3));
             }
         }
-        let odlozene = self.pozadie.as_ref().filter(|_| pozadie.is_some());
-        for (k, pod, cierne) in [(&mut self.cierne, 0x000000, true), (&mut self.biele, 0xFFFFFF, false)] {
-            for r in y0..y1 {
+        let y1p = y1.min(y0.saturating_add(riadkov.max(1)));
+        let RovinaArgb { cierne, biele, bajty, pozadie: odlozene_pozadie } = self;
+        let odlozene = odlozene_pozadie.as_mut().filter(|_| pozadie.is_some());
+        if let (Some(p), Some((_, kresli_pozadie))) = (odlozene, pozadie) {
+            // riadky pozadia v páse, ktoré ešte nie sú odložené – po súvislých úsekoch, celá šírka oblasti
+            let (vx0, vy0, vx1, vy1) = p.vyrez;
+            let pw = vx1 - vx0;
+            let (a, b) = (y0.max(vy0), y1p.min(vy1));
+            let mut r = a;
+            while r < b {
+                if p.hotove[r - vy0] {
+                    r += 1;
+                    continue;
+                }
+                let zac = r;
+                while r < b && !p.hotove[r - vy0] {
+                    r += 1;
+                }
+                for (k, pod, odl) in
+                    [(&mut *cierne, 0x000000, &mut p.cierne), (&mut *biele, 0xFFFFFF, &mut p.biele)]
+                {
+                    k.p.vypln(vx0 as i32, zac as i32, pw as i32, (r - zac) as i32, pod);
+                    k.nastav_orez(Some((vx0, zac, vx1, r)));
+                    kresli_pozadie(k);
+                    k.nastav_orez(None);
+                    for rr in zac..r {
+                        let z = (rr - vy0) * pw;
+                        odl[z..z + pw].copy_from_slice(&k.p.body[rr * sw + vx0..rr * sw + vx1]);
+                    }
+                }
+                p.hotove[zac - vy0..r - vy0].fill(true);
+            }
+        }
+        let odlozene = odlozene_pozadie.as_ref().filter(|_| pozadie.is_some());
+        for (k, pod, je_cierne) in [(&mut *cierne, 0x000000, true), (&mut *biele, 0xFFFFFF, false)] {
+            for r in y0..y1p {
                 let riadok = &mut k.p.body[r * sw..(r + 1) * sw];
                 riadok[x0..x1].fill(pod);
                 // výrez × oblasť pozadia: odložené pozadie
@@ -1257,21 +1409,25 @@ impl RovinaArgb {
                     let (a, b) = (x0.max(p.vyrez.0), x1.min(p.vyrez.2));
                     if a < b {
                         let z = (r - p.vyrez.1) * (p.vyrez.2 - p.vyrez.0) - p.vyrez.0;
-                        let zdroj = if cierne { &p.cierne } else { &p.biele };
+                        let zdroj = if je_cierne { &p.cierne } else { &p.biele };
                         riadok[a..b].copy_from_slice(&zdroj[z + a..z + b]);
                     }
                 }
             }
-            k.nastav_orez(Some((x0, y0, x1, y1)));
+            k.nastav_orez(Some((x0, y0, x1, y1p)));
             popredie(k);
             k.nastav_orez(None);
         }
-        for r in y0..y1 {
-            let (c, b) = (&self.cierne.p.body[r * sw..], &self.biele.p.body[r * sw..]);
-            let ciel = &mut self.bajty[(r * sw + x0) * 4..(r * sw + x1) * 4];
+        for r in y0..y1p {
+            let (c, b) = (&cierne.p.body[r * sw..], &biele.p.body[r * sw..]);
+            let ciel = &mut bajty[(r * sw + x0) * 4..(r * sw + x1) * 4];
             for ((d, &c), &b) in ciel.chunks_exact_mut(4).zip(&c[x0..x1]).zip(&b[x0..x1]) {
                 d.copy_from_slice(&bod_argb(c, b).to_le_bytes());
             }
+        }
+        CastRoviny {
+            nakreslene: Some((x0, y0, x1 - x0, y1p - y0)),
+            zvysok: (y1p < y1).then(|| (x0, y1p, x1 - x0, y1 - y1p)),
         }
     }
 
