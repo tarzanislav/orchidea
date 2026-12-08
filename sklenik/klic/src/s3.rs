@@ -1894,6 +1894,9 @@ pub enum PrikazS3 {
     },
     /// detail položky (`GET /items/{id}`)
     Polozka(String),
+    /// **H117:** detail vopred – zameraná karta po pokoji ([`crate::s3_detail::POKOJ_VOPRED`]) → `GET /items/{id}`
+    /// do pamäte relácie (`SpravaS3::DetailVopred`); novší výber (vopred, OK, náhodný) ho preskočí
+    DetailVopred(String),
     /// deti položky – sezóny seriálu alebo diely sezóny (`GET /items/{id}/children`)
     Deti(String),
     /// R440: strana knižnice alebo hľadania (`GET /items`) → `SpravaS3::Kniznica`
@@ -2119,8 +2122,26 @@ impl std::fmt::Debug for SuborTitulkov {
 fn externe_titulky(plan: &lyra_s3::Plan, volba: Option<&str>) -> Option<(String, String)> {
     let id = vybrane_titulky(plan, volba, volba.is_some())?;
     let t = plan.titulky.iter().find(|t| t.id == id)?;
-    (t.dorucenie == lyra_s3::DorucenieTitulkov::Externe).then_some(())?;
+    // H117: aj vložené textové, ktoré server dá súborom – prehrávač ich z HLS neprečíta a z kontajnera (priamy prúd)
+    // číta len obrazové PGS (`kontajner:<index>`)
+    let suborom = t.dorucenie == lyra_s3::DorucenieTitulkov::Externe || textove_suborom(t);
+    suborom.then_some(())?;
     Some((t.id.clone(), t.url.clone()?))
+}
+
+/// **H117 (vlastník 8. 12. 20:43: „pri spustení titulkov čierna obrazovka, potom sa opraví“):** vložená stopa
+/// titulkov je textová (SRT, WebVTT, ASS …) a server k nej dáva adresu súboru – prehrávač ju dostane súborom
+/// (`S3_TITULKY_SUBOR`) a zapne či vypne **bez nového plánu a reštartu prehrávača**. Obrázkové (PGS, DVD) alebo
+/// bez adresy server pri HLS musí vpáliť – vtedy nový plán. \[H\] Či server S3 adresu vložených textových titulkov
+/// pri HLS dáva, popis rozhrania neurčuje – bez nej ako doteraz.
+fn textove_suborom(t: &lyra_s3::TitulkyPlanu) -> bool {
+    let textovy = t.format.as_deref().is_some_and(|f| {
+        matches!(
+            f.to_ascii_lowercase().as_str(),
+            "srt" | "subrip" | "webvtt" | "vtt" | "ass" | "ssa" | "text" | "mov_text" | "ttml"
+        )
+    });
+    t.url.is_some() && textovy
 }
 
 /// R448: id vybranej stopy titulkov – voľba z OSD (`zvolene`; `None` = vypnuté), inak vybraná alebo vynútená plánu.
@@ -2135,17 +2156,36 @@ fn vybrane_titulky<'a>(plan: &'a lyra_s3::Plan, volba: Option<&'a str>, zvolene:
         .map(|t| t.id.as_str())
 }
 
+/// **H117:** výsledok poradia jazykov pre titulky filmu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TitulkyPoradia {
+    /// voľba servera ostáva (nič sa nemení)
+    Servera,
+    /// vypnuté (vynútené, ktoré server vybral, ostávajú)
+    Vypnute,
+    /// tieto titulky (id servera)
+    Zapnute(String),
+}
+
+/// **H117 (vlastník 8. 12. 20:43):** domáce jazyky – zvuk v nich = bez titulkov; zvuk v inom jazyku (aj v angličtine)
+/// = titulky v nich automaticky, v poradí titulkov Domova (predvolene CZ, potom SK).
+const DOMACE_JAZYKY: [&str; 2] = ["cs", "sk"];
+
 /// **H83:** zvuk a titulky filmu podľa poradia jazykov Domova (H79 – telefón alebo PC; predvolené cs → sk → en →
-/// pôvodný), keď ich vlastník v detaile nezvolil. Vráti zmenu oproti plánu servera: (zvukový prúd, id titulkov).
+/// pôvodný), keď ich vlastník v detaile nezvolil. Vráti zmenu oproti plánu servera: (zvukový prúd, titulky).
 /// - **Zvuk:** prvý jazyk poradia, ktorý plán ponúka (hrateľný, nie komentár); `povodny` = zvuk servera (pôvodný).
 ///   Zvuk servera v tom istom jazyku ostáva (iné kanály – server vie lepšie).
-/// - **Titulky:** len keď výsledný zvuk nie je v jazyku poradia (vlastník ho „nechce“, napr. pôvodný japonský):
-///   prvé titulky v jazyku poradia titulkov (nie vynútené, radšej bez SDH); server už vybral iné než vynútené =
-///   jeho voľba ostáva.
+/// - **Titulky (H117, vlastník 8. 12. 20:43: „pri filmoch, kde nie je CZ/SK audio, ale iný jazyk, by sa titulky
+///   CZ – SK v takom poradí mali spúšťať automaticky“):** zvuk v domácom jazyku ([`DOMACE_JAZYKY`]) → titulky vypnuté
+///   (vynútené, ktoré vybral server, ostávajú); zvuk v inom jazyku (aj angličtina) → prvé titulky v domácom jazyku
+///   v poradí titulkov Domova (predvolene CZ, potom SK; nie vynútené, radšej bez SDH); ak nie sú a zvuk nie je ani
+///   v poradí zvuku (nemčina, japončina), ďalšie jazyky poradia titulkov (EN – ako H83); inak voľba servera.
+///   Predtým (H83) sa titulky zapli, len keď zvuk nebol v cs/sk/en – pri anglickom zvuku nikdy. Jazyk zvuku
+///   nevedno (server ho nedal) → voľba servera ostáva.
 fn stopy_podla_poradia(
     plan: &lyra_s3::Plan,
     p: &crate::nastavenia_krabicky::PoradieJazykov,
-) -> (Option<u32>, Option<String>) {
+) -> (Option<u32>, TitulkyPoradia) {
     use crate::nastavenia_krabicky::POVODNY;
     use lyra_prud::volba_zvuku::zakladny_jazyk;
     let jazyk = |j: &Option<String>| j.as_deref().map(zakladny_jazyk).filter(|j| !j.is_empty());
@@ -2169,25 +2209,69 @@ fn stopy_podla_poradia(
             break;
         }
     }
-    let chceny =
-        jazyk_zvuku.as_ref().is_some_and(|j| p.zvuk.iter().any(|x| x != POVODNY && zakladny_jazyk(x) == *j));
-    let server_vybral = plan.titulky.iter().any(|t| t.vybrane && !t.vynutene);
-    let mut titulky = None;
-    if !chceny && !server_vybral {
-        'jazyky: for j in p.titulky.iter().filter(|j| *j != POVODNY).map(|j| zakladny_jazyk(j)) {
-            for sdh in [false, true] {
-                if let Some(t) = plan
-                    .titulky
-                    .iter()
-                    .find(|t| !t.vynutene && t.sdh == sdh && jazyk(&t.jazyk) == Some(j.clone()))
-                {
-                    titulky = Some(t.id.clone());
-                    break 'jazyky;
-                }
+    let Some(jazyk_zvuku) = jazyk_zvuku.filter(|j| j != "und") else {
+        return (zvuk, TitulkyPoradia::Servera);
+    };
+    // domáce jazyky v poradí titulkov Domova (bez nich v poradí – CZ, SK)
+    let mut domace: Vec<String> = Vec::new();
+    for j in p.titulky.iter().filter(|j| *j != POVODNY).map(|j| zakladny_jazyk(j)) {
+        if DOMACE_JAZYKY.contains(&j.as_str()) && !domace.contains(&j) {
+            domace.push(j);
+        }
+    }
+    if domace.is_empty() {
+        domace = DOMACE_JAZYKY.iter().map(|j| j.to_string()).collect();
+    }
+    let vybrane_servera = plan.titulky.iter().find(|t| t.vybrane && !t.vynutene);
+    let bez_titulkov =
+        if vybrane_servera.is_some() { TitulkyPoradia::Vypnute } else { TitulkyPoradia::Servera };
+    if DOMACE_JAZYKY.contains(&jazyk_zvuku.as_str()) {
+        return (zvuk, bez_titulkov);
+    }
+    // server už vybral titulky v domácom jazyku – jeho voľba ostáva
+    if vybrane_servera.is_some_and(|t| jazyk(&t.jazyk).is_some_and(|j| domace.contains(&j))) {
+        return (zvuk, TitulkyPoradia::Servera);
+    }
+    // CZ, potom SK; ak nie sú a zvuk nie je ani v poradí zvuku (napr. nemčina, japončina – H83), ďalšie jazyky
+    // poradia titulkov (napr. EN); inak (napr. zvuk EN bez CZ/SK titulkov) voľba servera ostáva
+    let chceny = p.zvuk.iter().any(|x| x != POVODNY && zakladny_jazyk(x) == jazyk_zvuku);
+    let dalsie: Vec<String> = if chceny {
+        Vec::new()
+    } else {
+        p.titulky.iter().filter(|j| *j != POVODNY).map(|j| zakladny_jazyk(j)).collect()
+    };
+    for j in domace.iter().chain(dalsie.iter()) {
+        for sdh in [false, true] {
+            if let Some(t) = plan
+                .titulky
+                .iter()
+                .find(|t| !t.vynutene && t.sdh == sdh && jazyk(&t.jazyk).as_ref() == Some(j))
+            {
+                return (zvuk, TitulkyPoradia::Zapnute(t.id.clone()));
             }
         }
     }
-    (zvuk, titulky)
+    (zvuk, TitulkyPoradia::Servera)
+}
+
+/// H117: jazyk titulkov plánu do záznamu (id servera nie); neznámy `?`.
+fn jazyk_titulkov_planu(plan: &lyra_s3::Plan, id: &str) -> String {
+    plan.titulky.iter().find(|t| t.id == id).and_then(|t| t.jazyk.clone()).unwrap_or_else(|| "?".into())
+}
+
+/// **H117:** titulky úlohy prehrávača podľa volieb filmu, keď sú zvolené (poradie jazykov alebo detail): vybraná je
+/// len zvolená stopa (server ju mohol neoznačiť – plán nemá „vypnuté“); pri vypnutých ostanú vynútené, ktoré vybral
+/// server. Bez voľby ostáva výber servera.
+fn uplatni_titulky(titulky: &mut [lyra_prud::s3::StopaUlohy], volby: &VolbyFilmu) {
+    if !volby.titulky_zvolene {
+        return;
+    }
+    for t in titulky {
+        t.vybrana = match volby.titulky.as_deref() {
+            Some(id) => t.id == id,
+            None => t.vybrana && t.vynutene,
+        };
+    }
 }
 
 /// R448: treba pre zmenu stôp nový plán? Áno pri inom zvuku; pri titulkách len pri HLS a vloženej stope (starej
@@ -2199,9 +2283,10 @@ fn zmena_ziada_plan(plan: &lyra_s3::Plan, stare: &VolbyFilmu, nove: &VolbyFilmu)
     if !plan.je_hls() {
         return false;
     }
+    // H117: vložené textové so súborom servera nie (prehrávač ich dostane súborom – bez reštartu, bez čiernej)
     let vlozena = |id: Option<&str>| {
         id.and_then(|i| plan.titulky.iter().find(|t| t.id == i))
-            .is_some_and(|t| t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene)
+            .is_some_and(|t| t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene && !textove_suborom(t))
     };
     let stara = vybrane_titulky(plan, stare.titulky.as_deref(), stare.titulky_zvolene);
     vlozena(stara) || vlozena(nove.titulky.as_deref())
@@ -2284,6 +2369,8 @@ pub enum SpravaS3 {
     ZanreChyba,
     /// Filmy: id náhodného titulu (`None` = nič nenájdené) – relácia otvorí detail ako OK na karte
     Nahodny(Option<String>),
+    /// **H117:** detail vopred (len do pamäte detailov relácie – OK potom nečaká na sieť)
+    DetailVopred(Box<lyra_s3::DetailPolozky>),
     /// **H95:** uložené nastavenie knižníc (zoradenie a filtre Filmov a Seriálov – riadky `<záložka> <text C>`)
     /// po stave – relácia ho dá knižnici pri otvorení (`KniznicaS3::s_nastavenim`)
     NastavenieKniznice(String),
@@ -2434,6 +2521,151 @@ pub fn klient_siete(
     lyra_s3::Klient::novy(adresa, Box::new(prenos), ulozenie)
 }
 
+/// **H117:** vlákno S3 budí obnovu tokenu vopred len toľko po poslednom príkaze relácie (S3 sa používa).
+const AKTIVITA_TOKENU: Duration = Duration::from_secs(15 * 60);
+/// H117: po chybe obnovy tokenu vopred (sieť) ďalší pokus najskôr po tomto čase; aj najkratšie budenie.
+const ODSTUP_OBNOVY_TOKENU: Duration = Duration::from_secs(60);
+
+/// **H117:** o koľko zobudiť vlákno S3 na obnovu tokenu vopred: `do_obnovy` od klienta (`None` = nebudiť), najskôr
+/// po odklade po chybe (`neskor`), najmenej 1 s.
+fn budenie_tokenu(do_obnovy: Option<Duration>, neskor: Option<Instant>, teraz: Instant) -> Option<Duration> {
+    let d = do_obnovy?;
+    let odklad = neskor.map_or(Duration::ZERO, |t| t.saturating_duration_since(teraz));
+    Some(d.max(odklad).max(Duration::from_secs(1)))
+}
+
+/// **H117:** odstupy ďalších pokusov o hlásenie priebehu, ktoré neprešlo pre sieť (po 3 pokusoch prenosu).
+const ODSTUPY_PRIEBEHU: [Duration; 3] =
+    [Duration::from_secs(3), Duration::from_secs(10), Duration::from_secs(30)];
+/// H117: najviac odložených hlásení (po jednom na položku).
+const NAJVIAC_ODLOZENYCH_PRIEBEHOV: usize = 4;
+
+/// **H117 – odložené hlásenia priebehu** (denník 02 X96 8. 12. 20:29: po Stop dlhého filmu 3× `S3: priebeh – chyba
+/// (sieť nedostupná)`, o 7 s sieť v poriadku – poloha „Pokračovať od minúty“ by sa stratila). `PUT
+/// /playback/progress` je stav (idempotentný – RFC 9110 9.2.2): hlásenie, ktoré pre sieť neprešlo, sa pošle znova
+/// po [`ODSTUPY_PRIEBEHU`]; novšie hlásenie tej istej položky staršie nahradí (úspešné ho zruší). Vlákno S3 sa na
+/// termín zobudí (`VlaknoS3::cakaj_na_prikaz`), inak spí.
+#[derive(Debug, Default)]
+struct OdlozenePriebehy {
+    /// (hlásenie, koľký ďalší pokus, termín)
+    v: Vec<(lyra_s3::Priebeh, usize, Instant)>,
+}
+
+impl OdlozenePriebehy {
+    /// Hlásenie neprešlo pre sieť – `pokus` (0 = prvé odloženie) na ďalší termín; `false` = vzdané (pokusy minuli).
+    fn odloz(&mut self, p: lyra_s3::Priebeh, pokus: usize, teraz: Instant) -> bool {
+        self.v.retain(|(x, _, _)| x.polozka != p.polozka);
+        let Some(d) = ODSTUPY_PRIEBEHU.get(pokus) else { return false };
+        self.v.push((p, pokus, teraz + *d));
+        if self.v.len() > NAJVIAC_ODLOZENYCH_PRIEBEHOV {
+            self.v.remove(0);
+        }
+        true
+    }
+
+    /// Novšie hlásenie položky prešlo – odložené staršie preč.
+    fn preslo(&mut self, polozka: &str) {
+        self.v.retain(|(x, _, _)| x.polozka != polozka);
+    }
+
+    /// Za koľko je najbližší termín (`None` = nič odložené).
+    fn najblizsi(&self, teraz: Instant) -> Option<Duration> {
+        self.v.iter().map(|(_, _, t)| t.saturating_duration_since(teraz)).min()
+    }
+
+    /// Hlásenia na rade (termín prišiel) – vyberú sa; (hlásenie, pokus).
+    fn na_rade(&mut self, teraz: Instant) -> Vec<(lyra_s3::Priebeh, usize)> {
+        let (na_rade, ostava): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.v).into_iter().partition(|x| x.2 <= teraz);
+        self.v = ostava;
+        na_rade.into_iter().map(|(p, n, _)| (p, n)).collect()
+    }
+}
+
+/// H117: posielanie správ relácii zdieľané medzi vláknami (vlákno S3, sťahovanie titulkov).
+pub type PosliZdielane = std::sync::Arc<dyn Fn(SpravaS3) + Send + Sync>;
+
+/// **H117:** ako dlho čakať na odpoveď servera pri titulkoch. Denník 02 X96 8. 12. (20:29:15, 20:35:52): vložené
+/// titulky filmu (`emb_…`) server vyťahuje zo súboru až na žiadosť – `titulky – chyba (čas vypršal)` po 30 s
+/// nečinnosti spojenia S3; vlákno S3 medzitým stálo (priebeh, detail čakali). Teraz samostatné vlákno a 2 min.
+const CAKANIE_TITULKOV: Duration = Duration::from_secs(120);
+/// H117: po vypršaní čakania ešte jeden pokus po tomto odstupe (server mohol titulky medzitým vytiahnuť a uložiť).
+const TITULKY_ZNOVA_PO: Duration = Duration::from_secs(20);
+/// H117: najviac súčasných sťahovaní titulkov (rýchle prepínanie v OSD – ďalšie počkajú na ďalšiu zmenu).
+const NAJVIAC_STAHOVANI_TITULKOV: usize = 2;
+static STAHOVANIA_TITULKOV: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// **H117:** stiahne súbor titulkov (podpísaná adresa – bez tokenu) cez bazén spojení procesu s čakaním
+/// [`CAKANIE_TITULKOV`]; `https://` s autoritami Mozilla a časom zo siete ako klient S3. Chyba = druh (bez adresy).
+fn stiahni_titulky(url: &orchidea_siet::http::Url) -> Result<Vec<u8>, &'static str> {
+    use orchidea_siet::http;
+    let overenie = if url.zabezpecene {
+        let teraz = cakaj_na_cas().ok_or("čas zo siete ešte nie je")?;
+        Some(orchidea_siet::x509::Overenie::mozilla(teraz).0)
+    } else {
+        None
+    };
+    let n = http::Nastavenie {
+        cakanie: Duration::from_secs(10),
+        necinnost: CAKANIE_TITULKOV,
+        presmerovani: 0,
+        overenie: overenie.as_ref().map(|o| o as &dyn orchidea_siet::tls::Overovac),
+    };
+    let mut preloz = |meno: &str| {
+        http::preloz_systemom(meno)
+            .map_err(|e| http::Chyba::Preklad(orchidea_siet::dns::ChybaPrekladu::Zlyhanie(e.to_string())))
+    };
+    let bazen = orchidea_siet::bazen::spolocny();
+    let mut o = orchidea_siet::bazen::ziadaj(bazen, http::Metoda::Get, url, &[], None, &mut preloz, &n)
+        .map_err(|z| druh_siete(&z.chyba))?;
+    if !(200..300).contains(&o.hlavicka.stav) {
+        return Err("server odmietol (stav HTTP)");
+    }
+    o.telo.cele(lyra_prud::s3::NAJVIAC_TITULKOV).map_err(|e| druh_io(&e))
+}
+
+/// **H117:** titulky `id` z adresy `url` vo vlastnom vlákne → `SpravaS3::Titulky` (a riadok do záznamu); po vypršaní
+/// čakania ešte raz po [`TITULKY_ZNOVA_PO`]. Najviac [`NAJVIAC_STAHOVANI_TITULKOV`] naraz.
+fn titulky_vo_vlakne(id: String, url: orchidea_siet::http::Url, posli: PosliZdielane) {
+    use std::sync::atomic::Ordering;
+    if STAHOVANIA_TITULKOV.fetch_add(1, Ordering::SeqCst) >= NAJVIAC_STAHOVANI_TITULKOV {
+        STAHOVANIA_TITULKOV.fetch_sub(1, Ordering::SeqCst);
+        posli(SpravaS3::Zaznam(format!("S3: titulky {id} – priveľa sťahovaní naraz, vynechané")));
+        return;
+    }
+    let p = posli.clone();
+    let i = id.clone();
+    let r = std::thread::Builder::new().name("s3-titulky".into()).spawn(move || {
+        let t = Instant::now();
+        let mut r = stiahni_titulky(&url);
+        if r.as_ref().is_err_and(|d| d.starts_with("čas vypršal")) {
+            posli(SpravaS3::Zaznam(format!(
+                "S3: titulky {id} – server neodpovedal za {} s, ešte raz o {} s",
+                t.elapsed().as_secs(),
+                TITULKY_ZNOVA_PO.as_secs()
+            )));
+            std::thread::sleep(TITULKY_ZNOVA_PO);
+            r = stiahni_titulky(&url);
+        }
+        STAHOVANIA_TITULKOV.fetch_sub(1, Ordering::SeqCst);
+        match r {
+            Ok(bajty) => {
+                posli(SpravaS3::Zaznam(format!(
+                    "S3: titulky {id} – {} kB za {} ms",
+                    bajty.len().div_ceil(1024),
+                    t.elapsed().as_millis()
+                )));
+                posli(SpravaS3::Titulky(SuborTitulkov { id, bajty }));
+            }
+            Err(d) => posli(SpravaS3::Zaznam(format!("S3: titulky {id} – chyba ({d})"))),
+        }
+    });
+    if r.is_err() {
+        STAHOVANIA_TITULKOV.fetch_sub(1, Ordering::SeqCst);
+        p(SpravaS3::Zaznam(format!("S3: titulky {i} – vlákno sa nespustilo")));
+    }
+}
+
 /// H52: odstupy pred opakovaním požiadavky S3 (spolu 3 pokusy – obrazovka čaká, preto krátko).
 const ODSTUPY_S3: [std::time::Duration; 2] =
     [std::time::Duration::from_millis(500), std::time::Duration::from_millis(1000)];
@@ -2445,6 +2677,14 @@ const ODSTUPY_S3: [std::time::Duration; 2] =
 /// vypršaní čakania na odpoveď: server mohol žiadosť ešte spracúvať (titulky z MKV) a ďalšie čakanie by držalo
 /// vlákno S3. Preklad mena sa tu neopakuje – opakoval ho už prekladač s pamäťou procesu a poslednou známou
 /// adresou (`http::preloz_systemom`); znova by sa len násobilo čakanie (musl 5 s na pokus).
+///
+/// **H117** (denník 02 X96 8. 12.: 20:22:33 `S3: detail – chyba (sieť nedostupná)` a o 4 s v poriadku; 20:29:15 po
+/// Stop filmu `titulky – čas vypršal` a 3× `priebeh – chyba (sieť nedostupná)`, o 7 s v poriadku): idempotentná
+/// žiadosť (GET, HEAD, **PUT** – priebeh `PUT /playback/progress` je stav, nie udalosť navyše; RFC 9110 9.2.2), ktorá
+/// zlyhala **po** nadviazaní spojenia prerušením alebo „sieť/hostiteľ nedostupný“, sa prvýkrát zopakuje **hneď**
+/// (bez odstupu) a **na novom spojení** – nečinné spojenia toho istého servera v bazéne procesu sa zahodia (rovnako
+/// staré). Presný druh poslednej chyby (číslo chyby jadra, fáza, spojenie z bazéna, pokusy, čas) ide do záznamu
+/// ([`podrobnosti_siete`]); POST (plán, obnova tokenu) po odoslaní ďalej nikdy.
 struct PrenosSOpakovanim<P> {
     vnutri: P,
     spi: fn(std::time::Duration),
@@ -2460,18 +2700,93 @@ fn opakovat_s3(metoda: orchidea_siet::http::Metoda, e: &lyra_s3::Chyba) -> bool 
     if !odoslane {
         return true;
     }
-    let prerusene = match chyba {
+    mrtve_spojenie(chyba) && matches!(metoda, M::Get | M::Head | M::Put)
+}
+
+/// **H117:** spojenie skončilo pred odpoveďou alebo stratilo cestu (prerušené, koniec, sieť či hostiteľ nedostupný)
+/// – nové spojenie má zmysel. Čas vypršal nie (server mohol žiadosť spracúvať).
+fn mrtve_spojenie(chyba: &orchidea_siet::http::Chyba) -> bool {
+    use orchidea_siet::http::Chyba as H;
+    match chyba {
         H::Spojenie(e) | H::Tls(orchidea_siet::tls::Chyba::Spojenie(e)) => matches!(
             e.kind(),
             io::ErrorKind::ConnectionReset
                 | io::ErrorKind::ConnectionAborted
                 | io::ErrorKind::UnexpectedEof
                 | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::NotConnected
+                | io::ErrorKind::HostUnreachable
+                | io::ErrorKind::NetworkUnreachable
+                | io::ErrorKind::NetworkDown
         ),
         H::Poskodena(_) => true,
         _ => false,
+    }
+}
+
+thread_local! {
+    /// H117: presný druh poslednej chyby siete požiadavky S3 v tomto vlákne ([`podrobnosti_siete`]).
+    static PODROBNOSTI_SIETE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// **H117:** presný druh poslednej neúspešnej požiadavky S3 vlákna (číslo chyby jadra, fáza, spojenie z bazéna,
+/// pokusy, čas) – po prečítaní `None`; úspešná požiadavka ho zmaže. Bez adries a mien.
+pub fn podrobnosti_siete() -> Option<String> {
+    PODROBNOSTI_SIETE.with(|p| p.borrow_mut().take())
+}
+
+/// H117: meno čísla chyby jadra Linux (chyby siete), inak len číslo.
+fn meno_errno(n: i32) -> String {
+    let m = match n {
+        4 => "EINTR",
+        11 => "EAGAIN",
+        32 => "EPIPE",
+        99 => "EADDRNOTAVAIL",
+        100 => "ENETDOWN",
+        101 => "ENETUNREACH",
+        103 => "ECONNABORTED",
+        104 => "ECONNRESET",
+        107 => "ENOTCONN",
+        110 => "ETIMEDOUT",
+        111 => "ECONNREFUSED",
+        112 => "EHOSTDOWN",
+        113 => "EHOSTUNREACH",
+        _ => return format!("chyba {n}"),
     };
-    prerusene && matches!(metoda, M::Get | M::Head)
+    format!("{m} ({n})")
+}
+
+/// **H117:** text presného druhu chyby siete pre záznam: číslo chyby jadra (alebo druh), fáza (pri nadväzovaní
+/// spojenia / po ňom), spojenie z bazéna (znovu použité, mŕtve a zopakované na novom), pokusy a čas. `None` = nie je
+/// to chyba siete.
+pub fn popis_chyby_siete(
+    e: &lyra_s3::Chyba,
+    bazen: Option<orchidea_siet::bazen::PopisZlyhania>,
+    pokusov: usize,
+    ms: u128,
+) -> Option<String> {
+    use orchidea_siet::http::Chyba as H;
+    let lyra_s3::Chyba::Siet { chyba, odoslane } = e else { return None };
+    let druh = match chyba {
+        H::Spojenie(e) | H::Tls(orchidea_siet::tls::Chyba::Spojenie(e)) => match e.raw_os_error() {
+            Some(n) => meno_errno(n),
+            None => format!("{:?}", e.kind()),
+        },
+        H::Tls(_) => "TLS".into(),
+        H::Preklad(_) => "DNS".into(),
+        H::Poskodena(_) => "koniec spojenia v hlavičke".into(),
+        _ => druh_siete(chyba).into(),
+    };
+    let mut r =
+        format!("{druh}, {}", if *odoslane { "po nadviazaní spojenia" } else { "pri nadväzovaní spojenia" });
+    match bazen {
+        Some(b) if b.znova => r += ", spojenie z bazéna",
+        Some(b) if b.opakovane => r += ", mŕtve spojenie z bazéna – zopakované na novom",
+        _ if *odoslane => r += ", nové spojenie",
+        _ => {}
+    }
+    r += &format!(", pokusov {pokusov}, {ms} ms");
+    Some(r)
 }
 
 impl<P: lyra_s3::Prenos> lyra_s3::Prenos for PrenosSOpakovanim<P> {
@@ -2483,16 +2798,45 @@ impl<P: lyra_s3::Prenos> lyra_s3::Prenos for PrenosSOpakovanim<P> {
         telo: Option<&[u8]>,
     ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
         let mut odstupy = ODSTUPY_S3.iter();
+        let od = Instant::now();
+        let mut pokusov = 0;
+        let mut hned = true;
+        PODROBNOSTI_SIETE.with(|p| *p.borrow_mut() = None);
         loop {
+            let _ = orchidea_siet::bazen::posledne_zlyhanie();
+            pokusov += 1;
             match self.vnutri.posli(metoda, url, polia, telo) {
                 Err(e) if opakovat_s3(metoda, &e) => {
-                    let Some(&d) = odstupy.next() else { return Err(e) };
+                    // H117: idempotentná žiadosť po mŕtvom spojení – raz hneď a na novom spojení
+                    let mrtve_po_odoslani = matches!(
+                        &e,
+                        lyra_s3::Chyba::Siet { chyba, odoslane: true } if mrtve_spojenie(chyba)
+                    );
+                    if mrtve_po_odoslani && std::mem::take(&mut hned) {
+                        orchidea_siet::bazen::spolocny().zahod_kluc(&orchidea_siet::bazen::Kluc::z(url));
+                        orchidea_siet::odolnost::zapocitaj_opakovanie();
+                        continue;
+                    }
+                    let Some(&d) = odstupy.next() else {
+                        return Err(self.zapis_podrobnosti(e, pokusov, od));
+                    };
                     orchidea_siet::odolnost::zapocitaj_opakovanie();
                     (self.spi)(d);
                 }
+                Err(e) => return Err(self.zapis_podrobnosti(e, pokusov, od)),
                 r => return r,
             }
         }
+    }
+}
+
+impl<P> PrenosSOpakovanim<P> {
+    /// H117: presný druh chyby siete do [`podrobnosti_siete`] (chyba sa vráti nezmenená).
+    fn zapis_podrobnosti(&self, e: lyra_s3::Chyba, pokusov: usize, od: Instant) -> lyra_s3::Chyba {
+        let b = orchidea_siet::bazen::posledne_zlyhanie();
+        let p = popis_chyby_siete(&e, b, pokusov, od.elapsed().as_millis());
+        PODROBNOSTI_SIETE.with(|x| *x.borrow_mut() = p);
+        e
     }
 }
 
@@ -3093,7 +3437,32 @@ pub fn spusti_vlakno_s_pamatou<M: MiestoS3 + Clone + Send + 'static>(
     pamat: PamatDomovaS3,
     posli: Box<dyn Fn(SpravaS3) + Send>,
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
-    spusti_vlakno_cele(miesto, profil, vytvor, Box::new(crate::pozrete::klient_na_citanie), pamat, posli)
+    spusti_vlakno_cele(
+        miesto,
+        profil,
+        vytvor,
+        Box::new(crate::pozrete::klient_na_citanie),
+        pamat,
+        PORADIE_JAZYKOV,
+        posli,
+    )
+}
+
+/// H83: poradie jazykov pre zvuk a titulky filmu – v prevádzke Domova (karta), v skúškach žiadne (voľba servera).
+const PORADIE_JAZYKOV: fn() -> Option<crate::nastavenia_krabicky::PoradieJazykov> =
+    if cfg!(test) { || None } else { || Some(crate::nastavenia_krabicky::poradie_jazykov_domova()) };
+
+/// **H117:** [`spusti_vlakno`] s daným poradím jazykov (skúšky voľby zvuku a titulkov filmu).
+#[cfg(test)]
+pub fn spusti_vlakno_s_poradim<M: MiestoS3 + Clone + Send + 'static>(
+    miesto: M,
+    profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
+    vytvor: VytvorKlienta,
+    poradie: fn() -> Option<crate::nastavenia_krabicky::PoradieJazykov>,
+    posli: Box<dyn Fn(SpravaS3) + Send>,
+) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
+    let sledovanie = Box::new(crate::pozrete::klient_na_citanie);
+    spusti_vlakno_cele(miesto, profil, vytvor, sledovanie, PamatDomovaS3::default(), poradie, posli)
 }
 
 /// Klient služby sledovania na čítanie zoznamov (v prevádzke z karty – [`crate::pozrete::klient_na_citanie`]).
@@ -3108,7 +3477,15 @@ pub fn spusti_vlakno_so_sledovanim<M: MiestoS3 + Clone + Send + 'static>(
     vytvor_sledovanie: VytvorSledovanie,
     posli: Box<dyn Fn(SpravaS3) + Send>,
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
-    spusti_vlakno_cele(miesto, profil, vytvor, vytvor_sledovanie, PamatDomovaS3::default(), posli)
+    spusti_vlakno_cele(
+        miesto,
+        profil,
+        vytvor,
+        vytvor_sledovanie,
+        PamatDomovaS3::default(),
+        PORADIE_JAZYKOV,
+        posli,
+    )
 }
 
 fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
@@ -3117,6 +3494,7 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
     vytvor: VytvorKlienta,
     vytvor_sledovanie: VytvorSledovanie,
     pamat_domova: PamatDomovaS3,
+    poradie: fn() -> Option<crate::nastavenia_krabicky::PoradieJazykov>,
     posli: Box<dyn Fn(SpravaS3) + Send>,
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
     let (tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
@@ -3126,6 +3504,10 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
     let dorucenie: crate::plagaty::Dorucenie = std::sync::Arc::new(move |id: &str, p| {
         (posli_plagatov.lock().unwrap_or_else(|e| e.into_inner()))(SpravaS3::Obrazok(id.to_string(), p))
     });
+    // H117: titulky sťahuje vlastné vlákno (server ich môže vyťahovať zo súboru aj minúty) – posielanie spoločné
+    let posli_titulkov = std::sync::Arc::clone(&posli);
+    let posli_titulkov: PosliZdielane =
+        std::sync::Arc::new(move |s| (posli_titulkov.lock().unwrap_or_else(|e| e.into_inner()))(s));
     let posli: Box<dyn Fn(SpravaS3) + Send> =
         Box::new(move |s| (posli.lock().unwrap_or_else(|e| e.into_inner()))(s));
     let pamat_kniznic = pamat_domova.kniznice();
@@ -3136,6 +3518,7 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             vytvor,
             posli,
             dorucenie,
+            posli_titulkov: (!cfg!(test)).then_some(posli_titulkov),
             klient: None,
             overenie_od: None,
             film: None,
@@ -3161,11 +3544,14 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
             hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
-            poradie: if cfg!(test) { || None } else { || Some(crate::nastavenia_krabicky::poradie_jazykov_domova()) },
+            poradie,
             adresa_klienta: None,
             priecinok_s3: None,
             generacia_adresy: 0,
             predohrev_naprazdno: None,
+            posledny_prikaz: None,
+            obnova_tokenu_neskor: None,
+            odlozene_priebehy: OdlozenePriebehy::default(),
             nastavenie_kniznice: None,
             kniznica_neulozena: None,
             pamat_kniznic,
@@ -3181,9 +3567,10 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                     Ok(p) => (p, false),
                     Err(std::sync::mpsc::TryRecvError::Empty) => match obrazky.pop_front() {
                         Some(p) => (p, true),
-                        None => match rx.recv() {
-                            Ok(p) => (p, false),
-                            Err(_) => return,
+                        // H117: kým je S3 činné, vlákno sa zobudí pri 80 % platnosti tokenu a obnoví ho vopred
+                        None => match v.cakaj_na_prikaz(&rx) {
+                            Some(p) => (p, false),
+                            None => return,
                         },
                     },
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => match obrazky.pop_front() {
@@ -3192,6 +3579,9 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                     },
                 },
             };
+            if !z_fronty {
+                v.posledny_prikaz = Some(Instant::now());
+            }
             if !z_fronty && matches!(p, PrikazS3::Obrazok { .. }) {
                 obrazky.push_back(p);
                 continue;
@@ -3213,6 +3603,24 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                 }
                 continue;
             }
+            // H117: detail vopred je starý, keď už čaká novší výber (ďalší vopred, OK, náhodný titul) – preskočiť
+            if matches!(p, PrikazS3::DetailVopred(_))
+                && let Ok(dalsi) = rx.try_recv()
+            {
+                let novsi = matches!(
+                    dalsi,
+                    PrikazS3::DetailVopred(_) | PrikazS3::Polozka(_) | PrikazS3::Nahodny(_)
+                );
+                if novsi {
+                    odlozeny = Some(dalsi);
+                    continue;
+                }
+                if !z_fronty && matches!(dalsi, PrikazS3::Obrazok { .. }) {
+                    obrazky.push_back(dalsi);
+                } else {
+                    odlozeny = Some(dalsi);
+                }
+            }
             if let PrikazS3::Parovanie { meno } = &p {
                 v.parovanie(meno, &rx, &mut odlozeny);
             } else if let PrikazS3::Prepoj(skupina) = &p {
@@ -3233,6 +3641,9 @@ struct VlaknoS3<M> {
     posli: Box<dyn Fn(SpravaS3) + Send>,
     /// H42: doručenie plagátu zo služby plagátov (to isté posielanie)
     dorucenie: crate::plagaty::Dorucenie,
+    /// **H117:** titulky sťahuje samostatné vlákno s dlhším čakaním ([`stiahni_titulky`]); `None` (skúšky) = vo
+    /// vlákne S3 cez klienta
+    posli_titulkov: Option<PosliZdielane>,
     klient: Option<lyra_s3::Klient>,
     /// kedy vznikol overovač `https://` (čas v ňom) – po [`OVERENIE_PLATI`] nový klient
     overenie_od: Option<Instant>,
@@ -3291,6 +3702,12 @@ struct VlaknoS3<M> {
     /// H71: posledný predohrev bez domova v pamäti a bez klienta (S3 nenastavené) – karta sa potom skúša najviac
     /// raz za [`PREDOHREV_PO`] (každé zameranie dlaždice by inak pripájalo oddiely)
     predohrev_naprazdno: Option<Instant>,
+    /// **H117:** posledný príkaz relácie (okno, v ktorom vlákno budí obnovu tokenu – [`AKTIVITA_TOKENU`])
+    posledny_prikaz: Option<Instant>,
+    /// H117: obnova tokenu vopred zlyhala – ďalší pokus najskôr vtedy
+    obnova_tokenu_neskor: Option<Instant>,
+    /// **H117:** hlásenia priebehu, ktoré neprešli pre sieť – znova po odstupe ([`OdlozenePriebehy`])
+    odlozene_priebehy: OdlozenePriebehy,
     /// **H95:** nastavenie knižníc (slot `KNIZNICA`) v pamäti vlákna – z karty raz (`None` = ešte nečítané)
     nastavenie_kniznice: Option<String>,
     /// **H109 (nález kontroly H108 6):** riadky záložiek, ktoré sa pre chybu karty (čítanie pred zápisom alebo
@@ -3336,6 +3753,10 @@ fn siet_z_riadku(r: &str) -> Option<(u64, u64, bool)> {
 
 impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     fn chyba(&self, operacia: &'static str, druh: &'static str) {
+        // H117: presný druh chyby siete (číslo chyby jadra, fáza, bazén, pokusy) – riadok pred chybou
+        if let Some(p) = podrobnosti_siete() {
+            (self.posli)(SpravaS3::Zaznam(format!("S3: {operacia} – sieť podrobne: {p}")));
+        }
         (self.posli)(SpravaS3::Chyba { operacia, druh });
     }
 
@@ -3762,6 +4183,97 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H93: platnosť tokenu z karty podľa času zo siete (hodiny po štarte nemusia sedieť)
         k.nastav_hodiny(Box::new(crate::plagaty::cas_zo_siete));
         Ok((k, https))
+    }
+
+    /// **H117:** čaká na príkaz relácie. Kým bola relácia S3 činná (posledný príkaz pred menej ako
+    /// [`AKTIVITA_TOKENU`]) a platnosť tokenu je známa, vlákno sa zobudí pri 80 % platnosti a token obnoví vopred
+    /// (`Klient::obnov_ak_treba`) – ďalšia požiadavka (OK na karte) už nečaká na obnovu. Inak spí na kanáli (chladný
+    /// systém); po chybe obnovy ďalší pokus najskôr o [`ODSTUP_OBNOVY_TOKENU`]. `None` = kanál zavretý.
+    fn cakaj_na_prikaz(&mut self, rx: &std::sync::mpsc::Receiver<PrikazS3>) -> Option<PrikazS3> {
+        loop {
+            let teraz = Instant::now();
+            let do_obnovy = match self.posledny_prikaz {
+                Some(t) if teraz.saturating_duration_since(t) < AKTIVITA_TOKENU => {
+                    self.klient.as_mut().and_then(|k| k.do_obnovy())
+                }
+                _ => None,
+            };
+            let token = budenie_tokenu(do_obnovy, self.obnova_tokenu_neskor, teraz);
+            // odložené hlásenia priebehu (sieť) – na ich termín
+            let priebeh = self.odlozene_priebehy.najblizsi(teraz);
+            let cakaj = match (token, priebeh) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => return rx.recv().ok(),
+            };
+            match rx.recv_timeout(cakaj) {
+                Ok(p) => return Some(p),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if priebeh.is_some_and(|d| d <= cakaj) {
+                        self.odlozene_priebehy_znova();
+                    }
+                    if token.is_none_or(|d| d > cakaj) {
+                        continue;
+                    }
+                    let r = self.klient.as_mut().map(|k| k.obnov_ak_treba());
+                    // obnovené → ďalšie budenie podľa novej platnosti; inak (chyba, netreba, bez klienta) s odkladom
+                    self.obnova_tokenu_neskor =
+                        (!matches!(r, Some(Ok(true)))).then(|| Instant::now() + ODSTUP_OBNOVY_TOKENU);
+                    if let Some(Err(e)) = r {
+                        let d = druh_chyby(&e);
+                        (self.posli)(SpravaS3::Zaznam(format!("S3: obnova tokenu vopred zlyhala ({d})")));
+                    }
+                    self.zaznam_tokenu();
+                }
+            }
+        }
+    }
+
+    /// **H117:** hlásenie priebehu na server; neprešlo pre sieť → odloží sa ([`OdlozenePriebehy`]). `pokus` = koľký
+    /// ďalší pokus odloženého hlásenia (`None` = nové hlásenie prehrávača).
+    fn priebeh(&mut self, p: lyra_s3::Priebeh, pokus: Option<usize>) {
+        let Some(k) = self.klient() else { return };
+        match k.priebeh(&p) {
+            Ok(_) => {
+                self.odlozene_priebehy.preslo(&p.polozka);
+                if let Some(n) = pokus {
+                    (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: priebeh – odložené hlásenie ({}) prešlo na {}. ďalší pokus",
+                        p.udalost.text(),
+                        n + 1
+                    )));
+                }
+            }
+            Err(e) => {
+                let d = druh_chyby(&e);
+                self.chyba("priebeh", d);
+                if !matches!(e, lyra_s3::Chyba::Siet { .. }) {
+                    return;
+                }
+                let n = pokus.map_or(0, |n| n + 1);
+                let udalost = p.udalost.text();
+                let r = if self.odlozene_priebehy.odloz(p, n, Instant::now()) {
+                    format!(
+                        "S3: priebeh – hlásenie ({udalost}) odložené, znova o {} s",
+                        ODSTUPY_PRIEBEHU[n].as_secs()
+                    )
+                } else {
+                    format!(
+                        "S3: priebeh – hlásenie ({udalost}) vzdané po {} ďalších pokusoch",
+                        ODSTUPY_PRIEBEHU.len()
+                    )
+                };
+                (self.posli)(SpravaS3::Zaznam(r));
+            }
+        }
+    }
+
+    /// H117: odložené hlásenia priebehu, ktorým prišiel termín – znova.
+    fn odlozene_priebehy_znova(&mut self) {
+        for (p, n) in self.odlozene_priebehy.na_rade(Instant::now()) {
+            self.priebeh(p, Some(n));
+        }
     }
 
     /// **H93:** prístupový token sa obnovil vopred (pred požiadavkou, bez 401) – riadok do záznamu; token nikdy.
@@ -4192,6 +4704,17 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// adresy alebo tokenov nič – ani chyba): najprv profil schopností (raz za beh – [`PLATNOST_PROFILU`]), potom
     /// domov. Relácii nič – len riadky do záznamu.
     fn predohrev(&mut self) {
+        // H117: prístupový token obnoviť vopred už pri predohreve (Domov zameraný na Server médií) – po 80 % platnosti,
+        // nie až pri prvej požiadavke po vypršaní (denník 02 X96 8. 12. 20:22: „token obnovený vopred (platil ešte
+        // 0 s)“); riadok do záznamu dá slučka vlákna (`zaznam_tokenu`). Len existujúci klient – kvôli tokenu sa karta
+        // nečíta.
+        if let Some(k) = self.klient.as_mut()
+            && let Err(e) = k.obnov_ak_treba()
+            && !matches!(e, lyra_s3::Chyba::Nesparovane)
+        {
+            let d = druh_chyby(&e);
+            (self.posli)(SpravaS3::Zaznam(format!("S3: predohrev – obnova tokenu zlyhala ({d})")));
+        }
         if self.pamat_domova.obsah().is_none() && self.klient.is_none() {
             if self.predohrev_naprazdno.is_some_and(|t| t.elapsed() < PREDOHREV_PO) {
                 return;
@@ -4309,6 +4832,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     let _ = k.odhlas();
                 }
                 self.klient = None;
+                self.odlozene_priebehy = OdlozenePriebehy::default();
                 self.overenie_od = None;
                 let mut chyba = TokenyNaKarte::nove(self.m.clone()).zmaz().is_err();
                 if let Ok(o) = self.m.otvor() {
@@ -4343,6 +4867,25 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     Err(e) => {
                         let d = druh_chyby(&e);
                         self.chyba("detail", d)
+                    }
+                }
+            }
+            // H117: detail vopred – len do pamäte relácie; chyba len do záznamu (obrazovka nič nečaká)
+            PrikazS3::DetailVopred(id) => {
+                let t = Instant::now();
+                let Some(k) = self.klient() else { return };
+                match k.polozka(&id) {
+                    Ok(d) => {
+                        (self.posli)(SpravaS3::Zaznam(format!(
+                            "S3: detail vopred (id skryté) · {} ms",
+                            t.elapsed().as_millis()
+                        )));
+                        (self.posli)(SpravaS3::DetailVopred(Box::new(d)));
+                    }
+                    Err(e) => {
+                        let d = druh_chyby(&e);
+                        let p = podrobnosti_siete().map(|p| format!(" – {p}")).unwrap_or_default();
+                        (self.posli)(SpravaS3::Zaznam(format!("S3: detail vopred – chyba ({d}){p}")));
                     }
                 }
             }
@@ -4448,6 +4991,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     let _ = k.odhlas();
                 }
                 self.klient = None;
+                self.odlozene_priebehy = OdlozenePriebehy::default();
                 self.overenie_od = None;
                 // H83: zabudnutie zapísalo samo vlákno – klient() ho nerieši ako zmenu mimo vlákna
                 self.adresa_klienta = None;
@@ -4469,7 +5013,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }) else {
             return;
         };
+        let posli_titulkov = self.posli_titulkov.clone();
         let Some(k) = self.klient() else { return };
+        // H117: vo vlastnom vlákne – vlákno S3 (priebeh, detail, ďalšie príkazy) nečaká na server
+        if let Some(posli) = posli_titulkov {
+            match k.adresa(&odkaz) {
+                Ok(url) => titulky_vo_vlakne(id, url, posli),
+                Err(e) => {
+                    let d = druh_chyby(&e);
+                    (self.posli)(SpravaS3::Zaznam(format!("S3: titulky {id} – chyba ({d})")));
+                }
+            }
+            return;
+        }
         let stiahnute = k
             .adresa(&odkaz)
             .and_then(|url| k.otvor(&url, orchidea_siet::http::Metoda::Get, None))
@@ -4639,27 +5195,63 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let mut volby = volby;
         // H83: zvuk a titulky podľa poradia jazykov Domova, keď ich vlastník v detaile nezvolil – iný výber ako
         // servera = druhý plán (prvá relácia HLS sa ukončí); chyba druhého plánu = ostáva plán servera
-        if volby.zvuk.is_none()
-            && !volby.titulky_zvolene
-            && let Some(poradie) = (self.poradie)()
-            && let (zvuk, titulky) = stopy_podla_poradia(&plan, &poradie)
-            && (zvuk.is_some() || titulky.is_some())
+        // H117: riadok o voľbe vždy (aj keď ostáva voľba servera) – na krabičke sa overí, čo sa uplatnilo
+        let poradie = if volby.zvuk.is_none() && !volby.titulky_zvolene {
+            (self.poradie)().map(|p| stopy_podla_poradia(&plan, &p))
+        } else {
+            None
+        };
+        if let Some((zvuk, titulky)) = &poradie {
+            let jazyk_zvuku = plan.zvuk.as_ref().and_then(|z| z.jazyk.clone()).unwrap_or_else(|| "?".into());
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: prehrať – poradie jazykov: zvuk servera {jazyk_zvuku} → {}, titulky {}",
+                zvuk.map_or("ostáva".to_string(), |z| format!("prúd {z}")),
+                match titulky {
+                    TitulkyPoradia::Servera => "servera".to_string(),
+                    TitulkyPoradia::Vypnute => "vypnuté".to_string(),
+                    TitulkyPoradia::Zapnute(id) => format!("zapnuté ({})", jazyk_titulkov_planu(&plan, id)),
+                }
+            )));
+        }
+        if let Some((zvuk, titulky)) = poradie
+            && (zvuk.is_some() || titulky != TitulkyPoradia::Servera)
         {
             let nove = VolbyFilmu {
                 zvuk: zvuk.or(volby.zvuk),
-                titulky_zvolene: titulky.is_some(),
-                titulky: titulky.clone(),
+                titulky_zvolene: titulky != TitulkyPoradia::Servera,
+                titulky: match &titulky {
+                    TitulkyPoradia::Zapnute(id) => Some(id.clone()),
+                    _ => None,
+                },
                 subor: volby.subor.clone(),
             };
-            match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &nove) {
+            // zvuk servera ostáva a titulky prehrávač dostane súborom (externé, textové so súborom servera) alebo sú
+            // vypnuté – nový plán netreba (pri HLS by sa začínala druhá relácia prekódovania); rieši ich úloha
+            // prehrávača a `titulky_filmu` (R448)
+            let treba_plan = zmena_ziada_plan(&plan, &volby, &nove);
+            let novy_plan = if treba_plan {
+                self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &nove)
+            } else {
+                Ok((plan.clone(), url.clone()))
+            };
+            match novy_plan {
                 Ok((p2, u2)) => {
-                    if let (Some(rel), Some(k)) = (plan.relacia.clone(), self.klient()) {
+                    // prvá relácia HLS preč – len keď je naozaj nový plán (bez neho sa hrá tá istá relácia)
+                    if treba_plan
+                        && let Some(rel) =
+                            plan.relacia.clone().filter(|r| p2.relacia.as_deref() != Some(r.as_str()))
+                        && let Some(k) = self.klient()
+                    {
                         let _ = k.hls_koniec(&rel);
                     }
                     (self.posli)(SpravaS3::Zaznam(format!(
-                        "S3: prehrať – stopy podľa poradia jazykov: zvuk {}, titulky {}",
+                        "S3: prehrať – stopy podľa poradia jazykov: zvuk {}, titulky {}{}",
                         zvuk.map_or("servera".to_string(), |z| z.to_string()),
-                        titulky.as_deref().unwrap_or("servera")
+                        nove.titulky.as_deref().map_or("vypnuté".to_string(), |id| format!(
+                            "zapnuté ({})",
+                            jazyk_titulkov_planu(&p2, id)
+                        )),
+                        if treba_plan { "" } else { " (bez nového plánu)" }
                     )));
                     (plan, url, volby) = (p2, u2, nove);
                 }
@@ -4670,6 +5262,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         match lyra_prud::UlohaS3::z_planu(&plan, &url) {
             Ok(mut u) => {
+                // H117: zvolené titulky (poradie jazykov, detail) – vybraná len zvolená stopa
+                uplatni_titulky(&mut u.popis.titulky, &volby);
                 // R442: názov a podnázov pre OSD – z plánu nie sú
                 if let Some(k) = self.klient()
                     && let Ok(d) = k.polozka(&polozka)
@@ -4706,12 +5300,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         let Some(film) = self.film.take() else { return };
         if let Some(p) = lyra_prud::s3::priebeh_z_riadku(r, &film.polozka, None, &film.plan) {
-            if let Some(k) = self.klient()
-                && let Err(e) = k.priebeh(&p)
-            {
-                let d = druh_chyby(&e);
-                self.chyba("priebeh", d);
-            }
+            self.priebeh(p, None);
             self.film = Some(film);
         } else if let Some(poloha) = lyra_prud::s3::nova_adresa_z_riadku(r) {
             let volby = film.volby.clone();
@@ -5117,6 +5706,9 @@ pub struct RelaciaS3 {
     /// H99: plagáty knižnice z pamäte, kým čaká na overenie (len vtedy – po ňom preč) – obnovená knižnica ich
     /// dostane hneď
     plagaty_overenia: Vec<(String, orchidea_tv::s3::Plagat)>,
+    /// **H117:** detail hneď po OK – pamäť detailov a súhrnov, detail vopred, plagát z RAM, meranie
+    /// ([`crate::s3_detail`])
+    detail_hned: crate::s3_detail::DetailHned,
 }
 
 /// H99: knižnicu ukázanú z pamäte smie overená strana servera nahradiť – nie zoznam Mojich zoznamov, nie s otvoreným
@@ -5231,6 +5823,11 @@ impl RelaciaS3 {
                 nahrada_kurzora: None,
                 cakajuca_nahrada: None,
                 plagaty_overenia: Vec::new(),
+                // H117: v prevádzke pamäť detailov procesu (ďalšie otvorenie S3 ju má), v skúškach vlastná
+                detail_hned: crate::s3_detail::DetailHned {
+                    pamat: if cfg!(test) { Default::default() } else { crate::s3_detail::spolocna() },
+                    ..Default::default()
+                },
                 stupnica,
                 mierka,
             },
@@ -5441,6 +6038,14 @@ impl RelaciaS3 {
         }
         self.obraz_meta = None;
         self.cakajuci_meta = self.verzia_obrazovky().map(|x| (x, vzhlad, self.menu.sirka()));
+        // H117: detail z pamäte – čas od OK po nakreslený obraz (riadok merania pri ďalšom kroku relácie)
+        if let ObrazovkaS3::Detail(d) = &self.obrazovka
+            && let Some(m) = self.detail_hned.meranie.as_mut()
+            && m.obraz_ms.is_none()
+            && m.id == d.id()
+        {
+            m.obraz_ms = Some(m.od.elapsed().as_millis());
+        }
         Some(k)
     }
 
@@ -5712,12 +6317,19 @@ impl RelaciaS3 {
         }
     }
 
-    /// R440: kedy sa má relácia zobudiť (čakajúce hľadanie) – hostiteľ podľa toho skráti čakanie slučky.
+    /// R440: kedy sa má relácia zobudiť (čakajúce hľadanie; H117: detail vopred po pokoji) – hostiteľ podľa toho
+    /// skráti čakanie slučky.
     pub fn najblizsi_termin(&self) -> Option<Instant> {
-        self.hladanie.as_ref().map(|(_, t)| *t)
+        let h = self.hladanie.as_ref().map(|(_, t)| *t);
+        let d = self.detail_hned.vopred.as_ref().map(|(_, t)| *t);
+        match (h, d) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
-    /// R440: termín prišiel – pošle čakajúce hľadanie.
+    /// R440: termín prišiel – pošle čakajúce hľadanie. **H117:** detail vopred zameranej karty (raz za
+    /// [`crate::s3_detail::VOPRED_ZNOVA`] na id).
     pub fn termin(&mut self, teraz: Instant) -> VysledokS3 {
         let mut v = VysledokS3::nic();
         if self.hladanie.as_ref().is_some_and(|(_, t)| teraz >= *t)
@@ -5725,6 +6337,14 @@ impl RelaciaS3 {
         {
             v.prikazy.push(PrikazS3::Polozky(Box::new(f)));
         }
+        if self.detail_hned.vopred.as_ref().is_some_and(|(_, t)| teraz >= *t)
+            && let Some((id, _)) = self.detail_hned.vopred.take()
+            && self.zamerana_karta().as_deref() == Some(id.as_str())
+            && self.detail_hned.ziadosti_vopred.smie(&id, teraz)
+        {
+            v.prikazy.push(PrikazS3::DetailVopred(id));
+        }
+        self.riadok_detailu(&mut v);
         v
     }
 
@@ -5799,10 +6419,8 @@ impl RelaciaS3 {
             A::Otvor(id) if id.starts_with(PREDPONA_MIMO_KNIZNICE) => {
                 v.zaznam.push("S3: Moje zoznamy – titul nie je v knižnici servera".into())
             }
-            A::Otvor(id) => {
-                self.novy_detail = true;
-                v.prikazy.push(PrikazS3::Polozka(id));
-            }
+            // H117: detail hneď z pamäte (vopred alebo súhrn karty), inak po starom – čaká na server
+            A::Otvor(id) => self.otvor_detail(id, v),
             A::Prehraj { id, od_zaciatku } => {
                 v.zaznam.push(format!(
                     "S3: prehrať{} – žiadam plán",
@@ -5815,6 +6433,11 @@ impl RelaciaS3 {
             A::Adresa(a) => {
                 v.zaznam.push("S3: adresa servera zadaná – overuje sa".into());
                 v.prikazy.push(PrikazS3::Adresa(a));
+                // H117: iný server – detaily a súhrny preč
+                let mut p = crate::s3_detail::zamkni(&self.detail_hned.pamat);
+                p.detaily.zabudni();
+                p.suhrny.zabudni();
+                drop(p);
             }
             // C 6. 12.: karta „Zobraziť všetko“ na konci radu domova – celý rad ako mriežka zapojí F (A 7456077686)
             // C df8be98/78631ee: „Zobraziť všetko“ na konci radu domova – rady KLÍČa `orchidea:novo-*` = knižnica
@@ -5907,6 +6530,11 @@ impl RelaciaS3 {
             P::Odhlasit => {
                 v.zaznam.push("S3: odhlásiť".into());
                 v.prikazy.push(PrikazS3::Odhlas);
+                // H117: detaily a súhrny (údaje používateľa) preč
+                let mut p = crate::s3_detail::zamkni(&self.detail_hned.pamat);
+                p.detaily.zabudni();
+                p.suhrny.zabudni();
+                drop(p);
             }
             P::Zavriet => self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, v),
         }
@@ -5954,7 +6582,18 @@ impl RelaciaS3 {
             ObrazovkaS3::Detail(detail) => {
                 v.prikazy.extend(detail.potrebne_deti().into_iter().map(PrikazS3::Deti));
                 detail.zabudni_ziadosti();
-                detail.potrebne_obrazky()
+                let mut z = detail.potrebne_obrazky();
+                // H117: plagát z RAM bol užší – ostrejší v šírke detailu na pozadí (po pozadí stránky)
+                match &self.detail_hned.ostry_plagat {
+                    Some(o) if o.id.strip_suffix("#plagat") == Some(detail.id()) => {
+                        if !z.iter().any(|x| x.id == o.id) {
+                            z.push(o.clone());
+                        }
+                    }
+                    Some(_) => self.detail_hned.ostry_plagat = None,
+                    None => {}
+                }
+                z
             }
             ObrazovkaS3::Kniznica(k) => {
                 // H95: žánre pre panel filtrov – zo servera raz za reláciu, ďalšie knižnice z pamäte relácie;
@@ -5984,6 +6623,11 @@ impl RelaciaS3 {
                                     "S3: Moje zoznamy – tituly z pamäte (vek {} s)",
                                     vek.as_secs()
                                 ));
+                                // H117: súhrny a poradie kariet (detail hneď, vopred)
+                                crate::s3_detail::zamkni(&self.detail_hned.pamat)
+                                    .suhrny
+                                    .vloz_vsetky(&strana.polozky);
+                                self.detail_hned.poradie.strana(true, &strana.polozky);
                                 let _ = k.udalost(orchidea_tv::s3::UdalostKniznice::Strana(
                                     Box::new(f),
                                     Box::new(strana),
@@ -6018,6 +6662,11 @@ impl RelaciaS3 {
                                 crate::s3_pamat::zalozka(&f),
                                 u.od.elapsed().as_secs()
                             ));
+                            // H117: súhrny a poradie kariet (detail hneď, vopred)
+                            crate::s3_detail::zamkni(&self.detail_hned.pamat)
+                                .suhrny
+                                .vloz_vsetky(&u.strana.polozky);
+                            self.detail_hned.poradie.strana(true, &u.strana.polozky);
                             let _ = k.udalost(orchidea_tv::s3::UdalostKniznice::Strana(
                                 Box::new(f.clone()),
                                 Box::new(u.strana.clone()),
@@ -6056,9 +6705,14 @@ impl RelaciaS3 {
         let druh = std::mem::discriminant(&self.obrazovka);
         let zasobnik = self.spat.len();
         let nastavenie = self.nastavenie_obrazovky();
+        self.detail_hned.verzia_pred_klucom = pred;
         let mut v = self.kluc_obrazovky(k);
+        self.detail_hned.verzia_pred_klucom = None;
         // H95: zoradenie a filtre knižnice na kartu (po zatvorení panela)
         self.sleduj_nastavenie_kniznice(nastavenie, &mut v);
+        // H117: detail vopred po pokoji na zameranej karte (každý kláves termín posunie)
+        self.naplanuj_vopred(true);
+        self.riadok_detailu(&mut v);
         // H62: kláves bez kreslenia (napr. OK otvorí detail) obraz nezmenil, hoci obrazovka zmenila verziu –
         // obraz na televízore platí ďalej (inak by sa pri odchode do zásobníka neuložil)
         let teraz = self.verzia_obrazovky();
@@ -6405,7 +7059,7 @@ impl RelaciaS3 {
         let pred = self.verzia_obrazovky();
         let druh = std::mem::discriminant(&self.obrazovka);
         let zasobnik = self.spat.len();
-        let v = self.sprava_obrazovky(s);
+        let mut v = self.sprava_obrazovky(s);
         let teraz = self.verzia_obrazovky();
         if v.krok == KrokS3::Nic
             && druh == std::mem::discriminant(&self.obrazovka)
@@ -6415,6 +7069,9 @@ impl RelaciaS3 {
         {
             meta.0 = teraz;
         }
+        // H117: detail vopred zameranej karty (údaje mohli zameranie zmeniť – termín pri tej istej karte ostáva)
+        self.naplanuj_vopred(false);
+        self.riadok_detailu(&mut v);
         v
     }
 
@@ -6480,6 +7137,8 @@ impl RelaciaS3 {
                 ));
             }
             SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(d)) => {
+                // H117: súhrny kariet domova (detail hneď po OK)
+                crate::s3_detail::zamkni(&self.detail_hned.pamat).suhrny.vloz_vsetky(d.polozky.values());
                 match &mut self.obrazovka {
                     // H71: obnova (domov z pamäte, po filme) – nič, len zmenené karty, alebo celá obrazovka
                     ObrazovkaS3::Domov(dm) => {
@@ -6532,6 +7191,21 @@ impl RelaciaS3 {
                 }
             }
             SpravaS3::Detail(u) => {
+                // H117: údaje do pamäte; detail otvorený z pamäte ich dostane ako doplnenie (nový sa neotvára)
+                let u = match u {
+                    orchidea_tv::s3::UdalostDetailuS3::Udaje(d) => match self.doplnenie_detailu(d, &mut v) {
+                        Some(d) => orchidea_tv::s3::UdalostDetailuS3::Udaje(d),
+                        None => {
+                            self.ziadosti(&mut v, false);
+                            return v;
+                        }
+                    },
+                    orchidea_tv::s3::UdalostDetailuS3::Deti(rodic, deti) => {
+                        crate::s3_detail::zamkni(&self.detail_hned.pamat).suhrny.vloz_vsetky(&deti);
+                        orchidea_tv::s3::UdalostDetailuS3::Deti(rodic, deti)
+                    }
+                    u => u,
+                };
                 let na_detaile = matches!(self.obrazovka, ObrazovkaS3::Detail(_));
                 let nad_obrazovkou = matches!(
                     self.obrazovka,
@@ -6555,7 +7229,17 @@ impl RelaciaS3 {
                 }
                 self.ziadosti(&mut v, false);
             }
+            // H117: detail vopred – do pamäte (a ako doplnenie, ak je ten detail už otvorený z pamäte)
+            SpravaS3::DetailVopred(d) => {
+                if self.doplnenie_detailu(d, &mut v).is_none() {
+                    self.ziadosti(&mut v, false);
+                }
+            }
             SpravaS3::Kniznica(u) => {
+                // H117: súhrny a poradie kariet (detail hneď, detail vopred zameranej karty)
+                if let orchidea_tv::s3::UdalostKniznice::Strana(f, s) = &u {
+                    self.zapamataj_stranu(f, s);
+                }
                 // H99: overenie strany z pamäte, nový kurzor
                 if let Some(u) = self.kniznica_z_vlakna(u, &mut v)
                     && let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
@@ -6566,6 +7250,9 @@ impl RelaciaS3 {
                 }
             }
             SpravaS3::TitulyZoznamu { zoznam, udalost } => {
+                if let orchidea_tv::s3::UdalostKniznice::Strana(f, s) = &udalost {
+                    self.zapamataj_stranu(f, s);
+                }
                 // H99: prvá strana titulov do pamäte; knižnici len toho istého zoznamu
                 if let orchidea_tv::s3::UdalostKniznice::Strana(f, s) = &udalost
                     && f.kurzor.is_none()
@@ -6632,8 +7319,8 @@ impl RelaciaS3 {
             // hlásenie v knižnici (C `UdalostKniznice::NahodnyNic`) – len pás hlavičky
             SpravaS3::Nahodny(Some(id)) => {
                 if matches!(self.obrazovka, ObrazovkaS3::Kniznica(_)) {
-                    self.novy_detail = true;
-                    v.prikazy.push(PrikazS3::Polozka(id));
+                    // H117: ako OK na karte – z pamäte, ak súhrn titulu prešiel knižnicou
+                    self.otvor_detail(id, &mut v);
                 } else {
                     v.zaznam.push("S3: náhodný výber – knižnica už nie je na obrazovke".into());
                 }
@@ -6702,6 +7389,11 @@ impl RelaciaS3 {
             SpravaS3::Obrazok(id, p) => {
                 // H42: prišiel – zo zoznamu poslaného vláknu (ďalší zoznam sa tak pošle len pri skutočnej zmene)
                 self.poslane_obrazky.retain(|z| z.id != id);
+                // H117: ostrejší plagát detailu (po plagáte z RAM) prišiel – v hocijakej šírke (originál môže byť
+                // užší ako detail; ďalšia žiadosť by ho len doručila znova)
+                if self.detail_hned.ostry_plagat.as_ref().is_some_and(|z| z.id == id) {
+                    self.detail_hned.ostry_plagat = None;
+                }
                 let (a, s_vyrezmi) = match &mut self.obrazovka {
                     ObrazovkaS3::Domov(dm) => {
                         (dm.udalost(orchidea_tv::s3::UdalostDomovaS3::Obrazok(id, p)), true)
@@ -6751,6 +7443,14 @@ impl RelaciaS3 {
             SpravaS3::AdresaPrehravaca(_) => {}
             SpravaS3::Chyba { operacia, druh } => {
                 v.zaznam.push(format!("S3: {operacia} – chyba ({druh})"));
+                // H117: doplnenie detailu z pamäte zlyhalo – detail ostáva (súhrn), riadok merania s chybou
+                if operacia == "detail"
+                    && let Some(m) = self.detail_hned.meranie.as_mut().filter(|m| m.doplnene.is_none())
+                    && let Some(i) = self.detail_hned.doplnenie.iter().position(|x| *x == m.id)
+                {
+                    self.detail_hned.doplnenie.remove(i);
+                    m.doplnene = Some(Err(druh));
+                }
                 // H71: obnova domova ukázaného z pamäte zlyhala – obrazovka z pamäte ostáva
                 if operacia == "domov" {
                     self.riadok_obnovy(Err(druh), &mut v);
@@ -6776,6 +7476,173 @@ impl RelaciaS3 {
             }
         }
         v
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H117 (vlastník 8. 12. 20:23): detail hneď po OK – z pamäte (vopred, súhrn karty), plagát z RAM, doplnenie zo servera
+// ---------------------------------------------------------------------------------------------------------------
+
+impl RelaciaS3 {
+    /// **H117:** OK na karte (aj náhodný titul) – detail **hneď** z pamäte: celý detail vopred, inak súhrn karty;
+    /// polia zo servera doplní `GET /items/{id}` (detail mladší ako [`crate::s3_detail::CERSTVY_DETAIL`] sa nepýta).
+    /// Bez pamäte po starom: detail sa otvorí, až keď server odpovie.
+    fn otvor_detail(&mut self, id: String, v: &mut VysledokS3) {
+        use crate::s3_detail::{CERSTVY_DETAIL, MeranieDetailu, ZdrojDetailu, zamkni};
+        self.detail_hned.vopred = None;
+        let nad = matches!(
+            self.obrazovka,
+            ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_) | ObrazovkaS3::Detail(_)
+        );
+        let z_pamate = {
+            let mut p = zamkni(&self.detail_hned.pamat);
+            match p.detaily.najdi(&id) {
+                Some((vek, d)) => Some((d, ZdrojDetailu::Vopred, vek < CERSTVY_DETAIL)),
+                None => p
+                    .suhrny
+                    .najdi(&id)
+                    .cloned()
+                    .map(|s| (lyra_s3::DetailPolozky::zo_suhrnu(s), ZdrojDetailu::Suhrn, false)),
+            }
+        };
+        let Some((d, zdroj, cerstvy)) = z_pamate.filter(|_| nad) else {
+            self.novy_detail = true;
+            v.prikazy.push(PrikazS3::Polozka(id));
+            return;
+        };
+        let mut detail = Box::new(orchidea_tv::s3::DetailS3::novy(d, self.stupnica));
+        let plagat = self.plagat_detailu_z_ram(&mut detail);
+        self.novy_detail = false;
+        // H62: OK na karte obraz na televízore nezmenil (verziu obrazovky zmenil len kláves) – obraz platí a ide do
+        // zásobníka (Späť bez kreslenia), ako keď detail prišiel zo servera po kroku bez kreslenia
+        if let (Some(pred), Some(teraz)) = (self.detail_hned.verzia_pred_klucom, self.verzia_obrazovky())
+            && let Some(meta) = self.obraz_meta.as_mut()
+            && meta.0 == pred
+        {
+            meta.0 = teraz;
+        }
+        self.otvor(ObrazovkaS3::Detail(detail), v);
+        if !cerstvy {
+            self.detail_hned.doplnenie.retain(|x| *x != id);
+            self.detail_hned.doplnenie.push(id.clone());
+            v.prikazy.push(PrikazS3::Polozka(id.clone()));
+        }
+        self.detail_hned.meranie = Some(MeranieDetailu::nove(&id, zdroj, cerstvy, plagat));
+    }
+
+    /// **H117:** plagát detailu hneď z RAM služby plagátov (najširší toho istého obrázka – karta knižnice či domova;
+    /// kreslič ho zväčší). Užší ako 85 % šírky detailu → ostrejší sa ešte vypýta na pozadí
+    /// (`detail_hned.ostry_plagat` – pridáva ho [`RelaciaS3::ziadosti`]). Vráti, či plagát z RAM bol.
+    fn plagat_detailu_z_ram(&mut self, detail: &mut orchidea_tv::s3::DetailS3) -> bool {
+        self.detail_hned.ostry_plagat = None;
+        let id_plagatu = format!("{}#plagat", detail.id());
+        let ziadosti = detail.potrebne_obrazky();
+        detail.zabudni_ziadosti();
+        let Some(z) = ziadosti.into_iter().find(|z| z.id == id_plagatu) else { return false };
+        let cesta = crate::plagaty::kluc_adresy(&z.odkaz);
+        let titul = if cfg!(test) { None } else { crate::register_titulov::kluc_plagatu_s3(&z.id, &z.odkaz) };
+        let Some(p) = (self.detail_hned.plagat_z_ram)(&cesta, titul.as_deref()) else { return false };
+        let potrebna = ((z.sirka as f32 * self.mierka).ceil() as usize).max(1);
+        let uzsi = p.w * 1000 < potrebna * 850;
+        let _ = detail.udalost(orchidea_tv::s3::UdalostDetailuS3::Obrazok(id_plagatu, p));
+        if uzsi {
+            self.detail_hned.ostry_plagat = Some(z);
+        }
+        true
+    }
+
+    /// H117: id zameranej karty domova či knižnice (obsah zameraný, nie ľavé menu); karty bez detailu (Zobraziť
+    /// všetko, tituly mimo knižnice) nie.
+    fn zamerana_karta(&self) -> Option<String> {
+        if self.s_menu() && self.menu.v_menu() {
+            return None;
+        }
+        let id = match &self.obrazovka {
+            ObrazovkaS3::Domov(d) => d.zamerana().map(str::to_string),
+            ObrazovkaS3::Kniznica(k) => match k.zameranie() {
+                orchidea_tv::s3::ZonaKniznice::Mriezka(i) => {
+                    let vid = k.karty_na_obrazovke();
+                    self.detail_hned.poradie.zamerana(&vid, i, k.pocet()).map(str::to_string)
+                }
+                _ => None,
+            },
+            _ => None,
+        }?;
+        (!id.is_empty() && !id.starts_with("orchidea:") && !id.starts_with(PREDPONA_MIMO_KNIZNICE))
+            .then_some(id)
+    }
+
+    /// **H117:** naplánuje detail vopred zameranej karty po pokoji ([`crate::s3_detail::POKOJ_VOPRED`]); karta bez
+    /// zmeny – termín ostáva (obrázky ho neposúvajú); detail v pamäti (mladší ako `VOPRED_ZNOVA`) – nič.
+    fn naplanuj_vopred(&mut self, po_klavese: bool) {
+        use crate::s3_detail::{POKOJ_VOPRED, VOPRED_ZNOVA, zamkni};
+        let Some(id) = self.zamerana_karta() else {
+            self.detail_hned.vopred = None;
+            return;
+        };
+        let v_pamati = zamkni(&self.detail_hned.pamat).detaily.vek(&id).is_some_and(|t| t < VOPRED_ZNOVA);
+        if v_pamati {
+            self.detail_hned.vopred = None;
+            return;
+        }
+        match &self.detail_hned.vopred {
+            Some((x, _)) if *x == id && !po_klavese => {}
+            _ => self.detail_hned.vopred = Some((id, Instant::now() + POKOJ_VOPRED)),
+        }
+    }
+
+    /// H117: riadok merania detailu z pamäte, keď je známe všetko (obraz a údaje servera).
+    fn riadok_detailu(&mut self, v: &mut VysledokS3) {
+        if let Some(r) = self.detail_hned.meranie.as_ref().and_then(|m| m.riadok()) {
+            v.zaznam.push(r);
+            self.detail_hned.meranie = None;
+        }
+    }
+
+    /// H117: súhrny prechádzajúcej strany knižnice (aj Moje zoznamy) do pamäte a poradie kariet.
+    fn zapamataj_stranu(&mut self, f: &lyra_s3::FilterPoloziek, s: &lyra_s3::StranaPoloziek) {
+        crate::s3_detail::zamkni(&self.detail_hned.pamat).suhrny.vloz_vsetky(&s.polozky);
+        self.detail_hned.poradie.strana(f.kurzor.is_none(), &s.polozky);
+    }
+
+    /// **H117:** údaje detailu zo servera: do pamäte; detail otvorený z pamäte (čaká na doplnenie) ich dostane bez
+    /// zmeny zamerania – aj keď je v zásobníku; nikdy neotvorí nový detail (človek medzitým odišiel). `None` = nebol
+    /// to detail z pamäte (spracuje sa po starom).
+    fn doplnenie_detailu(
+        &mut self,
+        d: Box<lyra_s3::DetailPolozky>,
+        v: &mut VysledokS3,
+    ) -> Option<Box<lyra_s3::DetailPolozky>> {
+        {
+            let mut p = crate::s3_detail::zamkni(&self.detail_hned.pamat);
+            p.detaily.vloz((*d).clone());
+            p.suhrny.vloz(&d.suhrn);
+        }
+        let id = d.suhrn.id.clone();
+        let Some(i) = self.detail_hned.doplnenie.iter().position(|x| *x == id) else { return Some(d) };
+        self.detail_hned.doplnenie.remove(i);
+        let ms = self.detail_hned.meranie.as_ref().filter(|m| m.id == id).map(|m| m.od.elapsed().as_millis());
+        let mut zmena = false;
+        match &mut self.obrazovka {
+            ObrazovkaS3::Detail(det) if det.id() == id => {
+                let a = det.udalost(orchidea_tv::s3::UdalostDetailuS3::Udaje(d));
+                zmena = a != orchidea_tv::s3::AkciaS3::Nic;
+                self.akcia(a, v);
+            }
+            _ => {
+                for o in &mut self.spat {
+                    if let ObrazovkaS3::Detail(det) = o
+                        && det.id() == id
+                    {
+                        let _ = det.udalost(orchidea_tv::s3::UdalostDetailuS3::Udaje(d.clone()));
+                    }
+                }
+            }
+        }
+        if let (Some(ms), Some(m)) = (ms, self.detail_hned.meranie.as_mut()) {
+            m.doplnene = Some(Ok((ms, zmena)));
+        }
+        None
     }
 }
 
@@ -8082,6 +8949,58 @@ mod skusky {
         assert_eq!(x.vnutri.pokusov, 1);
         let mut x = p(vec![io_chyba(io::ErrorKind::TimedOut, false)]);
         assert!(lyra_s3::Prenos::posli(&mut x, Metoda::Get, &url, &[], None).is_ok());
+
+        // H117: idempotentná žiadosť (GET, PUT priebehu) po mŕtvom spojení – „sieť nedostupná“ po nadviazaní
+        // (denník 02 X96 8. 12. 20:22:33 a 20:29:15) – raz hneď na novom spojení, bez čakania
+        let hned = |chyby: Vec<lyra_s3::Chyba>| PrenosSOpakovanim {
+            vnutri: Falosny { chyby, pokusov: 0 },
+            spi: |_: std::time::Duration| panic!("prvé opakovanie bez čakania"),
+        };
+        for (m, k) in [
+            (Metoda::Get, io::ErrorKind::HostUnreachable),
+            (Metoda::Put, io::ErrorKind::NetworkUnreachable),
+            (Metoda::Put, io::ErrorKind::ConnectionReset),
+        ] {
+            let mut x = hned(vec![io_chyba(k, true)]);
+            assert!(lyra_s3::Prenos::posli(&mut x, m, &url, &[], Some(b"{}")).is_ok(), "{m:?} {k:?}");
+            assert_eq!(x.vnutri.pokusov, 2, "{m:?} {k:?}");
+            assert_eq!(podrobnosti_siete(), None, "úspech zmaže podrobnosti");
+        }
+        // POST (plán, obnova tokenu) po odoslaní ďalej nie
+        let mut x = hned(vec![io_chyba(io::ErrorKind::HostUnreachable, true)]);
+        assert!(lyra_s3::Prenos::posli(&mut x, Metoda::Post, &url, &[], Some(b"{}")).is_err());
+        assert_eq!(x.vnutri.pokusov, 1);
+        // stále mŕtve: hneď, potom 2 opakovania s odstupom → presný druh do záznamu
+        let e113 =
+            || lyra_s3::Chyba::Siet { chyba: H::Spojenie(io::Error::from_raw_os_error(113)), odoslane: true };
+        let mut x = p(vec![e113(), e113(), e113(), e113()]);
+        assert!(lyra_s3::Prenos::posli(&mut x, Metoda::Get, &url, &[], None).is_err());
+        assert_eq!(x.vnutri.pokusov, 4);
+        let t = podrobnosti_siete().expect("podrobnosti");
+        assert!(
+            t.starts_with("EHOSTUNREACH (113), po nadviazaní spojenia, nové spojenie, pokusov 4, "),
+            "{t}"
+        );
+        assert_eq!(podrobnosti_siete(), None, "číta sa raz");
+        // pri nadväzovaní spojenia (nič neodišlo) – presný druh tiež
+        let e =
+            lyra_s3::Chyba::Siet { chyba: H::Spojenie(io::Error::from_raw_os_error(101)), odoslane: false };
+        let b = orchidea_siet::bazen::PopisZlyhania { znova: false, opakovane: true, ms: 3 };
+        assert_eq!(
+            popis_chyby_siete(&e, Some(b), 3, 1500).unwrap(),
+            "ENETUNREACH (101), pri nadväzovaní spojenia, mŕtve spojenie z bazéna – zopakované na novom, \
+             pokusov 3, 1500 ms"
+        );
+        let b = orchidea_siet::bazen::PopisZlyhania { znova: true, opakovane: false, ms: 3 };
+        let e = lyra_s3::Chyba::Siet {
+            chyba: H::Spojenie(io::Error::from(io::ErrorKind::TimedOut)),
+            odoslane: true,
+        };
+        assert_eq!(
+            popis_chyby_siete(&e, Some(b), 1, 30_000).unwrap(),
+            "TimedOut, po nadviazaní spojenia, spojenie z bazéna, pokusov 1, 30000 ms"
+        );
+        assert_eq!(popis_chyby_siete(&lyra_s3::Chyba::Nesparovane, None, 1, 0), None);
     }
 
     #[test]
@@ -8337,6 +9256,33 @@ mod skusky {
                         "container":"mp4","duration_ms":6000,"stream_offset_ms":0,"session_id":"rel1","next_item_id":"e2"}"#
                         .to_vec(),
                 ),
+                // H117: poradie jazykov – HLS, zvuk podľa názvu položky, externé české a vložené PGS slovenské
+                "/api/v1/playback/plan" if t.contains("\"por_") => {
+                    let zvuk = if t.contains("\"por_cs\"") { "ces" } else { "eng" };
+                    let vybrane = t.contains("\"por_cs\"");
+                    let plan = format!(
+                        r#"{{"method":"remux","url":"/api/v1/hls/rel3/master.m3u8?sig=x","container":"mp4",
+                        "duration_ms":6000000,"session_id":"rel3","audio":{{"source_stream":1,"language":"{zvuk}"}},
+                        "audio_options":[{{"stream":1,"language":"{zvuk}","playable":"direct"}}],"subtitles":[
+                        {{"id":"emb_f_4","delivery":"embedded","format":"pgs","language":"slk"}},
+                        {{"id":"ext_7","delivery":"external","format":"subrip","language":"cze","selected":{vybrane},
+                         "url":"/api/v1/subtitles/e3.srt?sig=t"}}]}}"#
+                    );
+                    ("application/json", plan.into_bytes())
+                }
+                // H117: HLS s vloženými titulkami – textové so súborom servera, obrázkové PGS bez neho
+                "/api/v1/playback/plan" if t.contains("\"hlstit\"") => (
+                    "application/json",
+                    br#"{"method":"remux","url":"/api/v1/hls/rel2/master.m3u8?sig=x","container":"mp4",
+                        "duration_ms":6000000,"session_id":"rel2","subtitles":[
+                        {"id":"emb_f_3","delivery":"embedded","format":"subrip","language":"ces",
+                         "url":"/api/v1/subtitles/e3.srt?sig=t"},
+                        {"id":"emb_f_4","delivery":"embedded","format":"pgs","language":"slk"}]}"#
+                        .to_vec(),
+                ),
+                c if c.starts_with("/api/v1/subtitles/e3.srt") => {
+                    ("text/plain", b"1\n00:00:01,000 --> 00:00:02,000\nAhoj\n".to_vec())
+                }
                 "/api/v1/playback/plan" if t.contains("\"zly\"") => (
                     "application/json",
                     br#"{"method":"unsupported","url":null,"reasons":["video_codec"]}"#.to_vec(),
@@ -8359,6 +9305,171 @@ mod skusky {
                 telo: Box::new(io::Cursor::new(data)),
             })
         }
+    }
+
+    /// **H117 (vlastník 8. 12. 20:43, bod 12):** voľba titulkov podľa poradia jazykov sa naozaj uplatní – film so
+    /// zvukom EN: české titulky automaticky, externé idú súborom bez druhého plánu a relácia HLS ostáva; film so
+    /// zvukom CZ, kde server vybral české titulky: vypnuté, tiež bez druhého plánu.
+    #[test]
+    fn h117_vlakno_titulky_podla_poradia() {
+        let d = docasny("h117por");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("zar-7".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+            })
+            .unwrap();
+        let log: Ziadosti = Default::default();
+        let l = log.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            lyra_s3::Klient::novy(adresa, Box::new(ServerVlakna { otazok, log: l.clone() }), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno_s_poradim(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
+            vytvor,
+            || Some(crate::nastavenia_krabicky::PoradieJazykov::default()),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        // zvuk EN (detail: verzia zvolená, zvuk a titulky predvolené) → české titulky automaticky
+        tx.send(PrikazS3::PlanVolby {
+            polozka: "por_en".into(),
+            od_zaciatku: true,
+            subor: Some("f".into()),
+            zvuk: None,
+            titulky: None,
+        })
+        .unwrap();
+        let z = |x: SpravaS3| match x {
+            SpravaS3::Zaznam(z) => z,
+            x => panic!("{x:?}"),
+        };
+        assert_eq!(
+            z(dalsia()),
+            "S3: prehrať – poradie jazykov: zvuk servera eng → ostáva, titulky zapnuté (cze)"
+        );
+        assert_eq!(
+            z(dalsia()),
+            "S3: prehrať – stopy podľa poradia jazykov: zvuk servera, titulky zapnuté (cze) (bez nového plánu)"
+        );
+        assert!(z(dalsia()).contains("remux (HLS)"));
+        match dalsia() {
+            SpravaS3::Film(u) => {
+                let vybrane: Vec<&str> =
+                    u.popis.titulky.iter().filter(|t| t.vybrana).map(|t| t.id.as_str()).collect();
+                assert_eq!(vybrane, ["ext_7"], "v OSD vybrané české");
+            }
+            x => panic!("{x:?}"),
+        }
+        assert!(z(dalsia()).starts_with("S3: titulky ext_7 – "));
+        assert!(matches!(dalsia(), SpravaS3::Titulky(t) if t.id == "ext_7"));
+        // zvuk CZ, server vybral české titulky → vypnuté (bez druhého plánu)
+        tx.send(PrikazS3::KoniecFilmu).unwrap();
+        tx.send(PrikazS3::PlanVolby {
+            polozka: "por_cs".into(),
+            od_zaciatku: true,
+            subor: None,
+            zvuk: None,
+            titulky: None,
+        })
+        .unwrap();
+        assert_eq!(z(dalsia()), "S3: prehrať – poradie jazykov: zvuk servera ces → ostáva, titulky vypnuté");
+        assert!(z(dalsia()).ends_with("titulky vypnuté (bez nového plánu)"));
+        assert!(z(dalsia()).contains("remux (HLS)"));
+        assert!(matches!(dalsia(), SpravaS3::Film(u) if u.popis.titulky.iter().all(|t| !t.vybrana)));
+        tx.send(PrikazS3::Stav).unwrap();
+        loop {
+            match dalsia() {
+                SpravaS3::Stav { .. } => break,
+                SpravaS3::Titulky(_) => panic!("vypnuté titulky sa nesťahujú"),
+                _ => {}
+            }
+        }
+        let z = log.lock().unwrap().clone();
+        let plany = z.iter().filter(|x| x.1 == "/api/v1/playback/plan").count();
+        assert_eq!(plany, 2, "jeden plán na film: {z:?}");
+        let koniec: Vec<_> = z.iter().filter(|x| x.1.starts_with("/api/v1/hls/")).collect();
+        assert_eq!(koniec.len(), 1, "relácia HLS skončí len po filme (KoniecFilmu): {koniec:?}");
+        drop(tx);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **H117 (vlastník 8. 12. 20:43: „zapnutie titulkov dá čiernu obrazovku“):** HLS s vloženými textovými
+    /// titulkami, ktoré server dá súborom – zapnutie aj vypnutie v OSD bez nového plánu a bez nového prehrávača
+    /// (súbor ide bežiacemu prehrávaču); obrázkové PGS server vpaľuje – nový plán od polohy.
+    #[test]
+    fn h117_vlakno_titulky_hls_bez_restartu() {
+        let d = docasny("h117tit");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("zar-7".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+            })
+            .unwrap();
+        let log: Ziadosti = Default::default();
+        let l = log.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            lyra_s3::Klient::novy(adresa, Box::new(ServerVlakna { otazok, log: l.clone() }), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        tx.send(PrikazS3::Plan { polozka: "hlstit".into(), od_zaciatku: true }).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("remux (HLS)")));
+        assert!(matches!(dalsia(), SpravaS3::Film(u) if u.hls));
+        // zapnúť české (textové, súbor servera) – bez nového plánu, súbor bežiacemu prehrávaču
+        tx.send(PrikazS3::Prehravac("S3_ZMENA poloha_ms=30000 zvuk=- titulky=emb_f_3".into())).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("titulky zapnuté")));
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: zmena titulkov – bez nového plánu"));
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.starts_with("S3: titulky emb_f_3 – ")));
+        assert!(matches!(dalsia(), SpravaS3::Titulky(t) if t.id == "emb_f_3" && t.bajty.starts_with(b"1\n")));
+        // vypnúť – tiež bez nového plánu
+        tx.send(PrikazS3::Prehravac("S3_ZMENA poloha_ms=40000 zvuk=- titulky=-".into())).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("titulky vypnuté")));
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: zmena titulkov – bez nového plánu"));
+        // obrázkové PGS – server ich vpáli: nový plán od polohy, nový prehrávač
+        tx.send(PrikazS3::Prehravac("S3_ZMENA poloha_ms=50000 zvuk=- titulky=emb_f_4".into())).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("titulky zapnuté")));
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("nový prehrávač od 50 s")));
+        assert!(matches!(dalsia(), SpravaS3::Film(u) if u.hls && u.pokracovat_ms == Some(50_000)));
+        tx.send(PrikazS3::Stav).unwrap();
+        loop {
+            if matches!(dalsia(), SpravaS3::Stav { .. }) {
+                break;
+            }
+        }
+        let z = log.lock().unwrap().clone();
+        let plany = z.iter().filter(|x| x.1 == "/api/v1/playback/plan").count();
+        assert_eq!(plany, 2, "plán len na začiatku a pre PGS: {z:?}");
+        drop(tx);
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// A 3. 12. 2026 (05 RPi 400): dôvod chyby do záznamu bez adresy servera; neoverená adresa sa po štarte skúsi
@@ -8591,7 +9702,16 @@ mod skusky {
             KrokS3::Nic
         );
         // OK na karte → detail položky; detail nad domovom; Prehrať zatiaľ len riadok; Späť → domov
-        assert_eq!(r.kluc(orchidea_tv::Kluc::Ok).prikazy, vec![PrikazS3::Polozka("m1".into())]);
+        // H117: detail hneď zo súhrnu karty (bez čakania na server), server ho doplní
+        let v = r.kluc(orchidea_tv::Kluc::Ok);
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)));
+        assert_eq!(
+            v.prikazy.iter().filter(|p| **p == PrikazS3::Polozka("m1".into())).count(),
+            1,
+            "{:?}",
+            v.prikazy
+        );
         let detail = lyra_s3::typy::rozober_detail(
             br#"{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1","backdrop":"/i/b1"}}"#,
         )
@@ -8874,6 +9994,29 @@ mod skusky {
         // vypnuté sa líši od predvolených
         assert_eq!(vybrane_titulky(&priamy, None, true), None);
         assert_eq!(vybrane_titulky(&priamy, None, false), Some("emb_1"));
+        // H117: HLS s vloženými textovými, ktoré server dá súborom – zapnúť aj vypnúť bez nového plánu (bez čiernej);
+        // obrázkové PGS ďalej nový plán (server ich vpáli)
+        let hls_text = plan(
+            r#"{"method":"hls","url":"/h.m3u8","subtitles":[
+               {"id":"emb_1","delivery":"embedded","format":"subrip","url":"/e1.srt","selected":true},
+               {"id":"emb_2","delivery":"embedded","format":"pgs"},
+               {"id":"emb_3","delivery":"embedded","format":"ass","url":"/e3.ass"}]}"#,
+        );
+        assert!(!zmena_ziada_plan(&hls_text, &pred, &zvol(None)), "vypnúť textové");
+        assert!(!zmena_ziada_plan(&hls_text, &zvol(None), &zvol(Some("emb_3"))), "zapnúť textové");
+        assert!(zmena_ziada_plan(&hls_text, &zvol(None), &zvol(Some("emb_2"))), "PGS sa vpaľuje");
+        assert_eq!(externe_titulky(&hls_text, Some("emb_3")), Some(("emb_3".into(), "/e3.ass".into())));
+        assert_eq!(externe_titulky(&hls_text, None), Some(("emb_1".into(), "/e1.srt".into())));
+        assert_eq!(externe_titulky(&hls_text, Some("emb_2")), None);
+        // priamy prúd: vložené textové prehrávač z kontajnera nečíta (len PGS) – súborom tiež; bez adresy nie
+        let priamy_text = plan(
+            r#"{"method":"direct","url":"/s","subtitles":[
+               {"id":"emb_1","delivery":"embedded","format":"subrip","url":"/e1.srt","selected":true},
+               {"id":"emb_2","delivery":"embedded","format":"subrip"}]}"#,
+        );
+        assert_eq!(externe_titulky(&priamy_text, None), Some(("emb_1".into(), "/e1.srt".into())));
+        assert_eq!(externe_titulky(&priamy_text, Some("emb_2")), None);
+        assert!(!zmena_ziada_plan(&priamy_text, &pred, &zvol(Some("emb_2"))));
     }
 
     #[test]
@@ -9638,7 +10781,10 @@ mod skusky {
         // OK na karte → detail nad knižnicou; Späť → knižnica; Späť → domov servera (relácia ostáva)
         // zameranie začína na záložkách – dole do mriežky
         r.kluc(Kluc::Dole);
-        assert_eq!(r.kluc(Kluc::Ok).prikazy, vec![PrikazS3::Polozka("k1".into())]);
+        // H117: detail hneď zo súhrnu karty knižnice, server ho doplní
+        let v = r.kluc(Kluc::Ok);
+        assert!(v.prikazy.contains(&PrikazS3::Polozka("k1".into())), "{:?}", v.prikazy);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)));
         let d = lyra_s3::typy::rozober_detail(br#"{"id":"k1","kind":"movie","title":"K"}"#).unwrap();
         assert_eq!(r.sprava(SpravaS3::Detail(UdalostDetailuS3::Udaje(Box::new(d)))).krok, KrokS3::Kresli);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)) && r.spat.len() == 2);
@@ -11401,6 +12547,209 @@ mod skusky {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// **H117 (vlastník 8. 12. 20:23):** OK na karte → detail **hneď** (prvé kreslenie pred odpoveďou servera) zo
+    /// súhrnu karty, plagát z RAM a ostrejší na pozadí; doplnenie polí zo servera bez nového detailu; detail vopred
+    /// po pokoji a z neho OK bez otázky na server; neskoré doplnenie po odchode detail neotvorí; chyba doplnenia.
+    #[test]
+    fn h117_detail_hned_vopred_a_doplnenie() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{UdalostDetailuS3 as UD, UdalostDomovaS3};
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        r.detail_hned.plagat_z_ram = |cesta, _| {
+            (cesta == "/i/1").then(|| orchidea_tv::s3::Plagat { body: vec![0; 20 * 30], w: 20, h: 30 })
+        };
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","layout":"poster","item_ids":["m1","m2","m3"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"Tajny","year":2001,"images":{"poster":"/i/1?sig=x"}},
+                         "m2":{"id":"m2","kind":"movie","title":"B","images":{"poster":"/i/2"}},
+                         "m3":{"id":"m3","kind":"movie","title":"C","images":{"poster":"/i/3"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+        // zameraná karta m1 – detail vopred naplánovaný po pokoji
+        let t = r.najblizsi_termin().expect("detail vopred po pokoji");
+        assert!(t > Instant::now() + Duration::from_millis(200));
+        // OK pred pokojom → detail hneď zo súhrnu (bez siete), plagát z RAM, ostrejší sa pýta na pozadí
+        let v = r.kluc(Kluc::Ok);
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Detail(d) if d.id() == "m1"));
+        assert!(r.najblizsi_termin().is_none(), "vopred zrušené");
+        assert!(v.prikazy.contains(&PrikazS3::Polozka("m1".into())));
+        let ziadosti: Vec<String> = v
+            .prikazy
+            .iter()
+            .flat_map(|p| match p {
+                PrikazS3::Obrazky { ziadosti, .. } => ziadosti.iter().map(|z| z.id.clone()).collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert!(ziadosti.contains(&"m1#plagat".to_string()), "ostrejší plagát na pozadí: {ziadosti:?}");
+        assert!(
+            r.detail_hned
+                .meranie
+                .as_ref()
+                .is_some_and(|m| m.plagat_z_ram && m.zdroj == crate::s3_detail::ZdrojDetailu::Suhrn)
+        );
+        // prvé kreslenie pred odpoveďou servera
+        assert!(r.kresli(&vzhlad()).is_some());
+        assert!(r.detail_hned.meranie.as_ref().is_some_and(|m| m.obraz_ms.is_some()));
+        // doplnenie zo servera: ten istý detail (zásobník len domov), riadok merania bez id a názvu
+        let d = lyra_s3::typy::rozober_detail(
+            br#"{"id":"m1","kind":"movie","title":"Tajny","year":2001,"images":{"poster":"/i/1?sig=x"},
+                "runtime_minutes":95,"genres":["Drama"]}"#,
+        )
+        .unwrap();
+        let v = r.sprava(SpravaS3::Detail(UD::Udaje(Box::new(d.clone()))));
+        assert_eq!(v.krok, KrokS3::Kresli, "zmenené polia");
+        assert_eq!(r.spat.len(), 1, "nový detail sa neotvoril");
+        let riadok = v.zaznam.iter().find(|z| z.starts_with("S3: detail z pamäte ")).expect("riadok merania");
+        assert!(riadok.contains(" ms · doplnené zo servera ") && riadok.contains("zmena"), "{riadok}");
+        assert!(!riadok.contains("m1") && !riadok.contains("Tajny") && !riadok.contains("/i/"), "{riadok}");
+        // ostrejší plagát prišiel → už sa nepýta
+        let p = orchidea_tv::s3::Plagat { body: vec![0; 200 * 300], w: 200, h: 300 };
+        r.sprava(SpravaS3::Obrazok("m1#plagat".into(), p));
+        assert!(r.detail_hned.ostry_plagat.is_none());
+        // ten istý detail znova od servera (po pozretí a pod.) – bez zmeny nič
+        assert_eq!(r.sprava(SpravaS3::Detail(UD::Udaje(Box::new(d)))).krok, KrokS3::Nic);
+        // Späť → domov; m1 v pamäti – vopred nie; ▶ na m2 → vopred po pokoji
+        r.kluc(Kluc::Spat);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
+        assert!(r.najblizsi_termin().is_none(), "m1 už v pamäti");
+        r.kluc(Kluc::Vpravo);
+        let t = r.najblizsi_termin().expect("vopred m2");
+        assert!(r.termin(Instant::now()).prikazy.is_empty(), "pred pokojom nič");
+        assert_eq!(r.termin(t).prikazy, vec![PrikazS3::DetailVopred("m2".into())]);
+        assert!(r.termin(t).prikazy.is_empty() && r.najblizsi_termin().is_none(), "raz");
+        let d2 =
+            lyra_s3::typy::rozober_detail(br#"{"id":"m2","kind":"movie","title":"B","runtime_minutes":80}"#)
+                .unwrap();
+        assert_eq!(r.sprava(SpravaS3::DetailVopred(Box::new(d2))).krok, KrokS3::Nic, "len do pamäte");
+        // OK na m2 → celý detail z pamäte, čerstvý – bez otázky na server
+        let v = r.kluc(Kluc::Ok);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Detail(d) if d.id() == "m2"));
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::Polozka(_))), "{:?}", v.prikazy);
+        assert!(r.kresli(&vzhlad()).is_some());
+        let v = r.kluc(Kluc::Dole);
+        assert!(
+            v.zaznam
+                .iter()
+                .any(|z| z.starts_with("S3: detail z pamäte ") && z.contains("bez otázky na server")),
+            "{:?}",
+            v.zaznam
+        );
+        // m3 zo súhrnu; Späť pred doplnením → neskoré doplnenie detail neotvorí (len do pamäte)
+        r.kluc(Kluc::Spat);
+        r.kluc(Kluc::Vpravo);
+        let v = r.kluc(Kluc::Ok);
+        assert!(v.prikazy.contains(&PrikazS3::Polozka("m3".into())));
+        r.kluc(Kluc::Spat);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
+        let d3 = lyra_s3::typy::rozober_detail(br#"{"id":"m3","kind":"movie","title":"C"}"#).unwrap();
+        r.sprava(SpravaS3::Detail(UD::Udaje(Box::new(d3))));
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)), "človek odišiel – detail sa neotvoril");
+        assert!(crate::s3_detail::zamkni(&r.detail_hned.pamat).detaily.vek("m3").is_some());
+        // doplnenie zlyhalo – detail zo súhrnu ostáva, riadok s druhom chyby
+        r.detail_hned.pamat = Default::default();
+        crate::s3_detail::zamkni(&r.detail_hned.pamat).suhrny.vloz(
+            &lyra_s3::typy::rozober_detail(br#"{"id":"m2","kind":"movie","title":"B"}"#).unwrap().suhrn,
+        );
+        r.kluc(Kluc::Vlavo);
+        r.kluc(Kluc::Ok);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Detail(d) if d.id() == "m2"));
+        assert!(r.kresli(&vzhlad()).is_some());
+        let v = r.sprava(SpravaS3::Chyba { operacia: "detail", druh: "sieť nedostupná" });
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)), "detail ostáva");
+        assert!(
+            v.zaznam.iter().any(|z| z.contains("doplnenie zo servera zlyhalo (sieť nedostupná")),
+            "{:?}",
+            v.zaznam
+        );
+    }
+
+    /// **H117:** titulky vo vlastnom vlákne – súbor zo skúšobného servera (http, lokálne), chybový stav ako chyba.
+    #[test]
+    fn h117_titulky_vo_vlastnom_vlakne() {
+        use std::io::{BufRead, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let mut r = io::BufReader::new(s.try_clone().unwrap());
+                let mut s = s;
+                let mut prvy = String::new();
+                r.read_line(&mut prvy).unwrap();
+                loop {
+                    let mut x = String::new();
+                    if r.read_line(&mut x).unwrap_or(0) == 0 || x.trim().is_empty() {
+                        break;
+                    }
+                }
+                let telo = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nAhoj\n";
+                let o = if prvy.contains("/t.vtt") {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{telo}",
+                        telo.len()
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = s.write_all(o.as_bytes());
+            }
+        });
+        let url =
+            |c: &str| orchidea_siet::http::Url::rozober(&format!("http://127.0.0.1:{port}{c}")).unwrap();
+        assert!(stiahni_titulky(&url("/t.vtt?sig=x")).unwrap().starts_with(b"WEBVTT"));
+        assert_eq!(stiahni_titulky(&url("/nie.vtt")), Err("server odmietol (stav HTTP)"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let posli: PosliZdielane = std::sync::Arc::new(move |s| {
+            let _ = tx.lock().unwrap().send(s);
+        });
+        titulky_vo_vlakne("ext_1".into(), url("/t.vtt"), posli);
+        let z = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(&z, SpravaS3::Zaznam(z) if z.starts_with("S3: titulky ext_1 – 1 kB za ")), "{z:?}");
+        let t = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(&t, SpravaS3::Titulky(t) if t.id == "ext_1" && t.bajty.starts_with(b"WEBVTT")));
+    }
+
+    /// **H117:** hlásenie priebehu, ktoré neprešlo pre sieť (po Stop dlhého filmu), sa pošle znova po 3, 10, 30 s;
+    /// novšie tej istej položky ho nahradí, úspešné zruší; najviac 4 položky.
+    #[test]
+    fn h117_odlozene_priebehy() {
+        let p = |id: &str, ms: u64| lyra_s3::Priebeh {
+            polozka: id.into(),
+            subor: None,
+            pozicia_ms: ms,
+            dlzka_ms: None,
+            udalost: lyra_s3::UdalostPriebehu::Stop,
+            relacia: None,
+            jazyk_zvuku: None,
+            jazyk_titulkov: None,
+        };
+        let t = Instant::now();
+        let mut o = OdlozenePriebehy::default();
+        assert_eq!(o.najblizsi(t), None);
+        assert!(o.odloz(p("a", 1), 0, t));
+        assert_eq!(o.najblizsi(t), Some(Duration::from_secs(3)));
+        assert!(o.na_rade(t + Duration::from_secs(2)).is_empty());
+        // novšie hlásenie tej istej položky nahradí staršie
+        assert!(o.odloz(p("a", 2), 0, t));
+        let r = o.na_rade(t + Duration::from_secs(3));
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].0.pozicia_ms, r[0].1), (2, 0));
+        assert_eq!(o.najblizsi(t), None, "vybrané");
+        assert!(o.odloz(p("a", 2), 1, t) && o.najblizsi(t) == Some(Duration::from_secs(10)));
+        assert!(o.odloz(p("a", 2), 2, t) && o.najblizsi(t) == Some(Duration::from_secs(30)));
+        assert!(!o.odloz(p("a", 2), 3, t), "pokusy minuli – vzdané");
+        assert_eq!(o.najblizsi(t), None);
+        for i in 0..6 {
+            o.odloz(p(&format!("x{i}"), 0), 0, t);
+        }
+        assert_eq!(o.v.len(), NAJVIAC_ODLOZENYCH_PRIEBEHOV);
+        o.preslo("x5");
+        assert_eq!(o.v.len(), NAJVIAC_ODLOZENYCH_PRIEBEHOV - 1);
+    }
+
     /// H83: zvuk a titulky filmu podľa poradia jazykov Domova (cs → sk → en → pôvodný a uložené z telefónu).
     #[test]
     fn h83_stopy_filmu_podla_poradia() {
@@ -11422,23 +12771,115 @@ mod skusky {
         let tit = r#"{"id":"ext_1","language":"ces","is_sdh":true},{"id":"ext_2","language":"cze"},
                      {"id":"emb_f_5","language":"slk","is_forced":true}"#;
         let predvolene = PoradieJazykov::default();
-        // server dal japončinu: cs je len komentár → sk (prúd 2); zvuk v jazyku poradia = titulky nie
-        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &predvolene), (Some(2), None));
+        let z = TitulkyPoradia::Zapnute;
+        // server dal japončinu: cs je len komentár → sk (prúd 2); zvuk v domácom jazyku = titulky nie
+        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &predvolene), (Some(2), TitulkyPoradia::Servera));
         // server dal češtinu – ostáva
-        assert_eq!(stopy_podla_poradia(&plan("cze", tit), &predvolene), (None, None));
-        // vlastník chce zvuk en → pôvodný: en sa hrať nedá → pôvodný (japončina, nechcený) → titulky podľa poradia
-        // titulkov (predvolené cs → sk → en): české bez SDH (ext_2)
+        assert_eq!(stopy_podla_poradia(&plan("cze", tit), &predvolene), (None, TitulkyPoradia::Servera));
+        // vlastník chce zvuk en → pôvodný: en sa hrať nedá → pôvodný (japončina) → titulky podľa poradia
+        // titulkov (predvolené cs → sk): české bez SDH (ext_2)
         let mut p = PoradieJazykov { zvuk: vec!["en".into(), "povodny".into()], ..PoradieJazykov::default() };
-        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &p), (None, Some("ext_2".into())));
+        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &p), (None, z("ext_2".into())));
         // titulky len sk → vynútené slovenské sa neberú, iné nie sú
         p.titulky = vec!["sk".into()];
-        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &p), (None, None));
-        // server už vybral titulky (nie vynútené) – jeho voľba ostáva
+        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &p), (None, TitulkyPoradia::Servera));
+        // H117: server vybral anglické titulky – české (domáce) majú prednosť
         p.titulky = vec!["cs".into()];
         let vybrane = r#"{"id":"ext_9","language":"eng","selected":true},{"id":"ext_2","language":"cze"}"#;
-        assert_eq!(stopy_podla_poradia(&plan("jpn", vybrane), &p), (None, None));
-        // zvuk eng servera je v poradí (en) → titulky netreba
-        assert_eq!(stopy_podla_poradia(&plan("eng", tit), &p), (None, None));
+        assert_eq!(stopy_podla_poradia(&plan("jpn", vybrane), &p), (None, z("ext_2".into())));
+        // server vybral české – jeho voľba ostáva
+        let vybrane_cs = r#"{"id":"ext_9","language":"cze","selected":true},{"id":"ext_2","language":"cze"}"#;
+        assert_eq!(stopy_podla_poradia(&plan("jpn", vybrane_cs), &p), (None, TitulkyPoradia::Servera));
+        // H117: zvuk eng servera – nie je domáci → české titulky (predtým H83 nie)
+        assert_eq!(stopy_podla_poradia(&plan("eng", tit), &p), (None, z("ext_2".into())));
+        // jazyk zvuku nevedno (zvuk servera ostáva) – voľba titulkov servera
+        let povodny = PoradieJazykov { zvuk: vec!["povodny".into()], ..PoradieJazykov::default() };
+        assert_eq!(stopy_podla_poradia(&plan("und", tit), &povodny), (None, TitulkyPoradia::Servera));
+    }
+
+    /// H117: budenie vlákna S3 na obnovu tokenu vopred – len pri známej platnosti, po chybe s odkladom, najmenej 1 s.
+    #[test]
+    fn h117_budenie_obnovy_tokenu() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(budenie_tokenu(None, None, t), None, "platnosť nevedno – spať na kanáli");
+        assert_eq!(budenie_tokenu(Some(s(500)), None, t), Some(s(500)));
+        assert_eq!(budenie_tokenu(Some(Duration::ZERO), None, t), Some(s(1)), "najmenej 1 s");
+        assert_eq!(budenie_tokenu(Some(Duration::ZERO), Some(t + s(60)), t), Some(s(60)), "po chybe odklad");
+        assert_eq!(budenie_tokenu(Some(s(90)), Some(t + s(60)), t), Some(s(90)));
+    }
+
+    /// **H117 (vlastník 8. 12. 20:43):** film bez českého a slovenského zvuku → titulky CZ, inak SK, automaticky (aj
+    /// pri anglickom zvuku); zvuk CZ/SK → bez titulkov (vynútené servera ostávajú). Úloha prehrávača má vybranú len
+    /// zvolenú stopu (plán nemá „vypnuté“).
+    #[test]
+    fn h117_titulky_cz_sk_ked_zvuk_nie_je_domaci() {
+        use crate::nastavenia_krabicky::PoradieJazykov;
+        let plan = |zvuk: &str, moznosti: &str, titulky: &str| {
+            lyra_s3::typy::rozober_plan(
+                format!(
+                    r#"{{"method":"direct","url":"/s","audio":{{"source_stream":1,"language":"{zvuk}"}},
+                    "audio_options":[{moznosti}],"subtitles":[{titulky}]}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        let p = PoradieJazykov::default();
+        let z = TitulkyPoradia::Zapnute;
+        // film en + de zvuk (server dal nemčinu), titulky cs + sk + en → zvuk en, titulky cs
+        let en_de = r#"{"stream":1,"language":"deu","playable":"direct"},{"stream":2,"language":"eng","playable":"direct"}"#;
+        let cs_sk_en = r#"{"id":"emb_f_3","language":"eng"},{"id":"emb_f_4","language":"slk"},
+                          {"id":"emb_f_5","language":"ces","is_sdh":true},{"id":"ext_7","language":"cze"}"#;
+        assert_eq!(stopy_podla_poradia(&plan("deu", en_de, cs_sk_en), &p), (Some(2), z("ext_7".into())));
+        // len SDH v češtine – berie sa (radšej bez SDH, ale lepšie ako slovenské)
+        let cs_sdh = r#"{"id":"emb_f_4","language":"slk"},{"id":"emb_f_5","language":"ces","is_sdh":true}"#;
+        assert_eq!(stopy_podla_poradia(&plan("eng", en_de, cs_sdh), &p), (None, z("emb_f_5".into())));
+        // film len de zvuk, titulky sk → sk
+        let de = r#"{"stream":1,"language":"ger","playable":"direct"}"#;
+        assert_eq!(
+            stopy_podla_poradia(&plan("ger", de, r#"{"id":"ext_1","language":"slo"}"#), &p),
+            (None, z("ext_1".into()))
+        );
+        // ani cs, ani sk titulky: zvuk mimo poradia zvuku (nemčina) → ďalší jazyk poradia titulkov (en, H83)
+        let len_en = r#"{"id":"ext_1","language":"eng"}"#;
+        assert_eq!(stopy_podla_poradia(&plan("ger", de, len_en), &p), (None, z("ext_1".into())));
+        // zvuk en (v poradí zvuku), titulky len en, ktoré vybral server → voľba servera ostáva
+        let en = r#"{"stream":1,"language":"eng","playable":"direct"}"#;
+        let en_vybrane = r#"{"id":"ext_1","language":"eng","selected":true}"#;
+        assert_eq!(stopy_podla_poradia(&plan("eng", en, en_vybrane), &p), (None, TitulkyPoradia::Servera));
+        assert_eq!(stopy_podla_poradia(&plan("eng", en, len_en), &p), (None, TitulkyPoradia::Servera));
+        // film cs zvuk → bez titulkov; server vybral české (nie vynútené) → vypnúť, vynútené ostávajú
+        let cs = r#"{"stream":1,"language":"ces","playable":"direct"},{"stream":2,"language":"eng","playable":"direct"}"#;
+        assert_eq!(stopy_podla_poradia(&plan("ces", cs, cs_sk_en), &p), (None, TitulkyPoradia::Servera));
+        let vybrane = r#"{"id":"ext_7","language":"cze","selected":true},{"id":"emb_f_9","language":"ces","is_forced":true}"#;
+        assert_eq!(stopy_podla_poradia(&plan("ces", cs, vybrane), &p), (None, TitulkyPoradia::Vypnute));
+        let vynutene = r#"{"id":"emb_f_9","language":"ces","is_forced":true,"selected":true}"#;
+        assert_eq!(stopy_podla_poradia(&plan("ces", cs, vynutene), &p), (None, TitulkyPoradia::Servera));
+        // úloha prehrávača: vybraná len zvolená stopa; vypnuté – vynútené vybrané serverom ostanú
+        let st = |id: &str, vybrana: bool, vynutene: bool| lyra_prud::s3::StopaUlohy {
+            id: id.into(),
+            vybrana,
+            vynutene,
+            ..Default::default()
+        };
+        let mut t = vec![st("ext_1", true, false), st("ext_7", false, false), st("emb_9", true, true)];
+        uplatni_titulky(&mut t, &VolbyFilmu { titulky_zvolene: false, ..Default::default() });
+        assert_eq!(
+            t.iter().map(|x| x.vybrana).collect::<Vec<_>>(),
+            [true, false, true],
+            "bez voľby – servera"
+        );
+        let zap = VolbyFilmu { titulky: Some("ext_7".into()), titulky_zvolene: true, ..Default::default() };
+        uplatni_titulky(&mut t, &zap);
+        assert_eq!(t.iter().map(|x| x.vybrana).collect::<Vec<_>>(), [false, true, false]);
+        let mut t = vec![st("ext_1", true, false), st("emb_9", true, true)];
+        uplatni_titulky(&mut t, &VolbyFilmu { titulky_zvolene: true, ..Default::default() });
+        assert_eq!(
+            t.iter().map(|x| x.vybrana).collect::<Vec<_>>(),
+            [false, true],
+            "vypnuté – vynútené ostávajú"
+        );
     }
 
     /// Filmy (dohoda C/F 7. 12.): žánre zo servera, náhodný titul podľa filtra (najviac 5 strán, len dostupné)
@@ -11551,6 +12992,12 @@ mod skusky {
         tx.send(PrikazS3::Nahodny(Box::new(f))).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: náhodný výber – z 1 titulov"));
         assert!(matches!(dalsia(), SpravaS3::Nahodny(Some(id)) if id == "k1"));
+        // H117: detail vopred – do pamäte relácie, riadok bez id
+        tx.send(PrikazS3::DetailVopred("k1".into())).unwrap();
+        assert!(
+            matches!(dalsia(), SpravaS3::Zaznam(z) if z.starts_with("S3: detail vopred (id skryté) · ") && !z.contains("k1"))
+        );
+        assert!(matches!(dalsia(), SpravaS3::DetailVopred(d) if d.suhrn.id == "k1"));
         let c = log.lock().unwrap();
         let polozky: Vec<_> = c.iter().filter(|x| x.1.starts_with("/api/v1/items?")).collect();
         assert_eq!(polozky.len(), 1, "jedna strana – server nedal ďalší kurzor");

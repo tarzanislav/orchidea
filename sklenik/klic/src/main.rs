@@ -144,6 +144,9 @@ mod s3;
 // H99: knižnica S3 a Moje zoznamy z pamäte (RAM procesu TV a `ORCHIDEA/PAMAT/S3/`)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_pamat;
+// H117: detail S3 hneď po OK – pamäť detailov a súhrnov, detail vopred, plagát z RAM
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod s3_detail;
 // I4 (vlákno F): IPTV v procese `klic --tv` – zdroje a stav na karte, vlákno klienta `lyra-iptv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod iptv;

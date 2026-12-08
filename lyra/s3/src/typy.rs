@@ -717,6 +717,25 @@ pub struct DetailPolozky {
     pub verzie: Vec<Verzia>,
 }
 
+impl DetailPolozky {
+    /// **H117 – detail hneď zo súhrnu:** detail len z toho, čo už je v pamäti (karta domova či knižnice – názov,
+    /// rok, hodnotenie, popis, obrázky, odznaky, údaje používateľa); herci, štáb, žánre, dĺžka, veková hranica
+    /// a verzie prídu s `GET /items/{id}` (doplní ich obrazovka bez zmeny zamerania).
+    pub fn zo_suhrnu(suhrn: SuhrnPolozky) -> DetailPolozky {
+        DetailPolozky {
+            suhrn,
+            herci: Vec::new(),
+            stab: Vec::new(),
+            zanre: Vec::new(),
+            dlzka_min: None,
+            vekova_hranica: None,
+            dalsia_polozka: None,
+            preferovana_verzia: None,
+            verzie: Vec::new(),
+        }
+    }
+}
+
 /// Rozloží `GET /items/{id}`.
 pub fn rozober_detail(telo: &[u8]) -> Result<DetailPolozky, Chyba> {
     let j = rozober_json(telo)?;

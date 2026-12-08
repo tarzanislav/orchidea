@@ -1163,7 +1163,7 @@ fn token_obnoveny_vopred_bez_401_h93() {
     assert_eq!(k.obnova_vopred(), None);
 }
 
-/// **H93:** token prijatý v tomto behu (`expires_in` 2 s – rezerva štvrtina, 0,5 s) sa obnoví vopred podľa
+/// **H93:** token prijatý v tomto behu (`expires_in` 2 s – H117: rezerva 20 %, 0,4 s) sa obnoví vopred podľa
 /// monotónnych hodín; preťažený server (429) pri obnove vopred token zachová a požiadavka ide so starým tokenom,
 /// ďalšia obnova až po odklade (žiadna slučka).
 #[test]
@@ -1201,6 +1201,32 @@ fn token_vopred_podla_monotonnych_hodin_a_pretazenie_h93() {
     );
     assert_eq!(k.obnova_vopred(), None);
     assert_eq!(p.tokeny().map(|t| t.obnovovaci).as_deref(), Some("R2"), "token zachovaný");
+}
+
+/// **H117:** obnova vopred aj bez požiadavky (predohrev, budenie vlákna S3) – pri 80 % platnosti; `do_obnovy`
+/// povie, kedy. Denník 02 X96 8. 12. 20:22: `token obnovený vopred (platil ešte 0 s)` – obnova len pri požiadavke
+/// a až v poslednej minúte.
+#[test]
+fn token_obnoveny_pri_80_percentach_bez_poziadavky_h117() {
+    let server = spusti();
+    server.stav().jwt_s = Some(2);
+    let (mut k, p) = sparovany(&server);
+    k.obnov().unwrap();
+    let d = k.do_obnovy().expect("platnosť známa");
+    assert!(d > Duration::from_millis(1400) && d <= Duration::from_millis(1600), "{d:?}");
+    assert!(!k.obnov_ak_treba().unwrap(), "ešte netreba");
+    assert_eq!(server.stav().log, ["POST /api/v1/auth/refresh"]);
+    thread::sleep(Duration::from_millis(1650));
+    assert_eq!(k.do_obnovy(), Some(Duration::ZERO));
+    assert!(k.obnov_ak_treba().unwrap(), "po 80 % platnosti");
+    let zostavalo = k.obnova_vopred().expect("záznam obnovy vopred");
+    assert!(zostavalo > Duration::ZERO && zostavalo <= Duration::from_millis(400), "{zostavalo:?}");
+    assert_eq!(server.stav().log, ["POST /api/v1/auth/refresh", "POST /api/v1/auth/refresh"]);
+    assert_eq!(p.tokeny().map(|t| t.obnovovaci).as_deref(), Some("R2"));
+    // nový token – ďalšia požiadavka bez obnovy
+    k.ja().unwrap();
+    assert_eq!(server.stav().log.last().map(String::as_str), Some("GET /api/v1/me"));
+    assert_eq!(k.obnova_vopred(), None);
 }
 
 #[test]
