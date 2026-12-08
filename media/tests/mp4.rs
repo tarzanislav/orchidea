@@ -6,7 +6,7 @@ use orchidea_media::mp4::Mp4;
 use orchidea_media::{FormatKontajnera, Kodek, Kontajner, Limity, Paket, PametovyZdroj, Posun};
 use spolocne::mp4::*;
 
-fn vsetky(m: &mut impl Kontajner) -> Vec<Paket> {
+fn vsetky(m: &mut (impl Kontajner + ?Sized)) -> Vec<Paket> {
     std::iter::from_fn(|| m.dalsi_paket().unwrap()).collect()
 }
 
@@ -16,6 +16,8 @@ fn typicky_subor_vsetky_varianty() {
         let mut m = Mp4::otvor(PametovyZdroj::novy(typicky(2, na_konci, co64)), Limity::default()).unwrap();
         assert_eq!(m.format(), FormatKontajnera::Mp4);
         assert_eq!(m.trvanie_ns(), Some(3_000_000_000));
+        // H110: elst media_time 1024 posunie prvú snímku na 0, zvuk pred ňou sa oreže – os od 0
+        assert_eq!(m.zaciatok_ns(), None);
         let s = m.stopy();
         assert_eq!((s[0].kodek.clone(), s[1].kodek.clone()), (Kodek::H264, Kodek::Aac));
         assert_eq!(s[0].video.unwrap().sirka, 320);
@@ -97,6 +99,8 @@ fn prazdna_uprava_a_velky_box() {
         false,
     );
     let mut m = Mp4::otvor(PametovyZdroj::novy(d.clone()), Limity::default()).unwrap();
+    // H110: prázdna úprava je posun stopy v rámci prezentácie, tá začína na 0 (ISO/IEC 14496-12 §8.6.6)
+    assert_eq!(m.zaciatok_ns(), None);
     let p = vsetky(&mut m);
     // prázdna úprava 500 ms posunie začiatok dopredu
     assert_eq!(p[0].pts, Some(500));
@@ -133,6 +137,8 @@ fn otvorenie_podla_obsahu() {
 #[test]
 fn fragmenty() {
     let mut m = Mp4::otvor(PametovyZdroj::novy(fragmentovany(4)), Limity::default()).unwrap();
+    // H110: tfdt od 0 – os od 0; mvhd 0 bez mehd = trvanie neznáme (nie 0 s)
+    assert_eq!((m.zaciatok_ns(), m.trvanie_ns()), (None, None));
     let p = vsetky(&mut m);
     assert_eq!(p.len(), 20);
     assert_eq!(
@@ -144,4 +150,78 @@ fn fragmenty() {
     // posun na začiatok fragmentov
     m.posun(0, Posun::KlucovyPred).unwrap();
     assert_eq!(vsetky(&mut m).len(), 20);
+}
+
+const S: i64 = 1_000_000_000;
+
+/// H110: fMP4 s `tfdt` 3600 s (prekódovanie servera od polohy, segmenty HLS) – začiatok osi z prvej vzorky, posun
+/// vráti čas prvej vzorky (nie 0), trvanie z `mehd`.
+#[test]
+fn fmp4_tfdt_od_hodiny() {
+    let tfdt = 3600 * 12_800;
+    let d = fragmentovany_od(4, 10, tfdt, None, Some(1_000));
+    let mut m = Mp4::otvor(PametovyZdroj::novy(d.clone()), Limity::default()).unwrap();
+    assert_eq!(m.zaciatok_ns(), Some(3600 * S));
+    assert_eq!(m.trvanie_ns(), Some(S), "mehd 1000 v mierke filmu 1000");
+    let p = vsetky(&mut m);
+    assert_eq!(p.len(), 20);
+    assert_eq!(p[0].pts, Some(tfdt as i64));
+    assert!(p[0].prerusenie, "určenie začiatku nezmenilo stav čítania");
+    assert_eq!(p[5].pts, Some(tfdt as i64 + 2560), "tfdt ďalšieho fragmentu");
+    assert_eq!(m.posun(3601 * S, Posun::KlucovyPred).unwrap(), 3600 * S);
+    let q = vsetky(&mut m);
+    assert_eq!(
+        q,
+        p.iter()
+            .map(|p| Paket { prerusenie: true, ..p.clone() })
+            .take(1)
+            .chain(p[1..].iter().cloned())
+            .collect::<Vec<_>>()
+    );
+    // cez rozpoznanie obsahu (prehrávač, S3): ten istý začiatok
+    let k = orchidea_media::otvor(PametovyZdroj::novy(d), Limity::default()).unwrap();
+    assert_eq!(k.zaciatok_ns(), Some(3600 * S));
+}
+
+/// H110: zoznam úprav vo fMP4 podľa ISO/IEC 14496-12 §8.6.6 – `media_time` = `tfdt` → prezentácia od 0 (os od 0);
+/// `media_time` 1024 (oneskorenie snímok B) → začiatok o 80 ms skôr ako `tfdt`.
+#[test]
+fn fmp4_zoznam_uprav() {
+    let tfdt = 3600 * 12_800u64;
+    let mut m = Mp4::otvor(
+        PametovyZdroj::novy(fragmentovany_od(2, 10, tfdt, Some(tfdt as i64), None)),
+        Limity::default(),
+    )
+    .unwrap();
+    assert_eq!(m.zaciatok_ns(), None);
+    assert_eq!(vsetky(&mut m)[0].pts, Some(0));
+    let mut m =
+        Mp4::otvor(PametovyZdroj::novy(fragmentovany_od(2, 10, tfdt, Some(1024), None)), Limity::default())
+            .unwrap();
+    assert_eq!(m.zaciatok_ns(), Some(3600 * S - 80_000_000));
+    assert_eq!(vsetky(&mut m)[0].pts, Some(tfdt as i64 - 1024));
+    // úprava za prvou vzorkou (záporný čas prezentácie) – os od 0, nie záporná
+    let m = Mp4::otvor(PametovyZdroj::novy(fragmentovany_od(2, 10, 0, Some(1024), None)), Limity::default())
+        .unwrap();
+    assert_eq!(m.zaciatok_ns(), None);
+}
+
+/// H110: živý fMP4 (HLS) – začiatok osi z prvého celého `moof` už pri otvorení; ak `moof` ešte nie je celý, `None`.
+#[test]
+fn zivy_fmp4_zaciatok_osi() {
+    use orchidea_media::zivy::ZivyZdroj;
+    let d = fragmentovany_od(3, 10, 3600 * 12_800, None, None);
+    let moof = d.windows(4).position(|w| w == b"moof").unwrap() - 4;
+    for (prijate, ocak) in [(d.len(), Some(3600 * S)), (moof + 20, None)] {
+        let z = ZivyZdroj::novy(1 << 20);
+        z.pridaj(&d[..prijate]);
+        let mut m = orchidea_media::kontajner::otvor_zivy(z.clone(), Limity::default()).unwrap();
+        assert_eq!(m.zaciatok_ns(), ocak, "prijaté {prijate} B");
+        if prijate < d.len() {
+            z.pridaj(&d[prijate..]);
+        }
+        z.ukonci();
+        let p = vsetky(&mut *m);
+        assert_eq!((p.len(), p[0].pts), (15, Some(3600 * 12_800)));
+    }
 }

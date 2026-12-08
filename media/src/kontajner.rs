@@ -134,8 +134,10 @@ pub trait Kontajner: std::fmt::Debug {
     fn trvanie_ns(&self) -> Option<i64>;
 
     /// Začiatok časovej osi média v ns: najmenší čas zobrazenia (PTS) prvých paketov stôp – prehrávač (rozhranie
-    /// libmpv, `time-pos`) ukazuje čas od neho (MPEG-TS začína spravidla inde ako na 0, napr. 1,4 s z FFmpeg).
-    /// `None` = časová os začína na 0 (súbory s časom od nuly, surové toky).
+    /// libmpv, `time-pos`) ukazuje čas od neho (MPEG-TS začína spravidla inde ako na 0, napr. 1,4 s z FFmpeg;
+    /// fragmentované MP4 podľa `tfdt` a zoznamu úprav; Matroska s prvým zhlukom inde ako na 0 – H110).
+    /// `None` = časová os začína na 0 (súbory s časom od nuly, nefragmentované MP4 podľa ISO/IEC 14496-12, surové
+    /// toky, Ogg – čas z granule a trvanie sa tam rátajú od 0).
     fn zaciatok_ns(&self) -> Option<i64> {
         None
     }

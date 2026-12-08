@@ -24,6 +24,8 @@ fn typicky_subor() {
     let mut m = otvor(d);
     assert_eq!(m.format(), FormatKontajnera::Matroska);
     assert_eq!(m.trvanie_ns(), Some(4_000_000_000));
+    // H110: prvý zhluk na 0 – os od 0
+    assert_eq!(m.zaciatok_ns(), None);
     let s = m.stopy();
     assert_eq!(s.len(), 2);
     assert_eq!((s[0].kodek.clone(), s[0].druh, s[0].cislo), (Kodek::H264, DruhStopy::Video, 1));
@@ -282,4 +284,51 @@ fn kapitoly_predvoleneho_vydania() {
         prvok(0x1043_A770, &prvok(0x45B9, &spoj(&[uint(0x45DD, 1), atom(0, Some("A"), false, &[])])));
     assert!(otvor(subor(&usporiadane)).kapitoly().is_empty());
     assert!(otvor(subor(&[])).kapitoly().is_empty());
+}
+
+/// H110: prvý zhluk s `Timestamp` 10 s (výrez, prekódovanie od polohy) – začiatok osi 10 s; pakety aj stav
+/// čítania po otvorení ako bez určenia začiatku (prerušenie, jedno čítanie); posun podľa Cues aj delením v osi
+/// od 10 s.
+#[test]
+fn prvy_zhluk_10_s() {
+    for s_cues in [true, false] {
+        let (d, ocak) = typicky_od(4, s_cues, 10_000);
+        let mut m = otvor(d);
+        assert_eq!(m.zaciatok_ns(), Some(10_000_000_000));
+        let p = vsetky(&mut m);
+        assert_eq!(p.len(), ocak.len());
+        for (a, (stopa, pts, kluc, data)) in p.iter().zip(&ocak) {
+            assert_eq!((a.stopa, a.pts, a.klucovy, &a.data), (*stopa, Some(*pts), *kluc, data));
+        }
+        assert!(p[0].prerusenie && p[1].prerusenie && !p[2].prerusenie);
+        assert_eq!(m.citac().statistika().0, 1, "začiatok z okna čítača – žiadne čítanie navyše");
+        for (ciel_ms, ocak_ms) in [(12_500i64, 12_000i64), (0, 10_000), (10_000, 10_000)] {
+            assert_eq!(
+                m.posun(ciel_ms * 1_000_000, Posun::KlucovyPred).unwrap(),
+                ocak_ms * 1_000_000,
+                "{ciel_ms}"
+            );
+            let v = vsetky(&mut m);
+            assert_eq!(v[0].pts, Some(ocak_ms));
+        }
+    }
+}
+
+/// H110: Opus s `CodecDelay` (RFC 9559 §11.2) – od 0 dá prvý rámec −6,5 ms: os od 0 (`None`), nie záporná; zhluk
+/// od 10 s → začiatok 10 s − 7 tikov.
+#[test]
+fn zaciatok_s_codec_delay() {
+    for (od, ocak) in [(0u64, None), (10_000, Some(9_993_000_000i64))] {
+        let mut d = ebml("webm");
+        d.extend(neznamy(0x18538067));
+        d.extend(info(1_000_000, 0.0));
+        d.extend(stopy(&[stopa(1, 2, "A_OPUS", &[zvuk(48000.0, 2), uint(0x56AA, 6_500_000)])]));
+        for z in 0..2u64 {
+            let bloky: Vec<_> = (0..5).map(|k| simple(1, k * 20, true, &[z as u8, k as u8])).collect();
+            d.extend(zhluk_neznamy(od + z * 100, &bloky));
+        }
+        let mut m = otvor(d);
+        assert_eq!(m.zaciatok_ns(), ocak);
+        assert_eq!(vsetky(&mut m).len(), 10);
+    }
 }
