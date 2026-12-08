@@ -7,6 +7,11 @@
 //! - Posun podľa `Cues`; bez nich delením intervalu so synchronizáciou na ID zhluku a kontrolou jeho času.
 //! - Poškodený zhluk sa preskočí – čítanie pokračuje ďalším nájdeným zhlukom a ďalšie pakety majú príznak
 //!   prerušenia. Nikdy pád, alokácie len po kontrole voči [`Limity`] a zvyšku súboru.
+//! - **Začiatok časovej osi** ([`Kontajner::zaciatok_ns`], H110): čas bloku = `Timestamp` zhluku + relatívny čas
+//!   bloku − `CodecDelay` stopy (RFC 9559 §11.2 – čas prezentácie). Norma nežiada, aby prvý zhluk začínal na 0
+//!   (výrez, prekódovanie od polohy, záznam vysielania) → pri otvorení sa prečítajú prvé bloky (najviac
+//!   [`ZACIATOK_BAJTOV`] za prvým zhlukom, kým nie je známy prvý blok každej stopy obrazu a zvuku) a začiatok =
+//!   najmenší čas ich prezentácie. Záporný čas (rámec sa dekóduje, ale neprehrá – §11.2) aj 0 = os od 0 (`None`).
 
 use crate::cas::{na_ns, z_ns, zakladna_z_ns};
 use crate::kontajner::{FormatKontajnera, Kapitola, Kontajner, Posun};
@@ -322,7 +327,13 @@ pub struct Mkv<Z> {
     fronta: VecDeque<Paket>,
     znacky: Option<Znacky>,
     kapitoly: Vec<Kapitola>,
+    /// začiatok časovej osi ([`Kontajner::zaciatok_ns`]) – prvé bloky nie od 0
+    zaciatok_ns: Option<i64>,
 }
+
+/// Koľko bajtov za prvým zhlukom najviac prečítať pri otvorení na určenie začiatku osi (v okne čítača – žiadne
+/// čítanie navyše; prvá kľúčová snímka a zvuk bývajú v prvých stovkách kB).
+const ZACIATOK_BAJTOV: u64 = 2 << 20;
 
 /// Výsledok čítania prvku zo súboru.
 enum Prvok {
@@ -351,9 +362,40 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
             fronta: VecDeque::new(),
             znacky: None,
             kapitoly: Vec::new(),
+            zaciatok_ns: None,
         };
         m.otvor_hlavicky()?;
+        m.urci_zaciatok();
         Ok(m)
+    }
+
+    /// H110: začiatok časovej osi z prvých blokov (pozri popis modulu); potom späť na prvý zhluk – stav čítania
+    /// ako po otvorení. Chyba v prvých blokoch začiatok len neurčí.
+    fn urci_zaciatok(&mut self) {
+        let od = self.p;
+        let av: Vec<bool> =
+            self.stopy.iter().map(|s| matches!(s.druh, DruhStopy::Video | DruhStopy::Zvuk)).collect();
+        let mut prve: Vec<Option<i64>> = vec![None; self.stopy.len()];
+        let mut paketov = 0;
+        while paketov < 10_000
+            && self.p <= od.saturating_add(ZACIATOK_BAJTOV)
+            && prve.iter().zip(&av).any(|(t, &av)| av && t.is_none())
+        {
+            let Ok(Some(p)) = self.dalsi_paket() else { break };
+            paketov += 1;
+            if prve[p.stopa].is_none() {
+                prve[p.stopa] = p.pts.and_then(|t| na_ns(t, self.stopy[p.stopa].zakladna));
+            }
+        }
+        self.p = od;
+        self.zhluk = None;
+        self.fronta.clear();
+        for s in &mut self.stav {
+            s.prerusenie = true;
+        }
+        let najmensi =
+            |len_av: bool| prve.iter().zip(&av).filter(|&(_, &a)| !len_av || a).filter_map(|(t, _)| *t).min();
+        self.zaciatok_ns = najmensi(true).or_else(|| najmensi(false)).filter(|&t| t > 0);
     }
 
     /// Čítač (štatistika čítaní – chladné čítanie).
@@ -1197,6 +1239,10 @@ impl<Z: ZdrojBajtov> Kontajner for Mkv<Z> {
 
     fn trvanie_ns(&self) -> Option<i64> {
         self.trvanie_ns
+    }
+
+    fn zaciatok_ns(&self) -> Option<i64> {
+        self.zaciatok_ns
     }
 
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {

@@ -222,6 +222,18 @@ pub fn fragmentovany(n: u32) -> Vec<u8> {
 
 /// Ako [`fragmentovany`], vzorky po `velkost` … `velkost + 4` B (veľký `mdat` – skúška okna živého prúdu).
 pub fn fragmentovany_s(n: u32, velkost: usize) -> Vec<u8> {
+    fragmentovany_od(n, velkost, 0, None, None)
+}
+
+/// H110: fragmentované MP4 s `tfdt` prvého fragmentu `tfdt0` (tiky 12 800 Hz), voliteľným zoznamom úprav
+/// (`media_time` v tikoch stopy, úprava 1 s v mierke filmu 1000) a `mehd` (trvanie celého filmu v mierke filmu).
+pub fn fragmentovany_od(
+    n: u32,
+    velkost: usize,
+    tfdt0: u64,
+    uprava: Option<i64>,
+    mehd: Option<u32>,
+) -> Vec<u8> {
     let ftyp = bx(b"ftyp", b"iso6\0\0\x02\0iso6cmfc");
     let prazdne = |t: &[u8; 4], extra: &[u32]| plny(t, 0, 0, &u32s(extra));
     let (zt, zz) = avc1();
@@ -245,9 +257,16 @@ pub fn fragmentovany_s(n: u32, velkost: usize) -> Vec<u8> {
         ]
         .concat(),
     );
-    let trak =
-        bx(b"trak", &[plny(b"tkhd", 0, 3, &[u32s(&[0, 0, 1, 0, 0]), vec![0; 60]].concat()), mdia].concat());
-    let mvex = bx(b"mvex", &plny(b"trex", 0, 0, &u32s(&[1, 1, 512, 0, 0x0001_0000])));
+    let edts = match uprava {
+        None => vec![],
+        Some(cas) => bx(b"edts", &plny(b"elst", 0, 0, &u32s(&[1, 1000, cas as u32, 0x10000]))),
+    };
+    let trak = bx(
+        b"trak",
+        &[plny(b"tkhd", 0, 3, &[u32s(&[0, 0, 1, 0, 0]), vec![0; 60]].concat()), edts, mdia].concat(),
+    );
+    let mehd = mehd.map(|t| plny(b"mehd", 0, 0, &u32s(&[t]))).unwrap_or_default();
+    let mvex = bx(b"mvex", &[mehd, plny(b"trex", 0, 0, &u32s(&[1, 1, 512, 0, 0x0001_0000]))].concat());
     let moov = bx(
         b"moov",
         &[plny(b"mvhd", 0, 0, &[u32s(&[0, 0, 1000, 0]), vec![0; 80]].concat()), trak, mvex].concat(),
@@ -266,7 +285,7 @@ pub fn fragmentovany_s(n: u32, velkost: usize) -> Vec<u8> {
                 b"traf",
                 &[
                     plny(b"tfhd", 0, 0x2_0000, &u32s(&[1])),
-                    plny(b"tfdt", 1, 0, &(f as u64 * 2560).to_be_bytes()),
+                    plny(b"tfdt", 1, 0, &(tfdt0 + f as u64 * 2560).to_be_bytes()),
                     trun_telo(offset),
                 ]
                 .concat(),

@@ -7,6 +7,15 @@
 //! - Zoznam úprav (`elst`): prázdna úprava posunie čas dopredu, `media_time` posunie začiatok (snímky B, oneskorenie
 //!   kodéra zvuku) – čas zobrazenia podľa ISO/IEC 14496-12, kap. 8.6.6.
 //! - Fragmentované MP4: `mvex/trex`, `moof/traf` (`tfhd`, `tfdt`, `trun`), dáta vzhľadom na `moof` alebo základ.
+//!   Trvanie z `mehd` (§8.8.2 – `mvhd` v takom súbore opisuje len vzorky v `moov`, často 0 = neznáme).
+//! - **Začiatok časovej osi** ([`Kontajner::zaciatok_ns`], H110): nefragmentovaný súbor má os prezentácie od 0
+//!   (§8.6.6 – bez zoznamu úprav je mapovanie 1 : 1 a prezentácia začína na začiatku; DTS prvej vzorky je podľa
+//!   `stts` vždy 0, prázdna úprava je len posun stopy v rámci prezentácie, `mvhd` trvanie sa ráta od 0) → `None`.
+//!   Fragmentovaný súbor a segmenty fMP4 v HLS (RFC 8216 §3.3) nesú čas v `tfdt` (`baseMediaDecodeTime`, §8.8.12)
+//!   od ľubovoľnej hodnoty (prekódovanie od 1 h, živé vysielanie) → začiatok = najskorší čas prezentácie prvých
+//!   vzoriek stôp (ako `earliest_presentation_time` v `sidx`, §8.16.3; rovnako ako MPEG-TS): `tfdt` + posun
+//!   kompozície (`trun`, aj záporný vo verzii 1) − `media_time` zoznamu úprav (+ prázdna úprava). Zoznam úprav,
+//!   ktorý mapuje `tfdt` na 0, dá os od 0 (`None`).
 //! - PCM v QuickTime (`twos`, `sowt`, `in24`, `in32`, `fl32`, `fl64`, `raw `, `lpcm`) a ISO `ipcm`/`fpcm` – vzorky jedného
 //!   kúska sa zlúčia do paketov ≈ 20 ms (nie po jednej vzorke).
 //! - **Živý prúd** ([`Mp4::otvor_zivy`], segmenty fMP4 v HLS – RFC 8216 §3.3, D5): inicializácia (`moov` s `mvex`)
@@ -343,7 +352,14 @@ pub struct Mp4<Z> {
     cakam: bool,
     /// poloha, pred ktorou sa naposledy uvoľnilo
     uvolnene: u64,
+    /// čas prezentácie prvej vzorky každej stopy (ns; z tabuliek alebo z prvých fragmentov)
+    prve_casy: Vec<Option<i64>>,
+    /// začiatok časovej osi ([`Kontajner::zaciatok_ns`]) – len fragmentovaný súbor s osou inde ako od 0
+    zaciatok_ns: Option<i64>,
 }
+
+/// Koľko `moof` najviac prečítať pri otvorení na určenie začiatku osi (stopy v samostatných fragmentoch).
+const MOOF_NA_ZACIATOK: u32 = 8;
 
 impl<Z: ZdrojBajtov> Mp4<Z> {
     pub fn otvor(zdroj: Z, limity: Limity) -> Vysledok<Mp4<Z>> {
@@ -374,6 +390,8 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             zivy,
             cakam: false,
             uvolnene: 0,
+            prve_casy: Vec::new(),
+            zaciatok_ns: None,
         };
         let mut p = 0u64;
         let mut moov = None;
@@ -420,7 +438,86 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             return Err(chyba("súbor nemá stopy"));
         }
         m.p_fragmentov = prvy_moof.unwrap_or(koniec);
+        m.urci_zaciatok();
         Ok(m)
+    }
+
+    /// H110: čas prvej vzorky každej stopy a začiatok časovej osi (pozri popis modulu). Fragmenty sa len prečítajú
+    /// (stav čítania sa nemení); chyba v nich začiatok len neurčí – otvorenie nezlyhá.
+    fn urci_zaciatok(&mut self) {
+        self.prve_casy = self
+            .stav
+            .iter()
+            .zip(&self.stopy)
+            .map(|(s, st)| {
+                (s.pocet > 0).then(|| {
+                    let dts = (s.t.dts(0).0.min(i64::MAX as u64) as i64).saturating_add(s.posun_uprav);
+                    na_ns(dts.saturating_add(s.t.cts_posun(0)), st.zakladna)
+                })?
+            })
+            .collect();
+        self.zaciatok_ns = None;
+        if !self.fragmentovane {
+            return;
+        }
+        let dts_fragmentu: Vec<u64> = self.stav.iter().map(|s| s.dts_fragmentu).collect();
+        let _ = self.prve_casy_fragmentov();
+        for (s, d) in self.stav.iter_mut().zip(dts_fragmentu) {
+            s.dts_fragmentu = d;
+        }
+        // obraz a zvuk (titulky začínajú neskôr); bez nich ktorákoľvek stopa
+        let av = |ix: usize| matches!(self.stopy[ix].druh, DruhStopy::Video | DruhStopy::Zvuk);
+        let najmensi = |len_av: bool| {
+            self.prve_casy
+                .iter()
+                .enumerate()
+                .filter(|&(ix, _)| !len_av || av(ix))
+                .filter_map(|(_, t)| *t)
+                .min()
+        };
+        // záporný začiatok (vzorky pred `media_time` úpravy sa nezobrazia) = os od 0
+        self.zaciatok_ns = najmensi(true).or_else(|| najmensi(false)).filter(|&t| t > 0);
+    }
+
+    /// Prvé vzorky stôp bez vzoriek v tabuľkách z prvých `moof` (najviac [`MOOF_NA_ZACIATOK`]; živý prúd len
+    /// z celých prijatých) – prvá vzorka stopy v poradí dekódovania, ako prvý paket stopy v MPEG-TS.
+    fn prve_casy_fragmentov(&mut self) -> Vysledok<()> {
+        let chyba_stopy = |m: &Self| {
+            m.prve_casy
+                .iter()
+                .enumerate()
+                .any(|(ix, t)| t.is_none() && matches!(m.stopy[ix].druh, DruhStopy::Video | DruhStopy::Zvuk))
+        };
+        let (mut p, mut moofov, mut boxov) = (self.p_fragmentov, 0, 0);
+        while p + 8 <= self.koniec && moofov < MOOF_NA_ZACIATOK && boxov < 1000 && chyba_stopy(self) {
+            boxov += 1;
+            let Some((typ, hlava, velkost)) = self.hlavicka_boxu(p)? else { break };
+            if &typ == b"moof" {
+                if p + velkost > self.koniec {
+                    break; // živý prúd: moof ešte nie je celý
+                }
+                moofov += 1;
+                let n = self.limity.over_prvok(velkost - hlava, self.koniec - p - hlava)?;
+                let moof = self.c.presne(p + hlava, n)?.to_vec();
+                let mut vzorky = Vec::new();
+                for b in boxy(&moof) {
+                    let (t, o) = b?;
+                    if &t == b"traf" {
+                        self.citaj_traf(o, p, &mut vzorky)?;
+                    }
+                }
+                for v in &vzorky {
+                    if self.prve_casy[v.stopa].is_none() {
+                        let dts = (v.dts.min(i64::MAX as u64) as i64)
+                            .saturating_add(self.stav[v.stopa].posun_uprav);
+                        self.prve_casy[v.stopa] =
+                            na_ns(dts.saturating_add(v.posun), self.stopy[v.stopa].zakladna);
+                    }
+                }
+            }
+            p = p.saturating_add(velkost);
+        }
+        Ok(())
     }
 
     /// Čítač (štatistika čítaní – chladné čítanie).
@@ -495,6 +592,8 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
 
     fn citaj_moov(&mut self, moov: &[u8]) -> Vysledok<()> {
         let mut casova_mierka_filmu = 0u32;
+        let mut trvanie_filmu = u64::MAX;
+        let mut trvanie_fragmentov: Option<u64> = None;
         let mut trex = Vec::new();
         for b in boxy(moov) {
             let (t, o) = b?;
@@ -510,10 +609,7 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
                         (c.u32()?, c.u32()? as u64)
                     };
                     casova_mierka_filmu = mierka;
-                    if mierka > 0 && trvanie != u64::MAX && trvanie != u32::MAX as u64 {
-                        self.trvanie_ns = zakladna_z_frekvencie(mierka as u64)
-                            .and_then(|z| na_ns(i64::try_from(trvanie).ok()?, z));
-                    }
+                    trvanie_filmu = trvanie;
                 }
                 // značky iTunes/QuickTime (`udta/meta/ilst`) – chyba v nich nevadí
                 b"udta" => {
@@ -523,6 +619,11 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
                     self.fragmentovane = true;
                     for b in boxy(o) {
                         let (t, o) = b?;
+                        if &t == b"mehd" {
+                            let mut c = C { d: o, p: 0 };
+                            let (v, _) = c.plny()?;
+                            trvanie_fragmentov = Some(if v == 1 { c.u64()? } else { c.u32()? as u64 });
+                        }
                         if &t == b"trex" {
                             let mut c = C { d: o, p: 0 };
                             c.plny()?;
@@ -537,6 +638,17 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
                 }
                 _ => {}
             }
+        }
+        // trvanie: `mvhd` (všetky jednotky = neznáme); fragmentovaný súbor – `mehd` (celý film aj s fragmentmi),
+        // `mvhd` 0 tam znamená len „v `moov` nie sú vzorky“ (ISO/IEC 14496-12 §8.2.2, §8.8.2) = neznáme
+        let trvanie = match trvanie_fragmentov {
+            Some(t) if self.fragmentovane => t,
+            _ if self.fragmentovane && trvanie_filmu == 0 => u64::MAX,
+            _ => trvanie_filmu,
+        };
+        if casova_mierka_filmu > 0 && trvanie != u64::MAX && trvanie != u32::MAX as u64 {
+            self.trvanie_ns = zakladna_z_frekvencie(casova_mierka_filmu as u64)
+                .and_then(|z| na_ns(i64::try_from(trvanie).ok()?, z));
         }
         for b in boxy(moov) {
             let (t, o) = b?;
@@ -1171,6 +1283,10 @@ impl<Z: ZdrojBajtov> Kontajner for Mp4<Z> {
         if self.zivy { None } else { self.trvanie_ns }
     }
 
+    fn zaciatok_ns(&self) -> Option<i64> {
+        self.zaciatok_ns
+    }
+
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
         // 1. vzorky z tabuliek: stopa, ktorej ďalšia vzorka je v súbore najskôr
         loop {
@@ -1280,8 +1396,10 @@ impl<Z: ZdrojBajtov> Kontajner for Mp4<Z> {
         let ciel = ciel_ns.saturating_sub(predbeh);
         let ref_ix = self.stopy.iter().position(|s| s.druh == DruhStopy::Video).unwrap_or(0);
         self.fronta.clear();
-        // fragmentované bez vzoriek v tabuľkách: od začiatku fragmentov (index fragmentov – neskôr sidx/mfra)
+        // fragmentované bez vzoriek v tabuľkách: od začiatku fragmentov (index fragmentov – neskôr sidx/mfra);
+        // čas = prvá vzorka referenčnej stopy (os od `tfdt`, nie 0)
         if self.stav.iter().all(|s| s.pocet == 0) {
+            let cas = self.prve_casy.get(ref_ix).copied().flatten().or(self.zaciatok_ns).unwrap_or(0);
             for s in &mut self.stav {
                 s.prerusenie = true;
                 s.dts_fragmentu = 0;
@@ -1294,7 +1412,7 @@ impl<Z: ZdrojBajtov> Kontajner for Mp4<Z> {
                 }
                 self.p_fragmentov += v;
             }
-            return Ok(0);
+            return Ok(cas);
         }
         // čas kľúčovej vzorky referenčnej stopy
         let s = &self.stav[ref_ix];

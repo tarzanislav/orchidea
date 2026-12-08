@@ -192,6 +192,11 @@ pub fn segment(obsah: &[u8]) -> Vec<u8> {
 pub type Ocakavany = (usize, i64, bool, Vec<u8>);
 
 pub fn typicky(n: u64, s_cues: bool) -> (Vec<u8>, Vec<Ocakavany>) {
+    typicky_od(n, s_cues, 0)
+}
+
+/// H110: ako [`typicky`], prvý zhluk má `Timestamp` `od_ms` (výrez, prekódovanie od polohy).
+pub fn typicky_od(n: u64, s_cues: bool, od_ms: u64) -> (Vec<u8>, Vec<Ocakavany>) {
     let avcc = vec![1u8, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 4, 0x67, 0x64, 0, 0x28, 1, 0, 3, 0x68, 0xEE, 0x3C];
     let hlavicka = spoj(&[
         info(1_000_000, n as f64 * 1000.0),
@@ -214,14 +219,14 @@ pub fn typicky(n: u64, s_cues: bool) -> (Vec<u8>, Vec<Ocakavany>) {
         for k in 0..25i64 {
             let v: Vec<u8> = vec![(z * 25 + k as u64) as u8; 10 + k as usize];
             bloky.push(simple(1, (k * 40) as i16, k == 0, &v));
-            ocakavane.push((0usize, z as i64 * 1000 + k * 40, k == 0, v));
+            ocakavane.push((0usize, (od_ms + z * 1000) as i64 + k * 40, k == 0, v));
             for a in 0..2i64 {
                 let d: Vec<u8> = vec![0xF0 | a as u8, k as u8, z as u8];
                 bloky.push(simple(2, (k * 40 + a * 20) as i16, true, &d));
-                ocakavane.push((1usize, z as i64 * 1000 + k * 40 + a * 20, true, d));
+                ocakavane.push((1usize, (od_ms + z * 1000) as i64 + k * 40 + a * 20, true, d));
             }
         }
-        let zh = zhluk(z * 1000, &bloky);
+        let zh = zhluk(od_ms + z * 1000, &bloky);
         polohy.push(poloha);
         poloha += zh.len() as u64;
         zhluky.push(zh);
@@ -229,7 +234,7 @@ pub fn typicky(n: u64, s_cues: bool) -> (Vec<u8>, Vec<Ocakavany>) {
     let mut obsah = hlavicka;
     obsah.extend(spoj(&zhluky));
     if s_cues {
-        let body: Vec<_> = polohy.iter().enumerate().map(|(i, &p)| (i as u64 * 1000, 1, p)).collect();
+        let body: Vec<_> = polohy.iter().enumerate().map(|(i, &p)| (od_ms + i as u64 * 1000, 1, p)).collect();
         obsah.extend(cues(&body));
     }
     (spoj(&[ebml("matroska"), segment(&obsah)]), ocakavane)
