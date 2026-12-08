@@ -2689,7 +2689,7 @@ const NAJVIAC_CASTI_UDAJOV: usize = 8;
 /// H120 (bod 23): prvá číslica čísla stanice – do záznamu, odkiaľ prišla (pri ďalšej skúške je vidieť, či číslice
 /// ovládača TV cez CEC a ovládača X96 prichádzajú).
 fn hlas_prvu_cislicu(r: &crate::iptv::RelaciaIptv, z_klavesu: bool) {
-    if !r.pise_cislo() && !r.pise_text() {
+    if !r.pise_cislo() && r.cislica_je_stanica() {
         println!(
             "TV IPTV: číslo stanice – prvá číslica ({})",
             if z_klavesu { "ovládač IR / klávesnica" } else { "ovládač TV (CEC)" }

@@ -3228,9 +3228,14 @@ impl RelaciaIptv {
         }
     }
 
-    /// H120 (bod 23): píše sa číslo stanice (alebo je na obrazovke hlásenie „nie je v zozname“)?
+    /// H120 (bod 23): píše sa číslo stanice?
     pub fn pise_cislo(&self) -> bool {
         self.cislo.is_some()
+    }
+
+    /// H120: číslica z ovládača je teraz číslo stanice (zoznam staníc bez písania textu a bez Filmov a Seriálov)?
+    pub fn cislica_je_stanica(&self) -> bool {
+        matches!(&self.obrazovka, ObrazovkaIptv::Stanice(z) if !z.pise_text() && z.vod().is_none())
     }
 
     /// H120 (bod 23): OK počas písania čísla – stanica s týmto číslom hneď (nečaká sa na pauzu).
