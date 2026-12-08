@@ -56,10 +56,15 @@ pub const NAJVIAC_ZLYCH_KODOV: u32 = 5;
 pub const NAJVIAC_HLAVICKA: usize = 8 << 10;
 /// Najdlhšie telo žiadosti (JSON so zmenami).
 pub const NAJVIAC_TELO: usize = 16 << 10;
-/// Najdlhšie čakanie na pomalé spojenie (čítanie aj zápis).
+/// Najdlhšie čakanie na pomalé spojenie: **celá žiadosť** (hlavička aj telo spolu – H92, proti „slowloris“: predtým
+/// platila lehota pre každé čítanie zvlášť, 1 bajt za 9 s držal jediné vlákno servera hodiny) a zápis odpovede.
 pub const LEHOTA_SPOJENIA: Duration = Duration::from_secs(10);
 /// Hlavička s kódom.
 pub const HLAVICKA_KODU: &str = "x-orchidea-kod";
+/// H92: odpoveď objavenia najviac toľkokrát dlhšia ako otázka (proti zosilneniu – UDP amplification).
+pub const NASOBOK_OBJAVENIA: usize = 8;
+/// H92: najviac odpovedí objavenia za sekundu (všetkým spolu).
+pub const NAJVIAC_OBJAVENI_ZA_S: u32 = 8;
 
 // ---------------------------------------------------------------------------------------------------------------
 // súbor API-TOKENY.TXT na 1. oddiele karty
@@ -87,11 +92,18 @@ fn je_odobrat(h: &str) -> bool {
     matches!(h.trim().to_lowercase().as_str(), "odobrat" | "odobrať" | "odebrat" | "remove")
 }
 
+/// Riadky súboru: koniec riadka CRLF (Windows), LF aj samotné CR (H92 – starý Mac, niektoré editory; predtým bol
+/// celý súbor jeden riadok a hodnota prvého kľúča by obsahovala ďalšie riadky).
+fn riadky_suboru(t: &str) -> impl Iterator<Item = &str> {
+    t.split(['\r', '\n'])
+}
+
 /// **Súbor tokenov → zmeny.** Riadky `kľúč=hodnota` (veľkosť písmen kľúča nehrá rolu, BOM, `#` komentár); prázdna
-/// hodnota = bez zmeny, `odobrat` = odobrať. Služba potrebuje adresu aj token. Chyba je pevný text bez obsahu.
+/// hodnota = bez zmeny, `odobrat` = odobrať; kľúč viackrát = platí posledný. Služba potrebuje adresu aj token.
+/// Chyba je pevný text bez obsahu.
 pub fn rozober_subor(t: &str) -> Result<Vec<Zmena>, &'static str> {
     let mut hodnoty: Vec<(String, String)> = Vec::new();
-    for r in t.lines() {
+    for r in riadky_suboru(t) {
         let r = r.trim().trim_start_matches('\u{feff}').trim();
         if r.is_empty() || r.starts_with('#') {
             continue;
@@ -124,7 +136,7 @@ pub fn rozober_subor(t: &str) -> Result<Vec<Zmena>, &'static str> {
 /// uloženie (rovnako ako zo stránky).
 pub fn dalsie_zo_suboru(t: &str) -> ZiadostApi {
     let mut z = ZiadostApi::default();
-    for r in t.lines() {
+    for r in riadky_suboru(t) {
         let r = r.trim().trim_start_matches('\u{feff}').trim();
         let Some((k, h)) = r.split_once('=').filter(|_| !r.starts_with('#')) else { continue };
         let k = k.trim().to_lowercase();
@@ -196,17 +208,50 @@ fn text_po_prenose(datum: Option<&str>, chyba: Option<&str>) -> String {
     format!("{poznamka}{}", vzor_suboru())
 }
 
+/// H92: najviac toľko bajtov starého súboru sa prepíše na mieste (väčší súbor nie je súbor tokenov napísaný
+/// človekom – zvyšok sa len odstrihne).
+const NAJVIAC_PREPIS: u64 = 16 << 20;
+
 /// Prepíše súbor **na mieste** (tie isté zhluky FAT – starý obsah sa prepíše, nezostane v uvoľnených zhlukoch):
-/// nový text doplnený medzerami na pôvodnú dĺžku, `fsync`.
+/// nový text, zvyšok starej dĺžky medzerami, `fsync`, potom skrátenie na nový text a `fsync`.
+///
+/// **Zámerne nie dočasný súbor + premenovanie** (H92, revízia): na FAT by premenovanie uvoľnilo staré zhluky
+/// s tokenmi a heslami nedotknuté (obnoviteľné bežným nástrojom na obnovu zmazaných súborov). Výpadok prúdu počas
+/// prepisu nechá začiatok nového textu a koniec starého – pri ďalšom štarte sa zvyšné hodnoty prenesú znova (uloženie
+/// je rovnaké) a súbor sa prepíše; iný súbor sa nepoškodí.
+///
+/// H92: medzery sa píšu po kúskoch – predtým sa celý súbor doplnil v pamäti (`resize` na pôvodnú dĺžku), takže
+/// obrovský `API-TOKENY.TXT` (stovky MB) by pri každom štarte procesu TV minul pamäť; a bez skrátenia by ostal
+/// priveľký (nikdy by sa neprečítal a pri každom štarte by sa prepisoval znova).
 fn prepis_na_mieste(p: &Path, novy: &str) -> io::Result<()> {
-    let stara = std::fs::metadata(p)?.len() as usize;
-    let mut b = novy.as_bytes().to_vec();
-    if b.len() < stara {
-        b.resize(stara, b' ');
+    let stara = std::fs::symlink_metadata(p)?.len();
+    let mut f = otvor_na_prepis(p)?;
+    f.write_all(novy.as_bytes())?;
+    let medzery = [b' '; 4096];
+    let mut zostava = stara.min(NAJVIAC_PREPIS).saturating_sub(novy.len() as u64);
+    while zostava > 0 {
+        let k = zostava.min(medzery.len() as u64) as usize;
+        f.write_all(&medzery[..k])?;
+        zostava -= k as u64;
     }
-    let mut f = std::fs::OpenOptions::new().write(true).open(p)?;
-    f.write_all(&b)?;
+    f.sync_all()?;
+    f.set_len(novy.len() as u64)?;
     f.sync_all()
+}
+
+/// Otvorí súbor na zápis; H92: súbor s atribútom „len na čítanie“ (FAT – vlastník ho mohol nastaviť vo Windows)
+/// dostane právo zápisu a otvorí sa znova – inak by tokeny a heslá ostali na karte čitateľné.
+fn otvor_na_prepis(p: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::OpenOptions::new().write(true).open(p) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            let mut pr = std::fs::symlink_metadata(p)?.permissions();
+            pr.set_mode(pr.mode() | 0o200);
+            std::fs::set_permissions(p, pr)?;
+            std::fs::OpenOptions::new().write(true).open(p)
+        }
+        r => r,
+    }
 }
 
 /// Dátum „7. 12. 2026“ z času zo siete (miestny čas ČR/SR).
@@ -245,21 +290,35 @@ pub fn prenes_zo_suboru_s(
         Err(e) => return vec![format!("1. oddiel karty sa nedá pripojiť ({:?})", e.kind())],
     };
     let d = o.priecinok();
-    let p = [SUBOR_TOKENOV, SUBOR_TOKENOV_WINDOWS].iter().map(|n| d.join(n)).find(|p| p.is_file());
-    let Some(p) = p else {
-        let r =
-            std::fs::OpenOptions::new().write(true).create_new(true).open(d.join(SUBOR_TOKENOV)).and_then(
-                |mut f| {
+    // H92: aj odkaz (symlink) či priečinok s týmto menom sa nájde – nečíta sa ani neprepisuje (prepis cez odkaz by
+    // zapísal do cudzieho súboru; na FAT odkazy nie sú, na inom súborovom systéme áno)
+    let p = [SUBOR_TOKENOV, SUBOR_TOKENOV_WINDOWS]
+        .iter()
+        .map(|n| d.join(n))
+        .find_map(|p| std::fs::symlink_metadata(&p).ok().map(|m| (p, m.file_type().is_file())));
+    let p = match p {
+        Some((p, true)) => p,
+        Some((_, false)) => {
+            return vec![format!("{SUBOR_TOKENOV} nie je obyčajný súbor – nečíta sa ani neprepisuje")];
+        }
+        None => {
+            use std::os::unix::fs::OpenOptionsExt;
+            let r = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(d.join(SUBOR_TOKENOV))
+                .and_then(|mut f| {
                     f.write_all(vzor_suboru().as_bytes())?;
                     f.sync_all()
-                },
-            );
-        return vec![match r {
-            Ok(()) => format!("vzor súboru {SUBOR_TOKENOV} zapísaný na 1. oddiel karty"),
-            Err(e) => format!("vzor súboru {SUBOR_TOKENOV} sa nedá zapísať ({:?})", e.kind()),
-        }];
+                });
+            return vec![match r {
+                Ok(()) => format!("vzor súboru {SUBOR_TOKENOV} zapísaný na 1. oddiel karty"),
+                Err(e) => format!("vzor súboru {SUBOR_TOKENOV} sa nedá zapísať ({:?})", e.kind()),
+            }];
+        }
     };
-    let text = match std::fs::metadata(&p) {
+    let text = match std::fs::symlink_metadata(&p) {
         Ok(md) if md.len() > NAJVIAC_SUBOR => Err("súbor je priveľký"),
         Ok(_) => std::fs::read(&p)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -847,18 +906,25 @@ impl Kod {
         teraz >= self.plati_do
     }
 
-    /// Porovnanie v stálom čase (medzery a pomlčky v zadanom sa ignorujú).
+    /// Porovnanie v stálom čase (medzery a pomlčky v zadanom sa ignorujú; dĺžka – 6 – nie je tajná). H92:
+    /// `black_box` – prekladač nesmie porovnanie skrátiť pri prvom rozdielnom znaku.
     fn sedi(&self, zadany: &str) -> bool {
         let z: Vec<u8> = zadany.bytes().filter(|b| b.is_ascii_digit()).collect();
         let k = self.text.as_bytes();
         if z.len() != k.len() {
             return false;
         }
-        z.iter().zip(k).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
+        let mut rozdiel = 0u8;
+        for (x, y) in z.iter().zip(k) {
+            rozdiel = std::hint::black_box(rozdiel | (x ^ y));
+        }
+        rozdiel == 0
     }
 }
 
 /// Adresa z domácej siete: súkromná IPv4 (RFC 1918), link-local, loopback; IPv6 link-local, ULA, loopback.
+/// (Verejné adresy, zdieľaný priestor poskytovateľa 100.64/10 ani dokumentačné nie.) Loopback pre server rozhodne
+/// [`klient_povoleny`].
 pub fn je_lan(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => a.is_private() || a.is_link_local() || a.is_loopback(),
@@ -872,16 +938,63 @@ pub fn je_lan(ip: IpAddr) -> bool {
     }
 }
 
-/// Meno hostiteľa v žiadosti: adresa IP (aj `[v6]`) alebo meno `.local`/`localhost` – iné meno (DNS rebinding) nie.
-fn hostitel_povoleny(host: &str) -> bool {
-    let h = host.trim();
-    let bez_portu = if let Some(z) = h.strip_prefix('[') {
-        return z.split_once(']').is_some_and(|(a, _)| a.parse::<std::net::Ipv6Addr>().is_ok());
-    } else {
-        h.rsplit_once(':').map_or(h, |(a, p)| if p.bytes().all(|b| b.is_ascii_digit()) { a } else { h })
+/// Adresa je loopback (127.0.0.0/8, `::1`, aj `::ffff:127.x.x.x`).
+fn je_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => a.is_loopback(),
+        IpAddr::V6(a) => a.is_loopback() || a.to_ipv4_mapped().is_some_and(|v| v.is_loopback()),
+    }
+}
+
+/// **H92: klient servera** (spojenie HTTP aj otázka objavenia): domáca sieť ([`je_lan`]); loopback len keď ho
+/// nastavenie dovolí (skúšky) – na krabičke nie je prehliadač a cez loopback by sa dalo ísť len z krabičky samej
+/// (napr. adresa podstrčená klientovi IPTV alebo doplnkov).
+fn klient_povoleny(ip: IpAddr, loopback: bool) -> bool {
+    if je_loopback(ip) { loopback } else { je_lan(ip) }
+}
+
+/// Meno hostiteľa v hlavičke `Host` (RFC 9110 §7.2, RFC 3986 §3.2.2): adresa IPv4, `[IPv6]` alebo meno `.local`
+/// (mDNS) – iné meno nie (**DNS rebinding**: cudzia stránka, ktorej meno sa prepne na adresu krabičky, pošle svoje
+/// meno). H92: adresa musí byť tá, na ktorú spojenie prišlo (`lokalna`, ak je známa), port len číslice,
+/// za `]` len port, `localhost` len so skúšobným loopback.
+fn hostitel_povoleny(host: &str, lokalna: Option<IpAddr>, loopback: bool) -> bool {
+    let port_ok = |p: &str| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+    let ip_ok = |ip: IpAddr| lokalna.is_none_or(|l| l == ip);
+    if let Some(z) = host.strip_prefix('[') {
+        let Some((a, zvysok)) = z.split_once(']') else { return false };
+        let port = zvysok.is_empty() || zvysok.strip_prefix(':').is_some_and(port_ok);
+        return port && a.parse::<std::net::Ipv6Addr>().is_ok_and(|a| ip_ok(IpAddr::V6(a)));
+    }
+    let meno = match host.rsplit_once(':') {
+        Some((a, p)) if port_ok(p) => a,
+        Some(_) => return false,
+        None => host,
     };
-    let m = bez_portu.to_ascii_lowercase();
-    m.parse::<Ipv4Addr>().is_ok() || m == "localhost" || (m.ends_with(".local") && m.len() > 6)
+    if let Ok(a) = meno.parse::<Ipv4Addr>() {
+        return ip_ok(IpAddr::V4(a));
+    }
+    let m = meno.to_ascii_lowercase();
+    let dns =
+        m.split('.').all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    (m == "localhost" && loopback) || (dns && m.len() > 6 && m.ends_with(".local"))
+}
+
+/// **H92: žiadosť z vlastnej stránky alebo aplikácie, nie z cudzej stránky v prehliadači** (CSRF, RFC 6454
+/// §7, Fetch Metadata): `Origin` chýba (aplikácia, `GET` vlastnej stránky) alebo je presne `http://<Host>`
+/// (`null` nie); `Sec-Fetch-Site` chýba, `same-origin` alebo `none`. Cudzia stránka kód poslať nevie (vlastná
+/// hlavička = predbežná otázka CORS, ktorú server nepovolí), toto je druhá poistka – zlý pokus sa ani nezapočíta.
+fn povod_povoleny(z: &Ziadost) -> bool {
+    let bez_80 = |t: &str| t.strip_suffix(":80").unwrap_or(t).to_ascii_lowercase();
+    let povod = match (z.povod.as_deref(), z.host.as_deref()) {
+        (None, _) => true,
+        (Some(o), Some(h)) => o.strip_prefix("http://").is_some_and(|o| bez_80(o) == bez_80(h)),
+        (Some(_), None) => false,
+    };
+    let stranka = z
+        .fetch_site
+        .as_deref()
+        .is_none_or(|s| s.eq_ignore_ascii_case("same-origin") || s.eq_ignore_ascii_case("none"));
+    povod && stranka
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -915,6 +1028,25 @@ pub struct NastavenieServera {
     /// meno krabičky (objavenie, stránka)
     pub meno: String,
     pub jazyk: Jazyk,
+    /// H92: lehota na celú žiadosť (prevádzka [`LEHOTA_SPOJENIA`]; skúšky kratšia)
+    pub lehota: Duration,
+    /// H92: klienti z loopback (127.0.0.0/8, `::1`) – len skúšky ([`klient_povoleny`])
+    pub loopback: bool,
+}
+
+impl NastavenieServera {
+    /// Nastavenie v prevádzke: porty [`PORTY_HTTP`], objavenie [`PORT_OBJAVENIA`], lehota [`LEHOTA_SPOJENIA`],
+    /// bez loopback.
+    pub fn prevadzka(meno: String, jazyk: Jazyk) -> NastavenieServera {
+        NastavenieServera {
+            porty: PORTY_HTTP.to_vec(),
+            port_objavenia: Some(PORT_OBJAVENIA),
+            meno,
+            jazyk,
+            lehota: LEHOTA_SPOJENIA,
+            loopback: false,
+        }
+    }
 }
 
 /// Bežiaci server – pri zániku sa vypne.
@@ -980,10 +1112,13 @@ impl Drop for ServerNastaveni {
 /// Stav obsluhy (vlákno servera).
 struct Obsluha {
     kod: Kod,
+    /// nesprávne kódy spolu – zo všetkých spojení a adries (jeden kód = najviac [`NAJVIAC_ZLYCH_KODOV`] pokusov)
     zlych: u32,
     nastavenia: Box<dyn Nastavenia>,
     ns: NastavenieServera,
     posli: Box<dyn Fn(UdalostServera) + Send>,
+    /// H92: server vypnutý hostiteľom (obrazovka zavretá, nový kód) – žiadosť rozčítaná pred vypnutím už neprejde
+    stop: Arc<AtomicBool>,
 }
 
 /// Odpoveď HTTP.
@@ -1014,12 +1149,15 @@ fn dovod(stav: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         410 => "Gone",
+        411 => "Length Required",
         413 => "Content Too Large",
         421 => "Misdirected Request",
         422 => "Unprocessable Content",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
+        505 => "HTTP Version Not Supported",
         _ => "Error",
     }
 }
@@ -1040,74 +1178,166 @@ fn posli_odpoved(s: &mut TcpStream, o: &Odpoved) {
     let _ = s.flush();
 }
 
-/// Žiadosť HTTP (len to, čo server potrebuje).
-#[derive(Debug, Default)]
+/// Žiadosť HTTP (len to, čo server potrebuje). `Debug` bez kódu.
+#[derive(Default)]
 struct Ziadost {
     metoda: String,
     cesta: String,
     host: Option<String>,
     kod: Option<String>,
-    dlzka: Option<usize>,
+    /// H92: `Origin` a `Sec-Fetch-Site` (žiadosť z cudzej stránky – [`povod_povoleny`])
+    povod: Option<String>,
+    fetch_site: Option<String>,
+    dlzka: Option<u64>,
     /// bajty tela, ktoré prišli s hlavičkou
     zaciatok_tela: Vec<u8>,
 }
 
-/// Prečíta hlavičku žiadosti (najviac [`NAJVIAC_HLAVICKA`]); chyba = stav HTTP.
+impl std::fmt::Debug for Ziadost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Ziadost({} {}, kód {}, dĺžka {:?})",
+            self.metoda,
+            self.cesta,
+            self.kod.is_some(),
+            self.dlzka
+        )
+    }
+}
+
+/// Chyba čítania → stav HTTP: vypršaná lehota 408, inak 400.
+fn stav_chyby_citania(e: &io::Error) -> u16 {
+    if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) { 408 } else { 400 }
+}
+
+/// Prečíta hlavičku žiadosti (najviac [`NAJVIAC_HLAVICKA`]); chyba = stav HTTP. H92: koniec hlavičky sa hľadá len
+/// v nových bajtoch (predtým vždy v celej – pri 1 bajte naraz kvadraticky veľa práce).
 fn citaj_hlavicku(s: &mut impl Read) -> Result<Ziadost, u16> {
     let mut b = Vec::with_capacity(1024);
     let mut kus = [0u8; 1024];
     let koniec = loop {
-        if let Some(i) = b.windows(4).position(|w| w == b"\r\n\r\n") {
-            break i;
+        let n = match s.read(&mut kus) {
+            Ok(0) => return Err(400),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(stav_chyby_citania(&e)),
+        };
+        let od = b.len().saturating_sub(3);
+        b.extend_from_slice(&kus[..n]);
+        if let Some(i) = b[od..].windows(4).position(|w| w == b"\r\n\r\n") {
+            break od + i;
         }
         if b.len() > NAJVIAC_HLAVICKA {
             return Err(431);
         }
-        let n = s.read(&mut kus).map_err(|_| 400u16)?;
-        if n == 0 {
-            return Err(400);
-        }
-        b.extend_from_slice(&kus[..n]);
     };
     if koniec > NAJVIAC_HLAVICKA {
         return Err(431);
     }
-    let hlavicka = std::str::from_utf8(&b[..koniec]).map_err(|_| 400u16)?;
-    let mut riadky = hlavicka.split("\r\n");
-    let mut prvy = riadky.next().unwrap_or("").split(' ');
-    let (metoda, cesta, verzia) =
-        (prvy.next().unwrap_or(""), prvy.next().unwrap_or(""), prvy.next().unwrap_or(""));
-    if metoda.is_empty() || !cesta.starts_with('/') || !verzia.starts_with("HTTP/1.") {
-        return Err(400);
-    }
-    let mut z = Ziadost { metoda: metoda.into(), cesta: cesta.into(), ..Ziadost::default() };
-    for r in riadky {
-        let Some((k, v)) = r.split_once(':') else { return Err(400) };
-        let v = v.trim();
-        match k.trim().to_ascii_lowercase().as_str() {
-            "host" => z.host = Some(v.into()),
-            HLAVICKA_KODU => z.kod = Some(v.into()),
-            "content-length" => z.dlzka = Some(v.parse().map_err(|_| 400u16)?),
-            "transfer-encoding" => return Err(400),
-            _ => {}
-        }
-    }
+    let mut z = rozober_hlavicku(&b[..koniec])?;
     z.zaciatok_tela = b[koniec + 4..].to_vec();
     Ok(z)
 }
 
-/// Dočíta telo (najviac [`NAJVIAC_TELO`]).
+/// `tchar` (RFC 9110 §5.6.2) – znak mena metódy a poľa hlavičky.
+fn je_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+/// `token` (RFC 9110 §5.6.2).
+fn je_token(t: &str) -> bool {
+    !t.is_empty() && t.bytes().all(je_tchar)
+}
+
+/// **H92: rozbor hlavičky podľa RFC 9112 prísne** (server bez proxy, jedna žiadosť na spojenie – aj tak bez
+/// dvojznačností, ktoré inde vedú k „request smuggling“): riadok žiadosti presne `metóda SP cieľ SP HTTP/1.x`;
+/// meno poľa len `token` – **medzera pred dvojbodkou** (§5.1) aj **pokračovací riadok obs-fold** (§5.2) = 400;
+/// v hodnote žiadne riadiace znaky (CR, LF, NUL – RFC 9110 §5.5); `Host` práve raz (§3.2); `Content-Length` práve
+/// raz a len číslice (§6.3 – „+5“, „5, 5“ či dvakrát = 400); `Transfer-Encoding` (aj `chunked`) = 400 – telo len
+/// s `Content-Length`; kód, `Origin` a `Sec-Fetch-Site` najviac raz.
+fn rozober_hlavicku(h: &[u8]) -> Result<Ziadost, u16> {
+    let h = std::str::from_utf8(h).map_err(|_| 400u16)?;
+    let mut riadky = h.split("\r\n");
+    let prvy: Vec<&str> = riadky.next().unwrap_or("").split(' ').collect();
+    let &[metoda, cesta, verzia] = prvy.as_slice() else { return Err(400) };
+    if !je_token(metoda) || !cesta.starts_with('/') || !cesta.bytes().all(|b| (0x21..0x7F).contains(&b)) {
+        return Err(400);
+    }
+    match verzia {
+        "HTTP/1.1" | "HTTP/1.0" => {}
+        v if v.starts_with("HTTP/") && v.len() == 8 => return Err(505),
+        _ => return Err(400),
+    }
+    let mut z = Ziadost { metoda: metoda.into(), cesta: cesta.into(), ..Ziadost::default() };
+    let mut host = false;
+    for r in riadky {
+        let Some((k, v)) = r.split_once(':') else { return Err(400) };
+        if !je_token(k) || !v.bytes().all(|b| b == b'\t' || (b' '..0x7F).contains(&b) || b >= 0x80) {
+            return Err(400);
+        }
+        let v = v.trim_matches([' ', '\t']);
+        let pole = match k.to_ascii_lowercase().as_str() {
+            "host" => {
+                host = true;
+                &mut z.host
+            }
+            HLAVICKA_KODU => &mut z.kod,
+            "origin" => &mut z.povod,
+            "sec-fetch-site" => &mut z.fetch_site,
+            "content-length" => {
+                if z.dlzka.is_some() || v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(400);
+                }
+                // len číslice: priveľké číslo (aj mimo u64) = priveľké telo
+                z.dlzka = Some(v.parse().unwrap_or(u64::MAX));
+                continue;
+            }
+            "transfer-encoding" => return Err(400),
+            _ => continue,
+        };
+        if pole.replace(v.to_string()).is_some() {
+            return Err(400);
+        }
+    }
+    if !host && verzia == "HTTP/1.1" {
+        return Err(400);
+    }
+    Ok(z)
+}
+
+/// Dočíta telo (najviac [`NAJVIAC_TELO`]); bez `Content-Length` 411.
 fn citaj_telo(s: &mut impl Read, z: &Ziadost) -> Result<Vec<u8>, u16> {
-    let n = z.dlzka.ok_or(400u16)?;
-    if n > NAJVIAC_TELO {
+    let n = z.dlzka.ok_or(411u16)?;
+    if n > NAJVIAC_TELO as u64 {
         return Err(413);
     }
+    let n = n as usize;
     let mut b = z.zaciatok_tela.clone();
     b.truncate(n);
     let mut kus = vec![0u8; n - b.len()];
-    s.read_exact(&mut kus).map_err(|_| 400u16)?;
+    s.read_exact(&mut kus).map_err(|e| stav_chyby_citania(&e))?;
     b.extend_from_slice(&kus);
     Ok(b)
+}
+
+/// **H92: čítanie so spoločnou lehotou pre celú žiadosť** – každé čítanie čaká najviac do konca lehoty (pomalé
+/// spojenie po bajtoch ju nepredĺži).
+struct SLehotou<'a> {
+    s: &'a TcpStream,
+    koniec: Instant,
+}
+
+impl Read for SLehotou<'_> {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let zostava = self.koniec.saturating_duration_since(Instant::now());
+        if zostava.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.s.set_read_timeout(Some(zostava))?;
+        let mut s = self.s;
+        s.read(b)
+    }
 }
 
 /// Čo po obslúžení spojenia.
@@ -1120,13 +1350,17 @@ enum Potom {
 impl Obsluha {
     /// Platný kód? Inak odpoveď a či skončiť.
     fn over_kod(&mut self, z: &Ziadost) -> Result<(), (Odpoved, Potom)> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Err((Odpoved::chyba(410, "vypnute"), Potom::Koniec));
+        }
         if self.kod.vyprsal(Instant::now()) {
             (self.posli)(UdalostServera::Vyprsal);
             return Err((Odpoved::chyba(410, "vyprsal"), Potom::Koniec));
         }
         match z.kod.as_deref() {
             Some(k) if self.kod.sedi(k) => Ok(()),
-            Some(_) => {
+            // H92: hodnota bez číslic (prázdne pole na stránke) nie je pokus – nič neskúša, len by minula pokusy
+            Some(k) if k.bytes().any(|b| b.is_ascii_digit()) => {
                 self.zlych += 1;
                 if self.zlych >= NAJVIAC_ZLYCH_KODOV {
                     (self.posli)(UdalostServera::Zablokovane);
@@ -1141,7 +1375,7 @@ impl Obsluha {
                 ]);
                 Err((Odpoved::json(401, j), Potom::Dalej))
             }
-            None => Err((Odpoved::chyba(401, "kod"), Potom::Dalej)),
+            _ => Err((Odpoved::chyba(401, "kod"), Potom::Dalej)),
         }
     }
 
@@ -1210,21 +1444,29 @@ impl Obsluha {
         ])
     }
 
-    /// Obslúži jedno spojenie.
-    fn obsluz(&mut self, s: &mut TcpStream) -> Potom {
-        let z = match citaj_hlavicku(s) {
+    /// **Obslúži jednu žiadosť** (H92: bez zásuvky – čítanie `r`, adresa, na ktorú spojenie prišlo, `lokalna`;
+    /// odpoveď pošle volajúci) – aj pre fuzzing. Poradie kontrol: tvar žiadosti → `Host` → pôvod (len API) →
+    /// telo → kód → JSON → uloženie.
+    fn obsluz(&mut self, r: &mut impl Read, lokalna: Option<IpAddr>) -> (Odpoved, Potom) {
+        let z = match citaj_hlavicku(r) {
             Ok(z) => z,
             Err(stav) => {
-                posli_odpoved(s, &Odpoved::chyba(stav, "ziadost"));
-                return Potom::Dalej;
+                return (Odpoved::chyba(stav, if stav == 408 { "lehota" } else { "ziadost" }), Potom::Dalej);
             }
         };
-        if !z.host.as_deref().is_some_and(hostitel_povoleny) {
-            posli_odpoved(s, &Odpoved::chyba(421, "hostitel"));
-            return Potom::Dalej;
+        match z.host.as_deref() {
+            None => return (Odpoved::chyba(400, "hostitel"), Potom::Dalej),
+            Some(h) if !hostitel_povoleny(h, lokalna, self.ns.loopback) => {
+                return (Odpoved::chyba(421, "hostitel"), Potom::Dalej);
+            }
+            Some(_) => {}
         }
         let cesta = z.cesta.split('?').next().unwrap_or("");
-        let (odpoved, potom) = match (z.metoda.as_str(), cesta) {
+        // stránka (bez údajov) aj z odkazu cudzej stránky; API len z vlastnej stránky alebo aplikácie
+        if cesta == "/api/nastavenia" && !povod_povoleny(&z) {
+            return (Odpoved::chyba(403, "povod"), Potom::Dalej);
+        }
+        match (z.metoda.as_str(), cesta) {
             ("GET", "/" | "/index.html") => (
                 Odpoved {
                     stav: 200,
@@ -1238,10 +1480,18 @@ impl Obsluha {
                 Err(x) => x,
             },
             // telo sa dočíta pred overením kódu (odpoveď nesmie prísť pred koncom žiadosti – inak RST)
-            ("POST", "/api/nastavenia") => match citaj_telo(s, &z) {
-                Err(stav) => {
-                    (Odpoved::chyba(stav, if stav == 413 { "velke" } else { "ziadost" }), Potom::Dalej)
-                }
+            ("POST", "/api/nastavenia") => match citaj_telo(r, &z) {
+                Err(stav) => (
+                    Odpoved::chyba(
+                        stav,
+                        match stav {
+                            413 => "velke",
+                            408 => "lehota",
+                            _ => "ziadost",
+                        },
+                    ),
+                    Potom::Dalej,
+                ),
                 Ok(b) => match self.over_kod(&z) {
                     Err(x) => x,
                     Ok(()) => match orchidea_media::json::rozober(&b).ok().map(|j| ZiadostApi::z_json(&j)) {
@@ -1264,15 +1514,64 @@ impl Obsluha {
             },
             (_, "/" | "/index.html" | "/api/nastavenia") => (Odpoved::chyba(405, "metoda"), Potom::Dalej),
             _ => (Odpoved::chyba(404, "cesta"), Potom::Dalej),
-        };
-        posli_odpoved(s, &odpoved);
-        potom
+        }
+    }
+}
+
+/// **H92: odpovedať na datagram objavenia?** Len presná otázka [`ZIADOST_OBJAVENIA`] (najviac s koncom riadka – nie
+/// dlhší ani orezaný datagram), z domácej siete ([`klient_povoleny`]) a z neprivilegovaného portu (≥ 1024 – odpoveď
+/// sa nedá odraziť na službu ako echo či DNS inej krabičky).
+fn odpovedat_na_objavenie(d: &[u8], od: SocketAddr, loopback: bool) -> bool {
+    let d = d.strip_suffix(b"\n").unwrap_or(d);
+    let d = d.strip_suffix(b"\r").unwrap_or(d);
+    d == ZIADOST_OBJAVENIA && od.port() >= 1024 && klient_povoleny(od.ip(), loopback)
+}
+
+/// **H92: odpoveď objavenia** – JSON s menom krabičky a portom, najviac [`NASOBOK_OBJAVENIA`] × dĺžka otázky (meno sa
+/// skráti na hranici znaku; riadiace znaky preč).
+fn odpoved_objavenia(meno: &str, port: u16) -> Vec<u8> {
+    let najviac = ZIADOST_OBJAVENIA.len() * NASOBOK_OBJAVENIA;
+    let mut m: String = meno.chars().filter(|c| !c.is_control()).take(najviac).collect();
+    loop {
+        let t = Json::Objekt(vec![
+            ("api".into(), Json::from(VERZIA_API)),
+            ("sluzba".into(), Json::from("orchidea-nastavenia")),
+            ("meno".into(), Json::from(m.as_str())),
+            ("port".into(), Json::from(u32::from(port))),
+        ])
+        .zapis();
+        if t.len() <= najviac || m.pop().is_none() {
+            return t.into_bytes();
+        }
+    }
+}
+
+/// **H92: obmedzenie odpovedí objavenia** – najviac [`NAJVIAC_OBJAVENI_ZA_S`] v jednom sekundovom okne (všetkým
+/// spolu; zaplavenie otázkami neurobí z krabičky zdroj prevádzky).
+#[derive(Debug, Default)]
+struct Obmedzovac {
+    okno: Option<Instant>,
+    pocet: u32,
+}
+
+impl Obmedzovac {
+    fn smie(&mut self, teraz: Instant) -> bool {
+        if !self.okno.is_some_and(|o| teraz.saturating_duration_since(o) < Duration::from_secs(1)) {
+            self.okno = Some(teraz);
+            self.pocet = 0;
+        }
+        if self.pocet >= NAJVIAC_OBJAVENI_ZA_S {
+            return false;
+        }
+        self.pocet += 1;
+        true
     }
 }
 
 /// **Spustí server nastavení** (HTTP na prvom voľnom z `ns.porty`, objavenie UDP) – vlákno s najnižšou prioritou;
 /// udalosti pre obrazovku cez `posli`. Server skončí po uložení, priveľa zlých kódoch, vypršaní kódu (pri ďalšej
-/// žiadosti) alebo [`ServerNastaveni::zastav`] (obrazovka zavretá, lehota 10 min – stráži hostiteľ).
+/// žiadosti) alebo [`ServerNastaveni::zastav`] (obrazovka zavretá, lehota 10 min – stráži hostiteľ). Spojenia
+/// po jednom (jedno vlákno – súbežné spojenia čakajú vo fronte jadra), každé najviac `ns.lehota` na žiadosť.
 pub fn spusti(
     ns: NastavenieServera,
     kod: Kod,
@@ -1297,13 +1596,8 @@ pub fn spusti(
     let port_objavenia = ns.port_objavenia.and_then(|p| {
         let u = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, p)).ok()?;
         let p = u.local_addr().ok()?.port();
-        let odpoved = Json::Objekt(vec![
-            ("api".into(), Json::from(VERZIA_API)),
-            ("sluzba".into(), Json::from("orchidea-nastavenia")),
-            ("meno".into(), Json::from(ns.meno.as_str())),
-            ("port".into(), Json::from(u32::from(port))),
-        ])
-        .zapis();
+        let odpoved = odpoved_objavenia(&ns.meno, port);
+        let loopback = ns.loopback;
         let stop = stop.clone();
         std::thread::Builder::new()
             .name("objavenie".into())
@@ -1311,13 +1605,17 @@ pub fn spusti(
                 let _ = crate::sys::nizka_priorita();
                 // poistka: aj bez zobudenia sa raz za 30 s pozrie, či má skončiť
                 let _ = u.set_read_timeout(Some(Duration::from_secs(30)));
+                let mut obmedzenie = Obmedzovac::default();
+                // väčší datagram sa oreže na 64 B – a nezhoduje sa s otázkou
                 let mut b = [0u8; 64];
                 loop {
                     match u.recv_from(&mut b) {
                         _ if stop.load(Ordering::SeqCst) => break,
                         Ok((n, od)) => {
-                            if je_lan(od.ip()) && b[..n].trim_ascii() == ZIADOST_OBJAVENIA {
-                                let _ = u.send_to(odpoved.as_bytes(), od);
+                            if odpovedat_na_objavenie(&b[..n], od, loopback)
+                                && obmedzenie.smie(Instant::now())
+                            {
+                                let _ = u.send_to(&odpoved, od);
                             }
                         }
                         Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
@@ -1329,7 +1627,7 @@ pub fn spusti(
             .ok()?;
         Some(p)
     });
-    let mut o = Obsluha { kod, zlych: 0, nastavenia, ns, posli };
+    let mut o = Obsluha { kod, zlych: 0, nastavenia, ns, posli, stop: stop.clone() };
     let stop2 = stop.clone();
     let vlakno = std::thread::Builder::new().name("nastavenia-siet".into()).spawn(move || {
         let _ = crate::sys::nizka_priorita();
@@ -1337,15 +1635,21 @@ pub fn spusti(
             if stop2.load(Ordering::SeqCst) {
                 break;
             }
-            let Ok(mut s) = spojenie else { continue };
-            let lan = s.peer_addr().is_ok_and(|a| je_lan(a.ip()));
-            let _ = s.set_read_timeout(Some(LEHOTA_SPOJENIA));
+            let Ok(mut s) = spojenie else {
+                // H92: chyba prijatia (napr. došli popisovače súborov) – odstup, nie slučka naprázdno
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            };
             let _ = s.set_write_timeout(Some(LEHOTA_SPOJENIA));
-            if !lan {
+            if !s.peer_addr().is_ok_and(|a| klient_povoleny(a.ip(), o.ns.loopback)) {
                 posli_odpoved(&mut s, &Odpoved::chyba(403, "len_domaca_siet"));
                 continue;
             }
-            if o.obsluz(&mut s) == Potom::Koniec {
+            let lokalna = s.local_addr().ok().map(|a| a.ip());
+            let (odpoved, potom) =
+                o.obsluz(&mut SLehotou { s: &s, koniec: Instant::now() + o.ns.lehota }, lokalna);
+            posli_odpoved(&mut s, &odpoved);
+            if potom == Potom::Koniec {
                 break;
             }
         }
@@ -1590,7 +1894,8 @@ mod skusky {
         let po = std::fs::read_to_string(cesta_suboru(&d)).unwrap();
         assert!(!po.contains(KLUC) && !po.contains(TOKEN) && !po.contains("sluzba.example"), "{po}");
         assert!(po.contains("prenesené do krabičky 7. 12. 2026"), "{po}");
-        assert!(po.len() >= s.len(), "prepísané na mieste (dĺžka)");
+        // H92: prepísané na mieste (celá stará dĺžka), potom skrátené na nový text
+        assert_eq!(po, text_po_prenose(Some("7. 12. 2026"), None));
         for x in &r {
             assert!(!x.contains(KLUC) && !x.contains(TOKEN), "{x}");
         }
@@ -1842,12 +2147,42 @@ mod skusky {
         for a in ["8.8.8.8", "100.64.0.1", "172.32.0.1", "2001:db8::1", "::ffff:8.8.8.8"] {
             assert!(!je_lan(a.parse().unwrap()), "{a}");
         }
-        for h in ["192.168.1.5", "192.168.1.5:8080", "[fe80::1]:80", "krabicka.local", "localhost:80"] {
-            assert!(hostitel_povoleny(h), "{h}");
+        for h in [
+            "192.168.1.5",
+            "192.168.1.5:8080",
+            "[fe80::1]:80",
+            "[fe80::1]",
+            "krabicka.local",
+            "Krabicka.LOCAL:80",
+        ] {
+            assert!(hostitel_povoleny(h, None, false), "{h}");
         }
-        for h in ["zly.example", "zly.example:80", "192.168.1.5.zly.example", ".local", "[nie]"] {
-            assert!(!hostitel_povoleny(h), "{h}");
+        for h in [
+            "zly.example",
+            "zly.example:80",
+            "192.168.1.5.zly.example",
+            ".local",
+            "a..local",
+            "[nie]",
+            "[fe80::1]x",
+            "[fe80::1]:",
+            "[fe80::1",
+            "192.168.1.5:",
+            "192.168.1.5:abc",
+            "192.168.1.5:123456",
+            "fe80::1",
+            "localhost:80",
+            "",
+            "a@192.168.1.5",
+            "0x7f.1",
+        ] {
+            assert!(!hostitel_povoleny(h, None, false), "{h}");
         }
+        // H92: localhost len so skúšobným loopback; adresa musí byť tá, na ktorú spojenie prišlo
+        assert!(hostitel_povoleny("localhost:80", None, true));
+        let l = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)));
+        assert!(hostitel_povoleny("192.168.1.5:80", l, false) && !hostitel_povoleny("192.168.1.6", l, false));
+        assert!(!hostitel_povoleny("[fe80::1]", l, false) && hostitel_povoleny("box.local", l, false));
         assert_eq!(adresa_na_obrazovku(Ipv4Addr::new(192, 168, 1, 23), 80), "http://192.168.1.23");
         assert_eq!(adresa_na_obrazovku(Ipv4Addr::new(192, 168, 1, 23), 8080), "http://192.168.1.23:8080");
     }
@@ -1895,6 +2230,8 @@ mod skusky {
             port_objavenia: Some(0),
             meno: "Krabička 05".into(),
             jazyk: Jazyk::Sk,
+            lehota: LEHOTA_SPOJENIA,
+            loopback: true,
         };
         let u = udalosti.clone();
         let mut srv = spusti(
@@ -2033,6 +2370,8 @@ mod skusky {
             port_objavenia: None,
             meno: "Krabička 05".into(),
             jazyk: Jazyk::Sk,
+            lehota: LEHOTA_SPOJENIA,
+            loopback: true,
         };
         let srv = spusti(ns.clone(), Kod::pevny("135790", PLATNOST_KODU), Box::new(nove()), Box::new(|_| {}))
             .unwrap();
@@ -2074,5 +2413,909 @@ mod skusky {
             assert!(!s.contains("innerHTML"), "údaje len cez textContent");
         }
         assert_eq!(js_text("</script>"), "\"\\u003c/script>\"");
+    }
+
+    // -----------------------------------------------------------------------------------------------------------
+    // H92: bezpečnostná revízia – negatívne skúšky a fuzzing (vlastný generátor, bez cudzích knižníc)
+    // -----------------------------------------------------------------------------------------------------------
+
+    /// Rozbor hlavičky z bajtov (ako zo spojenia).
+    fn rozober(t: &[u8]) -> Result<Ziadost, u16> {
+        citaj_hlavicku(&mut io::Cursor::new(t.to_vec()))
+    }
+
+    /// **H92: rozbor hlavičky prísne podľa RFC 9112** – chunked, dvojitý alebo zlý `Content-Length`, medzera pred
+    /// dvojbodkou, obs-fold, CR/LF/NUL v hodnote, dvojitý `Host`, zlý riadok žiadosti; nekonečný prúd bez konca
+    /// hlavičky sa prestane čítať pri limite.
+    #[test]
+    fn h92_rozbor_hlavicky_prisne() {
+        let ok =
+            rozober(b"GET /api/nastavenia?x HTTP/1.1\r\nHost: 192.168.1.5\r\nX-Orchidea-Kod: 123456\r\n\r\n");
+        let z = ok.unwrap();
+        assert_eq!(
+            (z.metoda.as_str(), z.host.as_deref(), z.kod.as_deref()),
+            ("GET", Some("192.168.1.5"), Some("123456"))
+        );
+        assert!(!format!("{z:?}").contains("123456"), "Debug bez kódu");
+        let z = rozober(b"POST / HTTP/1.1\r\nHost: a.local\r\nContent-Length:  7 \r\n\r\n{}").unwrap();
+        assert_eq!((z.dlzka, z.zaciatok_tela.as_slice()), (Some(7), &b"{}"[..]));
+        assert!(rozober(b"GET / HTTP/1.0\r\n\r\n").is_ok_and(|z| z.host.is_none()), "HTTP/1.0 bez Host");
+        let h = "Host: 127.0.0.1\r\n";
+        for (zla, stav) in [
+            (format!("POST /api/nastavenia HTTP/1.1\r\n{h}Transfer-Encoding: chunked\r\n\r\n"), 400),
+            (
+                format!(
+                    "POST /api/nastavenia HTTP/1.1\r\n{h}Transfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n"
+                ),
+                400,
+            ),
+            (format!("POST /api/nastavenia HTTP/1.1\r\n{h}transfer-encoding: identity\r\n\r\n"), 400),
+            (format!("POST / HTTP/1.1\r\n{h}Content-Length: 5\r\nContent-Length: 5\r\n\r\n"), 400),
+            (format!("POST / HTTP/1.1\r\n{h}Content-Length: 5\r\nContent-Length: 6\r\n\r\n"), 400),
+            (format!("POST / HTTP/1.1\r\n{h}Content-Length: 5, 5\r\n\r\n"), 400),
+            (format!("POST / HTTP/1.1\r\n{h}Content-Length: +5\r\n\r\n"), 400),
+            (format!("POST / HTTP/1.1\r\n{h}Content-Length: -1\r\n\r\n"), 400),
+            (format!("POST / HTTP/1.1\r\n{h}Content-Length: 0x10\r\n\r\n"), 400),
+            (format!("POST / HTTP/1.1\r\n{h}Content-Length:\r\n\r\n"), 400),
+            (format!("POST / HTTP/1.1\r\n{h}Content-Length : 5\r\n\r\n"), 400),
+            (format!("POST / HTTP/1.1\r\n{h} Content-Length: 5\r\n\r\n"), 400),
+            (format!("GET / HTTP/1.1\r\n{h}X-A: a\r\n b\r\n\r\n"), 400),
+            (format!("GET / HTTP/1.1\r\n{h}X-A: a\tb\r\nX-B: a\nContent-Length: 5\r\n\r\n"), 400),
+            (format!("GET / HTTP/1.1\r\n{h}X-A: a\rb\r\n\r\n"), 400),
+            (format!("GET / HTTP/1.1\r\n{h}X-A: a\0b\r\n\r\n"), 400),
+            (format!("GET / HTTP/1.1\r\n{h}X-A: a\u{7f}\r\n\r\n"), 400),
+            (format!("GET / HTTP/1.1\r\n{h}{h}\r\n"), 400),
+            (format!("GET / HTTP/1.1\r\n{h}X-Orchidea-Kod: 1\r\nx-orchidea-kod: 2\r\n\r\n"), 400),
+            (format!("GET / HTTP/1.1\r\n{h}Origin: http://127.0.0.1\r\nOrigin: http://a\r\n\r\n"), 400),
+            (format!("GET / HTTP/1.1\r\n{h}bez dvojbodky\r\n\r\n"), 400),
+            (format!("GET / HTTP/1.1\r\n{h}: prazdne meno\r\n\r\n"), 400),
+            ("GET / HTTP/1.1\r\nX-A: b\r\n\r\n".into(), 400),
+            (format!("GET / HTTP/1.1 navyse\r\n{h}\r\n"), 400),
+            (format!("GET  / HTTP/1.1\r\n{h}\r\n"), 400),
+            (format!("GET http://127.0.0.1/ HTTP/1.1\r\n{h}\r\n"), 400),
+            (format!("GET /a\u{7f} HTTP/1.1\r\n{h}\r\n"), 400),
+            (format!("G(T / HTTP/1.1\r\n{h}\r\n"), 400),
+            (format!("GET / HTTP/1.1x\r\n{h}\r\n"), 400),
+            (format!("GET / HTTP/2.0\r\n{h}\r\n"), 505),
+            (format!("\r\nGET / HTTP/1.1\r\n{h}\r\n"), 400),
+        ] {
+            assert_eq!(rozober(zla.as_bytes()).map(|_| ()), Err(stav), "{zla:?}");
+        }
+        assert_eq!(rozober(b"GET / HTTP/1.1\r\nHost: \xff\r\n\r\n").map(|_| ()), Err(400), "neplatné UTF-8");
+        // telo: priveľké (aj mimo u64), bez dĺžky 411, neúplné
+        let z =
+            rozober(b"POST / HTTP/1.1\r\nHost: a.local\r\nContent-Length: 99999999999999999999999\r\n\r\n")
+                .unwrap();
+        assert_eq!(citaj_telo(&mut io::Cursor::new(Vec::new()), &z), Err(413));
+        let z = rozober(b"POST / HTTP/1.1\r\nHost: a.local\r\n\r\n").unwrap();
+        assert_eq!(citaj_telo(&mut io::Cursor::new(Vec::new()), &z), Err(411));
+        let z = rozober(b"POST / HTTP/1.1\r\nHost: a.local\r\nContent-Length: 10\r\n\r\n{}").unwrap();
+        assert_eq!(citaj_telo(&mut io::Cursor::new(b"[]".to_vec()), &z), Err(400));
+        let mut c = io::Cursor::new(b"\"x\"\"navyse\"".to_vec());
+        assert_eq!(
+            citaj_telo(
+                &mut c,
+                &rozober(b"POST / HTTP/1.1\r\nHost: a.local\r\nContent-Length: 5\r\n\r\n{}").unwrap()
+            ),
+            Ok(b"{}\"x\"".to_vec())
+        );
+        // nekonečný prúd bez konca hlavičky: 431, prečítané najviac limit + 1 kus
+        struct Nekonecny(usize);
+        impl Read for Nekonecny {
+            fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+                b.fill(b'a');
+                self.0 += b.len();
+                Ok(b.len())
+            }
+        }
+        let mut n = Nekonecny(0);
+        assert_eq!(citaj_hlavicku(&mut n).map(|_| ()), Err(431));
+        assert!(n.0 <= NAJVIAC_HLAVICKA + 1024, "{}", n.0);
+        // po 1 bajte (koniec hlavičky rozdelený medzi čítania) – nájde sa
+        struct PoBajte(Vec<u8>, usize);
+        impl Read for PoBajte {
+            fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+                let Some(&x) = self.0.get(self.1) else { return Ok(0) };
+                b[0] = x;
+                self.1 += 1;
+                Ok(1)
+            }
+        }
+        let mut p = PoBajte(b"GET / HTTP/1.1\r\nHost: a.local\r\n\r\nTELO".to_vec(), 0);
+        assert!(citaj_hlavicku(&mut p).is_ok_and(|z| z.zaciatok_tela.is_empty()));
+    }
+
+    /// Skúšobný server (loopback dovolený, kratšia lehota).
+    fn skusobny_server(kod: &str, lehota: Duration, ulozene: Arc<Mutex<Vec<Zmena>>>) -> ServerNastaveni {
+        let ns = NastavenieServera {
+            porty: vec![0],
+            port_objavenia: None,
+            meno: "Krabička 05".into(),
+            jazyk: Jazyk::Sk,
+            lehota,
+            loopback: true,
+        };
+        spusti(ns, Kod::pevny(kod, PLATNOST_KODU), Box::new(tokeny(ulozene)), Box::new(|_| {})).unwrap()
+    }
+
+    /// Surová žiadosť na server (vráti stav a celú odpoveď).
+    fn surova(port: u16, ziadost: &[u8]) -> (u16, String) {
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let _ = s.write_all(ziadost);
+        let mut o = Vec::new();
+        let _ = s.read_to_end(&mut o);
+        let o = String::from_utf8_lossy(&o).to_string();
+        (o.split(' ').nth(1).and_then(|x| x.parse().ok()).unwrap_or(0), o)
+    }
+
+    /// **H92: server – negatívne skúšky:** chunked, dvojitý `Content-Length`, iná adresa v `Host`, `Origin` cudzej
+    /// stránky a `Sec-Fetch-Site: cross-site` (ani so správnym kódom; pokus sa nezapočíta), POST z prehliadača bez
+    /// kódu (CSRF), prázdny kód; po 5 zlých kódoch (z rôznych spojení) 6. pokus neprejde ani so správnym kódom.
+    #[test]
+    fn h92_server_negativne_skusky() {
+        let ulozene = Arc::new(Mutex::new(Vec::new()));
+        let srv = skusobny_server("482913", LEHOTA_SPOJENIA, ulozene.clone());
+        let p = srv.port();
+        let telo = format!(r#"{{"hodnoty":{{"tmdb":"{KLUC}"}}}}"#);
+        let post = |hlavicky: &str| {
+            format!(
+                "POST /api/nastavenia HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n{hlavicky}Content-Length: {}\r\n\r\n{telo}",
+                telo.len()
+            )
+        };
+        let kod = "X-Orchidea-Kod: 482913\r\n";
+        // chunked a dvojitý Content-Length – 400, nič sa neuloží
+        let chunked = format!(
+            "POST /api/nastavenia HTTP/1.1\r\nHost: 127.0.0.1\r\n{kod}Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{telo}\r\n0\r\n\r\n",
+            telo.len()
+        );
+        assert_eq!(surova(p, chunked.as_bytes()).0, 400);
+        assert_eq!(surova(p, post(&format!("{kod}Content-Length: 2\r\n")).as_bytes()).0, 400);
+        // Host: iná adresa ako tá, na ktorú spojenie prišlo; meno (DNS rebinding); bez Host
+        let get = |hlavicky: &str| format!("GET /api/nastavenia HTTP/1.1\r\n{hlavicky}{kod}\r\n");
+        assert_eq!(surova(p, get("Host: 192.168.1.5\r\n").as_bytes()).0, 421);
+        assert_eq!(surova(p, get("Host: zly.example\r\n").as_bytes()).0, 421);
+        assert_eq!(surova(p, get("").as_bytes()).0, 400);
+        // Origin cudzej stránky, null, Sec-Fetch-Site: cross-site/same-site – 403 aj so správnym kódom
+        for h in [
+            "Origin: http://zly.example\r\n",
+            "Origin: null\r\n",
+            "Origin: https://127.0.0.1\r\n",
+            "Origin: http://127.0.0.1:1\r\n",
+            "Sec-Fetch-Site: cross-site\r\n",
+            "Sec-Fetch-Site: same-site\r\n",
+        ] {
+            let (s, o) = surova(p, post(&format!("{kod}{h}")).as_bytes());
+            assert!(
+                s == 403 && o.contains("\"povod\"") && !o.contains("Access-Control-Allow-Origin"),
+                "{h}: {o}"
+            );
+        }
+        // POST z prehliadača bez kódu (formulár cudzej stránky) a s prázdnym kódom – 401, pokus sa nepočíta
+        let (s, o) = surova(p, post("Content-Type: text/plain\r\n").as_bytes());
+        assert!(s == 401 && !o.contains("zostava_pokusov"), "{o}");
+        let (s, o) = surova(p, post("X-Orchidea-Kod: \r\n").as_bytes());
+        assert!(s == 401 && !o.contains("zostava_pokusov"), "{o}");
+        assert!(ulozene.lock().unwrap().is_empty(), "nič sa neuložilo");
+        // vlastná stránka (Origin = Host, same-origin) prejde – ešte GET, nech server beží
+        let (s, o) = surova(
+            p,
+            get(&format!(
+                "Host: 127.0.0.1:{p}\r\nOrigin: http://127.0.0.1:{p}\r\nSec-Fetch-Site: same-origin\r\n"
+            ))
+            .as_bytes(),
+        );
+        assert_eq!(s, 200, "{o}");
+        // 5 zlých kódov (každý cez nové spojenie) → 429; 6. pokus ani so správnym kódom
+        for i in 1..NAJVIAC_ZLYCH_KODOV {
+            let (s, o) = surova(
+                p,
+                get(&format!("Host: 127.0.0.1\r\nX-Orchidea-Kod: 00000{i}\r\n")).replace(kod, "").as_bytes(),
+            );
+            assert!(
+                s == 401 && o.contains(&format!("\"zostava_pokusov\":{}", NAJVIAC_ZLYCH_KODOV - i)),
+                "{i}: {o}"
+            );
+        }
+        assert_eq!(
+            surova(p, get("Host: 127.0.0.1\r\nX-Orchidea-Kod: 999999\r\n").replace(kod, "").as_bytes()).0,
+            429
+        );
+        let od = Instant::now();
+        while srv.bezi() {
+            assert!(od.elapsed() < Duration::from_secs(5), "server sa nevypol");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let siesty = TcpStream::connect((Ipv4Addr::LOCALHOST, p)).map(|_| surova(p, post(kod).as_bytes()).0);
+        assert!(!matches!(siesty, Ok(200)), "6. pokus prešiel");
+        assert!(ulozene.lock().unwrap().is_empty());
+        srv.zastav_a_pockaj();
+    }
+
+    /// **H92: zlé kódy sa počítajú spolu** – obsluha nedostane adresu klienta vôbec (počet je jeden na server, nie
+    /// na spojenie ani adresu); 5 zlých v rade → koniec, aj keď medzi nimi príde správny kód.
+    #[test]
+    fn h92_zle_kody_spolu_a_po_vypnuti() {
+        let ulozene = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut o = Obsluha {
+            kod: Kod::pevny("482913", PLATNOST_KODU),
+            zlych: 0,
+            nastavenia: Box::new(tokeny(ulozene.clone())),
+            ns: NastavenieServera {
+                porty: vec![],
+                port_objavenia: None,
+                meno: String::new(),
+                jazyk: Jazyk::Sk,
+                lehota: LEHOTA_SPOJENIA,
+                loopback: false,
+            },
+            posli: Box::new(|_| {}),
+            stop: stop.clone(),
+        };
+        let ziadaj = |o: &mut Obsluha, kod: &str| {
+            let t =
+                format!("GET /api/nastavenia HTTP/1.1\r\nHost: 192.168.1.5\r\nX-Orchidea-Kod: {kod}\r\n\r\n");
+            let (odp, potom) =
+                o.obsluz(&mut io::Cursor::new(t.into_bytes()), Some("192.168.1.5".parse().unwrap()));
+            (odp.stav, potom)
+        };
+        for i in 1..NAJVIAC_ZLYCH_KODOV {
+            assert_eq!(ziadaj(&mut o, &format!("1{i}")), (401, Potom::Dalej));
+            assert_eq!(ziadaj(&mut o, "482-913"), (200, Potom::Dalej), "správny kód medzi zlými");
+        }
+        assert_eq!(ziadaj(&mut o, "1"), (429, Potom::Koniec));
+        // vypnutý hostiteľom (nový kód, obrazovka zavretá) – ani správny kód
+        o.zlych = 0;
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(ziadaj(&mut o, "482913"), (410, Potom::Koniec));
+        assert!(ulozene.lock().unwrap().is_empty());
+    }
+
+    /// **H92: domáca sieť** – verejné adresy nie; loopback len v skúškach (server s `loopback: false` odmietne
+    /// 127.0.0.1 a neodpovie ani na objavenie).
+    #[test]
+    fn h92_domaca_siet_bez_loopback() {
+        for (a, ok) in [
+            ("192.168.1.5", true),
+            ("10.1.2.3", true),
+            ("172.31.255.1", true),
+            ("169.254.0.9", true),
+            ("fe80::5", true),
+            ("fd12::1", true),
+            ("::ffff:10.0.0.1", true),
+            ("8.8.8.8", false),
+            ("100.64.0.1", false),
+            ("172.32.0.1", false),
+            ("192.0.2.1", false),
+            ("0.0.0.0", false),
+            ("255.255.255.255", false),
+            ("2001:db8::1", false),
+            ("2a00:1450::1", false),
+            ("::ffff:8.8.8.8", false),
+            ("127.0.0.1", false),
+            ("127.9.9.9", false),
+            ("::1", false),
+            ("::ffff:127.0.0.1", false),
+        ] {
+            assert_eq!(klient_povoleny(a.parse().unwrap(), false), ok, "{a}");
+        }
+        assert!(
+            klient_povoleny("127.0.0.1".parse().unwrap(), true)
+                && klient_povoleny("::1".parse().unwrap(), true)
+        );
+        let ns = NastavenieServera {
+            loopback: false,
+            port_objavenia: Some(0),
+            porty: vec![0],
+            ..NastavenieServera::prevadzka("Krabička 05".into(), Jazyk::Sk)
+        };
+        let srv = spusti(
+            ns,
+            Kod::pevny("111111", PLATNOST_KODU),
+            Box::new(tokeny(Arc::default())),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        let (s, o) = surova(srv.port(), b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(s == 403 && o.contains("len_domaca_siet"), "{o}");
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        udp.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        udp.send_to(ZIADOST_OBJAVENIA, (Ipv4Addr::LOCALHOST, srv.port_objavenia().unwrap())).unwrap();
+        assert!(udp.recv_from(&mut [0u8; 256]).is_err(), "objavenie z loopback v prevádzke bez odpovede");
+        srv.zastav_a_pockaj();
+    }
+
+    /// **H92: pomalé spojenie** (po bajte, nič, neúplné telo) – server ho po lehote celej žiadosti ukončí (408)
+    /// a hneď obslúži ďalšieho.
+    #[test]
+    fn h92_pomale_spojenie() {
+        let lehota = Duration::from_millis(700);
+        let srv = skusobny_server("482913", lehota, Arc::default());
+        let p = srv.port();
+        // 1. po bajte každých 100 ms – bez lehoty celej žiadosti by trvalo navždy
+        let s = TcpStream::connect((Ipv4Addr::LOCALHOST, p)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut w = s.try_clone().unwrap();
+        let pisar = std::thread::spawn(move || {
+            let _ = w.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pomaly: ");
+            for _ in 0..100 {
+                if w.write_all(b"a").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let od = Instant::now();
+        let mut o = Vec::new();
+        let _ = (&s).read_to_end(&mut o);
+        let trvalo = od.elapsed();
+        assert!(o.starts_with(b"HTTP/1.1 408 "), "{}", String::from_utf8_lossy(&o));
+        assert!(trvalo < Duration::from_secs(4), "{trvalo:?}");
+        drop(s);
+        pisar.join().unwrap();
+        // 2. spojenie bez jediného bajtu; 3. neúplné telo
+        let (s, _) = surova(p, b"");
+        assert_eq!(s, 408);
+        let (s, o) = surova(p, b"POST /api/nastavenia HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Orchidea-Kod: 482913\r\nContent-Length: 100\r\n\r\n{");
+        assert!(s == 408 && o.contains("lehota"), "{o}");
+        // ďalší klient hneď obslúžený
+        let od = Instant::now();
+        assert_eq!(surova(p, b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").0, 200);
+        assert!(od.elapsed() < Duration::from_secs(2));
+        srv.zastav_a_pockaj();
+    }
+
+    /// **H92: objavenie UDP** – len presná otázka, nie z privilegovaného portu ani verejnej adresy; odpoveď najviac
+    /// 8× dlhšia ako otázka aj pri dlhom mene; najviac 8 odpovedí za sekundu.
+    #[test]
+    fn h92_objavenie_presne_kratke_obmedzene() {
+        let lan: SocketAddr = "192.168.1.9:50000".parse().unwrap();
+        let q = ZIADOST_OBJAVENIA;
+        assert!(odpovedat_na_objavenie(q, lan, false));
+        assert!(odpovedat_na_objavenie(b"ORCHIDEA-NASTAVENIA?\n", lan, false));
+        assert!(odpovedat_na_objavenie(b"ORCHIDEA-NASTAVENIA?\r\n", lan, false));
+        for zla in [
+            &b" ORCHIDEA-NASTAVENIA?"[..],
+            b"ORCHIDEA-NASTAVENIA?x",
+            b"ORCHIDEA-NASTAVENIA",
+            b"orchidea-nastavenia?",
+            b"ORCHIDEA-NASTAVENIA?\n\n",
+            b"",
+        ] {
+            assert!(!odpovedat_na_objavenie(zla, lan, false), "{:?}", String::from_utf8_lossy(zla));
+        }
+        assert!(!odpovedat_na_objavenie(q, "192.168.1.9:53".parse().unwrap(), false), "privilegovaný port");
+        assert!(!odpovedat_na_objavenie(q, "8.8.8.8:50000".parse().unwrap(), false), "verejná adresa");
+        assert!(
+            !odpovedat_na_objavenie(q, "127.0.0.1:50000".parse().unwrap(), false),
+            "loopback v prevádzke"
+        );
+        // dĺžka odpovede
+        let najviac = q.len() * NASOBOK_OBJAVENIA;
+        for meno in ["Krabička 05".to_string(), "ž".repeat(500), "a\u{0}\n\"\\".repeat(100), String::new()]
+        {
+            let o = odpoved_objavenia(&meno, 8080);
+            assert!(o.len() <= najviac, "{} B", o.len());
+            let j = orchidea_media::json::rozober(&o).unwrap();
+            assert_eq!(j.kluc("port").and_then(Json::cele), Some(8080));
+            let m = j.kluc("meno").and_then(Json::text).unwrap();
+            assert!(
+                meno.chars().filter(|c| !c.is_control()).collect::<String>().starts_with(&m)
+                    && !m.contains('\0')
+            );
+        }
+        assert!(
+            String::from_utf8(odpoved_objavenia("Krabička 05", 80))
+                .unwrap()
+                .contains("\"meno\":\"Krabička 05\"")
+        );
+        // obmedzenie
+        let mut ob = Obmedzovac::default();
+        let t0 = Instant::now();
+        let n = (0..30).filter(|i| ob.smie(t0 + Duration::from_millis(*i))).count();
+        assert_eq!(n, NAJVIAC_OBJAVENI_ZA_S as usize);
+        assert!(!ob.smie(t0 + Duration::from_millis(999)) && ob.smie(t0 + Duration::from_millis(1000)));
+        // naživo: dávka 30 otázok → najviac 8 (+ 8 v ďalšom okne pri pomalom stroji) odpovedí, každá krátka
+        let ns = NastavenieServera {
+            porty: vec![0],
+            port_objavenia: Some(0),
+            loopback: true,
+            ..NastavenieServera::prevadzka("ž".repeat(300), Jazyk::Sk)
+        };
+        let srv = spusti(
+            ns,
+            Kod::pevny("111111", PLATNOST_KODU),
+            Box::new(tokeny(Arc::default())),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        udp.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+        let ciel = (Ipv4Addr::LOCALHOST, srv.port_objavenia().unwrap());
+        udp.send_to(b"ORCHIDEA-NASTAVENIA?zle", ciel).unwrap();
+        for _ in 0..30 {
+            udp.send_to(q, ciel).unwrap();
+        }
+        let mut b = [0u8; 2048];
+        let mut odpovedi = 0;
+        while let Ok((n, _)) = udp.recv_from(&mut b) {
+            assert!(n <= najviac, "{n} B");
+            odpovedi += 1;
+        }
+        assert!((1..=2 * NAJVIAC_OBJAVENI_ZA_S as usize).contains(&odpovedi), "{odpovedi}");
+        srv.zastav_a_pockaj();
+    }
+
+    /// **H92: súbor `API-TOKENY.TXT`** – koniec riadka CR, CRLF, LF; BOM; opakovaný kľúč (platí posledný);
+    /// binárny obsah a dlhé riadky bez paniky; chyba bez obsahu.
+    #[test]
+    fn h92_subor_riadky_bom_opakovane_binarne() {
+        for nl in ["\r", "\n", "\r\n"] {
+            let t = format!(
+                "\u{feff}tmdb={KLUC}{nl}sledovanie_adresa=sluzba.example{nl}sledovanie_token={TOKEN}{nl}s3_adresa=10.0.0.5:7"
+            );
+            let z = rozober_subor(&t).unwrap();
+            assert_eq!(z.len(), 2, "{nl:?}");
+            assert_eq!(z[0], Zmena::Tmdb(ks::over_kluc_tmdb(KLUC).ok()));
+            assert_eq!(dalsie_zo_suboru(&t).hodnota("s3_adresa"), Some("10.0.0.5:7"), "{nl:?}");
+        }
+        // opakovaný kľúč – platí posledný (aj v ďalších nastaveniach)
+        let t = format!("tmdb=zly\ntmdb={KLUC}\ns3_adresa=a:1\ns3_adresa=b:2\n");
+        assert_eq!(rozober_subor(&t).unwrap(), vec![Zmena::Tmdb(ks::over_kluc_tmdb(KLUC).ok())]);
+        assert_eq!(dalsie_zo_suboru(&t).hodnota("s3_adresa"), Some("b:2"));
+        // binárny obsah, NUL, dlhý riadok – bez paniky, chyba je pevný text bez obsahu
+        let mut b = b"tmdb=\x00\xff\xfeTAJNE\x01\n".to_vec();
+        b.extend(std::iter::repeat_n(b'x', 60_000));
+        b.extend(b"\nsledovanie_token=TAJNE2\x00\n");
+        let t = String::from_utf8_lossy(&b);
+        let e = rozober_subor(&t).unwrap_err();
+        assert!(!e.contains("TAJNE"), "{e}");
+        let _ = dalsie_zo_suboru(&t);
+    }
+
+    /// **H92: súbor na karte – priveľký** (100 MB, riedky): nečíta sa do pamäte, prepíše sa po kúskoch a skráti;
+    /// **odkaz (symlink)** sa nečíta ani neprepisuje (cieľ ostane); súbor **len na čítanie** sa aj tak prepíše.
+    #[test]
+    fn h92_subor_priveliky_odkaz_len_na_citanie() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = docasny("subor-h92");
+        std::fs::create_dir_all(&d).unwrap();
+        let m = crate::s3::Priecinok(d.clone());
+        let ulozene = Mutex::new(Vec::new());
+        let mut uloz = |z: &Zmena| -> Result<(), String> {
+            ulozene.lock().unwrap().push(z.clone());
+            Ok(())
+        };
+        // priveľký
+        let f = std::fs::File::create(cesta_suboru(&d)).unwrap();
+        (&f).write_all(format!("tmdb={KLUC}\n").as_bytes()).unwrap();
+        f.set_len(100 << 20).unwrap();
+        drop(f);
+        let r = prenes_zo_suboru(&m, None, &mut uloz);
+        let po = std::fs::read(cesta_suboru(&d)).unwrap();
+        assert!(po.len() < 4096 && !String::from_utf8_lossy(&po).contains(KLUC), "{} B {r:?}", po.len());
+        assert!(String::from_utf8_lossy(&po).starts_with("# POZOR"), "{r:?}");
+        assert!(ulozene.lock().unwrap().is_empty());
+        // odkaz na iný súbor
+        std::fs::remove_file(cesta_suboru(&d)).unwrap();
+        let cudzi = d.join("cudzi.txt");
+        std::fs::write(&cudzi, format!("tmdb={KLUC}\n")).unwrap();
+        std::os::unix::fs::symlink(&cudzi, cesta_suboru(&d)).unwrap();
+        let r = prenes_zo_suboru(&m, None, &mut uloz);
+        assert!(r.len() == 1 && r[0].contains("nie je obyčajný súbor"), "{r:?}");
+        assert_eq!(
+            std::fs::read_to_string(&cudzi).unwrap(),
+            format!("tmdb={KLUC}\n"),
+            "cieľ odkazu nedotknutý"
+        );
+        assert!(ulozene.lock().unwrap().is_empty());
+        // len na čítanie
+        std::fs::remove_file(cesta_suboru(&d)).unwrap();
+        std::fs::write(cesta_suboru(&d), format!("tmdb={KLUC}\n")).unwrap();
+        std::fs::set_permissions(cesta_suboru(&d), std::fs::Permissions::from_mode(0o444)).unwrap();
+        let r = prenes_zo_suboru(&m, None, &mut uloz);
+        let po = std::fs::read_to_string(cesta_suboru(&d)).unwrap();
+        assert!(!po.contains(KLUC) && r.iter().any(|x| x.contains("prepísaný")), "{r:?}");
+        assert_eq!(ulozene.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // --- fuzzing ---------------------------------------------------------------------------------------------
+
+    /// Deterministický generátor xorshift64* (Marsaglia 2003, Vigna 2016) – bez cudzích knižníc.
+    struct Nahoda(u64);
+
+    impl Nahoda {
+        fn nova(semeno: u64) -> Nahoda {
+            Nahoda(semeno.max(1))
+        }
+
+        fn dalsie(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        /// Číslo 0..n (n > 0).
+        fn pod(&mut self, n: usize) -> usize {
+            (self.dalsie() % n as u64) as usize
+        }
+
+        fn bajty(&mut self, n: usize) -> Vec<u8> {
+            (0..n).map(|_| self.dalsie() as u8).collect()
+        }
+    }
+
+    /// Mutácia vstupu: prehodený bit, náhodný bajt, vložené slovo zo slovníka, zmazaný či zdvojený úsek, náhodné
+    /// bajty, odstrihnutie; najviac `najviac` bajtov.
+    fn zmutuj(r: &mut Nahoda, v: &mut Vec<u8>, slovnik: &[&[u8]], najviac: usize) {
+        for _ in 0..1 + r.pod(6) {
+            let i = if v.is_empty() { 0 } else { r.pod(v.len() + 1) };
+            match r.pod(8) {
+                0 if i < v.len() => v[i] ^= 1 << r.pod(8),
+                1 if i < v.len() => v[i] = r.dalsie() as u8,
+                2 | 3 => {
+                    let s = slovnik[r.pod(slovnik.len())];
+                    v.splice(i..i, s.iter().copied());
+                }
+                4 if i < v.len() => {
+                    let k = (i + 1 + r.pod(32)).min(v.len());
+                    v.drain(i..k);
+                }
+                5 if i < v.len() => {
+                    let k = (i + 1 + r.pod(64)).min(v.len());
+                    let kus = v[i..k].to_vec();
+                    v.splice(i..i, kus);
+                }
+                6 => {
+                    let n = 1 + r.pod(16);
+                    let b = r.bajty(n);
+                    v.splice(i..i, b);
+                }
+                _ => v.truncate(i),
+            }
+        }
+        v.truncate(najviac);
+    }
+
+    /// Nastavenia pre fuzzing: počíta uloženia (uloží sa žiadosť s poľom `tmdb`).
+    struct FuzzNastavenia(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Nastavenia for FuzzNastavenia {
+        fn sekcie(&self, _: Jazyk) -> Vec<SekciaApi> {
+            vec![SekciaApi { id: "f", nazov: "F".into(), popis: String::new(), polia: Vec::new() }]
+        }
+
+        fn uloz(&mut self, z: &ZiadostApi) -> Result<Vec<VysledokPola>, Vec<VysledokPola>> {
+            if z.hodnota("tmdb").is_some() {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![VysledokPola { id: "tmdb", stav: StavPola::Ulozene }])
+            } else {
+                Err(vec![VysledokPola { id: "", stav: StavPola::NicNaZmenu }])
+            }
+        }
+    }
+
+    /// **Fuzzing rozboru a obsluhy žiadosti HTTP** (`n` vstupov zo `semeno`): bez paniky; odpoveď má známy stav
+    /// a platný JSON (okrem stránky); jedna žiadosť = najviac jeden zlý pokus; **bez hlavičky kódu sa nič neuloží
+    /// ani nezapočíta**; odpoveď nikdy neobsahuje odoslaný kľúč.
+    fn fuzz_http(semeno: u64, n: usize) {
+        let mut r = Nahoda::nova(semeno);
+        let ulozenych = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut o = Obsluha {
+            kod: Kod::pevny("482913", PLATNOST_KODU),
+            zlych: 0,
+            nastavenia: Box::new(FuzzNastavenia(ulozenych.clone())),
+            ns: NastavenieServera {
+                porty: vec![],
+                port_objavenia: None,
+                meno: "F".into(),
+                jazyk: Jazyk::Sk,
+                lehota: LEHOTA_SPOJENIA,
+                loopback: false,
+            },
+            posli: Box::new(|_| {}),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let telo = format!(r#"{{"hodnoty":{{"tmdb":"{KLUC}","x":"\u0000"}},"odobrat":["a"]}}"#);
+        let semena: Vec<Vec<u8>> = vec![
+            b"GET / HTTP/1.1\r\nHost: 192.168.1.5\r\n\r\n".to_vec(),
+            b"GET /api/nastavenia HTTP/1.1\r\nHost: 192.168.1.5\r\nX-Orchidea-Kod: 482913\r\n\r\n".to_vec(),
+            format!(
+                "POST /api/nastavenia HTTP/1.1\r\nHost: 192.168.1.5:80\r\nOrigin: http://192.168.1.5\r\n\
+                 X-Orchidea-Kod: 482 913\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{telo}",
+                telo.len()
+            )
+            .into_bytes(),
+            format!(
+                "POST /api/nastavenia HTTP/1.1\r\nHost: 192.168.1.5\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{telo}\r\n0\r\n\r\n",
+                telo.len()
+            )
+            .into_bytes(),
+            b"POST /api/nastavenia HTTP/1.1\r\nHost: 192.168.1.5\r\nX-Orchidea-Kod: 482913\r\nContent-Length: 16385\r\n\r\n{"
+                .to_vec(),
+        ];
+        let slovnik: &[&[u8]] = &[
+            b"\r\n",
+            b"\r\n\r\n",
+            b"\n",
+            b"\r",
+            b":",
+            b" ",
+            b"\t",
+            b"\0",
+            b"\xff",
+            b"Content-Length: ",
+            b"Content-Length: 99999999999999999999\r\n",
+            b"Content-Length: 16385\r\n",
+            b"Content-Length: 0\r\n",
+            b"Transfer-Encoding: chunked\r\n",
+            b"Host: ",
+            b"Host: zly.example\r\n",
+            b"X-Orchidea-Kod: ",
+            b"X-Orchidea-Kod: 000000\r\n",
+            b"Origin: http://zly.example\r\n",
+            b"Origin: null\r\n",
+            b"Sec-Fetch-Site: cross-site\r\n",
+            b"GET",
+            b"POST",
+            b"/api/nastavenia",
+            b"HTTP/1.1",
+            b"HTTP/1.0",
+            b"482913",
+            b"{",
+            b"}",
+            b"[",
+            b"\"",
+            b"\\u0000",
+            b"\\uD834",
+            b"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[",
+        ];
+        let lokalna = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)));
+        let kluc_hlavicky = HLAVICKA_KODU.as_bytes();
+        let mut stavy = std::collections::BTreeMap::new();
+        for i in 0..n {
+            let mut v = match r.pod(10) {
+                0 => {
+                    let k = r.pod(600);
+                    r.bajty(k)
+                }
+                _ => semena[r.pod(semena.len())].clone(),
+            };
+            if r.pod(8) != 0 {
+                zmutuj(&mut r, &mut v, slovnik, 4 * 1024);
+            }
+            let ma_kod = v.windows(kluc_hlavicky.len()).any(|w| w.eq_ignore_ascii_case(kluc_hlavicky));
+            o.zlych = 0;
+            let pred = ulozenych.load(Ordering::SeqCst);
+            let (odp, _) = o.obsluz(&mut io::Cursor::new(&v), lokalna);
+            let ulozene = ulozenych.load(Ordering::SeqCst) - pred;
+            assert!(o.zlych <= 1, "vstup {i}: {} zlých", o.zlych);
+            assert!(ma_kod || (ulozene == 0 && o.zlych == 0), "vstup {i}: bez kódu uložené/započítané");
+            assert!(
+                [200, 400, 401, 403, 404, 405, 408, 410, 411, 413, 421, 422, 429, 431, 505]
+                    .contains(&odp.stav),
+                "vstup {i}: stav {}",
+                odp.stav
+            );
+            if odp.druh.starts_with("application/json") {
+                assert!(orchidea_media::json::rozober(&odp.telo).is_ok(), "vstup {i}: odpoveď nie je JSON");
+            }
+            assert!(
+                !odp.telo.windows(KLUC.len()).any(|w| w == KLUC.as_bytes()),
+                "vstup {i}: kľúč v odpovedi"
+            );
+            *stavy.entry(odp.stav).or_insert(0usize) += 1;
+        }
+        // generátor dosiahne všetky vetvy obsluhy (inak by fuzzing skúšal len prvú kontrolu)
+        println!("fuzz HTTP {n}: stavy {stavy:?}, uložené {}", ulozenych.load(Ordering::SeqCst));
+        if n >= 10_000 {
+            for s in [200, 400, 401, 403, 404, 405, 411, 413, 421, 422, 505] {
+                assert!(stavy.contains_key(&s), "stav {s} sa nevyskytol: {stavy:?}");
+            }
+        }
+    }
+
+    /// Náhodný text JSON (aj neplatný): hodnoty, úniky, náhradné znaky UTF-16, čísla na hranách, hlboké vnorenie.
+    fn json_nahodny(r: &mut Nahoda, hlbka: usize, o: &mut Vec<u8>) {
+        match r.pod(if hlbka > 5 { 5 } else { 8 }) {
+            0 => o.extend_from_slice([&b"null"[..], b"true", b"false", b"nul", b"tru"][r.pod(5)]),
+            1 => {
+                let c: &[&[u8]] = &[
+                    b"0",
+                    b"-0",
+                    b"1e999",
+                    b"-1.5E-3",
+                    b"123456789012345678901234567890",
+                    b"01",
+                    b"-",
+                    b"1.",
+                    b".5",
+                    b"1e",
+                    b"18446744073709551616",
+                ];
+                o.extend_from_slice(c[r.pod(c.len())]);
+            }
+            2..=4 => {
+                o.push(b'"');
+                for _ in 0..r.pod(12) {
+                    let c: &[&[u8]] = &[
+                        b"a",
+                        "ž".as_bytes(),
+                        "😀".as_bytes(),
+                        b"\\\"",
+                        b"\\\\",
+                        b"\\/",
+                        b"\\n",
+                        b"\\u0000",
+                        b"\\u001f",
+                        b"\\uD834\\uDD1E",
+                        b"\\uD834",
+                        b"\\uDD1E",
+                        b"\\uZZZZ",
+                        b"\\x",
+                        b"\x01",
+                        b"\xc3",
+                        b"\xff",
+                        b"\\u12",
+                    ];
+                    o.extend_from_slice(c[r.pod(c.len())]);
+                }
+                if r.pod(20) != 0 {
+                    o.push(b'"');
+                }
+            }
+            5 => o.extend(std::iter::repeat_n(b'[', r.pod(200))),
+            6 => {
+                o.push(b'[');
+                for i in 0..r.pod(5) {
+                    if i > 0 {
+                        o.push(b',');
+                    }
+                    json_nahodny(r, hlbka + 1, o);
+                }
+                o.push(b']');
+            }
+            _ => {
+                o.push(b'{');
+                for i in 0..r.pod(5) {
+                    if i > 0 {
+                        o.push(b',');
+                    }
+                    let k = ["\"hodnoty\"", "\"odobrat\"", "\"tmdb\"", "\"\"", "\"a\\u0000\"", "x"][r.pod(6)];
+                    o.extend_from_slice(k.as_bytes());
+                    o.push(b':');
+                    json_nahodny(r, hlbka + 1, o);
+                }
+                o.push(b'}');
+            }
+        }
+    }
+
+    /// **Fuzzing JSON** (`n` vstupov): bez paniky a pretečenia zásobníka; platný text sa zapíše a prečíta naspäť
+    /// rovnako; z neho žiadosť API bez paniky.
+    fn fuzz_json(semeno: u64, n: usize) {
+        let mut r = Nahoda::nova(semeno);
+        let mut platnych = 0usize;
+        let slovnik: &[&[u8]] = &[
+            b"\\",
+            b"\"",
+            b"\\u",
+            b"{",
+            b"}",
+            b"[",
+            b"]",
+            b",",
+            b":",
+            b"\xef\xbb\xbf",
+            b"\xed\xa0\x80",
+            b" ",
+            b"\0",
+        ];
+        for i in 0..n {
+            let mut v = Vec::new();
+            json_nahodny(&mut r, 0, &mut v);
+            if r.pod(3) == 0 {
+                zmutuj(&mut r, &mut v, slovnik, NAJVIAC_TELO);
+            }
+            if let Ok(j) = orchidea_media::json::rozober(&v) {
+                platnych += 1;
+                let t = j.zapis();
+                assert_eq!(orchidea_media::json::rozober(t.as_bytes()).as_ref().ok(), Some(&j), "vstup {i}");
+                let _ = ZiadostApi::z_json(&j);
+            }
+        }
+        println!("fuzz JSON {n}: platných {platnych}");
+        assert!(n < 1000 || (platnych > n / 10 && platnych < n * 9 / 10), "{platnych} z {n}");
+        // hĺbka: celé telo z „[“ – chyba limitu, nie pretečenie zásobníka
+        let hlboke = vec![b'['; NAJVIAC_TELO];
+        assert!(orchidea_media::json::rozober(&hlboke).is_err());
+    }
+
+    /// **Fuzzing súboru `API-TOKENY.TXT`** (`n` vstupov): riadky s kľúčmi všetkých polí, náhodné hodnoty (aj CR, BOM,
+    /// NUL, neplatné UTF-8), konce riadkov CR/LF/CRLF – bez paniky; chyba je pevný text bez hodnôt.
+    fn fuzz_subor(semeno: u64, n: usize) {
+        let mut r = Nahoda::nova(semeno);
+        let mut kluce: Vec<&str> =
+            vec!["tmdb", "TMDB", "sledovanie_adresa", "sledovanie_token", "#tmdb", "", "x"];
+        kluce.extend(crate::nastavenia_krabicky::POLIA);
+        let hodnoty: &[&[u8]] = &[
+            b"",
+            b"odobrat",
+            b"Odobra\xc5\xa5",
+            KLUC.as_bytes(),
+            TOKEN.as_bytes(),
+            b"sluzba.example",
+            b"10.0.0.5:7",
+            b"=",
+            b"\xef\xbb\xbf",
+            b"\0",
+            b"\xff\xfe",
+            b" ",
+            b"cs, sk",
+            b"album",
+            b"30",
+            b"a\rb",
+        ];
+        let konce = ["\r\n", "\n", "\r"];
+        let (mut zmien, mut chyb) = (0usize, 0usize);
+        for i in 0..n {
+            let mut v = Vec::new();
+            if r.pod(4) == 0 {
+                v.extend_from_slice(b"\xef\xbb\xbf");
+            }
+            for _ in 0..r.pod(12) {
+                v.extend_from_slice(kluce[r.pod(kluce.len())].as_bytes());
+                v.push(b'=');
+                for _ in 0..r.pod(3) {
+                    v.extend_from_slice(hodnoty[r.pod(hodnoty.len())]);
+                }
+                v.extend_from_slice(konce[r.pod(3)].as_bytes());
+            }
+            if r.pod(3) == 0 {
+                zmutuj(&mut r, &mut v, hodnoty, 8 * 1024);
+            }
+            let t = String::from_utf8_lossy(&v);
+            match rozober_subor(&t) {
+                Ok(z) => {
+                    assert!(z.len() <= 2, "vstup {i}");
+                    zmien += usize::from(!z.is_empty());
+                }
+                Err(e) => {
+                    assert!(!e.contains(KLUC) && !e.contains(TOKEN), "vstup {i}");
+                    chyb += 1;
+                }
+            }
+            let z = dalsie_zo_suboru(&t);
+            let _ = crate::nastavenia_krabicky::DalsieNastavenia::tyka_sa(&z);
+            assert!(!format!("{z:?}").contains(TOKEN), "vstup {i}: Debug bez hodnôt");
+        }
+        println!("fuzz súbor {n}: so zmenami {zmien}, chybných {chyb}");
+        assert!(n < 1000 || (zmien > n / 50 && chyb > n / 50), "{zmien} {chyb} z {n}");
+    }
+
+    /// **H92: fuzzing v CI** – po 100 000 vstupov pre žiadosť HTTP (rozbor aj celá obsluha), JSON a súbor
+    /// `API-TOKENY.TXT`, pevné semená (profil testov má optimalizáciu – spolu do 2 s).
+    #[test]
+    fn h92_fuzz_kratky() {
+        fuzz_http(0x0A92_0001, 100_000);
+        fuzz_json(0x0A92_0002, 100_000);
+        fuzz_subor(0x0A92_0003, 100_000);
+    }
+
+    /// **H92: dlhý fuzzing** (`cargo test -p sklenik-klic --release -- --ignored h92_fuzz_dlhy --nocapture`):
+    /// 3 × 5 000 000 vstupov, semeno z `H92_SEMENO` (inak pevné).
+    #[test]
+    #[ignore]
+    fn h92_fuzz_dlhy() {
+        let s = std::env::var("H92_SEMENO").ok().and_then(|s| s.parse().ok()).unwrap_or(0x0A92_1000u64);
+        fuzz_http(s, 5_000_000);
+        fuzz_json(s ^ 1, 5_000_000);
+        fuzz_subor(s ^ 2, 5_000_000);
     }
 }

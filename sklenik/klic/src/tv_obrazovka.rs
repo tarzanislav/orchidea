@@ -3802,12 +3802,8 @@ fn relacia_sparovania(
             return None;
         };
         let tx = odosli.clone();
-        let ns = at::NastavenieServera {
-            porty: at::PORTY_HTTP.to_vec(),
-            port_objavenia: Some(at::PORT_OBJAVENIA),
-            meno: meno.clone(),
-            jazyk,
-        };
+        // H92: porty 80/8080, objavenie, lehota celej žiadosti, bez loopback
+        let ns = at::NastavenieServera::prevadzka(meno.clone(), jazyk);
         let posli = Box::new(move |u| {
             let _ = tx.send(Vstup::Api(SpravaApi::Server(u)));
         });
