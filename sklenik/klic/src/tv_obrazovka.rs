@@ -4825,6 +4825,14 @@ fn beh(
                                     if relacia_sparovania(&mut o, st, vstup, odosli, &v, &mut ine) {
                                         return Ok(());
                                     }
+                                    // H83: adresa S3 zadaná z telefónu alebo PC – vlákno S3 pri inej adrese
+                                    // zahodí klienta a pamäť domova S3 (tá istá adresa = nič)
+                                    // (obrazovka domova S3 z minulého otvorenia by mohla byť zo starého servera)
+                                    ODLOZENY_S3.with(|x| x.borrow_mut().take());
+                                    vlakno_s3_z_pozadia(&mut s3_vlakno);
+                                    if let Some(t) = s3_vlakno.as_ref() {
+                                        let _ = t.send(crate::s3::PrikazS3::ZmenaNastaveni);
+                                    }
                                     // H79: obec počasia zadaná z telefónu alebo PC – vlákno počasia ju dostane
                                     // hneď (len pri zmene obce; jedno čítanie karty)
                                     let obec = match &pocasie {

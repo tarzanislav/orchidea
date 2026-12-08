@@ -615,11 +615,39 @@ pub fn adresa_servera(m: &impl MiestoS3) -> io::Result<Option<String>> {
     Ok(citaj_slot(o.priecinok(), SERVER)?.and_then(|b| String::from_utf8(b).ok()))
 }
 
-/// Uloží adresu servera (po [`over_adresu`]).
+/// Uloží adresu servera (po [`over_adresu`]). H83: aj ohlási zmenu bežiacemu vláknu S3 ([`generacia_adresy`]).
 pub fn uloz_adresu_servera(m: &impl MiestoS3, adresa: &str) -> io::Result<()> {
     let a = over_adresu(adresa).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let o = m.otvor()?;
-    zapis_slot(o.priecinok(), SERVER, a.as_bytes()).map(|_| ())
+    zapis_slot(o.priecinok(), SERVER, a.as_bytes())?;
+    oznam_zmenu_adresy(o.priecinok());
+    Ok(())
+}
+
+/// **H83:** generácie adresy servera podľa priečinka S3 (karta: stály bod pripojenia, skúšky: vlastný priečinok).
+/// Uloženie adresy (TV, telefón alebo PC – H79, súbor na karte, skúška spojenia) alebo zabudnutie ju zvýši; vlákno S3
+/// tak vie, že jeho klient a pamäť domova môžu patriť inému serveru – bez čítania karty pri každom príkaze.
+static ZMENY_ADRESY: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn oznam_zmenu_adresy(priecinok: &Path) {
+    let mut z = ZMENY_ADRESY.lock().unwrap_or_else(|e| e.into_inner());
+    match z.iter_mut().find(|(p, _)| p == priecinok) {
+        Some((_, g)) => *g += 1,
+        None => z.push((priecinok.to_path_buf(), 1)),
+    }
+}
+
+/// **H83:** generácia adresy servera v priečinku S3 (0 = v tomto behu procesu sa nemenila).
+pub fn generacia_adresy(priecinok: &Path) -> u64 {
+    let z = ZMENY_ADRESY.lock().unwrap_or_else(|e| e.into_inner());
+    z.iter().find(|(p, _)| p == priecinok).map_or(0, |(_, g)| *g)
+}
+
+/// H83: uložená adresa servera a priečinok S3 (jedno otvorenie karty).
+fn adresa_a_priecinok(m: &impl MiestoS3) -> io::Result<(Option<String>, PathBuf)> {
+    let o = m.otvor()?;
+    let a = citaj_slot(o.priecinok(), SERVER)?.and_then(|b| String::from_utf8(b).ok());
+    Ok((a, o.priecinok().to_path_buf()))
 }
 
 /// Zabudne adresu servera aj tokeny (vlastník zmenil server alebo chce krabičku odpojiť od S3).
@@ -631,6 +659,7 @@ pub fn zabudni(m: &impl MiestoS3) -> io::Result<()> {
         zmaz_slot(o.priecinok(), PROFIL)?;
         zmaz_slot(o.priecinok(), NEOVERENA)?;
         zmaz_slot(o.priecinok(), SERVER)?;
+        oznam_zmenu_adresy(o.priecinok());
     }
     // H71: aj posledný domov servera (iný server alebo používateľ) – až po odpojení `S3/` (jeden bod pripojenia)
     zmaz_domov(m)
@@ -1781,6 +1810,9 @@ pub enum PrikazS3 {
     /// odhlásiť a zabudnúť server, tokeny aj merania
     #[cfg_attr(not(test), allow(dead_code))] // nastavenia S3 (C, S3-3) ešte nie sú
     Zabudni,
+    /// **H83:** nastavenia sa zmenili mimo vlákna (telefón alebo PC – H79, Nastavenia TV): iná adresa servera =
+    /// klient, pamäť domova (RAM aj `ORCHIDEA/PAMAT/S3/`), obrázky a index knižnice preč, potom `SpravaS3::Stav`
+    ZmenaNastaveni,
 }
 
 /// R441: kandidáti na kľúč jazyka v `GET /me/track-preferences` – tvar rozhranie neurčuje ([H] A e073c4b);
@@ -2748,6 +2780,9 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
             hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
+            adresa_klienta: None,
+            priecinok_s3: None,
+            generacia_adresy: 0,
             predohrev_naprazdno: None,
         };
         let mut odlozeny: Option<PrikazS3> = None;
@@ -2852,6 +2887,11 @@ struct VlaknoS3<M> {
     profil_overeny: Option<(Instant, String, u64)>,
     /// H83: generácia výstupu HDMI (v prevádzke [`generacia_hdmi`], v skúškach stála – iné skúšky ju nemenia)
     hdmi: fn() -> u64,
+    /// H83: adresa, pre ktorú je klient (a domov v pamäti), priečinok S3 a generácia adresy pri jeho vzniku
+    /// ([`generacia_adresy`]) – zmena mimo vlákna = klient a pamäť nanovo
+    adresa_klienta: Option<String>,
+    priecinok_s3: Option<PathBuf>,
+    generacia_adresy: u64,
     /// H71: krabička je teplá (predohrev nejde na server)
     teplo: fn() -> bool,
     /// H71: posledný predohrev bez domova v pamäti a bez klienta (S3 nenastavené) – karta sa potom skúša najviac
@@ -3148,14 +3188,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// Klient z adresy na karte (raz; po zmene adresy, zabudnutí alebo po hodine pri `https://` znova).
     fn klient(&mut self) -> Option<&mut lyra_s3::Klient> {
+        // H83: adresa uložená mimo vlákna (telefón alebo PC, súbor) – bez karty, len generácia v pamäti procesu
+        if self.priecinok_s3.as_deref().is_some_and(|p| generacia_adresy(p) != self.generacia_adresy) {
+            self.zmena_nastaveni(false);
+        }
         if self.overenie_od.is_some_and(|t| t.elapsed() >= OVERENIE_PLATI) {
             self.klient = None;
             self.overenie_od = None;
         }
         if self.klient.is_none() {
-            let adresa = match adresa_servera(&self.m) {
-                Ok(Some(a)) => a,
-                Ok(None) => return None,
+            let (adresa, priecinok) = match adresa_a_priecinok(&self.m) {
+                Ok((Some(a), p)) => (a, p),
+                Ok((None, _)) => return None,
                 Err(_) => {
                     self.chyba("klient", "karta");
                     return None;
@@ -3165,6 +3209,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 Ok((k, https)) => {
                     self.klient = Some(k);
                     self.overenie_od = https.then(Instant::now);
+                    self.generacia_adresy = generacia_adresy(&priecinok);
+                    self.priecinok_s3 = Some(priecinok);
+                    self.adresa_klienta = Some(adresa);
                 }
                 Err(druh) => {
                     self.chyba("klient", druh);
@@ -3234,7 +3281,53 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         self.klient = Some(k);
         self.overenie_od = https.then(Instant::now);
+        // H83: zmenu zapísalo samo vlákno – generácia a adresa nového klienta (klient() ju už znova nerieši)
+        if let Ok((_, p)) = adresa_a_priecinok(&self.m) {
+            self.generacia_adresy = generacia_adresy(&p);
+            self.priecinok_s3 = Some(p);
+        }
+        self.adresa_klienta = Some(adresa);
         self.stav();
+    }
+
+    /// **H83:** nastavenia zmenené mimo vlákna (telefón alebo PC – H79, súbor na karte, Nastavenia TV). Iná (alebo
+    /// zabudnutá) adresa servera ako adresa klienta = klient, pamäť domova (RAM aj karta – pri inom serveri
+    /// neplatí), obrázky, index knižnice a tituly zoznamov preč; ďalší príkaz sa pripojí nanovo. Tá istá adresa =
+    /// nič. `ohlas` = potom `SpravaS3::Stav` (príkaz [`PrikazS3::ZmenaNastaveni`]).
+    fn zmena_nastaveni(&mut self, ohlas: bool) {
+        let (adresa, p) = match adresa_a_priecinok(&self.m) {
+            Ok(x) => x,
+            Err(_) => return self.chyba("nastavenia", "karta"),
+        };
+        let g = generacia_adresy(&p);
+        let zmenena = g != self.generacia_adresy;
+        self.generacia_adresy = g;
+        self.priecinok_s3 = Some(p);
+        let ina = adresa.is_none() || adresa != self.adresa_klienta;
+        // bez klienta (domov v pamäti z karty – predohrev): adresa domova nie je známa – pamäť sa načíta znova
+        if zmenena
+            && ina
+            && (self.klient.is_some() || self.adresa_klienta.is_some() || self.pamat_domova.obsah().is_some())
+        {
+            let mal_klienta = self.klient.is_some();
+            self.klient = None;
+            self.overenie_od = None;
+            self.adresa_klienta = None;
+            self.zabudni_domov(true);
+            self.pamat_obrazkov = PamatObrazkov::default();
+            self.originaly_obrazkov = false;
+            self.index_kniznice = None;
+            self.pamat_zoznamov.clear();
+            self.verzie_zoznamov.clear();
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: adresa servera zmenená mimo S3 (telefón, PC alebo Nastavenia){} – pamäť domova S3 zahodená, \
+                 pripojenie nanovo",
+                if mal_klienta { " – starý klient zahodený" } else { "" }
+            )));
+        }
+        if ohlas {
+            self.stav();
+        }
     }
 
     fn stav(&mut self) {
@@ -3502,6 +3595,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         match p {
             PrikazS3::Stav => self.stav(),
             PrikazS3::Adresa(a) => self.adresa(a),
+            PrikazS3::ZmenaNastaveni => self.zmena_nastaveni(true),
             PrikazS3::Parovanie { .. } => {}
             // H71: profil deň z pamäte vlákna; domov podmienene, do pamäte a s rozpisom času
             PrikazS3::Profil => self.profil_prikaz(),
@@ -3665,6 +3759,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
                 self.klient = None;
                 self.overenie_od = None;
+                // H83: zabudnutie zapísalo samo vlákno – klient() ho nerieši ako zmenu mimo vlákna
+                self.adresa_klienta = None;
                 // H71: domov v RAM preč (kartu zmaže `zabudni`)
                 self.zabudni_domov(false);
                 if zabudni(&self.m).is_err() {
@@ -9786,5 +9882,106 @@ mod skusky {
             let stary = Some((davno, "zar-1".to_string(), generacia_hdmi()));
             assert!(!profil_plati(&stary, Some("zar-1"), generacia_hdmi()), "po dni znova");
         }
+    }
+
+    /// **H83:** adresa servera zmenená mimo vlákna (telefón alebo PC – H79: `zabudni` + uloženie) – vlákno pri
+    /// správe `ZmenaNastaveni` zahodí starého klienta a pamäť domova a ďalší príkaz sa pripojí na novú adresu; tá
+    /// istá adresa znova = nič; zmena bez správy sa zistí pri ďalšom príkaze (generácia adresy, bez karty).
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá vlákna ani dočasný priečinok")]
+    fn h83_zmena_adresy_za_behu() {
+        use std::sync::atomic::AtomicU64;
+        use std::sync::{Arc, Mutex};
+        let d = docasny("h83-adresa");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        let tokeny = Tokeny {
+            pristupovy: "PRISTUPOVY-83".into(),
+            obnovovaci: "OBNOVOVACI-83".into(),
+            plati_s: Some(900),
+            zariadenie: Some("zar-83".into()),
+            druh: Some("Bearer".into()),
+            obnova_odoslana: false,
+        };
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
+        let domov = Arc::new(Mutex::new(domov_vlastnika("PODPIS-83", "Film")));
+        let vytvorene: Arc<Mutex<Vec<String>>> = Default::default();
+        let (dm, v2, log) = (domov.clone(), vytvorene.clone(), Ziadosti::default());
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            v2.lock().unwrap().push(adresa.to_string());
+            let server = ServerH71 {
+                domov: dm.clone(),
+                oneskorenie_ms: Arc::new(AtomicU64::new(0)),
+                log: log.clone(),
+            };
+            lyra_s3::Klient::novy(adresa, Box::new(PrenosSMeranim { vnutri: server }), ulozenie)
+        });
+        let pamat = PamatDomovaS3::default();
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno_s_pamatou(
+            m.clone(),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            pamat.clone(),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        // správy vlákna, kým nepríde `koniec` (druh správy)
+        let cakaj = |koniec: &str| -> Vec<String> {
+            let mut v = Vec::new();
+            while let Ok(s) = srx.recv_timeout(Duration::from_secs(10)) {
+                let d = druh_spravy(&s);
+                let hotovo = d == koniec;
+                v.push(d);
+                if hotovo {
+                    break;
+                }
+            }
+            v
+        };
+        tx.send(PrikazS3::Domov).unwrap();
+        let v = cakaj("domov");
+        assert_eq!(v.last().map(String::as_str), Some("domov"), "{v:?}");
+        assert!(pamat.citaj().is_some(), "domov v pamäti");
+        assert_eq!(*vytvorene.lock().unwrap(), ["http://10.0.0.5:8096"]);
+
+        // tá istá adresa uložená znova (telefón poslal nezmenenú) – nič sa nezahodí
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        tx.send(PrikazS3::ZmenaNastaveni).unwrap();
+        let v = cakaj("stav");
+        assert!(!v.iter().any(|x| x.contains("zmenená mimo S3")), "{v:?}");
+        assert!(pamat.citaj().is_some());
+        assert_eq!(vytvorene.lock().unwrap().len(), 1);
+
+        // iný server z telefónu alebo PC (H79: zabudni + uloženie) → správa vláknu
+        zabudni(&m).unwrap();
+        uloz_adresu_servera(&m, "http://10.0.0.6:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
+        tx.send(PrikazS3::ZmenaNastaveni).unwrap();
+        let v = cakaj("stav");
+        assert!(
+            v.iter()
+                .any(|x| x.contains("adresa servera zmenená mimo S3") && x.contains("starý klient zahodený")),
+            "{v:?}"
+        );
+        assert!(pamat.citaj().is_none(), "pamäť domova starého servera preč");
+        assert!(nacitaj_domov(&m).unwrap().is_none(), "ani na karte");
+        tx.send(PrikazS3::Domov).unwrap();
+        let _ = cakaj("domov");
+        assert_eq!(vytvorene.lock().unwrap().last().map(String::as_str), Some("http://10.0.0.6:8096"));
+
+        // zmena bez správy (súbor na karte) – zistí ju ďalší príkaz
+        let n = vytvorene.lock().unwrap().len();
+        zabudni(&m).unwrap();
+        uloz_adresu_servera(&m, "http://10.0.0.7:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
+        tx.send(PrikazS3::Domov).unwrap();
+        let _ = cakaj("domov");
+        let v = vytvorene.lock().unwrap().clone();
+        assert_eq!((v.len(), v.last().map(String::as_str)), (n + 1, Some("http://10.0.0.7:8096")), "{v:?}");
+        drop(tx);
+        let _ = fs::remove_dir_all(&d);
     }
 }

@@ -89,6 +89,12 @@ impl MiestoS3 for Miesto {
     fn otvor(&self) -> io::Result<Otvorene> {
         self.0.otvor()
     }
+
+    /// H83: pamäť S3 (`ORCHIDEA/PAMAT/S3/`) miesta karty – inak by [`crate::s3::zabudni`] pri inom serveri mazal
+    /// posledný domov v priečinku nastavení (kde nie je) a starý domov by na karte ostal.
+    fn otvor_pamat(&self) -> io::Result<Otvorene> {
+        self.0.otvor_pamat()
+    }
 }
 
 impl std::fmt::Debug for Miesto {
