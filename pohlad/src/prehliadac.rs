@@ -735,6 +735,63 @@ pub struct Prehliadac {
     kreslic: Option<Kreslic>,
     /// Nakreslená plocha fotky – pri zmene len rozhrania (zvýraznenie, bublina) sa skopíruje (chladný systém).
     vrstva_fotky: Option<VrstvaFotky>,
+    /// V3 krok 3: zariadenie GPU na kreslenie fotky (zatiaľ len na požiadanie – premenná `ORCHIDEA_POHLAD_GPU`)
+    gpu: Option<GpuFotky>,
+}
+
+/// Kreslenie fotky na GPU: zariadenie, kernel a úroveň pyramídy v tvare pre kernel (snímka, úroveň, body).
+struct GpuFotky {
+    zariadenie: Arc<dyn orchidea_gpu::zariadenie::Zariadenie>,
+    kernel: orchidea_gpu::ir::Kernel,
+    uroven: Option<(Arc<Snimka>, usize, Vec<u32>)>,
+}
+
+impl GpuFotky {
+    /// Zariadenie podľa `ORCHIDEA_POHLAD_GPU`: prázdne / nenastavené = procesor (bez GPU), `vektor` = vektorový
+    /// vykonávač (na skúšky), inak prvé GPU (Vulkan, Direct3D 12, Metal), ak je.
+    fn z_prostredia() -> Option<GpuFotky> {
+        let volba = std::env::var("ORCHIDEA_POHLAD_GPU").ok().filter(|v| !v.is_empty() && v != "0")?;
+        let zariadenie: Arc<dyn orchidea_gpu::zariadenie::Zariadenie> = if volba == "vektor" {
+            Arc::new(orchidea_gpu::zariadenie::Procesor::vektorovy())
+        } else {
+            orchidea_gpu::zariadenie::vsetky_zariadenia()
+                .0
+                .into_iter()
+                .find(|d| d.popis().druh != orchidea_gpu::zariadenie::Druh::Procesor)?
+        };
+        Some(GpuFotky { zariadenie, kernel: crate::zobrazenie_gpu::kernel(), uroven: None })
+    }
+
+    /// Nakreslí plochu fotky (body XRGB po riadkoch); `None` pri chybe zariadenia (kreslí potom procesor).
+    #[allow(clippy::too_many_arguments)]
+    fn kresli(
+        &mut self,
+        b: &Arc<Snimka>,
+        ixs: &[f32],
+        iys: &[f32],
+        zp: f32,
+        pozadie: Farba,
+        bunka: u32,
+        prvy_riadok: u32,
+    ) -> Option<Vec<u32>> {
+        let t = b.tabulky_zobrazenia(ixs, iys, zp);
+        let platna = self.uroven.as_ref().is_some_and(|(s, l, _)| Arc::ptr_eq(s, b) && *l == t.uroven);
+        if !platna {
+            self.uroven =
+                Some((b.clone(), t.uroven, crate::zobrazenie_gpu::zbal_uroven(b.body_urovne(t.uroven))));
+        }
+        let (_, _, body) = self.uroven.as_mut()?;
+        crate::zobrazenie_gpu::kresli(
+            self.zariadenie.as_ref(),
+            &self.kernel,
+            body,
+            &t,
+            pozadie,
+            bunka,
+            prvy_riadok,
+        )
+        .ok()
+    }
 }
 
 /// Nakreslená plocha fotky (body okna) a čím je daná. Výpočet bodov fotky (úroveň pyramídy, bilineárne, šachovnica)
@@ -1018,6 +1075,7 @@ impl Prehliadac {
             rozmer_vstup: None,
             kreslic: None,
             vrstva_fotky: None,
+            gpu: GpuFotky::z_prostredia(),
         }
     }
 
@@ -3644,8 +3702,10 @@ impl Prehliadac {
             self.kresli_katalog(&mut k);
         } else {
             let mut vrstva = self.vrstva_fotky.take();
-            self.kresli_prehliadac(&mut k.p, &mut vrstva, pozadie);
+            let mut gpu = self.gpu.take();
+            self.kresli_prehliadac(&mut k.p, &mut vrstva, &mut gpu, pozadie);
             self.vrstva_fotky = vrstva;
+            self.gpu = gpu;
             self.kresli_uchopy(&mut k);
             self.kresli_porovnanie(&mut k);
             self.kresli_pas(&mut k);
@@ -3678,7 +3738,13 @@ impl Prehliadac {
 
     /// Plocha fotky, riadky pod ňou a pás náhľadov (bez lišty a panela úprav). Plochu fotky vezme z `vrstva`,
     /// ak sa nezmenilo nič, čím je daná; inak ju nakreslí a uloží.
-    fn kresli_prehliadac(&self, p: &mut Platno, vrstva: &mut Option<VrstvaFotky>, pozadie: Farba) {
+    fn kresli_prehliadac(
+        &self,
+        p: &mut Platno,
+        vrstva: &mut Option<VrstvaFotky>,
+        gpu: &mut Option<GpuFotky>,
+        pozadie: Farba,
+    ) {
         let (w, h) = self.plocha();
         let hore = self.hore();
         let m = self.mierka_ui;
@@ -3719,7 +3785,22 @@ impl Prehliadac {
                     p.body[i..i + px_w].copy_from_slice(r);
                 }
             } else {
-                if rezim == Rezim::Jeden || a_ref.is_none() {
+                // V3 krok 3: jedna fotka na GPU (ak je zvolené) – bod po bode ako na procesore
+                let na_gpu = match gpu.as_mut().filter(|_| rezim == Rezim::Jeden || a_ref.is_none()) {
+                    Some(g) => {
+                        let ixs: Vec<f32> = (0..px_w).map(|x| ((x as f32 + 0.5) / m - ox) / z).collect();
+                        let iys: Vec<f32> = (0..px_h).map(|y| ((y as f32 + 0.5) / m - oy) / z).collect();
+                        let bunka = ((8.0 * m).round() as usize).max(1) as u32;
+                        g.kresli(b, &ixs, &iys, zp, pozadie, bunka, px_hore as u32)
+                    }
+                    None => None,
+                };
+                if let Some(body) = na_gpu {
+                    for (y, r) in body.chunks_exact(px_w.max(1)).enumerate() {
+                        let i = (px_hore + y) * sw;
+                        p.body[i..i + px_w].copy_from_slice(r);
+                    }
+                } else if rezim == Rezim::Jeden || a_ref.is_none() {
                     // jedna fotka: súradnice stĺpcov raz za snímku (bod po bode rovnaké ako `bod`)
                     let ixs: Vec<f32> = (0..px_w).map(|x| ((x as f32 + 0.5) / m - ox) / z).collect();
                     let stlpce = b_ref.stlpce(&ixs, zp);
@@ -5169,6 +5250,63 @@ mod skusky_mierky {
                         assert!(najviac <= 1, "{meno}: z {zp}, ({ox}, {oy}), m {m}: rozdiel {najviac}");
                     }
                 }
+            }
+        }
+    }
+
+    /// V3 krok 3: celé okno Pohľadu s fotkou kreslenou na zariadení (vektorový vykonávač; GPU, ak je) je bod po bode
+    /// rovnaké ako s fotkou kreslenou na procesore – prispôsobené, priblížené, posunuté, po úprave jasu (mierka 1 a 2).
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn okno_s_fotkou_na_gpu_ako_na_procesore() {
+        let koren = fotky("gpu_okno");
+        let zariadenia: Vec<std::sync::Arc<dyn orchidea_gpu::zariadenie::Zariadenie>> =
+            std::iter::once(std::sync::Arc::new(orchidea_gpu::zariadenie::Procesor::vektorovy())
+                as std::sync::Arc<dyn orchidea_gpu::zariadenie::Zariadenie>)
+            .chain(
+                orchidea_gpu::zariadenie::vsetky_zariadenia()
+                    .0
+                    .into_iter()
+                    .filter(|d| d.popis().druh != orchidea_gpu::zariadenie::Druh::Procesor),
+            )
+            .collect();
+        for m in [1.0, 2.0] {
+            let mut p = prehliadac(&koren, ((900.0 * m) as usize, (600.0 * m) as usize), m);
+            for krok in [None, Some(Povel::Priblizit), Some(Povel::Priblizit), Some(Povel::JasViac)] {
+                if let Some(pv) = krok {
+                    p.vstup(Vstup::Povel(pv));
+                }
+                p.vstup(Vstup::Tahaj { dx: 7.0, dy: -3.0 });
+                cakaj(&mut p);
+                p.gpu = None;
+                p.vrstva_fotky = None;
+                let cpu = snimka(&mut p);
+                for z in &zariadenia {
+                    p.gpu = Some(GpuFotky {
+                        zariadenie: z.clone(),
+                        kernel: crate::zobrazenie_gpu::kernel(),
+                        uroven: None,
+                    });
+                    p.vrstva_fotky = None;
+                    let gpu = snimka(&mut p);
+                    let zle = cpu.body.iter().zip(&gpu.body).filter(|(a, b)| a != b).count();
+                    let meno = z.popis().to_string();
+                    if meno.starts_with("Procesor") || meno.contains("llvmpipe") {
+                        assert_eq!(zle, 0, "{meno}, mierka {m}, {krok:?}: {zle} bodov sa líši");
+                    } else {
+                        let najviac = cpu
+                            .body
+                            .iter()
+                            .zip(&gpu.body)
+                            .flat_map(|(a, b)| {
+                                (0..3).map(move |c| ((a >> (8 * c)) & 255).abs_diff((b >> (8 * c)) & 255))
+                            })
+                            .max()
+                            .unwrap_or(0);
+                        assert!(najviac <= 1, "{meno}, mierka {m}, {krok:?}: rozdiel {najviac}");
+                    }
+                }
+                p.gpu = None;
             }
         }
     }
