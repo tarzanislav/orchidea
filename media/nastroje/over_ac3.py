@@ -24,6 +24,12 @@ sequence“) – dva správne dekodéry sa líšia v šume ditheru. Preto:
    --kontajner`) – dĺžka presne ako rozhodca a rovnaká presnosť.
 6. **Skúšobné súbory FATE** (voliteľne, adresár so súbormi `*.ac3` – len údaje, skutočné kodéry: prepnutie
    bloku, delta rozdelenia bitov, dynrng …): rovnaká presnosť bez ditheru.
+7. **Zmiešanie na stereo pred IMDCT (H124, `media_ac3 --stereo`):** pri výstupe stereo dekodér mieša kanály vo
+   frekvenčnej oblasti (A/52 §7.8 – zmiešanie, IMDCT, okno aj prekrytie sú lineárne). Porovná sa s naším
+   dekódovaním všetkých kanálov zmiešaným v numpy tými istými koeficientmi (riadok `ZMIESANIE`) – rozdiel len
+   zaokrúhlenie f32 (najviac 2^-17) – a s rozhodcom (všetky kanály FFmpeg zmiešané rovnako): presnosť ako pri
+   kanáloch, hranice násobené súčtom (max), resp. výkonom (RMS) koeficientov strany. Toky bez ditheru, krátke bloky
+   všetkých kanálov naraz a **rôzne blksw kanálov v bloku** (`--blksw-kazdy 3` bez `--blksw-spolu`).
 
 Použitie: `over_ac3.py <media_ac3> <media_mpa> <adresár> [adresár FATE]`
 """
@@ -301,11 +307,47 @@ def diagnostika(meno, bez, nas, ref, bloky):
     CHYBY.append(f"  {meno}: blokov s rozdielom {len(zle)} z {n // 256}")
 
 
+def stereo():
+    """H124 (bod 7): zmiešanie na stereo pred IMDCT proti nášmu dekódovaniu všetkých kanálov a proti rozhodcovi."""
+    print("\n| zmiešanie na stereo pred IMDCT (`--stereo`) | blksw | proti nášmu všetkých kanálov (RMS / max) | "
+          "proti rozhodcovi (RMS / max) | krátkych | výsledok |")
+    print("|---|---|---|---|---|---|")
+    for meno, _, rozlozenie, _, _ in VARIANTY:
+        n = POCET[rozlozenie]
+        if n < 3:
+            continue
+        povodny = os.path.join(PRAC, meno + ".ac3")
+        rozne = povodny[:-4] + ".rozne.ac3"
+        uprav(povodny, rozne, "--dither", "0", "--blksw-kazdy", "3")
+        for druh, cesta in (("dlhé", povodny[:-4] + ".bez.ac3"), ("krátke spolu", povodny[:-4] + ".kratke.ac3"),
+                            ("rôzne", rozne)):
+            rc, out, err = spusti(PROGRAM, "--stereo", cesta, cesta + ".st.f32")
+            riadok = next((r for r in out.splitlines() if r.startswith("ZMIESANIE ")), "")
+            k = np.array([[float(x) for x in p.split(",")] for p in riadok.split()[1:]]) if riadok else np.zeros((0, 2))
+            krat = dict(re.findall(r"(\w+)=(\d+)", next((r for r in out.splitlines() if r.startswith("AC3 ")), "")))
+            st = np.fromfile(cesta + ".st.f32", dtype="<f4").astype(np.float64) if rc == 0 else np.zeros(0)
+            st = st.reshape(-1, 2) if st.size % 2 == 0 else st.reshape(-1, 1)
+            _, nas, _, _ = nas_dekoduj(cesta, cesta + ".nas.f32", n)
+            ref = ffmpeg_dekoduj(cesta, cesta + ".ff.f32")
+            ok = rc == 0 and "chyb=0" in out and k.shape == (n, 2)
+            rms_n, mx_n = presnost(st, nas @ k) if ok and nas.shape[1] == n else (math.inf, math.inf)
+            rms_r, mx_r = presnost(st, ref @ k) if ok else (math.inf, math.inf)
+            sucet = float(np.abs(k).sum(axis=0).max()) if ok else 1.0
+            vykon = max(1.0, float(np.sqrt((k * k).sum(axis=0)).max())) if ok else 1.0
+            ok = (ok and mx_n <= 2 ** -17 and rms_r < HRANICA_RMS * vykon and mx_r <= HRANICA_MAX * sucet)
+            if not ok:
+                CHYBY.append(f"stereo {meno} {druh}: náš {stlpec(rms_n, mx_n)}, rozhodca {stlpec(rms_r, mx_r)} "
+                             f"{err.strip()[:200]}")
+            print(f"| {meno} | {druh} | {stlpec(rms_n, mx_n)} | {stlpec(rms_r, mx_r)} | {krat.get('kratke', 0)} | "
+                  f"{'✅' if ok else '❌'} |")
+
+
 def main():
     spolu = varianty()
     print("\nPokrytie spolu: " + ", ".join(f"{k} {v}" for k, v in spolu.items() if k not in ("ramcov",)))
     nezavislost()
     kontajnery()
+    stereo()
     fate()
     if CHYBY:
         print("\n**Nezhody:**\n")
