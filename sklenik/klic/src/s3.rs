@@ -2703,11 +2703,20 @@ pub fn uloz_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M, t: &str) -> io::Res
     zapis_slot_najviac(ot.priecinok(), SLOT_KNIZNICA, t.as_bytes(), NAJVIAC_NASTAVENIA_KNIZNICE).map(|_| ())
 }
 
-/// Nastavenie knižnice z karty (`None` = nie je alebo je poškodené) – pre `KniznicaS3::s_nastavenim` (C).
+/// Nastavenie knižnice z karty (`None` = nie je, je poškodené alebo sa nedá čítať) – skúšky (vlákno od H101 číta
+/// [`citaj_nastavenie_kniznice`]).
+#[cfg(test)]
 pub fn nacitaj_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M) -> Option<String> {
-    let ot = m.otvor().ok()?;
-    let b = citaj_slot_najviac(ot.priecinok(), SLOT_KNIZNICA, NAJVIAC_NASTAVENIA_KNIZNICE).ok()??;
-    String::from_utf8(b).ok()
+    citaj_nastavenie_kniznice(m).ok().flatten()
+}
+
+/// **H101 (nález kontroly 6):** nastavenie knižnice z karty – `Ok(None)` = nie je (alebo poškodené), `Err` = karta
+/// sa nedá čítať (oddiel, súbor slotu). Chyba sa nesmie brať ako prázdne nastavenie: zlúčenie a zápis by zmazali
+/// nastavenie druhej záložky.
+pub fn citaj_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M) -> io::Result<Option<String>> {
+    let ot = m.otvor()?;
+    let b = citaj_slot_najviac(ot.priecinok(), SLOT_KNIZNICA, NAJVIAC_NASTAVENIA_KNIZNICE)?;
+    Ok(b.and_then(|b| String::from_utf8(b).ok()))
 }
 
 /// **H95:** kľúč záložky v nastavení knižníc (Filmy a Seriály zvlášť – C `nastavenie_kniznice`); Hľadať nemá.
@@ -3874,10 +3883,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
-    /// **H95:** nastavenie knižníc z pamäte vlákna, prvýkrát z karty (nečitateľné = prázdne).
+    /// **H95:** nastavenie knižníc z pamäte vlákna, prvýkrát z karty (poškodené = prázdne). **H101 (nález 6):**
+    /// chyba čítania karty sa nezapamätá – teraz prázdne, nabudúce znova z karty (predtým sa zapamätalo prázdne
+    /// a ďalšie uloženie zmazalo nastavenie druhej záložky).
     fn nastavenie_kniznice(&mut self) -> &str {
         if self.nastavenie_kniznice.is_none() {
-            self.nastavenie_kniznice = Some(nacitaj_nastavenie_kniznice(&self.m).unwrap_or_default());
+            match citaj_nastavenie_kniznice(&self.m) {
+                Ok(t) => self.nastavenie_kniznice = Some(t.unwrap_or_default()),
+                Err(_) => return "",
+            }
         }
         self.nastavenie_kniznice.as_deref().unwrap_or_default()
     }
@@ -4313,12 +4327,30 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
             PrikazS3::UlozKniznicu(t) => {
                 // H95: riadok záložky do uložených (ostatné záložky ostanú), na kartu len pri zmene
-                let stare = self.nastavenie_kniznice().to_string();
+                if let Some(v_pamati) = self.nastavenie_kniznice.as_deref()
+                    && zluc_nastavenie_kniznice(v_pamati, &t) == v_pamati
+                {
+                    return;
+                }
+                // H101 (nález 6): slot z karty tesne pred zápisom – pri chybe čítania sa nezapíše nič (zlúčenie
+                // s prázdnym by zmazalo nastavenie druhej záložky); v pamäti vlákna zmena ostane, ak tam niečo je
+                let stare = match citaj_nastavenie_kniznice(&self.m) {
+                    Ok(s) => s.unwrap_or_default(),
+                    Err(e) => {
+                        if let Some(v_pamati) = self.nastavenie_kniznice.as_mut() {
+                            *v_pamati = zluc_nastavenie_kniznice(v_pamati, &t);
+                        }
+                        return (self.posli)(SpravaS3::Zaznam(format!(
+                            "S3: nastavenie knižnice – neuložené, karta sa nedá čítať ({})",
+                            e.kind()
+                        )));
+                    }
+                };
                 let t = zluc_nastavenie_kniznice(&stare, &t);
+                self.nastavenie_kniznice = Some(t.clone());
                 if t == stare {
                     return;
                 }
-                self.nastavenie_kniznice = Some(t.clone());
                 if let Err(e) = uloz_nastavenie_kniznice(&self.m, &t) {
                     (self.posli)(SpravaS3::Zaznam(format!(
                         "S3: nastavenie knižnice – neuložené ({})",
@@ -11430,6 +11462,78 @@ mod skusky {
         drop(tx);
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(nacitaj_nastavenie_kniznice(&m).as_deref(), Some("serialy v1;t=year\nfilmy v1;t=title\n"));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// H101: karta, ktorá sa dá „vybrať“ – kým je `nie_je` nastavené, otvorenie zlyhá (oddiel sa nedá pripojiť).
+    #[derive(Clone)]
+    struct VyberatelnaKarta(Priecinok, std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl MiestoS3 for VyberatelnaKarta {
+        fn otvor(&self) -> io::Result<Otvorene> {
+            if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "oddiel sa nedá pripojiť"));
+            }
+            self.0.otvor()
+        }
+    }
+
+    /// **H101 (nález kontroly 6):** chyba čítania slotu `KNIZNICA` sa nezapamätá ako prázdne nastavenie – po návrate
+    /// karty uloženie Filmov nezmaže Seriály (predtým: stav pri nečitateľnej karte zapamätal „“ a zápis prepísal slot
+    /// len riadkom Filmov [F skúškou]); pri chybe čítania tesne pred zápisom sa nezapíše nič.
+    #[test]
+    fn h101_chyba_citania_kniznice_nezmaze_druhu_zalozku() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let d = docasny("h101-kniznica");
+        let karta = Priecinok(d.clone());
+        uloz_nastavenie_kniznice(&karta, "serialy v1;t=year\n").unwrap();
+        let nie_je = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let m = VyberatelnaKarta(karta.clone(), nie_je.clone());
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m,
+            Box::new(|_: &VyberatelnaKarta| lyra_s3::Schopnosti::nove()),
+            Box::new(|_, _, _| panic!("bez servera")),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let cakaj_stav = || loop {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3") {
+                SpravaS3::Stav { .. } => break,
+                _ => continue,
+            }
+        };
+        // karta nečitateľná pri stave (prvé čítanie nastavenia knižníc)
+        tx.send(PrikazS3::Stav).unwrap();
+        cakaj_stav();
+        // karta späť – uloženie Filmov sa zlúči so Seriálmi z karty
+        nie_je.store(false, SeqCst);
+        tx.send(PrikazS3::UlozKniznicu("filmy v1;t=title".into())).unwrap();
+        tx.send(PrikazS3::Stav).unwrap();
+        cakaj_stav();
+        assert_eq!(
+            nacitaj_nastavenie_kniznice(&karta).as_deref(),
+            Some("serialy v1;t=year\nfilmy v1;t=title\n"),
+            "Seriály ostali"
+        );
+        // karta nečitateľná tesne pred zápisom – nič sa nezapíše, riadok do denníka
+        nie_je.store(true, SeqCst);
+        tx.send(PrikazS3::UlozKniznicu("serialy v1;t=added".into())).unwrap();
+        let riadok = loop {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3") {
+                SpravaS3::Zaznam(z) if z.contains("nastavenie knižnice") => break z,
+                _ => continue,
+            }
+        };
+        assert_eq!(riadok, "S3: nastavenie knižnice – neuložené, karta sa nedá čítať (entity not found)");
+        nie_je.store(false, SeqCst);
+        assert_eq!(
+            nacitaj_nastavenie_kniznice(&karta).as_deref(),
+            Some("serialy v1;t=year\nfilmy v1;t=title\n")
+        );
+        drop(tx);
         let _ = fs::remove_dir_all(d);
     }
 
