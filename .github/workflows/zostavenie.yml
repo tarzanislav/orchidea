@@ -1051,17 +1051,6 @@ jobs:
           "kód: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { exit 1 }
           python -c "from PIL import Image; import numpy as np; o=np.asarray(Image.open('panel2.png').convert('RGB')).astype(int); r=np.all(o[:200]==[0x1B,0x1D,0x21],axis=-1).mean(1); n=int((r>0.5).sum()); print('snímka', o.shape, 'riadkov lišty', n); assert o.shape[1] >= 600 and 80 <= n <= 130"
-      - name: Samotest okna pri zlomkovej mierke 150 % na skutočnom kompozitore (sway bez obrazovky – wp_fractional_scale_v1 + wp_viewporter)
-        run: |
-          printf 'output HEADLESS-1 resolution 1920x1080 scale 1.5\n' > "$RUNNER_TEMP/sway.conf"
-          ls "$XDG_RUNTIME_DIR" > "$RUNNER_TEMP/pred_sway.txt"
-          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1 sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 &
-          S=""; for i in $(seq 1 50); do S=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$' | grep -vxF -f "$RUNNER_TEMP/pred_sway.txt" | head -1); [ -n "$S" ] && [ -S "$XDG_RUNTIME_DIR/$S" ] && break; sleep 0.2; done
-          echo "zásuvka sway: $S"
-          WAYLAND_DISPLAY="$S" HOME="$HOME_POHLAD" timeout 60 target/release/pohlad --samotest skusobne panel15.png stlac:otoc_vpravo | tee mierka15.txt
-          grep -q "mierka 1.5 (wp_fractional_scale_v1)" mierka15.txt
-          python3 -c "import re; from PIL import Image; import numpy as np; w,h=map(int,re.search(r'okno (\d+)×(\d+) bodov',open('mierka15.txt',encoding='utf-8').read()).groups()); o=np.asarray(Image.open('panel15.png').convert('RGB')).astype(int); r=np.all(o[:200]==[0x1B,0x1D,0x21],axis=-1).mean(1); n=int((r>0.5).sum()); ocak=(int(h*1.5+0.5), int(w*1.5+0.5)); print('okno', w, h, 'bodov, buffer', o.shape[:2], 'očakávaný', ocak, 'riadkov lišty nástrojov', n); assert o.shape[:2] == ocak and 70 <= n <= 84"
-          pkill -f "sway -c" || true
       - name: Samotest katalógu fotografií (Herbár) v okne – hľadanie písaním, mriežka náhľadov, žiadosti o dialógy
         shell: pwsh
         run: |
@@ -1159,6 +1148,17 @@ jobs:
           WAYLAND_DISPLAY=wayland-ci2 HOME="$HOME_POHLAD" timeout 60 target/release/pohlad --samotest skusobne panel2.png stlac:otoc_vpravo | tee mierka2.txt
           grep -q "mierka 2" mierka2.txt
           python3 -c "from PIL import Image; import numpy as np; o=np.asarray(Image.open('panel2.png').convert('RGB')).astype(int); c=np.asarray(Image.open('panel2.png.okno.png').convert('RGB')).astype(int); r=np.all(o[:200]==[0x1B,0x1D,0x21],axis=-1).mean(1); n=int((r>0.5).sum()); od=np.all(c[62:64]==[0x2C,0x30,0x37],axis=-1).mean(); print('snímka', o.shape, 'okno', c.shape, 'riadkov lišty nástrojov', n, 'oddeľovač rámu', round(od,3)); assert o.shape[1] >= 1200 and c.shape[0] == o.shape[0] + 64 and 80 <= n <= 130 and od > 0.99"
+      - name: Samotest okna pri zlomkovej mierke 150 % na skutočnom kompozitore (sway bez obrazovky – wp_fractional_scale_v1 + wp_viewporter)
+        run: |
+          printf 'output HEADLESS-1 resolution 1920x1080 scale 1.5\n' > "$RUNNER_TEMP/sway.conf"
+          ls "$XDG_RUNTIME_DIR" > "$RUNNER_TEMP/pred_sway.txt"
+          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1 sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 &
+          S=""; for i in $(seq 1 50); do S=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$' | grep -vxF -f "$RUNNER_TEMP/pred_sway.txt" | head -1); [ -n "$S" ] && [ -S "$XDG_RUNTIME_DIR/$S" ] && break; sleep 0.2; done
+          echo "zásuvka sway: $S"
+          WAYLAND_DISPLAY="$S" HOME="$HOME_POHLAD" timeout 60 target/release/pohlad --samotest skusobne panel15.png stlac:otoc_vpravo | tee mierka15.txt
+          grep -q "mierka 1.5 (wp_fractional_scale_v1)" mierka15.txt
+          python3 -c "import re; from PIL import Image; import numpy as np; w,h=map(int,re.search(r'okno (\d+)×(\d+) bodov',open('mierka15.txt',encoding='utf-8').read()).groups()); o=np.asarray(Image.open('panel15.png').convert('RGB')).astype(int); r=np.all(o[:200]==[0x1B,0x1D,0x21],axis=-1).mean(1); n=int((r>0.5).sum()); ocak=(int(h*1.5+0.5), int(w*1.5+0.5)); print('okno', w, h, 'bodov, buffer', o.shape[:2], 'očakávaný', ocak, 'riadkov lišty nástrojov', n); assert o.shape[:2] == ocak and 70 <= n <= 84"
+          pkill -f "sway -c" || true
       - name: Samotest katalógu fotografií (Herbár) v okne – hľadanie písaním, mriežka náhľadov, žiadosti o dialógy
         run: |
           target/release/examples/prikazy herbar katalog_skuska.txt pridaj skusobne
