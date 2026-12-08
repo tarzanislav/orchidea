@@ -3933,8 +3933,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
-    /// **H99:** strana knižnice zo servera – prvá strana Filmov či Seriálov (kľúč filtra) do pamäte **pred**
-    /// odoslaním relácii (relácia podľa nej porovná stranu z pamäte), karta až po relácii a len pri zmene.
+    /// **H99:** strana knižnice zo servera – najprv relácii, potom prvá strana Filmov či Seriálov (kľúč filtra) do
+    /// pamäte a na kartu (len pri zmene).
     fn strana_kniznice(&mut self, f: Box<lyra_s3::FilterPoloziek>) {
         let kluc = crate::s3_pamat::kluc(&f);
         if kluc.is_some() {
@@ -3943,7 +3943,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let Some(k) = self.klient() else { return self.chyba("knižnica", "bez servera") };
         let (u, ulozit) = match k.polozky(&f) {
             Ok(strana) => {
-                let ulozit = kluc.map(|kl| self.pamat_kniznic.vloz(kl, strana.clone()));
+                let ulozit = kluc.map(|kl| (kl, strana.clone()));
                 (orchidea_tv::s3::UdalostKniznice::Strana(f, Box::new(strana)), ulozit)
             }
             Err(e) => {
@@ -3953,10 +3953,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
         };
         (self.posli)(SpravaS3::Kniznica(u));
-        if ulozit.is_some()
-            && let Some(r) = self.pamat_kniznic.uloz_na_kartu(&self.m)
-        {
-            (self.posli)(SpravaS3::Zaznam(r));
+        if let Some((kl, strana)) = ulozit {
+            self.pamat_kniznic.vloz(kl, strana);
+            if let Some(r) = self.pamat_kniznic.uloz_na_kartu(&self.m) {
+                (self.posli)(SpravaS3::Zaznam(r));
+            }
         }
     }
 
@@ -4950,6 +4951,9 @@ pub(crate) fn kluc_vzhladu(v: &orchidea_tv::kreslenie::Vzhlad) -> String {
     format!("{:p} {:?} {:?}", v.tema, v.pozadie, v.jazyk)
 }
 
+/// H99: najviac kópií plagátov knižnice čakajúcej na overenie (≈ dve obrazovky kariet).
+const NAJVIAC_PLAGATOV_OVERENIA: usize = 64;
+
 /// R440: hľadanie sa pošle až po tejto pauze v písaní (C: „napr. 0,6 s bez klávesu“).
 const PAUZA_HLADANIA: Duration = Duration::from_millis(600);
 
@@ -5033,6 +5037,9 @@ pub struct RelaciaS3 {
     nahrada_kurzora: Option<(String, String)>,
     /// H99: ďalšia strana odoslaná s novým kurzorom – (odoslaný filter, filter knižnice)
     cakajuca_nahrada: Option<(lyra_s3::FilterPoloziek, lyra_s3::FilterPoloziek)>,
+    /// H99: plagáty knižnice z pamäte, kým čaká na overenie (len vtedy – po ňom preč) – obnovená knižnica ich
+    /// dostane hneď
+    plagaty_overenia: Vec<(String, orchidea_tv::s3::Plagat)>,
     /// **H99:** Moje zoznamy a tituly zoznamov v pamäti relácie (náhľad ani OK nič nesťahujú, kým platia)
     zoznamy: crate::s3_pamat::PamatZoznamov,
     /// H99: id zoznamov, ktorých tituly sa pýtali vlákna (v poradí – vlákno odpovedá po rade); odpoveď tak patrí
@@ -5144,6 +5151,7 @@ impl RelaciaS3 {
                 overenie_kniznic: Vec::new(),
                 nahrada_kurzora: None,
                 cakajuca_nahrada: None,
+                plagaty_overenia: Vec::new(),
                 zoznamy: Default::default(),
                 cakajuce_zoznamy: Default::default(),
                 stupnica,
@@ -5831,6 +5839,9 @@ impl RelaciaS3 {
     /// (a jej obraz) ostane pre ďalšie otvorenie ([`RelaciaS3::odloz`]).
     fn zavri(&mut self, v: &mut VysledokS3) {
         self.odlozeny = self.odloz_domov();
+        // H99: overenie knižnice už nikomu – kópie plagátov preč
+        self.overenie_kniznic.clear();
+        self.plagaty_overenia.clear();
         self.obnova_domova = false;
         self.otvorenie_z_pamate = None;
         self.obrazovka = ObrazovkaS3::Ziadna;
@@ -6578,6 +6589,14 @@ impl RelaciaS3 {
                         (dm.udalost(orchidea_tv::s3::UdalostDomovaS3::Obrazok(id, p)), true)
                     }
                     ObrazovkaS3::Kniznica(kn) => {
+                        // H99: knižnica z pamäte čaká na overenie – kópia plagátu pre prípadnú obnovu (nová
+                        // knižnica ich dostane hneď, bez prázdnych kariet)
+                        if !self.overenie_kniznic.is_empty()
+                            && kn.zoznam().is_none()
+                            && self.plagaty_overenia.len() < NAJVIAC_PLAGATOV_OVERENIA
+                        {
+                            self.plagaty_overenia.push((id.clone(), p.clone()));
+                        }
                         (kn.udalost(orchidea_tv::s3::UdalostKniznice::Obrazok(id, p)), true)
                     }
                     ObrazovkaS3::Detail(detail) => {
@@ -6755,8 +6774,13 @@ impl RelaciaS3 {
         let f = filter(&u)?;
         let Some(i) = self.overenie_kniznic.iter().position(|(x, _)| *x == f) else { return Some(u) };
         let (f, ukazana) = self.overenie_kniznic.remove(i);
+        let plagaty = if self.overenie_kniznic.is_empty() {
+            std::mem::take(&mut self.plagaty_overenia)
+        } else {
+            self.plagaty_overenia.clone()
+        };
         match u {
-            U::Strana(_, s) => self.obnov_kniznicu(&f, *s, &ukazana, v),
+            U::Strana(_, s) => self.obnov_kniznicu(&f, *s, &ukazana, plagaty, v),
             _ => v.zaznam.push(format!(
                 "S3: knižnica {} – overenie so serverom zlyhalo (ostáva z pamäte)",
                 crate::s3_pamat::zalozka(&f)
@@ -6774,6 +6798,7 @@ impl RelaciaS3 {
         f: &lyra_s3::FilterPoloziek,
         s: lyra_s3::StranaPoloziek,
         ukazana: &lyra_s3::StranaPoloziek,
+        plagaty: Vec<(String, orchidea_tv::s3::Plagat)>,
         v: &mut VysledokS3,
     ) {
         let z = crate::s3_pamat::zalozka(f);
@@ -6799,6 +6824,13 @@ impl RelaciaS3 {
             }
             _ => None,
         };
+        // plagáty starej knižnice novej (titul, ktorý v novej strane nie je, knižnica ignoruje)
+        let nova = nova.map(|mut k| {
+            for (id, p) in plagaty {
+                let _ = k.udalost(orchidea_tv::s3::UdalostKniznice::Obrazok(id, p));
+            }
+            k
+        });
         let Some(nova) = nova else {
             v.zaznam.push(format!("S3: knižnica {z} – obrazovka ostáva (zmenená, nová pri ďalšom otvorení)"));
             return;
@@ -6844,21 +6876,30 @@ impl RelaciaS3 {
                 }
             }
             Z::Mriezka(i) if k.pocet() > 0 => {
-                let n = stara.rozmer_mriezky().0.max(1);
+                let (n, radov) = stara.rozmer_mriezky();
+                let (n, radov) = (n.max(1), radov.max(1));
                 let prva = stara
                     .karty_na_obrazovke()
                     .first()
                     .and_then(|(id, _)| ukazana.polozky.iter().position(|p| p.id == *id));
-                let rad = prva.unwrap_or(0) / n;
+                // titul so zameraním ostáva zameraný (aj keď sa posunul); keď v novej strane nie je, tá istá pozícia
+                let ciel = ukazana
+                    .polozky
+                    .get(i)
+                    .and_then(|t| s.polozky.iter().position(|p| p.id == t.id))
+                    .unwrap_or(i)
+                    .min(k.pocet() - 1);
+                // posun radov ako predtým, len aby bol cieľ na obrazovke
+                let (rad, rad_ciela) = (prva.unwrap_or(0) / n, ciel / n);
+                let rad = rad.clamp((rad_ciela + 1).saturating_sub(radov), rad_ciela);
                 if rad > 0 {
                     let _ =
                         k.udalost(U::Mys(Mys::Koliesko { riadky: i32::try_from(rad).unwrap_or(i32::MAX) }));
                 }
-                let ciel = i.min(k.pocet() - 1);
                 let karty = k.karty_na_obrazovke();
                 let od =
                     karty.first().and_then(|(id, _)| s.polozky.iter().position(|p| p.id == *id)).unwrap_or(0);
-                if let Some((_, o)) = ciel.checked_sub(od).and_then(|j| karty.get(j)) {
+                if let Some((_, o)) = ciel.checked_sub(od).and_then(|j| karty.get(j)).or(karty.first()) {
                     let _ = k.udalost(U::Mys(Mys::Pohyb { x: o.x + o.w / 2.0, y: o.y + o.h / 2.0 }));
                 }
             }
@@ -11712,8 +11753,13 @@ mod skusky {
     /// H99: hostiteľ v skúške – príkazy kroku vláknu (bez obrázkov – plagáty tu nie sú predmetom), správy vlákna
     /// relácii, kým nepríde strana knižnice (`SpravaS3::Kniznica`), potom ešte zvyšok (karta). Vráti krok po strane
     /// a riadky záznamu.
-    fn h99_hostitel(r: &mut RelaciaS3, v: VysledokS3, vl: &VlaknoH99) -> (KrokS3, Vec<String>) {
+    fn h99_hostitel(
+        r: &mut RelaciaS3,
+        v: VysledokS3,
+        vl: &VlaknoH99,
+    ) -> (KrokS3, Vec<String>, Vec<PrikazS3>) {
         let mut zaznam = v.zaznam;
+        let mut prikazy = Vec::new();
         for p in v.prikazy {
             if !matches!(p, PrikazS3::Obrazky { .. } | PrikazS3::Obrazok { .. }) {
                 vl.0.send(p).unwrap();
@@ -11726,11 +11772,12 @@ mod skusky {
             let strana = matches!(s, SpravaS3::Kniznica(_) | SpravaS3::Zoznamy(_));
             let x = r.sprava(s);
             zaznam.extend(x.zaznam);
+            prikazy.extend(x.prikazy);
             if strana {
                 krok = Some(x.krok);
             }
         }
-        (krok.expect("strana z vlákna"), zaznam)
+        (krok.expect("strana z vlákna"), zaznam, prikazy)
     }
 
     fn kniznica_h99(r: &RelaciaS3) -> &orchidea_tv::s3::KniznicaS3 {
@@ -11776,7 +11823,7 @@ mod skusky {
         let v = otvor_h99(&mut r, P::Filmy);
         assert_eq!(kniznica_h99(&r).pocet(), 0);
         assert!(!v.zaznam.iter().any(|z| z.contains("z pamäte")), "{:?}", v.zaznam);
-        let (krok, z) = h99_hostitel(&mut r, v, &vl);
+        let (krok, z, _) = h99_hostitel(&mut r, v, &vl);
         assert_eq!(krok, KrokS3::Kresli);
         assert_eq!(kniznica_h99(&r).pocet(), 60);
         assert_eq!(pamat.kniznice().pocet(), 1);
@@ -11802,25 +11849,45 @@ mod skusky {
         eprintln!("H99: Filmy z pamäte – prvý obraz {} ms", prvy_obraz.as_millis());
         // server: ten istý obsah, nový podpis adries – nič nekresliť, karta bez zápisu
         *strana.lock().unwrap() = strana_h99("f", "Film", "PODPIS-TAJNY-2", 60, "\"c2\"");
-        let (krok, z) = h99_hostitel(&mut r, v, &vl);
+        let (krok, z, _) = h99_hostitel(&mut r, v, &vl);
         assert_eq!(krok, KrokS3::Nic, "{z:?}");
         assert!(z.iter().any(|x| x == "S3: knižnica Filmy obnovená zo servera (zmena nie)"), "{z:?}");
         assert!(!z.iter().any(|x| x.contains("pamäť na kartu")), "karta bez zmeny: {z:?}");
         assert_eq!(ziadosti_items(), 2);
 
-        // (3) zmena na serveri: z pamäte hneď (staré), zameranie na 2. karte; po overení nová strana, zameranie ostáva
-        *strana.lock().unwrap() = strana_h99("g", "Nový film", "PODPIS-TAJNY-3", 60, "\"c2\"");
+        // (3) zmena na serveri (nový film na začiatku): z pamäte hneď (staré), zameranie na 2. karte (f1) a jej plagát;
+        // po overení nová strana – zameraný ostáva ten istý titul (teraz 3. karta), plagát bez novej žiadosti
+        let polozka = |id: &str, nazov: &str| {
+            format!(
+                r#"{{"id":"{id}","kind":"movie","title":"{nazov}","images":{{"poster":"/api/v1/images/{id}?sig=TAJNY"}}}}"#
+            )
+        };
+        let mut polozky = vec![polozka("g0", "Nový film")];
+        polozky.extend((0..59).map(|i| polozka(&format!("f{i}"), &format!("Film {i}"))));
+        *strana.lock().unwrap() = format!(r#"{{"items":[{}],"next_cursor":"c2"}}"#, polozky.join(","));
         let mut r = relacia_h99(&pamat);
         let v = otvor_h99(&mut r, P::Filmy);
         assert_eq!(kniznica_h99(&r).karty_na_obrazovke()[0].0, "f0");
         let _ = r.kluc(orchidea_tv::Kluc::Dole);
         let _ = r.kluc(orchidea_tv::Kluc::Vpravo);
         assert_eq!(kniznica_h99(&r).zameranie(), Z::Mriezka(1));
-        let (krok, z) = h99_hostitel(&mut r, v, &vl);
+        let plagat = orchidea_tv::s3::Plagat { body: vec![0xff20_3040; 20 * 30], w: 20, h: 30 };
+        let _ = r.sprava(SpravaS3::Obrazok("f1".into(), plagat));
+        let (krok, z, prikazy) = h99_hostitel(&mut r, v, &vl);
         assert_eq!(krok, KrokS3::Kresli, "{z:?}");
         assert!(z.iter().any(|x| x == "S3: knižnica Filmy obnovená zo servera (zmena áno)"), "{z:?}");
         let kn = kniznica_h99(&r);
-        assert_eq!((kn.karty_na_obrazovke()[0].0.as_str(), kn.zameranie()), ("g0", Z::Mriezka(1)));
+        let karty: Vec<String> = kn.karty_na_obrazovke().iter().take(3).map(|x| x.0.clone()).collect();
+        assert_eq!((karty, kn.zameranie()), (vec!["g0".into(), "f0".into(), "f1".into()], Z::Mriezka(2)));
+        let ziadane: Vec<String> = prikazy
+            .iter()
+            .filter_map(|p| match p {
+                PrikazS3::Obrazky { ziadosti, .. } => Some(ziadosti.iter().map(|z| z.id.clone())),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(ziadane.contains(&"g0".to_string()) && !ziadane.contains(&"f1".to_string()), "{ziadane:?}");
         assert!(z.iter().any(|x| x.starts_with("S3: knižnica – pamäť na kartu (strán 1, ")), "{z:?}");
         let r_filmy = r;
 
@@ -11859,8 +11926,8 @@ mod skusky {
             "{:?}",
             v.zaznam
         );
-        assert_eq!(kniznica_h99(&r).karty_na_obrazovke()[0].0, "g0");
-        let (krok, z) = h99_hostitel(&mut r, v, &vl);
+        assert_eq!(kniznica_h99(&r).karty_na_obrazovke()[1].0, "f0");
+        let (krok, z, _) = h99_hostitel(&mut r, v, &vl);
         assert_eq!(krok, KrokS3::Nic, "z karty bez podpisov – rovnaký obsah: {z:?}");
         for i in [1, 2] {
             let b = fs::read(d.join(format!("kniznice-{i}"))).unwrap_or_default();
@@ -11883,7 +11950,7 @@ mod skusky {
         assert_eq!(pamat.kniznice().pocet(), 0);
         let v = otvor_h99(&mut r, P::Filmy);
         assert!(!v.zaznam.iter().any(|z| z.contains("z pamäte")) && kniznica_h99(&r).pocet() == 0);
-        let (krok, _) = h99_hostitel(&mut r, v, &vl);
+        let (krok, _, _) = h99_hostitel(&mut r, v, &vl);
         assert_eq!((krok, kniznica_h99(&r).pocet()), (KrokS3::Kresli, 60));
         drop(vl);
 
@@ -11900,7 +11967,7 @@ mod skusky {
         let mut r = relacia_h99(&pamat);
         let v = otvor_h99(&mut r, P::Filmy);
         assert_eq!(kniznica_h99(&r).pocet(), 0);
-        let (krok, _) = h99_hostitel(&mut r, v, &vl);
+        let (krok, _, _) = h99_hostitel(&mut r, v, &vl);
         assert_eq!((krok, kniznica_h99(&r).pocet()), (KrokS3::Kresli, 60));
         // (8) odhlásenie – pamäť knižníc preč z RAM aj z karty
         vl.0.send(PrikazS3::Odhlas).unwrap();
@@ -11962,7 +12029,7 @@ mod skusky {
         // (3) nová relácia (ďalšie otvorenie S3): príkaz ide, vlákno odpovie z pamäte – služba nič
         let mut r2 = relacia_h99(&PamatDomovaS3::default());
         let v = otvor_h99(&mut r2, P::MojeZoznamy);
-        let (_, z) = h99_hostitel(&mut r2, v, &vl);
+        let (_, z, _) = h99_hostitel(&mut r2, v, &vl);
         assert!(
             z.iter()
                 .any(|x| x.starts_with("S3: Moje zoznamy z pamäte (vek ") && x.ends_with(" s) – zoznamov 2")),
@@ -11991,5 +12058,73 @@ mod skusky {
         assert_eq!(kniznica_h99(&r).pocet(), 2);
         drop(vl);
         let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H99 + H96:** náhľad z ľavého menu (bez OK) – Filmy z pamäte hneď, zameranie ostáva v menu aj po obnove
+    /// zmenenej strany; Moje zoznamy pri druhom náhľade bez príkazu vláknu.
+    #[test]
+    fn h99_nahlad_z_menu_z_pamate() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{KniznicaS3, PolozkaNavigacie as P, UdalostDomovaS3, UdalostKniznice, Zalozka};
+        let st = stupnica();
+        let f = KniznicaS3::nova(st, Zalozka::Filmy).potrebna_strana().unwrap();
+        let strana = |pred: &str| {
+            lyra_s3::typy::rozober_stranu(strana_h99(pred, "Film", "x", 12, "null").as_bytes()).unwrap()
+        };
+        let pamat = PamatDomovaS3::default();
+        pamat.kniznice().vloz(crate::s3_pamat::kluc(&f).unwrap(), strana("f"));
+        let mut r = relacia_h99(&pamat);
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","item_ids":["m1"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.menu.zamerana(), Some(P::Filmy));
+        let v = r.pokoj();
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(
+            v.zaznam.iter().any(|z| z.starts_with("S3: knižnica Filmy z pamäte (vek ")),
+            "{:?}",
+            v.zaznam
+        );
+        assert_eq!(kniznica_h99(&r).pocet(), 12, "strana z pamäte v náhľade");
+        assert!(v.prikazy.contains(&PrikazS3::Polozky(Box::new(f.clone()))), "overenie na pozadí");
+        assert!(r.menu.v_menu());
+        assert!(r.kresli(&vzhlad()).is_some());
+        // overenie: zmenená strana – nová knižnica, zameranie ostáva v menu (obsah bez zamerania)
+        let v =
+            r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(Box::new(f.clone()), Box::new(strana("g")))));
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(
+            v.zaznam.iter().any(|z| z == "S3: knižnica Filmy obnovená zo servera (zmena áno)"),
+            "{:?}",
+            v.zaznam
+        );
+        assert_eq!(kniznica_h99(&r).karty_na_obrazovke()[0].0, "g0");
+        assert!(r.menu.v_menu() && !r.obsah_aktivny(false), "zameranie v menu, obsah bez neho");
+        // ďalšia odpoveď s tým istým filtrom (bez overenia) – knižnica ju nečaká, nič
+        let v = r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(Box::new(f), Box::new(strana("h")))));
+        assert_eq!(v.krok, KrokS3::Nic);
+        // Moje zoznamy: prvý náhľad sa pýta, druhý z pamäte relácie
+        r.kluc(Kluc::Dole);
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.menu.zamerana(), Some(P::MojeZoznamy));
+        assert_eq!(r.pokoj().prikazy, vec![PrikazS3::Zoznamy]);
+        let z = vec![orchidea_tv::s3::ZoznamTitulov {
+            id: "z1".into(),
+            meno: "Na víkend".into(),
+            ..Default::default()
+        }];
+        r.sprava(SpravaS3::Zoznamy(orchidea_tv::s3::UdalostZoznamov::Zoznamy(z)));
+        r.kluc(Kluc::Hore);
+        r.pokoj();
+        r.kluc(Kluc::Dole);
+        let v = r.pokoj();
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)));
+        assert!(v.prikazy.is_empty(), "{:?}", v.prikazy);
+        assert!(v.zaznam.iter().any(|z| z.starts_with("S3: Moje zoznamy z pamäte (vek ")), "{:?}", v.zaznam);
     }
 }
