@@ -835,7 +835,47 @@ def iso_vzor(stem, vzory, vzory_kanalov):
 
 
 # rozbor po rámcoch (chyba proti vzoru + vlastnosti rámca SBR) pri tokoch s nevysvetlenou odchýlkou
-ROZBOR_HE = ("al_sbr_gh_32_2", "al_sbr_cm_96_5")
+ROZBOR_HE = ("al_sbr_gh_32_2", "al_sbr_cm_96_5", "al_sbr_gh_44_1")
+
+
+def diagnostika_posunu(nas, vzor, decimacia=8, najviac=65536):
+    """Pri K < 10 s posunom na hranici hľadania (B, 8. 12.): normovaná korelácia na širšom rozsahu ±`najviac` vzoriek
+    po decimácii (priemer `decimacia` vzoriek = dolná prepusť), celé pásmo aj len nízke pásmo (priemer 4 decimovaných
+    vzoriek, ≈ fs / 64). Ukáže, či jadro AAC sedí s iným posunom, alebo nesedí vôbec. Vráti riadok do rozboru."""
+    def decimuj(kanaly, n):
+        x = sucet(kanaly, n)
+        return [math.fsum(x[i:i + decimacia]) for i in range(0, len(x) - decimacia + 1, decimacia)]
+
+    def najlepsi(a, b, m):
+        n = 1 << (len(a) + len(b) - 1).bit_length()
+        fa = fft(a + [0.0] * (n - len(a)))
+        fb = fft(b + [0.0] * (n - len(b)))
+        r = fft([x * y.conjugate() for x, y in zip(fa, fb)], inverzna=True)
+        pa, pb = [0.0], [0.0]
+        for x in a:
+            pa.append(pa[-1] + x * x)
+        for x in b:
+            pb.append(pb[-1] + x * x)
+        vysledok = (-2.0, 0)
+        for k in range(-m, m + 1):
+            za, zb = max(k, 0), max(-k, 0)
+            dlzka = min(len(a) - za, len(b) - zb)
+            if dlzka < min(len(a), len(b)) // 4:
+                continue
+            e = (pa[za + dlzka] - pa[za]) * (pb[zb + dlzka] - pb[zb])
+            if e > 0:
+                vysledok = max(vysledok, (r[k % n].real / math.sqrt(e), k))
+        return vysledok
+
+    okno = 4 * najviac
+    a, b = decimuj(nas, okno), decimuj(vzor, okno)
+    m = najviac // decimacia
+    c1, k1 = najlepsi(a, b, m)
+    a4 = [math.fsum(a[i:i + 4]) for i in range(0, len(a) - 3, 4)]
+    b4 = [math.fsum(b[i:i + 4]) for i in range(0, len(b) - 3, 4)]
+    c2, k2 = najlepsi(a4, b4, m // 4)
+    return (f"posun na širšom rozsahu ±{najviac}: celé pásmo (decimácia {decimacia}) c = {c1:.3f} pri {k1 * decimacia}; "
+            f"nízke pásmo c = {c2:.3f} pri {k2 * decimacia * 4}")
 
 
 def profil_ramca(a, b, f, ramec=2048):
@@ -1072,7 +1112,10 @@ def iso_he(adresar):
               f"{proti_ff} | {pasma} | {ramce} | {aac.get('hlavicky', '–')} | {vysledok} |")
         if os.path.splitext(meno)[0].lower() in ROZBOR_HE and vzor is not ff:
             try:
-                rozbory.append((meno, rozbor_ramcov(forma, z, nas, vzor, v)))
+                riadky = rozbor_ramcov(forma, z, nas, vzor, v)
+                if v["k"] < 10:
+                    riadky = [diagnostika_posunu(nas, vzor)] + riadky
+                rozbory.append((meno, riadky))
             except (OSError, ValueError, KeyError, IndexError) as e:
                 rozbory.append((meno, [f"rozbor zlyhal: {str(e)[:80]}"]))
     for meno, riadky in rozbory:
