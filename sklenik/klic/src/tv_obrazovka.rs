@@ -4605,6 +4605,18 @@ fn setric_po_min(ulozeny: Option<NastaveniaSetrica>, zhasni_min: Option<u32>) ->
     }
 }
 
+/// **H101 (nález kontroly 2):** riadok `SETRIC N` pre správcu systému pri zmene (inak `None`). Šetrič beží len nad
+/// Domovom (`nad_domovom`) – inak `SETRIC 0`: nad S3, oknom Počasia, IPTV, Doplnkami a Nastaveniami šetrič nie je
+/// a správca zhasína podľa `zhasni=` a `vypni=` (predtým aj tam čierny až po „Zapnúť po“ – 10 min namiesto 3 –
+/// a vypnutý najskôr 30 min po ňom – 40 min namiesto 10).
+fn riadok_setrica(ohlaseny: &mut Option<u16>, setric_po: u16, nad_domovom: bool) -> Option<String> {
+    let n = if nad_domovom { setric_po } else { 0 };
+    (*ohlaseny != Some(n)).then(|| {
+        *ohlaseny = Some(n);
+        format!("{RIADOK_SETRIC} {n}")
+    })
+}
+
 /// H94: odkiaľ je čas šetriča (do denníka – pri skúške je jasné, prečo začal vtedy).
 fn zdroj_po_min(ulozeny: Option<NastaveniaSetrica>, zhasni_min: Option<u32>) -> &'static str {
     match (ulozeny, zhasni_min) {
@@ -4945,11 +4957,10 @@ fn beh(
     let mut nocna: Option<NocnaOrchideaDomova> = None;
     loop {
         // H89, H94: správca systému zhasína podľa šetriča (album aj Nočná orchidea po „Zapnúť po“, inak `zhasni=`
-        // alebo predvolené – `setric_po_min`) – riadok pri štarte a pri zmene
+        // alebo predvolené – `setric_po_min`) – riadok pri štarte a pri zmene; H101: nad S3 a oknom Počasia `SETRIC 0`
         let setric_po = setric_po_min(nt::setric_ulozeny(), nastavenie.zhasni_min);
-        if ohlaseny_setric != Some(setric_po) {
-            ohlaseny_setric = Some(setric_po);
-            println!("{RIADOK_SETRIC} {setric_po}");
+        if let Some(r) = riadok_setrica(&mut ohlaseny_setric, setric_po, s3.is_none() && okno.is_none()) {
+            println!("{r}");
         }
         // H89: šetrič album – ďalšia fotka, snímok prelínania, hodiny
         if let Some(a) = album.as_mut() {
@@ -5479,6 +5490,10 @@ fn beh(
                     }
                     // I4 (F): Živá TV = IPTV – vlastná slučka obrazoviek C a prehrávača D, potom Domov späť
                     Akcia::Spusti(Aplikacia::ZivaTv) => {
+                        // H101: nad IPTV šetrič nebeží – správca zhasína podľa `zhasni=` a `vypni=`
+                        if let Some(r) = riadok_setrica(&mut ohlaseny_setric, setric_po, false) {
+                            println!("{r}");
+                        }
                         if let Some(t) = vlakno_iptv(&mut iptv_vlakno, odosli) {
                             let mut ine = Vec::new();
                             let (o2, koniec) =
@@ -5495,6 +5510,10 @@ fn beh(
                     }
                     // H34 (A): Filmy a seriály = doplnky LÝRY (prehľad, pri prázdnej zbierke správa), potom Domov späť
                     Akcia::Spusti(Aplikacia::FilmySerialy) => {
+                        // H101: nad Doplnkami šetrič nebeží
+                        if let Some(r) = riadok_setrica(&mut ohlaseny_setric, setric_po, false) {
+                            println!("{r}");
+                        }
                         if let Some(t) = vlakno_doplnkov(&mut doplnky_vlakno, odosli) {
                             let mut ine = Vec::new();
                             let (o2, koniec) = relacia_doplnkov(
@@ -5539,6 +5558,10 @@ fn beh(
                     // H26: Domov → Systém → Nastavenia (obrazovka C); Zdroje IPTV a späť do Nastavení
                     Akcia::Spusti(Aplikacia::Nastavenia) => {
                         println!("TV nastavenia: otvorené");
+                        // H101: nad Nastaveniami (aj IPTV, Doplnky a API z nich) šetrič nebeží
+                        if let Some(r) = riadok_setrica(&mut ohlaseny_setric, setric_po, false) {
+                            println!("{r}");
+                        }
                         let mut n = NastaveniaSystemu::nove(st, UdajeSystemu::default());
                         let mut ine = Vec::new();
                         loop {
@@ -8567,6 +8590,33 @@ mod skusky {
             assert_eq!(zhasnutie_domova(KrokObrazu::Zhasni(cierny), druh, 10, true), obraz(cierny));
         }
         assert_eq!(zhasnutie_domova(KrokObrazu::Nic, DruhSetrica::Album, 10, true), None);
+    }
+
+    /// **H101 (nález kontroly 2):** šetrič beží len nad Domovom – nad S3, oknom Počasia, IPTV, Doplnkami
+    /// a Nastaveniami Domov hlási `SETRIC 0` a správca zhasína podľa `zhasni=`, `vypni=` (predvolené čierny po 3 min,
+    /// vypnutý po 10 min – predtým 10 a 40 min aj tam); po návrate na Domov znova šetrič. Riadok len pri zmene.
+    #[test]
+    fn h101_predlzenie_len_so_setricom_nad_domovom() {
+        let mut r = RiadenieTv::default();
+        let mut ohlaseny = None;
+        let po = setric_po_min(None, None);
+        let mut casy = Vec::new();
+        // Domov, S3 (dvakrát – bez riadku), Domov, IPTV
+        for nad_domovom in [true, false, false, true, false] {
+            if let Some(riadok) = riadok_setrica(&mut ohlaseny, po, nad_domovom) {
+                match riadok_domova(&riadok) {
+                    RiadokDomova::Setric(n) => r.setric = (n > 0).then_some(n),
+                    x => panic!("{riadok}: {x:?}"),
+                }
+            }
+            let z = r.zhasinanie(crate::chlad::Zhasinanie::pre_tv(None, None));
+            casy.push((z.cierny_po_s, z.vypnuty_po_s));
+        }
+        let (domov, inde) = ((Some(600), Some(2400)), (Some(180), Some(600)));
+        assert_eq!(casy, [domov, inde, inde, domov, inde]);
+        assert_eq!(riadok_setrica(&mut ohlaseny, po, false), None, "bez zmeny žiadny riadok");
+        // späť na Domov s „Zapnúť po“ 15 min
+        assert_eq!(riadok_setrica(&mut ohlaseny, 15, true).as_deref(), Some("SETRIC 15"));
     }
 
     /// **H101 (nález kontroly 1):** horúca pamäť DDR (R164) – správca systému po minúte pokoja pošle `OBRAZ cierny`;
