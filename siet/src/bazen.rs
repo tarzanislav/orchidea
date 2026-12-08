@@ -23,9 +23,11 @@
 //!   medzitým zavrel – koniec, RST; **H117:** aj „sieť/hostiteľ nedostupný“ – stará cesta spojenia po nečinnosti
 //!   neplatí), sa **raz** pošlú na novom spojení (RFC 9112 9.3.1) a ostatné nečinné spojenia toho istého kľúča sa
 //!   zahodia (rovnako staré – denník 02 X96 8. 12.: `S3: detail – chyba (sieť nedostupná)` a o 4 s všetko v poriadku;
-//!   [`posledne_zlyhanie`] dá volajúcemu do záznamu, či zlyhalo znovu použité spojenie). Iné metódy (POST, PUT,
-//!   PATCH, DELETE) nečinné spojenie **neberú** – idú vždy na nové, aby údaj „odoslané“ ([`Zlyhanie::odoslane`])
-//!   ostal pravdivý (S3: jednorazový obnovovací token) –, po úplnej odpovedi ho však do bazéna vrátia.
+//!   [`posledne_zlyhanie`] dá volajúcemu do záznamu, či zlyhalo znovu použité spojenie). **H117:** rovnako PUT –
+//!   idempotentný aj s telom (RFC 9110 9.2.2: S3 hlásenie priebehu každých 10 s, nastavenia, služba sledovania);
+//!   predtým išiel vždy na nové spojenie (TCP a výmena TLS každých 10 s počas filmu). Iné metódy (POST, PATCH,
+//!   DELETE) nečinné spojenie **neberú** – idú vždy na nové, aby údaj „odoslané“ ([`Zlyhanie::odoslane`]) ostal
+//!   pravdivý (S3: jednorazový obnovovací token) –, po úplnej odpovedi ho však do bazéna vrátia.
 //! - **Počítadlá** ([`StavBazena`]): nové spojenia, znovu použité, zahodené – len čísla, nikdy adresy ani mená.
 //!   Spoločný bazén procesu ([`spolocny`]) ich dáva aj do [`crate::odolnost::pocitadla`] (riadok `FILM_SIET`).
 //! - **Zapojené** (H54): prúd LÝRY (HLS, rozsahy), S3, plagáty; **H59:** aj IPTV (Xtream, M3U, XMLTV), Doplnky,
@@ -609,10 +611,13 @@ pub fn ziadaj(
         POSLEDNE.with(|p| p.set(Some(PopisZlyhania { znova, opakovane, ms })));
     };
     let mut opakovane = false;
-    if matches!(metoda, Metoda::Get | Metoda::Head)
-        && telo.is_none()
-        && let Some(r) = bazen.vezmi(&kluc)
-    {
+    // H117: PUT je idempotentný aj s telom (RFC 9110 9.2.2) – smie na znovu použité spojenie a raz znova na nové
+    let bezpecna = match metoda {
+        Metoda::Get | Metoda::Head => telo.is_none(),
+        Metoda::Put => true,
+        _ => false,
+    };
+    if bezpecna && let Some(r) = bazen.vezmi(&kluc) {
         match bazen.posli(r, kluc.clone(), metoda, url, &poziadavka, Some(nastavenie.necinnost), true) {
             Ok(o) => return Ok(o),
             // server spojenie medzitým zavrel (H117: alebo jeho cesta neplatí) – raz na novom spojení (RFC 9112
@@ -901,6 +906,30 @@ mod skusky {
         assert_eq!(get_text(b, &s.url("/")), "x");
         assert_eq!((s.spojeni(), s.poziadaviek()), (2, 2), "na mŕtve spojenie sa nič neposlalo");
         assert_eq!(b.stav().znova, 0);
+    }
+
+    /// **H117:** PUT (S3 hlásenie priebehu každých 10 s) ide na nečinné spojenie – bez nového TCP a TLS; spojenie,
+    /// ktoré server medzitým zavrel, ide preč a PUT ide na nové (telo celé).
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+    fn put_berie_necinne_spojenie_h117() {
+        let s = server(Arc::new(|i, _: &str| (ok("ok"), i == 1)));
+        let b = novy_bazen(NA_HOSTITELA, SPOLU, NECINNOST);
+        let mut preloz = |_: &str| -> Result<Vec<IpAddr>, Chyba> { panic!() };
+        let mut put = |b, u: &Url| {
+            ziadaj(b, Metoda::Put, u, &[], Some(b"{\"a\":1}"), &mut preloz, &Nastavenie::default())
+        };
+        assert_eq!(get_text(b, &s.url("/g")), "ok");
+        let mut o = put(b, &s.url("/p")).unwrap();
+        assert!(o.znova, "PUT na nečinnom spojení");
+        assert_eq!(o.telo.cele(10).unwrap(), b"ok");
+        drop(o);
+        assert_eq!(s.spojeni(), 1);
+        // server po 2. odpovedi spojenie zavrel (bez Connection: close) – ďalší PUT raz na novom, telo celé
+        std::thread::sleep(Duration::from_millis(50));
+        let mut o = put(b, &s.url("/p")).unwrap();
+        assert_eq!(o.telo.cele(10).unwrap(), b"ok");
+        assert_eq!((s.spojeni(), s.poziadaviek()), (2, 3));
     }
 
     #[test]
