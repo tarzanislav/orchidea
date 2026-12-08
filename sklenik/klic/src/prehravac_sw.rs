@@ -982,8 +982,12 @@ fn slucka<O: ObrazovkaSw>(
                         }
                     }
                 }
-                Prikaz::Posun(o) => {
-                    pret.stlacenie(o, Instant::now(), crate::pretacanie::CasovaOs::z_info(p.info()));
+                // H105: pretáčanie sa zbiera, presný cieľ z OSD (`PosunNa`) ide hneď
+                Prikaz::Posun(_) | Prikaz::PosunNa(_) => {
+                    let os = crate::pretacanie::CasovaOs::z_info(p.info());
+                    if let Some((c, _)) = pret.prikaz(pr, Instant::now(), os) {
+                        posun_na = Some(c);
+                    }
                 }
                 _ => {}
             }

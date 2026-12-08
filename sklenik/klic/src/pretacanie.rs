@@ -18,7 +18,11 @@
 //! H105 (nález 3 kontroly H103): poloha a cieľ sú v osi kontajnera (čas hodín = PTS), ktorá pri MPEG-TS a HLS
 //! nezačína nulou (napr. 5 h 10 min) – hranice posunu dáva [`CasovaOs`] (začiatok + trvanie), nie samotné trvanie
 //! (predtým ▶ pri polohe 5 h 10 min a trvaní 1 h → cieľ 59:59 → skok na začiatok).
+//!
+//! H105 (nález 5 H103): presný cieľ z OSD S3 (kapitola, „Preskočiť“) je samostatný príkaz [`Prikaz::PosunNa`] –
+//! ide hneď na cieľ, bez kroku 10 s a pokoja pretáčania (predtým `Posun(rozdiel)` → najmenej 10 s, po 800 ms).
 
+use crate::ovladac::Prikaz;
 use orchidea_media::prehravanie::InfoPrehravania;
 use std::time::{Duration, Instant};
 
@@ -136,6 +140,23 @@ impl Pretacanie {
         Some(ciel)
     }
 
+    /// Príkaz posunu z ovládača alebo OSD: pretáčanie (`Posun`) sa zbiera (posun neskôr z [`Pretacanie::hotovy`]),
+    /// presný cieľ (`PosunNa`) zruší zozbierané stlačenia a vráti (cieľ v hraniciach osi, 0 stlačení) – posun
+    /// teraz. Iné príkazy nič.
+    pub fn prikaz(&mut self, pr: Prikaz, teraz: Instant, os: CasovaOs) -> Option<(i64, u32)> {
+        match pr {
+            Prikaz::Posun(o) => {
+                self.stlacenie(o, teraz, os);
+                None
+            }
+            Prikaz::PosunNa(ciel) => {
+                self.seria = None;
+                Some((os.orez(ciel), 0))
+            }
+            _ => None,
+        }
+    }
+
     /// Po [`POKOJ`] od posledného stlačenia: (cieľ v ns, počet stlačení) – posun treba vykonať teraz.
     pub fn hotovy(&mut self, teraz: Instant) -> Option<(i64, u32)> {
         let s = self.seria.filter(|s| teraz.saturating_duration_since(s.posledne) >= POKOJ)?;
@@ -235,6 +256,26 @@ mod skusky {
         assert_eq!(CasovaOs::default().orez(i64::MAX), i64::MAX, "bez trvania hore bez hranice");
         assert_eq!(os.orez(zac + 4000 * S), zac + 3599 * S);
         assert_eq!(os.orez(3599 * S), zac, "starý cieľ bez začiatku osi → začiatok, nie pred neho");
+    }
+
+    /// H105 (nález 5 H103): presný cieľ z OSD – hneď, presne (aj < 10 s od polohy), zozbierané stlačenia preč.
+    #[test]
+    fn posun_na_ciel_hned_a_presne() {
+        let t0 = Instant::now();
+        let os = CasovaOs { zaciatok_ns: 0, trvanie_ns: Some(100 * S) };
+        let mut p = Pretacanie::default();
+        p.poloha(Some(20 * S));
+        assert_eq!(p.prikaz(Prikaz::PosunNa(23 * S), t0, os), Some((23 * S, 0)), "o 3 s, nie o 10 s");
+        // pretáčanie čaká na pokoj; presný cieľ ho zruší
+        assert_eq!(p.prikaz(Prikaz::Posun(10 * S), t0, os), None);
+        assert_eq!(p.ciel(), Some(30 * S));
+        assert_eq!(p.prikaz(Prikaz::PosunNa(5 * S), t0, os), Some((5 * S, 0)));
+        assert_eq!(p.hotovy(t0 + POKOJ), None, "zozbierané stlačenie zrušené");
+        // aj bez známej polohy (hodiny po posune nebežia) a v hraniciach osi
+        let mut p = Pretacanie::default();
+        assert_eq!(p.prikaz(Prikaz::PosunNa(500 * S), t0, os), Some((99 * S, 0)));
+        assert_eq!(p.prikaz(Prikaz::PosunNa(-S), t0, os), Some((0, 0)));
+        assert_eq!(p.prikaz(Prikaz::Stop, t0, os), None);
     }
 
     #[test]

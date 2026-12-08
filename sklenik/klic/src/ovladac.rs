@@ -185,8 +185,11 @@ pub enum Prikaz {
     PauzaAleboPokracuj,
     Pauza,
     Pokracuj,
-    /// Posun o `ns` (záporné = dozadu).
+    /// Posun o `ns` (záporné = dozadu) – pretáčanie (zberač [`crate::pretacanie`]: krok najmenej 10 s, po pokoji).
     Posun(i64),
+    /// H105: posun na čas `ns` v osi kontajnera – presný cieľ z OSD (kapitola, „Preskočiť“), hneď a mimo zberača
+    /// pretáčania.
+    PosunNa(i64),
     Stop,
 }
 
@@ -217,6 +220,7 @@ pub fn riadok(p: Prikaz) -> String {
         Prikaz::Pauza => "PAUZA".into(),
         Prikaz::Pokracuj => "POKRACUJ".into(),
         Prikaz::Posun(ns) => format!("POSUN {ns}"),
+        Prikaz::PosunNa(ns) => format!("POSUN_NA {ns}"),
         Prikaz::Stop => "STOP".into(),
     }
 }
@@ -228,6 +232,7 @@ pub fn z_riadku(r: &str) -> Option<Prikaz> {
         "PAUZA" => Prikaz::Pauza,
         "POKRACUJ" => Prikaz::Pokracuj,
         "POSUN" => Prikaz::Posun(c.next()?.parse().ok()?),
+        "POSUN_NA" => Prikaz::PosunNa(c.next()?.parse().ok()?),
         "STOP" => Prikaz::Stop,
         _ => return None,
     })
@@ -393,11 +398,13 @@ mod skusky {
             Prikaz::Pokracuj,
             Prikaz::Posun(-10_000_000_000),
             Prikaz::Posun(60_000_000_000),
+            Prikaz::PosunNa(5_400_000_000_000),
             Prikaz::Stop,
         ] {
             assert_eq!(z_riadku(&riadok(p)), Some(p));
         }
         assert_eq!(z_riadku("POSUN x"), None);
+        assert_eq!(z_riadku("POSUN_NA"), None);
         assert_eq!(z_riadku(""), None);
     }
 }
