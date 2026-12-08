@@ -719,8 +719,11 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
     for &y in &r.oddelovace {
         k.obdlznik(sx, y, w, 1.0, 0.0, t.okraj);
     }
-    let neutralne = s.svetlo == SVETLO_NEUTRALNE;
     for &(p, [x, y, pw, ph]) in &r.prvky {
+        // V3: sekciu Svetlo (Obnoviť, posuvníky) kreslí Lupeň – `Prehliadac::plocha_svetla`
+        if matches!(p, PrvokPanela::Obnovit | PrvokPanela::Posuvnik(_)) {
+            continue;
+        }
         let stav = |aktivny: bool| {
             if !aktivny {
                 Stav::Vypnuty
@@ -809,24 +812,8 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
                 let text = k.pismo.skrat(s.vstup.unwrap_or(""), pw - 30.0, TEXT.velkost, TEXT.hrubka);
                 prvky::pole(k, t, Stav::Zamerany, x, y, pw, &text, "");
             }
-            PrvokPanela::Obnovit => {
-                let a = s.aktivny && !neutralne;
-                let f = match stav(a) {
-                    Stav::Vypnuty => t.text_vypnuty,
-                    Stav::PodMysou => t.akcent_pod_mysou,
-                    _ => t.akcent_v_texte,
-                };
-                if s.pod_mysou == Some(p) && a {
-                    k.obdlznik(x, y + ph - 3.0, pw - 6.0, 1.0, 0.0, f);
-                }
-                // rovnaká základná čiara ako nadpis Svetlo (obdĺžnik siaha 4 body nad nadpis)
-                k.text_vpravo("Obnoviť", x + pw, y + 4.0 + NADPIS.velkost, TEXT, f);
-            }
-            PrvokPanela::Posuvnik(sv) => {
-                let h = sv.z(s.svetlo);
-                let st = if s.tah == Some(sv) && s.aktivny { Stav::Stlaceny } else { stav(s.aktivny) };
-                prvky::posuvnik(k, t, st, x, y, pw, sv.meno(), &sv.text(h), sv.poloha(h), true);
-            }
+            // kreslí Lupeň (vyššie preskočené)
+            PrvokPanela::Obnovit | PrvokPanela::Posuvnik(_) => {}
             PrvokPanela::RozmerVyberu(strana) => {
                 let popis = if strana == Strana::Sirka { "Šírka" } else { "Výška" };
                 k.text(popis, x, y - 7.0, POPIS, t.text_druhy);

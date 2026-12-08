@@ -17,6 +17,7 @@ orchidea-formaty.workspace = true
 orchidea-farba.workspace = true
 orchidea-pismo.workspace = true
 orchidea-vzhlad.workspace = true
+orchidea-lupen.workspace = true
 
 [lints]
 workspace = true

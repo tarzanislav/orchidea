@@ -197,6 +197,7 @@ dependencies = [
  "orchidea-farba",
  "orchidea-formaty",
  "orchidea-jadro",
+ "orchidea-lupen",
  "orchidea-pismo",
  "orchidea-vzhlad",
 ]

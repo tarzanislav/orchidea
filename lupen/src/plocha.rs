@@ -607,6 +607,15 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
     }
 
     fn stlac(&mut self, x: f32, y: f32, akcie: &mut Vec<Akcia<I>>) -> bool {
+        // pustenie predošlého stlačenia neprišlo (okno ho nevie poslať): ťahanie sa tu dokončí
+        if let Some(j) = self.stlaceny.take() {
+            self.zmena(j);
+            if std::mem::take(&mut self.tahanie)
+                && let Prvok::Posuvnik { hodnota, .. } = self.prvky[j].prvok
+            {
+                akcie.extend(self.posuvnik_na(j, hodnota, true));
+            }
+        }
         let i = self.index_na(x, y);
         if self.uprava.is_some() && self.zamerany != i {
             akcie.extend(self.potvrd_pole());

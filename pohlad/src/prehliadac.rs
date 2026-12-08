@@ -24,6 +24,7 @@ use crate::upravy::{self, Historia, Uprava};
 use orchidea_formaty::jpeg::bezstratovo::{self, Mriezka, Transformacia};
 use orchidea_formaty::obraz::{Limity, Obraz, Vzorky};
 use orchidea_jadro::paralel;
+use orchidea_lupen::{Akcia, Obdlznik, Plocha, Pozadie, Prvok, StavPlochy, TlacidloMysi};
 use orchidea_pismo::{Farba, Pismo, Platno};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::Kreslic;
@@ -617,6 +618,11 @@ pub struct Prehliadac {
     ziadost_okna: Option<ZiadostOkna>,
     /// Prvok pravého panela úprav pod kurzorom.
     pod_mysou_uprav: Option<PrvokPanela>,
+    /// V3: stav sekcie Svetlo na Lupeni (pod myšou, ťahanie) – plocha sa skladá zo stavu prehliadača pri vstupe
+    /// aj kreslení ([`Prehliadac::plocha_svetla`])
+    stav_svetla: StavPlochy<PrvokPanela>,
+    /// poloha myši počas ťahania ľavým (okno posiela posuny)
+    mys_tahu: (f32, f32),
     /// Ťahaný posuvník Svetla.
     tah_posuvnika: Option<TahPosuvnika>,
     /// V2 – živý náhľad počas ťahania posuvníka Svetlo: obraz pred ťahaním a jeho náhľad s ťahanou úpravou
@@ -646,8 +652,8 @@ struct NahladTahu {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TahPosuvnika {
     svetlo: Svetlo,
-    /// Poloha kurzora (body okna).
-    x: f32,
+    /// Poloha posuvníka −1…1 (od Lupeňa).
+    poloha: f32,
     /// Súhrn svetla pred ťahaním.
     zaklad: SuhrnSvetla,
     /// Krok už je v histórii.
@@ -870,6 +876,8 @@ impl Prehliadac {
             pod_mysou_meta: None,
             katalog_zmeneny: false,
             pod_mysou_uprav: None,
+            stav_svetla: StavPlochy::default(),
+            mys_tahu: (0.0, 0.0),
             tah_posuvnika: None,
             nahlad_tahu: None,
             nahlad_do: None,
@@ -1472,12 +1480,11 @@ impl Prehliadac {
         if self.katalog {
             return None;
         }
+        if let Some(r) = self.vstup_svetla(v, prekreslit) {
+            return Some(r);
+        }
         match v {
             Vstup::Znak(c) if self.rozmer_vstup.is_some() => Some(self.pis_rozmer(*c)),
-            Vstup::Tahaj { dx, .. } if self.tah_posuvnika.is_some() => {
-                self.tah_posuvnika.as_mut()?.x += dx;
-                Some(self.nastav_posuvnik())
-            }
             Vstup::Mys { x, y } => {
                 // pohyb bez tlačidla: ťahanie posuvníka skončilo
                 let mut zmena = self.tah_posuvnika.take().is_some();
@@ -1538,31 +1545,7 @@ impl Prehliadac {
                     return Some(self.vstup(Vstup::Povel(p)));
                 }
                 match prvok {
-                    Some(PrvokPanela::Obnovit) => {
-                        if self.svetlo_neutralne() {
-                            return Some(false);
-                        }
-                        self.historie.entry(self.aktualny).or_default().pridaj(Uprava::ObnovSvetlo);
-                        self.po_uprave();
-                        Some(true)
-                    }
                     Some(PrvokPanela::Zmensit) => Some(self.vstup(Vstup::Povel(Povel::Zmensit))),
-                    Some(PrvokPanela::Posuvnik(s)) => {
-                        self.tah_posuvnika =
-                            Some(TahPosuvnika { svetlo: s, x: *x, zaklad: self.svetlo(), pridany: false });
-                        // V2: živý náhľad z hotového obrazu pred ťahaním (keď sa nič nepočíta na pozadí)
-                        let i = self.aktualny;
-                        let pocita =
-                            self.cakajuce.iter().any(|z| matches!(z, Ziadost::Uprav(j, _) if *j == i));
-                        self.nahlad_tahu = if pocita {
-                            None
-                        } else {
-                            self.aktualna().map(|zaklad| NahladTahu { i, zaklad, nahlad: None })
-                        };
-                        self.nastav_posuvnik();
-                        self.zmena = true;
-                        Some(true)
-                    }
                     _ => Some(self.zmena),
                 }
             }
@@ -1714,11 +1697,146 @@ impl Prehliadac {
         Some(hist)
     }
 
-    /// Ťahaný posuvník na polohe kurzora: jeden krok histórie s rozdielom od hodnoty pred ťahaním.
+    /// V3: sekcia Svetlo pravého panela (Obnoviť a posuvníky) na Lupeni – plocha zložená z rozloženia panela,
+    /// stavu prehliadača (hodnoty, vypnuté prvky) a uloženého stavu Lupeňa. Pozadie kreslí panel.
+    fn plocha_svetla(&self, r: &panel_uprav::Rozlozenie) -> Option<Plocha<PrvokPanela>> {
+        let svetlo: Vec<_> = r
+            .prvky
+            .iter()
+            .filter(|(p, _)| matches!(p, PrvokPanela::Obnovit | PrvokPanela::Posuvnik(_)))
+            .collect();
+        let (y0, y1) =
+            svetlo.iter().fold((f32::MAX, f32::MIN), |(a, b), (_, o)| (a.min(o[1]), b.max(o[1] + o[3])));
+        if svetlo.is_empty() {
+            return None;
+        }
+        let hranice = Obdlznik::novy(r.x, y0 - 16.0, self.sirka as f32 - r.x, y1 - y0 + 32.0);
+        let mut p = Plocha::nova(hranice, Pozadie::Ziadne, self.mierka_ui);
+        let (suhrn, aktivny) = (self.svetlo(), self.panel_uprav_aktivny());
+        for &&(pr, [x, y, w, h]) in &svetlo {
+            let (tip, klaves) = pr.tip();
+            let prvok = match pr {
+                PrvokPanela::Posuvnik(s) => {
+                    let hodnota = s.z(suhrn);
+                    Prvok::Posuvnik {
+                        meno: s.meno().to_string(),
+                        hodnota: s.poloha(hodnota),
+                        min: -1.0,
+                        max: 1.0,
+                        krok: 0.01,
+                        od_stredu: true,
+                        desatinne: 0,
+                        jednotka: String::new(),
+                        text: Some(s.text(hodnota)),
+                        tip: Some(tip.to_string()),
+                        klaves: klaves.map(str::to_string),
+                    }
+                }
+                _ => Prvok::odkaz("Obnoviť", Some(tip)),
+            };
+            p.pridaj_na(&self.pismo, pr, prvok, Obdlznik::novy(x, y, w, h));
+            p.vypni(pr, !aktivny || (pr == PrvokPanela::Obnovit && suhrn == SVETLO_NEUTRALNE));
+        }
+        p.obnov_stav(self.stav_svetla.clone());
+        Some(p)
+    }
+
+    /// V3: vstup do sekcie Svetlo (Lupeň); `None` = vstup patrí inam. Okno posiela pri ťahaní posuny a pustenie
+    /// ako pohyb bez tlačidla – tu sa preložia na polohu a pustenie pre Lupeň.
+    fn vstup_svetla(&mut self, v: &Vstup, prekreslit: &mut bool) -> Option<bool> {
+        let r = self.rozlozenie_uprav()?;
+        let mut p = self.plocha_svetla(&r)?;
+        let pred = p.stav();
+        let vstup = match *v {
+            Vstup::Mys { x, y } if pred.tahanie => {
+                orchidea_lupen::Vstup::Pusti { x, y, tlacidlo: TlacidloMysi::Lave }
+            }
+            Vstup::Mys { x, y } if !self.napoveda => orchidea_lupen::Vstup::Pohyb { x, y },
+            Vstup::Mys { .. } => orchidea_lupen::Vstup::Opustila,
+            Vstup::Klik { x, y } if !self.napoveda => {
+                self.mys_tahu = (x, y);
+                orchidea_lupen::Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Lave }
+            }
+            Vstup::Tahaj { dx, dy } if pred.tahanie => {
+                self.mys_tahu = (self.mys_tahu.0 + dx, self.mys_tahu.1 + dy);
+                orchidea_lupen::Vstup::Pohyb { x: self.mys_tahu.0, y: self.mys_tahu.1 }
+            }
+            _ => return None,
+        };
+        let o = p.spracuj(vstup);
+        self.stav_svetla = p.stav();
+        let mut zmena = self.stav_svetla != pred;
+        for a in o.akcie {
+            zmena |= self.akcia_svetla(a);
+        }
+        if !o.spracovane {
+            if zmena {
+                self.zmena = true;
+                *prekreslit = true;
+            }
+            return None;
+        }
+        // v sekcii Svetlo: iné prvky panela a lišta stratia zvýraznenie, kliknutie zruší písanie slova a rozmeru
+        zmena |= self.pod_mysou_uprav.take().is_some() | self.pod_mysou.take().is_some();
+        if let Vstup::Klik { .. } = v {
+            self.klik_v_paneli = true;
+            zmena |= self.kluc_vstup.take().is_some() | self.rozmer_vstup.take().is_some();
+        }
+        if zmena {
+            self.zmena = true;
+            *prekreslit = true;
+        }
+        Some(zmena)
+    }
+
+    /// Akcia Lupeňa v sekcii Svetlo: posuvník (začiatok ťahania so živým náhľadom, poloha, koniec) a Obnoviť.
+    fn akcia_svetla(&mut self, a: Akcia<PrvokPanela>) -> bool {
+        match a {
+            Akcia::Hodnota { id: PrvokPanela::Posuvnik(s), hodnota, koniec } => {
+                if self.tah_posuvnika.is_none_or(|t| t.svetlo != s) {
+                    self.tah_posuvnika = Some(TahPosuvnika {
+                        svetlo: s,
+                        poloha: hodnota,
+                        zaklad: self.svetlo(),
+                        pridany: false,
+                    });
+                    // V2: živý náhľad z hotového obrazu pred ťahaním (keď sa nič nepočíta na pozadí)
+                    let i = self.aktualny;
+                    let pocita = self.cakajuce.iter().any(|z| matches!(z, Ziadost::Uprav(j, _) if *j == i));
+                    self.nahlad_tahu = if pocita || koniec {
+                        None
+                    } else {
+                        self.aktualna().map(|zaklad| NahladTahu { i, zaklad, nahlad: None })
+                    };
+                }
+                if let Some(t) = self.tah_posuvnika.as_mut() {
+                    t.poloha = hodnota;
+                }
+                let zmena = self.nastav_posuvnik();
+                if koniec {
+                    self.tah_posuvnika = None;
+                    self.koniec_nahladu_tahu();
+                }
+                self.zmena = true;
+                zmena || koniec
+            }
+            Akcia::Klik(PrvokPanela::Obnovit) => {
+                if self.svetlo_neutralne() {
+                    return false;
+                }
+                self.historie.entry(self.aktualny).or_default().pridaj(Uprava::ObnovSvetlo);
+                self.po_uprave();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Ťahaný posuvník na polohe od Lupeňa: jeden krok histórie s rozdielom od hodnoty pred ťahaním.
     fn nastav_posuvnik(&mut self) -> bool {
-        let (Some(r), Some(t)) = (self.rozlozenie_uprav(), self.tah_posuvnika) else { return false };
+        let (Some(_), Some(t)) = (self.rozlozenie_uprav(), self.tah_posuvnika) else { return false };
         let s = t.svetlo;
-        let nova = s.hodnota(r.poloha_z_x(s, t.x));
+        let nova = s.hodnota(t.poloha);
         let u = s.rozdiel(s.z(t.zaklad), nova);
         // bez zmeny hodnoty posuvníka voči stavu pred ťahaním (teplota je stav – poloha 0 nemusí byť bez zmeny)
         let neutralny = (nova - s.z(t.zaklad)).abs() < 1e-6;
@@ -3732,8 +3850,13 @@ impl Prehliadac {
             }),
         };
         panel_uprav::kresli(k, self.tema(), &r, &stav);
-        if let Some(pr) = self.pod_mysou_uprav.filter(|_| self.tah_posuvnika.is_none())
-            && let Some((cx, cy)) = r.stred(pr)
+        // V3: Obnoviť a posuvníky Svetla kreslí Lupeň (aj ich bublinu)
+        if let Some(p) = self.plocha_svetla(&r) {
+            p.kresli(k, self.tema());
+        }
+        if let Some(pr) = self.pod_mysou_uprav.filter(|p| {
+            self.tah_posuvnika.is_none() && !matches!(p, PrvokPanela::Obnovit | PrvokPanela::Posuvnik(_))
+        }) && let Some((cx, cy)) = r.stred(pr)
         {
             let tip_meta = pr.ako_meta().map(|m| panel::tip_meta(m, hodnotenie));
             let (tip, klaves) = match &tip_meta {

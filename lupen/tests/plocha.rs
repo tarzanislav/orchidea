@@ -404,3 +404,19 @@ fn plocha_skladana_znova_pri_kazdom_vstupe() {
         }
     }
 }
+
+/// Okno, ktoré pustenie tlačidla nepošle: ďalšie stlačenie ťahanie posuvníka dokončí (akcia s `koniec`).
+#[test]
+fn stlacenie_bez_pustenia_dokonci_tahanie() {
+    let mut p = panel(1.0);
+    let r = p.obdlznik(P::Jas).unwrap();
+    p.spracuj(Vstup::Stlac { x: r.x + r.w, y: r.y + 26.0, tlacidlo: TlacidloMysi::Lave });
+    let (x, y) = stred(&p, P::Ulozit);
+    let a = p.spracuj(Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Lave }).akcie;
+    assert_eq!(a, vec![Akcia::Hodnota { id: P::Jas, hodnota: 100.0, koniec: true }]);
+    assert_eq!(p.kurzor(x, y), Kurzor::Sipka, "ťahanie skončilo");
+    assert_eq!(
+        p.spracuj(Vstup::Pusti { x, y, tlacidlo: TlacidloMysi::Lave }).akcie,
+        vec![Akcia::Klik(P::Ulozit)]
+    );
+}
