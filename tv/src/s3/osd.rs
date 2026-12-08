@@ -558,16 +558,18 @@ impl OsdS3 {
         self.zona = ZonaOsd::Tlacidla;
         self.tlacidlo = TlacidloOsd::PrehratPauza;
         self.ciel_ms = None;
-        Self::cela()
+        // H84: panel OSD kreslí len v oblasti svojho pozadia (clona a panel) – nie celá rovina
+        self.oblast_pozadia().or_else(Self::cela)
     }
 
     fn skry(&mut self) -> Option<Obdlznik> {
         if !self.viditelne {
             return None;
         }
+        let oblast = self.oblast_pozadia().or_else(Self::cela);
         self.viditelne = false;
         self.ciel_ms = None;
-        Self::cela()
+        oblast
     }
 
     /// Odozva na udalosť.

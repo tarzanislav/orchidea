@@ -189,6 +189,12 @@ fn h84_titulky() {
                 v
             },
         );
+        // OSD sa zobrazí a skryje: len oblasť pozadia (clona a panel), nie celá rovina
+        let podiel =
+            over(m, "zobrazenie OSD", |s| drop(s.stav(61_000, false)), |s| s.osd(UdalostOsd::Kluc(Kluc::Ok)));
+        assert!(podiel < 0.6, "zobrazenie OSD: výrez {podiel} roviny");
+        let podiel = over(m, "skrytie OSD", s_osd, |s| s.osd(UdalostOsd::Kluc(Kluc::Spat)));
+        assert!(podiel < 0.6, "skrytie OSD: výrez {podiel} roviny");
         // OSD sa skryje → titulky klesnú dole
         over(
             m,
@@ -241,63 +247,97 @@ fn h84_priebeh_s_odlozenym_pozadim() {
     }
 }
 
-/// Ručná skúška (x86, `cargo test -p orchidea-tv --test s3_rovina_vyrez -- --ignored --nocapture`): čas jedného
-/// prekreslenia doteraz (celá rovina dvakrát + bajty v novej pamäti) a po H84 (trvalá rovina, len výrez).
+/// Ručná skúška (x86): `cargo test -p orchidea-tv --test s3_rovina_vyrez -- --ignored --nocapture` – najkratší čas
+/// jedného prekreslenia z `H84_OPAKOVANI` (20) pokusov: doteraz (celá rovina dvakrát + bajty v novej pamäti) a po H84
+/// (trvalá rovina, odložené pozadie, len výrez). Každý úsek je samostatná funkcia `h84_usek_*` – počet inštrukcií
+/// zmeria aj `valgrind --tool=callgrind` (nezávisle od záťaže stroja).
 #[test]
 #[ignore]
 fn h84_meranie_x86() {
-    use std::time::Instant;
-    let opakovani: u32 = std::env::var("H84_OPAKOVANI").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+    let opakovani: usize = std::env::var("H84_OPAKOVANI").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
     let mut s = Scena::nova();
     s_osd(&mut s);
     s.cas_titulkov(1_000);
-    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0 / opakovani as f64;
-    // pred: ako prehrávač doteraz (argb_roviny + Vec<u8> pri každom prekreslení)
-    let t = Instant::now();
-    for _ in 0..opakovani {
-        let body = argb_roviny(1.0, |k| s.kresli(k));
-        let bajty: Vec<u8> = body.iter().flat_map(|b| b.to_le_bytes()).collect();
-        std::hint::black_box(&bajty);
-    }
-    let pred = ms(t);
     let mut r = RovinaArgb::nova(1.0);
     let (w, h) = r.rozmer();
-    let t = Instant::now();
-    for _ in 0..opakovani {
-        r.prekresli((0, 0, w, h), |k| s.kresli(k));
-    }
-    let cela = ms(t);
-    // hodiny: každú sekundu (odložené pozadie OSD, popredie vo výreze – ako prehrávač)
     s.prekresli(&mut r, (0, 0, w, h));
+    let najmenej = |f: &mut dyn FnMut()| {
+        (0..opakovani)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                f();
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .fold(f64::MAX, f64::min)
+    };
+    let pred = najmenej(&mut || h84_usek_pred(&s));
     let mut poloha = 61_000;
-    let mut vyrez_hodin = (0, 0, 0, 0);
-    let t = Instant::now();
-    for _ in 0..opakovani {
+    let hodiny = najmenej(&mut || {
         poloha += 1000;
-        let o = spolu(&s.stav(poloha, false)).expect("riadok času");
-        vyrez_hodin = r.vyrez(o);
-        s.prekresli(&mut r, vyrez_hodin);
-    }
-    let hodiny = ms(t);
-    // titulky: striedanie dvoch stavov
-    let t = Instant::now();
-    for i in 0..opakovani {
-        let o = spolu(&s.cas_titulkov(if i % 2 == 0 { 2_600 } else { 1_000 })).expect("titulky");
-        let z = r.vyrez(o);
-        s.prekresli(&mut r, z);
-    }
-    let titulky = ms(t);
-    // zameranie tlačidla (panel OSD)
-    let t = Instant::now();
-    for i in 0..opakovani {
-        let k = if i % 2 == 0 { Kluc::Vpravo } else { Kluc::Vlavo };
-        let o = spolu(&s.osd(UdalostOsd::Kluc(k))).expect("panel");
-        let z = r.vyrez(o);
-        s.prekresli(&mut r, z);
-    }
-    let panel = ms(t);
+        h84_usek_hodiny(&mut s, &mut r, poloha)
+    });
+    let mut i = 0;
+    let titulky = najmenej(&mut || {
+        i += 1;
+        h84_usek_titulky(&mut s, &mut r, if i % 2 == 1 { 2_600 } else { 1_000 })
+    });
+    let panel = najmenej(&mut || {
+        i += 1;
+        h84_usek_panel(&mut s, &mut r, if i % 2 == 0 { Kluc::Vpravo } else { Kluc::Vlavo })
+    });
+    let zobrazenie = najmenej(&mut || h84_usek_zobraz_skry(&mut s, &mut r));
+    let cela = najmenej(&mut || h84_usek_cela(&s, &mut r));
     println!(
-        "H84_MERANIE pred_ms={pred:.2} po_cela_ms={cela:.2} po_hodiny_ms={hodiny:.3} po_titulky_ms={titulky:.3} \
-         po_panel_ms={panel:.3} vyrez_hodin={vyrez_hodin:?}"
+        "H84_MERANIE pred_ms={pred:.2} po_hodiny_ms={hodiny:.3} po_titulky_ms={titulky:.3} po_panel_ms={panel:.3} \
+         po_zobraz_a_skry_ms={zobrazenie:.3} po_cela_ms={cela:.2}"
     );
+}
+
+/// Doteraz: celá rovina dvakrát (nové kresliče) a bajty v novej pamäti.
+#[inline(never)]
+fn h84_usek_pred(s: &Scena) {
+    let body = argb_roviny(1.0, |k| s.kresli(k));
+    let bajty: Vec<u8> = body.iter().flat_map(|b| b.to_le_bytes()).collect();
+    std::hint::black_box(&bajty);
+}
+
+/// Hodiny: ďalšia sekunda – riadok času.
+#[inline(never)]
+fn h84_usek_hodiny(s: &mut Scena, r: &mut RovinaArgb, poloha: u64) {
+    let o = spolu(&s.stav(poloha, false)).expect("riadok času");
+    let z = r.vyrez(o);
+    s.prekresli(r, z);
+}
+
+/// Titulky: ďalšia zmena udalostí.
+#[inline(never)]
+fn h84_usek_titulky(s: &mut Scena, r: &mut RovinaArgb, cas: u64) {
+    let o = spolu(&s.cas_titulkov(cas)).expect("titulky");
+    let z = r.vyrez(o);
+    s.prekresli(r, z);
+}
+
+/// Panel: zameranie ďalšieho tlačidla.
+#[inline(never)]
+fn h84_usek_panel(s: &mut Scena, r: &mut RovinaArgb, k: Kluc) {
+    let o = spolu(&s.osd(UdalostOsd::Kluc(k))).expect("panel");
+    let z = r.vyrez(o);
+    s.prekresli(r, z);
+}
+
+/// Skrytie a znova zobrazenie OSD (dve prekreslenia oblasti pozadia, pozadie odložené).
+#[inline(never)]
+fn h84_usek_zobraz_skry(s: &mut Scena, r: &mut RovinaArgb) {
+    for k in [Kluc::Spat, Kluc::Dole] {
+        let o = spolu(&s.osd(UdalostOsd::Kluc(k))).expect("OSD");
+        let z = r.vyrez(o);
+        s.prekresli(r, z);
+    }
+}
+
+/// Celá rovina (odložené pozadie).
+#[inline(never)]
+fn h84_usek_cela(s: &Scena, r: &mut RovinaArgb) {
+    let (w, h) = r.rozmer();
+    s.prekresli(r, (0, 0, w, h));
 }
