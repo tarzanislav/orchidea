@@ -285,6 +285,13 @@ fn kluc_osd(t: Tlacidlo) -> Option<Kluc> {
     })
 }
 
+/// Posun z OSD (cieľ v čase média servera, ms) → príkaz slučky: H105 (nález 5 H103) presný cieľ v osi kontajnera
+/// ([`Prikaz::PosunNa`]) – hneď a presne, nie cez zberač pretáčania (predtým `Posun(rozdiel)`: kapitola alebo
+/// „Preskočiť“ bližšie ako 10 s posunuli o 10 s a až po 800 ms; bez bežiacich hodín sa posun zahodil).
+fn prikaz_posunu_osd(h: &HlasenieS3, ms: u64) -> Prikaz {
+    Prikaz::PosunNa(h.cas_ns(ms))
+}
+
 /// Stav filmu S3 v prehrávači: otvorenie zdroja, hlásenie priebehu, obnova adresy, OSD.
 pub struct FilmS3 {
     uloha: UlohaS3,
@@ -499,12 +506,7 @@ impl FilmS3 {
                 Some(PrikazOsd::PauzaPrepni) => {
                     self.prikazy.borrow_mut().push_back(Prikaz::PauzaAleboPokracuj)
                 }
-                Some(PrikazOsd::Posun(ms)) => {
-                    // OSD dáva cieľ v čase média (server); slučka posúva o rozdiel od aktuálneho času kontajnera
-                    if let Some(c) = st.cas_ns.or(self.cas.get()) {
-                        self.prikazy.borrow_mut().push_back(Prikaz::Posun(h.cas_ns(ms).saturating_sub(c)));
-                    }
-                }
+                Some(PrikazOsd::Posun(ms)) => self.prikazy.borrow_mut().push_back(prikaz_posunu_osd(&h, ms)),
                 Some(PrikazOsd::Zvuk(z)) => {
                     s.zvuk = z;
                     println!(
@@ -1097,6 +1099,30 @@ mod skusky {
         s.kresli_zmenu(None, Duration::ZERO);
         assert_eq!((s.dlh, s.dlh_od), (None, None), "dokreslené naraz");
         assert_eq!(porovnaj(&s), 0, "rovina po zatvorení zoznamu");
+    }
+
+    /// H105 (nález 5 H103): posun z OSD (kapitola 3 s od polohy, HLS od `stream_offset` 60 s) – slučka sa posunie
+    /// hneď presne na cieľ; predtým `Posun(+3 s)` cez zberač pretáčania → 10 s a až po pokoji 800 ms.
+    #[test]
+    fn h105_posun_z_osd_presne_a_hned() {
+        use crate::pretacanie::{CasovaOs, POKOJ, Pretacanie};
+        let t = "S3_ULOHA verzia=1 hls=1 dlzka_ms=5400000 pokracovat_ms=- posun_prudu_ms=60000 dalsi=0\n\
+                 S3_ADRESA http://a/b.m3u8?sig=x\nS3_KONIEC\n";
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(t.as_bytes().to_vec())).unwrap();
+        let h = HlasenieS3::z_ulohy(&u);
+        let s = 1_000_000_000i64;
+        let os = CasovaOs { zaciatok_ns: 0, trvanie_ns: Some(5340 * s) };
+        let mut pret = Pretacanie::default();
+        // poloha kontajnera 100 s = 160 s médií; kapitola na 163 s
+        pret.poloha(Some(100 * s));
+        assert_eq!(h.poloha_ms(100 * s), 160_000);
+        let t0 = Instant::now();
+        let pr = prikaz_posunu_osd(&h, 163_000);
+        assert_eq!(pret.prikaz(pr, t0, os), Some((103 * s, 0)), "{pr:?}");
+        assert_eq!(pret.hotovy(t0 + POKOJ), None);
+        // aj bez polohy (hodiny po predošlom posune ešte nebežia) – cieľ nezávisí od aktuálneho času
+        let mut pret = Pretacanie::default();
+        assert_eq!(pret.prikaz(prikaz_posunu_osd(&h, 70_000), t0, os), Some((10 * s, 0)));
     }
 
     #[test]

@@ -61,7 +61,7 @@
 use crate::brana_dekodera::{Brana, StrazObrazu};
 use crate::kms::{self, Kms, SnimkaKms};
 use crate::ovladac::Prikaz;
-use crate::pretacanie::Pretacanie;
+use crate::pretacanie::{CasovaOs, Pretacanie};
 use crate::sys;
 use crate::v4l2::{self, PrudDekodera, UdalostDekodera};
 use crate::zvuk::film::{PrudZvuku, VystupZvuku};
@@ -1054,6 +1054,7 @@ fn slucka_zvuku(
                     }
                 }
                 Prikaz::Posun(o) => st.cas_ns.map(|c| (c + o).max(0)),
+                Prikaz::PosunNa(c) => Some(CasovaOs::z_info(p.info()).orez(c)),
                 _ => None,
             };
             if let Some(ciel_ns) = posun_na {
@@ -1207,8 +1208,11 @@ fn slucka(
                         }
                     }
                 }
-                Prikaz::Posun(o) => {
-                    pret.stlacenie(o, Instant::now(), p.info().trvanie_ns);
+                // H105: pretáčanie sa zbiera, presný cieľ z OSD (`PosunNa`) ide hneď
+                Prikaz::Posun(_) | Prikaz::PosunNa(_) => {
+                    if let Some(x) = pret.prikaz(pr, Instant::now(), CasovaOs::z_info(p.info())) {
+                        posun_na = Some(x);
+                    }
                 }
                 _ => {}
             }
