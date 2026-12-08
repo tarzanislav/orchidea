@@ -784,7 +784,7 @@ mod platforma {
 
     impl std::io::Write for DiskPrudom<'_> {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            if b.len() % 512 != 0 {
+            if !b.len().is_multiple_of(512) {
                 return Err(std::io::Error::other("zápis nie je po celých sektoroch"));
             }
             self.d.zapis(self.poz, b)?;
