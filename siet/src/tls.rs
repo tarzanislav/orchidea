@@ -7,8 +7,13 @@
 //! kľúčov (7.1), kľúče prenosu (7.3), upozornenia (6). Režim kompatibility so sprostredkovateľmi (D.4): neprázdne
 //! legacy_session_id a jediný ChangeCipherSpec pred druhým letom (po HelloRetryRequest pred druhým ClientHello).
 //!
-//! Šifrovacie sady v poradí ponuky: **TLS_CHACHA20_POLY1305_SHA256** (rýchla aj bez inštrukcií AES – RPi 3, 4),
-//! TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384. Dohoda o kľúči X25519 (RFC 7748, KORENE), secp256r1 (P-256,
+//! Šifrovacie sady TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384 a TLS_CHACHA20_POLY1305_SHA256 v **poradí podľa
+//! hardvéru** (H123, [`ponuka`]): keď AES-GCM počítajú inštrukcie procesora (ARMv8 Crypto AES + PMULL – X96 S905X3,
+//! Odroid C4, RPi 5; AES-NI + PCLMULQDQ na PC), idú prvé AES-128-GCM a AES-256-GCM; bez nich (RPi 3 BCM2837,
+//! RPi 4/400 BCM2711, 32-bitové ciele) prvá ChaCha20-Poly1305 – v softvéri je rýchlejšia. Klient sady len ponúka,
+//! vyberá server (RFC 8446 4.1.1); poradie klienta rešpektuje napr. OpenSSL bez SSL_OP_CIPHER_SERVER_PREFERENCE
+//! (overené skúškou proti `openssl s_server`) a Go crypto/tls volí AES-GCM, len keď ho klient uvedie prvé a server
+//! má inštrukcie AES. Dohoda o kľúči X25519 (RFC 7748, KORENE), secp256r1 (P-256,
 //! povinná podľa 9.1) a secp384r1 (P-384). Prvý ClientHello nesie podiel kľúča len pre X25519; kľúč P-256 alebo
 //! P-384 sa počíta až vtedy, keď ho server vyžiada správou HelloRetryRequest (4.1.4) – chladný systém nerobí
 //! zbytočnú prácu. Ponuka secp384r1 je potrebná aj pre TLS 1.2: supported_groups tam obmedzuje aj krivku
@@ -20,15 +25,15 @@
 //! **TLS 1.2** (RFC 5246): ten istý ClientHello ponúka obe verzie (supported_versions 1.3, 1.2 – žiadny nový pokus
 //! so slabšou ponukou). Keď server zvolí TLS 1.2, klient najprv skontroluje ochranu proti zníženiu verzie
 //! (RFC 8446 4.1.3) a výmenu dokončí modul `tls12`: len ECDHE (X25519, secp256r1, secp384r1 – dopredná
-//! bezpečnosť) a AEAD – ChaCha20-Poly1305 (RFC 7905), AES-GCM (RFC 5288, RFC 5289). Po výmene je to ten istý typ
-//! [`Tls`].
+//! bezpečnosť) a AEAD – ChaCha20-Poly1305 (RFC 7905), AES-GCM (RFC 5288, RFC 5289), v tom istom poradí podľa
+//! hardvéru. Po výmene je to ten istý typ [`Tls`].
 
 #[path = "tls12.rs"]
 mod tls12;
 
 use std::io::{self, Read, Write};
 
-use orchidea_kryptografia::aes::AesGcm;
+use orchidea_kryptografia::aes::{AesGcm, Cesta};
 use orchidea_kryptografia::hkdf;
 use orchidea_kryptografia::hmac::Hmac;
 use orchidea_kryptografia::sha2::{Sha256, Sha384};
@@ -325,8 +330,25 @@ impl Sada {
     }
 }
 
-/// Poradie ponuky sád.
-const PONUKA: [Sada; 3] = [Sada::Chacha20Poly1305, Sada::Aes128Gcm, Sada::Aes256Gcm];
+/// Sady TLS 1.3 v poradí ponuky **bez** inštrukcií AES (H123): ChaCha20-Poly1305 prvá – v softvéri je asi 4×
+/// rýchlejšia ako AES-GCM v konštantnom čase (bitové rezy; meranie `tests/meranie_sifier.rs`, PC 9. 12.).
+const PONUKA_SOFT: [Sada; 3] = [Sada::Chacha20Poly1305, Sada::Aes128Gcm, Sada::Aes256Gcm];
+/// Sady TLS 1.3 v poradí ponuky **s** inštrukciami AES a polynomického násobenia (H123): AES-128-GCM, AES-256-GCM,
+/// až potom ChaCha20-Poly1305 – AES-GCM v hardvéri je asi 3× lacnejšie ako ChaCha20-Poly1305 v softvéri (PC 9. 12.
+/// 1 MB dešifrovania: 1,2 ms proti 4,1 ms).
+const PONUKA_HW: [Sada; 3] = [Sada::Aes128Gcm, Sada::Aes256Gcm, Sada::Chacha20Poly1305];
+
+/// H123: počíta AES-GCM tento procesor inštrukciami (AES aj PMULL, resp. AES-NI aj PCLMULQDQ)? Zistené za behu raz
+/// za proces ([`Cesta::zistena`]) – to isté ako `aes_hw` v riadku denníka `FILM_SIET`.
+pub fn aes_v_hardveri() -> bool {
+    Cesta::zistena().hardver()
+}
+
+/// H123: sady TLS 1.3 v poradí ponuky podľa hardvéru – s inštrukciami AES najprv AES-GCM, bez nich ChaCha20-Poly1305
+/// (sady TLS 1.2 za nimi v tom istom duchu: `tls12::ponuka`). Množina sád je v oboch poradiach rovnaká.
+pub fn ponuka(aes_hw: bool) -> [Sada; 3] {
+    if aes_hw { PONUKA_HW } else { PONUKA_SOFT }
+}
 
 #[derive(Clone)]
 enum Sifra {
@@ -498,13 +520,14 @@ impl<'a> Citac<'a> {
 
 /// ClientHello (RFC 8446 4.1.2) – `nahodne` = 32 B náhody, `relacia` = 32 B legacy_session_id (D.4),
 /// `verejny` = kľúč X25519. SNI len pre meno (nie číselnú adresu – RFC 6066 3). Ponúka aj TLS 1.2 (sady
-/// a rozšírenia z modulu `tls12`).
+/// a rozšírenia z modulu `tls12`); poradie sád podľa hardvéru tohto procesora ([`ponuka`], [`aes_v_hardveri`]).
 pub fn client_hello(meno: &str, nahodne: &[u8; 32], relacia: &[u8; 32], verejny: &[u8; 32]) -> Vec<u8> {
-    client_hello_s(meno, nahodne, relacia, SKUPINA_X25519, verejny, None)
+    client_hello_s(meno, nahodne, relacia, SKUPINA_X25519, verejny, None, aes_v_hardveri())
 }
 
-/// ClientHello s jedným podielom kľúča (`skupina`, `verejny`) a prípadne s cookie (4.2.2). Druhý ClientHello po
-/// HelloRetryRequest je s prvým zhodný okrem key_share a cookie (4.1.2) – oba vznikajú touto funkciou.
+/// ClientHello s jedným podielom kľúča (`skupina`, `verejny`) a prípadne s cookie (4.2.2); `aes_hw` určí poradie
+/// sád ([`ponuka`]). Druhý ClientHello po HelloRetryRequest je s prvým zhodný okrem key_share a cookie (4.1.2) –
+/// oba vznikajú touto funkciou s tým istým `aes_hw`.
 fn client_hello_s(
     meno: &str,
     nahodne: &[u8; 32],
@@ -512,14 +535,16 @@ fn client_hello_s(
     skupina: u16,
     verejny: &[u8],
     cookie: Option<&[u8]>,
+    aes_hw: bool,
 ) -> Vec<u8> {
     let mut t = Vec::with_capacity(256);
     t.extend_from_slice(&0x0303u16.to_be_bytes());
     t.extend_from_slice(nahodne);
     t.push(32);
     t.extend_from_slice(relacia);
-    // sady TLS 1.3, za nimi TLS 1.2 (len ECDHE s AEAD)
-    let sady: Vec<u8> = PONUKA.iter().chain(&tls12::PONUKA).flat_map(|s| (*s as u16).to_be_bytes()).collect();
+    // sady TLS 1.3, za nimi TLS 1.2 (len ECDHE s AEAD) – v poradí podľa hardvéru (H123)
+    let sady: Vec<u8> =
+        ponuka(aes_hw).iter().chain(&tls12::ponuka(aes_hw)).flat_map(|s| (*s as u16).to_be_bytes()).collect();
     s_dlzkou2(&mut t, &sady);
     t.extend_from_slice(&[1, 0]);
     let mut r = Vec::with_capacity(128);
@@ -880,11 +905,23 @@ fn upozornenie(obsah: &[u8]) -> Chyba {
 /// legacy_session_id); ak server zvolí secp256r1 alebo secp384r1 (TLS 1.3 cez HelloRetryRequest, alebo TLS 1.2
 /// v ServerKeyExchange), ešte 40 B, resp. 56 B na tajný kľúč (FIPS 186-5 A.2.1). Obe cesty sa vylučujú (TLS 1.2
 /// po HelloRetryRequest sa odmietne), najviac je to teda [`NAHODA_NAJVIAC`] = 96 + 56 B.
+/// Poradie ponuky sád podľa hardvéru tohto procesora ([`aes_v_hardveri`], H123).
 pub fn nadviaz<S: Read + Write>(
+    prud: S,
+    meno: &str,
+    overovac: &dyn Overovac,
+    nahoda: &mut dyn FnMut(&mut [u8]),
+) -> Result<Tls<S>, Chyba> {
+    nadviaz_s(prud, meno, overovac, nahoda, aes_v_hardveri())
+}
+
+/// Ako [`nadviaz`], ale poradie ponuky sád určí `aes_hw` ([`ponuka`]) – skúšky oboch poradí na jednom procesore.
+fn nadviaz_s<S: Read + Write>(
     mut prud: S,
     meno: &str,
     overovac: &dyn Overovac,
     nahoda: &mut dyn FnMut(&mut [u8]),
+    aes_hw: bool,
 ) -> Result<Tls<S>, Chyba> {
     let mut tajny = [0u8; 32];
     nahoda(&mut tajny);
@@ -893,7 +930,7 @@ pub fn nadviaz<S: Read + Write>(
     nahoda(&mut nahodne);
     let mut relacia = [0u8; 32];
     nahoda(&mut relacia);
-    let ch = client_hello(meno, &nahodne, &relacia, &verejny);
+    let ch = client_hello_s(meno, &nahodne, &relacia, SKUPINA_X25519, &verejny, None, aes_hw);
     prud.write_all(&zaznam_vymeny(&ch, 0x0301))?;
     prud.flush()?;
 
@@ -933,7 +970,8 @@ pub fn nadviaz<S: Read + Write>(
         let mut p = vec![MESSAGE_HASH, 0, 0, h.dlzka() as u8];
         p.extend_from_slice(&h.z(&pred_sh));
         p.extend_from_slice(&sh_sprava);
-        let ch2 = client_hello_s(meno, &nahodne, &relacia, skupina, &verejny_ch2, hrr.cookie.as_deref());
+        let ch2 =
+            client_hello_s(meno, &nahodne, &relacia, skupina, &verejny_ch2, hrr.cookie.as_deref(), aes_hw);
         // režim kompatibility (D.4): jediný CCS hneď pred druhým ClientHello, potom už nie
         let mut z = vec![ZAZNAM_CCS, 3, 3, 0, 1, 1];
         z.extend_from_slice(&zaznam_vymeny(&ch2, 0x0303));
@@ -1313,13 +1351,12 @@ mod testy {
         assert_eq!(c.u16().unwrap(), 0x0303);
         assert_eq!(c.bajty(32).unwrap(), &[1; 32]);
         assert_eq!(c.vektor1().unwrap(), &[2; 32]);
+        let sady: Vec<u16> =
+            c.vektor2().unwrap().chunks(2).map(|x| u16::from_be_bytes([x[0], x[1]])).collect();
         assert_eq!(
-            c.vektor2().unwrap(),
-            &[
-                0x13, 0x03, 0x13, 0x01, 0x13, 0x02, 0xcc, 0xa9, 0xcc, 0xa8, 0xc0, 0x2b, 0xc0, 0x2f, 0xc0,
-                0x2c, 0xc0, 0x30
-            ],
-            "najprv TLS 1.3 (ChaCha20 prvá), potom TLS 1.2 – len ECDHE a AEAD"
+            sady,
+            if aes_v_hardveri() { SADY_HW } else { SADY_SOFT },
+            "najprv TLS 1.3, potom TLS 1.2 – len ECDHE a AEAD, poradie podľa hardvéru (H123)"
         );
         assert_eq!(c.vektor1().unwrap(), &[0]);
         let mut r = Citac::novy(c.vektor2().unwrap());
@@ -1349,9 +1386,49 @@ mod testy {
         assert!(bez_sni.len() < ch.len(), "číselná adresa bez SNI");
     }
 
+    /// Sady ClientHello (celá správa výmeny) v poradí ponuky.
+    fn sady_ch(ch: &[u8]) -> Vec<u16> {
+        let mut c = Citac::novy(&ch[4..]);
+        c.bajty(2 + 32).unwrap();
+        c.vektor1().unwrap();
+        c.vektor2().unwrap().chunks(2).map(|x| u16::from_be_bytes([x[0], x[1]])).collect()
+    }
+
+    /// H123: ponuka bez inštrukcií AES – ChaCha20-Poly1305 prvá (TLS 1.3, potom TLS 1.2: ECDSA pred RSA).
+    const SADY_SOFT: [u16; 9] = [0x1303, 0x1301, 0x1302, 0xcca9, 0xcca8, 0xc02b, 0xc02f, 0xc02c, 0xc030];
+    /// H123: ponuka s inštrukciami AES a PMULL – AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 posledná.
+    const SADY_HW: [u16; 9] = [0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8];
+
+    /// H123: poradie ponuky podľa hardvéru (detekcia vstreknutá cez `aes_hw`) – množina sád, rozšírenia aj dĺžka
+    /// ClientHello sú v oboch poradiach rovnaké; bez vstrekovania rozhodne tento procesor (to isté ako `aes_hw`
+    /// v riadku denníka FILM_SIET).
+    #[test]
+    fn poradie_ponuky_podla_hardveru() {
+        let ch = |hw| client_hello_s("example.com", &[1; 32], &[2; 32], SKUPINA_X25519, &[3; 32], None, hw);
+        let (hw, soft) = (ch(true), ch(false));
+        assert_eq!(sady_ch(&hw), SADY_HW, "s inštrukciami AES: AES-GCM prvé, ChaCha20 posledná");
+        assert_eq!(sady_ch(&soft), SADY_SOFT, "bez nich (RPi 3, RPi 4/400): ChaCha20 prvá");
+        assert_eq!(ponuka(true), PONUKA_HW);
+        assert_eq!(ponuka(false), PONUKA_SOFT);
+        let (mut a, mut b) = (sady_ch(&hw), sady_ch(&soft));
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b, "tá istá množina sád");
+        let (rh, rs) = (rozober_ch(&hw), rozober_ch(&soft));
+        assert_eq!((rh.relacia, rh.rozsirenia), (rs.relacia, rs.rozsirenia), "rozšírenia bez zmeny");
+        assert_eq!(hw.len(), soft.len());
+        assert_eq!(aes_v_hardveri(), Cesta::zistena().hardver());
+        assert_eq!(client_hello("example.com", &[1; 32], &[2; 32], &[3; 32]), ch(aes_v_hardveri()));
+        println!(
+            "ponuka na tomto procesore ({}): {}",
+            Cesta::zistena().meno(),
+            if aes_v_hardveri() { "AES-GCM prvé" } else { "ChaCha20-Poly1305 prvá" }
+        );
+    }
+
     #[test]
     fn zaznam_tam_a_spat_a_poskodenie() {
-        for sada in PONUKA {
+        for sada in PONUKA_SOFT {
             let tajomstvo = vec![7u8; sada.hash().dlzka()];
             let mut a = Smer::z_tajomstva(sada, tajomstvo.clone());
             let mut b = Smer::z_tajomstva(sada, tajomstvo);
@@ -1551,6 +1628,88 @@ mod testy {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// H123: `openssl s_server` s predvolenými sadami vyberá podľa poradia klienta (bez SSL_OP_CIPHER_SERVER_PREFERENCE)
+    /// – s inštrukciami AES dostane klient AES-128-GCM, bez nich ChaCha20-Poly1305, v TLS 1.3 aj TLS 1.2; s
+    /// `-serverpref` rozhodne poradie servera (predvolene TLS_AES_256_GCM_SHA384) bez ohľadu na klienta, s
+    /// `-serverpref -prioritize_chacha` (SSL_OP_PRIORITIZE_CHACHA) ChaCha20, len keď ju klient uvedie prvú. Spojenie
+    /// prejde a dáta sa prenesú každou z nich.
+    #[test]
+    #[ignore = "rozhodca: program openssl – v CI `cargo test -p orchidea-siet -- --ignored`"]
+    fn proti_openssl_poradie_klienta() {
+        use std::process::{Command, Stdio};
+        let d = std::env::temp_dir().join(format!("orchidea-tls-poradie-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        retaz_openssl(&d);
+        let teraz =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let (overenie, _) =
+            crate::x509::Overenie::nove(&[std::fs::read(d.join("koren.der")).unwrap()], teraz);
+        let pripoj = |navyse: &[&str], list: &str, aes_hw: bool| {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let mut server = Command::new("openssl")
+                .args(["s_server", "-www", "-naccept", "1", "-accept", &format!("127.0.0.1:{port}")])
+                .args([
+                    "-cert",
+                    &format!("{list}.pem"),
+                    "-key",
+                    &format!("{list}.key"),
+                    "-cert_chain",
+                    "medzi.pem",
+                ])
+                .args(navyse)
+                .current_dir(&d)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let tcp = (0..50)
+                .find_map(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    std::net::TcpStream::connect(("127.0.0.1", port)).ok()
+                })
+                .expect("s_server neodpovedá");
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+            let v = nadviaz_s(tcp, "skuska.orchidea", &overenie, &mut urandom, aes_hw).map(|mut t| {
+                t.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
+                let mut odpoved = String::new();
+                t.read_to_string(&mut odpoved).unwrap();
+                let _ = t.zavri();
+                (t.sada, odpoved)
+            });
+            let _ = server.kill();
+            let _ = server.wait();
+            v
+        };
+        let mut zle = Vec::new();
+        for (navyse, list, hw, ocak) in [
+            (&[][..], "list-ec", true, Sada::Aes128Gcm),
+            (&[], "list-ec", false, Sada::Chacha20Poly1305),
+            (&[], "list-rsa", true, Sada::Aes128Gcm),
+            (&[], "list-rsa", false, Sada::Chacha20Poly1305),
+            (&["-tls1_2"], "list-ec", true, Sada::EcdsaAes128Gcm),
+            (&["-tls1_2"], "list-ec", false, Sada::EcdsaChacha20Poly1305),
+            (&["-tls1_2"], "list-rsa", true, Sada::RsaAes128Gcm),
+            (&["-tls1_2"], "list-rsa", false, Sada::RsaChacha20Poly1305),
+            (&["-serverpref"], "list-ec", true, Sada::Aes256Gcm),
+            (&["-serverpref"], "list-ec", false, Sada::Aes256Gcm),
+            (&["-serverpref", "-prioritize_chacha"], "list-ec", true, Sada::Aes256Gcm),
+            (&["-serverpref", "-prioritize_chacha"], "list-ec", false, Sada::Chacha20Poly1305),
+        ] {
+            let opis = format!("{navyse:?} {list} aes_hw={hw}");
+            match pripoj(navyse, list, hw) {
+                Ok((s, odpoved)) => {
+                    println!("PORADIE {opis}: {}", s.meno());
+                    if s != ocak || !odpoved.starts_with("HTTP/1.0 200 ok") {
+                        zle.push(format!("{opis}: {} namiesto {}", s.meno(), ocak.meno()));
+                    }
+                }
+                Err(e) => zle.push(format!("{opis}: {e}")),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(zle.is_empty(), "{zle:#?}");
+    }
+
     #[test]
     fn server_hello_odmietnutia() {
         let relacia = [5u8; 32];
@@ -1694,8 +1853,10 @@ mod testy {
     #[test]
     fn client_hello_po_hrr() {
         let ch1 = client_hello("example.com", &[1; 32], &[2; 32], &[3; 32]);
+        let hw = aes_v_hardveri();
         let q = p256::verejny_kluc(&p256::tajny_kluc(&[9; 40]));
-        let ch2 = client_hello_s("example.com", &[1; 32], &[2; 32], SKUPINA_SECP256R1, &q, Some(b"cookie"));
+        let ch2 =
+            client_hello_s("example.com", &[1; 32], &[2; 32], SKUPINA_SECP256R1, &q, Some(b"cookie"), hw);
         let (a, b) = (rozober_ch(&ch1), rozober_ch(&ch2));
         assert_eq!(a.hlava, b.hlava);
         let typy: Vec<u16> = b.rozsirenia.iter().map(|(t, _)| *t).collect();
@@ -1712,7 +1873,7 @@ mod testy {
         }
         // P-384: podiel 97 B, inak to isté
         let q = p384::verejny_kluc(&p384::tajny_kluc(&[9; 56]));
-        let ch2 = client_hello_s("example.com", &[1; 32], &[2; 32], SKUPINA_SECP384R1, &q, None);
+        let ch2 = client_hello_s("example.com", &[1; 32], &[2; 32], SKUPINA_SECP384R1, &q, None, hw);
         let c = rozober_ch(&ch2);
         assert_eq!(a.hlava, c.hlava);
         assert_eq!(podiel(&c.rozsirenia), (SKUPINA_SECP384R1, q.to_vec()));
@@ -1804,6 +1965,8 @@ mod testy {
         zly_kluc: bool,
         /// ServerHello bez supported_versions (TLS 1.2) – po HelloRetryRequest zakázaný (4.1.4)
         tls12_po_hrr: bool,
+        /// H123: bez HelloRetryRequest prvá sada TLS 1.3 z ponuky klienta (server rešpektuje poradie klienta)
+        podla_klienta: bool,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1909,7 +2072,12 @@ mod testy {
                 }
                 None => {
                     self.prepis = sprava.to_vec();
-                    self.server_hello(g, &k, 0x1301);
+                    let sada = if self.scenar.podla_klienta {
+                        sady_ch(sprava).into_iter().find(|s| s >> 8 == 0x13).unwrap()
+                    } else {
+                        0x1301
+                    };
+                    self.server_hello(g, &k, sada);
                 }
             }
         }
@@ -2116,6 +2284,11 @@ mod testy {
 
     /// Ako [`so_serverom`], navyše počet bajtov náhody, ktoré klient žiadal.
     fn so_serverom_nahoda(scenar: Scenar) -> (Vysledok, SkusobnyServer, usize) {
+        so_serverom_hw(scenar, aes_v_hardveri())
+    }
+
+    /// Ako [`so_serverom_nahoda`], poradie ponuky sád podľa `aes_hw` (H123).
+    fn so_serverom_hw(scenar: Scenar, aes_hw: bool) -> (Vysledok, SkusobnyServer, usize) {
         let mut server = SkusobnyServer::novy(scenar);
         let mut x = 0x9e37_79b9_7f4a_7c15u64;
         let mut pouzite = 0;
@@ -2126,12 +2299,13 @@ mod testy {
                 *v = (x >> 56) as u8;
             }
         };
-        let v = nadviaz(&mut server, "skuska.orchidea", &SkusobnyOverovac, &mut nahoda).map(|mut t| {
-            t.write_all(b"ahoj").unwrap();
-            let mut b = [0u8; 4];
-            t.read_exact(&mut b).unwrap();
-            (t.sada, b.to_vec())
-        });
+        let v =
+            nadviaz_s(&mut server, "skuska.orchidea", &SkusobnyOverovac, &mut nahoda, aes_hw).map(|mut t| {
+                t.write_all(b"ahoj").unwrap();
+                let mut b = [0u8; 4];
+                t.read_exact(&mut b).unwrap();
+                (t.sada, b.to_vec())
+            });
         server.spracuj();
         (v, server, pouzite)
     }
@@ -2188,6 +2362,17 @@ mod testy {
         assert_eq!(v.unwrap(), (Sada::Aes128Gcm, b"AHOJ".to_vec()));
         // CCS (D.4) pred druhým letom klienta
         assert_eq!(server.zaznamy, [V, C, D, D]);
+    }
+
+    /// H123: server, ktorý rešpektuje poradie klienta, dostane s inštrukciami AES sadu TLS_AES_128_GCM_SHA256, bez
+    /// nich TLS_CHACHA20_POLY1305_SHA256 – výmena aj dáta prejdú oboma (miestny skúšobný server v pamäti).
+    #[test]
+    fn server_podla_poradia_klienta() {
+        for (hw, ocak) in [(true, Sada::Aes128Gcm), (false, Sada::Chacha20Poly1305)] {
+            let (v, server, _) = so_serverom_hw(Scenar { podla_klienta: true, ..Default::default() }, hw);
+            assert_eq!(v.unwrap(), (ocak, b"AHOJ".to_vec()), "aes_hw={hw}");
+            assert_eq!(server.zaznamy, [V, C, D, D]);
+        }
     }
 
     /// HelloRetryRequest so secp256r1 a cookie pre všetky sady (SHA-256 aj SHA-384 v message_hash).
