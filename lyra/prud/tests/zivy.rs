@@ -187,8 +187,19 @@ fn h75_pripojena_stanica_neskonci_sama() {
         assert!(zaciatok.elapsed() < Duration::from_secs(20), "zaseklo sa");
     }
     assert_eq!(pakety, ramce, "po výpadku (viac pokusov ako `pokusov`) pokračuje");
-    // trvalý výpadok: stále čaká a skúša (koniec len zvonka)
-    std::thread::sleep(Duration::from_millis(300));
+    // trvalý výpadok: stále čaká a skúša (koniec len zvonka). H88: čaká sa na pokusy (udalosť), nie pevný čas –
+    // odmietnuté spojenie na 127.0.0.1 trvá vo Windows ~1–2 s (jadro opakuje SYN), na Linuxe hneď; CI Windows
+    // 8. 12.: za 300 ms len 8 hlásení (1. spojenie, 6 výpadkov, 2. spojenie – žiadne odmietnuté)
+    let zaciatok = Instant::now();
+    while hlasenia.lock().unwrap().len() <= 10 {
+        assert!(
+            zaciatok.elapsed() < Duration::from_secs(30),
+            "neskúša ďalej: {}",
+            hlasenia.lock().unwrap().len()
+        );
+        assert!(matches!(k.dalsi_paket(), Ok(None)) && k.caka_na_udaje(), "skončila sama: {:?}", p.chyba());
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(matches!(k.dalsi_paket(), Ok(None)) && k.caka_na_udaje(), "{:?}", p.chyba());
     assert!(p.chyba().is_none());
     {

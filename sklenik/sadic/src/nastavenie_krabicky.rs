@@ -1120,6 +1120,7 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h69_subor_tokenov_na_kartu_bez_tokenov_vo_vypise() {
         let h = hodnoty();
         let dbg = format!("{h:?}");
@@ -1208,6 +1209,7 @@ mod skusky {
 
     /// Skúšobná krabička (len 127.0.0.1): objavenie UDP ako `api_tokeny::spusti`.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá sokety ani vlákna")]
     fn h69_objavenie_udp_otazka_a_odpoved() {
         let u = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = u.local_addr().unwrap().port();
@@ -1288,6 +1290,7 @@ mod skusky {
 
     /// Skúšobná krabička (len 127.0.0.1): JSON API v1 ako `api_tokeny::Obsluha::obsluz` – zlý kód, GET, POST.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá sokety ani vlákna")]
     fn h69_json_api_proti_skusobnemu_serveru() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let adresa = l.local_addr().unwrap();

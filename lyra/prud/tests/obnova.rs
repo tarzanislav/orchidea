@@ -268,7 +268,11 @@ fn trvaly_vypadok_konci_len_zvonka() {
     let mut k = o.cakaj(Duration::from_secs(10)).unwrap();
     let zaciatok = Instant::now();
     let mut paketov = 0;
-    while zaciatok.elapsed() < Duration::from_millis(600) {
+    // H88: aspoň 600 ms a aspoň 5 pokusov – čaká sa na pokusy (udalosť), nie pevný čas (CI macOS 8. 12.: za 600 ms
+    // len 4 pokusy na pomalom behúni)
+    while zaciatok.elapsed() < Duration::from_millis(600) || hlasenia.lock().unwrap().len() < 5 {
+        let pokusov = hlasenia.lock().unwrap().len();
+        assert!(zaciatok.elapsed() < Duration::from_secs(30), "neskúša ďalej ({pokusov})");
         match k.dalsi_paket() {
             Ok(Some(_)) => paketov += 1,
             Ok(None) => {
@@ -278,11 +282,13 @@ fn trvaly_vypadok_konci_len_zvonka() {
             Err(e) => panic!("živý prúd skončil chybou: {e}"),
         }
     }
+    let trvanie = zaciatok.elapsed();
     assert_eq!(paketov, 25, "segment 5 dohraný, potom čaká");
     let pokusov = hlasenia.lock().unwrap().len();
     assert!(pokusov >= 5, "skúša ďalej ({pokusov})");
-    // chladne: odstup stále 16 ms (≙ 4 s) – za 600 ms najviac ~40 pokusov, nie slučka naprázdno
-    assert!(pokusov <= 45, "{pokusov}");
+    // chladne: odstup stále 16 ms (≙ 4 s) – najviac ~1 pokus za 15 ms (za 600 ms 45), nie slučka naprázdno
+    let najviac = 5 + trvanie.as_millis() as usize / 15;
+    assert!(pokusov <= najviac, "{pokusov} za {trvanie:?}");
     drop(k);
     std::thread::sleep(Duration::from_millis(400));
     let po_zastaveni = s.pocet();
