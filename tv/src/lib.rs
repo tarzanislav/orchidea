@@ -13,6 +13,7 @@
 //! Pohyb zamerania je **priestorový** ([`navigacia`]): šípka vyberie najbližší prvok v danom smere podľa polohy na
 //! obrazovke – funguje pre každé rozloženie (aj pri väčšom písme), skúška overuje, že sa dá dostať ku každému prvku.
 
+pub mod album;
 pub mod api_tokeny;
 mod dlazdica;
 pub mod domov;

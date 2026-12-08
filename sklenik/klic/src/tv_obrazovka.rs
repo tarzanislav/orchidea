@@ -3696,6 +3696,8 @@ fn relacia_nastaveni(
                 }
                 obnov_udaje!();
             }
+            // C: šetrič obrazovky (druh, po, interval, prelínanie, hodiny) – uloženie a šetrič albumu zapojí A
+            PrikazSystemu::Setric(_) => {}
             PrikazSystemu::Zavriet => return KoniecNastaveni::Domov,
         }
     }

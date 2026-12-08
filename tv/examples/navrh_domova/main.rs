@@ -942,6 +942,20 @@ fn main() {
             n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
         }
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_o_systeme{pripona}.png"));
+        // šetrič obrazovky – rodinný album (vlastník 7. 12.): skupina v Nastaveniach a šetrič s vymyslenou fotkou
+        use orchidea_tv::album::{FotkaAlbumu, SetricAlbum, UdalostAlbumu};
+        use orchidea_tv::nastavenia::{DruhSetrica, NastaveniaSetrica};
+        let album = NastaveniaSetrica { druh: DruhSetrica::Album, ..NastaveniaSetrica::default() };
+        let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { setric: album, ..system.clone() });
+        while n.zameranie() != Some(RiadokSystemu::SetricInterval) {
+            n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+        }
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_setric{pripona}.png"));
+        let mut s = SetricAlbum::novy(st, album);
+        let obraz = ukazka::obrazok_s3(5, 1440, 1080);
+        s.udalost(UdalostAlbumu::Fotka(Box::new(FotkaAlbumu { obraz, datum: Some((2025, 12, 24)) })));
+        s.udalost(UdalostAlbumu::Cas { hodina: 21, minuta: 5 });
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("setric_album{pripona}.png"));
     }
     // správa zdrojov IPTV: zoznam (otvorený zdroj vyznačený), potvrdenie odobratia, prázdny zoznam
     use orchidea_tv::iptv::{DruhZdroja, SpravaZdrojov, UdalostSpravyZdrojov, ZdrojZoznamu};

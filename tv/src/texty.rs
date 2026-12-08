@@ -607,6 +607,19 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "This product uses the TMDB API but is not endorsed or certified by TMDB.",
     ),
     // H68 (A): API tokeny – kľúč TMDB a služba sledovania zadané v krabičke (telefón alebo PC, ovládač, súbor na karte)
+    // šetrič obrazovky – rodinný album (vlastník 7. 12.)
+    ("nastavenia.skupina.setric", "Spořič obrazovky", "Šetrič obrazovky", "Screen saver"),
+    ("nastavenia.setric.druh", "Spořič", "Šetrič", "Screen saver"),
+    ("nastavenia.setric.nocna", "Noční orchidej", "Nočná orchidea", "Night orchid"),
+    ("nastavenia.setric.album", "Rodinné album", "Rodinný album", "Family album"),
+    ("nastavenia.setric.po", "Zapnout po", "Zapnúť po", "Start after"),
+    ("nastavenia.setric.interval", "Fotka každých", "Fotka každých", "Photo every"),
+    ("nastavenia.setric.prelinanie", "Prolínání fotek", "Prelínanie fotiek", "Photo crossfade"),
+    ("nastavenia.setric.hodiny", "Hodiny a datum fotky", "Hodiny a dátum fotky", "Clock and photo date"),
+    ("nastavenia.setric.min", "{n} min", "{n} min", "{n} min"),
+    ("nastavenia.setric.s", "{n} s", "{n} s", "{n} s"),
+    ("nastavenia.setric.zapnute", "Zapnuto", "Zapnuté", "On"),
+    ("nastavenia.setric.vypnute", "Vypnuto", "Vypnuté", "Off"),
     ("nastavenia.skupina.api", "API tokeny", "API tokeny", "API tokens"),
     (
         "nastavenia.api.telefon",

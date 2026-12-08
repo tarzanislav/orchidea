@@ -61,6 +61,16 @@ fn udaje(plne: bool) -> UdajeSystemu {
         api_tmdb: plne.then(|| "…cdef".to_string()),
         api_sledovanie: None,
         meno_sledovania: plne.then(|| "Moja služba sledovania z karty s dlhým menom".to_string()),
+        // šetrič – rodinný album: pri plných údajoch všetky riadky (interval, prelínanie, hodiny)
+        setric: if plne {
+            orchidea_tv::nastavenia::NastaveniaSetrica {
+                druh: orchidea_tv::nastavenia::DruhSetrica::Album,
+                prelinanie: true,
+                ..Default::default()
+            }
+        } else {
+            Default::default()
+        },
     }
 }
 
@@ -150,6 +160,11 @@ fn pohyb_vyber_a_prikazy() {
             R::VelkostPisma,
             R::Televizor,
             R::VystupZvuku,
+            R::SetricDruh,
+            R::SetricPo,
+            R::SetricInterval,
+            R::SetricPrelinanie,
+            R::SetricHodiny,
             R::Pripojenie,
             R::AdresaIp,
             R::ServerMedii,
@@ -210,6 +225,32 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Ok);
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VystupZvuku(1)));
+    // šetrič obrazovky (vlastník 7. 12.): album → Nočná orchidea (riadky albumu zmiznú) a späť, po 15 min,
+    // prelínanie vypnúť
+    use orchidea_tv::nastavenia::DruhSetrica;
+    na(&mut n, R::SetricDruh);
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricDruh, 1));
+    k(&mut n, Kluc::Hore);
+    let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
+    assert_eq!(s.druh, DruhSetrica::NocnaOrchidea);
+    assert!(!n.riadky().contains(&R::SetricInterval) && n.zameranie() == Some(R::SetricDruh));
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Dole);
+    let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
+    assert_eq!(s.druh, DruhSetrica::Album);
+    assert!(n.riadky().contains(&R::SetricHodiny));
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricPo, 1));
+    k(&mut n, Kluc::Dole);
+    let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
+    assert_eq!((s.po_min, s.druh), (15, DruhSetrica::Album));
+    na(&mut n, R::SetricPrelinanie);
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Dole);
+    let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
+    assert!(!s.prelinanie && s.hodiny);
     // odkazy na zdroje (server médií – F 7456956623)
     na(&mut n, R::ServerMedii);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ServerMedii));

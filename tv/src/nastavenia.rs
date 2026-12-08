@@ -106,6 +106,46 @@ pub enum Pripojenie {
     },
 }
 
+/// Druh šetriča obrazovky.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DruhSetrica {
+    /// čierna plocha, tlmený kvet, hodiny, dátum a meniny
+    #[default]
+    NocnaOrchidea,
+    /// fotky rodiny z karty (`ORCHIDEA/ALBUM/`, tv::album)
+    Album,
+}
+
+/// Nastavenia šetriča obrazovky (A uloží na kartu, `/api/nastavenia` a Setup; vlastník 7. 12.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NastaveniaSetrica {
+    pub druh: DruhSetrica,
+    /// po koľkých minútach nečinnosti
+    pub po_min: u16,
+    /// fotka albumu každých … sekúnd
+    pub interval_s: u16,
+    /// krátke prelínanie fotiek (predvolene vypnuté – chladný systém)
+    pub prelinanie: bool,
+    /// hodiny a dátum fotky na albume
+    pub hodiny: bool,
+}
+
+impl Default for NastaveniaSetrica {
+    fn default() -> Self {
+        NastaveniaSetrica {
+            druh: DruhSetrica::NocnaOrchidea,
+            po_min: 10,
+            interval_s: 30,
+            prelinanie: false,
+            hodiny: true,
+        }
+    }
+}
+
+/// Voľby „Zapnúť po“ (min) a „Fotka každých“ (s).
+pub const SETRIC_PO_MIN: [u16; 5] = [5, 10, 15, 30, 60];
+pub const SETRIC_INTERVAL_S: [u16; 5] = [10, 30, 60, 300, 900];
+
 /// Údaje nastavení od hostiteľa.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UdajeSystemu {
@@ -136,6 +176,8 @@ pub struct UdajeSystemu {
     pub api_sledovanie: Option<String>,
     /// H68: meno služby sledovania z karty (`SLEDOVANIE/APLIKACIA.TXT`); `None` = „Služba sledovania“
     pub meno_sledovania: Option<String>,
+    /// šetrič obrazovky (vlastník 7. 12. – rodinný album)
+    pub setric: NastaveniaSetrica,
 }
 
 impl Default for UdajeSystemu {
@@ -158,6 +200,7 @@ impl Default for UdajeSystemu {
             api_tmdb: None,
             api_sledovanie: None,
             meno_sledovania: None,
+            setric: NastaveniaSetrica::default(),
         }
     }
 }
@@ -190,6 +233,8 @@ pub enum PrikazSystemu {
     PonechajRezim,
     /// vrátiť predchádzajúce rozlíšenie
     VratRezim,
+    /// nové nastavenia šetriča obrazovky (celé – hostiteľ ich uloží)
+    Setric(NastaveniaSetrica),
     Zavriet,
 }
 
@@ -237,6 +282,12 @@ pub enum RiadokSystemu {
     ApiTmdb,
     /// H68: služba sledovania
     ApiSledovanie,
+    /// šetrič obrazovky: druh, po koľkých minútach, interval fotiek, prelínanie, hodiny
+    SetricDruh,
+    SetricPo,
+    SetricInterval,
+    SetricPrelinanie,
+    SetricHodiny,
 }
 
 impl RiadokSystemu {
@@ -261,6 +312,11 @@ impl RiadokSystemu {
             RiadokSystemu::ApiTelefon => "nastavenia.api.telefon",
             RiadokSystemu::ApiTmdb => "nastavenia.api.tmdb",
             RiadokSystemu::ApiSledovanie => "nastavenia.api.sledovanie",
+            RiadokSystemu::SetricDruh => "nastavenia.setric.druh",
+            RiadokSystemu::SetricPo => "nastavenia.setric.po",
+            RiadokSystemu::SetricInterval => "nastavenia.setric.interval",
+            RiadokSystemu::SetricPrelinanie => "nastavenia.setric.prelinanie",
+            RiadokSystemu::SetricHodiny => "nastavenia.setric.hodiny",
         }
     }
 }
@@ -404,6 +460,17 @@ impl NastaveniaSystemu {
         if !u.vystupy_zvuku.is_empty() {
             p.push(Prvok::Nadpis("nastavenia.skupina.zvuk"));
             p.push(Prvok::Riadok(R::VystupZvuku));
+        }
+        // šetrič obrazovky (vlastník 7. 12. – rodinný album): pri albume aj interval, prelínanie a hodiny
+        p.push(Prvok::Nadpis("nastavenia.skupina.setric"));
+        p.push(Prvok::Riadok(R::SetricDruh));
+        p.push(Prvok::Riadok(R::SetricPo));
+        if u.setric.druh == DruhSetrica::Album {
+            p.extend([
+                Prvok::Riadok(R::SetricInterval),
+                Prvok::Riadok(R::SetricPrelinanie),
+                Prvok::Riadok(R::SetricHodiny),
+            ]);
         }
         p.push(Prvok::Nadpis("nastavenia.skupina.siet"));
         p.push(Prvok::Riadok(R::Pripojenie));
@@ -568,6 +635,42 @@ impl NastaveniaSystemu {
                 u.vystupy_zvuku.iter().map(|v| text_vystupu(j, v)).collect(),
                 u.vystup_zvuku.min(u.vystupy_zvuku.len() - 1),
             ),
+            RiadokSystemu::SetricDruh => (
+                ["nastavenia.setric.nocna", "nastavenia.setric.album"]
+                    .map(|k| texty::text(j, k).to_string())
+                    .to_vec(),
+                usize::from(u.setric.druh == DruhSetrica::Album),
+            ),
+            RiadokSystemu::SetricPo => (
+                SETRIC_PO_MIN
+                    .iter()
+                    .map(|m| texty::text_s(j, "nastavenia.setric.min", &[("n", &m.to_string())]))
+                    .collect(),
+                SETRIC_PO_MIN.iter().position(|&m| m == u.setric.po_min).unwrap_or(1),
+            ),
+            RiadokSystemu::SetricInterval => (
+                SETRIC_INTERVAL_S
+                    .iter()
+                    .map(|&sek| {
+                        if sek < 60 {
+                            texty::text_s(j, "nastavenia.setric.s", &[("n", &sek.to_string())])
+                        } else {
+                            texty::text_s(j, "nastavenia.setric.min", &[("n", &(sek / 60).to_string())])
+                        }
+                    })
+                    .collect(),
+                SETRIC_INTERVAL_S.iter().position(|&x| x == u.setric.interval_s).unwrap_or(1),
+            ),
+            RiadokSystemu::SetricPrelinanie | RiadokSystemu::SetricHodiny => {
+                let zap =
+                    if r == RiadokSystemu::SetricPrelinanie { u.setric.prelinanie } else { u.setric.hodiny };
+                (
+                    ["nastavenia.setric.zapnute", "nastavenia.setric.vypnute"]
+                        .map(|k| texty::text(j, k).to_string())
+                        .to_vec(),
+                    usize::from(!zap),
+                )
+            }
             // H68: úkony (nie voľby) – žiadna vybraná (`usize::MAX`), Odobrať len pri zadanom
             RiadokSystemu::ApiTmdb | RiadokSystemu::ApiSledovanie => {
                 let zadany = if r == RiadokSystemu::ApiTmdb { &u.api_tmdb } else { &u.api_sledovanie };
@@ -754,6 +857,30 @@ impl NastaveniaSystemu {
                 let o = OstrostRozhrania::VSETKY[i.min(1)];
                 u.ostrost_4k = Some(o);
                 PrikazSystemu::Ostrost4k(o)
+            }
+            RiadokSystemu::SetricDruh
+            | RiadokSystemu::SetricPo
+            | RiadokSystemu::SetricInterval
+            | RiadokSystemu::SetricPrelinanie
+            | RiadokSystemu::SetricHodiny => {
+                let n = &mut u.setric;
+                match r {
+                    RiadokSystemu::SetricDruh => {
+                        n.druh = if i == 1 { DruhSetrica::Album } else { DruhSetrica::NocnaOrchidea }
+                    }
+                    RiadokSystemu::SetricPo => n.po_min = SETRIC_PO_MIN[i.min(SETRIC_PO_MIN.len() - 1)],
+                    RiadokSystemu::SetricInterval => {
+                        n.interval_s = SETRIC_INTERVAL_S[i.min(SETRIC_INTERVAL_S.len() - 1)]
+                    }
+                    RiadokSystemu::SetricPrelinanie => n.prelinanie = i == 0,
+                    _ => n.hodiny = i == 0,
+                }
+                let nove = *n;
+                // pri albume pribudnú riadky (interval, prelínanie, hodiny)
+                if r == RiadokSystemu::SetricDruh {
+                    self.zostav(Some(r));
+                }
+                PrikazSystemu::Setric(nove)
             }
             // H68: Zadať (Zmeniť) ovládačom / Odobrať
             RiadokSystemu::ApiTmdb | RiadokSystemu::ApiSledovanie => {
