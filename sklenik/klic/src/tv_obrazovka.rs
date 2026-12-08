@@ -2934,6 +2934,9 @@ fn otvor_s3(
         (r, krok)
     };
     let z_pamate = krok.krok == crate::s3::KrokS3::Kresli;
+    // H99: Filmy a Seriály z pamäte procesu (vlákno do nej píše, relácia z nej ukáže prvú stranu hneď)
+    let mut r = r;
+    r.pouzi_pamat_kniznic(pamat_s3().kniznice());
     *s3 = Some(r);
     let po_relacii = std::time::Instant::now();
     // H65: prvé viditeľné plagáty S3 (domov) sú úvod – rozohriatie po ďalšom štarte ich načíta najprv
