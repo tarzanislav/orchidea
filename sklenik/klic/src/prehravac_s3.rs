@@ -23,6 +23,20 @@
 //! - **Titulky (C, `TitulkyS3`) na tej istej rovine** (R446): súbor vybranej stopy pošle hostiteľ na vstup
 //!   (`S3_TITULKY_SUBOR`, adresa ostáva u neho); prehrávač ho ukáže, len kým je stopa vybraná, veľkosť z úlohy
 //!   (`S3_VELKOST_TITULKOV`). Čas titulkom ide len pri ich ďalšej zmene alebo po posune (bez časovača).
+//! - **H119 – pretáčanie počas hrania** (vlastník 8. 12. 20:35 na 02: „počas posúvania sa prehrávanie zastaví a
+//!   stojí“, „držanie berie ako jedno stlačenie“, „OK – čierna obrazovka“): ◀ ▶ pri skrytom OSD alebo so zameraním
+//!   na časovej osi a ⏪ ⏩ ⏮ ⏭ vždy idú do **zberača pretáčania** ([`Pretacanie`]) – film hrá ďalej (obraz aj zvuk),
+//!   OSD sa ukáže so zameraním na časovej osi a ukazuje zbieraný cieľ (bod a bublina s časom – `OsdS3::pretacanie`),
+//!   krok rastie (10 s, 30 s, 1 min, 2 min, 5 min; podržaná ◀ ▶ = opakovanie, KLÍČ ho počas filmu posiela po
+//!   200 ms ako ⏪ ⏩) a posun (`PosunNa`) ide raz, [`crate::pretacanie::POKOJ`] po poslednom stlačení. OK počas
+//!   zbierania = posun hneď a po pauze aj Prehrať; Späť zbieranie zruší. Predtým ◀ ▶ pri skrytom OSD = hneď celý posun pri
+//!   každom stlačení (reštart dekodéra, nová požiadavka HLS – film „stál“, zvuk „cvakal“). OSD otvorené klávesom OK,
+//!   ▲, ◀ ▶ má zameranie na časovej osi (OK = Prehrať/Pozastaviť), ▼ = pás tlačidiel (Zvuk, Titulky, Kapitoly).
+//! - **H119 – strážca posunu** ([`StrazPosunu`]): keď po posune do 3 s z prúdu neprišiel ani jeden paket obrazu,
+//!   riadok `FILM_POSUN_ZLYHAL` a jeden ďalší pokus – HLS: `S3_NOVA_ADRESA poloha_ms=<cieľ>` (hostiteľ vypýta nový
+//!   plán od cieľa a spustí nový prehrávač – server začne prekladať od cieľa), priamy prúd: posun znova. Príčina
+//!   ([F] denník + [H]): posun o +320 s za úsek, ktorý server ešte nepreložil (rastúci zoznam HLS) – vlákno HLS čakalo
+//!   na zoznam až 60 s (`VolbyHls::cakanie_na_segment`), obraz čierny, potom chyba a koniec filmu (`chybnych=1`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -31,20 +45,23 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use lyra_prud::s3::{HlasenieS3, RIADOK_DALSI, UlohaS3, riadok_novej_adresy, riadok_priebehu, riadok_zmeny};
-use lyra_prud::{OtvaracHttp, Ovladanie, VolbyHls, VolbyVlakna, otvor_ulohu, predvoleny_rozpocet};
+use lyra_prud::{
+    FrontaZvuku, OtvaracHttp, Ovladanie, VolbyHls, VolbyVlakna, ZasahFronty, otvor_ulohu, predvoleny_rozpocet,
+};
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::Prehravanie;
 use orchidea_siet::tls::Overovac;
 use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::{
-    OsdS3, PrikazOsd, RovinaArgb, TitulkyS3, UdalostOsd, UdalostTitulkov, VelkostTitulkov,
+    OsdS3, PrikazOsd, RovinaArgb, TitulkyS3, UdalostOsd, UdalostTitulkov, VelkostTitulkov, ZonaOsd,
 };
 
 use orchidea_vzhlad::kreslic::Kreslic;
 
 use crate::kms::Kms;
-use crate::ovladac::{Prikaz, Tlacidlo};
+use crate::ovladac::{KROK_POSUNU_NS, Prikaz, Tlacidlo};
+use crate::pretacanie::{CasovaOs, Pretacanie, StrazPosunu};
 
 /// Najneskôr takto dlho po štarte musí byť kontajner otvorený (prvá požiadavka, hlavička).
 const OTVORENIE: Duration = Duration::from_secs(60);
@@ -285,6 +302,29 @@ fn kluc_osd(t: Tlacidlo) -> Option<Kluc> {
     })
 }
 
+/// **H119:** krok pretáčania (ns, záporný = dozadu) pre tlačidlo, alebo `None` (tlačidlo patrí OSD či je iný príkaz):
+/// ◀ ▶ pri skrytom OSD alebo so zameraním na časovej osi (inak sú pohybom v OSD), ⏪ ⏩ ⏮ ⏭ vždy.
+fn krok_pretacania(t: Tlacidlo, osd: &OsdS3) -> Option<i64> {
+    match t {
+        Tlacidlo::Vlavo | Tlacidlo::Vpravo => (!osd.viditelne() || osd.zameranie().0 == ZonaOsd::Os)
+            .then_some(if t == Tlacidlo::Vpravo { KROK_POSUNU_NS } else { -KROK_POSUNU_NS }),
+        _ if kluc_osd(t).is_some() => None,
+        _ => match crate::ovladac::prikaz_filmu(t) {
+            Some(Prikaz::Posun(o)) => Some(o),
+            _ => None,
+        },
+    }
+}
+
+/// **H119:** riadok denníka zozbieraného pretáčania (cieľ v osi kontajnera a v čase filmu).
+fn riadok_pretacania(ciel_ns: i64, stlaceni: u32, h: &HlasenieS3) -> String {
+    format!(
+        "FILM_PRETACANIE stlaceni={stlaceni} ciel_ms={} poloha_filmu_ms={}",
+        ciel_ns / 1_000_000,
+        h.poloha_ms(ciel_ns)
+    )
+}
+
 /// Posun z OSD (cieľ v čase filmu, ms) → príkaz slučky: H105 (nález 5 H103) presný cieľ v osi kontajnera
 /// ([`Prikaz::PosunNa`]) – hneď a presne, nie cez zberač pretáčania (predtým `Posun(rozdiel)`: kapitola alebo
 /// „Preskočiť“ bližšie ako 10 s posunuli o 10 s a až po 800 ms; bez bežiacich hodín sa posun zahodil). H107: cieľ
@@ -319,6 +359,17 @@ pub struct FilmS3 {
     /// vnútorná stopa PGS kontajnera (`kontajner:<index>`): segmenty z paketov a počet posunov pri poslednom kole
     vnutorne_titulky: RefCell<Option<SuborTitulkov>>,
     posunov_titulkov: Cell<u64>,
+    /// H119: zberač pretáčania (◀ ▶ a ⏪ ⏩ ⏮ ⏭) – film hrá ďalej, posun až po pokoji
+    pret: RefCell<Pretacanie>,
+    /// H119: strážca posunu – bez údajov z prúdu do 3 s → nový plán od cieľa (HLS) alebo posun znova
+    straz_posunu: RefCell<StrazPosunu>,
+    /// H119: počet posunov slučky pri poslednom kole strážcu a či ďalší posun je pokus strážcu (nie nový posun)
+    posunov_straze: Cell<u64>,
+    pokus_straze: Cell<bool>,
+    /// H119: cieľ posledného posunu (ns, os kontajnera) – OSD ho ukazuje, kým po posune nebežia hodiny
+    ciel_posunu: Cell<Option<i64>>,
+    /// H119: fronta kontajnera vo vlákne a stopy obrazu – prišli po posune údaje?
+    zasah: RefCell<Option<(ZasahFronty, Vec<usize>)>>,
 }
 
 impl FilmS3 {
@@ -335,6 +386,12 @@ impl FilmS3 {
             subor_titulkov: RefCell::new(None),
             vnutorne_titulky: RefCell::new(None),
             posunov_titulkov: Cell::new(0),
+            pret: RefCell::new(Pretacanie::default()),
+            straz_posunu: RefCell::new(StrazPosunu::default()),
+            posunov_straze: Cell::new(0),
+            pokus_straze: Cell::new(false),
+            ciel_posunu: Cell::new(None),
+            zasah: RefCell::new(None),
             tlacidla,
             prikazy: RefCell::new(VecDeque::new()),
             osd: RefCell::new(None),
@@ -369,6 +426,15 @@ impl FilmS3 {
         };
         *self.ovladanie.borrow_mut() = o.ovladanie().cloned();
         *self.kapitoly.borrow_mut() = k.kapitoly().to_vec();
+        // H119: stopy obrazu a fronta vlákna – strážca posunu z nej vidí, či po posune prišli údaje
+        let obraz: Vec<usize> = k
+            .stopy()
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.druh == orchidea_media::stopa::DruhStopy::Video)
+            .map(|(i, _)| i)
+            .collect();
+        *self.zasah.borrow_mut() = Some((k.zasah_fronty(), obraz));
         // H107: poloha pre server a OSD je čas filmu – MPEG-TS a HLS z TS nezačínajú PTS 0 (začiatok osi kontajnera)
         self.hlasenie.borrow_mut().nastav_zaciatok_osi(k.zaciatok_ns());
         if let Some(ciel) = self.hlasenie.borrow().pokracovanie_ns() {
@@ -385,15 +451,95 @@ impl FilmS3 {
     /// Volá slučka prehrávača v každom kole (s počtom posunov): klávesy a OSD hneď, hlásenie najviac 4× za
     /// sekundu.
     pub fn kolo(&self, p: &mut Prehravanie, posunov: u64, kms: Option<&mut Kms>) {
+        self.kolo_pretacania(p, posunov);
         match kms {
             Some(kms) => self.kolo_osd(p, posunov, kms),
             // bez obrazovky (len zvuk): klávesy sú príkazy filmu
-            None => {
-                let mut pr = self.prikazy.borrow_mut();
-                pr.extend(self.tlacidla.try_iter().filter_map(crate::ovladac::prikaz_filmu));
-            }
+            None => self.prikazy_bez_osd(p, self.tlacidla.try_iter().collect()),
         }
         self.kolo_hlasenia(p, posunov);
+    }
+
+    /// **H119:** zberač pretáčania (posun po pokoji) a strážca posunu – v každom kole slučky.
+    fn kolo_pretacania(&self, p: &Prehravanie, posunov: u64) {
+        for r in self.pretacanie_v(p, posunov, Instant::now()) {
+            println!("{r}");
+        }
+    }
+
+    /// [`FilmS3::kolo_pretacania`] v čase `teraz` (skúšky) – vráti riadky denníka.
+    fn pretacanie_v(&self, p: &Prehravanie, posunov: u64, teraz: Instant) -> Vec<String> {
+        let mut riadky = Vec::new();
+        let st = p.stav(crate::sys::monotonny_ns());
+        self.pret.borrow_mut().poloha(st.cas_ns);
+        // hodiny po posune bežia – OSD už ukazuje skutočnú polohu
+        if st.cas_ns.is_some() {
+            self.ciel_posunu.set(None);
+        }
+        let hotovy = self.pret.borrow_mut().hotovy(teraz);
+        if let Some((ciel, stlaceni)) = hotovy {
+            riadky.push(riadok_pretacania(ciel, stlaceni, &self.hlasenie.borrow()));
+            self.posun_na(ciel);
+        }
+        // strážca: posun slučky (aj iný ako z OSD) – čaká sa na prvé údaje z prúdu
+        let mut straz = self.straz_posunu.borrow_mut();
+        if self.posunov_straze.replace(posunov) != posunov {
+            if !self.pokus_straze.replace(false) {
+                let ciel = self.ciel_posunu.get().or(self.cas.get()).unwrap_or(0);
+                straz.posun(ciel, teraz);
+            }
+            return riadky;
+        }
+        if !straz.caka() {
+            return riadky;
+        }
+        if st.cas_ns.is_some() || self.udaje_po_posune() {
+            straz.udaje();
+            return riadky;
+        }
+        let Some(z) = straz.kontrola(teraz) else { return riadky };
+        if !z.znova {
+            riadky.push(z.riadok("vzdane"));
+        } else if self.uloha.hls {
+            // HLS: server prekladá od cieľa len v novej relácii – hostiteľ vypýta plán od cieľa a spustí nový
+            // prehrávač (R443); tento čaká, kým ho hostiteľ zastaví
+            riadky.push(z.riadok("novy_plan"));
+            riadky.push(riadok_novej_adresy(self.hlasenie.borrow().poloha_ms(z.ciel_ns)));
+        } else {
+            riadky.push(z.riadok("posun_znova"));
+            self.pokus_straze.set(true);
+            self.prikazy.borrow_mut().push_back(Prikaz::PosunNa(z.ciel_ns));
+        }
+        riadky
+    }
+
+    /// Tlačidlá bez OSD → príkazy filmu; H119: pretáčanie (◀ ▶ ⏪ ⏩ …) do zberača tohto filmu – posun po pokoji
+    /// s cieľom, ktorý pozná aj strážca posunu (nový plán HLS od cieľa, nie od starej polohy).
+    fn prikazy_bez_osd(&self, p: &Prehravanie, tlacidla: Vec<Tlacidlo>) {
+        let os = CasovaOs::z_info(p.info());
+        for tl in tlacidla {
+            match crate::ovladac::prikaz_filmu(tl) {
+                Some(Prikaz::Posun(krok)) => {
+                    self.pret.borrow_mut().stlacenie(krok, Instant::now(), os);
+                }
+                Some(pr) => self.prikazy.borrow_mut().push_back(pr),
+                None => {}
+            }
+        }
+    }
+
+    /// H119: prišiel od posledného posunu z prúdu aspoň jeden paket obrazu? (Film bez obrazu: áno.)
+    fn udaje_po_posune(&self) -> bool {
+        self.zasah.borrow().as_ref().is_none_or(|(z, obraz)| obraz.is_empty() || z.poloha(obraz).is_some())
+    }
+
+    /// H119: posun na cieľ (ns, os kontajnera) z OSD alebo zo zberača – zberač zabudne sériu, OSD a hlásenie
+    /// ukazujú cieľ, kým po posune nebežia hodiny.
+    fn posun_na(&self, ciel: i64) {
+        self.pret.borrow_mut().posunute(ciel);
+        self.ciel_posunu.set(Some(ciel));
+        self.cas.set(Some(ciel));
+        self.prikazy.borrow_mut().push_back(Prikaz::PosunNa(ciel));
     }
 
     /// OSD: klávesy, stav prehrávania, prekreslenie zmeneného obdĺžnika na rovine nad videom.
@@ -457,14 +603,32 @@ impl FilmS3 {
         }
         let Some(s) = stav.as_mut() else {
             // bez OSD: tlačidlá → príkazy filmu
-            let mut pr = self.prikazy.borrow_mut();
-            pr.extend(tlacidla.into_iter().filter_map(crate::ovladac::prikaz_filmu));
+            self.prikazy_bez_osd(p, tlacidla);
             return;
         };
+        let (zmena, pauza) = self.klavesy_osd(p, posunov, s, tlacidla, Instant::now());
+        if Self::kresli_a_posli(s, pauza, zmena, kms) {
+            *stav = None;
+            self.bez_osd.set(true);
+        }
+    }
+
+    /// Klávesy a stav prehrávania pre OSD a titulky (bez kreslenia) v čase `teraz` – vráti zmenený výrez roviny a či
+    /// je pauza.
+    fn klavesy_osd(
+        &self,
+        p: &mut Prehravanie,
+        posunov: u64,
+        s: &mut StavOsd,
+        tlacidla: Vec<Tlacidlo>,
+        teraz: Instant,
+    ) -> (Option<(u32, u32, u32, u32)>, bool) {
         let t = crate::sys::monotonny_ns();
         let st = p.stav(t);
         let h = self.hlasenie.borrow();
-        let poloha_ms = st.cas_ns.or(self.cas.get()).map_or(0, |c| h.poloha_ms(c));
+        // H119: po posune, kým hodiny nebežia, je poloha cieľ posunu (nie stará poloha pred ním)
+        let cas_ns = self.ciel_posunu.get().or(st.cas_ns).or(self.cas.get());
+        let poloha_ms = cas_ns.map_or(0, |c| h.poloha_ms(c));
         // vnútorná stopa PGS: pakety prečítané kontajnerom → segmenty; po posune od nových paketov
         if let Some(ObsahTitulkov::Pgs(seg)) =
             self.vnutorne_titulky.borrow_mut().as_mut().map(|v| &mut v.obsah)
@@ -493,23 +657,87 @@ impl FilmS3 {
             UdalostOsd::Stav { poloha_ms, dlzka_ms, pauza: st.pauza },
             UdalostOsd::Cas((t / 1_000_000).max(0) as u64),
         ];
+        let os = CasovaOs::z_info(p.info());
         for tl in tlacidla {
+            // H119: pretáčanie do zberača (film hrá ďalej); OSD ukáže časovú os so zameraním a zbieraný cieľ
+            if let Some(krok) = krok_pretacania(tl, &s.osd) {
+                // udalosti pred klávesom najprv (stav, čas, skoršie klávesy), aby zameranie sedelo
+                for u in udalosti.drain(..) {
+                    self.odozva_osd(p, s, u, &h, poloha_ms, &mut zmena);
+                }
+                let ciel = self.pret.borrow_mut().stlacenie(krok, teraz, os);
+                if let Some(r) = ciel.and_then(|c| s.osd.pretacanie(Some(h.poloha_ms(c)))) {
+                    zjednot(&mut zmena, r);
+                }
+                continue;
+            }
+            // H119: OK (Prehrať/Pauza) počas zbierania = posun hneď na cieľ a po pauze aj Prehrať (vlastník 8. 12.:
+            // pauza, posun, OK → čierna); Späť zbieranie zruší (ako výber na osi v OSD)
+            let na_osi = !s.osd.viditelne() || s.osd.zameranie().0 == ZonaOsd::Os;
+            if self.pret.borrow().ciel().is_some()
+                && (matches!(tl, Tlacidlo::PrehrajPauza | Tlacidlo::Prehraj)
+                    || na_osi && matches!(tl, Tlacidlo::Ok | Tlacidlo::Spat))
+            {
+                for u in udalosti.drain(..) {
+                    self.odozva_osd(p, s, u, &h, poloha_ms, &mut zmena);
+                }
+                // zozbieraný cieľ sa vezme vždy – pri Späť bez posunu (zrušené)
+                let hned = self.pret.borrow_mut().hned();
+                if let Some((ciel, stlaceni)) = hned.filter(|_| tl != Tlacidlo::Spat) {
+                    println!("{}", riadok_pretacania(ciel, stlaceni, &h));
+                    self.posun_na(ciel);
+                    if st.pauza {
+                        self.prikazy.borrow_mut().push_back(Prikaz::Pokracuj);
+                    }
+                }
+                continue;
+            }
             match kluc_osd(tl) {
                 Some(k) => udalosti.push(UdalostOsd::Kluc(k)),
                 None => self.prikazy.borrow_mut().extend(crate::ovladac::prikaz_filmu(tl)),
             }
         }
         for u in udalosti {
-            let o = s.osd.udalost(u);
-            if let Some(r) = o.prekresli {
-                zjednot(&mut zmena, r);
-            }
+            self.odozva_osd(p, s, u, &h, poloha_ms, &mut zmena);
+        }
+        // H119: zozbierané pretáčanie sa posunulo alebo zrušilo – cieľ z osi OSD preč
+        if self.pret.borrow().ciel().is_none()
+            && s.osd.ciel_ms().is_some()
+            && let Some(r) = s.osd.pretacanie(None)
+        {
+            zjednot(&mut zmena, r);
+        }
+        drop(h);
+        self.kolo_titulkov(s, poloha_ms, &mut zmena);
+        (zmena, st.pauza)
+    }
+
+    /// Udalosť pre OSD a jej odozva: prekreslenie a príkaz prehrávaču.
+    fn odozva_osd(
+        &self,
+        p: &mut Prehravanie,
+        s: &mut StavOsd,
+        u: UdalostOsd,
+        h: &HlasenieS3,
+        poloha_ms: u64,
+        zmena: &mut Option<(u32, u32, u32, u32)>,
+    ) {
+        let o = s.osd.udalost(u);
+        if let Some(r) = o.prekresli {
+            zjednot(zmena, r);
+        }
+        {
             match o.prikaz {
                 None => {}
                 Some(PrikazOsd::PauzaPrepni) => {
                     self.prikazy.borrow_mut().push_back(Prikaz::PauzaAleboPokracuj)
                 }
-                Some(PrikazOsd::Posun(ms)) => self.prikazy.borrow_mut().push_back(prikaz_posunu_osd(&h, ms)),
+                Some(PrikazOsd::Posun(ms)) => {
+                    // H105: presný cieľ hneď; H119: zozbierané pretáčanie preč, OSD ukazuje cieľ
+                    if let Prikaz::PosunNa(c) = prikaz_posunu_osd(h, ms) {
+                        self.posun_na(c);
+                    }
+                }
                 Some(PrikazOsd::Zvuk(z)) => {
                     s.zvuk = z;
                     println!(
@@ -535,8 +763,16 @@ impl FilmS3 {
                 Some(PrikazOsd::Koniec) => self.prikazy.borrow_mut().push_back(Prikaz::Stop),
             }
         }
-        drop(h);
-        self.kolo_titulkov(s, poloha_ms, &mut zmena);
+    }
+
+    /// Kreslenie zmeny do roviny OSD a odoslanie do KMS (H84, H87). `true` = karta rovinu nad videom nemá – ďalej
+    /// bez OSD.
+    fn kresli_a_posli(
+        s: &mut StavOsd,
+        pauza: bool,
+        zmena: Option<(u32, u32, u32, u32)>,
+        kms: &mut Kms,
+    ) -> bool {
         // H84 – kreslenie len pri zmene a len zmenený výrez do trvalej roviny (bez novej pamäte v slučke); pamäť roviny
         // ostáva zhodná s obrazom aj pri vypnutej rovine. Nová rovina je celá priehľadná – to zodpovedá obrazu bez OSD
         // a titulkov, preto ani na začiatku netreba kresliť celú, len zmenu.
@@ -547,7 +783,7 @@ impl FilmS3 {
         // H87: veľká zmena (otvorenie zoznamu stôp, prvé zobrazenie OSD) po pásoch – najviac `ROZPOCET_KOLA` za kolo,
         // zvyšok v ďalších kolách (slučka medzitým obslúži snímky a obnovenie displeja); pri pauze nie je čo zmeškať
         // (a kolá chodia len raz za 100 ms) – celá zmena naraz
-        s.kresli_zmenu(zmena, if st.pauza { Duration::MAX } else { ROZPOCET_KOLA });
+        s.kresli_zmenu(zmena, if pauza { Duration::MAX } else { ROZPOCET_KOLA });
         // rovina bez OSD aj titulkov sa vypne (číta pamäť stále – chladný systém)
         if !viditelna {
             if s.zapnute {
@@ -556,18 +792,18 @@ impl FilmS3 {
                 }
                 s.zapnute = false;
             }
-            return;
+            return false;
         }
         // H87: kým sa zmena dokresľuje po pásoch, do KMS nejde nič – obrazovka ukazuje celý predošlý stav (nie
         // polovicu panela) a nový ide naraz
         if s.dlh.is_some() {
-            return;
+            return false;
         }
         // do KMS len nakreslený výrez (pri zapnutí aj to, čo sa nakreslilo počas vypnutej roviny)
         let z = match s.neodoslane.take() {
             Some(z) => z,
             None if !s.zapnute => (0, 0, OSD_W, OSD_H),
-            None => return,
+            None => return false,
         };
         if let Some(rovina) = s.rovina.as_ref() {
             match kms.zobraz_osd(rovina.bajty(), OSD_W, OSD_H, z) {
@@ -575,11 +811,11 @@ impl FilmS3 {
                 Err(e) => {
                     // karta rovinu nad videom nemá: ďalej bez OSD
                     println!("FILM_UPOZORNENIE OSD: {e}"); // H51b: film hrá ďalej
-                    *stav = None;
-                    self.bez_osd.set(true);
+                    return true;
                 }
             }
         }
+        false
     }
 
     /// Vnútorná stopa titulkov kontajnera: pri id `kontajner:<index>` stopy PGS odkladá `Prehravanie` jej pakety
@@ -1332,5 +1568,349 @@ mod skusky {
         assert!(d.titulky[0].sdh && d.titulky[0].id == "ext_1");
         // OSD C sa z údajov zostaví (stupnica 1080p)
         let _ = orchidea_tv::s3::OsdS3::z_udajov(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA, d);
+    }
+
+    /// H119: server HLS (len skúška) – hlavný zoznam, mediálny zoznam s `segmentov` segmentami po 2 s (MPEG-TS,
+    /// [`segment_ts`]) a segmenty `seg<k>.ts` podľa čísla; `koniec` = `EXT-X-ENDLIST` (VOD), inak rastúci zoznam
+    /// (server ešte prekladá – posun za posledný segment nedá nič). Vráti port.
+    fn server_hls(segmentov: u64, koniec: bool) -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let mut medialny =
+            String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n");
+        medialny.push_str(if koniec { "#EXT-X-PLAYLIST-TYPE:VOD\n" } else { "#EXT-X-PLAYLIST-TYPE:EVENT\n" });
+        for k in 0..segmentov {
+            medialny.push_str(&format!("#EXTINF:2.000,\nseg{k}.ts\n"));
+        }
+        if koniec {
+            medialny.push_str("#EXT-X-ENDLIST\n");
+        }
+        let medialny = Arc::new(medialny);
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let medialny = medialny.clone();
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let mut cesta = String::new();
+                    loop {
+                        let mut riadok = String::new();
+                        if r.read_line(&mut riadok).unwrap_or(0) == 0 || riadok.trim().is_empty() {
+                            break;
+                        }
+                        if cesta.is_empty() {
+                            let c = riadok.split(' ').nth(1).unwrap_or("/");
+                            cesta = c.split('?').next().unwrap_or(c).to_string();
+                        }
+                    }
+                    let telo: Option<Vec<u8>> = match cesta.rsplit('/').next().unwrap_or("") {
+                        "master.m3u8" => {
+                            Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nmedia.m3u8\n".to_vec())
+                        }
+                        "media.m3u8" => Some(medialny.as_bytes().to_vec()),
+                        m => m
+                            .strip_prefix("seg")
+                            .and_then(|m| m.strip_suffix(".ts"))
+                            .and_then(|k| k.parse::<u64>().ok())
+                            .filter(|&k| k < segmentov)
+                            .map(segment_ts),
+                    };
+                    let mut s = s;
+                    match telo {
+                        Some(d) => {
+                            let _ = write!(
+                                s,
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                d.len()
+                            );
+                            let _ = s.write_all(&d);
+                        }
+                        None => {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// H119: film S3 (HLS zo [`server_hls`], dĺžka `dlzka_ms`), jadro prehrávania bez zvuku (simulácia slučky
+    /// prehrávača bez hardvéru) a OSD na rovine – ako v `kolo_osd`.
+    fn film_hls(segmentov: u64, koniec: bool) -> (FilmS3, Prehravanie, StavOsd) {
+        let port = server_hls(segmentov, koniec);
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=1 dlzka_ms={} pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
+             S3_NAZOV nazov=Film podnazov=-\n\
+             S3_ADRESA http://127.0.0.1:{port}/api/v1/hls/r1/master.m3u8?uid=1&exp=9&sig=podpis\nS3_KONIEC\n",
+            segmentov * 2000
+        );
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
+        let film = FilmS3::novy(
+            u.clone(),
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+        )
+        .unwrap();
+        let k = film.otvor().unwrap();
+        let bez_zvuku = orchidea_media::r5::SchopnostiHdmi {
+            formaty: Vec::new(),
+            max_kanalov: 0,
+            frekvencie: Vec::new(),
+            max_bitov: 0,
+            priechod_ac3: false,
+            priechod_eac3: false,
+            oneskorenie_tv_ns: None,
+        };
+        let p = Prehravanie::otvor(k, &bez_zvuku, &orchidea_media::prehravanie::VolbyPrehravania::default())
+            .unwrap();
+        let st = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA;
+        let s = StavOsd {
+            osd: OsdS3::z_udajov(st, udaje_osd(&u)),
+            vzhlad: Vzhlad {
+                tema: orchidea_vzhlad::tema::TEMY[0],
+                pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+                jazyk: orchidea_tv::texty::Jazyk::Sk,
+            },
+            zapnute: false,
+            zvuk: None,
+            titulky: None,
+            tit: TitulkyS3::nove(st),
+            tit_viditelne: false,
+            tit_nacitane: false,
+            tit_cas: None,
+            tit_zmena: None,
+            pgs_index: None,
+            rovina: None,
+            neodoslane: None,
+            dlh: None,
+            dlh_od: None,
+        };
+        (film, p, s)
+    }
+
+    /// Prvý paket videa jadra prehrávania (čaká na sieť najviac `najviac`) – čas v osi kontajnera (ns).
+    fn prvy_paket_videa(p: &mut Prehravanie, najviac: Duration) -> Option<i64> {
+        let od = Instant::now();
+        while od.elapsed() < najviac {
+            if let Some(pv) = p.dalsi_paket_videa().unwrap() {
+                return pv.pts_ns;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        None
+    }
+
+    /// **H119 (vlastník 8. 12., bod 9 a 10):** držanie ▶ 2 s (opakovanie po 200 ms) pri skrytom OSD – OSD sa ukáže so
+    /// zameraním na časovej osi, cieľ na osi rastie súvisle a zrýchľuje (10 s → 30 s → 1 min); film medzitým hrá
+    /// (žiadny posun ani pauza, jadro dáva ďalšie snímky) a po pustení ide **jeden** posun (po pokoji 800 ms) –
+    /// prvá snímka od cieľa do 2 s. Predtým: každé stlačenie = celý posun (film stál, „cvakanie“ zvuku), držanie
+    /// = jedno stlačenie.
+    #[test]
+    fn h119_drzanie_2_s_film_hra_a_jeden_posun() {
+        use crate::pretacanie::POKOJ;
+        let (film, mut p, mut s) = film_hls(1800, true);
+        let z = p.info().zaciatok_ns.unwrap_or(0);
+        assert!(prvy_paket_videa(&mut p, Duration::from_secs(10)).is_some(), "film hrá");
+        // poloha 10 s – zberač ju pozná z kola slučky (hodiny)
+        film.pret.borrow_mut().poloha(Some(z + 10 * SEK));
+        assert!(!s.osd.viditelne());
+        let t0 = Instant::now();
+        let mut ciele = Vec::new();
+        for i in 0..=10u64 {
+            let t = t0 + Duration::from_millis(200 * i);
+            assert!(film.pretacanie_v(&p, 0, t).is_empty(), "počas držania žiadny posun");
+            let (zmena, pauza) = film.klavesy_osd(&mut p, 0, &mut s, vec![Tlacidlo::Vpravo], t);
+            assert!(!pauza);
+            assert!(zmena.is_some(), "OSD sa prekreslí (cieľ na osi)");
+            assert!(s.osd.viditelne());
+            assert_eq!(s.osd.zameranie().0, ZonaOsd::Os, "zameranie na časovej osi");
+            ciele.push(s.osd.ciel_ms().expect("zbieraný cieľ na osi"));
+            assert!(film.prikazy.borrow().is_empty(), "film hrá ďalej – žiadny posun ani pauza");
+        }
+        // súvislé kroky so zrýchľovaním: 5× 10 s, potom 30 s, na konci 1 min
+        let kroky: Vec<u64> = ciele.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(ciele[0], 20_000, "{ciele:?}");
+        assert_eq!(kroky, [10_000, 10_000, 10_000, 10_000, 30_000, 30_000, 30_000, 30_000, 30_000, 60_000]);
+        // obraz ide aj počas zbierania – jadro dáva ďalšie pakety videa (nie od cieľa)
+        let t_obraz = prvy_paket_videa(&mut p, Duration::from_secs(10)).expect("snímky počas zbierania");
+        assert!(t_obraz < z + 20 * SEK, "pakety pokračujú od začiatku, nie od cieľa: {t_obraz}");
+        // pustenie: posun až po pokoji, raz
+        let t_koniec = t0 + Duration::from_millis(2000);
+        assert!(film.pretacanie_v(&p, 0, t_koniec + POKOJ - Duration::from_millis(1)).is_empty());
+        let riadky = film.pretacanie_v(&p, 0, t_koniec + POKOJ);
+        let ciel_ms = *ciele.last().unwrap();
+        let ciel = z + ciel_ms as i64 * 1_000_000;
+        assert_eq!(
+            riadky,
+            [format!("FILM_PRETACANIE stlaceni=11 ciel_ms={} poloha_filmu_ms={ciel_ms}", ciel / 1_000_000)]
+        );
+        assert_eq!(film.prikazy.borrow_mut().drain(..).collect::<Vec<_>>(), [Prikaz::PosunNa(ciel)]);
+        assert!(film.pretacanie_v(&p, 0, t_koniec + 2 * POKOJ).is_empty(), "jeden posun");
+        // OSD: cieľ z osi preč, poloha = cieľ, kým po posune nebežia hodiny
+        film.klavesy_osd(&mut p, 0, &mut s, Vec::new(), t_koniec + POKOJ);
+        assert_eq!(s.osd.ciel_ms(), None);
+        // slučka posunie (ako `prehraj_hw`): prvá snímka od cieľa do 2 s
+        p.posun(ciel, Posun::Presny).unwrap();
+        let od = Instant::now();
+        let t1 = prvy_paket_videa(&mut p, Duration::from_secs(2)).expect("obraz do 2 s po posune");
+        assert!(od.elapsed() < Duration::from_secs(2));
+        assert!((ciel - 2 * SEK..=ciel).contains(&t1), "od kľúčovej snímky pred cieľom: {t1} (cieľ {ciel})");
+        // strážca posunu: údaje prišli – nič nehlási
+        assert!(film.pretacanie_v(&p, 1, Instant::now()).is_empty());
+        assert!(film.pretacanie_v(&p, 1, Instant::now() + Duration::from_secs(10)).is_empty());
+    }
+
+    /// **H119 (vlastník 8. 12. 20:34: pauza, posun z OSD, OK → čierna):** počas pauzy ◀ ◀ (OSD so zameraním na
+    /// osi) a OK → posun hneď na cieľ a Prehrať (nie až po pokoji, nie pauza znova); obraz od cieľa do 2 s.
+    #[test]
+    fn h119_pauza_posun_ok() {
+        let (film, mut p, mut s) = film_hls(300, true);
+        let z = p.info().zaciatok_ns.unwrap_or(0);
+        assert!(prvy_paket_videa(&mut p, Duration::from_secs(10)).is_some());
+        film.pret.borrow_mut().poloha(Some(z + 100 * SEK));
+        p.pauza(crate::sys::monotonny_ns());
+        let t0 = Instant::now();
+        film.klavesy_osd(&mut p, 0, &mut s, vec![Tlacidlo::Vlavo, Tlacidlo::Vlavo], t0);
+        assert_eq!((s.osd.zameranie().0, s.osd.ciel_ms()), (ZonaOsd::Os, Some(80_000)));
+        assert!(film.prikazy.borrow().is_empty());
+        let (_, pauza) =
+            film.klavesy_osd(&mut p, 0, &mut s, vec![Tlacidlo::Ok], t0 + Duration::from_millis(300));
+        assert!(pauza);
+        let ciel = z + 80 * SEK;
+        assert_eq!(
+            film.prikazy.borrow_mut().drain(..).collect::<Vec<_>>(),
+            [Prikaz::PosunNa(ciel), Prikaz::Pokracuj],
+            "OK = posun hneď a Prehrať"
+        );
+        assert!(
+            film.pretacanie_v(&p, 0, t0 + Duration::from_secs(5)).is_empty(),
+            "zberač prázdny – nič znova"
+        );
+        film.klavesy_osd(&mut p, 0, &mut s, Vec::new(), t0 + Duration::from_millis(400));
+        assert_eq!(s.osd.ciel_ms(), None, "bublina cieľa preč");
+        p.posun(ciel, Posun::Presny).unwrap();
+        p.pokracuj(crate::sys::monotonny_ns());
+        let od = Instant::now();
+        let t1 = prvy_paket_videa(&mut p, Duration::from_secs(2)).expect("obraz do 2 s");
+        assert!(od.elapsed() < Duration::from_secs(2));
+        assert!((ciel - 2 * SEK..=ciel).contains(&t1), "{t1}");
+        // bez zbierania je OK pauza/prehrať (OSD na osi)
+        film.klavesy_osd(&mut p, 0, &mut s, vec![Tlacidlo::Ok], t0 + Duration::from_secs(1));
+        assert_eq!(film.prikazy.borrow_mut().drain(..).collect::<Vec<_>>(), [Prikaz::PauzaAleboPokracuj]);
+        // Späť počas zbierania zruší cieľ (žiadny posun)
+        film.pret.borrow_mut().poloha(Some(ciel));
+        film.klavesy_osd(
+            &mut p,
+            0,
+            &mut s,
+            vec![Tlacidlo::Vpravo, Tlacidlo::Spat],
+            t0 + Duration::from_secs(2),
+        );
+        assert!(film.prikazy.borrow().is_empty());
+        assert!(film.pretacanie_v(&p, 0, t0 + Duration::from_secs(10)).is_empty());
+        assert_eq!(s.osd.ciel_ms(), None);
+    }
+
+    /// **H119 – strážca posunu, veľký skok v HLS** (02 X96 8. 12. 20:34:48: posun o +320 s v rastúcom zozname S3 →
+    /// 63 s čierna, žiadny paket): posun v rámci zoznamu dá údaje (strážca mlčí); posun za posledný segment do 3 s
+    /// nič → `FILM_POSUN_ZLYHAL … riesenie=novy_plan` a `S3_NOVA_ADRESA` s cieľom (hostiteľ spustí nový plán od
+    /// cieľa – server začne prekladať odtiaľ); keď ani potom nič, strážca sa vzdá (žiadne nekonečné opakovanie).
+    #[test]
+    fn h119_velky_skok_hls_straz() {
+        let (film, mut p, _s) = film_hls(5, false);
+        let z = p.info().zaciatok_ns.unwrap_or(0);
+        assert!(prvy_paket_videa(&mut p, Duration::from_secs(10)).is_some());
+        // posun v rámci zoznamu (6 s) – údaje prídu
+        film.posun_na(z + 6 * SEK);
+        film.prikazy.borrow_mut().clear();
+        p.posun(z + 6 * SEK, Posun::Presny).unwrap();
+        let t0 = Instant::now();
+        assert!(film.pretacanie_v(&p, 1, t0).is_empty(), "strážca začal");
+        let od = Instant::now();
+        while !film.udaje_po_posune() && od.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(film.udaje_po_posune(), "údaje po posune v rámci zoznamu");
+        assert!(film.pretacanie_v(&p, 1, t0 + Duration::from_secs(4)).is_empty(), "strážca mlčí");
+        // veľký skok: +100 s za posledný segment (server ešte neprekladal)
+        let ciel = z + 106 * SEK;
+        film.posun_na(ciel);
+        film.prikazy.borrow_mut().clear();
+        p.posun(ciel, Posun::Presny).unwrap();
+        let t0 = Instant::now();
+        assert!(film.pretacanie_v(&p, 2, t0).is_empty());
+        assert!(film.pretacanie_v(&p, 2, t0 + Duration::from_millis(2900)).is_empty());
+        let ms = ciel / 1_000_000;
+        assert_eq!(
+            film.pretacanie_v(&p, 2, t0 + Duration::from_secs(3)),
+            [
+                format!("FILM_POSUN_ZLYHAL ciel_ms={ms} pokus=0 cakanie_ms=3000 riesenie=novy_plan"),
+                "S3_NOVA_ADRESA poloha_ms=106000".to_string()
+            ]
+        );
+        assert_eq!(
+            film.pretacanie_v(&p, 2, t0 + Duration::from_secs(6)),
+            [format!("FILM_POSUN_ZLYHAL ciel_ms={ms} pokus=1 cakanie_ms=3000 riesenie=vzdane")]
+        );
+        assert!(film.pretacanie_v(&p, 2, t0 + Duration::from_secs(60)).is_empty(), "vzdal sa");
+        // OSD a hlásenie ukazujú cieľ (nie starú polohu), kým nebežia hodiny
+        assert_eq!(film.ciel_posunu.get(), Some(ciel));
+    }
+
+    /// **H119 – žiadny starý zvuk po posune** (falošný priamy prúd S3 MPEG-TS s obrazom a zvukom AAC): po posune
+    /// z 2 s na 40 s nepríde ani jeden paket zvuku ani obrazu spred cieľa (fronta vlákna sa zahodí celá); prehrávač
+    /// ďalej zariadenie vyprázdni (`PrudZvuku::zahod` – DROP a PREPARE, H118) a čakajúci blok zabudne.
+    #[test]
+    fn h119_po_posune_ziadny_stary_zvuk() {
+        let (d, _) = ts_skusobny::typicky(188, 60, OS_10_H);
+        let port = server(d);
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=0 dlzka_ms=60000 pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
+             S3_ADRESA http://127.0.0.1:{port}/api/v1/stream/1?uid=1&exp=9&sig=podpis\nS3_KONIEC\n"
+        );
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
+        let film = FilmS3::novy(
+            u,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+        )
+        .unwrap();
+        let mut k = film.otvor().unwrap();
+        let z = k.zaciatok_ns().unwrap_or(0);
+        let zvuk =
+            k.stopy().iter().position(|s| s.druh == orchidea_media::stopa::DruhStopy::Zvuk).expect("zvuk");
+        // pár paketov zo začiatku (aj zvuk)
+        let mut zvukovych = 0;
+        for _ in 0..40 {
+            prvy_cas(&mut *k);
+        }
+        let ciel = z + 40 * SEK;
+        let t = k.posun(ciel, Posun::KlucovyPred).unwrap();
+        assert!(t <= ciel);
+        let od = Instant::now();
+        let mut paketov = 0;
+        while paketov < 200 && od.elapsed() < Duration::from_secs(20) {
+            let Some(pk) = k.dalsi_paket().unwrap() else {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            let cas =
+                orchidea_media::cas::na_ns(pk.pts.or(pk.dts).unwrap(), k.stopy()[pk.stopa].zakladna).unwrap();
+            assert!(
+                cas >= z + 30 * SEK,
+                "paket spred posunu: stopa {} čas {} ms",
+                pk.stopa,
+                (cas - z) / 1_000_000
+            );
+            if pk.stopa == zvuk {
+                zvukovych += 1;
+            }
+            paketov += 1;
+        }
+        assert!(paketov == 200 && zvukovych > 0, "po posune ide obraz aj zvuk ({paketov}, {zvukovych})");
     }
 }

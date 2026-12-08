@@ -367,6 +367,31 @@ impl OsdS3 {
         self.ciel_ms
     }
 
+    /// **H119 – pretáčanie hostiteľa** (◀ ▶ pri skrytom OSD alebo na časovej osi a ⏪ ⏩: zberač prehrávača so
+    /// zrýchľovaním, film medzitým hrá ďalej; podržaný kláves = súvislé kroky). `Some(cieľ)` (ms) = OSD sa ukáže
+    /// (alebo ostane) so zameraním na časovej osi a ukáže zbieraný cieľ – bod na osi a bublinu s časom ako pri výbere
+    /// šípkami; samoskrytie čaká. `None` = posun sa vykonal alebo zrušil – cieľ zmizne, os ukazuje polohu filmu.
+    /// Otvorený zoznam stôp ostáva (cieľ sa v ňom neukazuje). Vráti oblasť na prekreslenie. Vzhľad sa nemení.
+    pub fn pretacanie(&mut self, ciel_ms: Option<u64>) -> Option<Obdlznik> {
+        let Some(c) = ciel_ms else {
+            let bol = self.ciel_ms.take().is_some();
+            return (bol && self.viditelne && !self.je_zoznam()).then(|| self.oblast_panelu());
+        };
+        self.aktivita_ms = self.cas_ms;
+        if self.je_zoznam() {
+            return None;
+        }
+        if !self.viditelne {
+            let o = self.zobraz(ZonaOsd::Os);
+            self.ciel_ms = Some(c);
+            return o;
+        }
+        let zmena = self.zona != ZonaOsd::Os || self.ciel_ms != Some(c);
+        self.zona = ZonaOsd::Os;
+        self.ciel_ms = Some(c);
+        zmena.then(|| self.oblast_panelu())
+    }
+
     /// Je otvorený zoznam (kapitoly, zvuk, titulky)?
     fn je_zoznam(&self) -> bool {
         matches!(self.zona, ZonaOsd::Zvuk | ZonaOsd::Titulky | ZonaOsd::Kapitoly)
@@ -636,13 +661,19 @@ impl OsdS3 {
         }
     }
 
-    fn zobraz(&mut self) -> Option<Obdlznik> {
+    /// Ukáže skryté OSD so zameraním na `zona` (časová os alebo pás tlačidiel na Prehrať/Pozastaviť).
+    ///
+    /// **H119 (vlastník 8. 12. na 02, bod 10: „◀ ▶ hneď na časovú os a pretáčať, OK = pauza/prehrať, ▼ = pás
+    /// nástrojov“):** OSD otvorené klávesom OK, ▲, ◀ ▶ má zameranie na **časovej osi** (◀ ▶ potom pretáča, OK =
+    /// Prehrať/Pozastaviť); ▼ a Ponuka otvoria **pás tlačidiel** (Zvuk, Titulky, Kapitoly …). Predtým vždy pás
+    /// tlačidiel – ◀ ▶ po OK chodili po tlačidlách namiesto pretáčania.
+    fn zobraz(&mut self, zona: ZonaOsd) -> Option<Obdlznik> {
         self.aktivita_ms = self.cas_ms;
         if self.viditelne {
             return None;
         }
         self.viditelne = true;
-        self.zona = ZonaOsd::Tlacidla;
+        self.zona = zona;
         self.tlacidlo = TlacidloOsd::PrehratPauza;
         self.ciel_ms = None;
         // H84: panel OSD kreslí len v oblasti svojho pozadia (clona a panel) – nie celá rovina
@@ -719,13 +750,16 @@ impl OsdS3 {
         if !self.viditelne {
             return match k {
                 Kluc::Spat => OdozvaOsd { prikaz: Some(PrikazOsd::Koniec), prekresli: None },
-                Kluc::Ok => OdozvaOsd { prikaz: Some(PrikazOsd::PauzaPrepni), prekresli: self.zobraz() },
+                Kluc::Ok => {
+                    OdozvaOsd { prikaz: Some(PrikazOsd::PauzaPrepni), prekresli: self.zobraz(ZonaOsd::Os) }
+                }
                 Kluc::Vlavo | Kluc::Vpravo => {
                     let ciel = self.posun_o(k == Kluc::Vpravo);
-                    OdozvaOsd { prikaz: Some(PrikazOsd::Posun(ciel)), prekresli: self.zobraz() }
+                    OdozvaOsd { prikaz: Some(PrikazOsd::Posun(ciel)), prekresli: self.zobraz(ZonaOsd::Os) }
                 }
-                Kluc::Hore | Kluc::Dole | Kluc::Ponuka => {
-                    OdozvaOsd { prikaz: None, prekresli: self.zobraz() }
+                Kluc::Hore => OdozvaOsd { prikaz: None, prekresli: self.zobraz(ZonaOsd::Os) },
+                Kluc::Dole | Kluc::Ponuka => {
+                    OdozvaOsd { prikaz: None, prekresli: self.zobraz(ZonaOsd::Tlacidla) }
                 }
                 _ => OdozvaOsd::default(),
             };
