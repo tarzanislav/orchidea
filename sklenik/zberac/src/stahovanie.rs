@@ -18,10 +18,23 @@
 //!    (`skusobne-media.tar`). Server ho stiahne len vtedy, keď v sklade `_aktualizacia/media/` chýba niektoré médium
 //!    zo zoznamu bežného balíka (`usr/share/orchidea/media.txt`), každé overí (veľkosť, BLAKE3) a uloží podľa odtlačku
 //!    ([`skontroluj_media`]). Rovnaké médiá sa tak nesťahujú pri každej verzii.
+//! 5. H90 (8. 12. 2026): vydanie `aktualizacia-klic` má viac súborov (balík krabičiek, zavádzacie súbory H33, médiá
+//!    A18) – **číslo sa pamätá pre každý súbor zvlášť** (kľúč `<značka>/<súbor>`, [`Vydanie::kluc`]). Do H90 bol kľúčom
+//!    len názov vydania: balík krabičiek a zavádzacie súbory si číslo navzájom prepisovali, a tak sa **obidva sťahovali
+//!    pri každej kontrole** (denník servera 7.–8. 12.: „nové vydanie aktualizacia-klic → a627bee“ každé ~2 min dvakrát,
+//!    ~13 s od seba – 2 × ~20 MB, rozbalenie, BLAKE3 a zápis na kartu). Riadok „nové vydanie“ je len pri skutočne novom
+//!    balíku; nový súbor s rovnakým obsahom (rovnaký popis a súbory na karte sedia) sa nevymieňa ([`rovnaky_balik`]).
+//!    Rovnaká chyba súboru sa ohlási znova najskôr po [`PRIPOMIENKA`]; po chybe pri sťahovaní alebo overení (napr.
+//!    pokazený súbor vydania) sa súbor znova sťahuje s odstupom ([`odstup`]), malá otázka na číslo ostáva každé 2 min.
+//!
+//! Podmienená požiadavka (`If-None-Match`) tu nepomôže: presmerovanie GitHubu (302) nemá pole `ETag` a má
+//! `Cache-Control: no-cache` [F, 8. 12. 2026]; je to jedna malá požiadavka na `github.com` (nie API – limit API sa
+//! nemíňa, odpoveď nemá polia `X-RateLimit-*`). Súbor sa sťahuje len pri inom čísle.
 
 use sklenik_korene::{aktualizacia, media};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Ako často sa zberač pýta na nové vydanie (jedna malá požiadavka – súbor sa sťahuje len pri novom vydaní).
 pub const KAZDYCH: Duration = Duration::from_secs(2 * 60);
@@ -75,6 +88,22 @@ pub const MEDIA: Vydanie = Vydanie {
 impl Vydanie {
     fn adresa(&self) -> String {
         format!("{REPOZITAR}/{}/{}", self.znacka, self.subor)
+    }
+
+    /// H90: kľúč v `.stiahnute.txt` – značka **a súbor** (vydanie `aktualizacia-klic` má tri súbory, každý vlastné
+    /// číslo).
+    pub fn kluc(&self) -> String {
+        format!("{}/{}", self.znacka, self.subor)
+    }
+
+    /// Meno do denníka: značka vydania; zavádzacie súbory s poznámkou (inak by mali rovnaký riadok ako balík
+    /// krabičiek).
+    pub fn meno(&self) -> String {
+        if self.priecinok == ZAVADZANIE.priecinok {
+            format!("{} (zavádzacie súbory RPi)", self.znacka)
+        } else {
+            self.znacka.to_string()
+        }
     }
 }
 
@@ -195,12 +224,16 @@ fn bezpecna(c: &str) -> bool {
         && c.split('/').all(|k| !k.is_empty() && k != "." && k != "..")
 }
 
-/// Rozbalí archív vydania do `ciel` (priečinok balíka) a overí každý súbor proti `popis.txt`. Vráti popis.
-pub fn rozbal_a_over(tar: &[u8], v: &Vydanie, ciel: &Path) -> Result<aktualizacia::Balik, String> {
-    let subory = rozbal_tar(tar)?;
+/// Zapíše súbory rozbaleného archívu vydania ([`rozbal_tar`]) do `ciel` (priečinok balíka) a overí každý súbor proti
+/// `popis.txt`. Vráti popis.
+fn zapis_a_over(
+    subory: &[(String, Vec<u8>)],
+    v: &Vydanie,
+    ciel: &Path,
+) -> Result<aktualizacia::Balik, String> {
     let predpona = format!("{}/", v.priecinok);
     let _ = std::fs::remove_dir_all(ciel);
-    for (cesta, obsah) in &subory {
+    for (cesta, obsah) in subory {
         let Some(c) = cesta.strip_prefix(&predpona) else {
             return Err(format!("archív: súbor mimo priečinka {} ({cesta})", v.priecinok));
         };
@@ -222,6 +255,23 @@ pub fn rozbal_a_over(tar: &[u8], v: &Vydanie, ciel: &Path) -> Result<aktualizaci
         }
     }
     Ok(b)
+}
+
+/// H90: archív nesie ten istý balík, aký už je v `ciel` – popis je rovnaký bajt po bajte a každý súbor na karte
+/// s ním sedí (veľkosť, BLAKE3). Taký balík sa nevymieňa (krabička, ktorá si ho práve sťahuje, o nič nepríde
+/// a predošlý balík `.predosla-…` ostane skutočne predošlou verziou).
+fn rovnaky_balik(subory: &[(String, Vec<u8>)], v: &Vydanie, ciel: &Path) -> bool {
+    let cesta = format!("{}/{}", v.priecinok, aktualizacia::POPIS);
+    let Some((_, novy)) = subory.iter().find(|(c, _)| *c == cesta) else { return false };
+    let Ok(stary) = std::fs::read_to_string(ciel.join(aktualizacia::POPIS)) else { return false };
+    if novy.as_slice() != stary.as_bytes() {
+        return false;
+    }
+    let Ok(b) = aktualizacia::Balik::z_textu(&stary) else { return false };
+    b.subory.iter().all(|s| {
+        std::fs::read(s.cesta.split('/').fold(ciel.to_path_buf(), |p, k| p.join(k)))
+            .is_ok_and(|d| d.len() as u64 == s.velkost && aktualizacia::odtlacok(&d) == s.odtlacok)
+    })
 }
 
 /// Číslo súboru vydania z presmerovania GitHubu (adresa úložiska bez podpísaných parametrov).
@@ -275,7 +325,34 @@ fn stiahni_subor(v: &Vydanie, o: &orchidea_siet::x509::Overenie) -> Result<Vec<u
     odp.telo.cele(NAJVIAC).map_err(|e| format!("sťahovanie: {e}"))
 }
 
-/// Zapamätané čísla stiahnutých vydaní: riadky `<značka> <číslo>`.
+/// Odkiaľ sa berú súbory vydaní – GitHub ([`GitHub`]) alebo skúšobný zdroj v testoch (bez siete).
+pub trait Zdroj {
+    /// Číslo súboru vydania bez sťahovania súboru ([`cislo_vydania`]).
+    fn cislo(&mut self, v: &Vydanie) -> Result<String, String>;
+    /// Celý súbor vydania.
+    fn stiahni(&mut self, v: &Vydanie) -> Result<Vec<u8>, String>;
+}
+
+/// GitHub cez vlastné HTTPS; zoznam autorít Mozilla sa pripraví až pri prvej požiadavke kola.
+#[derive(Default)]
+pub struct GitHub(Option<orchidea_siet::x509::Overenie>);
+
+impl GitHub {
+    fn overenie(&mut self) -> &orchidea_siet::x509::Overenie {
+        self.0.get_or_insert_with(overenie)
+    }
+}
+
+impl Zdroj for GitHub {
+    fn cislo(&mut self, v: &Vydanie) -> Result<String, String> {
+        zisti_cislo(v, self.overenie())
+    }
+    fn stiahni(&mut self, v: &Vydanie) -> Result<Vec<u8>, String> {
+        stiahni_subor(v, self.overenie())
+    }
+}
+
+/// Zapamätané čísla stiahnutých súborov vydaní: riadky `<značka>/<súbor> <číslo>` (do H90 `<značka> <číslo>`).
 fn nacitaj_stiahnute(akt: &Path) -> Vec<(String, String)> {
     std::fs::read_to_string(akt.join(STIAHNUTE))
         .unwrap_or_default()
@@ -289,19 +366,49 @@ fn uloz_stiahnute(akt: &Path, zoznam: &[(String, String)]) {
     let _ = std::fs::write(akt.join(STIAHNUTE), t);
 }
 
-/// Jedna kontrola vydania: `Ok(Some(verzia))` = nový balík stiahnutý a pripravený, `Ok(None)` = nič nové.
-pub fn skontroluj(v: &Vydanie, koren: &Path) -> Result<Option<String>, String> {
+/// Je číslo `cislo` súboru vydania `v` už stiahnuté? Platí aj zápis spred H90 (kľúč len značka): číslo súboru je na
+/// GitHube jedinečné, takže zhoda čísla patrí práve tomuto súboru – po prechode sa tak nič nesťahuje znova.
+fn uz_stiahnute(zoznam: &[(String, String)], v: &Vydanie, cislo: &str) -> bool {
+    zoznam.iter().any(|(z, c)| c == cislo && (*z == v.kluc() || z == v.znacka))
+}
+
+/// Zapamätá číslo súboru `v` pod vlastným kľúčom; zápis spred H90 s tým istým číslom (patril tomuto súboru) zmizne.
+/// Vráti, či sa zoznam zmenil.
+fn zapamataj(zoznam: &mut Vec<(String, String)>, v: &Vydanie, cislo: &str) -> bool {
+    let k = v.kluc();
+    let stary = |(z, c): &(String, String)| z == v.znacka && c == cislo;
+    if zoznam.iter().any(|(z, c)| *z == k && c == cislo) && !zoznam.iter().any(stary) {
+        return false;
+    }
+    zoznam.retain(|(z, c)| *z != k && !(z == v.znacka && c == cislo));
+    zoznam.push((k, cislo.to_string()));
+    true
+}
+
+/// Jedna kontrola súboru vydania: `Ok(Some(verzia))` = nový balík stiahnutý a pripravený, `Ok(None)` = nič nové.
+/// Súbor sa sťahuje len pri inom čísle súboru ako pri poslednom stiahnutí **tohto súboru** (H90).
+pub fn skontroluj(v: &Vydanie, koren: &Path, zdroj: &mut dyn Zdroj) -> Result<Option<String>, String> {
     let akt = koren.join(crate::aktualizacia::PRIECINOK);
     std::fs::create_dir_all(&akt).map_err(|e| e.to_string())?;
-    let o = overenie();
-    let cislo = zisti_cislo(v, &o)?;
+    let cislo = zdroj.cislo(v)?;
     let mut zoznam = nacitaj_stiahnute(&akt);
     let ciel = akt.join(v.priecinok);
-    if zoznam.iter().any(|(z, c)| z == v.znacka && *c == cislo) && ciel.join(aktualizacia::POPIS).exists() {
+    let ma_balik = ciel.join(aktualizacia::POPIS).exists();
+    if ma_balik && uz_stiahnute(&zoznam, v, &cislo) {
+        if zapamataj(&mut zoznam, v, &cislo) {
+            uloz_stiahnute(&akt, &zoznam);
+        }
         return Ok(None);
     }
-    let gz = stiahni_subor(v, &o)?;
-    let tar = rozbal_gzip(&gz)?;
+    let tar = rozbal_gzip(&zdroj.stiahni(v)?)?;
+    let subory = rozbal_tar(&tar)?;
+    drop(tar);
+    // H90: nové číslo, no ten istý balík (napr. CI nahralo súbor znova) – nič sa nevymieňa ani neohlasuje
+    if ma_balik && rovnaky_balik(&subory, v, &ciel) {
+        zapamataj(&mut zoznam, v, &cislo);
+        uloz_stiahnute(&akt, &zoznam);
+        return Ok(None);
+    }
     let nove: PathBuf = akt.join(format!(".nove-{}", v.priecinok));
     // R270: miesto na karte servera – oddiel FAT má 256 MiB, nové karty od A19 1 GiB (29. 11. 2026 od 08:01
     // „No space left on device“ pri treťom balíku). Starší balík (.predosla-…) je len záloha výmeny, uvoľní sa ešte
@@ -312,7 +419,7 @@ pub fn skontroluj(v: &Vydanie, koren: &Path) -> Result<Option<String>, String> {
         let _ = std::fs::remove_dir_all(&predosla);
     }
     let _ = std::fs::remove_dir_all(&nove);
-    let b = match rozbal_a_over(&tar, v, &nove) {
+    let b = match zapis_a_over(&subory, v, &nove) {
         Ok(b) => b,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&nove);
@@ -328,8 +435,7 @@ pub fn skontroluj(v: &Vydanie, koren: &Path) -> Result<Option<String>, String> {
         let _ = std::fs::rename(&predosla, &ciel);
         return Err(format!("výmena balíka: {e}"));
     }
-    zoznam.retain(|(z, _)| z != v.znacka);
-    zoznam.push((v.znacka.to_string(), cislo));
+    zapamataj(&mut zoznam, v, &cislo);
     uloz_stiahnute(&akt, &zoznam);
     zapis_verziu(koren, &b.verzia, b.cas, &b.druh);
     Ok(Some(b.verzia))
@@ -345,7 +451,7 @@ fn zoznam_medii(d: &Path) -> Option<media::Zoznam> {
 
 /// Kľúč súboru médií v `.stiahnute.txt` (značka vydania je rovnaká ako pri balíku krabičiek).
 fn kluc_medii() -> String {
-    format!("{}/{}", MEDIA.znacka, MEDIA.subor)
+    MEDIA.kluc()
 }
 
 /// Zo súborov archívu médií uloží do skladu `sklad` tie, ktoré sú v zozname a v sklade ešte nie sú – každý overený
@@ -383,7 +489,7 @@ fn ponechat_media(akt: &Path) -> Vec<[u8; 32]> {
 /// A18: zaistí, že sklad médií servera (`_aktualizacia/media/`) má všetky médiá zoznamu bežného balíka krabičiek.
 /// Chýbajúce stiahne z vydania – súbor vydania sa sťahuje raz pre každé jeho číslo (keď nesedí, neskúša sa dookola).
 /// Po úplnej sade zmaže médiá, ktoré nepotrebuje bežný ani predošlý balík. `Ok(Some(popis))` = uložené nové médiá.
-pub fn skontroluj_media(koren: &Path) -> Result<Option<String>, String> {
+pub fn skontroluj_media(koren: &Path, zdroj: &mut dyn Zdroj) -> Result<Option<String>, String> {
     let akt = koren.join(crate::aktualizacia::PRIECINOK);
     let Some(zoznam) = zoznam_medii(&akt.join(KLIC.priecinok)) else { return Ok(None) };
     let sklad = akt.join(crate::aktualizacia::MEDIA);
@@ -392,8 +498,7 @@ pub fn skontroluj_media(koren: &Path) -> Result<Option<String>, String> {
         media::uprac(&sklad, &ponechat_media(&akt));
         return Ok(None);
     }
-    let o = overenie();
-    let cislo = zisti_cislo(&MEDIA, &o)?;
+    let cislo = zdroj.cislo(&MEDIA)?;
     let mut zoznam_stiahnutych = nacitaj_stiahnute(&akt);
     if zoznam_stiahnutych.iter().any(|(z, c)| *z == kluc_medii() && *c == cislo) {
         return Err(format!(
@@ -402,7 +507,7 @@ pub fn skontroluj_media(koren: &Path) -> Result<Option<String>, String> {
             chyba(&sklad)
         ));
     }
-    let tar = stiahni_subor(&MEDIA, &o)?;
+    let tar = zdroj.stiahni(&MEDIA)?;
     let (n, b) = uloz_media_z_taru(&tar, &zoznam, &sklad)?;
     zoznam_stiahnutych.retain(|(z, _)| *z != kluc_medii());
     zoznam_stiahnutych.push((kluc_medii(), cislo));
@@ -438,62 +543,143 @@ pub fn zapis_verziu(koren: &Path, verzia: &str, cas: u64, druh: &str) {
     let _ = std::fs::write(&p, novy);
 }
 
-/// Stála kontrola vo vlastnom vlákne: prvá po 30 s, potom každých [`KAZDYCH`]; rovnaká chyba sa ohlási len raz.
+/// H90: rovnaká chyba toho istého súboru vydania sa do denníka napíše znova najskôr po tomto čase.
+pub const PRIPOMIENKA: Duration = Duration::from_secs(6 * 3600);
+/// H90: najdlhší odstup pokusov po chybách toho istého súboru vydania.
+const NAJDLHSI_ODSTUP: Duration = Duration::from_secs(30 * 60);
+
+/// H90: po `n` chybách pri sťahovaní alebo overení súboru vydania za sebou sa ďalší pokus robí najskôr po 2, 4, 8, 16,
+/// 30 min – pokazený súbor vydania sa tak nesťahuje (~20 MB, rozbalenie, BLAKE3) každé 2 min.
+pub fn odstup(n: u32) -> Duration {
+    KAZDYCH.saturating_mul(1 << n.clamp(1, 5).saturating_sub(1)).min(NAJDLHSI_ODSTUP)
+}
+
+/// Stav stálej kontroly medzi kolami (len v pamäti; kľúč = [`Vydanie::kluc`]).
+#[derive(Debug, Default)]
+pub struct Stav {
+    /// posledná ohlásená chyba súboru vydania a kedy sa ohlásila
+    hlasene: HashMap<String, (String, Instant)>,
+    /// chyby pri sťahovaní alebo overení súboru vydania za sebou a čas poslednej – ďalší pokus až po [`odstup`]
+    chyby: HashMap<String, (u32, Instant)>,
+}
+
+impl Stav {
+    /// Smie sa súbor vydania skúsiť v čase `teraz`?
+    fn smie(&self, kluc: &str, teraz: Instant) -> bool {
+        self.chyby.get(kluc).is_none_or(|&(n, kedy)| teraz.saturating_duration_since(kedy) >= odstup(n))
+    }
+
+    /// Chyba pokusu (`stiahol` – chyba prišla až pri sťahovaní alebo overení súboru → odstup ďalšieho pokusu). Vráti
+    /// riadok do denníka (rovnaká chyba len raz za [`PRIPOMIENKA`]).
+    fn chyba(&mut self, kluc: &str, text: String, stiahol: bool, teraz: Instant) -> Option<String> {
+        if stiahol {
+            let n = self.chyby.get(kluc).map_or(0, |c| c.0);
+            self.chyby.insert(kluc.to_string(), (n.saturating_add(1), teraz));
+        }
+        if let Some((t, kedy)) = self.hlasene.get(kluc)
+            && *t == text
+            && teraz.saturating_duration_since(*kedy) < PRIPOMIENKA
+        {
+            return None;
+        }
+        self.hlasene.insert(kluc.to_string(), (text.clone(), teraz));
+        Some(text)
+    }
+
+    /// Úspešný pokus: odstup sa ruší; po novom stiahnutí sa zabudne aj ohlásená chyba (nová sa ohlási hneď).
+    fn uspech(&mut self, kluc: &str, nove: bool) {
+        self.chyby.remove(kluc);
+        if nove {
+            self.hlasene.remove(kluc);
+        }
+    }
+}
+
+/// Zdroj, ktorý si pamätá, či sa v pokuse sťahoval súbor (odstup [`odstup`] je len po drahom pokuse).
+struct Sledovany<'a> {
+    zdroj: &'a mut dyn Zdroj,
+    stiahol: bool,
+}
+
+impl Zdroj for Sledovany<'_> {
+    fn cislo(&mut self, v: &Vydanie) -> Result<String, String> {
+        self.zdroj.cislo(v)
+    }
+    fn stiahni(&mut self, v: &Vydanie) -> Result<Vec<u8>, String> {
+        self.stiahol = true;
+        self.zdroj.stiahni(v)
+    }
+}
+
+/// Jedno kolo kontroly vydaní `vydania` (a pri balíku krabičiek aj skúšobných médií A18). Vráti riadky do denníka:
+/// „nové vydanie“ len pri skutočne novom balíku, chybu raz (H90).
+pub fn kolo(
+    vydania: &[Vydanie],
+    koren: &Path,
+    zdroj: &mut dyn Zdroj,
+    stav: &mut Stav,
+    teraz: Instant,
+) -> Vec<String> {
+    let mut riadky = Vec::new();
+    for v in vydania {
+        let kluc = v.kluc();
+        if !stav.smie(&kluc, teraz) {
+            continue;
+        }
+        let mut s = Sledovany { zdroj: &mut *zdroj, stiahol: false };
+        match skontroluj(v, koren, &mut s) {
+            Ok(Some(verzia)) => {
+                stav.uspech(&kluc, true);
+                if *v == KLIC {
+                    // nový balík krabičiek môže mať nový zoznam médií – skúsiť hneď
+                    stav.chyby.remove(&MEDIA.kluc());
+                }
+                riadky.push(format!(
+                    "GitHub: nové vydanie {} → {verzia} stiahnuté a overené – {}",
+                    v.meno(),
+                    if v.priecinok.starts_with("zberac") {
+                        "zberač na PC si ho prevezme (inštalácia sama alebo kliknutím v okne, R272)"
+                    } else {
+                        "ponúkam krabičkám"
+                    }
+                ));
+            }
+            Ok(None) => stav.uspech(&kluc, false),
+            Err(e) => {
+                let stiahol = s.stiahol;
+                riadky.extend(stav.chyba(&kluc, format!("{}: GitHub – {e}", v.meno()), stiahol, teraz));
+            }
+        }
+    }
+    // A18: skúšobné médiá k balíku krabičiek (len kde sa sťahuje balík krabičiek – server zberača)
+    let kluc = MEDIA.kluc();
+    if vydania.contains(&KLIC) && stav.smie(&kluc, teraz) {
+        let mut s = Sledovany { zdroj, stiahol: false };
+        match skontroluj_media(koren, &mut s) {
+            Ok(Some(t)) => {
+                stav.uspech(&kluc, true);
+                riadky.push(format!(
+                    "GitHub: skúšobné médiá (A18) – {t} stiahnutých a overených, krabičky si ich vezmú"
+                ));
+            }
+            Ok(None) => stav.uspech(&kluc, false),
+            Err(e) => {
+                let stiahol = s.stiahol;
+                riadky.extend(stav.chyba(&kluc, format!("{}: GitHub – {e}", MEDIA.subor), stiahol, teraz));
+            }
+        }
+    }
+    riadky
+}
+
+/// Stála kontrola vo vlastnom vlákne: prvá po 30 s, potom každých [`KAZDYCH`] ([`kolo`]).
 pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) {
     let _ = std::thread::Builder::new().name("stahovanie".into()).spawn(move || {
-        let mut posledne: Vec<String> = Vec::new();
+        let mut stav = Stav::default();
         std::thread::sleep(Duration::from_secs(30));
         loop {
-            for v in vydania() {
-                let t = match skontroluj(&v, &koren) {
-                    Ok(Some(verzia)) => {
-                        posledne.retain(|p| !p.starts_with(v.znacka));
-                        Some(format!(
-                            "GitHub: nové vydanie {} → {verzia} stiahnuté a overené – {}",
-                            v.znacka,
-                            if v.priecinok.starts_with("zberac") {
-                                "zberač na PC si ho prevezme (inštalácia sama alebo kliknutím v okne, R272)"
-                            } else {
-                                "ponúkam krabičkám"
-                            }
-                        ))
-                    }
-                    Ok(None) => None,
-                    Err(e) => {
-                        let t = format!("{}: GitHub – {e}", v.znacka);
-                        (!posledne.contains(&t)).then(|| {
-                            posledne.retain(|p| !p.starts_with(v.znacka));
-                            posledne.push(t.clone());
-                            t
-                        })
-                    }
-                };
-                if let Some(t) = t {
-                    hlas(&t);
-                }
-            }
-            // A18: skúšobné médiá k balíku krabičiek (len kde sa sťahuje balík krabičiek – server zberača)
-            if vydania().contains(&KLIC) {
-                let t = match skontroluj_media(&koren) {
-                    Ok(Some(t)) => {
-                        posledne.retain(|p| !p.starts_with(MEDIA.subor));
-                        Some(format!(
-                            "GitHub: skúšobné médiá (A18) – {t} stiahnutých a overených, krabičky si ich vezmú"
-                        ))
-                    }
-                    Ok(None) => None,
-                    Err(e) => {
-                        let t = format!("{}: GitHub – {e}", MEDIA.subor);
-                        (!posledne.contains(&t)).then(|| {
-                            posledne.retain(|p| !p.starts_with(MEDIA.subor));
-                            posledne.push(t.clone());
-                            t
-                        })
-                    }
-                };
-                if let Some(t) = t {
-                    hlas(&t);
-                }
+            for t in kolo(&vydania(), &koren, &mut GitHub::default(), &mut stav, Instant::now()) {
+                hlas(&t);
             }
             std::thread::sleep(KAZDYCH);
         }
@@ -527,6 +713,10 @@ mod skusky {
     }
 
     use super::*;
+
+    fn rozbal_a_over(tar: &[u8], v: &Vydanie, ciel: &Path) -> Result<aktualizacia::Balik, String> {
+        zapis_a_over(&rozbal_tar(tar)?, v, ciel)
+    }
 
     /// Archív tar s jedným súborom (hlavička ustar so správnym súčtom).
     fn tar(subory: &[(&str, &[u8])]) -> Vec<u8> {
@@ -668,7 +858,9 @@ mod skusky {
         assert!(!media::v_sklade(&sklad, &zoznam.subory[2]), "nesedí s odtlačkom – neuloží sa");
         assert_eq!(uloz_media_z_taru(&t, &zoznam, &sklad).unwrap(), (0, 0), "už sú v sklade");
         // balík bez zoznamu médií (starší) – nič, bez siete
-        assert_eq!(skontroluj_media(&d).unwrap(), None);
+        let mut z = Skusobny::default();
+        assert_eq!(skontroluj_media(&d, &mut z).unwrap(), None);
+        assert!(z.otazky.is_empty() && z.stiahnutia.is_empty(), "bez siete");
         // ponechané médiá: bežný aj predošlý balík
         let akt = d.join("_aktualizacia");
         for (p, z) in
@@ -721,7 +913,7 @@ mod skusky {
         // skúška v CI sťahuje obe vydania aj vo Windows (vlastné HTTPS, BCryptGenRandom) – na PC vlastníka nie
         for v in [KLIC, ZBERAC_WINDOWS] {
             let t = std::time::Instant::now();
-            match skontroluj(&v, &d) {
+            match skontroluj(&v, &d, &mut GitHub::default()) {
                 // vydanie sa práve vymieňa (CI ho zmazalo a vytvára nové) – nie je to chyba sťahovania
                 Err(e) if e.contains("zatiaľ nie je") => {
                     println!("{}: {e}", v.znacka);
@@ -737,11 +929,291 @@ mod skusky {
                     );
                 }
             }
-            assert_eq!(skontroluj(&v, &d).unwrap(), None, "druhá kontrola nič nesťahuje");
+            assert_eq!(
+                skontroluj(&v, &d, &mut GitHub::default()).unwrap(),
+                None,
+                "druhá kontrola nič nesťahuje"
+            );
             assert!(
                 d.join(crate::aktualizacia::PRIECINOK).join(v.priecinok).join(aktualizacia::POPIS).exists()
             );
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// H90: skúšobný zdroj vydaní bez siete – súbor vydania → (číslo, obsah); počíta otázky a sťahovania.
+    #[derive(Default)]
+    struct Skusobny {
+        subory: HashMap<&'static str, (String, Vec<u8>)>,
+        /// súbor, pri ktorom zdroj hlási výpadok siete
+        chyba: Option<&'static str>,
+        otazky: HashMap<&'static str, usize>,
+        stiahnutia: HashMap<&'static str, usize>,
+    }
+
+    impl Zdroj for Skusobny {
+        fn cislo(&mut self, v: &Vydanie) -> Result<String, String> {
+            *self.otazky.entry(v.subor).or_default() += 1;
+            if self.chyba == Some(v.subor) {
+                return Err("spojenie: sieť je nedostupná".into());
+            }
+            self.subory.get(v.subor).map(|s| s.0.clone()).ok_or_else(|| "vydanie zatiaľ nie je".into())
+        }
+        fn stiahni(&mut self, v: &Vydanie) -> Result<Vec<u8>, String> {
+            *self.stiahnutia.entry(v.subor).or_default() += 1;
+            self.subory.get(v.subor).map(|s| s.1.clone()).ok_or_else(|| "sťahovanie: stav 404".into())
+        }
+    }
+
+    impl Skusobny {
+        fn daj(&mut self, v: &Vydanie, cislo: &str, obsah: Vec<u8>) {
+            self.subory.insert(v.subor, (format!("https://assets.example/vydanie/{cislo}"), obsah));
+        }
+        fn stiahnute(&self, v: &Vydanie) -> usize {
+            self.stiahnutia.get(v.subor).copied().unwrap_or(0)
+        }
+        fn otazky(&self, v: &Vydanie) -> usize {
+            self.otazky.get(v.subor).copied().unwrap_or(0)
+        }
+    }
+
+    /// Súbor vydania (gzip s tar) s balíkom `v` verzie `verzia`: súbory `subory` a `popis.txt`.
+    fn subor_vydania(d: &Path, v: &Vydanie, verzia: &str, cas: u64, subory: &[(&str, &[u8])]) -> Vec<u8> {
+        let zdroj = d.join(format!("zdroj-{verzia}-{}", v.priecinok));
+        let _ = std::fs::remove_dir_all(&zdroj);
+        for (c, obsah) in subory {
+            let p = c.split('/').fold(zdroj.clone(), |p, k| p.join(k));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, obsah).unwrap();
+        }
+        let (druh, arch) = v.priecinok.split_once('-').unwrap();
+        aktualizacia::zbal_priecinok(&zdroj, druh, arch, verzia, cas).unwrap();
+        let popis = std::fs::read(zdroj.join(aktualizacia::POPIS)).unwrap();
+        let mena: Vec<String> = subory
+            .iter()
+            .map(|(c, _)| c.to_string())
+            .chain([aktualizacia::POPIS.to_string()])
+            .map(|c| format!("{}/{c}", v.priecinok))
+            .collect();
+        let obsahy = subory.iter().map(|(_, o)| *o).chain([popis.as_slice()]);
+        let pary: Vec<(&str, &[u8])> = mena.iter().map(String::as_str).zip(obsahy).collect();
+        gzip(&tar(&pary))
+    }
+
+    /// Verzia balíka `priecinok` v `_aktualizacia` servera (z popisu).
+    fn verzia_v(merania: &Path, priecinok: &str) -> String {
+        let p = merania.join(crate::aktualizacia::PRIECINOK).join(priecinok).join(aktualizacia::POPIS);
+        aktualizacia::Balik::z_textu(&std::fs::read_to_string(p).unwrap()).unwrap().verzia
+    }
+
+    fn s_textom<'a>(riadky: &'a [String], t: &str) -> Vec<&'a String> {
+        riadky.iter().filter(|r| r.contains(t)).collect()
+    }
+
+    /// H90 (denník servera 8. 12.: „nové vydanie aktualizacia-klic → a627bee“ každé ~2 min dvakrát): vydanie
+    /// `aktualizacia-klic` s tromi súbormi (balík krabičiek, zavádzacie súbory, médiá) a `aktualizacia-zberac`.
+    /// Druhá a ďalšia kontrola toho istého vydania nič nesťahuje a nič nepíše; nový commit → každý balík raz „nové
+    /// vydanie“; nový súbor s rovnakým obsahom sa stiahne raz, no nevymieňa sa a neohlasuje.
+    #[test]
+    fn h90_rovnake_vydanie_sa_nestahuje_znova() {
+        let d = docasny("h90");
+        let merania = d.join("merania");
+        let film: &[u8] = b"HEVC-1080";
+        let zoznam = media::Zoznam {
+            subory: vec![aktualizacia::Subor {
+                cesta: "hevc/film1080.hevc".into(),
+                velkost: film.len() as u64,
+                odtlacok: aktualizacia::odtlacok(film),
+            }],
+        };
+        let zoznam_text = zoznam.do_textu();
+        let klic = |verzia: &str, cas: u64| {
+            subor_vydania(
+                &d,
+                &KLIC,
+                verzia,
+                cas,
+                &[("init", b"INIT"), (media::ZOZNAM, zoznam_text.as_bytes())],
+            )
+        };
+        let zavadzanie = |verzia: &str, cas: u64| {
+            subor_vydania(
+                &d,
+                &ZAVADZANIE,
+                verzia,
+                cas,
+                &[("kernel8.img", b"JADRO"), ("config.txt", b"[all]")],
+            )
+        };
+        let mut z = Skusobny::default();
+        z.daj(&KLIC, "k1", klic("a627bee", 1_796_000_000));
+        z.daj(&ZAVADZANIE, "z1", zavadzanie("a627bee", 1_796_000_000));
+        z.daj(
+            &ZBERAC_WINDOWS,
+            "w1",
+            subor_vydania(&d, &ZBERAC_WINDOWS, "a627bee", 1_796_000_000, &[("a.exe", b"MZ")]),
+        );
+        z.daj(&MEDIA, "m1", tar(&[("hevc/film1080.hevc", film)]));
+        let vsetky = [KLIC, ZBERAC_WINDOWS, ZAVADZANIE];
+        let mut stav = Stav::default();
+        let t0 = Instant::now();
+
+        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0);
+        assert_eq!(r.len(), 4, "{r:#?}");
+        assert_eq!(s_textom(&r, "nové vydanie aktualizacia-klic → a627bee").len(), 1, "{r:#?}");
+        assert_eq!(s_textom(&r, "nové vydanie aktualizacia-klic (zavádzacie súbory RPi) → a627bee").len(), 1);
+        assert_eq!(s_textom(&r, "nové vydanie aktualizacia-zberac → a627bee").len(), 1);
+        assert_eq!(s_textom(&r, "skúšobné médiá (A18) – 1 súborov").len(), 1);
+        for v in [KLIC, ZAVADZANIE, ZBERAC_WINDOWS, MEDIA] {
+            assert_eq!(z.stiahnute(&v), 1, "{}", v.subor);
+        }
+
+        // ďalšie kontroly toho istého vydania: len malá otázka na číslo, nič sa nesťahuje ani nepíše
+        for k in 1..=3u32 {
+            let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * k);
+            assert!(r.is_empty(), "kolo {k}: {r:#?}");
+        }
+        for v in [KLIC, ZAVADZANIE, ZBERAC_WINDOWS, MEDIA] {
+            assert_eq!(z.stiahnute(&v), 1, "{}", v.subor);
+        }
+        assert_eq!((z.otazky(&KLIC), z.otazky(&ZAVADZANIE)), (4, 4));
+        assert_eq!(z.otazky(&MEDIA), 1, "médiá sú v sklade – bez otázky");
+        let akt = merania.join(crate::aktualizacia::PRIECINOK);
+        let mut kluce: Vec<String> = nacitaj_stiahnute(&akt).into_iter().map(|(k, _)| k).collect();
+        kluce.sort();
+        assert_eq!(
+            kluce,
+            [
+                "aktualizacia-klic/aktualizacia-klic-aarch64.tar.gz",
+                "aktualizacia-klic/aktualizacia-zavadzanie-aarch64.tar.gz",
+                "aktualizacia-klic/skusobne-media.tar",
+                "aktualizacia-zberac/aktualizacia-zberac-windows.tar.gz"
+            ]
+        );
+
+        // nový commit: balík krabičiek a zavádzanie raz „nové vydanie“, zberač (rovnaký súbor) nič
+        z.daj(&KLIC, "k2", klic("c8e6510", 1_796_003_600));
+        z.daj(&ZAVADZANIE, "z2", zavadzanie("c8e6510", 1_796_003_600));
+        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * 4);
+        assert_eq!(r.len(), 2, "{r:#?}");
+        assert_eq!(s_textom(&r, "nové vydanie aktualizacia-klic → c8e6510").len(), 1, "{r:#?}");
+        assert_eq!(s_textom(&r, "(zavádzacie súbory RPi) → c8e6510").len(), 1, "{r:#?}");
+        assert_eq!((z.stiahnute(&KLIC), z.stiahnute(&ZAVADZANIE), z.stiahnute(&ZBERAC_WINDOWS)), (2, 2, 1));
+        assert_eq!(verzia_v(&merania, KLIC.priecinok), "c8e6510");
+        assert_eq!(verzia_v(&merania, ".predosla-klic-aarch64"), "a627bee");
+        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * 5);
+        assert!(r.is_empty(), "{r:#?}");
+        assert_eq!((z.stiahnute(&KLIC), z.stiahnute(&ZAVADZANIE)), (2, 2));
+
+        // CI nahralo ten istý balík znova (nové číslo súboru, rovnaký obsah): stiahne sa raz, nevymieňa sa
+        z.daj(&KLIC, "k3", klic("c8e6510", 1_796_003_600));
+        for k in 6..=7u32 {
+            let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * k);
+            assert!(r.is_empty(), "{r:#?}");
+        }
+        assert_eq!(z.stiahnute(&KLIC), 3);
+        assert_eq!(verzia_v(&merania, ".predosla-klic-aarch64"), "a627bee", "predošlá verzia ostala");
+        assert!(!akt.join(".nove-klic-aarch64").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// H90: zápis `.stiahnute.txt` spred H90 (kľúč len značka – posledný stiahnutý súbor vydania) – po prechode sa
+    /// stiahne nanajvýš ten súbor, ktorého číslo v zázname nie je, a aj ten sa pri rovnakom obsahu nevymieňa.
+    #[test]
+    fn h90_zapis_spred_h90() {
+        let d = docasny("h90-stary");
+        let merania = d.join("merania");
+        let mut z = Skusobny::default();
+        z.daj(&KLIC, "k1", subor_vydania(&d, &KLIC, "a627bee", 5, &[("init", b"INIT")]));
+        z.daj(&ZAVADZANIE, "z1", subor_vydania(&d, &ZAVADZANIE, "a627bee", 5, &[("kernel8.img", b"J")]));
+        z.daj(&ZBERAC_WINDOWS, "w1", subor_vydania(&d, &ZBERAC_WINDOWS, "a627bee", 5, &[("a.exe", b"MZ")]));
+        let vsetky = [KLIC, ZBERAC_WINDOWS, ZAVADZANIE];
+        let t0 = Instant::now();
+        assert_eq!(kolo(&vsetky, &merania, &mut z, &mut Stav::default(), t0).len(), 3);
+        let akt = merania.join(crate::aktualizacia::PRIECINOK);
+        let cislo = |v: &Vydanie| z.subory[v.subor].0.clone();
+        // starý server: zavádzanie stiahnuté posledné prepísalo číslo balíka krabičiek
+        uloz_stiahnute(
+            &akt,
+            &[
+                ("aktualizacia-klic".into(), cislo(&ZAVADZANIE)),
+                ("aktualizacia-zberac".into(), cislo(&ZBERAC_WINDOWS)),
+            ],
+        );
+        let mut stav = Stav::default();
+        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH);
+        assert!(r.is_empty(), "rovnaký obsah – žiadne „nové vydanie“: {r:#?}");
+        assert_eq!(
+            (z.stiahnute(&KLIC), z.stiahnute(&ZAVADZANIE), z.stiahnute(&ZBERAC_WINDOWS)),
+            (2, 1, 1),
+            "zavádzanie a zberač sa podľa starého zápisu nesťahujú"
+        );
+        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * 2);
+        assert!(r.is_empty(), "{r:#?}");
+        assert_eq!((z.stiahnute(&KLIC), z.stiahnute(&ZAVADZANIE)), (2, 1));
+        let zoznam = nacitaj_stiahnute(&akt);
+        assert_eq!(zoznam.len(), 3, "{zoznam:?}");
+        assert!(zoznam.iter().all(|(k, _)| k.contains('/')), "starý zápis prevedený: {zoznam:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// H90: chyba jedného súboru vydania sa ohlási raz (pripomenie sa najskôr po 6 h) a neovplyvní iný súbor toho
+    /// istého vydania; výpadok siete (malá otázka) sa skúša každé kolo, pokazený súbor vydania sa sťahuje s odstupom.
+    #[test]
+    fn h90_chyba_raz_a_s_odstupom() {
+        assert_eq!([0, 1, 2, 3, 4, 5, 9].map(|n| odstup(n).as_secs() / 60), [2, 2, 4, 8, 16, 30, 30]);
+        let d = docasny("h90-chyba");
+        let merania = d.join("merania");
+        let mut z = Skusobny::default();
+        z.daj(&KLIC, "k1", subor_vydania(&d, &KLIC, "a627bee", 5, &[("init", b"INIT")]));
+        z.daj(&ZAVADZANIE, "z1", subor_vydania(&d, &ZAVADZANIE, "a627bee", 5, &[("kernel8.img", b"J")]));
+        z.chyba = Some(ZAVADZANIE.subor);
+        let vydania = [KLIC, ZAVADZANIE];
+        let mut stav = Stav::default();
+        let t0 = Instant::now();
+        let min = |m: u64| t0 + Duration::from_secs(m * 60);
+        let r = kolo(&vydania, &merania, &mut z, &mut stav, t0);
+        assert_eq!(r.len(), 2, "{r:#?}");
+        assert_eq!(s_textom(&r, "nové vydanie aktualizacia-klic → a627bee").len(), 1);
+        let chyba = "aktualizacia-klic (zavádzacie súbory RPi): GitHub – spojenie: sieť je nedostupná";
+        assert_eq!(s_textom(&r, chyba).len(), 1, "{r:#?}");
+        // výpadok siete: malá otázka každé kolo, rovnaká chyba sa nepíše
+        for m in [2, 4, 6] {
+            assert!(kolo(&vydania, &merania, &mut z, &mut stav, min(m)).is_empty());
+        }
+        assert_eq!((z.otazky(&ZAVADZANIE), z.otazky(&KLIC)), (4, 4));
+        assert_eq!(z.stiahnute(&KLIC), 1, "chyba zavádzania balík krabičiek nesťahuje znova");
+        // po 6 h tá istá chyba raz znova (pripomienka)
+        assert_eq!(kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60)).len(), 1);
+        assert!(kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60 + 2)).is_empty());
+        // sieť je späť – zavádzacie súbory raz „nové vydanie“, potom ticho
+        z.chyba = None;
+        let r = kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60 + 4));
+        assert_eq!(r.len(), 1, "{r:#?}");
+        assert!(r[0].contains("(zavádzacie súbory RPi) → a627bee"), "{r:#?}");
+        assert!(kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60 + 6)).is_empty());
+        assert_eq!((z.stiahnute(&KLIC), z.stiahnute(&ZAVADZANIE)), (1, 1));
+
+        // pokazený súbor vydania (nie je gzip): raz v denníku, sťahuje sa po 2, 4, 8 … min, nie každé kolo
+        z.daj(&KLIC, "k2", b"pokazene".to_vec());
+        let t1 = min(8 * 60);
+        let po = |m: u64| t1 + Duration::from_secs(m * 60);
+        let r = kolo(&vydania, &merania, &mut z, &mut stav, t1);
+        assert_eq!(r, ["aktualizacia-klic: GitHub – nie je gzip"]);
+        let mut stiahnutia = Vec::new();
+        for m in (2..=30).step_by(2) {
+            assert!(kolo(&vydania, &merania, &mut z, &mut stav, po(m)).is_empty());
+            stiahnutia.push(z.stiahnute(&KLIC));
+        }
+        // pokusy v 0, 2, 6, 14, 30 min (odstup 2, 4, 8, 16)
+        assert_eq!(stiahnutia, [3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 6]);
+        assert_eq!(verzia_v(&merania, KLIC.priecinok), "a627bee", "pokazený súbor nič nevymenil");
+        // opravené vydanie: hneď po odstupe raz „nové vydanie“
+        z.daj(&KLIC, "k3", subor_vydania(&d, &KLIC, "c8e6510", 6, &[("init", b"INIT2")]));
+        let r = kolo(&vydania, &merania, &mut z, &mut stav, po(62));
+        assert_eq!(r.len(), 1, "{r:#?}");
+        assert!(r[0].contains("nové vydanie aktualizacia-klic → c8e6510"), "{r:#?}");
+        assert!(kolo(&vydania, &merania, &mut z, &mut stav, po(64)).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 }
