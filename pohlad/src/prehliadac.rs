@@ -627,6 +627,8 @@ pub struct Prehliadac {
     mys_tahu: (f32, f32),
     /// V3 krok 2d: stav tlačidiel lišty na Lupeni ([`Prehliadac::plocha_listy`])
     stav_listy: StavPlochy<&'static str>,
+    /// V3: stav Lupeňa v ovládaní priblíženia
+    stav_priblizenia: StavPlochy<&'static str>,
     /// Ťahaný posuvník Svetla.
     tah_posuvnika: Option<TahPosuvnika>,
     /// V2 – živý náhľad počas ťahania posuvníka Svetlo: obraz pred ťahaním a jeho náhľad s ťahanou úpravou
@@ -882,6 +884,7 @@ impl Prehliadac {
             stav_panela: StavPlochy::default(),
             mys_tahu: (0.0, 0.0),
             stav_listy: StavPlochy::default(),
+            stav_priblizenia: StavPlochy::default(),
             tah_posuvnika: None,
             nahlad_tahu: None,
             nahlad_do: None,
@@ -2999,6 +3002,9 @@ impl Prehliadac {
         if let Some(r) = self.vstup_listy(&v) {
             return r || prekreslit;
         }
+        if let Some(r) = self.vstup_priblizenia(&v) {
+            return r || prekreslit;
+        }
         let r = match self.vstup_panela_uprav(&v, &mut prekreslit).or_else(|| self.vstup_meta(&v)) {
             Some(r) => r,
             None if self.katalog => self.vstup_katalogu(v),
@@ -3249,8 +3255,7 @@ impl Prehliadac {
                 self.vyber_od = None;
                 let nove = panel::na_bode(&self.rozlozenie(), x, y)
                     .filter(|t| self.povel_aktivny(t.povel))
-                    .map(|t| t.id)
-                    .or_else(|| self.priblizenie_na_bode(x, y).map(|(id, _)| id));
+                    .map(|t| t.id);
                 if nove == self.pod_mysou {
                     return false;
                 }
@@ -3272,10 +3277,6 @@ impl Prehliadac {
                         return self.vstup(Vstup::Povel(t.povel));
                     }
                     return false;
-                }
-                if let Some((_, p)) = self.priblizenie_na_bode(x, y) {
-                    self.klik_v_paneli = true;
-                    return self.vstup(Vstup::Povel(p));
                 }
                 let (_, h) = self.plocha();
                 // stlačenie na obraze: ťahaním sa nakreslí výber na orezanie
@@ -3724,11 +3725,84 @@ impl Prehliadac {
         ]
     }
 
-    fn priblizenie_na_bode(&self, x: f32, y: f32) -> Option<(&'static str, Povel)> {
-        self.prvky_priblizenia()
-            .into_iter()
-            .find(|(_, _, [px, py, pw, ph])| x >= *px && x < px + pw && y >= *py && y < py + ph)
-            .map(|(id, p, _)| (id, p))
+    /// V3: ovládanie priblíženia na Lupeni – oddialiť a priblížiť (okrúhle tlačidlá), Prispôsobiť (tichá akcia
+    /// textom); pilulku, percento a oddeľovač kreslí `kresli_priblizenie`. Hranice sú celá plocha obrazu (bublina
+    /// nad pilulkou).
+    fn plocha_priblizenia(&self) -> Option<Plocha<&'static str>> {
+        if self.katalog || self.napoveda {
+            return None;
+        }
+        let prvky = self.prvky_priblizenia();
+        if prvky.is_empty() {
+            return None;
+        }
+        let (w, h) = self.plocha();
+        let hranice = Obdlznik::novy(0.0, self.hore() as f32, w as f32, h as f32);
+        let mut p = Plocha::nova(hranice, Pozadie::Ziadne, self.mierka_ui);
+        p.nastav_klik_pri_stlaceni(true);
+        for (id, _, [x, y, pw, ph]) in prvky {
+            let okruhle = |ikona, tip: &str, kl: &str| Prvok::Okruhle {
+                ikona,
+                tip: Some(tip.into()),
+                klaves: Some(kl.into()),
+            };
+            let prvok = match id {
+                "oddialit" => okruhle(Ikona::Oddialit, "Oddialiť", "-"),
+                "priblizit" => okruhle(Ikona::Priblizit, "Priblížiť", "+"),
+                _ => Prvok::TichyText {
+                    text: "Prispôsobiť".into(),
+                    tip: Some("Zmestiť do okna".into()),
+                    klaves: Some("0".into()),
+                },
+            };
+            p.pridaj_na(&self.pismo, id, prvok, Obdlznik::novy(x, y, pw, ph));
+        }
+        p.obnov_stav(self.stav_priblizenia.clone());
+        Some(p)
+    }
+
+    /// Myš nad ovládaním priblíženia (koná pri stlačení, pustenie sa pošle hneď – ako lišta).
+    fn vstup_priblizenia(&mut self, v: &Vstup) -> Option<bool> {
+        let mut p = self.plocha_priblizenia()?;
+        let pred = p.stav();
+        let (x, y, klik) = match *v {
+            Vstup::Mys { x, y } => (x, y, false),
+            Vstup::Klik { x, y } => (x, y, true),
+            _ => return None,
+        };
+        let jeho = p.prvok_na(x, y).is_some();
+        let mut akcie = Vec::new();
+        if klik {
+            if jeho {
+                self.dokonci_tah_panela();
+            }
+            akcie = p.spracuj(orchidea_lupen::Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Lave }).akcie;
+            p.spracuj(orchidea_lupen::Vstup::Pusti { x, y, tlacidlo: TlacidloMysi::Lave });
+        } else {
+            p.spracuj(orchidea_lupen::Vstup::Pohyb { x, y });
+        }
+        self.stav_priblizenia = p.stav();
+        let mut zmena = self.stav_priblizenia != pred;
+        if !jeho {
+            if zmena {
+                self.zmena = true;
+            }
+            return None;
+        }
+        // nad ovládaním priblíženia: iné zvýraznenia zhasnú
+        zmena |= self.pod_mysou.take().is_some() | self.stav_meta.pod_mysou.take().is_some();
+        for a in akcie {
+            if let Akcia::Klik(id) = a
+                && let Some((_, pv, _)) = self.prvky_priblizenia().into_iter().find(|(i, ..)| *i == id)
+            {
+                self.klik_v_paneli = true;
+                zmena |= self.vstup(Vstup::Povel(pv));
+            }
+        }
+        if zmena {
+            self.zmena = true;
+        }
+        Some(zmena)
     }
 
     /// Ovládanie priblíženia: oddialiť, percento, priblížiť | prispôsobiť (variant A návrhu).
@@ -3740,35 +3814,14 @@ impl Prehliadac {
         k.obdlznik(x, y, w, h, h / 2.0, t.plocha_vyssia);
         k.ram_dnu(x, y, w, h, h / 2.0, 1.0, t.okraj);
         let z = orchidea_vzhlad::kreslic::zakladna_v_strede(y, h, TEXT_REZ);
-        for (id, _, [px, py, pw, ph]) in self.prvky_priblizenia() {
-            let pod = self.pod_mysou == Some(id);
-            if pod && id != "prisposobit" {
-                k.obdlznik(px, py, pw, ph, ph / 2.0, t.prvok_pod_mysou);
-            }
-            match id {
-                "oddialit" => k.ikona(Ikona::Oddialit, px + 4.0, py + 4.0, 20.0, t.text),
-                "priblizit" => k.ikona(Ikona::Priblizit, px + 4.0, py + 4.0, 20.0, t.text),
-                _ => {
-                    let f = if pod { t.text } else { t.text_druhy };
-                    k.text_v_strede("Prispôsobiť", px, pw, z, TEXT_REZ, f);
-                }
-            }
-        }
         let pct = format!("{:.0} %", self.percenta(&s));
         let rez = orchidea_vzhlad::miery::TEXT_SILNY;
         let pw = k.sirka_cisel(&pct, rez);
         k.cisla(&pct, x + 32.0 + (62.0 - pw) / 2.0, z, rez, t.text);
         k.obdlznik(x + 128.0, y + 8.0, 1.0, 20.0, 0.0, t.okraj);
-        if let Some(id) = self.pod_mysou
-            && let Some((_, p, [px, _, pw, _])) =
-                self.prvky_priblizenia().into_iter().find(|(i, ..)| *i == id)
-        {
-            let (tip, klaves) = match p {
-                Povel::Oddialit => ("Oddialiť", "-"),
-                Povel::Priblizit => ("Priblížiť", "+"),
-                _ => ("Zmestiť do okna", "0"),
-            };
-            orchidea_vzhlad::prvky::bublina(k, t, px + pw / 2.0, y - 6.0, tip, Some(klaves));
+        // tlačidlá a ich bublinu kreslí Lupeň
+        if let Some(p) = self.plocha_priblizenia() {
+            p.kresli(k, t);
         }
     }
 
@@ -4723,6 +4776,34 @@ mod skusky_mierky {
             p.vstup(Vstup::Povel(Povel::Nastavenia));
             p.vstup(Vstup::Klik { x: 2.0, y: 300.0 });
             assert!(!p.karta_nastaveni(), "mierka {m}: kliknutie mimo");
+        }
+    }
+
+    /// V3 krok 2: ovládanie priblíženia na Lupeni – priblížiť a oddialiť pri stlačení, Prispôsobiť, pod myšou
+    /// zvýraznenie (iné zvýraznenia zhasnú), kreslenie v mierke 1 aj 2.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn priblizenie_na_lupeni() {
+        let koren = fotky("priblizenie_lupen");
+        for m in [1.0, 2.0] {
+            let mut p = prehliadac(&koren, ((1200.0 * m) as usize, (800.0 * m) as usize), m);
+            let percenta = |p: &Prehliadac| p.aktualna().map(|s| p.percenta(&s)).unwrap();
+            let povodne = percenta(&p);
+            let (x, y) = p.tlacidlo("priblizit").unwrap();
+            p.vstup(Vstup::Mys { x, y });
+            assert_eq!(p.stav_priblizenia.pod_mysou, Some("priblizit"), "mierka {m}");
+            assert!(p.vstup(Vstup::Klik { x, y }), "mierka {m}: priblížiť");
+            p.vstup(Vstup::Pusti { x, y });
+            cakaj(&mut p);
+            assert!(percenta(&p) > povodne, "mierka {m}: {} → {}", povodne, percenta(&p));
+            let _ = snimka(&mut p);
+            let (x, y) = p.tlacidlo("prisposobit").unwrap();
+            p.vstup(Vstup::Klik { x, y });
+            cakaj(&mut p);
+            assert!((percenta(&p) - povodne).abs() < 0.01, "mierka {m}: prispôsobiť");
+            // odchod myšou z ovládania zvýraznenie zruší
+            p.vstup(Vstup::Mys { x: 20.0, y: 200.0 });
+            assert_eq!(p.stav_priblizenia.pod_mysou, None, "mierka {m}");
         }
     }
 

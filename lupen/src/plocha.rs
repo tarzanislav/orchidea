@@ -374,7 +374,9 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             | Prvok::Hviezda { .. }
             | Prvok::Slovo { .. }
             | Prvok::Popis(_)
-            | Prvok::Pridat { .. } => self.rozmer_v_riadku(pismo, p),
+            | Prvok::Pridat { .. }
+            | Prvok::Okruhle { .. }
+            | Prvok::TichyText { .. } => self.rozmer_v_riadku(pismo, p),
             Prvok::Posuvnik { .. } => (w, VYSKA_POSUVNIKA),
             Prvok::Prepinac { .. } => (w, RIADOK_PREPINACA),
             Prvok::Pole { .. } => (w, POLE),
@@ -398,6 +400,8 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             Prvok::Slovo { text, .. } => (sirka(pismo, self.mierka, text, TEXT) + 18.0 + ODOBRAT, STITOK),
             Prvok::Popis(text) => (sirka(pismo, self.mierka, text, TEXT) + 8.0, STITOK),
             Prvok::Pridat { text, .. } => (sirka(pismo, self.mierka, text, TEXT) + 24.0, STITOK),
+            Prvok::Okruhle { .. } => (TLACIDLO_MALE, TLACIDLO_MALE),
+            Prvok::TichyText { text, .. } => (sirka(pismo, self.mierka, text, TEXT) + 16.0, TLACIDLO_MALE),
             _ => self.rozmer(pismo, p, SIRKA_V_RIADKU),
         }
     }
@@ -746,6 +750,8 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         };
         let na_odobrati = self.nad_odobratim(Some(i), x);
         self.nastav_pod_mysou(Some(i), na_odobrati);
+        // bublina sa počas stlačenia skryje – jej miesto sa prekreslí
+        self.zmena_bubliny();
         self.stlaceny = Some(i);
         self.zmen_zameranie(Some(i), false);
         self.zmena(i);
@@ -786,6 +792,8 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         }
         let novy = self.index_na(x, y);
         self.nastav_pod_mysou(novy, self.nad_odobratim(novy, x));
+        // po pustení sa bublina prvku pod myšou ukáže znova
+        self.zmena_bubliny();
         true
     }
 
@@ -793,9 +801,12 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
     fn aktivuj(&mut self, i: usize) -> Option<Akcia<I>> {
         let id = self.prvky[i].id;
         let a = match &mut self.prvky[i].prvok {
-            Prvok::Tlacidlo { .. } | Prvok::Odkaz { .. } | Prvok::Slovo { .. } | Prvok::Pridat { .. } => {
-                Akcia::Klik(id)
-            }
+            Prvok::Tlacidlo { .. }
+            | Prvok::Odkaz { .. }
+            | Prvok::Slovo { .. }
+            | Prvok::Pridat { .. }
+            | Prvok::Okruhle { .. }
+            | Prvok::TichyText { .. } => Akcia::Klik(id),
             Prvok::Prepinac { zapnute: v, .. } | Prvok::Stitok { vybrany: v, .. } => {
                 *v = !*v;
                 Akcia::Prepnute(id, *v)
@@ -1097,6 +1108,32 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                 // dlhý text (kľúčové slovo) sa skráti, aby nevyšiel z poľa
                 let text = k.pismo.skrat(text, pw - 30.0, TEXT.velkost, TEXT.hrubka);
                 prvky::pole(k, t, stav, r.x + r.w - pw, r.y, pw, &text, jednotka);
+            }
+            Prvok::Okruhle { ikona, .. } => {
+                let vypln = match stav {
+                    Stav::PodMysou => Some(t.prvok_pod_mysou),
+                    Stav::Stlaceny => Some(t.prvok_stlaceny),
+                    _ => None,
+                };
+                if let Some(f) = vypln {
+                    k.obdlznik(r.x, r.y, r.w, r.h, r.h.min(r.w) / 2.0, f);
+                }
+                let f = if vyp { t.text_vypnuty } else { t.text };
+                k.ikona(*ikona, r.x + (r.w - 20.0) / 2.0, r.y + (r.h - 20.0) / 2.0, 20.0, f);
+                if stav == Stav::Zamerany {
+                    prvky::zameranie(k, t, r.x, r.y, r.w, r.h, r.h.min(r.w) / 2.0);
+                }
+            }
+            Prvok::TichyText { text, .. } => {
+                let f = match stav {
+                    Stav::Vypnuty => t.text_vypnuty,
+                    Stav::PodMysou | Stav::Stlaceny => t.text,
+                    _ => t.text_druhy,
+                };
+                k.text_v_strede(text, r.x, r.w, zakladna_v_strede(r.y, r.h, TEXT), TEXT, f);
+                if stav == Stav::Zamerany {
+                    prvky::zameranie(k, t, r.x, r.y, r.w, r.h, r.h / 2.0);
+                }
             }
             Prvok::Pridat { text, .. } => {
                 let vypln = match stav {

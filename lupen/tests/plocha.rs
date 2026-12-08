@@ -632,3 +632,88 @@ fn slovo_s_odobratim() {
     let (x, y) = stred(&p, P::Pridaj);
     assert_eq!(klik(&mut p, x, y), vec![Akcia::Klik(P::Pridaj)]);
 }
+
+/// Okrúhle tlačidlo a tichá akcia textom (ovládanie priblíženia): kliknutie, bublina s klávesom, oblasti zmien bod po
+/// bode ako celé kreslenie, kontrast vo všetkých témach.
+#[test]
+fn okruhle_tlacidlo_a_tichy_text() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Z {
+        Menej,
+        Viac,
+        Prisposobit,
+    }
+    let pismo = Pismo::stonka();
+    let zloz = |m: f32| {
+        let mut p: Plocha<Z> = Plocha::nova(Obdlznik::novy(0.0, 0.0, 260.0, 100.0), Pozadie::PlochaVyssia, m);
+        let ok = |ikona, tip: &str, kl: &str| Prvok::Okruhle {
+            ikona,
+            tip: Some(tip.into()),
+            klaves: Some(kl.into()),
+        };
+        p.pridaj_na(
+            &pismo,
+            Z::Menej,
+            ok(Ikona::Oddialit, "Oddialiť", "-"),
+            Obdlznik::novy(20.0, 60.0, 28.0, 28.0),
+        );
+        p.pridaj_na(
+            &pismo,
+            Z::Viac,
+            ok(Ikona::Priblizit, "Priblížiť", "+"),
+            Obdlznik::novy(110.0, 60.0, 28.0, 28.0),
+        );
+        let t = Prvok::TichyText {
+            text: "Prispôsobiť".into(),
+            tip: Some("Zmestiť do okna".into()),
+            klaves: Some("0".into()),
+        };
+        p.pridaj_na(&pismo, Z::Prisposobit, t, Obdlznik::novy(150.0, 60.0, 99.0, 28.0));
+        p
+    };
+    let mut p = zloz(1.0);
+    for (id, x) in [(Z::Menej, 34.0), (Z::Viac, 124.0), (Z::Prisposobit, 200.0)] {
+        p.spracuj(Vstup::Pohyb { x, y: 74.0 });
+        p.spracuj(Vstup::Stlac { x, y: 74.0, tlacidlo: TlacidloMysi::Lave });
+        assert_eq!(
+            p.spracuj(Vstup::Pusti { x, y: 74.0, tlacidlo: TlacidloMysi::Lave }).akcie,
+            vec![Akcia::Klik(id)]
+        );
+    }
+    for m in [1.0, 2.0] {
+        for t in TEMY {
+            let mut p = zloz(m);
+            let h = p.hranice();
+            let mut postupne = Kreslic::novy(h.w, h.h, m, 0);
+            p.kresli(&mut postupne, t);
+            p.zmeny();
+            for v in [
+                Vstup::Pohyb { x: 34.0, y: 74.0 },
+                Vstup::Pohyb { x: 200.0, y: 74.0 },
+                Vstup::Stlac { x: 200.0, y: 74.0, tlacidlo: TlacidloMysi::Lave },
+                Vstup::Pusti { x: 124.0, y: 74.0, tlacidlo: TlacidloMysi::Lave },
+                Vstup::Opustila,
+            ] {
+                p.spracuj(v);
+                for o in p.zmeny() {
+                    p.kresli_oblast(&mut postupne, t, o);
+                }
+                merat_kontrast(true);
+                let mut cele = Kreslic::novy(h.w, h.h, m, 0);
+                merat_kontrast(false);
+                p.kresli(&mut cele, t);
+                assert_eq!(postupne.p.body, cele.p.body, "mierka {m}, téma {}, {v:?}", t.meno);
+                for z in cele.merania.unwrap() {
+                    let min = orchidea_vzhlad::kontrast::pozadovany_kontrast(t, &z, false);
+                    assert!(
+                        min.is_none_or(|min| z.najmensi + 1e-9 >= min),
+                        "{} „{}“ {:.2}",
+                        t.meno,
+                        z.co,
+                        z.najmensi
+                    );
+                }
+            }
+        }
+    }
+}

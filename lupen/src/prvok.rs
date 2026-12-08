@@ -59,6 +59,10 @@ pub enum Prvok {
     Popis(String),
     /// Pridanie do zoznamu štítkov („+ pridať“) – štítok s obrysom a textom v druhej farbe; kliknutie = `Klik`.
     Pridat { text: String, tip: Option<String> },
+    /// Okrúhle tlačidlo s ikonou 20 bodov (v pilulke ovládania, napr. priblíženie): kruh len pod myšou.
+    Okruhle { ikona: orchidea_vzhlad::Ikona, tip: Option<String>, klaves: Option<String> },
+    /// Tichá akcia textom (Prispôsobiť): text v druhej farbe v strede obdĺžnika, pod myšou v plnej farbe textu.
+    TichyText { text: String, tip: Option<String>, klaves: Option<String> },
 }
 
 impl Prvok {
@@ -113,9 +117,10 @@ impl Prvok {
     /// Bublina prvku: popis a kláves.
     pub fn tip(&self) -> Option<(&str, Option<&str>)> {
         match self {
-            Prvok::Tlacidlo { tip: Some(t), klaves, .. } | Prvok::Posuvnik { tip: Some(t), klaves, .. } => {
-                Some((t.as_str(), klaves.as_deref()))
-            }
+            Prvok::Tlacidlo { tip: Some(t), klaves, .. }
+            | Prvok::Posuvnik { tip: Some(t), klaves, .. }
+            | Prvok::Okruhle { tip: Some(t), klaves, .. }
+            | Prvok::TichyText { tip: Some(t), klaves, .. } => Some((t.as_str(), klaves.as_deref())),
             Prvok::Odkaz { tip: Some(t), .. }
             | Prvok::Stitok { tip: Some(t), .. }
             | Prvok::Hviezda { tip: Some(t), .. }
