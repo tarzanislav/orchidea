@@ -1195,6 +1195,8 @@ fn slucka<O: ObrazovkaSw>(
                 p.meranie_zvuku(m);
                 posledne_meranie = Instant::now();
             }
+            // H111: zvuk hladuje / znova ide – riadok denníka pri prechode (ako pri hardvérovom dekodéri)
+            crate::prehravac::hlas_hladu(p, v);
         }
         // 5. chladný systém a nestíhanie: teplota raz za sekundu, okno vynechaných 2 s
         if meranie_teploty.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
