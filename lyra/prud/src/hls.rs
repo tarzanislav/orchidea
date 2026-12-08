@@ -29,11 +29,13 @@
 //! - **H75 – živý prúd nikdy neskončí sám** ([`VolbyHls::zivy_bez_konca`]): zoznam bez `EXT-X-ENDLIST` (IPTV)
 //!   po chybe siete alebo servera neskončí – skúša znova donekonečna s odstupom 0,5 s, 1 s, 2 s, 4 s a potom stále
 //!   4 s (čítačka dostáva „čakám na údaje“; H104: vlákno medzi pokusmi spí na budík `vlakno::budik`). Pri každom
-//!   pokuse sa najprv znova stiahne mediálny zoznam; ak segment z okna vypadol (404/410 alebo číslo pod `EXT-X-MEDIA-SEQUENCE`), skočí sa na
-//!   živý okraj (RFC 8216 §6.3.3 – segment aspoň tri cieľové trvania od konca) ako nespojitosťou – čítačka
-//!   nadviaže časovú os. Koniec len zvonka (Stop, prepnutie stanice = zahodenie kontajnera). Každý pokus sa
-//!   ohlási ([`VolbyHls::hlasenie_obnovy`], riadok `FILM_OBNOVA`). Zoznam s `EXT-X-ENDLIST` (VOD, S3) má limit
-//!   ako doteraz.
+//!   pokuse sa najprv znova stiahne mediálny zoznam; ak segment z okna vypadol (404/410 alebo číslo pod
+//!   `EXT-X-MEDIA-SEQUENCE`), skočí sa na živý okraj (RFC 8216 §6.3.3 – segment aspoň tri cieľové trvania od
+//!   konca) ako nespojitosťou – čítačka nadviaže časovú os. Koniec len zvonka (Stop, prepnutie stanice =
+//!   zahodenie kontajnera). Každý pokus sa ohlási ([`VolbyHls::hlasenie_obnovy`], riadok `FILM_OBNOVA`; H104:
+//!   prehrávač ich riedi – [`RiedenieObnovy`]). Zoznam s `EXT-X-ENDLIST` (VOD, S3) má limit ako doteraz.
+//! - **H104 – chladne:** po Stop sa už neopakuje ani nečaká (opakovanie klienta, prerušené telo, čakanie na
+//!   zoznam); na živom okraji vlákno spí do ďalšieho načítania zoznamu (budík), nie po 20 ms.
 //!
 //! - **H75 – zvuk v samostatnom vydaní** (`EXT-X-MEDIA:TYPE=AUDIO` s `URI`, RFC 8216 §4.3.4.1, príklad §8.6):
 //!   variant so skupinou zvuku (`AUDIO="…"`), ktorej vybraté vydanie má vlastný mediálny zoznam, sa otvorí
@@ -163,6 +165,39 @@ impl Obnova {
 /// H75: volanie pri každom pokuse o obnovu (z vlákna sťahovania).
 pub type HlasenieObnovy = Arc<dyn Fn(&Obnova) + Send + Sync>;
 
+/// **H104:** po pokuse č. 10 najviac jeden riadok `FILM_OBNOVA` za tento čas.
+pub const RIEDENIE_OBNOVY: Duration = Duration::from_secs(60);
+
+/// **H104 – riedenie riadkov `FILM_OBNOVA`** (chladná krabička, menej riadkov denníka): trvalý výpadok skúša každé
+/// 4 s donekonečna – do záznamu ide 1., 2., 5. a 10. pokus, potom najviac raz za [`RIEDENIE_OBNOVY`] (~64 riadkov
+/// za hodinu namiesto ~900). Nový výpadok (počítadlo pokusov od 1) začína odznova. Číslo pokusu v riadku ukazuje,
+/// koľko ich medzitým bolo. Pokusy samé (a počítadlo siete `FILM_SIET`) sa nemenia.
+#[derive(Debug, Default)]
+pub struct RiedenieObnovy {
+    posledny: std::sync::Mutex<Option<Instant>>,
+}
+
+impl RiedenieObnovy {
+    /// Zapísať tento pokus do záznamu?
+    pub fn zapisat(&self, o: &Obnova) -> bool {
+        self.zapisat_v(o, Instant::now())
+    }
+
+    /// Ako [`RiedenieObnovy::zapisat`] v čase `teraz` (skúšky).
+    pub fn zapisat_v(&self, o: &Obnova, teraz: Instant) -> bool {
+        let mut p = self.posledny.lock().unwrap_or_else(|e| e.into_inner());
+        let zapisat = match o.pokus {
+            1 | 2 | 5 | 10 => true,
+            0..10 => false,
+            _ => p.is_none_or(|t| teraz.saturating_duration_since(t) >= RIEDENIE_OBNOVY),
+        };
+        if zapisat {
+            *p = Some(teraz);
+        }
+        zapisat
+    }
+}
+
 impl std::fmt::Debug for VolbyHls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -236,12 +271,15 @@ impl Opakovanie {
         (1..=self.pokusov).contains(&n).then(|| self.prvy * (1 << (n - 1).min(3)))
     }
 
-    /// Opakovanie č. `n`: do počítadla siete a chladne počkať.
+    /// Opakovanie č. `n`: do počítadla siete a chladne počkať. H104: vo vlákne „lyra-prud“ po Stop alebo
+    /// prepnutí stanice (`vlakno::zastavene`) už nie – `false` (chyba hneď, nič sa nesťahuje súbežne s novou stanicou).
     fn pockaj(&self, n: u32) -> bool {
         let Some(d) = self.odstup(n) else { return false };
+        if crate::vlakno::zastavene() {
+            return false;
+        }
         orchidea_siet::odolnost::zapocitaj_opakovanie();
-        std::thread::sleep(d);
-        true
+        crate::vlakno::spi(d)
     }
 }
 
@@ -940,10 +978,9 @@ impl KontajnerHls {
         // rastúci zoznam ešte bez segmentov: počkať, kým server prvý vygeneruje
         let do_kedy = Instant::now() + volby.cakanie_na_segment;
         while zoznam.segmenty.is_empty() && !zoznam.koniec {
-            if Instant::now() >= do_kedy {
+            if Instant::now() >= do_kedy || !crate::vlakno::spi(Duration::from_millis(500)) {
                 return Err(Chyba::VstupVystup("HLS: zoznam je stále prázdny".into()));
             }
-            std::thread::sleep(Duration::from_millis(500));
             match nacitaj_zoznam(&*st, &adresa, Opakovanie::z(&volby))? {
                 Hls::Medialny(m) => zoznam = m,
                 Hls::Hlavny(_) => return Err(Chyba::PoskodeneData("HLS: zoznam sa zmenil na hlavný".into())),
@@ -1281,7 +1318,11 @@ impl KontajnerHls {
                     self.volby.okno
                 )));
             }
-            // rastúci zoznam bez nových segmentov – vlákno sa spýta znova o chvíľu
+            // rastúci zoznam bez nových segmentov – vlákno sa spýta znova o chvíľu; H104: až v čase ďalšieho
+            // načítania zoznamu (RFC 8216 §6.3.4), nie každých 20 ms
+            if let Some(t) = self.dalsie_nacitanie {
+                crate::vlakno::budik(t);
+            }
             self.caka = true;
             return Ok(None);
         }
@@ -1563,8 +1604,10 @@ impl KontajnerHls {
                         "HLS: server nevygeneroval segment pre cieľ posunu".into(),
                     ));
                 }
-                if !self.obnov_zoznam(true)? {
-                    std::thread::sleep(Duration::from_secs(self.zoznam.cielove_trvanie_s.max(1)) / 2);
+                if !self.obnov_zoznam(true)?
+                    && !crate::vlakno::spi(Duration::from_secs(self.zoznam.cielove_trvanie_s.max(1)) / 2)
+                {
+                    return Err(Chyba::VstupVystup("HLS: posun prerušený (Stop)".into()));
                 }
             }
         }

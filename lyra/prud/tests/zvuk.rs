@@ -398,9 +398,12 @@ mod tcp {
 
     use lyra_prud::KlientHttp;
 
-    /// Server HTTP/1.1 (každá odpoveď `Connection: close`): súbory podľa cesty, zvukové segmenty cs od `od` →
-    /// 503. Vráti port a cesty požiadaviek.
-    pub fn server_tcp(subory: HashMap<String, Vec<u8>>, od: u64) -> (u16, Arc<Mutex<Vec<String>>>) {
+    /// Server HTTP/1.1 (každá odpoveď `Connection: close`): súbory podľa cesty, cesty so `zlyha` → 503. Vráti port
+    /// a cesty požiadaviek.
+    pub fn server_tcp(
+        subory: HashMap<String, Vec<u8>>,
+        zlyha: fn(&str) -> bool,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let cesty = Arc::new(Mutex::new(Vec::new()));
@@ -408,13 +411,18 @@ mod tcp {
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
                 let (d, c) = (subory.clone(), c.clone());
-                std::thread::spawn(move || obsluz(s, &d, &c, od));
+                std::thread::spawn(move || obsluz(s, &d, &c, zlyha));
             }
         });
         (port, cesty)
     }
 
-    fn obsluz(mut s: TcpStream, subory: &HashMap<String, Vec<u8>>, cesty: &Mutex<Vec<String>>, od: u64) {
+    fn obsluz(
+        mut s: TcpStream,
+        subory: &HashMap<String, Vec<u8>>,
+        cesty: &Mutex<Vec<String>>,
+        zlyha: fn(&str) -> bool,
+    ) {
         let mut r = BufReader::new(s.try_clone().unwrap());
         let mut prvy = String::new();
         loop {
@@ -432,7 +440,7 @@ mod tcp {
         let cesta = prvy.split(' ').nth(1).unwrap_or("/").to_string();
         cesty.lock().unwrap().push(cesta.clone());
         let odpoved = match subory.get(&cesta) {
-            _ if segment_cs(&cesta).is_some_and(|k| k >= od) => {
+            _ if zlyha(&cesta) => {
                 b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
             }
             Some(d) => {
@@ -460,7 +468,7 @@ mod tcp {
             .into_iter()
             .map(|(a, d)| (a.trim_start_matches("http://iptv.test").to_string(), d))
             .collect();
-        let (port, cesty) = server_tcp(subory, 1);
+        let (port, cesty) = server_tcp(subory, |c| segment_cs(c).is_some_and(|k| k >= 1));
         let mut klient = KlientHttp::novy(None);
         klient.prvy_odstup = Duration::from_millis(300);
         let a = format!("http://127.0.0.1:{port}/kanal/hlavny.m3u8");
@@ -476,6 +484,47 @@ mod tcp {
         // skúša znova o 0,5 s, potom o 1 s
         let n = cesty.lock().unwrap().iter().filter(|c| segment_cs(c) == Some(1)).count();
         assert!((1..=2).contains(&n), "zvukový segment 1: {n} požiadaviek");
+    }
+
+    /// H103 nález 8: Stop (zahodenie kontajnera vo vlákne) počas opakovaní klienta HTTP – vlákno už nič nesťahuje
+    /// (predtým dobehlo opakovania 0,5 + 1 + 2 + 4 s a ďalšie pokusy súbežne s novou stanicou).
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+    fn h104_stop_pocas_opakovani_klienta() {
+        use lyra_prud::{Otvaranie, VolbyVlakna};
+        let subory: HashMap<String, Vec<u8>> = Arc::into_inner(server())
+            .map(zivy)
+            .unwrap()
+            .subory
+            .into_iter()
+            .map(|(a, d)| (a.trim_start_matches("http://iptv.test").to_string(), d))
+            .collect();
+        // obraz bez samostatného zvuku: segment 1 server trvalo nemá (503)
+        let (port, cesty) = server_tcp(subory, |c| c.ends_with("/obraz/o1.ts"));
+        let mut klient = KlientHttp::novy(None);
+        klient.prvy_odstup = Duration::from_millis(300);
+        let a = format!("http://127.0.0.1:{port}/kanal/obraz/index.m3u8");
+        let k =
+            Otvaranie::spusti(
+                move || {
+                    Ok(Box::new(hls::otvor(Arc::new(klient), &a, VolbyHls::default())?) as Box<dyn Kontajner>)
+                },
+                VolbyVlakna::default(),
+            )
+            .unwrap()
+            .cakaj(Duration::from_secs(10))
+            .unwrap();
+        let o1 = || cesty.lock().unwrap().iter().filter(|c| c.ends_with("/obraz/o1.ts")).count();
+        // klient opakuje (0,3 s, 0,6 s, 1,2 s, 2,4 s): po druhej požiadavke je v opakovaniach
+        let zaciatok = Instant::now();
+        while o1() < 2 {
+            assert!(zaciatok.elapsed() < Duration::from_secs(10), "segment 1 sa nesťahuje");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(k);
+        let po_stope = o1();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(o1(), po_stope, "po Stop ďalšie opakovanie (predtým o 0,6 s a 1,2 s)");
     }
 }
 

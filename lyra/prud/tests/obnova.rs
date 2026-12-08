@@ -301,3 +301,99 @@ fn hlasenie_len_pocty() {
     let o = Obnova { pokus: 3, cakanie_ms: 4000, skok_na_okraj: true };
     assert_eq!(o.riadok(), "FILM_OBNOVA pokus=3 cakanie_ms=4000 skok_na_okraj=ano");
 }
+
+/// H103 nález 8: riadky `FILM_OBNOVA` pri trvalom výpadku – 1., 2., 5., 10. pokus, potom raz za minútu (predtým
+/// každý pokus, každé 4 s: ~900 riadkov za hodinu).
+#[test]
+fn h104_riedenie_riadkov_obnovy() {
+    let r = lyra_prud::RiedenieObnovy::default();
+    let t0 = Instant::now();
+    // odstupy 0,5 s, 1 s, 2 s, 4 s a potom stále 4 s – jedna hodina
+    let mut t = Duration::ZERO;
+    let mut zapisane = Vec::new();
+    for pokus in 1u32.. {
+        t += Duration::from_millis(500) * (1 << (pokus - 1).min(3));
+        if t > Duration::from_secs(3600) {
+            break;
+        }
+        let o = Obnova { pokus, cakanie_ms: 4000, skok_na_okraj: false };
+        if r.zapisat_v(&o, t0 + t) {
+            zapisane.push(pokus);
+        }
+    }
+    assert_eq!(zapisane[..7], [1, 2, 5, 10, 25, 40, 55], "potom každých 15 pokusov (60 s)");
+    assert!(zapisane.len() <= 64, "{} riadkov za hodinu", zapisane.len());
+    // nový výpadok začína odznova
+    let o = Obnova { pokus: 1, cakanie_ms: 500, skok_na_okraj: false };
+    assert!(r.zapisat_v(&o, t0 + t));
+    let o = Obnova { pokus: 3, cakanie_ms: 2000, skok_na_okraj: false };
+    assert!(!r.zapisat_v(&o, t0 + t + Duration::from_secs(120)), "3. pokus nie");
+}
+
+/// Kontajner, ktorý počíta volania `dalsi_paket` (budenie vlákna).
+#[derive(Debug)]
+struct Pocitadlo(Box<dyn Kontajner>, Arc<std::sync::atomic::AtomicUsize>);
+
+impl Kontajner for Pocitadlo {
+    fn format(&self) -> orchidea_media::kontajner::FormatKontajnera {
+        self.0.format()
+    }
+    fn stopy(&self) -> &[orchidea_media::Stopa] {
+        self.0.stopy()
+    }
+    fn trvanie_ns(&self) -> Option<i64> {
+        self.0.trvanie_ns()
+    }
+    fn zaciatok_ns(&self) -> Option<i64> {
+        self.0.zaciatok_ns()
+    }
+    fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.dalsi_paket()
+    }
+    fn caka_na_udaje(&self) -> bool {
+        self.0.caka_na_udaje()
+    }
+    fn posun(&mut self, ciel_ns: i64, sposob: orchidea_media::kontajner::Posun) -> Vysledok<i64> {
+        self.0.posun(ciel_ns, sposob)
+    }
+}
+
+/// H103 nález 8: živý HLS na okraji – vlákno spí do ďalšieho načítania zoznamu (cieľové trvanie 1 s: bez zmeny
+/// o 0,5 s), nie po 20 ms (predtým ~50 zobudení za sekundu); po výpadku do času pokusu obnovy.
+#[test]
+#[cfg_attr(target_os = "wasi", ignore = "WASI nemá vlákna")]
+fn h104_zivy_okraj_vlakno_spi_do_nacitania() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for vypadok in [false, true] {
+        let s = Stanica::nova(0, SEGMENTOV, false);
+        if vypadok {
+            // po segmente 5 trvalý výpadok: obnova 2, 4, 8, 16 … ms → tu 50 ms ≙ odstup 4 s
+            s.stav.lock().unwrap().spustac = Some(("seg_00006.m4s".into(), usize::MAX, None));
+        }
+        let volby = VolbyHls { prvy_odstup: Duration::from_millis(50), ..VolbyHls::default() };
+        let st: Arc<dyn Stahovac> = s.clone();
+        let a = format!("{ZAKLAD}index.m3u8");
+        let volani = Arc::new(AtomicUsize::new(0));
+        let v = volani.clone();
+        let mut k = Otvaranie::spusti(
+            move || Ok(Box::new(Pocitadlo(Box::new(hls::otvor(st, &a, volby)?), v)) as Box<dyn Kontajner>),
+            VolbyVlakna::default(),
+        )
+        .unwrap()
+        .cakaj(Duration::from_secs(10))
+        .unwrap();
+        // segment 5 (a pri živom okraji aj 6, 7) celý, potom okraj alebo výpadok
+        let n = if vypadok { 25 } else { 74 };
+        let p = citaj(&mut k, n);
+        assert_eq!(p.len(), n);
+        std::thread::sleep(Duration::from_millis(300));
+        let od = volani.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(1500));
+        let za = volani.load(Ordering::Relaxed) - od;
+        // okraj: načítanie zoznamu každých 0,5 s (≈ 3 kolá); výpadok: pokus každých 400 ms (≈ 4 kolá) –
+        // predtým po 20 ms ≈ 75 kôl
+        assert!(za <= 12, "výpadok {vypadok}: {za} zobudení vlákna za 1,5 s");
+        assert!(za >= 1, "výpadok {vypadok}: vlákno sa vôbec nezobudilo");
+    }
+}

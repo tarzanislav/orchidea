@@ -17,9 +17,9 @@
 //!   a pakety nového zvuku sa do fronty **vkladajú podľa času** medzi pakety obrazu, kým nedobehnú koniec fronty.
 //! - **H104 – budík a zastavenie** (chladná krabička): kontajner, ktorý v tomto vlákne čaká na sieť (HLS na živom
 //!   okraji čaká na ďalšie načítanie zoznamu, obnova po výpadku na ďalší pokus), ohlási čas, kedy má zmysel skúsiť
-//!   znova ([`budik`]) – vlákno dovtedy spí (najviac [`NAJDLHSI_BUDIK`]; príkaz, zastavenie a žiadosť o iný zvuk
+//!   znova (`budik`) – vlákno dovtedy spí (najviac [`NAJDLHSI_BUDIK`]; príkaz, zastavenie a žiadosť o iný zvuk
 //!   ho zobudia skôr). Bez budíka ako doteraz o 20 ms. Sťahovanie v tomto vlákne sa medzi opakovaniami pýta
-//!   [`zastavene`] – po Stop alebo prepnutí stanice už nič nesťahuje súbežne s novou stanicou.
+//!   `zastavene` – po Stop alebo prepnutí stanice už nič nesťahuje súbežne s novou stanicou.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
