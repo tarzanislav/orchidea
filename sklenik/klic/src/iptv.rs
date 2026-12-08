@@ -2265,6 +2265,17 @@ pub enum ObrazovkaIptv {
 /// H57-3: tieň podložiek ľavého menu za jeho šírkou (body; C 1235af3 – `LaveMenu::oblast` pri názvoch).
 const TIEN_MENU: f32 = 40.0;
 
+/// **H96 – menu bez OK** (vlastník 7. 12. 21:01, C 745fcec): pokoj Živej TV (`ZivaTv::potrebny_pokoj`) okrem Hľadať
+/// (klávesnica by vzala klávesy – C) a Filmov a Seriálov: knižnica VOD je celá obrazovka bez ľavého menu – zameranie
+/// by v menu neostalo a ďalšia ▼ by išla do knižnice; VOD len cez OK.
+fn pokoj_zivej(z: &orchidea_tv::iptv::ZivaTv) -> Option<u32> {
+    use orchidea_tv::iptv::CastIptv as C;
+    if matches!(z.menu().zamerana(), Some(C::Hladat | C::Filmy | C::Serialy)) {
+        return None;
+    }
+    z.potrebny_pokoj()
+}
+
 /// Čo má hostiteľ urobiť po kroku relácie.
 #[derive(Debug)]
 pub enum KrokIptv {
@@ -2768,12 +2779,21 @@ impl RelaciaIptv {
                 {
                     return self.cislica(c, std::time::Instant::now());
                 }
+                // H96 (menu bez OK): ▶ pred uplynutím pokoja – najprv náhľad zameranej časti, potom do obsahu
+                let nahlad = k == orchidea_tv::Kluc::Vpravo
+                    && pokoj_zivej(z).is_some()
+                    && z.udalost(UdalostStanic::Pokoj).prekresli.is_some();
                 // H57-4: ▲/▼ v zameranom menu mení len menu (výber položky OK, ◀/▶ a ostatné kreslia celé)
                 let menu_pred = z.menu().v_menu();
                 let len_menu = menu_pred && matches!(k, orchidea_tv::Kluc::Hore | orchidea_tv::Kluc::Dole);
                 let o = z.udalost(UdalostStanic::Kluc(k));
+                if nahlad {
+                    v.krok = KrokIptv::Kresli;
+                }
                 if let Some(p) = o.prekresli {
-                    v.krok = if len_menu && o.prikaz.is_none() && z.menu().v_menu() {
+                    v.krok = if nahlad {
+                        KrokIptv::Kresli
+                    } else if len_menu && o.prikaz.is_none() && z.menu().v_menu() {
                         KrokIptv::KresliMenu
                     } else if o.prikaz.is_none() && !menu_pred && !z.menu().v_menu() {
                         // H57-3: pohyb v mriežke a kategóriách – len zmenená oblasť (menu zamerané alebo zameranie
@@ -3006,6 +3026,39 @@ impl RelaciaIptv {
             }
             _ => VysledokIptv::nic(),
         }
+    }
+
+    /// **H96 – menu bez OK:** `Some(ms)` – hostiteľ po `ms` bez ďalšieho klávesu zavolá [`RelaciaIptv::pokoj`]
+    /// (Živá TV, [`pokoj_zivej`]).
+    pub fn potrebny_pokoj(&self) -> Option<u32> {
+        match &self.obrazovka {
+            ObrazovkaIptv::Stanice(z) => pokoj_zivej(z),
+            _ => None,
+        }
+    }
+
+    /// **H96 – menu bez OK:** pokoj po pohybe v ľavom menu Živej TV – kategória (Obľúbené, História, Živá TV) sa ukáže
+    /// hneď zo staníc v pamäti, zameranie ostáva v menu; program a logá novej kategórie cez službu (len viditeľné).
+    pub fn pokoj(&mut self) -> VysledokIptv {
+        let mut v = VysledokIptv::nic();
+        if self.potrebny_pokoj().is_none() {
+            return v;
+        }
+        let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka else { return v };
+        let cast = z.menu().zamerana();
+        let o = z.udalost(orchidea_tv::iptv::UdalostStanic::Pokoj);
+        v.zaznam.push(format!("IPTV: náhľad menu – {}", cast.map_or("?".into(), |c| format!("{c:?}"))));
+        if o.prekresli.is_some() {
+            self.navrat = None;
+            self.pas_menu = None;
+            v.krok = KrokIptv::Kresli;
+        }
+        // Filmy a Seriály (VOD) pokoj nemajú (`pokoj_zivej`) – príkaz by sem neprišiel
+        if let Some(p) = o.prikaz {
+            v.zaznam.push(format!("IPTV: náhľad menu – príkaz {p:?} sa nevykoná"));
+        }
+        self.ziadosti(&mut v);
+        v
     }
 
     fn vyber_cislo(&mut self, n: u32) -> VysledokIptv {
@@ -3748,6 +3801,70 @@ mod testy {
             // ▶ späť do obsahu – celé kreslenie, pás sa zahodí
             assert!(matches!(r.kluc(Kluc::Vpravo).krok, KrokIptv::Kresli));
             assert!(r.kresli(&v).is_some() && r.kresli_menu(&v).is_none() && r.pas_menu.is_none());
+        }
+    }
+
+    /// H96 (vlastník 7. 12. 21:01, C 745fcec): menu bez OK v Živej TV – po pokoji (hostiteľ: `potrebny_pokoj` →
+    /// `pokoj`) sa kategória (História, Obľúbené) ukáže zo staníc v pamäti a zameranie ostáva v menu; ▶ pred
+    /// pokojom najprv náhľad, potom do obsahu; Hľadať, Filmy a Seriály (VOD bez ľavého menu) a Zdroje bez náhľadu.
+    #[test]
+    fn h96_menu_bez_ok_v_zivej_tv() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::iptv::{CastIptv as C, KategoriaStanic as K};
+        use orchidea_tv::lave_menu::POKOJ_MENU_MS;
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        r.minuta(1_800_000_000, 3600);
+        r.sprava(SpravaIptv::Stanice(Box::new(UdajeStanic {
+            oblubene: vec![1, 3],
+            historia: vec![2, 5],
+            ..udaje(12)
+        })));
+        let ziva_tv = |r: &RelaciaIptv| match &r.obrazovka {
+            ObrazovkaIptv::Stanice(z) => (z.menu().zamerana(), z.menu().v_menu(), z.aktivna_kategoria()),
+            _ => panic!("Živá TV"),
+        };
+        assert_eq!(r.potrebny_pokoj(), None, "zameranie v obsahu");
+        while !ziva_tv(&r).1 {
+            r.kluc(Kluc::Vlavo);
+        }
+        assert_eq!(r.potrebny_pokoj(), None, "zameraná otvorená časť");
+        while ziva_tv(&r).0 != Some(C::Historia) {
+            r.kluc(Kluc::Hore);
+        }
+        assert_eq!(r.potrebny_pokoj(), Some(POKOJ_MENU_MS));
+        let v = r.pokoj();
+        assert!(matches!(v.krok, KrokIptv::Kresli), "{:?}", v.krok);
+        assert!(v.zaznam.iter().any(|z| z == "IPTV: náhľad menu – Historia"), "{:?}", v.zaznam);
+        assert_eq!(
+            ziva_tv(&r),
+            (Some(C::Historia), true, K::Historia),
+            "kategória ukázaná, zameranie v menu"
+        );
+        assert_eq!(r.potrebny_pokoj(), None, "raz po pohybe");
+        assert!(matches!(r.pokoj().krok, KrokIptv::Nic));
+        // ▶ pred uplynutím pokoja: najprv Obľúbené, potom do obsahu
+        r.kluc(Kluc::Hore);
+        assert_eq!(ziva_tv(&r).2, K::Historia, "pohyb bez pokoja kategóriu nemení");
+        assert!(matches!(r.kluc(Kluc::Vpravo).krok, KrokIptv::Kresli));
+        let (_, v_menu, k) = ziva_tv(&r);
+        assert!(!v_menu && k == K::Oblubene, "{k:?}");
+        assert_eq!(r.potrebny_pokoj(), None);
+        // Hľadať, Filmy, Seriály a Zdroje (dolná skupina) bez náhľadu
+        while !ziva_tv(&r).1 {
+            r.kluc(Kluc::Vlavo);
+        }
+        while ziva_tv(&r).0 != Some(C::Hladat) {
+            r.kluc(Kluc::Hore);
+        }
+        assert_eq!(r.potrebny_pokoj(), None, "Hľadať");
+        for _ in 0..8 {
+            r.kluc(Kluc::Dole);
+            let (c, ..) = ziva_tv(&r);
+            let ma = r.potrebny_pokoj().is_some();
+            assert_eq!(ma, matches!(c, Some(C::Oblubene | C::Historia)), "{c:?}");
+            if c == Some(C::Filmy) {
+                assert!(matches!(r.pokoj().krok, KrokIptv::Nic) && ziva_tv(&r).1, "VOD len cez OK");
+            }
         }
     }
 

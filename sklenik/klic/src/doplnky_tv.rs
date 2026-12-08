@@ -1321,6 +1321,9 @@ pub struct RelaciaDoplnkov {
     /// H53: obsah pod pásom menu (podklad) a plátno pásu – len kým je menu zamerané; H57: aj podložky menu
     /// (`crate::pas_menu`, spoločné s S3)
     podklad: Option<PasMenu>,
+    /// H96: Domov (všetky katalógy) ukázal náhľad menu a zameranie je ešte v menu – OK naň ide do obsahu, nie na
+    /// Domov KLÍČA
+    nahlad_domova: bool,
 }
 
 impl RelaciaDoplnkov {
@@ -1351,6 +1354,7 @@ impl RelaciaDoplnkov {
             mapa: Vec::new(),
             strany: HashMap::new(),
             podklad: None,
+            nahlad_domova: false,
         };
         (r, vec![PrikazVlakna::Nacitaj])
     }
@@ -1661,6 +1665,13 @@ impl RelaciaDoplnkov {
     /// H53: kláves v zameranom ľavom menu – ▲ ▼ (skok na písmeno, strana) len menu; OK otvorí časť; ▶ a Späť
     /// späť do obsahu; prepínač ikony / názvy posunie obsah a voľbu uloží vlákno.
     fn kluc_menu(&mut self, k: Kluc, v: &mut VysledokDoplnkov) {
+        // H96 (menu bez OK): ▶ pred uplynutím pokoja – najprv náhľad zameranej časti, potom do jej obsahu
+        if k == Kluc::Vpravo && self.potrebny_pokoj().is_some() {
+            self.pokoj_do(v);
+            if !(self.s_menu() && self.menu.v_menu()) {
+                return;
+            }
+        }
         let o = self.menu.udalost(UdalostMenu::Kluc(k));
         match o.prikaz {
             None if o.prekresli.is_some() => v.kresli_menu(),
@@ -1677,12 +1688,68 @@ impl RelaciaDoplnkov {
                 self.ziadosti(v);
                 v.kresli();
             }
+            // H96: Domov ukázaný náhľadom – OK ide do jeho obsahu (inak by OK hneď po náhľade zavrel Doplnky)
+            Some(PrikazMenu::Otvor(CastDoplnkov::Domov))
+                if self.nahlad_domova && self.cast == CastDoplnkov::Domov =>
+            {
+                self.menu.zameraj(false);
+                v.kresli_menu();
+            }
             Some(PrikazMenu::Otvor(c)) => {
                 self.menu.zameraj(false);
                 self.otvor_cast(c, v);
             }
-            // C: menu bez OK – náhľad časti po pokoji (UdalostMenu::Pokoj); hostiteľ ho zatiaľ neposiela (zapojí A)
+            // menu bez OK: náhľad časti len po pokoji – `RelaciaDoplnkov::pokoj` (H96), kláves ho nedá
             Some(PrikazMenu::Nahlad(_)) => {}
+        }
+        if !self.menu.v_menu() {
+            self.nahlad_domova = false;
+        }
+    }
+
+    /// **H96 – menu bez OK** (vlastník 7. 12. 21:01, C 745fcec): `Some(ms)` – hostiteľ po `ms` bez ďalšieho klávesu
+    /// zavolá [`RelaciaDoplnkov::pokoj`] (C `LaveMenu::potrebny_pokoj`; Spravovať doplnky v dolnej skupine nie).
+    /// Hľadať len cez OK alebo ▶ – pole hľadania by vzalo zameranie z menu.
+    pub fn potrebny_pokoj(&self) -> Option<u32> {
+        if !(self.s_menu() && self.menu.v_menu()) || self.menu.zamerana() == Some(CastDoplnkov::Hladat) {
+            return None;
+        }
+        self.menu.potrebny_pokoj()
+    }
+
+    /// **H96 – menu bez OK:** pokoj po pohybe v ľavom menu – prehľad zameranej časti (Domov = všetky katalógy, Filmy,
+    /// Seriály; načítané strany z pamäte, ostatné riadky od vlákna), zameranie ostáva v menu (do obsahu ▶ alebo OK).
+    pub fn pokoj(&mut self) -> VysledokDoplnkov {
+        let mut v = VysledokDoplnkov::nic();
+        self.pokoj_do(&mut v);
+        self.obnov_menu();
+        v
+    }
+
+    fn pokoj_do(&mut self, v: &mut VysledokDoplnkov) {
+        if self.potrebny_pokoj().is_none() {
+            return;
+        }
+        let o = self.menu.udalost(UdalostMenu::Pokoj);
+        let Some(PrikazMenu::Nahlad(c)) = o.prikaz else { return };
+        v.zaznam.push(format!("Doplnky: náhľad menu – {c:?}"));
+        let prehlad = matches!(&self.obrazovka, ObrazovkaDoplnkov::Prehlad(p) if !p.vysledky());
+        match c {
+            CastDoplnkov::Domov | CastDoplnkov::Filmy | CastDoplnkov::Serialy => {
+                if !(prehlad && self.cast == c) {
+                    self.cast = c;
+                    self.otvor_prehlad(v);
+                }
+                self.nahlad_domova = c == CastDoplnkov::Domov;
+                v.kresli();
+            }
+            // (potrebny_pokoj ich nedá) – menu späť na otvorenú časť
+            CastDoplnkov::Hladat | CastDoplnkov::Spravovat => {
+                if let Some(a) = self.aktivna_cast() {
+                    self.menu.nastav_aktivnu(a);
+                }
+                v.kresli_menu();
+            }
         }
     }
 
@@ -2935,6 +3002,61 @@ mod skusky {
                 _ => None,
             })
             .collect()
+    }
+
+    /// H96 (vlastník 7. 12. 21:01, C 745fcec): ľavé menu Doplnkov bez OK – po pokoji (hostiteľ: `potrebny_pokoj` →
+    /// `pokoj`) prehľad zameranej časti (strany z pamäte, bez siete), zameranie ostáva v menu; ▶ pred pokojom najprv
+    /// náhľad; OK na Domove ukázanom náhľadom ide do obsahu (nie Domov KLÍČA); Hľadať a Spravovať bez náhľadu.
+    #[test]
+    fn h96_menu_bez_ok_nahlad_po_pokoji() {
+        use orchidea_tv::lave_menu::POKOJ_MENU_MS;
+        let mut r = relacia_s_menu(stupnica(), 1.0, true);
+        assert_eq!(r.potrebny_pokoj(), None, "zameraný obsah");
+        r.kluc(Kluc::Vlavo);
+        assert!(r.menu.v_menu());
+        assert_eq!(r.potrebny_pokoj(), None, "zameraná otvorená časť");
+        // menu: Domov, Hľadať, Filmy, Seriály, Spravovať doplnky, prepínač
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.potrebny_pokoj(), None, "Hľadať len cez OK");
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.potrebny_pokoj(), Some(POKOJ_MENU_MS));
+        let v = r.pokoj();
+        assert!(matches!(v.krok, KrokDoplnkov::Kresli), "{:?}", v.krok);
+        assert_eq!(r.mapa, [0, 2], "len filmy");
+        assert!(katalogy_v_prikazoch(&v).is_empty(), "strany z pamäte – bez siete: {:?}", v.prikazy);
+        assert!(v.zaznam.iter().any(|z| z == "Doplnky: náhľad menu – Filmy"), "{:?}", v.zaznam);
+        assert!(r.menu.v_menu(), "zameranie ostáva v menu");
+        assert_eq!((r.menu.aktivna(), r.menu.zamerana()), (CastDoplnkov::Filmy, Some(CastDoplnkov::Filmy)));
+        assert_eq!(r.potrebny_pokoj(), None, "raz po pohybe");
+        assert!(matches!(r.pokoj().krok, KrokDoplnkov::Nic));
+        // rýchly pohyb Seriály → Spravovať → Seriály: obsah sa bez pokoja nemení; Spravovať (dolná skupina) bez náhľadu
+        assert!(matches!(r.kluc(Kluc::Dole).krok, KrokDoplnkov::KresliMenu));
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.menu.zamerana(), Some(CastDoplnkov::Spravovat));
+        assert_eq!(r.potrebny_pokoj(), None);
+        r.kluc(Kluc::Hore);
+        assert_eq!(r.mapa, [0, 2], "pohyb bez pokoja obsah nemení");
+        r.pokoj();
+        assert_eq!(r.mapa, [1], "len seriály");
+        assert!(r.menu.v_menu() && matches!(r.obrazovka, ObrazovkaDoplnkov::Prehlad(_)));
+        // ▶ pred uplynutím pokoja: najprv Filmy, potom do obsahu
+        r.kluc(Kluc::Hore);
+        let v = r.kluc(Kluc::Vpravo);
+        assert!(matches!(v.krok, KrokDoplnkov::Kresli) && !r.menu.v_menu());
+        assert_eq!((r.mapa.as_slice(), r.menu.aktivna()), (&[0, 2][..], CastDoplnkov::Filmy));
+        // Domov náhľadom (všetky katalógy) a OK naň – do obsahu, Doplnky ostanú otvorené
+        r.kluc(Kluc::Vlavo);
+        while r.menu.zamerana() != Some(CastDoplnkov::Domov) {
+            r.kluc(Kluc::Hore);
+        }
+        r.pokoj();
+        assert_eq!(r.mapa, [0, 1, 2]);
+        let v = r.kluc(Kluc::Ok);
+        assert!(!matches!(v.krok, KrokDoplnkov::Zavriet) && !r.menu.v_menu(), "{:?}", v.krok);
+        // OK na Domove (otvorený z obsahu, bez náhľadu) – Domov KLÍČA ako doteraz
+        r.kluc(Kluc::Vlavo);
+        assert!(r.menu.v_menu() && r.menu.zamerana() == Some(CastDoplnkov::Domov));
+        assert!(matches!(r.kluc(Kluc::Ok).krok, KrokDoplnkov::Zavriet));
     }
 
     /// H70 (vlastník 7. 12. 21:01): v poli Hľadať ◀ v klávesnici najprv pohyb, na ľavom okraji zavrie hľadanie

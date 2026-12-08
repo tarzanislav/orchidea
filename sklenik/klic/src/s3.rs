@@ -5829,6 +5829,14 @@ impl RelaciaS3 {
         // ľavé menu zamerané: klávesy patria jemu
         if self.s_menu() && self.menu.v_menu() {
             use orchidea_tv::lave_menu::{PrikazMenu, UdalostMenu};
+            // H96 (menu bez OK): ▶ pred uplynutím pokoja – najprv náhľad zameranej časti, potom do jej obsahu
+            if k == Kluc::Vpravo && self.potrebny_pokoj().is_some() {
+                v = self.pokoj();
+                if self.s_menu() && self.menu.v_menu() {
+                    v.pridaj(self.kluc_obrazovky(k));
+                }
+                return v;
+            }
             let o = self.menu.udalost(UdalostMenu::Kluc(k));
             if o.prekresli.is_some() {
                 // H57: pohyb v menu (bez príkazu) mení len menu – pás menu na uloženom obsahu; príkaz kreslí celé
@@ -5856,7 +5864,7 @@ impl RelaciaS3 {
                     v.prikazy.push(PrikazS3::LaveMenu(b));
                     v.krok = KrokS3::Kresli;
                 }
-                // C: menu bez OK – náhľad časti po pokoji (UdalostMenu::Pokoj); hostiteľ ho zatiaľ neposiela (A)
+                // menu bez OK: náhľad časti len po pokoji – `RelaciaS3::pokoj` (H96), kláves ho nedá
                 Some(PrikazMenu::Nahlad(_)) => {}
                 None => {}
             }
@@ -6241,6 +6249,10 @@ impl RelaciaS3 {
                         self.obrazovka =
                             ObrazovkaS3::Domov(Box::new(orchidea_tv::s3::DomovS3::novy(*d, self.stupnica)));
                         self.okraj_obrazovky();
+                        // H96: náhľad Domova z menu (domov nebol v zásobníku) – zameranie ostáva v menu
+                        if self.menu.v_menu() {
+                            self.obsah_aktivny(false);
+                        }
                         v.krok = KrokS3::Kresli;
                     }
                 }
@@ -6442,6 +6454,70 @@ impl RelaciaS3 {
                 }
             }
         }
+        v
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H96 (vlastník 7. 12. 21:01): ľavé menu bez OK – po pokoji sa zameraná časť ukáže sama (C 745fcec)
+// ---------------------------------------------------------------------------------------------------------------
+
+impl RelaciaS3 {
+    /// **Menu bez OK:** `Some(ms)` – hostiteľ po `ms` bez ďalšieho klávesu zavolá [`RelaciaS3::pokoj`]
+    /// (C `LaveMenu::potrebny_pokoj`: zamerané menu, iná časť ako otvorená, nie dolná skupina ani prepínač; raz po
+    /// pohybe). Hľadať len cez OK alebo ▶ – v náhľade by sa otvorila klávesnica a klávesy by išli ako znaky.
+    pub fn potrebny_pokoj(&self) -> Option<u32> {
+        if !(self.s_menu() && self.menu.v_menu())
+            || self.menu.zamerana() == Some(orchidea_tv::s3::PolozkaNavigacie::Hladat)
+        {
+            return None;
+        }
+        self.menu.potrebny_pokoj()
+    }
+
+    /// **Menu bez OK:** pokoj po poslednom pohybe v menu – obsah sa prepne na zameranú časť (Domov zo zásobníka,
+    /// Filmy, Seriály, Moje zoznamy), **zameranie ostáva v menu** (do obsahu ▶ alebo OK). Náhľad kategórie nahradí
+    /// predošlý náhľad (zásobník pre Späť pri prechádzaní menu nerastie). Bez pokoja nič.
+    pub fn pokoj(&mut self) -> VysledokS3 {
+        use orchidea_tv::lave_menu::{PrikazMenu, UdalostMenu};
+        use orchidea_tv::s3::PolozkaNavigacie as P;
+        let mut v = VysledokS3::nic();
+        if self.potrebny_pokoj().is_none() {
+            return v;
+        }
+        self.navrat = None;
+        let o = self.menu.udalost(UdalostMenu::Pokoj);
+        let Some(PrikazMenu::Nahlad(p)) = o.prikaz else { return v };
+        v.zaznam.push(format!("S3: náhľad menu – {p:?}"));
+        if !matches!(p, P::Domov | P::Filmy | P::Serialy | P::MojeZoznamy) {
+            // (iné časti potrebny_pokoj nedá) – menu späť na otvorenú časť
+            let a = self.aktivna_polozka();
+            self.menu.nastav_aktivnu(a);
+            v.krok = KrokS3::KresliMenu;
+            return v;
+        }
+        // obsah už je táto časť (napr. domov ešte čaká na údaje servera a menu sa vrátilo) – len menu
+        if p == self.aktivna_polozka() {
+            v.krok = KrokS3::KresliMenu;
+            return v;
+        }
+        // knižnica alebo zoznamy z predošlého náhľadu (alebo otvorené z menu) sa nahradia – Späť z obsahu potom
+        // ide na domov servera, nie cez všetky prezreté časti
+        if p != P::Domov && matches!(self.obrazovka, ObrazovkaS3::Kniznica(_) | ObrazovkaS3::Zoznamy(_)) {
+            if let Some(stary) = self.obraz.take() {
+                self.kreslic.get_or_insert(stary);
+            }
+            self.obraz_meta = None;
+            self.obsah_pod_menu = None;
+            self.obrazovka = ObrazovkaS3::Ziadna;
+        }
+        self.otvor_z_panela(p, &mut v);
+        // obraz zo zásobníka (H62) mal zameraný obsah a menu bez zamerania – nakreslí sa nový
+        self.navrat = None;
+        self.obsah_aktivny(false);
+        // časť z pamäte (domov) alebo čakajúca na údaje – menu ukazuje zameranú časť ako otvorenú
+        self.menu.nastav_aktivnu(p);
+        v.krok = KrokS3::Kresli;
         v
     }
 }
@@ -8405,6 +8481,91 @@ mod skusky {
             }
             x => panic!("{x:?}"),
         }
+    }
+
+    /// H96 (vlastník 7. 12. 21:01, C 745fcec): ľavé menu bez OK – po pokoji (hostiteľ: `potrebny_pokoj` → `pokoj`)
+    /// sa zameraná časť ukáže sama a zameranie ostáva v menu; náhľad kategórie nahradí predošlý (zásobník nerastie),
+    /// Domov zo zásobníka bez siete; ▶ alebo OK do obsahu (▶ pred pokojom najprv náhľad); Hľadať, dolná skupina
+    /// a prepínač bez náhľadu.
+    #[test]
+    fn h96_menu_bez_ok_nahlad_po_pokoji() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::lave_menu::POKOJ_MENU_MS;
+        use orchidea_tv::s3::{PolozkaNavigacie as P, UdalostDomovaS3, Zalozka};
+        let polozky = |v: &VysledokS3| v.prikazy.iter().any(|p| matches!(p, PrikazS3::Polozky(_)));
+        let kniznica =
+            |r: &RelaciaS3, z: Zalozka| matches!(&r.obrazovka, ObrazovkaS3::Kniznica(k) if k.zalozka() == z);
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","item_ids":["m1"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+        assert_eq!(r.potrebny_pokoj(), None, "zameraný obsah");
+        r.kluc(Kluc::Ponuka);
+        assert!(r.menu.v_menu());
+        assert_eq!(r.potrebny_pokoj(), None, "zameraná otvorená časť");
+        assert_eq!(r.pokoj().krok, KrokS3::Nic, "bez pokoja nič");
+        // ▼ Filmy → po pokoji knižnica Filmy, zameranie v menu
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.menu.zamerana(), Some(P::Filmy));
+        assert_eq!(r.potrebny_pokoj(), Some(POKOJ_MENU_MS));
+        let v = r.pokoj();
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(polozky(&v), "{:?}", v.prikazy);
+        assert!(v.zaznam.iter().any(|z| z == "S3: náhľad menu – Filmy"), "{:?}", v.zaznam);
+        assert!(kniznica(&r, Zalozka::Filmy));
+        assert!(r.menu.v_menu(), "zameranie ostáva v menu");
+        assert_eq!((r.menu.aktivna(), r.menu.zamerana()), (P::Filmy, Some(P::Filmy)));
+        assert!(!r.obsah_aktivny(false), "obsah bez zamerania (menu zamerané)");
+        assert_eq!(r.potrebny_pokoj(), None, "raz po pohybe");
+        assert!(r.kresli(&vzhlad()).is_some());
+        // ďalší pohyb kreslí len pás menu; náhľad Seriálov nahradí Filmy (v zásobníku len domov)
+        assert_eq!(r.kluc(Kluc::Dole).krok, KrokS3::KresliMenu);
+        r.pokoj();
+        assert!(kniznica(&r, Zalozka::Serialy) && r.spat.len() == 1 && r.menu.v_menu());
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.pokoj().prikazy, vec![PrikazS3::Zoznamy]);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)) && r.spat.len() == 1 && r.menu.v_menu());
+        // Hľadať (klávesnica), Nastavenia, Odhlásiť (dolná skupina) a prepínač – bez náhľadu
+        for _ in 0..r.menu.pocet() {
+            r.kluc(Kluc::Dole);
+            assert_eq!(r.potrebny_pokoj(), None, "{:?}", r.menu.zamerana());
+        }
+        // späť na Domov: zo zásobníka, bez siete; zameranie v menu
+        while r.menu.zamerana() != Some(P::Domov) {
+            r.kluc(Kluc::Hore);
+        }
+        let v = r.pokoj();
+        assert!(v.prikazy.is_empty() && v.krok == KrokS3::Kresli, "{v:?}");
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)) && r.spat.is_empty() && r.menu.v_menu());
+        assert!(!r.obsah_aktivny(false));
+        // ▶ do obsahu ukázanej časti
+        assert_eq!(r.kluc(Kluc::Vpravo).krok, KrokS3::Kresli);
+        assert!(!r.menu.v_menu() && matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
+        assert!(!r.obsah_aktivny(true), "obsah zameraný");
+        // ▶ pred uplynutím pokoja: najprv náhľad zameranej časti, potom do jej obsahu
+        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Dole);
+        let v = r.kluc(Kluc::Vpravo);
+        assert!(polozky(&v) && v.krok == KrokS3::Kresli, "{v:?}");
+        assert!(kniznica(&r, Zalozka::Filmy) && !r.menu.v_menu());
+        assert_eq!(r.potrebny_pokoj(), None);
+        // OK po náhľade: do obsahu bez novej žiadosti servera
+        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Dole);
+        r.pokoj();
+        assert!(kniznica(&r, Zalozka::Serialy) && r.menu.v_menu());
+        let v = r.kluc(Kluc::Ok);
+        assert!(!polozky(&v) && !r.menu.v_menu() && kniznica(&r, Zalozka::Serialy), "{v:?}");
+        // rýchly pohyb (bez pokoja medzi klávesmi) náhľad nevyvolá – len posledná zameraná časť
+        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Hore);
+        r.kluc(Kluc::Hore);
+        assert!(kniznica(&r, Zalozka::Serialy), "pohyb bez pokoja obsah nemení");
+        let v = r.pokoj();
+        assert!(v.prikazy.is_empty() && matches!(r.obrazovka, ObrazovkaS3::Domov(_)), "{v:?}");
     }
 
     /// H57: pohyb v ľavom menu S3 – pás menu z pamäte (obsah + podložky s tieňom, kreslia sa len položky) je bod po
