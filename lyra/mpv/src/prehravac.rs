@@ -471,26 +471,156 @@ fn odhadni_fps(casy: &mut Vec<i64>, p: &PaketVidea) -> Option<f64> {
     (d < 1_000_000_000).then(|| z_trvania(d)).flatten()
 }
 
-/// Hardvérový dekodér V4L2 pre tok (Linux 64-bit).
+/// Zdroj dekodérov pre výber ([`vyber_dekoder`]): skutočný ([`SkutocneDekodery`] – V4L2 krabičky, vlastný softvér,
+/// spánok vlákna) alebo v skúškach falošný V4L2 (krabička s kodekom aj bez, obsadené zariadenie) – H102.
+trait ZdrojDekoderov {
+    /// Vie hardvérový dekodér krabičky (V4L2) tok? `Err` = dôvod, prečo nie (kodek nie je – opakovanie nepomôže).
+    fn v4l2_vie(&self, tok: TokVidea) -> Result<(), String>;
+    /// Otvorí hardvérový dekodér – môže zlyhať aj dočasne (zariadenie ešte drží predošlý prehrávač).
+    fn v4l2(&self, tok: TokVidea, rozmer: (u32, u32)) -> Result<Box<dyn DekoderVidea>, String>;
+    /// H98: vlastný softvérový dekodér HEVC alebo H.264 (vlákno B) vo vlastnom vlákne.
+    fn softver(&self, tok: TokVidea) -> Result<Box<dyn DekoderVidea>, String>;
+    /// Odstup pred ďalším pokusom o V4L2.
+    fn cakaj(&self, odstup: Duration);
+}
+
+/// Skutočné dekodéry (V4L2 a softvér len na Linuxe 64-bit ako KLÍČ); odstup = spánok vlákna prehrávača (nič
+/// neťahá CPU).
+struct SkutocneDekodery;
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-fn hardver(tok: TokVidea, rozmer: (u32, u32)) -> Result<Box<dyn DekoderVidea>, String> {
-    crate::video::V4l2Dekoder::otvor(tok, rozmer.0, rozmer.1).map(|d| Box::new(d) as Box<dyn DekoderVidea>)
+impl ZdrojDekoderov for SkutocneDekodery {
+    fn v4l2_vie(&self, tok: TokVidea) -> Result<(), String> {
+        crate::video::v4l2_vie(tok)
+    }
+
+    fn v4l2(&self, tok: TokVidea, rozmer: (u32, u32)) -> Result<Box<dyn DekoderVidea>, String> {
+        crate::video::V4l2Dekoder::otvor(tok, rozmer.0, rozmer.1)
+            .map(|d| Box::new(d) as Box<dyn DekoderVidea>)
+    }
+
+    fn softver(&self, tok: TokVidea) -> Result<Box<dyn DekoderVidea>, String> {
+        crate::softver::SoftverovyDekoder::otvor(tok).map(|d| Box::new(d) as Box<dyn DekoderVidea>)
+    }
+
+    fn cakaj(&self, odstup: Duration) {
+        std::thread::sleep(odstup);
+    }
 }
 
 #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-fn hardver(tok: TokVidea, _rozmer: (u32, u32)) -> Result<Box<dyn DekoderVidea>, String> {
-    Err(format!("hardvérový dekodér {tok:?} (V4L2) je len na Linuxe 64-bit"))
+impl ZdrojDekoderov for SkutocneDekodery {
+    fn v4l2_vie(&self, tok: TokVidea) -> Result<(), String> {
+        Err(format!("hardvérový dekodér {tok:?} (V4L2) je len na Linuxe 64-bit"))
+    }
+
+    fn v4l2(&self, tok: TokVidea, _rozmer: (u32, u32)) -> Result<Box<dyn DekoderVidea>, String> {
+        Err(format!("hardvérový dekodér {tok:?} (V4L2) je len na Linuxe 64-bit"))
+    }
+
+    fn softver(&self, tok: TokVidea) -> Result<Box<dyn DekoderVidea>, String> {
+        Err(format!("softvérový dekodér {tok:?} je len na Linuxe 64-bit"))
+    }
+
+    fn cakaj(&self, odstup: Duration) {
+        std::thread::sleep(odstup);
+    }
 }
 
-/// H98: vlastný softvérový dekodér HEVC alebo H.264 (vlákno B) vo vlastnom vlákne (Linux 64-bit ako KLÍČ).
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-fn softver(tok: TokVidea) -> Result<Box<dyn DekoderVidea>, String> {
-    crate::softver::SoftverovyDekoder::otvor(tok).map(|d| Box::new(d) as Box<dyn DekoderVidea>)
+/// H102: odstupy ďalších pokusov o V4L2, keď krabička kodek vie, ale otvorenie zlyhalo – zariadenie môže ešte
+/// držať predošlý prehrávač (rýchla zmena filmu, EBUSY). Spolu najviac 1,05 s spánku vlákna prehrávača (bez
+/// slučky); softvér až potom.
+const OPAKOVANIE_V4L2: [Duration; 3] =
+    [Duration::from_millis(200), Duration::from_millis(350), Duration::from_millis(500)];
+
+/// Video bez obrazu (len čas) s riadkom záznamu.
+fn bez_obrazu(e: &str, zaznam: &mut dyn FnMut(Uroven, &str)) -> Box<dyn DekoderVidea> {
+    zaznam(Uroven::Chyba, &format!("{e} – video bez obrazu"));
+    Box::new(PrazdnyDekoder::novy(None))
 }
 
-#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-fn softver(tok: TokVidea) -> Result<Box<dyn DekoderVidea>, String> {
-    Err(format!("softvérový dekodér {tok:?} je len na Linuxe 64-bit"))
+/// Otvorí V4L2; keď zlyhá, ešte [`OPAKOVANIE_V4L2`] pokusy s odstupom (pri každom riadok záznamu). `Err` = dôvod
+/// po poslednom pokuse.
+fn v4l2_s_opakovanim(
+    tok: TokVidea,
+    rozmer: (u32, u32),
+    zdroj: &dyn ZdrojDekoderov,
+    zaznam: &mut dyn FnMut(Uroven, &str),
+) -> Result<Box<dyn DekoderVidea>, String> {
+    let mut e = match zdroj.v4l2(tok, rozmer) {
+        Ok(d) => return Ok(d),
+        Err(e) => e,
+    };
+    for (i, &odstup) in OPAKOVANIE_V4L2.iter().enumerate() {
+        zaznam(
+            Uroven::Varovanie,
+            &format!("{e} – nový pokus o {} ms ({}/{})", odstup.as_millis(), i + 1, OPAKOVANIE_V4L2.len()),
+        );
+        zdroj.cakaj(odstup);
+        match zdroj.v4l2(tok, rozmer) {
+            Ok(d) => {
+                zaznam(
+                    Uroven::Info,
+                    &format!("hardvérový dekodér {} otvorený na {}. pokus", d.popis(), i + 2),
+                );
+                return Ok(d);
+            }
+            Err(x) => e = x,
+        }
+    }
+    Err(format!("{e} (pokusov {})", OPAKOVANIE_V4L2.len() + 1))
+}
+
+/// Dekodér pre video podľa voľby `lyra-dekoder` (`volba`) a `hwdec=no` od aplikácie (`hwdec_no`); riadky záznamu
+/// (prefix `vd`) cez `zaznam`.
+/// - `auto` (predvolené): V4L2, keď ho krabička pre kodek má – **aj keď aplikácia nastaví `hwdec=no`** (chladný
+///   systém, H102: softvér by na X96 dekódoval 1080p/4K HEVC na 4 jadrách); zlyhané otvorenie sa skúsi znova
+///   ([`OPAKOVANIE_V4L2`]). Softvérový dekodér (HEVC, H.264 – H98) len keď kodek V4L2 nie je alebo zlyhali všetky
+///   pokusy (riadok s dôvodom); inak len čas.
+/// - `v4l2` len hardvér (s opakovaním), `sw` len softvér (výslovná voľba pre skúšky), `skuska` pruhy, `prazdny`
+///   len čas.
+fn vyber_dekoder(
+    volba: &str,
+    hwdec_no: bool,
+    tok: TokVidea,
+    rozmer: (u32, u32),
+    zdroj: &dyn ZdrojDekoderov,
+    zaznam: &mut dyn FnMut(Uroven, &str),
+) -> Box<dyn DekoderVidea> {
+    match volba {
+        "skuska" => Box::new(SyntetickyDekoder::novy(Some(rozmer))),
+        "prazdny" => Box::new(PrazdnyDekoder::novy(None)),
+        "v4l2" => match zdroj.v4l2_vie(tok).and_then(|()| v4l2_s_opakovanim(tok, rozmer, zdroj, zaznam)) {
+            Ok(d) => d,
+            Err(e) => bez_obrazu(&e, zaznam),
+        },
+        "sw" => zdroj.softver(tok).unwrap_or_else(|e| bez_obrazu(&e, zaznam)),
+        _ => {
+            // softvér len keď kodek V4L2 naozaj nie je alebo zlyhali všetky pokusy – nie kvôli hwdec=no
+            let dovod = match zdroj.v4l2_vie(tok) {
+                Ok(()) => {
+                    if hwdec_no {
+                        zaznam(
+                            Uroven::Info,
+                            "hwdec=no od aplikácie – hardvérový dekodér ostáva (chladný systém)",
+                        );
+                    }
+                    match v4l2_s_opakovanim(tok, rozmer, zdroj, zaznam) {
+                        Ok(d) => return d,
+                        Err(e) => e,
+                    }
+                }
+                Err(e) => e,
+            };
+            match zdroj.softver(tok) {
+                Ok(d) => {
+                    zaznam(Uroven::Info, &format!("{dovod} – softvérový dekodér {}", d.popis()));
+                    d
+                }
+                Err(e2) => bez_obrazu(&format!("{dovod}; {e2}"), zaznam),
+            }
+        }
+    }
 }
 
 struct Prehravac {
@@ -687,52 +817,22 @@ impl Prehravac {
         }
     }
 
-    /// Dekodér pre video podľa `vid`, `lyra-dekoder` a `hwdec` aplikácie:
-    /// - `auto` (predvolené): V4L2, ak krabička kodek vie; inak softvérový dekodér (HEVC, H.264 – H98); inak len
-    ///   čas. Aplikácia s `hwdec=no` (v mpv softvérové dekódovanie) dostane softvér hneď, ak kodek vie.
-    /// - `v4l2` len hardvér, `sw` len softvér (inak len čas), `skuska` pruhy, `prazdny` len čas.
+    /// Dekodér pre video: `vid=no` len čas, inak [`vyber_dekoder`] podľa `lyra-dekoder` a `hwdec` aplikácie.
     fn dekoder(&self, tok: TokVidea, rozmer: (u32, u32)) -> Box<dyn DekoderVidea> {
-        let vid = self.k.hodnota("vid");
-        let volba = self.k.hodnota("lyra-dekoder");
-        if vid.ako_text() == Some("no") {
+        if self.k.hodnota("vid").ako_text() == Some("no") {
             return Box::new(PrazdnyDekoder::novy(None));
         }
-        let bez_obrazu = |e: &str| -> Box<dyn DekoderVidea> {
-            self.k.zaznam(Uroven::Chyba, "vd", &format!("{e} – video bez obrazu"));
-            Box::new(PrazdnyDekoder::novy(None))
-        };
-        match volba.ako_text().unwrap_or("auto") {
-            "skuska" => Box::new(SyntetickyDekoder::novy(Some(rozmer))),
-            "prazdny" => Box::new(PrazdnyDekoder::novy(None)),
-            "v4l2" => hardver(tok, rozmer).unwrap_or_else(|e| bez_obrazu(&e)),
-            "sw" => softver(tok).unwrap_or_else(|e| bez_obrazu(&e)),
-            _ => {
-                let hwdec_no = self.k.hwdec_aplikacie().as_deref() == Some("no");
-                if hwdec_no && let Ok(d) = softver(tok) {
-                    self.k.zaznam(
-                        Uroven::Info,
-                        "vd",
-                        &format!("hwdec=no – softvérový dekodér {}", d.popis()),
-                    );
-                    return d;
-                }
-                let e = match hardver(tok, rozmer) {
-                    Ok(d) => return d,
-                    Err(e) => e,
-                };
-                match softver(tok) {
-                    Ok(d) => {
-                        self.k.zaznam_vzdy(
-                            Uroven::Info,
-                            "vd",
-                            &format!("{e} – softvérový dekodér {}", d.popis()),
-                        );
-                        d
-                    }
-                    Err(e2) => bez_obrazu(&format!("{e}; {e2}")),
-                }
-            }
-        }
+        let volba = self.k.hodnota("lyra-dekoder");
+        let hwdec_no = self.k.hwdec_aplikacie().as_deref() == Some("no");
+        let k = &self.k;
+        vyber_dekoder(
+            volba.ako_text().unwrap_or("auto"),
+            hwdec_no,
+            tok,
+            rozmer,
+            &SkutocneDekodery,
+            &mut |u, t| k.zaznam_vzdy(u, "vd", t),
+        )
     }
 
     fn nahraj(&mut self, generacia: u64, id: i64, cesta: &str, volby: &[(String, String)]) {
@@ -1122,8 +1222,13 @@ impl Prehravac {
         let Some(s) = self.subor.as_ref() else { return };
         let Some(v) = s.p.info().video.clone() else { return };
         let par = v.parametre.unwrap_or_default();
-        let d = self.dekoder(v.tok, (par.sirka.max(2), par.vyska.max(2)));
         let cas = s.cas_s();
+        // H102: starý dekodér preč skôr, než sa otvorí nový – inak by zariadenie V4L2 ešte držal (pokusy by
+        // zbytočne čakali a skončili softvérom)
+        if let Some(s) = self.subor.as_mut() {
+            s.dekoder = None;
+        }
+        let d = self.dekoder(v.tok, (par.sirka.max(2), par.vyska.max(2)));
         if let Some(s) = self.subor.as_mut() {
             s.dekoder = Some(d);
             s.video_nastavene = false;
@@ -1476,6 +1581,160 @@ impl Prehravac {
 #[cfg(test)]
 mod skusky {
     use super::*;
+    use crate::video::SnimkaDekodera;
+    use std::cell::{Cell, RefCell};
+
+    /// Falošný dekodér (len popis) pre skúšky výberu dekodéra.
+    #[derive(Debug)]
+    struct Falosny(String);
+
+    impl DekoderVidea for Falosny {
+        fn popis(&self) -> String {
+            self.0.clone()
+        }
+
+        fn posli(&mut self, _p: &PaketVidea) -> Result<bool, String> {
+            Ok(true)
+        }
+
+        fn prijmi(&mut self, _najviac: usize) -> Result<Vec<SnimkaDekodera>, String> {
+            Ok(Vec::new())
+        }
+
+        fn koniec_toku(&mut self) {}
+
+        fn vycerpany(&self) -> bool {
+            true
+        }
+
+        fn vyprazdni(&mut self) {}
+
+        fn ma_obraz(&self) -> bool {
+            true
+        }
+    }
+
+    const HW: &str = "v4l2m2m (falošný)";
+    const EBUSY: &str = "dekodér /dev/video0: Device or resource busy (os error 16)";
+
+    /// Falošný V4L2 krabičky (H102): kodek vie (X96) alebo nie (RPi 3 B+ a HEVC); prvých `obsadene` otvorení zlyhá
+    /// ako zariadenie, ktoré ešte drží predošlý prehrávač (EBUSY). Počíta pokusy, softvérové dekodéry a odstupy
+    /// (bez skutočného spánku).
+    #[derive(Default)]
+    struct FalosnyV4l2 {
+        vie: bool,
+        obsadene: Cell<u32>,
+        pokusov: Cell<u32>,
+        softverov: Cell<u32>,
+        odstupy: RefCell<Vec<Duration>>,
+    }
+
+    impl FalosnyV4l2 {
+        fn x96(obsadene: u32) -> FalosnyV4l2 {
+            FalosnyV4l2 { vie: true, obsadene: Cell::new(obsadene), ..Default::default() }
+        }
+    }
+
+    impl ZdrojDekoderov for FalosnyV4l2 {
+        fn v4l2_vie(&self, tok: TokVidea) -> Result<(), String> {
+            if self.vie { Ok(()) } else { Err(format!("hardvérový dekodér {tok:?} nie je")) }
+        }
+
+        fn v4l2(&self, tok: TokVidea, _rozmer: (u32, u32)) -> Result<Box<dyn DekoderVidea>, String> {
+            self.pokusov.set(self.pokusov.get() + 1);
+            self.v4l2_vie(tok)?;
+            if self.obsadene.get() > 0 {
+                self.obsadene.set(self.obsadene.get() - 1);
+                return Err(EBUSY.into());
+            }
+            Ok(Box::new(Falosny(HW.into())))
+        }
+
+        fn softver(&self, tok: TokVidea) -> Result<Box<dyn DekoderVidea>, String> {
+            self.softverov.set(self.softverov.get() + 1);
+            Ok(Box::new(Falosny(format!("sw-{tok:?} vlakien=4"))))
+        }
+
+        fn cakaj(&self, odstup: Duration) {
+            self.odstupy.borrow_mut().push(odstup);
+        }
+    }
+
+    /// Výber pre HEVC 1080p cez falošný V4L2: (popis dekodéra, riadky záznamu).
+    fn vyber(volba: &str, hwdec_no: bool, z: &FalosnyV4l2) -> (String, Vec<String>) {
+        let mut riadky = Vec::new();
+        let d = vyber_dekoder(volba, hwdec_no, TokVidea::Hevc, (1920, 1080), z, &mut |_, t| {
+            riadky.push(t.to_string())
+        });
+        (d.popis(), riadky)
+    }
+
+    /// H102 (nález H100 bod 4A): `hwdec=no` od aplikácie nepustí softvér, keď krabička kodek vie (X96: HEVC
+    /// 1080p/4K na 4 jadrách = teplo) – hardvérový dekodér ostáva s riadkom záznamu; výslovná voľba
+    /// `lyra-dekoder=sw` (skúšky) ostáva softvér; krabička bez kodeku V4L2 dostane softvér ako doteraz.
+    #[test]
+    fn h102_hwdec_no_chladny_system() {
+        let x96 = FalosnyV4l2::x96(0);
+        let (popis, riadky) = vyber("auto", true, &x96);
+        assert_eq!(popis, HW, "{riadky:?}");
+        assert_eq!(x96.softverov.get(), 0, "softvér sa ani neotvoril");
+        assert_eq!(riadky, ["hwdec=no od aplikácie – hardvérový dekodér ostáva (chladný systém)"]);
+        let (popis, riadky) = vyber("auto", false, &x96);
+        assert_eq!(popis, HW);
+        assert!(riadky.is_empty(), "{riadky:?}");
+        // výslovná voľba pre skúšky
+        let (popis, _) = vyber("sw", true, &x96);
+        assert_eq!(popis, "sw-Hevc vlakien=4");
+        assert_eq!((x96.pokusov.get(), x96.softverov.get()), (2, 1));
+        // RPi 3 B+ (HEVC v V4L2 nie je): softvér hneď, bez pokusov a čakania
+        for hwdec_no in [true, false] {
+            let rpi3 = FalosnyV4l2::default();
+            let (popis, riadky) = vyber("auto", hwdec_no, &rpi3);
+            assert_eq!(popis, "sw-Hevc vlakien=4");
+            assert!(rpi3.odstupy.borrow().is_empty());
+            assert_eq!(riadky.len(), 1, "{riadky:?}");
+            assert!(riadky[0].ends_with("softvérový dekodér sw-Hevc vlakien=4"), "{riadky:?}");
+        }
+    }
+
+    /// H102 (nález H100 bod 4B): otvorenie V4L2 zlyhá dočasne (zariadenie drží predošlý prehrávač pri rýchlej
+    /// zmene filmu) – ďalší pokus s odstupom 200–500 ms; softvér až keď zlyhajú všetky pokusy (riadok s dôvodom).
+    #[test]
+    fn h102_v4l2_obsadeny_opakovanie() {
+        let z = FalosnyV4l2::x96(2);
+        let (popis, riadky) = vyber("auto", false, &z);
+        assert_eq!(popis, HW, "{riadky:?}");
+        assert_eq!((z.pokusov.get(), z.softverov.get()), (3, 0));
+        let odstupy = z.odstupy.borrow().clone();
+        assert_eq!(odstupy.len(), 2);
+        assert!(odstupy.iter().all(|o| (200..=500).contains(&o.as_millis())), "{odstupy:?}");
+        assert!(riadky[0].starts_with(EBUSY) && riadky[0].contains("nový pokus"), "{riadky:?}");
+        assert!(riadky.last().unwrap().contains("otvorený na 3. pokus"), "{riadky:?}");
+        // to isté s hwdec=no a s výslovnou voľbou v4l2
+        for (volba, hwdec_no) in [("auto", true), ("v4l2", false), ("v4l2", true)] {
+            let z = FalosnyV4l2::x96(1);
+            assert_eq!(vyber(volba, hwdec_no, &z).0, HW, "{volba} {hwdec_no}");
+            assert_eq!((z.pokusov.get(), z.softverov.get()), (2, 0), "{volba} {hwdec_no}");
+        }
+        // stále obsadené: po všetkých pokusoch softvér s dôvodom (spolu najviac ~1 s čakania)
+        for hwdec_no in [true, false] {
+            let z = FalosnyV4l2::x96(100);
+            let (popis, riadky) = vyber("auto", hwdec_no, &z);
+            assert_eq!(popis, "sw-Hevc vlakien=4");
+            assert_eq!(z.pokusov.get() as usize, OPAKOVANIE_V4L2.len() + 1);
+            let spolu: Duration = z.odstupy.borrow().iter().sum();
+            assert!(spolu <= Duration::from_millis(1500), "{spolu:?}");
+            let posledny = riadky.last().unwrap();
+            assert!(posledny.starts_with(EBUSY), "{riadky:?}");
+            assert!(posledny.ends_with("– softvérový dekodér sw-Hevc vlakien=4"), "{riadky:?}");
+        }
+        // výslovná voľba v4l2: po všetkých pokusoch bez obrazu (softvér nie)
+        let z = FalosnyV4l2::x96(100);
+        let (popis, riadky) = vyber("v4l2", false, &z);
+        assert_eq!(popis, "bez obrazu");
+        assert_eq!(z.softverov.get(), 0);
+        assert!(riadky.last().unwrap().ends_with("video bez obrazu"), "{riadky:?}");
+    }
 
     #[test]
     fn casy_volieb_start_end() {
