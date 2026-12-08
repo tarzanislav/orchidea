@@ -988,8 +988,18 @@ fn ac_spresnenie(
 }
 
 /// IDCT všetkých blokov zložky do roviny vzoriek (n × n bodov z bloku), súbežne po riadkoch blokov.
+/// `v.round().clamp(0.0, max) as u16` bit po bite, ale bez volania `roundf` z knižnice (na x86-64 bez SSE4.1
+/// je `f32::round` volanie funkcie pri každej vzorke): `v - trunc(v)` je v plávajúcej čiarke presné, polovica
+/// sa zaokrúhli od nuly ako `round`; záporné a NaN dajú 0 ako pôvodný výraz.
+#[inline]
+fn zaokruhli_do(v: f32, max: f32) -> u16 {
+    let i = v as i32;
+    let r = if v - i as f32 >= 0.5 { i.saturating_add(1) } else { i };
+    (r.max(0) as f32).min(max) as u16
+}
+
 fn rovina(z: &Zlozka, n: usize, presnost: u8) -> Vec<u16> {
-    let kvant = z.kvant.unwrap_or([1; 64]);
+    let kvant = z.kvant.unwrap_or([1; 64]).map(|q| q as f32);
     let sirka = z.bw * n;
     let stred = if presnost > 8 { 2048.0 } else { 128.0 };
     let max = if presnost > 8 { 4095.0 } else { 255.0 };
@@ -1005,11 +1015,11 @@ fn rovina(z: &Zlozka, n: usize, presnost: u8) -> Vec<u16> {
                 let blok = &z.koef[b..b + 64];
                 if n == 8 {
                     for i in 0..64 {
-                        k[i] = blok[i] as f32 * kvant[i] as f32;
+                        k[i] = blok[i] as f32 * kvant[i];
                     }
                 } else {
                     for &i in &pozicie {
-                        k[i] = blok[i] as f32 * kvant[i] as f32;
+                        k[i] = blok[i] as f32 * kvant[i];
                     }
                 }
                 if n == 8 {
@@ -1020,8 +1030,7 @@ fn rovina(z: &Zlozka, n: usize, presnost: u8) -> Vec<u16> {
                 for y in 0..n {
                     let ciel = (j * n + y) * sirka + bx * n;
                     for x in 0..n {
-                        let v = (s[y * n + x] + stred).round().clamp(0.0, max);
-                        von[ciel + x] = v as u16;
+                        von[ciel + x] = zaokruhli_do(s[y * n + x] + stred, max);
                     }
                 }
             }
@@ -1031,68 +1040,114 @@ fn rovina(z: &Zlozka, n: usize, presnost: u8) -> Vec<u16> {
     riadky.concat()
 }
 
-/// Zväčší rovinu `w × h` faktormi `fx`, `fy` lineárnou interpoláciou so stredmi vzoriek (chroma podľa JFIF)
-/// do `sirka × vyska`. Celočíselne a presne; neceločíselný pomer sa rieši najbližšou vzorkou.
-fn prevzorkuj(r: &[u16], w: usize, h: usize, fx: usize, fy: usize, sirka: usize, vyska: usize) -> Vec<u16> {
-    if fx == 1 && fy == 1 {
-        let mut von = Vec::with_capacity(sirka * vyska);
-        for y in 0..vyska {
-            von.extend_from_slice(&r[y * w..y * w + sirka]);
+/// Poloha zdroja pre cieľ x pri zväčšení faktorom `f` so stredmi vzoriek (chroma podľa JFIF): (2x + 1 − f) / (2f)
+/// → susedné vzorky a váha v jednotkách 1/(2f).
+fn os_zvacsenia(f: usize, d: usize, max: usize) -> Vec<(usize, usize, u32)> {
+    (0..d)
+        .map(|x| {
+            let c = 2 * x as i64 + 1 - f as i64;
+            let i0 = c.div_euclid(2 * f as i64);
+            let t = (c - i0 * 2 * f as i64) as u32;
+            let a = i0.clamp(0, max as i64 - 1) as usize;
+            let b = (i0 + 1).clamp(0, max as i64 - 1) as usize;
+            (a, b, t)
+        })
+        .collect()
+}
+
+/// Zložka zväčšená na rozmer obrazu – po riadkoch (bez celej zväčšenej roviny v pamäti). Celočíselne ako
+/// lineárna interpolácia so stredmi vzoriek; neceločíselný pomer najbližšou vzorkou.
+struct Zvacsenie<'a> {
+    r: &'a [u16],
+    w: usize,
+    h: usize,
+    /// (fx, fy) celé, alebo None = najbližšia vzorka (pomer (h, v) / (hmax, vmax))
+    celociselne: Option<(usize, usize)>,
+    pomer: (usize, usize, usize, usize),
+    ox: Vec<(usize, usize, u32)>,
+    oy: Vec<(usize, usize, u32)>,
+}
+
+impl Zvacsenie<'_> {
+    /// Riadok `y` zväčšenej zložky do `von` (šírka obrazu); `stlpec` je pracovná pamäť šírky `w`.
+    fn riadok(&self, y: usize, von: &mut [u16], stlpec: &mut [u32]) {
+        let (r, w) = (self.r, self.w);
+        match self.celociselne {
+            Some((1, 1)) => von.copy_from_slice(&r[y * w..y * w + von.len()]),
+            Some((fx, fy)) => {
+                let (dx, dy) = (2 * fx as u32, 2 * fy as u32);
+                let delitel = dx * dy;
+                let (a, b, t) = self.oy[y];
+                for x in 0..w {
+                    stlpec[x] = (dy - t) * r[a * w + x] as u32 + t * r[b * w + x] as u32;
+                }
+                if delitel.is_power_of_two() {
+                    // bežné podvzorkovanie (2, 4): delenie posunom – to isté celé číslo
+                    let posun = delitel.trailing_zeros();
+                    for (x, &(a, b, t)) in self.ox.iter().enumerate() {
+                        von[x] = (((dx - t) * stlpec[a] + t * stlpec[b] + delitel / 2) >> posun) as u16;
+                    }
+                } else {
+                    for (x, &(a, b, t)) in self.ox.iter().enumerate() {
+                        von[x] = (((dx - t) * stlpec[a] + t * stlpec[b] + delitel / 2) / delitel) as u16;
+                    }
+                }
+            }
+            None => {
+                let (zh, zv, hmax, vmax) = self.pomer;
+                let ry = (y * zv / vmax).min(self.h - 1) * w;
+                for (x, o) in von.iter_mut().enumerate() {
+                    *o = r[ry + (x * zh / hmax).min(w - 1)];
+                }
+            }
         }
-        return von;
     }
-    // poloha zdroja pre cieľ x: (2x + 1 − f) / (2f) → index a váha v jednotkách 1/(2f)
-    let os = |f: usize, d: usize, max: usize| -> Vec<(usize, usize, u32)> {
-        (0..d)
-            .map(|x| {
-                let c = 2 * x as i64 + 1 - f as i64;
-                let i0 = c.div_euclid(2 * f as i64);
-                let t = (c - i0 * 2 * f as i64) as u32;
-                let a = i0.clamp(0, max as i64 - 1) as usize;
-                let b = (i0 + 1).clamp(0, max as i64 - 1) as usize;
-                (a, b, t)
-            })
-            .collect()
-    };
-    let ox = os(fx, sirka, w);
-    let oy = os(fy, vyska, h);
-    let (dx, dy) = (2 * fx as u32, 2 * fy as u32);
-    let delitel = dx * dy;
-    let mut von = vec![0u16; sirka * vyska];
-    let mut stlpec = vec![0u32; w];
-    for (y, &(a, b, t)) in oy.iter().enumerate() {
-        for x in 0..w {
-            stlpec[x] = (dy - t) * r[a * w + x] as u32 + t * r[b * w + x] as u32;
-        }
-        for (x, &(a, b, t)) in ox.iter().enumerate() {
-            von[y * sirka + x] = (((dx - t) * stlpec[a] + t * stlpec[b] + delitel / 2) / delitel) as u16;
+}
+
+/// Tabuľky prevodu YCbCr → RGB (JFIF): pre každú hodnotu Cb a Cr súčiny z `ycc` – R a B už posunuté, G súčet
+/// pred posunom (posun súčtu, nie súčet posunov – výsledok bit po bite ako pri výpočte).
+struct TabulkyYcc {
+    max: i32,
+    r_cr: Vec<i32>,
+    b_cb: Vec<i32>,
+    g_cb: Vec<i32>,
+    g_cr: Vec<i32>,
+}
+
+impl TabulkyYcc {
+    fn nove(max: i32, stred: i32) -> TabulkyYcc {
+        let n = max as usize + 1;
+        let d = |v: usize| v as i32 - stred;
+        TabulkyYcc {
+            max,
+            r_cr: (0..n).map(|v| (91_881 * d(v) + 32_768) >> 16).collect(),
+            b_cb: (0..n).map(|v| (116_130 * d(v) + 32_768) >> 16).collect(),
+            g_cb: (0..n).map(|v| -22_554 * d(v)).collect(),
+            g_cr: (0..n).map(|v| -46_802 * d(v) + 32_768).collect(),
         }
     }
-    von
 }
 
 fn zostav(sn: &Snimka, s: &Stav, n: usize) -> Vysledok<Obraz> {
     let sirka = (sn.sirka * n).div_ceil(8);
     let vyska = (sn.vyska * n).div_ceil(8);
-    let roviny: Vec<Vec<u16>> = sn
+    // roviny zložiek v ich rozlíšení (IDCT vo vláknach); zväčšenie a prevod farieb potom po riadkoch vo vláknach
+    let roviny: Vec<(Vec<u16>, usize, usize)> =
+        sn.zlozky.iter().map(|z| (rovina(z, n, sn.presnost), z.bw * n, z.bh * n)).collect();
+    let zvacsenia: Vec<Zvacsenie> = sn
         .zlozky
         .iter()
-        .map(|z| {
-            let r = rovina(z, n, sn.presnost);
-            let (w, h) = (z.bw * n, z.bh * n);
-            if sn.hmax.is_multiple_of(z.h) && sn.vmax.is_multiple_of(z.v) {
-                prevzorkuj(&r, w, h, sn.hmax / z.h, sn.vmax / z.v, sirka, vyska)
-            } else {
-                // neceločíselný pomer (zriedkavé) – najbližšia vzorka
-                let mut von = vec![0u16; sirka * vyska];
-                for y in 0..vyska {
-                    for x in 0..sirka {
-                        von[y * sirka + x] =
-                            r[(y * z.v / sn.vmax).min(h - 1) * w + (x * z.h / sn.hmax).min(w - 1)];
-                    }
+        .zip(&roviny)
+        .map(|(z, (r, w, h))| {
+            let celociselne = (sn.hmax.is_multiple_of(z.h) && sn.vmax.is_multiple_of(z.v))
+                .then(|| (sn.hmax / z.h, sn.vmax / z.v));
+            let (ox, oy) = match celociselne {
+                Some((fx, fy)) if (fx, fy) != (1, 1) => {
+                    (os_zvacsenia(fx, sirka, *w), os_zvacsenia(fy, vyska, *h))
                 }
-                von
-            }
+                _ => (Vec::new(), Vec::new()),
+            };
+            Zvacsenie { r, w: *w, h: *h, celociselne, pomer: (z.h, z.v, sn.hmax, sn.vmax), ox, oy }
         })
         .collect();
     let nz = roviny.len();
@@ -1100,14 +1155,12 @@ fn zostav(sn: &Snimka, s: &Stav, n: usize) -> Vysledok<Obraz> {
     let stred = (max + 1) / 2;
     let ids: Vec<u8> = sn.zlozky.iter().map(|z| z.id).collect();
     let rgb_priamo = s.adobe == Some(0) || (s.adobe.is_none() && !s.jfif && ids == *b"RGB");
-    let px = sirka * vyska;
     let (model, kanaly) = match nz {
         1 => (Model::Siva, 1),
         3 => (Model::Rgb, 3),
         4 => (Model::Cmyk, 4),
         _ => return Err(chyba("nepodporovaný počet zložiek (2)")),
     };
-    let mut von = vec![0u16; px * kanaly];
     let ycc = |y: i32, cb: i32, cr: i32| -> [i32; 3] {
         let (cb, cr) = (cb - stred, cr - stred);
         [
@@ -1116,41 +1169,97 @@ fn zostav(sn: &Snimka, s: &Stav, n: usize) -> Vysledok<Obraz> {
             (y + ((116_130 * cb + 32_768) >> 16)).clamp(0, max),
         ]
     };
-    match nz {
-        1 => von.copy_from_slice(&roviny[0]),
-        3 => {
-            for i in 0..px {
-                let (a, b, c) = (roviny[0][i] as i32, roviny[1][i] as i32, roviny[2][i] as i32);
+    let obratene = s.adobe.is_some();
+    // bod z hodnôt zložiek (a, b, c, k) → hodnoty kanálov výsledku
+    let bod = |a: i32, b: i32, c: i32, k: i32| -> [i32; 4] {
+        match nz {
+            1 => [a, 0, 0, 0],
+            3 => {
                 let p = if rgb_priamo { [a, b, c] } else { ycc(a, b, c) };
-                for k in 0..3 {
-                    von[3 * i + k] = p[k] as u16;
-                }
+                [p[0], p[1], p[2], 0]
             }
-        }
-        _ => {
             // CMYK: Adobe ukladá obrátene (255 = bez farby); YCCK sa najprv prevedie z YCbCr
-            let obratene = s.adobe.is_some();
-            for i in 0..px {
-                let (a, b, c, k) =
-                    (roviny[0][i] as i32, roviny[1][i] as i32, roviny[2][i] as i32, roviny[3][i] as i32);
-                let cmyk = if s.adobe == Some(2) {
-                    let p = ycc(a, b, c);
-                    [p[0], p[1], p[2], max - k]
-                } else if obratene {
-                    [max - a, max - b, max - c, max - k]
-                } else {
-                    [a, b, c, k]
-                };
-                for j in 0..4 {
-                    von[4 * i + j] = cmyk[j] as u16;
+            _ if s.adobe == Some(2) => {
+                let p = ycc(a, b, c);
+                [p[0], p[1], p[2], max - k]
+            }
+            _ if obratene => [max - a, max - b, max - c, max - k],
+            _ => [a, b, c, k],
+        }
+    };
+    // riadky obrazu vo vláknach: zväčšené zložky riadku → kanály priamo v cieľovom tvare (8 alebo 16 bitov)
+    let najsirsia = zvacsenia.iter().map(|z| z.w).max().unwrap_or(0);
+    let riadkov_v_kuse = 1.max(vyska / (4 * paralel::pocet_vlakien()));
+    #[allow(clippy::too_many_arguments)]
+    fn riadky<T: Copy + Default + Send>(
+        von: &mut [T],
+        sirka: usize,
+        kanaly: usize,
+        riadkov_v_kuse: usize,
+        zvacsenia: &[Zvacsenie],
+        najsirsia: usize,
+        bod: &(impl Fn(i32, i32, i32, i32) -> [i32; 4] + Sync),
+        ycc: Option<&TabulkyYcc>,
+        konv: impl Fn(i32) -> T + Sync,
+    ) {
+        let nz = zvacsenia.len();
+        paralel::pre_kusy(von, sirka * kanaly * riadkov_v_kuse, |kus, data| {
+            let mut zlozky = vec![vec![0u16; sirka]; 4];
+            let mut stlpec = vec![0u32; najsirsia];
+            for (j, riadok) in data.chunks_mut(sirka * kanaly).enumerate() {
+                let y = kus * riadkov_v_kuse + j;
+                for (zv, r) in zvacsenia.iter().zip(zlozky.iter_mut()) {
+                    zv.riadok(y, r, &mut stlpec);
+                }
+                let [r0, r1, r2, r3] = [&zlozky[0], &zlozky[1], &zlozky[2], &zlozky[3]];
+                match nz {
+                    1 => {
+                        for (o, &v) in riadok.iter_mut().zip(r0.iter()) {
+                            *o = konv(bod(v as i32, 0, 0, 0)[0]);
+                        }
+                    }
+                    3 if ycc.is_some() => {
+                        // YCbCr → RGB tabuľkami súčinov (ten istý celočíselný výpočet ako `ycc`)
+                        let t = ycc.unwrap();
+                        for (x, o) in riadok.chunks_exact_mut(3).enumerate() {
+                            let (y, cb, cr) = (r0[x] as i32, r1[x] as usize, r2[x] as usize);
+                            o[0] = konv((y + t.r_cr[cr]).clamp(0, t.max));
+                            o[1] = konv((y + ((t.g_cb[cb] + t.g_cr[cr]) >> 16)).clamp(0, t.max));
+                            o[2] = konv((y + t.b_cb[cb]).clamp(0, t.max));
+                        }
+                    }
+                    3 => {
+                        for (x, o) in riadok.chunks_exact_mut(3).enumerate() {
+                            let p = bod(r0[x] as i32, r1[x] as i32, r2[x] as i32, 0);
+                            o[0] = konv(p[0]);
+                            o[1] = konv(p[1]);
+                            o[2] = konv(p[2]);
+                        }
+                    }
+                    _ => {
+                        for (x, o) in riadok.chunks_exact_mut(4).enumerate() {
+                            let p = bod(r0[x] as i32, r1[x] as i32, r2[x] as i32, r3[x] as i32);
+                            for k in 0..4 {
+                                o[k] = konv(p[k]);
+                            }
+                        }
+                    }
                 }
             }
-        }
+        });
     }
+    let tabulky = (nz == 3 && !rgb_priamo).then(|| TabulkyYcc::nove(max, stred));
+    let tab = tabulky.as_ref();
     let vzorky = if sn.presnost > 8 {
-        Vzorky::U16(von.into_iter().map(|v| (v << 4) | (v >> 8)).collect())
+        let mut von = vec![0u16; sirka * vyska * kanaly];
+        riadky(&mut von, sirka, kanaly, riadkov_v_kuse, &zvacsenia, najsirsia, &bod, tab, |h| {
+            ((h as u16) << 4) | ((h as u16) >> 8)
+        });
+        Vzorky::U16(von)
     } else {
-        Vzorky::U8(von.into_iter().map(|v| v as u8).collect())
+        let mut von = vec![0u8; sirka * vyska * kanaly];
+        riadky(&mut von, sirka, kanaly, riadkov_v_kuse, &zvacsenia, najsirsia, &bod, tab, |h| h as u8);
+        Vzorky::U8(von)
     };
     let mut o = Obraz::novy(sirka, vyska, model, false, vzorky)?;
     o.bitov = sn.presnost;
