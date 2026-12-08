@@ -3522,8 +3522,9 @@ pub fn spusti() {
                     okolie.prekalibruj();
                 }
             }
-            // A8 (4. 12. 2026): obraz patrí Domovu (vlastný proces) – zhasne a rozsvieti sa rovnako (`OBRAZ …`)
-            tv_domov.obraz(r.stav);
+            // A8 (4. 12. 2026): obraz patrí Domovu (vlastný proces) – zhasne a rozsvieti sa rovnako (`OBRAZ …`);
+            // H101: šetrič len pri „čiernom“ z nečinnosti – pri ochrane pamäte (R164) a skúške zvuku (H67) zhasne rovina
+            tv_domov.obraz(r.stav, chlad::cierny_je_setric(&r, &zh, necinnost, ochrana_pamate));
             // H67: vypnutý obraz TV (nečinnosť, Vypnúť, televízor zaspal) – meranie smie začať skôr
             stav_obrazu_tv = Some(r.stav);
             // R181: televízor ide s obrazom krabičky – zapne sa s ním a zaspí s ním
@@ -5118,8 +5119,8 @@ impl BezFilmu {
     fn prehrava(&self) -> bool {
         false
     }
-    // A8: Domov (stav obrazu) je len na 64-bitových doskách
-    fn obraz(&mut self, _stav: StavObrazu) {}
+    // A8: Domov (stav obrazu) je len na 64-bitových doskách (H101: aj šetrič)
+    fn obraz(&mut self, _stav: StavObrazu, _setric: bool) {}
     // H43: poistka Domova – len na 64-bitových doskách
     fn tlacidlo_poistky(&mut self, _t: Option<crate::ovladac::Tlacidlo>, _opakovanie: bool) {}
     // H73: softvérová hlasitosť je v prehrávači Domova – na 32-bitových doskách len CEC

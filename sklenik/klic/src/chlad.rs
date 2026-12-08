@@ -489,6 +489,18 @@ pub fn rozhodni(
     }
 }
 
+/// **H101 (nález kontroly 1):** „čierny“ obraz TV smie Domov ukázať ako šetrič (`OBRAZ setric`) len vtedy, keď
+/// prišiel zo zhasínania pri nečinnosti (`z` – so šetričom, [`Zhasinanie::so_setricom`]) a obraz nezhasína nič iné:
+/// ochrana pamäte DDR (R164 – pamäť sa nemá čítať, šetrič by ju čítal ďalej), skúška zvuku pri nečinnosti (H67)
+/// ani fáza tepelného pokusu. Inak `OBRAZ cierny` – rovina zhasne. Volá sa aj na 32-bitových doskách (Domov tam
+/// nie je – `BezFilmu::obraz` ho zahodí).
+pub fn cierny_je_setric(r: &Rozhodnutie, z: &Zhasinanie, necinnost_s: u64, ochrana_pamate: bool) -> bool {
+    r.faza.is_none()
+        && r.stav == StavObrazu::Cierny
+        && z.stav(necinnost_s) == StavObrazu::Cierny
+        && !ochrana_pamate
+}
+
 /// Odhad ustálenej teploty fázy z jej krivky.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Odhad {
@@ -946,6 +958,36 @@ mod skusky {
             (dlhy.stav(299), dlhy.stav(300), dlhy.stav(7200)),
             (StavObrazu::Zapnuty, StavObrazu::Cierny, StavObrazu::Vypnuty)
         );
+    }
+
+    /// H101 (nález kontroly 1): „čierny“ z ochrany pamäte DDR (R164 – minúta pokoja pri horúcej pamäti) nie je šetrič
+    /// – Domov dostane `OBRAZ cierny` a zhasne rovinu (predtým `OBRAZ cierny` nad Domovom = šetrič, ktorý pamäť číta
+    /// ďalej); šetrič len pri „čiernom“ z nečinnosti a bez ochrany; pokus a skúška zvuku (H67) šetrič nie.
+    #[test]
+    fn h101_cierny_z_ochrany_pamate_nie_je_setric() {
+        let z = Zhasinanie::pre_tv(None, None).so_setricom(Some(10));
+        let r = |necinnost| rozhodni(None, ZAKLADNE_FAZY, &FAZY, necinnost, Ciel::Chladny, &z);
+        // R164 ako v `linux.rs`: horúca pamäť, minúta bez stlačenia → čierny obraz
+        let mut horuca = r(120);
+        assert_eq!(horuca.stav, StavObrazu::Zapnuty);
+        horuca.stav = StavObrazu::Cierny;
+        assert!(!cierny_je_setric(&horuca, &z, 120, true), "R164 pred časom šetriča – rovina zhasne");
+        // čas šetriča: bez ochrany šetrič, s ochranou čierny
+        let necinny = r(600);
+        assert_eq!(necinny.stav, StavObrazu::Cierny);
+        assert!(cierny_je_setric(&necinny, &z, 600, false));
+        assert!(!cierny_je_setric(&necinny, &z, 600, true), "horúca pamäť – šetrič nie");
+        // zapnutý a vypnutý obraz nie je šetrič
+        assert!(!cierny_je_setric(&r(30), &z, 30, false));
+        assert!(!cierny_je_setric(&r(2400), &z, 2400, false));
+        // H67: skúška zvuku – vypnutý obraz len čierny (linka HDMI beží) – nie šetrič
+        let mut skuska = r(2400);
+        skuska.stav = StavObrazu::Cierny;
+        assert!(!cierny_je_setric(&skuska, &z, 2400, false));
+        // fáza tepelného pokusu so zhasnutým obrazom – nie šetrič
+        let mut pokus = rozhodni(Some(FAZA_S * 4 + 10), ZAKLADNE_FAZY, &FAZY, 10_000, Ciel::Chladny, &z);
+        pokus.stav = StavObrazu::Cierny;
+        assert!(!cierny_je_setric(&pokus, &z, 600, false));
     }
 
     #[test]
