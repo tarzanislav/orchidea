@@ -2279,6 +2279,9 @@ pub enum SpravaS3 {
     Zoznamy(orchidea_tv::s3::UdalostZoznamov),
     /// Filmy: žánre knižnice (prázdne = server ich nedal)
     Zanre(Vec<String>),
+    /// **H101 (nález kontroly 8):** žánre sa nepodarilo vypýtať (sieť, server, bez spojenia) – relácia si ich
+    /// nezapamätá a vypýta znova s odstupom ([`ODSTUP_ZANROV`])
+    ZanreChyba,
     /// Filmy: id náhodného titulu (`None` = nič nenájdené) – relácia otvorí detail ako OK na karte
     Nahodny(Option<String>),
     /// **H95:** uložené nastavenie knižníc (zoradenie a filtre Filmov a Seriálov – riadky `<záložka> <text C>`)
@@ -2610,6 +2613,9 @@ fn zoznamy_titulov(z: Vec<lyra_pozrete::Zoznam>) -> Vec<orchidea_tv::s3::ZoznamT
 
 // --------------------------------------------------------------- Filmy: žánre, náhodný výber, nastavenie
 
+/// **H101 (nález kontroly 8):** žánre po chybe siete znova najskôr po tomto odstupe.
+const ODSTUP_ZANROV: Duration = Duration::from_secs(30);
+
 /// Náhodný výber podľa filtra: najviac toľko strán po 200 – nikdy celá knižnica na krabičku (A 7494294049).
 const NAHODNY_STRAN: usize = 5;
 /// Slot nastavenia knižnice (zoradenie a filtre – text obrazovky C) v `NASTAVENIA/S3/`; najviac 1 KiB.
@@ -2703,11 +2709,20 @@ pub fn uloz_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M, t: &str) -> io::Res
     zapis_slot_najviac(ot.priecinok(), SLOT_KNIZNICA, t.as_bytes(), NAJVIAC_NASTAVENIA_KNIZNICE).map(|_| ())
 }
 
-/// Nastavenie knižnice z karty (`None` = nie je alebo je poškodené) – pre `KniznicaS3::s_nastavenim` (C).
+/// Nastavenie knižnice z karty (`None` = nie je, je poškodené alebo sa nedá čítať) – skúšky (vlákno od H101 číta
+/// [`citaj_nastavenie_kniznice`]).
+#[cfg(test)]
 pub fn nacitaj_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M) -> Option<String> {
-    let ot = m.otvor().ok()?;
-    let b = citaj_slot_najviac(ot.priecinok(), SLOT_KNIZNICA, NAJVIAC_NASTAVENIA_KNIZNICE).ok()??;
-    String::from_utf8(b).ok()
+    citaj_nastavenie_kniznice(m).ok().flatten()
+}
+
+/// **H101 (nález kontroly 6):** nastavenie knižnice z karty – `Ok(None)` = nie je (alebo poškodené), `Err` = karta
+/// sa nedá čítať (oddiel, súbor slotu). Chyba sa nesmie brať ako prázdne nastavenie: zlúčenie a zápis by zmazali
+/// nastavenie druhej záložky.
+pub fn citaj_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M) -> io::Result<Option<String>> {
+    let ot = m.otvor()?;
+    let b = citaj_slot_najviac(ot.priecinok(), SLOT_KNIZNICA, NAJVIAC_NASTAVENIA_KNIZNICE)?;
+    Ok(b.and_then(|b| String::from_utf8(b).ok()))
 }
 
 /// **H95:** kľúč záložky v nastavení knižníc (Filmy a Seriály zvlášť – C `nastavenie_kniznice`); Hľadať nemá.
@@ -3874,10 +3889,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
-    /// **H95:** nastavenie knižníc z pamäte vlákna, prvýkrát z karty (nečitateľné = prázdne).
+    /// **H95:** nastavenie knižníc z pamäte vlákna, prvýkrát z karty (poškodené = prázdne). **H101 (nález 6):**
+    /// chyba čítania karty sa nezapamätá – teraz prázdne, nabudúce znova z karty (predtým sa zapamätalo prázdne
+    /// a ďalšie uloženie zmazalo nastavenie druhej záložky).
     fn nastavenie_kniznice(&mut self) -> &str {
         if self.nastavenie_kniznice.is_none() {
-            self.nastavenie_kniznice = Some(nacitaj_nastavenie_kniznice(&self.m).unwrap_or_default());
+            match citaj_nastavenie_kniznice(&self.m) {
+                Ok(t) => self.nastavenie_kniznice = Some(t.unwrap_or_default()),
+                Err(_) => return "",
+            }
         }
         self.nastavenie_kniznice.as_deref().unwrap_or_default()
     }
@@ -4283,16 +4303,17 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
             PrikazS3::Zoznamy => self.zoznamy(),
             PrikazS3::Zanre => {
-                let (zanre, riadok) = match self.klient().map(|k| k.zanre()) {
+                // H101 (nález 8): chyba ≠ „server žánre nemá“ – relácia ich po chybe nezapamätá
+                let (sprava, riadok) = match self.klient().map(|k| k.zanre()) {
                     Some(Ok(z)) => {
                         let n = z.len();
-                        (z, format!("S3: žánre {n}"))
+                        (SpravaS3::Zanre(z), format!("S3: žánre {n}"))
                     }
-                    Some(Err(e)) => (Vec::new(), format!("S3: žánre – chyba ({})", druh_chyby(&e))),
-                    None => (Vec::new(), "S3: žánre – bez spojenia".into()),
+                    Some(Err(e)) => (SpravaS3::ZanreChyba, format!("S3: žánre – chyba ({})", druh_chyby(&e))),
+                    None => (SpravaS3::ZanreChyba, "S3: žánre – bez spojenia".into()),
                 };
                 (self.posli)(SpravaS3::Zaznam(riadok));
-                (self.posli)(SpravaS3::Zanre(zanre));
+                (self.posli)(sprava);
             }
             PrikazS3::Nahodny(f) => {
                 let nahoda = nahodne_cislo();
@@ -4313,12 +4334,30 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
             PrikazS3::UlozKniznicu(t) => {
                 // H95: riadok záložky do uložených (ostatné záložky ostanú), na kartu len pri zmene
-                let stare = self.nastavenie_kniznice().to_string();
+                if let Some(v_pamati) = self.nastavenie_kniznice.as_deref()
+                    && zluc_nastavenie_kniznice(v_pamati, &t) == v_pamati
+                {
+                    return;
+                }
+                // H101 (nález 6): slot z karty tesne pred zápisom – pri chybe čítania sa nezapíše nič (zlúčenie
+                // s prázdnym by zmazalo nastavenie druhej záložky); v pamäti vlákna zmena ostane, ak tam niečo je
+                let stare = match citaj_nastavenie_kniznice(&self.m) {
+                    Ok(s) => s.unwrap_or_default(),
+                    Err(e) => {
+                        if let Some(v_pamati) = self.nastavenie_kniznice.as_mut() {
+                            *v_pamati = zluc_nastavenie_kniznice(v_pamati, &t);
+                        }
+                        return (self.posli)(SpravaS3::Zaznam(format!(
+                            "S3: nastavenie knižnice – neuložené, karta sa nedá čítať ({})",
+                            e.kind()
+                        )));
+                    }
+                };
                 let t = zluc_nastavenie_kniznice(&stare, &t);
+                self.nastavenie_kniznice = Some(t.clone());
                 if t == stare {
                     return;
                 }
-                self.nastavenie_kniznice = Some(t.clone());
                 if let Err(e) = uloz_nastavenie_kniznice(&self.m, &t) {
                     (self.posli)(SpravaS3::Zaznam(format!(
                         "S3: nastavenie knižnice – neuložené ({})",
@@ -4977,6 +5016,8 @@ pub struct RelaciaS3 {
     zanre: Option<Vec<String>>,
     /// H95: `PrikazS3::Zanre` už odišiel (odpoveď dostanú všetky knižnice relácie)
     zanre_vyziadane: bool,
+    /// **H101 (nález 8):** posledná chyba žánrov (sieť) – znova najskôr po [`ODSTUP_ZANROV`]
+    zanre_chyba: Option<Instant>,
     /// **H95:** uložené nastavenie knižníc z vlákna (riadky `<záložka> <text C>` – [`SpravaS3::NastavenieKniznice`])
     nastavenie_kniznic: String,
     /// **H95:** zmenené zoradenie či filter knižnice (záložka, text C) – uloží sa po zatvorení panela (alebo pri
@@ -5120,6 +5161,7 @@ impl RelaciaS3 {
                 novy_detail: false,
                 zanre: None,
                 zanre_vyziadane: false,
+                zanre_chyba: None,
                 nastavenie_kniznic: String::new(),
                 nastavenie_na_ulozenie: None,
                 ulozene_v_relacii: String::new(),
@@ -5879,18 +5921,22 @@ impl RelaciaS3 {
                 detail.potrebne_obrazky()
             }
             ObrazovkaS3::Kniznica(k) => {
-                // H95: žánre pre panel filtrov – zo servera raz za reláciu, ďalšie knižnice z pamäte relácie
-                if k.potrebne_zanre() {
-                    match &self.zanre {
-                        Some(z) => {
-                            let _ = k.udalost(orchidea_tv::s3::UdalostKniznice::Zanre(z.clone()));
-                        }
-                        None if !self.zanre_vyziadane => {
-                            self.zanre_vyziadane = true;
-                            v.prikazy.push(PrikazS3::Zanre);
-                        }
-                        None => {}
+                // H95: žánre pre panel filtrov – zo servera raz za reláciu, ďalšie knižnice z pamäte relácie;
+                // H101 (nález 8): po chybe siete znova pri ďalšom kroku v knižnici, najskôr po `ODSTUP_ZANROV`
+                // (bez časovača – len keď človek v knižnici niečo robí)
+                let potrebuje = k.potrebne_zanre();
+                match &self.zanre {
+                    Some(z) if potrebuje => {
+                        let _ = k.udalost(orchidea_tv::s3::UdalostKniznice::Zanre(z.clone()));
                     }
+                    None if !self.zanre_vyziadane
+                        && (potrebuje || self.zanre_chyba.is_some())
+                        && self.zanre_chyba.is_none_or(|t| t.elapsed() >= ODSTUP_ZANROV) =>
+                    {
+                        self.zanre_vyziadane = true;
+                        v.prikazy.push(PrikazS3::Zanre);
+                    }
+                    _ => {}
                 }
                 k.zabudni_ziadosti();
                 if let Some(f) = k.potrebna_strana() {
@@ -6529,6 +6575,22 @@ impl RelaciaS3 {
                     self.akcia(a, &mut v);
                 }
                 self.zanre = Some(z);
+                self.zanre_chyba = None;
+            }
+            // H101 (nález 8): žánre sa nepodarilo vypýtať – knižnice dostanú prázdne (panel nečaká), relácia si ich
+            // nezapamätá (predtým prázdne do konca relácie) a vypýta znova s odstupom
+            SpravaS3::ZanreChyba => {
+                for o in &mut self.spat {
+                    if let ObrazovkaS3::Kniznica(kn) = o {
+                        let _ = kn.udalost(orchidea_tv::s3::UdalostKniznice::Zanre(Vec::new()));
+                    }
+                }
+                if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka {
+                    let a = kn.udalost(orchidea_tv::s3::UdalostKniznice::Zanre(Vec::new()));
+                    self.akcia(a, &mut v);
+                }
+                self.zanre_vyziadane = false;
+                self.zanre_chyba = Some(Instant::now());
             }
             // Filmy: náhodný titul → detail ako OK na karte (H95: len keď je knižnica ešte na obrazovke); nič →
             // hlásenie v knižnici (C `UdalostKniznice::NahodnyNic`) – len pás hlavičky
@@ -11430,6 +11492,125 @@ mod skusky {
         drop(tx);
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(nacitaj_nastavenie_kniznice(&m).as_deref(), Some("serialy v1;t=year\nfilmy v1;t=title\n"));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H101 (nález kontroly 8):** chyba siete pri žánroch sa v relácii nezapamätá ako „žiadne žánre“ – po odstupe
+    /// ich knižnica vypýta znova (aj tá na obrazovke, pri ďalšom kroku), úspech ich dá všetkým knižniciam; vlákno
+    /// bez spojenia pošle `ZanreChyba`, nie prázdne žánre.
+    #[test]
+    fn h101_zanre_po_chybe_siete_znova() {
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        r.obrazovka = ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(
+            stupnica(),
+            orchidea_tv::s3::Zalozka::Filmy,
+        )));
+        let zanre = |r: &mut RelaciaS3| {
+            let mut v = VysledokS3::nic();
+            r.ziadosti(&mut v, false);
+            v.prikazy.iter().filter(|p| **p == PrikazS3::Zanre).count()
+        };
+        assert_eq!(zanre(&mut r), 1, "prvý raz");
+        assert_eq!(zanre(&mut r), 0, "odpoveď sa čaká");
+        r.sprava(SpravaS3::ZanreChyba);
+        assert_eq!(r.zanre, None, "chyba sa nezapamätá ako prázdne žánre");
+        assert_eq!(zanre(&mut r), 0, "hneď nie – odstup");
+        r.zanre_chyba = Instant::now().checked_sub(ODSTUP_ZANROV + Duration::from_secs(1));
+        assert!(r.zanre_chyba.is_some());
+        assert_eq!(zanre(&mut r), 1, "po odstupe znova (knižnica na obrazovke ich už raz dostala prázdne)");
+        assert_eq!(zanre(&mut r), 0);
+        r.sprava(SpravaS3::Zanre(vec!["Akcia".into()]));
+        assert_eq!(r.zanre.as_deref(), Some(&["Akcia".to_string()][..]));
+        assert_eq!((r.zanre_chyba, zanre(&mut r)), (None, 0), "žánre v pamäti relácie – už nie");
+        // vlákno bez spojenia (karta bez adresy servera): `ZanreChyba`, nie prázdne žánre
+        let d = docasny("h101-zanre");
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            Priecinok(d.clone()),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            Box::new(|_, _, _| panic!("bez servera")),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        tx.send(PrikazS3::Zanre).unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: žánre – bez spojenia"));
+        assert!(matches!(dalsia(), SpravaS3::ZanreChyba));
+        drop(tx);
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// H101: karta, ktorá sa dá „vybrať“ – kým je `nie_je` nastavené, otvorenie zlyhá (oddiel sa nedá pripojiť).
+    #[derive(Clone)]
+    struct VyberatelnaKarta(Priecinok, std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl MiestoS3 for VyberatelnaKarta {
+        fn otvor(&self) -> io::Result<Otvorene> {
+            if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "oddiel sa nedá pripojiť"));
+            }
+            self.0.otvor()
+        }
+    }
+
+    /// **H101 (nález kontroly 6):** chyba čítania slotu `KNIZNICA` sa nezapamätá ako prázdne nastavenie – po návrate
+    /// karty uloženie Filmov nezmaže Seriály (predtým: stav pri nečitateľnej karte zapamätal „“ a zápis prepísal slot
+    /// len riadkom Filmov [F skúškou]); pri chybe čítania tesne pred zápisom sa nezapíše nič.
+    #[test]
+    fn h101_chyba_citania_kniznice_nezmaze_druhu_zalozku() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let d = docasny("h101-kniznica");
+        let karta = Priecinok(d.clone());
+        uloz_nastavenie_kniznice(&karta, "serialy v1;t=year\n").unwrap();
+        let nie_je = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let m = VyberatelnaKarta(karta.clone(), nie_je.clone());
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m,
+            Box::new(|_: &VyberatelnaKarta| lyra_s3::Schopnosti::nove()),
+            Box::new(|_, _, _| panic!("bez servera")),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let cakaj_stav = || loop {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3") {
+                SpravaS3::Stav { .. } => break,
+                _ => continue,
+            }
+        };
+        // karta nečitateľná pri stave (prvé čítanie nastavenia knižníc)
+        tx.send(PrikazS3::Stav).unwrap();
+        cakaj_stav();
+        // karta späť – uloženie Filmov sa zlúči so Seriálmi z karty
+        nie_je.store(false, SeqCst);
+        tx.send(PrikazS3::UlozKniznicu("filmy v1;t=title".into())).unwrap();
+        tx.send(PrikazS3::Stav).unwrap();
+        cakaj_stav();
+        assert_eq!(
+            nacitaj_nastavenie_kniznice(&karta).as_deref(),
+            Some("serialy v1;t=year\nfilmy v1;t=title\n"),
+            "Seriály ostali"
+        );
+        // karta nečitateľná tesne pred zápisom – nič sa nezapíše, riadok do denníka
+        nie_je.store(true, SeqCst);
+        tx.send(PrikazS3::UlozKniznicu("serialy v1;t=added".into())).unwrap();
+        let riadok = loop {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3") {
+                SpravaS3::Zaznam(z) if z.contains("nastavenie knižnice") => break z,
+                _ => continue,
+            }
+        };
+        assert_eq!(riadok, "S3: nastavenie knižnice – neuložené, karta sa nedá čítať (entity not found)");
+        nie_je.store(false, SeqCst);
+        assert_eq!(
+            nacitaj_nastavenie_kniznice(&karta).as_deref(),
+            Some("serialy v1;t=year\nfilmy v1;t=title\n")
+        );
+        drop(tx);
         let _ = fs::remove_dir_all(d);
     }
 

@@ -1562,6 +1562,23 @@ fn odpoved_objavenia(meno: &str, port: u16) -> Vec<u8> {
     }
 }
 
+/// **H101 (nález kontroly 9):** odošle odpoveď objavenia zo zásuvky objavenia (port 47474). `zdroj`: `None` =
+/// adresa krabičky nie je určená (adresu odosielateľa zvolí smerovanie, ako pred H92); `Some(Some(a))` = z adresy
+/// `a`, ktorú ukazuje TV (H92); `Some(None)` = adresa IPv6 (objavenie je IPv4) – bez odpovede. Keď sa z adresy TV
+/// odoslať nedá (adresa medzitým zmizla), odpoveď nejde – inú adresu by server aj tak odmietol.
+fn odpovedz_na_objavenie(
+    u: &UdpSocket,
+    odpoved: &[u8],
+    komu: SocketAddr,
+    zdroj: Option<Option<Ipv4Addr>>,
+) -> io::Result<usize> {
+    match (zdroj, komu) {
+        (None, _) => u.send_to(odpoved, komu),
+        (Some(Some(a)), SocketAddr::V4(k)) => crate::sys::posli_z_adresy(u, odpoved, k, a),
+        _ => Err(io::Error::new(io::ErrorKind::Unsupported, "objavenie len IPv4")),
+    }
+}
+
 /// **H92: obmedzenie odpovedí objavenia** – najviac [`NAJVIAC_OBJAVENI_ZA_S`] v jednom sekundovom okne (všetkým
 /// spolu; zaplavenie otázkami neurobí z krabičky zdroj prevádzky).
 #[derive(Debug, Default)]
@@ -1615,8 +1632,14 @@ pub fn spusti(
         let odpoved = odpoved_objavenia(&ns.meno, port);
         let loopback = ns.loopback;
         // H92: odpoveď z adresy, ktorú ukazuje TV (server iné neprijme) – nie z adresy, ktorú zvolí smerovanie
-        // (krabička v sieti káblom aj cez Wi-Fi); otázky ostávajú na všetkých adresách (vysielanie)
-        let posielac = ns.adresa.and_then(|a| UdpSocket::bind((a, 0)).ok());
+        // (krabička v sieti káblom aj cez Wi-Fi); otázky ostávajú na všetkých adresách (vysielanie).
+        // H101 (nález 9): a z portu objavenia (predtým z náhodného portu druhej zásuvky – Windows Firewall odpoveď
+        // na otázku na konkrétnu adresu pustí len z adresy a portu, kam otázka išla): tá istá zásuvka, adresa
+        // odosielateľa cez IP_PKTINFO (`sys::posli_z_adresy`)
+        let zdroj = ns.adresa.map(|a| match a {
+            IpAddr::V4(v) => Some(v),
+            IpAddr::V6(_) => None,
+        });
         let stop = stop.clone();
         std::thread::Builder::new()
             .name("objavenie".into())
@@ -1634,7 +1657,7 @@ pub fn spusti(
                             if odpovedat_na_objavenie(&b[..n], od, loopback)
                                 && obmedzenie.smie(Instant::now())
                             {
-                                let _ = posielac.as_ref().unwrap_or(&u).send_to(&odpoved, od);
+                                let _ = odpovedz_na_objavenie(&u, &odpoved, od, zdroj);
                             }
                         }
                         Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
@@ -2779,12 +2802,18 @@ mod skusky {
         .unwrap();
         let (s, o) = surova(srv.port(), b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         assert!(s == 403 && o.contains("rozhranie"), "{o}");
-        // objavenie odpovie z tej adresy (aj keď otázka prišla na inú)
+        // objavenie odpovie z tej adresy (aj keď otázka prišla na inú); H101 (nález 9): aj z portu objavenia, nie
+        // z náhodného (Windows Firewall – odpoveď na otázku na konkrétnu adresu len z adresy a portu otázky)
         let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        udp.send_to(ZIADOST_OBJAVENIA, (Ipv4Addr::LOCALHOST, srv.port_objavenia().unwrap())).unwrap();
+        let p = srv.port_objavenia().unwrap();
+        udp.send_to(ZIADOST_OBJAVENIA, (Ipv4Addr::LOCALHOST, p)).unwrap();
         let (_, od) = udp.recv_from(&mut [0u8; 256]).unwrap();
-        assert_eq!(od.ip(), IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)));
+        assert_eq!(od, SocketAddr::from((Ipv4Addr::new(127, 0, 0, 2), p)));
+        // otázka priamo na adresu, ktorú ukazuje TV – odpoveď presne z adresy a portu otázky
+        udp.send_to(ZIADOST_OBJAVENIA, (Ipv4Addr::new(127, 0, 0, 2), p)).unwrap();
+        let (n, od) = udp.recv_from(&mut [0u8; 256]).unwrap();
+        assert_eq!((od, n > 0), (SocketAddr::from((Ipv4Addr::new(127, 0, 0, 2), p)), true));
         let mut t = TcpStream::connect((Ipv4Addr::new(127, 0, 0, 2), srv.port())).unwrap();
         t.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         t.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.2\r\n\r\n").unwrap();
