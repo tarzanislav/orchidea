@@ -15,7 +15,9 @@
 //! - **Pamäť snímok:** zásoba NV12 v pamäti procesu – najviac [`ROZPOCET_PAMATE`] (4 až 12 snímok); keď sú všetky
 //!   u prehrávača, vlákno počká (bez slučky – čaká na správu), kým sa niektorá vráti.
 //! - **Posun** ([`DekoderVidea::vyprazdni`]): nová generácia – vlákno zahodí rozpracované obrazy (B `reset`, ďalší
-//!   obraz až od IRAP, pri H.264 od vstupného bodu – IDR alebo obraz I); snímky starej generácie sa zahodia.
+//!   obraz až od IRAP, pri H.264 od vstupného bodu – IDR alebo obraz I); snímky starej generácie sa zahodia. Pri
+//!   presnom posune ([`DekoderVidea::ciel_posunu`]) sa od kľúčového obrazu po cieľ nedekódujú obrazy bez odkazov
+//!   (jadro prehrávania by ich aj tak zahodilo – na RPi 3 B+ pri dlhej skupine obrazov menej čakania aj tepla).
 //! - **Chladný systém** ([`Chlad`]): teplota z `/sys/class/thermal/thermal_zone0/temp` raz za sekundu (bez súboru
 //!   plná práca); prahy ako tepelný strážca KLÍČA – **cieľ + 3 °C** obrazy bez odkazov preč (B
 //!   `preskakuj_nereferencne`), **strop − 2 °C** len kľúčové obrazy (HEVC `len_irap`, H.264 `len_klucove`). To isté
@@ -43,6 +45,8 @@ const NAJVIAC_SNIMOK: usize = 12;
 const HLASENIE: Duration = Duration::from_secs(10);
 /// Ako často teplota (sysfs).
 const MERANIE_TEPLOTY: Duration = Duration::from_secs(1);
+/// Cieľ presného posunu platí, kým časy paketov neprejdú 2 s za neho.
+const CIEL_PLATI_NS: i64 = 2_000_000_000;
 
 // ---------------------------------------------------------------------------------------------- kodek
 
@@ -404,11 +408,13 @@ impl Nestiha {
 /// Správa vláknu dekodéra (s generáciou – pakety a koniec staršej generácie sa po posune zahodia).
 #[derive(Debug)]
 enum Sprava {
-    /// Paket R5a (Annex B). `prerusenie` = pred ním vydať obrazy predošlého toku.
+    /// Paket R5a (Annex B). `prerusenie` = pred ním vydať obrazy predošlého toku; `pred_cielom` = čas zobrazenia
+    /// je pred cieľom presného posunu (obraz bez odkazov netreba dekódovať).
     Paket {
         data: Vec<u8>,
         id: u64,
         prerusenie: bool,
+        pred_cielom: bool,
     },
     KoniecToku,
     /// Posun: nová generácia (číslo v správe), zahodiť rozpracované.
@@ -511,7 +517,10 @@ fn vlakno_dekodera(
     let mut generacia = 0u64;
     let mut zasoba = Zasoba { bajtov: 0, volne: Vec::new(), zivych: 0, najviac: NAJMENEJ_SNIMOK };
     let mut vystupy: VecDeque<ObrazSw> = VecDeque::new();
-    let mut pakety: VecDeque<(Vec<u8>, u64, bool)> = VecDeque::new();
+    let mut pakety: VecDeque<(Vec<u8>, u64, bool, bool)> = VecDeque::new();
+    // obrazy bez odkazov: chlad alebo nestíhanie (správa) a pred cieľom posunu (paket); naposledy nastavené v B
+    let mut nereferencne = false;
+    let mut nastavene = false;
     let mut koniec_toku = false;
     let mut ohlasit_koniec = false;
     let posli = |g: u64, o: Odpoved| tx.send((g, o)).is_ok();
@@ -551,9 +560,13 @@ fn vlakno_dekodera(
                 return;
             }
             // 2. ďalší paket (len keď je všetko zapísané)
-            if let Some((data, id, prerusenie)) = pakety.pop_front() {
+            if let Some((data, id, prerusenie, pred_cielom)) = pakety.pop_front() {
                 if prerusenie {
                     dek.prerusenie(&mut vystupy);
+                }
+                if (nereferencne || pred_cielom) != nastavene {
+                    nastavene = nereferencne || pred_cielom;
+                    dek.preskakuj_nereferencne(nastavene);
                 }
                 // jednotky NAL z Annex B – rovnaké pre HEVC aj H.264 (štartovací kód 00 00 01)
                 for nal in orchidea_hevc::jednotky_annex_b(&data) {
@@ -584,7 +597,11 @@ fn vlakno_dekodera(
                 koniec_toku = false;
                 ohlasit_koniec = false;
             }
-            Sprava::Nereferencne(a) => dek.preskakuj_nereferencne(a),
+            Sprava::Nereferencne(a) => {
+                nereferencne = a;
+                nastavene = a;
+                dek.preskakuj_nereferencne(a);
+            }
             Sprava::LenKlucove(a) => dek.len_klucove(a),
             Sprava::Statistika => {
                 if !posli(generacia, Odpoved::Statistika(dek.statistika())) {
@@ -593,7 +610,9 @@ fn vlakno_dekodera(
             }
             // pakety a koniec staršej generácie (poslané pred posunom) sa zahodia
             _ if g != generacia => {}
-            Sprava::Paket { data, id, prerusenie } => pakety.push_back((data, id, prerusenie)),
+            Sprava::Paket { data, id, prerusenie, pred_cielom } => {
+                pakety.push_back((data, id, prerusenie, pred_cielom))
+            }
             Sprava::KoniecToku => koniec_toku = true,
         }
     }
@@ -616,6 +635,8 @@ pub struct SoftverovyDekoder {
     skoncilo: bool,
     hotove: VecDeque<SnimkaDekodera>,
     chyby: VecDeque<String>,
+    /// cieľ presného posunu (čas zobrazenia, ns) – pakety pred ním bez obrazov bez odkazov
+    ciel_posunu: Option<i64>,
     // chladný systém
     teplota: fn() -> Option<f64>,
     chlad: Chlad,
@@ -695,6 +716,7 @@ impl SoftverovyDekoder {
             skoncilo: false,
             hotove: VecDeque::new(),
             chyby: VecDeque::new(),
+            ciel_posunu: None,
             teplota,
             chlad,
             nestiha: Nestiha::nova(teraz),
@@ -855,7 +877,17 @@ impl DekoderVidea for SoftverovyDekoder {
         if self.v_rade >= PAKETOV_V_RADE || self.koniec_poslany {
             return Ok(false);
         }
-        let s = Sprava::Paket { data: p.data.clone(), id: p.id, prerusenie: p.prerusenie };
+        // pred cieľom presného posunu (obrazy B mimo poradia – podľa času každého paketu); cieľ platí, kým časy
+        // neprejdú 2 s za neho (dlhšie, než obrazy B v poradí dekódovania zaostávajú)
+        let pred_cielom = match (self.ciel_posunu, p.pts_ns) {
+            (Some(c), Some(t)) if t < c => true,
+            (Some(c), Some(t)) if t > c.saturating_add(CIEL_PLATI_NS) => {
+                self.ciel_posunu = None;
+                false
+            }
+            _ => false,
+        };
+        let s = Sprava::Paket { data: p.data.clone(), id: p.id, prerusenie: p.prerusenie, pred_cielom };
         if !self.posli_spravu(s) {
             return Err(format!("vlákno dekodéra {} skončilo", self.kodek.meno()));
         }
@@ -884,6 +916,7 @@ impl DekoderVidea for SoftverovyDekoder {
     }
 
     fn vyprazdni(&mut self) {
+        self.ciel_posunu = None;
         self.generacia += 1;
         self.v_rade = 0;
         self.koniec_poslany = false;
@@ -895,6 +928,10 @@ impl DekoderVidea for SoftverovyDekoder {
 
     fn ma_obraz(&self) -> bool {
         true
+    }
+
+    fn ciel_posunu(&mut self, ciel_ns: Option<i64>) {
+        self.ciel_posunu = ciel_ns;
     }
 
     fn vynechane(&mut self, spolu: u64) {
@@ -1220,6 +1257,44 @@ mod skusky {
         assert!(podmnozina(&po, &r), "po posune bitovo ako B a v poradí");
         let od_kluca = r.iter().position(|x| x.0 == prvy_kluc).unwrap();
         assert!(po.len() + 2 >= r.len() - od_kluca, "po kľúčovom obraze (okrem vedúcich) všetky");
+    }
+
+    /// H98: presný posun – od kľúčového obrazu po cieľ sa nedekódujú obrazy bez odkazov (jadro by ich zahodilo);
+    /// všetky ostatné snímky (aj tie pred cieľom, ktoré sú referenciou) bitovo ako B a v poradí.
+    #[test]
+    fn h98_presny_posun_bez_nereferencnych_pred_cielom() {
+        let tok = [mini("mini_b"), mini("mini_b"), mini("mini_b")].concat();
+        let mut p = pakety(Kodek::H264, &tok);
+        let r = referencia(Kodek::H264, &p);
+        // časy zobrazenia podľa poradia zobrazenia B (ako z kontajnera)
+        for (k, x) in r.iter().enumerate() {
+            p[(x.0 - 1) as usize].0.pts_ns = Some(k as i64 * 40_000_000);
+        }
+        let pts = |id: u64| p[(id - 1) as usize].0.pts_ns.unwrap();
+        let nereferencny = |id: u64| {
+            orchidea_hevc::jednotky_annex_b(&p[(id - 1) as usize].0.data)
+                .into_iter()
+                .find(|n| matches!(n[0] & 0x1F, 1 | 5))
+                .is_some_and(|n| n[0] & 0x60 == 0)
+        };
+        let kluce: Vec<u64> = p.iter().filter(|(_, k)| *k).map(|(p, _)| p.id).collect();
+        assert_eq!(kluce.len(), 3);
+        // posun do druhej kópie: od jej IDR, cieľ = posledná snímka druhej kópie v poradí zobrazenia
+        let druha: Vec<&Zaznam> = r.iter().filter(|x| x.0 >= kluce[1] && x.0 < kluce[2]).collect();
+        let ciel = pts(druha.last().unwrap().0);
+        let mut d = dekoder(Kodek::H264, 2);
+        d.vyprazdni();
+        d.ciel_posunu(Some(ciel));
+        let mut zvysok: Vec<(PaketVidea, bool)> = p[(kluce[1] - 1) as usize..].to_vec();
+        zvysok[0].0.prerusenie = true;
+        let (v, _) = prehraj(&mut d, &zvysok);
+        let od_kluca: Vec<Zaznam> = r.iter().filter(|x| x.0 >= kluce[1]).cloned().collect();
+        let ocakavane: Vec<Zaznam> =
+            od_kluca.iter().filter(|x| !(nereferencny(x.0) && pts(x.0) < ciel)).cloned().collect();
+        assert!(ocakavane.len() < od_kluca.len(), "mini_b má obrazy bez odkazov");
+        assert_eq!(v, ocakavane);
+        // po cieli (tretia kópia) zase všetky – aj obrazy bez odkazov
+        assert!(v.iter().any(|x| x.0 > kluce[2] && nereferencny(x.0)));
     }
 
     /// H98: najvyšší stupeň chladu (horúca doska) – len kľúčové obrazy, bitovo ako B; stupeň aj počty B.

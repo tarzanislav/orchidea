@@ -381,6 +381,9 @@ pub trait DekoderVidea: std::fmt::Debug {
     fn vyprazdni(&mut self);
     /// Má dekodér obraz (nie len čas)?
     fn ma_obraz(&self) -> bool;
+    /// Po [`DekoderVidea::vyprazdni`] pri presnom posune: čas zobrazenia cieľa (ns na osi média) – snímky pred ním
+    /// jadro prehrávania aj tak zahodí; softvérový dekodér pred cieľom nedekóduje obrazy bez odkazov (H98).
+    fn ciel_posunu(&mut self, _ciel_ns: Option<i64>) {}
     /// Prehrávač oznamuje počet snímok vynechaných od otvorenia (po každom obnovení) – softvérový dekodér podľa neho
     /// zistí, že nestíha, a uberie prácu (H98). Hardvérový ho nepotrebuje.
     fn vynechane(&mut self, _spolu: u64) {}

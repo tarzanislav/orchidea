@@ -1154,7 +1154,8 @@ impl Prehravac {
             None => x.max(0.0),
         };
         let sposob = if presny { Posun::Presny } else { Posun::KlucovyPred };
-        match s.p.posun((x * 1e9) as i64 + s.zaciatok_ns, sposob) {
+        let ciel_ns = (x * 1e9) as i64 + s.zaciatok_ns;
+        match s.p.posun(ciel_ns, sposob) {
             Ok(po) => {
                 for id in po.uvolni {
                     s.drzane.remove(&id);
@@ -1167,6 +1168,8 @@ impl Prehravac {
         }
         if let Some(dek) = s.dekoder.as_mut() {
             dek.vyprazdni();
+            // H98: snímky pred cieľom presného posunu jadro zahodí – softvér pred ním vynechá obrazy bez odkazov
+            dek.ciel_posunu(presny.then_some(ciel_ns));
         }
         s.casy.clear();
         s.cakajuci = None;
