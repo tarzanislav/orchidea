@@ -141,7 +141,7 @@ fn nasobenie_matic_na_gpu_je_bitovo_rovnake_ako_na_procesore() {
 /// Trvalé buffery (V3 Pohľadu): nahrajú sa raz, kernel ich pri každom spustení len číta – výsledok ako s dátami
 /// z procesora; uvoľnený, cudzí a ten istý dvakrát sa odmietne; do trvalého sa nezapisuje; limit počtu (limit
 /// bajtov – skúška `limit_trvalych` v balíku, bez stoviek MB v pamäti).
-/// Zariadenie bez podpory (Direct3D 12, Metal – zatiaľ) to povie pri nahraní a dáta z procesora fungujú ďalej.
+/// Každé zariadenie (procesor, Vulkan, Direct3D 12, Metal) ich musí vedieť – v CI na každom rozhraní.
 #[test]
 fn trvale_buffery() {
     use orchidea_gpu::zariadenie::{NAJVIAC_TRVALYCH, VazbaBufferu};
@@ -159,28 +159,30 @@ fn trvale_buffery() {
     let mut s_podporou = 0;
     for z in &zariadenia {
         let z = z.as_ref();
+        // väzby len s dátami idú ako spusti
+        let (mut a2, mut b2, mut c) = (a.clone(), b.clone(), vec![f32::NAN; m * nn]);
+        z.spusti_vazby(
+            &kern,
+            &mut [
+                VazbaBufferu::Data(DataVazby::F32(&mut a2)),
+                VazbaBufferu::Data(DataVazby::F32(&mut b2)),
+                VazbaBufferu::Data(DataVazby::F32(&mut c)),
+            ],
+            &konst,
+            skupiny,
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", z.popis()));
+        assert_eq!(
+            c.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            referencia.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            "{}: len dáta",
+            z.popis()
+        );
+        // procesor, Vulkan, Direct3D 12 aj Metal trvalé buffery vedia (v CI na každom rozhraní)
         let mut ak = a.clone();
-        let Ok(ta) = z.nahraj(&DataVazby::F32(&mut ak)) else {
-            // bez podpory: väzby len s dátami idú ako spusti
-            let (mut a2, mut b2, mut c) = (a.clone(), b.clone(), vec![f32::NAN; m * nn]);
-            z.spusti_vazby(
-                &kern,
-                &mut [
-                    VazbaBufferu::Data(DataVazby::F32(&mut a2)),
-                    VazbaBufferu::Data(DataVazby::F32(&mut b2)),
-                    VazbaBufferu::Data(DataVazby::F32(&mut c)),
-                ],
-                &konst,
-                skupiny,
-            )
-            .unwrap_or_else(|e| panic!("{}: {e}", z.popis()));
-            assert_eq!(
-                c.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-                referencia.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
-            );
-            eprintln!("{}: trvalé buffery nepodporuje", z.popis());
-            continue;
-        };
+        let ta = z
+            .nahraj(&DataVazby::F32(&mut ak))
+            .unwrap_or_else(|e| panic!("{}: trvalý buffer: {e}", z.popis()));
         s_podporou += 1;
         // nahraté dáta sa neviažu na pôvodný Vec
         ak.fill(f32::NAN);
@@ -312,5 +314,5 @@ fn trvale_buffery() {
         )
         .is_err()
     );
-    assert!(s_podporou >= 2);
+    assert_eq!(s_podporou, zariadenia.len());
 }
