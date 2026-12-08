@@ -32,7 +32,7 @@
 //! FILM_SIET opakovani=<n> dns_z_pamate=<n> dns_zastarane=<n> dns_chyb=<n> dns_vlastny=<n> dns_c=<n> dns_spolocne=<n> spojeni_nove=<n> spojeni_znova=<n> tls_chacha=<n> tls_aes=<n> aes_hw=0|1   (H52, H54, H55, H56: S3 a stanica, pred FILM_VYSLEDOK)
 //! FILM_TEPLO cast=usek|celok cas_s=<s> teplota=… takt_mhz=<min>/<priemer>/<max> strop_mhz=… strazca=ano|nie cpu_pct=… …   (H81: `meranie_filmu`)
 //! FILM_ZVUK_HLADUJE ms=<fronta zvuku prázdna> cas_ms=<poloha> diera=ano|nie   (H111: zariadenie dohralo, zvuk nejde – obraz ide ďalej)
-//! FILM_ZVUK_OBNOVENY po_ms=<hladovanie> zahodene_ms=<zvuk pred hodinami> odchylka_ms=<zvuk − hodiny pri prevzatí>   (H111)
+//! FILM_ZVUK_OBNOVENY po_ms=<hladovanie> zahodene_ms=<zvuk pred hodinami> stalo_ms=<hodiny stáli – nebol ani obraz> odchylka_ms=<zvuk − hodiny pri prevzatí>   (H111)
 //! ```
 //!
 //! H81 (A, 8. 12. 2026): `FILM_TEPLO` každých 30 s počas filmu (slučka hardvérového dekodéra) a `cast=celok` za celý
@@ -151,10 +151,11 @@ pub fn riadok_hladu(u: UdalostZvuku) -> String {
             ms(cas_ns),
             if prazdna_ns == 0 { "ano" } else { "nie" }
         ),
-        UdalostZvuku::Obnoveny { po_ns, zahodene_ns, odchylka_ns } => format!(
-            "FILM_ZVUK_OBNOVENY po_ms={} zahodene_ms={} odchylka_ms={}",
+        UdalostZvuku::Obnoveny { po_ns, zahodene_ns, stalo_ns, odchylka_ns } => format!(
+            "FILM_ZVUK_OBNOVENY po_ms={} zahodene_ms={} stalo_ms={} odchylka_ms={}",
             ms(po_ns),
             ms(zahodene_ns),
+            ms(stalo_ns),
             ms(odchylka_ns)
         ),
     }
@@ -1991,9 +1992,10 @@ mod skusky {
             riadok_hladu(UdalostZvuku::Obnoveny {
                 po_ns: 3_184_524_206,
                 zahodene_ns: 1_942_499_999,
+                stalo_ns: 1_250_000_000,
                 odchylka_ns: -14_606_281
             }),
-            "FILM_ZVUK_OBNOVENY po_ms=3184 zahodene_ms=1942 odchylka_ms=-15"
+            "FILM_ZVUK_OBNOVENY po_ms=3184 zahodene_ms=1942 stalo_ms=1250 odchylka_ms=-15"
         );
     }
 

@@ -196,6 +196,11 @@ impl HodinyPrehravania {
         }
     }
 
+    /// Čas stojí (pauza; H111: pri hladovaní aj vtedy, keď ani obraz nemá čo ukázať).
+    pub fn stoji(&self) -> bool {
+        self.zastavene.is_some()
+    }
+
     /// H111: odchýlka času zvuku od monotónnych hodín pri poslednom prevzatí (ns; kladná = zvuk vpredu) – raz.
     pub fn vezmi_prevzatie(&mut self) -> Option<i64> {
         self.prevzatie.take()
