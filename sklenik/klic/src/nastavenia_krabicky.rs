@@ -1,0 +1,1347 @@
+//! **H79 (vlákno A, 8. 12. 2026) – ďalšie nastavenia krabičky z telefónu alebo PC** (stránka a JSON API H68
+//! `GET/POST /api/nastavenia`, ORCHIDEA Zapisovač H69 – záložka „Nastavenie krabičky (Setup)“, súbor
+//! `API-TOKENY.TXT` na 1. oddiele karty). Ku sekcii API tokeny ([`crate::api_tokeny::TokenyKrabicky`]) pribudli
+//! sekcie s poľami, ktorých id pozná Zapisovač (`sklenik/sadic/src/nastavenie_krabicky.rs`):
+//!
+//! | sekcia | polia | uloženie (rovnako ako zadanie na TV) | overenie |
+//! |---|---|---|---|
+//! | S3 | `s3_adresa` | slot `server` S3 ([`crate::s3::uloz_adresu_servera`]); iný server = staré párovanie preč | `/health` |
+//! | IPTV | `iptv_adresa`, `iptv_meno`, `iptv_heslo`, `iptv_xmltv`, `iptv_skryte` | zdroje IPTV (R429), slot `skryte` | tvar |
+//! | Počasie | `pocasie_obec` | voľba počasia Domova ([`crate::pocasie_domova::uloz`]) | miestny zoznam obcí |
+//! | Doplnky | `doplnok_adresa` | zbierka doplnkov ([`crate::doplnky::SuborDoplnkov`]) | stiahnutie manifestu |
+//! | Jazyky | `jazyky_zvuku`, `jazyky_titulkov` | slot `jazyky` v nastaveniach Domova | tvar |
+//! | Wi-Fi | `wifi`, `wifi_heslo` | `SKLENIK.TXT` (1. oddiel) – `wifi=`, `wifi_psk=` (heslo nie, len kľúč WPA) | tvar |
+//!
+//! - **Párovanie S3 ostáva na TV** – adresa ho len predvyplní (S3 potom rovno ukáže kód párovania).
+//! - **Poradie jazykov** (predvolené cs → sk → en → pôvodný) sa zatiaľ len uloží ([`poradie_jazykov`]); výber stopy
+//!   v prehrávačoch S3 a IPTV ho zatiaľ nepoužíva (prehrávače mení H81, prúdy H80) – prepojenie je ďalší krok.
+//! - **Skryté skupiny IPTV** sa zatiaľ len uložia (slot `IPTV/skryte`); zoznam staníc ich zatiaľ neskrýva
+//!   (indexy staníc obrazovky C sú pozície v zozname – filtrovanie je ďalší krok s C).
+//! - **Wi-Fi** platí od ďalšieho štartu (KLÍČ číta `SKLENIK.TXT` pri štarte); odpoveď upozorní, že spojenie sa
+//!   potom môže prerušiť.
+//! - **Postup uloženia** ako H68: 1. tvar všetkých polí (bez siete) – chyba = nič sa neuloží; 2. overenie (sieť,
+//!   zoznam obcí) – odmietnuté = nič sa neuloží; 3. uloženie. Výsledok po poliach: „uložené“, „uložené a overené“,
+//!   „uložené (overiť teraz nešlo)“ alebo chyba.
+//! - **Súkromie:** heslá, adresy ani tokeny nikdy do denníka ani späť v `GET` – tajné polia len „zadané“ a maska
+//!   (…posledné 4 znaky) ako tokeny; heslo Wi-Fi sa neukladá vôbec (len kľúč WPA, IEEE 802.11i PBKDF2).
+
+use std::io;
+use std::sync::Arc;
+
+use lyra_doplnky::{AdresaDoplnku, Zbierka};
+use lyra_iptv::{Zdroj, ZoznamZdrojov};
+use orchidea_tv::iptv::ZadanyZdroj;
+use orchidea_tv::texty::Jazyk;
+
+use crate::api_tokeny::{
+    DruhPola, Nastavenia, Overenie, PoleApi, SekciaApi, StavPola, TokenyKrabicky, VysledokPola, ZiadostApi,
+    t3,
+};
+use crate::pocasie_domova::{MiestoPocasia, VolbaPocasia};
+use crate::s3::{MiestoS3, OddielKarty, Otvorene, citaj_slot, zapis_slot, zmaz_slot};
+
+/// Súbor nastavenia zariadenia na 1. oddiele karty (KLÍČ z neho pri štarte číta Wi-Fi).
+pub const SUBOR_NASTAVENIA: &str = "SKLENIK.TXT";
+/// Slot skrytých skupín IPTV (`IPTV/skryte-1`, `-2`).
+const SLOT_SKRYTE: &str = "skryte";
+/// Slot poradia jazykov v nastaveniach Domova (`DOMOV/jazyky-1`, `-2`).
+const SLOT_JAZYKY: &str = "jazyky";
+/// Predvolené poradie jazykov zvuku aj titulkov (vlastník 7. 12. 2026): cs → sk → en → pôvodný.
+pub const PREDVOLENE_JAZYKY: [&str; 4] = ["cs", "sk", "en", POVODNY];
+/// Kód „pôvodný jazyk“ v poradí.
+pub const POVODNY: &str = "povodny";
+/// Najviac jazykov v poradí.
+const NAJVIAC_JAZYKOV: usize = 8;
+/// Najviac skrytých skupín a najdlhšie meno skupiny (znaky).
+const NAJVIAC_SKUPIN: usize = 64;
+const NAJDLHSIA_SKUPINA: usize = 100;
+/// Najväčší `SKLENIK.TXT`, ktorý sa upraví.
+const NAJVIAC_NASTAVENIE: u64 = 64 << 10;
+
+/// Ids polí, ktoré patria týmto sekciám (nie API tokenom).
+pub const POLIA: [&str; 12] = [
+    "s3_adresa",
+    "iptv_adresa",
+    "iptv_meno",
+    "iptv_heslo",
+    "iptv_xmltv",
+    "iptv_skryte",
+    "pocasie_obec",
+    "doplnok_adresa",
+    "jazyky_zvuku",
+    "jazyky_titulkov",
+    "wifi",
+    "wifi_heslo",
+];
+/// Ids položiek na odobratie (stránka: zaškrtávacie pole pri skrytých skupinách; súbor: `odobrat` pri skupinách
+/// a jazykoch – poradie jazykov sa vráti na predvolené).
+const ODOBRAT: [&str; 2] = ["iptv_skryte", "jazyky"];
+
+// ---------------------------------------------------------------------------------------------------------------
+// miesta na karte
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Miesto ako zdieľaný objekt (prevádzka: oddiely karty; skúšky: priečinky). `Debug` bez cesty.
+#[derive(Clone)]
+pub struct Miesto(pub Arc<dyn MiestoS3 + Send + Sync>);
+
+impl MiestoS3 for Miesto {
+    fn otvor(&self) -> io::Result<Otvorene> {
+        self.0.otvor()
+    }
+}
+
+impl std::fmt::Debug for Miesto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Miesto(…)")
+    }
+}
+
+/// Miesta nastavení aplikácií (H76: `ORCHIDEA/NASTAVENIA/<APP>/` na 2. oddiele) a koreň 1. oddielu.
+#[derive(Debug, Clone)]
+pub struct MiestaNastaveni {
+    pub s3: Miesto,
+    pub iptv: Miesto,
+    pub domov: Miesto,
+    pub doplnky: Miesto,
+    /// koreň 1. oddielu (`SKLENIK.TXT`)
+    pub koren: Miesto,
+}
+
+impl MiestaNastaveni {
+    /// Karta tohto procesu (disk s nastavením ORCHIDEA); `None` = karta nie je.
+    pub fn karty() -> Option<MiestaNastaveni> {
+        let disk = crate::s3::disk_karty()?;
+        let k = OddielKarty::spustacieho_disku(&disk).ok()?;
+        let prvy = OddielKarty { oddiely: vec![k.oddiely.last()?.clone()] };
+        Some(MiestaNastaveni {
+            s3: Miesto(Arc::new(k.clone())),
+            iptv: Miesto(Arc::new(crate::iptv::MiestoIptv(k.clone()))),
+            domov: Miesto(Arc::new(crate::pocasie_domova::KartaDomova(k.clone()))),
+            doplnky: Miesto(Arc::new(crate::doplnky::MiestoDoplnkov(k))),
+            koren: Miesto(Arc::new(crate::api_tokeny::KorenOddielu(prvy))),
+        })
+    }
+}
+
+/// Overenie adresy servera S3 (`/health`).
+pub type OverS3 = Box<dyn FnMut(&str) -> Overenie + Send>;
+/// Pridanie doplnku do zbierky (stiahne manifest); chyba = stav poľa (neplatné, nedostupné, karta).
+pub type PridajDoplnok = Box<dyn FnMut(&mut Zbierka, &str) -> Result<(), StavPola> + Send>;
+
+/// **Ďalšie sekcie nastavení** (S3, IPTV, počasie, doplnky, jazyky, Wi-Fi): miesta na karte a vložené overenia
+/// (v prevádzke sieť KLÍČA, v skúškach bez siete).
+pub struct DalsieNastavenia {
+    pub miesta: MiestaNastaveni,
+    pub over_s3: OverS3,
+    pub pridaj_doplnok: PridajDoplnok,
+    /// zo súboru na karte: S3 bez overenia (overí ho Domov po štarte – [`crate::s3::skuska_spojenia`])
+    pub zo_suboru: bool,
+    /// krajina jazyka krabičky (`SK`, `CZ`) – rozhodne pri obci vo viacerých krajoch
+    pub krajina: &'static str,
+}
+
+impl DalsieNastavenia {
+    /// V procese TV: karta tohto procesu, overenie cez sieť KLÍČA. `None` = karta nie je.
+    pub fn v_prevadzke() -> Option<DalsieNastavenia> {
+        Some(DalsieNastavenia {
+            miesta: MiestaNastaveni::karty()?,
+            over_s3: Box::new(over_s3_siet),
+            pridaj_doplnok: Box::new(pridaj_doplnok_siet),
+            zo_suboru: false,
+            krajina: if crate::tv_obrazovka::jazyk_karty() == Jazyk::Cs { "CZ" } else { "SK" },
+        })
+    }
+}
+
+/// `/health` servera S3 cez sieť KLÍČA (jedna otázka; `https://` len s časom zo siete – R435). 2xx a presmerovanie
+/// = platí (presmerovanie dorieši Domov po štarte), iný stav = odmietnuté, chyba siete = nevedno.
+fn over_s3_siet(a: &str) -> Overenie {
+    let overenie: Option<crate::s3::Overovac> = if a.starts_with("https://") {
+        let teraz = crate::s3::cakaj_na_cas()?;
+        let (o, _) = orchidea_siet::x509::Overenie::mozilla(teraz);
+        Some(Box::new(o))
+    } else {
+        None
+    };
+    let ulozenie = Box::new(lyra_s3::tokeny::PametTokenov::default());
+    match crate::s3::klient_siete(a, overenie, ulozenie).and_then(|mut k| k.zdravie()) {
+        Ok((200..=399, _, _)) => Some(true),
+        Ok(_) => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// Doplnok cez sieť KLÍČA (manifest; `https://` len s časom zo siete).
+fn pridaj_doplnok_siet(z: &mut Zbierka, a: &str) -> Result<(), StavPola> {
+    use lyra_doplnky::Chyba;
+    let mut k = crate::doplnky::klient_siete(a.trim_start().starts_with("https://"))
+        .map_err(|_| StavPola::Nedostupne)?;
+    match k.pridaj(z, a) {
+        Ok(_) => Ok(()),
+        Err(Chyba::Siet { .. } | Chyba::Stav(500..=599)) => Err(StavPola::Nedostupne),
+        Err(Chyba::Ulozenie(_)) => Err(StavPola::ChybaUlozenia),
+        Err(_) => Err(StavPola::Neplatne),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// tvar hodnôt
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Bez diakritiky a malými písmenami, medzery zjednotené (hľadanie obce).
+fn zjednot(t: &str) -> String {
+    let mut o = String::with_capacity(t.len());
+    for c in t.trim().chars().flat_map(char::to_lowercase) {
+        let z = match c {
+            'á' | 'ä' => 'a',
+            'č' => 'c',
+            'ď' => 'd',
+            'é' | 'ě' => 'e',
+            'í' => 'i',
+            'ĺ' | 'ľ' => 'l',
+            'ň' => 'n',
+            'ó' | 'ô' | 'ö' => 'o',
+            'ŕ' | 'ř' => 'r',
+            'š' => 's',
+            'ť' => 't',
+            'ú' | 'ů' | 'ü' => 'u',
+            'ý' => 'y',
+            'ž' => 'z',
+            c if c.is_whitespace() => ' ',
+            c => c,
+        };
+        if !(z == ' ' && o.ends_with(' ')) {
+            o.push(z);
+        }
+    }
+    o
+}
+
+/// Výsledok hľadania obce.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Obec {
+    /// kraj, obec, šírka a dĺžka (zaokrúhlené na 0,1° už v zozname)
+    Najdena {
+        kraj: String,
+        obec: String,
+        sirka: f64,
+        dlzka: f64,
+    },
+    Nenajdena,
+    /// obec je vo viacerých krajoch – treba pripísať kraj
+    Viacznacna,
+}
+
+/// **Obec z miestneho zoznamu** (SK a CZ, ten istý ako okno Počasia na TV – `data/obce-sk-cz.tsv`): „Žilina“,
+/// „Nová Ves, Liberecký kraj“ alebo „Belá (Žilinský)“ – veľkosť písmen a diakritika nehrá rolu, kraj stačí časťou
+/// mena. Obec vo viacerých krajoch: rozhodne krajina jazyka krabičky (`krajina` – `SK`, `CZ`), ak je v nej raz.
+pub fn najdi_obec(text: &str, krajina: &str) -> Obec {
+    let t = text.trim().trim_end_matches(')');
+    let (obec, kraj) = match t.split_once([',', '(']) {
+        Some((o, k)) => (zjednot(o), Some(zjednot(k)).filter(|k| !k.is_empty())),
+        None => (zjednot(t), None),
+    };
+    if obec.is_empty() {
+        return Obec::Nenajdena;
+    }
+    let mut najdene: Vec<(&str, Obec)> = Vec::new();
+    for r in crate::tv_obrazovka::OBCE.lines().filter(|r| !r.starts_with('#')) {
+        let c: Vec<&str> = r.split('\t').collect();
+        let &[k, kr, o, s, d] = c.as_slice() else { continue };
+        if zjednot(o) != obec || kraj.as_ref().is_some_and(|x| !zjednot(kr).contains(x.as_str())) {
+            continue;
+        }
+        let (Ok(sirka), Ok(dlzka)) = (s.parse::<f64>(), d.parse::<f64>()) else { continue };
+        najdene.push((k, Obec::Najdena { kraj: kr.into(), obec: o.into(), sirka, dlzka }));
+    }
+    if najdene.len() > 1 && najdene.iter().filter(|(k, _)| *k == krajina).count() == 1 {
+        najdene.retain(|(k, _)| *k == krajina);
+    }
+    match najdene.len() {
+        0 => Obec::Nenajdena,
+        1 => najdene.remove(0).1,
+        _ => Obec::Viacznacna,
+    }
+}
+
+/// Poradie jazykov z textu („cs, sk, en“, „cs → sk → en → pôvodný“): kódy ISO 639-1 alebo 639-2 (2–3 písmená)
+/// a `povodny`; bez opakovania, najviac [`NAJVIAC_JAZYKOV`].
+pub fn rozober_jazyky(t: &str) -> Option<Vec<String>> {
+    let mut v: Vec<String> = Vec::new();
+    for k in t.split([',', ';', ' ', '>', '→', '/', '-', '\t']).map(str::trim).filter(|k| !k.is_empty()) {
+        let k = zjednot(k);
+        let k = match k.as_str() {
+            "povodny" | "puvodni" | "original" | "orig" => POVODNY.to_string(),
+            k if (2..=3).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_lowercase()) => k.to_string(),
+            _ => return None,
+        };
+        if !v.contains(&k) {
+            v.push(k);
+        }
+    }
+    (!v.is_empty() && v.len() <= NAJVIAC_JAZYKOV).then_some(v)
+}
+
+/// Poradie jazykov zvuku a titulkov (nastavenia Domova; bez uloženia predvolené [`PREDVOLENE_JAZYKY`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoradieJazykov {
+    pub zvuk: Vec<String>,
+    pub titulky: Vec<String>,
+    /// uložené vlastníkom (nie predvolené)
+    pub ulozene: bool,
+}
+
+impl Default for PoradieJazykov {
+    fn default() -> Self {
+        let p: Vec<String> = PREDVOLENE_JAZYKY.iter().map(|s| s.to_string()).collect();
+        PoradieJazykov { zvuk: p.clone(), titulky: p, ulozene: false }
+    }
+}
+
+impl PoradieJazykov {
+    fn text(&self) -> String {
+        format!(
+            "# ORCHIDEA – poradie jazykov zvuku a titulkov (H79)\nzvuk={}\ntitulky={}\n",
+            self.zvuk.join(","),
+            self.titulky.join(",")
+        )
+    }
+
+    fn z_textu(t: &str) -> PoradieJazykov {
+        let mut p = PoradieJazykov { ulozene: true, ..PoradieJazykov::default() };
+        for r in t.lines().map(str::trim).filter(|r| !r.starts_with('#')) {
+            match r.split_once('=') {
+                Some(("zvuk", v)) => p.zvuk = rozober_jazyky(v).unwrap_or(p.zvuk),
+                Some(("titulky", v)) => p.titulky = rozober_jazyky(v).unwrap_or(p.titulky),
+                _ => {}
+            }
+        }
+        p
+    }
+}
+
+/// Na stránku: „cs → sk → en → pôvodný“.
+fn jazyky_na_obrazovku(j: Jazyk, v: &[String]) -> String {
+    let povodny = t3(j, "původní", "pôvodný", "original");
+    v.iter().map(|k| if k == POVODNY { povodny.as_str() } else { k.as_str() }).collect::<Vec<_>>().join(" → ")
+}
+
+/// **Poradie jazykov** uložené v nastaveniach Domova (`DOMOV/jazyky`); karta nedostupná alebo nič uložené =
+/// predvolené cs → sk → en → pôvodný.
+pub fn poradie_jazykov<M: MiestoS3>(m: &M) -> PoradieJazykov {
+    m.otvor()
+        .and_then(|o| citaj_slot(o.priecinok(), SLOT_JAZYKY))
+        .ok()
+        .flatten()
+        .map(|b| PoradieJazykov::z_textu(&String::from_utf8_lossy(&b)))
+        .unwrap_or_default()
+}
+
+/// Skryté skupiny IPTV z textu („Šport, Deti“ alebo po riadkoch).
+pub fn rozober_skupiny(t: &str) -> Option<Vec<String>> {
+    let mut v: Vec<String> = Vec::new();
+    for s in t.split([',', ';', '\n', '\r']).map(str::trim).filter(|s| !s.is_empty()) {
+        if s.chars().count() > NAJDLHSIA_SKUPINA || s.chars().any(char::is_control) {
+            return None;
+        }
+        if !v.iter().any(|x| x == s) {
+            v.push(s.to_string());
+        }
+    }
+    (!v.is_empty() && v.len() <= NAJVIAC_SKUPIN).then_some(v)
+}
+
+/// Skryté skupiny IPTV uložené na karte (prázdne = žiadne).
+pub fn skryte_skupiny<M: MiestoS3>(m: &M) -> Vec<String> {
+    m.otvor()
+        .and_then(|o| citaj_slot(o.priecinok(), SLOT_SKRYTE))
+        .ok()
+        .flatten()
+        .map(|b| String::from_utf8_lossy(&b).lines().map(str::to_string).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+/// Názov siete Wi-Fi: 1 až 32 bajtov (IEEE 802.11 SSID), bez riadiacich znakov.
+fn platna_siet(s: &str) -> bool {
+    (1..=32).contains(&s.len()) && !s.chars().any(char::is_control)
+}
+
+/// Heslo WPA2: 8 až 63 znakov tlačiteľného ASCII (IEEE 802.11i, príloha H.4).
+fn platne_heslo_wifi(h: &str) -> bool {
+    (8..=63).contains(&h.len()) && h.bytes().all(|c| (0x20..0x7F).contains(&c))
+}
+
+/// Text `SKLENIK.TXT` so zmenenými riadkami `wifi=` a `wifi_psk=` (ostatné riadky ostanú, chýbajúce sa pridajú).
+pub fn text_s_wifi(povodny: &str, siet: &str, psk: &[u8; 32]) -> String {
+    let psk: String = psk.iter().map(|b| format!("{b:02x}")).collect();
+    let mut o = String::with_capacity(povodny.len() + 120);
+    let (mut siet_zapisana, mut psk_zapisany) = (false, false);
+    for r in povodny.lines() {
+        match r.trim().split_once('=').map(|(k, _)| k.trim()) {
+            Some("wifi") => {
+                if !siet_zapisana {
+                    o += &format!("wifi={siet}\n");
+                    siet_zapisana = true;
+                }
+            }
+            Some("wifi_psk") => {
+                if !psk_zapisany {
+                    o += &format!("wifi_psk={psk}\n");
+                    psk_zapisany = true;
+                }
+            }
+            _ => {
+                o += r;
+                o.push('\n');
+            }
+        }
+    }
+    if !siet_zapisana {
+        o += &format!("wifi={siet}\n");
+    }
+    if !psk_zapisany {
+        o += &format!("wifi_psk={psk}\n");
+    }
+    o
+}
+
+/// Maska tajnej hodnoty: „…abcd“ (posledné 4 znaky; kratšia len „…“).
+fn maska(t: &str) -> String {
+    let n = t.chars().count();
+    if n <= 8 { "…".into() } else { format!("…{}", t.chars().skip(n - 4).collect::<String>()) }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// sekcie (GET) a uloženie (POST)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Text `SKLENIK.TXT` z 1. oddielu (chýba = prázdny).
+fn citaj_nastavenie(m: &Miesto) -> io::Result<String> {
+    let o = m.otvor()?;
+    let p = o.priecinok().join(SUBOR_NASTAVENIA);
+    match std::fs::metadata(&p) {
+        Ok(md) if md.len() > NAJVIAC_NASTAVENIE => Err(io::Error::other("priveľký súbor")),
+        Ok(_) => std::fs::read(&p).map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Zmena zdroja IPTV: id zdroja na nahradenie (`None` = nový), menovka, zdroj.
+type ZmenaZdroja = (Option<String>, String, Zdroj);
+
+/// Pripravené zmeny (po kontrole tvaru, pred uložením).
+#[derive(Default)]
+pub(crate) struct Plan {
+    s3: Option<(String, StavPola)>,
+    iptv: Option<(ZoznamZdrojov, ZmenaZdroja)>,
+    /// `Some(None)` = odobrať
+    skryte: Option<Option<Vec<String>>>,
+    pocasie: Option<MiestoPocasia>,
+    /// adresa doplnku; po overení zbierka s ním (`None` = už v zbierke)
+    doplnok: Option<String>,
+    zbierka: Option<(Option<Zbierka>, StavPola)>,
+    /// `Some(None)` = predvolené (odobrať)
+    jazyky: Option<Option<PoradieJazykov>>,
+    wifi: Option<(String, [u8; 32])>,
+}
+
+fn chyba(id: &'static str, stav: StavPola) -> VysledokPola {
+    VysledokPola { id, stav }
+}
+
+impl DalsieNastavenia {
+    /// Žiadosť niečo mení v týchto sekciách?
+    pub fn tyka_sa(z: &ZiadostApi) -> bool {
+        POLIA.iter().any(|id| z.hodnota(id).is_some()) || ODOBRAT.iter().any(|id| z.odobrat(id))
+    }
+
+    /// **Sekcie** so stavom (nikdy heslo ani celá tajná hodnota).
+    pub fn sekcie(&self, j: Jazyk) -> Vec<SekciaApi> {
+        let m = &self.miesta;
+        let pole = |id: &'static str, nazov: String, popis: String, druh: DruhPola, zadane: bool| PoleApi {
+            id,
+            nazov,
+            popis,
+            druh,
+            zadane,
+            maska: None,
+            odobrat: None,
+        };
+        // S3
+        let s3 = crate::s3::adresa_servera(&m.s3).ok().flatten();
+        // IPTV
+        let zdroje =
+            ZoznamZdrojov::nacitaj(&mut crate::iptv::UlozenieIptv(m.iptv.clone())).unwrap_or_default();
+        let xtream = zdroje.zdroje.iter().find_map(|z| match &z.zdroj {
+            Zdroj::Xtream { meno, heslo, .. } => Some((meno.clone(), heslo.clone())),
+            Zdroj::M3u { .. } => None,
+        });
+        let epg = zdroje.zdroje.iter().any(|z| matches!(&z.zdroj, Zdroj::M3u { epg: Some(_), .. }));
+        let skryte = skryte_skupiny(&m.iptv);
+        // počasie, doplnky, jazyky, Wi-Fi
+        let pocasie = crate::pocasie_domova::citaj(&m.domov).ok().flatten();
+        let doplnkov = Zbierka::nacitaj(&mut crate::doplnky::SuborDoplnkov::nove(m.doplnky.clone()))
+            .map(|z| z.len())
+            .unwrap_or(0);
+        let jazyky = poradie_jazykov(&m.domov);
+        let nastavenie = citaj_nastavenie(&m.koren)
+            .map(|t| sklenik_karta::NastavenieZariadenia::z_textu(&t).0)
+            .unwrap_or_default();
+        let prazdne = t3(j, "Prázdné = ponechat.", "Prázdne = ponechať.", "Empty = keep.");
+        vec![
+            SekciaApi {
+                id: "s3",
+                nazov: t3(j, "Domácí server S3", "Domáci server S3", "Home server S3"),
+                popis: t3(
+                    j,
+                    "Adresa domácího serveru S3. Spárování kódem proběhne potom na televizoru (S3 ukáže kód).",
+                    "Adresa domáceho servera S3. Spárovanie kódom prebehne potom na televízore (S3 ukáže kód).",
+                    "Address of the home S3 server. Pairing with a code then happens on the TV (S3 shows the code).",
+                ),
+                polia: vec![pole(
+                    "s3_adresa",
+                    t3(j, "Adresa serveru", "Adresa servera", "Server address"),
+                    format!(
+                        "{} {prazdne}",
+                        t3(
+                            j,
+                            "Např. 192.168.1.10:8096 (http:// netřeba). Jiný server = nové spárování.",
+                            "Napr. 192.168.1.10:8096 (http:// netreba). Iný server = nové spárovanie.",
+                            "E.g. 192.168.1.10:8096 (http:// optional). Another server = new pairing.",
+                        )
+                    ),
+                    DruhPola::Adresa,
+                    s3.is_some(),
+                )],
+            },
+            SekciaApi {
+                id: "iptv",
+                nazov: t3(j, "IPTV (Xtream nebo M3U)", "IPTV (Xtream alebo M3U)", "IPTV (Xtream or M3U)"),
+                popis: t3(
+                    j,
+                    "Xtream: server, uživatel a heslo. M3U: jen adresa seznamu (a případně XMLTV). Stejný server = změna, jiný = nový zdroj.",
+                    "Xtream: server, používateľ a heslo. M3U: len adresa zoznamu (a prípadne XMLTV). Ten istý server = zmena, iný = nový zdroj.",
+                    "Xtream: server, user and password. M3U: only the list address (and XMLTV if any). Same server = change, another = new source.",
+                ),
+                polia: vec![
+                    pole(
+                        "iptv_adresa",
+                        t3(j, "Server nebo M3U", "Server alebo M3U", "Server or M3U"),
+                        t3(
+                            j,
+                            "Adresa serveru Xtream nebo seznamu M3U.",
+                            "Adresa servera Xtream alebo zoznamu M3U.",
+                            "Xtream server or M3U list address.",
+                        ),
+                        DruhPola::Tajne,
+                        !zdroje.zdroje.is_empty(),
+                    ),
+                    PoleApi {
+                        maska: xtream.as_ref().map(|(m, _)| maska(m)),
+                        ..pole(
+                            "iptv_meno",
+                            t3(j, "Uživatel (Xtream)", "Používateľ (Xtream)", "User (Xtream)"),
+                            t3(j, "Jen u Xtream.", "Len pri Xtream.", "Xtream only."),
+                            DruhPola::Text,
+                            xtream.is_some(),
+                        )
+                    },
+                    PoleApi {
+                        maska: xtream.as_ref().map(|(_, h)| maska(h)),
+                        ..pole(
+                            "iptv_heslo",
+                            t3(j, "Heslo (Xtream)", "Heslo (Xtream)", "Password (Xtream)"),
+                            t3(j, "Jen u Xtream.", "Len pri Xtream.", "Xtream only."),
+                            DruhPola::Tajne,
+                            xtream.is_some(),
+                        )
+                    },
+                    pole(
+                        "iptv_xmltv",
+                        t3(j, "Program XMLTV", "Program XMLTV", "XMLTV guide"),
+                        t3(
+                            j,
+                            "Adresa programu – jen u M3U (Xtream má program ze serveru). Nepovinné.",
+                            "Adresa programu – len pri M3U (Xtream má program zo servera). Nepovinné.",
+                            "Guide address – M3U only (Xtream has its own guide). Optional.",
+                        ),
+                        DruhPola::Tajne,
+                        epg,
+                    ),
+                    PoleApi {
+                        maska: (!skryte.is_empty()).then(|| skryte.join(", ")),
+                        odobrat: Some("iptv_skryte"),
+                        ..pole(
+                            "iptv_skryte",
+                            t3(j, "Skryté skupiny", "Skryté skupiny", "Hidden groups"),
+                            t3(
+                                j,
+                                "Skupiny oddělené čárkou (uloží se; skrývání v seznamu stanic přijde v další verzi).",
+                                "Skupiny oddelené čiarkou (uloží sa; skrývanie v zozname staníc príde v ďalšej verzii).",
+                                "Groups separated by commas (saved; hiding in the channel list comes in a later version).",
+                            ),
+                            DruhPola::Text,
+                            !skryte.is_empty(),
+                        )
+                    },
+                ],
+            },
+            SekciaApi {
+                id: "pocasie",
+                nazov: t3(j, "Počasí na Domově", "Počasie na Domove", "Weather on Home"),
+                popis: t3(
+                    j,
+                    "Obec pro počasí (Slovensko a Česko). Je-li obec vícekrát, připište kraj: „Nová Ves, Košický“.",
+                    "Obec pre počasie (Slovensko a Česko). Ak je obec viackrát, pripíšte kraj: „Nová Ves, Košický“.",
+                    "Town for the weather (Slovakia and Czechia). If the name is ambiguous, add the region: “Nová Ves, Košický”.",
+                ),
+                polia: vec![PoleApi {
+                    maska: match &pocasie {
+                        Some(VolbaPocasia::Miesto(p)) => Some(p.obec.clone()),
+                        _ => None,
+                    },
+                    ..pole(
+                        "pocasie_obec",
+                        t3(j, "Obec", "Obec", "Town"),
+                        t3(j, "Např. Brno nebo Žilina.", "Napr. Žilina alebo Brno.", "E.g. Brno or Žilina."),
+                        DruhPola::Text,
+                        matches!(pocasie, Some(VolbaPocasia::Miesto(_))),
+                    )
+                }],
+            },
+            SekciaApi {
+                id: "doplnky",
+                nazov: t3(j, "Doplňky LÝRY", "Doplnky LÝRY", "LÝRA add-ons"),
+                popis: t3(
+                    j,
+                    "Adresa doplňku (…/manifest.json) se přidá do sbírky. Adresa může obsahovat osobní token – je skrytá.",
+                    "Adresa doplnku (…/manifest.json) sa pridá do zbierky. Adresa môže obsahovať osobný token – je skrytá.",
+                    "The add-on address (…/manifest.json) is added to the collection. It may contain a personal token – it is hidden.",
+                ),
+                polia: vec![PoleApi {
+                    maska: (doplnkov > 0).then(|| format!("{doplnkov}×")),
+                    ..pole(
+                        "doplnok_adresa",
+                        t3(j, "Adresa doplňku", "Adresa doplnku", "Add-on address"),
+                        "https://…/manifest.json".into(),
+                        DruhPola::Tajne,
+                        doplnkov > 0,
+                    )
+                }],
+            },
+            SekciaApi {
+                id: "jazyky",
+                nazov: t3(
+                    j,
+                    "Jazyky zvuku a titulků",
+                    "Jazyky zvuku a titulkov",
+                    "Audio and subtitle languages",
+                ),
+                popis: format!(
+                    "{} {}",
+                    t3(
+                        j,
+                        "Pořadí jazyků, např. cs, sk, en, původní. Výchozí:",
+                        "Poradie jazykov, napr. cs, sk, en, pôvodný. Predvolené:",
+                        "Language order, e.g. cs, sk, en, original. Default:",
+                    ),
+                    jazyky_na_obrazovku(j, &PoradieJazykov::default().zvuk)
+                ),
+                polia: vec![
+                    PoleApi {
+                        maska: Some(jazyky_na_obrazovku(j, &jazyky.zvuk)),
+                        ..pole(
+                            "jazyky_zvuku",
+                            t3(j, "Zvuk", "Zvuk", "Audio"),
+                            prazdne.clone(),
+                            DruhPola::Text,
+                            jazyky.ulozene,
+                        )
+                    },
+                    PoleApi {
+                        maska: Some(jazyky_na_obrazovku(j, &jazyky.titulky)),
+                        ..pole(
+                            "jazyky_titulkov",
+                            t3(j, "Titulky", "Titulky", "Subtitles"),
+                            prazdne.clone(),
+                            DruhPola::Text,
+                            jazyky.ulozene,
+                        )
+                    },
+                ],
+            },
+            SekciaApi {
+                id: "wifi",
+                nazov: "Wi-Fi".into(),
+                popis: t3(
+                    j,
+                    "Domácí síť Wi-Fi – platí od dalšího startu krabičky; spojení se pak může přerušit. Heslo se neukládá (jen klíč WPA).",
+                    "Domáca sieť Wi-Fi – platí od ďalšieho štartu krabičky; spojenie sa potom môže prerušiť. Heslo sa neukladá (len kľúč WPA).",
+                    "Home Wi-Fi network – applies from the next start of the box; the connection may then drop. The password is not stored (only the WPA key).",
+                ),
+                polia: vec![
+                    PoleApi {
+                        maska: nastavenie.wifi.clone(),
+                        ..pole(
+                            "wifi",
+                            t3(j, "Síť Wi-Fi", "Sieť Wi-Fi", "Wi-Fi network"),
+                            t3(j, "Název sítě.", "Názov siete.", "Network name."),
+                            DruhPola::Text,
+                            nastavenie.wifi.is_some(),
+                        )
+                    },
+                    pole(
+                        "wifi_heslo",
+                        t3(j, "Heslo Wi-Fi", "Heslo Wi-Fi", "Wi-Fi password"),
+                        t3(j, "8 až 63 znaků.", "8 až 63 znakov.", "8 to 63 characters."),
+                        DruhPola::Tajne,
+                        nastavenie.wifi_psk.is_some(),
+                    ),
+                ],
+            },
+        ]
+    }
+
+    /// 1. **Tvar** všetkých polí (bez siete); chyba = nič sa neuloží.
+    pub(crate) fn priprav(&self, z: &ZiadostApi) -> Result<Plan, Vec<VysledokPola>> {
+        let mut p = Plan::default();
+        let mut e = Vec::new();
+        let m = &self.miesta;
+        // S3
+        if let Some(a) = z.hodnota("s3_adresa") {
+            match crate::s3::over_adresu(a) {
+                Ok(a) => p.s3 = Some((a, StavPola::Ulozene)),
+                Err(_) => e.push(chyba("s3_adresa", StavPola::ZlyTvar)),
+            }
+        }
+        // IPTV – zdroj
+        if ["iptv_adresa", "iptv_meno", "iptv_heslo", "iptv_xmltv"].iter().any(|id| z.hodnota(id).is_some()) {
+            match ZoznamZdrojov::nacitaj(&mut crate::iptv::UlozenieIptv(m.iptv.clone())) {
+                Ok(zoznam) => match zmena_zdroja(&zoznam, z) {
+                    Ok(x) => p.iptv = Some((zoznam, x)),
+                    Err(v) => e.push(v),
+                },
+                Err(_) => e.push(chyba("iptv", StavPola::ChybaUlozenia)),
+            }
+        }
+        if z.odobrat("iptv_skryte") {
+            p.skryte = Some(None);
+        } else if let Some(t) = z.hodnota("iptv_skryte") {
+            match rozober_skupiny(t) {
+                Some(v) => p.skryte = Some(Some(v)),
+                None => e.push(chyba("iptv_skryte", StavPola::ZlyTvar)),
+            }
+        }
+        // počasie (miestny zoznam – overenie bez siete)
+        if let Some(t) = z.hodnota("pocasie_obec") {
+            match najdi_obec(t, self.krajina) {
+                Obec::Najdena { kraj, obec, sirka, dlzka } => {
+                    match MiestoPocasia::nove(&kraj, &obec, sirka, dlzka) {
+                        Some(mp) => p.pocasie = Some(mp),
+                        None => e.push(chyba("pocasie_obec", StavPola::Nenajdene)),
+                    }
+                }
+                Obec::Nenajdena => e.push(chyba("pocasie_obec", StavPola::Nenajdene)),
+                Obec::Viacznacna => e.push(chyba("pocasie_obec", StavPola::Viacznacne)),
+            }
+        }
+        // doplnky
+        if let Some(a) = z.hodnota("doplnok_adresa") {
+            match AdresaDoplnku::rozober(a) {
+                Ok(_) => p.doplnok = Some(a.to_string()),
+                Err(_) => e.push(chyba("doplnok_adresa", StavPola::ZlyTvar)),
+            }
+        }
+        // jazyky
+        if z.odobrat("jazyky") {
+            p.jazyky = Some(None);
+        } else if z.hodnota("jazyky_zvuku").is_some() || z.hodnota("jazyky_titulkov").is_some() {
+            let mut j = poradie_jazykov(&m.domov);
+            for (id, ciel) in [("jazyky_zvuku", &mut j.zvuk), ("jazyky_titulkov", &mut j.titulky)] {
+                if let Some(t) = z.hodnota(id) {
+                    match rozober_jazyky(t) {
+                        Some(v) => *ciel = v,
+                        None => e.push(chyba(id, StavPola::ZlyTvar)),
+                    }
+                }
+            }
+            j.ulozene = true;
+            p.jazyky = Some(Some(j));
+        }
+        // Wi-Fi: názov siete a heslo → kľúč WPA (heslo sa nikam neukladá)
+        if z.hodnota("wifi").is_some() || z.hodnota("wifi_heslo").is_some() {
+            let ulozena = citaj_nastavenie(&m.koren)
+                .ok()
+                .and_then(|t| sklenik_karta::NastavenieZariadenia::z_textu(&t).0.wifi);
+            let siet = z.hodnota("wifi").map(str::to_string).or(ulozena);
+            match (siet, z.hodnota("wifi_heslo")) {
+                (None, _) => e.push(chyba("wifi", StavPola::Chybajuce)),
+                (Some(s), _) if !platna_siet(&s) => e.push(chyba("wifi", StavPola::ZlyTvar)),
+                (Some(_), None) => e.push(chyba("wifi_heslo", StavPola::Chybajuce)),
+                (Some(_), Some(h)) if !platne_heslo_wifi(h) => e.push(chyba("wifi_heslo", StavPola::ZlyTvar)),
+                (Some(s), Some(h)) => {
+                    let psk = sklenik_karta::wpa_psk(h, &s);
+                    p.wifi = Some((s, psk));
+                }
+            }
+        }
+        if e.is_empty() { Ok(p) } else { Err(e) }
+    }
+
+    /// 2. **Overenie** cez sieť (S3 `/health`, manifest doplnku) – nič sa ešte neukladá; odmietnuté = chyba.
+    pub(crate) fn over(&mut self, p: &mut Plan) -> Result<(), Vec<VysledokPola>> {
+        let mut e = Vec::new();
+        if let Some((a, stav)) = &mut p.s3 {
+            let ulozena = crate::s3::adresa_servera(&self.miesta.s3).ok().flatten();
+            // tá istá adresa, alebo zo súboru (overí ju Domov po štarte) – bez otázky
+            *stav = if ulozena.as_deref() == Some(a.as_str()) || self.zo_suboru {
+                StavPola::UlozeneBezOverenia
+            } else {
+                match (self.over_s3)(a) {
+                    Some(true) => StavPola::Ulozene,
+                    Some(false) => StavPola::Neplatne,
+                    // nevedno: bez uloženého servera sa uloží (Domov ju po štarte skúsi), iný spárovaný server sa
+                    // pre neoverenú adresu nezahodí
+                    None if ulozena.is_none() => StavPola::UlozeneNeoverene,
+                    None => StavPola::Nedostupne,
+                }
+            };
+            if !stav.ok() {
+                e.push(chyba("s3_adresa", *stav));
+            }
+        }
+        if let Some(a) = &p.doplnok {
+            let mut u = crate::doplnky::SuborDoplnkov::nove(self.miesta.doplnky.clone());
+            match Zbierka::nacitaj(&mut u) {
+                Err(_) => e.push(chyba("doplnok_adresa", StavPola::ChybaUlozenia)),
+                Ok(z) if AdresaDoplnku::rozober(a).is_ok_and(|x| z.najdi(&x).is_some()) => {
+                    p.zbierka = Some((None, StavPola::UlozeneBezOverenia))
+                }
+                Ok(mut z) => match (self.pridaj_doplnok)(&mut z, a) {
+                    Ok(()) => p.zbierka = Some((Some(z), StavPola::Ulozene)),
+                    Err(s) => e.push(chyba("doplnok_adresa", s)),
+                },
+            }
+        }
+        if e.is_empty() { Ok(()) } else { Err(e) }
+    }
+
+    /// 3. **Uloženie** (po poliach; chyba karty pri jednom poli nezastaví ostatné).
+    pub(crate) fn zapis(&self, p: Plan) -> Vec<VysledokPola> {
+        let m = &self.miesta;
+        let mut v = Vec::new();
+        let vysledok = |r: io::Result<()>, ok: StavPola| if r.is_ok() { ok } else { StavPola::ChybaUlozenia };
+        if let Some((a, stav)) = p.s3 {
+            let ulozena = crate::s3::adresa_servera(&m.s3).ok().flatten();
+            let r = if ulozena.as_deref() == Some(a.as_str()) {
+                Ok(())
+            } else {
+                // iný server = staré tokeny a párovanie preč (ako zadanie na TV)
+                (if ulozena.is_some() { crate::s3::zabudni(&m.s3) } else { Ok(()) })
+                    .and_then(|_| crate::s3::uloz_adresu_servera(&m.s3, &a))
+            };
+            v.push(chyba("s3_adresa", vysledok(r, stav)));
+        }
+        if let Some((mut zoznam, (id, menovka, zdroj))) = p.iptv {
+            let r = match id.and_then(|id| zoznam.zdroje.iter_mut().find(|z| z.id == id)) {
+                Some(z) => {
+                    z.zdroj = zdroj;
+                    Ok(())
+                }
+                None => zoznam.pridaj(&menovka, zdroj).map(|_| ()),
+            };
+            let r = r
+                .and_then(|_| zoznam.uloz(&mut crate::iptv::UlozenieIptv(m.iptv.clone())))
+                .map_err(|_| io::Error::other("IPTV"));
+            v.push(chyba("iptv", vysledok(r, StavPola::UlozeneBezOverenia)));
+        }
+        if let Some(s) = p.skryte {
+            let r = m.iptv.otvor().and_then(|o| match &s {
+                Some(s) => zapis_slot(o.priecinok(), SLOT_SKRYTE, s.join("\n").as_bytes()).map(|_| ()),
+                None => zmaz_slot(o.priecinok(), SLOT_SKRYTE),
+            });
+            let ok = if s.is_some() { StavPola::UlozeneBezOverenia } else { StavPola::Odobrate };
+            v.push(chyba("iptv_skryte", vysledok(r, ok)));
+        }
+        if let Some(mp) = p.pocasie {
+            let r = crate::pocasie_domova::uloz(&m.domov, &VolbaPocasia::Miesto(mp));
+            v.push(chyba("pocasie_obec", vysledok(r, StavPola::Ulozene)));
+        }
+        if let Some((z, stav)) = p.zbierka {
+            let r = match z {
+                Some(z) => z
+                    .uloz(&mut crate::doplnky::SuborDoplnkov::nove(m.doplnky.clone()))
+                    .map_err(|_| io::Error::other("doplnky")),
+                None => Ok(()),
+            };
+            v.push(chyba("doplnok_adresa", vysledok(r, stav)));
+        }
+        if let Some(j) = p.jazyky {
+            let r = m.domov.otvor().and_then(|o| match &j {
+                Some(j) => zapis_slot(o.priecinok(), SLOT_JAZYKY, j.text().as_bytes()).map(|_| ()),
+                None => zmaz_slot(o.priecinok(), SLOT_JAZYKY),
+            });
+            let ok = if j.is_some() { StavPola::UlozeneBezOverenia } else { StavPola::Odobrate };
+            v.push(chyba("jazyky", vysledok(r, ok)));
+        }
+        if let Some((s, psk)) = p.wifi {
+            let r = citaj_nastavenie(&m.koren).and_then(|t| {
+                let o = m.koren.otvor()?;
+                crate::nastavenia_oddiel::zapis_atomicky(
+                    o.priecinok(),
+                    SUBOR_NASTAVENIA,
+                    text_s_wifi(&t, &s, &psk).as_bytes(),
+                )
+            });
+            v.push(chyba("wifi", vysledok(r, StavPola::UlozeneBezOverenia)));
+        }
+        v
+    }
+
+    /// **Celé uloženie** (tvar → overenie → zápis); pri `Err` sa nič neuložilo. V prevádzke to isté robí
+    /// [`NastaveniaKrabicky`] (s tokenmi medzi overením a zápisom) a súbor na karte.
+    #[cfg(test)]
+    pub fn uloz(&mut self, z: &ZiadostApi) -> Result<Vec<VysledokPola>, Vec<VysledokPola>> {
+        let mut p = self.priprav(z)?;
+        self.over(&mut p)?;
+        Ok(self.zapis(p))
+    }
+}
+
+/// Zdroj IPTV zo žiadosti: Xtream (meno alebo heslo zadané – chýbajúce z uloženého zdroja Xtream), M3U (len adresa;
+/// adresa `get.php?username=…` = Xtream) alebo len XMLTV k jedinému zdroju M3U. Ten istý server (Xtream: server
+/// a meno, M3U: adresa) = zmena zdroja (obľúbené ostanú), iný = nový zdroj.
+fn zmena_zdroja(zoznam: &ZoznamZdrojov, z: &ZiadostApi) -> Result<ZmenaZdroja, VysledokPola> {
+    let xtreamy: Vec<(&str, &str, &str)> = zoznam
+        .zdroje
+        .iter()
+        .filter_map(|x| match &x.zdroj {
+            Zdroj::Xtream { server, meno, heslo } => Some((server.as_str(), meno.as_str(), heslo.as_str())),
+            Zdroj::M3u { .. } => None,
+        })
+        .collect();
+    let jediny = (xtreamy.len() == 1).then(|| xtreamy[0]);
+    let (adresa, meno, heslo, xmltv) =
+        (z.hodnota("iptv_adresa"), z.hodnota("iptv_meno"), z.hodnota("iptv_heslo"), z.hodnota("iptv_xmltv"));
+    let zadany = if meno.is_some() || heslo.is_some() {
+        let server =
+            adresa.or(jediny.map(|x| x.0)).ok_or_else(|| chyba("iptv_adresa", StavPola::Chybajuce))?;
+        let rovnaky = |x: &&(&str, &str, &str)| {
+            Zdroj::xtream(server, "x", "x")
+                .is_ok_and(|n| matches!(n, Zdroj::Xtream { server: s, .. } if s == x.0))
+        };
+        let ulozeny = xtreamy.iter().find(rovnaky).copied();
+        let meno = meno.or(ulozeny.map(|x| x.1)).ok_or_else(|| chyba("iptv_meno", StavPola::Chybajuce))?;
+        let heslo = heslo
+            .or(ulozeny.filter(|x| x.1 == meno).map(|x| x.2))
+            .ok_or_else(|| chyba("iptv_heslo", StavPola::Chybajuce))?;
+        ZadanyZdroj::Xtream {
+            server: server.into(),
+            meno: meno.into(),
+            heslo: heslo.into(),
+            nazov: String::new(),
+        }
+    } else if let Some(a) = adresa {
+        ZadanyZdroj::M3u { adresa: a.into(), nazov: String::new() }
+    } else {
+        // len XMLTV: k jedinému zdroju M3U
+        let m3u: Vec<&str> = zoznam
+            .zdroje
+            .iter()
+            .filter_map(|x| match &x.zdroj {
+                Zdroj::M3u { adresa, .. } => Some(adresa.as_str()),
+                Zdroj::Xtream { .. } => None,
+            })
+            .collect();
+        match m3u.as_slice() {
+            [a] => ZadanyZdroj::M3u { adresa: a.to_string(), nazov: String::new() },
+            _ => return Err(chyba("iptv_adresa", StavPola::Chybajuce)),
+        }
+    };
+    let (menovka, mut zdroj) = crate::iptv::zdroj_zo_zadania(&zadany).map_err(|e| match e {
+        orchidea_tv::iptv::ChybaZdroja::Prihlasenie => chyba("iptv_meno", StavPola::ZlyTvar),
+        _ => chyba("iptv_adresa", StavPola::ZlyTvar),
+    })?;
+    if let (Zdroj::M3u { adresa, .. }, Some(x)) = (&zdroj, xmltv) {
+        zdroj = Zdroj::m3u(adresa, Some(x)).map_err(|_| chyba("iptv_xmltv", StavPola::ZlyTvar))?;
+    } else if let (Zdroj::M3u { adresa, .. }, None) = (&zdroj, xmltv) {
+        // program uloženého zdroja M3U s tou istou adresou ostane
+        let epg = zoznam.zdroje.iter().find_map(|x| match &x.zdroj {
+            Zdroj::M3u { adresa: a, epg } if a == adresa => epg.clone(),
+            _ => None,
+        });
+        if epg.is_some() {
+            zdroj = Zdroj::M3u { adresa: adresa.clone(), epg };
+        }
+    }
+    let id = zoznam
+        .zdroje
+        .iter()
+        .find(|x| match (&x.zdroj, &zdroj) {
+            (Zdroj::Xtream { server: a, meno: m, .. }, Zdroj::Xtream { server: b, meno: n, .. }) => {
+                a == b && m == n
+            }
+            (Zdroj::M3u { adresa: a, .. }, Zdroj::M3u { adresa: b, .. }) => a == b,
+            _ => false,
+        })
+        .map(|x| x.id.clone());
+    Ok((id, menovka, zdroj))
+}
+
+/// Meno poľa (položky) pre správu výsledku; `None` = nie je z týchto sekcií.
+pub fn nazov_pola(j: Jazyk, id: &str) -> Option<String> {
+    Some(match id {
+        "s3_adresa" => t3(j, "Server S3", "Server S3", "S3 server"),
+        "iptv" | "iptv_adresa" => t3(j, "IPTV – adresa", "IPTV – adresa", "IPTV – address"),
+        "iptv_meno" => t3(j, "IPTV – uživatel", "IPTV – používateľ", "IPTV – user"),
+        "iptv_heslo" => t3(j, "IPTV – heslo", "IPTV – heslo", "IPTV – password"),
+        "iptv_xmltv" => t3(j, "IPTV – program XMLTV", "IPTV – program XMLTV", "IPTV – XMLTV guide"),
+        "iptv_skryte" => t3(j, "IPTV – skryté skupiny", "IPTV – skryté skupiny", "IPTV – hidden groups"),
+        "pocasie_obec" => t3(j, "Počasí – obec", "Počasie – obec", "Weather – town"),
+        "doplnok_adresa" => t3(j, "Doplněk", "Doplnok", "Add-on"),
+        "jazyky" => t3(j, "Pořadí jazyků", "Poradie jazykov", "Language order"),
+        "jazyky_zvuku" => t3(j, "Jazyky zvuku", "Jazyky zvuku", "Audio languages"),
+        "jazyky_titulkov" => t3(j, "Jazyky titulků", "Jazyky titulkov", "Subtitle languages"),
+        "wifi" => t3(j, "Wi-Fi", "Wi-Fi", "Wi-Fi"),
+        "wifi_heslo" => t3(j, "Heslo Wi-Fi", "Heslo Wi-Fi", "Wi-Fi password"),
+        _ => return None,
+    })
+}
+
+/// Dodatok k správe (Wi-Fi: platí od štartu, spojenie sa môže prerušiť).
+pub fn dodatok(j: Jazyk, v: &VysledokPola) -> Option<String> {
+    (v.id == "wifi" && v.stav.ok()).then(|| {
+        t3(
+            j,
+            "platí od dalšího startu krabičky – spojení přes Wi-Fi se pak může přerušit",
+            "platí od ďalšieho štartu krabičky – spojenie cez Wi-Fi sa potom môže prerušiť",
+            "applies from the next start of the box – the Wi-Fi connection may then drop",
+        )
+    })
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// spolu s API tokenmi (stránka, aplikácia, súbor)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Žiadosť niečo mení v sekcii API tokeny?
+fn tyka_sa_tokenov(z: &ZiadostApi) -> bool {
+    ["tmdb", "sledovanie_adresa", "sledovanie_token"].iter().any(|id| z.hodnota(id).is_some())
+        || z.odobrat("tmdb")
+        || z.odobrat("sledovanie")
+}
+
+/// **Všetky sekcie stránky** – API tokeny (H68) a ďalšie (H79; bez karty len tokeny).
+pub struct NastaveniaKrabicky {
+    pub tokeny: TokenyKrabicky,
+    pub dalsie: Option<DalsieNastavenia>,
+}
+
+impl NastaveniaKrabicky {
+    /// V procese TV.
+    pub fn v_prevadzke() -> NastaveniaKrabicky {
+        NastaveniaKrabicky { tokeny: TokenyKrabicky::v_prevadzke(), dalsie: DalsieNastavenia::v_prevadzke() }
+    }
+}
+
+impl Nastavenia for NastaveniaKrabicky {
+    fn sekcie(&self, j: Jazyk) -> Vec<SekciaApi> {
+        let mut s = self.tokeny.sekcie(j);
+        if let Some(d) = &self.dalsie {
+            s.extend(d.sekcie(j));
+        }
+        s
+    }
+
+    /// Tvar a overenie ďalších sekcií, potom tokeny (vlastné overenie H68), až potom zápis ďalších – chyba
+    /// v ktorejkoľvek časti pred zápisom = nič sa neuloží.
+    fn uloz(&mut self, z: &ZiadostApi) -> Result<Vec<VysledokPola>, Vec<VysledokPola>> {
+        let mut plan = None;
+        if let Some(d) = self.dalsie.as_mut().filter(|_| DalsieNastavenia::tyka_sa(z)) {
+            let mut p = d.priprav(z)?;
+            d.over(&mut p)?;
+            plan = Some(p);
+        }
+        let mut v = Vec::new();
+        if tyka_sa_tokenov(z) || plan.is_none() {
+            v = self.tokeny.uloz(z)?;
+        }
+        if let (Some(d), Some(p)) = (self.dalsie.as_mut(), plan) {
+            v.extend(d.zapis(p));
+        }
+        Ok(v)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod skusky {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    const HESLO: &str = "tajne-heslo-iptv-5521";
+    const HESLO_WIFI: &str = "wifi-heslo-tajne-88";
+
+    fn docasny(meno: &str) -> PathBuf {
+        let n =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let d = std::env::temp_dir().join(format!("klic-h79-{meno}-{n}"));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// Skúšobné miesta v priečinkoch.
+    pub(crate) fn miesta(d: &std::path::Path) -> MiestaNastaveni {
+        let p = |m: &str| Miesto(Arc::new(crate::s3::Priecinok(d.join(m))));
+        MiestaNastaveni {
+            s3: p("S3"),
+            iptv: p("IPTV"),
+            domov: p("DOMOV"),
+            doplnky: p("DOPLNKY"),
+            koren: p("koren"),
+        }
+    }
+
+    /// Skúšobné ďalšie nastavenia: S3 podľa adresy (…:1 platí, …:2 odmietnutá, inak nevedno), doplnok bez siete.
+    pub(crate) fn dalsie(d: &std::path::Path, otazky: Arc<Mutex<Vec<String>>>) -> DalsieNastavenia {
+        let o = otazky.clone();
+        DalsieNastavenia {
+            miesta: miesta(d),
+            over_s3: Box::new(move |a| {
+                o.lock().unwrap().push(a.to_string());
+                if a.ends_with(":1") {
+                    Some(true)
+                } else if a.ends_with(":2") {
+                    Some(false)
+                } else {
+                    None
+                }
+            }),
+            pridaj_doplnok: Box::new(move |z, a| {
+                otazky.lock().unwrap().push("doplnok".into());
+                if a.contains("zly") {
+                    return Err(StavPola::Neplatne);
+                }
+                let adresa = AdresaDoplnku::rozober(a).map_err(|_| StavPola::ZlyTvar)?;
+                let m = lyra_doplnky::Manifest::z_bajtov(
+                    br#"{"id":"a.filmy","version":"1.0.0","name":"Filmy","description":"d","types":["movie"],
+                        "idPrefixes":["tt"],"resources":["catalog","stream"],"catalogs":[{"type":"movie","id":"top","name":"Top"}]}"#,
+                )
+                .map_err(|_| StavPola::Neplatne)?;
+                z.pridaj(lyra_doplnky::Doplnok::novy(adresa, m))
+                    .map(|_| ())
+                    .map_err(|_| StavPola::ChybaUlozenia)
+            }),
+            zo_suboru: false,
+            krajina: "SK",
+        }
+    }
+
+    fn ziadost(h: &[(&str, &str)], o: &[&str]) -> ZiadostApi {
+        ZiadostApi {
+            hodnoty: h.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+            odobrat: o.iter().map(|x| x.to_string()).collect(),
+        }
+    }
+
+    fn stavy(v: &[VysledokPola]) -> Vec<(&'static str, StavPola)> {
+        v.iter().map(|x| (x.id, x.stav)).collect()
+    }
+
+    #[test]
+    fn h79_tvar_hodnot() {
+        assert_eq!(rozober_jazyky("cs → sk → en → pôvodný").unwrap(), ["cs", "sk", "en", "povodny"]);
+        assert_eq!(rozober_jazyky("EN, cs, en").unwrap(), ["en", "cs"]);
+        assert!(
+            rozober_jazyky("").is_none()
+                && rozober_jazyky("čeština").is_none()
+                && rozober_jazyky("a1").is_none()
+        );
+        assert_eq!(rozober_skupiny("Šport, Deti;Šport").unwrap(), ["Šport", "Deti"]);
+        assert!(rozober_skupiny(" , ").is_none());
+        assert_eq!(zjednot("  Nová   Ves "), "nova ves");
+        // Žilina je aj v Česku – rozhodne krajina jazyka krabičky
+        let zilina = |k| match najdi_obec("zilina", k) {
+            Obec::Najdena { kraj, obec, .. } => format!("{obec}, {kraj}"),
+            x => format!("{x:?}"),
+        };
+        assert_eq!(zilina("SK"), "Žilina, Žilinský kraj");
+        assert_eq!(zilina("CZ"), "Žilina, Středočeský kraj");
+        assert_eq!(najdi_obec("BRNO", "SK"), najdi_obec("Brno", "CZ"));
+        assert!(
+            matches!(najdi_obec("Brno", "SK"), Obec::Najdena { sirka, .. } if (49.0..49.5).contains(&sirka))
+        );
+        assert_eq!(najdi_obec("Neexistujúca Obec XY", "SK"), Obec::Nenajdena);
+        assert_eq!(najdi_obec("Belá", "SK"), Obec::Viacznacna);
+        assert!(
+            matches!(najdi_obec("Belá (Žilinský)", "SK"), Obec::Najdena { kraj, .. } if kraj == "Žilinský kraj")
+        );
+        assert!(
+            matches!(najdi_obec("Nová Ves, Liberecký", "SK"), Obec::Najdena { kraj, .. } if kraj == "Liberecký kraj")
+        );
+        assert_eq!(najdi_obec("Nová Ves", "CZ"), Obec::Viacznacna);
+        assert!(platna_siet("Domov") && !platna_siet("") && !platna_siet(&"x".repeat(33)));
+        assert!(
+            platne_heslo_wifi(HESLO_WIFI)
+                && !platne_heslo_wifi("kratke")
+                && !platne_heslo_wifi("heslo\u{1}xyz")
+        );
+        assert_eq!(maska(HESLO), "…5521");
+        assert_eq!(maska("kratke"), "…");
+        // SKLENIK.TXT: ostatné riadky ostanú, wifi a wifi_psk nahradené (aj zdvojené), chýbajúce pridané
+        let psk = sklenik_karta::wpa_psk(HESLO_WIFI, "Nova");
+        let t = text_s_wifi("# x\nmeno=a\nwifi=Stara\nwifi_psk=00\njazyk=sk\nwifi=Iná\n", "Nova", &psk);
+        let (n, u) = sklenik_karta::NastavenieZariadenia::z_textu(&t);
+        assert!(u.is_empty(), "{u:?}");
+        assert_eq!(
+            (n.meno.as_deref(), n.wifi.as_deref(), n.wifi_psk, n.jazyk.as_deref()),
+            (Some("a"), Some("Nova"), Some(psk), Some("sk"))
+        );
+        assert_eq!(t.matches("wifi=").count(), 1);
+        assert!(text_s_wifi("", "N", &psk).starts_with("wifi=N\nwifi_psk="));
+    }
+
+    /// **GET ponúkne polia** (id ako Zapisovač H69), heslá len maskou; **POST uloží** S3, IPTV, počasie, doplnok,
+    /// jazyky, Wi-Fi; zlý tvar a odmietnutie = nič sa neuloží.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h79_sekcie_overenie_a_ulozenie() {
+        let d = docasny("ulozenie");
+        let otazky = Arc::new(Mutex::new(Vec::new()));
+        let mut n = dalsie(&d, otazky.clone());
+        std::fs::create_dir_all(d.join("koren")).unwrap();
+        std::fs::write(d.join("koren").join(SUBOR_NASTAVENIA), "# x\nmeno=obyvacka\njazyk=sk\n").unwrap();
+        let ids: Vec<&str> = n.sekcie(Jazyk::Sk).iter().flat_map(|s| s.polia.iter().map(|p| p.id)).collect();
+        assert_eq!(ids, POLIA);
+        assert!(n.sekcie(Jazyk::Sk).iter().flat_map(|s| s.polia.iter()).all(|p| !p.zadane));
+        // zlý tvar: nič sa neuloží, žiadna otázka do siete
+        let e = n
+            .uloz(&ziadost(
+                &[
+                    ("s3_adresa", "zly server"),
+                    ("pocasie_obec", "Belá"),
+                    ("jazyky_zvuku", "čeština"),
+                    ("wifi_heslo", HESLO_WIFI),
+                    ("doplnok_adresa", "ftp://x"),
+                ],
+                &[],
+            ))
+            .unwrap_err();
+        assert_eq!(
+            stavy(&e),
+            [
+                ("s3_adresa", StavPola::ZlyTvar),
+                ("pocasie_obec", StavPola::Viacznacne),
+                ("doplnok_adresa", StavPola::ZlyTvar),
+                ("jazyky_zvuku", StavPola::ZlyTvar),
+                ("wifi", StavPola::Chybajuce)
+            ]
+        );
+        assert!(otazky.lock().unwrap().is_empty());
+        // odmietnutý server S3: nič sa neuloží (ani obec)
+        let e =
+            n.uloz(&ziadost(&[("s3_adresa", "10.0.0.5:2"), ("pocasie_obec", "Žilina")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("s3_adresa", StavPola::Neplatne)]);
+        assert_eq!(crate::pocasie_domova::citaj(&n.miesta.domov).unwrap(), None);
+        // všetko naraz
+        let v = n
+            .uloz(&ziadost(
+                &[
+                    ("s3_adresa", "10.0.0.5:1"),
+                    ("iptv_adresa", "http://iptv.example:8080"),
+                    ("iptv_meno", "pouzivatel"),
+                    ("iptv_heslo", HESLO),
+                    ("iptv_skryte", "Šport, Deti"),
+                    ("pocasie_obec", "zilina"),
+                    ("doplnok_adresa", "https://doplnok.example/tajny-token-123/manifest.json"),
+                    ("jazyky_zvuku", "sk, cs, en, pôvodný"),
+                    ("wifi", "Domov"),
+                    ("wifi_heslo", HESLO_WIFI),
+                ],
+                &[],
+            ))
+            .unwrap();
+        assert_eq!(
+            stavy(&v),
+            [
+                ("s3_adresa", StavPola::Ulozene),
+                ("iptv", StavPola::UlozeneBezOverenia),
+                ("iptv_skryte", StavPola::UlozeneBezOverenia),
+                ("pocasie_obec", StavPola::Ulozene),
+                ("doplnok_adresa", StavPola::Ulozene),
+                ("jazyky", StavPola::UlozeneBezOverenia),
+                ("wifi", StavPola::UlozeneBezOverenia)
+            ]
+        );
+        let m = &n.miesta.clone();
+        assert_eq!(crate::s3::adresa_servera(&m.s3).unwrap().as_deref(), Some("http://10.0.0.5:1"));
+        let z = ZoznamZdrojov::nacitaj(&mut crate::iptv::UlozenieIptv(m.iptv.clone())).unwrap();
+        assert!(
+            matches!(&z.zdroje[..], [x] if matches!(&x.zdroj, Zdroj::Xtream { heslo, .. } if heslo == HESLO))
+        );
+        assert_eq!(skryte_skupiny(&m.iptv), ["Šport", "Deti"]);
+        assert!(
+            matches!(crate::pocasie_domova::citaj(&m.domov).unwrap(), Some(VolbaPocasia::Miesto(p)) if p.obec == "Žilina")
+        );
+        let j = poradie_jazykov(&m.domov);
+        assert_eq!(
+            (j.zvuk.join(","), j.titulky.join(","), j.ulozene),
+            ("sk,cs,en,povodny".into(), "cs,sk,en,povodny".into(), true)
+        );
+        let t = std::fs::read_to_string(d.join("koren").join(SUBOR_NASTAVENIA)).unwrap();
+        assert!(
+            t.contains("meno=obyvacka\n") && t.contains("wifi=Domov\n") && !t.contains(HESLO_WIFI),
+            "{t}"
+        );
+        // GET: zadané, heslá len maskou
+        let s = n.sekcie(Jazyk::Sk);
+        let pole = |id: &str| s.iter().flat_map(|x| x.polia.iter()).find(|p| p.id == id).unwrap().clone();
+        assert!(POLIA.iter().filter(|id| **id != "iptv_xmltv").all(|id| pole(id).zadane), "všetko zadané");
+        assert_eq!(pole("iptv_heslo").maska.as_deref(), Some("…5521"));
+        assert_eq!(pole("wifi_heslo").maska, None);
+        assert_eq!(pole("pocasie_obec").maska.as_deref(), Some("Žilina"));
+        assert_eq!(pole("jazyky_zvuku").maska.as_deref(), Some("sk → cs → en → pôvodný"));
+        let vsetko = format!("{s:?}");
+        assert!(
+            !vsetko.contains(HESLO) && !vsetko.contains("tajny-token") && !vsetko.contains("iptv.example")
+        );
+        // zmena hesla Xtream bez adresy = ten istý zdroj; ten istý doplnok znova = uložené bez otázky
+        let pred = otazky.lock().unwrap().len();
+        let v = n
+            .uloz(&ziadost(
+                &[
+                    ("iptv_heslo", "nove-heslo-1234"),
+                    ("doplnok_adresa", "https://doplnok.example/tajny-token-123/manifest.json"),
+                ],
+                &["iptv_skryte", "jazyky"],
+            ))
+            .unwrap();
+        assert_eq!(
+            stavy(&v),
+            [
+                ("iptv", StavPola::UlozeneBezOverenia),
+                ("iptv_skryte", StavPola::Odobrate),
+                ("doplnok_adresa", StavPola::UlozeneBezOverenia),
+                ("jazyky", StavPola::Odobrate)
+            ]
+        );
+        assert_eq!(otazky.lock().unwrap().len(), pred, "bez otázky do siete");
+        let z2 = ZoznamZdrojov::nacitaj(&mut crate::iptv::UlozenieIptv(m.iptv.clone())).unwrap();
+        assert!(z2.zdroje.len() == 1 && z2.zdroje[0].id == z.zdroje[0].id);
+        assert!(skryte_skupiny(&m.iptv).is_empty() && !poradie_jazykov(&m.domov).ulozene);
+        // M3U s XMLTV = nový zdroj; iný server S3 neoverený pri spárovanom = nič sa nezmení
+        let v = n
+            .uloz(&ziadost(
+                &[("iptv_adresa", "http://zoznam.example/a.m3u"), ("iptv_xmltv", "http://epg.example/x.xml")],
+                &[],
+            ))
+            .unwrap();
+        assert_eq!(stavy(&v), [("iptv", StavPola::UlozeneBezOverenia)]);
+        let e = n.uloz(&ziadost(&[("s3_adresa", "10.0.0.9:3")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("s3_adresa", StavPola::Nedostupne)]);
+        assert_eq!(crate::s3::adresa_servera(&m.s3).unwrap().as_deref(), Some("http://10.0.0.5:1"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

@@ -1153,7 +1153,8 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
     }
     // H69: API tokeny z karty Setup – tvar sa overí pred zápisom (zapíšu sa po ňom do API-TOKENY.TXT)
     nk::text_tokenov(&setup).map_err(|e| format!("Nastavenie krabičky (Setup): {e}."))?;
-    let tokeny = nk::popis_karty(s.jazyk, &setup);
+    // H79: Wi-Fi ide do SKLENIK.TXT (vyššie), do API-TOKENY.TXT ostatné polia
+    let tokeny = nk::popis_karty(s.jazyk, &nk::bez_wifi(&setup));
     // SAFETY: náš prvok.
     let j = unsafe { SendMessageW(prvok(s.hwnd, ID_JAZYK), CB_GETCURSEL, 0, 0) }.clamp(0, 2) as usize;
     let mut arg = vec![format!("jazyk={}", JAZYKY[j].1)];
@@ -1193,7 +1194,10 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
         if tokeny.is_empty() {
             String::new()
         } else {
-            format!("\nAPI tokeny (Setup): {} – po zápise do súboru API-TOKENY.TXT", tokeny.join(", "))
+            format!(
+                "\nNastavenie krabičky (Setup): {} – po zápise do súboru API-TOKENY.TXT",
+                tokeny.join(", ")
+            )
         }
     );
     Ok(Priprava { obraz: obraz.display().to_string(), disk, nastavenie, zhrnutie })
@@ -1554,11 +1558,11 @@ fn obnov_setup(s: &mut Stav) {
         nastav_text(
             prvok(h, ID_S_INFO),
             j.t([
-                "Vyplněné API tokeny a Wi-Fi se zapíší na kartu spolu s obrazem (záložka Zápis karty → Zapsat). \
+                "Vyplněná nastavení se zapíší na kartu spolu s obrazem (záložka Zápis karty → Zapsat). \
                  Kartu, která už je zapsaná, doplníte tlačítkem dole. Krabička si nastavení převezme při startu.",
-                "Vyplnené API tokeny a Wi-Fi sa zapíšu na kartu spolu s obrazom (záložka Zápis karty → Zapísať). \
+                "Vyplnené nastavenia sa zapíšu na kartu spolu s obrazom (záložka Zápis karty → Zapísať). \
                  Kartu, ktorá už je zapísaná, doplníte tlačidlom dolu. Krabička si nastavenia prevezme pri štarte.",
-                "Filled-in API tokens and Wi-Fi are written to the card together with the image (tab Zápis karty → \
+                "Filled-in settings are written to the card together with the image (tab Zápis karty → \
                  Zapísať). A card that is already written can be completed with the button below.",
             ]),
         );
@@ -1597,8 +1601,11 @@ fn obnov_setup(s: &mut Stav) {
             ]);
         } else if sekcia.id == "wifi" {
             popis += " ";
-            popis +=
-                j.t(["Zapíše se se zápisem karty.", "Zapíše sa so zápisom karty.", "Written with the card."]);
+            popis += j.t([
+                "Platí od dalšího startu krabičky.",
+                "Platí od ďalšieho štartu krabičky.",
+                "Applies from the next start of the box.",
+            ]);
         }
     }
     nastav_text(prvok(h, ID_S_POPIS), &popis);
@@ -1770,9 +1777,9 @@ fn klik_uloz_setup(hwnd: Hwnd) {
         stav_setup(
             hwnd,
             j.t([
-                "Na kartu se zapisují API tokeny. Wi-Fi se zapíše se zápisem obrazu (záložka Zápis karty).",
-                "Na kartu sa zapisujú API tokeny. Wi-Fi sa zapíše so zápisom obrazu (záložka Zápis karty).",
-                "API tokens are written to the card. Wi-Fi is written with the image (tab Zápis karty).",
+                "Nic není vyplněno – vyplňte aspoň jedno pole.",
+                "Nič nie je vyplnené – vyplňte aspoň jedno pole.",
+                "Nothing is filled in – fill in at least one field.",
             ]),
             FARBA_POZOR,
         );
@@ -2006,7 +2013,8 @@ fn siet_hotovo(hwnd: Hwnd) {
 fn tokeny_po_zapise(hwnd: Hwnd) {
     let Some((j, h, zostava)) = s_stavom(|s| {
         s.tokeny_po_zapise = s.tokeny_po_zapise.saturating_sub(1);
-        (s.jazyk, hodnoty_setup(s), s.tokeny_po_zapise)
+        // H79: Wi-Fi je už v SKLENIK.TXT – heslo nejde ešte aj do API-TOKENY.TXT
+        (s.jazyk, nk::bez_wifi(&hodnoty_setup(s)), s.tokeny_po_zapise)
     }) else {
         return;
     };
@@ -2023,7 +2031,7 @@ fn tokeny_po_zapise(hwnd: Hwnd) {
         Some(Ok(p)) => (
             format!(
                 "✓ {} ({}) – {}",
-                j.t(["API tokeny jsou na kartě", "API tokeny sú na karte", "API tokens are on the card"]),
+                j.t(["Nastavení jsou na kartě", "Nastavenia sú na karte", "Settings are on the card"]),
                 p.join(", "),
                 j.t([
                     "krabička si je při startu převezme.",
@@ -2036,11 +2044,11 @@ fn tokeny_po_zapise(hwnd: Hwnd) {
         Some(Err(e)) => (format!("✗ API-TOKENY.TXT: {e}"), FARBA_CHYBA),
         None => (
             j.t([
-                "⚠ API tokeny se na kartu nezapsaly (karta není připojená nebo je jich víc) – záložka Nastavení \
+                "⚠ Nastavení se na kartu nezapsala (karta není připojená nebo je jich víc) – záložka Nastavení \
                  krabičky → Uložit na vloženou kartu.",
-                "⚠ API tokeny sa na kartu nezapísali (karta nie je pripojená alebo je ich viac) – záložka \
+                "⚠ Nastavenia sa na kartu nezapísali (karta nie je pripojená alebo je ich viac) – záložka \
                  Nastavenie krabičky → Uložiť na vloženú kartu.",
-                "⚠ The API tokens were not written (card not mounted or more cards) – tab Setup → Save to the \
+                "⚠ The settings were not written (card not mounted or more cards) – tab Setup → Save to the \
                  inserted card.",
             ])
             .to_string(),
@@ -2187,7 +2195,7 @@ fn hotovo(hwnd: Hwnd) {
     if druh == 0
         && matches!(r, Some(Ok(_)))
         && s_stavom(|s| {
-            let tokeny = !nk::popis_karty(s.jazyk, &hodnoty_setup(s)).is_empty();
+            let tokeny = !nk::popis_karty(s.jazyk, &nk::bez_wifi(&hodnoty_setup(s))).is_empty();
             s.tokeny_po_zapise = if tokeny { 8 } else { 0 };
             tokeny
         })
@@ -2206,8 +2214,8 @@ fn hotovo(hwnd: Hwnd) {
                 &format!(
                     "Hotovo – karta je zapísaná a overená.\n{}\n\n{}",
                     if tokeny {
-                        "API tokeny zo záložky Nastavenie krabičky sa zapisujú na kartu – kartu vyberte, až keď \
-                         okno ukáže „✓ API tokeny sú na karte“."
+                        "Nastavenia zo záložky Nastavenie krabičky sa zapisujú na kartu – kartu vyberte, až keď \
+                         okno ukáže „✓ Nastavenia sú na karte“."
                     } else {
                         "Môžete ju vybrať a vložiť do Raspberry Pi."
                     },
