@@ -587,3 +587,54 @@ fn kresli_oblast_ako_kus_celeho() {
         }
     }
 }
+
+/// H82 (A 7502245377): nový zoznam staníc z obnovy zo siete – zameranie ostane na tej istej stanici (podľa čísla
+/// a mena) aj pri inom poradí, skupina podľa mena, logá a program staníc, ktoré ostali, sa nepýtajú znova;
+/// zmiznutá stanica → tá istá pozícia; prázdne Obľúbené → Všetky.
+#[test]
+fn vymena_zoznamu_zachova_miesto() {
+    let mut o = ZivaTv::nova(stupnica(VelkostPisma::Vacsie), udaje());
+    // skupina Šport (Obľúbené, Všetky, Správy, Šport), tretia stanica v nej
+    do_zony(&mut o, ZonaZivej::Kategorie);
+    for _ in 0..3 {
+        k(&mut o, Kluc::Dole);
+    }
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Skupina(1));
+    k(&mut o, Kluc::Vpravo);
+    k(&mut o, Kluc::Vpravo);
+    odpovedz(&mut o);
+    let stara = o.zameranie().1.unwrap();
+    let meno = udaje().stanice[stara].meno.clone();
+    // nový zoznam: opačné poradie, bez prvej stanice, skupiny v inom poradí
+    let mut u = udaje();
+    u.stanice.remove(0);
+    u.stanice.reverse();
+    u.skupiny.reverse();
+    u.oblubene = Vec::new();
+    u.posledna = None;
+    let u2 = u.clone();
+    o.vymen_udaje(u);
+    let sport = u2.skupiny.iter().position(|s| s.meno == "Šport").unwrap();
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Skupina(sport), "skupina podľa mena");
+    let (zona, nova) = o.zameranie();
+    assert_eq!(zona, ZonaZivej::Mriezka);
+    assert_eq!(u2.stanice[nova.unwrap()].meno, meno, "tá istá stanica");
+    assert!(o.viditelne().contains(&nova.unwrap()));
+    assert!(o.potrebne_loga().is_empty() && o.potrebny_program().is_empty(), "nič sa nepýta znova");
+    // zmiznutá zameraná stanica → tá istá pozícia
+    let poz = o.stanice().iter().position(|&i| Some(i) == nova).unwrap();
+    let mut u3 = u2.clone();
+    u3.stanice.remove(nova.unwrap());
+    o.vymen_udaje(u3);
+    assert_eq!(
+        o.stanice().iter().position(|&i| Some(i) == o.zameranie().1),
+        Some(poz.min(o.stanice().len() - 1))
+    );
+    // Obľúbené bez staníc → Všetky
+    let mut o = ZivaTv::nova(stupnica(VelkostPisma::Bezne), udaje());
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Oblubene);
+    o.vymen_udaje(UdajeStanic { oblubene: Vec::new(), ..udaje() });
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Vsetky);
+    assert_eq!(o.zameranie().1, Some(10), "zameraná stanica ostala");
+}

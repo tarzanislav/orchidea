@@ -212,6 +212,63 @@ impl ZivaTv {
         z
     }
 
+    /// H82 (A 7502245377): nový zoznam staníc z obnovy zo siete bez straty miesta – ostane aktívna kategória
+    /// (skupina podľa mena; prázdne Obľúbené, História alebo výsledky hľadania → Všetky), zameraná časť a ľavé menu,
+    /// zameraná stanica podľa kľúča (číslo a meno; keď zmizla, stanica na tej istej pozícii), rad mriežky, čas a logá
+    /// a program staníc, ktoré ostali (podľa kľúča – nepýtajú sa znova). Hostiteľ ju zavolá namiesto [`ZivaTv::nova`],
+    /// keď obrazovka už existuje; potom prekreslí celú obrazovku.
+    pub fn vymen_udaje(&mut self, u: UdajeStanic) {
+        let kluc = |s: &super::StanicaZoznamu| (s.cislo, s.meno.clone());
+        let nove: BTreeMap<(u32, String), usize> =
+            u.stanice.iter().enumerate().map(|(i, s)| (kluc(s), i)).collect();
+        let prevod = |i: usize| self.u.stanice.get(i).and_then(|s| nove.get(&kluc(s)).copied());
+        let zamerana = self.filter.get(self.stanica_i).and_then(|&i| prevod(i));
+        let skupina = match self.aktivna {
+            KategoriaStanic::Skupina(g) => self.u.skupiny.get(g).map(|s| s.meno.clone()),
+            _ => None,
+        };
+        let loga: BTreeMap<usize, Plagat> =
+            std::mem::take(&mut self.loga).into_iter().filter_map(|(i, p)| Some((prevod(i)?, p))).collect();
+        let program: BTreeMap<usize, ProgramStanice> = std::mem::take(&mut self.program)
+            .into_iter()
+            .filter_map(|(i, p)| Some((prevod(i)?, p)))
+            .collect();
+        let vyziadane_loga: BTreeSet<usize> = self.vyziadane_loga.iter().filter_map(|&i| prevod(i)).collect();
+        let vyziadany_program: BTreeSet<usize> =
+            self.vyziadany_program.iter().filter_map(|&i| prevod(i)).collect();
+        let (aktivna, zona, pozicia, prvy_rad) = (self.aktivna, self.zona, self.stanica_i, self.prvy_rad);
+        let mut z = ZivaTv::nova(self.stupnica, u);
+        z.menu = self.menu.clone();
+        z.teraz = self.teraz;
+        z.posun_s = self.posun_s;
+        z.loga = loga;
+        z.program = program;
+        z.vyziadane_loga = vyziadane_loga;
+        z.vyziadany_program = vyziadany_program;
+        z.aktivna = match aktivna {
+            KategoriaStanic::Skupina(_) => skupina
+                .and_then(|m| z.u.skupiny.iter().position(|s| s.meno == m))
+                .map_or(KategoriaStanic::Vsetky, KategoriaStanic::Skupina),
+            KategoriaStanic::Oblubene if z.oblubene.is_empty() => KategoriaStanic::Vsetky,
+            KategoriaStanic::Historia if z.historia.is_empty() => KategoriaStanic::Vsetky,
+            KategoriaStanic::Vysledky => KategoriaStanic::Vsetky,
+            a => a,
+        };
+        z.obnov_kategorie();
+        z.obnov_filter();
+        z.stanica_i = zamerana
+            .and_then(|n| z.filter.iter().position(|&i| i == n))
+            .unwrap_or(pozicia.min(z.filter.len().saturating_sub(1)));
+        z.prvy_rad = prvy_rad;
+        z.do_zony(if zona == ZonaZivej::Mriezka && z.filter.is_empty() {
+            ZonaZivej::Kategorie
+        } else {
+            zona
+        });
+        z.posun_do_pohladu();
+        *self = z;
+    }
+
     pub fn stupnica(&self) -> &StupnicaTv {
         &self.stupnica
     }
