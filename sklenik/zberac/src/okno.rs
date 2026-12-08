@@ -2514,25 +2514,24 @@ fn rozloz(s: &mut Stav) {
     // karta 2
     mv(ID_K2_NADPIS, px, py, pw, nad);
     mv(ID_K2_MERANIA, px, py + nad + k(2), pw, pv - nad - k(2));
-    // karta Prehľad: hore dátum a čas; vľavo počasie a čo sa chystá, vpravo dnes v systéme
+    // karta Prehľad: hore dátum a čas; vľavo hore počasie, vpravo hore dnes v systéme. H91: dole vľavo (širší
+    // stĺpec – tabuľka) ako krabičky naozaj bežia, dole vpravo čo sa urobilo a čo sa chystá (text sa zalomí)
     mv(ID_K0_DATUM, px, py, pw, k(26));
     let y0 = py + k(34);
     let lw0 = pw * 11 / 20;
     let (rx0, rw0) = (px + lw0 + k(16), pw - lw0 - k(16));
-    let hp = k(150);
+    let hd = k(214).min((py + pv - (y0 + nad + k(2))) * 2 / 5);
+    let hp = hd - k(24);
     mv(ID_K0_NADPIS_POC, px, y0, lw0, nad);
     mv(ID_K0_POCASIE, px, y0 + nad + k(2), lw0, hp);
     mv(ID_K0_ZDROJ, px, y0 + nad + k(6) + hp, lw0, k(18));
-    let yp = y0 + nad + hp + k(34);
-    mv(ID_K0_NADPIS_PLAN, px, yp, lw0, nad);
-    mv(ID_K0_PLAN, px, yp + nad + k(2), lw0, py + pv - (yp + nad + k(2)));
     mv(ID_K0_NADPIS_DNES, rx0, y0, rw0, nad);
-    // H91: vpravo hore dnes v systéme (riadky stavu), pod ním ako krabičky naozaj bežia
-    let hd = k(214).min((py + pv - (y0 + nad + k(2))) * 2 / 5);
     mv(ID_K0_DNES, rx0, y0 + nad + k(2), rw0, hd);
-    let yb = y0 + nad + k(2) + hd + k(12);
-    mv(ID_K0_NADPIS_BEH, rx0, yb, rw0, nad);
-    mv(ID_K0_BEH, rx0, yb + nad + k(2), rw0, py + pv - (yb + nad + k(2)));
+    let y1 = y0 + nad + k(2) + hd + k(12);
+    mv(ID_K0_NADPIS_BEH, px, y1, lw0, nad);
+    mv(ID_K0_BEH, px, y1 + nad + k(2), lw0, py + pv - (y1 + nad + k(2)));
+    mv(ID_K0_NADPIS_PLAN, rx0, y1, rw0, nad);
+    mv(ID_K0_PLAN, rx0, y1 + nad + k(2), rw0, py + pv - (y1 + nad + k(2)));
     // karta 3
     let h3 = ((pv - nad - k(46) - nad - k(22)) * 3 / 5).max(k(120));
     mv(ID_K3_NADPIS, px, py, pw, nad);
@@ -3357,7 +3356,8 @@ fn sk_cislo(x: f64) -> String {
     t.strip_suffix(",0").map_or(t.clone(), str::to_string).replace('-', "−")
 }
 
-/// Karta Prehľad (R276): dátum a čas, počasie zo servera, dnes v systéme, súhrn od vlákien.
+/// Karta Prehľad (R276): dátum a čas, počasie zo servera, dnes v systéme, ako krabičky naozaj bežia (H91 – modul
+/// `beh`), súhrn od vlákien.
 fn obnov_prehlad(s: &mut Stav) {
     let c = crate::cas();
     nastav_ak_iny(s, ID_K0_DATUM, format!("{} · {:02}:{:02}", dlhy_datum(c.0, c.1, c.2), c.3, c.4));
@@ -4895,7 +4895,7 @@ pub fn spusti(u: Udaje) -> Option<i32> {
                     ],
                 ),
                 (ID_K0_DNES, &[("Čo", 200), ("Stav", 420)]),
-                (ID_K0_BEH, &[("Krabička · čo", 180), ("Ako beží", 430), ("Kedy", 85)]),
+                (ID_K0_BEH, &[("Krabička · čo", 170), ("Ako beží", 440), ("Kedy", 80)]),
                 (
                     ID_K6_NAMAHA,
                     &[
