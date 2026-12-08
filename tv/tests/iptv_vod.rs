@@ -370,7 +370,12 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                             m.w,
                             m.h
                         );
-                        assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
+                        // H116: pod plagátom názov (2/3 popisu) a rok – najmenší rez obrazovky
+                        assert!(
+                            m.velkost + 1e-3 >= st.rok_karty().velkost,
+                            "{meno}: „{}“ menší ako rok karty",
+                            m.co
+                        );
                     }
                     for (i, a) in texty.iter().enumerate() {
                         for b in &texty[i + 1..] {

@@ -16,7 +16,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Kluc, Mys};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova};
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -26,9 +26,10 @@ fn stupnica(v: VelkostPisma) -> StupnicaTv {
     StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, v))
 }
 
+/// H116: vodorovne bezpečná plocha akcie (3,5 % – menu pri ľavom okraji), zvislo 5 %.
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x >= TV_OKRAJ_X - 0.5
-        && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
+    x >= TV_AKCIA_X - 0.5
+        && x + w <= 1920.0 - TV_AKCIA_X + 0.5
         && y >= TV_OKRAJ_Y - 0.5
         && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
 }

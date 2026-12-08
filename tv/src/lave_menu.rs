@@ -11,6 +11,9 @@
 //!   (`tv::zoznam`); myš: kurzor = zameranie, klik = otvoriť, koliesko = posun.
 //!
 //! Obsah obrazovky začína za [`LaveMenu::sirka`]. Šírka nezávisí od jazyka (najdlhší text zo všetkých jazykov).
+//!
+//! H116 (vlastník 8. 12. na 02): názvy **tučne** ([`StupnicaTv::menu`]); pás pri ľavom okraji bezpečnej plochy akcie
+//! ([`TV_AKCIA_X`], 3,5 %) – sklenená podložka leží na jej hranici, ikony a texty majú vnútorný okraj.
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -20,7 +23,7 @@ use crate::udalosti::{Kluc, Mys};
 use orchidea_pismo::{DOLE, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv;
 
 const H: f32 = 1080.0;
@@ -147,7 +150,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
                     .map(move |p| texty::text(j, p.kluc))
                     .chain(Self::texty_prepinaca().map(move |kl| texty::text(j, kl)))
             })
-            .map(|t| k.sirka(t, st.text))
+            .map(|t| k.sirka(t, st.menu()))
             .fold(0.0, f32::max)
     }
 
@@ -188,13 +191,18 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     pub fn sirka(&self) -> f32 {
         let r = |b: f32| self.stupnica.rozmer(b);
         let w = if self.rozbalene && !self.uzke { self.sirka_mien } else { self.vyska_polozky() };
-        TV_OKRAJ_X + w + r(10.0) + r(20.0)
+        self.x() + w + r(10.0) + r(20.0)
     }
 
     /// Ľavý okraj obsahu, keby menu bolo s názvami (hostiteľ podľa neho určí `nastav_uzke`).
     pub fn sirka_s_nazvami(&self) -> f32 {
         let r = |b: f32| self.stupnica.rozmer(b);
-        TV_OKRAJ_X + self.sirka_mien + r(10.0) + r(20.0)
+        self.x() + self.sirka_mien + r(10.0) + r(20.0)
+    }
+
+    /// H116: ľavý okraj položiek – podložka (o r(10) vľavo) na hranici bezpečnej plochy akcie.
+    fn x(&self) -> f32 {
+        TV_AKCIA_X + self.stupnica.rozmer(10.0)
     }
 
     /// Málo miesta pre obsah: názvy len pri zameranom menu (nad obsahom), inak ikony.
@@ -304,12 +312,12 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
                     y += skupina_medzera + 2.0 * okraj;
                 }
             }
-            Obdlznik::novy(TV_OKRAJ_X, y, w, h)
+            Obdlznik::novy(self.x(), y, w, h)
         } else {
             // dolná skupina a prepínač zdola
             let od_konca = self.polozky.len() - i;
             let y = H - TV_OKRAJ_Y - okraj - h - od_konca as f32 * krok;
-            Obdlznik::novy(TV_OKRAJ_X, y, w, h)
+            Obdlznik::novy(self.x(), y, w, h)
         }
     }
 
@@ -487,7 +495,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         let (t, st) = (v.tema, &self.stupnica);
         let r = |b: f32| st.rozmer(b);
         let w = self.sirka_polozky();
-        let x = TV_OKRAJ_X - r(10.0);
+        let x = self.x() - r(10.0);
         let pw = w + 2.0 * r(10.0);
         // málo miesta a zamerané menu s názvami: menu je nad obsahom – podklad cez celú výšku, obsah stlmený
         if self.uzke && self.s_nazvami() {
@@ -541,8 +549,8 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             k.ikona(self.ikona(i), ix, o.y + (o.h - is) / 2.0, is, farba);
             if self.s_nazvami() {
                 let tx = ix + is + r(16.0);
-                let text = skrat(k, self.text(j, i), o.x + o.w - r(12.0) - tx, st.text);
-                k.text(&text, tx, zakladna_v_strede(o.y, o.h, st.text), st.text, farba);
+                let text = skrat(k, self.text(j, i), o.x + o.w - r(12.0) - tx, st.menu());
+                k.text(&text, tx, zakladna_v_strede(o.y, o.h, st.menu()), st.menu(), farba);
             }
             if zamerana {
                 prvky_tv::zameranie(k, t, o.x, o.y, o.w, o.h, rp);
@@ -555,13 +563,13 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             let o = self.polozka(i);
             let txt = self.text(j, i);
             let bh = st.text.velkost * (1.0 - 2.0 * DOLE) + r(20.0);
-            let bw = k.sirka(txt, st.text) + 2.0 * r(18.0);
+            let bw = k.sirka(txt, st.menu()) + 2.0 * r(18.0);
             let bx = o.x + o.w + r(10.0) + r(18.0);
             let by = (o.y + (o.h - bh) / 2.0).clamp(TV_OKRAJ_Y, H - TV_OKRAJ_Y - bh);
             k.tien(bx, by, bw, bh, bh / 2.0, 16.0, t.tien.max(4));
             k.obdlznik(bx, by, bw, bh, bh / 2.0, t.plocha_vyssia);
             k.lem_svetla(bx, by, bw, bh, bh / 2.0, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });
-            k.text(txt, bx + r(18.0), zakladna_v_strede(by, bh, st.text), st.text, t.text);
+            k.text(txt, bx + r(18.0), zakladna_v_strede(by, bh, st.menu()), st.menu(), t.text);
         }
     }
 }

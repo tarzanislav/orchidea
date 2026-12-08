@@ -30,8 +30,11 @@ fn tlacidla_a_prikazy() {
     assert_eq!(o.zamerane(), PrikazChybyIptv::Spat);
     assert!(o.kluc(Kluc::Vpravo).prekresli.is_none());
     assert_eq!(o.kluc(Kluc::Spat).prikaz, Some(PrikazChybyIptv::Spat));
-    // najväčšie písmo: pod sebou, šípky hore a dole
-    let mut o = ChybaIptv::nova(stupnica(VelkostPisma::Najvacsie), DruhChybyIptv::Zoznam, "");
+    // najväčšie písmo pri hornej hranici mierky (H116: 43″ pri Najväčšom už pod ňou – 32″): pod sebou, šípky hore
+    // a dole
+    let najvacsia = StupnicaTv::pre(&MeraniaObrazovky::z_edid(71, 40, VelkostPisma::Najvacsie));
+    assert_eq!(najvacsia.mierka, StupnicaTv::NAJVACSIA_MIERKA);
+    let mut o = ChybaIptv::nova(najvacsia, DruhChybyIptv::Zoznam, "");
     assert!(o.pod_sebou());
     o.kluc(Kluc::Dole);
     assert_eq!(o.zamerane(), PrikazChybyIptv::PridatZdroj);

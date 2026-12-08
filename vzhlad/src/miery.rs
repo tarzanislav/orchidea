@@ -41,6 +41,22 @@ pub const TV_ZAMERANE_ZVACSENIE: f32 = 1.05;
 /// Bezpečná plocha grafiky na TV (EBU R 95: 5 % šírky a výšky od okraja – niektoré televízory obraz orežú).
 pub const TV_OKRAJ_X: f32 = 96.0;
 pub const TV_OKRAJ_Y: f32 = 56.0;
+/// H116: bezpečná plocha **akcie** (ITU-R BT.1848-1, EBU R 95: 3,5 % šírky a výšky od okraja) – obrazovky s ľavým
+/// menu a mriežkou plagátov (knižnica a domov S3, menu IPTV a Doplnkov) ňou využijú plochu, ktorú doteraz nechával
+/// väčší okraj grafiky [`TV_OKRAJ_X`] (5 %; vlastník 8. 12.: „priestor, s ktorým musíme narábať ako so zlatom“).
+/// Odporúčanie uvádza, že spotrebiče dnes obraz väčšinou neorezávajú (bez overscanu); pri orezaní predpokladá
+/// spolu 7 ± 1 % a najviac 4 % na jednom okraji – sklenené podložky a plagáty ležia na hranici 3,5 %, texty v nich
+/// majú vlastný vnútorný okraj. Hodnoty pre plochu 1920 × 1080 bodov ([`okraj_akcie`]) na mriežke 4 bodov.
+pub const TV_PODIEL_AKCIE: f32 = 0.035;
+pub const TV_AKCIA_X: f32 = 68.0;
+pub const TV_AKCIA_Y: f32 = 40.0;
+
+/// H116: okraj bezpečnej plochy akcie pre plochu `sirka` × `vyska` bodov (hore na mriežku 4 bodov) – pripravené
+/// pre inú šírku plochy (napr. 21 : 9), dnes kreslia obrazovky TV vždy 1920 × 1080 bodov.
+pub fn okraj_akcie(sirka: f32, vyska: f32) -> (f32, f32) {
+    let k = |x: f32| (x * TV_PODIEL_AKCIE / MRIEZKA).ceil() * MRIEZKA;
+    (k(sirka), k(vyska))
+}
 /// Ikony: mriežka 20 × 20 bodov, ťah 1,7 bodu s okrúhlymi koncami (pri inej veľkosti v pomere).
 pub const IKONA: f32 = 20.0;
 pub const TAH_IKONY: f32 = 1.7;
@@ -69,6 +85,19 @@ pub const TV_POPIS: Rez = Rez { meno: "TV popis", velkost: 24.0, hrubka: 2.05 };
 pub const TV_TEXT: Rez = Rez { meno: "TV text", velkost: 28.0, hrubka: 2.35 };
 pub const TV_NADPIS: Rez = Rez { meno: "TV nadpis", velkost: 38.0, hrubka: 3.15 };
 pub const TV_TITUL: Rez = Rez { meno: "TV titul", velkost: 56.0, hrubka: 4.4 };
+/// H116 (vlastník 8. 12. na 02: „pri filmoch sú písmená veľmi veľké – zmenšiť skúšobne o 1/3“): názov pod plagátom
+/// (TV popis × 2/3) a rok či sezóna pod ním – o stupeň menší (rok bol rovnako veľký ako názov). Na malom televízore
+/// rastú s mierkou ako ostatné rezy, pod referenciu sa nezmenšujú ([`StupnicaTv::nazov_karty`]).
+pub const TV_NAZOV_KARTY: Rez = Rez { meno: "TV názov karty", velkost: 16.0, hrubka: 1.45 };
+pub const TV_ROK_KARTY: Rez = Rez { meno: "TV rok karty", velkost: 14.0, hrubka: 1.3 };
+/// H116: tučný rez (vlastník 8. 12.: „texty v menu daj hrubým písmom“) – hrubší ťah, pomer ako TEXT → TEXT SILNÝ.
+pub const TUCNE: f32 = 1.4;
+
+/// Tučná podoba rezu `r` (rovnaká výška písmen, hrubší ťah – text je o málo širší).
+pub fn tucny(r: Rez) -> Rez {
+    Rez { hrubka: r.hrubka * TUCNE, ..r }
+}
+
 /// Mierka rozloženia pri referenčnom televízore: rozmery obrazoviek TV sú v bodoch pôvodného návrhu (text 32)
 /// a pri referencii sa násobia 0,875 – celé rozhranie je o 1/8 menšie (dlaždice, okraje, riadky), písmo podľa
 /// rezov `TV_*`.
@@ -102,6 +131,12 @@ pub const TV_RIADKY: f32 = 1080.0;
 /// popis až 15,3′ a text 17,8′; pod dolnou hranicou zásady je to vedomá voľba vlastníka.
 pub const UHOL_NAJMENEJ: f32 = 15.0;
 pub const UHOL_ODPORUCANY: f32 = 17.5;
+/// H116: vplyv fyzickej veľkosti **menšieho** televízora než referenčný na stupnicu (exponent pomeru výšok obrazu):
+/// 1 = rovnaký uhol znaku ako referencia z 3 m (do 8. 12.: 43″ mal písmo aj rozloženie o 15 % väčšie, 32″ o 56 %),
+/// 0,5 = polovičný vplyv (odmocnina) – zodpovedá divákovi, ktorý pri menšom televízore sedí bližšie (vzdialenosť
+/// rastie s odmocninou výšky obrazu: 43″ 2,8 m, 32″ 2,4 m). Väčší televízor ako referencia ostáva s plným vplyvom
+/// (väčšia obrazovka = viac plagátov). Voľba „veľkosť písma“ (vzdialenosť) ostáva ako výnimka.
+pub const TV_VPLYV_MENSIEHO: f32 = 0.5;
 
 /// Uhol (oblúkové minúty), pod ktorým divák vidí veľké písmeno výšky `body` na televízore
 /// s uhlopriečkou `palce` (16 : 9, `riadky` obrazových riadkov) zo vzdialenosti `metre`.
@@ -188,7 +223,8 @@ impl MeraniaObrazovky {
 }
 
 /// Stupnica obrazovky TV krabičky pre konkrétny televízor a vzdialenosť: každý rez má **rovnaký uhol znaku ako pri
-/// referenčnom 50″ z 3 m** (popis 17,2′, text 21,1′), veľkosti na celé 2 body. `mierka` násobí aj rozmery rozloženia
+/// referenčnom 50″ z 3 m** (popis 17,2′, text 21,1′) – pri menšom televízore z menšej vzdialenosti
+/// ([`TV_VPLYV_MENSIEHO`], H116) –, veľkosti na celé 2 body. `mierka` násobí aj rozmery rozloženia
 /// (dlaždice, okraje medzi prvkami) – rozloženie sa prispôsobí (menej dlaždíc v rade). Bezpečná plocha ostáva.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StupnicaTv {
@@ -219,20 +255,48 @@ impl StupnicaTv {
     /// Stupnica pre obrazovku `m` s `riadky` obrazovými riadkami (návrh sa kreslí v 1080 bodoch; 4K = mierka 2
     /// kresliča, nie stupnice).
     pub fn pre(m: &MeraniaObrazovky) -> StupnicaTv {
-        let referencia = vyska_obrazu_16_9(TV_UHLOPRIECKA_PALCE);
-        let s = (m.vzdialenost_m / TV_VZDIALENOST_M * referencia / m.vyska_obrazu_m() * TV_MIERKA_ROZLOZENIA)
+        let s = (m.vzdialenost_m / TV_VZDIALENOST_M
+            * Self::pomer_rozmeru(m.vyska_obrazu_m())
+            * TV_MIERKA_ROZLOZENIA)
             .clamp(Self::NAJMENSIA_MIERKA, Self::NAJVACSIA_MIERKA);
-        // rezy `TV_*` platia pri referencii (mierka rozloženia 0,875) – písmo rastie s mierkou rovnako ako rozloženie
         let p = s / TV_MIERKA_ROZLOZENIA;
-        let rez =
-            |r: Rez| Rez { meno: r.meno, velkost: (r.velkost * p / 2.0).round() * 2.0, hrubka: r.hrubka * p };
         StupnicaTv {
             mierka: s,
-            popis: rez(TV_POPIS),
-            text: rez(TV_TEXT),
-            nadpis: rez(TV_NADPIS),
-            titul: rez(TV_TITUL),
+            popis: Self::rez_v(TV_POPIS, p),
+            text: Self::rez_v(TV_TEXT, p),
+            nadpis: Self::rez_v(TV_NADPIS, p),
+            titul: Self::rez_v(TV_TITUL, p),
         }
+    }
+
+    /// H116: pomer výšky obrazu referenčného televízora k výške obrazu `vyska_m` – pri menšom televízore s vplyvom
+    /// [`TV_VPLYV_MENSIEHO`], pri väčšom plný.
+    pub fn pomer_rozmeru(vyska_m: f32) -> f32 {
+        let q = vyska_obrazu_16_9(TV_UHLOPRIECKA_PALCE) / vyska_m;
+        if q > 1.0 && TV_VPLYV_MENSIEHO != 1.0 { q.powf(TV_VPLYV_MENSIEHO) } else { q }
+    }
+
+    /// Rez `r` (platí pri referencii, mierka rozloženia 0,875) v pomere `p` k referencii – písmo rastie s mierkou
+    /// rovnako ako rozloženie; veľkosť na celé 2 body.
+    fn rez_v(r: Rez, p: f32) -> Rez {
+        Rez { meno: r.meno, velkost: (r.velkost * p / 2.0).round() * 2.0, hrubka: r.hrubka * p }
+    }
+
+    /// H116: rez názvu pod plagátom ([`TV_NAZOV_KARTY`]) – rastie s mierkou, pod referenciu nie (16 bodov).
+    pub fn nazov_karty(&self) -> Rez {
+        let r = Self::rez_v(TV_NAZOV_KARTY, self.mierka / TV_MIERKA_ROZLOZENIA);
+        if r.velkost < TV_NAZOV_KARTY.velkost { TV_NAZOV_KARTY } else { r }
+    }
+
+    /// H116: rez roku (sezóny, dielu) pod názvom karty ([`TV_ROK_KARTY`]).
+    pub fn rok_karty(&self) -> Rez {
+        let r = Self::rez_v(TV_ROK_KARTY, self.mierka / TV_MIERKA_ROZLOZENIA);
+        if r.velkost < TV_ROK_KARTY.velkost { TV_ROK_KARTY } else { r }
+    }
+
+    /// H116: rez textov ľavého menu – text stupnice tučne (vlastník 8. 12.).
+    pub fn menu(&self) -> Rez {
+        tucny(self.text)
     }
 
     /// Rozmer rozloženia (body pri referencii) v tejto stupnici, zaokrúhlený na mriežku 4 bodov.
@@ -329,7 +393,10 @@ mod skusky {
                     vzdialenost_m: d,
                 };
                 let st = StupnicaTv::pre(&m);
-                let u = |r: Rez| uhol_znaku_vyska(r.velkost, TV_RIADKY, m.vyska_obrazu_m(), d);
+                // H116: pri menšom televízore ako referencia sedí divák bližšie (vzdialenosť × (h / h_ref)^(1 − vplyv))
+                let h_ref = vyska_obrazu_16_9(TV_UHLOPRIECKA_PALCE);
+                let d_div = d * (m.vyska_obrazu_m() / h_ref).min(1.0).powf(1.0 - TV_VPLYV_MENSIEHO);
+                let u = |r: Rez| uhol_znaku_vyska(r.velkost, TV_RIADKY, m.vyska_obrazu_m(), d_div);
                 // pri hornej hranici mierky (malý televízor zďaleka) je písmo vedome menšie
                 if st.mierka < StupnicaTv::NAJVACSIA_MIERKA {
                     assert!(u(st.popis) >= UHOL_NAJMENEJ, "{palce}″ {d} m: popis {:.1}′", u(st.popis));
@@ -362,13 +429,52 @@ mod skusky {
             StupnicaTv::pre(&pomer),
             StupnicaTv::pre(&MeraniaObrazovky::z_edid(0, 0, VelkostPisma::Bezne))
         );
-        // väčšie písmo = väčšia stupnica; televízor pri 05 (95 × 54 cm, ≈ 43″) pri Najväčšie = horná hranica
+        // väčšie písmo = väčšia stupnica; televízor pri 05 (95 × 54 cm, ≈ 43″): H116 – polovičný vplyv menšieho
+        // televízora (Bežné 0,94 namiesto 1,01; Najväčšie 1,57 namiesto hornej hranice 1,67)
         let v = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
         assert!(v.text.velkost > st.text.velkost && v.mierka > 1.4);
         let n = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Najvacsie));
-        assert_eq!(n.mierka, StupnicaTv::NAJVACSIA_MIERKA);
+        assert!((n.mierka - 1.566).abs() < 0.01, "{n:?}");
         let b = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
-        assert!((b.mierka - 1.0).abs() < 0.02, "{b:?}");
+        assert!((b.mierka - 0.94).abs() < 0.01, "{b:?}");
+        assert_eq!((b.text.velkost, b.popis.velkost), (30.0, 26.0));
+        // väčší televízor ako referencia: plný vplyv (55″ 0,80 – ako doteraz)
+        let v55 = StupnicaTv::pre(&MeraniaObrazovky::z_edid(122, 68, VelkostPisma::Bezne));
+        assert!((v55.mierka - 0.801).abs() < 0.01, "{v55:?}");
+    }
+
+    #[test]
+    fn h116_okraj_akcie_nazov_karty_a_tucne() {
+        // ITU-R BT.1848-1: 3,5 % – 1920 × 1080 → 68 × 40 bodov (hore na mriežku 4), 21 : 9 širší okraj
+        assert_eq!(okraj_akcie(1920.0, 1080.0), (TV_AKCIA_X, TV_AKCIA_Y));
+        assert!(TV_AKCIA_X >= 0.035 * 1920.0 && TV_AKCIA_Y >= 0.035 * 1080.0 && TV_AKCIA_X < TV_OKRAJ_X);
+        assert_eq!(okraj_akcie(2560.0, 1080.0), (92.0, 40.0));
+        // názov karty = TV popis × 2/3, rok o stupeň menší, pod referenciu nie
+        assert_eq!(TV_NAZOV_KARTY.velkost, TV_POPIS.velkost * 2.0 / 3.0);
+        for palce in [32.0f32, 43.0, 50.0, 55.0, 65.0, 85.0] {
+            for vp in VelkostPisma::VSETKY {
+                let v = vyska_obrazu_16_9(palce);
+                let m = MeraniaObrazovky {
+                    sirka_cm: Some((v * 160.0 / 9.0).round() as u16),
+                    vyska_cm: Some((v * 100.0).round() as u16),
+                    vzdialenost_m: vp.vzdialenost_m(),
+                };
+                let st = StupnicaTv::pre(&m);
+                let (n, r) = (st.nazov_karty(), st.rok_karty());
+                assert!(
+                    r.velkost < n.velkost && n.velkost < st.popis.velkost,
+                    "{palce}″ {vp:?}: {n:?} {r:?}"
+                );
+                assert!(n.velkost >= TV_NAZOV_KARTY.velkost && r.velkost >= TV_ROK_KARTY.velkost);
+                assert!(
+                    n == TV_NAZOV_KARTY || (n.velkost - st.popis.velkost * 2.0 / 3.0).abs() <= 2.0,
+                    "{palce}″ {vp:?}"
+                );
+            }
+        }
+        let st = StupnicaTv::REFERENCNA;
+        assert_eq!((st.nazov_karty(), st.rok_karty()), (TV_NAZOV_KARTY, TV_ROK_KARTY));
+        assert!(st.menu().hrubka > st.text.hrubka && st.menu().velkost == st.text.velkost);
     }
 
     #[test]

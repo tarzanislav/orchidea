@@ -94,7 +94,7 @@ pub fn menu_s3(
         .collect();
     let mut m = LaveMenu::nove(st, polozky, aktivna, rozbalene);
     // hlavička knižnice (záložky a triedenie) a karty potrebujú aspoň takúto šírku – inak názvy len pri zameraní
-    m.nastav_uzke(W - TV_OKRAJ_X - m.sirka_s_nazvami() < st.rozmer(1150.0));
+    m.nastav_uzke(crate::s3::kniznica::PRAVY - m.sirka_s_nazvami() < st.rozmer(1150.0));
     m
 }
 

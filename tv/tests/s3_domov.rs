@@ -16,7 +16,7 @@ use orchidea_tv::s3::{AkciaS3, DomovS3, UdalostDomovaS3};
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 use std::collections::BTreeSet;
@@ -37,9 +37,10 @@ fn s_obrazkami(st: StupnicaTv) -> DomovS3 {
     s
 }
 
+/// H116: vodorovne bezpečná plocha akcie (3,5 %), zvislo 5 %.
 fn v_bezpecnej_ploche(o: (f32, f32, f32, f32)) -> bool {
-    o.0 >= TV_OKRAJ_X - 0.5
-        && o.0 + o.2 <= 1920.0 - TV_OKRAJ_X + 0.5
+    o.0 >= TV_AKCIA_X - 0.5
+        && o.0 + o.2 <= 1920.0 - TV_AKCIA_X + 0.5
         && o.1 >= TV_OKRAJ_Y - 0.5
         && o.1 + o.3 <= 1080.0 - TV_OKRAJ_Y + 0.5
 }
@@ -265,9 +266,10 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                                 "{meno}: „{}“ mimo bezpečnej plochy",
                                 m.co
                             );
+                            // H116: pod plagátom názov (2/3 popisu) a rok – najmenší rez obrazovky
                             assert!(
-                                m.velkost + 1e-3 >= st.popis.velkost,
-                                "{meno}: „{}“ menší ako popis",
+                                m.velkost + 1e-3 >= st.rok_karty().velkost,
+                                "{meno}: „{}“ menší ako rok karty",
                                 m.co
                             );
                         }
@@ -362,32 +364,36 @@ fn jeden_ramik_a_prekreslenie_len_zmien() {
     }
 }
 
-/// Celý názov zameranej karty vpravo v pase nadpisu radu (pod kompaktnou kartou býva skrátený); pri pohybe v rade
-/// sa prekreslí aj pás nadpisu.
+/// H116 (vlastník 8. 12.: „netreba ho tam písať, názov je na posteri“): názov zameranej karty nie je v pase
+/// nadpisu radu – je pod plagátom (stĺpec ako v knižnici, dva riadky, rok menším rezom); pri pohybe v rade sa pás
+/// nadpisu neprekreslí.
 #[test]
-fn cely_nazov_zameranej_karty_v_nadpise_radu() {
+fn nazov_zameranej_karty_len_pod_plagatom() {
     let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
     let mut d = s_obrazkami(StupnicaTv::REFERENCNA);
-    let vpravo = |d: &DomovS3| {
+    let st = StupnicaTv::REFERENCNA;
+    let merania = |d: &DomovS3| {
         merat_kontrast(true);
         let mut kr = d.kresli(&v, 1.0);
         merat_kontrast(false);
-        kr.merania
-            .take()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|m| !m.ikona && (m.x + m.w - (1920.0 - TV_OKRAJ_X)).abs() < 2.0)
-            .map(|m| m.co)
-            .collect::<Vec<_>>()
+        kr.merania.take().unwrap_or_default()
     };
-    let pred = vpravo(&d);
-    assert_eq!(pred.len(), 1, "jeden celý názov vpravo: {pred:?}");
+    let pred = merania(&d);
+    // v pase nadpisu (výška textu) len nadpisy radov – nič vpravo pri okraji
+    assert!(
+        !pred.iter().any(|m| !m.ikona && m.velkost == st.text.velkost && m.x > 1000.0),
+        "vpravo v pase nadpisu nič: {:?}",
+        pred.iter()
+            .filter(|m| m.x > 1000.0 && m.velkost == st.text.velkost)
+            .map(|m| &m.co)
+            .collect::<Vec<_>>()
+    );
+    // názvy pod plagátmi rezom názvu karty, roky menším
+    assert!(pred.iter().any(|m| m.velkost == st.nazov_karty().velkost));
+    assert!(pred.iter().any(|m| m.velkost == st.rok_karty().velkost), "rok či diel pod názvom menším rezom");
     let a = d.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
     let AkciaS3::Prekresli(o) = a else { panic!("{a:?}") };
-    assert!(o.x <= 0.0 && o.w >= 1920.0, "prekreslenie s pásom nadpisu: {o:?}");
-    let po = vpravo(&d);
-    assert_eq!(po.len(), 1, "{po:?}");
-    assert_ne!(pred, po, "iná karta – iný názov");
+    assert!(o.x > 0.0 && o.w < 1920.0, "prekreslenie len kariet, nie pásu nadpisu: {o:?}");
 }
 
 /// H57: obrázok banneru sa pripraví na rozmer v obrazových bodoch raz a potom sa len kopíruje – opakované kreslenie

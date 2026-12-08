@@ -198,6 +198,8 @@ pub struct PrehladDoplnkov {
     /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`PrehladDoplnkov::verzia_obrazu`])
     verzia: u64,
     stupnica: StupnicaTv,
+    /// H116: šírka vzorového názvu v reze názvu karty – najužší stĺpec karty (zmeraná raz pri vzniku)
+    sirka_vzoru: f32,
     katalogy: Vec<Riadok>,
     vysledky: Option<(String, Vec<Riadok>)>,
     zona: Zona,
@@ -296,6 +298,7 @@ impl PrehladDoplnkov {
             ziadane_plagaty: BTreeSet::new(),
             hladanie: None,
             lavy: TV_OKRAJ_X,
+            sirka_vzoru: crate::s3::kniznica::sirka_vzoru(&st),
             aktivny: true,
             tlacidla_hlavicky: true,
             casti: Vec::new(),
@@ -361,14 +364,27 @@ impl PrehladDoplnkov {
         TV_OKRAJ_Y + self.hlavicka_h() + self.stupnica.rozmer(28.0)
     }
 
-    /// Rozmery karty riadku (šírka, výška) a výška celého riadku s nadpisom a textami pod kartami.
+    /// Rozmery karty riadku (šírka, výška) a výška celého riadku s nadpisom a textami pod kartami (H116: dva
+    /// riadky názvu a rok).
     fn rozmery_riadku(&self, tvar: TvarKarty) -> (f32, f32, f32) {
         let st = &self.stupnica;
         let (w, h) = tvar.rozmery();
         let (w, h) = (st.rozmer(w), st.rozmer(h));
         let nadpis = rozstup_riadkov(st.text) + st.rozmer(8.0);
-        let pod = 28.0 + h * 0.03 + 1.35 * st.popis.velkost + rozstup_riadkov(st.popis) + 4.0;
+        let pod = prvky_tv::TextyKarty::vyska_pod_kartou(st.nazov_karty(), st.rok_karty(), h);
         (w, h, nadpis + h * 1.025 + 12.0 + pod + st.rozmer(12.0))
+    }
+
+    /// H116: šírka stĺpca karty – karta v jeho strede, názov (bežný v jednom riadku) v celej šírke; vypočíta sa
+    /// raz pri novej stupnici ([`Self::novy`]).
+    fn stlpec_riadku(&self, tvar: TvarKarty) -> f32 {
+        self.rozmery_riadku(tvar).0.max(self.sirka_vzoru)
+    }
+
+    /// H116: krok kariet v riadku a posun karty v jej stĺpci.
+    fn krok_riadku(&self, tvar: TvarKarty) -> (f32, f32) {
+        let sw = self.stlpec_riadku(tvar);
+        (sw + self.stupnica.rozmer(MEDZERA_KARIET), ((sw - self.rozmery_riadku(tvar).0) / 2.0).round())
     }
 
     /// Viditeľné riadky (index, horný okraj).
@@ -407,9 +423,8 @@ impl PrehladDoplnkov {
     }
 
     fn kariet_v_riadku(&self, tvar: TvarKarty) -> usize {
-        let (w, _, _) = self.rozmery_riadku(tvar);
-        let g = self.stupnica.rozmer(MEDZERA_KARIET);
-        (((W - TV_OKRAJ_X - self.lavy + g) / (w + g)).floor() as usize).max(1)
+        let (krok, _) = self.krok_riadku(tvar);
+        (((W - TV_OKRAJ_X - self.lavy + self.stupnica.rozmer(MEDZERA_KARIET)) / krok).floor() as usize).max(1)
     }
 
     fn posun(&mut self) {
@@ -874,13 +889,14 @@ impl PrehladDoplnkov {
         let (y, _) = self.y_riadku(ri)?;
         let rd = self.riadky().get(ri)?;
         let st = &self.stupnica;
-        let (w, h, rh) = self.rozmery_riadku(rd.r.tvar);
-        let g = st.rozmer(MEDZERA_KARIET);
+        let (_, h, rh) = self.rozmery_riadku(rd.r.tvar);
+        let (krok, _) = self.krok_riadku(rd.r.tvar);
+        let sw = self.stlpec_riadku(rd.r.tvar);
         let s = ki.checked_sub(rd.prvy)?;
-        let x = self.lavy + s as f32 * (w + g);
+        let x = self.lavy + s as f32 * krok;
         let ky = y + rozstup_riadkov(st.text) + st.rozmer(8.0) + h * 0.0125 + 12.0;
         let d = if zamerana { 56.0 } else { 4.0 };
-        Some(Obdlznik::novy(x - d, ky - d, w + 2.0 * d, (y + rh - ky) + 2.0 * d))
+        Some(Obdlznik::novy(x - d, ky - d, sw + 2.0 * d, (y + rh - ky) + 2.0 * d))
     }
 
     /// H57: časti poslednej oblasti `prekresli` – zmenené body ležia len v nich. Prázdne = celá oblasť. Platí do
@@ -1024,7 +1040,6 @@ impl PrehladDoplnkov {
                 y += rozstup_riadkov(st.text);
             }
         }
-        let g = r(MEDZERA_KARIET);
         let vys = self.vysledky.is_some();
         // okno žánrov stojí samo – riadky sa pod ním nekreslia
         // pod viditeľnými riadkami vykuká ďalší (naznak = true)
@@ -1046,26 +1061,8 @@ impl PrehladDoplnkov {
             if (!naznak || y + HORE * st.text.velkost <= H - TV_OKRAJ_Y) && dnu(pas) {
                 let nadpis = skrat(k, &nadpis, x1 - self.lavy, st.text);
                 k.text(&nadpis, self.lavy, y + HORE * st.text.velkost, st.text, t.text);
-                // celý názov a rok zameranej karty vpravo v pase nadpisu (pod kompaktnou kartou býva skrátený –
-                // rovnako ako na domove a v knižnici servera médií a v Živej TV)
-                if !naznak
-                    && self.aktivny
-                    && self.zona == Zona::Riadky
-                    && ri == self.riadok
-                    && let Stav::Polozky(p, _) = &rd.stav
-                    && let Some(karta) = p.get(rd.i)
-                {
-                    let txt = match karta.rok.as_deref() {
-                        Some(r) => format!("{} · {r}", karta.nazov),
-                        None => karta.nazov.clone(),
-                    };
-                    let od = self.lavy + k.sirka(&nadpis, st.text) + r(32.0);
-                    if x1 - od >= 4.0 * st.text.velkost {
-                        let txt = skrat(k, &txt, x1 - od, st.text);
-                        let tw = k.sirka(&txt, st.text);
-                        k.text(&txt, x1 - tw, y + HORE * st.text.velkost, st.text, t.text_druhy);
-                    }
-                }
+                // H116 (vlastník 8. 12.: „netreba ho tam písať, názov je na posteri“): názov zameranej karty už nie
+                // vpravo v pase nadpisu – celý je pod kartou (stĺpec širší ako karta, dva riadky)
             }
             let ky = y + rozstup_riadkov(st.text) + r(8.0) + h * 0.0125 + 12.0;
             // stav bez kariet: text v riadku; zameraný riadok má rámik okolo neho (vždy jedno zameranie)
@@ -1092,13 +1089,15 @@ impl PrehladDoplnkov {
                 Stav::Polozky(p, _) if p.is_empty() => {}
                 Stav::Polozky(p, _) => {
                     let n = self.kariet_v_riadku(rd.r.tvar);
+                    let (krok, posun) = self.krok_riadku(rd.r.tvar);
+                    let sw = self.stlpec_riadku(rd.r.tvar);
                     for (s, (ki, karta)) in p.iter().enumerate().skip(rd.prvy).take(n + 1).enumerate() {
-                        let x = self.lavy + s as f32 * (w + g);
+                        let sx = self.lavy + s as f32 * krok;
+                        let x = sx + posun;
                         let cela_karta = s < n;
-                        let nazov = skrat(k, &karta.nazov, w, st.popis);
                         let kp = KartaPlagatu {
                             obraz: self.plagaty.get(&(vys, ri, karta.id.clone())).map(|p| p.obrazok()),
-                            nazov: &nazov,
+                            nazov: &karta.nazov,
                             podnazov: karta.rok.as_deref(),
                             priebeh: None,
                             stitky: [None, None],
@@ -1113,11 +1112,21 @@ impl PrehladDoplnkov {
                             continue;
                         }
                         let d = if zam { 56.0 } else { 4.0 };
-                        if !dnu(Obdlznik::novy(x - d, ky - d, w + 2.0 * d, (y + rh - ky) + 2.0 * d)) {
+                        if !dnu(Obdlznik::novy(sx - d, ky - d, sw + 2.0 * d, (y + rh - ky) + 2.0 * d)) {
                             continue;
                         }
                         let bez_textu = !cela_karta || naznak;
-                        prvky_tv::karta_plagatu(k, t, &kp, x, ky, w, h, st.popis, zam, bez_textu);
+                        let texty = crate::s3::kniznica::texty_karty(st, sx, sw);
+                        prvky_tv::karta_plagatu_v_stlpci(
+                            k,
+                            t,
+                            &kp,
+                            (x, ky, w, h),
+                            st.popis,
+                            texty,
+                            zam,
+                            bez_textu,
+                        );
                     }
                 }
             }

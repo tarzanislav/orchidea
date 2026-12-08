@@ -11,7 +11,7 @@ use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
 use crate::s3::Plagat;
 use crate::s3::detail::skrat;
-use crate::s3::kniznica::{medzera, mriezka_plagatov};
+use crate::s3::kniznica::{MriezkaPlagatov, medzera, mriezka_plagatov, texty_karty};
 use crate::texty;
 use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
@@ -137,6 +137,8 @@ struct Rozlozenie {
     stlpcov: usize,
     karta_w: f32,
     karta_h: f32,
+    /// H116: šírka stĺpca (plagát v strede, názov v celej šírke)
+    stlpec_w: f32,
     rad_h: f32,
 }
 
@@ -153,7 +155,7 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     let mx = if dva_stlpce { x0 + sirka_kat + r(32.0) } else { x0 };
     // vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.)
     let mriezka = Obdlznik::novy(mx, hore, x1 - mx - r(prvky_tv::SIRKA_POSUVNIKA + 16.0), dole - hore);
-    let (stlpcov, karta_w, karta_h, rad_h) = mriezka_plagatov(st, mriezka);
+    let MriezkaPlagatov { stlpcov, karta_w, karta_h, stlpec_w, rad_h } = mriezka_plagatov(st, mriezka);
     Rozlozenie {
         dva_stlpce,
         zalozky_y,
@@ -164,6 +166,7 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
         stlpcov,
         karta_w,
         karta_h,
+        stlpec_w,
         rad_h,
     }
 }
@@ -403,15 +406,22 @@ impl KniznicaVod {
 
     fn karta(&self, i: usize) -> Obdlznik {
         let ro = &self.roz;
+        let s = self.stlpec(i);
+        Obdlznik::novy((s.x + (s.w - ro.karta_w) / 2.0).round(), s.y, ro.karta_w, ro.karta_h)
+    }
+
+    /// H116: stĺpec karty `i` (plagát v jeho strede, názov v celej šírke).
+    fn stlpec(&self, i: usize) -> Obdlznik {
+        let ro = &self.roz;
         let (rad, s) = (i / ro.stlpcov, i % ro.stlpcov);
         let g = medzera(&self.stupnica);
         let y = ro.mriezka.y + (rad as f32 - self.prvy_rad as f32) * ro.rad_h + ro.karta_h * 0.025 + 12.0;
-        Obdlznik::novy(ro.mriezka.x + s as f32 * (ro.karta_w + g), y, ro.karta_w, ro.karta_h)
+        Obdlznik::novy(ro.mriezka.x + s as f32 * (ro.stlpec_w + g), y, ro.stlpec_w, ro.karta_h)
     }
 
-    /// Kam karta `i` naozaj kreslí (s textami pod ňou): zameraná so zväčšením, rámikom a tieňom.
+    /// Kam karta `i` naozaj kreslí (s textami pod ňou v celom stĺpci): zameraná so zväčšením, rámikom a tieňom.
     fn kresba_karty(&self, i: usize, zamerana: bool) -> Obdlznik {
-        let o = self.karta(i);
+        let o = self.stlpec(i);
         let d = if zamerana { 56.0 } else { 4.0 };
         Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, self.roz.rad_h + 2.0 * d)
     }
@@ -981,18 +991,28 @@ impl KniznicaVod {
                 continue;
             }
             let p = &polozky[i];
-            let nazov = skrat(k, &p.meno, o.w, st.popis);
             let rok = p.rok.map(|r| r.to_string());
             let karta = KartaPlagatu {
                 obraz: self.plagaty.get(&(self.druh, p.id)).map(|p| p.obrazok()),
-                nazov: &nazov,
+                nazov: &p.meno,
                 podnazov: rok.as_deref(),
                 priebeh: None,
                 stitky: [None, None],
                 tlmena: false,
             };
             let zamerana = cely && self.zona == ZonaVod::Mriezka && i == self.polozka_i;
-            prvky_tv::karta_plagatu(k, t, &karta, o.x, o.y, o.w, o.h, st.popis, zamerana, !cely);
+            // H116: názov (najviac dva riadky) a rok v celej šírke stĺpca
+            let s = self.stlpec(i);
+            prvky_tv::karta_plagatu_v_stlpci(
+                k,
+                t,
+                &karta,
+                (o.x, o.y, o.w, o.h),
+                st.popis,
+                texty_karty(st, s.x, s.w),
+                zamerana,
+                !cely,
+            );
         }
         let w = st.rozmer(prvky_tv::SIRKA_POSUVNIKA);
         let vyska = (vidno as f32 * ro.rad_h).min(ro.mriezka.h);

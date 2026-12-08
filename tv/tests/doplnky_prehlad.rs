@@ -421,9 +421,10 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                                 m.w,
                                 m.h
                             );
+                            // H116: pod kartou názov (2/3 popisu) a rok – najmenší rez obrazovky
                             assert!(
-                                m.velkost + 1e-3 >= st.popis.velkost,
-                                "{meno}: „{}“ menší ako popis",
+                                m.velkost + 1e-3 >= st.rok_karty().velkost,
+                                "{meno}: „{}“ menší ako rok karty",
                                 m.co
                             );
                         }
@@ -498,10 +499,10 @@ fn s_lavym_menu() {
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
 
-/// Celý názov a rok zameranej karty vpravo v nadpise riadku (pod kompaktnou kartou býva skrátený) – rovnako ako
-/// na domove a v knižnici servera médií a v Živej TV.
+/// H116 (vlastník 8. 12.: „netreba ho tam písať, názov je na posteri“): názov zameranej karty nie je v nadpise
+/// riadku – je pod kartou v stĺpci širšom ako karta (bežný v jednom riadku, dlhý v dvoch so „…“), rok menším rezom.
 #[test]
-fn cely_nazov_zameranej_karty_v_nadpise_riadku() {
+fn nazov_zameranej_karty_len_pod_kartou() {
     let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
     let mut o = PrehladDoplnkov::novy(StupnicaTv::REFERENCNA, katalogy());
     odpovedz(&mut o);
@@ -511,9 +512,11 @@ fn cely_nazov_zameranej_karty_v_nadpise_riadku() {
         merat_kontrast(false);
         kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>()
     };
-    assert!(texty(&o).iter().any(|t| t == "Titul 0 · 2000"), "{:?}", texty(&o));
+    assert!(!texty(&o).iter().any(|t| t.contains(" · 2000")), "{:?}", texty(&o));
     k(&mut o, Kluc::Vpravo);
-    assert!(texty(&o).iter().any(|t| t == "Titul s veľmi dlhým názvom pod kartou"), "{:?}", texty(&o));
+    let t = texty(&o);
+    assert!(!t.iter().any(|t| t.contains("dlhým názvom pod kartou")), "{t:?}");
+    assert!(t.windows(2).any(|w| w[0] == "Titul s veľmi" && w[1].starts_with("dlhým")), "dva riadky: {t:?}");
 }
 
 /// Žiadosti A 7. 12. (H53): s ľavým menu (`nastav_tlacidla_hlavicky(false)`) hlavička bez Hľadať · Spravovať (sú
