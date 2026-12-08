@@ -5,6 +5,9 @@
 //!
 //! Vlastné väzby na user32, gdi32, comctl32 a comdlg32 (prvky okna Windows – platforma); hlavička je
 //! nakreslená vlastným písmom STONKA. Zápis beží vo vlastnom vlákne a do okna posiela priebeh.
+//!
+//! H97: okno je v troch jazykoch (čeština, slovenčina, angličtina) – texty sú v katalógu [`crate::texty`] (tu len
+//! kľúče `okno.…`), jazyk podľa Windows alebo podľa voľby v hlavičke (zapamätá sa v `%APPDATA%\ORCHIDEA`).
 
 #![allow(unsafe_code)]
 
@@ -13,6 +16,7 @@ use crate::formatuj::{Formatovanie, System};
 use crate::nastavenie_krabicky as nk;
 use crate::oddiely::Schema;
 use crate::platforma;
+use crate::texty::{self, Trojica as _};
 use crate::{Faza, Uloha, iso, sha256};
 use orchidea_pismo::{Pismo, Platno};
 use sklenik_karta::{Nastavenie, navrhni_meno};
@@ -286,7 +290,6 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetModuleHandleW(meno: *const u16) -> isize;
     fn GetDriveTypeW(koren: *const u16) -> u32;
-    fn GetUserDefaultUILanguage() -> u16;
     fn GetConsoleProcessList(zoznam: *mut u32, pocet: u32) -> u32;
     fn FreeConsole() -> i32;
 }
@@ -362,6 +365,7 @@ const EM_SETPASSWORDCHAR: u32 = 0xCC;
 const TCM_GETCURSEL: u32 = 0x130B;
 const TCM_SETCURSEL: u32 = 0x130C;
 const TCM_INSERTITEMW: u32 = 0x133E;
+const TCM_SETITEMW: u32 = 0x133D;
 const TCN_SELCHANGE: u32 = (-551i32) as u32;
 /// Bodka v poli hesla (ako Windows pri ES_PASSWORD).
 const BODKA_HESLA: usize = 0x25CF;
@@ -397,6 +401,8 @@ const ID_HYBRID: i32 = 130;
 
 /// H69: záložky „Zápis karty“ | „Nastavenie krabičky (Setup)“ pod hlavičkou.
 const ID_ZALOZKY: i32 = 140;
+/// H97: výber jazyka okna v hlavičke vpravo hore.
+const ID_JAZYK_OKNA: i32 = 141;
 // karta Setup (H69): nadpisy krokov 421–423, polia formulára 600 + i (meno) a 700 + i (hodnota)
 const ID_S_KARTA: i32 = 401;
 const ID_S_SIET: i32 = 402;
@@ -423,12 +429,8 @@ const VYSKA_ROZSIRENA: i32 = 650 + POSUN;
 const VYSKA_SETUP: i32 = VYSKA;
 const HLAVICKA: i32 = 92;
 
-/// Úlohy rozšíreného režimu.
-const ULOHY: [&str; 3] = [
-    "Napáliť ISO alebo obraz disku (Linux, Windows, iné systémy)",
-    "Formátovať kartu alebo USB disk (čisté formátovanie)",
-    "Skontrolovať kartu (falošná kapacita, chyby, rýchlosť)",
-];
+/// Úlohy rozšíreného režimu (kľúče textov).
+const ULOHY: [&str; 3] = ["okno.uloha.napal", "okno.uloha.format", "okno.uloha.kontrola"];
 const U_NAPAL: usize = 0;
 const U_FORMAT: usize = 1;
 const U_KONTROLA: usize = 2;
@@ -504,7 +506,7 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
 /// Všetky prvky okna vrátane karty Setup (na skrývanie).
 fn vsetky_prvky() -> Vec<i32> {
     let mut v = VSETKY.to_vec();
-    v.extend([ID_ZALOZKY, 421, 422, 423]);
+    v.extend([ID_ZALOZKY, ID_JAZYK_OKNA, 421, 422, 423]);
     v.extend(ID_S_KARTA..=ID_S_STAV);
     for i in 0..nk::POLIA.len() as i32 {
         v.extend([ID_S_MENO_POLA + i, ID_S_POLE + i]);
@@ -514,7 +516,7 @@ fn vsetky_prvky() -> Vec<i32> {
 
 /// Rozloženie okna: pás záložiek, potom záložka „Zápis karty“ (posunutá o [`POSUN`]) alebo karta Setup.
 fn rozlozenie_okna(s: &Stav) -> Vec<(i32, i32, i32, i32, i32)> {
-    let mut r = vec![(ID_ZALOZKY, 16, 96, 568, 30)];
+    let mut r = vec![(ID_ZALOZKY, 16, 96, 568, 30), (ID_JAZYK_OKNA, 460, 12, 124, 200)];
     if s.setup {
         r.extend(rozlozenie_setup(s));
     } else {
@@ -600,7 +602,23 @@ fn rozlozenie(rozsirene: bool, uloha: usize) -> Vec<(i32, i32, i32, i32, i32)> {
     r
 }
 
+/// Jazyk ORCHIDEA OS na karte (`jazyk=` v SKLENIK.TXT): meno v ňom samom a kód.
 const JAZYKY: [(&str, &str); 3] = [("Slovenčina", "sk"), ("Čeština", "cs"), ("English", "en")];
+
+/// H97: text okna v jazyku `j` (kľúč katalógu [`crate::texty`]).
+fn tx(j: nk::Jazyk, kluc: &str) -> &'static str {
+    texty::text(j, kluc)
+}
+
+/// H97: text okna s parametrami `{meno}`.
+fn txs(j: nk::Jazyk, kluc: &str, parametre: &[(&str, &str)]) -> String {
+    texty::text_s(j, kluc, parametre)
+}
+
+/// Index jazyka karty v [`JAZYKY`] podľa jazyka okna (predvolený jazyk ORCHIDEA OS na karte).
+fn jazyk_karty(j: nk::Jazyk) -> usize {
+    JAZYKY.iter().position(|(_, k)| *k == j.kod()).unwrap_or(0)
+}
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -648,7 +666,7 @@ struct Stav {
     sposob_siet: bool,
     /// H69: vybraná sekcia formulára
     sekcia: usize,
-    /// H69: jazyk textov karty Setup (jazyk Windows)
+    /// Jazyk okna (H69 karta Setup, H97 celé okno): uložená voľba alebo jazyk Windows
     jazyk: nk::Jazyk,
     /// H69: krabičky nájdené objavením
     krabicky: Vec<nk::Krabicka>,
@@ -660,6 +678,8 @@ struct Stav {
     meno_sluzby: Option<String>,
     /// H69: po zápise karty ešte toľkokrát skúsiť zapísať API-TOKENY.TXT (časovač, kým Windows kartu pripojí)
     tokeny_po_zapise: u8,
+    /// H97: jazyk ORCHIDEA OS na karte vybral používateľ – zmena jazyka okna ho neprepíše
+    jazyk_karty_zmeneny: bool,
 }
 
 /// H69: výsledok práce siete karty Setup (z vlákna do okna).
@@ -708,7 +728,8 @@ fn text(h: Hwnd) -> String {
 }
 
 fn sprava(hwnd: Hwnd, text: &str, typ: u32) -> i32 {
-    let (t, n) = (w(text), w("ORCHIDEA Zapisovač"));
+    let nazov = s_stavom(|s| tx(s.jazyk, "okno.nazov")).unwrap_or("ORCHIDEA Zapisovač");
+    let (t, n) = (w(text), w(nazov));
     // SAFETY: reťazce sú ukončené nulou; MessageBoxW je modálne okno (stav sa počas neho nepožičiava).
     unsafe { MessageBoxW(hwnd, t.as_ptr(), n.as_ptr(), typ) }
 }
@@ -747,28 +768,79 @@ fn najdi_obraz() -> Option<PathBuf> {
     najlepsi.map(|(_, p)| p)
 }
 
-fn popis_disku(d: &InfoDisku) -> String {
-    format!("{} – {} ({})", d.model.trim(), disk::velkost(d.velkost), d.zbernica.popis())
+fn popis_disku(j: nk::Jazyk, d: &InfoDisku) -> String {
+    format!("{} – {} ({})", d.model.trim(), disk::velkost(d.velkost), zbernica(j, d.zbernica))
+}
+
+/// H97: zbernica disku v jazyku okna (príkazový riadok ostáva po slovensky – `Zbernica::popis`).
+fn zbernica(j: nk::Jazyk, z: disk::Zbernica) -> String {
+    match z {
+        disk::Zbernica::Sd => tx(j, "okno.zbernica.sd").into(),
+        disk::Zbernica::Virtualna => tx(j, "okno.zbernica.virtualna").into(),
+        disk::Zbernica::Nvme => tx(j, "okno.zbernica.nvme").into(),
+        disk::Zbernica::Sata => tx(j, "okno.zbernica.sata").into(),
+        disk::Zbernica::Ina(k) => txs(j, "okno.zbernica.ina", &[("kod", &k.to_string())]),
+        z => z.popis(),
+    }
+}
+
+/// H97: súborový systém v ponuke formátovania v jazyku okna.
+fn system_v_ponuke(j: nk::Jazyk, s: System) -> &'static str {
+    match s {
+        System::Automaticky => tx(j, "okno.fs.automaticky"),
+        System::Udf => tx(j, "okno.fs.udf"),
+        System::F2fs => tx(j, "okno.fs.f2fs"),
+        System::Xfs => tx(j, "okno.fs.xfs"),
+        s => s.v_ponuke(),
+    }
+}
+
+/// H97: druh obrazu z rozboru v jazyku okna.
+fn druh_iso(j: nk::Jazyk, d: iso::Druh) -> &'static str {
+    tx(
+        j,
+        match d {
+            iso::Druh::ObrazDisku => "okno.druh.obraz_disku",
+            iso::Druh::HybridneIso => "okno.druh.hybridne_iso",
+            iso::Druh::WindowsIso => "okno.druh.windows_iso",
+            iso::Druh::IsoNaRozbalenie => "okno.druh.iso_na_rozbalenie",
+            iso::Druh::Nezname => "okno.druh.nezname",
+        },
+    )
+}
+
+/// H97: ako sa obraz zapíše (odporúčanie rozboru) v jazyku okna.
+fn odporucanie(j: nk::Jazyk, r: &iso::Rozbor) -> &'static str {
+    tx(
+        j,
+        match r.druh() {
+            iso::Druh::ObrazDisku => "okno.odporucanie.obraz_disku",
+            iso::Druh::HybridneIso => "okno.odporucanie.hybridne_iso",
+            iso::Druh::WindowsIso => "okno.odporucanie.windows_iso",
+            iso::Druh::IsoNaRozbalenie => "okno.odporucanie.iso_na_rozbalenie",
+            iso::Druh::Nezname => "okno.odporucanie.nezname",
+        },
+    )
 }
 
 fn nakresli_hlavicku(s: &mut Stav, sirka: i32) {
     let v = skaluj(HLAVICKA, s.dpi);
     let k = s.dpi as f32 / 96.0;
     let mut p = Platno::nove(sirka.max(1) as usize, v.max(1) as usize, 0x0F1C15);
-    p.text(&s.pismo, "ORCHIDEA Zapisovač", 24.0 * k, 52.0 * k, 30.0 * k, 3.8 * k, 0x6FD08C);
-    let podtitul = if s.setup {
-        s.jazyk.t([
-            "Nastavení krabičky – na kartu nebo přes domácí síť",
-            "Nastavenie krabičky – na kartu alebo cez domácu sieť",
-            "Box setup – on the card or over the home network",
-        ])
-    } else if s.rozsirene {
-        "Rozšírené: ISO, formátovanie a kontrola kariet"
-    } else {
-        "Karta ORCHIDEA OS – Raspberry Pi, Odroid, TV krabičky"
-    };
+    let j = s.jazyk;
+    p.text(&s.pismo, tx(j, "okno.nazov"), 24.0 * k, 52.0 * k, 30.0 * k, 3.8 * k, 0x6FD08C);
+    let podtitul = tx(
+        j,
+        if s.setup {
+            "okno.podtitul_setup"
+        } else if s.rozsirene {
+            "okno.podtitul_rozsirene"
+        } else {
+            "okno.podtitul"
+        },
+    );
     p.text(&s.pismo, podtitul, 24.0 * k, 79.0 * k, 12.0 * k, 1.5 * k, 0xE8F0EA);
-    let heslo = "Chladný systém";
+    let heslo = tx(j, "okno.heslo");
     let hw = s.pismo.sirka(heslo, 11.0 * k, 1.3 * k);
     p.text(&s.pismo, heslo, sirka as f32 - 24.0 * k - hw, 52.0 * k, 11.0 * k, 1.3 * k, 0x9DB3A5);
     s.hlavicka = Some(p);
@@ -838,7 +910,7 @@ fn nacitaj_disky(s: &mut Stav) {
     unsafe {
         SendMessageW(karta, CB_RESETCONTENT, 0, 0);
         for (i, d) in s.disky.iter().enumerate() {
-            let t = w(&popis_disku(d));
+            let t = w(&popis_disku(s.jazyk, d));
             SendMessageW(karta, CB_ADDSTRING, 0, t.as_ptr() as isize);
             SendMessageW(karta, CB_SETITEMDATA, i, d.cislo as isize);
         }
@@ -848,22 +920,22 @@ fn nacitaj_disky(s: &mut Stav) {
         }
     }
     if !s.pracuje {
-        let stav = prvok(s.hwnd, ID_STAV);
+        let (stav, j) = (prvok(s.hwnd, ID_STAV), s.jazyk);
         if s.disky.is_empty() {
             FARBA_STAVU.store(0x0050_6070, Ordering::Relaxed);
-            nastav_text(stav, "Vložte SD kartu alebo USB disk – zoznam sa obnoví sám.");
+            nastav_text(stav, tx(j, "okno.stav.vlozte_kartu"));
         } else if s.rozsirene && s.uloha == U_NAPAL && s.iso.is_none() {
             FARBA_STAVU.store(0x0050_6070, Ordering::Relaxed);
-            nastav_text(stav, "Vyberte ISO alebo obraz disku (alebo ho sem pretiahnite myšou).");
+            nastav_text(stav, tx(j, "okno.stav.vyberte_iso"));
         } else if s.rozsirene {
             FARBA_STAVU.store(0x0030_3030, Ordering::Relaxed);
-            nastav_text(stav, "Pripravené. Skontrolujte disk a možnosti.");
+            nastav_text(stav, tx(j, "okno.stav.pripravene_rozsirene"));
         } else if s.obraz.is_none() {
             FARBA_STAVU.store(0x0050_6070, Ordering::Relaxed);
-            nastav_text(stav, "Vyberte obraz ORCHIDEA OS (súbor .img alebo stiahnutý .zip).");
+            nastav_text(stav, tx(j, "okno.stav.vyberte_obraz"));
         } else {
             FARBA_STAVU.store(0x0030_3030, Ordering::Relaxed);
-            nastav_text(stav, "Pripravené. Skontrolujte kartu a stlačte Zapísať.");
+            nastav_text(stav, tx(j, "okno.stav.pripravene"));
         }
     }
 }
@@ -879,10 +951,8 @@ fn vybrany_disk(s: &Stav) -> Option<InfoDisku> {
 
 fn nastav_obraz(s: &mut Stav, p: Option<PathBuf>) {
     s.obraz = p;
-    let t = s
-        .obraz
-        .as_ref()
-        .map_or("(žiadny obraz – stlačte Vybrať…)".to_string(), |p| p.display().to_string());
+    let t =
+        s.obraz.as_ref().map_or(tx(s.jazyk, "okno.ziadny_obraz").to_string(), |p| p.display().to_string());
     nastav_text(prvok(s.hwnd, ID_OBRAZ), &t);
 }
 
@@ -945,16 +1015,19 @@ fn zamkni(s: &Stav, pracuje: bool) {
         // SAFETY: naše prvky.
         unsafe { EnableWindow(prvok(s.hwnd, id), (!pracuje) as i32) };
     }
-    nastav_text(prvok(s.hwnd, ID_ZAPIS), if pracuje { "Zrušiť" } else { text_tlacidla(s) });
+    nastav_text(prvok(s.hwnd, ID_ZAPIS), if pracuje { tx(s.jazyk, "okno.zrusit") } else { text_tlacidla(s) });
 }
 
 fn text_tlacidla(s: &Stav) -> &'static str {
-    match (s.rozsirene, s.uloha) {
-        (false, _) => "Zapísať",
-        (true, U_NAPAL) => "Napáliť",
-        (true, U_FORMAT) => "Formátovať",
-        _ => "Skontrolovať",
-    }
+    tx(
+        s.jazyk,
+        match (s.rozsirene, s.uloha) {
+            (false, _) => "okno.zapisat",
+            (true, U_NAPAL) => "okno.tlacidlo.napal",
+            (true, U_FORMAT) => "okno.tlacidlo.format",
+            _ => "okno.tlacidlo.kontrola",
+        },
+    )
 }
 
 fn vyber_combo(s: &Stav, id: i32) -> usize {
@@ -969,27 +1042,17 @@ fn zaskrtnute(s: &Stav, id: i32) -> bool {
 
 /// Texty prvkov podľa úlohy rozšíreného režimu.
 fn obnov_texty(s: &mut Stav) {
-    let h = s.hwnd;
+    let (h, j) = (s.hwnd, s.jazyk);
     let (nadpis2, rozbor) = match s.uloha {
-        U_NAPAL => ("2   Obraz (ISO, .img, .zip)", popis_rozboru(s)),
-        U_FORMAT => (
-            "2   Čo sa stane",
-            "Vymaže všetko vrátane starých tabuliek a stôp po ISO a vytvorí jeden oddiel zarovnaný podľa \
-             pamäte flash (ako SD Formatter). Automaticky: do 32 GB FAT32, väčšie exFAT."
-                .to_string(),
-        ),
-        _ => (
-            "2   Čo sa stane",
-            "Zapíše jedinečné bloky po celej kapacite a prečíta ich späť – odhalí falošnú kapacitu a chybné \
-             miesta a zmeria zápis a čítanie. Potom disk naformátuje (falošný len na skutočnú kapacitu)."
-                .to_string(),
-        ),
+        U_NAPAL => (tx(j, "okno.krok.obraz_iso"), popis_rozboru(s)),
+        U_FORMAT => (tx(j, "okno.krok.co_sa_stane"), tx(j, "okno.popis.format").to_string()),
+        _ => (tx(j, "okno.krok.co_sa_stane"), tx(j, "okno.popis.kontrola").to_string()),
     };
     nastav_text(prvok(h, 302), nadpis2);
     nastav_text(prvok(h, ID_ROZBOR), &rozbor);
     let (l1, l2, l3) = match s.uloha {
-        U_NAPAL => ("Tabuľka", "", "SHA-256"),
-        U_FORMAT => ("Systém", "Tabuľka", "Menovka"),
+        U_NAPAL => (tx(j, "okno.tabulka"), "", "SHA-256"),
+        U_FORMAT => (tx(j, "okno.system"), tx(j, "okno.tabulka"), tx(j, "okno.menovka")),
         _ => ("", "", ""),
     };
     nastav_text(prvok(h, 311), l1);
@@ -997,35 +1060,29 @@ fn obnov_texty(s: &mut Stav) {
     nastav_text(prvok(h, 313), l3);
     nastav_text(
         prvok(h, ID_UPLNE),
-        if s.uloha == U_KONTROLA {
-            "Úplná kontrola celého povrchu (dlho – celý disk sa zapíše a prečíta)"
+        tx(j, if s.uloha == U_KONTROLA { "okno.uplna_kontrola" } else { "okno.uplne_vymazanie" }),
+    );
+    nastav_text(prvok(h, ID_ZAPIS), if s.pracuje { tx(j, "okno.zrusit") } else { text_tlacidla(s) });
+    let nazov = tx(
+        j,
+        if s.setup {
+            "okno.titulok_setup"
+        } else if s.rozsirene {
+            "okno.titulok_rozsirene"
         } else {
-            "Úplné vymazanie (pomalé)"
+            "okno.titulok"
         },
     );
-    nastav_text(prvok(h, ID_ZAPIS), text_tlacidla(s));
-    let nazov = if s.setup {
-        s.jazyk.t([
-            "ORCHIDEA Zapisovač – nastavení krabičky (Setup)",
-            "ORCHIDEA Zapisovač – nastavenie krabičky (Setup)",
-            "ORCHIDEA Writer – box setup",
-        ])
-    } else if s.rozsirene {
-        "ORCHIDEA Zapisovač – rozšírené: ISO, formátovanie, kontrola"
-    } else {
-        "ORCHIDEA Zapisovač – karta ORCHIDEA OS"
-    };
     nastav_text(h, nazov);
 }
 
 fn popis_rozboru(s: &Stav) -> String {
+    let j = s.jazyk;
     let Some(r) = &s.rozbor else {
         if s.iso.is_some() {
-            return "Obraz v súbore ZIP – pred zápisom sa rozbalí a rozoberie.".into();
+            return tx(j, "okno.rozbor.zip").into();
         }
-        return "Linux (Ubuntu, Debian, Fedora …) aj Windows. Hybridné ISO sa zapíše bit po bite, ostatné sa \
-                rozbalia na FAT32 a štartujú cez UEFI. Súbor môžete pretiahnuť myšou."
-            .into();
+        return tx(j, "okno.rozbor.uvod").into();
     };
     let mut st = Vec::new();
     if r.bios() || r.mbr_kod && r.hybridne() {
@@ -1036,7 +1093,7 @@ fn popis_rozboru(s: &Stav) -> String {
     }
     let mut t = format!(
         "{} · {} · {}",
-        r.druh().popis(),
+        druh_iso(j, r.druh()),
         r.system.clone().unwrap_or_else(|| if r.menovka.is_empty() {
             "–".into()
         } else {
@@ -1045,14 +1102,14 @@ fn popis_rozboru(s: &Stav) -> String {
         disk::velkost(r.velkost)
     );
     if !st.is_empty() {
-        t += &format!(" · štart {}", st.join(" + "));
+        t += &format!(" · {}", txs(j, "okno.rozbor.start", &[("start", &st.join(" + "))]));
     }
-    t += &format!("\n→ {}", r.odporucanie());
+    t += &format!("\n→ {}", odporucanie(j, r));
     if !r.nad_4gb().is_empty() {
-        t += " – súbory nad 4 GB pôjdu na druhý oddiel exFAT";
+        t += &format!(" – {}", tx(j, "okno.rozbor.nad_4gb"));
     }
     if matches!(r.druh(), iso::Druh::WindowsIso | iso::Druh::IsoNaRozbalenie) && !r.efi() {
-        t += "\n⚠ ISO nemá štart cez UEFI – z USB sa nespustí.";
+        t += &format!("\n{}", tx(j, "okno.rozbor.bez_uefi"));
     }
     t
 }
@@ -1069,18 +1126,155 @@ fn nastav_iso(s: &mut Stav, p: Option<PathBuf>) {
         r
     });
     s.iso = p;
-    let t = s
-        .iso
-        .as_ref()
-        .map_or("(žiadny obraz – stlačte Vybrať…)".to_string(), |p| p.display().to_string());
+    let t = s.iso.as_ref().map_or(tx(s.jazyk, "okno.ziadny_obraz").to_string(), |p| p.display().to_string());
     nastav_text(prvok(s.hwnd, ID_ISO), &t);
     obnov_texty(s);
+}
+
+/// H97: znova naplní zoznam (combo) textami; výber ostane na rovnakom mieste (prázdny zoznam = prvá položka).
+fn napln_zoznam(hwnd: Hwnd, id: i32, polozky: &[&str], vyber: Option<usize>) {
+    let z = prvok(hwnd, id);
+    // SAFETY: náš prvok; reťazce žijú počas volania (zoznam si ich skopíruje).
+    unsafe {
+        let predtym = SendMessageW(z, CB_GETCURSEL, 0, 0).max(0) as usize;
+        SendMessageW(z, CB_RESETCONTENT, 0, 0);
+        for p in polozky {
+            let t = w(p);
+            SendMessageW(z, CB_ADDSTRING, 0, t.as_ptr() as isize);
+        }
+        SendMessageW(z, CB_SETCURSEL, vyber.unwrap_or(predtym).min(polozky.len().saturating_sub(1)), 0);
+    }
+}
+
+/// H97: texty prvkov, ktoré závisia len od jazyka okna (nápisy, tlačidlá, nápovedy, zoznamy, záložky). Texty
+/// podľa režimu a stavu nastaví `obnov_texty`, `obnov_setup` a `nacitaj_disky`.
+fn nastav_texty_jazyka(s: &mut Stav) {
+    let (h, j) = (s.hwnd, s.jazyk);
+    for (id, kluc) in [
+        (201, "okno.krok.obraz"),
+        (202, "okno.krok.karta"),
+        (203, "okno.krok.nastavenie"),
+        (211, "okno.meno"),
+        (212, "okno.wifi"),
+        (213, "okno.heslo_wifi"),
+        (214, "okno.jazyk"),
+        (ID_VYBER, "okno.vybrat"),
+        (ID_OBNOV, "okno.obnovit"),
+        (ID_ZBERAC, "okno.zberac"),
+        (ID_HYBRID, "okno.hybrid"),
+        (ID_PATA, "okno.pata"),
+        (301, "okno.krok.uloha"),
+        (303, "okno.krok.disk"),
+        (304, "okno.krok.moznosti"),
+        (ID_ISO_VYBER, "okno.vybrat"),
+    ] {
+        nastav_text(prvok(h, id), tx(j, kluc));
+    }
+    nastav_text(prvok(h, 302), tx(j, "okno.krok.obraz_rozsireny"));
+    nastav_text(
+        prvok(h, ID_ROZSIRENE),
+        tx(j, if s.rozsirene { "okno.jednoduche" } else { "okno.rozsirene" }),
+    );
+    for (id, kluc) in [
+        (ID_MENO, "okno.napoveda.meno"),
+        (ID_WIFI, "okno.napoveda.wifi"),
+        (ID_HESLO, "okno.napoveda.heslo"),
+        (ID_MENOVKA, "okno.napoveda.menovka"),
+        (ID_SUCET, "okno.napoveda.sucet"),
+    ] {
+        let n = w(tx(j, kluc));
+        // SAFETY: náš prvok; prvok si text nápovedy skopíruje.
+        unsafe { SendMessageW(prvok(h, id), EM_SETCUEBANNER, 0, n.as_ptr() as isize) };
+    }
+    let ulohy: Vec<&str> = ULOHY.iter().map(|k| tx(j, k)).collect();
+    napln_zoznam(h, ID_ULOHA, &ulohy, Some(s.uloha));
+    let systemy: Vec<&str> = crate::formatuj::PONUKA.iter().map(|&x| system_v_ponuke(j, x)).collect();
+    napln_zoznam(h, ID_SYSTEM, &systemy, None);
+    napln_zoznam(h, ID_SCHEMA, &[tx(j, "okno.schema.mbr"), tx(j, "okno.schema.gpt")], None);
+    // záložky
+    for (i, kluc) in ["okno.zalozka.zapis", "okno.zalozka.setup"].into_iter().enumerate() {
+        let mut t = w(tx(j, kluc));
+        let polozka = TcItemW {
+            maska: 1,
+            stav: 0,
+            maska_stavu: 0,
+            text: t.as_mut_ptr(),
+            max_text: 0,
+            obrazok: -1,
+            param: 0,
+        };
+        // SAFETY: náš prvok; položka a text žijú počas volania.
+        unsafe { SendMessageW(prvok(h, ID_ZALOZKY), TCM_SETITEMW, i, &polozka as *const TcItemW as isize) };
+    }
+    // karta Setup (H69 – texty z trojíc cs, sk, en)
+    for (id, t) in [
+        (421, j.t(["1   Způsob", "1   Spôsob", "1   Method"])),
+        (423, j.t(["3   Co nastavit", "3   Čo nastaviť", "3   What to set"])),
+        (
+            ID_S_KARTA,
+            j.t([
+                "Na kartu při zápisu – krabička si nastavení převezme při prvním startu",
+                "Na kartu pri zápise – krabička si nastavenia prevezme pri prvom štarte",
+                "On the card when writing – the box takes the settings over at first start",
+            ]),
+        ),
+        (
+            ID_S_SIET,
+            j.t([
+                "Přes síť do zapnuté krabičky – s kódem z televizoru",
+                "Cez sieť do zapnutej krabičky – s kódom z televízora",
+                "Over the network to a running box – with the code from the TV",
+            ]),
+        ),
+        (ID_S_HLADAJ, j.t(["Hledat", "Hľadať", "Search"])),
+        (ID_S_NACITAJ, j.t(["Načíst z krabičky", "Načítať z krabičky", "Load from the box"])),
+        (ID_S_UKAZ, j.t(["Ukázat hesla", "Ukázať heslá", "Show secrets"])),
+    ] {
+        nastav_text(prvok(h, id), t);
+    }
+    let n = w(j.t(["kód z TV", "kód z TV", "code from TV"]));
+    // SAFETY: náš prvok; prvok si text nápovedy skopíruje.
+    unsafe { SendMessageW(prvok(h, ID_S_KOD), EM_SETCUEBANNER, 1, n.as_ptr() as isize) };
+    let sekcie: Vec<&str> = nk::SEKCIE.iter().map(|x| j.t(x.nazov)).collect();
+    napln_zoznam(h, ID_S_SEKCIA, &sekcie, Some(s.sekcia));
+}
+
+/// H97: prepne jazyk okna (výber v hlavičke) – všetky texty hneď; voľbu uloží (`uloz`), jazyk ORCHIDEA OS na
+/// karte zmení s ním, ak ho používateľ nevybral sám.
+fn zmen_jazyk(s: &mut Stav, j: nk::Jazyk, uloz: bool) {
+    if s.jazyk == j {
+        return;
+    }
+    s.jazyk = j;
+    if uloz && let Some(c) = texty::cesta_volby() {
+        // nepodarené uloženie nevadí – okno ostane v zvolenom jazyku do zatvorenia
+        let _ = texty::uloz_jazyk(&c, j);
+    }
+    if !s.jazyk_karty_zmeneny {
+        // SAFETY: náš prvok.
+        unsafe { SendMessageW(prvok(s.hwnd, ID_JAZYK), CB_SETCURSEL, jazyk_karty(j), 0) };
+    }
+    nastav_texty_jazyka(s);
+    let obraz = s.obraz.clone();
+    nastav_obraz(s, obraz);
+    let t = s.iso.as_ref().map_or(tx(j, "okno.ziadny_obraz").to_string(), |p| p.display().to_string());
+    nastav_text(prvok(s.hwnd, ID_ISO), &t);
+    obnov_texty(s);
+    obnov_setup(s);
+    stav_setup(s.hwnd, "", FARBA_BEZNA);
+    rozloz(s);
+    if !s.pracuje {
+        nacitaj_disky(s);
+    }
 }
 
 /// Prepne jednoduchý ↔ rozšírený režim (zmení aj výšku okna).
 fn prepni_rezim(s: &mut Stav, rozsirene: bool) {
     s.rozsirene = rozsirene;
-    nastav_text(prvok(s.hwnd, ID_ROZSIRENE), if rozsirene { "◂ Jednoduché" } else { "Rozšírené…" });
+    nastav_text(
+        prvok(s.hwnd, ID_ROZSIRENE),
+        tx(s.jazyk, if rozsirene { "okno.jednoduche" } else { "okno.rozsirene" }),
+    );
     nastav_vysku(s);
     obnov_texty(s);
     rozloz(s);
@@ -1137,8 +1331,9 @@ struct Priprava {
 }
 
 fn priprav(s: &Stav) -> Result<Priprava, String> {
-    let obraz = s.obraz.clone().ok_or("Najprv vyberte obraz ORCHIDEA OS (tlačidlo Vybrať…).")?;
-    let disk = vybrany_disk(s).ok_or("Vložte SD kartu alebo USB disk a vyberte ho v zozname.")?;
+    let j = s.jazyk;
+    let obraz = s.obraz.clone().ok_or(tx(j, "okno.chyba.najprv_obraz"))?;
+    let disk = vybrany_disk(s).ok_or(tx(j, "okno.chyba.vlozte_disk"))?;
     let meno_text = text(prvok(s.hwnd, ID_MENO));
     let meno = navrhni_meno(&meno_text);
     let mut wifi = text(prvok(s.hwnd, ID_WIFI)).trim().to_string();
@@ -1152,12 +1347,12 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
         heslo = setup.hodnota("wifi_heslo").unwrap_or("").to_string();
     }
     // H69: API tokeny z karty Setup – tvar sa overí pred zápisom (zapíšu sa po ňom do API-TOKENY.TXT)
-    nk::text_tokenov(&setup).map_err(|e| format!("Nastavenie krabičky (Setup): {e}."))?;
+    nk::text_tokenov(&setup).map_err(|e| txs(j, "okno.chyba.setup", &[("chyba", &texty::preloz(j, e))]))?;
     // H79: Wi-Fi ide do SKLENIK.TXT (vyššie), do API-TOKENY.TXT ostatné polia
     let tokeny = nk::popis_karty(s.jazyk, &nk::bez_wifi(&setup));
     // SAFETY: náš prvok.
-    let j = unsafe { SendMessageW(prvok(s.hwnd, ID_JAZYK), CB_GETCURSEL, 0, 0) }.clamp(0, 2) as usize;
-    let mut arg = vec![format!("jazyk={}", JAZYKY[j].1)];
+    let jk = unsafe { SendMessageW(prvok(s.hwnd, ID_JAZYK), CB_GETCURSEL, 0, 0) }.clamp(0, 2) as usize;
+    let mut arg = vec![format!("jazyk={}", JAZYKY[jk].1)];
     if !meno.is_empty() {
         arg.push(format!("meno={meno}"));
     }
@@ -1172,34 +1367,31 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
     if server {
         arg.push("rola=zberac".into());
     }
-    let nastavenie =
-        Nastavenie::z_argumentov(arg.iter().map(String::as_str)).map_err(|e| format!("Nastavenie: {e}"))?;
+    let nastavenie = Nastavenie::z_argumentov(arg.iter().map(String::as_str))
+        .map_err(|e| txs(j, "okno.chyba.nastavenie", &[("chyba", &e)]))?;
+    // H97: potvrdenie – ktorý disk a že sa zmaže všetko (vo všetkých jazykoch)
+    let nazov_disku = popis_disku(j, &disk);
     let mut zhrnutie = format!(
-        "Na kartu „{}“ sa zapíše ORCHIDEA OS.\nVšetko, čo je teraz na karte, sa zmaže.\n\nMeno zariadenia: {}",
-        popis_disku(&disk),
-        if meno.is_empty() { "–" } else { &meno }
+        "{}\n{}\n\n{}",
+        txs(j, "okno.potvrd.zapis", &[("disk", &nazov_disku)]),
+        txs(j, "okno.potvrd.zmaze_kartu", &[("disk", &nazov_disku)]),
+        txs(j, "okno.potvrd.meno", &[("meno", if meno.is_empty() { "–" } else { &meno })])
     );
     if !meno.is_empty() && meno != meno_text.trim() {
-        zhrnutie += &format!("  (upravené z „{}“)", meno_text.trim());
+        zhrnutie += &format!("  {}", txs(j, "okno.potvrd.upravene", &[("povodne", meno_text.trim())]));
     }
     zhrnutie += &format!(
-        "\nWi-Fi: {}\nJazyk: {}{}{}\n\nPokračovať?",
-        if wifi.is_empty() { "–" } else { &wifi },
-        JAZYKY[j].0,
-        if server {
-            "\nRola: server zberača meraní (zariadenie nemeria, zbiera merania krabičiek)"
-        } else {
-            ""
-        },
-        if tokeny.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "\nNastavenie krabičky (Setup): {} – po zápise do súboru API-TOKENY.TXT",
-                tokeny.join(", ")
-            )
-        }
+        "\n{}\n{}",
+        txs(j, "okno.potvrd.wifi", &[("wifi", if wifi.is_empty() { "–" } else { &wifi })]),
+        txs(j, "okno.potvrd.jazyk", &[("jazyk", JAZYKY[jk].0)])
     );
+    if server {
+        zhrnutie += &format!("\n{}", tx(j, "okno.potvrd.rola"));
+    }
+    if !tokeny.is_empty() {
+        zhrnutie += &format!("\n{}", txs(j, "okno.potvrd.setup", &[("polia", &tokeny.join(", "))]));
+    }
+    zhrnutie += &format!("\n\n{}", tx(j, "okno.potvrd.pokracovat"));
     Ok(Priprava { obraz: obraz.display().to_string(), disk, nastavenie, zhrnutie })
 }
 
@@ -1208,21 +1400,24 @@ fn cas(sekundy: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-fn text_fazy(f: Faza) -> &'static str {
-    match f {
-        Faza::Rozbalenie => "Pripravujem obraz…",
-        Faza::Zapis | Faza::Citanie => "Zapisujem…",
-        Faza::Overenie => "Overujem…",
-        Faza::Sucet => "Kontrolný súčet SHA-256…",
-        Faza::Mazanie => "Mažem disk…",
-        Faza::Formatovanie => "Formátujem…",
-        Faza::SkuskaZapis => "Skúšobný zápis…",
-        Faza::SkuskaCitanie => "Kontrola čítaním…",
-        Faza::Kopirovanie => "Kopírujem hybridný obraz na druhý oddiel…",
-    }
+fn text_fazy(j: nk::Jazyk, f: Faza) -> &'static str {
+    tx(
+        j,
+        match f {
+            Faza::Rozbalenie => "okno.faza.rozbalenie",
+            Faza::Zapis | Faza::Citanie => "okno.faza.zapis",
+            Faza::Overenie => "okno.faza.overenie",
+            Faza::Sucet => "okno.faza.sucet",
+            Faza::Mazanie => "okno.faza.mazanie",
+            Faza::Formatovanie => "okno.faza.formatovanie",
+            Faza::SkuskaZapis => "okno.faza.skuska_zapis",
+            Faza::SkuskaCitanie => "okno.faza.skuska_citanie",
+            Faza::Kopirovanie => "okno.faza.kopirovanie",
+        },
+    )
 }
 
-fn spusti_pracu(hwnd: Hwnd, praca: Praca, dovol_virtualny: bool, zrus: Arc<AtomicBool>) {
+fn spusti_pracu(hwnd: Hwnd, praca: Praca, dovol_virtualny: bool, zrus: Arc<AtomicBool>, j: nk::Jazyk) {
     zrus.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let ocakavany = match &praca {
@@ -1252,13 +1447,16 @@ fn spusti_pracu(hwnd: Hwnd, praca: Praca, dovol_virtualny: bool, zrus: Arc<Atomi
             let rychlost = hotovo as f64 / 1e6 / t;
             let zostava = if podiel > 0.01 { t * (1.0 - podiel) / podiel } else { 0.0 };
             let text = match f {
-                Faza::Rozbalenie => "Pripravujem obraz (rozbaľujem ZIP)…".to_string(),
-                _ => format!(
-                    "{} {:.0} %  ·  {:.0} MB/s  ·  zostáva {}",
-                    text_fazy(f),
-                    podiel * 100.0,
-                    rychlost,
-                    cas(zostava)
+                Faza::Rozbalenie => tx(j, "okno.faza.rozbalenie_zip").to_string(),
+                _ => txs(
+                    j,
+                    "okno.priebeh",
+                    &[
+                        ("faza", text_fazy(j, f)),
+                        ("percent", &format!("{:.0}", podiel * 100.0)),
+                        ("rychlost", &format!("{rychlost:.0}")),
+                        ("zostava", &cas(zostava)),
+                    ],
                 ),
             };
             if let Ok(mut g) = TEXT_PRIEBEHU.lock() {
@@ -1312,28 +1510,39 @@ fn spusti_pracu(hwnd: Hwnd, praca: Praca, dovol_virtualny: bool, zrus: Arc<Atomi
 
 /// Pripraví prácu rozšíreného režimu z okna (alebo chybu pre používateľa) a text potvrdenia.
 fn priprav_rozsirenu(s: &Stav) -> Result<(Praca, String), String> {
-    let disk = vybrany_disk(s).ok_or("Vložte SD kartu alebo USB disk a vyberte ho v zozname.")?;
+    let j = s.jazyk;
+    let disk = vybrany_disk(s).ok_or(tx(j, "okno.chyba.vlozte_disk"))?;
     let schema = if vyber_combo(s, ID_SCHEMA) == 1 { Schema::Gpt } else { Schema::Mbr };
-    let nazov_disku = popis_disku(&disk);
+    let nazov_disku = popis_disku(j, &disk);
+    // H97: varovanie – ktorý disk a že sa zmaže všetko; na konci otázka
+    let zmaze = txs(j, "okno.potvrd.zmaze_disk", &[("disk", &nazov_disku)]);
+    let pokracovat = tx(j, "okno.potvrd.pokracovat");
     match s.uloha {
         U_NAPAL => {
-            let iso = s.iso.clone().ok_or("Najprv vyberte ISO alebo obraz disku (tlačidlo Vybrať…).")?;
+            let iso = s.iso.clone().ok_or(tx(j, "okno.chyba.najprv_iso"))?;
             let text_suctu = text(prvok(s.hwnd, ID_SUCET));
             let sucet = if text_suctu.trim().is_empty() {
                 None
             } else {
-                Some(sha256::najdi_sucet(&text_suctu).ok_or(
-                    "Kontrolný súčet SHA-256 má 64 znakov 0–9 a a–f (skopírujte ho zo stránky distribúcie).",
-                )?)
+                Some(sha256::najdi_sucet(&text_suctu).ok_or(tx(j, "okno.chyba.sucet"))?)
             };
-            let co = s.rozbor.as_ref().map_or("obraz v ZIP".to_string(), |r| {
-                format!("{} – {}", r.druh().popis(), r.system.clone().unwrap_or_else(|| r.menovka.clone()))
+            let co = s.rozbor.as_ref().map_or(tx(j, "okno.potvrd.obraz_v_zip").to_string(), |r| {
+                format!(
+                    "{} – {}",
+                    druh_iso(j, r.druh()),
+                    r.system.clone().unwrap_or_else(|| r.menovka.clone())
+                )
             });
-            let ako = s.rozbor.as_ref().map_or("rozbalí sa a zapíše", |r| r.odporucanie());
+            let ako = s.rozbor.as_ref().map_or(tx(j, "okno.potvrd.rozbali_sa"), |r| odporucanie(j, r));
             let meno = iso.file_name().map_or(String::new(), |m| m.to_string_lossy().into_owned());
             let zhrnutie = format!(
-                "Na disk „{nazov_disku}“ sa napáli:\n{meno}\n{co}\n→ {ako}{}\n\nVšetko, čo je teraz na disku, sa zmaže.\n\nPokračovať?",
-                if sucet.is_some() { "\n(najprv sa overí kontrolný súčet SHA-256)" } else { "" }
+                "{}\n{meno}\n{co}\n→ {ako}{}\n\n{zmaze}\n\n{pokracovat}",
+                txs(j, "okno.potvrd.napal", &[("disk", &nazov_disku)]),
+                if sucet.is_some() {
+                    format!("\n{}", tx(j, "okno.potvrd.najprv_sucet"))
+                } else {
+                    String::new()
+                }
             );
             Ok((Praca::Napal { iso: iso.display().to_string(), disk, schema, sucet }, zhrnutie))
         }
@@ -1350,28 +1559,28 @@ fn priprav_rozsirenu(s: &Stav) -> Result<(Praca, String), String> {
                 uplne: zaskrtnute(s, ID_UPLNE),
             };
             let zhrnutie = format!(
-                "Disk „{nazov_disku}“ sa naformátuje:\n{}, tabuľka {}{}{}\n\nVšetko, čo je teraz na disku, sa zmaže.\n\nPokračovať?",
-                system.pre(disk.velkost).nazov(),
-                schema.nazov(),
-                if f.menovka.is_empty() { String::new() } else { format!(", menovka „{}“", f.menovka) },
-                if f.uplne {
-                    "\nÚplné vymazanie: celý disk sa prepíše nulami (potrvá dlhšie)."
+                "{}\n{}{}{}\n\n{zmaze}\n\n{pokracovat}",
+                txs(j, "okno.potvrd.format", &[("disk", &nazov_disku)]),
+                txs(
+                    j,
+                    "okno.potvrd.tabulka",
+                    &[("system", system.pre(disk.velkost).nazov()), ("schema", schema.nazov())]
+                ),
+                if f.menovka.is_empty() {
+                    String::new()
                 } else {
-                    ""
-                }
+                    format!(", {}", txs(j, "okno.potvrd.menovka", &[("menovka", &f.menovka)]))
+                },
+                if f.uplne { format!("\n{}", tx(j, "okno.potvrd.uplne")) } else { String::new() }
             );
             Ok((Praca::Formatuj { disk, f }, zhrnutie))
         }
         _ => {
             let uplne = zaskrtnute(s, ID_UPLNE);
             let zhrnutie = format!(
-                "Kontrola zapíše skúšobné údaje na disk „{nazov_disku}“ – všetko, čo je na ňom, sa zmaže.\n\
-                 Potom sa disk naformátuje (falošný len na skutočnú kapacitu).{}\n\nPokračovať?",
-                if uplne {
-                    "\n\nÚplná kontrola zapíše a prečíta celý povrch – pri veľkých kartách aj hodinu."
-                } else {
-                    ""
-                }
+                "{}\n\n{zmaze}{}\n\n{pokracovat}",
+                txs(j, "okno.potvrd.kontrola", &[("disk", &nazov_disku)]),
+                if uplne { format!("\n\n{}", tx(j, "okno.potvrd.uplna_kontrola")) } else { String::new() }
             );
             Ok((Praca::Kontrola { disk, uplne }, zhrnutie))
         }
@@ -1390,7 +1599,8 @@ fn klik_hybrid(hwnd: Hwnd) {
         .unwrap_or_else(|| PathBuf::from(crate::hybrid_karta::DOPLNKY));
     let _ = std::fs::create_dir_all(&doplnky);
     let korene = korene_diskov();
-    nastav_text(prvok(hwnd, ID_STAV), "Pripravujem hybrid – kopírujem súkromné doplnky na kartu…");
+    let j = s_stavom(|s| s.jazyk).unwrap_or_default();
+    nastav_text(prvok(hwnd, ID_STAV), tx(j, "okno.stav.hybrid"));
     match crate::hybrid_karta::priprav(&korene, &doplnky) {
         Ok(p) => {
             let t = crate::hybrid_karta::popis(&p);
@@ -1474,7 +1684,8 @@ fn zapni_tmavy_rezim(hwnd: Hwnd) {
         }
         let (explorer, cfd, prazdne) = (w("DarkMode_Explorer"), w("DarkMode_CFD"), w(""));
         let zaskrtavacie = [ID_ZBERAC, ID_UPLNE, ID_S_KARTA, ID_S_SIET, ID_S_UKAZ];
-        let zoznamy = [ID_KARTA, ID_JAZYK, ID_ULOHA, ID_SYSTEM, ID_SCHEMA, ID_S_KRABICKY, ID_S_SEKCIA];
+        let zoznamy =
+            [ID_KARTA, ID_JAZYK, ID_ULOHA, ID_SYSTEM, ID_SCHEMA, ID_S_KRABICKY, ID_S_SEKCIA, ID_JAZYK_OKNA];
         let tlacidla = [
             ID_VYBER,
             ID_OBNOV,
@@ -1562,8 +1773,8 @@ fn obnov_setup(s: &mut Stav) {
                  Kartu, která už je zapsaná, doplníte tlačítkem dole. Krabička si nastavení převezme při startu.",
                 "Vyplnené nastavenia sa zapíšu na kartu spolu s obrazom (záložka Zápis karty → Zapísať). \
                  Kartu, ktorá už je zapísaná, doplníte tlačidlom dolu. Krabička si nastavenia prevezme pri štarte.",
-                "Filled-in settings are written to the card together with the image (tab Zápis karty → \
-                 Zapísať). A card that is already written can be completed with the button below.",
+                "Filled-in settings are written to the card together with the image (tab Write card → Write). \
+                 A card that is already written can be completed with the button below.",
             ]),
         );
     } else if s.formular.is_none() {
@@ -1770,7 +1981,7 @@ fn klik_uloz_setup(hwnd: Hwnd) {
         return;
     }
     if let Err(e) = nk::text_tokenov(&h) {
-        stav_setup(hwnd, &format!("✗ {e}"), FARBA_CHYBA);
+        stav_setup(hwnd, &format!("✗ {}", texty::preloz(j, e)), FARBA_CHYBA);
         return;
     }
     if nk::popis_karty(j, &h).is_empty() {
@@ -1794,7 +2005,7 @@ fn klik_uloz_setup(hwnd: Hwnd) {
                 "Karta ORCHIDEA sa nenašla (súbor SKLENIK.TXT). Vložte zapísanú kartu – alebo kartu zapíšte na \
                  záložke Zápis karty: tokeny sa zapíšu hneď po zápise.",
                 "No ORCHIDEA card found (file SKLENIK.TXT). Insert a written card – or write the card on the tab \
-                 Zápis karty: the tokens are written right after it.",
+                 Write card: the tokens are written right after it.",
             ])
             .to_string(),
             FARBA_POZOR,
@@ -1822,7 +2033,7 @@ fn klik_uloz_setup(hwnd: Hwnd) {
                 }
                 (t, FARBA_OK)
             }
-            Err(e) => (format!("✗ {e}"), FARBA_CHYBA),
+            Err(e) => (format!("✗ {}", texty::preloz(j, &e)), FARBA_CHYBA),
         },
         _ => (
             j.t([
@@ -2041,15 +2252,15 @@ fn tokeny_po_zapise(hwnd: Hwnd) {
             ),
             FARBA_OK,
         ),
-        Some(Err(e)) => (format!("✗ API-TOKENY.TXT: {e}"), FARBA_CHYBA),
+        Some(Err(e)) => (format!("✗ API-TOKENY.TXT: {}", texty::preloz(j, &e)), FARBA_CHYBA),
         None => (
             j.t([
                 "⚠ Nastavení se na kartu nezapsala (karta není připojená nebo je jich víc) – záložka Nastavení \
                  krabičky → Uložit na vloženou kartu.",
                 "⚠ Nastavenia sa na kartu nezapísali (karta nie je pripojená alebo je ich viac) – záložka \
                  Nastavenie krabičky → Uložiť na vloženú kartu.",
-                "⚠ The settings were not written (card not mounted or more cards) – tab Setup → Save to the \
-                 inserted card.",
+                "⚠ The settings were not written (card not mounted or more cards) – tab Box settings (Setup) → \
+                 Save to the inserted card.",
             ])
             .to_string(),
             FARBA_POZOR,
@@ -2062,14 +2273,9 @@ fn tokeny_po_zapise(hwnd: Hwnd) {
 
 fn klik_zapis(hwnd: Hwnd) {
     // ak práca beží, tlačidlo zápis ruší
-    let pracuje = s_stavom(|s| s.pracuje).unwrap_or(false);
+    let Some((pracuje, j)) = s_stavom(|s| (s.pracuje, s.jazyk)) else { return };
     if pracuje {
-        if sprava(
-            hwnd,
-            "Zrušiť zápis? Karta zostane neúplná – bude ju treba zapísať znova.",
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-        ) == 6
-        {
+        if sprava(hwnd, tx(j, "okno.zrusit_zapis"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == 6 {
             s_stavom(|s| s.zrus.store(true, Ordering::Relaxed));
         }
         return;
@@ -2120,7 +2326,7 @@ fn klik_zapis(hwnd: Hwnd) {
             SendMessageW(prvok(s.hwnd, ID_PRIEBEH), PBM_SETPOS, 0, 0);
         }
         FARBA_STAVU.store(0x0030_3030, Ordering::Relaxed);
-        nastav_text(prvok(s.hwnd, ID_STAV), "Začínam…");
+        nastav_text(prvok(s.hwnd, ID_STAV), tx(j, "okno.stav.zaciatok"));
         (s.dovol_virtualny, s.zrus.clone())
     }) else {
         return;
@@ -2128,17 +2334,17 @@ fn klik_zapis(hwnd: Hwnd) {
     if skuska {
         match &p {
             Praca::Zapis(p) => {
-                println!("okno: zapisujem {} na disk {} ({})", p.obraz, p.disk.cislo, popis_disku(&p.disk))
+                println!("okno: zapisujem {} na disk {} ({})", p.obraz, p.disk.cislo, popis_disku(j, &p.disk))
             }
             _ => println!("okno: rozšírené – {}", zhrnutie.replace('\n', " ")),
         }
     }
-    spusti_pracu(hwnd, p, dovol, zrus);
+    spusti_pracu(hwnd, p, dovol, zrus, j);
 }
 
 fn hotovo(hwnd: Hwnd) {
     let r = VYSLEDOK.lock().ok().and_then(|mut g| g.take());
-    let Some((skuska, zavriet, druh)) = s_stavom(|s| {
+    let Some((skuska, zavriet, druh, j)) = s_stavom(|s| {
         s.pracuje = false;
         zamkni(s, false);
         let ok = matches!(r, Some(Ok(_)));
@@ -2149,29 +2355,28 @@ fn hotovo(hwnd: Hwnd) {
                 SendMessageW(prvok(s.hwnd, ID_PRIEBEH), PBM_SETPOS, 1000, 0);
             }
         }
+        let j = s.jazyk;
         let t = match (&r, s.druh_prace) {
             (Some(Ok(_)), 0) => {
                 // R278: výsledok druhého oddielu a hybridného obrazu priamo v okne (vlastník 29. 11. 2026)
                 let druhy = platforma::DRUHY_ODDIEL.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
                 if druhy.contains("NESKOPÍROVAL") {
-                    format!(
-                        "⚠ Karta je zapísaná a overená, ale {}",
-                        druhy.rsplit(" · ").next().unwrap_or(&druhy)
-                    )
+                    txs(j, "okno.hotovo.ale", &[("co", druhy.rsplit(" · ").next().unwrap_or(&druhy))])
                 } else if druhy.contains("hybridný obraz") {
-                    format!("✓ Hotovo – karta aj hybridný obraz sú zapísané a overené. ({druhy})")
+                    txs(j, "okno.hotovo.hybrid", &[("druhy", &druhy)])
                 } else {
-                    "✓ Hotovo – karta je zapísaná a overená. Môžete ju vybrať a vložiť do Raspberry Pi."
-                        .to_string()
+                    tx(j, "okno.hotovo.karta").to_string()
                 }
             }
-            (Some(Ok(t)), _) => format!("✓ {}", t.lines().next().unwrap_or("Hotovo.")),
-            (Some(Err(e)), _) => format!("✗ {}", e.lines().next().unwrap_or("chyba")),
-            (None, _) => "✗ Neznámy výsledok.".into(),
+            (Some(Ok(t)), _) => format!("✓ {}", t.lines().next().unwrap_or(tx(j, "okno.hotovo"))),
+            (Some(Err(e)), _) => {
+                format!("✗ {}", texty::preloz(j, e.lines().next().unwrap_or(tx(j, "okno.chyba"))))
+            }
+            (None, _) => tx(j, "okno.neznamy_vysledok").into(),
         };
         FARBA_STAVU.store(if ok { 0x0028_8A2E } else { 0x0020_20C8 }, Ordering::Relaxed);
         nastav_text(prvok(s.hwnd, ID_STAV), &t);
-        (s.skuska.is_some(), s.zavriet, s.druh_prace)
+        (s.skuska.is_some(), s.zavriet, s.druh_prace, j)
     }) else {
         return;
     };
@@ -2205,26 +2410,24 @@ fn hotovo(hwnd: Hwnd) {
         unsafe { SetTimer(hwnd, CASOVAC_TOKENOV, 2500, std::ptr::null()) };
     }
     match r {
-        Some(Ok(t)) if druh != 0 => sprava(hwnd, &format!("Hotovo.\n\n{t}"), MB_ICONINFORMATION),
+        Some(Ok(t)) if druh != 0 => {
+            sprava(hwnd, &format!("{}\n\n{t}", tx(j, "okno.hotovo")), MB_ICONINFORMATION)
+        }
         Some(Ok(_)) => {
             // H69: API tokeny sa zapisujú, kým je táto správa otvorená (časovač beží aj v modálnom okne)
             let tokeny = s_stavom(|s| s.tokeny_po_zapise > 0).unwrap_or(false);
             sprava(
                 hwnd,
                 &format!(
-                    "Hotovo – karta je zapísaná a overená.\n{}\n\n{}",
-                    if tokeny {
-                        "Nastavenia zo záložky Nastavenie krabičky sa zapisujú na kartu – kartu vyberte, až keď \
-                         okno ukáže „✓ Nastavenia sú na karte“."
-                    } else {
-                        "Môžete ju vybrať a vložiť do Raspberry Pi."
-                    },
-                    sklenik_karta::RADA_UMIESTNENIE
+                    "{}\n{}\n\n{}",
+                    tx(j, "okno.hotovo.sprava"),
+                    tx(j, if tokeny { "okno.hotovo.pockat_na_setup" } else { "okno.hotovo.vybrat" }),
+                    tx(j, "okno.rada_umiestnenie")
                 ),
                 MB_ICONINFORMATION,
             )
         }
-        Some(Err(e)) => sprava(hwnd, &e, MB_ICONERROR),
+        Some(Err(e)) => sprava(hwnd, &texty::preloz(j, &e), MB_ICONERROR),
         None => 0,
     };
 }
@@ -2333,11 +2536,13 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
             let kod = (wp >> 16) & 0xFFFF;
             match (id, kod) {
                 (ID_VYBER, 0) => {
-                    if let Some(p) = vyber_subor(
-                        hwnd,
-                        "Obraz ORCHIDEA OS (*.img, *.zip)\0*.img;*.zip\0Všetky súbory\0*.*\0\0",
-                        "Vyberte obraz ORCHIDEA OS",
-                    ) {
+                    let j = s_stavom(|s| s.jazyk).unwrap_or_default();
+                    let filter = format!(
+                        "{}\0*.img;*.zip\0{}\0*.*\0\0",
+                        tx(j, "okno.subor.obraz"),
+                        tx(j, "okno.subor.vsetky")
+                    );
+                    if let Some(p) = vyber_subor(hwnd, &filter, tx(j, "okno.subor.nadpis_obraz")) {
                         s_stavom(|s| {
                             nastav_obraz(s, Some(p));
                             nacitaj_disky(s);
@@ -2345,11 +2550,13 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                     }
                 }
                 (ID_ISO_VYBER, 0) => {
-                    if let Some(p) = vyber_subor(
-                        hwnd,
-                        "ISO a obrazy diskov (*.iso, *.img, *.zip)\0*.iso;*.img;*.zip;*.raw;*.bin\0Všetky súbory\0*.*\0\0",
-                        "Vyberte ISO alebo obraz disku",
-                    ) {
+                    let j = s_stavom(|s| s.jazyk).unwrap_or_default();
+                    let filter = format!(
+                        "{}\0*.iso;*.img;*.zip;*.raw;*.bin\0{}\0*.*\0\0",
+                        tx(j, "okno.subor.iso"),
+                        tx(j, "okno.subor.vsetky")
+                    );
+                    if let Some(p) = vyber_subor(hwnd, &filter, tx(j, "okno.subor.nadpis_iso")) {
                         s_stavom(|s| {
                             nastav_iso(s, Some(p));
                             nacitaj_disky(s);
@@ -2373,6 +2580,18 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                 }
                 (ID_OBNOV, 0) => {
                     s_stavom(nacitaj_disky);
+                }
+                // H97: jazyk okna (hlavička vpravo hore) – zapamätá sa
+                (ID_JAZYK_OKNA, CBN_SELCHANGE) => {
+                    s_stavom(|s| {
+                        let j =
+                            nk::Jazyk::VSETKY.get(vyber_combo(s, ID_JAZYK_OKNA)).copied().unwrap_or(s.jazyk);
+                        zmen_jazyk(s, j, true);
+                    });
+                }
+                // jazyk ORCHIDEA OS na karte si používateľ vybral sám – zmena jazyka okna ho už neprepíše
+                (ID_JAZYK, CBN_SELCHANGE) => {
+                    s_stavom(|s| s.jazyk_karty_zmeneny = true);
                 }
                 // Enter na karte Setup nesmie spustiť zápis karty (skryté predvolené tlačidlo)
                 (ID_ZAPIS, 0) if !s_stavom(|s| s.setup).unwrap_or(false) => klik_zapis(hwnd),
@@ -2528,7 +2747,7 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                 println!(
                     "okno: v zozname kariet {} položka(y): {:?}",
                     s.disky.len(),
-                    s.disky.iter().map(popis_disku).collect::<Vec<_>>()
+                    s.disky.iter().map(|d| popis_disku(s.jazyk, d)).collect::<Vec<_>>()
                 );
                 let Some(i) = s.disky.iter().position(|d| d.cislo == disk) else { return false };
                 // SAFETY: naše prvky.
@@ -2561,13 +2780,10 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
             0
         }
         WM_CLOSE => {
-            let pracuje = s_stavom(|s| s.pracuje).unwrap_or(false);
+            let (pracuje, j) = s_stavom(|s| (s.pracuje, s.jazyk)).unwrap_or((false, nk::Jazyk::En));
             if pracuje {
-                if sprava(
-                    hwnd,
-                    "Zápis prebieha. Zavrieť a zápis zrušiť? Karta zostane neúplná.",
-                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-                ) == 6
+                if sprava(hwnd, tx(j, "okno.zavriet_pocas_zapisu"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2)
+                    == 6
                 {
                     s_stavom(|s| {
                         s.zavriet = true;
@@ -2670,7 +2886,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         let styl = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
         let mut r = Rect { l: 0, t: 0, r: skaluj(SIRKA, dpi), b: skaluj(VYSKA, dpi) };
         AdjustWindowRectExForDpi(&mut r, styl, 0, WS_EX_CONTROLPARENT, dpi);
-        let nazov = w("ORCHIDEA Zapisovač – karta ORCHIDEA OS");
+        let nazov = w(tx(texty::jazyk_okna(), "okno.titulok"));
         let hwnd = CreateWindowExW(
             WS_EX_CONTROLPARENT,
             trieda.as_ptr(),
@@ -2686,30 +2902,21 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
             std::ptr::null_mut(),
         );
         if hwnd == 0 {
-            eprintln!("ORCHIDEA Zapisovač: okno sa nepodarilo vytvoriť");
+            let j = texty::jazyk_okna();
+            eprintln!("{}: {}", tx(j, "okno.nazov"), tx(j, "okno.nevytvorene"));
             return 1;
         }
         let dpi = GetDpiForWindow(hwnd).max(96);
-        for (id, t) in [
-            (201, "1   Obraz"),
-            (202, "2   Karta"),
-            (203, "3   Nastavenie zariadenia (nepovinné)"),
-            (211, "Meno"),
-            (212, "Wi-Fi sieť"),
-            (213, "Heslo Wi-Fi"),
-            (214, "Jazyk"),
-        ] {
-            prvok_novy(hwnd, "STATIC", t, SS_NOPREFIX, 0, id);
+        // H97: jazyk okna – uložená voľba, inak jazyk Windows; texty prvkov nastaví `nastav_texty_jazyka`
+        let j = texty::jazyk_okna();
+        for id in [201, 202, 203, 211, 212, 213, 214] {
+            prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, id);
         }
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX | SS_PATHELLIPSIS, 0, ID_OBRAZ);
-        prvok_novy(hwnd, "BUTTON", "Vybrať…", WS_TABSTOP, 0, ID_VYBER);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_VYBER);
         prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_KARTA);
-        prvok_novy(hwnd, "BUTTON", "Obnoviť", WS_TABSTOP, 0, ID_OBNOV);
-        for (id, napoveda, heslo) in [
-            (ID_MENO, "napr. dielna-1 (nepovinné)", false),
-            (ID_WIFI, "názov siete (nepovinné)", false),
-            (ID_HESLO, "heslo siete – na kartu sa neuloží", true),
-        ] {
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_OBNOV);
+        for (id, heslo) in [(ID_MENO, false), (ID_WIFI, false), (ID_HESLO, true)] {
             let e = prvok_novy(
                 hwnd,
                 "EDIT",
@@ -2718,8 +2925,6 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 WS_EX_CLIENTEDGE,
                 id,
             );
-            let n = w(napoveda);
-            SendMessageW(e, EM_SETCUEBANNER, 0, n.as_ptr() as isize);
             SendMessageW(e, EM_LIMITTEXT, if id == ID_HESLO { 63 } else { 32 }, 0);
         }
         let jazyk = prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_JAZYK);
@@ -2727,85 +2932,36 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
             let t = w(nazov);
             SendMessageW(jazyk, CB_ADDSTRING, 0, t.as_ptr() as isize);
         }
-        let predvoleny = match GetUserDefaultUILanguage() & 0x3FF {
-            0x05 => 1,
-            0x1B => 0,
-            0x09 => 2,
-            _ => 0,
-        };
-        SendMessageW(jazyk, CB_SETCURSEL, predvoleny, 0);
-        prvok_novy(hwnd, "BUTTON", "Server zberača meraní", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZBERAC);
-        prvok_novy(hwnd, "BUTTON", "Zapísať", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, ID_ZAPIS);
-        prvok_novy(hwnd, "BUTTON", "Pripraviť hybrid", WS_TABSTOP, 0, ID_HYBRID);
+        // jazyk ORCHIDEA OS na karte: predvolený podľa jazyka okna
+        SendMessageW(jazyk, CB_SETCURSEL, jazyk_karty(j), 0);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZBERAC);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, ID_ZAPIS);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_HYBRID);
         let pb = prvok_novy(hwnd, "msctls_progress32", "", 0, 0, ID_PRIEBEH);
         SendMessageW(pb, PBM_SETRANGE32, 0, 1000);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_STAV);
-        prvok_novy(
-            hwnd,
-            "STATIC",
-            "Ponúkajú sa len SD karty a USB disky – disk so systémom počítača nikdy.",
-            SS_NOPREFIX,
-            0,
-            ID_PATA,
-        );
-        prvok_novy(hwnd, "BUTTON", "Rozšírené…", WS_TABSTOP, 0, ID_ROZSIRENE);
+        prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_PATA);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_ROZSIRENE);
         // rozšírený režim (skrytý, kým sa neprepne)
-        for (id, t) in [
-            (301, "1   Úloha"),
-            (302, "2   Obraz"),
-            (303, "3   Disk"),
-            (304, "4   Možnosti"),
-            (311, ""),
-            (312, ""),
-            (313, ""),
-        ] {
-            prvok_novy(hwnd, "STATIC", t, SS_NOPREFIX, 0, id);
+        for id in [301, 302, 303, 304, 311, 312, 313] {
+            prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, id);
         }
-        let uloha = prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_ULOHA);
-        for t in ULOHY {
-            let t = w(t);
-            SendMessageW(uloha, CB_ADDSTRING, 0, t.as_ptr() as isize);
-        }
-        SendMessageW(uloha, CB_SETCURSEL, 0, 0);
+        prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_ULOHA);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX | SS_PATHELLIPSIS, 0, ID_ISO);
-        prvok_novy(hwnd, "BUTTON", "Vybrať…", WS_TABSTOP, 0, ID_ISO_VYBER);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_ISO_VYBER);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_ROZBOR);
-        let system =
-            prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_SYSTEM);
-        for sys in crate::formatuj::PONUKA {
-            let t = w(sys.v_ponuke());
-            SendMessageW(system, CB_ADDSTRING, 0, t.as_ptr() as isize);
-        }
-        SendMessageW(system, CB_SETCURSEL, 0, 0);
-        let schema =
-            prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_SCHEMA);
-        for t in ["MBR (BIOS aj UEFI)", "GPT (UEFI)"] {
-            let t = w(t);
-            SendMessageW(schema, CB_ADDSTRING, 0, t.as_ptr() as isize);
-        }
-        SendMessageW(schema, CB_SETCURSEL, 0, 0);
+        prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_SYSTEM);
+        prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_SCHEMA);
         let m = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_MENOVKA);
-        let n = w("napr. FOTKY (nepovinné)");
-        SendMessageW(m, EM_SETCUEBANNER, 0, n.as_ptr() as isize);
         SendMessageW(m, EM_LIMITTEXT, 11, 0);
-        let u =
-            prvok_novy(hwnd, "BUTTON", "Úplné vymazanie (pomalé)", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_UPLNE);
+        let u = prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_UPLNE);
         SendMessageW(u, BM_SETCHECK, 0, 0);
         let k = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_SUCET);
-        let n = w("kontrolný súčet zo stránky distribúcie (nepovinné)");
-        SendMessageW(k, EM_SETCUEBANNER, 0, n.as_ptr() as isize);
         SendMessageW(k, EM_LIMITTEXT, 200, 0);
         // H69: záložky a karta „Nastavenie krabičky (Setup)“ (skrytá, kým sa nevyberie)
-        let j = nk::Jazyk::z_langid(GetUserDefaultUILanguage() & 0x3FF);
         let z = prvok_novy(hwnd, "SysTabControl32", "", WS_TABSTOP | WS_CLIPSIBLINGS, 0, ID_ZALOZKY);
-        for (i, t) in [
-            j.t(["Zápis karty", "Zápis karty", "Write card"]),
-            j.t(["Nastavení krabičky (Setup)", "Nastavenie krabičky (Setup)", "Box settings (Setup)"]),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut t = w(t);
+        for i in 0..2 {
+            let mut t = w("");
             let polozka = TcItemW {
                 maska: 1,
                 stav: 0,
@@ -2817,37 +2973,19 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
             };
             SendMessageW(z, TCM_INSERTITEMW, i, &polozka as *const TcItemW as isize);
         }
-        for (id, t) in [
-            (421, j.t(["1   Způsob", "1   Spôsob", "1   Method"])),
-            (422, ""),
-            (423, j.t(["3   Co nastavit", "3   Čo nastaviť", "3   What to set"])),
-        ] {
-            prvok_novy(hwnd, "STATIC", t, SS_NOPREFIX, 0, id);
+        // H97: výber jazyka okna v hlavičke (mená jazykov v nich samých)
+        let vj =
+            prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_JAZYK_OKNA);
+        for x in nk::Jazyk::VSETKY {
+            let t = w(x.nazov());
+            SendMessageW(vj, CB_ADDSTRING, 0, t.as_ptr() as isize);
         }
-        prvok_novy(
-            hwnd,
-            "BUTTON",
-            j.t([
-                "Na kartu při zápisu – krabička si nastavení převezme při prvním startu",
-                "Na kartu pri zápise – krabička si nastavenia prevezme pri prvom štarte",
-                "On the card when writing – the box takes the settings over at first start",
-            ]),
-            WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
-            0,
-            ID_S_KARTA,
-        );
-        prvok_novy(
-            hwnd,
-            "BUTTON",
-            j.t([
-                "Přes síť do zapnuté krabičky – s kódem z televizoru",
-                "Cez sieť do zapnutej krabičky – s kódom z televízora",
-                "Over the network to a running box – with the code from the TV",
-            ]),
-            BS_AUTORADIOBUTTON,
-            0,
-            ID_S_SIET,
-        );
+        SendMessageW(vj, CB_SETCURSEL, nk::Jazyk::VSETKY.iter().position(|&x| x == j).unwrap_or(0), 0);
+        for id in [421, 422, 423] {
+            prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, id);
+        }
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, 0, ID_S_KARTA);
+        prvok_novy(hwnd, "BUTTON", "", BS_AUTORADIOBUTTON, 0, ID_S_SIET);
         prvok_novy(
             hwnd,
             "COMBOBOX",
@@ -2856,27 +2994,12 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
             0,
             ID_S_KRABICKY,
         );
-        prvok_novy(hwnd, "BUTTON", j.t(["Hledat", "Hľadať", "Search"]), WS_TABSTOP, 0, ID_S_HLADAJ);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_S_HLADAJ);
         let kod = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_S_KOD);
-        let n = w(j.t(["kód z TV", "kód z TV", "code from TV"]));
-        SendMessageW(kod, EM_SETCUEBANNER, 1, n.as_ptr() as isize);
         SendMessageW(kod, EM_LIMITTEXT, 7, 0);
-        prvok_novy(
-            hwnd,
-            "BUTTON",
-            j.t(["Načíst z krabičky", "Načítať z krabičky", "Load from the box"]),
-            WS_TABSTOP,
-            0,
-            ID_S_NACITAJ,
-        );
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_S_NACITAJ);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_S_INFO);
-        let sekcia =
-            prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_S_SEKCIA);
-        for s in &nk::SEKCIE {
-            let t = w(j.t(s.nazov));
-            SendMessageW(sekcia, CB_ADDSTRING, 0, t.as_ptr() as isize);
-        }
-        SendMessageW(sekcia, CB_SETCURSEL, 0, 0);
+        prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_S_SEKCIA);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_S_POPIS);
         for (i, p) in nk::POLIA.iter().enumerate() {
             prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_S_MENO_POLA + i as i32);
@@ -2895,14 +3018,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
             };
             SendMessageW(e, EM_LIMITTEXT, limit, 0);
         }
-        prvok_novy(
-            hwnd,
-            "BUTTON",
-            j.t(["Ukázat hesla", "Ukázať heslá", "Show secrets"]),
-            WS_TABSTOP | BS_AUTOCHECKBOX,
-            0,
-            ID_S_UKAZ,
-        );
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_S_UKAZ);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_S_ULOZ);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_S_STAV);
         if tmavy_rezim() {
@@ -2938,9 +3054,11 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 siet_bezi: false,
                 meno_sluzby: None,
                 tokeny_po_zapise: 0,
+                jazyk_karty_zmeneny: false,
             })
         });
         s_stavom(|s| {
+            nastav_texty_jazyka(s);
             obnov_texty(s);
             nastav_iso(s, None);
             obnov_setup(s);

@@ -41,33 +41,9 @@ const LEHOTA_SPOJENIA: Duration = Duration::from_secs(4);
 /// Čakanie na odpoveď (krabička pri uložení overuje kľúč u služby – môže trvať).
 const LEHOTA_ODPOVEDE: Duration = Duration::from_secs(40);
 
-/// Jazyk textov karty Setup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Jazyk {
-    Cs,
-    Sk,
-    En,
-}
-
-impl Jazyk {
-    /// Z kódu jazyka Windows (primárny jazyk LANGID): 0x05 čeština, 0x1B slovenčina, inak angličtina.
-    pub fn z_langid(primarny: u16) -> Jazyk {
-        match primarny {
-            0x05 => Jazyk::Cs,
-            0x1B => Jazyk::Sk,
-            _ => Jazyk::En,
-        }
-    }
-
-    /// Text v tomto jazyku z trojice (cs, sk, en).
-    pub fn t(self, t: [&'static str; 3]) -> &'static str {
-        match self {
-            Jazyk::Cs => t[0],
-            Jazyk::Sk => t[1],
-            Jazyk::En => t[2],
-        }
-    }
-}
+/// Jazyk textov karty Setup – spoločný jazyk okna Zapisovača (H97: modul [`crate::texty`], balík
+/// `orchidea-lokalizacia`); text z trojice (cs, sk, en) dá [`Trojica::t`].
+pub use crate::texty::{Jazyk, Trojica};
 
 /// Sekcia formulára (id ako v JSON API H68).
 pub struct Sekcia {
@@ -1164,9 +1140,9 @@ mod skusky {
         assert!((0..SEKCIE.len()).all(|s| !polia_sekcie(s).is_empty() && polia_sekcie(s).len() <= 5));
         assert_eq!(nazov_pola(Jazyk::Sk, &POLIA[1], None), "Služba sledovania – adresa");
         assert_eq!(nazov_pola(Jazyk::En, &POLIA[2], Some("Moja")), "Moja – personal token");
-        assert_eq!(Jazyk::z_langid(0x05), Jazyk::Cs);
-        assert_eq!(Jazyk::z_langid(0x1B), Jazyk::Sk);
-        assert_eq!(Jazyk::z_langid(0x07), Jazyk::En);
+        assert_eq!(crate::texty::z_langid(0x05), Jazyk::Cs);
+        assert_eq!(crate::texty::z_langid(0x1B), Jazyk::Sk);
+        assert_eq!(crate::texty::z_langid(0x07), Jazyk::En);
     }
 
     /// H89: šetrič obrazovky – sekcia a polia s id krabičky (`nastavenia_krabicky::POLIA_SETRICA`), na kartu aj

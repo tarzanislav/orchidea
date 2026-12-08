@@ -51,6 +51,8 @@ mod sha256;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod subory;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod texty;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod udf;
 #[cfg(windows)]
 mod windows;
@@ -95,6 +97,44 @@ const POMOC: &str = "ORCHIDEA Zapisovač (SADIČ) – zápis kariet ORCHIDEA OS,
   voľby formátovania: auto|fat32|exfat  mbr|gpt  menovka=…  klaster=32K  uplne (vynuluje celý disk)
   sucet=…   kontrolný súčet SHA-256 zo stránky distribúcie – pred napálením sa overí
   --potvrdzujem <disk>   potvrdenie bez otázky (napr. v skriptoch)";
+
+/// H97: pomoc po anglicky – `sadic --help` (a každý neznámy príkaz) podľa jazyka systému: čeština a slovenčina
+/// [`POMOC`], ostatné jazyky táto. Príkazy a voľby sú tie isté (po slovensky bez diakritiky).
+const POMOC_EN: &str = "ORCHIDEA Writer (Zapisovač, SADIČ) – writes ORCHIDEA OS cards, formats drives, burns ISO images
+
+  sadic zoznam                                   drives that may be written to
+  sadic                                          window (same as double-click)
+  sadic zapis <image.img|.zip> <drive> [sett.]   writes the image and verifies it (also straight from a ZIP)
+  sadic over <image.img> <drive> [settings]      only verifies that the image is on the drive
+  sadic zaloha <drive> <file.img>                saves the whole drive to a file (backup)
+  sadic obnov <file.img> <drive>                 writes a backup back to the drive (restore)
+  sadic priprav <image.img> [settings]           writes the settings straight into the image file
+  sadic skrat-obraz <image.img>                  shortens the image after the last used cluster
+  sadic skusobny-obraz <file.img> [MB] [skrateny]  small image for tests (skrateny = only the used part)
+
+  BOX SETTINGS (on the TV: Settings → API tokens → Enter from phone or PC)
+  sadic krabicka hladaj [address…]               finds boxes on the home network (also at a given address)
+  sadic krabicka nacitaj <address> <TV code>     what the box allows to set (field names only, no values)
+  sadic krabicka uloz <address> <TV code>        saves id=value lines from standard input (e.g. tmdb=…)
+
+  ADVANCED
+  sadic skumaj <image.iso|.img> [subory] [sha256|sucet=…]  analysis: kind, system, BIOS/UEFI boot
+  sadic napal <image.iso|.img|.zip> <drive> [mbr|gpt] [sucet=…]  burns an ISO (Linux, Windows …) and verifies it
+  sadic formatuj <drive> [options]               clean format of a card or USB drive
+  sadic formatuj-obraz <file.img> <MB> [options] formatted disk image (also for tests)
+  sadic napal-obraz <image.iso> <file.img> <MB> [mbr|gpt] [exfat]  ISO “burned” into an image file
+  sadic skontroluj <drive> [uplne]               fake capacity, bad spots, speed; then formats
+
+  settings: meno=… wifi=… wifi_heslo=… jazyk=cs|sk|en meranie=ano/nie rola=zberac   (password not stored, only the WPA key)
+  format options: auto|fat32|exfat  mbr|gpt  menovka=… (label)  klaster=32K  uplne (zeroes the whole drive)
+  sucet=…   SHA-256 checksum from the distribution's website – verified before burning
+  --potvrdzujem <drive>   confirmation without a question (e.g. in scripts)
+  <drive> = drive number from `sadic zoznam`; the computer's system disk is never offered";
+
+/// Pomoc v jazyku systému (H97): angličtina pre iný jazyk ako čeština a slovenčina.
+fn pomoc(j: texty::Jazyk) -> &'static str {
+    if j == texty::Jazyk::En { POMOC_EN } else { POMOC }
+}
 
 /// Chyba s návratovým kódom: 1 = chyba, 2 = zápis odmietnutý poistkou.
 struct Chyba(u8, String);
@@ -207,7 +247,7 @@ fn spusti() -> Vysledok<()> {
             platforma::skontroluj(cislo_disku(d)?, zvysok.contains(&"uplne"), &a)
         }
         _ => {
-            println!("{POMOC}");
+            println!("{}", pomoc(texty::jazyk_systemu()));
             Ok(())
         }
     }
@@ -1201,6 +1241,41 @@ mod skusky {
     fn h69_krabicka_nacitaj_len_domaca_siet() {
         let e = krabicka_nacitaj("8.8.8.8", "123456").err().map(|c| c.1).unwrap_or_default();
         assert!(e.contains("domácej siete"), "{e}");
+    }
+
+    /// H97: pomoc po anglicky má tie isté príkazy ako slovenská (príkazy sa neprekladajú).
+    #[test]
+    fn h97_pomoc_po_anglicky_ma_vsetky_prikazy() {
+        assert_eq!(pomoc(texty::Jazyk::Sk), POMOC);
+        assert_eq!(pomoc(texty::Jazyk::Cs), POMOC);
+        assert_eq!(pomoc(texty::Jazyk::En), POMOC_EN);
+        let prikazy = |t: &str| -> Vec<String> {
+            t.lines()
+                .filter_map(|r| r.trim().strip_prefix("sadic "))
+                .map(|r| r.split("  ").next().unwrap_or(""))
+                .map(|r| {
+                    r.split_whitespace()
+                        .take_while(|s| !s.starts_with(['<', '[']))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect()
+        };
+        assert_eq!(prikazy(POMOC), prikazy(POMOC_EN));
+        assert!(prikazy(POMOC).len() >= 18);
+        for volba in [
+            "meno=",
+            "wifi=",
+            "wifi_heslo=",
+            "jazyk=",
+            "rola=zberac",
+            "menovka=",
+            "klaster=",
+            "sucet=",
+            "--potvrdzujem",
+        ] {
+            assert!(POMOC.contains(volba) && POMOC_EN.contains(volba), "{volba}");
+        }
     }
 
     /// A19: obraz karty z CI (prvý oddiel 1 GiB od 4 MiB, klaster 4 KiB) – CI ho skráti za posledný použitý
