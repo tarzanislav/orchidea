@@ -4109,8 +4109,10 @@ mod testy {
             r.kluc(Kluc::Vlavo);
         }
         assert_eq!(r.potrebny_pokoj(), None, "zameraná otvorená časť");
+        // H120: zameranie na aktívnej časti (obsah – Obľúbené) – na Históriu od začiatku
+        r.kluc(Kluc::Zaciatok);
         while ziva_tv(&r).0 != Some(C::Historia) {
-            r.kluc(Kluc::Hore);
+            r.kluc(Kluc::Dole);
         }
         // H120: kratší pokoj Živej TV (časti z pamäte)
         assert_eq!(r.potrebny_pokoj(), Some(POKOJ_MENU_MS.min(orchidea_tv::iptv::ziva::POKOJ_NAHLADU_MS)));

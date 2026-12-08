@@ -536,20 +536,23 @@ impl Kreslic {
             }
         };
         let pouzi = |b: Farba, z: &[u8]| z.iter().fold(b, |b, &a| zmiesaj(b, 0x000000, a));
-        // postupnosť krytí ako tabuľka pre jeden kanál (zmiesaj s čiernou skladá kanály nezávisle)
-        let tabulka_z = |z: &[u8]| {
-            let mut t = [0u8; 256];
-            for (c, v) in t.iter_mut().enumerate() {
-                *v = z.iter().fold(c as Farba, |c, &a| zmiesaj(c, 0x000000, a) & 0xFF) as u8;
-            }
-            t
-        };
-        let podla = |b: Farba, t: &[u8; 256]| {
-            let k = |s: u32| (t[((b >> s) & 0xFF) as usize] as Farba) << s;
+        // postupnosť krytí ako tabuľka pre jeden kanál (zmiesaj s čiernou skladá kanály nezávisle). H120 (bod 24 –
+        // tieň zameranej karty bol ~1/3 kroku v zozname staníc): hodnota tabuľky sa počíta až pri prvom použití
+        // (pozadie pod tieňom má v riadku či stĺpci málo rôznych hodnôt kanála) – bod po bode rovnako
+        const NEPOCITANE: u16 = u16::MAX;
+        let podla = |b: Farba, t: &mut [u16; 256], z: &[u8]| {
+            let mut k = |s: u32| {
+                let c = ((b >> s) & 0xFF) as usize;
+                if t[c] == NEPOCITANE {
+                    t[c] = z.iter().fold(c as Farba, |c, &a| zmiesaj(c, 0x000000, a) & 0xFF) as u16;
+                }
+                Farba::from(t[c]) << s
+            };
             k(16) | k(8) | k(0)
         };
-        let mut stlpce: Vec<Option<[u8; 256]>> = vec![None; (px_do - px_od).max(0) as usize];
-        let mut riadok = [0u8; 256];
+        let mut stlpce: Vec<Option<([u16; 256], Vec<u8>)>> = vec![None; (px_do - px_od).max(0) as usize];
+        let mut riadok = [NEPOCITANE; 256];
+        let mut riadok_z: Vec<u8> = Vec::new();
         let mut z: Vec<u8> = Vec::new();
         for py in py_od..py_do {
             let by = py as f32 + 0.5;
@@ -563,21 +566,22 @@ impl Kreslic {
                 let b = self.p.body[i];
                 self.p.body[i] = if px >= rl && px <= rp {
                     if !riadok_hotovy {
-                        krytia(bx, by, &mut z);
-                        riadok = tabulka_z(&z);
+                        krytia(bx, by, &mut riadok_z);
+                        riadok = [NEPOCITANE; 256];
                         riadok_hotovy = true;
                     }
-                    podla(b, &riadok)
+                    podla(b, &mut riadok, &riadok_z)
                 } else if py >= rh && py <= rd {
                     let s = &mut stlpce[(px - px_od) as usize];
-                    let t = match s {
+                    let (t, zs) = match s {
                         Some(t) => t,
                         None => {
-                            krytia(bx, by, &mut z);
-                            s.insert(tabulka_z(&z))
+                            let mut zs = Vec::new();
+                            krytia(bx, by, &mut zs);
+                            s.insert(([NEPOCITANE; 256], zs))
                         }
                     };
-                    podla(b, t)
+                    podla(b, t, zs)
                 } else {
                     krytia(bx, by, &mut z);
                     pouzi(b, &z)
