@@ -38,8 +38,9 @@
 //!   spoločnej pamäte (`dns_spolocne`).
 //!
 //! **H56** (7. 12. 2026): počítadlá **zvolenej šifrovacej sady** nových spojení TLS (`tls_chacha`, `tls_aes`) –
-//! klient ponúka ChaCha20-Poly1305 prvú, ale server volí podľa seba; zo záznamu krabičky (riadok `FILM_SIET`
-//! a riadok dávky plagátov) je tak vidno, koľko spojení ide cez AES-GCM. Len počty, bez mien serverov.
+//! klient ponúka sady v poradí podľa hardvéru (H123: s inštrukciami AES najprv AES-GCM, bez nich ChaCha20-Poly1305,
+//! `tls::ponuka`), ale server volí podľa seba; zo záznamu krabičky (riadok `FILM_SIET` a riadok dávky plagátov) je
+//! tak vidno, koľko spojení ide cez AES-GCM. Len počty, bez mien serverov.
 
 use std::io;
 use std::io::{Read as _, Write as _};
