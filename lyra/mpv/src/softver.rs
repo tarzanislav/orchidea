@@ -1488,5 +1488,32 @@ mod skusky {
                 priamo as f64 / cas_b
             );
         }
+        // stupne chladu (profil RPi 3: 64 °C bez obrazov bez odkazov, 69 °C len kľúčové) – čas na celý tok
+        type ZdrojTeploty = fn() -> Option<f64>;
+        let urovne: [(&str, ZdrojTeploty); 3] =
+            [("plna", || None), ("bez_nereferencnych", || Some(64.0)), ("len_klucove", || Some(69.0))];
+        let mut cas_plnej = None;
+        for (meno, teplota) in urovne {
+            let mut d = SoftverovyDekoder::s_chladom(
+                kodek,
+                n,
+                teplota,
+                Chlad::pre_model("Raspberry Pi 3 Model B Plus"),
+            )
+            .unwrap();
+            assert!(d.prijmi(1).unwrap().is_empty());
+            let start = Instant::now();
+            let (v, _) = prehraj(&mut d, &p);
+            let cas = start.elapsed().as_secs_f64();
+            let plna = *cas_plnej.get_or_insert(cas);
+            println!(
+                "H98_CHLAD {} uroven={meno} snimok={} paketov={} cas_s={cas:.2} ({:.0} % času plnej práce – x86, len \
+                 informatívne)",
+                kodek.meno(),
+                v.len(),
+                p.len(),
+                100.0 * cas / plna.max(1e-6)
+            );
+        }
     }
 }
