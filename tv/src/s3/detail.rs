@@ -518,6 +518,18 @@ impl DetailS3 {
         d
     }
 
+    /// **H117 – detail hneď po OK:** z toho, čo už je v pamäti (súhrn karty domova či knižnice); polia zo servera
+    /// (žánre, dĺžka, štáb, herci, verzie a stopy) doplní [`UdalostDetailuS3::Udaje`] s tým istým id – zameranie
+    /// ostane. Vzhľad ten istý ako [`DetailS3::novy`].
+    pub fn zo_suhrnu(suhrn: SuhrnPolozky, st: StupnicaTv) -> DetailS3 {
+        DetailS3::novy(DetailPolozky::zo_suhrnu(suhrn), st)
+    }
+
+    /// H117: id zobrazenej položky.
+    pub fn id(&self) -> &str {
+        &self.detail.suhrn.id
+    }
+
     pub fn stupnica(&self) -> &StupnicaTv {
         &self.stupnica
     }

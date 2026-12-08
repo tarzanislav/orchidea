@@ -2354,6 +2354,22 @@ pub fn sluzba() -> Option<&'static Plagaty> {
     SLUZBA.get()
 }
 
+/// **H117 – plagát detailu S3 z RAM hneď:** najširší plagát obrázka s cestou `cesta` (relatívna adresa servera bez
+/// podpisu – [`kluc_adresy`]) alebo s kľúčom titulu `titul`, ktorý je v RAM služby v hocijakej šírke (karta domova či
+/// knižnice); `None` = nie je (alebo služba nebeží). Bez siete a bez karty – len pozretie do RAM.
+pub fn plagat_z_ram(cesta: &str, titul: Option<&str>) -> Option<Plagat> {
+    sluzba()?.najsirsi_v_ram(cesta, titul)
+}
+
+/// H117: kľúč obrázka (bez šírky) patrí ceste `cesta` – rovnaký koniec adresy na hranici úseku (`/`).
+fn obraz_s_cestou(obraz: &str, cesta: &str) -> bool {
+    if cesta.is_empty() || !obraz.ends_with(cesta) {
+        return false;
+    }
+    let pred = &obraz[..obraz.len() - cesta.len()];
+    cesta.starts_with('/') || pred.is_empty() || pred.ends_with('/')
+}
+
 /// **H65:** kláves ovládača (vlákno tlačidiel procesu TV) – z karty do RAM vopred sa preruší a čaká na pokoj
 /// ([`POKOJ_VOPRED`]). Len zápis času bez zámku; služba sa nebudí.
 pub fn klaves() {
@@ -2875,6 +2891,25 @@ impl Plagaty {
         if je {
             self.v.zmena.notify_all();
         }
+    }
+
+    /// **H117:** najširší plagát obrázka (cesta servera alebo kľúč titulu) v RAM v hocijakej šírke ([`plagat_z_ram`]).
+    pub fn najsirsi_v_ram(&self, cesta: &str, titul: Option<&str>) -> Option<Plagat> {
+        let mut s = self.v.stav();
+        let ram = s.ram(Druh::Plagat);
+        let mut najsirsi: Option<(usize, &String)> = None;
+        for (k, (p, _)) in &ram.mapa {
+            let Some((obraz, w)) = k.rsplit_once('#') else { continue };
+            if k.starts_with('@') || w.is_empty() || !w.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let zhoda = titul.is_some_and(|t| obraz == t) || obraz_s_cestou(obraz, cesta);
+            if zhoda && najsirsi.is_none_or(|(nw, _)| p.w > nw) {
+                najsirsi = Some((p.w, k));
+            }
+        }
+        let k = najsirsi?.1.clone();
+        ram.daj(&k)
     }
 
     /// **H65:** kláves ovládača – z karty do RAM vopred sa preruší (aj rozbehnuté – po ďalšom súbore) a pokračuje
@@ -6459,6 +6494,38 @@ mod skusky {
         let (k, p) = rx2.recv_timeout(Duration::from_secs(30)).unwrap();
         assert_eq!((k.as_str(), p.w), ("z2", 120));
         assert_eq!(s.ziadosti.lock().unwrap().len(), n + 1, "tmdb-obrazok:a.jpg už v RAM");
+        pl.skonci();
+    }
+
+    /// **H117:** plagát detailu S3 z RAM hneď – najširší z hocijakej šírky (karta knižnice), podľa cesty servera bez
+    /// podpisu alebo kľúča titulu; bez siete.
+    #[test]
+    fn plagat_detailu_z_ram_v_hocijakej_sirke_h117() {
+        let a = "https://s3.example/api/v1/images/m1/poster?sig=a&exp=9";
+        let s = Arc::new(Server::default());
+        s.obrazky.lock().unwrap().insert(a.into(), png(300, 450));
+        let (pl, _riadky) = sluzba_so_zaznamom(&s, 1, Teplo::ziadne());
+        let (d, rx) = kanal();
+        let z = |k: &str, sirka| Ziadost {
+            kluc: k.into(),
+            adresy: vec![a.into()],
+            sirka,
+            povolena: None,
+            titul: None,
+        };
+        pl.nastav("s3", d.clone(), vec![z("m1", 100)]);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap().1.w, 100);
+        pl.nastav("s3", d, vec![z("m1", 120)]);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap().1.w, 120);
+        let n = s.ziadosti.lock().unwrap().len();
+        assert_eq!(pl.najsirsi_v_ram("/api/v1/images/m1/poster", None).map(|p| p.w), Some(120), "najširší");
+        assert!(pl.najsirsi_v_ram("images/m1/poster", None).is_some(), "relatívna cesta servera");
+        assert!(pl.najsirsi_v_ram("1/poster", None).is_none(), "len na hranici úseku cesty");
+        assert!(pl.najsirsi_v_ram("/api/v1/images/m2/poster", None).is_none());
+        assert!(pl.najsirsi_v_ram("", Some("tmdb:film:1")).is_none());
+        assert_eq!(s.ziadosti.lock().unwrap().len(), n, "bez siete");
+        assert!(obraz_s_cestou("https://h/a/b", "/a/b") && obraz_s_cestou("https://h/a/b", "a/b"));
+        assert!(!obraz_s_cestou("https://h/xa/b", "a/b") && !obraz_s_cestou("https://h/a/b", ""));
         pl.skonci();
     }
 
