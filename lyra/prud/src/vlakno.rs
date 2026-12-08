@@ -15,8 +15,15 @@
 //! - **H80 – prepnutie zvuku za behu** ([`FrontaZvuku`], [`ZasahFronty`]): pakety starého zvuku sa z fronty
 //!   zahodia (obraz vo fronte ostane – bez prerušenia), vráti sa poloha prehrávania zvuku (posledný vybraný paket)
 //!   a pakety nového zvuku sa do fronty **vkladajú podľa času** medzi pakety obrazu, kým nedobehnú koniec fronty.
+//! - **H104 – budík a zastavenie** (chladná krabička): kontajner, ktorý v tomto vlákne čaká na sieť (HLS na živom
+//!   okraji čaká na ďalšie načítanie zoznamu, obnova po výpadku na ďalší pokus), ohlási čas, kedy má zmysel skúsiť
+//!   znova (`budik`) – vlákno dovtedy spí (najviac [`NAJDLHSI_BUDIK`]; príkaz, zastavenie a žiadosť o iný zvuk
+//!   ho zobudia skôr). Bez budíka ako doteraz o 20 ms. Sťahovanie v tomto vlákne sa medzi opakovaniami pýta
+//!   `zastavene` – po Stop alebo prepnutí stanice už nič nesťahuje súbežne s novou stanicou.
 
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -102,6 +109,10 @@ struct Stav {
     chyba: Option<Chyba>,
     /// živý prúd čaká na údaje zo siete
     caka: bool,
+    /// H104: do kedy čakať (budík kontajnera); `None` = skúsiť znova o 20 ms
+    caka_do: Option<Instant>,
+    /// H104: zobudiť vlákno hneď (žiadosť o iný zvuk – [`FrontaZvuku::zobud`])
+    budenie: bool,
     /// posledné [`Kontajner::dalsi_paket`] volajúceho vrátilo `None` (fronta bola prázdna)
     naposledy_nic: bool,
     zastav: bool,
@@ -121,11 +132,20 @@ struct Spolocne {
     /// budí volajúceho (otvorenie, výsledok posunu)
     volajuci: Condvar,
     budic: Option<Budic>,
+    /// H104: kópia `Stav::zastav` bez zámku – pre sťahovanie v tomto vlákne ([`zastavene`])
+    zastavene: Arc<AtomicBool>,
 }
 
 impl Spolocne {
     fn zamkni(&self) -> MutexGuard<'_, Stav> {
         self.stav.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Zastaví vlákno (zahodenie kontajnera alebo otvárania).
+    fn zastav(&self) {
+        self.zamkni().zastav = true;
+        self.zastavene.store(true, Ordering::Release);
+        self.vlakno.notify_all();
     }
 
     fn zobud(&self) {
@@ -158,6 +178,7 @@ impl Otvaranie {
             vlakno: Condvar::new(),
             volajuci: Condvar::new(),
             budic: volby.budic.clone(),
+            zastavene: Arc::new(AtomicBool::new(false)),
         });
         let (s, v) = (sp.clone(), volby.clone());
         std::thread::Builder::new()
@@ -201,9 +222,49 @@ impl Otvaranie {
 impl Drop for Otvaranie {
     fn drop(&mut self) {
         if let Some(sp) = self.sp.take() {
-            sp.zamkni().zastav = true;
-            sp.vlakno.notify_all();
+            sp.zastav();
         }
+    }
+}
+
+/// H104: najdlhšie spanie vlákna na budík kontajnera (poistka – príkaz a zastavenie ho zobudia skôr).
+pub const NAJDLHSI_BUDIK: Duration = Duration::from_secs(10);
+/// Čakanie živého prúdu bez budíka (kontajner nevie, kedy prídu údaje).
+const CAKANIE_BEZ_BUDIKA: Duration = Duration::from_millis(20);
+
+thread_local! {
+    /// H104: najskorší čas, keď má zmysel znova volať `dalsi_paket` (ohlási ho kontajner v tomto vlákne)
+    static BUDIK: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// H104: zastavenie vlákna „lyra-prud“, v ktorom beží tento kód (inde `None`)
+    static ZASTAVENIE: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// **H104:** kontajner čaká na sieť do času `t` (ďalšie načítanie živého zoznamu, ďalší pokus obnovy) – vlákno
+/// „lyra-prud“ dovtedy spí, ak `dalsi_paket` vráti „čakám na údaje“. Viac volaní za jedno kolo = najskorší čas.
+/// Mimo vlákna nič nerobí.
+pub(crate) fn budik(t: Instant) {
+    BUDIK.with(|b| b.set(Some(b.get().map_or(t, |x| x.min(t)))));
+}
+
+/// **H104:** vlákno „lyra-prud“, v ktorom beží volajúci, už nemá pokračovať (Stop, prepnutie stanice) – opakovanie
+/// sťahovania má skončiť hneď. Mimo vlákna vždy `false`.
+pub(crate) fn zastavene() -> bool {
+    ZASTAVENIE.with(|z| z.borrow().as_ref().is_some_and(|a| a.load(Ordering::Acquire)))
+}
+
+/// **H104:** chladné čakanie `d` po kúskoch (najviac 250 ms), ktoré skončí hneď po [`zastavene`]; `false` =
+/// zastavené.
+pub(crate) fn spi(d: Duration) -> bool {
+    let do_kedy = Instant::now() + d;
+    loop {
+        if zastavene() {
+            return false;
+        }
+        let teraz = Instant::now();
+        if teraz >= do_kedy {
+            return true;
+        }
+        std::thread::sleep((do_kedy - teraz).min(Duration::from_millis(250)));
     }
 }
 
@@ -224,6 +285,7 @@ fn beh<F>(sp: Arc<Spolocne>, otvor: F, v: VolbyVlakna)
 where
     F: FnOnce() -> Vysledok<Box<dyn Kontajner>>,
 {
+    ZASTAVENIE.with(|z| *z.borrow_mut() = Some(sp.zastavene.clone()));
     let mut k = match otvor() {
         Ok(k) => k,
         Err(e) => {
@@ -264,12 +326,15 @@ where
                     continue;
                 }
                 if st.caka {
-                    // živý prúd bez nových údajov: skúsi znova o chvíľu (alebo hneď po príkaze)
-                    st = sp
-                        .vlakno
-                        .wait_timeout(st, Duration::from_millis(20))
-                        .unwrap_or_else(|e| e.into_inner())
-                        .0;
+                    // živý prúd bez nových údajov: skúsi znova o chvíľu – H104: v čase budíka kontajnera (alebo
+                    // hneď po príkaze, zastavení a žiadosti o iný zvuk)
+                    let cakat = st.caka_do.take().map_or(CAKANIE_BEZ_BUDIKA, |t| {
+                        t.saturating_duration_since(Instant::now()).min(NAJDLHSI_BUDIK)
+                    });
+                    if !st.budenie && !cakat.is_zero() {
+                        st = sp.vlakno.wait_timeout(st, cakat).unwrap_or_else(|e| e.into_inner()).0;
+                    }
+                    st.budenie = false;
                     st.caka = false;
                     continue;
                 }
@@ -293,8 +358,10 @@ where
             sp.zobud();
             continue;
         }
+        BUDIK.with(|b| b.set(None));
         let r = k.dalsi_paket();
         let caka = matches!(r, Ok(None)) && k.caka_na_udaje();
+        let caka_do = BUDIK.with(Cell::take);
         let mut budit = false;
         {
             let mut st = sp.zamkni();
@@ -323,7 +390,10 @@ where
                         st.nasytene = true;
                     }
                 }
-                Ok(None) if caka => st.caka = true,
+                Ok(None) if caka => {
+                    st.caka = true;
+                    st.caka_do = caka_do;
+                }
                 Ok(None) => {
                     st.koniec = true;
                     budit = true;
@@ -371,6 +441,10 @@ pub trait FrontaZvuku: Send + Sync {
 
     /// Poloha prehrávania stôp `stopy` bez zásahu (ns) – na výber segmentu pred [`FrontaZvuku::vymen_stopy`].
     fn poloha(&self, stopy: &[usize]) -> Option<i64>;
+
+    /// H104: zobudí vlákno, ktoré spí na budík kontajnera (žiadosť o iný zvuk sa vybaví hneď, nie až pri ďalšom
+    /// načítaní zoznamu).
+    fn zobud(&self) {}
 }
 
 /// H80: zásah do fronty [`KontajnerVoVlakne`] ([`KontajnerVoVlakne::zasah_fronty`]).
@@ -384,6 +458,12 @@ impl std::fmt::Debug for ZasahFronty {
 }
 
 impl FrontaZvuku for ZasahFronty {
+    fn zobud(&self) {
+        // príznak pod zámkom – zobudenie sa nestratí, ani keď vlákno práve číta
+        self.0.zamkni().budenie = true;
+        self.0.vlakno.notify_all();
+    }
+
     fn poloha(&self, stopy: &[usize]) -> Option<i64> {
         let st = self.0.zamkni();
         stopy.iter().filter_map(|&s| st.vybraty_ns.get(s).copied().flatten()).max()
@@ -457,8 +537,7 @@ impl KontajnerVoVlakne {
 
 impl Drop for KontajnerVoVlakne {
     fn drop(&mut self) {
-        self.sp.zamkni().zastav = true;
-        self.sp.vlakno.notify_all();
+        self.sp.zastav();
     }
 }
 

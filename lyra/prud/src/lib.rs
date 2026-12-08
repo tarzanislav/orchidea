@@ -37,8 +37,8 @@ pub mod volba_zvuku;
 pub mod zivy;
 
 pub use hls::{
-    Hlasenie, HlasenieObnovy, KontajnerHls, Obnova, PosunMimo, Stahovac, VolbyHls, riadok_zvuku, vyber_zvuk,
-    vyber_zvuk_poradie, vyber_zvuk_s,
+    Hlasenie, HlasenieObnovy, KontajnerHls, Obnova, PosunMimo, RIEDENIE_OBNOVY, RiedenieObnovy, Stahovac,
+    VolbyHls, riadok_zvuku, vyber_zvuk, vyber_zvuk_poradie, vyber_zvuk_s,
 };
 pub use http::{KlientHttp, OtvaracHttp};
 pub use rozpocet::{pamat_systemu, predvoleny_rozpocet, rozpocet_podla_pamate};

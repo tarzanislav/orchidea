@@ -129,6 +129,8 @@ struct StavVolby {
     fronta: Option<Arc<dyn FrontaZvuku>>,
     /// prepnutie bez prerušenia nejde (iný kodek) – prehrávač otvorí stanicu znova s týmto vydaním
     znova: Option<usize>,
+    /// H104: prepnutie na toto vydanie sa nepodarilo (zvukový zoznam sa neotvoril) – hrá doterajšie
+    neuspech: Option<usize>,
     /// riadky do záznamu prehrávača (len jazyky a počty)
     hlasenia: Vec<String>,
 }
@@ -206,6 +208,7 @@ impl VolbaZvuku {
         let ciel = (od + krok).rem_euclid(n as isize) as usize;
         s.ziadost = Some(ciel);
         self.ziadost.store(true, Ordering::Release);
+        zobud(s);
         Some(ciel)
     }
 
@@ -217,12 +220,19 @@ impl VolbaZvuku {
         }
         s.ziadost = Some(i);
         self.ziadost.store(true, Ordering::Release);
+        zobud(s);
         true
     }
 
     /// Prepnutie bez prerušenia nešlo (iný kodek) – vydanie, s ktorým treba stanicu otvoriť znova (raz).
     pub fn znova(&self) -> Option<usize> {
         self.zamkni().znova.take()
+    }
+
+    /// **H104:** žiadané vydanie, na ktoré sa prepnúť nepodarilo (od posledného volania) – hrá ďalej
+    /// [`VolbaZvuku::aktualne`]; prehrávač vráti OSD na skutočný jazyk.
+    pub fn neuspech(&self) -> Option<usize> {
+        self.zamkni().neuspech.take()
     }
 
     /// Riadky do záznamu od posledného volania.
@@ -263,6 +273,22 @@ impl VolbaZvuku {
         let mut s = self.zamkni();
         s.znova = Some(i);
         s.hlasenia.push(riadok);
+    }
+
+    /// H104: prepnutie na `i` sa nepodarilo, hrá doterajšie vydanie.
+    pub(crate) fn nepodarilo(&self, i: usize, riadok: String) {
+        let mut s = self.zamkni();
+        s.neuspech = Some(i);
+        s.hlasenia.push(riadok);
+    }
+}
+
+/// H104: žiadosť o prepnutie zobudí vlákno kontajnera, ak spí na budík (zámok voľby sa pustí pred zámkom fronty).
+fn zobud(s: MutexGuard<'_, StavVolby>) {
+    let f = s.fronta.clone();
+    drop(s);
+    if let Some(f) = f {
+        f.zobud();
     }
 }
 
@@ -399,7 +425,10 @@ impl JedenZvuk {
 
     fn prepni(&mut self, i: usize) {
         let vydania = self.volba.vydania();
-        let Some(&nova) = self.zvukove.get(i) else { return };
+        let Some(&nova) = self.zvukove.get(i) else {
+            self.volba.nepodarilo(i, format!("TS: zvuk {} nie je – hrá doterajší", popis(&vydania, i)));
+            return;
+        };
         if !zhodny_zvuk(&self.stopy[self.zvuk], &self.k.stopy()[nova]) {
             self.volba.nejde(
                 i,

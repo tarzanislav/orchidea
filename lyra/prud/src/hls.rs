@@ -28,20 +28,28 @@
 //!   chyba. Po dlhšom výpadku živého zoznamu pokračuje aktuálne okno ako nespojitosť (H47).
 //! - **H75 – živý prúd nikdy neskončí sám** ([`VolbyHls::zivy_bez_konca`]): zoznam bez `EXT-X-ENDLIST` (IPTV)
 //!   po chybe siete alebo servera neskončí – skúša znova donekonečna s odstupom 0,5 s, 1 s, 2 s, 4 s a potom stále
-//!   4 s (vlákno medzi pokusmi spí, čítačka dostáva „čakám na údaje“). Pri každom pokuse sa najprv znova stiahne
-//!   mediálny zoznam; ak segment z okna vypadol (404/410 alebo číslo pod `EXT-X-MEDIA-SEQUENCE`), skočí sa na
-//!   živý okraj (RFC 8216 §6.3.3 – segment aspoň tri cieľové trvania od konca) ako nespojitosťou – čítačka
-//!   nadviaže časovú os. Koniec len zvonka (Stop, prepnutie stanice = zahodenie kontajnera). Každý pokus sa
-//!   ohlási ([`VolbyHls::hlasenie_obnovy`], riadok `FILM_OBNOVA`). Zoznam s `EXT-X-ENDLIST` (VOD, S3) má limit
-//!   ako doteraz.
+//!   4 s (čítačka dostáva „čakám na údaje“; H104: vlákno medzi pokusmi spí na budík `vlakno::budik`). Pri každom
+//!   pokuse sa najprv znova stiahne mediálny zoznam; ak segment z okna vypadol (404/410 alebo číslo pod
+//!   `EXT-X-MEDIA-SEQUENCE`), skočí sa na živý okraj (RFC 8216 §6.3.3 – segment aspoň tri cieľové trvania od
+//!   konca) ako nespojitosťou – čítačka nadviaže časovú os. Koniec len zvonka (Stop, prepnutie stanice =
+//!   zahodenie kontajnera). Každý pokus sa ohlási ([`VolbyHls::hlasenie_obnovy`], riadok `FILM_OBNOVA`; H104:
+//!   prehrávač ich riedi – [`RiedenieObnovy`]). Zoznam s `EXT-X-ENDLIST` (VOD, S3) má limit ako doteraz.
+//! - **H104 – chladne:** po Stop sa už neopakuje ani nečaká (opakovanie klienta, prerušené telo, čakanie na
+//!   zoznam); na živom okraji vlákno spí do ďalšieho načítania zoznamu (budík), nie po 20 ms.
 //!
 //! - **H75 – zvuk v samostatnom vydaní** (`EXT-X-MEDIA:TYPE=AUDIO` s `URI`, RFC 8216 §4.3.4.1, príklad §8.6):
 //!   variant so skupinou zvuku (`AUDIO="…"`), ktorej vybraté vydanie má vlastný mediálny zoznam, sa otvorí
 //!   dvakrát – obraz z variantu a zvuk z vydania, každý so svojím sťahovaním (rovnaké opakovanie a skok na okraj
 //!   ako obraz). Pakety sa spoja podľa času (PTS/DTS → ns) do jedného prúdu; zvukové stopy idú za stopami variantu.
+//!   **H104:** zvuk vo variante (napr. en bez `URI` v tom istom MPEG-TS) sa vtedy vynechá – stopy aj pakety; stopa
+//!   vydania dostane jazyk a predvolenosť z `LANGUAGE` a `DEFAULT` (inak jadro vyberie prvý zvuk = zlý jazyk).
 //!   Jazyk: cs → sk → en, potom `DEFAULT=YES`, potom prvé ([`vyber_zvuk`]); pri otvorení riadok
 //!   `HLS: zvukových vydaní N (jazyky cs,en,…), vybraté <jazyk>`. Chyba zvuku obraz nezastaví. Ostatné jazyky sa
 //!   nesťahujú (ďalšie spojenie a dekódovanie navyše – chladná krabička).
+//! - **H104 – obraz nečaká na zvuk:** zvuk, ktorý čaká na ďalší pokus obnovy, sa nečíta (obraz ide ďalej sám) a
+//!   kontajner nikdy nespí – čas pokusu dostane vlákno ako budík. Živý samostatný zvuk sťahuje bez opakovania
+//!   klienta ([`Stahovac::stiahni_raz`]) – jeho opakovanie (0,5 + 1 + 2 + 4 s) by v spoločnom vlákne zastavilo aj
+//!   obraz; chybu rieši obnova s odstupom.
 //! - **H80 – prepnutie zvukového vydania za behu** ([`VolbyHls::volba_zvuku`], [`crate::volba_zvuku`]): zoznam
 //!   vydaní skupiny s vlastným zoznamom ide prehrávaču; na žiadosť sa zistí poloha prehrávania zvuku T (fronta
 //!   vlákna), otvorí sa nový zvukový zoznam od segmentu, v ktorom je T (rovnaké číslo segmentu – Media Sequence
@@ -66,6 +74,7 @@ use orchidea_media::hls::{
     self, DruhVydania, Hls, Inicializacia, MedialnyZoznam, MoznostiPrehravania, Sifrovanie, Vydanie,
 };
 use orchidea_media::kontajner::{self, FormatKontajnera, Kontajner, Posun};
+use orchidea_media::stopa::DruhStopy;
 use orchidea_media::zivy::ZivyZdroj;
 use orchidea_media::{Limity, Paket, Stopa};
 
@@ -75,6 +84,22 @@ use crate::volba_zvuku::{self, VolbaZvuku, ZvukoveVydanie, zakladny_jazyk};
 pub trait Stahovac: Send + Sync {
     /// GET úplnej adresy; `rozsah` = (dĺžka, posun) z `EXT-X-BYTERANGE`. Chybový stav servera je chyba.
     fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>>;
+
+    /// **H104:** ako [`Stahovac::stiahni`], ale bez vlastného opakovania po dočasnej chybe (jeden pokus) – živý
+    /// samostatný zvuk má opakovanie v obnove ([`VolbyHls::zivy_bez_konca`]); opakovanie klienta (0,5 + 1 + 2 + 4 s)
+    /// by v spoločnom vlákne zastavilo aj obraz. Predvolene to isté ako `stiahni`.
+    fn stiahni_raz(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        self.stiahni(adresa, rozsah)
+    }
+}
+
+/// H104: sťahovač živého samostatného zvuku – každé stiahnutie jeden pokus ([`Stahovac::stiahni_raz`]).
+struct JedenPokus(Arc<dyn Stahovac>);
+
+impl Stahovac for JedenPokus {
+    fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        self.0.stiahni_raz(adresa, rozsah)
+    }
 }
 
 /// Posun za vygenerovaný úsek – cieľ v ms časovej osi prúdu HLS.
@@ -140,6 +165,39 @@ impl Obnova {
 /// H75: volanie pri každom pokuse o obnovu (z vlákna sťahovania).
 pub type HlasenieObnovy = Arc<dyn Fn(&Obnova) + Send + Sync>;
 
+/// **H104:** po pokuse č. 10 najviac jeden riadok `FILM_OBNOVA` za tento čas.
+pub const RIEDENIE_OBNOVY: Duration = Duration::from_secs(60);
+
+/// **H104 – riedenie riadkov `FILM_OBNOVA`** (chladná krabička, menej riadkov denníka): trvalý výpadok skúša každé
+/// 4 s donekonečna – do záznamu ide 1., 2., 5. a 10. pokus, potom najviac raz za [`RIEDENIE_OBNOVY`] (~64 riadkov
+/// za hodinu namiesto ~900). Nový výpadok (počítadlo pokusov od 1) začína odznova. Číslo pokusu v riadku ukazuje,
+/// koľko ich medzitým bolo. Pokusy samé (a počítadlo siete `FILM_SIET`) sa nemenia.
+#[derive(Debug, Default)]
+pub struct RiedenieObnovy {
+    posledny: std::sync::Mutex<Option<Instant>>,
+}
+
+impl RiedenieObnovy {
+    /// Zapísať tento pokus do záznamu?
+    pub fn zapisat(&self, o: &Obnova) -> bool {
+        self.zapisat_v(o, Instant::now())
+    }
+
+    /// Ako [`RiedenieObnovy::zapisat`] v čase `teraz` (skúšky).
+    pub fn zapisat_v(&self, o: &Obnova, teraz: Instant) -> bool {
+        let mut p = self.posledny.lock().unwrap_or_else(|e| e.into_inner());
+        let zapisat = match o.pokus {
+            1 | 2 | 5 | 10 => true,
+            0..10 => false,
+            _ => p.is_none_or(|t| teraz.saturating_duration_since(t) >= RIEDENIE_OBNOVY),
+        };
+        if zapisat {
+            *p = Some(teraz);
+        }
+        zapisat
+    }
+}
+
 impl std::fmt::Debug for VolbyHls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -189,10 +247,6 @@ fn chyba_io(e: std::io::Error) -> Chyba {
     Chyba::VstupVystup(format!("sieť: {e}"))
 }
 
-/// H75: najdlhšie súvislé spanie vlákna počas čakania na ďalší pokus obnovy – potom sa vráti „čakám na údaje“,
-/// aby vlákno videlo Stop (zahodenie kontajnera) aj posun.
-const NAJDLHSIE_SPANIE: Duration = Duration::from_millis(250);
-
 /// H75: server segment (alebo zoznam) už nemá – 404 Not Found, 410 Gone (RFC 9110 §15.5.5, §15.5.11). Chyby
 /// klienta ([`crate::http::KlientHttp`]) nesú len stav, nie adresu.
 fn mimo_okna(e: &Chyba) -> bool {
@@ -217,12 +271,15 @@ impl Opakovanie {
         (1..=self.pokusov).contains(&n).then(|| self.prvy * (1 << (n - 1).min(3)))
     }
 
-    /// Opakovanie č. `n`: do počítadla siete a chladne počkať.
+    /// Opakovanie č. `n`: do počítadla siete a chladne počkať. H104: vo vlákne „lyra-prud“ po Stop alebo
+    /// prepnutí stanice (`vlakno::zastavene`) už nie – `false` (chyba hneď, nič sa nesťahuje súbežne s novou stanicou).
     fn pockaj(&self, n: u32) -> bool {
         let Some(d) = self.odstup(n) else { return false };
+        if crate::vlakno::zastavene() {
+            return false;
+        }
         orchidea_siet::odolnost::zapocitaj_opakovanie();
-        std::thread::sleep(d);
-        true
+        crate::vlakno::spi(d)
     }
 }
 
@@ -697,6 +754,8 @@ pub struct KontajnerHls {
     zvuk: Option<Box<KontajnerHls>>,
     /// H75: index prvej zvukovej stopy v [`KontajnerHls::stopy`]
     zvuk_od: usize,
+    /// H104: stopa variantu → stopa spojeného prúdu (`None` = zvuk vo variante, vynechaný pri samostatnom vydaní)
+    mapa_variantu: Option<Vec<Option<usize>>>,
     /// H75: paket čakajúci na spojenie podľa času – 0 obraz (variant), 1 zvuk
     spoj_cakajuci: [Option<Paket>; 2],
     spoj_skonceny: [bool; 2],
@@ -740,6 +799,8 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     };
     let op = Opakovanie::z(&volby);
     let mut adresa_zvuku = None;
+    // H104: vybraté vydanie s vlastným zoznamom (jazyk a `DEFAULT` pre jeho stopu)
+    let mut vybrate: Option<Vydanie> = None;
     let mut vydania_zvuku: Vec<Vydanie> = Vec::new();
     let mut zvuk_index = None;
     let pref = volby.volba_zvuku.as_ref().and_then(|v| v.preferovany().map(str::to_string));
@@ -756,6 +817,7 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
                 hlas_text(&volby, &riadok_zvuku(&h.vydania, g, z));
                 adresa_zvuku =
                     z.and_then(|z| h.vydania[z].adresa.as_deref()).map(|a| s_otazkou(otazka.as_deref(), a));
+                vybrate = z.map(|z| h.vydania[z].clone());
                 // H80: vydania s vlastným zoznamom – na prepnutie za behu
                 vydania_zvuku = zvukove(&h.vydania, g)
                     .into_iter()
@@ -779,12 +841,45 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     if let Some(a) = adresa_zvuku {
         match otvor_zvuk(st, a, otazka, &volby) {
             Ok(z) => {
+                // H104: zvuk vo variante (vydanie bez `URI`, RFC 8216 §4.3.4.2.1 – napr. en v tom istom MPEG-TS) sa
+                // pri samostatnom vydaní nepoužije: jeho stopy aj pakety von, inak by jadro hralo prvý zvuk (zlý
+                // jazyk) a vybraté vydanie by sa sťahovalo zbytočne
+                let mapa: Vec<Option<usize>> = {
+                    let mut n = 0;
+                    s.stopy
+                        .iter()
+                        .map(|t| {
+                            (t.druh != DruhStopy::Zvuk).then(|| {
+                                n += 1;
+                                n - 1
+                            })
+                        })
+                        .collect()
+                };
+                let vynechane = mapa.iter().filter(|m| m.is_none()).count();
+                if vynechane > 0 {
+                    s.stopy.retain(|t| t.druh != DruhStopy::Zvuk);
+                    s.mapa_variantu = Some(mapa);
+                    hlas_text(
+                        &volby,
+                        &format!("HLS: zvuk vo variante vynechaný ({vynechane}) – hrá vybraté vydanie"),
+                    );
+                }
                 s.zvuk_od = s.stopy.len();
                 for t in &z.stopy {
                     // obraz aj zvuk fMP4 mávajú obe `track_id` 1 – číslo stopy v spojenom prúde musí byť jedinečné
                     let mut t = t.clone();
                     while s.stopy.iter().any(|x| x.cislo == t.cislo) {
                         t.cislo = t.cislo.saturating_add(1 << 16);
+                    }
+                    // H104: jazyk a predvolenosť stopy z vydania (`LANGUAGE`, `DEFAULT`) – segment ich nenesie
+                    if t.druh == DruhStopy::Zvuk
+                        && let Some(v) = &vybrate
+                    {
+                        if let Some(j) = v.jazyk.as_deref().map(str::trim).filter(|j| !j.is_empty()) {
+                            t.jazyk = Some(j.to_string());
+                        }
+                        t.predvolena = v.predvolene;
                     }
                     s.stopy.push(t);
                 }
@@ -827,7 +922,15 @@ fn otvor_zvuk_od(
         Hls::Medialny(m) => m,
         Hls::Hlavny(_) => return Err(Chyba::PoskodeneData("HLS: zvukové vydanie je hlavný zoznam".into())),
     };
-    let volby = VolbyHls { posun_mimo: None, volba_zvuku: None, ..volby.clone() };
+    let mut volby = VolbyHls { posun_mimo: None, volba_zvuku: None, ..volby.clone() };
+    // H104: živý zvuk – každé stiahnutie jeden pokus, bez opakovania tela; chybu rieši obnova s odstupom (obraz
+    // v tom istom vlákne medzitým ide ďalej – nečaká 0,5 + 1 + 2 + 4 s na opakovania klienta)
+    let st: Arc<dyn Stahovac> = if volby.zivy_bez_konca && !m.koniec {
+        volby.opakovani = 0;
+        Arc::new(JedenPokus(st))
+    } else {
+        st
+    };
     let cislo = od(&m);
     let mut z = KontajnerHls::novy_od(st, adresa, otazka, m, volby, cislo)?;
     z.stopy = z.k.stopy().to_vec();
@@ -875,10 +978,9 @@ impl KontajnerHls {
         // rastúci zoznam ešte bez segmentov: počkať, kým server prvý vygeneruje
         let do_kedy = Instant::now() + volby.cakanie_na_segment;
         while zoznam.segmenty.is_empty() && !zoznam.koniec {
-            if Instant::now() >= do_kedy {
+            if Instant::now() >= do_kedy || !crate::vlakno::spi(Duration::from_millis(500)) {
                 return Err(Chyba::VstupVystup("HLS: zoznam je stále prázdny".into()));
             }
-            std::thread::sleep(Duration::from_millis(500));
             match nacitaj_zoznam(&*st, &adresa, Opakovanie::z(&volby))? {
                 Hls::Medialny(m) => zoznam = m,
                 Hls::Hlavny(_) => return Err(Chyba::PoskodeneData("HLS: zoznam sa zmenil na hlavný".into())),
@@ -908,6 +1010,7 @@ impl KontajnerHls {
             obnova_mimo_okna: false,
             zvuk: None,
             zvuk_od: 0,
+            mapa_variantu: None,
             spoj_cakajuci: [None, None],
             spoj_skonceny: [false, false],
             spoj_posledny: [None, None],
@@ -1032,15 +1135,14 @@ impl KontajnerHls {
         }
     }
 
-    /// H75: pokus o obnovu; `false` = ešte čakať (vlákno spí najviac [`NAJDLHSIE_SPANIE`] naraz), `true` = podávať.
+    /// H75: pokus o obnovu; `false` = ešte čakať, `true` = podávať. H104: kontajner sám nespí (obraz a zvuk sú
+    /// v jednom vlákne – spánok kvôli zvuku by zastavil aj obraz); čas pokusu ohlási vláknu ako budík
+    /// ([`crate::vlakno::budik`]) – vlákno spí, len keď nemá paket ani jeden prúd.
     fn skus_obnovu(&mut self) -> bool {
         let Some(o) = self.obnova_o else { return true };
-        let teraz = Instant::now();
-        if teraz < o {
-            std::thread::sleep((o - teraz).min(NAJDLHSIE_SPANIE));
-            if Instant::now() < o {
-                return false;
-            }
+        if Instant::now() < o {
+            crate::vlakno::budik(o);
+            return false;
         }
         self.obnova_o = None;
         orchidea_siet::odolnost::zapocitaj_opakovanie();
@@ -1216,7 +1318,11 @@ impl KontajnerHls {
                     self.volby.okno
                 )));
             }
-            // rastúci zoznam bez nových segmentov – vlákno sa spýta znova o chvíľu
+            // rastúci zoznam bez nových segmentov – vlákno sa spýta znova o chvíľu; H104: až v čase ďalšieho
+            // načítania zoznamu (RFC 8216 §6.3.4), nie každých 20 ms
+            if let Some(t) = self.dalsie_nacitanie {
+                crate::vlakno::budik(t);
+            }
             self.caka = true;
             return Ok(None);
         }
@@ -1252,15 +1358,35 @@ impl KontajnerHls {
             self.prepni_zvuk(&v, i);
         }
         self.spoj_caka = false;
-        if self.spoj_cakajuci[0].is_none() && !self.spoj_skonceny[0] {
+        while self.spoj_cakajuci[0].is_none() && !self.spoj_skonceny[0] {
             match self.dalsi_vlastny()? {
-                Some(p) => self.spoj_cakajuci[0] = Some(p),
-                None => self.spoj_skonceny[0] = !self.caka,
+                Some(mut p) => {
+                    // H104: zvuk vo variante pri samostatnom vydaní von, ostatné stopy na nové miesto
+                    if let Some(m) = &self.mapa_variantu {
+                        match m.get(p.stopa).copied().flatten() {
+                            Some(j) => p.stopa = j,
+                            None => continue,
+                        }
+                    }
+                    self.spoj_cakajuci[0] = Some(p);
+                }
+                None => {
+                    self.spoj_skonceny[0] = !self.caka;
+                    break;
+                }
             }
         }
         let od = self.zvuk_od;
         while self.spoj_cakajuci[1].is_none() && !self.spoj_skonceny[1] {
             let Some(z) = self.zvuk.as_mut() else { break };
+            // H104: zvuk čaká na ďalší pokus obnovy – nečítať ho (obraz nesmie čakať na zvuk; `moze_bez(1)` pustí
+            // obraz ďalej), len budík na čas pokusu
+            if let Some(o) = z.obnova_o
+                && Instant::now() < o
+            {
+                crate::vlakno::budik(o);
+                break;
+            }
             let r = z.dalsi_paket();
             let (seg, caka) = match &r {
                 Ok(Some(p)) => (z.p.segment_polohy(p.pozicia), false),
@@ -1368,10 +1494,12 @@ impl KontajnerHls {
     fn prepni_zvuk(&mut self, v: &Arc<VolbaZvuku>, i: usize) {
         let popisy = v.vydania();
         let popis = volba_zvuku::popis(&popisy, i);
-        let Some(a) = self.vydania_zvuku.get(i).and_then(|x| x.adresa.clone()) else { return };
-        if self.zvuk.is_none() {
+        // H104: každý neúspech ohlásiť voľbe – prehrávač vráti OSD na skutočný jazyk
+        let a = self.vydania_zvuku.get(i).and_then(|x| x.adresa.clone());
+        let Some(a) = a.filter(|_| self.zvuk.is_some()) else {
+            v.nepodarilo(i, format!("HLS: zvuk {popis} nie je – hrá doterajší"));
             return;
-        }
+        };
         let adresa = s_otazkou(self.otazka.as_deref(), &a);
         let stopy_zvuku: Vec<usize> = (self.zvuk_od..self.stopy.len()).collect();
         let fronta = v.fronta();
@@ -1412,7 +1540,7 @@ impl KontajnerHls {
         let novy = match novy {
             Ok(z) => z,
             Err(_) => {
-                hlas_text(&self.volby, &format!("HLS: zvuk {popis} sa neotvoril – hrá doterajší"));
+                v.nepodarilo(i, format!("HLS: zvuk {popis} sa neotvoril – hrá doterajší"));
                 return;
             }
         };
@@ -1476,8 +1604,10 @@ impl KontajnerHls {
                         "HLS: server nevygeneroval segment pre cieľ posunu".into(),
                     ));
                 }
-                if !self.obnov_zoznam(true)? {
-                    std::thread::sleep(Duration::from_secs(self.zoznam.cielove_trvanie_s.max(1)) / 2);
+                if !self.obnov_zoznam(true)?
+                    && !crate::vlakno::spi(Duration::from_secs(self.zoznam.cielove_trvanie_s.max(1)) / 2)
+                {
+                    return Err(Chyba::VstupVystup("HLS: posun prerušený (Stop)".into()));
                 }
             }
         }
