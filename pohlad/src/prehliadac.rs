@@ -639,6 +639,39 @@ pub struct Prehliadac {
     rozmer_vstup: Option<(PrvokPanela, String)>,
     /// Kreslič dizajnového systému (plátno okna sa doň len vymení, písmo si pamätá tvary znakov).
     kreslic: Option<Kreslic>,
+    /// Nakreslená plocha fotky – pri zmene len rozhrania (zvýraznenie, bublina) sa skopíruje (chladný systém).
+    vrstva_fotky: Option<VrstvaFotky>,
+}
+
+/// Nakreslená plocha fotky (body okna) a čím je daná. Výpočet bodov fotky (úroveň pyramídy, bilineárne, šachovnica)
+/// stál pri každom prekreslení [F] 57–135 ms pri okne 1280 × 800 až 1920 × 1080 a ≈ 440 ms pri 4K (2 jadrá) – aj keď
+/// sa zmenilo len zvýraznenie tlačidla. Kým sa nezmení nič z kľúča, kreslenie ju len skopíruje.
+struct VrstvaFotky {
+    kluc: KlucVrstvy,
+    body: Vec<Farba>,
+}
+
+/// Čím je daná plocha fotky: snímka B a A (drží ich – adresa sa preto nemôže použiť pre inú snímku), mierka,
+/// poloha, porovnanie, rozmer okna, mierka prostredia, oblasť a farba pozadia.
+struct KlucVrstvy {
+    b: Arc<Snimka>,
+    a: Option<Arc<Snimka>>,
+    cisla: [u32; 4],
+    rezim: Rezim,
+    oblast: [usize; 6],
+    pozadie: Farba,
+}
+
+impl PartialEq for KlucVrstvy {
+    fn eq(&self, o: &Self) -> bool {
+        Arc::ptr_eq(&self.b, &o.b)
+            && match (&self.a, &o.a) {
+                (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                (None, None) => true,
+                _ => false,
+            }
+            && (self.cisla, self.rezim, self.oblast, self.pozadie) == (o.cisla, o.rezim, o.oblast, o.pozadie)
+    }
 }
 
 /// Obdĺžnik na obrazovke daný okrajmi (x0, y0, x1, y1).
@@ -890,6 +923,7 @@ impl Prehliadac {
             nahlad_do: None,
             rozmer_vstup: None,
             kreslic: None,
+            vrstva_fotky: None,
         }
     }
 
@@ -3515,7 +3549,9 @@ impl Prehliadac {
         if self.katalog {
             self.kresli_katalog(&mut k);
         } else {
-            self.kresli_prehliadac(&mut k.p);
+            let mut vrstva = self.vrstva_fotky.take();
+            self.kresli_prehliadac(&mut k.p, &mut vrstva, pozadie);
+            self.vrstva_fotky = vrstva;
             self.kresli_uchopy(&mut k);
             self.kresli_porovnanie(&mut k);
             self.kresli_pas(&mut k);
@@ -3546,8 +3582,9 @@ impl Prehliadac {
         self.kreslic = Some(k);
     }
 
-    /// Plocha fotky, riadky pod ňou a pás náhľadov (bez lišty a panela úprav).
-    fn kresli_prehliadac(&self, p: &mut Platno) {
+    /// Plocha fotky, riadky pod ňou a pás náhľadov (bez lišty a panela úprav). Plochu fotky vezme z `vrstva`,
+    /// ak sa nezmenilo nič, čím je daná; inak ju nakreslí a uloží.
+    fn kresli_prehliadac(&self, p: &mut Platno, vrstva: &mut Option<VrstvaFotky>, pozadie: Farba) {
         let (w, h) = self.plocha();
         let hore = self.hore();
         let m = self.mierka_ui;
@@ -3557,6 +3594,10 @@ impl Prehliadac {
         let px_h = (((hore + h) as f32 * m).round() as usize).min(self.px.1) - px_hore;
         let b = self.aktualna();
         let a = self.oznaceny.and_then(|i| self.snimky.get(&i)).and_then(|r| r.as_ref().ok().cloned());
+        if b.is_none() {
+            // bez fotky sa uložená plocha (a snímka, ktorú drží) uvoľní
+            *vrstva = None;
+        }
         if let Some(b) = &b {
             let z = self.mierka(b);
             // ľavý horný roh obrazu na obrazovke
@@ -3569,34 +3610,57 @@ impl Prehliadac {
             let zp = z * m;
             // riadky plátna majú šírku okna, kreslí sa len plocha fotky vľavo od panela úprav
             let sw = self.px.0;
-            paralel::pre_kusy(&mut p.body[px_hore * sw..(px_hore + px_h) * sw], sw, |y, riadok| {
-                let iy = ((y as f32 + 0.5) / m - oy) / z;
-                for (x, o) in riadok[..px_w].iter_mut().enumerate() {
-                    let ix = ((x as f32 + 0.5) / m - ox) / z;
-                    if ix < 0.0 || iy < 0.0 || ix >= b_ref.sirka as f32 || iy >= b_ref.vyska as f32 {
-                        continue;
-                    }
-                    // A sa mapuje na rozmer B (rôzne veľké obrazy sa porovnajú v rovnakej polohe)
-                    let z_a = |s: &Snimka| {
-                        s.bod(
-                            ix * s.sirka as f32 / b_ref.sirka as f32,
-                            iy * s.vyska as f32 / b_ref.vyska as f32,
-                            zp,
-                        )
-                    };
-                    let bod = match (rezim, a_ref) {
-                        (Rezim::Deleny, Some(sa)) if x < delic => z_a(sa),
-                        (Rezim::Rozdiel, Some(sa)) => {
-                            let (u, v) = (z_a(sa), b_ref.bod(ix, iy, zp));
-                            let r =
-                                |c: usize| ((u[c] as i32 - v[c] as i32).unsigned_abs() * 8).min(255) as u8;
-                            [r(0), r(1), r(2), 255]
-                        }
-                        _ => b_ref.bod(ix, iy, zp),
-                    };
-                    *o = na_pozadi(bod, x, y + px_hore, m);
+            let kluc = KlucVrstvy {
+                b: b.clone(),
+                a: a.clone(),
+                cisla: [z.to_bits(), ox.to_bits(), oy.to_bits(), m.to_bits()],
+                rezim,
+                oblast: [px_hore, px_w, px_h, delic, sw, self.px.1],
+                pozadie,
+            };
+            let ulozena = vrstva.as_ref().is_some_and(|v| v.kluc == kluc && v.body.len() == px_w * px_h);
+            if ulozena && let Some(v) = vrstva.as_ref() {
+                for (y, r) in v.body.chunks_exact(px_w.max(1)).enumerate() {
+                    let i = (px_hore + y) * sw;
+                    p.body[i..i + px_w].copy_from_slice(r);
                 }
-            });
+            } else {
+                paralel::pre_kusy(&mut p.body[px_hore * sw..(px_hore + px_h) * sw], sw, |y, riadok| {
+                    let iy = ((y as f32 + 0.5) / m - oy) / z;
+                    for (x, o) in riadok[..px_w].iter_mut().enumerate() {
+                        let ix = ((x as f32 + 0.5) / m - ox) / z;
+                        if ix < 0.0 || iy < 0.0 || ix >= b_ref.sirka as f32 || iy >= b_ref.vyska as f32 {
+                            continue;
+                        }
+                        // A sa mapuje na rozmer B (rôzne veľké obrazy sa porovnajú v rovnakej polohe)
+                        let z_a = |s: &Snimka| {
+                            s.bod(
+                                ix * s.sirka as f32 / b_ref.sirka as f32,
+                                iy * s.vyska as f32 / b_ref.vyska as f32,
+                                zp,
+                            )
+                        };
+                        let bod = match (rezim, a_ref) {
+                            (Rezim::Deleny, Some(sa)) if x < delic => z_a(sa),
+                            (Rezim::Rozdiel, Some(sa)) => {
+                                let (u, v) = (z_a(sa), b_ref.bod(ix, iy, zp));
+                                let r = |c: usize| {
+                                    ((u[c] as i32 - v[c] as i32).unsigned_abs() * 8).min(255) as u8
+                                };
+                                [r(0), r(1), r(2), 255]
+                            }
+                            _ => b_ref.bod(ix, iy, zp),
+                        };
+                        *o = na_pozadi(bod, x, y + px_hore, m);
+                    }
+                });
+                let mut body = Vec::with_capacity(px_w * px_h);
+                for y in 0..px_h {
+                    let i = (px_hore + y) * sw;
+                    body.extend_from_slice(&p.body[i..i + px_w]);
+                }
+                *vrstva = Some(VrstvaFotky { kluc, body });
+            }
             // deliaca čiara a štítky A, B kreslí `kresli_porovnanie` v dizajnovom systéme
             if let Some(o) = &self.orezanie {
                 self.kresli_orezanie(p, o, b, (ox, oy + hore as f32), z, (hore, h));
@@ -4804,6 +4868,45 @@ mod skusky_mierky {
             // odchod myšou z ovládania zvýraznenie zruší
             p.vstup(Vstup::Mys { x: 20.0, y: 200.0 });
             assert_eq!(p.stav_priblizenia.pod_mysou, None, "mierka {m}");
+        }
+    }
+
+    /// Uložená plocha fotky: pri zmene len rozhrania sa skopíruje (bez výpočtu bodov), a obraz je vždy bod po bode
+    /// rovnaký ako nakreslený nanovo – aj po priblížení, posune, úprave, inej fotke a porovnaní A/B (mierka 1 a 2).
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn ulozena_plocha_fotky_ako_nakreslena_nanovo() {
+        let koren = fotky("vrstva_fotky");
+        for m in [1.0, 2.0] {
+            let mut p = prehliadac(&koren, ((1000.0 * m) as usize, (700.0 * m) as usize), m);
+            let mut predosla: Option<*const Farba> = None;
+            let kroky: [(&str, Option<Vstup>); 9] = [
+                ("pokoj", None),
+                ("myš nad lištou", Some(Vstup::Mys { x: 240.0, y: 26.0 })),
+                ("priblížiť", Some(Vstup::Povel(Povel::Priblizit))),
+                ("posun", Some(Vstup::Tahaj { dx: 13.0, dy: -7.0 })),
+                ("jas", Some(Vstup::Povel(Povel::JasViac))),
+                ("označiť A", Some(Vstup::Povel(Povel::Oznac))),
+                ("ďalšia fotka", Some(Vstup::Povel(Povel::Dalsi))),
+                ("porovnanie", Some(Vstup::Povel(Povel::Rezim))),
+                ("myš nad lištou znova", Some(Vstup::Mys { x: 280.0, y: 26.0 })),
+            ];
+            for (meno, v) in kroky {
+                if let Some(v) = v {
+                    p.vstup(v);
+                }
+                cakaj(&mut p);
+                let a = snimka(&mut p);
+                let len_rozhranie = meno.starts_with("myš");
+                let teraz = p.vrstva_fotky.as_ref().map(|v| v.body.as_ptr());
+                if len_rozhranie {
+                    assert_eq!(teraz, predosla, "mierka {m}, {meno}: plocha fotky sa len skopírovala");
+                }
+                p.vrstva_fotky = None;
+                let b = snimka(&mut p);
+                assert!(a.body == b.body, "mierka {m}, {meno}: uložená plocha sa líši od nakreslenej nanovo");
+                predosla = p.vrstva_fotky.as_ref().map(|v| v.body.as_ptr());
+            }
         }
     }
 
