@@ -3802,8 +3802,12 @@ fn relacia_sparovania(
             return None;
         };
         let tx = odosli.clone();
-        // H92: porty 80/8080, objavenie, lehota celej žiadosti, bez loopback
-        let ns = at::NastavenieServera::prevadzka(meno.clone(), jazyk);
+        // H92: porty 80/8080, objavenie, lehota celej žiadosti, bez loopback; len spojenia na adresu, ktorú
+        // ukazuje TV (nie cez iné rozhranie krabičky)
+        let ns = at::NastavenieServera {
+            adresa: Some(std::net::IpAddr::V4(ip)),
+            ..at::NastavenieServera::prevadzka(meno.clone(), jazyk)
+        };
         let posli = Box::new(move |u| {
             let _ = tx.send(Vstup::Api(SpravaApi::Server(u)));
         });

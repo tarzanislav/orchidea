@@ -1038,6 +1038,9 @@ pub struct NastavenieServera {
     pub lehota: Duration,
     /// H92: klienti z loopback (127.0.0.0/8, `::1`) – len skúšky ([`klient_povoleny`])
     pub loopback: bool,
+    /// H92: len spojenia na túto adresu krabičky (tú, ktorú ukazuje TV) – nie cez iné rozhranie (druhá sieťová
+    /// karta, VPN, zdieľanie cez USB); `None` = každá
+    pub adresa: Option<IpAddr>,
 }
 
 impl NastavenieServera {
@@ -1051,6 +1054,7 @@ impl NastavenieServera {
             jazyk,
             lehota: LEHOTA_SPOJENIA,
             loopback: false,
+            adresa: None,
         }
     }
 }
@@ -1610,6 +1614,9 @@ pub fn spusti(
         let p = u.local_addr().ok()?.port();
         let odpoved = odpoved_objavenia(&ns.meno, port);
         let loopback = ns.loopback;
+        // H92: odpoveď z adresy, ktorú ukazuje TV (server iné neprijme) – nie z adresy, ktorú zvolí smerovanie
+        // (krabička v sieti káblom aj cez Wi-Fi); otázky ostávajú na všetkých adresách (vysielanie)
+        let posielac = ns.adresa.and_then(|a| UdpSocket::bind((a, 0)).ok());
         let stop = stop.clone();
         std::thread::Builder::new()
             .name("objavenie".into())
@@ -1627,7 +1634,7 @@ pub fn spusti(
                             if odpovedat_na_objavenie(&b[..n], od, loopback)
                                 && obmedzenie.smie(Instant::now())
                             {
-                                let _ = u.send_to(&odpoved, od);
+                                let _ = posielac.as_ref().unwrap_or(&u).send_to(&odpoved, od);
                             }
                         }
                         Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
@@ -1658,6 +1665,10 @@ pub fn spusti(
                 continue;
             }
             let lokalna = s.local_addr().ok().map(|a| a.ip());
+            if o.ns.adresa.is_some_and(|a| lokalna != Some(a)) {
+                posli_odpoved(&mut s, &Odpoved::chyba(403, "rozhranie"));
+                continue;
+            }
             let (odpoved, potom) =
                 o.obsluz(&mut SLehotou { s: &s, koniec: Instant::now() + o.ns.lehota }, lokalna);
             posli_odpoved(&mut s, &odpoved);
@@ -2244,6 +2255,7 @@ mod skusky {
             jazyk: Jazyk::Sk,
             lehota: LEHOTA_SPOJENIA,
             loopback: true,
+            adresa: None,
         };
         let u = udalosti.clone();
         let mut srv = spusti(
@@ -2384,6 +2396,7 @@ mod skusky {
             jazyk: Jazyk::Sk,
             lehota: LEHOTA_SPOJENIA,
             loopback: true,
+            adresa: None,
         };
         let srv = spusti(ns.clone(), Kod::pevny("135790", PLATNOST_KODU), Box::new(nove()), Box::new(|_| {}))
             .unwrap();
@@ -2546,6 +2559,7 @@ mod skusky {
             jazyk: Jazyk::Sk,
             lehota,
             loopback: true,
+            adresa: None,
         };
         spusti(ns, Kod::pevny(kod, PLATNOST_KODU), Box::new(tokeny(ulozene)), Box::new(|_| {})).unwrap()
     }
@@ -2671,6 +2685,7 @@ mod skusky {
                 jazyk: Jazyk::Sk,
                 lehota: LEHOTA_SPOJENIA,
                 loopback: false,
+                adresa: None,
             },
             posli: Box::new(|_| {}),
             stop: stop.clone(),
@@ -2745,6 +2760,37 @@ mod skusky {
         udp.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
         udp.send_to(ZIADOST_OBJAVENIA, (Ipv4Addr::LOCALHOST, srv.port_objavenia().unwrap())).unwrap();
         assert!(udp.recv_from(&mut [0u8; 256]).is_err(), "objavenie z loopback v prevádzke bez odpovede");
+        srv.zastav_a_pockaj();
+        // len adresa krabičky, ktorú ukazuje TV (127.0.0.2 = „rozhranie domácej siete“) – spojenie na inú adresu
+        // tej istej krabičky (iné rozhranie) sa odmietne
+        let ns = NastavenieServera {
+            loopback: true,
+            porty: vec![0],
+            port_objavenia: Some(0),
+            adresa: Some(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))),
+            ..NastavenieServera::prevadzka("Krabička 05".into(), Jazyk::Sk)
+        };
+        let srv = spusti(
+            ns,
+            Kod::pevny("111111", PLATNOST_KODU),
+            Box::new(tokeny(Arc::default())),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        let (s, o) = surova(srv.port(), b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(s == 403 && o.contains("rozhranie"), "{o}");
+        // objavenie odpovie z tej adresy (aj keď otázka prišla na inú)
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        udp.send_to(ZIADOST_OBJAVENIA, (Ipv4Addr::LOCALHOST, srv.port_objavenia().unwrap())).unwrap();
+        let (_, od) = udp.recv_from(&mut [0u8; 256]).unwrap();
+        assert_eq!(od.ip(), IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)));
+        let mut t = TcpStream::connect((Ipv4Addr::new(127, 0, 0, 2), srv.port())).unwrap();
+        t.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        t.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.2\r\n\r\n").unwrap();
+        let mut o = Vec::new();
+        let _ = t.read_to_end(&mut o);
+        assert!(o.starts_with(b"HTTP/1.1 200 "), "{}", String::from_utf8_lossy(&o));
         srv.zastav_a_pockaj();
     }
 
@@ -3039,6 +3085,7 @@ mod skusky {
                 jazyk: Jazyk::Sk,
                 lehota: LEHOTA_SPOJENIA,
                 loopback: false,
+                adresa: None,
             },
             posli: Box::new(|_| {}),
             stop: Arc::new(AtomicBool::new(false)),
