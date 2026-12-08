@@ -624,6 +624,8 @@ pub struct Prehliadac {
     stav_panela: StavPlochy<PrvokPanela>,
     /// poloha myši počas ťahania ľavým (okno posiela posuny)
     mys_tahu: (f32, f32),
+    /// V3 krok 2d: stav tlačidiel lišty na Lupeni ([`Prehliadac::plocha_listy`])
+    stav_listy: StavPlochy<&'static str>,
     /// Ťahaný posuvník Svetla.
     tah_posuvnika: Option<TahPosuvnika>,
     /// V2 – živý náhľad počas ťahania posuvníka Svetlo: obraz pred ťahaním a jeho náhľad s ťahanou úpravou
@@ -879,6 +881,7 @@ impl Prehliadac {
             pod_mysou_uprav: None,
             stav_panela: StavPlochy::default(),
             mys_tahu: (0.0, 0.0),
+            stav_listy: StavPlochy::default(),
             tah_posuvnika: None,
             nahlad_tahu: None,
             nahlad_do: None,
@@ -1860,6 +1863,20 @@ impl Prehliadac {
         Some(zmena)
     }
 
+    /// Ťahanie posuvníka v paneli, ktorého pustenie okno neoznámilo, sa dokončí (stlačenie inde – lišta).
+    fn dokonci_tah_panela(&mut self) {
+        if !self.stav_panela.tahanie {
+            return;
+        }
+        let Some(mut p) = self.rozlozenie_uprav().and_then(|r| self.plocha_panela(&r)) else { return };
+        let o = p.spracuj(orchidea_lupen::Vstup::Stlac { x: -1.0, y: -1.0, tlacidlo: TlacidloMysi::Lave });
+        p.spracuj(orchidea_lupen::Vstup::Pusti { x: -1.0, y: -1.0, tlacidlo: TlacidloMysi::Lave });
+        self.stav_panela = p.stav();
+        for a in o.akcie {
+            self.akcia_panela(a);
+        }
+    }
+
     /// Akcia Lupeňa v sekcii Svetlo: posuvník (začiatok ťahania so živým náhľadom, poloha, koniec) a Obnoviť.
     fn akcia_panela(&mut self, a: Akcia<PrvokPanela>) -> bool {
         match a {
@@ -2798,6 +2815,9 @@ impl Prehliadac {
         }
         if let Some(r) = self.vstup_kosa(&v) {
             return r;
+        }
+        if let Some(r) = self.vstup_listy(&v) {
+            return r || prekreslit;
         }
         let r = match self.vstup_panela_uprav(&v, &mut prekreslit).or_else(|| self.vstup_meta(&v)) {
             Some(r) => r,
@@ -3895,19 +3915,116 @@ impl Prehliadac {
             return;
         }
         let u = self.rozlozenie();
-        let zapnute = |pv: Povel| match (pv, &self.orezanie) {
+        let nazov = self.nazov_listy();
+        // pozadie, meno súboru a oddeľovače kreslí lišta, tlačidlá a ich bublinu Lupeň
+        panel::kresli(
+            k,
+            self.tema(),
+            &u,
+            &nazov,
+            None,
+            |pv| self.povel_aktivny(pv),
+            |pv| self.nastroj_zapnuty(pv),
+        );
+        if let Some(p) = self.plocha_listy() {
+            p.kresli(k, self.tema());
+        }
+    }
+
+    /// Nástroj lišty je zapnutý (pásik pod ikonou).
+    fn nastroj_zapnuty(&self, pv: Povel) -> bool {
+        match (pv, &self.orezanie) {
             (Povel::OrezPomer(x), Some(o)) => o.pomer == x,
             (Povel::Oznac, _) => self.oznaceny.is_some() && self.oznaceny == Some(self.aktualny),
             (Povel::Orezat, Some(_)) => true,
             (Povel::Rezim, _) => self.oznaceny.is_some() && self.rezim != Rezim::Jeden,
             (Povel::Nastavenia, _) => self.karta_nastaveni.is_some(),
             _ => false,
-        };
-        let nazov = self.nazov_listy();
-        panel::kresli(k, self.tema(), &u, &nazov, self.pod_mysou, |pv| self.povel_aktivny(pv), zapnute);
-        if let Some(id) = self.pod_mysou {
-            panel::kresli_tip(k, self.tema(), &u, id);
         }
+    }
+
+    /// V3 krok 2d: tlačidlá lišty na Lupeni – miesta z rozloženia lišty, zapnuté a vypnuté povely zo stavu
+    /// prehliadača; konajú pri stlačení, bublina pod lištou. Hranice siahajú pod lištu (bublina nad fotkou).
+    fn plocha_listy(&self) -> Option<Plocha<&'static str>> {
+        if !self.panel_viditelny() {
+            return None;
+        }
+        let hranice = Obdlznik::novy(0.0, 0.0, self.sirka as f32, panel::VYSKA as f32 + 52.0);
+        let mut p = Plocha::nova(hranice, Pozadie::Ziadne, self.mierka_ui);
+        p.nastav_klik_pri_stlaceni(true);
+        let spodok = panel::Y_TLACIDLA + panel::VYSKA_TLACIDLA;
+        p.nastav_bublinu_pod(Some(panel::VYSKA as f32 + 6.0 - spodok));
+        for m in self.rozlozenie() {
+            let panel::Prvok::Tlacidlo(tl) = m.prvok else { continue };
+            let prvok = Prvok::Tlacidlo {
+                druh: tl.druh,
+                ikona: tl.ikona,
+                text: (!m.text.is_empty()).then(|| m.text.to_string()),
+                tip: Some(tl.tip.to_string()),
+                klaves: tl.klaves.map(str::to_string),
+                vybrane: self.nastroj_zapnuty(tl.povel),
+                male: false,
+            };
+            let r = Obdlznik::novy(m.x, panel::Y_TLACIDLA, m.sirka, panel::VYSKA_TLACIDLA);
+            p.pridaj_na(&self.pismo, tl.id, prvok, r);
+            p.vypni(tl.id, !self.povel_aktivny(tl.povel));
+        }
+        p.obnov_stav(self.stav_listy.clone());
+        Some(p)
+    }
+
+    /// V3 krok 2d: vstup do tlačidiel lišty (Lupeň); `None` = vstup patrí inam.
+    fn vstup_listy(&mut self, v: &Vstup) -> Option<bool> {
+        if self.napoveda {
+            return None;
+        }
+        let mut p = self.plocha_listy()?;
+        let pred = p.stav();
+        let vstup = match *v {
+            Vstup::Mys { x, y } => orchidea_lupen::Vstup::Pohyb { x, y },
+            Vstup::Klik { x, y } => orchidea_lupen::Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Lave },
+            _ => return None,
+        };
+        let (x, y) = match vstup {
+            orchidea_lupen::Vstup::Pohyb { x, y } | orchidea_lupen::Vstup::Stlac { x, y, .. } => (x, y),
+            _ => (-1.0, -1.0),
+        };
+        let jeho = p.prvok_na(x, y).is_some();
+        if jeho && matches!(vstup, orchidea_lupen::Vstup::Stlac { .. }) {
+            self.dokonci_tah_panela();
+        }
+        let o = p.spracuj(vstup);
+        // tlačidlo sa nepúšťa (koná pri stlačení) – stlačenie sa hneď uvoľní, aby ďalší vstup išiel inam
+        if matches!(vstup, orchidea_lupen::Vstup::Stlac { .. }) {
+            p.spracuj(orchidea_lupen::Vstup::Pusti { x, y, tlacidlo: TlacidloMysi::Lave });
+        }
+        self.stav_listy = p.stav();
+        let mut zmena = self.stav_listy != pred;
+        if !jeho {
+            if zmena {
+                self.zmena = true;
+            }
+            return None;
+        }
+        // nad tlačidlom lišty: iné zvýraznenia zhasnú
+        zmena |= self.pod_mysou.take().is_some()
+            | self.pod_mysou_uprav.take().is_some()
+            | self.pod_mysou_meta.take().is_some();
+        for a in o.akcie {
+            if let Akcia::Klik(id) = a
+                && let Some(pv) = self.rozlozenie().iter().find_map(|m| match m.prvok {
+                    panel::Prvok::Tlacidlo(t) if t.id == id => Some(t.povel),
+                    _ => None,
+                })
+            {
+                self.klik_v_paneli = true;
+                zmena |= self.vstup(Vstup::Povel(pv));
+            }
+        }
+        if zmena {
+            self.zmena = true;
+        }
+        Some(zmena)
     }
 
     /// Pravý panel úprav s bublinou pod kurzorom.

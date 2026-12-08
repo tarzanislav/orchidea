@@ -20,7 +20,9 @@ pub const VYSKA: usize = LISTA as usize;
 const VELKOST: f32 = 12.0;
 const OKRAJ: f32 = 5.0;
 /// Horný okraj tlačidiel lišty.
-const Y_TLACIDLA: f32 = (LISTA - TL) / 2.0;
+pub const Y_TLACIDLA: f32 = (LISTA - TL) / 2.0;
+/// Výška tlačidla lišty.
+pub const VYSKA_TLACIDLA: f32 = TL;
 /// Medzera medzi skupinami tlačidiel (s oddeľovačom v strede).
 const SKUPINA: f32 = 21.0;
 /// Ľavý okraj mena súboru (za znakom programu).
@@ -432,7 +434,8 @@ pub fn kresli(
     t: &Tema,
     u: &[Umiestnenie],
     nazov: &Nazov,
-    pod_mysou: Option<&str>,
+    // `None` = tlačidlá kreslí niekto iný (Lupeň); `Some(pod myšou)` = aj tlačidlá
+    pod_mysou: Option<Option<&str>>,
     aktivne: impl Fn(Povel) -> bool,
     zapnute: impl Fn(Povel) -> bool,
 ) {
@@ -461,15 +464,29 @@ pub fn kresli(
                 {
                     k.obdlznik(((koniec + m.x) / 2.0).round(), 16.0, 1.0, 20.0, 0.0, t.okraj);
                 }
-                let stav = if !aktivne(tl.povel) {
-                    Stav::Vypnuty
-                } else if pod_mysou == Some(tl.id) {
-                    Stav::PodMysou
-                } else {
-                    Stav::Bezny
-                };
-                let text = (!m.text.is_empty()).then_some(m.text);
-                prvky::tlacidlo(k, t, tl.druh, stav, zapnute(tl.povel), m.x, Y_TLACIDLA, TL, tl.ikona, text);
+                // tlačidlá kreslí Lupeň (`Prehliadac::plocha_listy`), ak sa dá; inak tu (skúšky bez Lupeňa)
+                if let Some(pod_mysou) = pod_mysou {
+                    let stav = if !aktivne(tl.povel) {
+                        Stav::Vypnuty
+                    } else if pod_mysou == Some(tl.id) {
+                        Stav::PodMysou
+                    } else {
+                        Stav::Bezny
+                    };
+                    let text = (!m.text.is_empty()).then_some(m.text);
+                    prvky::tlacidlo(
+                        k,
+                        t,
+                        tl.druh,
+                        stav,
+                        zapnute(tl.povel),
+                        m.x,
+                        Y_TLACIDLA,
+                        TL,
+                        tl.ikona,
+                        text,
+                    );
+                }
                 predosly = (tl.miesto == Miesto::Stred).then_some(m.x + m.sirka);
             }
             Prvok::Popis(_) => {

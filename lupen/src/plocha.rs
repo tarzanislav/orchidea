@@ -170,6 +170,8 @@ pub struct Plocha<I> {
     zmeny: Vec<Obdlznik>,
     /// tlačidlá, odkazy, prepínače a štítky konajú už pri stlačení (ako lišta ateliéru), nie pri pustení
     klik_pri_stlaceni: bool,
+    /// bublina vždy pod prvkom s týmto odstupom (lišta nástrojov); inak nad ním, ak sa zmestí
+    bublina_pod: Option<f32>,
 }
 
 /// Rozloženie prvkov do stĺpca (riadky pod sebou) – vytvorí [`Plocha::stlpec`].
@@ -238,6 +240,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             uprava: None,
             zmeny: vec![hranice],
             klik_pri_stlaceni: false,
+            bublina_pod: None,
         }
     }
 
@@ -245,6 +248,12 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
     /// predvolene až pri pustení nad prvkom (dá sa rozmyslieť odchodom myšou).
     pub fn nastav_klik_pri_stlaceni(&mut self, pri_stlaceni: bool) {
         self.klik_pri_stlaceni = pri_stlaceni;
+    }
+
+    /// Bublina vždy pod prvkom s odstupom `odstup` bodov (lišta nástrojov – nad ňou nie je miesto); `None` =
+    /// nad prvkom, ak sa zmestí do hraníc, inak pod ním.
+    pub fn nastav_bublinu_pod(&mut self, odstup: Option<f32>) {
+        self.bublina_pod = odstup;
     }
 
     /// Prvok, ktorý by myš v bode (x, y) ovládala (zapnutý, nie nadpis).
@@ -824,7 +833,9 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         let w = self.prvky[i].sirka_bubliny;
         let (r, h) = (self.prvky[i].r, &self.hranice);
         let mut spodok = r.y - 6.0;
-        if spodok - VYSKA_BUBLINY - PRESAH_BUBLINY < h.y {
+        if let Some(odstup) = self.bublina_pod {
+            spodok = r.y + r.h + odstup + VYSKA_BUBLINY;
+        } else if spodok - VYSKA_BUBLINY - PRESAH_BUBLINY < h.y {
             spodok = r.y + r.h + 6.0 + VYSKA_BUBLINY;
         }
         let (lavo, pravo) = (h.x + w / 2.0 + PRESAH_BUBLINY, h.x + h.w - w / 2.0 - PRESAH_BUBLINY);
