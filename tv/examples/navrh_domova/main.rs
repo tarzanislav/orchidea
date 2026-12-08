@@ -338,6 +338,14 @@ fn main() {
             }
             o.udalost(UdalostStanic::Kluc(Kluc::Dole));
             uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_ziva_menu{pripona}.png"));
+            // zobrazenie v riadkoch (vlastník 7. 12. 21:15) – stanice s logom, číslom, menom a programom
+            let mut o = ziva(st, true);
+            o.nastav_riadky(true);
+            for i in o.potrebne_loga() {
+                o.udalost(UdalostStanic::Logo(i, logo(i)));
+            }
+            o.udalost(UdalostStanic::Kluc(Kluc::Dole));
+            uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_ziva_riadky{pripona}.png"));
         }
     }
     // IPTV – knižnica filmov a seriálov (vymyslené tituly, vlastné obrázky)

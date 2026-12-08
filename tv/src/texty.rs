@@ -794,6 +794,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.stanice.hladam", "Hledám…", "Hľadám…", "Searching…"),
     ("iptv.stanice.dalej", "Dále {cas} · {nazov}", "Ďalej {cas} · {nazov}", "Next {cas} · {nazov}"),
     ("iptv.stanice.teraz", "Teď {cas} · {nazov}", "Teraz {cas} · {nazov}", "Now {cas} · {nazov}"),
+    // Živá TV – prepínač zobrazenia (vlastník 7. 12. 21:15)
+    ("iptv.ziva.mriezka", "Mřížka", "Mriežka", "Grid"),
+    ("iptv.ziva.riadky", "Řádky", "Riadky", "List"),
     ("iptv.stanice.bez_programu", "Bez programu", "Bez programu", "No programme guide"),
     (
         "iptv.stanice.napoveda",

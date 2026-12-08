@@ -82,6 +82,8 @@ pub enum ZonaZivej {
     Menu,
     Kategorie,
     Mriezka,
+    /// prepínač zobrazenia Mriežka · Riadky v hlavičke (vlastník 7. 12. 21:15)
+    Zobrazenie,
 }
 
 /// Program stanice: teraz, ďalej.
@@ -150,6 +152,8 @@ pub struct ZivaTv {
     cislo: Option<super::cislo::RozpisaneCislo>,
     /// H57: časti poslednej oblasti `prekresli` (prázdne = celá oblasť) – [`ZivaTv::casti_prekreslenia`]
     casti: Vec<Obdlznik>,
+    /// stanice v riadkoch (logo, číslo, meno, práve beží s časom a priebehom) namiesto mriežky
+    riadky: bool,
 }
 
 impl ZivaTv {
@@ -198,6 +202,7 @@ impl ZivaTv {
             hladanie: None,
             cislo: None,
             casti: Vec::new(),
+            riadky: false,
         };
         z.obnov_kategorie();
         z.obnov_filter();
@@ -238,6 +243,7 @@ impl ZivaTv {
             self.vyziadany_program.iter().filter_map(|&i| prevod(i)).collect();
         let (aktivna, zona, pozicia, prvy_rad) = (self.aktivna, self.zona, self.stanica_i, self.prvy_rad);
         let mut z = ZivaTv::nova(self.stupnica, u);
+        z.riadky = self.riadky;
         z.menu = self.menu.clone();
         z.teraz = self.teraz;
         z.posun_s = self.posun_s;
@@ -271,6 +277,19 @@ impl ZivaTv {
 
     pub fn stupnica(&self) -> &StupnicaTv {
         &self.stupnica
+    }
+
+    /// Stanice v riadkoch (prepínač Mriežka · Riadky v hlavičke). Voľbu si hostiteľ môže uložiť a pri ďalšom
+    /// otvorení nastaviť [`ZivaTv::nastav_riadky`].
+    pub fn riadky(&self) -> bool {
+        self.riadky
+    }
+
+    /// Zobrazenie v riadkoch (`true`) alebo v mriežke; zameraná stanica ostane viditeľná.
+    pub fn nastav_riadky(&mut self, riadky: bool) {
+        self.verzia = crate::domov::nova_verzia();
+        self.riadky = riadky;
+        self.posun_do_pohladu();
     }
 
     /// Zameraná časť a zameraná stanica (index v zozname hostiteľa).
@@ -380,6 +399,31 @@ impl ZivaTv {
         let nadpis_z = TV_OKRAJ_Y + r(8.0) + HORE * st.text.velkost - st.text.velkost * 0.3;
         let y = nadpis_z - DOLE * st.text.velkost + r(16.0) + 12.0;
         let medzera = r(MEDZERA_KARIET);
+        if self.riadky {
+            // riadok: meno (text) a relácia s časom (popis), pod nimi tenký priebeh; logo 2 : 1 vo výške riadku
+            let karta_h = r(12.0)
+                + (HORE - DOLE) * st.text.velkost
+                + r(8.0)
+                + (HORE - DOLE) * st.popis.velkost
+                + r(18.0);
+            let medzera = r(8.0);
+            let dalej_z = H - TV_OKRAJ_Y + DOLE * st.text.velkost;
+            let dole = dalej_z - HORE * st.text.velkost - r(10.0);
+            let radov = (((dole - y + medzera) / (karta_h + medzera)).floor() as usize).max(1);
+            return Mriezka {
+                x,
+                w,
+                nadpis_z,
+                y,
+                stlpcov: 1,
+                radov,
+                karta_w: w,
+                karta_h,
+                logo_h: karta_h - 2.0 * r(10.0),
+                medzera,
+                dalej_z,
+            };
+        }
         let stlpcov = (((w + medzera) / (r(KARTA_MIN) + medzera)).floor() as usize).max(1);
         let karta_w = (w - (stlpcov as f32 - 1.0) * medzera) / stlpcov as f32;
         let logo_h = karta_w * POMER_LOGA;
@@ -765,6 +809,32 @@ impl ZivaTv {
                 }
             }
             ZonaZivej::Mriezka => self.kluc_mriezky(k),
+            ZonaZivej::Zobrazenie => self.kluc_zobrazenia(k),
+        }
+    }
+
+    /// Prepínač Mriežka · Riadky: OK prepne, ▼ do staníc, ◀ do kategórií.
+    fn kluc_zobrazenia(&mut self, k: Kluc) -> OdozvaStanic {
+        let obsah = OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() };
+        match k {
+            Kluc::Ok => {
+                self.nastav_riadky(!self.riadky);
+                OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() }
+            }
+            Kluc::Dole if !self.filter.is_empty() => {
+                self.do_zony(ZonaZivej::Mriezka);
+                self.posun_do_pohladu();
+                obsah
+            }
+            Kluc::Vlavo => {
+                self.do_zony(ZonaZivej::Kategorie);
+                OdozvaStanic {
+                    prikaz: None,
+                    prekresli: Self::spoj(self.oblast_obsahu(), Some(self.stlpec.oblast())),
+                }
+            }
+            Kluc::Spat => OdozvaStanic { prikaz: Some(PrikazStanic::Zavriet), prekresli: None },
+            _ => OdozvaStanic::default(),
         }
     }
 
@@ -794,6 +864,10 @@ impl ZivaTv {
             }
             Kluc::Vlavo => Some(i - 1),
             Kluc::Vpravo => Some(i + 1).filter(|&x| x < n && x / m.stlpcov == i / m.stlpcov),
+            Kluc::Hore if i < m.stlpcov => {
+                self.do_zony(ZonaZivej::Zobrazenie);
+                return OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() };
+            }
             Kluc::Hore => i.checked_sub(m.stlpcov),
             Kluc::Dole => Some(i + m.stlpcov).filter(|&x| x < n).or_else(|| {
                 // posledný rad je neúplný: na poslednú stanicu
@@ -867,7 +941,9 @@ impl ZivaTv {
                         let o = self.stlpec.udalost(UdalostStlpca::Mys(m));
                         OdozvaStanic { prikaz: None, prekresli: o.prekresli }
                     }
-                    ZonaZivej::Mriezka => self.kluc_mriezky(if riadky > 0 { Kluc::Dole } else { Kluc::Hore }),
+                    ZonaZivej::Mriezka | ZonaZivej::Zobrazenie => {
+                        self.kluc_mriezky(if riadky > 0 { Kluc::Dole } else { Kluc::Hore })
+                    }
                 };
             }
         };
@@ -1078,7 +1154,11 @@ impl ZivaTv {
         let zam = (self.zona == ZonaZivej::Mriezka).then_some(self.stanica_i);
         for i in od..po {
             if dnu(self.kresba_karty(i, zam == Some(i))) {
-                self.karta_stanice(k, v, &m, i, zam == Some(i));
+                if self.riadky {
+                    self.riadok_stanice(k, v, &m, i, zam == Some(i));
+                } else {
+                    self.karta_stanice(k, v, &m, i, zam == Some(i));
+                }
             }
         }
         // posuvník
@@ -1134,13 +1214,41 @@ impl ZivaTv {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let nadpis = self.text_kategorie(j, self.aktivna);
-        let zdroj_w = (k.sirka(&self.u.zdroj, st.popis) + r(28.0)).min(m.w * 0.4);
+        let zdroj_w = (k.sirka(&self.u.zdroj, st.popis) + r(28.0)).min(m.w * 0.3);
         let pocet = self.filter.len().to_string();
         let ph = st.popis.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
         let pw = k.sirka(&pocet, st.popis) + 2.0 * r(12.0);
-        let nadpis = skrat(k, &nadpis, m.w - zdroj_w - pw - r(40.0), st.text);
+        let py0 = m.nadpis_z - st.text.velkost * 0.5 - ph / 2.0 + st.text.velkost * 0.1;
+        // prepínač Mriežka · Riadky vľavo od zdroja
+        let x1 = if self.u.zdroj.is_empty() { W - TV_OKRAJ_X } else { W - TV_OKRAJ_X - zdroj_w - r(36.0) };
+        let (po, sw) = self.prepinac(k, j, x1, py0, ph);
+        let zam = self.zona == ZonaZivej::Zobrazenie;
+        let fill = if zam { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+        k.obdlznik(po.x, po.y, po.w, po.h, po.h / 2.0, fill);
+        let mut sx = po.x;
+        for (n, kl) in ["iptv.ziva.mriezka", "iptv.ziva.riadky"].iter().enumerate() {
+            let vybrany = (n == 1) == self.riadky;
+            let farba = if vybrany || zam { t.text } else { t.text_druhy };
+            k.text_v_strede(
+                texty::text(j, kl),
+                sx,
+                sw[n],
+                zakladna_v_strede(po.y, po.h, st.popis),
+                st.popis,
+                farba,
+            );
+            if vybrany {
+                // zvolené zobrazenie: pásik pod textom (stav tvarom, nie len farbou)
+                k.obdlznik(sx + r(12.0), po.y + po.h - r(5.0), sw[n] - r(24.0), r(3.0), r(1.5), t.text);
+            }
+            sx += sw[n];
+        }
+        if zam {
+            prvky_tv::zameranie(k, t, po.x, po.y, po.w, po.h, po.h / 2.0);
+        }
+        let nadpis = skrat(k, &nadpis, po.x - m.x - pw - r(40.0), st.text);
         let nx = k.text(&nadpis, m.x, m.nadpis_z, st.text, t.text).max(m.x + k.sirka(&nadpis, st.text));
-        let py = m.nadpis_z - st.text.velkost * 0.5 - ph / 2.0 + st.text.velkost * 0.1;
+        let py = py0;
         k.obdlznik(nx + r(14.0), py, pw, ph, ph / 2.0, t.plocha_vyssia);
         k.text(&pocet, nx + r(14.0) + r(12.0), zakladna_v_strede(py, ph, st.popis), st.popis, t.text_druhy);
         if !self.u.zdroj.is_empty() {
@@ -1178,6 +1286,91 @@ impl ZivaTv {
 
     /// Karta stanice: plocha s lemom, logo v strede plochy 2 : 1, archív vľavo hore, hviezda vpravo hore, meno
     /// pod logom, tenký priebeh relácie dole; zameraná o 5 % väčšia s tieňom a rámikom.
+    /// Riadok stanice (zobrazenie Riadky): číslo, logo 2 : 1, meno s ikonami archívu a obľúbenej, práve beží
+    /// s časom od–do a tenký priebeh; zameraný má akcentovú plochu a rámik (bez zväčšenia – zoznam).
+    fn riadok_stanice(&self, k: &mut Kreslic, v: &Vzhlad, m: &Mriezka, i: usize, zamerana: bool) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let o = self.karta(i);
+        let s_i = self.filter[i];
+        let s = &self.u.stanice[s_i];
+        let (x, y, w, h) = (o.x, o.y, o.w, o.h);
+        let fill = if zamerana { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha };
+        k.obdlznik(x, y, w, h, r(12.0), fill);
+        k.lem_svetla(x, y, w, h, r(12.0), 1.0, 0xFFFFFF, if t.tmava { 45 } else { 130 });
+        let farba2 = if zamerana { t.text } else { t.text_druhy };
+        // číslo vpravo zarovnané v stĺpci na štyri číslice
+        let cw = k.sirka_cisel("0000", st.text);
+        let c = s.cislo.to_string();
+        let zz = y + r(12.0) + HORE * st.text.velkost;
+        let x0 = x + r(16.0);
+        k.cisla(&c, x0 + cw - k.sirka_cisel(&c, st.text), zz, st.text, farba2);
+        // logo 2 : 1 vo výške riadku
+        let lh = m.logo_h;
+        let (lx, ly, lw) = (x0 + cw + r(16.0), y + r(10.0), m.logo_h * 2.0);
+        k.obdlznik(lx, ly, lw, lh, r(8.0), zmiesaj(fill, t.okolie, 90));
+        if let Some(p) = self.loga.get(&s_i) {
+            let pad = r(4.0);
+            let mm = ((lw - 2.0 * pad) / p.w as f32).min((lh - 2.0 * pad) / p.h as f32);
+            let (pw, phh) = (p.w as f32 * mm, p.h as f32 * mm);
+            k.obraz(&p.body, p.w, p.h, lx + (lw - pw) / 2.0, ly + (lh - phh) / 2.0, pw, phh, 0.0);
+        }
+        // meno (vpravo ikony archívu a obľúbenej), pod ním práve beží s časom
+        let tx = lx + lw + r(20.0);
+        let koniec = x + w - r(16.0);
+        let si = st.popis.velkost * 1.1;
+        let mut ikony_x = koniec;
+        if self.oblubene.contains(&s_i) {
+            ikony_x -= si;
+            k.ikona(Ikona::Hviezda, ikony_x, zz - si * 0.85, si, if zamerana { t.text } else { t.hviezda });
+            ikony_x -= r(10.0);
+        }
+        if s.archiv {
+            ikony_x -= si;
+            k.ikona(Ikona::Historia, ikony_x, zz - si * 0.85, si, farba2);
+            ikony_x -= r(10.0);
+        }
+        let meno = skrat(k, &s.meno, ikony_x - tx - r(8.0), st.text);
+        k.text(&meno, tx, zz, st.text, t.text);
+        let z2 = zz - DOLE * st.text.velkost + r(8.0) + HORE * st.popis.velkost;
+        let tw = koniec - tx;
+        match self.program.get(&s_i) {
+            Some((Some(rel), _)) => {
+                let cas = match rel.koniec {
+                    Some(kn) => format!("{}–{}", self.cas(rel.od), self.cas(kn)),
+                    None => self.cas(rel.od),
+                };
+                let txt = skrat(k, &format!("{cas} · {}", rel.nazov), tw, st.popis);
+                k.text(&txt, tx, z2, st.popis, farba2);
+                if let Some(kn) = rel.koniec.filter(|&kn| kn > rel.od) {
+                    let minuta = self.teraz - (self.teraz + i64::from(self.posun_s)).rem_euclid(60);
+                    let podiel = ((minuta - rel.od) as f32 / (kn - rel.od) as f32).clamp(0.0, 1.0);
+                    let by = y + h - r(9.0);
+                    k.obdlznik(tx, by, tw, r(4.0), r(2.0), zmiesaj(fill, t.text, 30));
+                    k.obdlznik(tx, by, tw * podiel, r(4.0), r(2.0), t.akcent);
+                }
+            }
+            Some((None, _)) => {
+                let txt = skrat(k, texty::text(j, "iptv.stanice.bez_programu"), tw, st.popis);
+                k.text(&txt, tx, z2, st.popis, farba2);
+            }
+            None => {}
+        }
+        if zamerana {
+            prvky_tv::zameranie(k, t, x, y, w, h, r(12.0));
+        }
+    }
+
+    /// Prepínač Mriežka · Riadky v hlavičke: obdĺžnik pri pravom okraji `x1` (body) a šírky segmentov.
+    fn prepinac(&self, k: &Kreslic, j: texty::Jazyk, x1: f32, py: f32, ph: f32) -> (Obdlznik, [f32; 2]) {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let w = ["iptv.ziva.mriezka", "iptv.ziva.riadky"]
+            .map(|kl| k.sirka(texty::text(j, kl), st.popis) + r(28.0));
+        let spolu = w[0] + w[1];
+        (Obdlznik::novy(x1 - spolu, py, spolu, ph), w)
+    }
+
     fn karta_stanice(&self, k: &mut Kreslic, v: &Vzhlad, m: &Mriezka, i: usize, zamerana: bool) {
         let (t, st) = (v.tema, &self.stupnica);
         let r = |b: f32| st.rozmer(b);

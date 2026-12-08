@@ -349,7 +349,57 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, ZivaTv, Option<&'static str>)> {
     }
     k(&mut h, Kluc::Ok);
     v.push(("prázdna história", h, Some("menu.historia")));
+    // zobrazenie v riadkoch (vlastník 7. 12. 21:15): stanice s programom, bez programu, dlhé meno, obľúbené
+    let mut rr = ZivaTv::nova(st, udaje());
+    odpovedz(&mut rr);
+    do_zony(&mut rr, ZonaZivej::Kategorie);
+    k(&mut rr, Kluc::Dole);
+    k(&mut rr, Kluc::Ok);
+    rr.nastav_riadky(true);
+    odpovedz(&mut rr);
+    k(&mut rr, Kluc::Dole);
+    k(&mut rr, Kluc::Dole);
+    v.push(("riadky", rr.clone(), None));
+    k(&mut rr, Kluc::Zaciatok);
+    k(&mut rr, Kluc::Hore);
+    v.push(("prepínač zobrazenia", rr, None));
     v
+}
+
+/// Prepínač Mriežka · Riadky (vlastník 7. 12. 21:15): z prvého radu ▲ na prepínač, OK prepne, ▼ späť do staníc;
+/// v riadkoch jeden stĺpec, ▲▼ po staniciach, OK prehrá; voľba ostane pri výmene zoznamu.
+#[test]
+fn riadky_a_prepinac_zobrazenia() {
+    let mut o = ZivaTv::nova(stupnica(VelkostPisma::Bezne), UdajeStanic { oblubene: vec![], ..udaje() });
+    k(&mut o, Kluc::Zaciatok);
+    assert_eq!(o.zameranie(), (ZonaZivej::Mriezka, Some(0)));
+    assert!(k(&mut o, Kluc::Hore).prekresli.is_some());
+    assert_eq!(o.zameranie().0, ZonaZivej::Zobrazenie);
+    assert!(!o.riadky());
+    assert!(k(&mut o, Kluc::Ok).prekresli.is_some());
+    assert!(o.riadky());
+    let (s, r) = o.rozmer_mriezky();
+    assert!(s == 1 && r >= 5, "riadky: {s} × {r}");
+    k(&mut o, Kluc::Dole);
+    assert_eq!(o.zameranie(), (ZonaZivej::Mriezka, Some(0)));
+    k(&mut o, Kluc::Dole);
+    assert_eq!(o.zameranie().1, Some(1));
+    assert_eq!(k(&mut o, Kluc::Vpravo), OdozvaStanic::default(), "v riadkoch nie je stĺpec vpravo");
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Prehraj(1)));
+    for _ in 0..20 {
+        k(&mut o, Kluc::Dole);
+    }
+    let z = o.zameranie().1.unwrap();
+    assert!(z >= 20 && o.viditelne().contains(&z) && !o.viditelne().contains(&0), "posun po riadkoch: {z}");
+    o.vymen_udaje(udaje());
+    assert!(o.riadky(), "voľba ostane pri novom zozname");
+    o.nastav_riadky(false);
+    assert!(o.rozmer_mriezky().0 > 1);
+    // z prepínača ◀ do kategórií
+    k(&mut o, Kluc::Zaciatok);
+    k(&mut o, Kluc::Hore);
+    k(&mut o, Kluc::Vlavo);
+    assert_eq!(o.zameranie().0, ZonaZivej::Kategorie);
 }
 
 #[test]
