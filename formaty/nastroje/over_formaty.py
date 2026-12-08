@@ -765,6 +765,51 @@ def over_rozsirene_xmp(rng):
                 f"všetky 4 hodnoty ako ExifTool, {casti} časti" if ciel == "jpg" else "všetky 4 hodnoty v jednom balíku"))
         except Exception as e:  # noqa: BLE001
             zapis_vysledok("Rozšírené XMP", f"jpg → {ciel}", False, str(e)[:160])
+    # opačne: PNG s jedným veľkým XMP (iTXt) → náš JPEG musí XMP rozdeliť na hlavné a rozšírené (GUID = MD5)
+    import hashlib
+
+    from PIL import PngImagePlugin
+
+    jeden = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+             '<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+             'xmlns:dc="http://purl.org/dc/elements/1.1/" xmp:Rating="4">'
+             '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Názov</rdf:li></rdf:Alt></dc:title>'
+             '<dc:subject><rdf:Bag><rdf:li>kvet</rdf:li><rdf:li>orchidea</rdf:li></rdf:Bag></dc:subject>'
+             f'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">{ocakavane["XMP-dc:Description"]}</rdf:li></rdf:Alt>'
+             '</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>')
+    info = PngImagePlugin.PngInfo()
+    info.add_itxt("XML:com.adobe.xmp", jeden)
+    png = os.path.join(PRAC, "xmp_velke.png")
+    from PIL import Image
+
+    Image.fromarray((rng.random((48, 64, 3)) * 255).astype(np.uint8)).save(png, pnginfo=info)
+    z_png, _ = hodnoty(png)
+    vystup = os.path.join(PRAC, "xmp_velke_na.jpg")
+    try:
+        if z_png != ocakavane:
+            raise RuntimeError(f"ExifTool v zdrojovom PNG: {str({k: str(v)[:30] for k, v in z_png.items()})[:150]}")
+        nas_prevod(png, vystup)
+        nove, _ = hodnoty(vystup)
+        with open(vystup, "rb") as f:
+            b = f.read()
+        # rozšírené z bajtov súboru podľa normy: GUID v hlavnom = MD5 poskladaných častí
+        p = b"http://ns.adobe.com/xmp/extension/\0"
+        casti, i = {}, b.find(p)
+        while i >= 0:
+            dlzka = int.from_bytes(b[i - 2:i], "big") - 2
+            seg = b[i:i + dlzka]
+            guid, posun = seg[35:67], int.from_bytes(seg[71:75], "big")
+            casti[posun] = (guid, seg[75:])
+            i = b.find(p, i + 1)
+        cele = b"".join(v[1] for _, v in sorted(casti.items()))
+        guidy = {v[0] for v in casti.values()}
+        chyby = [f"{k}: {str(nove.get(k))[:30]!r}" for k in ocakavane if nove.get(k) != ocakavane[k]]
+        if len(casti) < 2 or len(guidy) != 1 or guidy.pop() != hashlib.md5(cele).hexdigest().upper().encode():
+            chyby.append(f"rozšírené: {len(casti)} častí, GUID nie je MD5 celku")
+        zapis_vysledok("Rozšírené XMP", "png (jedno veľké XMP) → jpg", not chyby, "; ".join(chyby)[:200]
+                       or f"rozdelené na hlavné a {len(casti)} časti, GUID = MD5, všetky 4 hodnoty ako ExifTool")
+    except Exception as e:  # noqa: BLE001
+        zapis_vysledok("Rozšírené XMP", "png (jedno veľké XMP) → jpg", False, str(e)[:160])
 
 
 def over_bezstratovo(rng):

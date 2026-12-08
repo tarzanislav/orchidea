@@ -816,6 +816,184 @@ pub fn zluc_rozsirene(hlavne: &[u8], rozsirene: &[u8]) -> Vysledok<Vec<u8>> {
     Ok(v.into_bytes())
 }
 
+/// Najviac bajtov hlavného XMP v jednom segmente APP1 JPEG (65 533 bajtov údajov − 29 bajtov mena priestoru).
+pub const NAJVIAC_HLAVNEHO_JPEG: usize = 65_504;
+
+/// Vlastnosti, ktoré pri rozdelení ostávajú v hlavnom XMP, kým sa dá (číta ich každý program aj bez rozšíreného);
+/// presunú sa až ako posledné, keď je niektorá z nich sama príliš veľká (napr. dlhý popis).
+const OSTAVAJU_V_HLAVNOM: [(&str, &str); 6] = [
+    (NS_XMP, "Rating"),
+    (NS_DC, "subject"),
+    (NS_DC, "title"),
+    (NS_DC, "description"),
+    (NS_DC, "creator"),
+    (NS_XMP_NOTE, "HasExtendedXMP"),
+];
+
+/// MD5 (RFC 1321) celej správy – GUID rozšíreného XMP je jeho MD5 (Adobe XMP Specification Part 3, 1.1.3.1).
+pub fn md5(data: &[u8]) -> [u8; 16] {
+    const S: [[u32; 4]; 4] = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
+    // K[i] = ⌊|sin(i + 1)| · 2³²⌋ (RFC 1321, 3.4)
+    let k: [u32; 64] = std::array::from_fn(|i| (((i + 1) as f64).sin().abs() * 4_294_967_296.0) as u32);
+    let mut h: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+    let mut sprava = data.to_vec();
+    sprava.push(0x80);
+    while sprava.len() % 64 != 56 {
+        sprava.push(0);
+    }
+    sprava.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_le_bytes());
+    for blok in sprava.chunks_exact(64) {
+        let m: [u32; 16] =
+            std::array::from_fn(|i| u32::from_le_bytes(blok[4 * i..4 * i + 4].try_into().expect("4")));
+        let [mut a, mut b, mut c, mut d] = h;
+        for i in 0..64 {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let t = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(m[g]);
+            a = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(t.rotate_left(S[i / 16][i % 4]));
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    let mut v = [0u8; 16];
+    for (i, x) in h.iter().enumerate() {
+        v[4 * i..4 * i + 4].copy_from_slice(&x.to_le_bytes());
+    }
+    v
+}
+
+/// XMP, ktoré sa nezmestí do jedného segmentu JPEG, rozdelí na hlavné a rozšírené (Adobe XMP Specification Part 3,
+/// 1.1.3.1): do rozšíreného idú najväčšie vlastnosti opisov (atribúty aj prvky), kým sa hlavné nezmestí do
+/// [`NAJVIAC_HLAVNEHO_JPEG`]; hodnotenie, kľúčové slová, názov, popis a autor až nakoniec. Opisy rozšíreného
+/// nesú deklarácie menných priestorov z miesta, odkiaľ vlastnosti prišli. Hlavné dostane `xmpNote:HasExtendedXMP`
+/// = MD5 rozšíreného (32 znakov 0–9 A–F). Vráti (hlavné, rozšírené).
+pub fn rozdel_pre_jpeg(xmp: &[u8]) -> Vysledok<(Vec<u8>, Vec<u8>)> {
+    let d = Dokument::rozober(xmp)?;
+    let opisy = d.opisy();
+    let prvy = *opisy.first().ok_or_else(|| chyba("chýba rdf:Description"))?;
+    let ostava = |u: &str, m: &str| OSTAVAJU_V_HLAVNOM.iter().any(|&(a, b)| a == u && b == m);
+    // kandidáti: (veľkosť, opis, rozsah, je atribút, až nakoniec); starý odkaz HasExtendedXMP ide preč vždy
+    type Kandidat = (usize, usize, Rozsah, bool, bool);
+    let mut kandidati: Vec<Kandidat> = Vec::new();
+    let mut prec: Vec<(usize, usize)> = Vec::new();
+    for &o in &opisy {
+        for a in &d.prvky[o].atributy {
+            let Some((u, m)) = &a.ns else { continue };
+            let rozsah = (a.pred, a.hodnota.1 + 1);
+            if u == NS_XMP_NOTE && m == "HasExtendedXMP" {
+                prec.push(rozsah);
+            } else if u != NS_RDF {
+                kandidati.push((rozsah.1 - rozsah.0, o, rozsah, true, ostava(u, m)));
+            }
+        }
+        for &c in &d.prvky[o].deti {
+            let (u, m) = &d.prvky[c].ns;
+            let rozsah = (d.prvky[c].zaciatok, d.prvky[c].koniec);
+            if u == NS_XMP_NOTE && m == "HasExtendedXMP" {
+                prec.push(rozsah);
+            } else {
+                kandidati.push((rozsah.1 - rozsah.0, o, rozsah, false, ostava(u, m)));
+            }
+        }
+    }
+    // najprv ostatné, potom základné; v každej skupine najväčšie najprv, rovnaké podľa polohy
+    kandidati.sort_by(|a, b| a.4.cmp(&b.4).then(b.0.cmp(&a.0)).then(a.2.0.cmp(&b.2.0)));
+    let predpona = d.predpona(prvy, NS_XMP_NOTE);
+    let deklaracia =
+        if predpona.is_some() { 0 } else { r#" xmlns:xmpNote="http://ns.adobe.com/xmp/note/""#.len() + 4 };
+    let pridane = r#" xmpNote:HasExtendedXMP="0123456789ABCDEF0123456789ABCDEF""#.len() + 4 + deklaracia;
+    let mut velkost = xmp.len() + pridane - prec.iter().map(|r| r.1 - r.0).sum::<usize>();
+    let mut presun = Vec::new();
+    for k in &kandidati {
+        if velkost <= NAJVIAC_HLAVNEHO_JPEG {
+            break;
+        }
+        velkost -= k.0;
+        presun.push(*k);
+    }
+    if velkost > NAJVIAC_HLAVNEHO_JPEG || presun.is_empty() {
+        return Err(Chyba::Limit(
+            "XMP: hlavné sa nezmestí do segmentu JPEG ani po presune vlastností".into(),
+        ));
+    }
+    // rozšírené: opisy v pôvodnom poradí s presunutými vlastnosťami v pôvodnom poradí
+    presun.sort_by_key(|k| k.2.0);
+    let mut rozsirene = String::from(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+    );
+    for &o in &opisy {
+        let z_opisu: Vec<_> = presun.iter().filter(|k| k.1 == o).collect();
+        if z_opisu.is_empty() {
+            continue;
+        }
+        // deklarácie platné v opise (najbližšia vyhráva); predpona rdf musí znamenať RDF
+        let mut dekl: Vec<(&str, &str)> = Vec::new();
+        let mut q = Some(o);
+        while let Some(i) = q {
+            for (pp, u) in &d.prvky[i].deklaracie {
+                if !dekl.iter().any(|(x, _)| x == pp) {
+                    dekl.push((pp, u));
+                }
+            }
+            q = d.prvky[i].rodic;
+        }
+        if dekl.iter().any(|&(pp, u)| pp == "rdf" && u != NS_RDF) {
+            return Err(chyba("predpona rdf s iným menným priestorom"));
+        }
+        let about = d.prvky[o]
+            .atributy
+            .iter()
+            .find(|a| a.ns.as_ref().is_some_and(|(u, m)| u == NS_RDF && m == "about"))
+            .map_or("", |a| &d.s[a.hodnota.0..a.hodnota.1]);
+        rozsirene.push_str(&format!(r#"<rdf:Description rdf:about="{}""#, about.replace('"', "&quot;")));
+        for (pp, u) in dekl.iter().filter(|(pp, _)| *pp != "rdf") {
+            let meno = if pp.is_empty() { "xmlns".to_string() } else { format!("xmlns:{pp}") };
+            rozsirene.push_str(&format!(" {meno}=\"{}\"", escapuj_atribut(u)));
+        }
+        for k in z_opisu.iter().filter(|k| k.3) {
+            rozsirene.push(' ');
+            rozsirene.push_str(d.s[k.2.0..k.2.1].trim_start());
+        }
+        rozsirene.push('>');
+        for k in z_opisu.iter().filter(|k| !k.3) {
+            rozsirene.push_str(&d.s[k.2.0..k.2.1]);
+        }
+        rozsirene.push_str("</rdf:Description>");
+    }
+    rozsirene.push_str("</rdf:RDF></x:xmpmeta>");
+    Dokument::rozober(rozsirene.as_bytes())?;
+    let guid: String = md5(rozsirene.as_bytes()).iter().map(|b| format!("{b:02X}")).collect();
+    // hlavné: presunuté a starý odkaz preč, nový odkaz do prvého opisu
+    let p = predpona.unwrap_or_else(|| volna_predpona(&d, Some(prvy), "xmpNote"));
+    let mut odkaz = String::new();
+    if deklaracia > 0 {
+        odkaz.push_str(&format!(r#" xmlns:{p}="{NS_XMP_NOTE}""#));
+    }
+    odkaz.push_str(&format!(r#" {p}:HasExtendedXMP="{guid}""#));
+    let mut upravy: Vec<(usize, usize, &str)> = presun.iter().map(|k| (k.2.0, k.2.1, "")).collect();
+    upravy.extend(prec.iter().map(|r| (r.0, r.1, "")));
+    let koniec = d.prvky[prvy].koniec_atributov;
+    upravy.push((koniec, koniec, odkaz.as_str()));
+    upravy.sort_by_key(|u| std::cmp::Reverse((u.0, u.1)));
+    let mut hlavne = d.s.to_string();
+    for (a, b, t) in upravy {
+        hlavne.replace_range(a..b, t);
+    }
+    Dokument::rozober(hlavne.as_bytes())?;
+    if hlavne.len() > NAJVIAC_HLAVNEHO_JPEG {
+        return Err(Chyba::Limit("XMP: hlavné po rozdelení stále nad 64 kB".into()));
+    }
+    Ok((hlavne.into_bytes(), rozsirene.into_bytes()))
+}
+
 /// XMP na zápis do PNG a TIFF: hlavné, s rozšíreným zlúčené do jedného balíka; ak zlúčiť nejde, len hlavné.
 pub fn na_zapis(m: &crate::obraz::Metadata) -> Option<std::borrow::Cow<'_, [u8]>> {
     let x = m.xmp.as_deref()?;
@@ -1062,6 +1240,83 @@ mod skusky {
         }
         assert!(uprav(DARKTABLE.as_bytes(), &Zmena { hodnotenie: Some(9), kluce: None }).is_err());
         assert!(uprav(DARKTABLE.as_bytes(), &Zmena { hodnotenie: None, kluce: kluce(&["a\nb"]) }).is_err());
+    }
+
+    /// MD5 podľa príkladov RFC 1321 (A.5).
+    #[test]
+    fn md5_rfc1321() {
+        let hex = |d: &[u8]| md5(d).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(hex(b"a"), "0cc175b9c0f1b6a831c399e269772661");
+        assert_eq!(hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(hex(b"message digest"), "f96b697d7cb7938d525a2f31aaf161d0");
+        assert_eq!(hex(b"abcdefghijklmnopqrstuvwxyz"), "c3fcd3d76192e4007dfb496cca67e13b");
+        assert_eq!(
+            hex(b"12345678901234567890123456789012345678901234567890123456789012345678901234567890"),
+            "57edf4a22be3c955ac49da2e2107b67a"
+        );
+    }
+
+    /// Veľké XMP (história úprav 200 kB ako prvok, dlhý atribút) sa rozdelí: hodnotenie, kľúčové slová, názov
+    /// a popis ostanú v hlavnom (pod 64 kB), veľké vlastnosti idú do rozšíreného s deklaráciami z predkov; GUID je
+    /// MD5 rozšíreného; zlúčené späť dá tie isté údaje.
+    #[test]
+    fn rozdelenie_pre_jpeg() {
+        let mut historia = String::new();
+        (0..20_000).for_each(|i| historia.push_str(&format!("krok {i:05} ")));
+        let dlhy_atribut = "x".repeat(30_000);
+        let xmp = format!(
+            concat!(
+                "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" ",
+                "xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\">",
+                "<rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" ",
+                "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\" ",
+                "xmp:Rating=\"5\" xmp:CreatorTool=\"iný program\" crs:Dlhy=\"{}\">",
+                "<dc:subject><rdf:Bag><rdf:li>kvet</rdf:li></rdf:Bag></dc:subject>",
+                "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Názov</rdf:li></rdf:Alt></dc:title>",
+                "<photoshop:History>{}</photoshop:History>",
+                "</rdf:Description></rdf:RDF></x:xmpmeta>"
+            ),
+            dlhy_atribut, historia
+        );
+        assert!(xmp.len() > 200_000);
+        let (h, r) = rozdel_pre_jpeg(xmp.as_bytes()).unwrap();
+        assert!(h.len() <= NAJVIAC_HLAVNEHO_JPEG, "{}", h.len());
+        let ht = String::from_utf8(h.clone()).unwrap();
+        let rt = String::from_utf8(r.clone()).unwrap();
+        // malé ostali, veľké odišli (aj dlhý atribút – po histórii by sa hlavné zmestilo, ale atribút je 30 kB)
+        assert!(
+            ht.contains("xmp:Rating=\"5\"")
+                && ht.contains("iný program")
+                && ht.contains("<rdf:li>kvet</rdf:li>")
+        );
+        assert!(!ht.contains("photoshop:History>") && rt.contains("<photoshop:History>krok 00000"));
+        assert!(
+            rt.contains("xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\""),
+            "deklarácia z rdf:RDF"
+        );
+        let guid: String = md5(&r).iter().map(|b| format!("{b:02X}")).collect();
+        assert!(ht.contains(&format!("xmpNote:HasExtendedXMP=\"{guid}\"")), "{ht}");
+        let u = citaj(&h).unwrap();
+        assert_eq!(
+            (u.hodnotenie, u.kluce.clone(), u.nazov.as_deref()),
+            (Some(5), kluce(&["kvet"]), Some("Názov"))
+        );
+        // späť jeden balík: tie isté vlastnosti
+        let z = zluc_rozsirene(&h, &r).unwrap();
+        let zt = String::from_utf8(z).unwrap();
+        assert!(zt.contains(&historia) && !zt.contains("HasExtendedXMP"));
+        assert_eq!(citaj(zt.as_bytes()).unwrap().hodnotenie, Some(5));
+        // samotný dlhý popis (základná vlastnosť) sa presunie až keď inak nejde; hodnotenie ostane
+        let popis = "p".repeat(90_000);
+        let x = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmp:Rating="2"><dc:description><rdf:Alt><rdf:li xml:lang="x-default">{popis}</rdf:li></rdf:Alt></dc:description></rdf:Description></rdf:RDF></x:xmpmeta>"#
+        );
+        let (h, r) = rozdel_pre_jpeg(x.as_bytes()).unwrap();
+        assert_eq!(citaj(&h).unwrap().hodnotenie, Some(2));
+        assert_eq!(citaj(&r).unwrap().popis.as_deref(), Some(popis.as_str()));
+        // malé XMP sa nedelí – nie je čo presunúť pod limit
+        assert!(rozdel_pre_jpeg(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>").is_err());
     }
 
     #[test]

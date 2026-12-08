@@ -359,14 +359,24 @@ fn segmenty_hlavicky(
         }
         segment(von, 0xE1, &d);
     }
-    if let Some(x) = &o.metadata.xmp
-        && x.len() + 29 <= 65_533
-    {
+    // XMP: hlavné do jedného segmentu; väčšie (napr. z PNG či TIFF s históriou úprav) sa rozdelí na hlavné
+    // a rozšírené (Adobe XMP Specification Part 3, 1.1.3.1) – inak by sa stratilo celé aj s hodnotením
+    type Cast<'a> = std::borrow::Cow<'a, [u8]>;
+    let xmp: Option<(Cast, Option<Cast>)> = match &o.metadata.xmp {
+        Some(x) if x.len() <= crate::xmp::NAJVIAC_HLAVNEHO_JPEG => {
+            Some((x.into(), o.metadata.xmp_rozsirene.as_deref().map(Into::into)))
+        }
+        Some(x) if o.metadata.xmp_rozsirene.is_none() => {
+            crate::xmp::rozdel_pre_jpeg(x).ok().map(|(h, r)| (h.into(), Some(r.into())))
+        }
+        _ => None,
+    };
+    if let Some((x, rozsirene)) = &xmp {
         let mut d = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
         d.extend_from_slice(x);
         segment(von, 0xE1, &d);
         // rozšírené XMP (Adobe XMP Specification Part 3, 1.1.3.1): časti s GUID z hlavného XMP, dĺžkou a posunom
-        if let (Some(r), Some(guid)) = (&o.metadata.xmp_rozsirene, super::dekoder::guid_rozsireneho_xmp(x))
+        if let (Some(r), Some(guid)) = (rozsirene, super::dekoder::guid_rozsireneho_xmp(x))
             && !r.is_empty()
             && u32::try_from(r.len()).is_ok()
         {

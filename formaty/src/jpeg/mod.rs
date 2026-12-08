@@ -105,6 +105,27 @@ mod skusky_tam_a_spat {
     use crate::obraz::{Limity, Model, Obraz, Vzorky};
     use orchidea_jadro::nahoda::Nahoda;
 
+    /// XMP nad 64 kB bez rozšíreného (napr. z PNG alebo TIFF) sa pri zápise JPEG rozdelí a prečíta späť;
+    /// hodnotenie ostane v hlavnom, GUID je MD5 rozšíreného.
+    #[test]
+    fn velke_xmp_sa_rozdeli() {
+        let mut o = fotka(32, 32, Model::Rgb);
+        let mut historia = String::new();
+        (0..15_000).for_each(|i| historia.push_str(&format!("krok {i:05} ")));
+        let xmp = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmp:Rating="3"><photoshop:History>{historia}</photoshop:History></rdf:Description></rdf:RDF></x:xmpmeta>"#
+        );
+        o.metadata.xmp = Some(xmp.into_bytes());
+        let d = zapis(&o, &NastavenieJpeg::default()).unwrap();
+        let spat = citaj(&d, &Limity::default()).unwrap();
+        let h = spat.metadata.xmp.expect("hlavné XMP");
+        let r = spat.metadata.xmp_rozsirene.expect("rozšírené XMP");
+        assert_eq!(crate::xmp::citaj(&h).unwrap().hodnotenie, Some(3));
+        assert!(String::from_utf8_lossy(&r).contains(&historia));
+        let guid: String = crate::xmp::md5(&r).iter().map(|b| format!("{b:02X}")).collect();
+        assert_eq!(dekoder::guid_rozsireneho_xmp(&h), Some(guid.as_bytes().try_into().unwrap()));
+    }
+
     /// Rozšírené XMP (Adobe XMP Specification Part 3, 1.1.3.1): 150 kB druhého balíka sa zapíše po častiach
     /// s GUID, dĺžkou a posunom a prečíta späť presne (aj popis bez dekódovania obrazu); bez odkazu v hlavnom XMP,
     /// s chýbajúcou časťou alebo nad limit metadát sa vynechá a hlavné XMP ostane.
