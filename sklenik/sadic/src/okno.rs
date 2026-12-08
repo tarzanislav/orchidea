@@ -23,7 +23,7 @@ use sklenik_karta::{Nastavenie, navrhni_meno};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -701,6 +701,17 @@ static VYSLEDOK: Mutex<Option<Result<String, String>>> = Mutex::new(None);
 /// Farba textu stavu (COLORREF) – číta sa pri kreslení prvku bez požičania stavu okna.
 static FARBA_STAVU: AtomicU32 = AtomicU32::new(0x0030_3030);
 static TEXT_PRIEBEHU: Mutex<String> = Mutex::new(String::new());
+/// H97: jazyk okna pre vlákno zápisu (index v `Jazyk::VSETKY`) – priebeh sa po prepnutí jazyka píše hneď v novom.
+static JAZYK_PRIEBEHU: AtomicU8 = AtomicU8::new(0);
+
+fn nastav_jazyk_priebehu(j: nk::Jazyk) {
+    let i = nk::Jazyk::VSETKY.iter().position(|&x| x == j).unwrap_or(0);
+    JAZYK_PRIEBEHU.store(i as u8, Ordering::Relaxed);
+}
+
+fn jazyk_priebehu() -> nk::Jazyk {
+    nk::Jazyk::VSETKY.get(JAZYK_PRIEBEHU.load(Ordering::Relaxed) as usize).copied().unwrap_or_default()
+}
 
 fn s_stavom<T>(f: impl FnOnce(&mut Stav) -> T) -> Option<T> {
     STAV.with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.as_mut().map(f)))
@@ -1231,6 +1242,7 @@ fn zmen_jazyk(s: &mut Stav, j: nk::Jazyk) {
         return;
     }
     s.jazyk = j;
+    nastav_jazyk_priebehu(j);
     if let Some(c) = texty::cesta_volby() {
         // nepodarené uloženie nevadí – okno ostane v zvolenom jazyku do zatvorenia
         let _ = texty::uloz_jazyk(&c, j);
@@ -1402,7 +1414,7 @@ fn text_fazy(j: nk::Jazyk, f: Faza) -> &'static str {
     )
 }
 
-fn spusti_pracu(hwnd: Hwnd, praca: Praca, dovol_virtualny: bool, zrus: Arc<AtomicBool>, j: nk::Jazyk) {
+fn spusti_pracu(hwnd: Hwnd, praca: Praca, dovol_virtualny: bool, zrus: Arc<AtomicBool>) {
     zrus.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let ocakavany = match &praca {
@@ -1431,6 +1443,7 @@ fn spusti_pracu(hwnd: Hwnd, praca: Praca, dovol_virtualny: bool, zrus: Arc<Atomi
             let t = start.elapsed().as_secs_f64().max(0.001);
             let rychlost = hotovo as f64 / 1e6 / t;
             let zostava = if podiel > 0.01 { t * (1.0 - podiel) / podiel } else { 0.0 };
+            let j = jazyk_priebehu();
             let text = match f {
                 Faza::Rozbalenie => tx(j, "okno.faza.rozbalenie_zip").to_string(),
                 _ => txs(
@@ -2175,7 +2188,7 @@ fn klik_zapis(hwnd: Hwnd) {
             _ => println!("okno: rozšírené – {}", zhrnutie.replace('\n', " ")),
         }
     }
-    spusti_pracu(hwnd, p, dovol, zrus, j);
+    spusti_pracu(hwnd, p, dovol, zrus);
 }
 
 fn hotovo(hwnd: Hwnd) {
@@ -2893,6 +2906,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 jazyk_karty_zmeneny: false,
             })
         });
+        nastav_jazyk_priebehu(j);
         s_stavom(|s| {
             nastav_texty_jazyka(s);
             obnov_texty(s);
