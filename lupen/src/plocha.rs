@@ -648,7 +648,12 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                 let v = self.hodnota_z_x(i, x);
                 akcie.extend(self.posuvnik_na(i, v, false));
             }
-            Prvok::Pole { text, .. } if self.uprava.is_none() => self.uprava = Some(text.clone()),
+            Prvok::Pole { text, .. } => {
+                if self.uprava.is_none() {
+                    self.uprava = Some(text.clone());
+                    akcie.push(Akcia::ZacatePisanie(self.prvky[i].id));
+                }
+            }
             _ if self.klik_pri_stlaceni => akcie.extend(self.aktivuj(i)),
             _ => {}
         }
@@ -765,6 +770,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                 if let Prvok::Pole { text, .. } = &self.prvky[i].prvok {
                     self.uprava = Some(text.clone());
                 }
+                akcie.push(Akcia::ZacatePisanie(self.prvky[i].id));
                 self.zmena(i);
             }
             (Klaves::Enter | Klaves::Medzera, _) => akcie.extend(self.aktivuj(i)),
@@ -790,11 +796,15 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
 
     fn stav_prvku(&self, i: usize) -> Stav {
         let z = &self.prvky[i];
+        let zamerany = self.zamerany == Some(i) && (self.zameranie_viditelne || self.uprava.is_some());
         if z.vypnuty {
             Stav::Vypnuty
+        } else if zamerany && matches!(z.prvok, Prvok::Pole { .. }) {
+            // pole stlačený stav nemá – pri písaní vždy rámik a kurzor
+            Stav::Zamerany
         } else if self.stlaceny == Some(i) && (self.pod_mysou == Some(i) || self.tahanie) {
             Stav::Stlaceny
-        } else if self.zamerany == Some(i) && (self.zameranie_viditelne || self.uprava.is_some()) {
+        } else if zamerany {
             Stav::Zamerany
         } else if self.pod_mysou == Some(i) {
             Stav::PodMysou

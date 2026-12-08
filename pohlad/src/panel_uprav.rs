@@ -726,6 +726,7 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
             PrvokPanela::Obnovit
                 | PrvokPanela::Posuvnik(_)
                 | PrvokPanela::Zmensit
+                | PrvokPanela::Retaz
                 | PrvokPanela::Pomer(_)
                 | PrvokPanela::NaSirku
                 | PrvokPanela::NaVysku
@@ -734,15 +735,6 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
         ) {
             continue;
         }
-        let stav = |aktivny: bool| {
-            if !aktivny {
-                Stav::Vypnuty
-            } else if s.pod_mysou == Some(p) {
-                Stav::PodMysou
-            } else {
-                Stav::Bezny
-            }
-        };
         match p {
             PrvokPanela::Hviezda(-1) => {
                 // odmietnutá: znak zákazu vo farbe chyby (pod myšou svetlejší), inak obrys ako neobsadená hviezda
@@ -805,39 +797,21 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
             PrvokPanela::Obnovit
             | PrvokPanela::Posuvnik(_)
             | PrvokPanela::Zmensit
+            | PrvokPanela::Retaz
             | PrvokPanela::Pomer(_)
             | PrvokPanela::NaSirku
             | PrvokPanela::NaVysku
             | PrvokPanela::OrezPotvrd
             | PrvokPanela::OrezZrus => {}
             PrvokPanela::RozmerVyberu(strana) => {
+                // pole kreslí Lupeň, popis nad ním panel
                 let popis = if strana == Strana::Sirka { "Šírka" } else { "Výška" };
                 k.text(popis, x, y - 7.0, POPIS, t.text_druhy);
-                let (hodnota, st) = match (s.rozmer_vstup, s.orezanie) {
-                    (Some((q, text)), _) if q == p => (text.to_string(), Stav::Zamerany),
-                    (_, Some(o)) => (
-                        (if strana == Strana::Sirka { o.rozmer.0 } else { o.rozmer.1 }).to_string(),
-                        stav(true),
-                    ),
-                    _ => (String::new(), Stav::Vypnuty),
-                };
-                prvky::pole(k, t, st, x, y, pw, &hodnota, "bodov");
             }
             PrvokPanela::Rozmer(strana) => {
+                // pole kreslí Lupeň, popis nad ním panel
                 let popis = if strana == Strana::Sirka { "Šírka" } else { "Výška" };
                 k.text(popis, x, r.y_rozmeru, POPIS, t.text_druhy);
-                let (hodnota, st) = match (s.rozmer_vstup, s.rozmer) {
-                    (Some((q, text)), _) if q == p => (text.to_string(), Stav::Zamerany),
-                    (_, Some((rw, rh))) => {
-                        ((if strana == Strana::Sirka { rw } else { rh }).to_string(), stav(s.aktivny))
-                    }
-                    _ => (String::new(), Stav::Vypnuty),
-                };
-                prvky::pole(k, t, st, x, y, pw, &hodnota, "bodov");
-            }
-            PrvokPanela::Retaz => {
-                let st = if s.aktivny { Stav::Bezny } else { Stav::Vypnuty };
-                prvky::tlacidlo(k, t, Druh::Ikona, st, true, x, y, ph, Some(Ikona::Retaz), None);
             }
         }
     }

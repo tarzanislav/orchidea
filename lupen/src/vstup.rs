@@ -61,6 +61,9 @@ pub enum Akcia<I> {
     Prepnute(I, bool),
     /// potvrdený text poľa (Enter, Tab alebo kliknutie mimo)
     Text(I, String),
+    /// začalo sa písanie do poľa (kliknutie alebo Enter) – ateliér, ktorý písanie vedie sám (napr. číslo sa píše
+    /// celé znova), si ho zapamätá; inak ho môže prehliadnuť
+    ZacatePisanie(I),
     /// zameranie klávesnicou odišlo za posledný (dopredu) alebo pred prvý prvok plochy – ateliér ho dá ďalšej
     /// časti okna
     ZameranieVon { dopredu: bool },

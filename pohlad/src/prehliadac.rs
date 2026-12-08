@@ -1522,11 +1522,6 @@ impl Prehliadac {
                 if prvok != Some(PrvokPanela::Vstup) && self.kluc_vstup.take().is_some() {
                     self.zmena = true;
                 }
-                if let Some(pole @ (PrvokPanela::Rozmer(_) | PrvokPanela::RozmerVyberu(_))) = prvok {
-                    self.rozmer_vstup = Some((pole, String::new()));
-                    self.zmena = true;
-                    return Some(true);
-                }
                 if self.rozmer_vstup.take().is_some() {
                     self.zmena = true;
                 }
@@ -1684,13 +1679,17 @@ impl Prehliadac {
         Some(hist)
     }
 
-    /// Prvky pravého panela, ktoré už sú na Lupeni (V3 krok 2a, 2b): Svetlo, Zmenšiť a panel orezania.
+    /// Prvky pravého panela, ktoré už sú na Lupeni (V3 krok 2a–2c): Svetlo, Veľkosť (polia, reťaz, Zmenšiť)
+    /// a panel orezania.
     fn na_lupeni(p: PrvokPanela) -> bool {
         matches!(
             p,
             PrvokPanela::Obnovit
                 | PrvokPanela::Posuvnik(_)
                 | PrvokPanela::Zmensit
+                | PrvokPanela::Rozmer(_)
+                | PrvokPanela::RozmerVyberu(_)
+                | PrvokPanela::Retaz
                 | PrvokPanela::Pomer(_)
                 | PrvokPanela::NaSirku
                 | PrvokPanela::NaVysku
@@ -1755,6 +1754,31 @@ impl Prehliadac {
                     tlacidlo(Druh::Ikona, Some(ik), None, vybrane)
                 }
                 PrvokPanela::OrezPotvrd => tlacidlo(Druh::Hlavne, None, Some("Orezať"), false),
+                // pomer strán ostáva vždy (informácia, kliknutie nič nerobí)
+                PrvokPanela::Retaz => tlacidlo(Druh::Ikona, Some(Ikona::Retaz), None, true),
+                PrvokPanela::Rozmer(strana) | PrvokPanela::RozmerVyberu(strana) => {
+                    // číslo sa píše celé znova (písanie vedie prehliadač – `rozmer_vstup`)
+                    let rozmer = match pr {
+                        PrvokPanela::Rozmer(_) => self.aktualna().map(|s| (s.sirka, s.vyska)),
+                        _ => orez.map(|o| {
+                            let (_, _, w, h) = o.vysledok();
+                            (w, h)
+                        }),
+                    };
+                    let text = match &self.rozmer_vstup {
+                        Some((q, t)) if *q == pr => t.clone(),
+                        _ => rozmer
+                            .map(|(w, h)| if strana == Strana::Sirka { w } else { h })
+                            .map_or(String::new(), |v| v.to_string()),
+                    };
+                    Prvok::Pole {
+                        meno: String::new(),
+                        text,
+                        jednotka: "bodov".into(),
+                        len_cisla: true,
+                        najviac_znakov: 5,
+                    }
+                }
                 _ => tlacidlo(Druh::Druhe, None, Some("Zrušiť"), false),
             };
             p.pridaj_na(&self.pismo, pr, prvok, Obdlznik::novy(x, y, w, h));
@@ -1765,6 +1789,8 @@ impl Prehliadac {
             return None;
         }
         p.obnov_stav(self.stav_panela.clone());
+        // zameranie Lupeňa zatiaľ len pri písaní rozmeru (klávesnica v paneli – krok 2d)
+        p.zamer(self.rozmer_vstup.as_ref().map(|(q, _)| *q));
         Some(p)
     }
 
@@ -1792,8 +1818,12 @@ impl Prehliadac {
         };
         // vstup patrí Lupeňu, ak je myš nad jeho prvkom alebo sa ťahá; stlačenie inde (pustenie po ťahaní okno
         // neoznámilo) ťahanie v Lupeni dokončí, ale patrí tomu, kde sa stlačilo (napr. Späť na lište)
+        let stlacene_na = match vstup {
+            orchidea_lupen::Vstup::Stlac { x, y, .. } => p.prvok_na(x, y),
+            _ => None,
+        };
         let jeho = match vstup {
-            orchidea_lupen::Vstup::Stlac { x, y, .. } => p.prvok_na(x, y).is_some(),
+            orchidea_lupen::Vstup::Stlac { .. } => stlacene_na.is_some(),
             orchidea_lupen::Vstup::Pohyb { x, y } | orchidea_lupen::Vstup::Pusti { x, y, .. } => {
                 pred.tahanie || p.prvok_na(x, y).is_some()
             }
@@ -1816,7 +1846,12 @@ impl Prehliadac {
         zmena |= self.pod_mysou_uprav.take().is_some() | self.pod_mysou.take().is_some();
         if let Vstup::Klik { .. } = v {
             self.klik_v_paneli = true;
-            zmena |= self.kluc_vstup.take().is_some() | self.rozmer_vstup.take().is_some();
+            zmena |= self.kluc_vstup.take().is_some();
+            // kliknutie mimo poľa, do ktorého sa píše, písanie zruší
+            if self.rozmer_vstup.as_ref().is_some_and(|(q, _)| Some(*q) != stlacene_na) {
+                self.rozmer_vstup = None;
+                zmena = true;
+            }
         }
         if zmena {
             self.zmena = true;
@@ -1875,6 +1910,13 @@ impl Prehliadac {
                 }
             }
             Akcia::Klik(PrvokPanela::OrezPotvrd) => self.vstup(Vstup::Povel(Povel::OrezPotvrd)),
+            Akcia::ZacatePisanie(pole @ (PrvokPanela::Rozmer(_) | PrvokPanela::RozmerVyberu(_))) => {
+                // písanie vedie prehliadač (číslo celé znova, Enter zmenší / nastaví výber)
+                self.rozmer_vstup = Some((pole, String::new()));
+                self.stav_panela.uprava = None;
+                self.zmena = true;
+                true
+            }
             Akcia::Klik(PrvokPanela::OrezZrus) => self.vstup(Vstup::Povel(Povel::OrezZrus)),
             _ => false,
         }
@@ -4238,6 +4280,28 @@ mod skusky_mierky {
             p.vstup(Vstup::Klik { x, y });
             p.vstup(Vstup::Pusti { x, y });
             assert!(p.orezanie.as_ref().is_some_and(|o| o.na_vysku), "mierka {m}: na výšku");
+            // pole rozmeru výberu: kliknutie začne písanie (číslo celé znova), pustenie ho nezruší, Enter nastaví
+            let (x, y) = stred(&p, PrvokPanela::RozmerVyberu(Strana::Sirka));
+            p.vstup(Vstup::Klik { x, y });
+            p.vstup(Vstup::Pusti { x, y });
+            assert_eq!(
+                p.rozmer_vstup,
+                Some((PrvokPanela::RozmerVyberu(Strana::Sirka), String::new())),
+                "mierka {m}"
+            );
+            assert!(p.pise(), "okno posiela znaky");
+            for c in "30\r".chars() {
+                p.vstup(Vstup::Znak(c));
+            }
+            assert!(p.rozmer_vstup.is_none());
+            assert_eq!(p.orezanie.as_ref().map(|o| o.vysledok().2), Some(30), "mierka {m}: šírka výberu 30");
+            // kliknutie na iný prvok písanie zruší
+            p.vstup(Vstup::Klik { x, y });
+            p.vstup(Vstup::Pusti { x, y });
+            let (x, y) = stred(&p, PrvokPanela::Pomer(Pomer::Volny));
+            p.vstup(Vstup::Klik { x, y });
+            assert!(p.rozmer_vstup.is_none(), "mierka {m}: písanie zrušené kliknutím inde");
+            p.vstup(Vstup::Pusti { x, y });
             // panel sa nakreslí aj s Lupeňom (bez pádu, v mierke)
             let _ = snimka(&mut p);
             let (x, y) = stred(&p, PrvokPanela::OrezZrus);

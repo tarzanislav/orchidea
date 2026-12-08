@@ -181,7 +181,7 @@ fn prepinac_a_stitky() {
 fn pole_pisanie_potvrdenie_a_zrusenie() {
     let mut p = panel(1.0);
     let (x, y) = stred(&p, P::Sirka);
-    assert!(klik(&mut p, x, y).is_empty());
+    assert_eq!(klik(&mut p, x, y), vec![Akcia::ZacatePisanie(P::Sirka)]);
     assert_eq!(p.kurzor(x, y), Kurzor::Text);
     kl(&mut p, Klaves::Backspace, false);
     for c in ['2', 'a', '5', '-'] {
