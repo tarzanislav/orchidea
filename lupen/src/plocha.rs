@@ -19,6 +19,8 @@ const RIADOK_PREPINACA: f32 = 32.0;
 const VYSKA_POSUVNIKA: f32 = 36.0;
 /// Šírka posuvníka, poľa a prepínača v riadku s inými prvkami.
 const SIRKA_V_RIADKU: f32 = 160.0;
+/// Výška odkazu (text a podčiarknutie).
+const VYSKA_ODKAZU: f32 = 24.0;
 /// Výška bubliny s popisom.
 const VYSKA_BUBLINY: f32 = 28.0;
 /// Presah kreslenia mimo prvku: rámik zamerania a vyhladenie; pri posuvníku úchop so svätožiarou.
@@ -114,16 +116,48 @@ struct Zaznam<I> {
     vypnuty: bool,
     /// plocha prvku na myš a rozloženie
     r: Obdlznik,
+    /// šírka bubliny (0 = prvok bublinu nemá) – zmeraná pri rozložení
+    sirka_bubliny: f32,
+}
+
+/// Stav plochy podľa označení prvkov – pre ateliér, ktorý plochu skladá znova pri každom kreslení a vstupe
+/// (hodnoty berie zo svojho stavu): [`Plocha::stav`] po vstupe uloží, [`Plocha::obnov_stav`] po zložení vráti.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StavPlochy<I> {
+    pub pod_mysou: Option<I>,
+    pub stlaceny: Option<I>,
+    pub zamerany: Option<I>,
+    pub zameranie_viditelne: bool,
+    pub tahanie: bool,
+    /// písanie do zameraného poľa: (pôvodný text, napísaný text)
+    pub uprava: Option<(String, String)>,
+}
+
+impl<I> Default for StavPlochy<I> {
+    fn default() -> Self {
+        StavPlochy {
+            pod_mysou: None,
+            stlaceny: None,
+            zamerany: None,
+            zameranie_viditelne: false,
+            tahanie: false,
+            uprava: None,
+        }
+    }
+}
+
+/// Šírka textu v bodoch – rovnako ako pri kreslení (`Kreslic::sirka` v tej istej mierke).
+fn sirka(pismo: &Pismo, mierka: f32, t: &str, rez: Rez) -> f32 {
+    pismo.sirka(t, rez.velkost * mierka, rez.hrubka * mierka) / mierka
 }
 
 /// Skupina prvkov rozhrania so stavom. Všetko v bodoch; `mierka` musí byť tá istá ako v kresliči (meria sa ňou
-/// šírka textu tak ako pri kreslení).
+/// šírka textu tak ako pri kreslení). Písmo dáva ateliér len pri rozložení – plocha ho nedrží, zložiť ju je lacné.
 #[derive(Debug)]
 pub struct Plocha<I> {
     hranice: Obdlznik,
     pozadie: Pozadie,
     mierka: f32,
-    pismo: Pismo,
     prvky: Vec<Zaznam<I>>,
     pod_mysou: Option<usize>,
     stlaceny: Option<usize>,
@@ -140,6 +174,7 @@ pub struct Plocha<I> {
 #[derive(Debug)]
 pub struct Stlpec<'a, I> {
     plocha: &'a mut Plocha<I>,
+    pismo: &'a Pismo,
     x: f32,
     y: f32,
     w: f32,
@@ -148,9 +183,9 @@ pub struct Stlpec<'a, I> {
 impl<I: Copy + PartialEq + std::fmt::Debug> Stlpec<'_, I> {
     /// Prvok na celý riadok (tlačidlo a štítok vo svojej šírke). Vráti jeho obdĺžnik.
     pub fn prvok(&mut self, id: I, prvok: Prvok) -> Obdlznik {
-        let (w, h) = self.plocha.rozmer(&prvok, self.w);
+        let (w, h) = self.plocha.rozmer(self.pismo, &prvok, self.w);
         let r = Obdlznik::novy(self.x, self.y, w, h);
-        self.plocha.pridaj(id, prvok, r);
+        self.plocha.pridaj_na(self.pismo, id, prvok, r);
         self.y += h + MEDZERA;
         r
     }
@@ -160,12 +195,12 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Stlpec<'_, I> {
     pub fn riadok(&mut self, polozky: Vec<(I, Prvok)>) -> Obdlznik {
         let (zaciatok, mut x, mut vyska) = (self.y, self.x, 0.0f32);
         for (id, prvok) in polozky {
-            let (w, h) = self.plocha.rozmer_v_riadku(&prvok);
+            let (w, h) = self.plocha.rozmer_v_riadku(self.pismo, &prvok);
             if x > self.x && x + w > self.x + self.w {
                 self.y += vyska + MEDZERA;
                 (x, vyska) = (self.x, 0.0);
             }
-            self.plocha.pridaj(id, prvok, Obdlznik::novy(x, self.y, w, h));
+            self.plocha.pridaj_na(self.pismo, id, prvok, Obdlznik::novy(x, self.y, w, h));
             x += w + MEDZERA;
             vyska = vyska.max(h);
         }
@@ -192,7 +227,6 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             hranice,
             pozadie,
             mierka,
-            pismo: Pismo::stonka(),
             prvky: Vec::new(),
             pod_mysou: None,
             stlaceny: None,
@@ -209,9 +243,9 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         self.hranice
     }
 
-    /// Rozloženie do stĺpca so ľavým horným rohom (x, y) a šírkou `w`.
-    pub fn stlpec(&mut self, x: f32, y: f32, w: f32) -> Stlpec<'_, I> {
-        Stlpec { plocha: self, x, y, w }
+    /// Rozloženie do stĺpca so ľavým horným rohom (x, y) a šírkou `w`; `pismo` meria texty (STONKA).
+    pub fn stlpec<'a>(&'a mut self, pismo: &'a Pismo, x: f32, y: f32, w: f32) -> Stlpec<'a, I> {
+        Stlpec { plocha: self, pismo, x, y, w }
     }
 
     /// Odstráni všetky prvky (nové rozloženie – iná veľkosť okna, iná mierka); zameranie sa zachová podľa
@@ -229,29 +263,31 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         self.vyprazdni();
     }
 
-    fn pridaj(&mut self, id: I, prvok: Prvok, r: Obdlznik) {
-        self.prvky.push(Zaznam { id, prvok, vypnuty: false, r });
+    /// Pridá prvok na miesto `r`, ktoré určil ateliér (vlastné rozloženie); `pismo` zmeria bublinu.
+    pub fn pridaj_na(&mut self, pismo: &Pismo, id: I, prvok: Prvok, r: Obdlznik) {
+        let sirka_bubliny = prvok.tip().map_or(0.0, |(tip, klaves)| {
+            let kw = klaves.map(|s| sirka(pismo, self.mierka, s, POPIS) + 12.0);
+            sirka(pismo, self.mierka, tip, TEXT) + 20.0 + kw.map_or(0.0, |k| k + 8.0)
+        });
+        self.prvky.push(Zaznam { id, prvok, vypnuty: false, r, sirka_bubliny });
         self.zmena(self.prvky.len() - 1);
     }
 
-    /// Šírka textu v bodoch – rovnako ako pri kreslení (`Kreslic::sirka` v tej istej mierke).
-    fn sirka(&self, t: &str, rez: Rez) -> f32 {
-        self.pismo.sirka(t, rez.velkost * self.mierka, rez.hrubka * self.mierka) / self.mierka
-    }
-
-    fn sirka_tlacidla(&self, ikona: bool, text: Option<&str>, h: f32) -> f32 {
+    fn sirka_tlacidla(&self, pismo: &Pismo, ikona: bool, text: Option<&str>, h: f32) -> f32 {
         let ik = if h >= 32.0 { IKONA } else { 16.0 };
         match (ikona, text) {
             (true, None) | (false, None) => h,
-            (false, Some(s)) => self.sirka(s, TLACIDLO_REZ) + 2.0 * 16.0,
-            (true, Some(s)) => self.sirka(s, TLACIDLO_REZ) + ik + 8.0 + 2.0 * 14.0,
+            (false, Some(s)) => sirka(pismo, self.mierka, s, TLACIDLO_REZ) + 2.0 * 16.0,
+            (true, Some(s)) => sirka(pismo, self.mierka, s, TLACIDLO_REZ) + ik + 8.0 + 2.0 * 14.0,
         }
     }
 
     /// Rozmer prvku na riadok stĺpca šírky `w`.
-    fn rozmer(&self, p: &Prvok, w: f32) -> (f32, f32) {
+    fn rozmer(&self, pismo: &Pismo, p: &Prvok, w: f32) -> (f32, f32) {
         match p {
-            Prvok::Tlacidlo { .. } | Prvok::Stitok { .. } => self.rozmer_v_riadku(p),
+            Prvok::Tlacidlo { .. } | Prvok::Stitok { .. } | Prvok::Odkaz { .. } => {
+                self.rozmer_v_riadku(pismo, p)
+            }
             Prvok::Posuvnik { .. } => (w, VYSKA_POSUVNIKA),
             Prvok::Prepinac { .. } => (w, RIADOK_PREPINACA),
             Prvok::Pole { .. } => (w, POLE),
@@ -259,14 +295,15 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         }
     }
 
-    fn rozmer_v_riadku(&self, p: &Prvok) -> (f32, f32) {
+    fn rozmer_v_riadku(&self, pismo: &Pismo, p: &Prvok) -> (f32, f32) {
         match p {
             Prvok::Tlacidlo { ikona, text, male, .. } => {
                 let h = if *male { TLACIDLO_MALE } else { TLACIDLO };
-                (self.sirka_tlacidla(ikona.is_some(), text.as_deref(), h), h)
+                (self.sirka_tlacidla(pismo, ikona.is_some(), text.as_deref(), h), h)
             }
-            Prvok::Stitok { text, .. } => (self.sirka(text, TEXT) + 24.0, STITOK),
-            _ => self.rozmer(p, SIRKA_V_RIADKU),
+            Prvok::Stitok { text, .. } => (sirka(pismo, self.mierka, text, TEXT) + 24.0, STITOK),
+            Prvok::Odkaz { text, .. } => (sirka(pismo, self.mierka, text, TEXT) + 6.0, VYSKA_ODKAZU),
+            _ => self.rozmer(pismo, p, SIRKA_V_RIADKU),
         }
     }
 
@@ -354,6 +391,50 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         }
         self.prvky[i].vypnuty = vypnuty;
         self.zmena(i);
+    }
+
+    /// Stav podľa označení prvkov (ateliér, ktorý plochu skladá pri každom vstupe znova, si ho uloží).
+    pub fn stav(&self) -> StavPlochy<I> {
+        let id = |i: Option<usize>| i.map(|i| self.prvky[i].id);
+        let uprava = match (&self.uprava, self.zamerany.map(|i| &self.prvky[i].prvok)) {
+            (Some(p), Some(Prvok::Pole { text, .. })) => Some((p.clone(), text.clone())),
+            _ => None,
+        };
+        StavPlochy {
+            pod_mysou: id(self.pod_mysou),
+            stlaceny: id(self.stlaceny),
+            zamerany: id(self.zamerany),
+            zameranie_viditelne: self.zameranie_viditelne,
+            tahanie: self.tahanie,
+            uprava,
+        }
+    }
+
+    /// Vráti stav uložený z [`Plocha::stav`] do plochy zloženej znova (prvok, ktorý už nie je alebo je vypnutý,
+    /// stav stratí). Oblasti zmien sa nemenia – ateliér kreslí celú plochu.
+    pub fn obnov_stav(&mut self, s: StavPlochy<I>) {
+        let ix = |id: Option<I>| id.and_then(|id| self.index(id)).filter(|&i| self.da_sa_zamerat(i));
+        (self.pod_mysou, self.stlaceny, self.zamerany) = (ix(s.pod_mysou), ix(s.stlaceny), ix(s.zamerany));
+        self.zameranie_viditelne = s.zameranie_viditelne;
+        self.tahanie = s.tahanie && self.stlaceny.is_some();
+        self.uprava = None;
+        if let (Some((povodny, pisany)), Some(i)) = (s.uprava, self.zamerany)
+            && let Prvok::Pole { text, .. } = &mut self.prvky[i].prvok
+        {
+            *text = pisany;
+            self.uprava = Some(povodny);
+        }
+    }
+
+    /// Text hodnoty posuvníka od ateliéru (poloha posuvníka je vlastná veličina ateliéru).
+    pub fn nastav_text_hodnoty(&mut self, id: I, t: &str) {
+        let Some(i) = self.index(id) else { return };
+        if let Prvok::Posuvnik { text, .. } = &mut self.prvky[i].prvok
+            && text.as_deref() != Some(t)
+        {
+            *text = Some(t.to_string());
+            self.zmena(i);
+        }
     }
 
     /// Zameraný prvok.
@@ -571,7 +652,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
     fn aktivuj(&mut self, i: usize) -> Option<Akcia<I>> {
         let id = self.prvky[i].id;
         let a = match &mut self.prvky[i].prvok {
-            Prvok::Tlacidlo { .. } => Akcia::Klik(id),
+            Prvok::Tlacidlo { .. } | Prvok::Odkaz { .. } => Akcia::Klik(id),
             Prvok::Prepinac { zapnute: v, .. } | Prvok::Stitok { vybrany: v, .. } => {
                 *v = !*v;
                 Akcia::Prepnute(id, *v)
@@ -683,7 +764,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
 
     // ── kreslenie ───────────────────────────────────────────────────────────────────────────────────────────
 
-    fn stav(&self, i: usize) -> Stav {
+    fn stav_prvku(&self, i: usize) -> Stav {
         let z = &self.prvky[i];
         if z.vypnuty {
             Stav::Vypnuty
@@ -705,9 +786,8 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         if self.stlaceny.is_some() || self.prvky[i].vypnuty {
             return None;
         }
-        let Prvok::Tlacidlo { tip: Some(tip), klaves, .. } = &self.prvky[i].prvok else { return None };
-        let kw = klaves.as_deref().map(|s| self.sirka(s, POPIS) + 12.0);
-        let w = self.sirka(tip, TEXT) + 20.0 + kw.map_or(0.0, |k| k + 8.0);
+        let (tip, klaves) = self.prvky[i].prvok.tip()?;
+        let w = self.prvky[i].sirka_bubliny;
         let (r, h) = (self.prvky[i].r, &self.hranice);
         let mut spodok = r.y - 6.0;
         if spodok - VYSKA_BUBLINY - PRESAH_BUBLINY < h.y {
@@ -717,7 +797,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         let cx = (r.x + r.w / 2.0).min(pravo).max(lavo);
         let o =
             Obdlznik::novy(cx - w / 2.0, spodok - VYSKA_BUBLINY, w, VYSKA_BUBLINY).rozsireny(PRESAH_BUBLINY);
-        Some((o, cx, spodok, tip, klaves.as_deref()))
+        Some((o, cx, spodok, tip, klaves))
     }
 
     /// Nakreslí celú plochu (v jej hraniciach).
@@ -750,21 +830,32 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
     }
 
     fn kresli_prvok(&self, k: &mut Kreslic, t: &Tema, i: usize) {
-        let (z, stav) = (&self.prvky[i], self.stav(i));
+        let (z, stav) = (&self.prvky[i], self.stav_prvku(i));
         let (r, vyp) = (z.r, stav == Stav::Vypnuty);
         let farba_mena = if vyp { t.text_vypnuty } else { t.text };
         match &z.prvok {
             Prvok::Tlacidlo { druh, ikona, text, vybrane, .. } => {
                 prvky::tlacidlo(k, t, *druh, stav, *vybrane, r.x, r.y, r.h, *ikona, text.as_deref());
             }
-            Prvok::Posuvnik { meno, hodnota, min, max, od_stredu, desatinne, jednotka, .. } => {
+            Prvok::Posuvnik {
+                meno,
+                hodnota,
+                min,
+                max,
+                od_stredu,
+                desatinne,
+                jednotka,
+                text: vlastny,
+                ..
+            } => {
                 let rozsah = (max - min).max(f32::EPSILON);
                 let poloha = if *od_stredu {
                     (hodnota - (min + max) / 2.0) / (rozsah / 2.0)
                 } else {
                     (hodnota - min) / rozsah
                 };
-                let text = Prvok::text_hodnoty(*hodnota, *desatinne, jednotka);
+                let text =
+                    vlastny.clone().unwrap_or_else(|| Prvok::text_hodnoty(*hodnota, *desatinne, jednotka));
                 prvky::posuvnik(k, t, stav, r.x, r.y, r.w, meno, &text, poloha, *od_stredu);
             }
             Prvok::Prepinac { meno, zapnute } => {
@@ -783,6 +874,22 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             }
             Prvok::Nadpis(s) => {
                 prvky::nadpis(k, t, s, r.x, r.y);
+            }
+            Prvok::Odkaz { text, .. } => {
+                let f = match stav {
+                    Stav::Vypnuty => t.text_vypnuty,
+                    Stav::PodMysou | Stav::Stlaceny => t.akcent_pod_mysou,
+                    _ => t.akcent_v_texte,
+                };
+                // základná čiara 6 bodov nad spodkom, podčiarknutie pod textom pod myšou
+                let tw = k.sirka(text, TEXT);
+                k.text(text, r.x + r.w - tw, r.y + r.h - 6.0, TEXT, f);
+                if matches!(stav, Stav::PodMysou | Stav::Stlaceny) {
+                    k.obdlznik(r.x + r.w - tw, r.y + r.h - 3.0, tw, 1.0, 0.0, f);
+                }
+                if stav == Stav::Zamerany {
+                    prvky::zameranie(k, t, r.x, r.y, r.w, r.h, 4.0);
+                }
             }
         }
     }

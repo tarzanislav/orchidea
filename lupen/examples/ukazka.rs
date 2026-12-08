@@ -12,7 +12,8 @@ fn main() {
         for mierka in [1.0f32, 2.0] {
             let mut p: Plocha<u8> =
                 Plocha::nova(Obdlznik::novy(0.0, 0.0, 320.0, 400.0), Pozadie::PlochaVyssia, mierka);
-            let mut s = p.stlpec(20.0, 20.0, 280.0);
+            let pismo = orchidea_pismo::Pismo::stonka();
+            let mut s = p.stlpec(&pismo, 20.0, 20.0, 280.0);
             s.prvok(0, Prvok::Nadpis("Svetlo".into()));
             s.riadok(vec![
                 (1, Prvok::ikona(Ikona::Orezat, "Orezať", Some("X"))),

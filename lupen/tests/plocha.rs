@@ -2,8 +2,9 @@
 //! bod po bode rovnaké ako celé kreslenie, nečinnosť bez zmien) a kontrast nakreslených prvkov vo všetkých témach.
 
 use orchidea_lupen::{
-    Akcia, Klaves, Kurzor, Modifikatory, Obdlznik, Plocha, Pozadie, Prvok, TlacidloMysi, Vstup,
+    Akcia, Klaves, Kurzor, Modifikatory, Obdlznik, Plocha, Pozadie, Prvok, StavPlochy, TlacidloMysi, Vstup,
 };
+use orchidea_pismo::Pismo;
 use orchidea_vzhlad::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, merat_kontrast};
 use orchidea_vzhlad::tema::{NOC, TEMY};
@@ -24,8 +25,9 @@ enum P {
 
 /// Panel ako v Pohľade: nadpis, tlačidlá s ikonou, posuvníky, prepínač, pole, štítky, hlavná akcia.
 fn panel(mierka: f32) -> Plocha<P> {
+    let pismo = Pismo::stonka();
     let mut p = Plocha::nova(Obdlznik::novy(0.0, 0.0, 320.0, 420.0), Pozadie::PlochaVyssia, mierka);
-    let mut s = p.stlpec(20.0, 20.0, 280.0);
+    let mut s = p.stlpec(&pismo, 20.0, 20.0, 280.0);
     s.prvok(P::Nadpis, Prvok::Nadpis("Svetlo".into()));
     s.riadok(vec![
         (P::Orez, Prvok::ikona(Ikona::Orezat, "Orezať", Some("X"))),
@@ -237,8 +239,9 @@ fn necinnost_a_zmeny_len_pri_zmene() {
 
 #[test]
 fn bublina_ostane_v_hraniciach() {
+    let pismo = Pismo::stonka();
     let mut p: Plocha<P> = Plocha::nova(Obdlznik::novy(0.0, 0.0, 200.0, 100.0), Pozadie::Plocha, 1.0);
-    let mut s = p.stlpec(16.0, 16.0, 168.0);
+    let mut s = p.stlpec(&pismo, 16.0, 16.0, 168.0);
     s.prvok(P::Orez, Prvok::ikona(Ikona::Orezat, "Orezať výberom (pomer strán podľa voľby)", Some("X")));
     let (x, y) = stred(&p, P::Orez);
     p.zmeny();
@@ -335,4 +338,69 @@ fn kreslenie_v_mierke_2_je_dvojnasobne() {
     assert_eq!((k.p.sirka, k.p.vyska), (640, 840));
     // pozadie plochy vyplnené celé (roh mimo prvkov)
     assert_eq!(k.p.body[0], NOC.plocha_vyssia);
+}
+
+/// Ateliér s vlastným rozložením a stavom: plochu skladá pri každom vstupe znova (hodnoty zo svojho stavu), stav
+/// Lupeňa si odkladá – ťahanie posuvníka, bublina a odkaz fungujú ako pri trvalej ploche.
+#[test]
+fn plocha_skladana_znova_pri_kazdom_vstupe() {
+    let pismo = Pismo::stonka();
+    let zloz = |jas: f32, stav: &StavPlochy<P>| {
+        let mut p: Plocha<P> = Plocha::nova(Obdlznik::novy(0.0, 0.0, 300.0, 140.0), Pozadie::Plocha, 1.0);
+        let odkaz = Prvok::odkaz("Obnoviť", Some("Vrátiť na pôvodné"));
+        p.pridaj_na(&pismo, P::Ulozit, odkaz, Obdlznik::novy(200.0, 16.0, 84.0, 24.0));
+        let mut posuvnik = Prvok::posuvnik("Jas", jas, -1.0, 1.0, 0.01);
+        if let Prvok::Posuvnik { tip, klaves, .. } = &mut posuvnik {
+            (*tip, *klaves) = (Some("Jas – ťahajte".into()), Some("J".into()));
+        }
+        p.pridaj_na(&pismo, P::Jas, posuvnik, Obdlznik::novy(16.0, 60.0, 268.0, 36.0));
+        p.nastav_text_hodnoty(P::Jas, &format!("{:+.0}", jas * 100.0));
+        p.obnov_stav(stav.clone());
+        p
+    };
+    let (mut jas, mut stav) = (0.0f32, StavPlochy::<P>::default());
+    let vstup = |v: Vstup, jas: &mut f32, stav: &mut StavPlochy<P>| {
+        let mut p = zloz(*jas, stav);
+        let o = p.spracuj(v);
+        *stav = p.stav();
+        for a in &o.akcie {
+            if let Akcia::Hodnota { hodnota, .. } = a {
+                *jas = *hodnota;
+            }
+        }
+        o.akcie
+    };
+    vstup(Vstup::Pohyb { x: 150.0, y: 70.0 }, &mut jas, &mut stav);
+    assert_eq!(stav.pod_mysou, Some(P::Jas));
+    // ťahanie cez viac zložení
+    vstup(Vstup::Stlac { x: 150.0, y: 86.0, tlacidlo: TlacidloMysi::Lave }, &mut jas, &mut stav);
+    assert!(stav.tahanie);
+    let a = vstup(Vstup::Pohyb { x: 284.0, y: 86.0 }, &mut jas, &mut stav);
+    assert_eq!(a, vec![Akcia::Hodnota { id: P::Jas, hodnota: 1.0, koniec: false }]);
+    let a = vstup(Vstup::Pusti { x: 284.0, y: 86.0, tlacidlo: TlacidloMysi::Lave }, &mut jas, &mut stav);
+    assert_eq!(a, vec![Akcia::Hodnota { id: P::Jas, hodnota: 1.0, koniec: true }]);
+    assert!(!stav.tahanie);
+    // vlastný text hodnoty od ateliéru
+    let p = zloz(jas, &stav);
+    assert!(matches!(p.prvok(P::Jas), Some(Prvok::Posuvnik { text: Some(t), .. }) if t == "+100"));
+    // odkaz: kliknutie = Klik
+    let mut a = vstup(Vstup::Pohyb { x: 270.0, y: 28.0 }, &mut jas, &mut stav);
+    a.extend(vstup(Vstup::Stlac { x: 270.0, y: 28.0, tlacidlo: TlacidloMysi::Lave }, &mut jas, &mut stav));
+    a.extend(vstup(Vstup::Pusti { x: 270.0, y: 28.0, tlacidlo: TlacidloMysi::Lave }, &mut jas, &mut stav));
+    assert_eq!(a, vec![Akcia::Klik(P::Ulozit)]);
+    // nakreslená bublina odkazu, text hodnoty a kontrast v každej téme
+    for t in TEMY {
+        merat_kontrast(true);
+        let mut k = Kreslic::novy(300.0, 140.0, 1.0, 0);
+        merat_kontrast(false);
+        zloz(jas, &stav).kresli(&mut k, t);
+        let m = k.merania.unwrap();
+        assert!(m.iter().any(|m| m.co == "Vrátiť na pôvodné"), "{}: bublina odkazu", t.meno);
+        assert!(m.iter().any(|m| m.co == "+100"), "{}: text hodnoty", t.meno);
+        for m in &m {
+            if let Some(min) = orchidea_vzhlad::kontrast::pozadovany_kontrast(t, m, false) {
+                assert!(m.najmensi + 1e-9 >= min, "{}: „{}“ {:.2}", t.meno, m.co, m.najmensi);
+            }
+        }
+    }
 }

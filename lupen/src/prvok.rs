@@ -18,7 +18,9 @@ pub enum Prvok {
         male: bool,
     },
     /// Posuvník s menom a hodnotou; `krok` pre šípky (Shift = desaťnásobok), `od_stredu` = výplň od stredu (−…+),
-    /// hodnota sa ukáže s `desatinne` miestami a jednotkou.
+    /// hodnota sa ukáže s `desatinne` miestami a jednotkou – alebo textom `text`, ak ho ateliér dá (hodnota
+    /// posuvníka je potom poloha a ateliér ju prepočíta na svoju veličinu, napr. teplotu v kelvinoch). `tip`
+    /// a `klaves` ukáže bublina pod myšou.
     Posuvnik {
         meno: String,
         hodnota: f32,
@@ -28,7 +30,13 @@ pub enum Prvok {
         od_stredu: bool,
         desatinne: usize,
         jednotka: String,
+        text: Option<String>,
+        tip: Option<String>,
+        klaves: Option<String>,
     },
+    /// Odkaz – akcia napísaná textom v akcente (Obnoviť, Zobraziť všetko) zarovnaná vpravo v obdĺžniku, pod myšou
+    /// podčiarknutá.
+    Odkaz { text: String, tip: Option<String> },
     /// Prepínač zapnuté / vypnuté s menom vľavo.
     Prepinac { meno: String, zapnute: bool },
     /// Pole s textom (pri `len_cisla` len číslice, mínus, čiarka a bodka) a jednotkou; meno vľavo, ak nie je prázdne.
@@ -77,6 +85,25 @@ impl Prvok {
             od_stredu: min < 0.0 && max > 0.0,
             desatinne: 0,
             jednotka: String::new(),
+            text: None,
+            tip: None,
+            klaves: None,
+        }
+    }
+
+    /// Odkaz.
+    pub fn odkaz(text: &str, tip: Option<&str>) -> Prvok {
+        Prvok::Odkaz { text: text.to_string(), tip: tip.map(str::to_string) }
+    }
+
+    /// Bublina prvku: popis a kláves.
+    pub fn tip(&self) -> Option<(&str, Option<&str>)> {
+        match self {
+            Prvok::Tlacidlo { tip: Some(t), klaves, .. } | Prvok::Posuvnik { tip: Some(t), klaves, .. } => {
+                Some((t.as_str(), klaves.as_deref()))
+            }
+            Prvok::Odkaz { tip: Some(t), .. } => Some((t.as_str(), None)),
+            _ => None,
         }
     }
 

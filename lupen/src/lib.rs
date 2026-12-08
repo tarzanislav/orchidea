@@ -22,6 +22,6 @@ mod plocha;
 mod prvok;
 mod vstup;
 
-pub use plocha::{Kurzor, Obdlznik, Odozva, Plocha, Pozadie, Stlpec};
+pub use plocha::{Kurzor, Obdlznik, Odozva, Plocha, Pozadie, StavPlochy, Stlpec};
 pub use prvok::Prvok;
 pub use vstup::{Akcia, Klaves, Modifikatory, TlacidloMysi, Vstup};
