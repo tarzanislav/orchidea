@@ -37,6 +37,7 @@
 //!   Nové chyby dekodéra (poškodený tok – film hrá ďalej) ako `FILM_UPOZORNENIE sw-hevc: …` / `sw-h264: …` (H51b).
 
 use crate::kms::{self, Kms, SnimkaVPamati, UdalostObrazu};
+use crate::meranie_filmu::MeranieFilmu;
 use crate::ovladac::Prikaz;
 use crate::prehravac::{StatZvuku, Vysledok};
 use crate::sys;
@@ -834,6 +835,7 @@ pub fn prehraj<O: ObrazovkaSw>(
     start: Instant,
     v: &mut Vysledok,
     hlas: &dyn Fn(&str),
+    meranie: &mut MeranieFilmu,
 ) -> (Result<(), String>, StatSw) {
     let mut sw = StatSw::default();
     let snimky: io::Result<Vec<O::Snimka>> =
@@ -862,6 +864,7 @@ pub fn prehraj<O: ObrazovkaSw>(
         v,
         &mut sw,
         hlas,
+        meranie,
     );
     // upratanie: rovina videa preč, až potom snímky; vlákno dekodéra skončí (jeho snímky nie sú na obrazovke)
     let _ = obrazovka.vypni_video();
@@ -896,6 +899,7 @@ fn slucka<O: ObrazovkaSw>(
     v: &mut Vysledok,
     sw: &mut StatSw,
     hlas: &dyn Fn(&str),
+    meranie: &mut MeranieFilmu,
 ) -> Result<(), String> {
     let mut velkost = par.video;
     let mut ciel = kms::umiestnenie(par.video, par.zobrazene, par.rezim);
@@ -929,10 +933,18 @@ fn slucka<O: ObrazovkaSw>(
     obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?;
     let mut posledna_udalost = Instant::now();
     loop {
+        // H87: ako hardvérová slučka (H81) – čas kola mimo čakania, z toho kolo hostiteľa (S3: OSD, titulky; IPTV:
+        // číslo stanice) a riadok `FILM_TEPLO cast=usek` každých 30 s; doteraz mala softvérová slučka `osd_ms=0`
+        let kolo_od = Instant::now();
+        if let Some(r) = meranie.kolo(kolo_od, p.praca(), || crate::prehravac::pocty_filmu(p, v)) {
+            hlas(&r);
+        }
         if najviac.is_some_and(|m| start.elapsed() >= m) {
             return Ok(());
         }
+        let hostitel_od = Instant::now();
         kolo(p, u64::from(v.posunov), obrazovka.kms());
+        meranie.hostitel(hostitel_od.elapsed());
         // 0. príkazy ovládača (A8) – ako pri hardvérovom dekodéri; H74: pretáčanie cez `pret` (stlačenia sa
         // zbierajú od poslednej známej polohy, posun raz po pokoji)
         pret.poloha(p.stav(sys::monotonny_ns()).cas_ns);
@@ -1231,6 +1243,7 @@ fn slucka<O: ObrazovkaSw>(
         if let Some(z) = zvuk.as_ref().filter(|_| cakajuci.is_some()) {
             fds.push((z.fd(), POLLOUT));
         }
+        meranie.kolo_slucky(kolo_od.elapsed());
         sys::cakaj_na_viac(&fds, 100).map_err(|e| format!("čakanie: {e}"))?;
     }
 }
@@ -1870,7 +1883,7 @@ mod skusky {
         let mut v = Vysledok::default();
         let mut posunute = false;
         let mut prikazy = || {
-            // po 1,5 s posun o 3 s dopredu
+            // po 1,5 s posun dopredu (H74: najmenší krok pretáčania 10 s, cieľ najviac 1 s pred koncom → ~9 s)
             (!posunute && start.elapsed() > Duration::from_millis(1500)).then(|| {
                 posunute = true;
                 Prikaz::Posun(3_000_000_000)
@@ -1878,13 +1891,22 @@ mod skusky {
         };
         let riadky = Mutex::new(Vec::<String>::new());
         let hlas = |r: &str| riadky.lock().unwrap().push(r.to_string());
+        // H87: meranie ako v hardvérovej slučke – kolo hostiteľa (prvé trvá 3 ms) sa započíta do `osd_ms`
+        let mut meranie = MeranieFilmu::nove(Instant::now(), p.praca(), Default::default());
+        let mut kol_hostitela = 0u64;
+        let mut kolo = |_: &mut Prehravanie, _: u64, _: Option<&mut Kms>| {
+            kol_hostitela += 1;
+            if kol_hostitela == 1 {
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        };
         let (r, sw) = prehraj(
             &mut p,
             &mut o,
             &mut None,
             &mut StatZvuku::default(),
             &mut prikazy,
-            &mut |_, _, _| {},
+            &mut kolo,
             par,
             kodek,
             kodek.vlakien(),
@@ -1892,7 +1914,17 @@ mod skusky {
             start,
             &mut v,
             &hlas,
+            &mut meranie,
         );
+        let (celok, _) = meranie.koniec(Instant::now(), p.praca(), Default::default());
+        println!("{celok}");
+        let pole = |n: &str| -> u64 {
+            let z =
+                celok.split(' ').find_map(|c| c.strip_prefix(n)).unwrap_or_else(|| panic!("{n} v {celok}"));
+            z.parse().unwrap_or_else(|_| panic!("{n}{z}"))
+        };
+        assert!(pole("osd_najviac_ms=") >= 3 && pole("osd_ms=") >= 3, "kolo hostiteľa: {celok}");
+        assert!(pole("kol=") >= kol_hostitela.min(2), "kolá slučky: {celok}");
         let st = p.stav(sys::monotonny_ns()).synchronizacia;
         println!(
             "{}_SLUCKA dekoder={} cas_s={:.1} paketov={} dekodovanych={} zobrazenych={} vynechanych={} \
@@ -1936,9 +1968,11 @@ mod skusky {
         assert!(!o.zobrazene_md5.is_empty());
         let zle = o.zobrazene_md5.iter().filter(|m| !referencia.contains(*m)).count();
         assert_eq!(zle, 0, "{zle} zobrazených snímok nie je bitovo presných (z {})", o.zobrazene_md5.len());
-        // posun o 3 s preskočí ~72 snímok; zvyšok sa zobrazí (aspoň polovica – pomalý behúň smie vynechávať)
+        // H87: od H74 je posun najmenej 10 s (cieľ 1 s pred koncom, vykoná sa po 0,8 s pokoja) – zobrazí sa začiatok
+        // po posun (~36–55 snímok) a posledná sekunda (~24), aspoň polovica (pomalý behúň smie vynechávať); doteraz
+        // skúška čakala posun o 3 s (72 snímok) a padala (zobrazených 77 z 240)
         let n = o.zobrazene_md5.len();
-        assert!(2 * n >= referencia.len() - 72, "zobrazených {n} z {}", referencia.len());
+        assert!(2 * n >= 36 + 24, "zobrazených {n} z {}", referencia.len());
         assert!(n + 50 <= referencia.len(), "posun preskočil časť filmu ({n} z {})", referencia.len());
     }
 

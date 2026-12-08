@@ -196,6 +196,50 @@ impl Kreslic {
         }
     }
 
+    /// H87: ako [`Kreslic::tvar`], ale body (stred bodu), pre ktoré `diera` vráti `true`, tvar **iste nepokrýva**
+    /// (krytie 0 – bod by sa nezmenil) – vzdialenosť sa pre ne nepočíta (vnútro rámu zamerania, kruhu prepínača).
+    /// `diera` musí byť v každom riadku jeden súvislý úsek – nájde sa z oboch strán ako vnútro v
+    /// [`Kreslic::tvar_s_vnutrom`]. Bod po bode rovnaké ako [`Kreslic::tvar`].
+    #[allow(clippy::too_many_arguments)]
+    fn tvar_s_dierou(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        f: Farba,
+        a: f32,
+        d: impl Fn(f32, f32) -> f32,
+        diera: impl Fn(f32, f32) -> bool,
+    ) {
+        let (ox0, oy0, ox1, oy1) = self.hranice();
+        let (xa, xb) = ((x0.floor() as i32 - 1).max(ox0), ((x1.ceil() as i32) + 1).min(ox1));
+        if xa >= xb {
+            return;
+        }
+        let sirka = self.p.sirka;
+        for y in (y0.floor() as i32 - 1).max(oy0)..((y1.ceil() as i32) + 1).min(oy1) {
+            let by = y as f32 + 0.5;
+            // úsek diery [dl, dp): zľava po prvý bod diery, sprava po posledný
+            let mut dl = xa;
+            while dl < xb && !diera(dl as f32 + 0.5, by) {
+                dl += 1;
+            }
+            let mut dp = xb;
+            while dp > dl && !diera((dp - 1) as f32 + 0.5, by) {
+                dp -= 1;
+            }
+            let riadok = &mut self.p.body[y as usize * sirka..(y as usize + 1) * sirka];
+            for x in (xa..dl).chain(dp..xb) {
+                let k = (0.5 - d(x as f32 + 0.5, by)).clamp(0.0, 1.0);
+                if k > 0.0 {
+                    let i = x as usize;
+                    riadok[i] = zmiesaj(riadok[i], f, (k * a).round() as u8);
+                }
+            }
+        }
+    }
+
     /// Zaoblený obdĺžnik.
     pub fn obdlznik(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, f: Farba) {
         self.obdlznik_a(x, y, w, h, r, f, 255.0);
@@ -298,9 +342,19 @@ impl Kreslic {
         let (x, y, w, h, r, t) = (x * m, y * m, w * m, h * m, r * m, hrubka * m);
         let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let r = r.min(hx).min(hy);
-        self.tvar(x - t, y - t, x + w + t, y + h + t, f, 255.0, |px, py| {
-            zaobleny(px - cx, py - cy, hx, hy, r).abs() - t / 2.0
-        });
+        // H87: vnútro rámu ďalej ako t/2 + 1 bod od hrany sa nepočíta – krytie je tam 0 (rám zamerania okolo riadku
+        // či dlaždice počítal vzdialenosť pre každý bod celej plochy)
+        let diera = vnutro_s_okrajom(cx, cy, hx, hy, r, t / 2.0 + 1.0);
+        self.tvar_s_dierou(
+            x - t,
+            y - t,
+            x + w + t,
+            y + h + t,
+            f,
+            255.0,
+            |px, py| zaobleny(px - cx, py - cy, hx, hy, r).abs() - t / 2.0,
+            diera,
+        );
     }
 
     /// Obrys vnútri obdĺžnika (celá hrúbka dnu) – okraj poľa, rámik vybranej dlaždice.
@@ -860,6 +914,17 @@ fn vnutro_zaobleneho(cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> impl Fn(f32,
     }
 }
 
+/// H87: body zaobleného obdĺžnika (stred `cx`, `cy`, polovičné rozmery `hx`, `hy`, polomer `r` ≤ `hx`, `hy`), ktoré
+/// sú od jeho hrany ďalej ako `o` dnu – kríž zmenšený o `o`: [`zaobleny`] je tam ≤ −`o` (pre |dx| ≤ hx − r − o,
+/// |dy| ≤ hy − o je qx ≤ −o a qy ≤ r − o, teda vzdialenosť ≤ max(qx, qy) − r ≤ −o, ak qy < 0, inak qy − r ≤ −o;
+/// druhé rameno kríža rovnako). V každom riadku jeden súvislý úsek.
+fn vnutro_s_okrajom(cx: f32, cy: f32, hx: f32, hy: f32, r: f32, o: f32) -> impl Fn(f32, f32) -> bool {
+    move |px, py| {
+        let (dx, dy) = ((px - cx).abs(), (py - cy).abs());
+        (dx <= hx - o && dy <= hy - r - o) || (dx <= hx - r - o && dy <= hy - o)
+    }
+}
+
 fn zaobleny(dx: f32, dy: f32, hx: f32, hy: f32, r: f32) -> f32 {
     let qx = dx.abs() - (hx - r);
     let qy = dy.abs() - (hy - r);
@@ -870,6 +935,56 @@ fn zaobleny(dx: f32, dy: f32, hx: f32, hy: f32, r: f32) -> f32 {
 mod skusky {
     use super::*;
     use crate::miery::TEXT;
+
+    /// H87: rám s dierou (vnútro sa nepočíta) je bod po bode rovnaký ako rám počítaný v celej ploche (doterajší
+    /// spôsob) – rôzne rozmery, polomery (0 aj pilulka), hrúbky, necelé polohy, mierky 1, 2/3 a 2 a orezanie.
+    #[test]
+    fn h87_ram_s_dierou_rovnaky() {
+        let povodny = |k: &mut Kreslic, x: f32, y: f32, w: f32, h: f32, r: f32, hrubka: f32, f: Farba| {
+            let m = k.mierka;
+            let (x, y, w, h, r, t) = (x * m, y * m, w * m, h * m, r * m, hrubka * m);
+            let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+            let r = r.min(hx).min(hy);
+            k.tvar(x - t, y - t, x + w + t, y + h + t, f, 255.0, |px, py| {
+                zaobleny(px - cx, py - cy, hx, hy, r).abs() - t / 2.0
+            });
+        };
+        let tvary: [(f32, f32, f32, f32, f32, f32); 9] = [
+            (10.0, 12.0, 300.0, 80.0, 12.0, 4.0),
+            (20.3, 7.7, 151.4, 61.9, 30.95, 4.0),
+            (5.5, 5.5, 40.0, 40.0, 20.0, 3.0),
+            (33.0, 21.0, 120.0, 30.0, 0.0, 2.0),
+            (12.0, 40.0, 200.0, 9.0, 4.5, 6.0),
+            (60.0, 60.0, 8.0, 8.0, 4.0, 3.0),
+            (2.0, 3.0, 250.0, 150.0, 40.0, 1.0),
+            (14.25, 18.75, 90.5, 70.25, 50.0, 10.0),
+            (-20.0, -10.0, 200.0, 100.0, 16.0, 4.0),
+        ];
+        let orezy = [None, Some((0, 0, 400, 260)), Some((37, 25, 151, 96)), Some((80, 0, 81, 300))];
+        for m in [1.0f32, 2.0 / 3.0, 2.0] {
+            for &(x, y, w, h, r, t) in &tvary {
+                for orez in orezy {
+                    let orez = orez.map(|(a, b, c, d): (usize, usize, usize, usize)| {
+                        let s = |v: usize| (v as f32 * m) as usize;
+                        (s(a), s(b), s(c), s(d))
+                    });
+                    let mut a = Kreslic::novy(340.0, 220.0, m, 0x204060);
+                    let mut b = Kreslic::novy(340.0, 220.0, m, 0x204060);
+                    a.nastav_orez(orez);
+                    b.nastav_orez(orez);
+                    a.ram(x, y, w, h, r, t, 0xF0E0D0);
+                    povodny(&mut b, x, y, w, h, r, t, 0xF0E0D0);
+                    let zle = a.p.body.iter().zip(&b.p.body).filter(|(p, q)| p != q).count();
+                    assert_eq!(
+                        zle,
+                        0,
+                        "mierka {m}, rám {:?}, orez {orez:?}: {zle} bodov iných",
+                        (x, y, w, h, r, t)
+                    );
+                }
+            }
+        }
+    }
 
     /// Obraz 1 : 1 (rýchla cesta – vnútro sa kopíruje) je bod po bode rovnaký ako ten istý obraz zväčšený dvakrát
     /// (pomalá cesta – obe vzorky 2 × 2 padnú na rovnaký bod), aj so zaoblenými rohmi na podklade.
