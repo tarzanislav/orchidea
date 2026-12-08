@@ -57,6 +57,15 @@
 //!   (z fronty aj sťahovanie) a nový nadviaže: pakety s časom do T sa zahodia, časová os sa zladí ako pri štarte
 //!   (prvý paket voči začiatku segmentu). Obraz sa nezastaví. Jazyk pri otvorení: zapamätaný jazyk stanice, potom
 //!   cs → sk → en.
+//! - **H106 – živý samostatný zvuk vo vlastnom vlákne** ([`crate::zvuk_vlakno`]): pri živom prúde (variant bez
+//!   `EXT-X-ENDLIST`, [`VolbyHls::zivy_bez_konca`]) sa zvukové vydanie sťahuje vo vlákne „lyra-zvuk“ s ohraničenou
+//!   frontou ([`VolbyHls::fronta_zvuku`]) – visiace spojenie zvuku (TCP prijme a nič nepošle) už nezastaví obraz.
+//!   Otvára sa súbežne s obrazom; keď sa do [`VolbyHls::cakanie_na_zvuk`] po obraze neotvorí, hrá len obraz.
+//!   Spájanie podľa času ostáva: obraz smie predbehnúť zvuk o [`PREDSTIH_NS`]; keď zvuk z vlákna nejde dlhšie ako
+//!   [`CAKANIE_NA_ZVUK`] (prázdna fronta), obraz ide ďalej sám a zvuk sa pripojí, keď príde. Zmena jazyka otvorí
+//!   nové vydanie v novom vlákne (spájanie počas toho najviac [`PAUZA_PREPNUTIA`] stojí, aby nový zvuk nadviazal
+//!   na polohu žiadosti – obraz má zásobu vo fronte vlákna); po otvorení sa vymení, staré vlákno sa zastaví.
+//!   Posun = nové vlákno. VOD (S3) má zvuk v tom istom vlákne ako doteraz.
 //!
 //! Všetko beží vo vlákne [`crate::vlakno`] – sťahovanie smie čakať na sieť. Adresy sa nikde nevypíšu.
 //!
@@ -79,6 +88,7 @@ use orchidea_media::zivy::ZivyZdroj;
 use orchidea_media::{Limity, Paket, Stopa};
 
 use crate::volba_zvuku::{self, VolbaZvuku, ZvukoveVydanie, zakladny_jazyk};
+use crate::zvuk_vlakno::ZvukVoVlakne;
 
 /// Stiahnutie celého zdroja (zoznam, inicializácia, segment) – sieť ([`crate::http::KlientHttp`]) alebo skúšky.
 pub trait Stahovac: Send + Sync {
@@ -134,6 +144,11 @@ pub struct VolbyHls {
     pub hlasenie: Option<Hlasenie>,
     /// H80: voľba zvukového vydania za behu (zoznam vydaní, žiadosť o prepnutie, zapamätaný jazyk)
     pub volba_zvuku: Option<Arc<VolbaZvuku>>,
+    /// H106: rozpočet fronty paketov živého samostatného zvuku vo vlastnom vlákne (B)
+    pub fronta_zvuku: usize,
+    /// H106: najdlhšie čakanie na otvorenie živého samostatného zvuku (po otvorení obrazu; aj pri zmene jazyka) –
+    /// potom len obraz (pri zmene jazyka hrá doterajší)
+    pub cakanie_na_zvuk: Duration,
 }
 
 /// H75: riadok do záznamu prehrávača.
@@ -230,6 +245,8 @@ impl Default for VolbyHls {
             hlasenie_obnovy: None,
             hlasenie: None,
             volba_zvuku: None,
+            fronta_zvuku: 1 << 20,
+            cakanie_na_zvuk: Duration::from_secs(6),
         }
     }
 }
@@ -397,6 +414,13 @@ fn s_otazkou(otazka: Option<&str>, adresa: &str) -> String {
 
 /// H75: o koľko smie jeden prúd (obraz/zvuk) predbehnúť druhý, ktorý práve čaká na segment (ns).
 const PREDSTIH_NS: i64 = 2_000_000_000;
+/// **H106:** obraz čaká na zvuk z vlákna (prázdna fronta, zvuk nie je v obnove) najviac toľko – potom ide sám
+/// (visiace spojenie zvuku), zvuk sa pripojí, keď príde.
+pub const CAKANIE_NA_ZVUK: Duration = Duration::from_secs(1);
+/// **H106:** pri zmene jazyka spájanie najviac toľko stojí (nový zvuk nadviaže na polohu žiadosti); potom hrá
+/// starý zvuk ďalej, kým sa nový neotvorí.
+pub const PAUZA_PREPNUTIA: Duration = Duration::from_secs(1);
+
 /// H75: väčší rozdiel prvých časov obrazu a zvuku = iná časová os (napr. zvuk ADTS bez času zo značky ID3,
 /// RFC 8216 §3.4, začína nulou; PTS obrazu MPEG-TS býva hodiny) – zvuk sa posunie na začiatok obrazu (ns). Bežný
 /// rozdiel živých zoznamov je najviac pár segmentov.
@@ -750,8 +774,8 @@ pub struct KontajnerHls {
     pokusov_obnovy: u32,
     /// H75: posledná chyba bola 404/410 – segment už server nemá
     obnova_mimo_okna: bool,
-    /// H75: samostatné zvukové vydanie (vlastný mediálny zoznam a sťahovanie)
-    zvuk: Option<Box<KontajnerHls>>,
+    /// H75: samostatné zvukové vydanie (vlastný mediálny zoznam a sťahovanie); H106: živé vo vlastnom vlákne
+    zvuk: Option<Zvuk>,
     /// H75: index prvej zvukovej stopy v [`KontajnerHls::stopy`]
     zvuk_od: usize,
     /// H104: stopa variantu → stopa spojeného prúdu (`None` = zvuk vo variante, vynechaný pri samostatnom vydaní)
@@ -774,6 +798,30 @@ pub struct KontajnerHls {
     zvuk_prah: Option<i64>,
     /// H80: po prepnutí – prvý paket nového zvuku sa zladí s týmto časom (začiatok segmentu, ns)
     zvuk_zladit_s: Option<i64>,
+    /// H106: odkedy obraz čaká na zvuk z vlákna (prázdna fronta)
+    zvuk_caka_od: Option<Instant>,
+    /// H106: zmena jazyka živého zvuku – nové vydanie sa otvára vo vlákne
+    prepinanie: Option<Prepinanie>,
+    /// H106: zoznam sa od poslednej otázky zmenil ([`KontajnerHls::zoznam_zmeneny`])
+    zoznam_zmena: bool,
+}
+
+/// H75/H106: samostatné zvukové vydanie.
+enum Zvuk {
+    /// VOD (S3) a rastúci zoznam: v tom istom vlákne ako obraz (ako doteraz)
+    Priamo(Box<KontajnerHls>),
+    /// živý prúd: vo vlastnom vlákne „lyra-zvuk“
+    Vlakno(ZvukVoVlakne),
+}
+
+/// H106: zmena jazyka živého zvuku – nové vydanie `i` sa otvára vo vlastnom vlákne.
+struct Prepinanie {
+    i: usize,
+    z: ZvukVoVlakne,
+    popis: String,
+    /// segment starého zvuku pri žiadosti (číslo, čas začiatku ns)
+    seg: Option<(u64, i64)>,
+    od: Instant,
 }
 
 impl std::fmt::Debug for KontajnerHls {
@@ -835,12 +883,40 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
             }
         }
     };
+    // H106: živý prúd – zvuk vo vlastnom vlákne, otvára sa súbežne s obrazom
+    let zivy = volby.zivy_bez_konca && !zoznam.koniec;
+    let vo_vlakne = match &adresa_zvuku {
+        Some(a) if zivy => Some(spusti_zvuk(&st, a.clone(), otazka.clone(), &volby, |_| None)),
+        _ => None,
+    };
     let mut s = KontajnerHls::novy(st.clone(), adresa, otazka.clone(), zoznam, volby.clone())?;
     s.stopy = s.k.stopy().to_vec();
     s.zaciatok_ns = s.k.zaciatok_ns();
-    if let Some(a) = adresa_zvuku {
-        match otvor_zvuk(st, a, otazka, &volby) {
-            Ok(z) => {
+    let zvuk = match (adresa_zvuku, vo_vlakne) {
+        (None, _) => None,
+        (Some(_), Some(Ok(mut v))) => Some(match v.cakaj_na_otvorenie(volby.cakanie_na_zvuk) {
+            Some(Ok(o)) => Ok((Zvuk::Vlakno(v), o.stopy)),
+            Some(Err(e)) => Err(e),
+            None => {
+                hlas_text(
+                    &volby,
+                    &format!(
+                        "HLS: zvukové vydanie neodpovedá ({} ms po obraze) – len obraz",
+                        volby.cakanie_na_zvuk.as_millis()
+                    ),
+                );
+                Err(Chyba::VstupVystup("HLS: zvuk neodpovedá".into()))
+            }
+        }),
+        (Some(_), Some(Err(e))) => Some(Err(e)),
+        (Some(a), None) => Some(otvor_zvuk(st, a, otazka, &volby).map(|z| {
+            let stopy = z.stopy.clone();
+            (Zvuk::Priamo(Box::new(z)), stopy)
+        })),
+    };
+    if let Some(r) = zvuk {
+        match r {
+            Ok((z, stopy_zvuku)) => {
                 // H104: zvuk vo variante (vydanie bez `URI`, RFC 8216 §4.3.4.2.1 – napr. en v tom istom MPEG-TS) sa
                 // pri samostatnom vydaní nepoužije: jeho stopy aj pakety von, inak by jadro hralo prvý zvuk (zlý
                 // jazyk) a vybraté vydanie by sa sťahovalo zbytočne
@@ -866,7 +942,7 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
                     );
                 }
                 s.zvuk_od = s.stopy.len();
-                for t in &z.stopy {
+                for t in &stopy_zvuku {
                     // obraz aj zvuk fMP4 mávajú obe `track_id` 1 – číslo stopy v spojenom prúde musí byť jedinečné
                     let mut t = t.clone();
                     while s.stopy.iter().any(|x| x.cislo == t.cislo) {
@@ -883,7 +959,7 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
                     }
                     s.stopy.push(t);
                 }
-                s.zvuk = Some(Box::new(z));
+                s.zvuk = Some(z);
                 if let Some(v) = &volby.volba_zvuku
                     && vydania_zvuku.len() >= 2
                 {
@@ -936,6 +1012,51 @@ fn otvor_zvuk_od(
     z.stopy = z.k.stopy().to_vec();
     z.zaciatok_ns = z.k.zaciatok_ns();
     Ok(z)
+}
+
+/// **H106:** živé zvukové vydanie vo vlastnom vlákne; `od` vyberie prvý segment zo zoznamu (ako
+/// [`otvor_zvuk_od`]).
+fn spusti_zvuk(
+    st: &Arc<dyn Stahovac>,
+    adresa: String,
+    otazka: Option<String>,
+    volby: &VolbyHls,
+    od: impl FnOnce(&MedialnyZoznam) -> Option<u64> + Send + 'static,
+) -> Vysledok<ZvukVoVlakne> {
+    let (st, a, v) = (st.clone(), adresa.clone(), volby.clone());
+    ZvukVoVlakne::spusti(move || otvor_zvuk_od(st, a, otazka, &v, od), adresa, volby.fronta_zvuku)
+}
+
+/// H80: segment nového zvukového zoznamu `m` pri zmene jazyka – ten istý (číslo segmentu `seg` starého zvuku), VOD
+/// podľa času `t`, živý s iným číslovaním rovnaká vzdialenosť od konca zoznamu (`od_konca` ns), inak prvý.
+fn segment_prepnutia(
+    m: &MedialnyZoznam,
+    seg: Option<(u64, i64)>,
+    t: Option<i64>,
+    zaciatok: i64,
+    od_konca: Option<u64>,
+) -> Option<u64> {
+    if let Some((c, _)) = seg
+        && Podavac::segment(m, c).is_some()
+    {
+        return Some(c);
+    }
+    if m.koniec
+        && let Some(t) = t
+    {
+        let z = zaciatky(m);
+        let k = z.partition_point(|&x| x <= t.saturating_sub(zaciatok)).saturating_sub(1);
+        return m.segmenty.get(k).map(|s| s.cislo);
+    }
+    let d = od_konca?;
+    let mut sucet = 0u64;
+    for s in m.segmenty.iter().rev() {
+        sucet = sucet.saturating_add(s.trvanie_ns);
+        if sucet + 1_000_000 >= d {
+            return Some(s.cislo);
+        }
+    }
+    m.segmenty.first().map(|s| s.cislo)
 }
 
 /// H80: vydanie HLS → položka zoznamu pre prehrávač (bez adresy).
@@ -1022,6 +1143,9 @@ impl KontajnerHls {
             zvuk_segmenty: std::collections::VecDeque::new(),
             zvuk_prah: None,
             zvuk_zladit_s: None,
+            zvuk_caka_od: None,
+            prepinanie: None,
+            zoznam_zmena: true,
         })
     }
 
@@ -1049,8 +1173,43 @@ impl KontajnerHls {
         if zmena {
             self.zaciatky = zaciatky(&z);
             self.zoznam = z;
+            self.zoznam_zmena = true;
         }
         Ok(zmena)
+    }
+
+    /// **H106:** naplnenie fronty živého samostatného zvuku vo vlákne (bajty, pakety); `None` = zvuk nie je vo
+    /// vlákne (VOD, rastúci zoznam S3, bez samostatného zvuku).
+    pub fn naplnenie_zvuku(&self) -> Option<(usize, usize)> {
+        match &self.zvuk {
+            Some(Zvuk::Vlakno(v)) => Some(v.naplnenie()),
+            _ => None,
+        }
+    }
+
+    /// H106: číslo prvého segmentu (od otvorenia alebo posunu).
+    pub(crate) fn prvy_segment(&self) -> u64 {
+        self.p.prvy
+    }
+
+    /// H106: číslo segmentu, z ktorého je paket (H80).
+    pub(crate) fn segment_paketu(&self, p: &Paket) -> Option<u64> {
+        self.p.segment_polohy(p.pozicia)
+    }
+
+    /// H106: živý prúd čaká na ďalší pokus obnovy po chybe.
+    pub(crate) fn v_obnove(&self) -> bool {
+        self.obnova_o.is_some()
+    }
+
+    /// H106: zoznam sa zmenil od poslednej otázky (prvá otázka `true`).
+    pub(crate) fn zoznam_zmeneny(&mut self) -> bool {
+        std::mem::take(&mut self.zoznam_zmena)
+    }
+
+    /// H106: (číslo, trvanie ns) segmentov aktuálneho zoznamu.
+    pub(crate) fn segmenty_zoznamu(&self) -> Vec<(u64, u64)> {
+        self.zoznam.segmenty.iter().map(|s| (s.cislo, s.trvanie_ns)).collect()
     }
 
     /// Celkové trvanie známeho zoznamu (ns).
@@ -1269,11 +1428,37 @@ impl Kontajner for KontajnerHls {
         self.spoj_posledny = [None, None];
         self.spoj_skonceny = [false, self.zvuk.is_none()];
         self.spoj_caka = false;
-        if let Some(z) = self.zvuk.as_mut()
-            && z.posun(t, sposob).is_err()
-        {
-            // zvuk sa neposunul – obraz ide ďalej sám
-            self.spoj_skonceny[1] = true;
+        self.zvuk_caka_od = None;
+        self.prepinanie = None;
+        match self.zvuk.as_mut() {
+            Some(Zvuk::Priamo(z)) => {
+                if z.posun(t, sposob).is_err() {
+                    // zvuk sa neposunul – obraz ide ďalej sám
+                    self.spoj_skonceny[1] = true;
+                }
+            }
+            Some(Zvuk::Vlakno(v)) => {
+                // H106: nové vlákno zvuku od cieľa (staré sa zastaví – nič nečaká na jeho sieť)
+                let (st, a, o, vol) =
+                    (self.st.clone(), v.adresa.clone(), self.otazka.clone(), self.volby.clone());
+                let r = ZvukVoVlakne::spusti(
+                    move || {
+                        let mut z = otvor_zvuk(st, a, o, &vol)?;
+                        z.posun(t, sposob)?;
+                        Ok(z)
+                    },
+                    v.adresa.clone(),
+                    self.volby.fronta_zvuku,
+                );
+                match r {
+                    Ok(mut n) => {
+                        n.stopy = std::mem::take(&mut v.stopy);
+                        *v = n;
+                    }
+                    Err(_) => self.spoj_skonceny[1] = true,
+                }
+            }
+            None => {}
         }
         Ok(t)
     }
@@ -1288,6 +1473,11 @@ impl KontajnerHls {
                 return Ok(Some(p));
             }
             if !self.k.caka_na_udaje() {
+                return Ok(None);
+            }
+            // H106: zastavené vlákno (Stop, prepnutie stanice, výmena zvuku) už nič nesťahuje
+            if crate::vlakno::zastavene() {
+                self.caka = true;
                 return Ok(None);
             }
             // H75: živý prúd po chybe – najprv čakanie na ďalší pokus, potom zoznam znova (prípadne skok na okraj)
@@ -1334,9 +1524,14 @@ impl KontajnerHls {
         if self.spoj_skonceny[i] {
             return true;
         }
-        let v_obnove = match i {
-            0 => self.obnova_o.is_some(),
-            _ => self.zvuk.as_ref().is_some_and(|z| z.obnova_o.is_some()),
+        let v_obnove = match (i, &self.zvuk) {
+            (0, _) => self.obnova_o.is_some(),
+            (_, Some(Zvuk::Priamo(z))) => z.obnova_o.is_some(),
+            // H106: zvuk z vlákna v obnove, alebo nejde dlhšie ako CAKANIE_NA_ZVUK (visiace spojenie)
+            (_, Some(Zvuk::Vlakno(v))) => {
+                v.v_obnove() || self.zvuk_caka_od.is_some_and(|t| t.elapsed() >= CAKANIE_NA_ZVUK)
+            }
+            (_, None) => false,
         };
         if v_obnove {
             return true;
@@ -1355,7 +1550,27 @@ impl KontajnerHls {
         if let Some(v) = self.volby.volba_zvuku.clone()
             && let Some(i) = v.ziadost()
         {
-            self.prepni_zvuk(&v, i);
+            if matches!(self.zvuk, Some(Zvuk::Vlakno(_))) {
+                self.zacni_prepnutie(&v, i);
+            } else {
+                self.prepni_zvuk(&v, i);
+            }
+        }
+        // H106: nové vydanie sa otvorilo (alebo nie) – dokončiť prepnutie
+        if self.prepinanie.is_some()
+            && let Some(v) = self.volby.volba_zvuku.clone()
+        {
+            self.dokonci_prepnutie(&v);
+        }
+        // H106: kým sa nové vydanie otvára (najviac PAUZA_PREPNUTIA), spájanie stojí – nový zvuk nadviaže na polohu
+        // žiadosti bez straty a bez súbehu (obraz má zásobu vo fronte vlákna „lyra-prud“); potom ide ďalej so
+        // starým zvukom, kým sa nový neotvorí
+        if let Some(p) = &self.prepinanie
+            && p.od.elapsed() < PAUZA_PREPNUTIA
+        {
+            crate::vlakno::budik(p.od + PAUZA_PREPNUTIA);
+            self.spoj_caka = true;
+            return Ok(None);
         }
         self.spoj_caka = false;
         while self.spoj_cakajuci[0].is_none() && !self.spoj_skonceny[0] {
@@ -1378,23 +1593,34 @@ impl KontajnerHls {
         }
         let od = self.zvuk_od;
         while self.spoj_cakajuci[1].is_none() && !self.spoj_skonceny[1] {
-            let Some(z) = self.zvuk.as_mut() else { break };
-            // H104: zvuk čaká na ďalší pokus obnovy – nečítať ho (obraz nesmie čakať na zvuk; `moze_bez(1)` pustí
-            // obraz ďalej), len budík na čas pokusu
-            if let Some(o) = z.obnova_o
-                && Instant::now() < o
-            {
-                crate::vlakno::budik(o);
-                break;
-            }
-            let r = z.dalsi_paket();
-            let (seg, caka) = match &r {
-                Ok(Some(p)) => (z.p.segment_polohy(p.pozicia), false),
-                Ok(None) => (None, z.caka_na_udaje()),
-                Err(_) => (None, false),
+            let (r, seg, caka) = match self.zvuk.as_mut() {
+                None => break,
+                Some(Zvuk::Priamo(z)) => {
+                    // H104: zvuk čaká na ďalší pokus obnovy – nečítať ho (obraz nesmie čakať na zvuk; `moze_bez(1)`
+                    // pustí obraz ďalej), len budík na čas pokusu
+                    if let Some(o) = z.obnova_o
+                        && Instant::now() < o
+                    {
+                        crate::vlakno::budik(o);
+                        break;
+                    }
+                    let r = z.dalsi_paket();
+                    let (seg, caka) = match &r {
+                        Ok(Some(p)) => (z.p.segment_polohy(p.pozicia), false),
+                        Ok(None) => (None, z.caka_na_udaje()),
+                        Err(_) => (None, false),
+                    };
+                    (r, seg, caka)
+                }
+                Some(Zvuk::Vlakno(v)) => match v.dalsi() {
+                    Ok(Some((p, seg))) => (Ok(Some(p)), seg, false),
+                    Ok(None) => (Ok(None), None, !v.skonceny()),
+                    Err(e) => (Err(e), None, false),
+                },
             };
             match r {
                 Ok(Some(mut p)) => {
+                    self.zvuk_caka_od = None;
                     p.stopa += od;
                     if let Some(s) = self.zvuk_zladit_s.take() {
                         self.zlad_novy_zvuk(&p, s);
@@ -1454,6 +1680,18 @@ impl KontajnerHls {
         if self.spoj_skonceny[0] && self.spoj_skonceny[1] {
             return Ok(None);
         }
+        // H106: na zvuk z vlákna sa čaká – vlákno zvuku zobudí toto vlákno, keď príde; obraz najviac
+        // CAKANIE_NA_ZVUK (potom `moze_bez(1)` pustí obraz samého)
+        if let Some(Zvuk::Vlakno(v)) = &self.zvuk
+            && self.spoj_cakajuci[1].is_none()
+            && !self.spoj_skonceny[1]
+        {
+            v.rodic_caka();
+            if self.spoj_cakajuci[0].is_some() {
+                let od = *self.zvuk_caka_od.get_or_insert_with(Instant::now);
+                crate::vlakno::budik(od + CAKANIE_NA_ZVUK);
+            }
+        }
         self.spoj_caka = true;
         Ok(None)
     }
@@ -1496,7 +1734,7 @@ impl KontajnerHls {
         let popis = volba_zvuku::popis(&popisy, i);
         // H104: každý neúspech ohlásiť voľbe – prehrávač vráti OSD na skutočný jazyk
         let a = self.vydania_zvuku.get(i).and_then(|x| x.adresa.clone());
-        let Some(a) = a.filter(|_| self.zvuk.is_some()) else {
+        let Some(a) = a.filter(|_| matches!(self.zvuk, Some(Zvuk::Priamo(_)))) else {
             v.nepodarilo(i, format!("HLS: zvuk {popis} nie je – hrá doterajší"));
             return;
         };
@@ -1510,32 +1748,13 @@ impl KontajnerHls {
         let zaciatok = self.zaciatok_ns.unwrap_or(0);
         // živý zoznam s iným číslovaním segmentov: rovnaká vzdialenosť od konca zoznamu
         let od_konca = seg.and_then(|(c, _)| {
-            let z = &self.zvuk.as_ref()?.zoznam;
+            let Some(Zvuk::Priamo(z)) = &self.zvuk else { return None };
+            let z = &z.zoznam;
             let i = z.segmenty.iter().position(|s| s.cislo == c)?;
             Some(z.segmenty[i..].iter().map(|s| s.trvanie_ns).sum::<u64>())
         });
         let novy = otvor_zvuk_od(self.st.clone(), adresa, self.otazka.clone(), &self.volby, |m| {
-            if let Some((c, _)) = seg
-                && Podavac::segment(m, c).is_some()
-            {
-                return Some(c);
-            }
-            if m.koniec
-                && let Some(t) = t
-            {
-                let z = zaciatky(m);
-                let k = z.partition_point(|&x| x <= t.saturating_sub(zaciatok)).saturating_sub(1);
-                return m.segmenty.get(k).map(|s| s.cislo);
-            }
-            let d = od_konca?;
-            let mut sucet = 0u64;
-            for s in m.segmenty.iter().rev() {
-                sucet = sucet.saturating_add(s.trvanie_ns);
-                if sucet + 1_000_000 >= d {
-                    return Some(s.cislo);
-                }
-            }
-            m.segmenty.first().map(|s| s.cislo)
+            segment_prepnutia(m, seg, t, zaciatok, od_konca)
         });
         let novy = match novy {
             Ok(z) => z,
@@ -1555,7 +1774,7 @@ impl KontajnerHls {
         let t = fronta.as_ref().and_then(|f| f.vymen_stopy(&stopy_zvuku)).or(t);
         let cislo = novy.p.prvy;
         let zladit = seg.filter(|(c, _)| *c == cislo).map(|(_, z)| z).or(t);
-        self.zvuk = Some(Box::new(novy));
+        self.zvuk = Some(Zvuk::Priamo(Box::new(novy)));
         self.zvuk_index = Some(i);
         self.spoj_cakajuci[1] = None;
         self.spoj_skonceny[1] = false;
@@ -1567,6 +1786,95 @@ impl KontajnerHls {
             i,
             format!(
                 "HLS: zvuk prepnutý na {popis}, segment {cislo}, od {} ms",
+                t.map_or(-1, |t| t.saturating_sub(zaciatok) / 1_000_000)
+            ),
+        );
+    }
+
+    /// **H106:** zmena jazyka živého zvuku z vlákna – nové vydanie `i` sa začne otvárať vo vlastnom vlákne od
+    /// segmentu polohy prehrávania (ako [`KontajnerHls::prepni_zvuk`]); obraz ani doterajší zvuk nečakajú na jeho
+    /// sieť. Dokončí [`KontajnerHls::dokonci_prepnutie`]. Ďalšia žiadosť počas otvárania nahradí túto.
+    fn zacni_prepnutie(&mut self, v: &Arc<VolbaZvuku>, i: usize) {
+        let popisy = v.vydania();
+        let popis = volba_zvuku::popis(&popisy, i);
+        let Some(Zvuk::Vlakno(stary)) = &self.zvuk else { return };
+        let Some(a) = self.vydania_zvuku.get(i).and_then(|x| x.adresa.clone()) else {
+            v.nepodarilo(i, format!("HLS: zvuk {popis} nie je – hrá doterajší"));
+            return;
+        };
+        let adresa = s_otazkou(self.otazka.as_deref(), &a);
+        let stopy_zvuku: Vec<usize> = (self.zvuk_od..self.stopy.len()).collect();
+        let t = v.fronta().as_ref().and_then(|f| f.poloha(&stopy_zvuku)).or(self.spoj_posledny[1]);
+        let seg = t
+            .and_then(|t| self.zvuk_segmenty.iter().rev().find(|(_, z)| *z <= t).copied())
+            .or_else(|| self.zvuk_segmenty.front().copied());
+        let zaciatok = self.zaciatok_ns.unwrap_or(0);
+        let od_konca = seg.and_then(|(c, _)| {
+            let z = stary.zoznam();
+            let i = z.iter().position(|s| s.0 == c)?;
+            Some(z[i..].iter().map(|s| s.1).sum::<u64>())
+        });
+        let od = move |m: &MedialnyZoznam| segment_prepnutia(m, seg, t, zaciatok, od_konca);
+        // predošlé otváranie (iný jazyk) sa zahodí – jeho vlákno sa zastaví
+        self.prepinanie = None;
+        match spusti_zvuk(&self.st, adresa, self.otazka.clone(), &self.volby, od) {
+            Ok(z) => self.prepinanie = Some(Prepinanie { i, z, popis, seg, od: Instant::now() }),
+            Err(_) => v.nepodarilo(i, format!("HLS: zvuk {popis} sa neotvoril – hrá doterajší")),
+        }
+    }
+
+    /// **H106:** nové vydanie z [`KontajnerHls::zacni_prepnutie`] sa otvorilo → s rovnakým kodekom a parametrami sa
+    /// vymení (starý zvuk z fronty preč, nový od polohy prehrávania – ako H80), inak prehrávač otvorí stanicu
+    /// znova; neotvorilo sa (chyba alebo nič do [`VolbyHls::cakanie_na_zvuk`]) → hrá doterajší.
+    fn dokonci_prepnutie(&mut self, v: &Arc<VolbaZvuku>) {
+        let Some(p) = self.prepinanie.as_mut() else { return };
+        let o = match p.z.otvorene() {
+            Some(o) => o,
+            None if p.od.elapsed() < self.volby.cakanie_na_zvuk => {
+                crate::vlakno::budik(p.od + self.volby.cakanie_na_zvuk);
+                return;
+            }
+            None => Err(Chyba::VstupVystup("HLS: zvuk neodpovedá".into())),
+        };
+        let Some(p) = self.prepinanie.take() else { return };
+        let o = match o {
+            Ok(o) => o,
+            Err(_) => {
+                v.nepodarilo(p.i, format!("HLS: zvuk {} sa neotvoril – hrá doterajší", p.popis));
+                return;
+            }
+        };
+        let stare = &self.stopy[self.zvuk_od..];
+        if o.stopy.len() != stare.len()
+            || !o.stopy.iter().zip(stare).all(|(a, b)| volba_zvuku::zhodny_zvuk(a, b))
+        {
+            v.nejde(
+                p.i,
+                format!("HLS: zvuk {} má iný kodek alebo parametre – stanica sa otvorí znova", p.popis),
+            );
+            return;
+        }
+        // až teraz: starý zvuk z fronty preč (poloha sa medzitým mohla posunúť – berie sa nová)
+        let stopy_zvuku: Vec<usize> = (self.zvuk_od..self.stopy.len()).collect();
+        let t = v.fronta().as_ref().and_then(|f| f.vymen_stopy(&stopy_zvuku)).or(self.spoj_posledny[1]);
+        let cislo = o.prvy;
+        let zladit = p.seg.filter(|(c, _)| *c == cislo).map(|(_, z)| z).or(t);
+        // starý zvuk (aj visiaci) sa zahodí – jeho vlákno sa zastaví, nikto naň nečaká
+        self.zvuk = Some(Zvuk::Vlakno(p.z));
+        self.zvuk_index = Some(p.i);
+        self.spoj_cakajuci[1] = None;
+        self.spoj_skonceny[1] = false;
+        self.spoj_posledny[1] = t;
+        self.zvuk_prah = t;
+        self.zvuk_zladit_s = zladit;
+        self.zvuk_segmenty.clear();
+        self.zvuk_caka_od = None;
+        let zaciatok = self.zaciatok_ns.unwrap_or(0);
+        v.hotovo(
+            p.i,
+            format!(
+                "HLS: zvuk prepnutý na {}, segment {cislo}, od {} ms",
+                p.popis,
                 t.map_or(-1, |t| t.saturating_sub(zaciatok) / 1_000_000)
             ),
         );

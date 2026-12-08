@@ -20,11 +20,14 @@
 //!   znova (`budik`) – vlákno dovtedy spí (najviac [`NAJDLHSI_BUDIK`]; príkaz, zastavenie a žiadosť o iný zvuk
 //!   ho zobudia skôr). Bez budíka ako doteraz o 20 ms. Sťahovanie v tomto vlákne sa medzi opakovaniami pýta
 //!   `zastavene` – po Stop alebo prepnutí stanice už nič nesťahuje súbežne s novou stanicou.
+//! - **H106 – vlákna zvuku** (`crate::zvuk_vlakno`): samostatný zvuk živého HLS sa sťahuje vo vlastnom vlákne.
+//!   Vlákno „lyra-prud“ ho pozná ako dieťa – Stop ho zastaví hneď (aj keď „lyra-prud“ práve čaká na sieť) a
+//!   dieťa môže „lyra-prud“ zobudiť (prišiel zvuk, na ktorý obraz čaká), inak vlákno spí na budík.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use orchidea_jadro::{Chyba, Vysledok};
@@ -134,6 +137,13 @@ struct Spolocne {
     budic: Option<Budic>,
     /// H104: kópia `Stav::zastav` bez zámku – pre sťahovanie v tomto vlákne ([`zastavene`])
     zastavene: Arc<AtomicBool>,
+    /// H106: vlákna zvuku spustené z tohto vlákna – zastavia sa s ním
+    deti: Mutex<Vec<Weak<dyn Zastavitelne>>>,
+}
+
+/// **H106:** vlákno, ktoré sa zastaví spolu s vláknom „lyra-prud“, ktoré ho spustilo (vlákno zvuku).
+pub(crate) trait Zastavitelne: Send + Sync {
+    fn zastav(&self);
 }
 
 impl Spolocne {
@@ -146,6 +156,11 @@ impl Spolocne {
         self.zamkni().zastav = true;
         self.zastavene.store(true, Ordering::Release);
         self.vlakno.notify_all();
+        // H106: vlákna zvuku hneď (toto vlákno môže práve čakať na sieť a zahodí ich až potom)
+        let deti = std::mem::take(&mut *self.deti.lock().unwrap_or_else(|e| e.into_inner()));
+        for d in deti.iter().filter_map(Weak::upgrade) {
+            d.zastav();
+        }
     }
 
     fn zobud(&self) {
@@ -179,6 +194,7 @@ impl Otvaranie {
             volajuci: Condvar::new(),
             budic: volby.budic.clone(),
             zastavene: Arc::new(AtomicBool::new(false)),
+            deti: Mutex::new(Vec::new()),
         });
         let (s, v) = (sp.clone(), volby.clone());
         std::thread::Builder::new()
@@ -235,8 +251,67 @@ const CAKANIE_BEZ_BUDIKA: Duration = Duration::from_millis(20);
 thread_local! {
     /// H104: najskorší čas, keď má zmysel znova volať `dalsi_paket` (ohlási ho kontajner v tomto vlákne)
     static BUDIK: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// H104: zastavenie vlákna „lyra-prud“, v ktorom beží tento kód (inde `None`)
+    /// H104: zastavenie vlákna „lyra-prud“ (H106: aj vlákna zvuku), v ktorom beží tento kód (inde `None`)
     static ZASTAVENIE: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    /// H106: vlákno „lyra-prud“, v ktorom beží tento kód (inde `None`) – pre vlákna zvuku
+    static RODIC: RefCell<Option<Weak<Spolocne>>> = const { RefCell::new(None) };
+}
+
+/// **H106:** spojenie s vláknom „lyra-prud“ pre vlákno zvuku, ktoré z neho vzniklo: budenie a zastavenie.
+#[derive(Clone)]
+pub(crate) struct Rodic(Weak<Spolocne>);
+
+impl std::fmt::Debug for Rodic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Rodic({})", self.0.strong_count() > 0)
+    }
+}
+
+impl Rodic {
+    /// Vlákno „lyra-prud“, v ktorom beží volajúci (`None` mimo neho – napr. skúšky bez vlákna).
+    pub(crate) fn tohto_vlakna() -> Option<Rodic> {
+        RODIC.with(|r| r.borrow().clone()).map(Rodic)
+    }
+
+    /// Zobudí vlákno, ak spí na budík (prišiel zvuk, na ktorý obraz čaká; otvorilo sa iné vydanie). Príznak pod
+    /// zámkom – zobudenie sa nestratí, ani keď vlákno práve číta.
+    pub(crate) fn zobud(&self) {
+        if let Some(sp) = self.0.upgrade() {
+            sp.zamkni().budenie = true;
+            sp.vlakno.notify_all();
+        }
+    }
+
+    /// Dieťa sa zastaví spolu s týmto vláknom (už zastavené vlákno → hneď).
+    pub(crate) fn pridaj_dieta(&self, d: Weak<dyn Zastavitelne>) {
+        let Some(sp) = self.0.upgrade() else {
+            if let Some(d) = d.upgrade() {
+                d.zastav();
+            }
+            return;
+        };
+        {
+            let mut deti = sp.deti.lock().unwrap_or_else(|e| e.into_inner());
+            deti.retain(|x| x.strong_count() > 0);
+            deti.push(d.clone());
+        }
+        // zastavenie medzi tým (zoznam detí si zobralo skôr, ako sme sa pridali)
+        if sp.zastavene.load(Ordering::Acquire)
+            && let Some(d) = d.upgrade()
+        {
+            d.zastav();
+        }
+    }
+}
+
+/// **H106:** vlákno zvuku: `zastavene` a `spi` v ňom sa pýtajú tohto príznaku.
+pub(crate) fn nastav_zastavenie(a: Arc<AtomicBool>) {
+    ZASTAVENIE.with(|z| *z.borrow_mut() = Some(a));
+}
+
+/// **H106:** budík kontajnera v tomto vlákne (zoberie ho) – vlákno zvuku spí do neho.
+pub(crate) fn vezmi_budik() -> Option<Instant> {
+    BUDIK.with(Cell::take)
 }
 
 /// **H104:** kontajner čaká na sieť do času `t` (ďalšie načítanie živého zoznamu, ďalší pokus obnovy) – vlákno
@@ -286,6 +361,7 @@ where
     F: FnOnce() -> Vysledok<Box<dyn Kontajner>>,
 {
     ZASTAVENIE.with(|z| *z.borrow_mut() = Some(sp.zastavene.clone()));
+    RODIC.with(|r| *r.borrow_mut() = Some(Arc::downgrade(&sp)));
     let mut k = match otvor() {
         Ok(k) => k,
         Err(e) => {

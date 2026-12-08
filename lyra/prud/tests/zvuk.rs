@@ -481,8 +481,13 @@ mod tcp {
         assert_eq!(p.iter().filter(|p| p.stopa == obraz).count() as u64, 25 * SEGMENTOV - 1);
         assert!(trvanie < Duration::from_secs(3), "obraz čakal na opakovania klienta pre zvuk: {trvanie:?}");
         // pokus o zvukový segment 1 = jedna požiadavka (opakovanie klienta by ich za 4,5 s poslalo 5); obnova
-        // skúša znova o 0,5 s, potom o 1 s
-        let n = cesty.lock().unwrap().iter().filter(|c| segment_cs(c) == Some(1)).count();
+        // skúša znova o 0,5 s, potom o 1 s. H106: zvuk sa sťahuje vo vlastnom vlákne – prvý pokus môže prísť až po
+        // obraze (obraz smie predbehnúť zvuk o 2 s)
+        let n1 = || cesty.lock().unwrap().iter().filter(|c| segment_cs(c) == Some(1)).count();
+        while n1() == 0 && zaciatok.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let n = n1();
         assert!((1..=2).contains(&n), "zvukový segment 1: {n} požiadaviek");
     }
 

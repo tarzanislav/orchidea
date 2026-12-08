@@ -16,6 +16,7 @@
 //!
 //! H104: živý samostatný zvuk HLS sťahuje bez opakovania ([`Stahovac::stiahni_raz`] – opakuje obnova v `hls`);
 //! vo vlákne „lyra-prud“ sa po Stop alebo prepnutí stanice už neopakuje ani nečaká (`vlakno::zastavene`).
+//! H106: v zastavenom vlákne („lyra-prud“ aj „lyra-zvuk“) sa zdroj HLS už nežiada vôbec.
 //!
 //! Adresa (pri S3 podpísaná, s menom servera) sa nikde nevypíše – `Debug` ani chyby ju neobsahujú.
 
@@ -233,6 +234,10 @@ impl KlientHttp {
         rozsah: Option<(u64, u64)>,
         opakovani: u32,
     ) -> Vysledok<Box<dyn Read + Send>> {
+        // H106: vo vlákne po Stop (aj vlákno zvuku po výmene) už žiadna požiadavka
+        if crate::vlakno::zastavene() {
+            return Err(Chyba::VstupVystup("sieť: prehrávanie zastavené".into()));
+        }
         let url = Url::rozober(adresa.trim()).map_err(chyba_siete)?;
         // EXT-X-BYTERANGE: (dĺžka, posun) → bajty posun až posun + dĺžka − 1
         let rozsah = rozsah.filter(|(d, _)| *d > 0);
