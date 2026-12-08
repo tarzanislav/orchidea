@@ -590,8 +590,8 @@ fn vyska_pre(w: usize, h: usize, sirka: usize) -> usize {
     if sirka >= w { h } else { ((h as f64 * sirka as f64 / w as f64).round() as usize).max(1) }
 }
 
-/// 8-bitové sRGB (sivá, RGB, s alfou alebo bez) → 0xRRGGBB; alfa sa zloží na čiernu.
-fn na_body(o: &Obraz) -> Option<Plagat> {
+/// 8-bitové sRGB (sivá, RGB, s alfou alebo bez) → 0xRRGGBB; alfa sa zloží na čiernu (H89: aj šetrič – album).
+pub(crate) fn na_body(o: &Obraz) -> Option<Plagat> {
     let Vzorky::U8(v) = &o.vzorky else { return None };
     let k = o.kanaly();
     let farebnych = if o.alfa { k - 1 } else { k };

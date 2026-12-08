@@ -15,7 +15,7 @@
 //!    vysielanie UDP `ORCHIDEA-NASTAVENIA?` menom krabičky a portom – len kým je obrazovka otvorená.
 //! 2. **Súbor `API-TOKENY.TXT` na 1. oddiele karty** ([`prenes_zo_suboru`]) – pre kamarátov bez zberača: riadky
 //!    `tmdb=`, `sledovanie_adresa=`, `sledovanie_token=` (H79: aj `s3_adresa=`, `iptv_…=`, `pocasie_obec=`,
-//!    `doplnok_adresa=`, `jazyky_…=`, `wifi=`, `wifi_heslo=` – [`crate::nastavenia_krabicky`]). KLÍČ ho pri štarte
+//!    `doplnok_adresa=`, `jazyky_…=`, `wifi=`, `wifi_heslo=`, H89 `setric_…=` – [`crate::nastavenia_krabicky`]). KLÍČ ho pri štarte
 //!    procesu TV raz prečíta, uloží a súbor **hneď prepíše na mieste** textom bez tokenov a hesiel (na karte neostane
 //!    čitateľný token ani heslo). Chýbajúci súbor dostane vzor.
 //! 3. **Ovládačom** v Nastaveniach (obrazovka C `orchidea_tv::api_tokeny::ZadanieApi`) – overenie a uloženie
@@ -171,7 +171,14 @@ pub fn vzor_suboru() -> String {
      jazyky_titulkov=\r\n\
      # Wi-Fi – názov siete a heslo (krabička uloží len kľúč WPA; platí od ďalšieho štartu)\r\n\
      wifi=\r\n\
-     wifi_heslo=\r\n"
+     wifi_heslo=\r\n\
+     # Šetrič obrazovky: nocna alebo album (fotky JPEG, PNG z priečinka ORCHIDEA/ALBUM/ na 2. oddiele karty);\r\n\
+     # zapnúť po minútach 5, 10, 15, 30, 60; fotka každých 10, 30, 60, 300, 900 sekúnd; prelínanie a hodiny ano/nie\r\n\
+     setric_druh=\r\n\
+     setric_po_min=\r\n\
+     setric_interval_s=\r\n\
+     setric_prelinanie=\r\n\
+     setric_hodiny=\r\n"
         .to_string()
 }
 

@@ -11,6 +11,7 @@
 //! | Doplnky | `doplnok_adresa` | zbierka doplnkov ([`crate::doplnky::SuborDoplnkov`]) | stiahnutie manifestu |
 //! | Jazyky | `jazyky_zvuku`, `jazyky_titulkov` | slot `jazyky` v nastaveniach Domova | tvar |
 //! | Wi-Fi | `wifi`, `wifi_heslo` | `SKLENIK.TXT` (1. oddiel) – `wifi=`, `wifi_psk=` (heslo nie, len kľúč WPA) | tvar |
+//! | Šetrič (H89) | `setric_druh`, `setric_po_min`, `setric_interval_s`, `setric_prelinanie`, `setric_hodiny` | slot `nastavenia` Domova ([`crate::nastavenia_tv::uloz_setric`]) | voľby obrazovky |
 //!
 //! - **Párovanie S3 ostáva na TV** – adresa ho len predvyplní (S3 potom rovno ukáže kód párovania).
 //! - **Poradie jazykov** (predvolené cs → sk → en → pôvodný – [`poradie_jazykov`]) – H83: Domov ho drží v pamäti
@@ -60,7 +61,7 @@ const NAJDLHSIA_SKUPINA: usize = 100;
 const NAJVIAC_NASTAVENIE: u64 = 64 << 10;
 
 /// Ids polí, ktoré patria týmto sekciám (nie API tokenom).
-pub const POLIA: [&str; 12] = [
+pub const POLIA: [&str; 17] = [
     "s3_adresa",
     "iptv_adresa",
     "iptv_meno",
@@ -73,7 +74,15 @@ pub const POLIA: [&str; 12] = [
     "jazyky_titulkov",
     "wifi",
     "wifi_heslo",
+    "setric_druh",
+    "setric_po_min",
+    "setric_interval_s",
+    "setric_prelinanie",
+    "setric_hodiny",
 ];
+/// **H89:** polia šetriča obrazovky (rodinný album) – kódy ako na karte (`nastavenia_tv::zmen_setric`).
+pub const POLIA_SETRICA: [&str; 5] =
+    ["setric_druh", "setric_po_min", "setric_interval_s", "setric_prelinanie", "setric_hodiny"];
 /// Ids položiek na odobratie (stránka: zaškrtávacie pole pri skrytých skupinách; súbor: `odobrat` pri skupinách
 /// a jazykoch – poradie jazykov sa vráti na predvolené).
 const ODOBRAT: [&str; 2] = ["iptv_skryte", "jazyky"];
@@ -468,6 +477,8 @@ pub(crate) struct Plan {
     /// `Some(None)` = predvolené (odobrať)
     jazyky: Option<Option<PoradieJazykov>>,
     wifi: Option<(String, [u8; 32])>,
+    /// H89: nové nastavenia šetriča (celé – uložené doplnené zadanými poliami)
+    setric: Option<orchidea_tv::nastavenia::NastaveniaSetrica>,
 }
 
 fn chyba(id: &'static str, stav: StavPola) -> VysledokPola {
@@ -513,6 +524,8 @@ impl DalsieNastavenia {
             .map(|t| sklenik_karta::NastavenieZariadenia::z_textu(&t).0)
             .unwrap_or_default();
         let prazdne = t3(j, "Prázdné = ponechat.", "Prázdne = ponechať.", "Empty = keep.");
+        // H89: šetrič obrazovky (uložený, inak predvolený)
+        let setric = crate::nastavenia_tv::citaj(&m.domov).ok().and_then(|n| n.setric);
         vec![
             SekciaApi {
                 id: "s3",
@@ -724,6 +737,7 @@ impl DalsieNastavenia {
                     ),
                 ],
             },
+            sekcia_setrica(j, setric),
         ]
     }
 
@@ -809,6 +823,18 @@ impl DalsieNastavenia {
                     p.wifi = Some((s, psk));
                 }
             }
+        }
+        // H89: šetrič – uložené voľby doplnené zadanými (len voľby obrazovky TV)
+        if POLIA_SETRICA.iter().any(|id| z.hodnota(id).is_some()) {
+            let mut s = crate::nastavenia_tv::citaj(&m.domov).ok().and_then(|n| n.setric).unwrap_or_default();
+            for id in POLIA_SETRICA {
+                if let Some(h) = z.hodnota(id)
+                    && !crate::nastavenia_tv::zmen_setric(&mut s, id, h)
+                {
+                    e.push(chyba(id, StavPola::ZlyTvar));
+                }
+            }
+            p.setric = Some(s);
         }
         if e.is_empty() { Ok(p) } else { Err(e) }
     }
@@ -920,6 +946,13 @@ impl DalsieNastavenia {
             });
             v.push(chyba("wifi", vysledok(r, StavPola::UlozeneBezOverenia)));
         }
+        if let Some(s) = p.setric {
+            let r = crate::nastavenia_tv::uloz_setric(&m.domov, s);
+            if r.is_ok() {
+                println!("TV nastavenia: {} (z telefónu alebo PC)", crate::nastavenia_tv::popis_setrica(&s));
+            }
+            v.push(chyba("setric", vysledok(r, StavPola::Ulozene)));
+        }
         v
     }
 
@@ -930,6 +963,64 @@ impl DalsieNastavenia {
         let mut p = self.priprav(z)?;
         self.over(&mut p)?;
         Ok(self.zapis(p))
+    }
+}
+
+/// **H89:** sekcia šetriča obrazovky – rodinný album (fotky z karty `ORCHIDEA/ALBUM/`); maska = terajšia voľba.
+fn sekcia_setrica(j: Jazyk, ulozene: Option<orchidea_tv::nastavenia::NastaveniaSetrica>) -> SekciaApi {
+    use crate::nastavenia_tv::{kod_ano_nie, kod_druhu_setrica};
+    let s = ulozene.unwrap_or_default();
+    let zadane = ulozene.is_some();
+    let pole = |id: &'static str, nazov: String, popis: String, maska: String| PoleApi {
+        id,
+        nazov,
+        popis,
+        druh: DruhPola::Text,
+        zadane,
+        maska: Some(maska),
+        odobrat: None,
+    };
+    SekciaApi {
+        id: "setric",
+        nazov: t3(j, "Spořič obrazovky", "Šetrič obrazovky", "Screen saver"),
+        popis: t3(
+            j,
+            "Rodinné album: fotky (JPEG, PNG) ze složky ORCHIDEA/ALBUM/ na 2. oddílu karty místo černé obrazovky. Prázdné = ponechat.",
+            "Rodinný album: fotky (JPEG, PNG) z priečinka ORCHIDEA/ALBUM/ na 2. oddiele karty namiesto čiernej obrazovky. Prázdne = ponechať.",
+            "Family album: photos (JPEG, PNG) from the folder ORCHIDEA/ALBUM/ on the 2nd card partition instead of a black screen. Empty = keep.",
+        ),
+        polia: vec![
+            pole(
+                "setric_druh",
+                t3(j, "Spořič", "Šetrič", "Screen saver"),
+                t3(j, "nocna nebo album", "nocna alebo album", "nocna (night orchid) or album"),
+                kod_druhu_setrica(s.druh).into(),
+            ),
+            pole(
+                "setric_po_min",
+                t3(j, "Zapnout po (min)", "Zapnúť po (min)", "Start after (min)"),
+                "5, 10, 15, 30, 60".into(),
+                s.po_min.to_string(),
+            ),
+            pole(
+                "setric_interval_s",
+                t3(j, "Fotka každých (s)", "Fotka každých (s)", "Photo every (s)"),
+                "10, 30, 60, 300, 900".into(),
+                s.interval_s.to_string(),
+            ),
+            pole(
+                "setric_prelinanie",
+                t3(j, "Prolínání fotek", "Prelínanie fotiek", "Photo crossfade"),
+                t3(j, "ano nebo nie", "ano alebo nie", "ano (yes) or nie (no)"),
+                kod_ano_nie(s.prelinanie).into(),
+            ),
+            pole(
+                "setric_hodiny",
+                t3(j, "Hodiny a datum fotky", "Hodiny a dátum fotky", "Clock and photo date"),
+                t3(j, "ano nebo nie", "ano alebo nie", "ano (yes) or nie (no)"),
+                kod_ano_nie(s.hodiny).into(),
+            ),
+        ],
     }
 }
 
@@ -1029,6 +1120,16 @@ pub fn nazov_pola(j: Jazyk, id: &str) -> Option<String> {
         "jazyky_titulkov" => t3(j, "Jazyky titulků", "Jazyky titulkov", "Subtitle languages"),
         "wifi" => t3(j, "Wi-Fi", "Wi-Fi", "Wi-Fi"),
         "wifi_heslo" => t3(j, "Heslo Wi-Fi", "Heslo Wi-Fi", "Wi-Fi password"),
+        "setric" => t3(j, "Spořič obrazovky", "Šetrič obrazovky", "Screen saver"),
+        "setric_druh" => t3(j, "Spořič – druh", "Šetrič – druh", "Screen saver – type"),
+        "setric_po_min" => t3(j, "Spořič – zapnout po", "Šetrič – zapnúť po", "Screen saver – start after"),
+        "setric_interval_s" => {
+            t3(j, "Spořič – fotka každých", "Šetrič – fotka každých", "Screen saver – photo every")
+        }
+        "setric_prelinanie" => t3(j, "Spořič – prolínání", "Šetrič – prelínanie", "Screen saver – crossfade"),
+        "setric_hodiny" => {
+            t3(j, "Spořič – hodiny a datum", "Šetrič – hodiny a dátum", "Screen saver – clock and date")
+        }
         _ => return None,
     })
 }
@@ -1171,6 +1272,46 @@ pub(crate) mod skusky {
 
     fn stavy(v: &[VysledokPola]) -> Vec<(&'static str, StavPola)> {
         v.iter().map(|x| (x.id, x.stav)).collect()
+    }
+
+    /// H89: šetrič z telefónu alebo PC – uložené voľby doplnené zadanými, ostatné voľby Domova ostanú; neplatná
+    /// voľba = nič sa neuloží; GET ukáže terajšie voľby maskou.
+    #[test]
+    fn h89_setric_v_api() {
+        use orchidea_tv::nastavenia::{DruhSetrica, NastaveniaSetrica};
+        let d = docasny("setric");
+        let mut n = dalsie(&d, Arc::new(Mutex::new(Vec::new())));
+        // predvolené: maska Nočná orchidea, nezadané
+        let s = n.sekcie(Jazyk::Sk);
+        let sekcia = s.iter().find(|x| x.id == "setric").expect("sekcia šetriča");
+        assert_eq!(sekcia.polia.iter().map(|p| p.id).collect::<Vec<_>>(), POLIA_SETRICA);
+        assert!(sekcia.polia.iter().all(|p| !p.zadane && p.druh == DruhPola::Text));
+        assert_eq!(sekcia.polia[0].maska.as_deref(), Some("nocna"));
+        // jazyk Domova uložený z TV ostane
+        let tv = crate::nastavenia_tv::UlozeneNastavenia { jazyk: Some(Jazyk::Cs), ..Default::default() };
+        crate::nastavenia_tv::uloz(&n.miesta.domov, &tv).unwrap();
+        // neplatná voľba (7 min) – nič sa neuloží
+        let e = n.uloz(&ziadost(&[("setric_druh", "album"), ("setric_po_min", "7")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("setric_po_min", StavPola::ZlyTvar)]);
+        assert_eq!(crate::nastavenia_tv::citaj(&n.miesta.domov).unwrap().setric, None);
+        assert!(DalsieNastavenia::tyka_sa(&ziadost(&[("setric_hodiny", "nie")], &[])));
+        let v = n
+            .uloz(&ziadost(&[("setric_druh", "Rodinný album"), ("setric_interval_s", "5 min")], &[]))
+            .unwrap();
+        assert_eq!(stavy(&v), [("setric", StavPola::Ulozene)]);
+        let ulozene = crate::nastavenia_tv::citaj(&n.miesta.domov).unwrap();
+        let cakane = NastaveniaSetrica { druh: DruhSetrica::Album, interval_s: 300, ..Default::default() };
+        assert_eq!((ulozene.jazyk, ulozene.setric), (Some(Jazyk::Cs), Some(cakane)));
+        // ďalšia zmena len jedného poľa – ostatné ostanú
+        n.uloz(&ziadost(&[("setric_prelinanie", "áno")], &[])).unwrap();
+        let s2 = crate::nastavenia_tv::citaj(&n.miesta.domov).unwrap().setric.unwrap();
+        assert_eq!((s2.druh, s2.interval_s, s2.prelinanie), (DruhSetrica::Album, 300, true));
+        let sekcia = n.sekcie(Jazyk::En).into_iter().find(|x| x.id == "setric").unwrap();
+        assert!(sekcia.polia.iter().all(|p| p.zadane));
+        let masky: Vec<_> = sekcia.polia.iter().map(|p| p.maska.clone().unwrap_or_default()).collect();
+        assert_eq!(masky, ["album", "10", "300", "ano", "ano"]);
+        assert_eq!(nazov_pola(Jazyk::Sk, "setric").as_deref(), Some("Šetrič obrazovky"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1321,7 +1462,14 @@ pub(crate) mod skusky {
         // GET: zadané, heslá len maskou
         let s = n.sekcie(Jazyk::Sk);
         let pole = |id: &str| s.iter().flat_map(|x| x.polia.iter()).find(|p| p.id == id).unwrap().clone();
-        assert!(POLIA.iter().filter(|id| **id != "iptv_xmltv").all(|id| pole(id).zadane), "všetko zadané");
+        // H89: šetrič sa v tejto skúške nezadáva (h89_setric_v_api)
+        assert!(
+            POLIA
+                .iter()
+                .filter(|id| **id != "iptv_xmltv" && !id.starts_with("setric_"))
+                .all(|id| pole(id).zadane),
+            "všetko zadané"
+        );
         assert_eq!(pole("iptv_heslo").maska.as_deref(), Some("…5521"));
         assert_eq!(pole("wifi_heslo").maska, None);
         assert_eq!(pole("pocasie_obec").maska.as_deref(), Some("Žilina"));
