@@ -789,6 +789,10 @@ fn citaj_server_hello_spravu<S: Read>(prud: &mut S) -> Result<(Vec<u8>, Vec<u8>)
             if buf[0] != SERVER_HELLO {
                 return Err(Chyba::Protokol("očakávaný ServerHello"));
             }
+            // H115: dĺžka zo siete (až 16 MiB) – ServerHello má desiatky bajtov, viac sa nezbiera do pamäte
+            if n > NAJVIAC_SPRAVA {
+                return Err(Chyba::Protokol("ServerHello je príliš dlhý"));
+            }
             if buf.len() >= 4 + n {
                 let s: Vec<u8> = buf.drain(..4 + n).collect();
                 break s;
@@ -2135,6 +2139,20 @@ mod testy {
     const V: u8 = ZAZNAM_VYMENA;
     const D: u8 = ZAZNAM_DATA;
     const C: u8 = ZAZNAM_CCS;
+
+    /// H115: ServerHello s dĺžkou 16 MiB sa nezbiera do pamäte – chyba hneď po hlavičke správy.
+    #[test]
+    fn server_hello_dlzka_obmedzena() {
+        let mut z = zaznam_vymeny(&[SERVER_HELLO, 0xff, 0xff, 0xff, 3, 3], 0x0303);
+        z.extend(std::iter::repeat_n(0u8, 1000));
+        let e = citaj_server_hello_spravu(&mut &z[..]).unwrap_err();
+        assert!(matches!(e, Chyba::Protokol(t) if t.contains("príliš dlhý")), "{e}");
+        // obyčajný ServerHello v dvoch záznamoch prejde
+        let sprava = sprava_vymeny(SERVER_HELLO, &[1u8; 70]);
+        let z = [zaznam_vymeny(&sprava[..30], 0x0303), zaznam_vymeny(&sprava[30..], 0x0303)].concat();
+        let (s, zvysok) = citaj_server_hello_spravu(&mut &z[..]).unwrap();
+        assert_eq!((s, zvysok.len()), (sprava, 0));
+    }
 
     /// H115 (nález H113): koniec prúdu bez close_notify si spojenie zapamätá ([`Tls::bez_close_notify`] – telo
     /// HTTP do konca spojenia je potom neúplné); po close_notify nie. Ukončené spojenie nejde do bazéna.
