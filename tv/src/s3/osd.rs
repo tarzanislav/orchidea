@@ -10,7 +10,9 @@
 //!
 //! **Výstup pre rovinu OSD nad videom:** [`OsdS3::argb`] – body ARGB s predvynásobenou priehľadnosťou
 //! (pre-multiplied, predvolený spôsob miešania rovín DRM). Priehľadnosť sa zistí z dvoch kreslení – nad čiernym
-//! a nad bielym podkladom – takže sedí aj pre vyhladené hrany písma a prechody clony.
+//! a nad bielym podkladom – takže sedí aj pre vyhladené hrany písma a prechody clony. Prehrávače (H84, H85, H87)
+//! kreslia do trvalej [`RovinaArgb`] len zmenený výrez (veľkú zmenu po pásoch – [`RovinaArgb::prekresli_cast`]);
+//! [`OsdS3::argb`] a [`argb_roviny`] (celá rovina naraz) ostávajú pre skúšky – produkčný kód ich nevolá.
 
 use super::AkciaS3;
 use super::detail::skrat;
