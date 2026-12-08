@@ -160,6 +160,15 @@ pub trait DekoderZvuku: std::fmt::Debug + Send {
 
     /// Zabudne stav (po posune v súbore).
     fn reset(&mut self);
+
+    /// H124: výstup bude stereo – dekodér smie zmiešať kanály sám (AC-3 vo frekvenčnej oblasti pred spätnou
+    /// transformáciou – menej práce). `koeficienty[c]` = (ľavý, pravý) pre kanál `c` rozloženia
+    /// [`parametre`](Self::parametre) (`hdmi::zmiesanie_stereo`). `true` = odteraz vracia bloky
+    /// [`RozlozenieKanalov::STEREO`] už zmiešané (bez orezania – obmedzovač a zaokrúhlenie robí prevodník HDMI);
+    /// `false` = nevie (predvolené), vracia všetky kanály. Volá sa pred prvým paketom.
+    fn zmiesavaj_na_stereo(&mut self, _koeficienty: &[[f64; 2]]) -> bool {
+        false
+    }
 }
 
 /// Oreže `zaciatok` rámcov zo začiatku a `koniec` rámcov z konca bloku (bezmedzerové prehrávanie).

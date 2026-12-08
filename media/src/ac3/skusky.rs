@@ -59,3 +59,71 @@ fn rozdelenie_bitov_nulova_maska() {
     rozdel_bity(&s, &h, 0, 0, 253, &mut bap2).expect("rozdelenie");
     assert!(bap2[..253].iter().zip(&bap[..253]).all(|(a, b)| a <= b));
 }
+
+/// H124: zmiešanie na stereo pred IMDCT ([`imdct::Imdct::stereo_blok`]) dá to isté ako IMDCT každého kanála
+/// a zmiešanie vzoriek v `f64` (dnešná cesta prevodníka HDMI) – aj v blokoch, kde majú kanály **rôzne blksw**,
+/// a cez prekrytie viacerých blokov (prechody dlhý ↔ krátky). Koeficienty 5.1 ako `hdmi::zmiesanie_stereo`.
+#[test]
+fn zmiesanie_pred_imdct_linearne() {
+    let im = imdct::Imdct::nova();
+    let k = crate::hdmi::zmiesanie_stereo(RozlozenieKanalov::S5_1);
+    // poradie toku 3/2 + LFE: L C R SL SR LFE ← spoločné poradie FL FR FC LFE SL SR
+    let poradie = [0usize, 2, 1, 4, 5, 3];
+    let k_toku: Vec<[f32; 2]> = poradie.iter().map(|&c| [k[c][0] as f32, k[c][1] as f32]).collect();
+    assert_eq!(k_toku[5], [0.0, 0.0], "LFE sa pri stereo vynechá");
+    let mut x = 0x1357_9BDFu32;
+    let mut nahodne = move || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x
+    };
+    let (mut onesk, mut onesk_s) = ([[0f32; 256]; 6], [[0f32; 256]; 2]);
+    let (mut max_rozdiel, mut max_hodnota, mut zmiesanych) = (0f64, 0f64, 0);
+    for blk in 0..48 {
+        // koeficienty ako po dekódovaní: mantisa ±1 · 2^−exp, horné koše nulové (šírka pásma)
+        let mut koef = vec![[0f32; 256]; 6];
+        for (ch, kanal) in koef.iter_mut().enumerate() {
+            let koniec = if ch == 5 { 7 } else { 100 + (nahodne() % 154) as usize };
+            for v in kanal[..koniec].iter_mut() {
+                let m = (nahodne() >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
+                *v = m * mocnina2(-((3 + nahodne() % 12) as i32));
+            }
+        }
+        // blksw: dlhé, všetky krátke, náhodne zmiešané (LFE vždy dlhý)
+        let mut kratke = [false; 6];
+        for (ch, kr) in kratke.iter_mut().enumerate().take(5) {
+            *kr = match blk % 4 {
+                0 | 1 => false,
+                2 => true,
+                _ => nahodne() & 1 == 1 || ch == 0,
+            };
+        }
+        if kratke[..5].iter().any(|&a| a) && kratke[..5].iter().any(|&a| !a) {
+            zmiesanych += 1;
+        }
+        // dnešná cesta: IMDCT každého kanála, zmiešanie vzoriek v f64
+        let mut ref_lr = [[0f64; 256]; 2];
+        let mut pcm = [0f32; 256];
+        for ch in 0..6 {
+            im.blok(&koef[ch], kratke[ch], &mut onesk[ch], &mut pcm);
+            for s in 0..2 {
+                for (r, &v) in ref_lr[s].iter_mut().zip(pcm.iter()) {
+                    *r += k_toku[ch][s] as f64 * v as f64;
+                }
+            }
+        }
+        let (mut l, mut p) = ([0f32; 256], [0f32; 256]);
+        im.stereo_blok(&koef, &k_toku, &kratke, &mut onesk_s, &mut l, &mut p);
+        for (s, von) in [l, p].iter().enumerate() {
+            for (r, &v) in ref_lr[s].iter().zip(von.iter()) {
+                max_rozdiel = max_rozdiel.max((r - v as f64).abs());
+                max_hodnota = max_hodnota.max(r.abs());
+            }
+        }
+    }
+    assert!(zmiesanych >= 8, "bloky s rôznym blksw: {zmiesanych}");
+    assert!(max_hodnota > 0.2, "skúška bez signálu: {max_hodnota}");
+    // zaokrúhlenie f32: hlboko pod 1 LSB 16 bitov (2^−15 ≈ 3,1e−5) aj pri plnom rozsahu
+    assert!(max_rozdiel < 2e-6 * max_hodnota.max(1.0), "rozdiel {max_rozdiel:e} pri špičke {max_hodnota}");
+}

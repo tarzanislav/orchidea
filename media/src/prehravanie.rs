@@ -114,9 +114,15 @@ pub fn vystup_zvuku(
     if let Some(p) = priechod {
         return Ok((p, None));
     }
-    let d = dekoder_stopy(s, vonkajsi)?;
+    let mut d = dekoder_stopy(s, vonkajsi)?;
     let vystup = Stopa { zvuk: Some(*d.parametre()), ..s.clone() };
-    Ok((PrevodnikZvuku::novy(&vystup, schopnosti, volby)?, Some(d)))
+    let mut p = PrevodnikZvuku::novy(&vystup, schopnosti, volby)?;
+    // H124: zmiešanie na stereo v dekodéri (AC-3 pred IMDCT – 2 transformácie namiesto 6 na blok) tými istými
+    // koeficientmi; prevodník potom robí len obmedzovač a zaokrúhlenie. Výstup 5.1 a priechod bez zmeny.
+    if p.cesta() == CestaZvuku::ZmiesanieNaStereo && d.zmiesavaj_na_stereo(p.koeficienty_zmiesania()) {
+        p.zmiesane_v_dekoderi();
+    }
+    Ok((p, Some(d)))
 }
 
 impl Default for VolbyPrehravania {
