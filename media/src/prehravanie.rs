@@ -559,6 +559,12 @@ impl Prehravanie {
         })
     }
 
+    /// H118: rámce, pri ktorých obmedzovač zmiešania na stereo stlmil zvuk (špička by inak bola orezaná); 0 bez
+    /// zmiešania.
+    pub fn obmedzenych_ramcov_zvuku(&self) -> u64 {
+        self.zvuk.as_ref().map_or(0, |z| z.prevodnik.obmedzenych_ramcov())
+    }
+
     pub fn info(&self) -> &InfoPrehravania {
         &self.info
     }

@@ -23,7 +23,7 @@
 //! ```text
 //! FILM_OBRAZOVKA karta_ms=<n|-> modeset=ano|nie [dovod=<slovo>] commit_ms=<n|->   (H66: pred riadkom FILM)
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis>
-//! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n od posledného posunu> podteceni=<n> oneskorenie_ms=<najviac> ramcov_spolu=<n> pauza_zariadenia=ano|nie pauz_zariadenim=<n> pauz_programom=<n> chyb_pauzy=<n> zaseknuti=<n>   (H118)
+//! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n od posledného posunu> podteceni=<n> oneskorenie_ms=<najviac> ramcov_spolu=<n> pauza_zariadenia=ano|nie pauz_zariadenim=<n> pauz_programom=<n> chyb_pauzy=<n> zaseknuti=<n> obmedzenych=<n>   (H118)
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
 //! FILM_CHYBA <text>              (prehrávanie skončilo – hostiteľ zastaví a vráti obrazovku)
 //! FILM_UPOZORNENIE <text>        (H51b: prehrávanie pokračuje – len do záznamu: OSD, titulky, riadok od hostiteľa)
@@ -908,6 +908,7 @@ fn prehraj_vnutro(
             let r = r.map_err(|e| format!("{e} H50: posunov={} pauz={}", v.posunov, v.pauz));
             hlas(&crate::prehravac_sw::riadok_konca(kodek, &sw));
             koniec_merania(&mut meranie, &p, v, hlas);
+            stat.obmedzenych = p.obmedzenych_ramcov_zvuku();
             riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
             drop(zvuk);
             synchronizacia_do_vysledku(&p, v);
@@ -951,6 +952,7 @@ fn prehraj_vnutro(
     if d.dvojitych_vrateni > 0 {
         hlas(&format!("FILM_DEKODER dvojitych_vrateni={}", d.dvojitych_vrateni));
     }
+    stat.obmedzenych = p.obmedzenych_ramcov_zvuku();
     riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
     drop(zvuk);
     // upratanie: rovina videa preč, až potom snímky (obvod obrazu ich nesmie čítať po zrušení)
@@ -982,13 +984,14 @@ fn riadok_zvuku(
 ) {
     if let (Some(z), Some(vy)) = (zvuk, vystup) {
         hlas(&format!(
-            "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {}",
+            "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {} obmedzenych={}",
             vy.zariadenie,
             z.popis().replace(' ', "_"),
             z.zapisanych,
             z.podteceni,
             stat.oneskorenie_max as f64 * 1000.0 / z.takt().max(1) as f64,
-            z.riadok_pauzy()
+            z.riadok_pauzy(),
+            stat.obmedzenych
         ));
     }
 }
@@ -1036,13 +1039,14 @@ fn prehraj_len_zvuk(
     let mut stat = StatZvuku::default();
     let r = slucka_zvuku(&mut p, &mut zvuk, &mut stat, prikazy, kolo, najviac, start, v);
     hlas(&format!(
-        "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {}",
+        "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {} obmedzenych={}",
         vystup.zariadenie,
         zvuk.popis().replace(' ', "_"),
         zvuk.zapisanych,
         zvuk.podteceni,
         stat.oneskorenie_max as f64 * 1000.0 / zvuk.takt().max(1) as f64,
-        zvuk.riadok_pauzy()
+        zvuk.riadok_pauzy(),
+        p.obmedzenych_ramcov_zvuku()
     ));
     r
 }
@@ -1164,6 +1168,8 @@ fn slucka_zvuku(
 #[derive(Default)]
 pub(crate) struct StatZvuku {
     pub(crate) oneskorenie_max: i64,
+    /// H118: rámce stlmené obmedzovačom zmiešania na stereo (`FILM_ZVUK obmedzenych=`)
+    pub(crate) obmedzenych: u64,
 }
 
 #[allow(clippy::too_many_arguments)]
