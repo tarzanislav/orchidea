@@ -238,7 +238,10 @@ impl Klient {
                 && let Some(kam) = o.hlavicka.pole("location").map(str::to_string)
             {
                 drop(o);
-                url = url.spoj(&kam).map_err(Chyba::zo_siete)?;
+                let novy = url.spoj(&kam).map_err(Chyba::zo_siete)?;
+                // H115: na iný pôvod bez prihlasovacích polí (dnes ide len User-Agent – pre istotu aj tu)
+                http::polia_po_presmerovani(&mut polia, &url, &novy);
+                url = novy;
                 continue;
             }
             if !(200..300).contains(&stav) {

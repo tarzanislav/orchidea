@@ -1186,6 +1186,8 @@ impl StahovacSiete {
             dns.set(dns.get() + t.elapsed());
             r
         };
+        // H115: po presmerovaní na iný pôvod bez prihlasovacích polí (Authorization – API dnes presmerovania nemá)
+        let mut polia = polia.to_vec();
         for _ in 0..=presmerovani {
             if povolena.is_some_and(|f| !f(&url.to_string())) {
                 return Err("adresa");
@@ -1209,7 +1211,7 @@ impl StahovacSiete {
                 orchidea_siet::bazen::spolocny(),
                 http::Metoda::Get,
                 &url,
-                polia,
+                &polia,
                 None,
                 &mut preloz,
                 &n,
@@ -1248,6 +1250,7 @@ impl StahovacSiete {
                     if url.zabezpecene && !novy.zabezpecene {
                         return Err("presmerovanie");
                     }
+                    http::polia_po_presmerovani(&mut polia, &url, &novy);
                     url = novy;
                     o.telo.zahod_zvysok(ZVYSOK_TELA);
                 }

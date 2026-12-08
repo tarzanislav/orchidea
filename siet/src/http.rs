@@ -167,6 +167,12 @@ impl Url {
         })
     }
 
+    /// H115: ten istý pôvod (RFC 6454 4 – schéma, hostiteľ, port). Po presmerovaní na iný pôvod sa polia
+    /// s prihlasovacími údajmi neposielajú ([`polia_po_presmerovani`]).
+    pub fn rovnaky_povod(&self, iny: &Url) -> bool {
+        self.zabezpecene == iny.zabezpecene && self.hostitel == iny.hostitel && self.port == iny.port
+    }
+
     /// Hodnota poľa `Host` (port len ak nie je predvolený – 80, pri HTTPS 443; IPv6 v hranatých zátvorkách).
     pub fn host(&self) -> String {
         let h =
@@ -849,6 +855,21 @@ pub fn otazka_udp(kam: SocketAddr, data: &[u8]) -> io::Result<Vec<u8>> {
     Ok(b)
 }
 
+/// H115: pole hlavičky s prihlasovacími údajmi (`Authorization`, `Proxy-Authorization`, `Cookie`).
+pub fn je_pole_prihlasenia(meno: &str) -> bool {
+    ["authorization", "proxy-authorization", "cookie"].iter().any(|p| meno.trim().eq_ignore_ascii_case(p))
+}
+
+/// H115 (nález H113): polia hlavičky pre požiadavku po presmerovaní z `z` na `na` – pri inom pôvode
+/// ([`Url::rovnaky_povod`]) sa z `polia` odstránia prihlasovacie údaje ([`je_pole_prihlasenia`]; RFC 9110 15.4:
+/// pri presmerovaní zvážiť odstránenie polí, ktoré pridal volajúci, ako Authorization a Cookie). Odstránené
+/// ostanú odstránené aj pri návrate na pôvodný server (ako prehliadače). Volať v každej slučke presmerovaní.
+pub fn polia_po_presmerovani<K: AsRef<str>, H>(polia: &mut Vec<(K, H)>, z: &Url, na: &Url) {
+    if !z.rovnaky_povod(na) {
+        polia.retain(|(k, _)| !je_pole_prihlasenia(k.as_ref()));
+    }
+}
+
 /// Stiahne adresu: preklad mena (servery z `prekladac`), spojenie TCP, požiadavka GET, presmerovania 301, 302,
 /// 303, 307, 308 v rámci HTTP. Vráti odpoveď s telom na čítanie prúdom (aj chybové kódy 4xx a 5xx – rozhodne
 /// volajúci). `teraz` = monotónny čas volajúceho (platnosť pamäte prekladu), `nahoda` = čísla otázok DNS.
@@ -866,7 +887,8 @@ pub fn stiahni(
     stiahni_s(adresa, navyse, &mut preloz, nastavenie)
 }
 
-/// Ako [`stiahni`], ale mená prekladá `preloz` (napr. [`preloz_systemom`] mimo správcu systému).
+/// Ako [`stiahni`], ale mená prekladá `preloz` (napr. [`preloz_systemom`] mimo správcu systému). Pri
+/// presmerovaní na iný pôvod sa prihlasovacie polia z `navyse` neposielajú ([`polia_po_presmerovani`]).
 pub fn stiahni_s(
     adresa: &str,
     navyse: &[(&str, &str)],
@@ -874,10 +896,15 @@ pub fn stiahni_s(
     nastavenie: Nastavenie<'_>,
 ) -> Result<Odpoved<BufReader<Prud>>, Chyba> {
     let mut url = Url::rozober(adresa)?;
+    let mut polia = navyse.to_vec();
     for _ in 0..=nastavenie.presmerovani {
-        let o = ziadaj_raz(&url, navyse, preloz, &nastavenie)?;
+        let o = ziadaj_raz(&url, &polia, preloz, &nastavenie)?;
         match (o.hlavicka.stav, o.hlavicka.pole("location")) {
-            (301 | 302 | 303 | 307 | 308, Some(kam)) => url = url.spoj(kam)?,
+            (301 | 302 | 303 | 307 | 308, Some(kam)) => {
+                let novy = url.spoj(kam)?;
+                polia_po_presmerovani(&mut polia, &url, &novy);
+                url = novy;
+            }
             _ => return Ok(o),
         }
     }
@@ -1301,6 +1328,89 @@ mod testy {
         assert_eq!(o.telo.cele(1000).unwrap(), b"#EXTM3U");
         assert_eq!(o.url.cesta, "/nove/zoznam.m3u");
         assert_eq!(server.join().unwrap(), ["GET /stare.m3u HTTP/1.1", "GET /nove/zoznam.m3u HTTP/1.1"]);
+    }
+
+    /// Skúšobný server pre presmerovania: prijme `n` spojení (jedna požiadavka na spojenie), zapamätá si celé
+    /// hlavičky požiadaviek; `/inam` → 302 na iné meno hostiteľa (iný pôvod), `/sem` → 302 na „/y“ (ten istý
+    /// pôvod), inak 200.
+    fn server_presmerovani(n: usize) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut ziadosti = Vec::new();
+            for s in l.incoming().take(n) {
+                let mut s = s.unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let (mut vsetko, mut riadok) = (String::new(), String::new());
+                while r.read_line(&mut riadok).unwrap() > 2 {
+                    vsetko += &riadok;
+                    riadok.clear();
+                }
+                let o = if vsetko.starts_with("GET /inam ") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://iny-hostitel.test:{port}/x\r\nContent-Length: 0\r\n\r\n"
+                    )
+                } else if vsetko.starts_with("GET /sem ") {
+                    "HTTP/1.1 302 Found\r\nLocation: /y\r\nContent-Length: 0\r\n\r\n".to_string()
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_string()
+                };
+                ziadosti.push(vsetko);
+                s.write_all(o.as_bytes()).unwrap();
+            }
+            ziadosti
+        });
+        (port, server)
+    }
+
+    /// H113/H115: presmerovanie na iný pôvod (schéma, hostiteľ, port) – polia s prihlasovacími údajmi
+    /// (Authorization, Proxy-Authorization, Cookie) sa ďalej neposielajú (RFC 9110 15.4); na ten istý pôvod áno.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn presmerovanie_inam_bez_prihlasenia() {
+        let polia = [
+            ("Authorization", "Bearer SKUSOBNY-TOKEN"),
+            ("proxy-authorization", "Basic SKUSOBNE-PROXY"),
+            ("Cookie", "relacia=SKUSOBNA"),
+            ("User-Agent", "ORCHIDEA-skuska"),
+        ];
+        let mut preloz = |_: &str| -> Result<Vec<IpAddr>, Chyba> { Ok(vec![IpAddr::from([127, 0, 0, 1])]) };
+        for (cesta, iny) in [("/inam", true), ("/sem", false)] {
+            let (port, server) = server_presmerovani(2);
+            let mut o = stiahni_s(
+                &format!("http://povodny.test:{port}{cesta}"),
+                &polia,
+                &mut preloz,
+                Nastavenie::default(),
+            )
+            .unwrap();
+            assert_eq!(o.telo.cele(10).unwrap(), b"ok");
+            let z = server.join().unwrap();
+            assert!(z[0].contains("SKUSOBNY-TOKEN") && z[0].contains("SKUSOBNA"), "{cesta}: prvá požiadavka");
+            for tajne in ["SKUSOBNY-TOKEN", "SKUSOBNE-PROXY", "SKUSOBNA"] {
+                assert_eq!(z[1].contains(tajne), !iny, "{cesta}: {tajne} po presmerovaní\n{}", z[1]);
+            }
+            assert!(z[1].contains("ORCHIDEA-skuska"), "ostatné polia ostanú");
+        }
+    }
+
+    #[test]
+    fn rovnaky_povod() {
+        let u = |t: &str| Url::rozober(t).unwrap();
+        assert!(u("http://a.test/x").rovnaky_povod(&u("http://A.test:80/y?z")));
+        assert!(!u("http://a.test/x").rovnaky_povod(&u("https://a.test/x")), "schéma");
+        assert!(!u("http://a.test/x").rovnaky_povod(&u("http://b.test/x")), "hostiteľ");
+        assert!(!u("http://a.test/x").rovnaky_povod(&u("http://a.test:8080/x")), "port");
+        let mut p =
+            vec![("Authorization", "a"), ("COOKIE", "c"), ("Accept", "*/*"), ("Proxy-Authorization", "p")];
+        polia_po_presmerovani(&mut p, &u("http://a.test/"), &u("http://a.test/iny"));
+        assert_eq!(p.len(), 4);
+        polia_po_presmerovani(&mut p, &u("http://a.test/"), &u("https://a.test/"));
+        assert_eq!(p, [("Accept", "*/*")]);
+        let mut s = vec![("authorization".to_string(), "a".to_string())];
+        polia_po_presmerovani(&mut s, &u("http://a.test/"), &u("http://b.test/"));
+        assert!(s.is_empty());
     }
 
     /// Verejné servery HTTPS s rôznymi autoritami a kľúčmi (RSA, ECDSA) – zoznam autorít Mozilla, preklad mien
