@@ -198,7 +198,7 @@ pub const NAJVIAC_KARTA: u64 = 64 << 20;
 /// Priečinok pamäte plagátov na oddiele karty (vedľa `S3/`, `IPTV/`).
 pub const PRIECINOK_PLAGATOV: &str = "PLAGATY";
 /// Pole `Accept` žiadosti o plagát: JPEG prednostne, PNG a WebP ako náhrada (iné formáty služba nečíta).
-const PRIJIMA_OBRAZKY: &str = "image/jpeg, image/png;q=0.9, image/webp;q=0.8";
+pub(crate) const PRIJIMA_OBRAZKY: &str = "image/jpeg, image/png;q=0.9, image/webp;q=0.8";
 /// Najväčší stiahnutý obrázok (originál plagátu má stovky kB až jednotky MB).
 const NAJVIAC_BAJTOV: usize = 8 << 20;
 /// Zápis na kartu po toľkých nových plagátoch, aj keď fronta ešte nie je prázdna.
@@ -2708,6 +2708,17 @@ impl Plagaty {
             return false;
         };
         self.v.stav().api_neplatny != Some(odtlacok_kluca(k.odhal()))
+    }
+
+    /// **H93:** zmenšené obrázky servera adresy `adresa` v skupine sú znova overené (`lyra_s3::Klient::over_sirky`
+    /// – iná šírka): staré rozhodnutie „zmenšené zo servera nejdú“ neplatí – ani to, ktoré sa z karty ešte len
+    /// načíta (záznam s rovnakým kľúčom ho nepustí); na kartu sa zapíše bez neho.
+    pub fn zmensene_overene(&self, skupina: Skupina, adresa: &str) {
+        let mut s = self.v.stav();
+        let p = s.prva.entry(kluc_prvej(skupina, adresa)).or_default();
+        let zmena = p.preskocit;
+        *p = PrvaAdresa::default();
+        s.karta.stav_zmeneny |= zmena;
     }
 
     /// Nový zoznam chýbajúcich plagátov skupiny (v poradí priority – viditeľné najprv). Nahradí starý zoznam

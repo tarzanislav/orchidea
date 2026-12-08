@@ -1377,13 +1377,78 @@ pub fn posli_profil(
 /// Najväčší obrázok zo servera (originál plagátu JPEG má stovky kB až jednotky MB).
 const NAJVIAC_BAJTOV_OBRAZKA: usize = 8 << 20;
 
-/// Krok šírky zmenšeného obrázka zo servera (rovnaké šírky = server ich môže mať v pamäti).
-const KROK_SIRKY_OBRAZKA: usize = 40;
+/// **H93:** ako server zmenšuje obrázky (`?w=` – [`lyra_s3::obrazky`]): slot v pamäti S3 (`ORCHIDEA/PAMAT/S3/`).
+const SIRKY_OBRAZKOV: &str = "sirky-obrazkov";
+/// H93: rozhodnutie „zmenšené nejdú“ platí toľko – potom sa server overí znova (mohol sa zmeniť).
+const PLATNOST_NEJDU: Duration = Duration::from_secs(7 * 86_400);
+/// H93: nerozhodnuté overenie (dočasná chyba) sa skúsi znova najskôr po tomto čase.
+const OVERENIE_SIRIEK_ZNOVA: Duration = Duration::from_secs(600);
+
+/// H93: zápis stavu šírok na kartu – stav, odtlačok adresy servera (nie adresa) a kedy sa rozhodlo (čas zo siete,
+/// 0 = neznámy).
+fn text_sirok(s: &lyra_s3::SirkyServera, adresa: &str, od_s: u64) -> String {
+    format!("{}\nserver {:016x}\nod {od_s}\n", s.zapis(), odtlacok_bajtov(adresa.as_bytes()))
+}
+
+/// H93: stav šírok z karty; iný server, poškodený zápis a „nejdú“ staršie ako [`PLATNOST_NEJDU`] (alebo bez času
+/// rozhodnutia) → neoverené (overí sa znova).
+fn sirky_z_textu(t: &str, adresa: &str, teraz_s: Option<u64>) -> lyra_s3::SirkyServera {
+    use lyra_s3::SirkyServera;
+    let mut r = t.lines();
+    let Some(s) = r.next().and_then(SirkyServera::rozober) else { return SirkyServera::Nezname };
+    if r.next() != Some(format!("server {:016x}", odtlacok_bajtov(adresa.as_bytes())).as_str()) {
+        return SirkyServera::Nezname;
+    }
+    let od = r.next().and_then(|x| x.strip_prefix("od ")).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+    let stare = od == 0 || teraz_s.is_some_and(|t| t.saturating_sub(od) > PLATNOST_NEJDU.as_secs());
+    if s == SirkyServera::Nejdu && stare { SirkyServera::Nezname } else { s }
+}
+
+/// H93: čas zo siete v s od 1. 1. 1970.
+fn sekundy_zo_siete() -> Option<u64> {
+    crate::plagaty::cas_zo_siete()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
+/// H93: stav šírok servera `adresa` z karty (nič → neoverené).
+fn nacitaj_sirky(m: &impl MiestoS3, adresa: &str) -> io::Result<lyra_s3::SirkyServera> {
+    let b = {
+        let o = m.otvor_pamat()?;
+        citaj_slot(o.priecinok(), SIRKY_OBRAZKOV)?
+    };
+    Ok(b.map(|b| sirky_z_textu(&String::from_utf8_lossy(&b), adresa, sekundy_zo_siete())).unwrap_or_default())
+}
+
+/// H93: uloží stav šírok servera `adresa` na kartu.
+fn uloz_sirky(m: &impl MiestoS3, adresa: &str, s: &lyra_s3::SirkyServera) -> io::Result<()> {
+    let t = text_sirok(s, adresa, sekundy_zo_siete().unwrap_or(0));
+    let o = m.otvor_pamat()?;
+    zapis_slot(o.priecinok(), SIRKY_OBRAZKOV, t.as_bytes()).map(|_| ())
+}
+
+/// H93: časť riadku denníka – `zmenšené áno (šírka 320; povolené 160, 320, 640)`, `zmenšené nie (originály)`.
+fn text_sirok_zaznam(s: &lyra_s3::SirkyServera, potrebna: usize) -> String {
+    use lyra_s3::SirkyServera;
+    let w = s
+        .sirka(potrebna)
+        .map_or("originál – žiadna povolená nestačí".to_string(), |w| format!("šírka {w}"));
+    match s {
+        SirkyServera::Nezname => "neoverené".into(),
+        SirkyServera::Lubovolne => {
+            format!("zmenšené áno ({w}; ľubovoľná, krok {})", lyra_s3::obrazky::KROK_SIRKY)
+        }
+        SirkyServera::Povolene(v) => format!(
+            "zmenšené áno ({w}; povolené {})",
+            v.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+        ),
+        SirkyServera::Nejdu => "zmenšené nie (originály)".into(),
+    }
+}
 
 /// R432: plagát alebo pozadie položky pre obrazovky C (`AkciaS3` žiada obrázok, hostiteľ ho stiahne). Skúška 6. 12.:
 /// originály (stovky kB až MB) sa na 02 načítavali veľmi pomaly → `zmensene`: server zmenší do WebP (`?w=` – šírka
-/// nahor na [`KROK_SIRKY_OBRAZKA`]), dekóduje náš `formaty` (VP8/VP8L, 3. 12.); inak originál a zmenšenie u nás
-/// (`plagat_z_bajtov`, Lanczos). Chyba neobsahuje adresu.
+/// nahor na [`lyra_s3::obrazky::KROK_SIRKY`]; H93: šírky, ktoré server berie – [`lyra_s3::SirkyServera`]), dekóduje
+/// náš `formaty` (VP8/VP8L, 3. 12.); inak originál a zmenšenie u nás (`plagat_z_bajtov`, Lanczos). Chyba
+/// neobsahuje adresu.
 #[cfg(test)]
 pub fn stiahni_plagat(
     klient: &mut lyra_s3::Klient,
@@ -1395,11 +1460,10 @@ pub fn stiahni_plagat(
     dekoduj_plagat(&b, sirka)
 }
 
-/// Šírka zmenšeného obrázka zo servera (`?w=`): nahor na [`KROK_SIRKY_OBRAZKA`]; `None` = originál.
+/// Šírka zmenšeného obrázka zo servera (`?w=`): nahor na [`lyra_s3::obrazky::KROK_SIRKY`]; `None` = originál.
+#[cfg(test)]
 fn sirka_zo_servera(sirka: usize, zmensene: bool) -> Option<u32> {
-    zmensene
-        .then(|| sirka.div_ceil(KROK_SIRKY_OBRAZKA) * KROK_SIRKY_OBRAZKA)
-        .and_then(|w| u32::try_from(w).ok())
+    zmensene.then(|| lyra_s3::SirkyServera::Lubovolne.sirka(sirka)).flatten()
 }
 
 /// Bajty obrázka zo servera (zmenšený `w`, alebo originál).
@@ -2981,6 +3045,8 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             posledna_sledovania: None,
             pamat_zoznamov: std::collections::HashMap::new(),
             originaly_obrazkov: false,
+            sirky_obrazkov: None,
+            overenie_sirok: None,
             pamat_obrazkov: PamatObrazkov::default(),
             pamat_domova,
             etag_domova: None,
@@ -3046,6 +3112,7 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             } else {
                 v.prikaz(p);
             }
+            v.zaznam_tokenu();
         }
     })?;
     Ok(tx)
@@ -3083,6 +3150,10 @@ struct VlaknoS3<M> {
     pamat_zoznamov: std::collections::HashMap<String, TitulyVPamati>,
     /// zmenšené obrázky zo servera (`?w=`) nešli – len originály
     originaly_obrazkov: bool,
+    /// **H93:** ako server zmenšuje obrázky (`?w=`) – adresa servera, pre ktorú platí, a stav (z karty alebo overený)
+    sirky_obrazkov: Option<(String, lyra_s3::SirkyServera)>,
+    /// H93: posledné nerozhodnuté overenie šírok (dočasná chyba) – znova najskôr po [`OVERENIE_SIRIEK_ZNOVA`]
+    overenie_sirok: Option<Instant>,
     /// stiahnuté obrázky (bajty) – ten istý plagát sa znova nesťahuje
     pamat_obrazkov: PamatObrazkov,
     /// H71: pamäť domova servera (spoločná s hostiteľom – otvorenie S3 bez čakania)
@@ -3175,6 +3246,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             return Vec::new();
         }
         let len_originaly = self.originaly_obrazkov;
+        // H93: šírky, ktoré server berie (z karty, inak overené na prvom obrázku)
+        let sirky = self.priprav_sirky(&ziadosti, mierka);
         let Some(k) = self.klient() else { return Vec::new() };
         ziadosti
             .into_iter()
@@ -3192,7 +3265,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                         titul,
                     });
                 }
-                let w = u32::try_from(sirka.div_ceil(KROK_SIRKY_OBRAZKA) * KROK_SIRKY_OBRAZKA).ok();
+                let w = sirky.sirka(sirka);
                 let original = k.adresa_obrazka(&z.odkaz, None).ok()?.to_string();
                 let mut adresy = Vec::new();
                 if !len_originaly && let Some(u) = w.and_then(|w| k.adresa_obrazka(&z.odkaz, Some(w)).ok()) {
@@ -3205,6 +3278,94 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 Some(crate::plagaty::Ziadost { kluc: z.id, adresy, sirka, povolena: None, titul })
             })
             .collect()
+    }
+
+    /// **H93:** ako server zmenšuje obrázky (`?w=`): z pamäte vlákna, inak z karty (raz na adresu servera; riadok
+    /// do záznamu). Neoverené → overí sa na prvom obrázku servera zo zoznamu ([`lyra_s3::Klient::over_sirky`] – 1 až
+    /// 3 požiadavky; po dočasnej chybe najskôr o [`OVERENIE_SIRIEK_ZNOVA`]); rozhodnutie ide na kartu a služba
+    /// plagátov zabudne staré „zmenšené nejdú“. Zmenšený obrázok, ktorý nevieme dekódovať → nejdú (originály).
+    fn priprav_sirky(
+        &mut self,
+        ziadosti: &[orchidea_tv::s3::ZiadostObrazka],
+        mierka: f32,
+    ) -> lyra_s3::SirkyServera {
+        use lyra_s3::SirkyServera;
+        if self.klient().is_none() {
+            return SirkyServera::Nezname;
+        }
+        let Some(adresa) = self.adresa_klienta.clone() else { return SirkyServera::Nezname };
+        let sirka_z =
+            |z: &orchidea_tv::s3::ZiadostObrazka| ((z.sirka as f32 * mierka).ceil() as usize).max(1);
+        // prvý obrázok servera (nie TMDB – Moje zoznamy)
+        let prvy = ziadosti
+            .iter()
+            .find(|z| adresa_tmdb(&z.odkaz, 1).is_none())
+            .map(|z| (z.odkaz.clone(), sirka_z(z)));
+        if self.sirky_obrazkov.as_ref().is_none_or(|(a, _)| *a != adresa) {
+            let s = nacitaj_sirky(&self.m, &adresa).unwrap_or_default();
+            if s.overene() {
+                let potrebna = prvy.as_ref().map_or(240, |p| p.1);
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: obrázky zo servera – {} – z karty",
+                    text_sirok_zaznam(&s, potrebna)
+                )));
+            }
+            self.sirky_obrazkov = Some((adresa.clone(), s));
+            self.overenie_sirok = None;
+        }
+        let s = self.sirky_obrazkov.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+        if s.overene()
+            || self.originaly_obrazkov
+            || self.overenie_sirok.is_some_and(|t| t.elapsed() < OVERENIE_SIRIEK_ZNOVA)
+        {
+            return s;
+        }
+        let Some((odkaz, potrebna)) = prvy else { return s };
+        self.overenie_sirok = Some(Instant::now());
+        let Some(k) = self.klient() else { return s };
+        let t = Instant::now();
+        let mut v = k.over_sirky(&odkaz, potrebna, &[("Accept", crate::plagaty::PRIJIMA_OBRAZKY)]);
+        let ms = t.elapsed().as_millis();
+        let zmensena = v.sirky.sirka(potrebna).and_then(|w| k.adresa_obrazka(&odkaz, Some(w)).ok());
+        // zmenšený obrázok musí ísť aj dekódovať (WebP – vlastný `formaty`)
+        let mut dekodovanie = "";
+        if matches!(v.sirky, SirkyServera::Lubovolne | SirkyServera::Povolene(_))
+            && v.obrazok.as_ref().is_some_and(|(_, b)| dekoduj_plagat(b, potrebna).is_err())
+        {
+            v.sirky = SirkyServera::Nejdu;
+            dekodovanie = " – zmenšený obrázok nevieme dekódovať";
+        }
+        let opis = v
+            .chyba
+            .as_ref()
+            .and_then(|(st, b)| crate::plagaty::opis_problemu(*st, b))
+            .map_or(String::new(), |o| format!(" ({o})"));
+        let pokusy = v.text_pokusov();
+        if !v.sirky.overene() {
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: obrázky zo servera – neoverené za {ms} ms: {pokusy}{opis} – zatiaľ ako doteraz, znova o {} min",
+                OVERENIE_SIRIEK_ZNOVA.as_secs() / 60
+            )));
+            return s;
+        }
+        let karta = match uloz_sirky(&self.m, &adresa, &v.sirky) {
+            Ok(()) if v.sirky == SirkyServera::Nejdu => {
+                format!("; karta si to pamätá {} dní", PLATNOST_NEJDU.as_secs() / 86_400)
+            }
+            Ok(()) => "; karta si to pamätá".to_string(),
+            Err(e) => format!("; na kartu nie ({:?})", e.kind()),
+        };
+        if let (Some(sl), Some(u)) =
+            (crate::plagaty::sluzba(), zmensena.filter(|_| v.sirky != SirkyServera::Nejdu))
+        {
+            sl.zmensene_overene("s3", &u.to_string());
+        }
+        (self.posli)(SpravaS3::Zaznam(format!(
+            "S3: obrázky zo servera – {} – overené za {ms} ms: {pokusy}{opis}{dekodovanie}{karta}",
+            text_sirok_zaznam(&v.sirky, potrebna)
+        )));
+        self.sirky_obrazkov = Some((adresa, v.sirky.clone()));
+        v.sirky
     }
 
     /// Klient služby sledovania z karty (po 15 min alebo po odmietnutom tokene znova – nastavenie sa mohlo zmeniť).
@@ -3448,9 +3609,21 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             None
         };
         let https = overenie.is_some();
-        (self.vytvor)(adresa, overenie, Box::new(TokenyNaKarte::nove(self.m.clone())))
-            .map(|k| (k, https))
-            .map_err(|e| druh_chyby(&e))
+        let mut k = (self.vytvor)(adresa, overenie, Box::new(TokenyNaKarte::nove(self.m.clone())))
+            .map_err(|e| druh_chyby(&e))?;
+        // H93: platnosť tokenu z karty podľa času zo siete (hodiny po štarte nemusia sedieť)
+        k.nastav_hodiny(Box::new(crate::plagaty::cas_zo_siete));
+        Ok((k, https))
+    }
+
+    /// **H93:** prístupový token sa obnovil vopred (pred požiadavkou, bez 401) – riadok do záznamu; token nikdy.
+    fn zaznam_tokenu(&mut self) {
+        if let Some(zostavalo) = self.klient.as_mut().and_then(|k| k.obnova_vopred()) {
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: token obnovený vopred (platil ešte {} s)",
+                zostavalo.as_secs()
+            )));
+        }
     }
 
     /// R436: nová adresa servera – overiť, spýtať sa servera (`/health`), až potom uložiť. Iný server = staré
@@ -3818,8 +3991,16 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             PrikazS3::Predohrev => self.predohrev(),
             PrikazS3::Obrazok { ziadost, mierka } => {
                 let sirka = ((ziadost.sirka as f32 * mierka).ceil() as usize).max(1);
-                let zmensene = !self.originaly_obrazkov;
-                let w = sirka_zo_servera(sirka, zmensene);
+                // H93: šírka, ktorú server berie (neoverené – nahor na krok ako doteraz); nejdú → originál
+                let w = if self.originaly_obrazkov {
+                    None
+                } else {
+                    self.sirky_obrazkov
+                        .as_ref()
+                        .map_or(lyra_s3::SirkyServera::Nezname, |x| x.1.clone())
+                        .sirka(sirka)
+                };
+                let zmensene = w.is_some();
                 let kluc = PamatObrazkov::kluc(&ziadost.odkaz, w);
                 if let Some(p) = self.pamat_obrazkov.najdi(&kluc).and_then(|b| dekoduj_plagat(b, sirka).ok())
                 {
@@ -10436,6 +10617,55 @@ mod skusky {
         drop(tx);
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(nacitaj_nastavenie_kniznice(&m).as_deref(), Some("v1 title asc"));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H93:** šírky zmenšených obrázkov servera na karte – len odtlačok adresy (nie adresa); iný server → neoverené;
+    /// „nejdú“ platí 7 dní (bez času rozhodnutia nie); riadok denníka `zmenšené áno/nie (šírka W)`.
+    #[test]
+    fn h93_sirky_obrazkov_na_karte() {
+        use lyra_s3::SirkyServera;
+        let a = "https://kniznica.priklad.sk";
+        let p = SirkyServera::Povolene(vec![160, 320, 640]);
+        let t = text_sirok(&p, a, 1_800_000_000);
+        assert!(
+            t.starts_with("sirky-1 povolene 160,320,640\nserver ") && t.ends_with("\nod 1800000000\n"),
+            "{t}"
+        );
+        assert!(!t.contains("priklad"), "adresa servera nie");
+        assert_eq!(sirky_z_textu(&t, a, Some(1_900_000_000)), p, "povolené platia");
+        assert_eq!(sirky_z_textu(&t, "https://iny.priklad.sk", None), SirkyServera::Nezname, "iný server");
+        assert_eq!(sirky_z_textu("sirky-1 povolene x\n", a, None), SirkyServera::Nezname);
+        let n = text_sirok(&SirkyServera::Nejdu, a, 1_800_000_000);
+        assert_eq!(sirky_z_textu(&n, a, Some(1_800_000_000 + 6 * 86_400)), SirkyServera::Nejdu);
+        assert_eq!(
+            sirky_z_textu(&n, a, Some(1_800_000_000 + 8 * 86_400)),
+            SirkyServera::Nezname,
+            "po 7 dňoch znova"
+        );
+        assert_eq!(sirky_z_textu(&n, a, None), SirkyServera::Nejdu, "bez času zo siete platí");
+        let bez_casu = text_sirok(&SirkyServera::Nejdu, a, 0);
+        assert_eq!(sirky_z_textu(&bez_casu, a, None), SirkyServera::Nezname, "bez času rozhodnutia znova");
+        assert_eq!(text_sirok_zaznam(&p, 240), "zmenšené áno (šírka 320; povolené 160, 320, 640)");
+        assert_eq!(
+            text_sirok_zaznam(&p, 700),
+            "zmenšené áno (originál – žiadna povolená nestačí; povolené 160, 320, 640)"
+        );
+        assert_eq!(
+            text_sirok_zaznam(&SirkyServera::Lubovolne, 233),
+            "zmenšené áno (šírka 240; ľubovoľná, krok 40)"
+        );
+        assert_eq!(text_sirok_zaznam(&SirkyServera::Nejdu, 233), "zmenšené nie (originály)");
+
+        // karta: zápis a čítanie v pamäti S3
+        let d = docasny("h93-sirky");
+        let m = Priecinok(d.clone());
+        assert_eq!(nacitaj_sirky(&m, a).unwrap(), SirkyServera::Nezname, "nič na karte");
+        uloz_sirky(&m, a, &SirkyServera::Lubovolne).unwrap();
+        assert_eq!(nacitaj_sirky(&m, a).unwrap(), SirkyServera::Lubovolne);
+        uloz_sirky(&m, a, &p).unwrap();
+        assert_eq!(nacitaj_sirky(&m, a).unwrap(), p);
+        assert_eq!(nacitaj_sirky(&m, "http://10.0.0.5:8096").unwrap(), SirkyServera::Nezname);
         let _ = fs::remove_dir_all(d);
     }
 }
