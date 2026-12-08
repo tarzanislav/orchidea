@@ -1993,6 +1993,10 @@ struct Stav {
     drzanie_uvolnit: bool,
     /// H78: držanie nejde (pripojenie, `/proc`) – do konca behu ako doteraz (riadok raz)
     drzanie_nejde: bool,
+    /// **H88:** vlákna, ktoré už vzali úlohu z fronty, ale ešte si nezostavili dávku karty ([`zacni`]) – kým nejaké
+    /// je, ďalšie vlákno z fronty neberie (inak mu vezme nasledujúce plagáty obrazovky a viditeľný prvý ostane sám
+    /// v dávke za ostatnými – CI 8. 12.: k0 doručený posledný)
+    vybera: usize,
     koniec: bool,
 }
 
@@ -2495,6 +2499,7 @@ impl Stav {
             rozohriatie_odlozene: false,
             docasne: HashMap::new(),
             cpu_po_jednom: false,
+            vybera: 0,
             z_karty: VecDeque::new(),
             drzana: None,
             drzana_pouzita: Instant::now(),
@@ -3086,11 +3091,13 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
             // H72: rozohriatie po štarte sa len odloží
             zahodene += zahod_vopred(v, &mut s, teplota);
         }
-        if s.pracuje < povolenych {
+        // H88: kým si iné vlákno zostavuje dávku karty ([`zacni`] – zobudí ostatné), z fronty sa neberie
+        if s.pracuje < povolenych && s.vybera == 0 {
             // H72: v teple logá (malé, lacné dekódovanie) pred plagátmi – plagáty ich nepredbiehajú
             let i = if horuca { s.fronta.iter().position(|u| u.druh.je_logo()).unwrap_or(0) } else { 0 };
             if let Some(u) = s.fronta.remove(i) {
                 s.pracuje += 1;
+                s.vybera += 1;
                 return Some(Praca::Uloha(u));
             }
             if teplo {
@@ -3101,6 +3108,7 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
                 s.predcitanie.clear();
             } else if let Some(u) = s.predcitanie.pop_front() {
                 s.pracuje += 1;
+                s.vybera += 1;
                 return Some(Praca::Uloha(u));
             }
         }
@@ -3516,8 +3524,17 @@ fn koniec_prace(v: &Vnutro) {
 /// Začiatok úlohy: z RAM hneď (alebo nič pri predčítaní), k rozbehnutej sa pridá čakateľ; H60: ten istý obrázok
 /// v inej šírke v RAM sa zmenší (bez siete); inak sa zapíše, že beží, a vráti ďalšie úlohy z fronty, ktoré sú na
 /// karte (jedno pripojenie pre všetky). `None` = hotovo.
+///
+/// **H88:** úloha vzatá z fronty a dávka karty sú pre ostatné vlákná jeden krok – [`dalsia_praca`] iným vláknam
+/// z fronty nedá, kým toto vlákno nezostaví dávku (počítadlo `vybera` sa zníži pod tým istým zámkom stavu, pod ktorým
+/// sa dávka berie z fronty; čakajúce vlákna sa zobudia a stav uvidia až po nej). Predtým medzi výberom prvého plagátu
+/// a dávkou vzali ostatné vlákna nasledujúce plagáty – viditeľný prvý ostal sám v dávke a čakal na kartu za nimi.
 fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
     let mut s = v.stav();
+    s.vybera = s.vybera.saturating_sub(1);
+    if s.vybera == 0 && !(s.fronta.is_empty() && s.predcitanie.is_empty()) {
+        v.zmena.notify_all();
+    }
     if u.predcitanie && s.ram(u.druh).ma(&u.pamat) {
         return None;
     }
