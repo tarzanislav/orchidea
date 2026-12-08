@@ -61,7 +61,7 @@
 use crate::brana_dekodera::{Brana, StrazObrazu};
 use crate::kms::{self, Kms, SnimkaKms};
 use crate::ovladac::Prikaz;
-use crate::pretacanie::{CasovaOs, Pretacanie};
+use crate::pretacanie::{CasovaOs, PauzaBezZvuku, Pretacanie};
 use crate::sys;
 use crate::v4l2::{self, PrudDekodera, UdalostDekodera};
 use crate::zvuk::film::{PrudZvuku, VystupZvuku};
@@ -1019,7 +1019,9 @@ fn slucka_zvuku(
 ) -> Result<(), String> {
     let mut cakajuci: Option<(Vec<u8>, usize)> = None;
     let mut posledne_meranie = Instant::now();
-    let mut pauza_bez_zvuku: Option<i64> = None;
+    // H109: pauza zariadenia zvuku, ktoré pauzu nevie – po pokračovaní posun na miesto pauzy (alebo na cieľ posunu
+    // počas nej)
+    let mut pauza_bez_zvuku = PauzaBezZvuku::default();
     loop {
         if najviac.is_some_and(|m| start.elapsed() >= m) {
             return Ok(());
@@ -1039,19 +1041,17 @@ fn slucka_zvuku(
                     p.pauza(t);
                     v.pauz += 1;
                     if !z.pauza(true) {
-                        pauza_bez_zvuku = st.cas_ns;
+                        pauza_bez_zvuku.zacni(st.cas_ns);
                     }
                     None
                 }
                 Prikaz::Pokracuj if st.pauza => {
                     p.pokracuj(t);
-                    match pauza_bez_zvuku.take() {
-                        Some(c) => Some(c),
-                        None => {
-                            z.pauza(false);
-                            None
-                        }
+                    let c = pauza_bez_zvuku.pokracuj(None);
+                    if c.is_none() {
+                        z.pauza(false);
                     }
+                    c
                 }
                 Prikaz::Posun(o) => st.cas_ns.map(|c| (c + o).max(0)),
                 Prikaz::PosunNa(c) => Some(CasovaOs::z_info(p.info()).orez(c)),
@@ -1060,6 +1060,8 @@ fn slucka_zvuku(
             if let Some(ciel_ns) = posun_na {
                 p.posun(ciel_ns, Posun::Presny).map_err(|e| format!("posun: {e}"))?;
                 v.posunov += 1;
+                // H109: posun počas pauzy bez zvuku – po Pokračovať od cieľa, nie späť na miesto pauzy
+                pauza_bez_zvuku.posunute(ciel_ns);
                 z.zahod();
                 cakajuci = None;
             }
@@ -1156,8 +1158,9 @@ fn slucka(
     let mut posledne_meranie = Instant::now();
     obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?;
     let mut posledna_udalost = Instant::now();
-    // pauza zariadenia zvuku, ktoré pauzu nevie: po pokračovaní posun na to isté miesto
-    let mut pauza_bez_zvuku: Option<i64> = None;
+    // pauza zariadenia zvuku, ktoré pauzu nevie: po pokračovaní posun na to isté miesto (H109: alebo na cieľ posunu
+    // počas pauzy)
+    let mut pauza_bez_zvuku = PauzaBezZvuku::default();
     loop {
         // H81: čas kola mimo čakania a riadok `FILM_TEPLO` každých 30 s (vzorka taktu raz za sekundu)
         let kolo_od = Instant::now();
@@ -1191,15 +1194,18 @@ fn slucka(
                     if let Some(z) = zvuk.as_mut()
                         && !z.pauza(true)
                     {
-                        pauza_bez_zvuku = st.cas_ns;
+                        pauza_bez_zvuku.zacni(st.cas_ns);
                     }
                 }
                 Prikaz::Pokracuj if st.pauza => {
                     p.pokracuj(t);
-                    match pauza_bez_zvuku.take() {
+                    // H109: posun z tejto dávky príkazov (`PosunNa`) a pretáčanie, ktoré ešte čaká na pokoj, majú
+                    // prednosť pred miestom pauzy
+                    match pauza_bez_zvuku.pokracuj(posun_na.map(|(c, _)| c).or(pret.ciel())) {
                         Some(c) => {
                             pret.zrus();
-                            posun_na = Some((c, 0));
+                            let stlaceni = posun_na.map_or(0, |(_, n)| n);
+                            posun_na = Some((c, stlaceni));
                         }
                         None => {
                             if let Some(z) = zvuk.as_mut() {
@@ -1225,6 +1231,8 @@ fn slucka(
             let r = p.posun(ciel_ns, Posun::Presny).map_err(|e| format!("posun: {e}"))?;
             v.posunov += 1;
             pret.posunute(ciel_ns);
+            // H109: posun počas pauzy bez zvuku – po Pokračovať od cieľa, nie späť na miesto pauzy
+            pauza_bez_zvuku.posunute(ciel_ns);
             let zaradenych = dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, r.uvolni, poradie)?;
             straz.zatvorena("posun", true, brana, Instant::now());
             brana.novy_dekoder();

@@ -6205,6 +6205,8 @@ impl RiadenieTv {
             }
             f => f,
         };
+        // H109: Domov odovzdáva obrazovku – šetrič nikto nekreslí, zhasínanie ako bez neho
+        self.zabudni_setric_bez_domova();
     }
 
     /// Jeden krok: `smie` = `domov=ano`, TV krabička, meranie, skúšky, skúška prehrávania a hybrid sú za nami.
@@ -6403,7 +6405,19 @@ impl RiadenieTv {
             FazaTv::Vzdane => (FazaTv::Vzdane, Krok::Nic),
         };
         self.faza = faza;
+        self.zabudni_setric_bez_domova();
         (krok, h)
+    }
+
+    /// **H109 (nález kontroly H108 3):** šetrič (`SETRIC N`) platí len pre bežiaci Domov – keď Domov nebeží (skončil,
+    /// ukončuje sa, odovzdáva obrazovku meraniu, čaká na nový pokus alebo sa po 5 pádoch vzdal), šetrič nikto
+    /// nekreslí, tak zhasínanie ide podľa `zhasni=` a `vypni=` (chladný systém; predtým čierny až po „Zapnúť po“
+    /// a vypnutý najskôr 30 min po ňom aj nad stavovou obrazovkou KLÍČA). Nový Domov šetrič ohlási znova
+    /// (`riadok_setrica` – prvý riadok po štarte).
+    fn zabudni_setric_bez_domova(&mut self) {
+        if !matches!(self.faza, FazaTv::Bezi { .. }) {
+            self.setric = None;
+        }
     }
 
     /// H43: tlačidlo ovládača pre poistku (ide aj do KLÍČA, nielen Domovu) – Domov (nie opakovanie pri podržaní)
@@ -6484,7 +6498,8 @@ impl RiadenieTv {
 
     /// **H89, H94:** zhasínanie TV so šetričom Domova: „čierny“ obraz = šetrič (rodinný album alebo Nočná orchidea)
     /// po minútach z riadku `SETRIC` ([`crate::chlad::Zhasinanie::so_setricom`] – vypnutý najskôr 30 min po začiatku
-    /// šetriča); bez šetriča (`SETRIC 0`) `zhasni=` a `vypni=` ako doteraz.
+    /// šetriča); bez šetriča (`SETRIC 0`) `zhasni=` a `vypni=` ako doteraz. H109: šetrič len pri bežiacom Domove
+    /// ([`RiadenieTv::zabudni_setric_bez_domova`]).
     pub fn zhasinanie(&self, z: crate::chlad::Zhasinanie) -> crate::chlad::Zhasinanie {
         z.so_setricom(self.setric)
     }
@@ -7634,6 +7649,46 @@ mod skusky {
         r.tlacidlo_poistky(Some(Tlacidlo::Spat), true);
         assert!(matches!(r.faza, FazaTv::Caka) && r.pokusov == 0 && r.hlasenia.len() == 1);
         assert_eq!(r.termin(), None);
+    }
+
+    /// **H109 (nález kontroly H108 3):** `SETRIC N` platí len kým Domov beží. Domov skončil (pád) a po 5 pádoch sa
+    /// vzdal – šetrič nikto nekreslí, správca zhasína podľa `zhasni=`, `vypni=` (predvolené čierny po 3 min, vypnutý
+    /// po 10 min; predtým ostali 10 a 40 min z posledného `SETRIC`). Rovnako pri odovzdaní obrazovky meraniu.
+    #[test]
+    fn h109_setric_len_pri_beziacom_domove() {
+        let bez = crate::chlad::Zhasinanie::pre_tv(None, None);
+        let casy = |r: &RiadenieTv| {
+            let z = r.zhasinanie(bez);
+            (z.cierny_po_s, z.vypnuty_po_s)
+        };
+        let (so_setricom, bez_setrica) = ((Some(600), Some(2400)), (Some(180), Some(600)));
+        // Domov ohlási šetrič po 10 min, potom spadne a (piaty pád) sa vzdá
+        let (mut dieta, mut r, tx) = falosny_domov();
+        tx.send(format!("{RIADOK_SETRIC} 10")).unwrap();
+        assert_eq!(r.krok(true).0, Krok::Nic);
+        assert_eq!(casy(&r), so_setricom, "Domov beží so šetričom");
+        let _ = dieta.kill();
+        let _ = dieta.wait();
+        drop(tx);
+        r.krok(true);
+        assert!(matches!(r.faza, FazaTv::Konci { .. }));
+        assert_eq!(casy(&r), bez_setrica, "Domov skončil – šetrič nikto nekreslí");
+        r.pokusov = NAJVIAC_POKUSOV - 1;
+        if let FazaTv::Konci { od, .. } = &mut r.faza {
+            *od -= Duration::from_secs(1);
+        }
+        assert_eq!(r.krok(true).0, Krok::ObnovObrazovku);
+        assert!(r.vzdany());
+        assert_eq!(casy(&r), bez_setrica, "vzdaný Domov – zhasínanie ako bez šetriča");
+        // odovzdanie obrazovky meraniu pri nečinnosti
+        let (mut dieta, mut r, tx) = falosny_domov();
+        tx.send(format!("{RIADOK_SETRIC} 15")).unwrap();
+        r.krok(true);
+        assert_eq!(casy(&r).0, Some(900));
+        r.odovzdaj_meraniu(false);
+        assert_eq!(casy(&r), bez_setrica, "obrazovku má meranie – šetrič nie");
+        let _ = dieta.wait();
+        drop(tx);
     }
 
     #[test]

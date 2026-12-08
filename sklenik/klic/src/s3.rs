@@ -3167,6 +3167,7 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             generacia_adresy: 0,
             predohrev_naprazdno: None,
             nastavenie_kniznice: None,
+            kniznica_neulozena: None,
             pamat_kniznic,
             zoznamy_v_pamati: None,
         };
@@ -3292,6 +3293,10 @@ struct VlaknoS3<M> {
     predohrev_naprazdno: Option<Instant>,
     /// **H95:** nastavenie knižníc (slot `KNIZNICA`) v pamäti vlákna – z karty raz (`None` = ešte nečítané)
     nastavenie_kniznice: Option<String>,
+    /// **H109 (nález kontroly H108 6):** riadky záložiek, ktoré sa pre chybu karty (čítanie pred zápisom alebo
+    /// zápis) na kartu nedostali – pri ďalšej príležitosti (ďalšie uloženie, aj rovnaké, alebo stav pri otvorení S3)
+    /// sa zlúčia s kartou a zapíšu ([`VlaknoS3::zapis_nastavenie_kniznice`])
+    kniznica_neulozena: Option<String>,
     /// **H99:** prvé strany knižnice (Filmy, Seriály podľa zoradenia a filtrov) – spoločné s reláciou, karta
     /// `ORCHIDEA/PAMAT/S3/` slot `kniznice`
     pamat_kniznic: crate::s3_pamat::PamatKniznicS3,
@@ -3893,6 +3898,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// chyba čítania karty sa nezapamätá – teraz prázdne, nabudúce znova z karty (predtým sa zapamätalo prázdne
     /// a ďalšie uloženie zmazalo nastavenie druhej záložky).
     fn nastavenie_kniznice(&mut self) -> &str {
+        // H109: nezapísaná zmena (chyba karty) – teraz príležitosť zapísať ju (zlúčená s kartou)
+        if let Some(n) = self.kniznica_neulozena.clone() {
+            self.zapis_nastavenie_kniznice(n);
+        }
         if self.nastavenie_kniznice.is_none() {
             match citaj_nastavenie_kniznice(&self.m) {
                 Ok(t) => self.nastavenie_kniznice = Some(t.unwrap_or_default()),
@@ -3900,6 +3909,47 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
         }
         self.nastavenie_kniznice.as_deref().unwrap_or_default()
+    }
+
+    /// **H95, H101 (nález 6), H109 (nález kontroly H108 6):** zapíše riadky záložiek `nove` na kartu – zlúčené so
+    /// slotom `KNIZNICA` prečítaným tesne pred zápisom (iné záložky ostanú). Pri chybe čítania sa nezapíše nič
+    /// (zlúčenie s prázdnym by zmazalo nastavenie druhej záložky); pri chybe čítania aj zápisu ostanú riadky v pamäti
+    /// vlákna aj ako nezapísané ([`VlaknoS3::kniznica_neulozena`]) – zapíšu sa pri ďalšej príležitosti. Predtým
+    /// ostali len v pamäti: rovnaké uloženie potom skončilo skoro (na kartu nikdy) a iné uloženie pamäť prepísalo
+    /// kartou (skoršia zmena sa stratila).
+    fn zapis_nastavenie_kniznice(&mut self, nove: String) {
+        let opakovanie = self.kniznica_neulozena.take().is_some();
+        let stare = match citaj_nastavenie_kniznice(&self.m) {
+            Ok(s) => s.unwrap_or_default(),
+            Err(e) => {
+                if let Some(v_pamati) = self.nastavenie_kniznice.as_mut() {
+                    *v_pamati = zluc_nastavenie_kniznice(v_pamati, &nove);
+                }
+                self.kniznica_neulozena = Some(nove);
+                return (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: nastavenie knižnice – neuložené, karta sa nedá čítať ({})",
+                    e.kind()
+                )));
+            }
+        };
+        let t = zluc_nastavenie_kniznice(&stare, &nove);
+        self.nastavenie_kniznice = Some(t.clone());
+        if t == stare {
+            return;
+        }
+        match uloz_nastavenie_kniznice(&self.m, &t) {
+            Ok(()) if opakovanie => {
+                (self.posli)(SpravaS3::Zaznam("S3: nastavenie knižnice – uložené po chybe karty".into()))
+            }
+            Ok(()) => {}
+            Err(e) => {
+                // príliš dlhé nastavenie sa nezapíše nikdy – neopakuje sa
+                if e.kind() != io::ErrorKind::InvalidInput {
+                    self.kniznica_neulozena = Some(nove);
+                }
+                (self.posli)(SpravaS3::Zaznam(format!("S3: nastavenie knižnice – neuložené ({})", e.kind())))
+            }
+        }
     }
 
     /// R432 + H71: profil schopností – overený profil (odoslaný alebo nezmenený) platí v pamäti vlákna deň pre to
@@ -4333,37 +4383,17 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 (self.posli)(SpravaS3::Nahodny(id));
             }
             PrikazS3::UlozKniznicu(t) => {
-                // H95: riadok záložky do uložených (ostatné záložky ostanú), na kartu len pri zmene
-                if let Some(v_pamati) = self.nastavenie_kniznice.as_deref()
+                // H95: riadok záložky do uložených (ostatné záložky ostanú), na kartu len pri zmene; H109: nezapísaná
+                // zmena (chyba karty) sa skúsi znova aj pri rovnakom texte (predtým skončil skoro – na kartu nikdy)
+                if self.kniznica_neulozena.is_none()
+                    && let Some(v_pamati) = self.nastavenie_kniznice.as_deref()
                     && zluc_nastavenie_kniznice(v_pamati, &t) == v_pamati
                 {
                     return;
                 }
-                // H101 (nález 6): slot z karty tesne pred zápisom – pri chybe čítania sa nezapíše nič (zlúčenie
-                // s prázdnym by zmazalo nastavenie druhej záložky); v pamäti vlákna zmena ostane, ak tam niečo je
-                let stare = match citaj_nastavenie_kniznice(&self.m) {
-                    Ok(s) => s.unwrap_or_default(),
-                    Err(e) => {
-                        if let Some(v_pamati) = self.nastavenie_kniznice.as_mut() {
-                            *v_pamati = zluc_nastavenie_kniznice(v_pamati, &t);
-                        }
-                        return (self.posli)(SpravaS3::Zaznam(format!(
-                            "S3: nastavenie knižnice – neuložené, karta sa nedá čítať ({})",
-                            e.kind()
-                        )));
-                    }
-                };
-                let t = zluc_nastavenie_kniznice(&stare, &t);
-                self.nastavenie_kniznice = Some(t.clone());
-                if t == stare {
-                    return;
-                }
-                if let Err(e) = uloz_nastavenie_kniznice(&self.m, &t) {
-                    (self.posli)(SpravaS3::Zaznam(format!(
-                        "S3: nastavenie knižnice – neuložené ({})",
-                        e.kind()
-                    )));
-                }
+                let nove =
+                    zluc_nastavenie_kniznice(self.kniznica_neulozena.as_deref().unwrap_or_default(), &t);
+                self.zapis_nastavenie_kniznice(nove);
             }
             PrikazS3::PolozkyZoznamu { zoznam, filter } => self.polozky_zoznamu(&zoznam, filter),
             PrikazS3::LaveMenu(b) => {
@@ -5087,6 +5117,12 @@ pub struct RelaciaS3 {
     /// H99: plagáty knižnice z pamäte, kým čaká na overenie (len vtedy – po ňom preč) – obnovená knižnica ich
     /// dostane hneď
     plagaty_overenia: Vec<(String, orchidea_tv::s3::Plagat)>,
+}
+
+/// H99: knižnicu ukázanú z pamäte smie overená strana servera nahradiť – nie zoznam Mojich zoznamov, nie s otvoreným
+/// panelom a nie po načítaní ďalších strán (H109: aj knižnica v zásobníku pod detailom).
+fn da_sa_obnovit(k: &orchidea_tv::s3::KniznicaS3, ukazana: &lyra_s3::StranaPoloziek) -> bool {
+    k.zoznam().is_none() && !k.panel_otvoreny() && k.pocet() <= ukazana.polozky.len()
 }
 
 /// H71: časť obdĺžnika na obrazovke 1920 × 1080 (body návrhu); celá mimo → `None`.
@@ -6857,8 +6893,9 @@ impl RelaciaS3 {
 
     /// **H99:** server overil stranu knižnice ukázanú z pamäte: rovnaký obsah → nič (iný kurzor ďalšej strany sa
     /// zapamätá); zmena → knižnica na obrazovke s novou stranou, tým istým zoradením, filtrami a zameraním (karta,
-    /// posun radov, hlavička). Nejde (iný filter, otvorený panel, ďalšie strany už načítané, iná obrazovka) →
-    /// ostane, nová pri ďalšom otvorení.
+    /// posun radov, hlavička). Nejde (iný filter, otvorený panel, ďalšie strany už načítané) → ostane, nová pri
+    /// ďalšom otvorení. H109: navrchu iná obrazovka → obnoví sa knižnica v zásobníku
+    /// ([`RelaciaS3::obnov_kniznicu_v_zasobniku`]).
     fn obnov_kniznicu(
         &mut self,
         f: &lyra_s3::FilterPoloziek,
@@ -6883,12 +6920,10 @@ impl RelaciaS3 {
             return;
         }
         let nova = match &self.obrazovka {
-            ObrazovkaS3::Kniznica(k)
-                if k.zoznam().is_none() && !k.panel_otvoreny() && k.pocet() <= ukazana.polozky.len() =>
-            {
-                self.obnovena_kniznica(k, f, s, ukazana)
-            }
-            _ => None,
+            ObrazovkaS3::Kniznica(k) if da_sa_obnovit(k, ukazana) => self.obnovena_kniznica(k, f, s, ukazana),
+            ObrazovkaS3::Kniznica(_) => None,
+            // H109 (nález kontroly H108 7): navrchu iná obrazovka (detail) – knižnica v zásobníku sa obnoví tam
+            _ => return self.obnov_kniznicu_v_zasobniku(f, s, ukazana, plagaty, v),
         };
         // plagáty starej knižnice novej (titul, ktorý v novej strane nie je, knižnica ignoruje)
         let nova = nova.map(|mut k| {
@@ -6915,6 +6950,45 @@ impl RelaciaS3 {
         self.obsah_aktivny(aktivny);
         v.krok = KrokS3::Kresli;
         self.ziadosti(v, false);
+    }
+
+    /// **H109 (nález kontroly H108 7):** overenie strany z pamäte prišlo, keď je nad knižnicou iná obrazovka (detail
+    /// otvorený z knižnice) a obsah sa zmenil – najvyššia knižnica v zásobníku sa nahradí obnovenou (nová strana
+    /// a kurzor ďalšej strany, to isté nastavenie a zameranie – [`RelaciaS3::obnovena_kniznica`]); po Späť je na
+    /// obrazovke nová. Predtým sa overenie zahodilo: knižnica po Späť mala stranu z pamäte a pri posune nadol
+    /// pýtala ďalšiu stranu so starým kurzorom (náhrada kurzora len pri rovnakom obsahu). Uložený obraz starej
+    /// knižnice (H62) preč – po Späť sa kreslí nová. Nejde (iný filter, panel, ďalšie strany) → ako doteraz.
+    fn obnov_kniznicu_v_zasobniku(
+        &mut self,
+        f: &lyra_s3::FilterPoloziek,
+        s: lyra_s3::StranaPoloziek,
+        ukazana: &lyra_s3::StranaPoloziek,
+        plagaty: Vec<(String, orchidea_tv::s3::Plagat)>,
+        v: &mut VysledokS3,
+    ) {
+        let z = crate::s3_pamat::zalozka(f);
+        let i = self.spat.iter().rposition(|o| matches!(o, ObrazovkaS3::Kniznica(_)));
+        let nova = i.and_then(|i| match &self.spat[i] {
+            ObrazovkaS3::Kniznica(k) if da_sa_obnovit(k, ukazana) => self.obnovena_kniznica(k, f, s, ukazana),
+            _ => None,
+        });
+        let (Some(i), Some(mut nova)) = (i, nova) else {
+            v.zaznam.push(format!("S3: knižnica {z} – obrazovka ostáva (zmenená, nová pri ďalšom otvorení)"));
+            return;
+        };
+        for (id, p) in plagaty {
+            let _ = nova.udalost(orchidea_tv::s3::UdalostKniznice::Obrazok(id, p));
+        }
+        if let ObrazovkaS3::Kniznica(stara) =
+            std::mem::replace(&mut self.spat[i], ObrazovkaS3::Kniznica(Box::new(nova)))
+            && let Some(j) = self.obrazy.iter().position(|u| u.verzia == stara.verzia_obrazu())
+        {
+            let u = self.obrazy.remove(j);
+            self.kreslic.get_or_insert(u.k);
+        }
+        self.nahrada_kurzora = None;
+        self.cakajuca_nahrada = None;
+        v.zaznam.push(format!("S3: knižnica {z} – obnovená pod inou obrazovkou (po Späť nová strana)"));
     }
 
     /// H99: nová knižnica s nastavením starej (zoradenie, smer, filtre), stranou servera a zameraním starej –
@@ -11614,6 +11688,85 @@ mod skusky {
         let _ = fs::remove_dir_all(d);
     }
 
+    /// **H109 (nález kontroly H108 6):** zmena nastavenia knižnice pri nečitateľnej karte sa po návrate karty zapíše:
+    /// pri rovnakom uložení (predtým skončilo skoro – zmena len v pamäti vlákna, na kartu nikdy), pri inom uložení
+    /// ostanú obe zmeny (predtým karta prepísala pamäť – skoršia zmena sa stratila) a aj pri stave (otvorenie S3).
+    #[test]
+    fn h109_neulozene_nastavenie_kniznice_sa_zapise() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let d = docasny("h109-kniznica");
+        let karta = Priecinok(d.clone());
+        uloz_nastavenie_kniznice(&karta, "serialy v1;t=year\nfilmy v1;t=title\n").unwrap();
+        let nie_je = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let m = VyberatelnaKarta(karta.clone(), nie_je.clone());
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m,
+            Box::new(|_: &VyberatelnaKarta| lyra_s3::Schopnosti::nove()),
+            Box::new(|_, _, _| panic!("bez servera")),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let zaznam = || loop {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3") {
+                SpravaS3::Zaznam(z) if z.contains("nastavenie knižnice") => break z,
+                _ => continue,
+            }
+        };
+        let neulozene = "S3: nastavenie knižnice – neuložené, karta sa nedá čítať (entity not found)";
+        let ulozene = "S3: nastavenie knižnice – uložené po chybe karty";
+        let na_karte = || nacitaj_nastavenie_kniznice(&karta);
+        // stav: nastavenie z karty do pamäte vlákna
+        tx.send(PrikazS3::Stav).unwrap();
+        // 1. karta nečitateľná, po návrate rovnaké uloženie – zapíše sa
+        nie_je.store(true, SeqCst);
+        tx.send(PrikazS3::UlozKniznicu("serialy v1;t=added".into())).unwrap();
+        assert_eq!(zaznam(), neulozene);
+        nie_je.store(false, SeqCst);
+        tx.send(PrikazS3::UlozKniznicu("serialy v1;t=added".into())).unwrap();
+        assert_eq!(zaznam(), ulozene, "rovnaké uloženie po návrate karty");
+        assert_eq!(na_karte().as_deref(), Some("serialy v1;t=added\nfilmy v1;t=title\n"));
+        // 2. karta nečitateľná, po návrate iné uloženie – obe zmeny na karte
+        nie_je.store(true, SeqCst);
+        tx.send(PrikazS3::UlozKniznicu("filmy v1;t=year".into())).unwrap();
+        assert_eq!(zaznam(), neulozene);
+        nie_je.store(false, SeqCst);
+        tx.send(PrikazS3::UlozKniznicu("serialy v1;t=title".into())).unwrap();
+        assert_eq!(zaznam(), ulozene);
+        assert_eq!(
+            na_karte().as_deref(),
+            Some("serialy v1;t=title\nfilmy v1;t=year\n"),
+            "Filmy z času chyby karty ostali"
+        );
+        // 3. karta nečitateľná aj pri ďalšom pokuse, po návrate stav (otvorenie S3) – zapíše sa
+        nie_je.store(true, SeqCst);
+        tx.send(PrikazS3::UlozKniznicu("filmy v1;t=added".into())).unwrap();
+        assert_eq!(zaznam(), neulozene);
+        tx.send(PrikazS3::Stav).unwrap();
+        assert_eq!(zaznam(), neulozene, "karta stále nečitateľná – zmena čaká");
+        nie_je.store(false, SeqCst);
+        tx.send(PrikazS3::Stav).unwrap();
+        assert_eq!(zaznam(), ulozene);
+        assert_eq!(na_karte().as_deref(), Some("serialy v1;t=title\nfilmy v1;t=added\n"));
+        // bez nezapísanej zmeny rovnaké uloženie kartu nečíta ani nezapisuje (H95)
+        nie_je.store(true, SeqCst);
+        tx.send(PrikazS3::UlozKniznicu("filmy v1;t=added".into())).unwrap();
+        tx.send(PrikazS3::Zanre).unwrap();
+        let dalsi = loop {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3") {
+                SpravaS3::Zaznam(z) if z.contains("nastavenie knižnice") || z.starts_with("S3: žánre") => {
+                    break z;
+                }
+                _ => continue,
+            }
+        };
+        assert!(dalsi.starts_with("S3: žánre"), "žiadny riadok o nastavení knižnice: {dalsi}");
+        drop(tx);
+        let _ = fs::remove_dir_all(d);
+    }
+
     /// **H95 – Filmy v KLÍČi** (vlastník 7. 12.: zoradenie, filtre, náhodný výber): relácia a vlákno s falošným
     /// serverom – žánre raz za reláciu (aj pre ďalšiu knižnicu), filter ide serveru bez zmeny, náhodný titul otvorí
     /// detail a „nič“ ukáže hlásenie, zoradenie a filtre sa po zatvorení panela uložia na kartu (Seriály ostanú)
@@ -12167,6 +12320,75 @@ mod skusky {
         assert!(citaj_slot_najviac(&d, "kniznice", 1 << 20).unwrap().is_none());
         drop(vl);
         let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H109 (nález kontroly H108 7):** overenie Filmov z pamäte príde, keď je nad knižnicou detail – obsah sa zmenil
+    /// (nový film na začiatku, nový kurzor ďalšej strany). Knižnica v zásobníku sa obnoví: po Späť nová strana
+    /// so zameraním na tom istom titule a ďalšia strana s novým kurzorom (predtým overenie zahodené – po Späť strana
+    /// z pamäte a ďalšia strana so starým kurzorom `c-stary`).
+    #[test]
+    fn h109_overenie_kniznice_pod_detailom() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{PolozkaNavigacie as P, UdalostKniznice as U, ZonaKniznice as Z};
+        let rozober = |t: String| lyra_s3::typy::rozober_stranu(t.as_bytes()).unwrap();
+        let pamat = PamatDomovaS3::default();
+        // filter prvej strany Filmov (prvé otvorenie – pamäť prázdna) a strana v pamäti
+        let mut r = relacia_h99(&pamat);
+        let v = otvor_h99(&mut r, P::Filmy);
+        let f = v
+            .prikazy
+            .iter()
+            .find_map(|p| match p {
+                PrikazS3::Polozky(f) => Some((**f).clone()),
+                _ => None,
+            })
+            .expect("prvá strana Filmov");
+        let kluc = crate::s3_pamat::kluc(&f).expect("kľúč pamäte Filmov");
+        pamat.kniznice().vloz(kluc, rozober(strana_h99("f", "Film", "P1", 60, "\"c-stary\"")));
+        // nová relácia: Filmy z pamäte, zameranie na 2. karte (f1), OK → detail nad knižnicou
+        let mut r = relacia_h99(&pamat);
+        let v = otvor_h99(&mut r, P::Filmy);
+        assert!(v.zaznam.iter().any(|x| x.starts_with("S3: knižnica Filmy z pamäte")), "{:?}", v.zaznam);
+        let _ = r.kluc(Kluc::Dole);
+        let _ = r.kluc(Kluc::Vpravo);
+        assert_eq!(kniznica_h99(&r).zameranie(), Z::Mriezka(1));
+        let d = lyra_s3::typy::rozober_detail(br#"{"id":"f1","kind":"movie","title":"Film 1"}"#).unwrap();
+        r.novy_detail = true;
+        let _ = r.sprava(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Udaje(Box::new(d))));
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)));
+        // overenie so serverom: nový film na začiatku, nový kurzor
+        let mut polozky = vec![r#"{"id":"g0","kind":"movie","title":"Nový film"}"#.to_string()];
+        polozky.extend((0..59).map(|i| format!(r#"{{"id":"f{i}","kind":"movie","title":"Film {i}"}}"#)));
+        let nova = rozober(format!(r#"{{"items":[{}],"next_cursor":"c-novy"}}"#, polozky.join(",")));
+        let x = r.sprava(SpravaS3::Kniznica(U::Strana(Box::new(f.clone()), Box::new(nova))));
+        assert!(
+            x.zaznam.iter().any(|z| z == "S3: knižnica Filmy obnovená zo servera (zmena áno)"),
+            "{:?}",
+            x.zaznam
+        );
+        assert!(
+            x.zaznam
+                .iter()
+                .any(|z| z == "S3: knižnica Filmy – obnovená pod inou obrazovkou (po Späť nová strana)"),
+            "{:?}",
+            x.zaznam
+        );
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)), "detail ostáva navrchu");
+        // Späť: nová strana, zameraný ten istý titul (teraz 3. karta)
+        let _ = r.kluc(Kluc::Spat);
+        let kn = kniznica_h99(&r);
+        let karty: Vec<String> = kn.karty_na_obrazovke().iter().take(3).map(|x| x.0.clone()).collect();
+        assert_eq!((karty, kn.zameranie()), (vec!["g0".into(), "f0".into(), "f1".into()], Z::Mriezka(2)));
+        // dole na koniec strany – ďalšia strana s novým kurzorom servera
+        let mut kurzory = Vec::new();
+        for _ in 0..20 {
+            for p in r.kluc(Kluc::Dole).prikazy {
+                if let PrikazS3::Polozky(f) = p {
+                    kurzory.push(f.kurzor.clone());
+                }
+            }
+        }
+        assert_eq!(kurzory, [Some("c-novy".to_string())]);
     }
 
     /// **H99 – Moje zoznamy z pamäte:** druhý náhľad (aj OK) zoznamov v relácii nič nepýta; nová relácia dostane
