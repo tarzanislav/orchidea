@@ -196,6 +196,7 @@ version = "0.1.0"
 dependencies = [
  "orchidea-farba",
  "orchidea-formaty",
+ "orchidea-gpu",
  "orchidea-jadro",
  "orchidea-lupen",
  "orchidea-pismo",

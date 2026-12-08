@@ -498,6 +498,37 @@ impl Snimka {
         o
     }
 
+    /// V3 krok 3: tabuľky zobrazenia pre kernel na GPU – pre každý stĺpec a riadok obrazovky susedné body úrovne
+    /// pyramídy a váha (ako [`Self::stlpce`] a [`Self::riadok_stlpcov`]; ostré body od 2× ako váha 0), bod mimo
+    /// obrazu `u32::MAX`. Súradnice `ix`, `iy` v plnom rozlíšení.
+    pub fn tabulky_zobrazenia(&self, ixs: &[f32], iys: &[f32], z: f32) -> crate::zobrazenie_gpu::Tabulky {
+        let s = self.stlpce(ixs, z);
+        let (bw, bh) = (self.sirka as f32, self.vyska as f32);
+        let mut t = crate::zobrazenie_gpu::Tabulky {
+            uroven: s.uroven,
+            sirka_urovne: if s.ostre { self.sirka } else { self.urovne[s.uroven].0 },
+            ..Default::default()
+        };
+        for (x, &ix) in ixs.iter().enumerate() {
+            let (a, b, w) = s.x[x];
+            let mimo = ix < 0.0 || ix >= bw;
+            let (a, b, w) = if s.ostre { (a, a, 0.0) } else { (a, b, w) };
+            t.stlpce.push(if mimo { (u32::MAX, 0, 0.0) } else { (a as u32, b as u32, w) });
+        }
+        for &iy in iys {
+            let mimo = iy < 0.0 || iy >= bh;
+            let (a, b, w) = self.riadok_stlpcov(&s, iy);
+            let (a, b, w) = if s.ostre { (a, a, 0.0) } else { (a, b, w) };
+            t.riadky.push(if mimo { (u32::MAX, 0, 0.0) } else { (a as u32, b as u32, w) });
+        }
+        t
+    }
+
+    /// Body úrovne pyramídy `l` (RGBA).
+    pub fn body_urovne(&self, l: usize) -> &[[u8; 4]] {
+        &self.urovne[l].2
+    }
+
     /// Farba bodu v súradniciach plného rozlíšenia pri mierke `z` (bodov obrazovky na bod obrazu).
     fn bod(&self, x: f32, y: f32, z: f32) -> [u8; 4] {
         if z >= 2.0 {
@@ -5045,6 +5076,100 @@ mod skusky_mierky {
             let c = |v: u8, s: u32| (v as u32 * a + s * (255 - a) + 127) / 255;
             let ocak = (c(b[0], 0x3A) << 16) | (c(b[1], 0x3A) << 8) | c(b[2], 0x3A);
             assert_eq!(na_pozadi(b, 0, 0, 1.0), ocak);
+        }
+    }
+
+    /// V3 krok 3: kernel zobrazenia fotky (`zobrazenie_gpu`) na zariadení procesora (vektorový vykonávač aj
+    /// referenčný interpret) dáva bod po bode to isté ako kreslenie fotky na procesore – zmenšenie (rôzne úrovne),
+    /// 1 : 1, 1,5×, ostré body od 2×, poloha so zlomkom, mierka 2, priehľadnosť so šachovnicou, okraj mimo obrazu.
+    #[test]
+    fn kernel_zobrazenia_ako_procesor() {
+        use orchidea_gpu::zariadenie::{Procesor, Zariadenie};
+        let (w, h) = (157usize, 101usize);
+        let mut v = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let a = if (x + 2 * y) % 7 == 0 { 90 } else { 255 };
+                v.extend_from_slice(&[(x * 7 + y) as u8, (y * 5) as u8, (x ^ y) as u8, a]);
+            }
+        }
+        let o = Obraz::novy(w, h, Model::Rgb, true, Vzorky::U8(v)).unwrap();
+        let s = Snimka::z_obrazu(o, String::new()).unwrap();
+        let kernel = crate::zobrazenie_gpu::kernel();
+        kernel.over().unwrap();
+        // procesor (vektorový vykonávač, referenčný interpret) a GPU, ak sú (Vulkan, Direct3D 12, Metal)
+        let gpu = orchidea_gpu::zariadenie::vsetky_zariadenia().0.into_iter();
+        let zariadenia: Vec<(String, std::sync::Arc<dyn Zariadenie>)> = [
+            (
+                "vektor".to_string(),
+                std::sync::Arc::new(Procesor::vektorovy()) as std::sync::Arc<dyn Zariadenie>,
+            ),
+            ("interpret".to_string(), std::sync::Arc::new(Procesor::default())),
+        ]
+        .into_iter()
+        .chain(
+            gpu.filter(|d| d.popis().druh != orchidea_gpu::zariadenie::Druh::Procesor)
+                .map(|d| (d.popis().to_string(), d)),
+        )
+        .collect();
+        for zp in [0.13f32, 0.5, 0.77, 1.0, 1.5, 2.0, 3.25] {
+            for (ox, oy, m) in [(3.0f32, 2.0f32, 1.0f32), (-13.37, 7.5, 1.0), (7.25, -4.0, 2.0)] {
+                let (pw, ph) = (180usize, 120usize);
+                let ixs: Vec<f32> = (0..pw).map(|x| ((x as f32 + 0.5) / m - ox) / zp).collect();
+                let iys: Vec<f32> = (0..ph).map(|y| ((y as f32 + 0.5) / m - oy) / zp).collect();
+                let t = s.tabulky_zobrazenia(&ixs, &iys, zp);
+                let mut uroven = crate::zobrazenie_gpu::zbal_uroven(s.body_urovne(t.uroven));
+                let (pozadie, prvy) = (0x131416u32, 52u32);
+                let bunka = ((8.0 * m).round() as usize).max(1) as u32;
+                // procesor: to isté ako kresli_prehliadac (bod mimo obrazu = pozadie)
+                let st = s.stlpce(&ixs, zp);
+                let mut ocak = vec![pozadie; pw * ph];
+                for (y, &iy) in iys.iter().enumerate() {
+                    if iy < 0.0 || iy >= h as f32 {
+                        continue;
+                    }
+                    let r = s.riadok_stlpcov(&st, iy);
+                    for (x, &ix) in ixs.iter().enumerate() {
+                        if ix < 0.0 || ix >= w as f32 {
+                            continue;
+                        }
+                        ocak[y * pw + x] = na_pozadi(s.bod_stlpca(&st, x, r), x, y + prvy as usize, m);
+                    }
+                }
+                for (meno, z) in &zariadenia {
+                    if meno == "interpret" && zp != 0.5 {
+                        continue; // interpret je pomalý – jedna mierka stačí
+                    }
+                    let von = crate::zobrazenie_gpu::kresli(
+                        z.as_ref(),
+                        &kernel,
+                        &mut uroven,
+                        &t,
+                        pozadie,
+                        bunka,
+                        prvy,
+                    )
+                    .unwrap();
+                    let zle = von.iter().zip(&ocak).filter(|(a, b)| a != b).count();
+                    if meno == "vektor" || meno == "interpret" {
+                        assert_eq!(zle, 0, "{meno}: z {zp}, ({ox}, {oy}), m {m}: {zle} bodov sa líši");
+                    } else {
+                        // GPU: očakáva sa zhoda (len presne zaokrúhlené operácie); hranica 1/255 podľa plánu V3
+                        let najviac = von
+                            .iter()
+                            .zip(&ocak)
+                            .flat_map(|(a, b)| {
+                                (0..3).map(move |c| ((a >> (8 * c)) & 255).abs_diff((b >> (8 * c)) & 255))
+                            })
+                            .max()
+                            .unwrap_or(0);
+                        if zle > 0 {
+                            eprintln!("{meno}: z {zp}: {zle} bodov sa líši, najviac o {najviac}");
+                        }
+                        assert!(najviac <= 1, "{meno}: z {zp}, ({ox}, {oy}), m {m}: rozdiel {najviac}");
+                    }
+                }
+            }
         }
     }
 

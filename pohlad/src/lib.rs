@@ -35,5 +35,6 @@ pub mod panel_uprav;
 pub mod porovnanie;
 pub mod prehliadac;
 pub mod upravy;
+pub mod zobrazenie_gpu;
 /// Zmenšenie je v balíku `formaty` (spoločné s obrazovkami TV).
 pub use orchidea_formaty::zmensenie;
