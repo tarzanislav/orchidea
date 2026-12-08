@@ -30,7 +30,13 @@
 //! FILM_OTVARA najviac_s=<n>      (H51b: prúd – stanica sa otvára najviac n s; poistka KLÍČA počká)
 //! FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<…> …   (H50, H61: softvérový HEVC a H.264, každých 10 s – `prehravac_sw`)
 //! FILM_SIET opakovani=<n> dns_z_pamate=<n> dns_zastarane=<n> dns_chyb=<n> dns_vlastny=<n> dns_c=<n> dns_spolocne=<n> spojeni_nove=<n> spojeni_znova=<n> tls_chacha=<n> tls_aes=<n> aes_hw=0|1   (H52, H54, H55, H56: S3 a stanica, pred FILM_VYSLEDOK)
+//! FILM_TEPLO cast=usek|celok cas_s=<s> teplota=… takt_mhz=<min>/<priemer>/<max> strop_mhz=… strazca=ano|nie cpu_pct=… …   (H81: `meranie_filmu`)
 //! ```
+//!
+//! H81 (A, 8. 12. 2026): `FILM_TEPLO` každých 30 s počas filmu (slučka hardvérového dekodéra) a `cast=celok` za celý
+//! film pred `FILM_ZVUK` – takt jadier, strop strážcu, čas procesora, práca jadra prehrávania (čítanie kontajnera,
+//! zvuk, zmiešanie), najdlhšie kolo slučky a OSD, zahodené snímky podľa dôvodu (posun, brána, plná fronta); do
+//! `FILM_VYSLEDOK` pred `stav=` súhrn `takt_mhz=<min>/<priemer>/<max> strazca=ano|nie cpu_pct=<n>`.
 //!
 //! H52 (A, 7. 12. 2026): `FILM_SIET` – za film (S3, stanica IPTV) počet opakovaní po dočasnej chybe siete (preklad
 //! mena, požiadavka, segment HLS, nové spojenie), prekladov z pamäte procesu, prekladov poslednou známou adresou
@@ -123,6 +129,8 @@ pub struct Vysledok {
     /// čakajúcemu paketu (X96 1. 12. 12:24, e43b2b1: od ~90. snímky vracia meson-vdec značky o 17–37 paketov staré;
     /// pre meson-vdec od 0).
     pub poradie_od: Option<u64>,
+    /// H81: takt jadier, zásah strážcu a čas procesora za film (`meranie_filmu`) – polia pred `stav=`.
+    pub zataz: Option<crate::meranie_filmu::SuhrnZataze>,
 }
 
 impl Vysledok {
@@ -132,7 +140,7 @@ impl Vysledok {
             "FILM_VYSLEDOK cas_s={:.1} prvy_obraz_ms={} paketov={} dekodovanych={} zobrazenych={} vynechanych={} \
              opakovanych={} skratenych={} odchylka_ms={:.1}/{:.1} chybnych={} zmien_zdroja={} teplota={}-{} \
              zahodenych={} obnoveni={} bez_snimky={} dvojitych={} neznamych={} preskocenych={} priklady={} \
-             neprijatych={} poradie_od={} stav={stav}",
+             neprijatych={} poradie_od={}{} stav={stav}",
             self.cas_s,
             self.prvy_obraz_ms.map_or("-".into(), |m| m.to_string()),
             self.paketov,
@@ -160,7 +168,21 @@ impl Vysledok {
             },
             self.neprijatych,
             self.poradie_od.map_or("-".into(), |n| n.to_string()),
+            self.zataz.map_or(String::new(), |z| z.polia()),
         )
+    }
+}
+
+/// H81: počty filmu pre `FILM_TEPLO` (rozdiel za úsek) – zobrazené a vynechané z jadra prehrávania.
+fn pocty_filmu(p: &Prehravanie, v: &Vysledok) -> crate::meranie_filmu::PoctyFilmu {
+    let st = p.stav(sys::monotonny_ns());
+    crate::meranie_filmu::PoctyFilmu {
+        posunov: u64::from(v.posunov),
+        dekodovanych: v.dekodovanych,
+        zobrazenych: st.synchronizacia.zobrazenych,
+        vynechanych: st.synchronizacia.vynechanych,
+        bez_snimky: v.bez_snimky,
+        zahodenych: v.zahodenych,
     }
 }
 
@@ -820,6 +842,9 @@ fn prehraj_vnutro(
         popis_zvuku.replace(' ', "_"),
     ));
 
+    // H81: takt jadier, zásah strážcu, čas procesora a práca jadra prehrávania – `FILM_TEPLO` každých 30 s (slučka
+    // hardvérového dekodéra) a za celý film pred `FILM_VYSLEDOK`
+    let mut meranie = crate::meranie_filmu::MeranieFilmu::nove(Instant::now(), p.praca(), pocty_filmu(&p, v));
     // H50, H61: softvérový HEVC a H.264 – vlastná slučka (`prehravac_sw`): snímky NV12 v pamäti obrazu (H28), vlákno
     // dekodéra, chladný systém; hlásenie zvuku a štatistika synchronizácie spoločné s hardvérovou cestou
     let dekoder = match cesta {
@@ -839,6 +864,8 @@ fn prehraj_vnutro(
             );
             let r = r.map_err(|e| format!("{e} H50: posunov={} pauz={}", v.posunov, v.pauz));
             hlas(&crate::prehravac_sw::riadok_konca(kodek, &sw));
+            // H81: softvérová slučka má vlastné `FILM_SW` každých 10 s – tu len súhrn za film
+            koniec_merania(&mut meranie, &p, v, hlas);
             riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
             drop(zvuk);
             synchronizacia_do_vysledku(&p, v);
@@ -872,8 +899,10 @@ fn prehraj_vnutro(
         start,
         v,
         (&mut brana, &mut straz, v4l2::snimky_v_poradi_indexov(&dekoder.ovladac)),
+        &mut meranie,
     );
     hlas(&straz.suhrn(&brana));
+    koniec_merania(&mut meranie, &p, v, hlas);
     // H47 (A, 6. 12. 2026): `FILM_CHYBA` so stavom dekodéra (beží fronta toku, buffre, snímky v dekodéri) a počtom
     // posunov – meno volania jadra a buffer dá chyba sama (`sklenik_v4l2`), číslo paketu `paketov` vo FILM_VYSLEDOK
     let r = r.map_err(|e| format!("{e} H47: {} posunov={} pauz={}", d.stav(), v.posunov, v.pauz));
@@ -888,6 +917,18 @@ fn prehraj_vnutro(
     drop(d);
     synchronizacia_do_vysledku(&p, v);
     r
+}
+
+/// H81: `FILM_TEPLO cast=celok` za celý film a súhrn (takt, strážca, CPU) do `FILM_VYSLEDOK`.
+fn koniec_merania(
+    m: &mut crate::meranie_filmu::MeranieFilmu,
+    p: &Prehravanie,
+    v: &mut Vysledok,
+    hlas: &dyn Fn(&str),
+) {
+    let (riadok, suhrn) = m.koniec(Instant::now(), p.praca(), pocty_filmu(p, v));
+    hlas(&riadok);
+    v.zataz = Some(suhrn);
 }
 
 /// Riadok `FILM_ZVUK` (H50: spoločný pre hardvérový aj softvérový dekodér).
@@ -1093,6 +1134,7 @@ fn slucka(
     start: Instant,
     v: &mut Vysledok,
     (brana, straz, poradie): (&mut Brana, &mut StrazObrazu, bool),
+    meranie: &mut crate::meranie_filmu::MeranieFilmu,
 ) -> Result<(), String> {
     // H74: stlačenia pretáčania sa zbierajú, posun ide raz po krátkom pokoji
     let mut pret = Pretacanie::default();
@@ -1115,11 +1157,18 @@ fn slucka(
     // pauza zariadenia zvuku, ktoré pauzu nevie: po pokračovaní posun na to isté miesto
     let mut pauza_bez_zvuku: Option<i64> = None;
     loop {
+        // H81: čas kola mimo čakania a riadok `FILM_TEPLO` každých 30 s (vzorka taktu raz za sekundu)
+        let kolo_od = Instant::now();
+        if let Some(r) = meranie.kolo(kolo_od, p.praca(), || pocty_filmu(p, v)) {
+            println!("{r}");
+        }
         if najviac.is_some_and(|m| start.elapsed() >= m) {
             return Ok(());
         }
         // S3 (D): hlásenie priebehu a obnova adresy – pri súbore nič
+        let hostitel_od = Instant::now();
         kolo(p, u64::from(v.posunov), Some(&mut *obrazovka));
+        meranie.hostitel(hostitel_od.elapsed());
         // 0. príkazy ovládača (A8); H74: posun (pretáčanie) cez `pret` – od poslednej známej polohy, aj keď hodiny
         // po predošlom posune ešte nebežia (predtým sa také stlačenie zahodilo)
         pret.poloha(p.stav(sys::monotonny_ns()).cas_ns);
@@ -1423,8 +1472,11 @@ fn slucka(
                 }
                 zapisane = true;
                 *od += n * z.bajtov_na_ramec();
-                if *od + z.bajtov_na_ramec() > data.len() {
-                    cakajuci = None;
+                if *od + z.bajtov_na_ramec() > data.len()
+                    && let Some((data, _)) = cakajuci.take()
+                {
+                    // H81: pamäť bloku späť jadru – ďalší blok bez alokácie
+                    p.vrat_zvuk(data);
                 }
             }
             if (zapisane || posledne_meranie.elapsed() >= Duration::from_millis(250))
@@ -1455,6 +1507,7 @@ fn slucka(
         if let Some(z) = zvuk.as_ref().filter(|_| cakajuci.is_some()) {
             fds.push((z.fd(), POLLOUT));
         }
+        meranie.kolo_slucky(kolo_od.elapsed());
         let r = sys::cakaj_na_viac(&fds, 100).map_err(|e| format!("čakanie: {e}"))?;
         // dekodér bez snímok hlási chybu hneď (žiadny buffer v rade) – nečakať naprázdno v slučke
         if r[0] & POLLERR != 0 && r[1] == 0 {
@@ -1889,6 +1942,20 @@ mod skusky {
              zahodenych=0 obnoveni=0 bez_snimky=0 dvojitych=0 neznamych=0 preskocenych=0 priklady=- neprijatych=0 poradie_od=- stav=ok"
         );
         assert!(Vysledok::default().riadok("chyba").contains("prvy_obraz_ms=- "));
+        // H81: súhrn záťaže pred `stav=`
+        let v = Vysledok {
+            zataz: Some(crate::meranie_filmu::SuhrnZataze {
+                takt_mhz: Some((1000, 1416, 1908)),
+                strazca: Some(true),
+                cpu_pct: Some(37.4),
+            }),
+            ..Vysledok::default()
+        };
+        assert!(
+            v.riadok("ok").ends_with(" poradie_od=- takt_mhz=1000/1416/1908 strazca=ano cpu_pct=37 stav=ok"),
+            "{}",
+            v.riadok("ok")
+        );
     }
 
     /// H61: výber dekodéra – hardvér V4L2 má prednosť (chladnejší); HEVC aj H.264 bez hardvéru pre ten kodek idú

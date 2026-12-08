@@ -80,6 +80,9 @@ mod hevc_meranie;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod media;
 mod media_meranie;
+// H81 (A, 8. 12. 2026): meranie počas prehrávania filmu – takt jadier, zásah strážcu, čas procesora (`FILM_TEPLO`)
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod meranie_filmu;
 // H67 (A, 7. 12. 2026): Domov hneď po zapnutí, meranie (rýchla skúška) až pri nečinnosti – stavový automat a príznak
 // prerušenia skúšok na pozadí (skúša sa na každom systéme s falošnými hodinami)
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
