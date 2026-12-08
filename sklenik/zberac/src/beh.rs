@@ -257,6 +257,8 @@ pub enum Udalost {
     Strazca(Strazca),
     /// chladné prehrávanie pri filme nebeží (softvérový dekodér, vypnuté, doska bez chladnej sady)
     BezChladneho(String),
+    /// pri štarte KLÍČA: chladné prehrávanie zapnuté (`strážca: chladné prehrávanie (H86) – pri hardvérovom …`)
+    ChladneZapnute,
     /// `IPTV: stanica 4 (HLS)`, `IPTV: prepnutie stanice 7 …`
     Stanica(String),
     /// `S3: otvorenie z pamäte X ms (…)` / `S3: otvorenie bez pamäte – …; príprava X ms (…)`
@@ -314,6 +316,9 @@ fn strazca(t: &str) -> Option<Udalost> {
     }
     if let Some(r) = r.strip_prefix(" sa nepoužije – ") {
         return Some(Udalost::BezChladneho(r.trim().into()));
+    }
+    if r.starts_with(" (H86) – ") {
+        return Some(Udalost::ChladneZapnute);
     }
     if r.starts_with(" vypnuté") {
         return Some(Udalost::BezChladneho("vypnuté v SKLENIK.TXT".into()));
@@ -596,7 +601,16 @@ impl Prehravanie {
             None => {}
         }
         if celok {
+            // celý film (pred výsledkom): súčty za film – platia, aj keby výsledok neprišiel (pád prehrávača)
+            if let Some(d) = cele(r, "dekodovanych") {
+                self.dekodovanych = d;
+                self.zobrazenych = cele(r, "zobrazenych").unwrap_or(0);
+                self.vynechanych = cele(r, "vynechanych").unwrap_or(0);
+                self.zahodenych = cele(r, "zahodenych").unwrap_or(0);
+                self.usekov = 0;
+            }
             self.zahodenych_posun = cele(r, "zahodenych_posun").unwrap_or(self.zahodenych_posun);
+            self.cas_s = desatinne(r, "cas_s").or(self.cas_s);
         } else if self.koniec.is_none() {
             // pred výsledkom: súčet úsekov
             self.usekov += 1;
@@ -654,7 +668,10 @@ impl Prehravanie {
             && self.chybnych >= 1
             && self.obnov == 0
         {
-            return Koniec::Sama(format!("výpadok siete – vzdala sa po {opakovani} opakovaniach (pred H75)"));
+            return Koniec::Sama(format!(
+                "výpadok siete, prehrávač sa vzdal po {opakovani} opakovaniach (staršia verzia – nová sa pripája \
+                 znova sama)"
+            ));
         }
         Koniec::Zastavena
     }
@@ -772,7 +789,9 @@ impl StavKrabicky {
                     c.znizeni += u32::from(s.dovod.starts_with("pokoj"));
                     p.bez_chladneho = None;
                 }
+                self.bez_chladneho = None;
             }
+            Udalost::ChladneZapnute => self.bez_chladneho = None,
             Udalost::BezChladneho(d) => match hra {
                 Some(p) => p.bez_chladneho = Some(d),
                 // pri štarte KLÍČA (vypnuté, doska bez chladnej sady) – platí pre ďalšie filmy
@@ -860,6 +879,15 @@ pub fn trvanie(s: f64) -> String {
         0..60 => format!("{s} s"),
         60..3600 => format!("{} min {} s", s / 60, s % 60),
         _ => format!("{} h {} min", s / 3600, s / 60 % 60),
+    }
+}
+
+/// Prvé písmeno malé („Spojenie (IPTV)“ → „spojenie (IPTV)“), skratka ostane („OSD …“).
+fn male_prve(t: &str) -> String {
+    let mut z = t.chars();
+    match (z.next(), z.next()) {
+        (Some(a), Some(b)) if b.is_lowercase() => a.to_lowercase().chain(t.chars().skip(1)).collect(),
+        _ => t.into(),
     }
 }
 
@@ -1025,6 +1053,7 @@ pub fn riadky(k: &StavKrabicky, dnes: Den) -> Vec<Riadok> {
             if p.zdroj == Zdroj::Iptv {
                 let koniec = p.ako_skoncila();
                 let obnovy = match p.obnov {
+                    0 if matches!(koniec, Koniec::Sama(_)) => String::new(),
                     0 => "spojenie nevypadlo".to_string(),
                     n => format!(
                         "spojenie obnovené {n}× (najdlhšie čakanie {}{})",
@@ -1044,7 +1073,7 @@ pub fn riadky(k: &StavKrabicky, dnes: Den) -> Vec<Riadok> {
                 let z = if p.obnov > 0 { z.max(Znacka::Pozor) } else { z };
                 pridaj(
                     "   Spojenie (IPTV)",
-                    format!("{obnovy} · {konci}"),
+                    if obnovy.is_empty() { konci } else { format!("{obnovy} · {konci}") },
                     None,
                     z,
                     format!(
@@ -1225,7 +1254,7 @@ pub fn riadky(k: &StavKrabicky, dnes: Den) -> Vec<Riadok> {
     let co_horsie: Vec<String> = v
         .iter()
         .filter(|r| r.znacka == najhorsia && najhorsia >= Znacka::Pozor)
-        .map(|r| r.co.trim().to_lowercase())
+        .map(|r| male_prve(r.co.trim()))
         .collect();
     let text = match najhorsia {
         Znacka::Zle | Znacka::Pozor => {
@@ -1366,12 +1395,12 @@ mod skusky {
             udalost("strážca: chladné prehrávanie nie – doska bez chladnej sady (H86)"),
             Some(Udalost::BezChladneho("doska bez chladnej sady".into()))
         );
-        // riadok pri štarte (čo strážca nastavil) nie je udalosť filmu
+        // riadok pri štarte: chladné prehrávanie zapnuté (zruší staré „vypnuté“)
         assert_eq!(
             udalost(
                 "strážca: chladné prehrávanie (H86) – pri hardvérovom dekodéri strop 1200 MHz, jadrá najviac 2"
             ),
-            None
+            Some(Udalost::ChladneZapnute)
         );
     }
 
@@ -1643,7 +1672,7 @@ mod skusky {
         );
         assert_eq!(
             r[0].text,
-            "⚠ pozor: teplota, chladné prehrávanie, osd (nápisy na obraze), spojenie (iptv), rýchlosť iptv"
+            "⚠ pozor: teplota, chladné prehrávanie, OSD (nápisy na obraze), spojenie (IPTV), rýchlosť IPTV"
         );
         // koniec: zastavená človekom po výpadkoch – neskončila sama
         let d2 = d.clone()
@@ -1712,12 +1741,12 @@ mod skusky {
         let r = riadky(k, (2026, 12, 7));
         let s = r.iter().find(|x| x.co.trim() == "Spojenie (IPTV)").unwrap();
         assert_eq!(s.znacka, Znacka::Zle);
-        assert!(
-            s.text.starts_with("✗ spojenie nevypadlo · stanica skončila sama – výpadok siete"),
-            "{}",
-            s.text
+        assert_eq!(
+            s.text,
+            "✗ stanica skončila sama – výpadok siete, prehrávač sa vzdal po 4 opakovaniach (staršia verzia – nová sa \
+             pripája znova sama)"
         );
-        assert!(r[0].text.starts_with("✗ zlé: spojenie (iptv)"), "{}", r[0].text);
+        assert!(r[0].text.starts_with("✗ zlé: spojenie (IPTV)"), "{}", r[0].text);
         // čierna obrazovka (stanica 4, 7. 12. 21:36): dekódovaných 8, zobrazených 0
         let d = [
             dn("21:36:07", "TV (A8): TV IPTV: stanica 4 (HLS)"),
@@ -1806,7 +1835,7 @@ mod skusky {
         assert_eq!(rpi[2].text, "✗ otvorenie bez pamäte (zo servera) 4393 ms");
         assert_eq!(rpi[4].text, "⚠ stále odložené – 25 h bez nečinnosti");
         assert_eq!(rpi[4].kedy, "11:00", "riadok s časom 1970 má čas predošlého riadku");
-        assert_eq!(rpi[0].text, "✗ zlé: rýchlosť s3");
+        assert_eq!(rpi[0].text, "✗ zlé: rýchlosť S3");
     }
 
     #[test]
@@ -1835,6 +1864,31 @@ mod skusky {
             najdi("Pretáčanie a dekodér").text,
             "⚠ pretáčanie 1× · dekodér spustený znova 1× (nebol obraz)"
         );
+    }
+
+    /// Prehrávač spadol po `FILM_TEPLO cast=celok` (výsledok neprišiel): počty za celý film z `celok`; po štarte
+    /// so zapnutým chladným prehrávaním staré „vypnuté“ neplatí.
+    #[test]
+    fn celok_bez_vysledku_a_chladne_znova_zapnute() {
+        let d = [
+            dn("12:00:00", "strážca: chladné prehrávanie vypnuté (SKLENIK.TXT chladne_prehravanie=nie) – H86"),
+            dn("12:30:00", "strážca: chladné prehrávanie (H86) – pri hardvérovom dekodéri strop 1200 MHz, jadrá najviac 2"),
+            dn("12:31:00", "TV (A8): TV FILM verzia=1 subor=x.mkv fps=24.000 dekoder=sw-hevc"),
+            dn("12:31:30", &TEPLO_USEK.replace("chladne=1/3", "chladne=-")),
+            dn(
+                "12:32:00",
+                &TEPLO_CELOK.replace("film (A6): ", "TV (A8): TV ").replace("chladne=1/3", "chladne=-"),
+            ),
+        ]
+        .concat();
+        let k = &suhrn(&d, &zoznam())[0];
+        let p = k.prehravanie.as_ref().unwrap();
+        assert_eq!((p.zdroj, p.dekodovanych, p.zobrazenych, p.cas_s), (Zdroj::Subor, 710, 702, Some(29.0)));
+        assert_eq!(p.ako_skoncila(), Koniec::Prehrava, "bez výsledku");
+        assert_eq!(p.bez_chladneho.as_deref(), Some("softvérový dekodér sw-hevc potrebuje výkon"));
+        let r = riadky(k, (2026, 12, 8));
+        assert_eq!(r[1].text, "film z karty alebo USB · prehráva sa (29 s)");
+        assert!(!r[2].text.contains("zatiaľ"), "počty za celý film, nie úseky: {}", r[2].text);
     }
 
     // ------------------------------------------------ hranice farieb
