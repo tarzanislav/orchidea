@@ -203,14 +203,14 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "heslo siete – na kartu sa neuloží",
         "network password – not stored on the card",
     ),
-    ("okno.zberac", "Server sběrače měření", "Server zberača meraní", "Measurement collector server"),
+    ("okno.zberac", "Server sběrače měření", "Server zberača meraní", "Measurement server"),
     ("okno.zapisat", "Zapsat", "Zapísať", "Write"),
     ("okno.hybrid", "Připravit hybrid", "Pripraviť hybrid", "Prepare hybrid"),
     (
         "okno.pata",
-        "Nabízejí se jen SD karty a USB disky – systémový disk počítače nikdy.",
+        "Nabízejí se jen SD karty a USB disky – nikdy systémový disk počítače.",
         "Ponúkajú sa len SD karty a USB disky – disk so systémom počítača nikdy.",
-        "Only SD cards and USB drives are offered – never the computer's system disk.",
+        "Only SD cards and USB drives are offered – never the system disk.",
     ),
     ("okno.rozsirene", "Rozšířené…", "Rozšírené…", "Advanced…"),
     ("okno.jednoduche", "◂ Jednoduché", "◂ Jednoduché", "◂ Simple"),
@@ -223,7 +223,6 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     // --- rozšírený režim ---
     ("okno.krok.uloha", "1   Úloha", "1   Úloha", "1   Task"),
-    ("okno.krok.obraz_rozsireny", "2   Obraz", "2   Obraz", "2   Image"),
     (
         "okno.krok.obraz_iso",
         "2   Obraz (ISO, .img, .zip)",
@@ -505,7 +504,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "(adjusted from “{povodne}”)",
     ),
     ("okno.potvrd.wifi", "Wi-Fi: {wifi}", "Wi-Fi: {wifi}", "Wi-Fi: {wifi}"),
-    ("okno.potvrd.jazyk", "Jazyk krabičky: {jazyk}", "Jazyk krabičky: {jazyk}", "Box language: {jazyk}"),
+    ("okno.potvrd.jazyk", "Jazyk zařízení: {jazyk}", "Jazyk zariadenia: {jazyk}", "Device language: {jazyk}"),
     (
         "okno.potvrd.rola",
         "Role: server sběrače měření (zařízení neměří, sbírá měření krabiček)",
@@ -999,6 +998,21 @@ mod skusky {
         assert_eq!(text_s(Jazyk::Sk, "okno.zbernica.ina", &[("kod", "7")]), "iná zbernica (7)");
         assert_eq!(text(Jazyk::Cs, "okno.zapisat"), "Zapsat");
         assert_eq!(text(Jazyk::En, "okno.nazov"), "ORCHIDEA Writer");
+    }
+
+    /// Hlavička okna sa kreslí vlastným písmom STONKA – každý znak nadpisov je v písme vo všetkých jazykoch.
+    #[test]
+    fn hlavicka_ma_vsetky_znaky_v_pisme() {
+        let p = orchidea_pismo::Pismo::stonka();
+        for k in
+            ["okno.nazov", "okno.heslo", "okno.podtitul", "okno.podtitul_rozsirene", "okno.podtitul_setup"]
+        {
+            for j in Jazyk::VSETKY {
+                for c in text(j, k).chars().filter(|c| !c.is_whitespace()) {
+                    assert!(p.ma(c), "{k} {j:?}: „{c}“ (U+{:04X}) nie je v písme STONKA", c as u32);
+                }
+            }
+        }
     }
 
     /// Slovenská rada o umiestnení je tá istá ako v balíku karty (zapisuje ju aj krabička).

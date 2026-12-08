@@ -1170,7 +1170,6 @@ fn nastav_texty_jazyka(s: &mut Stav) {
     ] {
         nastav_text(prvok(h, id), tx(j, kluc));
     }
-    nastav_text(prvok(h, 302), tx(j, "okno.krok.obraz_rozsireny"));
     nastav_text(
         prvok(h, ID_ROZSIRENE),
         tx(j, if s.rozsirene { "okno.jednoduche" } else { "okno.rozsirene" }),
@@ -1225,14 +1224,14 @@ fn nastav_texty_jazyka(s: &mut Stav) {
     napln_zoznam(h, ID_S_SEKCIA, &sekcie, Some(s.sekcia));
 }
 
-/// H97: prepne jazyk okna (výber v hlavičke) – všetky texty hneď; voľbu uloží (`uloz`), jazyk ORCHIDEA OS na
-/// karte zmení s ním, ak ho používateľ nevybral sám.
-fn zmen_jazyk(s: &mut Stav, j: nk::Jazyk, uloz: bool) {
+/// H97: prepne jazyk okna (výber v hlavičke) – všetky texty hneď; voľbu uloží do súboru volieb, jazyk ORCHIDEA OS
+/// na karte zmení s ním, ak ho používateľ nevybral sám.
+fn zmen_jazyk(s: &mut Stav, j: nk::Jazyk) {
     if s.jazyk == j {
         return;
     }
     s.jazyk = j;
-    if uloz && let Some(c) = texty::cesta_volby() {
+    if let Some(c) = texty::cesta_volby() {
         // nepodarené uloženie nevadí – okno ostane v zvolenom jazyku do zatvorenia
         let _ = texty::uloz_jazyk(&c, j);
     }
@@ -2423,7 +2422,7 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                     s_stavom(|s| {
                         let j =
                             nk::Jazyk::VSETKY.get(vyber_combo(s, ID_JAZYK_OKNA)).copied().unwrap_or(s.jazyk);
-                        zmen_jazyk(s, j, true);
+                        zmen_jazyk(s, j);
                     });
                 }
                 // jazyk ORCHIDEA OS na karte si používateľ vybral sám – zmena jazyka okna ho už neprepíše
