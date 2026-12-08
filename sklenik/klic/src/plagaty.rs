@@ -3736,9 +3736,19 @@ fn druh_dat(b: &[u8]) -> &'static str {
     }
 }
 
-/// H60: kľúč prvej adresy skupiny – skupina a odtlačok servera (zmenšenie je vlastnosť servera).
+/// H60: kľúč prvej adresy skupiny – skupina a odtlačok servera (zmenšenie je vlastnosť servera). **H93:** zmenšený
+/// obrázok servera S3 (parameter `w` v otázke) – odtlačok servera **a šírky**: server môže odmietnuť len niektoré
+/// šírky (422 – napr. väčšie pozadie), plagáty v inej šírke idú ďalej zmenšené. Rozhodnutia spred H93 (bez šírky)
+/// sa tak už nepoužijú. Zápis na karte ostáva (16 šestnástkových znakov).
 fn kluc_prvej(skupina: Skupina, adresa: &str) -> String {
-    format!("{skupina} {:016x}", odtlacok_servera(adresa))
+    let server = odtlacok_servera(adresa);
+    let w = adresa.split(['#']).next().and_then(|a| a.split_once('?')).and_then(|(_, q)| {
+        q.split('&').find_map(|c| c.strip_prefix("w=")).filter(|w| !w.is_empty() && w.len() <= 5)
+    });
+    let h = w.map_or(server, |w| {
+        format!("#w={w}").bytes().fold(server, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3))
+    });
+    format!("{skupina} {h:016x}")
 }
 
 /// H60: chyba s kódom HTTP je jednoznačná (server tú adresu nedá ani nabudúce): 4xx okrem 408 a 429.
@@ -8038,6 +8048,34 @@ mod skusky {
         );
         pl.skonci();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **H93:** rozhodnutie „zmenšené nejdú“ pre každú šírku zvlášť (`w`), podpis ho nemení; bez `w` ako doteraz
+    /// (len server); po overení šírok sa staré rozhodnutie zabudne a na kartu sa nezapíše.
+    #[test]
+    fn h93_prva_adresa_podla_sirky() {
+        let k = |a: &str| kluc_prvej("s3", a);
+        assert_eq!(
+            k("https://s/api/v1/images/p1?uid=u&sig=a&w=240"),
+            k("https://s/api/v1/images/p9?sig=b&w=240")
+        );
+        assert_ne!(k("https://s/api/v1/images/p1?sig=a&w=240"), k("https://s/api/v1/images/p1?sig=a&w=1920"));
+        assert_ne!(k("https://s/api/v1/images/p1?sig=a&w=240"), k("https://s/api/v1/images/p1?sig=a"));
+        assert_eq!(k("https://s/p.jpg?sig=a"), format!("s3 {:016x}", odtlacok_servera("https://s/x")));
+        assert_ne!(k("https://s/p?w=240"), k("https://iny/p?w=240"));
+        let pl = sluzba(&Arc::new(Server::default()), 1, None);
+        let a = "https://s/api/v1/images/p1?sig=a&w=240";
+        pl.v.stav().prva.insert(
+            k(a),
+            PrvaAdresa { zlyhani: 1, preskocit: true, od: Some(SystemTime::now()), dovod: "HTTP 422".into() },
+        );
+        pl.zmensene_overene("s3", a);
+        let s = pl.v.stav();
+        assert!(s.prva.get(&k(a)).is_some_and(|p| !p.preskocit && p.zlyhani == 0), "zabudnuté");
+        assert!(s.karta.stav_zmeneny);
+        assert!(!text_stavu(&s.karta, &s.prva).contains("prva "), "na kartu nie");
+        drop(s);
+        pl.skonci();
     }
 
     /// H72: opis problému RFC 9457 – kód a polia, nikdy nič, čo vyzerá ako adresa; holý kód 4xx spred H72.
