@@ -15,8 +15,8 @@
 //! - **Párovanie S3 ostáva na TV** – adresa ho len predvyplní (S3 potom rovno ukáže kód párovania).
 //! - **Poradie jazykov** (predvolené cs → sk → en → pôvodný) sa zatiaľ len uloží ([`poradie_jazykov`]); výber stopy
 //!   v prehrávačoch S3 a IPTV ho zatiaľ nepoužíva (prehrávače mení H81, prúdy H80) – prepojenie je ďalší krok.
-//! - **Skryté skupiny IPTV** sa zatiaľ len uložia (slot `IPTV/skryte`); zoznam staníc ich zatiaľ neskrýva
-//!   (indexy staníc obrazovky C sú pozície v zozname – filtrovanie je ďalší krok s C).
+//! - **Skryté skupiny IPTV** (slot `IPTV/skryte`) – H83: vlákno IPTV ich vynechá zo zoznamu kategórií pre
+//!   obrazovku ([`crate::iptv::skry_skupiny`]); stanice ostávajú (indexy staníc obrazovky C sú pozície v zozname).
 //! - **Wi-Fi** platí od ďalšieho štartu (KLÍČ číta `SKLENIK.TXT` pri štarte); odpoveď upozorní, že spojenie sa
 //!   potom môže prerušiť.
 //! - **Postup uloženia** ako H68: 1. tvar všetkých polí (bez siete) – chyba = nič sa neuloží; 2. overenie (sieť,
