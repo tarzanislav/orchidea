@@ -265,6 +265,26 @@ const CLOSEFB: std::ffi::c_ulong = iowr(0xD0, 8);
 /// H38: `DRM_IOCTL_DROP_MASTER` = `DRM_IO(0x1f)` (bez argumentu).
 const DROP_MASTER: std::ffi::c_ulong = (0x64 << 8) | 0x1f;
 
+/// **H122:** riadok hostiteľa prehrávaču pred Stop (reštart prehrávača S3 – iný zvuk HLS, obrázkové titulky; iná
+/// stanica): posledná snímka videa ostane na obrazovke aj po skončení procesu (CLOSEFB), kým ďalší prehrávač
+/// neukáže svoju prvú – bez čiernej medzi nimi.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const RIADOK_PONECHAJ_OBRAZ: &str = "PONECHAJ_OBRAZ";
+/// H122: prehrávač dostal [`RIADOK_PONECHAJ_OBRAZ`].
+static PONECHAT_OBRAZ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// H122: hostiteľ chce snímku ponechať (riadok [`RIADOK_PONECHAJ_OBRAZ`] na vstupe prehrávača).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn ponechaj_obraz() {
+    PONECHAT_OBRAZ.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// H122: má sa posledná snímka videa ponechať na obrazovke aj po skončení prehrávača?
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn ponechat_obraz() -> bool {
+    PONECHAT_OBRAZ.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 const CAP_DUMB_BUFFER: u64 = 1;
 const CLIENT_CAP_UNIVERSAL_PLANES: u64 = 2;
 const CLIENT_CAP_ATOMIC: u64 = 3;
@@ -1101,7 +1121,16 @@ impl Kms {
             Ok(s) => bez_zmeny_rezimu(&s, self.crtc, &m),
             Err(_) => Err(DovodModesetu::StavNeznamy),
         };
-        let rovina = [(self.rovina, self.rovina_s(&b, &m))];
+        let mut rovina = vec![(self.rovina, self.rovina_s(&b, &m))];
+        // H122: snímku videa nechal predošlý prehrávač (PONECHAJ_OBRAZ) a tento proces video neukazuje (Domov,
+        // iný režim) – preč, inak by ju obvod obrazu čítal ďalej (pod hlavnou rovinou)
+        if !self.video_zapnute
+            && self.drzana.is_none()
+            && self.cudzia_snimka_videa()
+            && let Some(v) = self.video
+        {
+            rovina.extend(self.vypnutie_roviny(v));
+        }
         // blob režimu len pre cestu so zmenou režimu (bez nej sa MODE_ID neposiela – režim jadra ostáva)
         let novy_blob = std::cell::Cell::new(0u32);
         let i = self.ids;
@@ -1111,11 +1140,12 @@ impl Kms {
             || {
                 let blob = self.novy_blob(&m)?;
                 novy_blob.set(blob);
-                Ok(vec![
+                let mut z = vec![
                     (self.crtc, vec![(i.mode_id, blob as u64), (i.active, 1)]),
                     (self.konektor, vec![(i.kon_crtc, self.crtc as u64)]),
-                    rovina[0].clone(),
-                ])
+                ];
+                z.extend(rovina.iter().cloned());
+                Ok(z)
             },
             |zmeny, priznaky| self.atomicky(zmeny, priznaky),
         );
@@ -1607,12 +1637,33 @@ impl Kms {
         self.zavri_rukovate(&s.rukovate);
     }
 
-    /// Nastaví režim pre film (obnova podľa videa) s čiernou hlavnou rovinou; video príde snímkou.
+    /// Nastaví režim pre film (obnova podľa videa) s čiernou hlavnou rovinou; video príde snímkou. **H122:** rovina
+    /// videa ukazuje snímku predošlého prehrávača ([`RIADOK_PONECHAJ_OBRAZ`]) a režim je ten istý → hlavná rovina
+    /// sa nezačierni (Amlogic: je nad videom) – ostane, ako ju predošlý prehrávač nechal (vypnutá alebo priehľadná),
+    /// kým prvá snímka ([`Kms::zobraz_snimku`]) nenastaví obe roviny; cudziu snímku potom jadro uvoľní samo.
     pub fn nastav_pre_video(&mut self, rezim: usize) -> io::Result<()> {
         let r = Rezim::z(self.rezimy.get(rezim).ok_or_else(|| io::Error::other("neznámy režim"))?);
         // malé čierne plátno – hlavná rovina pod videom (alebo vypnutá) sa takmer nečíta
         let k =
             Kreslenie { sirka: (r.sirka as u32).div_ceil(4), vyska: (r.vyska as u32).div_ceil(4), bitov: 16 };
+        if self.drzana.is_none() && !self.video_zapnute && self.cudzia_snimka_videa() {
+            let m = self.rezimy[rezim];
+            let zaciatok = Instant::now();
+            if self.aktivny_stav().is_ok_and(|st| bez_zmeny_rezimu(&st, self.crtc, &m).is_ok())
+                && self.formaty.contains(&k.format())
+                && let Ok(b) = self.novy_buffer(k)
+            {
+                if let Some(stary) = self.buffer.replace(b) {
+                    self.zrus_buffer(stary);
+                }
+                self.rezim = Some(rezim);
+                self.stav = StavObrazu::Zapnuty;
+                let commit_us = zaciatok.elapsed().as_micros().min(u64::MAX as u128) as u64;
+                self.posledne = Some(NastavenieObrazu { modeset: None, commit_us });
+                self.video_docasne_vypnute = false;
+                return Ok(());
+            }
+        }
         // H122: iný režim (televízor sa synchronizuje odznova) – držaná snímka predošlej stanice preč
         if self.drzana.is_some() {
             let _ = self.vypni_video();
@@ -1897,6 +1948,51 @@ impl Kms {
         self.drzana_hotovo.take()
     }
 
+    /// H122: rovina videa ukazuje snímku, ktorú tento proces nevytvoril (predošlý prehrávač ju nechal cez
+    /// CLOSEFB po [`RIADOK_PONECHAJ_OBRAZ`]).
+    fn cudzia_snimka_videa(&self) -> bool {
+        let Some(v) = self.video else { return false };
+        let mut g = Rovina { plane_id: v, ..Rovina::default() };
+        sys::ioctl_struct(self.fd(), GETPLANE, &mut g).is_ok() && g.fb_id != 0 && g.crtc_id == self.crtc
+    }
+
+    /// **H122:** pri zatvorení karty po [`RIADOK_PONECHAJ_OBRAZ`]: držaná snímka ostane na rovine videa (CLOSEFB –
+    /// zatvorenie karty ju neodstráni, buffer dekodéra drží karta), hlavná rovina (a OSD) preč – vypnutá, inak
+    /// priehľadný buffer (tiež CLOSEFB). `false` = nedá sa (starší ovládač bez CLOSEFB, rovinu nedovolí) – potom
+    /// čierna ako doteraz (H38).
+    fn odovzdaj_snimku(&mut self) -> bool {
+        let Some(fb) = self.drzana.as_ref().map(|d| d.0.fb) else { return false };
+        let mut ostatne = Vec::new();
+        if let Some(o) = self.osd.as_ref()
+            && o.rovina.0 != self.rovina
+            && Some(o.rovina.0) != self.video
+        {
+            ostatne.extend(self.vypnutie_roviny(o.rovina.0));
+        }
+        let mut bez_hlavnej = ostatne.clone();
+        bez_hlavnej.extend(self.vypnutie_roviny(self.rovina));
+        let ok = self.uplatni(&bez_hlavnej, false).is_ok()
+            || match (self.priehladny.as_ref(), self.rezim) {
+                (Some(p), Some(i)) => {
+                    let m = self.rezimy[i];
+                    ostatne.push((self.rovina, self.rovina_s(p, &m)));
+                    let snimka = p.snimka;
+                    self.uplatni(&ostatne, false).is_ok()
+                        && sys::ioctl_struct(self.fd(), CLOSEFB, &mut ZatvorSnimku { fb_id: snimka, pad: 0 })
+                            .is_ok()
+                }
+                _ => false,
+            };
+        if !ok || sys::ioctl_struct(self.fd(), CLOSEFB, &mut ZatvorSnimku { fb_id: fb, pad: 0 }).is_err() {
+            return false;
+        }
+        // snímku drží rovina – len rukoväte tohto procesu preč
+        if let Some((s, _, _)) = self.drzana.take() {
+            self.zavri_rukovate(&s.rukovate);
+        }
+        true
+    }
+
     /// H122: zruší držanú snímku (rovina ju už nečíta).
     fn pust_drzanu(&mut self) {
         if let Some((s, _, _)) = self.drzana.take() {
@@ -1975,11 +2071,13 @@ impl Drop for Kms {
         // obrazovke – RMFB snímky, ktorá je na obrazovke, by vypol CRTC (televízor stratí signál) a zatvorenie
         // karty posledným procesom by vrátilo konzolu jadra (fbdev) so starým textom; to druhé zabráni strážca
         // karty správcu systému (`otvor_strazcu`)
-        // H122: držaná snímka stanice – najprv rovina videa preč (čaká na jadro), potom snímka
+        // H122: držaná snímka – po PONECHAJ_OBRAZ ostane na obrazovke pre ďalší prehrávač; inak najprv rovina videa
+        // preč (čaká na jadro), potom snímka a čierna ako doteraz
+        let odovzdana = self.drzana.is_some() && ponechat_obraz() && self.odovzdaj_snimku();
         if self.drzana.is_some() {
             let _ = self.vypni_video();
         }
-        let ponechana = self.odovzdaj_ciernu();
+        let ponechana = if odovzdana { None } else { self.odovzdaj_ciernu() };
         if let Some(o) = self.osd.take() {
             self.zrus_buffer(o.buffer);
         }

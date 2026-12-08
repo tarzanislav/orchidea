@@ -486,6 +486,11 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
                 }
                 continue;
             }
+            // H122: hostiteľ reštartuje prehrávač (S3 – iný zvuk, titulky, ďalší diel) – posledná snímka ostane
+            if r == crate::kms::RIADOK_PONECHAJ_OBRAZ {
+                crate::kms::ponechaj_obraz();
+                continue;
+            }
             if let Some(a) = lyra_prud::s3::adresa_z_riadku(&r) {
                 let _ = tx_adresy.send(a.to_string());
                 continue;
@@ -970,10 +975,12 @@ fn prehraj_vnutro(
     stat.obmedzenych = p.obmedzenych_ramcov_zvuku();
     riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
     drop(zvuk);
-    // upratanie: rovina videa preč, až potom snímky (obvod obrazu ich nesmie čítať po zrušení). H122: stanica –
-    // posledná snímka ostane na rovine, kým ďalšia stanica neukáže prvú (karta drží jej buffer aj po zatvorení
-    // dekodéra); pri konci procesu ju zruší `Kms::drop`
-    match obrazovka.zobrazena_snimka().filter(|_| nazov == "prud").and_then(|fb| snimky.vezmi(fb)) {
+    // upratanie: rovina videa preč, až potom snímky (obvod obrazu ich nesmie čítať po zrušení). H122: stanica (aj
+    // po `PONECHAJ_OBRAZ` od hostiteľa) – posledná snímka ostane na rovine, kým ďalšia stanica alebo ďalší prehrávač
+    // neukáže prvú (karta drží jej buffer aj po zatvorení dekodéra); pri konci procesu ju `Kms::drop` zruší, po
+    // `PONECHAJ_OBRAZ` nechá na obrazovke (CLOSEFB)
+    let drzat = nazov == "prud" || kms::ponechat_obraz();
+    match obrazovka.zobrazena_snimka().filter(|_| drzat).and_then(|fb| snimky.vezmi(fb)) {
         Some(s) => obrazovka.drz_snimku(s),
         None => {
             let _ = obrazovka.vypni_video();
