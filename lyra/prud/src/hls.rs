@@ -61,7 +61,7 @@
 //!   `EXT-X-ENDLIST`, [`VolbyHls::zivy_bez_konca`]) sa zvukové vydanie sťahuje vo vlákne „lyra-zvuk“ s ohraničenou
 //!   frontou ([`VolbyHls::fronta_zvuku`]) – visiace spojenie zvuku (TCP prijme a nič nepošle) už nezastaví obraz.
 //!   Otvára sa súbežne s obrazom; keď sa do [`VolbyHls::cakanie_na_zvuk`] po obraze neotvorí, hrá len obraz.
-//!   Spájanie podľa času ostáva: obraz smie predbehnúť zvuk o [`PREDSTIH_NS`]; keď zvuk z vlákna nejde dlhšie ako
+//!   Spájanie podľa času ostáva: obraz smie predbehnúť zvuk o 2 s (`PREDSTIH_NS`); keď zvuk z vlákna nejde dlhšie ako
 //!   [`CAKANIE_NA_ZVUK`] (prázdna fronta), obraz ide ďalej sám a zvuk sa pripojí, keď príde. Zmena jazyka otvorí
 //!   nové vydanie v novom vlákne (spájanie počas toho najviac [`PAUZA_PREPNUTIA`] stojí, aby nový zvuk nadviazal
 //!   na polohu žiadosti – obraz má zásobu vo fronte vlákna); po otvorení sa vymení, staré vlákno sa zastaví.
