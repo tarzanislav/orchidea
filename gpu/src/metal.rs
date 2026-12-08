@@ -8,11 +8,13 @@
 
 #![allow(unsafe_code)]
 
+use crate::ir::Typ;
 use crate::ir::{Kernel, Pristup};
 use crate::kniznica::Kniznica;
 use crate::texty::{Jazyk, do_textu};
 use crate::zariadenie::{
-    DataVazby, Druh, Hodnota32, PopisZariadenia, TypZariadenia, Zariadenie, over_argumenty,
+    BufferId, DataVazby, Druh, Hodnota32, PopisZariadenia, TypZariadenia, VazbaBufferu, Zariadenie,
+    over_len_citanie, over_limit_trvalych, over_typy_argumentov,
 };
 use orchidea_jadro::{Chyba, Odtlacok, Vysledok};
 use std::collections::HashMap;
@@ -161,6 +163,8 @@ struct Vnutro {
     zariadenie: Id,
     fronta: Id,
     programy: HashMap<Odtlacok, Program>,
+    /// trvalé buffery (MTLBuffer vo vlastníctve) – typ a dĺžka na kontrolu voči kernelu
+    trvale: HashMap<BufferId, (Id, Typ, usize)>,
 }
 
 // SAFETY: objekty Metalu sú bezpečné z viacerých vlákien; prístup chráni Mutex.
@@ -170,6 +174,9 @@ impl Drop for Vnutro {
     fn drop(&mut self) {
         for p in self.programy.values() {
             self.o.uvolni(p.pso);
+        }
+        for (b, _, _) in self.trvale.values() {
+            self.o.uvolni(*b);
         }
         self.o.uvolni(self.fronta);
         self.o.uvolni(self.zariadenie);
@@ -213,7 +220,13 @@ impl Metal {
         }
         Ok(Metal {
             popis: PopisZariadenia { druh: Druh::Metal, typ, meno, ovladac: "Metal".into() },
-            vnutro: Mutex::new(Vnutro { o, zariadenie, fronta, programy: HashMap::new() }),
+            vnutro: Mutex::new(Vnutro {
+                o,
+                zariadenie,
+                fronta,
+                programy: HashMap::new(),
+                trvale: HashMap::new(),
+            }),
         })
     }
 }
@@ -286,11 +299,81 @@ impl Zariadenie for Metal {
         konstanty: &[Hodnota32],
         skupiny: [u32; 3],
     ) -> Vysledok<()> {
-        over_argumenty(k, vazby, konstanty)?;
+        let mut v: Vec<VazbaBufferu<'_>> = vazby.iter_mut().map(|d| VazbaBufferu::Data(d.znovu())).collect();
+        self.spusti_vazby(k, &mut v, konstanty, skupiny)
+    }
+
+    fn nahraj(&self, data: &DataVazby<'_>) -> Vysledok<BufferId> {
+        let mut v = self.vnutro.lock().unwrap_or_else(|e| e.into_inner());
+        let bajtov: u64 = v.trvale.values().map(|t| 4 * t.2 as u64).sum();
+        over_limit_trvalych(v.trvale.len(), bajtov, data.bajtov() as u64)?;
+        if data.dlzka() == 0 {
+            return Err(Chyba::MimoRozsahu("prázdny trvalý buffer".into()));
+        }
+        let o = &v.o;
+        let b = data.ako_bajty();
+        // SAFETY: správa MTLDevice newBufferWithBytes:length:options: (zdieľaná pamäť) – vrátený objekt vlastníme
+        // (uvoľní ho `uvolni` alebo zánik zariadenia).
+        let buf = unsafe {
+            let novy_buffer = o.m::<unsafe extern "C" fn(Id, Sel, *const c_void, usize, usize) -> Id>();
+            novy_buffer(
+                v.zariadenie,
+                o.s(c"newBufferWithBytes:length:options:"),
+                b.as_ptr() as *const c_void,
+                b.len(),
+                0,
+            )
+        };
+        if buf.is_null() {
+            return Err(Chyba::Vypocet("Metal: newBufferWithBytes vrátil nil".into()));
+        }
+        let id = BufferId::novy();
+        v.trvale.insert(id, (buf, data.typ(), data.dlzka()));
+        Ok(id)
+    }
+
+    fn uvolni(&self, id: BufferId) {
+        let mut v = self.vnutro.lock().unwrap_or_else(|e| e.into_inner());
+        // práca GPU je synchrónna (spusti čaká na waitUntilCompleted) – buffer sa smie uvoľniť hneď
+        if let Some((b, _, _)) = v.trvale.remove(&id) {
+            v.o.uvolni(b);
+        }
+    }
+
+    fn spusti_vazby(
+        &self,
+        k: &Kernel,
+        vazby: &mut [VazbaBufferu<'_>],
+        konstanty: &[Hodnota32],
+        skupiny: [u32; 3],
+    ) -> Vysledok<()> {
+        let mut v = self.vnutro.lock().unwrap_or_else(|e| e.into_inner());
+        let mut typy = Vec::with_capacity(vazby.len());
+        for (i, x) in vazby.iter().enumerate() {
+            typy.push(match x {
+                VazbaBufferu::Data(d) => (d.typ(), d.dlzka()),
+                VazbaBufferu::Trvaly(id) => {
+                    over_len_citanie(k, i)?;
+                    let t =
+                        v.trvale.get(id).ok_or_else(|| Chyba::Chybajuce(format!("trvalý buffer {id:?}")))?;
+                    (t.1, t.2)
+                }
+            });
+        }
+        over_typy_argumentov(k, &typy, konstanty)?;
+        let mut ids: Vec<BufferId> = vazby
+            .iter()
+            .filter_map(|x| if let VazbaBufferu::Trvaly(id) = x { Some(*id) } else { None })
+            .collect();
+        let pocet = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() != pocet {
+            return Err(Chyba::NezhodaTvaru("ten istý trvalý buffer na dvoch väzbách".into()));
+        }
         if skupiny.contains(&0) {
             return Ok(());
         }
-        let mut v = self.vnutro.lock().unwrap_or_else(|e| e.into_inner());
         let pso = v.program(k)?;
         let o = &v.o;
         // SAFETY: správy MTLDevice, MTLCommandQueue, MTLCommandBuffer, MTLComputeCommandEncoder a MTLBuffer
@@ -305,21 +388,29 @@ impl Zariadenie for Metal {
                 }
             }
             let _pool = Pool(o, pool);
-            let mut buffery = Vlastnene { o, objekty: Vec::with_capacity(vazby.len()) };
+            // dočasné buffery (pre dáta) vlastníme a uvoľníme na konci; trvalé patria zariadeniu
+            let mut docasne = Vlastnene { o, objekty: Vec::with_capacity(vazby.len()) };
+            let mut buffery: Vec<Id> = Vec::with_capacity(vazby.len());
             let novy_buffer = o.m::<unsafe extern "C" fn(Id, Sel, *const c_void, usize, usize) -> Id>();
-            for d in vazby.iter() {
-                let b = d.ako_bajty();
-                let buf = novy_buffer(
-                    v.zariadenie,
-                    o.s(c"newBufferWithBytes:length:options:"),
-                    b.as_ptr() as *const c_void,
-                    b.len(),
-                    0,
-                );
-                if buf.is_null() {
-                    return Err(Chyba::Vypocet("Metal: newBufferWithBytes vrátil nil".into()));
+            for x in vazby.iter() {
+                match x {
+                    VazbaBufferu::Data(d) => {
+                        let b = d.ako_bajty();
+                        let buf = novy_buffer(
+                            v.zariadenie,
+                            o.s(c"newBufferWithBytes:length:options:"),
+                            b.as_ptr() as *const c_void,
+                            b.len(),
+                            0,
+                        );
+                        if buf.is_null() {
+                            return Err(Chyba::Vypocet("Metal: newBufferWithBytes vrátil nil".into()));
+                        }
+                        docasne.objekty.push(buf);
+                        buffery.push(buf);
+                    }
+                    VazbaBufferu::Trvaly(id) => buffery.push(v.trvale.get(id).map_or(null_mut(), |t| t.0)),
                 }
-                buffery.objekty.push(buf);
             }
             let cmd = o.posli0(v.fronta, c"commandBuffer");
             let enc = o.posli0(cmd, c"computeCommandEncoder");
@@ -328,11 +419,11 @@ impl Zariadenie for Metal {
             }
             o.m::<unsafe extern "C" fn(Id, Sel, Id)>()(enc, o.s(c"setComputePipelineState:"), pso);
             let nastav_buffer = o.m::<unsafe extern "C" fn(Id, Sel, Id, usize, usize)>();
-            for (i, b) in buffery.objekty.iter().enumerate() {
+            for (i, b) in buffery.iter().enumerate() {
                 nastav_buffer(enc, o.s(c"setBuffer:offset:atIndex:"), *b, 0, i);
             }
             let nastav_bajty = o.m::<unsafe extern "C" fn(Id, Sel, *const c_void, usize, usize)>();
-            let dlzky: Vec<u32> = vazby.iter().map(|d| d.dlzka() as u32).collect();
+            let dlzky: Vec<u32> = typy.iter().map(|&(_, d)| d as u32).collect();
             let n = vazby.len();
             nastav_bajty(enc, o.s(c"setBytes:length:atIndex:"), dlzky.as_ptr() as *const c_void, 4 * n, n);
             if !konstanty.is_empty() {
@@ -364,8 +455,10 @@ impl Zariadenie for Metal {
                 )));
             }
             let obsah = o.m::<unsafe extern "C" fn(Id, Sel) -> *const u8>();
-            for ((b, d), popis) in buffery.objekty.iter().zip(vazby.iter_mut()).zip(&k.vazby) {
-                if popis.pristup != Pristup::Citanie {
+            for ((b, x), popis) in buffery.iter().zip(vazby.iter_mut()).zip(&k.vazby) {
+                if let VazbaBufferu::Data(d) = x
+                    && popis.pristup != Pristup::Citanie
+                {
                     let p = obsah(*b, o.s(c"contents"));
                     let bajty = std::slice::from_raw_parts(p, d.bajtov()).to_vec();
                     d.nastav_z_bajtov(&bajty)?;

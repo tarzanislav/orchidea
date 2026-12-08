@@ -10,11 +10,13 @@
 
 #![allow(unsafe_code)]
 
+use crate::ir::Typ;
 use crate::ir::{Kernel, Pristup};
 use crate::kniznica::Kniznica;
 use crate::texty::{Jazyk, do_textu};
 use crate::zariadenie::{
-    DataVazby, Druh, Hodnota32, PopisZariadenia, TypZariadenia, Zariadenie, over_argumenty,
+    BufferId, DataVazby, Druh, Hodnota32, PopisZariadenia, TypZariadenia, VazbaBufferu, Zariadenie,
+    over_len_citanie, over_limit_trvalych, over_typy_argumentov,
 };
 use orchidea_jadro::{Chyba, Odtlacok, Vysledok};
 use std::collections::HashMap;
@@ -318,6 +320,15 @@ struct Vnutro {
     udalost: *mut c_void,
     hodnota_plota: u64,
     programy: HashMap<Odtlacok, Program>,
+    /// trvalé buffery v pamäti GPU (halda DEFAULT) – do `uvolni` alebo zániku zariadenia
+    trvale: HashMap<BufferId, Trvaly>,
+}
+
+/// Trvalý buffer: zdroj v pamäti GPU, typ a dĺžka (na kontrolu voči kernelu).
+struct Trvaly {
+    zdroj: Com,
+    typ: Typ,
+    dlzka: usize,
 }
 
 // SAFETY: prístup k vnútru je chránený zámkom Mutex.
@@ -473,6 +484,7 @@ impl D3d12 {
                     udalost,
                     hodnota_plota: 0,
                     programy: HashMap::new(),
+                    trvale: HashMap::new(),
                 }),
             })
         }
@@ -691,11 +703,11 @@ fn odmapuj(r: &Com) {
     }
 }
 
-fn prechod(r: &Com, pred: u32, po: u32) -> ResourceBarrier {
+fn prechod_obj(r: Obj, pred: u32, po: u32) -> ResourceBarrier {
     ResourceBarrier {
         typ: 0,
         flags: 0,
-        resource: r.0,
+        resource: r,
         subresource: 0xffff_ffff,
         state_before: pred,
         state_after: po,
@@ -714,38 +726,143 @@ impl Zariadenie for D3d12 {
         konstanty: &[Hodnota32],
         skupiny: [u32; 3],
     ) -> Vysledok<()> {
-        over_argumenty(kern, vazby, konstanty)?;
+        let mut v: Vec<VazbaBufferu<'_>> = vazby.iter_mut().map(|d| VazbaBufferu::Data(d.znovu())).collect();
+        self.spusti_vazby(kern, &mut v, konstanty, skupiny)
+    }
+
+    fn nahraj(&self, data: &DataVazby<'_>) -> Vysledok<BufferId> {
+        let mut v = self.vnutro.lock().unwrap_or_else(|e| e.into_inner());
+        let bajtov_spolu: u64 = v.trvale.values().map(|t| 4 * t.dlzka as u64).sum();
+        let bajtov = data.bajtov() as u64;
+        over_limit_trvalych(v.trvale.len(), bajtov_spolu, bajtov)?;
+        if data.dlzka() == 0 {
+            return Err(Chyba::MimoRozsahu("prázdny trvalý buffer".into()));
+        }
+        // halda UPLOAD → kopírovanie do haldy DEFAULT (pamäť GPU) jedným zoznamom príkazov
+        let nahr = v.zdroj(HEAP_UPLOAD, bajtov, 0, STATE_GENERIC_READ)?;
+        let bajty = data.ako_bajty();
+        let p = mapuj(&nahr)?;
+        // SAFETY: mapovaná pamäť má aspoň `bajtov` bajtov.
+        unsafe { std::ptr::copy_nonoverlapping(bajty.as_ptr(), p, bajty.len()) };
+        odmapuj(&nahr);
+        let ciel = v.zdroj(HEAP_DEFAULT, bajtov, RESOURCE_FLAG_ALLOW_UAV, STATE_COMMON)?;
+        let (alok, zoz) = (v.alokator.0, v.zoznam.0);
+        // SAFETY: metódy ID3D12CommandAllocator, ID3D12GraphicsCommandList a ID3D12CommandQueue podľa d3d12.h;
+        // zdroje žijú do čakania na plot.
+        unsafe {
+            let reset_alok: unsafe extern "system" fn(Obj) -> HResult = metoda(alok, ALLOCATOR_RESET);
+            over(reset_alok(alok), "reset alokátora")?;
+            let reset: unsafe extern "system" fn(Obj, Obj, Obj) -> HResult = metoda(zoz, LIST_RESET);
+            over(reset(zoz, alok, null_mut()), "reset zoznamu")?;
+            let kopiruj: unsafe extern "system" fn(Obj, Obj, u64, Obj, u64, u64) =
+                metoda(zoz, LIST_COPY_BUFFER_REGION);
+            kopiruj(zoz, ciel.0, 0, nahr.0, 0, bajtov);
+            let close: unsafe extern "system" fn(Obj) -> HResult = metoda(zoz, LIST_CLOSE);
+            over(close(zoz), "Close")?;
+            let vykonaj: unsafe extern "system" fn(Obj, u32, *const Obj) =
+                metoda(v.fronta.0, QUEUE_EXECUTE_COMMAND_LISTS);
+            vykonaj(v.fronta.0, 1, &zoz);
+        }
+        if let Err(e) = v.cakaj() {
+            return Err(Chyba::Vypocet(format!("{e}{}", v.dovod_straty())));
+        }
+        // buffer sa po dokončení zoznamu vráti do stavu COMMON
+        let id = BufferId::novy();
+        v.trvale.insert(id, Trvaly { zdroj: ciel, typ: data.typ(), dlzka: data.dlzka() });
+        Ok(id)
+    }
+
+    fn uvolni(&self, id: BufferId) {
+        let mut v = self.vnutro.lock().unwrap_or_else(|e| e.into_inner());
+        // práca GPU je synchrónna (spusti a nahraj čakajú na plot) – zdroj sa smie uvoľniť hneď
+        v.trvale.remove(&id);
+    }
+
+    fn spusti_vazby(
+        &self,
+        kern: &Kernel,
+        vazby: &mut [VazbaBufferu<'_>],
+        konstanty: &[Hodnota32],
+        skupiny: [u32; 3],
+    ) -> Vysledok<()> {
+        let mut v = self.vnutro.lock().unwrap_or_else(|e| e.into_inner());
+        let mut typy = Vec::with_capacity(vazby.len());
+        for (i, x) in vazby.iter().enumerate() {
+            typy.push(match x {
+                VazbaBufferu::Data(d) => (d.typ(), d.dlzka()),
+                VazbaBufferu::Trvaly(id) => {
+                    over_len_citanie(kern, i)?;
+                    let t =
+                        v.trvale.get(id).ok_or_else(|| Chyba::Chybajuce(format!("trvalý buffer {id:?}")))?;
+                    (t.typ, t.dlzka)
+                }
+            });
+        }
+        over_typy_argumentov(kern, &typy, konstanty)?;
+        let mut ids: Vec<BufferId> = vazby
+            .iter()
+            .filter_map(|x| if let VazbaBufferu::Trvaly(id) = x { Some(*id) } else { None })
+            .collect();
+        let pocet = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() != pocet {
+            return Err(Chyba::NezhodaTvaru("ten istý trvalý buffer na dvoch väzbách".into()));
+        }
         if skupiny.iter().any(|&s| s > 65_535) {
             return Err(Chyba::Limit(format!("počet skupín {skupiny:?} je nad limit Direct3D 12 (65 535)")));
         }
         if skupiny.contains(&0) {
             return Ok(());
         }
-        let mut v = self.vnutro.lock().unwrap_or_else(|e| e.into_inner());
         let (podpis, pso) = v.program(kern)?;
 
-        // zdroje: nahrávanie, buffery na GPU, čítanie výsledkov
-        let mut nahravacie = Vec::new();
-        let mut gpu = Vec::new();
+        // zdroje: nahrávanie, buffery na GPU (dočasné alebo trvalé), čítanie výsledkov
+        let mut nahravacie: Vec<Option<Com>> = Vec::new();
+        let mut docasne: Vec<Option<Com>> = Vec::new();
         let mut citacie = Vec::new();
-        for (data, popis) in vazby.iter().zip(&kern.vazby) {
-            let bajtov = data.bajtov() as u64;
-            let nahr = v.zdroj(HEAP_UPLOAD, bajtov, 0, STATE_GENERIC_READ)?;
-            let bajty = data.ako_bajty();
-            let p = mapuj(&nahr)?;
-            // SAFETY: mapovaná pamäť má aspoň `bajtov` bajtov.
-            unsafe { std::ptr::copy_nonoverlapping(bajty.as_ptr(), p, bajty.len()) };
-            odmapuj(&nahr);
-            nahravacie.push(nahr);
-            gpu.push(v.zdroj(HEAP_DEFAULT, bajtov, RESOURCE_FLAG_ALLOW_UAV, STATE_COMMON)?);
-            citacie.push(if popis.pristup != Pristup::Citanie {
-                Some(v.zdroj(HEAP_READBACK, bajtov, 0, STATE_COPY_DEST)?)
-            } else {
-                None
-            });
+        for (x, popis) in vazby.iter().zip(&kern.vazby) {
+            match x {
+                VazbaBufferu::Data(data) => {
+                    let bajtov = data.bajtov() as u64;
+                    let nahr = v.zdroj(HEAP_UPLOAD, bajtov, 0, STATE_GENERIC_READ)?;
+                    let bajty = data.ako_bajty();
+                    let p = mapuj(&nahr)?;
+                    // SAFETY: mapovaná pamäť má aspoň `bajtov` bajtov.
+                    unsafe { std::ptr::copy_nonoverlapping(bajty.as_ptr(), p, bajty.len()) };
+                    odmapuj(&nahr);
+                    nahravacie.push(Some(nahr));
+                    docasne.push(Some(v.zdroj(
+                        HEAP_DEFAULT,
+                        bajtov,
+                        RESOURCE_FLAG_ALLOW_UAV,
+                        STATE_COMMON,
+                    )?));
+                    citacie.push(if popis.pristup != Pristup::Citanie {
+                        Some(v.zdroj(HEAP_READBACK, bajtov, 0, STATE_COPY_DEST)?)
+                    } else {
+                        None
+                    });
+                }
+                VazbaBufferu::Trvaly(_) => {
+                    nahravacie.push(None);
+                    docasne.push(None);
+                    citacie.push(None);
+                }
+            }
         }
+        // objekty GPU v poradí väzieb (trvalé patria zariadeniu, dočasné tejto funkcii)
+        let gpu: Vec<Obj> = vazby
+            .iter()
+            .zip(&docasne)
+            .map(|(x, d)| match (x, d) {
+                (_, Some(d)) => d.0,
+                (VazbaBufferu::Trvaly(id), None) => v.trvale.get(id).map_or(null_mut(), |t| t.zdroj.0),
+                (VazbaBufferu::Data(_), None) => null_mut(),
+            })
+            .collect();
         let mut hodnoty: Vec<u32> = konstanty.iter().map(|h| h.bity()).collect();
-        hodnoty.extend(vazby.iter().map(|d| d.dlzka() as u32));
+        hodnoty.extend(typy.iter().map(|&(_, dlzka)| dlzka as u32));
 
         let (alok, zoz) = (v.alokator.0, v.zoznam.0);
         // SAFETY: metódy ID3D12CommandAllocator, ID3D12GraphicsCommandList a ID3D12CommandQueue podľa
@@ -759,11 +876,23 @@ impl Zariadenie for D3d12 {
                 metoda(zoz, LIST_COPY_BUFFER_REGION);
             let bariera: unsafe extern "system" fn(Obj, u32, *const ResourceBarrier) =
                 metoda(zoz, LIST_RESOURCE_BARRIER);
-            for ((n, g), data) in nahravacie.iter().zip(&gpu).zip(vazby.iter()) {
-                kopiruj(zoz, g.0, 0, n.0, 0, data.bajtov() as u64);
+            for ((n, &g), &(_, dlzka)) in nahravacie.iter().zip(&gpu).zip(&typy) {
+                if let Some(n) = n {
+                    kopiruj(zoz, g, 0, n.0, 0, 4 * dlzka as u64);
+                }
             }
-            let do_uav: Vec<ResourceBarrier> =
-                gpu.iter().map(|g| prechod(g, STATE_COPY_DEST, STATE_UNORDERED_ACCESS)).collect();
+            // dočasné: po kopírovaní COPY_DEST → UAV; trvalé: COMMON (po každom zozname) → UAV
+            let do_uav: Vec<ResourceBarrier> = gpu
+                .iter()
+                .zip(&nahravacie)
+                .map(|(&g, n)| {
+                    prechod_obj(
+                        g,
+                        if n.is_some() { STATE_COPY_DEST } else { STATE_COMMON },
+                        STATE_UNORDERED_ACCESS,
+                    )
+                })
+                .collect();
             bariera(zoz, do_uav.len() as u32, do_uav.as_ptr());
             let nastav_podpis: unsafe extern "system" fn(Obj, Obj) =
                 metoda(zoz, LIST_SET_COMPUTE_ROOT_SIGNATURE);
@@ -771,10 +900,10 @@ impl Zariadenie for D3d12 {
             let nastav_pso: unsafe extern "system" fn(Obj, Obj) = metoda(zoz, LIST_SET_PIPELINE_STATE);
             nastav_pso(zoz, pso);
             let uav: unsafe extern "system" fn(Obj, u32, u64) = metoda(zoz, LIST_SET_COMPUTE_ROOT_UAV);
-            let adresa: unsafe extern "system" fn(Obj) -> u64 =
-                metoda(gpu[0].0, RESOURCE_GET_GPU_VIRTUAL_ADDRESS);
-            for (i, g) in gpu.iter().enumerate() {
-                uav(zoz, i as u32, adresa(g.0));
+            for (i, &g) in gpu.iter().enumerate() {
+                let adresa: unsafe extern "system" fn(Obj) -> u64 =
+                    metoda(g, RESOURCE_GET_GPU_VIRTUAL_ADDRESS);
+                uav(zoz, i as u32, adresa(g));
             }
             let konst: unsafe extern "system" fn(Obj, u32, u32, *const c_void, u32) =
                 metoda(zoz, LIST_SET_COMPUTE_ROOT_32BIT_CONSTANTS);
@@ -785,14 +914,14 @@ impl Zariadenie for D3d12 {
                 .iter()
                 .zip(&citacie)
                 .filter(|(_, c)| c.is_some())
-                .map(|(g, _)| prechod(g, STATE_UNORDERED_ACCESS, STATE_COPY_SOURCE))
+                .map(|(&g, _)| prechod_obj(g, STATE_UNORDERED_ACCESS, STATE_COPY_SOURCE))
                 .collect();
             if !na_citanie.is_empty() {
                 bariera(zoz, na_citanie.len() as u32, na_citanie.as_ptr());
             }
-            for ((g, c), data) in gpu.iter().zip(&citacie).zip(vazby.iter()) {
+            for ((&g, c), &(_, dlzka)) in gpu.iter().zip(&citacie).zip(&typy) {
                 if let Some(c) = c {
-                    kopiruj(zoz, c.0, 0, g.0, 0, data.bajtov() as u64);
+                    kopiruj(zoz, c.0, 0, g, 0, 4 * dlzka as u64);
                 }
             }
             let close: unsafe extern "system" fn(Obj) -> HResult = metoda(zoz, LIST_CLOSE);
@@ -804,8 +933,8 @@ impl Zariadenie for D3d12 {
         if let Err(e) = v.cakaj() {
             return Err(Chyba::Vypocet(format!("{e}{}", v.dovod_straty())));
         }
-        for (c, data) in citacie.iter().zip(vazby.iter_mut()) {
-            if let Some(c) = c {
+        for (c, x) in citacie.iter().zip(vazby.iter_mut()) {
+            if let (Some(c), VazbaBufferu::Data(data)) = (c, x) {
                 let p = mapuj(c)?;
                 let mut b = vec![0u8; data.bajtov()];
                 // SAFETY: mapovaná pamäť na čítanie má aspoň `bajtov` bajtov a GPU skončilo (plot).
@@ -814,6 +943,7 @@ impl Zariadenie for D3d12 {
                 data.nastav_z_bajtov(&b)?;
             }
         }
+        drop(docasne);
         Ok(())
     }
 }
