@@ -23,7 +23,7 @@
 //! ```text
 //! FILM_OBRAZOVKA karta_ms=<n|-> modeset=ano|nie [dovod=<slovo>] commit_ms=<n|->   (H66: pred riadkom FILM)
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis>
-//! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n> podteceni=<n> oneskorenie_ms=<najviac>
+//! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n od posledného posunu> podteceni=<n> oneskorenie_ms=<najviac> ramcov_spolu=<n> pauza_zariadenia=ano|nie pauz_zariadenim=<n> pauz_programom=<n> chyb_pauzy=<n> zaseknuti=<n>   (H118)
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
 //! FILM_CHYBA <text>              (prehrávanie skončilo – hostiteľ zastaví a vráti obrazovku)
 //! FILM_UPOZORNENIE <text>        (H51b: prehrávanie pokračuje – len do záznamu: OSD, titulky, riadok od hostiteľa)
@@ -982,12 +982,13 @@ fn riadok_zvuku(
 ) {
     if let (Some(z), Some(vy)) = (zvuk, vystup) {
         hlas(&format!(
-            "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0}",
+            "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {}",
             vy.zariadenie,
             z.popis().replace(' ', "_"),
             z.zapisanych,
             z.podteceni,
-            stat.oneskorenie_max as f64 * 1000.0 / z.takt().max(1) as f64
+            stat.oneskorenie_max as f64 * 1000.0 / z.takt().max(1) as f64,
+            z.riadok_pauzy()
         ));
     }
 }
@@ -1035,12 +1036,13 @@ fn prehraj_len_zvuk(
     let mut stat = StatZvuku::default();
     let r = slucka_zvuku(&mut p, &mut zvuk, &mut stat, prikazy, kolo, najviac, start, v);
     hlas(&format!(
-        "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0}",
+        "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {}",
         vystup.zariadenie,
         zvuk.popis().replace(' ', "_"),
         zvuk.zapisanych,
         zvuk.podteceni,
-        stat.oneskorenie_max as f64 * 1000.0 / zvuk.takt().max(1) as f64
+        stat.oneskorenie_max as f64 * 1000.0 / zvuk.takt().max(1) as f64,
+        zvuk.riadok_pauzy()
     ));
     r
 }
@@ -1061,7 +1063,8 @@ fn slucka_zvuku(
     let mut cakajuci: Option<(Vec<u8>, usize)> = None;
     let mut posledne_meranie = Instant::now();
     // H109: pauza zariadenia zvuku, ktoré pauzu nevie – po pokračovaní posun na miesto pauzy (alebo na cieľ posunu
-    // počas nej)
+    // počas nej). H118: `PrudZvuku::pauza` pauzu urobí vždy (zariadením alebo programom) a vráti `true` – posun po
+    // pauze sa už nerobí (X96 8. 12.: reštart dekodéra = 1 s čierna); ostáva len ako poistka
     let mut pauza_bez_zvuku = PauzaBezZvuku::default();
     loop {
         if najviac.is_some_and(|m| start.elapsed() >= m) {
@@ -1148,9 +1151,10 @@ fn slucka_zvuku(
             }
             return Ok(());
         }
-        if cakajuci.is_some() {
+        // H118: pri pauze programom má prázdne zariadenie miesto stále – nečaká sa naň (slučka by sa budila naprázdno)
+        if cakajuci.is_some() && z.moze_zapisovat() {
             sys::cakaj_na_viac(&[(z.fd(), POLLOUT)], 100).map_err(|e| format!("čakanie: {e}"))?;
-        } else if nema_zvuk {
+        } else if nema_zvuk || cakajuci.is_some() {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -1200,7 +1204,7 @@ fn slucka(
     obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?;
     let mut posledna_udalost = Instant::now();
     // pauza zariadenia zvuku, ktoré pauzu nevie: po pokračovaní posun na to isté miesto (H109: alebo na cieľ posunu
-    // počas pauzy)
+    // počas pauzy). H118: `PrudZvuku::pauza` pauzu urobí vždy bez posunu (vráti `true`) – ostáva len ako poistka
     let mut pauza_bez_zvuku = PauzaBezZvuku::default();
     loop {
         // H81: čas kola mimo čakania a riadok `FILM_TEPLO` každých 30 s (vzorka taktu raz za sekundu)
@@ -1560,7 +1564,8 @@ fn slucka(
         // voľný buffer toku budí len vtedy, keď je čo poslať (inak by poll vracal hneď – zbytočné teplo)
         let tok = if koniec_toku || v_dekoderi.len() >= najviac_v_dekoderi { 0 } else { POLLOUT };
         let mut fds = vec![(d.fd(), POLLIN | POLLPRI | tok), (obrazovka.fd_udalosti(), POLLIN)];
-        if let Some(z) = zvuk.as_ref().filter(|_| cakajuci.is_some()) {
+        // H118: pri pauze programom nie (prázdne zariadenie má miesto stále)
+        if let Some(z) = zvuk.as_ref().filter(|z| cakajuci.is_some() && z.moze_zapisovat()) {
             fds.push((z.fd(), POLLOUT));
         }
         meranie.kolo_slucky(kolo_od.elapsed());

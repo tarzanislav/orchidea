@@ -706,7 +706,12 @@ impl Prehravanie {
         if self.hodiny.is_none() && self.zvuk.is_none() {
             // bez zvuku: monotónne hodiny od prvej snímky
             if let Some(&(pts, _)) = v.cakajuce.first() {
-                self.hodiny = Some(HodinyPrehravania::monotonne(pts, o.monotonny_ns));
+                let mut h = HodinyPrehravania::monotonne(pts, o.monotonny_ns);
+                // H118: posun počas pauzy – hodiny stoja až do pokračovania
+                if self.pauza {
+                    h.pauza(o.monotonny_ns);
+                }
+                self.hodiny = Some(h);
             }
         }
         let Some(h) = self.hodiny.as_ref() else {
@@ -869,10 +874,14 @@ impl Prehravanie {
                 }
             }
             if self.hodiny.is_none() {
-                self.hodiny = Some(HodinyPrehravania::zo_zvuku(
-                    z.prevodnik.nastavenie().frekvencia,
-                    von.pts_ns.unwrap_or(0),
-                ));
+                let mut h =
+                    HodinyPrehravania::zo_zvuku(z.prevodnik.nastavenie().frekvencia, von.pts_ns.unwrap_or(0));
+                // H118: posun počas pauzy – nové hodiny stoja až do pokračovania (inak by bežali počas pauzy
+                // a po pokračovaní by obraz preskakoval; čas pri čakaní na meranie nie je potrebný)
+                if self.pauza {
+                    h.pauza(0);
+                }
+                self.hodiny = Some(h);
             }
             // H111: diera v zvuku – blok ďaleko za koncom odovzdaného zvuku čaká na svoj čas (obraz ide ďalej)
             if !self.na_rade(&von, false) {
@@ -1799,6 +1808,42 @@ mod skusky {
         s.bez(0.5, Some(0.0));
         assert_eq!(s.p.stav(s.t).cas_ns.unwrap(), t1);
         assert!(s.p.stav(s.t).pauza);
+    }
+
+    /// **H118:** posun počas pauzy – hodiny z prvého bloku zvuku po posune stoja až do pokračovania (prehrávač berie
+    /// zvuk do stojaceho zariadenia aj počas pauzy); predtým bežali počas pauzy a po pokračovaní obraz preskočil.
+    #[test]
+    fn h118_posun_pocas_pauzy_hodiny_stoja() {
+        let p = Prehravanie::otvor(Box::new(Umely::novy(true, true)), &hdmi(), &VolbyPrehravania::default())
+            .unwrap();
+        let mut s = Simulacia::nova(p);
+        s.bez(2.0, None);
+        s.p.pauza(s.t);
+        let r = s.p.posun(6_000_000_000, Posun::Presny).unwrap();
+        s.drzane -= r.uvolni.len();
+        s.v_dekoderi.clear();
+        // počas pauzy dekodér dá snímky (zvuk už nečaká na obraz), prehrávač vezme blok zvuku do zariadenia
+        s.bez(1.0, Some(0.0));
+        let b = s.p.dalsi_zvuk().unwrap().expect("blok zvuku po posune");
+        assert!(b.pts_ns.is_some_and(|t| t >= 6_000_000_000));
+        let t0 = s.t;
+        s.p.meranie_zvuku(MeranieZvuku {
+            odovzdanych_ramcov: b.ramcov as u64,
+            oneskorenie_ramcov: b.ramcov as u64,
+            monotonny_ns: t0,
+        });
+        let c0 = s.p.stav(t0).cas_ns;
+        assert_eq!(s.p.stav(t0 + 5_000_000_000).cas_ns, c0, "počas pauzy hodiny stoja");
+        // pokračovanie o 5 s: čas ide od cieľa posunu, nie od cieľa + 5 s
+        let t1 = t0 + 5_000_000_000;
+        s.p.pokracuj(t1);
+        s.p.meranie_zvuku(MeranieZvuku {
+            odovzdanych_ramcov: b.ramcov as u64,
+            oneskorenie_ramcov: b.ramcov as u64,
+            monotonny_ns: t1,
+        });
+        let c = s.p.stav(t1 + 100_000_000).cas_ns.unwrap();
+        assert!((c - 6_100_000_000).abs() < 50_000_000, "čas po pokračovaní {c}");
     }
 
     /// Zobrazenie sa občas nepodarí (zlyhané prepnutie, chýbajúci rámec, prepnutie ešte čaká – A6 na X96):

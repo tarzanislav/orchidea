@@ -331,9 +331,10 @@ impl PrudZvuku {
         self.zapis(&z.data[od..do_])
     }
 
+    /// H118: argument PAUSE **hodnotou** – jadro ho berie priamo ako `push`; doteraz ukazovateľ (nikdy 0) → aj
+    /// „pustiť“ bolo „zastaviť“ a zariadenie po pauze ostalo stáť (KLÍČ na X96 8. 12.: po pokračovaní bez zvuku).
     pub fn pauza(&mut self, zapni: bool) -> bool {
-        let mut v: i32 = zapni as i32;
-        sys::ioctl_raz(self.subor.as_raw_fd(), PAUSE, &mut v).is_ok()
+        sys::ioctl_hodnotou(self.subor.as_raw_fd(), PAUSE, zapni as c_ulong).is_ok()
     }
 
     /// Posun (A8): zahodí nezahraté rámce a pripraví zariadenie znova; ďalšie merania rátajú rámce od nuly (R5d).
