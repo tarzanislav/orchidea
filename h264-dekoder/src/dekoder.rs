@@ -329,6 +329,7 @@ impl DekodovanieObrazu {
             okolie: None,
             pole_obrazu: None,
             susedia_pamat: std::cell::Cell::new((usize::MAX, [None; 4])),
+            pracovne: None,
         };
         let v = d.dekoduj(&u.rbsp);
         self.rezov += 1;
