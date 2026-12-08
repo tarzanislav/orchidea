@@ -186,6 +186,36 @@ impl Zvysky {
             ac_farby: [[[0; 16]; 4]; 2],
         }
     }
+
+    /// Vynuluje všetko, čo mohol zapísať makroblok so vzorom cbp ([`DekoderRezu::citaj_zvysky`] píše len bloky
+    /// s nastaveným bitom cbp, DC Intra_16x16 a farbu podľa cbp farby) – pamäť zvyškov sa používa opakovane.
+    pub(crate) fn vynuluj(&mut self, i16: bool, cbp_luma: u8, cbp_farby: u8) {
+        if i16 {
+            self.dc16 = [0; 16];
+        }
+        for b8 in 0..4 {
+            if cbp_luma & (1 << b8) != 0 {
+                let (x, y) = ((b8 % 2) * 2, (b8 / 2) * 2);
+                for i in [y * 4 + x, y * 4 + x + 1, (y + 1) * 4 + x, (y + 1) * 4 + x + 1] {
+                    self.jas[i] = [0; 16];
+                }
+                self.jas8[b8] = [0; 64];
+            }
+        }
+        if cbp_farby != 0 {
+            self.dc_farby = [[0; 4]; 2];
+            self.ac_farby = [[[0; 16]; 4]; 2];
+        }
+    }
+
+    /// Je všetko 0? (kontrola invariantu opakovane používanej pamäte v ladiacom zostavení – `debug_assert!`)
+    pub(crate) fn je_nulove(&self) -> bool {
+        self.dc16 == [0; 16]
+            && self.jas.iter().all(|b| *b == [0; 16])
+            && self.jas8.iter().all(|b| *b == [0; 64])
+            && self.dc_farby == [[0; 4]; 2]
+            && self.ac_farby.iter().flatten().all(|b| *b == [0; 16])
+    }
 }
 
 /// MBAFF, ľavý sused v stĺpci xN < 0 a riadku 0 ≤ yN < maxH podľa tab. 6-4: z horného makrobloku `m` ľavého páru
@@ -252,6 +282,8 @@ pub struct DekoderRezu<'a> {
     /// posledný výsledok susedia_mb pri snímke bez MBAFF: (adresa, A, B, C, D) – susedia sú skôr dekódované
     /// makrobloky, počas dekódovania makrobloku sa nemenia
     pub(crate) susedia_pamat: std::cell::Cell<(usize, [Option<usize>; 4])>,
+    /// pracovná pamäť makrobloku používaná opakovane ([`crate::pohyb::Pracovne`])
+    pub(crate) pracovne: Option<Box<crate::pohyb::Pracovne>>,
 }
 
 /// Okolie makrobloku pre vnútrosnímkovú predikciu (8.3.1.2, 8.3.2.2, 8.3.3, 8.3.4): riadok −1 a stĺpec −1
@@ -1053,9 +1085,11 @@ impl DekoderRezu<'_> {
             self.prir_qp = 0;
         }
         info.qp = *qp;
-        // zvyšky do vynulovanej pamäte na zásobníku volajúceho (bez kopírovania 2,6 kB pri návrate)
-        let mut z = Zvysky::nove();
-        self.citaj_zvysky(e, &mut info, a, i16, cbp_luma, cbp_farby, *qp, &mut z)?;
+        // zvyšky do opakovane používanej pamäte (mimo zapísaných blokov vždy 0)
+        let mut prac = self.pracovne.take().unwrap_or_else(crate::pohyb::Pracovne::nove);
+        debug_assert!(prac.z.je_nulove());
+        let z = &mut prac.z;
+        self.citaj_zvysky(e, &mut info, a, i16, cbp_luma, cbp_farby, *qp, z)?;
         // rekonštrukcia jasu do okolia (riadok a stĺpec −1 zo susedov); pamäť okolia sa používa opakovane
         let mut o = self.okolie.take().unwrap_or_else(|| {
             Box::new(Okolie {
@@ -1187,7 +1221,9 @@ impl DekoderRezu<'_> {
             intra::predikcia_farby(rezim_farby, su, 8, p)
                 .ok_or_else(|| chyba("predikcia farby bez suseda"))?;
         }
-        self.rekonstrukcia_farby(&z, &mut pf, *qp, true);
+        self.rekonstrukcia_farby(z, &mut pf, *qp, true);
+        z.vynuluj(i16, cbp_luma, cbp_farby);
+        self.pracovne = Some(prac);
         for (k, p) in pf.iter().enumerate() {
             for y in 0..8 {
                 o.c[k][y + 1][1..9].copy_from_slice(&p[y * 8..y * 8 + 8]);
