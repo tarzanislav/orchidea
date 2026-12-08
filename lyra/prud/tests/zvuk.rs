@@ -481,8 +481,13 @@ mod tcp {
         assert_eq!(p.iter().filter(|p| p.stopa == obraz).count() as u64, 25 * SEGMENTOV - 1);
         assert!(trvanie < Duration::from_secs(3), "obraz čakal na opakovania klienta pre zvuk: {trvanie:?}");
         // pokus o zvukový segment 1 = jedna požiadavka (opakovanie klienta by ich za 4,5 s poslalo 5); obnova
-        // skúša znova o 0,5 s, potom o 1 s
-        let n = cesty.lock().unwrap().iter().filter(|c| segment_cs(c) == Some(1)).count();
+        // skúša znova o 0,5 s, potom o 1 s. H106: zvuk sa sťahuje vo vlastnom vlákne – prvý pokus môže prísť až po
+        // obraze (obraz smie predbehnúť zvuk o 2 s)
+        let n1 = || cesty.lock().unwrap().iter().filter(|c| segment_cs(c) == Some(1)).count();
+        while n1() == 0 && zaciatok.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let n = n1();
         assert!((1..=2).contains(&n), "zvukový segment 1: {n} požiadaviek");
     }
 
@@ -626,4 +631,40 @@ fn h104_zvuk_vo_variante_hra_vybrate_vydanie() {
             !s.poziadavky.lock().unwrap().iter().any(|a| iny.iter().any(|j| a.contains(&format!("/{j}/"))))
         );
     }
+}
+
+/// H108 nález 2: samostatné vydanie (cs) skončí chybou (segment 1 server nemá, VOD) – zvuk vo variante (en), ktorý
+/// sa pri vydaní vynechal (H104), sa vráti na stopu vydania (rovnaký kodek). Predtým po chybe ticho do konca.
+#[test]
+fn h106_chyba_vydania_hra_zvuk_vo_variante() {
+    let mut s = Arc::into_inner(server()).unwrap();
+    let h = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"en\",NAME=\"V\",DEFAULT=YES,AUTOSELECT=YES\n\
+             #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"cs\",NAME=\"Z cs\",DEFAULT=NO,AUTOSELECT=YES,\
+             URI=\"cs/zvuk.m3u8\"\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=2560000,CODECS=\"avc1.640028,mp4a.40.2\",AUDIO=\"aac\"\nobraz/index.m3u8\n";
+    s.subory.insert(format!("{ZAKLAD}hlavny.m3u8"), h.as_bytes().to_vec());
+    for k in 0..SEGMENTOV {
+        s.subory.insert(format!("{ZAKLAD}obraz/o{k}.ts"), segment_so_zvukom(k, 0xE7));
+    }
+    s.subory.remove(&format!("{ZAKLAD}cs/z1.ts"));
+    let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+    let r = riadky.clone();
+    let volby = VolbyHls {
+        hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))),
+        ..VolbyHls::default()
+    };
+    let mut k = hls::otvor(Arc::new(s), &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap();
+    let stopy = k.stopy().to_vec();
+    assert_eq!(stopy.iter().filter(|t| t.druh == DruhStopy::Zvuk).count(), 1);
+    let zvuk = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).unwrap();
+    let p = citaj_obraz(&mut k, 0, usize::MAX);
+    assert_eq!(p.iter().filter(|x| x.stopa == 0).count() as u64, 25 * SEGMENTOV);
+    let jazyky: Vec<u8> = p.iter().filter(|x| x.stopa == zvuk).map(|x| x.data[199]).collect();
+    let cs = jazyky.iter().filter(|&&v| v == 0xC5).count();
+    let en = jazyky.iter().filter(|&&v| v == 0xE7).count();
+    assert!(cs >= 40 && en >= 60, "cs {cs}, en {en} – po chybe vydania hrá zvuk vo variante");
+    let zmena = jazyky.iter().position(|&v| v == 0xE7).unwrap();
+    assert!(jazyky[..zmena].iter().all(|&v| v == 0xC5) && jazyky[zmena..].iter().all(|&v| v == 0xE7));
+    let r = riadky.lock().unwrap();
+    assert!(r.iter().any(|x| x == "HLS: zvukové vydanie skončilo chybou – hrá zvuk vo variante"), "{r:?}");
 }

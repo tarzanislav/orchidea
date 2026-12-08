@@ -507,8 +507,10 @@ pub struct Prehravanie {
     pub bez_chladneho: Option<String>,
     pub osd_najviac_ms: Option<u64>,
     pub kolo_najviac_ms: Option<u64>,
-    /// obnovy spojenia živej stanice (H75)
+    /// pokusy o obnovu spojenia živej stanice (H75; H106: z čísla pokusu – riadky sú riedené)
     pub obnov: u32,
+    /// číslo pokusu z posledného riadku `FILM_OBNOVA` (H106 – menšie alebo rovnaké = nový výpadok)
+    pub obnova_pokus_posledny: u64,
     pub obnova_najdlhsie_ms: u64,
     /// najvyššie poradie pokusu od posledného stiahnutého segmentu (dlhý výpadok = veľa pokusov)
     pub obnova_pokus_najviac: u64,
@@ -756,7 +758,12 @@ impl StavKrabicky {
             }
             Udalost::Obnova { pokus, cakanie_ms, skok } => {
                 if let Some(p) = hra {
-                    p.obnov += 1;
+                    // H106 (H108 nález 4): riadky sú riedené (1., 2., 5., 10. pokus, potom raz za minútu; skok na
+                    // okraj vždy) – pokusy z čísla pokusu: väčšie = ten istý výpadok, inak nový od 1
+                    let n =
+                        if pokus > p.obnova_pokus_posledny { pokus - p.obnova_pokus_posledny } else { pokus };
+                    p.obnov = p.obnov.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
+                    p.obnova_pokus_posledny = pokus;
                     p.obnova_pokus_najviac = p.obnova_pokus_najviac.max(pokus);
                     p.obnova_najdlhsie_ms = p.obnova_najdlhsie_ms.max(cakanie_ms);
                     p.skokov_na_okraj += u32::from(skok);
@@ -1648,6 +1655,23 @@ mod skusky {
         assert_eq!((p.dekodovanych, p.zobrazenych, p.vynechanych, p.cas_s), (1500, 1496, 2, Some(60.0)));
         assert_eq!(p.ako_skoncila(), Koniec::Prehrava);
         assert_eq!((p.obnov, p.obnova_najdlhsie_ms, p.skokov_na_okraj), (2, 1000, 1));
+        // H106 (H108 nález 4): riedené riadky – pokusy z čísla pokusu (1, 2, 5, 10, 25 = 25), skok na okraj vždy
+        let mut d = dennik_iptv();
+        for (i, (pokus, skok)) in
+            [(5, "nie"), (7, "ano"), (10, "nie"), (25, "nie"), (1, "nie")].iter().enumerate()
+        {
+            d += &dn(
+                &format!("21:43:{:02}", 20 + i),
+                &format!("TV (A8): TV FILM_OBNOVA pokus={pokus} cakanie_ms=4000 skok_na_okraj={skok}"),
+            );
+        }
+        let k2 = &suhrn(&d, &zoznam())[0];
+        let p2 = k2.prehravanie.as_ref().unwrap();
+        assert_eq!(
+            (p2.obnov, p2.skokov_na_okraj, p2.obnova_pokus_najviac),
+            (26, 2, 25),
+            "25 + nový výpadok 1"
+        );
         let c = p.chladne.as_ref().unwrap();
         assert_eq!((c.strop_mhz, c.uroven, c.zvyseni), (1404, Some((2, 3)), 1));
         assert_eq!(p.osd_najviac_ms, Some(45));
