@@ -6705,7 +6705,9 @@ impl RelaciaS3 {
         let druh = std::mem::discriminant(&self.obrazovka);
         let zasobnik = self.spat.len();
         let nastavenie = self.nastavenie_obrazovky();
+        self.detail_hned.verzia_pred_klucom = pred;
         let mut v = self.kluc_obrazovky(k);
+        self.detail_hned.verzia_pred_klucom = None;
         // H95: zoradenie a filtre knižnice na kartu (po zatvorení panela)
         self.sleduj_nastavenie_kniznice(nastavenie, &mut v);
         // H117: detail vopred po pokoji na zameranej karte (každý kláves termín posunie)
@@ -7511,6 +7513,14 @@ impl RelaciaS3 {
         let mut detail = Box::new(orchidea_tv::s3::DetailS3::novy(d, self.stupnica));
         let plagat = self.plagat_detailu_z_ram(&mut detail);
         self.novy_detail = false;
+        // H62: OK na karte obraz na televízore nezmenil (verziu obrazovky zmenil len kláves) – obraz platí a ide do
+        // zásobníka (Späť bez kreslenia), ako keď detail prišiel zo servera po kroku bez kreslenia
+        if let (Some(pred), Some(teraz)) = (self.detail_hned.verzia_pred_klucom, self.verzia_obrazovky())
+            && let Some(meta) = self.obraz_meta.as_mut()
+            && meta.0 == pred
+        {
+            meta.0 = teraz;
+        }
         self.otvor(ObrazovkaS3::Detail(detail), v);
         if !cerstvy {
             self.detail_hned.doplnenie.retain(|x| *x != id);

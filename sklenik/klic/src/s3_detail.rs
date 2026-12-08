@@ -243,6 +243,8 @@ pub struct DetailHned {
     /// plagát z RAM bol užší – ostrejší v šírke detailu sa ešte pýta (žiadosť obrazovky)
     pub ostry_plagat: Option<orchidea_tv::s3::ZiadostObrazka>,
     pub plagat_z_ram: PlagatZRam,
+    /// verzia obrazovky pred práve spracúvaným klávesom (H62: OK obraz na televízore nezmenil – do zásobníka s ním)
+    pub verzia_pred_klucom: Option<u64>,
 }
 
 impl Default for DetailHned {
@@ -256,6 +258,7 @@ impl Default for DetailHned {
             meranie: None,
             ostry_plagat: None,
             plagat_z_ram: crate::plagaty::plagat_z_ram,
+            verzia_pred_klucom: None,
         }
     }
 }
