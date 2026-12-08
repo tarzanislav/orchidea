@@ -915,7 +915,14 @@ mod skusky {
         assert!(rozmery.windows(2).all(|w| w[0] != w[1]), "{rozmery:?}");
         s.posli(PrikazAlbumu::Koniec);
         drop(s);
-        std::thread::sleep(Duration::from_millis(200));
+        // vlákno zapíše záverečný riadok až po spracovaní Koniec – pri vyťaženom stroji to trvá dlhšie (CI, súbežné
+        // zostavenia) – čakať na riadok s limitom, nie pevný čas
+        let koniec = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < koniec
+            && !denn.lock().unwrap().iter().any(|r| r.starts_with("TV šetrič: album koniec"))
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let riadky = denn.lock().unwrap().clone();
         assert!(riadky[0].starts_with("TV šetrič: album – 3 fotiek na karte"), "{riadky:?}");
         assert!(riadky.iter().any(|r| r.starts_with("TV šetrič: album koniec – fotiek 6")), "{riadky:?}");
