@@ -110,6 +110,15 @@ type Poziadavky = Arc<Mutex<Vec<(String, Instant)>>>;
 /// Server HTTP/1.1 (každá odpoveď `Connection: close`). Cesta, pre ktorú `visi` vráti `true`, prijme spojenie aj
 /// požiadavku a **nič nepošle** (spojenie drží otvorené 60 s).
 fn server_tcp(subory: HashMap<String, Vec<u8>>, visi: fn(&str) -> bool) -> (u16, Poziadavky) {
+    server_tcp_s(subory, visi, |_| false)
+}
+
+/// Server: cesty `visi` nič nepošlú, cesty `zlyha` dostanú 503, ostatné súbor alebo 404.
+fn server_tcp_s(
+    subory: HashMap<String, Vec<u8>>,
+    visi: fn(&str) -> bool,
+    zlyha: fn(&str) -> bool,
+) -> (u16, Poziadavky) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let poz: Poziadavky = Arc::new(Mutex::new(Vec::new()));
@@ -117,7 +126,7 @@ fn server_tcp(subory: HashMap<String, Vec<u8>>, visi: fn(&str) -> bool) -> (u16,
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
             let (d, p) = (subory.clone(), p.clone());
-            std::thread::spawn(move || obsluz(s, &d, &p, visi));
+            std::thread::spawn(move || obsluz(s, &d, &p, visi, zlyha));
         }
     });
     (port, poz)
@@ -128,6 +137,7 @@ fn obsluz(
     subory: &HashMap<String, Vec<u8>>,
     poz: &Mutex<Vec<(String, Instant)>>,
     visi: fn(&str) -> bool,
+    zlyha: fn(&str) -> bool,
 ) {
     let mut r = BufReader::new(s.try_clone().unwrap());
     let mut prvy = String::new();
@@ -151,6 +161,9 @@ fn obsluz(
         return;
     }
     let odpoved = match subory.get(&cesta) {
+        _ if zlyha(&cesta) => {
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        }
         Some(d) => {
             let mut o =
                 format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", d.len())
@@ -162,6 +175,11 @@ fn obsluz(
     };
     let _ = s.write_all(&odpoved);
     let _ = s.flush();
+}
+
+/// Ako [`server_tcp`], ale cesta, pre ktorú `zlyha` vráti `true`, dostane 503 (dočasná chyba servera).
+fn server_tcp_503(subory: HashMap<String, Vec<u8>>, zlyha: fn(&str) -> bool) -> (u16, Poziadavky) {
+    server_tcp_s(subory, |_| false, zlyha)
 }
 
 fn pocet(poz: &Poziadavky, f: impl Fn(&str) -> bool) -> usize {
@@ -317,6 +335,38 @@ fn h106_stop_ukonci_vlakno_zvuku() {
     assert!(po.is_empty(), "po Stop požiadavky: {po:?}");
 }
 
+/// Stop, keď vlákno „lyra-prud“ samo visí v sťahovaní obrazu (segment 2 – TCP prijme a nič nepošle): vlákno
+/// zvuku (na živom okraji obnovuje zoznam každých 0,5 s) sa zastaví hneď s ním – nečaká, kým „lyra-prud“ dovisí.
+#[test]
+#[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+fn h106_stop_zastavi_zvuk_aj_ked_obraz_visi() {
+    let (port, poz) = server_tcp(subory(4, true), |c| c.ends_with("/obraz/o2.ts"));
+    let a = format!("http://127.0.0.1:{port}/kanal/hlavny.m3u8");
+    let k = otvor_vo_vlakne(Arc::new(KlientHttp::novy(None)), a, VolbyHls::default());
+    let zoznamov = || pocet(&poz, |c| c.ends_with("/cs/zvuk.m3u8"));
+    let zaciatok = Instant::now();
+    // obraz visí v segmente 2; zvuk dočítal a obnovuje zoznam (otvorenie + aspoň 2 obnovy)
+    while zoznamov() < 3 || pocet(&poz, |c| c.ends_with("/obraz/o2.ts")) == 0 {
+        assert!(
+            zaciatok.elapsed() < Duration::from_secs(10),
+            "zvuk neobnovuje zoznam: {:?}",
+            poz.lock().unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(k);
+    let stop = Instant::now();
+    std::thread::sleep(Duration::from_millis(1500));
+    let po: Vec<String> = poz
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, t)| *t > stop + Duration::from_millis(50))
+        .map(|(c, _)| c.clone())
+        .collect();
+    assert!(po.is_empty(), "po Stop požiadavky (vlákno zvuku nezastavené): {po:?}");
+}
+
 /// Zmena jazyka zvuku, keď spojenie doterajšieho zvuku visí: nové vydanie sa otvorí vo vlastnom vlákne a vymení
 /// sa – obraz ide ďalej, nový zvuk príde, starý jazyk sa už nesťahuje.
 #[test]
@@ -365,6 +415,29 @@ fn h106_zmena_jazyka_pocas_visiaceho_spojenia() {
         .filter(|(c, t)| c.contains("/cs/") && *t > prepnute + Duration::from_millis(50))
         .count();
     assert_eq!(cs_po, 0);
+}
+
+/// H108 nález 1: jedna 503 na prvý segment živého zvuku pri otvorení – otvorenie zopakuje klient (0,05 s), stanica
+/// má zvuk (predtým jeden pokus a celá relácia len s obrazom). Ďalšie segmenty potom jeden pokus (obnova).
+#[test]
+#[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+fn h106_prvy_segment_zvuku_503_pri_otvoreni_sa_zopakuje() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static POKUSOV: AtomicUsize = AtomicUsize::new(0);
+    let (port, poz) = server_tcp_503(subory(4, true), |c| {
+        segment_jazyka(c, "cs") == Some(0) && POKUSOV.fetch_add(1, Ordering::Relaxed) == 0
+    });
+    let mut klient = KlientHttp::novy(None);
+    klient.prvy_odstup = Duration::from_millis(50);
+    let a = format!("http://127.0.0.1:{port}/kanal/hlavny.m3u8");
+    let (volby, riadky) = s_riadkami(VolbyHls::default());
+    let mut k = otvor_vo_vlakne(Arc::new(klient), a, volby);
+    let druhy: Vec<DruhStopy> = k.stopy().iter().map(|t| t.druh).collect();
+    assert_eq!(druhy, [DruhStopy::Video, DruhStopy::Zvuk], "{:?}", riadky.lock().unwrap());
+    assert_eq!(pocet(&poz, |c| segment_jazyka(c, "cs") == Some(0)), 2, "503 a opakovanie");
+    let mut p = Vec::new();
+    citaj(&mut k, 0, 99, Duration::from_secs(3), &mut p);
+    assert!(p.iter().filter(|x| x.stopa == 1).count() >= 3 * 47, "zvuk hrá");
 }
 
 /// Zvukový zoznam neodpovedá už pri otvorení: stanica sa otvorí len s obrazom po [`VolbyHls::cakanie_na_zvuk`]

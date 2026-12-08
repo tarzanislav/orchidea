@@ -186,7 +186,8 @@ pub const RIEDENIE_OBNOVY: Duration = Duration::from_secs(60);
 /// **H104 – riedenie riadkov `FILM_OBNOVA`** (chladná krabička, menej riadkov denníka): trvalý výpadok skúša každé
 /// 4 s donekonečna – do záznamu ide 1., 2., 5. a 10. pokus, potom najviac raz za [`RIEDENIE_OBNOVY`] (~64 riadkov
 /// za hodinu namiesto ~900). Nový výpadok (počítadlo pokusov od 1) začína odznova. Číslo pokusu v riadku ukazuje,
-/// koľko ich medzitým bolo. Pokusy samé (a počítadlo siete `FILM_SIET`) sa nemenia.
+/// koľko ich medzitým bolo. Pokusy samé (a počítadlo siete `FILM_SIET`) sa nemenia. **H108 nález 4:** pokus so
+/// skokom na živý okraj (`skok_na_okraj=ano`) sa zapíše vždy.
 #[derive(Debug, Default)]
 pub struct RiedenieObnovy {
     posledny: std::sync::Mutex<Option<Instant>>,
@@ -202,6 +203,8 @@ impl RiedenieObnovy {
     pub fn zapisat_v(&self, o: &Obnova, teraz: Instant) -> bool {
         let mut p = self.posledny.lock().unwrap_or_else(|e| e.into_inner());
         let zapisat = match o.pokus {
+            // H108 nález 4: skok na živý okraj vždy (zberač z neho počíta skoky)
+            _ if o.skok_na_okraj => true,
             1 | 2 | 5 | 10 => true,
             0..10 => false,
             _ => p.is_none_or(|t| teraz.saturating_duration_since(t) >= RIEDENIE_OBNOVY),
@@ -806,6 +809,8 @@ pub struct KontajnerHls {
     prepinanie: Option<Prepinanie>,
     /// H106: zoznam sa od poslednej otázky zmenil ([`KontajnerHls::zoznam_zmeneny`])
     zoznam_zmena: bool,
+    /// H108 nález 2: vydanie skončilo chybou – hrá zvuk vo variante (index jeho stopy vo variante)
+    zvuk_variantu: Option<usize>,
 }
 
 /// H75/H106: samostatné zvukové vydanie.
@@ -1000,19 +1005,22 @@ fn otvor_zvuk_od(
         Hls::Medialny(m) => m,
         Hls::Hlavny(_) => return Err(Chyba::PoskodeneData("HLS: zvukové vydanie je hlavný zoznam".into())),
     };
-    let mut volby = VolbyHls { posun_mimo: None, volba_zvuku: None, ..volby.clone() };
-    // H104: živý zvuk – každé stiahnutie jeden pokus, bez opakovania tela; chybu rieši obnova s odstupom (obraz
-    // v tom istom vlákne medzitým ide ďalej – nečaká 0,5 + 1 + 2 + 4 s na opakovania klienta)
-    let st: Arc<dyn Stahovac> = if volby.zivy_bez_konca && !m.koniec {
-        volby.opakovani = 0;
-        Arc::new(JedenPokus(st))
-    } else {
-        st
-    };
+    let volby = VolbyHls { posun_mimo: None, volba_zvuku: None, ..volby.clone() };
+    let zivy = volby.zivy_bez_konca && !m.koniec;
     let cislo = od(&m);
-    let mut z = KontajnerHls::novy_od(st, adresa, otazka, m, volby, cislo)?;
+    // H108 nález 1: otvorenie (prvý segment, kľúč AES, inicializácia, čakanie na prázdny zoznam) s opakovaním
+    // klienta – jedna 503 na prvý segment inak nechala stanicu celú reláciu bez zvuku. H106: živý zvuk sa otvára
+    // vo vlastnom vlákne, opakovanie obraz nezastaví.
+    let mut z = KontajnerHls::novy_od(st.clone(), adresa, otazka, m, volby, cislo)?;
     z.stopy = z.k.stopy().to_vec();
     z.zaciatok_ns = z.k.zaciatok_ns();
+    // H104: až po otvorení živý zvuk – každé ďalšie stiahnutie jeden pokus, bez opakovania tela; chybu rieši
+    // obnova s odstupom
+    if zivy {
+        z.volby.opakovani = 0;
+        z.p.op = Opakovanie::z(&z.volby);
+        z.st = Arc::new(JedenPokus(st));
+    }
     Ok(z)
 }
 
@@ -1149,6 +1157,7 @@ impl KontajnerHls {
             zvuk_sam: false,
             prepinanie: None,
             zoznam_zmena: true,
+            zvuk_variantu: None,
         })
     }
 
@@ -1429,17 +1438,18 @@ impl Kontajner for KontajnerHls {
         self.zvuk_zladit_s = None;
         self.spoj_cakajuci = [None, None];
         self.spoj_posledny = [None, None];
-        self.spoj_skonceny = [false, self.zvuk.is_none()];
+        // H108 nález 2: hrá zvuk vo variante (vydanie skončilo chybou) – vydanie sa už neposúva
+        let zvuk_variantu = self.zvuk_variantu.is_some();
+        self.spoj_skonceny = [false, self.zvuk.is_none() || zvuk_variantu];
         self.spoj_caka = false;
         self.zvuk_caka_od = None;
         self.zvuk_sam = false;
         self.prepinanie = None;
-        match self.zvuk.as_mut() {
+        let mut neposunute = false;
+        match self.zvuk.as_mut().filter(|_| !zvuk_variantu) {
             Some(Zvuk::Priamo(z)) => {
-                if z.posun(t, sposob).is_err() {
-                    // zvuk sa neposunul – obraz ide ďalej sám
-                    self.spoj_skonceny[1] = true;
-                }
+                // zvuk sa neposunul – obraz ide ďalej sám (alebo so zvukom vo variante)
+                neposunute = z.posun(t, sposob).is_err();
             }
             Some(Zvuk::Vlakno(v)) => {
                 // H106: nové vlákno zvuku od cieľa (staré sa zastaví – nič nečaká na jeho sieť)
@@ -1459,10 +1469,14 @@ impl Kontajner for KontajnerHls {
                         n.stopy = std::mem::take(&mut v.stopy);
                         *v = n;
                     }
-                    Err(_) => self.spoj_skonceny[1] = true,
+                    Err(_) => neposunute = true,
                 }
             }
             None => {}
+        }
+        if neposunute {
+            self.spoj_skonceny[1] = true;
+            self.zvuk_variantu_namiesto_vydania("sa neposunulo");
         }
         Ok(t)
     }
@@ -1662,8 +1676,8 @@ impl KontajnerHls {
                 Ok(None) => self.spoj_skonceny[1] = !caka,
                 Err(_) => {
                     // chyba zvuku (VOD, poškodené údaje) obraz nezastaví
-                    hlas_text(&self.volby, "HLS: zvukové vydanie skončilo chybou – len obraz");
                     self.spoj_skonceny[1] = true;
+                    self.zvuk_variantu_namiesto_vydania("skončilo chybou");
                 }
             }
             break;
@@ -1718,6 +1732,46 @@ impl KontajnerHls {
         }
         self.spoj_caka = true;
         Ok(None)
+    }
+
+    /// **H108 nález 2:** samostatné vydanie skončilo chybou alebo sa neposunulo – zvuk vo variante, ktorý sa pri ňom
+    /// vynechal (H104), sa vráti na stopu vydania, ak má rovnaký kodek a parametre (jadro má jeden dekodér); inak len
+    /// obraz. Do záznamu riadok `HLS: zvukové vydanie <co> – …`.
+    fn zvuk_variantu_namiesto_vydania(&mut self, co: &str) {
+        let ciel = self.zvuk_od;
+        let najdene = match (&self.mapa_variantu, self.stopy.get(ciel)) {
+            (Some(m), Some(vydanie)) => {
+                let variant = self.k.stopy();
+                (0..m.len().min(variant.len())).find(|&i| {
+                    m[i].is_none()
+                        && variant[i].druh == DruhStopy::Zvuk
+                        && volba_zvuku::zhodny_zvuk(&variant[i], vydanie)
+                })
+            }
+            _ => None,
+        };
+        let riadok = match (najdene, self.mapa_variantu.as_mut()) {
+            (Some(i), Some(m)) => {
+                m[i] = Some(ciel);
+                self.zvuk_variantu = Some(i);
+                format!("HLS: zvukové vydanie {co} – hrá zvuk vo variante")
+            }
+            (None, Some(_)) => {
+                format!("HLS: zvukové vydanie {co} – zvuk vo variante má iný kodek, len obraz")
+            }
+            _ => format!("HLS: zvukové vydanie {co} – len obraz"),
+        };
+        hlas_text(&self.volby, &riadok);
+    }
+
+    /// H108 nález 2: nové vydanie po zmene jazyka – zvuk vo variante znova von.
+    fn bez_zvuku_variantu(&mut self) {
+        if let Some(i) = self.zvuk_variantu.take()
+            && let Some(m) = self.mapa_variantu.as_mut()
+            && let Some(x) = m.get_mut(i)
+        {
+            *x = None;
+        }
     }
 
     /// H75: prvé pakety obrazu a zvuku – ak sa ich časy líšia o viac ako [`INA_OS_NS`], zvuk má inú časovú os
@@ -1799,6 +1853,7 @@ impl KontajnerHls {
         let cislo = novy.p.prvy;
         let zladit = seg.filter(|(c, _)| *c == cislo).map(|(_, z)| z).or(t);
         self.zvuk = Some(Zvuk::Priamo(Box::new(novy)));
+        self.bez_zvuku_variantu();
         self.zvuk_index = Some(i);
         self.spoj_cakajuci[1] = None;
         self.spoj_skonceny[1] = false;
@@ -1885,6 +1940,7 @@ impl KontajnerHls {
         let zladit = p.seg.filter(|(c, _)| *c == cislo).map(|(_, z)| z).or(t);
         // starý zvuk (aj visiaci) sa zahodí – jeho vlákno sa zastaví, nikto naň nečaká
         self.zvuk = Some(Zvuk::Vlakno(p.z));
+        self.bez_zvuku_variantu();
         self.zvuk_index = Some(p.i);
         self.spoj_cakajuci[1] = None;
         self.spoj_skonceny[1] = false;
