@@ -2279,6 +2279,9 @@ pub enum SpravaS3 {
     Zoznamy(orchidea_tv::s3::UdalostZoznamov),
     /// Filmy: žánre knižnice (prázdne = server ich nedal)
     Zanre(Vec<String>),
+    /// **H101 (nález kontroly 8):** žánre sa nepodarilo vypýtať (sieť, server, bez spojenia) – relácia si ich
+    /// nezapamätá a vypýta znova s odstupom ([`ODSTUP_ZANROV`])
+    ZanreChyba,
     /// Filmy: id náhodného titulu (`None` = nič nenájdené) – relácia otvorí detail ako OK na karte
     Nahodny(Option<String>),
     /// **H95:** uložené nastavenie knižníc (zoradenie a filtre Filmov a Seriálov – riadky `<záložka> <text C>`)
@@ -2609,6 +2612,9 @@ fn zoznamy_titulov(z: Vec<lyra_pozrete::Zoznam>) -> Vec<orchidea_tv::s3::ZoznamT
 }
 
 // --------------------------------------------------------------- Filmy: žánre, náhodný výber, nastavenie
+
+/// **H101 (nález kontroly 8):** žánre po chybe siete znova najskôr po tomto odstupe.
+const ODSTUP_ZANROV: Duration = Duration::from_secs(30);
 
 /// Náhodný výber podľa filtra: najviac toľko strán po 200 – nikdy celá knižnica na krabičku (A 7494294049).
 const NAHODNY_STRAN: usize = 5;
@@ -4297,16 +4303,17 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
             PrikazS3::Zoznamy => self.zoznamy(),
             PrikazS3::Zanre => {
-                let (zanre, riadok) = match self.klient().map(|k| k.zanre()) {
+                // H101 (nález 8): chyba ≠ „server žánre nemá“ – relácia ich po chybe nezapamätá
+                let (sprava, riadok) = match self.klient().map(|k| k.zanre()) {
                     Some(Ok(z)) => {
                         let n = z.len();
-                        (z, format!("S3: žánre {n}"))
+                        (SpravaS3::Zanre(z), format!("S3: žánre {n}"))
                     }
-                    Some(Err(e)) => (Vec::new(), format!("S3: žánre – chyba ({})", druh_chyby(&e))),
-                    None => (Vec::new(), "S3: žánre – bez spojenia".into()),
+                    Some(Err(e)) => (SpravaS3::ZanreChyba, format!("S3: žánre – chyba ({})", druh_chyby(&e))),
+                    None => (SpravaS3::ZanreChyba, "S3: žánre – bez spojenia".into()),
                 };
                 (self.posli)(SpravaS3::Zaznam(riadok));
-                (self.posli)(SpravaS3::Zanre(zanre));
+                (self.posli)(sprava);
             }
             PrikazS3::Nahodny(f) => {
                 let nahoda = nahodne_cislo();
@@ -5009,6 +5016,8 @@ pub struct RelaciaS3 {
     zanre: Option<Vec<String>>,
     /// H95: `PrikazS3::Zanre` už odišiel (odpoveď dostanú všetky knižnice relácie)
     zanre_vyziadane: bool,
+    /// **H101 (nález 8):** posledná chyba žánrov (sieť) – znova najskôr po [`ODSTUP_ZANROV`]
+    zanre_chyba: Option<Instant>,
     /// **H95:** uložené nastavenie knižníc z vlákna (riadky `<záložka> <text C>` – [`SpravaS3::NastavenieKniznice`])
     nastavenie_kniznic: String,
     /// **H95:** zmenené zoradenie či filter knižnice (záložka, text C) – uloží sa po zatvorení panela (alebo pri
@@ -5152,6 +5161,7 @@ impl RelaciaS3 {
                 novy_detail: false,
                 zanre: None,
                 zanre_vyziadane: false,
+                zanre_chyba: None,
                 nastavenie_kniznic: String::new(),
                 nastavenie_na_ulozenie: None,
                 ulozene_v_relacii: String::new(),
@@ -5911,18 +5921,22 @@ impl RelaciaS3 {
                 detail.potrebne_obrazky()
             }
             ObrazovkaS3::Kniznica(k) => {
-                // H95: žánre pre panel filtrov – zo servera raz za reláciu, ďalšie knižnice z pamäte relácie
-                if k.potrebne_zanre() {
-                    match &self.zanre {
-                        Some(z) => {
-                            let _ = k.udalost(orchidea_tv::s3::UdalostKniznice::Zanre(z.clone()));
-                        }
-                        None if !self.zanre_vyziadane => {
-                            self.zanre_vyziadane = true;
-                            v.prikazy.push(PrikazS3::Zanre);
-                        }
-                        None => {}
+                // H95: žánre pre panel filtrov – zo servera raz za reláciu, ďalšie knižnice z pamäte relácie;
+                // H101 (nález 8): po chybe siete znova pri ďalšom kroku v knižnici, najskôr po `ODSTUP_ZANROV`
+                // (bez časovača – len keď človek v knižnici niečo robí)
+                let potrebuje = k.potrebne_zanre();
+                match &self.zanre {
+                    Some(z) if potrebuje => {
+                        let _ = k.udalost(orchidea_tv::s3::UdalostKniznice::Zanre(z.clone()));
                     }
+                    None if !self.zanre_vyziadane
+                        && (potrebuje || self.zanre_chyba.is_some())
+                        && self.zanre_chyba.is_none_or(|t| t.elapsed() >= ODSTUP_ZANROV) =>
+                    {
+                        self.zanre_vyziadane = true;
+                        v.prikazy.push(PrikazS3::Zanre);
+                    }
+                    _ => {}
                 }
                 k.zabudni_ziadosti();
                 if let Some(f) = k.potrebna_strana() {
@@ -6561,6 +6575,22 @@ impl RelaciaS3 {
                     self.akcia(a, &mut v);
                 }
                 self.zanre = Some(z);
+                self.zanre_chyba = None;
+            }
+            // H101 (nález 8): žánre sa nepodarilo vypýtať – knižnice dostanú prázdne (panel nečaká), relácia si ich
+            // nezapamätá (predtým prázdne do konca relácie) a vypýta znova s odstupom
+            SpravaS3::ZanreChyba => {
+                for o in &mut self.spat {
+                    if let ObrazovkaS3::Kniznica(kn) = o {
+                        let _ = kn.udalost(orchidea_tv::s3::UdalostKniznice::Zanre(Vec::new()));
+                    }
+                }
+                if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka {
+                    let a = kn.udalost(orchidea_tv::s3::UdalostKniznice::Zanre(Vec::new()));
+                    self.akcia(a, &mut v);
+                }
+                self.zanre_vyziadane = false;
+                self.zanre_chyba = Some(Instant::now());
             }
             // Filmy: náhodný titul → detail ako OK na karte (H95: len keď je knižnica ešte na obrazovke); nič →
             // hlásenie v knižnici (C `UdalostKniznice::NahodnyNic`) – len pás hlavičky
@@ -11462,6 +11492,53 @@ mod skusky {
         drop(tx);
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(nacitaj_nastavenie_kniznice(&m).as_deref(), Some("serialy v1;t=year\nfilmy v1;t=title\n"));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H101 (nález kontroly 8):** chyba siete pri žánroch sa v relácii nezapamätá ako „žiadne žánre“ – po odstupe
+    /// ich knižnica vypýta znova (aj tá na obrazovke, pri ďalšom kroku), úspech ich dá všetkým knižniciam; vlákno
+    /// bez spojenia pošle `ZanreChyba`, nie prázdne žánre.
+    #[test]
+    fn h101_zanre_po_chybe_siete_znova() {
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        r.obrazovka = ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(
+            stupnica(),
+            orchidea_tv::s3::Zalozka::Filmy,
+        )));
+        let zanre = |r: &mut RelaciaS3| {
+            let mut v = VysledokS3::nic();
+            r.ziadosti(&mut v, false);
+            v.prikazy.iter().filter(|p| **p == PrikazS3::Zanre).count()
+        };
+        assert_eq!(zanre(&mut r), 1, "prvý raz");
+        assert_eq!(zanre(&mut r), 0, "odpoveď sa čaká");
+        r.sprava(SpravaS3::ZanreChyba);
+        assert_eq!(r.zanre, None, "chyba sa nezapamätá ako prázdne žánre");
+        assert_eq!(zanre(&mut r), 0, "hneď nie – odstup");
+        r.zanre_chyba = Instant::now().checked_sub(ODSTUP_ZANROV + Duration::from_secs(1));
+        assert!(r.zanre_chyba.is_some());
+        assert_eq!(zanre(&mut r), 1, "po odstupe znova (knižnica na obrazovke ich už raz dostala prázdne)");
+        assert_eq!(zanre(&mut r), 0);
+        r.sprava(SpravaS3::Zanre(vec!["Akcia".into()]));
+        assert_eq!(r.zanre.as_deref(), Some(&["Akcia".to_string()][..]));
+        assert_eq!((r.zanre_chyba, zanre(&mut r)), (None, 0), "žánre v pamäti relácie – už nie");
+        // vlákno bez spojenia (karta bez adresy servera): `ZanreChyba`, nie prázdne žánre
+        let d = docasny("h101-zanre");
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            Priecinok(d.clone()),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            Box::new(|_, _, _| panic!("bez servera")),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        tx.send(PrikazS3::Zanre).unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: žánre – bez spojenia"));
+        assert!(matches!(dalsia(), SpravaS3::ZanreChyba));
+        drop(tx);
         let _ = fs::remove_dir_all(d);
     }
 
