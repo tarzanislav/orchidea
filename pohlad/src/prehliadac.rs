@@ -28,7 +28,7 @@ use orchidea_lupen::{Akcia, Obdlznik, Plocha, Pozadie, Prvok, StavPlochy, Tlacid
 use orchidea_pismo::{Farba, Pismo, Platno};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{R_MALE, TEXT as TEXT_REZ};
+use orchidea_vzhlad::miery::{POLE, R_MALE, STITOK, TEXT as TEXT_REZ};
 use orchidea_vzhlad::prvky::Druh;
 use orchidea_vzhlad::tema::Tema;
 use std::collections::{HashMap, VecDeque};
@@ -613,7 +613,8 @@ pub struct Prehliadac {
     chyba_xmp: Option<String>,
     /// Píše sa nové kľúčové slovo.
     kluc_vstup: Option<String>,
-    pod_mysou_meta: Option<PrvokMeta>,
+    /// V3: stav Lupeňa v riadku hodnotenia (pod myšou, zameranie poľa slova)
+    stav_meta: StavPlochy<PrvokMeta>,
     /// Katalóg v pamäti sa zmenil (uloží sa pri zatvorení katalógu alebo okna).
     katalog_zmeneny: bool,
     ziadost_okna: Option<ZiadostOkna>,
@@ -876,7 +877,7 @@ impl Prehliadac {
             meta: HashMap::new(),
             chyba_xmp: None,
             kluc_vstup: None,
-            pod_mysou_meta: None,
+            stav_meta: StavPlochy::default(),
             katalog_zmeneny: false,
             pod_mysou_uprav: None,
             stav_panela: StavPlochy::default(),
@@ -1431,23 +1432,8 @@ impl Prehliadac {
                 self.zmena = true;
                 Some(true)
             }
-            Vstup::Mys { x, y } if self.v_meta(*y) => {
-                let nove = panel::na_bode_meta(&self.rozlozenie_meta(), *x);
-                let panel_zmena = self.pod_mysou.take().is_some();
-                if nove == self.pod_mysou_meta && !panel_zmena {
-                    return Some(false);
-                }
-                self.pod_mysou_meta = nove;
-                self.zmena = true;
-                Some(true)
-            }
-            Vstup::Klik { x, y } if self.v_meta(*y) && !self.napoveda => {
-                self.klik_v_paneli = true;
-                match panel::na_bode_meta(&self.rozlozenie_meta(), *x) {
-                    Some(m) => Some(self.akcia_meta(m)),
-                    None => Some(false),
-                }
-            }
+            Vstup::Mys { x, y } if self.v_meta(*y) => self.vstup_meta_lupena(*x, *y, false),
+            Vstup::Klik { x, y } if self.v_meta(*y) && !self.napoveda => self.vstup_meta_lupena(*x, *y, true),
             Vstup::Klik { .. } if self.kluc_vstup.is_some() => {
                 // kliknutie mimo poľa zruší písanie a ide ďalej
                 self.kluc_vstup = None;
@@ -1477,6 +1463,116 @@ impl Prehliadac {
             }
             PrvokMeta::Kluc(_) | PrvokMeta::Vstup => false,
         }
+    }
+
+    /// V3: riadok hodnotenia na Lupeni – hviezdičky (aj odmietnutie), slová s ×, „+ pridať“, pole slova a „+N“
+    /// na miestach z `panel::rozloz_meta`; pozadie a popisy kreslí `panel::kresli_meta`. Hranice siahajú nad
+    /// riadok, aby bublina bola nad prvkom.
+    fn plocha_meta(&self) -> Option<Plocha<PrvokMeta>> {
+        if !self.riadok_meta() {
+            return None;
+        }
+        let u = self.rozlozenie_meta();
+        let y0 = self.y_meta() as f32;
+        let sirka = if self.katalog { self.sirka } else { self.plocha().0 } as f32;
+        let hranice =
+            Obdlznik::novy(0.0, (y0 - 44.0).max(0.0), sirka, y0.min(44.0) + panel::VYSKA_META as f32);
+        let mut p = Plocha::nova(hranice, Pozadie::Ziadne, self.mierka_ui);
+        p.nastav_klik_pri_stlaceni(true);
+        let hodnotenie = self.hodnotenie_a_kluce().and_then(|m| m.0);
+        let tip = |m| Some(panel::tip_meta(m, hodnotenie));
+        let (y, h) = (y0 + (panel::VYSKA_META as f32 - STITOK) / 2.0, STITOK);
+        for m in &u {
+            let (prvok, r) = match m.prvok {
+                PrvokMeta::Hviezda(n) => (
+                    Prvok::Hviezda { n, hodnota: hodnotenie.unwrap_or(0), tip: tip(m.prvok) },
+                    Obdlznik::novy(m.x, y, m.sirka, h),
+                ),
+                PrvokMeta::Kluc(usize::MAX) => {
+                    (Prvok::Popis(m.text.clone()), Obdlznik::novy(m.x, y, m.sirka, h))
+                }
+                // slovo s × je jeden štítok (označený ako odobratie)
+                PrvokMeta::Kluc(i) => (
+                    Prvok::Slovo {
+                        text: m.text.clone(),
+                        tip: tip(m.prvok),
+                        tip_odobrat: tip(PrvokMeta::Odober(i)),
+                    },
+                    Obdlznik::novy(m.x, y, m.sirka + 24.0, h),
+                ),
+                PrvokMeta::Odober(_) => continue,
+                PrvokMeta::Pridaj => (
+                    Prvok::Pridat { text: m.text.clone(), tip: tip(m.prvok) },
+                    Obdlznik::novy(m.x, y, m.sirka, h),
+                ),
+                PrvokMeta::Vstup => (
+                    Prvok::Pole {
+                        meno: String::new(),
+                        text: self.kluc_vstup.clone().unwrap_or_default(),
+                        jednotka: String::new(),
+                        len_cisla: false,
+                        najviac_znakov: 100,
+                    },
+                    Obdlznik::novy(m.x, y0 + (panel::VYSKA_META as f32 - POLE) / 2.0, m.sirka, POLE),
+                ),
+            };
+            let id = match m.prvok {
+                PrvokMeta::Kluc(i) if i != usize::MAX => PrvokMeta::Odober(i),
+                q => q,
+            };
+            p.pridaj_na(&self.pismo, id, prvok, r);
+            if let PrvokMeta::Hviezda(_) = id {
+                p.nastav_skupinu(id, 1);
+            }
+        }
+        p.obnov_stav(self.stav_meta.clone());
+        p.zamer(self.kluc_vstup.as_ref().map(|_| PrvokMeta::Vstup));
+        Some(p)
+    }
+
+    /// Myš v riadku hodnotenia: pohyb alebo kliknutie (koná pri stlačení, pustenie sa pošle hneď – ako lišta).
+    fn vstup_meta_lupena(&mut self, x: f32, y: f32, klik: bool) -> Option<bool> {
+        let mut p = self.plocha_meta()?;
+        let pred = p.stav();
+        let mut akcie = Vec::new();
+        let mut stlacene_na = None;
+        if klik {
+            stlacene_na = p.prvok_na(x, y);
+            akcie = p.spracuj(orchidea_lupen::Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Lave }).akcie;
+            p.spracuj(orchidea_lupen::Vstup::Pusti { x, y, tlacidlo: TlacidloMysi::Lave });
+        } else {
+            p.spracuj(orchidea_lupen::Vstup::Pohyb { x, y });
+        }
+        self.stav_meta = p.stav();
+        let mut zmena = self.stav_meta != pred;
+        if klik {
+            self.klik_v_paneli = true;
+            // kliknutie mimo poľa slova (a mimo „+ pridať“) písanie slova zruší
+            if !matches!(stlacene_na, Some(PrvokMeta::Vstup | PrvokMeta::Pridaj)) {
+                zmena |= self.kluc_vstup.take().is_some();
+            }
+        }
+        for a in akcie {
+            zmena |= match a {
+                Akcia::Hodnota { id: PrvokMeta::Hviezda(_), hodnota, .. } => {
+                    self.polozky.get(self.aktualny).is_some()
+                        && self.zmen(ZmenaFotky::Hodnotenie((hodnota as i8).clamp(-1, 5)))
+                }
+                Akcia::Klik(m @ (PrvokMeta::Odober(_) | PrvokMeta::Pridaj)) => self.akcia_meta(m),
+                Akcia::ZacatePisanie(PrvokMeta::Vstup) => {
+                    // písanie slova vedie prehliadač
+                    self.stav_meta.uprava = None;
+                    false
+                }
+                _ => false,
+            };
+        }
+        // lišta stratí zvýraznenie
+        zmena |= self.pod_mysou.take().is_some();
+        if zmena {
+            self.zmena = true;
+        }
+        Some(zmena)
     }
 
     /// Vstupy pravého panela úprav (`None` – vstup patrí inam; `prekreslit` – zmenilo sa zvýraznenie).
@@ -1852,7 +1948,8 @@ impl Prehliadac {
         let mut p = self.plocha_panela(&r)?;
         let pred = p.stav();
         let vstup = match *v {
-            Vstup::Mys { x, y } if pred.tahanie => {
+            // pohyb bez tlačidla po stlačení = pustenie (okno ho posiela ako pohyb – `Vstup::Pusti` sa mení na `Mys`)
+            Vstup::Mys { x, y } if pred.tahanie || pred.stlaceny.is_some() => {
                 orchidea_lupen::Vstup::Pusti { x, y, tlacidlo: TlacidloMysi::Lave }
             }
             Vstup::Mys { x, y } if !self.napoveda => orchidea_lupen::Vstup::Pohyb { x, y },
@@ -2868,7 +2965,7 @@ impl Prehliadac {
         let mut prekreslit = false;
         if let Vstup::Mys { y, .. } = &v
             && !self.v_meta(*y)
-            && self.pod_mysou_meta.take().is_some()
+            && self.stav_meta.pod_mysou.take().is_some()
         {
             self.zmena = true;
             prekreslit = true;
@@ -2892,7 +2989,7 @@ impl Prehliadac {
             self.kluc_vstup = None;
             self.rozmer_vstup = None;
             self.chyba_xmp = None;
-            self.pod_mysou_meta = None;
+            self.stav_meta = StavPlochy::default();
         }
         r || prekreslit
     }
@@ -3402,6 +3499,7 @@ impl Prehliadac {
             self.kresli_porovnanie(&mut k);
             self.kresli_pas(&mut k);
             self.kresli_priblizenie(&mut k);
+            self.kresli_meta_lupena(&mut k);
         }
         self.kresli_panel_uprav(&mut k);
         self.kresli_listu(&mut k);
@@ -3663,7 +3761,7 @@ impl Prehliadac {
     /// riadok s údajmi o vybranej fotke – v téme vzhľadu V1.
     fn kresli_katalog(&self, k: &mut Kreslic) {
         use orchidea_vzhlad::kreslic::zakladna_v_strede;
-        use orchidea_vzhlad::miery::{POLE, POPIS as POPIS_REZ, TEXT_SILNY};
+        use orchidea_vzhlad::miery::{POPIS as POPIS_REZ, TEXT_SILNY};
         let t = self.tema();
         let hore = self.hore() as f32;
         let sirka = self.sirka as f32;
@@ -3775,6 +3873,7 @@ impl Prehliadac {
         }
         if self.riadok_meta() && n > 0 {
             self.kresli_meta(&mut k.p, self.y_meta());
+            self.kresli_meta_lupena(k);
         }
         // riadok s údajmi o vybranej fotke
         if self.udaje_viditelne() {
@@ -3830,27 +3929,13 @@ impl Prehliadac {
     fn kresli_meta(&self, p: &mut Platno, y: usize) {
         let p = &mut panel::PlatnoVMierke { p, m: self.mierka_ui };
         let u = self.rozlozenie_meta();
-        let hodnotenie = self.hodnotenie_a_kluce().and_then(|m| m.0);
-        panel::kresli_meta(
-            p,
-            &self.pismo,
-            self.tema(),
-            y as i32,
-            &u,
-            hodnotenie,
-            self.pod_mysou_meta,
-            self.chyba_xmp.as_deref(),
-        );
-        if let Some(m) = self.pod_mysou_meta {
-            panel::kresli_tip_meta(
-                p,
-                &self.pismo,
-                self.tema(),
-                &u,
-                m,
-                y as i32,
-                &panel::tip_meta(m, hodnotenie),
-            );
+        panel::kresli_meta(p, &self.pismo, self.tema(), y as i32, &u, self.chyba_xmp.as_deref());
+    }
+
+    /// Prvky riadku hodnotenia (Lupeň) a ich bublina – kreslia sa po obraze a ovládaní priblíženia.
+    fn kresli_meta_lupena(&self, k: &mut Kreslic) {
+        if let Some(p) = self.plocha_meta() {
+            p.kresli(k, self.tema());
         }
     }
 
@@ -4072,7 +4157,7 @@ impl Prehliadac {
         // nad tlačidlom lišty: iné zvýraznenia zhasnú
         zmena |= self.pod_mysou.take().is_some()
             | self.pod_mysou_uprav.take().is_some()
-            | self.pod_mysou_meta.take().is_some();
+            | self.stav_meta.pod_mysou.take().is_some();
         for a in o.akcie {
             if let Akcia::Klik(id) = a
                 && let Some(pv) = self.rozlozenie().iter().find_map(|m| match m.prvok {
@@ -4537,6 +4622,49 @@ mod skusky_mierky {
             assert!(p.zobrazene_kluce().is_empty(), "mierka {m}: × odobralo slovo");
             klik(&mut p, PrvokPanela::Hviezda(-1));
             assert_eq!(hodnotenie(&p), 0, "mierka {m}");
+        }
+    }
+
+    /// V3 krok 2: riadok hodnotenia pod fotkou (úzke okno bez pravého panela) na Lupeni – rovnaké prvky ako panel.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn riadok_hodnotenia_na_lupeni() {
+        let koren = fotky("riadok_lupen");
+        for m in [1.0, 2.0] {
+            let mut p = prehliadac(&koren, ((700.0 * m) as usize, (500.0 * m) as usize), m);
+            assert!(p.riadok_meta(), "mierka {m}: riadok pod fotkou");
+            let klik = |p: &mut Prehliadac, pr: PrvokMeta| {
+                let (x, y) = p.prvok_meta(pr).unwrap();
+                p.vstup(Vstup::Mys { x, y });
+                p.vstup(Vstup::Klik { x, y });
+                p.vstup(Vstup::Pusti { x, y });
+                cakaj(p);
+            };
+            let hodnotenie = |p: &Prehliadac| p.hodnotenie_a_kluce().and_then(|m| m.0).unwrap_or(0);
+            klik(&mut p, PrvokMeta::Hviezda(4));
+            assert_eq!(hodnotenie(&p), 4, "mierka {m}");
+            klik(&mut p, PrvokMeta::Hviezda(4));
+            assert_eq!(hodnotenie(&p), 0, "mierka {m}: zrušené");
+            let (x, y) = p.prvok_meta(PrvokMeta::Hviezda(2)).unwrap();
+            p.vstup(Vstup::Mys { x, y });
+            assert_eq!(p.stav_meta.pod_mysou, Some(PrvokMeta::Hviezda(2)), "mierka {m}: náhľad");
+            klik(&mut p, PrvokMeta::Pridaj);
+            assert_eq!(p.kluc_vstup.as_deref(), Some(""), "mierka {m}");
+            klik(&mut p, PrvokMeta::Vstup);
+            assert_eq!(p.kluc_vstup.as_deref(), Some(""), "mierka {m}: kliknutie do poľa písanie nezruší");
+            for c in "strom\r".chars() {
+                p.vstup(Vstup::Znak(c));
+            }
+            cakaj(&mut p);
+            assert_eq!(p.zobrazene_kluce(), vec!["strom".to_string()], "mierka {m}");
+            let (x, y) = p.prvok_meta(PrvokMeta::Odober(0)).unwrap();
+            p.vstup(Vstup::Mys { x, y });
+            assert!(p.stav_meta.na_odobrati, "mierka {m}: myš nad ×");
+            let _ = snimka(&mut p);
+            klik(&mut p, PrvokMeta::Kluc(0));
+            assert_eq!(p.zobrazene_kluce().len(), 1, "mierka {m}: slovo ostáva");
+            klik(&mut p, PrvokMeta::Odober(0));
+            assert!(p.zobrazene_kluce().is_empty(), "mierka {m}: × odobralo slovo");
         }
     }
 

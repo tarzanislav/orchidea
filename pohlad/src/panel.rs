@@ -18,7 +18,6 @@ use orchidea_vzhlad::znak::{self, Znak};
 pub const VYSKA: usize = LISTA as usize;
 /// Starý typ písma riadku hodnotenia a nápovedy (prejdú na `vzhlad` vo fáze F1b).
 const VELKOST: f32 = 12.0;
-const OKRAJ: f32 = 5.0;
 /// Horný okraj tlačidiel lišty.
 pub const Y_TLACIDLA: f32 = (LISTA - TL) / 2.0;
 /// Výška tlačidla lišty.
@@ -631,9 +630,13 @@ mod skusky {
 
 // ---------------------------------------------------------------- riadok hodnotenia a kľúčových slov
 
-/// Výška riadku s hodnotením a kľúčovými slovami.
-pub const VYSKA_META: usize = 30;
-const HVIEZDA: f32 = 20.0;
+/// Výška riadku s hodnotením a kľúčovými slovami (V3: prvky Lupeňa – štítok 28 a pole 32 bodov aj s rámikom
+/// zamerania).
+pub const VYSKA_META: usize = 40;
+/// Hviezdička (štvorec prvku Lupeňa s ikonou 20 bodov).
+const HVIEZDA: f32 = 28.0;
+/// Časť štítka s × (odobratie slova) – ako v Lupeni.
+const ODOBRAT: f32 = 24.0;
 
 /// Prvok riadku hodnotenia.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -659,7 +662,13 @@ pub struct UmiestnenieMeta {
     pub text: String,
 }
 
-/// Rozloží riadok: „Hodnotenie ☆☆☆☆☆   Kľúčové slová: [slovo ×] … [+ Pridať]“ (čo sa nezmestí, vypadne).
+/// Šírka textu prvku Lupeňa (rez `TEXT` dizajnového systému – tak ho Lupeň kreslí).
+fn sirka_textu(pismo: &Pismo, t: &str) -> f32 {
+    pismo.sirka(t, TEXT_REZ.velkost, TEXT_REZ.hrubka)
+}
+
+/// Rozloží riadok: „Hodnotenie ☆☆☆☆☆ ⊘   Kľúčové slová [slovo ×] … [+ pridať]“ (čo sa nezmestí, vypadne). Slovo
+/// a jeho × sú jeden štítok Lupeňa: `Kluc(i)` je časť so slovom, `Odober(i)` časť s × (24 bodov vpravo).
 pub fn rozloz_meta(
     pismo: &Pismo,
     sirka: usize,
@@ -678,44 +687,38 @@ pub fn rozloz_meta(
     v.push(UmiestnenieMeta { prvok: PrvokMeta::Hviezda(-1), x, sirka: HVIEZDA, text: String::new() });
     x += HVIEZDA;
     x += 18.0 + pismo.sirka("Kľúčové slová", VELKOST, 1.0) + 8.0;
-    // pole na písanie alebo „+ Pridať“ má prednosť pred ďalšími slovami
+    // pole na písanie alebo „+ pridať“ má prednosť pred ďalšími slovami
     let koncove = match vstup {
-        Some(t) => {
-            let t = format!("{t}_");
-            (PrvokMeta::Vstup, (pismo.sirka(&t, VELKOST, 1.0) + 16.0).max(160.0), t)
-        }
-        None => {
-            (PrvokMeta::Pridaj, pismo.sirka("+ Pridať", VELKOST, 1.0) + 2.0 * OKRAJ, "+ Pridať".to_string())
-        }
+        Some(t) => (PrvokMeta::Vstup, (sirka_textu(pismo, t) + 40.0).max(160.0), t.to_string()),
+        None => (PrvokMeta::Pridaj, sirka_textu(pismo, "+ pridať") + 24.0, "+ pridať".to_string()),
     };
     let mut vynechane = 0;
     for (i, k) in kluce.iter().enumerate() {
-        let w = pismo.sirka(k, VELKOST, 1.0) + 2.0 * OKRAJ;
-        if x + w + 16.0 + 4.0 + koncove.1 > max {
+        // slovo, 12 bodov okraj, × v časti 24 bodov a 6 bodov vzduchu – ako štítok s odobratím v Lupeni
+        let w = sirka_textu(pismo, k) + 18.0 + ODOBRAT;
+        if x + w + 8.0 + koncove.1 > max {
             vynechane = kluce.len() - i;
             break;
         }
-        v.push(UmiestnenieMeta { prvok: PrvokMeta::Kluc(i), x, sirka: w, text: k.clone() });
-        v.push(UmiestnenieMeta { prvok: PrvokMeta::Odober(i), x: x + w, sirka: 16.0, text: "×".into() });
-        x += w + 16.0 + 4.0;
+        v.push(UmiestnenieMeta { prvok: PrvokMeta::Kluc(i), x, sirka: w - ODOBRAT, text: k.clone() });
+        v.push(UmiestnenieMeta {
+            prvok: PrvokMeta::Odober(i),
+            x: x + w - ODOBRAT,
+            sirka: ODOBRAT,
+            text: "×".into(),
+        });
+        x += w + 8.0;
     }
     if vynechane > 0 {
         let t = format!("+{vynechane}");
-        let w = pismo.sirka(&t, VELKOST, 1.0) + 8.0;
+        let w = sirka_textu(pismo, &t) + 8.0;
         v.push(UmiestnenieMeta { prvok: PrvokMeta::Kluc(usize::MAX), x, sirka: w, text: t });
-        x += w + 4.0;
+        x += w + 8.0;
     }
     if x + koncove.1 <= max {
         v.push(UmiestnenieMeta { prvok: koncove.0, x, sirka: koncove.1, text: koncove.2 });
     }
     v
-}
-
-/// Prvok riadku hodnotenia na bode (x; y vo vnútri riadku).
-pub fn na_bode_meta(u: &[UmiestnenieMeta], x: f32) -> Option<PrvokMeta> {
-    u.iter()
-        .find(|u| x >= u.x && x < u.x + u.sirka && !matches!(u.prvok, PrvokMeta::Kluc(usize::MAX)))
-        .map(|u| u.prvok)
 }
 
 /// Bublina k prvku riadku hodnotenia.
@@ -813,124 +816,27 @@ pub fn hviezda(p: &mut Platno, cx: f32, cy: f32, r: f32, farba: Farba) {
     }
 }
 
-/// Znak odmietnutej fotky – kruh a priečka zľava hore doprava dole (hrúbka `h` pixelov – 1,6 bodu, okraje
-/// vyhladené).
-pub fn odmietnut(p: &mut Platno, cx: f32, cy: f32, r: f32, h: f32, farba: Farba) {
-    let (x0, x1) =
-        ((cx - r - 1.0).floor().max(0.0) as i32, (cx + r + 1.0).ceil().min(p.sirka as f32 - 1.0) as i32);
-    let (y0, y1) =
-        ((cy - r - 1.0).floor().max(0.0) as i32, (cy + r + 1.0).ceil().min(p.vyska as f32 - 1.0) as i32);
-    let k = std::f32::consts::FRAC_1_SQRT_2;
-    for y in y0..=y1 {
-        for x in x0..=x1 {
-            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-            let d = (dx * dx + dy * dy).sqrt();
-            // vzdialenosť od kružnice a od priečky (len vo vnútri kruhu)
-            let kruh = (d - (r - h / 2.0)).abs();
-            let priecka = if d <= r { ((dx - dy) * k).abs() } else { f32::MAX };
-            let pokrytie = (h / 2.0 + 0.5 - kruh.min(priecka)).clamp(0.0, 1.0);
-            if pokrytie > 0.0 {
-                let i = y as usize * p.sirka + x as usize;
-                p.body[i] = orchidea_pismo::zmiesaj(p.body[i], farba, (pokrytie * 255.0) as u8);
-            }
-        }
-    }
-}
-
-/// Nakreslí riadok hodnotenia na výšku `y0`.
-#[allow(clippy::too_many_arguments)]
+/// Nakreslí riadok hodnotenia na výšku `y0`: pozadie, popisy „Hodnotenie“ a „Kľúčové slová“ a správu o chybe
+/// zápisu. Hviezdičky, slová, „+ pridať“ a pole kreslí Lupeň (`Prehliadac::plocha_meta`), aj ich bubliny.
 pub fn kresli_meta(
     p: &mut PlatnoVMierke,
     pismo: &Pismo,
     t: &Tema,
     y0: i32,
     u: &[UmiestnenieMeta],
-    hodnotenie: Option<i8>,
-    pod_mysou: Option<PrvokMeta>,
     sprava: Option<&str>,
 ) {
-    let (pozadie, popis, text, chyba) = (t.plocha, t.text_druhy, t.text, t.chyba);
-    let (zlata, zlata_svetla) = (t.hviezda, orchidea_pismo::zmiesaj(t.hviezda, 0xFFFFFF, 70));
-    p.vypln_riadok(y0, VYSKA_META as i32, pozadie);
+    p.vypln_riadok(y0, VYSKA_META as i32, t.plocha);
     let z = y0 as f32 + VYSKA_META as f32 / 2.0 + VELKOST * 0.36;
-    p.text(pismo, "Hodnotenie", 10.0, z, VELKOST, 1.0, popis);
-    let mut koniec = 0.0f32;
-    let nahlad = match pod_mysou {
-        Some(PrvokMeta::Hviezda(n)) => Some(n),
-        _ => None,
-    };
-    for m in u {
-        koniec = koniec.max(m.x + m.sirka);
-        match m.prvok {
-            PrvokMeta::Hviezda(-1) => {
-                let (cx, cy) = (m.x + HVIEZDA / 2.0, y0 as f32 + VYSKA_META as f32 / 2.0);
-                let zapnute = nahlad.map_or(hodnotenie == Some(-1), |h| h == -1);
-                let f = match (zapnute, nahlad.is_some()) {
-                    (true, false) => chyba,
-                    (true, true) => orchidea_pismo::zmiesaj(chyba, 0xFFFFFF, 70),
-                    _ => t.okraj_silny,
-                };
-                let k = p.m;
-                odmietnut(p.p, cx * k, cy * k, 7.5 * k, 1.6 * k, f);
-                let x = m.x + HVIEZDA + 18.0;
-                p.text(pismo, "Kľúčové slová", x, z, VELKOST, 1.0, popis);
-            }
-            PrvokMeta::Hviezda(n) => {
-                let (cx, cy) = (m.x + HVIEZDA / 2.0, y0 as f32 + VYSKA_META as f32 / 2.0);
-                let plna = nahlad.map_or(hodnotenie.unwrap_or(0) >= n, |h| h >= n);
-                let (k, (cx, cy)) = (p.m, (cx * p.m, cy * p.m));
-                if plna {
-                    hviezda(p.p, cx, cy, 8.0 * k, if nahlad.is_some() { zlata_svetla } else { zlata });
-                } else {
-                    hviezda(p.p, cx, cy, 8.0 * k, t.okraj_silny);
-                    hviezda(p.p, cx, cy, 6.2 * k, pozadie);
-                }
-            }
-            PrvokMeta::Kluc(usize::MAX) => {
-                p.text(pismo, &m.text, m.x + 4.0, z, VELKOST, 1.0, popis);
-            }
-            PrvokMeta::Kluc(_) => {
-                p.vypln(m.x as i32, y0 + 5, m.sirka as i32 + 16, VYSKA_META as i32 - 10, t.prvok);
-                p.text(pismo, &m.text, m.x + OKRAJ, z, VELKOST, 1.0, text);
-            }
-            PrvokMeta::Odober(_) => {
-                let f = if pod_mysou == Some(m.prvok) { chyba } else { popis };
-                p.text(pismo, "×", m.x + 3.0, z, VELKOST, 1.0, f);
-            }
-            PrvokMeta::Pridaj => {
-                let f = if pod_mysou == Some(m.prvok) { t.prvok_pod_mysou } else { t.prvok };
-                p.vypln(m.x as i32, y0 + 5, m.sirka as i32, VYSKA_META as i32 - 10, f);
-                p.text(pismo, &m.text, m.x + OKRAJ, z, VELKOST, 1.0, text);
-            }
-            PrvokMeta::Vstup => {
-                p.vypln(m.x as i32, y0 + 4, m.sirka as i32, VYSKA_META as i32 - 8, t.okolie);
-                p.vypln(m.x as i32, y0 + VYSKA_META as i32 - 5, m.sirka as i32, 1, zlata);
-                p.text(pismo, &m.text, m.x + 6.0, z, VELKOST, 1.0, text);
-            }
-        }
+    p.text(pismo, "Hodnotenie", 10.0, z, VELKOST, 1.0, t.text_druhy);
+    let koniec = u.iter().map(|m| m.x + m.sirka).fold(0.0f32, f32::max);
+    if let Some(m) = u.iter().find(|m| m.prvok == PrvokMeta::Hviezda(-1)) {
+        p.text(pismo, "Kľúčové slová", m.x + HVIEZDA + 18.0, z, VELKOST, 1.0, t.text_druhy);
     }
-    if let Some(t) = sprava {
-        let w = pismo.sirka(t, VELKOST, 1.0);
+    if let Some(s) = sprava {
+        let w = pismo.sirka(s, VELKOST, 1.0);
         let x = (p.sirka() - w - 10.0).max(koniec + 12.0);
-        let t = pismo.skrat(t, p.sirka() - x - 6.0, VELKOST, 1.0);
-        p.text(pismo, &t, x, z, VELKOST, 1.0, chyba);
+        let s = pismo.skrat(s, p.sirka() - x - 6.0, VELKOST, 1.0);
+        p.text(pismo, &s, x, z, VELKOST, 1.0, t.chyba);
     }
-}
-
-/// Bublina nad riadkom hodnotenia.
-pub fn kresli_tip_meta(
-    p: &mut PlatnoVMierke,
-    pismo: &Pismo,
-    t: &Tema,
-    u: &[UmiestnenieMeta],
-    prvok: PrvokMeta,
-    y0: i32,
-    text: &str,
-) {
-    let Some(m) = u.iter().find(|m| m.prvok == prvok) else { return };
-    let w = pismo.sirka(text, VELKOST, 1.0) + 16.0;
-    let x = m.x.min(p.sirka() - w - 4.0).max(4.0);
-    let y = y0 - 28;
-    p.vypln(x as i32, y, w as i32, 24, t.plocha_vyssia);
-    p.text(pismo, text, x + 8.0, y as f32 + 16.5, VELKOST, 1.0, t.text);
 }
