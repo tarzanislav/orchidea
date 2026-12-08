@@ -94,6 +94,8 @@ pub struct LaveMenu<T> {
     v_menu: bool,
     /// šírka podložky s ikonami s názvami (najdlhší text zo všetkých jazykov)
     sirka_mien: f32,
+    /// Najdlhší názov položky (všetky jazyky) bez stropu šírky – bublina s menom pri ikonách ho kreslí celý.
+    najdlhsi_nazov: f32,
     /// obsahu by ostalo málo miesta (veľké písmo, malý TV): menu s názvami len pri zameraní – nad obsahom
     uzke: bool,
     /// náhľad po poslednom pohybe už bol (ďalší až po ďalšom pohybe)
@@ -112,9 +114,11 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             rozbalene,
             v_menu: false,
             sirka_mien: 0.0,
+            najdlhsi_nazov: 0.0,
             uzke: false,
             nahlad_bol: true,
         };
+        m.najdlhsi_nazov = m.zmeraj_najdlhsi_nazov();
         m.sirka_mien = m.zmeraj_sirku_mien();
         m
     }
@@ -132,11 +136,10 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         ["menu.rozbalit", "menu.zbalit"]
     }
 
-    fn zmeraj_sirku_mien(&self) -> f32 {
+    fn zmeraj_najdlhsi_nazov(&self) -> f32 {
         let st = &self.stupnica;
-        let r = |b: f32| st.rozmer(b);
         let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
-        let najdlhsi = Jazyk::VSETKY
+        Jazyk::VSETKY
             .iter()
             .flat_map(|&j| {
                 self.polozky
@@ -145,7 +148,12 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
                     .chain(Self::texty_prepinaca().map(move |kl| texty::text(j, kl)))
             })
             .map(|t| k.sirka(t, st.text))
-            .fold(0.0, f32::max);
+            .fold(0.0, f32::max)
+    }
+
+    fn zmeraj_sirku_mien(&self) -> f32 {
+        let r = |b: f32| self.stupnica.rozmer(b);
+        let najdlhsi = self.najdlhsi_nazov;
         let h = self.vyska_polozky();
         // užšie (vlastník 7. 12. 21:15 – Živá TV): menšie okraje okolo ikony a textu
         (r(12.0) + h * 0.5 + r(12.0) + najdlhsi + r(14.0)).min(1920.0 * 0.3)
@@ -272,8 +280,11 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             // s názvami bublina nie je – stačí menu s tieňom podložiek (žiadosť A 7. 12., H53)
             return Obdlznik::novy(0.0, 0.0, self.sirka() + 40.0, H);
         }
-        // len ikony: aj bublina s menom zameranej položky vedľa menu
-        let sirka = self.sirka_s_nazvami().max(self.sirka() + self.sirka_mien + 80.0) + 40.0;
+        // len ikony: aj bublina s menom zameranej položky vedľa menu – celý názov (sirka_mien má strop šírky, bublina
+        // nie: pri najväčšom písme bola širšia ako oblasť a pás menu Doplnkov sa líšil od celého kreslenia)
+        let r = |b: f32| self.stupnica.rozmer(b);
+        let bublina = self.sirka() + self.najdlhsi_nazov + r(40.0) + 20.0;
+        let sirka = self.sirka_s_nazvami().max(self.sirka() + self.sirka_mien + 80.0).max(bublina) + 40.0;
         Obdlznik::novy(0.0, 0.0, sirka, H)
     }
 
