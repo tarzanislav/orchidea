@@ -119,6 +119,15 @@ pub fn opakuje_sa_klaves(kod: u16) -> bool {
     matches!(kod, 103 | 108 | 105 | 106 | 104 | 109 | 0x192 | 0x193)
 }
 
+/// **H119 (vlastník 8. 12. 20:35 na 02: „ak stlačím a držím, nepresúva sa súvisle“):** kláves jadra, ktorého
+/// opakovanie pri podržaní ide **aj počas filmu** – len ◀ ▶ (`KEY_LEFT`, `KEY_RIGHT`): pretáčanie. Zberač
+/// pretáčania (`crate::pretacanie`) z opakovaní urobí súvislé kroky so zrýchľovaním (10 s, 30 s, 1 min …) a posun
+/// až po pustení. Predtým KLÍČ počas filmu opakovanie zahodil (H35: „posun o 10 s pri 15 Hz“) – držanie bolo jedno
+/// stlačenie. ▲ ▼ (v OSD pohyb medzi radmi) a ostatné klávesy počas filmu opakovanie nedostanú.
+pub fn opakuje_sa_vo_filme(kod: u16) -> bool {
+    matches!(kod, 105 | 106)
+}
+
 /// H35: tlačidlo CEC, ktorého opakované `<User Control Pressed>` (televízor ho pri podržaní posiela znova) ide do
 /// Domova a prehrávača ako ďalšie stlačenie – šípky a Channel Up/Down (HDMI 1.4b CEC, tabuľka 27).
 pub fn opakuje_sa_cec(kod: u8) -> bool {
@@ -384,6 +393,17 @@ mod skusky {
         assert!(!o.opakovanie(108, t(3692)));
         assert!(o.opakovanie(103, t(3700)));
         assert!(o.opakovanie(108, t(3817)), "skutočné držanie pokračuje");
+    }
+
+    /// H119: počas filmu sa pri podržaní opakujú len ◀ ▶ (pretáčanie), nie ▲ ▼, OK, Späť.
+    #[test]
+    fn h119_opakovanie_vo_filme_len_pretacanie() {
+        assert!(opakuje_sa_vo_filme(105) && opakuje_sa_vo_filme(106));
+        for k in [103, 108, 28, 0x160, 158, 172, 104, 109, 164] {
+            assert!(!opakuje_sa_vo_filme(k), "kláves {k}");
+        }
+        // každý kláves opakovaný vo filme sa opakuje aj v zoznamoch Domova (H35)
+        assert!((0..0x300).filter(|&k| opakuje_sa_vo_filme(k)).all(opakuje_sa_klaves));
     }
 
     #[test]

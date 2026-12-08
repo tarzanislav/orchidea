@@ -5008,10 +5008,17 @@ pub fn spusti() {
                             tv_domov.klaves(42);
                         }
                         tv_domov.klaves(k);
-                    } else if opakovanie_klavesov.opakovanie(k, teraz) && !tv_domov.prehrava() {
-                        // H35: podržaná šípka (autorepeat jadra) = ďalšie stlačenie – len pre zoznamy Domova; film
-                        // (posun o 10 s pri 15 Hz) a OK, Späť, Domov opakovanie nedostanú
-                        tv_domov.klaves(k);
+                    } else if opakovanie_klavesov.opakovanie(k, teraz) {
+                        // H35: podržaná šípka (autorepeat jadra) = ďalšie stlačenie pre zoznamy Domova; OK, Späť,
+                        // Domov opakovanie nedostanú. H119: počas filmu len ◀ ▶ – zberač pretáčania prehrávača z nich
+                        // urobí súvislé pretáčanie so zrýchľovaním (predtým film opakovanie nedostal vôbec)
+                        let vo_filme = crate::ovladac::opakuje_sa_vo_filme(k);
+                        if !tv_domov.prehrava() || vo_filme {
+                            tv_domov.klaves(k);
+                        }
+                        if vo_filme {
+                            film.klaves(k);
+                        }
                     }
                 }
                 // H73: pustené podržané + / − – televízoru (AV prijímaču) `<User Control Released>`
