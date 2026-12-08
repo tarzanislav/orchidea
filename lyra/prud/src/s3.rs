@@ -12,9 +12,14 @@
 //! - Vypršaná podpísaná adresa priameho prúdu: [`crate::rozsah::Ovladanie::treba_novu_adresu`] → hostiteľ vypýta
 //!   nový plán od aktuálnej polohy a zavolá [`crate::rozsah::Ovladanie::vymen`] s novým [`OtvaracHttp`].
 //!
-//! Časy: jadro hlási čas média v kontajneri; pri HLS začatom uprostred (`stream_offset_ms`) je poloha pre server
-//! `posun_prudu_ms + čas kontajnera`. **\[H\]** – či časy fMP4 zo S3 začínajú od nuly (a posun treba pripočítať),
-//! overí skúšobné pripojenie vlastníka; je to na jednom mieste ([`HlasenieS3::poloha_ms`]).
+//! Časy: jadro hlási čas v **osi kontajnera** – MPEG-TS a HLS z TS spravidla nezačínajú PTS 0 (FFmpeg 1,4 s,
+//! vysielanie aj 10 h), začiatok osi dá [`orchidea_media::kontajner::Kontajner::zaciatok_ns`]. Poloha pre server
+//! a OSD je **čas filmu** (ms od začiatku filmu): `posun_prudu_ms` (HLS začatý uprostred, `stream_offset_ms`) + (čas
+//! kontajnera − začiatok osi); posun z OSD naopak (H107, [`HlasenieS3::poloha_ms`], [`HlasenieS3::cas_ns`]).
+//! Začiatok osi nastaví prehrávač hneď po otvorení kontajnera ([`HlasenieS3::nastav_zaciatok_osi`]).
+//! **\[H\]** – fMP4 zo S3: čítačka MP4 začiatok osi nehlási (os od 0); ak by `tfdt` prekódovaného prúdu začínal
+//! na `stream_offset_ms` (nie na 0), poloha by bola posunutá o `stream_offset_ms` – overí skúšobné pripojenie
+//! vlastníka (riadok `S3_PRIEBEH` hneď po štarte = `resume_ms`).
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -652,7 +657,10 @@ pub struct HlasenieS3 {
     subor: Option<String>,
     relacia: Option<String>,
     dlzka_ms: Option<u64>,
+    /// čas filmu na začiatku prúdu (ms): HLS začatý uprostred (`stream_offset_ms`), priamy prúd 0
     posun_ms: u64,
+    /// H107: začiatok osi kontajnera (ns) – čas kontajnera, ktorý zodpovedá `posun_ms`
+    zaciatok_osi_ns: i64,
     useky: Vec<Usek>,
     dalsia: Option<String>,
     pokracovat_ms: Option<u64>,
@@ -670,6 +678,7 @@ impl HlasenieS3 {
             relacia: plan.relacia.clone(),
             dlzka_ms: plan.dlzka_ms,
             posun_ms: if plan.je_hls() { plan.posun_prudu_ms.unwrap_or(0) } else { 0 },
+            zaciatok_osi_ns: 0,
             useky: plan.useky.clone(),
             dalsia: plan.dalsia_polozka.clone(),
             pokracovat_ms: plan.pokracovat_ms,
@@ -688,6 +697,7 @@ impl HlasenieS3 {
             relacia: None,
             dlzka_ms: u.dlzka_ms,
             posun_ms: if u.hls { u.posun_prudu_ms.unwrap_or(0) } else { 0 },
+            zaciatok_osi_ns: 0,
             useky: u.useky.clone(),
             dalsia: u.dalsi_diel.then(String::new),
             pokracovat_ms: u.pokracovat_ms,
@@ -697,21 +707,32 @@ impl HlasenieS3 {
         }
     }
 
-    /// Poloha pre server (ms médií) z času kontajnera (ns).
+    /// H107: začiatok časovej osi otvoreného kontajnera ([`orchidea_media::kontajner::Kontajner::zaciatok_ns`]:
+    /// MPEG-TS a HLS z TS spravidla nie 0, `None` = os od 0) – čas kontajnera, ktorý zodpovedá začiatku prúdu.
+    /// Volať hneď po otvorení kontajnera, pred [`HlasenieS3::pokracovanie_ns`] a prvým hlásením.
+    pub fn nastav_zaciatok_osi(&mut self, zaciatok_ns: Option<i64>) {
+        self.zaciatok_osi_ns = zaciatok_ns.unwrap_or(0);
+    }
+
+    /// Poloha pre server a OSD = **čas filmu** (ms od začiatku filmu) z času kontajnera (ns): začiatok prúdu
+    /// (`stream_offset_ms`) + čas od začiatku osi kontajnera (H107 – nie surový PTS).
     pub fn poloha_ms(&self, cas_ns: i64) -> u64 {
-        self.posun_ms.saturating_add((cas_ns.max(0) / 1_000_000) as u64)
+        let od_zaciatku = cas_ns.saturating_sub(self.zaciatok_osi_ns).max(0);
+        self.posun_ms.saturating_add((od_zaciatku / 1_000_000) as u64)
     }
 
-    /// Čas kontajnera (ns) z polohy médií (ms) – na posun.
+    /// Čas kontajnera (ns) z času filmu (ms) – cieľ posunu v osi kontajnera (začiatok osi + čas od začiatku prúdu;
+    /// čas pred začiatkom prúdu = začiatok prúdu).
     pub fn cas_ns(&self, poloha_ms: u64) -> i64 {
-        (poloha_ms.saturating_sub(self.posun_ms).min(i64::MAX as u64 / 1_000_000) as i64) * 1_000_000
+        let od_zaciatku = poloha_ms.saturating_sub(self.posun_ms).min(i64::MAX as u64 / 1_000_000) as i64;
+        self.zaciatok_osi_ns.saturating_add(od_zaciatku * 1_000_000)
     }
 
-    /// Kam sa posunúť po otvorení (`resume_ms`), ak to prúd už nezačína tam (HLS od `stream_offset_ms`).
+    /// Kam sa posunúť po otvorení (`resume_ms`, čas v osi kontajnera), ak to prúd už nezačína tam (HLS od
+    /// `stream_offset_ms`): aspoň 1 s od začiatku prúdu.
     pub fn pokracovanie_ns(&self) -> Option<i64> {
         let p = self.pokracovat_ms?;
-        let t = self.cas_ns(p);
-        (t >= 1_000_000_000).then_some(t)
+        (p.saturating_sub(self.posun_ms) >= 1000).then(|| self.cas_ns(p))
     }
 
     fn priebeh(&mut self, cas_ns: i64, udalost: UdalostPriebehu, teraz: Instant) -> Priebeh {
@@ -852,6 +873,51 @@ mod skusky {
         assert_eq!((a.pozicia_ms, a.relacia.as_deref()), (600_000, Some("r1")));
         // priamy prúd: pokračovanie od 600 s v súbore
         assert_eq!(HlasenieS3::nove("f", None, &plan(false)).pokracovanie_ns(), Some(600_000_000_000));
+    }
+
+    /// H107: os kontajnera od 10 h (MPEG-TS/HLS z TS) a `stream_offset_ms` 590 s – poloha pre server, cieľ posunu
+    /// a pokračovanie sú v čase filmu, nie surový PTS. Predtým: poloha 36 600 s, cieľ posunu 10 s (pred začiatkom
+    /// osi → skok na začiatok prúdu), pokračovanie v osi od 0.
+    #[test]
+    fn h107_os_kontajnera_od_10_h() {
+        const S: i64 = 1_000_000_000;
+        let z = 36_000 * S + 1_400_000_000; // 10 h + 1,4 s (FFmpeg)
+        let mut h = HlasenieS3::nove("film", None, &plan(true));
+        h.nastav_zaciatok_osi(Some(z));
+        assert_eq!(h.poloha_ms(z), 590_000, "začiatok prúdu = stream_offset_ms");
+        assert_eq!(h.poloha_ms(z + 10 * S), 600_000);
+        assert_eq!(h.poloha_ms(z - 5 * S), 590_000, "pred začiatkom osi nie menej ako začiatok prúdu");
+        assert_eq!(h.cas_ns(600_000), z + 10 * S);
+        assert_eq!(h.cas_ns(100_000), z, "čas filmu pred začiatkom prúdu → začiatok prúdu");
+        assert_eq!(h.pokracovanie_ns(), Some(z + 10 * S));
+        let t0 = Instant::now();
+        let a = h.tik(Some(z + 10 * S), false, t0).unwrap();
+        assert_eq!(riadok_priebehu(&a), "S3_PRIEBEH udalost=start poloha_ms=600000");
+        let b = h.posun(h.cas_ns(1_234_567), t0).unwrap();
+        assert_eq!((b.udalost, b.pozicia_ms), (UdalostPriebehu::Posun, 1_234_567), "cieľ z OSD tam a späť");
+        assert_eq!(h.koniec(z + 700 * S, t0).unwrap().pozicia_ms, 1_290_000);
+        // pokračovanie tesne pri začiatku prúdu (< 1 s): bez posunu
+        let mut p = plan(true);
+        p.pokracovat_ms = Some(590_500);
+        let mut h = HlasenieS3::nove("film", None, &p);
+        h.nastav_zaciatok_osi(Some(z));
+        assert_eq!(h.pokracovanie_ns(), None);
+        // priamy prúd MPEG-TS od 10 h: úseky, ďalší diel a pokračovanie v čase filmu
+        let mut h = HlasenieS3::nove("diel", None, &plan(false));
+        h.nastav_zaciatok_osi(Some(z));
+        assert_eq!(h.poloha_ms(z + 45 * S), 45_000);
+        assert_eq!(h.preskocenie(z + 45 * S), Some((&DruhUseku::Uvod, z + 90 * S)));
+        assert!(h.preskocenie(z + 10 * S).is_none());
+        assert_eq!(h.dalsi_diel(z + 2_000 * S), None);
+        assert_eq!(h.dalsi_diel(z + 2_900 * S), Some("e2"));
+        assert_eq!(h.pokracovanie_ns(), Some(z + 600 * S));
+        // os od 0 (MKV, MP4 – `zaciatok_ns` None): bez zmeny
+        let mut h = HlasenieS3::nove("f", None, &plan(false));
+        h.nastav_zaciatok_osi(None);
+        assert_eq!(
+            (h.poloha_ms(45 * S), h.cas_ns(45_000), h.pokracovanie_ns()),
+            (45_000, 45 * S, Some(600 * S))
+        );
     }
 
     #[test]
