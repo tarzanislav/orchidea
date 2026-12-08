@@ -420,3 +420,29 @@ fn stlacenie_bez_pustenia_dokonci_tahanie() {
         vec![Akcia::Klik(P::Ulozit)]
     );
 }
+
+/// Ateliér, ktorého lišta koná pri stlačení: tlačidlo a štítok konajú hneď, pustenie už nič; posuvník ťahá ďalej.
+#[test]
+fn klik_pri_stlaceni() {
+    let mut p = panel(1.0);
+    p.nastav_klik_pri_stlaceni(true);
+    let (x, y) = stred(&p, P::Ulozit);
+    assert_eq!(p.prvok_na(x, y), Some(P::Ulozit));
+    assert_eq!(
+        p.spracuj(Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Lave }).akcie,
+        vec![Akcia::Klik(P::Ulozit)]
+    );
+    assert!(p.spracuj(Vstup::Pusti { x, y, tlacidlo: TlacidloMysi::Lave }).akcie.is_empty());
+    let (x, y) = stred(&p, P::Strom);
+    assert_eq!(
+        p.spracuj(Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Lave }).akcie,
+        vec![Akcia::Prepnute(P::Strom, true)]
+    );
+    p.spracuj(Vstup::Pusti { x, y, tlacidlo: TlacidloMysi::Lave });
+    let r = p.obdlznik(P::Jas).unwrap();
+    let a = p.spracuj(Vstup::Stlac { x: r.x, y: r.y + 26.0, tlacidlo: TlacidloMysi::Lave }).akcie;
+    assert_eq!(a, vec![Akcia::Hodnota { id: P::Jas, hodnota: -100.0, koniec: false }]);
+    p.vypni(P::Ulozit, true);
+    let (x, y) = stred(&p, P::Ulozit);
+    assert_eq!(p.prvok_na(x, y), None, "vypnutý prvok myš neovláda");
+}

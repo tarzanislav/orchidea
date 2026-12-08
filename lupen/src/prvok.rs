@@ -41,8 +41,8 @@ pub enum Prvok {
     Prepinac { meno: String, zapnute: bool },
     /// Pole s textom (pri `len_cisla` len číslice, mínus, čiarka a bodka) a jednotkou; meno vľavo, ak nie je prázdne.
     Pole { meno: String, text: String, jednotka: String, len_cisla: bool, najviac_znakov: usize },
-    /// Štítok – voľba, ktorá sa prepína (kľúčové slovo, formát).
-    Stitok { text: String, vybrany: bool },
+    /// Štítok – voľba, ktorá sa prepína (kľúčové slovo, formát, pomer strán); `tip` ukáže bublina pod myšou.
+    Stitok { text: String, vybrany: bool, tip: Option<String> },
     /// Nadpis skupiny (nedá sa zamerať).
     Nadpis(String),
 }
@@ -102,7 +102,9 @@ impl Prvok {
             Prvok::Tlacidlo { tip: Some(t), klaves, .. } | Prvok::Posuvnik { tip: Some(t), klaves, .. } => {
                 Some((t.as_str(), klaves.as_deref()))
             }
-            Prvok::Odkaz { tip: Some(t), .. } => Some((t.as_str(), None)),
+            Prvok::Odkaz { tip: Some(t), .. } | Prvok::Stitok { tip: Some(t), .. } => {
+                Some((t.as_str(), None))
+            }
             _ => None,
         }
     }
@@ -125,7 +127,7 @@ impl Prvok {
 
     /// Štítok.
     pub fn stitok(text: &str, vybrany: bool) -> Prvok {
-        Prvok::Stitok { text: text.to_string(), vybrany }
+        Prvok::Stitok { text: text.to_string(), vybrany, tip: None }
     }
 
     /// Dá sa zamerať a ovládať (nadpis nie).

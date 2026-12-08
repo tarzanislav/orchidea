@@ -720,8 +720,18 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
         k.obdlznik(sx, y, w, 1.0, 0.0, t.okraj);
     }
     for &(p, [x, y, pw, ph]) in &r.prvky {
-        // V3: sekciu Svetlo (Obnoviť, posuvníky) kreslí Lupeň – `Prehliadac::plocha_svetla`
-        if matches!(p, PrvokPanela::Obnovit | PrvokPanela::Posuvnik(_)) {
+        // V3: Svetlo, Zmenšiť a panel orezania kreslí Lupeň – `Prehliadac::plocha_panela`
+        if matches!(
+            p,
+            PrvokPanela::Obnovit
+                | PrvokPanela::Posuvnik(_)
+                | PrvokPanela::Zmensit
+                | PrvokPanela::Pomer(_)
+                | PrvokPanela::NaSirku
+                | PrvokPanela::NaVysku
+                | PrvokPanela::OrezPotvrd
+                | PrvokPanela::OrezZrus
+        ) {
             continue;
         }
         let stav = |aktivny: bool| {
@@ -734,27 +744,6 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
             }
         };
         match p {
-            PrvokPanela::Pomer(pm) => {
-                let vybrany = s.orezanie.is_some_and(|o| o.pomer == pm);
-                let text = POMERY.iter().find(|(q, _)| *q == pm).map_or("", |(_, t)| t);
-                prvky::stitok(k, t, stav(true), x, y, text, vybrany, ph);
-            }
-            PrvokPanela::NaSirku | PrvokPanela::NaVysku => {
-                let vysku = p == PrvokPanela::NaVysku;
-                let o = s.orezanie;
-                // štvorec ani voľný pomer nemajú orientáciu
-                let aktivny = o.is_some_and(|o| !matches!(o.pomer, Pomer::Volny | Pomer::Stvorec));
-                let vybrane = aktivny && o.is_some_and(|o| o.na_vysku == vysku);
-                let ik = if vysku { Ikona::NaVysku } else { Ikona::NaSirku };
-                prvky::tlacidlo(k, t, Druh::Ikona, stav(aktivny), vybrane, x, y, ph, Some(ik), None);
-            }
-            PrvokPanela::OrezPotvrd => {
-                let a = s.orezanie.is_some_and(|o| o.potvrdit);
-                prvky::tlacidlo(k, t, Druh::Hlavne, stav(a), false, x, y, ph, None, Some("Orezať"));
-            }
-            PrvokPanela::OrezZrus => {
-                prvky::tlacidlo(k, t, Druh::Druhe, stav(true), false, x, y, ph, None, Some("Zrušiť"));
-            }
             PrvokPanela::Hviezda(-1) => {
                 // odmietnutá: znak zákazu vo farbe chyby (pod myšou svetlejší), inak obrys ako neobsadená hviezda
                 let zapnute = nahlad.map_or(s.hodnotenie == Some(-1), |h| h == -1);
@@ -813,7 +802,14 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
                 prvky::pole(k, t, Stav::Zamerany, x, y, pw, &text, "");
             }
             // kreslí Lupeň (vyššie preskočené)
-            PrvokPanela::Obnovit | PrvokPanela::Posuvnik(_) => {}
+            PrvokPanela::Obnovit
+            | PrvokPanela::Posuvnik(_)
+            | PrvokPanela::Zmensit
+            | PrvokPanela::Pomer(_)
+            | PrvokPanela::NaSirku
+            | PrvokPanela::NaVysku
+            | PrvokPanela::OrezPotvrd
+            | PrvokPanela::OrezZrus => {}
             PrvokPanela::RozmerVyberu(strana) => {
                 let popis = if strana == Strana::Sirka { "Šírka" } else { "Výška" };
                 k.text(popis, x, y - 7.0, POPIS, t.text_druhy);
@@ -842,20 +838,6 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
             PrvokPanela::Retaz => {
                 let st = if s.aktivny { Stav::Bezny } else { Stav::Vypnuty };
                 prvky::tlacidlo(k, t, Druh::Ikona, st, true, x, y, ph, Some(Ikona::Retaz), None);
-            }
-            PrvokPanela::Zmensit => {
-                prvky::tlacidlo(
-                    k,
-                    t,
-                    Druh::Druhe,
-                    stav(s.aktivny),
-                    false,
-                    x,
-                    y,
-                    ph,
-                    None,
-                    Some("Zmenšiť na polovicu"),
-                );
             }
         }
     }

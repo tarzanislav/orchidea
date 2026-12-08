@@ -168,6 +168,8 @@ pub struct Plocha<I> {
     /// pôvodný text poľa, ktoré sa práve upravuje (zamerané pole)
     uprava: Option<String>,
     zmeny: Vec<Obdlznik>,
+    /// tlačidlá, odkazy, prepínače a štítky konajú už pri stlačení (ako lišta ateliéru), nie pri pustení
+    klik_pri_stlaceni: bool,
 }
 
 /// Rozloženie prvkov do stĺpca (riadky pod sebou) – vytvorí [`Plocha::stlpec`].
@@ -235,7 +237,19 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             tahanie: false,
             uprava: None,
             zmeny: vec![hranice],
+            klik_pri_stlaceni: false,
         }
+    }
+
+    /// Tlačidlá, odkazy, prepínače a štítky konajú už pri stlačení myšou (ateliér, ktorého lišta to tak má) –
+    /// predvolene až pri pustení nad prvkom (dá sa rozmyslieť odchodom myšou).
+    pub fn nastav_klik_pri_stlaceni(&mut self, pri_stlaceni: bool) {
+        self.klik_pri_stlaceni = pri_stlaceni;
+    }
+
+    /// Prvok, ktorý by myš v bode (x, y) ovládala (zapnutý, nie nadpis).
+    pub fn prvok_na(&self, x: f32, y: f32) -> Option<I> {
+        self.index_na(x, y).map(|i| self.prvky[i].id)
     }
 
     /// Hranice plochy.
@@ -635,6 +649,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                 akcie.extend(self.posuvnik_na(i, v, false));
             }
             Prvok::Pole { text, .. } if self.uprava.is_none() => self.uprava = Some(text.clone()),
+            _ if self.klik_pri_stlaceni => akcie.extend(self.aktivuj(i)),
             _ => {}
         }
         true
@@ -649,7 +664,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                 _ => 0.0,
             };
             akcie.extend(self.posuvnik_na(i, v, true));
-        } else if self.index_na(x, y) == Some(i) {
+        } else if !self.klik_pri_stlaceni && self.index_na(x, y) == Some(i) {
             akcie.extend(self.aktivuj(i));
         }
         let novy = self.index_na(x, y);
@@ -878,7 +893,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
                 }
                 prvky::pole(k, t, stav, r.x + r.w - pw, r.y, pw, text, jednotka);
             }
-            Prvok::Stitok { text, vybrany } => {
+            Prvok::Stitok { text, vybrany, .. } => {
                 prvky::stitok(k, t, stav, r.x, r.y, text, *vybrany, r.h);
             }
             Prvok::Nadpis(s) => {

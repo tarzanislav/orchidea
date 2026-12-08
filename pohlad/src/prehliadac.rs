@@ -29,6 +29,7 @@ use orchidea_pismo::{Farba, Pismo, Platno};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::{R_MALE, TEXT as TEXT_REZ};
+use orchidea_vzhlad::prvky::Druh;
 use orchidea_vzhlad::tema::Tema;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -618,9 +619,9 @@ pub struct Prehliadac {
     ziadost_okna: Option<ZiadostOkna>,
     /// Prvok pravého panela úprav pod kurzorom.
     pod_mysou_uprav: Option<PrvokPanela>,
-    /// V3: stav sekcie Svetlo na Lupeni (pod myšou, ťahanie) – plocha sa skladá zo stavu prehliadača pri vstupe
-    /// aj kreslení ([`Prehliadac::plocha_svetla`])
-    stav_svetla: StavPlochy<PrvokPanela>,
+    /// V3: stav prvkov pravého panela na Lupeni (pod myšou, ťahanie) – plocha sa skladá zo stavu prehliadača pri
+    /// vstupe aj kreslení ([`Prehliadac::plocha_panela`])
+    stav_panela: StavPlochy<PrvokPanela>,
     /// poloha myši počas ťahania ľavým (okno posiela posuny)
     mys_tahu: (f32, f32),
     /// Ťahaný posuvník Svetla.
@@ -876,7 +877,7 @@ impl Prehliadac {
             pod_mysou_meta: None,
             katalog_zmeneny: false,
             pod_mysou_uprav: None,
-            stav_svetla: StavPlochy::default(),
+            stav_panela: StavPlochy::default(),
             mys_tahu: (0.0, 0.0),
             tah_posuvnika: None,
             nahlad_tahu: None,
@@ -1480,7 +1481,7 @@ impl Prehliadac {
         if self.katalog {
             return None;
         }
-        if let Some(r) = self.vstup_svetla(v, prekreslit) {
+        if let Some(r) = self.vstup_lupena(v, prekreslit) {
             return Some(r);
         }
         match v {
@@ -1532,22 +1533,8 @@ impl Prehliadac {
                 if let Some(m) = prvok.and_then(PrvokPanela::ako_meta) {
                     return Some(self.akcia_meta(m) || self.zmena);
                 }
-                let na_vysku = self.orezanie.as_ref().is_some_and(|o| o.na_vysku);
-                let povel = match prvok {
-                    Some(PrvokPanela::Pomer(p)) => Some(Povel::OrezPomer(p)),
-                    Some(PrvokPanela::NaSirku) if na_vysku => Some(Povel::OrezOtocPomer),
-                    Some(PrvokPanela::NaVysku) if !na_vysku => Some(Povel::OrezOtocPomer),
-                    Some(PrvokPanela::OrezPotvrd) => Some(Povel::OrezPotvrd),
-                    Some(PrvokPanela::OrezZrus) => Some(Povel::OrezZrus),
-                    _ => None,
-                };
-                if let Some(p) = povel {
-                    return Some(self.vstup(Vstup::Povel(p)));
-                }
-                match prvok {
-                    Some(PrvokPanela::Zmensit) => Some(self.vstup(Vstup::Povel(Povel::Zmensit))),
-                    _ => Some(self.zmena),
-                }
+                // Svetlo, Zmenšiť a panel orezania vybavil Lupeň (`vstup_lupena`)
+                Some(self.zmena)
             }
             _ => None,
         }
@@ -1697,24 +1684,42 @@ impl Prehliadac {
         Some(hist)
     }
 
-    /// V3: sekcia Svetlo pravého panela (Obnoviť a posuvníky) na Lupeni – plocha zložená z rozloženia panela,
-    /// stavu prehliadača (hodnoty, vypnuté prvky) a uloženého stavu Lupeňa. Pozadie kreslí panel.
-    fn plocha_svetla(&self, r: &panel_uprav::Rozlozenie) -> Option<Plocha<PrvokPanela>> {
-        let svetlo: Vec<_> = r
-            .prvky
-            .iter()
-            .filter(|(p, _)| matches!(p, PrvokPanela::Obnovit | PrvokPanela::Posuvnik(_)))
-            .collect();
-        let (y0, y1) =
-            svetlo.iter().fold((f32::MAX, f32::MIN), |(a, b), (_, o)| (a.min(o[1]), b.max(o[1] + o[3])));
-        if svetlo.is_empty() {
-            return None;
-        }
-        let hranice = Obdlznik::novy(r.x, y0 - 16.0, self.sirka as f32 - r.x, y1 - y0 + 32.0);
+    /// Prvky pravého panela, ktoré už sú na Lupeni (V3 krok 2a, 2b): Svetlo, Zmenšiť a panel orezania.
+    fn na_lupeni(p: PrvokPanela) -> bool {
+        matches!(
+            p,
+            PrvokPanela::Obnovit
+                | PrvokPanela::Posuvnik(_)
+                | PrvokPanela::Zmensit
+                | PrvokPanela::Pomer(_)
+                | PrvokPanela::NaSirku
+                | PrvokPanela::NaVysku
+                | PrvokPanela::OrezPotvrd
+                | PrvokPanela::OrezZrus
+        )
+    }
+
+    /// V3: prvky pravého panela na Lupeni ([`Prehliadac::na_lupeni`]) – plocha zložená z rozloženia panela (miesta
+    /// prvkov ostávajú), stavu prehliadača (hodnoty, vybrané a vypnuté prvky) a uloženého stavu Lupeňa. Pozadie
+    /// kreslí panel; tlačidlá konajú pri stlačení ako lišta.
+    fn plocha_panela(&self, r: &panel_uprav::Rozlozenie) -> Option<Plocha<PrvokPanela>> {
+        let hranice = Obdlznik::novy(r.x, r.y, self.sirka as f32 - r.x, r.vyska);
         let mut p = Plocha::nova(hranice, Pozadie::Ziadne, self.mierka_ui);
-        let (suhrn, aktivny) = (self.svetlo(), self.panel_uprav_aktivny());
-        for &&(pr, [x, y, w, h]) in &svetlo {
+        p.nastav_klik_pri_stlaceni(true);
+        let suhrn = self.svetlo();
+        let orez = self.orezanie.as_ref();
+        let mut prazdna = true;
+        for &(pr, [x, y, w, h]) in r.prvky.iter().filter(|(p, _)| Self::na_lupeni(*p)) {
             let (tip, klaves) = pr.tip();
+            let tlacidlo = |druh, ikona, text: Option<&str>, vybrane| Prvok::Tlacidlo {
+                druh,
+                ikona,
+                text: text.map(str::to_string),
+                tip: Some(tip.to_string()),
+                klaves: klaves.map(str::to_string),
+                vybrane,
+                male: false,
+            };
             let prvok = match pr {
                 PrvokPanela::Posuvnik(s) => {
                     let hodnota = s.z(suhrn);
@@ -1732,20 +1737,42 @@ impl Prehliadac {
                         klaves: klaves.map(str::to_string),
                     }
                 }
-                _ => Prvok::odkaz("Obnoviť", Some(tip)),
+                PrvokPanela::Obnovit => Prvok::odkaz("Obnoviť", Some(tip)),
+                PrvokPanela::Zmensit => tlacidlo(Druh::Druhe, None, Some("Zmenšiť na polovicu"), false),
+                PrvokPanela::Pomer(pm) => Prvok::Stitok {
+                    text: panel_uprav::POMERY
+                        .iter()
+                        .find(|(q, _)| *q == pm)
+                        .map_or("", |(_, t)| t)
+                        .to_string(),
+                    vybrany: orez.is_some_and(|o| o.pomer == pm),
+                    tip: Some(tip.to_string()),
+                },
+                PrvokPanela::NaSirku | PrvokPanela::NaVysku => {
+                    let vysku = pr == PrvokPanela::NaVysku;
+                    let ik = if vysku { Ikona::NaVysku } else { Ikona::NaSirku };
+                    let vybrane = self.prvok_panela_aktivny(pr) && orez.is_some_and(|o| o.na_vysku == vysku);
+                    tlacidlo(Druh::Ikona, Some(ik), None, vybrane)
+                }
+                PrvokPanela::OrezPotvrd => tlacidlo(Druh::Hlavne, None, Some("Orezať"), false),
+                _ => tlacidlo(Druh::Druhe, None, Some("Zrušiť"), false),
             };
             p.pridaj_na(&self.pismo, pr, prvok, Obdlznik::novy(x, y, w, h));
-            p.vypni(pr, !aktivny || (pr == PrvokPanela::Obnovit && suhrn == SVETLO_NEUTRALNE));
+            p.vypni(pr, !self.prvok_panela_aktivny(pr));
+            prazdna = false;
         }
-        p.obnov_stav(self.stav_svetla.clone());
+        if prazdna {
+            return None;
+        }
+        p.obnov_stav(self.stav_panela.clone());
         Some(p)
     }
 
-    /// V3: vstup do sekcie Svetlo (Lupeň); `None` = vstup patrí inam. Okno posiela pri ťahaní posuny a pustenie
-    /// ako pohyb bez tlačidla – tu sa preložia na polohu a pustenie pre Lupeň.
-    fn vstup_svetla(&mut self, v: &Vstup, prekreslit: &mut bool) -> Option<bool> {
+    /// V3: vstup do prvkov panela na Lupeni; `None` = vstup patrí inam (iným prvkom panela). Okno posiela pri
+    /// ťahaní posuny a pustenie ako pohyb bez tlačidla – tu sa preložia na polohu a pustenie pre Lupeň.
+    fn vstup_lupena(&mut self, v: &Vstup, prekreslit: &mut bool) -> Option<bool> {
         let r = self.rozlozenie_uprav()?;
-        let mut p = self.plocha_svetla(&r)?;
+        let mut p = self.plocha_panela(&r)?;
         let pred = p.stav();
         let vstup = match *v {
             Vstup::Mys { x, y } if pred.tahanie => {
@@ -1763,13 +1790,22 @@ impl Prehliadac {
             }
             _ => return None,
         };
+        // vstup patrí Lupeňu, ak je myš nad jeho prvkom alebo sa ťahá; stlačenie inde (pustenie po ťahaní okno
+        // neoznámilo) ťahanie v Lupeni dokončí, ale patrí tomu, kde sa stlačilo (napr. Späť na lište)
+        let jeho = match vstup {
+            orchidea_lupen::Vstup::Stlac { x, y, .. } => p.prvok_na(x, y).is_some(),
+            orchidea_lupen::Vstup::Pohyb { x, y } | orchidea_lupen::Vstup::Pusti { x, y, .. } => {
+                pred.tahanie || p.prvok_na(x, y).is_some()
+            }
+            _ => false,
+        };
         let o = p.spracuj(vstup);
-        self.stav_svetla = p.stav();
-        let mut zmena = self.stav_svetla != pred;
+        self.stav_panela = p.stav();
+        let mut zmena = self.stav_panela != pred;
         for a in o.akcie {
-            zmena |= self.akcia_svetla(a);
+            zmena |= self.akcia_panela(a);
         }
-        if !o.spracovane {
+        if !jeho {
             if zmena {
                 self.zmena = true;
                 *prekreslit = true;
@@ -1790,7 +1826,7 @@ impl Prehliadac {
     }
 
     /// Akcia Lupeňa v sekcii Svetlo: posuvník (začiatok ťahania so živým náhľadom, poloha, koniec) a Obnoviť.
-    fn akcia_svetla(&mut self, a: Akcia<PrvokPanela>) -> bool {
+    fn akcia_panela(&mut self, a: Akcia<PrvokPanela>) -> bool {
         match a {
             Akcia::Hodnota { id: PrvokPanela::Posuvnik(s), hodnota, koniec } => {
                 if self.tah_posuvnika.is_none_or(|t| t.svetlo != s) {
@@ -1828,6 +1864,18 @@ impl Prehliadac {
                 self.po_uprave();
                 true
             }
+            Akcia::Klik(PrvokPanela::Zmensit) => self.vstup(Vstup::Povel(Povel::Zmensit)),
+            Akcia::Prepnute(PrvokPanela::Pomer(p), _) => self.vstup(Vstup::Povel(Povel::OrezPomer(p))),
+            Akcia::Klik(q @ (PrvokPanela::NaSirku | PrvokPanela::NaVysku)) => {
+                let na_vysku = self.orezanie.as_ref().is_some_and(|o| o.na_vysku);
+                if na_vysku != (q == PrvokPanela::NaVysku) {
+                    self.vstup(Vstup::Povel(Povel::OrezOtocPomer))
+                } else {
+                    false
+                }
+            }
+            Akcia::Klik(PrvokPanela::OrezPotvrd) => self.vstup(Vstup::Povel(Povel::OrezPotvrd)),
+            Akcia::Klik(PrvokPanela::OrezZrus) => self.vstup(Vstup::Povel(Povel::OrezZrus)),
             _ => false,
         }
     }
@@ -3850,13 +3898,13 @@ impl Prehliadac {
             }),
         };
         panel_uprav::kresli(k, self.tema(), &r, &stav);
-        // V3: Obnoviť a posuvníky Svetla kreslí Lupeň (aj ich bublinu)
-        if let Some(p) = self.plocha_svetla(&r) {
+        // V3: prvky na Lupeni (Svetlo, Zmenšiť, panel orezania) kreslí Lupeň (aj ich bublinu)
+        if let Some(p) = self.plocha_panela(&r) {
             p.kresli(k, self.tema());
         }
-        if let Some(pr) = self.pod_mysou_uprav.filter(|p| {
-            self.tah_posuvnika.is_none() && !matches!(p, PrvokPanela::Obnovit | PrvokPanela::Posuvnik(_))
-        }) && let Some((cx, cy)) = r.stred(pr)
+        if let Some(pr) =
+            self.pod_mysou_uprav.filter(|p| self.tah_posuvnika.is_none() && !Self::na_lupeni(*p))
+            && let Some((cx, cy)) = r.stred(pr)
         {
             let tip_meta = pr.ako_meta().map(|m| panel::tip_meta(m, hodnotenie));
             let (tip, klaves) = match &tip_meta {
@@ -4144,6 +4192,59 @@ mod skusky_mierky {
             assert!(r < 1.5, "{sv:?}, mierka {m}: náhľad sa od plného výpočtu líši priemerne o {r:.2}");
         }
         let _ = std::fs::remove_dir_all(&koren);
+    }
+
+    /// Kliknutie na posuvník bez pustenia (samotest, okno bez správy o pustení) a hneď Späť na lište: ťahanie
+    /// v Lupeni sa dokončí, kliknutie patrí lište – úprava sa vráti (rozhodca „posuvník Jas a Späť“).
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn klik_na_posuvnik_a_spat_na_liste() {
+        let koren = fotky("jas_spat");
+        let mut p = prehliadac(&koren, (1200, 800), 1.0);
+        let (x, y) = p.tlacidlo("jas_viac").unwrap();
+        p.vstup(Vstup::Klik { x, y });
+        assert!(p.historie.get(&p.aktualny).is_some_and(|h| !h.aktivne().is_empty()), "jas zmenený");
+        let (x, y) = p.tlacidlo("spat").unwrap();
+        p.vstup(Vstup::Klik { x, y });
+        assert!(p.historie.get(&p.aktualny).is_none_or(|h| h.aktivne().is_empty()), "Späť vrátilo jas");
+        assert!(p.tah_posuvnika.is_none() && !p.stav_panela.tahanie, "ťahanie dokončené");
+    }
+
+    /// V3 krok 2b: panel orezania na Lupeni – štítok pomeru, na výšku, Zrušiť (konajú pri stlačení ako lišta),
+    /// bublina štítku pod myšou; Zmenšiť na polovicu v paneli úprav. Pri mierke 1 aj 2.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn panel_orezania_na_lupeni() {
+        let koren = fotky("orez_lupen");
+        for m in [1.0, 2.0] {
+            let mut p = prehliadac(&koren, ((1200.0 * m) as usize, (800.0 * m) as usize), m);
+            let stred =
+                |p: &Prehliadac, pr: PrvokPanela| p.rozlozenie_uprav().and_then(|r| r.stred(pr)).unwrap();
+            // Zmenšiť na polovicu – kliknutie zmenší obraz (krok histórie)
+            let (x, y) = stred(&p, PrvokPanela::Zmensit);
+            assert!(p.vstup(Vstup::Klik { x, y }), "mierka {m}: Zmenšiť");
+            assert!(p.historie.get(&p.aktualny).is_some_and(|h| !h.aktivne().is_empty()), "mierka {m}");
+            p.vstup(Vstup::Pusti { x, y });
+            p.vstup(Vstup::Povel(Povel::Spat));
+            p.vstup(Vstup::Povel(Povel::Orezat));
+            cakaj(&mut p);
+            let (x, y) = stred(&p, PrvokPanela::Pomer(Pomer::P4x3));
+            p.vstup(Vstup::Mys { x, y });
+            assert_eq!(p.stav_panela.pod_mysou, Some(PrvokPanela::Pomer(Pomer::P4x3)));
+            p.vstup(Vstup::Klik { x, y });
+            p.vstup(Vstup::Pusti { x, y });
+            assert_eq!(p.orezanie.as_ref().map(|o| o.pomer), Some(Pomer::P4x3), "mierka {m}: pomer 4:3");
+            let (x, y) = stred(&p, PrvokPanela::NaVysku);
+            p.vstup(Vstup::Klik { x, y });
+            p.vstup(Vstup::Pusti { x, y });
+            assert!(p.orezanie.as_ref().is_some_and(|o| o.na_vysku), "mierka {m}: na výšku");
+            // panel sa nakreslí aj s Lupeňom (bez pádu, v mierke)
+            let _ = snimka(&mut p);
+            let (x, y) = stred(&p, PrvokPanela::OrezZrus);
+            p.vstup(Vstup::Klik { x, y });
+            assert!(p.orezanie.is_none(), "mierka {m}: Zrušiť pri stlačení");
+            p.vstup(Vstup::Pusti { x, y });
+        }
     }
 
     /// Kurzor pri orezaní (plán V1 – kurzory pri úchopoch): okraj vodorovne / zvisle, rohy šikmo, vnútri posun, mimo
