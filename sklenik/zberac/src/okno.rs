@@ -792,6 +792,9 @@ const ID_K0_NADPIS_DNES: i32 = 204;
 const ID_K0_DNES: i32 = 205;
 const ID_K0_NADPIS_PLAN: i32 = 206;
 const ID_K0_PLAN: i32 = 207;
+// H91: ako krabičky naozaj bežia (posledné prehrávanie, rýchlosť, stav – modul `beh`)
+const ID_K0_NADPIS_BEH: i32 = 208;
+const ID_K0_BEH: i32 = 209;
 // ponuka ikony
 const PONUKA_OTVOR: i32 = 1;
 const PONUKA_KONIEC: i32 = 2;
@@ -810,7 +813,7 @@ const ID_SL_TMDB_POPIS: i32 = 38;
 const ID_SL_TMDB: i32 = 39;
 
 /// Prvky kariet (skrývajú sa podľa vybranej karty).
-const PRVKY_KARIET: [i32; 50] = [
+const PRVKY_KARIET: [i32; 52] = [
     ID_K0_DATUM,
     ID_K0_NADPIS_POC,
     ID_K0_POCASIE,
@@ -819,6 +822,8 @@ const PRVKY_KARIET: [i32; 50] = [
     ID_K0_DNES,
     ID_K0_NADPIS_PLAN,
     ID_K0_PLAN,
+    ID_K0_NADPIS_BEH,
+    ID_K0_BEH,
     ID_K1_NADPIS,
     ID_K1_KARTY,
     ID_K1_NADPIS2,
@@ -864,9 +869,10 @@ const PRVKY_KARIET: [i32; 50] = [
 ];
 
 /// Zoznamy (ListView) okna.
-const ZOZNAMY: [i32; 9] = [
+const ZOZNAMY: [i32; 10] = [
     ID_K0_POCASIE,
     ID_K0_DNES,
+    ID_K0_BEH,
     ID_K1_KARTY,
     ID_K1_AKT,
     ID_K2_MERANIA,
@@ -877,9 +883,10 @@ const ZOZNAMY: [i32; 9] = [
 ];
 
 /// Prvky s rámikom, ktorý kreslí okno (zoznamy, polia, graf).
-const S_RAMIKOM: [i32; 16] = [
+const S_RAMIKOM: [i32; 17] = [
     ID_K0_POCASIE,
     ID_K0_DNES,
+    ID_K0_BEH,
     ID_K1_KARTY,
     ID_K1_AKT,
     ID_K2_MERANIA,
@@ -2507,20 +2514,24 @@ fn rozloz(s: &mut Stav) {
     // karta 2
     mv(ID_K2_NADPIS, px, py, pw, nad);
     mv(ID_K2_MERANIA, px, py + nad + k(2), pw, pv - nad - k(2));
-    // karta Prehľad: hore dátum a čas; vľavo počasie a čo sa chystá, vpravo dnes v systéme
+    // karta Prehľad: hore dátum a čas; vľavo hore počasie, vpravo hore dnes v systéme. H91: dole vľavo (širší
+    // stĺpec – tabuľka) ako krabičky naozaj bežia, dole vpravo čo sa urobilo a čo sa chystá (text sa zalomí)
     mv(ID_K0_DATUM, px, py, pw, k(26));
     let y0 = py + k(34);
     let lw0 = pw * 11 / 20;
     let (rx0, rw0) = (px + lw0 + k(16), pw - lw0 - k(16));
-    let hp = k(150);
+    let hd = k(214).min((py + pv - (y0 + nad + k(2))) * 2 / 5);
+    let hp = hd - k(24);
     mv(ID_K0_NADPIS_POC, px, y0, lw0, nad);
     mv(ID_K0_POCASIE, px, y0 + nad + k(2), lw0, hp);
     mv(ID_K0_ZDROJ, px, y0 + nad + k(6) + hp, lw0, k(18));
-    let yp = y0 + nad + hp + k(34);
-    mv(ID_K0_NADPIS_PLAN, px, yp, lw0, nad);
-    mv(ID_K0_PLAN, px, yp + nad + k(2), lw0, py + pv - (yp + nad + k(2)));
     mv(ID_K0_NADPIS_DNES, rx0, y0, rw0, nad);
-    mv(ID_K0_DNES, rx0, y0 + nad + k(2), rw0, py + pv - (y0 + nad + k(2)));
+    mv(ID_K0_DNES, rx0, y0 + nad + k(2), rw0, hd);
+    let y1 = y0 + nad + k(2) + hd + k(12);
+    mv(ID_K0_NADPIS_BEH, px, y1, lw0, nad);
+    mv(ID_K0_BEH, px, y1 + nad + k(2), lw0, py + pv - (y1 + nad + k(2)));
+    mv(ID_K0_NADPIS_PLAN, rx0, y1, rw0, nad);
+    mv(ID_K0_PLAN, rx0, y1 + nad + k(2), rw0, py + pv - (y1 + nad + k(2)));
     // karta 3
     let h3 = ((pv - nad - k(46) - nad - k(22)) * 3 / 5).max(k(120));
     mv(ID_K3_NADPIS, px, py, pw, nad);
@@ -2611,10 +2622,9 @@ fn vytvor_fonty(s: &mut Stav) {
     {
         let f = match id {
             ID_PAS_TEXT | ID_K0_DATUM | ID_K0_NADPIS_POC | ID_K0_NADPIS_DNES | ID_K0_NADPIS_PLAN
-            | ID_K1_NADPIS | ID_K1_NADPIS2 | ID_K2_NADPIS | ID_K3_NADPIS | ID_K3_NADPIS2
-            | ID_K4_NADPIS_STAT | ID_K4_NADPIS_SP | ID_K6_NADPIS | ID_K6_NADPIS_NAM | ID_K6_NADPIS_SUV => {
-                fonty[F_TUCNE]
-            }
+            | ID_K0_NADPIS_BEH | ID_K1_NADPIS | ID_K1_NADPIS2 | ID_K2_NADPIS | ID_K3_NADPIS
+            | ID_K3_NADPIS2 | ID_K4_NADPIS_STAT | ID_K4_NADPIS_SP | ID_K6_NADPIS | ID_K6_NADPIS_NAM
+            | ID_K6_NADPIS_SUV => fonty[F_TUCNE],
             ID_K4_SP_ZOZNAM => fonty[F_PEVNE],
             _ => fonty[F_BEZNE],
         };
@@ -3346,7 +3356,8 @@ fn sk_cislo(x: f64) -> String {
     t.strip_suffix(",0").map_or(t.clone(), str::to_string).replace('-', "−")
 }
 
-/// Karta Prehľad (R276): dátum a čas, počasie zo servera, dnes v systéme, súhrn od vlákien.
+/// Karta Prehľad (R276): dátum a čas, počasie zo servera, dnes v systéme, ako krabičky naozaj bežia (H91 – modul
+/// `beh`), súhrn od vlákien.
 fn obnov_prehlad(s: &mut Stav) {
     let c = crate::cas();
     nastav_ak_iny(s, ID_K0_DATUM, format!("{} · {:02}:{:02}", dlhy_datum(c.0, c.1, c.2), c.3, c.4));
@@ -3544,6 +3555,33 @@ fn obnov_prehlad(s: &mut Stav) {
         Ton::Bezny,
     );
     napln(s, ID_K0_DNES, t);
+    // H91: ako krabičky naozaj bežia – súhrn denníka servera po krabičkách (posledné prehrávanie, rýchlosť, stav)
+    let mut t = Tabulka::default();
+    for k in crate::beh::suhrn(&s.dennik_servera.text, &polozky) {
+        let zariadenie = krabicka_mena(&k.meno, &polozky);
+        for r in crate::beh::riadky(&k, den) {
+            let ton = r.znacka.ton();
+            let styly = if r.nadpis {
+                vec![Styl::TUCNE, Styl { ton, tucne: true, kurziva: false }, Styl::ton(Ton::Druhy)]
+            } else {
+                vec![Styl::BEZNY, Styl::ton(ton), Styl::ton(Ton::Druhy)]
+            };
+            t.pridaj(vec![r.co, r.text, r.kedy], styly, zariadenie, r.tip);
+        }
+    }
+    if t.riadky.is_empty() {
+        t.pridaj(
+            vec![
+                "–".into(),
+                "zatiaľ bez hlásení prehrávania – prídu so synchronizáciou denníka servera".into(),
+                String::new(),
+            ],
+            vec![Styl::BEZNY, Styl::ton(Ton::Druhy), Styl::BEZNY],
+            None,
+            String::new(),
+        );
+    }
+    napln(s, ID_K0_BEH, t);
     // súhrn od vlákien: najnovší súbor v _suhrn (píše vlákno E pri prehľade 7:30 a 19:30, A na konci fázy)
     let suhrn = najnovsi_suhrn(&s.u.koren, (c.0, c.1, c.2, c.3, c.4)).unwrap_or_else(|| {
         "Súhrn zatiaľ nie je. Píše ho vlákno E pri prehľade o 7:30 a 19:30 a vlákno A na konci fázy práce \
@@ -4338,6 +4376,23 @@ fn skuska(hwnd: Hwnd) {
         spoj.is_some(),
         format!("karta Prehľad – bez spojenia: {}", spoj.map_or("riadok chýba".into(), |i| bunka(dn, i, 1))),
     );
+    // H91: ako krabičky naozaj bežia – skúšobný denník servera (stanica IPTV, meranie dokončené)
+    let bh = zoznam_hwnd(ID_K0_BEH);
+    for i in 0..pocet(bh) {
+        println!(
+            "okno: karta Prehľad – beží: {} = {} ({})",
+            bunka(bh, i, 0).trim(),
+            bunka(bh, i, 1),
+            bunka(bh, i, 2)
+        );
+    }
+    let stanica = (0..pocet(bh)).find(|&i| bunka(bh, i, 0) == "Prehrávanie").map(|i| bunka(bh, i, 1));
+    over(
+        pocet(bh) > 0
+            && bunka(bh, 0, 0).starts_with("01 ")
+            && stanica.as_deref().is_some_and(|t| t.contains("stanica")),
+        format!("karta Prehľad – ako krabičky bežia: {} riadkov, {}", pocet(bh), stanica.unwrap_or_default()),
+    );
     // karta 1
     s_stavom(|s| prepni(s, KARTA_OBRAZY));
     let (k, a) = (zoznam_hwnd(ID_K1_KARTY), zoznam_hwnd(ID_K1_AKT));
@@ -4696,6 +4751,11 @@ pub fn spusti(u: Udaje) -> Option<i32> {
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_K0_PLAN);
         nadpis(ID_K0_NADPIS_DNES, "Dnes v systéme");
         zoznam_novy(hwnd, ID_K0_DNES, true);
+        nadpis(
+            ID_K0_NADPIS_BEH,
+            "Ako krabičky naozaj bežia – prehrávanie, rýchlosť, stav (z denníka servera)",
+        );
+        zoznam_novy(hwnd, ID_K0_BEH, true);
         // karta 1
         nadpis(ID_K1_NADPIS, "Zapísané karty (ORCHIDEA Zapisovač) – najnovšie hore");
         zoznam_novy(hwnd, ID_K1_KARTY, true);
@@ -4823,7 +4883,7 @@ pub fn spusti(u: Udaje) -> Option<i32> {
             })
         });
         s_stavom(|s| {
-            let stlpce: [(i32, &[(&str, i32)]); 10] = [
+            let stlpce: [(i32, &[(&str, i32)]); 11] = [
                 (
                     ID_K0_POCASIE,
                     &[
@@ -4835,6 +4895,7 @@ pub fn spusti(u: Udaje) -> Option<i32> {
                     ],
                 ),
                 (ID_K0_DNES, &[("Čo", 200), ("Stav", 420)]),
+                (ID_K0_BEH, &[("Krabička · čo", 170), ("Ako beží", 440), ("Kedy", 80)]),
                 (
                     ID_K6_NAMAHA,
                     &[
