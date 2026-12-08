@@ -17,14 +17,14 @@ systému KLÍČ.
 |---|---|
 | stav servera | `Klient::stav` – `/health`, `/ready` v koreni servera (bez `/api/v1`) |
 | párovanie kódom (TV) | `parovanie_zacni` → kód na obrazovku; `parovanie_over` / `parovanie_cakaj` (dodrží `interval`, čaká – schválené – 410 prepadol) |
-| tokeny | `UlozenieTokenov` (`SuborTokenov` – atomický zápis so súborom 0600, `PametTokenov`); 401 → jedna obnova → jedno zopakovanie; `odhlas` (204) |
+| tokeny | `UlozenieTokenov` (`SuborTokenov` – atomický zápis so súborom 0600, `PametTokenov`); 401 → jedna obnova → jedno zopakovanie; H93: obnova **vopred** podľa `expires_in` / `exp` z JWT (`nastav_hodiny`, `obnova_vopred`); `odhlas` (204) |
 | profil schopností | `Schopnosti` (staviteľ: dekodéry dodá volajúci) → `schopnosti_uloz` |
 | plán prehrávania | `plan(PlanZiadost)` → `Plan` (metóda, podpísaná adresa, zvuk, titulky, úseky, ďalší diel, `zdroj_pokracovania` = `resume_source`); `adresa_planu` |
 | prúdy a médiá | `otvor(url, GET/HEAD, rozsah)` – podpísané adresy bez tokenu, `Range` → 206; `hls_koniec` |
 | hlásenie priebehu | `priebeh(Priebeh)` – štart, každých 10 s, pauza, posun, stop; vráti `UdajePouzivatela` (tvar `user_data`) |
 | domov | `domov` – bloky sú voľné objekty: `id`, `type` a odhad nadpisu, položiek a textu, celý objekt v `Blok::surovy`; neznámy druh v `nezname_bloky`; `rozlozenie_domova`, `rozlozenie_domova_uloz` (`{id, title, hidden}`) |
 | knižnica | `polozky` (filter a kurzor), `polozka` (detail, verzie, prúdy, externé stopy, obsadenie), `deti` (holé pole) |
-| obrázky a titulky | `adresa_obrazka(odkaz, šírka)` (`?w=`), `adresa_titulkov(odkaz, posun)` |
+| obrázky a titulky | `adresa_obrazka(odkaz, šírka)` (`?w=`), H93: `over_sirky` → `SirkyServera` (ktoré šírky server berie – 422), `adresa_titulkov(odkaz, posun)` |
 | udalosti | `udalosti` → `PrudUdalosti` – prírastkový čítač `text/event-stream` podľa WHATWG HTML |
 | prepojené služby | rozšírenia servera podľa identifikátora skupiny (mená dáva server): `sluzby` (schéma, hodnoty, tajomstvá ako surový JSON, `poradie_poli`), prepojenie účtu kódom `sluzba_prepoj_zacni` → `sluzba_prepoj_cakaj` / `sluzba_prepoj_over`, `sluzba_prepojenie`, `sluzba_odpoj`; nastavenia tokenom `sluzba_nastav`, `sluzba_over` |
 | chyby | `Chyba` – sieť (s údajom, či požiadavka mohla odísť), problém servera podľa RFC 9457, odhlásené, uloženie |
@@ -47,6 +47,13 @@ Obnovovací token sa mení pri každom použití a **opätovné použitie staré
    (`Chyba::Odhlasene`),
 5. server token odmietol (4xx, napr. 401 `refresh_token_reused`) → tokeny sa zabudnú.
 
+**H93 – obnova vopred:** keď sa dá zistiť, dokedy prístupový token platí, obnoví sa pred požiadavkou, ak do konca
+ostáva menej ako 60 s (najviac štvrtina celej platnosti) alebo je už po platnosti – bez zbytočnej odpovede 401,
+druhého spojenia a zopakovania. Token prijatý v tomto behu ide podľa monotónnych hodín (`expires_in`, inak
+`exp − iat`), token z úložiska podľa `exp` z tela JWT (bez overenia podpisu – len odhad; rozhoduje server) voči
+hodinám volajúceho (KLÍČ: čas zo siete). Bez času platnosti ako doteraz. Tie isté pravidlá 1–5; najviac jedna
+obnova na požiadavku; obnova vopred, ktorá nejde (sieť, 429/503, odklad), token zachová.
+
 Tokeny smie mať v rukách len jeden program naraz.
 
 ## Skúšky
@@ -62,13 +69,16 @@ alebo neistá odpoveď (token sa už nepošle), uloženie pred použitím, 401 �
 profil, plán (priamy prúd s rozsahmi 206 a HLS fMP4), priebeh, domov s voľnými blokmi a neznámym blokom (kúsky
 „chunked“), rozloženie domova, knižnica s kurzorom, detail, deti, prúd udalostí rozdelený medzi čítania a chyba
 RFC 9457 a prepojené služby (prepojenie účtu kódom – čaká, prepojené, zamietnuté, prepadnuté; nastavenia tokenom
-s overením). **Skutočný server sa v CI nikdy nevolá.** Vo
+s overením), H93 tokeny JWT (obnova vopred podľa `exp` aj monotónnych hodín, preťaženie pri obnove vopred) a
+obrázky, ktoré vracajú 422 pre nepovolené šírky (zoznam v odpovedi, bez zoznamu, žiadne). **Skutočný server sa
+v CI nikdy nevolá.** Vo
 WebAssembly sa skúšky so sieťou nezostavia.
 
 ## Hypotézy [H] – overí skúšobné pripojenie vlastníka
 
 - `player` v profile: či server prijme iné meno ako `mpv` (predvolené `mpv`),
-- relatívne podpísané adresy sa riešia podľa RFC 3986 voči `…/api/v1/`; parameter `w` obrázka nie je v podpise,
+- relatívne podpísané adresy sa riešia podľa RFC 3986 voči `…/api/v1/`; parameter `w` obrázka nie je v podpise;
+  ktoré šírky server berie, overí `over_sirky` (H93 – 7. 12. na 02 server odmietol `w` kódom 422),
 - polia blokov domova okrem `id` a `type` (preto odhad a celý objekt v `Blok::surovy`),
 - obal rozloženia domova: `GET` prijme holé pole aj `{"blocks": […]}`, `PUT` posiela `{"blocks": […]}`,
 - `subtitles.embedded` = `false` (vložené titulky pošle server ako súbor).
