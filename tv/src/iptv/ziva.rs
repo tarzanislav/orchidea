@@ -1262,8 +1262,12 @@ impl ZivaTv {
         let ph = st.popis.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
         let pw = k.sirka(&pocet, st.popis) + 2.0 * r(12.0);
         let py0 = m.nadpis_z - st.text.velkost * 0.5 - ph / 2.0 + st.text.velkost * 0.1;
-        // prepínač Mriežka · Riadky vľavo od zdroja
-        let x1 = if self.u.zdroj.is_empty() { W - TV_OKRAJ_X } else { W - TV_OKRAJ_X - zdroj_w - r(36.0) };
+        // prepínač Mriežka · Riadky vľavo od zdroja; keď by sa nadpis kategórie nezmestil celý, meno zdroja sa
+        // vynechá (prednosť: nadpis, prepínač, zdroj – pri veľkom písme a menu s názvami)
+        let (_, sw0) = self.prepinac(k, j, W, py0, ph);
+        let celok = k.sirka(&nadpis, st.text) + pw + r(40.0) + sw0[0] + sw0[1] + r(36.0) + zdroj_w;
+        let so_zdrojom = !self.u.zdroj.is_empty() && celok <= m.w;
+        let x1 = if so_zdrojom { W - TV_OKRAJ_X - zdroj_w - r(36.0) } else { W - TV_OKRAJ_X };
         let (po, sw) = self.prepinac(k, j, x1, py0, ph);
         let zam = self.zona == ZonaZivej::Zobrazenie;
         let fill = if zam { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
@@ -1294,7 +1298,7 @@ impl ZivaTv {
         let py = py0;
         k.obdlznik(nx + r(14.0), py, pw, ph, ph / 2.0, t.plocha_vyssia);
         k.text(&pocet, nx + r(14.0) + r(12.0), zakladna_v_strede(py, ph, st.popis), st.popis, t.text_druhy);
-        if !self.u.zdroj.is_empty() {
+        if so_zdrojom {
             let zdroj = skrat(k, &self.u.zdroj, zdroj_w - r(28.0), st.popis);
             let zw = k.sirka(&zdroj, st.popis);
             let zx = W - TV_OKRAJ_X - zw;
