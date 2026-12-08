@@ -1172,7 +1172,7 @@ struct VlaknoIptv {
     /// H82: text pamäte zobrazeného zoznamu (zmena = porovnanie) a prípona prúdu Xtream
     pamat_text: Option<String>,
     pripona: Option<String>,
-    /// H82: stanica z pamäte M3U čaká na adresu zo siete
+    /// H82: stanica z pamäte M3U čaká na adresu zo siete; H105: zruší ju odchod alebo iný výber
     cakajuci_prehraj: Option<KlucStanice>,
 }
 
@@ -1326,6 +1326,23 @@ impl VlaknoIptv {
     }
 
     fn prikaz(&mut self, p: PrikazIptv) {
+        // H105 (nález 7 H103): čakajúce prehratie stanice (zoznam M3U z pamäte karty – adresa príde s obnovou zo
+        // siete) platí, len kým vlastník nevybral nič iné: odchod, iná stanica, film VOD alebo iný zdroj ho zrušia
+        // (predtým sa stanica po obnove spustila sama, aj keď vlastník IPTV medzitým opustil)
+        let dovod = match &p {
+            PrikazIptv::Odchod => Some("odchod z IPTV"),
+            PrikazIptv::Prehraj(_) => Some("iná stanica"),
+            PrikazIptv::VodPrehraj(_) => Some("film VOD"),
+            PrikazIptv::Pridaj(_) | PrikazIptv::OtvorZdroj(_) | PrikazIptv::OdoberZdroj(_) => {
+                Some("iný zdroj")
+            }
+            _ => None,
+        };
+        if let Some(d) = dovod
+            && self.cakajuci_prehraj.take().is_some()
+        {
+            self.zaznam(format!("IPTV: čakajúca stanica zrušená – {d}"));
+        }
         match p {
             PrikazIptv::Otvor => self.otvor(),
             PrikazIptv::Pridaj(z) => self.pridaj(&z),
@@ -4684,6 +4701,105 @@ mod testy {
         r.sprava(SpravaIptv::Stanice(u));
         assert_eq!(r.vezmi_nacitanie(), Some((false, 30)));
         assert!(std::fs::read_to_string(p.0.join("stanice-z1")).is_ok(), "pamäť znova uložená");
+        let _ = std::fs::remove_dir_all(&p.0);
+    }
+
+    /// H105: skúšobný zoznam M3U (2 stanice), odpoveď po `cakaj` ms (obnova zo siete na pozadí).
+    struct PrenosM3uPomaly(Arc<std::sync::atomic::AtomicU64>);
+
+    impl lyra_iptv::Prenos for PrenosM3uPomaly {
+        fn posli(
+            &mut self,
+            url: &orchidea_siet::http::Url,
+            _polia: &[(&str, &str)],
+        ) -> Result<lyra_iptv::Odpoved, Chyba> {
+            let (stav, telo): (u16, &[u8]) = match url.cesta.as_str() {
+                "/zoznam.m3u" => {
+                    let ms = self.0.load(std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(ms));
+                    (200, b"#EXTM3U\n#EXTINF:-1,Jednotka\nhttp://iptv.test/p/1.ts\n#EXTINF:-1,Dvojka\nhttp://iptv.test/p/2.ts\n")
+                }
+                _ => (404, b""),
+            };
+            Ok(lyra_iptv::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka { stav, dovod: String::new(), polia: Vec::new() },
+                telo: Box::new(io::Cursor::new(telo.to_vec())),
+            })
+        }
+    }
+
+    /// H105 (nález 7 H103): stanica zo zoznamu M3U z pamäte karty čaká na adresu zo siete – odchod z IPTV ju zruší
+    /// (predtým sa po obnove spustila sama), iná stanica ju nahradí; bez odchodu sa po obnove prehrá.
+    #[test]
+    fn h105_cakajuca_stanica_m3u_zrusena_odchodom() {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        let p = priecinok("h105-cakajuca");
+        let oneskorenie = Arc::new(AtomicU64::new(0));
+        let vlakno = || {
+            let o = oneskorenie.clone();
+            let vytvor: VytvorKlientaIptv =
+                Box::new(move || lyra_iptv::Klient::novy(Box::new(PrenosM3uPomaly(o.clone()))));
+            let (stx, srx) = std::sync::mpsc::channel();
+            let tx = spusti_vlakno_so_sluzbou(
+                Box::new(UlozenieIptv(p.clone())),
+                Some(Box::new(PamatNaKarte(p.clone()))),
+                vytvor,
+                Box::new(move |s| {
+                    let _ = stx.send(s);
+                }),
+                None,
+            )
+            .unwrap();
+            (tx, srx)
+        };
+        let mut z = Vec::new();
+        // zdroj M3U a pamäť staníc na karte
+        let (tx, srx) = vlakno();
+        tx.send(PrikazIptv::Pridaj(ZadanyZdroj::M3u {
+            adresa: "http://iptv.test/zoznam.m3u".into(),
+            nazov: "Doma".into(),
+        }))
+        .unwrap();
+        let Some(SpravaIptv::Stanice(u)) = bez_zaznamu(&srx, &mut z, Duration::from_secs(10)) else {
+            panic!()
+        };
+        assert_eq!(u.stanice.len(), 2);
+        assert!(bez_zaznamu(&srx, &mut z, Duration::from_millis(1500)).is_none());
+        assert!(z.iter().any(|t| t.starts_with("IPTV: pamäť staníc uložená")), "{z:?}");
+        drop(tx);
+        // ďalšie otvorenia: stanice z pamäte hneď, zoznam zo siete až po 1,5 s
+        oneskorenie.store(1500, SeqCst);
+        let otvor = |tx: &Sender<PrikazIptv>, srx: &Receiver<SpravaIptv>, z: &mut Vec<String>| {
+            tx.send(PrikazIptv::Otvor).unwrap();
+            let Some(SpravaIptv::Stanice(u)) = bez_zaznamu(srx, z, Duration::from_secs(10)) else { panic!() };
+            assert_eq!(u.stanice.len(), 2);
+        };
+        // 1. výber stanice, potom odchod pred obnovou → po obnove sa nič nespustí
+        let (tx, srx) = vlakno();
+        otvor(&tx, &srx, &mut z);
+        z.clear();
+        tx.send(PrikazIptv::Prehraj(1)).unwrap();
+        tx.send(PrikazIptv::Odchod).unwrap();
+        let x = bez_zaznamu(&srx, &mut z, Duration::from_secs(4));
+        assert!(x.is_none(), "po odchode sa stanica nespustí: {x:?}");
+        assert!(z.iter().any(|t| t.ends_with("čaká na zoznam zo siete")), "{z:?}");
+        assert!(z.iter().any(|t| t == "IPTV: čakajúca stanica zrušená – odchod z IPTV"), "{z:?}");
+        assert!(z.iter().any(|t| t.starts_with("IPTV: obnova zo siete – ")), "obnova prebehla: {z:?}");
+        drop(tx);
+        // 2. bez odchodu: iná stanica nahradí čakajúcu, po obnove sa prehrá len tá
+        let (tx, srx) = vlakno();
+        otvor(&tx, &srx, &mut z);
+        z.clear();
+        tx.send(PrikazIptv::Prehraj(0)).unwrap();
+        tx.send(PrikazIptv::Prehraj(1)).unwrap();
+        match bez_zaznamu(&srx, &mut z, Duration::from_secs(10)) {
+            Some(SpravaIptv::Uloha(u)) => assert_eq!(u.adresa, "http://iptv.test/p/2.ts"),
+            x => panic!("{x:?} {z:?}"),
+        }
+        assert!(z.iter().any(|t| t == "IPTV: čakajúca stanica zrušená – iná stanica"), "{z:?}");
+        let x = bez_zaznamu(&srx, &mut z, Duration::from_secs(2));
+        assert!(x.is_none(), "len jedna úloha: {x:?}");
+        drop(tx);
         let _ = std::fs::remove_dir_all(&p.0);
     }
 
