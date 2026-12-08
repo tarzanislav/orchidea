@@ -5,7 +5,8 @@
 //! - **jeden ClientHello** pre obe verzie (RFC 8446 4.2.1, D.1) – žiadny nový pokus so slabšou ponukou; ochrana
 //!   proti zníženiu verzie (RFC 8446 4.1.3) sa kontroluje **ako prvá**,
 //! - len **ECDHE** (dopredná bezpečnosť, RFC 8422) a **AEAD**: ChaCha20-Poly1305 (RFC 7905 – rýchla na RPi bez
-//!   inštrukcií AES), AES-GCM (RFC 5288, RFC 5289); žiadne statické RSA, DHE, CBC ani kompresia,
+//!   inštrukcií AES), AES-GCM (RFC 5288, RFC 5289); žiadne statické RSA, DHE, CBC ani kompresia; poradie podľa
+//!   hardvéru ako v TLS 1.3 (H123, [`ponuka`]),
 //! - úplná výmena (RFC 5246 7.3): Certificate → ServerKeyExchange (podpis nad oboma náhodnými hodnotami
 //!   a parametrami, RFC 8422 5.4) → [CertificateRequest] → ServerHelloDone; klient pošle [prázdny Certificate]
 //!   ClientKeyExchange, ChangeCipherSpec, Finished a čaká na ChangeCipherSpec a Finished servera,
@@ -66,9 +67,9 @@ const ZOSTUP: [u8; 7] = *b"DOWNGRD";
 /// Začiatok textu chyby zlého podpisu ServerKeyExchange (upozornenie decrypt_error, RFC 5246 7.2.2).
 const PODPIS_SKE: &str = "podpis ServerKeyExchange";
 
-/// Sady TLS 1.2 v poradí ponuky (za sadami TLS 1.3): ChaCha20-Poly1305 prvá (rýchla aj bez inštrukcií AES –
-/// RPi 3, 4), potom AES-128-GCM a AES-256-GCM. Pri každej najprv ECDSA, potom RSA.
-pub(super) const PONUKA: [Sada; 6] = [
+/// Sady TLS 1.2 v poradí ponuky (za sadami TLS 1.3) **bez** inštrukcií AES: ChaCha20-Poly1305 prvá (rýchla aj
+/// v softvéri – RPi 3, RPi 4/400), potom AES-128-GCM a AES-256-GCM. Pri každej najprv ECDSA, potom RSA.
+const PONUKA_SOFT: [Sada; 6] = [
     Sada::EcdsaChacha20Poly1305,
     Sada::RsaChacha20Poly1305,
     Sada::EcdsaAes128Gcm,
@@ -77,10 +78,26 @@ pub(super) const PONUKA: [Sada; 6] = [
     Sada::RsaAes256Gcm,
 ];
 
+/// H123: sady TLS 1.2 v poradí ponuky **s** inštrukciami AES a polynomického násobenia (X96, Odroid C4, RPi 5,
+/// PC): AES-128-GCM, AES-256-GCM, až potom ChaCha20-Poly1305. Pri každej najprv ECDSA, potom RSA.
+const PONUKA_HW: [Sada; 6] = [
+    Sada::EcdsaAes128Gcm,
+    Sada::RsaAes128Gcm,
+    Sada::EcdsaAes256Gcm,
+    Sada::RsaAes256Gcm,
+    Sada::EcdsaChacha20Poly1305,
+    Sada::RsaChacha20Poly1305,
+];
+
+/// H123: sady TLS 1.2 v poradí ponuky podľa hardvéru (`aes_hw` – [`super::aes_v_hardveri`]); množina je rovnaká.
+pub(super) fn ponuka(aes_hw: bool) -> [Sada; 6] {
+    if aes_hw { PONUKA_HW } else { PONUKA_SOFT }
+}
+
 impl Sada {
     /// Sada TLS 1.2 z ponuky klienta (iná – aj sada TLS 1.3 – je porušenie protokolu).
     fn z12(kod: u16) -> Option<Sada> {
-        PONUKA.into_iter().find(|s| *s as u16 == kod)
+        PONUKA_SOFT.into_iter().find(|s| *s as u16 == kod)
     }
     /// ECDHE_ECDSA (kľúč EC v certifikáte), inak ECDHE_RSA (RFC 8422 5.3).
     fn ecdsa(self) -> bool {
@@ -805,7 +822,7 @@ mod skusky {
 
     #[test]
     fn zaznam_tls12_tam_a_spat_a_poskodenie() {
-        for sada in PONUKA {
+        for sada in PONUKA_SOFT {
             let (mut a, _) = kluce_prenosu(sada, &[5; 48], &[1; 32], &[2; 32]);
             let mut b = a.clone();
             let navyse = if sada.chacha() { 0 } else { 8 };
@@ -1035,6 +1052,7 @@ mod skusky {
     /// Čo skúšobný server spraví (aj zle).
     #[derive(Debug, Clone, Copy)]
     struct Nastavenie {
+        /// sada v ServerHello; 0 = prvá sada TLS 1.2 z ponuky klienta (server rešpektuje poradie klienta, H123)
         sada: u16,
         /// potvrdí extended_master_secret
         ems: bool,
@@ -1119,6 +1137,10 @@ mod skusky {
             return Err("očakávaný ClientHello".into());
         }
         let klient: [u8; 32] = ch[6..38].try_into().unwrap();
+        let mut n = n;
+        if n.sada == 0 {
+            n.sada = rozsirenia_ch(&ch[4..]).0.into_iter().find(|s| s >> 8 != 0x13).unwrap_or(0);
+        }
         let sada = Sada::z12(n.sada);
         let hash = sada.map_or(Hash::S256, |s| s.hash());
         let mut prepis = Prepis::novy(hash);
@@ -1257,6 +1279,11 @@ mod skusky {
     /// Klient (tls::nadviaz – tá istá cesta ako HTTPS) proti skúšobnému serveru cez TCP na 127.0.0.1. Klient
     /// nesmie žiadať viac náhody, než HTTPS vopred načíta z jadra (`NAHODA_NAJVIAC`).
     fn spoj(n: Nastavenie) -> (Result<String, Chyba>, Result<String, String>) {
+        spoj_hw(n, crate::tls::aes_v_hardveri())
+    }
+
+    /// Ako [`spoj`], poradie ponuky sád klienta podľa `aes_hw` (H123).
+    fn spoj_hw(n: Nastavenie, aes_hw: bool) -> (Result<String, Chyba>, Result<String, String>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let adresa = l.local_addr().unwrap();
         let vlakno = std::thread::spawn(move || {
@@ -1278,14 +1305,16 @@ mod skusky {
                 *v = x;
             }
         };
-        let klient = crate::tls::nadviaz(tcp, "skuska.orchidea", &Skusobny, &mut nahoda).and_then(|mut t| {
-            assert!(t.sada.je_tls12());
-            assert_eq!(t.alpn.as_deref(), Some("http/1.1"));
-            t.write_all(b"ping")?;
-            let mut odpoved = String::new();
-            t.read_to_string(&mut odpoved)?;
-            Ok(format!("{} {odpoved}", t.sada.meno()))
-        });
+        let klient = crate::tls::nadviaz_s(tcp, "skuska.orchidea", &Skusobny, &mut nahoda, aes_hw).and_then(
+            |mut t| {
+                assert!(t.sada.je_tls12());
+                assert_eq!(t.alpn.as_deref(), Some("http/1.1"));
+                t.write_all(b"ping")?;
+                let mut odpoved = String::new();
+                t.read_to_string(&mut odpoved)?;
+                Ok(format!("{} {odpoved}", t.sada.meno()))
+            },
+        );
         // náhoda: 96 B ClientHello, ďalších 40 B (P-256) alebo 56 B (P-384), ak server zvolil krivku NIST
         let krivka = match n.skupina {
             SKUPINA_SECP256R1 => 40,
@@ -1335,8 +1364,26 @@ mod skusky {
         }
     }
 
+    /// H123: skúšobný server TLS 1.2, ktorý rešpektuje poradie klienta, dostane s inštrukciami AES sadu
+    /// ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, bez nich ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 – výmena aj dáta
+    /// prejdú oboma.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna ani sokety TCP")]
+    fn vymena_podla_poradia_klienta() {
+        for (hw, ocak) in [(true, Sada::EcdsaAes128Gcm), (false, Sada::EcdsaChacha20Poly1305)] {
+            let (k, s) = spoj_hw(Nastavenie::sada(0), hw);
+            assert_eq!(k.unwrap(), format!("{} pong", ocak.meno()), "aes_hw={hw}");
+            assert!(s.unwrap().starts_with("ping"));
+        }
+    }
+
     /// ClientHello, ktorý `tls::nadviaz` skutočne pošle (zachytený na 127.0.0.1) – telo správy bez hlavičky.
     fn zachyt_client_hello() -> Vec<u8> {
+        zachyt_client_hello_hw(crate::tls::aes_v_hardveri())
+    }
+
+    /// Ako [`zachyt_client_hello`], poradie ponuky sád podľa `aes_hw` (H123).
+    fn zachyt_client_hello_hw(aes_hw: bool) -> Vec<u8> {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let adresa = l.local_addr().unwrap();
         let vlakno = std::thread::spawn(move || {
@@ -1346,7 +1393,7 @@ mod skusky {
         let tcp = TcpStream::connect(adresa).unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut nahoda = |b: &mut [u8]| b.fill(7);
-        assert!(crate::tls::nadviaz(tcp, "skuska.orchidea", &Skusobny, &mut nahoda).is_err());
+        assert!(crate::tls::nadviaz_s(tcp, "skuska.orchidea", &Skusobny, &mut nahoda, aes_hw).is_err());
         let ch = vlakno.join().unwrap();
         assert_eq!(ch[0], 1);
         ch[4..].to_vec()
@@ -1373,14 +1420,19 @@ mod skusky {
     #[test]
     #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna ani sokety TCP")]
     fn client_hello_ponuka_tls12() {
+        // H123: poradie podľa hardvéru – bez inštrukcií AES ChaCha20 prvá, s nimi AES-128-GCM, AES-256-GCM, ChaCha20
+        for (hw, ocak) in [
+            (false, [0xcca9, 0xcca8, 0xc02b, 0xc02f, 0xc02c, 0xc030]),
+            (true, [0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8]),
+        ] {
+            let sady = rozsirenia_ch(&zachyt_client_hello_hw(hw)).0;
+            let tls12: Vec<u16> = sady.iter().copied().filter(|s| s >> 8 != 0x13).collect();
+            assert_eq!(tls12, ocak, "len ECDHE + AEAD, pri každej šifre ECDSA pred RSA; aes_hw={hw}");
+            assert_eq!(sady.iter().take_while(|s| *s >> 8 == 0x13).count(), 3, "sady TLS 1.3 sú prvé");
+            assert_eq!(ponuka(hw).map(|s| s as u16), ocak);
+        }
         let (sady, roz) = rozsirenia_ch(&zachyt_client_hello());
-        let tls12: Vec<u16> = sady.iter().copied().filter(|s| s >> 8 != 0x13).collect();
-        assert_eq!(
-            tls12,
-            [0xcca9, 0xcca8, 0xc02b, 0xc02f, 0xc02c, 0xc030],
-            "len ECDHE + AEAD, ChaCha20 prvá"
-        );
-        assert!(sady.iter().take_while(|s| *s >> 8 == 0x13).count() >= 3, "sady TLS 1.3 sú prvé");
+        assert_eq!(&sady[3..], ponuka(crate::tls::aes_v_hardveri()).map(|s| s as u16), "bez vstrekovania");
         let hodnota = |t: u16| roz.iter().find(|(x, _)| *x == t).map(|(_, d)| d.clone());
         assert_eq!(hodnota(ROZ_SUPPORTED_VERSIONS).unwrap(), [4, 3, 4, 3, 3], "TLS 1.3, potom TLS 1.2");
         assert_eq!(hodnota(ROZ_EXTENDED_MASTER_SECRET).unwrap(), b"");
