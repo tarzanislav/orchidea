@@ -38,8 +38,9 @@ fn baza_zmensena(n: usize) -> &'static [[f32; 8]; 8] {
     }
 }
 
-/// Jednorozmerná inverzia 8 bodov s krokom `krok` (riadok alebo stĺpec bloku).
-#[inline]
+/// Jednorozmerná inverzia 8 bodov s krokom `krok` (riadok alebo stĺpec bloku) – pôvodná podoba, podľa ktorej sa
+/// overuje [`inverzia_8`].
+#[cfg(test)]
 fn inverzia_1d(b: &[[f32; 8]; 8], vstup: &[f32; 64], zaciatok: usize, krok: usize, von: &mut [f32; 64]) {
     let f = |u: usize| vstup[zaciatok + u * krok];
     let (f0, f1, f2, f3, f4, f5, f6, f7) = (f(0), f(1), f(2), f(3), f(4), f(5), f(6), f(7));
@@ -58,9 +59,64 @@ fn inverzia_1d(b: &[[f32; 8]; 8], vstup: &[f32; 64], zaciatok: usize, krok: usiz
     }
 }
 
+/// Osem jednorozmerných inverzií naraz: `f[u][l]` = koeficient `u` v pruhu `l` → `o[k][l]`. Každý pruh počíta
+/// presne to isté a v tom istom poradí ako [`inverzia_1d`] (aj skratku pre pruh len s DC) – bit po bite rovnaké,
+/// ale prekladač počíta pruhy vektorovo.
+#[inline(always)]
+fn inverzia_8(b: &[[f32; 8]; 8], f: &[[f32; 8]; 8]) -> [[f32; 8]; 8] {
+    let mut o = [[0f32; 8]; 8];
+    for k in 0..4 {
+        for l in 0..8 {
+            let p = f[0][l] * b[0][k] + f[2][l] * b[2][k] + f[4][l] * b[4][k] + f[6][l] * b[6][k];
+            let n = f[1][l] * b[1][k] + f[3][l] * b[3][k] + f[5][l] * b[5][k] + f[7][l] * b[7][k];
+            o[k][l] = p + n;
+            o[7 - k][l] = p - n;
+        }
+    }
+    // pruh len s DC: ako skratka v `inverzia_1d` (rovnaké aj znamienko nuly)
+    for l in 0..8 {
+        if (1..8).all(|u| f[u][l] == 0.0) {
+            let d = f[0][l] * b[0][0];
+            for riadok in o.iter_mut() {
+                riadok[l] = d;
+            }
+        }
+    }
+    o
+}
+
 /// Inverzná DCT bloku 8×8 (koeficienty v prirodzenom poradí, už vynásobené kvantizáciou). Výsledok je bez
-/// posunu o polovicu rozsahu.
+/// posunu o polovicu rozsahu. Stĺpce a potom riadky – vždy osem naraz ([`inverzia_8`]); blok len s DC sa vyplní
+/// jedným číslom (to isté, čo dajú obe skratky za sebou).
 pub fn inverzia(koef: &[f32; 64], von: &mut [f32; 64]) {
+    let b = baza8();
+    if koef[1..].iter().all(|&c| c == 0.0) {
+        von.fill(koef[0] * b[0][0] * b[0][0]);
+        return;
+    }
+    // stĺpce: riadky koeficientov sú pruhy (stĺpec x = pruh x)
+    let mut f = [[0f32; 8]; 8];
+    for (u, r) in f.iter_mut().enumerate() {
+        r.copy_from_slice(&koef[u * 8..u * 8 + 8]);
+    }
+    let stlpce = inverzia_8(b, &f);
+    // riadky: pruh = riadok y, koeficient u = stĺpec u výsledku stĺpcov
+    for (u, r) in f.iter_mut().enumerate() {
+        for (y, v) in r.iter_mut().enumerate() {
+            *v = stlpce[y][u];
+        }
+    }
+    let riadky = inverzia_8(b, &f);
+    for (k, r) in riadky.iter().enumerate() {
+        for (y, &v) in r.iter().enumerate() {
+            von[y * 8 + k] = v;
+        }
+    }
+}
+
+/// Pôvodná inverzia stĺpec po stĺpci (na skúšku zhody s [`inverzia`]).
+#[cfg(test)]
+fn inverzia_po_jednom(koef: &[f32; 64], von: &mut [f32; 64]) {
     let b = baza8();
     let mut stlpce = [0f32; 64];
     for x in 0..8 {
@@ -127,6 +183,34 @@ pub fn dopredna(vzorky: &[f32; 64], von: &mut [f32; 64]) {
 mod testy {
     use super::*;
     use orchidea_jadro::nahoda::Nahoda;
+
+    /// Inverzia po osem pruhov dáva bit po bite (aj znamienko nuly) to isté ako stĺpec po stĺpci: náhodné bloky
+    /// s rôznym počtom nenulových koeficientov, bloky len s DC, len s prvým riadkom alebo stĺpcom, záporné nuly.
+    #[test]
+    fn inverzia_po_osem_ako_po_jednom() {
+        let mut n = Nahoda::zo_semienka(11);
+        for pokus in 0..20_000 {
+            let mut k = [0f32; 64];
+            let nenulovych = [0, 1, 2, 3, 8, 15, 64][pokus % 7];
+            for _ in 0..nenulovych {
+                let i = match pokus % 5 {
+                    0 => n.mensie_ako(8) as usize,     // len prvý riadok
+                    1 => n.mensie_ako(8) as usize * 8, // len prvý stĺpec
+                    _ => n.mensie_ako(64) as usize,
+                };
+                k[i] = (n.mensie_ako(2048) as f32 - 1024.0) * (1 + n.mensie_ako(40)) as f32;
+            }
+            if pokus % 13 == 0 {
+                k[0] = -0.0;
+            }
+            let (mut a, mut b) = ([0f32; 64], [0f32; 64]);
+            inverzia(&k, &mut a);
+            inverzia_po_jednom(&k, &mut b);
+            for i in 0..64 {
+                assert_eq!(a[i].to_bits(), b[i].to_bits(), "pokus {pokus}, bod {i}: {} vs {}", a[i], b[i]);
+            }
+        }
+    }
 
     #[test]
     fn tam_a_spat_presne() {
