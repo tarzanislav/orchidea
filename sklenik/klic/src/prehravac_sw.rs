@@ -1883,7 +1883,7 @@ mod skusky {
         let mut v = Vysledok::default();
         let mut posunute = false;
         let mut prikazy = || {
-            // po 1,5 s posun o 3 s dopredu
+            // po 1,5 s posun dopredu (H74: najmenší krok pretáčania 10 s, cieľ najviac 1 s pred koncom → ~9 s)
             (!posunute && start.elapsed() > Duration::from_millis(1500)).then(|| {
                 posunute = true;
                 Prikaz::Posun(3_000_000_000)
@@ -1917,6 +1917,7 @@ mod skusky {
             &mut meranie,
         );
         let (celok, _) = meranie.koniec(Instant::now(), p.praca(), Default::default());
+        println!("{celok}");
         let pole = |n: &str| -> u64 {
             let z =
                 celok.split(' ').find_map(|c| c.strip_prefix(n)).unwrap_or_else(|| panic!("{n} v {celok}"));
@@ -1967,9 +1968,11 @@ mod skusky {
         assert!(!o.zobrazene_md5.is_empty());
         let zle = o.zobrazene_md5.iter().filter(|m| !referencia.contains(*m)).count();
         assert_eq!(zle, 0, "{zle} zobrazených snímok nie je bitovo presných (z {})", o.zobrazene_md5.len());
-        // posun o 3 s preskočí ~72 snímok; zvyšok sa zobrazí (aspoň polovica – pomalý behúň smie vynechávať)
+        // H87: od H74 je posun najmenej 10 s (cieľ 1 s pred koncom, vykoná sa po 0,8 s pokoja) – zobrazí sa začiatok
+        // po posun (~36–55 snímok) a posledná sekunda (~24), aspoň polovica (pomalý behúň smie vynechávať); doteraz
+        // skúška čakala posun o 3 s (72 snímok) a padala (zobrazených 77 z 240)
         let n = o.zobrazene_md5.len();
-        assert!(2 * n >= referencia.len() - 72, "zobrazených {n} z {}", referencia.len());
+        assert!(2 * n >= 36 + 24, "zobrazených {n} z {}", referencia.len());
         assert!(n + 50 <= referencia.len(), "posun preskočil časť filmu ({n} z {})", referencia.len());
     }
 
