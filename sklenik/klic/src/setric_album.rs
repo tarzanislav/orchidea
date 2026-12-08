@@ -16,7 +16,10 @@
 //! - **karta len na čítanie:** oddiel pripojený len na čas zoznamu alebo čítania jedného súboru
 //!   (`OddielKarty::otvor_na_datovom_citanie` – nič sa nevytvorí ani nezapíše);
 //! - **súkromie:** mená a obsah fotiek nikdy do denníka ani zberača – len počty a časy
-//!   (`TV šetrič: album – N fotiek na karte, fotka X ms (čítanie A, dekódovanie B, zmenšenie C)`).
+//!   (`TV šetrič: album – N fotiek na karte, fotka X ms (čítanie A, dekódovanie B, zmenšenie C)`);
+//! - **pamäť (H101, nález kontroly 3):** PNG sa dekóduje celé (bez zmenšenia v dekodéri – 7000 × 7000 = +494 MB
+//!   [F x86 VmHWM]), preto najviac [`NAJVIAC_PNG_BODOV`]; každá fotka aj podľa voľnej pamäte (`MemAvailable` –
+//!   odhad [`odhad_pamate`] najviac polovica). Väčšia sa preskočí s riadkom v denníku – formát a Mpx, nikdy meno.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -43,6 +46,59 @@ const POKUSOV: usize = 8;
 /// Limity dekodéra (ako plagáty – 50 Mpx).
 fn limity() -> Limity {
     Limity { pixelov: 50_000_000, bajtov: 256 << 20, metadat: 8 << 20 }
+}
+
+/// **H101 (nález kontroly 3):** najviac obrazových bodov PNG – PNG sa dekóduje celé (JPEG zmenšený už v DCT), 16 Mpx
+/// ≈ 160 MB (pokryje 4K a fotoaparát 12–16 Mpx); väčšie sa preskočí (RPi 3 B+ má 1 GB RAM).
+pub const NAJVIAC_PNG_BODOV: u64 = 16_000_000;
+
+/// **H101:** odhad pamäte (bajty) na dekódovanie fotky `sirka × vyska` – zmerané na x86 (VmHWM, nález kontroly 3):
+/// PNG 7000 × 7000 → +494 MB (≈ 10 B na bod; 16-bitové vzorky 2×), JPEG 8000 × 6000 → +114 MB (≈ 2,5 B na bod
+/// súboru).
+pub fn odhad_pamate(format: orchidea_formaty::Format, sirka: usize, vyska: usize, bitov: u8) -> u64 {
+    let bodov = sirka as u64 * vyska as u64;
+    match format {
+        orchidea_formaty::Format::Png => bodov.saturating_mul(if bitov > 8 { 20 } else { 10 }),
+        _ => bodov.saturating_mul(5) / 2,
+    }
+}
+
+/// **H101:** `MemAvailable` z textu `/proc/meminfo` v bajtoch (`None` = riadok chýba alebo je iný).
+pub fn volna_z_meminfo(t: &str) -> Option<u64> {
+    t.lines()
+        .find_map(|r| r.strip_prefix("MemAvailable:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
+        .map(|kb| kb.saturating_mul(1024))
+}
+
+/// **H101:** voľná pamäť krabičky teraz (`MemAvailable`); `None` = nevedno (kontroluje sa len limit PNG).
+fn volna_pamat() -> Option<u64> {
+    volna_z_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+/// **H101:** prečo sa fotka nepripravila.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preskok {
+    /// iný formát alebo poškodený súbor
+    Chybna,
+    /// priveľká na pamäť: PNG nad [`NAJVIAC_PNG_BODOV`] alebo odhad nad polovicu voľnej pamäte – (PNG, Mpx, kvôli
+    /// voľnej pamäti)
+    Velka { png: bool, mpx: u64, pamat: bool },
+}
+
+impl Preskok {
+    /// Riadok denníka – len formát a veľkosť, nikdy meno súboru.
+    pub fn riadok(&self) -> Option<String> {
+        let Preskok::Velka { png, mpx, pamat } = *self else { return None };
+        Some(format!(
+            "TV šetrič: album – fotka preskočená: {} {mpx} Mpx {}",
+            if png { "PNG" } else { "JPEG" },
+            if pamat {
+                "– málo voľnej pamäte (H101)".to_string()
+            } else {
+                format!("nad limit PNG {} Mpx (H101)", NAJVIAC_PNG_BODOV / 1_000_000)
+            }
+        ))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -290,15 +346,42 @@ impl Casy {
 }
 
 /// **Fotka pre obrazovku `sw × sh`** z bajtov súboru (JPEG, PNG): natočená podľa Exif, zmenšená, aby sa zmestila
-/// do obrazovky, s dátumom snímania. Vráti aj časy dekódovania a zmenšenia; `None` = iný formát alebo poškodený.
-pub fn priprav_fotku(data: &[u8], sw: usize, sh: usize) -> Option<(FotkaAlbumu, Duration, Duration)> {
-    use orchidea_formaty::{Format, jpeg};
+/// do obrazovky, s dátumom snímania. Vráti aj časy dekódovania a zmenšenia. H101: `volna` – voľná pamäť
+/// (`MemAvailable`); PNG nad [`NAJVIAC_PNG_BODOV`] a fotka s odhadom ([`odhad_pamate`]) nad polovicu voľnej pamäte
+/// sa nedekóduje ([`Preskok::Velka`]).
+pub fn priprav_fotku(
+    data: &[u8],
+    sw: usize,
+    sh: usize,
+    volna: Option<u64>,
+) -> Result<(FotkaAlbumu, Duration, Duration), Preskok> {
+    use orchidea_formaty::Format;
     let t = Instant::now();
-    let format = orchidea_formaty::rozpoznaj(data)?;
+    let format = orchidea_formaty::rozpoznaj(data).ok_or(Preskok::Chybna)?;
     if !matches!(format, Format::Jpeg | Format::Png) {
-        return None;
+        return Err(Preskok::Chybna);
     }
-    let popis = orchidea_formaty::citaj_popis(data, &limity()).ok()?;
+    let popis = orchidea_formaty::citaj_popis(data, &limity()).map_err(|_| Preskok::Chybna)?;
+    // H101: priveľká fotka sa nedekóduje (PNG celé – stovky MB)
+    let png = format == Format::Png;
+    let bodov = popis.sirka as u64 * popis.vyska as u64;
+    let pamat = volna.is_some_and(|v| odhad_pamate(format, popis.sirka, popis.vyska, popis.bitov) > v / 2);
+    if pamat || (png && bodov > NAJVIAC_PNG_BODOV) {
+        return Err(Preskok::Velka { png, mpx: bodov.div_ceil(1_000_000), pamat });
+    }
+    dekoduj_fotku(data, format, &popis, t, sw, sh).ok_or(Preskok::Chybna)
+}
+
+/// Dekódovanie, natočenie a zmenšenie fotky (`popis` – z [`orchidea_formaty::citaj_popis`]).
+fn dekoduj_fotku(
+    data: &[u8],
+    format: orchidea_formaty::Format,
+    popis: &orchidea_formaty::obraz::Popis,
+    t: Instant,
+    sw: usize,
+    sh: usize,
+) -> Option<(FotkaAlbumu, Duration, Duration)> {
+    use orchidea_formaty::{Format, jpeg};
     let datum = popis.metadata.exif.as_deref().and_then(datum_snimania);
     // cieľ na obrazovke (po natočení) a v polohe súboru (pred natočením – natočenie 5–8 vymení osi)
     let otocena = (5..=8).contains(&popis.metadata.natocenie);
@@ -354,6 +437,8 @@ struct Statistika {
     spolu: Casy,
     najdlhsie: Duration,
     chybnych: usize,
+    /// H101: priveľké na pamäť (preskočené)
+    velkych: usize,
     v_teple: usize,
 }
 
@@ -372,6 +457,8 @@ struct Vlakno {
     stat: Statistika,
     posli: Box<dyn Fn(SpravaAlbumu) + Send>,
     zaznam: Box<dyn Fn(String) + Send>,
+    /// H101: voľná pamäť (`MemAvailable`) pred každou fotkou
+    volna: fn() -> Option<u64>,
 }
 
 impl Vlakno {
@@ -381,6 +468,7 @@ impl Vlakno {
     }
 
     /// Pripraví ďalšiu fotku podľa poradia (chybný súbor = ďalší, najviac [`POKUSOV`]); len počty, nikdy mená.
+    /// H101: priveľká fotka sa preskočí – riadok do denníka pri prvej v šetriči (formát a Mpx), potom len počet.
     fn priprav(&mut self) -> Option<(FotkaAlbumu, Casy)> {
         let n = self.zoznam.fotky.len();
         for _ in 0..POKUSOV.min(2 * n + 1) {
@@ -391,12 +479,24 @@ impl Vlakno {
             let t = Instant::now();
             let data = self.zdroj.citaj(&self.zoznam.fotky[i]);
             let citanie = t.elapsed();
-            match data.ok().and_then(|d| priprav_fotku(&d, self.rozmer.0, self.rozmer.1)) {
-                Some((f, dekodovanie, zmensenie)) => {
+            let Ok(d) = data else {
+                self.stat.chybnych += 1;
+                continue;
+            };
+            match priprav_fotku(&d, self.rozmer.0, self.rozmer.1, (self.volna)()) {
+                Ok((f, dekodovanie, zmensenie)) => {
                     self.posledna = Some(i);
                     return Some((f, Casy { citanie, dekodovanie, zmensenie }));
                 }
-                None => self.stat.chybnych += 1,
+                Err(Preskok::Chybna) => self.stat.chybnych += 1,
+                Err(p) => {
+                    if self.stat.velkych == 0
+                        && let Some(r) = p.riadok()
+                    {
+                        (self.zaznam)(r);
+                    }
+                    self.stat.velkych += 1;
+                }
             }
         }
         None
@@ -470,8 +570,8 @@ impl Vlakno {
             }
             None => {
                 (self.zaznam)(format!(
-                    "{r} – žiadna sa nedá prečítať (chybné súbory {}) – Nočná orchidea",
-                    self.stat.chybnych
+                    "{r} – žiadna sa nedá prečítať (chybné súbory {}, priveľké {}) – Nočná orchidea",
+                    self.stat.chybnych, self.stat.velkych
                 ));
                 (self.posli)(SpravaAlbumu::Ziadna);
             }
@@ -504,7 +604,7 @@ impl Vlakno {
             let n = s.fotiek as u32;
             (self.zaznam)(format!(
                 "TV šetrič: album koniec – fotiek {}, priemer {} ms (čítanie {}, dekódovanie {}, zmenšenie {} ms), \
-                 najdlhšie {} ms; chybné súbory {}, odložené v teple {}",
+                 najdlhšie {} ms; chybné súbory {}, priveľké {}, odložené v teple {}",
                 s.fotiek,
                 (s.spolu.spolu() / n).as_millis(),
                 (s.spolu.citanie / n).as_millis(),
@@ -512,6 +612,7 @@ impl Vlakno {
                 (s.spolu.zmensenie / n).as_millis(),
                 s.najdlhsie.as_millis(),
                 s.chybnych,
+                s.velkych,
                 s.v_teple
             ));
         }
@@ -550,6 +651,7 @@ impl SluzbaAlbumu {
                 stat: Statistika::default(),
                 posli,
                 zaznam,
+                volna: volna_pamat,
             };
             while let Ok(p) = rx.recv() {
                 match p {
@@ -698,26 +800,29 @@ mod skusky {
     #[test]
     fn h89_fotka_na_obrazovku_1080p_a_4k() {
         let d = jpeg(4800, 1200, None, Some("2021:12:24 18:00:00"));
-        let (f, _, _) = priprav_fotku(&d, 1920, 1080).unwrap();
+        let (f, _, _) = priprav_fotku(&d, 1920, 1080, None).unwrap();
         assert_eq!((f.obraz.w, f.obraz.h, f.datum), (1920, 480, Some((2021, 12, 24))));
         assert_eq!(f.obraz.body.len(), 1920 * 480);
-        let (f, _, _) = priprav_fotku(&d, 3840, 2160).unwrap();
+        let (f, _, _) = priprav_fotku(&d, 3840, 2160, None).unwrap();
         assert_eq!((f.obraz.w, f.obraz.h), (3840, 960), "4K: viac bodov, ten istý pomer strán");
         // natočenie 6 (na výšku): 640 × 480 v súbore → 480 × 640 na obrazovke; menšia sa nezväčšuje
         let d = jpeg(640, 480, Some(6), None);
-        let (f, _, _) = priprav_fotku(&d, 1920, 1080).unwrap();
+        let (f, _, _) = priprav_fotku(&d, 1920, 1080, None).unwrap();
         assert_eq!((f.obraz.w, f.obraz.h, f.datum), (480, 640, None));
         // na výšku väčšia ako obrazovka: obmedzí výška
         let d = jpeg(1600, 1200, Some(8), None);
-        let (f, _, _) = priprav_fotku(&d, 1920, 1080).unwrap();
+        let (f, _, _) = priprav_fotku(&d, 1920, 1080, None).unwrap();
         assert_eq!((f.obraz.w, f.obraz.h), (810, 1080));
         // PNG áno, iný formát a poškodený súbor nie
         let o = Obraz::novy(300, 200, Model::Rgb, false, Vzorky::U8(vec![90; 300 * 200 * 3])).unwrap();
         let png = orchidea_formaty::zapis(&o, orchidea_formaty::Format::Png).unwrap();
-        let (f, _, _) = priprav_fotku(&png, 1920, 1080).unwrap();
+        let (f, _, _) = priprav_fotku(&png, 1920, 1080, None).unwrap();
         assert_eq!((f.obraz.w, f.obraz.h, f.obraz.body[0]), (300, 200, 0x5A5A5A));
-        assert!(priprav_fotku(b"\xFF\xD8\xFF\xE0 poskodene", 1920, 1080).is_none());
-        assert!(priprav_fotku(b"text", 1920, 1080).is_none());
+        assert_eq!(
+            priprav_fotku(b"\xFF\xD8\xFF\xE0 poskodene", 1920, 1080, None).err(),
+            Some(Preskok::Chybna)
+        );
+        assert_eq!(priprav_fotku(b"text", 1920, 1080, None).err(), Some(Preskok::Chybna));
     }
 
     /// H89: meranie prípravy fotky 12 Mpx (4000 × 3000, JPEG) pre 1080p a 4K – len ručne
@@ -730,7 +835,7 @@ mod skusky {
             let mut casy = Vec::new();
             for _ in 0..3 {
                 let t = Instant::now();
-                let (f, dek, zm) = priprav_fotku(&d, sw, sh).unwrap();
+                let (f, dek, zm) = priprav_fotku(&d, sw, sh, None).unwrap();
                 casy.push((t.elapsed().as_millis(), dek.as_millis(), zm.as_millis(), f.obraz.w, f.obraz.h));
             }
             println!("H89 meranie: {} kB JPEG 4000×3000 → {sw}×{sh}: {casy:?}", d.len() / 1024);
@@ -746,7 +851,7 @@ mod skusky {
                 jazyk: orchidea_tv::texty::Jazyk::Sk,
             };
             let mut a = orchidea_tv::album::SetricAlbum::novy(st, n);
-            let (f, _, _) = priprav_fotku(&d, sw, sh).unwrap();
+            let (f, _, _) = priprav_fotku(&d, sw, sh, None).unwrap();
             let t = Instant::now();
             a.udalost(orchidea_tv::album::UdalostAlbumu::Cas { hodina: 20, minuta: 15 });
             a.udalost(orchidea_tv::album::UdalostAlbumu::Fotka(Box::new(f)));
@@ -843,6 +948,91 @@ mod skusky {
         .unwrap();
         s.posli(PrikazAlbumu::Zacni { sirka: 1920, vyska: 1080 });
         assert!(matches!(rx.recv_timeout(Duration::from_secs(10)), Ok(SpravaAlbumu::Ziadna)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// H101: PNG `w × h` len v hlavičke – malý PNG s prepísaným rozmerom v IHDR (aj CRC); popis ho prečíta, dekódovať
+    /// sa nemá (IDAT nesedí – keby sa dekódoval, skončí chybou, nie stovkami MB).
+    fn png_hlavicka(w: u32, h: u32) -> Vec<u8> {
+        let o = Obraz::novy(2, 2, Model::Rgb, false, Vzorky::U8(vec![90; 12])).unwrap();
+        let mut d = orchidea_formaty::zapis(&o, orchidea_formaty::Format::Png).unwrap();
+        assert_eq!(&d[12..16], b"IHDR");
+        d[16..20].copy_from_slice(&w.to_be_bytes());
+        d[20..24].copy_from_slice(&h.to_be_bytes());
+        let crc = orchidea_formaty::kontrola::crc32(&d[12..29]);
+        d[29..33].copy_from_slice(&crc.to_be_bytes());
+        d
+    }
+
+    /// **H101 (nález kontroly 3):** PNG sa dekóduje celé – nad 16 Mpx sa preskočí (7000 × 7000 = +494 MB [F x86]),
+    /// fotka s odhadom pamäte nad polovicu `MemAvailable` tiež (aj JPEG); riadok denníka bez mena súboru.
+    #[test]
+    fn h101_velke_png_a_malo_pamate_preskocit() {
+        let velke = png_hlavicka(7000, 7000);
+        let p = orchidea_formaty::citaj_popis(&velke, &limity()).unwrap();
+        assert_eq!((p.sirka, p.vyska), (7000, 7000), "popis z hlavičky");
+        let e = priprav_fotku(&velke, 1920, 1080, None).err();
+        assert_eq!(e, Some(Preskok::Velka { png: true, mpx: 49, pamat: false }));
+        let r = e.unwrap().riadok().unwrap();
+        assert_eq!(r, "TV šetrič: album – fotka preskočená: PNG 49 Mpx nad limit PNG 16 Mpx (H101)");
+        // tesne nad limitom áno, na limite nie (4000 × 4000 = 16 Mpx – len popis, dekódovanie zlyhá na IDAT)
+        assert!(matches!(
+            priprav_fotku(&png_hlavicka(4001, 4000), 1920, 1080, None),
+            Err(Preskok::Velka { .. })
+        ));
+        assert_eq!(priprav_fotku(&png_hlavicka(4000, 4000), 1920, 1080, None).err(), Some(Preskok::Chybna));
+        // voľná pamäť: odhad nad polovicu MemAvailable – preskočiť aj JPEG
+        let d = jpeg(320, 240, None, None);
+        assert_eq!(odhad_pamate(orchidea_formaty::Format::Jpeg, 320, 240, 8), 192_000);
+        assert_eq!(odhad_pamate(orchidea_formaty::Format::Png, 7000, 7000, 8), 490_000_000);
+        assert_eq!(odhad_pamate(orchidea_formaty::Format::Png, 100, 100, 16), 200_000);
+        let e = priprav_fotku(&d, 1920, 1080, Some(300_000)).err();
+        assert_eq!(e, Some(Preskok::Velka { png: false, mpx: 1, pamat: true }));
+        assert!(e.unwrap().riadok().unwrap().ends_with("JPEG 1 Mpx – málo voľnej pamäte (H101)"));
+        assert!(priprav_fotku(&d, 1920, 1080, Some(400_000)).is_ok());
+        assert!(priprav_fotku(&d, 1920, 1080, None).is_ok(), "voľná pamäť nevedno – len limit PNG");
+        assert_eq!(Preskok::Chybna.riadok(), None);
+        // MemAvailable z /proc/meminfo
+        let m = "MemTotal:        948012 kB\nMemFree:          41236 kB\nMemAvailable:    512000 kB\n";
+        assert_eq!(volna_z_meminfo(m), Some(512_000 * 1024));
+        assert_eq!(volna_z_meminfo("MemTotal: 1 kB"), None);
+    }
+
+    /// **H101:** služba albumu – priveľké PNG sa preskočí s riadkom v denníku (formát a Mpx, nikdy meno súboru); keď
+    /// je jediné, `Ziadna` (Nočná orchidea) a v riadku počet priveľkých.
+    #[test]
+    fn h101_sluzba_preskoci_velke_png_bez_mena() {
+        let d = docasny("velke");
+        std::fs::create_dir_all(d.join("Rodina-Tajne")).unwrap();
+        std::fs::write(d.join("Rodina-Tajne/svadba-panorama.png"), png_hlavicka(9000, 3000)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let denn = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let dz = denn.clone();
+        let s = SluzbaAlbumu::spusti(
+            Box::new(PriecinokAlbumu(d.clone())),
+            teplo(20.0),
+            Box::new(move |m| {
+                let _ = tx.send(m);
+            }),
+            Box::new(move |r| dz.lock().unwrap().push(r)),
+        )
+        .unwrap();
+        s.posli(PrikazAlbumu::Zacni { sirka: 1920, vyska: 1080 });
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(10)), Ok(SpravaAlbumu::Ziadna)));
+        drop(s);
+        std::thread::sleep(Duration::from_millis(100));
+        let riadky = denn.lock().unwrap().clone();
+        assert_eq!(
+            riadky.iter().filter(|r| r.contains("fotka preskočená: PNG 27 Mpx nad limit PNG 16 Mpx")).count(),
+            1,
+            "jeden riadok za šetrič: {riadky:?}"
+        );
+        assert!(riadky.iter().any(|r| r.contains("(chybné súbory 0, priveľké ")), "{riadky:?}");
+        for r in &riadky {
+            for zakazane in ["Rodina", "Tajne", "svadba", "panorama", ".png"] {
+                assert!(!r.contains(zakazane), "meno v denníku: {r}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }
