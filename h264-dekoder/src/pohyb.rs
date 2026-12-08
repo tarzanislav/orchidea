@@ -13,6 +13,35 @@ use crate::transformacia::{skaluj_4x4, skaluj_8x8, transformuj_4x4, transformuj_
 use orchidea_h264::rez::TypRezu;
 use orchidea_jadro::{Chyba, Vysledok};
 
+/// Pracovná pamäť makrobloku, ktorá sa v reze používa opakovane (bez nulovania ≈ 7 kB na makroblok): zvyšky sú mimo
+/// práve zapísaných blokov vždy 0 ([`Zvysky::vynuluj`]); predikcia `pj`, `pf` a predikcie zoznamov `tj`, `tf` sa pred
+/// čítaním vždy celé prepíšu. Pri chybe sa pamäť nevracia (ďalší makroblok dostane novú vynulovanú).
+pub(crate) struct Pracovne {
+    pub(crate) z: Zvysky,
+    pub(crate) pj: [i32; 256],
+    pub(crate) pf: [[i32; 64]; 2],
+    tj: [[i32; 256]; 2],
+    tf: [[[i32; 64]; 2]; 2],
+}
+
+impl std::fmt::Debug for Pracovne {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pracovne")
+    }
+}
+
+impl Pracovne {
+    pub(crate) fn nove() -> Box<Pracovne> {
+        Box::new(Pracovne {
+            z: Zvysky::nove(),
+            pj: [0; 256],
+            pf: [[0; 64]; 2],
+            tj: [[0; 256]; 2],
+            tf: [[[0; 64]; 2]; 2],
+        })
+    }
+}
+
 fn chyba(t: impl Into<String>) -> Chyba {
     Chyba::PoskodeneData(format!("H.264: {}", t.into()))
 }
@@ -733,13 +762,8 @@ impl DekoderRezu<'_> {
 
     /// Predikcia vzoriek medzisnímkového makrobloku po oblastiach s rovnakým pohybom (celý makroblok, bloky
     /// 8 × 8 alebo 4 × 4): interpolácia z L0 a L1, potom spojenie s váhami (8.4.2.3).
-    fn predikcia_inter(
-        &self,
-        a: usize,
-        info: &InfoMb,
-        pj: &mut [i32; 256],
-        pf: &mut [[i32; 64]; 2],
-    ) -> Vysledok<()> {
+    fn predikcia_inter(&self, a: usize, info: &InfoMb, p: &mut Pracovne) -> Vysledok<()> {
+        let Pracovne { pj, pf, tj, tf, .. } = p;
         // makroblok poľa (MBAFF aj obraz poľa): súradnice v poli (riadok poľa = 16 · riadok párov)
         let pole = self.mapa[a].pole;
         let w_mb = self.sirka_mb();
@@ -770,8 +794,6 @@ impl DekoderRezu<'_> {
                 }
             }
         }
-        let mut tj = [[0i32; 256]; 2];
-        let mut tf = [[[0i32; 64]; 2]; 2];
         for &(bx, by, d) in &kusy[..n] {
             let b = by * 4 + bx;
             let (rr, mv) = pohyb(b);
@@ -864,10 +886,10 @@ impl DekoderRezu<'_> {
             info.mv[0] = [mv; 16];
             info.ref_id[0] = [self.ref_mb(a, 0, 0)?.id; 4];
         }
-        // predikcia do pamäte volajúceho (bez kopírovania 1,5 kB pri návrate)
-        let (mut pj, mut pf) = ([0i32; 256], [[0i32; 64]; 2]);
-        self.predikcia_inter(a, &info, &mut pj, &mut pf)?;
-        self.zapis_predikciu(a, &pj, &pf);
+        let mut p = self.pracovne.take().unwrap_or_else(Pracovne::nove);
+        self.predikcia_inter(a, &info, &mut p)?;
+        self.zapis_predikciu(a, &p.pj, &p.pf);
+        self.pracovne = Some(p);
         self.mapa[a] = info;
         Ok(())
     }
@@ -1141,10 +1163,18 @@ impl DekoderRezu<'_> {
             self.prir_qp = 0;
         }
         info.qp = *qp;
-        let mut z = Zvysky::nove();
-        self.citaj_zvysky(e, &mut info, a, false, cbp_luma, cbp_farby, *qp, &mut z)?;
-        let (mut pj, mut pf) = ([0i32; 256], [[0i32; 64]; 2]);
-        self.predikcia_inter(a, &info, &mut pj, &mut pf)?;
+        let mut p = self.pracovne.take().unwrap_or_else(Pracovne::nove);
+        debug_assert!(p.z.je_nulove());
+        self.citaj_zvysky(e, &mut info, a, false, cbp_luma, cbp_farby, *qp, &mut p.z)?;
+        self.predikcia_inter(a, &info, &mut p)?;
+        if cbp == 0 {
+            // bez zvyškov: predikcia (už v 0 … 255) priamo do snímky
+            self.zapis_predikciu(a, &p.pj, &p.pf);
+            self.pracovne = Some(p);
+            self.mapa[a] = info;
+            return Ok(());
+        }
+        let Pracovne { z, pj, pf, .. } = &mut *p;
         let (px, py, kr) = self.poloha(a);
         let w = self.snimka.sirka;
         if info.t8x8 {
@@ -1178,8 +1208,10 @@ impl DekoderRezu<'_> {
                 }
             }
         }
-        self.rekonstrukcia_farby(&z, &mut pf, *qp, false);
-        self.zapis_farby(a, &pf);
+        self.rekonstrukcia_farby(z, pf, *qp, false);
+        self.zapis_farby(a, pf);
+        z.vynuluj(false, cbp_luma, cbp_farby);
+        self.pracovne = Some(p);
         self.mapa[a] = info;
         Ok(())
     }
