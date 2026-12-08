@@ -14,6 +14,9 @@
 //! chyby (meno neexistuje, certifikát, 4xx) idú von hneď. Živý prúd ([`KlientHttp::otvor_prud`]) a súbor po
 //! rozsahoch ([`OtvaracHttp`]) majú opakovanie vo svojej vrstve (`zivy`, `rozsah`) – tu jeden pokus.
 //!
+//! H104: živý samostatný zvuk HLS sťahuje bez opakovania ([`Stahovac::stiahni_raz`] – opakuje obnova v `hls`);
+//! vo vlákne „lyra-prud“ sa po Stop alebo prepnutí stanice už neopakuje ani nečaká (`vlakno::zastavene`).
+//!
 //! Adresa (pri S3 podpísaná, s menom servera) sa nikde nevypíše – `Debug` ani chyby ju neobsahujú.
 
 use std::io::Read;
@@ -150,9 +153,15 @@ impl KlientHttp {
     }
 
     /// H52: požiadavka GET s opakovaním po dočasnej chybe siete alebo prechodnom stave servera (408, 429, 5xx) –
-    /// najviac [`KlientHttp::opakovani`]-krát, odstup od [`KlientHttp::prvy_odstup`] dvojnásobne (0,5 s, 1 s, 2 s,
-    /// 4 s). Chladne: medzi pokusmi vlákno spí.
-    fn ziadaj_s_opakovanim(&self, url: &Url, navyse: &[(&str, &str)]) -> Vysledok<bazen::Odpoved> {
+    /// najviac `opakovani`-krát ([`KlientHttp::opakovani`]; H104: 0 = jeden pokus pre živý samostatný zvuk),
+    /// odstup od [`KlientHttp::prvy_odstup`] dvojnásobne (0,5 s, 1 s, 2 s, 4 s). Chladne: medzi pokusmi vlákno spí.
+    /// H104: vo vlákne „lyra-prud“ po Stop alebo prepnutí stanice ([`crate::vlakno::zastavene`]) ďalší pokus nie je.
+    fn ziadaj_s_opakovanim(
+        &self,
+        url: &Url,
+        navyse: &[(&str, &str)],
+        opakovani: u32,
+    ) -> Vysledok<bazen::Odpoved> {
         let mut odstup = self.prvy_odstup;
         let mut pokus = 0;
         loop {
@@ -164,12 +173,14 @@ impl KlientHttp {
                 Err(e) if orchidea_siet::odolnost::docasna_chyba_http(&e) => chyba_siete(e),
                 Err(e) => return Err(chyba_siete(e)),
             };
-            if pokus >= self.opakovani {
+            if pokus >= opakovani || crate::vlakno::zastavene() {
                 return Err(chyba);
             }
             pokus += 1;
             orchidea_siet::odolnost::zapocitaj_opakovanie();
-            std::thread::sleep(odstup);
+            if !crate::vlakno::spi(odstup) {
+                return Err(chyba);
+            }
             odstup = (odstup * 2).min(self.prvy_odstup * 8);
         }
     }
@@ -206,12 +217,28 @@ fn silna_znacka(h: &http::Hlavicka) -> Option<String> {
 
 impl Stahovac for KlientHttp {
     fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        self.stiahni_s(adresa, rozsah, self.opakovani)
+    }
+
+    fn stiahni_raz(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        self.stiahni_s(adresa, rozsah, 0)
+    }
+}
+
+impl KlientHttp {
+    /// GET zdroja HLS s najviac `opakovani` opakovaniami po dočasnej chybe.
+    fn stiahni_s(
+        &self,
+        adresa: &str,
+        rozsah: Option<(u64, u64)>,
+        opakovani: u32,
+    ) -> Vysledok<Box<dyn Read + Send>> {
         let url = Url::rozober(adresa.trim()).map_err(chyba_siete)?;
         // EXT-X-BYTERANGE: (dĺžka, posun) → bajty posun až posun + dĺžka − 1
         let rozsah = rozsah.filter(|(d, _)| *d > 0);
         let r = rozsah.map(|(d, p)| format!("bytes={p}-{}", p + d - 1));
         let polia: Vec<(&str, &str)> = r.as_deref().map(|r| ("Range", r)).into_iter().collect();
-        let o = self.ziadaj_s_opakovanim(&url, &polia)?;
+        let o = self.ziadaj_s_opakovanim(&url, &polia, opakovani)?;
         match (o.hlavicka.stav, rozsah) {
             (200, None) | (206, Some(_)) => Ok(Box::new(o.telo)),
             // server nečíta od pozície: preskočiť začiatok a vziať len úsek

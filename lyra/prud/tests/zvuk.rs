@@ -340,3 +340,141 @@ fn h83_poradie_jazykov_z_nastaveni() {
     let n = lyra_prud::UlohaPrudu::citaj(&mut txt.as_bytes()).unwrap();
     assert_eq!(n.poradie_jazykov, s(&["en", POVODNY]));
 }
+
+// ------------------------------------------------------------------- H104: obraz nečaká na zvuk
+
+/// Zoznamy obrazu a zvuku cs bez `EXT-X-ENDLIST` (živá stanica).
+fn zivy(mut s: Server) -> Server {
+    for z in ["obraz/index.m3u8", "cs/zvuk.m3u8"] {
+        let t = String::from_utf8(s.subory[&format!("{ZAKLAD}{z}")].clone()).unwrap();
+        s.subory.insert(format!("{ZAKLAD}{z}"), t.replace("#EXT-X-ENDLIST\n", "").into_bytes());
+    }
+    s
+}
+
+/// Číslo zvukového segmentu cs z adresy (`…/cs/z<k>.ts`).
+fn segment_cs(adresa: &str) -> Option<u64> {
+    adresa.rsplit_once("/cs/z")?.1.strip_suffix(".ts")?.parse().ok()
+}
+
+/// H104: server, ktorému od segmentu `od` zvuk cs trvalo zlyháva (503) – obraz ide.
+struct ZvukZlyha {
+    s: Arc<Server>,
+    od: u64,
+}
+
+impl Stahovac for ZvukZlyha {
+    fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        if segment_cs(adresa).is_some_and(|k| k >= self.od) {
+            self.s.poziadavky.lock().unwrap().push(adresa.to_string());
+            return Err(Chyba::VstupVystup("sieť: server odpovedal 503".into()));
+        }
+        self.s.stiahni(adresa, rozsah)
+    }
+}
+
+/// H103 nález 1 (VYSOKÁ): výpadok len samostatného zvuku nesmie spomaliť obraz. Predtým kontajner pri každom
+/// pakete obrazu čítal zvuk v obnove a spal ≤ 250 ms – obraz išiel ~4 snímky/s namiesto 25.
+#[test]
+fn h104_vypadok_zvuku_obraz_nespomali() {
+    let s = Arc::new(ZvukZlyha { s: Arc::new(zivy(Arc::into_inner(server()).unwrap())), od: 1 });
+    let mut k = hls::otvor(s.clone(), &format!("{ZAKLAD}hlavny.m3u8"), VolbyHls::default()).unwrap();
+    let obraz = k.stopy().iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+    let zvuk = k.stopy().iter().position(|t| t.druh == DruhStopy::Zvuk).unwrap();
+    let zaciatok = Instant::now();
+    // živý zoznam: začiatok segment 0; posledná snímka príde až s ďalším segmentom
+    let p = citaj_obraz(&mut k, obraz, 25 * SEGMENTOV as usize - 1);
+    let trvanie = zaciatok.elapsed();
+    assert_eq!(p.iter().filter(|p| p.stopa == obraz).count() as u64, 25 * SEGMENTOV - 1);
+    assert!(trvanie < Duration::from_secs(3), "obraz čakal na zvuk v obnove: {trvanie:?}");
+    assert!(p.iter().any(|p| p.stopa == zvuk), "zvuk segmentu 0 prišiel");
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod tcp {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    use lyra_prud::KlientHttp;
+
+    /// Server HTTP/1.1 (každá odpoveď `Connection: close`): súbory podľa cesty, zvukové segmenty cs od `od` →
+    /// 503. Vráti port a cesty požiadaviek.
+    pub fn server_tcp(subory: HashMap<String, Vec<u8>>, od: u64) -> (u16, Arc<Mutex<Vec<String>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let cesty = Arc::new(Mutex::new(Vec::new()));
+        let (subory, c) = (Arc::new(subory), cesty.clone());
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let (d, c) = (subory.clone(), c.clone());
+                std::thread::spawn(move || obsluz(s, &d, &c, od));
+            }
+        });
+        (port, cesty)
+    }
+
+    fn obsluz(mut s: TcpStream, subory: &HashMap<String, Vec<u8>>, cesty: &Mutex<Vec<String>>, od: u64) {
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let mut prvy = String::new();
+        loop {
+            let mut riadok = String::new();
+            if r.read_line(&mut riadok).unwrap_or(0) == 0 {
+                return;
+            }
+            if riadok.trim_end().is_empty() {
+                break;
+            }
+            if prvy.is_empty() {
+                prvy = riadok;
+            }
+        }
+        let cesta = prvy.split(' ').nth(1).unwrap_or("/").to_string();
+        cesty.lock().unwrap().push(cesta.clone());
+        let odpoved = match subory.get(&cesta) {
+            _ if segment_cs(&cesta).is_some_and(|k| k >= od) => {
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            }
+            Some(d) => {
+                let mut o =
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", d.len())
+                        .into_bytes();
+                o.extend_from_slice(d);
+                o
+            }
+            None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        };
+        let _ = s.write_all(&odpoved);
+        let _ = s.flush();
+    }
+
+    /// H103 nález 1: živý samostatný zvuk sťahuje bez opakovania klienta HTTP – inak by každý pokus obnovy zvuku
+    /// zastavil obraz na 0,5 + 1 + 2 + 4 s (tu 0,3 + 0,6 + 1,2 + 2,4 s) opakovaní klienta v spoločnom vlákne.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+    fn h104_zivy_zvuk_503_bez_opakovania_klienta() {
+        let subory: HashMap<String, Vec<u8>> = Arc::into_inner(server())
+            .map(zivy)
+            .unwrap()
+            .subory
+            .into_iter()
+            .map(|(a, d)| (a.trim_start_matches("http://iptv.test").to_string(), d))
+            .collect();
+        let (port, cesty) = server_tcp(subory, 1);
+        let mut klient = KlientHttp::novy(None);
+        klient.prvy_odstup = Duration::from_millis(300);
+        let a = format!("http://127.0.0.1:{port}/kanal/hlavny.m3u8");
+        let mut k = hls::otvor(Arc::new(klient), &a, VolbyHls::default()).unwrap();
+        let obraz = k.stopy().iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+        assert_eq!(k.stopy().iter().filter(|t| t.druh == DruhStopy::Zvuk).count(), 1);
+        let zaciatok = Instant::now();
+        let p = citaj_obraz(&mut k, obraz, 25 * SEGMENTOV as usize - 1);
+        let trvanie = zaciatok.elapsed();
+        assert_eq!(p.iter().filter(|p| p.stopa == obraz).count() as u64, 25 * SEGMENTOV - 1);
+        assert!(trvanie < Duration::from_secs(3), "obraz čakal na opakovania klienta pre zvuk: {trvanie:?}");
+        // pokus o zvukový segment 1 = jedna požiadavka (opakovanie klienta by ich za 4,5 s poslalo 5); obnova
+        // skúša znova o 0,5 s, potom o 1 s
+        let n = cesty.lock().unwrap().iter().filter(|c| segment_cs(c) == Some(1)).count();
+        assert!((1..=2).contains(&n), "zvukový segment 1: {n} požiadaviek");
+    }
+}

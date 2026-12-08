@@ -28,8 +28,8 @@
 //!   chyba. Po dlhšom výpadku živého zoznamu pokračuje aktuálne okno ako nespojitosť (H47).
 //! - **H75 – živý prúd nikdy neskončí sám** ([`VolbyHls::zivy_bez_konca`]): zoznam bez `EXT-X-ENDLIST` (IPTV)
 //!   po chybe siete alebo servera neskončí – skúša znova donekonečna s odstupom 0,5 s, 1 s, 2 s, 4 s a potom stále
-//!   4 s (vlákno medzi pokusmi spí, čítačka dostáva „čakám na údaje“). Pri každom pokuse sa najprv znova stiahne
-//!   mediálny zoznam; ak segment z okna vypadol (404/410 alebo číslo pod `EXT-X-MEDIA-SEQUENCE`), skočí sa na
+//!   4 s (čítačka dostáva „čakám na údaje“; H104: vlákno medzi pokusmi spí na budík `vlakno::budik`). Pri každom
+//!   pokuse sa najprv znova stiahne mediálny zoznam; ak segment z okna vypadol (404/410 alebo číslo pod `EXT-X-MEDIA-SEQUENCE`), skočí sa na
 //!   živý okraj (RFC 8216 §6.3.3 – segment aspoň tri cieľové trvania od konca) ako nespojitosťou – čítačka
 //!   nadviaže časovú os. Koniec len zvonka (Stop, prepnutie stanice = zahodenie kontajnera). Každý pokus sa
 //!   ohlási ([`VolbyHls::hlasenie_obnovy`], riadok `FILM_OBNOVA`). Zoznam s `EXT-X-ENDLIST` (VOD, S3) má limit
@@ -42,6 +42,10 @@
 //!   Jazyk: cs → sk → en, potom `DEFAULT=YES`, potom prvé ([`vyber_zvuk`]); pri otvorení riadok
 //!   `HLS: zvukových vydaní N (jazyky cs,en,…), vybraté <jazyk>`. Chyba zvuku obraz nezastaví. Ostatné jazyky sa
 //!   nesťahujú (ďalšie spojenie a dekódovanie navyše – chladná krabička).
+//! - **H104 – obraz nečaká na zvuk:** zvuk, ktorý čaká na ďalší pokus obnovy, sa nečíta (obraz ide ďalej sám) a
+//!   kontajner nikdy nespí – čas pokusu dostane vlákno ako budík. Živý samostatný zvuk sťahuje bez opakovania
+//!   klienta ([`Stahovac::stiahni_raz`]) – jeho opakovanie (0,5 + 1 + 2 + 4 s) by v spoločnom vlákne zastavilo aj
+//!   obraz; chybu rieši obnova s odstupom.
 //! - **H80 – prepnutie zvukového vydania za behu** ([`VolbyHls::volba_zvuku`], [`crate::volba_zvuku`]): zoznam
 //!   vydaní skupiny s vlastným zoznamom ide prehrávaču; na žiadosť sa zistí poloha prehrávania zvuku T (fronta
 //!   vlákna), otvorí sa nový zvukový zoznam od segmentu, v ktorom je T (rovnaké číslo segmentu – Media Sequence
@@ -75,6 +79,22 @@ use crate::volba_zvuku::{self, VolbaZvuku, ZvukoveVydanie, zakladny_jazyk};
 pub trait Stahovac: Send + Sync {
     /// GET úplnej adresy; `rozsah` = (dĺžka, posun) z `EXT-X-BYTERANGE`. Chybový stav servera je chyba.
     fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>>;
+
+    /// **H104:** ako [`Stahovac::stiahni`], ale bez vlastného opakovania po dočasnej chybe (jeden pokus) – živý
+    /// samostatný zvuk má opakovanie v obnove ([`VolbyHls::zivy_bez_konca`]); opakovanie klienta (0,5 + 1 + 2 + 4 s)
+    /// by v spoločnom vlákne zastavilo aj obraz. Predvolene to isté ako `stiahni`.
+    fn stiahni_raz(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        self.stiahni(adresa, rozsah)
+    }
+}
+
+/// H104: sťahovač živého samostatného zvuku – každé stiahnutie jeden pokus ([`Stahovac::stiahni_raz`]).
+struct JedenPokus(Arc<dyn Stahovac>);
+
+impl Stahovac for JedenPokus {
+    fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        self.0.stiahni_raz(adresa, rozsah)
+    }
 }
 
 /// Posun za vygenerovaný úsek – cieľ v ms časovej osi prúdu HLS.
@@ -188,10 +208,6 @@ const NA_OTVORENIE: usize = 1 << 20;
 fn chyba_io(e: std::io::Error) -> Chyba {
     Chyba::VstupVystup(format!("sieť: {e}"))
 }
-
-/// H75: najdlhšie súvislé spanie vlákna počas čakania na ďalší pokus obnovy – potom sa vráti „čakám na údaje“,
-/// aby vlákno videlo Stop (zahodenie kontajnera) aj posun.
-const NAJDLHSIE_SPANIE: Duration = Duration::from_millis(250);
 
 /// H75: server segment (alebo zoznam) už nemá – 404 Not Found, 410 Gone (RFC 9110 §15.5.5, §15.5.11). Chyby
 /// klienta ([`crate::http::KlientHttp`]) nesú len stav, nie adresu.
@@ -827,7 +843,15 @@ fn otvor_zvuk_od(
         Hls::Medialny(m) => m,
         Hls::Hlavny(_) => return Err(Chyba::PoskodeneData("HLS: zvukové vydanie je hlavný zoznam".into())),
     };
-    let volby = VolbyHls { posun_mimo: None, volba_zvuku: None, ..volby.clone() };
+    let mut volby = VolbyHls { posun_mimo: None, volba_zvuku: None, ..volby.clone() };
+    // H104: živý zvuk – každé stiahnutie jeden pokus, bez opakovania tela; chybu rieši obnova s odstupom (obraz
+    // v tom istom vlákne medzitým ide ďalej – nečaká 0,5 + 1 + 2 + 4 s na opakovania klienta)
+    let st: Arc<dyn Stahovac> = if volby.zivy_bez_konca && !m.koniec {
+        volby.opakovani = 0;
+        Arc::new(JedenPokus(st))
+    } else {
+        st
+    };
     let cislo = od(&m);
     let mut z = KontajnerHls::novy_od(st, adresa, otazka, m, volby, cislo)?;
     z.stopy = z.k.stopy().to_vec();
@@ -1032,15 +1056,14 @@ impl KontajnerHls {
         }
     }
 
-    /// H75: pokus o obnovu; `false` = ešte čakať (vlákno spí najviac [`NAJDLHSIE_SPANIE`] naraz), `true` = podávať.
+    /// H75: pokus o obnovu; `false` = ešte čakať, `true` = podávať. H104: kontajner sám nespí (obraz a zvuk sú
+    /// v jednom vlákne – spánok kvôli zvuku by zastavil aj obraz); čas pokusu ohlási vláknu ako budík
+    /// ([`crate::vlakno::budik`]) – vlákno spí, len keď nemá paket ani jeden prúd.
     fn skus_obnovu(&mut self) -> bool {
         let Some(o) = self.obnova_o else { return true };
-        let teraz = Instant::now();
-        if teraz < o {
-            std::thread::sleep((o - teraz).min(NAJDLHSIE_SPANIE));
-            if Instant::now() < o {
-                return false;
-            }
+        if Instant::now() < o {
+            crate::vlakno::budik(o);
+            return false;
         }
         self.obnova_o = None;
         orchidea_siet::odolnost::zapocitaj_opakovanie();
@@ -1261,6 +1284,14 @@ impl KontajnerHls {
         let od = self.zvuk_od;
         while self.spoj_cakajuci[1].is_none() && !self.spoj_skonceny[1] {
             let Some(z) = self.zvuk.as_mut() else { break };
+            // H104: zvuk čaká na ďalší pokus obnovy – nečítať ho (obraz nesmie čakať na zvuk; `moze_bez(1)` pustí
+            // obraz ďalej), len budík na čas pokusu
+            if let Some(o) = z.obnova_o
+                && Instant::now() < o
+            {
+                crate::vlakno::budik(o);
+                break;
+            }
             let r = z.dalsi_paket();
             let (seg, caka) = match &r {
                 Ok(Some(p)) => (z.p.segment_polohy(p.pozicia), false),

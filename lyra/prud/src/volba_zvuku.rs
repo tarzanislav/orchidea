@@ -206,6 +206,7 @@ impl VolbaZvuku {
         let ciel = (od + krok).rem_euclid(n as isize) as usize;
         s.ziadost = Some(ciel);
         self.ziadost.store(true, Ordering::Release);
+        zobud(s);
         Some(ciel)
     }
 
@@ -217,6 +218,7 @@ impl VolbaZvuku {
         }
         s.ziadost = Some(i);
         self.ziadost.store(true, Ordering::Release);
+        zobud(s);
         true
     }
 
@@ -263,6 +265,15 @@ impl VolbaZvuku {
         let mut s = self.zamkni();
         s.znova = Some(i);
         s.hlasenia.push(riadok);
+    }
+}
+
+/// H104: žiadosť o prepnutie zobudí vlákno kontajnera, ak spí na budík (zámok voľby sa pustí pred zámkom fronty).
+fn zobud(s: MutexGuard<'_, StavVolby>) {
+    let f = s.fronta.clone();
+    drop(s);
+    if let Some(f) = f {
+        f.zobud();
     }
 }
 
