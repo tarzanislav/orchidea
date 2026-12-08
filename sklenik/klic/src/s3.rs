@@ -1408,6 +1408,40 @@ const ZNACKA_DOMOVA: &str = "s3-domov-1";
 /// H71: profil schopností overený (odoslaný alebo nezmenený) platí v pamäti vlákna deň – dovtedy pri otvorení S3
 /// bez V4L2, karty a riadku profilu.
 const PLATNOST_PROFILU: Duration = Duration::from_secs(24 * 3600);
+/// **H83:** odtlačok výstupu HDMI (CRC-32 z EDID a režimu obrazu) a generácia – zvýši sa pri každej zmene
+/// (iný televízor, iný režim). Overený profil schopností S3 platí len pre generáciu, pri ktorej sa overil.
+static HDMI: std::sync::Mutex<(Option<u32>, u64)> = std::sync::Mutex::new((None, 0));
+
+/// **H83:** Domov ohlási výstup HDMI (otvorenie obrazovky – štart, návrat z prehrávača – a nový režim z Nastavení).
+/// Iný EDID alebo režim ako naposledy = nová generácia ([`generacia_hdmi`]); vráti `true` pri zmene. Prvé
+/// ohlásenie v behu procesu je tiež zmena (profil overený pred ním nevedel, aký televízor je pripojený).
+pub fn oznam_hdmi(edid: &[u8], rezim: &str) -> bool {
+    let mut b = edid.to_vec();
+    b.push(b'\n');
+    b.extend_from_slice(rezim.as_bytes());
+    let o = crc32(&b);
+    let mut h = HDMI.lock().unwrap_or_else(|e| e.into_inner());
+    if h.0 == Some(o) {
+        return false;
+    }
+    *h = (Some(o), h.1 + 1);
+    true
+}
+
+/// **H83:** generácia výstupu HDMI ([`oznam_hdmi`]).
+pub fn generacia_hdmi() -> u64 {
+    HDMI.lock().unwrap_or_else(|e| e.into_inner()).1
+}
+
+/// **H71 + H83:** platí overený profil (kedy, zariadenie, generácia HDMI)? Deň ([`PLATNOST_PROFILU`]), to isté
+/// zariadenie a ten istý výstup HDMI (iný EDID alebo režim = profil znova – [`oznam_hdmi`]).
+fn profil_plati(overeny: &Option<(Instant, String, u64)>, zariadenie: Option<&str>, hdmi: u64) -> bool {
+    match (overeny, zariadenie) {
+        (Some((kedy, z, g)), Some(teraz)) => kedy.elapsed() < PLATNOST_PROFILU && z == teraz && *g == hdmi,
+        _ => false,
+    }
+}
+
 /// H71: predohrev sa zo servera pýta najviac raz za tento čas (inak len karta → RAM).
 pub const PREDOHREV_PO: Duration = Duration::from_secs(5 * 60);
 /// H71: predohrev zo servera len pod cieľom strážcu o toľko °C (ako predčítanie plagátov – H58).
@@ -2713,6 +2747,7 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             profil_overeny: None,
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
+            hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
             predohrev_naprazdno: None,
         };
         let mut odlozeny: Option<PrikazS3> = None;
@@ -2812,8 +2847,11 @@ struct VlaknoS3<M> {
     domov_na_karte: Option<u64>,
     /// H71: posledná obnova domova zo servera (predohrev nie častejšie ako [`PREDOHREV_PO`])
     obnova_domova: Option<Instant>,
-    /// H71: profil schopností overený – kedy a pre ktoré zariadenie (deň bez V4L2 a karty – [`PLATNOST_PROFILU`])
-    profil_overeny: Option<(Instant, String)>,
+    /// H71: profil schopností overený – kedy a pre ktoré zariadenie (deň bez V4L2 a karty – [`PLATNOST_PROFILU`]);
+    /// H83: aj pre ktorú generáciu výstupu HDMI ([`generacia_hdmi`])
+    profil_overeny: Option<(Instant, String, u64)>,
+    /// H83: generácia výstupu HDMI (v prevádzke [`generacia_hdmi`], v skúškach stála – iné skúšky ju nemenia)
+    hdmi: fn() -> u64,
     /// H71: krabička je teplá (predohrev nejde na server)
     teplo: fn() -> bool,
     /// H71: posledný predohrev bez domova v pamäti a bez klienta (S3 nenastavené) – karta sa potom skúša najviac
@@ -3222,10 +3260,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// a pri zmene odoslanie (R432); do záznamu čas.
     fn profil_prikaz(&mut self) {
         let zariadenie = self.klient.as_mut().and_then(|k| k.zariadenie().ok().flatten());
-        if let (Some((kedy, z)), Some(teraz)) = (&self.profil_overeny, &zariadenie)
-            && kedy.elapsed() < PLATNOST_PROFILU
-            && z == teraz
-        {
+        // H83: aj iný výstup HDMI (EDID, režim) = profil znova
+        let hdmi = (self.hdmi)();
+        if profil_plati(&self.profil_overeny, zariadenie.as_deref(), hdmi) {
             return;
         }
         let od = Instant::now();
@@ -3236,7 +3273,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let zariadenie = k.zariadenie().ok().flatten();
         match r {
             Ok(b) => {
-                self.profil_overeny = zariadenie.map(|z| (Instant::now(), z));
+                self.profil_overeny = zariadenie.map(|z| (Instant::now(), z, hdmi));
                 (self.posli)(SpravaS3::Zaznam(format!(
                     "S3: profil schopností overený za {} ms (V4L2, karta{}) – ďalší deň z pamäte",
                     od.elapsed().as_millis(),
@@ -9719,5 +9756,35 @@ mod skusky {
         assert_eq!(druh_cesty("/api/v1/X9/y"), "…");
         assert!(chladne_na_predohrev(None, 70.0) && chladne_na_predohrev(Some(60.0), 70.0));
         assert!(!chladne_na_predohrev(Some(67.5), 70.0));
+    }
+
+    /// H83: overený profil platí deň pre to isté zariadenie a ten istý výstup HDMI; iný EDID alebo režim = nová
+    /// generácia (prvé ohlásenie tiež), rovnaký = nič.
+    #[test]
+    fn h83_profil_neplati_po_zmene_hdmi() {
+        let edid_a = [0u8, 255, 255, 255, 255, 255, 255, 0, 1, 2];
+        let edid_b = [0u8, 255, 255, 255, 255, 255, 255, 0, 3, 4];
+        oznam_hdmi(&edid_a, "1920×1080@60");
+        let g = generacia_hdmi();
+        assert!(!oznam_hdmi(&edid_a, "1920×1080@60"), "ten istý výstup");
+        assert_eq!(generacia_hdmi(), g);
+        let overeny = Some((Instant::now(), "zar-1".to_string(), g));
+        assert!(profil_plati(&overeny, Some("zar-1"), generacia_hdmi()));
+        assert!(!profil_plati(&overeny, Some("zar-2"), g), "iné zariadenie");
+        assert!(!profil_plati(&overeny, None, g));
+        assert!(!profil_plati(&None, Some("zar-1"), g));
+        // iný televízor
+        assert!(oznam_hdmi(&edid_b, "1920×1080@60"));
+        assert!(generacia_hdmi() > g);
+        assert!(!profil_plati(&overeny, Some("zar-1"), generacia_hdmi()), "iný EDID – profil znova");
+        // iný režim toho istého televízora
+        let g2 = generacia_hdmi();
+        assert!(oznam_hdmi(&edid_b, "3840×2160@60"));
+        assert!(generacia_hdmi() > g2);
+        // (monotónne hodiny začínajú štartom stroja – deň dozadu len ak stroj beží dlhšie)
+        if let Some(davno) = Instant::now().checked_sub(PLATNOST_PROFILU) {
+            let stary = Some((davno, "zar-1".to_string(), generacia_hdmi()));
+            assert!(!profil_plati(&stary, Some("zar-1"), generacia_hdmi()), "po dni znova");
+        }
     }
 }

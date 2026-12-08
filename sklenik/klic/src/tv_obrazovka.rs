@@ -886,6 +886,10 @@ impl Obrazovka {
             r.popis(),
             rozhranie.popis(&r)
         );
+        // H83: iný televízor (EDID) alebo režim – profil schopností S3 sa overí znova
+        if crate::s3::oznam_hdmi(&edid, &r.popis()) && crate::s3::generacia_hdmi() > 1 {
+            println!("TV obrazovka: iný výstup HDMI (EDID alebo režim) – profil S3 sa overí znova (H83)");
+        }
         // H62: pamäť Domova z obrazovky zatvorenej kvôli prehrávaniu – platí pre rovnakú mierku (rozmer plátna)
         let odlozena = ODLOZENA_PAMAT.with(|o| o.borrow_mut().take());
         // H70: pamäť Domova po prehrávaní sa neprevezme pri inej mierke – do záznamu (návrat by bol celé kreslenie)
@@ -934,6 +938,8 @@ impl Obrazovka {
         // H66: rovnaký režim s inou ostrosťou = len nová snímka na rovine (modeset nie)
         let n = self.kms.posledne_nastavenie().map(|n| format!(" · {}", n.popis())).unwrap_or_default();
         println!("TV obrazovka {} · {}{n}", r.popis(), roz.popis(&r));
+        // H83: nový režim – profil schopností S3 sa overí znova
+        crate::s3::oznam_hdmi(&self.edid, &r.popis());
         self.rezim = ri;
         self.mierka = roz.mierka;
         // H62: nová snímka KMS – podklad aj obraz Domova z pamäte neplatia
