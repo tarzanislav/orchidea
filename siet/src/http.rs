@@ -401,7 +401,8 @@ pub fn precitaj_hlavicku_s_verziou<R: BufRead>(r: &mut R) -> Result<(Hlavicka, V
             _ => Verzia::Http11,
         };
         let (kod, dovod) = zvysok.split_once(' ').unwrap_or((zvysok, ""));
-        if kod.len() != 3 {
+        // presne 3 číslice ASCII (RFC 9112 4) – `parse` by prijal aj „+20“
+        if kod.len() != 3 || !kod.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Chyba::Poskodena("stavový kód"));
         }
         let stav: u16 = kod.parse().map_err(|_| Chyba::Poskodena("stavový kód"))?;
@@ -1161,6 +1162,7 @@ mod testy {
         assert!(matches!(hlavicka("HTTP/1.1 20 OK\r\n\r\n"), Err(Chyba::Poskodena(_))));
         assert!(matches!(hlavicka("HTTP/1.1 200 OK\r\nZle meno: x\r\n\r\n"), Err(Chyba::Poskodena(_))));
         assert!(matches!(hlavicka("HTTP/1.1 200 OK\r\n"), Err(Chyba::Poskodena(_))), "koniec uprostred");
+        assert!(matches!(hlavicka("HTTP/1.1 +20 OK\r\n\r\n"), Err(Chyba::Poskodena(_))), "H115: znamienko");
         let dlha = format!("HTTP/1.1 200 OK\r\nX: {}\r\n\r\n", "a".repeat(NAJDLHSI_RIADOK));
         assert!(matches!(hlavicka(&dlha), Err(Chyba::Poskodena(_))));
     }

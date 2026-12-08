@@ -148,23 +148,28 @@ fn bitovy_retazec(obsah: &[u8]) -> Result<&[u8], String> {
 }
 
 /// Čas (UTCTime alebo GeneralizedTime, RFC 5280 4.1.2.5) → sekundy od 1. 1. 1970.
+///
+/// Najprv sa overí celý tvar (len číslice ASCII a koncové „Z“), až potom sa číta po bajtoch – vstup zo siete
+/// (ne-ASCII znak, „+1“) nesmie spôsobiť pád ani prejsť cez `parse`.
 fn cas(znacka: u8, obsah: &[u8]) -> Result<i64, String> {
-    let t = std::str::from_utf8(obsah).map_err(|_| "čas: nie je text")?;
-    let (rok, zvysok) = match (znacka, t.len()) {
-        (0x17, 13) => {
-            let yy: i64 = t[..2].parse().map_err(|_| "čas: rok")?;
-            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &t[2..])
-        }
-        (0x18, 15) => (t[..4].parse().map_err(|_| "čas: rok")?, &t[4..]),
-        _ => return Err(format!("čas: neplatný tvar {t}")),
+    let zly = || format!("čas: neplatný tvar {}", String::from_utf8_lossy(obsah));
+    let cislice = match (znacka, obsah) {
+        (0x17 | 0x18, [cislice @ .., b'Z']) if cislice.iter().all(u8::is_ascii_digit) => cislice,
+        _ => return Err(zly()),
     };
-    if !zvysok.ends_with('Z') || !zvysok[..10].bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("čas: neplatný tvar {t}"));
-    }
-    let c = |i: usize| zvysok[i..i + 2].parse::<i64>().unwrap_or(-1);
+    let cislo = |d: &[u8]| d.iter().fold(0i64, |a, &b| a * 10 + (b - b'0') as i64);
+    let (rok, zvysok) = match (znacka, cislice.len()) {
+        (0x17, 12) => {
+            let yy = cislo(&cislice[..2]);
+            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &cislice[2..])
+        }
+        (0x18, 14) => (cislo(&cislice[..4]), &cislice[4..]),
+        _ => return Err(zly()),
+    };
+    let c = |i: usize| cislo(&zvysok[i..i + 2]);
     let (mesiac, den, h, m, s) = (c(0), c(2), c(4), c(6), c(8));
     if !(1..=12).contains(&mesiac) || !(1..=31).contains(&den) || h > 23 || m > 59 || s > 59 {
-        return Err(format!("čas: neplatná hodnota {t}"));
+        return Err(format!("čas: neplatná hodnota {}", String::from_utf8_lossy(obsah)));
     }
     // dni od 1. 1. 1970 (občiansky kalendár, H. Hinnant: chrono-Compatible Low-Level Date Algorithms)
     let y = if mesiac <= 2 { rok - 1 } else { rok };
@@ -1107,6 +1112,47 @@ mod skusky {
         }
     }
 
+    /// H115: žiadny vstup zo siete nesmie spôsobiť pád – každý bajt certifikátov zmenený (4 spôsoby) a každé
+    /// skrátenie; celé overenie (aj podpisy s poškodeným kľúčom alebo podpisom) na každom 5. bajte.
+    #[test]
+    fn poskodene_certifikaty_bez_padu() {
+        let vsetky = [
+            der!("list"),
+            der!("medzi"),
+            der!("list-pss"),
+            der!("koren"),
+            der!("obmedzena"),
+            der!("nezname"),
+            der!("b-list"),
+        ];
+        for d in &vsetky {
+            for i in 0..d.len() {
+                let _ = Certifikat::precitaj(&d[..i]);
+                for x in [0x01u8, 0x80, 0xff] {
+                    let mut z = d.clone();
+                    z[i] ^= x;
+                    let _ = Certifikat::precitaj(&z);
+                }
+                let mut z = d.clone();
+                z[i] = 0;
+                let _ = Certifikat::precitaj(&z);
+            }
+        }
+        let o = overenie();
+        let (b, _) = Overenie::nove(&[der!("b-koren")], TERAZ);
+        let (list, medzi, b_list) = (der!("list"), der!("medzi"), der!("b-list"));
+        for i in (0..medzi.len()).step_by(5) {
+            let mut z = medzi.clone();
+            z[i] ^= 0x41;
+            let _ = o.over_retaz(&[list.clone(), z], "skuska.orchidea");
+        }
+        for i in (0..b_list.len()).step_by(5) {
+            let mut z = b_list.clone();
+            z[i] ^= 0x41;
+            let _ = b.over_retaz(&[z], "skuska.orchidea");
+        }
+    }
+
     #[test]
     fn der_dlzky() {
         assert_eq!(Der::novy(&[0x04, 0x02, 1, 2]).dalsi().unwrap().1, &[1, 2]);
@@ -1128,6 +1174,31 @@ mod skusky {
         assert_eq!(cas(0x18, b"20240229000000Z").unwrap(), 1_709_164_800, "priestupný deň");
         assert!(cas(0x17, b"261328103000Z").is_err());
         assert!(cas(0x18, b"20261128103000+0100").is_err());
+        // H113/H115: ne-ASCII znak (platné UTF-8) – rez reťazca mimo hranice znaku spôsobil pád; „+“ prijal parse
+        for (z, t) in [
+            (0x17, "€101000000Z"),
+            (0x17, "2€01000000Z"),
+            (0x17, "26€1000000Z"),
+            (0x17, "260101000€Z"),
+            (0x18, "20€101000000Z"),
+            (0x18, "202€01000000Z"),
+            (0x18, "2€0101000000Z"),
+            (0x17, "+10101000000Z"),
+            (0x18, "+0260101000000Z"),
+            (0x17, "26+101000000Z"),
+            (0x17, "260101000000z"),
+        ] {
+            assert_eq!(t.len(), if z == 0x17 { 13 } else { 15 }, "{t}");
+            let r = std::panic::catch_unwind(|| cas(z, t.as_bytes()));
+            assert!(matches!(r, Ok(Err(_))), "{t}: {r:?}");
+        }
+        // celý certifikát s takým časom: chyba, nie pád
+        let mut zly = der!("list");
+        let vzor = b"\x17\x0d260101000000Z";
+        let i = zly.windows(vzor.len()).position(|w| w == vzor).expect("UTCTime notBefore");
+        zly[i + 2..i + 5].copy_from_slice("€".as_bytes());
+        let r = std::panic::catch_unwind(|| Certifikat::precitaj(&zly).map(|_| ()));
+        assert!(matches!(r, Ok(Err(_))), "{r:?}");
     }
 
     #[test]

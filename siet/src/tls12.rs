@@ -928,6 +928,67 @@ mod skusky {
         assert!(matches!(zle(server_hello(TLS12, &[1; 32], &[], 0xcca9, &dvakrat)), Chyba::Protokol(_)));
     }
 
+    /// H115: žiadny vstup zo siete nesmie spôsobiť pád – rozbory správ výmeny TLS 1.3 aj TLS 1.2 na každom
+    /// skrátení a zmene každého bajtu platnej správy (4 spôsoby) a na pseudonáhodných vstupoch.
+    #[test]
+    fn poskodene_spravy_bez_padu() {
+        use crate::tls::{HRR, ROZ_KEY_SHARE, ROZ_SUPPORTED_VERSIONS};
+        let relacia = [5u8; 32];
+        let x25519 = [&[0x00, 0x1d, 0, 32][..], &[7; 32]].concat();
+        let v13 = vec![(ROZ_SUPPORTED_VERSIONS, vec![3, 4]), (ROZ_KEY_SHARE, x25519)];
+        let hrr = vec![(ROZ_SUPPORTED_VERSIONS, vec![3, 4]), (ROZ_KEY_SHARE, vec![0, 0x17])];
+        let mut alpn = bezne();
+        alpn.push((ROZ_ALPN, b"\x00\x09\x08http/1.1".to_vec()));
+        let mut ske = vec![NAMED_CURVE, 0x00, 0x1d, 32];
+        ske.extend([7u8; 32]);
+        ske.extend([0x04, 0x03, 0, 2, 1, 2]);
+        let vzory = [
+            server_hello(TLS12, &[1; 32], &[9; 32], 0xcca9, &alpn),
+            server_hello(0x0303, &[1; 32], &relacia, 0x1301, &v13),
+            server_hello(0x0303, &HRR, &relacia, 0x1301, &hrr),
+            vec![0, 0, 10, 0, 0, 7, 1, 2, 3, 4, 5, 6, 7],
+            vec![1, 1, 0, 2, 4, 3, 0, 0],
+            ske,
+        ];
+        let kluc = VerejnyKluc { algoritmus: OID_EC.to_vec(), parametre: Vec::new(), kluc: b"ec".to_vec() };
+        let vsetky = |t: &[u8]| {
+            let _ = precitaj_server_hello(t, &relacia);
+            let _ = zvolil_tls12(t);
+            let _ = super::super::precitaj_server_hello(t, &relacia, crate::tls::SKUPINA_X25519);
+            let _ = super::super::precitaj_hrr(t, &relacia, crate::tls::SKUPINA_X25519);
+            let _ = precitaj_certifikaty(t);
+            let _ = precitaj_ziadost(t);
+            let _ = over_ske(t, Sada::EcdsaChacha20Poly1305, &kluc, &Skusobny, &[1; 32], &[2; 32]);
+            let _ = varovanie(t);
+            let _ = super::super::upozornenie(t);
+        };
+        for v in &vzory {
+            vsetky(v);
+            for i in 0..v.len() {
+                vsetky(&v[..i]);
+                for x in [0x01u8, 0x80, 0xff] {
+                    let mut z = v.clone();
+                    z[i] ^= x;
+                    vsetky(&z);
+                }
+                let mut z = v.clone();
+                z[i] = 0xff;
+                vsetky(&z);
+            }
+        }
+        // pseudonáhodné vstupy (lineárny kongruenčný generátor – opakovateľné)
+        let mut x = 0x1234_5678u32;
+        for n in 0..2000usize {
+            let t: Vec<u8> = (0..n % 120)
+                .map(|_| {
+                    x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (x >> 16) as u8
+                })
+                .collect();
+            vsetky(&t);
+        }
+    }
+
     // ---- skúšobný server TLS 1.2 (vlastný kód podľa RFC 5246, RFC 8422, RFC 7627) ----
 
     /// Skúšobný overovač: „certifikát“ je meno kľúča (ec, rsa) a „podpis“ = HMAC-SHA256(meno, schéma ‖ správa) –
