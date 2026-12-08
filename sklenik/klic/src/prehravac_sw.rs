@@ -909,7 +909,8 @@ fn slucka<O: ObrazovkaSw>(
     let mut koniec_dekodera = false;
     let mut cakajuci: Option<(Vec<u8>, usize)> = None;
     let mut posledne_meranie = Instant::now();
-    let mut pauza_bez_zvuku: Option<i64> = None;
+    // H109: pauza zvuku, ktorý pauzu nevie – po Pokračovať na miesto pauzy alebo na cieľ posunu počas nej
+    let mut pauza_bez_zvuku = crate::pretacanie::PauzaBezZvuku::default();
     // H74: pretáčanie – stlačenia sa zbierajú, posun ide raz po krátkom pokoji
     let mut pret = crate::pretacanie::Pretacanie::default();
     // chladný systém
@@ -965,12 +966,14 @@ fn slucka<O: ObrazovkaSw>(
                     if let Some(z) = zvuk.as_mut()
                         && !z.pauza(true)
                     {
-                        pauza_bez_zvuku = st.cas_ns;
+                        pauza_bez_zvuku.zacni(st.cas_ns);
                     }
                 }
                 Prikaz::Pokracuj if st.pauza => {
                     p.pokracuj(t);
-                    match pauza_bez_zvuku.take() {
+                    // H109: posun z tejto dávky (`PosunNa`) a pretáčanie čakajúce na pokoj majú prednosť pred
+                    // miestom pauzy
+                    match pauza_bez_zvuku.pokracuj(posun_na.or(pret.ciel())) {
                         Some(c) => {
                             pret.zrus();
                             posun_na = Some(c);
@@ -1000,6 +1003,8 @@ fn slucka<O: ObrazovkaSw>(
             let r = p.posun(ciel_ns, Posun::Presny).map_err(|e| format!("posun: {e}"))?;
             v.posunov += 1;
             pret.posunute(ciel_ns);
+            // H109: posun počas pauzy bez zvuku – po Pokračovať od cieľa, nie späť na miesto pauzy
+            pauza_bez_zvuku.posunute(ciel_ns);
             for id in r.uvolni {
                 if let Some(s) = drzane.remove(&id) {
                     vrat(d, s.snimka, velkost)?;

@@ -109,8 +109,8 @@ impl Pretacanie {
         self.seria = None;
     }
 
-    /// Cieľ zozbieraného posunu (ns), kým čaká na pokoj.
-    #[cfg(test)]
+    /// Cieľ zozbieraného posunu (ns), kým čaká na pokoj (H109: aj pre Pokračovať po pauze bez zvuku –
+    /// [`PauzaBezZvuku::pokracuj`]).
     pub fn ciel(&self) -> Option<i64> {
         self.seria.map(|s| s.ciel)
     }
@@ -165,11 +165,74 @@ impl Pretacanie {
     }
 }
 
+/// **H109 (nález kontroly H108 5):** pauza, keď zariadenie zvuku pauzu nevie (`PrudZvuku::pauza(true)` → `false`) –
+/// miesto, kam sa film po Pokračovať posunie (obraz a zvuk znova spolu). Spoločné pre tri slučky prehrávača
+/// (len zvuk, hardvérový a softvérový dekodér).
+///
+/// Posun počas takej pauzy (pretáčanie aj presný cieľ z OSD – `PosunNa`) miesto prepíše na svoj cieľ; predtým
+/// ostalo miesto pauzy a Pokračovať film vrátilo späť pred posun. Zozbierané pretáčanie, ktoré ešte čaká na
+/// [`POKOJ`], má pri Pokračovať prednosť (predtým sa zrušilo).
+#[derive(Debug, Default)]
+pub struct PauzaBezZvuku(Option<i64>);
+
+impl PauzaBezZvuku {
+    /// Pauza začala a zvuk ju nevie – poloha z hodín (`None` = hodiny po posune ešte nebežia: po Pokračovať sa
+    /// len pustí zvuk, ako doteraz).
+    pub fn zacni(&mut self, poloha_ns: Option<i64>) {
+        self.0 = poloha_ns;
+    }
+
+    /// Posun sa vykonal – počas pauzy bez zvuku je jeho cieľ miestom, kam ísť po Pokračovať. Inak nič.
+    pub fn posunute(&mut self, ciel_ns: i64) {
+        if let Some(c) = self.0.as_mut() {
+            *c = ciel_ns;
+        }
+    }
+
+    /// Pokračovať: kam sa posunúť (`zozbierany` = cieľ pretáčania, ktoré ešte čaká na pokoj – má prednosť);
+    /// `None` = pauza bez zvuku nebola, stačí pustiť zvuk.
+    pub fn pokracuj(&mut self, zozbierany: Option<i64>) -> Option<i64> {
+        self.0.take().map(|c| zozbierany.unwrap_or(c))
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
 
     const S: i64 = 1_000_000_000;
+
+    /// **H109 (nález kontroly H108 5):** pauza pri zvuku, ktorý pauzu nevie, posun počas nej, Pokračovať – film ide
+    /// od cieľa posunu (predtým späť na miesto pauzy: 100 s namiesto 200 s). Zozbierané pretáčanie má prednosť.
+    #[test]
+    fn h109_posun_pocas_pauzy_bez_zvuku() {
+        let mut p = PauzaBezZvuku::default();
+        p.zacni(Some(100 * S));
+        p.posunute(200 * S); // ▶ zozbierané a vykonané počas pauzy, alebo `PosunNa` z OSD
+        assert_eq!(p.pokracuj(None), Some(200 * S), "od cieľa posunu, nie od miesta pauzy");
+        assert_eq!(p.pokracuj(None), None, "pokračovanie len raz");
+        // bez posunu: miesto pauzy ako doteraz; dva posuny – posledný
+        p.zacni(Some(100 * S));
+        assert_eq!(p.pokracuj(None), Some(100 * S));
+        p.zacni(Some(100 * S));
+        p.posunute(50 * S);
+        p.posunute(70 * S);
+        assert_eq!(p.pokracuj(None), Some(70 * S));
+        // pretáčanie ešte čaká na pokoj (◀ pred 300 ms) – Pokračovať ide na jeho cieľ, nie na miesto pauzy
+        let t0 = Instant::now();
+        let mut pret = Pretacanie::default();
+        pret.poloha(Some(100 * S));
+        p.zacni(Some(100 * S));
+        pret.stlacenie(-10 * S, t0, None);
+        assert_eq!(p.pokracuj(pret.ciel()), Some(90 * S));
+        // zvuk pauzu vedel (nič nezačalo) – posun nič nezapamätá, Pokračovať len pustí zvuk
+        p.posunute(200 * S);
+        assert_eq!(p.pokracuj(Some(5 * S)), None);
+        // hodiny nebežali (tesne po posune) – ako doteraz len zvuk
+        p.zacni(None);
+        p.posunute(200 * S);
+        assert_eq!(p.pokracuj(None), None);
+    }
 
     #[test]
     fn kroky_rastu_s_poctom_aj_casom() {
