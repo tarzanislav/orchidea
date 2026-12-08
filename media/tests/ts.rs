@@ -243,3 +243,22 @@ fn otvorenie_podla_obsahu_a_poskodenie() {
     z.pes(0x100, 0xE0, Some(0), None, true, &h264(true, 500, 1), false);
     assert!(Ts::otvor(PametovyZdroj::novy(z.data), Limity::default()).is_err());
 }
+
+/// H105 (nález 3 H103): jadro prehrávania dáva začiatok časovej osi kontajnera – pretáčanie KLÍČa podľa neho orezáva
+/// cieľ (os MPEG-TS nezačína nulou; trvanie sa ráta od začiatku).
+#[test]
+fn prehravanie_dava_zaciatok_osi() {
+    use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
+    use orchidea_media::r5::SchopnostiHdmi;
+    let (d, _) = typicky(188, 3, START);
+    let p =
+        Prehravanie::otvor(Box::new(otvor_ts(d)), &SchopnostiHdmi::default(), &VolbyPrehravania::default())
+            .unwrap();
+    assert_eq!(p.info().zaciatok_ns, Some(ns(START + 3600)));
+    trvanie_okolo_info(p.info().trvanie_ns, 3);
+}
+
+fn trvanie_okolo_info(t: Option<i64>, sekund: i64) {
+    let t = t.unwrap();
+    assert!((t - sekund * 1_000_000_000).abs() < 100_000_000, "trvanie {t}");
+}

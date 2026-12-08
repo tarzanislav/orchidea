@@ -61,7 +61,7 @@
 use crate::brana_dekodera::{Brana, StrazObrazu};
 use crate::kms::{self, Kms, SnimkaKms};
 use crate::ovladac::Prikaz;
-use crate::pretacanie::Pretacanie;
+use crate::pretacanie::{CasovaOs, Pretacanie};
 use crate::sys;
 use crate::v4l2::{self, PrudDekodera, UdalostDekodera};
 use crate::zvuk::film::{PrudZvuku, VystupZvuku};
@@ -1208,7 +1208,7 @@ fn slucka(
                     }
                 }
                 Prikaz::Posun(o) => {
-                    pret.stlacenie(o, Instant::now(), p.info().trvanie_ns);
+                    pret.stlacenie(o, Instant::now(), CasovaOs::z_info(p.info()));
                 }
                 _ => {}
             }

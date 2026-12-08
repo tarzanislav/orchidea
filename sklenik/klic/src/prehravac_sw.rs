@@ -983,7 +983,7 @@ fn slucka<O: ObrazovkaSw>(
                     }
                 }
                 Prikaz::Posun(o) => {
-                    pret.stlacenie(o, Instant::now(), p.info().trvanie_ns);
+                    pret.stlacenie(o, Instant::now(), crate::pretacanie::CasovaOs::z_info(p.info()));
                 }
                 _ => {}
             }

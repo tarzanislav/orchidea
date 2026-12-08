@@ -14,7 +14,12 @@
 //!
 //! Bez vlastného časovača (chladný systém): slučka prehrávača sa budí aj tak najviac po 100 ms a v každom kole sa
 //! opýta [`Pretacanie::hotovy`].
+//!
+//! H105 (nález 3 kontroly H103): poloha a cieľ sú v osi kontajnera (čas hodín = PTS), ktorá pri MPEG-TS a HLS
+//! nezačína nulou (napr. 5 h 10 min) – hranice posunu dáva [`CasovaOs`] (začiatok + trvanie), nie samotné trvanie
+//! (predtým ▶ pri polohe 5 h 10 min a trvaní 1 h → cieľ 59:59 → skok na začiatok).
 
+use orchidea_media::prehravanie::InfoPrehravania;
 use std::time::{Duration, Instant};
 
 /// Pokoj bez stlačenia, po ktorom sa zozbieraný posun vykoná.
@@ -32,6 +37,37 @@ struct Seria {
     /// stlačení spolu (do riadku `FILM_POSUN`)
     spolu: u32,
     ciel: i64,
+}
+
+/// Časová os média (ns, os kontajnera): začiatok a trvanie, ak je známe – hranice cieľa posunu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CasovaOs {
+    /// čas prvej snímky alebo zvuku (PTS prvých paketov; súbory od nuly 0)
+    pub zaciatok_ns: i64,
+    pub trvanie_ns: Option<i64>,
+}
+
+impl CasovaOs {
+    /// Os z prehrávania: začiatok kontajnera (`None` = 0) a trvanie.
+    pub fn z_info(info: &InfoPrehravania) -> CasovaOs {
+        CasovaOs { zaciatok_ns: info.zaciatok_ns.unwrap_or(0), trvanie_ns: info.trvanie_ns }
+    }
+
+    /// Cieľ posunu v hraniciach osi: nie pred začiatok, najviac 1 s pred koncom (začiatok + trvanie).
+    pub fn orez(&self, ciel: i64) -> i64 {
+        let mut c = ciel;
+        if let Some(d) = self.trvanie_ns.filter(|&d| d > 0) {
+            c = c.min(self.zaciatok_ns.saturating_add((d - 1_000_000_000).max(0)));
+        }
+        c.max(self.zaciatok_ns)
+    }
+}
+
+/// Os od nuly s trvaním `dlzka` (súbory, ktorých čas začína na 0 – skúšky H74).
+impl From<Option<i64>> for CasovaOs {
+    fn from(dlzka: Option<i64>) -> CasovaOs {
+        CasovaOs { zaciatok_ns: 0, trvanie_ns: dlzka }
+    }
 }
 
 /// Zberač stlačení pretáčania (jeden na prehrávanie).
@@ -75,9 +111,10 @@ impl Pretacanie {
         self.seria.map(|s| s.ciel)
     }
 
-    /// Stlačenie pretáčania o `krok` (ns, záporný = dozadu); `dlzka` = trvanie filmu (cieľ najviac 1 s pred
-    /// koncom). Vráti nový cieľ, alebo `None`, keď poloha ešte nie je známa (nič nehrá).
-    pub fn stlacenie(&mut self, krok: i64, teraz: Instant, dlzka: Option<i64>) -> Option<i64> {
+    /// Stlačenie pretáčania o `krok` (ns, záporný = dozadu); `os` = časová os filmu (cieľ nie pred jej začiatok
+    /// a najviac 1 s pred koncom). Vráti nový cieľ, alebo `None`, keď poloha ešte nie je známa (nič nehrá).
+    pub fn stlacenie(&mut self, krok: i64, teraz: Instant, os: impl Into<CasovaOs>) -> Option<i64> {
+        let os = os.into();
         let dopredu = krok >= 0;
         let zaklad = krok.unsigned_abs().min(i64::MAX as u64) as i64;
         let s = match self.seria {
@@ -94,11 +131,7 @@ impl Pretacanie {
             }
         };
         let k = krok_ns(zaklad, s.stlaceni, teraz.saturating_duration_since(s.zaciatok));
-        let mut ciel = if dopredu { s.ciel.saturating_add(k) } else { s.ciel.saturating_sub(k) };
-        if let Some(d) = dlzka.filter(|&d| d > 0) {
-            ciel = ciel.min((d - 1_000_000_000).max(0));
-        }
-        let ciel = ciel.max(0);
+        let ciel = os.orez(if dopredu { s.ciel.saturating_add(k) } else { s.ciel.saturating_sub(k) });
         self.seria = Some(Seria { posledne: teraz, stlaceni: s.stlaceni + 1, spolu: s.spolu + 1, ciel, ..s });
         Some(ciel)
     }
@@ -173,6 +206,35 @@ mod skusky {
         assert_eq!(p.stlacenie(-10 * S, t(9000), None), Some(29 * S + 500_000_000));
         p.zrus();
         assert_eq!(p.hotovy(t(20_000)), None);
+    }
+
+    /// H105 (nález 3 H103): os kontajnera, ktorá nezačína nulou (MPEG-TS, HLS) – poloha 5 h 10 min, trvanie 1 h.
+    /// Predtým orezanie na `trvanie − 1 s` dalo pri ▶ aj ◀ cieľ 59:59 (pred začiatkom → skok na začiatok).
+    #[test]
+    fn os_nezacina_nulou() {
+        let t0 = Instant::now();
+        let t = |ms: u64| t0 + Duration::from_millis(ms);
+        let zac = 5 * 3600 * S;
+        let os = CasovaOs { zaciatok_ns: zac, trvanie_ns: Some(3600 * S) };
+        let mut p = Pretacanie::default();
+        p.poloha(Some(zac + 600 * S));
+        assert_eq!(p.stlacenie(10 * S, t(0), os), Some(zac + 610 * S), "▶ o 10 s");
+        assert_eq!(p.hotovy(t(800)), Some((zac + 610 * S, 1)));
+        p.posunute(zac + 610 * S);
+        assert_eq!(p.stlacenie(-10 * S, t(2000), os), Some(zac + 600 * S), "◀ o 10 s");
+        p.zrus();
+        // hranice: nie pred začiatok osi, najviac 1 s pred jej koncom (začiatok + trvanie)
+        p.posunute(zac + 5 * S);
+        assert_eq!(p.stlacenie(-10 * S, t(4000), os), Some(zac), "◀ pri začiatku");
+        p.zrus();
+        p.posunute(zac + 3595 * S);
+        assert_eq!(p.stlacenie(10 * S, t(6000), os), Some(zac + 3599 * S), "▶ pri konci");
+        // os z prehrávania: bez začiatku kontajnera = od nuly (bežné filmy ako doteraz)
+        assert_eq!(CasovaOs::from(Some(40 * S)), CasovaOs { zaciatok_ns: 0, trvanie_ns: Some(40 * S) });
+        assert_eq!(CasovaOs::default().orez(-5 * S), 0);
+        assert_eq!(CasovaOs::default().orez(i64::MAX), i64::MAX, "bez trvania hore bez hranice");
+        assert_eq!(os.orez(zac + 4000 * S), zac + 3599 * S);
+        assert_eq!(os.orez(3599 * S), zac, "starý cieľ bez začiatku osi → začiatok, nie pred neho");
     }
 
     #[test]

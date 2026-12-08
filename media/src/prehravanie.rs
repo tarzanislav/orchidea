@@ -146,6 +146,9 @@ pub struct InfoZvuku {
 pub struct InfoPrehravania {
     pub format: FormatKontajnera,
     pub trvanie_ns: Option<i64>,
+    /// H105: začiatok časovej osi kontajnera ([`Kontajner::zaciatok_ns`] – MPEG-TS a HLS spravidla nie 0);
+    /// `None` = os od 0. Čas hodín a cieľ posunu sú v tej istej osi, trvanie sa ráta od tohto začiatku.
+    pub zaciatok_ns: Option<i64>,
     pub video: Option<InfoVidea>,
     pub zvuk: Option<InfoZvuku>,
     /// Prečo sa zvuk neprehrá (stopa je, ale kodek alebo výstup nejde) – na zobrazenie v LÝRE.
@@ -389,6 +392,7 @@ impl Prehravanie {
         let mut info = InfoPrehravania {
             format: k.format(),
             trvanie_ns: k.trvanie_ns(),
+            zaciatok_ns: k.zaciatok_ns(),
             video: None,
             zvuk: None,
             chyba_zvuku: None,
