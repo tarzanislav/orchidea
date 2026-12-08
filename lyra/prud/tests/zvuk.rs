@@ -478,3 +478,103 @@ mod tcp {
         assert!((1..=2).contains(&n), "zvukový segment 1: {n} požiadaviek");
     }
 }
+
+/// Segment obrazu `k` so zvukom vo variante (PID 0x101, rámce ADTS sekundy `k` s výplňou `v`) – zvuk bez `URI`.
+fn segment_so_zvukom(k: u64, v: u8) -> Vec<u8> {
+    let mut z = ts::Zapisovac::novy(188);
+    z.pat(&[(1, 0x1000)]);
+    z.pmt(0x1000, 1, &[], &[(0x1B, 0x100, vec![]), (0x0F, 0x101, vec![])]);
+    let od = (k * 48_000).div_ceil(1024);
+    let po = ((k + 1) * 48_000).div_ceil(1024).min(RAMCOV);
+    for s in 0..25 {
+        let t = ZACIATOK + (k * 25 + s) * 3600;
+        z.pes(0x100, 0xE0, Some(t), Some(t), s == 0, &ts::h264(s == 0, 300, s as u8), false);
+    }
+    for f in od..po {
+        z.pes(0x101, 0xC0, Some(ZACIATOK + f * 1920), None, true, &ts::adts(200, v), true);
+    }
+    z.data
+}
+
+/// H103 nález 2: zvuk vo variante (`EXT-X-MEDIA` bez `URI`, RFC 8216 §4.3.4.2.1) a samostatné vydanie, ktoré
+/// vyberie poradie vlastníka (cs → sk → en → pôvodný). Predtým stopy [obraz, zvuk variantu, vydanie] a jadro
+/// (prvý zvuk) hralo zvuk variantu – zlý jazyk – a vybraté vydanie sa sťahovalo zbytočne.
+#[test]
+fn h104_zvuk_vo_variante_hra_vybrate_vydanie() {
+    // (jazyk vo variante a jeho výplň, vydania s URI (jazyk, DEFAULT), čo má hrať: jazyk, výplň, DEFAULT)
+    type Pripad<'a> = (&'a str, u8, &'a [(&'a str, bool)], &'a str, u8, bool);
+    let pripady: [Pripad; 3] = [
+        // en vo variante je DEFAULT, cs má prednosť
+        ("en", 0xE7, &[("cs", false)], "cs", 0xC5, false),
+        // pôvodný (de, DEFAULT) až za en
+        ("de", 0xDE, &[("en", false)], "en", 0xE7, false),
+        // sk pred en
+        ("en", 0xE7, &[("sk", true), ("de", false)], "sk", 0x5C, true),
+    ];
+    for (variant, vypln_variantu, vydania, jazyk, vypln, predvolene) in pripady {
+        let mut s = Arc::into_inner(server()).unwrap();
+        let mut h = format!(
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"{variant}\",NAME=\"V\",DEFAULT={},\
+             AUTOSELECT=YES\n",
+            if vydania.iter().any(|v| v.1) { "NO" } else { "YES" }
+        );
+        for (j, d) in vydania {
+            h += &format!(
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"{j}\",NAME=\"Z {j}\",DEFAULT={},\
+                 AUTOSELECT=YES,URI=\"{j}/zvuk.m3u8\"\n",
+                if *d { "YES" } else { "NO" }
+            );
+            s.subory.insert(format!("{ZAKLAD}{j}/zvuk.m3u8"), medialny("z").into_bytes());
+            let v = match *j {
+                "cs" => 0xC5,
+                "en" => 0xE7,
+                "sk" => 0x5C,
+                _ => 0xDE,
+            };
+            for k in 0..SEGMENTOV {
+                s.subory.insert(format!("{ZAKLAD}{j}/z{k}.ts"), segment_zvuku(k, v));
+            }
+        }
+        h += "#EXT-X-STREAM-INF:BANDWIDTH=2560000,CODECS=\"avc1.640028,mp4a.40.2\",AUDIO=\"aac\"\nobraz/index.m3u8\n";
+        s.subory.insert(format!("{ZAKLAD}hlavny.m3u8"), h.into_bytes());
+        for k in 0..SEGMENTOV {
+            s.subory.insert(format!("{ZAKLAD}obraz/o{k}.ts"), segment_so_zvukom(k, vypln_variantu));
+        }
+        let s = Arc::new(s);
+        let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+        let r = riadky.clone();
+        let volby = VolbyHls {
+            hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))),
+            ..VolbyHls::default()
+        };
+        let mut k = hls::otvor(s.clone(), &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap();
+        let stopy = k.stopy().to_vec();
+        let zvukove: Vec<usize> = (0..stopy.len()).filter(|&i| stopy[i].druh == DruhStopy::Zvuk).collect();
+        assert_eq!(
+            zvukove.len(),
+            1,
+            "{variant} vo variante: len vybraté vydanie, nie zvuk variantu: {stopy:?}"
+        );
+        let zvuk = zvukove[0];
+        assert_eq!(stopy[zvuk].jazyk.as_deref(), Some(jazyk), "jazyk stopy z LANGUAGE");
+        assert_eq!(stopy[zvuk].predvolena, predvolene, "predvolená z DEFAULT");
+        let obraz = stopy.iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+        let p = citaj_obraz(&mut k, obraz, usize::MAX);
+        assert_eq!(p.iter().filter(|p| p.stopa == obraz).count() as u64, 25 * SEGMENTOV);
+        assert!(p.iter().all(|p| p.stopa < stopy.len()), "pakety len známych stôp");
+        let zvuku: Vec<_> = p.iter().filter(|p| p.stopa == zvuk).collect();
+        assert_eq!(zvuku.len() as u64, RAMCOV, "celý zvuk vybratého vydania");
+        assert!(zvuku.iter().all(|p| p.data[199] == vypln), "hrá {jazyk}, nie zvuk variantu");
+        let casy: Vec<i64> =
+            p.iter().map(|p| na_ns(p.pts.unwrap(), stopy[p.stopa].zakladna).unwrap()).collect();
+        assert!(casy.windows(2).all(|w| w[0] <= w[1]), "pakety podľa času");
+        let r = riadky.lock().unwrap();
+        assert!(r[0].ends_with(&format!("vybraté {jazyk}")), "{r:?}");
+        assert_eq!(r[1], "HLS: zvuk vo variante vynechaný (1) – hrá vybraté vydanie");
+        // ostatné vydania sa nesťahujú
+        let iny = vydania.iter().map(|v| v.0).filter(|j| *j != jazyk).collect::<Vec<_>>();
+        assert!(
+            !s.poziadavky.lock().unwrap().iter().any(|a| iny.iter().any(|j| a.contains(&format!("/{j}/"))))
+        );
+    }
+}

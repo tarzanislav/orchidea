@@ -39,6 +39,8 @@
 //!   variant so skupinou zvuku (`AUDIO="…"`), ktorej vybraté vydanie má vlastný mediálny zoznam, sa otvorí
 //!   dvakrát – obraz z variantu a zvuk z vydania, každý so svojím sťahovaním (rovnaké opakovanie a skok na okraj
 //!   ako obraz). Pakety sa spoja podľa času (PTS/DTS → ns) do jedného prúdu; zvukové stopy idú za stopami variantu.
+//!   **H104:** zvuk vo variante (napr. en bez `URI` v tom istom MPEG-TS) sa vtedy vynechá – stopy aj pakety; stopa
+//!   vydania dostane jazyk a predvolenosť z `LANGUAGE` a `DEFAULT` (inak jadro vyberie prvý zvuk = zlý jazyk).
 //!   Jazyk: cs → sk → en, potom `DEFAULT=YES`, potom prvé ([`vyber_zvuk`]); pri otvorení riadok
 //!   `HLS: zvukových vydaní N (jazyky cs,en,…), vybraté <jazyk>`. Chyba zvuku obraz nezastaví. Ostatné jazyky sa
 //!   nesťahujú (ďalšie spojenie a dekódovanie navyše – chladná krabička).
@@ -70,6 +72,7 @@ use orchidea_media::hls::{
     self, DruhVydania, Hls, Inicializacia, MedialnyZoznam, MoznostiPrehravania, Sifrovanie, Vydanie,
 };
 use orchidea_media::kontajner::{self, FormatKontajnera, Kontajner, Posun};
+use orchidea_media::stopa::DruhStopy;
 use orchidea_media::zivy::ZivyZdroj;
 use orchidea_media::{Limity, Paket, Stopa};
 
@@ -713,6 +716,8 @@ pub struct KontajnerHls {
     zvuk: Option<Box<KontajnerHls>>,
     /// H75: index prvej zvukovej stopy v [`KontajnerHls::stopy`]
     zvuk_od: usize,
+    /// H104: stopa variantu → stopa spojeného prúdu (`None` = zvuk vo variante, vynechaný pri samostatnom vydaní)
+    mapa_variantu: Option<Vec<Option<usize>>>,
     /// H75: paket čakajúci na spojenie podľa času – 0 obraz (variant), 1 zvuk
     spoj_cakajuci: [Option<Paket>; 2],
     spoj_skonceny: [bool; 2],
@@ -756,6 +761,8 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     };
     let op = Opakovanie::z(&volby);
     let mut adresa_zvuku = None;
+    // H104: vybraté vydanie s vlastným zoznamom (jazyk a `DEFAULT` pre jeho stopu)
+    let mut vybrate: Option<Vydanie> = None;
     let mut vydania_zvuku: Vec<Vydanie> = Vec::new();
     let mut zvuk_index = None;
     let pref = volby.volba_zvuku.as_ref().and_then(|v| v.preferovany().map(str::to_string));
@@ -772,6 +779,7 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
                 hlas_text(&volby, &riadok_zvuku(&h.vydania, g, z));
                 adresa_zvuku =
                     z.and_then(|z| h.vydania[z].adresa.as_deref()).map(|a| s_otazkou(otazka.as_deref(), a));
+                vybrate = z.map(|z| h.vydania[z].clone());
                 // H80: vydania s vlastným zoznamom – na prepnutie za behu
                 vydania_zvuku = zvukove(&h.vydania, g)
                     .into_iter()
@@ -795,12 +803,45 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     if let Some(a) = adresa_zvuku {
         match otvor_zvuk(st, a, otazka, &volby) {
             Ok(z) => {
+                // H104: zvuk vo variante (vydanie bez `URI`, RFC 8216 §4.3.4.2.1 – napr. en v tom istom MPEG-TS) sa
+                // pri samostatnom vydaní nepoužije: jeho stopy aj pakety von, inak by jadro hralo prvý zvuk (zlý
+                // jazyk) a vybraté vydanie by sa sťahovalo zbytočne
+                let mapa: Vec<Option<usize>> = {
+                    let mut n = 0;
+                    s.stopy
+                        .iter()
+                        .map(|t| {
+                            (t.druh != DruhStopy::Zvuk).then(|| {
+                                n += 1;
+                                n - 1
+                            })
+                        })
+                        .collect()
+                };
+                let vynechane = mapa.iter().filter(|m| m.is_none()).count();
+                if vynechane > 0 {
+                    s.stopy.retain(|t| t.druh != DruhStopy::Zvuk);
+                    s.mapa_variantu = Some(mapa);
+                    hlas_text(
+                        &volby,
+                        &format!("HLS: zvuk vo variante vynechaný ({vynechane}) – hrá vybraté vydanie"),
+                    );
+                }
                 s.zvuk_od = s.stopy.len();
                 for t in &z.stopy {
                     // obraz aj zvuk fMP4 mávajú obe `track_id` 1 – číslo stopy v spojenom prúde musí byť jedinečné
                     let mut t = t.clone();
                     while s.stopy.iter().any(|x| x.cislo == t.cislo) {
                         t.cislo = t.cislo.saturating_add(1 << 16);
+                    }
+                    // H104: jazyk a predvolenosť stopy z vydania (`LANGUAGE`, `DEFAULT`) – segment ich nenesie
+                    if t.druh == DruhStopy::Zvuk
+                        && let Some(v) = &vybrate
+                    {
+                        if let Some(j) = v.jazyk.as_deref().map(str::trim).filter(|j| !j.is_empty()) {
+                            t.jazyk = Some(j.to_string());
+                        }
+                        t.predvolena = v.predvolene;
                     }
                     s.stopy.push(t);
                 }
@@ -932,6 +973,7 @@ impl KontajnerHls {
             obnova_mimo_okna: false,
             zvuk: None,
             zvuk_od: 0,
+            mapa_variantu: None,
             spoj_cakajuci: [None, None],
             spoj_skonceny: [false, false],
             spoj_posledny: [None, None],
@@ -1275,10 +1317,22 @@ impl KontajnerHls {
             self.prepni_zvuk(&v, i);
         }
         self.spoj_caka = false;
-        if self.spoj_cakajuci[0].is_none() && !self.spoj_skonceny[0] {
+        while self.spoj_cakajuci[0].is_none() && !self.spoj_skonceny[0] {
             match self.dalsi_vlastny()? {
-                Some(p) => self.spoj_cakajuci[0] = Some(p),
-                None => self.spoj_skonceny[0] = !self.caka,
+                Some(mut p) => {
+                    // H104: zvuk vo variante pri samostatnom vydaní von, ostatné stopy na nové miesto
+                    if let Some(m) = &self.mapa_variantu {
+                        match m.get(p.stopa).copied().flatten() {
+                            Some(j) => p.stopa = j,
+                            None => continue,
+                        }
+                    }
+                    self.spoj_cakajuci[0] = Some(p);
+                }
+                None => {
+                    self.spoj_skonceny[0] = !self.caka;
+                    break;
+                }
             }
         }
         let od = self.zvuk_od;
