@@ -1206,33 +1206,19 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         // SAFETY: náš prvok; položka a text žijú počas volania.
         unsafe { SendMessageW(prvok(h, ID_ZALOZKY), TCM_SETITEMW, i, &polozka as *const TcItemW as isize) };
     }
-    // karta Setup (H69 – texty z trojíc cs, sk, en)
+    // karta Setup (H69)
     for (id, t) in [
-        (421, j.t(["1   Způsob", "1   Spôsob", "1   Method"])),
-        (423, j.t(["3   Co nastavit", "3   Čo nastaviť", "3   What to set"])),
-        (
-            ID_S_KARTA,
-            j.t([
-                "Na kartu při zápisu – krabička si nastavení převezme při prvním startu",
-                "Na kartu pri zápise – krabička si nastavenia prevezme pri prvom štarte",
-                "On the card when writing – the box takes the settings over at first start",
-            ]),
-        ),
-        (
-            ID_S_SIET,
-            j.t([
-                "Přes síť do zapnuté krabičky – s kódem z televizoru",
-                "Cez sieť do zapnutej krabičky – s kódom z televízora",
-                "Over the network to a running box – with the code from the TV",
-            ]),
-        ),
-        (ID_S_HLADAJ, j.t(["Hledat", "Hľadať", "Search"])),
-        (ID_S_NACITAJ, j.t(["Načíst z krabičky", "Načítať z krabičky", "Load from the box"])),
-        (ID_S_UKAZ, j.t(["Ukázat hesla", "Ukázať heslá", "Show secrets"])),
+        (421, tx(j, "okno.setup.sposob")),
+        (423, tx(j, "okno.setup.co_nastavit")),
+        (ID_S_KARTA, tx(j, "okno.setup.sposob_karta")),
+        (ID_S_SIET, tx(j, "okno.setup.sposob_siet")),
+        (ID_S_HLADAJ, tx(j, "okno.setup.hladat")),
+        (ID_S_NACITAJ, tx(j, "okno.setup.nacitat_z_krabicky")),
+        (ID_S_UKAZ, tx(j, "okno.setup.ukazat_hesla")),
     ] {
         nastav_text(prvok(h, id), t);
     }
-    let n = w(j.t(["kód z TV", "kód z TV", "code from TV"]));
+    let n = w(tx(j, "okno.setup.kod_z_tv"));
     // SAFETY: náš prvok; prvok si text nápovedy skopíruje.
     unsafe { SendMessageW(prvok(h, ID_S_KOD), EM_SETCUEBANNER, 1, n.as_ptr() as isize) };
     let sekcie: Vec<&str> = nk::SEKCIE.iter().map(|x| j.t(x.nazov)).collect();
@@ -1760,43 +1746,22 @@ fn obnov_setup(s: &mut Stav) {
     nastav_text(
         prvok(h, 422),
         if s.sposob_siet {
-            j.t(["2   Krabička v domácí síti", "2   Krabička v domácej sieti", "2   Box on the home network"])
+            tx(j, "okno.setup.krabicka_domacej_sieti")
         } else {
-            j.t(["2   Karta ORCHIDEA", "2   Karta ORCHIDEA", "2   ORCHIDEA card"])
+            tx(j, "okno.setup.karta_orchidea")
         },
     );
     if !s.sposob_siet {
-        nastav_text(
-            prvok(h, ID_S_INFO),
-            j.t([
-                "Vyplněná nastavení se zapíší na kartu spolu s obrazem (záložka Zápis karty → Zapsat). \
-                 Kartu, která už je zapsaná, doplníte tlačítkem dole. Krabička si nastavení převezme při startu.",
-                "Vyplnené nastavenia sa zapíšu na kartu spolu s obrazom (záložka Zápis karty → Zapísať). \
-                 Kartu, ktorá už je zapísaná, doplníte tlačidlom dolu. Krabička si nastavenia prevezme pri štarte.",
-                "Filled-in settings are written to the card together with the image (tab Write card → Write). \
-                 A card that is already written can be completed with the button below.",
-            ]),
-        );
+        nastav_text(prvok(h, ID_S_INFO), tx(j, "okno.setup.vyplnene_nastavenia_zapisu_kartu"));
     } else if s.formular.is_none() {
-        nastav_text(
-            prvok(h, ID_S_INFO),
-            j.t([
-                "Na TV: Nastavení → API tokeny → Zadat z telefonu nebo PC. Pak Hledat a opište kód.",
-                "Na TV: Nastavenia → API tokeny → Zadať z telefónu alebo PC. Potom Hľadať a opíšte kód.",
-                "On the TV: Settings → API tokens → Enter from phone or PC. Then Search and type the code.",
-            ]),
-        );
+        nastav_text(prvok(h, ID_S_INFO), tx(j, "okno.setup.nastavenia_api_tokeny_zadat"));
     }
     nastav_text(
         prvok(h, ID_S_ULOZ),
         if s.sposob_siet {
-            j.t(["Uložit do krabičky", "Uložiť do krabičky", "Save to the box"])
+            tx(j, "okno.setup.ulozit_do_krabicky")
         } else {
-            j.t([
-                "Uložit na vloženou kartu ORCHIDEA",
-                "Uložiť na vloženú kartu ORCHIDEA",
-                "Save to the inserted card",
-            ])
+            tx(j, "okno.setup.ulozit_vlozenu_kartu_orchidea")
         },
     );
     let sekcia = &nk::SEKCIE[s.sekcia.min(nk::SEKCIE.len() - 1)];
@@ -1805,18 +1770,10 @@ fn obnov_setup(s: &mut Stav) {
         let polia = nk::polia_sekcie(s.sekcia);
         if polia.iter().all(|&i| !nk::POLIA[i].na_kartu) {
             popis += " ";
-            popis += j.t([
-                "Na kartu zatím nejde – použijte Přes síť.",
-                "Na kartu zatiaľ nejde – použite Cez sieť.",
-                "Not possible on the card yet – use Over the network.",
-            ]);
+            popis += tx(j, "okno.setup.na_kartu_nejde_pouzite_siet");
         } else if sekcia.id == "wifi" {
             popis += " ";
-            popis += j.t([
-                "Platí od dalšího startu krabičky.",
-                "Platí od ďalšieho štartu krabičky.",
-                "Applies from the next start of the box.",
-            ]);
+            popis += tx(j, "okno.setup.plati_od_dalsieho_startu");
         }
     }
     nastav_text(prvok(h, ID_S_POPIS), &popis);
@@ -1830,24 +1787,18 @@ fn obnov_setup(s: &mut Stav) {
         nastav_text(prvok(h, ID_S_MENO_POLA + i as i32), &meno);
         let napoveda = if !zapnute {
             if !s.sposob_siet {
-                j.t(["na kartu zatím nejde", "na kartu zatiaľ nejde", "not on the card yet"]).to_string()
+                tx(j, "okno.setup.na_kartu_nejde").to_string()
             } else if s.formular.is_some() {
-                j.t([
-                    "tato krabička to zatím neumí",
-                    "táto krabička to zatiaľ nevie",
-                    "this box cannot set it yet",
-                ])
-                .to_string()
+                tx(j, "okno.setup.tato_krabicka_to_zatial").to_string()
             } else {
-                j.t(["nejdřív načtěte z krabičky", "najprv načítajte z krabičky", "load from the box first"])
-                    .to_string()
+                tx(j, "okno.setup.najprv_nacitajte_krabicky").to_string()
             }
         } else if let Some(k) = z_krabicky.filter(|k| k.zadane) {
             format!(
                 "{}{} – {}",
-                j.t(["zadáno", "zadané", "set"]),
+                tx(j, "okno.setup.zadane"),
                 k.maska.as_ref().map_or(String::new(), |m| format!(" ({m})")),
-                j.t(["prázdné = beze změny", "prázdne = bez zmeny", "empty = no change"])
+                tx(j, "okno.setup.prazdne_bez_zmeny")
             )
         } else {
             j.t(p.napoveda).to_string()
@@ -1905,15 +1856,7 @@ fn klik_hladaj(hwnd: Hwnd) {
     .flatten() else {
         return;
     };
-    stav_setup(
-        hwnd,
-        j.t([
-            "Hledám krabičky v domácí síti…",
-            "Hľadám krabičky v domácej sieti…",
-            "Looking for boxes on the home network…",
-        ]),
-        FARBA_BEZNA,
-    );
+    stav_setup(hwnd, tx(j, "okno.setup.hladam_krabicky_domacej_sieti"), FARBA_BEZNA);
     spusti_siet(hwnd, || {
         Siet::Najdene(nk::najdi_krabicky(&nk::ciele_objavenia(&[]), std::time::Duration::from_millis(1500)))
     });
@@ -1933,16 +1876,8 @@ fn klik_nacitaj(hwnd: Hwnd) {
             .or_else(|| usize::try_from(i).ok().and_then(|i| s.krabicky.get(i)).map(|k| k.adresa));
         let kod: String = text(prvok(s.hwnd, ID_S_KOD)).chars().filter(char::is_ascii_digit).collect();
         let r = match (adresa, kod.len()) {
-            (None, _) => Err(j.t([
-                "Vyberte krabičku (Hledat) nebo napište adresu z TV, např. 192.168.1.23.",
-                "Vyberte krabičku (Hľadať) alebo napíšte adresu z TV, napr. 192.168.1.23.",
-                "Choose a box (Search) or type the address from the TV, e.g. 192.168.1.23.",
-            ])),
-            (_, n) if n != 6 => Err(j.t([
-                "Opište 6místný kód z televizoru.",
-                "Opíšte 6-miestny kód z televízora.",
-                "Type the 6-digit code from the TV.",
-            ])),
+            (None, _) => Err(tx(j, "okno.setup.vyberte_krabicku_hladat_alebo")),
+            (_, n) if n != 6 => Err(tx(j, "okno.setup.opiste_miestny_kod_televizora")),
             (Some(a), _) => {
                 s.siet_bezi = true;
                 obnov_setup(s);
@@ -1957,7 +1892,7 @@ fn klik_nacitaj(hwnd: Hwnd) {
     match r {
         Err(e) => stav_setup(hwnd, e, FARBA_POZOR),
         Ok((a, kod)) => {
-            stav_setup(hwnd, j.t(["Načítám…", "Načítavam…", "Loading…"]), FARBA_BEZNA);
+            stav_setup(hwnd, tx(j, "okno.setup.nacitavam"), FARBA_BEZNA);
             spusti_siet(hwnd, move || {
                 let r = nk::nacitaj(a, &kod);
                 Siet::Nacitane(a, kod, r)
@@ -1985,65 +1920,30 @@ fn klik_uloz_setup(hwnd: Hwnd) {
         return;
     }
     if nk::popis_karty(j, &h).is_empty() {
-        stav_setup(
-            hwnd,
-            j.t([
-                "Nic není vyplněno – vyplňte aspoň jedno pole.",
-                "Nič nie je vyplnené – vyplňte aspoň jedno pole.",
-                "Nothing is filled in – fill in at least one field.",
-            ]),
-            FARBA_POZOR,
-        );
+        stav_setup(hwnd, tx(j, "okno.setup.nic_nie_vyplnene_vyplnte"), FARBA_POZOR);
         return;
     }
     let karty = nk::karty_orchidea(&korene_diskov());
     let (t, farba) = match karty.as_slice() {
-        [] => (
-            j.t([
-                "Karta ORCHIDEA nenalezena (soubor SKLENIK.TXT). Vložte zapsanou kartu – nebo kartu zapište na \
-                 záložce Zápis karty: tokeny se zapíší hned po zápisu.",
-                "Karta ORCHIDEA sa nenašla (súbor SKLENIK.TXT). Vložte zapísanú kartu – alebo kartu zapíšte na \
-                 záložke Zápis karty: tokeny sa zapíšu hneď po zápise.",
-                "No ORCHIDEA card found (file SKLENIK.TXT). Insert a written card – or write the card on the tab \
-                 Write card: the tokens are written right after it.",
-            ])
-            .to_string(),
-            FARBA_POZOR,
-        ),
+        [] => (tx(j, "okno.setup.karta_orchidea_nenasla_subor").to_string(), FARBA_POZOR),
         [k] => match nk::zapis_na_kartu(k, j, &h) {
             Ok(p) => {
                 let mut t = format!(
                     "✓ {} {}: {} – {}",
-                    j.t(["Na kartě", "Na karte", "On the card"]),
+                    tx(j, "okno.setup.na_karte"),
                     k.display(),
                     p.join(", "),
-                    j.t([
-                        "krabička si je při startu převezme a soubor přepíše bez tokenů.",
-                        "krabička si ich pri štarte prevezme a súbor prepíše bez tokenov.",
-                        "the box takes them over at start and overwrites the file without tokens.",
-                    ])
+                    tx(j, "okno.setup.prevezme_a_prepise")
                 );
                 let mimo = nk::mimo_karty(&h);
                 if !mimo.is_empty() {
-                    t += &format!(
-                        " {} {}.",
-                        j.t(["Na kartu nešlo:", "Na kartu nešlo:", "Not on the card:"]),
-                        mena_poli(j, &mimo)
-                    );
+                    t += &format!(" {} {}.", tx(j, "okno.setup.na_kartu_neslo"), mena_poli(j, &mimo));
                 }
                 (t, FARBA_OK)
             }
             Err(e) => (format!("✗ {}", texty::preloz(j, &e)), FARBA_CHYBA),
         },
-        _ => (
-            j.t([
-                "Vloženo je více karet ORCHIDEA – nechte v počítači jen jednu.",
-                "Vložených je viac kariet ORCHIDEA – nechajte v počítači len jednu.",
-                "More than one ORCHIDEA card is inserted – leave only one.",
-            ])
-            .to_string(),
-            FARBA_POZOR,
-        ),
+        _ => (tx(j, "okno.setup.vlozenych_viac_kariet_orchidea").to_string(), FARBA_POZOR),
     };
     stav_setup(hwnd, &t, farba);
 }
@@ -2055,18 +1955,10 @@ fn uloz_cez_siet(hwnd: Hwnd, j: nk::Jazyk, h: nk::Hodnoty) {
             return None;
         }
         let Some((a, kod, f)) = s.formular.clone() else {
-            return Some(Err(j.t([
-                "Nejdřív načtěte nastavení z krabičky (krok 2).",
-                "Najprv načítajte nastavenia z krabičky (krok 2).",
-                "Load the settings from the box first (step 2).",
-            ])));
+            return Some(Err(tx(j, "okno.setup.najprv_nacitajte_nastavenia_krabicky")));
         };
         if !h.vyplnene().iter().any(|id| f.pole(id).is_some()) {
-            return Some(Err(j.t([
-                "Nic jste nevyplnili.",
-                "Nič ste nevyplnili.",
-                "You did not fill in anything.",
-            ])));
+            return Some(Err(tx(j, "okno.setup.nic_ste_nevyplnili")));
         }
         s.siet_bezi = true;
         obnov_setup(s);
@@ -2078,15 +1970,7 @@ fn uloz_cez_siet(hwnd: Hwnd, j: nk::Jazyk, h: nk::Hodnoty) {
     match r {
         Err(e) => stav_setup(hwnd, e, FARBA_POZOR),
         Ok((a, kod, f)) => {
-            stav_setup(
-                hwnd,
-                j.t([
-                    "Ukládám – krabička ověřuje klíče…",
-                    "Ukladám – krabička overuje kľúče…",
-                    "Saving – the box is checking the keys…",
-                ]),
-                FARBA_BEZNA,
-            );
+            stav_setup(hwnd, tx(j, "okno.setup.ukladam_krabicka_overuje_kluce"), FARBA_BEZNA);
             spusti_siet(hwnd, move || {
                 let mimo = nk::mimo_krabicky(&h, &f);
                 let r = nk::uloz(a, &kod, &h, &f);
@@ -2118,44 +2002,28 @@ fn siet_hotovo(hwnd: Hwnd) {
                     }
                 }
                 if s.krabicky.is_empty() {
-                    (
-                        j.t([
-                            "Žádná krabička se neozvala. Je na TV otevřená obrazovka Zadat z telefonu nebo PC? Adresu z TV \
-                             můžete napsat i sem.",
-                            "Žiadna krabička sa neozvala. Je na TV otvorená obrazovka Zadať z telefónu alebo PC? Adresu z \
-                             TV môžete napísať aj sem.",
-                            "No box answered. Is the screen Enter from phone or PC open on the TV? You can also type \
-                             the address from the TV here.",
-                        ])
-                        .to_string(),
-                        FARBA_POZOR,
-                    )
+                    (tx(j, "okno.setup.ziadna_krabicka_neozvala_otvorena").to_string(), FARBA_POZOR)
                 } else {
                     (
                         format!(
                             "{} {}. {}",
-                            j.t(["Nalezené krabičky:", "Nájdené krabičky:", "Boxes found:"]),
+                            tx(j, "okno.setup.najdene_krabicky"),
                             s.krabicky.len(),
-                            j.t([
-                                "Vyberte krabičku, opište kód z TV a stiskněte Načíst.",
-                                "Vyberte krabičku, opíšte kód z TV a stlačte Načítať.",
-                                "Choose the box, type the code from the TV and press Load.",
-                            ])
+                            tx(j, "okno.setup.vyberte_krabicku_opiste_kod")
                         ),
                         FARBA_OK,
                     )
                 }
             }
-            Siet::Najdene(Err(e)) => (
-                format!("✗ {} ({:?})", j.t(["Síť nejde", "Sieť nejde", "Network error"]), e.kind()),
-                FARBA_CHYBA,
-            ),
+            Siet::Najdene(Err(e)) => {
+                (format!("✗ {} ({:?})", tx(j, "okno.setup.siet_nejde"), e.kind()), FARBA_CHYBA)
+            }
             Siet::Nacitane(a, kod, Ok(f)) => {
                 let info = format!(
                     "{} „{}“ – {} {} min.",
-                    j.t(["Načteno z krabičky", "Načítané z krabičky", "Loaded from the box"]),
+                    tx(j, "okno.setup.nacitane_z_krabicky"),
                     f.krabicka,
-                    j.t(["kód platí ještě", "kód platí ešte", "code valid for"]),
+                    tx(j, "okno.setup.kod_plati_este"),
                     f.plati_s.div_ceil(60)
                 );
                 nastav_text(prvok(s.hwnd, ID_S_INFO), &info);
@@ -2166,15 +2034,7 @@ fn siet_hotovo(hwnd: Hwnd) {
                     s.sekcia = p.sekcia;
                 }
                 s.formular = Some((a, kod, f));
-                (
-                    j.t([
-                        "Vyplňte pole a stiskněte Uložit do krabičky. Prázdné pole = beze změny.",
-                        "Vyplňte polia a stlačte Uložiť do krabičky. Prázdne pole = bez zmeny.",
-                        "Fill in the fields and press Save to the box. Empty field = no change.",
-                    ])
-                    .to_string(),
-                    FARBA_OK,
-                )
+                (tx(j, "okno.setup.vyplnte_polia_stlacte_ulozit").to_string(), FARBA_OK)
             }
             Siet::Nacitane(_, _, Err(e)) => {
                 s.formular = None;
@@ -2189,17 +2049,9 @@ fn siet_hotovo(hwnd: Hwnd) {
                         }
                     }
                 }
-                let mut t = format!(
-                    "✓ {} {}",
-                    j.t(["Uloženo v krabičce.", "Uložené v krabičke.", "Saved in the box."]),
-                    u.spravy.join(" · ")
-                );
+                let mut t = format!("✓ {} {}", tx(j, "okno.setup.ulozene_v_krabicke"), u.spravy.join(" · "));
                 if !mimo.is_empty() {
-                    t += &format!(
-                        " {} {}.",
-                        j.t(["Krabička zatím neumí:", "Krabička zatiaľ nevie:", "The box cannot set yet:"]),
-                        mena_poli(j, &mimo)
-                    );
+                    t += &format!(" {} {}.", tx(j, "okno.setup.krabicka_zatial_nevie"), mena_poli(j, &mimo));
                 }
                 (t, FARBA_OK)
             }
@@ -2242,29 +2094,14 @@ fn tokeny_po_zapise(hwnd: Hwnd) {
         Some(Ok(p)) => (
             format!(
                 "✓ {} ({}) – {}",
-                j.t(["Nastavení jsou na kartě", "Nastavenia sú na karte", "Settings are on the card"]),
+                tx(j, "okno.setup.nastavenia_su_karte"),
                 p.join(", "),
-                j.t([
-                    "krabička si je při startu převezme.",
-                    "krabička si ich pri štarte prevezme.",
-                    "the box takes them over at start.",
-                ])
+                tx(j, "okno.setup.prevezme_pri_starte")
             ),
             FARBA_OK,
         ),
         Some(Err(e)) => (format!("✗ API-TOKENY.TXT: {}", texty::preloz(j, &e)), FARBA_CHYBA),
-        None => (
-            j.t([
-                "⚠ Nastavení se na kartu nezapsala (karta není připojená nebo je jich víc) – záložka Nastavení \
-                 krabičky → Uložit na vloženou kartu.",
-                "⚠ Nastavenia sa na kartu nezapísali (karta nie je pripojená alebo je ich viac) – záložka \
-                 Nastavenie krabičky → Uložiť na vloženú kartu.",
-                "⚠ The settings were not written (card not mounted or more cards) – tab Box settings (Setup) → \
-                 Save to the inserted card.",
-            ])
-            .to_string(),
-            FARBA_POZOR,
-        ),
+        None => (tx(j, "okno.setup.nastavenia_kartu_nezapisali_karta").to_string(), FARBA_POZOR),
     };
     FARBA_STAVU.store(farba, Ordering::Relaxed);
     nastav_text(prvok(hwnd, ID_STAV), &t);

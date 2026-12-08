@@ -658,6 +658,200 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Vyberte ISO alebo obraz disku",
         "Choose an ISO or disk image",
     ),
+    // --- karta Nastavenie krabičky (Setup, H69) – texty okna ---
+    ("okno.setup.sposob", "1   Způsob", "1   Spôsob", "1   Method"),
+    ("okno.setup.co_nastavit", "3   Co nastavit", "3   Čo nastaviť", "3   What to set"),
+    (
+        "okno.setup.sposob_karta",
+        "Na kartu při zápisu – krabička si nastavení převezme při prvním startu",
+        "Na kartu pri zápise – krabička si nastavenia prevezme pri prvom štarte",
+        "On the card when writing – the box takes the settings over at first start",
+    ),
+    (
+        "okno.setup.sposob_siet",
+        "Přes síť do zapnuté krabičky – s kódem z televizoru",
+        "Cez sieť do zapnutej krabičky – s kódom z televízora",
+        "Over the network to a running box – with the code from the TV",
+    ),
+    ("okno.setup.hladat", "Hledat", "Hľadať", "Search"),
+    ("okno.setup.nacitat_z_krabicky", "Načíst z krabičky", "Načítať z krabičky", "Load from the box"),
+    ("okno.setup.ukazat_hesla", "Zobrazit hesla", "Ukázať heslá", "Show passwords"),
+    ("okno.setup.kod_z_tv", "kód z TV", "kód z TV", "code from TV"),
+    (
+        "okno.setup.krabicka_domacej_sieti",
+        "2   Krabička v domácí síti",
+        "2   Krabička v domácej sieti",
+        "2   Box on the home network",
+    ),
+    ("okno.setup.karta_orchidea", "2   Karta ORCHIDEA", "2   Karta ORCHIDEA", "2   ORCHIDEA card"),
+    (
+        "okno.setup.vyplnene_nastavenia_zapisu_kartu",
+        "Vyplněná nastavení se zapíší na kartu spolu s obrazem (záložka Zápis karty → Zapsat). \
+                 Kartu, která už je zapsaná, doplníte tlačítkem dole. Krabička si nastavení převezme při startu.",
+        "Vyplnené nastavenia sa zapíšu na kartu spolu s obrazom (záložka Zápis karty → Zapísať). \
+                 Kartu, ktorá už je zapísaná, doplníte tlačidlom dolu. Krabička si nastavenia prevezme pri štarte.",
+        "Filled-in settings are written to the card together with the image (tab Write card → Write). \
+                 A card that is already written can be completed with the button below.",
+    ),
+    (
+        "okno.setup.nastavenia_api_tokeny_zadat",
+        "Na TV: Nastavení → API tokeny → Zadat z telefonu nebo PC. Pak Hledat a opište kód.",
+        "Na TV: Nastavenia → API tokeny → Zadať z telefónu alebo PC. Potom Hľadať a opíšte kód.",
+        "On the TV: Settings → API tokens → Enter from phone or PC. Then Search and type the code.",
+    ),
+    ("okno.setup.ulozit_do_krabicky", "Uložit do krabičky", "Uložiť do krabičky", "Save to the box"),
+    (
+        "okno.setup.ulozit_vlozenu_kartu_orchidea",
+        "Uložit na vloženou kartu ORCHIDEA",
+        "Uložiť na vloženú kartu ORCHIDEA",
+        "Save to the inserted card",
+    ),
+    (
+        "okno.setup.na_kartu_nejde_pouzite_siet",
+        "Na kartu zatím nejde – použijte Přes síť.",
+        "Na kartu zatiaľ nejde – použite Cez sieť.",
+        "Not possible on the card yet – use Over the network.",
+    ),
+    (
+        "okno.setup.plati_od_dalsieho_startu",
+        "Platí od dalšího startu krabičky.",
+        "Platí od ďalšieho štartu krabičky.",
+        "Applies from the next start of the box.",
+    ),
+    ("okno.setup.na_kartu_nejde", "na kartu zatím nejde", "na kartu zatiaľ nejde", "not on the card yet"),
+    (
+        "okno.setup.tato_krabicka_to_zatial",
+        "tato krabička to zatím neumí",
+        "táto krabička to zatiaľ nevie",
+        "this box cannot set it yet",
+    ),
+    (
+        "okno.setup.najprv_nacitajte_krabicky",
+        "nejdřív načtěte z krabičky",
+        "najprv načítajte z krabičky",
+        "load from the box first",
+    ),
+    ("okno.setup.zadane", "zadáno", "zadané", "set"),
+    ("okno.setup.prazdne_bez_zmeny", "prázdné = beze změny", "prázdne = bez zmeny", "empty = no change"),
+    (
+        "okno.setup.hladam_krabicky_domacej_sieti",
+        "Hledám krabičky v domácí síti…",
+        "Hľadám krabičky v domácej sieti…",
+        "Looking for boxes on the home network…",
+    ),
+    (
+        "okno.setup.vyberte_krabicku_hladat_alebo",
+        "Vyberte krabičku (Hledat) nebo napište adresu z TV, např. 192.168.1.23.",
+        "Vyberte krabičku (Hľadať) alebo napíšte adresu z TV, napr. 192.168.1.23.",
+        "Choose a box (Search) or type the address from the TV, e.g. 192.168.1.23.",
+    ),
+    (
+        "okno.setup.opiste_miestny_kod_televizora",
+        "Opište 6místný kód z televizoru.",
+        "Opíšte 6-miestny kód z televízora.",
+        "Type the 6-digit code from the TV.",
+    ),
+    ("okno.setup.nacitavam", "Načítám…", "Načítavam…", "Loading…"),
+    (
+        "okno.setup.nic_nie_vyplnene_vyplnte",
+        "Nic není vyplněno – vyplňte aspoň jedno pole.",
+        "Nič nie je vyplnené – vyplňte aspoň jedno pole.",
+        "Nothing is filled in – fill in at least one field.",
+    ),
+    (
+        "okno.setup.karta_orchidea_nenasla_subor",
+        "Karta ORCHIDEA nenalezena (soubor SKLENIK.TXT). Vložte zapsanou kartu – nebo kartu zapište na \
+                 záložce Zápis karty: tokeny se zapíší hned po zápisu.",
+        "Karta ORCHIDEA sa nenašla (súbor SKLENIK.TXT). Vložte zapísanú kartu – alebo kartu zapíšte na \
+                 záložke Zápis karty: tokeny sa zapíšu hneď po zápise.",
+        "No ORCHIDEA card found (file SKLENIK.TXT). Insert a written card – or write the card on the tab \
+                 Write card: the tokens are written right after it.",
+    ),
+    ("okno.setup.na_karte", "Na kartě", "Na karte", "On the card"),
+    (
+        "okno.setup.prevezme_a_prepise",
+        "krabička si je při startu převezme a soubor přepíše bez tokenů.",
+        "krabička si ich pri štarte prevezme a súbor prepíše bez tokenov.",
+        "the box takes them over at start and overwrites the file without tokens.",
+    ),
+    ("okno.setup.na_kartu_neslo", "Na kartu nešlo:", "Na kartu nešlo:", "Not on the card:"),
+    (
+        "okno.setup.vlozenych_viac_kariet_orchidea",
+        "Vloženo je více karet ORCHIDEA – nechte v počítači jen jednu.",
+        "Vložených je viac kariet ORCHIDEA – nechajte v počítači len jednu.",
+        "More than one ORCHIDEA card is inserted – leave only one.",
+    ),
+    (
+        "okno.setup.najprv_nacitajte_nastavenia_krabicky",
+        "Nejdřív načtěte nastavení z krabičky (krok 2).",
+        "Najprv načítajte nastavenia z krabičky (krok 2).",
+        "Load the settings from the box first (step 2).",
+    ),
+    (
+        "okno.setup.nic_ste_nevyplnili",
+        "Nic jste nevyplnili.",
+        "Nič ste nevyplnili.",
+        "You did not fill in anything.",
+    ),
+    (
+        "okno.setup.ukladam_krabicka_overuje_kluce",
+        "Ukládám – krabička ověřuje klíče…",
+        "Ukladám – krabička overuje kľúče…",
+        "Saving – the box is checking the keys…",
+    ),
+    (
+        "okno.setup.ziadna_krabicka_neozvala_otvorena",
+        "Žádná krabička se neozvala. Je na TV otevřená obrazovka Zadat z telefonu nebo PC? Adresu z TV \
+                             můžete napsat i sem.",
+        "Žiadna krabička sa neozvala. Je na TV otvorená obrazovka Zadať z telefónu alebo PC? Adresu z \
+                             TV môžete napísať aj sem.",
+        "No box answered. Is the screen Enter from phone or PC open on the TV? You can also type \
+                             the address from the TV here.",
+    ),
+    ("okno.setup.najdene_krabicky", "Nalezené krabičky:", "Nájdené krabičky:", "Boxes found:"),
+    (
+        "okno.setup.vyberte_krabicku_opiste_kod",
+        "Vyberte krabičku, opište kód z TV a stiskněte Načíst.",
+        "Vyberte krabičku, opíšte kód z TV a stlačte Načítať.",
+        "Choose the box, type the code from the TV and press Load.",
+    ),
+    ("okno.setup.siet_nejde", "Síť nejde", "Sieť nejde", "Network error"),
+    ("okno.setup.nacitane_z_krabicky", "Načteno z krabičky", "Načítané z krabičky", "Loaded from the box"),
+    ("okno.setup.kod_plati_este", "kód platí ještě", "kód platí ešte", "code valid for"),
+    (
+        "okno.setup.vyplnte_polia_stlacte_ulozit",
+        "Vyplňte pole a stiskněte Uložit do krabičky. Prázdné pole = beze změny.",
+        "Vyplňte polia a stlačte Uložiť do krabičky. Prázdne pole = bez zmeny.",
+        "Fill in the fields and press Save to the box. Empty field = no change.",
+    ),
+    ("okno.setup.ulozene_v_krabicke", "Uloženo v krabičce.", "Uložené v krabičke.", "Saved in the box."),
+    (
+        "okno.setup.krabicka_zatial_nevie",
+        "Krabička zatím neumí:",
+        "Krabička zatiaľ nevie:",
+        "The box cannot set yet:",
+    ),
+    (
+        "okno.setup.nastavenia_su_karte",
+        "Nastavení jsou na kartě",
+        "Nastavenia sú na karte",
+        "Settings are on the card",
+    ),
+    (
+        "okno.setup.prevezme_pri_starte",
+        "krabička si je při startu převezme.",
+        "krabička si ich pri štarte prevezme.",
+        "the box takes them over at start.",
+    ),
+    (
+        "okno.setup.nastavenia_kartu_nezapisali_karta",
+        "⚠ Nastavení se na kartu nezapsala (karta není připojená nebo je jich víc) – záložka Nastavení \
+                 krabičky → Uložit na vloženou kartu.",
+        "⚠ Nastavenia sa na kartu nezapísali (karta nie je pripojená alebo je ich viac) – záložka \
+                 Nastavenie krabičky → Uložiť na vloženú kartu.",
+        "⚠ The settings were not written (card not mounted or more cards) – tab Box settings (Setup) → \
+                 Save to the inserted card.",
+    ),
     // --- texty jadra, ktoré okno zobrazí (presná zhoda so slovenským textom – [`preloz`]) ---
     (
         "jadro.tokeny.sledovanie",
@@ -670,6 +864,24 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "hodnota obsahuje zalomení řádku",
         "hodnota má zalomenie riadka",
         "the value contains a line break",
+    ),
+    (
+        "jadro.nepotvrdene",
+        "nepotvrzeno – nic se nezapsalo",
+        "nepotvrdené – nič sa nezapísalo",
+        "not confirmed – nothing was written",
+    ),
+    (
+        "jadro.disk_sa_zmenil",
+        "disk se mezitím změnil (vyměněná karta?) – nic se nezapsalo",
+        "disk sa medzitým zmenil (vymenená karta?) – nič sa nezapísalo",
+        "the drive changed in the meantime (card swapped?) – nothing was written",
+    ),
+    (
+        "jadro.zrusene",
+        "zrušeno – karta není úplná, zapište ji znovu",
+        "zrušené – karta nie je úplná, zapíšte ju znova",
+        "cancelled – the card is incomplete, write it again",
     ),
 ];
 
@@ -795,6 +1007,15 @@ mod skusky {
         assert_eq!(text(Jazyk::Sk, "okno.rada_umiestnenie"), sklenik_karta::RADA_UMIESTNENIE);
     }
 
+    /// Každý slovenský text jadra v katalógu je naozaj v zdrojoch jadra (zmena textu v jadre = zmena tu).
+    #[test]
+    fn texty_jadra_su_v_zdrojoch() {
+        let zdroje = [include_str!("main.rs"), include_str!("nastavenie_krabicky.rs")];
+        for (k, _, sk, _) in KATALOG.iter().filter(|(k, ..)| k.starts_with("jadro.")) {
+            assert!(zdroje.iter().any(|z| z.contains(&format!("\"{sk}\""))), "{k}: „{sk}“ nie je v jadre");
+        }
+    }
+
     #[test]
     fn preklad_textov_jadra() {
         let e = "pre službu sledovania treba adresu aj token";
@@ -827,6 +1048,7 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn ulozenie_volby_jazyka() {
         assert_eq!(jazyk_z_volieb("jazyk=cs\r\n"), Some(Jazyk::Cs));
         assert_eq!(jazyk_z_volieb("# poznámka\njazyk = EN \n"), Some(Jazyk::En));
