@@ -1682,6 +1682,39 @@ mod skusky {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// H89: šetrič zo súboru `API-TOKENY.TXT` – uloží sa do nastavení Domova (rovnako ako zo stránky), neplatná
+    /// voľba = nič sa neprenesie.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h89_subor_setric() {
+        use crate::nastavenia_krabicky::{DalsieNastavenia, skusky::dalsie};
+        use orchidea_tv::nastavenia::DruhSetrica;
+        let d = docasny("subor-h89");
+        let m = crate::s3::Priecinok(d.join("koren"));
+        std::fs::create_dir_all(d.join("koren")).unwrap();
+        let mut uloz = |_: &Zmena| -> Result<(), String> { Ok(()) };
+        let mut nove =
+            || Some(DalsieNastavenia { zo_suboru: true, ..dalsie(&d, Arc::new(Mutex::new(Vec::new()))) });
+        let vzor = vzor_suboru();
+        for id in crate::nastavenia_krabicky::POLIA_SETRICA {
+            assert!(vzor.contains(&format!("\r\n{id}=\r\n")), "vzor: {id}");
+        }
+        let s =
+            vzor.replace("setric_druh=", "setric_druh=album").replace("setric_po_min=", "setric_po_min=7");
+        std::fs::write(d.join("koren").join(SUBOR_TOKENOV), &s).unwrap();
+        let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
+        assert!(r.iter().any(|x| x.contains("Šetrič – zapnúť po")), "{r:?}");
+        assert_eq!(crate::nastavenia_tv::citaj(&crate::s3::Priecinok(d.join("DOMOV"))).unwrap().setric, None);
+        let s =
+            vzor.replace("setric_druh=", "setric_druh=album").replace("setric_hodiny=", "setric_hodiny=nie");
+        std::fs::write(d.join("koren").join(SUBOR_TOKENOV), &s).unwrap();
+        let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
+        assert!(r.iter().any(|x| x.contains("Šetrič obrazovky: uložené")), "{r:?}");
+        let n = crate::nastavenia_tv::citaj(&crate::s3::Priecinok(d.join("DOMOV"))).unwrap().setric.unwrap();
+        assert_eq!((n.druh, n.hodiny, n.po_min), (DruhSetrica::Album, false, 10));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Skúšobná sekcia: stav v pamäti, overenie podľa hodnoty, uložené zmeny do zoznamu.
     fn tokeny(ulozene: Arc<Mutex<Vec<Zmena>>>) -> TokenyKrabicky {
         let u = ulozene.clone();

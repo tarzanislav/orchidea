@@ -951,7 +951,7 @@ impl DalsieNastavenia {
             if r.is_ok() {
                 println!("TV nastavenia: {} (z telefónu alebo PC)", crate::nastavenia_tv::popis_setrica(&s));
             }
-            v.push(chyba("setric", vysledok(r, StavPola::Ulozene)));
+            v.push(chyba("setric", vysledok(r, StavPola::UlozeneBezOverenia)));
         }
         v
     }
@@ -1298,7 +1298,7 @@ pub(crate) mod skusky {
         let v = n
             .uloz(&ziadost(&[("setric_druh", "Rodinný album"), ("setric_interval_s", "5 min")], &[]))
             .unwrap();
-        assert_eq!(stavy(&v), [("setric", StavPola::Ulozene)]);
+        assert_eq!(stavy(&v), [("setric", StavPola::UlozeneBezOverenia)]);
         let ulozene = crate::nastavenia_tv::citaj(&n.miesta.domov).unwrap();
         let cakane = NastaveniaSetrica { druh: DruhSetrica::Album, interval_s: 300, ..Default::default() };
         assert_eq!((ulozene.jazyk, ulozene.setric), (Some(Jazyk::Cs), Some(cakane)));
