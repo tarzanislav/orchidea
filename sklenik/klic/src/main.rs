@@ -205,6 +205,10 @@ mod api_tokeny;
 // v `ORCHIDEA/NASTAVENIA/` – prechod zo starých priečinkov (`.presunute`), záložná cesta na 1. oddiele
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod nastavenia_oddiel;
+// H79 (A, 8. 12. 2026): ďalšie nastavenia z telefónu alebo PC (stránka H68, Zapisovač H69, API-TOKENY.TXT) – S3,
+// IPTV, počasie, doplnky, poradie jazykov, Wi-Fi
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod nastavenia_krabicky;
 
 /// Verzia SKLENÍKA (dátum a odtlačok zostavenia z CI) – na obrazovke, aby bolo vidieť, ktorá karta beží.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

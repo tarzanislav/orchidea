@@ -1,15 +1,16 @@
 //! **H69 – Nastavenie krabičky (Setup)** v ORCHIDEA Zapisovači (vlastník 7. 12. 2026): polia ako stránka H68
 //! (`sklenik/klic/src/api_tokeny.rs`) a dva spôsoby, ako ich dostať do krabičky:
 //!
-//! 1. **Na kartu** ([`zapis_na_kartu`]): súbor `API-TOKENY.TXT` na 1. oddiele karty (riadky `tmdb=`,
-//!    `sledovanie_adresa=`, `sledovanie_token=` – formát `api_tokeny::rozober_subor`); krabička ho pri štarte
-//!    prenesie a hneď prepíše textom bez tokenov. Wi-Fi ide do `SKLENIK.TXT` pri zápise obrazu (kľúč WPA, heslo
-//!    nie). Ostatné polia (S3, IPTV, počasie, doplnky, jazyky) krabička z karty zatiaľ prevziať nevie – na karte
-//!    ich má v slotoch s CRC-32 (R429), ktoré zapisuje len ona → v okne sú pri tomto spôsobe vypnuté.
+//! 1. **Na kartu** ([`zapis_na_kartu`]): súbor `API-TOKENY.TXT` na 1. oddiele karty – riadok `id=hodnota` pre
+//!    každé pole (formát krabičky `api_tokeny::rozober_subor` a H79 `api_tokeny::dalsie_zo_suboru`); krabička ho
+//!    pri štarte prenesie do svojich nastavení (sloty s CRC-32, R429 – zapisuje ich len ona) a hneď prepíše textom
+//!    bez tokenov a hesiel. Wi-Fi ide pri zápise obrazu do `SKLENIK.TXT` (kľúč WPA, heslo nie – [`bez_wifi`]); na
+//!    už zapísanú kartu cez `API-TOKENY.TXT` (krabička z hesla uloží len kľúč WPA do `SKLENIK.TXT`).
 //! 2. **Cez sieť** ([`najdi_krabicky`], [`nacitaj`], [`uloz`]): objavenie UDP (port [`PORT_OBJAVENIA`], otázka
 //!    [`ZIADOST_OBJAVENIA`]), potom JSON API v1 `GET`/`POST /api/nastavenia` s jednorazovým kódom z TV v hlavičke
 //!    `X-Orchidea-Kod`. Vlastný malý klient HTTP/1.1 nad TCP – **len domáca sieť** ([`je_lan`]); krabička ponúkne
-//!    len polia, ktoré vie uložiť (dnes sekcia API tokeny), ostatné polia okno vypne a do žiadosti nejdú.
+//!    len polia, ktoré vie uložiť (H79: všetky sekcie; staršia krabička len API tokeny), ostatné polia okno vypne
+//!    a do žiadosti nejdú.
 //!
 //! **Súkromie:** hodnoty (tokeny, heslá, adresy) sa nikdy nevypíšu – [`Hodnoty`] ich v `Debug` skryje, správy
 //! okna a výsledky obsahujú len mená polí. Nič sa nezapisuje do denníka.
@@ -152,9 +153,9 @@ pub const SEKCIE: [Sekcia; 7] = [
         id: "wifi",
         nazov: ["Wi-Fi", "Wi-Fi", "Wi-Fi"],
         popis: [
-            "Domácí síť Wi-Fi. Na kartu jde jen klíč WPA, heslo ne.",
-            "Domáca sieť Wi-Fi. Na kartu ide len kľúč WPA, heslo nie.",
-            "Home Wi-Fi network. Only the WPA key goes to the card, not the password.",
+            "Domácí síť Wi-Fi. Krabička uloží jen klíč WPA, heslo ne; platí od dalšího startu.",
+            "Domáca sieť Wi-Fi. Krabička uloží len kľúč WPA, heslo nie; platí od ďalšieho štartu.",
+            "Home Wi-Fi network. The box keeps only the WPA key, not the password; applies from the next start.",
         ],
     },
 ];
@@ -197,7 +198,7 @@ pub const POLIA: [Pole; 15] = [
         id: "s3_adresa",
         sekcia: 1,
         tajne: false,
-        na_kartu: false,
+        na_kartu: true,
         nazov: ["Adresa serveru", "Adresa servera", "Server address"],
         napoveda: ["např. 192.168.1.10:8096", "napr. 192.168.1.10:8096", "e.g. 192.168.1.10:8096"],
     },
@@ -205,7 +206,7 @@ pub const POLIA: [Pole; 15] = [
         id: "iptv_adresa",
         sekcia: 2,
         tajne: true,
-        na_kartu: false,
+        na_kartu: true,
         nazov: ["Server nebo M3U", "Server alebo M3U", "Server or M3U"],
         napoveda: [
             "adresa serveru Xtream nebo seznamu M3U",
@@ -217,7 +218,7 @@ pub const POLIA: [Pole; 15] = [
         id: "iptv_meno",
         sekcia: 2,
         tajne: false,
-        na_kartu: false,
+        na_kartu: true,
         nazov: ["Uživatel (Xtream)", "Používateľ (Xtream)", "User (Xtream)"],
         napoveda: ["jen u Xtream", "len pri Xtream", "Xtream only"],
     },
@@ -225,7 +226,7 @@ pub const POLIA: [Pole; 15] = [
         id: "iptv_heslo",
         sekcia: 2,
         tajne: true,
-        na_kartu: false,
+        na_kartu: true,
         nazov: ["Heslo (Xtream)", "Heslo (Xtream)", "Password (Xtream)"],
         napoveda: ["jen u Xtream", "len pri Xtream", "Xtream only"],
     },
@@ -233,7 +234,7 @@ pub const POLIA: [Pole; 15] = [
         id: "iptv_xmltv",
         sekcia: 2,
         tajne: true,
-        na_kartu: false,
+        na_kartu: true,
         nazov: ["Program XMLTV", "Program XMLTV", "XMLTV guide"],
         napoveda: ["adresa programu (nepovinné)", "adresa programu (nepovinné)", "guide address (optional)"],
     },
@@ -241,7 +242,7 @@ pub const POLIA: [Pole; 15] = [
         id: "iptv_skryte",
         sekcia: 2,
         tajne: false,
-        na_kartu: false,
+        na_kartu: true,
         nazov: ["Skryté skupiny", "Skryté skupiny", "Hidden groups"],
         napoveda: ["skupiny oddělené čárkou", "skupiny oddelené čiarkou", "groups separated by commas"],
     },
@@ -249,7 +250,7 @@ pub const POLIA: [Pole; 15] = [
         id: "pocasie_obec",
         sekcia: 3,
         tajne: false,
-        na_kartu: false,
+        na_kartu: true,
         nazov: ["Obec", "Obec", "Town"],
         napoveda: ["např. Brno nebo Žilina", "napr. Žilina alebo Brno", "e.g. Brno or Žilina"],
     },
@@ -257,7 +258,7 @@ pub const POLIA: [Pole; 15] = [
         id: "doplnok_adresa",
         sekcia: 4,
         tajne: true,
-        na_kartu: false,
+        na_kartu: true,
         nazov: ["Adresa doplňku", "Adresa doplnku", "Add-on address"],
         napoveda: ["https://…/manifest.json", "https://…/manifest.json", "https://…/manifest.json"],
     },
@@ -265,7 +266,7 @@ pub const POLIA: [Pole; 15] = [
         id: "jazyky_zvuku",
         sekcia: 5,
         tajne: false,
-        na_kartu: false,
+        na_kartu: true,
         nazov: ["Zvuk", "Zvuk", "Audio"],
         napoveda: ["cs, sk, en", "cs, sk, en", "cs, sk, en"],
     },
@@ -273,7 +274,7 @@ pub const POLIA: [Pole; 15] = [
         id: "jazyky_titulkov",
         sekcia: 5,
         tajne: false,
-        na_kartu: false,
+        na_kartu: true,
         nazov: ["Titulky", "Titulky", "Subtitles"],
         napoveda: ["cs, sk, en", "cs, sk, en", "cs, sk, en"],
     },
@@ -352,30 +353,32 @@ fn hodnota_riadku(v: &str) -> Result<&str, &'static str> {
     Ok(v)
 }
 
-/// **Text súboru `API-TOKENY.TXT`** z hodnôt (formát `api_tokeny::rozober_subor` krabičky: `tmdb=`,
-/// `sledovanie_adresa=`, `sledovanie_token=`, CRLF). `Ok(None)` = žiadny token nie je vyplnený. Služba
-/// potrebuje adresu aj token (krabička inak súbor odmietne). Chyba je pevný text bez obsahu.
+/// **Text súboru `API-TOKENY.TXT`** z hodnôt – riadok `id=hodnota` pre každé pole v poradí [`POLIA`] (formát
+/// krabičky `api_tokeny::rozober_subor` a H79 `api_tokeny::dalsie_zo_suboru`, CRLF; prázdne = bez zmeny).
+/// `Ok(None)` = nič nie je vyplnené. Služba potrebuje adresu aj token (krabička inak súbor odmietne). Chyba je
+/// pevný text bez obsahu.
 pub fn text_tokenov(h: &Hodnoty) -> Result<Option<String>, &'static str> {
-    let tmdb = h.hodnota("tmdb").map(hodnota_riadku).transpose()?;
-    let adresa = h.hodnota("sledovanie_adresa").map(hodnota_riadku).transpose()?;
-    let token = h.hodnota("sledovanie_token").map(hodnota_riadku).transpose()?;
-    if tmdb.is_none() && adresa.is_none() && token.is_none() {
+    let mut hodnoty = Vec::new();
+    for p in &POLIA {
+        hodnoty.push((p.id, h.hodnota(p.id).map(hodnota_riadku).transpose()?));
+    }
+    if hodnoty.iter().all(|(_, v)| v.is_none()) {
         return Ok(None);
     }
-    if adresa.is_some() != token.is_some() {
+    if h.hodnota("sledovanie_adresa").is_some() != h.hodnota("sledovanie_token").is_some() {
         return Err("pre službu sledovania treba adresu aj token");
     }
     let mut t = String::from(
-        "# ORCHIDEA – API tokeny pre krabičku (zapísal ORCHIDEA Zapisovač)\r\n\
-         # Krabička si ich pri štarte prenesie a tento súbor hneď prepíše – token na karte neostane.\r\n",
+        "# ORCHIDEA – nastavenia pre krabičku (zapísal ORCHIDEA Zapisovač)\r\n\
+         # Krabička si ich pri štarte prenesie a tento súbor hneď prepíše – token ani heslo na karte neostane.\r\n",
     );
-    t += &format!("tmdb={}\r\n", tmdb.unwrap_or(""));
-    t += &format!("sledovanie_adresa={}\r\n", adresa.unwrap_or(""));
-    t += &format!("sledovanie_token={}\r\n", token.unwrap_or(""));
+    for (id, v) in hodnoty {
+        t += &format!("{id}={}\r\n", v.unwrap_or(""));
+    }
     Ok(Some(t))
 }
 
-/// Popis toho, čo pôjde na kartu (len mená polí, nikdy hodnoty).
+/// Popis toho, čo pôjde na kartu (len mená polí a sekcií, nikdy hodnoty).
 pub fn popis_karty(j: Jazyk, h: &Hodnoty) -> Vec<String> {
     let mut r = Vec::new();
     if h.hodnota("tmdb").is_some() {
@@ -384,7 +387,20 @@ pub fn popis_karty(j: Jazyk, h: &Hodnoty) -> Vec<String> {
     if h.hodnota("sledovanie_token").is_some() {
         r.push(j.t(["služba sledování", "služba sledovania", "tracking service"]).to_string());
     }
+    for p in POLIA.iter().filter(|p| p.sekcia > 0 && h.hodnota(p.id).is_some()) {
+        let n = j.t(SEKCIE[p.sekcia].nazov).to_string();
+        if !r.contains(&n) {
+            r.push(n);
+        }
+    }
     r
+}
+
+/// Hodnoty bez Wi-Fi – po zápise obrazu (Wi-Fi už je v `SKLENIK.TXT`, heslo nemá ísť ešte aj do súboru).
+pub fn bez_wifi(h: &Hodnoty) -> Hodnoty {
+    let mut h = h.clone();
+    h.0.retain(|(k, _)| !k.starts_with("wifi"));
+    h
 }
 
 /// Polia vyplnené v okne, ktoré krabička z karty prevziať nevie (vynechajú sa).
@@ -1113,21 +1129,32 @@ mod skusky {
         assert_eq!(karty_orchidea(&[d.clone(), d.join("nie")]), vec![d.clone()]);
         let popis = zapis_na_kartu(&d, Jazyk::Sk, &h).unwrap();
         let spolu = popis.join(" ");
-        assert_eq!(popis, vec!["kľúč TMDB", "služba sledovania"]);
-        assert!(!spolu.contains(TMDB) && !spolu.contains(TOKEN));
+        assert_eq!(popis, vec!["kľúč TMDB", "služba sledovania", "Počasie na Domove", "Wi-Fi"]);
+        assert!(!spolu.contains(TMDB) && !spolu.contains(TOKEN) && !spolu.contains(HESLO));
         let t = std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap();
-        // riadky presne ako číta krabička (api_tokeny::rozober_subor): kľúč=hodnota, # komentár, CRLF
+        // riadky presne ako číta krabička (api_tokeny::rozober_subor, H79 dalsie_zo_suboru): kľúč=hodnota, CRLF
         let riadky: Vec<(&str, &str)> = t
             .split("\r\n")
             .filter(|r| !r.is_empty() && !r.starts_with('#'))
             .map(|r| r.split_once('=').unwrap())
+            .filter(|(_, v)| !v.is_empty())
             .collect();
         assert_eq!(
             riadky,
-            vec![("tmdb", TMDB), ("sledovanie_adresa", "sluzba.example"), ("sledovanie_token", TOKEN)]
+            vec![
+                ("tmdb", TMDB),
+                ("sledovanie_adresa", "sluzba.example"),
+                ("sledovanie_token", TOKEN),
+                ("pocasie_obec", "Žilina"),
+                ("wifi_heslo", HESLO)
+            ]
         );
-        assert!(!t.contains(HESLO) && !t.contains("Žilina"), "do súboru tokenov len tokeny");
-        assert_eq!(mimo_karty(&h), vec!["pocasie_obec"]);
+        assert_eq!(t.matches("=\r\n").count() + riadky.len(), POLIA.len(), "každé pole jeden riadok");
+        assert!(mimo_karty(&h).is_empty(), "H79: krabička prevezme všetky polia");
+        // po zápise obrazu bez Wi-Fi (tá je už v SKLENIK.TXT)
+        let b = bez_wifi(&h);
+        assert!(b.hodnota("wifi_heslo").is_none() && b.hodnota("tmdb").is_some());
+        assert!(!text_tokenov(&b).unwrap().unwrap().contains(HESLO));
         // služba bez tokenu krabička odmietne – okno to povie hneď
         let mut zla = Hodnoty::default();
         zla.nastav("sledovanie_adresa", "sluzba.example");

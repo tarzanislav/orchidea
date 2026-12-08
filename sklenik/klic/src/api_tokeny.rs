@@ -14,8 +14,10 @@
 //!    rozšíriteľné po sekciách: polia, overenie, uloženie). **Objavenie v sieti** ([`PORT_OBJAVENIA`]): odpoveď na
 //!    vysielanie UDP `ORCHIDEA-NASTAVENIA?` menom krabičky a portom – len kým je obrazovka otvorená.
 //! 2. **Súbor `API-TOKENY.TXT` na 1. oddiele karty** ([`prenes_zo_suboru`]) – pre kamarátov bez zberača: riadky
-//!    `tmdb=`, `sledovanie_adresa=`, `sledovanie_token=`. KLÍČ ho pri štarte procesu TV raz prečíta, uloží a súbor
-//!    **hneď prepíše na mieste** textom bez tokenov (na karte neostane čitateľný token). Chýbajúci súbor dostane vzor.
+//!    `tmdb=`, `sledovanie_adresa=`, `sledovanie_token=` (H79: aj `s3_adresa=`, `iptv_…=`, `pocasie_obec=`,
+//!    `doplnok_adresa=`, `jazyky_…=`, `wifi=`, `wifi_heslo=` – [`crate::nastavenia_krabicky`]). KLÍČ ho pri štarte
+//!    procesu TV raz prečíta, uloží a súbor **hneď prepíše na mieste** textom bez tokenov a hesiel (na karte neostane
+//!    čitateľný token ani heslo). Chýbajúci súbor dostane vzor.
 //! 3. **Ovládačom** v Nastaveniach (obrazovka C `orchidea_tv::api_tokeny::ZadanieApi`) – overenie a uloženie
 //!    [`TokenyKrabicky`] ako pri stránke.
 //!
@@ -117,11 +119,32 @@ pub fn rozober_subor(t: &str) -> Result<Vec<Zmena>, &'static str> {
     Ok(zmeny)
 }
 
-/// Vzor súboru (bez tokenov) – vysvetlenie a prázdne riadky.
+/// **H79:** ďalšie nastavenia zo súboru (S3, IPTV, počasie, doplnky, jazyky, Wi-Fi – id ako na stránke,
+/// [`crate::nastavenia_krabicky::POLIA`]); `odobrat` pri skrytých skupinách a jazykoch = odobrať. Tvar overí až
+/// uloženie (rovnako ako zo stránky).
+pub fn dalsie_zo_suboru(t: &str) -> ZiadostApi {
+    let mut z = ZiadostApi::default();
+    for r in t.lines() {
+        let r = r.trim().trim_start_matches('\u{feff}').trim();
+        let Some((k, h)) = r.split_once('=').filter(|_| !r.starts_with('#')) else { continue };
+        let k = k.trim().to_lowercase();
+        let Some(id) = crate::nastavenia_krabicky::POLIA.iter().find(|p| **p == k) else { continue };
+        let h = h.trim();
+        match (*id, je_odobrat(h)) {
+            (_, _) if h.is_empty() => {}
+            ("iptv_skryte", true) => z.odobrat.push("iptv_skryte".into()),
+            ("jazyky_zvuku" | "jazyky_titulkov", true) => z.odobrat.push("jazyky".into()),
+            (id, _) => z.hodnoty.push((id.to_string(), h.to_string())),
+        }
+    }
+    z
+}
+
+/// Vzor súboru (bez tokenov a hesiel) – vysvetlenie a prázdne riadky.
 pub fn vzor_suboru() -> String {
-    "# ORCHIDEA – API tokeny pre krabičku (nepovinné)\r\n\
+    "# ORCHIDEA – nastavenia krabičky (nepovinné): API tokeny, S3, IPTV, počasie, doplnky, jazyky, Wi-Fi\r\n\
      # Napíš hodnotu za = , ulož a vlož kartu do krabičky. Krabička si ju pri štarte prenesie a tento súbor hneď\r\n\
-     # prepíše – token na karte neostane. Prázdne = bez zmeny. Odobrať: napíš odobrat.\r\n\
+     # prepíše – token ani heslo na karte neostane. Prázdne = bez zmeny. Odobrať: napíš odobrat.\r\n\
      # Pohodlnejšie: TV – Nastavenia – API tokeny – Zadať z telefónu alebo PC.\r\n\
      # Write the value after = and put the card into the box; it takes it over at start and overwrites this file.\r\n\
      #\r\n\
@@ -129,7 +152,26 @@ pub fn vzor_suboru() -> String {
      tmdb=\r\n\
      # Služba sledovania pozretého: adresa služby a osobný token zo stránky služby\r\n\
      sledovanie_adresa=\r\n\
-     sledovanie_token=\r\n"
+     sledovanie_token=\r\n\
+     # Domáci server S3: adresa (napr. 192.168.1.10:8096) – spárovanie kódom potom na TV\r\n\
+     s3_adresa=\r\n\
+     # IPTV – Xtream: server, používateľ a heslo; M3U: len adresa zoznamu (a program XMLTV)\r\n\
+     iptv_adresa=\r\n\
+     iptv_meno=\r\n\
+     iptv_heslo=\r\n\
+     iptv_xmltv=\r\n\
+     # IPTV – skryté skupiny oddelené čiarkou\r\n\
+     iptv_skryte=\r\n\
+     # Počasie na Domove – obec (Slovensko, Česko); obec vo viacerých krajoch aj s krajom: Belá, Žilinský\r\n\
+     pocasie_obec=\r\n\
+     # Doplnky LÝRY – adresa doplnku (…/manifest.json)\r\n\
+     doplnok_adresa=\r\n\
+     # Poradie jazykov zvuku a titulkov (predvolené: cs, sk, en, povodny)\r\n\
+     jazyky_zvuku=\r\n\
+     jazyky_titulkov=\r\n\
+     # Wi-Fi – názov siete a heslo (krabička uloží len kľúč WPA; platí od ďalšieho štartu)\r\n\
+     wifi=\r\n\
+     wifi_heslo=\r\n"
         .to_string()
 }
 
@@ -137,10 +179,12 @@ pub fn vzor_suboru() -> String {
 fn text_po_prenose(datum: Option<&str>, chyba: Option<&str>) -> String {
     let poznamka = match (chyba, datum) {
         (Some(e), _) => format!(
-            "# POZOR: {e} – nič sa neprenieslo. Hodnoty boli zmazané (token neostáva na karte); zapíš ich znova.\r\n"
+            "# POZOR: {e}. Hodnoty boli zmazané (token ani heslo neostáva na karte); zapíš ich znova.\r\n"
         ),
-        (None, Some(d)) => format!("# Tokeny prenesené do krabičky {d} – súbor môžeš zmazať.\r\n"),
-        (None, None) => "# Tokeny prenesené do krabičky – súbor môžeš zmazať.\r\n".to_string(),
+        (None, Some(d)) => {
+            format!("# Nastavenia (tokeny) prenesené do krabičky {d} – súbor môžeš zmazať.\r\n")
+        }
+        (None, None) => "# Nastavenia (tokeny) prenesené do krabičky – súbor môžeš zmazať.\r\n".to_string(),
     };
     format!("{poznamka}{}", vzor_suboru())
 }
@@ -166,11 +210,28 @@ fn datum(cas_s: u64) -> String {
 
 /// **H68:** súbor `API-TOKENY.TXT` v koreni `m` (1. oddiel karty): chýba → zapíše sa vzor; so zmenami → uložia sa
 /// (`uloz` – vlákno sledovania) a súbor sa **hneď prepíše na mieste** textom bez tokenov (aj pri chybe – token na
-/// karte nesmie ostať). Vráti riadky do záznamu (bez obsahu).
+/// karte nesmie ostať). Vráti riadky do záznamu (bez obsahu). H79: aj ďalšie nastavenia (karta tohto procesu,
+/// S3 bez overenia – overí ho Domov po štarte).
 pub fn prenes_zo_suboru(
     m: &dyn MiestoS3,
     cas_s: Option<u64>,
     uloz: &mut dyn FnMut(&Zmena) -> Result<(), String>,
+) -> Vec<String> {
+    prenes_zo_suboru_s(m, cas_s, uloz, &mut || {
+        crate::nastavenia_krabicky::DalsieNastavenia::v_prevadzke().map(|mut d| {
+            d.zo_suboru = true;
+            d
+        })
+    })
+}
+
+/// [`prenes_zo_suboru`] s vloženými ďalšími nastaveniami (`dalsie` sa zavolá, len keď ich súbor má): najprv tvar
+/// všetkého (chyba = nič sa neprenesie), potom tokeny, potom overenie a zápis ďalších.
+pub fn prenes_zo_suboru_s(
+    m: &dyn MiestoS3,
+    cas_s: Option<u64>,
+    uloz: &mut dyn FnMut(&Zmena) -> Result<(), String>,
+    dalsie: &mut dyn FnMut() -> Option<crate::nastavenia_krabicky::DalsieNastavenia>,
 ) -> Vec<String> {
     let o = match m.otvor() {
         Ok(o) => o,
@@ -198,33 +259,73 @@ pub fn prenes_zo_suboru(
             .map_err(|_| "súbor sa nedá čítať"),
         Err(_) => Err("súbor sa nedá čítať"),
     };
+    let ine = text.as_deref().map(dalsie_zo_suboru).unwrap_or_default();
     let zmeny = text.and_then(|t| rozober_subor(&t));
-    if matches!(&zmeny, Ok(z) if z.is_empty()) {
+    let tyka_sa = crate::nastavenia_krabicky::DalsieNastavenia::tyka_sa(&ine);
+    if matches!(&zmeny, Ok(z) if z.is_empty()) && !tyka_sa {
         return Vec::new();
     }
     let mut zaznam = Vec::new();
-    let chyba = match zmeny {
-        Ok(zmeny) => {
-            let mut chyba = None;
-            for z in &zmeny {
-                match uloz(z) {
-                    Ok(()) => zaznam.push(format!("zo súboru na karte – {}", z.popis())),
-                    Err(e) => {
-                        zaznam.push(format!("zo súboru na karte – {} sa neuložil ({e})", z.popis()));
-                        chyba = Some("uloženie v krabičke sa nepodarilo");
-                    }
-                }
-            }
-            chyba
-        }
-        Err(e) => {
-            zaznam.push(format!("súbor na karte – {e}"));
-            Some(e)
+    // do záznamu len mená polí a stav (nikdy hodnota)
+    let pridaj = |zaznam: &mut Vec<String>, v: &[VysledokPola]| {
+        for x in v {
+            zaznam.push(format!("zo súboru na karte – {}", text_vysledku(Jazyk::Sk, x)));
         }
     };
+    // 1. tvar všetkého
+    let mut d = None;
+    let mut plan = None;
+    let mut chyba: Option<&str> = match &zmeny {
+        Err(e) => {
+            zaznam.push(format!("súbor na karte – {e}"));
+            Some("hodnota nemá správny tvar – nič sa neprenieslo")
+        }
+        Ok(_) if tyka_sa => match dalsie() {
+            None => Some("karta s nastaveniami aplikácií sa nedá otvoriť – nič sa neprenieslo"),
+            Some(x) => match x.priprav(&ine) {
+                Ok(p) => {
+                    plan = Some(p);
+                    d = Some(x);
+                    None
+                }
+                Err(v) => {
+                    pridaj(&mut zaznam, &v);
+                    Some("niektorá hodnota nemá správny tvar – nič sa neprenieslo")
+                }
+            },
+        },
+        Ok(_) => None,
+    };
+    // 2. tokeny, potom ďalšie (overenie a zápis)
+    if let (None, Ok(zmeny)) = (chyba, &zmeny) {
+        for z in zmeny {
+            match uloz(z) {
+                Ok(()) => zaznam.push(format!("zo súboru na karte – {}", z.popis())),
+                Err(e) => {
+                    zaznam.push(format!("zo súboru na karte – {} sa neuložil ({e})", z.popis()));
+                    chyba = Some("uloženie v krabičke sa nepodarilo");
+                }
+            }
+        }
+        if let (Some(d), Some(mut p)) = (d.as_mut(), plan) {
+            match d.over(&mut p) {
+                Ok(()) => {
+                    let v = d.zapis(p);
+                    pridaj(&mut zaznam, &v);
+                    if v.iter().any(|x| !x.stav.ok()) {
+                        chyba = Some("niektorá hodnota sa neuložila");
+                    }
+                }
+                Err(v) => {
+                    pridaj(&mut zaznam, &v);
+                    chyba = Some("niektorá hodnota sa neoverila – neuložila sa");
+                }
+            }
+        }
+    }
     let datum = cas_s.map(datum);
     match prepis_na_mieste(&p, &text_po_prenose(datum.as_deref(), chyba)) {
-        Ok(()) => zaznam.push(format!("súbor {SUBOR_TOKENOV} prepísaný bez tokenov")),
+        Ok(()) => zaznam.push(format!("súbor {SUBOR_TOKENOV} prepísaný bez tokenov a hesiel")),
         Err(e) => zaznam.push(format!("súbor {SUBOR_TOKENOV} sa nedá prepísať ({:?})", e.kind())),
     }
     zaznam
@@ -237,8 +338,7 @@ pub fn prenes_zo_suboru(
 /// Druh poľa formulára (JSON `druh`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DruhPola {
-    /// obyčajný text (H69: mesto počasia, meno zdroja IPTV …)
-    #[allow(dead_code)]
+    /// obyčajný text (H79: obec počasia, meno účtu IPTV, poradie jazykov …)
     Text,
     /// tajné (kľúč, token, heslo) – na stránke skryté, stav len maskou
     Tajne,
@@ -346,6 +446,16 @@ pub enum StavPola {
     ChybaToken,
     /// nič sa nezadalo
     NicNaZmenu,
+    /// H79: uložené – overenie tu nie je (tvar sedí; IPTV, jazyky, Wi-Fi)
+    UlozeneBezOverenia,
+    /// H79: server (doplnok) teraz neodpovedá – nič sa nezmenilo
+    Nedostupne,
+    /// H79: obec sa v zozname nenašla
+    Nenajdene,
+    /// H79: obec je vo viacerých krajoch
+    Viacznacne,
+    /// H79: chýba údaj, ktorý k tomuto poľu patrí (heslo k sieti, adresa k menu …)
+    Chybajuce,
 }
 
 impl StavPola {
@@ -360,11 +470,22 @@ impl StavPola {
             StavPola::ChybaAdresa => "chyba_adresa",
             StavPola::ChybaToken => "chyba_token",
             StavPola::NicNaZmenu => "nic",
+            StavPola::UlozeneBezOverenia => "ulozene_bez_overenia",
+            StavPola::Nedostupne => "nedostupne",
+            StavPola::Nenajdene => "nenajdene",
+            StavPola::Viacznacne => "viacznacne",
+            StavPola::Chybajuce => "chyba",
         }
     }
 
-    fn ok(self) -> bool {
-        matches!(self, StavPola::Ulozene | StavPola::UlozeneNeoverene | StavPola::Odobrate)
+    pub(crate) fn ok(self) -> bool {
+        matches!(
+            self,
+            StavPola::Ulozene
+                | StavPola::UlozeneNeoverene
+                | StavPola::Odobrate
+                | StavPola::UlozeneBezOverenia
+        )
     }
 }
 
@@ -383,7 +504,7 @@ pub trait Nastavenia: Send {
 }
 
 /// Text v jazyku krabičky (cs, sk, en).
-fn t3(j: Jazyk, cs: &str, sk: &str, en: &str) -> String {
+pub(crate) fn t3(j: Jazyk, cs: &str, sk: &str, en: &str) -> String {
     match j {
         Jazyk::Cs => cs,
         Jazyk::Sk => sk,
@@ -399,7 +520,7 @@ pub fn text_vysledku(j: Jazyk, v: &VysledokPola) -> String {
         "sledovanie" | "sledovanie_adresa" | "sledovanie_token" => {
             t3(j, "Služba sledování", "Služba sledovania", "Watch tracking service")
         }
-        _ => String::new(),
+        id => crate::nastavenia_krabicky::nazov_pola(j, id).unwrap_or_default(),
     };
     let s = match v.stav {
         StavPola::Ulozene => t3(j, "uloženo a ověřeno", "uložené a overené", "saved and verified"),
@@ -422,6 +543,30 @@ pub fn text_vysledku(j: Jazyk, v: &VysledokPola) -> String {
         StavPola::NicNaZmenu => {
             return t3(j, "Nic jste nezadali.", "Nič ste nezadali.", "You did not enter anything.");
         }
+        StavPola::UlozeneBezOverenia => t3(j, "uloženo", "uložené", "saved"),
+        StavPola::Nedostupne => t3(
+            j,
+            "server teď neodpovídá – nic se nezměnilo",
+            "server teraz neodpovedá – nič sa nezmenilo",
+            "the server does not respond now – nothing changed",
+        ),
+        StavPola::Nenajdene => t3(
+            j,
+            "obec v seznamu není (Slovensko a Česko)",
+            "obec v zozname nie je (Slovensko a Česko)",
+            "town not in the list (Slovakia and Czechia)",
+        ),
+        StavPola::Viacznacne => t3(
+            j,
+            "obec je ve více krajích – připište kraj, např. „Belá, Žilinský“",
+            "obec je vo viacerých krajoch – pripíšte kraj, napr. „Belá, Žilinský“",
+            "the town is in several regions – add the region, e.g. “Belá, Žilinský”",
+        ),
+        StavPola::Chybajuce => t3(j, "chybí", "chýba", "missing"),
+    };
+    let s = match crate::nastavenia_krabicky::dodatok(j, v) {
+        Some(d) => format!("{s} – {d}"),
+        None => s,
     };
     if co.is_empty() { s } else { format!("{co}: {s}") }
 }
@@ -1343,7 +1488,7 @@ $("formular").onsubmit=async e=>{{
  const [s,j]=await api("POST",{{hodnoty,odobrat}});const v=$("vysledky");v.textContent="";
  for(const x of j.vysledky||[])v.appendChild(el("p",x.ok?"ok":"chyba",x.sprava));
  if(s===200&&j.ulozene){{$("formular").hidden=true;$("hotovo").hidden=false;$("hotovo").textContent=T.ulozene;
-  for(const x of j.vysledky||[])$("hotovo").appendChild(el("p","ok",x.sprava));
+  for(const x of j.vysledky||[])$("hotovo").appendChild(el("p",x.ok?"ok":"chyba",x.sprava));
   for(const i of document.querySelectorAll("input"))i.value="";}}
  else if(!j.vysledky)v.appendChild(el("p","chyba",chybaKodu(j)));
 }};
@@ -1437,7 +1582,7 @@ mod skusky {
         assert!(r.iter().any(|x| x.contains("kľúč TMDB zadaný v krabičke")), "{r:?}");
         let po = std::fs::read_to_string(cesta_suboru(&d)).unwrap();
         assert!(!po.contains(KLUC) && !po.contains(TOKEN) && !po.contains("sluzba.example"), "{po}");
-        assert!(po.contains("Tokeny prenesené do krabičky 7. 12. 2026"), "{po}");
+        assert!(po.contains("prenesené do krabičky 7. 12. 2026"), "{po}");
         assert!(po.len() >= s.len(), "prepísané na mieste (dĺžka)");
         for x in &r {
             assert!(!x.contains(KLUC) && !x.contains(TOKEN), "{x}");
@@ -1451,6 +1596,82 @@ mod skusky {
         let po = std::fs::read_to_string(d.join(SUBOR_TOKENOV_WINDOWS)).unwrap();
         assert!(!po.contains(TOKEN) && po.contains("POZOR"), "{po}");
         assert!(r.iter().all(|x| !x.contains(TOKEN)), "{r:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H79: súbor na karte s ďalšími nastaveniami** – prenesené (S3 zo súboru bez otázky do siete, IPTV, Wi-Fi do
+    /// `SKLENIK.TXT` len ako kľúč WPA, jazyky odobrať), súbor prepísaný bez hesiel a adries, denník bez hodnôt;
+    /// zlý tvar ktorejkoľvek hodnoty = nič sa neprenesie (ani token).
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h79_subor_dalsie_nastavenia_bez_hesiel() {
+        use crate::nastavenia_krabicky::{DalsieNastavenia, skusky::dalsie};
+        const HESLO: &str = "heslo-wifi-tajne-42";
+        const IPTV: &str = "heslo-iptv-tajne-77";
+        let d = docasny("subor-h79");
+        let m = crate::s3::Priecinok(d.join("koren"));
+        std::fs::create_dir_all(d.join("koren")).unwrap();
+        std::fs::write(d.join("koren").join("SKLENIK.TXT"), "# x\nmeno=obyvacka\n").unwrap();
+        let otazky = Arc::new(Mutex::new(Vec::new()));
+        let ulozene = Mutex::new(Vec::new());
+        let mut uloz = |z: &Zmena| -> Result<(), String> {
+            ulozene.lock().unwrap().push(z.clone());
+            Ok(())
+        };
+        let mut nove = || Some(DalsieNastavenia { zo_suboru: true, ..dalsie(&d, otazky.clone()) });
+        let s = vzor_suboru()
+            .replace("tmdb=", &format!("tmdb={KLUC}"))
+            .replace("s3_adresa=", "s3_adresa=10.0.0.5:7")
+            .replace("iptv_adresa=", "iptv_adresa=iptv.example:8080")
+            .replace("iptv_meno=", "iptv_meno=pouzivatel")
+            .replace("iptv_heslo=", &format!("iptv_heslo={IPTV}"))
+            .replace("jazyky_titulkov=", "jazyky_titulkov=odobrat")
+            .replace("wifi=", "wifi=Domov")
+            .replace("wifi_heslo=", &format!("wifi_heslo={HESLO}"));
+        std::fs::write(d.join("koren").join(SUBOR_TOKENOV), &s).unwrap();
+        let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
+        assert_eq!(ulozene.lock().unwrap().len(), 1, "{r:?}");
+        assert!(otazky.lock().unwrap().is_empty(), "S3 zo súboru bez otázky do siete");
+        let spolu = r.join("\n");
+        for (co, ma) in
+            [("Server S3: uložené", true), ("IPTV – adresa: uložené", true), ("Wi-Fi: uložené", true)]
+        {
+            assert_eq!(spolu.contains(co), ma, "{co}: {spolu}");
+        }
+        assert!(
+            spolu.contains("Poradie jazykov: odobraté") && spolu.contains("bez tokenov a hesiel"),
+            "{spolu}"
+        );
+        for tajne in [KLUC, HESLO, IPTV, "iptv.example", "10.0.0.5", "pouzivatel"] {
+            assert!(!spolu.contains(tajne), "denník: {tajne}");
+        }
+        let po = std::fs::read_to_string(d.join("koren").join(SUBOR_TOKENOV)).unwrap();
+        for tajne in [KLUC, HESLO, IPTV, "iptv.example", "10.0.0.5"] {
+            assert!(!po.contains(tajne), "súbor: {tajne}");
+        }
+        assert!(po.contains("prenesené do krabičky") && po.contains("wifi_heslo=\r\n"), "{po}");
+        let sklenik = std::fs::read_to_string(d.join("koren").join("SKLENIK.TXT")).unwrap();
+        assert!(
+            sklenik.contains("meno=obyvacka\nwifi=Domov\nwifi_psk=") && !sklenik.contains(HESLO),
+            "{sklenik}"
+        );
+        assert_eq!(
+            crate::s3::adresa_servera(&crate::s3::Priecinok(d.join("S3"))).unwrap().as_deref(),
+            Some("http://10.0.0.5:7")
+        );
+        assert!(prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove).is_empty(), "druhý štart nič");
+        // zlý tvar (obec vo viacerých krajoch) – nič sa neprenesie, ani token; súbor aj tak prepísaný
+        let s = vzor_suboru()
+            .replace("tmdb=", &format!("tmdb={KLUC}"))
+            .replace("pocasie_obec=", "pocasie_obec=Belá")
+            .replace("wifi_heslo=", &format!("wifi_heslo={HESLO}"));
+        std::fs::write(d.join("koren").join(SUBOR_TOKENOV), &s).unwrap();
+        let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
+        assert_eq!(ulozene.lock().unwrap().len(), 1, "{r:?}");
+        let po = std::fs::read_to_string(d.join("koren").join(SUBOR_TOKENOV)).unwrap();
+        assert!(po.contains("POZOR") && !po.contains(HESLO) && !po.contains(KLUC), "{po}");
+        assert!(r.iter().any(|x| x.contains("Počasie – obec: obec je vo viacerých krajoch")), "{r:?}");
+        assert_eq!(dalsie_zo_suboru(&vzor_suboru()), ZiadostApi::default(), "vzor nič nemení");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1750,6 +1971,59 @@ mod skusky {
             std::thread::sleep(Duration::from_millis(10));
         }
         srv.zastav_a_pockaj();
+    }
+
+    /// **H79: lokálny server so všetkými sekciami** – GET ponúkne polia Zapisovača (H69), POST uloží token aj ďalšie
+    /// nastavenia naraz (S3 overený, IPTV, Wi-Fi s upozornením) a server sa vypne; potom GET heslo len maskou.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h79_server_vsetky_sekcie() {
+        use crate::nastavenia_krabicky::{NastaveniaKrabicky, POLIA, skusky::dalsie};
+        const HESLO: &str = "heslo-iptv-server-31";
+        let d = docasny("server-h79");
+        std::fs::create_dir_all(d.join("koren")).unwrap();
+        std::fs::write(d.join("koren").join("SKLENIK.TXT"), "meno=a\n").unwrap();
+        let ulozene = Arc::new(Mutex::new(Vec::new()));
+        let nove = || NastaveniaKrabicky {
+            tokeny: tokeny(ulozene.clone()),
+            dalsie: Some(dalsie(&d, Arc::new(Mutex::new(Vec::new())))),
+        };
+        let ns = NastavenieServera {
+            porty: vec![0],
+            port_objavenia: None,
+            meno: "Krabička 05".into(),
+            jazyk: Jazyk::Sk,
+        };
+        let srv = spusti(ns.clone(), Kod::pevny("135790", PLATNOST_KODU), Box::new(nove()), Box::new(|_| {}))
+            .unwrap();
+        let h = [("Host", "127.0.0.1"), (HLAVICKA_KODU, "135790")];
+        let (s, t) = ziadaj(srv.port(), "GET", "/api/nastavenia", &h, b"");
+        assert_eq!(s, 200, "{t}");
+        for id in ["tmdb", "sledovanie_token"].iter().chain(POLIA.iter()) {
+            assert!(t.contains(&format!("\"id\":\"{id}\"")), "{id}: {t}");
+        }
+        let telo = format!(
+            r#"{{"hodnoty":{{"tmdb":"{KLUC}","s3_adresa":"10.0.0.5:1","iptv_adresa":"iptv.example","iptv_meno":"ja","iptv_heslo":"{HESLO}","wifi":"Domov","wifi_heslo":"wifi-heslo-123"}},"odobrat":[]}}"#
+        );
+        let (s, t) = ziadaj(srv.port(), "POST", "/api/nastavenia", &h, telo.as_bytes());
+        assert!(s == 200 && t.contains("\"ulozene\":true"), "{s} {t}");
+        assert!(t.contains("Server S3: uložené a overené") && t.contains("IPTV – adresa: uložené"), "{t}");
+        assert!(t.contains("Wi-Fi: uložené – platí od ďalšieho štartu krabičky – spojenie cez Wi-Fi"), "{t}");
+        assert!(!t.contains(HESLO) && !t.contains(KLUC) && !t.contains("wifi-heslo"), "{t}");
+        assert_eq!(ulozene.lock().unwrap().len(), 1, "token uložený");
+        let od = Instant::now();
+        while srv.bezi() {
+            assert!(od.elapsed() < Duration::from_secs(5), "server sa nevypol");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // znova: zadané, heslo len maskou
+        let srv =
+            spusti(ns, Kod::pevny("135790", PLATNOST_KODU), Box::new(nove()), Box::new(|_| {})).unwrap();
+        let (s, t) = ziadaj(srv.port(), "GET", "/api/nastavenia", &h, b"");
+        assert!(s == 200 && t.contains("\"maska\":\"…r-31\"") && t.contains("\"maska\":\"Domov\""), "{t}");
+        assert!(!t.contains(HESLO) && !t.contains("iptv.example") && !t.contains("10.0.0.5"), "{t}");
+        srv.zastav_a_pockaj();
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

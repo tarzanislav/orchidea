@@ -447,7 +447,7 @@ fn filmy_na_usb() -> Result<Vec<PathBuf>, String> {
 }
 
 /// A14: kraje a obce SK a CZ so súradnicami (Wikidata, CC0 – `nastroje/obce_wikidata.py`, `zdroje.json`).
-const OBCE: &str = include_str!("../data/obce-sk-cz.tsv");
+pub(crate) const OBCE: &str = include_str!("../data/obce-sk-cz.tsv");
 
 /// Poradie písmen v abecede (čeština a slovenčina spolu): samostatné písmená č, ř, š, ž, ľ, ĺ, ŕ, ä, ô a „ch“
 /// za „h“; samohlásky s dĺžňom a ď, ť, ň, ě, ů sa na prvej úrovni radia ako základné písmeno (ČSN 97 6030,
@@ -3667,7 +3667,9 @@ fn relacia_sparovania(
         let posli = Box::new(move |u| {
             let _ = tx.send(Vstup::Api(SpravaApi::Server(u)));
         });
-        match at::spusti(ns, kod.clone(), Box::new(at::TokenyKrabicky::v_prevadzke()), posli) {
+        // H79: všetky sekcie (API tokeny, S3, IPTV, počasie, doplnky, jazyky, Wi-Fi)
+        let nastavenia = Box::new(crate::nastavenia_krabicky::NastaveniaKrabicky::v_prevadzke());
+        match at::spusti(ns, kod.clone(), nastavenia, posli) {
             Ok(srv) => {
                 println!(
                     "TV API tokeny: stránka v domácej sieti beží (port {}, objavenie {}) – kód platí {} min",
@@ -4816,6 +4818,22 @@ fn beh(
                                 KoniecNastaveni::ApiSparovanie => {
                                     if relacia_sparovania(&mut o, st, vstup, odosli, &v, &mut ine) {
                                         return Ok(());
+                                    }
+                                    // H79: obec počasia zadaná z telefónu alebo PC – vlákno počasia ju dostane
+                                    // hneď (len pri zmene obce; jedno čítanie karty)
+                                    let obec = match &pocasie {
+                                        PocasieDomova::Caka(o) => Some(o.clone()),
+                                        PocasieDomova::Udaje(u) => Some(u.obec.clone()),
+                                        PocasieDomova::Bez => None,
+                                    };
+                                    if let (Some(t), Some(Ok(Some(VolbaPocasia::Miesto(m))))) =
+                                        (pocasie_vlakno.as_ref(), pd::karta().map(|k| pd::citaj(&k)))
+                                        && obec.as_deref() != Some(m.obec.as_str())
+                                    {
+                                        println!("TV počasie: miesto zadané z telefónu alebo PC");
+                                        pocasie = PocasieDomova::Caka(m.obec.clone());
+                                        let _ = t.send(PrikazPocasia::Volba(VolbaPocasia::Miesto(m)));
+                                        d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
                                     }
                                 }
                                 KoniecNastaveni::ApiZadaj(druh) => {
