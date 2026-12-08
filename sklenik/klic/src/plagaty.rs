@@ -8561,4 +8561,105 @@ mod skusky {
         pl.skonci();
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// **H78:** v teple (cieľ strážcu – tepelná brána H72) sa dávka z karty nedelí medzi vlákna: vlákno dávky ju
+    /// dekóduje samo po jednom v poradí obrazovky, práca CPU najviac jedna naraz; doručenie mimo zámku karty.
+    #[test]
+    fn h78_v_teple_z_karty_po_jednom_v_jednom_vlakne() {
+        let dir = priecinok("h78-teplo");
+        let s = server(20, 0);
+        karta_s_plagatmi(&s, &dir, 20);
+        let riadky = Arc::new(Mutex::new(Vec::new()));
+        let (s2, r2) = (Arc::clone(&s), Arc::clone(&riadky));
+        let pl = Plagaty::s_limitmi(
+            3,
+            Arc::new(move || Box::new(StahovacServera::novy(Arc::clone(&s2))) as Box<dyn Stahovac>),
+            Some(karta_skusky(&dir)),
+            Box::new(move |r| r2.lock().unwrap().push(r)),
+            limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG),
+            Teplo { citaj: Box::new(|| Some(60.0)), ciel: 55.0 },
+        );
+        // zoznam súborov karty už je – jedna dávka 16 a zvyšok
+        pl.v.stav().karta.index = Some(citaj_index(&dir, false));
+        let (d, dorucene) = kanal_h78(&pl);
+        pl.nastav("a", d, (0..20).map(z).collect());
+        cakaj_dorucene(&dorucene, 20);
+        let d = dorucene.lock().unwrap().clone();
+        // dávka (prvých 16) v poradí obrazovky
+        let poradie: Vec<usize> =
+            d.iter().filter_map(|x| x.0[1..].parse::<usize>().ok()).filter(|&i| i < 16).collect();
+        assert_eq!(poradie, (0..16).collect::<Vec<_>>(), "{d:?}");
+        assert!(d.iter().all(|x| x.2 == 0), "doručenie pod zámkom karty: {d:?}");
+        assert_eq!(pl.v.cpu_najviac.load(Ordering::SeqCst), 1, "v teple práca CPU po jednom");
+        assert!(pl.v.stav().z_karty.is_empty());
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **H78 – meranie (x86, ručne):** prvý plagát z karty – 16 plagátov 240 × 360 (JPEG so šumom, ~ako skutočné
+    /// zmenšené plagáty) na karte, nová služba (prázdna RAM, jedno vlákno): čas od zoznamu obrazovky po prvý a po
+    /// posledný doručený; pre porovnanie spôsob pred H78 (prečítať a dekódovať celú dávku, až potom doručiť).
+    /// `cargo test -p sklenik-klic --bin klic h78_meranie -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn h78_meranie_prvy_z_karty() {
+        let dir = priecinok("h78-meranie");
+        let mut x: u32 = 12345;
+        let mut sum = || {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (x >> 24) as u8
+        };
+        let ziadosti: Vec<Ziadost> = (0..16).map(|i| Ziadost { sirka: 240, ..z(i) }).collect();
+        let mut bajtov = 0;
+        for zi in &ziadosti {
+            let v: Vec<u8> = (0..240 * 360)
+                .flat_map(|i| {
+                    let (x0, y0) = (i % 240, i / 240);
+                    let n = sum() >> 6;
+                    [(x0 as u8).wrapping_add(n), (y0 as u8).wrapping_add(n), ((x0 + y0) as u8) ^ n]
+                })
+                .collect();
+            let o = Obraz::novy(240, 360, Model::Rgb, false, Vzorky::U8(v)).unwrap();
+            let b = na_jpeg(&na_body(&o).unwrap()).unwrap();
+            bajtov += b.len();
+            fs::write(dir.join(odtlacok(&zi.pamat())), b).unwrap();
+        }
+        // pred H78: čítanie a dekódovanie celej dávky, až potom prvé doručenie
+        let mena: Vec<PathBuf> = ziadosti.iter().map(|zi| dir.join(odtlacok(&zi.pamat()))).collect();
+        let stary: f64 = orchidea_jadro::paralel::v_jednom_vlakne(|| {
+            (0..5)
+                .map(|_| {
+                    let t = Instant::now();
+                    for m in &mena {
+                        std::hint::black_box(dekoduj(&fs::read(m).unwrap(), 240));
+                    }
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .fold(f64::MAX, f64::min)
+        });
+        let mut prvy = f64::MAX;
+        let mut posledny = f64::MAX;
+        for _ in 0..5 {
+            let s = server(0, 0);
+            let (pl, _r) = sluzba_h78(&s, 1, karta_skusky(&dir));
+            // zoznam súborov karty už načítaný (ako pri obrazovke po prvej dávke)
+            pl.v.stav().karta.index = Some(citaj_index(&dir, false));
+            let (d, rx) = kanal();
+            let t = Instant::now();
+            pl.nastav("a", d, ziadosti.clone());
+            rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            prvy = prvy.min(t.elapsed().as_secs_f64() * 1000.0);
+            for _ in 1..16 {
+                rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            }
+            posledny = posledny.min(t.elapsed().as_secs_f64() * 1000.0);
+            pl.skonci();
+        }
+        println!(
+            "H78 meranie: 16 plagátov 240 × 360 z karty ({} kB priemer): prvý doručený {prvy:.1} ms, posledný \
+             {posledny:.1} ms; pred H78 prvý až po celej dávke ≈ {stary:.1} ms",
+            bajtov / 16 / 1024
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
