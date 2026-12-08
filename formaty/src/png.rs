@@ -639,9 +639,9 @@ pub fn zapis(o: &Obraz, n: &NastaveniePng) -> Vysledok<Vec<u8>> {
         d.extend(deflate::zlib_zbal(crate::exif::zapis_surovy_profil("iptc", i).as_bytes(), 6));
         kusok(&mut von, b"zTXt", &d);
     }
-    if let Some(x) = &o.metadata.xmp {
+    if let Some(x) = crate::xmp::na_zapis(&o.metadata) {
         let mut d = b"XML:com.adobe.xmp\0\0\0\0\0".to_vec();
-        d.extend_from_slice(x);
+        d.extend_from_slice(&x);
         kusok(&mut von, b"iTXt", &d);
     }
     let r = riadky.len() / o.vyska;

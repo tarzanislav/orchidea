@@ -308,6 +308,44 @@ struct Stav {
     eob: u32,
     /// Segmenty APPn a COM v pôvodnom poradí.
     segmenty: Vec<(u8, Vec<u8>)>,
+    /// časti rozšíreného XMP: GUID, celková dĺžka, posun, údaje
+    xmp_casti: Vec<([u8; 32], u32, u32, Vec<u8>)>,
+}
+
+/// Predpona segmentu APP1 s časťou rozšíreného XMP (Adobe XMP Specification Part 3, 1.1.3.1).
+pub(crate) const PREDPONA_ROZSIRENEHO_XMP: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+
+/// GUID rozšíreného XMP z hlavného XMP (`xmpNote:HasExtendedXMP` ako atribút alebo prvok – 32 znakov 0–9 A–F).
+pub(crate) fn guid_rozsireneho_xmp(xmp: &[u8]) -> Option<[u8; 32]> {
+    let kluc = b"HasExtendedXMP";
+    let i = xmp.windows(kluc.len()).position(|w| w == kluc)? + kluc.len();
+    // atribút ="…" / ='…' alebo prvok >…<
+    let zvysok = &xmp[i..];
+    let zaciatok = zvysok.iter().position(|&c| c == b'"' || c == b'\'' || c == b'>')? + 1;
+    let g = zvysok.get(zaciatok..zaciatok + 32)?;
+    g.iter().all(u8::is_ascii_hexdigit).then(|| g.try_into().expect("32 bajtov"))
+}
+
+/// Zloží rozšírené XMP z častí s GUID z hlavného XMP; neúplné, nesúhlasné alebo nad limit metadát sa vynechá
+/// (hlavné XMP ostane). Kontrolný súčet MD5 v GUID sa neoveruje **\[H\]**.
+fn zloz_rozsirene_xmp(s: &mut Stav, limity: &Limity) {
+    let Some(guid) = s.meta.xmp.as_deref().and_then(guid_rozsireneho_xmp) else { return };
+    let casti: Vec<_> = s.xmp_casti.iter().filter(|c| c.0.eq_ignore_ascii_case(&guid)).collect();
+    let Some(dlzka) = casti.first().map(|c| c.1 as usize) else { return };
+    if dlzka == 0 || dlzka as u64 > limity.metadat || casti.iter().any(|c| c.1 as usize != dlzka) {
+        return;
+    }
+    let mut v = vec![0u8; dlzka];
+    let mut pokryte = vec![false; dlzka];
+    for (_, _, posun, d) in casti {
+        let p = *posun as usize;
+        let Some(ciel) = v.get_mut(p..p + d.len()) else { return };
+        ciel.copy_from_slice(d);
+        pokryte[p..p + d.len()].iter_mut().for_each(|b| *b = true);
+    }
+    if pokryte.iter().all(|&b| b) {
+        s.meta.xmp_rozsirene = Some(v);
+    }
 }
 
 fn be16(d: &[u8], i: usize) -> Vysledok<usize> {
@@ -461,6 +499,7 @@ fn rozober(data: &[u8], limity: &Limity, len_hlavicka: bool) -> Vysledok<(Snimka
         metadat: 0,
         eob: 0,
         segmenty: Vec::new(),
+        xmp_casti: Vec::new(),
     };
     let mut poz = 2;
     let mut skenov = 0usize;
@@ -522,6 +561,8 @@ fn rozober(data: &[u8], limity: &Limity, len_hlavicka: bool) -> Vysledok<(Snimka
     if skenov == 0 {
         return Err(chyba("súbor nemá obrazové údaje"));
     }
+    zloz_rozsirene_xmp(&mut s, limity);
+    s.xmp_casti.clear();
     Ok((snimka, s))
 }
 
@@ -651,6 +692,14 @@ fn app(s: &mut Stav, z: u8, seg: &[u8], limity: &Limity) -> Vysledok<()> {
         }
         0xE1 if seg.starts_with(b"Exif\0\0") => s.meta.exif = Some(seg[6..].to_vec()),
         0xE1 if seg.starts_with(b"http://ns.adobe.com/xap/1.0/\0") => s.meta.xmp = Some(seg[29..].to_vec()),
+        0xE1 if seg.starts_with(PREDPONA_ROZSIRENEHO_XMP)
+            && seg.len() >= PREDPONA_ROZSIRENEHO_XMP.len() + 40 =>
+        {
+            let p = PREDPONA_ROZSIRENEHO_XMP.len();
+            let guid: [u8; 32] = seg[p..p + 32].try_into().expect("32 bajtov");
+            let cislo = |i: usize| u32::from_be_bytes(seg[i..i + 4].try_into().expect("4 bajty"));
+            s.xmp_casti.push((guid, cislo(p + 32), cislo(p + 36), seg[p + 40..].to_vec()));
+        }
         0xED if seg.starts_with(b"Photoshop 3.0\0") => {
             if let Some(i) = crate::exif::iptc_z_photoshopu(seg) {
                 s.meta.iptc = Some(i);

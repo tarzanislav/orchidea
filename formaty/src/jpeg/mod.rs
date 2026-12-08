@@ -105,6 +105,59 @@ mod skusky_tam_a_spat {
     use crate::obraz::{Limity, Model, Obraz, Vzorky};
     use orchidea_jadro::nahoda::Nahoda;
 
+    /// Rozšírené XMP (Adobe XMP Specification Part 3, 1.1.3.1): 150 kB druhého balíka sa zapíše po častiach
+    /// s GUID, dĺžkou a posunom a prečíta späť presne (aj popis bez dekódovania obrazu); bez odkazu v hlavnom XMP,
+    /// s chýbajúcou časťou alebo nad limit metadát sa vynechá a hlavné XMP ostane.
+    #[test]
+    fn rozsirene_xmp_tam_a_spat() {
+        let guid = "0123456789ABCDEF0123456789ABCDEF";
+        let hlavne = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmpNote="http://ns.adobe.com/xmp/note/" xmpNote:HasExtendedXMP="{guid}"/></rdf:RDF></x:xmpmeta>"#
+        );
+        let mut rozsirene = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"><photoshop:History>"#.to_vec();
+        rozsirene.extend((0..150_000).map(|i| b'a' + (i % 26) as u8));
+        rozsirene.extend_from_slice(b"</photoshop:History></rdf:Description></rdf:RDF></x:xmpmeta>");
+        let mut o = fotka(64, 48, Model::Rgb);
+        o.metadata.xmp = Some(hlavne.clone().into_bytes());
+        o.metadata.xmp_rozsirene = Some(rozsirene.clone());
+        let d = zapis(&o, &NastavenieJpeg::default()).unwrap();
+        let casti = d
+            .windows(dekoder::PREDPONA_ROZSIRENEHO_XMP.len())
+            .filter(|w| *w == dekoder::PREDPONA_ROZSIRENEHO_XMP)
+            .count();
+        assert_eq!(casti, 3, "150 kB v troch častiach");
+        let l = Limity::default();
+        let spat = citaj(&d, &l).unwrap();
+        assert_eq!(spat.metadata.xmp.as_deref(), Some(hlavne.as_bytes()));
+        assert_eq!(spat.metadata.xmp_rozsirene.as_deref(), Some(rozsirene.as_slice()));
+        assert_eq!(
+            citaj_popis(&d, &l).unwrap().metadata.xmp_rozsirene.as_deref(),
+            Some(rozsirene.as_slice())
+        );
+        // znova zapísané (napr. Pohľad po úprave) – stále celé
+        let d2 = zapis(&spat, &NastavenieJpeg::default()).unwrap();
+        assert_eq!(citaj(&d2, &l).unwrap().metadata.xmp_rozsirene.as_deref(), Some(rozsirene.as_slice()));
+        // chýbajúca stredná časť → rozšírené sa vynechá, hlavné ostane
+        let mut bez = d.clone();
+        let p = dekoder::PREDPONA_ROZSIRENEHO_XMP;
+        let druha = bez.windows(p.len()).enumerate().filter(|(_, w)| *w == p).nth(1).unwrap().0;
+        let dlzka = u16::from_be_bytes([bez[druha - 2], bez[druha - 1]]) as usize;
+        bez.drain(druha - 4..druha - 2 + dlzka);
+        let x = citaj(&bez, &l).unwrap();
+        assert!(x.metadata.xmp_rozsirene.is_none() && x.metadata.xmp.is_some());
+        // limit metadát
+        let male = Limity { metadat: 100_000, ..Limity::default() };
+        assert!(citaj(&d, &male).is_err() || citaj(&d, &male).unwrap().metadata.xmp_rozsirene.is_none());
+        // hlavné XMP bez odkazu: časti sa nepoužijú
+        let mut o2 = o.clone();
+        o2.metadata.xmp = Some(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>".to_vec());
+        let d3 = zapis(&o2, &NastavenieJpeg::default()).unwrap();
+        assert!(
+            citaj(&d3, &l).unwrap().metadata.xmp_rozsirene.is_none(),
+            "bez GUID sa nezapíše ani neprečíta"
+        );
+    }
+
     fn fotka(w: usize, h: usize, model: Model) -> Obraz {
         let mut n = Nahoda::zo_semienka((w * 7 + h) as u64);
         let k = match model {

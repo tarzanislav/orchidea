@@ -996,8 +996,8 @@ pub fn zapis(o: &Obraz, n: &NastavenieTiff) -> Vysledok<Vec<u8>> {
         polozky.push((338, 3, skratky(&e)));
     }
     polozky.push((339, 3, skratky(&vec![format; k])));
-    if let Some(x) = &o.metadata.xmp {
-        polozky.push((700, 1, x.clone()));
+    if let Some(x) = crate::xmp::na_zapis(&o.metadata) {
+        polozky.push((700, 1, x.into_owned()));
     }
     if let Some(icc) = &o.farba.icc {
         polozky.push((34675, 7, icc.clone()));

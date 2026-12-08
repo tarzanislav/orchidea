@@ -93,6 +93,9 @@ pub struct Metadata {
     pub exif: Option<Vec<u8>>,
     /// Údaje XMP (XML).
     pub xmp: Option<Vec<u8>>,
+    /// Rozšírené XMP (JPEG nad 64 kB – Adobe XMP Specification Part 3, 1.1.3.1): celý druhý balík XML, na ktorý
+    /// hlavné XMP odkazuje `xmpNote:HasExtendedXMP` (GUID); pri zápise JPEG sa rozdelí na časti znova.
+    pub xmp_rozsirene: Option<Vec<u8>>,
     /// Údaje IPTC-IIM (množiny 0x1C …), ako ich uložil Photoshop (JPEG APP13, TIFF značka 33723).
     pub iptc: Option<Vec<u8>>,
     /// Textové položky (kľúč, hodnota).

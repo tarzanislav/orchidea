@@ -214,6 +214,28 @@ fn z_popisu(cesta: PathBuf, bajtov: u64, zmenene: u128, format: Format, p: &Popi
         }
         z.hodnotenie = u.hodnotenie;
     }
+    // rozšírené XMP (JPEG nad 64 kB): len polia, ktoré v hlavnom chýbajú (Adobe XMP Part 3 – jedna množina vlastností)
+    if let Some(x) = &p.metadata.xmp_rozsirene
+        && let Ok(u) = xmp::citaj(x)
+    {
+        for k in u.kluce.unwrap_or_default() {
+            if !z.kluce.iter().any(|j| normalizuj(j) == normalizuj(&k)) {
+                z.kluce.push(k);
+            }
+        }
+        if z.nazov.is_empty() {
+            z.nazov = u.nazov.unwrap_or_default();
+        }
+        if z.popis.is_empty() {
+            z.popis = u.popis.unwrap_or_default();
+        }
+        if z.autor.is_empty() {
+            z.autor = u.autor.unwrap_or_default();
+        }
+        if z.hodnotenie.is_none() {
+            z.hodnotenie = u.hodnotenie;
+        }
+    }
     // dátum na tvar RRRR-MM-DD hh:mm:ss
     if z.datum.len() >= 10 {
         let b: Vec<char> = z.datum.chars().collect();
@@ -915,6 +937,35 @@ mod skusky {
         let z = zapis_xmp(&p.join("a.png"), &ZmenaFotky::Hodnotenie(0), &l).unwrap();
         assert_eq!(z.hodnotenie, Some(0));
         let _ = std::fs::remove_dir_all(&p);
+    }
+
+    /// Rozšírené XMP v JPEG (Adobe XMP Part 3): popis a kľúčové slová z druhého balíka doplnia hlavné XMP,
+    /// ktoré má len hodnotenie a odkaz `xmpNote:HasExtendedXMP`; hodnota z hlavného má prednosť.
+    #[test]
+    fn popis_z_rozsireneho_xmp_v_jpeg() {
+        use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
+        let guid = "00112233445566778899AABBCCDDEEFF";
+        let rdf = |telo: &str| {
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:xmpNote="http://ns.adobe.com/xmp/note/" xmlns:dc="http://purl.org/dc/elements/1.1/" {telo}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+            )
+        };
+        let hlavne = rdf(&format!(r#"xmp:Rating="4" xmpNote:HasExtendedXMP="{guid}">"#));
+        let mut vypln = String::new();
+        (0..9000).for_each(|i| vypln.push_str(&format!("{i:08} ")));
+        let rozsirene = rdf(&format!(
+            r#"xmp:Rating="1"><dc:subject><rdf:Bag><rdf:li>orchidea</rdf:li><rdf:li>skleník</rdf:li></rdf:Bag></dc:subject><dc:description><rdf:Alt><rdf:li xml:lang="x-default">Kvet v skleníku</rdf:li></rdf:Alt></dc:description><dc:source>{vypln}</dc:source>"#
+        ));
+        assert!(rozsirene.len() > 65_533, "naozaj nad jeden segment");
+        let mut o = Obraz::novy(16, 16, Model::Rgb, false, Vzorky::U8(vec![120; 16 * 16 * 3])).unwrap();
+        o.metadata.xmp = Some(hlavne.into_bytes());
+        o.metadata.xmp_rozsirene = Some(rozsirene.into_bytes());
+        let d = orchidea_formaty::zapis(&o, Format::Jpeg).unwrap();
+        let popis = orchidea_formaty::citaj_popis(&d, &Limity::default()).unwrap();
+        let z = z_popisu(PathBuf::from("a.jpg"), d.len() as u64, 0, Format::Jpeg, &popis);
+        assert_eq!(z.kluce, ["orchidea", "skleník"]);
+        assert_eq!(z.popis, "Kvet v skleníku");
+        assert_eq!(z.hodnotenie, Some(4), "hlavné XMP má prednosť");
     }
 
     #[test]

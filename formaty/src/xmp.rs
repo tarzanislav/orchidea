@@ -17,6 +17,7 @@ const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 const NS_XML: &str = "http://www.w3.org/XML/1998/namespace";
+const NS_XMP_NOTE: &str = "http://ns.adobe.com/xmp/note/";
 
 /// Najväčší súbor XMP, ktorý sa spracuje.
 pub const NAJVIAC_BAJTOV: usize = 64 << 20;
@@ -761,6 +762,69 @@ pub fn uprav(data: &[u8], z: &Zmena) -> Vysledok<Vec<u8>> {
     Ok(v)
 }
 
+/// Hlavné a rozšírené XMP z JPEG (Adobe XMP Specification Part 3, 1.1.3.1) ako jeden balík pre formáty bez
+/// obmedzenia 64 kB (PNG, TIFF): opisy `rdf:Description` z rozšíreného sa vložia na koniec `rdf:RDF` hlavného,
+/// každý s deklaráciami menných priestorov svojich predkov (význam predpôn sa nezmení), a odkaz
+/// `xmpNote:HasExtendedXMP` sa odstráni. Výsledok sa ešte raz rozoberie.
+pub fn zluc_rozsirene(hlavne: &[u8], rozsirene: &[u8]) -> Vysledok<Vec<u8>> {
+    let h = Dokument::rozober(hlavne)?;
+    let r = Dokument::rozober(rozsirene)?;
+    let rdf = h.rdf().ok_or_else(|| chyba("chýba rdf:RDF"))?;
+    if h.prvky[rdf].prazdny {
+        return Err(chyba("prázdny rdf:RDF"));
+    }
+    let mut vlozit = String::new();
+    for d in r.opisy() {
+        let p = &r.prvky[d];
+        let mut dekl: Vec<(&str, &str)> = Vec::new();
+        let mut q = p.rodic;
+        while let Some(i) = q {
+            for (pp, u) in &r.prvky[i].deklaracie {
+                if !p.deklaracie.iter().any(|(x, _)| x == pp) && !dekl.iter().any(|(x, _)| x == pp) {
+                    dekl.push((pp, u));
+                }
+            }
+            q = r.prvky[i].rodic;
+        }
+        vlozit.push_str(&r.s[p.zaciatok..p.meno.1]);
+        for (pp, u) in dekl {
+            let meno = if pp.is_empty() { "xmlns".to_string() } else { format!("xmlns:{pp}") };
+            vlozit.push_str(&format!(" {meno}=\"{}\"", escapuj_atribut(u)));
+        }
+        vlozit.push_str(&r.s[p.meno.1..p.koniec]);
+    }
+    // úpravy hlavného od konca: odkaz preč, opisy pred </rdf:RDF>
+    let mut upravy: Vec<(usize, usize, &str)> = h
+        .vlastnost(NS_XMP_NOTE, "HasExtendedXMP")
+        .iter()
+        .map(|v| match *v {
+            Vyskyt::Atribut(d, j) => {
+                let a = &h.prvky[d].atributy[j];
+                (a.pred, a.hodnota.1 + 1, "")
+            }
+            Vyskyt::Prvok(c) => (h.prvky[c].zaciatok, h.prvky[c].koniec, ""),
+        })
+        .collect();
+    let koniec = h.prvky[rdf].zaciatok_konca;
+    upravy.push((koniec, koniec, vlozit.as_str()));
+    upravy.sort_by_key(|u| std::cmp::Reverse(u.0));
+    let mut v = h.s.to_string();
+    for (a, b, t) in upravy {
+        v.replace_range(a..b, t);
+    }
+    Dokument::rozober(v.as_bytes())?;
+    Ok(v.into_bytes())
+}
+
+/// XMP na zápis do PNG a TIFF: hlavné, s rozšíreným zlúčené do jedného balíka; ak zlúčiť nejde, len hlavné.
+pub fn na_zapis(m: &crate::obraz::Metadata) -> Option<std::borrow::Cow<'_, [u8]>> {
+    let x = m.xmp.as_deref()?;
+    match m.xmp_rozsirene.as_deref().map(|r| zluc_rozsirene(x, r)) {
+        Some(Ok(v)) => Some(v.into()),
+        _ => Some(x.into()),
+    }
+}
+
 fn rovnake_mnoziny(a: &[String], b: &[String]) -> bool {
     a.iter().all(|x| b.contains(x)) && b.iter().all(|x| a.contains(x))
 }
@@ -998,6 +1062,42 @@ mod skusky {
         }
         assert!(uprav(DARKTABLE.as_bytes(), &Zmena { hodnotenie: Some(9), kluce: None }).is_err());
         assert!(uprav(DARKTABLE.as_bytes(), &Zmena { hodnotenie: None, kluce: kluce(&["a\nb"]) }).is_err());
+    }
+
+    #[test]
+    fn zlucenie_rozsireneho() {
+        let hlavne = concat!(
+            "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n",
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+            "<rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" ",
+            "xmlns:xmpNote=\"http://ns.adobe.com/xmp/note/\" xmp:Rating=\"3\" ",
+            "xmpNote:HasExtendedXMP=\"0123456789ABCDEF0123456789ABCDEF\"/></rdf:RDF></x:xmpmeta>\n",
+            "<?xpacket end=\"w\"?>"
+        );
+        // menné priestory deklarované na predkoch (rdf:RDF, x:xmpmeta) – musia ísť s opisom
+        let rozsirene = concat!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" xmlns:d=\"http://purl.org/dc/elements/1.1/\">",
+            "<r:RDF xmlns:r=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><r:Description r:about=\"\">",
+            "<d:subject><r:Bag><r:li>kvet</r:li></r:Bag></d:subject>",
+            "<d:description><r:Alt><r:li xml:lang=\"x-default\">Dlhý popis</r:li></r:Alt></d:description>",
+            "</r:Description></r:RDF></x:xmpmeta>"
+        );
+        let v = zluc_rozsirene(hlavne.as_bytes(), rozsirene.as_bytes()).unwrap();
+        let t = String::from_utf8(v.clone()).unwrap();
+        assert!(!t.contains("HasExtendedXMP") && t.ends_with("<?xpacket end=\"w\"?>"), "{t}");
+        let u = citaj(&v).unwrap();
+        assert_eq!(u.hodnotenie, Some(3));
+        assert_eq!(u.kluce, kluce(&["kvet"]));
+        assert_eq!(u.popis.as_deref(), Some("Dlhý popis"));
+        // zápis do PNG nesie jeden zlúčený balík
+        let m = crate::obraz::Metadata {
+            xmp: Some(hlavne.as_bytes().to_vec()),
+            xmp_rozsirene: Some(rozsirene.as_bytes().to_vec()),
+            ..Default::default()
+        };
+        assert_eq!(na_zapis(&m).as_deref(), Some(v.as_slice()));
+        let zle = crate::obraz::Metadata { xmp_rozsirene: Some(b"<a".to_vec()), ..m };
+        assert_eq!(na_zapis(&zle).as_deref(), Some(hlavne.as_bytes()), "pri chybe len hlavné");
     }
 
     #[test]

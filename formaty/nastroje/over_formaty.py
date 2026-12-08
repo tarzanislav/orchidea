@@ -681,6 +681,92 @@ def over_metadata(rng):
                 zapis_vysledok("Metadáta", f"{zdroj} → {ciel}", False, str(e)[:160])
 
 
+def rozsirene_xmp_jpeg(pole):
+    """JPEG s rozšíreným XMP poskladaný podľa normy (Adobe XMP Specification Part 3, 1.1.3.1) – nezávisle od
+    nášho kódu: hlavné XMP s xmpNote:HasExtendedXMP = MD5 rozšíreného (32 znakov 0–9 A–F), rozšírené v segmentoch
+    APP1 „http://ns.adobe.com/xmp/extension/\\0“ + GUID + celková dĺžka + posun (u32, big-endian) + údaje.
+    Vráti (bajty JPEG, očakávané hodnoty podľa ExifTool)."""
+    import hashlib
+    import io
+
+    from PIL import Image
+
+    dlhy = " ".join(f"veta {i:05d} – ž" for i in range(9000))
+    rozsirene = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                 '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                 f'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">{dlhy}</rdf:li></rdf:Alt></dc:description>'
+                 '<dc:subject><rdf:Bag><rdf:li>kvet</rdf:li><rdf:li>orchidea</rdf:li></rdf:Bag></dc:subject>'
+                 '</rdf:Description></rdf:RDF></x:xmpmeta>').encode()
+    guid = hashlib.md5(rozsirene).hexdigest().upper().encode()
+    hlavne = ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/">'
+              '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" '
+              'xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+              f'xmlns:xmpNote="http://ns.adobe.com/xmp/note/" xmp:Rating="4" xmpNote:HasExtendedXMP="{guid.decode()}">'
+              '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Názov</rdf:li></rdf:Alt></dc:title>'
+              '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>').encode()
+
+    def app1(d):
+        return b"\xff\xe1" + (len(d) + 2).to_bytes(2, "big") + d
+
+    seg = app1(b"http://ns.adobe.com/xap/1.0/\0" + hlavne)
+    for posun in range(0, len(rozsirene), 65000):
+        seg += app1(b"http://ns.adobe.com/xmp/extension/\0" + guid + len(rozsirene).to_bytes(4, "big")
+                    + posun.to_bytes(4, "big") + rozsirene[posun:posun + 65000])
+    buf = io.BytesIO()
+    Image.fromarray(pole).save(buf, "JPEG")
+    j = buf.getvalue()
+    i = 4 + int.from_bytes(j[4:6], "big") if j[2:4] == b"\xff\xe0" else 2
+    ocakavane = {"XMP-dc:Description": dlhy, "XMP-dc:Subject": ["kvet", "orchidea"], "XMP-dc:Title": "Názov",
+                 "XMP-xmp:Rating": 4}
+    return j[:i] + seg + j[i:], ocakavane
+
+
+def over_rozsirene_xmp(rng):
+    """Rozšírené XMP v JPEG (nad 64 kB): súbor podľa normy musí ExifTool prečítať celý; náš prevod do JPEG
+    (zachované po častiach), PNG a TIFF (jeden zlúčený balík bez odkazu HasExtendedXMP) a ExifTool vo výsledku
+    nájde tie isté hodnoty."""
+    import json
+    import shutil
+
+    et = os.environ.get("ORCHIDEA_EXIFTOOL", "").split() or ([shutil.which("exiftool")] if shutil.which("exiftool") else [])
+    if not et:
+        zapis_vysledok("Rozšírené XMP", "ExifTool", False, "rozhodca ExifTool chýba")
+        return
+    data, ocakavane = rozsirene_xmp_jpeg((rng.random((48, 64, 3)) * 255).astype(np.uint8))
+    zdroj = os.path.join(PRAC, "xmp_rozsirene.jpg")
+    with open(zdroj, "wb") as f:
+        f.write(data)
+
+    def hodnoty(cesta):
+        r = subprocess.run(et + ["-j", "-G1", "-n", "-XMP:all", cesta], capture_output=True, text=True)
+        d = json.loads(r.stdout)[0]
+        return {k: d.get(k) for k in ocakavane}, "XMP-xmpNote:HasExtendedXMP" in d
+
+    povodne, _ = hodnoty(zdroj)
+    zdroj_ok = povodne == ocakavane
+    zapis_vysledok("Rozšírené XMP", "zdroj podľa normy (ExifTool)", zdroj_ok,
+                   f"{len(data)} B, popis {len(ocakavane['XMP-dc:Description'])} znakov" if zdroj_ok
+                   else str({k: str(v)[:40] for k, v in povodne.items()})[:200])
+    if not zdroj_ok:
+        return
+    for ciel in ("jpg", "png", "tif"):
+        vystup = os.path.join(PRAC, f"xmp_rozsirene_na.{ciel}")
+        try:
+            nas_prevod(zdroj, vystup)
+            nove, odkaz = hodnoty(vystup)
+            with open(vystup, "rb") as f:
+                casti = f.read().count(b"http://ns.adobe.com/xmp/extension/\0")
+            chyby = [f"{k}: {str(nove.get(k))[:30]!r}" for k in ocakavane if nove.get(k) != ocakavane[k]]
+            if ciel == "jpg" and casti < 2:
+                chyby.append(f"rozšírené v {casti} častiach")
+            if ciel != "jpg" and (casti or odkaz):
+                chyby.append("ostal odkaz HasExtendedXMP alebo segment rozšíreného")
+            zapis_vysledok("Rozšírené XMP", f"jpg → {ciel}", not chyby, "; ".join(chyby)[:200] or (
+                f"všetky 4 hodnoty ako ExifTool, {casti} časti" if ciel == "jpg" else "všetky 4 hodnoty v jednom balíku"))
+        except Exception as e:  # noqa: BLE001
+            zapis_vysledok("Rozšírené XMP", f"jpg → {ciel}", False, str(e)[:160])
+
+
 def over_bezstratovo(rng):
     """Bezstratové otočenie a orezanie JPEG proti jpegtran (libjpeg-turbo): obraz výsledku bit po bite."""
     import shutil
@@ -735,6 +821,7 @@ def main():
     rng = np.random.default_rng(2026)
     overenia = {"png": over_png, "jpeg": over_jpeg, "tiff": over_tiff, "exr": over_exr, "jxl": over_jxl,
                 "metadata": over_metadata,
+                "rozsirene_xmp": over_rozsirene_xmp,
                 "bezstratovo": over_bezstratovo}
     for meno, f in overenia.items():
         if not VYBER or meno in VYBER:

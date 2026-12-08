@@ -365,6 +365,21 @@ fn segmenty_hlavicky(
         let mut d = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
         d.extend_from_slice(x);
         segment(von, 0xE1, &d);
+        // rozšírené XMP (Adobe XMP Specification Part 3, 1.1.3.1): časti s GUID z hlavného XMP, dĺžkou a posunom
+        if let (Some(r), Some(guid)) = (&o.metadata.xmp_rozsirene, super::dekoder::guid_rozsireneho_xmp(x))
+            && !r.is_empty()
+            && u32::try_from(r.len()).is_ok()
+        {
+            const NAJVIAC: usize = 65_533 - 35 - 40;
+            for (i, kus) in r.chunks(NAJVIAC).enumerate() {
+                let mut d = super::dekoder::PREDPONA_ROZSIRENEHO_XMP.to_vec();
+                d.extend_from_slice(&guid);
+                d.extend_from_slice(&(r.len() as u32).to_be_bytes());
+                d.extend_from_slice(&((i * NAJVIAC) as u32).to_be_bytes());
+                d.extend_from_slice(kus);
+                segment(von, 0xE1, &d);
+            }
+        }
     }
     if let Some(i) = &o.metadata.iptc {
         let d = crate::exif::photoshop_s_iptc(i);
