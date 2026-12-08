@@ -1880,6 +1880,36 @@ mod skusky {
         );
     }
 
+    /// Skúška okna v CI (Windows, `zostavenie.yml`): rovnaké riadky denníka servera – okno overí, že prvý riadok je
+    /// krabička 01 a v riadku Prehrávanie je stanica.
+    #[test]
+    fn dennik_skusky_okna_v_ci() {
+        let k = "01 Skusobna krabicka (02-00-00-00-00-01)";
+        let d = format!(
+            "2026-11-29 12:58:00  {k}: aktualizácia def5678 potvrdená (beží, zberač odpovedá)\r\n\
+             2026-11-29 12:59:00  {k}: TV (A8): TV IPTV: stanica 7 (HLS)\r\n\
+             2026-11-29 12:59:03  {k}: TV (A8): TV FILM verzia=1 subor=prud kontajner=MPEG-TS tok=H264 fps=25.000 \
+             dekoder=meson-vdec\r\n\
+             2026-11-29 12:59:33  {k}: TV (A8): TV FILM_TEPLO cast=usek cas_s=30 teplota=50.1-51.0 \
+             takt_mhz=1000/1100/1404 strop_mhz=1200/1908 jadier=2/4 strazca=ano cpu_pct=9 kolo_najviac_ms=25 \
+             osd_najviac_ms=12 dekodovanych=750 zobrazenych=748 vynechanych=1 zahodenych=0 zahodenych_posun=0 \
+             chladne=1/3\r\n\
+             2026-11-29 12:59:40  {k}: TV (A8): TV FILM_OBNOVA pokus=1 cakanie_ms=500 skok_na_okraj=nie\r\n\
+             2026-11-29 13:00:00  {k}: meranie dokončené (8 min od začiatku pri nečinnosti, prerušené 0×)\r\n\
+             2026-11-29 12:58:41  zberač spustený · verzia 0.1.0 · def5678 · priečinok /x\r\n"
+        );
+        let z = crate::zoznam::citaj(
+            "1 | 02:00:00:00:00:01 | Skusobna krabicka\n2 | 02:00:00:00:00:02 | Druha krabicka\n",
+        );
+        let v = suhrn(&d, &z);
+        assert_eq!(v.len(), 1);
+        let r = riadky(&v[0], (2026, 11, 29));
+        assert!(r[0].co.starts_with("01 ") && r[0].nadpis);
+        assert_eq!(r[1].co, "Prehrávanie");
+        assert_eq!(r[1].text, "IPTV – stanica 7 · prehráva sa (30 s)");
+        assert!(r.iter().any(|x| x.co.trim() == "Spojenie (IPTV)" && x.text.contains("obnovené 1×")));
+    }
+
     #[test]
     fn prazdny_a_cudzi_dennik() {
         assert!(suhrn("", &zoznam()).is_empty());
