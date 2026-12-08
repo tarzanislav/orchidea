@@ -760,6 +760,9 @@ impl SoftverovyDekoder {
     fn spracuj_odpovede(&mut self) {
         loop {
             match self.rx.try_recv() {
+                // štatistika patrí celému filmu – aj odpoveď na žiadosť spred posunu (H102: inak by
+                // `ziada_statistiku` ostalo do konca filmu a priebežné riadky ani nové chyby by už neprišli)
+                Ok((_, Odpoved::Statistika(s))) => self.statistika(s),
                 // staršia generácia (pred posunom) – snímka zanikne a pamäť sa vráti sama
                 Ok((g, _)) if g != self.generacia => {}
                 Ok((_, Odpoved::Spracovany)) => self.v_rade = self.v_rade.saturating_sub(1),
@@ -772,7 +775,6 @@ impl SoftverovyDekoder {
                 }
                 Ok((_, Odpoved::Koniec)) => self.koniec_prijaty = true,
                 Ok((_, Odpoved::Chyba(e))) => self.chyby.push_back(format!("{}: {e}", self.kodek.meno())),
-                Ok((_, Odpoved::Statistika(s))) => self.statistika(s),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
                     if !self.skoncilo {
@@ -1376,6 +1378,33 @@ mod skusky {
         assert_eq!(z.zivych, 12, "nič nové");
         assert!(z.vezmi(bajtov_nv12((32, 16))).is_some());
         assert_eq!((z.zivych, z.volne.len()), (1, 0), "iný rozmer – nová zásoba");
+    }
+
+    /// H102 (nález H100 bod 7): posun, kým vlákno odpovedá na žiadosť o štatistiku – odpoveď má ešte starú
+    /// generáciu. Musí sa prijať aj tak: inak `ziada_statistiku` ostane do konca filmu a riadky `obr/s=` ani
+    /// „chyby dekodéra +N“ už nepríde. Dve kolá – aj ďalšia žiadosť po prvej odpovedi odíde a vráti sa.
+    #[test]
+    fn h102_statistika_po_posune() {
+        let mut d = dekoder(Kodek::H264, 1);
+        for kolo in 0..2 {
+            // čas na priebežný riadok aj na meranie teploty (chlad beží raz za sekundu)
+            d.hlasenie = Instant::now().checked_sub(HLASENIE + Duration::from_millis(50)).unwrap();
+            d.meranie_teploty = None;
+            assert!(d.prijmi(1).unwrap().is_empty());
+            assert!(d.ziada_statistiku, "kolo {kolo}: žiadosť o štatistiku odišla");
+            // posun skôr, než prehrávač prečítal odpoveď vlákna
+            d.vyprazdni();
+            let start = Instant::now();
+            while d.ziada_statistiku {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "kolo {kolo}: odpoveď na štatistiku sa po posune zahodila"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+                assert!(d.prijmi(1).unwrap().is_empty());
+            }
+            assert!(d.hlasenie.elapsed() < HLASENIE, "kolo {kolo}: priebežný riadok vyšiel");
+        }
     }
 
     /// Toky z priečinka v premennej `prem` s príponou `pripona` (zoradené); `None` = premenná nie je.

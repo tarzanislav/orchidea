@@ -28,8 +28,9 @@
 //! `sub-text` pre aplikácie, ktoré kreslia samy (media_kit), a kreslenie do snímky písmom STONKA.
 //! Záznam na štandardný chybový výstup: chyby, varovania a neznáme mená vlastností a príkazov vždy,
 //! všetko s `LYRA_MPV_ZAZNAM=1`. Dekodér: voľba `lyra-dekoder` alebo premenná `LYRA_MPV_DEKODER` – `auto`
-//! (predvolené: V4L2, ak krabička kodek vie, inak softvér pre HEVC a H.264, inak len čas; aplikácia s `hwdec=no`
-//! dostane softvér, ak kodek vie), `v4l2` (len hardvér), `sw` (len softvér – HEVC, H.264; H98), `skuska`
+//! (predvolené: V4L2, ak krabička kodek vie – aj pri `hwdec=no` od aplikácie, chladný systém (H102); zlyhané
+//! otvorenie V4L2 ešte 3 pokusy s odstupom; inak softvér pre HEVC a H.264, inak len čas), `v4l2` (len hardvér),
+//! `sw` (len softvér – HEVC, H.264; H98), `skuska`
 //! (skúšobné pruhy) alebo `prazdny` (len čas). Zvuk: výstup ALSA (`lyra-zvuk`, Linux 64-bit), virtuálny pri
 //! `ao=null`, `aid=no`, `LYRA_ZVUK=virtualny` alebo keď výstup nejde – riadok záznamu `ao: zvuk: …` (vždy na
 //! chybovom výstupe).

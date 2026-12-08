@@ -207,7 +207,8 @@ pub(crate) struct Stav {
     pub(crate) dalsi_kluc_titulkov: u64,
     /// Naposledy poslaný výber titulkov (generácia, hlavné, druhé) – posiela sa len zmena.
     titulky_poslane: Option<KlucVyberuTitulkov>,
-    /// H98: `hwdec` nastavila aplikácia (predvolené `no` ako mpv – softvér sa vyberie len na jej žiadosť).
+    /// H98: `hwdec` nastavila aplikácia (predvolené `no` ako mpv sa neráta). H102: `hwdec=no` od aplikácie pustí
+    /// softvér len na krabičke bez kodeku V4L2 (chladný systém – `prehravac::vyber_dekoder`).
     hwdec_aplikacie: bool,
 }
 

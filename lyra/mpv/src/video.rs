@@ -522,7 +522,7 @@ pub type PrazdnyDekoder = SyntetickyDekoder;
 // ---------------------------------------------------------------------------------------------- V4L2
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use v4l2::V4l2Dekoder;
+pub use v4l2::{V4l2Dekoder, v4l2_vie};
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod v4l2 {
@@ -531,6 +531,7 @@ mod v4l2 {
     use orchidea_media::r5::TokVidea;
     use sklenik_v4l2::{PrudDekodera, UdalostDekodera};
     use std::collections::{BTreeSet, HashMap, VecDeque};
+    use std::sync::OnceLock;
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     /// Namapované roviny jednej snímky (buffer CAPTURE): jas a farba (môže byť ten istý dmabuf s posunom).
@@ -567,17 +568,40 @@ mod v4l2 {
         skoncil: bool,
     }
 
+    /// H102: nájdený dekodér krabičky – zariadenie sa za behu nemení, takže po prvom nájdení sa `/dev/video*` už
+    /// neprechádza (pri rýchlej zmene filmu ho môže ešte držať predošlý prehrávač a hľadanie by ho minulo).
+    static NAJDENY: OnceLock<sklenik_v4l2::Dekoder> = OnceLock::new();
+
+    fn najdi() -> Option<sklenik_v4l2::Dekoder> {
+        if let Some(d) = NAJDENY.get() {
+            return Some(d.clone());
+        }
+        let d = sklenik_v4l2::najdi()?;
+        Some(NAJDENY.get_or_init(|| d).clone())
+    }
+
+    /// Dekodér krabičky, ktorý vie tok (H.264, HEVC); `Err` = dôvod, prečo nie.
+    fn dekoder_pre(tok: TokVidea) -> Result<(sklenik_v4l2::Dekoder, u32), String> {
+        let fourcc = match tok {
+            TokVidea::H264 => sklenik_v4l2::H264,
+            TokVidea::Hevc => sklenik_v4l2::HEVC,
+            _ => return Err(format!("kodek {tok:?} hardvérový dekodér LÝRY zatiaľ nevie")),
+        };
+        najdi()
+            .filter(|d| d.vie(fourcc))
+            .map(|d| (d, fourcc))
+            .ok_or_else(|| format!("hardvérový dekodér {} nie je", sklenik_v4l2::nazov(fourcc)))
+    }
+
+    /// H102: vie hardvérový dekodér krabičky tok (bez otvorenia prúdu)? `Err` = dôvod, prečo nie.
+    pub fn v4l2_vie(tok: TokVidea) -> Result<(), String> {
+        dekoder_pre(tok).map(|_| ())
+    }
+
     impl V4l2Dekoder {
         /// Otvorí dekodér pre tok (H.264, HEVC), ak ho krabička má.
         pub fn otvor(tok: TokVidea, sirka: u32, vyska: u32) -> Result<V4l2Dekoder, String> {
-            let fourcc = match tok {
-                TokVidea::H264 => sklenik_v4l2::H264,
-                TokVidea::Hevc => sklenik_v4l2::HEVC,
-                _ => return Err(format!("kodek {tok:?} hardvérový dekodér LÝRY zatiaľ nevie")),
-            };
-            let d = sklenik_v4l2::najdi()
-                .filter(|d| d.vie(fourcc))
-                .ok_or_else(|| format!("hardvérový dekodér {} nie je", sklenik_v4l2::nazov(fourcc)))?;
+            let (d, fourcc) = dekoder_pre(tok)?;
             let prud = PrudDekodera::otvor(&d.cesta, fourcc, sirka.max(16), vyska.max(16))
                 .map_err(|e| format!("dekodér {}: {e}", d.cesta))?;
             let (navrat_tx, navrat_rx) = channel();
