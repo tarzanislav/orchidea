@@ -203,6 +203,142 @@ pub fn matroska_s_titulkami(
     spoj(&[hlavicka, prvok(0x18538067, &telo)])
 }
 
+/// H98: súbor Matroska so **skutočným** tokom H.264 (Annex B, napr. malé toky B `h264-dekoder/skusky`): prístupové
+/// jednotky ako bloky (dĺžka NAL 4 B, sady parametrov aj v bloku), avcC z prvých SPS a PPS, čas zobrazenia =
+/// poradie zobrazenia podľa dekodéra B × `1/fps` (obrazy B mimo poradia), zhluk a bod Cues pri každom IDR.
+/// Vráti (súbor, šírka, výška, obrazov).
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub fn matroska_h264(tok: &[u8], fps: u32) -> (Vec<u8>, u32, u32, usize) {
+    // jednotky NAL → prístupové jednotky (nová pri SEI/SPS/PPS/AUD alebo reze s first_mb_in_slice = 0 po reze)
+    let mut au: Vec<Vec<&[u8]>> = Vec::new();
+    let mut ma_rez = false;
+    for nal in jednotky(tok) {
+        let t = nal[0] & 0x1F;
+        let rez = matches!(t, 1 | 5);
+        let novy = (rez && nal.get(1).is_some_and(|b| b & 0x80 != 0)) || matches!(t, 6..=9);
+        if au.is_empty() || (ma_rez && novy) {
+            au.push(Vec::new());
+            ma_rez = false;
+        }
+        ma_rez |= rez;
+        au.last_mut().unwrap().push(nal);
+    }
+    // poradie zobrazenia a rozmer podľa dekodéra B (značka = index prístupovej jednotky)
+    let mut d = orchidea_h264_dekoder::Dekoder::novy();
+    let mut poradie = Vec::new();
+    let mut rozmer = (0, 0);
+    let mut vydaj = |o: orchidea_h264_dekoder::Obraz| {
+        rozmer = (o.sirka_okna() as u32, o.vyska_okna() as u32);
+        poradie.push(o.id_paketu().unwrap());
+    };
+    for (i, a) in au.iter().enumerate() {
+        for nal in a {
+            d.nal_s_id(nal, i as u64).into_iter().for_each(&mut vydaj);
+        }
+    }
+    d.koniec().into_iter().for_each(&mut vydaj);
+    let mut pts_ms = vec![0u64; au.len()];
+    for (k, &i) in poradie.iter().enumerate() {
+        pts_ms[i as usize] = k as u64 * 1000 / fps as u64;
+    }
+    let trvanie_ms = poradie.len() as u64 * 1000 / fps as u64;
+    let sps = au.iter().flatten().find(|n| n[0] & 0x1F == 7).unwrap();
+    let pps = au.iter().flatten().find(|n| n[0] & 0x1F == 8).unwrap();
+    let mut avcc = vec![1, sps[1], sps[2], sps[3], 0xFF, 0xE1];
+    avcc.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+    avcc.extend_from_slice(sps);
+    avcc.push(1);
+    avcc.extend_from_slice(&(pps.len() as u16).to_be_bytes());
+    avcc.extend_from_slice(pps);
+    let hlavicka = prvok(
+        0x1A45DFA3,
+        &spoj(&[
+            uint(0x4286, 1),
+            uint(0x42F7, 1),
+            uint(0x42F2, 4),
+            uint(0x42F3, 8),
+            text(0x4282, "matroska"),
+            uint(0x4287, 4),
+            uint(0x4285, 2),
+        ]),
+    );
+    let info = prvok(
+        0x1549A966,
+        &spoj(&[uint(0x2AD7B1, 1_000_000), float(0x4489, trvanie_ms as f64), text(0x4D80, "skuska LYRA")]),
+    );
+    let stopa = prvok(
+        0xAE,
+        &spoj(&[
+            uint(0xD7, 1),
+            uint(0x73C5, 1),
+            uint(0x83, 1),
+            text(0x86, "V_MPEG4/ISO/AVC"),
+            prvok(0x63A2, &avcc),
+            uint(0x23E383, 1_000_000_000 / fps as u64),
+            uint(0x88, 1),
+            prvok(0xE0, &spoj(&[uint(0xB0, rozmer.0 as u64), uint(0xBA, rozmer.1 as u64)])),
+        ]),
+    );
+    let mut telo = spoj(&[info, prvok(0x1654AE6B, &stopa)]);
+    let mut cues = Vec::new();
+    let mut zhluk: Option<(u64, Vec<u8>)> = None;
+    let uzavri = |telo: &mut Vec<u8>, z: Option<(u64, Vec<u8>)>, cues: &mut Vec<Vec<u8>>| {
+        if let Some((t0, z)) = z {
+            let poloha = telo.len() as u64;
+            cues.push(prvok(
+                0xBB,
+                &spoj(&[uint(0xB3, t0), prvok(0xB7, &spoj(&[uint(0xF7, 1), uint(0xF1, poloha)]))]),
+            ));
+            telo.extend(prvok(0x1F43B675, &spoj(&[uint(0xE7, t0), z])));
+        }
+    };
+    for (i, a) in au.iter().enumerate() {
+        let kluc = a.iter().any(|n| n[0] & 0x1F == 5);
+        if kluc || zhluk.is_none() {
+            uzavri(&mut telo, zhluk.take(), &mut cues);
+            zhluk = Some((pts_ms[i], Vec::new()));
+        }
+        let (t0, z) = zhluk.as_mut().unwrap();
+        let mut b = vec![0x81];
+        b.extend_from_slice(&((pts_ms[i] as i64 - *t0 as i64) as i16).to_be_bytes());
+        b.push(if kluc { 0x80 } else { 0 });
+        for nal in a {
+            b.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+            b.extend_from_slice(nal);
+        }
+        z.extend(prvok(0xA3, &b));
+    }
+    uzavri(&mut telo, zhluk.take(), &mut cues);
+    telo.extend(prvok(0x1C53BB6B, &cues.concat()));
+    (spoj(&[hlavicka, prvok(0x18538067, &telo)]), rozmer.0, rozmer.1, poradie.len())
+}
+
+/// Jednotky NAL z toku Annex B (štartovací kód 00 00 01, nuly na konci jednotky preč).
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn jednotky(tok: &[u8]) -> Vec<&[u8]> {
+    let mut zaciatky = Vec::new();
+    let mut i = 0;
+    while i + 3 <= tok.len() {
+        if tok[i..i + 3] == [0, 0, 1] {
+            zaciatky.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut v = Vec::new();
+    for (k, &z) in zaciatky.iter().enumerate() {
+        let mut k_ = zaciatky.get(k + 1).map_or(tok.len(), |&d| d - 3);
+        while k_ > z && tok[k_ - 1] == 0 {
+            k_ -= 1;
+        }
+        if k_ > z {
+            v.push(&tok[z..k_]);
+        }
+    }
+    v
+}
+
 /// Dočasný súbor (zmaže sa pri zániku).
 pub struct Docasny(pub std::path::PathBuf);
 
@@ -492,6 +628,9 @@ impl Kreslenie for Softverove {
 /// Výsledok postupu (riadok LYRA_VYSLEDOK v CI – porovnanie s rozhodcom).
 #[derive(Debug, Default, Clone)]
 pub struct Vysledok {
+    /// H98: `hwdec-current` počas prehrávania a rozmer z `video-params` (w, h)
+    pub hwdec_current: Option<String>,
+    pub rozmer: (i64, i64),
     pub trvanie: f64,
     pub cas_po_posune: f64,
     pub snimok_pri_konci: i64,
@@ -511,6 +650,18 @@ pub fn postup(
     ocakavane_trvanie: f64,
     video: bool,
     kreslenie: &mut dyn Kreslenie,
+) -> Vysledok {
+    postup_s_volbami(api, subor, ocakavane_trvanie, video, kreslenie, &[])
+}
+
+/// Ako [`postup`] a k tomu voľby `navyse` (napr. `lyra-dekoder`) – nastavia sa po voľbách media_kit.
+pub fn postup_s_volbami(
+    api: &Api,
+    subor: &str,
+    ocakavane_trvanie: f64,
+    video: bool,
+    kreslenie: &mut dyn Kreslenie,
+    navyse: &[(&'static str, &'static str)],
 ) -> Vysledok {
     let mut vysl = Vysledok::default();
     // SAFETY: celý postup volá funkcie rozhrania podľa client.h a render.h s platnými údajmi
@@ -568,7 +719,7 @@ pub fn postup(
             ("speed", "1.0"),
             ("volume", "100.0"),
         ];
-        for (m, v) in volby {
+        for &(m, v) in volby.iter().chain(navyse) {
             let hodnota = c(v);
             let mut p = hodnota.as_ptr();
             assert_eq!((api.set_property_async)(h, ud, c(m).as_ptr(), 1, &mut p as *mut _ as *mut c_void), 0);
@@ -834,6 +985,14 @@ pub fn postup(
             );
             let vp = &hodnoty["video-params"];
             assert!(matches!(vp.k("dw"), Some(V::I(_))) && matches!(vp.k("rotate"), Some(V::I(0))), "{vp:?}");
+            if let (Some(V::I(w)), Some(V::I(v))) = (vp.k("w"), vp.k("h")) {
+                vysl.rozmer = (*w, *v);
+            }
+            let t = (api.get_property_string)(h, c("hwdec-current").as_ptr());
+            if !t.is_null() {
+                vysl.hwdec_current = Some(CStr::from_ptr(t).to_string_lossy().into_owned());
+                (api.free)(t as *mut c_void);
+            }
             // video-out-params z „rastrovacieho vlákna“ – nikdy nečaká (merané počas prehrávania)
             let api_ptr = api as *const Api as usize;
             let hh = h as usize;

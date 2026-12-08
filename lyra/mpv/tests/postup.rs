@@ -64,6 +64,44 @@ fn media_kit_video_so_zvukom_softverove_kreslenie() {
     assert!(v.snimok_pri_konci >= 15, "zobrazených snímok {}", v.snimok_pri_konci);
 }
 
+/// H98: S2 na doske bez hardvérového kodeku (03/04 RPi 3 B+, 06 RPi 5) – celý postup media_kit nad súborom Matroska
+/// so **skutočným** tokom H.264 (3 × mini_b z `h264-dekoder/skusky`, 21 obrazov s obrazmi B po 0,1 s): voľba
+/// `lyra-dekoder=sw` aj `auto` (media_kit posiela `hwdec=auto`; v CI bez V4L2 → softvér) – rozmer z toku,
+/// `hwdec-current`, kreslenie, posun na 1 s (od IDR), koniec súboru, znova od začiatku.
+#[test]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn h98_media_kit_softverovy_h264() {
+    let b = include_bytes!("../../../h264-dekoder/skusky/mini_b.264");
+    let (mkv, w, h, n) = spolocne::matroska_h264(&[&b[..], b, b].concat(), 10);
+    assert_eq!(n, 21);
+    let subor = Docasny::novy("sw-h264.mkv", &mkv);
+    for volba in ["sw", "auto"] {
+        let v = spolocne::postup_s_volbami(
+            &api(),
+            &subor.cesta(),
+            n as f64 / 10.0,
+            true,
+            &mut Softverove::nove(128, 96),
+            &[("lyra-dekoder", volba)],
+        );
+        println!(
+            "{} hwdec-current={:?} rozmer={:?}",
+            riadok(&format!("h98-{volba}"), &v),
+            v.hwdec_current,
+            v.rozmer
+        );
+        assert_eq!(v.rozmer, (w as i64, h as i64), "{volba}: rozmer z toku");
+        let hw = v.hwdec_current.as_deref();
+        if volba == "sw" {
+            assert_eq!(hw, Some("no"), "softvér hlási hwdec-current=no ako mpv");
+        } else {
+            assert!(matches!(hw, Some("no" | "v4l2m2m")), "{hw:?}");
+        }
+        assert!(v.snimok_pri_konci >= 8, "{volba}: zobrazených snímok {}", v.snimok_pri_konci);
+        assert!(v.nakreslenych >= 2);
+    }
+}
+
 #[test]
 #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna (prehrávač beží vo vlákne)")]
 fn media_kit_samotny_zvuk() {

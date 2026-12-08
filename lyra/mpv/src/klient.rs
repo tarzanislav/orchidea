@@ -1354,6 +1354,23 @@ mod skusky {
         assert_eq!(v.join().unwrap(), None);
     }
 
+    /// H98: `hwdec` od aplikácie – predvolené `no` (ako mpv) výber dekodéra nemení, nastavené áno, zmazané nie.
+    #[test]
+    fn hwdec_od_aplikacie() {
+        let k = Klient::novy();
+        assert_eq!(k.citaj("hwdec"), Ok(Hodnota::text("no")));
+        assert_eq!(k.hwdec_aplikacie(), None);
+        k.nastav("hwdec", Hodnota::text("no")).unwrap();
+        assert_eq!(k.hwdec_aplikacie().as_deref(), Some("no"));
+        k.nastav("options/hwdec", Hodnota::text("auto")).unwrap();
+        assert_eq!(k.hwdec_aplikacie().as_deref(), Some("auto"));
+        k.zmaz("hwdec").unwrap();
+        assert_eq!(k.hwdec_aplikacie(), None);
+        k.nastav("lyra-dekoder", Hodnota::text("sw")).unwrap();
+        assert_eq!(k.hodnota("lyra-dekoder"), Hodnota::text("sw"));
+        assert!(k.nastav("lyra-dekoder", Hodnota::text("cuda")).is_err());
+    }
+
     #[test]
     fn podvlastnosti_a_posun() {
         let k = Klient::novy();
