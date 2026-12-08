@@ -723,12 +723,16 @@ pub struct Prehliadac {
     gpu: Option<GpuFotky>,
 }
 
-/// Kreslenie fotky na GPU: zariadenie, kernel a úroveň pyramídy v tvare pre kernel (snímka, úroveň, body).
+/// Kreslenie fotky na GPU: zariadenie, kernel a výrez úrovne pyramídy v tvare pre kernel (snímka, úroveň, výrez,
+/// body) – pri rovnakom výreze (ťahanie posuvníka, zmena len rozhrania) sa nebalí znova.
 struct GpuFotky {
     zariadenie: Arc<dyn orchidea_gpu::zariadenie::Zariadenie>,
     kernel: orchidea_gpu::ir::Kernel,
-    uroven: Option<(Arc<Snimka>, usize, Vec<u32>)>,
+    uroven: Option<VyrezGpu>,
 }
+
+/// Snímka, úroveň pyramídy, výrez (x0, y0, x1, y1) a jeho body pre kernel.
+type VyrezGpu = (Arc<Snimka>, usize, [u32; 4], Vec<u32>);
 
 impl GpuFotky {
     /// Zariadenie podľa `ORCHIDEA_POHLAD_GPU`: prázdne / nenastavené = procesor (bez GPU), `vektor` = vektorový
@@ -760,12 +764,16 @@ impl GpuFotky {
         uprava: &crate::zobrazenie_gpu::UpravaBodov,
     ) -> Option<Vec<u32>> {
         let t = b.tabulky_zobrazenia(ixs, iys, zp);
-        let platna = self.uroven.as_ref().is_some_and(|(s, l, _)| Arc::ptr_eq(s, b) && *l == t.uroven);
+        // do zariadenia len výrez, ktorý kernel číta (pri priblížení časť úrovne); celá plocha mimo obrazu → 1 bod
+        let r = crate::zobrazenie_gpu::rozsah_vyrezu(&t).unwrap_or([0; 4]);
+        let platna =
+            self.uroven.as_ref().is_some_and(|(s, l, v, _)| Arc::ptr_eq(s, b) && *l == t.uroven && *v == r);
         if !platna {
-            self.uroven =
-                Some((b.clone(), t.uroven, crate::zobrazenie_gpu::zbal_uroven(b.body_urovne(t.uroven))));
+            let body = crate::zobrazenie_gpu::zbal_vyrez(b.body_urovne(t.uroven), t.sirka_urovne, r);
+            self.uroven = Some((b.clone(), t.uroven, r, body));
         }
-        let (_, _, body) = self.uroven.as_mut()?;
+        let t = crate::zobrazenie_gpu::tabulky_vo_vyreze(&t, r);
+        let (_, _, _, body) = self.uroven.as_mut()?;
         crate::zobrazenie_gpu::kresli(
             self.zariadenie.as_ref(),
             &self.kernel,
@@ -5302,6 +5310,26 @@ mod skusky_mierky {
                     )
                     .unwrap();
                     let zle = von.iter().zip(&ocak).filter(|(a, b)| a != b).count();
+                    if meno == "vektor" {
+                        // len výrez úrovne, ktorý kernel číta – to isté
+                        let r = crate::zobrazenie_gpu::rozsah_vyrezu(&t).unwrap_or([0; 4]);
+                        let mut vyrez =
+                            crate::zobrazenie_gpu::zbal_vyrez(s.body_urovne(t.uroven), t.sirka_urovne, r);
+                        assert!(vyrez.len() <= uroven.len());
+                        let tv = crate::zobrazenie_gpu::tabulky_vo_vyreze(&t, r);
+                        let von_v = crate::zobrazenie_gpu::kresli(
+                            z.as_ref(),
+                            &kernel,
+                            &mut vyrez,
+                            &tv,
+                            pozadie,
+                            bunka,
+                            prvy,
+                            &crate::zobrazenie_gpu::UpravaBodov::Ziadna,
+                        )
+                        .unwrap();
+                        assert!(von_v == ocak, "výrez {r:?}: z {zp}, ({ox}, {oy}), m {m}");
+                    }
                     if meno == "vektor" || meno == "interpret" {
                         assert_eq!(zle, 0, "{meno}: z {zp}, ({ox}, {oy}), m {m}: {zle} bodov sa líši");
                     } else {

@@ -223,6 +223,40 @@ pub fn zbal_uroven(body: &[[u8; 4]]) -> Vec<u32> {
     body.iter().map(|b| u32::from_le_bytes(*b)).collect()
 }
 
+/// Najmenší obdĺžnik úrovne (x0, y0, x1, y1 vrátane), ktorý kernel podľa tabuliek číta; `None`, ak je celá plocha
+/// mimo obrazu. Pri priblížení je to len časť úrovne – do zariadenia sa nahrá menej (chladný systém).
+pub fn rozsah_vyrezu(t: &Tabulky) -> Option<[u32; 4]> {
+    let rozsah = |v: &[(u32, u32, f32)]| {
+        v.iter().filter(|s| s.0 != MIMO).fold(None, |r: Option<(u32, u32)>, s| {
+            let (lo, hi) = (s.0.min(s.1), s.0.max(s.1));
+            Some(r.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))))
+        })
+    };
+    let ((x0, x1), (y0, y1)) = (rozsah(&t.stlpce)?, rozsah(&t.riadky)?);
+    Some([x0, y0, x1, y1])
+}
+
+/// Tabuľky so súradnicami vo výreze `r` z [`rozsah_vyrezu`] (body mimo obrazu ostávajú [`MIMO`]).
+pub fn tabulky_vo_vyreze(t: &Tabulky, r: [u32; 4]) -> Tabulky {
+    let posun = |v: &[(u32, u32, f32)], o: u32| -> Vec<(u32, u32, f32)> {
+        v.iter().map(|&(a, b, w)| if a == MIMO { (a, b, w) } else { (a - o, b - o, w) }).collect()
+    };
+    Tabulky {
+        uroven: t.uroven,
+        sirka_urovne: (r[2] - r[0] + 1) as usize,
+        stlpce: posun(&t.stlpce, r[0]),
+        riadky: posun(&t.riadky, r[1]),
+    }
+}
+
+/// Body výrezu `r` úrovne so šírkou `sirka` ako u32 (R, G, B, A little-endian), po riadkoch výrezu.
+pub fn zbal_vyrez(body: &[[u8; 4]], sirka: usize, r: [u32; 4]) -> Vec<u32> {
+    let [x0, y0, x1, y1] = r.map(|v| v as usize);
+    (y0..=y1)
+        .flat_map(|y| body[y * sirka + x0..=y * sirka + x1].iter().map(|b| u32::from_le_bytes(*b)))
+        .collect()
+}
+
 /// Nakreslí plochu fotky `sirka × vyska` na zariadení (dnes s nahraním úrovne pri každom volaní – trvalé buffery
 /// v `gpu` sú ďalší krok). `prvy_riadok` = riadok obrazovky prvého riadku plochy (šachovnica), `bunka` = veľkosť
 /// bunky šachovnice v bodoch obrazovky.
