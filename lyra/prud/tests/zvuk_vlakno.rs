@@ -335,6 +335,34 @@ fn h106_stop_ukonci_vlakno_zvuku() {
     assert!(po.is_empty(), "po Stop požiadavky: {po:?}");
 }
 
+/// **H114 (H112 nález 2):** pokusy obnovy samostatného zvuku idú do záznamu ako `prud=zvuk` (obraz sa
+/// neobnovuje) – zberač aj riedenie ich počítajú zvlášť od obrazu (predtým rovnaký riadok ako obraz).
+#[test]
+#[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+fn h114_obnova_zvuku_sa_hlasi_ako_zvuk() {
+    let (port, _) = server_tcp(subory(8, true), |c| segment_jazyka(c, "cs").is_some_and(|k| k >= 1));
+    let mut klient = KlientHttp::novy(None);
+    klient.necinnost = Duration::from_millis(600);
+    let obnovy = Arc::new(Mutex::new(Vec::<lyra_prud::Obnova>::new()));
+    let o2 = obnovy.clone();
+    let volby = VolbyHls {
+        hlasenie_obnovy: Some(Arc::new(move |o: &lyra_prud::Obnova| o2.lock().unwrap().push(*o))),
+        ..VolbyHls::default()
+    };
+    let a = format!("http://127.0.0.1:{port}/kanal/hlavny.m3u8");
+    let mut k = otvor_vo_vlakne(Arc::new(klient), a, volby);
+    let mut p = Vec::new();
+    let zaciatok = Instant::now();
+    while obnovy.lock().unwrap().len() < 2 {
+        citaj(&mut k, 0, usize::MAX, Duration::from_millis(20), &mut p);
+        assert!(zaciatok.elapsed() < Duration::from_secs(8), "zvuk sa neobnovuje");
+    }
+    let o = obnovy.lock().unwrap().clone();
+    assert!(o.iter().all(|x| x.zvuk), "{o:?}");
+    assert_eq!(o[0].riadok().split(' ').next_back(), Some("prud=zvuk"));
+    assert_eq!((o[0].pokus, o[1].pokus), (1, 2));
+}
+
 /// Stop, keď vlákno „lyra-prud“ samo visí v sťahovaní obrazu (segment 2 – TCP prijme a nič nepošle): vlákno
 /// zvuku (na živom okraji obnovuje zoznam každých 0,5 s) sa zastaví hneď s ním – nečaká, kým „lyra-prud“ dovisí.
 #[test]
@@ -415,6 +443,66 @@ fn h106_zmena_jazyka_pocas_visiaceho_spojenia() {
         .filter(|(c, t)| c.contains("/cs/") && *t > prepnute + Duration::from_millis(50))
         .count();
     assert_eq!(cs_po, 0);
+}
+
+/// **H114 (H112 nález 1):** cs hrá, ▶ (de sa otvára – zoznam de neodpovedá), do sekundy ◀: ◀ ide od de (kam sa
+/// ide) späť na cs a otváranie de sa zruší – predtým ◀ vrátilo znova de (žiadosť rovná hrajúcemu sa zahodila),
+/// de sa otváralo ďalej a po `cakanie_na_zvuk` skončilo neúspechom. cs hrá ďalej bez prerušenia, de sa už nesťahuje.
+#[test]
+#[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+fn h114_spat_pocas_otvarania_zrusi_prepnutie() {
+    let (port, poz) = server_tcp(subory(8, true), |c| c.contains("/de/"));
+    let klient: Arc<dyn Stahovac> = Arc::new(KlientHttp::novy(None));
+    let volba = VolbaZvuku::nova(None);
+    let volby = VolbyHls {
+        volba_zvuku: Some(volba.clone()),
+        cakanie_na_zvuk: Duration::from_millis(1500),
+        ..VolbyHls::default()
+    };
+    let a = format!("http://127.0.0.1:{port}/kanal/hlavny.m3u8");
+    let mut k = otvor_vo_vlakne(klient, a, volby);
+    volba.nastav_frontu(Arc::new(k.zasah_fronty()));
+    assert_eq!(volba.aktualne(), Some(0), "čeština");
+    let stopy = k.stopy().to_vec();
+    let obraz = stopy.iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+    let zvuk = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).unwrap();
+    let mut p = Vec::new();
+    citaj(&mut k, obraz, 25, Duration::from_secs(3), &mut p);
+    // ▶: de sa začne otvárať (zoznam de visí)
+    assert_eq!(volba.dalsie(1), Some(1));
+    let ziadost = Instant::now();
+    while volba.prebieha() != Some(1) {
+        citaj(&mut k, obraz, usize::MAX, Duration::from_millis(20), &mut p);
+        assert!(ziadost.elapsed() < Duration::from_secs(2), "otváranie de nezačalo");
+    }
+    while pocet(&poz, |c| c.contains("/de/")) == 0 {
+        assert!(ziadost.elapsed() < Duration::from_secs(2), "zoznam de sa nesťahuje");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // ◀ do sekundy: od de späť na cs (predtým znova de)
+    assert_eq!(volba.dalsie(-1), Some(0), "◀ od de (kam sa ide), nie od cs");
+    // vlákno „lyra-prud“ zoberie žiadosť pri najbližšom pakete (obraz môže byť celý vo fronte)
+    let spat = Instant::now();
+    while volba.prebieha().is_some() {
+        citaj(&mut k, obraz, usize::MAX, Duration::from_millis(20), &mut p);
+        assert!(spat.elapsed() < Duration::from_secs(1), "zrušenie neprišlo: {:?}", volba.hlasenia());
+    }
+    // a po `cakanie_na_zvuk` (1,5 s) nič – otváranie de je preč
+    citaj(&mut k, obraz, 199, Duration::from_secs(4), &mut p);
+    while spat.elapsed() < Duration::from_millis(1700) {
+        citaj(&mut k, obraz, usize::MAX, Duration::from_millis(20), &mut p);
+    }
+    assert_eq!(obrazu(&p, obraz), 199, "obraz ide ďalej");
+    assert_eq!((volba.aktualne(), volba.prebieha()), (Some(0), None));
+    let h = volba.hlasenia();
+    assert!(h.iter().any(|r| r == "Zvuk: späť na cs (1/2) – otváranie de (2/2) zrušené"), "{h:?}");
+    assert!(!h.iter().any(|r| r.contains("neotvoril") || r.contains("prepnutý")), "{h:?}");
+    assert_eq!(volba.neuspech(), None, "otváranie de neskončilo neúspechom – bolo zrušené");
+    // celý čas len cs a bez medzery
+    let z: Vec<&Paket> = p.iter().filter(|x| x.stopa == zvuk).collect();
+    assert!(z.iter().all(|x| x.data[199] == 0xC5), "len cs");
+    assert!(z.windows(2).all(|w| w[1].pts.unwrap() - w[0].pts.unwrap() == RAMEC as i64), "cs bez medzery");
+    assert_eq!(pocet(&poz, |c| c.contains("/de/")), 1, "de sa po zrušení už nesťahuje");
 }
 
 /// H108 nález 1: jedna 503 na prvý segment živého zvuku pri otvorení – otvorenie zopakuje klient (0,05 s), stanica

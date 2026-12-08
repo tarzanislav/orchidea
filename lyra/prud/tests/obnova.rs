@@ -189,7 +189,7 @@ fn vypadok_20_s_zivy_prud_pokracuje_bez_straty() {
     let cakania: Vec<u64> = h.iter().map(|o| o.cakanie_ms).collect();
     assert_eq!(cakania, [2, 4, 8, 16, 16, 16, 16, 16, 16], "0,5 → 1 → 2 → 4 s, potom stále 4 s");
     assert!(h.iter().enumerate().all(|(i, o)| o.pokus == i as u32 + 1 && !o.skok_na_okraj), "{h:?}");
-    assert_eq!(h[0].riadok(), "FILM_OBNOVA pokus=1 cakanie_ms=2 skok_na_okraj=nie");
+    assert_eq!(h[0].riadok(), "FILM_OBNOVA pokus=1 cakanie_ms=2 skok_na_okraj=nie prud=obraz");
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn segment_mimo_okna_skok_na_zivy_okraj() {
     assert_eq!(h.iter().filter(|o| o.skok_na_okraj).count(), 1, "{h:?}");
     assert_eq!(
         h.last().unwrap().riadok(),
-        format!("FILM_OBNOVA pokus={} cakanie_ms=8 skok_na_okraj=ano", h.len())
+        format!("FILM_OBNOVA pokus={} cakanie_ms=8 skok_na_okraj=ano prud=obraz", h.len())
     );
     let p = s.poziadavky.lock().unwrap();
     assert!(!p.iter().any(|a| a.ends_with("seg_00002.m4s") || a.ends_with("seg_00003.m4s")), "{p:?}");
@@ -226,7 +226,7 @@ fn segment_404_v_okne_preskoci_dalej() {
     let p = citaj(&mut k, ocak.len());
     assert_eq!(obsah(&p), obsah(&ocak));
     let h = hlasenia.lock().unwrap();
-    assert_eq!(*h, [Obnova { pokus: 1, cakanie_ms: 2, skok_na_okraj: true }]);
+    assert_eq!(*h, [Obnova { pokus: 1, cakanie_ms: 2, skok_na_okraj: true, zvuk: false }]);
 }
 
 #[test]
@@ -298,8 +298,11 @@ fn trvaly_vypadok_konci_len_zvonka() {
 
 #[test]
 fn hlasenie_len_pocty() {
-    let o = Obnova { pokus: 3, cakanie_ms: 4000, skok_na_okraj: true };
-    assert_eq!(o.riadok(), "FILM_OBNOVA pokus=3 cakanie_ms=4000 skok_na_okraj=ano");
+    let o = Obnova { pokus: 3, cakanie_ms: 4000, skok_na_okraj: true, zvuk: false };
+    assert_eq!(o.riadok(), "FILM_OBNOVA pokus=3 cakanie_ms=4000 skok_na_okraj=ano prud=obraz");
+    // H114: samostatný zvuk
+    let o = Obnova { zvuk: true, skok_na_okraj: false, ..o };
+    assert_eq!(o.riadok(), "FILM_OBNOVA pokus=3 cakanie_ms=4000 skok_na_okraj=nie prud=zvuk");
 }
 
 /// H103 nález 8: riadky `FILM_OBNOVA` pri trvalom výpadku – 1., 2., 5., 10. pokus, potom raz za minútu (predtým
@@ -316,7 +319,7 @@ fn h104_riedenie_riadkov_obnovy() {
         if t > Duration::from_secs(3600) {
             break;
         }
-        let o = Obnova { pokus, cakanie_ms: 4000, skok_na_okraj: false };
+        let o = Obnova { pokus, cakanie_ms: 4000, skok_na_okraj: false, zvuk: false };
         if r.zapisat_v(&o, t0 + t) {
             zapisane.push(pokus);
         }
@@ -324,9 +327,9 @@ fn h104_riedenie_riadkov_obnovy() {
     assert_eq!(zapisane[..7], [1, 2, 5, 10, 25, 40, 55], "potom každých 15 pokusov (60 s)");
     assert!(zapisane.len() <= 64, "{} riadkov za hodinu", zapisane.len());
     // nový výpadok začína odznova
-    let o = Obnova { pokus: 1, cakanie_ms: 500, skok_na_okraj: false };
+    let o = Obnova { pokus: 1, cakanie_ms: 500, skok_na_okraj: false, zvuk: false };
     assert!(r.zapisat_v(&o, t0 + t));
-    let o = Obnova { pokus: 3, cakanie_ms: 2000, skok_na_okraj: false };
+    let o = Obnova { pokus: 3, cakanie_ms: 2000, skok_na_okraj: false, zvuk: false };
     assert!(!r.zapisat_v(&o, t0 + t + Duration::from_secs(120)), "3. pokus nie");
 }
 
@@ -336,13 +339,29 @@ fn h104_riedenie_riadkov_obnovy() {
 fn h106_skok_na_okraj_sa_zapise_vzdy() {
     let r = lyra_prud::RiedenieObnovy::default();
     let t0 = Instant::now();
-    let o = |pokus, skok_na_okraj| Obnova { pokus, cakanie_ms: 2000, skok_na_okraj };
+    let o = |pokus, skok_na_okraj| Obnova { pokus, cakanie_ms: 2000, skok_na_okraj, zvuk: false };
     assert!(r.zapisat_v(&o(1, false), t0));
     assert!(r.zapisat_v(&o(2, false), t0));
     assert!(!r.zapisat_v(&o(3, false), t0), "3. pokus bez skoku nie");
     assert!(r.zapisat_v(&o(3, true), t0), "3. pokus so skokom áno");
     assert!(r.zapisat_v(&o(40, true), t0 + Duration::from_secs(1)), "aj po 10. pokuse do minúty");
     assert!(!r.zapisat_v(&o(41, false), t0 + Duration::from_secs(2)));
+}
+
+/// **H114 (H112 nález 2):** obraz aj samostatný zvuk v tom istom výpadku – každý prúd sa riedi sám: 11. pokus zvuku
+/// sa zapíše, hoci obraz zapísal svoj 10. pred sekundou (predtým spoločné riedenie riadok zvuku zahodilo a zberač
+/// nevidel, že zvuk skúša ďalej); 11. pokus obrazu do minúty nie.
+#[test]
+fn h114_riedenie_obrazu_a_zvuku_zvlast() {
+    let r = lyra_prud::RiedenieObnovy::default();
+    let t0 = Instant::now();
+    let o = |pokus, zvuk| Obnova { pokus, cakanie_ms: 4000, skok_na_okraj: false, zvuk };
+    assert!(r.zapisat_v(&o(10, false), t0));
+    assert!(r.zapisat_v(&o(11, true), t0 + Duration::from_secs(1)), "zvuk má vlastné riedenie");
+    assert!(!r.zapisat_v(&o(11, false), t0 + Duration::from_secs(2)), "obraz do minúty nie");
+    assert!(!r.zapisat_v(&o(12, true), t0 + Duration::from_secs(3)), "zvuk do minúty nie");
+    assert!(r.zapisat_v(&o(26, false), t0 + Duration::from_secs(61)));
+    assert!(r.zapisat_v(&o(26, true), t0 + Duration::from_secs(61)));
 }
 
 /// Kontajner, ktorý počíta volania `dalsi_paket` (budenie vlákna).

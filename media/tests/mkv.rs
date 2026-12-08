@@ -332,3 +332,68 @@ fn zaciatok_s_codec_delay() {
         assert_eq!(vsetky(&mut m).len(), 10);
     }
 }
+
+/// Veľký súbor (≈ 20,8 MB, 40 zhlukov po 1 s od 10 s, obraz 25 × 20 kB a zvuk 25 × 800 B v zhluku) ako
+/// z bežného zapisovača: `SeekHead`, `Info`, `Tracks`, zhluky a `Cues` až na konci (nájdu sa cez `SeekHead`).
+fn velky_s_cues_na_konci() -> Vec<u8> {
+    let inf = info(1_000_000, 40_000.0);
+    let trk = stopy(&[stopa(1, 1, "V_VP9", &[video(64, 48)]), stopa(2, 2, "A_OPUS", &[zvuk(48000.0, 2)])]);
+    let zh: Vec<Vec<u8>> = (0..40u64)
+        .map(|z| {
+            let mut b = Vec::new();
+            for k in 0..25u8 {
+                let rel = i16::from(k) * 40;
+                b.push(simple(1, rel, k == 0, &vec![z as u8; 20_000]));
+                b.push(simple(2, rel, true, &[k; 800]));
+            }
+            zhluk(10_000 + z * 1000, &b)
+        })
+        .collect();
+    let telo_zhlukov: u64 = zh.iter().map(|z| z.len() as u64).sum();
+    let mut sh = Vec::new();
+    for _ in 0..3 {
+        // poloha Cues závisí od dĺžky samotného SeekHead – ustáli sa po pár krokoch
+        sh = seek_head(&[(0x1C53BB6B, (sh.len() + inf.len() + trk.len()) as u64 + telo_zhlukov)]);
+    }
+    let mut poloha = (sh.len() + inf.len() + trk.len()) as u64;
+    let mut body = Vec::new();
+    for (z, x) in zh.iter().enumerate() {
+        body.push((10_000 + z as u64 * 1000, 1, poloha));
+        poloha += x.len() as u64;
+    }
+    let obsah = spoj(&[sh, inf, trk, spoj(&zh), cues(&body)]);
+    spoj(&[ebml("matroska"), segment(&obsah)])
+}
+
+/// **H114 (H112 nález 3):** `Cues` na konci presunú okno čítača na koniec – určenie začiatku osi (H110) čítalo
+/// potom celú dávku 4 MiB od prvého zhluku; pri pokračovaní od polohy (posun hneď po otvorení) zbytočne: 4 čítania
+/// 12,6 MB namiesto 3 čítaní 8,4 MB pred H110. Teraz malá dávka (64 KiB) – navyše najviac 64 KiB; začiatok osi
+/// ostáva (10 s), pri prehrávaní od začiatku sa nič neprečíta dvakrát.
+#[test]
+fn h114_zaciatok_bez_davky_navyse_pri_cues_na_konci() {
+    let d = velky_s_cues_na_konci();
+    let dlzka = d.len() as u64;
+    assert!(dlzka > 20_000_000, "{dlzka}");
+    let davka = 4u64 << 20;
+    // pokračovanie od 35 s (25 s filmu)
+    let mut m = otvor(d.clone());
+    assert_eq!(m.zaciatok_ns(), Some(10_000_000_000));
+    assert_eq!(m.posun(35_000_000_000, Posun::KlucovyPred).unwrap(), 35_000_000_000);
+    let p = m.dalsi_paket().unwrap().unwrap();
+    assert_eq!((p.pts, p.klucovy, p.data[0]), (Some(35_000), true, 25));
+    let (citani, bajtov) = m.citac().statistika();
+    // začiatok súboru s hlavičkami (4 MiB), Cues na konci (zvyšok súboru), prvý zhluk (64 KiB), poloha 35 s
+    // (4 MiB) – zmerané 8 454 795 B; pred opravou rovnaké 4 čítania, ale 12 583 563 B
+    assert_eq!(citani, 4, "{bajtov} B");
+    assert!(bajtov <= 2 * davka + (64 << 10) + (16 << 10), "{bajtov} B (pred opravou 12,6 MB)");
+    // prehrávanie od začiatku: všetky pakety, prvý zhluk sa neprečíta dvakrát (okno 64 KiB sa predĺži)
+    let mut m = otvor(d);
+    let v = vsetky(&mut m);
+    assert_eq!(v.len(), 40 * 50);
+    assert_eq!(
+        (v[0].pts, v[1].pts, v[0].prerusenie, v[1].prerusenie),
+        (Some(10_000), Some(10_000), true, true)
+    );
+    let (_, bajtov) = m.citac().statistika();
+    assert!(bajtov <= dlzka + davka + (16 << 10), "{bajtov} B zo {dlzka} B");
+}

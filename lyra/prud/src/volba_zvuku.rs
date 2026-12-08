@@ -126,6 +126,9 @@ struct StavVolby {
     vydania: Vec<ZvukoveVydanie>,
     aktualne: Option<usize>,
     ziadost: Option<usize>,
+    /// H114 (H112 nález 1): vydanie, na ktoré sa práve prepína (kontajner si žiadosť zobral, nové vydanie sa ešte
+    /// otvára) – ďalšie ◀ ▶ počíta od neho, nie od `aktualne`
+    prebieha: Option<usize>,
     fronta: Option<Arc<dyn FrontaZvuku>>,
     /// prepnutie bez prerušenia nejde (iný kodek) – prehrávač otvorí stanicu znova s týmto vydaním
     znova: Option<usize>,
@@ -192,19 +195,26 @@ impl VolbaZvuku {
         self.zamkni().aktualne
     }
 
+    /// **H114:** vydanie, na ktoré sa práve prepína (nové sa otvára), `None` = neprepína sa.
+    pub fn prebieha(&self) -> Option<usize> {
+        self.zamkni().prebieha
+    }
+
     /// Fronta vlákna, z ktorej sa pri prepnutí zahodí starý zvuk (prehrávač ju nastaví po otvorení).
     pub fn nastav_frontu(&self, f: Arc<dyn FrontaZvuku>) {
         self.zamkni().fronta = Some(f);
     }
 
     /// Prepne na ďalšie (`krok` 1) alebo predošlé (−1) vydanie; vráti cieľ (`None` = nie je na výber).
+    /// **H114:** počíta od toho, kam sa práve ide – čakajúca žiadosť, potom vydanie, ktoré sa otvára
+    /// ([`VolbaZvuku::prebieha`]), potom hrajúce; pri rýchlom stláčaní posunie každé stlačenie o jedno vydanie.
     pub fn dalsie(&self, krok: isize) -> Option<usize> {
         let mut s = self.zamkni();
         let n = s.vydania.len();
         if n < 2 {
             return None;
         }
-        let od = s.ziadost.or(s.aktualne).unwrap_or(0) as isize;
+        let od = s.ziadost.or(s.prebieha).or(s.aktualne).unwrap_or(0) as isize;
         let ciel = (od + krok).rem_euclid(n as isize) as usize;
         s.ziadost = Some(ciel);
         self.ziadost.store(true, Ordering::Release);
@@ -247,16 +257,35 @@ impl VolbaZvuku {
         s.vydania = v;
         s.aktualne = aktualne;
         s.ziadost = None;
+        s.prebieha = None;
         self.ziadost.store(false, Ordering::Release);
     }
 
-    /// Čakajúca žiadosť o prepnutie (zoberie ju).
-    pub(crate) fn ziadost(&self) -> Option<usize> {
+    /// Čakajúca žiadosť o prepnutie (zoberie ju). **H114:** [`Ziadost::Prepni`] urobí z cieľa prebiehajúce
+    /// prepnutie ([`VolbaZvuku::prebieha`]) v tom istom zámku – medzi žiadosťou a otváraním nie je chvíľa, keď by
+    /// ◀ ▶ počítalo od hrajúceho vydania. Žiadosť o vydanie, ktoré sa už otvára, sa zahodí (otváranie sa
+    /// nereštartuje); žiadosť o hrajúce vydanie počas otvárania iného = [`Ziadost::Zrus`].
+    pub(crate) fn ziadost(&self) -> Option<Ziadost> {
         if !self.ziadost.swap(false, Ordering::AcqRel) {
             return None;
         }
         let mut s = self.zamkni();
-        s.ziadost.take().filter(|&i| Some(i) != s.aktualne)
+        let i = s.ziadost.take()?;
+        if Some(i) == s.aktualne {
+            let p = s.prebieha.take()?;
+            let riadok = format!(
+                "Zvuk: späť na {} – otváranie {} zrušené",
+                popis(&s.vydania, i),
+                popis(&s.vydania, p)
+            );
+            s.hlasenia.push(riadok);
+            return Some(Ziadost::Zrus);
+        }
+        if Some(i) == s.prebieha {
+            return None;
+        }
+        s.prebieha = Some(i);
+        Some(Ziadost::Prepni(i))
     }
 
     pub(crate) fn fronta(&self) -> Option<Arc<dyn FrontaZvuku>> {
@@ -266,12 +295,14 @@ impl VolbaZvuku {
     pub(crate) fn hotovo(&self, i: usize, riadok: String) {
         let mut s = self.zamkni();
         s.aktualne = Some(i);
+        s.dokoncene(i);
         s.hlasenia.push(riadok);
     }
 
     pub(crate) fn nejde(&self, i: usize, riadok: String) {
         let mut s = self.zamkni();
         s.znova = Some(i);
+        s.dokoncene(i);
         s.hlasenia.push(riadok);
     }
 
@@ -279,7 +310,26 @@ impl VolbaZvuku {
     pub(crate) fn nepodarilo(&self, i: usize, riadok: String) {
         let mut s = self.zamkni();
         s.neuspech = Some(i);
+        s.dokoncene(i);
         s.hlasenia.push(riadok);
+    }
+}
+
+/// **H114:** žiadosť prehrávača pre kontajner ([`VolbaZvuku::ziadost`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ziadost {
+    /// prepnúť na vydanie `i` (kontajner ho ukončí cez `hotovo`, `nejde` alebo `nepodarilo`)
+    Prepni(usize),
+    /// vlastník sa vrátil na hrajúce vydanie, kým sa iné otváralo – otváranie zrušiť, hrá ďalej doterajšie
+    Zrus,
+}
+
+impl StavVolby {
+    /// H114: prepnutie na `i` skončilo (hotové, nejde, nepodarilo sa) – už neprebieha.
+    fn dokoncene(&mut self, i: usize) {
+        if self.prebieha == Some(i) {
+            self.prebieha = None;
+        }
     }
 }
 
@@ -498,7 +548,8 @@ impl Kontajner for JedenZvuk {
     }
 
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
-        if let Some(i) = self.volba.ziadost() {
+        // (prepnutie je hneď hotové – `Ziadost::Zrus` tu nenastane)
+        if let Some(Ziadost::Prepni(i)) = self.volba.ziadost() {
             self.prepni(i);
         }
         if let Some(p) = self.na_vydanie.pop_front() {
@@ -534,5 +585,73 @@ impl Kontajner for JedenZvuk {
         self.na_vydanie.clear();
         self.posledny_zvuk = None;
         self.k.posun(ciel_ns, sposob)
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    /// Voľba s tromi vydaniami (cs, de, en), hrá cs – ako po otvorení stanice kontajnerom.
+    fn tri() -> Arc<VolbaZvuku> {
+        let v = VolbaZvuku::nova(None);
+        let vyd = |j: &str| ZvukoveVydanie { jazyk: Some(j.into()), ..ZvukoveVydanie::default() };
+        v.nastav_vydania(vec![vyd("cs"), vyd("de"), vyd("en")], Some(0));
+        v
+    }
+
+    /// H112 nález 1: cs hrá, ▶ (kontajner žiadosť zobral, de sa otvára), hneď ◀ → späť na cs, nie znova de;
+    /// kontajner dostane zrušenie (predtým sa žiadosť rovná hrajúcemu zahodila a de sa otváralo ďalej).
+    #[test]
+    fn h114_spat_pocas_otvarania_zrusi_prepnutie() {
+        let v = tri();
+        assert_eq!(v.dalsie(1), Some(1));
+        assert_eq!(v.ziadost(), Some(Ziadost::Prepni(1)));
+        assert_eq!(v.prebieha(), Some(1));
+        assert_eq!(v.dalsie(-1), Some(0), "◀ od de (kam sa ide), nie od cs");
+        assert_eq!(v.ziadost(), Some(Ziadost::Zrus));
+        assert_eq!((v.aktualne(), v.prebieha()), (Some(0), None));
+        assert_eq!(v.hlasenia(), ["Zvuk: späť na cs (1/3) – otváranie de (2/3) zrušené"]);
+        // ďalšie ▶ znova od cs
+        assert_eq!(v.dalsie(1), Some(1));
+    }
+
+    /// ▶▶ počas otvárania → tretí jazyk (predtým znova druhý); ◀ ▶ skôr, ako kontajner žiadosť zoberie → cieľ sa
+    /// nemení a otváranie sa nereštartuje; po hotovom prepnutí ide ▶ od nového jazyka.
+    #[test]
+    fn h114_rychle_stlacanie_posuva_od_ciela() {
+        let v = tri();
+        v.dalsie(1);
+        assert_eq!(v.ziadost(), Some(Ziadost::Prepni(1)));
+        assert_eq!(v.dalsie(1), Some(2), "▶▶ = en");
+        assert_eq!(v.ziadost(), Some(Ziadost::Prepni(2)));
+        assert_eq!(v.prebieha(), Some(2));
+        assert_eq!(v.dalsie(-1), Some(1));
+        assert_eq!(v.dalsie(1), Some(2));
+        assert_eq!(v.ziadost(), None, "en sa už otvára – nereštartuje sa");
+        assert_eq!(v.prebieha(), Some(2));
+        v.hotovo(2, "hotovo".into());
+        assert_eq!((v.aktualne(), v.prebieha()), (Some(2), None));
+        assert_eq!(v.dalsie(1), Some(0), "▶ od en dokola na cs");
+        assert_eq!(v.ziadost(), Some(Ziadost::Prepni(0)));
+    }
+
+    /// Neúspech aj iný kodek ukončia prebiehajúce prepnutie – ◀ ▶ znova od hrajúceho; neúspech iného vydania
+    /// prebiehajúce nezmení.
+    #[test]
+    fn h114_koniec_prepnutia_bez_vymeny() {
+        let v = tri();
+        v.dalsie(1);
+        assert_eq!(v.ziadost(), Some(Ziadost::Prepni(1)));
+        v.nepodarilo(2, "iné".into());
+        assert_eq!(v.prebieha(), Some(1));
+        v.nepodarilo(1, "neotvoril".into());
+        assert_eq!((v.aktualne(), v.prebieha(), v.neuspech()), (Some(0), None, Some(1)));
+        assert_eq!(v.dalsie(-1), Some(2), "◀ od cs");
+        assert_eq!(v.ziadost(), Some(Ziadost::Prepni(2)));
+        v.nejde(2, "iný kodek".into());
+        assert_eq!((v.prebieha(), v.znova()), (None, Some(2)));
+        // poradie vlastníka pri otvorení ostáva cs → sk → en → pôvodný
+        assert_eq!(predvolene_poradie(), ["cs", "sk", "en", POVODNY]);
     }
 }

@@ -227,7 +227,7 @@ fn stahuj(klient: &KlientHttp, adresa: &str, v: &VolbyZiveho, z: &Arc<ZivyZdroj>
         }
         if let Some(h) = &v.hlasenie_obnovy {
             let cakanie_ms = d.as_millis().min(u128::from(u64::MAX)) as u64;
-            h(&Obnova { pokus: zlyhani, cakanie_ms, skok_na_okraj: false });
+            h(&Obnova { pokus: zlyhani, cakanie_ms, skok_na_okraj: false, zvuk: false });
         }
         true
     };

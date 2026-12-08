@@ -241,11 +241,13 @@ pub enum Udalost {
     Siet {
         opakovani: u64,
     },
-    /// `FILM_OBNOVA pokus=… cakanie_ms=… skok_na_okraj=ano|nie` (H75)
+    /// `FILM_OBNOVA pokus=… cakanie_ms=… skok_na_okraj=ano|nie prud=obraz|zvuk` (H75; H114: `prud`, bez neho obraz)
     Obnova {
         pokus: u64,
         cakanie_ms: u64,
         skok: bool,
+        /// samostatný zvuk HLS (vlastné číslovanie pokusov)
+        zvuk: bool,
     },
     /// `FILM_POSUN …` – pretáčanie
     Posun,
@@ -357,6 +359,7 @@ pub fn udalost(hlasenie: &str) -> Option<Udalost> {
             pokus: cele(r, "pokus")?,
             cakanie_ms: cele(r, "cakanie_ms").unwrap_or(0),
             skok: pole(r, "skok_na_okraj") == Some("ano"),
+            zvuk: pole(r, "prud") == Some("zvuk"),
         });
     }
     if t.starts_with("FILM_POSUN ") {
@@ -509,8 +512,9 @@ pub struct Prehravanie {
     pub kolo_najviac_ms: Option<u64>,
     /// pokusy o obnovu spojenia živej stanice (H75; H106: z čísla pokusu – riadky sú riedené)
     pub obnov: u32,
-    /// číslo pokusu z posledného riadku `FILM_OBNOVA` (H106 – menšie alebo rovnaké = nový výpadok)
-    pub obnova_pokus_posledny: u64,
+    /// číslo pokusu z posledného riadku `FILM_OBNOVA` (H106 – menšie alebo rovnaké = nový výpadok); H114: [obraz,
+    /// zvuk] – každý prúd čísluje pokusy sám
+    pub obnova_pokus_posledny: [u64; 2],
     pub obnova_najdlhsie_ms: u64,
     /// najvyššie poradie pokusu od posledného stiahnutého segmentu (dlhý výpadok = veľa pokusov)
     pub obnova_pokus_najviac: u64,
@@ -756,14 +760,15 @@ impl StavKrabicky {
                     p.opakovani_siete = Some(opakovani);
                 }
             }
-            Udalost::Obnova { pokus, cakanie_ms, skok } => {
+            Udalost::Obnova { pokus, cakanie_ms, skok, zvuk } => {
                 if let Some(p) = hra {
                     // H106 (H108 nález 4): riadky sú riedené (1., 2., 5., 10. pokus, potom raz za minútu; skok na
-                    // okraj vždy) – pokusy z čísla pokusu: väčšie = ten istý výpadok, inak nový od 1
-                    let n =
-                        if pokus > p.obnova_pokus_posledny { pokus - p.obnova_pokus_posledny } else { pokus };
+                    // okraj vždy) – pokusy z čísla pokusu: väčšie = ten istý výpadok, inak nový od 1; H114 (H112
+                    // nález 2): obraz a samostatný zvuk zvlášť (inak by sa ich riadky striedali ako nové výpadky)
+                    let posledny = &mut p.obnova_pokus_posledny[usize::from(zvuk)];
+                    let n = if pokus > *posledny { pokus - *posledny } else { pokus };
+                    *posledny = pokus;
                     p.obnov = p.obnov.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
-                    p.obnova_pokus_posledny = pokus;
                     p.obnova_pokus_najviac = p.obnova_pokus_najviac.max(pokus);
                     p.obnova_najdlhsie_ms = p.obnova_najdlhsie_ms.max(cakanie_ms);
                     p.skokov_na_okraj += u32::from(skok);
@@ -1343,7 +1348,16 @@ mod skusky {
         // H75 (`lyra_prud::Obnova::riadok`), H74 (`brana_dekodera`, `prehravac` – strážca bez obrazu)
         assert_eq!(
             udalost("TV (A8): TV FILM_OBNOVA pokus=3 cakanie_ms=2000 skok_na_okraj=ano"),
-            Some(Udalost::Obnova { pokus: 3, cakanie_ms: 2000, skok: true })
+            Some(Udalost::Obnova { pokus: 3, cakanie_ms: 2000, skok: true, zvuk: false })
+        );
+        // H114: prúd (od H114 v každom riadku; starší riadok bez neho = obraz)
+        assert_eq!(
+            udalost("TV (A8): TV FILM_OBNOVA pokus=2 cakanie_ms=1000 skok_na_okraj=nie prud=zvuk"),
+            Some(Udalost::Obnova { pokus: 2, cakanie_ms: 1000, skok: false, zvuk: true })
+        );
+        assert_eq!(
+            udalost("TV (A8): TV FILM_OBNOVA pokus=2 cakanie_ms=1000 skok_na_okraj=nie prud=obraz"),
+            Some(Udalost::Obnova { pokus: 2, cakanie_ms: 1000, skok: false, zvuk: false })
         );
         assert_eq!(
             udalost("TV (A8): TV FILM_POSUN ciel_ms=60000 od_ms=1000 stlaceni=2 snimok_znova=3"),
@@ -1672,6 +1686,25 @@ mod skusky {
             (26, 2, 25),
             "25 + nový výpadok 1"
         );
+        // H114 (H112 nález 2): stanica so samostatným zvukom – po dvoch pokusoch obrazu (denník) obraz aj zvuk
+        // hlásia pokusy 1, 2, 5 nového výpadku striedavo; predtým sa riadok druhého prúdu rátal ako nový výpadok
+        // (obnov = 15 namiesto 2 + 5 + 5 = 12)
+        let mut d = dennik_iptv();
+        for (i, (pokus, prud)) in
+            [(1, "obraz"), (1, "zvuk"), (2, "obraz"), (2, "zvuk"), (5, "obraz"), (5, "zvuk")]
+                .iter()
+                .enumerate()
+        {
+            d += &dn(
+                &format!("21:43:{:02}", 20 + i),
+                &format!(
+                    "TV (A8): TV FILM_OBNOVA pokus={pokus} cakanie_ms=4000 skok_na_okraj=nie prud={prud}"
+                ),
+            );
+        }
+        let k3 = &suhrn(&d, &zoznam())[0];
+        let p3 = k3.prehravanie.as_ref().unwrap();
+        assert_eq!((p3.obnov, p3.obnova_pokus_najviac), (2 + 5 + 5, 5), "obraz 2 + 5, zvuk 5");
         let c = p.chladne.as_ref().unwrap();
         assert_eq!((c.strop_mhz, c.uroven, c.zvyseni), (1404, Some((2, 3)), 1));
         assert_eq!(p.osd_najviac_ms, Some(45));
