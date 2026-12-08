@@ -146,7 +146,8 @@ pub struct InfoZvuku {
 pub struct InfoPrehravania {
     pub format: FormatKontajnera,
     pub trvanie_ns: Option<i64>,
-    /// H105: začiatok časovej osi kontajnera ([`Kontajner::zaciatok_ns`] – MPEG-TS a HLS spravidla nie 0);
+    /// H105: začiatok časovej osi kontajnera ([`Kontajner::zaciatok_ns`] – MPEG-TS a HLS spravidla nie 0, fMP4
+    /// a Matroska podľa prvých vzoriek – H110);
     /// `None` = os od 0. Čas hodín a cieľ posunu sú v tej istej osi, trvanie sa ráta od tohto začiatku.
     pub zaciatok_ns: Option<i64>,
     pub video: Option<InfoVidea>,
