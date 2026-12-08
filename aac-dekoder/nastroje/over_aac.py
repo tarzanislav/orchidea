@@ -953,6 +953,13 @@ def rozbor_ramcov(forma, z, nas, vzor, v, ramec=2048, varianty=(0, 32768)):
     x0 = vystupy[varianty[0]]
     for f in zle[:3]:
         von.extend(profil_ramca(x0[c][n0:n0 + v["n"]], vzor[j][r0:r0 + v["n"]], f, ramec))
+        # [H] B 8. 12.: chyba v jednom podvzorku a len v nízkych pásmach – orezanie na plný rozsah vo vzore?
+        a = x0[c][n0 + f * ramec:n0 + (f + 1) * ramec]
+        b = vzor[j][r0 + f * ramec:r0 + (f + 1) * ramec]
+        if a and b:
+            i = max(range(min(len(a), len(b))), key=lambda k: abs(a[k] - b[k]))
+            von.append(f"  rámec {f}: najväčší rozdiel vo vzorke {i} (podvzorok {i // 64}): náš {a[i]:+.6f}, vzor "
+                       f"{b[i]:+.6f}; max |náš| {max(map(abs, a)):.6f}, max |vzor| {max(map(abs, b)):.6f}")
     for var in varianty:
         for kluc in ("reset", "xover", "trieda", "la"):
             skup = {}
