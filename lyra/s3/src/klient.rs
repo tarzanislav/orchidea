@@ -43,8 +43,13 @@ const NAJDLHSI_ODKLAD: Duration = Duration::from_secs(300);
 /// Najdlhší odklad podľa `Retry-After` servera.
 const NAJDLHSI_RETRY_AFTER: Duration = Duration::from_secs(3600);
 /// **H93:** prístupový token sa obnoví vopred, keď do konca jeho platnosti ostáva menej ako toto (najviac však
-/// štvrtina celej platnosti – krátko platný token sa neobnovuje pri každej požiadavke).
+/// štvrtina celej platnosti – krátko platný token sa neobnovuje pri každej požiadavke). **H117:** len keď celá
+/// platnosť nie je známa – inak pri [`OBNOVA_PRI_PROMILE`] platnosti.
 pub const REZERVA_OBNOVY: Duration = Duration::from_secs(60);
+/// **H117:** prístupový token so známou celou platnosťou sa obnoví vopred, keď z nej uplynulo toľko promile (80 %:
+/// token na 15 min 3 min pred koncom, nie až v poslednej minúte). Denník 02 X96 8. 12. 20:22: `token obnovený vopred
+/// (platil ešte 0 s)` – pri rezerve 60 s (štvrtina pri krátkej platnosti) sa medzi požiadavkami ľahko premeškala.
+pub const OBNOVA_PRI_PROMILE: u32 = 800;
 /// H93: hodiny skoršie ako 1. 11. 2026 0:00 UTC nie sú nastavené (krabička bez času zo siete) – podľa nich sa
 /// platnosť tokenu neposudzuje.
 const NAJSKORSIE_HODINY_S: u64 = 1_793_491_200;
@@ -108,10 +113,15 @@ pub fn platnost_tokenu(
     }
 }
 
-/// H93: obnoviť vopred – do konca platnosti ostáva menej ako [`REZERVA_OBNOVY`] (najviac štvrtina celej platnosti).
+/// H93: obnoviť vopred – **H117:** pri známej celej platnosti po [`OBNOVA_PRI_PROMILE`] (80 %) z nej, inak keď do
+/// konca ostáva menej ako [`REZERVA_OBNOVY`].
 pub fn obnovit_vopred(zostava: Duration, cela: Option<Duration>) -> bool {
-    let rezerva = cela.map_or(REZERVA_OBNOVY, |c| REZERVA_OBNOVY.min(c / 4));
-    zostava <= rezerva
+    zostava <= rezerva_obnovy(cela)
+}
+
+/// H117: koľko pred koncom platnosti sa token obnovuje (20 % celej platnosti, bez nej [`REZERVA_OBNOVY`]).
+fn rezerva_obnovy(cela: Option<Duration>) -> Duration {
+    cela.map_or(REZERVA_OBNOVY, |c| c * (1000 - OBNOVA_PRI_PROMILE) / 1000)
 }
 
 /// H93: s od 1. 1. 1970 z hodín.
@@ -464,6 +474,28 @@ impl Klient {
     /// `S3: token obnovený vopred`; token sám nikdy).
     pub fn obnova_vopred(&mut self) -> Option<Duration> {
         self.vopred.take()
+    }
+
+    /// **H117 – obnova vopred aj bez požiadavky** (predohrev, budenie vlákna S3): ak prístupový token už má byť
+    /// obnovený ([`obnovit_vopred`]), obnoví ho hneď (tie isté pravidlá ako [`Klient::obnov`]) a zapamätá si pre
+    /// záznam, koľko ešte platil ([`Klient::obnova_vopred`]). `Ok(false)` = netreba (alebo platnosť nevie).
+    pub fn obnov_ak_treba(&mut self) -> Result<bool, Chyba> {
+        let t = self.platne_tokeny()?;
+        let Some((zostava, cela)) = self.platnost(&t) else { return Ok(false) };
+        if !obnovit_vopred(zostava, cela) {
+            return Ok(false);
+        }
+        self.obnov()?;
+        self.vopred = Some(zostava);
+        Ok(true)
+    }
+
+    /// **H117:** o koľko bude treba obnoviť prístupový token ([`obnovit_vopred`]); `Some(0)` = už teraz, `None` =
+    /// nevie sa (bez tokenov, platnosť neznáma) – volajúci nemusí budiť.
+    pub fn do_obnovy(&mut self) -> Option<Duration> {
+        let t = self.platne_tokeny().ok()?;
+        let (zostava, cela) = self.platnost(&t)?;
+        Some(zostava.saturating_sub(rezerva_obnovy(cela)))
     }
 
     /// H93: zostávajúca a celá platnosť súčasného prístupového tokenu (`None` = nevie sa).
@@ -1422,10 +1454,12 @@ mod skusky {
             platnost_tokenu(&t("A0".into(), Some(900)), Some((s(0), None)), None),
             Some((s(900), Some(s(900))))
         );
-        // rezerva: 60 s, pri krátkej platnosti štvrtina
-        assert!(obnovit_vopred(s(60), Some(s(900))) && !obnovit_vopred(s(61), Some(s(900))));
-        assert!(obnovit_vopred(s(10), Some(s(40))) && !obnovit_vopred(s(11), Some(s(40))));
-        assert!(obnovit_vopred(s(0), None) && !obnovit_vopred(s(61), None));
+        // H117: rezerva 20 % celej platnosti (obnova pri 80 %), bez nej 60 s
+        assert!(obnovit_vopred(s(180), Some(s(900))) && !obnovit_vopred(s(181), Some(s(900))));
+        assert!(obnovit_vopred(s(8), Some(s(40))) && !obnovit_vopred(s(9), Some(s(40))));
+        assert!(obnovit_vopred(s(720), Some(s(3600))) && !obnovit_vopred(s(721), Some(s(3600))));
+        assert!(obnovit_vopred(s(0), None) && obnovit_vopred(s(60), None) && !obnovit_vopred(s(61), None));
+        assert_eq!(rezerva_obnovy(Some(s(900))), s(180));
     }
 
     #[test]
