@@ -279,32 +279,37 @@ fn tabulky() -> &'static (Vec<f32>, Vec<u8>) {
 /// Body úrovne pyramídy so živou úpravou (V2): Svetlo tabuľkou, sýtosť `upravy::sytost_bodu`, teplota maticou
 /// v lineárnom sRGB (krivka sRGB tabuľkami). To isté robí kernel zobrazenia na GPU so štyrmi bodmi pred miešaním.
 fn upravene_body(d: &[[u8; 4]], u: &UpravaBodov) -> Vec<[u8; 4]> {
+    // po kúskoch na jadrách (bod nezávisí od susedov – výsledok je ten istý)
+    fn po_bodoch(d: &[[u8; 4]], f: impl Fn([u8; 4]) -> [u8; 4] + Sync) -> Vec<[u8; 4]> {
+        const KUS: usize = 1 << 14;
+        let mut von = vec![[0u8; 4]; d.len()];
+        paralel::pre_kusy(&mut von, KUS, |i, kus| {
+            for (o, &p) in kus.iter_mut().zip(&d[i * KUS..]) {
+                *o = f(p);
+            }
+        });
+        von
+    }
     match u {
         UpravaBodov::Ziadna => d.to_vec(),
         UpravaBodov::Tabulka(t) => {
-            d.iter().map(|p| [t[p[0] as usize], t[p[1] as usize], t[p[2] as usize], p[3]]).collect()
+            po_bodoch(d, |p| [t[p[0] as usize], t[p[1] as usize], t[p[2] as usize], p[3]])
         }
-        UpravaBodov::Sytost(s) => d
-            .iter()
-            .map(|p| {
-                let c =
-                    upravy::sytost_bodu(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, *s);
-                let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                [b(c[0]), b(c[1]), b(c[2]), p[3]]
-            })
-            .collect(),
+        UpravaBodov::Sytost(s) => po_bodoch(d, |p| {
+            let c = upravy::sytost_bodu(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, *s);
+            let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            [b(c[0]), b(c[1]), b(c[2]), p[3]]
+        }),
         UpravaBodov::Matica(m) => {
             let (lin, kod) = upravy::tabulky_nahladu_matice();
-            d.iter()
-                .map(|p| {
-                    let c = [lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]];
-                    let b = |r: [f32; 3]| {
-                        let v = r[0] * c[0] + r[1] * c[1] + r[2] * c[2];
-                        kod[(v.clamp(0.0, 1.0) * 4095.0).round() as usize]
-                    };
-                    [b(m[0]), b(m[1]), b(m[2]), p[3]]
-                })
-                .collect()
+            po_bodoch(d, |p| {
+                let c = [lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]];
+                let b = |r: [f32; 3]| {
+                    let v = r[0] * c[0] + r[1] * c[1] + r[2] * c[2];
+                    kod[(v.clamp(0.0, 1.0) * 4095.0).round() as usize]
+                };
+                [b(m[0]), b(m[1]), b(m[2]), p[3]]
+            })
         }
     }
 }
