@@ -12,6 +12,8 @@
 //!   (výrez, prekódovanie od polohy, záznam vysielania) → pri otvorení sa prečítajú prvé bloky (najviac
 //!   [`ZACIATOK_BAJTOV`] za prvým zhlukom, kým nie je známy prvý blok každej stopy obrazu a zvuku) a začiatok =
 //!   najmenší čas ich prezentácie. Záporný čas (rámec sa dekóduje, ale neprehrá – §11.2) aj 0 = os od 0 (`None`).
+//!   Mimo okna čítača (napr. `Cues` na konci) sa číta malými dávkami ([`ZACIATOK_DAVKA`], H114) – pri pokračovaní
+//!   od polohy sa nečítajú zbytočne 4 MiB od prvého zhluku.
 
 use crate::cas::{na_ns, z_ns, zakladna_z_ns};
 use crate::kontajner::{FormatKontajnera, Kapitola, Kontajner, Posun};
@@ -331,9 +333,16 @@ pub struct Mkv<Z> {
     zaciatok_ns: Option<i64>,
 }
 
-/// Koľko bajtov za prvým zhlukom najviac prečítať pri otvorení na určenie začiatku osi (v okne čítača – žiadne
-/// čítanie navyše; prvá kľúčová snímka a zvuk bývajú v prvých stovkách kB).
+/// Koľko bajtov za prvým zhlukom najviac prečítať pri otvorení na určenie začiatku osi (prvá kľúčová snímka a zvuk
+/// bývajú v prvých stovkách kB). Zvyčajne v okne čítača – žiadne čítanie navyše; inak malými dávkami
+/// ([`ZACIATOK_DAVKA`]).
 const ZACIATOK_BAJTOV: u64 = 2 << 20;
+
+/// **H114 (H112 nález 3):** prvá dávka čítania pri určení začiatku, keď prvý zhluk nie je v okne čítača (`Cues` na
+/// konci súboru cez `SeekHead` presunuli okno na koniec). Každé ďalšie čítanie s dvojnásobnou dávkou (najviac
+/// pôvodná) – zvyčajne jedno čítanie 64 KiB namiesto 4 MiB; pri pokračovaní od polohy (posun hneď po otvorení) sa
+/// predtým celá dávka od prvého zhluku prečítala zbytočne (pri S3 jedna požiadavka HTTP a 4 MiB navyše).
+const ZACIATOK_DAVKA: usize = 64 << 10;
 
 /// Výsledok čítania prvku zo súboru.
 enum Prvok {
@@ -377,6 +386,11 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
             self.stopy.iter().map(|s| matches!(s.druh, DruhStopy::Video | DruhStopy::Zvuk)).collect();
         let mut prve: Vec<Option<i64>> = vec![None; self.stopy.len()];
         let mut paketov = 0;
+        // H114: čítanie mimo okna malými dávkami (v okne sa dávka neuplatní – nič sa nečíta)
+        let davka = self.c.davka();
+        let mut mala = ZACIATOK_DAVKA.min(davka);
+        self.c.nastav_davku(mala);
+        let mut citani = self.c.statistika().0;
         while paketov < 10_000
             && self.p <= od.saturating_add(ZACIATOK_BAJTOV)
             && prve.iter().zip(&av).any(|(t, &av)| av && t.is_none())
@@ -386,7 +400,13 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
             if prve[p.stopa].is_none() {
                 prve[p.stopa] = p.pts.and_then(|t| na_ns(t, self.stopy[p.stopa].zakladna));
             }
+            if self.c.statistika().0 != citani {
+                citani = self.c.statistika().0;
+                mala = mala.saturating_mul(2).min(davka);
+                self.c.nastav_davku(mala);
+            }
         }
+        self.c.nastav_davku(davka);
         self.p = od;
         self.zhluk = None;
         self.fronta.clear();
