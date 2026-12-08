@@ -401,11 +401,7 @@ impl Snimka {
     /// V2 – živý náhľad teploty: matica `m` v lineárnom sRGB (krivka sRGB tabuľkami) na úrovniach pyramídy, z ktorých
     /// sa pri mierke `z` kreslí.
     fn s_maticou(&self, z: f32, m: &[[f64; 3]; 3]) -> Snimka {
-        let srgb = orchidea_farba::Prenos::Srgb;
-        let lin: Vec<f32> = (0..256).map(|i| srgb.do_linearneho(i as f64 / 255.0) as f32).collect();
-        // späť do sRGB tabuľkou 4096 hodnôt lineárneho svetla (náhľad)
-        let kod: Vec<u8> =
-            (0..4096).map(|i| (srgb.z_linearneho(i as f64 / 4095.0) * 255.0).round() as u8).collect();
+        let (lin, kod) = upravy::tabulky_nahladu_matice();
         let m: [[f32; 3]; 3] = m.map(|r| r.map(|v| v as f32));
         let l = self.uroven(z);
         let urovne = self
@@ -800,6 +796,7 @@ impl GpuFotky {
         pozadie: Farba,
         bunka: u32,
         prvy_riadok: u32,
+        uprava: &crate::zobrazenie_gpu::UpravaBodov,
     ) -> Option<Vec<u32>> {
         let t = b.tabulky_zobrazenia(ixs, iys, zp);
         let platna = self.uroven.as_ref().is_some_and(|(s, l, _)| Arc::ptr_eq(s, b) && *l == t.uroven);
@@ -816,6 +813,7 @@ impl GpuFotky {
             pozadie,
             bunka,
             prvy_riadok,
+            uprava,
         )
         .ok()
     }
@@ -3818,7 +3816,16 @@ impl Prehliadac {
                         let ixs: Vec<f32> = (0..px_w).map(|x| ((x as f32 + 0.5) / m - ox) / z).collect();
                         let iys: Vec<f32> = (0..px_h).map(|y| ((y as f32 + 0.5) / m - oy) / z).collect();
                         let bunka = ((8.0 * m).round() as usize).max(1) as u32;
-                        g.kresli(b, &ixs, &iys, zp, pozadie, bunka, px_hore as u32)
+                        g.kresli(
+                            b,
+                            &ixs,
+                            &iys,
+                            zp,
+                            pozadie,
+                            bunka,
+                            px_hore as u32,
+                            &crate::zobrazenie_gpu::UpravaBodov::Ziadna,
+                        )
                     }
                     None => None,
                 };
@@ -5256,6 +5263,7 @@ mod skusky_mierky {
                         pozadie,
                         bunka,
                         prvy,
+                        &crate::zobrazenie_gpu::UpravaBodov::Ziadna,
                     )
                     .unwrap();
                     let zle = von.iter().zip(&ocak).filter(|(a, b)| a != b).count();
@@ -5275,6 +5283,120 @@ mod skusky_mierky {
                             eprintln!("{meno}: z {zp}: {zle} bodov sa líši, najviac o {najviac}");
                         }
                         assert!(najviac <= 1, "{meno}: z {zp}, ({ox}, {oy}), m {m}: rozdiel {najviac}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// V3 krok 3 – živé úpravy na GPU: kernel s úpravou bodov (Svetlo, sýtosť, teplota) kreslí to isté ako procesor
+    /// zo snímky so živým náhľadom (`s_bodovou`, `so_sytostou`, `s_maticou`) – vektorový vykonávač bod po bode,
+    /// GPU najviac o 1/255.
+    #[test]
+    fn ziva_uprava_na_gpu_ako_na_procesore() {
+        use crate::zobrazenie_gpu::UpravaBodov;
+        use orchidea_gpu::zariadenie::{Procesor, Zariadenie};
+        let (w, h) = (143usize, 97usize);
+        let mut v = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let a = if (x + 3 * y) % 11 == 0 { 140 } else { 255 };
+                v.extend_from_slice(&[(x * 9 + y) as u8, (y * 7 + x / 3) as u8, (x * y % 256) as u8, a]);
+            }
+        }
+        let o = Obraz::novy(w, h, Model::Rgb, true, Vzorky::U8(v)).unwrap();
+        let s = Snimka::z_obrazu(o, String::new()).unwrap();
+        let kernel = crate::zobrazenie_gpu::kernel();
+        kernel.over().unwrap();
+        let zariadenia: Vec<(String, std::sync::Arc<dyn Zariadenie>)> = [(
+            "vektor".to_string(),
+            std::sync::Arc::new(Procesor::vektorovy()) as std::sync::Arc<dyn Zariadenie>,
+        )]
+        .into_iter()
+        .chain(
+            orchidea_gpu::zariadenie::vsetky_zariadenia()
+                .0
+                .into_iter()
+                .filter(|d| d.popis().druh != orchidea_gpu::zariadenie::Druh::Procesor)
+                .map(|d| (d.popis().to_string(), d)),
+        )
+        .collect();
+        let teplota = upravy::matica_teploty(0.6).unwrap();
+        let chladnejsie = upravy::matica_teploty(-0.8).unwrap();
+        let (pozadie, prvy, m, pw, ph) = (0x131416u32, 30u32, 1.0f32, 160usize, 110usize);
+        for zp in [0.3f32, 0.8, 1.0, 2.5] {
+            let (ox, oy) = (5.5f32, -3.0f32);
+            let ixs: Vec<f32> = (0..pw).map(|x| ((x as f32 + 0.5) / m - ox) / zp).collect();
+            let iys: Vec<f32> = (0..ph).map(|y| ((y as f32 + 0.5) / m - oy) / zp).collect();
+            let pripady = [
+                (
+                    "svetlo",
+                    UpravaBodov::Tabulka(Box::new(upravy::tabulka_bodovej(0.15, 0.25, 0.8))),
+                    s.s_bodovou(zp, 0.15, 0.25, 0.8),
+                ),
+                ("sýtosť 1,8", UpravaBodov::Sytost(1.8), s.so_sytostou(zp, 1.8)),
+                ("sýtosť 0,3", UpravaBodov::Sytost(0.3), s.so_sytostou(zp, 0.3)),
+                ("sýtosť 0", UpravaBodov::Sytost(0.0), s.so_sytostou(zp, 0.0)),
+                (
+                    "teplota",
+                    UpravaBodov::Matica(teplota.map(|r| r.map(|v| v as f32))),
+                    s.s_maticou(zp, &teplota),
+                ),
+                (
+                    "teplota −",
+                    UpravaBodov::Matica(chladnejsie.map(|r| r.map(|v| v as f32))),
+                    s.s_maticou(zp, &chladnejsie),
+                ),
+            ];
+            for (nazov, uprava, nahlad) in &pripady {
+                let st = nahlad.stlpce(&ixs, zp);
+                let mut ocak = vec![pozadie; pw * ph];
+                for (y, &iy) in iys.iter().enumerate() {
+                    if iy < 0.0 || iy >= h as f32 {
+                        continue;
+                    }
+                    let r = nahlad.riadok_stlpcov(&st, iy);
+                    for (x, &ix) in ixs.iter().enumerate() {
+                        if ix >= 0.0 && ix < w as f32 {
+                            ocak[y * pw + x] =
+                                na_pozadi(nahlad.bod_stlpca(&st, x, r), x, y + prvy as usize, m);
+                        }
+                    }
+                }
+                // kernel číta pôvodnú úroveň (bez úpravy) a upraví body sám
+                let t = s.tabulky_zobrazenia(&ixs, &iys, zp);
+                let mut uroven = crate::zobrazenie_gpu::zbal_uroven(s.body_urovne(t.uroven));
+                for (meno, z) in &zariadenia {
+                    let von = crate::zobrazenie_gpu::kresli(
+                        z.as_ref(),
+                        &kernel,
+                        &mut uroven,
+                        &t,
+                        pozadie,
+                        8,
+                        prvy,
+                        uprava,
+                    )
+                    .unwrap();
+                    let najviac = von
+                        .iter()
+                        .zip(&ocak)
+                        .flat_map(|(a, b)| {
+                            (0..3).map(move |c| ((a >> (8 * c)) & 255).abs_diff((b >> (8 * c)) & 255))
+                        })
+                        .max()
+                        .unwrap_or(0);
+                    let zle = von.iter().zip(&ocak).filter(|(a, b)| a != b).count();
+                    if meno == "vektor" {
+                        assert_eq!(
+                            zle, 0,
+                            "{meno}: {nazov}, z {zp}: {zle} bodov sa líši (najviac o {najviac})"
+                        );
+                    } else {
+                        if zle > 0 {
+                            eprintln!("{meno}: {nazov}, z {zp}: {zle} bodov sa líši, najviac o {najviac}");
+                        }
+                        assert!(najviac <= 1, "{meno}: {nazov}, z {zp}: rozdiel {najviac}");
                     }
                 }
             }

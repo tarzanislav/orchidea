@@ -281,6 +281,15 @@ pub fn neutralna(u: &Uprava) -> bool {
     }
 }
 
+/// Tabuľky živého náhľadu matice v lineárnom sRGB (teplota): 8-bitová hodnota → lineárne svetlo (256) a lineárne
+/// svetlo v 4096 krokoch → 8-bitová hodnota (procesor aj kernel GPU používajú tie isté).
+pub fn tabulky_nahladu_matice() -> (Vec<f32>, Vec<u8>) {
+    let srgb = orchidea_farba::Prenos::Srgb;
+    let lin = (0..256).map(|i| srgb.do_linearneho(i as f64 / 255.0) as f32).collect();
+    let kod = (0..4096).map(|i| (srgb.z_linearneho(i as f64 / 4095.0) * 255.0).round() as u8).collect();
+    (lin, kod)
+}
+
 /// Sýtosť jedného bodu (kódované hodnoty 0–1): luma podľa BT.709 ostane, farebný rozdiel × `s`; ak by zložka
 /// vyšla mimo 0–1, rozdiel sa zmenší tak, aby najkrajnejšia zložka bola práve na okraji (odtieň aj luma ostanú).
 pub fn sytost_bodu(r: f32, g: f32, b: f32, s: f32) -> [f32; 3] {
