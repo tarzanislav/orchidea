@@ -505,12 +505,23 @@ pub struct Telo<R> {
     ramec: Ramec,
     zostava: u64,
     kusy: StavKusov,
+    /// H115: kontrola konca tela „do konca spojenia“ ([`Telo::s_kontrolou_konca`])
+    neriadny_koniec: Option<fn(&R) -> bool>,
 }
 
 impl<R: BufRead> Telo<R> {
     pub fn nove(r: R, ramec: Ramec) -> Telo<R> {
         let zostava = if let Ramec::Dlzka(n) = ramec { n } else { 0 };
-        Telo { r, ramec, zostava, kusy: StavKusov::Velkost }
+        Telo { r, ramec, zostava, kusy: StavKusov::Velkost, neriadny_koniec: None }
+    }
+
+    /// H115 (nález H113): telo „do konca spojenia“ ([`Ramec::DoKonca`]) je celé, len keď spojenie skončilo
+    /// riadne – `neriadny(čítačka)` po konci povie, či nie (TLS bez close_notify – [`skratene_spojenie`]); vtedy je
+    /// koniec chyba `UnexpectedEof` (RFC 9112 9.8: odpoveď bez Content-Length a bez kúskov je úplná, len ak prišlo
+    /// platné close_notify). Telo s dĺžkou a po kúskoch sa nemení – ich koniec je v samom tele.
+    pub fn s_kontrolou_konca(mut self, neriadny: fn(&R) -> bool) -> Telo<R> {
+        self.neriadny_koniec = Some(neriadny);
+        self
     }
 
     pub fn ramec(&self) -> Ramec {
@@ -568,7 +579,16 @@ impl<R: BufRead> Read for Telo<R> {
         }
         match self.ramec {
             Ramec::Ziadne => Ok(0),
-            Ramec::DoKonca => self.r.read(buf),
+            Ramec::DoKonca => {
+                let n = self.r.read(buf)?;
+                if n == 0 && self.neriadny_koniec.is_some_and(|f| f(&self.r)) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "telo do konca spojenia bez close_notify (TLS) – môže byť skrátené",
+                    ));
+                }
+                Ok(n)
+            }
             Ramec::Dlzka(_) => {
                 if self.zostava == 0 {
                     return Ok(0);
@@ -715,6 +735,20 @@ impl Prud {
             Prud::Tls(t) => t.prud(),
         }
     }
+
+    /// H115: spojenie TLS skončilo bez close_notify ([`crate::tls::Tls::bez_close_notify`]); pri TCP bez TLS sa
+    /// skrátenie rozoznať nedá – vždy `false`.
+    pub fn bez_close_notify(&self) -> bool {
+        match self {
+            Prud::Tcp(_) => false,
+            Prud::Tls(t) => t.bez_close_notify(),
+        }
+    }
+}
+
+/// H115: kontrola konca tela cez spojenie so serverom ([`Telo::s_kontrolou_konca`]) – TLS bez close_notify.
+pub fn skratene_spojenie(r: &BufReader<Prud>) -> bool {
+    r.get_ref().bez_close_notify()
 }
 
 impl Read for Prud {
@@ -919,7 +953,8 @@ pub fn ziadaj_raz(
     preloz: &mut dyn FnMut(&str) -> Result<Vec<IpAddr>, Chyba>,
     nastavenie: &Nastavenie<'_>,
 ) -> Result<Odpoved<BufReader<Prud>>, Chyba> {
-    ziadaj(otvor(url, preloz, nastavenie)?, url, navyse)
+    let o = ziadaj(otvor(url, preloz, nastavenie)?, url, navyse)?;
+    Ok(Odpoved { telo: o.telo.s_kontrolou_konca(skratene_spojenie), ..o })
 }
 
 /// Spojenie so serverom adresy: preklad mena, TCP a pri `https://` výmena TLS 1.3 s overením servera. Kým táto
@@ -1214,6 +1249,24 @@ mod testy {
         let (_, mut t) = odpoved(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 50\r\n\r\n");
         assert_eq!(t.ramec(), Ramec::Ziadne);
         assert_eq!(t.cele(10).unwrap(), b"");
+    }
+
+    /// H115 (nález H113): telo do konca spojenia, ktoré skončilo neriadne (TLS bez close_notify), je neúplné –
+    /// chyba až na konci (dáta pred ním prídu); riadny koniec a TCP bez kontroly ako doteraz. Dĺžka a kúsky
+    /// kontrolu konca nepotrebujú (koniec je v tele).
+    #[test]
+    fn telo_do_konca_bez_close_notify() {
+        let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\n\r\nvsetko do konca");
+        let mut t = t.s_kontrolou_konca(|_| true);
+        let mut v = Vec::new();
+        let e = t.read_to_end(&mut v).unwrap_err();
+        assert_eq!((e.kind(), v.as_slice()), (io::ErrorKind::UnexpectedEof, &b"vsetko do konca"[..]));
+        let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\n\r\nvsetko do konca");
+        assert_eq!(t.s_kontrolou_konca(|_| false).cele(100).unwrap(), b"vsetko do konca", "riadny koniec");
+        let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nahoj!");
+        assert_eq!(t.s_kontrolou_konca(|_| true).cele(100).unwrap(), b"ahoj!", "dĺžka bez zmeny");
+        let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n");
+        assert_eq!(t.s_kontrolou_konca(|_| true).cele(100).unwrap(), b"ok", "kúsky bez zmeny");
     }
 
     #[test]

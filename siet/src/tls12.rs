@@ -668,6 +668,7 @@ pub(super) fn nadviaz<S: Read + Write>(
                 precitane: 0,
                 vymena: Vec::new(),
                 koniec: false,
+                skratene: false,
                 sada,
                 alpn,
             }),
@@ -720,7 +721,9 @@ pub(super) fn citaj<S: Read + Write>(t: &mut Tls<S>, buf: &mut [u8]) -> io::Resu
             Ok(z) => z,
             Err(Chyba::Spojenie(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
                 // spojenie skončilo bez close_notify – pri HTTP s dĺžkou tela to rozhodne vyššia vrstva
+                // (H115: telo do konca spojenia je neúplné – [`Tls::bez_close_notify`])
                 t.koniec = true;
+                t.skratene = true;
                 return Ok(0);
             }
             Err(e) => return Err(e.into()),
@@ -1665,6 +1668,72 @@ mod skusky {
             }
         });
         (port, vymen)
+    }
+
+    /// H115: skúšobný server HTTPS (TLS 1.2 ako [`server_https`]) s telom „do konca spojenia“ (bez Content-Length
+    /// aj kúskov) – na každom spojení jedna požiadavka, potom close_notify (ak `close_notify`) a koniec TCP.
+    fn server_https_do_konca(telo: &'static [u8], close_notify: bool) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for tcp in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut tcp = tcp;
+                    let Ok((mut od_klienta, mut klientovi)) =
+                        vymena_servera(&mut tcp, Nastavenie::sada(0xcca9))
+                    else {
+                        return;
+                    };
+                    let mut prijate = Vec::new();
+                    while !prijate.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let Ok((_, h, z)) = citaj_zaznam(&mut tcp) else { return };
+                        match od_klienta.desifruj(&h, &z) {
+                            Ok((ZAZNAM_DATA, d)) => prijate.extend_from_slice(&d),
+                            _ => return,
+                        }
+                    }
+                    let mut o = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+                    o.extend_from_slice(telo);
+                    let mut von = klientovi.zasifruj(ZAZNAM_DATA, &o);
+                    if close_notify {
+                        von.extend(klientovi.zasifruj(ZAZNAM_UPOZORNENIE, &[1, 0]));
+                    }
+                    let _ = tcp.write_all(&von);
+                    let _ = tcp.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        });
+        port
+    }
+
+    /// H115 (nález H113): HTTPS – telo do konca spojenia bez close_notify je neúplné (útočník na ceste mohol
+    /// spojenie ukončiť skôr – RFC 9112 9.8) → chyba `UnexpectedEof`; s close_notify celé. Cez bazén
+    /// (`bazen::ziadaj`) aj bez neho (`http::stiahni_s` – `ziadaj_raz`).
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+    fn https_telo_do_konca_bez_close_notify() {
+        use crate::bazen::{self, Bazen};
+        use crate::http::{Metoda, Url};
+        let b: &'static Bazen =
+            Box::leak(Box::new(Bazen::novy(bazen::NA_HOSTITELA, bazen::SPOLU, bazen::NECINNOST)));
+        let n = crate::http::Nastavenie { overenie: Some(&Skusobny), ..Default::default() };
+        for close_notify in [true, false] {
+            let port = server_https_do_konca(b"cely zoznam", close_notify);
+            let adresa = format!("https://skuska.orchidea:{port}/zoznam.m3u");
+            let u = Url::rozober(&adresa).unwrap();
+            let mut o = bazen::ziadaj(b, Metoda::Get, &u, &[], None, &mut na_miestny, &n).unwrap();
+            assert_eq!(o.telo.ramec(), crate::http::Ramec::DoKonca);
+            let r = o.telo.cele(100);
+            let mut o = crate::http::stiahni_s(&adresa, &[], &mut na_miestny, n).unwrap();
+            let r2 = o.telo.cele(100);
+            for r in [r, r2] {
+                if close_notify {
+                    assert_eq!(r.unwrap(), b"cely zoznam");
+                } else {
+                    assert_eq!(r.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+                }
+            }
+        }
     }
 
     /// Preklad mena skúšobného servera na 127.0.0.1.

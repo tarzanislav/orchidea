@@ -836,6 +836,8 @@ pub struct Tls<S> {
     /// rozpracované správy výmeny po nadviazaní (NewSessionTicket, KeyUpdate)
     vymena: Vec<u8>,
     koniec: bool,
+    /// H115: spojenie skončilo koncom TCP bez upozornenia close_notify ([`Tls::bez_close_notify`])
+    skratene: bool,
     /// dohodnutá sada – aj verzia ([`Sada::je_tls12`])
     pub sada: Sada,
     /// dohodnutý protokol (ALPN), ak ho server zvolil
@@ -1113,6 +1115,7 @@ pub fn nadviaz<S: Read + Write>(
         precitane: 0,
         vymena: Vec::new(),
         koniec: false,
+        skratene: false,
         sada: sh.sada,
         alpn,
     })
@@ -1128,6 +1131,13 @@ impl<S> Tls<S> {
     /// a server spojenie neukončil (close_notify, koniec TCP). Len také smie čakať v bazéne na ďalšiu požiadavku.
     pub fn bez_zvysku(&self) -> bool {
         !self.koniec && self.precitane >= self.prijate.len() && self.vymena.is_empty()
+    }
+
+    /// H115 (nález H113): server ukončil spojenie koncom TCP **bez** upozornenia close_notify (RFC 8446 6.1,
+    /// RFC 5246 7.2.1) – koniec mohol podvrhnúť ktokoľvek na ceste (útok skrátením). Dáta pred ním sú overené,
+    /// ale nemusia byť celé: odpoveď HTTP „do konca spojenia“ je potom neúplná ([`crate::http::Telo`]).
+    pub fn bez_close_notify(&self) -> bool {
+        self.skratene
     }
 }
 
@@ -1184,7 +1194,9 @@ impl<S: Read + Write> Read for Tls<S> {
                 Ok(z) => z,
                 Err(Chyba::Spojenie(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
                     // spojenie skončilo bez close_notify – pri HTTP s dĺžkou tela to rozhodne vyššia vrstva
+                    // (H115: telo do konca spojenia je neúplné – [`Tls::bez_close_notify`])
                     self.koniec = true;
+                    self.skratene = true;
                     return Ok(0);
                 }
                 Err(e) => return Err(e.into()),
@@ -2123,6 +2135,34 @@ mod testy {
     const V: u8 = ZAZNAM_VYMENA;
     const D: u8 = ZAZNAM_DATA;
     const C: u8 = ZAZNAM_CCS;
+
+    /// H115 (nález H113): koniec prúdu bez close_notify si spojenie zapamätá ([`Tls::bez_close_notify`] – telo
+    /// HTTP do konca spojenia je potom neúplné); po close_notify nie. Ukončené spojenie nejde do bazéna.
+    #[test]
+    fn koniec_bez_close_notify() {
+        for close_notify in [false, true] {
+            let mut server = SkusobnyServer::novy(Scenar::default());
+            let mut x = 0x2545_f491_4f6c_dd1du64;
+            let mut nahoda = |b: &mut [u8]| {
+                for v in b.iter_mut() {
+                    x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    *v = (x >> 56) as u8;
+                }
+            };
+            let mut t = nadviaz(&mut server, "skuska.orchidea", &SkusobnyOverovac, &mut nahoda).unwrap();
+            t.write_all(b"ahoj").unwrap();
+            let mut b = [0u8; 4];
+            t.read_exact(&mut b).unwrap();
+            assert!(!t.bez_close_notify() && t.bez_zvysku());
+            if close_notify {
+                let z = t.prud.zapis.as_mut().unwrap().zasifruj(ZAZNAM_UPOZORNENIE, &[1, 0]);
+                t.prud.ku_klientovi.extend(z);
+            }
+            assert_eq!(t.read(&mut b).unwrap(), 0, "koniec");
+            assert_eq!(t.bez_close_notify(), !close_notify, "close_notify {close_notify}");
+            assert!(!t.bez_zvysku(), "ukončené spojenie do bazéna nejde");
+        }
+    }
 
     #[test]
     fn bez_hrr_x25519() {
