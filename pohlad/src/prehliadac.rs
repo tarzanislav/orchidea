@@ -295,31 +295,26 @@ fn upravene_body(d: &[[u8; 4]], u: &UpravaBodov) -> Vec<[u8; 4]> {
         UpravaBodov::Tabulka(t) => {
             po_bodoch(d, |p| [t[p[0] as usize], t[p[1] as usize], t[p[2] as usize], p[3]])
         }
-        UpravaBodov::Sytost(s) => po_bodoch(d, |p| {
-            let c = upravy::sytost_bodu(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, *s);
-            let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            [b(c[0]), b(c[1]), b(c[2]), p[3]]
-        }),
+        UpravaBodov::Sytost(s) => {
+            let t = upravy::jedna_255();
+            po_bodoch(d, |p| {
+                let c = upravy::sytost_bodu(t[p[0] as usize], t[p[1] as usize], t[p[2] as usize], *s);
+                let b = |v: f32| upravy::zaokruhli_nezaporne(v.clamp(0.0, 1.0) * 255.0) as u8;
+                [b(c[0]), b(c[1]), b(c[2]), p[3]]
+            })
+        }
         UpravaBodov::Matica(m) => {
             let (lin, kod) = upravy::tabulky_nahladu_matice();
             po_bodoch(d, |p| {
                 let c = [lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]];
                 let b = |r: [f32; 3]| {
                     let v = r[0] * c[0] + r[1] * c[1] + r[2] * c[2];
-                    kod[(v.clamp(0.0, 1.0) * 4095.0).round() as usize]
+                    kod[upravy::zaokruhli_nezaporne(v.clamp(0.0, 1.0) * 4095.0) as usize]
                 };
                 [b(m[0]), b(m[1]), b(m[2]), p[3]]
             })
         }
     }
-}
-
-/// `v.round()` pre v ≥ 0 bez volania `roundf` z knižnice (bit po bite rovnaké: v − trunc(v) je presné, polovica
-/// nahor ako `round`).
-#[inline]
-fn zaokruhli_nezaporne(v: f32) -> u32 {
-    let i = v as u32;
-    if v - i as f32 >= 0.5 { i + 1 } else { i }
 }
 
 fn polovica(w: usize, h: usize, d: &[[u8; 4]]) -> (usize, usize, Vec<[u8; 4]>) {
@@ -328,7 +323,7 @@ fn polovica(w: usize, h: usize, d: &[[u8; 4]]) -> (usize, usize, Vec<[u8; 4]>) {
     // krytie a / 255 tabuľkou (to isté delenie raz pre každú hodnotu)
     static KRYTIE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
     let krytie = KRYTIE.get_or_init(|| std::array::from_fn(|a| a as f32 / 255.0));
-    let zakoduj = |l: f32| kod[zaokruhli_nezaporne(l.clamp(0.0, 1.0) * 4095.0) as usize];
+    let zakoduj = |l: f32| kod[upravy::zaokruhli_nezaporne(l.clamp(0.0, 1.0) * 4095.0) as usize];
     let mut v = vec![[0u8; 4]; nw * nh];
     paralel::pre_kusy(&mut v, nw, |y, riadok| {
         for (x, o) in riadok.iter_mut().enumerate() {
@@ -366,7 +361,7 @@ fn polovica(w: usize, h: usize, d: &[[u8; 4]]) -> (usize, usize, Vec<[u8; 4]>) {
                 let l = if s[3] > 0.0 { s[c] / s[3] } else { 0.0 };
                 o[c] = zakoduj(l);
             }
-            o[3] = zaokruhli_nezaporne(a * 255.0) as u8;
+            o[3] = upravy::zaokruhli_nezaporne(a * 255.0) as u8;
         }
     });
     (nw, nh, v)

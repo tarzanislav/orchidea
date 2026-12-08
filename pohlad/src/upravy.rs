@@ -21,7 +21,7 @@ use orchidea_formaty::jpeg::bezstratovo::{self, Transformacia, Vyrez};
 use orchidea_formaty::obraz::{Limity, Obraz, Vzorky};
 use orchidea_formaty::{Format, jpeg};
 use orchidea_jadro::matematika::mocnina;
-use orchidea_jadro::{Chyba, Vysledok};
+use orchidea_jadro::{Chyba, Vysledok, paralel};
 use std::path::{Path, PathBuf};
 
 /// Jedna úprava.
@@ -234,6 +234,31 @@ pub fn tabulka_bodovej(jas: f32, kontrast: f32, gama: f32) -> [u8; 256] {
     t
 }
 
+/// `v.round()` pre v ≥ 0 bez volania `roundf` z knižnice (bit po bite rovnaké: v − trunc(v) je presné, polovica
+/// nahor ako `round`; aj −0 dá 0).
+#[inline]
+pub(crate) fn zaokruhli_nezaporne(v: f32) -> u32 {
+    let i = v as u32;
+    if v - i as f32 >= 0.5 { i + 1 } else { i }
+}
+
+/// i / 255 pre i = 0–255 (tie isté hodnoty f32 ako delenie pri každom bode).
+pub(crate) fn jedna_255() -> &'static [f32; 256] {
+    static T: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    T.get_or_init(|| std::array::from_fn(|i| i as f32 / 255.0))
+}
+
+/// Body obrazu (po `k` vzorkách) po kúskoch na jadrách – bod nezávisí od susedov, výsledok je ten istý ako
+/// v jednom vlákne (chladne: vlákna podľa `paralel`).
+fn po_bodoch<T: Send>(d: &mut [T], k: usize, f: impl Fn(&mut [T]) + Sync) {
+    const BODOV: usize = 1 << 14;
+    paralel::pre_kusy(d, k * BODOV, |_, kus| {
+        for p in kus.chunks_exact_mut(k) {
+            f(p);
+        }
+    });
+}
+
 pub fn bodova(o: &Obraz, jas: f32, kontrast: f32, gama: f32) -> Obraz {
     let f = |v: f32| -> f32 { bodova_hodnota(v, jas, kontrast, gama) };
     let k = o.kanaly();
@@ -242,28 +267,36 @@ pub fn bodova(o: &Obraz, jas: f32, kontrast: f32, gama: f32) -> Obraz {
     match &mut r.vzorky {
         Vzorky::U8(d) => {
             let t = tabulka_bodovej(jas, kontrast, gama);
-            for (i, x) in d.iter_mut().enumerate() {
-                if Some(i % k) != alfa {
-                    *x = t[*x as usize];
+            // bez alfy každá vzorka tabuľkou (kúsky ľubovoľnej dĺžky), s alfou po bodoch
+            let k = if alfa.is_some() { k } else { 1 };
+            po_bodoch(d, k, |p| {
+                for (i, x) in p.iter_mut().enumerate() {
+                    if Some(i) != alfa {
+                        *x = t[*x as usize];
+                    }
                 }
-            }
+            });
         }
         Vzorky::U16(d) => {
             let t: Vec<u16> = (0..65536)
                 .map(|i| (f(i as f32 / 65535.0).clamp(0.0, 1.0) * 65535.0).round() as u16)
                 .collect();
-            for (i, x) in d.iter_mut().enumerate() {
-                if Some(i % k) != alfa {
-                    *x = t[*x as usize];
+            po_bodoch(d, k, |p| {
+                for (i, x) in p.iter_mut().enumerate() {
+                    if Some(i) != alfa {
+                        *x = t[*x as usize];
+                    }
                 }
-            }
+            });
         }
         Vzorky::F32(d) => {
-            for (i, x) in d.iter_mut().enumerate() {
-                if Some(i % k) != alfa {
-                    *x = f(*x);
+            po_bodoch(d, k, |p| {
+                for (i, x) in p.iter_mut().enumerate() {
+                    if Some(i) != alfa {
+                        *x = f(*x);
+                    }
                 }
-            }
+            });
         }
     }
     r
@@ -433,33 +466,33 @@ fn teplota_maticou(r: &mut Obraz, k: usize, m: &M3, krivky: &[orchidea_farba::Pr
     match &mut r.vzorky {
         Vzorky::U8(d) => {
             let kk = krivky.each_ref().map(|p| KrivkaKanala::nova(p, 255));
-            for p in d.chunks_exact_mut(k) {
+            po_bodoch(d, k, |p| {
                 let c = nasob([0, 1, 2].map(|i| kk[i].lin[p[i] as usize]));
                 for i in 0..3 {
                     p[i] = kk[i].kod(c[i]) as u8;
                 }
-            }
+            });
         }
         Vzorky::U16(d) => {
             let kk = krivky.each_ref().map(|p| KrivkaKanala::nova(p, 65535));
-            for p in d.chunks_exact_mut(k) {
+            po_bodoch(d, k, |p| {
                 let c = nasob([0, 1, 2].map(|i| kk[i].lin[p[i] as usize]));
                 for i in 0..3 {
                     p[i] = kk[i].kod(c[i]) as u16;
                 }
-            }
+            });
         }
         Vzorky::F32(d) => {
             // plávajúce hodnoty (HDR, OpenEXR) zvyčajne lineárne – bez orezania; s krivkou dekódovať a zakódovať
             let lin = [0, 1, 2].map(|i| krivky[i] == Prenos::Linearny);
-            for p in d.chunks_exact_mut(k) {
+            po_bodoch(d, k, |p| {
                 let c = nasob([0, 1, 2].map(|i| {
                     if lin[i] { p[i] as f64 } else { krivky[i].do_linearneho(p[i].max(0.0) as f64) }
                 }));
                 for i in 0..3 {
                     p[i] = if lin[i] { c[i] as f32 } else { krivky[i].z_linearneho(c[i].max(0.0)) as f32 };
                 }
-            }
+            });
         }
     }
 }
@@ -474,7 +507,12 @@ struct KrivkaKanala<'a> {
     lin: Vec<f64>,
     prahy: Vec<f64>,
     rastie: bool,
+    /// pre priečinok b = ⌊c · PRIECINKY⌋ počet prahov ≤ b / PRIECINKY (začiatok hľadania v [`Self::kod`])
+    zaciatky: Vec<u16>,
 }
+
+/// Priečinky lineárneho svetla pre rýchle hľadanie prahu (mocnina dvoch – c · N je v f64 presné).
+const PRIECINKY: usize = 4096;
 
 impl<'a> KrivkaKanala<'a> {
     fn nova(krivka: &'a orchidea_farba::Prenos, max: u32) -> Self {
@@ -486,12 +524,30 @@ impl<'a> KrivkaKanala<'a> {
             Vec::new()
         };
         let rastie = !prahy.is_empty() && prahy.windows(2).all(|w| w[0] <= w[1]);
-        KrivkaKanala { krivka, max: m, lin, prahy, rastie }
+        let zaciatky = if rastie {
+            (0..=PRIECINKY)
+                .map(|b| prahy.partition_point(|&t| t <= b as f64 / PRIECINKY as f64) as u16)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        KrivkaKanala { krivka, max: m, lin, prahy, rastie, zaciatky }
     }
 
+    /// Počet prahov ≤ c (rastúca krivka) – to isté ako `partition_point`, len hľadanie začne v priečinku c: všetky
+    /// prahy pred začiatkom sú ≤ b / N ≤ c, ďalej sa ide po jednom (v priečinku je ich len niekoľko).
     fn kod(&self, c: f64) -> u32 {
         if self.rastie {
-            self.prahy.partition_point(|&t| t <= c) as u32
+            // záporné a NaN binárnym hľadaním (NaN: žiadny prah ≤ NaN)
+            if c < 0.0 || c.is_nan() {
+                return self.prahy.partition_point(|&t| t <= c) as u32;
+            }
+            let b = ((c * PRIECINKY as f64) as usize).min(PRIECINKY);
+            let mut i = self.zaciatky[b] as usize;
+            while i < self.prahy.len() && self.prahy[i] <= c {
+                i += 1;
+            }
+            i as u32
         } else {
             (self.krivka.z_linearneho(c.clamp(0.0, 1.0)) * self.max).round() as u32
         }
@@ -547,29 +603,28 @@ pub fn sytost(o: &Obraz, s: f32) -> Obraz {
     }
     match &mut r.vzorky {
         Vzorky::U8(d) => {
-            for p in d.chunks_exact_mut(k) {
-                let c = sytost_bodu(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, s);
+            let t = jedna_255();
+            po_bodoch(d, k, |p| {
+                let c = sytost_bodu(t[p[0] as usize], t[p[1] as usize], t[p[2] as usize], s);
                 for i in 0..3 {
-                    p[i] = (c[i].clamp(0.0, 1.0) * 255.0).round() as u8;
+                    p[i] = zaokruhli_nezaporne(c[i].clamp(0.0, 1.0) * 255.0) as u8;
                 }
-            }
+            })
         }
-        Vzorky::U16(d) => {
-            for p in d.chunks_exact_mut(k) {
-                let c = sytost_bodu(p[0] as f32 / 65535.0, p[1] as f32 / 65535.0, p[2] as f32 / 65535.0, s);
-                for i in 0..3 {
-                    p[i] = (c[i].clamp(0.0, 1.0) * 65535.0).round() as u16;
-                }
+        Vzorky::U16(d) => po_bodoch(d, k, |p| {
+            let c = sytost_bodu(p[0] as f32 / 65535.0, p[1] as f32 / 65535.0, p[2] as f32 / 65535.0, s);
+            for i in 0..3 {
+                p[i] = zaokruhli_nezaporne(c[i].clamp(0.0, 1.0) * 65535.0) as u16;
             }
-        }
+        }),
         Vzorky::F32(d) => {
             // plávajúce hodnoty (HDR) bez orezania na 0–1: len násobok rozdielu od lumy
-            for p in d.chunks_exact_mut(k) {
+            po_bodoch(d, k, |p| {
                 let y = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
                 for x in p.iter_mut().take(3) {
                     *x = y + s * (*x - y);
                 }
-            }
+            });
         }
     }
     r
@@ -594,8 +649,10 @@ pub fn aplikuj(o: &Obraz, u: &Uprava) -> Vysledok<Obraz> {
 
 /// Použije všetky úpravy po rade.
 pub fn aplikuj_vsetky(o: &Obraz, kroky: &[Uprava]) -> Vysledok<Obraz> {
-    let mut x = o.clone();
-    for u in kroky {
+    // prvý krok priamo z pôvodného obrazu (bez kópie navyše – pri 12 Mpx 36 MB)
+    let Some((prvy, dalsie)) = kroky.split_first() else { return Ok(o.clone()) };
+    let mut x = aplikuj(o, prvy)?;
+    for u in dalsie {
         x = aplikuj(&x, u)?;
     }
     Ok(x)
@@ -683,6 +740,43 @@ pub fn uloz(zdroj: &Path, kroky: &[Uprava], limity: &Limity, kvalita_jpeg: u8) -
 mod skusky {
     use super::*;
     use orchidea_formaty::obraz::Model;
+
+    /// Hľadanie prahu po priečinkoch dáva to isté ako `partition_point` – na prahoch, na hraniciach priečinkov,
+    /// tesne vedľa nich, mimo 0–1 aj NaN, pre krivky s rôznym tvarom pri nule.
+    #[test]
+    fn kod_krivky_ako_binarne_hladanie() {
+        use orchidea_farba::Prenos;
+        for krivka in [
+            Prenos::Srgb,
+            Prenos::Bt709,
+            Prenos::Gama(2.2),
+            Prenos::Gama(2.6),
+            Prenos::Linearny,
+            Prenos::ProPhoto,
+        ] {
+            let kk = KrivkaKanala::nova(&krivka, 255);
+            assert!(kk.rastie, "{krivka:?}");
+            let mut hodnoty: Vec<f64> =
+                vec![-1.0, -0.0, 0.0, 1.0, 1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+            for &t in &kk.prahy {
+                hodnoty.extend([t, t.next_down(), t.next_up()]);
+            }
+            for b in 0..=PRIECINKY {
+                let v = b as f64 / PRIECINKY as f64;
+                hodnoty.extend([v, v.next_down(), v.next_up()]);
+            }
+            let mut x: u64 = 99;
+            for _ in 0..100_000 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                hodnoty.push((x >> 11) as f64 / (1u64 << 53) as f64 * 1.2 - 0.1);
+            }
+            for c in hodnoty {
+                assert_eq!(kk.kod(c), kk.prahy.partition_point(|&t| t <= c) as u32, "{krivka:?}: {c}");
+            }
+        }
+    }
 
     #[test]
     fn historia_spat_znova() {

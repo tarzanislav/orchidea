@@ -48,7 +48,7 @@ pub enum UpravaBodov {
 impl UpravaBodov {
     /// Režim pre kernel a obsah tabuliek `tab_u` (u32) a `tab_f` (f32).
     fn data(&self) -> (u32, Vec<u32>, Vec<f32>) {
-        let jedna_255 = || (0..256).map(|i| i as f32 / 255.0).collect::<Vec<f32>>();
+        let jedna_255 = || crate::upravy::jedna_255().to_vec();
         match self {
             UpravaBodov::Ziadna => (0, vec![0], vec![0.0]),
             UpravaBodov::Tabulka(t) => (1, t.iter().map(|&v| v as u32).collect(), vec![0.0]),
