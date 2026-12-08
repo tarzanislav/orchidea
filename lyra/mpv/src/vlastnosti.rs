@@ -76,7 +76,8 @@ pub static TABULKA: &[Popis] = &[
     v("vo", Typ::Text),
     v("ao", Typ::Text),
     v("audio-device", Typ::Text),
-    v("lyra-dekoder", Typ::Volba(&["auto", "v4l2", "skuska", "prazdny"])),
+    // H98: `sw` – vlastný softvérový dekodér HEVC a H.264 (vlákno B), `auto` ho použije, keď V4L2 kodek nevie
+    v("lyra-dekoder", Typ::Volba(&["auto", "v4l2", "sw", "skuska", "prazdny"])),
     // AAC dočasne cez FFmpeg z obrazu (vlastník 2. 12.): auto = ak je libavcodec, no = nikdy
     v("lyra-aac", Typ::Volba(&["auto", "no"])),
     // --- voľby bez účinku v LÝRE (uložia sa; media_kit ich nastavuje, §3.2)

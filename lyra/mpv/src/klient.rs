@@ -207,6 +207,8 @@ pub(crate) struct Stav {
     pub(crate) dalsi_kluc_titulkov: u64,
     /// Naposledy poslaný výber titulkov (generácia, hlavné, druhé) – posiela sa len zmena.
     titulky_poslane: Option<KlucVyberuTitulkov>,
+    /// H98: `hwdec` nastavila aplikácia (predvolené `no` ako mpv – softvér sa vyberie len na jej žiadosť).
+    hwdec_aplikacie: bool,
 }
 
 /// Generácia súboru a kľúče hlavného a druhého výberu titulkov.
@@ -237,7 +239,7 @@ const NAJVIAC_ZAZNAMOV: usize = 1000;
 const NAJDLHSI_HAK: Duration = Duration::from_secs(15);
 
 /// Záznam na štandardný chybový výstup (`LYRA_MPV_ZAZNAM=1` – všetko, inak len chyby a varovania).
-fn na_vystup(uroven: Uroven, prefix: &str, text: &str) {
+pub(crate) fn na_vystup(uroven: Uroven, prefix: &str, text: &str) {
     let vsetko = std::env::var_os("LYRA_MPV_ZAZNAM").is_some();
     if vsetko || uroven <= Uroven::Varovanie {
         eprintln!("[lyra-mpv] {} {prefix}: {}", uroven.meno(), text.trim_end());
@@ -252,7 +254,7 @@ impl Klient {
         }
         // skúšky a CI: výber dekodéra premennou prostredia (inak voľba `lyra-dekoder`)
         if let Ok(d) = std::env::var("LYRA_MPV_DEKODER")
-            && ["auto", "v4l2", "skuska", "prazdny"].contains(&d.as_str())
+            && ["auto", "v4l2", "sw", "skuska", "prazdny"].contains(&d.as_str())
         {
             hodnoty.insert("lyra-dekoder".into(), Hodnota::Text(d));
         }
@@ -282,6 +284,7 @@ impl Klient {
                 externe: Vec::new(),
                 dalsi_kluc_titulkov: 1,
                 titulky_poslane: None,
+                hwdec_aplikacie: false,
             }),
             cv: Condvar::new(),
             budenie: Mutex::new((None, false)),
@@ -513,6 +516,15 @@ impl Klient {
         zamkni(&self.stav).hodnoty.get(meno).cloned().unwrap_or(Hodnota::Nic)
     }
 
+    /// H98: `hwdec`, ak ju nastavila aplikácia (predvolená `no` sa neráta – výber dekodéra ostáva `auto`).
+    pub(crate) fn hwdec_aplikacie(&self) -> Option<String> {
+        let s = zamkni(&self.stav);
+        if !s.hwdec_aplikacie {
+            return None;
+        }
+        s.hodnoty.get("hwdec").and_then(Hodnota::ako_text).map(String::from)
+    }
+
     /// `mpv_get_property` – surová hodnota (uzol). `video-out-params` sa číta bez zámku stavu (atomicky).
     pub fn citaj(&self, meno: &str) -> Result<Hodnota, Chyba> {
         let meno = meno.strip_prefix("options/").unwrap_or(meno);
@@ -581,6 +593,10 @@ impl Klient {
             (Druh::Volba, "sub-visibility" | "sub-scale" | "sub-pos") => {
                 uloz(s, meno, h);
                 self.volby_titulkov(s);
+            }
+            (Druh::Volba, "hwdec") => {
+                uloz(s, meno, h);
+                s.hwdec_aplikacie = true;
             }
             (Druh::Volba, "sub-delay") => {
                 if uloz(s, meno, h) {
@@ -653,6 +669,9 @@ impl Klient {
             (Some(p), _) if p.druh == Druh::Citanie => Err(Chyba::VlastnostNedostupna),
             (Some(_), Some(h)) => {
                 uloz(&mut s, meno, h);
+                if meno == "hwdec" {
+                    s.hwdec_aplikacie = false;
+                }
                 Ok(())
             }
             (Some(_), None) => Err(Chyba::Nepodporovane),

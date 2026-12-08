@@ -5,7 +5,9 @@
 //!   snímky NV12 z CAPTURE ako dmabuf; procesor ich číta len pri nahratí do textúry (KRESLENIE, cesta 1 – kópiou).
 //! - [`SyntetickyDekoder`] – skúšobný zdroj pre CI bez hardvéru: snímka za každý paket v poradí zobrazenia
 //!   (oneskorenie 2 snímky ako dekodér s B-snímkami), obsah = 8 farebných pruhov so známym Y'CbCr.
-//! - [`PrazdnyDekoder`] – len čas (bez obrazu): `vid=no` alebo keď hardvérový dekodér pre kodek nie je.
+//! - `SoftverovyDekoder` (Linux 64-bit, [`crate::softver`], H98) – vlastné softvérové dekodéry HEVC a H.264
+//!   (vlákno B) vo vlastnom vlákne: snímky NV12 v pamäti procesu zo zásoby (pamäť sa vráti, keď snímku nikto nedrží).
+//! - [`PrazdnyDekoder`] – len čas (bez obrazu): `vid=no` alebo keď dekodér pre kodek nie je.
 //!
 //! Schránka drží poslednú zobrazenú snímku; rozmery pre `video-out-params` sú v atomických premenných –
 //! rastrovacie vlákno aplikácie ich číta pri každej snímke bez zámku jadra (inventár §7 bod 10).
@@ -41,6 +43,11 @@ enum Navrat {
     Pocitadlo(Arc<AtomicUsize>),
     #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
     Kanal(std::sync::mpsc::Sender<(u64, u32)>, u64, u32),
+    /// Návrat vykoná `Drop` objektu (softvérový dekodér H98 – pamäť späť do zásoby vlákna dekodéra). Snímka zahodí
+    /// najprv obsah, až potom návrat (poradie polí [`Snimka`]) – objekt tak drží posledný odkaz na pamäť. Pole sa
+    /// nečíta – účinok má len jeho zánik.
+    #[allow(dead_code)]
+    Objekt(Box<dyn std::fmt::Debug + Send + Sync>),
 }
 
 impl Drop for Navrat {
@@ -52,11 +59,13 @@ impl Drop for Navrat {
             Navrat::Kanal(k, generacia, index) => {
                 let _ = k.send((*generacia, *index));
             }
+            Navrat::Objekt(_) => {}
         }
     }
 }
 
 /// Dekódovaná snímka (zdieľaná medzi prehrávačom a vykresľovaním – buffer sa vráti, keď ju nedrží nikto).
+/// Poradie polí je dôležité: obsah zaniká pred návratom (`Navrat::Objekt` dostane posledný odkaz na pamäť).
 #[derive(Debug)]
 pub struct Snimka {
     pub sirka: u32,
@@ -79,6 +88,21 @@ impl Snimka {
             obsah: Obsah::Pamat { data, posun_farby, krok },
             _navrat: None,
         })
+    }
+
+    /// Ako [`Snimka::v_pamati`] s návratom: keď snímku nikto nedrží, zanikne najprv obsah a potom `navrat` (jeho
+    /// `Drop` vráti pamäť – softvérový dekodér H98).
+    #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+    pub(crate) fn v_pamati_s_navratom(
+        sirka: u32,
+        vyska: u32,
+        norma: Norma,
+        data: Arc<[u8]>,
+        navrat: Box<dyn std::fmt::Debug + Send + Sync>,
+    ) -> Option<Snimka> {
+        let mut s = Snimka::v_pamati(sirka, vyska, norma, data)?;
+        s._navrat = Some(Navrat::Objekt(navrat));
+        Some(s)
     }
 
     /// Prístup k rovinám (pri dmabuf so synchronizáciou vyrovnávacej pamäte procesora – DMA_BUF_IOCTL_SYNC).
@@ -357,6 +381,9 @@ pub trait DekoderVidea: std::fmt::Debug {
     fn vyprazdni(&mut self);
     /// Má dekodér obraz (nie len čas)?
     fn ma_obraz(&self) -> bool;
+    /// Prehrávač oznamuje počet snímok vynechaných od otvorenia (po každom obnovení) – softvérový dekodér podľa neho
+    /// zistí, že nestíha, a uberie prácu (H98). Hardvérový ho nepotrebuje.
+    fn vynechane(&mut self, _spolu: u64) {}
 }
 
 /// Kr a Kb podľa ITU-R BT.601 a BT.709.

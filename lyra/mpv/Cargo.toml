@@ -29,5 +29,12 @@ lyra-prud.workspace = true
 sklenik-kreslenie.workspace = true
 sklenik-v4l2.workspace = true
 
+# H98 (A, 8. 12. 2026): vlastné softvérové dekodéry HEVC a H.264 (vlákno B) pre dosky bez hardvérového kodeku
+# (03/04 RPi 3 B+ HEVC, 06 RPi 5 H.264) a rozbor jednotiek NAL – `softver.rs`; ako KLÍČ (H50, H61) len 64-bitový Linux
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
+orchidea-hevc.workspace = true
+orchidea-hevc-dekoder.workspace = true
+orchidea-h264-dekoder.workspace = true
+
 [lints]
 workspace = true

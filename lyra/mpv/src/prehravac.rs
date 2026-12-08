@@ -471,6 +471,26 @@ fn odhadni_fps(casy: &mut Vec<i64>, p: &PaketVidea) -> Option<f64> {
     (d < 1_000_000_000).then(|| z_trvania(d)).flatten()
 }
 
+/// Hardvérový dekodér V4L2 pre tok (Linux 64-bit).
+fn hardver(tok: TokVidea, rozmer: (u32, u32)) -> Result<Box<dyn DekoderVidea>, String> {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    return crate::video::V4l2Dekoder::otvor(tok, rozmer.0, rozmer.1)
+        .map(|d| Box::new(d) as Box<dyn DekoderVidea>);
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    {
+        let _ = rozmer;
+        Err(format!("hardvérový dekodér {tok:?} (V4L2) je len na Linuxe 64-bit"))
+    }
+}
+
+/// H98: vlastný softvérový dekodér HEVC alebo H.264 (vlákno B) vo vlastnom vlákne (Linux 64-bit ako KLÍČ).
+fn softver(tok: TokVidea) -> Result<Box<dyn DekoderVidea>, String> {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    return crate::softver::SoftverovyDekoder::otvor(tok).map(|d| Box::new(d) as Box<dyn DekoderVidea>);
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    Err(format!("softvérový dekodér {tok:?} je len na Linuxe 64-bit"))
+}
+
 struct Prehravac {
     k: Arc<Klient>,
     subor: Option<Subor>,
@@ -665,29 +685,50 @@ impl Prehravac {
         }
     }
 
-    /// Dekodér pre video podľa `vid` a `lyra-dekoder` (auto: V4L2, ak je, inak len čas).
+    /// Dekodér pre video podľa `vid`, `lyra-dekoder` a `hwdec` aplikácie:
+    /// - `auto` (predvolené): V4L2, ak krabička kodek vie; inak softvérový dekodér (HEVC, H.264 – H98); inak len
+    ///   čas. Aplikácia s `hwdec=no` (v mpv softvérové dekódovanie) dostane softvér hneď, ak kodek vie.
+    /// - `v4l2` len hardvér, `sw` len softvér (inak len čas), `skuska` pruhy, `prazdny` len čas.
     fn dekoder(&self, tok: TokVidea, rozmer: (u32, u32)) -> Box<dyn DekoderVidea> {
         let vid = self.k.hodnota("vid");
         let volba = self.k.hodnota("lyra-dekoder");
         if vid.ako_text() == Some("no") {
             return Box::new(PrazdnyDekoder::novy(None));
         }
+        let bez_obrazu = |e: &str| -> Box<dyn DekoderVidea> {
+            self.k.zaznam(Uroven::Chyba, "vd", &format!("{e} – video bez obrazu"));
+            Box::new(PrazdnyDekoder::novy(None))
+        };
         match volba.ako_text().unwrap_or("auto") {
             "skuska" => Box::new(SyntetickyDekoder::novy(Some(rozmer))),
             "prazdny" => Box::new(PrazdnyDekoder::novy(None)),
+            "v4l2" => hardver(tok, rozmer).unwrap_or_else(|e| bez_obrazu(&e)),
+            "sw" => softver(tok).unwrap_or_else(|e| bez_obrazu(&e)),
             _ => {
-                #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-                match crate::video::V4l2Dekoder::otvor(tok, rozmer.0, rozmer.1) {
-                    Ok(d) => return Box::new(d),
-                    Err(e) => self.k.zaznam(Uroven::Chyba, "vd", &format!("{e} – video bez obrazu")),
+                let hwdec_no = self.k.hwdec_aplikacie().as_deref() == Some("no");
+                if hwdec_no && let Ok(d) = softver(tok) {
+                    self.k.zaznam(
+                        Uroven::Info,
+                        "vd",
+                        &format!("hwdec=no – softvérový dekodér {}", d.popis()),
+                    );
+                    return d;
                 }
-                #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-                self.k.zaznam(
-                    Uroven::Chyba,
-                    "vd",
-                    &format!("hardvérový dekodér {tok:?} (V4L2) je len na Linuxe 64-bit – video bez obrazu"),
-                );
-                Box::new(PrazdnyDekoder::novy(None))
+                let e = match hardver(tok, rozmer) {
+                    Ok(d) => return d,
+                    Err(e) => e,
+                };
+                match softver(tok) {
+                    Ok(d) => {
+                        self.k.zaznam_vzdy(
+                            Uroven::Info,
+                            "vd",
+                            &format!("{e} – softvérový dekodér {}", d.popis()),
+                        );
+                        d
+                    }
+                    Err(e2) => bez_obrazu(&format!("{e}; {e2}")),
+                }
             }
         }
     }
@@ -1288,6 +1329,8 @@ impl Prehravac {
                 s.casy.remove(id);
                 s.vynechanych += 1;
             }
+            // H98: softvérový dekodér podľa vynechaných zistí, že nestíha (uberie prácu – chladný systém)
+            dek.vynechane(s.vynechanych.max(0) as u64);
             if let Some(n) = v.nahradena {
                 s.drzane.remove(&n);
             }
