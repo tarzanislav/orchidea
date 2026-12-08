@@ -100,8 +100,8 @@ impl StanicaPrudu {
         // H75: obnova po výpadku do záznamu (z vlákna siete – riadok je celý, println! zamyká výstup)
         let hlasenie: HlasenieObnovy = Arc::new(|o: &Obnova| println!("{}", o.riadok()));
         let zivy = VolbyZiveho { hlasenie_obnovy: Some(hlasenie.clone()), ..VolbyZiveho::default() };
-        // H80: voľba zvuku – zapamätaný jazyk stanice z úlohy, inak cs → sk → en
-        let volba = VolbaZvuku::nova(self.uloha.jazyk_zvuku.as_deref());
+        // H80: voľba zvuku – zapamätaný jazyk stanice z úlohy, inak (H83) poradie jazykov z nastavení Domova
+        let volba = VolbaZvuku::s_poradim(self.uloha.jazyk_zvuku.as_deref(), &self.uloha.poradie_jazykov);
         let volby_hls = VolbyHls {
             hlasenie_obnovy: Some(hlasenie),
             hlasenie: Some(Arc::new(|r: &str| println!("{r}"))),

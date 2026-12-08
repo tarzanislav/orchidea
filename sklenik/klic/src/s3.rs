@@ -615,11 +615,39 @@ pub fn adresa_servera(m: &impl MiestoS3) -> io::Result<Option<String>> {
     Ok(citaj_slot(o.priecinok(), SERVER)?.and_then(|b| String::from_utf8(b).ok()))
 }
 
-/// Uloží adresu servera (po [`over_adresu`]).
+/// Uloží adresu servera (po [`over_adresu`]). H83: aj ohlási zmenu bežiacemu vláknu S3 ([`generacia_adresy`]).
 pub fn uloz_adresu_servera(m: &impl MiestoS3, adresa: &str) -> io::Result<()> {
     let a = over_adresu(adresa).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let o = m.otvor()?;
-    zapis_slot(o.priecinok(), SERVER, a.as_bytes()).map(|_| ())
+    zapis_slot(o.priecinok(), SERVER, a.as_bytes())?;
+    oznam_zmenu_adresy(o.priecinok());
+    Ok(())
+}
+
+/// **H83:** generácie adresy servera podľa priečinka S3 (karta: stály bod pripojenia, skúšky: vlastný priečinok).
+/// Uloženie adresy (TV, telefón alebo PC – H79, súbor na karte, skúška spojenia) alebo zabudnutie ju zvýši; vlákno S3
+/// tak vie, že jeho klient a pamäť domova môžu patriť inému serveru – bez čítania karty pri každom príkaze.
+static ZMENY_ADRESY: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn oznam_zmenu_adresy(priecinok: &Path) {
+    let mut z = ZMENY_ADRESY.lock().unwrap_or_else(|e| e.into_inner());
+    match z.iter_mut().find(|(p, _)| p == priecinok) {
+        Some((_, g)) => *g += 1,
+        None => z.push((priecinok.to_path_buf(), 1)),
+    }
+}
+
+/// **H83:** generácia adresy servera v priečinku S3 (0 = v tomto behu procesu sa nemenila).
+pub fn generacia_adresy(priecinok: &Path) -> u64 {
+    let z = ZMENY_ADRESY.lock().unwrap_or_else(|e| e.into_inner());
+    z.iter().find(|(p, _)| p == priecinok).map_or(0, |(_, g)| *g)
+}
+
+/// H83: uložená adresa servera a priečinok S3 (jedno otvorenie karty).
+fn adresa_a_priecinok(m: &impl MiestoS3) -> io::Result<(Option<String>, PathBuf)> {
+    let o = m.otvor()?;
+    let a = citaj_slot(o.priecinok(), SERVER)?.and_then(|b| String::from_utf8(b).ok());
+    Ok((a, o.priecinok().to_path_buf()))
 }
 
 /// Zabudne adresu servera aj tokeny (vlastník zmenil server alebo chce krabičku odpojiť od S3).
@@ -631,6 +659,7 @@ pub fn zabudni(m: &impl MiestoS3) -> io::Result<()> {
         zmaz_slot(o.priecinok(), PROFIL)?;
         zmaz_slot(o.priecinok(), NEOVERENA)?;
         zmaz_slot(o.priecinok(), SERVER)?;
+        oznam_zmenu_adresy(o.priecinok());
     }
     // H71: aj posledný domov servera (iný server alebo používateľ) – až po odpojení `S3/` (jeden bod pripojenia)
     zmaz_domov(m)
@@ -1408,6 +1437,40 @@ const ZNACKA_DOMOVA: &str = "s3-domov-1";
 /// H71: profil schopností overený (odoslaný alebo nezmenený) platí v pamäti vlákna deň – dovtedy pri otvorení S3
 /// bez V4L2, karty a riadku profilu.
 const PLATNOST_PROFILU: Duration = Duration::from_secs(24 * 3600);
+/// **H83:** odtlačok výstupu HDMI (CRC-32 z EDID a režimu obrazu) a generácia – zvýši sa pri každej zmene
+/// (iný televízor, iný režim). Overený profil schopností S3 platí len pre generáciu, pri ktorej sa overil.
+static HDMI: std::sync::Mutex<(Option<u32>, u64)> = std::sync::Mutex::new((None, 0));
+
+/// **H83:** Domov ohlási výstup HDMI (otvorenie obrazovky – štart, návrat z prehrávača – a nový režim z Nastavení).
+/// Iný EDID alebo režim ako naposledy = nová generácia ([`generacia_hdmi`]); vráti `true` pri zmene. Prvé
+/// ohlásenie v behu procesu je tiež zmena (profil overený pred ním nevedel, aký televízor je pripojený).
+pub fn oznam_hdmi(edid: &[u8], rezim: &str) -> bool {
+    let mut b = edid.to_vec();
+    b.push(b'\n');
+    b.extend_from_slice(rezim.as_bytes());
+    let o = crc32(&b);
+    let mut h = HDMI.lock().unwrap_or_else(|e| e.into_inner());
+    if h.0 == Some(o) {
+        return false;
+    }
+    *h = (Some(o), h.1 + 1);
+    true
+}
+
+/// **H83:** generácia výstupu HDMI ([`oznam_hdmi`]).
+pub fn generacia_hdmi() -> u64 {
+    HDMI.lock().unwrap_or_else(|e| e.into_inner()).1
+}
+
+/// **H71 + H83:** platí overený profil (kedy, zariadenie, generácia HDMI)? Deň ([`PLATNOST_PROFILU`]), to isté
+/// zariadenie a ten istý výstup HDMI (iný EDID alebo režim = profil znova – [`oznam_hdmi`]).
+fn profil_plati(overeny: &Option<(Instant, String, u64)>, zariadenie: Option<&str>, hdmi: u64) -> bool {
+    match (overeny, zariadenie) {
+        (Some((kedy, z, g)), Some(teraz)) => kedy.elapsed() < PLATNOST_PROFILU && z == teraz && *g == hdmi,
+        _ => false,
+    }
+}
+
 /// H71: predohrev sa zo servera pýta najviac raz za tento čas (inak len karta → RAM).
 pub const PREDOHREV_PO: Duration = Duration::from_secs(5 * 60);
 /// H71: predohrev zo servera len pod cieľom strážcu o toľko °C (ako predčítanie plagátov – H58).
@@ -1747,6 +1810,9 @@ pub enum PrikazS3 {
     /// odhlásiť a zabudnúť server, tokeny aj merania
     #[cfg_attr(not(test), allow(dead_code))] // nastavenia S3 (C, S3-3) ešte nie sú
     Zabudni,
+    /// **H83:** nastavenia sa zmenili mimo vlákna (telefón alebo PC – H79, Nastavenia TV): iná adresa servera =
+    /// klient, pamäť domova (RAM aj `ORCHIDEA/PAMAT/S3/`), obrázky a index knižnice preč, potom `SpravaS3::Stav`
+    ZmenaNastaveni,
 }
 
 /// R441: kandidáti na kľúč jazyka v `GET /me/track-preferences` – tvar rozhranie neurčuje ([H] A e073c4b);
@@ -1931,6 +1997,61 @@ fn vybrane_titulky<'a>(plan: &'a lyra_s3::Plan, volba: Option<&'a str>, zvolene:
         .find(|t| t.vybrane)
         .or_else(|| plan.titulky.iter().find(|t| t.vynutene))
         .map(|t| t.id.as_str())
+}
+
+/// **H83:** zvuk a titulky filmu podľa poradia jazykov Domova (H79 – telefón alebo PC; predvolené cs → sk → en →
+/// pôvodný), keď ich vlastník v detaile nezvolil. Vráti zmenu oproti plánu servera: (zvukový prúd, id titulkov).
+/// - **Zvuk:** prvý jazyk poradia, ktorý plán ponúka (hrateľný, nie komentár); `povodny` = zvuk servera (pôvodný).
+///   Zvuk servera v tom istom jazyku ostáva (iné kanály – server vie lepšie).
+/// - **Titulky:** len keď výsledný zvuk nie je v jazyku poradia (vlastník ho „nechce“, napr. pôvodný japonský):
+///   prvé titulky v jazyku poradia titulkov (nie vynútené, radšej bez SDH); server už vybral iné než vynútené =
+///   jeho voľba ostáva.
+fn stopy_podla_poradia(
+    plan: &lyra_s3::Plan,
+    p: &crate::nastavenia_krabicky::PoradieJazykov,
+) -> (Option<u32>, Option<String>) {
+    use crate::nastavenia_krabicky::POVODNY;
+    use lyra_prud::volba_zvuku::zakladny_jazyk;
+    let jazyk = |j: &Option<String>| j.as_deref().map(zakladny_jazyk).filter(|j| !j.is_empty());
+    let zvuk_servera = plan.zvuk.as_ref().and_then(|z| z.zdrojovy_prud);
+    let jazyk_servera = plan.zvuk.as_ref().and_then(|z| jazyk(&z.jazyk));
+    let mut zvuk = None;
+    let mut jazyk_zvuku = jazyk_servera.clone();
+    for j in p.zvuk.iter().map(|j| if j == POVODNY { j.clone() } else { zakladny_jazyk(j) }) {
+        if j == POVODNY || jazyk_servera.as_deref() == Some(j.as_str()) {
+            break;
+        }
+        let m = plan.moznosti_zvuku.iter().find(|m| {
+            !m.komentar
+                && m.hratelnost != lyra_s3::Hratelnost::Nie
+                && m.prud.is_some()
+                && jazyk(&m.jazyk) == Some(j.clone())
+        });
+        if let Some(m) = m {
+            zvuk = m.prud.filter(|&x| Some(x) != zvuk_servera);
+            jazyk_zvuku = Some(j);
+            break;
+        }
+    }
+    let chceny =
+        jazyk_zvuku.as_ref().is_some_and(|j| p.zvuk.iter().any(|x| x != POVODNY && zakladny_jazyk(x) == *j));
+    let server_vybral = plan.titulky.iter().any(|t| t.vybrane && !t.vynutene);
+    let mut titulky = None;
+    if !chceny && !server_vybral {
+        'jazyky: for j in p.titulky.iter().filter(|j| *j != POVODNY).map(|j| zakladny_jazyk(j)) {
+            for sdh in [false, true] {
+                if let Some(t) = plan
+                    .titulky
+                    .iter()
+                    .find(|t| !t.vynutene && t.sdh == sdh && jazyk(&t.jazyk) == Some(j.clone()))
+                {
+                    titulky = Some(t.id.clone());
+                    break 'jazyky;
+                }
+            }
+        }
+    }
+    (zvuk, titulky)
 }
 
 /// R448: treba pre zmenu stôp nový plán? Áno pri inom zvuku; pri titulkách len pri HLS a vloženej stope (starej
@@ -2713,6 +2834,11 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             profil_overeny: None,
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
+            hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
+            poradie: if cfg!(test) { || None } else { || Some(crate::nastavenia_krabicky::poradie_jazykov_domova()) },
+            adresa_klienta: None,
+            priecinok_s3: None,
+            generacia_adresy: 0,
             predohrev_naprazdno: None,
         };
         let mut odlozeny: Option<PrikazS3> = None;
@@ -2812,8 +2938,19 @@ struct VlaknoS3<M> {
     domov_na_karte: Option<u64>,
     /// H71: posledná obnova domova zo servera (predohrev nie častejšie ako [`PREDOHREV_PO`])
     obnova_domova: Option<Instant>,
-    /// H71: profil schopností overený – kedy a pre ktoré zariadenie (deň bez V4L2 a karty – [`PLATNOST_PROFILU`])
-    profil_overeny: Option<(Instant, String)>,
+    /// H71: profil schopností overený – kedy a pre ktoré zariadenie (deň bez V4L2 a karty – [`PLATNOST_PROFILU`]);
+    /// H83: aj pre ktorú generáciu výstupu HDMI ([`generacia_hdmi`])
+    profil_overeny: Option<(Instant, String, u64)>,
+    /// H83: generácia výstupu HDMI (v prevádzke [`generacia_hdmi`], v skúškach stála – iné skúšky ju nemenia)
+    hdmi: fn() -> u64,
+    /// H83: poradie jazykov Domova pre zvuk a titulky filmu (v prevádzke [`crate::nastavenia_krabicky::poradie_jazykov_domova`],
+    /// v skúškach `None` – plán servera ako doteraz)
+    poradie: fn() -> Option<crate::nastavenia_krabicky::PoradieJazykov>,
+    /// H83: adresa, pre ktorú je klient (a domov v pamäti), priečinok S3 a generácia adresy pri jeho vzniku
+    /// ([`generacia_adresy`]) – zmena mimo vlákna = klient a pamäť nanovo
+    adresa_klienta: Option<String>,
+    priecinok_s3: Option<PathBuf>,
+    generacia_adresy: u64,
     /// H71: krabička je teplá (predohrev nejde na server)
     teplo: fn() -> bool,
     /// H71: posledný predohrev bez domova v pamäti a bez klienta (S3 nenastavené) – karta sa potom skúša najviac
@@ -3110,14 +3247,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// Klient z adresy na karte (raz; po zmene adresy, zabudnutí alebo po hodine pri `https://` znova).
     fn klient(&mut self) -> Option<&mut lyra_s3::Klient> {
+        // H83: adresa uložená mimo vlákna (telefón alebo PC, súbor) – bez karty, len generácia v pamäti procesu
+        if self.priecinok_s3.as_deref().is_some_and(|p| generacia_adresy(p) != self.generacia_adresy) {
+            self.zmena_nastaveni(false);
+        }
         if self.overenie_od.is_some_and(|t| t.elapsed() >= OVERENIE_PLATI) {
             self.klient = None;
             self.overenie_od = None;
         }
         if self.klient.is_none() {
-            let adresa = match adresa_servera(&self.m) {
-                Ok(Some(a)) => a,
-                Ok(None) => return None,
+            let (adresa, priecinok) = match adresa_a_priecinok(&self.m) {
+                Ok((Some(a), p)) => (a, p),
+                Ok((None, _)) => return None,
                 Err(_) => {
                     self.chyba("klient", "karta");
                     return None;
@@ -3127,6 +3268,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 Ok((k, https)) => {
                     self.klient = Some(k);
                     self.overenie_od = https.then(Instant::now);
+                    self.generacia_adresy = generacia_adresy(&priecinok);
+                    self.priecinok_s3 = Some(priecinok);
+                    self.adresa_klienta = Some(adresa);
                 }
                 Err(druh) => {
                     self.chyba("klient", druh);
@@ -3196,7 +3340,53 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         self.klient = Some(k);
         self.overenie_od = https.then(Instant::now);
+        // H83: zmenu zapísalo samo vlákno – generácia a adresa nového klienta (klient() ju už znova nerieši)
+        if let Ok((_, p)) = adresa_a_priecinok(&self.m) {
+            self.generacia_adresy = generacia_adresy(&p);
+            self.priecinok_s3 = Some(p);
+        }
+        self.adresa_klienta = Some(adresa);
         self.stav();
+    }
+
+    /// **H83:** nastavenia zmenené mimo vlákna (telefón alebo PC – H79, súbor na karte, Nastavenia TV). Iná (alebo
+    /// zabudnutá) adresa servera ako adresa klienta = klient, pamäť domova (RAM aj karta – pri inom serveri
+    /// neplatí), obrázky, index knižnice a tituly zoznamov preč; ďalší príkaz sa pripojí nanovo. Tá istá adresa =
+    /// nič. `ohlas` = potom `SpravaS3::Stav` (príkaz [`PrikazS3::ZmenaNastaveni`]).
+    fn zmena_nastaveni(&mut self, ohlas: bool) {
+        let (adresa, p) = match adresa_a_priecinok(&self.m) {
+            Ok(x) => x,
+            Err(_) => return self.chyba("nastavenia", "karta"),
+        };
+        let g = generacia_adresy(&p);
+        let zmenena = g != self.generacia_adresy;
+        self.generacia_adresy = g;
+        self.priecinok_s3 = Some(p);
+        let ina = adresa.is_none() || adresa != self.adresa_klienta;
+        // bez klienta (domov v pamäti z karty – predohrev): adresa domova nie je známa – pamäť sa načíta znova
+        if zmenena
+            && ina
+            && (self.klient.is_some() || self.adresa_klienta.is_some() || self.pamat_domova.obsah().is_some())
+        {
+            let mal_klienta = self.klient.is_some();
+            self.klient = None;
+            self.overenie_od = None;
+            self.adresa_klienta = None;
+            self.zabudni_domov(true);
+            self.pamat_obrazkov = PamatObrazkov::default();
+            self.originaly_obrazkov = false;
+            self.index_kniznice = None;
+            self.pamat_zoznamov.clear();
+            self.verzie_zoznamov.clear();
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: adresa servera zmenená mimo S3 (telefón, PC alebo Nastavenia){} – pamäť domova S3 zahodená, \
+                 pripojenie nanovo",
+                if mal_klienta { " – starý klient zahodený" } else { "" }
+            )));
+        }
+        if ohlas {
+            self.stav();
+        }
     }
 
     fn stav(&mut self) {
@@ -3222,10 +3412,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// a pri zmene odoslanie (R432); do záznamu čas.
     fn profil_prikaz(&mut self) {
         let zariadenie = self.klient.as_mut().and_then(|k| k.zariadenie().ok().flatten());
-        if let (Some((kedy, z)), Some(teraz)) = (&self.profil_overeny, &zariadenie)
-            && kedy.elapsed() < PLATNOST_PROFILU
-            && z == teraz
-        {
+        // H83: aj iný výstup HDMI (EDID, režim) = profil znova
+        let hdmi = (self.hdmi)();
+        if profil_plati(&self.profil_overeny, zariadenie.as_deref(), hdmi) {
             return;
         }
         let od = Instant::now();
@@ -3236,7 +3425,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let zariadenie = k.zariadenie().ok().flatten();
         match r {
             Ok(b) => {
-                self.profil_overeny = zariadenie.map(|z| (Instant::now(), z));
+                self.profil_overeny = zariadenie.map(|z| (Instant::now(), z, hdmi));
                 (self.posli)(SpravaS3::Zaznam(format!(
                     "S3: profil schopností overený za {} ms (V4L2, karta{}) – ďalší deň z pamäte",
                     od.elapsed().as_millis(),
@@ -3465,6 +3654,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         match p {
             PrikazS3::Stav => self.stav(),
             PrikazS3::Adresa(a) => self.adresa(a),
+            PrikazS3::ZmenaNastaveni => self.zmena_nastaveni(true),
             PrikazS3::Parovanie { .. } => {}
             // H71: profil deň z pamäte vlákna; domov podmienene, do pamäte a s rozpisom času
             PrikazS3::Profil => self.profil_prikaz(),
@@ -3628,6 +3818,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
                 self.klient = None;
                 self.overenie_od = None;
+                // H83: zabudnutie zapísalo samo vlákno – klient() ho nerieši ako zmenu mimo vlákna
+                self.adresa_klienta = None;
                 // H71: domov v RAM preč (kartu zmaže `zabudni`)
                 self.zabudni_domov(false);
                 if zabudni(&self.m).is_err() {
@@ -3806,13 +3998,45 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             (self.posli)(SpravaS3::Zaznam(format!("S3: prehrať – {BEZ_VIDEA}")));
             return self.chyba("prehrať", "bez dekodéra videa");
         }
-        let (plan, url) = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &volby) {
+        let (mut plan, mut url) = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &volby) {
             Ok(x) => x,
             Err(z) => {
                 (self.posli)(SpravaS3::Zaznam(format!("S3: prehrať – {z}")));
                 return self.chyba("prehrať", "plán");
             }
         };
+        let mut volby = volby;
+        // H83: zvuk a titulky podľa poradia jazykov Domova, keď ich vlastník v detaile nezvolil – iný výber ako
+        // servera = druhý plán (prvá relácia HLS sa ukončí); chyba druhého plánu = ostáva plán servera
+        if volby.zvuk.is_none()
+            && !volby.titulky_zvolene
+            && let Some(poradie) = (self.poradie)()
+            && let (zvuk, titulky) = stopy_podla_poradia(&plan, &poradie)
+            && (zvuk.is_some() || titulky.is_some())
+        {
+            let nove = VolbyFilmu {
+                zvuk: zvuk.or(volby.zvuk),
+                titulky_zvolene: titulky.is_some(),
+                titulky: titulky.clone(),
+                subor: volby.subor.clone(),
+            };
+            match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &nove) {
+                Ok((p2, u2)) => {
+                    if let (Some(rel), Some(k)) = (plan.relacia.clone(), self.klient()) {
+                        let _ = k.hls_koniec(&rel);
+                    }
+                    (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: prehrať – stopy podľa poradia jazykov: zvuk {}, titulky {}",
+                        zvuk.map_or("servera".to_string(), |z| z.to_string()),
+                        titulky.as_deref().unwrap_or("servera")
+                    )));
+                    (plan, url, volby) = (p2, u2, nove);
+                }
+                Err(z) => (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: prehrať – stopy podľa poradia jazykov nešli ({z}), plán servera"
+                ))),
+            }
+        }
         match lyra_prud::UlohaS3::z_planu(&plan, &url) {
             Ok(mut u) => {
                 // R442: názov a podnázov pre OSD – z plánu nie sú
@@ -9719,5 +9943,176 @@ mod skusky {
         assert_eq!(druh_cesty("/api/v1/X9/y"), "…");
         assert!(chladne_na_predohrev(None, 70.0) && chladne_na_predohrev(Some(60.0), 70.0));
         assert!(!chladne_na_predohrev(Some(67.5), 70.0));
+    }
+
+    /// H83: overený profil platí deň pre to isté zariadenie a ten istý výstup HDMI; iný EDID alebo režim = nová
+    /// generácia (prvé ohlásenie tiež), rovnaký = nič.
+    #[test]
+    fn h83_profil_neplati_po_zmene_hdmi() {
+        let edid_a = [0u8, 255, 255, 255, 255, 255, 255, 0, 1, 2];
+        let edid_b = [0u8, 255, 255, 255, 255, 255, 255, 0, 3, 4];
+        oznam_hdmi(&edid_a, "1920×1080@60");
+        let g = generacia_hdmi();
+        assert!(!oznam_hdmi(&edid_a, "1920×1080@60"), "ten istý výstup");
+        assert_eq!(generacia_hdmi(), g);
+        let overeny = Some((Instant::now(), "zar-1".to_string(), g));
+        assert!(profil_plati(&overeny, Some("zar-1"), generacia_hdmi()));
+        assert!(!profil_plati(&overeny, Some("zar-2"), g), "iné zariadenie");
+        assert!(!profil_plati(&overeny, None, g));
+        assert!(!profil_plati(&None, Some("zar-1"), g));
+        // iný televízor
+        assert!(oznam_hdmi(&edid_b, "1920×1080@60"));
+        assert!(generacia_hdmi() > g);
+        assert!(!profil_plati(&overeny, Some("zar-1"), generacia_hdmi()), "iný EDID – profil znova");
+        // iný režim toho istého televízora
+        let g2 = generacia_hdmi();
+        assert!(oznam_hdmi(&edid_b, "3840×2160@60"));
+        assert!(generacia_hdmi() > g2);
+        // (monotónne hodiny začínajú štartom stroja – deň dozadu len ak stroj beží dlhšie)
+        if let Some(davno) = Instant::now().checked_sub(PLATNOST_PROFILU) {
+            let stary = Some((davno, "zar-1".to_string(), generacia_hdmi()));
+            assert!(!profil_plati(&stary, Some("zar-1"), generacia_hdmi()), "po dni znova");
+        }
+    }
+
+    /// **H83:** adresa servera zmenená mimo vlákna (telefón alebo PC – H79: `zabudni` + uloženie) – vlákno pri
+    /// správe `ZmenaNastaveni` zahodí starého klienta a pamäť domova a ďalší príkaz sa pripojí na novú adresu; tá
+    /// istá adresa znova = nič; zmena bez správy sa zistí pri ďalšom príkaze (generácia adresy, bez karty).
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá vlákna ani dočasný priečinok")]
+    fn h83_zmena_adresy_za_behu() {
+        use std::sync::atomic::AtomicU64;
+        use std::sync::{Arc, Mutex};
+        let d = docasny("h83-adresa");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        let tokeny = Tokeny {
+            pristupovy: "PRISTUPOVY-83".into(),
+            obnovovaci: "OBNOVOVACI-83".into(),
+            plati_s: Some(900),
+            zariadenie: Some("zar-83".into()),
+            druh: Some("Bearer".into()),
+            obnova_odoslana: false,
+        };
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
+        let domov = Arc::new(Mutex::new(domov_vlastnika("PODPIS-83", "Film")));
+        let vytvorene: Arc<Mutex<Vec<String>>> = Default::default();
+        let (dm, v2, log) = (domov.clone(), vytvorene.clone(), Ziadosti::default());
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            v2.lock().unwrap().push(adresa.to_string());
+            let server = ServerH71 {
+                domov: dm.clone(),
+                oneskorenie_ms: Arc::new(AtomicU64::new(0)),
+                log: log.clone(),
+            };
+            lyra_s3::Klient::novy(adresa, Box::new(PrenosSMeranim { vnutri: server }), ulozenie)
+        });
+        let pamat = PamatDomovaS3::default();
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno_s_pamatou(
+            m.clone(),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            pamat.clone(),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        // správy vlákna, kým nepríde `koniec` (druh správy)
+        let cakaj = |koniec: &str| -> Vec<String> {
+            let mut v = Vec::new();
+            while let Ok(s) = srx.recv_timeout(Duration::from_secs(10)) {
+                let d = druh_spravy(&s);
+                let hotovo = d == koniec;
+                v.push(d);
+                if hotovo {
+                    break;
+                }
+            }
+            v
+        };
+        tx.send(PrikazS3::Domov).unwrap();
+        let v = cakaj("domov");
+        assert_eq!(v.last().map(String::as_str), Some("domov"), "{v:?}");
+        assert!(pamat.citaj().is_some(), "domov v pamäti");
+        assert_eq!(*vytvorene.lock().unwrap(), ["http://10.0.0.5:8096"]);
+
+        // tá istá adresa uložená znova (telefón poslal nezmenenú) – nič sa nezahodí
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        tx.send(PrikazS3::ZmenaNastaveni).unwrap();
+        let v = cakaj("stav");
+        assert!(!v.iter().any(|x| x.contains("zmenená mimo S3")), "{v:?}");
+        assert!(pamat.citaj().is_some());
+        assert_eq!(vytvorene.lock().unwrap().len(), 1);
+
+        // iný server z telefónu alebo PC (H79: zabudni + uloženie) → správa vláknu
+        zabudni(&m).unwrap();
+        uloz_adresu_servera(&m, "http://10.0.0.6:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
+        tx.send(PrikazS3::ZmenaNastaveni).unwrap();
+        let v = cakaj("stav");
+        assert!(
+            v.iter()
+                .any(|x| x.contains("adresa servera zmenená mimo S3") && x.contains("starý klient zahodený")),
+            "{v:?}"
+        );
+        assert!(pamat.citaj().is_none(), "pamäť domova starého servera preč");
+        assert!(nacitaj_domov(&m).unwrap().is_none(), "ani na karte");
+        tx.send(PrikazS3::Domov).unwrap();
+        let _ = cakaj("domov");
+        assert_eq!(vytvorene.lock().unwrap().last().map(String::as_str), Some("http://10.0.0.6:8096"));
+
+        // zmena bez správy (súbor na karte) – zistí ju ďalší príkaz
+        let n = vytvorene.lock().unwrap().len();
+        zabudni(&m).unwrap();
+        uloz_adresu_servera(&m, "http://10.0.0.7:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
+        tx.send(PrikazS3::Domov).unwrap();
+        let _ = cakaj("domov");
+        let v = vytvorene.lock().unwrap().clone();
+        assert_eq!((v.len(), v.last().map(String::as_str)), (n + 1, Some("http://10.0.0.7:8096")), "{v:?}");
+        drop(tx);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// H83: zvuk a titulky filmu podľa poradia jazykov Domova (cs → sk → en → pôvodný a uložené z telefónu).
+    #[test]
+    fn h83_stopy_filmu_podla_poradia() {
+        use crate::nastavenia_krabicky::PoradieJazykov;
+        let plan = |zvuk: &str, titulky: &str| {
+            lyra_s3::typy::rozober_plan(
+                format!(
+                    r#"{{"method":"direct","url":"/s","audio":{{"source_stream":1,"language":"{zvuk}"}},
+                    "audio_options":[{{"stream":1,"language":"{zvuk}","playable":"direct"}},
+                      {{"stream":2,"language":"slk","playable":"transcode"}},
+                      {{"stream":3,"language":"ces","playable":"direct","is_commentary":true}},
+                      {{"stream":4,"language":"eng","playable":"no"}}],
+                    "subtitles":[{titulky}]}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        let tit = r#"{"id":"ext_1","language":"ces","is_sdh":true},{"id":"ext_2","language":"cze"},
+                     {"id":"emb_f_5","language":"slk","is_forced":true}"#;
+        let predvolene = PoradieJazykov::default();
+        // server dal japončinu: cs je len komentár → sk (prúd 2); zvuk v jazyku poradia = titulky nie
+        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &predvolene), (Some(2), None));
+        // server dal češtinu – ostáva
+        assert_eq!(stopy_podla_poradia(&plan("cze", tit), &predvolene), (None, None));
+        // vlastník chce zvuk en → pôvodný: en sa hrať nedá → pôvodný (japončina, nechcený) → titulky podľa poradia
+        // titulkov (predvolené cs → sk → en): české bez SDH (ext_2)
+        let mut p = PoradieJazykov { zvuk: vec!["en".into(), "povodny".into()], ..PoradieJazykov::default() };
+        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &p), (None, Some("ext_2".into())));
+        // titulky len sk → vynútené slovenské sa neberú, iné nie sú
+        p.titulky = vec!["sk".into()];
+        assert_eq!(stopy_podla_poradia(&plan("jpn", tit), &p), (None, None));
+        // server už vybral titulky (nie vynútené) – jeho voľba ostáva
+        p.titulky = vec!["cs".into()];
+        let vybrane = r#"{"id":"ext_9","language":"eng","selected":true},{"id":"ext_2","language":"cze"}"#;
+        assert_eq!(stopy_podla_poradia(&plan("jpn", vybrane), &p), (None, None));
+        // zvuk eng servera je v poradí (en) → titulky netreba
+        assert_eq!(stopy_podla_poradia(&plan("eng", tit), &p), (None, None));
     }
 }

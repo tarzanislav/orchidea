@@ -14,7 +14,8 @@
 //! - **Zoznam vydaní** ([`ZvukoveVydanie`]: jazyk, meno, kanály) a aktuálne vydanie vyplní kontajner pri otvorení;
 //!   prehrávač ho číta cez [`VolbaZvuku::vydania`] a [`VolbaZvuku::aktualne`].
 //! - **Poradie pri otvorení** ([`poradie_jazyka`]): zapamätaný jazyk stanice ([`VolbaZvuku::nova`]), potom
-//!   cs → sk → en (vlastník), potom predvolené, potom prvé.
+//!   cs → sk → en (vlastník), potom predvolené, potom prvé. **H83:** poradie z nastavení Domova (H79 – telefón
+//!   alebo PC, [`VolbaZvuku::s_poradim`], [`poradie_jazyka_s`]); `povodny` v poradí = predvolené vydanie prúdu.
 //! - **Jadro r5 vidí jednu zvukovú stopu** – prepnutie mení len to, odkiaľ jej pakety prichádzajú. Preto musí mať
 //!   nové vydanie rovnaký kodek, časovú základňu a parametre zvuku ([`zhodny_zvuk`]); inak sa prepnúť bez
 //!   prerušenia nedá a prehrávač otvorí stanicu znova s novým jazykom ([`VolbaZvuku::znova`]).
@@ -35,6 +36,28 @@ use crate::vlakno::FrontaZvuku;
 
 /// H80: poradie jazykov zvuku (vlastník: cs → sk → en → pôvodný).
 pub const PORADIE_JAZYKOV: [&str; 3] = ["cs", "sk", "en"];
+/// H83: „pôvodný jazyk“ v poradí z nastavení – predvolené vydanie prúdu (`DEFAULT=YES`, predvolená stopa), inak prvé.
+pub const POVODNY: &str = "povodny";
+/// H83: najviac jazykov v poradí.
+const NAJVIAC_V_PORADI: usize = 8;
+
+/// H83: predvolené poradie (vlastník 7. 12. 2026): cs → sk → en → pôvodný.
+pub fn predvolene_poradie() -> Vec<String> {
+    PORADIE_JAZYKOV.iter().map(|j| j.to_string()).chain([POVODNY.to_string()]).collect()
+}
+
+/// H83: poradie z nastavení Domova – základné jazyky ([`zakladny_jazyk`]: `ces` → `cs`), `povodny` ostáva, bez
+/// opakovania a prázdnych, najviac 8; prázdne = [`predvolene_poradie`].
+pub fn poradie_z_nastaveni(v: &[String]) -> Vec<String> {
+    let mut p: Vec<String> = Vec::new();
+    for j in v {
+        let j = if j.trim() == POVODNY { POVODNY.to_string() } else { zakladny_jazyk(j) };
+        if !j.is_empty() && !p.contains(&j) && p.len() < NAJVIAC_V_PORADI {
+            p.push(j);
+        }
+    }
+    if p.is_empty() { predvolene_poradie() } else { p }
+}
 /// Rezerva paketov nevybratých zvukových PID (B) – pri 192 kb/s na PID ≈ 40 s pre dva ďalšie jazyky.
 pub const NAJVIAC_REZERVY: usize = 2 << 20;
 
@@ -75,13 +98,27 @@ pub struct ZvukoveVydanie {
 
 /// Index vydania podľa poradia: `preferovany` jazyk, potom cs → sk → en, potom predvolené, potom prvé.
 pub fn poradie_jazyka(v: &[ZvukoveVydanie], preferovany: Option<&str>) -> Option<usize> {
+    poradie_jazyka_s(v, preferovany, &predvolene_poradie())
+}
+
+/// **H83:** ako [`poradie_jazyka`], ale s poradím z nastavení (`poradie` z [`poradie_z_nastaveni`]): `preferovany`
+/// (zapamätaný jazyk stanice) má prednosť, potom jazyky poradia; `povodny` = predvolené vydanie, inak prvé.
+pub fn poradie_jazyka_s(
+    v: &[ZvukoveVydanie],
+    preferovany: Option<&str>,
+    poradie: &[String],
+) -> Option<usize> {
+    let povodne = || v.iter().position(|x| x.predvolene).or_else(|| (!v.is_empty()).then_some(0));
     let pref = preferovany.map(zakladny_jazyk).filter(|j| !j.is_empty());
-    for j in pref.iter().map(String::as_str).chain(PORADIE_JAZYKOV) {
+    for j in pref.iter().chain(poradie).map(String::as_str) {
+        if j == POVODNY {
+            return povodne();
+        }
         if let Some(i) = v.iter().position(|x| x.jazyk.as_deref() == Some(j)) {
             return Some(i);
         }
     }
-    v.iter().position(|x| x.predvolene).or_else(|| (!v.is_empty()).then_some(0))
+    povodne()
 }
 
 #[derive(Default)]
@@ -99,6 +136,8 @@ struct StavVolby {
 /// H80: voľba zvuku zdieľaná medzi prehrávačom (slučka KLÍČA) a kontajnerom (vlákno sťahovania).
 pub struct VolbaZvuku {
     preferovany: Option<String>,
+    /// H83: poradie jazykov z nastavení Domova ([`poradie_z_nastaveni`])
+    poradie: Vec<String>,
     stav: Mutex<StavVolby>,
     /// rýchla otázka kontajnera pri každom pakete (bez zámku)
     ziadost: AtomicBool,
@@ -112,10 +151,16 @@ impl std::fmt::Debug for VolbaZvuku {
 }
 
 impl VolbaZvuku {
-    /// Nová voľba; `preferovany` = zapamätaný jazyk stanice (nastavenia IPTV).
+    /// Nová voľba; `preferovany` = zapamätaný jazyk stanice (nastavenia IPTV); poradie predvolené.
     pub fn nova(preferovany: Option<&str>) -> Arc<VolbaZvuku> {
+        VolbaZvuku::s_poradim(preferovany, &[])
+    }
+
+    /// **H83:** nová voľba s poradím jazykov z nastavení Domova (prázdne = predvolené cs → sk → en → pôvodný).
+    pub fn s_poradim(preferovany: Option<&str>, poradie: &[String]) -> Arc<VolbaZvuku> {
         Arc::new(VolbaZvuku {
             preferovany: preferovany.map(zakladny_jazyk).filter(|j| !j.is_empty()),
+            poradie: poradie_z_nastaveni(poradie),
             stav: Mutex::new(StavVolby::default()),
             ziadost: AtomicBool::new(false),
         })
@@ -128,6 +173,11 @@ impl VolbaZvuku {
     /// Zapamätaný jazyk stanice (ak bol).
     pub fn preferovany(&self) -> Option<&str> {
         self.preferovany.as_deref()
+    }
+
+    /// H83: poradie jazykov (z nastavení alebo predvolené).
+    pub fn poradie(&self) -> &[String] {
+        &self.poradie
     }
 
     /// Vydania na výber (prázdne = stanica má jeden zvuk alebo sa ešte otvára).
@@ -299,7 +349,7 @@ pub fn obal(k: Box<dyn Kontajner>, volba: &Arc<VolbaZvuku>) -> Box<dyn Kontajner
         return k;
     }
     let vydania: Vec<ZvukoveVydanie> = zvukove.iter().map(|&i| vydanie_stopy(&k.stopy()[i])).collect();
-    let vybrata = poradie_jazyka(&vydania, volba.preferovany()).unwrap_or(0);
+    let vybrata = poradie_jazyka_s(&vydania, volba.preferovany(), volba.poradie()).unwrap_or(0);
     let mut stopy = Vec::new();
     let mut mapa = Vec::new();
     let mut zvuk = 0;

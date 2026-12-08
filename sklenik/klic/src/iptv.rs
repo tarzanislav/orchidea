@@ -287,6 +287,22 @@ pub fn udaje_stanic(
     }
 }
 
+/// **H83:** skryté skupiny (H79 – zadanie z telefónu alebo PC, slot `IPTV/skryte`) preč zo zoznamu kategórií
+/// obrazovky. Stanice a ich indexy ostávajú (obrazovka C, obľúbené, história, CH± a hľadanie ich adresujú pozíciou
+/// v zozname hostiteľa) – zmizne len kategória. Mená sa porovnávajú bez ohľadu na veľkosť písmen a medzery okolo.
+pub fn skry_skupiny(u: &mut UdajeStanic, skryte: &[String]) {
+    if skryte.is_empty() {
+        return;
+    }
+    let skryte: Vec<String> = skryte.iter().map(|s| s.trim().to_lowercase()).collect();
+    u.skupiny.retain(|g| !skryte.contains(&g.meno.trim().to_lowercase()));
+}
+
+/// H83: skryté skupiny z textu slotu (mená po riadkoch, prázdne riadky preč).
+fn skupiny_z_textu(b: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(b).lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Vlákno IPTV
 // ---------------------------------------------------------------------------------------------------------------
@@ -1817,6 +1833,11 @@ impl VlaknoIptv {
         self.zmenene_jazyky = false;
     }
 
+    /// H83: skryté skupiny z karty (pri každom poslaní staníc – zmena z telefónu platí hneď; chyba = žiadne).
+    fn skryte_skupiny(&mut self) -> Vec<String> {
+        self.u.citaj(Zaznam::SkryteSkupiny).ok().flatten().map(|b| skupiny_z_textu(&b)).unwrap_or_default()
+    }
+
     /// Zdroje pre obrazovku správy zdrojov (bez adries a hesiel).
     fn zdroje_vyberu(&self) -> Vec<ZdrojVyberu> {
         let aktivny = self.zdroj.as_ref().map(|d| d.id.as_str());
@@ -1880,7 +1901,7 @@ impl VlaknoIptv {
         if let (Some(z), Some(d)) = (&self.zoznam, &self.zdroj)
             && d.id == zdroj.id
         {
-            let u = udaje_stanic(
+            let mut u = udaje_stanic(
                 &zdroj.menovka,
                 z,
                 &self.stav,
@@ -1896,6 +1917,7 @@ impl VlaknoIptv {
                 }
                 None => self.zaznam("IPTV: stanice z pamäte karty".into()),
             }
+            skry_skupiny(&mut u, &self.skryte_skupiny());
             (self.posli)(SpravaIptv::Stanice(Box::new(u)));
             if pred.is_none_or(|t| t >= PLATNOST_STANIC) && !self.obnovuje {
                 self.spusti_obnovu(zdroj);
@@ -1992,7 +2014,8 @@ impl VlaknoIptv {
                 let Some(zdroj) = self.zdroj.clone() else { return };
                 let z = ZoznamIptv { zdroj: zdroj.id.clone(), skupiny, ..ZoznamIptv::default() };
                 self.zaznam(format!("IPTV: kategórie zo siete ({}) – stanice sa sťahujú", z.skupiny.len()));
-                let u = udaje_stanic(&zdroj.menovka, &z, &self.stav, &self.historia, true);
+                let mut u = udaje_stanic(&zdroj.menovka, &z, &self.stav, &self.historia, true);
+                skry_skupiny(&mut u, &self.skryte_skupiny());
                 self.zoznam = Some(std::sync::Arc::new(z));
                 self.len_kategorie = true;
                 (self.posli)(SpravaIptv::Stanice(Box::new(u)));
@@ -2166,8 +2189,9 @@ impl VlaknoIptv {
         text: Option<String>,
         z_pamate: bool,
     ) {
-        let u =
+        let mut u =
             udaje_stanic(&zdroj.menovka, &z, &self.stav, &self.historia, zdroj.zdroj.prihlasenie().is_some());
+        skry_skupiny(&mut u, &self.skryte_skupiny());
         let z = std::sync::Arc::new(z);
         // H45: adresy log nového zoznamu (pred správou so stanicami – relácia si logá vypýta hneď)
         if let Some(a) = &self.adresy_log {
@@ -4793,5 +4817,31 @@ mod testy {
             drop(tx);
             let _ = std::fs::remove_dir_all(&p.0);
         }
+    }
+
+    /// H83: skryté skupiny zmiznú zo zoznamu kategórií; stanice a indexy ostanú. Slot je ten istý ako pri zadaní
+    /// z telefónu alebo PC (H79, `nastavenia_krabicky::skryte_skupiny`).
+    #[test]
+    fn h83_skryte_skupiny_len_z_kategorii() {
+        let mut u = udaje(3);
+        u.skupiny.push(SkupinaZoznamu { meno: "Šport".into(), pocet: 1 });
+        u.skupiny.push(SkupinaZoznamu { meno: "Deti".into(), pocet: 1 });
+        u.stanice[2].skupina = Some("Šport".into());
+        u.oblubene = vec![2];
+        let pred = u.clone();
+        skry_skupiny(&mut u, &[]);
+        assert_eq!(u, pred, "bez skrytých nič");
+        skry_skupiny(&mut u, &[" šPORT ".into(), "Neznáma".into()]);
+        let mena: Vec<&str> = u.skupiny.iter().map(|g| g.meno.as_str()).collect();
+        assert_eq!(mena, ["Spravy", "Deti"]);
+        assert_eq!((u.stanice, u.oblubene), (pred.stanice, pred.oblubene), "stanice a indexy ostávajú");
+        // slot karty: zapísaný ako pri H79 → vlákno IPTV ho prečíta rovnako
+        let p = priecinok("h83-skryte");
+        let mut ul = UlozenieIptv(p.clone());
+        ul.zapis(Zaznam::SkryteSkupiny, "Šport\n\nDeti\n".as_bytes()).unwrap();
+        let b = ul.citaj(Zaznam::SkryteSkupiny).unwrap().unwrap();
+        assert_eq!(skupiny_z_textu(&b), ["Šport", "Deti"]);
+        assert_eq!(crate::nastavenia_krabicky::skryte_skupiny(&p), ["Šport", "Deti"]);
+        let _ = std::fs::remove_dir_all(&p.0);
     }
 }

@@ -434,6 +434,8 @@ pub enum Zaznam {
     Historia,
     /// H80: zapamätaný jazyk zvuku staníc (KLÍČ – voľba vlastníka na živej stanici)
     JazykyZvuku,
+    /// H79/H83: skryté skupiny (mená po riadkoch – zadanie z telefónu alebo PC); zoznam kategórií ich neukáže
+    SkryteSkupiny,
 }
 
 impl Zaznam {
@@ -444,6 +446,7 @@ impl Zaznam {
             Zaznam::Stav => "stav",
             Zaznam::Historia => "historia",
             Zaznam::JazykyZvuku => "jazyky_zvuku",
+            Zaznam::SkryteSkupiny => "skryte",
         }
     }
 }
