@@ -343,7 +343,7 @@ pub enum PrikazAlbumu {
 pub enum SpravaAlbumu {
     /// ďalšia fotka
     Fotka(Box<FotkaAlbumu>),
-    /// na karte nie je žiadna fotka (alebo sa žiadna nedá prečítať) – Domov ukáže doterajší čierny obraz
+    /// na karte nie je žiadna fotka (alebo sa žiadna nedá prečítať) – Domov ukáže šetrič Nočná orchidea (H94)
     Ziadna,
 }
 
@@ -427,7 +427,7 @@ impl Vlakno {
             Ok(z) => z,
             Err(e) => {
                 (self.zaznam)(format!(
-                    "TV šetrič: album – karta sa nedá čítať ({:?}) – čierny obraz",
+                    "TV šetrič: album – karta sa nedá čítať ({:?}) – Nočná orchidea",
                     e.kind()
                 ));
                 (self.posli)(SpravaAlbumu::Ziadna);
@@ -439,7 +439,7 @@ impl Vlakno {
         let n = self.zoznam.fotky.len();
         if n == 0 {
             (self.zaznam)(format!(
-                "TV šetrič: album – na karte nie je žiadna fotka ({PRIECINOK_ALBUMU}/) – čierny obraz"
+                "TV šetrič: album – na karte nie je žiadna fotka ({PRIECINOK_ALBUMU}/) – Nočná orchidea"
             ));
             (self.posli)(SpravaAlbumu::Ziadna);
             return;
@@ -470,7 +470,7 @@ impl Vlakno {
             }
             None => {
                 (self.zaznam)(format!(
-                    "{r} – žiadna sa nedá prečítať (chybné súbory {}) – čierny obraz",
+                    "{r} – žiadna sa nedá prečítať (chybné súbory {}) – Nočná orchidea",
                     self.stat.chybnych
                 ));
                 (self.posli)(SpravaAlbumu::Ziadna);
@@ -767,7 +767,7 @@ mod skusky {
     }
 
     /// Služba: prvá fotka hneď, ďalšia pripravená vopred, chybný súbor sa preskočí; v denníku len počty a časy –
-    /// **nikdy mená súborov**; v teple sa ďalšia fotka odloží; prázdny album = čierny obraz.
+    /// **nikdy mená súborov**; v teple sa ďalšia fotka odloží; prázdny album = `Ziadna` (Domov ukáže Nočnú orchideu).
     #[test]
     fn h89_sluzba_albumu_bez_mien_v_denniku() {
         let d = docasny("sluzba");
@@ -829,7 +829,7 @@ mod skusky {
         drop(s);
         std::thread::sleep(Duration::from_millis(200));
         assert!(denn.lock().unwrap().iter().any(|r| r.contains("odložené v teple 1")));
-        // prázdny album – čierny obraz ako doteraz
+        // prázdny album – `Ziadna` (Domov ukáže Nočnú orchideu, H94)
         let prazdny = docasny("prazdny");
         let (tx, rx) = mpsc::channel();
         let s = SluzbaAlbumu::spusti(
