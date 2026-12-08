@@ -2552,15 +2552,15 @@ pub fn spusti() {
                 }
                 None => regulator.uroven(),
             };
-            // H86: chladné prehrávanie – poistka (hostiteľ už neprehráva, prehrávač mlčí) a strop počas filmu; strop
-            // regulátora sa len zníži, núdza pod stropom ostáva nad ním
+            // H86: chladné prehrávanie – poistka (hostiteľ už neprehráva, prehrávač mlčí), strop a dno počas filmu;
+            // v núdzi pod stropom (teplota pri strope − 3 °C alebo neznáma) len strop – bezpečnosť má prednosť
             if let Some(c) = chladne.as_mut()
                 && let Some(t) = c.poistka(film.bezi() || tv_domov.prehrava(), Instant::now())
             {
                 hlas_aj_zberacu(&t);
                 zapis_chladne(c);
             }
-            let uroven = chladne.as_ref().map_or(uroven, |c| c.obmedz(uroven));
+            let uroven = chladne.as_ref().map_or(uroven, |c| c.obmedz(uroven, regulator.nudza()));
             // KLÍČ žije – nakŕmiť strážny časovač
             if let Some(f) = strazny.as_mut() {
                 let _ = f.write_all(b"\0");

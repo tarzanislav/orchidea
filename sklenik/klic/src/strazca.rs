@@ -235,6 +235,14 @@ impl Regulator {
         self.urovne.len()
     }
 
+    /// H86: núdza pod stropom – teplota je pri strope (strop − 3 °C; regulátor ide hneď na najnižšiu úroveň) alebo
+    /// ešte nie je známa (aj bezpečný režim bez snímača). Vtedy nič (ani dno chladného prehrávania) nesmie držať
+    /// výkon vyššie. Predpoveď z rastu sa nepočíta: jeden skok snímača o 0,5 °C dá predpoveď o ~4,5 °C vyššie
+    /// a dno by pri filme len blikalo.
+    pub fn nudza(&self) -> bool {
+        self.posledna.is_none_or(|t| t >= self.profil.strop - NUDZA_POD_STROPOM)
+    }
+
     /// Teplota o 30 s pri terajšom raste (pre tepelný rozpočet programov – R127).
     pub fn predpoved_30s(&self) -> Option<f64> {
         self.posledna.map(|t| t + self.sklon.max(0.0) * HORIZONT_S)
@@ -511,8 +519,9 @@ struct FilmChladu {
 /// - **Koniec** (`FILM_VYSLEDOK`, `FILM_CHYBA`), koniec prehrávania u hostiteľa alebo poistka – prehrávač mlčí
 ///   [`LEHOTA_ZIVOTA`] → normál.
 ///
-/// Čistá logika bez hardvéru: obmedzenie sa uplatní na úroveň regulátora ([`ChladnePrehravanie::obmedz`]) – strop
-/// taktu a jadier len znižuje, bezpečnosť regulátora (núdza pod stropom) ostáva nad ním.
+/// Čistá logika bez hardvéru: uplatní sa na úroveň regulátora ([`ChladnePrehravanie::obmedz`]) – strop taktu
+/// a jadier a pod ním dno filmu (regulátor by pri vyťažení nad 15 % a teplote nad cieľom film zadusil); v núdzi
+/// pod stropom ([`Regulator::nudza`]) len strop – bezpečnosť regulátora ostáva nad všetkým.
 #[derive(Debug, Clone)]
 pub struct ChladnePrehravanie {
     /// takty stupňov (kHz), vzostupne; všetky nižšie než najvyšší
@@ -566,12 +575,23 @@ impl ChladnePrehravanie {
         }
     }
 
-    /// Obmedzí úroveň regulátora stropom chladného prehrávania (len znižuje). Bez filmu nezmenená.
-    pub fn obmedz(&self, u: Uroven) -> Uroven {
+    /// Úroveň regulátora počas filmu: **strop** chladného prehrávania a pod ním **dno** – na chladnom stupni presne
+    /// ten stupeň, pri normáli najvyšší chladný stupeň. Bez filmu nezmenená.
+    ///
+    /// Prečo dno: pri nižšom takte a menej jadrách rastie vyťaženie; nad prahom nečinnosti (15 %, R110) by regulátor
+    /// pri teplote nad cieľom znižoval každé 2 s až po 1 jadro a najnižší takt a späť by išiel až pod cieľ − 4 °C –
+    /// film by sa zadusil, hoci procesor pri hardvérovom dekodéri hreje málo. Teplo pri filme rieši chladné
+    /// prehrávanie samo (pokoj a teplo → nižší stupeň až po dno). `nudza` ([`Regulator::nudza`] – teplota pri
+    /// strope − 3 °C alebo neznáma): bezpečnosť má prednosť – strop chladného prehrávania len znižuje úroveň
+    /// regulátora, dno neplatí.
+    pub fn obmedz(&self, u: Uroven, nudza: bool) -> Uroven {
         let Some(f) = &self.film else { return u };
-        let (jadra, takt) = self.strop_urovne(f.uroven);
-        let jadra = u.jadra.min(jadra);
-        let takt_khz = if u.takt_khz > 0 { u.takt_khz.min(takt) } else { 0 };
+        let (jadra_strop, takt_strop) = self.strop_urovne(f.uroven);
+        let (jadra_dno, takt_dno) =
+            if nudza { (1, 0) } else { self.strop_urovne(f.uroven.min(self.normal().saturating_sub(1))) };
+        let jadra = u.jadra.clamp(jadra_dno.min(jadra_strop), jadra_strop);
+        let takt_khz =
+            if u.takt_khz > 0 { u.takt_khz.clamp(takt_dno.min(takt_strop), takt_strop) } else { 0 };
         if (jadra, takt_khz) == (u.jadra, u.takt_khz) {
             return u;
         }
@@ -870,6 +890,25 @@ mod skusky {
         }
         assert!(r.index() < r.pocet_urovni() - 1);
         r.nastav_naplno(false);
+    }
+
+    #[test]
+    fn h86_nudza_pod_stropom() {
+        let mut r = Regulator::novy(urovne(&[1_000_000, 1_908_000], 4), Profil { ciel: 55.0, strop: 65.0 });
+        assert!(r.nudza(), "teplota ešte neznáma");
+        r.krok_s_vytazenim(58.0, 1.0, Some(0.1));
+        assert!(!r.nudza());
+        r.krok_s_vytazenim(58.0, 1.0, Some(0.1));
+        assert!(!r.nudza(), "nad cieľom, ale ďaleko od stropu");
+        // rýchly rast 58 → 60 °C (predpoveď o 30 s nad 62 °C) ešte nie je núdza – regulátor sám znižuje po krokoch
+        r.krok_s_vytazenim(60.0, 1.0, Some(0.1));
+        assert!(!r.nudza());
+        // bezpečný režim bez snímača (KLÍČ: krok so stropom + 5 °C)
+        r.krok(70.0, 1.0);
+        assert!(r.nudza());
+        let mut r = Regulator::novy(urovne(&[1_000_000, 1_908_000], 4), Profil { ciel: 55.0, strop: 65.0 });
+        r.krok_s_vytazenim(62.0, 1.0, Some(0.1));
+        assert!(r.nudza(), "strop − 3 °C");
     }
 
     #[test]
@@ -1239,24 +1278,54 @@ mod skusky_prehravania {
         let mut c = x96();
         let t0 = Instant::now();
         assert!(!c.aktivne());
-        assert_eq!(c.obmedz(plna()), plna(), "bez filmu bez obmedzenia");
+        assert_eq!(c.obmedz(plna(), false), plna(), "bez filmu bez obmedzenia");
         let r = c.riadok(FILM_HW, Some(56.0), X96, t0).expect("riadok denníka");
         assert_eq!(
             r,
             "strážca: chladné prehrávanie – strop 1200 MHz, jadrá 2 (začiatok filmu, meson-vdec, úroveň 1/3)"
         );
         assert_eq!(c.stav_pre_prehravac().as_deref(), Some("1/3"));
-        let u = c.obmedz(plna());
+        let u = c.obmedz(plna(), false);
         assert_eq!((u.jadra, u.takt_khz), (2, 1_200_000));
         assert!(u.prikon < 0.3 && u.vykon < plna().vykon);
-        // regulátor už sám nižšie (teplo) – obmedzenie ho nezvýši
-        let nizka = Uroven { jadra: 1, takt_khz: 1_000_000, prikon: 0.11, vykon: 0.13 };
-        assert_eq!(c.obmedz(nizka), nizka);
+        // regulátor nižšie (nad cieľom pri vyťažení nad 15 %) – dno chladného prehrávania drží stupeň filmu
+        let nizka = Uroven { jadra: 1, takt_khz: 500_000, prikon: 0.05, vykon: 0.07 };
+        let u = c.obmedz(nizka, false);
+        assert_eq!((u.jadra, u.takt_khz), (2, 1_200_000));
+        // núdza pod stropom – bezpečnosť má prednosť, len zníženie
+        assert_eq!(c.obmedz(nizka, true), nizka);
+        let u = c.obmedz(plna(), true);
+        assert_eq!((u.jadra, u.takt_khz), (2, 1_200_000));
         // Raspberry Pi 3: jadrá sa vypnúť nedajú (R194) – len takt
         let mut rpi3 = ChladnePrehravanie::nove(&[600_000, 1_400_000], 4, false).unwrap();
         rpi3.zacni("bcm2835-codec", Some(25.0), t0);
-        let u = rpi3.obmedz(*urovne(&[600_000, 1_400_000], 4).last().unwrap());
+        let u = rpi3.obmedz(*urovne(&[600_000, 1_400_000], 4).last().unwrap(), false);
         assert_eq!((u.jadra, u.takt_khz), (4, 600_000));
+    }
+
+    #[test]
+    fn regulator_nad_cielom_film_nezadusi_nudza_ma_prednost() {
+        // X96 pri 58 °C (nad cieľom 55 °C), vyťaženie pri 1200 MHz a 2 jadrách 30 % (nad prahom nečinnosti 15 %):
+        // regulátor sám znižuje každé 2 s až po najnižšiu úroveň – film drží dno chladného prehrávania
+        let mut r = Regulator::novy(urovne(&S905X3, 4), X96);
+        let mut c = x96();
+        let t0 = Instant::now();
+        c.riadok(FILM_HW, Some(58.0), X96, t0);
+        let mut vystup = plna();
+        for _ in 0..120 {
+            let u = r.krok_s_vytazenim(58.0, 1.0, Some(0.3));
+            vystup = c.obmedz(u, r.nudza());
+        }
+        assert_eq!(r.index(), 0, "regulátor sám na najnižšej úrovni");
+        assert_eq!((vystup.jadra, vystup.takt_khz), (2, 1_200_000), "film na stupni chladného prehrávania");
+        // núdza pod stropom (62 °C) – najnižšia úroveň regulátora
+        let u = r.krok_s_vytazenim(62.0, 1.0, Some(0.3));
+        assert!(r.nudza());
+        assert_eq!(c.obmedz(u, r.nudza()), r.uroven());
+        // koniec filmu – regulátor sám
+        c.riadok("TV (A8): TV FILM_VYSLEDOK cas_s=125.0 stav=ok", Some(62.0), X96, t0);
+        let u = r.krok_s_vytazenim(58.0, 1.0, Some(0.3));
+        assert_eq!(c.obmedz(u, r.nudza()), u);
     }
 
     #[test]
@@ -1267,7 +1336,7 @@ mod skusky_prehravania {
         let r = c.riadok(&sw, Some(60.0), X96, t0).unwrap();
         assert!(r.contains("nepoužije") && r.contains("sw-hevc"), "{r}");
         assert!(!c.aktivne());
-        assert_eq!(c.obmedz(plna()), plna());
+        assert_eq!(c.obmedz(plna(), false), plna());
         // úseky ani koniec nič nemenia
         assert_eq!(c.riadok(&teplo(0, 50, 0, 90, 99, 95), Some(60.0), X96, t0), None);
         assert_eq!(c.riadok("TV (A8): TV FILM_VYSLEDOK cas_s=30.0 stav=ok", Some(60.0), X96, t0), None);
@@ -1275,7 +1344,7 @@ mod skusky_prehravania {
         c.riadok(FILM_HW, Some(56.0), X96, t0);
         let r = c.riadok(&sw, Some(56.0), X96, t0).unwrap();
         assert!(r.contains("strop 1908 MHz, jadrá 4") && r.contains("sw-hevc"), "{r}");
-        assert_eq!(c.obmedz(plna()), plna());
+        assert_eq!(c.obmedz(plna(), false), plna());
         // zvuk bez videa – nič
         let radio = FILM_HW.replace("dekoder=meson-vdec", "dekoder=-");
         assert_eq!(c.riadok(&radio, Some(56.0), X96, t0), None);
@@ -1300,7 +1369,12 @@ mod skusky_prehravania {
         let r = c.riadok(&teplo(0, 0, 0, 8, 90, 75), Some(58.0), X96, t0).unwrap();
         assert!(r.contains("strop 1908 MHz, jadrá 4") && r.contains("procesor 90/75 %"), "{r}");
         assert_eq!(c.uroven(), Some(c.normal()));
-        assert_eq!(c.obmedz(plna()), plna(), "normál = bez obmedzenia");
+        assert_eq!(c.obmedz(plna(), false), plna(), "normál = bez stropu");
+        // pri normáli regulátor voľne medzi najvyšším chladným stupňom (dno) a plným výkonom
+        let stredna = Uroven { jadra: 4, takt_khz: 1_608_000, prikon: 0.8, vykon: 0.84 };
+        assert_eq!(c.obmedz(stredna, false), stredna);
+        let u = c.obmedz(Uroven { jadra: 1, takt_khz: 100_000, prikon: 0.01, vykon: 0.01 }, false);
+        assert_eq!((u.jadra, u.takt_khz), (2, 1_512_000));
         // ďalšie zhoršenie – vyššie už nie je
         assert_eq!(c.riadok(&teplo(0, 30, 0, 8, 90, 75), Some(58.0), X96, t0), None);
         // pokoj a teplo pri normáli: hlavné vlákno 60 % × 1908/1512 = 76 % – odhad zníženie nedovolí
@@ -1381,7 +1455,7 @@ mod skusky_prehravania {
         // na dne ostáva
         assert_eq!(c.riadok(&teplo(0, 0, 0, 8, 20, 15), Some(58.0), X96, t0), None);
         assert_eq!(c.uroven(), Some(0));
-        let u = c.obmedz(plna());
+        let u = c.obmedz(plna(), false);
         assert_eq!((u.jadra, u.takt_khz), (2, 667_000));
     }
 
@@ -1429,20 +1503,20 @@ mod skusky_prehravania {
         let r = c.riadok("TV (A8): TV FILM_VYSLEDOK cas_s=1800.0 stav=ok", Some(56.0), X96, t0).unwrap();
         assert_eq!(r, "strážca: chladné prehrávanie – strop 1908 MHz, jadrá 4 (koniec filmu – normál)");
         assert!(!c.aktivne() && c.stav_pre_prehravac().is_none());
-        assert_eq!(c.obmedz(plna()), plna());
+        assert_eq!(c.obmedz(plna(), false), plna());
         // chyba prehrávača (skúška A6)
         c.riadok(&FILM_HW.replace("TV (A8): TV ", "film (A6): "), Some(56.0), X96, t0);
         assert!(c.aktivne());
         let r =
             c.riadok("film (A6): FILM_CHYBA dekodér: Invalid argument (os error 22)", None, X96, t0).unwrap();
         assert!(r.contains("chyba prehrávača"), "{r}");
-        assert_eq!(c.obmedz(plna()), plna());
+        assert_eq!(c.obmedz(plna(), false), plna());
         // hostiteľ už neprehráva (Domov `PREHRAVANIE 0`, pád Domova)
         c.riadok(FILM_HW, Some(56.0), X96, t0);
         assert_eq!(c.poistka(true, t0 + Duration::from_secs(10)), None);
         let r = c.poistka(false, t0 + Duration::from_secs(11)).unwrap();
         assert!(r.contains("prehrávanie skončilo"), "{r}");
-        assert_eq!(c.obmedz(plna()), plna());
+        assert_eq!(c.obmedz(plna(), false), plna());
         // prehrávač mlčí (zaseknutý, pád bez konca hostiteľa): úsek každých 30 s drží režim, ticho 75 s → normál
         c.riadok(FILM_HW, Some(56.0), X96, t0);
         c.usek(
