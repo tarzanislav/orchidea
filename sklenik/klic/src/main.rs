@@ -214,6 +214,10 @@ mod nastavenia_oddiel;
 // IPTV, počasie, doplnky, poradie jazykov, Wi-Fi
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod nastavenia_krabicky;
+// H89 (A, 8. 12. 2026): šetrič obrazovky – rodinný album (obrazovka C `orchidea_tv::album`): fotky z karty
+// `ORCHIDEA/ALBUM/` na pozadí v chlade, zmenšené na rozmer obrazovky, poradie náhodne bez opakovania
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod setric_album;
 
 /// Verzia SKLENÍKA (dátum a odtlačok zostavenia z CI) – na obrazovke, aby bolo vidieť, ktorá karta beží.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

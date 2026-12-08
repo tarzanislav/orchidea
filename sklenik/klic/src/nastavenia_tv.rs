@@ -6,7 +6,7 @@
 //!   kľúč, vnútorná pamäť nikdy), pripojený len na čas čítania alebo zápisu, **dva sloty** `nastavenia-1`
 //!   a `nastavenia-2` s poradovým číslom a CRC-32 ([`crate::s3::zapis_slot`]) – výpadok počas zápisu nechá
 //!   predošlé nastavenia celé. Obsah je krátky text s kľúčmi `jazyk=`, `kalendar_mien=`, `velkost_pisma=`,
-//!   `rezim=`, `vystup_zvuku=`, `ostrost_4k=` ([`UlozeneNastavenia::text`]). Uložené sú len voľby, ktoré vlastník na TV naozaj
+//!   `rezim=`, `vystup_zvuku=`, `ostrost_4k=`, H89 `setric_…=` ([`UlozeneNastavenia::text`]). Uložené sú len voľby, ktoré vlastník na TV naozaj
 //!   urobil – ostatné platia zo `SKLENIK.TXT` (jazyk, kalendár mien), inak predvolené.
 //! - **Režim obrazu** (rozlíšenie a obnovovanie) len z toho, čo televízor ponúka (KMS, EDID): progresívne, 720 až
 //!   1080 riadkov, 16 : 9, 49 – 61 Hz ([`vhodny_rezim`]); 24 – 30 Hz nie (Domov sa ovláda ovládačom, pri 24 Hz je
@@ -33,7 +33,10 @@
 use crate::kms::{Kreslenie, Rezim};
 use crate::s3::MiestoS3;
 use orchidea_lokalizacia::KalendarMien;
-use orchidea_tv::nastavenia::{DruhVystupu, OstrostRozhrania, Pripojenie, RezimObrazu, VystupZvuku};
+use orchidea_tv::nastavenia::{
+    DruhSetrica, DruhVystupu, NastaveniaSetrica, OstrostRozhrania, Pripojenie, RezimObrazu,
+    SETRIC_INTERVAL_S, SETRIC_PO_MIN, VystupZvuku,
+};
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::miery::VelkostPisma;
 use std::io;
@@ -99,6 +102,9 @@ pub struct UlozeneNastavenia {
     pub vystup_zvuku: Option<String>,
     /// H49: ostrosť rozhrania pri 4K
     pub ostrost_4k: Option<OstrostRozhrania>,
+    /// **H89:** šetrič obrazovky (druh – Nočná orchidea alebo rodinný album, zapnúť po, interval fotiek, prelínanie,
+    /// hodiny); `setric_…=` – rovnaké kódy ako `/api/nastavenia` a `API-TOKENY.TXT`
+    pub setric: Option<NastaveniaSetrica>,
 }
 
 /// H49: kód ostrosti rozhrania na karte (`ostrost_4k=usporna|ostra`).
@@ -153,6 +159,16 @@ impl UlozeneNastavenia {
         if let Some(o) = self.ostrost_4k {
             t += &format!("ostrost_4k={}\n", kod_ostrosti(o));
         }
+        if let Some(s) = self.setric {
+            t += &format!(
+                "setric_druh={}\nsetric_po_min={}\nsetric_interval_s={}\nsetric_prelinanie={}\nsetric_hodiny={}\n",
+                kod_druhu_setrica(s.druh),
+                s.po_min,
+                s.interval_s,
+                kod_ano_nie(s.prelinanie),
+                kod_ano_nie(s.hodiny)
+            );
+        }
         t
     }
 
@@ -170,6 +186,13 @@ impl UlozeneNastavenia {
                 "rezim" => n.rezim = UlozenyRezim::z_textu(h),
                 "vystup_zvuku" => n.vystup_zvuku = Some(h.to_string()).filter(|h| platne_meno_karty(h)),
                 "ostrost_4k" => n.ostrost_4k = ostrost_z_kodu(h),
+                k if k.starts_with("setric_") => {
+                    // H89: neplatná hodnota platí ako neuložená – ostatné voľby šetriča ostanú
+                    let mut s = n.setric.unwrap_or_default();
+                    if zmen_setric(&mut s, k, h) {
+                        n.setric = Some(s);
+                    }
+                }
                 _ => {}
             }
         }
@@ -197,6 +220,9 @@ impl UlozeneNastavenia {
         if let Some(o) = self.ostrost_4k {
             v.push(format!("ostrosť 4K {}", kod_ostrosti(o)));
         }
+        if let Some(s) = self.setric {
+            v.push(popis_setrica(&s));
+        }
         if v.is_empty() { "nič uložené (predvolené)".into() } else { v.join(", ") }
     }
 }
@@ -212,6 +238,157 @@ pub fn citaj<M: MiestoS3>(m: &M) -> io::Result<UlozeneNastavenia> {
 pub fn uloz<M: MiestoS3>(m: &M, n: &UlozeneNastavenia) -> io::Result<()> {
     let o = m.otvor()?;
     crate::s3::zapis_slot(o.priecinok(), SLOT, n.text().as_bytes()).map(|_| ())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H89: šetrič obrazovky – rodinný album (vlastník 7. 12.; obrazovka C `orchidea_tv::album`, 36d6c93)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// H89: kód druhu šetriča (`setric_druh=nocna|album`).
+pub fn kod_druhu_setrica(d: DruhSetrica) -> &'static str {
+    match d {
+        DruhSetrica::NocnaOrchidea => "nocna",
+        DruhSetrica::Album => "album",
+    }
+}
+
+/// H89: `ano` / `nie` na karte a v API.
+pub fn kod_ano_nie(b: bool) -> &'static str {
+    if b { "ano" } else { "nie" }
+}
+
+/// Text bez diakritiky malými písmenami (voľby z telefónu, PC a súboru napísané po česky, slovensky, anglicky).
+fn bez_diakritiky(t: &str) -> String {
+    t.trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'ä' => 'a',
+            'č' => 'c',
+            'ď' => 'd',
+            'é' | 'ě' => 'e',
+            'í' => 'i',
+            'ľ' | 'ĺ' => 'l',
+            'ň' => 'n',
+            'ó' | 'ô' => 'o',
+            'ř' | 'ŕ' => 'r',
+            'š' => 's',
+            'ť' => 't',
+            'ú' | 'ů' => 'u',
+            'ý' => 'y',
+            'ž' => 'z',
+            c => c,
+        })
+        .collect()
+}
+
+/// H89: druh šetriča z textu (`nocna`, `nočná orchidea`, `night`, `album`, `rodinný album`, `family album` …).
+pub fn druh_setrica_z_textu(t: &str) -> Option<DruhSetrica> {
+    let t = bez_diakritiky(t);
+    if t.contains("album") {
+        Some(DruhSetrica::Album)
+    } else if ["nocn", "orchid", "night"].iter().any(|z| t.contains(z)) {
+        Some(DruhSetrica::NocnaOrchidea)
+    } else {
+        None
+    }
+}
+
+/// H89: áno / nie z textu (`ano`, `áno`, `zapnuté`, `on`, `1` …).
+pub fn ano_nie_z_textu(t: &str) -> Option<bool> {
+    match bez_diakritiky(t).as_str() {
+        "ano" | "a" | "1" | "zapnute" | "zapnuto" | "zap" | "on" | "yes" | "y" | "true" => Some(true),
+        "nie" | "ne" | "n" | "0" | "vypnute" | "vypnuto" | "vyp" | "off" | "no" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Číslo s nepovinnou jednotkou (`10`, `10 min`, `30 s`, `5min`) – (číslo, jednotka bez medzier).
+fn cislo_s_jednotkou(t: &str) -> Option<(u32, String)> {
+    let t = bez_diakritiky(t);
+    let cislic = t.bytes().take_while(u8::is_ascii_digit).count();
+    let n = t[..cislic].parse::<u32>().ok()?;
+    Some((n, t[cislic..].trim().trim_end_matches('.').to_string()))
+}
+
+/// H89: „Zapnúť po“ v minútach – len voľby obrazovky ([`SETRIC_PO_MIN`]).
+pub fn po_min_z_textu(t: &str) -> Option<u16> {
+    let (n, j) = cislo_s_jednotkou(t)?;
+    let m = match j.as_str() {
+        "" | "m" | "min" | "minut" | "minuty" | "minutes" => n,
+        "h" | "hod" | "hodina" | "hour" => n.checked_mul(60)?,
+        _ => return None,
+    };
+    SETRIC_PO_MIN.into_iter().find(|&x| u32::from(x) == m)
+}
+
+/// H89: „Fotka každých“ v sekundách – len voľby obrazovky ([`SETRIC_INTERVAL_S`]); `5 min` = 300 s.
+pub fn interval_z_textu(t: &str) -> Option<u16> {
+    let (n, j) = cislo_s_jednotkou(t)?;
+    let s = match j.as_str() {
+        "" | "s" | "sek" | "sekund" | "sekundy" | "sec" | "seconds" => n,
+        "m" | "min" | "minut" | "minuty" | "minutes" => n.checked_mul(60)?,
+        _ => return None,
+    };
+    SETRIC_INTERVAL_S.into_iter().find(|&x| u32::from(x) == s)
+}
+
+/// H89: jedna voľba šetriča podľa kľúča (`setric_druh`, `setric_po_min`, `setric_interval_s`, `setric_prelinanie`,
+/// `setric_hodiny` – na karte aj v API); `false` = neznámy kľúč alebo neplatná hodnota (nič sa nezmenilo).
+pub fn zmen_setric(s: &mut NastaveniaSetrica, kluc: &str, hodnota: &str) -> bool {
+    match kluc {
+        "setric_druh" => druh_setrica_z_textu(hodnota).map(|d| s.druh = d),
+        "setric_po_min" => po_min_z_textu(hodnota).map(|m| s.po_min = m),
+        "setric_interval_s" => interval_z_textu(hodnota).map(|i| s.interval_s = i),
+        "setric_prelinanie" => ano_nie_z_textu(hodnota).map(|b| s.prelinanie = b),
+        "setric_hodiny" => ano_nie_z_textu(hodnota).map(|b| s.hodiny = b),
+        _ => None,
+    }
+    .is_some()
+}
+
+/// H89: krátky popis šetriča do denníka (len voľby).
+pub fn popis_setrica(s: &NastaveniaSetrica) -> String {
+    match s.druh {
+        DruhSetrica::NocnaOrchidea => format!("šetrič Nočná orchidea po {} min", s.po_min),
+        DruhSetrica::Album => format!(
+            "šetrič album po {} min, fotka každých {} s, prelínanie {}, hodiny {}",
+            s.po_min,
+            s.interval_s,
+            kod_ano_nie(s.prelinanie),
+            kod_ano_nie(s.hodiny)
+        ),
+    }
+}
+
+/// H89: posledné známe nastavenia šetriča v procese TV (karta pri štarte, voľba na TV, `/api/nastavenia`, súbor
+/// `API-TOKENY.TXT`) – Domov sa podľa nich rozhodne pri nečinnosti; `None` = nič uložené (predvolené).
+static SETRIC: std::sync::Mutex<Option<NastaveniaSetrica>> = std::sync::Mutex::new(None);
+
+/// H89: nastavenia šetriča (uložené, inak predvolené – Nočná orchidea).
+pub fn setric() -> NastaveniaSetrica {
+    setric_ulozeny().unwrap_or_default()
+}
+
+/// H89: uložené nastavenia šetriča (`None` = nič uložené).
+pub fn setric_ulozeny() -> Option<NastaveniaSetrica> {
+    *SETRIC.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// H89: nové nastavenia šetriča pre tento proces (po načítaní z karty alebo uložení).
+pub fn nastav_setric(s: Option<NastaveniaSetrica>) {
+    *SETRIC.lock().unwrap_or_else(|e| e.into_inner()) = s;
+}
+
+/// **H89:** uloží len šetrič – prečíta slot `nastavenia`, zmení šetrič a zapíše (ostatné voľby ostanú); platí hneď
+/// aj v tomto procese ([`nastav_setric`]). Pre `/api/nastavenia` a `API-TOKENY.TXT` (Domov má voľby v pamäti –
+/// pri ďalšom uložení z TV si šetrič vezme odtiaľto).
+pub fn uloz_setric<M: MiestoS3>(m: &M, s: NastaveniaSetrica) -> io::Result<()> {
+    let mut n = citaj(m)?;
+    n.setric = Some(s);
+    uloz(m, &n)?;
+    nastav_setric(Some(s));
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -588,8 +765,17 @@ mod skusky {
             rezim: Some(UlozenyRezim { sirka: 1920, vyska: 1080, obnovovanie_mhz: 59_940 }),
             vystup_zvuku: Some("vc4hdmi0".into()),
             ostrost_4k: Some(OstrostRozhrania::Ostra),
+            setric: Some(NastaveniaSetrica {
+                druh: DruhSetrica::Album,
+                po_min: 15,
+                interval_s: 300,
+                prelinanie: true,
+                hodiny: false,
+            }),
         };
         let t = n.text();
+        assert!(t.contains("setric_druh=album\n") && t.contains("setric_interval_s=300\n"), "{t}");
+        assert!(t.contains("setric_prelinanie=ano\n") && t.contains("setric_hodiny=nie\n"), "{t}");
         assert!(t.contains("rezim=1920x1080@59940\n") && t.contains("velkost_pisma=najvacsie\n"), "{t}");
         assert!(t.contains("ostrost_4k=ostra\n") && n.popis().contains("ostrosť 4K ostra"), "{t}");
         assert_eq!(UlozeneNastavenia::z_textu(&t), n);
@@ -618,6 +804,57 @@ mod skusky {
         assert_eq!(UlozeneNastavenia::z_textu(" jazyk = EN \n").jazyk, Some(Jazyk::En));
         assert_eq!(UlozenyRezim::z_textu("0x1080@50000"), None);
         assert_eq!(UlozenyRezim::z_textu("1280x720@50000").map(|r| r.vyska), Some(720));
+    }
+
+    /// H89: voľby šetriča – kódy na karte, texty z telefónu a súboru (cs, sk, en), len voľby obrazovky.
+    #[test]
+    fn h89_setric_volby_z_textu() {
+        assert_eq!(druh_setrica_z_textu("Rodinný album"), Some(DruhSetrica::Album));
+        assert_eq!(druh_setrica_z_textu("family ALBUM"), Some(DruhSetrica::Album));
+        assert_eq!(druh_setrica_z_textu("Nočná orchidea"), Some(DruhSetrica::NocnaOrchidea));
+        assert_eq!(druh_setrica_z_textu("Noční orchidej"), Some(DruhSetrica::NocnaOrchidea));
+        assert_eq!(druh_setrica_z_textu("cierna"), None);
+        assert_eq!(po_min_z_textu("10"), Some(10));
+        assert_eq!(po_min_z_textu(" 30 min "), Some(30));
+        assert_eq!(po_min_z_textu("1 h"), Some(60));
+        assert_eq!(po_min_z_textu("7"), None, "len voľby obrazovky");
+        assert_eq!(interval_z_textu("30 s"), Some(30));
+        assert_eq!(interval_z_textu("5 min"), Some(300));
+        assert_eq!(interval_z_textu("900"), Some(900));
+        assert_eq!(interval_z_textu("45"), None);
+        assert_eq!(interval_z_textu("x"), None);
+        assert_eq!(ano_nie_z_textu("Áno"), Some(true));
+        assert_eq!(ano_nie_z_textu("vypnuté"), Some(false));
+        assert_eq!(ano_nie_z_textu("off"), Some(false));
+        assert_eq!(ano_nie_z_textu("možno"), None);
+        // na karte: neplatná hodnota jedného kľúča – ostatné voľby šetriča ostanú
+        let n = UlozeneNastavenia::z_textu("setric_druh=album\nsetric_po_min=7\nsetric_hodiny=nie\n");
+        let s = n.setric.unwrap();
+        assert_eq!((s.druh, s.po_min, s.hodiny), (DruhSetrica::Album, 10, false));
+        assert!(n.popis().contains("šetrič album po 10 min"), "{}", n.popis());
+        assert_eq!(UlozeneNastavenia::z_textu("setric_po_min=7\n").setric, None, "nič platné = neuložené");
+    }
+
+    /// H89: šetrič sa uloží do slotu nastavení Domova (ostatné voľby ostanú) a platí hneď v procese.
+    #[test]
+    fn h89_setric_ulozenie_a_nacitanie() {
+        let d = std::env::temp_dir().join(format!("orchidea-h89-setric-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let k = crate::s3::Priecinok(d.clone());
+        uloz(&k, &UlozeneNastavenia { jazyk: Some(Jazyk::Sk), ..Default::default() }).unwrap();
+        let s = NastaveniaSetrica {
+            druh: DruhSetrica::Album,
+            po_min: 5,
+            interval_s: 60,
+            prelinanie: true,
+            hodiny: true,
+        };
+        uloz_setric(&k, s).unwrap();
+        let n = citaj(&k).unwrap();
+        assert_eq!((n.jazyk, n.setric), (Some(Jazyk::Sk), Some(s)), "jazyk ostal, šetrič uložený");
+        // platí hneď v procese (hodnotu môže súbežne meniť skúška API – len že je)
+        assert!(setric_ulozeny().is_some());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -457,6 +457,43 @@ impl OddielKarty {
         Ok(otvorene)
     }
 
+    /// **H89:** priečinok `cesta` na dátovom oddiele **len na čítanie** (šetrič – rodinný album): ten istý výber
+    /// oddielu ako [`Self::otvor_na_datovom`], ale nič sa nevytvorí ani nezapíše (ani opis `CITAJ.TXT`); priečinok,
+    /// ktorý nie je, ostane neexistujúci (čítajúci ho uvidí prázdny). Oddiel je pripojený, kým žije [`Otvorene`].
+    /// Pripája sa s tými istými voľbami ako všetci (nie `MS_RDONLY`): iný proces KLÍČA (kontrola karty, hybrid) môže
+    /// ten istý oddiel súčasne pripájať na zápis a jadro by mu pri inom stave „len na čítanie“ vrátilo `EBUSY`.
+    pub fn otvor_na_datovom_citanie(&self, cesta: &str) -> io::Result<Otvorene> {
+        let zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let datove = &self.oddiely[..self.oddiely.len().saturating_sub(1)];
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
+        let mut chyba = io::Error::new(io::ErrorKind::NotFound, "karta nemá 2. oddiel FAT32");
+        let mut prvy = None;
+        for o in datove {
+            match Self::pripoj(o) {
+                Ok(()) if Path::new(BOD_PRIPOJENIA).join(KOREN_ORCHIDEA).is_dir() => {
+                    return Ok(Otvorene {
+                        priecinok: Path::new(BOD_PRIPOJENIA).join(cesta),
+                        bod: Some(BOD_PRIPOJENIA.into()),
+                        _zamok: Some(zamok),
+                    });
+                }
+                Ok(()) => {
+                    let _ = sys::odpoj(BOD_PRIPOJENIA);
+                    prvy.get_or_insert(o);
+                }
+                Err(e) => chyba = e,
+            }
+        }
+        // žiadny oddiel nemá `ORCHIDEA/` – prvý pripojiteľný (priečinok albumu na ňom nebude)
+        let Some(o) = prvy else { return Err(chyba) };
+        Self::pripoj(o)?;
+        Ok(Otvorene {
+            priecinok: Path::new(BOD_PRIPOJENIA).join(cesta),
+            bod: Some(BOD_PRIPOJENIA.into()),
+            _zamok: Some(zamok),
+        })
+    }
+
     /// **H60:** zmaže na 1. oddiele v priečinku `meno` súbory, ktoré prejdú `je_nas` (len naše – nič iné), a prázdny
     /// priečinok. Vráti počet zmazaných súborov; bez priečinka 0. Karta bez dátového oddielu – nič (1. oddiel je
     /// jediné miesto).

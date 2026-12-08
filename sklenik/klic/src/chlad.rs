@@ -35,6 +35,10 @@ pub enum StavObrazu {
     Vypnuty,
 }
 
+/// **H89:** rodinný album beží aspoň toľko sekúnd, kým sa obraz vypne (predvolené `vypni=` 10 min by ho inak
+/// nepustilo vôbec – „Zapnúť po“ je 5 – 60 min). [H] návrh A – rozhodne vlastník.
+pub const ALBUM_NAJMENEJ_S: u64 = 30 * 60;
+
 /// Zhasínanie obrazu v pokoji (bez stlačenia na vstupe).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Zhasinanie {
@@ -54,6 +58,19 @@ impl Zhasinanie {
             None => Some(predvolene),
         };
         Zhasinanie { cierny_po_s: s(zhasni_min, 180), vypnuty_po_s: s(vypni_min, 600) }
+    }
+
+    /// **H89 (šetrič – rodinný album, vlastník 7. 12.):** Domov ukazuje fotky namiesto čierneho obrazu – „čierny“
+    /// (`OBRAZ cierny`, Domov ho premení na album) po `album_po_min` minútach nečinnosti (voľba „Zapnúť po“ namiesto
+    /// `zhasni=`); vypnutý (a televízor do pohotovosti cez CEC) najskôr [`ALBUM_NAJMENEJ_S`] po začiatku albumu.
+    /// `vypni=0` (nikdy) ostáva nikdy. Bez albumu (`None`, 0) bez zmeny.
+    pub fn s_albumom(self, album_po_min: Option<u16>) -> Zhasinanie {
+        let Some(p) = album_po_min.filter(|p| *p > 0) else { return self };
+        let zaciatok = u64::from(p) * 60;
+        Zhasinanie {
+            cierny_po_s: Some(zaciatok),
+            vypnuty_po_s: self.vypnuty_po_s.map(|v| v.max(zaciatok + ALBUM_NAJMENEJ_S)),
+        }
     }
 
     pub fn stav(&self, necinnost_s: u64) -> StavObrazu {
@@ -908,6 +925,21 @@ mod skusky {
         let len_vypni = Zhasinanie::pre_tv(Some(0), Some(5));
         assert_eq!(len_vypni.stav(299), StavObrazu::Zapnuty);
         assert_eq!(len_vypni.stav(300), StavObrazu::Vypnuty);
+        // H89: šetrič album po 10 min – „čierny“ (album) po 10 min, vypnutý najskôr 30 min po začiatku albumu
+        let a = z.s_albumom(Some(10));
+        assert_eq!(
+            (a.stav(599), a.stav(600), a.stav(2399)),
+            (StavObrazu::Zapnuty, StavObrazu::Cierny, StavObrazu::Cierny)
+        );
+        assert_eq!(a.stav(2400), StavObrazu::Vypnuty);
+        assert_eq!(z.s_albumom(None), z);
+        assert_eq!(z.s_albumom(Some(0)), z);
+        assert_eq!(nikdy.s_albumom(Some(5)).stav(1_000_000), StavObrazu::Cierny, "vypni=0 ostáva nikdy");
+        let dlhy = Zhasinanie::pre_tv(Some(3), Some(120)).s_albumom(Some(5));
+        assert_eq!(
+            (dlhy.stav(299), dlhy.stav(300), dlhy.stav(7200)),
+            (StavObrazu::Zapnuty, StavObrazu::Cierny, StavObrazu::Vypnuty)
+        );
     }
 
     #[test]

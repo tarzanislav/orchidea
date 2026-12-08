@@ -15,7 +15,7 @@
 //!    vysielanie UDP `ORCHIDEA-NASTAVENIA?` menom krabičky a portom – len kým je obrazovka otvorená.
 //! 2. **Súbor `API-TOKENY.TXT` na 1. oddiele karty** ([`prenes_zo_suboru`]) – pre kamarátov bez zberača: riadky
 //!    `tmdb=`, `sledovanie_adresa=`, `sledovanie_token=` (H79: aj `s3_adresa=`, `iptv_…=`, `pocasie_obec=`,
-//!    `doplnok_adresa=`, `jazyky_…=`, `wifi=`, `wifi_heslo=` – [`crate::nastavenia_krabicky`]). KLÍČ ho pri štarte
+//!    `doplnok_adresa=`, `jazyky_…=`, `wifi=`, `wifi_heslo=`, H89 `setric_…=` – [`crate::nastavenia_krabicky`]). KLÍČ ho pri štarte
 //!    procesu TV raz prečíta, uloží a súbor **hneď prepíše na mieste** textom bez tokenov a hesiel (na karte neostane
 //!    čitateľný token ani heslo). Chýbajúci súbor dostane vzor.
 //! 3. **Ovládačom** v Nastaveniach (obrazovka C `orchidea_tv::api_tokeny::ZadanieApi`) – overenie a uloženie
@@ -171,7 +171,14 @@ pub fn vzor_suboru() -> String {
      jazyky_titulkov=\r\n\
      # Wi-Fi – názov siete a heslo (krabička uloží len kľúč WPA; platí od ďalšieho štartu)\r\n\
      wifi=\r\n\
-     wifi_heslo=\r\n"
+     wifi_heslo=\r\n\
+     # Šetrič obrazovky: nocna alebo album (fotky JPEG, PNG z priečinka ORCHIDEA/ALBUM/ na 2. oddiele karty);\r\n\
+     # zapnúť po minútach 5, 10, 15, 30, 60; fotka každých 10, 30, 60, 300, 900 sekúnd; prelínanie a hodiny ano/nie\r\n\
+     setric_druh=\r\n\
+     setric_po_min=\r\n\
+     setric_interval_s=\r\n\
+     setric_prelinanie=\r\n\
+     setric_hodiny=\r\n"
         .to_string()
 }
 
@@ -1672,6 +1679,39 @@ mod skusky {
         assert!(po.contains("POZOR") && !po.contains(HESLO) && !po.contains(KLUC), "{po}");
         assert!(r.iter().any(|x| x.contains("Počasie – obec: obec je vo viacerých krajoch")), "{r:?}");
         assert_eq!(dalsie_zo_suboru(&vzor_suboru()), ZiadostApi::default(), "vzor nič nemení");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// H89: šetrič zo súboru `API-TOKENY.TXT` – uloží sa do nastavení Domova (rovnako ako zo stránky), neplatná
+    /// voľba = nič sa neprenesie.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h89_subor_setric() {
+        use crate::nastavenia_krabicky::{DalsieNastavenia, skusky::dalsie};
+        use orchidea_tv::nastavenia::DruhSetrica;
+        let d = docasny("subor-h89");
+        let m = crate::s3::Priecinok(d.join("koren"));
+        std::fs::create_dir_all(d.join("koren")).unwrap();
+        let mut uloz = |_: &Zmena| -> Result<(), String> { Ok(()) };
+        let mut nove =
+            || Some(DalsieNastavenia { zo_suboru: true, ..dalsie(&d, Arc::new(Mutex::new(Vec::new()))) });
+        let vzor = vzor_suboru();
+        for id in crate::nastavenia_krabicky::POLIA_SETRICA {
+            assert!(vzor.contains(&format!("\r\n{id}=\r\n")), "vzor: {id}");
+        }
+        let s =
+            vzor.replace("setric_druh=", "setric_druh=album").replace("setric_po_min=", "setric_po_min=7");
+        std::fs::write(d.join("koren").join(SUBOR_TOKENOV), &s).unwrap();
+        let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
+        assert!(r.iter().any(|x| x.contains("Šetrič – zapnúť po")), "{r:?}");
+        assert_eq!(crate::nastavenia_tv::citaj(&crate::s3::Priecinok(d.join("DOMOV"))).unwrap().setric, None);
+        let s =
+            vzor.replace("setric_druh=", "setric_druh=album").replace("setric_hodiny=", "setric_hodiny=nie");
+        std::fs::write(d.join("koren").join(SUBOR_TOKENOV), &s).unwrap();
+        let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
+        assert!(r.iter().any(|x| x.contains("Šetrič obrazovky: uložené")), "{r:?}");
+        let n = crate::nastavenia_tv::citaj(&crate::s3::Priecinok(d.join("DOMOV"))).unwrap().setric.unwrap();
+        assert_eq!((n.druh, n.hodiny, n.po_min), (DruhSetrica::Album, false, 10));
         let _ = std::fs::remove_dir_all(&d);
     }
 

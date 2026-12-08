@@ -3334,7 +3334,9 @@ pub fn spusti() {
             if pokus && !pokus_zastaveny { merania.as_ref().and_then(|m| m.uplynulo_s()) } else { None };
         if tv {
             let n = nastavenie.as_ref().map(|(_, n)| n);
-            let zh = Zhasinanie::pre_tv(n.and_then(|n| n.zhasni_min), n.and_then(|n| n.vypni_min));
+            // H89: šetrič rodinný album v Domove – „čierny“ obraz je album po zvolených minútach
+            let zh = tv_domov
+                .zhasinanie(Zhasinanie::pre_tv(n.and_then(|n| n.zhasni_min), n.and_then(|n| n.vypni_min)));
             let necinnost = posledna_aktivita.elapsed().as_secs();
             let mut r = chlad::rozhodni(pokus_s, pocet_faz, fazy, necinnost, ciel_obrazu(&nastavenie), &zh);
             siet_spi_faza = r.siet_spi;

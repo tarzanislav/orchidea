@@ -72,6 +72,13 @@
 //!   televízor sa znova nesynchronizuje. Riadky `TV obrazovka …`, `TV štart Domova …` a `TV návrat (Domov) … po
 //!   hybride` končia `karta N ms · modeset nie · commit M ms` alebo `modeset áno (<dôvod>) · commit M ms`.
 //!
+//! - **Šetrič – rodinný album** (H89, 8. 12. 2026 – nápad vlastníka 7. 12.; obrazovka C `orchidea_tv::album`,
+//!   služba `setric_album.rs`): voľba v Nastaveniach (`PrikazSystemu::Setric` – slot `nastavenia` Domova,
+//!   `/api/nastavenia`, `API-TOKENY.TXT`, Zapisovač). Domov povie správcovi systému `SETRIC_ALBUM <min>` – ten potom
+//!   pošle `OBRAZ cierny` po „Zapnúť po“ (`chlad::Zhasinanie::s_albumom`) a Domov namiesto čierneho obrazu ukáže
+//!   fotky z karty (`ORCHIDEA/ALBUM/`); fotka každých N s, hodiny raz za minútu, snímky len počas prelínania, inak
+//!   slučka spí. Ľubovoľný kláves šetrič ukončí a nevykoná sa (H70); bez fotiek čierny obraz ako doteraz.
+//!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
 use crate::chlad::StavObrazu;
@@ -120,6 +127,8 @@ enum Vstup {
     AplikaciaHybridu(Option<crate::aplikacia_hybridu::Dlazdica>),
     /// H68: API tokeny – udalosť servera v domácej sieti alebo výsledok uloženia zadaného ovládačom
     Api(SpravaApi),
+    /// H89: šetrič – rodinný album: fotka z vlákna albumu (alebo žiadna na karte)
+    Album(crate::setric_album::SpravaAlbumu),
 }
 
 /// H68: správa pre obrazovky API tokenov.
@@ -682,6 +691,9 @@ struct Obrazovka {
     /// H70: stav roviny obrazu (zapnutý, čierny, vypnutý) – jedno miesto pre Domov aj obrazovky nad ním (S3, IPTV,
     /// Doplnky, Nastavenia); podľa neho [`krok_obrazu`] rozhodne, či kláves len prebudí. Nová obrazovka svieti.
     stav_obrazu: StavObrazu,
+    /// **H89:** šetrič – rodinný album ukazuje fotky: rovina svieti, ale pre slučky je obraz „čierny“ (kláves len
+    /// prebudí, Domov sa nekreslí) – do buffra ide len šetrič ([`Obrazovka::prenes_setric`])
+    setric: bool,
 }
 
 /// H70 (vlastník 7. 12. 20:48: „stlačenie klávesu je PREBUDENIE, ale po prebudení už majú klávesy presné svoje
@@ -915,6 +927,7 @@ impl Obrazovka {
             _ziva: ZivaObrazovka::nova(),
             otvorenie,
             stav_obrazu: StavObrazu::Zapnuty,
+            setric: false,
         };
         // H43: obrazovka je späť (po filme) – čakajúca otázka správcu systému dostane odpoveď
         if POTVRDENIE.skus() {
@@ -1125,14 +1138,34 @@ impl Obrazovka {
         }
     }
 
-    /// H70: stav roviny obrazu ([`Obrazovka::stav`]).
+    /// H70: stav roviny obrazu ([`Obrazovka::stav`]); H89: počas šetriča album „čierny“ (rovina svieti so šetričom).
     fn obraz(&self) -> StavObrazu {
-        self.stav_obrazu
+        if self.setric { StavObrazu::Cierny } else { self.stav_obrazu }
     }
 
-    /// H70: krok pre vstup `x` podľa stavu tejto obrazovky ([`krok_obrazu`]).
+    /// H70: krok pre vstup `x` podľa stavu tejto obrazovky ([`krok_obrazu`]); H89: počas šetriča album ako pri
+    /// čiernom obraze – kláves len prebudí, `OBRAZ zapnuty` prebudí, `OBRAZ vypnuty` vypne.
     fn krok_obrazu(&self, x: &Result<Vstup, impl Sized>) -> KrokObrazu {
-        x.as_ref().map_or(KrokObrazu::Spracuj, |x| krok_obrazu(self.stav_obrazu, x))
+        x.as_ref().map_or(KrokObrazu::Spracuj, |x| krok_obrazu(self.obraz(), x))
+    }
+
+    /// **H89:** obraz šetriča album do buffra (iné kreslenie počas šetriča do buffra nejde – [`Obrazovka::setric`]).
+    fn prenes_setric(&mut self, k: &orchidea_vzhlad::kreslic::Kreslic) {
+        let s = std::mem::replace(&mut self.setric, false);
+        self.meno = "Šetrič";
+        self.prenes(k);
+        self.setric = s;
+    }
+
+    /// **H89:** šetrič album skončil – v buffri nie je Domov (ďalšie kreslenie Domova celé alebo z pamäte).
+    fn koniec_setrica(&mut self) {
+        self.setric = false;
+        self.domov_na_obrazovke = false;
+    }
+
+    /// H89: rozmer obrazovky v obrazových bodoch (fotky albumu sa zmenšia naň).
+    fn rozmer_bodov(&self) -> (usize, usize) {
+        ((PLOCHA.0 * self.mierka).round() as usize, (PLOCHA.1 * self.mierka).round() as usize)
     }
 
     /// H70: zapne obraz po prebudení (terajšia obrazovka je už nakreslená); `kláves` – prebudil ho kláves, ktorý sa
@@ -1152,6 +1185,11 @@ impl Obrazovka {
     /// Plátno `p` do obrazového buffra od bodu `x0`, `y0` (orezané na buffer); H27: zapíše meranie odozvy, ak
     /// obraz odpovedá na kláves.
     fn prenes_body(&mut self, p: &orchidea_pismo::Platno, x0: usize, y0: usize) {
+        // H89: počas šetriča album sa nič iné do buffra nekreslí (napr. nová dlaždica Domova)
+        if self.setric {
+            self.domov_na_obrazovke = false;
+            return;
+        }
         self.prenosov += 1;
         let zaciatok = std::time::Instant::now();
         if let Some((pamat, riadok, w, h, _)) = self.kms.pamat() {
@@ -1163,6 +1201,10 @@ impl Obrazovka {
     /// H57: z celého plátna `p` (rozmer obrazovky) len obdĺžnik `r` (body plátna `x0, y0, x1, y1`) na to isté miesto
     /// obrazového buffra – ovládače meson a vc4 čítajú buffer priamo (bez kópie v jadre), stačí zapísať zmenu.
     fn prenes_obdlznik(&mut self, p: &orchidea_pismo::Platno, r: (usize, usize, usize, usize)) {
+        if self.setric {
+            self.domov_na_obrazovke = false;
+            return;
+        }
         self.prenosov += 1;
         let zaciatok = std::time::Instant::now();
         if let Some((pamat, riadok, w, h, _)) = self.kms.pamat() {
@@ -3188,7 +3230,8 @@ fn prehraj_s3(
                 | Vstup::Iptv(_)
                 | Vstup::Doplnky(_)
                 | Vstup::AplikaciaHybridu(_)
-                | Vstup::Api(_)),
+                | Vstup::Api(_)
+                | Vstup::Album(_)),
             ) => ine.push(x),
             // správca systému zavrel vstup – film sa zastaví, Domov potom skončí
             Ok(Vstup::Koniec) => {
@@ -3320,6 +3363,8 @@ impl VolbyTv {
                 nt::UlozeneNastavenia::default()
             }
         };
+        // H89: šetrič obrazovky platí v celom procese (Domov pri nečinnosti, `/api/nastavenia`)
+        nt::nastav_setric(ulozene.setric);
         VolbyTv {
             ulozene,
             karta,
@@ -3361,7 +3406,11 @@ impl VolbyTv {
     }
 
     /// Uloží voľby na kartu (oddiel pripojený len na čas zápisu); výsledok do záznamu.
-    fn uloz(&self) {
+    fn uloz(&mut self) {
+        // H89: šetrič mohol medzitým prísť z telefónu alebo PC (`/api/nastavenia` – `nt::uloz_setric`) – neprepísať
+        if let Some(s) = nt::setric_ulozeny() {
+            self.ulozene.setric = Some(s);
+        }
         match &self.karta {
             Some(k) => match nt::uloz(k, &self.ulozene) {
                 Ok(()) => println!("TV nastavenia: uložené ({})", self.ulozene.popis()),
@@ -3411,6 +3460,7 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         vystup_zvuku,
         verzia: crate::VERZIA.to_string(),
         krabicka: nt::krabicka(&model),
+        setric: nt::setric(),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -3696,8 +3746,14 @@ fn relacia_nastaveni(
                 }
                 obnov_udaje!();
             }
-            // C: šetrič obrazovky (druh, po, interval, prelínanie, hodiny) – uloženie a šetrič albumu zapojí A
-            PrikazSystemu::Setric(_) => {}
+            // H89: šetrič obrazovky (druh, po, interval, prelínanie, hodiny) – uloží sa a platí od ďalšej nečinnosti
+            PrikazSystemu::Setric(nove) => {
+                volby.ulozene.setric = Some(nove);
+                nt::nastav_setric(Some(nove));
+                println!("TV nastavenia: {}", nt::popis_setrica(&nove));
+                volby.uloz();
+                obnov_udaje!();
+            }
             PrikazSystemu::Zavriet => return KoniecNastaveni::Domov,
         }
     }
@@ -4231,6 +4287,118 @@ fn relacia_doplnkov(
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// H89 (A, 8. 12. 2026): šetrič obrazovky – rodinný album (obrazovka C `orchidea_tv::album`, služba `setric_album`)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H89:** bežiaci šetrič – rodinný album nad Domovom. Začne pri `OBRAZ cierny` (správca systému po „Zapnúť po“ –
+/// `SETRIC_ALBUM`), fotky dáva vlákno albumu ([`crate::setric_album::SluzbaAlbumu`]); slučka sa budí len na ďalšiu
+/// fotku (interval), na hodiny raz za minútu a počas prelínania na snímky – inak spí (chladný systém).
+struct AlbumDomova {
+    setric: orchidea_tv::album::SetricAlbum,
+    interval: Duration,
+    /// kedy požiadať o ďalšiu fotku (od prvej fotky)
+    dalsia: Option<std::time::Instant>,
+    /// ďalší snímok prelínania
+    snimok: Option<std::time::Instant>,
+    /// minúta na hodinách šetriča
+    minuta: Option<Cas>,
+    hodiny: bool,
+}
+
+impl AlbumDomova {
+    fn novy(st: StupnicaTv, n: orchidea_tv::nastavenia::NastaveniaSetrica) -> AlbumDomova {
+        AlbumDomova {
+            setric: orchidea_tv::album::SetricAlbum::novy(st, n),
+            interval: Duration::from_secs(u64::from(n.interval_s.max(5))),
+            dalsia: None,
+            snimok: None,
+            minuta: None,
+            hodiny: n.hodiny,
+        }
+    }
+
+    /// Najbližší čas, kedy treba niečo urobiť (`None` = len správa – fotka alebo kláves).
+    fn termin(&self) -> Option<std::time::Instant> {
+        let hodiny = self.hodiny.then(|| std::time::Instant::now() + do_dalsej_minuty(teraz_unix_ms()));
+        [self.dalsia, self.snimok, hodiny].into_iter().flatten().min()
+    }
+
+    /// Udalosti v čase: žiadosť o ďalšiu fotku, snímok prelínania, hodiny; prekreslí, keď treba.
+    fn krok(&mut self, o: &mut Obrazovka, v: &Vzhlad, sluzba: Option<&crate::setric_album::SluzbaAlbumu>) {
+        use orchidea_tv::album::UdalostAlbumu;
+        let teraz = std::time::Instant::now();
+        let mut kresli = false;
+        if self.dalsia.is_some_and(|t| teraz >= t) {
+            self.dalsia = Some(teraz + self.interval);
+            if let Some(s) = sluzba {
+                s.posli(crate::setric_album::PrikazAlbumu::Dalsia);
+            }
+        }
+        if self.snimok.is_some_and(|t| teraz >= t) {
+            kresli |= self.setric.udalost(UdalostAlbumu::Snimok);
+            self.snimok =
+                self.setric.potrebny_snimok().map(|ms| teraz + Duration::from_millis(u64::from(ms)));
+        }
+        let (_, cas) = miestny_cas(teraz_unix_ms().div_euclid(1000));
+        if self.minuta != Some(cas) {
+            self.minuta = Some(cas);
+            kresli |= self.setric.udalost(UdalostAlbumu::Cas { hodina: cas.hodina, minuta: cas.minuta });
+        }
+        if kresli {
+            self.kresli(o, v);
+        }
+    }
+
+    /// Nová fotka z vlákna albumu.
+    fn fotka(&mut self, o: &mut Obrazovka, v: &Vzhlad, f: Box<orchidea_tv::album::FotkaAlbumu>) {
+        let teraz = std::time::Instant::now();
+        if self.dalsia.is_none() {
+            self.dalsia = Some(teraz + self.interval);
+        }
+        if self.setric.udalost(orchidea_tv::album::UdalostAlbumu::Fotka(f)) {
+            self.kresli(o, v);
+        }
+        self.snimok = self.setric.potrebny_snimok().map(|ms| teraz + Duration::from_millis(u64::from(ms)));
+    }
+
+    /// Šetrič na obrazovku (bez fotky nič – ostáva Domov, kým fotka nepríde).
+    fn kresli(&self, o: &mut Obrazovka, v: &Vzhlad) {
+        if self.setric.ma_fotku() {
+            let k = self.setric.kresli(v, o.mierka);
+            o.prenes_setric(&k);
+        }
+    }
+}
+
+/// H89: vlákno albumu (pri prvom šetriči) – karta tohto procesu, teplota a cieľ strážcu; fotky idú do kanála slučky.
+fn spusti_album(odosli: &mpsc::Sender<Vstup>) -> Option<crate::setric_album::SluzbaAlbumu> {
+    let Some(karta) = pd::karta() else {
+        println!("TV šetrič: album – karta nedostupná – čierny obraz");
+        return None;
+    };
+    let tx = odosli.clone();
+    match crate::setric_album::SluzbaAlbumu::spusti(
+        Box::new(crate::setric_album::KartaAlbumu(karta.0)),
+        crate::plagaty::Teplo::krabicky(),
+        Box::new(move |m| {
+            let _ = tx.send(Vstup::Album(m));
+        }),
+        Box::new(|r| println!("{r}")),
+    ) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            println!("TV šetrič: album – vlákno sa nespustilo ({e})");
+            None
+        }
+    }
+}
+
+/// H89: šetrič album pri zvolenom druhu: `Some(po_min)` – riadok `SETRIC_ALBUM` pre správcu systému.
+fn album_po_min(n: &orchidea_tv::nastavenia::NastaveniaSetrica) -> Option<u16> {
+    (n.druh == orchidea_tv::nastavenia::DruhSetrica::Album).then_some(n.po_min)
+}
+
 fn beh(
     vstup: &mpsc::Receiver<Vstup>,
     odosli: &mpsc::Sender<Vstup>,
@@ -4400,7 +4568,21 @@ fn beh(
     let mut s3_plagaty: Option<u64> = None;
     let mut posledny_vstup = std::time::Instant::now();
     let mut kreslenie_plagatov = std::time::Instant::now();
+    // H89: šetrič – rodinný album (vlákno albumu sa spustí pri prvom šetriči); čo vie správca systému
+    let mut album: Option<AlbumDomova> = None;
+    let mut sluzba_albumu: Option<crate::setric_album::SluzbaAlbumu> = None;
+    let mut ohlaseny_setric: Option<Option<u16>> = None;
     loop {
+        // H89: správca systému zhasína podľa šetriča (album po „Zapnúť po“) – riadok pri štarte a pri zmene
+        let po = album_po_min(&nt::setric());
+        if ohlaseny_setric != Some(po) {
+            ohlaseny_setric = Some(po);
+            println!("{RIADOK_SETRIC} {}", po.unwrap_or(0));
+        }
+        // H89: šetrič album – ďalšia fotka, snímok prelínania, hodiny
+        if let Some(a) = album.as_mut() {
+            a.krok(&mut o, &v, sluzba_albumu.as_ref());
+        }
         // hodiny raz za minútu (Domov nemá vlastný časovač – chladný systém); pri zhasnutom obraze nič – po
         // prebudení sa prekreslí celý Domov s čerstvými hodinami
         if o.obraz() == StavObrazu::Zapnuty {
@@ -4429,6 +4611,12 @@ fn beh(
         // časovača (prebudí ho tlačidlo alebo správca systému)
         let prijate = if let Some(x) = z_odlozenych(&mut navyse) {
             Ok(x)
+        } else if let Some(a) = album.as_ref() {
+            // H89: šetrič album – spánok do ďalšej fotky, snímku prelínania alebo minúty hodín
+            let cakaj = a.termin().map_or(Duration::from_secs(3600), |t| {
+                t.saturating_duration_since(std::time::Instant::now())
+            });
+            prijmi_do(vstup, cakaj)
         } else if o.obraz() == StavObrazu::Zapnuty {
             // R440: čakajúce hľadanie S3 (pauza v písaní) skráti spánok
             let mut cakaj = do_dalsej_minuty(teraz_unix_ms());
@@ -4449,6 +4637,14 @@ fn beh(
             KrokObrazu::Spracuj => {}
             KrokObrazu::Nic => continue,
             KrokObrazu::Prebud => {
+                // H89: šetrič album končí – kláves sa nevykoná (H70), Domov sa nakreslí celý
+                if album.take().is_some() {
+                    o.koniec_setrica();
+                    if let Some(s) = sluzba_albumu.as_ref() {
+                        s.posli(crate::setric_album::PrikazAlbumu::Koniec);
+                    }
+                    println!("TV obraz: šetrič album skončil");
+                }
                 let po = std::mem::take(&mut po_vypnuti);
                 let klaves = matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_)));
                 minuta = prebud(
@@ -4465,6 +4661,31 @@ fn beh(
                 continue;
             }
             KrokObrazu::Zhasni(s) => {
+                // H89: šetrič – rodinný album namiesto čierneho obrazu (nad Domovom; nad S3 a oknom Počasia čierny)
+                let n = nt::setric();
+                let chce_album = s == StavObrazu::Cierny
+                    && album.is_none()
+                    && s3.is_none()
+                    && okno.is_none()
+                    && album_po_min(&n).is_some();
+                if chce_album && sluzba_albumu.is_none() {
+                    sluzba_albumu = spusti_album(odosli);
+                }
+                if chce_album && let Some(sl) = sluzba_albumu.as_ref() {
+                    let (w, h) = o.rozmer_bodov();
+                    sl.posli(crate::setric_album::PrikazAlbumu::Zacni { sirka: w, vyska: h });
+                    album = Some(AlbumDomova::novy(st, n));
+                    o.setric = true;
+                    println!("TV obraz: šetrič – rodinný album ({})", nt::popis_setrica(&n));
+                    continue;
+                }
+                // vypnutý obraz (nečinnosť, televízor zaspal) – šetrič album končí
+                if album.take().is_some() {
+                    o.koniec_setrica();
+                    if let Some(sl) = sluzba_albumu.as_ref() {
+                        sl.posli(crate::setric_album::PrikazAlbumu::Koniec);
+                    }
+                }
                 if o.stav(s) {
                     println!("TV obraz: {}", if s == StavObrazu::Cierny { "čierny" } else { "vypnutý" });
                 }
@@ -4550,6 +4771,18 @@ fn beh(
             // aj objaviť alebo zmiznúť – nové údaje, potom meno a ikona ako pri dlaždici servera médií)
             // H68: neskorá správa obrazovky API tokenov (obrazovka je už zatvorená) – nič
             Ok(Vstup::Api(_)) => {}
+            // H89: fotka šetriča album; bez fotky na karte doterajší šetrič (čierny obraz); po konci šetriča nič
+            Ok(Vstup::Album(sprava)) => match (album.as_mut(), sprava) {
+                (Some(a), crate::setric_album::SpravaAlbumu::Fotka(f)) => a.fotka(&mut o, &v, f),
+                (Some(_), crate::setric_album::SpravaAlbumu::Ziadna) => {
+                    album = None;
+                    o.koniec_setrica();
+                    if o.stav(StavObrazu::Cierny) {
+                        println!("TV obraz: čierny (album bez fotiek)");
+                    }
+                }
+                (None, _) => {}
+            },
             Ok(Vstup::AplikaciaHybridu(a)) => {
                 *APLIKACIA_HYBRIDU.lock().unwrap_or_else(|e| e.into_inner()) = a;
                 let _ = d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
@@ -5083,7 +5316,8 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
                 | Vstup::Iptv(_)
                 | Vstup::Doplnky(_)
                 | Vstup::AplikaciaHybridu(_)
-                | Vstup::Api(_)),
+                | Vstup::Api(_)
+                | Vstup::Album(_)),
             ) => ine.push(x),
             // ako predtým: film dobehne, Domov potom skončí
             Ok(Vstup::Koniec) => koniec.set(true),
@@ -5410,10 +5644,15 @@ pub struct RiadenieTv {
     po_merani: bool,
     /// H67: Domov už bežal (pri štarte sa stavová obrazovka KLÍČA neukáže, kým Domov nenabehne)
     bezal: bool,
+    /// **H89:** Domov má šetrič rodinný album po toľkých minútach (`SETRIC_ALBUM`) – zhasínanie podľa neho
+    setric_album: Option<u16>,
 }
 
 /// H37: riadok Domova „spusti aplikáciu hybridu“ (`HYBRID <kód jazyka Domova>`) – Domov potom sám skončí.
 const RIADOK_HYBRID: &str = "HYBRID";
+/// **H89:** riadok Domova pre správcu systému – šetrič rodinný album po N minútach (`SETRIC_ALBUM N`, 0 = nie):
+/// „čierny“ obraz (`OBRAZ cierny`) je potom album v Domove ([`crate::chlad::Zhasinanie::s_albumom`]).
+const RIADOK_SETRIC: &str = "SETRIC_ALBUM";
 /// H37: argument `klic --tv` po návrate z hybridu – zameranie na dlaždicu aplikácie.
 const ARG_PO_HYBRIDE: &str = "--po-hybride";
 /// H67: argument `klic --tv` po meraní pri nečinnosti – obraz Domova z `/run` hneď (H62), bez zmeny zamerania.
@@ -5432,6 +5671,8 @@ enum RiadokDomova<'a> {
     LenPoistke,
     /// H37: dlaždica aplikácie hybridu – Domov končí, spustiť hybrid (jazyk Domova)
     Hybrid(&'a str),
+    /// H89: šetrič – rodinný album po N minútach nečinnosti (`SETRIC_ALBUM N`; 0 = album nie je zvolený)
+    SetricAlbum(u16),
     /// ostatné – do záznamu
     Zaznam(&'a str),
 }
@@ -5443,6 +5684,11 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
         "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
         "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
         t if t.starts_with("TV FILM_OTVARA ") => RiadokDomova::LenPoistke,
+        t if let Some(n) = t.strip_prefix(RIADOK_SETRIC).and_then(|x| x.strip_prefix(' '))
+            && let Ok(n) = n.trim().parse::<u16>() =>
+        {
+            RiadokDomova::SetricAlbum(n)
+        }
         t => match t.strip_prefix(RIADOK_HYBRID).and_then(|j| j.strip_prefix(' ')) {
             Some(j) if !j.trim().is_empty() => RiadokDomova::Hybrid(j.trim()),
             _ => RiadokDomova::Zaznam(r),
@@ -5552,6 +5798,7 @@ impl RiadenieTv {
                                 RiadokDomova::Prehravanie(p) => self.prehrava = p,
                                 RiadokDomova::Zijem | RiadokDomova::LenPoistke => {}
                                 RiadokDomova::Hybrid(j) => self.hybrid = Some((j.to_string(), teraz)),
+                                RiadokDomova::SetricAlbum(n) => self.setric_album = (n > 0).then_some(n),
                                 RiadokDomova::Zaznam(r) => h.push(format!("TV (A8): {r}")),
                             }
                         }
@@ -5779,6 +6026,12 @@ impl RiadenieTv {
             self.obraz = Some(s);
             self.posli(&format!("OBRAZ {}", slovo_obrazu(s)));
         }
+    }
+
+    /// **H89:** zhasínanie TV so šetričom Domova: pri rodinnom albume „čierny“ obraz = album po zvolených minútach
+    /// ([`crate::chlad::Zhasinanie::s_albumom`]); bez albumu `zhasni=` a `vypni=` ako doteraz.
+    pub fn zhasinanie(&self, z: crate::chlad::Zhasinanie) -> crate::chlad::Zhasinanie {
+        z.s_albumom(self.setric_album)
     }
 
     /// A8 (4. 12. 2026): Domov poslal `VYPNUT` od posledného volania.
@@ -6494,6 +6747,10 @@ mod skusky {
         assert_eq!(riadok_domova("VYPNUT"), RiadokDomova::Vypnut);
         assert_eq!(riadok_domova("PREHRAVANIE 1\r"), RiadokDomova::Prehravanie(true));
         assert_eq!(riadok_domova("PREHRAVANIE 0"), RiadokDomova::Prehravanie(false));
+        // H89: šetrič album – nejde do záznamu
+        assert_eq!(riadok_domova("SETRIC_ALBUM 10\r"), RiadokDomova::SetricAlbum(10));
+        assert_eq!(riadok_domova("SETRIC_ALBUM 0"), RiadokDomova::SetricAlbum(0));
+        assert_eq!(riadok_domova("SETRIC_ALBUM x"), RiadokDomova::Zaznam("SETRIC_ALBUM x"));
         assert_eq!(
             riadok_domova("TV počasie: údaje obnovené (3 dni)"),
             RiadokDomova::Zaznam("TV počasie: údaje obnovené (3 dni)")

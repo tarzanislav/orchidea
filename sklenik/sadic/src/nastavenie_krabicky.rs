@@ -90,7 +90,7 @@ pub struct Pole {
 }
 
 /// Sekcie v poradí karty Setup.
-pub const SEKCIE: [Sekcia; 7] = [
+pub const SEKCIE: [Sekcia; 8] = [
     Sekcia {
         id: "api_tokeny",
         nazov: [
@@ -158,10 +158,20 @@ pub const SEKCIE: [Sekcia; 7] = [
             "Home Wi-Fi network. The box keeps only the WPA key, not the password; applies from the next start.",
         ],
     },
+    // H89: šetrič obrazovky – rodinný album (krabička `nastavenia_krabicky::sekcia_setrica`)
+    Sekcia {
+        id: "setric",
+        nazov: ["Spořič obrazovky", "Šetrič obrazovky", "Screen saver"],
+        popis: [
+            "Rodinné album: fotky (JPEG, PNG) ze složky ORCHIDEA\\ALBUM na 2. oddílu karty místo černé obrazovky.",
+            "Rodinný album: fotky (JPEG, PNG) z priečinka ORCHIDEA\\ALBUM na 2. oddiele karty namiesto čiernej obrazovky.",
+            "Family album: photos (JPEG, PNG) from the folder ORCHIDEA\\ALBUM on the 2nd card partition instead of a black screen.",
+        ],
+    },
 ];
 
 /// Všetky polia karty Setup v poradí.
-pub const POLIA: [Pole; 15] = [
+pub const POLIA: [Pole; 20] = [
     Pole {
         id: "tmdb",
         sekcia: 0,
@@ -293,6 +303,46 @@ pub const POLIA: [Pole; 15] = [
         na_kartu: true,
         nazov: ["Heslo Wi-Fi", "Heslo Wi-Fi", "Wi-Fi password"],
         napoveda: ["heslo sítě", "heslo siete", "network password"],
+    },
+    Pole {
+        id: "setric_druh",
+        sekcia: 7,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Spořič", "Šetrič", "Screen saver"],
+        napoveda: ["nocna nebo album", "nocna alebo album", "nocna (night orchid) or album"],
+    },
+    Pole {
+        id: "setric_po_min",
+        sekcia: 7,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Zapnout po (min)", "Zapnúť po (min)", "Start after (min)"],
+        napoveda: ["5, 10, 15, 30 nebo 60", "5, 10, 15, 30 alebo 60", "5, 10, 15, 30 or 60"],
+    },
+    Pole {
+        id: "setric_interval_s",
+        sekcia: 7,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Fotka každých (s)", "Fotka každých (s)", "Photo every (s)"],
+        napoveda: ["10, 30, 60, 300 nebo 900", "10, 30, 60, 300 alebo 900", "10, 30, 60, 300 or 900"],
+    },
+    Pole {
+        id: "setric_prelinanie",
+        sekcia: 7,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Prolínání fotek", "Prelínanie fotiek", "Photo crossfade"],
+        napoveda: ["ano nebo nie", "ano alebo nie", "ano (yes) or nie (no)"],
+    },
+    Pole {
+        id: "setric_hodiny",
+        sekcia: 7,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Hodiny a datum fotky", "Hodiny a dátum fotky", "Clock and photo date"],
+        napoveda: ["ano nebo nie", "ano alebo nie", "ano (yes) or nie (no)"],
     },
 ];
 
@@ -1117,6 +1167,28 @@ mod skusky {
         assert_eq!(Jazyk::z_langid(0x05), Jazyk::Cs);
         assert_eq!(Jazyk::z_langid(0x1B), Jazyk::Sk);
         assert_eq!(Jazyk::z_langid(0x07), Jazyk::En);
+    }
+
+    /// H89: šetrič obrazovky – sekcia a polia s id krabičky (`nastavenia_krabicky::POLIA_SETRICA`), na kartu aj
+    /// cez sieť (cez sieť sa pole zapne samo, keď ho krabička ponúkne – staršia krabička ho nemá).
+    #[test]
+    fn h89_setric_v_setupe() {
+        let s = SEKCIE.iter().position(|x| x.id == "setric").expect("sekcia šetriča");
+        let ids: Vec<&str> = polia_sekcie(s).into_iter().map(|i| POLIA[i].id).collect();
+        assert_eq!(
+            ids,
+            ["setric_druh", "setric_po_min", "setric_interval_s", "setric_prelinanie", "setric_hodiny"]
+        );
+        assert!(polia_sekcie(s).into_iter().all(|i| POLIA[i].na_kartu && !POLIA[i].tajne));
+        for j in [Jazyk::Cs, Jazyk::Sk, Jazyk::En] {
+            assert!(!j.t(SEKCIE[s].nazov).is_empty() && j.t(SEKCIE[s].popis).contains("ALBUM"));
+        }
+        let mut h = Hodnoty::default();
+        h.nastav("setric_druh", "album");
+        h.nastav("setric_po_min", "15");
+        let t = text_tokenov(&h).unwrap().unwrap();
+        assert!(t.contains("setric_druh=album\r\n") && t.contains("setric_po_min=15\r\n"), "{t}");
+        assert_eq!(popis_karty(Jazyk::Sk, &h), vec!["Šetrič obrazovky"]);
     }
 
     #[test]

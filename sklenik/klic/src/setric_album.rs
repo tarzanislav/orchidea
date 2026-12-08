@@ -1,0 +1,848 @@
+//! **H89 – šetrič obrazovky: rodinný album, strana A** (vlákno A, 8. 12. 2026; nápad vlastníka 7. 12.: namiesto
+//! čiernej obrazovky fotky rodiny; obrazovka C `orchidea_tv::album`, 36d6c93). Domov (`tv_obrazovka.rs`) pri
+//! nečinnosti vytvorí `SetricAlbum` a fotky mu dáva táto služba:
+//!
+//! - **fotky z karty:** priečinok `ORCHIDEA/ALBUM/` na 2. oddiele (aj podpriečinky do hĺbky [`NAJVIAC_HLBKA`],
+//!   najviac [`NAJVIAC_FOTIEK`] súborov v poradí mien), JPEG a PNG – vlastné dekodéry `orchidea_formaty`;
+//! - **poradie náhodné bez opakovania**, kým neprejdú všetky ([`Poradie`] – Fisher–Yates, xorshift64*); nový kolobeh
+//!   nezačne fotkou, ktorá bola práve posledná; poradie prežije ďalší šetrič, kým sa zoznam nezmení;
+//! - **zmenšenie na rozmer obrazovky v obrazových bodoch** ([`rozmer_na_obrazovku`]: 1080p ≤ 1920 × 1080, 4K ≤
+//!   3840 × 2160, pomer strán ostane, menšia fotka sa nezväčšuje): JPEG zmenšený už v DCT (1/2–1/8 – najviac, aby
+//!   bol ešte aspoň rozmeru obrazovky), potom plošné priemerovanie v lineárnom svetle (`plagaty::zmensi_plosne`);
+//!   **natočenie Exif** (`nahlad::na_zobrazenie`) a **dátum snímania** Exif `DateTimeOriginal` ([`datum_snimania`]);
+//! - **na pozadí, v chlade** ([`SluzbaAlbumu`]): jedno vlákno s nízkou prioritou, spí na kanáli (žiadny časovač);
+//!   pripravená je vždy len **ďalšia** fotka (nie album v RAM); krabička na cieli strážcu (tepelná brána ako plagáty
+//!   H72) → ďalšia fotka sa nepripraví a terajšia ostane o interval dlhšie (pomalšie, po jednom);
+//! - **karta len na čítanie:** oddiel pripojený len na čas zoznamu alebo čítania jedného súboru
+//!   (`OddielKarty::otvor_na_datovom_citanie` – nič sa nevytvorí ani nezapíše);
+//! - **súkromie:** mená a obsah fotiek nikdy do denníka ani zberača – len počty a časy
+//!   (`TV šetrič: album – N fotiek na karte, fotka X ms (čítanie A, dekódovanie B, zmenšenie C)`).
+
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use orchidea_formaty::obraz::Limity;
+use orchidea_tv::album::FotkaAlbumu;
+use orchidea_tv::s3::Plagat;
+
+use crate::plagaty::Teplo;
+
+/// Priečinok albumu na 2. oddiele karty.
+pub const PRIECINOK_ALBUMU: &str = "ORCHIDEA/ALBUM";
+/// Najviac fotiek v zozname (ďalšie v poradí mien sa vynechajú – v denníku „aspoň“).
+pub const NAJVIAC_FOTIEK: usize = 5000;
+/// Najväčšia hĺbka podpriečinkov.
+pub const NAJVIAC_HLBKA: usize = 8;
+/// Najväčší súbor fotky, ktorý sa číta.
+pub const NAJVIAC_BAJTOV: u64 = 48 << 20;
+/// Koľko súborov sa najviac skúsi pri jednej žiadosti o fotku (chybné, posledná zobrazená).
+const POKUSOV: usize = 8;
+
+/// Limity dekodéra (ako plagáty – 50 Mpx).
+fn limity() -> Limity {
+    Limity { pixelov: 50_000_000, bajtov: 256 << 20, metadat: 8 << 20 }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// zoznam fotiek
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Súbor je fotka albumu (JPEG, PNG podľa prípony; skryté súbory – napr. `._` z macOS – nie).
+pub fn je_fotka(meno: &str) -> bool {
+    if meno.starts_with('.') {
+        return false;
+    }
+    let m = meno.to_ascii_lowercase();
+    [".jpg", ".jpeg", ".jpe", ".png"].iter().any(|p| m.ends_with(p))
+}
+
+/// Zoznam fotiek albumu.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ZoznamFotiek {
+    /// cesty vzhľadom na priečinok albumu v poradí mien (priečinok po priečinku)
+    pub fotky: Vec<PathBuf>,
+    /// ďalšie fotky nad [`NAJVIAC_FOTIEK`] sa vynechali
+    pub nad_limit: bool,
+    /// priečinky, ktoré sa nedali čítať
+    pub chyby: usize,
+}
+
+impl ZoznamFotiek {
+    /// Odtlačok zoznamu (FNV-1a mien) – zmena zoznamu = nové poradie.
+    pub fn odtlacok(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for f in &self.fotky {
+            for b in f.as_os_str().as_encoded_bytes().iter().chain([&0u8]) {
+                h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        h
+    }
+}
+
+/// Fotky v priečinku `koren` a jeho podpriečinkoch (bez nasledovania odkazov); `koren`, ktorý nie je = prázdny.
+pub fn zoznam_v(koren: &Path) -> ZoznamFotiek {
+    let mut z = ZoznamFotiek::default();
+    if !koren.is_dir() {
+        return z;
+    }
+    // do hĺbky v poradí mien – priečinok po priečinku (poradie nezávisí od poradia položiek FAT)
+    let mut zasobnik = vec![(PathBuf::new(), 0usize)];
+    while let Some((rel, hlbka)) = zasobnik.pop() {
+        let Ok(rd) = std::fs::read_dir(koren.join(&rel)) else {
+            z.chyby += 1;
+            continue;
+        };
+        let mut subory = Vec::new();
+        let mut priecinky = Vec::new();
+        for e in rd.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            let meno = e.file_name();
+            let m = meno.to_string_lossy();
+            if t.is_dir() && hlbka < NAJVIAC_HLBKA && !m.starts_with('.') {
+                priecinky.push(rel.join(&meno));
+            } else if t.is_file() && je_fotka(&m) {
+                subory.push(rel.join(&meno));
+            }
+        }
+        subory.sort();
+        for s in subory {
+            if z.fotky.len() >= NAJVIAC_FOTIEK {
+                z.nad_limit = true;
+                return z;
+            }
+            z.fotky.push(s);
+        }
+        priecinky.sort();
+        zasobnik.extend(priecinky.into_iter().rev().map(|p| (p, hlbka + 1)));
+    }
+    z
+}
+
+/// Odkiaľ sú fotky: na krabičke karta ([`KartaAlbumu`]), v skúškach priečinok ([`PriecinokAlbumu`]).
+pub trait ZdrojAlbumu: Send {
+    /// Zoznam fotiek (karta pripojená len na čas zoznamu).
+    fn zoznam(&self) -> io::Result<ZoznamFotiek>;
+    /// Bajty jednej fotky (karta pripojená len na čas čítania).
+    fn citaj(&self, cesta: &Path) -> io::Result<Vec<u8>>;
+}
+
+/// Súbor najviac [`NAJVIAC_BAJTOV`].
+fn citaj_subor(p: &Path) -> io::Result<Vec<u8>> {
+    let f = std::fs::File::open(p)?;
+    let dlzka = f.metadata()?.len();
+    if dlzka > NAJVIAC_BAJTOV {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "fotka je priveľká"));
+    }
+    let mut v = Vec::with_capacity(dlzka as usize);
+    f.take(NAJVIAC_BAJTOV).read_to_end(&mut v)?;
+    Ok(v)
+}
+
+/// Album na 2. oddiele karty tohto procesu.
+pub struct KartaAlbumu(pub crate::s3::OddielKarty);
+
+impl ZdrojAlbumu for KartaAlbumu {
+    fn zoznam(&self) -> io::Result<ZoznamFotiek> {
+        let o = self.0.otvor_na_datovom_citanie(PRIECINOK_ALBUMU)?;
+        Ok(zoznam_v(o.priecinok()))
+    }
+
+    fn citaj(&self, cesta: &Path) -> io::Result<Vec<u8>> {
+        let o = self.0.otvor_na_datovom_citanie(PRIECINOK_ALBUMU)?;
+        citaj_subor(&o.priecinok().join(cesta))
+    }
+}
+
+/// Album v obyčajnom priečinku (skúšky).
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct PriecinokAlbumu(pub PathBuf);
+
+impl ZdrojAlbumu for PriecinokAlbumu {
+    fn zoznam(&self) -> io::Result<ZoznamFotiek> {
+        Ok(zoznam_v(&self.0))
+    }
+
+    fn citaj(&self, cesta: &Path) -> io::Result<Vec<u8>> {
+        citaj_subor(&self.0.join(cesta))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// poradie – náhodne bez opakovania
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Poradie fotiek: náhodná permutácia (Fisher–Yates), kým neprejdú všetky; potom nová.
+#[derive(Debug, Clone)]
+pub struct Poradie {
+    zostava: Vec<u32>,
+    stav: u64,
+    posledna: Option<u32>,
+    /// pre koľko fotiek a aký zoznam je permutácia
+    zoznam: (usize, u64),
+}
+
+impl Poradie {
+    pub fn nove(semienko: u64) -> Poradie {
+        Poradie { zostava: Vec::new(), stav: semienko | 1, posledna: None, zoznam: (0, 0) }
+    }
+
+    /// xorshift64* (Marsaglia 2003; Vigna 2016).
+    fn nahodne(&mut self) -> u64 {
+        let mut x = self.stav;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.stav = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Ďalšia fotka z `n` (zoznam s odtlačkom `odtlacok`); iný zoznam = nová permutácia. `None` = žiadna fotka.
+    pub fn dalsia(&mut self, n: usize, odtlacok: u64) -> Option<usize> {
+        if n == 0 {
+            return None;
+        }
+        if self.zoznam != (n, odtlacok) {
+            self.zoznam = (n, odtlacok);
+            self.zostava.clear();
+            self.posledna = None;
+        }
+        if self.zostava.is_empty() {
+            let mut v: Vec<u32> = (0..n as u32).collect();
+            for i in (1..v.len()).rev() {
+                let j = (self.nahodne() % (i as u64 + 1)) as usize;
+                v.swap(i, j);
+            }
+            // berie sa od konca: nový kolobeh nezačne fotkou, ktorá bola práve posledná
+            if v.len() > 1 && v.last().copied() == self.posledna {
+                v.swap(0, n - 1);
+            }
+            self.zostava = v;
+        }
+        let i = self.zostava.pop()?;
+        self.posledna = Some(i);
+        Some(i as usize)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// fotka na obrazovku
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Rozmer fotky `w × h`, ktorá sa zmestí do obrazovky `sw × sh` v obrazových bodoch (pomer strán ostane, menšia sa
+/// nezväčšuje).
+pub fn rozmer_na_obrazovku(w: usize, h: usize, sw: usize, sh: usize) -> (usize, usize) {
+    let (w, h, sw, sh) = (w.max(1) as u64, h.max(1) as u64, sw.max(1) as u64, sh.max(1) as u64);
+    if w <= sw && h <= sh {
+        return (w as usize, h as usize);
+    }
+    if w * sh >= h * sw {
+        // obmedzuje šírka
+        (sw as usize, ((h * sw + w / 2) / w).clamp(1, sh) as usize)
+    } else {
+        (((w * sh + h / 2) / h).clamp(1, sw) as usize, sh as usize)
+    }
+}
+
+/// Plagát zmenšený tak, aby sa zmestil do `sw × sh` (plošné priemerovanie v lineárnom svetle).
+pub fn zmensi_na_obrazovku(p: &Plagat, sw: usize, sh: usize) -> Plagat {
+    let (mut tw, _) = rozmer_na_obrazovku(p.w, p.h, sw, sh);
+    if tw >= p.w {
+        return p.clone();
+    }
+    // `zmensi_plosne` dopočíta výšku zaokrúhlením – nikdy nie vyššia ako obrazovka
+    while tw > 1 && ((p.h as u64 * tw as u64 + p.w as u64 / 2) / p.w as u64) as usize > sh {
+        tw -= 1;
+    }
+    crate::plagaty::zmensi_plosne(p, tw)
+}
+
+/// Dátum snímania z bloku Exif (TIFF): `DateTimeOriginal` (0x9003), inak `DateTimeDigitized` (0x9004) –
+/// „RRRR:MM:DD hh:mm:ss“ (Exif 2.32, 4.6.5). Neplatný alebo nulový dátum = `None`.
+pub fn datum_snimania(exif: &[u8]) -> Option<(u16, u8, u8)> {
+    let e = orchidea_formaty::exif::rozober(exif)?;
+    let p = [36867u16, 36868]
+        .iter()
+        .find_map(|z| e.exif.iter().find(|p| p.znacka == *z && p.typ == 2 && p.hodnota.len() >= 10))?;
+    let t = std::str::from_utf8(&p.hodnota[..10]).ok()?;
+    let mut c = t.split([':', '-']);
+    let rok: u16 = c.next()?.trim().parse().ok()?;
+    let mesiac: u8 = c.next()?.trim().parse().ok()?;
+    let den: u8 = c.next()?.trim().parse().ok()?;
+    ((1900..=2100).contains(&rok) && (1..=12).contains(&mesiac) && (1..=31).contains(&den))
+        .then_some((rok, mesiac, den))
+}
+
+/// Časy prípravy jednej fotky.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Casy {
+    pub citanie: Duration,
+    pub dekodovanie: Duration,
+    pub zmensenie: Duration,
+}
+
+impl Casy {
+    pub fn spolu(&self) -> Duration {
+        self.citanie + self.dekodovanie + self.zmensenie
+    }
+}
+
+/// **Fotka pre obrazovku `sw × sh`** z bajtov súboru (JPEG, PNG): natočená podľa Exif, zmenšená, aby sa zmestila
+/// do obrazovky, s dátumom snímania. Vráti aj časy dekódovania a zmenšenia; `None` = iný formát alebo poškodený.
+pub fn priprav_fotku(data: &[u8], sw: usize, sh: usize) -> Option<(FotkaAlbumu, Duration, Duration)> {
+    use orchidea_formaty::{Format, jpeg};
+    let t = Instant::now();
+    let format = orchidea_formaty::rozpoznaj(data)?;
+    if !matches!(format, Format::Jpeg | Format::Png) {
+        return None;
+    }
+    let popis = orchidea_formaty::citaj_popis(data, &limity()).ok()?;
+    let datum = popis.metadata.exif.as_deref().and_then(datum_snimania);
+    // cieľ na obrazovke (po natočení) a v polohe súboru (pred natočením – natočenie 5–8 vymení osi)
+    let otocena = (5..=8).contains(&popis.metadata.natocenie);
+    let (dw, dh) = if otocena { (popis.vyska, popis.sirka) } else { (popis.sirka, popis.vyska) };
+    let (tw, th) = rozmer_na_obrazovku(dw, dh, sw, sh);
+    let (cw, ch) = if otocena { (th, tw) } else { (tw, th) };
+    let o = match format {
+        Format::Jpeg => {
+            let mierka = [8, 4, 2, 1]
+                .into_iter()
+                .find(|&m| popis.sirka / m >= cw && popis.vyska / m >= ch)
+                .unwrap_or(1);
+            jpeg::citaj_zmensene(data, &limity(), mierka).ok()?
+        }
+        _ => orchidea_formaty::citaj(data, &limity()).ok()?,
+    };
+    let o = orchidea_formaty::nahlad::na_zobrazenie(o).ok()?;
+    let p = crate::plagaty::na_body(&o)?;
+    let dekodovanie = t.elapsed();
+    let t = Instant::now();
+    let p = zmensi_na_obrazovku(&p, sw, sh);
+    Some((FotkaAlbumu { obraz: p, datum }, dekodovanie, t.elapsed()))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// služba na pozadí
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Príkaz pre vlákno albumu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrikazAlbumu {
+    /// šetrič začal: zoznam fotiek z karty a prvá fotka pre obrazovku `sirka × vyska` (obrazové body)
+    Zacni { sirka: usize, vyska: usize },
+    /// ďalšia fotka (interval z nastavení)
+    Dalsia,
+    /// šetrič skončil – pripravená fotka preč z RAM, riadok do denníka
+    Koniec,
+}
+
+/// Správa vlákna albumu pre Domov.
+#[derive(Debug)]
+pub enum SpravaAlbumu {
+    /// ďalšia fotka
+    Fotka(Box<FotkaAlbumu>),
+    /// na karte nie je žiadna fotka (alebo sa žiadna nedá prečítať) – Domov ukáže doterajší čierny obraz
+    Ziadna,
+}
+
+/// Štatistika jedného šetriča (len počty a časy).
+#[derive(Debug, Clone, Default)]
+struct Statistika {
+    fotiek: usize,
+    spolu: Casy,
+    najdlhsie: Duration,
+    chybnych: usize,
+    v_teple: usize,
+}
+
+/// Vlákno albumu.
+struct Vlakno {
+    zdroj: Box<dyn ZdrojAlbumu>,
+    teplo: Teplo,
+    zoznam: ZoznamFotiek,
+    odtlacok: u64,
+    poradie: Poradie,
+    rozmer: (usize, usize),
+    /// vždy len ďalšia fotka
+    pripravena: Option<(FotkaAlbumu, Casy)>,
+    /// posledná pripravená fotka (index) – po chybnom súbore na konci kolobehu sa hneď nezopakuje
+    posledna: Option<usize>,
+    stat: Statistika,
+    posli: Box<dyn Fn(SpravaAlbumu) + Send>,
+    zaznam: Box<dyn Fn(String) + Send>,
+}
+
+impl Vlakno {
+    /// Krabička na cieli strážcu (tepelná brána ako plagáty H72).
+    fn teplo(&self) -> bool {
+        (self.teplo.citaj)().is_some_and(|t| t >= self.teplo.ciel)
+    }
+
+    /// Pripraví ďalšiu fotku podľa poradia (chybný súbor = ďalší, najviac [`POKUSOV`]); len počty, nikdy mená.
+    fn priprav(&mut self) -> Option<(FotkaAlbumu, Casy)> {
+        let n = self.zoznam.fotky.len();
+        for _ in 0..POKUSOV.min(2 * n + 1) {
+            let i = self.poradie.dalsia(n, self.odtlacok)?;
+            if n > 1 && Some(i) == self.posledna {
+                continue;
+            }
+            let t = Instant::now();
+            let data = self.zdroj.citaj(&self.zoznam.fotky[i]);
+            let citanie = t.elapsed();
+            match data.ok().and_then(|d| priprav_fotku(&d, self.rozmer.0, self.rozmer.1)) {
+                Some((f, dekodovanie, zmensenie)) => {
+                    self.posledna = Some(i);
+                    return Some((f, Casy { citanie, dekodovanie, zmensenie }));
+                }
+                None => self.stat.chybnych += 1,
+            }
+        }
+        None
+    }
+
+    fn odovzdaj(&mut self, f: FotkaAlbumu, c: Casy) {
+        self.stat.fotiek += 1;
+        self.stat.spolu.citanie += c.citanie;
+        self.stat.spolu.dekodovanie += c.dekodovanie;
+        self.stat.spolu.zmensenie += c.zmensenie;
+        self.stat.najdlhsie = self.stat.najdlhsie.max(c.spolu());
+        (self.posli)(SpravaAlbumu::Fotka(Box::new(f)));
+    }
+
+    /// Ďalšia fotka vopred – len mimo tepla.
+    fn vopred(&mut self) {
+        if self.pripravena.is_none() && !self.teplo() {
+            self.pripravena = self.priprav();
+        }
+    }
+
+    fn zacni(&mut self, sirka: usize, vyska: usize) {
+        self.rozmer = (sirka.max(1), vyska.max(1));
+        self.pripravena = None;
+        self.stat = Statistika::default();
+        let t = Instant::now();
+        self.zoznam = match self.zdroj.zoznam() {
+            Ok(z) => z,
+            Err(e) => {
+                (self.zaznam)(format!(
+                    "TV šetrič: album – karta sa nedá čítať ({:?}) – čierny obraz",
+                    e.kind()
+                ));
+                (self.posli)(SpravaAlbumu::Ziadna);
+                return;
+            }
+        };
+        let zoznam_ms = t.elapsed().as_millis();
+        self.odtlacok = self.zoznam.odtlacok();
+        let n = self.zoznam.fotky.len();
+        if n == 0 {
+            (self.zaznam)(format!(
+                "TV šetrič: album – na karte nie je žiadna fotka ({PRIECINOK_ALBUMU}/) – čierny obraz"
+            ));
+            (self.posli)(SpravaAlbumu::Ziadna);
+            return;
+        }
+        let mut r = format!(
+            "TV šetrič: album – {}{n} fotiek na karte (zoznam {zoznam_ms} ms{})",
+            if self.zoznam.nad_limit { "aspoň " } else { "" },
+            if self.zoznam.chyby > 0 {
+                format!(", nečitateľné priečinky {}", self.zoznam.chyby)
+            } else {
+                String::new()
+            }
+        );
+        match self.priprav() {
+            Some((f, c)) => {
+                r += &format!(
+                    ", fotka {} ms (čítanie {}, dekódovanie {}, zmenšenie {} ms) {}×{}",
+                    c.spolu().as_millis(),
+                    c.citanie.as_millis(),
+                    c.dekodovanie.as_millis(),
+                    c.zmensenie.as_millis(),
+                    f.obraz.w,
+                    f.obraz.h
+                );
+                (self.zaznam)(r);
+                self.odovzdaj(f, c);
+                self.vopred();
+            }
+            None => {
+                (self.zaznam)(format!(
+                    "{r} – žiadna sa nedá prečítať (chybné súbory {}) – čierny obraz",
+                    self.stat.chybnych
+                ));
+                (self.posli)(SpravaAlbumu::Ziadna);
+            }
+        }
+    }
+
+    fn dalsia(&mut self) {
+        if self.zoznam.fotky.is_empty() {
+            return;
+        }
+        let f = match self.pripravena.take() {
+            Some(x) => Some(x),
+            None if self.teplo() => {
+                // v teple: terajšia fotka ostane o interval dlhšie
+                self.stat.v_teple += 1;
+                None
+            }
+            None => self.priprav(),
+        };
+        if let Some((f, c)) = f {
+            self.odovzdaj(f, c);
+        }
+        self.vopred();
+    }
+
+    fn koniec(&mut self) {
+        self.pripravena = None;
+        let s = std::mem::take(&mut self.stat);
+        if s.fotiek > 0 {
+            let n = s.fotiek as u32;
+            (self.zaznam)(format!(
+                "TV šetrič: album koniec – fotiek {}, priemer {} ms (čítanie {}, dekódovanie {}, zmenšenie {} ms), \
+                 najdlhšie {} ms; chybné súbory {}, odložené v teple {}",
+                s.fotiek,
+                (s.spolu.spolu() / n).as_millis(),
+                (s.spolu.citanie / n).as_millis(),
+                (s.spolu.dekodovanie / n).as_millis(),
+                (s.spolu.zmensenie / n).as_millis(),
+                s.najdlhsie.as_millis(),
+                s.chybnych,
+                s.v_teple
+            ));
+        }
+    }
+}
+
+/// **Služba albumu** – vlákno s nízkou prioritou; bez príkazu spí na kanáli.
+pub struct SluzbaAlbumu {
+    tx: mpsc::Sender<PrikazAlbumu>,
+}
+
+impl SluzbaAlbumu {
+    /// Spustí vlákno: `posli` – fotky pre Domov, `zaznam` – riadky denníka (len počty a časy).
+    pub fn spusti(
+        zdroj: Box<dyn ZdrojAlbumu>,
+        teplo: Teplo,
+        posli: Box<dyn Fn(SpravaAlbumu) + Send>,
+        zaznam: Box<dyn Fn(String) + Send>,
+    ) -> io::Result<SluzbaAlbumu> {
+        let (tx, rx) = mpsc::channel::<PrikazAlbumu>();
+        let semienko = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0x5eed, |d| d.as_nanos() as u64)
+            ^ u64::from(std::process::id()).rotate_left(32);
+        std::thread::Builder::new().name("album".into()).spawn(move || {
+            let _ = crate::sys::nizka_priorita();
+            let mut v = Vlakno {
+                zdroj,
+                teplo,
+                zoznam: ZoznamFotiek::default(),
+                odtlacok: 0,
+                poradie: Poradie::nove(semienko),
+                rozmer: (1920, 1080),
+                pripravena: None,
+                posledna: None,
+                stat: Statistika::default(),
+                posli,
+                zaznam,
+            };
+            while let Ok(p) = rx.recv() {
+                match p {
+                    PrikazAlbumu::Zacni { sirka, vyska } => v.zacni(sirka, vyska),
+                    PrikazAlbumu::Dalsia => v.dalsia(),
+                    PrikazAlbumu::Koniec => v.koniec(),
+                }
+            }
+        })?;
+        Ok(SluzbaAlbumu { tx })
+    }
+
+    pub fn posli(&self, p: PrikazAlbumu) {
+        let _ = self.tx.send(p);
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use orchidea_formaty::exif::{Exif, Polozka};
+    use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
+
+    fn docasny(meno: &str) -> PathBuf {
+        let n =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let d = std::env::temp_dir().join(format!("klic-h89-{meno}-{n}"));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// JPEG `w × h` (farebný prechod), voliteľne s natočením Exif a dátumom snímania.
+    fn jpeg(w: usize, h: usize, natocenie: Option<u16>, datum: Option<&str>) -> Vec<u8> {
+        let mut v = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                v.extend([(x * 255 / w) as u8, (y * 255 / h) as u8, 128]);
+            }
+        }
+        let mut o = Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(v)).unwrap();
+        let mut e = Exif::default();
+        if let Some(n) = natocenie {
+            e.ifd0.push(Polozka { znacka: 274, typ: 3, pocet: 1, hodnota: n.to_le_bytes().to_vec() });
+        }
+        if let Some(d) = datum {
+            let mut b = d.as_bytes().to_vec();
+            b.push(0);
+            e.exif.push(Polozka { znacka: 36867, typ: 2, pocet: b.len() as u32, hodnota: b });
+        }
+        if natocenie.is_some() || datum.is_some() {
+            o.metadata.exif = Some(e.zapis());
+        }
+        let n = orchidea_formaty::jpeg::NastavenieJpeg { kvalita: 80, ..Default::default() };
+        orchidea_formaty::jpeg::zapis(&o, &n).unwrap()
+    }
+
+    #[test]
+    fn h89_zoznam_fotiek_v_priecinkoch() {
+        assert!(je_fotka("a.JPG") && je_fotka("b.jpeg") && je_fotka("c.Png") && je_fotka("d.jpe"));
+        assert!(!je_fotka("._a.jpg") && !je_fotka("film.mkv") && !je_fotka("jpg"));
+        let d = docasny("zoznam");
+        std::fs::create_dir_all(d.join("2024/leto")).unwrap();
+        std::fs::create_dir_all(d.join(".skryty")).unwrap();
+        for f in ["b.jpg", "A.png", "pozn.txt", "._b.jpg", "2024/c.jpeg", "2024/leto/d.JPG", ".skryty/e.jpg"]
+        {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        let z = zoznam_v(&d);
+        let mena: Vec<String> = z.fotky.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(mena, ["A.png", "b.jpg", "2024/c.jpeg", "2024/leto/d.JPG"]);
+        assert!(!z.nad_limit && z.chyby == 0);
+        assert_eq!(z.odtlacok(), zoznam_v(&d).odtlacok());
+        assert_eq!(zoznam_v(&d.join("nie-je")), ZoznamFotiek::default(), "bez priečinka prázdny");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Náhodne bez opakovania: v každom kolobehu každá fotka raz; kolobeh nezačne poslednou; iný zoznam = nový.
+    #[test]
+    fn h89_poradie_nahodne_bez_opakovania() {
+        let mut p = Poradie::nove(42);
+        let n = 7;
+        let mut predosla = None;
+        let mut kolobehy = Vec::new();
+        for _ in 0..20 {
+            let mut v: Vec<usize> = (0..n).map(|_| p.dalsia(n, 1).unwrap()).collect();
+            assert_ne!(Some(v[0]), predosla, "kolobeh nezačne fotkou, ktorá bola práve posledná");
+            predosla = v.last().copied();
+            kolobehy.push(v.clone());
+            v.sort();
+            assert_eq!(v, (0..n).collect::<Vec<_>>(), "každá fotka raz");
+        }
+        assert!(kolobehy.windows(2).any(|w| w[0] != w[1]), "poradie sa mení");
+        assert!(kolobehy.iter().any(|k| *k != (0..n).collect::<Vec<_>>()), "nie po poradí");
+        // iný zoznam (pridaná fotka) – nová permutácia nad novým počtom
+        let mut v: Vec<usize> = (0..n + 1).map(|_| p.dalsia(n + 1, 2).unwrap()).collect();
+        v.sort();
+        assert_eq!(v, (0..n + 1).collect::<Vec<_>>());
+        assert_eq!(p.dalsia(0, 3), None);
+        let mut jedna = Poradie::nove(1);
+        assert_eq!((jedna.dalsia(1, 9), jedna.dalsia(1, 9)), (Some(0), Some(0)));
+    }
+
+    /// Zmenšenie na rozmer obrazovky v obrazových bodoch – 1080p aj 4K, pomer strán ostane, menšia sa nezväčší.
+    #[test]
+    fn h89_rozmer_na_obrazovku() {
+        assert_eq!(rozmer_na_obrazovku(4000, 3000, 1920, 1080), (1440, 1080));
+        assert_eq!(rozmer_na_obrazovku(4000, 3000, 3840, 2160), (2880, 2160));
+        assert_eq!(rozmer_na_obrazovku(6000, 4000, 3840, 2160), (3240, 2160));
+        assert_eq!(rozmer_na_obrazovku(4000, 1000, 1920, 1080), (1920, 480), "panoráma");
+        assert_eq!(rozmer_na_obrazovku(1080, 1920, 1920, 1080), (608, 1080), "na výšku");
+        assert_eq!(rozmer_na_obrazovku(800, 600, 1920, 1080), (800, 600), "menšia sa nezväčšuje");
+        for (w, h) in [(4000, 3000), (3000, 4000), (5000, 1000), (1000, 7000), (1921, 1081), (3841, 2159)] {
+            for (sw, sh) in [(1920, 1080), (3840, 2160)] {
+                let (a, b) = rozmer_na_obrazovku(w, h, sw, sh);
+                assert!(a <= sw && b <= sh, "{w}×{h} → {a}×{b}");
+                if w > sw || h > sh {
+                    assert!(a == sw || b == sh, "väčšia vyplní šírku alebo výšku: {w}×{h} → {a}×{b}");
+                } else {
+                    assert_eq!((a, b), (w, h));
+                }
+                let pomer = (a as f64 / b as f64) / (w as f64 / h as f64);
+                assert!((pomer - 1.0).abs() < 0.01, "pomer strán {w}×{h} → {a}×{b}");
+            }
+        }
+    }
+
+    #[test]
+    fn h89_datum_snimania_z_exif() {
+        let e = |t: &str| {
+            let mut b = t.as_bytes().to_vec();
+            b.push(0);
+            Exif {
+                exif: vec![Polozka { znacka: 36867, typ: 2, pocet: b.len() as u32, hodnota: b }],
+                ..Default::default()
+            }
+            .zapis()
+        };
+        assert_eq!(datum_snimania(&e("2019:07:14 10:20:30")), Some((2019, 7, 14)));
+        assert_eq!(datum_snimania(&e("0000:00:00 00:00:00")), None);
+        assert_eq!(datum_snimania(&e("    :  :     :  :  ")), None);
+        assert_eq!(datum_snimania(&Exif::default().zapis()), None);
+        assert_eq!(datum_snimania(b"nie je exif"), None);
+    }
+
+    /// Fotka z JPEG: zmestí sa do 1080p aj 4K v obrazových bodoch, pomer strán, natočenie Exif, dátum.
+    #[test]
+    fn h89_fotka_na_obrazovku_1080p_a_4k() {
+        let d = jpeg(4800, 1200, None, Some("2021:12:24 18:00:00"));
+        let (f, _, _) = priprav_fotku(&d, 1920, 1080).unwrap();
+        assert_eq!((f.obraz.w, f.obraz.h, f.datum), (1920, 480, Some((2021, 12, 24))));
+        assert_eq!(f.obraz.body.len(), 1920 * 480);
+        let (f, _, _) = priprav_fotku(&d, 3840, 2160).unwrap();
+        assert_eq!((f.obraz.w, f.obraz.h), (3840, 960), "4K: viac bodov, ten istý pomer strán");
+        // natočenie 6 (na výšku): 640 × 480 v súbore → 480 × 640 na obrazovke; menšia sa nezväčšuje
+        let d = jpeg(640, 480, Some(6), None);
+        let (f, _, _) = priprav_fotku(&d, 1920, 1080).unwrap();
+        assert_eq!((f.obraz.w, f.obraz.h, f.datum), (480, 640, None));
+        // na výšku väčšia ako obrazovka: obmedzí výška
+        let d = jpeg(1600, 1200, Some(8), None);
+        let (f, _, _) = priprav_fotku(&d, 1920, 1080).unwrap();
+        assert_eq!((f.obraz.w, f.obraz.h), (810, 1080));
+        // PNG áno, iný formát a poškodený súbor nie
+        let o = Obraz::novy(300, 200, Model::Rgb, false, Vzorky::U8(vec![90; 300 * 200 * 3])).unwrap();
+        let png = orchidea_formaty::zapis(&o, orchidea_formaty::Format::Png).unwrap();
+        let (f, _, _) = priprav_fotku(&png, 1920, 1080).unwrap();
+        assert_eq!((f.obraz.w, f.obraz.h, f.obraz.body[0]), (300, 200, 0x5A5A5A));
+        assert!(priprav_fotku(b"\xFF\xD8\xFF\xE0 poskodene", 1920, 1080).is_none());
+        assert!(priprav_fotku(b"text", 1920, 1080).is_none());
+    }
+
+    /// H89: meranie prípravy fotky 12 Mpx (4000 × 3000, JPEG) pre 1080p a 4K – len ručne
+    /// (`klic h89_meranie --ignored --nocapture`).
+    #[test]
+    #[ignore = "meranie – len ručne"]
+    fn h89_meranie_fotky_12mpx() {
+        let d = jpeg(4000, 3000, Some(1), Some("2020:01:01 12:00:00"));
+        for (sw, sh) in [(1920, 1080), (3840, 2160)] {
+            let mut casy = Vec::new();
+            for _ in 0..3 {
+                let t = Instant::now();
+                let (f, dek, zm) = priprav_fotku(&d, sw, sh).unwrap();
+                casy.push((t.elapsed().as_millis(), dek.as_millis(), zm.as_millis(), f.obraz.w, f.obraz.h));
+            }
+            println!("H89 meranie: {} kB JPEG 4000×3000 → {sw}×{sh}: {casy:?}", d.len() / 1024);
+            // kreslenie šetriča C (nová fotka – rozmazané pozadie, potom celý obraz s hodinami)
+            let n = orchidea_tv::nastavenia::NastaveniaSetrica {
+                druh: orchidea_tv::nastavenia::DruhSetrica::Album,
+                ..Default::default()
+            };
+            let st = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA;
+            let v = orchidea_tv::kreslenie::Vzhlad {
+                tema: orchidea_vzhlad::tema::TEMY[0],
+                pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+                jazyk: orchidea_tv::texty::Jazyk::Sk,
+            };
+            let mut a = orchidea_tv::album::SetricAlbum::novy(st, n);
+            let (f, _, _) = priprav_fotku(&d, sw, sh).unwrap();
+            let t = Instant::now();
+            a.udalost(orchidea_tv::album::UdalostAlbumu::Cas { hodina: 20, minuta: 15 });
+            a.udalost(orchidea_tv::album::UdalostAlbumu::Fotka(Box::new(f)));
+            let udalost = t.elapsed().as_millis();
+            let t = Instant::now();
+            let k = a.kresli(&v, sw as f32 / 1920.0);
+            println!(
+                "H89 meranie: šetrič C {sw}×{sh} – nová fotka {udalost} ms, kreslenie {} ms ({}×{})",
+                t.elapsed().as_millis(),
+                k.p.sirka,
+                k.p.vyska
+            );
+        }
+    }
+
+    fn teplo(stupne: f64) -> Teplo {
+        Teplo { citaj: Box::new(move || Some(stupne)), ciel: 55.0 }
+    }
+
+    /// Služba: prvá fotka hneď, ďalšia pripravená vopred, chybný súbor sa preskočí; v denníku len počty a časy –
+    /// **nikdy mená súborov**; v teple sa ďalšia fotka odloží; prázdny album = čierny obraz.
+    #[test]
+    fn h89_sluzba_albumu_bez_mien_v_denniku() {
+        let d = docasny("sluzba");
+        std::fs::create_dir_all(d.join("Rodina-Tajne")).unwrap();
+        std::fs::write(d.join("babka-narodeniny.jpg"), jpeg(320, 240, None, None)).unwrap();
+        std::fs::write(d.join("Rodina-Tajne/dovolenka-more.jpg"), jpeg(240, 320, None, None)).unwrap();
+        std::fs::write(d.join("Rodina-Tajne/poskodena-fotka.jpg"), b"\xFF\xD8 zle").unwrap();
+        let spusti = |stupne: f64| {
+            let (tx, rx) = mpsc::channel();
+            let denn = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let dz = denn.clone();
+            let s = SluzbaAlbumu::spusti(
+                Box::new(PriecinokAlbumu(d.clone())),
+                teplo(stupne),
+                Box::new(move |m| {
+                    let _ = tx.send(m);
+                }),
+                Box::new(move |r| dz.lock().unwrap().push(r)),
+            )
+            .unwrap();
+            (s, rx, denn)
+        };
+        let fotka = |rx: &mpsc::Receiver<SpravaAlbumu>| match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(SpravaAlbumu::Fotka(f)) => Some(f),
+            Ok(SpravaAlbumu::Ziadna) => None,
+            Err(e) => panic!("bez odpovede ({e})"),
+        };
+        let (s, rx, denn) = spusti(20.0);
+        s.posli(PrikazAlbumu::Zacni { sirka: 1920, vyska: 1080 });
+        let prva = fotka(&rx).expect("prvá fotka");
+        let mut rozmery = vec![(prva.obraz.w, prva.obraz.h)];
+        for _ in 0..5 {
+            s.posli(PrikazAlbumu::Dalsia);
+            let f = fotka(&rx).expect("ďalšia fotka");
+            rozmery.push((f.obraz.w, f.obraz.h));
+        }
+        // obe dobré fotky (na šírku aj na výšku), poškodená sa preskočila – každá žiadosť dostala fotku a tá istá
+        // fotka nejde dvakrát po sebe (ani po poškodenej na konci kolobehu)
+        assert!(rozmery.contains(&(320, 240)) && rozmery.contains(&(240, 320)), "{rozmery:?}");
+        assert!(rozmery.windows(2).all(|w| w[0] != w[1]), "{rozmery:?}");
+        s.posli(PrikazAlbumu::Koniec);
+        drop(s);
+        std::thread::sleep(Duration::from_millis(200));
+        let riadky = denn.lock().unwrap().clone();
+        assert!(riadky[0].starts_with("TV šetrič: album – 3 fotiek na karte"), "{riadky:?}");
+        assert!(riadky.iter().any(|r| r.starts_with("TV šetrič: album koniec – fotiek 6")), "{riadky:?}");
+        for r in &riadky {
+            for zakazane in ["babka", "narodeniny", "Rodina", "dovolenka", "poskodena", ".jpg"] {
+                assert!(!r.contains(zakazane), "meno v denníku: {r}");
+            }
+        }
+        // v teple: prvá fotka áno, ďalšia sa nepripraví (terajšia ostane)
+        let (s, rx, denn) = spusti(70.0);
+        s.posli(PrikazAlbumu::Zacni { sirka: 1920, vyska: 1080 });
+        assert!(fotka(&rx).is_some());
+        s.posli(PrikazAlbumu::Dalsia);
+        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "v teple žiadna ďalšia");
+        s.posli(PrikazAlbumu::Koniec);
+        drop(s);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(denn.lock().unwrap().iter().any(|r| r.contains("odložené v teple 1")));
+        // prázdny album – čierny obraz ako doteraz
+        let prazdny = docasny("prazdny");
+        let (tx, rx) = mpsc::channel();
+        let s = SluzbaAlbumu::spusti(
+            Box::new(PriecinokAlbumu(prazdny)),
+            teplo(20.0),
+            Box::new(move |m| {
+                let _ = tx.send(m);
+            }),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        s.posli(PrikazAlbumu::Zacni { sirka: 1920, vyska: 1080 });
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(10)), Ok(SpravaAlbumu::Ziadna)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
