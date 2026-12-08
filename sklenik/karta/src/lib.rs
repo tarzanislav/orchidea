@@ -557,7 +557,7 @@ pub fn blok_prepinacov() -> String {
 
 /// R183 – novinky od karty 4edb1db (posledná overená na televízore), ktoré sa dajú vypnúť v SKLENIK.TXT:
 /// (kľúč, čo robí).
-pub const NOVINKY: [(&str, &str); 21] = [
+pub const NOVINKY: [(&str, &str); 22] = [
     ("merac_pamate", "merač toku pamäte DDR (R162, R176)"),
     ("takt_obrazu", "takt obvodu obrazu VPU (R166, R182)"),
     ("merac_taktov", "merač taktov čipu a debugfs (R166)"),
@@ -599,6 +599,11 @@ pub const NOVINKY: [(&str, &str); 21] = [
     (
         "hlasitost_cec",
         "+ / − / stlmiť ovládača krabičky cez CEC televízoru (AV prijímaču) – nie = len softvérová hlasitosť (H73)",
+    ),
+    (
+        "chladne_prehravanie",
+        "chladné prehrávanie – film s hardvérovým dekodérom pri nižšom takte a najviac 2 jadrách, adaptívne; TV \
+         krabičky, Odroid C4 a RPi s chladnou sadou (H86)",
     ),
 ];
 

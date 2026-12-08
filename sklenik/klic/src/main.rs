@@ -7,8 +7,9 @@
 
 #![deny(unsafe_code)]
 
-// na iných systémoch sa strážca len skúša (simuláciou), riadi ho až Linux
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// na iných systémoch sa strážca len skúša (simuláciou), riadi ho až Linux; H86: chladné prehrávanie číta riadky
+// prehrávača, ktorý je len na 64-bitových doskách
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod strazca;
 
 // stavová obrazovka (rozloženie a formát bodov) – skúša sa na každom systéme

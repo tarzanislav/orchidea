@@ -15,7 +15,7 @@
 //!   blokov_zvuku=<n> kol=<n> praca_ms=<n> kolo_najviac_ms=<n> osd_ms=<n> osd_najviac_ms=<n> posunov=<n>
 //!   dekodovanych=<n> zobrazenych=<n>
 //!   vynechanych=<n> bez_snimky=<n> zahodenych=<n> zahodenych_posun=<n> zahodenych_plna=<n> zahodenych_dvojitych=<n>
-//!   zahodenych_neznamych=<n> zahodenych_brana=<n>
+//!   zahodenych_neznamych=<n> zahodenych_brana=<n> chladne=<úroveň>/<normál>|-
 //! ```
 //!
 //! - `cast=usek` – za posledných ~30 s; `cast=celok` – za celý film (pred `FILM_VYSLEDOK`).
@@ -32,6 +32,9 @@
 //!   (`RovinaArgb`) – tu sa ukáže, koľko to trvá na krabičke.
 //! - `zahodenych_posun` – snímky pred cieľom presného posunu (pretáčanie), `zahodenych_brana` – vedúce obrazy po
 //!   bode prístupu (H74). Snímky, ktoré nestihli svoj čas, sú `vynechanych` (výkon), nie `zahodenych`.
+//! - `chladne` (H86) – úroveň chladného prehrávania strážcu KLÍČA (`0` = dno, `<normál>` = bez obmedzenia) zo súboru
+//!   [`crate::strazca::SUBOR_CHLADNEHO`]; `-` = chladné prehrávanie nebeží (vypnuté, softvérový dekodér). Strážca
+//!   tento riadok číta (preposlaný hostiteľom) a podľa úseku strop zvýši alebo zníži.
 //!
 //! Chladný systém: vzorka = 4–6 malých súborov sysfs a procfs raz za sekundu, v slučke len porovnanie času.
 
@@ -403,7 +406,7 @@ impl MeranieFilmu {
              bez_udajov={} dekod_zvuku_ms={} zmiesanie_ms={} blokov_zvuku={} kol={} praca_ms={} \
              kolo_najviac_ms={} osd_ms={} osd_najviac_ms={} posunov={} dekodovanych={} zobrazenych={} vynechanych={} bez_snimky={} \
              zahodenych={} zahodenych_posun={} zahodenych_plna={} zahodenych_dvojitych={} zahodenych_neznamych={} \
-             zahodenych_brana={}",
+             zahodenych_brana={} chladne={}",
             trvanie.as_secs_f64(),
             t(u.teplota.0),
             t(u.teplota.1),
@@ -444,7 +447,23 @@ impl MeranieFilmu {
             p.zahodenych_dvojitych,
             p.zahodenych_neznamych,
             f.zahodenych.saturating_sub(zahodene_jadrom),
+            self.chladne(),
         )
+    }
+
+    /// H86: úroveň chladného prehrávania zo súboru strážcu (`<úroveň>/<normál>`), inak `-`. Do riadku ide len tvar
+    /// dvoch čísel – nič iné zo súboru.
+    fn chladne(&self) -> String {
+        citaj(&self.koren.join(crate::strazca::SUBOR_CHLADNEHO))
+            .map(|t| t.trim().to_string())
+            .filter(|t| {
+                t.split_once('/').is_some_and(|(a, b)| {
+                    [a, b]
+                        .iter()
+                        .all(|x| !x.is_empty() && x.len() <= 3 && x.bytes().all(|c| c.is_ascii_digit()))
+                })
+            })
+            .unwrap_or_else(|| "-".to_string())
     }
 }
 
@@ -613,10 +632,20 @@ mod skusky {
         assert_eq!(pole(&r, "zahodenych_posun"), "150");
         // brána H74: zahodené prehrávačom mimo jadra prehrávania
         assert_eq!(pole(&r, "zahodenych_brana"), "10");
+        // H86: chladné prehrávanie nebeží – súbor strážcu nie je
+        assert_eq!(pole(&r, "chladne"), "-");
+        std::fs::create_dir_all(k.join("run/sklenik")).unwrap();
+        std::fs::write(k.join(crate::strazca::SUBOR_CHLADNEHO), "1/3").unwrap();
         // ďalší úsek začína odznova (najdlhšie kolo aj takt)
         assert!(m.kolo(t0 + USEK + Duration::from_secs(1), praca, || film).is_none());
         let (celok, suhrn) = m.koniec(t0 + Duration::from_secs(40), praca, film);
         assert!(celok.starts_with("FILM_TEPLO cast=celok cas_s=40 "), "{celok}");
+        assert_eq!(pole(&celok, "chladne"), "1/3", "H86: úroveň strážcu zo súboru");
+        // nič iné než dve čísla zo súboru do riadku nejde
+        std::fs::write(k.join(crate::strazca::SUBOR_CHLADNEHO), "1/3 navyse=x\n").unwrap();
+        assert_eq!(m.chladne(), "-");
+        std::fs::write(k.join(crate::strazca::SUBOR_CHLADNEHO), "2/3\n").unwrap();
+        assert_eq!(m.chladne(), "2/3");
         assert_eq!(pole(&celok, "kolo_najviac_ms"), "40");
         assert_eq!(pole(&celok, "zahodenych_posun"), "150");
         assert_eq!(suhrn.strazca, Some(true));
