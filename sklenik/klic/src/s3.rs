@@ -6501,7 +6501,11 @@ impl RelaciaS3 {
             SpravaS3::Zoznamy(u) => {
                 // H99: zoznamy do pamäte (chyba – ďalšie otvorenie sa pýta znova)
                 match &u {
-                    orchidea_tv::s3::UdalostZoznamov::Zoznamy(z) => {
+                    // vlákno ich mohlo dať zo svojej pamäte – rovnaké platné sa neukladajú znova (vek by sa
+                    // vynuloval a pamäť by platila dlhšie ako 15 min)
+                    orchidea_tv::s3::UdalostZoznamov::Zoznamy(z)
+                        if self.pamat_kniznic.zoznamy().is_none_or(|(_, x)| x != *z) =>
+                    {
                         self.pamat_kniznic.uloz_zoznamy(z.clone())
                     }
                     orchidea_tv::s3::UdalostZoznamov::Chyba => self.pamat_kniznic.zabudni_zoznamy(),
@@ -6852,8 +6856,9 @@ impl RelaciaS3 {
     }
 
     /// H99: nová knižnica s nastavením starej (zoradenie, smer, filtre), stranou servera a zameraním starej –
-    /// hlavička: rovnaký prvok; karta: rovnaký posun radov (koliesko) a karta s rovnakým poradím (kurzor myši na
-    /// nej), pri kratšej strane posledná. `None` = iný filter ako overený.
+    /// hlavička: rovnaký prvok; karta: ten istý titul (inak tá istá pozícia, pri kratšej strane posledná) a posun
+    /// radov ako predtým, len aby bol na obrazovke (rozhranie C nemá obnovu strany so zameraním – koliesko a kurzor
+    /// myši na karte). `None` = iný filter ako overený.
     fn obnovena_kniznica(
         &self,
         stara: &orchidea_tv::s3::KniznicaS3,
