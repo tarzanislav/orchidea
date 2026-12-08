@@ -6,12 +6,16 @@
 
 const ZOZNAM: &str = include_str!("../data/korene-mozilla.txt");
 
-/// Koreňová autorita: meno, certifikát DER a „nedôverovať po“ (certifikáty servera vydané neskôr sa odmietnu).
+/// Koreňová autorita: meno, certifikát DER, „nedôverovať po“ (certifikáty servera vydané neskôr sa odmietnu)
+/// a povolené podstromy DNS (Mozilla obmedzuje niektoré korene len na mená pod nimi – napr. TUBITAK na „.tr“).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Koren {
     pub meno: String,
     pub der: Vec<u8>,
     pub nedoverovat_po: Option<i64>,
+    /// prázdne = bez obmedzenia; inak meno servera aj všetky mená DNS v liste musia byť v niektorom podstrome
+    /// (RFC 5280 4.2.1.10) a adresa IP sa neprijme
+    pub povolene_dns: Vec<String>,
 }
 
 /// Base64 (RFC 4648, 4) bez medzier; `None` pri neplatnom znaku alebo výplni.
@@ -45,6 +49,7 @@ pub fn rozober(text: &str) -> Result<Vec<Koren>, String> {
     let mut v = Vec::new();
     let mut meno = None;
     let mut po = None;
+    let mut stromy = Vec::new();
     for (i, r) in text.lines().enumerate() {
         if r.is_empty() || r.starts_with('#') {
             continue;
@@ -52,12 +57,19 @@ pub fn rozober(text: &str) -> Result<Vec<Koren>, String> {
         if let Some(m) = r.strip_prefix("= ") {
             meno = Some(m.to_string());
             po = None;
+            stromy.clear();
         } else if let Some(s) = r.strip_prefix("po ") {
             po = Some(s.parse().map_err(|_| format!("riadok {}: zlý dátum", i + 1))?);
+        } else if let Some(s) = r.strip_prefix("strom ") {
+            let s = s.trim().trim_start_matches('.').to_ascii_lowercase();
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+                return Err(format!("riadok {}: zlý podstrom DNS", i + 1));
+            }
+            stromy.push(s);
         } else {
             let der = z_base64(r).ok_or(format!("riadok {}: zlý base64", i + 1))?;
             let meno = meno.take().ok_or(format!("riadok {}: certifikát bez mena", i + 1))?;
-            v.push(Koren { meno, der, nedoverovat_po: po.take() });
+            v.push(Koren { meno, der, nedoverovat_po: po.take(), povolene_dns: std::mem::take(&mut stromy) });
         }
     }
     Ok(v)
@@ -76,6 +88,21 @@ pub fn zdroj() -> &'static str {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H113/H115: Mozilla obmedzuje koreň TUBITAK len na mená pod „.tr“ (CCADB; v certdata.txt to nie je) – zoznam
+    /// nesie riadok „strom tr“ a rozbor ho priradí k autorite.
+    #[test]
+    fn obmedzenie_korena_na_podstrom() {
+        let k = rozober("= A\nstrom tr\nstrom Gov.UK\nZm9v\n= B\nYmFy\n").unwrap();
+        assert_eq!(k[0].povolene_dns, ["tr", "gov.uk"]);
+        assert!(k[1].povolene_dns.is_empty(), "obmedzenie patrí len jednej autorite");
+        assert!(rozober("= A\nstrom \nZm9v\n").is_err(), "prázdny podstrom");
+        let tubitak: Vec<Koren> =
+            mozilla().into_iter().filter(|k| k.meno.starts_with("TUBITAK Kamu SM SSL Kok")).collect();
+        assert_eq!(tubitak.len(), 1);
+        assert_eq!(tubitak[0].povolene_dns, ["tr"]);
+        assert_eq!(mozilla().iter().filter(|k| !k.povolene_dns.is_empty()).count(), 1);
+    }
 
     #[test]
     fn base64() {

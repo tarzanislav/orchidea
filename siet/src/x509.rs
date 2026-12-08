@@ -752,6 +752,8 @@ pub struct Overenie {
     korene: Vec<Certifikat>,
     /// „nedôverovať po“ pre každý koreň (CKA_NSS_SERVER_DISTRUST_AFTER)
     po: Vec<Option<i64>>,
+    /// obmedzenie koreňa na podstromy DNS zo zoznamu (Mozilla, napr. TUBITAK len „.tr“)
+    stromy: Vec<Option<Obmedzenia>>,
     /// sekundy od 1. 1. 1970 – čas zo siete (SNTP); bez neho sa nič neoverí
     teraz: i64,
 }
@@ -767,25 +769,37 @@ impl Overenie {
     pub fn nove(korene: &[Vec<u8>], teraz: i64) -> (Overenie, usize) {
         let k: Vec<crate::korene::Koren> = korene
             .iter()
-            .map(|d| crate::korene::Koren { meno: String::new(), der: d.clone(), nedoverovat_po: None })
+            .map(|d| crate::korene::Koren {
+                meno: String::new(),
+                der: d.clone(),
+                nedoverovat_po: None,
+                povolene_dns: Vec::new(),
+            })
             .collect();
         Overenie::z_korenov(&k, teraz)
     }
 
-    /// Koreňové autority so „nedôverovať po“.
+    /// Koreňové autority so „nedôverovať po“ a obmedzením na podstromy DNS.
     pub fn z_korenov(korene: &[crate::korene::Koren], teraz: i64) -> (Overenie, usize) {
         let mut zle = 0;
-        let (mut c, mut po) = (Vec::new(), Vec::new());
+        let (mut c, mut po, mut stromy) = (Vec::new(), Vec::new(), Vec::new());
         for k in korene {
             match Certifikat::precitaj(&k.der) {
                 Ok(x) => {
                     c.push(x);
                     po.push(k.nedoverovat_po);
+                    // ako nameConstraints v koreni: len mená DNS v podstromoch, žiadna adresa IP
+                    stromy.push((!k.povolene_dns.is_empty()).then(|| Obmedzenia {
+                        povolene_dns: k.povolene_dns.clone(),
+                        ma_povolene_dns: true,
+                        ma_povolene_ip: true,
+                        ..Obmedzenia::default()
+                    }));
                 }
                 Err(_) => zle += 1,
             }
         }
-        (Overenie { korene: c, po, teraz }, zle)
+        (Overenie { korene: c, po, stromy, teraz }, zle)
     }
 
     /// Zoznam programu Mozilla CA vložený do programu (`siet::korene`).
@@ -824,11 +838,11 @@ impl Overenie {
         let mut chyba = String::from("chýba dôveryhodná autorita vydavateľa");
         for (i, koren) in self.korene.iter().enumerate() {
             if koren.der == posledny.der {
-                return self.skontroluj_cestu(cesta, None, self.po[i], meno);
+                return self.skontroluj_cestu(cesta, None, i, meno);
             }
             if koren.subjekt == posledny.vydavatel {
                 match h.over(&koren.kluc, &posledny)? {
-                    Ok(()) => match self.skontroluj_cestu(cesta, Some(koren), self.po[i], meno) {
+                    Ok(()) => match self.skontroluj_cestu(cesta, Some(koren), i, meno) {
                         Ok(()) => return Ok(()),
                         Err(e) => chyba = e,
                     },
@@ -867,13 +881,20 @@ impl Overenie {
         &self,
         cesta: &[Certifikat],
         koren: Option<&Certifikat>,
-        nedoverovat_po: Option<i64>,
+        i_koren: usize,
         meno: &str,
     ) -> Result<(), String> {
         let list = &cesta[0];
-        if nedoverovat_po.is_some_and(|po| list.od > po) {
+        if self.po[i_koren].is_some_and(|po| list.od > po) {
             return Err(
                 "autorita už nie je dôveryhodná pre certifikáty vydané po dátume v zozname Mozilla".into()
+            );
+        }
+        if let Some(o) = &self.stromy[i_koren]
+            && !(o.dovoli(list) && o.dovoli_meno(meno))
+        {
+            return Err(
+                "meno servera mimo podstromu, na ktorý zoznam Mozilla obmedzuje koreňovú autoritu".into()
             );
         }
         for (i, c) in cesta.iter().enumerate() {
@@ -1150,6 +1171,31 @@ mod skusky {
         let e = chyba(der!("vyl-hviezdicka"), "TAJNE.skuska.orchidea.").unwrap_or_default();
         assert!(e.contains("nameConstraints"), "veľké písmená a bodka: {e}");
         assert_eq!(chyba(der!("vyl-hviezdicka"), "verejne.skuska.orchidea"), None);
+    }
+
+    /// H113/H115: koreň obmedzený zoznamom na podstrom DNS (ako TUBITAK v zozname Mozilla len „.tr“) – list
+    /// priamo od koreňa s menom mimo podstromu (aj adresa IP) sa odmietne, mená pod „.tr“ platia.
+    #[test]
+    fn koren_obmedzeny_na_podstrom() {
+        let koren = |stromy: &[&str]| crate::korene::Koren {
+            meno: "B".into(),
+            der: der!("b-koren"),
+            nedoverovat_po: None,
+            povolene_dns: stromy.iter().map(|s| s.to_string()).collect(),
+        };
+        let (volny, _) = Overenie::z_korenov(&[koren(&[])], TERAZ);
+        volny.over_retaz(&[der!("b-list")], "skuska.orchidea").unwrap();
+        volny.over_retaz(&[der!("b-list")], "127.0.0.2").unwrap();
+        let (tr, _) = Overenie::z_korenov(&[koren(&["tr"])], TERAZ);
+        tr.over_retaz(&[der!("b-list-tr")], "web.tr").unwrap();
+        tr.over_retaz(&[der!("b-list-tr")], "a.web.tr").unwrap();
+        for meno in ["skuska.orchidea", "127.0.0.2"] {
+            let e = tr.over_retaz(&[der!("b-list")], meno).unwrap_err();
+            assert!(e.contains("podstromu"), "{meno}: {e}");
+        }
+        let (ine, _) = Overenie::z_korenov(&[koren(&["gov.tr"])], TERAZ);
+        let e = ine.over_retaz(&[der!("b-list-tr")], "web.tr").unwrap_err();
+        assert!(e.contains("podstromu"), "{e}");
     }
 
     /// H115: žiadny vstup zo siete nesmie spôsobiť pád – každý bajt certifikátov zmenený (4 spôsoby) a každé
