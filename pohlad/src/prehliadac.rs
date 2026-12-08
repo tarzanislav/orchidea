@@ -21,6 +21,7 @@ use crate::panel::{self, PrvokMeta};
 use crate::panel_uprav::{self, PrvokPanela, SVETLO_NEUTRALNE, Strana, SuhrnSvetla, Svetlo};
 use crate::porovnanie;
 use crate::upravy::{self, Historia, Uprava};
+use crate::zobrazenie_gpu::UpravaBodov;
 use orchidea_formaty::jpeg::bezstratovo::{self, Mriezka, Transformacia};
 use orchidea_formaty::obraz::{Limity, Obraz, Vzorky};
 use orchidea_jadro::paralel;
@@ -275,6 +276,39 @@ fn tabulky() -> &'static (Vec<f32>, Vec<u8>) {
     })
 }
 
+/// Body úrovne pyramídy so živou úpravou (V2): Svetlo tabuľkou, sýtosť `upravy::sytost_bodu`, teplota maticou
+/// v lineárnom sRGB (krivka sRGB tabuľkami). To isté robí kernel zobrazenia na GPU so štyrmi bodmi pred miešaním.
+fn upravene_body(d: &[[u8; 4]], u: &UpravaBodov) -> Vec<[u8; 4]> {
+    match u {
+        UpravaBodov::Ziadna => d.to_vec(),
+        UpravaBodov::Tabulka(t) => {
+            d.iter().map(|p| [t[p[0] as usize], t[p[1] as usize], t[p[2] as usize], p[3]]).collect()
+        }
+        UpravaBodov::Sytost(s) => d
+            .iter()
+            .map(|p| {
+                let c =
+                    upravy::sytost_bodu(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, *s);
+                let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                [b(c[0]), b(c[1]), b(c[2]), p[3]]
+            })
+            .collect(),
+        UpravaBodov::Matica(m) => {
+            let (lin, kod) = upravy::tabulky_nahladu_matice();
+            d.iter()
+                .map(|p| {
+                    let c = [lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]];
+                    let b = |r: [f32; 3]| {
+                        let v = r[0] * c[0] + r[1] * c[1] + r[2] * c[2];
+                        kod[(v.clamp(0.0, 1.0) * 4095.0).round() as usize]
+                    };
+                    [b(m[0]), b(m[1]), b(m[2]), p[3]]
+                })
+                .collect()
+        }
+    }
+}
+
 /// `v.round()` pre v ≥ 0 bez volania `roundf` z knižnice (bit po bite rovnaké: v − trunc(v) je presné, polovica
 /// nahor ako `round`).
 #[inline]
@@ -360,100 +394,21 @@ impl Snimka {
         l
     }
 
-    /// V2 – živý náhľad sýtosti (ako [`Self::s_bodovou`]): `upravy::sytost_bodu` na úrovniach pyramídy, z ktorých
-    /// sa pri mierke `z` kreslí.
-    fn so_sytostou(&self, z: f32, s: f32) -> Snimka {
+    /// V2 – živý náhľad ťahaného posuvníka (Svetlo, sýtosť, teplota): body upravené len na úrovniach pyramídy,
+    /// z ktorých sa pri mierke `z` kreslí (od [`Self::uroven`] po najhrubšiu); jemnejšie úrovne a pôvodný obraz sa
+    /// zdieľajú. Plný výpočet príde po pustení posuvníka. S GPU sa nepočíta – úpravu urobí kernel zobrazenia.
+    fn s_upravou(&self, z: f32, u: &UpravaBodov) -> Snimka {
         let l = self.uroven(z);
         let urovne = self
             .urovne
             .iter()
             .enumerate()
-            .map(|(k, u)| {
+            .map(|(k, ur)| {
                 if k < l {
-                    return u.clone();
+                    return ur.clone();
                 }
-                let (w, h, d) = &**u;
-                let d = d
-                    .iter()
-                    .map(|p| {
-                        let c = upravy::sytost_bodu(
-                            p[0] as f32 / 255.0,
-                            p[1] as f32 / 255.0,
-                            p[2] as f32 / 255.0,
-                            s,
-                        );
-                        let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                        [b(c[0]), b(c[1]), b(c[2]), p[3]]
-                    })
-                    .collect();
-                Arc::new((*w, *h, d))
-            })
-            .collect();
-        Snimka {
-            sirka: self.sirka,
-            vyska: self.vyska,
-            urovne,
-            obraz: self.obraz.clone(),
-            popis: self.popis.clone(),
-        }
-    }
-
-    /// V2 – živý náhľad teploty: matica `m` v lineárnom sRGB (krivka sRGB tabuľkami) na úrovniach pyramídy, z ktorých
-    /// sa pri mierke `z` kreslí.
-    fn s_maticou(&self, z: f32, m: &[[f64; 3]; 3]) -> Snimka {
-        let (lin, kod) = upravy::tabulky_nahladu_matice();
-        let m: [[f32; 3]; 3] = m.map(|r| r.map(|v| v as f32));
-        let l = self.uroven(z);
-        let urovne = self
-            .urovne
-            .iter()
-            .enumerate()
-            .map(|(k, u)| {
-                if k < l {
-                    return u.clone();
-                }
-                let (w, h, d) = &**u;
-                let d = d
-                    .iter()
-                    .map(|p| {
-                        let c = [lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]];
-                        let b = |r: [f32; 3]| {
-                            let v = r[0] * c[0] + r[1] * c[1] + r[2] * c[2];
-                            kod[(v.clamp(0.0, 1.0) * 4095.0).round() as usize]
-                        };
-                        [b(m[0]), b(m[1]), b(m[2]), p[3]]
-                    })
-                    .collect();
-                Arc::new((*w, *h, d))
-            })
-            .collect();
-        Snimka {
-            sirka: self.sirka,
-            vyska: self.vyska,
-            urovne,
-            obraz: self.obraz.clone(),
-            popis: self.popis.clone(),
-        }
-    }
-
-    /// V2 – živý náhľad bodovej úpravy (posuvník Svetlo počas ťahania): tabuľka 8-bitových hodnôt len na úrovniach
-    /// pyramídy, z ktorých sa pri mierke `z` kreslí (od [`Self::uroven`] po najhrubšiu); jemnejšie úrovne
-    /// a pôvodný obraz sa zdieľajú. Plný výpočet príde po pustení posuvníka.
-    fn s_bodovou(&self, z: f32, jas: f32, kontrast: f32, gama: f32) -> Snimka {
-        let t = upravy::tabulka_bodovej(jas, kontrast, gama);
-        let l = self.uroven(z);
-        let urovne = self
-            .urovne
-            .iter()
-            .enumerate()
-            .map(|(k, u)| {
-                if k < l {
-                    return u.clone();
-                }
-                let (w, h, d) = &**u;
-                let d =
-                    d.iter().map(|p| [t[p[0] as usize], t[p[1] as usize], t[p[2] as usize], p[3]]).collect();
-                Arc::new((*w, *h, d))
+                let (w, h, d) = &**ur;
+                Arc::new((*w, *h, upravene_body(d, u)))
             })
             .collect();
         Snimka {
@@ -750,8 +705,9 @@ pub struct Prehliadac {
     tah_posuvnika: Option<TahPosuvnika>,
     /// V2 – živý náhľad počas ťahania posuvníka Svetlo: obraz pred ťahaním a jeho náhľad s ťahanou úpravou
     nahlad_tahu: Option<NahladTahu>,
-    /// náhľad po pustení posuvníka, kým nepríde plný výpočet: (obraz, generácia úprav, náhľad, mierka náhľadu)
-    nahlad_do: Option<(usize, u64, Arc<Snimka>, f32)>,
+    /// náhľad po pustení posuvníka, kým nepríde plný výpočet: (obraz, generácia úprav, náhľad, mierka náhľadu,
+    /// úprava, ktorú ešte urobí kernel na GPU)
+    nahlad_do: Option<NahladDo>,
     /// Písanie rozmeru: pole (Veľkosť obrazu alebo rozmer výberu orezania) a číslice.
     rozmer_vstup: Option<(PrvokPanela, String)>,
     /// Kreslič dizajnového systému (plátno okna sa doň len vymení, písmo si pamätá tvary znakov).
@@ -828,7 +784,7 @@ struct VrstvaFotky {
 }
 
 /// Čím je daná plocha fotky: snímka B a A (drží ich – adresa sa preto nemôže použiť pre inú snímku), mierka,
-/// poloha, porovnanie, rozmer okna, mierka prostredia, oblasť a farba pozadia.
+/// poloha, porovnanie, rozmer okna, mierka prostredia, oblasť, farba pozadia a živá úprava na GPU.
 struct KlucVrstvy {
     b: Arc<Snimka>,
     a: Option<Arc<Snimka>>,
@@ -836,6 +792,8 @@ struct KlucVrstvy {
     rezim: Rezim,
     oblast: [usize; 6],
     pozadie: Farba,
+    /// živá úprava na GPU (snímka B je potom obraz pred ťahaním posuvníka)
+    uprava: Option<UpravaBodov>,
 }
 
 impl PartialEq for KlucVrstvy {
@@ -847,11 +805,15 @@ impl PartialEq for KlucVrstvy {
                 _ => false,
             }
             && (self.cisla, self.rezim, self.oblast, self.pozadie) == (o.cisla, o.rezim, o.oblast, o.pozadie)
+            && self.uprava == o.uprava
     }
 }
 
 /// Obdĺžnik na obrazovke daný okrajmi (x0, y0, x1, y1).
 type Okraje = (f32, f32, f32, f32);
+
+/// Náhľad po pustení posuvníka (pole `nahlad_do`).
+type NahladDo = (usize, u64, Arc<Snimka>, f32, Option<UpravaBodov>);
 
 /// V2 – živý náhľad ťahaného posuvníka (len keď je obraz pred ťahaním hotový – nič sa nepočíta na pozadí).
 struct NahladTahu {
@@ -861,6 +823,8 @@ struct NahladTahu {
     zaklad: Arc<Snimka>,
     /// náhľad s ťahanou bodovou úpravou a mierka (pixelov obrazovky na bod fotky), pre ktorú platí
     nahlad: Option<(Arc<Snimka>, f32)>,
+    /// V3 krok 3: úprava, ktorú pri kreslení urobí kernel na GPU (náhľad je potom obraz pred ťahaním)
+    uprava_gpu: Option<UpravaBodov>,
 }
 
 /// Ťahanie posuvníka: jeden krok histórie, ktorý sa pri ťahaní nahrádza.
@@ -1980,8 +1944,17 @@ impl Prehliadac {
 
     /// Histogram zobrazeného obrazu z malej úrovne pyramídy (najviac ~65 000 bodov – chladne).
     fn histogram(&self) -> Option<[[u32; 64]; 3]> {
-        let s = self.aktualna()?;
+        let (s, uprava) = self.aktualna_s_upravou()?;
         let (_, _, d) = &**s.urovne.iter().find(|u| u.0 * u.1 <= 65_536).or(s.urovne.last())?;
+        // živá úprava na GPU: malú úroveň upraví procesor (najviac ~65 000 bodov)
+        let upravena;
+        let d = match uprava {
+            Some(u) => {
+                upravena = upravene_body(d, u);
+                &upravena
+            }
+            None => d,
+        };
         let mut hist = [[0u32; 64]; 3];
         for b in d {
             for c in 0..3 {
@@ -2253,11 +2226,15 @@ impl Prehliadac {
                     // V2: živý náhľad z hotového obrazu pred ťahaním (keď sa nič nepočíta na pozadí)
                     let i = self.aktualny;
                     let pocita = self.cakajuce.iter().any(|z| matches!(z, Ziadost::Uprav(j, _) if *j == i));
-                    self.nahlad_tahu = if pocita || koniec {
-                        None
-                    } else {
-                        self.aktualna().map(|zaklad| NahladTahu { i, zaklad, nahlad: None })
-                    };
+                    self.nahlad_tahu =
+                        if pocita || koniec {
+                            None
+                        } else {
+                            // nie z náhľadu, ktorý ešte upravuje GPU (čaká sa na plný výpočet)
+                            self.aktualna_s_upravou()
+                                .filter(|(_, u)| u.is_none())
+                                .map(|(zaklad, _)| NahladTahu { i, zaklad, nahlad: None, uprava_gpu: None })
+                        };
                 }
                 if let Some(t) = self.tah_posuvnika.as_mut() {
                     t.poloha = hodnota;
@@ -2338,24 +2315,32 @@ impl Prehliadac {
         }
         // V2: počas ťahania len náhľad z obrazu pred ťahaním (úrovne pyramídy na obrazovke), plný výpočet po pustení
         let z = self.nahlad_tahu.as_ref().filter(|n| n.i == self.aktualny).map(|n| self.mierka(&n.zaklad));
+        let na_gpu = self.gpu.is_some();
         if let (Some(z), Some(n)) = (z, self.nahlad_tahu.as_mut()) {
             let zp = z * self.mierka_ui;
-            let nahlad = match u {
-                _ if neutralny => n.zaklad.clone(),
+            let uprava = match u {
+                _ if neutralny => None,
                 Uprava::Bodova { jas, kontrast, gama } => {
-                    Arc::new(n.zaklad.s_bodovou(zp, jas, kontrast, gama))
+                    Some(UpravaBodov::Tabulka(Box::new(upravy::tabulka_bodovej(jas, kontrast, gama))))
                 }
-                Uprava::Sytost { nasobok } => Arc::new(n.zaklad.so_sytostou(zp, nasobok)),
+                Uprava::Sytost { nasobok } => Some(UpravaBodov::Sytost(nasobok)),
                 Uprava::Teplota { poloha } => {
                     // obraz pred ťahaním už má starú teplotu: náhľad = nová · stará⁻¹ (približne – presne po pustení)
                     let m = upravy::matica_teploty(poloha).unwrap_or(orchidea_farba::matica::JEDNOTKOVA);
                     let stara = upravy::matica_teploty(t.zaklad.4)
                         .and_then(|s| orchidea_farba::matica::inverzna(&s))
                         .unwrap_or(orchidea_farba::matica::JEDNOTKOVA);
-                    Arc::new(n.zaklad.s_maticou(zp, &orchidea_farba::matica::nasob(&m, &stara)))
+                    let m = orchidea_farba::matica::nasob(&m, &stara);
+                    Some(UpravaBodov::Matica(m.map(|r| r.map(|v| v as f32))))
                 }
+                _ => None,
+            };
+            // V3 krok 3: s GPU upraví body kernel zobrazenia – procesor úrovne pyramídy nepočíta
+            let nahlad = match &uprava {
+                Some(ub) if !na_gpu => Arc::new(n.zaklad.s_upravou(zp, ub)),
                 _ => n.zaklad.clone(),
             };
+            n.uprava_gpu = uprava.filter(|_| na_gpu);
             n.nahlad = Some((nahlad, zp));
             self.sprava = None;
             self.zmena = true;
@@ -2374,7 +2359,7 @@ impl Prehliadac {
         }
         self.po_uprave();
         if let Some(&g) = self.posledna_uprava.get(&n.i) {
-            self.nahlad_do = Some((n.i, g, nahlad, zp));
+            self.nahlad_do = Some((n.i, g, nahlad, zp, n.uprava_gpu));
         }
     }
 
@@ -2930,27 +2915,34 @@ impl Prehliadac {
     }
 
     fn aktualna(&self) -> Option<Arc<Snimka>> {
+        self.aktualna_s_upravou().map(|(s, _)| s)
+    }
+
+    /// Zobrazená snímka a živá úprava, ktorú pri kreslení ešte urobí kernel na GPU (V3 krok 3; bez GPU vždy `None`
+    /// – náhľad má upravené úrovne pyramídy).
+    fn aktualna_s_upravou(&self) -> Option<(Arc<Snimka>, Option<&UpravaBodov>)> {
         // V2: živý náhľad počas ťahania posuvníka a po pustení, kým nepríde plný výpočet tej istej generácie
         if let Some(n) = self.nahlad_tahu.as_ref().filter(|n| n.i == self.aktualny)
             && let Some((s, _)) = &n.nahlad
         {
-            return Some(s.clone());
+            return Some((s.clone(), n.uprava_gpu.as_ref()));
         }
-        // po pustení, kým nepríde plný výpočet – len pri mierke, pre ktorú má náhľad upravené úrovne
-        if let Some((i, g, s, zp)) = &self.nahlad_do
+        // po pustení, kým nepríde plný výpočet – len pri mierke, pre ktorú má náhľad upravené úrovne (úpravu na GPU
+        // kernel urobí na každej úrovni)
+        if let Some((i, g, s, zp, u)) = &self.nahlad_do
             && *i == self.aktualny
             && self.posledna_uprava.get(i) == Some(g)
             && self.upravene.get(i).is_none_or(|u| u.0 != *g)
-            && s.uroven(self.mierka(s) * self.mierka_ui) >= s.uroven(*zp)
+            && (u.is_some() || s.uroven(self.mierka(s) * self.mierka_ui) >= s.uroven(*zp))
         {
-            return Some(s.clone());
+            return Some((s.clone(), u.as_ref()));
         }
         if self.historie.get(&self.aktualny).is_some_and(|h| !h.aktivne().is_empty())
             && let Some((_, s)) = self.upravene.get(&self.aktualny)
         {
-            return Some(s.clone());
+            return Some((s.clone(), None));
         }
-        self.snimky.get(&self.aktualny).and_then(|r| r.as_ref().ok().cloned())
+        self.snimky.get(&self.aktualny).and_then(|r| r.as_ref().ok().cloned()).map(|s| (s, None))
     }
 
     /// Po zmene histórie: naplánuje náhľad úprav na pozadí.
@@ -3777,7 +3769,7 @@ impl Prehliadac {
         let px_hore = ((hore as f32 * m).round() as usize).min(self.px.1);
         let px_w = ((w as f32 * m).round() as usize).min(self.px.0);
         let px_h = (((hore + h) as f32 * m).round() as usize).min(self.px.1) - px_hore;
-        let b = self.aktualna();
+        let (b, uprava) = self.aktualna_s_upravou().map_or((None, None), |(b, u)| (Some(b), u));
         let a = self.oznaceny.and_then(|i| self.snimky.get(&i)).and_then(|r| r.as_ref().ok().cloned());
         if b.is_none() {
             // bez fotky sa uložená plocha (a snímka, ktorú drží) uvoľní
@@ -3802,6 +3794,7 @@ impl Prehliadac {
                 rezim,
                 oblast: [px_hore, px_w, px_h, delic, sw, self.px.1],
                 pozadie,
+                uprava: uprava.cloned(),
             };
             let ulozena = vrstva.as_ref().is_some_and(|v| v.kluc == kluc && v.body.len() == px_w * px_h);
             if ulozena && let Some(v) = vrstva.as_ref() {
@@ -3824,10 +3817,19 @@ impl Prehliadac {
                             pozadie,
                             bunka,
                             px_hore as u32,
-                            &crate::zobrazenie_gpu::UpravaBodov::Ziadna,
+                            uprava.unwrap_or(&UpravaBodov::Ziadna),
                         )
                     }
                     None => None,
+                };
+                // bez GPU (pri chybe zariadenia alebo pri porovnaní) živú úpravu urobí procesor
+                let upravena;
+                let b_ref = match uprava {
+                    Some(u) if na_gpu.is_none() => {
+                        upravena = b.s_upravou(zp, u);
+                        &upravena
+                    }
+                    _ => b_ref,
                 };
                 if let Some(body) = na_gpu {
                     for (y, r) in body.chunks_exact(px_w.max(1)).enumerate() {
@@ -4801,6 +4803,34 @@ mod skusky_mierky {
             let nic_na_pozadi = !p.cakajuce.iter().any(|z| matches!(z, Ziadost::Uprav(..)));
             assert!(nic_na_pozadi, "mierka {m}: počas ťahania sa plný výpočet nespúšťa");
             let nahlad = snimka(&mut p);
+            // V3 krok 3: s GPU (vektorový vykonávač) procesor úrovne nepočíta, úpravu urobí kernel – okno bod po bode
+            // rovnaké ako živý náhľad na procesore
+            let mut q = prehliadac(&koren, ((1200.0 * m) as usize, (800.0 * m) as usize), m);
+            q.gpu = Some(GpuFotky {
+                zariadenie: Arc::new(orchidea_gpu::zariadenie::Procesor::vektorovy()),
+                kernel: crate::zobrazenie_gpu::kernel(),
+                uroven: None,
+            });
+            snimka(&mut q);
+            q.vstup(Vstup::Klik { x: x0, y });
+            q.vstup(Vstup::Tahaj { dx: x1 - x0, dy: 0.0 });
+            let zaklad = q.nahlad_tahu.as_ref().map(|n| n.zaklad.clone());
+            assert!(
+                q.aktualna_s_upravou()
+                    .is_some_and(|(s, u)| u.is_some() && zaklad.is_some_and(|z| Arc::ptr_eq(&s, &z))),
+                "mierka {m}: s GPU je náhľad obraz pred ťahaním a úpravu robí kernel"
+            );
+            let nahlad_gpu = snimka(&mut q);
+            let zle = nahlad_gpu.body.iter().zip(&nahlad.body).filter(|(a, b)| a != b).count();
+            assert_eq!(zle, 0, "mierka {m}, {sv:?}: náhľad na GPU sa líši v {zle} bodoch");
+            q.vstup(Vstup::Pusti { x: x1, y });
+            if !q.upravene.contains_key(&q.aktualny) {
+                assert!(
+                    q.nahlad_do.as_ref().is_some_and(|n| n.4.is_some()),
+                    "mierka {m}: po pustení kreslí úpravu ďalej kernel"
+                );
+            }
+            cakaj(&mut q);
             let jas = |pl: &Platno| pl.body.iter().map(|b| ((b >> 8) & 0xFF) as u64).sum::<u64>();
             // pestrosť: rozdiely zložiek bodu
             let pestrost = |pl: &Platno| {
@@ -5290,7 +5320,7 @@ mod skusky_mierky {
     }
 
     /// V3 krok 3 – živé úpravy na GPU: kernel s úpravou bodov (Svetlo, sýtosť, teplota) kreslí to isté ako procesor
-    /// zo snímky so živým náhľadom (`s_bodovou`, `so_sytostou`, `s_maticou`) – vektorový vykonávač bod po bode,
+    /// zo snímky so živým náhľadom (`s_upravou`) – vektorový vykonávač bod po bode,
     /// GPU najviac o 1/255.
     #[test]
     fn ziva_uprava_na_gpu_ako_na_procesore() {
@@ -5329,26 +5359,15 @@ mod skusky_mierky {
             let ixs: Vec<f32> = (0..pw).map(|x| ((x as f32 + 0.5) / m - ox) / zp).collect();
             let iys: Vec<f32> = (0..ph).map(|y| ((y as f32 + 0.5) / m - oy) / zp).collect();
             let pripady = [
-                (
-                    "svetlo",
-                    UpravaBodov::Tabulka(Box::new(upravy::tabulka_bodovej(0.15, 0.25, 0.8))),
-                    s.s_bodovou(zp, 0.15, 0.25, 0.8),
-                ),
-                ("sýtosť 1,8", UpravaBodov::Sytost(1.8), s.so_sytostou(zp, 1.8)),
-                ("sýtosť 0,3", UpravaBodov::Sytost(0.3), s.so_sytostou(zp, 0.3)),
-                ("sýtosť 0", UpravaBodov::Sytost(0.0), s.so_sytostou(zp, 0.0)),
-                (
-                    "teplota",
-                    UpravaBodov::Matica(teplota.map(|r| r.map(|v| v as f32))),
-                    s.s_maticou(zp, &teplota),
-                ),
-                (
-                    "teplota −",
-                    UpravaBodov::Matica(chladnejsie.map(|r| r.map(|v| v as f32))),
-                    s.s_maticou(zp, &chladnejsie),
-                ),
+                ("svetlo", UpravaBodov::Tabulka(Box::new(upravy::tabulka_bodovej(0.15, 0.25, 0.8)))),
+                ("sýtosť 1,8", UpravaBodov::Sytost(1.8)),
+                ("sýtosť 0,3", UpravaBodov::Sytost(0.3)),
+                ("sýtosť 0", UpravaBodov::Sytost(0.0)),
+                ("teplota", UpravaBodov::Matica(teplota.map(|r| r.map(|v| v as f32)))),
+                ("teplota −", UpravaBodov::Matica(chladnejsie.map(|r| r.map(|v| v as f32)))),
             ];
-            for (nazov, uprava, nahlad) in &pripady {
+            for (nazov, uprava) in &pripady {
+                let nahlad = s.s_upravou(zp, uprava);
                 let st = nahlad.stlpce(&ixs, zp);
                 let mut ocak = vec![pozadie; pw * ph];
                 for (y, &iy) in iys.iter().enumerate() {

@@ -30,8 +30,8 @@ pub struct Tabulky {
     pub riadky: Vec<(u32, u32, f32)>,
 }
 
-/// Živá úprava bodov úrovne pred miešaním (V2 – náhľad počas ťahania posuvníka): to isté ako `Snimka::s_bodovou`,
-/// `so_sytostou` a `s_maticou` na procesore, len pre body, ktoré kernel práve číta (úroveň pyramídy ostáva
+/// Živá úprava bodov úrovne pred miešaním (V2 – náhľad počas ťahania posuvníka): to isté ako `Snimka::s_upravou`
+/// (`upravene_body`) na procesore, len pre body, ktoré kernel práve číta (úroveň pyramídy ostáva
 /// v pamäti zariadenia bez zmeny).
 #[derive(Debug, Clone, PartialEq)]
 pub enum UpravaBodov {
@@ -54,7 +54,7 @@ impl UpravaBodov {
             UpravaBodov::Tabulka(t) => (1, t.iter().map(|&v| v as u32).collect(), vec![0.0]),
             UpravaBodov::Matica(m) => {
                 let (lin, kod) = crate::upravy::tabulky_nahladu_matice();
-                let mut f = lin;
+                let mut f = lin.clone();
                 f.extend(m.iter().flatten());
                 (2, kod.iter().map(|&v| v as u32).collect(), f)
             }
