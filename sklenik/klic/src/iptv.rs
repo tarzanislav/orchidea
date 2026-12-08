@@ -1055,6 +1055,9 @@ impl Obnova {
     }
 }
 
+/// Stanice zo siete a prípona prúdu Xtream.
+type StaniceZoSiete = Result<(ZoznamIptv, Option<&'static str>), Chyba>;
+
 /// Krok obnovy: kategórie (Xtream – kým sa sťahujú stanice) a celý zoznam.
 enum KrokObnovy {
     Kategorie {
@@ -1066,7 +1069,7 @@ enum KrokObnovy {
     Stanice {
         generacia: u64,
         zdroj: lyra_iptv::ZdrojIptv,
-        vysledok: Result<(ZoznamIptv, Option<&'static str>), Chyba>,
+        vysledok: Box<StaniceZoSiete>,
         kategorie_ms: u64,
         stanice_ms: u64,
         spojenia: (usize, usize),
@@ -1078,7 +1081,7 @@ fn obnov_stanice(
     k: &mut lyra_iptv::Klient,
     zdroj: &lyra_iptv::ZdrojIptv,
     kategorie: &dyn Fn(Vec<lyra_iptv::Skupina>),
-) -> (Result<(ZoznamIptv, Option<&'static str>), Chyba>, u64, u64) {
+) -> (StaniceZoSiete, u64, u64) {
     let t0 = std::time::Instant::now();
     let ms = |t: std::time::Instant| t.elapsed().as_millis() as u64;
     let Some(p) = zdroj.zdroj.prihlasenie() else {
@@ -1887,7 +1890,7 @@ impl VlaknoIptv {
             return self.po_obnove(KrokObnovy::Stanice {
                 generacia,
                 zdroj,
-                vysledok,
+                vysledok: Box::new(vysledok),
                 kategorie_ms,
                 stanice_ms,
                 spojenia,
@@ -1902,6 +1905,7 @@ impl VlaknoIptv {
             });
             let spojenia = k.spojenia();
             drop(k);
+            let vysledok = Box::new(vysledok);
             let krok = KrokObnovy::Stanice { generacia, zdroj, vysledok, kategorie_ms, stanice_ms, spojenia };
             let _ = ja.send(PrikazIptv::Obnova(Obnova::nova(krok)));
         });
@@ -1935,7 +1939,7 @@ impl VlaknoIptv {
                 }
                 self.obnovuje = false;
                 let nic_na_obrazovke = self.zoznam.is_none() || self.len_kategorie;
-                match vysledok {
+                match *vysledok {
                     // prázdny zoznam = chyba zoznamu (C: „zoznam je prázdny alebo sa nedá prečítať“)
                     Ok((z, _)) if z.stanice.is_empty() => {
                         self.zaznam(format!("IPTV: stanice zdroja {} – prázdny zoznam", zdroj.id));
