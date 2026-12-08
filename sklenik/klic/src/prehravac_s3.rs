@@ -16,7 +16,7 @@
 //!   vypne hneď, keď OSD zmizne a nie sú titulky (chladný systém).
 //! - **Kreslenie roviny (H84, `RovinaArgb`):** trvalá pamäť roviny, prekreslí sa len zmenený výrez (riadok času,
 //!   panel, titulky) a pozadie OSD (clona a panel) sa len kopíruje; do KMS ide len ten výrez. Bez novej pamäte
-//!   v slučke – rovina vznikne raz pri prvom zobrazení OSD alebo titulkov.
+//!   v slučke – rovina vznikne raz na začiatku filmu (prvé kolo s OSD).
 //! - **Titulky (C, `TitulkyS3`) na tej istej rovine** (R446): súbor vybranej stopy pošle hostiteľ na vstup
 //!   (`S3_TITULKY_SUBOR`, adresa ostáva u neho); prehrávač ho ukáže, len kým je stopa vybraná, veľkosť z úlohy
 //!   (`S3_VELKOST_TITULKOV`). Čas titulkom ide len pri ich ďalšej zmene alebo po posune (bez časovača).
@@ -372,7 +372,8 @@ impl FilmS3 {
                 tit_cas: None,
                 tit_zmena: None,
                 pgs_index: None,
-                rovina: None,
+                // H84: pamäť roviny hneď na začiatku filmu (prvé kolo), nie až pri prvom OSD či titulku uprostred
+                rovina: Some(RovinaArgb::nova(1.0)),
                 neodoslane: None,
             });
         }
@@ -471,8 +472,8 @@ impl FilmS3 {
         drop(h);
         self.kolo_titulkov(s, poloha_ms, &mut zmena);
         // H84 – kreslenie len pri zmene a len zmenený výrez do trvalej roviny (bez novej pamäte v slučke); pamäť roviny
-        // ostáva zhodná s obrazom aj pri vypnutej rovine. Rovina vznikne pri prvom zobrazení celá priehľadná – to
-        // zodpovedá doterajšiemu obrazu (nič), preto ani vtedy netreba kresliť celú, len zmenu.
+        // ostáva zhodná s obrazom aj pri vypnutej rovine. Nová rovina je celá priehľadná – to zodpovedá obrazu bez OSD
+        // a titulkov, preto ani na začiatku netreba kresliť celú, len zmenu.
         let viditelna = s.osd.viditelne() || s.tit_viditelne;
         if s.rovina.is_none() && viditelna {
             s.rovina = Some(RovinaArgb::nova(1.0));
