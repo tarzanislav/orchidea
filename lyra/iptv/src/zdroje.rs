@@ -432,6 +432,8 @@ pub enum Zaznam {
     Stav,
     /// posledné pozerané stanice (História Živej TV – KLÍČ, vlákno F)
     Historia,
+    /// H80: zapamätaný jazyk zvuku staníc (KLÍČ – voľba vlastníka na živej stanici)
+    JazykyZvuku,
 }
 
 impl Zaznam {
@@ -441,6 +443,7 @@ impl Zaznam {
             Zaznam::Zdroje => "zdroje",
             Zaznam::Stav => "stav",
             Zaznam::Historia => "historia",
+            Zaznam::JazykyZvuku => "jazyky_zvuku",
         }
     }
 }

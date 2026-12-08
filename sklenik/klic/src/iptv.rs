@@ -301,6 +301,8 @@ pub enum PrikazIptv {
     Oblubena(usize, bool),
     /// úloha prehrávača pre stanicu; stanica sa stane poslednou
     Prehraj(usize),
+    /// H80: vlastník prepol jazyk zvuku stanice (index) – zapamätať (zapíše sa s ostatným stavom pri odchode)
+    JazykZvuku(usize, String),
     /// odchod z IPTV – zapísať stav, ak sa zmenil
     Odchod,
     /// teraz a ďalej pre stanice (indexy) v čase `teraz` (s od 1970, UTC)
@@ -545,10 +547,51 @@ struct VlaknoIptv {
     /// História Živej TV: posledné pozerané stanice (najnovšia prvá, najviac [`NAJVIAC_HISTORIE`]) a či sa zmenila
     historia: Vec<KlucStanice>,
     zmenena_historia: bool,
+    /// H80: zapamätaný jazyk zvuku staníc (najnovší prvý, najviac [`NAJVIAC_JAZYKOV_ZVUKU`]) a či sa zmenil
+    jazyky_zvuku: Vec<(KlucStanice, String)>,
+    zmenene_jazyky: bool,
 }
 
 /// Najviac staníc v Histórii Živej TV.
 const NAJVIAC_HISTORIE: usize = 50;
+/// H80: najviac staníc so zapamätaným jazykom zvuku.
+const NAJVIAC_JAZYKOV_ZVUKU: usize = 500;
+
+/// H80: jazyky zvuku na kartu: „v1“, potom riadky `zdroj<TAB>stanica<TAB>jazyk`.
+fn jazyky_na_text(j: &[(KlucStanice, String)]) -> String {
+    std::iter::once("v1".to_string())
+        .chain(j.iter().map(|(k, l)| format!("{}\t{}\t{l}", k.zdroj, k.stanica)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// H80: jazyky zvuku z karty (neznámy tvar alebo poškodené riadky = vynechať; jazyk len písmená).
+fn jazyky_z_textu(t: &str) -> Vec<(KlucStanice, String)> {
+    let mut r = t.lines();
+    if r.next() != Some("v1") {
+        return Vec::new();
+    }
+    r.filter_map(|l| {
+        let mut c = l.split('\t');
+        let (z, s, j) = (c.next()?, c.next()?, c.next()?);
+        let j = lyra_prud::volba_zvuku::zakladny_jazyk(j);
+        (!z.is_empty() && !s.is_empty() && !j.is_empty())
+            .then(|| (KlucStanice { zdroj: z.to_string(), stanica: s.to_string() }, j))
+    })
+    .take(NAJVIAC_JAZYKOV_ZVUKU)
+    .collect()
+}
+
+/// H80: jazyk stanice navrch zoznamu; `false` = už bol rovnaký.
+fn zapamataj_jazyk(j: &mut Vec<(KlucStanice, String)>, k: &KlucStanice, jazyk: &str) -> bool {
+    if j.first().is_some_and(|(x, l)| x == k && l == jazyk) {
+        return false;
+    }
+    j.retain(|(x, _)| x != k);
+    j.insert(0, (k.clone(), jazyk.to_string()));
+    j.truncate(NAJVIAC_JAZYKOV_ZVUKU);
+    true
+}
 
 /// História na kartu: „v1“, potom riadky `zdroj<TAB>stanica` (kľúče sú bez riadiacich znakov – lyra-iptv).
 fn historia_na_text(h: &[KlucStanice]) -> String {
@@ -624,6 +667,8 @@ impl VlaknoIptv {
             adresy_log: None,
             historia: Vec::new(),
             zmenena_historia: false,
+            jazyky_zvuku: Vec::new(),
+            zmenene_jazyky: false,
         }
     }
 
@@ -673,6 +718,8 @@ impl VlaknoIptv {
                 let mut u = lyra_prud::UlohaPrudu::nova(s.adresa.odkaz(), Vec::new());
                 u.nazov = Some(s.meno.clone());
                 let k = s.kluc.clone();
+                // H80: zapamätaný jazyk zvuku stanice (inak prehrávač cs → sk → en)
+                u.jazyk_zvuku = self.jazyky_zvuku.iter().find(|(x, _)| *x == k).map(|(_, j)| j.clone());
                 // História Živej TV (C b5dc64f)
                 if pridaj_do_historie(&mut self.historia, &k) {
                     self.zmenena_historia = true;
@@ -685,6 +732,15 @@ impl VlaknoIptv {
                 }
                 self.zaznam(format!("IPTV: stanica {} ({})", s.cislo, if u.hls { "HLS" } else { "prúd" }));
                 (self.posli)(SpravaIptv::Uloha(Box::new(u)));
+            }
+            PrikazIptv::JazykZvuku(i, j) => {
+                let Some(s) = self.zoznam.as_ref().and_then(|z| z.stanice.get(i)) else { return };
+                let (k, cislo) = (s.kluc.clone(), s.cislo);
+                let j = lyra_prud::volba_zvuku::zakladny_jazyk(&j);
+                if !j.is_empty() && zapamataj_jazyk(&mut self.jazyky_zvuku, &k, &j) {
+                    self.zmenene_jazyky = true;
+                    self.zaznam(format!("IPTV: jazyk zvuku stanice {cislo} zapamätaný – {j}"));
+                }
             }
             PrikazIptv::Odchod => {
                 // H58: obrazovka zavretá – predčítanie plagátov VOD preč (chladne)
@@ -1155,8 +1211,16 @@ impl VlaknoIptv {
             }
             Err(_) => self.zaznam("IPTV: história z karty – chyba (karta)".into()),
         }
+        match self.u.citaj(Zaznam::JazykyZvuku) {
+            Ok(b) => {
+                self.jazyky_zvuku =
+                    b.map(|b| jazyky_z_textu(&String::from_utf8_lossy(&b))).unwrap_or_default()
+            }
+            Err(_) => self.zaznam("IPTV: jazyky zvuku z karty – chyba (karta)".into()),
+        }
         self.zmeneny = false;
         self.zmenena_historia = false;
+        self.zmenene_jazyky = false;
     }
 
     /// Zdroje pre obrazovku správy zdrojov (bez adries a hesiel).
@@ -1296,6 +1360,13 @@ impl VlaknoIptv {
 
     /// Stav na kartu len pri zmene (odchod z IPTV, koniec hostiteľa).
     fn uloz_stav(&mut self) {
+        if self.zmenene_jazyky {
+            let t = jazyky_na_text(&self.jazyky_zvuku);
+            match self.u.zapis(Zaznam::JazykyZvuku, t.as_bytes()) {
+                Ok(()) => self.zmenene_jazyky = false,
+                Err(_) => self.zaznam("IPTV: jazyky zvuku – chyba (karta)".into()),
+            }
+        }
         if self.zmenena_historia {
             let t = historia_na_text(&self.historia);
             match self.u.zapis(Zaznam::Historia, t.as_bytes()) {
@@ -2659,6 +2730,21 @@ mod testy {
         assert!(historia_z_textu("v2\nz1\ta").is_empty());
     }
 
+    /// H80: jazyky zvuku staníc – najnovší prvý, bez opakovania, tam a späť cez kartu.
+    #[test]
+    fn jazyky_zvuku_stanic() {
+        let k = |z: &str, s: &str| KlucStanice { zdroj: z.into(), stanica: s.into() };
+        let mut j = Vec::new();
+        assert!(zapamataj_jazyk(&mut j, &k("z1", "hbo"), "cs"));
+        assert!(zapamataj_jazyk(&mut j, &k("z1", "cinemax"), "en"));
+        assert!(!zapamataj_jazyk(&mut j, &k("z1", "cinemax"), "en"), "bez zmeny");
+        assert!(zapamataj_jazyk(&mut j, &k("z1", "hbo"), "en"));
+        assert_eq!(j, [(k("z1", "hbo"), "en".to_string()), (k("z1", "cinemax"), "en".to_string())]);
+        assert_eq!(jazyky_z_textu(&jazyky_na_text(&j)), j);
+        assert_eq!(jazyky_z_textu("v1\nz\ts\tces\nzle\nz\t\tcs\nz\tt\t"), [(k("z", "s"), "cs".to_string())]);
+        assert!(jazyky_z_textu("v2\nz\ts\tcs").is_empty());
+    }
+
     #[test]
     fn zdroj_zo_zadania_a_chyby() {
         let m3u = |a: &str, n: &str| ZadanyZdroj::M3u { adresa: a.into(), nazov: n.into() };
@@ -3120,12 +3206,25 @@ mod testy {
                 assert_eq!(u.adresa, "http://iptv.test/p/2.m3u8");
                 assert!(u.hls && u.nazov.as_deref() == Some("Šport HD"));
                 assert!(!format!("{u:?}").contains("/p/2"), "{u:?}");
+                assert_eq!(u.jazyk_zvuku, None, "jazyk zvuku ešte nezapamätaný");
             }
+            x => panic!("{x:?}"),
+        }
+        // H80: vlastník prepol jazyk zvuku – ďalšie otvorenie stanice ho nesie v úlohe, na kartu pri odchode
+        tx.send(PrikazIptv::JazykZvuku(1, "eng".into())).unwrap();
+        assert!(
+            matches!(dalsia(), SpravaIptv::Zaznam(z) if z.starts_with("IPTV: jazyk zvuku stanice ") && z.ends_with("– en"))
+        );
+        tx.send(PrikazIptv::Prehraj(1)).unwrap();
+        match preskoc_zaznam() {
+            SpravaIptv::Uloha(u) => assert_eq!(u.jazyk_zvuku.as_deref(), Some("en")),
             x => panic!("{x:?}"),
         }
         assert_eq!(StavIptv::nacitaj(&mut UlozenieIptv(p.clone())).unwrap(), StavIptv::default());
         tx.send(PrikazIptv::Odchod).unwrap();
         assert!(matches!(dalsia(), SpravaIptv::Zaznam(z) if z == "IPTV: stav uložený"));
+        let j = UlozenieIptv(p.clone()).citaj(Zaznam::JazykyZvuku).unwrap().unwrap();
+        assert!(String::from_utf8(j).unwrap().ends_with("\ten"), "jazyk na karte");
         // R I4: teraz/ďalej z XMLTV (raz na okno) a logo – len pre stanice s programom a logom
         let t = 1_796_470_200; // 5. 12. 2026 11:30 UTC
         tx.send(PrikazIptv::Program { stanice: vec![0, 1], teraz: t }).unwrap();

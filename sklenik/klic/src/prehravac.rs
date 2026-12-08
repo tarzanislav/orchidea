@@ -383,6 +383,8 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
     let (tx_titulky, rx_titulky) = std::sync::mpsc::channel();
     // I4: rozpísané číslo stanice nad obrazom (riadok `PRUD_CISLO` od hostiteľa)
     let (tx_cisla, rx_cisla) = std::sync::mpsc::channel();
+    // H80: prepnutie jazyka zvuku živej stanice (riadok `PRUD_ZVUK dalsi|predosly` od hostiteľa)
+    let (tx_zvuk, rx_zvuk) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new().name("prikazy".into()).spawn(move || {
         use std::io::{BufRead, Read};
         let mut citac = lyra_prud::CitacUloh::default();
@@ -418,6 +420,10 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
             }
             if let Some(a) = lyra_prud::s3::adresa_z_riadku(&r) {
                 let _ = tx_adresy.send(a.to_string());
+                continue;
+            }
+            if let Some(k) = lyra_prud::volba_zvuku::ziadost_z_riadku(&r) {
+                let _ = tx_zvuk.send(k);
                 continue;
             }
             if r.starts_with("PRUD_CISLO") {
@@ -460,7 +466,9 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
         }
     });
     if let Some(u) = uloha_prudu {
-        return prehraj_stanice(u, &rx_ulohy, &rx, &rx_cisla, najviac, &|riadok| println!("{riadok}"));
+        return prehraj_stanice(u, &rx_ulohy, &rx, &rx_cisla, &rx_zvuk, najviac, &|riadok| {
+            println!("{riadok}")
+        });
     }
     // H52: počítadlá siete od začiatku filmu zo siete (S3)
     let siet_od = s3.then(orchidea_siet::odolnost::pocitadla);
@@ -533,6 +541,7 @@ fn prehraj_stanice(
     ulohy: &std::sync::mpsc::Receiver<lyra_prud::UlohaPrudu>,
     prikazy: &std::sync::mpsc::Receiver<Prikaz>,
     cisla: &std::sync::mpsc::Receiver<Option<lyra_prud::CisloPrudu>>,
+    zvuky: &std::sync::mpsc::Receiver<isize>,
     najviac: Option<Duration>,
     vypis: &dyn Fn(&str),
 ) -> i32 {
@@ -579,6 +588,14 @@ fn prehraj_stanice(
                     "prud",
                     &|| st.otvor(&prerusit),
                     &mut |pr, n, kms| {
+                        // H80: jazyk zvuku – žiadosti hostiteľa; iný kodek = stanica znova s novým jazykom
+                        for k in zvuky.try_iter() {
+                            st.zvuk(k);
+                        }
+                        let bez_dalsej = dalsia.borrow().is_none();
+                        if bez_dalsej && let Some(n) = st.znova_s_jazykom() {
+                            dalsia.replace(Some(n));
+                        }
                         st.kolo(pr, n);
                         osd_cisla.kolo(cisla.try_iter().last(), kms);
                     },
@@ -2155,7 +2172,8 @@ mod skusky {
         let prva = lyra_prud::UlohaPrudu::nova(prva, Vec::new());
         std::thread::spawn(move || {
             let riadky = std::cell::RefCell::new(Vec::new());
-            let kod = prehraj_stanice(prva, &ru, &rp, &rc, None, &|r| {
+            let (_tz, rz) = channel();
+            let kod = prehraj_stanice(prva, &ru, &rp, &rc, &rz, None, &|r| {
                 // H52: súhrn siete (`FILM_SIET`) skúšky H51 nepočítajú – overuje ho `riadok_siete_len_pocty`
                 if !r.starts_with("FILM_SIET ") {
                     riadky.borrow_mut().push(r.to_string())

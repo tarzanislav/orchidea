@@ -17,6 +17,12 @@
 //!   úloh); `STOP` aj ďalšia úloha prerušia aj otváranie stanice ([`PRERUSENE`]).
 //! - **H51b:** pred každou stanicou riadok `FILM_OTVARA najviac_s=30` ([`riadok_otvarania`]) – poistka KLÍČA po
 //!   prepnutí počká na otvorenie; nefatálne chyby (OSD) ako `FILM_UPOZORNENIE` – stanica hrá ďalej.
+//! - **H80 – jazyk zvuku za behu:** riadok `PRUD_ZVUK dalsi|predosly` od hostiteľa ([`StanicaPrudu::zvuk`]) prepne
+//!   zvukové vydanie HLS alebo zvukový PID MPEG-TS bez prerušenia obrazu (`lyra_prud::VolbaZvuku`). Do záznamu
+//!   `IPTV: zvukov N, hrá <jazyk> (i/N)` po otvorení a `IPTV: zvuk <jazyk> (i/N)` po prepnutí; hostiteľovi
+//!   `PRUD_ZVUK_VOLBA jazyk=<jazyk>` (zapamätá si ho pre stanicu). Zapamätaný jazyk prichádza v úlohe
+//!   (`PRUD_JAZYK_ZVUKU`). Nový zvuk s iným kodekom sa bez prerušenia prepnúť nedá – stanica sa otvorí znova
+//!   s novým jazykom ([`StanicaPrudu::znova_s_jazykom`]).
 //! - **Rozpísané číslo stanice nad obrazom** (I4, návrh F): riadky `PRUD_CISLO` od hostiteľa ([`lyra_prud::cislo_z_riadku`])
 //!   → panel C `tv::iptv::CisloStanice` v rovine OSD ([`OsdCisla`]); prekreslí sa len pri zmene, skrytie rovinu
 //!   vypne. Bez obrazovky (rádio) kreslí zoznam staníc hostiteľ.
@@ -26,8 +32,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lyra_prud::{
-    CisloPrudu, HlasenieObnovy, Obnova, OtvorenyPrud, UlohaPrudu, VolbyHls, VolbyVlakna, VolbyZiveho,
-    otvor_prud, predvoleny_rozpocet,
+    CisloPrudu, HlasenieObnovy, Obnova, OtvorenyPrud, UlohaPrudu, VolbaZvuku, VolbyHls, VolbyVlakna,
+    VolbyZiveho, otvor_prud, predvoleny_rozpocet, volba_zvuku,
 };
 use orchidea_media::kontajner::Kontajner;
 use orchidea_media::prehravanie::Prehravanie;
@@ -59,13 +65,25 @@ pub struct StanicaPrudu {
     uloha: UlohaPrudu,
     otvoreny: RefCell<Option<OtvorenyPrud>>,
     kolo: Cell<Option<Instant>>,
+    /// H80: voľba zvuku otvoreného prúdu a vydanie, ktoré už je v zázname
+    volba: RefCell<Option<Arc<VolbaZvuku>>>,
+    ohlasene: Cell<Option<usize>>,
+    /// H80: prepnutie si vyžiadal vlastník (po ňom `PRUD_ZVUK_VOLBA` hostiteľovi)
+    ziadane: Cell<bool>,
 }
 
 impl StanicaPrudu {
     pub fn nova(uloha: UlohaPrudu) -> Result<StanicaPrudu, String> {
         // bez platného času sa HTTPS neoveruje – chyba hneď, nie až pri otvorení
         crate::prehravac_s3::overenie(&uloha.adresa)?;
-        Ok(StanicaPrudu { uloha, otvoreny: RefCell::new(None), kolo: Cell::new(None) })
+        Ok(StanicaPrudu {
+            uloha,
+            otvoreny: RefCell::new(None),
+            kolo: Cell::new(None),
+            volba: RefCell::new(None),
+            ohlasene: Cell::new(None),
+            ziadane: Cell::new(false),
+        })
     }
 
     /// Otvorí kontajner (vo vlákne `lyra-prud`; tu sa čaká na prvé bajty). Druhé volanie (výstup zvuku sa nedal
@@ -79,9 +97,12 @@ impl StanicaPrudu {
         // H75: obnova po výpadku do záznamu (z vlákna siete – riadok je celý, println! zamyká výstup)
         let hlasenie: HlasenieObnovy = Arc::new(|o: &Obnova| println!("{}", o.riadok()));
         let zivy = VolbyZiveho { hlasenie_obnovy: Some(hlasenie.clone()), ..VolbyZiveho::default() };
+        // H80: voľba zvuku – zapamätaný jazyk stanice z úlohy, inak cs → sk → en
+        let volba = VolbaZvuku::nova(self.uloha.jazyk_zvuku.as_deref());
         let volby_hls = VolbyHls {
             hlasenie_obnovy: Some(hlasenie),
             hlasenie: Some(Arc::new(|r: &str| println!("{r}"))),
+            volba_zvuku: Some(volba.clone()),
             ..VolbyHls::default()
         };
         let mut o =
@@ -102,11 +123,67 @@ impl StanicaPrudu {
             std::thread::sleep(Duration::from_millis(20));
         };
         *self.otvoreny.borrow_mut() = Some(o);
+        volba.nastav_frontu(Arc::new(k.zasah_fronty()));
+        let v = volba.vydania();
+        if v.len() >= 2
+            && let Some(i) = volba.aktualne()
+        {
+            println!("IPTV: zvukov {}, hrá {}", v.len(), volba_zvuku::popis(&v, i));
+        }
+        self.ohlasene.set(volba.aktualne());
+        self.ziadane.set(false);
+        *self.volba.borrow_mut() = Some(volba);
         Ok(Box::new(k))
+    }
+
+    /// H80: vlastník chce ďalší (`krok` 1) alebo predošlý (−1) jazyk zvuku – prepne vlákno prúdu pri najbližšom
+    /// pakete (bez prerušenia obrazu). Stanica s jedným zvukom: len riadok do záznamu.
+    pub fn zvuk(&self, krok: isize) {
+        let Some(v) = self.volba.borrow().clone() else { return };
+        let vydania = v.vydania();
+        match v.dalsie(krok) {
+            Some(i) => {
+                self.ziadane.set(true);
+                println!("IPTV: zvuk – prepínam na {}", volba_zvuku::popis(&vydania, i));
+            }
+            None => println!("IPTV: zvuk – stanica má jeden zvuk (nie je na výber)"),
+        }
+    }
+
+    /// H80: úloha tej istej stanice s novým jazykom, keď sa zvuk bez prerušenia prepnúť nedal (iný kodek) –
+    /// prehrávač ju otvorí znova (ako prepnutie stanice).
+    pub fn znova_s_jazykom(&self) -> Option<UlohaPrudu> {
+        let v = self.volba.borrow().clone()?;
+        let i = v.znova()?;
+        let jazyk = v.vydania().get(i)?.jazyk.clone()?;
+        println!("{}", volba_zvuku::riadok_volby(&jazyk));
+        Some(UlohaPrudu { jazyk_zvuku: Some(jazyk), ..self.uloha.clone() })
+    }
+
+    /// H80: hlásenia voľby zvuku a hotové prepnutie (v každom kole – jeden zámok, nič nečaká).
+    fn kolo_zvuku(&self) {
+        let Some(v) = self.volba.borrow().clone() else { return };
+        for r in v.hlasenia() {
+            println!("{r}");
+        }
+        let a = v.aktualne();
+        if a == self.ohlasene.get() {
+            return;
+        }
+        self.ohlasene.set(a);
+        let vydania = v.vydania();
+        let Some(i) = a else { return };
+        println!("IPTV: zvuk {}", volba_zvuku::popis(&vydania, i));
+        if self.ziadane.get()
+            && let Some(j) = vydania.get(i).and_then(|x| x.jazyk.as_deref())
+        {
+            println!("{}", volba_zvuku::riadok_volby(j));
+        }
     }
 
     /// Volá slučka prehrávača v každom kole – názov skladby (ICY) najviac 2× za sekundu.
     pub fn kolo(&self, _p: &Prehravanie, _posunov: u64) {
+        self.kolo_zvuku();
         let teraz = Instant::now();
         if self.kolo.get().is_some_and(|k| teraz.duration_since(k) < KOLO) {
             return;
@@ -125,6 +202,7 @@ impl StanicaPrudu {
         if let Some(o) = self.otvoreny.borrow_mut().take() {
             o.zastav();
         }
+        *self.volba.borrow_mut() = None;
     }
 }
 
