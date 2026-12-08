@@ -882,6 +882,62 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "zrušené – karta nie je úplná, zapíšte ju znova",
         "cancelled – the card is incomplete, write it again",
     ),
+    // vzory s {parametrami}: hodnota parametra sa preloží tiež (vnorený text jadra)
+    (
+        "jadro.overenie_zlyhalo",
+        "OVĚŘENÍ SELHALO: na disku je jiný obsah{kde} (karta může být poškozená)",
+        "OVERENIE ZLYHALO: na disku je iný obsah{kde} (karta môže byť poškodená)",
+        "VERIFICATION FAILED: the drive has different content{kde} (the card may be damaged)",
+    ),
+    (
+        "jadro.prvy_rozdiel",
+        " – první rozdíl v oblasti {mb} MB",
+        " – prvý rozdiel v oblasti {mb} MB",
+        " – first difference around {mb} MB",
+    ),
+    (
+        "jadro.sucet_nesedi",
+        "SOUČET NESEDÍ: soubor je poškozený nebo jiný (SHA-256 {sucet}) – stáhněte ho znovu; nic se nezapsalo",
+        "SÚČET NESEDÍ: súbor je poškodený alebo iný (SHA-256 {sucet}) – stiahnite ho znova; nič sa nezapísalo",
+        "CHECKSUM MISMATCH: the file is damaged or different (SHA-256 {sucet}) – download it again; nothing was \
+         written",
+    ),
+    (
+        "jadro.nezapisuje_sa",
+        "na disk se nezapisuje: {chyba}",
+        "na disk sa nezapisuje: {chyba}",
+        "nothing is written to the drive: {chyba}",
+    ),
+    (
+        "jadro.mala_karta",
+        "oddíly obrazu sahají po {obraz} MiB, disk má jen {disk} MiB – je potřeba větší karta",
+        "oddiely obrazu siahajú po {obraz} MiB, disk má len {disk} MiB – treba väčšiu kartu",
+        "the image partitions reach {obraz} MiB, the drive has only {disk} MiB – a larger card is needed",
+    ),
+    (
+        "jadro.neuplny_obraz",
+        "obraz je neúplný: má {ma} MiB, data prvního oddílu sahají po {po} MiB – stáhněte ho znovu",
+        "obraz je neúplný: má {ma} MiB, údaje prvého oddielu siahajú po {po} MiB – stiahnite ho znova",
+        "the image is incomplete: it has {ma} MiB, the first partition's data reach {po} MiB – download it again",
+    ),
+    (
+        "jadro.obraz_vacsi",
+        "obraz ({obraz}) je větší než disk ({disk})",
+        "obraz ({obraz}) je väčší ako disk ({disk})",
+        "the image ({obraz}) is larger than the drive ({disk})",
+    ),
+    (
+        "jadro.spravca",
+        "disk {disk}: {chyba} (spusťte jako správce)",
+        "disk {disk}: {chyba} (spustite ako správca)",
+        "drive {disk}: {chyba} (run as administrator)",
+    ),
+    (
+        "jadro.nie_je_obraz",
+        "{subor} není obraz disku (délka {dlzka} B)",
+        "{subor} nie je obraz disku (dĺžka {dlzka} B)",
+        "{subor} is not a disk image (length {dlzka} B)",
+    ),
 ];
 
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
@@ -908,14 +964,56 @@ pub fn text_s(j: Jazyk, kluc: &str, parametre: &[(&str, &str)]) -> String {
     s
 }
 
-/// Preklad slovenského textu jadra (chyba, ktorú okno len zobrazí): presná zhoda so slovenským textom v katalógu
-/// (`jadro.*`); iný text ostane, ako je.
+/// Preklad slovenského textu jadra (chyba, ktorú okno len zobrazí) podľa katalógu (`jadro.*`): presná zhoda
+/// so slovenským textom alebo so vzorom s `{parametrami}` (hodnoty parametrov sa prekladajú tiež – vnorená chyba);
+/// iný text ostane, ako je (po slovensky).
 pub fn preloz(j: Jazyk, sk_text: &str) -> String {
-    KATALOG
-        .iter()
-        .filter(|(k, ..)| k.starts_with("jadro."))
-        .find(|(_, _, sk, _)| *sk == sk_text)
-        .map_or_else(|| sk_text.to_string(), |&(k, ..)| text(j, k).to_string())
+    preloz_do_hlbky(j, sk_text, 3)
+}
+
+fn preloz_do_hlbky(j: Jazyk, sk_text: &str, hlbka: u8) -> String {
+    if j == Jazyk::Sk || hlbka == 0 || sk_text.is_empty() {
+        return sk_text.to_string();
+    }
+    for &(k, _, sk, _) in KATALOG.iter().filter(|(k, ..)| k.starts_with("jadro.")) {
+        if let Some(hodnoty) = zhoda_vzoru(sk, sk_text) {
+            let prelozene: Vec<(&str, String)> =
+                hodnoty.into_iter().map(|(p, h)| (p, preloz_do_hlbky(j, h, hlbka - 1))).collect();
+            let parametre: Vec<(&str, &str)> = prelozene.iter().map(|(p, h)| (*p, h.as_str())).collect();
+            return text_s(j, k, &parametre);
+        }
+    }
+    sk_text.to_string()
+}
+
+/// Zhoda textu so vzorom `…{meno}…`: hodnoty parametrov (meno, text) alebo `None`. Bez parametrov = presná
+/// zhoda; parameter siaha po najbližší ďalší pevný text (posledný po koniec textu).
+fn zhoda_vzoru<'a, 'v>(vzor: &'v str, text: &'a str) -> Option<Vec<(&'v str, &'a str)>> {
+    let mut pevne = Vec::new();
+    let mut mena = Vec::new();
+    let mut zvysok = vzor;
+    while let Some(i) = zvysok.find('{') {
+        let k = i + zvysok[i..].find('}')?;
+        pevne.push(&zvysok[..i]);
+        mena.push(&zvysok[i + 1..k]);
+        zvysok = &zvysok[k + 1..];
+    }
+    pevne.push(zvysok);
+    let mut t = text.strip_prefix(pevne[0])?;
+    let mut hodnoty = Vec::new();
+    for (i, meno) in mena.iter().enumerate() {
+        let dalsi = pevne[i + 1];
+        let koniec = if i + 1 == mena.len() {
+            t.strip_suffix(dalsi)?.len()
+        } else if dalsi.is_empty() {
+            return None;
+        } else {
+            t.find(dalsi)?
+        };
+        hodnoty.push((*meno, &t[..koniec]));
+        t = &t[koniec + dalsi.len()..];
+    }
+    t.is_empty().then_some(hodnoty)
 }
 
 #[cfg(test)]
@@ -1021,12 +1119,29 @@ mod skusky {
         assert_eq!(text(Jazyk::Sk, "okno.rada_umiestnenie"), sklenik_karta::RADA_UMIESTNENIE);
     }
 
-    /// Každý slovenský text jadra v katalógu je naozaj v zdrojoch jadra (zmena textu v jadre = zmena tu).
+    /// Každý slovenský text jadra v katalógu je naozaj v zdrojoch jadra (zmena textu v jadre = zmena tu): text bez
+    /// parametrov celý v úvodzovkách, vzor s parametrami po pevných častiach.
     #[test]
     fn texty_jadra_su_v_zdrojoch() {
-        let zdroje = [include_str!("main.rs"), include_str!("nastavenie_krabicky.rs")];
+        let zdroje = [
+            include_str!("main.rs"),
+            include_str!("nastavenie_krabicky.rs"),
+            include_str!("../../karta/src/lib.rs"),
+        ];
         for (k, _, sk, _) in KATALOG.iter().filter(|(k, ..)| k.starts_with("jadro.")) {
-            assert!(zdroje.iter().any(|z| z.contains(&format!("\"{sk}\""))), "{k}: „{sk}“ nie je v jadre");
+            if !sk.contains('{') {
+                assert!(
+                    zdroje.iter().any(|z| z.contains(&format!("\"{sk}\""))),
+                    "{k}: „{sk}“ nie je v jadre"
+                );
+                continue;
+            }
+            let pevne: Vec<&str> =
+                sk.split(['{', '}']).step_by(2).filter(|c| c.trim().chars().count() >= 3).collect();
+            assert!(!pevne.is_empty(), "{k}: vzor bez pevného textu");
+            for c in pevne {
+                assert!(zdroje.iter().any(|z| z.contains(c)), "{k}: časť „{c}“ nie je v jadre");
+            }
         }
     }
 
@@ -1036,6 +1151,34 @@ mod skusky {
         assert_eq!(preloz(Jazyk::Sk, e), e);
         assert_eq!(preloz(Jazyk::En, e), "the tracking service needs both the address and the token");
         assert_eq!(preloz(Jazyk::Cs, "iný text"), "iný text");
+        // vzory s parametrami, aj vnorené
+        assert_eq!(
+            preloz(
+                Jazyk::En,
+                "OVERENIE ZLYHALO: na disku je iný obsah – prvý rozdiel v oblasti 512 MB (karta môže byť poškodená)"
+            ),
+            "VERIFICATION FAILED: the drive has different content – first difference around 512 MB (the card may be damaged)"
+        );
+        assert_eq!(
+            preloz(Jazyk::Cs, "OVERENIE ZLYHALO: na disku je iný obsah (karta môže byť poškodená)"),
+            "OVĚŘENÍ SELHALO: na disku je jiný obsah (karta může být poškozená)"
+        );
+        assert_eq!(
+            preloz(
+                Jazyk::En,
+                "na disk sa nezapisuje: oddiely obrazu siahajú po 1028 MiB, disk má len 950 MiB – treba väčšiu kartu"
+            ),
+            "nothing is written to the drive: the image partitions reach 1028 MiB, the drive has only 950 MiB – a larger card is needed"
+        );
+        assert_eq!(
+            preloz(Jazyk::En, "disk 3: Prístup bol odmietnutý. (os error 5) (spustite ako správca)"),
+            "drive 3: Prístup bol odmietnutý. (os error 5) (run as administrator)"
+        );
+        assert_eq!(preloz(Jazyk::Sk, "disk 3: x (spustite ako správca)"), "disk 3: x (spustite ako správca)");
+        // presná zhoda: dlhší text s tým istým začiatkom sa neprekladá
+        assert_eq!(preloz(Jazyk::En, "nepotvrdené – nič sa nezapísalo!"), "nepotvrdené – nič sa nezapísalo!");
+        assert_eq!(zhoda_vzoru("a{x}b{y}", "a1b2"), Some(vec![("x", "1"), ("y", "2")]));
+        assert_eq!(zhoda_vzoru("a{x}b", "a1c"), None);
         // texty jadra sú presne tie, ktoré vracia nastavenie krabičky
         let mut h = crate::nastavenie_krabicky::Hodnoty::default();
         h.nastav("sledovanie_adresa", "http://192.168.1.2:8080");
