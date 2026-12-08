@@ -7879,14 +7879,25 @@ mod skusky {
         assert_eq!(najviac_vopred(lim.ram, VOPRED_ROZOHRIATIE), 16);
         let (pl, riadky) =
             sluzba_h65(&s, karta_skusky(&dir), lim, Teplo::ziadne(), Duration::from_millis(20));
-        // kláves pred koncom pokoja – rozohriatie počká
-        pl.rozohrej(Instant::now(), Duration::from_millis(600));
+        // kláves pred koncom pokoja – rozohriatie počká. H88: kláves **pred** rozohriatím – inak vlákno služby
+        // (bez klávesu: hneď od `od`) mohlo začať skôr, ako skúška stlačila kláves (CI AArch64 v emulácii: „ešte nie“)
+        let t = Instant::now();
         pl.klaves();
+        pl.rozohrej(t, Duration::from_millis(600));
         std::thread::sleep(Duration::from_millis(100));
         let st = pl.v.stav();
-        assert!(st.rozohriatie.is_some() && st.karta.index.is_none(), "ešte nie");
+        // na veľmi pomalom stroji (kontrola až po konci pokoja) rozhodne poradie nižšie
+        if t.elapsed() < Duration::from_millis(550) {
+            assert!(st.rozohriatie.is_some() && st.karta.index.is_none(), "ešte nie");
+        }
         drop(st);
         let r = cakaj_riadok(&riadky, "vopred po štarte Domova");
+        // rozohriatie až po pokoji od klávesu (čas klávesu v ms – 1 ms rezerva)
+        assert!(
+            t.elapsed() >= Duration::from_millis(599),
+            "rozohriatie pred koncom pokoja: {:?}",
+            t.elapsed()
+        );
         assert!(
             r.contains("z karty do RAM 16 (úvod obrazoviek 10, podľa času použitia 6), súborov na karte 21"),
             "{r}"
