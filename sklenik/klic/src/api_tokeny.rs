@@ -24,6 +24,12 @@
 //! Overenie pri uložení (jedna otázka, tempo procesu): kľúč TMDB `GET /3/authentication` (401 → „neplatí“), služba
 //! `GET /api/v1/auth/me` (401/403 → „neplatí“); sieť nejde → uloží sa neoverené.
 //!
+//! **H92 (8. 12. 2026) – bezpečnostná revízia servera** (RFC 9110/9112): prísny rozbor hlavičky (bez chunked,
+//! jeden `Host` a `Content-Length`, bez obs-fold a riadiacich znakov), lehota na celú žiadosť, `Host` = adresa
+//! spojenia, žiadosti API len z vlastnej stránky či aplikácie (`Origin`, `Sec-Fetch-Site`), zlé kódy spolu zo
+//! všetkých spojení, loopback len v skúškach, objavenie UDP krátke a obmedzené (8 odpovedí za sekundu); súbor
+//! tokenov prepísaný na mieste po kúskoch a skrátený, odkaz sa neprepíše. Fuzzing vlastným generátorom v skúškach.
+//!
 //! **Súkromie:** kľúč, token ani adresa služby sa nevypíšu – do záznamu len „kľúč TMDB zadaný v krabičke“ a pod.;
 //! obrazovka a stránka dostanú len masku (…posledné 4 znaky). Meno služby sa v kóde nepíše (z karty).
 
@@ -1162,8 +1168,10 @@ fn dovod(stav: u16) -> &'static str {
     }
 }
 
-fn posli_odpoved(s: &mut TcpStream, o: &Odpoved) {
-    let h = format!(
+/// Hlavička odpovede – pevné polia (žiadna hodnota zo žiadosti; H92: žiadne `Access-Control-Allow-*` – prehliadač
+/// cudzej stránke odpoveď neukáže ani nepovolí vlastnú hlavičku s kódom).
+fn hlavicka_odpovede(o: &Odpoved) -> String {
+    format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\
          X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n\
          Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
@@ -1172,7 +1180,11 @@ fn posli_odpoved(s: &mut TcpStream, o: &Odpoved) {
         dovod(o.stav),
         o.druh,
         o.telo.len()
-    );
+    )
+}
+
+fn posli_odpoved(s: &mut TcpStream, o: &Odpoved) {
+    let h = hlavicka_odpovede(o);
     let _ = s.write_all(h.as_bytes());
     let _ = s.write_all(&o.telo);
     let _ = s.flush();
@@ -2592,6 +2604,15 @@ mod skusky {
                 "{h}: {o}"
             );
         }
+        // predbežná otázka CORS cudzej stránky (vlastná hlavička s kódom) – nepovolená, bez Access-Control-*
+        let (s, o) = surova(
+            p,
+            b"OPTIONS /api/nastavenia HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://zly.example\r\n\
+              Access-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: x-orchidea-kod\r\n\r\n",
+        );
+        assert!(s == 403 && !o.to_ascii_lowercase().contains("access-control-allow"), "{o}");
+        let (s, o) = surova(p, b"OPTIONS /api/nastavenia HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(s == 405 && !o.to_ascii_lowercase().contains("access-control-allow"), "{o}");
         // POST z prehliadača bez kódu (formulár cudzej stránky) a s prázdnym kódom – 401, pokus sa nepočíta
         let (s, o) = surova(p, post("Content-Type: text/plain\r\n").as_bytes());
         assert!(s == 401 && !o.contains("zostava_pokusov"), "{o}");
@@ -3109,6 +3130,10 @@ mod skusky {
             assert!(
                 !odp.telo.windows(KLUC.len()).any(|w| w == KLUC.as_bytes()),
                 "vstup {i}: kľúč v odpovedi"
+            );
+            assert!(
+                !hlavicka_odpovede(&odp).to_ascii_lowercase().contains("access-control"),
+                "vstup {i}: CORS"
             );
             *stavy.entry(odp.stav).or_insert(0usize) += 1;
         }
