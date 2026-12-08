@@ -31,6 +31,21 @@ pub fn ioctl_raz<T: Copy>(fd: c_int, poziadavka: c_ulong, s: &mut T) -> io::Resu
     }
 }
 
+/// H118: `ioctl` s celým číslom **hodnotou** (nie ukazovateľ) – napr. `SNDRV_PCM_IOCTL_PAUSE`, ktorého argument jadro
+/// berie priamo ako `push` (`snd_pcm_common_ioctl`); pri prerušení signálom (EINTR) znova.
+pub fn ioctl_hodnotou(fd: c_int, poziadavka: c_ulong, hodnota: c_ulong) -> io::Result<()> {
+    loop {
+        // SAFETY: argument je celé číslo (hodnota), nie ukazovateľ; deskriptor kontroluje jadro
+        if unsafe { ioctl(fd, poziadavka, hodnota) } >= 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() != Some(4) {
+            return Err(e);
+        }
+    }
+}
+
 /// Monotónny čas (CLOCK_MONOTONIC) v ns – ten istý zdroj ako časové značky ALSA a hodiny prehrávania.
 // `long` je na 32-bitových systémoch i32 – prevod tam treba
 #[allow(clippy::unnecessary_cast)]

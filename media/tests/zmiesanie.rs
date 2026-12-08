@@ -62,7 +62,9 @@ impl Nahoda {
 }
 
 /// Doterajší výpočet (do H81): po rámci a strane súčet `k · x` cez všetky kanály (aj nulové koeficienty), celé
-/// vzorky delené 2^(b−1), potom zaokrúhlenie polovicou nahor a orezanie na `na` bitov.
+/// vzorky delené 2^(b−1), potom zaokrúhlenie polovicou nahor. H118: súčet sa oreže až na 4× plný rozsah a potom
+/// ide obmedzovač špičiek po bloku (od zisku 1 – skúšky volajú `prerusenie` pred každým blokom): potrebný zisk
+/// rámca, odzadu držanie 10 ms a nábeh (najviac 1/48 na rámec pri 48 kHz), odpredu návrat s časovou konštantou 0,2 s.
 fn povodne(blok: &BlokZvuku, na: u32) -> Vec<i64> {
     let k = zmiesanie_stereo(blok.rozlozenie);
     let n = blok.ramcov;
@@ -72,22 +74,65 @@ fn povodne(blok: &BlokZvuku, na: u32) -> Vec<i64> {
             VzorkyZvuku::F32(d) => d[c * n + i] as f64,
         }
     };
+    let mierka = (1u64 << (na - 1)) as f64;
+    let siroke = 4.0 * mierka;
     let f_na_cele = |x: f64| -> i64 {
-        let mierka = (1u64 << (na - 1)) as f64;
         let y = x * mierka;
         if y.is_nan() {
             return 0;
         }
-        let y = y.clamp(-mierka, mierka) + 0.5;
+        let y = y.clamp(-siroke, siroke) + 0.5;
         let t = y as i64;
         let t = if (t as f64) > y { t - 1 } else { t };
-        t.clamp(-(mierka as i64), mierka as i64 - 1)
+        t.clamp(-(siroke as i64), siroke as i64 - 1)
     };
+    let (dole, hore) = (-(mierka as i64), mierka as i64 - 1);
+    let zaokruhli = |y: f64| ((y + 0.5).floor() as i64).clamp(dole, hore);
+    let f = blok.frekvencia as f64;
+    let navrat = (-1.0f64 / (0.2 * f)).exp();
+    let krok = 1.0 / (0.001 * f).max(1.0);
+    let surove: Vec<[i64; 2]> = (0..n)
+        .map(|i| {
+            let mut lr = [0i64; 2];
+            for (strana, x) in lr.iter_mut().enumerate() {
+                let y: f64 = k.iter().enumerate().map(|(c, k)| k[strana] * vzorka(c, i)).sum();
+                *x = f_na_cele(y);
+            }
+            lr
+        })
+        .collect();
+    // potrebný zisk, odzadu nábeh, odpredu návrat
+    let mut zisky: Vec<f64> = surove
+        .iter()
+        .map(|lr| {
+            let spicka = lr[0].unsigned_abs().max(lr[1].unsigned_abs()) as f64;
+            if spicka > hore as f64 { hore as f64 / spicka } else { 1.0 }
+        })
+        .collect();
+    let drzanie = (0.01 * f) as usize;
+    let mut drz = (1.0f64, 0usize);
+    let mut a = 1.0f64;
+    for z in zisky.iter_mut().rev() {
+        if *z <= drz.0 || drz.1 == 0 {
+            drz = (*z, drzanie);
+        } else {
+            drz.1 -= 1;
+        }
+        a = drz.0.min(a + krok);
+        *z = a;
+    }
+    let mut zisk = 1.0f64;
     let mut v = Vec::new();
-    for i in 0..n {
-        for strana in 0..2 {
-            let y: f64 = k.iter().enumerate().map(|(c, k)| k[strana] * vzorka(c, i)).sum();
-            v.push(f_na_cele(y));
+    for (lr, z) in surove.iter().zip(&zisky) {
+        let g = z.min(zisk);
+        if g >= 1.0 {
+            v.extend(lr.map(|x| x.clamp(dole, hore)));
+            continue;
+        }
+        v.extend(lr.map(|x| zaokruhli(x as f64 * g)));
+        zisk = 1.0 - (1.0 - g) * navrat;
+        if zisk > 1.0 - 1e-9 {
+            zisk = 1.0;
         }
     }
     v
@@ -173,6 +218,7 @@ fn f32_bit_po_bite_ako_povodne() {
             let mut p = prevodnik(Kodek::Opus, r, None, t);
             for ramcov in [1usize, 255, 256, 257, 1536] {
                 let b = blok_f32(r, ramcov, &mut nahoda);
+                p.prerusenie();
                 let z = p.pcm(&b).unwrap();
                 assert_eq!((z.ramcov, z.data.len()), (ramcov, ramcov * 2 * bajtov));
                 assert_eq!(
@@ -201,6 +247,7 @@ fn cele_do_24_bitov_najviac_1_lsb_nad_24_rovnako() {
             let mut p = prevodnik(Kodek::Flac, r, Some(b), t);
             for ramcov in [1usize, 300, 4096] {
                 let blok = blok_cele(r, ramcov, b, &mut nahoda);
+                p.prerusenie();
                 let z = p.pcm(&blok).unwrap();
                 let nove = vzorky(&z.data, bajtov, na);
                 let stare = povodne(&blok, na);
@@ -253,9 +300,10 @@ fn vrateny_buffer_bez_alokacie() {
         let mut ciel = Vec::new();
         p.pcm_do(&blok, &mut ciel).unwrap();
         let prvy = ciel.clone();
-        // druhý a ďalšie bloky do toho istého buffra: ani jedna alokácia
+        // druhý a ďalšie bloky do toho istého buffra: ani jedna alokácia (H118: obmedzovač od zisku 1 – rovnaký blok)
         let pred = alokacii();
         for _ in 0..10 {
+            p.prerusenie();
             p.pcm_do(&blok, &mut ciel).unwrap();
         }
         assert_eq!(alokacii() - pred, 0, "{kodek:?} {b:?}");

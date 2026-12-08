@@ -909,7 +909,8 @@ fn slucka<O: ObrazovkaSw>(
     let mut koniec_dekodera = false;
     let mut cakajuci: Option<(Vec<u8>, usize)> = None;
     let mut posledne_meranie = Instant::now();
-    // H109: pauza zvuku, ktorý pauzu nevie – po Pokračovať na miesto pauzy alebo na cieľ posunu počas nej
+    // H109: pauza zvuku, ktorý pauzu nevie – po Pokračovať na miesto pauzy alebo na cieľ posunu počas nej.
+    // H118: `PrudZvuku::pauza` pauzu urobí vždy bez posunu (vráti `true`) – ostáva len ako poistka
     let mut pauza_bez_zvuku = crate::pretacanie::PauzaBezZvuku::default();
     // H74: pretáčanie – stlačenia sa zbierajú, posun ide raz po krátkom pokoji
     let mut pret = crate::pretacanie::Pretacanie::default();
@@ -1251,7 +1252,8 @@ fn slucka<O: ObrazovkaSw>(
         }
         // 7. čakanie na vlákno dekodéra, obrazovku alebo miesto vo zvuku (najviac 100 ms)
         let mut fds = vec![(d.fd(), POLLIN), (obrazovka.fd_udalosti(), POLLIN)];
-        if let Some(z) = zvuk.as_ref().filter(|_| cakajuci.is_some()) {
+        // H118: pri pauze programom nie (prázdne zariadenie má miesto stále)
+        if let Some(z) = zvuk.as_ref().filter(|z| cakajuci.is_some() && z.moze_zapisovat()) {
             fds.push((z.fd(), POLLOUT));
         }
         meranie.kolo_slucky(kolo_od.elapsed());

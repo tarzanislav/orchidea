@@ -715,16 +715,103 @@ pub mod film {
         Err(if chyby.is_empty() { "žiadny výstup zvuku".into() } else { chyby.join("; ") })
     }
 
+    /// `SNDRV_PCM_INFO_PAUSE` v `snd_pcm_hw_params.info` – ovládač vie pauzu (`SNDRV_PCM_IOCTL_PAUSE`).
+    const INFO_PAUZA: u32 = 0x0008_0000;
+    /// Chybové kódy jadra: zariadenie v nesprávnom stave (EBADFD), podtečenie (EPIPE).
+    const EBADFD: i32 = 77;
+    const EPIPE: i32 = 32;
+    /// H118: zariadenie, ktoré má čo hrať (aspoň periódu) a mimo pauzy toľko času nezahralo ani rámec, sa vyprázdni
+    /// a pripraví znova – zvuk nesmie mlčať až do ďalšej pauzy.
+    pub const ZASEKNUTIE_NS: i64 = 2_000_000_000;
+
+    /// H118: zariadenie ALSA tak, ako ho používa [`PrudZvuku`] – skutočný súbor `/dev/snd/pcm…` ([`AlsaSubor`]),
+    /// v skúškach falošné zariadenie (napr. bez pauzy).
+    pub trait Alsa {
+        fn fd(&self) -> i32;
+        /// `SNDRV_PCM_IOCTL_PAUSE`: `push` = zastaviť, inak pustiť.
+        fn pauza(&mut self, push: bool) -> std::io::Result<()>;
+        /// `SNDRV_PCM_IOCTL_DELAY` – rámce, ktoré ešte nezazneli.
+        fn oneskorenie(&self) -> std::io::Result<i64>;
+        /// `SNDRV_PCM_IOCTL_DROP` – zahodí nezahrané rámce, zariadenie stojí.
+        fn zastav(&mut self);
+        /// `SNDRV_PCM_IOCTL_PREPARE`.
+        fn priprav(&mut self) -> std::io::Result<()>;
+        /// `SNDRV_PCM_IOCTL_WRITEI_FRAMES` bez blokovania (plné zariadenie = EAGAIN, podtečenie = EPIPE).
+        fn zapis(&mut self, data: &[u8], ramcov: usize) -> std::io::Result<usize>;
+        /// Monotónny čas merania (ns).
+        fn cas_ns(&self) -> i64;
+    }
+
+    /// Skutočné zariadenie ALSA (súbor `/dev/snd/pcmC*D*p`).
+    pub struct AlsaSubor(std::fs::File);
+
+    impl Alsa for AlsaSubor {
+        fn fd(&self) -> i32 {
+            self.0.as_raw_fd()
+        }
+
+        /// H118: **argument hodnotou** – jadro berie `arg` ioctl priamo ako `push` (`snd_pcm_common_ioctl`:
+        /// `snd_pcm_pause_lock_irq(substream, (unsigned long)arg)`, ako alsa-lib `ioctl(fd, PAUSE, enable)`).
+        /// Doteraz sa posielal ukazovateľ (nikdy 0) → aj „pustiť“ bolo „zastaviť“ a zariadenie po pauze ostalo
+        /// stáť (X96 8. 12.: po pokračovaní bez zvuku).
+        fn pauza(&mut self, push: bool) -> std::io::Result<()> {
+            sys::ioctl_cislo(self.fd(), PAUSE, push as c_ulong).map(|_| ())
+        }
+
+        fn oneskorenie(&self) -> std::io::Result<i64> {
+            let mut d: std::ffi::c_long = 0;
+            sys::ioctl_raz(self.fd(), DELAY, &mut d).map(|_| d as i64)
+        }
+
+        fn zastav(&mut self) {
+            let mut nic = 0u32;
+            let _ = sys::ioctl_raz(self.fd(), DROP, &mut nic);
+        }
+
+        fn priprav(&mut self) -> std::io::Result<()> {
+            let mut nic = 0u32;
+            sys::ioctl_raz(self.fd(), PREPARE, &mut nic)
+        }
+
+        fn zapis(&mut self, data: &[u8], ramcov: usize) -> std::io::Result<usize> {
+            let mut x = Xferi {
+                vysledok: 0,
+                buf: data.as_ptr() as *mut std::ffi::c_void,
+                ramcov: ramcov as std::ffi::c_ulong,
+            };
+            sys::ioctl_raz(self.fd(), WRITEI, &mut x).map(|_| x.vysledok.max(0) as usize)
+        }
+
+        fn cas_ns(&self) -> i64 {
+            sys::monotonny_ns()
+        }
+    }
+
+    /// H118: pauza zvuku filmu.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PauzaZvuku {
+        /// Hrá.
+        Nie,
+        /// Zariadenie stojí (`SNDRV_PCM_IOCTL_PAUSE`), nezahraté rámce ostali v ňom.
+        Zariadenie,
+        /// Pauza programom (zariadenie pauzu nevie alebo nehralo): nezahraté rámce sú odložené, zariadenie je
+        /// prázdne a zápis stojí; po pokračovaní idú odložené rámce prvé – bez posunu, bez reštartu dekodéra.
+        Program,
+    }
+
     /// Prúd zvuku filmu do HDMI: zápis bez blokovania (udalostná slučka prehrávača), buffer ~0,5 s s dopĺňaním pri
     /// polovici (≈ 4 budenia za sekundu – chladné, R306), meranie oneskorenia pre hodiny prehrávania (R5c).
-    pub struct PrudZvuku {
-        subor: std::fs::File,
+    pub struct PrudZvuku<Z: Alsa = AlsaSubor> {
+        zariadenie: Z,
         format: Format,
         kanalov: usize,
         takt: u32,
         stav_kanala: [u8; 24],
-        /// Rámce zapísané do zariadenia (pre R5c a pre preambulu bloku IEC 60958).
+        /// Rámce zapísané do zariadenia od začiatku alebo posunu (pre R5c a pre preambulu bloku IEC 60958); bez
+        /// rámcov, ktoré pauza programom vrátila (zapíšu sa znova).
         pub zapisanych: u64,
+        /// H118: rámce zo súboru zapísané za celý film (`zapisanych` sa pri posune nuluje).
+        pub ramcov_spolu: u64,
         pub podteceni: u32,
         pub buffer: u32,
         pub perioda: u32,
@@ -735,6 +822,23 @@ pub mod film {
         /// H73: priechod (IEC 61937) – komprimovaný prúd sa zoslabiť nedá; hlásenie o tom už odišlo
         priechod: bool,
         priechod_hlaseny: bool,
+        /// H118: ovládač hlási `SNDRV_PCM_INFO_PAUSE`
+        vie_pauzu: bool,
+        pauza: PauzaZvuku,
+        /// H118: posledné zapísané bajty (najviac celý buffer) – len keď zariadenie pauzu nevie: z nich sa pri
+        /// pauze programom vezmú nezahraté rámce
+        historia: Option<std::collections::VecDeque<u8>>,
+        /// H118: rámce na zápis pred ďalším zvukom (nezahraté pri pauze programom) a koľko bajtov z nich už išlo
+        odlozene: Vec<u8>,
+        odlozene_od: usize,
+        /// H118: zahrané rámce pri poslednom meraní a odkedy sa nezmenili (strážca zaseknutého zariadenia)
+        hrane: (u64, i64),
+        pub pauz_zariadenim: u32,
+        pub pauz_programom: u32,
+        /// H118: `SNDRV_PCM_IOCTL_PAUSE` zlyhalo (zariadenie, ktoré pauzu hlási) – pauza išla programom
+        pub chyb_pauzy: u32,
+        /// H118: zariadenie mimo pauzy nehralo [`ZASEKNUTIE_NS`] – vyprázdnené a pripravené znova
+        pub zaseknuti: u32,
     }
 
     impl PrudZvuku {
@@ -777,13 +881,40 @@ pub mod film {
             let _ = sys::ioctl_raz(fd, SW_PARAMS, &mut sw);
             let mut nic = 0u32;
             sys::ioctl_raz(fd, PREPARE, &mut nic).map_err(|e| format!("príprava zvuku zlyhala ({e})"))?;
-            Ok(PrudZvuku {
-                subor,
+            // H118: `info` (0 na vstupe) vyplní jadro schopnosťami ovládača (`fixup_unreferenced_params`)
+            let vie_pauzu = p.info & INFO_PAUZA != 0;
+            Ok(PrudZvuku::nad(
+                AlsaSubor(subor),
                 format,
-                kanalov: kanalov as usize,
+                kanalov as usize,
+                takt,
+                (buffer, perioda),
+                n,
+                vie_pauzu,
+            ))
+        }
+    }
+
+    impl<Z: Alsa> PrudZvuku<Z> {
+        /// Prúd nad otvoreným a pripraveným zariadením (H118: aj falošným v skúškach).
+        fn nad(
+            zariadenie: Z,
+            format: Format,
+            kanalov: usize,
+            takt: u32,
+            (buffer, perioda): (u32, u32),
+            n: &NastavenieHdmi,
+            vie_pauzu: bool,
+        ) -> PrudZvuku<Z> {
+            let t = zariadenie.cas_ns();
+            PrudZvuku {
+                zariadenie,
+                format,
+                kanalov,
                 takt,
                 stav_kanala: n.stav_kanala,
                 zapisanych: 0,
+                ramcov_spolu: 0,
                 podteceni: 0,
                 buffer,
                 perioda,
@@ -792,7 +923,17 @@ pub mod film {
                 zoslabene: Vec::new(),
                 priechod: n.priechod.is_some(),
                 priechod_hlaseny: false,
-            })
+                vie_pauzu,
+                pauza: PauzaZvuku::Nie,
+                historia: (!vie_pauzu).then(std::collections::VecDeque::new),
+                odlozene: Vec::new(),
+                odlozene_od: 0,
+                hrane: (0, t),
+                pauz_zariadenim: 0,
+                pauz_programom: 0,
+                chyb_pauzy: 0,
+                zaseknuti: 0,
+            }
         }
 
         /// H73: zisk softvérovej hlasitosti pre tento zápis (Q16); `None` = bez zmeny. Pri priechode nič – raz
@@ -813,7 +954,7 @@ pub mod film {
         }
 
         pub fn fd(&self) -> i32 {
-            self.subor.as_raw_fd()
+            self.zariadenie.fd()
         }
 
         pub fn takt(&self) -> u32 {
@@ -837,9 +978,36 @@ pub mod film {
             )
         }
 
-        /// Zapíše čo najviac celých rámcov z `data`; vráti počet zapísaných rámcov (0 = zariadenie je plné).
-        /// Podtečenie (EPIPE) sa započíta, zariadenie sa pripraví znova a zápis sa zopakuje.
+        /// H118: pauza – ako stojí zvuk (skúšky).
+        #[cfg(test)]
+        pub fn stav_pauzy(&self) -> PauzaZvuku {
+            self.pauza
+        }
+
+        /// H118: má zmysel čakať na miesto v zariadení (`poll` POLLOUT) – pri pauze programom nie: prázdne
+        /// zariadenie má miesto stále a slučka by sa budila naprázdno.
+        pub fn moze_zapisovat(&self) -> bool {
+            self.pauza != PauzaZvuku::Program
+        }
+
+        /// Zapíše čo najviac celých rámcov z `data`; vráti počet zapísaných rámcov (0 = zariadenie je plné, alebo
+        /// pauza programom). Podtečenie (EPIPE) sa započíta, zariadenie sa pripraví znova a zápis sa zopakuje.
+        /// H118: po pauze programom idú najprv odložené (nezahraté) rámce – kým nie sú celé v zariadení, vráti 0.
         pub fn zapis(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            if self.pauza == PauzaZvuku::Program {
+                return Ok(0);
+            }
+            if self.odlozene_od < self.odlozene.len() {
+                let odlozene = std::mem::take(&mut self.odlozene);
+                let r = self.zapis_zariadeniu(&odlozene[self.odlozene_od..]);
+                self.odlozene = odlozene;
+                self.odlozene_od += r? * self.bajtov_na_ramec();
+                if self.odlozene_od + self.bajtov_na_ramec() <= self.odlozene.len() {
+                    return Ok(0);
+                }
+                self.odlozene.clear();
+                self.odlozene_od = 0;
+            }
             let na_ramec = self.bajtov_na_ramec();
             let ramcov = data.len() / na_ramec;
             if ramcov == 0 {
@@ -849,43 +1017,66 @@ pub mod film {
             let zisk = self.zisk_hlasitosti();
             // IEC 60958: vzorky (24 bitov hore v 32-bitovom slove) → podrámce so stavom kanála; preambula bloku
             // podľa poradia rámca v zariadení – prevádza sa až pri zápise, od prvého nezapísaného rámca
-            let buf: &[u8] = if self.format == Format::Iec958 {
-                self.prevod.clear();
+            let prevod = if self.format == Format::Iec958 {
+                let mut prevod = std::mem::take(&mut self.prevod);
+                prevod.clear();
                 for (i, ramec) in data[..ramcov * na_ramec].chunks_exact(na_ramec).enumerate() {
                     let r = (self.zapisanych as usize + i) % 192;
                     for (k, v) in ramec.chunks_exact(4).enumerate() {
                         let s = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
                         let s = zisk.map_or(s, |g| crate::hlasitost::zoslab_vzorku(s, g)) >> 8;
-                        self.prevod
+                        prevod
                             .extend_from_slice(&podramec(s, r, k % 2 == 1, &self.stav_kanala).to_le_bytes());
                     }
                 }
-                &self.prevod
+                Some((prevod, false))
             } else if let Some(g) = zisk {
                 let s16 = self.format == Format::S16Le;
-                crate::hlasitost::zoslab_pcm(&data[..ramcov * na_ramec], s16, g, &mut self.zoslabene);
-                &self.zoslabene
+                let mut zoslabene = std::mem::take(&mut self.zoslabene);
+                crate::hlasitost::zoslab_pcm(&data[..ramcov * na_ramec], s16, g, &mut zoslabene);
+                Some((zoslabene, true))
             } else {
-                &data[..ramcov * na_ramec]
+                None
             };
-            let fd = self.subor.as_raw_fd();
+            let r = match prevod.as_ref() {
+                Some((b, _)) => self.zapis_zariadeniu(b),
+                None => self.zapis_zariadeniu(&data[..ramcov * na_ramec]),
+            };
+            match prevod {
+                Some((b, false)) => self.prevod = b,
+                Some((b, true)) => self.zoslabene = b,
+                None => {}
+            }
+            let n = r?;
+            self.ramcov_spolu += n as u64;
+            Ok(n)
+        }
+
+        /// Zapíše bajty (celé rámce, už v tvare pre zariadenie); podtečenie sa započíta a zariadenie pripraví.
+        fn zapis_zariadeniu(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let na_ramec = self.bajtov_na_ramec();
+            let ramcov = buf.len() / na_ramec;
+            if ramcov == 0 {
+                return Ok(0);
+            }
             for _ in 0..2 {
-                let mut x = Xferi {
-                    vysledok: 0,
-                    buf: buf.as_ptr() as *mut std::ffi::c_void,
-                    ramcov: ramcov as std::ffi::c_ulong,
-                };
-                match sys::ioctl_raz(fd, WRITEI, &mut x) {
-                    Ok(()) => {
-                        let n = x.vysledok.max(0) as usize;
+                match self.zariadenie.zapis(buf, ramcov) {
+                    Ok(n) => {
+                        let n = n.min(ramcov);
                         self.zapisanych += n as u64;
+                        if let Some(h) = self.historia.as_mut() {
+                            h.extend(&buf[..n * na_ramec]);
+                            let najviac = self.buffer as usize * na_ramec;
+                            if h.len() > najviac {
+                                h.drain(..h.len() - najviac);
+                            }
+                        }
                         return Ok(n);
                     }
                     Err(e) if je_skus_znova(&e) => return Ok(0),
-                    Err(e) if e.raw_os_error() == Some(32) => {
+                    Err(e) if e.raw_os_error() == Some(EPIPE) => {
                         self.podteceni += 1;
-                        let mut nic = 0u32;
-                        sys::ioctl_raz(fd, PREPARE, &mut nic)?;
+                        self.zariadenie.priprav()?;
                     }
                     Err(e) => return Err(e),
                 }
@@ -893,42 +1084,132 @@ pub mod film {
             Ok(0)
         }
 
-        /// Pauza zariadenia (A8); `false` = ovládač pauzu nevie (vtedy prehrávač po pauze posunie na to isté miesto).
+        /// Pauza zariadenia (A8). H118: vráti vždy `true` – pauza sa vždy urobí bez posunu: zariadenie, ktoré
+        /// pauzu vie, sa zastaví (`SNDRV_PCM_IOCTL_PAUSE`, argument hodnotou); inak pauza programom (nezahraté
+        /// rámce sa odložia, zariadenie sa vyprázdni a zápis stojí). Pokračovanie pustí zariadenie, resp. zápis
+        /// (odložené rámce prvé) – čas zvuku ostáva spojitý, dekodér obrazu sa nereštartuje.
         pub fn pauza(&mut self, zapni: bool) -> bool {
-            let mut v: i32 = zapni as i32;
-            sys::ioctl_raz(self.subor.as_raw_fd(), PAUSE, &mut v).is_ok()
+            let t = self.zariadenie.cas_ns();
+            if zapni {
+                if self.pauza != PauzaZvuku::Nie {
+                    return true;
+                }
+                if self.vie_pauzu {
+                    match self.zariadenie.pauza(true) {
+                        Ok(()) => {
+                            self.pauza = PauzaZvuku::Zariadenie;
+                            self.pauz_zariadenim += 1;
+                            return true;
+                        }
+                        // zariadenie nehrá (pred štartom, po podtečení) – nič v ňom neznie, stačí nezapisovať
+                        Err(e) if e.raw_os_error() == Some(EBADFD) => {}
+                        Err(_) => {
+                            self.chyb_pauzy += 1;
+                            self.odloz_nezahrate();
+                        }
+                    }
+                } else {
+                    self.odloz_nezahrate();
+                }
+                self.pauza = PauzaZvuku::Program;
+                self.pauz_programom += 1;
+            } else {
+                if self.pauza == PauzaZvuku::Zariadenie && self.zariadenie.pauza(false).is_err() {
+                    // zariadenie by ostalo stáť (zvuk by mlčal do ďalšej pauzy) – vyprázdniť a pripraviť znova
+                    self.chyb_pauzy += 1;
+                    self.odloz_nezahrate();
+                }
+                self.pauza = PauzaZvuku::Nie;
+                // strážca zaseknutia počíta od pokračovania
+                self.hrane.1 = t;
+            }
+            true
+        }
+
+        /// H118: nezahraté rámce (posledné zapísané) sa odložia na zápis po pokračovaní, zariadenie sa vyprázdni
+        /// a pripraví. Rámce, ktoré história nemá (zariadenie, ktoré pauzu hlási), sa stratia – ostávajú
+        /// započítané, hodiny po pokračovaní poskočia o ne (obraz ich dobehne).
+        fn odloz_nezahrate(&mut self) {
+            let na_ramec = self.bajtov_na_ramec();
+            let d = self.zariadenie.oneskorenie().unwrap_or(0).clamp(0, self.zapisanych as i64) as usize;
+            if let Some(h) = self.historia.as_mut() {
+                let k = (d * na_ramec).min(h.len()) / na_ramec * na_ramec;
+                let mut nove: Vec<u8> = h.range(h.len() - k..).copied().collect();
+                // pred rámcami, ktoré čakali od predošlej pauzy (ešte neboli v zariadení)
+                nove.extend_from_slice(&self.odlozene[self.odlozene_od.min(self.odlozene.len())..]);
+                h.truncate(h.len() - k);
+                self.odlozene = nove;
+                self.odlozene_od = 0;
+                self.zapisanych -= (k / na_ramec) as u64;
+            }
+            self.zariadenie.zastav();
+            let _ = self.zariadenie.priprav();
         }
 
         /// Posun (A8): zahodí nezahraté rámce a pripraví zariadenie znova; ďalšie merania rátajú rámce od nuly (R5d).
+        /// H118: posun počas pauzy – zariadenie je prázdne a zápis počká na pokračovanie (doteraz DROP zrušil pauzu
+        /// zariadenia a zvuk spred cieľa hral počas pauzy).
         pub fn zahod(&mut self) {
-            let fd = self.subor.as_raw_fd();
-            let mut nic = 0u32;
-            let _ = sys::ioctl_raz(fd, DROP, &mut nic);
-            let _ = sys::ioctl_raz(fd, PREPARE, &mut nic);
+            self.zariadenie.zastav();
+            let _ = self.zariadenie.priprav();
             self.zapisanych = 0;
+            self.odlozene.clear();
+            self.odlozene_od = 0;
+            if let Some(h) = self.historia.as_mut() {
+                h.clear();
+            }
+            if self.pauza != PauzaZvuku::Nie {
+                self.pauza = PauzaZvuku::Program;
+            }
+            self.hrane = (0, self.zariadenie.cas_ns());
         }
 
         /// Rámce v zariadení, ktoré ešte nezazneli.
         pub fn oneskorenie(&self) -> Option<i64> {
-            let mut d: std::ffi::c_long = 0;
-            sys::ioctl_raz(self.subor.as_raw_fd(), DELAY, &mut d).ok().map(|_| d as i64)
+            self.zariadenie.oneskorenie().ok()
         }
 
-        /// Meranie pre hodiny prehrávania (R5c).
-        pub fn meranie(&self) -> Option<MeranieZvuku> {
-            let d = self.oneskorenie()?;
-            Some(MeranieZvuku {
-                odovzdanych_ramcov: self.zapisanych,
-                oneskorenie_ramcov: d.max(0) as u64,
-                monotonny_ns: sys::monotonny_ns(),
-            })
+        /// Meranie pre hodiny prehrávania (R5c). H118: strážca – zariadenie mimo pauzy, ktoré má čo hrať a
+        /// [`ZASEKNUTIE_NS`] nezahralo ani rámec, sa vyprázdni a pripraví znova (nezahraté rámce sa zapíšu znova,
+        /// ak ich história má) a hlási `FILM_UPOZORNENIE zvuk: zariadenie stojí`.
+        pub fn meranie(&mut self) -> Option<MeranieZvuku> {
+            let d = self.oneskorenie()?.max(0) as u64;
+            let t = self.zariadenie.cas_ns();
+            let hrane = self.zapisanych.saturating_sub(d);
+            if hrane != self.hrane.0 || self.pauza != PauzaZvuku::Nie || d < self.perioda as u64 {
+                self.hrane = (hrane, t);
+            } else if t.saturating_sub(self.hrane.1) >= ZASEKNUTIE_NS {
+                self.zaseknuti += 1;
+                println!(
+                    "FILM_UPOZORNENIE zvuk: zariadenie stojí {} ms (v ňom {d} rámcov) – vyprázdnené a pripravené \
+                     znova (zaseknuti={})",
+                    t.saturating_sub(self.hrane.1) / 1_000_000,
+                    self.zaseknuti
+                );
+                self.odloz_nezahrate();
+                self.hrane = (self.zapisanych, t);
+                return None;
+            }
+            Some(MeranieZvuku { odovzdanych_ramcov: self.zapisanych, oneskorenie_ramcov: d, monotonny_ns: t })
+        }
+
+        /// H118: časť riadku `FILM_ZVUK` o pauze a celkovom zápise.
+        pub fn riadok_pauzy(&self) -> String {
+            format!(
+                "ramcov_spolu={} pauza_zariadenia={} pauz_zariadenim={} pauz_programom={} chyb_pauzy={} zaseknuti={}",
+                self.ramcov_spolu,
+                if self.vie_pauzu { "ano" } else { "nie" },
+                self.pauz_zariadenim,
+                self.pauz_programom,
+                self.chyb_pauzy,
+                self.zaseknuti
+            )
         }
     }
 
-    impl Drop for PrudZvuku {
+    impl<Z: Alsa> Drop for PrudZvuku<Z> {
         fn drop(&mut self) {
-            let mut nic = 0u32;
-            let _ = sys::ioctl_raz(self.subor.as_raw_fd(), DROP, &mut nic);
+            self.zariadenie.zastav();
         }
     }
 
@@ -994,6 +1275,330 @@ pub mod film {
             assert_eq!(DELAY, 0x8008_4121);
             assert_eq!(DROP, 0x0000_4143);
             assert_eq!(PAUSE, 0x4004_4145);
+        }
+
+        // -----------------------------------------------------------------------------------------------------
+        // H118: pauza zvuku bez posunu – falošné zariadenie ALSA (stavy ako `sound/core/pcm_native.c`)
+        // -----------------------------------------------------------------------------------------------------
+
+        use std::cell::RefCell;
+        use std::collections::VecDeque;
+        use std::rc::Rc;
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum StavF {
+            Pripravene,
+            Bezi,
+            Pauza,
+            Stoji,
+        }
+
+        /// Vnútro falošného zariadenia: rámce v ňom (číslo rámca), zahrané rámce, čas, argumenty PAUSE.
+        struct Vnutro {
+            vie_pauzu: bool,
+            /// X96 pred opravou: „pustiť“ sa nepodarí (zariadenie ostane stáť)
+            pustenie_zlyha: bool,
+            /// zariadenie hrá len keď `true` (zaseknutá DMA)
+            dma: bool,
+            buffer: usize,
+            start: usize,
+            stav: StavF,
+            fronta: VecDeque<i32>,
+            zahrate: Vec<i32>,
+            cas: i64,
+            argumenty_pauzy: Vec<bool>,
+        }
+
+        #[derive(Clone)]
+        struct Falosne(Rc<RefCell<Vnutro>>);
+
+        fn chyba(kod: i32) -> std::io::Error {
+            std::io::Error::from_raw_os_error(kod)
+        }
+
+        impl Alsa for Falosne {
+            fn fd(&self) -> i32 {
+                -1
+            }
+            fn pauza(&mut self, push: bool) -> std::io::Result<()> {
+                let mut v = self.0.borrow_mut();
+                v.argumenty_pauzy.push(push);
+                if !v.vie_pauzu {
+                    return Err(chyba(38));
+                }
+                v.stav = match (push, v.stav) {
+                    (true, StavF::Bezi) => StavF::Pauza,
+                    (false, StavF::Pauza) if !v.pustenie_zlyha => StavF::Bezi,
+                    _ => return Err(chyba(EBADFD)),
+                };
+                Ok(())
+            }
+            fn oneskorenie(&self) -> std::io::Result<i64> {
+                let v = self.0.borrow();
+                if v.stav == StavF::Stoji { Err(chyba(EBADFD)) } else { Ok(v.fronta.len() as i64) }
+            }
+            fn zastav(&mut self) {
+                let mut v = self.0.borrow_mut();
+                v.fronta.clear();
+                v.stav = StavF::Stoji;
+            }
+            fn priprav(&mut self) -> std::io::Result<()> {
+                self.0.borrow_mut().stav = StavF::Pripravene;
+                Ok(())
+            }
+            fn zapis(&mut self, data: &[u8], ramcov: usize) -> std::io::Result<usize> {
+                let mut v = self.0.borrow_mut();
+                if v.stav == StavF::Stoji {
+                    return Err(chyba(EBADFD));
+                }
+                let n = ramcov.min(v.buffer - v.fronta.len());
+                if n == 0 {
+                    return Err(chyba(11));
+                }
+                for k in 0..n {
+                    let r = &data[k * 8..k * 8 + 4];
+                    v.fronta.push_back(i32::from_le_bytes([r[0], r[1], r[2], r[3]]));
+                }
+                if v.stav == StavF::Pripravene && v.fronta.len() >= v.start {
+                    v.stav = StavF::Bezi;
+                }
+                Ok(n)
+            }
+            fn cas_ns(&self) -> i64 {
+                self.0.borrow().cas
+            }
+        }
+
+        impl Falosne {
+            fn nove(vie_pauzu: bool) -> Falosne {
+                Falosne(Rc::new(RefCell::new(Vnutro {
+                    vie_pauzu,
+                    pustenie_zlyha: false,
+                    dma: true,
+                    buffer: 48_000,
+                    start: 960,
+                    stav: StavF::Pripravene,
+                    fronta: VecDeque::new(),
+                    zahrate: Vec::new(),
+                    cas: 1_000_000_000,
+                    argumenty_pauzy: Vec::new(),
+                })))
+            }
+            /// Uplynie `ms` – bežiace zariadenie zahrá 48 rámcov za ms.
+            fn uplynie(&self, ms: i64) {
+                let mut v = self.0.borrow_mut();
+                v.cas += ms * 1_000_000;
+                if v.stav == StavF::Bezi && v.dma {
+                    for _ in 0..48 * ms {
+                        let Some(k) = v.fronta.pop_front() else { break };
+                        v.zahrate.push(k);
+                    }
+                }
+            }
+        }
+
+        /// Prehrávač v malom: bloky po 1536 rámcoch (číslo rámca vo vzorke), dopĺňanie ako slučka prehrávača,
+        /// hodiny jadra prehrávania z meraní, pauza a pokračovanie ako príkazy ovládača.
+        struct Sim {
+            f: Falosne,
+            z: PrudZvuku<Falosne>,
+            h: orchidea_media::hodiny::HodinyPrehravania,
+            dalsi: i32,
+            cakajuci: Option<(Vec<u8>, usize)>,
+            najvacsia_odchylka_ns: i64,
+        }
+
+        impl Sim {
+            fn nova(vie_pauzu: bool) -> Sim {
+                let f = Falosne::nove(vie_pauzu);
+                let n = NastavenieHdmi {
+                    format: FormatVzoriekHdmi::S32Le,
+                    frekvencia: 48_000,
+                    kanalov: 2,
+                    pridelenie_cta: 0,
+                    stav_kanala: [0; 24],
+                    priechod: None,
+                };
+                let z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, vie_pauzu);
+                let h = orchidea_media::hodiny::HodinyPrehravania::zo_zvuku(48_000, 0);
+                Sim { f, z, h, dalsi: 0, cakajuci: None, najvacsia_odchylka_ns: 0 }
+            }
+
+            fn blok(&mut self) -> Vec<u8> {
+                let mut b = Vec::with_capacity(1536 * 8);
+                for k in self.dalsi..self.dalsi + 1536 {
+                    b.extend_from_slice(&k.to_le_bytes());
+                    b.extend_from_slice(&k.to_le_bytes());
+                }
+                self.dalsi += 1536;
+                b
+            }
+
+            /// Jedno kolo slučky: dopĺňanie, meranie, kontrola A/V (čas hodín − čas práve hraného rámca).
+            fn kolo(&mut self) {
+                for _ in 0..64 {
+                    if self.cakajuci.is_none() {
+                        self.cakajuci = Some((self.blok(), 0));
+                    }
+                    let Some((data, od)) = self.cakajuci.as_mut() else { break };
+                    let n = self.z.zapis(&data[*od..]).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    *od += n * 8;
+                    if *od >= data.len() {
+                        self.cakajuci = None;
+                    }
+                }
+                if let Some(m) = self.z.meranie() {
+                    self.h.meranie(&m);
+                }
+                let v = self.f.0.borrow();
+                if let (StavF::Bezi, Some(&k), Some(c)) = (v.stav, v.zahrate.last(), self.h.cas_ns(v.cas))
+                    && self.z.stav_pauzy() == PauzaZvuku::Nie
+                {
+                    let zvuk = k as i64 * 1_000_000_000 / 48_000;
+                    self.najvacsia_odchylka_ns = self.najvacsia_odchylka_ns.max((c - zvuk).abs());
+                }
+            }
+
+            fn hraj(&mut self, ms: i64) {
+                for _ in 0..ms / 10 {
+                    self.f.uplynie(10);
+                    self.kolo();
+                }
+            }
+
+            fn pauza(&mut self) {
+                let t = self.f.cas_ns();
+                self.h.pauza(t);
+                assert!(self.z.pauza(true), "H118: pauza vždy bez posunu");
+            }
+
+            fn pokracuj(&mut self) {
+                let t = self.f.cas_ns();
+                self.h.pokracuj(t);
+                assert!(self.z.pauza(false));
+            }
+
+            fn zahrate(&self) -> Vec<i32> {
+                self.f.0.borrow().zahrate.clone()
+            }
+        }
+
+        /// Zahrané rámce idú za sebou bez diery a bez opakovania.
+        fn bez_diery(z: &[i32]) {
+            for (i, &k) in z.iter().enumerate() {
+                assert_eq!(k, i as i32, "rámec {i}: zahraný {k} – diera alebo opakovanie");
+            }
+        }
+
+        /// **H118:** zariadenie **bez pauzy** (falošné, `SNDRV_PCM_INFO_PAUSE` chýba): pauza programom – počas pauzy
+        /// nič neznie, po Pokračovať sa zvuk zapisuje a hrá ďalej presne od miesta pauzy (nezahraté rámce sa
+        /// zapíšu znova), A/V odchýlka do 100 ms; žiadne PAUSE ioctl, žiadny posun.
+        #[test]
+        fn h118_pauza_zariadenia_bez_pauzy() {
+            let mut s = Sim::nova(false);
+            s.hraj(5_000);
+            let pred = s.zahrate().len();
+            assert!(pred > 4 * 48_000, "hrá: {pred}");
+            s.pauza();
+            assert_eq!(s.z.stav_pauzy(), PauzaZvuku::Program);
+            assert!(!s.z.moze_zapisovat(), "pri pauze programom sa na miesto nečaká (budenie naprázdno)");
+            let stoji = s.h.cas_ns(s.f.cas_ns());
+            s.hraj(7_000);
+            assert_eq!(s.zahrate().len(), pred, "počas pauzy nič neznie");
+            assert_eq!(s.h.cas_ns(s.f.cas_ns()), stoji, "hodiny stoja");
+            s.pokracuj();
+            let zapisanych_pred = s.z.ramcov_spolu;
+            s.hraj(5_000);
+            let po = s.zahrate().len();
+            assert!(po >= pred + 4 * 48_000, "po pokračovaní hrá: {pred} → {po}");
+            assert!(s.z.ramcov_spolu > zapisanych_pred, "bloky sa zapisujú do zariadenia");
+            bez_diery(&s.zahrate());
+            assert!(s.najvacsia_odchylka_ns <= 100_000_000, "A/V {} ms", s.najvacsia_odchylka_ns / 1_000_000);
+            // druhá pauza hneď po pokračovaní (odložené ešte nie sú celé v zariadení) – tiež bez diery
+            s.pauza();
+            s.hraj(1_000);
+            s.pokracuj();
+            s.f.uplynie(5);
+            s.pauza();
+            s.hraj(500);
+            s.pokracuj();
+            s.hraj(3_000);
+            bez_diery(&s.zahrate());
+            assert!(s.najvacsia_odchylka_ns <= 100_000_000, "A/V {} ms", s.najvacsia_odchylka_ns / 1_000_000);
+            assert_eq!(s.z.pauz_programom, 3);
+            assert!(s.f.0.borrow().argumenty_pauzy.is_empty(), "zariadenie bez pauzy – PAUSE sa nevolá");
+            assert_eq!((s.z.chyb_pauzy, s.z.zaseknuti, s.z.podteceni), (0, 0, 0));
+        }
+
+        /// **H118:** zariadenie **s pauzou** – PAUSE zastaviť a potom pustiť (argument hodnotou: `true`, `false`;
+        /// doteraz ukazovateľ = vždy „zastaviť“ a zvuk po pokračovaní mlčal), bez diery, A/V do 100 ms.
+        #[test]
+        fn h118_pauza_zariadenim() {
+            let mut s = Sim::nova(true);
+            s.hraj(3_000);
+            let pred = s.zahrate().len();
+            s.pauza();
+            assert_eq!(s.z.stav_pauzy(), PauzaZvuku::Zariadenie);
+            s.hraj(4_000);
+            assert_eq!(s.zahrate().len(), pred, "počas pauzy nič neznie");
+            s.pokracuj();
+            s.hraj(3_000);
+            assert!(s.zahrate().len() >= pred + 2 * 48_000, "po pokračovaní hrá");
+            bez_diery(&s.zahrate());
+            assert!(s.najvacsia_odchylka_ns <= 100_000_000, "A/V {} ms", s.najvacsia_odchylka_ns / 1_000_000);
+            assert_eq!(s.f.0.borrow().argumenty_pauzy, vec![true, false]);
+            assert_eq!((s.z.pauz_zariadenim, s.z.pauz_programom, s.z.chyb_pauzy), (1, 0, 0));
+        }
+
+        /// **H118:** chyba X96 pred opravou – „pustiť“ sa nepodarí a zariadenie ostane stáť: prúd ho vyprázdni,
+        /// pripraví a zvuk ide ďalej (stratí sa najviac buffer, hodiny ho dobehnú); zariadenie, ktoré mimo pauzy
+        /// prestane hrať, strážca po 2 s vyprázdni a zvuk ide ďalej.
+        #[test]
+        fn h118_zariadenie_po_pauze_stoji() {
+            let mut s = Sim::nova(true);
+            s.f.0.borrow_mut().pustenie_zlyha = true;
+            s.hraj(3_000);
+            s.pauza();
+            s.hraj(2_000);
+            let pred = s.zahrate().len();
+            s.pokracuj();
+            s.hraj(3_000);
+            assert!(s.zahrate().len() >= pred + 2 * 48_000, "zvuk ide ďalej");
+            assert_eq!(s.z.chyb_pauzy, 1);
+            // zaseknutá DMA mimo pauzy
+            s.f.0.borrow_mut().dma = false;
+            s.hraj(2_500);
+            let pred = s.zahrate().len();
+            s.f.0.borrow_mut().dma = true;
+            s.hraj(1_000);
+            assert_eq!(s.z.zaseknuti, 1);
+            assert!(s.zahrate().len() > pred, "po strážcovi hrá");
+        }
+
+        /// **H118:** posun počas pauzy – zariadenie ostane ticho až do Pokračovať (doteraz DROP zrušil pauzu
+        /// zariadenia a zvuk hral počas pauzy).
+        #[test]
+        fn h118_posun_pocas_pauzy() {
+            for vie in [true, false] {
+                let mut s = Sim::nova(vie);
+                s.hraj(2_000);
+                s.pauza();
+                s.z.zahod();
+                s.h.posun(0, s.f.cas_ns());
+                s.h.pauza(s.f.cas_ns());
+                s.cakajuci = None;
+                s.dalsi = 0;
+                s.f.0.borrow_mut().zahrate.clear();
+                s.hraj(2_000);
+                assert!(s.zahrate().is_empty(), "posun počas pauzy: ticho (vie_pauzu={vie})");
+                s.pokracuj();
+                s.hraj(2_000);
+                assert!(s.zahrate().len() > 48_000, "po pokračovaní hrá (vie_pauzu={vie})");
+                bez_diery(&s.zahrate());
+            }
         }
     }
 }
