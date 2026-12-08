@@ -678,6 +678,26 @@ impl Obmedzenia {
         });
         dns_ok && ip_ok
     }
+
+    /// Meno servera (DNS alebo adresa IP), pre ktoré sa certifikát overuje, je v povolenom priestore (RFC 5280
+    /// 4.2.1.10 – obmedzenia sa vzťahujú na meno, nie len na vzor s hviezdičkou v liste).
+    fn dovoli_meno(&self, meno: &str) -> bool {
+        match meno.parse::<IpAddr>() {
+            Ok(a) => {
+                let a = match a {
+                    IpAddr::V4(a) => a.octets().to_vec(),
+                    IpAddr::V6(a) => a.octets().to_vec(),
+                };
+                (!self.ma_povolene_ip || self.povolene_ip.iter().any(|s| v_strome_ip(&a, s)))
+                    && !self.zakazane_ip.iter().any(|s| v_strome_ip(&a, s))
+            }
+            Err(_) => {
+                let m = meno.trim_end_matches('.').to_ascii_lowercase();
+                (!self.ma_povolene_dns || self.povolene_dns.iter().any(|s| v_strome_dns(&m, s)))
+                    && !self.zakazane_dns.iter().any(|s| v_strome_dns(&m, s))
+            }
+        }
+    }
 }
 
 /// Zodpovedá meno servera menu v certifikáte (RFC 9525 6.3)? Hviezdička len ako celý ľavý štítok, pokrýva presne
@@ -794,7 +814,7 @@ impl Overenie {
     /// na jedno hľadanie, potom chyba; (b) výsledok overenia (kľúč vydavateľa, certifikát) sa pamätá; (c) kandidát
     /// s (subjekt, kľúč), ktorý už v ceste je, sa preskočí – v správnej ceste sa autorita nikdy neopakuje
     /// (RFC 5280 6.1: cesta je postupnosť rôznych autorít; prehliadače to riešia rovnako).
-    fn cesta(&self, h: &mut Hladanie, cesta: &mut Vec<Certifikat>) -> Result<(), String> {
+    fn cesta(&self, h: &mut Hladanie, cesta: &mut Vec<Certifikat>, meno: &str) -> Result<(), String> {
         h.krokov += 1;
         if h.krokov > NAJVIAC_KROKOV {
             return Err(VYCERPANE.into());
@@ -804,11 +824,11 @@ impl Overenie {
         let mut chyba = String::from("chýba dôveryhodná autorita vydavateľa");
         for (i, koren) in self.korene.iter().enumerate() {
             if koren.der == posledny.der {
-                return self.skontroluj_cestu(cesta, None, self.po[i]);
+                return self.skontroluj_cestu(cesta, None, self.po[i], meno);
             }
             if koren.subjekt == posledny.vydavatel {
                 match h.over(&koren.kluc, &posledny)? {
-                    Ok(()) => match self.skontroluj_cestu(cesta, Some(koren), self.po[i]) {
+                    Ok(()) => match self.skontroluj_cestu(cesta, Some(koren), self.po[i], meno) {
                         Ok(()) => return Ok(()),
                         Err(e) => chyba = e,
                     },
@@ -831,7 +851,7 @@ impl Overenie {
                 continue;
             }
             cesta.push(s);
-            match self.cesta(h, cesta) {
+            match self.cesta(h, cesta, meno) {
                 Ok(()) => return Ok(()),
                 Err(e) if e == VYCERPANE => return Err(e),
                 Err(e) => chyba = e,
@@ -841,12 +861,14 @@ impl Overenie {
         Err(chyba)
     }
 
-    /// Kontroly celej cesty: platnosť, autority (cA, keyUsage, dĺžka cesty, účel), obmedzenia mien.
+    /// Kontroly celej cesty: platnosť, autority (cA, keyUsage, dĺžka cesty, účel), obmedzenia mien (mená v liste
+    /// aj skutočné meno servera `meno`).
     fn skontroluj_cestu(
         &self,
         cesta: &[Certifikat],
         koren: Option<&Certifikat>,
         nedoverovat_po: Option<i64>,
+        meno: &str,
     ) -> Result<(), String> {
         let list = &cesta[0];
         if nedoverovat_po.is_some_and(|po| list.od > po) {
@@ -881,8 +903,9 @@ impl Overenie {
             if !je_koren && !a.sluzi_serveru() {
                 return Err("autorita nie je určená pre servery (extKeyUsage)".into());
             }
+            // H115: aj skutočné meno servera – hviezdička „*.x“ v liste by inak obišla vylúčený podstrom „tajne.x“
             if let Some(o) = &a.obmedzenia
-                && !o.dovoli(list)
+                && !(o.dovoli(list) && o.dovoli_meno(meno))
             {
                 return Err("meno servera mimo povoleného priestoru autority (nameConstraints)".into());
             }
@@ -917,7 +940,7 @@ impl Overovac for Overenie {
             .collect();
         let kluc = list.kluc.clone();
         let mut cesta = vec![list];
-        self.cesta(&mut Hladanie::nove(ostatne), &mut cesta)?;
+        self.cesta(&mut Hladanie::nove(ostatne), &mut cesta, meno)?;
         Ok(kluc)
     }
 
@@ -1110,6 +1133,23 @@ mod skusky {
             let ms = t.elapsed().as_millis();
             assert!(ms < 100, "N = {n}: {ms} ms ({e})");
         }
+    }
+
+    /// H113/H115: autorita s vylúčeným podstromom (excludedSubtrees „tajne.skuska.orchidea“) – list s hviezdičkou
+    /// „*.skuska.orchidea“ nad ním nesmie platiť pre vylúčené meno (RFC 5280 4.2.1.10: obmedzenie platí pre meno,
+    /// ktoré sa overuje); pre iné meno pod hviezdičkou áno.
+    #[test]
+    fn vylucene_meno_cez_hviezdicku() {
+        let (o, _) = Overenie::nove(&[der!("b-koren")], TERAZ);
+        let autorita = der!("vyl-autorita");
+        let chyba = |list: Vec<u8>, meno: &str| o.over_retaz(&[list, autorita.clone()], meno).err();
+        let e = chyba(der!("vyl-priamo"), "tajne.skuska.orchidea").unwrap_or_default();
+        assert!(e.contains("nameConstraints"), "priamo: {e}");
+        let e = chyba(der!("vyl-hviezdicka"), "tajne.skuska.orchidea").unwrap_or_default();
+        assert!(e.contains("nameConstraints"), "cez hviezdičku: {e}");
+        let e = chyba(der!("vyl-hviezdicka"), "TAJNE.skuska.orchidea.").unwrap_or_default();
+        assert!(e.contains("nameConstraints"), "veľké písmená a bodka: {e}");
+        assert_eq!(chyba(der!("vyl-hviezdicka"), "verejne.skuska.orchidea"), None);
     }
 
     /// H115: žiadny vstup zo siete nesmie spôsobiť pád – každý bajt certifikátov zmenený (4 spôsoby) a každé
