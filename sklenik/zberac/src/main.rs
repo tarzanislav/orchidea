@@ -25,6 +25,9 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod aktualizacia;
+// H91: karta Prehľad – ako krabička naozaj beží (súhrn denníka servera po krabičkách)
+#[cfg(any(windows, test))]
+mod beh;
 mod export;
 #[cfg(any(windows, test))]
 mod farby;
