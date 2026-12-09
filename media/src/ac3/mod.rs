@@ -223,7 +223,7 @@ struct Delta {
 }
 
 /// Parametre rozdelenia bitov spoločné pre blok (§5.4.3.30–35).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct ParametreRozdelenia {
     sdcycod: u8,
     fdcycod: u8,
@@ -285,6 +285,22 @@ struct StavRamca {
     delta: [Option<Delta>; 6],
     /// Väzba bola v predošlom bloku (kontroly §7.10.2).
     cplinu_predtym: bool,
+    /// H128: počítadlo zápisov exponentov a delty kanála `i` v rámci (kľúč [`KlucRozdelenia`]).
+    zapisy: [u32; 7],
+}
+
+/// H128: všetky vstupy rozdelenia bitov kanála (§7.2.2) – rovnaký kľúč = rovnaké `bap` (výpočet je funkcia týchto
+/// vstupov). Exponenty a delta sú zastúpené počítadlom zápisov v rámci ([`StavRamca::zapisy`]), ostatné hodnotou.
+/// Pri opakovaných exponentoch (stratégia 0 v blokoch 1–5) bez nových parametrov sa `bap` nepočíta znova.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KlucRozdelenia {
+    start: usize,
+    end: usize,
+    rozdelenie: ParametreRozdelenia,
+    fsnroffst: u8,
+    fgaincod: u8,
+    unik: (u8, u8),
+    zapisy: u32,
 }
 
 impl StavRamca {
@@ -312,6 +328,7 @@ impl StavRamca {
             cplsleak: 0,
             delta: Default::default(),
             cplinu_predtym: false,
+            zapisy: [0; 7],
         }
     }
 
@@ -347,6 +364,11 @@ pub struct DekoderAc3 {
     pub zaznam: Option<Vec<String>>,
     /// Pri zázname: bitové polohy blksw a dithflag v každom bloku (nástroj rozhodcu `media_ac3 --uprav`).
     polohy: Option<Vec<(Vec<usize>, Vec<usize>)>>,
+    /// H128: pamäť rozdelenia bitov (predvolene zapnutá; skúšky ju vypnú a porovnajú výstup bit po bite).
+    pub pamat_rozdelenia: bool,
+    /// H128: `bap` kanálov z predošlého bloku rámca a ich kľúče (na začiatku rámca prázdne).
+    bap: Box<[[u8; 256]; 7]>,
+    bap_kluc: [Option<KlucRozdelenia>; 7],
 }
 
 impl Default for DekoderAc3 {
@@ -370,6 +392,9 @@ impl DekoderAc3 {
             dynrng: true,
             zaznam: None,
             polohy: None,
+            pamat_rozdelenia: true,
+            bap: Box::new([[0; 256]; 7]),
+            bap_kluc: [None; 7],
         }
     }
 
@@ -725,6 +750,7 @@ impl DekoderAc3 {
             dekoduj_exponenty(b, absexp, ngrps, skupina, &mut docasne)?;
             let zac = s.cplstrtmant();
             s.exp[VAZBOVY][zac..zac + n].copy_from_slice(&docasne[1..1 + n]);
+            s.zapisy[VAZBOVY] += 1;
         }
         for ch in 0..nfchans {
             if s.strategia[ch] != 0 {
@@ -739,6 +765,7 @@ impl DekoderAc3 {
                 let mut docasne = [0u8; 256];
                 dekoduj_exponenty(b, absexp, ngrps, skupina, &mut docasne)?;
                 s.exp[ch] = docasne;
+                s.zapisy[ch] += 1;
                 b.preskoc(2); // gainrng (§7.9.5 – len pre pevnú čiarku)
             }
         }
@@ -747,6 +774,7 @@ impl DekoderAc3 {
             let mut docasne = [0u8; 256];
             dekoduj_exponenty(b, absexp, 2, 1, &mut docasne)?;
             s.exp[LFE] = docasne;
+            s.zapisy[LFE] += 1;
         }
         for (i, &st) in s.strategia.iter().enumerate() {
             let pouzity = (i < nfchans) || (i == VAZBOVY && s.cplinu) || (i == LFE && h.lfeon);
@@ -819,13 +847,18 @@ impl DekoderAc3 {
                             d.segmenty.push((offst, len, ba));
                         }
                         s.delta[i] = Some(d);
+                        s.zapisy[i] += 1;
                     }
-                    2 => s.delta[i] = None,
+                    2 => {
+                        s.delta[i] = None;
+                        s.zapisy[i] += 1;
+                    }
                     _ => return Err(chyba("vyhradený kód deltbae")),
                 }
             }
         } else if blk == 0 {
             s.delta = Default::default();
+            s.zapisy.iter_mut().for_each(|z| *z += 1);
         }
         // preskočenie (§5.4.3.58–60)
         if b.priznak() {
@@ -834,24 +867,51 @@ impl DekoderAc3 {
             self.statistika.preskok += 1;
         }
         // rozdelenie bitov (§7.2.2) a mantisy (§7.3)
-        let mut bap = [[0u8; 256]; 7];
+        if blk == 0 {
+            self.bap_kluc = [None; 7];
+        }
         let nulove = s.rozdelenie.csnroffst == 0
             && (0..nfchans).all(|ch| s.fsnroffst[ch] == 0)
             && (!s.cplinu || s.fsnroffst[VAZBOVY] == 0)
             && (!h.lfeon || s.fsnroffst[LFE] == 0);
+        const NULY: [[u8; 256]; 7] = [[0; 256]; 7];
         if nulove {
             self.statistika.nulove_rozdelenie += 1;
         } else {
+            // H128: kanál sa počíta znova len pri zmene niektorého vstupu (inak `bap` z predošlého bloku)
+            let mut kanaly = [(0usize, 0usize, 0usize); 7];
+            let mut n = 0;
             for ch in 0..nfchans {
-                rozdel_bity(s, h, ch, 0, s.endmant[ch], &mut bap[ch])?;
+                kanaly[n] = (ch, 0, s.endmant[ch]);
+                n += 1;
             }
             if s.cplinu {
-                rozdel_bity(s, h, VAZBOVY, s.cplstrtmant(), s.cplendmant(), &mut bap[VAZBOVY])?;
+                kanaly[n] = (VAZBOVY, s.cplstrtmant(), s.cplendmant());
+                n += 1;
             }
             if h.lfeon {
-                rozdel_bity(s, h, LFE, 0, 7, &mut bap[LFE])?;
+                kanaly[n] = (LFE, 0, 7);
+                n += 1;
+            }
+            for &(i, start, end) in &kanaly[..n] {
+                let kluc = KlucRozdelenia {
+                    start,
+                    end,
+                    rozdelenie: s.rozdelenie,
+                    fsnroffst: s.fsnroffst[i],
+                    fgaincod: s.fgaincod[i],
+                    unik: (s.cplfleak, s.cplsleak),
+                    zapisy: s.zapisy[i],
+                };
+                if !self.pamat_rozdelenia || self.bap_kluc[i] != Some(kluc) {
+                    self.bap_kluc[i] = None;
+                    self.bap[i] = [0; 256];
+                    rozdel_bity(s, h, i, start, end, &mut self.bap[i])?;
+                    self.bap_kluc[i] = Some(kluc);
+                }
             }
         }
+        let bap: &[[u8; 256]; 7] = if nulove { &NULY } else { &self.bap };
         for i in 0..6 {
             self.statistika.delta += s.delta[i].is_some() as u64;
         }
