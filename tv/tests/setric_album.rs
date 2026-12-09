@@ -135,3 +135,41 @@ fn prelinanie_len_ked_je_zapnute() {
     let modra = |b: u32| b & 0xFF;
     assert!(modra(stara) < modra(prva) && modra(prva) < modra(nova), "{stara:06x} {prva:06x} {nova:06x}");
 }
+
+/// **H164 (kontrola šetriča, bod 6):** hodiny a dátum fotky ostávajú **presne v bezpečnej ploche** (bez tolerancie)
+/// pri všetkých 9 polohách posunu proti vypáleniu (každá nová fotka – aj tá istá jediná – posun o ±8 bodov), pri
+/// každej veľkosti písma a v každom jazyku.
+#[test]
+fn h164_hodiny_albumu_v_bezpecnej_ploche_pri_kazdom_posune() {
+    for vp in VelkostPisma::VSETKY {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+        for j in Jazyk::VSETKY {
+            let mut s = SetricAlbum::novy(st, nastavenia(false));
+            s.udalost(UdalostAlbumu::Cas { hodina: 23, minuta: 59 });
+            for poradie in 1..=9 {
+                s.udalost(UdalostAlbumu::Fotka(Box::new(fotka(1920, 1080, 200))));
+                merat_kontrast(true);
+                let mut k = s.kresli(&v(j), 1.0);
+                merat_kontrast(false);
+                let merania: Vec<Meranie> = k.merania.take().unwrap_or_default();
+                assert!(merania.len() >= 2, "hodiny aj dátum");
+                for m in &merania {
+                    assert!(
+                        m.x >= TV_OKRAJ_X
+                            && m.x + m.w <= 1920.0 - TV_OKRAJ_X
+                            && m.y >= TV_OKRAJ_Y
+                            && m.y + m.h <= 1080.0 - TV_OKRAJ_Y,
+                        "{} {} fotka {poradie}: „{}“ mimo bezpečnej plochy ({:.0}, {:.0}, {:.0} × {:.0})",
+                        vp.text(),
+                        j.kod(),
+                        m.co,
+                        m.x,
+                        m.y,
+                        m.w,
+                        m.h
+                    );
+                }
+            }
+        }
+    }
+}

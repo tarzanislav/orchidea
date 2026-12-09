@@ -509,3 +509,36 @@ fn veta_tmdb_v_o_systeme() {
         }
     }
 }
+
+/// **H164 (kontrola šetriča, bod 2):** pri šetriči Rodinný album je pod jeho riadkami poznámka, kam dať fotky
+/// (`ORCHIDEA/ALBUM` na 2. oddiele karty) a že bez fotiek sa ukáže Nočná orchidea – pri zameraní posledného riadku
+/// albumu celá na obrazovke (každá veľkosť písma, každý jazyk); pri Nočnej orchidei poznámka nie je.
+#[test]
+fn h164_poznamka_albumu_kam_dat_fotky() {
+    let koniec = |j: Jazyk| match j {
+        Jazyk::Cs => "Noční orchidej.",
+        Jazyk::Sk => "Nočná orchidea.",
+        _ => "Night orchid is shown.",
+    };
+    let texty = |n: &NastaveniaSystemu, j: Jazyk| {
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        merat_kontrast(true);
+        let mut kr = n.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>().join(" ")
+    };
+    for vp in VelkostPisma::VSETKY {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+        for j in Jazyk::VSETKY {
+            let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, ..udaje(true) });
+            na(&mut n, RiadokSystemu::SetricHodiny);
+            let t = texty(&n, j);
+            assert!(t.contains("ORCHIDEA/ALBUM"), "{vp:?} {j:?}: poznámka albumu chýba: {t}");
+            assert!(t.contains(koniec(j)), "{vp:?} {j:?}: poznámka albumu nie je celá: {t}");
+            // Nočná orchidea – riadky albumu ani poznámka nie sú
+            let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, ..udaje(false) });
+            na(&mut n, RiadokSystemu::SetricPo);
+            assert!(!texty(&n, j).contains("ORCHIDEA/ALBUM"), "{vp:?} {j:?}: poznámka pri Nočnej orchidei");
+        }
+    }
+}

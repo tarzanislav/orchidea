@@ -1048,6 +1048,13 @@ pub fn posun_setrica(c: Cas) -> (f32, f32) {
 /// Šetrič obrazovky „Nočná orchidea“ – čierna plocha (OLED nesvieti), veľký tlmený kvet, hodiny, dátum a meniny.
 /// Prekreslí sa raz za minútu s posunom [`posun_setrica`]; po 30 min TV do pohotovosti cez CEC (KLÍČ).
 pub fn setric(d: &Domov, v: &Vzhlad, mierka: f32) -> Kreslic {
+    setric_s_casom(d, v, mierka, true)
+}
+
+/// **H164 (A, kontrola šetriča):** šetrič „Nočná orchidea“ ako [`setric`]; `cas_znamy` = hostiteľ má čas zo siete
+/// (SNTP). Bez neho len tlmený kvet s posunom – hodiny, dátum a meniny nie (krabička bez hodín s batériou by pred SNTP
+/// ukázala 1. 1. 1970).
+pub fn setric_s_casom(d: &Domov, v: &Vzhlad, mierka: f32, cas_znamy: bool) -> Kreslic {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
     let u = d.udaje();
     let (dx, dy) = posun_setrica(u.cas);
@@ -1064,6 +1071,9 @@ pub fn setric(d: &Domov, v: &Vzhlad, mierka: f32) -> Kreslic {
                 k.p.body[py * k.p.sirka + px] = zmiesaj(0x000000, b, 56);
             }
         }
+    }
+    if !cas_znamy {
+        return k;
     }
     let hodiny = rez_hodin(st, 2.2);
     // tlmené sivé na čiernej (≥ 4,5 : 1); v téme s vysokým kontrastom farby témy (7 : 1)

@@ -459,6 +459,9 @@ struct Vlakno {
     zaznam: Box<dyn Fn(String) + Send>,
     /// H101: voľná pamäť (`MemAvailable`) pred každou fotkou
     volna: fn() -> Option<u64>,
+    /// **H164:** album s jedinou fotkou – pripravená fotka (zmenšená) na ďalšie „Fotka každých“ bez čítania karty
+    /// a dekódovania; `None` mimo šetriča a pri viac fotkách
+    jedina: Option<FotkaAlbumu>,
 }
 
 impl Vlakno {
@@ -503,6 +506,10 @@ impl Vlakno {
     }
 
     fn odovzdaj(&mut self, f: FotkaAlbumu, c: Casy) {
+        // H164: jediná fotka albumu ostane pripravená – ďalšia „Fotka každých“ ju pošle znova bez karty a dekódovania
+        if self.zoznam.fotky.len() == 1 {
+            self.jedina = Some(f.clone());
+        }
         self.stat.fotiek += 1;
         self.stat.spolu.citanie += c.citanie;
         self.stat.spolu.dekodovanie += c.dekodovanie;
@@ -511,9 +518,9 @@ impl Vlakno {
         (self.posli)(SpravaAlbumu::Fotka(Box::new(f)));
     }
 
-    /// Ďalšia fotka vopred – len mimo tepla.
+    /// Ďalšia fotka vopred – len mimo tepla; H164: pri jedinej fotke nie (je pripravená – [`Vlakno::jedina`]).
     fn vopred(&mut self) {
-        if self.pripravena.is_none() && !self.teplo() {
+        if self.pripravena.is_none() && self.jedina.is_none() && !self.teplo() {
             self.pripravena = self.priprav();
         }
     }
@@ -521,6 +528,8 @@ impl Vlakno {
     fn zacni(&mut self, sirka: usize, vyska: usize) {
         self.rozmer = (sirka.max(1), vyska.max(1));
         self.pripravena = None;
+        // H164: nový šetrič – karta sa mohla zmeniť, jediná fotka sa prečíta znova
+        self.jedina = None;
         self.stat = Statistika::default();
         let t = Instant::now();
         self.zoznam = match self.zdroj.zoznam() {
@@ -582,6 +591,12 @@ impl Vlakno {
         if self.zoznam.fotky.is_empty() {
             return;
         }
+        // H164: jediná fotka – tá istá znova (obrazovka ju posunie proti vypáleniu – C `album::posun`), bez čítania
+        // karty a dekódovania (predtým každých N s celé znova – teplo naprázdno)
+        if let Some(f) = &self.jedina {
+            (self.posli)(SpravaAlbumu::Fotka(Box::new(f.clone())));
+            return;
+        }
         let f = match self.pripravena.take() {
             Some(x) => Some(x),
             None if self.teplo() => {
@@ -599,6 +614,7 @@ impl Vlakno {
 
     fn koniec(&mut self) {
         self.pripravena = None;
+        self.jedina = None;
         let s = std::mem::take(&mut self.stat);
         if s.fotiek > 0 {
             let n = s.fotiek as u32;
@@ -652,6 +668,7 @@ impl SluzbaAlbumu {
                 posli,
                 zaznam,
                 volna: volna_pamat,
+                jedina: None,
             };
             while let Ok(p) = rx.recv() {
                 match p {
@@ -955,6 +972,60 @@ mod skusky {
         .unwrap();
         s.posli(PrikazAlbumu::Zacni { sirka: 1920, vyska: 1080 });
         assert!(matches!(rx.recv_timeout(Duration::from_secs(10)), Ok(SpravaAlbumu::Ziadna)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H164 (kontrola šetriča, bod 2):** album s jedinou fotkou – fotka sa z karty prečíta a dekóduje raz za šetrič;
+    /// ďalšia „Fotka každých“ dostane tú istú (obrazovka ju posunie proti vypáleniu), karta sa nepripája a nedekóduje
+    /// sa znova (predtým každých N s čítanie a dekódovanie tej istej fotky – teplo naprázdno). Nový šetrič ju prečíta
+    /// znova (karta sa medzitým mohla zmeniť).
+    #[test]
+    fn h164_jedina_fotka_cita_sa_raz_za_setric() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Pocitadlo(PriecinokAlbumu, Arc<AtomicUsize>);
+        impl ZdrojAlbumu for Pocitadlo {
+            fn zoznam(&self) -> io::Result<ZoznamFotiek> {
+                self.0.zoznam()
+            }
+            fn citaj(&self, cesta: &Path) -> io::Result<Vec<u8>> {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                self.0.citaj(cesta)
+            }
+        }
+        let d = docasny("jedina");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("jedina.jpg"), jpeg(320, 240, None, None)).unwrap();
+        let citani = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel();
+        let s = SluzbaAlbumu::spusti(
+            Box::new(Pocitadlo(PriecinokAlbumu(d.clone()), citani.clone())),
+            teplo(20.0),
+            Box::new(move |m| {
+                let _ = tx.send(m);
+            }),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        let fotka = |rx: &mpsc::Receiver<SpravaAlbumu>| match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(SpravaAlbumu::Fotka(f)) => (f.obraz.w, f.obraz.h),
+            Ok(SpravaAlbumu::Ziadna) => panic!("Ziadna"),
+            Err(e) => panic!("bez odpovede ({e})"),
+        };
+        s.posli(PrikazAlbumu::Zacni { sirka: 960, vyska: 540 });
+        assert_eq!(fotka(&rx), (320, 240));
+        for _ in 0..5 {
+            s.posli(PrikazAlbumu::Dalsia);
+            assert_eq!(fotka(&rx), (320, 240), "každá žiadosť dostane fotku (posun proti vypáleniu)");
+        }
+        assert_eq!(citani.load(Ordering::SeqCst), 1, "jediná fotka sa číta raz za šetrič");
+        s.posli(PrikazAlbumu::Koniec);
+        s.posli(PrikazAlbumu::Zacni { sirka: 960, vyska: 540 });
+        assert_eq!(fotka(&rx), (320, 240));
+        s.posli(PrikazAlbumu::Dalsia);
+        assert_eq!(fotka(&rx), (320, 240));
+        assert_eq!(citani.load(Ordering::SeqCst), 2, "nový šetrič ju prečíta znova");
+        drop(s);
         let _ = std::fs::remove_dir_all(&d);
     }
 
