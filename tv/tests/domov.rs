@@ -271,6 +271,31 @@ fn okno_pocasia_a_setric_pri_kazdej_velkosti_pisma() {
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
 
+/// **H164 (kontrola šetriča, bod 5):** šetrič Nočná orchidea pred časom zo siete (SNTP – krabička bez hodín
+/// s batériou by ukázala 1. 1. 1970) je bez hodín, dátumu a menín – len tlmený kvet (s posunom proti vypáleniu);
+/// s časom ako doteraz (`setric` = `setric_s_casom(…, true)`).
+#[test]
+fn h164_nocna_orchidea_bez_casu_bez_hodin() {
+    for j in jazyky() {
+        let d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), stupnica(VelkostPisma::Bezne));
+        let v = vzhlad(&NOC, PozadieDomova::Farebne, j);
+        let (s_casom, m) = zmeraj(|| kreslenie::setric_s_casom(&d, &v, 1.0, true));
+        assert!(m.iter().any(|m| !m.ikona), "{j:?}: s časom hodiny a dátum");
+        assert_eq!(kreslenie::setric(&d, &v, 1.0).p.body, s_casom.p.body, "{j:?}: setric = s časom");
+        let (bez, m) = zmeraj(|| kreslenie::setric_s_casom(&d, &v, 1.0, false));
+        assert!(
+            m.is_empty(),
+            "{j:?}: bez času žiadny text: {:?}",
+            m.iter().map(|m| &m.co).collect::<Vec<_>>()
+        );
+        // ľavá časť (hodiny, dátum, meniny) čierna, kvet vpravo ostáva
+        let w = bez.p.sirka;
+        assert!(bez.p.body.chunks(w).all(|r| r[..1100].iter().all(|&b| b == 0)), "{j:?}: vľavo nič");
+        assert!(s_casom.p.body.chunks(w).any(|r| r[..1100].iter().any(|&b| b != 0)));
+        assert!(bez.p.body.chunks(w).any(|r| r[1180..].iter().any(|&b| b != 0)), "{j:?}: kvet");
+    }
+}
+
 /// Súvislé oblasti bodov presne farby `f` (4-susednosť): (x0, y0, x1, y1, počet).
 fn oblasti(p: &orchidea_pismo::Platno, f: u32) -> Vec<(usize, usize, usize, usize, usize)> {
     let (w, h) = (p.sirka, p.vyska);

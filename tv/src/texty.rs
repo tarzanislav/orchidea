@@ -622,6 +622,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.setric.s", "{n} s", "{n} s", "{n} s"),
     ("nastavenia.setric.zapnute", "Zapnuto", "Zapnuté", "On"),
     ("nastavenia.setric.vypnute", "Vypnuto", "Vypnuté", "Off"),
+    // H164 (A, kontrola šetriča): poznámka pod riadkami albumu – kam dať fotky
+    (
+        "nastavenia.setric.album.poznamka",
+        "Fotky dejte na kartu do složky ORCHIDEA/ALBUM (2. oddíl, JPEG a PNG, i podsložky). Bez fotek se ukáže Noční orchidej.",
+        "Fotky dajte na kartu do priečinka ORCHIDEA/ALBUM (2. oddiel, JPEG a PNG, aj podpriečinky). Bez fotiek sa ukáže Nočná orchidea.",
+        "Put photos on the card in the folder ORCHIDEA/ALBUM (2nd partition, JPEG and PNG, subfolders too). Without photos, Night orchid is shown.",
+    ),
     ("nastavenia.skupina.api", "API tokeny", "API tokeny", "API tokens"),
     (
         "nastavenia.api.telefon",

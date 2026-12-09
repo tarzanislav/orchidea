@@ -470,6 +470,8 @@ impl NastaveniaSystemu {
                 Prvok::Riadok(R::SetricInterval),
                 Prvok::Riadok(R::SetricPrelinanie),
                 Prvok::Riadok(R::SetricHodiny),
+                // H164 (A, kontrola šetriča): kam dať fotky – bez nich sa ukáže Nočná orchidea
+                Prvok::Poznamka("nastavenia.setric.album.poznamka"),
             ]);
         }
         p.push(Prvok::Nadpis("nastavenia.skupina.siet"));
