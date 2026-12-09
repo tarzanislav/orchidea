@@ -285,6 +285,34 @@ pub fn ponechat_obraz() -> bool {
     PONECHAT_OBRAZ.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// **H131 (nález H129 D3):** najdlhšie držanie snímky, ktorú tento prehrávač neukázal sám – posledná snímka
+/// predošlej stanice ([`Kms::drz_snimku`]) alebo predošlého prehrávača ([`RIADOK_PONECHAJ_OBRAZ`]) – kým neukáže
+/// svoju prvú. Potom rovina videa preč: radšej čierna ako zamrznutý obraz so zvukom (bod 27 testu 8. 12.).
+/// 3 s > najdlhšie zmerané prepnutie stanice na 02 X96 (`prvy_obraz_ms` 1302–2388, 14 prepnutí 8. 12.).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const LEHOTA_DRZANIA: Duration = Duration::from_secs(3);
+
+/// **H131:** vypršala lehota držania cudzej snímky? `drzana` = (od kedy, už ju nahradila prvá snímka ďalšej
+/// stanice), `cudzia_od` = od kedy rovina videa ukazuje snímku predošlého prehrávača, `video_zapnute` = tento
+/// proces už ukázal vlastnú. Vráti druh (`stanica`, `prehravac`) a čas držania.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+fn vyprsane_drzanie(
+    drzana: Option<(Instant, bool)>,
+    cudzia_od: Option<Instant>,
+    video_zapnute: bool,
+    teraz: Instant,
+) -> Option<(&'static str, Duration)> {
+    let (od, druh) = match (drzana, cudzia_od) {
+        // prvá snímka ďalšej stanice už ide na obrazovku – držaná sa uvoľní po prepnutí (`udalosti`)
+        (Some((_, true)), _) => return None,
+        (Some((od, false)), _) => (od, "stanica"),
+        (None, Some(od)) if !video_zapnute => (od, "prehravac"),
+        _ => return None,
+    };
+    let t = teraz.saturating_duration_since(od);
+    (t >= LEHOTA_DRZANIA).then_some((druh, t))
+}
+
 const CAP_DUMB_BUFFER: u64 = 1;
 const CLIENT_CAP_UNIVERSAL_PLANES: u64 = 2;
 const CLIENT_CAP_ATOMIC: u64 = 3;
@@ -714,6 +742,10 @@ pub struct Kms {
     /// H122: držaná snímka sa uvoľnila po prepnutí na prvú snímku ďalšej stanice – ako dlho bola na obrazovke
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     drzana_hotovo: Option<Duration>,
+    /// **H131:** od kedy rovina videa ukazuje snímku predošlého prehrávača ([`RIADOK_PONECHAJ_OBRAZ`] –
+    /// `nastav_pre_video` ju nechal), kým tento proces neukáže vlastnú ([`LEHOTA_DRZANIA`])
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    cudzia_od: Option<Instant>,
     /// **H127:** čo sa stalo s hlavnou rovinou, keď sa rovina videa naposledy zapla celá (`zobraz_snimku`):
     /// `vypnuta`, `priehladna`, `pod_videom` (ostala, video je nad ňou), `ostava` (H74/H122 – bez zmeny), `-` = ešte nie
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
@@ -890,6 +922,7 @@ impl Kms {
                 video_fb: None,
                 drzana: None,
                 drzana_hotovo: None,
+                cudzia_od: None,
                 hlavna_pri_videu: "-",
             };
             kms.najdi_roviny(1 << ci)?;
@@ -1666,6 +1699,8 @@ impl Kms {
                 let commit_us = zaciatok.elapsed().as_micros().min(u64::MAX as u128) as u64;
                 self.posledne = Some(NastavenieObrazu { modeset: None, commit_us });
                 self.video_docasne_vypnute = false;
+                // H131: cudzia snímka najviac `LEHOTA_DRZANIA` (`lehota_drzania` v slučke prehrávača)
+                self.cudzia_od = Some(zaciatok);
                 return Ok(());
             }
         }
@@ -1934,6 +1969,7 @@ impl Kms {
     /// Vypne rovinu videa (koniec filmu) – snímky sa potom dajú zrušiť.
     pub fn vypni_video(&mut self) -> io::Result<()> {
         let (Some(v), Some(video)) = (self.ids_videa, self.video) else { return Ok(()) };
+        self.cudzia_od = None;
         self.video_zapnute = false;
         self.video_docasne_vypnute = false;
         self.video_fb = None;
@@ -1987,6 +2023,38 @@ impl Kms {
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     pub fn drzana_nahradena(&mut self) -> Option<Duration> {
         self.drzana_hotovo.take()
+    }
+
+    /// **H131 (nález H129 D3):** lehota držania cudzej snímky ([`LEHOTA_DRZANIA`]) – snímka predošlej stanice
+    /// (IPTV v tom istom procese, aj počas otvárania ďalšej) alebo predošlého prehrávača (`PONECHAJ_OBRAZ`), kým
+    /// tento prehrávač neukáže vlastnú. Po lehote rovina videa preč (čierna) a riadok denníka `FILM_DRZANIE`;
+    /// inak `None`. Volá sa v existujúcich kolách čakania (slučka prehrávača, čakanie na otvorenie stanice) – len
+    /// porovnanie času, žiadne volanie jadra, kým lehota neuplynie.
+    pub fn lehota_drzania(&mut self, teraz: Instant) -> Option<String> {
+        if self.video_zapnute && self.drzana.is_none() {
+            // vlastná snímka je na obrazovke – cudzia už nie
+            self.cudzia_od = None;
+        }
+        let drzana = self.drzana.as_ref().map(|d| (d.1, d.2));
+        let (druh, t) = vyprsane_drzanie(drzana, self.cudzia_od, self.video_zapnute, teraz)?;
+        let vypnute = self.vypni_video().is_ok();
+        self.cudzia_od = None;
+        Some(format!(
+            "FILM_DRZANIE vyprsalo druh={druh} ms={} vypnute={}",
+            t.as_millis(),
+            if vypnute { "ano" } else { "nie" }
+        ))
+    }
+
+    /// **H131 (nález H129 D3):** prehrávač len so zvukom po filme s obrazom (`PONECHAJ_OBRAZ`): rovina videa
+    /// ukazuje snímku predošlého prehrávača a tento ju nikdy nenahradí – vypne ju (čierna). `true` = bola a vypla sa.
+    pub fn vypni_cudziu_snimku(&mut self) -> bool {
+        if self.video_zapnute || self.drzana.is_some() || !self.cudzia_snimka_videa() {
+            return false;
+        }
+        let Some(v) = self.video else { return false };
+        let zmeny: Vec<_> = self.vypnutie_roviny(v).into_iter().collect();
+        !zmeny.is_empty() && self.uplatni(&zmeny, false).is_ok()
     }
 
     /// H122: rovina videa ukazuje snímku, ktorú tento proces nevytvoril (predošlý prehrávač ju nechal cez
@@ -2047,6 +2115,11 @@ impl Kms {
     /// `zobraz_snimku` zapne rovinu videa celú.
     pub fn docasne_vypni_video(&mut self) -> io::Result<()> {
         let (Some(v), Some(video)) = (self.ids_videa, self.video) else { return Ok(()) };
+        // H131 (nález H129 D3): vlastnú snímku ešte neukázal, ale rovina ukazuje cudziu (predošlý prehrávač) –
+        // reštart dekodéra (posun, strážca obrazu) ju vypne; inak by ostala zamrznutá so zvukom
+        if !self.video_zapnute && self.cudzia_od.is_some() {
+            return self.vypni_video();
+        }
         if !self.video_zapnute || self.video_docasne_vypnute {
             return Ok(());
         }
@@ -2614,6 +2687,36 @@ mod skusky {
         assert_eq!(perioda_ns(&m(74176, 2750, 1125)), 41_708_234);
         assert_eq!(perioda_ns(&m(148500, 2200, 1125)), 16_666_666);
         assert_eq!(perioda_ns(&m(0, 0, 0)), 16_666_666);
+    }
+
+    /// H131 (nález H129 D3): držaná snímka predošlej stanice a cudzia snímka predošlého prehrávača majú lehotu –
+    /// bez novej snímky do `LEHOTA_DRZANIA` preč (čierna), s novou snímkou nie.
+    #[test]
+    fn h131_lehota_drzania_snimky() {
+        let od = Instant::now();
+        let po = |ms: u64| od + Duration::from_millis(ms);
+        let lehota = LEHOTA_DRZANIA.as_millis() as u64;
+        assert!((2000..=3000).contains(&lehota), "lehota 2–3 s");
+        // IPTV: stanica sa otvára, nová snímka ešte nie
+        assert_eq!(vyprsane_drzanie(Some((od, false)), None, true, po(lehota - 1)), None);
+        assert_eq!(
+            vyprsane_drzanie(Some((od, false)), None, true, po(lehota + 5)),
+            Some(("stanica", Duration::from_millis(lehota + 5)))
+        );
+        // prvá snímka ďalšej stanice už ide na obrazovku – nič
+        assert_eq!(vyprsane_drzanie(Some((od, true)), None, true, po(60_000)), None);
+        // S3: cudzia snímka predošlého prehrávača (PONECHAJ_OBRAZ), vlastná ešte nie
+        assert_eq!(vyprsane_drzanie(None, Some(od), false, po(lehota - 1)), None);
+        assert_eq!(
+            vyprsane_drzanie(None, Some(od), false, po(lehota)),
+            Some(("prehravac", Duration::from_millis(lehota)))
+        );
+        // vlastná snímka je na obrazovke – cudzia už nie je
+        assert_eq!(vyprsane_drzanie(None, Some(od), true, po(60_000)), None);
+        // nič držané
+        assert_eq!(vyprsane_drzanie(None, None, false, po(60_000)), None);
+        // čas pred začiatkom (iné hodiny) – bez pretečenia
+        assert_eq!(vyprsane_drzanie(Some((po(10), false)), None, true, od), None);
     }
 
     /// H122: stanica 25p po stanici 50p ostane na 50 Hz (bez modesetu); 50p na 25 Hz nie, iné rozmery nie,

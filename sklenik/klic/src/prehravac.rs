@@ -663,7 +663,13 @@ fn prehraj_stanice(
                 let mut p = || odlozeny.take().or_else(&pokyn);
                 let r = prehraj_zdroj(
                     "prud",
-                    &|| st.otvor(&prerusit),
+                    // H131: počas otvárania (až 30 s) lehota držania snímky predošlej stanice v kole čakania (20 ms)
+                    &|cakanie| {
+                        st.otvor(&|| {
+                            cakanie();
+                            prerusit()
+                        })
+                    },
                     &mut |pr, n, kms| {
                         // H80: jazyk zvuku – žiadosti hostiteľa; iný kodek = stanica znova s novým jazykom
                         for k in zvuky.try_iter() {
@@ -745,7 +751,7 @@ pub fn prehraj_s_kolom(
     kolo: &mut dyn FnMut(&Prehravanie),
 ) -> (Vysledok, Result<(), String>) {
     let nazov = subor.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
-    let otvor = || -> Result<Box<dyn Kontajner>, String> {
+    let otvor = |_: &dyn Fn()| -> Result<Box<dyn Kontajner>, String> {
         let zdroj = SuborovyZdroj::otvor(subor).map_err(|e| format!("súbor: {e}"))?;
         kontajner::otvor(zdroj, Limity::default()).map_err(|e| format!("kontajner: {e}"))
     };
@@ -762,7 +768,7 @@ pub fn prehraj_s3(
 ) -> (Vysledok, Result<(), String>) {
     prehraj_zdroj(
         "s3",
-        &|| film.otvor(),
+        &|_| film.otvor(),
         &mut |p, posunov, kms| film.kolo(p, posunov, kms),
         najviac,
         hlas,
@@ -772,10 +778,10 @@ pub fn prehraj_s3(
 }
 
 /// Spoločné pre súbor a S3: `otvor` otvorí kontajner (aj druhýkrát, keď sa zvuk nedá otvoriť), `kolo` sa volá
-/// v každom kole slučky.
+/// v každom kole slučky. H131: `otvor` dostane volanie pre kolá čakania na otvorenie ([`OtvorKontajner`]).
 fn prehraj_zdroj(
     nazov: &str,
-    otvor: &dyn Fn() -> Result<Box<dyn Kontajner>, String>,
+    otvor: &OtvorKontajner<'_>,
     kolo: &mut dyn FnMut(&mut Prehravanie, u64, Option<&mut Kms>),
     najviac: Option<Duration>,
     hlas: &dyn Fn(&str),
@@ -790,10 +796,14 @@ fn prehraj_zdroj(
     (v, r)
 }
 
+/// **H131:** otvorenie kontajnera; argument = volanie v každom kole čakania na otvorenie (stanica IPTV: lehota
+/// držania snímky predošlej stanice – `Kms::lehota_drzania`), súbor a S3 ho nepotrebujú.
+type OtvorKontajner<'a> = dyn Fn(&dyn Fn()) -> Result<Box<dyn Kontajner>, String> + 'a;
+
 #[allow(clippy::too_many_arguments)]
 fn prehraj_vnutro(
     nazov: &str,
-    otvor_kontajner: &dyn Fn() -> Result<Box<dyn Kontajner>, String>,
+    otvor_kontajner: &OtvorKontajner<'_>,
     kolo: &mut dyn FnMut(&mut Prehravanie, u64, Option<&mut Kms>),
     najviac: Option<Duration>,
     hlas: &dyn Fn(&str),
@@ -802,12 +812,32 @@ fn prehraj_vnutro(
     v: &mut Vysledok,
     obrazovka: &mut Option<Kms>,
 ) -> Result<(), String> {
-    let k = otvor_kontajner()?;
+    // H131 (nález H129 D3): počas otvárania ďalšej stanice drží rovina videa poslednú snímku predošlej najviac
+    // `kms::LEHOTA_DRZANIA` – potom čierna (otvorenie môže trvať až 30 s alebo zlyhať)
+    let k = {
+        let o = std::cell::RefCell::new(&mut *obrazovka);
+        otvor_kontajner(&|| {
+            if let Ok(mut o) = o.try_borrow_mut()
+                && let Some(kms) = o.as_mut()
+                && let Some(r) = kms.lehota_drzania(Instant::now())
+            {
+                hlas(&r);
+            }
+        })?
+    };
     // prúd len so zvukom (rádio, I2): obrazovku drží hostiteľ – KMS sa neotvorí (otvorenú z predošlej stanice
     // prehrávač pustí), schopnosti zvuku z EDID v sysfs
     if !k.stopy().iter().any(|s| s.druh == DruhStopy::Video)
         && k.stopy().iter().any(|s| s.druh == DruhStopy::Zvuk)
     {
+        // H131 (nález H129 D3): nový proces len so zvukom po filme s obrazom (`PONECHAJ_OBRAZ`) – snímku
+        // predošlého prehrávača by nikto nenahradil (zamrznutý obraz so zvukom celý film) → rovina videa preč
+        if obrazovka.is_none()
+            && let Ok(mut kms) = Kms::otvor()
+            && kms.vypni_cudziu_snimku()
+        {
+            hlas("FILM_DRZANIE cudzia_snimka vypnute=ano dovod=len_zvuk");
+        }
         *obrazovka = None;
         return prehraj_len_zvuk(nazov, k, kolo, najviac, hlas, prikazy, start, v);
     }
@@ -875,7 +905,7 @@ fn prehraj_vnutro(
             Err(e) => {
                 // výstup sa nedal otvoriť – znova bez zvuku (jadro prehrávania by inak čakalo na hodiny zo zvuku)
                 popis_zvuku = format!("nie({e})");
-                p = Prehravanie::otvor(otvor_kontajner()?, &bez_zvuku(), &volby)
+                p = Prehravanie::otvor(otvor_kontajner(&|| {})?, &bez_zvuku(), &volby)
                     .map_err(|e| e.to_string())?;
             }
         },
@@ -1253,6 +1283,10 @@ fn slucka(
         // H81: čas kola mimo čakania a riadok `FILM_TEPLO` každých 30 s (vzorka taktu raz za sekundu)
         let kolo_od = Instant::now();
         if let Some(r) = meranie.kolo(kolo_od, p.praca(), || pocty_filmu(p, v)) {
+            println!("{r}");
+        }
+        // H131 (nález H129 D3): cudzia snímka (predošlá stanica, predošlý prehrávač) bez vlastnej do lehoty → čierna
+        if let Some(r) = obrazovka.lehota_drzania(kolo_od) {
             println!("{r}");
         }
         if najviac.is_some_and(|m| start.elapsed() >= m) {

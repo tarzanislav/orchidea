@@ -941,6 +941,10 @@ fn slucka<O: ObrazovkaSw>(
         if let Some(r) = meranie.kolo(kolo_od, p.praca(), || crate::prehravac::pocty_filmu(p, v)) {
             hlas(&r);
         }
+        // H131 (nález H129 D3): cudzia snímka (predošlá stanica, predošlý prehrávač) bez vlastnej do lehoty → čierna
+        if let Some(r) = obrazovka.kms().and_then(|k| k.lehota_drzania(kolo_od)) {
+            hlas(&r);
+        }
         if najviac.is_some_and(|m| start.elapsed() >= m) {
             return Ok(());
         }
