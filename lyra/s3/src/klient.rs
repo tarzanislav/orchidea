@@ -398,13 +398,15 @@ impl ZdrojObnovy {
 
 /// H153: čo je v úložisku pod zámkom oproti tokenom v pamäti.
 enum VUlozisku {
-    /// tá istá dvojica (alebo úložisko nejde prečítať – ako pred H153) – obnoviť
+    /// tá istá dvojica, alebo úložisko nejde prečítať – ako pred H153; **H156 (nález H155 D3):** aj prázdne úložisko
+    /// (oba sloty poškodené, karta na chvíľu bez tokenov) – obnoviť tokenom v pamäti a novú dvojicu uložiť (karta sa
+    /// zahojí); ak dvojicu naozaj odvolal server, odpovie 401 a tokeny sa zabudnú ako doteraz
     Rovnake,
     /// inú platnú dvojicu uložil iný klient – prevziať, obnovu neposlať
     Ina(Tokeny),
-    /// tokeny v pamäti sú minuté: iný klient ich zabudol (odhlásenie, odmietnutý token), alebo poslal obnovu
-    /// a odpoveď neuložil (značka) – neposlať
-    Minute { zmazat: bool },
+    /// **značka odoslanej obnovy iného klienta** (pád uprostred obnovy – odpoveď sa neuložila): tokeny v pamäti
+    /// sú minuté alebo neisté – neposlať, zabudnúť (nové párovanie)
+    Znacka,
 }
 
 /// Klient servera S3.
@@ -431,8 +433,9 @@ enum VUlozisku {
 ///
 /// **H153 – viac klientov nad tým istým úložiskom** (dve vlákna S3, Domov a prehrávač): obnova ide pod výhradným
 /// zámkom úložiska ([`UlozenieTokenov::zamkni`]) – zamknúť → **znova prečítať úložisko** → iná platná dvojica (obnovil
-/// ju iný klient) sa prevezme a obnova sa **nepošle**; tokeny v úložisku zabudnuté alebo so značkou odoslanej obnovy
-/// iného klienta = minuté (nepošlú sa) → inak obnova, nová dvojica uložená **pred** uvoľnením zámku. Pri odmietnutí
+/// ju iný klient) sa prevezme a obnova sa **nepošle**; tokeny v úložisku so značkou odoslanej obnovy iného klienta =
+/// minuté (nepošlú sa) → inak obnova, nová dvojica uložená **pred** uvoľnením zámku. **H156:** prázdne alebo
+/// nečitateľné úložisko = obnoviť tokenom v pamäti a uložiť (karta sa zahojí, D3). Pri odmietnutí
 /// tokenu (napr. `refresh_token_reused`) sa úložisko pred zabudnutím prečíta ešte raz – zabudne sa, len keď je
 /// v ňom stále ten minutý. Zdroj poslednej obnovy: [`Klient::zdroj_obnovy`].
 pub struct Klient {
@@ -660,17 +663,18 @@ impl Klient {
     /// (tokeny v pamäti).
     fn v_ulozisku(&mut self, t: &Tokeny) -> VUlozisku {
         match self.ulozenie.nacitaj() {
-            Err(_) => VUlozisku::Rovnake,
-            Ok(None) => VUlozisku::Minute { zmazat: false },
+            // H156 (D3): prázdne úložisko pod zámkom nie je „iný klient zabudol“ (jediný klient s tokenmi je vlákno
+            // S3 Domova) – oba sloty poškodené alebo karta na chvíľu bez tokenov; platnú dvojicu v pamäti nezahodiť
+            Err(_) | Ok(None) => VUlozisku::Rovnake,
             Ok(Some(u)) if u.obnovovaci != t.obnovovaci => {
                 if u.obnova_odoslana {
                     // iný klient poslal obnovu (aj s naším starším tokenom už minutým) a odpoveď neuložil
-                    VUlozisku::Minute { zmazat: true }
+                    VUlozisku::Znacka
                 } else {
                     VUlozisku::Ina(u)
                 }
             }
-            Ok(Some(u)) if u.obnova_odoslana && !self.znacka_nasa => VUlozisku::Minute { zmazat: true },
+            Ok(Some(u)) if u.obnova_odoslana && !self.znacka_nasa => VUlozisku::Znacka,
             Ok(Some(_)) => VUlozisku::Rovnake,
         }
     }
@@ -748,15 +752,8 @@ impl Klient {
                 self.prevezmi(u);
                 return Ok(());
             }
-            VUlozisku::Minute { zmazat } => {
-                if zmazat {
-                    self.zabudni();
-                } else {
-                    self.tokeny = None;
-                    self.cakajuce = None;
-                    self.prijate = None;
-                    self.nacitane = true;
-                }
+            VUlozisku::Znacka => {
+                self.zabudni();
                 return Err(Chyba::Odhlasene(None));
             }
         }

@@ -15400,4 +15400,85 @@ mod skusky {
         assert!(!vsetko.iter().any(|z| z.contains("TAJNY") || z.contains("eyJ")), "tokeny nikdy do záznamu");
         let _ = fs::remove_dir_all(&d);
     }
+
+    // ------------------------------------------------------------------ H156 (nálezy H155 – kontrola H153)
+    fn tokeny_h155(n: u32) -> Tokeny {
+        Tokeny {
+            pristupovy: jwt_h151(n),
+            obnovovaci: format!("OBNOVOVACI-TAJNY-151-{n}"),
+            plati_s: Some(5),
+            zariadenie: Some("zar-155".into()),
+            druh: Some("Bearer".into()),
+            obnova_odoslana: false,
+        }
+    }
+
+    fn sloty_h155(d: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        (1..=2)
+            .map(|i| d.join(format!("{TOKENY}-{i}")))
+            .filter(|p| p.exists())
+            .map(|p| {
+                let b = fs::read(&p).unwrap();
+                (p, b)
+            })
+            .collect()
+    }
+
+    fn klient_h155(m: &Priecinok, stav: &std::sync::Arc<std::sync::Mutex<StavH151>>) -> lyra_s3::Klient {
+        lyra_s3::Klient::novy(
+            "http://10.0.0.5:8096",
+            Box::new(ServerH151(stav.clone())),
+            Box::new(TokenyNaKarte::nove(m.clone())),
+        )
+        .unwrap()
+    }
+
+    fn stav_h155() -> std::sync::Arc<std::sync::Mutex<StavH151>> {
+        std::sync::Arc::new(std::sync::Mutex::new(StavH151 {
+            obnovovaci: "OBNOVOVACI-TAJNY-151-0".into(),
+            ..Default::default()
+        }))
+    }
+
+    /// **H155-1 → H156 (D3):** oba sloty tokenov na chvíľu nečitateľné (CRC – poškodenie) počas obnovy → pod zámkom
+    /// `Ok(None)`. Pred H156 sa klient „odhlásil v pamäti“ bez otázky na server a ostal tak aj po návrate karty;
+    /// teraz obnoví tokenom v pamäti a novú dvojicu uloží – karta sa zahojí (ako pred H153).
+    #[test]
+    fn h155_prazdne_ulozisko_pri_obnove() {
+        let d = docasny("h155-prazdne");
+        let m = Priecinok(d.clone());
+        let stav = stav_h155();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let mut k = klient_h155(&m, &stav);
+        assert!(k.sparovane().unwrap());
+        for (p, b) in sloty_h155(&d) {
+            let mut b = b.clone();
+            let n = b.len();
+            b[n - 1] ^= 0xff;
+            fs::write(p, b).unwrap();
+        }
+        assert!(
+            TokenyNaKarte::nove(m.clone()).nacitaj().unwrap().is_none(),
+            "oba sloty poškodené = Ok(None)"
+        );
+        let r = k.obnov();
+        let prijate = stav.lock().unwrap().prijate.clone();
+        let sparovane = k.sparovane().unwrap();
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap();
+        println!(
+            "H155-1 obnova pri nečitateľných slotoch: {:?}; obnov na serveri: {}; spárované: {sparovane}; na karte: {}",
+            r.as_ref().map_err(druh_chyby),
+            prijate.len(),
+            na_karte.is_some()
+        );
+        let _ = fs::remove_dir_all(&d);
+        assert!(r.is_ok() && sparovane, "platná dvojica stratená bez otázky na server");
+        assert_eq!(prijate, ["OBNOVOVACI-TAJNY-151-0"], "obnova tokenom v pamäti – raz");
+        let na_karte = na_karte.expect("karta sa zahojila – nová dvojica uložená");
+        assert_eq!(
+            (na_karte.obnovovaci.as_str(), na_karte.obnova_odoslana),
+            ("OBNOVOVACI-TAJNY-151-1", false)
+        );
+        assert!(!stav.lock().unwrap().odhlasene);
+    }
 }
