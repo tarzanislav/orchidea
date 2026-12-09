@@ -14194,6 +14194,31 @@ mod skusky {
     /// nezapisuje; zmena na serveri obnoví knižnicu so zameraním na tej istej karte; iná záložka a iný filter = iná
     /// pamäť; po reštarte procesu z karty (na karte bez tokenov, podpisov a adresy servera); poškodený súbor pamäte
     /// → normálne načítanie.
+    /// Správy vlákna S3 (druh), kým nepríde hľadaná (najviac 10 s), potom ešte to, čo príde do 300 ms.
+    fn h99_riadky_az(
+        rx: &std::sync::mpsc::Receiver<SpravaS3>,
+        hladany: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let koniec = Instant::now() + Duration::from_secs(10);
+        let mut riadky = Vec::new();
+        let mut najdeny = false;
+        loop {
+            let zostava = if najdeny {
+                Duration::from_millis(300)
+            } else {
+                koniec.saturating_duration_since(Instant::now())
+            };
+            match rx.recv_timeout(zostava) {
+                Ok(s) => {
+                    let d = druh_spravy(&s);
+                    najdeny |= hladany(&d);
+                    riadky.push(d);
+                }
+                Err(_) => return riadky,
+            }
+        }
+    }
+
     #[test]
     #[cfg_attr(target_os = "wasi", ignore = "WASI nemá vlákna ani dočasný priečinok")]
     fn h99_kniznica_z_pamate() {
@@ -14301,10 +14326,9 @@ mod skusky {
         let pamat = PamatDomovaS3::default();
         let vl = h99_vlakno(&m, &strana, &log, pamat.clone());
         vl.0.send(PrikazS3::Stav).unwrap();
-        let mut riadky = Vec::new();
-        while let Ok(s) = vl.1.recv_timeout(Duration::from_millis(500)) {
-            riadky.push(druh_spravy(&s));
-        }
+        // čakať na riadok (najviac 10 s), nie na 500 ms ticha – vyťažený stroj CI (c88905e: len „stav“)
+        let riadky =
+            h99_riadky_az(&vl.1, |x| x.starts_with("záznam S3: knižnica – pamäť z karty do RAM (strán 3)"));
         assert!(
             riadky.iter().any(|x| x.starts_with("záznam S3: knižnica – pamäť z karty do RAM (strán 3)")),
             "{riadky:?}"
@@ -14349,10 +14373,7 @@ mod skusky {
         let pamat = PamatDomovaS3::default();
         let vl = h99_vlakno(&m, &strana, &log, pamat.clone());
         vl.0.send(PrikazS3::Stav).unwrap();
-        let mut riadky = Vec::new();
-        while let Ok(s) = vl.1.recv_timeout(Duration::from_millis(500)) {
-            riadky.push(druh_spravy(&s));
-        }
+        let riadky = h99_riadky_az(&vl.1, |x| x.contains("(strán 0, poškodených 1)"));
         assert!(riadky.iter().any(|x| x.contains("(strán 0, poškodených 1)")), "{riadky:?}");
         let mut r = relacia_h99(&pamat);
         let v = otvor_h99(&mut r, P::Filmy);
