@@ -1044,7 +1044,12 @@ impl Klient {
     /// Strana knižnice podľa filtra; ďalšia strana s [`StranaPoloziek::dalsi_kurzor`] vo [`FilterPoloziek::kurzor`].
     pub fn polozky(&mut self, f: &FilterPoloziek) -> Result<StranaPoloziek, Chyba> {
         let b = self.telo(&ziadosti::polozky(f))?;
-        rozober_stranu(&b)
+        let mut s = rozober_stranu(&b)?;
+        // H121: krajinu pôvodu server filtrovať nevie – strana sa prefiltruje tu (kurzor ostáva serverov)
+        if let Some(k) = f.krajina.as_deref() {
+            s.polozky.retain(|p| ziadosti::ma_krajinu(p, k));
+        }
+        Ok(s)
     }
 
     /// Detail položky (verzie súboru, prúdy, obsadenie).
@@ -1054,12 +1059,13 @@ impl Klient {
         rozober_detail(&b)
     }
 
-    /// Detail a jeho tvar pre denník **bez hodnôt** ([`crate::typy::tvar_json`], hĺbka 1: mená polí a druhy) –
-    /// diagnostika polí, ktoré server posiela (napr. externé identifikátory pre obľúbené a „chcem vidieť“).
+    /// Detail a jeho tvar pre denník **bez hodnôt** ([`crate::typy::mena_poli`] – H121: mená všetkých polí
+    /// a druhy, predtým pri viac ako 12 poliach len „{32 členov}“) – diagnostika polí, ktoré server posiela (napr.
+    /// externé identifikátory pre obľúbené, krajina pôvodu).
     pub fn polozka_s_tvarom(&mut self, id: &str) -> Result<(DetailPolozky, String), Chyba> {
         neprazdne(id)?;
         let b = self.telo(&ziadosti::polozka(id))?;
-        let tvar = crate::typy::rozober_json(&b).map(|j| crate::typy::tvar_json(&j, 1)).unwrap_or_default();
+        let tvar = crate::typy::rozober_json(&b).map(|j| crate::typy::mena_poli(&j)).unwrap_or_default();
         Ok((rozober_detail(&b)?, tvar))
     }
 
