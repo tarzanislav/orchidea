@@ -22,8 +22,8 @@
 //! Výstup na stdout – riadky v pevnom tvare (rozoberá ich KLÍČ a E v prehľade):
 //! ```text
 //! FILM_OBRAZOVKA karta_ms=<n|-> modeset=ano|nie [dovod=<slovo>] commit_ms=<n|->   (H66: pred riadkom FILM)
-//! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis>
-//! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n od posledného posunu> podteceni=<n> oneskorenie_ms=<najviac> ramcov_spolu=<n> pauza_zariadenia=ano|nie pauz_zariadenim=<n> pauz_programom=<n> chyb_pauzy=<n> zaseknuti=<n> obmedzenych=<n>   (H118)
+//! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis> zmiesanie=pred_bankou|po_banke|-   (H146)
+//! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n od posledného posunu> podteceni=<n> oneskorenie_ms=<najviac> ramcov_spolu=<n> pauza_zariadenia=ano|nie pauz_zariadenim=<n> pauz_programom=<n> chyb_pauzy=<n> zaseknuti=<n> obmedzenych=<n> zmiesanie=pred_bankou|po_banke|-   (H118, H146)
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
 //! FILM_CHYBA <text>              (prehrávanie skončilo – hostiteľ zastaví a vráti obrazovku)
 //! FILM_UPOZORNENIE <text>        (H51b: prehrávanie pokračuje – len do záznamu: OSD, titulky, riadok od hostiteľa)
@@ -57,6 +57,11 @@
 //! H50 (A, 7. 12. 2026): HEVC na doske bez hardvérového HEVC (03, 05, 06) dekóduje vlastný softvérový dekodér
 //! (vlákno B) – `dekoder=sw-hevc vlakien=<n>` v riadku `FILM`; výber v [`vyber_dekodera`], slučka v `prehravac_sw`.
 //! H61 (A, 7. 12. 2026): to isté pre H.264 bez hardvérového H.264 (06 RPi 5) – `dekoder=sw-h264 vlakien=<n>`.
+//!
+//! H146 (A, 9. 12. 2026): `zmiesanie=` v riadkoch `FILM` (pri štarte) a `FILM_ZVUK` (na konci) – kde sa zvuk
+//! zmiešava na stereo: `pred_bankou` (dekodér pred IMDCT – AC-3 H124 vždy, AAC 5.1 len na X96 podľa rozhodnutia
+//! vlastníka 9. 12. – [`volby_prehravania`]), `po_banke` (prevodník HDMI po dekódovaní všetkých kanálov), `-`
+//! (nezmiešava sa).
 //!
 //! H66 (A, 7. 12. 2026): film v režime, v ktorom CRTC už beží (Domov 1080p50 a video 50 snímok/s alebo bez známej
 //! frekvencie – `rezim_pre_video` vyberie najnižšiu od 50 Hz), sa otvorí bez zmeny režimu – `Kms::nastav` nastaví
@@ -950,7 +955,7 @@ fn prehraj_vnutro(
 
     // A7: zvuk – schopnosti televízora a výstupu, potom jadro prehrávania vyberie cestu
     let (schopnosti, vystup, mut popis_zvuku) = schopnosti_zvuku(obrazovka);
-    let volby = VolbyPrehravania::default();
+    let volby = volby_prehravania();
     let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| e.to_string())?;
     let mut zvuk = None;
     match (p.info().zvuk.clone(), vystup.as_ref()) {
@@ -974,7 +979,7 @@ fn prehraj_vnutro(
     }
     hlas(&format!(
         "FILM verzia=1 subor={} kontajner={} tok={} video={vw}x{vh} fps={} dekoder={} rezim={}x{}@{:.3} \
-         ciel={},{},{}x{} monotonne={} zvuk={}",
+         ciel={},{},{}x{} monotonne={} zvuk={} zmiesanie={}",
         nazov,
         p.info().format.meno(),
         v4l2::nazov(fourcc),
@@ -989,6 +994,7 @@ fn prehraj_vnutro(
         ciel.3,
         if obrazovka.monotonne_casy() { "ano" } else { "nie" },
         popis_zvuku.replace(' ', "_"),
+        zmiesanie_zvuku(&p),
     ));
 
     // H81: takt jadier, zásah strážcu, čas procesora a práca jadra prehrávania – `FILM_TEPLO` každých 30 s (slučka
@@ -1017,6 +1023,7 @@ fn prehraj_vnutro(
             hlas(&crate::prehravac_sw::riadok_konca(kodek, &sw));
             koniec_merania(&mut meranie, &p, v, hlas);
             stat.obmedzenych = p.obmedzenych_ramcov_zvuku();
+            stat.zmiesanie = zmiesanie_zvuku(&p);
             riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
             drop(zvuk);
             synchronizacia_do_vysledku(&p, v);
@@ -1069,6 +1076,7 @@ fn prehraj_vnutro(
         hlas(&format!("FILM_DEKODER dvojitych_vrateni={}", d.dvojitych_vrateni));
     }
     stat.obmedzenych = p.obmedzenych_ramcov_zvuku();
+    stat.zmiesanie = zmiesanie_zvuku(&p);
     riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
     drop(zvuk);
     // upratanie: rovina videa preč, až potom snímky (obvod obrazu ich nesmie čítať po zrušení). H122: stanica (aj
@@ -1107,6 +1115,32 @@ fn koniec_merania(
     v.zataz = Some(suhrn);
 }
 
+/// **H146 (rozhodnutie vlastníka 9. 12. 2026, 08:53):** AAC 5.1 zmiešať na stereo pred bankou filtrov „iba pri
+/// X96“ – TV krabička bez vetrania, ktorá sa pri filme prehrieva (02 X96 8. 12.: 66 °C, strop 65). Na RPi,
+/// Odroid C4 a ostatných doskách sa neprehrieva – tam ostáva zmiešanie po banke (bitovo ako doteraz).
+fn zmiesat_aac_pred_bankou(model: &str) -> bool {
+    model.contains("X96")
+}
+
+/// Voľby jadra prehrávania pre film a prúd tohto procesu: H146 – AAC pred bankou len na X96 (model z device tree;
+/// len pri výstupe stereo – o zmiešaní rozhodne prevodník HDMI podľa televízora).
+fn volby_prehravania() -> VolbyPrehravania {
+    let model = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
+    VolbyPrehravania {
+        zvuk: orchidea_media::hdmi::VolbyZvuku {
+            aac_pred_bankou: zmiesat_aac_pred_bankou(model.trim_end_matches('\0')),
+            ..Default::default()
+        },
+        ..VolbyPrehravania::default()
+    }
+}
+
+/// H146: pole `zmiesanie=` riadkov `FILM` a `FILM_ZVUK` – `pred_bankou`, `po_banke` alebo `-` (zvuk sa nezmiešava
+/// alebo ho niet).
+fn zmiesanie_zvuku(p: &Prehravanie) -> &'static str {
+    p.info().zvuk.as_ref().map_or("-", |z| z.zmiesanie())
+}
+
 /// Riadok `FILM_ZVUK` (H50: spoločný pre hardvérový aj softvérový dekodér).
 fn riadok_zvuku(
     zvuk: Option<&PrudZvuku>,
@@ -1116,14 +1150,16 @@ fn riadok_zvuku(
 ) {
     if let (Some(z), Some(vy)) = (zvuk, vystup) {
         hlas(&format!(
-            "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {} obmedzenych={}",
+            "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {} obmedzenych={} \
+             zmiesanie={}",
             vy.zariadenie,
             z.popis().replace(' ', "_"),
             z.zapisanych,
             z.podteceni,
             stat.oneskorenie_max as f64 * 1000.0 / z.takt().max(1) as f64,
             z.riadok_pauzy(),
-            stat.obmedzenych
+            stat.obmedzenych,
+            if stat.zmiesanie.is_empty() { "-" } else { stat.zmiesanie }
         ));
     }
 }
@@ -1155,7 +1191,7 @@ fn prehraj_len_zvuk(
     hlas("PRUD_LEN_ZVUK");
     let (schopnosti, vystup, mut popis_zvuku) = schopnosti_zvuku_z_edid(edid_zo_sysfs());
     let vystup = vystup.ok_or_else(|| format!("zvuk: {popis_zvuku}"))?;
-    let volby = VolbyPrehravania::default();
+    let volby = volby_prehravania();
     let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| e.to_string())?;
     let z = p.info().zvuk.clone().ok_or_else(|| {
         format!("zvuk: {}", p.info().chyba_zvuku.clone().unwrap_or_else(|| "prúd bez zvuku".into()))
@@ -1163,22 +1199,26 @@ fn prehraj_len_zvuk(
     let mut zvuk = PrudZvuku::otvor(&vystup.zariadenie, &z.nastavenie).map_err(|e| format!("zvuk: {e}"))?;
     popis_zvuku = format!("{popis_zvuku}:{:?}:{}", z.cesta, zvuk.popis());
     hlas(&format!(
-        "FILM verzia=1 subor={} kontajner={} tok=- video=- fps=- dekoder=- rezim=- ciel=- monotonne=- zvuk={}",
+        "FILM verzia=1 subor={} kontajner={} tok=- video=- fps=- dekoder=- rezim=- ciel=- monotonne=- zvuk={} \
+         zmiesanie={}",
         nazov,
         p.info().format.meno(),
         popis_zvuku.replace(' ', "_"),
+        zmiesanie_zvuku(&p),
     ));
     let mut stat = StatZvuku::default();
     let r = slucka_zvuku(&mut p, &mut zvuk, &mut stat, prikazy, kolo, najviac, start, v);
     hlas(&format!(
-        "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {} obmedzenych={}",
+        "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {} obmedzenych={} \
+         zmiesanie={}",
         vystup.zariadenie,
         zvuk.popis().replace(' ', "_"),
         zvuk.zapisanych,
         zvuk.podteceni,
         stat.oneskorenie_max as f64 * 1000.0 / zvuk.takt().max(1) as f64,
         zvuk.riadok_pauzy(),
-        p.obmedzenych_ramcov_zvuku()
+        p.obmedzenych_ramcov_zvuku(),
+        zmiesanie_zvuku(&p)
     ));
     r
 }
@@ -1331,6 +1371,8 @@ pub(crate) struct StatZvuku {
     pub(crate) oneskorenie_max: i64,
     /// H118: rámce stlmené obmedzovačom zmiešania na stereo (`FILM_ZVUK obmedzenych=`)
     pub(crate) obmedzenych: u64,
+    /// H146: kde sa zmiešava na stereo (`FILM_ZVUK zmiesanie=` – [`zmiesanie_zvuku`])
+    pub(crate) zmiesanie: &'static str,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2645,6 +2687,32 @@ mod skusky {
     /// To isté so zvukom (FLAC 48 kHz stereo → PCM pre HDMI): simulované zariadenie ALSA – buffer 0,5 s s dopĺňaním
     /// pri polovici, takt 48 kHz o +120 ppm rýchlejší ako systém (skutočný kryštál), meranie oneskorenia po zápise.
     /// Hodiny prehrávania idú zo zvuku – overí, že obraz ide za zvukom bez vynechania a bez trhania.
+    /// H146: AAC 5.1 → stereo pred bankou filtrov len na X96 (rozhodnutie vlastníka 9. 12.), na ostatných doskách
+    /// po banke (bitovo ako doteraz); pole `zmiesanie=` podľa jadra prehrávania.
+    #[test]
+    fn h146_aac_pred_bankou_len_x96() {
+        assert!(zmiesat_aac_pred_bankou("Amediatech X96 Max Plus"));
+        for model in [
+            "Hardkernel ODROID-C4",
+            "Raspberry Pi 3 Model B Plus Rev 1.3",
+            "Raspberry Pi 4 Model B Rev 1.4",
+            "Raspberry Pi 5 Model B Rev 1.0",
+            "Tanix TX68",
+            "",
+        ] {
+            assert!(!zmiesat_aac_pred_bankou(model), "{model}");
+        }
+        // mimo krabičky (bez device tree) vypnuté
+        let v = volby_prehravania();
+        assert_eq!(
+            v.zvuk.aac_pred_bankou,
+            zmiesat_aac_pred_bankou(
+                std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default().trim_end_matches('\0')
+            )
+        );
+        assert!(v.zvuk.priechod && !v.zvuk.stereo, "ostatné voľby predvolené");
+    }
+
     #[test]
     #[ignore]
     fn film_bez_hardveru_so_zvukom() {

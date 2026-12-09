@@ -240,8 +240,10 @@ fn main() {
         priechod_eac3: priechod,
         oneskorenie_tv_ns: None,
     };
-    let volby =
-        VolbyPrehravania { zvuk: VolbyZvuku { priechod, stereo: false }, ..VolbyPrehravania::default() };
+    let volby = VolbyPrehravania {
+        zvuk: VolbyZvuku { priechod, ..VolbyZvuku::default() },
+        ..VolbyPrehravania::default()
+    };
     let p = match Prehravanie::otvor(k, &schopnosti, &volby) {
         Ok(p) => p,
         Err(e) => {

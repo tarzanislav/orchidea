@@ -249,6 +249,29 @@ impl DekoderZvuku for AacDekoder {
     fn reset(&mut self) {
         self.dekoder.reset();
     }
+
+    /// H146: zmiešanie na stereo **pred bankou filtrov** (AAC-LC bez SBR, viac ako 2 kanály) – koeficienty pre
+    /// kanály rozloženia stopy (poradie WAVE z [`Self::parametre`]) sa preložia na kanály dekodéra (poradie prvkov) a
+    /// dekodér odteraz vracia stereo bez orezania. Zapína ho `vystup_zvuku` len s voľbou `VolbyZvuku::aac_pred_bankou`
+    /// (rozhodnutie vlastníka 9. 12.: iba X96); pred prvým paketom, potom sa nemení.
+    fn zmiesavaj_na_stereo(&mut self, koeficienty: &[[f64; 2]]) -> bool {
+        let kanalov = self.parametre.kanalov as usize;
+        if kanalov <= 2 || koeficienty.len() != kanalov {
+            return false;
+        }
+        let poradie = self.poradie.filter(|p| p.len() == kanalov);
+        let mut k = vec![[0f32; 2]; kanalov];
+        for (i, x) in koeficienty.iter().enumerate() {
+            k[poradie.map_or(i, |p| p[i])] = [x[0] as f32, x[1] as f32];
+        }
+        if !self.dekoder.zmiesavaj_na_stereo_pred_bankou(&k) {
+            return false;
+        }
+        self.parametre.kanalov = 2;
+        self.parametre.rozlozenie = crate::zvuk::RozlozenieKanalov::STEREO;
+        self.poradie = None;
+        true
+    }
 }
 
 #[cfg(test)]
@@ -292,6 +315,52 @@ mod skusky {
         assert!(AacDekoder::novy(&[], p96).is_ok());
         let p7 = ParametreZvuku { frekvencia: 7_350, ..parametre(2) };
         assert!(matches!(AacDekoder::novy(&[], p7), Err(Chyba::MimoRozsahu(_))));
+    }
+
+    /// H146: zmiešanie AAC na stereo pred bankou filtrov len s voľbou `VolbyZvuku::aac_pred_bankou` (KLÍČ ju
+    /// zapína len na X96) a len pri AAC-LC s viac ako 2 kanálmi bez SBR – inak po banke v prevodníku ako doteraz.
+    #[test]
+    fn zmiesanie_pred_bankou_len_s_volbou() {
+        use crate::hdmi::{CestaZvuku, VolbyZvuku};
+        use crate::prehravanie::vystup_zvuku;
+        use crate::r5::{FormatVzoriekHdmi, SchopnostiHdmi};
+        use crate::stopa::{Kodek, Stopa};
+        let sch = SchopnostiHdmi {
+            formaty: vec![FormatVzoriekHdmi::S32Le],
+            max_kanalov: 2,
+            frekvencie: vec![],
+            max_bitov: 24,
+            priechod_ac3: false,
+            priechod_eac3: false,
+            oneskorenie_tv_ns: None,
+        };
+        // (kanály, frekvencia, voľba, zmiešanie v dekodéri, kanálov z dekodéra)
+        for (kanalov, frekvencia, volba, v_dekoderi, vystupnych) in [
+            (6, 48_000, false, false, 6),
+            (6, 48_000, true, true, 2),
+            (5, 44_100, true, true, 2),
+            // stereo zdroj: nezmiešava sa
+            (2, 48_000, true, false, 2),
+            // 24 kHz: implicitné SBR (HE-AAC) – SBR spracúva časový signál kanála, len po banke
+            (6, 24_000, true, false, 6),
+        ] {
+            let mut s =
+                Stopa::nova(1, Kodek::Aac, orchidea_jadro::Zlomok::novy(1, u64::from(frekvencia)).unwrap());
+            s.zvuk = Some(ParametreZvuku { frekvencia, ..parametre(kanalov) });
+            let volby = VolbyZvuku { aac_pred_bankou: volba, ..VolbyZvuku::default() };
+            let (p, d) = vystup_zvuku(&s, &sch, volby, None).unwrap();
+            let d = d.unwrap();
+            let pripad = (kanalov, frekvencia, volba);
+            assert_eq!(p.zmiesava_dekoder(), v_dekoderi, "{pripad:?}");
+            assert_eq!(d.parametre().kanalov, vystupnych, "{pripad:?}");
+            assert_eq!(p.cesta() == CestaZvuku::ZmiesanieNaStereo, kanalov > 2, "{pripad:?}");
+        }
+        // priamo: koeficienty pre iný počet kanálov alebo stereo – nie
+        let mut d = AacDekoder::novy(&[], parametre(6)).unwrap();
+        assert!(!d.zmiesavaj_na_stereo(&[[1.0, 0.0]; 5]));
+        assert!(d.zmiesavaj_na_stereo(&[[0.5, 0.5]; 6]));
+        assert_eq!(d.parametre().rozlozenie, RozlozenieKanalov::STEREO);
+        assert!(!AacDekoder::novy(&[], parametre(2)).unwrap().zmiesavaj_na_stereo(&[[1.0, 0.0], [0.0, 1.0]]));
     }
 
     /// Mono HE-AAC: výstup 2 kanály (implicitné PS) a frekvencia SBR;

@@ -421,7 +421,11 @@ fn prevodnik_zvuku_hdmi() {
             priechod_eac3: n.mensie_ako(2) == 0,
             oneskorenie_tv_ns: None,
         };
-        let volby = VolbyZvuku { priechod: n.mensie_ako(4) != 0, stereo: n.mensie_ako(8) == 0 };
+        let volby = VolbyZvuku {
+            priechod: n.mensie_ako(4) != 0,
+            stereo: n.mensie_ako(8) == 0,
+            ..VolbyZvuku::default()
+        };
         let Ok(mut p) = PrevodnikZvuku::novy(&stopa, &schopnosti, volby) else { continue };
         let bajtov = p.bajtov_na_ramec();
         assert!(p.nastavenie().kanalov >= 2 && p.nastavenie().kanalov <= 8);
@@ -1469,7 +1473,7 @@ fn ac3_zvuk_stereo_vystup_zvuku() {
         }
         von
     };
-    let volby = VolbyZvuku { priechod: true, stereo: false };
+    let volby = VolbyZvuku::default();
     for (formaty, bajtov) in [(vec![FormatVzoriekHdmi::S16Le], 2usize), (vec![FormatVzoriekHdmi::S32Le], 4)] {
         let sch = tv(formaty, 2, false);
         // dnešná cesta: dekodér všetkých kanálov, zmiešanie v prevodníku

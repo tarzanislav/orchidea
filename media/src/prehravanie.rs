@@ -119,7 +119,13 @@ pub fn vystup_zvuku(
     let mut p = PrevodnikZvuku::novy(&vystup, schopnosti, volby)?;
     // H124: zmiešanie na stereo v dekodéri (AC-3 pred IMDCT – 2 transformácie namiesto 6 na blok) tými istými
     // koeficientmi; prevodník potom robí len obmedzovač a zaokrúhlenie. Výstup 5.1 a priechod bez zmeny.
-    if p.cesta() == CestaZvuku::ZmiesanieNaStereo && d.zmiesavaj_na_stereo(p.koeficienty_zmiesania()) {
+    // H146: AAC len s voľbou `aac_pred_bankou` (rozhodnutie vlastníka 9. 12.: iba X96) – inak po banke ako doteraz.
+    let smie = match s.kodek {
+        Kodek::Aac | Kodek::AacLatm => volby.aac_pred_bankou,
+        _ => true,
+    };
+    if p.cesta() == CestaZvuku::ZmiesanieNaStereo && smie && d.zmiesavaj_na_stereo(p.koeficienty_zmiesania())
+    {
         p.zmiesane_v_dekoderi();
     }
     Ok((p, Some(d)))
@@ -156,6 +162,21 @@ pub struct InfoZvuku {
     pub cesta: CestaZvuku,
     /// Nastavenie zariadenia HDMI (formát, frekvencia linky, kanály, CA, stav kanála IEC 60958).
     pub nastavenie: NastavenieHdmi,
+    /// H146: pri [`CestaZvuku::ZmiesanieNaStereo`] zmiešava dekodér pred bankou filtrov (AC-3 H124, AAC H146 na X96),
+    /// inak prevodník HDMI po dekódovaní všetkých kanálov.
+    pub zmiesane_v_dekoderi: bool,
+}
+
+impl InfoZvuku {
+    /// H146: kde sa zmiešava na stereo – `pred_bankou` (dekodér pred IMDCT), `po_banke` (prevodník HDMI po
+    /// dekódovaní všetkých kanálov), `-` (nezmiešava sa) – pole `zmiesanie=` v riadkoch `FILM`, `FILM_ZVUK` KLÍČa.
+    pub fn zmiesanie(&self) -> &'static str {
+        match (self.cesta, self.zmiesane_v_dekoderi) {
+            (CestaZvuku::ZmiesanieNaStereo, true) => "pred_bankou",
+            (CestaZvuku::ZmiesanieNaStereo, false) => "po_banke",
+            _ => "-",
+        }
+    }
 }
 
 /// Čo sa prehráva.
@@ -504,6 +525,7 @@ impl Prehravanie {
                         kodek: s.kodek.clone(),
                         cesta: prevodnik.cesta(),
                         nastavenie: prevodnik.nastavenie().clone(),
+                        zmiesane_v_dekoderi: prevodnik.zmiesava_dekoder(),
                     });
                     info.chyba_zvuku = None;
                     zvuk = Some(Zvuk {
