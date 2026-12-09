@@ -3257,14 +3257,38 @@ fn nahodny_z_indexu(
     (!ids.is_empty()).then(|| ids[(nahoda % ids.len() as u64) as usize].to_string())
 }
 
+/// **H154 (nález H151 d2):** počet dostupných filmov a seriálov v indexe knižnice (pomer druhov pre náhodný výber
+/// z ľavého menu – mení sa pomaly, preto aj zo staršieho indexu).
+fn pocty_druhov(i: &IndexKniznice) -> (usize, usize) {
+    let pocet = |druh: &str| {
+        let mut ids: Vec<&str> = i
+            .tituly
+            .values()
+            .flatten()
+            .filter(|p| p.dostupne && p.druh.text() == druh)
+            .map(|p| p.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.len()
+    };
+    (pocet("movie"), pocet("series"))
+}
+
 /// Náhodný dostupný titul podľa filtra: najviac [`NAHODNY_STRAN`] strán po 200 → (id, počet kandidátov). Bez
 /// zoradenia vo filtri náhodné zoradenie z (názov, rok, pridané, hodnotenie) × (vzostupne, zostupne) – pri knižnici
 /// väčšej ako 1000 titulov tak výber nie je vždy z toho istého začiatku abecedy **\[H\]** (server náhodné
 /// zoradenie podľa protokolu nemá).
+///
+/// **H154 (nález H151 d2):** z ľavého menu (filmy aj seriály) najviac [`NAHODNY_STRAN`] strán **spolu** (H121 až
+/// 2 × 5 – ~2× pomalší). `pomer` = (filmov, seriálov) z indexu knižnice v pamäti: druh sa vyberie náhodne podľa
+/// neho (titul je tak zhruba rovnomerne z celej knižnice) a pýta sa len ten – druhý len vtedy, keď prvý nedá nič
+/// (filter); server celkový počet nedáva. Bez indexu oba druhy striedavo (strana filmov, strana seriálov, …).
 fn nahodny_titul(
     k: &mut lyra_s3::Klient,
     f: &lyra_s3::FilterPoloziek,
     nahoda: u64,
+    pomer: Option<(usize, usize)>,
 ) -> Result<(Option<String>, usize), lyra_s3::Chyba> {
     const ZORADENIA: [&str; 4] = ["title", "year", "added", "rating"];
     let mut f = f.clone();
@@ -3276,20 +3300,36 @@ fn nahodny_titul(
     }
     // H121: z ľavého menu mimo Filmov a Seriálov (druh nie je) – filmy aj seriály, každý druh zvlášť (server
     // `kind` s viacerými hodnotami podľa opisu nemá; bez druhu by vrátil aj diely a sezóny **\[H\]**)
-    let druhy: Vec<Option<String>> = match f.druh.take() {
-        Some(d) => vec![Some(d)],
-        None => vec![Some("movie".into()), Some("series".into())],
+    let (druhy, podla_pomeru): (Vec<String>, bool) = match (f.druh.take(), pomer.filter(|(m, s)| m + s > 0)) {
+        (Some(d), _) => (vec![d], false),
+        (None, Some((filmov, serialov))) => {
+            // H154: druh podľa pomeru titulov (iné bity náhody ako zoradenie)
+            let film = zamiesaj(nahoda ^ 0x0154) % ((filmov + serialov) as u64) < filmov as u64;
+            let d = if film { ["movie", "series"] } else { ["series", "movie"] };
+            (d.map(String::from).to_vec(), true)
+        }
+        (None, None) => (vec!["movie".into(), "series".into()], false),
     };
     let mut kandidati = Vec::new();
-    for druh in druhy {
-        f.druh = druh;
-        f.kurzor = None;
-        for _ in 0..NAHODNY_STRAN {
-            let s = k.polozky(&f)?;
-            kandidati.extend(s.polozky.into_iter().filter(|p| p.dostupne).map(|p| p.id));
-            match s.dalsi_kurzor {
-                Some(c) => f.kurzor = Some(c),
-                None => break,
+    // (druh, kurzor ďalšej strany); `None` v kurzore = prvá strana
+    let mut rad: Vec<(String, Option<String>)> = druhy.into_iter().map(|d| (d, None)).collect();
+    let mut stran = 0;
+    while stran < NAHODNY_STRAN && !rad.is_empty() {
+        // podľa pomeru: len prvý druh, kým má strany; inak striedavo
+        let i = if podla_pomeru { 0 } else { stran % rad.len() };
+        f.druh = Some(rad[i].0.clone());
+        f.kurzor = rad[i].1.take();
+        let s = k.polozky(&f)?;
+        stran += 1;
+        kandidati.extend(s.polozky.into_iter().filter(|p| p.dostupne).map(|p| p.id));
+        match s.dalsi_kurzor {
+            Some(c) => rad[i].1 = Some(c),
+            None => {
+                rad.remove(i);
+                // podľa pomeru: druhý druh len vtedy, keď prvý nedal nič
+                if podla_pomeru && !kandidati.is_empty() {
+                    break;
+                }
             }
         }
     }
@@ -5322,9 +5362,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     (jednoduchy_nahodny(&f) && cely.elapsed() < PLATNOST_CELEHO_INDEXU)
                         .then(|| nahodny_z_indexu(i, f.druh.as_deref(), f.krajina.as_deref(), nahoda))
                 });
+                // H154: pomer filmov a seriálov z indexu (aj staršieho) – z ľavého menu potom len jeden druh
+                let pomer = self.index_kniznice.as_ref().map(|(_, _, i)| pocty_druhov(i));
                 let (id, riadok) = match z_indexu {
                     Some(id) => (id, "S3: náhodný výber – z indexu knižnice".to_string()),
-                    None => match self.klient().map(|k| nahodny_titul(k, &f, nahoda)) {
+                    None => match self.klient().map(|k| nahodny_titul(k, &f, nahoda, pomer)) {
                         Some(Ok((id, n))) => (id, format!("S3: náhodný výber – z {n} titulov")),
                         Some(Err(e)) => (None, format!("S3: náhodný výber – chyba ({})", druh_chyby(&e))),
                         None => (None, "S3: náhodný výber – bez spojenia".into()),
@@ -13286,6 +13328,95 @@ mod skusky {
         assert!(matches!(&z, SpravaS3::Zaznam(z) if z.starts_with("S3: titulky ext_1 – 1 kB za ")), "{z:?}");
         let t = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(matches!(&t, SpravaS3::Titulky(t) if t.id == "ext_1" && t.bajty.starts_with(b"WEBVTT")));
+    }
+
+    /// **H154 (nález H151 d2):** náhodný výber z ľavého menu (filmy aj seriály, filter, ktorý index nevie) –
+    /// najviac [`NAHODNY_STRAN`] žiadostí spolu. H121 pýtal každý druh zvlášť po [`NAHODNY_STRAN`] strán (až 10
+    /// žiadostí a rozbor JSON s 200 položkami na X96 – ~2× pomalší ako Filmy či Seriály).
+    #[test]
+    fn h154_nahodny_oba_druhy_najviac_stran() {
+        #[derive(Clone)]
+        struct Nekonecne(std::sync::Arc<std::sync::Mutex<Vec<String>>>, bool);
+        impl lyra_s3::Prenos for Nekonecne {
+            fn posli(
+                &mut self,
+                _: orchidea_siet::http::Metoda,
+                url: &orchidea_siet::http::Url,
+                _: &[(&str, &str)],
+                _: Option<&[u8]>,
+            ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+                let mut c = self.0.lock().unwrap();
+                c.push(url.cesta.clone());
+                let n = c.len();
+                let druh = if url.cesta.contains("kind=series") { "series" } else { "movie" };
+                // bez filmov (self.1) – strana filmov prázdna
+                let telo = if self.1 && druh == "movie" {
+                    r#"{"items":[],"next_cursor":null}"#.to_string()
+                } else {
+                    format!(
+                        r#"{{"items":[{{"id":"{druh}{n}","kind":"{druh}","title":"T"}}],"next_cursor":"c{n}"}}"#
+                    )
+                };
+                Ok(lyra_s3::Odpoved {
+                    hlavicka: orchidea_siet::http::Hlavicka {
+                        stav: 200,
+                        dovod: "OK".into(),
+                        polia: vec![("content-type".into(), "application/json".into())],
+                    },
+                    telo: Box::new(io::Cursor::new(telo.into_bytes())),
+                })
+            }
+        }
+        let klient = |bez_filmov: bool| {
+            let cesty = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let t = Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("z".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+            };
+            let k = lyra_s3::Klient::novy(
+                "http://10.0.0.5:8096",
+                Box::new(Nekonecne(cesty.clone(), bez_filmov)),
+                Box::new(lyra_s3::PametTokenov::s_tokenmi(t)),
+            )
+            .unwrap();
+            (k, cesty)
+        };
+        let f = lyra_s3::FilterPoloziek { zaner: Some("Akcia".into()), ..Default::default() };
+        let (mut k, cesty) = klient(false);
+        let (id, n) = nahodny_titul(&mut k, &f, 7, None).unwrap();
+        let c = cesty.lock().unwrap().clone();
+        println!("H154 náhodný výber bez indexu: {} žiadostí, {n} kandidátov", c.len());
+        assert!(id.is_some());
+        assert!(c.len() <= NAHODNY_STRAN, "najviac {NAHODNY_STRAN} žiadostí spolu: {c:?}");
+        assert!(
+            c.iter().any(|x| x.contains("kind=movie")) && c.iter().any(|x| x.contains("kind=series")),
+            "{c:?}"
+        );
+        // pomer z indexu: len vybraný druh (najviac 5 strán)
+        for (pomer, druh) in [((5, 0), "movie"), ((0, 5), "series")] {
+            let (mut k, cesty) = klient(false);
+            let (id, _) = nahodny_titul(&mut k, &f, 7, Some(pomer)).unwrap();
+            let c = cesty.lock().unwrap().clone();
+            assert!(id.is_some_and(|i| i.starts_with(druh)), "{druh}");
+            let len_druh = c.iter().all(|x| x.contains(&format!("kind={druh}")));
+            assert!(c.len() == NAHODNY_STRAN && len_druh, "{c:?}");
+        }
+        // vybraný druh s filtrom nedá nič → druhý (spolu stále najviac 5 strán)
+        let (mut k, cesty) = klient(true);
+        let (id, _) = nahodny_titul(&mut k, &f, 7, Some((5, 0))).unwrap();
+        let c = cesty.lock().unwrap().clone();
+        assert!(id.is_some_and(|i| i.starts_with("series")));
+        assert!(c[0].contains("kind=movie") && c.len() == NAHODNY_STRAN, "{c:?}");
+        // pomer filmov a seriálov z indexu (dostupné, každý titul raz)
+        let mut i = IndexKniznice::default();
+        i.pridaj(suhrn_s3("m1", "movie", "A", None));
+        i.pridaj(suhrn_s3("m2", "movie", "B", None));
+        i.pridaj(suhrn_s3("s1", "series", "C", None));
+        assert_eq!(pocty_druhov(&i), (2, 1));
     }
 
     /// **H154:** rad titulkov – tá istá stopa raz, pri plných miestach čaká posledná voľba (staršia čakajúca preč),
