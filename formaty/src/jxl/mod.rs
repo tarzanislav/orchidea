@@ -334,8 +334,10 @@ fn prevod_farieb(mut p: skladanie::Platno, m: &hlavicky::Metadata, ciel: &CielXy
     let kod = |x: f32| prenos.z_linearneho((x * *mierka) as f64) as f32;
     let tabulka: Option<Vec<f32>> =
         (!m.hlbka.plavajuca).then(|| (0..=N).map(|i| kod(i as f32 / N as f32)).collect());
+    // pevná dĺžka tabuľky – index (najviac N − 1) a sused netreba pri každej vzorke kontrolovať
+    let tabulka: Option<&[f32; N + 1]> = tabulka.as_deref().map(|t| t.try_into().expect("N + 1 hodnôt"));
     let zakoduj = |x: f32| -> f32 {
-        match &tabulka {
+        match tabulka {
             Some(t) => {
                 let q = x.clamp(0.0, 1.0) * N as f32;
                 let i = (q as usize).min(N - 1);
@@ -348,7 +350,15 @@ fn prevod_farieb(mut p: skladanie::Platno, m: &hlavicky::Metadata, ciel: &CielXy
         .into_iter()
         .enumerate()
         .filter(|&(i, _)| !sivy || i == 1)
-        .map(|(_, r)| r.into_iter().map(zakoduj).collect())
+        .map(|(_, mut r)| {
+            // na mieste, po kusoch vo vláknach (každá vzorka zvlášť – výsledok ten istý)
+            orchidea_jadro::paralel::pre_kusy(&mut r, 1 << 15, |_, kus| {
+                for v in kus {
+                    *v = zakoduj(*v);
+                }
+            });
+            r
+        })
         .collect();
     p
 }
@@ -456,18 +466,16 @@ fn prekladaj_roviny<T: Copy + Default + Send>(
     p: &skladanie::Platno,
     alfa: Option<&Vec<f32>>,
     k: usize,
-    f: &(dyn Fn(f32) -> T + Sync),
+    f: &(impl Fn(f32) -> T + Sync),
 ) -> Vec<T> {
     const KUS: usize = 1 << 14;
     let mut v = vec![T::default(); p.w * p.h * k];
     orchidea_jadro::paralel::pre_kusy(&mut v, KUS * k, |n, kus| {
-        for (j, bod) in kus.chunks_exact_mut(k).enumerate() {
-            let i = n * KUS + j;
-            for (o, r) in bod.iter_mut().zip(&p.farba) {
-                *o = f(r[i]);
-            }
-            if let Some(a) = alfa {
-                bod[k - 1] = f(a[i]);
+        let (od, bodov) = (n * KUS, kus.len() / k);
+        // po rovinách: kanál c každého bodu z úseku roviny (bez indexov pri každom bode)
+        for (c, r) in p.farba.iter().map(Vec::as_slice).chain(alfa.map(Vec::as_slice)).enumerate() {
+            for (bod, &x) in kus.chunks_exact_mut(k).zip(&r[od..od + bodov]) {
+                bod[c] = f(x);
             }
         }
     });
