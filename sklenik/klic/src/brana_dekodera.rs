@@ -63,10 +63,12 @@
 //!   `FILM_BRANA_LEHOTA_I vypnuta dovod=restart|chyba` a v súhrne `restartov_po_i`, `chyb_po_i`, `i_ciastocnych`,
 //!   `lehota_i`.
 //!
-//! **H158 (nález H157 D1):** chybná snímka sa počíta len v **okne po otvorení** na obraze I ([`OKNO_PO_I_NS`],
+//! **H158 (nález H157 D1, d1):** chybná snímka sa počíta len v **okne po otvorení** na obraze I ([`OKNO_PO_I_NS`],
 //! bez časov [`OKNO_PO_I_OBRAZOV`]) – predtým ju vypla aj jediná chybná snímka kedykoľvek neskôr (02 X96:
 //! `chybnych=1` pri každom výpadku siete IPTV) a každá ďalšia nespojitosť potom čakala na poistku (12 s).
 //! Reštart strážcom sa počíta ako doteraz (strážca reštartuje len keď od otvorenia ešte nebol obraz na obrazovke).
+//! PAFF: obraz I vysielaný ako dve polia v jednom pakete (pole I + pole P) – rozhodujú rezy prvého poľa
+//! ([`vsetky_rezy_i`]).
 
 use std::time::{Duration, Instant};
 
@@ -372,6 +374,10 @@ pub fn rozober(tok: TokVidea, d: &[u8], klucovy: bool) -> RozborPaketu {
 /// `slice_type` 2, 4, 7, 9). Pri `slice_type` 7 a 9 prvého rezu to zaručuje norma (ostatné rezy obrazu majú ten
 /// istý typ alebo o 5 menší), pri 2 a 4 sa prejdú všetky rezy paketu (paket = celý obraz – PES MPEG-TS, blok
 /// Matroska, vzorka ISO BMFF). Rez IDR (`nal_unit_type` 5) je vždy I.
+///
+/// **H158 (nález H157 d1):** rozhoduje len **prvý obraz** paketu – rez s `first_mb_in_slice` 0 po prvom reze začína
+/// ďalší obraz (PAFF: obraz I vysielaný ako pole I a pole P v jednom PES; pole P sa bežne odkazuje na pole I toho
+/// istého rámca). Predtým rez P druhého poľa obraz vylúčil a brána čakala na poistku (12 s).
 fn vsetky_rezy_i(d: &[u8]) -> bool {
     let mut rezov = 0u32;
     for (od, po) in JednotkyNal::nove(d) {
@@ -381,7 +387,12 @@ fn vsetky_rezy_i(d: &[u8]) -> bool {
             5 => rezov += 1,
             1 => {
                 let mut b = Bity::nove(&n[1..]);
-                let Some(t) = b.ue().and_then(|_| b.ue()) else { return false };
+                let Some(prvy_mb) = b.ue() else { return false };
+                if rezov > 0 && prvy_mb == 0 {
+                    // ďalší obraz (druhé pole) – prvý mal všetky rezy I
+                    return true;
+                }
+                let Some(t) = b.ue() else { return false };
                 if t % 5 != 2 && t % 5 != 4 {
                     return false;
                 }
@@ -1452,6 +1463,32 @@ mod skusky {
         assert_eq!(b.stat.i_po_lehote, 1);
         assert!(!b.zlyhanie_dekodera(true), "IDR 250 prešiel – reštart nie je po obraze I");
         assert_eq!((b.stat.restartov_po_i, b.bez_lehoty_i()), (0, false));
+    }
+
+    /// **H158 (nález H157 d1):** PAFF – obraz I vysielaný ako dve polia v jednom pakete (PES): pole I (rezy I,
+    /// `slice_type` 2) a pole P (`first_mb_in_slice` 0 = nový obraz). Rozhodujú len rezy prvého obrazu (poľa) –
+    /// po lehote sa brána otvorí na ňom (druh `i`), nie až poistkou. Rez P v **tom istom** poli (first_mb > 0)
+    /// obraz stále vylúči.
+    #[test]
+    fn h158_paff_pole_i_a_pole_p_v_jednom_pakete() {
+        let pole_i = [rez(0x61, 2, 1), rez_od(0x61, 30, 2, 1)].concat();
+        assert!(vsetky_rezy_i(&[&pole_i[..], &rez(0x41, 0, 1), &rez_od(0x41, 30, 0, 1)].concat()));
+        assert!(vsetky_rezy_i(&[&pole_i[..], &rez(0x41, 5, 1)].concat()));
+        assert!(!vsetky_rezy_i(&[rez(0x61, 2, 1), rez_od(0x41, 30, 0, 1), rez(0x41, 0, 1)].concat()));
+        assert!(!vsetky_rezy_i(&[rez(0x41, 0, 1), rez(0x61, 2, 1)].concat()));
+        let s: Vec<(Vec<u8>, i64, bool)> = (0..400u32)
+            .map(|i| {
+                let d = if i.is_multiple_of(25) {
+                    [SPS, PPS, &rez(0x61, 2, i), &rez_od(0x61, 30, 2, i), &rez(0x41, 0, i)].concat()
+                } else {
+                    [rez(0x41, 0, i), rez(0x41, 0, i)].concat()
+                };
+                (d, ns25(i), false)
+            })
+            .collect();
+        let mut b = Brana::nova(TokVidea::H264);
+        assert_eq!(otvor_od(&mut b, &s, 30, true), Some((100, "i")), "pred H158 poistka v 330");
+        assert_eq!((b.stat.i_ciastocnych, b.stat.i_po_lehote, b.stat.poistka), (0, 1, 0));
     }
 
     /// Prúd bez IDR, SEI bodu obnovy aj kľúčového bitu: obraz I (so sadami) každú 1 s, ostatné P.
