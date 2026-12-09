@@ -1003,6 +1003,10 @@ impl ChladnePrehravanie {
         f.dno_dve_jadra = rozbeh_dve_jadra;
         f.rozbeh_v_nudzi = rozbeh_dve_jadra && teplota.zip(profil).is_some_and(|(t, p)| t < p.strop);
         f.rozhodnutie = "dalsi_film";
+        // A 9. 12. (nález H143 D1): dno a základ „bez snímky“ patria filmu (stanici), nie celej relácii – inak by
+        // dno cez stanice IPTV len rástlo (po 3 staniciach normál, chladné prehrávanie vypnuté); úroveň ostáva
+        f.dno = 0;
+        f.bez_snimky_zaklad = None;
         if let Some(t) = teplota {
             f.vyhlad.vzorka(teraz, t);
         }
@@ -2971,14 +2975,40 @@ mod skusky_h141 {
         c.usek(&usek(0, 20.0), Some(63.0), X96, t0 + s(72));
         assert_eq!(c.obmedz(najnizsia, true), najnizsia, "po prvom úseku v núdzi rozhoduje regulátor");
 
-        // c) naučené zdvihnuté dno (vynechané snímky mimo rozbehu) prepnutie nezabudne
+        // c) naučená zdvihnutá úroveň (vynechané snímky mimo rozbehu) prepnutie nezabudne; dno patrí stanici (H143)
         let mut c = naucena(t0);
         c.usek(&usek(20, 30.0), Some(58.0), X96, t0 + s(60)).unwrap();
         assert_eq!(c.uroven(), Some(1));
         c.riadok(VYSLEDOK, Some(58.0), X96, t0 + s(70));
         let r = c.riadok(FILM, Some(58.0), X96, t0 + s(72)).unwrap();
-        assert!(r.contains("úroveň 1/3, dno 1"), "{r}");
+        assert!(r.contains("úroveň 1/3, dno 0"), "{r}");
         assert_eq!(jadra_takt(&c), (2, 1_200_000));
+    }
+
+    /// A 9. 12. (nález H143 D1): dno sa cez stanice IPTV nenačíta – po 3 staniciach s vynechanými snímkami a pokoji
+    /// nie je chladné prehrávanie na normáli (pred opravou dno 3/3 = 1908 MHz, 4 jadrá do konca relácie).
+    #[test]
+    fn h143_dno_sa_cez_stanice_nenacitava() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut c = naucena(t0);
+        let mut t = 30;
+        for _ in 0..3 {
+            t += 30;
+            c.usek(&usek(20, 30.0), Some(58.0), X96, t0 + s(t));
+            t += 10;
+            c.riadok(VYSLEDOK, Some(58.0), X96, t0 + s(t));
+            t += 2;
+            c.riadok(FILM, Some(58.0), X96, t0 + s(t)).unwrap();
+            t += 30;
+            c.usek(&usek(0, 20.0), Some(58.0), X96, t0 + s(t));
+        }
+        for _ in 0..10 {
+            t += 30;
+            c.usek(&usek(0, 10.0), Some(58.0), X96, t0 + s(t));
+        }
+        assert_eq!(c.uroven(), Some(0), "po pokoji späť na dno stanice");
+        assert_eq!(jadra_takt(&c), (1, 1_000_000));
     }
 
     #[test]
