@@ -34,6 +34,7 @@
 //! FILM_ZVUK_HLADUJE ms=<fronta zvuku prázdna> cas_ms=<poloha> diera=ano|nie   (H111: zariadenie dohralo, zvuk nejde – obraz ide ďalej)
 //! FILM_ZVUK_OBNOVENY po_ms=<hladovanie> zahodene_ms=<zvuk pred hodinami> stalo_ms=<hodiny stáli – nebol ani obraz> odchylka_ms=<zvuk − hodiny pri prevzatí>   (H111)
 //! FILM_SPANOK uspany=ano po_ms=<n> kopia_ms=<n|-> osd=ano|nie hlavna=<…> | uspany=nie dovod=<…> | prebudenie=pokracuj|posun spal_ms=<n> | obnova_ms=<n>   (H136: pauza – dekodér meson-vdec zastavený, `spanok_dekodera`)
+//! FILM_DRZANIE upratanie snimka=dekoder|kopia|ziadna   (H141: koniec stanice alebo `PONECHAJ_OBRAZ` – čo ostane na rovine videa)
 //! ```
 //!
 //! H81 (A, 8. 12. 2026): `FILM_TEPLO` každých 30 s počas filmu (slučka hardvérového dekodéra) a `cast=celok` za celý
@@ -403,6 +404,51 @@ impl Snimky {
     /// H122: vyberie snímku s buffrom `fb` (ostatné sa potom zrušia).
     fn vezmi(&mut self, fb: u32) -> Option<SnimkaKms> {
         self.kms.iter_mut().find(|s| s.as_ref().is_some_and(|s| s.fb == fb))?.take()
+    }
+
+    /// **H141:** čo upratanie urobí so snímkou `zobrazena` na rovine videa ([`snimka_pri_upratani`]).
+    fn pri_upratani(&self, zobrazena: Option<u32>, drzat: bool) -> SnimkaPriUpratani {
+        let dekoderove: Vec<u32> = self.kms.iter().flatten().map(|s| s.fb).collect();
+        snimka_pri_upratani(zobrazena, &dekoderove, self.kopia.as_ref().map(|k| k.fb()), drzat)
+    }
+}
+
+/// **H141 (nález H140):** čo sa pri upratovaní prehrávača stane so snímkou na rovine videa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnimkaPriUpratani {
+    /// snímka dekodéra (buffer `fb`) ostane na rovine – `Kms::drz_snimku` (H122)
+    Dekoderova(u32),
+    /// kópia snímky z pauzy (spiaci dekodér, H136) ostane na rovine – `Kms::drz_kopiu`
+    Kopia,
+    /// rovina videa preč (čierna) – koniec filmu, alebo rovina neukazuje snímku tohto prehrávača
+    Ziadna,
+}
+
+impl SnimkaPriUpratani {
+    /// Hodnota poľa `snimka=` v riadku `FILM_DRZANIE upratanie`.
+    fn slovo(self) -> &'static str {
+        match self {
+            SnimkaPriUpratani::Dekoderova(_) => "dekoder",
+            SnimkaPriUpratani::Kopia => "kopia",
+            SnimkaPriUpratani::Ziadna => "ziadna",
+        }
+    }
+}
+
+/// **H141 (nález H140):** rozhodnutie upratania – `zobrazena` = snímka na rovine videa (`Kms::zobrazena_snimka`),
+/// `dekoderove` = buffre snímok dekodéra, `kopia` = kópia z pauzy, `drzat` = stanica IPTV alebo `PONECHAJ_OBRAZ`.
+/// Predtým sa zobrazená snímka hľadala len medzi snímkami dekodéra – po spánku dekodéra (pauza > 10 s) rovina
+/// ukazuje kópiu, takže reštart prehrávača S3 (iná stopa, titulky, nový plán HLS) dal čiernu na 1–4 s.
+fn snimka_pri_upratani(
+    zobrazena: Option<u32>,
+    dekoderove: &[u32],
+    kopia: Option<u32>,
+    drzat: bool,
+) -> SnimkaPriUpratani {
+    match zobrazena.filter(|_| drzat) {
+        Some(fb) if kopia == Some(fb) => SnimkaPriUpratani::Kopia,
+        Some(fb) if dekoderove.contains(&fb) => SnimkaPriUpratani::Dekoderova(fb),
+        _ => SnimkaPriUpratani::Ziadna,
     }
 }
 
@@ -1026,13 +1072,20 @@ fn prehraj_vnutro(
     // upratanie: rovina videa preč, až potom snímky (obvod obrazu ich nesmie čítať po zrušení). H122: stanica (aj
     // po `PONECHAJ_OBRAZ` od hostiteľa) – posledná snímka ostane na rovine, kým ďalšia stanica alebo ďalší prehrávač
     // neukáže prvú (karta drží jej buffer aj po zatvorení dekodéra); pri konci procesu ju `Kms::drop` zruší, po
-    // `PONECHAJ_OBRAZ` nechá na obrazovke (CLOSEFB)
+    // `PONECHAJ_OBRAZ` nechá na obrazovke (CLOSEFB). H141 (nález H140): po spánku dekodéra (pauza > 10 s) je na
+    // rovine kópia snímky – drží sa rovnako (predtým čierna, kým nový prehrávač neukázal prvú)
     let drzat = nazov == "prud" || kms::ponechat_obraz();
-    match obrazovka.zobrazena_snimka().filter(|_| drzat).and_then(|fb| snimky.vezmi(fb)) {
-        Some(s) => obrazovka.drz_snimku(s),
-        None => {
-            let _ = obrazovka.vypni_video();
-        }
+    let rozhodnutie = snimky.pri_upratani(obrazovka.zobrazena_snimka(), drzat);
+    if drzat {
+        hlas(&format!("FILM_DRZANIE upratanie snimka={}", rozhodnutie.slovo()));
+    }
+    let drzana = match rozhodnutie {
+        SnimkaPriUpratani::Dekoderova(fb) => snimky.vezmi(fb).map(|s| obrazovka.drz_snimku(s)),
+        SnimkaPriUpratani::Kopia => snimky.kopia.take().map(|k| obrazovka.drz_kopiu(k)),
+        SnimkaPriUpratani::Ziadna => None,
+    };
+    if drzana.is_none() {
+        let _ = obrazovka.vypni_video();
     }
     snimky.zrus(obrazovka);
     drop(d);
@@ -2247,6 +2300,30 @@ const NV12_V4L2: u32 = v4l2::NV12;
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H141 (nález H140): upratanie – zobrazená snímka dekodéra / kópia z pauzy / žiadna (rovina vypnutá alebo cudzia)
+    /// × držať (stanica, `PONECHAJ_OBRAZ`) áno/nie. Kópia na rovine po spánku dekodéra sa drží ako snímka dekodéra
+    /// (predtým čierna 1–4 s pri reštarte prehrávača S3 po pauze > 10 s).
+    #[test]
+    fn h141_upratanie_drzi_aj_kopiu_z_pauzy() {
+        use SnimkaPriUpratani::*;
+        let dekoderove = [41, 42, 43];
+        // dekodérová snímka na rovine
+        assert_eq!(snimka_pri_upratani(Some(42), &dekoderove, None, true), Dekoderova(42));
+        assert_eq!(snimka_pri_upratani(Some(42), &dekoderove, None, false), Ziadna);
+        // kópia z pauzy na rovine (dekodér spal) – nález H140: predtým `vezmi` → None → čierna
+        assert_eq!(snimka_pri_upratani(Some(77), &dekoderove, Some(77), true), Kopia);
+        assert_eq!(snimka_pri_upratani(Some(77), &dekoderove, Some(77), false), Ziadna);
+        // kópia ešte existuje, ale na rovine už je nová snímka dekodéra (prepnutie po prebudení) – drží sa tá
+        assert_eq!(snimka_pri_upratani(Some(43), &dekoderove, Some(77), true), Dekoderova(43));
+        // rovina vypnutá (dočasne pri posune) alebo ukazuje snímku, ktorú tento prehrávač nemá
+        for drzat in [true, false] {
+            assert_eq!(snimka_pri_upratani(None, &dekoderove, Some(77), drzat), Ziadna);
+            assert_eq!(snimka_pri_upratani(Some(99), &dekoderove, Some(77), drzat), Ziadna);
+            assert_eq!(snimka_pri_upratani(Some(99), &[], None, drzat), Ziadna);
+        }
+        assert_eq!([Dekoderova(1).slovo(), Kopia.slovo(), Ziadna.slovo()], ["dekoder", "kopia", "ziadna"]);
+    }
 
     /// H131 (nález H129 d1): dávka príkazov jedného kola – rozhoduje posledné z Pokračovať a Pauza; dávka
     /// `[Pokračovať, Pauza]` zariadenie zvuku nepustí (prehrávač ostáva v pauze), `[Pauza, Pokračovať]` áno.

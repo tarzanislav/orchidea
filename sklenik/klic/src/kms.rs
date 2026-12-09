@@ -2098,6 +2098,19 @@ impl Kms {
         self.drzana_hotovo = None;
     }
 
+    /// **H141 (nález H140):** ako [`Kms::drz_snimku`] pre kópiu snímky z pauzy (spiaci dekodér, H136 – rovina videa
+    /// ukazuje [`SnimkaVPamati`], nie buffer dekodéra). Reštart prehrávača (`PONECHAJ_OBRAZ` – S3 iná zvuková stopa,
+    /// titulky, nový plán HLS) alebo prepnutie stanice po spánku dekodéra predtým hľadal zobrazenú snímku len medzi
+    /// snímkami dekodéra → nenašiel → čierna 1–4 s, kým nový prehrávač neukázal prvú. Teraz kópia ostane ako snímka
+    /// dekodéra: mapovanie preč, framebuffer a rukoväť hlúpeho buffra prevezme držanie ([`SnimkaVPamati::na_snimku_kms`])
+    /// – zrušenie RMFB + GEM_CLOSE, pri konci procesu po `PONECHAJ_OBRAZ` CLOSEFB + GEM_CLOSE ([`Kms::odovzdaj_snimku`],
+    /// ako čierny buffer v `Drop`). Lehota držania (H131, 3 s; H135 – v pauze stojí lehota cudzej snímky v ďalšom
+    /// prehrávači) platí pre kópiu rovnako. `k` musí byť z tejto karty a na rovine ([`Kms::zobrazena_snimka`]).
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn drz_kopiu(&mut self, k: SnimkaVPamati) {
+        self.drz_snimku(k.na_snimku_kms());
+    }
+
     /// H122: snímka na rovine videa (posledná poslaná `zobraz_snimku`; `None` = rovina vypnutá).
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     pub fn zobrazena_snimka(&self) -> Option<u32> {
@@ -2573,16 +2586,34 @@ impl SnimkaVPamati {
         y.fill(16);
         uv.fill(128);
     }
+
+    /// **H141 (nález H140):** framebuffer a rukoväť hlúpeho buffra ako [`SnimkaKms`] – snímka ostane na rovine videa
+    /// ([`Kms::drz_kopiu`]); mapovanie a kópia deskriptora karty sa zatvoria, framebuffer ani buffer nie. Rukoväť
+    /// patrí tomu istému otvorenému súboru karty (`dup`), takže ju zatvorí `GEM_CLOSE` cez `Kms` – v jadre to isté
+    /// ako `DESTROY_DUMB` (oba `drm_gem_handle_delete`).
+    pub fn na_snimku_kms(mut self) -> SnimkaKms {
+        drop(self.mapa.take());
+        let s = SnimkaKms { fb: self.fb, rukovate: vec![self.rukovat] };
+        // `Drop` už nič nezruší (0 = prevzaté)
+        self.fb = 0;
+        self.rukovat = 0;
+        s
+    }
 }
 
 impl Drop for SnimkaVPamati {
     fn drop(&mut self) {
         // poradie: mmap preč, framebuffer preč (jadro vypne rovinu, ak ho ešte zobrazuje), potom rukoväť GEM –
-        // pamäť uvoľní jadro, keď ju nedrží už nič (ani prebiehajúce prepnutie)
+        // pamäť uvoľní jadro, keď ju nedrží už nič (ani prebiehajúce prepnutie). H141: 0 = framebuffer a rukoväť
+        // prevzala držaná snímka (`na_snimku_kms`)
         drop(self.mapa.take());
         let fd = self.karta.as_raw_fd();
-        let _ = sys::ioctl_struct(fd, RMFB, &mut Rukovat { handle: self.fb });
-        let _ = sys::ioctl_struct(fd, DESTROY_DUMB, &mut Rukovat { handle: self.rukovat });
+        if self.fb != 0 {
+            let _ = sys::ioctl_struct(fd, RMFB, &mut Rukovat { handle: self.fb });
+        }
+        if self.rukovat != 0 {
+            let _ = sys::ioctl_struct(fd, DESTROY_DUMB, &mut Rukovat { handle: self.rukovat });
+        }
     }
 }
 
