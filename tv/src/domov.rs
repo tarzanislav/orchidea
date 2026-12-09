@@ -42,13 +42,15 @@ pub fn panely() -> [Obdlznik; 6] {
 /// Veľkosť ikony aplikácie na Domove (body).
 pub const IKONA_APLIKACIE: f32 = 128.0;
 
-/// Ikona aplikácie č. `i` (0–7, dva rady po štyroch) v paneli Aplikácie a šírka jej bunky (pre popis).
+/// Ikona aplikácie č. `i` (0–7, dva rady po štyroch) v paneli Aplikácie a šírka jej bunky (pre popis). Rozostup
+/// radov 100 bodov (pôvodne 88): pod menom sa zmestí podnázov „IPTV“ Živej TV aj na TV 43″ pri bežnom písme
+/// (vlastník 9. 12., H161) bez dotyku rámika zameranej dlaždice pod ňou.
 pub fn bunka_aplikacie(i: usize) -> (Obdlznik, f32) {
     let ap = panely()[0];
     let bunka = (ap.w - 64.0) / 4.0;
     let (r, c) = (i / 4, i % 4);
     let x = ap.x + 32.0 + c as f32 * bunka + (bunka - IKONA_APLIKACIE) / 2.0;
-    let y = ap.y + 92.0 + r as f32 * (IKONA_APLIKACIE + 88.0);
+    let y = ap.y + 92.0 + r as f32 * (IKONA_APLIKACIE + 100.0);
     (Obdlznik::novy(x, y, IKONA_APLIKACIE, IKONA_APLIKACIE), bunka)
 }
 

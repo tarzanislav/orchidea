@@ -45,6 +45,9 @@ fn popis_aplikacie(k: &Kreslic, d: &Domov, j: Jazyk, a: Aplikacia, bunka: f32, r
     }
 }
 
+/// Voľné miesto medzi podnázvom dlaždice a susedným prvkom (aj jeho zväčšením a rámikom pri zameraní), body.
+const VOLNO_PODNAZVU: f32 = 4.0;
+
 /// H161 (vlastník 9. 12. 14:42): **podnázov dlaždice** aplikácie č. `i` z `Domov::prvky` – druhý riadok pod menom
 /// najmenším povoleným rezom Domova (popis stupnice) v tlmenej farbe textu; zatiaľ len Živá TV („IPTV“). Vráti text
 /// a ľavý okraj riadku, keď sa zmestí **v oboch stavoch dlaždice** (zameraná aj nie – pri pohybe nebliká):
@@ -108,6 +111,8 @@ pub fn podnazov_dlazdice(k: &Kreslic, d: &Domov, j: Jazyk, i: usize) -> Option<(
                     q.h * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + ram,
                 )
             };
+            // a voľné miesto VOLNO_PODNAZVU okolo – podnázov tesne pri rámiku pôsobí stiesnene (skúška chce aspoň 2 body)
+            let (ox, oy) = (ox + VOLNO_PODNAZVU, oy + VOLNO_PODNAZVU);
             let dotyk = x < q.x + q.w + ox && x + w > q.x - ox && y0 < q.y + q.h + oy && y1 > q.y - oy;
             if dotyk {
                 return None;
