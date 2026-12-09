@@ -819,7 +819,7 @@ fn prehraj_vnutro(
         otvor_kontajner(&|| {
             if let Ok(mut o) = o.try_borrow_mut()
                 && let Some(kms) = o.as_mut()
-                && let Some(r) = kms.lehota_drzania(Instant::now())
+                && let Some(r) = kms.lehota_drzania(Instant::now(), false)
             {
                 hlas(&r);
             }
@@ -1314,7 +1314,8 @@ fn slucka(
             println!("{r}");
         }
         // H131 (nález H129 D3): cudzia snímka (predošlá stanica, predošlý prehrávač) bez vlastnej do lehoty → čierna
-        if let Some(r) = obrazovka.lehota_drzania(kolo_od) {
+        // H135 (nález H134 d5): počas pauzy lehota cudzej snímky stojí
+        if let Some(r) = obrazovka.lehota_drzania(kolo_od, p.stav(sys::monotonny_ns()).pauza) {
             println!("{r}");
         }
         if najviac.is_some_and(|m| start.elapsed() >= m) {

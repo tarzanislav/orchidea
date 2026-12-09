@@ -942,7 +942,9 @@ fn slucka<O: ObrazovkaSw>(
             hlas(&r);
         }
         // H131 (nález H129 D3): cudzia snímka (predošlá stanica, predošlý prehrávač) bez vlastnej do lehoty → čierna
-        if let Some(r) = obrazovka.kms().and_then(|k| k.lehota_drzania(kolo_od)) {
+        // H135 (nález H134 d5): počas pauzy lehota cudzej snímky stojí
+        let pauza = p.stav(sys::monotonny_ns()).pauza;
+        if let Some(r) = obrazovka.kms().and_then(|k| k.lehota_drzania(kolo_od, pauza)) {
             hlas(&r);
         }
         if najviac.is_some_and(|m| start.elapsed() >= m) {

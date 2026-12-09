@@ -313,6 +313,27 @@ fn vyprsane_drzanie(
     (t >= LEHOTA_DRZANIA).then_some((druh, t))
 }
 
+/// **H135 (nález H134 d5):** lehota cudzej snímky predošlého prehrávača počas pauzy stojí – pauza pred prvou vlastnou
+/// snímkou (v pauze sa nedekóduje, ponechaná snímka zodpovedá polohe pauzy) nesmie po 3 s dať čiernu. `pauza_od` =
+/// od kedy pauza trvá; po pokračovaní sa `cudzia_od` posunie o čas pauzy. Vráti (`cudzia_od`, `pauza_od`) na
+/// uloženie a `cudzia_od` na porovnanie s lehotou (počas pauzy `None`).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+fn lehota_s_pauzou(
+    cudzia_od: Option<Instant>,
+    pauza_od: Option<Instant>,
+    pauza: bool,
+    teraz: Instant,
+) -> (Option<Instant>, Option<Instant>, Option<Instant>) {
+    match (cudzia_od, pauza) {
+        (None, _) => (None, None, None),
+        (Some(od), true) => (Some(od), Some(pauza_od.unwrap_or(teraz)), None),
+        (Some(od), false) => {
+            let od = pauza_od.map_or(od, |p| od + teraz.saturating_duration_since(p));
+            (Some(od), None, Some(od))
+        }
+    }
+}
+
 const CAP_DUMB_BUFFER: u64 = 1;
 const CLIENT_CAP_UNIVERSAL_PLANES: u64 = 2;
 const CLIENT_CAP_ATOMIC: u64 = 3;
@@ -746,6 +767,9 @@ pub struct Kms {
     /// `nastav_pre_video` ju nechal), kým tento proces neukáže vlastnú ([`LEHOTA_DRZANIA`])
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     cudzia_od: Option<Instant>,
+    /// **H135:** od kedy trvá pauza, kým je na obrazovke cudzia snímka – lehota držania počas pauzy stojí
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    cudzia_pauza_od: Option<Instant>,
     /// **H127:** čo sa stalo s hlavnou rovinou, keď sa rovina videa naposledy zapla celá (`zobraz_snimku`):
     /// `vypnuta`, `priehladna`, `pod_videom` (ostala, video je nad ňou), `ostava` (H74/H122 – bez zmeny), `-` = ešte nie
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
@@ -923,6 +947,7 @@ impl Kms {
                 drzana: None,
                 drzana_hotovo: None,
                 cudzia_od: None,
+                cudzia_pauza_od: None,
                 hlavna_pri_videu: "-",
             };
             kms.najdi_roviny(1 << ci)?;
@@ -2029,16 +2054,22 @@ impl Kms {
     /// (IPTV v tom istom procese, aj počas otvárania ďalšej) alebo predošlého prehrávača (`PONECHAJ_OBRAZ`), kým
     /// tento prehrávač neukáže vlastnú. Po lehote rovina videa preč (čierna) a riadok denníka `FILM_DRZANIE`;
     /// inak `None`. Volá sa v existujúcich kolách čakania (slučka prehrávača, čakanie na otvorenie stanice) – len
-    /// porovnanie času, žiadne volanie jadra, kým lehota neuplynie.
-    pub fn lehota_drzania(&mut self, teraz: Instant) -> Option<String> {
+    /// porovnanie času, žiadne volanie jadra, kým lehota neuplynie. H135 (nález H134 d5): `pauza` = prehrávač je
+    /// v pauze – lehota cudzej snímky predošlého prehrávača vtedy stojí ([`lehota_s_pauzou`]).
+    pub fn lehota_drzania(&mut self, teraz: Instant, pauza: bool) -> Option<String> {
         if self.video_zapnute && self.drzana.is_none() {
             // vlastná snímka je na obrazovke – cudzia už nie
             self.cudzia_od = None;
         }
+        let (cudzia_od, pauza_od, porovnat) =
+            lehota_s_pauzou(self.cudzia_od, self.cudzia_pauza_od, pauza, teraz);
+        self.cudzia_od = cudzia_od;
+        self.cudzia_pauza_od = pauza_od;
         let drzana = self.drzana.as_ref().map(|d| (d.1, d.2));
-        let (druh, t) = vyprsane_drzanie(drzana, self.cudzia_od, self.video_zapnute, teraz)?;
+        let (druh, t) = vyprsane_drzanie(drzana, porovnat, self.video_zapnute, teraz)?;
         let vypnute = self.vypni_video().is_ok();
         self.cudzia_od = None;
+        self.cudzia_pauza_od = None;
         Some(format!(
             "FILM_DRZANIE vyprsalo druh={druh} ms={} vypnute={}",
             t.as_millis(),
@@ -2717,6 +2748,40 @@ mod skusky {
         assert_eq!(vyprsane_drzanie(None, None, false, po(60_000)), None);
         // čas pred začiatkom (iné hodiny) – bez pretečenia
         assert_eq!(vyprsane_drzanie(Some((po(10), false)), None, true, od), None);
+    }
+
+    /// H135 (nález H134 d5): nový prehrávač S3 s ponechanou snímkou predošlého (zmena stopy) a pauza pred prvou
+    /// vlastnou snímkou – lehota počas pauzy stojí (predtým po 3 s čierna), po pokračovaní beží ďalej od miesta
+    /// pred pauzou; bez pauzy ako H131.
+    #[test]
+    fn h135_lehota_drzania_stoji_pocas_pauzy() {
+        let od = Instant::now();
+        let po = |ms: u64| od + Duration::from_millis(ms);
+        let lehota = LEHOTA_DRZANIA.as_millis() as u64;
+        // kolá slučky prehrávača po 20 ms: 500 ms prehrávania, potom 60 s pauza, potom prehrávanie
+        let (mut cudzia, mut pauza_od) = (Some(od), None);
+        let mut vyprsalo = None;
+        let mut t = 0u64;
+        while t <= 500 + 60_000 + lehota {
+            let pauza = (500..500 + 60_000).contains(&t);
+            let (c, p, porovnat) = lehota_s_pauzou(cudzia, pauza_od, pauza, po(t));
+            (cudzia, pauza_od) = (c, p);
+            if vyprsalo.is_none() && vyprsane_drzanie(None, porovnat, false, po(t)).is_some() {
+                vyprsalo = Some(t);
+            }
+            t += 20;
+        }
+        // 500 ms pred pauzou + zvyšok lehoty po pauze (kolo 20 ms)
+        let ocakavane = 500 + 60_000 + (lehota - 500);
+        assert_eq!(vyprsalo, Some(ocakavane), "lehota len počas prehrávania");
+        // bez pauzy: po lehote
+        let (_, _, porovnat) = lehota_s_pauzou(Some(od), None, false, po(lehota));
+        assert!(vyprsane_drzanie(None, porovnat, false, po(lehota)).is_some());
+        // počas pauzy nikdy
+        let (c, p, porovnat) = lehota_s_pauzou(Some(od), None, true, po(600_000));
+        assert_eq!((c, p, porovnat), (Some(od), Some(po(600_000)), None));
+        // nič cudzie – nič
+        assert_eq!(lehota_s_pauzou(None, Some(od), false, po(10)), (None, None, None));
     }
 
     /// H122: stanica 25p po stanici 50p ostane na 50 Hz (bez modesetu); 50p na 25 Hz nie, iné rozmery nie,
