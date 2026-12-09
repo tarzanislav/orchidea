@@ -271,6 +271,7 @@ const NAJVIAC_KANALOV: usize = 64;
 /// predošlého rámca, `window_sequence`, `window_shape`). Kanály s rovnakou trojicou tvoria v rámci **skupinu**:
 /// spektrá skupiny (už po TNS a väzbách – tie sú po kanáloch) sa zmiešajú koeficientmi strany a urobí sa jedna
 /// IMDCT na stranu. Skupina s jedným kanálom do oboch strán (stred) – jedna IMDCT kanála a zmiešanie v čase.
+/// Kanál s nulovými koeficientmi (LFE) alebo s nulovým spektrom v bloku (ticho) sa nesyntetizuje.
 /// Prekrytie sa drží **zmiešané** (po stranách): prekrytie kanála je len pripočítané k výstupu ďalšieho rámca
 /// (nevažuje sa už oknom), takže súčet prekrytí s koeficientmi je presne prekrytie zmiešaného výstupu – pri zmene
 /// skupín (prepnutie okien uprostred toku) netreba prechodový rámec ani prekrytie po kanáloch. Tvar okna
@@ -341,20 +342,25 @@ impl PredBankou {
             )));
         }
         self.tvary.resize(kanalov, TvarOkna::Sinus);
+        // mimo zmiešania: kanál mimo bloku, s nulovými koeficientmi (LFE) a s nulovým spektrom (ticho – IMDCT nuly
+        // je nula, prekrytie predošlého rámca už je v zmiešanom)
         self.hotove.clear();
-        self.hotove.resize(kanalov, false);
+        for c in 0..kanalov {
+            let preskoc = !self.aktivny(kanaly, c) || kanaly[c].spektrum.iter().all(|&x| x == 0.0);
+            self.hotove.push(preskoc);
+        }
         for o in 0..2 {
             self.vystup[o].copy_from_slice(&self.prekrytie[o][..]);
             self.prekrytie[o].fill(0.0);
         }
         for c in 0..kanalov {
-            if self.hotove[c] || !self.aktivny(kanaly, c) {
+            if self.hotove[c] {
                 continue;
             }
             let kluc = self.kluc(kanaly, c);
             self.clenovia.clear();
             for d in c..kanalov {
-                if !self.hotove[d] && self.aktivny(kanaly, d) && self.kluc(kanaly, d) == kluc {
+                if !self.hotove[d] && self.kluc(kanaly, d) == kluc {
                     self.clenovia.push(d);
                     self.hotove[d] = true;
                 }
@@ -1552,7 +1558,7 @@ mod skusky {
         let mut kratkych = 0;
         for ramec in 0..600 {
             // 0–99 všetky kanály dlhé a sínus; 100–399 sekvencie a tvary náhodne po kanáloch; 400–599 tvary po
-            // pároch, raz kanál mimo bloku; 300 reset
+            // pároch, raz kanál mimo bloku, 500–519 ticho v zadných kanáloch; 300 reset
             let faza = ramec / 100;
             if ramec == 300 {
                 pb.vynuluj();
@@ -1577,6 +1583,10 @@ mod skusky {
                 for (i, x) in k.spektrum.iter_mut().enumerate() {
                     let f = if k.ics.sekvencia == SekvenciaOkien::OsemKratkych { i % 128 * 8 } else { i };
                     *x = hlas * n.znamienkove() / (1.0 + f as f32 / 64.0);
+                }
+                // ticho v zadných kanáloch (nulové spektrum sa nesyntetizuje)
+                if (500..520).contains(&ramec) && c >= 3 {
+                    k.spektrum.fill(0.0);
                 }
             }
             // referencia: banky po kanáloch (ako dekódovanie bez voľby), zmiešanie po banke v f64

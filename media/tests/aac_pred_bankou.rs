@@ -9,7 +9,7 @@
 //!   koeficientmi `hdmi::zmiesanie_stereo` (H118); s voľbou dekodér zmieša spektrá pred IMDCT. Najväčšia a RMS
 //!   odchýlka v LSB 16 bitov a SNR; potom celá cesta prehrávača [`vystup_zvuku`] (prevod HDMI S32 24 bitov ako
 //!   02 X96 a S16): rozdielne vzorky a najväčší rozdiel v LSB výstupu,
-//! - **rýchlosť** – čas procesora (µs na 1 s obsahu, najlepší zo 7 behov) bez voľby a s ňou: samotný dekodér a celá
+//! - **rýchlosť** – čas behu (µs na 1 s obsahu, najlepší zo 7 striedavých behov) bez voľby a s ňou: dekodér a celá
 //!   cesta prehrávača (dekodér + prevod HDMI S32: zmiešanie, obmedzovač, zaokrúhlenie); IMDCT na blok,
 //! - **okná** – sekvencie (dlhé, START, krátke, STOP) a KBD z dekodéra (prepínanie okien uprostred toku),
 //! - `ODTLACOK` výstupu HDMI bez voľby (BLAKE3) – musí byť ten istý ako pred zmenou (bitová zhoda; `cena_cpu`).
@@ -57,13 +57,11 @@ fn tv(formaty: Vec<FormatVzoriekHdmi>) -> SchopnostiHdmi {
     }
 }
 
-/// Čas procesora vlákna (s) zo `schedstat`, inak nástenné hodiny.
-fn cpu_vlakna() -> f64 {
+/// Čas behu (s) – nástenné hodiny s jemným krokom: `schedstat` má na niektorých strojoch krok plánovača (4 ms – pri
+/// behu 50 ms chyba 8 %); rušenie inými procesmi odfiltruje najlepší z [`OPAKOVANI`] striedavých behov.
+fn cas() -> f64 {
     static ZACIATOK: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    std::fs::read_to_string("/proc/thread-self/schedstat")
-        .ok()
-        .and_then(|s| s.split_whitespace().next()?.parse::<u64>().ok())
-        .map_or_else(|| ZACIATOK.get_or_init(Instant::now).elapsed().as_secs_f64(), |ns| ns as f64 * 1e-9)
+    ZACIATOK.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
 /// Dekodér AAC stopy priamo (ako `media::aac`, bez implicitného SBR – len AAC-LC nad 24 kHz) a či sú pakety ADTS.
@@ -236,14 +234,12 @@ fn aac_pred_bankou_odchylka_a_rychlost() {
                 assert!(d.zmiesavaj_na_stereo_pred_bankou(&koef32));
             }
             let mut v = Vec::new();
-            let t = cpu_vlakna();
+            let t = cas();
             for paket in &pakety {
                 let _ = d.dekoduj(jednotka(paket, adts), &mut v);
             }
-            cpu_vlakna() - t
+            cas() - t
         };
-        let najlepsi = |pred: bool| (0..OPAKOVANI).map(|_| beh(pred)).fold(f64::MAX, f64::min) * 1e6 / sekund;
-        let (po, pred) = (najlepsi(false), najlepsi(true));
         // celá cesta prehrávača (dekodér + prevod HDMI S32: zmiešanie po banke, obmedzovač, zaokrúhlenie)
         let sch = tv(vec![FormatVzoriekHdmi::S32Le]);
         let cesta = |pred_bankou: bool| -> f64 {
@@ -253,17 +249,23 @@ fn aac_pred_bankou_odchylka_a_rychlost() {
             let par = *d.parametre();
             let mut blok = BlokZvuku::f32(par.frekvencia, par.rozlozenie);
             let mut data = Vec::new();
-            let t = cpu_vlakna();
+            let t = cas();
             for paket in &pakety {
                 if d.dekoduj(paket, &mut blok).is_ok() && blok.ramcov > 0 {
                     p.pcm_do(&blok, &mut data).expect("prevod HDMI");
                 }
             }
-            cpu_vlakna() - t
+            cas() - t
         };
-        let najlepsia =
-            |pred: bool| (0..OPAKOVANI).map(|_| cesta(pred)).fold(f64::MAX, f64::min) * 1e6 / sekund;
-        let (cesta_po, cesta_pred) = (najlepsia(false), najlepsia(true));
+        // behy striedavo (bez voľby, s voľbou) – obe cesty v rovnakých podmienkach stroja, najlepší z každej
+        let mut t = [f64::MAX; 4];
+        for _ in 0..OPAKOVANI {
+            t[0] = t[0].min(beh(false));
+            t[1] = t[1].min(beh(true));
+            t[2] = t[2].min(cesta(false));
+            t[3] = t[3].min(cesta(true));
+        }
+        let [po, pred, cesta_po, cesta_pred] = t.map(|x| x * 1e6 / sekund);
         println!(
             "H146_RYCHLOST {meno} dekoder_po_banke_us_s={po:.0} dekoder_pred_bankou_us_s={pred:.0} uspora_pct={:.1} \
              cesta_po_banke_us_s={cesta_po:.0} cesta_pred_bankou_us_s={cesta_pred:.0} uspora_cesty_pct={:.1} \
