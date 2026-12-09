@@ -5990,14 +5990,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             Err(_) => return posli(self, U::Chyba),
         };
         (self.posli)(SpravaS3::Parovanie(U::Kod(p.clone(), teraz_ms())));
-        let mut spi = |d: Duration| match rx.recv_timeout(d) {
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => true,
-            Ok(iny) => {
-                *odlozeny = Some(iny);
-                false
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
-        };
+        let mut spi = |d: Duration| cakaj_medzi_otazkami(rx, d, odlozeny);
         let Some(k) = self.klient.as_mut() else { return };
         match k.parovanie_cakaj(&p, &mut spi) {
             // prerušené iným príkazom
@@ -6010,6 +6003,29 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
             }
             Err(_) => posli(self, U::Chyba),
+        }
+    }
+}
+
+/// Párovanie a prepojenie služby (R444): čakanie `d` medzi otázkami na server – `true` = čas uplynul (pýtať sa
+/// ďalej); iný príkaz čakanie ukončí (`false`, príkaz sa odloží a spracuje potom), koniec kanála tiež. **H156 (nález
+/// H155 d2):** predohrev (vlákno skúšky spojenia ho pošle po 5 s bez klávesu – práve keď vlastník schvaľuje kód na
+/// telefóne) čakanie **neukončí**: zahodí sa (domov sa po schválení aj tak načíta) a čaká sa zvyšok `d`.
+fn cakaj_medzi_otazkami(
+    rx: &std::sync::mpsc::Receiver<PrikazS3>,
+    d: Duration,
+    odlozeny: &mut Option<PrikazS3>,
+) -> bool {
+    let koniec = Instant::now() + d;
+    loop {
+        match rx.recv_timeout(koniec.saturating_duration_since(Instant::now())) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return true,
+            Ok(PrikazS3::Predohrev) => {}
+            Ok(iny) => {
+                *odlozeny = Some(iny);
+                return false;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return false,
         }
     }
 }
@@ -6038,14 +6054,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
         };
         posli(self, U::Kod(kod.clone(), teraz_ms()));
-        let mut spi = |d: Duration| match rx.recv_timeout(d) {
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => true,
-            Ok(iny) => {
-                *odlozeny = Some(iny);
-                false
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
-        };
+        let mut spi = |d: Duration| cakaj_medzi_otazkami(rx, d, odlozeny);
         let Some(k) = self.klient.as_mut() else { return };
         match k.sluzba_prepoj_cakaj(skupina, &kod, &mut spi) {
             // prerušené iným príkazom (zavretá obrazovka)
@@ -10200,8 +10209,11 @@ mod skusky {
         assert_eq!(dalsia(), SpravaS3::AdresaNeplatna);
         tx.send(PrikazS3::Adresa(adresa("10.0.0.5:8096"))).unwrap();
         assert_eq!(dalsia(), SpravaS3::Stav { server: true, sparovane: false });
-        // párovanie: kód hneď, po druhej otázke (interval 1 s) schválené a tokeny na karte
+        // párovanie: kód hneď, po druhej otázke (interval 1 s) schválené a tokeny na karte. H156 (nález H155 d2):
+        // predohrev zo skúšky spojenia počas čakania na schválenie párovanie nepreruší (pred H156 áno – kód ostal na
+        // obrazovke a schválenie sa na krabičke neprejavilo) a interval otázok ostane celý
         tx.send(PrikazS3::Parovanie { meno: "TV".into() }).unwrap();
+        tx.send(PrikazS3::Predohrev).unwrap();
         match dalsia() {
             SpravaS3::Parovanie(U::Kod(p, _)) => assert_eq!((p.kod.as_str(), p.interval_s), ("KOD-1", 1)),
             x => panic!("{x:?}"),
