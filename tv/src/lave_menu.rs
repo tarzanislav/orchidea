@@ -16,8 +16,10 @@
 //! ([`TV_AKCIA_X`], 3,5 %) – sklenená podložka leží na jej hranici, ikony a texty majú vnútorný okraj.
 //!
 //! H121 (vlastník 8. 12. 21:01 – Náhodný výber v S3): **podpoložka** ([`LaveMenu::s_podpolozkami`]) – nižší riadok
-//! omnoho menším tučným písmom ([`rez_podpolozky`]) pod položkou, text zarovnaný s jej textom; **akcia** – položka,
-//! ktorá nie je časť obrazovky (OK ju vykoná, aktívna časť ostáva, náhľad po pokoji nie je).
+//! omnoho menším tučným písmom ([`LaveMenu::rez_podpolozky`]) pod položkou, text zarovnaný s jej textom; **akcia** –
+//! položka, ktorá nie je časť obrazovky (OK ju vykoná, aktívna časť ostáva, náhľad po pokoji nie je). Keď sa
+//! všetky položky so skupinami nezmestia do bezpečnej plochy ani pri najnižšom riadku (najväčšie písmo na malom TV),
+//! texty menu sú menšie ([`LaveMenu::rez`]) – inak by sa skupiny prekrývali.
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -115,12 +117,6 @@ pub struct LaveMenu<T> {
     akcie: Vec<T>,
 }
 
-/// **H121:** rez podpoložky – kategória stupnice tučne (pri referencii 18 bodov oproti 28 položiek, „omnoho menším
-/// písmom“ – vlastník 8. 12.).
-pub fn rez_podpolozky(st: &StupnicaTv) -> Rez {
-    tucny(st.kategoria())
-}
-
 impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     /// Menu s položkami `polozky` (dolné na konci), aktívnou časťou `aktivna`; `rozbalene` = uložená voľba.
     pub fn nove(st: StupnicaTv, polozky: Vec<PolozkaMenu<T>>, aktivna: T, rozbalene: bool) -> LaveMenu<T> {
@@ -140,10 +136,48 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             podpolozky: Vec::new(),
             akcie: Vec::new(),
         };
-        m.najdlhsi_nazov = m.zmeraj_najdlhsi_nazov(&Self::texty_prepinaca());
-        m.najdlhsi_s_nazvami = m.zmeraj_najdlhsi_nazov(&["menu.zbalit"]);
-        m.sirka_mien = m.zmeraj_sirku_mien();
+        m.prepocitaj();
         m
+    }
+
+    /// Šírky z textov (všetky jazyky) – po zmene položiek či rezu.
+    fn prepocitaj(&mut self) {
+        self.najdlhsi_nazov = self.zmeraj_najdlhsi_nazov(&Self::texty_prepinaca());
+        self.najdlhsi_s_nazvami = self.zmeraj_najdlhsi_nazov(&["menu.zbalit"]);
+        self.sirka_mien = self.zmeraj_sirku_mien();
+    }
+
+    /// **H121:** miesto na jeden riadok pri rozložení [`Self::polozka`] – bezpečná plocha bez okrajov podložiek,
+    /// medzier medzi skupinami a medzier medzi riadkami hornej a dolnej časti (podpoložka sa ráta ako celý riadok).
+    fn miesto_na_riadok(&self) -> f32 {
+        let r = |b: f32| self.stupnica.rozmer(b);
+        let skupin = self.pocet_skupin() as f32;
+        let n = self.polozky.len() as f32 + 1.0;
+        let pevne = 2.0 * r(10.0) + (skupin - 1.0) * (r(28.0) + 2.0 * r(10.0)) + (n - 2.0).max(0.0) * r(4.0);
+        (H - 2.0 * TV_OKRAJ_Y - pevne) / n
+    }
+
+    /// **H121:** rez textov menu – tučný text stupnice ([`StupnicaTv::menu`]); keď by sa riadky ani najnižšie
+    /// (text a malý okraj) nezmestili do bezpečnej plochy, menší (na celé 2 body, nie pod rok pod plagátom).
+    pub fn rez(&self) -> Rez {
+        let st = &self.stupnica;
+        let z = st.menu();
+        let najviac = (self.miesto_na_riadok() - st.rozmer(6.0)) / (1.0 - 2.0 * DOLE);
+        if z.velkost <= najviac {
+            return z;
+        }
+        let v = ((najviac / 2.0).floor() * 2.0).max(st.rok_karty().velkost);
+        Rez { velkost: v, hrubka: z.hrubka * v / z.velkost, ..z }
+    }
+
+    /// **H121:** rez podpoložky – kategória stupnice tučne (pri referencii 18 bodov oproti 28 položiek, „omnoho
+    /// menším písmom“ – vlastník 8. 12.), najviac 3/4 textu položiek, nie menej ako rok pod plagátom.
+    pub fn rez_podpolozky(&self) -> Rez {
+        let st = &self.stupnica;
+        let k = tucny(st.kategoria());
+        let strop = (self.rez().velkost * 0.75 / 2.0).floor() * 2.0;
+        let v = k.velkost.min(strop).max(st.rok_karty().velkost);
+        Rez { velkost: v, hrubka: k.hrubka * v / k.velkost, ..k }
     }
 
     /// **H121:** položky `podpolozky` sú podpoložky (nižší riadok, menšie písmo – pod predošlou položkou), položky
@@ -152,7 +186,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     pub fn s_podpolozkami(mut self, podpolozky: &[T], akcie: &[T]) -> LaveMenu<T> {
         self.podpolozky = podpolozky.to_vec();
         self.akcie = akcie.to_vec();
-        self.sirka_mien = self.zmeraj_sirku_mien();
+        self.prepocitaj();
         self
     }
 
@@ -171,7 +205,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             return h;
         }
         let st = &self.stupnica;
-        let p = rez_podpolozky(st).velkost * (1.0 - 2.0 * DOLE);
+        let p = self.rez_podpolozky().velkost * (1.0 - 2.0 * DOLE);
         (p + st.rozmer(14.0)).min(h)
     }
 
@@ -192,7 +226,6 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
 
     /// Najdlhší text položiek a textov prepínača `prepinac` (kľúče) zo všetkých jazykov v reze menu.
     fn zmeraj_najdlhsi_nazov(&self, prepinac: &[&'static str]) -> f32 {
-        let st = &self.stupnica;
         let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
         Jazyk::VSETKY
             .iter()
@@ -202,7 +235,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
                     .map(move |p| texty::text(j, p.kluc))
                     .chain(prepinac.iter().map(move |kl| texty::text(j, kl)))
             })
-            .map(|t| k.sirka(t, st.menu()))
+            .map(|t| k.sirka(t, self.rez()))
             .fold(0.0, f32::max)
     }
 
@@ -225,9 +258,8 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     /// Výška (a pri ikonách aj šírka) položky: text s okrajmi; pri malom TV a veľkom písme menšia, aby sa všetky
     /// položky so skupinami zmestili do bezpečnej plochy.
     fn vyska_polozky(&self) -> f32 {
-        let st = &self.stupnica;
-        let r = |b: f32| st.rozmer(b);
-        let text = st.text.velkost * (1.0 - 2.0 * DOLE);
+        let r = |b: f32| self.stupnica.rozmer(b);
+        let text = self.rez().velkost * (1.0 - 2.0 * DOLE);
         let n = self.polozky.len() as f32 + 1.0;
         let medzier =
             self.pocet_skupin() as f32 * r(28.0) + n * r(4.0) + 2.0 * r(10.0) * self.pocet_skupin() as f32;
@@ -613,7 +645,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             if self.je_podpolozka(i) {
                 // H121: podpoložka – menším písmom, text zarovnaný s textom položky (bez ikony); len ikony: malá
                 // ikona v strede
-                let rez = rez_podpolozky(st);
+                let rez = self.rez_podpolozky();
                 if self.s_nazvami() {
                     let hp = self.vyska_polozky();
                     let (l, m, p, is) = self.okraje_s_nazvom(hp);
@@ -630,8 +662,9 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
                 let ix = o.x + l;
                 k.ikona(self.ikona(i), ix, o.y + (o.h - is) / 2.0, is, farba);
                 let tx = ix + is + m;
-                let text = skrat(k, self.text(j, i), o.x + o.w - p - tx + 0.5, st.menu());
-                k.text(&text, tx, zakladna_v_strede(o.y, o.h, st.menu()), st.menu(), farba);
+                let rez = self.rez();
+                let text = skrat(k, self.text(j, i), o.x + o.w - p - tx + 0.5, rez);
+                k.text(&text, tx, zakladna_v_strede(o.y, o.h, rez), rez, farba);
             } else {
                 let is = o.h * 0.5;
                 k.ikona(self.ikona(i), o.x + (o.w - is) / 2.0, o.y + (o.h - is) / 2.0, is, farba);
@@ -646,14 +679,15 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         {
             let o = self.polozka(i);
             let txt = self.text(j, i);
-            let bh = st.text.velkost * (1.0 - 2.0 * DOLE) + r(20.0);
-            let bw = k.sirka(txt, st.menu()) + 2.0 * r(18.0);
+            let rez = self.rez();
+            let bh = rez.velkost * (1.0 - 2.0 * DOLE) + r(20.0);
+            let bw = k.sirka(txt, rez) + 2.0 * r(18.0);
             let bx = o.x + o.w + r(10.0) + r(18.0);
             let by = (o.y + (o.h - bh) / 2.0).clamp(TV_OKRAJ_Y, H - TV_OKRAJ_Y - bh);
             k.tien(bx, by, bw, bh, bh / 2.0, 16.0, t.tien.max(4));
             k.obdlznik(bx, by, bw, bh, bh / 2.0, t.plocha_vyssia);
             k.lem_svetla(bx, by, bw, bh, bh / 2.0, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });
-            k.text(txt, bx + r(18.0), zakladna_v_strede(by, bh, st.menu()), st.menu(), t.text);
+            k.text(txt, bx + r(18.0), zakladna_v_strede(by, bh, rez), rez, t.text);
         }
     }
 }

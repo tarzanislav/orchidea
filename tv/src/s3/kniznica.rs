@@ -770,7 +770,8 @@ impl KniznicaS3 {
         f.krajina.is_some() || !self.krajiny_pozname().is_empty()
     }
 
-    /// **H121:** krajiny pôvodu – od hostiteľa a z načítaných titulov, zoradené podľa abecedy (bez veľkosti písmen).
+    /// **H121:** krajiny pôvodu – od hostiteľa a z načítaných titulov, zoradené podľa abecedy (bez veľkosti písmen
+    /// a diakritiky).
     fn krajiny_pozname(&self) -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
         for k in self.krajiny.iter().chain(self.polozky.iter().flat_map(|p| p.krajiny.iter())) {
@@ -779,7 +780,8 @@ impl KniznicaS3 {
                 v.push(k.to_string());
             }
         }
-        v.sort_by_key(|a| a.to_lowercase());
+        // podľa abecedy bez diakritiky (Česko pred Slovenskom), potom presne
+        v.sort_by_key(|a| (a.chars().map(crate::zoznam::zaklad).collect::<String>(), a.clone()));
         v
     }
 

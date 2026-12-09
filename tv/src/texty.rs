@@ -893,8 +893,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Sign this TV out of the media server? You will need to pair it again with a code to play.",
     ),
     // server médií S3 – knižnica a hľadanie
-    // knižnica – zoradenie, filtre, náhodný výber (postreh vlastníka 7. 12.)
-    ("s3.kniznica.zoradit", "Řadit", "Zoradiť", "Sort"),
+    // knižnica – zoradenie, filtre, náhodný výber (postreh vlastníka 7. 12.; H121 – „Filtre:“, pomlčka)
     ("s3.kniznica.t.pridane_nove", "Přidané – nejnovější", "Pridané – najnovšie", "Added – newest"),
     ("s3.kniznica.t.pridane_stare", "Přidané – nejstarší", "Pridané – najstaršie", "Added – oldest"),
     ("s3.kniznica.t.rok_nove", "Rok – nejnovější", "Rok – najnovšie", "Year – newest"),

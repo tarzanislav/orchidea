@@ -166,6 +166,7 @@ use orchidea_tv::iptv::{
     UdalostVod, ZivaTv,
 };
 use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::lave_menu::UdalostMenu;
 use orchidea_tv::stlpec_kategorii::StlpecKategorii;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
@@ -344,6 +345,33 @@ fn obrazovky(st: StupnicaTv) -> Vec<(&'static str, Kreslenie)> {
         Box::new(move |m, j| {
             let mut k = kn.kresli(&vz(j), m);
             m1.kresli_na(&mut k, &vz(j));
+            k
+        }),
+    ));
+    // H121: knižnica S3 – panel filtrov náhodného výberu (krajiny známe), ľavé menu zamerané na podpoložku Filtre
+    // pod Náhodným výberom; pri málo miesta je menu s názvami nad obsahom – kreslí sa samo (obsah pod ním je
+    // stlmený a jeho texty by sa „prekrývali“ len zdanlivo)
+    let mut menu = menu_s3(st, PolozkaNavigacie::Filmy, true);
+    let mut kn = kniznica(st, menu.sirka());
+    for (i, z) in kn.potrebne_obrazky().into_iter().enumerate() {
+        kn.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
+    }
+    kn.udalost(UdalostKniznice::Krajiny(vec!["Spojené kráľovstvo".into(), "Česko".into()]));
+    kn.otvor_filtre_nahodneho("v1;g=Dobrodružný a rodinný animovaný film;zv=cs");
+    kn.nastav_aktivny(false);
+    menu.zameraj(true);
+    while menu.zamerana() != Some(PolozkaNavigacie::FiltreNahodneho) {
+        menu.udalost(UdalostMenu::Kluc(orchidea_tv::Kluc::Dole));
+    }
+    v.push((
+        "knižnica S3 – filtre náhodného výberu, menu",
+        Box::new(move |m, j| {
+            let mut k = if menu.nad_obsahom() {
+                Kreslic::novy(1920.0, 1080.0, m, NOC.okolie)
+            } else {
+                kn.kresli(&vz(j), m)
+            };
+            menu.kresli_na(&mut k, &vz(j));
             k
         }),
     ));

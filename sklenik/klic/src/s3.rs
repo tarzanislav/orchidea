@@ -4909,7 +4909,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     Ok((d, tvar)) => {
                         if let Some(t) = tvar {
                             self.detail_opisany = true;
-                            let t: String = t.chars().take(600).collect();
+                            // H121: mená všetkých polí (32 polí detailu ≈ 600 znakov) – či server posiela krajinu
+                            let t: String = t.chars().take(1200).collect();
                             (self.posli)(SpravaS3::Zaznam(format!("S3: detail – polia {t}")));
                         }
                         (self.posli)(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Udaje(Box::new(d))))
