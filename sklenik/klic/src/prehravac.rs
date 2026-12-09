@@ -33,7 +33,7 @@
 //! FILM_TEPLO cast=usek|celok cas_s=<s> teplota=… takt_mhz=<min>/<priemer>/<max> strop_mhz=… strazca=ano|nie cpu_pct=… …   (H81: `meranie_filmu`)
 //! FILM_ZVUK_HLADUJE ms=<fronta zvuku prázdna> cas_ms=<poloha> diera=ano|nie   (H111: zariadenie dohralo, zvuk nejde – obraz ide ďalej)
 //! FILM_ZVUK_OBNOVENY po_ms=<hladovanie> zahodene_ms=<zvuk pred hodinami> stalo_ms=<hodiny stáli – nebol ani obraz> odchylka_ms=<zvuk − hodiny pri prevzatí>   (H111)
-//! FILM_SPANOK uspany=ano po_ms=<n> kopia_ms=<n|-> osd=ano|nie hlavna=<…> | uspany=nie dovod=<…> | prebudenie=pokracuj|posun spal_ms=<n> | obnova_ms=<n>   (H136: pauza – dekodér meson-vdec zastavený, `spanok_dekodera`)
+//! FILM_SPANOK uspany=ano po_ms=<n> kopia_ms=<n|-> osd=ano|nie hlavna=<…> zdroj=siet|subor | uspany=nie dovod=<…> | prebudenie=pokracuj|posun spal_ms=<n> zdroj=siet|subor | obnova_ms=<n>   (H136: pauza – dekodér meson-vdec zastavený, `spanok_dekodera`; H141: zo siete po 60 s)
 //! FILM_DRZANIE upratanie snimka=dekoder|kopia|ziadna   (H141: koniec stanice alebo `PONECHAJ_OBRAZ` – čo ostane na rovine videa)
 //! ```
 //!
@@ -1053,6 +1053,8 @@ fn prehraj_vnutro(
         v,
         (&mut brana, &mut straz, v4l2::snimky_v_poradi_indexov(&dekoder.ovladac), &mut zaciatok),
         &mut meranie,
+        // H141 (nález H140 D3): film zo siete (S3, stanica) – dekodér spí až po dlhšej pauze
+        nazov == "s3" || nazov == "prud",
     );
     // H127: film (stanica) skončil skôr ako posledná vzorka – riadok s tým, čo je
     if let Some(r) = zaciatok.riadok() {
@@ -1349,6 +1351,7 @@ fn slucka(
     v: &mut Vysledok,
     (brana, straz, poradie, zaciatok): (&mut Brana, &mut StrazObrazu, bool, &mut ZaciatokObrazu),
     meranie: &mut crate::meranie_filmu::MeranieFilmu,
+    siet: bool,
 ) -> Result<(), String> {
     // H74: stlačenia pretáčania sa zbierajú, posun ide raz po krátkom pokoji
     let mut pret = Pretacanie::default();
@@ -1465,7 +1468,7 @@ fn slucka(
                 spanok = None;
                 prebudenie = Some(ako);
                 prebudenie_od = (!pauza).then(Instant::now);
-                println!("{}", spanok_dekodera::riadok_prebudenia(ako, od.elapsed()));
+                println!("{}", spanok_dekodera::riadok_prebudenia(ako, od.elapsed(), siet));
             }
         } else if prebudenie_od.is_none() && snimky.kopia.is_some() && !p.stav(sys::monotonny_ns()).pauza {
             // posun počas spánku a Pokračovať neskôr – čas obnovy od Pokračovať
@@ -1832,8 +1835,9 @@ fn slucka(
             }
             return Ok(());
         }
-        // H136: spánok dekodéra – v tichu pauzy po 2 s (meson-vdec, súbor s trvaním): kópia snímky na rovinu videa,
-        // potom STREAMOFF toku (ovládač vypne napájanie a takt obvodu); pri chybe dekodér beží ako doteraz
+        // H136: spánok dekodéra – v tichu pauzy po 10 s (H141: film zo siete po 60 s; meson-vdec, film s trvaním):
+        // kópia snímky na rovinu videa, potom STREAMOFF toku (ovládač vypne napájanie a takt obvodu); pri chybe
+        // dekodér beží ako doteraz
         if spanok.is_none() && ticho {
             let miesto = p.stav(sys::monotonny_ns()).cas_ns.or(miesto_pauzy);
             let podmienky = spanok_dekodera::Podmienky {
@@ -1842,6 +1846,7 @@ fn slucka(
                 od_snimky: snimka_od.elapsed(),
                 meson: poradie,
                 posunutelny: p.info().trvanie_ns.is_some(),
+                siet,
                 obraz_a_cas: v.prvy_obraz_ms.is_some() && miesto.is_some(),
                 zlyhalo: spanok_zlyhal,
             };
@@ -1855,7 +1860,8 @@ fn slucka(
                                 cinnost.elapsed(),
                                 kopia_trvala,
                                 obrazovka.osd_zapnute(),
-                                obrazovka.hlavna_pri_videu()
+                                obrazovka.hlavna_pri_videu(),
+                                siet
                             )
                         );
                     }
@@ -1867,7 +1873,7 @@ fn slucka(
                 (Err(dovod), _) if dovod != "caka" => {
                     // raz za pauzu: prečo dekodér nespí (iný dekodér, živý prúd)
                     spanok_zlyhal = true;
-                    if cinnost.elapsed() < spanok_dekodera::SPANOK_PO + Duration::from_secs(1) {
+                    if cinnost.elapsed() < spanok_dekodera::spanok_po(siet) + Duration::from_secs(1) {
                         println!("{}", spanok_dekodera::riadok_bez_spanku(dovod));
                     }
                 }
