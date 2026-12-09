@@ -1030,7 +1030,12 @@ mod skusky {
         let (k, _) = skusobny(10, 10);
         let mut kv = spusti(k, volby.clone());
         let _ = vsetky(&mut kv).unwrap();
-        // otvorenie, prvý paket do prázdnej fronty, koniec
+        // otvorenie, prvý paket do prázdnej fronty, koniec – budenie konca príde po uvoľnení zámku, teda môže prísť
+        // tesne po tom, ako čitateľ uvidí koniec (CI Linux x86-64, 63cc907) → počkať najviac 2 s
+        let zaciatok = Instant::now();
+        while budenia.load(Ordering::Relaxed) < 3 && zaciatok.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert!(budenia.load(Ordering::Relaxed) >= 3);
         let mut o = Otvaranie::spusti(|| Err(Chyba::Chybajuce("nič".into())), volby).unwrap();
         let zaciatok = Instant::now();
