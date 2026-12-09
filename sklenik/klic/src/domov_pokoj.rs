@@ -509,6 +509,14 @@ connector[37]: HDMI-A-1
         let film = DRM.replace("plane[33]: plane-1\n\tcrtc=(null)\n\tfb=0", "plane[33]: plane-1\n\tcrtc=crtc-0\n\tfb=52\n\t\tformat=NV12 little-endian (0x3231564e)\n\t\tsize=1920x800");
         let (r, hz) = z_drm_stavu(&film);
         assert_eq!(popis_rovin(&r, hz), "1920x1080:XR24@50=415MBs+1920x800:NV12@50=115MBs");
+        // H145: šetrič na menšej rovine – buffer 960 × 540 RGB565 zväčšený na celý režim (rozmer a formát z buffra)
+        let setric = DRM
+            .replace("format=XR24 little-endian (0x34325258)", "format=RG16 little-endian (0x36314752)")
+            .replace("size=1920x1080", "size=960x540")
+            .replace("size[0]=1920x1080", "size[0]=960x540")
+            .replace("src-pos=1920.000000x1080.000000", "src-pos=960.000000x540.000000");
+        let (r, hz) = z_drm_stavu(&setric);
+        assert_eq!(popis_rovin(&r, hz), "960x540:RG16@50=52MBs");
         // bez aktívneho CRTC – obnova nie je
         assert_eq!(z_drm_stavu(&DRM.replace("active=1", "active=0")).1, None);
         assert_eq!(popis_rovin(&[], Some(50)), "ziadna");

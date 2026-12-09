@@ -721,6 +721,9 @@ struct Obrazovka {
     /// **H89:** šetrič – rodinný album ukazuje fotky: rovina svieti, ale pre slučky je obraz „čierny“ (kláves len
     /// prebudí, Domov sa nekreslí) – do buffra ide len šetrič ([`Obrazovka::prenes_setric`])
     setric: bool,
+    /// **H145:** šetrič na menšej rovine (960 × 540 RGB565 zväčšený obvodom obrazu – `setric_rovina.rs`) od začiatku
+    /// šetriča po návrat roviny na buffer Domova (zapnutie, čierny alebo vypnutý obraz)
+    setric_rovina: Option<crate::setric_rovina::RovinaSetrica>,
     /// **H130:** šírka plochy obrazoviek v bodoch podľa pomeru strán rozhrania (`miery::sirka_plochy`: 16 : 9 =
     /// 1920, 21 : 9 = 2560 až 2592) – dostanú ju obrazovky v stupnici ([`Obrazovka::stupnica`])
     plocha: f32,
@@ -1007,6 +1010,7 @@ impl Obrazovka {
             otvorenie,
             stav_obrazu: StavObrazu::Zapnuty,
             setric: false,
+            setric_rovina: None,
         };
         // H43: obrazovka je späť (po filme) – čakajúca otázka správcu systému dostane odpoveď
         if POTVRDENIE.skus() {
@@ -1218,6 +1222,8 @@ impl Obrazovka {
         match self.kms.stav_obrazu(s) {
             Ok(()) => {
                 self.stav_obrazu = s;
+                // H145: šetrič skončil čiernym alebo vypnutým obrazom – rovina už neukazuje buffer šetriča
+                self.koniec_roviny_setrica();
                 true
             }
             Err(e) => {
@@ -1243,31 +1249,169 @@ impl Obrazovka {
     /// [`Obrazovka::setric`]). H94: rovina bola vypnutá alebo čierna (napr. televízor sa zobudil z pohotovosti
     /// a správca systému poslal `OBRAZ setric` po `vypnuty`) – po prvom obraze šetriča sa zapne, inak by ho nebolo
     /// vidieť.
+    ///
+    /// **H145:** šetrič na menšej rovine ([`Obrazovka::zacni_setric`]) – plátno (mierka [`Obrazovka::mierka_setrica`])
+    /// do buffra šetriča (RGB565 s rozptýlením 4 × 4); pri prvom obraze sa buffer šetriča dá na rovinu (len rovina,
+    /// bez zmeny režimu; pri čiernom alebo vypnutom obraze ho to zapne) a riadok `SETRIC zaciatok`. Keď to jadro
+    /// naostro neprijme, plátno ide do buffra Domova zväčšené (záloha); bez menšej roviny ako doteraz.
     fn prenes_setric(&mut self, k: &orchidea_vzhlad::kreslic::Kreslic) {
-        let s = std::mem::replace(&mut self.setric, false);
         self.meno = "Šetrič";
+        let Some(mut r) = self.setric_rovina.take() else {
+            self.prenes_setric_domov(k);
+            return;
+        };
+        if r.na_mensej() {
+            let zaciatok = std::time::Instant::now();
+            if let Some((pamat, riadok, w, h, f)) = self.kms.pamat_setrica() {
+                crate::setric_rovina::prenes(
+                    &k.p.body, k.p.sirka, k.p.vyska, pamat, riadok, w as usize, h as usize, f,
+                );
+            }
+            if !r.na_rovine {
+                let pred = self.stav_obrazu;
+                let t = std::time::Instant::now();
+                match self.kms.ukaz_setric() {
+                    Ok(()) => {
+                        r.na_rovine = true;
+                        self.stav_obrazu = StavObrazu::Zapnuty;
+                        if pred != StavObrazu::Zapnuty {
+                            println!("TV obraz: zapnutý pre šetrič");
+                        }
+                        println!("{}", r.riadok_zaciatku(Some(t.elapsed().as_millis() as u64)));
+                        r.ohlaseny = true;
+                    }
+                    Err(e) => {
+                        println!(
+                            "TV šetrič: menšia rovina sa naostro nenastavila ({e}) – šetrič v buffri Domova"
+                        );
+                        let _ = self.kms.skry_setric();
+                        r.zaloha("naostro_odmietnuta");
+                    }
+                }
+            }
+            if r.na_mensej() {
+                self.prenosov += 1;
+                self.zmeraj(zaciatok);
+                self.setric_rovina = Some(r);
+                return;
+            }
+        }
+        if r.zalozna {
+            // záloha: plátno šetriča (menšie) zväčšené do buffra Domova
+            self.prenosov += 1;
+            self.domov_na_obrazovke = false;
+            let zaciatok = std::time::Instant::now();
+            if let Some((pamat, riadok, w, h, _)) = self.kms.pamat() {
+                crate::setric_rovina::prenes_zvacsene(
+                    &k.p.body, k.p.sirka, k.p.vyska, r.nasobok, pamat, riadok, w as usize, h as usize,
+                );
+            }
+            self.zmeraj(zaciatok);
+            self.zapni_pre_setric();
+        } else {
+            self.prenes_setric_domov(k);
+        }
+        if !r.ohlaseny {
+            println!("{}", r.riadok_zaciatku(None));
+            r.ohlaseny = true;
+        }
+        self.setric_rovina = Some(r);
+    }
+
+    /// H89: šetrič do buffra Domova (ako doteraz – iný ovládač, menšia rovina nanečisto odmietnutá).
+    fn prenes_setric_domov(&mut self, k: &orchidea_vzhlad::kreslic::Kreslic) {
+        let s = std::mem::replace(&mut self.setric, false);
         self.prenes(k);
         self.setric = s;
+        self.zapni_pre_setric();
+    }
+
+    /// H94: rovina bola čierna alebo vypnutá – po prvom obraze šetriča v buffri Domova sa zapne.
+    fn zapni_pre_setric(&mut self) {
         if self.stav_obrazu != StavObrazu::Zapnuty && self.stav(StavObrazu::Zapnuty) {
             println!("TV obraz: zapnutý pre šetrič");
         }
     }
 
+    /// **H145:** šetrič začína (album, Nočná orchidea): pre slučky čierny obraz ([`Obrazovka::setric`]) a buffer
+    /// šetriča na menšej rovine – vybraný a vyskúšaný nanečisto (`setric_rovina::poradie_rovin`,
+    /// `Kms::priprav_setric`); na obrazovku ide s prvým obrazom šetriča (album čaká na fotku, dovtedy ostáva Domov).
+    /// Ovládač bez zväčšenia roviny alebo RGB565 (alebo nič prijaté) – šetrič ako doteraz v buffri Domova.
+    fn zacni_setric(&mut self) {
+        use crate::setric_rovina as sr;
+        self.setric = true;
+        if self.setric_rovina.is_some() {
+            return;
+        }
+        let Some((_, _, w, h, f)) = self.kms.pamat() else { return };
+        let hlavna = crate::kms::Kreslenie {
+            sirka: w,
+            vyska: h,
+            bitov: if f == crate::kms::RGB565 { 16 } else { 32 },
+        };
+        let r = self.rezimy[self.rezim];
+        let rezim = (u32::from(r.sirka), u32::from(r.vyska));
+        let ovladac = self.kms.ovladac();
+        let kandidati = sr::poradie_rovin(ovladac.as_deref(), &self.kms.formaty, (w, h), rezim);
+        let kms = &mut self.kms;
+        let (mensia, dovod, odmietnute) =
+            sr::vyber(kandidati, |k| kms.priprav_setric(k).map_err(|e| e.to_string()));
+        for (k, e) in &odmietnute {
+            println!("TV šetrič: rovina {} nanečisto odmietnutá ({e})", sr::rozmer_formatu(*k));
+        }
+        self.setric_rovina =
+            Some(sr::RovinaSetrica::nova(mensia, hlavna, rezim, r.obnova, self.mierka, dovod));
+    }
+
+    /// **H145:** mierka kreslenia šetriča – na menšej rovine menšia (Domov 1 → 0,5: plátno 960 × 540), inak Domova.
+    fn mierka_setrica(&self) -> f32 {
+        self.setric_rovina.as_ref().map_or(self.mierka, |r| r.mierka)
+    }
+
     /// **H89:** šetrič (album, H94 aj Nočná orchidea) skončil – v buffri nie je Domov (ďalšie kreslenie Domova celé
     /// alebo z pamäte).
+    ///
+    /// **H145:** na menšej rovine je v buffri Domova stále Domov spred šetriča – nakreslí sa doňho ako doteraz (pamäť
+    /// Domova) a rovina sa naň vráti až potom ([`Obrazovka::zapni`] – Domov sa ukáže celý naraz), pri čiernom
+    /// a vypnutom obraze zmenou stavu ([`Obrazovka::stav`]).
     fn koniec_setrica(&mut self) {
         self.setric = false;
         self.domov_na_obrazovke = false;
     }
 
-    /// H89: rozmer obrazovky v obrazových bodoch (fotky albumu sa zmenšia naň).
-    fn rozmer_bodov(&self) -> (usize, usize) {
-        ((PLOCHA.0 * self.mierka).round() as usize, (PLOCHA.1 * self.mierka).round() as usize)
+    /// **H145:** šetrič skončil (`setric` už nie) – hlavná rovina späť na buffer Domova (bez zmeny režimu), buffer
+    /// šetriča preč, riadok `SETRIC koniec` (ak bol šetrič na obrazovke). Pri čiernom a vypnutom obraze rovinu už
+    /// vymenilo `Kms::stav_obrazu` – len sa zruší buffer. Počas šetriča nič.
+    fn koniec_roviny_setrica(&mut self) {
+        if self.setric {
+            return;
+        }
+        let Some(r) = self.setric_rovina.take() else { return };
+        let t = std::time::Instant::now();
+        let vysledok = self.kms.skry_setric();
+        if let Err(e) = &vysledok {
+            // Domov ju vráti zapnutím obrazu (`Kms::stav_obrazu` – buffer Domova, aj so zmenou režimu)
+            println!("TV šetrič: rovina sa na buffer Domova nevrátila ({e})");
+        }
+        let navrat = crate::setric_rovina::navrat(vysledok.as_ref().ok().copied(), self.stav_obrazu);
+        if r.ohlaseny {
+            println!("{}", r.riadok_konca(navrat, t.elapsed().as_millis() as u64));
+        }
+    }
+
+    /// H89: rozmer plátna šetriča v obrazových bodoch (fotky albumu sa zmenšia naň už pri načítaní); H145: na menšej
+    /// rovine 960 × 540.
+    fn rozmer_setrica(&self) -> (usize, usize) {
+        let m = self.mierka_setrica();
+        ((PLOCHA.0 * m).round() as usize, (PLOCHA.1 * m).round() as usize)
     }
 
     /// H70: zapne obraz po prebudení (terajšia obrazovka je už nakreslená); `kláves` – prebudil ho kláves, ktorý sa
     /// nevykonal (do záznamu, nech je pri skúške jasné, prečo kláves nič neurobil).
+    ///
+    /// **H145:** po šetriči na menšej rovine najprv rovina späť na buffer Domova (Domov je v ňom už nakreslený).
     fn zapni(&mut self, klaves: bool) {
+        self.koniec_roviny_setrica();
         if self.stav(StavObrazu::Zapnuty) {
             println!("TV obraz: zapnutý{}", if klaves { " (kláves len prebudil – H70)" } else { "" });
         }
@@ -4714,7 +4858,8 @@ impl AlbumDomova {
     /// Šetrič na obrazovku (bez fotky nič – ostáva Domov, kým fotka nepríde).
     fn kresli(&self, o: &mut Obrazovka, v: &Vzhlad) {
         if self.setric.ma_fotku() {
-            let k = self.setric.kresli(v, o.mierka);
+            // H145: v mierke šetriča (na menšej rovine 0,5 – plátno 960 × 540, fotka už zmenšená naň)
+            let k = self.setric.kresli(v, o.mierka_setrica());
             o.prenes_setric(&k);
         }
     }
@@ -4887,7 +5032,7 @@ fn krok_nocnej(
     }
     let _ = d.udalost(Udalost::Minuta(cas, datum));
     let t = std::time::Instant::now();
-    let k = kreslenie::setric(d, v, o.mierka);
+    let k = kreslenie::setric(d, v, o.mierka_setrica());
     o.prenes_setric(&k);
     let trvanie = t.elapsed();
     n.nakreslene(datum, cas, trvanie);
@@ -4904,7 +5049,8 @@ fn zacni_nocnu(
     preco: &str,
 ) -> NocnaOrchideaDomova {
     let mut n = NocnaOrchideaDomova::novy();
-    o.setric = true;
+    // H145: šetrič na menšej rovine (ak ovládač dovolí) – kreslí sa v menšej mierke
+    o.zacni_setric();
     let t = krok_nocnej(&mut n, o, d, v, pocasie);
     println!(
         "TV obraz: šetrič – nočná orchidea ({preco}; kreslenie {} ms)",
@@ -5247,10 +5393,11 @@ fn beh(
                 if z == Zhasnutie::Album {
                     match sluzba_albumu.as_ref() {
                         Some(sl) => {
-                            let (w, h) = o.rozmer_bodov();
+                            // H145: buffer šetriča (menšia rovina) najprv – fotky sa zmenšia na jeho plátno
+                            o.zacni_setric();
+                            let (w, h) = o.rozmer_setrica();
                             sl.posli(crate::setric_album::PrikazAlbumu::Zacni { sirka: w, vyska: h });
                             album = Some(AlbumDomova::novy(st, n));
-                            o.setric = true;
                             println!("TV obraz: šetrič – rodinný album ({})", nt::popis_setrica(&n));
                             continue;
                         }
@@ -7476,6 +7623,12 @@ mod skusky {
         assert_eq!(riadok_domova("SETRIC 0"), RiadokDomova::Setric(0));
         assert_eq!(riadok_domova("SETRIC x"), RiadokDomova::Zaznam("SETRIC x"));
         assert_eq!(riadok_domova("SETRIC_ALBUM 10"), RiadokDomova::Zaznam("SETRIC_ALBUM 10"));
+        // H145: riadky denníka šetriča na menšej rovine nie sú príkaz `SETRIC N` – idú do záznamu
+        let z = "SETRIC zaciatok rovina=960x540:RG16 skalovanie=ano mbs=52 dovod_zaloha=- commit_ms=18";
+        assert_eq!(riadok_domova(z), RiadokDomova::Zaznam(z));
+        let k = "SETRIC koniec rovina=1920x1080:XR24 skalovanie=nie mbs=415 setric=960x540:RG16 navrat=bez_modesetu \
+                 navrat_ms=17 trvanie_min=14 dovod_zaloha=-";
+        assert_eq!(riadok_domova(k), RiadokDomova::Zaznam(k));
         assert_eq!(
             riadok_domova("TV počasie: údaje obnovené (3 dni)"),
             RiadokDomova::Zaznam("TV počasie: údaje obnovené (3 dni)")
@@ -8995,5 +9148,59 @@ mod skusky {
             }
             println!("H94 meranie: Nočná orchidea mierka {mierka}: {casy:?} ms");
         }
+    }
+
+    /// **H145:** Nočná orchidea v mierke šetriča na menšej rovine (0,5 – plátno 960 × 540) proti referencii – celé
+    /// kreslenie v mierke 1 zmenšené 2 × 2 priemerom: rovnaké rozloženie (ťažisko svetlých bodov – kvet, hodiny,
+    /// dátum, meniny – do 2 bodov), rovnaký jas (do 10 %) a po prenose do RGB565 s rozptýlením rovnaký priemer.
+    #[test]
+    fn h145_nocna_orchidea_v_mierke_setrica_proti_referencii() {
+        let v = Vzhlad {
+            tema: orchidea_vzhlad::tema::TEMY[0],
+            pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+            jazyk: orchidea_tv::texty::Jazyk::Sk,
+        };
+        let d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), StupnicaTv::REFERENCNA);
+        let male = kreslenie::setric(&d, &v, 0.5);
+        let velke = kreslenie::setric(&d, &v, 1.0);
+        assert_eq!((male.p.sirka, male.p.vyska), (960, 540));
+        assert_eq!((velke.p.sirka, velke.p.vyska), (1920, 1080));
+        let jas = |f: u32| f64::from(((f >> 16) & 0xFF) + ((f >> 8) & 0xFF) + (f & 0xFF)) / 3.0;
+        // referencia: veľké plátno zmenšené 2 × 2 priemerom jasu
+        let referencia: Vec<f64> = (0..540 * 960)
+            .map(|i| {
+                let (x, y) = (2 * (i % 960), 2 * (i / 960));
+                [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .iter()
+                    .map(|(dx, dy)| jas(velke.p.body[(y + dy) * 1920 + x + dx]))
+                    .sum::<f64>()
+                    / 4.0
+            })
+            .collect();
+        let maly_jas: Vec<f64> = male.p.body.iter().map(|&f| jas(f)).collect();
+        let tazisko = |j: &[f64]| {
+            let (mut s, mut sx, mut sy) = (0.0, 0.0, 0.0);
+            for (i, &b) in j.iter().enumerate() {
+                s += b;
+                sx += b * (i % 960) as f64;
+                sy += b * (i / 960) as f64;
+            }
+            (s, sx / s.max(1.0), sy / s.max(1.0))
+        };
+        let (sm, xm, ym) = tazisko(&maly_jas);
+        let (sr, xr, yr) = tazisko(&referencia);
+        assert!(sm > 0.0 && sr > 0.0, "kvet a hodiny");
+        assert!((sm / sr - 1.0).abs() < 0.10, "jas {sm} proti {sr}");
+        assert!((xm - xr).abs() < 2.0 && (ym - yr).abs() < 2.0, "ťažisko ({xm}, {ym}) proti ({xr}, {yr})");
+        // prenos do buffra šetriča 960 × 540 RGB565 (riadok ako hlúpy buffer meson – 1920 B): priemerný jas ostáva
+        let (w, h, riadok) = (960usize, 540usize, 1920usize);
+        let mut pamat = vec![0u8; riadok * h];
+        crate::setric_rovina::prenes(&male.p.body, 960, 540, &mut pamat, riadok, w, h, crate::kms::RGB565);
+        let jas565 = |b: u16| {
+            let (r, g, m) = (u32::from(b >> 11) & 31, u32::from(b >> 5) & 63, u32::from(b) & 31);
+            (f64::from(r) * 255.0 / 31.0 + f64::from(g) * 255.0 / 63.0 + f64::from(m) * 255.0 / 31.0) / 3.0
+        };
+        let s565: f64 = pamat.chunks_exact(2).map(|c| jas565(u16::from_le_bytes([c[0], c[1]]))).sum();
+        assert!((s565 / sm - 1.0).abs() < 0.02, "RGB565 {s565} proti plátnu {sm}");
     }
 }

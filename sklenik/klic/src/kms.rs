@@ -809,6 +809,11 @@ pub struct Kms {
     /// `vypnuta`, `priehladna`, `pod_videom` (ostala, video je nad ňou), `ostava` (H74/H122 – bez zmeny), `-` = ešte nie
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     hlavna_pri_videu: &'static str,
+    /// **H145:** buffer šetriča na menšej rovine (napr. 960 × 540 RGB565 – zväčší ho obvod obrazu na celý režim);
+    /// buffer Domova (`buffer`) ostáva nedotknutý
+    setric: Option<Buffer>,
+    /// **H145:** hlavná rovina teraz ukazuje buffer šetriča (nie buffer Domova)
+    setric_na_rovine: bool,
 }
 
 /// A6: vlastnosti roviny, ktoré sa menia pri zobrazení snímky.
@@ -984,6 +989,8 @@ impl Kms {
                 cudzia_od: None,
                 cudzia_pauza_od: None,
                 hlavna_pri_videu: "-",
+                setric: None,
+                setric_na_rovine: false,
             };
             kms.najdi_roviny(1 << ci)?;
             kms.najdi_vlastnosti()?;
@@ -1265,6 +1272,11 @@ impl Kms {
         if let Some(c) = self.cierny.take() {
             self.zrus_buffer(c);
         }
+        // H145: rovina ukazuje nový buffer – buffer šetriča už nie je na obrazovke
+        self.setric_na_rovine = false;
+        if let Some(s) = self.setric.take() {
+            self.zrus_buffer(s);
+        }
         // bez zmeny režimu ostáva doterajší blob (ak je z tohto procesu, CRTC ho stále používa)
         if blob != 0 {
             if self.blob != 0 {
@@ -1279,8 +1291,11 @@ impl Kms {
     }
 
     /// Zapne, začierni alebo vypne obraz (obsah buffra ostáva – po zapnutí je obraz hneď späť).
+    ///
+    /// **H145:** vždy s buffrom Domova – keď rovina ukazovala šetrič (menšia rovina), po zmene ho už neukazuje
+    /// (`Zapnuty` pri zapnutom obraze so šetričom = späť na buffer Domova).
     pub fn stav_obrazu(&mut self, stav: StavObrazu) -> io::Result<()> {
-        if stav == self.stav {
+        if stav == self.stav && !(stav == StavObrazu::Zapnuty && self.setric_na_rovine) {
             return Ok(());
         }
         let (Some(ri), Some(b)) = (self.rezim, self.buffer.as_ref()) else {
@@ -1318,6 +1333,7 @@ impl Kms {
         };
         vysledok?;
         self.stav = stav;
+        self.setric_na_rovine = false;
         Ok(())
     }
 
@@ -1438,6 +1454,143 @@ fn plan_odovzdania(rezim: bool, stav: StavObrazu, cierny_cez_buffer: bool) -> &'
         // ovládač už raz rovinu vypnúť nedovolil – rovno čierny buffer
         _ if cierny_cez_buffer => &[KrokOdovzdania::CiernyBuffer],
         _ => &[KrokOdovzdania::VypniRoviny, KrokOdovzdania::CiernyBuffer],
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H145 (9. 12. 2026, rozhodnutie vlastníka 08:53 „šetrič na menšej rovine 960×540 – súhlasím“; Domov ostáva
+// XRGB8888 1920 × 1080): šetrič Domova (Nočná orchidea, rodinný album) na **menšom buffri** – hlavná rovina počas
+// šetriča ukazuje buffer 960 × 540 RGB565 zväčšený obvodom obrazu na celý režim (z pamäte DDR sa číta
+// 960 × 540 × 2 B × 50 Hz ≈ 52 MB/s namiesto 1920 × 1080 × 4 B × 50 Hz ≈ 415 MB/s – H137).
+//
+// Len **rovina** (FB_ID, SRC_*, CRTC_*): žiadna zmena režimu – skúška nanečisto (TEST_ONLY) aj naostro bez
+// ALLOW_MODESET (televízor nezabliká); zväčšenie roviny a formát RGB565 povoľuje ovládač jadra (meson-drm:
+// `meson_plane_atomic_check` zväčšenie najviac 5×, `supported_drm_formats` obsahuje DRM_FORMAT_RGB565; vc4-drm:
+// `vc4_plane_setup_clipping_and_scaling` mierka 1 až INT_MAX, `hvs_formats` obsahuje DRM_FORMAT_RGB565). Buffer
+// Domova ostáva celý čas na svojom mieste – návrat je jedno atómové nastavenie roviny späť na neho.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H145:** ako ukázať buffer šetriča pri stave obrazu `stav`: (zapnúť CRTC – ACTIVE 1, s ALLOW_MODESET). Zapnutý
+/// obraz = len rovina bez zmeny režimu; čierny (CRTC beží, rovina vypnutá) = ACTIVE 1 bez zmeny režimu (už je 1);
+/// vypnutý (ACTIVE 0 – televízor sa zobudil z pohotovosti a správca systému poslal `OBRAZ setric`) = zapnutie CRTC
+/// so zmenou režimu ako doteraz pri zapnutí obrazu.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn zapnutie_setrica(stav: StavObrazu) -> (bool, bool) {
+    match stav {
+        StavObrazu::Zapnuty => (false, false),
+        StavObrazu::Cierny => (true, false),
+        StavObrazu::Vypnuty => (true, true),
+    }
+}
+
+/// **H145:** návrat hlavnej roviny na buffer Domova – nanečisto (TEST_ONLY) a naostro **bez ALLOW_MODESET**; keď
+/// to jadro odmietne, ešte raz s ALLOW_MODESET (jadro zmení režim len, keď ho zmena naozaj potrebuje – rovina sama
+/// ho nepotrebuje). `jadro(zmeny, priznaky)` = DRM_IOCTL_MODE_ATOMIC (v skúškach falošné rozhranie). Vráti, či bol
+/// treba ALLOW_MODESET.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+fn postup_navratu(zmeny: &Zmeny, jadro: impl Fn(&Zmeny, u32) -> io::Result<()>) -> io::Result<bool> {
+    if jadro(zmeny, ATOMIC_TEST_ONLY).is_ok() && jadro(zmeny, 0).is_ok() {
+        return Ok(false);
+    }
+    jadro(zmeny, ATOMIC_TEST_ONLY | ATOMIC_ALLOW_MODESET)?;
+    jadro(zmeny, ATOMIC_ALLOW_MODESET)?;
+    Ok(true)
+}
+
+impl Kms {
+    /// H145: zmeny pre buffer šetriča `b` na hlavnej rovine (a zapnutie CRTC podľa stavu – [`zapnutie_setrica`]).
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    fn zmeny_setrica(&self, b: &Buffer, m: &ModeInfo) -> (ZoznamZmien, bool) {
+        let (zapni, modeset) = zapnutie_setrica(self.stav);
+        let mut z = Vec::new();
+        if zapni {
+            z.push((self.crtc, vec![(self.ids.active, 1)]));
+        }
+        z.push((self.rovina, self.rovina_s(b, m)));
+        (z, modeset)
+    }
+
+    /// **H145:** pripraví buffer šetriča `k` (čierny) a vyskúša ho na hlavnej rovine **nanečisto** (TEST_ONLY, bez
+    /// ALLOW_MODESET pri zapnutom obraze); na obrazovke sa nič nezmení. Chyba = ovládač to nedovolí (formát, zväčšenie)
+    /// – buffer sa zruší a šetrič ostane na buffri Domova ako doteraz. Rovnaký buffer už pripravený = nič.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn priprav_setric(&mut self, k: Kreslenie) -> io::Result<()> {
+        let ri = self.rezim.ok_or_else(|| io::Error::other("obraz nie je nastavený"))?;
+        if !self.formaty.contains(&k.format()) {
+            return Err(io::Error::other("rovina nemá tento formát"));
+        }
+        if let Some(b) = self.setric.as_ref() {
+            if (b.sirka, b.vyska, b.format) == (k.sirka, k.vyska, k.format()) {
+                return Ok(());
+            }
+            if self.setric_na_rovine {
+                return Err(io::Error::other("iný buffer šetriča je na rovine"));
+            }
+        }
+        if let Some(b) = self.setric.take() {
+            self.zrus_buffer(b);
+        }
+        let b = self.novy_buffer(k)?;
+        let m = self.rezimy[ri];
+        let (zmeny, modeset) = self.zmeny_setrica(&b, &m);
+        let priznaky = ATOMIC_TEST_ONLY | if modeset { ATOMIC_ALLOW_MODESET } else { 0 };
+        if let Err(e) = self.atomicky(&zmeny, priznaky) {
+            self.zrus_buffer(b);
+            return Err(e);
+        }
+        self.setric = Some(b);
+        Ok(())
+    }
+
+    /// H145: pamäť buffra šetriča: (bajty, riadok v bajtoch, šírka, výška, formát); `None` = nie je pripravený.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn pamat_setrica(&mut self) -> Option<(&mut [u8], usize, u32, u32, u32)> {
+        let b = self.setric.as_mut()?;
+        let (riadok, w, h, f) = (b.riadok as usize, b.sirka, b.vyska, b.format);
+        Some((b.mapa.bajty(), riadok, w, h, f))
+    }
+
+    /// H145: hlavná rovina ukazuje buffer šetriča (skúška na vkms).
+    #[cfg(test)]
+    pub fn setric_na_rovine(&self) -> bool {
+        self.setric_na_rovine
+    }
+
+    /// **H145:** buffer šetriča na hlavnú rovinu – nanečisto a naostro; pri zapnutom obraze len rovina bez
+    /// ALLOW_MODESET (žiadna zmena režimu). Obraz potom svieti (`stav` = zapnutý). Chyba = nič sa nezmenilo.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn ukaz_setric(&mut self) -> io::Result<()> {
+        if self.setric_na_rovine {
+            return Ok(());
+        }
+        let ri = self.rezim.ok_or_else(|| io::Error::other("obraz nie je nastavený"))?;
+        let b = self.setric.as_ref().ok_or_else(|| io::Error::other("buffer šetriča nie je pripravený"))?;
+        let (zmeny, modeset) = self.zmeny_setrica(b, &self.rezimy[ri]);
+        self.uplatni(&zmeny, modeset)?;
+        self.setric_na_rovine = true;
+        self.stav = StavObrazu::Zapnuty;
+        Ok(())
+    }
+
+    /// **H145:** šetrič končí – hlavná rovina späť na buffer Domova ([`postup_navratu`]: bez ALLOW_MODESET, až keď
+    /// to jadro odmietne, s ním) a buffer šetriča sa zruší. Keď rovina šetrič neukazuje (čierny alebo vypnutý obraz
+    /// ho už vymenil), len zruší buffer. Vráti `Some(modeset)` = rovina sa vracala; chyba = buffer šetriča ostáva na
+    /// rovine (nezruší sa – zrušenie snímky na obrazovke by vyplo CRTC).
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn skry_setric(&mut self) -> io::Result<Option<bool>> {
+        let mut navrat = None;
+        if self.setric_na_rovine {
+            let (Some(ri), Some(b)) = (self.rezim, self.buffer.as_ref()) else {
+                return Err(io::Error::other("obraz nie je nastavený"));
+            };
+            let zmeny = vec![(self.rovina, self.rovina_s(b, &self.rezimy[ri]))];
+            navrat = Some(postup_navratu(&zmeny, |z, p| self.atomicky(z, p))?);
+            self.setric_na_rovine = false;
+        }
+        if let Some(b) = self.setric.take() {
+            self.zrus_buffer(b);
+        }
+        Ok(navrat)
     }
 }
 
@@ -2326,6 +2479,10 @@ impl Drop for Kms {
             self.zrus_buffer(o.buffer);
         }
         if let Some(b) = self.priehladny.take() {
+            self.zrus_buffer(b);
+        }
+        // H145: buffer šetriča – po čiernej (rovina ho už neukazuje) ako buffer Domova
+        if let Some(b) = self.setric.take() {
             self.zrus_buffer(b);
         }
         if let Some(b) = self.buffer.take() {
@@ -3269,6 +3426,105 @@ mod skusky {
         assert!(r.is_err());
         assert!(v.borrow().is_empty());
         assert_eq!(b.get(), 1);
+    }
+
+    /// H145: buffer šetriča pri zapnutom obraze len rovinou (bez ALLOW_MODESET), pri čiernom zapnutie CRTC bez zmeny
+    /// režimu, pri vypnutom so zmenou režimu (ako doteraz pri zapnutí obrazu).
+    #[test]
+    fn h145_zapnutie_setrica_podla_stavu() {
+        assert_eq!(zapnutie_setrica(StavObrazu::Zapnuty), (false, false));
+        assert_eq!(zapnutie_setrica(StavObrazu::Cierny), (true, false));
+        assert_eq!(zapnutie_setrica(StavObrazu::Vypnuty), (true, true));
+    }
+
+    /// H145: návrat hlavnej roviny na buffer Domova na falošnom rozhraní jadra – najprv nanečisto, potom naostro,
+    /// obe bez ALLOW_MODESET; s ním až keď jadro rovinu bez neho odmietne.
+    #[test]
+    fn h145_navrat_roviny_na_falosnom_rozhrani() {
+        use std::cell::RefCell;
+        let rovina = [(31u32, vec![(16u32, 77u64), (20, 41)])];
+        let s_modesetom = ATOMIC_TEST_ONLY | ATOMIC_ALLOW_MODESET;
+        let skus = |odpoved: fn(u32) -> bool| {
+            let volania = RefCell::new(Vec::new());
+            let r = postup_navratu(&rovina, |z: &Zmeny, p: u32| {
+                assert_eq!(z.len(), 1, "len hlavná rovina");
+                volania.borrow_mut().push(p);
+                if odpoved(p) { Ok(()) } else { Err(io::Error::from_raw_os_error(22)) }
+            });
+            (r.map_err(|e| e.raw_os_error()), volania.into_inner())
+        };
+        // 1. jadro rovinu prijme – nanečisto a naostro bez ALLOW_MODESET (televízor nezabliká)
+        assert_eq!(skus(|_| true), (Ok(false), vec![ATOMIC_TEST_ONLY, 0]));
+        // 2. bez ALLOW_MODESET nie – záloha s ním (nanečisto, naostro)
+        assert_eq!(
+            skus(|p| p & ATOMIC_ALLOW_MODESET != 0),
+            (Ok(true), vec![ATOMIC_TEST_ONLY, s_modesetom, ATOMIC_ALLOW_MODESET])
+        );
+        // 3. nanečisto prešlo, naostro nie – záloha
+        assert_eq!(
+            skus(|p| p != 0),
+            (Ok(true), vec![ATOMIC_TEST_ONLY, 0, s_modesetom, ATOMIC_ALLOW_MODESET])
+        );
+        // 4. nič nejde – chyba, naostro s ALLOW_MODESET sa nič nepošle
+        assert_eq!(skus(|_| false), (Err(Some(22)), vec![ATOMIC_TEST_ONLY, s_modesetom]));
+    }
+
+    /// H145: šetrič na menšej rovine na virtuálnej obrazovke vkms (CI ako H66 – `SKLENIK_VKMS=1`): Domov XRGB8888
+    /// v plnom rozlíšení, buffer šetriča (960 × 540 RGB565 so zväčšením; vkms zväčšenie nedovolí → RGB565 v plnom
+    /// rozlíšení) nanečisto, na rovinu bez zmeny režimu a späť; čierny obraz počas šetriča vráti rovinu Domova.
+    #[test]
+    #[ignore]
+    fn h145_setric_na_vkms() {
+        if std::env::var_os("SKLENIK_VKMS").is_none() {
+            println!("H145_VKMS preskočené: chýba SKLENIK_VKMS=1 (skúška mení obraz karty)");
+            return;
+        }
+        let mut a = Kms::otvor().expect("karta KMS (vkms)");
+        let rezimy = a.rezimy();
+        let ri = rezimy.iter().position(|r| r.preferovany).unwrap_or(0);
+        let r = rezimy[ri];
+        a.nastav(ri, Kreslenie::povodne(&r)).expect("Domov");
+        let (w, h) = (r.sirka as u32, r.vyska as u32);
+        let kandidati = [
+            Kreslenie { sirka: w / 2, vyska: h / 2, bitov: 16 },
+            Kreslenie { sirka: w / 2, vyska: h / 2, bitov: 32 },
+            Kreslenie { sirka: w, vyska: h, bitov: 16 },
+        ];
+        let Some(k) = kandidati.into_iter().find(|&k| match a.priprav_setric(k) {
+            Ok(()) => true,
+            Err(e) => {
+                println!("H145_VKMS {}×{} ({} b) nanečisto odmietnuté: {e}", k.sirka, k.vyska, k.bitov);
+                false
+            }
+        }) else {
+            println!("H145_VKMS ovládač nedovolil žiadny buffer šetriča – šetrič ostane na buffri Domova");
+            return;
+        };
+        assert!(!a.setric_na_rovine(), "nanečisto – rovina sa nezmenila");
+        let (pamat, _, sw, sh, _) = a.pamat_setrica().expect("pamäť šetriča");
+        assert_eq!((sw, sh), (k.sirka, k.vyska));
+        pamat.fill(0x5A);
+        a.ukaz_setric().expect("šetrič na rovinu");
+        assert!(a.setric_na_rovine());
+        assert_eq!(a.skry_setric().expect("späť na Domov"), Some(false), "návrat bez ALLOW_MODESET");
+        assert!(!a.setric_na_rovine() && a.pamat_setrica().is_none());
+        // čierny obraz počas šetriča: rovina už šetrič neukazuje, potom sa buffer len zruší
+        a.priprav_setric(k).expect("znova");
+        a.ukaz_setric().expect("znova na rovinu");
+        a.stav_obrazu(StavObrazu::Cierny).expect("čierny");
+        assert!(!a.setric_na_rovine());
+        assert_eq!(a.skry_setric().expect("zrušenie"), None);
+        // šetrič pri čiernom obraze – zapne obraz bez zmeny režimu
+        a.priprav_setric(k).expect("pri čiernom");
+        a.ukaz_setric().expect("na rovinu pri čiernom");
+        assert_eq!(a.stav, StavObrazu::Zapnuty);
+        a.stav_obrazu(StavObrazu::Zapnuty).expect("Zapnutý = späť na Domov");
+        assert!(!a.setric_na_rovine());
+        a.skry_setric().expect("zrušenie");
+        println!(
+            "H145_VKMS ✅ šetrič {}×{} ({} b) na rovine a späť bez ALLOW_MODESET",
+            k.sirka, k.vyska, k.bitov
+        );
     }
 
     /// H66: rovnaký režim bez zmeny režimu na virtuálnej obrazovke vkms (CI: ako H28 – `modprobe vkms`,
