@@ -37,11 +37,15 @@ pub struct VolbyZvuku {
     pub priechod: bool,
     /// Vždy zmiešať na stereo.
     pub stereo: bool,
+    /// **H146 (rozhodnutie vlastníka 9. 12. 2026: „iba pri X96“):** AAC (LC, bez SBR) pri zmiešaní na stereo
+    /// zmiešať v dekodéri **pred bankou filtrov** (IMDCT) – menej práce procesora, výstup sa od zmiešania po banke
+    /// líši len zaokrúhlením (nie bitovo rovnaký). Predvolene vypnuté – zapína ho KLÍČ len na X96.
+    pub aac_pred_bankou: bool,
 }
 
 impl Default for VolbyZvuku {
     fn default() -> Self {
-        VolbyZvuku { priechod: true, stereo: false }
+        VolbyZvuku { priechod: true, stereo: false, aac_pred_bankou: false }
     }
 }
 
@@ -464,6 +468,8 @@ pub struct PrevodnikZvuku {
     /// H118: obmedzovač špičiek zmiešania (stav medzi blokmi) a súčty strán bloku pred ním (pamäť sa používa znova)
     obmedzovac: Obmedzovac,
     surove: [Vec<i64>; 2],
+    /// H146: zmiešanie na stereo robí dekodér ([`PrevodnikZvuku::zmiesane_v_dekoderi`])
+    v_dekoderi: bool,
     /// Účinné bity zvuku a bajty kontajnera vzorky (2 alebo 4).
     bitov: u32,
     bajtov: usize,
@@ -498,6 +504,7 @@ impl PrevodnikZvuku {
             cleny: ClenyZmiesania::default(),
             obmedzovac: Obmedzovac::novy(z.frekvencia),
             surove: [Vec::new(), Vec::new()],
+            v_dekoderi: false,
             bitov: 16,
             bajtov: 2,
             zakladna: stopa.zakladna,
@@ -619,7 +626,13 @@ impl PrevodnikZvuku {
         if self.cesta == CestaZvuku::ZmiesanieNaStereo {
             self.rozlozenie = RozlozenieKanalov::STEREO;
             self.cleny = ClenyZmiesania::z_koeficientov(&[[1.0, 0.0], [0.0, 1.0]]);
+            self.v_dekoderi = true;
         }
+    }
+
+    /// H146: na stereo zmiešava dekodér (pred bankou filtrov – AC-3 H124, AAC H146), nie tento prevodník.
+    pub fn zmiesava_dekoder(&self) -> bool {
+        self.v_dekoderi
     }
 
     fn zapis(&self, v: i64, ciel: &mut Vec<u8>) {
@@ -1145,7 +1158,7 @@ mod skusky {
         let mut t = tv(&[FormatVzoriekHdmi::S16Le], 8);
         t.priechod_ac3 = false;
         assert_eq!(PrevodnikZvuku::novy(&s, &t, VolbyZvuku::default()).unwrap().cesta(), CestaZvuku::Pcm);
-        let v = VolbyZvuku { priechod: false, stereo: false };
+        let v = VolbyZvuku { priechod: false, ..VolbyZvuku::default() };
         assert_ne!(
             PrevodnikZvuku::novy(&s, &tv(&[FormatVzoriekHdmi::S16Le], 8), v).unwrap().cesta(),
             CestaZvuku::Priechod(DruhPriechodu::Ac3)

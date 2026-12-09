@@ -42,7 +42,11 @@ fn main() {
         }
         None => false,
     };
-    let volby = VolbyZvuku { priechod: !prepinac("--bez-priechodu"), stereo: prepinac("--stereo") };
+    let volby = VolbyZvuku {
+        priechod: !prepinac("--bez-priechodu"),
+        stereo: prepinac("--stereo"),
+        ..VolbyZvuku::default()
+    };
     let Some(cesta) = a.first() else {
         eprintln!(
             "použitie: media_hdmi [--format s16|s32|iec958] [--kanalov N] [--bitov N] [--bez-priechodu] [--stereo] [--surove <výstup>] <súbor>"
