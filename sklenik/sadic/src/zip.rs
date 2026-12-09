@@ -464,40 +464,52 @@ impl<W: Write + ?Sized> Write for SPriebehom<'_, W> {
     }
 }
 
-/// R278: ak je `obraz` ZIP so súbormi pod `HYBRID/` (karta s hybridným obrazom, karta-hybrid.yml), skopíruje ich
-/// na naformátovaný druhý oddiel `z` (KORENE – dlhé mená, súvislo, obe FAT) a **každý súbor prečíta z disku späť
-/// a porovná CRC-32 so ZIP-om**. Vráti počet súborov a bajtov; `None`, keď ZIP nie je alebo v ňom nie je `HYBRID/`.
-/// Priebeh (hotové, spolu) zahŕňa zápis aj kontrolu čítaním.
-pub fn kopiruj_hybrid<D: Read + Write + Seek>(
-    disk: &mut D,
-    z: &sklenik_korene::oddiel::Zaznam,
-    obraz: &Path,
-    unix_s: i64,
-    priebeh: &mut dyn FnMut(u64, u64),
-) -> Result<Option<(usize, u64)>, String> {
-    use sklenik_korene::oddiel::{SuborNaOddiel, zapis_subory};
+/// H165: malý súbor z pamäte na čerstvý druhý oddiel – (cesta s `/`, obsah); napr. pamäť balíka `_domov`
+/// `ORCHIDEA/NASTAVENIA/DOMOV/zberac-1` ([`crate::domov_karta`]).
+pub type SuborZPamate = (String, Vec<u8>);
+
+/// Súbory `HYBRID/` zo ZIP-u karty (prázdne, keď `obraz` nie je ZIP alebo v ňom `HYBRID/` nie je).
+fn hybrid_zo_zip(obraz: &Path) -> Result<Vec<Polozka>, String> {
     let mut f = File::open(obraz).map_err(|e| e.to_string())?;
     let mut znacka = [0u8; 4];
     if f.read(&mut znacka).map_err(|e| e.to_string())? != 4 || znacka != *b"PK\x03\x04" {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let vybrane: Vec<Polozka> = polozky(&mut f)
+    Ok(polozky(&mut f)
         .map_err(|e| e.to_string())?
         .into_iter()
         .filter(|p| p.meno.starts_with("HYBRID/") && !p.meno.ends_with('/'))
-        .collect();
-    if vybrane.is_empty() {
-        return Ok(None);
-    }
-    let subory: Vec<SuborNaOddiel> =
+        .collect())
+}
+
+/// R278: súbory `HYBRID/` zo ZIP-u (`vybrane`) a H165 súbory z pamäte (`dalsie`) na naformátovaný druhý oddiel `z`
+/// jedným zápisom (KORENE – dlhé mená, súvislo, obe FAT); potom **každý súbor prečíta z disku späť**: `HYBRID/`
+/// porovná CRC-32 so ZIP-om, súbory z pamäte bajt po bajte. Priebeh (hotové, spolu) zahŕňa zápis aj kontrolu
+/// čítaním súborov `HYBRID/`.
+fn zapis_na_druhy<D: Read + Write + Seek>(
+    disk: &mut D,
+    z: &sklenik_korene::oddiel::Zaznam,
+    obraz: &Path,
+    vybrane: &[Polozka],
+    dalsie: &[SuborZPamate],
+    unix_s: i64,
+    priebeh: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    use sklenik_korene::oddiel::{SuborNaOddiel, zapis_subory};
+    let mut f = if vybrane.is_empty() { None } else { Some(File::open(obraz).map_err(|e| e.to_string())?) };
+    let mut subory: Vec<SuborNaOddiel> =
         vybrane.iter().map(|p| SuborNaOddiel { cesta: p.meno.clone(), dlzka: p.velkost }).collect();
-    let spolu: u64 = subory.iter().map(|s| s.dlzka).sum();
+    subory.extend(dalsie.iter().map(|(c, d)| SuborNaOddiel { cesta: c.clone(), dlzka: d.len() as u64 }));
+    let spolu: u64 = vybrane.iter().map(|p| p.velkost).sum();
     let mut hotovo = 0u64;
-    let posuny = zapis_subory(disk, z, unix_s, &subory, &mut |i, w| {
-        let mut s = SPriebehom { w, hotovo, spolu: 2 * spolu, priebeh: &mut *priebeh };
-        let r = rozbal(&mut f, &vybrane[i], &mut s).map(|_| ());
-        hotovo = s.hotovo;
-        r
+    let posuny = zapis_subory(disk, z, unix_s, &subory, &mut |i, w| match (vybrane.get(i), f.as_mut()) {
+        (Some(p), Some(f)) => {
+            let mut s = SPriebehom { w, hotovo, spolu: 2 * spolu, priebeh: &mut *priebeh };
+            let r = rozbal(f, p, &mut s).map(|_| ());
+            hotovo = s.hotovo;
+            r
+        }
+        _ => w.write_all(&dalsie[i - vybrane.len()].1),
     })?;
     // kontrola čítaním: obsah každého súboru z disku musí mať CRC-32 ako v ZIP-e
     let mut kus = vec![0u8; 4 << 20];
@@ -517,38 +529,97 @@ pub fn kopiruj_hybrid<D: Read + Write + Seek>(
             return Err(format!("{}: na disku je iný obsah (CRC-32) – karta môže byť poškodená", p.meno));
         }
     }
-    Ok(Some((subory.len(), spolu)))
+    // H165: súbory z pamäte bajt po bajte
+    for (j, (cesta, d)) in dalsie.iter().enumerate().filter(|(_, (_, d))| !d.is_empty()) {
+        let mut b = vec![0u8; d.len()];
+        disk.seek(SeekFrom::Start(posuny[vybrane.len() + j]))
+            .and_then(|_| disk.read_exact(&mut b))
+            .map_err(|e| format!("{cesta}: kontrola čítaním: {e}"))?;
+        if b != *d {
+            return Err(format!("{cesta}: na disku je iný obsah – karta môže byť poškodená"));
+        }
+    }
+    Ok(())
 }
 
-/// Výsledok druhého oddielu karty ORCHIDEA OS: oddiel (alebo chyba) a kopírovanie `HYBRID/` (`None` = nebolo čo).
+/// R278: ak je `obraz` ZIP so súbormi pod `HYBRID/` (karta s hybridným obrazom, karta-hybrid.yml), skopíruje ich
+/// na naformátovaný druhý oddiel `z` a **každý súbor prečíta z disku späť a porovná CRC-32 so ZIP-om**; H165 tým
+/// istým zápisom aj súbory z pamäte `dalsie` (pamäť `_domov`). `hybrid`: počet súborov a bajtov `HYBRID/` (`None`,
+/// keď ZIP nie je alebo v ňom nie je `HYBRID/`); `dalsie`: počet súborov z pamäte (`None`, keď žiadne neboli).
+pub fn kopiruj_na_druhy<D: Read + Write + Seek>(
+    disk: &mut D,
+    z: &sklenik_korene::oddiel::Zaznam,
+    obraz: &Path,
+    dalsie: &[SuborZPamate],
+    unix_s: i64,
+    priebeh: &mut dyn FnMut(u64, u64),
+) -> NaDruhom {
+    // ZIP sa nedá prečítať → hybrid chyba, súbory z pamäte sa zapíšu aj tak
+    let (vybrane, chyba_zip) = match hybrid_zo_zip(obraz) {
+        Ok(v) => (v, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    if vybrane.is_empty() && dalsie.is_empty() {
+        return NaDruhom { hybrid: chyba_zip.map(Err), dalsie: None };
+    }
+    let r = zapis_na_druhy(disk, z, obraz, &vybrane, dalsie, unix_s, priebeh);
+    let spolu: u64 = vybrane.iter().map(|p| p.velkost).sum();
+    NaDruhom {
+        hybrid: match chyba_zip {
+            Some(e) => Some(Err(e)),
+            None => (!vybrane.is_empty()).then(|| r.clone().map(|()| (vybrane.len(), spolu))),
+        },
+        dalsie: (!dalsie.is_empty()).then(|| r.map(|()| dalsie.len())),
+    }
+}
+
+/// Čo sa zapísalo na čerstvý druhý oddiel (pred zápisom záznamu do tabuľky oddielov).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct NaDruhom {
+    /// `HYBRID/` zo ZIP-u: počet súborov a bajtov (`None` = nebolo čo)
+    pub hybrid: Option<Result<(usize, u64), String>>,
+    /// H165: súbory z pamäte (`None` = žiadne)
+    pub dalsie: Option<Result<usize, String>>,
+}
+
+/// Výsledok druhého oddielu karty ORCHIDEA OS: oddiel (alebo chyba), kopírovanie `HYBRID/` (`None` = nebolo čo) a H165
+/// súbory z pamäte (`None` = žiadne).
 pub struct DruhyOddiel {
     pub oddiel: Result<sklenik_korene::oddiel::Zaznam, String>,
     pub hybrid: Option<Result<(usize, u64), String>>,
+    pub dalsie: Option<Result<usize, String>>,
 }
 
 /// R274 + R278: druhý oddiel FAT32 `ORCHIDEA` cez zvyšok karty a naň `HYBRID/` zo ZIP-u – súbory sa zapíšu a
-/// skontrolujú **pred** zápisom záznamu do tabuľky oddielov (Windows oddiel dovtedy nevidí). Spoločné pre Zapisovač
-/// vo Windows aj skúšku v CI.
+/// skontrolujú **pred** zápisom záznamu do tabuľky oddielov (Windows oddiel dovtedy nevidí). H165: tým istým zápisom
+/// aj súbory z pamäte `dalsie` (pamäť `_domov`). Spoločné pre Zapisovač vo Windows aj skúšku v CI.
+#[allow(clippy::too_many_arguments)]
 pub fn druhy_oddiel_s_hybridom<D: Read + Write + Seek>(
     disk: &mut D,
     sektorov: u64,
     cislo: u32,
     obraz: &Path,
+    dalsie: &[SuborZPamate],
     unix_s: i64,
     priebeh: &mut dyn FnMut(u64, u64),
     synchronizuj: &mut dyn FnMut(&mut D) -> io::Result<()>,
 ) -> DruhyOddiel {
     use sklenik_korene::oddiel;
-    let mut hybrid = None;
+    let mut na_druhom = NaDruhom::default();
     let vysledok = oddiel::vytvor_s(
         disk,
         sektorov,
         cislo,
         oddiel::MENOVKA_KARTY,
-        &mut |d, z| hybrid = kopiruj_hybrid(d, z, obraz, unix_s, &mut *priebeh).transpose(),
+        &mut |d, z| na_druhom = kopiruj_na_druhy(d, z, obraz, dalsie, unix_s, &mut *priebeh),
         synchronizuj,
     );
-    DruhyOddiel { oddiel: vysledok, hybrid }
+    // záznam v tabuľke oddielov sa nezapísal → súbory na karte nie sú (oddiel nikto neuvidí)
+    let dalsie = match (&vysledok, na_druhom.dalsie) {
+        (Err(e), Some(_)) => Some(Err(e.clone())),
+        (_, d) => d,
+    };
+    DruhyOddiel { oddiel: vysledok, hybrid: na_druhom.hybrid, dalsie }
 }
 
 #[cfg(test)]
@@ -590,6 +661,7 @@ mod skusky {
             velkost / 512,
             0x2780_0001,
             Path::new(&z),
+            &[],
             1_795_966_920,
             &mut |h, n| posledny = (h, n),
             &mut |d| d.sync_all(),

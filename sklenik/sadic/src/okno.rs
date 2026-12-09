@@ -1601,7 +1601,14 @@ fn klik_hybrid(hwnd: Hwnd) {
     nastav_text(prvok(hwnd, ID_STAV), tx(j, "okno.stav.hybrid"));
     match crate::hybrid_karta::priprav(&korene, &doplnky) {
         Ok(p) => {
-            let t = crate::hybrid_karta::popis(&p);
+            // H165: meno a ikona dlaždíc S2 a S3 z priečinka meraní na 2. oddiel s hybridom
+            let domov = crate::domov_karta::na_pripojenu_kartu(
+                crate::domov_karta::DomovZPc::vedla_programu().as_ref(),
+                &p.prvy_oddiel,
+                std::slice::from_ref(&p.druhy_oddiel),
+                true,
+            );
+            let t = format!("{}\n\n{domov}", crate::hybrid_karta::popis(&p));
             nastav_text(prvok(hwnd, ID_STAV), &t);
             sprava(hwnd, &t, MB_ICONINFORMATION);
         }
@@ -1721,6 +1728,25 @@ fn korene_diskov() -> Vec<PathBuf> {
         })
         .map(PathBuf::from)
         .collect()
+}
+
+/// **H165:** meno a ikona dlaždíc S2 a S3 z priečinka meraní (`_domov` vedľa Zapisovača) na kartu s 1. oddielom
+/// `prvy` – do pamäte `DOMOV` na 2. oddiele tej istej karty (podľa čísla disku zväzku), bez neho na 1. oddiele
+/// ([`crate::domov_karta`]). Riadok do okna bez mien a obsahu.
+fn domov_na_kartu(prvy: &std::path::Path) -> String {
+    let disk = |k: &std::path::Path| -> Vec<u32> {
+        let t = k.to_string_lossy();
+        crate::windows::disky_zvazku(&format!(r"\\.\{}", t.trim_end_matches('\\'))).into_iter().collect()
+    };
+    let (datove, vsetky) = crate::domov_karta::oddiely_karty(prvy, &korene_diskov(), &disk, &|c| {
+        crate::windows::zvazky_na_disku(c).len()
+    });
+    crate::domov_karta::na_pripojenu_kartu(
+        crate::domov_karta::DomovZPc::vedla_programu().as_ref(),
+        prvy,
+        &datove,
+        vsetky,
+    )
 }
 
 /// Hodnoty polí karty Setup (nikdy do denníka – `Debug` ich skryje).
@@ -1951,6 +1977,8 @@ fn klik_uloz_setup(hwnd: Hwnd) {
                 if !mimo.is_empty() {
                     t += &format!(" {} {}.", tx(j, "okno.setup.na_kartu_neslo"), mena_poli(j, &mimo));
                 }
+                // H165: meno a ikona dlaždíc S2 a S3 z priečinka meraní na tú istú kartu
+                t += &format!(" {}", domov_na_kartu(k));
                 (t, FARBA_OK)
             }
             Err(e) => (format!("✗ {}", texty::preloz(j, &e)), FARBA_CHYBA),
@@ -2225,6 +2253,11 @@ fn hotovo(hwnd: Hwnd) {
             }
             (None, _) => tx(j, "okno.neznamy_vysledok").into(),
         };
+        // H165: meno a ikona S2/S3 z priečinka meraní (riadok bez mien) za výsledkom zápisu karty
+        let t = match (&r, s.druh_prace, platforma::DOMOV_KARTY.lock().ok().and_then(|g| g.clone())) {
+            (Some(Ok(_)), 0, Some(d)) => format!("{t} · {d}"),
+            _ => t,
+        };
         FARBA_STAVU.store(if ok { 0x0028_8A2E } else { 0x0020_20C8 }, Ordering::Relaxed);
         nastav_text(prvok(s.hwnd, ID_STAV), &t);
         (s.skuska.is_some(), s.zavriet, s.druh_prace, j)
@@ -2267,13 +2300,17 @@ fn hotovo(hwnd: Hwnd) {
         Some(Ok(_)) => {
             // H69: API tokeny sa zapisujú, kým je táto správa otvorená (časovač beží aj v modálnom okne)
             let tokeny = s_stavom(|s| s.tokeny_po_zapise > 0).unwrap_or(false);
+            // H165: riadok o mene a ikone S2/S3 z priečinka meraní
+            let domov =
+                platforma::DOMOV_KARTY.lock().ok().and_then(|g| g.clone()).map(|d| format!("\n\n{d}"));
             sprava(
                 hwnd,
                 &format!(
-                    "{}\n{}\n\n{}",
+                    "{}\n{}\n\n{}{}",
                     tx(j, "okno.hotovo.sprava"),
                     tx(j, if tokeny { "okno.hotovo.pockat_na_setup" } else { "okno.hotovo.vybrat" }),
-                    tx(j, "okno.rada_umiestnenie")
+                    tx(j, "okno.rada_umiestnenie"),
+                    domov.unwrap_or_default()
                 ),
                 MB_ICONINFORMATION,
             )

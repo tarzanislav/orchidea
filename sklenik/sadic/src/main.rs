@@ -16,6 +16,9 @@
 mod ciel;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod disk;
+/// H165: meno a ikona dlaždíc S2 a S3 z priečinka meraní (`_domov` vedľa Zapisovača) na kartu – pamäť `DOMOV/`.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod domov_karta;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod exfat;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -665,6 +668,10 @@ mod platforma {
         // SKLENIK.TXT); pri prvom zápise vznikne. Overenie bez zápisu ho použije, len ak už je.
         let mut nastavenie = u.nastavenie.clone();
         let orchidea = obraz::citaj_nastavenie(&mut f).is_ok();
+        // H165: meno a ikona dlaždíc S2 a S3 z priečinka meraní (`_domov` vedľa Zapisovača, len čítanie) – na čerstvý
+        // 2. oddiel tým istým zápisom ako hybridný obraz
+        let domov =
+            if u.zapisovat && orchidea { crate::domov_karta::DomovZPc::vedla_programu() } else { None };
         if orchidea && nastavenie.zberac.is_none() {
             nastavenie.zberac = kluc_domacnosti(u.zapisovat);
         }
@@ -742,10 +749,17 @@ mod platforma {
         // – až po úspešnom overení obrazu a pred tým, ako Windows znovu prečíta tabuľku oddielov
         // R278: ZIP karty môže niesť aj súbory pre druhý oddiel (priečinok HYBRID/ – hybridný obraz); zapíšu sa a
         // skontrolujú ešte pred záznamom oddielu v tabuľke – kartu s hybridom vlastník zapíše jedným zápisom
-        let druhy = (u.zapisovat && orchidea && skutocny == ocakavany)
-            .then(|| druhy_oddiel(&mut zariadenie, &d, std::path::Path::new(u.obraz), priebeh));
+        let (druhy, domov_riadok) = match (u.zapisovat && orchidea && skutocny == ocakavany).then(|| {
+            druhy_oddiel(&mut zariadenie, &d, std::path::Path::new(u.obraz), domov.as_ref(), priebeh)
+        }) {
+            Some((t, r)) => (Some(t), Some(r)),
+            None => (None, None),
+        };
         if let Ok(mut g) = DRUHY_ODDIEL.lock() {
             *g = druhy.clone();
+        }
+        if let Ok(mut g) = DOMOV_KARTY.lock() {
+            *g = domov_riadok.clone();
         }
         if u.zapisovat {
             zariadenie.ohlas_nove_oddiely();
@@ -759,13 +773,22 @@ mod platforma {
             ));
         }
         if u.zapisovat && orchidea {
-            zapis_do_zoznamu(u, &d, &nastavenie, &ocakavany.to_string(), druhy.as_deref());
+            zapis_do_zoznamu(
+                u,
+                &d,
+                &nastavenie,
+                &ocakavany.to_string(),
+                druhy.as_deref(),
+                domov_riadok.as_deref(),
+            );
         }
         Ok(ocakavany.to_string())
     }
 
     /// R278: výsledok druhého oddielu posledného zápisu (pre okno Zapisovača).
     pub static DRUHY_ODDIEL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    /// H165: riadok o mene a ikone S2/S3 z priečinka meraní posledného zápisu (pre okno) – bez mien a obsahu.
+    pub static DOMOV_KARTY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
     /// Disk Windows ako `Read + Write + Seek` pre spoločný kód druhého oddielu (KORENE) – zápisy a čítania sú po
     /// celých sektoroch (512 B), poloha sa len pamätá.
@@ -808,17 +831,26 @@ mod platforma {
 
     /// R274 + R278: druhý oddiel FAT32 `ORCHIDEA` za prvým oddielom karty a naň `HYBRID/` zo ZIP-u
     /// ([`zip::druhy_oddiel_s_hybridom`] – spoločný kód so skúškou v CI). Vráti popis do zoznamu zapísaných kariet
-    /// a do okna; chyba nezhodí zápis karty (obraz je už zapísaný a overený).
+    /// a do okna; chyba nezhodí zápis karty (obraz je už zapísaný a overený). H165: tým istým zápisom aj pamäť
+    /// `_domov` (meno a ikona dlaždíc S2 a S3 – [`crate::domov_karta`]); druhý riadok = výsledok pre ňu.
     fn druhy_oddiel(
         zariadenie: &mut Disk,
         d: &InfoDisku,
         obraz: &std::path::Path,
+        domov: Option<&crate::domov_karta::DomovZPc>,
         priebeh: &mut dyn FnMut(Faza, u64, u64),
-    ) -> String {
+    ) -> (String, String) {
+        use crate::domov_karta as dk;
         use sklenik_korene::oddiel;
         if zariadenie.sektor != 512 {
-            return format!("druhý oddiel nie – sektor {} B", zariadenie.sektor);
+            let t = format!("druhý oddiel nie – sektor {} B", zariadenie.sektor);
+            let r = dk::riadok_zapisu_obrazu(domov, Err(t.as_str()), None);
+            return (t, r);
         }
+        let (dalsie, chyba_domova) = match dk::subory_pre_obraz(domov) {
+            Ok(v) => (v, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
         let cislo = oddiely::teraz() as u32;
         let mut p = DiskPrudom { d: zariadenie, poz: 0 };
         let v = zip::druhy_oddiel_s_hybridom(
@@ -826,9 +858,16 @@ mod platforma {
             d.velkost / oddiel::SEKTOR,
             cislo,
             obraz,
+            &dalsie,
             oddiely::teraz() as i64,
             &mut |h, n| priebeh(Faza::Kopirovanie, h, n),
             &mut |p| p.d.dokonci(),
+        );
+        let vysledok_domova = chyba_domova.map(Err).or(v.dalsie);
+        let domov_riadok = dk::riadok_zapisu_obrazu(
+            domov,
+            v.oddiel.as_ref().map(|_| ()).map_err(String::as_str),
+            vysledok_domova.as_ref(),
         );
         let mut t = match v.oddiel {
             Ok(z) => format!("druhý oddiel ORCHIDEA {}", disk::velkost(u64::from(z.dlzka) * oddiel::SEKTOR)),
@@ -845,7 +884,7 @@ mod platforma {
             }
             Some(Err(e)) => t += &format!(" · HYBRIDNÝ OBRAZ SA NESKOPÍROVAL – {e}"),
         }
-        t
+        (t, domov_riadok)
     }
 
     /// R247: kľúč domácnosti (zberač meraní) – uložený, alebo pri zápise nový zo systémového generátora.
@@ -863,7 +902,15 @@ mod platforma {
 
     /// R247: zoznam zapísaných kariet (`%APPDATA%\ORCHIDEA\zapisane.txt`) – zberač a relácia A z neho vedia,
     /// čo je na ktorej karte (obraz, meno, odtlačok), aj keď sa krabička ešte neozvala.
-    fn zapis_do_zoznamu(u: &Uloha, d: &InfoDisku, n: &Nastavenie, odtlacok: &str, druhy: Option<&str>) {
+    /// H165: aj riadok o mene a ikone S2/S3 z priečinka meraní (len áno/nie, rozmer ikony, odtlačok 8 znakov).
+    fn zapis_do_zoznamu(
+        u: &Uloha,
+        d: &InfoDisku,
+        n: &Nastavenie,
+        odtlacok: &str,
+        druhy: Option<&str>,
+        domov: Option<&str>,
+    ) {
         let Some(p) = sklenik_korene::zber::priecinok_nastavenia() else { return };
         let _ = std::fs::create_dir_all(&p);
         let cas = std::time::SystemTime::now()
@@ -872,7 +919,7 @@ mod platforma {
             .unwrap_or(0);
         let obraz = std::path::Path::new(u.obraz).file_name().map(|m| m.to_string_lossy().to_string());
         let riadok = format!(
-            "cas_unix={cas} · disk {} ({}, {}, {}) · obraz {} · meno {} · zberac {} · odtlacok {odtlacok}{}\r\n",
+            "cas_unix={cas} · disk {} ({}, {}, {}) · obraz {} · meno {} · zberac {} · odtlacok {odtlacok}{}{}\r\n",
             u.disk,
             d.model,
             d.zbernica.popis(),
@@ -881,6 +928,7 @@ mod platforma {
             n.meno.as_deref().unwrap_or("–"),
             if n.zberac.is_some() { "áno" } else { "nie" },
             druhy.map(|t| format!(" · {t}")).unwrap_or_default(),
+            domov.map(|t| format!(" · {}", crate::domov_karta::do_zoznamu(t))).unwrap_or_default(),
         );
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p.join("zapisane.txt"))
         {
@@ -921,6 +969,9 @@ mod platforma {
             "✅ {} a overené – odtlačok BLAKE3 {odtlacok}",
             if zapisovat { "zapísané" } else { "zhoda" }
         );
+        if let Some(t) = DOMOV_KARTY.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat) {
+            println!("{t}");
+        }
         if zapisovat {
             println!("Kartu môžete vybrať a vložiť do Raspberry Pi.");
             println!("{}", sklenik_karta::RADA_UMIESTNENIE);
