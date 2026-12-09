@@ -1383,24 +1383,17 @@ impl Obrazovka {
     /// šetriča preč, riadok `SETRIC koniec` (ak bol šetrič na obrazovke). Pri čiernom a vypnutom obraze rovinu už
     /// vymenilo `Kms::stav_obrazu` – len sa zruší buffer. Počas šetriča nič.
     fn koniec_roviny_setrica(&mut self) {
-        use crate::setric_rovina::Navrat;
         if self.setric {
             return;
         }
         let Some(r) = self.setric_rovina.take() else { return };
         let t = std::time::Instant::now();
-        let navrat = match (self.kms.skry_setric(), self.stav_obrazu) {
-            (Ok(Some(false)), _) => Navrat::BezModesetu,
-            (Ok(Some(true)), _) => Navrat::SModesetom,
-            (Ok(None), StavObrazu::Cierny) => Navrat::Cierny,
-            (Ok(None), StavObrazu::Vypnuty) => Navrat::Vypnuty,
-            (Ok(None), StavObrazu::Zapnuty) => Navrat::TaIstaRovina,
-            (Err(e), _) => {
-                // Domov ju vráti zapnutím obrazu (`Kms::stav_obrazu` – buffer Domova, aj so zmenou režimu)
-                println!("TV šetrič: rovina sa na buffer Domova nevrátila ({e})");
-                Navrat::Chyba
-            }
-        };
+        let vysledok = self.kms.skry_setric();
+        if let Err(e) = &vysledok {
+            // Domov ju vráti zapnutím obrazu (`Kms::stav_obrazu` – buffer Domova, aj so zmenou režimu)
+            println!("TV šetrič: rovina sa na buffer Domova nevrátila ({e})");
+        }
+        let navrat = crate::setric_rovina::navrat(vysledok.as_ref().ok().copied(), self.stav_obrazu);
         if r.ohlaseny {
             println!("{}", r.riadok_konca(navrat, t.elapsed().as_millis() as u64));
         }
@@ -7630,6 +7623,12 @@ mod skusky {
         assert_eq!(riadok_domova("SETRIC 0"), RiadokDomova::Setric(0));
         assert_eq!(riadok_domova("SETRIC x"), RiadokDomova::Zaznam("SETRIC x"));
         assert_eq!(riadok_domova("SETRIC_ALBUM 10"), RiadokDomova::Zaznam("SETRIC_ALBUM 10"));
+        // H145: riadky denníka šetriča na menšej rovine nie sú príkaz `SETRIC N` – idú do záznamu
+        let z = "SETRIC zaciatok rovina=960x540:RG16 skalovanie=ano mbs=52 dovod_zaloha=- commit_ms=18";
+        assert_eq!(riadok_domova(z), RiadokDomova::Zaznam(z));
+        let k = "SETRIC koniec rovina=1920x1080:XR24 skalovanie=nie mbs=415 setric=960x540:RG16 navrat=bez_modesetu \
+                 navrat_ms=17 trvanie_min=14 dovod_zaloha=-";
+        assert_eq!(riadok_domova(k), RiadokDomova::Zaznam(k));
         assert_eq!(
             riadok_domova("TV počasie: údaje obnovené (3 dni)"),
             RiadokDomova::Zaznam("TV počasie: údaje obnovené (3 dni)")

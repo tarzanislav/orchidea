@@ -26,6 +26,7 @@
 //!   čierny alebo vypnutý obraz) – rovina, zväčšenie, tok z pamäte, dôvod zálohy, čas návratu. `DOMOV_POKOJ rovina=`
 //!   (H137, z `debugfs`) ukáže počas šetriča novú rovinu sama (rozmer a formát buffra na rovine).
 
+use crate::chlad::StavObrazu;
 use crate::kms::{Kreslenie, RGB565, zvacsenie_roviny};
 
 /// Ovládače, o ktorých z kódu jadra vieme, že hlavnú rovinu zväčšia a RGB565 prijmú (inak šetrič ako doteraz).
@@ -259,6 +260,21 @@ impl Navrat {
             Navrat::TaIstaRovina => "ta_ista_rovina",
             Navrat::Chyba => "chyba",
         }
+    }
+}
+
+/// **H145:** ako sa šetrič skončil podľa výsledku `Kms::skry_setric` (`None` = chyba – buffer šetriča ostal na
+/// rovine; `Some(Some(modeset))` = rovina sa vracala na buffer Domova; `Some(None)` = rovina šetrič už neukazovala)
+/// a stavu obrazu po ňom: čierny a vypnutý obraz rovinu vymenili sami (`Kms::stav_obrazu`), pri zapnutom bol šetrič
+/// v buffri Domova (záloha, iný ovládač) alebo sa menšia rovina ešte neukázala (album bez fotky).
+pub fn navrat(skry: Option<Option<bool>>, stav: StavObrazu) -> Navrat {
+    match (skry, stav) {
+        (None, _) => Navrat::Chyba,
+        (Some(Some(false)), _) => Navrat::BezModesetu,
+        (Some(Some(true)), _) => Navrat::SModesetom,
+        (Some(None), StavObrazu::Cierny) => Navrat::Cierny,
+        (Some(None), StavObrazu::Vypnuty) => Navrat::Vypnuty,
+        (Some(None), StavObrazu::Zapnuty) => Navrat::TaIstaRovina,
     }
 }
 
@@ -585,6 +601,35 @@ mod skusky {
                 assert!((186..=189).contains(&c), "kanál {s}: {c}");
             }
         }
+    }
+
+    /// Návrat do Domova: rovina späť bez zmeny režimu (alebo s ňou, keď ju jadro bez nej odmietne), čierny a vypnutý
+    /// obraz rovinu vymenili sami, šetrič v buffri Domova – tá istá rovina, chyba – rovina šetriča ostala.
+    #[test]
+    fn h145_navrat_do_domova() {
+        use StavObrazu::*;
+        assert_eq!(navrat(Some(Some(false)), Zapnuty), Navrat::BezModesetu);
+        assert_eq!(navrat(Some(Some(true)), Zapnuty), Navrat::SModesetom);
+        assert_eq!(navrat(Some(None), Cierny), Navrat::Cierny);
+        assert_eq!(navrat(Some(None), Vypnuty), Navrat::Vypnuty);
+        assert_eq!(navrat(Some(None), Zapnuty), Navrat::TaIstaRovina);
+        assert_eq!(navrat(None, Zapnuty), Navrat::Chyba);
+        let r = RovinaSetrica::nova(
+            Some(k(960, 540, 16)),
+            k(1920, 1080, 32),
+            (1920, 1080),
+            50.0,
+            1.0,
+            "-".into(),
+        );
+        assert!(
+            r.riadok_konca(Navrat::Chyba, 5).starts_with("SETRIC koniec rovina=960x540:RG16 skalovanie=ano")
+        );
+        assert!(
+            r.riadok_konca(Navrat::Vypnuty, 5)
+                .contains("rovina=vypnuta mbs=0 setric=960x540:RG16 navrat=vypnuty")
+        );
+        assert!(r.riadok_konca(Navrat::SModesetom, 5).contains("navrat=s_modesetom"));
     }
 
     /// Riadky denníka: začiatok na menšej rovine, záloha zväčšením, šetrič ako doteraz, koniec návratom a čiernym.
