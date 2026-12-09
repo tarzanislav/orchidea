@@ -951,6 +951,8 @@ fn slucka<O: ObrazovkaSw>(
         // zbierajú od poslednej známej polohy, posun raz po pokoji)
         pret.poloha(p.stav(sys::monotonny_ns()).cas_ns);
         let mut posun_na: Option<i64> = None;
+        // H126 (nález H125 bod 2): Pokračovať z tejto dávky – zariadenie zvuku sa pustí až po posune tohto kola
+        let mut pustit_zvuk = false;
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
             let st = p.stav(t);
@@ -979,11 +981,7 @@ fn slucka<O: ObrazovkaSw>(
                             pret.zrus();
                             posun_na = Some(c);
                         }
-                        None => {
-                            if let Some(z) = zvuk.as_mut() {
-                                z.pauza(false);
-                            }
-                        }
+                        None => pustit_zvuk = true,
                     }
                 }
                 // H105: pretáčanie sa zbiera, presný cieľ z OSD (`PosunNa`) ide hneď
@@ -999,6 +997,7 @@ fn slucka<O: ObrazovkaSw>(
         if posun_na.is_none() {
             posun_na = pret.hotovy(Instant::now()).map(|(c, _)| c);
         }
+        let posunute = posun_na.is_some();
         if let Some(ciel_ns) = posun_na {
             let t = sys::monotonny_ns();
             let r = p.posun(ciel_ns, Posun::Presny).map_err(|e| format!("posun: {e}"))?;
@@ -1015,12 +1014,13 @@ fn slucka<O: ObrazovkaSw>(
             // vynechané snímky okolo posunu nie sú nestíhanie dekodéra
             okno.0 = Instant::now();
             okno.1 = p.stav(t).synchronizacia.vynechanych;
-            if let Some(z) = zvuk.as_mut() {
-                z.zahod();
-            }
             cakajuci = None;
             koniec_toku = false;
             koniec_dekodera = false;
+        }
+        // H126: zvuk po posune vyprázdniť a až potom pustiť pauzu
+        if let Some(z) = zvuk.as_mut() {
+            z.po_prikazoch(posunute, pustit_zvuk);
         }
         // 1. pakety do vlákna dekodéra (najviac PAKETOV_V_RADE nespracovaných)
         while !koniec_toku && d.miesto() {

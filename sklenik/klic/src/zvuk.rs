@@ -1164,6 +1164,20 @@ pub mod film {
             self.hrane = (0, self.zariadenie.cas_ns());
         }
 
+        /// **H126 (nález H125 bod 2):** koniec príkazov ovládača v kole slučky prehrávača – `posunute` = slučka v tomto
+        /// kole posunula (nezahraté rámce spred cieľa preč, [`PrudZvuku::zahod`]), `pokracuj` = v dávke bolo
+        /// Pokračovať (pustenie pauzy, [`PrudZvuku::pauza`]). Najprv vyprázdniť, potom pustiť: OSD po pauze pošle
+        /// v jednej dávke `[PosunNa, Pokracuj]` a zariadenie s pauzou (X96) pustené hneď pri Pokračovať hralo zvuk
+        /// spred cieľa, kým slučka posúvala (posun kontajnera, dekodér odznova – 60 ms = 2880 rámcov pri 48 kHz).
+        pub fn po_prikazoch(&mut self, posunute: bool, pokracuj: bool) {
+            if posunute {
+                self.zahod();
+            }
+            if pokracuj {
+                self.pauza(false);
+            }
+        }
+
         /// Rámce v zariadení, ktoré ešte nezazneli.
         pub fn oneskorenie(&self) -> Option<i64> {
             self.zariadenie.oneskorenie().ok()
@@ -1576,6 +1590,53 @@ pub mod film {
             s.hraj(1_000);
             assert_eq!(s.z.zaseknuti, 1);
             assert!(s.zahrate().len() > pred, "po strážcovi hrá");
+        }
+
+        /// **H126 (nález H125 bod 2):** pauza zariadením (X96), počas nej posun z OSD a OK – dávka
+        /// `[PosunNa, Pokracuj]` v jednom kole slučky, posun (kontajner, dekodér odznova) trvá 60 ms. Staré poradie
+        /// (pustiť pri Pokračovať, vyprázdniť až po posune) zahrá 2880 rámcov (60 ms) spred cieľa;
+        /// [`PrudZvuku::po_prikazoch`] (vyprázdniť, potom pustiť) ani jeden a zvuk od cieľa ide bez diery.
+        #[test]
+        fn h126_pokracovanie_v_davke_s_posunom() {
+            for nove in [false, true] {
+                let mut s = Sim::nova(true);
+                s.hraj(2_000);
+                s.pauza();
+                s.hraj(500);
+                let stare = s.zahrate().len();
+                // kolo slučky: Pokračovať (hodiny), posun na cieľ (nový zvuk od rámca 0) – 60 ms, potom zvuk
+                let t = s.f.cas_ns();
+                s.h.pokracuj(t);
+                s.h.posun(0, t);
+                if !nove {
+                    assert!(s.z.pauza(false));
+                }
+                s.f.uplynie(60);
+                if nove {
+                    s.z.po_prikazoch(true, true);
+                } else {
+                    s.z.zahod();
+                }
+                s.cakajuci = None;
+                s.dalsi = 0;
+                let spred_ciela = s.zahrate().len() - stare;
+                assert_eq!(
+                    spred_ciela,
+                    if nove { 0 } else { 2880 },
+                    "rámce spred cieľa (nové poradie: {nove})"
+                );
+                if nove {
+                    s.f.0.borrow_mut().zahrate.clear();
+                    s.hraj(2_000);
+                    assert!(s.zahrate().len() > 48_000, "po pokračovaní hrá od cieľa");
+                    bez_diery(&s.zahrate());
+                    assert_eq!(
+                        s.f.0.borrow().argumenty_pauzy,
+                        vec![true],
+                        "pauza zariadenia sa zrušila vyprázdnením"
+                    );
+                }
+            }
         }
 
         /// **H118:** posun počas pauzy – zariadenie ostane ticho až do Pokračovať (doteraz DROP zrušil pauzu

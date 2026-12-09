@@ -1104,6 +1104,8 @@ fn slucka_zvuku(
             return Ok(());
         }
         kolo(p, u64::from(v.posunov), None);
+        // H126: Pokračovať z dávky – zariadenie sa pustí až po posunoch dávky (aj pri poradí Pokračovať, posun)
+        let mut pustit_zvuk = false;
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
             let st = p.stav(t);
@@ -1125,9 +1127,7 @@ fn slucka_zvuku(
                 Prikaz::Pokracuj if st.pauza => {
                     p.pokracuj(t);
                     let c = pauza_bez_zvuku.pokracuj(None);
-                    if c.is_none() {
-                        z.pauza(false);
-                    }
+                    pustit_zvuk |= c.is_none();
                     c
                 }
                 Prikaz::Posun(o) => st.cas_ns.map(|c| (c + o).max(0)),
@@ -1143,6 +1143,7 @@ fn slucka_zvuku(
                 cakajuci = None;
             }
         }
+        z.po_prikazoch(false, pustit_zvuk);
         let mut zapisane = false;
         let mut nema_zvuk = false;
         for _ in 0..64 {
@@ -1258,6 +1259,9 @@ fn slucka(
         // po predošlom posune ešte nebežia (predtým sa také stlačenie zahodilo)
         pret.poloha(p.stav(sys::monotonny_ns()).cas_ns);
         let mut posun_na: Option<(i64, u32)> = None;
+        // H126 (nález H125 bod 2): Pokračovať z tejto dávky – zariadenie zvuku sa pustí až po posune tohto kola
+        // (`PrudZvuku::po_prikazoch`: najprv vyprázdniť), inak zahrá zvuk spred cieľa
+        let mut pustit_zvuk = false;
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
             let st = p.stav(t);
@@ -1287,11 +1291,7 @@ fn slucka(
                             let stlaceni = posun_na.map_or(0, |(_, n)| n);
                             posun_na = Some((c, stlaceni));
                         }
-                        None => {
-                            if let Some(z) = zvuk.as_mut() {
-                                z.pauza(false);
-                            }
-                        }
+                        None => pustit_zvuk = true,
                     }
                 }
                 // H105: pretáčanie sa zbiera, presný cieľ z OSD (`PosunNa`) ide hneď
@@ -1306,6 +1306,7 @@ fn slucka(
         if posun_na.is_none() {
             posun_na = pret.hotovy(Instant::now());
         }
+        let posunute = posun_na.is_some();
         if let Some((ciel_ns, stlaceni)) = posun_na {
             let od = p.stav(sys::monotonny_ns()).cas_ns;
             let r = p.posun(ciel_ns, Posun::Presny).map_err(|e| format!("posun: {e}"))?;
@@ -1323,12 +1324,13 @@ fn slucka(
             );
             v_dekoderi.clear();
             cas_paketu.clear();
-            if let Some(z) = zvuk.as_mut() {
-                z.zahod();
-            }
             cakajuci = None;
             koniec_toku = false;
             koniec_dekodera = false;
+        }
+        // H126: zvuk po posune vyprázdniť a až potom pustiť pauzu
+        if let Some(z) = zvuk.as_mut() {
+            z.po_prikazoch(posunute, pustit_zvuk);
         }
         // H74: strážca – po (re)štarte bez obrazu a dekodér 3 s nič nevrátil, hoci pakety čaká → znova od ďalšieho
         // bodu prístupu (IPTV 7. 12. 21:36: 16,5 s čierna obrazovka so zvukom, dekodovanych=8 zobrazenych=0)
