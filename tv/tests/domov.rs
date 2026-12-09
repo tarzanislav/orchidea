@@ -296,6 +296,53 @@ fn h164_nocna_orchidea_bez_casu_bez_hodin() {
     }
 }
 
+/// **H164 (kontrola šetriča, bod 6):** Nočná orchidea – pri **krajných polohách posunu proti vypáleniu** (±8 bodov,
+/// minúty ≡ 0, 2, 6, 8 mod 9) a dlhom dátume ostáva každý text **presne v bezpečnej ploche** (bez tolerancie) pri
+/// každej veľkosti písma a v každom jazyku.
+#[test]
+fn h164_nocna_orchidea_posun_v_bezpecnej_ploche() {
+    use orchidea_tv::Udalost;
+    use orchidea_tv::udalosti::{Cas, Datum};
+    let datumy = [
+        Datum { rok: 2026, mesiac: 9, den: 30, den_v_tyzdni: 3 },
+        Datum { rok: 2026, mesiac: 11, den: 30, den_v_tyzdni: 1 },
+    ];
+    let velkosti: Vec<VelkostPisma> =
+        if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    for vp in velkosti {
+        for j in jazyky() {
+            let v = vzhlad(&NOC, PozadieDomova::Farebne, j);
+            for datum in datumy {
+                // minúta 0 → posun (−8, −8), 2 → (+8, −8), 6 → (−8, +8), 8 → (+8, +8)
+                for minuta in [0u8, 2, 6, 8] {
+                    let mut d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), stupnica(vp));
+                    let _ = d.udalost(Udalost::Minuta(Cas { hodina: 23, minuta }, datum));
+                    let (_, merania) = zmeraj(|| kreslenie::setric(&d, &v, 1.0));
+                    assert!(merania.iter().any(|m| !m.ikona), "šetrič bez textu");
+                    for m in merania.iter().filter(|m| !m.ikona) {
+                        assert!(
+                            m.x >= TV_OKRAJ_X
+                                && m.x + m.w <= 1920.0 - TV_OKRAJ_X
+                                && m.y >= TV_OKRAJ_Y
+                                && m.y + m.h <= 1080.0 - TV_OKRAJ_Y,
+                            "šetrič {} {} {}. {}. min {minuta}: „{}“ mimo bezpečnej plochy ({:.0}, {:.0}, {:.0} × {:.0})",
+                            vp.text(),
+                            j.kod(),
+                            datum.den,
+                            datum.mesiac,
+                            m.co,
+                            m.x,
+                            m.y,
+                            m.w,
+                            m.h
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Súvislé oblasti bodov presne farby `f` (4-susednosť): (x0, y0, x1, y1, počet).
 fn oblasti(p: &orchidea_pismo::Platno, f: u32) -> Vec<(usize, usize, usize, usize, usize)> {
     let (w, h) = (p.sirka, p.vyska);
