@@ -903,6 +903,21 @@ fn h170_tabulka_vyuzitia_plochy() {
             z.menu().rez().velkost,
             z.rozmer_mriezky()
         );
+        // pred H170: menu tučným textom stupnice (PismoMenu::Tucne – ako Doplnky), knižnica pri jeho okraji
+        let tucne =
+            |m: orchidea_tv::lave_menu::LaveMenu<_>| m.s_pismom(orchidea_tv::lave_menu::PismoMenu::Tucne);
+        let menu_pred = tucne(menu_s3(st, PolozkaNavigacie::Filmy, true));
+        let iptv_pred = orchidea_tv::iptv::menu_iptv(st, orchidea_tv::iptv::CastIptv::ZivaTv, true)
+            .s_pismom(orchidea_tv::lave_menu::PismoMenu::Tucne);
+        println!(
+            "OBSAH PRED|{tv}|S3 menu do {:.0} (písmo {}), knižnica {:?} (plagát {:.0})|IPTV menu do {:.0} (písmo {})",
+            menu_pred.sirka(),
+            menu_pred.rez().velkost,
+            kniznica(st, menu_pred.sirka()).rozmer_mriezky(),
+            kniznica(st, menu_pred.sirka()).karty_na_obrazovke()[0].1.w,
+            iptv_pred.sirka(),
+            iptv_pred.rez().velkost
+        );
         for (meno, kresli) in obrazovky_h170(st) {
             let k = kresli(1.0, Jazyk::Sk);
             let (l, p) = pasy(&k);
