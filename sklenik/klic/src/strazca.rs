@@ -715,7 +715,8 @@ impl Default for VolbyChladu {
 ///   [`LEHOTA_ZIVOTA`] → normál.
 /// - H141 (H139 otvorené): ďalší film **rovnakého druhu** ([`DruhFilmu`] – dekodér, tok, rozmer, snímková frekvencia)
 ///   v tom istom prehrávaní (prepnutie stanice IPTV, reštart prehrávača S3) – do [`PLATNOST_NAUCENEHO`] po konci
-///   predošlého alebo bez neho – ponechá naučený stav (úroveň, dno, jadrá); iný druh = nový rozbeh.
+///   predošlého alebo bez neho – ponechá naučený stav (úroveň, takt dna, základ, predpoveď); prvý úsek je rozbeh
+///   na 2 jadrách ako teplý štart (A 8:16); iný druh = nový rozbeh od začiatku.
 ///
 /// Čistá logika bez hardvéru: uplatní sa na úroveň regulátora ([`ChladnePrehravanie::obmedz`]) – strop taktu
 /// a jadier a pod ním dno filmu (regulátor by pri vyťažení nad 15 % a teplote nad cieľom film zadusil); v núdzi
@@ -897,7 +898,7 @@ impl ChladnePrehravanie {
             }
             return r;
         }
-        if let Some(r) = self.pokracuj_film(&druh, teplota, teraz) {
+        if let Some(r) = self.pokracuj_film(&druh, teplota, profil, teraz) {
             return Some(r);
         }
         self.naucene = None;
@@ -965,10 +966,19 @@ impl ChladnePrehravanie {
 
     /// **H141 (H139 otvorené):** ďalší film rovnakého druhu ([`DruhFilmu`]) v tom istom prehrávaní – nový riadok
     /// `FILM`, kým film beží (bez konca predošlého), alebo najneskôr [`PLATNOST_NAUCENEHO`] po jeho konci a hostiteľ
-    /// medzitým neprestal prehrávať (poistka naučené zahodí). Naučený stav ostáva: úroveň, dno, jadrá dna, základ
-    /// obnovení bez snímky a predpoveď teploty; nový rozbeh (2 jadrá, H139) nie. Prvý úsek sa hodnotí ako rozbeh
-    /// (otvorenie stanice – vynechané snímky na dne zvýšia úroveň, dno nie). `None` = nový film.
-    fn pokracuj_film(&mut self, druh: &DruhFilmu, teplota: Option<f64>, teraz: Instant) -> Option<String> {
+    /// medzitým neprestal prehrávať (poistka naučené zahodí). Naučený stav ostáva: úroveň, dno (takt dna), základ
+    /// obnovení bez snímky a predpoveď teploty. Prvý úsek je **rozbeh na jadrách chladného prehrávania (2)** ako teplý
+    /// štart H139 – otvorenie dekodéra a plnenie vyrovnávacej pamäte sú náročnejšie ako ustálené hranie (8. 12. štarty
+    /// stanice na 1 jadre: 7 a 12 vynechaných snímok); na 1 jadro až po úseku na dne bez vynechaných snímok, v núdzi
+    /// pod stropom rozbeh tiež na 2 jadrách (H139). Prvý úsek sa hodnotí ako rozbeh (vynechané snímky na dne zvýšia
+    /// úroveň, dno nie). `None` = nový film.
+    fn pokracuj_film(
+        &mut self,
+        druh: &DruhFilmu,
+        teplota: Option<f64>,
+        profil: Option<Profil>,
+        teraz: Instant,
+    ) -> Option<String> {
         let ako = if self.film.as_ref().is_some_and(|f| f.druh.rovnaky(druh)) {
             "bez konca predošlého"
         } else if self.film.is_none()
@@ -983,17 +993,24 @@ impl ChladnePrehravanie {
         };
         self.naucene = None;
         let normal = self.normal();
+        // A 8:16 (8. 12. [F] štarty stanice na 1 jadre: 7 a 12 vynechaných snímok): rozbeh na jadrách chladného
+        // prehrávania ako teplý štart H139 – na dne 1 jadro až po úseku bez vynechaných snímok
+        let rozbeh_dve_jadra = self.jadier_dno < self.jadier_chlad;
+        let jadier_chlad = self.jadier_chlad;
         let f = self.film.as_mut()?;
         f.zivot = teraz;
         f.usekov = 0;
-        f.rozbeh_v_nudzi = false;
+        f.dno_dve_jadra = rozbeh_dve_jadra;
+        f.rozbeh_v_nudzi = rozbeh_dve_jadra && teplota.zip(profil).is_some_and(|(t, p)| t < p.strop);
         f.rozhodnutie = "dalsi_film";
         if let Some(t) = teplota {
             f.vyhlad.vzorka(teraz, t);
         }
         let (uroven, dno) = (f.uroven, f.dno);
+        let rozbeh =
+            if rozbeh_dve_jadra { format!(", rozbeh na {jadier_chlad} jadrách") } else { String::new() };
         Some(self.riadok_zmeny(&format!(
-            "ďalší film rovnakého druhu {ako}, {} – naučené ostáva, úroveň {uroven}/{normal}, dno {dno}",
+            "ďalší film rovnakého druhu {ako}, {} – naučené ostáva, úroveň {uroven}/{normal}, dno {dno}{rozbeh}",
             druh.dekoder
         )))
     }
@@ -2914,11 +2931,11 @@ mod skusky_h141 {
         assert_eq!(c.riadok("TV FILM_OTVARA najviac_s=30", Some(57.0), X96, t0 + s(40)), None);
         let r = c.riadok(FILM, Some(57.5), X96, t0 + s(42)).unwrap();
         assert!(
-            r.contains("strop 1000 MHz, jadrá 1 (ďalší film rovnakého druhu po konci predošlého, meson-vdec"),
+            r.contains("strop 1000 MHz, jadrá 2 (ďalší film rovnakého druhu po konci predošlého, meson-vdec"),
             "{r}"
         );
-        assert!(r.contains("naučené ostáva, úroveň 0/3, dno 0"), "{r}");
-        assert_eq!(jadra_takt(&c), (1, 1_000_000), "naučené 1 jadro na dne ostáva – nový rozbeh nie");
+        assert!(r.contains("naučené ostáva, úroveň 0/3, dno 0, rozbeh na 2 jadrách)"), "{r}");
+        assert_eq!(jadra_takt(&c), (2, 1_000_000), "takt dna naučený, rozbeh na 2 jadrách (A 8:16)");
         let st = c.riadok_stavu(t0 + s(61), Some(57.5), &urovne(&TAKTY_02, 4)[0], (0, 23), false, || None);
         assert!(st.unwrap().contains(" rozhodnutie=dalsi_film "));
         // prvý úsek po prepnutí je rozbeh: vynechané snímky (otvorenie) zvýšia úroveň, dno nie
@@ -2926,12 +2943,33 @@ mod skusky_h141 {
         assert!(r.contains("vynechaných 8 v rozbehu, úroveň 1/3"), "{r}");
         c.usek(&usek(0, 10.0), Some(58.0), X96, t0 + s(102)).unwrap();
         assert_eq!(c.uroven(), Some(0), "dno sa rozbehom nezdvihlo – pokoj späť na dno");
+        assert_eq!(jadra_takt(&c), (2, 1_000_000), "na dne 2 jadrá, kým úsek na dne nie je bez vynechaných");
+        let r = c.usek(&usek(0, 10.0), Some(58.0), X96, t0 + s(132)).unwrap();
+        assert!(r.contains("jadrá 1 (úsek na dne bez vynechaných snímok"), "{r}");
 
         // b) bez konca predošlého (nový riadok FILM, kým film beží)
         let mut c = naucena(t0);
         let r = c.riadok(FILM, Some(57.0), X96, t0 + s(40)).unwrap();
-        assert!(r.contains("bez konca predošlého"), "{r}");
+        assert!(
+            r.contains("strop 1000 MHz, jadrá 2 (ďalší film rovnakého druhu bez konca predošlého"),
+            "{r}"
+        );
+        assert_eq!(jadra_takt(&c), (2, 1_000_000));
+        // čistý rozbeh (bez vynechaných snímok, procesor pod 50 %) – hneď po prvom úseku 1 jadro
+        let r = c.usek(&usek(0, 20.0), Some(57.0), X96, t0 + s(70)).unwrap();
+        assert!(r.contains("jadrá 1 (úsek na dne bez vynechaných snímok"), "{r}");
         assert_eq!(jadra_takt(&c), (1, 1_000_000));
+
+        // d) v núdzi regulátora pod stropom (63 °C) – rozbeh tiež na 2 jadrách, takt regulátora (H139)
+        let mut c = naucena(t0);
+        c.riadok(VYSLEDOK, Some(63.0), X96, t0 + s(40));
+        c.riadok(FILM, Some(63.0), X96, t0 + s(42)).unwrap();
+        let najnizsia = urovne(&TAKTY_02, 4)[0];
+        assert_eq!((najnizsia.jadra, najnizsia.takt_khz), (1, 1_000_000));
+        let o = c.obmedz(najnizsia, true);
+        assert_eq!((o.jadra, o.takt_khz), (2, 1_000_000));
+        c.usek(&usek(0, 20.0), Some(63.0), X96, t0 + s(72));
+        assert_eq!(c.obmedz(najnizsia, true), najnizsia, "po prvom úseku v núdzi rozhoduje regulátor");
 
         // c) naučené zdvihnuté dno (vynechané snímky mimo rozbehu) prepnutie nezabudne
         let mut c = naucena(t0);
