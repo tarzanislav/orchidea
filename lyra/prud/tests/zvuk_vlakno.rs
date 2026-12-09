@@ -525,6 +525,11 @@ fn h106_prvy_segment_zvuku_503_pri_otvoreni_sa_zopakuje() {
     assert_eq!(pocet(&poz, |c| segment_jazyka(c, "cs") == Some(0)), 2, "503 a opakovanie");
     let mut p = Vec::new();
     citaj(&mut k, 0, 99, Duration::from_secs(3), &mut p);
+    // H122: obraz smie predbehnúť zvuk z vlákna o 2 s (spájanie) – zvuk dočítať (vyťažený stroj)
+    let od = Instant::now();
+    while p.iter().filter(|x| x.stopa == 1).count() < 3 * 47 && od.elapsed() < Duration::from_secs(3) {
+        citaj(&mut k, 0, usize::MAX, Duration::from_millis(20), &mut p);
+    }
     assert!(p.iter().filter(|x| x.stopa == 1).count() >= 3 * 47, "zvuk hrá");
 }
 
