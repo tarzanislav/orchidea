@@ -618,7 +618,8 @@ fn aplikacia_hybridu_pri_starte(jazyk: &'static str, odosli: &mpsc::Sender<Vstup
 }
 
 /// H48: meno a ikona dlaždice aplikácie hybridu do Domova – rovnaký mechanizmus ako vlastná dlaždica servera médií
-/// (C `Domov::nastav_dlazdicu`: PNG s alfou na podklade dlaždice). Bez mena a ikony naše meno a ikona doplnku.
+/// (C `Domov::nastav_dlazdicu`: PNG s alfou – H170 cez celú dlaždicu, priehľadné body ukážu pozadie Domova). Bez
+/// mena a ikony naše meno a ikona doplnku.
 ///
 /// **H162:** meno a ikona po poliach – zberač (`_domov/S2` na PC) > balík .deb > katalóg Domova.
 fn nastav_dlazdicu_hybridu(d: &mut Domov) -> Akcia {

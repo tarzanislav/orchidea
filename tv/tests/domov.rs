@@ -1157,3 +1157,52 @@ fn over_podnazov(meno: &str, d: &Domov, j: Jazyk, m: f32, i: usize, st: &Stupnic
     over_kontrast(meno, &NOC, &[(*t).clone()], &mut chyby);
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
+
+/// **H170** (vlastník 9. 12. 20:04): vlastná ikona S3/S2 z karty vyplní **celú dlaždicu** – priehľadná ikona sa
+/// oreže na svoj obsah (kruh 80 % strany sa dotkne okrajov dlaždice), priehľadné body ostanú priehľadné (bez nášho
+/// prechodu – v rohu dlaždice je pozadie Domova); nepriehľadná ikona iného pomeru strán sa oreže zo stredu
+/// (nedeformuje sa). Body štvorca 0xTTRRGGBB – TT = priehľadnosť.
+#[test]
+fn h170_vlastna_ikona_cez_celu_dlazdicu() {
+    use orchidea_vzhlad::ikony_aplikacii::Aplikacia as A;
+    let mut u = ukazka::udaje(Jazyk::Sk, false, 1.0);
+    u.aplikacie = vec![A::Lyra, A::ZivaTv, A::MedialnyServer, A::Doplnok, A::Nastavenia];
+    let mut d = Domov::so_stupnicou(u, stupnica(VelkostPisma::Bezne));
+    d.nastav_dlazdicu(A::MedialnyServer, Some("S3"), Some(&skusobna_ikona(300, true)));
+    let i = d.ikona_aplikacie(A::MedialnyServer).expect("ikona");
+    let (w, h) = (i.w, i.h);
+    let b = |x: usize, y: usize| i.body[y * w + x];
+    let kryte = |x: usize, y: usize| b(x, y) >> 24 < 32;
+    // kruh sa dotýka všetkých štyroch okrajov, rohy priehľadné (bez podkladu)
+    assert!(
+        kryte(1, h / 2) && kryte(w - 2, h / 2) && kryte(w / 2, 1) && kryte(w / 2, h - 2),
+        "kruh cez dlaždicu"
+    );
+    assert_eq!(b(0, 0) >> 24, 255, "roh priehľadný – bez nášho prechodu");
+    let stred = b(w / 2, h / 2);
+    assert!(stred >> 24 == 0 && ((stred >> 16) & 0xFF).abs_diff(0xF0) <= 2, "farba ikony {stred:08x}");
+    // nepriehľadná 2 : 1 (čierne okraje vľavo a vpravo, biely stred) – orez zo stredu, nie natiahnutie
+    let siroka = {
+        use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
+        let (sw, sh) = (400usize, 200usize);
+        let mut v = Vec::with_capacity(sw * sh * 3);
+        for _ in 0..sh {
+            for x in 0..sw {
+                v.extend_from_slice(if (100..300).contains(&x) { &[0xFF, 0xFF, 0xFF] } else { &[0, 0, 0] });
+            }
+        }
+        orchidea_formaty::png::zapis(
+            &Obraz::novy(sw, sh, Model::Rgb, false, Vzorky::U8(v)).unwrap(),
+            &Default::default(),
+        )
+        .unwrap()
+    };
+    d.nastav_dlazdicu(A::Doplnok, None, Some(&siroka));
+    let i = d.ikona_aplikacie(A::Doplnok).expect("ikona");
+    let (w, h) = (i.w, i.h);
+    // stred 200 × 200 je celý biely (čierne okraje 100 bodov vľavo a vpravo sú orezané), nepriehľadný
+    for (x, y) in [(2, 2), (w - 3, h - 3), (w / 2, h / 2), (2, h - 3)] {
+        let bod = i.body[y * w + x];
+        assert!(bod >> 24 == 0 && (0..3).all(|c| (bod >> (8 * c)) & 0xFF >= 0xF0), "({x}, {y}) {bod:08x}");
+    }
+}
