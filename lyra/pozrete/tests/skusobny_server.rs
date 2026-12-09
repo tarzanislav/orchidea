@@ -1161,11 +1161,13 @@ fn pretazenie_429_a_retry_after() {
 }
 
 /// Adresa, kde nik nepočúva (sieť „nejde“).
+///
+/// H132: port 1 (TCPMUX, RFC 1078 – nepoužíva sa) namiesto voľného portu, ktorý sa zavrie: súbežná skúška mohla ten
+/// istý port hneď dostať pre svoj server ([`spusti`] – `bind` na port 0) a „mŕtvy“ klient potom posielal do cudzej
+/// skúšky (slabé zariadenie f4c44ef: tu fronta 0 namiesto 4, v `pozrete_vsetky_druhy_cielov` 11 tiel namiesto 8).
+/// Port pod 1024 systém pri `bind` na port 0 nikdy nepridelí (Linux 32768–60999, Windows a macOS 49152–65535).
 fn mrtva_adresa() -> String {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
-    format!("http://127.0.0.1:{port}")
+    "http://127.0.0.1:1".into()
 }
 
 fn zaznam(udalost: UdalostFronty, cas: u64) -> ZaznamFronty {
