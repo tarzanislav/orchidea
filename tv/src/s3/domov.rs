@@ -1014,7 +1014,9 @@ impl DomovS3 {
     }
 }
 
-/// Štítky karty: zámok, chýbajúci súbor a odznaky servera (najviac dva sa zmestia).
+/// Štítky karty: zámok, chýbajúci súbor a odznaky servera (najviac dva sa zmestia). **H170** (vlastník 9. 12.,
+/// bod 10 – DÔLEŽITÉ): odznak **rozlíšenia** (1080, SD, 4K …) na plagáte v zoznamoch nie je – kvalita sa vyberá až
+/// v detaile ([`je_odznak_rozlisenia`]).
 pub(crate) fn stitky(j: Jazyk, p: &SuhrnPolozky) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     if p.zamknute {
@@ -1023,8 +1025,23 @@ pub(crate) fn stitky(j: Jazyk, p: &SuhrnPolozky) -> Vec<String> {
     if !p.dostupne {
         v.push(texty::text(j, "s3.polozka.chyba").to_string());
     }
-    v.extend(p.odznaky.iter().cloned());
+    v.extend(p.odznaky.iter().filter(|o| !je_odznak_rozlisenia(o)).cloned());
     v
+}
+
+/// **H170:** odznak servera je rozlíšenie obrazu – SD, HD, FHD, UHD, 2K, 4K, 8K, „Full HD“, počet riadkov
+/// (480 … 4320) s písmenom `p` / `i` alebo bez neho (bez ohľadu na veľké písmená a medzery).
+pub(crate) fn je_odznak_rozlisenia(o: &str) -> bool {
+    let o: String =
+        o.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>().to_ascii_lowercase();
+    if matches!(o.as_str(), "sd" | "hd" | "fhd" | "fullhd" | "uhd" | "2k" | "4k" | "8k" | "4kuhd" | "uhd4k") {
+        return true;
+    }
+    let cislo = o.strip_suffix('p').or_else(|| o.strip_suffix('i')).unwrap_or(&o);
+    matches!(
+        cislo,
+        "360" | "480" | "540" | "576" | "720" | "900" | "1080" | "1440" | "1600" | "2160" | "4320"
+    )
 }
 
 /// Názov a podnázov karty. Diel: názov seriálu a „S2 · D3 · názov dielu“ (bez názvu dielu, keď sa nezmestí do
@@ -1100,5 +1117,24 @@ fn oznam(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, text: &str, o: Obdlznik) 
     for riadok in &riadky {
         k.text(riadok, o.x + r(32.0), z, st.text, t.text);
         z += rozstup;
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::je_odznak_rozlisenia;
+
+    /// H170: odznaky rozlíšenia (na plagáte v zoznamoch nie sú) a iné odznaky (ostávajú).
+    #[test]
+    fn h170_odznak_rozlisenia() {
+        for o in [
+            "4K", "4k", "SD", "HD", "FHD", "Full HD", "UHD", "8K", "1080", "1080p", "1080i", "720p", "2160p",
+            "576i",
+        ] {
+            assert!(je_odznak_rozlisenia(o), "{o}");
+        }
+        for o in ["HDR", "HDR10", "DV", "Atmos", "5.1", "CZ", "2024", "IMAX", ""] {
+            assert!(!je_odznak_rozlisenia(o), "{o}");
+        }
     }
 }
