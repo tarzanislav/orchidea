@@ -20,6 +20,10 @@
 //! položka, ktorá nie je časť obrazovky (OK ju vykoná, aktívna časť ostáva, náhľad po pokoji nie je). Keď sa
 //! všetky položky so skupinami nezmestia do bezpečnej plochy ani pri najnižšom riadku (najväčšie písmo na malom TV),
 //! texty menu sú menšie ([`LaveMenu::rez`]) – inak by sa skupiny prekrývali.
+//!
+//! **H170** (vlastník 9. 12. na 02, body 5 a 29): písmo menu podľa aplikácie ([`PismoMenu`], [`LaveMenu::s_pismom`])
+//! – S3 o 1/3 menšie a bežným (nie tučným) ťahom, IPTV o 1/3 menšie a tučne; Doplnky ako doteraz (text tučne).
+//! Menšie písmo = nižšie riadky, menšie ikony a užší pás – obsahu ostane viac plochy.
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -29,7 +33,7 @@ use crate::udalosti::{Kluc, Mys};
 use orchidea_pismo::{DOLE, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_AKCIA_Y, tucny};
+use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TUCNE_MENU, TV_AKCIA_Y, tucny};
 use orchidea_vzhlad::prvky_tv;
 
 const H: f32 = 1080.0;
@@ -44,6 +48,19 @@ pub struct PolozkaMenu<T> {
     pub skupina: u8,
     /// dolná skupina (Nastavenia) – pri dolnom okraji
     pub dole: bool,
+}
+
+/// **H170:** písmo textov menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PismoMenu {
+    /// text stupnice tučne ([`StupnicaTv::menu`], H116) – Doplnky
+    #[default]
+    Tucne,
+    /// o 1/3 menšie (kategória stupnice – TV text × 2/3, [`StupnicaTv::kategoria`]) a bežným ťahom – S3 (vlastník
+    /// 9. 12., bod 5: „písmo o 1/3 menšie; tučné je príliš“)
+    MensieBezne,
+    /// o 1/3 menšie a tučne ako menu ([`TUCNE_MENU`]) – IPTV (bod 29: „o 1/3 menšie, Bold nechať“)
+    MensieTucne,
 }
 
 /// Pokoj po poslednom pohybe v menu, po ktorom sa obsah prepne na zameranú časť sám (vlastník 7. 12.: menu bez OK,
@@ -115,6 +132,8 @@ pub struct LaveMenu<T> {
     /// H121: podpoložky (nižšie, menším písmom) a akcie (len OK, bez náhľadu, aktívna časť ostáva)
     podpolozky: Vec<T>,
     akcie: Vec<T>,
+    /// H170: písmo textov menu
+    pismo: PismoMenu,
 }
 
 impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
@@ -135,6 +154,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             nahlad_bol: true,
             podpolozky: Vec::new(),
             akcie: Vec::new(),
+            pismo: PismoMenu::Tucne,
         };
         m.prepocitaj();
         m
@@ -157,11 +177,37 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         (H - 2.0 * TV_AKCIA_Y - pevne) / n
     }
 
-    /// **H121:** rez textov menu – tučný text stupnice ([`StupnicaTv::menu`]); keď by sa riadky ani najnižšie
-    /// (text a malý okraj) nezmestili do bezpečnej plochy, menší (na celé 2 body, nie pod rok pod plagátom).
+    /// **H170:** písmo textov menu ([`PismoMenu`]) – šírka pásu a výška položiek sa prepočítajú.
+    pub fn s_pismom(mut self, pismo: PismoMenu) -> LaveMenu<T> {
+        self.pismo = pismo;
+        self.prepocitaj();
+        self
+    }
+
+    /// H170: písmo textov menu.
+    pub fn pismo(&self) -> PismoMenu {
+        self.pismo
+    }
+
+    /// H170: rez textov menu podľa [`PismoMenu`] (pred zmenšením pri málo miesta – [`Self::rez`]).
+    fn zakladny_rez(&self) -> Rez {
+        let st = &self.stupnica;
+        match self.pismo {
+            PismoMenu::Tucne => st.menu(),
+            PismoMenu::MensieBezne => st.kategoria(),
+            PismoMenu::MensieTucne => {
+                let k = st.kategoria();
+                Rez { hrubka: k.hrubka * TUCNE_MENU, ..k }
+            }
+        }
+    }
+
+    /// **H121:** rez textov menu – tučný text stupnice ([`StupnicaTv::menu`]; H170 podľa [`PismoMenu`]); keď by sa
+    /// riadky ani najnižšie (text a malý okraj) nezmestili do bezpečnej plochy, menší (na celé 2 body, nie pod rok
+    /// pod plagátom).
     pub fn rez(&self) -> Rez {
         let st = &self.stupnica;
-        let z = st.menu();
+        let z = self.zakladny_rez();
         let najviac = (self.miesto_na_riadok() - st.rozmer(6.0)) / (1.0 - 2.0 * DOLE);
         if z.velkost <= najviac {
             return z;
@@ -174,7 +220,8 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     /// menším písmom“ – vlastník 8. 12.), najviac 3/4 textu položiek, nie menej ako rok pod plagátom.
     pub fn rez_podpolozky(&self) -> Rez {
         let st = &self.stupnica;
-        let k = tucny(st.kategoria());
+        // H170: S3 bežným ťahom ako položky
+        let k = if self.pismo == PismoMenu::MensieBezne { st.kategoria() } else { tucny(st.kategoria()) };
         let strop = (self.rez().velkost * 0.75 / 2.0).floor() * 2.0;
         let v = k.velkost.min(strop).max(st.rok_karty().velkost);
         Rez { velkost: v, hrubka: k.hrubka * v / k.velkost, ..k }
@@ -206,7 +253,9 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         }
         let st = &self.stupnica;
         let p = self.rez_podpolozky().velkost * (1.0 - 2.0 * DOLE);
-        (p + st.rozmer(14.0)).min(h)
+        // H170: pri menšom písme menu (S3, IPTV) je podpoložka blízko najmenšieho rezu – pri stlačených riadkoch
+        // (najväčšie písmo) ostane o r(6) nižšia ako položka, text sa do nej zmestí
+        (p + st.rozmer(14.0)).min(h - st.rozmer(6.0)).max(p.min(h))
     }
 
     /// Menu bez OK (vlastník 7. 12.): `Some(ms)`, keď má hostiteľ po `ms` bez ďalšieho klávesu poslať

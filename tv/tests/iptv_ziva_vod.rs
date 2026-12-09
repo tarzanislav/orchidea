@@ -181,8 +181,8 @@ fn h120_nahlad_spat_na_zivu_tv_po_oblubenych() {
     o.udalost(UdalostStanic::Pokoj);
     assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Oblubene);
     assert_eq!(o.menu().aktivna(), CastIptv::Oblubene);
-    k(&mut o, Kluc::Dole);
-    k(&mut o, Kluc::Dole);
+    // H170 (bod 30): Živá TV je prvá položka (blok Živá TV · Filmy · Seriály nad Hľadať · Obľúbené · História)
+    k(&mut o, Kluc::Zaciatok);
     assert_eq!(o.menu().zamerana(), Some(CastIptv::ZivaTv));
     assert!(o.potrebny_pokoj().is_some(), "náhľad späť na Živú TV");
     o.udalost(UdalostStanic::Pokoj);

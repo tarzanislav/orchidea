@@ -66,6 +66,14 @@ fn do_zony(o: &mut ZivaTv, z: ZonaZivej) {
     panic!("zóna {z:?} nedosiahnutá");
 }
 
+/// H170: zameranie menu na Hľadať (blok pod Živou TV, Filmami a Seriálmi – vlastník 9. 12., bod 30).
+fn na_hladat(o: &mut ZivaTv) {
+    k(o, Kluc::Zaciatok);
+    while o.menu().zamerana() != Some(orchidea_tv::iptv::CastIptv::Hladat) {
+        k(o, Kluc::Dole);
+    }
+}
+
 fn rel(nazov: &str, od: i64, koniec: i64) -> RelaciaZoznamu {
     RelaciaZoznamu { nazov: nazov.into(), od, koniec: Some(koniec) }
 }
@@ -141,8 +149,8 @@ fn prikazy_menu_a_prepinac() {
     do_zony(&mut o, ZonaZivej::Menu);
     // H120: aktívna časť menu = obsah (Obľúbené) – zameranie v menu na nej
     assert_eq!(o.menu().zamerana(), Some(CastIptv::Oblubene));
-    k(&mut o, Kluc::Dole);
-    k(&mut o, Kluc::Dole);
+    // H170 (vlastník 9. 12., bod 30): blok Živá TV · Filmy · Seriály hore, Hľadať · Obľúbené · História pod ním
+    k(&mut o, Kluc::Zaciatok);
     assert_eq!(o.menu().zamerana(), Some(CastIptv::ZivaTv));
     k(&mut o, Kluc::Dole);
     // H120: Filmy v tej istej obrazovke – kategórie VOD si vypýta od hostiteľa, zameranie do stĺpca kategórií
@@ -155,9 +163,9 @@ fn prikazy_menu_a_prepinac() {
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Vod(DruhVod::Serialy)));
     k(&mut o, Kluc::Vlavo);
     assert_eq!(o.menu().zamerana(), Some(CastIptv::Serialy));
-    k(&mut o, Kluc::Hore);
-    k(&mut o, Kluc::Hore);
-    k(&mut o, Kluc::Hore);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Dole);
     // História = kategória obrazovky (prázdna: hlásenie, zameranie ostane v menu)
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, None);
     assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Historia);
@@ -173,7 +181,9 @@ fn prikazy_menu_a_prepinac() {
     assert!(o.menu().sirka() > pred);
     // Obľúbené v menu = kategória Obľúbené
     k(&mut o, Kluc::Zaciatok);
-    k(&mut o, Kluc::Dole);
+    while o.menu().zamerana() != Some(CastIptv::Oblubene) {
+        k(&mut o, Kluc::Dole);
+    }
     k(&mut o, Kluc::Ok);
     assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Oblubene);
     assert_eq!(o.zameranie().0, ZonaZivej::Mriezka);
@@ -183,7 +193,7 @@ fn prikazy_menu_a_prepinac() {
 fn hladanie_cez_hostitela() {
     let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
     do_zony(&mut o, ZonaZivej::Menu);
-    k(&mut o, Kluc::Zaciatok);
+    na_hladat(&mut o);
     k(&mut o, Kluc::Ok);
     assert!(o.hladanie().is_some());
     for c in "šport".chars() {
@@ -207,7 +217,7 @@ fn h70_hladanie_vlavo_do_menu() {
     use orchidea_tv::iptv::CastIptv;
     let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
     do_zony(&mut o, ZonaZivej::Menu);
-    k(&mut o, Kluc::Zaciatok);
+    na_hladat(&mut o);
     k(&mut o, Kluc::Ok);
     assert!(o.hladanie().is_some());
     k(&mut o, Kluc::Znak('a'));
@@ -254,7 +264,8 @@ fn mys_menu_kategorie_a_karty() {
     let z = o.zameranie().1.unwrap();
     assert_eq!(o.mys(Mys::Stlacenie { x, y }).prikaz, Some(PrikazStanic::Prehraj(z)));
     // ikona menu: zameranie do menu a OK
-    let m = o.menu().polozka(4);
+    // H170: Filmy sú druhá položka (blok Živá TV · Filmy · Seriály hore)
+    let m = o.menu().polozka(1);
     let o2 = o.mys(Mys::Stlacenie { x: m.x + m.w / 2.0, y: m.y + m.h / 2.0 });
     assert_eq!(o2.prikaz, Some(PrikazStanic::Vod(DruhVod::Filmy)));
     // H120: Filmy v tej istej obrazovke – klik ako OK: zameranie do stĺpca kategórií VOD
@@ -332,7 +343,7 @@ fn historia_ako_kategoria() {
     k(&mut p, Kluc::Ok);
     assert!(p.kategorie().contains(&KategoriaStanic::Historia));
     while p.menu().zamerana() != Some(CastIptv::ZivaTv) {
-        k(&mut p, Kluc::Dole);
+        k(&mut p, Kluc::Hore);
     }
     k(&mut p, Kluc::Ok);
     assert_eq!(p.aktivna_kategoria(), KategoriaStanic::Vsetky);
@@ -363,7 +374,7 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, ZivaTv, Option<&'static str>)> {
     odpovedz(&mut h);
     do_zony(&mut h, ZonaZivej::Menu);
     while h.menu().zamerana() != Some(CastIptv::Historia) {
-        k(&mut h, Kluc::Hore);
+        k(&mut h, Kluc::Dole);
     }
     k(&mut h, Kluc::Ok);
     v.push(("prázdna história", h, Some("menu.historia")));
@@ -740,7 +751,7 @@ fn menu_bez_ok_v_zivej_tv() {
     assert_eq!(o.udalost(UdalostStanic::Pokoj).prikaz, None);
     assert_eq!(o.zameranie().0, ZonaZivej::Menu, "Hľadať len cez OK");
     while o.menu().zamerana() != Some(CastIptv::Filmy) {
-        k(&mut o, Kluc::Dole);
+        k(&mut o, Kluc::Hore);
     }
     assert_eq!(o.udalost(UdalostStanic::Pokoj).prikaz, Some(PrikazStanic::Vod(DruhVod::Filmy)));
 }

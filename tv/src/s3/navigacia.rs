@@ -120,8 +120,10 @@ pub fn menu_s3(
             dole: matches!(p, P::Nastavenia | P::Odhlasit),
         })
         .collect();
+    // H170 (vlastník 9. 12., bod 5): písmo menu o 1/3 menšie a nie tučné
     let mut m = LaveMenu::nove(st, polozky, aktivna, rozbalene)
-        .s_podpolozkami(&[P::FiltreNahodneho], &[P::NahodnyVyber, P::FiltreNahodneho]);
+        .s_podpolozkami(&[P::FiltreNahodneho], &[P::NahodnyVyber, P::FiltreNahodneho])
+        .s_pismom(crate::lave_menu::PismoMenu::MensieBezne);
     // hlavička knižnice (záložky a triedenie) a karty potrebujú aspoň takúto šírku – inak názvy len pri zameraní
     m.nastav_uzke(crate::s3::kniznica::pravy(&st) - m.sirka_s_nazvami() < st.rozmer(1150.0));
     m
