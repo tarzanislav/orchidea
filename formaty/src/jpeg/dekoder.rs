@@ -1017,6 +1017,36 @@ fn zaokruhli_do(v: f32, max: i32) -> u16 {
     (i + (c - i as f32 >= 0.5) as i32) as u16
 }
 
+/// Blok zmenšenej inverzie s `N` × `N` bodmi (N = 1, 2, 4 – náhľady a plagáty) do pásu riadkov: dekvantujú sa len
+/// nízke frekvencie, pevný počet bodov – prekladač cykly rozvinie; to isté ako všeobecná cesta v [`rovina`].
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn zmenseny_blok<const N: usize>(
+    blok: &[i16; 64],
+    kvant: &[f32; 64],
+    k: &mut [f32; 64],
+    s: &mut [f32; 64],
+    pas: &mut [u16],
+    sirka: usize,
+    bx: usize,
+    stred: f32,
+    max: i32,
+) {
+    for v in 0..N {
+        for u in 0..N {
+            let i = v * 8 + u;
+            k[i] = blok[i] as f32 * kvant[i];
+        }
+    }
+    dct::inverzia_zmensena_pevna::<N>(k, s);
+    for (riadok, body) in pas.chunks_exact_mut(sirka).zip(s.as_chunks::<N>().0) {
+        let ciel: &mut [u16; N] = (&mut riadok[bx * N..bx * N + N]).try_into().expect("N bodov");
+        for (o, &v) in ciel.iter_mut().zip(body) {
+            *o = zaokruhli_do(v + stred, max);
+        }
+    }
+}
+
 fn rovina(z: &Zlozka, n: usize, presnost: u8) -> Vec<u16> {
     let kvant = z.kvant.unwrap_or([1; 64]).map(|q| q as f32);
     let sirka = z.bw * n;
@@ -1056,13 +1086,20 @@ fn rovina(z: &Zlozka, n: usize, presnost: u8) -> Vec<u16> {
                     }
                     continue;
                 }
-                for &i in &pozicie {
-                    k[i] = blok[i] as f32 * kvant[i];
-                }
-                dct::inverzia_zmensena(&k, n, &mut s);
-                for (riadok, body) in pas.chunks_exact_mut(sirka).zip(s.chunks_exact(n)) {
-                    for (o, &v) in riadok[bx * n..bx * n + n].iter_mut().zip(body) {
-                        *o = zaokruhli_do(v + stred, max);
+                match n {
+                    1 => zmenseny_blok::<1>(blok, &kvant, &mut k, &mut s, pas, sirka, bx, stred, max),
+                    2 => zmenseny_blok::<2>(blok, &kvant, &mut k, &mut s, pas, sirka, bx, stred, max),
+                    4 => zmenseny_blok::<4>(blok, &kvant, &mut k, &mut s, pas, sirka, bx, stred, max),
+                    _ => {
+                        for &i in &pozicie {
+                            k[i] = blok[i] as f32 * kvant[i];
+                        }
+                        dct::inverzia_zmensena(&k, n, &mut s);
+                        for (riadok, body) in pas.chunks_exact_mut(sirka).zip(s.chunks_exact(n)) {
+                            for (o, &v) in riadok[bx * n..bx * n + n].iter_mut().zip(body) {
+                                *o = zaokruhli_do(v + stred, max);
+                            }
+                        }
                     }
                 }
             }

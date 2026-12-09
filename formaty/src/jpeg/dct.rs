@@ -137,10 +137,46 @@ fn inverzia_po_jednom(koef: &[f32; 64], von: &mut [f32; 64]) {
 
 /// Zmenšená inverzia: z 8×8 koeficientov N×N bodov (N = 1, 2, 4); výsledok v `von[y * n + x]`.
 pub fn inverzia_zmensena(koef: &[f32; 64], n: usize, von: &mut [f32; 64]) {
-    if n == 1 {
+    match n {
+        1 => inverzia_zmensena_pevna::<1>(koef, von),
+        // pevný počet bodov – prekladač cykly rozvinie a počíta vektorovo; súčty v tom istom poradí
+        2 => inverzia_zmensena_pevna::<2>(koef, von),
+        4 => inverzia_zmensena_pevna::<4>(koef, von),
+        _ => zmensena_n_vseobecne(koef, n, von),
+    }
+}
+
+/// [`inverzia_zmensena`] s počtom bodov `N` (1, 2, 4) známym pri preklade – bit po bite to isté.
+#[inline(always)]
+pub fn inverzia_zmensena_pevna<const N: usize>(koef: &[f32; 64], von: &mut [f32; 64]) {
+    if N == 1 {
         von[0] = koef[0] / 8.0;
         return;
     }
+    let b = baza_zmensena(N);
+    let mut stlpce = [0f32; 64];
+    for x in 0..N {
+        for k in 0..N {
+            let mut s = 0.0;
+            for v in 0..N {
+                s += koef[v * 8 + x] * b[v][k];
+            }
+            stlpce[k * 8 + x] = s;
+        }
+    }
+    for y in 0..N {
+        for k in 0..N {
+            let mut s = 0.0;
+            for u in 0..N {
+                s += stlpce[y * 8 + u] * b[u][k];
+            }
+            von[y * N + k] = s;
+        }
+    }
+}
+
+/// Pôvodná podoba s počtom bodov za behu (aj na skúšku zhody s [`zmensena_n`]).
+fn zmensena_n_vseobecne(koef: &[f32; 64], n: usize, von: &mut [f32; 64]) {
     let b = baza_zmensena(n);
     let mut stlpce = [0f32; 64];
     for x in 0..n {
@@ -233,6 +269,33 @@ mod testy {
             inverzia(&k, &mut s);
             for i in 0..64 {
                 assert!((s[i] - v[i]).abs() < 1e-3, "{} vs {}", s[i], v[i]);
+            }
+        }
+    }
+
+    /// Zmenšená inverzia s pevným počtom bodov (2, 4) = všeobecná podoba bit po bite (aj záporné nuly).
+    #[test]
+    fn zmensena_pevna_ako_vseobecna() {
+        let mut stav = 5u64;
+        for i in 0..20_000u32 {
+            let mut k = [0f32; 64];
+            for (j, c) in k.iter_mut().enumerate() {
+                stav = stav.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let r = (stav >> 40) as i32 % 2048 - 1024;
+                // riedke bloky (veľa núl, aj −0) ako v skutočných súboroch
+                *c = if (stav >> 20).is_multiple_of(4) || j == 0 {
+                    r as f32 * 1.5
+                } else if i.is_multiple_of(3) {
+                    -0.0
+                } else {
+                    0.0
+                };
+            }
+            for n in [2, 4] {
+                let (mut a, mut b) = ([0f32; 64], [0f32; 64]);
+                inverzia_zmensena(&k, n, &mut a);
+                zmensena_n_vseobecne(&k, n, &mut b);
+                assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "blok {i}, n {n}");
             }
         }
     }
