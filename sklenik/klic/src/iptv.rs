@@ -3113,6 +3113,10 @@ impl RelaciaIptv {
     fn ziadosti_vod(&mut self, v: &mut VysledokIptv) {
         // H120: aj knižnica vložená do Živej TV (Filmy, Seriály bez prechodu do inej obrazovky)
         let k = match &mut self.obrazovka {
+            // H131 (nález H129 D4, bod 20): náhľad Filmov a Seriálov (zameranie v ľavom menu, bez OK) – len
+            // kategórie VOD; položky (pri „Všetky“ celý katalóg poskytovateľa) a plagáty až po vstupe do stĺpca
+            // kategórií alebo mriežky (▶, OK) – chladný systém
+            ObrazovkaIptv::Stanice(z) if z.vod().is_some() && z.menu().v_menu() => return,
             ObrazovkaIptv::Stanice(z) => match z.vod_mut() {
                 Some(k) => k,
                 None => {
@@ -4189,6 +4193,94 @@ mod testy {
         assert!(v.prikazy.contains(&PrikazIptv::VodPredcitaj), "{:?}", v.prikazy);
         let ObrazovkaIptv::Stanice(zt) = &r.obrazovka else { panic!("Živá TV") };
         assert!(!zt.ma_vod_udaje(), "kategórie VOD predošlého zdroja v Živej TV nového");
+    }
+
+    /// H129 (kontrola, chladný systém): náhľad Filmov v ľavom menu (pokoj bez OK) – čo sa vypýta zo siete.
+    #[test]
+    fn h129_nahlad_filmov_bez_ok() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::iptv::{CastIptv as C, DruhVod, KategoriaVod, UdajeVod, ZiadostVod};
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        let mut u = udaje(20);
+        u.vod = true;
+        r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        let k = vec![KategoriaVod { id: "10".into(), meno: "Akcne".into() }];
+        r.sprava(SpravaIptv::Vod(Box::new(UdajeVod {
+            zdroj: "Doma".into(),
+            kategorie_filmov: k,
+            ..Default::default()
+        })));
+        let menu = |r: &RelaciaIptv| match &r.obrazovka {
+            ObrazovkaIptv::Stanice(z) => (z.menu().zamerana(), z.menu().v_menu()),
+            _ => panic!("Živá TV"),
+        };
+        let mut n = 0;
+        while !menu(&r).1 && n < 10 {
+            r.kluc(Kluc::Vlavo);
+            n += 1;
+        }
+        r.kluc(Kluc::Zaciatok);
+        let mut n = 0;
+        while menu(&r).0 != Some(C::Filmy) && n < 12 {
+            r.kluc(Kluc::Dole);
+            n += 1;
+        }
+        assert_eq!(menu(&r), (Some(C::Filmy), true));
+        let v = r.pokoj();
+        eprintln!("H129 náhľad Filmov bez OK: {:?}", v.prikazy);
+        assert!(
+            !v.prikazy
+                .contains(&PrikazIptv::VodPolozky(ZiadostVod { druh: DruhVod::Filmy, kategoria: None })),
+            "náhľad Filmov (len prechod šípkou) sťahuje celý katalóg Všetky: {:?}",
+            v.prikazy
+        );
+    }
+
+    /// H131 (nález H129 D4): po náhľade (len kategórie) ▶ do stĺpca kategórií – až teraz položky VOD.
+    #[test]
+    fn h131_polozky_vod_az_po_vstupe() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::iptv::{CastIptv as C, DruhVod, KategoriaVod, UdajeVod, ZiadostVod};
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        let mut u = udaje(20);
+        u.vod = true;
+        r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        let k = vec![KategoriaVod { id: "10".into(), meno: "Akcne".into() }];
+        r.sprava(SpravaIptv::Vod(Box::new(UdajeVod {
+            zdroj: "Doma".into(),
+            kategorie_filmov: k,
+            ..Default::default()
+        })));
+        let menu = |r: &RelaciaIptv| match &r.obrazovka {
+            ObrazovkaIptv::Stanice(z) => (z.menu().zamerana(), z.menu().v_menu()),
+            _ => panic!("Živá TV"),
+        };
+        let mut n = 0;
+        while !menu(&r).1 && n < 10 {
+            r.kluc(Kluc::Vlavo);
+            n += 1;
+        }
+        r.kluc(Kluc::Zaciatok);
+        let mut n = 0;
+        while menu(&r).0 != Some(C::Filmy) && n < 12 {
+            r.kluc(Kluc::Dole);
+            n += 1;
+        }
+        let v = r.pokoj();
+        let ObrazovkaIptv::Stanice(zt) = &r.obrazovka else { panic!("Živá TV") };
+        assert!(
+            zt.vod_kategorie().len() >= 3,
+            "kategórie VOD z pamäte hneď (bod 20): {:?}",
+            zt.vod_kategorie()
+        );
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazIptv::VodPolozky(_))), "{:?}", v.prikazy);
+        let v = r.kluc(Kluc::Vpravo);
+        assert!(!menu(&r).1, "▶ – zameranie v stĺpci kategórií");
+        assert!(
+            v.prikazy.contains(&PrikazIptv::VodPolozky(ZiadostVod { druh: DruhVod::Filmy, kategoria: None })),
+            "po vstupe do stĺpca položky: {:?}",
+            v.prikazy
+        );
     }
 
     /// H57-4: pohyb v zameranom ľavom menu Živej TV kreslí len pás menu na uloženom obsahu – bod po bode rovnako
