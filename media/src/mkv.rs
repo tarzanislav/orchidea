@@ -947,13 +947,27 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
 
     /// Je na `q` platný zhluk? Vráti jeho čas.
     fn over_zhluk(&mut self, q: u64) -> Vysledok<Option<i64>> {
-        let d = self.c.bajty(q, 32)?.to_vec();
+        let d = self.c.bajty(q, 64)?.to_vec();
         let Ok(Some(h)) = hlavicka(&d) else { return Ok(None) };
         if h.id != id::CLUSTER || h.velkost.is_some_and(|v| v > self.koniec.saturating_sub(q)) {
             return Ok(None);
         }
-        let zvysok = &d[h.dlzka..];
-        let Ok(Some(t)) = hlavicka(zvysok) else { return Ok(None) };
+        let mut zvysok = &d[h.dlzka..];
+        // nález H157: pred Timestamp smie byť CRC-32 (0xBF, RFC 8794 §11.3.1 – ffmpeg ho píše predvolene) alebo
+        // Void (0xEC); preskočiť ich (najviac 2), inak by sa žiadny zhluk nenašiel a posun skočil na koniec súboru
+        let mut t = None;
+        for _ in 0..3 {
+            let Ok(Some(x)) = hlavicka(zvysok) else { return Ok(None) };
+            if x.id == 0xBF || x.id == 0xEC {
+                let Some(v) = x.velkost.filter(|&v| v <= 16) else { return Ok(None) };
+                let Some(dalej) = zvysok.get(x.dlzka + v as usize..) else { return Ok(None) };
+                zvysok = dalej;
+                continue;
+            }
+            t = Some(x);
+            break;
+        }
+        let Some(t) = t else { return Ok(None) };
         let Some(v) = t.velkost.filter(|&v| t.id == id::TIMESTAMP && v <= 8) else { return Ok(None) };
         let Some(b) = zvysok.get(t.dlzka..t.dlzka + v as usize) else { return Ok(None) };
         Ok(uint(b).ok().and_then(|c| i64::try_from(c).ok()))
