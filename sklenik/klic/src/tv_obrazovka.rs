@@ -654,7 +654,7 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
     let kalendar =
         KALENDAR_MIEN.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(KalendarMien::CeskePrednostne);
     // I4 (F, návrh C #27 7433416118): Živá TV = IPTV (zdroje M3U a Xtream na karte); H34 (A): Filmy a seriály
-    // = doplnky LÝRY; vlastník 6. 12.: server médií ako aplikácia hneď za LÝROU (poradie robí Domov – C 4e8b695)
+    // = doplnky LÝRY; vlastník 6. 12.: server médií ako aplikácia hneď za LÝROU
     let mut aplikacie = vec![
         Aplikacia::Lyra,
         Aplikacia::MedialnyServer,
@@ -663,10 +663,12 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
         Aplikacia::Nastavenia,
         Aplikacia::StavKrabicky,
     ];
-    // H37: dlaždica aplikácie hybridu (S2) – poradie LÝRA → S3 → S2 (rozhodnutie vlastníka 6. 12. 10:49)
+    // H37: dlaždica aplikácie hybridu (S2); H161: poradie z jediného miesta `ikony_aplikacii::PORADIE_DOMOVA`
+    // (vlastník 9. 12. 14:42: LÝRA → S3 → Živá TV → S2 → Web → ostatné) – Domov ho zaistí aj sám (C)
     if je_aplikacia_hybridu() {
         crate::aplikacia_hybridu::zarad_dlazdicu(&mut aplikacie);
     }
+    orchidea_vzhlad::ikony_aplikacii::zorad_pre_domov(&mut aplikacie);
     // Domáca sieť (S3, R434) sa dá otvoriť vždy – bez siete alebo servera ukáže obrazovka S3 vlastnú chybu
     // (vlastník 3. 12. 22:02 na 05 RPi 400: zdroj bol tlmený, zameranie ho preskočilo – nedal sa otvoriť)
     UdajeDomova {

@@ -820,18 +820,16 @@ pub fn pre_domov(disk: &str, jazyk: &str, z_balika: bool, zrusit: &AtomicBool) -
     }
 }
 
-/// Poradie na Domove (rozhodnutie vlastníka 6. 12.): LÝRA → S3 (server médií) → aplikácia hybridu. (Domov
-/// rovnaké poradie zaistí aj sám – C `poradie_aplikacii`; tu kvôli zoznamu v údajoch a skúškam.)
+/// Dlaždica aplikácie hybridu (S2) do zoznamu aplikácií Domova – najviac raz, na miesto podľa jediného poradia
+/// `vzhlad::ikony_aplikacii::PORADIE_DOMOVA` (vlastník 9. 12. 14:42, H161): LÝRA → S3 (server médií) → Živá TV →
+/// S2 → Web → ostatné; teda za Živú TV, ak je, inak za S3, inak za LÝRU. (Domov to isté poradie zaistí aj sám –
+/// C `poradie_aplikacii`; tu kvôli zoznamu v údajoch a skúškam.)
 pub fn zarad_dlazdicu(aplikacie: &mut Vec<orchidea_vzhlad::ikony_aplikacii::Aplikacia>) {
-    use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
-    if aplikacie.contains(&Aplikacia::Doplnok) {
-        return;
+    use orchidea_vzhlad::ikony_aplikacii::{Aplikacia, zorad_pre_domov};
+    if !aplikacie.contains(&Aplikacia::Doplnok) {
+        aplikacie.push(Aplikacia::Doplnok);
     }
-    let za = [Aplikacia::MedialnyServer, Aplikacia::Lyra]
-        .iter()
-        .find_map(|a| aplikacie.iter().position(|x| x == a))
-        .map_or(0, |i| i + 1);
-    aplikacie.insert(za, Aplikacia::Doplnok);
+    zorad_pre_domov(aplikacie);
 }
 
 #[cfg(test)]
@@ -1142,17 +1140,39 @@ mod skusky {
         let _ = fs::remove_dir_all(&k);
     }
 
+    /// H161 (vlastník 9. 12. 14:42): S2 za Živú TV, ak je; inak za S3, inak za LÝRU; Web za S2; ostatné ďalej
+    /// v doterajšom poradí; najviac jedna dlaždica S2.
     #[test]
     fn poradie_dlazdic_a_hybrid_txt() {
         use orchidea_vzhlad::ikony_aplikacii::Aplikacia as A;
         let mut v = vec![A::Lyra, A::ZivaTv, A::Nastavenia];
         zarad_dlazdicu(&mut v);
-        assert_eq!(v, [A::Lyra, A::Doplnok, A::ZivaTv, A::Nastavenia]);
+        assert_eq!(v, [A::Lyra, A::ZivaTv, A::Doplnok, A::Nastavenia]);
         zarad_dlazdicu(&mut v);
         assert_eq!(v.iter().filter(|a| **a == A::Doplnok).count(), 1);
         let mut v = vec![A::Lyra, A::MedialnyServer, A::ZivaTv];
         zarad_dlazdicu(&mut v);
-        assert_eq!(v, [A::Lyra, A::MedialnyServer, A::Doplnok, A::ZivaTv]);
+        assert_eq!(v, [A::Lyra, A::MedialnyServer, A::ZivaTv, A::Doplnok]);
+        let mut v = vec![A::Lyra, A::MedialnyServer, A::FilmySerialy, A::Nastavenia];
+        zarad_dlazdicu(&mut v);
+        assert_eq!(v, [A::Lyra, A::MedialnyServer, A::Doplnok, A::FilmySerialy, A::Nastavenia]);
+        let mut v = vec![A::FilmySerialy, A::Lyra];
+        zarad_dlazdicu(&mut v);
+        assert_eq!(v, [A::Lyra, A::Doplnok, A::FilmySerialy]);
+        // zoznam KLÍČa (`tv_obrazovka::udaje`) s Webom: LÝRA, S3, Živá TV, S2, Web, potom ostatné
+        let mut v =
+            vec![A::Lyra, A::MedialnyServer, A::ZivaTv, A::FilmySerialy, A::WebovyPrehliadac, A::Nastavenia];
+        zarad_dlazdicu(&mut v);
+        let cakane = [
+            A::Lyra,
+            A::MedialnyServer,
+            A::ZivaTv,
+            A::Doplnok,
+            A::WebovyPrehliadac,
+            A::FilmySerialy,
+            A::Nastavenia,
+        ];
+        assert_eq!(v, cakane);
         assert_eq!(vyber_z_hybrid_txt("# x\nprogram=doplnok\ndoplnok = abc \n").as_deref(), Some("abc"));
         assert_eq!(vyber_z_hybrid_txt("program=doplnok\n"), None);
         assert_eq!(locale_jazyka("sk"), "sk_SK");

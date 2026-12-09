@@ -37,6 +37,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // aplikácie a položky Domova
     ("aplikacia.lyra", "LÝRA", "LÝRA", "LÝRA"),
     ("aplikacia.ziva_tv", "Živá TV", "Živá TV", "Live TV"),
+    // H161 (vlastník 9. 12. 14:42): podnázov dlaždice Živá TV – druhý riadok pod menom, keď sa zmestí
+    ("aplikacia.ziva_tv_podnazov", "IPTV", "IPTV", "IPTV"),
     ("aplikacia.fotografie", "Fotografie", "Fotografie", "Photos"),
     ("aplikacia.subory", "Soubory", "Súbory", "Files"),
     ("aplikacia.web", "Web", "Web", "Web"),
@@ -988,6 +990,14 @@ pub fn kluc_aplikacie(a: Aplikacia) -> &'static str {
 /// Meno aplikácie alebo položky na Domove.
 pub fn aplikacia(j: Jazyk, a: Aplikacia) -> &'static str {
     text(j, kluc_aplikacie(a))
+}
+
+/// H161: podnázov dlaždice aplikácie na Domove (druhý riadok pod menom) – zatiaľ len Živá TV („IPTV“).
+pub fn podnazov_aplikacie(j: Jazyk, a: Aplikacia) -> Option<&'static str> {
+    match a {
+        Aplikacia::ZivaTv => Some(text(j, "aplikacia.ziva_tv_podnazov")),
+        _ => None,
+    }
 }
 
 /// Stav počasia slovom.

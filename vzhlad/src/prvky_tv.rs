@@ -171,13 +171,20 @@ pub fn aplikacia_s_ikonou(
         zameranie(k, t, zx, zy, zs, zs, zs * 0.24);
     }
     let f = farba_popisu.unwrap_or(if zamerana { t.text } else { t.text_druhy });
-    // pod zameranou ikonou je rámik – popis o kúsok nižšie, aby sa ho nedotýkal
-    let mut zakladna = y + s + rez.velkost + if zamerana { 28.0 } else { 20.0 };
-    for r in dva_riadky_v_sirke(k, popis, bunka - 8.0, rez) {
-        let sirka = k.sirka(&r, rez);
-        k.text(&r, x + (s - sirka) / 2.0, zakladna, rez, f);
-        zakladna += rez.velkost + 12.0;
+    for (i, r) in dva_riadky_v_sirke(k, popis, bunka - 8.0, rez).iter().enumerate() {
+        let sirka = k.sirka(r, rez);
+        k.text(r, x + (s - sirka) / 2.0, zakladna_popisu(y, s, rez, zamerana, i), rez, f);
     }
+}
+
+/// Základná čiara riadku `riadok` (0, 1) popisu pod ikonou aplikácie (ikona `s` bodov od `y`, rez `rez`); pod
+/// zameranou ikonou je rámik – popis o kúsok nižšie, aby sa ho nedotýkal. (H161: aj podnázov dlaždice na Domove.)
+pub fn zakladna_popisu(y: f32, s: f32, rez: Rez, zamerana: bool, riadok: usize) -> f32 {
+    let mut z = y + s + rez.velkost + if zamerana { 28.0 } else { 20.0 };
+    for _ in 0..riadok {
+        z += rez.velkost + 12.0;
+    }
+    z
 }
 
 /// Ikona s popisom vpravo (Zdroje, Systém); zameraná má rámik okolo ikony aj popisu. Vráti pravý okraj popisu.

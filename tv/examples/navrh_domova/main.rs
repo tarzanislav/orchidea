@@ -74,6 +74,13 @@ fn main() {
         &var,
         "domov_2_najvacsie_pismo_posun.png",
     );
+    // H161: zameraná Živá TV pri najväčšom písme – podnázov „IPTV“ pod menom (po radoch sa zmestí)
+    d.zamer(orchidea_tv::PrvokDomova::Aplikacia(orchidea_vzhlad::ikony_aplikacii::Aplikacia::ZivaTv));
+    uloz(
+        &kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p,
+        &var,
+        "domov_2_najvacsie_pismo_ziva_tv.png",
+    );
     // počasie čaká na údaje (miesto zadané, bez siete) a okno „Vypnúť?“
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         let mut u = ukazka::udaje(sk, true, 1.0);
