@@ -11,18 +11,17 @@ use super::plagat::{Plagat, na_cele_body, na_rozmer, rozmaz};
 use super::{AkciaS3, ZiadostObrazka};
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
-use crate::s3::kniznica::{PRAVY, texty_karty};
+use crate::s3::kniznica::{pravy, texty_karty};
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use lyra_s3::typy::{Blok, Domov, DruhBloku, DruhPolozky, SuhrnPolozky};
 use orchidea_pismo::Platno;
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_AKCIA_Y, TV_OKRAJ_X};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-const W: f32 = 1920.0;
 const H: f32 = 1080.0;
 
 /// Udalosť od hostiteľa.
@@ -212,7 +211,7 @@ impl DomovS3 {
         let st = self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let text = st.text.velkost;
-        let mut y = TV_OKRAJ_Y + st.nadpis.velkost + r(40.0);
+        let mut y = TV_AKCIA_Y + st.nadpis.velkost + r(40.0);
         let mut rady = Vec::new();
         // H116: plagát aj stĺpec ako v knižnici pri tom istom ľavom okraji (plagát 1 : 1, názov v celom stĺpci)
         let mriezka = crate::s3::kniznica::mriezka_kniznice(&st, lavy);
@@ -276,7 +275,7 @@ impl DomovS3 {
                     rady.push(rad_kariet(nadpis_radu(b), kluc_radu(b), Some(b.id.clone()), polozky, &mut y));
                 }
                 DruhBloku::Banner if !polozky.is_empty() => {
-                    let kh = r(300.0).min(H - 2.0 * TV_OKRAJ_Y - r(120.0));
+                    let kh = r(300.0).min(H - 2.0 * TV_AKCIA_Y - r(120.0));
                     let karty_y = y + 12.0 + kh * 0.025;
                     y = karty_y + kh + 12.0 + kh * 0.025;
                     rady.push(Rad {
@@ -288,9 +287,9 @@ impl DomovS3 {
                         hore,
                         dole: y,
                         karty_y,
-                        karta_w: PRAVY - lavy,
+                        karta_w: pravy(&st) - lavy,
                         karta_h: kh,
-                        stlpec_w: PRAVY - lavy,
+                        stlpec_w: pravy(&st) - lavy,
                         posun_x: 0.0,
                     });
                 }
@@ -311,9 +310,9 @@ impl DomovS3 {
                         hore,
                         dole: y,
                         karty_y: hore,
-                        karta_w: PRAVY - lavy,
+                        karta_w: pravy(&st) - lavy,
                         karta_h: h,
-                        stlpec_w: PRAVY - lavy,
+                        stlpec_w: pravy(&st) - lavy,
                         posun_x: 0.0,
                     });
                 }
@@ -378,7 +377,7 @@ impl DomovS3 {
     /// pod ňou sa stránka posunie o najmenej celých radov, aby bol celý viditeľný (horný rad je vždy celý).
     fn posun_y_pre(&self, rad: Option<usize>) -> f32 {
         let Some(r) = rad.and_then(|r| self.rady.get(r)) else { return 0.0 };
-        let (yh, yd, p) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y, self.posun_y);
+        let (yh, yd, p) = (TV_AKCIA_Y, H - TV_AKCIA_Y, self.posun_y);
         if r.hore - p >= yh - 0.5 && r.dole - p <= yd + 0.5 {
             return p;
         }
@@ -414,7 +413,7 @@ impl DomovS3 {
         let st = self.stupnica;
         let r = &mut self.rady[ri];
         let (krok, g) = (r.krok(&st), medzera(&st));
-        let sirka = PRAVY - self.lavy;
+        let sirka = pravy(&self.stupnica) - self.lavy;
         let x = c as f32 * krok;
         let stary = r.posun_x;
         if x < r.posun_x {
@@ -446,17 +445,17 @@ impl DomovS3 {
     fn pas_nadpisu(&self, ri: usize) -> Obdlznik {
         let st = &self.stupnica;
         let h = st.text.velkost * (orchidea_pismo::HORE - orchidea_pismo::DOLE);
-        Obdlznik::novy(0.0, self.rady[ri].hore - self.posun_y - 16.0, W, h + 32.0)
+        Obdlznik::novy(0.0, self.rady[ri].hore - self.posun_y - 16.0, self.stupnica.sirka_plochy, h + 32.0)
     }
 
     /// Pás radu na obrazovke.
     fn pas(&self, ri: usize) -> Obdlznik {
         let r = &self.rady[ri];
-        Obdlznik::novy(0.0, r.hore - self.posun_y - 24.0, W, r.dole - r.hore + 48.0)
+        Obdlznik::novy(0.0, r.hore - self.posun_y - 24.0, self.stupnica.sirka_plochy, r.dole - r.hore + 48.0)
     }
 
-    fn cela() -> AkciaS3 {
-        AkciaS3::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
+    fn cela(&self) -> AkciaS3 {
+        AkciaS3::Prekresli(Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, H))
     }
 
     /// Odozva na udalosť.
@@ -471,7 +470,7 @@ impl DomovS3 {
                 let predtym = self.zamerana().map(String::from);
                 self.domov = *d;
                 self.rozloz(predtym);
-                Self::cela()
+                self.cela()
             }
             UdalostDomovaS3::Obrazok(id, p) => {
                 let p = if self.polozka(&id).is_some_and(|s| s.zamknute) { rozmaz(&p) } else { p };
@@ -522,7 +521,7 @@ impl DomovS3 {
             let predtym = self.zamerana().map(String::from);
             self.domov = d;
             self.rozloz(predtym);
-            return Self::cela();
+            return self.cela();
         }
         self.domov = d;
         if zmenene.is_empty() {
@@ -530,7 +529,7 @@ impl DomovS3 {
         }
         self.verzia = crate::domov::nova_verzia();
         self.casti.clear();
-        let obrazovka = Obdlznik::novy(0.0, 0.0, W, H);
+        let obrazovka = Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, H);
         let mut oblast: Option<Obdlznik> = None;
         for ri in 0..self.rady.len() {
             for c in 0..self.rady[ri].polozky.len() {
@@ -632,7 +631,7 @@ impl DomovS3 {
         let posun_y = self.posun_y_pre(Some(nr));
         if posun_y != self.posun_y {
             self.posun_y = posun_y;
-            return Self::cela();
+            return self.cela();
         }
         let nova = if posunuty_riadok { self.pas(nr) } else { self.rozsah(nr, nc) };
         // H57: časti – karty (s rezervou na zväčšenie a tieň); H116: pás nadpisu radu už nie (názov zameranej karty
@@ -698,7 +697,7 @@ impl DomovS3 {
             let rad = &self.rady[ri];
             let krok = rad.krok(&self.stupnica);
             let od = (rad.posun_x / krok).floor() as usize;
-            let kariet = ((PRAVY - self.lavy) / krok).ceil() as usize + 2;
+            let kariet = ((pravy(&self.stupnica) - self.lavy) / krok).ceil() as usize + 2;
             for id in rad.polozky.iter().skip(od).take(kariet) {
                 if self.obrazky.contains_key(id) || self.ziadane.contains(id) {
                     continue;
@@ -757,7 +756,7 @@ impl DomovS3 {
             }
             let rad = &self.rady[ri];
             let krok = rad.krok(&self.stupnica);
-            let kariet = ((PRAVY - self.lavy) / krok).ceil() as usize + 2;
+            let kariet = ((pravy(&self.stupnica) - self.lavy) / krok).ceil() as usize + 2;
             let (od, n) = if pas.y > H {
                 pod += 1;
                 if pod > *rady_pod.end() {
@@ -816,7 +815,7 @@ impl DomovS3 {
     }
 
     fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
-        let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+        let mut k = Kreslic::novy(self.stupnica.sirka_plochy, H, mierka, v.tema.okolie);
         self.kresli_s_do(&mut k, v, oblast);
         k
     }
@@ -824,7 +823,7 @@ impl DomovS3 {
     /// H57 (A 7483156962 bod 6): nakreslí obrazovku do kresliča `k` (jeho mierka) – plátno a písmo (pamäť znakov) sa
     /// znova použijú, nová pamäť len pri inom rozmere. Bod po bode ako [`Self::kresli`].
     pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad) {
-        k.priprav(W, H, v.tema.okolie);
+        k.priprav(self.stupnica.sirka_plochy, H, v.tema.okolie);
         self.kresli_s_do(k, v, None);
     }
 
@@ -835,7 +834,7 @@ impl DomovS3 {
         v: &Vzhlad,
         casti: &[Obdlznik],
     ) -> Vec<(Obdlznik, Platno)> {
-        k.priprav(W, H, v.tema.okolie);
+        k.priprav(self.stupnica.sirka_plochy, H, v.tema.okolie);
         self.kresli_s_do(k, v, Some(casti));
         casti.iter().map(|&o| crate::kreslenie::vyrez(k, o)).collect()
     }
@@ -845,8 +844,10 @@ impl DomovS3 {
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None);
-        let (yh, yd) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y);
-        if self.posun_y == 0.0 && dnu(Obdlznik::novy(0.0, 0.0, W, yh + st.nadpis.velkost * 1.6)) {
+        let (yh, yd) = (TV_AKCIA_Y, H - TV_AKCIA_Y);
+        if self.posun_y == 0.0
+            && dnu(Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, yh + st.nadpis.velkost * 1.6))
+        {
             k.text(texty::text(j, "s3.domov.nadpis"), self.lavy, yh + st.nadpis.velkost, st.nadpis, t.text);
         }
         // zameranie na obrazovke – bez neho, keď je zamerané ľavé menu
@@ -890,11 +891,11 @@ impl DomovS3 {
                     }
                     for (c, id) in rad.polozky.iter().enumerate() {
                         let o = self.na_obrazovke(self.karta(ri, c));
-                        if o.x + o.w < 0.0 || o.x > W {
+                        if o.x + o.w < 0.0 || o.x > self.stupnica.sirka_plochy {
                             continue;
                         }
                         // karta za okrajom bezpečnej plochy – len obrázok
-                        let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= PRAVY + 0.5;
+                        let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= pravy(&self.stupnica) + 0.5;
                         let z = cely && zameranie == Some((ri, c));
                         if dnu(self.kresba_karty(ri, c, z)) {
                             let texty = texty_karty(st, self.stlpec_x(ri, o), rad.stlpec_w.max(o.w));
@@ -905,8 +906,12 @@ impl DomovS3 {
                         let c = rad.polozky.len();
                         let o = self.na_obrazovke(self.karta(ri, c));
                         let z = cely && zameranie == Some((ri, c));
-                        if o.x + o.w >= 0.0 && o.x <= W && dnu(self.kresba_karty(ri, c, z)) {
-                            let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= PRAVY + 0.5;
+                        if o.x + o.w >= 0.0
+                            && o.x <= self.stupnica.sirka_plochy
+                            && dnu(self.kresba_karty(ri, c, z))
+                        {
+                            let cela_karta =
+                                o.x >= self.lavy - 0.5 && o.x + o.w <= pravy(&self.stupnica) + 0.5;
                             karta_vsetko(k, v, st, o, z, !(cely && cela_karta));
                         }
                     }

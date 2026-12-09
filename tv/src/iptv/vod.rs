@@ -17,11 +17,10 @@ use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{StupnicaTv, TV_AKCIA_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova, rozstup_riadkov};
 use std::collections::{BTreeMap, BTreeSet};
 
-const W: f32 = 1920.0;
 const H: f32 = 1080.0;
 /// Najviac plagátov v pamäti (≈ 240 kB na plagát) – nad tým sa zahodia neviditeľné.
 const NAJVIAC_PLAGATOV: usize = 60;
@@ -146,11 +145,11 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     let r = |b: f32| st.rozmer(b);
     let dva_stlpce = st.mierka <= MIERKA_RIADKOV;
     // H116 (vlastník 8. 12.: „nevyužité pásy vľavo a vpravo“): po bezpečnú plochu akcie (3,5 %) ako knižnica S3
-    let (x0, x1) = (TV_AKCIA_X, W - TV_AKCIA_X);
-    let zalozky_y = TV_OKRAJ_Y;
+    let (x0, x1) = (st.akcia_x(), st.sirka_plochy - st.akcia_x());
+    let zalozky_y = TV_AKCIA_Y;
     let zalozky_h = r(64.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(16.0));
     let hore = zalozky_y + zalozky_h + r(28.0);
-    let dole = H - TV_OKRAJ_Y;
+    let dole = H - TV_AKCIA_Y;
     // H116: stĺpec kategórií o 1/3 užší a s písmom o 1/3 menším (ako stĺpec kategórií Živej TV)
     let sirka_kat = if dva_stlpce { r(254.0) } else { x1 - x0 };
     let kategorie = Obdlznik::novy(x0, hore, sirka_kat, dole - hore);
@@ -467,8 +466,8 @@ impl KniznicaVod {
         }
     }
 
-    fn cela() -> Option<Obdlznik> {
-        Some(Obdlznik::novy(0.0, 0.0, W, H))
+    fn cela(&self) -> Option<Obdlznik> {
+        Some(Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, H))
     }
 
     fn rozsir(o: Obdlznik) -> Obdlznik {
@@ -489,7 +488,7 @@ impl KniznicaVod {
 
     fn oblast_zaloziek(&self) -> Option<Obdlznik> {
         let ro = &self.roz;
-        Some(Obdlznik::novy(0.0, ro.zalozky_y - 24.0, W, ro.zalozky_h + 48.0))
+        Some(Obdlznik::novy(0.0, ro.zalozky_y - 24.0, self.stupnica.sirka_plochy, ro.zalozky_h + 48.0))
     }
 
     fn spoj(a: Option<Obdlznik>, b: Option<Obdlznik>) -> Option<Obdlznik> {
@@ -520,7 +519,7 @@ impl KniznicaVod {
     fn otvor_kategoriu(&mut self, p: PolozkaKategorii) -> OdozvaVod {
         if p == PolozkaKategorii::Hladat {
             self.hladanie = Some(Box::new(ZadanieTextu::nove(self.stupnica, self.pole_hladania(), None)));
-            return OdozvaVod { prikaz: None, prekresli: Self::cela() };
+            return OdozvaVod { prikaz: None, prekresli: self.cela() };
         }
         // chyba: znova otvorená kategória sa načíta znova
         if let Some(z) = self.ziadost(p)
@@ -538,7 +537,7 @@ impl KniznicaVod {
             self.zona = ZonaVod::Mriezka;
         }
         self.posun_do_pohladu();
-        OdozvaVod { prikaz: None, prekresli: Self::cela() }
+        OdozvaVod { prikaz: None, prekresli: self.cela() }
     }
 
     fn zamer_aktivnu(&mut self) {
@@ -566,7 +565,7 @@ impl KniznicaVod {
                             self.kat_i = i;
                         }
                         self.posun_do_pohladu();
-                        OdozvaVod { prikaz: None, prekresli: Self::cela() }
+                        OdozvaVod { prikaz: None, prekresli: self.cela() }
                     }
                     OdozvaZadania::Nic => nic,
                     OdozvaZadania::Prekresli(o) => OdozvaVod { prikaz: None, prekresli: Some(o) },
@@ -579,11 +578,11 @@ impl KniznicaVod {
                         self.zona = ZonaVod::Kategorie;
                         self.zamer_aktivnu();
                         self.posun_do_pohladu();
-                        OdozvaVod { prikaz: Some(PrikazVod::Hladaj(self.druh, t)), prekresli: Self::cela() }
+                        OdozvaVod { prikaz: Some(PrikazVod::Hladaj(self.druh, t)), prekresli: self.cela() }
                     }
                     OdozvaZadania::Spat => {
                         self.hladanie = None;
-                        OdozvaVod { prikaz: None, prekresli: Self::cela() }
+                        OdozvaVod { prikaz: None, prekresli: self.cela() }
                     }
                 }
             }
@@ -638,7 +637,7 @@ impl KniznicaVod {
         if self.hladanie.is_some() {
             return OdozvaVod::default();
         }
-        OdozvaVod { prikaz: None, prekresli: Self::cela() }
+        OdozvaVod { prikaz: None, prekresli: self.cela() }
     }
 
     fn kluc(&mut self, k: Kluc) -> OdozvaVod {
@@ -665,14 +664,14 @@ impl KniznicaVod {
                     self.prva_kat = 0;
                     self.zamer_aktivnu();
                     self.posun_do_pohladu();
-                    OdozvaVod { prikaz: None, prekresli: Self::cela() }
+                    OdozvaVod { prikaz: None, prekresli: self.cela() }
                 }
                 Kluc::Dole => {
                     self.zona = if self.pocet() > 0 { ZonaVod::Mriezka } else { ZonaVod::Kategorie };
                     if self.zona == ZonaVod::Kategorie {
                         self.zamer_aktivnu();
                     }
-                    OdozvaVod { prikaz: None, prekresli: Self::cela() }
+                    OdozvaVod { prikaz: None, prekresli: self.cela() }
                 }
                 Kluc::Spat => OdozvaVod { prikaz: Some(PrikazVod::Zavriet), prekresli: None },
                 _ => nic,
@@ -708,7 +707,7 @@ impl KniznicaVod {
                     Kluc::Ok => self.otvor_kategoriu(pk[self.kat_i]),
                     Kluc::Spat if !self.roz.dva_stlpce && self.pocet() > 0 => {
                         self.zona = ZonaVod::Mriezka;
-                        OdozvaVod { prikaz: None, prekresli: Self::cela() }
+                        OdozvaVod { prikaz: None, prekresli: self.cela() }
                     }
                     Kluc::Spat => OdozvaVod { prikaz: Some(PrikazVod::Zavriet), prekresli: None },
                     _ => nic,
@@ -739,7 +738,7 @@ impl KniznicaVod {
                         let o = if self.roz.dva_stlpce {
                             Self::spoj(self.oblast_kategorii(), self.oblast_mriezky())
                         } else {
-                            Self::cela()
+                            self.cela()
                         };
                         OdozvaVod { prikaz: None, prekresli: o }
                     }
@@ -821,7 +820,7 @@ impl KniznicaVod {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
-        let mut x = TV_AKCIA_X;
+        let mut x = self.stupnica.akcia_x();
         (self.prva_zalozka()..ZALOZKY.len())
             .map(|i| {
                 let w = k.sirka(texty::text(j, ZALOZKY[i].1), st.text) + 2.0 * r(28.0);
@@ -844,7 +843,7 @@ impl KniznicaVod {
     }
 
     fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
-        let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+        let mut k = Kreslic::novy(self.stupnica.sirka_plochy, H, mierka, v.tema.okolie);
         self.kresli_s_do(&mut k, v, oblast);
         k
     }
@@ -852,7 +851,7 @@ impl KniznicaVod {
     /// H57 (A 7483156962 bod 6): nakreslí obrazovku do kresliča `k` (jeho mierka) – plátno a písmo (pamäť znakov) sa
     /// znova použijú, nová pamäť len pri inom rozmere. Bod po bode ako [`Self::kresli`].
     pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad) {
-        k.priprav(W, H, v.tema.okolie);
+        k.priprav(self.stupnica.sirka_plochy, H, v.tema.okolie);
         self.kresli_s_do(k, v, None);
     }
 
@@ -863,7 +862,7 @@ impl KniznicaVod {
         v: &Vzhlad,
         casti: &[Obdlznik],
     ) -> Vec<(Obdlznik, Platno)> {
-        k.priprav(W, H, v.tema.okolie);
+        k.priprav(self.stupnica.sirka_plochy, H, v.tema.okolie);
         self.kresli_s_do(k, v, Some(casti));
         casti.iter().map(|&o| crate::kreslenie::vyrez(k, o)).collect()
     }
@@ -899,8 +898,8 @@ impl KniznicaVod {
             }
         }
         // vpravo meno zdroja a aktívna kategória (čo sa zmestí)
-        let x1 = W - TV_AKCIA_X;
-        let posledna = zal.last().map_or(TV_AKCIA_X, |(_, o)| o.x + o.w);
+        let x1 = self.stupnica.sirka_plochy - self.stupnica.akcia_x();
+        let posledna = zal.last().map_or(self.stupnica.akcia_x(), |(_, o)| o.x + o.w);
         let volne = x1 - posledna - r(48.0);
         let kat = self.text_kategorie(j, self.aktivna_kategoria());
         let vpravo = [format!("{} · {kat}", self.u.zdroj), kat, self.u.zdroj.clone()]
@@ -924,14 +923,20 @@ impl KniznicaVod {
             && self.aktivna_kategoria() != PolozkaKategorii::Hladat
             && dnu(Obdlznik::novy(
                 0.0,
-                H - TV_OKRAJ_Y - 2.0 * st.text.velkost,
-                W,
-                2.0 * st.text.velkost + TV_OKRAJ_Y,
+                H - TV_AKCIA_Y - 2.0 * st.text.velkost,
+                self.stupnica.sirka_plochy,
+                2.0 * st.text.velkost + TV_AKCIA_Y,
             ))
         {
             // jeden stĺpec: hlásenie pod kategóriami
-            let h = skrat(k, texty::text(j, self.text_prazdnej()), x1 - TV_AKCIA_X, st.text);
-            k.text(&h, TV_AKCIA_X, H - TV_OKRAJ_Y + DOLE * st.text.velkost, st.text, t.text_druhy);
+            let h = skrat(k, texty::text(j, self.text_prazdnej()), x1 - self.stupnica.akcia_x(), st.text);
+            k.text(
+                &h,
+                self.stupnica.akcia_x(),
+                H - TV_AKCIA_Y + DOLE * st.text.velkost,
+                st.text,
+                t.text_druhy,
+            );
         }
     }
 
@@ -990,7 +995,7 @@ impl KniznicaVod {
         for i in self.viditelne_indexy() {
             let o = self.karta(i);
             let cely = i / n < self.prvy_rad + vidno;
-            if !cely && o.y > H - TV_OKRAJ_Y {
+            if !cely && o.y > H - TV_AKCIA_Y {
                 continue;
             }
             if !dnu(self.kresba_karty(i, cely && self.zona == ZonaVod::Mriezka && i == self.polozka_i)) {
@@ -1022,11 +1027,16 @@ impl KniznicaVod {
         }
         let w = st.rozmer(prvky_tv::SIRKA_POSUVNIKA);
         let vyska = (vidno as f32 * ro.rad_h).min(ro.mriezka.h);
-        if dnu(Obdlznik::novy(W - TV_AKCIA_X - w - 4.0, ro.mriezka.y - 4.0, w + 8.0, vyska + 8.0)) {
+        if dnu(Obdlznik::novy(
+            self.stupnica.sirka_plochy - self.stupnica.akcia_x() - w - 4.0,
+            ro.mriezka.y - 4.0,
+            w + 8.0,
+            vyska + 8.0,
+        )) {
             prvky_tv::posuvnik(
                 k,
                 t,
-                W - TV_AKCIA_X - w,
+                self.stupnica.sirka_plochy - self.stupnica.akcia_x() - w,
                 ro.mriezka.y,
                 w,
                 vyska,
@@ -1178,7 +1188,7 @@ impl KniznicaVod {
 
     /// Oblasť mriežky s rámikom a zväčšením zameranej karty (prekreslenie obsahu).
     pub fn oblast_vlozenej(&self) -> Obdlznik {
-        self.oblast_mriezky().unwrap_or_else(|| Obdlznik::novy(0.0, 0.0, W, H))
+        self.oblast_mriezky().unwrap_or_else(|| Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, H))
     }
 
     /// Nakreslí len mriežku plagátov (s posuvníkom a hlásením prázdnej kategórie) – prvky, ktoré zasahujú do
