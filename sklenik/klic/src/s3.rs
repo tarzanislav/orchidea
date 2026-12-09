@@ -316,7 +316,17 @@ pub trait MiestoS3 {
     fn otvor_pamat(&self) -> io::Result<Otvorene> {
         self.otvor()
     }
+
+    /// **H153:** súbor zámku obnovy tokenov S3 (`flock` – vylúči vlákna aj procesy KLÍČA, ktoré obnovujú ten istý
+    /// obnovovací token); `None` = bez zámku. Mimo karty, aby karta nebola pripojená celý čas obnovy (sieť).
+    fn zamok_tokenov(&self) -> Option<PathBuf> {
+        None
+    }
 }
+
+/// **H153:** zámok obnovy tokenov S3 krabičky – tmpfs (`/run` je v RAM: nič na kartu ani do vnútornej pamäte),
+/// spoločný všetkým procesom KLÍČA.
+const ZAMOK_TOKENOV_KARTY: &str = "/run/sklenik/s3-tokeny.zamok";
 
 /// Otvorený priečinok S3; pri zániku sa oddiel odpojí (jadro pritom zapíše všetko) a pustí sa zámok zápisu karty.
 pub struct Otvorene {
@@ -354,6 +364,11 @@ impl MiestoS3 for Priecinok {
     fn otvor(&self) -> io::Result<Otvorene> {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.0)?;
         Ok(Otvorene { priecinok: self.0.clone(), bod: None, _zamok: None })
+    }
+
+    /// H153: vedľa tokenov (skúšky, počítač).
+    fn zamok_tokenov(&self) -> Option<PathBuf> {
+        Some(self.0.join("tokeny.zamok"))
     }
 }
 
@@ -400,6 +415,11 @@ impl MiestoS3 for OddielKarty {
     /// H71: na dátovom oddiele `ORCHIDEA/PAMAT/S3/`, bez neho `S3/` na prvom.
     fn otvor_pamat(&self) -> io::Result<Otvorene> {
         if self.ma_datovy() { self.otvor_na_datovom(PRIECINOK_PAMATE_S3) } else { self.otvor() }
+    }
+
+    /// H153: [`ZAMOK_TOKENOV_KARTY`] (tmpfs).
+    fn zamok_tokenov(&self) -> Option<PathBuf> {
+        Some(PathBuf::from(ZAMOK_TOKENOV_KARTY))
     }
 }
 
@@ -645,6 +665,16 @@ impl<M: MiestoS3> UlozenieTokenov for TokenyNaKarte<M> {
     fn zmaz(&mut self) -> io::Result<()> {
         let o = self.miesto.otvor()?;
         zmaz_slot(o.priecinok(), TOKENY)
+    }
+
+    /// **H153 (nález H151):** výhradný zámok obnovy ([`MiestoS3::zamok_tokenov`]) – klient pod ním znova prečíta
+    /// tokeny z karty a dvojicu obnovenú iným klientom (vlákno, proces) prevezme bez požiadavky na server.
+    fn zamkni(&mut self) -> io::Result<lyra_s3::ZamokTokenov> {
+        let Some(p) = self.miesto.zamok_tokenov() else { return Ok(lyra_s3::ZamokTokenov::ziadny()) };
+        if let Some(d) = p.parent() {
+            fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+        }
+        lyra_s3::tokeny::zamkni_subor(&p, lyra_s3::tokeny::CAKANIE_NA_ZAMOK)
     }
 }
 
@@ -4456,12 +4486,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     }
 
     /// **H93:** prístupový token sa obnovil vopred (pred požiadavkou, bez 401) – riadok do záznamu; token nikdy.
+    /// **H153:** aj zdroj každej obnovy – server, alebo dvojica z karty po inom klientovi (bez požiadavky na server).
     fn zaznam_tokenu(&mut self) {
-        if let Some(zostavalo) = self.klient.as_mut().and_then(|k| k.obnova_vopred()) {
+        let Some(k) = self.klient.as_mut() else { return };
+        let (vopred, zdroj) = (k.obnova_vopred(), k.zdroj_obnovy());
+        if let Some(zostavalo) = vopred {
             (self.posli)(SpravaS3::Zaznam(format!(
                 "S3: token obnovený vopred (platil ešte {} s)",
                 zostavalo.as_secs()
             )));
+        }
+        if let Some(z) = zdroj {
+            (self.posli)(SpravaS3::Zaznam(format!("S3: token obnovený (zdroj={})", z.text())));
         }
     }
 
@@ -14615,5 +14651,199 @@ mod skusky {
         assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)));
         assert!(v.prikazy.is_empty(), "{:?}", v.prikazy);
         assert!(v.zaznam.iter().any(|z| z.starts_with("S3: Moje zoznamy z pamäte (vek ")), "{:?}", v.zaznam);
+    }
+
+    /// H151/H153: stav skúšobného servera s rotáciou obnovovacieho tokenu.
+    #[derive(Default)]
+    struct StavH151 {
+        obnovovaci: String,
+        /// obnovovacie tokeny už použité (ďalšie použitie → 401 `refresh_token_reused`, zariadenie odhlásené)
+        pouzite: Vec<String>,
+        /// každý obnovovací token, ktorý prišiel
+        prijate: Vec<String>,
+        odhlasene: bool,
+        cislo: u32,
+    }
+
+    /// H151: base64url bez výplne (RFC 4648 5) – telo skúšobného JWT.
+    fn b64url_h151(d: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut s = String::new();
+        for k in d.chunks(3) {
+            let x = k.iter().enumerate().fold(0u32, |x, (i, &b)| x | (b as u32) << (16 - 8 * i));
+            for i in 0..=k.len() {
+                s.push(A[(x >> (18 - 6 * i) & 63) as usize] as char);
+            }
+        }
+        s
+    }
+
+    /// H151: prístupový token JWT s platnosťou 5 s od skutočných hodín (podpis sa neoveruje).
+    fn jwt_h151(n: u32) -> String {
+        let iat = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let telo = format!(r#"{{"sub":"u1","n":{n},"iat":{iat},"exp":{}}}"#, iat + 5);
+        format!(
+            "{}.{}.skusobny-podpis",
+            b64url_h151(br#"{"alg":"HS256","typ":"JWT"}"#),
+            b64url_h151(telo.as_bytes())
+        )
+    }
+
+    /// **H151:** skúšobný server – obnova s rotáciou (minutý obnovovací token → 401 `refresh_token_reused`
+    /// a odhlásenie zariadenia), prístupové tokeny JWT na 5 s; domov, ostatné `{}`.
+    struct ServerH151(std::sync::Arc<std::sync::Mutex<StavH151>>);
+
+    impl lyra_s3::Prenos for ServerH151 {
+        fn posli(
+            &mut self,
+            _: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            telo: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            let (stav, data): (u16, String) = match url.cesta.as_str() {
+                "/api/v1/auth/refresh" => {
+                    let j = rozober_json(telo.unwrap_or(&[])).unwrap();
+                    let r = j.kluc("refresh_token").and_then(|x| x.text()).unwrap_or_default();
+                    let mut st = self.0.lock().unwrap();
+                    st.prijate.push(r.clone());
+                    if st.odhlasene {
+                        (401, r#"{"status":401,"code":"device_signed_out"}"#.into())
+                    } else if st.pouzite.contains(&r) {
+                        st.odhlasene = true;
+                        (401, r#"{"status":401,"code":"refresh_token_reused"}"#.into())
+                    } else if r != st.obnovovaci {
+                        (401, r#"{"status":401,"code":"invalid_refresh_token"}"#.into())
+                    } else {
+                        st.pouzite.push(r);
+                        st.cislo += 1;
+                        st.obnovovaci = format!("OBNOVOVACI-TAJNY-151-{}", st.cislo);
+                        let a = jwt_h151(st.cislo);
+                        (
+                            200,
+                            format!(
+                                r#"{{"access_token":"{a}","expires_in":5,"refresh_token":"{}","token_type":"Bearer"}}"#,
+                                st.obnovovaci
+                            ),
+                        )
+                    }
+                }
+                "/api/v1/home" => (
+                    200,
+                    r#"{"version":"1","blocks":[{"id":"b1","type":"row","layout":"poster","item_ids":["m1"]}],
+                        "items":{"m1":{"id":"m1","kind":"movie","title":"Film","images":{}}}}"#
+                        .into(),
+                ),
+                _ => (200, "{}".into()),
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav,
+                    dovod: if stav == 200 { "OK".into() } else { "Unauthorized".into() },
+                    polia: vec![("content-type".into(), "application/json".into())],
+                },
+                telo: Box::new(io::Cursor::new(data.into_bytes())),
+            })
+        }
+    }
+
+    /// **H151 → H153 – dve vlákna S3 v jednom procese obnovia token naraz** (nález H151: vlákno skúšky spojenia po
+    /// štarte spustilo vlákno B, otvorenie S3 skôr vlastné vlákno A): obe s vlastným klientom a tými istými tokenmi
+    /// z karty (JWT na 5 s) – H117 ich zobudí pri 80 % platnosti naraz. Pred H153 poslali obe ten istý obnovovací
+    /// token → druhé `refresh_token_reused` → tokeny na karte zmazané, nové párovanie. S H153 (zámok tokenov,
+    /// karta znova pod ním) obnovu pošle len jedno, druhé novú dvojicu prevezme z karty: každý obnovovací token na
+    /// server raz, tokeny na karte ostanú; riadky `S3: token obnovený (zdroj=server|karta_iny_klient)` bez tokenov.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá vlákna ani dočasný priečinok")]
+    fn h151_dve_vlakna_s3_obnova_tokenu_naraz() {
+        use std::sync::{Arc, Mutex};
+        let d = docasny("h151");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        let stav = Arc::new(Mutex::new(StavH151 {
+            obnovovaci: "OBNOVOVACI-TAJNY-151-0".into(),
+            ..Default::default()
+        }));
+        let tokeny = Tokeny {
+            pristupovy: jwt_h151(0),
+            obnovovaci: "OBNOVOVACI-TAJNY-151-0".into(),
+            plati_s: Some(5),
+            zariadenie: Some("zar-151".into()),
+            druh: Some("Bearer".into()),
+            obnova_odoslana: false,
+        };
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
+        let spusti = || {
+            let st = stav.clone();
+            let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+                lyra_s3::Klient::novy(adresa, Box::new(ServerH151(st.clone())), ulozenie)
+            });
+            let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+            let tx = spusti_vlakno(
+                m.clone(),
+                Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
+                vytvor,
+                Box::new(move |s| {
+                    let _ = stx.send(s);
+                }),
+            )
+            .unwrap();
+            (tx, srx)
+        };
+        let (a, a_rx) = spusti();
+        let (b, b_rx) = spusti();
+        a.send(PrikazS3::Domov).unwrap();
+        b.send(PrikazS3::Predohrev).unwrap();
+        // H117: budenie pri 80 % z 5 s – zbierať záznam oboch, kým sa obe nepokúsili o obnovu (najviac 20 s)
+        let pokus = |z: &str| z.starts_with("S3: token obnovený vopred") || z.contains("obnova tokenu");
+        let (mut za, mut zb) = (Vec::<String>::new(), Vec::<String>::new());
+        let od = Instant::now();
+        while od.elapsed() < Duration::from_secs(20)
+            && !(za.iter().any(|z| pokus(z)) && zb.iter().any(|z| pokus(z)))
+        {
+            for (rx, z) in [(&a_rx, &mut za), (&b_rx, &mut zb)] {
+                while let Ok(s) = rx.recv_timeout(Duration::from_millis(50)) {
+                    if let SpravaS3::Zaznam(t) = s {
+                        z.push(t);
+                    }
+                }
+            }
+        }
+        // riadky zdroja idú hneď za obnovou – ešte chvíľu
+        std::thread::sleep(Duration::from_millis(300));
+        for (rx, z) in [(&a_rx, &mut za), (&b_rx, &mut zb)] {
+            z.extend(rx.try_iter().filter_map(|s| match s {
+                SpravaS3::Zaznam(t) => Some(t),
+                _ => None,
+            }));
+        }
+        drop((a, b));
+        let vsetko: Vec<&String> = za.iter().chain(zb.iter()).collect();
+        assert!(
+            za.iter().any(|z| pokus(z)) && zb.iter().any(|z| pokus(z)),
+            "obe vlákna obnovovali: {vsetko:?}"
+        );
+        {
+            let st = stav.lock().unwrap();
+            assert_eq!(
+                st.prijate,
+                ["OBNOVOVACI-TAJNY-151-0"],
+                "obnovovací token na server len raz: {vsetko:?}"
+            );
+            assert!(!st.odhlasene, "refresh_token_reused – zariadenie odhlásené");
+        }
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap().expect("tokeny na karte ostali");
+        assert_eq!(na_karte.obnovovaci, "OBNOVOVACI-TAJNY-151-1");
+        assert!(!na_karte.obnova_odoslana);
+        let zdroje: Vec<&&String> =
+            vsetko.iter().filter(|z| z.starts_with("S3: token obnovený (zdroj=")).collect();
+        assert_eq!(zdroje.len(), 2, "{vsetko:?}");
+        assert!(zdroje.iter().any(|z| z.as_str() == "S3: token obnovený (zdroj=server)"), "{vsetko:?}");
+        assert!(
+            zdroje.iter().any(|z| z.as_str() == "S3: token obnovený (zdroj=karta_iny_klient)"),
+            "{vsetko:?}"
+        );
+        assert!(!vsetko.iter().any(|z| z.contains("TAJNY") || z.contains("eyJ")), "tokeny nikdy do záznamu");
+        let _ = fs::remove_dir_all(&d);
     }
 }

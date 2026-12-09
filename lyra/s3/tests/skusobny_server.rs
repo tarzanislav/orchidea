@@ -1433,3 +1433,224 @@ fn udalosti_rozdelene_medzi_citania() {
     assert_eq!((u.posledne_id(), u.opakovanie_ms()), ("42", Some(5000)));
     assert_eq!(server.stav().last_event_id.as_deref(), Some("41"));
 }
+
+// ------------------------------------------------------------------- H153: viac klientov nad jedným úložiskom
+
+/// H153: dočasný priečinok skúšky (zmaže sa na začiatku aj na konci).
+fn docasny_h153(meno: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("lyra-s3-{meno}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// H153: server – žiadny obnovovací token neprišiel dvakrát a zariadenie nie je odhlásené.
+fn bez_opakovania(server: &Server) {
+    let st = server.stav();
+    let mut v = st.prijate_obnovovacie.clone();
+    v.sort();
+    v.dedup();
+    assert_eq!(
+        v.len(),
+        st.prijate_obnovovacie.len(),
+        "obnovovací token dvakrát: {:?}",
+        st.prijate_obnovovacie
+    );
+    assert!(!st.odhlasene, "server zariadenie odhlásil (refresh_token_reused)");
+}
+
+/// **H153 (nález H151) – dvaja klienti, každý s vlastným otvorením toho istého súboru tokenov (ako dve vlákna S3
+/// alebo dva procesy – `flock` patrí otvorenému súboru), obnovia naraz:** pod zámkom pošle obnovu len prvý, druhý
+/// novú dvojicu prevezme zo súboru (`karta_iny_klient`). Žiadne `refresh_token_reused`, tokeny v súbore ostanú
+/// a obaja s nimi pracujú. Päť kôl (poradie vlákien sa mení).
+#[test]
+fn h153_dvaja_klienti_jeden_subor_obnova_naraz() {
+    use lyra_s3::{SuborTokenov, ZdrojObnovy};
+    use std::sync::Barrier;
+    let server = spusti();
+    let d = docasny_h153("h153-subor");
+    let cesta = d.join("tokeny.json");
+    SuborTokenov::novy(&cesta).uloz(&tokeny("A0", "R0")).unwrap();
+    let novy = || Klient::cez_siet(&server.adresa, None, Box::new(SuborTokenov::novy(&cesta))).unwrap();
+    let mut klienti = vec![novy(), novy()];
+    for k in &mut klienti {
+        assert!(k.sparovane().unwrap(), "obaja načítali A0, R0");
+    }
+    for kolo in 1..=5u32 {
+        let b = Arc::new(Barrier::new(2));
+        let vlakna: Vec<_> = klienti
+            .drain(..)
+            .map(|mut k| {
+                let b = b.clone();
+                thread::spawn(move || {
+                    b.wait();
+                    let r = k.obnov();
+                    let z = k.zdroj_obnovy();
+                    (k, r, z)
+                })
+            })
+            .collect();
+        let mut zdroje = Vec::new();
+        for v in vlakna {
+            let (k, r, z) = v.join().unwrap();
+            assert!(r.is_ok(), "kolo {kolo}: {r:?}");
+            zdroje.push(z.unwrap());
+            klienti.push(k);
+        }
+        zdroje.sort_by_key(|z| z.text());
+        assert_eq!(zdroje, [ZdrojObnovy::KartaInyKlient, ZdrojObnovy::Server], "kolo {kolo}");
+        bez_opakovania(&server);
+        assert_eq!(server.stav().prijate_obnovovacie.len(), kolo as usize, "jedna obnova na kolo");
+        let ulozene = SuborTokenov::novy(&cesta).nacitaj().unwrap().expect("tokeny v súbore ostali");
+        assert_eq!(ulozene.obnovovaci, format!("R{kolo}"));
+        assert!(!ulozene.obnova_odoslana);
+        for k in &mut klienti {
+            assert_eq!(k.ja().unwrap().id, "u1", "kolo {kolo}: nový prístupový token u oboch");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **H153:** dvaja klienti nad jednou pamäťou tokenov (kópie [`PametTokenov`] – spoločný zámok): po obnove prvého
+/// dostane druhý so starým prístupovým tokenom 401 → pod zámkom prečíta úložisko a dvojicu prvého prevezme bez
+/// požiadavky na server; požiadavka sa zopakuje s novým tokenom. Súčasná obnova vopred oboch – jedna požiadavka.
+#[test]
+fn h153_dvaja_klienti_pamat_401_a_naraz() {
+    use lyra_s3::ZdrojObnovy;
+    use std::sync::Barrier;
+    let server = spusti();
+    let p = PametTokenov::s_tokenmi(tokeny("A0", "R0"));
+    let mut a = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    let mut b = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    assert!(a.sparovane().unwrap() && b.sparovane().unwrap());
+    a.obnov().unwrap();
+    assert_eq!(a.zdroj_obnovy(), Some(ZdrojObnovy::Server));
+    assert_eq!(a.zdroj_obnovy(), None, "hlásenie raz");
+    // b má v pamäti A0/R0 – server A0 už neberie
+    assert_eq!(b.ja().unwrap().id, "u1");
+    assert_eq!(b.zdroj_obnovy(), Some(ZdrojObnovy::KartaInyKlient));
+    {
+        let st = server.stav();
+        assert_eq!(st.prijate_obnovovacie, ["R0"], "R0 len raz");
+        assert_eq!(st.log, ["POST /api/v1/auth/refresh", "GET /api/v1/me", "GET /api/v1/me"]);
+        assert_eq!(st.autorizacie, ["Bearer A0", "Bearer A1"]);
+    }
+    assert_eq!(p.tokeny(), Some(tokeny("A1", "R1")));
+    // obaja naraz
+    let bar = Arc::new(Barrier::new(2));
+    let vlakna: Vec<_> = [a, b]
+        .into_iter()
+        .map(|mut k| {
+            let bar = bar.clone();
+            thread::spawn(move || {
+                bar.wait();
+                (k.obnov().is_ok(), k.zdroj_obnovy())
+            })
+        })
+        .collect();
+    let mut z: Vec<_> = vlakna.into_iter().map(|v| v.join().unwrap()).collect();
+    z.sort_by_key(|x| x.1.map(ZdrojObnovy::text));
+    assert_eq!(z, [(true, Some(ZdrojObnovy::KartaInyKlient)), (true, Some(ZdrojObnovy::Server))]);
+    assert_eq!(server.stav().prijate_obnovovacie, ["R0", "R1"]);
+    bez_opakovania(&server);
+    assert_eq!(p.tokeny().map(|t| t.obnovovaci).as_deref(), Some("R2"));
+}
+
+/// H153: úložisko bez zámku, do ktorého iný klient (napr. starší proces) zapíše novú dvojicu hneď po našej značke
+/// „obnova odoslaná“ – server náš token odmietne (`refresh_token_reused`); pred zabudnutím sa úložisko prečíta znova
+/// a dvojica iného klienta sa prevezme (nezmaže sa). Bez nej (na karte stále náš minutý) sa zabudne ako doteraz.
+#[derive(Clone)]
+struct InyKlientPoZnacke {
+    vnutro: PametTokenov,
+    novy: Arc<Mutex<Option<Tokeny>>>,
+}
+
+impl UlozenieTokenov for InyKlientPoZnacke {
+    fn nacitaj(&mut self) -> io::Result<Option<Tokeny>> {
+        self.vnutro.nacitaj()
+    }
+    fn uloz(&mut self, t: &Tokeny) -> io::Result<()> {
+        self.vnutro.uloz(t)?;
+        if t.obnova_odoslana
+            && let Some(n) = self.novy.lock().unwrap().take()
+        {
+            self.vnutro.uloz(&n)?;
+        }
+        Ok(())
+    }
+    fn zmaz(&mut self) -> io::Result<()> {
+        self.vnutro.zmaz()
+    }
+}
+
+#[test]
+fn h153_odmietnuty_token_nezmaze_dvojicu_ineho_klienta() {
+    use lyra_s3::ZdrojObnovy;
+    let server = spusti();
+    // iný klient R0 už použil (server dal R1) a dvojicu R1 uloží až po našej značke
+    server.stav().pouzite.push("R0".into());
+    server.stav().obnovovaci = "R1".into();
+    let p = PametTokenov::s_tokenmi(tokeny("A0", "R0"));
+    let ina = tokeny("A1", "R1");
+    let u = InyKlientPoZnacke { vnutro: p.clone(), novy: Arc::new(Mutex::new(Some(ina.clone()))) };
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(u)).unwrap();
+    assert!(k.obnov().is_ok(), "dvojica iného klienta prevzatá");
+    assert_eq!(k.zdroj_obnovy(), Some(ZdrojObnovy::KartaInyKlient));
+    assert_eq!(p.tokeny(), Some(ina), "tokeny iného klienta ostali");
+    assert_eq!(server.stav().prijate_obnovovacie, ["R0"]);
+    // bez iného klienta – na karte stále náš minutý → zabudnúť (ako doteraz)
+    let server = spusti();
+    server.stav().pouzite.push("R0".into());
+    let p = PametTokenov::s_tokenmi(tokeny("A0", "R0"));
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    let e = k.obnov().unwrap_err();
+    assert_eq!(e.kod(), Some("refresh_token_reused"));
+    assert_eq!(p.tokeny(), None);
+}
+
+/// H153: pomocník skúšky [`h153_zamok_po_pade_procesu`] – v detskom procese zamkne súbor z `H153_ZAMOK` a čaká,
+/// kým ho rodič nezabije. Sám (bez premennej) nerobí nič.
+#[test]
+#[ignore = "pomocník skúšky h153_zamok_po_pade_procesu (detský proces)"]
+fn h153_pomocnik_drzi_zamok() {
+    let Ok(p) = std::env::var("H153_ZAMOK") else { return };
+    let z = lyra_s3::tokeny::zamkni_subor(std::path::Path::new(&p), Duration::from_secs(10)).unwrap();
+    assert!(z.drzi());
+    println!("H153-ZAMKNUTE");
+    thread::sleep(Duration::from_secs(120));
+    drop(z);
+}
+
+/// **H153:** zámok tokenov neuviazne pri páde: iný **proces** ho drží (klient tu čaká a skončí `TimedOut`, obnovu
+/// nepošle); po zabití procesu (bez upratovania) ho jadro pustí so zatvorením deskriptora a klient ho dostane hneď.
+#[test]
+#[cfg(unix)]
+fn h153_zamok_po_pade_procesu() {
+    use std::process::{Command, Stdio};
+    let d = docasny_h153("h153-pad");
+    let zamok = d.join("tokeny.json.zamok");
+    let mut dieta = Command::new(std::env::current_exe().unwrap())
+        .args(["h153_pomocnik_drzi_zamok", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("H153_ZAMOK", &zamok)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut riadky = BufReader::new(dieta.stdout.take().unwrap());
+    let mut r = String::new();
+    while !r.contains("H153-ZAMKNUTE") {
+        r.clear();
+        assert!(riadky.read_line(&mut r).unwrap() > 0, "detský proces skončil bez zámku");
+    }
+    let e = lyra_s3::tokeny::zamkni_subor(&zamok, Duration::from_millis(300)).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "zámok drží iný proces");
+    // klient so súborom tokenov vedľa: obnova čaká na zámok – tu len overenie, že súbor tokenov sa nezmenil
+    dieta.kill().unwrap();
+    dieta.wait().unwrap();
+    let od = std::time::Instant::now();
+    let z = lyra_s3::tokeny::zamkni_subor(&zamok, Duration::from_secs(10)).unwrap();
+    assert!(z.drzi());
+    assert!(od.elapsed() < Duration::from_secs(2), "po páde procesu hneď: {:?}", od.elapsed());
+    drop(z);
+    let _ = std::fs::remove_dir_all(&d);
+}

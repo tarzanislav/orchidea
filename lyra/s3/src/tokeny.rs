@@ -3,11 +3,17 @@
 //! uloženie musí po návrate prežiť aj výpadok napájania (krabička sa vypína vytiahnutím zo zásuvky).
 //!
 //! Tokeny patria **len do dátového oddielu krabičky** (súbor s právami 0600) – nikdy do zberača meraní ani do
-//! záznamov. Tokeny smie mať v rukách len jeden program naraz (jeden [`crate::Klient`]).
+//! záznamov.
+//!
+//! **H153 (nález H151):** tie isté tokeny môže mať v rukách viac klientov ([`crate::Klient`]) – dve vlákna v jednom
+//! procese aj viac procesov (Domov, prehrávač, KLÍČ). Obnova preto ide pod **výhradným zámkom úložiska**
+//! ([`UlozenieTokenov::zamkni`]): klient pod ním úložisko znova prečíta – dvojicu, ktorú medzitým obnovil iný klient,
+//! prevezme bez požiadavky na server – inak obnoví a novú dvojicu uloží, až potom zámok pustí.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::typy::{Tokeny, rozober_json, tokeny_json, tokeny_z_json};
 
@@ -20,6 +26,70 @@ pub trait UlozenieTokenov {
     fn uloz(&mut self, t: &Tokeny) -> io::Result<()>;
     /// Zabudne tokeny (odhlásenie, odmietnutý obnovovací token); neexistujúce nie je chyba.
     fn zmaz(&mut self) -> io::Result<()>;
+    /// **H153:** výhradný zámok úložiska na čas obnovy tokenov – medzi klientmi v jednom procese aj medzi procesmi;
+    /// drží sa, kým žije vrátený [`ZamokTokenov`]. Predvolene bez zámku (úložisko jediného klienta).
+    fn zamkni(&mut self) -> io::Result<ZamokTokenov> {
+        Ok(ZamokTokenov::ziadny())
+    }
+}
+
+/// **H153:** najdlhšie čakanie na zámok tokenov – iný klient ho drží len počas jednej obnovy (spojenie najviac 10 s,
+/// nečinnosť 30 s); potom chyba [`io::ErrorKind::TimedOut`] a obnova sa nepošle (radšej ako ten istý obnovovací
+/// token dvakrát).
+pub const CAKANIE_NA_ZAMOK: Duration = Duration::from_secs(60);
+
+/// **H153:** výhradný zámok úložiska tokenov ([`UlozenieTokenov::zamkni`]); uvoľní sa zánikom – zámok súboru aj
+/// pri páde programu (jadro ho pustí so zatvorením deskriptora).
+#[must_use = "zámok platí, kým žije"]
+pub struct ZamokTokenov(Option<Box<dyn std::any::Any + Send>>);
+
+impl std::fmt::Debug for ZamokTokenov {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ZamokTokenov({})", if self.0.is_some() { "zamknuté" } else { "bez zámku" })
+    }
+}
+
+impl ZamokTokenov {
+    /// Bez zámku (úložisko jediného klienta, systém bez zámkov súborov).
+    pub fn ziadny() -> ZamokTokenov {
+        ZamokTokenov(None)
+    }
+
+    /// Zámok naozaj drží (nie [`ZamokTokenov::ziadny`]).
+    pub fn drzi(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// **H153:** výhradný zámok súboru `cesta` (vytvorí sa s právami 0600 a nikdy sa nemaže – zmazanie zámku by
+/// pustilo druhého na nový súbor): `flock(LOCK_EX)` cez [`std::fs::File::try_lock`] – zámok patrí otvorenému
+/// súboru, takže vylučuje procesy aj dve otvorenia v jednom procese. Čaká s odstupom 20 → 200 ms (nič netočí
+/// naprázdno) najviac `najdlhsie`, potom [`io::ErrorKind::TimedOut`]. Systém bez zámkov súborov (`Unsupported`)
+/// → bez zámku.
+pub fn zamkni_subor(cesta: &Path, najdlhsie: Duration) -> io::Result<ZamokTokenov> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let f = o.open(cesta)?;
+    let od = Instant::now();
+    let mut odstup = Duration::from_millis(20);
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(ZamokTokenov(Some(Box::new(f)))),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => {
+                return Ok(ZamokTokenov::ziadny());
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+        let zostava = najdlhsie.saturating_sub(od.elapsed());
+        if zostava.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "zámok tokenov drží iný klient"));
+        }
+        std::thread::sleep(odstup.min(zostava));
+        odstup = (odstup * 2).min(Duration::from_millis(200));
+    }
 }
 
 /// Tokeny v súbore: zápis do nového súboru vedľa (práva 0600), `fsync`, premenovanie na pôvodné meno
@@ -41,6 +111,14 @@ impl SuborTokenov {
     fn docasny(&self) -> PathBuf {
         let mut meno = self.cesta.file_name().map(|m| m.to_os_string()).unwrap_or_default();
         meno.push(".novy");
+        self.cesta.with_file_name(meno)
+    }
+
+    /// H153: vedľajší súbor zámku obnovy (`tokeny.json.zamok`) – samotný súbor tokenov sa pri zápise nahrádza
+    /// premenovaním, zámok na ňom by držal starý súbor.
+    pub fn subor_zamku(&self) -> PathBuf {
+        let mut meno = self.cesta.file_name().map(|m| m.to_os_string()).unwrap_or_default();
+        meno.push(".zamok");
         self.cesta.with_file_name(meno)
     }
 }
@@ -103,19 +181,40 @@ impl UlozenieTokenov for SuborTokenov {
             }
         }
     }
+
+    /// H153: `flock` na vedľajšom súbore [`SuborTokenov::subor_zamku`].
+    fn zamkni(&mut self) -> io::Result<ZamokTokenov> {
+        if let Some(p) = self.cesta.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(p)?;
+        }
+        zamkni_subor(&self.subor_zamku(), CAKANIE_NA_ZAMOK)
+    }
 }
 
 /// Tokeny len v pamäti (skúšky, počítač bez trvalého úložiska). Kópie zdieľajú ten istý obsah – skúška si
 /// nechá kópiu a vidí, čo klient uložil; `zapisov` počíta uloženia.
+/// H153: kópie zdieľajú aj zámok obnovy ([`UlozenieTokenov::zamkni`]) – dvaja klienti nad jednou pamäťou sa vylúčia.
 #[derive(Debug, Clone, Default)]
 pub struct PametTokenov {
     obsah: Arc<Mutex<(Option<Tokeny>, usize)>>,
+    zamok: Arc<(Mutex<bool>, Condvar)>,
+}
+
+/// H153: zámok [`PametTokenov`] – pri zániku sa pustí a zobudí čakajúceho.
+struct ZamokPamate(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for ZamokPamate {
+    fn drop(&mut self) {
+        let (m, c) = &*self.0;
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        c.notify_one();
+    }
 }
 
 impl PametTokenov {
     /// Pamäť s tokenmi (napr. zariadenie už spárované).
     pub fn s_tokenmi(t: Tokeny) -> PametTokenov {
-        PametTokenov { obsah: Arc::new(Mutex::new((Some(t), 0))) }
+        PametTokenov { obsah: Arc::new(Mutex::new((Some(t), 0))), ..Default::default() }
     }
 
     /// Aktuálne uložené tokeny.
@@ -146,6 +245,19 @@ impl UlozenieTokenov for PametTokenov {
         o.0 = None;
         Ok(())
     }
+
+    fn zamkni(&mut self) -> io::Result<ZamokTokenov> {
+        let (m, c) = &*self.zamok;
+        let g = m.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut g, cas) = c
+            .wait_timeout_while(g, CAKANIE_NA_ZAMOK, |zamknute| *zamknute)
+            .unwrap_or_else(|e| e.into_inner());
+        if cas.timed_out() && *g {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "zámok tokenov drží iný klient"));
+        }
+        *g = true;
+        Ok(ZamokTokenov(Some(Box::new(ZamokPamate(Arc::clone(&self.zamok))))))
+    }
 }
 
 #[cfg(test)]
@@ -173,6 +285,61 @@ mod skusky {
         assert_eq!((p.tokeny(), p.zapisov()), (Some(t(2)), 2));
         u.zmaz().unwrap();
         assert_eq!(p.tokeny(), None);
+    }
+
+    /// **H153:** zámok súboru vylúčí aj dve otvorenia v jednom procese (`flock` patrí otvorenému súboru), pustí sa
+    /// zánikom (zatvorením deskriptora – aj pri páde) a čakanie skončí `TimedOut`, nie uviaznutím. Súbor zámku 0600.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WebAssembly – bez dočasného priečinka")]
+    fn h153_zamok_suboru() {
+        let dir = std::env::temp_dir().join(format!("lyra-s3-zamok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = SuborTokenov::novy(dir.join("s3").join("tokeny.json"));
+        let z = s.zamkni().unwrap();
+        assert!(z.drzi());
+        let mut s2 = s.clone();
+        let od = Instant::now();
+        let e = zamkni_subor(&s2.subor_zamku(), Duration::from_millis(150)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut, "drží ho prvé otvorenie");
+        assert!(od.elapsed() >= Duration::from_millis(150) && od.elapsed() < Duration::from_secs(5));
+        // druhý čaká a dostane zámok hneď po zániku prvého
+        let cakajuci = std::thread::spawn(move || {
+            let od = Instant::now();
+            let z = s2.zamkni().unwrap();
+            (z.drzi(), od.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        drop(z);
+        let (drzi, cakal) = cakajuci.join().unwrap();
+        assert!(drzi && cakal >= Duration::from_millis(150) && cakal < Duration::from_secs(5), "{cakal:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let m = std::fs::metadata(s.subor_zamku()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(m, 0o600);
+        }
+        assert!(!s.cesta().exists(), "zámok nevytvorí súbor tokenov");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// H153: zámok pamäte – kópie sa vylúčia, zánik ho pustí.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WebAssembly – bez vlákien")]
+    fn h153_zamok_pamate() {
+        let mut p = PametTokenov::default();
+        let mut p2 = p.clone();
+        let z = p.zamkni().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let v = std::thread::spawn(move || {
+            let z2 = p2.zamkni().unwrap();
+            tx.send(()).unwrap();
+            drop(z2);
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err(), "kópia čaká");
+        drop(z);
+        rx.recv_timeout(Duration::from_secs(5)).expect("po uvoľnení zámok dostane");
+        v.join().unwrap();
+        assert!(p.zamkni().unwrap().drzi());
     }
 
     #[test]

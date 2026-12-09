@@ -36,11 +36,11 @@ pub mod ziadosti;
 pub use chyba::Chyba;
 pub use klient::{
     Klient, ObrazokZoServera, Odpoved, OverenieSiriek, PLATFORMA, PREDPONA, Prenos, PrenosSiete,
-    PrudUdalosti, RozsahObsahu,
+    PrudUdalosti, RozsahObsahu, ZdrojObnovy,
 };
 pub use obrazky::SirkyServera;
 pub use schopnosti::{Schopnosti, TitulkySchopnost, VideoSchopnost, ZvukSchopnost};
-pub use tokeny::{PametTokenov, SuborTokenov, UlozenieTokenov};
+pub use tokeny::{PametTokenov, SuborTokenov, UlozenieTokenov, ZamokTokenov};
 pub use typy::{
     Blok, BlokRozlozenia, DetailPolozky, Domov, DorucenieTitulkov, DruhBloku, DruhPolozky, DruhPrudu,
     DruhUseku, ExternaStopa, Hratelnost, KodPrepojenia, KontrolaSluzby, MetodaPrehravania, MoznostZvuku,
