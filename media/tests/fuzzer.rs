@@ -1367,6 +1367,83 @@ fn nastav_crc_ac3(ramec: &mut [u8]) {
     assert!(crc16(&ramec[2..]) == 0 && crc16(&ramec[2..pat]) == 0);
 }
 
+/// **H158 (nález H157 d3):** výstup LPCM s viac kanálmi (TV alebo prijímač bez priechodu AC-3, `--kanalov 6`):
+/// Matroska dá len počet kanálov (3/1 a 2/2 ako „4“ = FL FR BL BR), rámec má iné rozloženie – dekodér ho zmieša do
+/// rozloženia stopy, prevodník HDMI bloky prijme (predtým pri každom „zmena formátu zvuku“ → bez zvuku). Aj zmena
+/// rozloženia počas toku (2/0+LFE → 3/2+LFE → 3/1 → 2/2) – žiadny rámec nevypadne, výstup nie je ticho.
+#[test]
+fn h158_ac3_viackanalovy_vystup_lpcm() {
+    use orchidea_media::prehravanie::vystup_zvuku;
+    use orchidea_media::r5::{FormatVzoriekHdmi, SchopnostiHdmi};
+    use orchidea_media::stopa::ParametreZvuku;
+    use orchidea_media::{CestaZvuku, VolbyZvuku};
+    let viac = SchopnostiHdmi {
+        formaty: vec![FormatVzoriekHdmi::S16Le],
+        max_kanalov: 8,
+        frekvencie: vec![],
+        max_bitov: 24,
+        priechod_ac3: false,
+        priechod_eac3: false,
+        oneskorenie_tv_ns: None,
+    };
+    let prehraj = |kanalov: u8, pakety: &[Paket]| -> (CestaZvuku, usize, usize, bool) {
+        let mut s = Stopa::nova(1, Kodek::Ac3, orchidea_media::cas::zakladna_90k());
+        let rozlozenie = RozlozenieKanalov::predvolene(kanalov).expect("predvolené");
+        s.zvuk = Some(ParametreZvuku { frekvencia: 48_000, kanalov, rozlozenie, bitov: None });
+        let (mut p, d) = vystup_zvuku(&s, &viac, VolbyZvuku::default(), None).expect("výstup");
+        let mut d = d.expect("dekodér");
+        let mut blok = BlokZvuku::f32(48_000, RozlozenieKanalov::STEREO);
+        let (mut ok, mut chyb, mut zvuk) = (0, 0, false);
+        for paket in pakety {
+            match d.dekoduj(paket, &mut blok).and_then(|_| p.pcm(&blok)) {
+                Ok(z) => {
+                    ok += 1;
+                    zvuk |= z.data.iter().any(|&b| b != 0);
+                }
+                Err(_) => chyb += 1,
+            }
+        }
+        (p.cesta(), ok, chyb, zvuk)
+    };
+    let pakety = |ramce: &[Vec<u8>]| -> Vec<Paket> {
+        ramce
+            .iter()
+            .enumerate()
+            .map(|(i, r)| Paket { data: r.clone(), pts: Some(i as i64 * 1536), ..Paket::default() })
+            .collect()
+    };
+    let mut n = nahoda(158);
+    let mut vysledky = Vec::new();
+    for (acmod, lfe) in [(5u8, false), (6, false), (4, false), (2, true), (3, true), (6, true), (7, true)] {
+        let mut ramce = platne_ramce_ac3(&mut n, 12, |h| h.fscod == 0 && h.acmod == acmod && h.lfeon == lfe);
+        for r in &mut ramce {
+            nastav_crc_ac3(r);
+        }
+        let kanalov = orchidea_media::ac3::Hlavicka::z_bajtov(&ramce[0]).expect("hlavička").kanalov() as u8;
+        let (cesta, ok, chyb, zvuk) = prehraj(kanalov, &pakety(&ramce));
+        vysledky.push(format!("acmod {acmod} lfe {lfe}: {cesta:?} {ok}/12 chýb {chyb} zvuk {zvuk}"));
+        assert_eq!(cesta, CestaZvuku::Pcm, "{vysledky:?}");
+        assert_eq!((ok, chyb, zvuk), (12, 0, true), "{vysledky:?}");
+    }
+    println!("H158 {vysledky:?}");
+    let mut zmes = Vec::new();
+    for (acmod, lfe) in [(2u8, true), (7, true), (5, false), (6, false)] {
+        zmes.extend(platne_ramce_ac3(&mut n, 3, |h| h.fscod == 0 && h.acmod == acmod && h.lfeon == lfe));
+    }
+    for r in &mut zmes {
+        nastav_crc_ac3(r);
+    }
+    // stopa podľa prvého rámca (2/0+LFE = 3 kanály) aj 5.1
+    for kanalov in [3u8, 6] {
+        let (cesta, ok, chyb, zvuk) = prehraj(kanalov, &pakety(&zmes));
+        assert_eq!(
+            (cesta, ok, chyb, zvuk),
+            (CestaZvuku::Pcm, 12, 0, true),
+            "zmena rozloženia, stopa {kanalov} k."
+        );
+    }
+}
+
 /// H124: rámce generátora s 6 platnými blokmi (bap 0 – výstup je dither, náhodné blksw, dithflag, dynrng, väzba,
 /// rematrix), ktoré dekodér prijme; `filter` vyberie režim (hlavička).
 ///
