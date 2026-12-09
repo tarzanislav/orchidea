@@ -119,6 +119,13 @@
 //!   v knižnici (inak vo Filmoch), zmena sa uloží hneď. Krajinu pôvodu server filtrovať nevie – filtruje krabička
 //!   (`lyra_s3::FilterPoloziek::krajina`, aj v indexe knižnice); riadok „súhrn – krajina pôvodu v N z M“ raz za beh
 //!   a mená všetkých polí detailu ukážu, či ju server posiela.
+//! - **H147 náhľady obrázkov zo servera** (popis rozhrania S3, časť 2.10; 9. 12. 2026): povolené šírky `?w=` dáva
+//!   server (`GET /setup` → `image_widths`) – vlákno sa spýta **raz za pripojenie** (nový klient; otvorenie S3 po
+//!   10 min) pred prvými obrázkami (`VlaknoS3::zisti_nahlady`), zoznam drží v pamäti a pri zmene ho zapíše na kartu
+//!   (slot `sirky-obrazkov` v pamäti S3 – bez adresy). Karta, plagát a herec: najmenšia povolená ≥ potrebnej, inak
+//!   najväčšia; pozadie (≥ 1280 bodov – detail, banner) ~1280, najviac 1920; prázdny zoznam → originály. `/setup`
+//!   nejde (starší server) → šírky z karty, inak sondovanie H93. Riadok `S3: náhľady – šírky N (min–max)` / `žiadne`
+//!   / `/setup nedostupné (…) → sondovanie`; v riadku `PLAGATY` pole `nahlad=ano|nie` ([`crate::plagaty`]).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -1406,6 +1413,20 @@ const PLATNOST_NEJDU: Duration = Duration::from_secs(7 * 86_400);
 /// H93: nerozhodnuté overenie (dočasná chyba) sa skúsi znova najskôr po tomto čase.
 const OVERENIE_SIRIEK_ZNOVA: Duration = Duration::from_secs(600);
 
+/// **H147:** otvorenie S3 sa na šírky náhľadov (`GET /setup`) pýta znova najskôr po tomto čase od poslednej otázky;
+/// nové pripojenie (nový klient – zmena adresy, po hodine nový overovač `https://`) vždy.
+const NAHLADY_ZNOVA_PO: Duration = Duration::from_secs(600);
+
+/// **H147:** riadok denníka raz za pripojenie – `S3: náhľady – šírky 4 (160–1280)`, `S3: náhľady – žiadne` (bez
+/// adresy a mena servera).
+fn riadok_nahladov(n: &lyra_s3::NastavenieServera) -> String {
+    match (n.sirky_obrazkov.first(), n.sirky_obrazkov.last()) {
+        (Some(a), Some(b)) => format!("S3: náhľady – šírky {} ({a}–{b})", n.sirky_obrazkov.len()),
+        _ if n.sirky_v_odpovedi => "S3: náhľady – žiadne".into(),
+        _ => "S3: náhľady – žiadne (server pole image_widths neposlal)".into(),
+    }
+}
+
 /// H93: zápis stavu šírok na kartu – stav, odtlačok adresy servera (nie adresa) a kedy sa rozhodlo (čas zo siete,
 /// 0 = neznámy).
 fn text_sirok(s: &lyra_s3::SirkyServera, adresa: &str, od_s: u64) -> String {
@@ -1463,6 +1484,13 @@ fn text_sirok_zaznam(s: &lyra_s3::SirkyServera, potrebna: usize) -> String {
             v.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
         ),
         SirkyServera::Nejdu => "zmenšené nie (originály)".into(),
+        SirkyServera::Nastavene(v) if v.is_empty() => {
+            "náhľady nie (server žiadne šírky nedáva – originály)".into()
+        }
+        SirkyServera::Nastavene(v) => format!(
+            "náhľady áno ({w}; šírky servera {})",
+            v.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+        ),
     }
 }
 
@@ -3553,52 +3581,18 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
         Box::new(move |s| (posli.lock().unwrap_or_else(|e| e.into_inner()))(s));
     let pamat_kniznic = pamat_domova.kniznice();
     std::thread::Builder::new().name("s3".into()).spawn(move || {
-        let mut v = VlaknoS3 {
-            m: miesto,
+        let mut v = VlaknoS3::novy(
+            miesto,
             profil,
             vytvor,
             posli,
             dorucenie,
-            posli_titulkov: (!cfg!(test)).then_some(posli_titulkov),
-            klient: None,
-            overenie_od: None,
-            film: None,
-            meranie_filmu: MeranieFilmu::default(),
-            domov_opisany: false,
-            detail_opisany: false,
-            krajiny_opisane: false,
-            index_kniznice: None,
-            verzie_zoznamov: std::collections::HashMap::new(),
+            posli_titulkov,
             vytvor_sledovanie,
-            klient_sledovania: None,
-            posledna_sledovania: None,
-            pamat_zoznamov: std::collections::HashMap::new(),
-            originaly_obrazkov: false,
-            sirky_obrazkov: None,
-            overenie_sirok: None,
-            pamat_obrazkov: PamatObrazkov::default(),
             pamat_domova,
-            etag_domova: None,
-            telo_domova: None,
-            domov_na_karte: None,
-            obnova_domova: None,
-            profil_overeny: None,
-            // skúšky: teplota stroja nerozhoduje
-            teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
-            hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
             poradie,
-            adresa_klienta: None,
-            priecinok_s3: None,
-            generacia_adresy: 0,
-            predohrev_naprazdno: None,
-            posledny_prikaz: None,
-            obnova_tokenu_neskor: None,
-            odlozene_priebehy: OdlozenePriebehy::default(),
-            nastavenie_kniznice: None,
-            kniznica_neulozena: None,
             pamat_kniznic,
-            zoznamy_v_pamati: None,
-        };
+        );
         let mut odlozeny: Option<PrikazS3> = None;
         // skúška 6. 12.: obrázky nesmú zdržať iné príkazy (detail, plán, knižnica) – idú, až keď nič iné nečaká
         let mut obrazky: std::collections::VecDeque<PrikazS3> = std::collections::VecDeque::new();
@@ -3717,6 +3711,11 @@ struct VlaknoS3<M> {
     sirky_obrazkov: Option<(String, lyra_s3::SirkyServera)>,
     /// H93: posledné nerozhodnuté overenie šírok (dočasná chyba) – znova najskôr po [`OVERENIE_SIRIEK_ZNOVA`]
     overenie_sirok: Option<Instant>,
+    /// **H147:** kedy sa vlákno pre súčasného klienta (pripojenie) pýtalo `GET /setup` na šírky náhľadov – `None` =
+    /// ešte nie (nový klient sa pýta pred prvými obrázkami, [`VlaknoS3::zisti_nahlady`])
+    nahlady_od: Option<Instant>,
+    /// H147: otvorenie S3 po [`NAHLADY_ZNOVA_PO`] – pred ďalšími obrázkami sa spýtať znova (obnova)
+    nahlady_znova: bool,
     /// stiahnuté obrázky (bajty) – ten istý plagát sa znova nesťahuje
     pamat_obrazkov: PamatObrazkov,
     /// H71: pamäť domova servera (spoločná s hostiteľom – otvorenie S3 bez čakania)
@@ -3796,6 +3795,70 @@ fn siet_z_riadku(r: &str) -> Option<(u64, u64, bool)> {
 }
 
 impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
+    /// Stav nového vlákna (bez klienta). H147: samostatne – skúšky metód vlákna aj bez slučky príkazov.
+    #[allow(clippy::too_many_arguments)]
+    fn novy(
+        miesto: M,
+        profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
+        vytvor: VytvorKlienta,
+        posli: Box<dyn Fn(SpravaS3) + Send>,
+        dorucenie: crate::plagaty::Dorucenie,
+        posli_titulkov: PosliZdielane,
+        vytvor_sledovanie: VytvorSledovanie,
+        pamat_domova: PamatDomovaS3,
+        poradie: fn() -> Option<crate::nastavenia_krabicky::PoradieJazykov>,
+        pamat_kniznic: crate::s3_pamat::PamatKniznicS3,
+    ) -> VlaknoS3<M> {
+        VlaknoS3 {
+            m: miesto,
+            profil,
+            vytvor,
+            posli,
+            dorucenie,
+            posli_titulkov: (!cfg!(test)).then_some(posli_titulkov),
+            klient: None,
+            overenie_od: None,
+            film: None,
+            meranie_filmu: MeranieFilmu::default(),
+            domov_opisany: false,
+            detail_opisany: false,
+            krajiny_opisane: false,
+            index_kniznice: None,
+            verzie_zoznamov: std::collections::HashMap::new(),
+            vytvor_sledovanie,
+            klient_sledovania: None,
+            posledna_sledovania: None,
+            pamat_zoznamov: std::collections::HashMap::new(),
+            originaly_obrazkov: false,
+            sirky_obrazkov: None,
+            overenie_sirok: None,
+            nahlady_od: None,
+            nahlady_znova: false,
+            pamat_obrazkov: PamatObrazkov::default(),
+            pamat_domova,
+            etag_domova: None,
+            telo_domova: None,
+            domov_na_karte: None,
+            obnova_domova: None,
+            profil_overeny: None,
+            // skúšky: teplota stroja nerozhoduje
+            teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
+            hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
+            poradie,
+            adresa_klienta: None,
+            priecinok_s3: None,
+            generacia_adresy: 0,
+            predohrev_naprazdno: None,
+            posledny_prikaz: None,
+            obnova_tokenu_neskor: None,
+            odlozene_priebehy: OdlozenePriebehy::default(),
+            nastavenie_kniznice: None,
+            kniznica_neulozena: None,
+            pamat_kniznic,
+            zoznamy_v_pamati: None,
+        }
+    }
+
     fn chyba(&self, operacia: &'static str, druh: &'static str) {
         // H117: presný druh chyby siete (číslo chyby jadra, fáza, bazén, pokusy) – riadok pred chybou
         if let Some(p) = podrobnosti_siete() {
@@ -3849,7 +3912,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                         titul,
                     });
                 }
-                let w = sirky.sirka(sirka);
+                // H147: pozadie (detail, banner – celá šírka) stačí ~1280, najviac 1920; ostatné najmenšia povolená
+                // ≥ potrebnej, inak najväčšia povolená
+                let w = if z.sirka >= lyra_s3::obrazky::SIRKA_POZADIA {
+                    sirky.sirka_pozadia(sirka)
+                } else {
+                    sirky.sirka(sirka)
+                };
                 let original = k.adresa_obrazka(&z.odkaz, None).ok()?.to_string();
                 let mut adresy = Vec::new();
                 if !len_originaly && let Some(u) = w.and_then(|w| k.adresa_obrazka(&z.odkaz, Some(w)).ok()) {
@@ -3862,6 +3931,65 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 Some(crate::plagaty::Ziadost { kluc: z.id, adresy, sirka, povolena: None, titul })
             })
             .collect()
+    }
+
+    /// **H147 – šírky náhľadov zo servera:** raz za pripojenie (nový klient; otvorenie S3 po [`NAHLADY_ZNOVA_PO`])
+    /// `GET /setup` → [`lyra_s3::SirkyServera::Nastavene`] do pamäte vlákna a pri zmene na kartu (slot
+    /// `sirky-obrazkov` v pamäti S3 – bez adresy, len odtlačok servera); nový zoznam → služba plagátov zabudne staré
+    /// „zmenšené zo servera nejdú“ pre povolené šírky. Riadok denníka raz za pripojenie. `/setup` nejde (starší
+    /// server, sieť) → doterajšie: karta, inak sondovanie ([`VlaknoS3::priprav_sirky`]). Chladne: jedna požiadavka
+    /// za pripojenie, nie pri obrázku.
+    fn zisti_nahlady(&mut self) {
+        use lyra_s3::SirkyServera;
+        if self.nahlady_od.is_some() && !self.nahlady_znova {
+            return;
+        }
+        let Some(k) = self.klient() else { return };
+        let r = k.nastavenie_servera();
+        // adresy so šírkou len pre kľúč „zmenšené nejdú“ služby plagátov (server a `w` – nikdy do záznamu)
+        let adresy: Vec<String> = r
+            .as_ref()
+            .map(|n| n.sirky_obrazkov.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|w| k.adresa_obrazka("images/nahlad", Some(w)).ok().map(|u| u.to_string()))
+            .collect();
+        let Some(adresa) = self.adresa_klienta.clone() else { return };
+        self.nahlady_od = Some(Instant::now());
+        self.nahlady_znova = false;
+        let n = match r {
+            Ok(n) => n,
+            Err(e) => {
+                let preco = match &e {
+                    lyra_s3::Chyba::Server(p) => format!("HTTP {}", p.stav),
+                    e => druh_chyby(e).to_string(),
+                };
+                return (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: náhľady – /setup nedostupné ({preco}) → sondovanie"
+                )));
+            }
+        };
+        let nove = SirkyServera::Nastavene(n.sirky_obrazkov.clone());
+        // predošlé: pamäť vlákna (ten istý server), inak karta
+        let predosle = match &self.sirky_obrazkov {
+            Some((a, s)) if *a == adresa => s.clone(),
+            _ => nacitaj_sirky(&self.m, &adresa).unwrap_or_default(),
+        };
+        let mut riadok = riadok_nahladov(&n);
+        if predosle != nove {
+            if let Err(e) = uloz_sirky(&self.m, &adresa, &nove) {
+                riadok += &format!("; na kartu nie ({:?})", e.kind());
+            }
+            // nový zoznam zo servera – staré „zmenšené nejdú“ (sondovanie, 422 spred H147) pre tieto šírky neplatí
+            if let Some(sl) = crate::plagaty::sluzba() {
+                for a in &adresy {
+                    sl.zmensene_overene("s3", a);
+                }
+            }
+        }
+        (self.posli)(SpravaS3::Zaznam(riadok));
+        self.sirky_obrazkov = Some((adresa, nove));
+        self.overenie_sirok = None;
     }
 
     /// **H93:** ako server zmenšuje obrázky (`?w=`): z pamäte vlákna, inak z karty (raz na adresu servera; riadok
@@ -3877,6 +4005,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if self.klient().is_none() {
             return SirkyServera::Nezname;
         }
+        // H147: šírky zo servera (`/setup`) raz za pripojenie – sondovanie nižšie len ako záloha
+        self.zisti_nahlady();
         let Some(adresa) = self.adresa_klienta.clone() else { return SirkyServera::Nezname };
         let sirka_z =
             |z: &orchidea_tv::s3::ZiadostObrazka| ((z.sirka as f32 * mierka).ceil() as usize).max(1);
@@ -4197,6 +4327,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             match self.novy_klient(&adresa) {
                 Ok((k, https)) => {
                     self.klient = Some(k);
+                    // H147: nové pripojenie – šírky náhľadov sa pred prvými obrázkami zistia znova (`/setup`)
+                    self.nahlady_od = None;
                     self.overenie_od = https.then(Instant::now);
                     self.generacia_adresy = generacia_adresy(&priecinok);
                     self.priecinok_s3 = Some(priecinok);
@@ -4442,6 +4574,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
         };
         (self.posli)(SpravaS3::Stav { server, sparovane });
+        // H147: otvorenie S3 = pripojenie – šírky náhľadov znova pred ďalšími obrázkami, ak sa vlákno nepýtalo nedávno
+        self.nahlady_znova |= self.nahlady_od.is_some_and(|t| t.elapsed() >= NAHLADY_ZNOVA_PO);
         // H95: nastavenie knižníc relácii (po stave – domov naň nečaká); z karty len prvýkrát
         let t = self.nastavenie_kniznice().to_string();
         if !t.is_empty() {
@@ -4835,10 +4969,14 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let w = if self.originaly_obrazkov {
                     None
                 } else {
-                    self.sirky_obrazkov
-                        .as_ref()
-                        .map_or(lyra_s3::SirkyServera::Nezname, |x| x.1.clone())
-                        .sirka(sirka)
+                    let s =
+                        self.sirky_obrazkov.as_ref().map_or(lyra_s3::SirkyServera::Nezname, |x| x.1.clone());
+                    // H147: pozadie stačí ~1280 (najviac 1920)
+                    if ziadost.sirka >= lyra_s3::obrazky::SIRKA_POZADIA {
+                        s.sirka_pozadia(sirka)
+                    } else {
+                        s.sirka(sirka)
+                    }
                 };
                 let zmensene = w.is_some();
                 let kluc = PamatObrazkov::kluc(&ziadost.odkaz, w);
@@ -13723,6 +13861,191 @@ mod skusky {
         assert_eq!(nacitaj_sirky(&m, a).unwrap(), p);
         assert_eq!(nacitaj_sirky(&m, "http://10.0.0.5:8096").unwrap(), SirkyServera::Nezname);
         let _ = fs::remove_dir_all(d);
+    }
+
+    // ------------------------------------------------------------------------- H147: šírky náhľadov zo servera
+
+    /// H147: skúšobný server – `GET /setup` (telo, alebo 404 staršieho servera), ostatné `{}`; zapisuje požiadavky.
+    struct ServerH147 {
+        setup: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        log: Ziadosti,
+    }
+
+    impl lyra_s3::Prenos for ServerH147 {
+        fn posli(
+            &mut self,
+            metoda: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            polia: &[(&str, &str)],
+            _: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            let token = polia.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+            self.log.lock().unwrap().push((format!("{metoda:?}"), url.cesta.clone(), token.to_string()));
+            let (stav, data) = match url.cesta.as_str() {
+                "/api/v1/setup" => match self.setup.lock().unwrap().clone() {
+                    Some(t) => (200, t.into_bytes()),
+                    None => (404, br#"{"status":404,"code":"not_found","title":"Not Found"}"#.to_vec()),
+                },
+                _ => (200, b"{}".to_vec()),
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav,
+                    dovod: "x".into(),
+                    polia: vec![("content-type".into(), "application/json".into())],
+                },
+                telo: Box::new(io::Cursor::new(data)),
+            })
+        }
+    }
+
+    type Zaznam147 = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// H147: vlákno S3 bez slučky (metódy priamo) nad kartou `m` a serverom [`ServerH147`].
+    fn vlakno_h147(
+        m: &Priecinok,
+        setup: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    ) -> (VlaknoS3<Priecinok>, Ziadosti, Zaznam147) {
+        let log: Ziadosti = Default::default();
+        let zaznam: Zaznam147 = Default::default();
+        let (s2, l2, z2) =
+            (std::sync::Arc::clone(setup), std::sync::Arc::clone(&log), std::sync::Arc::clone(&zaznam));
+        let vytvor: VytvorKlienta = Box::new(move |a, _, ulozenie| {
+            let server = ServerH147 { setup: std::sync::Arc::clone(&s2), log: std::sync::Arc::clone(&l2) };
+            lyra_s3::Klient::novy(a, Box::new(server), ulozenie)
+        });
+        let posli: Box<dyn Fn(SpravaS3) + Send> = Box::new(move |s| {
+            if let SpravaS3::Zaznam(z) = s {
+                z2.lock().unwrap().push(z);
+            }
+        });
+        let v = VlaknoS3::novy(
+            m.clone(),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            posli,
+            std::sync::Arc::new(|_: &str, _| {}),
+            std::sync::Arc::new(|_| {}),
+            Box::new(|| None),
+            PamatDomovaS3::default(),
+            PORADIE_JAZYKOV,
+            crate::s3_pamat::PamatKniznicS3::default(),
+        );
+        (v, log, zaznam)
+    }
+
+    fn ziadost_147(id: &str, sirka: u32) -> orchidea_tv::s3::ZiadostObrazka {
+        orchidea_tv::s3::ZiadostObrazka {
+            id: id.into(),
+            odkaz: format!("/api/v1/images/{id}?uid=u&sig=s"),
+            sirka,
+        }
+    }
+
+    /// Šírka `w` v adresách žiadosti služby plagátov (`None` = len originál).
+    fn w_147(z: &crate::plagaty::Ziadost) -> Option<String> {
+        z.adresy
+            .first()
+            .filter(|_| z.adresy.len() == 2)
+            .and_then(|a| a.split("&w=").nth(1))
+            .map(str::to_string)
+    }
+
+    /// **H147:** šírky náhľadov zo `/setup` raz za pripojenie (bez tokenu), na kartu a riadok denníka; karta plagátu,
+    /// pozadie (~1280, najviac 1920) a herec podľa šírok servera; otvorenie S3 po 10 min = znova (rovnaký zoznam –
+    /// karta sa neprepisuje); prázdny zoznam → len originály; starší server (404) → riadok „sondovanie“ a šírky
+    /// z karty, inak sondovanie ako doteraz.
+    #[test]
+    fn h147_nahlady_zo_setup() {
+        let d = docasny("h147-nahlady");
+        let m = Priecinok(d.clone());
+        let a = "http://10.0.0.5:8096";
+        uloz_adresu_servera(&m, a).unwrap();
+        let setup = std::sync::Arc::new(std::sync::Mutex::new(Some(
+            r#"{"needs_setup":false,"server_name":"Doma","image_widths":[780,160,320]}"#.to_string(),
+        )));
+        let (mut v, log, zaznam) = vlakno_h147(&m, &setup);
+        let obrazky =
+            || vec![ziadost_147("karta", 200), ziadost_147("pozadie", 1920), ziadost_147("herec", 120)];
+        let z = v.ziadosti_sluzby(obrazky(), 1.0);
+        let w: Vec<Option<String>> = z.iter().map(w_147).collect();
+        assert_eq!(w, [Some("320".into()), Some("780".into()), Some("160".into())], "karta, pozadie, herec");
+        assert!(z.iter().all(|x| x.adresy.last().is_some_and(|o| !o.contains("w="))), "záloha originál");
+        let setupov = |l: &Ziadosti| l.lock().unwrap().iter().filter(|x| x.1 == "/api/v1/setup").count();
+        assert_eq!(setupov(&log), 1);
+        assert!(log.lock().unwrap().iter().all(|x| x.2 == "false"), "bez tokenu");
+        assert!(!log.lock().unwrap().iter().any(|x| x.1.starts_with("/api/v1/images/")), "žiadne sondovanie");
+        assert_eq!(zaznam.lock().unwrap().as_slice(), ["S3: náhľady – šírky 3 (160–780)"]);
+        assert_eq!(nacitaj_sirky(&m, a).unwrap(), lyra_s3::SirkyServera::Nastavene(vec![160, 320, 780]));
+        // slot šírok na karte bez adresy a mena servera
+        let karta: String = fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(SIRKY_OBRAZKOV))
+            .map(|e| String::from_utf8_lossy(&fs::read(e.path()).unwrap()).into_owned())
+            .collect();
+        assert!(karta.contains("sirky-1 nastavene 160,320,780"), "{karta}");
+        assert!(!karta.contains("10.0.0.5") && !karta.contains("Doma"), "{karta}");
+
+        // ďalšia obrazovka – bez novej otázky (chladne)
+        v.ziadosti_sluzby(obrazky(), 1.0);
+        assert_eq!(setupov(&log), 1);
+        // otvorenie S3 hneď – nič; po 10 min – znova pred ďalšími obrázkami (obnova)
+        v.stav();
+        v.ziadosti_sluzby(obrazky(), 1.0);
+        assert_eq!(setupov(&log), 1);
+        v.nahlady_od = Some(Instant::now() - NAHLADY_ZNOVA_PO);
+        v.stav();
+        assert_eq!(setupov(&log), 1, "stav sám nič neposiela");
+        v.ziadosti_sluzby(obrazky(), 1.0);
+        assert_eq!(setupov(&log), 2);
+        assert_eq!(
+            zaznam.lock().unwrap().last().map(String::as_str),
+            Some("S3: náhľady – šírky 3 (160–780)")
+        );
+
+        // server náhľady vypol – prázdny zoznam (nové pripojenie) → len originály, na kartu
+        *setup.lock().unwrap() = Some(r#"{"image_widths":[]}"#.into());
+        v.klient = None;
+        let z = v.ziadosti_sluzby(obrazky(), 1.0);
+        assert!(z.iter().all(|x| x.adresy.len() == 1), "len originál");
+        assert_eq!(zaznam.lock().unwrap().last().map(String::as_str), Some("S3: náhľady – žiadne"));
+        assert_eq!(nacitaj_sirky(&m, a).unwrap(), lyra_s3::SirkyServera::Nastavene(Vec::new()));
+
+        // starší server bez `/setup` (404): šírky z karty, bez sondovania
+        *setup.lock().unwrap() = Some(r#"{"image_widths":[300,500]}"#.into());
+        let (mut v, _, _) = vlakno_h147(&m, &setup);
+        v.ziadosti_sluzby(obrazky(), 1.0);
+        *setup.lock().unwrap() = None;
+        let (mut v, log, zaznam) = vlakno_h147(&m, &setup);
+        let z = v.ziadosti_sluzby(obrazky(), 1.0);
+        assert_eq!(w_147(&z[0]).as_deref(), Some("300"));
+        assert_eq!(w_147(&z[1]).as_deref(), Some("500"), "pozadie – najväčšia ≤ 1920");
+        let r = zaznam.lock().unwrap().clone();
+        assert_eq!(r[0], "S3: náhľady – /setup nedostupné (HTTP 404) → sondovanie");
+        assert!(
+            r[1].starts_with("S3: obrázky zo servera – náhľady áno (šírka 300;") && r[1].ends_with("z karty"),
+            "{r:?}"
+        );
+        assert!(!log.lock().unwrap().iter().any(|x| x.1.starts_with("/api/v1/images/")), "šírky z karty");
+
+        // starší server a nič na karte → sondovanie na prvom obrázku (záloha H93)
+        let d2 = docasny("h147-sondovanie");
+        let m2 = Priecinok(d2.clone());
+        uloz_adresu_servera(&m2, a).unwrap();
+        let (mut v, log, zaznam) = vlakno_h147(&m2, &setup);
+        v.ziadosti_sluzby(obrazky(), 1.0);
+        assert_eq!(zaznam.lock().unwrap()[0], "S3: náhľady – /setup nedostupné (HTTP 404) → sondovanie");
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|x| x.1.starts_with("/api/v1/images/karta?") && x.1.contains("&w=")),
+            "{:?}",
+            log.lock().unwrap()
+        );
+        let _ = fs::remove_dir_all(d);
+        let _ = fs::remove_dir_all(d2);
     }
 
     // ------------------------------------------------------------------------------------- H99: knižnica z pamäte

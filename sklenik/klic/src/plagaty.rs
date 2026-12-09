@@ -172,6 +172,12 @@
 //!   jeho pustením);
 //! - riadok dávky: v rozpise `karta` (čítanie), `zámok karty` (na dávku), `dekódovanie mimo zámku`, `prvý z karty`
 //!   (od začiatku dávky po prvý doručený) a `karta držaná – dávky bez pripojenia N, pripojení M`.
+//!
+//! **H147 – náhľady servera S3** (9. 12. 2026): šírky náhľadov `?w=` dáva server (`GET /setup`, [`crate::s3`]);
+//! adresa náhľadu ide pred originál. Kľúč pamäte je bez `w` a podpisu ([`kluc_adresy`]) – plagát, ktorý už je
+//! v RAM alebo na karte (aj zmenšený z originálu), sa po zapnutí náhľadov znova nesťahuje. Riadok `PLAGATY` má pole
+//! `nahlad=ano|nie` (aspoň jeden obrázok S3 dávky prišiel zo siete ako náhľad); náhľad odmietnutý kódom 403
+//! (originál s tým istým podpisom prišiel – podpis zrejme kryje aj `w` **\[H\]**) → originály a riadok s dôvodom.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -1703,6 +1709,8 @@ struct Statistika {
     dekod_ms: Vec<u32>,
     /// **H142:** vlákno zobudené časovačom, hoci práca čakala a mohlo ju vziať (stratené zobudenie – má byť 0)
     zobudene_casom: usize,
+    /// **H147:** obrázky S3 zo siete ako náhľad servera (adresa s `w=` – WebP) – pole `nahlad=` riadku `PLAGATY`
+    nahlady: usize,
 }
 
 /// H142: najviac vzoriek čakania a dekódovania v jednej dávke (percentily – pamäť ohraničená).
@@ -1729,7 +1737,9 @@ fn text_percentilov(v: &[u32], nul: usize) -> String {
 impl Statistika {
     /// **H142 – krátky riadok dávky (raz za obrazovku)** – len počty a ms, bez adries a mien:
     /// `PLAGATY nacitanych=30 z_pamate=9 z_karty=9 zo_siete=21 loga=0 cakanie_ms_p50/p95=1600/4600
-    /// dekod_ms_p50/p95=137/442 chyb=2`; `z_pamate` = z RAM a z karty. `None` = nič doručené ani chybné.
+    /// dekod_ms_p50/p95=137/442 chyb=2 nahlad=ano`; `z_pamate` = z RAM a z karty. **H147:** `nahlad=ano` = aspoň
+    /// jeden obrázok S3 prišiel zo siete ako náhľad servera (`?w=`, WebP), `nie` = žiadny (originály, alebo nič zo
+    /// siete). `None` = nič doručené ani chybné.
     fn riadok_kratky(&self) -> Option<String> {
         let n = self.pocet();
         if n + self.chyby == 0 {
@@ -1741,14 +1751,15 @@ impl Statistika {
         d.sort_unstable();
         let mut r = format!(
             "PLAGATY nacitanych={n} z_pamate={} z_karty={} zo_siete={} loga={} cakanie_ms_p50/p95={} \
-             dekod_ms_p50/p95={} chyb={}",
+             dekod_ms_p50/p95={} chyb={} nahlad={}",
             self.ram + self.karta,
             self.karta,
             self.siet,
             self.loga,
             text_percentilov(&c, n.saturating_sub(c.len())),
             text_percentilov(&d, 0),
-            self.chyby
+            self.chyby,
+            if self.nahlady > 0 { "ano" } else { "nie" }
         );
         if self.zobudene_casom > 0 {
             r += &format!(" zobudene_casom={}", self.zobudene_casom);
@@ -4061,6 +4072,15 @@ fn kluc_prvej(skupina: Skupina, adresa: &str) -> String {
     format!("{skupina} {h:016x}")
 }
 
+/// **H147:** adresa je náhľad servera – parameter `w` v otázke (S3 `?w=`/`&w=`).
+fn je_nahlad_servera(adresa: &str) -> bool {
+    adresa
+        .split('#')
+        .next()
+        .and_then(|a| a.split_once('?'))
+        .is_some_and(|(_, q)| q.split('&').any(|c| c.strip_prefix("w=").is_some_and(|w| !w.is_empty())))
+}
+
 /// H60: chyba s kódom HTTP je jednoznačná (server tú adresu nedá ani nabudúce): 4xx okrem 408 a 429.
 fn jednoznacny_stav(stav: u16) -> bool {
     (400..500).contains(&stav) && !matches!(stav, 408 | 429)
@@ -4399,6 +4419,10 @@ fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
         }
         match r {
             Ok(p) => {
+                // H147: náhľad servera S3 (`w=`) – pole `nahlad=` riadku `PLAGATY`
+                if u.skupina == "s3" && *prva && je_nahlad_servera(a) {
+                    v.stav().stat.nahlady += 1;
+                }
                 prva_adresa(v, u.skupina, kluc, *prva, dovod_prvej);
                 // H64: API nejde – plagát aplikácie len do RAM (nabudúce sa jazyk overí)
                 return if matches!(plan, PlanJazyka::Docasne) {
@@ -4467,8 +4491,10 @@ fn prva_adresa(v: &Vnutro, skupina: Skupina, kluc: String, prva_sla: bool, dovod
         let n = p.zlyhani;
         s.karta.stav_zmeneny = true;
         drop(s);
+        // H147: náhľad odmietnutý kódom 403, originál s tým istým podpisom prišiel – podpis zrejme kryje aj `w`
+        let podpis = if d.starts_with("HTTP 403") { "; 403 – podpis servera kryje aj w [H]" } else { "" };
         (v.zaznam)(format!(
-            "plagáty: {skupina} – zmenšené zo servera nejdú ({d}{}) – ďalej len originály{}",
+            "plagáty: {skupina} – zmenšené zo servera nejdú ({d}{}) – ďalej len originály{podpis}{}",
             if jednoznacne { ", jednoznačné".to_string() } else { format!(", {n}× po sebe") },
             if v.karta.is_some() { "; karta si to pamätá 7 dní" } else { "" }
         ));
@@ -8474,6 +8500,51 @@ mod skusky {
         assert!(!holy_kod_4xx("HTTP 503") && !holy_kod_4xx("formát WebP"));
     }
 
+    /// **H147:** pamäť plagátov – plagát už v RAM (zmenšený z originálu) sa po zapnutí náhľadov servera (adresa
+    /// s `w=` pred originálom, iný podpis) **nesťahuje znova** (kľúč pamäte je bez `w` a podpisu); nový plagát ide
+    /// cez náhľad – riadok `PLAGATY` s `nahlad=ano`; náhľad odmietnutý kódom 403 → originál a riadok s dôvodom.
+    #[test]
+    fn h147_pamat_bez_noveho_stiahnutia_nahlad_a_403() {
+        let s = server(3, 0);
+        s.obrazky.lock().unwrap().insert("http://s/p1.png?sig=x1&w=40".into(), png(40, 60));
+        let (pl, riadky) = sluzba_so_zaznamom(&s, 1, Teplo::ziadne());
+        let (d, rx) = kanal();
+        let s_nahladom = |i: usize, podpis: &str| Ziadost {
+            adresy: vec![
+                format!("http://s/p{i}.png?sig={podpis}{i}&w=40"),
+                format!("http://s/p{i}.png?sig=x{i}"),
+            ],
+            ..z(i)
+        };
+        // originál (náhľady ešte nie) – do RAM
+        pl.nastav("s3", d.clone(), vec![z(0)]);
+        prijmi(&rx, 1);
+        cakaj_ziadosti(&s, &pl, 1);
+        let r = cakaj_riadok(&riadky, "PLAGATY nacitanych=1");
+        assert!(r.contains(" nahlad=nie"), "{r}");
+        // náhľady zapnuté: ten istý plagát (iný podpis, `w=`) – z RAM hneď, bez siete
+        pl.nastav("s3", d.clone(), vec![s_nahladom(0, "y")]);
+        assert_eq!(hned(&rx), ["k0"]);
+        assert_eq!(s.ziadosti.lock().unwrap().len(), 1, "bez siete");
+        // nový plagát cez náhľad servera
+        pl.nastav("s3", d.clone(), vec![s_nahladom(1, "x")]);
+        prijmi(&rx, 1);
+        cakaj_ziadosti(&s, &pl, 2);
+        assert_eq!(s.ziadosti.lock().unwrap()[1], "http://s/p1.png?sig=x1&w=40");
+        cakaj_riadok(&riadky, " nahlad=ano");
+        // náhľad odmietnutý 403 (podpis kryje aj `w`) – originál a riadok bez adresy
+        s.stav_chyby.store(403, Ordering::SeqCst);
+        pl.nastav("s3", d, vec![s_nahladom(2, "x")]);
+        prijmi(&rx, 1);
+        let r = cakaj_riadok(&riadky, "zmenšené zo servera nejdú");
+        assert!(
+            r.contains("(HTTP 403 – bez podrobností, jednoznačné) – ďalej len originály; 403 – podpis servera kryje aj w"),
+            "{r}"
+        );
+        assert_eq!(s.ziadosti.lock().unwrap().last().map(String::as_str), Some("http://s/p2.png?sig=x2"));
+        pl.skonci();
+    }
+
     /// H72: sťahovač, ktorého prvá adresa (zmenšená, `w=`) vráti 422 s opisom problému.
     struct Stahovac422(Arc<Server>, CasySiete, Option<String>);
 
@@ -8565,7 +8636,7 @@ mod skusky {
         assert!(
             r.ends_with(
                 "\nPLAGATY nacitanych=4 z_pamate=4 z_karty=0 zo_siete=0 loga=0 cakanie_ms_p50/p95=0/0 \
-                 dekod_ms_p50/p95=-/- chyb=0 (pri zatvorení a)"
+                 dekod_ms_p50/p95=-/- chyb=0 nahlad=nie (pri zatvorení a)"
             ),
             "{r}"
         );
@@ -9285,11 +9356,18 @@ mod skusky {
         assert_eq!(
             st.riadok_kratky().unwrap(),
             "PLAGATY nacitanych=6 z_pamate=3 z_karty=1 zo_siete=3 loga=2 cakanie_ms_p50/p95=50/4000 \
-             dekod_ms_p50/p95=140/260 chyb=1"
+             dekod_ms_p50/p95=140/260 chyb=1 nahlad=nie"
         );
         assert!(Statistika::default().riadok_kratky().is_none());
         let bez = Statistika { ram: 2, ..Default::default() }.riadok_kratky().unwrap();
-        assert!(bez.ends_with("cakanie_ms_p50/p95=0/0 dekod_ms_p50/p95=-/- chyb=0"), "{bez}");
+        assert!(bez.ends_with("cakanie_ms_p50/p95=0/0 dekod_ms_p50/p95=-/- chyb=0 nahlad=nie"), "{bez}");
+        // H147: aspoň jeden náhľad servera zo siete
+        let s = Statistika { siet: 1, nahlady: 1, ..Default::default() }.riadok_kratky().unwrap();
+        assert!(s.ends_with(" nahlad=ano"), "{s}");
+        assert!(je_nahlad_servera("https://s/api/v1/images/p1?uid=u&sig=x&w=300"));
+        assert!(je_nahlad_servera("http://s/i?w=40"));
+        assert!(!je_nahlad_servera("http://s/i?sig=x") && !je_nahlad_servera("http://s/w=40"));
+        assert!(!je_nahlad_servera("http://s/i?sig=x&w=") && !je_nahlad_servera("http://s/i?ww=3"));
     }
 
     /// **H142:** stiahnuté plagáty obrazovky sa na kartu kódujú a zapisujú až pri nečinnosti (nie po 12 medzi
