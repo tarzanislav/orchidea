@@ -1042,12 +1042,13 @@ impl KniznicaVod {
 /// kategórií (mriežka je vždy viditeľná).
 fn rozloz_vlozenu(st: &StupnicaTv, mriezka: Obdlznik) -> Rozlozenie {
     let mut ro = rozloz(st);
-    let (stlpcov, karta_w, karta_h, rad_h) = mriezka_plagatov(st, mriezka);
+    let MriezkaPlagatov { stlpcov, karta_w, karta_h, stlpec_w, rad_h } = mriezka_plagatov(st, mriezka);
     ro.dva_stlpce = true;
     ro.mriezka = mriezka;
     ro.stlpcov = stlpcov;
     ro.karta_w = karta_w;
     ro.karta_h = karta_h;
+    ro.stlpec_w = stlpec_w;
     ro.rad_h = rad_h;
     ro
 }

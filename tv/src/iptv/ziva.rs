@@ -1943,44 +1943,31 @@ impl ZivaTv {
         OdozvaStanic { prikaz, prekresli: Self::cela() }
     }
 
-    /// Obsah pri Filmoch a Seriáloch: nadpis kategórie s počtom titulov a menom zdroja, pod ním mriežka plagátov.
+    /// Obsah pri Filmoch a Seriáloch: nadpis kategórie s počtom titulov a menom zdroja (rezy a okraje ako hlavička
+    /// staníc – H116), pod ním mriežka plagátov.
     fn obsah_vod(&self, k: &mut Kreslic, v: &Vzhlad, kn: &KniznicaVod, dnu: &dyn Fn(Obdlznik) -> bool) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let m = self.mriezka();
         if dnu(Obdlznik::novy(m.x - REZERVA, 0.0, W - m.x + REZERVA, m.y)) {
+            let (rn, rp) = (rez_nadpisu(st), rez_mena(st));
             let nadpis = kn.text_polozky(j, kn.aktivna_kategoria());
             let pocet = kn.pocet_titulov().map(|n| n.to_string());
-            let ph = st.popis.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
-            let py = m.nadpis_z - st.text.velkost * 0.5 - ph / 2.0 + st.text.velkost * 0.1;
-            let zdroj_w = if kn.zdroj().is_empty() {
-                0.0
-            } else {
-                (k.sirka(kn.zdroj(), st.popis) + r(28.0)).min(m.w * 0.3)
-            };
-            let pw = pocet.as_ref().map_or(0.0, |p| k.sirka(p, st.popis) + 2.0 * r(12.0));
-            let nadpis = skrat(k, &nadpis, (m.w - zdroj_w - pw - r(54.0)).max(r(40.0)), st.text);
-            let nx = k.text(&nadpis, m.x, m.nadpis_z, st.text, t.text).max(m.x + k.sirka(&nadpis, st.text));
+            let ph = rp.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
+            let py = m.nadpis_z - rn.velkost * 0.5 - ph / 2.0 + rn.velkost * 0.1;
+            let zdroj_w =
+                if kn.zdroj().is_empty() { 0.0 } else { (k.sirka(kn.zdroj(), rp) + r(28.0)).min(m.w * 0.3) };
+            let pw = pocet.as_ref().map_or(0.0, |p| k.sirka(p, rp) + 2.0 * r(10.0));
+            let nadpis = skrat(k, &nadpis, (m.w - zdroj_w - pw - r(54.0)).max(r(40.0)), rn);
+            let nx = k.text(&nadpis, m.x, m.nadpis_z, rn, t.text).max(m.x + k.sirka(&nadpis, rn));
             if let Some(p) = &pocet {
                 k.obdlznik(nx + r(14.0), py, pw, ph, ph / 2.0, t.plocha_vyssia);
-                k.text(
-                    p,
-                    nx + r(14.0) + r(12.0),
-                    zakladna_v_strede(py, ph, st.popis),
-                    st.popis,
-                    t.text_druhy,
-                );
+                k.text(p, nx + r(14.0) + r(10.0), zakladna_v_strede(py, ph, rp), rp, t.text_druhy);
             }
             if zdroj_w > 0.0 {
-                let zdroj = skrat(k, kn.zdroj(), zdroj_w - r(28.0), st.popis);
-                let zw = k.sirka(&zdroj, st.popis);
-                k.text(
-                    &zdroj,
-                    W - TV_OKRAJ_X - zw,
-                    zakladna_v_strede(py, ph, st.popis),
-                    st.popis,
-                    t.text_druhy,
-                );
+                let zdroj = skrat(k, kn.zdroj(), zdroj_w - r(28.0), rp);
+                let zw = k.sirka(&zdroj, rp);
+                k.text(&zdroj, PRAVY - zw, zakladna_v_strede(py, ph, rp), rp, t.text_druhy);
             }
         }
         kn.kresli_vlozenu(k, v, dnu);
