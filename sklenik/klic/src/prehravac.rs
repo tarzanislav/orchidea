@@ -36,6 +36,8 @@
 //! FILM_SPANOK uspany=ano po_ms=<n> kopia_ms=<n|-> osd=ano|nie hlavna=<…> zdroj=siet|subor | uspany=nie dovod=<…> | prebudenie=pokracuj|posun spal_ms=<n> zdroj=siet|subor | obnova_ms=<n>   (H136: pauza – dekodér meson-vdec zastavený, `spanok_dekodera`; H141: zo siete po 60 s)
 //! FILM_DRZANIE upratanie snimka=dekoder|kopia|ziadna   (H141: koniec stanice alebo `PONECHAJ_OBRAZ` – čo ostane na rovine videa)
 //! FILM_POSUN ciel_ms=<n> od_ms=<n|-> stlaceni=<n> snimok_znova=<n> kopia_ms=<n|->   (H148: kopia_ms – posledná snímka ostala na obrazovke namiesto čiernej)
+//! FILM_POSUN_OBRAZ po_ms=<n>   (H148: kópia z posunu nahradená novou snímkou – ako dlho stál obraz po posune)
+//! FILM_POSUN_KOPIA chyba=<slovo>   (H148: kópia sa nepodarila – po posune čierna ako predtým)
 //! FILM_BRANA dovod=start|posun|nespojitost|bez_obrazu druh=idr|cra|bla|irap|recovery|i|kluc|poistka cakanie_na_idr_ms=<n> zahodenych=<n> vlozene_sady=ano|nie restart_dekodera=ano|nie restartov=<n> zdroj=index|segment|prud cakanie_na_udaje_ms=<n> kluc_po_ms=<n|->   (H74, H148: `brana_dekodera`)
 //! ```
 //!
@@ -1436,6 +1438,8 @@ fn slucka(
     let mut spanok_zlyhal = false;
     let mut miesto_pauzy: Option<i64> = None;
     let mut prebudenie_od: Option<Instant> = None;
+    // H148: od kedy je na rovine kópia snímky z posunu počas hrania (riadok FILM_POSUN_OBRAZ, nie FILM_SPANOK)
+    let mut kopia_posunu: Option<Instant> = None;
     loop {
         // H81: čas kola mimo čakania a riadok `FILM_TEPLO` každých 30 s (vzorka taktu raz za sekundu)
         let kolo_od = Instant::now();
@@ -1530,7 +1534,11 @@ fn slucka(
                 prebudenie_od = (!pauza).then(Instant::now);
                 println!("{}", spanok_dekodera::riadok_prebudenia(ako, od.elapsed(), siet));
             }
-        } else if prebudenie_od.is_none() && snimky.kopia.is_some() && !p.stav(sys::monotonny_ns()).pauza {
+        } else if prebudenie_od.is_none()
+            && kopia_posunu.is_none()
+            && snimky.kopia.is_some()
+            && !p.stav(sys::monotonny_ns()).pauza
+        {
             // posun počas spánku a Pokračovať neskôr – čas obnovy od Pokračovať
             prebudenie_od = Some(Instant::now());
         }
@@ -1575,6 +1583,7 @@ fn slucka(
             if kopia.is_some() {
                 na_rovine =
                     kopia_na_rovine(snimky.kopia.as_ref().map(|k| k.fb()), obrazovka.zobrazena_snimka());
+                kopia_posunu.get_or_insert_with(Instant::now);
             }
             let zaradenych =
                 dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, r.uvolni, poradie, na_rovine)?;
@@ -1798,6 +1807,10 @@ fn slucka(
                     snimky.kopia = None;
                     if let Some(t) = prebudenie_od.take() {
                         println!("{}", spanok_dekodera::riadok_obnovy(t.elapsed()));
+                    }
+                    // H148: ako dlho bola po posune na obrazovke kópia poslednej snímky (predtým čierna)
+                    if let Some(t) = kopia_posunu.take() {
+                        println!("FILM_POSUN_OBRAZ po_ms={}", t.elapsed().as_millis());
                     }
                 }
                 if let Some(i) = nahradena.and_then(|n| drzane.remove(&n)) {

@@ -148,7 +148,7 @@ fn h148_posun_od_kluca_pred_cielom_aj_ked_segment_nezacina_klucom() {
 #[test]
 fn h148_segmenty_s_klucom_na_zaciatku_bez_stahovania_navyse() {
     // bežný prípad (S3, kopírovaný obraz): každý segment začína kľúčom – posun stiahne len segment s cieľom
-    let s = server(|f| f % 5 == 0);
+    let s = server(|f| f.is_multiple_of(5));
     let mut k = otvor(&s);
     let pred = s.pocet(".m4s");
     let t = k.posun(5_300_000_000, Posun::Presny).unwrap();

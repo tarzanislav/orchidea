@@ -272,9 +272,9 @@ fn h148_body_obnovy_medzi_idr_kluc_do_1_s() {
     const SNIMOK: u64 = 25 * 24;
     let au = |i: u64| -> Vec<u8> {
         let mut r = vec![0, 0, 0, 1, 0x09, 0xF0];
-        if i % 250 == 0 {
+        if i.is_multiple_of(250) {
             r.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88]);
-        } else if i % 25 == 0 {
+        } else if i.is_multiple_of(25) {
             // SEI recovery point (payloadType 6, veľkosť 1, recovery_frame_cnt 0 …), potom rez I (nal_ref_idc 3)
             r.extend_from_slice(&[0, 0, 0, 1, 0x06, 0x06, 0x01, 0x84, 0x80, 0, 0, 0, 1, 0x61, 0x88]);
         } else {
@@ -291,7 +291,7 @@ fn h148_body_obnovy_medzi_idr_kluc_do_1_s() {
         polohy.push(z.data.len());
         let t = START + i * 3600;
         // random_access_indicator len pri IDR (vysielanie ho pri bodoch obnovy často nemá)
-        z.pes(0x100, 0xE0, Some(t), Some(t), i % 250 == 0, &au(i), false);
+        z.pes(0x100, 0xE0, Some(t), Some(t), i.is_multiple_of(250), &au(i), false);
     }
     let d = z.data;
     let mut m = otvor_ts(d.clone());

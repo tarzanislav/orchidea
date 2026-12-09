@@ -415,7 +415,7 @@ fn h148_posun_ku_klucu_pred_cielom_cues_aj_bez() {
             &[uint(0x23E383, 40_000_000), prvok(0x63A2, &avcc), video(320, 240)],
         )]),
     ]);
-    let kluc = |z: u64, k: i64| z % 2 == 0 && k == 12;
+    let kluc = |z: u64, k: i64| z.is_multiple_of(2) && k == 12;
     for s_cues in [true, false] {
         let mut zhluky = Vec::new();
         let mut polohy = Vec::new();
@@ -431,8 +431,10 @@ fn h148_posun_ku_klucu_pred_cielom_cues_aj_bez() {
         }
         let mut obsah = spoj(&[hlavicka.clone(), spoj(&zhluky)]);
         if s_cues {
-            let body: Vec<_> =
-                (0..10u64).filter(|z| z % 2 == 0).map(|z| (z * 1000 + 480, 1, polohy[z as usize])).collect();
+            let body: Vec<_> = (0..10u64)
+                .filter(|z| z.is_multiple_of(2))
+                .map(|z| (z * 1000 + 480, 1, polohy[z as usize]))
+                .collect();
             obsah.extend(cues(&body));
         }
         let mut m = otvor(spoj(&[ebml("matroska"), segment(&obsah)]));

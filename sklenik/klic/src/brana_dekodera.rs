@@ -1105,12 +1105,12 @@ mod skusky {
     fn vysielanie(s_obnovou: bool, dlzka: u32) -> Vec<(Vec<u8>, i64, bool)> {
         (0..dlzka)
             .map(|i| {
-                if i % 250 == 0 {
+                if i.is_multiple_of(250) {
                     (idr(i), ns25(i), true)
-                } else if i % 25 == 0 && s_obnovou {
+                } else if i.is_multiple_of(25) && s_obnovou {
                     let sei = [0u8, 0, 0, 1, 0x06, 0x06, 0x01, 0x84, 0x80];
                     ([SPS, PPS, &sei[..], &rez(0x61, 7, i)].concat(), ns25(i), true)
-                } else if i % 25 == 0 {
+                } else if i.is_multiple_of(25) {
                     (i_otv(i), ns25(i), false)
                 } else {
                     (p(i), ns25(i), false)
@@ -1203,7 +1203,7 @@ mod skusky {
         b.novy_dekoder();
         let mut otvorena = None;
         for (k, i) in (512..600u32).enumerate() {
-            let (mut d, kl) = if i % 25 == 0 { (idr(i), true) } else { (p(i), false) };
+            let (mut d, kl) = if i.is_multiple_of(25) { (idr(i), true) } else { (p(i), false) };
             s.paket(t(20_005 + k as u64 * 2), Some(ns25(i)));
             if b.posud(&mut d, Some(ns25(i)), kl, k == 0) {
                 otvorena = Some(s.otvorena(&b, t(20_005 + k as u64 * 2), Some(ns25(i))));
