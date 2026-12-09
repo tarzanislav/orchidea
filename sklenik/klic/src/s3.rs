@@ -3972,8 +3972,10 @@ struct VlaknoS3<M> {
     adresa_klienta: Option<String>,
     priecinok_s3: Option<PathBuf>,
     generacia_adresy: u64,
-    /// H71: krabička je teplá (predohrev nejde na server)
+    /// H71: krabička je teplá (predohrev nejde na server; H154 – ani detail vopred)
     teplo: fn() -> bool,
+    /// **H154:** detail vopred sa v teple vynechal – riadok do záznamu raz, kým krabička nevychladne
+    detail_vopred_v_teple: bool,
     /// H71: posledný predohrev bez domova v pamäti a bez klienta (S3 nenastavené) – karta sa potom skúša najviac
     /// raz za [`PREDOHREV_PO`] (každé zameranie dlaždice by inak pripájalo oddiely)
     predohrev_naprazdno: Option<Instant>,
@@ -4075,6 +4077,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             profil_overeny: None,
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
+            detail_vopred_v_teple: false,
             hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
             poradie,
             adresa_klienta: None,
@@ -5320,6 +5323,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
             // H117: detail vopred – len do pamäte relácie; chyba len do záznamu (obrazovka nič nečaká)
             PrikazS3::DetailVopred(id) => {
+                // H154 (nález H151 d4): v teple nie – rovnaké pravidlo tepla ako predohrev a plagáty (čidlo jadra
+                // a cieľ strážcu); OK na karte ide na server ako pred H117
+                if (self.teplo)() {
+                    if !self.detail_vopred_v_teple {
+                        self.detail_vopred_v_teple = true;
+                        (self.posli)(SpravaS3::Zaznam(
+                            "S3: detail vopred – krabička je teplá, vynechané".into(),
+                        ));
+                    }
+                    return;
+                }
+                self.detail_vopred_v_teple = false;
                 let t = Instant::now();
                 let Some(k) = self.klient() else { return };
                 match k.polozka(&id) {
@@ -13417,6 +13432,41 @@ mod skusky {
         i.pridaj(suhrn_s3("m2", "movie", "B", None));
         i.pridaj(suhrn_s3("s1", "series", "C", None));
         assert_eq!(pocty_druhov(&i), (2, 1));
+    }
+
+    /// **H154 (nález H151 d4):** detail vopred (karta v knižnici po 300 ms pokoja) sa v teple nepýta – rovnaké pravidlo
+    /// tepla ako predohrev a plagáty; OK na karte ide na server ako predtým.
+    #[test]
+    fn h154_detail_vopred_nie_v_teple() {
+        let d = docasny("h154-detail-teplo");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("z".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+            })
+            .unwrap();
+        let setup = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (mut v, log, zaznam) = vlakno_h147(&m, &setup);
+        let detailov =
+            |l: &Ziadosti| l.lock().unwrap().iter().filter(|x| x.1.starts_with("/api/v1/items/")).count();
+        v.teplo = || true;
+        v.prikaz(PrikazS3::DetailVopred("m1".into()));
+        v.prikaz(PrikazS3::DetailVopred("m2".into()));
+        println!("H154 záznam v teple {:?}", zaznam.lock().unwrap());
+        assert_eq!(detailov(&log), 0, "v teple detail vopred nejde na server");
+        let teplych =
+            |z: &Zaznam147| z.lock().unwrap().iter().filter(|x| x.contains("krabička je teplá")).count();
+        assert_eq!(teplych(&zaznam), 1, "riadok raz: {:?}", zaznam.lock().unwrap());
+        v.teplo = || false;
+        v.prikaz(PrikazS3::DetailVopred("m3".into()));
+        assert_eq!(detailov(&log), 1, "chladná krabička – detail vopred ide");
+        let _ = fs::remove_dir_all(d);
     }
 
     /// **H154:** rad titulkov – tá istá stopa raz, pri plných miestach čaká posledná voľba (staršia čakajúca preč),
