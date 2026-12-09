@@ -38,10 +38,11 @@ def r(cas, text, krabicka="02 X96 Max Plus", mac=MAC, den="2026-12-09"):
     return f"{den} {cas}  {krabicka} ({mac}): {text}"
 
 
-def teplo(cas_s, teplota, zobr, dek, vyn, bez, pauza="nie", zvuk=3600, takt="1000/1000/1000", jadier="1/4"):
+def teplo(cas_s, teplota, zobr, dek, vyn, bez, pauza="nie", zvuk=3600, takt="1000/1000/1000", jadier="1/4", kol=2029,
+          cpu=14):
     return (f"FILM_TEPLO cast=usek cas_s={cas_s} teplota={teplota} takt_mhz={takt} strop_mhz=1000/1908 "
-            f"jadier={jadier} strazca=ano cpu_pct=14 hlavne_pct=14 system_pct=17 cpu_ms=3490/790 demux_ms=2 "
-            f"demux_najviac_ms=0 bez_udajov=0 dekod_zvuku_ms={zvuk} zmiesanie_ms=97 blokov_zvuku=937 kol=2029 "
+            f"jadier={jadier} strazca=ano cpu_pct={cpu} hlavne_pct={cpu} system_pct=17 cpu_ms=3490/790 demux_ms=2 "
+            f"demux_najviac_ms=0 bez_udajov=0 dekod_zvuku_ms={zvuk} zmiesanie_ms=97 blokov_zvuku=937 kol={kol} "
             f"praca_ms=4396 kolo_najviac_ms=7 osd_ms=36 osd_najviac_ms=0 posunov=0 dekodovanych={dek} "
             f"zobrazenych={zobr} vynechanych={vyn} bez_snimky={bez} pauza={pauza} zahodenych=0 zahodenych_posun=0 "
             f"zahodenych_plna=0 zahodenych_dvojitych=0 zahodenych_neznamych=0 zahodenych_brana=0 chladne=1/3")
@@ -103,7 +104,7 @@ SYNTETICKY = [
                   "hladovanie_vyn=0 merane_mhz=cpu:1000,vdec:667,hevcf:0,vpu:666"),
     r("10:02:10", TV + "S3_PRIEBEH udalost=pause poloha_ms=600000"),
     r("10:02:20", TV + "FILM_SPANOK uspany=ano po_ms=10000 kopia_ms=18 osd=nie hlavna=priehladna zdroj=siet"),
-    r("10:02:32", TV + teplo(30, "58.5-59.2", 260, 260, 0, 30, pauza="ano", zvuk=900)),
+    r("10:02:32", TV + teplo(30, "58.5-59.2", 260, 260, 0, 30, pauza="ano", zvuk=900, kol=120, cpu=0)),
     r("10:03:02", TV + "FILM_CHLAD teplota=62.0 sklon=-0.20 ustali=60.0 o10min=60.5 tau_s=840 uroven=0/3 dno=0 "
                        "strop_mhz=1000 jadra=1 regulator=0/23 nudza=nie rozhodnutie=pauza dno_jadier=1 rozbeh_vyn=0 "
                        "hladovanie_vyn=0 merane_mhz=cpu:1000,vdec:0,hevcf:0,vpu:500"),
@@ -167,6 +168,10 @@ SYNTETICKY = [
                        "dns_spolocne=1 spojeni_nove=0 spojeni_znova=0 tls_chacha=0 tls_aes=0 aes_hw=1"),
     r("10:21:12", TV + vysledok(12.0, "-", 0, 0, 0, "61.2-60.3", stav="chyba")),
     r("10:21:20", TV + "IPTV: pamäť staníc uložená (29 KiB, 160 ms)"),
+    r("10:21:30", TV + "IPTV: VOD – Filmy"),
+    r("10:21:30", TV + "vstup (IPTV): kláves → obraz 319 ms (čítanie 0 ms, kreslenie 312 ms, prenos 7 ms)"),
+    r("10:21:31", TV + "IPTV: VOD kategórie z pamäte karty – 29 filmov, 32 seriálov, 41 ms; obnova zo siete"),
+    r("10:21:32", "TV vstup (CEC): stlačenie → správca systému 5 ms (čakanie v jadre)"),
     r("10:21:21", TV + "IPTV: stanica číslo 11"),
     r("10:21:22", "CEC_CISLICA opakovanie cislica=1 od_predosleho_ms=250 od_prveho_ms=250 poradie=1 (bez Released – "
                   "ide ako nové stlačenie)"),
@@ -226,8 +231,10 @@ class SynteticketRiadky(unittest.TestCase):
         self.assertEqual([s[1:3] for s in f.strazca], [(1200, 2), (1500, 2), (1908, 4)])
         self.assertIn("krivka (max. úsekov po 30 s): 58,7 → 59,0 → 59,2", self.text)
         self.assertIn("(zhoršenie: vynechaných 7, úroveň 2/3)", self.text)
-        self.assertIn("| 0:31 | 56,0–58,7 | 1093/1200 | 2 | 704/720 | 7 | 771 |  | 3600 | 14 |", self.text)
-        self.assertIn("| 1:31 | 58,5–59,2 | 1000/1000 | 1 | 260/260 | 0 | 30 | 1 | 900 | 14 |", self.text)
+        self.assertIn("| 0:31 | 56,0–58,7 | 1093/1200 | 2 | 704/720 | 7 | 771 |  | 3600 | 14 (14) | 2029 |", self.text)
+        self.assertIn("| 1:31 | 58,5–59,2 | 1000/1000 | 1 | 260/260 | 0 | 30 | 1 | 900 | 0 (0) | 120 |", self.text)
+        self.assertIn("úseky s pauzou: 1; kôl 120–120, cpu % 0–0", self.text)
+        self.assertIn("FILM_SIET: spojení nové 1, znova 40; TLS chacha 0, aes 1 (aes_hw 1); opakovaní 1", self.text)
         self.assertIn("dekod_zvuku_ms za 30 s (bez pauzy): 3600–3600", self.text)
 
     def test_cpu_chlad_merane(self):
@@ -286,6 +293,8 @@ class SynteticketRiadky(unittest.TestCase):
         self.assertIn("IPTV_UPOZORNENIE: zoznam 1× (pocet do 10)", t)
         self.assertIn("pamäť staníc uložená (29 KiB, 160 ms)", t)
         self.assertIn("stanica číslom: 10:21:21 → 11", t)
+        self.assertIn("VOD časy (ms, p50/p95/max): Filmy 1× 319 / 319 / 319; kategórie z karty 1× 41 / 41 / 41", t)
+        self.assertIn("| CEC | stlačenie → KLÍČ | 1 | 5 / 5 / 5 |", t)
         self.assertIn("| 10:21:22 | 1 | 250 | 250 | 1 |", t)
         self.assertIn("| 10:21:23 | 1 | 300 | 550 | 2 |", t)
         self.assertIn("bez prvého obrazu: 1× (10:21:00 IPTV st. 63)", t)

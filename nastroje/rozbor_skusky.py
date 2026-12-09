@@ -204,7 +204,7 @@ def tabulka(hlavicka, riadky):
     out = ["| " + " | ".join(hlavicka) + " |", "|" + "|".join("---" for _ in hlavicka) + "|"]
     for r in riadky:
         out.append("| " + " | ".join(str(x) for x in r) + " |")
-    return out
+    return out + [""]  # prázdny riadok – tabuľka v Markdowne končí
 
 
 def krivka(hodnoty, najviac=12):
@@ -341,6 +341,8 @@ class Rozbor:
         self.iptv_upozornenia = []
         self.iptv_pamat = []
         self.iptv_vod = []
+        self.iptv_vod_casy = []  # (ts, sekcia, ms kláves → obraz)
+        self.vod_ts = None
         self.iptv_cislo = []
         self.iptv_loga = []
         self.cec = []
@@ -653,6 +655,12 @@ class Rozbor:
             self.iptv_vod.append((ts, "prehrávanie VOD"))
             return
         if t.startswith("IPTV: VOD"):
+            m = re.match(r"IPTV: VOD – (Filmy|Serialy)\b", t)
+            if m:
+                self.vod_ts = (ts, m.group(1))
+            m = re.search(r"VOD kategórie z pamäte karty – .*?, (\d+) ms", t)
+            if m:
+                self.iptv_vod_casy.append((ts, "kategórie z karty", int(m.group(1))))
             self.iptv_vod.append((ts, bezpecny_text(t[len("IPTV: "):], 100)))
             self._siet(ts, t)
             return
@@ -716,15 +724,20 @@ class Rozbor:
         self._siet(ts, t)
 
     def _vstup(self, ts, t):
-        m = re.match(r"vstup \(([^)]*)\): (kláves|pokoj) → obraz (\d+) ms(.*)", t)
+        m = re.match(r"vstup \(([^)]*)\): (kláves|pokoj|stlačenie) → (?:obraz|správca systému) (\d+) ms(.*)", t)
         if not m:
             return
         kontext = bezpecny_text(m.group(1), 40)
+        druh = "stlačenie → KLÍČ" if m.group(2) == "stlačenie" else m.group(2)
         ms = int(m.group(3))
-        self.vstup.setdefault((kontext, m.group(2)), []).append(ms)
+        self.vstup.setdefault((kontext, druh), []).append(ms)
         u = re.search(r"· údaje po (\d+) ms", m.group(4))
         if u:
             self.udaje_po.append((ts, kontext, int(u.group(1)), ms))
+        # H120: VOD Filmy/Seriály – obraz po prepnutí sekcie (riadok `IPTV: VOD – Filmy` tesne pred ním)
+        if self.vod_ts and kontext.startswith("IPTV") and sekundy(ts) - sekundy(self.vod_ts[0]) <= 2:
+            self.iptv_vod_casy.append((ts, self.vod_ts[1], ms))
+            self.vod_ts = None
 
 
 # ---------------------------------------------------------------------------------------------- H127: začiatok obrazu
@@ -824,6 +837,8 @@ def zluc_useky(useky, najviac=12):
         jad = [x for x in jad if x is not None]
         cpu = [cislo(p.get("cpu_pct")) for p in ps]
         cpu = [x for x in cpu if x is not None]
+        hl = [cislo(p.get("hlavne_pct")) for p in ps]
+        hl = [x for x in hl if x is not None]
         out.append({
             "ts": s[0][0], "ts_do": s[-1][0], "n": len(s),
             "teplota": (min(tmin) if tmin else None, max(tmax) if tmax else None),
@@ -833,6 +848,7 @@ def zluc_useky(useky, najviac=12):
             "vynechanych": suma("vynechanych"), "bez_snimky": suma("bez_snimky"),
             "pauza": sum(1 for p in ps if p.get("pauza") == "ano"),
             "dekod_zvuku_ms": suma("dekod_zvuku_ms"), "cpu_pct": max(cpu) if cpu else None,
+            "hlavne_pct": max(hl) if hl else None, "kol": suma("kol"),
         })
     return out
 
@@ -1012,7 +1028,7 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
     if obn:
         o.append("- FILM_OBNOVA (stanica sa pripájala znova): " + ", ".join(f"film {c}: {n}×" for c, n in obn))
     o.append("")
-    return "\n".join(o) + "\n"
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(o)) + "\n"
 
 
 def kluc_fakty(r, filmy):
@@ -1094,16 +1110,24 @@ def vypis_filmu(f):
             riadky.append([
                 cas, f"{ds(u['teplota'][0])}–{ds(u['teplota'][1])}", f"{cs(u['takt'][0])}/{cs(u['takt'][1])}",
                 cs(u["jadra"]), f"{cs(u['zobrazenych'])}/{cs(u['dekodovanych'])}", cs(u["vynechanych"]),
-                cs(u["bez_snimky"]), u["pauza"] or "", cs(u["dekod_zvuku_ms"]), cs(u["cpu_pct"]),
+                cs(u["bez_snimky"]), u["pauza"] or "", cs(u["dekod_zvuku_ms"]),
+                f"{cs(u['cpu_pct'])} ({cs(u['hlavne_pct'])})", cs(u["kol"]),
             ])
         o.append("")
         o += tabulka(["od začiatku", "teplota °C", "takt priem./max", "jadrá", "zobr./dek.", "vyn.", "bez snímky",
-                      "pauza", "dekod_zvuku_ms", "cpu %"], riadky)
+                      "pauza", "dekod_zvuku_ms", "cpu % (hlavné)", "kôl"], riadky)
         o.append("")
         dz = [cele(p.get("dekod_zvuku_ms")) for _, p in f.useky if p.get("pauza") != "ano"]
         dz = [x for x in dz if x is not None]
         if dz:
             o.append(f"- dekod_zvuku_ms za 30 s (bez pauzy): {min(dz)}–{max(dz)}, priemer {cs(sum(dz) / len(dz))}")
+        pz = [p for _, p in f.useky if p.get("pauza") == "ano"]
+        if pz:
+            kol = [cele(p.get("kol")) for p in pz if cele(p.get("kol")) is not None]
+            cpu = [cislo(p.get("cpu_pct")) for p in pz if cislo(p.get("cpu_pct")) is not None]
+            o.append(f"- úseky s pauzou: {len(pz)}; kôl {min(kol) if kol else '–'}–{max(kol) if kol else '–'}, "
+                     f"cpu % {cs(min(cpu)) if cpu else '–'}–{cs(max(cpu)) if cpu else '–'} "
+                     "(H136: v tichu pauzy ~120 kôl, 0 %)")
     if f.cpu:
         vl, spolu = vlakna_filmu(f.cpu)
         if vl:
@@ -1114,6 +1138,11 @@ def vypis_filmu(f):
         fps = [x for x in fps if x is not None]
         if fps:
             o.append(f"- FILM_SW obr/s: {ds(min(fps))}–{ds(max(fps))}")
+    if f.siet:
+        n = f.siet
+        o.append(f"- FILM_SIET: spojení nové {n.get('spojeni_nove', '?')}, znova {n.get('spojeni_znova', '?')}; "
+                 f"TLS chacha {n.get('tls_chacha', '?')}, aes {n.get('tls_aes', '?')} (aes_hw {n.get('aes_hw', '?')}); "
+                 f"opakovaní {n.get('opakovani', '?')}")
     for ts, text in f.chyby:
         o.append(f"- FILM_CHYBA {hm(ts)}: {text}")
     o.append("")
@@ -1223,11 +1252,11 @@ def vypis_iptv(r, filmy):
     prve = [x for x in prve if x is not None]
     o.append(f"- staníc (filmov IPTV): {len(iptv)}; `prvy_obraz_ms` {len(prve)}×: "
              + (f"{min(prve)}–{max(prve)}, p50 {cs(percentil(prve, 50))}" if prve else "–"))
-    for ako in ("šípka", "číslo", "zoznam"):
+    for ako, slovo in (("šípka", "šípkou"), ("číslo", "číslom"), ("zoznam", "zo zoznamu")):
         h = [cele(f.vysledok.get("prvy_obraz_ms")) for f in iptv if f.vysledok and f.ako == ako]
         h = [x for x in h if x is not None]
         if h:
-            o.append(f"  - po prepnutí cez {ako}: {len(h)}×, {min(h)}–{max(h)} ms, p50 {cs(percentil(h, 50))}")
+            o.append(f"  - stanica {slovo}: {len(h)}×, {min(h)}–{max(h)} ms, p50 {cs(percentil(h, 50))}")
     bez = [f for f in iptv if f.vysledok and f.vysledok.get("prvy_obraz_ms") == "-"]
     if bez:
         o.append(f"  - bez prvého obrazu: {len(bez)}× ("
@@ -1255,6 +1284,12 @@ def vypis_iptv(r, filmy):
         o.append("- pamäť a načítanie staníc:")
         for ts, t in r.iptv_pamat[:12]:
             o.append(f"  - {hm(ts)} {t}")
+    if r.iptv_vod_casy:
+        druhy = {}
+        for _, d, ms in r.iptv_vod_casy:
+            druhy.setdefault(d, []).append(ms)
+        o.append("- VOD časy (ms, p50/p95/max): "
+                 + "; ".join(f"{d} {len(h)}× {p50_p95_max(h)}" for d, h in druhy.items()))
     if r.iptv_vod:
         o.append("- VOD:")
         for ts, t in r.iptv_vod[:15]:
