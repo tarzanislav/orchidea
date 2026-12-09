@@ -1954,6 +1954,9 @@ struct StavKarty {
     /// vlákna služby, ktorý práve beží) do konca procesu – žiadny zápis po ňom (SIGTERM / koniec procesu počas
     /// `fs::write` by nechal neúplný súbor)
     termin_konca: Option<Instant>,
+    /// **H158 (nález H157 D3):** koniec procesu sa začal ([`Plagaty::dopis`]) – nový zápis na kartu (vlákno služby,
+    /// vlákno, ktoré doručilo plagát, údržba) už nezačne, ani pred termínom; zápis, ktorý už beží, zastaví termín
+    koniec_procesu: bool,
     /// H152: priemerný zápis jedného súboru na kartu z posledného zápisu (odhad pri termíne – koľko kódovať)
     odhad_zapisu: Option<Duration>,
     /// H60: šírky plagátov, ktoré sú (boli) na karte – na hľadanie toho istého obrázka v inej šírke
@@ -1992,13 +1995,6 @@ struct StavKarty {
     uvod: BTreeMap<String, (SystemTime, Vec<String>)>,
     /// **H78:** súbory, ktoré sa po čítaní nedali dekódovať (mimo zámku) – zmažú sa pri najbližšom otvorení karty
     chybne: Vec<String>,
-}
-
-impl StavKarty {
-    /// **H152 (nález H150 D3):** termín konca procesu ([`Plagaty::dopis`]) uplynul – na kartu sa už nezapisuje.
-    fn po_konci(&self) -> bool {
-        self.termin_konca.is_some_and(|t| Instant::now() >= t)
-    }
 }
 
 /// H63: kôš veku zásahu z karty: index v [`KOSE_VEKU_DNI`] (vek ≤ toľko dní), inak posledný (nad 120 d).
@@ -2644,6 +2640,15 @@ const DOPIS_DOBEH: Duration = Duration::from_millis(400);
 /// **H152:** odhad zápisu jedného súboru na kartu, kým sa nezmeria (02 X96: ~110 ms – skúška H150).
 const ODHAD_ZAPISU: Duration = Duration::from_millis(110);
 
+/// **H152:** zápis vlákna služby sa zastaví pred ďalším súborom (termín) – počkať, kým dobehne, najviac do
+/// termínu + [`DOPIS_DOBEH`] (H158: aj keď `dopis` nemal čo zapísať).
+fn dobeh_zapisu(v: &Vnutro, termin: Instant) {
+    let dobeh = termin.max(Instant::now()) + DOPIS_DOBEH;
+    while v.stav().karta.zapis_bezi && Instant::now() < dobeh {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// **H117 – plagát detailu S3 z RAM hneď:** najširší plagát obrázka s cestou `cesta` (relatívna adresa servera bez
 /// podpisu – [`kluc_adresy`]) alebo s kľúčom titulu `titul`, ktorý je v RAM služby v hocijakej šírke (karta domova či
 /// knižnice); `None` = nie je (alebo služba nebeží). Bez siete a bez karty – len pozretie do RAM.
@@ -3276,6 +3281,10 @@ impl Plagaty {
     /// ([`StavKarty::termin_konca`] – do konca procesu); kódovanie nechá čas na zápis zakódovaných
     /// ([`zakoduj_odlozene`]). Po termíne sa najviac [`DOPIS_DOBEH`] čaká, kým zápis vlákna služby dobehne (žiadny
     /// rozpísaný súbor pri konci procesu).
+    ///
+    /// **H158 (nález H157 D3):** od začiatku `dopis` služba nový zápis nezačne ([`StavKarty::koniec_procesu`] pod
+    /// zámkom stavu – predtým až po termíne, a `dopis` často skončí skôr, pri `pred == 0` hneď); na zápis, ktorý už
+    /// beží, sa čaká aj pri `pred == 0`.
     pub fn dopis(&self, limit: Duration) -> Option<String> {
         let v = &self.v;
         v.karta.as_ref()?;
@@ -3284,9 +3293,11 @@ impl Plagaty {
         let pred = {
             let mut s = v.stav();
             s.karta.termin_konca = Some(s.karta.termin_konca.map_or(termin, |t| t.min(termin)));
+            s.karta.koniec_procesu = true;
             s.karta.na_kodovanie.len() + s.karta.na_zapis.len()
         };
         if pred == 0 {
+            dobeh_zapisu(v, termin);
             return None;
         }
         loop {
@@ -3313,11 +3324,7 @@ impl Plagaty {
                 break;
             }
         }
-        // H152: zápis vlákna služby sa zastaví pred ďalším súborom – počkať, kým dobehne
-        let dobeh = termin.max(Instant::now()) + DOPIS_DOBEH;
-        while v.stav().karta.zapis_bezi && Instant::now() < dobeh {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        dobeh_zapisu(v, termin);
         let zostalo = {
             let s = v.stav();
             s.karta.na_kodovanie.len() + s.karta.na_zapis.len()
@@ -3535,13 +3542,18 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
             && s.fronta.is_empty()
             && !s.karta.zapis_bezi
             && !s.bez_obrazovky
-            && !s.karta.po_konci()
+            && !s.karta.koniec_procesu
         {
             s.karta.neexistuju_zapisat = false;
             let (z, k) = vezmi_zapis(&mut s);
             return Some(Praca::Zapis(z, k));
         }
-        if s.karta.udrzba_caka && s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() {
+        if s.karta.udrzba_caka
+            && s.pracuje == 0
+            && s.fronta.is_empty()
+            && s.predcitanie.is_empty()
+            && !s.karta.koniec_procesu
+        {
             s.karta.udrzba_caka = false;
             s.karta.udrzba_v_behu = Some(Instant::now());
             return Some(Praca::Udrzba);
@@ -4740,7 +4752,11 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
         s.karta.stav_zmeneny = true;
     }
     // pamäť ohraničená – zapisuje vlákno, ktoré doručilo (H149 D1: ak už iné nezapisuje)
-    if s.karta.na_zapis.len() + s.karta.na_kodovanie.len() >= zapis_po(v.limity.ram) && !s.karta.zapis_bezi {
+    // H158 (nález H157 D3): po začiatku konca procesu (dopis) nie
+    if s.karta.na_zapis.len() + s.karta.na_kodovanie.len() >= zapis_po(v.limity.ram)
+        && !s.karta.zapis_bezi
+        && !s.karta.koniec_procesu
+    {
         let (z, k) = vezmi_zapis(&mut s);
         drop(s);
         zapis_na_kartu(v, z, k, Prerusenie::Nie);
@@ -10059,8 +10075,10 @@ mod skusky {
             let r = pl.dopis(Duration::from_secs(2)).unwrap();
             let trvalo = t.elapsed();
             println!("H152 dopis (služba zapisuje: {zapisuje_sluzba}) trval {trvalo:?}: {r}");
+            // H158 (nález H157 D3): hranica je sľub `dopis` (termín + DOPIS_DOBEH), nie rýchlosť stroja (pod záťažou
+            // 1,99 s aj 2,01 s); počet zapísaných podľa stroja – podstatné je, že sa nič nestratí
             assert!(
-                trvalo < Duration::from_millis(2200),
+                trvalo <= Duration::from_secs(2) + DOPIS_DOBEH,
                 "služba zapisuje {zapisuje_sluzba}: {trvalo:?} – {r}"
             );
             assert!(!pl.v.stav().karta.zapis_bezi, "služba zapisuje {zapisuje_sluzba}: zápis dobehol");
@@ -10069,7 +10087,7 @@ mod skusky {
                 let st = pl.v.stav();
                 st.karta.na_kodovanie.len() + st.karta.na_zapis.len()
             };
-            assert!(zapisanych >= 10, "služba zapisuje {zapisuje_sluzba}: zapísaných {zapisanych} – {r}");
+            assert!(zapisanych >= 1, "služba zapisuje {zapisuje_sluzba}: zapísaných {zapisanych} – {r}");
             assert_eq!(zapisanych + caka, 40, "služba zapisuje {zapisuje_sluzba}: {r}");
             // po termíne služba nezapisuje ani pri nečinnosti
             pl.obrazovka(true);
@@ -10079,5 +10097,43 @@ mod skusky {
             pl.skonci();
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    /// **H158 (nález H157 D3):** po začiatku `dopis` (koniec procesu Domova) služba **nový** zápis na kartu nezačne –
+    /// ani keď `dopis` skončil hneď (nič nečakalo, `pred == 0`) a termín ešte neuplynul. Predtým to bránil len
+    /// termín: medzi koncom `dopis` a termínom smela služba začať `fs::write` a proces mohol skončiť počas neho.
+    /// Termín 600 s – rozhoduje príznak, nie čas stroja.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn h158_po_zaciatku_dopisu_sluzba_nezacne_zapis() {
+        let dir = priecinok("h158-dopis");
+        let s = server(10, 0);
+        let s2 = Arc::clone(&s);
+        let pl = Plagaty::s_limitmi(
+            2,
+            Arc::new(move || Box::new(StahovacServera::novy(Arc::clone(&s2))) as Box<dyn Stahovac>),
+            Some(karta_skusky(&dir)),
+            Box::new(|_| {}),
+            LimityPamate { ram: 112 << 20, ..limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG) },
+            Teplo::ziadne(),
+        );
+        pl.obrazovka(false);
+        assert_eq!(pl.dopis(Duration::from_secs(600)), None, "nič nečaká – bez riadku");
+        // plagáty doručené až po začiatku konca procesu (sťahovanie dobehlo) – na kartu už nie
+        let (d, rx) = kanal();
+        pl.nastav("a", d, (0..10).map(z).collect());
+        prijmi(&rx, 10);
+        cakaj_ziadosti(&s, &pl, 10);
+        pl.obrazovka(true);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!pl.v.stav().karta.zapis_bezi, "zápis nezačal");
+        assert_eq!(citaj_index(&dir, false).len(), 0, "po začiatku dopisu nič na kartu");
+        let caka = {
+            let st = pl.v.stav();
+            st.karta.na_kodovanie.len() + st.karta.na_zapis.len()
+        };
+        assert_eq!(caka, 10, "nič sa nestratilo (zapíše sa nabudúce – stiahne znova)");
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

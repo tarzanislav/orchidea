@@ -62,6 +62,13 @@
 //!   sa otvárala na obraze I a strážca reštartoval dookola, každý raz s novým nahraním firmvéru. Riadok
 //!   `FILM_BRANA_LEHOTA_I vypnuta dovod=restart|chyba` a v súhrne `restartov_po_i`, `chyb_po_i`, `i_ciastocnych`,
 //!   `lehota_i`.
+//!
+//! **H158 (nález H157 D1, d1):** chybná snímka sa počíta len v **okne po otvorení** na obraze I ([`OKNO_PO_I_NS`],
+//! bez časov [`OKNO_PO_I_OBRAZOV`]) – predtým ju vypla aj jediná chybná snímka kedykoľvek neskôr (02 X96:
+//! `chybnych=1` pri každom výpadku siete IPTV) a každá ďalšia nespojitosť potom čakala na poistku (12 s).
+//! Reštart strážcom sa počíta ako doteraz (strážca reštartuje len keď od otvorenia ešte nebol obraz na obrazovke).
+//! PAFF: obraz I vysielaný ako dve polia v jednom pakete (pole I + pole P) – rozhodujú rezy prvého poľa
+//! ([`vsetky_rezy_i`]).
 
 use std::time::{Duration, Instant};
 
@@ -75,6 +82,13 @@ pub const POISTKA_PAKETOV: u32 = 300;
 pub const LEHOTA_I_NS: i64 = 2_000_000_000;
 /// **H148:** bez časov paketov namiesto [`LEHOTA_I_NS`] počet zahodených obrazov (2 s pri 25 snímkach/s).
 pub const LEHOTA_I_PAKETOV: u32 = 50;
+/// **H158 (nález H157 D1):** chybná snímka z dekodéra sa za zlyhanie otvorenia na obraze I po lehote počíta len
+/// takto dlho po otvorení (mediálny čas paketov poslaných dekodéru) – neskoršia chyba (výpadok siete, poškodený
+/// paket) s otvorením nesúvisí. 5 s pokryje oneskorenie dekodéra (fronta niekoľkých snímok) aj niekoľko skupín
+/// obrazov za obrazom I.
+pub const OKNO_PO_I_NS: i64 = 5_000_000_000;
+/// **H158:** bez časov paketov namiesto [`OKNO_PO_I_NS`] počet obrazov poslaných dekodéru (5 s pri 25 snímkach/s).
+pub const OKNO_PO_I_OBRAZOV: u32 = 125;
 /// Najviac bajtov odložených sád parametrov (bežne pod 1 kB; HEVC so SEI do niekoľko kB).
 const NAJVIAC_SAD: usize = 64 << 10;
 
@@ -360,6 +374,10 @@ pub fn rozober(tok: TokVidea, d: &[u8], klucovy: bool) -> RozborPaketu {
 /// `slice_type` 2, 4, 7, 9). Pri `slice_type` 7 a 9 prvého rezu to zaručuje norma (ostatné rezy obrazu majú ten
 /// istý typ alebo o 5 menší), pri 2 a 4 sa prejdú všetky rezy paketu (paket = celý obraz – PES MPEG-TS, blok
 /// Matroska, vzorka ISO BMFF). Rez IDR (`nal_unit_type` 5) je vždy I.
+///
+/// **H158 (nález H157 d1):** rozhoduje len **prvý obraz** paketu – rez s `first_mb_in_slice` 0 po prvom reze začína
+/// ďalší obraz (PAFF: obraz I vysielaný ako pole I a pole P v jednom PES; pole P sa bežne odkazuje na pole I toho
+/// istého rámca). Predtým rez P druhého poľa obraz vylúčil a brána čakala na poistku (12 s).
 fn vsetky_rezy_i(d: &[u8]) -> bool {
     let mut rezov = 0u32;
     for (od, po) in JednotkyNal::nove(d) {
@@ -369,7 +387,12 @@ fn vsetky_rezy_i(d: &[u8]) -> bool {
             5 => rezov += 1,
             1 => {
                 let mut b = Bity::nove(&n[1..]);
-                let Some(t) = b.ue().and_then(|_| b.ue()) else { return false };
+                let Some(prvy_mb) = b.ue() else { return false };
+                if rezov > 0 && prvy_mb == 0 {
+                    // ďalší obraz (druhé pole) – prvý mal všetky rezy I
+                    return true;
+                }
+                let Some(t) = b.ue() else { return false };
                 if t % 5 != 2 && t % 5 != 4 {
                     return false;
                 }
@@ -456,6 +479,9 @@ pub struct Brana {
     prvy_zahodeny: Option<i64>,
     /// H152: brána sa naposledy otvorila na obraze I po lehote a skutočný bod prístupu odvtedy ešte neprešiel
     od_i: bool,
+    /// **H158:** okno chybných snímok po otvorení na obraze I – (čas otvorenia, obrazov poslaných odvtedy); `None` =
+    /// okno skončilo (alebo brána sa na obraze I neotvorila)
+    okno_i: Option<(Option<i64>, u32)>,
     /// H152: po otvorení na obraze I po lehote nasledoval reštart alebo chyba dekodéra – lehota I vypnutá do konca
     /// prúdu (brána čaká na IDR, SEI bod obnovy, kľúčový bit alebo poistku)
     bez_lehoty_i: bool,
@@ -476,6 +502,7 @@ impl Brana {
             potrebuje_sady: true,
             prvy_zahodeny: None,
             od_i: false,
+            okno_i: None,
             bez_lehoty_i: false,
             stat: StatBrany::default(),
         }
@@ -498,14 +525,18 @@ impl Brana {
         self.skryt_pred = None;
         self.prvy_zahodeny = None;
         self.od_i = false;
+        self.okno_i = None;
     }
 
     /// **H152 (nález H150 D4):** dekodér zlyhal – `restart` = strážca ho reštartuje (bez obrazu), inak vrátil chybnú
     /// snímku. Ak sa brána naposledy otvorila na obraze I po lehote a skutočný bod prístupu odvtedy neprešiel,
     /// započíta sa to a lehota I sa vypne do konca prúdu. Volať **pred** [`Brana::novy_dekoder`]. Vráti `true`, keď
     /// sa lehota práve vypla (riadok do denníka).
+    ///
+    /// **H158 (nález H157 D1):** chybná snímka len v okne po otvorení ([`OKNO_PO_I_NS`] / [`OKNO_PO_I_OBRAZOV`]);
+    /// reštart strážcom bez okna – strážca reštartuje, len keď od otvorenia ešte nebol obraz na obrazovke.
     pub fn zlyhanie_dekodera(&mut self, restart: bool) -> bool {
-        if !self.od_i {
+        if !self.od_i || (!restart && self.okno_i.is_none()) {
             return false;
         }
         if restart {
@@ -616,6 +647,7 @@ impl Brana {
             self.sady.clear();
             self.otvor(druh);
             self.od_i = po_lehote;
+            self.okno_i = po_lehote.then_some((pts_ns, 0));
             if r.pristup == Some(Pristup::Otvoreny) {
                 match self.tok {
                     TokVidea::H264 => {
@@ -636,7 +668,22 @@ impl Brana {
             self.okno_h264 = None;
             self.okno_rasl = false;
             self.od_i = false;
+            self.okno_i = None;
             return true;
+        }
+        // H158 (nález H157 D1): okno chybných snímok po otvorení na obraze I skončí po OKNO_PO_I_NS mediálneho času
+        // (bez časov po OKNO_PO_I_OBRAZOV obrazoch)
+        if r.obraz
+            && let Some((od, obrazov)) = self.okno_i.as_mut()
+        {
+            *obrazov = obrazov.saturating_add(1);
+            let koniec = match (*od, pts_ns) {
+                (Some(a), Some(t)) => t.saturating_sub(a) >= OKNO_PO_I_NS,
+                _ => *obrazov >= OKNO_PO_I_OBRAZOV,
+            };
+            if koniec {
+                self.okno_i = None;
+            }
         }
         if self.okno_rasl && r.rasl {
             self.stat.veducich += 1;
@@ -865,6 +912,11 @@ mod skusky {
 
     /// Paket H.264: `nal` = bajt hlavičky, `typ_rezu` = slice_type (first_mb_in_slice 0); obsah nesie poradie.
     fn rez(nal: u8, typ_rezu: u32, n: u32) -> Vec<u8> {
+        rez_od(nal, 0, typ_rezu, n)
+    }
+
+    /// Ako [`rez`], rez začína makroblokom `prvy_mb` (first_mb_in_slice) – ďalší rez toho istého obrazu.
+    fn rez_od(nal: u8, prvy_mb: u32, typ_rezu: u32, n: u32) -> Vec<u8> {
         // ue(0) = „1“, ue(k) = (počet núl) 0… 1 (k + 1 binárne)
         let ue = |k: u32| -> Vec<u8> {
             let v = k + 1;
@@ -875,7 +927,7 @@ mod skusky {
             }
             b
         };
-        let mut bity = ue(0);
+        let mut bity = ue(prvy_mb);
         bity.extend(ue(typ_rezu));
         bity.push(1);
         while bity.len() % 8 != 0 {
@@ -1312,10 +1364,10 @@ mod skusky {
     fn h152_vsetky_rezy_i_podla_normy() {
         assert!(vsetky_rezy_i(&i_otv(1)));
         assert!(vsetky_rezy_i(&idr(1)));
-        assert!(vsetky_rezy_i(&[rez(0x61, 2, 1), rez(0x61, 2, 2)].concat()));
-        assert!(vsetky_rezy_i(&[rez(0x61, 2, 1), rez(0x61, 4, 2)].concat()));
-        assert!(!vsetky_rezy_i(&[rez(0x61, 2, 1), rez(0x41, 0, 2)].concat()));
-        assert!(!vsetky_rezy_i(&[rez(0x61, 2, 1), rez(0x41, 5, 2)].concat()));
+        assert!(vsetky_rezy_i(&[rez(0x61, 2, 1), rez_od(0x61, 60, 2, 2)].concat()));
+        assert!(vsetky_rezy_i(&[rez(0x61, 2, 1), rez_od(0x61, 60, 4, 2)].concat()));
+        assert!(!vsetky_rezy_i(&[rez(0x61, 2, 1), rez_od(0x41, 60, 0, 2)].concat()));
+        assert!(!vsetky_rezy_i(&[rez(0x61, 2, 1), rez_od(0x41, 60, 5, 2)].concat()));
         assert!(!vsetky_rezy_i(&p(1)));
         assert!(!vsetky_rezy_i(&[SPS, PPS].concat()));
     }
@@ -1330,10 +1382,10 @@ mod skusky {
                     (idr(i), ns25(i), true)
                 } else if i.is_multiple_of(50) {
                     // obraz I po rezoch: prvý rez I, druhý P
-                    ([SPS, PPS, &rez(0x61, 2, i), &rez(0x41, 0, i)].concat(), ns25(i), false)
+                    ([SPS, PPS, &rez(0x61, 2, i), &rez_od(0x41, 60, 0, i)].concat(), ns25(i), false)
                 } else if i.is_multiple_of(25) {
                     // dva rezy I (slice_type 2)
-                    ([SPS, PPS, &rez(0x61, 2, i), &rez(0x61, 2, i)].concat(), ns25(i), false)
+                    ([SPS, PPS, &rez(0x61, 2, i), &rez_od(0x61, 60, 2, i)].concat(), ns25(i), false)
                 } else {
                     (p(i), ns25(i), false)
                 }
@@ -1411,6 +1463,88 @@ mod skusky {
         assert_eq!(b.stat.i_po_lehote, 1);
         assert!(!b.zlyhanie_dekodera(true), "IDR 250 prešiel – reštart nie je po obraze I");
         assert_eq!((b.stat.restartov_po_i, b.bez_lehoty_i()), (0, false));
+    }
+
+    /// **H158 (nález H157 d1):** PAFF – obraz I vysielaný ako dve polia v jednom pakete (PES): pole I (rezy I,
+    /// `slice_type` 2) a pole P (`first_mb_in_slice` 0 = nový obraz). Rozhodujú len rezy prvého obrazu (poľa) –
+    /// po lehote sa brána otvorí na ňom (druh `i`), nie až poistkou. Rez P v **tom istom** poli (first_mb > 0)
+    /// obraz stále vylúči.
+    #[test]
+    fn h158_paff_pole_i_a_pole_p_v_jednom_pakete() {
+        let pole_i = [rez(0x61, 2, 1), rez_od(0x61, 30, 2, 1)].concat();
+        assert!(vsetky_rezy_i(&[&pole_i[..], &rez(0x41, 0, 1), &rez_od(0x41, 30, 0, 1)].concat()));
+        assert!(vsetky_rezy_i(&[&pole_i[..], &rez(0x41, 5, 1)].concat()));
+        assert!(!vsetky_rezy_i(&[rez(0x61, 2, 1), rez_od(0x41, 30, 0, 1), rez(0x41, 0, 1)].concat()));
+        assert!(!vsetky_rezy_i(&[rez(0x41, 0, 1), rez(0x61, 2, 1)].concat()));
+        let s: Vec<(Vec<u8>, i64, bool)> = (0..400u32)
+            .map(|i| {
+                let d = if i.is_multiple_of(25) {
+                    [SPS, PPS, &rez(0x61, 2, i), &rez_od(0x61, 30, 2, i), &rez(0x41, 0, i)].concat()
+                } else {
+                    [rez(0x41, 0, i), rez(0x41, 0, i)].concat()
+                };
+                (d, ns25(i), false)
+            })
+            .collect();
+        let mut b = Brana::nova(TokVidea::H264);
+        assert_eq!(otvor_od(&mut b, &s, 30, true), Some((100, "i")), "pred H158 poistka v 330");
+        assert_eq!((b.stat.i_ciastocnych, b.stat.i_po_lehote, b.stat.poistka), (0, 1, 0));
+    }
+
+    /// Prúd bez IDR, SEI bodu obnovy aj kľúčového bitu: obraz I (so sadami) každú 1 s, ostatné P.
+    fn len_obrazy_i(dlzka: u32) -> Vec<(Vec<u8>, i64, bool)> {
+        (0..dlzka).map(|i| (if i.is_multiple_of(25) { i_otv(i) } else { p(i) }, ns25(i), false)).collect()
+    }
+
+    /// Pustí pakety `od..` (pri `od` prerušenie) s časmi alebo bez nich; vráti prvý pustený (index, druh).
+    fn otvor_od(
+        b: &mut Brana,
+        s: &[(Vec<u8>, i64, bool)],
+        od: usize,
+        s_casmi: bool,
+    ) -> Option<(usize, &'static str)> {
+        for (i, (d, t, k)) in s.iter().enumerate().skip(od) {
+            if b.posud(&mut d.clone(), s_casmi.then_some(*t), *k, i == od) {
+                return Some((i, b.posledne().unwrap_or("-")));
+            }
+        }
+        None
+    }
+
+    /// **H158 (nález H157 D1):** chybná snímka **dlho po** otvorení na obraze I (02 X96: `chybnych=1` pri každom
+    /// výpadku siete IPTV) lehotu I nevypne – ďalšia nespojitosť sa otvorí o 2 s na obraze I, nie o 12 s poistkou.
+    /// V okne po otvorení ([`OKNO_PO_I_NS`], bez časov [`OKNO_PO_I_OBRAZOV`]) ju vypne ako doteraz.
+    #[test]
+    fn h158_chybna_po_okne_nevypne_lehotu() {
+        let s = len_obrazy_i(1300);
+        for s_casmi in [true, false] {
+            // chyba 20 s po otvorení (mimo okna)
+            let mut b = Brana::nova(TokVidea::H264);
+            let (i, druh) = otvor_od(&mut b, &s, 30, s_casmi).unwrap();
+            assert_eq!(druh, "i");
+            for (j, (d, t, k)) in s.iter().enumerate().take(i + 500).skip(i + 1) {
+                assert!(b.posud(&mut d.clone(), s_casmi.then_some(*t), *k, false), "{j}");
+            }
+            assert!(!b.zlyhanie_dekodera(false), "s_casmi={s_casmi}: chyba mimo okna lehotu nevypne");
+            assert_eq!((b.stat.chyb_po_i, b.bez_lehoty_i()), (0, false));
+            // nespojitosť v 700 → obraz I po lehote (750), nie poistka (1000)
+            let (j, druh) = otvor_od(&mut b, &s, 700, s_casmi).unwrap();
+            assert_eq!((j, druh), (750, "i"), "s_casmi={s_casmi}");
+            // chyba hneď po otvorení (v okne) → lehota vypnutá ako v H152
+            assert!(b.posud(&mut s[j + 1].0.clone(), s_casmi.then_some(s[j + 1].1), false, false));
+            assert!(b.zlyhanie_dekodera(false), "s_casmi={s_casmi}: chyba v okne");
+            assert_eq!((b.stat.chyb_po_i, b.bez_lehoty_i()), (1, true));
+            let (k, druh) = otvor_od(&mut b, &s, 900, s_casmi).unwrap();
+            assert_eq!((k, druh), (900 + POISTKA_PAKETOV as usize, "poistka"), "s_casmi={s_casmi}");
+        }
+        // reštart strážcom (od otvorenia ešte žiadny obraz na obrazovke) sa počíta aj po okne mediálneho času
+        let mut b = Brana::nova(TokVidea::H264);
+        let (i, _) = otvor_od(&mut b, &s, 30, true).unwrap();
+        for (d, t, k) in s.iter().take(i + 300).skip(i + 1) {
+            assert!(b.posud(&mut d.clone(), Some(*t), *k, false));
+        }
+        assert!(b.zlyhanie_dekodera(true));
+        assert_eq!((b.stat.restartov_po_i, b.bez_lehoty_i()), (1, true));
     }
 
     #[test]

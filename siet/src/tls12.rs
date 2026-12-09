@@ -1497,7 +1497,6 @@ mod skusky {
     #[test]
     #[ignore = "rozhodca: program openssl – v CI `cargo test -p orchidea-siet -- --ignored`"]
     fn tls12_proti_openssl_s_server() {
-        use std::process::{Command, Stdio};
         if !prikaz(&std::env::temp_dir(), &["openssl", "version"]) {
             println!("TLS12 rozhodca: program openssl chýba – skúška preskočená");
             return;
@@ -1523,26 +1522,11 @@ mod skusky {
         let (overenie, zle) = crate::x509::Overenie::nove(&korene, teraz);
         assert_eq!(zle, 0);
         let pripoj = |navyse: &[&str], list: &str, meno: &str, konfiguracia: Option<&str>| {
-            let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-            let mut prikaz = Command::new("openssl");
-            prikaz
-                .args(["s_server", "-www", "-naccept", "1", "-accept", &format!("127.0.0.1:{port}")])
-                .args(["-cert", &format!("{list}.pem"), "-key", &format!("{list}.key")])
-                .args(navyse)
-                .current_dir(&d)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Some(k) = konfiguracia {
-                prikaz.env("OPENSSL_CONF", k);
-            }
-            let mut server = prikaz.spawn().unwrap();
-            let tcp = (0..50)
-                .find_map(|_| {
-                    std::thread::sleep(Duration::from_millis(100));
-                    TcpStream::connect(("127.0.0.1", port)).ok()
-                })
-                .expect("s_server neodpovedá");
-            tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            // H158: port od jadra a pripojenie až po `ACCEPT` servera (nie k cudziemu serveru na tom istom porte)
+            let (cert, kluc) = (format!("{list}.pem"), format!("{list}.key"));
+            let mut args = vec!["-www", "-naccept", "1", "-cert", &cert, "-key", &kluc];
+            args.extend_from_slice(navyse);
+            let (mut server, tcp, _vystup) = crate::tls::testy::s_server_openssl(&d, &args, konfiguracia);
             let mut zasoba = crate::http::nahoda_jadra(NAHODA_NAJVIAC).unwrap().into_iter();
             let mut nahoda = |b: &mut [u8]| b.iter_mut().for_each(|x| *x = zasoba.next().unwrap_or(0));
             let v = crate::tls::nadviaz(tcp, meno, &overenie, &mut nahoda).and_then(|mut t| {
