@@ -5479,15 +5479,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     (jednoduchy_nahodny(&f) && cely.elapsed() < PLATNOST_CELEHO_INDEXU)
                         .then(|| nahodny_z_indexu(i, f.druh.as_deref(), f.krajina.as_deref(), nahoda))
                 });
-                // H154: pomer filmov a seriálov z indexu (aj staršieho) – z ľavého menu potom len jeden druh
-                let pomer = self.index_kniznice.as_ref().map(|(_, _, i)| pocty_druhov(i));
                 let (id, riadok) = match z_indexu {
                     Some(id) => (id, "S3: náhodný výber – z indexu knižnice".to_string()),
-                    None => match self.klient().map(|k| nahodny_titul(k, &f, nahoda, pomer)) {
-                        Some(Ok((id, n))) => (id, format!("S3: náhodný výber – z {n} titulov")),
-                        Some(Err(e)) => (None, format!("S3: náhodný výber – chyba ({})", druh_chyby(&e))),
-                        None => (None, "S3: náhodný výber – bez spojenia".into()),
-                    },
+                    None => {
+                        // H154: pomer filmov a seriálov z indexu (aj staršieho) – z ľavého menu potom len jeden
+                        // druh; H158 (nález H157 d6): počíta sa len keď index nevybral (zoradenie celého indexu)
+                        let pomer = self.index_kniznice.as_ref().map(|(_, _, i)| pocty_druhov(i));
+                        match self.klient().map(|k| nahodny_titul(k, &f, nahoda, pomer)) {
+                            Some(Ok((id, n))) => (id, format!("S3: náhodný výber – z {n} titulov")),
+                            Some(Err(e)) => (None, format!("S3: náhodný výber – chyba ({})", druh_chyby(&e))),
+                            None => (None, "S3: náhodný výber – bez spojenia".into()),
+                        }
+                    }
                 };
                 (self.posli)(SpravaS3::Zaznam(riadok));
                 (self.posli)(SpravaS3::Nahodny(id));
