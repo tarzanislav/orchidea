@@ -161,6 +161,19 @@ pub fn opakuje_sa_cec(kod: u8) -> bool {
     matches!(kod, 0x01..=0x04 | 0x30 | 0x31)
 }
 
+/// **H126 (A, H120 [H, kód]):** opakované `<User Control Pressed>` z ovládača TV (bez `<User Control Released>` do
+/// 0,8 s – `cec::Udalost::Opakovanie`) → kód CEC pre film a Domov, alebo `None` (zahodiť). Počas filmu podržaná
+/// ◀ ▶ = ⏪ ⏩ ([`pretacanie_drzanim_cec`]); **číslice 0x20–0x29 sú vždy nové stlačenie** – televízor, ktorý
+/// `Released` neposiela, má tú istú číslicu stlačenú dvakrát rýchlo za sebou („11“, „22“ pri voľbe čísla stanice)
+/// za podržanie a druhá by sa stratila (podržaná číslica sa pri voľbe čísla neopakuje – nič neškodí); šípky
+/// a CH± ako ďalšie stlačenie ([`opakuje_sa_cec`]); ostatné (OK, Späť, Domov …) nič.
+pub fn opakovanie_cec(kod: u8, vo_filme: bool) -> Option<u8> {
+    if vo_filme && let Some(p) = pretacanie_drzanim_cec(kod) {
+        return Some(p);
+    }
+    (matches!(kod, 0x20..=0x29) || opakuje_sa_cec(kod)).then_some(kod)
+}
+
 /// H35: najkratšia medzera medzi dvoma preposlanými opakovaniami klávesu. Jadro opakuje klávesnicu USB predvolene po
 /// 250 ms každých 33 ms (30 Hz – `REP_DELAY`, `REP_PERIOD` vstupného jadra), diaľkový ovládač IR (rc-core) po
 /// 125 ms; Domov kreslí okolo 40 ms – pri 30 Hz by sa klávesy hromadili a zoznam by po pustení ešte bežal.
@@ -470,6 +483,24 @@ mod skusky {
         assert_eq!(z_cec(pretacanie_drzanim_cec(0x04).unwrap()), Some(Tlacidlo::Dopredu));
         assert_eq!(z_cec(pretacanie_drzanim_cec(0x03).unwrap()), Some(Tlacidlo::Dozadu));
         assert_eq!((pretacanie_drzanim(108), pretacanie_drzanim_cec(0x02)), (None, None));
+    }
+
+    /// **H126 (A, H120):** opakované `<User Control Pressed>` z ovládača TV – tá istá číslica dvakrát do 0,8 s bez
+    /// `Released` („11“, „22“) ide Domovu ako nové stlačenie (predtým sa zahodila – druhá číslica čísla stanice
+    /// chýbala); šípky, CH± a pretáčanie počas filmu ako doteraz; OK, Späť, Domov sa neopakujú.
+    #[test]
+    fn h126_opakovanie_cec_cislice() {
+        for k in 0x20..=0x29u8 {
+            assert_eq!(opakovanie_cec(k, false), Some(k), "číslica {k:#x}");
+            assert_eq!(opakovanie_cec(k, true), Some(k), "číslica {k:#x} počas filmu");
+            assert!(matches!(z_cec(k), Some(Tlacidlo::Cislo(_))));
+        }
+        assert_eq!(opakovanie_cec(0x03, true), Some(0x48), "podržaná ◀ počas filmu = ⏪");
+        assert_eq!(opakovanie_cec(0x03, false), Some(0x03), "podržaná ◀ v Domove = ďalšia ◀");
+        assert_eq!(opakovanie_cec(0x30, true), Some(0x30), "CH+");
+        for k in [0x00, 0x0D, 0x09, 0x44, 0x2B, 0x2A] {
+            assert_eq!(opakovanie_cec(k, false), None, "{k:#x} sa neopakuje");
+        }
         assert_eq!(prikaz_filmu(Tlacidlo::Dopredu), prikaz_filmu(Tlacidlo::Vpravo));
     }
 
