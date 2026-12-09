@@ -2704,9 +2704,18 @@ pub fn spusti() {
                 // R268: internet hľadá alebo obnovuje adresu – čip siete sa zobudí tiež
                 // A11: server zberača meraní potrebuje sieť stále (RPi č. 7 28. 11. 2026, 21:48: čip siete zaspal
                 // 3 min po štarte a server prestal odpovedať záložnému zberaču aj krabičkám)
+                // H137: Domov používa sieť sám (S3, IPTV, plagáty, sledovanie – vlastný proces, KLÍČ o tom nevie) – počas
+                // filmu a [`crate::domov_pokoj::SIET_PO_CINNOSTI`] po poslednom stlačení čip siete nespí (02 X96 8. 12.
+                // 20:29 po Stop filmu 3× „S3: priebeh – chyba (sieť nedostupná)“, o 7 s v poriadku; 7. 12. IPTV „výpadok
+                // siete“ 4× – [H] rozhranie vypnuté R191); v hlbokom pokoji Domova (šetrič, vypnutý obraz) spí ako doteraz
+                let domov_treba = tv_domov.prehrava()
+                    || film.bezi()
+                    || (tv_domov.bezi()
+                        && posledna_aktivita.elapsed() < crate::domov_pokoj::SIET_PO_CINNOSTI);
                 let zber_treba = crate::zber::treba_siet()
                     || crate::internet::treba_siet()
                     || hybrid.bezi()
+                    || domov_treba
                     || nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
                 let siet_potrebna = !(novinka(&nastavenie, "siet_spi") && siet_spi_faza) || zber_treba;
                 if tv && periferie_teraz == Some(true) && novinka(&nastavenie, "siet") {
@@ -2921,6 +2930,10 @@ pub fn spusti() {
                     park: regulator.zaparkovane(),
                     vpu_mhz: takt_vpu.as_ref().and_then(|t| t.teraz),
                     rovina: crate::domov_pokoj::citaj_roviny(),
+                    // čip siete spí alebo len hľadá kábel (R170, R191) – riadi ho správca chladu
+                    siet_spi: (tv && periferie_teraz == Some(true))
+                        .then(|| kable.values().any(|k| k.riadeny())),
+                    gpu: crate::domov_pokoj::citaj_gpu(),
                 };
                 let p = crate::domov_pokoj::citaj_pocitadla(tv_domov.pid());
                 if let Some(r) = domov_pokoj.uzavri(Instant::now(), p, &okamih) {

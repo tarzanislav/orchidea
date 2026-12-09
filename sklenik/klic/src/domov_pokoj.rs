@@ -6,7 +6,8 @@
 //! pošle zberaču jeden krátky riadok (prvú hodinu pokoja, potom raz za 10 min):
 //!
 //! `DOMOV_POKOJ obraz=domov teplota=57.4 (57.2-57.6) takt=1000/1000 jadra=1/4 park=ano cpu_pct=0.6 klic_ms=90
-//! domov_ms=10 prebudeni_s=3.2 slucka_s=0.27 vpu=666 rovina=1920x1080:XR24@50=415MBs okno_s=60`
+//! domov_ms=10 prebudeni_s=3.2 slucka_s=0.27 siet=zap gpu=suspended vpu=666 rovina=1920x1080:XR24@50=415MBs
+//! okno_s=60`
 //!
 //! - `obraz` – čo je na obrazovke: `domov`, `setric` (Nočná orchidea, album), `cierny`, `vypnuty`;
 //! - `teplota` – teraz (najnižšia–najvyššia v okne) z krokov strážcu (nič sa nemeria navyše);
@@ -16,6 +17,7 @@
 //!   správcu systému a procesu Domova (všetky ich vlákna: kreslenie, plagáty, S3, IPTV, sledovanie, počasie) v okne;
 //! - `prebudeni_s` – prerušenia za sekundu (`/proc/stat intr`; v nečinnosti každé prerušenie prebudí jadro);
 //!   `slucka_s` – prebudenia hlavnej slučky KLÍČA za sekundu;
+//! - `siet` – čip siete `spi` (R191) alebo `zap`; `gpu` – grafický čip Mali (Panfrost) `suspended`/`active`;
 //! - `vpu` – takt obvodu obrazu (MHz, R166); `rovina` – roviny obrazu z ladiaceho súboru DRM (`debugfs`, len čítanie):
 //!   rozmer, formát, obnova a tok čítania z pamäte DDR (MB/s).
 //!
@@ -33,6 +35,9 @@ pub const RIADOK_NESKOR: Duration = Duration::from_secs(600);
 pub const RIADKOV_PO_MINUTE: u32 = 60;
 /// H137: po koľkých sekundách bez stlačenia sa strážca v Domove na dne budí len raz za 4 s (`linux.rs`).
 pub const DNO_PO: Duration = Duration::from_secs(10);
+/// H137: čip siete nespí počas filmu a takto dlho po poslednom stlačení v Domove (S3, IPTV, plagáty, hlásenie
+/// priebehu po filme idú z procesu Domova – správca chladu o nich nevie); v hlbokom pokoji spí (R191).
+pub const SIET_PO_CINNOSTI: Duration = Duration::from_secs(180);
 
 /// Stav počítadiel jadra na začiatku okna (všetko sa číta raz za okno).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -132,6 +137,10 @@ pub struct Okamih {
     pub park: bool,
     pub vpu_mhz: Option<u32>,
     pub rovina: String,
+    /// Čip siete spí (alebo len hľadá kábel); `None` = sieť podľa potreby nebeží.
+    pub siet_spi: Option<bool>,
+    /// Stav grafického čipu (Panfrost, `runtime_status`: `suspended`, `active`); `None` = ovládač nie je.
+    pub gpu: Option<String>,
 }
 
 fn riadok(o: &Okno, p: &Pocitadla, s: &Okamih, dt: f64) -> String {
@@ -161,6 +170,12 @@ fn riadok(o: &Okno, p: &Pocitadla, s: &Okamih, dt: f64) -> String {
     let prerusenia = rozdiel(o.pocitadla.prerusenia, p.prerusenia).map(|n| n as f64 / dt);
     t += &format!(" prebudeni_s={}", prerusenia.map_or("-".into(), |x| format!("{x:.1}")));
     t += &format!(" slucka_s={:.2}", o.slucka as f64 / dt);
+    t += match s.siet_spi {
+        Some(true) => " siet=spi",
+        Some(false) => " siet=zap",
+        None => " siet=-",
+    };
+    t += &format!(" gpu={}", s.gpu.as_deref().unwrap_or("-"));
     t += &format!(" vpu={}", cislo(s.vpu_mhz));
     t += &format!(" rovina={}", if s.rovina.is_empty() { "-" } else { &s.rovina });
     t += &format!(" okno_s={dt:.0}");
@@ -370,6 +385,15 @@ pub fn citaj_pocitadla(domov_pid: Option<i32>) -> Pocitadla {
     }
 }
 
+/// Stav grafického čipu Mali (ovládač Panfrost – hybrid): `runtime_status` zariadenia (`suspended` = bez taktu).
+#[cfg(target_os = "linux")]
+pub fn citaj_gpu() -> Option<String> {
+    std::fs::read_dir("/sys/bus/platform/drivers/panfrost").ok()?.flatten().find_map(|z| {
+        let t = std::fs::read_to_string(z.path().join("power/runtime_status")).ok()?;
+        Some(t.trim().to_string())
+    })
+}
+
 /// Roviny obrazu z `debugfs` (prvá karta s aktívnym CRTC); prázdne, keď `debugfs` nie je.
 #[cfg(target_os = "linux")]
 pub fn citaj_roviny() -> String {
@@ -494,12 +518,15 @@ connector[37]: HDMI-A-1
             park: true,
             vpu_mhz: Some(666),
             rovina: "1920x1080:XR24@50=415MBs".into(),
+            siet_spi: Some(false),
+            gpu: Some("suspended".into()),
         };
         let r = d.uzavri(t0 + Duration::from_secs(60), p1.clone(), &s).unwrap();
         assert_eq!(
             r,
             "DOMOV_POKOJ obraz=domov teplota=57.4 (57.2-57.6) takt=1000/1000 jadra=1/4 park=ano cpu_pct=1.0 \
-             klic_ms=90 domov_ms=10 prebudeni_s=3.0 slucka_s=0.25 vpu=666 rovina=1920x1080:XR24@50=415MBs okno_s=60"
+             klic_ms=90 domov_ms=10 prebudeni_s=3.0 slucka_s=0.25 siet=zap gpu=suspended vpu=666 \
+             rovina=1920x1080:XR24@50=415MBs okno_s=60"
         );
         // ďalšie okno začalo hneď (z tých istých počítadiel)
         assert!(!d.treba_zacat(true));
