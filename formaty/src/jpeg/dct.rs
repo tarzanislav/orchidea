@@ -91,7 +91,7 @@ fn inverzia_8(b: &[[f32; 8]; 8], f: &[[f32; 8]; 8]) -> [[f32; 8]; 8] {
 pub fn inverzia(koef: &[f32; 64], von: &mut [f32; 64]) {
     let b = baza8();
     if koef[1..].iter().all(|&c| c == 0.0) {
-        von.fill(koef[0] * b[0][0] * b[0][0]);
+        von.fill(inverzia_dc(koef[0]));
         return;
     }
     // stĺpce: riadky koeficientov sú pruhy (stĺpec x = pruh x)
@@ -112,6 +112,14 @@ pub fn inverzia(koef: &[f32; 64], von: &mut [f32; 64]) {
             von[y * 8 + k] = v;
         }
     }
+}
+
+/// Hodnota každého bodu inverzie bloku len s DC (koeficient `dc` už vynásobený kvantizáciou) – presne to isté
+/// číslo, ktorým [`inverzia`] taký blok vyplní.
+#[inline]
+pub fn inverzia_dc(dc: f32) -> f32 {
+    let b = baza8();
+    dc * b[0][0] * b[0][0]
 }
 
 /// Pôvodná inverzia stĺpec po stĺpci (na skúšku zhody s [`inverzia`]).

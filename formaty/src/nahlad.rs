@@ -6,7 +6,7 @@
 use crate::obraz::{Limity, Model, Obraz, Vzorky};
 use crate::{Format, jpeg, zmensenie};
 use orchidea_farba::{Prenos, Prevod, Priestor, Zamer};
-use orchidea_jadro::Vysledok;
+use orchidea_jadro::{Vysledok, paralel};
 
 /// Otočí obraz podľa natočenia Exif (1–8) do správnej polohy.
 pub fn natoc(o: &Obraz) -> Vysledok<Obraz> {
@@ -29,28 +29,59 @@ pub fn natoc(o: &Obraz) -> Vysledok<Obraz> {
             _ => (w - 1 - y, x),
         }
     };
-    fn premiestni<T: Copy + Default>(
+    /// Cieľ po pásoch 64 riadkov vo vláknach, v páse po dlaždiciach 64 stĺpcov – pri prehodení osí sa zdroj číta
+    /// po krátkych úsekoch riadkov, ktoré ostanú v rýchlej pamäti (pri natočení 6 bez dlaždíc každý bod iný riadok).
+    fn premiestni<T: Copy + Default + Send + Sync, const K: usize>(
         d: &[T],
         nw: usize,
         nh: usize,
         k: usize,
         w: usize,
-        z: impl Fn(usize, usize) -> (usize, usize),
+        z: &(impl Fn(usize, usize) -> (usize, usize) + Sync),
     ) -> Vec<T> {
+        const PAS: usize = 64;
         let mut v = vec![T::default(); nw * nh * k];
-        for y in 0..nh {
-            for x in 0..nw {
-                let (sx, sy) = z(x, y);
-                v[(y * nw + x) * k..(y * nw + x + 1) * k]
-                    .copy_from_slice(&d[(sy * w + sx) * k..(sy * w + sx + 1) * k]);
+        paralel::pre_kusy(&mut v, nw * k * PAS, |kus, data| {
+            let riadkov = data.len() / (nw * k).max(1);
+            for x0 in (0..nw).step_by(PAS) {
+                for dy in 0..riadkov {
+                    let y = kus * PAS + dy;
+                    let ciel = &mut data[(dy * nw + x0) * k..(dy * nw + (x0 + PAS).min(nw)) * k];
+                    for (i, bod) in ciel.chunks_exact_mut(k).enumerate() {
+                        let (sx, sy) = z(x0 + i, y);
+                        let zdroj = (sy * w + sx) * k;
+                        if K > 0 {
+                            // známy počet kanálov – kópia bez volania memcpy
+                            let b: &mut [T; K] = bod.try_into().expect("bod má K kanálov");
+                            *b = d[zdroj..zdroj + K].try_into().expect("bod má K kanálov");
+                        } else {
+                            bod.copy_from_slice(&d[zdroj..zdroj + k]);
+                        }
+                    }
+                }
             }
-        }
+        });
         v
     }
+    fn podla_kanalov<T: Copy + Default + Send + Sync>(
+        d: &[T],
+        nw: usize,
+        nh: usize,
+        k: usize,
+        w: usize,
+        z: &(impl Fn(usize, usize) -> (usize, usize) + Sync),
+    ) -> Vec<T> {
+        match k {
+            1 => premiestni::<T, 1>(d, nw, nh, k, w, z),
+            3 => premiestni::<T, 3>(d, nw, nh, k, w, z),
+            4 => premiestni::<T, 4>(d, nw, nh, k, w, z),
+            _ => premiestni::<T, 0>(d, nw, nh, k, w, z),
+        }
+    }
     let vzorky = match &o.vzorky {
-        Vzorky::U8(d) => Vzorky::U8(premiestni(d, nw, nh, k, w, zdroj)),
-        Vzorky::U16(d) => Vzorky::U16(premiestni(d, nw, nh, k, w, zdroj)),
-        Vzorky::F32(d) => Vzorky::F32(premiestni(d, nw, nh, k, w, zdroj)),
+        Vzorky::U8(d) => Vzorky::U8(podla_kanalov(d, nw, nh, k, w, &zdroj)),
+        Vzorky::U16(d) => Vzorky::U16(podla_kanalov(d, nw, nh, k, w, &zdroj)),
+        Vzorky::F32(d) => Vzorky::F32(podla_kanalov(d, nw, nh, k, w, &zdroj)),
     };
     let mut r = Obraz::novy(nw, nh, o.model, o.alfa, vzorky)?;
     r.mena_kanalov = o.mena_kanalov.clone();
@@ -103,8 +134,9 @@ fn na_srgb8(o: Obraz) -> Vysledok<Obraz> {
         let l = x.clamp(0.0, 1.0) as f64;
         ((if linearne { srgb.z_linearneho(l) } else { l }) * 255.0).round() as u8
     };
-    let mut v: Vec<u8> = match &o.vzorky {
-        Vzorky::U8(d) if !linearne => d.clone(),
+    // obraz je vlastný – 8-bitové sRGB sa len presunie (bez kópie celej plochy)
+    let mut v: Vec<u8> = match o.vzorky {
+        Vzorky::U8(d) if !linearne => d,
         Vzorky::U8(d) => d.iter().map(|&x| kod(x as f32 / 255.0)).collect(),
         Vzorky::U16(d) if !linearne => d.iter().map(|&x| ((x as u32 + 128) / 257) as u8).collect(),
         Vzorky::U16(d) => d.iter().map(|&x| kod(x as f32 / 65535.0)).collect(),
@@ -152,9 +184,14 @@ fn na_srgb8(o: Obraz) -> Vysledok<Obraz> {
     Ok(r)
 }
 
+/// Ako [`natoc`], ale vlastný obraz bez natočenia sa vráti bez kópie.
+fn natoc_vlastny(o: Obraz) -> Vysledok<Obraz> {
+    if (2..=8).contains(&o.metadata.natocenie) { natoc(&o) } else { Ok(o) }
+}
+
 /// Obraz na zobrazenie: 8-bitové sRGB (s alfou, ak ju má), natočené podľa Exif.
 pub fn na_zobrazenie(o: Obraz) -> Vysledok<Obraz> {
-    natoc(&na_srgb8(o)?)
+    natoc_vlastny(na_srgb8(o)?)
 }
 
 /// Náhľad z bajtov súboru.
@@ -178,5 +215,53 @@ pub fn nahlad_z_dat(data: &[u8], strana: usize, limity: &Limity) -> Vysledok<Obr
     };
     let (cw, ch) = zmensenie::rozmer_do(w, h, strana);
     let o = if (cw, ch) != (o.sirka, o.vyska) { zmensenie::zmensi(&o, cw, ch)? } else { o };
-    natoc(&na_srgb8(o)?)
+    natoc_vlastny(na_srgb8(o)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Natočenie po pásoch a dlaždiciach vo vláknach = pôvodné natočenie bod po bode (všetky polohy Exif,
+    /// 1–5 kanálov, rozmery nie násobky dlaždice).
+    #[test]
+    fn natocenie_po_dlazdiciach_ako_po_bodoch() {
+        for (w, h) in [(1, 1), (3, 2), (67, 130), (129, 65)] {
+            for k in 1..=5usize {
+                let (model, alfa) = match k {
+                    1 => (Model::Siva, false),
+                    2 => (Model::Siva, true),
+                    3 => (Model::Rgb, false),
+                    4 => (Model::Rgb, true),
+                    _ => (Model::Cmyk, true),
+                };
+                let d: Vec<u16> = (0..w * h * k).map(|i| (i * 2_654_435_761 % 65_521) as u16).collect();
+                let mut o = Obraz::novy(w, h, model, alfa, Vzorky::U16(d.clone())).unwrap();
+                for n in 1..=8u8 {
+                    o.metadata.natocenie = n;
+                    let r = natoc(&o).unwrap();
+                    let prehod = n >= 5;
+                    let (nw, nh) = if prehod { (h, w) } else { (w, h) };
+                    assert_eq!((r.sirka, r.vyska, r.metadata.natocenie), (nw, nh, 1));
+                    let Vzorky::U16(v) = &r.vzorky else { panic!("16 bitov") };
+                    for y in 0..nh {
+                        for x in 0..nw {
+                            let (sx, sy) = match n {
+                                1 => (x, y),
+                                2 => (w - 1 - x, y),
+                                3 => (w - 1 - x, h - 1 - y),
+                                4 => (x, h - 1 - y),
+                                5 => (y, x),
+                                6 => (y, h - 1 - x),
+                                7 => (w - 1 - y, h - 1 - x),
+                                _ => (w - 1 - y, x),
+                            };
+                            let (c, z) = ((y * nw + x) * k, (sy * w + sx) * k);
+                            assert_eq!(v[c..c + k], d[z..z + k], "{w}×{h} k {k} natočenie {n} bod {x},{y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

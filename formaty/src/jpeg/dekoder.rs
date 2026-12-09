@@ -990,47 +990,61 @@ fn ac_spresnenie(
 /// IDCT všetkých blokov zložky do roviny vzoriek (n × n bodov z bloku), súbežne po riadkoch blokov.
 /// `v.round().clamp(0.0, max) as u16` bit po bite, ale bez volania `roundf` z knižnice (na x86-64 bez SSE4.1
 /// je `f32::round` volanie funkcie pri každej vzorke): `v - trunc(v)` je v plávajúcej čiarke presné, polovica
-/// sa zaokrúhli od nuly ako `round`; záporné a NaN dajú 0 ako pôvodný výraz.
+/// sa zaokrúhli od nuly ako `round`. Orezanie na 0–max ide pred zaokrúhlenie (záporné a NaN → 0, nad max → max –
+/// to isté ako orezanie po ňom) a celé číslo potom už nepretečie, takže prekladač riadok bloku počíta vektorovo.
 #[inline]
-fn zaokruhli_do(v: f32, max: f32) -> u16 {
-    let i = v as i32;
-    let r = if v - i as f32 >= 0.5 { i.saturating_add(1) } else { i };
-    (r.max(0) as f32).min(max) as u16
+fn zaokruhli_do(v: f32, max: i32) -> u16 {
+    let c = v.max(0.0).min(max as f32);
+    let i = c as i32;
+    (i + (c - i as f32 >= 0.5) as i32) as u16
 }
 
 fn rovina(z: &Zlozka, n: usize, presnost: u8) -> Vec<u16> {
     let kvant = z.kvant.unwrap_or([1; 64]).map(|q| q as f32);
     let sirka = z.bw * n;
     let stred = if presnost > 8 { 2048.0 } else { 128.0 };
-    let max = if presnost > 8 { 4095.0 } else { 255.0 };
+    let max = if presnost > 8 { 4095 } else { 255 };
     // H58: zmenšená inverzia číta len nízke frekvencie (n × n v ľavom hornom rohu) – len tie sa dekvantujú
     // (pri 1/8 len DC); výsledok je bitovo rovnaký
     let pozicie: Vec<usize> = (0..n).flat_map(|v| (0..n).map(move |u| v * 8 + u)).collect();
     let riadky = paralel::mapuj_rozsah(z.bh, 1.max(z.bh / (4 * paralel::pocet_vlakien())), |rozsah| {
         let mut von = vec![0u16; rozsah.len() * n * sirka];
         let (mut k, mut s) = ([0f32; 64], [0f32; 64]);
-        for (j, by) in rozsah.enumerate() {
+        for (pas, by) in von.chunks_exact_mut(n * sirka).zip(rozsah) {
             for bx in 0..z.bw {
                 let b = (by * z.bw + bx) * 64;
-                let blok = &z.koef[b..b + 64];
+                let blok: &[i16; 64] = z.koef[b..b + 64].try_into().expect("blok má 64 koeficientov");
                 if n == 8 {
-                    for i in 0..64 {
-                        k[i] = blok[i] as f32 * kvant[i];
+                    if blok[1..].iter().all(|&c| c == 0) {
+                        // blok len s DC (v hladkej fotke väčšina): inverzia ho vyplní jedným číslom
+                        // (`dct::inverzia_dc`) – jedno zaokrúhlenie namiesto 64, bit po bite rovnaké
+                        let v = zaokruhli_do(dct::inverzia_dc(blok[0] as f32 * kvant[0]) + stred, max);
+                        for riadok in pas.chunks_exact_mut(sirka) {
+                            riadok[bx * 8..bx * 8 + 8].fill(v);
+                        }
+                        continue;
                     }
-                } else {
-                    for &i in &pozicie {
-                        k[i] = blok[i] as f32 * kvant[i];
+                    for ((o, &c), &q) in k.iter_mut().zip(blok).zip(&kvant) {
+                        *o = c as f32 * q;
                     }
-                }
-                if n == 8 {
                     dct::inverzia(&k, &mut s);
-                } else {
-                    dct::inverzia_zmensena(&k, n, &mut s);
+                    // pevná dĺžka 8 – prekladač zaokrúhľuje celý riadok bloku vektorovo
+                    for (riadok, body) in pas.chunks_exact_mut(sirka).zip(s.as_chunks::<8>().0) {
+                        let ciel: &mut [u16; 8] =
+                            (&mut riadok[bx * 8..bx * 8 + 8]).try_into().expect("8 bodov");
+                        for (o, &v) in ciel.iter_mut().zip(body) {
+                            *o = zaokruhli_do(v + stred, max);
+                        }
+                    }
+                    continue;
                 }
-                for y in 0..n {
-                    let ciel = (j * n + y) * sirka + bx * n;
-                    for x in 0..n {
-                        von[ciel + x] = zaokruhli_do(s[y * n + x] + stred, max);
+                for &i in &pozicie {
+                    k[i] = blok[i] as f32 * kvant[i];
+                }
+                dct::inverzia_zmensena(&k, n, &mut s);
+                for (riadok, body) in pas.chunks_exact_mut(sirka).zip(s.chunks_exact(n)) {
+                    for (o, &v) in riadok[bx * n..bx * n + n].iter_mut().zip(body) {
+                        *o = zaokruhli_do(v + stred, max);
                     }
                 }
             }
@@ -1078,14 +1092,32 @@ impl Zvacsenie<'_> {
                 let (dx, dy) = (2 * fx as u32, 2 * fy as u32);
                 let delitel = dx * dy;
                 let (a, b, t) = self.oy[y];
-                for x in 0..w {
-                    stlpec[x] = (dy - t) * r[a * w + x] as u32 + t * r[b * w + x] as u32;
+                let stlpec = &mut stlpec[..w];
+                for ((s, &p), &q) in stlpec.iter_mut().zip(&r[a * w..a * w + w]).zip(&r[b * w..b * w + w]) {
+                    *s = (dy - t) * p as u32 + t * q as u32;
                 }
                 if delitel.is_power_of_two() {
                     // bežné podvzorkovanie (2, 4): delenie posunom – to isté celé číslo
                     let posun = delitel.trailing_zeros();
-                    for (x, &(a, b, t)) in self.ox.iter().enumerate() {
-                        von[x] = (((dx - t) * stlpec[a] + t * stlpec[b] + delitel / 2) >> posun) as u16;
+                    let bod = |x: usize| {
+                        let (a, b, t) = self.ox[x];
+                        (((dx - t) * stlpec[a] + t * stlpec[b] + delitel / 2) >> posun) as u16
+                    };
+                    let mut hotovo = 0;
+                    if fx == 2 && von.len() >= 2 {
+                        // vodorovne 2×: cieľ 2i = (s[i−1] + 3·s[i]), 2i + 1 = (3·s[i] + s[i+1]) – to, čo dá tabuľka
+                        // `ox` vnútri riadku (os_zvacsenia: t = 3, potom 1); okraje (orezanie indexu) cez tabuľku
+                        let vnutri = w.saturating_sub(2).min((von.len() - 2) / 2);
+                        for (s, par) in stlpec.windows(3).zip(von[2..2 + 2 * vnutri].chunks_exact_mut(2)) {
+                            par[0] = ((s[0] + 3 * s[1] + delitel / 2) >> posun) as u16;
+                            par[1] = ((3 * s[1] + s[2] + delitel / 2) >> posun) as u16;
+                        }
+                        von[0] = bod(0);
+                        von[1] = bod(1);
+                        hotovo = 2 + 2 * vnutri;
+                    }
+                    for (x, o) in von.iter_mut().enumerate().skip(hotovo) {
+                        *o = bod(x);
                     }
                 } else {
                     for (x, &(a, b, t)) in self.ox.iter().enumerate() {
@@ -1104,26 +1136,52 @@ impl Zvacsenie<'_> {
     }
 }
 
-/// Tabuľky prevodu YCbCr → RGB (JFIF): pre každú hodnotu Cb a Cr súčiny z `ycc` – R a B už posunuté, G súčet
-/// pred posunom (posun súčtu, nie súčet posunov – výsledok bit po bite ako pri výpočte).
-struct TabulkyYcc {
+/// Prevod YCbCr → RGB (JFIF) celými číslami – ten istý výpočet ako `ycc` v [`zostav`]. Riadok ide po kusoch
+/// [`PrevodYcc::KUS`] bodov do troch polí (prekladač ich počíta vektorovo, aj násobenia) a až potom sa body
+/// prekladajú do RGB; zvyšok riadku bod po bode tým istým vzorcom.
+struct PrevodYcc {
     max: i32,
-    r_cr: Vec<i32>,
-    b_cb: Vec<i32>,
-    g_cb: Vec<i32>,
-    g_cr: Vec<i32>,
+    stred: i32,
 }
 
-impl TabulkyYcc {
-    fn nove(max: i32, stred: i32) -> TabulkyYcc {
-        let n = max as usize + 1;
-        let d = |v: usize| v as i32 - stred;
-        TabulkyYcc {
-            max,
-            r_cr: (0..n).map(|v| (91_881 * d(v) + 32_768) >> 16).collect(),
-            b_cb: (0..n).map(|v| (116_130 * d(v) + 32_768) >> 16).collect(),
-            g_cb: (0..n).map(|v| -22_554 * d(v)).collect(),
-            g_cr: (0..n).map(|v| -46_802 * d(v) + 32_768).collect(),
+impl PrevodYcc {
+    const KUS: usize = 32;
+
+    #[inline(always)]
+    fn rgb(&self, y: u16, cb: u16, cr: u16) -> [i32; 3] {
+        let (y, cb, cr) = (y as i32, cb as i32 - self.stred, cr as i32 - self.stred);
+        [
+            (y + ((91_881 * cr + 32_768) >> 16)).clamp(0, self.max),
+            (y + ((-22_554 * cb - 46_802 * cr + 32_768) >> 16)).clamp(0, self.max),
+            (y + ((116_130 * cb + 32_768) >> 16)).clamp(0, self.max),
+        ]
+    }
+
+    fn riadok<T: Copy>(&self, von: &mut [T], y: &[u16], cb: &[u16], cr: &[u16], konv: &impl Fn(i32) -> T) {
+        let (ky, zy) = y.as_chunks::<{ Self::KUS }>();
+        let (kb, _) = cb.as_chunks::<{ Self::KUS }>();
+        let (kr, _) = cr.as_chunks::<{ Self::KUS }>();
+        let (kv, zv) = von.as_chunks_mut::<{ 3 * Self::KUS }>();
+        let mut p = [[0i32; Self::KUS]; 3];
+        for (((o, y), cb), cr) in kv.iter_mut().zip(ky).zip(kb).zip(kr) {
+            for i in 0..Self::KUS {
+                let [r, g, b] = self.rgb(y[i], cb[i], cr[i]);
+                p[0][i] = r;
+                p[1][i] = g;
+                p[2][i] = b;
+            }
+            for (i, bod) in o.chunks_exact_mut(3).enumerate() {
+                bod[0] = konv(p[0][i]);
+                bod[1] = konv(p[1][i]);
+                bod[2] = konv(p[2][i]);
+            }
+        }
+        let hotovo = ky.len() * Self::KUS;
+        for (((o, &y), &cb), &cr) in zv.chunks_exact_mut(3).zip(zy).zip(&cb[hotovo..]).zip(&cr[hotovo..]) {
+            let [r, g, b] = self.rgb(y, cb, cr);
+            o[0] = konv(r);
+            o[1] = konv(g);
+            o[2] = konv(b);
         }
     }
 }
@@ -1199,7 +1257,7 @@ fn zostav(sn: &Snimka, s: &Stav, n: usize) -> Vysledok<Obraz> {
         zvacsenia: &[Zvacsenie],
         najsirsia: usize,
         bod: &(impl Fn(i32, i32, i32, i32) -> [i32; 4] + Sync),
-        ycc: Option<&TabulkyYcc>,
+        ycc: Option<&PrevodYcc>,
         konv: impl Fn(i32) -> T + Sync,
     ) {
         let nz = zvacsenia.len();
@@ -1218,16 +1276,7 @@ fn zostav(sn: &Snimka, s: &Stav, n: usize) -> Vysledok<Obraz> {
                             *o = konv(bod(v as i32, 0, 0, 0)[0]);
                         }
                     }
-                    3 if ycc.is_some() => {
-                        // YCbCr → RGB tabuľkami súčinov (ten istý celočíselný výpočet ako `ycc`)
-                        let t = ycc.unwrap();
-                        for (x, o) in riadok.chunks_exact_mut(3).enumerate() {
-                            let (y, cb, cr) = (r0[x] as i32, r1[x] as usize, r2[x] as usize);
-                            o[0] = konv((y + t.r_cr[cr]).clamp(0, t.max));
-                            o[1] = konv((y + ((t.g_cb[cb] + t.g_cr[cr]) >> 16)).clamp(0, t.max));
-                            o[2] = konv((y + t.b_cb[cb]).clamp(0, t.max));
-                        }
-                    }
+                    3 if let Some(p) = ycc => p.riadok(riadok, r0, r1, r2, &konv),
                     3 => {
                         for (x, o) in riadok.chunks_exact_mut(3).enumerate() {
                             let p = bod(r0[x] as i32, r1[x] as i32, r2[x] as i32, 0);
@@ -1248,8 +1297,8 @@ fn zostav(sn: &Snimka, s: &Stav, n: usize) -> Vysledok<Obraz> {
             }
         });
     }
-    let tabulky = (nz == 3 && !rgb_priamo).then(|| TabulkyYcc::nove(max, stred));
-    let tab = tabulky.as_ref();
+    let prevod = (nz == 3 && !rgb_priamo).then_some(PrevodYcc { max, stred });
+    let tab = prevod.as_ref();
     let vzorky = if sn.presnost > 8 {
         let mut von = vec![0u16; sirka * vyska * kanaly];
         riadky(&mut von, sirka, kanaly, riadkov_v_kuse, &zvacsenia, najsirsia, &bod, tab, |h| {
@@ -1264,4 +1313,94 @@ fn zostav(sn: &Snimka, s: &Stav, n: usize) -> Vysledok<Obraz> {
     let mut o = Obraz::novy(sirka, vyska, model, false, vzorky)?;
     o.bitov = sn.presnost;
     Ok(o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Jednoduchý pseudonáhodný generátor (lineárny kongruenčný) pre skúšky.
+    fn nahodne(stav: &mut u64) -> u32 {
+        *stav = stav.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (*stav >> 33) as u32
+    }
+
+    #[test]
+    fn zaokruhlenie_ako_round_a_orezanie() {
+        let mut hodnoty = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 0.0, 1e30, -1e30, 3e9, -3e9];
+        for i in -40_000..170_000 {
+            let v = i as f32 / 40.0;
+            hodnoty.extend([v, v.next_up(), v.next_down()]);
+        }
+        for max in [255, 4095] {
+            for &v in &hodnoty {
+                let ocakavane = v.round().clamp(0.0, max as f32) as u16;
+                assert_eq!(zaokruhli_do(v, max), ocakavane, "v = {v:e}, max = {max}");
+            }
+        }
+    }
+
+    /// Zväčšenie 2× vodorovne (4:2:0, 4:2:2) ide vnútri riadku vzorcom – musí dať to isté ako tabuľka `ox`.
+    #[test]
+    fn zvacsenie_2x_ako_tabulka() {
+        let mut stav = 7;
+        for (w, h) in [(1, 1), (2, 1), (3, 2), (4, 3), (5, 4), (17, 6), (64, 9), (250, 3)] {
+            let r: Vec<u16> = (0..w * h).map(|_| (nahodne(&mut stav) % 4096) as u16).collect();
+            for fy in [1, 2] {
+                for sirka in [1, 2, 2 * w - 1, 2 * w, 2 * w + 3] {
+                    let vyska = fy * h;
+                    let zv = Zvacsenie {
+                        r: &r,
+                        w,
+                        h,
+                        celociselne: Some((2, fy)),
+                        pomer: (1, 1, 2, fy),
+                        ox: os_zvacsenia(2, sirka, w),
+                        oy: os_zvacsenia(fy, vyska, h),
+                    };
+                    let (dx, dy) = (4u32, 2 * fy as u32);
+                    let delitel = dx * dy;
+                    let mut von = vec![0u16; sirka];
+                    let mut stlpec = vec![0u32; w];
+                    for y in 0..vyska {
+                        zv.riadok(y, &mut von, &mut stlpec);
+                        let (a, b, t) = zv.oy[y];
+                        let s = |x: usize| (dy - t) * r[a * w + x] as u32 + t * r[b * w + x] as u32;
+                        for (x, &(a, b, t)) in zv.ox.iter().enumerate() {
+                            let ocakavane = ((dx - t) * s(a) + t * s(b) + delitel / 2) / delitel;
+                            assert_eq!(
+                                von[x] as u32, ocakavane,
+                                "w {w} h {h} fy {fy} šírka {sirka} y {y} x {x}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Prevod YCbCr → RGB po kusoch (aj zvyšok riadku) = vzorec `ycc` z `zostav` bod po bode.
+    #[test]
+    fn prevod_ycc_po_kusoch_ako_vzorec() {
+        let mut stav = 11;
+        for max in [255, 4095] {
+            let p = PrevodYcc { max, stred: (max + 1) / 2 };
+            for n in [0, 1, 31, 32, 33, 100, 257] {
+                let mut zlozka =
+                    || (0..n).map(|_| (nahodne(&mut stav) % (max as u32 + 1)) as u16).collect::<Vec<_>>();
+                let (y, cb, cr) = (zlozka(), zlozka(), zlozka());
+                let mut von = vec![0i32; 3 * n];
+                p.riadok(&mut von, &y, &cb, &cr, &|v| v);
+                for x in 0..n {
+                    let (yy, b, r) = (y[x] as i32, cb[x] as i32 - p.stred, cr[x] as i32 - p.stred);
+                    let ocakavane = [
+                        (yy + ((91_881 * r + 32_768) >> 16)).clamp(0, max),
+                        (yy + ((-22_554 * b - 46_802 * r + 32_768) >> 16)).clamp(0, max),
+                        (yy + ((116_130 * b + 32_768) >> 16)).clamp(0, max),
+                    ];
+                    assert_eq!(von[3 * x..3 * x + 3], ocakavane, "max {max} n {n} x {x}");
+                }
+            }
+        }
+    }
 }

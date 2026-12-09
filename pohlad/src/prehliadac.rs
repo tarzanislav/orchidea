@@ -255,14 +255,29 @@ struct Stlpce {
 fn rgba(o: &Obraz) -> Vec<[u8; 4]> {
     let Vzorky::U8(d) = &o.vzorky else { return Vec::new() };
     let k = o.kanaly();
-    d.chunks_exact(k)
-        .map(|p| match (k, o.alfa) {
-            (1, _) => [p[0], p[0], p[0], 255],
-            (2, true) => [p[0], p[0], p[0], p[1]],
-            (3, _) => [p[0], p[1], p[2], 255],
-            _ => [p[0], p[1], p[2], if o.alfa { p[3] } else { 255 }],
-        })
-        .collect()
+    let alfa = o.alfa;
+    let bod = move |p: &[u8]| match (k, alfa) {
+        (1, _) => [p[0], p[0], p[0], 255],
+        (2, true) => [p[0], p[0], p[0], p[1]],
+        (3, _) => [p[0], p[1], p[2], 255],
+        _ => [p[0], p[1], p[2], if alfa { p[3] } else { 255 }],
+    };
+    // po kusoch vo vláknach; bežné RGB vlastným cyklom so známou dĺžkou bodu
+    const KUS: usize = 1 << 16;
+    let mut v = vec![[0u8; 4]; d.len() / k.max(1)];
+    paralel::pre_kusy(&mut v, KUS, |i, kus| {
+        let zdroj = &d[i * KUS * k..];
+        if k == 3 {
+            for (o, p) in kus.iter_mut().zip(zdroj.as_chunks::<3>().0) {
+                *o = [p[0], p[1], p[2], 255];
+            }
+        } else {
+            for (o, p) in kus.iter_mut().zip(zdroj.chunks_exact(k)) {
+                *o = bod(p);
+            }
+        }
+    });
+    v
 }
 
 /// Tabuľky sRGB ↔ lineárne (pre polovičné zmenšenie pyramídy).
