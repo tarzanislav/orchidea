@@ -100,11 +100,28 @@ pub fn zamkni_subor(cesta: &Path, najdlhsie: Duration) -> io::Result<ZamokTokeno
 /// v `priecinok` (potom ho zmaže). Na systéme bez zámkov (`File::try_lock` → `Unsupported`, napr. Android) je
 /// zámok [`ZamokTokenov::ziadny`] → `false`; skúšky, ktoré od zámku súboru závisia, sa tam preskočia.
 pub fn zamky_suborov_funguju(priecinok: &Path) -> bool {
-    let p = priecinok.join(format!(".skuska-zamku-{}-{}", std::process::id(), dalsie_cislo()));
+    let p = priecinok.join(format!(".skuska-zamku-{}-{}", id_procesu(), dalsie_cislo()));
     let funguje = zamkni_subor(&p, Duration::ZERO).is_ok_and(|z| z.drzi());
     let _ = std::fs::remove_file(&p);
     funguje
 }
+
+/// **H163 (nález H159 d3):** číslo procesu do mena dočasného súboru. WebAssembly procesy nemá (`std::process::id`
+/// tam vyvolá paniku) – 0; jedinečnosť v rámci behu dá poradové číslo ([`dalsie_cislo`]).
+fn id_procesu() -> u32 {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        std::process::id()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        0
+    }
+}
+
+/// **H163 (nález H159 d2):** zvyšok dočasného súboru iného zápisu staršieho ako toto sa zmaže vždy (zápis s `fsync`
+/// a premenovaním trvá milisekundy – taký súbor už nikto nepíše).
+pub const ZVYSOK_PO: Duration = Duration::from_secs(60);
 
 /// H156: poradové číslo dočasného súboru v procese (jedinečné meno pri súbežnom zápise).
 fn dalsie_cislo() -> u64 {
@@ -117,14 +134,19 @@ fn dalsie_cislo() -> u64 {
 /// **H156 (CI Android):** dočasný súbor má jedinečné meno (`.novy-<pid>-<číslo>`) – dvaja pisatelia naraz (systém
 /// bez zámkov súborov) si ho navzájom nepremenujú ani nezmažú (predtým druhé premenovanie `NotFound`); vyhrá
 /// posledné premenovanie, súbor je vždy celý.
+///
+/// **H163 (nález H159 d2):** pri prvom čítaní alebo zápise sa zmažú zvyšky `.novy-<pid>-<číslo>` po páde procesu
+/// uprostred zápisu ([`SuborTokenov::uprac_zvysky`]).
 #[derive(Debug, Clone)]
 pub struct SuborTokenov {
     cesta: PathBuf,
+    /// H163: zvyšky po páde už upratané (raz za život úložiska)
+    upratane: bool,
 }
 
 impl SuborTokenov {
     pub fn novy(cesta: impl Into<PathBuf>) -> SuborTokenov {
-        SuborTokenov { cesta: cesta.into() }
+        SuborTokenov { cesta: cesta.into(), upratane: false }
     }
 
     pub fn cesta(&self) -> &Path {
@@ -141,8 +163,39 @@ impl SuborTokenov {
     /// H156: jedinečný dočasný súbor tohto zápisu (proces a poradové číslo).
     fn docasny_jedinecny(&self) -> PathBuf {
         let mut meno = self.docasny().into_os_string();
-        meno.push(format!("-{}-{}", std::process::id(), dalsie_cislo()));
+        meno.push(format!("-{}-{}", id_procesu(), dalsie_cislo()));
         PathBuf::from(meno)
+    }
+
+    /// **H163 (nález H159 d2):** zmaže zvyšky dočasných súborov tohto úložiska po páde procesu medzi `create_new`
+    /// a `rename` (súbor s tokenmi by inak ostal natrvalo). Opatrne – len v tom istom priečinku a len mená presne
+    /// `<meno>.novy-<pid>-<číslo>`; zvyšok sa zmaže, keď je starší ako [`ZVYSOK_PO`], alebo (Linux) proces `<pid>`
+    /// už nežije (`/proc/<pid>`) a nie je to tento proces – rozpísaný súbor živého procesu ani súbežného zápisu
+    /// v tomto procese sa nikdy nezmaže. WebAssembly: nič (bez procesov a hodín). Chyby sa ignorujú.
+    pub fn uprac_zvysky(&mut self) {
+        self.upratane = true;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(meno) = self.cesta.file_name().and_then(|m| m.to_str()) else { return };
+            let predpona = format!("{meno}.novy-");
+            let priecinok =
+                self.cesta.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let Ok(rd) = std::fs::read_dir(priecinok) else { return };
+            let proc_je = cfg!(target_os = "linux") && Path::new("/proc/self").exists();
+            for e in rd.flatten() {
+                let m = e.file_name();
+                let Some(pid) = m.to_str().and_then(|m| pid_zvysku(m, &predpona)) else { continue };
+                let Ok(md) = e.metadata() else { continue };
+                if !md.is_file() {
+                    continue;
+                }
+                let stary = md.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|v| v >= ZVYSOK_PO);
+                let mrtvy = proc_je && pid != id_procesu() && !Path::new(&format!("/proc/{pid}")).exists();
+                if stary || mrtvy {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
     }
 
     /// H153: vedľajší súbor zámku obnovy (`tokeny.json.zamok`) – samotný súbor tokenov sa pri zápise nahrádza
@@ -152,6 +205,14 @@ impl SuborTokenov {
         meno.push(".zamok");
         self.cesta.with_file_name(meno)
     }
+}
+
+/// H163: číslo procesu zo mena zvyšku `<predpona><pid>-<číslo>` (obe časti len číslice); iné meno → `None`.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+fn pid_zvysku(meno: &str, predpona: &str) -> Option<u32> {
+    let (pid, cislo) = meno.strip_prefix(predpona)?.split_once('-')?;
+    let cisla = |t: &str| !t.is_empty() && t.len() <= 20 && t.bytes().all(|b| b.is_ascii_digit());
+    (cisla(pid) && cisla(cislo)).then(|| pid.parse().ok()).flatten()
 }
 
 /// `fsync` priečinka po premenovaní (POSIX); inde to systém nepotrebuje alebo nevie – vynechá sa.
@@ -168,6 +229,9 @@ fn zapis_priecinok(p: Option<&Path>) {
 
 impl UlozenieTokenov for SuborTokenov {
     fn nacitaj(&mut self) -> io::Result<Option<Tokeny>> {
+        if !self.upratane {
+            self.uprac_zvysky();
+        }
         let b = match std::fs::read(&self.cesta) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -182,6 +246,9 @@ impl UlozenieTokenov for SuborTokenov {
     fn uloz(&mut self, t: &Tokeny) -> io::Result<()> {
         if let Some(p) = self.cesta.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(p)?;
+        }
+        if !self.upratane {
+            self.uprac_zvysky();
         }
         // zvyšok po páde verzie spred H156 (pevné meno) preč; nový súbor vzniká vždy nový (`create_new`, 0600)
         let _ = std::fs::remove_file(self.docasny());
@@ -387,6 +454,42 @@ mod skusky {
         let n = SuborTokenov::novy(&cesta).nacitaj().unwrap().unwrap();
         assert!((0..4).any(|i| n == t(i)));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "žiadne dočasné súbory");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **H163 (nález H159 d2):** zvyšky `.novy-<pid>-<n>` po páde iného procesu sa pri prvom zápise zmažú; rozpísaný
+    /// súbor tohto procesu (súbežný zápis), iné mená ani iný priečinok nie.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WebAssembly – bez dočasného priečinka a procesov")]
+    fn h163_zvysky_po_pade_sa_upracu() {
+        let dir = std::env::temp_dir().join(format!("lyra-s3-zvysky-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ine")).unwrap();
+        let cesta = dir.join("tokeny.json");
+        let stary = dir.join("tokeny.json.novy-999999999-0");
+        let vlastny = dir.join(format!("tokeny.json.novy-{}-77", std::process::id()));
+        let cudzie = ["tokeny.json.novy-abc-1", "tokeny.json.novy-999999999-1x", "ine.json.novy-999999999-0"];
+        let vedla = dir.join("ine").join("tokeny.json.novy-999999999-0");
+        for p in [&stary, &vlastny, &vedla] {
+            std::fs::write(p, b"{\"refresh_token\":\"STARY\"}").unwrap();
+        }
+        for m in cudzie {
+            std::fs::write(dir.join(m), b"x").unwrap();
+        }
+        let mut s = SuborTokenov::novy(&cesta);
+        s.uloz(&t(1)).unwrap();
+        // pid 999999999 na Linuxe nežije (najviac 2^22); inde len podľa veku – čerstvý zvyšok ostane
+        if cfg!(target_os = "linux") {
+            assert!(!stary.exists(), "zvyšok po páde iného procesu zmazaný");
+        }
+        assert!(vlastny.exists(), "súbor tohto procesu (súbežný zápis) ostáva");
+        assert!(vedla.exists(), "iný priečinok sa nemení");
+        for m in cudzie {
+            assert!(dir.join(m).exists(), "{m}: iné meno ostáva");
+        }
+        assert_eq!(pid_zvysku("t.novy-12-3", "t.novy-"), Some(12));
+        assert_eq!(pid_zvysku("t.novy-12-", "t.novy-"), None);
+        assert_eq!(pid_zvysku("t.novy--3", "t.novy-"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

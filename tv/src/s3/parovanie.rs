@@ -42,6 +42,9 @@ pub enum StavObrazovkyParovania {
     Kod { kod: String, plati_do_ms: Option<u64>, zostava_min: Option<u64> },
     /// server neodpovedá – OK skúsi znova
     Chyba,
+    /// **H163 (nález H159 D2):** karta s tokenmi sa nedá prečítať (2. oddiel sa nedá pripojiť) – krabička nemusí byť
+    /// odhlásená: hláška, **žiadny nový kód** (každé schválenie = ďalšie zariadenie na serveri); OK nič, Späť zavrie
+    Karta,
 }
 
 /// Obrazovka párovania.
@@ -91,6 +94,12 @@ impl ObrazovkaParovania {
         (ObrazovkaParovania { stupnica: st, stav: StavObrazovkyParovania::ZiadamKod }, AkciaS3::NovyKod)
     }
 
+    /// **H163 (nález H159 D2):** obrazovka s hláškou „karta sa nedá prečítať“ ([`StavObrazovkyParovania::Karta`]) –
+    /// hostiteľ ju ukáže namiesto párovania, keď tokeny na karte nejdú prečítať; o kód nežiada.
+    pub fn karta(st: StupnicaTv) -> ObrazovkaParovania {
+        ObrazovkaParovania { stupnica: st, stav: StavObrazovkyParovania::Karta }
+    }
+
     pub fn stav(&self) -> &StavObrazovkyParovania {
         &self.stav
     }
@@ -105,6 +114,13 @@ impl ObrazovkaParovania {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostParovania) -> AkciaS3 {
+        // H163: hláška o karte – len Späť; kód, stav ani chyba servera ju neprepíšu (párovanie nebeží)
+        if self.stav == StavObrazovkyParovania::Karta {
+            return match u {
+                UdalostParovania::Kluc(Kluc::Spat) => AkciaS3::Zavriet,
+                _ => AkciaS3::Nic,
+            };
+        }
         match u {
             UdalostParovania::Kod(p, teraz) => {
                 let plati_do_ms = p.plati_s.map(|s| teraz + s * 1000);
@@ -163,13 +179,13 @@ impl ObrazovkaParovania {
         let pn = roz.panel;
         let p = okraj(st);
         prvky_tv::panel(&mut k, t, pn.x, pn.y, pn.w, pn.h, None, st.text);
-        k.text(
-            texty::text(j, "s3.parovanie.nadpis"),
-            pn.x + p,
-            pn.y + p + st.nadpis.velkost,
-            st.nadpis,
-            t.text,
-        );
+        // H163: hláška o karte nie je párovanie – nadpis „Server médií“
+        let nadpis = if self.stav == StavObrazovkyParovania::Karta {
+            "s3.domov.nadpis"
+        } else {
+            "s3.parovanie.nadpis"
+        };
+        k.text(texty::text(j, nadpis), pn.x + p, pn.y + p + st.nadpis.velkost, st.nadpis, t.text);
         match &self.stav {
             StavObrazovkyParovania::Kod { kod, zostava_min, .. } => {
                 dlazdice_kodu(&mut k, v, st, kod, roz.kod);
@@ -214,6 +230,15 @@ impl ObrazovkaParovania {
                 }
                 let s = texty::text(j, "s3.parovanie.znova");
                 k.text_v_strede(s, pn.x + p, pn.w - 2.0 * p, y + r(24.0), st.popis, t.text_druhy);
+            }
+            StavObrazovkyParovania::Karta => {
+                let mut y = roz.kod.y + st.text.velkost;
+                for riadok in
+                    prvky_tv::zalom(&k, texty::text(j, "s3.parovanie.karta"), pn.w - 2.0 * p, st.text)
+                {
+                    k.text_v_strede(&riadok, pn.x + p, pn.w - 2.0 * p, y, st.text, t.text);
+                    y += st.text.velkost + r(16.0);
+                }
             }
         }
         let spat = texty::text(j, "s3.spat_zrusit");
@@ -305,6 +330,24 @@ mod skusky {
         let tokeny = Tokeny { pristupovy: "a".into(), obnovovaci: "b".into(), ..Tokeny::default() };
         let s = StavParovania::Schvalene(Box::new(Prihlasenie { tokeny, pouzivatel: None }));
         assert_eq!(o.udalost(UdalostParovania::Stav(s)), AkciaS3::Prihlaseny);
+        assert_eq!(o.udalost(UdalostParovania::Kluc(Kluc::Spat)), AkciaS3::Zavriet);
+    }
+
+    /// **H163 (nález H159 D2):** hláška o karte – bez nového kódu; OK, chyba ani kód ju nezmenia, Späť zavrie;
+    /// nakreslí sa vo všetkých jazykoch.
+    #[test]
+    fn h163_karta_nedostupna_bez_kodu() {
+        let mut o = ObrazovkaParovania::karta(StupnicaTv::REFERENCNA);
+        assert_eq!(o.stav(), &StavObrazovkyParovania::Karta);
+        assert_eq!(o.udalost(UdalostParovania::Kluc(Kluc::Ok)), AkciaS3::Nic);
+        assert_eq!(o.udalost(UdalostParovania::Chyba), AkciaS3::Nic);
+        assert_eq!(o.udalost(UdalostParovania::Kod(par("1234", Some(60)), 0)), AkciaS3::Nic);
+        assert_eq!(o.udalost(UdalostParovania::Cas(120_000)), AkciaS3::Nic);
+        assert_eq!(o.stav(), &StavObrazovkyParovania::Karta);
+        for j in [crate::texty::Jazyk::Cs, crate::texty::Jazyk::Sk, crate::texty::Jazyk::En] {
+            let v = Vzhlad { tema: &orchidea_vzhlad::tema::NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+            let _ = o.kresli(&v, 1.0);
+        }
         assert_eq!(o.udalost(UdalostParovania::Kluc(Kluc::Spat)), AkciaS3::Zavriet);
     }
 }

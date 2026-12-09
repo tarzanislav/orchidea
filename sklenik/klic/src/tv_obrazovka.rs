@@ -2465,9 +2465,9 @@ pub fn prikaz() -> i32 {
     };
     // H37: čítanie balíka aplikácie hybridu (oddiel karty pripojený) – zastaviť pred koncom procesu
     zastav_citanie_balika();
-    // H156 (nález H155 D4): obnova tokenu S3, ktorá práve beží, dobehne a uloží (najviac 2 s); zámok tokenov sa drží
-    // do konca procesu – vlákno S3 novú obnovu nezačne (inak by po konci uprostred obnovy ostala na karte značka
-    // a po štarte nové párovanie). Spolu s dopisom plagátov (≤ 2,4 s) pod lehotou konca pred hybridom (5 s).
+    // H156 (nález H155 D4): obnova tokenu S3, ktorá práve beží, dobehne a uloží (H163: najviac 2,5 s); zámok tokenov
+    // sa drží do konca procesu – vlákno S3 novú obnovu nezačne (inak by po konci uprostred obnovy ostala na karte
+    // značka a po štarte nové párovanie). Spolu s dopisom plagátov (≤ 2,4 s) pod lehotou konca pred hybridom (5 s).
     if VLAKNO_S3.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
         let (zamok, riadok) = crate::s3::zamok_tokenov_pri_konci(KONIEC_ZAMOK_TOKENOV);
         if let Some(r) = riadok {
@@ -2483,8 +2483,10 @@ pub fn prikaz() -> i32 {
     kod
 }
 
-/// **H156 (nález H155 D4):** najdlhšie čakanie na dobeh obnovy tokenu S3 pri konci procesu Domova.
-const KONIEC_ZAMOK_TOKENOV: std::time::Duration = std::time::Duration::from_secs(2);
+/// **H156 (nález H155 D4):** najdlhšie čakanie na dobeh obnovy tokenu S3 pri konci procesu Domova. **H163 (nález H159
+/// d4):** 2,5 s (bolo 2 s) – obnova cez `https://` na novom spojení (TLS) k spiacemu PC; rozpočet 5 s − dopis plagátov
+/// 2,4 s. Trvanie obnov ukáže riadok `S3: token obnovený (zdroj=server) – pod zámkom N ms`.
+const KONIEC_ZAMOK_TOKENOV: std::time::Duration = std::time::Duration::from_millis(2500);
 
 /// R434: spustí vlákno S3 – karta s nastavením ORCHIDEA (proces TV ju nájde sám), profil tejto krabičky, klient
 /// cez sieť (`https://` s overením servera a časom zo siete – R435), správy do kanála slučky. **H153:** len cez
@@ -2503,6 +2505,8 @@ fn vlakno_s3_na(
     miesto: crate::s3::OddielKarty,
     odosli: &mpsc::Sender<Vstup>,
 ) -> std::io::Result<mpsc::Sender<crate::s3::PrikazS3>> {
+    // H163 (nález H159 d6): kanál slučky pre náhradu vlákna, ktoré skončí uprostred relácie ([`posli_s3`])
+    let _ = ODOSLI_S3.set(odosli.clone());
     let tx = odosli.clone();
     crate::s3::spusti_vlakno_s_pamatou(
         miesto,
@@ -2534,6 +2538,25 @@ fn pamat_s3() -> &'static crate::s3::PamatDomovaS3 {
 /// s vlastným klientom a tými istými tokenmi z karty → A aj B obnovili obnovovací token naraz (H117 – pri 80 %
 /// platnosti) → `refresh_token_reused` → tokeny na karte zmazané, nové párovanie.
 static VLAKNO_S3: Mutex<Option<mpsc::Sender<crate::s3::PrikazS3>>> = Mutex::new(None);
+
+/// **H163 (nález H159 d6):** kanál hlavnej slučky Domova (správy vlákna S3) – na spustenie náhradného vlákna S3 aj
+/// tam, kde ho volajúci nemá ([`posli_s3`]).
+static ODOSLI_S3: std::sync::OnceLock<mpsc::Sender<Vstup>> = std::sync::OnceLock::new();
+
+/// **H163 (nález H159 d6):** príkaz relácie vláknu S3. Vlákno skončilo (panika) uprostred otvorenej relácie →
+/// predtým sa príkazy ticho zahodili a S3 ostalo nemé, kým ho vlastník nezavrel a neotvoril znova; teraz sa vlákno
+/// cez register nahradí ([`jedine_vlakno_s3`] – riadok do denníka) a príkaz ide novému. Miestnu kópiu slučky
+/// vymení ďalšie [`vlakno_s3_z_pozadia`]; dovtedy každý príkaz nájde živé vlákno v registri (nové sa nespúšťa).
+fn posli_s3(t: &mpsc::Sender<crate::s3::PrikazS3>, p: crate::s3::PrikazS3) {
+    let Err(mpsc::SendError(p)) = t.send(p) else { return };
+    let Some(odosli) = ODOSLI_S3.get() else { return };
+    match spusti_s3(odosli) {
+        Ok(novy) => {
+            let _ = novy.send(p);
+        }
+        Err(e) => println!("TV S3: náhrada vlákna S3 – {e}"),
+    }
+}
 
 /// **H153:** vlákno S3 z registra procesu `r`; bez neho ho **pod zámkom registra** spustí `spusti` – najviac jedno
 /// vlákno na proces (druhý volajúci počká na zámku a dostane to isté). Chyba spustenia sa nezapamätá (ďalší pokus
@@ -3500,7 +3523,7 @@ fn vykonaj_s3(
     o.meno = "S3";
     if let Some(t) = vlakno {
         for p in v.prikazy {
-            let _ = t.send(p);
+            posli_s3(t, p);
         }
     }
     match v.krok {

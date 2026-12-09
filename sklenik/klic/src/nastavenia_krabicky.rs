@@ -105,6 +105,18 @@ impl MiestoS3 for Miesto {
     fn otvor_pamat(&self) -> io::Result<Otvorene> {
         self.0.otvor_pamat()
     }
+
+    /// H166 (nález D1 kontroly H163): tokeny bez záložnej cesty – inak by `zabudni` z telefónu/PC mazal cez
+    /// predvolenú cestu.
+    fn otvor_tokeny(&self) -> io::Result<Otvorene> {
+        self.0.otvor_tokeny()
+    }
+
+    /// H166 (nález D1 kontroly H163): zámok tokenov miesta – bez neho `s3::zabudni` z telefónu/PC nečakal na
+    /// bežiacu obnovu a obnova potom uložila dvojicu starého servera k novej adrese.
+    fn zamok_tokenov(&self) -> Option<std::path::PathBuf> {
+        self.0.zamok_tokenov()
+    }
 }
 
 impl std::fmt::Debug for Miesto {

@@ -31,6 +31,8 @@ fn stavy(st: StupnicaTv) -> Vec<(String, ObrazovkaParovania)> {
     let mut o4 = o;
     o4.udalost(UdalostParovania::Kluc(Kluc::Hore));
     v.push(("po klávese".into(), o4));
+    // H166 (kontrola H163): hláška o karte – tie isté požiadavky na čitateľnosť
+    v.push(("karta".into(), ObrazovkaParovania::karta(st)));
     v
 }
 

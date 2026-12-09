@@ -246,6 +246,24 @@ pub(crate) fn citaj_slot_najviac(
         .filter(|u| !u.is_empty()))
 }
 
+/// **H163 (nález H159 D1):** ako [`citaj_slot`], ale rozlíši **zmazané** od **poškodeného** (tokeny S3):
+/// `Ok(None)` = žiadny súbor slotu alebo najnovší platný slot je prázdny (zámerne zmazané – [`zmaz_slot`]); súbory
+/// sú, ale ani jeden slot nie je platný (CRC, neúplný zápis) → chyba [`io::ErrorKind::InvalidData`].
+pub(crate) fn citaj_slot_rozlis(priecinok: &Path, meno: &str) -> io::Result<Option<Vec<u8>>> {
+    match sloty(priecinok, meno, NAJVIAC_UDAJOV)?.into_iter().max_by_key(|s| s.1) {
+        Some((_, _, u)) => Ok((!u.is_empty()).then_some(u)),
+        None if ma_subory_slotu(priecinok, meno) => {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "oba sloty poškodené"))
+        }
+        None => Ok(None),
+    }
+}
+
+/// H163: aspoň jeden súbor slotu `meno` je (aj poškodený alebo prázdny).
+fn ma_subory_slotu(priecinok: &Path, meno: &str) -> bool {
+    [1u8, 2].into_iter().any(|i| fs::symlink_metadata(cesta_slotu(priecinok, meno, i)).is_ok())
+}
+
 /// Zapíše obsah do staršieho (alebo neplatného) slotu s poradovým číslom o 1 vyšším než najvyššie platné, `fsync`
 /// súboru aj priečinka. Vráti nové poradové číslo.
 pub fn zapis_slot(priecinok: &Path, meno: &str, udaje: &[u8]) -> io::Result<u64> {
@@ -287,14 +305,15 @@ pub(crate) fn zapis_slot_najviac(
 }
 
 /// Zmaže obsah: značka „prázdne“ do oboch slotov (najprv starší, potom druhý), aby sa starý obsah neobjavil ani po
-/// výpadku medzi zápismi.
+/// výpadku medzi zápismi. **H163:** aj keď sú oba sloty poškodené (súbory sú) – po zmazaní je obsah „zmazané“
+/// ([`citaj_slot_rozlis`] → `Ok(None)`), nie „poškodené“.
 pub fn zmaz_slot(priecinok: &Path, meno: &str) -> io::Result<()> {
     zmaz_slot_najviac(priecinok, meno, NAJVIAC_UDAJOV)
 }
 
 /// H71: [`zmaz_slot`] s iným najväčším obsahom (domov servera).
 pub(crate) fn zmaz_slot_najviac(priecinok: &Path, meno: &str, najviac: usize) -> io::Result<()> {
-    if sloty(priecinok, meno, najviac)?.is_empty() {
+    if sloty(priecinok, meno, najviac)?.is_empty() && !ma_subory_slotu(priecinok, meno) {
         return Ok(());
     }
     zapis_slot_najviac(priecinok, meno, &[], najviac)?;
@@ -660,9 +679,12 @@ impl<M: MiestoS3> TokenyNaKarte<M> {
 
 /// H156: tokeny len cez [`MiestoS3::otvor_tokeny`] (nikdy záložná cesta H76).
 impl<M: MiestoS3> UlozenieTokenov for TokenyNaKarte<M> {
+    /// **H163 (nález H159 D1):** `Ok(None)` len pre **zámerne zmazané** (prázdny platný slot – [`zabudni`], odhlásenie)
+    /// alebo nikdy neuložené; oba sloty poškodené → `Err(InvalidData)` (klient pod zámkom obnoví tokenom v pamäti
+    /// a kartu zahojí – H156 D3; zmazané tokeny naopak nevzkriesi).
     fn nacitaj(&mut self) -> io::Result<Option<Tokeny>> {
         let o = self.miesto.otvor_tokeny()?;
-        let Some(b) = citaj_slot(o.priecinok(), TOKENY)? else { return Ok(None) };
+        let Some(b) = citaj_slot_rozlis(o.priecinok(), TOKENY)? else { return Ok(None) };
         let j = rozober_json(&b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         tokeny_z_json(&j)
             .map(Some)
@@ -682,19 +704,30 @@ impl<M: MiestoS3> UlozenieTokenov for TokenyNaKarte<M> {
     /// **H153 (nález H151):** výhradný zámok obnovy ([`MiestoS3::zamok_tokenov`]) – klient pod ním znova prečíta
     /// tokeny z karty a dvojicu obnovenú iným klientom (vlákno, proces) prevezme bez požiadavky na server.
     fn zamkni(&mut self) -> io::Result<lyra_s3::ZamokTokenov> {
-        let Some(p) = self.miesto.zamok_tokenov() else { return Ok(lyra_s3::ZamokTokenov::ziadny()) };
-        if let Some(d) = p.parent() {
-            fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+        zamkni_tokeny(&self.miesto)
+    }
+}
+
+/// **H153:** zámok tokenov S3 miesta `m` ([`MiestoS3::zamok_tokenov`]; `None` = bez zámku) – obnova tokenov
+/// ([`TokenyNaKarte`]), **H163:** aj ich zmazanie v nastaveniach ([`zabudni`]). H156 (nález H155 d1): zámok drží iný
+/// – riadok denníka (nie „karta“), potom čakať najviac [`lyra_s3::tokeny::CAKANIE_NA_ZAMOK`]. **H163 (nález H159
+/// d4):** riadok s „TV “ ako ostatné riadky procesu Domova a bez „iný proces“ – zámok drží aj vlákno toho istého
+/// procesu (obnova vo vlákne S3, koniec procesu).
+fn zamkni_tokeny(m: &impl MiestoS3) -> io::Result<lyra_s3::ZamokTokenov> {
+    let Some(p) = m.zamok_tokenov() else { return Ok(lyra_s3::ZamokTokenov::ziadny()) };
+    if let Some(d) = p.parent() {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+    }
+    match lyra_s3::tokeny::zamkni_subor(&p, Duration::ZERO) {
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            let lehota = lyra_s3::tokeny::CAKANIE_NA_ZAMOK;
+            println!(
+                "TV S3: čakám na zámok tokenov (obnova alebo koniec procesu) – najviac {} s",
+                lehota.as_secs()
+            );
+            lyra_s3::tokeny::zamkni_subor(&p, lehota)
         }
-        // H156 (nález H155 d1): zámok drží iný – jasný riadok denníka (nie „karta“), potom čakať najviac lehotu
-        match lyra_s3::tokeny::zamkni_subor(&p, Duration::ZERO) {
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-                let lehota = lyra_s3::tokeny::CAKANIE_NA_ZAMOK;
-                println!("S3: čakám na zámok tokenov (iný proces) – najviac {} s", lehota.as_secs());
-                lyra_s3::tokeny::zamkni_subor(&p, lehota)
-            }
-            r => r,
-        }
+        r => r,
     }
 }
 
@@ -801,9 +834,13 @@ fn adresa_a_priecinok(m: &impl MiestoS3) -> io::Result<(Option<String>, PathBuf)
     Ok((a, o.priecinok().to_path_buf()))
 }
 
-/// Zabudne adresu servera aj tokeny (vlastník zmenil server alebo chce krabičku odpojiť od S3).
+/// Zabudne adresu servera aj tokeny (vlastník zmenil server alebo chce krabičku odpojiť od S3). **H163 (nález H159
+/// D1):** pod zámkom tokenov ([`zamkni_tokeny`]) – obnova, ktorá práve beží (vlákno S3), dobehne a uloží **pred**
+/// zmazaním; každá ďalšia obnova pod zámkom už prečíta „zmazané“ a nič nepošle ani neuloží. Zámok nejde (drží ho
+/// iný dlhšie ako lehotu) → chyba, nič sa nezmaže (vlastník uloží znova).
 pub fn zabudni(m: &impl MiestoS3) -> io::Result<()> {
     {
+        let _zamok = zamkni_tokeny(m)?;
         let o = m.otvor()?;
         zmaz_slot(o.priecinok(), TOKENY)?;
         zmaz_slot(o.priecinok(), SIET)?;
@@ -2528,6 +2565,9 @@ pub enum SpravaS3 {
         server: bool,
         sparovane: bool,
     },
+    /// **H163 (nález H159 D2):** adresa servera je, ale tokeny na karte sa nedajú prečítať (2. oddiel sa nedá
+    /// pripojiť) – relácia ukáže hlášku o karte (`ObrazovkaParovania::karta`), **nový kód nežiada**
+    KartaNedostupna,
     /// pre `ObrazovkuParovania` (kód, stav, chyba)
     Parovanie(orchidea_tv::s3::UdalostParovania),
     /// profil odoslaný (`true`) alebo nezmenený
@@ -2571,6 +2611,18 @@ pub enum SpravaS3 {
 /// druhy (6. 12. 2026 – 3. 12. bolo len „sieť“, a to zahŕňalo aj DNS a TLS): [`druh_siete`].
 /// H156 (d1): druh chyby, keď obnovu tokenov drží iný proces dlhšie ako [`lyra_s3::tokeny::CAKANIE_NA_ZAMOK`].
 pub const ZAMOK_TOKENOV_INY: &str = "zámok tokenov (iný proces)";
+
+/// **H163 (nález H159 D2):** chyba čítania tokenov z karty znamená „karta nedostupná“ (2. oddiel sa nedá pripojiť,
+/// chyba vstupu a výstupu) – nie poškodené sloty (`InvalidData` – tokeny sú preč, párovanie áno) ani zámok tokenov
+/// (`TimedOut`).
+fn karta_tokenov_nedostupna(e: &io::Error) -> bool {
+    !matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::TimedOut)
+}
+
+/// H163: chyba karty do záznamu – číslo chyby jadra, inak druh; nikdy cesta ani text s cestou.
+fn kod_io(e: &io::Error) -> String {
+    e.raw_os_error().map_or_else(|| format!("{:?}", e.kind()), |n| format!("errno {n}"))
+}
 
 pub fn druh_chyby(e: &lyra_s3::Chyba) -> &'static str {
     use lyra_s3::Chyba::*;
@@ -4658,12 +4710,20 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         Ok(polozky_zo_zoznamu(zoznam, &tituly, index))
     }
 
-    /// Klient z adresy na karte (raz; po zmene adresy, zabudnutí alebo po hodine pri `https://` znova).
-    fn klient(&mut self) -> Option<&mut lyra_s3::Klient> {
-        // H83: adresa uložená mimo vlákna (telefón alebo PC, súbor) – bez karty, len generácia v pamäti procesu
+    /// **H83:** adresa uložená (alebo tokeny zabudnuté) mimo vlákna – telefón alebo PC, súbor; bez karty, len
+    /// generácia v pamäti procesu ([`generacia_adresy`]) → [`VlaknoS3::zmena_nastaveni`]. **H163 (nález H159 D1):**
+    /// volá sa pred **každým** použitím klienta – aj pred obnovou tokenu bez požiadavky (budenie H117, predohrev) a pred
+    /// stavom: klient starého servera inak obnoví token a novú dvojicu uloží na kartu k novej adrese.
+    fn over_zmenu_adresy(&mut self) {
         if self.priecinok_s3.as_deref().is_some_and(|p| generacia_adresy(p) != self.generacia_adresy) {
             self.zmena_nastaveni(false);
         }
+    }
+
+    /// Klient z adresy na karte (raz; po zmene adresy, zabudnutí alebo po hodine pri `https://` znova).
+    fn klient(&mut self) -> Option<&mut lyra_s3::Klient> {
+        // H83: adresa uložená mimo vlákna (telefón alebo PC, súbor) – bez karty, len generácia v pamäti procesu
+        self.over_zmenu_adresy();
         if self.overenie_od.is_some_and(|t| t.elapsed() >= OVERENIE_PLATI) {
             self.klient = None;
             self.overenie_od = None;
@@ -4720,6 +4780,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// systém); po chybe obnovy ďalší pokus najskôr o [`ODSTUP_OBNOVY_TOKENU`]. `None` = kanál zavretý.
     fn cakaj_na_prikaz(&mut self, rx: &std::sync::mpsc::Receiver<PrikazS3>) -> Option<PrikazS3> {
         loop {
+            // H163 (nález H159 D1): `do_obnovy` aj obnova nižšie idú priamo na klienta – najprv zmena mimo vlákna
+            self.over_zmenu_adresy();
             let teraz = Instant::now();
             let do_obnovy = match self.posledny_prikaz {
                 Some(t) if teraz.saturating_duration_since(t) < AKTIVITA_TOKENU => {
@@ -4745,6 +4807,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     if token.is_none_or(|d| d > cakaj) {
                         continue;
                     }
+                    // H163 (nález H159 D1): adresa zmenená počas spánku (telefón, PC) – klient starého servera preč,
+                    // skôr ako obnoví token a novú dvojicu uloží na kartu k novej adrese
+                    self.over_zmenu_adresy();
                     let r = self.klient.as_mut().map(|k| k.obnov_ak_treba());
                     // obnovené → ďalšie budenie podľa novej platnosti; inak (chyba, netreba, bez klienta) s odkladom
                     // – H126: aj keď je obnovený token hneď zase na obnovu
@@ -4814,14 +4879,21 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     fn zaznam_tokenu(&mut self) {
         let Some(k) = self.klient.as_mut() else { return };
         let (vopred, zdroj, dovod) = (k.obnova_vopred(), k.zdroj_obnovy(), k.dovod_odhlasenia());
+        let trvanie = k.trvanie_obnovy();
         if let Some(zostavalo) = vopred {
             (self.posli)(SpravaS3::Zaznam(format!(
                 "S3: token obnovený vopred (platil ešte {} s)",
                 zostavalo.as_secs()
             )));
         }
+        // H163 (nález H159 d4): pri obnove zo servera aj trvanie pod zámkom – či stačí lehota pri konci procesu (za
+        // zátvorkou – rozbor skúšky číta `S3: token obnovený (zdroj=…)` od začiatku riadku)
         if let Some(z) = zdroj {
-            (self.posli)(SpravaS3::Zaznam(format!("S3: token obnovený (zdroj={})", z.text())));
+            let ms = match (z, trvanie) {
+                (lyra_s3::ZdrojObnovy::Server, Some(t)) => format!(" – pod zámkom {} ms", t.as_millis()),
+                _ => String::new(),
+            };
+            (self.posli)(SpravaS3::Zaznam(format!("S3: token obnovený (zdroj={}){ms}", z.text())));
         }
         // H156 (nález H155 d4): prečo treba nové párovanie – pád uprostred obnovy (značka na karte) ≠ server odmietol
         if let Some(d) = dovod {
@@ -4891,13 +4963,33 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     fn zmena_nastaveni(&mut self, ohlas: bool) {
         let (adresa, p) = match adresa_a_priecinok(&self.m) {
             Ok(x) => x,
-            Err(_) => return self.chyba("nastavenia", "karta"),
+            Err(_) => {
+                // H163 (nález H159 D1): zmena mimo vlákna, ale novú adresu nevidno (karta) – klient starej adresy
+                // radšej preč (nič neobnoví, nepošle ani neuloží); ďalší príkaz sa pripojí nanovo
+                if self.priecinok_s3.as_deref().is_some_and(|p| generacia_adresy(p) != self.generacia_adresy)
+                {
+                    self.klient = None;
+                    self.overenie_od = None;
+                }
+                return self.chyba("nastavenia", "karta");
+            }
         };
         let g = generacia_adresy(&p);
         let zmenena = g != self.generacia_adresy;
         self.generacia_adresy = g;
         self.priecinok_s3 = Some(p);
         let ina = adresa.is_none() || adresa != self.adresa_klienta;
+        // H163 (nález H159 D1): tá istá adresa, ale zmena mimo vlákna a tokeny na karte zmazané (zabudnutie a nové
+        // uloženie tej istej adresy) – klient s tokenmi v pamäti preč (stav by hlásil „spárované“), pamäť domova
+        // ostáva; tá istá adresa uložená znova s tokenmi na karte = nič (H83)
+        if zmenena
+            && !ina
+            && self.klient.is_some()
+            && matches!(TokenyNaKarte::nove(self.m.clone()).nacitaj(), Ok(None))
+        {
+            self.klient = None;
+            self.overenie_od = None;
+        }
         // bez klienta (domov v pamäti z karty – predohrev): adresa domova nie je známa – pamäť sa načíta znova
         if zmenena
             && ina
@@ -4926,19 +5018,43 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     }
 
     fn stav(&mut self) {
+        // H163 (nález H159 D1): adresa alebo tokeny zmenené mimo vlákna – klient starého servera nehlási „spárované“
+        self.over_zmenu_adresy();
         // H71: s klientom v pamäti bez karty (tokeny drží klient – z karty len prvýkrát); inak z karty
-        let (server, sparovane) = match self.klient.as_mut() {
-            Some(k) => (true, k.zariadenie().ok().flatten().is_some()),
+        let (server, zariadenie) = match self.klient.as_mut() {
+            Some(k) => (true, k.zariadenie()),
             None => {
                 let server = adresa_servera(&self.m).ok().flatten().is_some();
-                let sparovane = server
-                    && TokenyNaKarte::nove(self.m.clone())
+                let z = if server {
+                    TokenyNaKarte::nove(self.m.clone())
                         .nacitaj()
-                        .ok()
-                        .flatten()
-                        .is_some_and(|t| t.zariadenie.is_some());
-                (server, sparovane)
+                        .map(|t| t.and_then(|t| t.zariadenie))
+                        .map_err(lyra_s3::Chyba::Ulozenie)
+                } else {
+                    Ok(None)
+                };
+                (server, z)
             }
+        };
+        let sparovane = match zariadenie {
+            Ok(z) => z.is_some(),
+            // H163 (nález H159 D2): tokeny na karte sa nedajú prečítať (2. oddiel sa nedá pripojiť, chyba čítania) –
+            // to nie je „nespárované“: žiadne párovanie (nový kód = ďalšie zariadenie na serveri), hláška o karte
+            Err(lyra_s3::Chyba::Ulozenie(e)) if karta_tokenov_nedostupna(&e) => {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: tokeny – 2. oddiel karty sa nedá pripojiť alebo prečítať ({}) – párovanie sa nespúšťa",
+                    kod_io(&e)
+                )));
+                return (self.posli)(SpravaS3::KartaNedostupna);
+            }
+            // oba sloty poškodené (H163: `InvalidData`) – tokeny sú preč, nové párovanie áno
+            Err(lyra_s3::Chyba::Ulozenie(_)) => {
+                (self.posli)(SpravaS3::Zaznam(
+                    "S3: tokeny na karte poškodené (oba sloty) – treba nové párovanie".into(),
+                ));
+                false
+            }
+            Err(_) => false,
         };
         (self.posli)(SpravaS3::Stav { server, sparovane });
         // H147: otvorenie S3 = pripojenie – šírky náhľadov znova pred ďalšími obrázkami, ak sa vlákno nepýtalo nedávno
@@ -5264,7 +5380,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H117: prístupový token obnoviť vopred už pri predohreve (Domov zameraný na Server médií) – po 80 % platnosti,
         // nie až pri prvej požiadavke po vypršaní (denník 02 X96 8. 12. 20:22: „token obnovený vopred (platil ešte
         // 0 s)“); riadok do záznamu dá slučka vlákna (`zaznam_tokenu`). Len existujúci klient – kvôli tokenu sa karta
-        // nečíta.
+        // nečíta. H163 (nález H159 D1): najprv zmena adresy mimo vlákna (klient starého servera preč).
+        self.over_zmenu_adresy();
         if let Some(k) = self.klient.as_mut()
             && let Err(e) = k.obnov_ak_treba()
             && !matches!(e, lyra_s3::Chyba::Nesparovane)
@@ -6035,6 +6152,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let posli = |s: &Self, u: U| (s.posli)(SpravaS3::Parovanie(u));
         if self.klient().is_none() {
             return posli(self, U::Chyba);
+        }
+        let Some(k) = self.klient.as_mut() else { return };
+        // H163 (nález H159 D2): karta s tokenmi nedostupná (aj neuložená dvojica z minulého párovania) → stav (hláška
+        // o karte), nie nový kód – každé schválenie by bolo ďalšie zariadenie na serveri a uložiť ho aj tak nejde.
+        // Spárovaná krabička nové párovanie smie (relácia ho pýta len z obrazovky párovania).
+        if let Err(lyra_s3::Chyba::Ulozenie(e)) = k.sparovane()
+            && karta_tokenov_nedostupna(&e)
+        {
+            return self.stav();
         }
         let Some(k) = self.klient.as_mut() else { return };
         let p = match k.parovanie_zacni(meno) {
@@ -7786,6 +7912,20 @@ impl RelaciaS3 {
                     self.obrazovka = ObrazovkaS3::Parovanie(o);
                     v.krok = KrokS3::Kresli;
                     self.akcia(a, &mut v);
+                }
+            }
+            // H163 (nález H159 D2): tokeny na karte nejdú prečítať – hláška na obrazovke párovania, bez nového kódu
+            SpravaS3::KartaNedostupna => {
+                self.obnova_domova = false;
+                let uz = matches!(&self.obrazovka, ObrazovkaS3::Parovanie(o)
+                    if *o.stav() == orchidea_tv::s3::StavObrazovkyParovania::Karta);
+                if !uz {
+                    v.zaznam
+                        .push("S3: karta s tokenmi nedostupná – hláška na obrazovke, párovanie nie".into());
+                    self.spat.clear();
+                    self.obrazovka =
+                        ObrazovkaS3::Parovanie(orchidea_tv::s3::ObrazovkaParovania::karta(self.stupnica));
+                    v.krok = KrokS3::Kresli;
                 }
             }
             SpravaS3::Stav { server: true, sparovane: true } => {
@@ -15621,7 +15761,14 @@ mod skusky {
         let zdroje: Vec<&&String> =
             vsetko.iter().filter(|z| z.starts_with("S3: token obnovený (zdroj=")).collect();
         assert_eq!(zdroje.len(), 2, "{vsetko:?}");
-        assert!(zdroje.iter().any(|z| z.as_str() == "S3: token obnovený (zdroj=server)"), "{vsetko:?}");
+        // H163 (d4): za zdrojom servera trvanie pod zámkom
+        assert!(
+            zdroje
+                .iter()
+                .any(|z| z.starts_with("S3: token obnovený (zdroj=server) – pod zámkom ")
+                    && z.ends_with(" ms")),
+            "{vsetko:?}"
+        );
         assert!(
             zdroje.iter().any(|z| z.as_str() == "S3: token obnovený (zdroj=karta_iny_klient)"),
             "{vsetko:?}"
@@ -15687,9 +15834,11 @@ mod skusky {
             b[n - 1] ^= 0xff;
             fs::write(p, b).unwrap();
         }
-        assert!(
-            TokenyNaKarte::nove(m.clone()).nacitaj().unwrap().is_none(),
-            "oba sloty poškodené = Ok(None)"
+        // H163 (nález H159 D1): poškodené ≠ zmazané – oba sloty poškodené = `InvalidData` (zmazané = `Ok(None)`)
+        assert_eq!(
+            TokenyNaKarte::nove(m.clone()).nacitaj().unwrap_err().kind(),
+            io::ErrorKind::InvalidData,
+            "oba sloty poškodené = InvalidData"
         );
         let r = k.obnov();
         let prijate = stav.lock().unwrap().prijate.clone();
@@ -15933,5 +16082,530 @@ mod skusky {
         assert_eq!(r.as_ref().map_err(druh_chyby).unwrap_err(), ZAMOK_TOKENOV_INY);
         assert!(cakal >= Duration::from_secs(19) && cakal < Duration::from_secs(25), "{cakal:?}");
         assert!(prijate == 0 && sparovane && na_karte.is_some_and(|t| !t.obnova_odoslana) && r2.is_ok());
+    }
+
+    // ------------------------------------------------------------------ H159 (kontrola H156) → H163: trvalé skúšky
+    /// H159: „nový server“ – každá požiadavka s tokenom 401; obnova zaznamená prijatý obnovovací token a odmietne.
+    struct ServerH159Novy(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl lyra_s3::Prenos for ServerH159Novy {
+        fn posli(
+            &mut self,
+            _: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            telo: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            let (stav, data): (u16, String) = match url.cesta.as_str() {
+                "/api/v1/auth/refresh" => {
+                    let j = rozober_json(telo.unwrap_or(&[])).unwrap();
+                    let r = j.kluc("refresh_token").and_then(|x| x.text()).unwrap_or_default();
+                    self.0.lock().unwrap().push(r);
+                    (401, r#"{"status":401,"code":"invalid_refresh_token"}"#.into())
+                }
+                _ => (401, r#"{"status":401,"code":"invalid_token"}"#.into()),
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav,
+                    dovod: "Unauthorized".into(),
+                    polia: vec![("content-type".into(), "application/json".into())],
+                },
+                telo: Box::new(io::Cursor::new(data.into_bytes())),
+            })
+        }
+    }
+
+    /// **H159-1 → H163 (D1, knižnica):** tokeny zabudnuté mimo klienta (`zabudni` – zmena servera z telefónu/PC, H79)
+    /// a klient s tokenmi v pamäti obnovuje → pod zámkom „zmazané“ (`Ok(None)`) → nič nepošle, nič neuloží, zabudne
+    /// v pamäti (H156 ich obnovil a uložil späť na kartu).
+    #[test]
+    fn h159_zabudnute_tokeny_sa_obnovou_vratia() {
+        let d = docasny("h159-zabudnute");
+        let m = Priecinok(d.clone());
+        let stav = stav_h155();
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let mut k = klient_h155(&m, &stav);
+        assert!(k.sparovane().unwrap());
+        zabudni(&m).unwrap();
+        uloz_adresu_servera(&m, "http://10.0.0.9:8096").unwrap();
+        assert!(TokenyNaKarte::nove(m.clone()).nacitaj().unwrap().is_none());
+        let r = k.obnov();
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap();
+        let prijate = stav.lock().unwrap().prijate.len();
+        let dovod = k.dovod_odhlasenia();
+        println!(
+            "H159-1 obnova po zabudnutí v nastaveniach: {:?}; server prijal {prijate} obnov; tokeny na karte: {}; \
+             dôvod {dovod:?}",
+            r.as_ref().map_err(druh_chyby),
+            if na_karte.is_some() { "znova sú (vzkriesené)" } else { "nie sú" }
+        );
+        let sparovane = k.sparovane().unwrap();
+        let _ = fs::remove_dir_all(&d);
+        assert!(na_karte.is_none(), "tokeny zabudnuté v nastaveniach sa obnovou vrátili na kartu");
+        assert_eq!(prijate, 0, "obnovovací token po zmazaní odišiel");
+        assert!(matches!(r, Err(lyra_s3::Chyba::Odhlasene(None))) && !sparovane);
+        assert_eq!(dovod, Some(lyra_s3::DovodOdhlasenia::Zmazane));
+        assert!(!lyra_s3::DovodOdhlasenia::Zmazane.text().contains("TAJNY"));
+    }
+
+    /// **H159-2 → H163 (D1, vlákno S3):** vlastník zmení adresu S3 z telefónu/PC (`nastavenia_krabicky::zapis` →
+    /// `zabudni` + nová adresa, v procese Domova), kým je S3 činné. Budenie H117 najprv overí generáciu adresy →
+    /// klient starého servera zanikne → tokeny sa na kartu nevrátia, nový server nedostane nič, stav = nespárované.
+    #[test]
+    fn h159_zmena_servera_z_telefonu_vzkriesi_tokeny() {
+        use std::sync::{Arc, Mutex};
+        let d = docasny("h159-vzkriesenie");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let stav = stav_h155();
+        let novy_prijal = Arc::new(Mutex::new(Vec::<String>::new()));
+        let novy_ziadosti = Arc::new(Mutex::new(0usize));
+        let (st, np, nz) = (stav.clone(), novy_prijal.clone(), novy_ziadosti.clone());
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            if adresa.contains("10.0.0.5") {
+                lyra_s3::Klient::novy(adresa, Box::new(ServerH151(st.clone())), ulozenie)
+            } else {
+                *nz.lock().unwrap() += 1;
+                lyra_s3::Klient::novy(adresa, Box::new(ServerH159Novy(np.clone())), ulozenie)
+            }
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m.clone(),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        tx.send(PrikazS3::Domov).unwrap();
+        std::thread::sleep(Duration::from_millis(800));
+        // obnovy starého servera pred zmenou (domov) sú v poriadku – po zmene už žiadna
+        let stary_pred = stav.lock().unwrap().prijate.len();
+        // telefón/PC: iný server – staré tokeny a párovanie preč, nová adresa (to isté ako nastavenia_krabicky::zapis)
+        zabudni(&m).unwrap();
+        uloz_adresu_servera(&m, "http://10.0.0.9:8096").unwrap();
+        let hned = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap().is_some();
+        // H117: budenie pri 80 % z 5 s
+        std::thread::sleep(Duration::from_secs(6));
+        let po_budeni = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap();
+        // návrat z obrazovky API párovania – ZmenaNastaveni; potom vlastník otvorí S3: stav, domov
+        tx.send(PrikazS3::ZmenaNastaveni).unwrap();
+        tx.send(PrikazS3::Stav).unwrap();
+        tx.send(PrikazS3::Domov).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        drop(tx);
+        let mut zaznam = Vec::new();
+        let mut stavy = Vec::new();
+        while let Ok(s) = srx.recv_timeout(Duration::from_millis(300)) {
+            match s {
+                SpravaS3::Zaznam(z) => zaznam.push(z),
+                SpravaS3::Stav { server, sparovane } => stavy.push((server, sparovane)),
+                _ => {}
+            }
+        }
+        let novy = novy_prijal.lock().unwrap().clone();
+        let stary = stav.lock().unwrap().prijate.clone();
+        println!("H159-2 tokeny na karte hneď po zabudnutí: {hned}; po budení H117: {}", po_budeni.is_some());
+        println!(
+            "H159-2 starý server prijal obnovy: {} (pred zmenou {stary_pred}); nový server prijal obnovovacie tokeny: \
+             {} (klientov nového {})",
+            stary.len(),
+            novy.len(),
+            novy_ziadosti.lock().unwrap()
+        );
+        println!("H159-2 stavy {stavy:?}");
+        println!("H159-2 záznam {zaznam:?}");
+        let _ = fs::remove_dir_all(&d);
+        assert!(!zaznam.iter().any(|z| z.contains("TAJNY") || z.contains("eyJ")));
+        assert!(!hned);
+        assert!(po_budeni.is_none(), "tokeny starého servera sa po zmene servera vrátili na kartu");
+        assert!(novy.is_empty(), "obnovovací token starého servera poslaný novému serveru");
+        assert_eq!(stary.len(), stary_pred, "starý klient po zmene adresy obnovil token");
+        assert!(!stavy.is_empty() && stavy.iter().all(|s| *s == (true, false)), "stavy {stavy:?}");
+        assert!(zaznam.iter().any(|z| z.contains("adresa servera zmenená mimo S3")));
+    }
+
+    /// **H163 (D1, okno pred budením):** obnova starého klienta beží pod zámkom práve vtedy, keď telefón zabúda
+    /// tokeny – `zabudni` počká na zámok (obnova dobehne a uloží), potom zmaže; ďalšia obnova toho istého klienta
+    /// (ešte s tokenmi v pamäti, napr. tá istá adresa) prečíta „zmazané“ a nič nepošle ani neuloží.
+    #[test]
+    fn h163_zabudni_pocka_na_obnovu() {
+        let d = docasny("h163-zabudni-zamok");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let stav = stav_h155();
+        let mut k = klient_h155(&m, &stav);
+        assert!(k.sparovane().unwrap());
+        // obnovu (zámok) drží „vlákno S3“ 600 ms
+        let zamok = TokenyNaKarte::nove(m.clone()).zamkni().unwrap();
+        let m2 = m.clone();
+        let od = Instant::now();
+        let telefon = std::thread::spawn(move || {
+            zabudni(&m2).unwrap();
+            od.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        let pocas = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap().is_some();
+        drop(zamok);
+        let cakal = telefon.join().unwrap();
+        let r = k.obnov();
+        let prijate = stav.lock().unwrap().prijate.len();
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap();
+        println!(
+            "H163 zabudni čakal {} ms; tokeny počas obnovy {pocas}; obnova potom {:?}, na serveri {prijate}",
+            cakal.as_millis(),
+            r.as_ref().map_err(druh_chyby)
+        );
+        let _ = fs::remove_dir_all(&d);
+        assert!(pocas, "zabudni nemaže pod rukami bežiacej obnovy");
+        assert!(cakal >= Duration::from_millis(500), "{cakal:?}");
+        assert!(matches!(r, Err(lyra_s3::Chyba::Odhlasene(None))) && prijate == 0 && na_karte.is_none());
+    }
+
+    /// **H163 (D1):** zabudnutie mimo vlákna a nové uloženie **tej istej** adresy – klient s tokenmi v pamäti nehlási
+    /// „spárované“ (tokeny na karte sú preč) a nič neobnoví.
+    #[test]
+    fn h163_zabudnute_ta_ista_adresa() {
+        let d = docasny("h163-ta-ista");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let stav = stav_h155();
+        let st = stav.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            lyra_s3::Klient::novy(adresa, Box::new(ServerH151(st.clone())), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m.clone(),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let stavy = |srx: &std::sync::mpsc::Receiver<SpravaS3>| {
+            let mut v = Vec::new();
+            while let Ok(s) = srx.recv_timeout(Duration::from_millis(700)) {
+                if let SpravaS3::Stav { server, sparovane } = s {
+                    v.push((server, sparovane));
+                }
+            }
+            v
+        };
+        tx.send(PrikazS3::Domov).unwrap();
+        tx.send(PrikazS3::Stav).unwrap();
+        let pred = stavy(&srx);
+        let obnov_pred = stav.lock().unwrap().prijate.len();
+        zabudni(&m).unwrap();
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        tx.send(PrikazS3::ZmenaNastaveni).unwrap();
+        let po = stavy(&srx);
+        drop(tx);
+        let obnov_po = stav.lock().unwrap().prijate.len();
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap();
+        println!("H163 tá istá adresa: stavy pred {pred:?}, po {po:?}; obnov {obnov_pred} → {obnov_po}");
+        let _ = fs::remove_dir_all(&d);
+        assert_eq!(pred.last(), Some(&(true, true)));
+        assert_eq!(po, [(true, false)]);
+        assert!(obnov_po == obnov_pred && na_karte.is_none());
+    }
+
+    /// **H163 (D1):** zmazanie pri oboch slotoch poškodených zapíše „zmazané“ (nie ostane „poškodené“ – to by
+    /// klient pod zámkom obnovil a vzkriesil).
+    #[test]
+    fn h163_zmazanie_poskodenych_slotov() {
+        let d = docasny("h163-zmaz-poskodene");
+        let m = Priecinok(d.clone());
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        for (p, b) in sloty_h155(&d) {
+            let mut b = b.clone();
+            let n = b.len();
+            b[n - 1] ^= 0xff;
+            fs::write(p, b).unwrap();
+        }
+        let pred = TokenyNaKarte::nove(m.clone()).nacitaj().map_err(|e| e.kind());
+        TokenyNaKarte::nove(m.clone()).zmaz().unwrap();
+        let po = TokenyNaKarte::nove(m.clone()).nacitaj().map_err(|e| e.kind());
+        // bez súborov = nikdy neuložené = `Ok(None)`
+        let prazdny = docasny("h163-zmaz-prazdne");
+        let nic = TokenyNaKarte::nove(Priecinok(prazdny.clone())).nacitaj().map_err(|e| e.kind());
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&prazdny);
+        assert_eq!(pred, Err(io::ErrorKind::InvalidData));
+        assert_eq!(po, Ok(None));
+        assert_eq!(nic, Ok(None));
+    }
+
+    /// H159: miesto karty, kde 2. oddiel s tokenmi práve nejde pripojiť (`otvor_tokeny` → ENXIO), ostatné z karty
+    /// (adresa servera – záložná cesta H76) ide.
+    #[derive(Clone)]
+    struct BezDruhehoH159(Priecinok);
+
+    impl MiestoS3 for BezDruhehoH159 {
+        fn otvor(&self) -> io::Result<Otvorene> {
+            self.0.otvor()
+        }
+        fn otvor_tokeny(&self) -> io::Result<Otvorene> {
+            Err(io::Error::from_raw_os_error(6))
+        }
+        fn zamok_tokenov(&self) -> Option<PathBuf> {
+            self.0.zamok_tokenov()
+        }
+    }
+
+    /// H159: server pre párovanie – kód hneď, potom „čaká“; zaznamená cesty.
+    struct ServerH159Par(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl lyra_s3::Prenos for ServerH159Par {
+        fn posli(
+            &mut self,
+            _: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            _: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            self.0.lock().unwrap().push(url.cesta.clone());
+            let data = match url.cesta.as_str() {
+                "/api/v1/auth/pair/start" => r#"{"code":"KOD-159","expires_in":600,"interval":1}"#,
+                "/api/v1/auth/pair/poll" => r#"{"status":"pending"}"#,
+                _ => "{}",
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav: 200,
+                    dovod: "OK".into(),
+                    polia: vec![("content-type".into(), "application/json".into())],
+                },
+                telo: Box::new(io::Cursor::new(data.as_bytes().to_vec())),
+            })
+        }
+    }
+
+    /// **H159-3 → H163 (D2):** 2. oddiel s tokenmi sa práve nedá pripojiť. Spárovaná krabička (tokeny na karte sú) –
+    /// po otvorení S3 **nie** stav „nespárované“ (obrazovka párovania + nový kód), ale `KartaNedostupna` a riadok
+    /// o karte (číslo chyby, bez cesty); ani priamy príkaz párovania nový kód nepýta.
+    #[test]
+    fn h159_druhy_oddiel_nedostupny_ukaze_parovanie() {
+        use std::sync::{Arc, Mutex};
+        let d = docasny("h159-bez-druheho");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let cesty = Arc::new(Mutex::new(Vec::<String>::new()));
+        let c = cesty.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            lyra_s3::Klient::novy(adresa, Box::new(ServerH159Par(c.clone())), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            BezDruhehoH159(m.clone()),
+            Box::new(|_: &BezDruhehoH159| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        tx.send(PrikazS3::Stav).unwrap();
+        let mut zaznam = Vec::new();
+        let mut stavy = Vec::new();
+        let mut karta = 0;
+        let mut parovanie = false;
+        while let Ok(s) = srx.recv_timeout(Duration::from_millis(1500)) {
+            match s {
+                SpravaS3::Zaznam(z) => zaznam.push(z),
+                SpravaS3::KartaNedostupna => {
+                    karta += 1;
+                    // relácia s hláškou o karte nový kód nežiada; skúška pošle párovanie aj tak (obrana vo vlákne)
+                    if !parovanie {
+                        parovanie = true;
+                        tx.send(PrikazS3::Parovanie { meno: "TV".into() }).unwrap();
+                    }
+                }
+                SpravaS3::Stav { server, sparovane } => {
+                    stavy.push((server, sparovane));
+                    // relácia: obrazovka párovania → hneď nový kód (AkciaS3::NovyKod)
+                    if server && !sparovane && !parovanie {
+                        parovanie = true;
+                        tx.send(PrikazS3::Parovanie { meno: "TV".into() }).unwrap();
+                    }
+                }
+                SpravaS3::Parovanie(u) => zaznam.push(format!(
+                    "párovanie: {}",
+                    if matches!(u, orchidea_tv::s3::UdalostParovania::Kod(..)) {
+                        "kód na obrazovke"
+                    } else {
+                        "iné"
+                    }
+                )),
+                _ => {}
+            }
+        }
+        drop(tx);
+        let cesty = cesty.lock().unwrap().clone();
+        println!(
+            "H159-3 stavy {stavy:?}; karta nedostupná {karta}×; záznam {zaznam:?}; požiadavky {cesty:?}"
+        );
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap().is_some();
+        let _ = fs::remove_dir_all(&d);
+        assert!(na_karte);
+        assert!(
+            stavy.iter().all(|s| s.1) || zaznam.iter().any(|z| z.contains("karta") || z.contains("oddiel")),
+            "spárovaná krabička s nedostupným 2. oddielom ukáže párovanie bez hlášky o karte"
+        );
+        assert!(stavy.is_empty() && karta == 2, "stavy {stavy:?}, karta {karta}");
+        assert!(!cesty.iter().any(|c| c.contains("/auth/pair")), "nový kód pri nedostupnej karte: {cesty:?}");
+        assert!(!zaznam.iter().any(|z| z.contains("kód na obrazovke")));
+        assert!(zaznam.iter().any(|z| z.contains("2. oddiel karty") && z.contains("errno 6")), "{zaznam:?}");
+        assert!(!zaznam.iter().any(|z| z.contains(d.to_str().unwrap())), "cesta v zázname");
+    }
+
+    /// **H163 (D2):** relácia – `KartaNedostupna` ukáže hlášku o karte (obrazovka párovania v stave `Karta`), nič
+    /// nežiada (žiadny `PrikazS3::Parovanie`); ďalší stav „spárované“ z nej pokračuje na domov.
+    #[test]
+    fn h163_relacia_karta_nedostupna() {
+        let mut r = RelaciaS3::nova(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA, 1.0).0;
+        let v = r.sprava(SpravaS3::KartaNedostupna);
+        assert!(v.prikazy.is_empty(), "{:?}", v.prikazy);
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Parovanie(o)
+            if *o.stav() == orchidea_tv::s3::StavObrazovkyParovania::Karta));
+        // druhýkrát nič (už ukázané)
+        assert_eq!(r.sprava(SpravaS3::KartaNedostupna).krok, KrokS3::Nic);
+        // chyba servera hlášku neprepíše
+        assert!(r.sprava(SpravaS3::Chyba { operacia: "domov", druh: "karta" }).prikazy.is_empty());
+        let v = r.sprava(SpravaS3::Stav { server: true, sparovane: true });
+        assert_eq!(v.prikazy, vec![PrikazS3::Profil, PrikazS3::Domov]);
+    }
+
+    /// **H159-4 → H163 (d2):** zvyšok dočasného súboru `SuborTokenov` po páde iného procesu (`.novy-<pid>-<n>`,
+    /// s tokenmi) sa pri prvom zápise zmaže (pid za `pid_max` 2^22 – na Linuxe isto nežije).
+    #[test]
+    fn h159_zvysok_docasneho_suboru_tokenov() {
+        let d = docasny("h159-novy");
+        fs::create_dir_all(&d).unwrap();
+        let cesta = d.join("tokeny.json");
+        let zvysok = d.join("tokeny.json.novy-999999999-0");
+        fs::write(&zvysok, b"{\"refresh_token\":\"STARY\"}").unwrap();
+        let mut s = lyra_s3::SuborTokenov::novy(&cesta);
+        lyra_s3::UlozenieTokenov::uloz(&mut s, &tokeny_h155(1)).unwrap();
+        lyra_s3::UlozenieTokenov::uloz(&mut s, &tokeny_h155(2)).unwrap();
+        let ostal = zvysok.exists();
+        println!(
+            "H159-4 zvyšok po páde iného procesu po dvoch zápisoch: {}",
+            if ostal { "ostal" } else { "zmazaný" }
+        );
+        let _ = fs::remove_dir_all(&d);
+        assert!(!ostal, "zvyšok dočasného súboru s tokenmi ostal na disku");
+    }
+
+    /// **H163 (d5):** kód problému zo servera ide do záznamu len bezpečný (`[a-z0-9_.-]`, ≤ 48 znakov).
+    #[test]
+    fn h163_kod_servera_v_zazname() {
+        let t = |k: &str| lyra_s3::DovodOdhlasenia::ServerOdmietol(Some(k.into())).text();
+        assert!(t("refresh_token_reused").contains("(refresh_token_reused)"));
+        assert!(t("http://10.0.0.5/tajne").contains("(iný kód)"));
+        assert!(t("Bearer eyJ").contains("(iný kód)"));
+        assert!(t(&"a".repeat(49)).contains("(iný kód)"));
+        assert!(t("").contains("(iný kód)"));
+        assert!(lyra_s3::DovodOdhlasenia::ServerOdmietol(None).text().contains("(bez kódu)"));
+    }
+
+    // ------------------------------------------------------------------ H166 (kontrola H163) – súbeh zabudni z telefónu/PC s obnovou
+    /// H166: server, ktorý pri obnove (`/auth/refresh`) dá vedieť (`prisla`) a počká na „telefón“ (`hotovo`, najviac
+    /// 3 s); potom odpovie ako [`ServerH151`] (nová dvojica).
+    struct ServerH166 {
+        vnutri: ServerH151,
+        prisla: std::sync::mpsc::Sender<()>,
+        hotovo: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl lyra_s3::Prenos for ServerH166 {
+        fn posli(
+            &mut self,
+            metoda: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            polia: &[(&str, &str)],
+            telo: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            if url.cesta == "/api/v1/auth/refresh" {
+                let _ = self.prisla.send(());
+                let _ = self.hotovo.recv_timeout(Duration::from_secs(3));
+            }
+            lyra_s3::Prenos::posli(&mut self.vnutri, metoda, url, polia, telo)
+        }
+    }
+
+    /// H166: obnova práve beží (požiadavka na serveri) a „telefón“ (`nastavenia_krabicky::zapis` – iný server)
+    /// zabudne tokeny a uloží novú adresu – `cez_miesto` = tak ako v prevádzke cez `nastavenia_krabicky::Miesto`,
+    /// inak priamo cez miesto S3. Vráti (tokeny na karte po obnove, ako dlho `zabudni` čakal).
+    fn h166_beh(cez_miesto: bool) -> (bool, Duration) {
+        let d = docasny(if cez_miesto { "h166-miesto" } else { "h166-priecinok" });
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let stav = stav_h155();
+        let (prisla_tx, prisla_rx) = std::sync::mpsc::channel::<()>();
+        let (hotovo_tx, hotovo_rx) = std::sync::mpsc::channel::<()>();
+        let mut k = lyra_s3::Klient::novy(
+            "http://10.0.0.5:8096",
+            Box::new(ServerH166 { vnutri: ServerH151(stav.clone()), prisla: prisla_tx, hotovo: hotovo_rx }),
+            Box::new(TokenyNaKarte::nove(m.clone())),
+        )
+        .unwrap();
+        assert!(k.sparovane().unwrap());
+        let m2 = m.clone();
+        let telefon = std::thread::spawn(move || {
+            prisla_rx.recv().unwrap();
+            let od = Instant::now();
+            if cez_miesto {
+                let miesto = crate::nastavenia_krabicky::Miesto(std::sync::Arc::new(m2.clone()));
+                zabudni(&miesto).unwrap();
+                uloz_adresu_servera(&miesto, "http://10.0.0.9:8096").unwrap();
+            } else {
+                zabudni(&m2).unwrap();
+                uloz_adresu_servera(&m2, "http://10.0.0.9:8096").unwrap();
+            }
+            let cakal = od.elapsed();
+            let _ = hotovo_tx.send(());
+            cakal
+        });
+        let r = k.obnov();
+        let cakal = telefon.join().unwrap();
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap();
+        println!(
+            "H166 {}: obnova {:?}, zabudni čakal {} ms, server prijal {} obnov, tokeny na karte po obnove: {}",
+            if cez_miesto { "cez nastavenia_krabicky::Miesto (prevádzka)" } else { "priamo cez miesto S3" },
+            r.as_ref().map_err(druh_chyby),
+            cakal.as_millis(),
+            stav.lock().unwrap().prijate.len(),
+            if na_karte.is_some() { "sú (vzkriesené k novej adrese)" } else { "nie sú" }
+        );
+        let _ = fs::remove_dir_all(&d);
+        (na_karte.is_some(), cakal)
+    }
+
+    /// **H166-1:** v prevádzke ide `zabudni` z telefónu/PC cez `nastavenia_krabicky::Miesto`, ktorý
+    /// `zamok_tokenov` nepreposiela (predvolené `None`) → nečaká na bežiacu obnovu a obnova potom novú dvojicu
+    /// starého servera uloží na kartu k novej adrese (H163 bod 3 v prevádzke neúčinný).
+    #[test]
+    fn h166_zabudni_z_telefonu_cez_miesto() {
+        let (vzkriesene, cakal) = h166_beh(true);
+        assert!(!vzkriesene, "tokeny starého servera vzkriesené (zabudni čakal {cakal:?})");
+    }
+
+    /// H166: kontrola – priamo cez miesto S3 zabudni počká na obnovu a zmaže až po nej.
+    #[test]
+    fn h166_zabudni_priamo_so_zamkom() {
+        let (vzkriesene, cakal) = h166_beh(false);
+        assert!(!vzkriesene && cakal >= Duration::from_millis(500), "{cakal:?}");
     }
 }
