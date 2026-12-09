@@ -316,7 +316,8 @@ class SynteticketRiadky(unittest.TestCase):
         self.assertIn("FILM_CHYBA: 2×", t)
         self.assertIn("dekodér: Invalid argument (os error 22)", t)
         self.assertIn("pády (panic): 1", t)
-        self.assertIn("reštarty KLÍČa / krabičky: 1", t)
+        self.assertIn("neohlásené reštarty (A3b): 1", t)
+        self.assertIn("10:31:00 spustila sa bez ohláseného reštartu, 54 s po predošlej správe", t)
         self.assertIn("strážca – zhoršenie: 1×", t)
         self.assertIn("FILM_SIET opakovania po chybe siete: film 1: 1, film 4: 4", t)
 

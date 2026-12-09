@@ -447,14 +447,21 @@ class Rozbor:
         if t.startswith("štart Domova") or t.startswith("návrat (Domov)") or t.startswith("Domov: pomalé"):
             self.domov_cas.append((ts, t))
             return
-        if "reštart do verzie" in t or ("aktualizácia" in t and "reštart" in t):
+        if "reštart do verzie" in t:
             m = VERZIA.search(t)
             if m:
-                self.verzie.append((ts, m.group(1)))
-            self.restarty.append((ts, "reštart do verzie" if m else "aktualizácia – reštart"))
+                self.verzie.append((ts, m.group(1)))  # ohlásený reštart po aktualizácii – nie porucha
             return
+        if "aktualizácia" in t and "pripravená" in t:
+            return  # ten istý reštart ohlási „reštart do verzie“
         if "bez ohláseného reštartu" in t:
-            self.restarty.append((ts, "pád alebo výpadok napájania (spustila sa bez ohláseného reštartu)"))
+            # „spustila sa bez ohláseného reštartu, predošlá správa pred N min“ / „znova sa spustila N s po predošlej
+            # správe bez ohláseného reštartu“ (A3b) – pád, strážny časovač alebo napájanie
+            m = re.search(r"pred (\d+) min|spustila (\d+) s po", t)
+            kedy = (f", predošlá správa pred {m.group(1)} min" if m and m.group(1)
+                    else f", {m.group(2)} s po predošlej správe" if m else "")
+            self.restarty.append((ts, f"spustila sa bez ohláseného reštartu{kedy} – pád, strážny časovač alebo "
+                                      "napájanie"))
             return
         if re.search(r"(?i)\bpanic|panik", t):
             self.pady.append((ts, bezpecny_text(t)))
@@ -1004,8 +1011,10 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
     else:
         o.append("- FILM_CHYBA: žiadna")
     o.append(f"- pády (panic): {len(r.pady)}" + "".join(f"\n  - {hm(ts)} {t}" for ts, t in r.pady))
-    o.append(f"- reštarty KLÍČa / krabičky: {len(r.restarty)}"
+    o.append(f"- neohlásené reštarty (A3b): {len(r.restarty)}"
              + "".join(f"\n  - {hm(ts)} {t}" for ts, t in r.restarty))
+    o.append(f"- ohlásené reštarty do novej verzie: {len(r.verzie)}"
+             + (" (" + ", ".join(f"{hm(ts)} {v}" for ts, v in r.verzie[:12]) + ")" if r.verzie else ""))
     if r.poistky:
         o.append(f"- poistky (proces neskončil): {len(r.poistky)}"
                  + "".join(f"\n  - {hm(ts)} {t}" for ts, t in r.poistky[:10]))
@@ -1047,7 +1056,7 @@ def kluc_fakty(r, filmy):
     bez = [f for f in filmy if f.vysledok and f.vysledok.get("prvy_obraz_ms") == "-"]
     chyby = len(r.film_chyby)
     o.append(f"- FILM_CHYBA {chyby}×, filmov bez obrazu {len(bez)}, zhoršení strážcu {len(r.zhorsenia)}, "
-             f"reštartov/pádov {len(r.restarty) + len(r.pady)}")
+             f"neohlásených reštartov {len(r.restarty)}, panic {len(r.pady)}")
     prve = [cele(f.vysledok.get("prvy_obraz_ms")) for f in filmy if f.vysledok]
     prve = [x for x in prve if x is not None]
     if prve:
