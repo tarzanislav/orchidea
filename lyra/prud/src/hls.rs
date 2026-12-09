@@ -283,6 +283,12 @@ fn chyba_io(e: std::io::Error) -> Chyba {
     Chyba::VstupVystup(format!("sieť: {e}"))
 }
 
+/// **H131 (nález H129 d3, len diagnostika):** chyba zoznamu alebo segmentu je telo do konca spojenia bez
+/// close_notify (TLS – `orchidea_siet::http::TeloBezCloseNotify`, text z [`chyba_io`]); HLS ostáva prísne.
+fn bez_close_notify(e: &Chyba) -> bool {
+    e.to_string().contains("bez close_notify")
+}
+
 /// H75: server segment (alebo zoznam) už nemá – 404 Not Found, 410 Gone (RFC 9110 §15.5.5, §15.5.11). Chyby
 /// klienta ([`crate::http::KlientHttp`]) nesú len stav, nie adresu.
 fn mimo_okna(e: &Chyba) -> bool {
@@ -945,6 +951,8 @@ pub struct KontajnerHls {
     pokusov_obnovy: u32,
     /// H75: posledná chyba bola 404/410 – segment už server nemá
     obnova_mimo_okna: bool,
+    /// **H131 (nález H129 d3):** chyby obnovy s telom bez close_notify (TLS) – riadok pri zatvorení
+    bez_close_notify: u32,
     /// H75: samostatné zvukové vydanie (vlastný mediálny zoznam a sťahovanie); H106: živé vo vlastnom vlákne
     zvuk: Option<Zvuk>,
     /// H75: index prvej zvukovej stopy v [`KontajnerHls::stopy`]
@@ -1323,6 +1331,7 @@ impl KontajnerHls {
             obnova_cakanie: Duration::ZERO,
             pokusov_obnovy: 0,
             obnova_mimo_okna: false,
+            bez_close_notify: 0,
             zvuk: None,
             zvuk_od: 0,
             mapa_variantu: None,
@@ -1488,6 +1497,8 @@ impl KontajnerHls {
     /// segment sa zahodí; ďalšie bajty začnú nespojitosťou (čítačka nadviaže časovú os).
     fn zacni_obnovu(&mut self, e: &Chyba) {
         self.pokusov_obnovy = self.pokusov_obnovy.saturating_add(1);
+        // H131 (nález H129 d3): počet tiel bez close_notify – riadok raz za stanicu (pri zatvorení)
+        self.bez_close_notify = self.bez_close_notify.saturating_add(u32::from(bez_close_notify(e)));
         self.obnova_mimo_okna |= mimo_okna(e);
         let d = self.volby.prvy_odstup * (1u32 << (self.pokusov_obnovy - 1).min(3));
         self.obnova_cakanie = d;
@@ -1597,6 +1608,21 @@ fn otvor_od(
     }
     let k = kontajner::otvor_zivy(p.zivy.clone(), Limity::default())?;
     Ok((p, k))
+}
+
+/// **H131 (nález H129 d3, len diagnostika):** pri zatvorení stanice riadok denníka s počtom chýb obnovy, ktorých
+/// telo skončilo bez close_notify (TLS) – raz za stanicu (obraz, samostatný zvuk zvlášť), len keď nejaké boli;
+/// HLS ostáva prísne.
+impl Drop for KontajnerHls {
+    fn drop(&mut self) {
+        if self.bez_close_notify > 0 {
+            let r = format!(
+                "HLS: telo bez close_notify (TLS) {}× – zoznam alebo segment odmietnutý, obnova",
+                self.bez_close_notify
+            );
+            hlas_text(&self.volby, &r);
+        }
+    }
 }
 
 impl Kontajner for KontajnerHls {
@@ -2492,6 +2518,17 @@ mod skusky_h129 {
         for z in [&b"ID3\x04"[..], b"ID3\x03\x00", b"ID3\x04\x00", b"ID3", b""] {
             assert_eq!(cas_z_id3(z), None, "{z:?}");
         }
+    }
+
+    /// H131 (nález H129 d3): chyba čítania – telo bez close_notify sa spozná (počíta sa pre riadok denníka).
+    #[test]
+    fn h131_chyba_bez_close_notify() {
+        let e =
+            std::io::Error::new(std::io::ErrorKind::UnexpectedEof, orchidea_siet::http::TeloBezCloseNotify);
+        assert!(bez_close_notify(&chyba_io(e)));
+        let e = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "koniec");
+        assert!(!bez_close_notify(&chyba_io(e)));
+        assert!(!bez_close_notify(&Chyba::VstupVystup("HLS: segment (404)".into())));
     }
 
     /// H131 (nález H129 d4): nové vydanie zvuku bez času zo značky ID3 – pri inom číslovaní (`presne = false`)
