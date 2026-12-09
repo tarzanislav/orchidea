@@ -2245,7 +2245,7 @@ fn faza<'a>(v: &'a Vnutro, meno: &'static str) -> Faza<'a> {
     let miesto = v.fazy.get(INDEX_VLAKNA.with(|c| c.get()));
     let pred = miesto.and_then(|m| {
         let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::replace(&mut *g, Some((meno, Instant::now())))
+        g.replace((meno, Instant::now()))
     });
     Faza { miesto, pred }
 }
