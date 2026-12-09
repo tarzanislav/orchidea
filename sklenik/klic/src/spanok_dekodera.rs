@@ -30,7 +30,9 @@ use std::time::Duration;
 /// Ticho slučky: pauza a žiadna činnosť (pauza, posun, snímka z dekodéra) aspoň toľko.
 pub const TICHO_PO: Duration = Duration::from_secs(1);
 /// Spánok dekodéra: pauza bez činnosti aspoň toľko (krátke pauzy – napr. dvojklik OK – dekodér nebudia odznova).
-pub const SPANOK_PO: Duration = Duration::from_secs(2);
+// A 9. 12.: 10 s namiesto 2 s – krátka pauza (do 10 s) ostane bez spánku a bez posunu pri pokračovaní;
+// tepelne je to jedno (časová konštanta krabičky ~840 s, H133)
+pub const SPANOK_PO: Duration = Duration::from_secs(10);
 /// Najdlhšie čakanie slučky v tichu (ms) – hlásenie S3, meranie teploty, lehoty.
 pub const BUDENIE_V_TICHU_MS: u64 = 250;
 
@@ -288,8 +290,8 @@ mod skusky {
     fn podmienky() -> Podmienky {
         Podmienky {
             ticho: true,
-            od_cinnosti: Duration::from_secs(3),
-            od_snimky: Duration::from_secs(3),
+            od_cinnosti: SPANOK_PO + Duration::from_secs(1),
+            od_snimky: SPANOK_PO + Duration::from_secs(1),
             meson: true,
             posunutelny: true,
             obraz_a_cas: true,
@@ -309,11 +311,11 @@ mod skusky {
         assert!(!ticho(true, s(5), s(5), false, true), "zbierané pretáčanie");
     }
 
-    /// H136: dekodér sa uspí po 2 s ticha len pri meson-vdec, súbore s trvaním a známom mieste pauzy.
+    /// H136: dekodér sa uspí po [`SPANOK_PO`] ticha len pri meson-vdec, súbore s trvaním a známom mieste pauzy.
     #[test]
     fn h136_kedy_uspat_dekoder() {
         assert_eq!(uspat(&podmienky()), Ok(()));
-        let p = Podmienky { od_cinnosti: Duration::from_millis(1999), ..podmienky() };
+        let p = Podmienky { od_cinnosti: SPANOK_PO - Duration::from_millis(1), ..podmienky() };
         assert_eq!(uspat(&p), Err("caka"), "krátka pauza (dvojklik OK) dekodér nezastaví");
         assert_eq!(uspat(&Podmienky { od_snimky: Duration::from_secs(1), ..podmienky() }), Err("caka"));
         assert_eq!(uspat(&Podmienky { ticho: false, ..podmienky() }), Err("caka"));
