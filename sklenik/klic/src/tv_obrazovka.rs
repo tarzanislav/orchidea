@@ -7058,6 +7058,12 @@ mod skusky {
             }
         }
         assert!(zaznam.iter().any(|z| z == crate::s3::PANIKA_VLAKNA_S3), "{zaznam:?}");
+        // CI 9. 12. (emulovaný Cortex-A53): uzáver so `stx` sa pri rozvíjaní paniky zahodí skôr ako prijímač príkazov
+        // – kanál záznamu je už zavretý, ale vlákno ešte „žije“; počkať najviac 5 s na koniec rozvíjania
+        let koniec = std::time::Instant::now() + Duration::from_secs(5);
+        while crate::s3::vlakno_zije(&tx) && std::time::Instant::now() < koniec {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(!crate::s3::vlakno_zije(&tx), "vlákno po panike skončilo");
         let (novy, _r) = mpsc::channel::<crate::s3::PrikazS3>();
         let (t, nove) = jedine_vlakno_s3(&register, crate::s3::vlakno_zije, || Ok(novy)).unwrap();
