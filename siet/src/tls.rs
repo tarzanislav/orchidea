@@ -1467,6 +1467,58 @@ mod testy {
         assert!(ok.success(), "{args:?}");
     }
 
+    /// **H158 (CI 9. 12., beh a8c2989):** spustí `openssl s_server` (rozhodca) s `args` v priečinku `d` na voľnom
+    /// porte a pripojí sa naň; `-accept` doplní sám. Port pridelí jadro (bind na 0) a server potvrdí počúvanie
+    /// riadkom `ACCEPT` – až potom sa klient pripojí. Keď port medzitým vzal iný proces, s_server bind nezvládne a
+    /// skončí bez `ACCEPT` (s kódom 0) – skúsi sa ďalší port. Predtým pevné porty 44330/45330 + pid z dočasného
+    /// rozsahu jadra (32768–60999) a pripojenie bez potvrdenia: keď na porte počúval skúšobný server inej skúšky
+    /// (napr. `tls12::skusky::server_https`, bind na 0, „certifikát“ `ec`), klient sa pripojil k nemu a skúška
+    /// padla s „certifikát servera: DER: skrátené údaje“ – chyba skúšky, nie klienta. Výstup servera treba držať,
+    /// kým server beží (zatvorená rúra by ho pri zápise zhodila).
+    pub(crate) fn s_server_openssl(
+        d: &std::path::Path,
+        args: &[&str],
+        konfiguracia: Option<&str>,
+    ) -> (std::process::Child, std::net::TcpStream, std::io::BufReader<std::process::ChildStdout>) {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        for _ in 0..20 {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let mut prikaz = Command::new("openssl");
+            prikaz
+                .arg("s_server")
+                .args(args)
+                .args(["-accept", &format!("127.0.0.1:{port}")])
+                .current_dir(d)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            if let Some(k) = konfiguracia {
+                prikaz.env("OPENSSL_CONF", k);
+            }
+            let mut server = prikaz.spawn().unwrap();
+            let mut vystup = std::io::BufReader::new(server.stdout.take().unwrap());
+            let mut riadok = String::new();
+            let pocuva = loop {
+                riadok.clear();
+                match vystup.read_line(&mut riadok) {
+                    Ok(0) | Err(_) => break false,
+                    Ok(_) if riadok.trim_end() == "ACCEPT" => break true,
+                    Ok(_) => {}
+                }
+            };
+            if !pocuva {
+                let _ = server.kill();
+                let _ = server.wait();
+                continue;
+            }
+            let tcp = std::net::TcpStream::connect(("127.0.0.1", port)).expect("s_server počúva");
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+            return (server, tcp, vystup);
+        }
+        panic!("s_server sa nespustil ani na jednom z 20 portov");
+    }
+
     /// Reťaz pre živú skúšku vytvorí program openssl (rozhodca): koreň P-384 → sprostredkujúca RSA 2048 → listy
     /// P-256 a RSA 2048 pre skuska.orchidea.
     fn retaz_openssl(d: &std::path::Path) {
@@ -1575,7 +1627,6 @@ mod testy {
     #[test]
     #[ignore = "rozhodca: program openssl – v CI `cargo test -p orchidea-siet -- --ignored`"]
     fn proti_openssl_s_server() {
-        use std::process::{Command, Stdio};
         let d = std::env::temp_dir().join(format!("orchidea-tls-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         retaz_openssl(&d);
@@ -1583,25 +1634,27 @@ mod testy {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
         let (overenie, _) =
             crate::x509::Overenie::nove(&[std::fs::read(d.join("koren.der")).unwrap()], teraz);
-        let mut port = 44330 + (std::process::id() % 1000) as u16;
-        let mut pripoj = |sada: Sada, list: &str, meno: &str| {
-            port += 1;
-            let mut server = Command::new("openssl")
-                .args(["s_server", "-tls1_3", "-www", "-naccept", "1", "-ciphersuites", sada.meno()])
-                .args(["-accept", &format!("127.0.0.1:{port}"), "-cert", &format!("{list}.pem")])
-                .args(["-key", &format!("{list}.key"), "-cert_chain", "medzi.pem"])
-                .current_dir(&d)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            let tcp = (0..50)
-                .find_map(|_| {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    std::net::TcpStream::connect(("127.0.0.1", port)).ok()
-                })
-                .expect("s_server neodpovedá");
-            tcp.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        let pripoj = |sada: Sada, list: &str, meno: &str| {
+            let (cert, kluc) = (format!("{list}.pem"), format!("{list}.key"));
+            let (mut server, tcp, _vystup) = s_server_openssl(
+                &d,
+                &[
+                    "-tls1_3",
+                    "-www",
+                    "-naccept",
+                    "1",
+                    "-ciphersuites",
+                    sada.meno(),
+                    "-cert",
+                    &cert,
+                    "-key",
+                    &kluc,
+                ]
+                .into_iter()
+                .chain(["-cert_chain", "medzi.pem"])
+                .collect::<Vec<_>>(),
+                None,
+            );
             let v = nadviaz(tcp, meno, &overenie, &mut urandom).map(|mut t| {
                 t.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
                 let mut odpoved = String::new();
@@ -1636,7 +1689,6 @@ mod testy {
     #[test]
     #[ignore = "rozhodca: program openssl – v CI `cargo test -p orchidea-siet -- --ignored`"]
     fn proti_openssl_poradie_klienta() {
-        use std::process::{Command, Stdio};
         let d = std::env::temp_dir().join(format!("orchidea-tls-poradie-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         retaz_openssl(&d);
@@ -1645,30 +1697,11 @@ mod testy {
         let (overenie, _) =
             crate::x509::Overenie::nove(&[std::fs::read(d.join("koren.der")).unwrap()], teraz);
         let pripoj = |navyse: &[&str], list: &str, aes_hw: bool| {
-            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-            let mut server = Command::new("openssl")
-                .args(["s_server", "-www", "-naccept", "1", "-accept", &format!("127.0.0.1:{port}")])
-                .args([
-                    "-cert",
-                    &format!("{list}.pem"),
-                    "-key",
-                    &format!("{list}.key"),
-                    "-cert_chain",
-                    "medzi.pem",
-                ])
-                .args(navyse)
-                .current_dir(&d)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            let tcp = (0..50)
-                .find_map(|_| {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    std::net::TcpStream::connect(("127.0.0.1", port)).ok()
-                })
-                .expect("s_server neodpovedá");
-            tcp.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+            let (cert, kluc) = (format!("{list}.pem"), format!("{list}.key"));
+            let mut args =
+                vec!["-www", "-naccept", "1", "-cert", &cert, "-key", &kluc, "-cert_chain", "medzi.pem"];
+            args.extend_from_slice(navyse);
+            let (mut server, tcp, _vystup) = s_server_openssl(&d, &args, None);
             let v = nadviaz_s(tcp, "skuska.orchidea", &overenie, &mut urandom, aes_hw).map(|mut t| {
                 t.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
                 let mut odpoved = String::new();
@@ -1967,6 +2000,9 @@ mod testy {
         tls12_po_hrr: bool,
         /// H123: bez HelloRetryRequest prvá sada TLS 1.3 z ponuky klienta (server rešpektuje poradie klienta)
         podla_klienta: bool,
+        /// **H158:** zašifrované správy servera (EncryptedExtensions, Certificate, CertificateVerify, Finished)
+        /// v záznamoch po toľko bajtov – správa rozdelená cez záznamy a viac správ v jednom zázname (RFC 8446 5.1)
+        po_kusoch: Option<usize>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2204,8 +2240,7 @@ mod testy {
             let cert = sprava_vymeny(CERTIFICATE, &c);
             self.prepis.extend(&ee);
             self.prepis.extend(&cert);
-            let z = zapis.zasifruj(ZAZNAM_VYMENA, &[ee, cert].concat());
-            self.ku_klientovi.extend(z);
+            let prvy = [ee, cert].concat();
             // CertificateVerify („podpis“ = odtlačok prepisu) a Finished v druhom zázname
             let mut cv = 0x0403u16.to_be_bytes().to_vec();
             s_dlzkou2(&mut cv, &h.z(&self.prepis));
@@ -2214,8 +2249,21 @@ mod testy {
             let kluc = h.menovka(&s_hs, "finished", &[], h.dlzka());
             let fin = sprava_vymeny(FINISHED, &h.hmac(&kluc, &h.z(&self.prepis)));
             self.prepis.extend(&fin);
-            let z = zapis.zasifruj(ZAZNAM_VYMENA, &[cv, fin].concat());
-            self.ku_klientovi.extend(z);
+            let druhy = [cv, fin].concat();
+            match self.scenar.po_kusoch {
+                Some(n) => {
+                    for kus in [prvy, druhy].concat().chunks(n) {
+                        let z = zapis.zasifruj(ZAZNAM_VYMENA, kus);
+                        self.ku_klientovi.extend(z);
+                    }
+                }
+                None => {
+                    for zaznam in [prvy, druhy] {
+                        let z = zapis.zasifruj(ZAZNAM_VYMENA, &zaznam);
+                        self.ku_klientovi.extend(z);
+                    }
+                }
+            }
             let o = h.z(&self.prepis);
             let hlavne = rozvrh.hlavne();
             self.aplikacne = Some((
@@ -2417,6 +2465,33 @@ mod testy {
         assert_eq!(so_serverom_nahoda(scenar).2, 96 + 40);
     }
 
+    /// **H158 (CI 9. 12.):** po HelloRetryRequest (secp256r1, secp384r1, každá sada) prídu zašifrované správy servera
+    /// rozdelené do záznamov po 1, 2, 3, 7, 17 a 50 B (Certificate cez viac záznamov, koniec jednej a začiatok ďalšej
+    /// správy v tom istom zázname) aj všetky v jednom zázname – klient ich poskladá a výmena prejde rovnako; prepis
+    /// (CertificateVerify, Finished) sedí. Bez HelloRetryRequest to isté. Kód skladania správ bol v poriadku (CI chybu
+    /// spôsobil cudzí server na porte skúšky – [`s_server_openssl`]); toto je jeho skúška bez rozhodcu.
+    #[test]
+    fn h158_spravy_servera_cez_zaznamy_po_hrr() {
+        for hrr in [Some(SKUPINA_SECP256R1), Some(SKUPINA_SECP384R1), None] {
+            // bez HelloRetryRequest skúšobný server volí TLS_AES_128_GCM_SHA256
+            let sady = if hrr.is_some() { &[0x1301u16, 0x1302, 0x1303][..] } else { &[0x1301][..] };
+            for &sada in sady {
+                for n in [1usize, 2, 3, 7, 17, 50, 4096] {
+                    let scenar = Scenar {
+                        hrr: hrr.map(|g| (sada, Some(g), Some(b"cookie".to_vec()))),
+                        sada_sh: Some(sada),
+                        po_kusoch: Some(n),
+                        ..Default::default()
+                    };
+                    let (v, server) = so_serverom(scenar);
+                    let (s, odpoved) = v.unwrap_or_else(|e| panic!("{hrr:?} 0x{sada:04x} po {n} B: {e}"));
+                    assert_eq!((s as u16, odpoved.as_slice()), (sada, &b"AHOJ"[..]), "{hrr:?} po {n} B");
+                    assert_eq!(server.upozornenie, None, "{hrr:?} 0x{sada:04x} po {n} B");
+                }
+            }
+        }
+    }
+
     /// Zdroj náhody so samými nulami pre tajný kľúč P-384 (aj P-256) po HelloRetryRequest → spojenie sa nenadviaže.
     #[test]
     fn hrr_nulova_nahoda() {
@@ -2530,7 +2605,6 @@ mod testy {
     #[test]
     #[ignore = "rozhodca: program openssl – v CI `cargo test -p orchidea-siet -- --ignored`"]
     fn proti_openssl_hrr_secp256r1_secp384r1() {
-        use std::process::{Command, Stdio};
         let d = std::env::temp_dir().join(format!("orchidea-tls-hrr-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         retaz_openssl(&d);
@@ -2538,7 +2612,6 @@ mod testy {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
         let (overenie, _) =
             crate::x509::Overenie::nove(&[std::fs::read(d.join("koren.der")).unwrap()], teraz);
-        let mut port = 45330 + (std::process::id() % 1000) as u16;
         // podiel kľúča v druhom ClientHello: skupina, dĺžka (65 alebo 97), nekomprimovaný bod
         let pripady = [("P-256", [0x00, 0x17, 0x00, 0x41, 0x04]), ("P-384", [0x00, 0x18, 0x00, 0x61, 0x04])];
         for ((krivka, podiel), sada) in pripady
@@ -2546,24 +2619,14 @@ mod testy {
             .flat_map(|k| [Sada::Chacha20Poly1305, Sada::Aes128Gcm, Sada::Aes256Gcm].map(|s| (k, s)))
         {
             let volby = ["-groups", krivka];
-            port += 1;
-            let mut server = Command::new("openssl")
-                .args(["s_server", "-tls1_3", "-www", "-naccept", "1", "-ciphersuites", sada.meno()])
-                .args(volby)
-                .args(["-accept", &format!("127.0.0.1:{port}"), "-cert", "list-ec.pem"])
-                .args(["-key", "list-ec.key", "-cert_chain", "medzi.pem"])
-                .current_dir(&d)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            let tcp = (0..50)
-                .find_map(|_| {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    std::net::TcpStream::connect(("127.0.0.1", port)).ok()
-                })
-                .expect("s_server neodpovedá");
-            tcp.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+            let (mut server, tcp, _vystup) = s_server_openssl(
+                &d,
+                &["-tls1_3", "-www", "-naccept", "1", "-ciphersuites", sada.meno(), volby[0], volby[1]]
+                    .into_iter()
+                    .chain(["-cert", "list-ec.pem", "-key", "list-ec.key", "-cert_chain", "medzi.pem"])
+                    .collect::<Vec<_>>(),
+                None,
+            );
             let prud = Zaznamnik { prud: tcp, zapisane: Vec::new() };
             let mut zasoba = crate::http::nahoda_jadra(NAHODA_NAJVIAC).unwrap().into_iter();
             let mut nahoda = |b: &mut [u8]| b.iter_mut().for_each(|x| *x = zasoba.next().unwrap_or(0));
