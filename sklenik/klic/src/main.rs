@@ -127,6 +127,10 @@ mod vcio;
 // R198: chladný pokoj – nižšie napätie čipu RPi 2/3 len v pokoji, s poistkou
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod pokoj;
+// H137: Domov v pokoji – riadok DOMOV_POKOJ (teplota, takt, jadrá, prebudenia, roviny) raz za 60 s; aj 32-bit
+// (správca systému ho skladá bez ohľadu na dosku, Domov je len na 64-bitových)
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod domov_pokoj;
 // vlákno F (F3, R400–R408): spúšťač hybridného obrazu – cudzia aplikácia v Debiane 13 bez zmeny správcu systému
 #[cfg(target_os = "linux")]
 mod hybrid;

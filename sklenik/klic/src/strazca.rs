@@ -149,7 +149,7 @@ const HORIZONT_S: f64 = 30.0;
 /// Rezerva pod stropom, pri ktorej sa okamžite prejde na najnižšiu úroveň.
 const NUDZA_POD_STROPOM: f64 = 3.0;
 /// Vyťaženie, pod ktorým je procesor nečinný (strážca KLÍČ a obrazovka spotrebujú okolo 1 %).
-const NECINNOST: f64 = 0.15;
+pub const NECINNOST: f64 = 0.15;
 
 impl Regulator {
     /// Začína opatrne – na najvyššej úrovni s príkonom najviac polovičným; teplotu si najprv overí.
