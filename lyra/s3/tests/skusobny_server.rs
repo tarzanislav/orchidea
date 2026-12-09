@@ -461,7 +461,9 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
                 None => json_odpoved(
                     &mut s,
                     200,
-                    r#"{"items":[{"id":"m1","kind":"movie","title":"A"},{"id":"m2","kind":"movie","title":"B"}],
+                    r#"{"items":[{"id":"m1","kind":"movie","title":"A",
+                        "production_countries":[{"iso_3166_1":"US","name":"United States"}]},
+                        {"id":"m2","kind":"movie","title":"B","origin_country":["CZ"," "]}],
                         "next_cursor":"c2"}"#,
                 ),
                 Some("c2") => json_odpoved(
@@ -1022,6 +1024,18 @@ fn domov_kniznica_detail_deti_a_chyba() {
         }
     }
     assert_eq!(vsetky, ["m1", "m2", "s1"]);
+    // H121: krajina pôvodu – zo súhrnu (pole textov aj objektov); filter len v krabičke, serveru sa neposiela
+    let s = k.polozky(&FilterPoloziek { kurzor: None, ..f.clone() }).unwrap();
+    let krajiny: Vec<Vec<String>> = s.polozky.iter().map(|p| p.krajiny.clone()).collect();
+    assert_eq!(krajiny, [vec!["United States".to_string()], vec!["CZ".to_string()]]);
+    let f_cz = FilterPoloziek { kurzor: None, krajina: Some("cz".into()), ..f.clone() };
+    let s = k.polozky(&f_cz).unwrap();
+    assert_eq!(
+        (s.polozky.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), s.dalsi_kurzor.as_deref()),
+        (vec!["m2"], Some("c2")),
+        "strana prefiltrovaná, kurzor servera ostáva"
+    );
+    assert!(!server.stav().log.iter().any(|r| r.contains("countr") || r.contains("krajin")), "neposiela sa");
 
     let det = k.polozka("m1").unwrap();
     assert_eq!((det.dlzka_min, det.preferovana_verzia.as_deref()), (Some(50), Some("v1")));

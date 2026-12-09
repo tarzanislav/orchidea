@@ -414,6 +414,9 @@ pub struct SuhrnPolozky {
     pub dostupne: bool,
     /// `badges` – napr. 4K, HDR, Atmos
     pub odznaky: Vec<String>,
+    /// **H121:** krajiny pôvodu – protokol servera ich neurčuje (`claude/lyra-s3.md` 2.7), preto tolerantne
+    /// z polí [`POLIA_KRAJINY`] (texty alebo objekty s menom či kódom); prázdne = server ich neposiela **\[H\]**
+    pub krajiny: Vec<String>,
     /// `locked` – rodičovský zámok (plagát rozmazať)
     pub zamknute: bool,
     pub serial_id: Option<String>,
@@ -425,6 +428,51 @@ pub struct SuhrnPolozky {
     /// `versions` – počet verzií súboru (v súhrne číslo, v detaile zoznam)
     pub pocet_verzii: Option<u32>,
     pub pouzivatel: UdajePouzivatela,
+}
+
+/// **H121:** polia, v ktorých môže server poslať krajinu pôvodu (v tomto poradí; prvé neprázdne platí) – opis
+/// servera ich nemá, mená sú odhad podľa bežných knižníc filmov **\[H\]**.
+pub const POLIA_KRAJINY: [&str; 5] =
+    ["origin_country", "origin_countries", "production_countries", "countries", "country"];
+
+/// Najviac krajín jednej položky (obrana proti obrovskej odpovedi).
+const NAJVIAC_KRAJIN: usize = 12;
+
+/// **H121:** krajiny pôvodu z prvého neprázdneho poľa [`POLIA_KRAJINY`]: text (aj viac oddelených čiarkou), pole
+/// textov alebo objektov (`name`, `english_name`, `iso_3166_1`, `code`, `id`). Bez prázdnych a opakovaných.
+fn krajiny(j: &Json) -> Vec<String> {
+    for k in POLIA_KRAJINY {
+        let hodnoty: Vec<String> = match j.kluc(k) {
+            Some(Json::Pole(p)) => p
+                .iter()
+                .filter_map(|x| {
+                    x.neprazdny_text().or_else(|| {
+                        ["name", "english_name", "iso_3166_1", "code", "id"].iter().find_map(|m| text(x, m))
+                    })
+                })
+                .collect(),
+            Some(o @ Json::Objekt(_)) => ["name", "english_name", "iso_3166_1", "code"]
+                .iter()
+                .find_map(|m| text(o, m))
+                .into_iter()
+                .collect(),
+            Some(v) => {
+                v.neprazdny_text().map(|t| t.split(',').map(str::to_string).collect()).unwrap_or_default()
+            }
+            None => Vec::new(),
+        };
+        let mut v: Vec<String> = Vec::new();
+        for h in hodnoty {
+            let h: String = h.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string();
+            if !h.is_empty() && !v.contains(&h) && v.len() < NAJVIAC_KRAJIN {
+                v.push(h);
+            }
+        }
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    Vec::new()
 }
 
 /// Rozloží súhrn položky; bez `id` → `None` (položka sa preskočí).
@@ -459,6 +507,7 @@ fn suhrn(j: &Json, predvolene_id: Option<&str>) -> Option<SuhrnPolozky> {
         obrazky,
         dostupne: logicka(j, "available").unwrap_or(true),
         odznaky: texty(j, "badges"),
+        krajiny: krajiny(j),
         zamknute: logicka(j, "locked").unwrap_or(false),
         serial_id: text(j, "series_id"),
         serial_nazov: text(j, "series_title"),
@@ -1002,6 +1051,21 @@ fn meno_pola(k: &str) -> &str {
     }
 }
 
+/// **H121:** mená polí objektu pre denník **bez hodnôt** – všetky členy (aj viac ako 12, napr. detail položky
+/// s 32 poľami), každý s druhom hodnoty ([`tvar_json`] hĺbky 0); iný typ ako objekt = [`tvar_json`].
+pub fn mena_poli(j: &Json) -> String {
+    match j {
+        Json::Objekt(o) => format!(
+            "{{{}}}",
+            o.iter()
+                .map(|(k, v)| format!("{}:{}", meno_pola(k), tvar_json(v, 0)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        _ => tvar_json(j, 0),
+    }
+}
+
 /// Tvar hodnoty JSON pre denník **bez hodnôt**: mená polí, druhy (`t` text, `n` číslo, `b` áno/nie, `-` null)
 /// a dĺžky polí; objekt s viac ako 12 členmi len počtom (mapa podľa identifikátora).
 pub fn tvar_json(j: &Json, hlbka: u8) -> String {
@@ -1156,6 +1220,10 @@ fn suhrn_na_ulozenie(s: &SuhrnPolozky, odkaz: &dyn Fn(&str) -> Option<String>) -
     o.push(("available".into(), s.dostupne.into()));
     if !s.odznaky.is_empty() {
         o.push(("badges".into(), Json::Pole(s.odznaky.iter().map(|x| x.as_str().into()).collect())));
+    }
+    // H121: krajiny pôvodu v prvom poli zoznamu (rozbor ich vráti rovnako)
+    if !s.krajiny.is_empty() {
+        o.push((POLIA_KRAJINY[0].into(), Json::Pole(s.krajiny.iter().map(|x| x.as_str().into()).collect())));
     }
     if s.zamknute {
         o.push(("locked".into(), true.into()));
@@ -1679,6 +1747,31 @@ pub fn nastavenia_sluzby_json(hodnoty: &Json, obnov: &[&str]) -> Json {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn krajiny_povodu_h121() {
+        let s = |t: &str| rozober_suhrn(&rozober_json(t.as_bytes()).unwrap()).unwrap().krajiny;
+        assert!(s(r#"{"id":"a"}"#).is_empty(), "server ich neposiela");
+        assert_eq!(s(r#"{"id":"a","country":"CZ, SK"}"#), ["CZ", "SK"]);
+        assert_eq!(s(r#"{"id":"a","origin_country":[],"countries":["FR","FR",""]}"#), ["FR"]);
+        assert_eq!(
+            s(r#"{"id":"a","production_countries":[{"iso_3166_1":"US"},{"name":"Česko"}]}"#),
+            ["US", "Česko"]
+        );
+        assert_eq!(s(r#"{"id":"a","country":{"name":"Slovensko"}}"#), ["Slovensko"]);
+        // uloženie a rozbor späť (pamäť knižnice H99)
+        let p = rozober_suhrn(&rozober_json(br#"{"id":"a","countries":["DE","AT"]}"#).unwrap()).unwrap();
+        let j = suhrn_na_ulozenie(&p, &|o| Some(o.to_string()));
+        assert_eq!(rozober_suhrn(&j).unwrap().krajiny, ["DE", "AT"]);
+        // mená polí detailu aj pri viac ako 12 poliach, bez hodnôt
+        let mut t = String::from("{");
+        for i in 0..14 {
+            t.push_str(&format!("\"pole_{}\":\"tajne\",", char::from(b'a' + i)));
+        }
+        t.push_str("\"origin_country\":[\"CZ\"]}");
+        let m = mena_poli(&rozober_json(t.as_bytes()).unwrap());
+        assert!(m.contains("pole_a:t") && m.contains("origin_country:[1]") && !m.contains("tajne"), "{m}");
+    }
 
     #[test]
     fn problem_rfc9457() {

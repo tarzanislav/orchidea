@@ -328,6 +328,9 @@ pub struct FilterPoloziek {
     pub jazyk_zvuku: Option<String>,
     /// `subtitle_lang`
     pub jazyk_titulkov: Option<String>,
+    /// **H121: krajina pôvodu – len v krabičke**, server ju nevie (`claude/lyra-s3.md` 2.7): neposiela sa,
+    /// [`crate::Klient::polozky`] stranu prefiltruje podľa [`crate::SuhrnPolozky::krajiny`] ([`ma_krajinu`])
+    pub krajina: Option<String>,
     /// `sort` – `title`, `year`, `added`, `rating`
     pub triedenie: Option<String>,
     /// `order` – `asc`, `desc`
@@ -336,6 +339,13 @@ pub struct FilterPoloziek {
     pub limit: Option<u32>,
     /// `cursor` – z [`crate::StranaPoloziek::dalsi_kurzor`]
     pub kurzor: Option<String>,
+}
+
+/// **H121:** má položka krajinu pôvodu `k` (bez ohľadu na veľkosť písmen)? Filter krajiny v krabičke – server ho
+/// nevie ([`FilterPoloziek::krajina`]).
+pub fn ma_krajinu(p: &crate::SuhrnPolozky, k: &str) -> bool {
+    let k = k.trim();
+    p.krajiny.iter().any(|x| x.trim().eq_ignore_ascii_case(k) || x.trim().to_lowercase() == k.to_lowercase())
 }
 
 /// `GET /genres` – žánre knižnice (filter Filmov, dohoda C/F 7. 12.).

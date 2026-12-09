@@ -113,6 +113,12 @@
 //!   (`AkciaS3::Nahodny` → `PrikazS3::Nahodny` → detail, nič → hlásenie v knižnici), zoradenie a filtre Filmov
 //!   a Seriálov zvlášť na karte (slot `KNIZNICA`, riadky `filmy …` / `serialy …`) – uložia sa po zatvorení panela,
 //!   ďalšie otvorenie ich obnoví (`KniznicaS3::s_nastavenim`).
+//! - **H121 Náhodný výber v ľavom menu** (vlastník 8. 12. 21:01, `s3-filtre-spec.md`): Náhodný výber z menu podľa
+//!   uložených filtrov náhodného výberu (riadok `nahodny …` v slote `KNIZNICA`) – vo Filmoch filmy, v Seriáloch
+//!   seriály, inak oba (vlákno pýta každý druh zvlášť); podpoložka Filtre otvorí panel filtrov náhodného výberu
+//!   v knižnici (inak vo Filmoch), zmena sa uloží hneď. Krajinu pôvodu server filtrovať nevie – filtruje krabička
+//!   (`lyra_s3::FilterPoloziek::krajina`, aj v indexe knižnice); riadok „súhrn – krajina pôvodu v N z M“ raz za beh
+//!   a mená všetkých polí detailu ukážu, či ju server posiela.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -2995,7 +3001,8 @@ fn zamiesaj(x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Jednoduchý náhodný výber = filter len s druhom (zoradenie, strana a kurzor sa nerátajú).
+/// Jednoduchý náhodný výber = filter len s druhom a krajinou pôvodu (H121 – krajinu filtruje krabička, index ju
+/// pozná zo súhrnov); zoradenie, strana a kurzor sa nerátajú.
 fn jednoduchy_nahodny(f: &lyra_s3::FilterPoloziek) -> bool {
     let holy = lyra_s3::FilterPoloziek {
         triedenie: None,
@@ -3003,19 +3010,26 @@ fn jednoduchy_nahodny(f: &lyra_s3::FilterPoloziek) -> bool {
         limit: None,
         kurzor: None,
         druh: None,
+        krajina: None,
         ..f.clone()
     };
     holy == lyra_s3::FilterPoloziek::default()
 }
 
 /// Jednoduchý náhodný výber z indexu knižnice (už v pamäti pre Moje zoznamy) – rovnomerne zo všetkých dostupných
-/// titulov druhu, bez požiadavky na server.
-fn nahodny_z_indexu(i: &IndexKniznice, druh: Option<&str>, nahoda: u64) -> Option<String> {
+/// titulov druhu (`None` = filmy aj seriály) a krajiny pôvodu, bez požiadavky na server.
+fn nahodny_z_indexu(
+    i: &IndexKniznice,
+    druh: Option<&str>,
+    krajina: Option<&str>,
+    nahoda: u64,
+) -> Option<String> {
     let mut ids: Vec<&str> = i
         .tituly
         .values()
         .flatten()
         .filter(|p| p.dostupne && druh.is_none_or(|d| p.druh.text() == d))
+        .filter(|p| krajina.is_none_or(|k| lyra_s3::ziadosti::ma_krajinu(p, k)))
         .map(|p| p.id.as_str())
         .collect();
     ids.sort_unstable();
@@ -3040,13 +3054,23 @@ fn nahodny_titul(
         f.triedenie = Some(ZORADENIA[(nahoda % 4) as usize].into());
         f.poradie = Some(if (nahoda >> 2) & 1 == 0 { "asc" } else { "desc" }.into());
     }
+    // H121: z ľavého menu mimo Filmov a Seriálov (druh nie je) – filmy aj seriály, každý druh zvlášť (server
+    // `kind` s viacerými hodnotami podľa opisu nemá; bez druhu by vrátil aj diely a sezóny **\[H\]**)
+    let druhy: Vec<Option<String>> = match f.druh.take() {
+        Some(d) => vec![Some(d)],
+        None => vec![Some("movie".into()), Some("series".into())],
+    };
     let mut kandidati = Vec::new();
-    for _ in 0..NAHODNY_STRAN {
-        let s = k.polozky(&f)?;
-        kandidati.extend(s.polozky.into_iter().filter(|p| p.dostupne).map(|p| p.id));
-        match s.dalsi_kurzor {
-            Some(c) => f.kurzor = Some(c),
-            None => break,
+    for druh in druhy {
+        f.druh = druh;
+        f.kurzor = None;
+        for _ in 0..NAHODNY_STRAN {
+            let s = k.polozky(&f)?;
+            kandidati.extend(s.polozky.into_iter().filter(|p| p.dostupne).map(|p| p.id));
+            match s.dalsi_kurzor {
+                Some(c) => f.kurzor = Some(c),
+                None => break,
+            }
         }
     }
     let n = kandidati.len();
@@ -3081,6 +3105,9 @@ pub fn citaj_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M) -> io::Result<Opti
     let b = citaj_slot_najviac(ot.priecinok(), SLOT_KNIZNICA, NAJVIAC_NASTAVENIA_KNIZNICE)?;
     Ok(b.and_then(|b| String::from_utf8(b).ok()))
 }
+
+/// **H121:** kľúč riadku filtrov náhodného výberu v slote `KNIZNICA` (vedľa `filmy`, `serialy`).
+const KLUC_NAHODNEHO: &str = "nahodny";
 
 /// **H95:** kľúč záložky v nastavení knižníc (Filmy a Seriály zvlášť – C `nastavenie_kniznice`); Hľadať nemá.
 fn kluc_zalozky(z: orchidea_tv::s3::Zalozka) -> Option<&'static str> {
@@ -3334,6 +3361,7 @@ fn titul_mimo_kniznice(zoznam: &str, i: usize, t: &lyra_pozrete::Polozka) -> lyr
         obrazky: lyra_s3::Obrazky { plagat: t.plagat.as_deref().and_then(plagat_tmdb), ..Default::default() },
         dostupne: false,
         odznaky: Vec::new(),
+        krajiny: Vec::new(),
         zamknute: false,
         serial_id: None,
         serial_nazov: None,
@@ -3538,6 +3566,7 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             meranie_filmu: MeranieFilmu::default(),
             domov_opisany: false,
             detail_opisany: false,
+            krajiny_opisane: false,
             index_kniznice: None,
             verzie_zoznamov: std::collections::HashMap::new(),
             vytvor_sledovanie,
@@ -3668,6 +3697,8 @@ struct VlaknoS3<M> {
     domov_opisany: bool,
     /// polia detailu už v zázname (raz za beh vlákna)
     detail_opisany: bool,
+    /// H121: riadok „súhrn – krajina pôvodu“ už bol (raz za beh)
+    krajiny_opisane: bool,
     /// Moje zoznamy: knižnica servera na spárovanie titulov zoznamov (obnova po [`PLATNOST_INDEXU`])
     /// (posledné doplnenie, posledné celé načítanie, index)
     index_kniznice: Option<(Instant, Instant, IndexKniznice)>,
@@ -4547,6 +4578,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let Some(k) = self.klient() else { return self.chyba("knižnica", "bez servera") };
         let (u, ulozit) = match k.polozky(&f) {
             Ok(strana) => {
+                // H121: raz za beh – posiela server krajinu pôvodu v súhrne? (bez hodnôt; filter krajiny v krabičke)
+                if !self.krajiny_opisane && !strana.polozky.is_empty() {
+                    self.krajiny_opisane = true;
+                    let s_krajinou = strana.polozky.iter().filter(|p| !p.krajiny.is_empty()).count();
+                    (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: súhrn – krajina pôvodu v {s_krajinou} z {} titulov",
+                        strana.polozky.len()
+                    )));
+                }
                 let ulozit = kluc.map(|kl| (kl, strana.clone()));
                 (orchidea_tv::s3::UdalostKniznice::Strana(f, Box::new(strana)), ulozit)
             }
@@ -4875,7 +4915,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     Ok((d, tvar)) => {
                         if let Some(t) = tvar {
                             self.detail_opisany = true;
-                            let t: String = t.chars().take(600).collect();
+                            // H121: mená všetkých polí (32 polí detailu ≈ 600 znakov) – či server posiela krajinu
+                            let t: String = t.chars().take(1200).collect();
                             (self.posli)(SpravaS3::Zaznam(format!("S3: detail – polia {t}")));
                         }
                         (self.posli)(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Udaje(Box::new(d))))
@@ -4928,7 +4969,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let nahoda = nahodne_cislo();
                 let z_indexu = self.index_kniznice.as_ref().and_then(|(_, cely, i)| {
                     (jednoduchy_nahodny(&f) && cely.elapsed() < PLATNOST_CELEHO_INDEXU)
-                        .then(|| nahodny_z_indexu(i, f.druh.as_deref(), nahoda))
+                        .then(|| nahodny_z_indexu(i, f.druh.as_deref(), f.krajina.as_deref(), nahoda))
                 });
                 let (id, riadok) = match z_indexu {
                     Some(id) => (id, "S3: náhodný výber – z indexu knižnice".to_string()),
@@ -6131,6 +6172,29 @@ impl RelaciaS3 {
         v.prikazy.push(PrikazS3::UlozKniznicu(riadok));
     }
 
+    /// **H121:** filtre náhodného výberu (panel knižnice – ľavé menu Filtre) sa zapamätajú a uložia (riadok
+    /// [`KLUC_NAHODNEHO`] v slote `KNIZNICA`) hneď po zmene; rovnaké ako uložené a prázdne bez uložených nie.
+    fn sleduj_nahodny(&mut self, v: &mut VysledokS3) {
+        let ObrazovkaS3::Kniznica(k) = &self.obrazovka else { return };
+        let Some(t) = k.nastavenie_nahodneho() else { return };
+        let ulozene = nastavenie_zalozky(&self.nastavenie_kniznic, KLUC_NAHODNEHO);
+        if ulozene == Some(t.as_str())
+            || (ulozene.is_none() && t == orchidea_tv::s3::FiltreKniznice::default().nastavenie())
+        {
+            return;
+        }
+        let riadok = format!("{KLUC_NAHODNEHO} {t}");
+        self.nastavenie_kniznic = zluc_nastavenie_kniznice(&self.nastavenie_kniznic, &riadok);
+        self.ulozene_v_relacii = zluc_nastavenie_kniznice(&self.ulozene_v_relacii, &riadok);
+        v.zaznam.push(format!("S3: náhodný výber – filtre uložené ({t})"));
+        v.prikazy.push(PrikazS3::UlozKniznicu(riadok));
+    }
+
+    /// **H121:** uložené filtre náhodného výberu (riadok nastavenia; bez nich prázdny).
+    fn nastavenie_nahodneho(&self) -> String {
+        nastavenie_zalozky(&self.nastavenie_kniznic, KLUC_NAHODNEHO).unwrap_or_default().to_string()
+    }
+
     /// H62: verzia obrazu aktuálnej obrazovky (C 5020d9f); `None` = obrazovka ju nemá (obraz sa neukladá).
     fn verzia_obrazovky(&self) -> Option<u64> {
         match &self.obrazovka {
@@ -6726,6 +6790,8 @@ impl RelaciaS3 {
         self.detail_hned.verzia_pred_klucom = None;
         // H95: zoradenie a filtre knižnice na kartu (po zatvorení panela)
         self.sleduj_nastavenie_kniznice(nastavenie, &mut v);
+        // H121: filtre náhodného výberu na kartu hneď po zmene
+        self.sleduj_nahodny(&mut v);
         // H117: detail vopred po pokoji na zameranej karte (každý kláves termín posunie)
         self.naplanuj_vopred(true);
         self.riadok_detailu(&mut v);
@@ -7012,6 +7078,48 @@ impl RelaciaS3 {
             P::Nastavenia | P::Odhlasit => {
                 self.cakaju_nastavenia = true;
                 v.prikazy.push(PrikazS3::Nastavenia);
+            }
+            // H121 (vlastník 8. 12.): náhodný výber z ľavého menu podľa uložených filtrov – druh podľa toho, odkiaľ
+            // sa volá: z Filmov filmy, zo Seriálov seriály, inak oba (vlákno pýta každý druh zvlášť)
+            P::NahodnyVyber => {
+                let druh = match &self.obrazovka {
+                    ObrazovkaS3::Kniznica(k) if k.zoznam().is_none() => match k.zalozka() {
+                        Zalozka::Filmy => Some(lyra_s3::DruhPolozky::Film),
+                        Zalozka::Serialy => Some(lyra_s3::DruhPolozky::Serial),
+                        Zalozka::Hladat => None,
+                    },
+                    _ => None,
+                };
+                let meno = match &druh {
+                    Some(lyra_s3::DruhPolozky::Film) => "filmy",
+                    Some(_) => "seriály",
+                    None => "filmy aj seriály",
+                };
+                let f = orchidea_tv::s3::filter_nahodneho(&self.nastavenie_nahodneho(), druh);
+                v.zaznam.push(format!(
+                    "S3: náhodný výber z menu – {meno} (filtrov {})",
+                    [&f.zaner, &f.krajina, &f.jazyk_zvuku, &f.jazyk_titulkov]
+                        .iter()
+                        .filter(|x| x.is_some())
+                        .count()
+                ));
+                v.prikazy.push(PrikazS3::Nahodny(Box::new(f)));
+            }
+            // H121: panel filtrov náhodného výberu – v knižnici na obrazovke (Filmy, Seriály), inak vo Filmoch
+            P::FiltreNahodneho => {
+                let v_kniznici = matches!(&self.obrazovka,
+                    ObrazovkaS3::Kniznica(k) if k.zoznam().is_none() && kluc_zalozky(k.zalozka()).is_some());
+                if !v_kniznici {
+                    self.hladanie = None;
+                    let kn = self.nova_kniznica(Zalozka::Filmy);
+                    self.otvor(ObrazovkaS3::Kniznica(Box::new(kn)), v);
+                    self.kniznica_z_pamate = true;
+                    self.ziadosti(v, false);
+                }
+                let t = self.nastavenie_nahodneho();
+                if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka {
+                    let _ = kn.otvor_filtre_nahodneho(&t);
+                }
             }
             // vlastník 7. 12.: zoznamy zo služby sledovania (S3 ich len zobrazuje)
             // (z titulov zoznamu späť na zoznamy v zásobníku; vždy načítať znova – obnova pri otvorení)
@@ -7334,7 +7442,8 @@ impl RelaciaS3 {
             // Filmy: náhodný titul → detail ako OK na karte (H95: len keď je knižnica ešte na obrazovke); nič →
             // hlásenie v knižnici (C `UdalostKniznice::NahodnyNic`) – len pás hlavičky
             SpravaS3::Nahodny(Some(id)) => {
-                if matches!(self.obrazovka, ObrazovkaS3::Kniznica(_)) {
+                // H121: náhodný výber je v ľavom menu – detail z každej obrazovky s menu (domov, knižnica, zoznamy)
+                if self.s_menu() {
                     // H117: ako OK na karte – z pamäte, ak súhrn titulu prešiel knižnicou
                     self.otvor_detail(id, &mut v);
                 } else {
@@ -9233,6 +9342,12 @@ mod skusky {
                 c if c.starts_with("/api/v1/items?") && c.contains("genre=Drama") => {
                     ("application/json", br#"{"items":[],"next_cursor":null}"#.to_vec())
                 }
+                // H121: seriály (náhodný výber z menu – filmy aj seriály, každý druh zvlášť)
+                c if c.starts_with("/api/v1/items?") && c.contains("kind=series") && c.contains("genre=Akcia") => (
+                    "application/json",
+                    br#"{"items":[{"id":"s9","kind":"series","title":"S","origin_country":["SK"]}],"next_cursor":null}"#
+                        .to_vec(),
+                ),
                 c if c.starts_with("/api/v1/items?") => (
                     "application/json",
                     br#"{"items":[{"id":"k1","kind":"movie","title":"K","images":{"poster":"/api/v1/images/k1"}}],
@@ -10378,7 +10493,10 @@ mod skusky {
             // dva kroky naraz (podržaná šípka) – časti oboch klávesov; aj od prvej karty (tieň pod menu → celé)
             for zaciatok in [false, true] {
                 if zaciatok {
-                    for kl in [Kluc::Zaciatok, Kluc::Hore] {
+                    // H121: hlavička knižnice má jediný prvok („Filtre:“) – v knižnici od prvej karty
+                    let od: &[Kluc] =
+                        if kniznica { &[Kluc::Zaciatok] } else { &[Kluc::Zaciatok, Kluc::Hore] };
+                    for &kl in od {
                         r.kluc(kl);
                         vzor.kluc(kl);
                     }
@@ -10855,6 +10973,7 @@ mod skusky {
             obrazky: Default::default(),
             dostupne: true,
             odznaky: Vec::new(),
+            krajiny: Vec::new(),
             zamknute: false,
             serial_id: None,
             serial_nazov: None,
@@ -10951,12 +11070,14 @@ mod skusky {
             ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(st, Zalozka::Filmy))),
             &mut VysledokS3::nic(),
         );
-        // Ponuka v knižnici → panel → Nastavenia (5× ▼) → vlákno načíta údaje → nastavenia nad knižnicou
+        // Ponuka v knižnici → panel → Nastavenia (H121: za Náhodným výberom a Filtrami 6× ▼) → vlákno načíta údaje
+        // → nastavenia nad knižnicou
         r.kluc(Kluc::Ponuka);
         assert_eq!(r.menu.zamerana(), Some(orchidea_tv::s3::PolozkaNavigacie::Filmy));
-        for _ in 0..4 {
+        for _ in 0..6 {
             r.kluc(Kluc::Dole);
         }
+        assert_eq!(r.menu.zamerana(), Some(orchidea_tv::s3::PolozkaNavigacie::Nastavenia));
         assert_eq!(r.kluc(Kluc::Ok).prikazy, vec![PrikazS3::Nastavenia]);
         let v = r.sprava(SpravaS3::Nastavenia(Box::default()));
         assert_eq!(v.krok, KrokS3::Kresli);
@@ -11049,6 +11170,11 @@ mod skusky {
             ..Default::default()
         };
         tx.send(PrikazS3::Polozky(Box::new(f.clone()))).unwrap();
+        // H121: raz za beh riadok, či súhrn nesie krajinu pôvodu (bez hodnôt)
+        assert!(matches!(
+            srx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            SpravaS3::Zaznam(z) if z == "S3: súhrn – krajina pôvodu v 0 z 1 titulov"
+        ));
         match srx.recv_timeout(Duration::from_secs(10)).unwrap() {
             SpravaS3::Kniznica(orchidea_tv::s3::UdalostKniznice::Strana(f2, strana)) => {
                 assert_eq!(*f2, f, "ten istý filter späť");
@@ -12933,13 +13059,27 @@ mod skusky {
         i.pridaj(suhrn_s3("s1", "series", "C", None));
         let mut videne = std::collections::BTreeSet::new();
         for n in 0..64 {
-            let id = nahodny_z_indexu(&i, Some("movie"), zamiesaj(n)).unwrap();
+            let id = nahodny_z_indexu(&i, Some("movie"), None, zamiesaj(n)).unwrap();
             assert!(id.starts_with('f'), "{id}");
             videne.insert(id);
         }
         assert_eq!(videne.len(), 2, "oba filmy");
-        assert_eq!(nahodny_z_indexu(&i, Some("series"), 7).as_deref(), Some("s1"));
-        assert_eq!(nahodny_z_indexu(&IndexKniznice::default(), Some("movie"), 7), None);
+        assert_eq!(nahodny_z_indexu(&i, Some("series"), None, 7).as_deref(), Some("s1"));
+        assert_eq!(nahodny_z_indexu(&IndexKniznice::default(), Some("movie"), None, 7), None);
+        // H121: z menu mimo knižnice filmy aj seriály; krajina pôvodu z indexu (súhrn ju pozná) – krabička
+        let mut videne = std::collections::BTreeSet::new();
+        for n in 0..64 {
+            videne.insert(nahodny_z_indexu(&i, None, None, zamiesaj(n)).unwrap());
+        }
+        assert_eq!(videne.len(), 3, "filmy aj seriály: {videne:?}");
+        let mut s_krajinou = suhrn_s3("f3", "movie", "D", None);
+        s_krajinou.krajiny = vec!["CZ".into()];
+        i.pridaj(s_krajinou);
+        for n in 0..16 {
+            assert_eq!(nahodny_z_indexu(&i, None, Some("cz"), zamiesaj(n)).as_deref(), Some("f3"));
+        }
+        assert_eq!(nahodny_z_indexu(&i, None, Some("SK"), 7), None);
+        assert!(jednoduchy_nahodny(&lyra_s3::FilterPoloziek { krajina: Some("CZ".into()), ..f("movie") }));
         // nastavenie knižnice na karte
         let d = docasny("nastavenie-kniznice");
         let m = Priecinok(d.clone());
@@ -12948,10 +13088,10 @@ mod skusky {
         assert_eq!(nacitaj_nastavenie_kniznice(&m).as_deref(), Some("v1 added desc zaner=Akcia"));
         assert!(uloz_nastavenie_kniznice(&m, &"x".repeat(2000)).is_err(), "najviac 1 KiB");
         let _ = fs::remove_dir_all(&d);
-        // relácia: náhodný titul → detail ako OK na karte (H95: len z knižnice na obrazovke); nič → riadok
+        // relácia: náhodný titul → detail ako OK na karte (H121: z každej obrazovky s ľavým menu); nič → riadok
         let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
         let v = r.sprava(SpravaS3::Nahodny(Some("k7".into())));
-        assert!(v.prikazy.is_empty() && !r.novy_detail, "bez knižnice nič");
+        assert!(v.prikazy.is_empty() && !r.novy_detail, "bez obrazovky s menu nič");
         r.obrazovka = ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(
             stupnica(),
             orchidea_tv::s3::Zalozka::Filmy,
@@ -13038,6 +13178,23 @@ mod skusky {
             "{}",
             polozky[0].1
         );
+        drop(c);
+        // H121: z ľavého menu mimo knižnice – filmy aj seriály, každý druh zvlášť (2 žiadosti), kandidáti z oboch
+        let f = lyra_s3::FilterPoloziek { zaner: Some("Akcia".into()), ..Default::default() };
+        tx.send(PrikazS3::Nahodny(Box::new(f.clone()))).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: náhodný výber – z 2 titulov"));
+        assert!(matches!(dalsia(), SpravaS3::Nahodny(Some(id)) if id == "k1" || id == "s9"));
+        // krajina pôvodu: server ju nevie – vyberie krabička (k1 krajinu nemá, s9 SK); serveru sa neposiela
+        tx.send(PrikazS3::Nahodny(Box::new(lyra_s3::FilterPoloziek { krajina: Some("sk".into()), ..f })))
+            .unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: náhodný výber – z 1 titulov"));
+        assert!(matches!(dalsia(), SpravaS3::Nahodny(Some(id)) if id == "s9"));
+        let c = log.lock().unwrap();
+        let polozky: Vec<_> =
+            c.iter().filter(|x| x.1.starts_with("/api/v1/items?")).map(|x| x.1.clone()).collect();
+        assert_eq!(polozky.len(), 5, "{polozky:?}");
+        assert!(polozky[1].contains("kind=movie") && polozky[2].contains("kind=series"), "{polozky:?}");
+        assert!(!polozky.iter().any(|p| p.contains("countr") || p.contains("krajin")), "{polozky:?}");
         drop(c);
         // H95: riadok záložky sa zlúči s uloženými (iná záložka ostane)
         uloz_nastavenie_kniznice(&m, "serialy v1;t=year\n").unwrap();
@@ -13267,8 +13424,8 @@ mod skusky {
                 obnova_odoslana: false,
             })
             .unwrap();
-        // Seriály už majú uložené zoradenie (názov)
-        uloz_nastavenie_kniznice(&m, "serialy v1;t=title\n").unwrap();
+        // Seriály už majú uložené zoradenie (názov); H121: aj staré filtre HDR a Atmos – vynechajú sa bez chyby
+        uloz_nastavenie_kniznice(&m, "serialy v1;t=title;h=1;a=0\n").unwrap();
         let log: Ziadosti = Default::default();
         let l = log.clone();
         let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
@@ -13322,7 +13479,7 @@ mod skusky {
         let (mut r, p) = RelaciaS3::nova(stupnica(), 1.0);
         tok(&mut r, VysledokS3 { krok: KrokS3::Nic, prikazy: p, zaznam: Vec::new() });
         assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
-        assert_eq!(r.nastavenie_kniznic, "serialy v1;t=title\n");
+        assert_eq!(r.nastavenie_kniznic, "serialy v1;t=title;h=1;a=0\n");
         // Filmy: žánre zo servera raz, prvá strana len filmov
         let mut v = VysledokS3::nic();
         r.otvor_z_panela(P::Filmy, &mut v);
@@ -13351,30 +13508,26 @@ mod skusky {
         assert!(ma(&v.prikazy, &|f| f.triedenie.as_deref() == Some("year")
             && f.poradie.as_deref() == Some("desc")));
         tok(&mut r, v);
-        // Filtre → Žáner → Akcia: v paneli sa neukladá (strana áno), po zatvorení panela raz
-        r.kluc(Kluc::Vpravo);
+        // H121: „Filtre:“ → Žáner → Akcia (jeden zoznam zoradení a filtrov; krajina pôvodu skrytá – server ju
+        // neposiela); po výbere sa panel zavrie a nastavenie sa uloží
         assert!(ulozene(&r.kluc(Kluc::Ok).prikazy).is_empty(), "panel Filtre");
+        r.kluc(Kluc::Dole);
+        r.kluc(Kluc::Dole);
         r.kluc(Kluc::Ok);
         r.kluc(Kluc::Dole);
         let v = r.kluc(Kluc::Ok);
-        assert!(ulozene(&v.prikazy).is_empty(), "{:?}", v.prikazy);
+        assert_eq!(ulozene(&v.prikazy), ["filmy v1;t=year;g=Akcia"]);
         assert!(ma(&v.prikazy, &|f| f.zaner.as_deref() == Some("Akcia")
             && f.triedenie.as_deref() == Some("year")));
         tok(&mut r, v);
-        let v = r.kluc(Kluc::Spat);
-        assert_eq!(ulozene(&v.prikazy), ["filmy v1;t=year;g=Akcia"]);
-        tok(&mut r, v);
         assert_eq!(
             nacitaj_nastavenie_kniznice(&m).as_deref(),
-            Some("serialy v1;t=title\nfilmy v1;t=year;g=Akcia\n"),
+            Some("serialy v1;t=title;h=1;a=0\nfilmy v1;t=year;g=Akcia\n"),
             "Seriály ostali"
         );
         assert!(log.lock().unwrap().iter().any(|x| x.1.starts_with("/api/v1/items?")
             && x.1.contains("genre=Akcia")
             && x.1.contains("sort=year")));
-        // Náhodne: filter knižnice bez zoradenia → titul → detail
-        r.kluc(Kluc::Vpravo);
-        let v = r.kluc(Kluc::Ok);
         let nahodny = |p: &[PrikazS3]| {
             p.iter()
                 .find_map(|p| match p {
@@ -13383,51 +13536,73 @@ mod skusky {
                 })
                 .expect("náhodný výber")
         };
+        // H121: Náhodný výber z ľavého menu vo Filmoch – filmy, filtre náhodného výberu (zatiaľ žiadne – nie filtre
+        // knižnice), bez zoradenia a strany → titul → detail
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::NahodnyVyber, &mut v);
         let f = nahodny(&v.prikazy);
         assert_eq!(
             (f.druh.as_deref(), f.zaner.as_deref(), f.triedenie.as_deref(), f.limit),
-            (Some("movie"), Some("Akcia"), None, None)
+            (Some("movie"), None, None, None)
         );
         let vs = tok(&mut r, v);
         assert!(prikazy(&vs).contains(&PrikazS3::Polozka("k1".into())), "{:?}", prikazy(&vs));
         assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)), "náhodný titul otvorený");
-        // späť, žáner Drama (server nič) → Náhodne → hlásenie v knižnici
         let v = r.kluc(Kluc::Spat);
         tok(&mut r, v);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Kniznica(_)));
-        r.kluc(Kluc::Vlavo);
-        r.kluc(Kluc::Ok);
+        // Filtre náhodného výberu (podpoložka menu): Žáner → Drama – riadok `nahodny` sa uloží hneď, knižnica bez
+        // zmeny
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::FiltreNahodneho, &mut v);
+        let ObrazovkaS3::Kniznica(k) = &r.obrazovka else { panic!("Filmy") };
+        assert!(k.panel_nahodneho());
+        tok(&mut r, v);
         r.kluc(Kluc::Ok);
         r.kluc(Kluc::Dole);
+        r.kluc(Kluc::Dole);
         let v = r.kluc(Kluc::Ok);
+        assert_eq!(ulozene(&v.prikazy), ["nahodny v1;g=Drama"]);
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::Polozky(_))), "{:?}", v.prikazy);
         tok(&mut r, v);
-        let v = r.kluc(Kluc::Spat);
-        assert_eq!(ulozene(&v.prikazy), ["filmy v1;t=year;g=Drama"]);
-        tok(&mut r, v);
-        r.kluc(Kluc::Vpravo);
+        // posledný riadok panela: Vybrať náhodný titul (žáner Drama – server nič) → hlásenie v knižnici
+        for _ in 0..4 {
+            r.kluc(Kluc::Dole);
+        }
         let v = r.kluc(Kluc::Ok);
-        assert_eq!(nahodny(&v.prikazy).zaner.as_deref(), Some("Drama"));
+        let f = nahodny(&v.prikazy);
+        assert_eq!((f.druh.as_deref(), f.zaner.as_deref()), (Some("movie"), Some("Drama")));
         let vs = tok(&mut r, v);
         assert!(vs.iter().flat_map(|v| &v.zaznam).any(|z| z == "S3: náhodný výber – nič nenájdené"));
         assert!(!prikazy(&vs).iter().any(|p| matches!(p, PrikazS3::Polozka(_))));
         assert!(vs.iter().any(|v| matches!(v.krok, KrokS3::KresliOblast { .. })), "hlásenie – len výrez");
         assert!(matches!(r.obrazovka, ObrazovkaS3::Kniznica(_)));
-        // zatvorenie (nič neuložené navyše) a ďalšia relácia: Filmy so zoradením a filtrom z karty
-        assert!(ulozene(&r.kluc(Kluc::Domov).prikazy).is_empty());
+        // z Domova: filmy aj seriály (druh nie je) s uloženými filtrami náhodného výberu
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::Domov, &mut v);
+        tok(&mut r, v);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::NahodnyVyber, &mut v);
+        let f = nahodny(&v.prikazy);
+        assert_eq!((f.druh.as_deref(), f.zaner.as_deref()), (None, Some("Drama")));
+        assert!(v.zaznam.iter().any(|z| z == "S3: náhodný výber z menu – filmy aj seriály (filtrov 1)"));
+        tok(&mut r, v);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
+        let v = r.kluc(Kluc::Domov);
+        assert!(ulozene(&v.prikazy).is_empty());
         let (mut r, p) = RelaciaS3::nova(stupnica(), 1.0);
         tok(&mut r, VysledokS3 { krok: KrokS3::Nic, prikazy: p, zaznam: Vec::new() });
         let mut v = VysledokS3::nic();
         r.otvor_z_panela(P::Filmy, &mut v);
         let ObrazovkaS3::Kniznica(k) = &r.obrazovka else { panic!("Filmy") };
-        assert_eq!(k.nastavenie_kniznice(), "v1;t=year;g=Drama");
-        assert!(ma(&v.prikazy, &|f| f.zaner.as_deref() == Some("Drama")
-            && f.triedenie.as_deref() == Some("year")));
+        assert_eq!(k.nastavenie_kniznice(), "v1;t=year;g=Akcia");
         tok(&mut r, v);
-        assert_eq!(zanrov(), 2, "nová relácia – žánre znova raz");
+        assert_eq!(r.nastavenie_nahodneho(), "v1;g=Drama", "filtre náhodného výberu z karty");
         drop(tx);
         assert_eq!(
             nacitaj_nastavenie_kniznice(&m).as_deref(),
-            Some("serialy v1;t=title\nfilmy v1;t=year;g=Drama\n")
+            Some("serialy v1;t=title;h=1;a=0\nfilmy v1;t=year;g=Akcia\nnahodny v1;g=Drama\n")
         );
         let _ = fs::remove_dir_all(&d);
     }

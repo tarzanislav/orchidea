@@ -30,6 +30,10 @@ pub enum PolozkaNavigacie {
     Filmy,
     Serialy,
     MojeZoznamy,
+    /// H121: náhodný titul podľa filtrov náhodného výberu (akcia – len ľavé menu)
+    NahodnyVyber,
+    /// H121: panel filtrov náhodného výberu (podpoložka menším písmom pod Náhodným výberom – len ľavé menu)
+    FiltreNahodneho,
     Hladat,
     Nastavenia,
     Odhlasit,
@@ -53,6 +57,8 @@ impl PolozkaNavigacie {
             PolozkaNavigacie::Filmy => "s3.kniznica.filmy",
             PolozkaNavigacie::Serialy => "s3.kniznica.serialy",
             PolozkaNavigacie::MojeZoznamy => "s3.zoznamy.nadpis",
+            PolozkaNavigacie::NahodnyVyber => "s3.kniznica.nahodne",
+            PolozkaNavigacie::FiltreNahodneho => "s3.kniznica.filtre",
             PolozkaNavigacie::Hladat => "s3.kniznica.hladat",
             PolozkaNavigacie::Nastavenia => "s3.nastavenia.nadpis",
             PolozkaNavigacie::Odhlasit => "s3.nav.odhlasit",
@@ -65,6 +71,8 @@ impl PolozkaNavigacie {
             PolozkaNavigacie::Filmy => Ikona::Film,
             PolozkaNavigacie::Serialy => Ikona::Serial,
             PolozkaNavigacie::MojeZoznamy => Ikona::Zoznam,
+            PolozkaNavigacie::NahodnyVyber => Ikona::Nahodne,
+            PolozkaNavigacie::FiltreNahodneho => Ikona::Upravy,
             PolozkaNavigacie::Hladat => Ikona::Hladat,
             PolozkaNavigacie::Nastavenia => Ikona::Nastavenia,
             PolozkaNavigacie::Odhlasit => Ikona::Dozadu,
@@ -72,27 +80,48 @@ impl PolozkaNavigacie {
     }
 }
 
+/// **H121:** položky ľavého menu S3 v poradí zhora: blok Domov · Filmy · Seriály · Moje zoznamy, samostatný blok
+/// **Náhodný výber** s podpoložkou **Filtre** (vlastník 8. 12. 21:01), blok Hľadať, dole Nastavenia a Odhlásiť.
+pub const POLOZKY_MENU: [PolozkaNavigacie; 9] = [
+    PolozkaNavigacie::Domov,
+    PolozkaNavigacie::Filmy,
+    PolozkaNavigacie::Serialy,
+    PolozkaNavigacie::MojeZoznamy,
+    PolozkaNavigacie::NahodnyVyber,
+    PolozkaNavigacie::FiltreNahodneho,
+    PolozkaNavigacie::Hladat,
+    PolozkaNavigacie::Nastavenia,
+    PolozkaNavigacie::Odhlasit,
+];
+
 /// **Ľavé menu servera médií** (spoločné `LaveMenu` ako IPTV a Doplnky – vlastník 6. 12. 14:08): Domov · Filmy
-/// · Seriály · Moje zoznamy · Hľadať, dole Nastavenia a Odhlásiť, prepínač ikony / názvy. Obrazovky S3 (domov,
-/// knižnica, Moje zoznamy) dostanú `nastav_lavy_okraj(menu.sirka())`; tento panel (`NavigaciaS3`) ostáva len
-/// dočasne, kým hostiteľ neprejde na trvalé menu.
+/// · Seriály · Moje zoznamy, Náhodný výber s Filtrami (H121), Hľadať, dole Nastavenia a Odhlásiť, prepínač ikony /
+/// názvy. Obrazovky S3 (domov, knižnica, Moje zoznamy) dostanú `nastav_lavy_okraj(menu.sirka())`; tento panel
+/// (`NavigaciaS3`, bez Náhodného výberu) ostáva len dočasne, kým hostiteľ neprejde na trvalé menu.
 pub fn menu_s3(
     st: StupnicaTv,
     aktivna: PolozkaNavigacie,
     rozbalene: bool,
 ) -> crate::lave_menu::LaveMenu<PolozkaNavigacie> {
     use crate::lave_menu::{LaveMenu, PolozkaMenu};
-    let polozky = PolozkaNavigacie::VSETKY
+    use PolozkaNavigacie as P;
+    let polozky = POLOZKY_MENU
         .iter()
         .map(|&p| PolozkaMenu {
             id: p,
             ikona: p.ikona(),
             kluc: p.kluc(),
-            skupina: u8::from(matches!(p, PolozkaNavigacie::Hladat)),
-            dole: matches!(p, PolozkaNavigacie::Nastavenia | PolozkaNavigacie::Odhlasit),
+            // H121: Náhodný výber s Filtrami je samostatný orámovaný blok medzi zoznamami a Hľadať
+            skupina: match p {
+                P::NahodnyVyber | P::FiltreNahodneho => 1,
+                P::Hladat => 2,
+                _ => 0,
+            },
+            dole: matches!(p, P::Nastavenia | P::Odhlasit),
         })
         .collect();
-    let mut m = LaveMenu::nove(st, polozky, aktivna, rozbalene);
+    let mut m = LaveMenu::nove(st, polozky, aktivna, rozbalene)
+        .s_podpolozkami(&[P::FiltreNahodneho], &[P::NahodnyVyber, P::FiltreNahodneho]);
     // hlavička knižnice (záložky a triedenie) a karty potrebujú aspoň takúto šírku – inak názvy len pri zameraní
     m.nastav_uzke(crate::s3::kniznica::PRAVY - m.sirka_s_nazvami() < st.rozmer(1150.0));
     m

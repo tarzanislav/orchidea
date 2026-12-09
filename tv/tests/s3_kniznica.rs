@@ -192,31 +192,88 @@ fn strany_cez_kurzor_a_stara_odpoved() {
     assert!(s.potrebna_strana().is_some(), "nový pokus");
 }
 
-/// Postreh vlastníka 7. 12.: Filmy len s filmami (bez záložiek – prepína ľavé menu), v hlavičke Zoradiť, Filtre
-/// a Náhodný výber; panel zoradenia a filtrov, žánre od hostiteľa raz, uloženie nastavenia (dohoda C/F/A).
+/// H121 (vlastník 8. 12. 21:01, `s3-filtre-spec.md`): v hlavičke Filmov a Seriálov len „**Filtre:** Pridané –
+/// najnovšie“ (náhodný výber je v ľavom menu); jeden zoznam zoradení a filtrov v poradí vlastníka, predvolené
+/// Pridané – najnovšie pre Filmy aj Seriály; filtre Žáner, Krajina pôvodu (len keď server krajiny posiela), Jazyk
+/// zvuku, Jazyk titulkov; žánre od hostiteľa raz; uloženie nastavenia a migrácia starých filtrov (HDR, Atmos…).
 #[test]
-fn hlavicka_zoradenie_filtre_a_nahodny_vyber() {
+fn hlavicka_filtre_zoradenie_a_filtre_h121() {
+    use orchidea_tv::s3::{Filter, VOLBY, VolbaKniznice};
+    use orchidea_tv::texty::text;
+    // poradie zoznamu (vlastník; posledné dve – Hodnotenie – doplnil A, vlastník potvrdí)
+    let texty: Vec<String> = VOLBY
+        .iter()
+        .map(|v| match v {
+            VolbaKniznice::Zoradenie(..) => String::new(),
+            VolbaKniznice::Filter(f) => format!("{f:?}"),
+        })
+        .collect();
+    assert_eq!(texty[4..8], ["Zaner", "Krajina", "JazykZvuku", "JazykTitulkov"]);
+    assert_eq!(
+        VOLBY
+            .iter()
+            .filter_map(|v| match v {
+                VolbaKniznice::Zoradenie(t, o) => Some((*t, *o)),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [
+            (Triedenie::Pridane, false),
+            (Triedenie::Pridane, true),
+            (Triedenie::Rok, false),
+            (Triedenie::Rok, true),
+            (Triedenie::Nazov, false),
+            (Triedenie::Nazov, true),
+            (Triedenie::Hodnotenie, false),
+            (Triedenie::Hodnotenie, true),
+        ]
+    );
+    assert_eq!(Filter::VSETKY, [Filter::Zaner, Filter::Krajina, Filter::JazykZvuku, Filter::JazykTitulkov]);
+    for (kl, sk) in [
+        ("s3.kniznica.t.pridane_nove", "Pridané – najnovšie"),
+        ("s3.kniznica.t.pridane_stare", "Pridané – najstaršie"),
+        ("s3.kniznica.t.rok_nove", "Rok – najnovšie"),
+        ("s3.kniznica.t.rok_stare", "Rok – najstaršie"),
+        ("s3.kniznica.t.nazov_az", "Názov – A–Z"),
+        ("s3.kniznica.t.nazov_za", "Názov – Z–A"),
+        ("s3.kniznica.t.hodnotenie_naj", "Hodnotenie – najvyššie"),
+        ("s3.kniznica.t.hodnotenie_slabe", "Hodnotenie – najnižšie"),
+        ("s3.kniznica.filtre_nadpis", "Filtre:"),
+    ] {
+        assert_eq!(text(Jazyk::Sk, kl), sk);
+        for j in Jazyk::VSETKY {
+            assert!(!text(j, kl).contains('·'), "{j:?} {kl}: pomlčka namiesto bodky");
+        }
+    }
+    // predvolené pre Filmy aj Seriály: Pridané – najnovšie; hlavička „Filtre: Pridané – najnovšie“
+    for z in [Zalozka::Filmy, Zalozka::Serialy] {
+        let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, z);
+        assert_eq!((s.triedenie(), s.opacne()), (Triedenie::Pridane, false));
+        let f = s.potrebna_strana().unwrap();
+        assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some("added"), Some("desc")));
+        assert_eq!(s.text_filtrov(Jazyk::Sk), "Pridané – najnovšie");
+        assert_eq!(s.text_filtrov(Jazyk::Cs), "Přidané – nejnovější");
+        assert_eq!(s.text_filtrov(Jazyk::En), "Added – newest");
+    }
     let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Filmy);
     assert!(s.potrebne_zanre() && !s.potrebne_zanre(), "žánre raz");
     assert!(!KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat).potrebne_zanre());
     let f = s.potrebna_strana().unwrap();
     assert_eq!(f.druh.as_deref(), Some("movie"));
+    // hlavička má jediný prvok – „Filtre:“ (náhodný výber tu už nie je)
     assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
-    k(&mut s, Kluc::Vpravo);
-    k(&mut s, Kluc::Vpravo);
-    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(2));
-    assert_eq!(k(&mut s, Kluc::Vpravo), AkciaS3::Nic, "na kraji");
-    k(&mut s, Kluc::Vlavo);
-    k(&mut s, Kluc::Vlavo);
-    // Zoradiť: 8 možností, OK vyberie a pýta prvú stranu
+    assert_eq!(k(&mut s, Kluc::Vpravo), AkciaS3::Nic, "jediný prvok");
+    // zoznam: zameraná zvolená voľba (Pridané – najnovšie); Rok – najnovšie, OK vyberie a pýta prvú stranu
     k(&mut s, Kluc::Ok);
-    assert!(s.panel_otvoreny());
+    assert!(s.panel_otvoreny() && !s.panel_nahodneho());
     k(&mut s, Kluc::Dole);
     k(&mut s, Kluc::Dole);
     k(&mut s, Kluc::Ok);
     assert!(!s.panel_otvoreny());
     let f = s.potrebna_strana().unwrap();
     assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some("year"), Some("desc")));
+    assert_eq!(s.text_filtrov(Jazyk::Sk), "Rok – najnovšie");
+    // Rok – najstaršie (zameraná je zvolená voľba)
     k(&mut s, Kluc::Ok);
     k(&mut s, Kluc::Dole);
     k(&mut s, Kluc::Ok);
@@ -227,9 +284,9 @@ fn hlavicka_zoradenie_filtre_a_nahodny_vyber() {
     k(&mut s, Kluc::Ok);
     k(&mut s, Kluc::Ok);
     assert!(s.potrebna_strana().is_none());
-    // Filtre: žáner (žánre prídu od hostiteľa), rozlíšenie, HDR, zrušiť
-    k(&mut s, Kluc::Vpravo);
+    // Žáner (žánre od hostiteľa): krajina pôvodu skrytá (server ju neposiela) – Žáner je hneď za Rok – najstaršie
     k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Dole);
     k(&mut s, Kluc::Ok);
     assert!(s.panel_otvoreny());
     assert!(matches!(
@@ -238,66 +295,157 @@ fn hlavicka_zoradenie_filtre_a_nahodny_vyber() {
     ));
     k(&mut s, Kluc::Dole);
     k(&mut s, Kluc::Ok);
+    assert!(!s.panel_otvoreny(), "po výbere späť na mriežku");
     assert_eq!(s.filtre().zaner.as_deref(), Some("Akčný"));
-    assert_eq!(s.potrebna_strana().unwrap().zaner.as_deref(), Some("Akčný"));
-    assert!(s.panel_otvoreny(), "späť v paneli Filtre");
-    k(&mut s, Kluc::Dole);
-    k(&mut s, Kluc::Dole);
+    let f = s.potrebna_strana().unwrap();
+    assert_eq!(
+        (f.zaner.as_deref(), f.triedenie.as_deref()),
+        (Some("Akčný"), Some("year")),
+        "filter aj zoradenie"
+    );
+    assert_eq!(s.text_filtrov(Jazyk::Sk), "Rok – najstaršie, Žáner – Akčný");
+    // jazyk zvuku: v zozname za Žánrom (bez krajiny)
     k(&mut s, Kluc::Ok);
-    k(&mut s, Kluc::Dole);
-    k(&mut s, Kluc::Ok);
-    k(&mut s, Kluc::Dole);
+    for _ in 0..2 {
+        k(&mut s, Kluc::Dole);
+    }
     k(&mut s, Kluc::Ok);
     k(&mut s, Kluc::Dole);
     k(&mut s, Kluc::Ok);
     let f = s.potrebna_strana().unwrap();
-    assert_eq!((f.rozlisenie.as_deref(), f.hdr), (Some("4k"), Some(true)));
-    assert_eq!(s.filtre().pocet(), 3);
-    // Náhodný výber s filtrom: druh a filtre, bez zoradenia a strany
-    k(&mut s, Kluc::Spat);
-    assert!(!s.panel_otvoreny());
-    k(&mut s, Kluc::Vpravo);
-    let AkciaS3::Nahodny(f) = k(&mut s, Kluc::Ok) else { panic!("náhodný výber") };
-    assert_eq!(
-        (f.druh.as_deref(), f.zaner.as_deref(), f.rozlisenie.as_deref()),
-        (Some("movie"), Some("Akčný"), Some("4k"))
-    );
-    assert_eq!((f.triedenie.as_deref(), f.limit, f.kurzor.as_deref()), (None, None, None));
-    assert!(matches!(s.udalost(UdalostKniznice::NahodnyNic), AkciaS3::Prekresli(_)));
-    assert!(matches!(k(&mut s, Kluc::Hore), AkciaS3::Prekresli(_)), "hlásenie zmizne pri ďalšom klávese");
+    assert!(f.jazyk_zvuku.is_some() && f.krajina.is_none(), "{f:?}");
+    assert_eq!(s.filtre().pocet(), 2);
+    // krajina pôvodu: od hostiteľa (alebo v tituloch) → riadok sa ukáže; filtruje krabička (`krajina`)
+    s.udalost(UdalostKniznice::Krajiny(vec!["Slovensko".into(), "Česko".into()]));
+    k(&mut s, Kluc::Ok);
+    let ZonaKniznice::Hlavicka(0) = s.zameranie() else { panic!("hlavička") };
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    // Všetky, Česko, Slovensko (podľa abecedy)
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.filtre().krajina.as_deref(), Some("Česko"));
+    assert_eq!(s.potrebna_strana().unwrap().krajina.as_deref(), Some("Česko"));
     // uloženie a obnova nastavenia (aj žáner so znakmi ; = %)
     let mut ulozena = s.clone();
     ulozena.udalost(UdalostKniznice::Zanre(vec!["Sci-Fi; Fantasy = 100%".into()]));
-    k(&mut ulozena, Kluc::Vlavo);
     k(&mut ulozena, Kluc::Ok);
+    k(&mut ulozena, Kluc::Dole);
     k(&mut ulozena, Kluc::Ok);
     // Všetky, Sci-Fi…, Akčný (zvolený, server ho už nevracia – ostane v zozname)
     k(&mut ulozena, Kluc::Hore);
     k(&mut ulozena, Kluc::Ok);
     assert_eq!(ulozena.filtre().zaner.as_deref(), Some("Sci-Fi; Fantasy = 100%"));
     let n = ulozena.nastavenie_kniznice();
-    assert!(n.starts_with("v1;t=year;o=1;") && !n.contains('\n'), "{n}");
+    assert!(n.starts_with("v1;t=year;o=1;") && n.contains(";k=Česko") && !n.contains('\n'), "{n}");
     let mut obnovena = KniznicaS3::s_nastavenim(StupnicaTv::REFERENCNA, Zalozka::Filmy, &n);
     assert_eq!(obnovena.filtre(), ulozena.filtre());
     assert_eq!((obnovena.triedenie(), obnovena.opacne()), (Triedenie::Rok, true));
     let f = obnovena.potrebna_strana().unwrap();
     assert_eq!(
-        (f.zaner.as_deref(), f.hdr, f.poradie.as_deref()),
-        (Some("Sci-Fi; Fantasy = 100%"), Some(true), Some("asc"))
+        (f.zaner.as_deref(), f.krajina.as_deref(), f.poradie.as_deref()),
+        (Some("Sci-Fi; Fantasy = 100%"), Some("Česko"), Some("asc"))
     );
     let zla = KniznicaS3::s_nastavenim(StupnicaTv::REFERENCNA, Zalozka::Filmy, "v9;t=year");
     assert_eq!((zla.triedenie(), zla.filtre().pocet()), (Triedenie::Pridane, 0));
-    // Zrušiť filtre
-    k(&mut s, Kluc::Vlavo);
+    // migrácia (slot KNIZNICA pred H121): rok, rozlíšenie, HDR a Atmos sa vynechajú bez chyby, ostatné platia
+    let mut stara = KniznicaS3::s_nastavenim(
+        StupnicaTv::REFERENCNA,
+        Zalozka::Serialy,
+        "v1;t=rating;o=1;g=Dráma;y=2020;r=4k;h=1;a=0;zv=cs;ti=xx",
+    );
+    assert_eq!((stara.triedenie(), stara.opacne()), (Triedenie::Hodnotenie, true));
+    assert_eq!(
+        (stara.filtre().zaner.as_deref(), stara.filtre().jazyk_zvuku.as_deref()),
+        (Some("Dráma"), Some("cs"))
+    );
+    assert_eq!(stara.filtre().pocet(), 2, "neplatný jazyk titulkov preč");
+    assert_eq!(stara.nastavenie_kniznice(), "v1;t=rating;o=1;g=Dráma;zv=cs");
+    let f = stara.potrebna_strana().unwrap();
+    assert_eq!((f.rok, f.rozlisenie.as_deref(), f.hdr, f.atmos), (None, None, None, None));
+    // Všetky = zrušenie filtra; Späť zo zoznamu a z hlavičky
     k(&mut s, Kluc::Ok);
-    for _ in 0..7 {
-        k(&mut s, Kluc::Dole);
-    }
+    k(&mut s, Kluc::Dole);
     k(&mut s, Kluc::Ok);
-    assert_eq!(s.filtre().pocet(), 0);
+    k(&mut s, Kluc::Zaciatok);
+    k(&mut s, Kluc::Ok);
+    assert!(s.filtre().zaner.is_none());
     assert!(s.potrebna_strana().unwrap().zaner.is_none());
+    k(&mut s, Kluc::Ok);
     k(&mut s, Kluc::Spat);
+    assert!(!s.panel_otvoreny());
     assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::Zavriet);
+}
+
+/// H121: filtre náhodného výberu (ľavé menu – Filtre pod Náhodným výberom): panel knižnice so štyrmi filtrami
+/// v poradí vlastníka (krajina len keď je známa) a „Vybrať náhodný titul“; filter nemení knižnicu, nastavenie
+/// pre hostiteľa; náhodný výber z menu – `filter_nahodneho` (druh podľa obrazovky, inak oba).
+#[test]
+fn filtre_nahodneho_vyberu_h121() {
+    use lyra_s3::DruhPolozky;
+    use orchidea_tv::s3::{FiltreKniznice, filter_nahodneho};
+    let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Serialy);
+    let _ = s.potrebna_strana();
+    assert_eq!(s.nastavenie_nahodneho(), None, "kým sa panel neotvorí, hostiteľ nič neukladá");
+    assert!(matches!(s.otvor_filtre_nahodneho("v1;g=Dráma;h=1"), AkciaS3::Prekresli(_)));
+    assert!(s.panel_nahodneho());
+    assert_eq!(s.nastavenie_nahodneho().as_deref(), Some("v1;g=Dráma"), "staré hodnoty preč");
+    s.udalost(UdalostKniznice::Zanre(vec!["Akčný".into(), "Dráma".into()]));
+    // Žáner → Akčný: späť v paneli náhodného výberu, knižnica sa nepýta znova
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Hore);
+    k(&mut s, Kluc::Ok);
+    assert!(s.panel_nahodneho());
+    assert_eq!(s.nastavenie_nahodneho().as_deref(), Some("v1;g=Akčný"));
+    assert!(s.potrebna_strana().is_none() && s.filtre().pocet() == 0, "filtre knižnice bez zmeny");
+    // Jazyk titulkov (bez krajiny: Žáner, Jazyk zvuku, Jazyk titulkov, Vybrať) → prvý jazyk
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    let t = s.nastavenie_nahodneho().unwrap();
+    assert!(t.starts_with("v1;g=Akčný;ti="), "{t}");
+    // Vybrať náhodný titul: seriály (knižnica Seriály), filtre náhodného výberu, bez zoradenia a strany
+    k(&mut s, Kluc::Dole);
+    let AkciaS3::Nahodny(f) = k(&mut s, Kluc::Ok) else { panic!("náhodný výber") };
+    assert!(!s.panel_otvoreny());
+    assert_eq!((f.druh.as_deref(), f.zaner.as_deref()), (Some("series"), Some("Akčný")));
+    assert!(f.jazyk_titulkov.is_some() && f.jazyk_zvuku.is_none());
+    assert_eq!((f.triedenie.as_deref(), f.limit, f.kurzor.as_deref()), (None, None, None));
+    assert!(matches!(s.udalost(UdalostKniznice::NahodnyNic), AkciaS3::Prekresli(_)));
+    assert!(matches!(k(&mut s, Kluc::Dole), AkciaS3::Prekresli(_)), "hlásenie zmizne pri ďalšom klávese");
+    // krajina známa z titulov → riadok Krajina pôvodu (druhý) aj v paneli náhodného výberu
+    let mut s2 = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Filmy);
+    let f2 = s2.potrebna_strana().unwrap();
+    let strana = lyra_s3::typy::rozober_stranu(
+        br#"{"items":[{"id":"a","kind":"movie","title":"A","origin_country":["FR"]}],"next_cursor":null}"#,
+    )
+    .unwrap();
+    s2.udalost(UdalostKniznice::Strana(Box::new(f2), Box::new(strana)));
+    s2.otvor_filtre_nahodneho("");
+    k(&mut s2, Kluc::Dole);
+    k(&mut s2, Kluc::Ok);
+    k(&mut s2, Kluc::Dole);
+    k(&mut s2, Kluc::Ok);
+    assert_eq!(s2.nastavenie_nahodneho().as_deref(), Some("v1;k=FR"));
+    k(&mut s2, Kluc::Spat);
+    assert!(!s2.panel_otvoreny());
+    // náhodný výber z menu: druh podľa obrazovky (None = filmy aj seriály), uložené filtre, nič iné
+    let f = filter_nahodneho("v1;g=Akčný;k=FR;zv=cs;y=2020;h=1", None);
+    assert_eq!(
+        (f.druh.as_deref(), f.zaner.as_deref(), f.krajina.as_deref(), f.jazyk_zvuku.as_deref()),
+        (None, Some("Akčný"), Some("FR"), Some("cs"))
+    );
+    assert_eq!((f.rok, f.hdr, f.triedenie.as_deref(), f.limit), (None, None, None, None));
+    assert_eq!(filter_nahodneho("", Some(DruhPolozky::Film)).druh.as_deref(), Some("movie"));
+    assert_eq!(filter_nahodneho("zlé", None), lyra_s3::FilterPoloziek::default());
+    assert_eq!(FiltreKniznice::z_nastavenia("v1;g=a%3Bb").zaner.as_deref(), Some("a;b"));
+    assert_eq!(FiltreKniznice { zaner: Some("a;b".into()), ..Default::default() }.nastavenie(), "v1;g=a%3Bb");
+    // Hľadať a tituly zoznamu panel náhodného výberu nemajú
+    let mut h = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
+    assert_eq!(h.otvor_filtre_nahodneho(""), AkciaS3::Nic);
 }
 
 /// Zobraziť všetko pri „Novo pridané“ (F 7456956623): knižnica s triedením už pri prvej žiadosti.
@@ -405,9 +553,8 @@ fn kazda_karta_a_klaves_dosiahnutelne() {
         for i in 0..60 {
             assert!(videne.contains(&format!("Mriezka({i})")), "{}: karta {i}", vp.text());
         }
-        for h in 0..3 {
-            assert!(videne.contains(&format!("Hlavicka({h})")));
-        }
+        // H121: v hlavičke len „Filtre:“
+        assert!(videne.contains("Hlavicka(0)") && !videne.contains("Hlavicka(1)"));
     }
     let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
     let mut videne = BTreeSet::from([format!("{:?}", s.zameranie())]);
@@ -493,35 +640,56 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
     let mut zoznam =
         KniznicaS3::zoznamu(st, "z7", "Zoznam s veľmi dlhým menom, ktorý sa do nadpisu ani náhodou nezmestí");
     odpovedz(&mut zoznam, 30, None);
-    // panely: zoradenie, filtre s hodnotami, dlhý zoznam rokov, žánre; hlásenie náhodného výberu
+    // panely (H121): zoznam Filtre so zvoleným filtrom, dlhé hodnoty, krajiny, jazyky; žánre – načítavam;
+    // filtre náhodného výberu a ich možnosti; hlásenie náhodného výberu
     let mut zoradenie = s_filmami(st);
     k(&mut zoradenie, Kluc::Ok);
     let mut filtre = s_filmami(st);
     filtre.udalost(UdalostKniznice::Zanre(vec!["Dobrodružný a rodinný animovaný film".into()]));
-    k(&mut filtre, Kluc::Vpravo);
+    filtre.udalost(UdalostKniznice::Krajiny(vec![
+        "Spojené kráľovstvo Veľkej Británie a Severného Írska".into(),
+    ]));
     k(&mut filtre, Kluc::Ok);
+    for _ in 0..4 {
+        k(&mut filtre, Kluc::Dole);
+    }
     k(&mut filtre, Kluc::Ok);
     k(&mut filtre, Kluc::Dole);
     k(&mut filtre, Kluc::Ok);
+    k(&mut filtre, Kluc::Ok);
+    for _ in 0..4 {
+        k(&mut filtre, Kluc::Dole);
+    }
     let mut roky = filtre.clone();
+    k(&mut roky, Kluc::Dole);
     k(&mut roky, Kluc::Dole);
     k(&mut roky, Kluc::Ok);
     for _ in 0..12 {
         k(&mut roky, Kluc::Dole);
     }
     let mut zanre = s_filmami(st);
-    k(&mut zanre, Kluc::Vpravo);
     k(&mut zanre, Kluc::Ok);
+    for _ in 0..4 {
+        k(&mut zanre, Kluc::Dole);
+    }
     k(&mut zanre, Kluc::Ok);
+    let mut nahodny = filtre.clone();
+    k(&mut nahodny, Kluc::Spat);
+    nahodny.otvor_filtre_nahodneho("v1;g=Dobrodružný a rodinný animovaný film;zv=cs");
+    let mut nahodny_moznosti = nahodny.clone();
+    k(&mut nahodny_moznosti, Kluc::Dole);
+    k(&mut nahodny_moznosti, Kluc::Ok);
     let mut nahodne = s_filmami(st);
     nahodne.udalost(UdalostKniznice::NahodnyNic);
     vec![
         ("mriežka", mriezka),
         ("hlavička", hlavicka),
-        ("panel zoradenia", zoradenie),
-        ("panel filtrov", filtre),
-        ("roky", roky),
+        ("panel Filtre", zoradenie),
+        ("hlavička so zvoleným filtrom", filtre),
+        ("jazyky", roky),
         ("žánre – načítavam", zanre),
+        ("filtre náhodného výberu", nahodny),
+        ("krajiny náhodného výberu", nahodny_moznosti),
         ("náhodne nič", nahodne),
         ("hľadanie", hladanie),
         ("prázdne", prazdne),
