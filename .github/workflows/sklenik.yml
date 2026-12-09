@@ -986,6 +986,8 @@ jobs:
           sfdisk -l obraz/sklenik-allwinner.img
       - name: Kontrola – Tanix TX68 (zavádzač, tabuľka oddielov, jadro, popis hardvéru)
         run: |
+          # H134: bez pipefail by „| tee“ zakryl chybu kontroly a chybná karta by prešla do vydania
+          set -o pipefail
           echo "### Tanix TX68" >> "$GITHUB_STEP_SUMMARY"
           python3 nastroje/kontrola_allwinner.py obraz/sklenik-allwinner.img uboot/u-boot-sunxi-with-spl.bin boot | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Skúška štartu jadra a KLÍČA v QEMU (procesor Cortex-A53 ako H618)
@@ -1254,6 +1256,7 @@ jobs:
           test $chyby -eq 0
       - name: Kontrola – každý model dostane svoje jadro a svoj systém
         run: |
+          set -o pipefail
           echo "### Univerzálna karta – výber podľa modelu" >> "$GITHUB_STEP_SUMMARY"
           python3 nastroje/kontrola_karty.py boot | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Obraz karty
@@ -1361,6 +1364,7 @@ jobs:
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Kontrola – Odroid C4 a X96 Max Plus (zavádzače, tabuľka oddielov, jadro, popisy hardvéru, skripty)
         run: |
+          set -o pipefail
           echo "### Odroid C4 a X96 Max Plus" >> "$GITHUB_STEP_SUMMARY"
           python3 nastroje/kontrola_odroid.py obraz/sklenik-rpi.img uboot/u-boot.bin.sd.bin boot | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Karta s nastavením od ORCHIDEA Zapisovača (meno a jazyk) pre skúšku
@@ -1406,7 +1410,7 @@ jobs:
               grep "KLÍČ" "$log" | sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
               rozmer=$(grep -o "obrazovka: [0-9]*×[0-9]*" "$log" | head -1 | grep -o "[0-9]*×[0-9]*" || true)
               if [ -n "$rozmer" ]; then
-                if ! python3 nastroje/kontrola_obrazovky.py "$sock" "${rozmer%×*}" "${rozmer#*×}" | tee -a "$GITHUB_STEP_SUMMARY"; then
+                if ! ( set -o pipefail; python3 nastroje/kontrola_obrazovky.py "$sock" "${rozmer%×*}" "${rozmer#*×}" | tee -a "$GITHUB_STEP_SUMMARY" ); then
                   kill $q 2>/dev/null || true; echo "❌ $meno – obrazovka"; return 1
                 fi
               else
