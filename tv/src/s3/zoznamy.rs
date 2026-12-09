@@ -19,10 +19,9 @@ use crate::udalosti::{Kluc, Mys};
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANE_ZVACSENIE};
+use orchidea_vzhlad::miery::{StupnicaTv, TV_AKCIA_Y, TV_OKRAJ_X, TV_ZAMERANE_ZVACSENIE};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
-const W: f32 = 1920.0;
 const H: f32 = 1080.0;
 /// Najmenšia šírka karty zoznamu (bodov × mierka) – užšia by stratila odznaky prevzatý / zdieľaný.
 const KARTA_ZOZNAMU: f32 = 520.0;
@@ -204,23 +203,28 @@ impl ZoznamyS3 {
 
     fn rozloz(st: &StupnicaTv, lavy: f32) -> Rozlozenie {
         let r = |b: f32| st.rozmer(b);
-        let nadpis_y = TV_OKRAJ_Y;
+        let nadpis_y = TV_AKCIA_Y;
         let nadpis_h = st.nadpis.velkost * (HORE - DOLE);
         let popis_h = rozstup_riadkov(st.text);
         // tlačidlo vpravo hore, na výšku nadpisu
         let th = st.text.velkost * (1.0 - 2.0 * DOLE) + r(24.0);
-        let tlacidlo = Obdlznik::novy(W - TV_OKRAJ_X, nadpis_y + (nadpis_h - th).max(0.0) / 2.0, 0.0, th);
+        let tlacidlo = Obdlznik::novy(
+            crate::s3::kniznica::pravy(st),
+            nadpis_y + (nadpis_h - th).max(0.0) / 2.0,
+            0.0,
+            th,
+        );
         let y0 = nadpis_y + nadpis_h + r(12.0) + popis_h + r(28.0);
         let pw = r(prvky_tv::SIRKA_POSUVNIKA);
-        let sirka = W - TV_OKRAJ_X - lavy - pw - r(16.0);
+        let sirka = crate::s3::kniznica::pravy(st) - lavy - pw - r(16.0);
         // kompaktné karty (zásada vlastníka 6. 12. 16:46): nižšie (dlaždica 72), medzera 18
         let g = r(18.0);
         let stlpcov = (((sirka + g) / (r(KARTA_ZOZNAMU) + g)).floor() as usize).clamp(1, 5);
         let karta_w = ((sirka - (stlpcov - 1) as f32 * g) / stlpcov as f32).floor();
         let karta_h = (r(DLAZDICA) + 2.0 * r(20.0))
             .max(st.text.velkost * (HORE - DOLE) + rozstup_riadkov(st.popis) + 2.0 * r(20.0));
-        let mriezka = Obdlznik::novy(lavy, y0, sirka, H - TV_OKRAJ_Y - y0);
-        let posuvnik = Obdlznik::novy(W - TV_OKRAJ_X - pw, y0, pw, mriezka.h);
+        let mriezka = Obdlznik::novy(lavy, y0, sirka, H - TV_AKCIA_Y - y0);
+        let posuvnik = Obdlznik::novy(crate::s3::kniznica::pravy(st) - pw, y0, pw, mriezka.h);
         Rozlozenie { mriezka, stlpcov, karta_w, karta_h, g, tlacidlo, posuvnik }
     }
 
@@ -267,17 +271,17 @@ impl ZoznamyS3 {
         Obdlznik::novy(t.x - w, t.y, w, t.h)
     }
 
-    fn cela() -> Option<Obdlznik> {
-        Some(Obdlznik::novy(0.0, 0.0, W, H))
+    fn cela(&self) -> Option<Obdlznik> {
+        Some(Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, H))
     }
 
     fn oblast_mriezky(&self) -> Obdlznik {
         let ro = &self.roz;
-        Obdlznik::novy(0.0, ro.mriezka.y - 24.0, W, H - ro.mriezka.y + 24.0)
+        Obdlznik::novy(0.0, ro.mriezka.y - 24.0, self.stupnica.sirka_plochy, H - ro.mriezka.y + 24.0)
     }
 
     fn oblast_hlavicky(&self) -> Obdlznik {
-        Obdlznik::novy(0.0, 0.0, W, self.roz.mriezka.y)
+        Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, self.roz.mriezka.y)
     }
 
     /// Posun tak, aby bol zameraný rad celý viditeľný.
@@ -398,11 +402,11 @@ impl ZoznamyS3 {
                 self.chyba = false;
                 self.prvy_rad = self.prvy_rad.min(self.radov().saturating_sub(1));
                 self.posun();
-                OdozvaZoznamov { prikaz: None, prekresli: Self::cela() }
+                OdozvaZoznamov { prikaz: None, prekresli: self.cela() }
             }
             UdalostZoznamov::Chyba => {
                 self.chyba = true;
-                OdozvaZoznamov { prikaz: None, prekresli: Self::cela() }
+                OdozvaZoznamov { prikaz: None, prekresli: self.cela() }
             }
             UdalostZoznamov::Kluc(k) => self.kluc(k),
             UdalostZoznamov::Mys(m) => self.mys(m),
@@ -534,7 +538,7 @@ impl ZoznamyS3 {
     }
 
     fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
-        let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+        let mut k = Kreslic::novy(self.stupnica.sirka_plochy, H, mierka, v.tema.okolie);
         self.kresli_s_do(&mut k, v, oblast);
         k
     }
@@ -542,7 +546,7 @@ impl ZoznamyS3 {
     /// H57 (A 7483156962 bod 6): nakreslí obrazovku do kresliča `k` (jeho mierka) – plátno a písmo (pamäť znakov) sa
     /// znova použijú, nová pamäť len pri inom rozmere. Bod po bode ako [`Self::kresli`].
     pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad) {
-        k.priprav(W, H, v.tema.okolie);
+        k.priprav(self.stupnica.sirka_plochy, H, v.tema.okolie);
         self.kresli_s_do(k, v, None);
     }
 
@@ -553,7 +557,7 @@ impl ZoznamyS3 {
         v: &Vzhlad,
         casti: &[Obdlznik],
     ) -> Vec<(Obdlznik, Platno)> {
-        k.priprav(W, H, v.tema.okolie);
+        k.priprav(self.stupnica.sirka_plochy, H, v.tema.okolie);
         self.kresli_s_do(k, v, Some(casti));
         casti.iter().map(|&o| crate::kreslenie::vyrez(k, o)).collect()
     }
@@ -577,9 +581,14 @@ impl ZoznamyS3 {
         let tl = self.tlacidlo(k, j);
         let sirka_nadpisu = tl.x - r(32.0) - self.lavy;
         let nadpis = skrat(k, texty::text(j, "s3.zoznamy.nadpis"), sirka_nadpisu, st.nadpis);
-        k.text(&nadpis, self.lavy, TV_OKRAJ_Y + HORE * st.nadpis.velkost, st.nadpis, t.text);
-        let zp = TV_OKRAJ_Y + st.nadpis.velkost * (HORE - DOLE) + r(12.0) + HORE * st.text.velkost;
-        let popis = skrat(k, texty::text(j, "s3.zoznamy.popis"), W - TV_OKRAJ_X - self.lavy, st.text);
+        k.text(&nadpis, self.lavy, TV_AKCIA_Y + HORE * st.nadpis.velkost, st.nadpis, t.text);
+        let zp = TV_AKCIA_Y + st.nadpis.velkost * (HORE - DOLE) + r(12.0) + HORE * st.text.velkost;
+        let popis = skrat(
+            k,
+            texty::text(j, "s3.zoznamy.popis"),
+            crate::s3::kniznica::pravy(&self.stupnica) - self.lavy,
+            st.text,
+        );
         k.text(&popis, self.lavy, zp, st.text, t.text_druhy);
         let zt = self.aktivny && self.zameranie == ZameranieZoznamov::Novy;
         k.obdlznik(

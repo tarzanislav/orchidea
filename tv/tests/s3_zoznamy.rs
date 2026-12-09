@@ -11,7 +11,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Kluc, Mys};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -95,7 +95,7 @@ fn ovladac_ok_spat_a_skok() {
     let ZameranieZoznamov::Karta(i) = o.zameranie() else { panic!("karta") };
     assert_eq!(o.karta(i).y, o.karta(39).y, "posledný rad");
     let kz = o.karta(39);
-    assert!(kz.y + kz.h <= 1080.0 - TV_OKRAJ_Y + 0.5, "posun – zameraná karta viditeľná");
+    assert!(kz.y + kz.h <= 1080.0 - TV_AKCIA_Y + 0.5, "posun – zameraná karta viditeľná");
     k(&mut o, Kluc::Znak('r'));
     assert_eq!(o.zameranie(), ZameranieZoznamov::Karta(3), "R → Rodinné večery");
     assert_eq!(k(&mut o, Kluc::Spat).prikaz, Some(PrikazZoznamov::Zavriet));
@@ -124,7 +124,7 @@ fn strana_zaciatok_koniec() {
     assert!(k(&mut o, Kluc::Koniec).prekresli.is_some());
     assert_eq!(o.zameranie(), ZameranieZoznamov::Karta(59));
     let kz = o.karta(59);
-    assert!(kz.y + kz.h <= 1080.0 - TV_OKRAJ_Y + 0.5, "posledná karta viditeľná");
+    assert!(kz.y + kz.h <= 1080.0 - TV_AKCIA_Y + 0.5, "posledná karta viditeľná");
     assert_eq!(k(&mut o, Kluc::Koniec), OdozvaZoznamov::default());
     assert_eq!(k(&mut o, Kluc::StranaDole), OdozvaZoznamov::default());
     k(&mut o, Kluc::Zaciatok);
@@ -156,22 +156,24 @@ fn mys_kurzor_klik_koliesko_posuvnik() {
     assert!(o.karta(0).y < y0, "posun nadol");
     let ZameranieZoznamov::Karta(i) = o.zameranie() else { panic!() };
     let kz = o.karta(i);
-    assert!(kz.y >= o.karta(0).y && kz.y + kz.h <= 1080.0 - TV_OKRAJ_Y + 0.5);
+    assert!(kz.y >= o.karta(0).y && kz.y + kz.h <= 1080.0 - TV_AKCIA_Y + 0.5);
     o.udalost(UdalostZoznamov::Mys(Mys::Koliesko { riadky: -100 }));
     assert_eq!(o.karta(0).y, y0, "nie nad začiatok");
     // posuvník: stlačenie dole na dráhe → koniec zoznamu, ťahanie nahor → začiatok
-    let px = 1920.0 - TV_OKRAJ_X - 4.0;
-    assert_eq!(o.na_bode(px, 1000.0), Some(CielZoznamov::Posuvnik));
-    o.udalost(UdalostZoznamov::Mys(Mys::Stlacenie { x: px, y: 1000.0 }));
+    let px = 1920.0 - TV_AKCIA_X - 4.0;
+    // H130: dráha posuvníka po spodok bezpečnej plochy akcie (1040)
+    let dole = 1080.0 - TV_AKCIA_Y - 4.0;
+    assert_eq!(o.na_bode(px, dole), Some(CielZoznamov::Posuvnik));
+    o.udalost(UdalostZoznamov::Mys(Mys::Stlacenie { x: px, y: dole }));
     let posledna = o.karta(59);
-    assert!(posledna.y + posledna.h <= 1080.0 - TV_OKRAJ_Y + 0.5, "koniec viditeľný");
+    assert!(posledna.y + posledna.h <= 1080.0 - TV_AKCIA_Y + 0.5, "koniec viditeľný");
     o.udalost(UdalostZoznamov::Mys(Mys::Pohyb { x: px, y: 0.0 }));
     assert_eq!(o.karta(0).y, y0, "ťahanie na začiatok");
     o.udalost(UdalostZoznamov::Mys(Mys::Pustenie { x: px, y: 0.0 }));
     // tlačidlo + Nový zoznam
     let a = o.udalost(UdalostZoznamov::Mys(Mys::Stlacenie {
-        x: 1920.0 - TV_OKRAJ_X - 40.0,
-        y: TV_OKRAJ_Y + 20.0,
+        x: 1920.0 - TV_AKCIA_X - 40.0,
+        y: TV_AKCIA_Y + 20.0,
     }));
     assert_eq!(a.prikaz, Some(PrikazZoznamov::Novy));
     // krátky zoznam: posuvník nie je
@@ -203,10 +205,10 @@ fn pocet_titulov_v_jazyku() {
 }
 
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x >= TV_OKRAJ_X - 0.5
-        && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
-        && y >= TV_OKRAJ_Y - 0.5
-        && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
+    x >= TV_AKCIA_X - 0.5
+        && x + w <= 1920.0 - TV_AKCIA_X + 0.5
+        && y >= TV_AKCIA_Y - 0.5
+        && y + h <= 1080.0 - TV_AKCIA_Y + 0.5
 }
 
 fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {

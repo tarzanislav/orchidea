@@ -41,7 +41,7 @@ const RIADKOV_POPISU_SERIALU: usize = 3;
 /// Najviac stĺpcov tvorcov.
 const STLPCOV_TVORCOV: usize = 4;
 /// Viditeľnosť pozadia pod textom a vpravo (zvyšok je téma – kontrast textu nezávisí od obrázka).
-const POZADIE_VLAVO: f32 = 0.16;
+const POZADIE_VLAVO: f32 = 0.15;
 const POZADIE_VPRAVO: f32 = 0.45;
 
 /// Udalosť od hostiteľa.

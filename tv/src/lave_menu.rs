@@ -13,7 +13,7 @@
 //! Obsah obrazovky začína za [`LaveMenu::sirka`]. Šírka nezávisí od jazyka (najdlhší text zo všetkých jazykov).
 //!
 //! H116 (vlastník 8. 12. na 02): názvy **tučne** ([`StupnicaTv::menu`]); pás pri ľavom okraji bezpečnej plochy akcie
-//! ([`TV_AKCIA_X`], 3,5 %) – sklenená podložka leží na jej hranici, ikony a texty majú vnútorný okraj.
+//! ([`StupnicaTv::akcia_x`], 3,5 % šírky plochy) – sklenená podložka leží na jej hranici, ikony a texty majú vnútorný okraj.
 //!
 //! H121 (vlastník 8. 12. 21:01 – Náhodný výber v S3): **podpoložka** ([`LaveMenu::s_podpolozkami`]) – nižší riadok
 //! omnoho menším tučným písmom ([`LaveMenu::rez_podpolozky`]) pod položkou, text zarovnaný s jej textom; **akcia** –
@@ -29,7 +29,7 @@ use crate::udalosti::{Kluc, Mys};
 use orchidea_pismo::{DOLE, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y, tucny};
+use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_AKCIA_Y, tucny};
 use orchidea_vzhlad::prvky_tv;
 
 const H: f32 = 1080.0;
@@ -154,7 +154,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         let skupin = self.pocet_skupin() as f32;
         let n = self.polozky.len() as f32 + 1.0;
         let pevne = 2.0 * r(10.0) + (skupin - 1.0) * (r(28.0) + 2.0 * r(10.0)) + (n - 2.0).max(0.0) * r(4.0);
-        (H - 2.0 * TV_OKRAJ_Y - pevne) / n
+        (H - 2.0 * TV_AKCIA_Y - pevne) / n
     }
 
     /// **H121:** rez textov menu – tučný text stupnice ([`StupnicaTv::menu`]); keď by sa riadky ani najnižšie
@@ -263,7 +263,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         let n = self.polozky.len() as f32 + 1.0;
         let medzier =
             self.pocet_skupin() as f32 * r(28.0) + n * r(4.0) + 2.0 * r(10.0) * self.pocet_skupin() as f32;
-        let miesto = H - 2.0 * TV_OKRAJ_Y - medzier;
+        let miesto = H - 2.0 * TV_AKCIA_Y - medzier;
         (text + r(28.0)).min(miesto / n).max(text + r(6.0))
     }
 
@@ -294,7 +294,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
 
     /// H116: ľavý okraj položiek – podložka (o r(10) vľavo) na hranici bezpečnej plochy akcie.
     fn x(&self) -> f32 {
-        TV_AKCIA_X + self.stupnica.rozmer(10.0)
+        self.stupnica.akcia_x() + self.stupnica.rozmer(10.0)
     }
 
     /// Málo miesta pre obsah: názvy len pri zameranom menu (nad obsahom), inak ikony.
@@ -374,7 +374,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     pub fn oblast(&self) -> Obdlznik {
         if self.uzke && self.rozbalene {
             // menu nad obsahom stlmí celú obrazovku
-            return Obdlznik::novy(0.0, 0.0, 1920.0, H);
+            return Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, H);
         }
         if self.rozbalene {
             // s názvami bublina nie je – stačí menu s tieňom podložiek (žiadosť A 7. 12., H53)
@@ -397,7 +397,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         let dolne_od = self.polozky.iter().position(|p| p.dole).unwrap_or(self.polozky.len());
         if i < dolne_od {
             // horné skupiny zhora (H121: podpoložka má vlastnú výšku)
-            let mut y = TV_OKRAJ_Y + okraj;
+            let mut y = TV_AKCIA_Y + okraj;
             for j in 0..i {
                 y += self.vyska(j) + medzera;
                 if self.polozky[j + 1].skupina != self.polozky[j].skupina {
@@ -407,7 +407,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             Obdlznik::novy(self.x(), y, w, self.vyska(i))
         } else {
             // dolná skupina a prepínač zdola
-            let mut y = H - TV_OKRAJ_Y - okraj - h;
+            let mut y = H - TV_AKCIA_Y - okraj - h;
             for j in i..self.polozky.len() {
                 y -= self.vyska(j) + medzera;
             }
@@ -479,7 +479,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
                 self.rozbalene = !self.rozbalene;
                 OdozvaMenu {
                     prikaz: Some(PrikazMenu::Rozbalene(self.rozbalene)),
-                    prekresli: Some(Obdlznik::novy(0.0, 0.0, 1920.0, H)),
+                    prekresli: Some(Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, H)),
                 }
             }
         }
@@ -598,7 +598,15 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         // málo miesta a zamerané menu s názvami: menu je nad obsahom – podklad cez celú výšku, obsah stlmený
         if self.uzke && self.s_nazvami() {
             let sw = self.sirka_s_nazvami() - r(16.0);
-            k.obdlznik_a(sw, 0.0, 1920.0 - sw, H, 0.0, 0x000000, if t.tmava { 140.0 } else { 100.0 });
+            k.obdlznik_a(
+                sw,
+                0.0,
+                st.sirka_plochy - sw,
+                H,
+                0.0,
+                0x000000,
+                if t.tmava { 140.0 } else { 100.0 },
+            );
             k.tien_mimo(-40.0, -40.0, sw + 40.0, H + 80.0, 40.0, 0.0, 36.0, if t.tmava { 120 } else { 60 });
             k.obdlznik(-40.0, -40.0, sw + 40.0, H + 80.0, 40.0, t.okolie);
             k.lem_svetla(
@@ -683,7 +691,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             let bh = rez.velkost * (1.0 - 2.0 * DOLE) + r(20.0);
             let bw = k.sirka(txt, rez) + 2.0 * r(18.0);
             let bx = o.x + o.w + r(10.0) + r(18.0);
-            let by = (o.y + (o.h - bh) / 2.0).clamp(TV_OKRAJ_Y, H - TV_OKRAJ_Y - bh);
+            let by = (o.y + (o.h - bh) / 2.0).clamp(TV_AKCIA_Y, H - TV_AKCIA_Y - bh);
             k.tien(bx, by, bw, bh, bh / 2.0, 16.0, t.tien.max(4));
             k.obdlznik(bx, by, bw, bh, bh / 2.0, t.plocha_vyssia);
             k.lem_svetla(bx, by, bw, bh, bh / 2.0, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });

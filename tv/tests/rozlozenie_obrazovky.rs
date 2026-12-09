@@ -12,7 +12,7 @@ mod ukazka;
 
 use orchidea_tv::s3::{DomovS3, KniznicaS3, PolozkaNavigacie, UdalostKniznice, Zalozka, menu_s3};
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{MeraniaObrazovky, Rez, StupnicaTv, TV_AKCIA_X, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, Rez, StupnicaTv, TV_AKCIA_X, VelkostPisma, sirka_plochy};
 
 /// Typické televízory: meno, šírka a výška obrazu v cm (EDID, 16 : 9).
 const TELEVIZORY: [(&str, u8, u8); 6] = [
@@ -63,7 +63,7 @@ fn mriezka(st: &StupnicaTv, lavy: f32) -> Mriezka {
     let stlpec = if stlpcov > 1 { karty[1].1.x - prva.x - g } else { prva.w };
     let posledna = karty[stlpcov - 1].1;
     let koniec = posledna.x + posledna.w + (stlpec - posledna.w) / 2.0;
-    Mriezka { stlpcov, radov, plagat: (prva.w, prva.h), stlpec, vpravo: 1920.0 - koniec }
+    Mriezka { stlpcov, radov, plagat: (prva.w, prva.h), stlpec, vpravo: st.sirka_plochy - koniec }
 }
 
 fn stupnica(sw: u8, sh: u8, vp: VelkostPisma) -> StupnicaTv {
@@ -126,8 +126,8 @@ fn dynamicke_rozlozenie_pre_kazdy_televizor() {
                 // vpravo len posuvník s medzerou (a zaokrúhlenie stĺpcov na celé body)
                 let posuvnik = st.rozmer(8.0 + 16.0);
                 assert!(
-                    m.vpravo >= TV_AKCIA_X + posuvnik - 0.5
-                        && m.vpravo <= TV_AKCIA_X + posuvnik + m.stlpcov as f32 + 0.5,
+                    m.vpravo >= st.akcia_x() + posuvnik - 0.5
+                        && m.vpravo <= st.akcia_x() + posuvnik + m.stlpcov as f32 + 0.5,
                     "{co}: vpravo {}",
                     m.vpravo
                 );
@@ -170,28 +170,29 @@ use orchidea_tv::lave_menu::UdalostMenu;
 use orchidea_tv::stlpec_kategorii::StlpecKategorii;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::TV_OKRAJ_Y;
+use orchidea_vzhlad::miery::TV_AKCIA_Y;
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 
-/// Televízory celej skúšky: meno, šírka a výška obrazu v cm (EDID) a režimy obrazu (meno, mierka kresliča).
-/// Plocha obrazoviek je vždy 1920 × 1080 bodov; 720p kreslí v mierke 2/3, 4K v mierke 2. Široké televízory 21 : 9
-/// (2560 × 1080, 3840 × 1600) dostanú od KLÍČa dnes režim 16 : 9 (`vhodny_rezim` púšťa len 16 : 9 a 3840 × 2160) –
-/// kreslí sa v mierke 1, stupnicu určí ich výška obrazu z EDID.
+/// Televízory celej skúšky: meno, šírka a výška obrazu v cm (EDID), rozhranie (šírka × výška snímky – z neho šírka
+/// plochy, [`sirka_plochy`]) a režimy obrazu (meno, mierka kresliča). Výška plochy je vždy 1080 bodov; 720p kreslí
+/// v mierke 2/3, 4K v mierke 2. **H130:** široké televízory 21 : 9 majú plochu širšiu (2560 × 1080 → 2560 bodov,
+/// 3840 × 1600 Úsporná → snímka 2592 × 1080, Ostrá v mierke 1,48), 16 : 9 presne 1920.
 type Rezimy = &'static [(&'static str, f32)];
 const P720: (&str, f32) = ("1280×720", 2.0 / 3.0);
 const P1080: (&str, f32) = ("1920×1080", 1.0);
 const P4K: (&str, f32) = ("3840×2160", 2.0);
-const VSETKY_TV: [(&str, u8, u8, Rezimy); 9] = [
-    ("32″", 71, 40, &[P720, P1080]),
-    ("43″", 95, 54, &[P720, P1080, P4K]),
-    ("55″", 122, 68, &[P1080, P4K]),
-    ("65″", 144, 81, &[P1080, P4K]),
-    ("75″", 166, 93, &[P4K]),
-    ("85″", 188, 106, &[P4K]),
-    ("34″ 21:9 2560×1080", 80, 34, &[("2560×1080 (režim 1920×1080)", 1.0)]),
-    ("58″ 21:9 2560×1080", 136, 58, &[("2560×1080 (režim 1920×1080)", 1.0)]),
-    ("38″ 21:9 3840×1600", 89, 37, &[("3840×1600 (režim 1920×1080)", 1.0)]),
+type Televizor = (&'static str, u8, u8, (u32, u32), Rezimy);
+const VSETKY_TV: [Televizor; 9] = [
+    ("32″", 71, 40, (1920, 1080), &[P720, P1080]),
+    ("43″", 95, 54, (1920, 1080), &[P720, P1080, P4K]),
+    ("55″", 122, 68, (1920, 1080), &[P1080, P4K]),
+    ("65″", 144, 81, (1920, 1080), &[P1080, P4K]),
+    ("75″", 166, 93, (1920, 1080), &[P4K]),
+    ("85″", 188, 106, (1920, 1080), &[P4K]),
+    ("34″ 21:9", 80, 34, (2560, 1080), &[("2560×1080", 1.0)]),
+    ("58″ 21:9", 136, 58, (2560, 1080), &[("2560×1080", 1.0)]),
+    ("38″ 21:9", 89, 37, (2592, 1080), &[("3840×1600 Úsporná", 1.0), ("3840×1600 Ostrá", 1600.0 / 1080.0)]),
 ];
 
 const TERAZ: i64 = 1_796_416_200;
@@ -367,7 +368,7 @@ fn obrazovky(st: StupnicaTv) -> Vec<(&'static str, Kreslenie)> {
         "knižnica S3 – filtre náhodného výberu, menu",
         Box::new(move |m, j| {
             let mut k = if menu.nad_obsahom() {
-                Kreslic::novy(1920.0, 1080.0, m, NOC.okolie)
+                Kreslic::novy(st.sirka_plochy, 1080.0, m, NOC.okolie)
             } else {
                 kn.kresli(&vz(j), m)
             };
@@ -413,25 +414,27 @@ fn obrazovky(st: StupnicaTv) -> Vec<(&'static str, Kreslenie)> {
     v
 }
 
-/// Texty obrazovky (bez ikon a prázdnych): kreslenie s meraním textov.
-fn texty(kresli: &Kreslenie, m: f32, j: Jazyk) -> Vec<Meranie> {
+/// Texty obrazovky (bez ikon a prázdnych): kreslenie s meraním textov; obraz má rozmer plochy `sirka` × 1080 bodov
+/// v mierke `m`.
+fn texty(kresli: &Kreslenie, sirka: f32, m: f32, j: Jazyk) -> Vec<Meranie> {
     merat_kontrast(true);
     let mut k = kresli(m, j);
     merat_kontrast(false);
     assert_eq!(
         (k.p.sirka, k.p.vyska),
-        ((1920.0 * m).round() as usize, (1080.0 * m).round() as usize),
+        ((sirka * m).round() as usize, (1080.0 * m).round() as usize),
         "rozmer obrazu"
     );
     k.merania.take().unwrap_or_default().into_iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect()
 }
 
-/// Bezpečná plocha akcie vodorovne (3,5 %), zvislo 5 % (H116).
-fn v_ploche(m: &Meranie) -> bool {
-    m.x >= TV_AKCIA_X - 0.5
-        && m.x + m.w <= 1920.0 - TV_AKCIA_X + 0.5
-        && m.y >= TV_OKRAJ_Y - 0.5
-        && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5
+/// Bezpečná plocha akcie vodorovne (3,5 % šírky plochy – H116, H130 aj 21 : 9) a zvislo (3,5 % – H130, do H130 5 %).
+fn v_ploche(st: &StupnicaTv, m: &Meranie) -> bool {
+    let x = st.akcia_x();
+    m.x >= x - 0.5
+        && m.x + m.w <= st.sirka_plochy - x + 0.5
+        && m.y >= TV_AKCIA_Y - 0.5
+        && m.y + m.h <= 1080.0 - TV_AKCIA_Y + 0.5
 }
 
 /// H116: každý televízor (32″–85″, 21 : 9) × veľkosť písma × jazyk (cs, sk, en) – knižnica a domov S3 s menu,
@@ -446,11 +449,11 @@ fn kazdy_televizor_rezim_pismo_a_jazyk() {
     let mut chyby = Vec::new();
     let mut skusane: Vec<StupnicaTv> = Vec::new();
     for vp in VelkostPisma::VSETKY {
-        for (tv, sw, sh, rezimy) in VSETKY_TV {
-            let st = stupnica(sw, sh, vp);
+        for (tv, sw, sh, (rw, rh), rezimy) in VSETKY_TV {
+            let st = stupnica(sw, sh, vp).na_plochu(sirka_plochy(rw, rh));
             let nova = !skusane.contains(&st);
             skusane.push(st);
-            // režimy 720p / 4K len pri Bežnom písme (rozloženie v bodoch nezávisí od režimu)
+            // režimy 720p / 4K (21 : 9 Ostrá) len pri Bežnom písme (rozloženie v bodoch nezávisí od režimu)
             let rezimy: Vec<(&str, f32)> =
                 rezimy.iter().copied().filter(|&(_, m)| m != 1.0 && vp == VelkostPisma::Bezne).collect();
             if !nova && rezimy.is_empty() {
@@ -463,12 +466,12 @@ fn kazdy_televizor_rezim_pismo_a_jazyk() {
                         continue;
                     }
                     let n = format!("{tv} {} {} {meno}", vp.text(), j.kod());
-                    let t = texty(&kresli, 1.0, j);
+                    let t = texty(&kresli, st.sirka_plochy, 1.0, j);
                     if t.len() < 4 {
                         chyby.push(format!("{n}: málo textov ({})", t.len()));
                     }
                     for m in &t {
-                        if !v_ploche(m) {
+                        if !v_ploche(&st, m) {
                             chyby.push(format!(
                                 "{n}: „{}“ mimo bezpečnej plochy ({:.0}, {:.0}, {:.0} × {:.0})",
                                 m.co, m.x, m.y, m.w, m.h
@@ -495,7 +498,7 @@ fn kazdy_televizor_rezim_pismo_a_jazyk() {
                         for &(rezim, mr) in &rezimy {
                             // karty a texty na celých obrazových bodoch: pri 720p je bod obrazu 1,5 bodu plochy
                             let tol = 0.5 + 1.0 / mr;
-                            let tr = texty(&kresli, mr, j);
+                            let tr = texty(&kresli, st.sirka_plochy, mr, j);
                             if tr.len() != t.len() {
                                 chyby.push(format!(
                                     "{n} {rezim}: {} textov, pri 1920×1080 {}",
@@ -681,4 +684,116 @@ fn snimky() {
             std::fs::write(priecinok.join(subor), k.p.png()).expect("zápis");
         }
     }
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// H130 – plocha podľa pomeru strán (21 : 9), dolná hranica mierky 0,55, zvislý okraj 3,5 %
+
+/// H130 tabuľka: 16 : 9 televízory a 21 : 9 (34″ a 21 : 9 s výškou obrazu 43″) pri bežnom, väčšom, najväčšom
+/// (a menšom) písme – knižnica S3 s menu s názvami a Živá TV (mriežka staníc); rovnaký riadok ako meranie PRED
+/// na b27d2a9: `cargo test -p orchidea-tv --test rozlozenie_obrazovky h130_tabulka -- --nocapture`.
+const TV_H130: [(&str, u8, u8, (u32, u32)); 8] = [
+    ("32″", 71, 40, (1920, 1080)),
+    ("43″", 95, 54, (1920, 1080)),
+    ("55″", 122, 68, (1920, 1080)),
+    ("65″", 144, 81, (1920, 1080)),
+    ("75″", 166, 93, (1920, 1080)),
+    ("85″", 188, 106, (1920, 1080)),
+    ("34″ 21:9", 80, 34, (2560, 1080)),
+    ("21:9 ako 43″", 128, 54, (2560, 1080)),
+];
+
+#[test]
+fn h130_tabulka() {
+    let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Vacsie, VelkostPisma::Najvacsie, VelkostPisma::Mensie] {
+        for (meno, sw, sh, (rw, rh)) in TV_H130 {
+            let st = stupnica(sw, sh, vp).na_plochu(sirka_plochy(rw, rh));
+            let menu = menu_s3(st, PolozkaNavigacie::Filmy, true);
+            let m = mriezka(&st, menu.sirka());
+            let s = kniznica(st, menu.sirka());
+            let hore = s.karty_na_obrazovke()[0].1.y;
+            let n = st.nazov_karty();
+            let (zs, zr) = ziva(st, true, false).rozmer_mriezky();
+            println!(
+                "RIADOK|{meno}|{}|{:.3}|{}|{}|{}|{:.0}{}|{} × {}|{:.0} × {:.0}|{:.0}|{}|{:.0}|{:.0}|{:.0}|{zs} × {zr}|{:.0}",
+                vp.text(),
+                st.mierka,
+                st.text.velkost,
+                n.velkost,
+                st.rok_karty().velkost,
+                menu.sirka(),
+                if menu.sirka() < menu.sirka_s_nazvami() { " (úzke)" } else { "" },
+                m.stlpcov,
+                m.radov,
+                m.plagat.0,
+                m.plagat.1,
+                m.stlpec,
+                znakov(&k, m.stlpec, n),
+                m.vpravo,
+                hore,
+                TV_AKCIA_Y,
+                st.sirka_plochy,
+            );
+        }
+    }
+}
+
+/// H130 (a): 16 : 9 televízor sa nezmení ani o bod – plocha od správcu systému pre každé rozhranie 16 : 9 (1080p,
+/// 720p, 4K, 1366 × 768) dá tie isté obrazy všetkých obrazoviek s menu ako stupnica bez plochy (pred H130).
+#[test]
+fn h130_plocha_16_9_bez_zmeny() {
+    for (sw, sh, vp) in [(95u8, 54u8, VelkostPisma::Bezne), (144, 81, VelkostPisma::Najvacsie)] {
+        let pred = stupnica(sw, sh, vp);
+        let obr_pred = obrazovky(pred);
+        for (w, h) in [(1920u32, 1080u32), (1280, 720), (3840, 2160), (1366, 768)] {
+            let po = pred.na_plochu(sirka_plochy(w, h));
+            assert_eq!(po, pred, "{w}×{h}");
+            for ((meno, a), (_, b)) in obr_pred.iter().zip(obrazovky(po).iter()) {
+                let (ka, kb) = (a(1.0, Jazyk::Sk), b(1.0, Jazyk::Sk));
+                assert_eq!((ka.p.sirka, ka.p.vyska), (1920, 1080), "{meno}");
+                assert!(ka.p.body == kb.p.body, "{sw}×{sh} {w}×{h} {meno}: obraz sa zmenil");
+            }
+        }
+    }
+}
+
+/// H130 (a, b): väčšia obrazovka = viac plagátov – 75″ a 85″ majú viac stĺpcov ako 65″ (bežné písmo), stĺpec aspoň
+/// na vzorový názov (14 znakov); 21 : 9 s výškou obrazu 43″ má viac stĺpcov ako 43″ 16 : 9 a plochu až po okraj
+/// akcie (3,5 % šírky); zvislý okraj obrazoviek s menu 3,5 % (40 bodov – pri každom režime, výška plochy je 1080).
+#[test]
+fn h130_vacsia_obrazovka_viac_stlpcov() {
+    let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
+    let stlpce = |sw: u8, sh: u8, plocha: (u32, u32)| {
+        let st = stupnica(sw, sh, VelkostPisma::Bezne).na_plochu(sirka_plochy(plocha.0, plocha.1));
+        let menu = menu_s3(st, PolozkaNavigacie::Filmy, true);
+        let m = mriezka(&st, menu.sirka());
+        assert!(
+            znakov(&k, m.stlpec, st.nazov_karty()) >= 14,
+            "{sw}×{sh}: stĺpec {} pre {:?}",
+            m.stlpec,
+            st.nazov_karty()
+        );
+        (m.stlpcov, ziva(st, true, false).rozmer_mriezky().0, m.vpravo, st)
+    };
+    let (s65, z65, ..) = stlpce(144, 81, (1920, 1080));
+    let (s75, z75, ..) = stlpce(166, 93, (1920, 1080));
+    let (s85, z85, ..) = stlpce(188, 106, (1920, 1080));
+    assert!(s75 > s65 && s85 > s65 && s85 >= s75, "S3: 65″ {s65}, 75″ {s75}, 85″ {s85}");
+    assert!(z75 >= z65 && z85 >= z75, "Živá TV: 65″ {z65}, 75″ {z75}, 85″ {z85}");
+    let (s43, z43, ..) = stlpce(95, 54, (1920, 1080));
+    let (s21, z21, vpravo, st) = stlpce(128, 54, (2560, 1080));
+    assert!(s21 > s43 && z21 > z43, "21 : 9: S3 {s21} (16 : 9 {s43}), Živá TV {z21} ({z43})");
+    assert_eq!(st.akcia_x(), 92.0);
+    assert!(vpravo >= 92.0 && vpravo <= 92.0 + st.rozmer(24.0) + s21 as f32 + 0.5, "vpravo {vpravo}");
+    const { assert!(TV_AKCIA_Y == 40.0 && TV_AKCIA_Y >= 0.035 * 1080.0 && TV_AKCIA_Y < 0.04 * 1080.0) };
+    // knižnica: hlavička na hranici 3,5 % zhora
+    let st = stupnica(95, 54, VelkostPisma::Bezne);
+    let menu = menu_s3(st, PolozkaNavigacie::Filmy, true);
+    let kn = kniznica(st, menu.sirka());
+    merat_kontrast(true);
+    let mut kr = kn.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
+    merat_kontrast(false);
+    let hore = kr.merania.take().unwrap_or_default().iter().map(|m| m.y).fold(f32::MAX, f32::min);
+    assert!((TV_AKCIA_Y..TV_AKCIA_Y + 40.0).contains(&hore), "najvyšší text {hore}");
 }

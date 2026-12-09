@@ -15,6 +15,10 @@
 //!   Amlogic G12, RPi 4/400/5 – nie RPi 3 a staršie) a len režimy, ktoré KMS v zozname konektora naozaj má (ovládač
 //!   jadra v ňom nechá len režimy, ktoré výstup HDMI zvládne – na RPi 4 bez `hdmi_enable_4kp60` len 4K do 30 Hz).
 //!   Predvolený režim Domova ostáva Full HD (meranie: 4K +23 °C, chladný systém) – 4K len na voľbu vlastníka.
+//!   **H130 (vlastník 8. 12.: „prispôsobiť celej obrazovke“):** široký televízor 21 : 9 ([`siroky_televizor`] –
+//!   natívny režim z EDID 21 : 9) má na výber aj **2560 × 1080** ([`vhodny_rezim`]) a na doske 4K **3440 × 1440**
+//!   a **3840 × 1600** ([`vhodny_rezim_siroky`]); obrazovky s menu sa rozložia do celej šírky (plocha 2560 až
+//!   2592 bodov – `miery::sirka_plochy`), ostatné ležia v strede (pásy po bokoch). Televízor 16 : 9 bez zmeny.
 //! - **Ostrosť rozhrania pri 4K** (H49, [`rozhranie`]): **Úsporná (1080p)** – predvolená: Domov a obrazovky TV sa
 //!   kreslia do snímky 1920 × 1080 a na 3840 × 2160 ich zväčší obvod obrazu (rovina KMS so `SRC` 1920 × 1080 a
 //!   `CRTC` 3840 × 2160 – `kms::obdlznik_roviny`, ovládače `kms::zvacsenie_roviny`); keď ovládač zväčšenie
@@ -400,10 +404,40 @@ pub fn obnovovanie_mhz(r: &Rezim) -> u32 {
 }
 
 /// Režim, ktorý sa smie ponúknuť na výber (a použiť z karty): progresívny, 720 – 1080 riadkov, 16 : 9 (± 2 %,
-/// aj 1366 × 768), 49 – 61 Hz.
+/// aj 1366 × 768), 49 – 61 Hz. **H130:** aj široký 21 : 9 s 1080 riadkami (2560 × 1080) – na výber ho
+/// [`zoznam_rezimov`] dá len širokému televízoru ([`siroky_televizor`]).
 pub fn vhodny_rezim(r: &Rezim) -> bool {
     let pomer = (r.sirka as f64 * 9.0 - r.vyska as f64 * 16.0).abs() <= r.vyska as f64 * 16.0 * 0.02;
-    !r.prekladany && (720..=1080).contains(&r.vyska) && pomer && (49.0..=61.0).contains(&r.obnova)
+    let siroky = r.vyska == 1080 && rezim_21_9(r);
+    !r.prekladany && (720..=1080).contains(&r.vyska) && (pomer || siroky) && (49.0..=61.0).contains(&r.obnova)
+}
+
+/// H130: pomer strán 21 : 9 – 64 : 27 (2560 × 1080, 2,370), 43 : 18 (3440 × 1440, 2,389), 12 : 5 (3840 × 1600,
+/// 2,4); ± 2 % okolo 2,37 až 2,4.
+pub fn rezim_21_9(r: &Rezim) -> bool {
+    let p = r.sirka as f64 / r.vyska.max(1) as f64;
+    (2.32..=2.45).contains(&p)
+}
+
+/// **H130:** široký režim nad 1080 riadkov – **3440 × 1440** a **3840 × 1600** (21 : 9), progresívny, 24 – 60 Hz;
+/// takt HDMI ako 4K (3840 × 1600 pri 60 Hz ~ 2/3 taktu 4K60) – len na doske, ktorá zvládne 4K ([`vhodny`]).
+/// Rozhranie ako pri 4K podľa ostrosti ([`rozhranie`]: Úsporná 2580 × 1080 / 2592 × 1080 zväčšené rovinou).
+pub fn vhodny_rezim_siroky(r: &Rezim) -> bool {
+    !r.prekladany
+        && matches!((r.sirka, r.vyska), (3440, 1440) | (3840, 1600))
+        && (23.0..=61.0).contains(&r.obnova)
+}
+
+/// **H130:** široký televízor (21 : 9) – preferovaný režim z EDID (prvý podrobný časovač = natívne rozlíšenie
+/// panelu) má pomer 21 : 9. Len vtedy sa na výber ponúknu režimy 21 : 9 – televízor 16 : 9, ktorý 2560 × 1080
+/// v zozname tiež má (napr. pre počítače), ostáva bez zmeny.
+pub fn siroky_televizor(rezimy: &[Rezim]) -> bool {
+    rezimy.iter().any(|r| r.preferovany && rezim_21_9(r))
+}
+
+/// H130: režim na výber pre tento televízor – [`vhodny`]; 21 : 9 len na širokom televízore.
+fn vhodny_pre(r: &Rezim, doska_4k: bool, siroky: bool) -> bool {
+    vhodny(r, doska_4k) && (siroky || !rezim_21_9(r))
 }
 
 /// H49: režim 4K na výber – progresívny 3840 × 2160 (UHD, 16 : 9; nie DCI 4096 × 2160), 24 – 60 Hz (23,976 až 60 Hz
@@ -412,9 +446,10 @@ pub fn vhodny_rezim_4k(r: &Rezim) -> bool {
     !r.prekladany && r.sirka == 3840 && r.vyska == 2160 && (23.0..=61.0).contains(&r.obnova)
 }
 
-/// H49: režim na výber podľa dosky – Full HD a menšie vždy ([`vhodny_rezim`]), 4K len na doske, ktorá ho zvládne.
+/// H49: režim na výber podľa dosky – Full HD a menšie vždy ([`vhodny_rezim`]), 4K len na doske, ktorá ho zvládne;
+/// H130: rovnako 3440 × 1440 a 3840 × 1600 ([`vhodny_rezim_siroky`]).
 pub fn vhodny(r: &Rezim, doska_4k: bool) -> bool {
-    vhodny_rezim(r) || (doska_4k && vhodny_rezim_4k(r))
+    vhodny_rezim(r) || (doska_4k && (vhodny_rezim_4k(r) || vhodny_rezim_siroky(r)))
 }
 
 /// H49: zvládne doska 4K (3840 × 2160) na výstupe HDMI? Podľa `/proc/device-tree/compatible` (zoznam oddelený
@@ -514,9 +549,10 @@ pub struct ZoznamRezimov {
 /// (4K televízor – chladný systém odporúča Full HD aj pri 4K na výber), odporúčaný je režim, ktorý KLÍČ vyberá pre
 /// Domov sám (`kms::vyber_rezim_domov`).
 pub fn zoznam_rezimov(rezimy: &[Rezim], aktualny: usize, doska_4k: bool) -> ZoznamRezimov {
+    let siroky = siroky_televizor(rezimy);
     let mut vybrane: Vec<usize> = Vec::new();
     for (i, r) in rezimy.iter().enumerate() {
-        if !(vhodny(r, doska_4k) || i == aktualny) {
+        if !(vhodny_pre(r, doska_4k, siroky) || i == aktualny) {
             continue;
         }
         let rovnaky = vybrane.iter().position(|&j| {
@@ -556,12 +592,14 @@ pub fn zoznam_rezimov(rezimy: &[Rezim], aktualny: usize, doska_4k: bool) -> Zozn
 }
 
 /// Uložený režim v zozname televízora: rovnaké rozmery, obnovovanie najviac o 0,05 Hz iné (najbližšie), len
-/// [`vhodny`] (ručne prepísaná karta nespustí prekladaný režim ani 4K na doske, ktorá ho nezvládne – H49).
+/// [`vhodny`] (ručne prepísaná karta nespustí prekladaný režim ani 4K na doske, ktorá ho nezvládne – H49; H130 ani
+/// 21 : 9 na televízore 16 : 9).
 pub fn vyber_ulozeny(rezimy: &[Rezim], u: &UlozenyRezim, doska_4k: bool) -> Option<usize> {
+    let siroky = siroky_televizor(rezimy);
     rezimy
         .iter()
         .enumerate()
-        .filter(|(_, r)| vhodny(r, doska_4k) && r.sirka == u.sirka && r.vyska == u.vyska)
+        .filter(|(_, r)| vhodny_pre(r, doska_4k, siroky) && r.sirka == u.sirka && r.vyska == u.vyska)
         .map(|(i, r)| (i, obnovovanie_mhz(r).abs_diff(u.obnovovanie_mhz)))
         .filter(|(_, d)| *d <= 50)
         .min_by_key(|(_, d)| *d)
@@ -1019,6 +1057,74 @@ mod skusky {
             vhodny_rezim_4k(&rezim(3840, 2160, 23.976, false))
                 && !vhodny_rezim_4k(&rezim(3840, 2160, 120.0, false))
         );
+    }
+
+    /// H130: režimy 21 : 9 – 2560 × 1080 (49 – 61 Hz) na každej doske, 3440 × 1440 a 3840 × 1600 len na doske 4K;
+    /// ponúknu sa len širokému televízoru (preferovaný režim 21 : 9), televízor 16 : 9 s 2560 × 1080 v zozname
+    /// ostáva bez zmeny; rozhranie a šírka plochy (2560, 2580, 2592 bodov).
+    #[test]
+    fn h130_rezimy_21_9() {
+        assert!(
+            vhodny_rezim(&rezim(2560, 1080, 60.0, false)) && vhodny_rezim(&rezim(2560, 1080, 50.0, false))
+        );
+        assert!(
+            !vhodny_rezim(&rezim(2560, 1080, 30.0, false)) && !vhodny_rezim(&rezim(3440, 1440, 60.0, false))
+        );
+        assert!(!vhodny_rezim(&rezim(1920, 800, 60.0, false)), "21 : 9 pod 1080 riadkov nie");
+        assert!(
+            vhodny(&rezim(3440, 1440, 60.0, false), true) && !vhodny(&rezim(3440, 1440, 60.0, false), false)
+        );
+        assert!(
+            vhodny(&rezim(3840, 1600, 24.0, false), true) && !vhodny(&rezim(3840, 1600, 60.0, false), false)
+        );
+        assert!(!vhodny(&rezim(3840, 1600, 120.0, false), true));
+        // široký televízor: natívne 2560 × 1080 – v zozname 2560 × 1080 (odporúčaný) aj 1920 × 1080
+        let siroky = vec![
+            rezim(2560, 1080, 60.0, true),
+            rezim(2560, 1080, 50.0, false),
+            rezim(1920, 1080, 60.0, false),
+            rezim(1920, 1080, 50.0, false),
+            rezim(3840, 1600, 30.0, false),
+        ];
+        assert!(siroky_televizor(&siroky));
+        let z = zoznam_rezimov(&siroky, 3, false);
+        let w: Vec<(u16, u16)> = z.rezimy.iter().map(|r| (r.sirka, r.vyska)).collect();
+        assert_eq!(w, vec![(2560, 1080), (2560, 1080), (1920, 1080), (1920, 1080)]);
+        assert!(z.rezimy[0].odporucany);
+        assert_eq!(zoznam_rezimov(&siroky, 3, true).rezimy[0].vyska, 1600);
+        let u = UlozenyRezim { sirka: 2560, vyska: 1080, obnovovanie_mhz: 50_000 };
+        assert_eq!(vyber_ulozeny(&siroky, &u, false), Some(1));
+        // televízor 16 : 9, ktorý 2560 × 1080 tiež ponúka: zoznam ako pred H130, uložený 2560 × 1080 sa nepoužije
+        let tv16 = vec![
+            rezim(1920, 1080, 60.0, true),
+            rezim(1920, 1080, 50.0, false),
+            rezim(2560, 1080, 60.0, false),
+            rezim(1280, 720, 60.0, false),
+        ];
+        assert!(!siroky_televizor(&tv16));
+        let z = zoznam_rezimov(&tv16, 1, true);
+        assert!(z.rezimy.iter().all(|r| r.sirka != 2560), "{:?}", z.rezimy);
+        assert_eq!(z.rezimy.len(), 3);
+        assert_eq!(vyber_ulozeny(&tv16, &u, true), None);
+        // rozhranie a šírka plochy obrazoviek TV
+        use orchidea_vzhlad::miery::sirka_plochy;
+        let plocha = |r: &Rezim, o| {
+            let roz = rozhranie(r, o);
+            (roz.kreslenie.sirka, roz.mierka, sirka_plochy(roz.kreslenie.sirka, roz.kreslenie.vyska))
+        };
+        assert_eq!(plocha(&rezim(2560, 1080, 60.0, true), OstrostRozhrania::Usporna), (2560, 1.0, 2560.0));
+        assert_eq!(plocha(&rezim(3440, 1440, 60.0, false), OstrostRozhrania::Usporna), (2580, 1.0, 2580.0));
+        assert_eq!(plocha(&rezim(3840, 1600, 30.0, false), OstrostRozhrania::Usporna), (2592, 1.0, 2592.0));
+        let (w, m, p) = plocha(&rezim(3840, 1600, 30.0, false), OstrostRozhrania::Ostra);
+        assert_eq!((w, p), (3840, 2592.0));
+        assert!((p * m - 3840.0).abs() < 0.5);
+        for r in
+            [rezim(1920, 1080, 50.0, true), rezim(1280, 720, 60.0, false), rezim(3840, 2160, 30.0, false)]
+        {
+            for o in [OstrostRozhrania::Usporna, OstrostRozhrania::Ostra] {
+                assert_eq!(plocha(&r, o).2, 1920.0, "{}×{}", r.sirka, r.vyska);
+            }
+        }
     }
 
     #[test]

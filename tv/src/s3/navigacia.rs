@@ -123,7 +123,7 @@ pub fn menu_s3(
     let mut m = LaveMenu::nove(st, polozky, aktivna, rozbalene)
         .s_podpolozkami(&[P::FiltreNahodneho], &[P::NahodnyVyber, P::FiltreNahodneho]);
     // hlavička knižnice (záložky a triedenie) a karty potrebujú aspoň takúto šírku – inak názvy len pri zameraní
-    m.nastav_uzke(crate::s3::kniznica::PRAVY - m.sirka_s_nazvami() < st.rozmer(1150.0));
+    m.nastav_uzke(crate::s3::kniznica::pravy(&st) - m.sirka_s_nazvami() < st.rozmer(1150.0));
     m
 }
 

@@ -14,10 +14,9 @@ use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{StupnicaTv, TV_AKCIA_Y, TV_OKRAJ_X};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
-const W: f32 = 1920.0;
 const H: f32 = 1080.0;
 
 /// Doplnok v zozname (z `lyra_doplnky::Doplnok` – adresa len ako označenie).
@@ -267,8 +266,8 @@ impl SpravaDoplnkov {
         v
     }
 
-    fn cela() -> Option<Obdlznik> {
-        Some(Obdlznik::novy(0.0, 0.0, W, H))
+    fn cela(&self) -> Option<Obdlznik> {
+        Some(Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, H))
     }
 
     // ------------------------------------------------------------------------------------------- rozloženie
@@ -286,9 +285,9 @@ impl SpravaDoplnkov {
     fn zoznam_y(&self) -> (f32, f32, Option<f32>) {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
-        let nadpis = TV_OKRAJ_Y + HORE * st.nadpis.velkost;
+        let nadpis = TV_AKCIA_Y + HORE * st.nadpis.velkost;
         let pod_nadpisom = nadpis - DOLE * st.nadpis.velkost;
-        let dole = H - TV_OKRAJ_Y - rozstup_riadkov(st.text) - r(12.0);
+        let dole = H - TV_AKCIA_Y - rozstup_riadkov(st.text) - r(12.0);
         // návod jeden riadok, keď ostane aspoň 3 riadky zoznamu
         let s_navodom = pod_nadpisom + r(16.0) + rozstup_riadkov(st.text) + r(20.0);
         if (dole - s_navodom) / (self.riadok_h() + r(8.0)) >= 3.0 {
@@ -316,7 +315,7 @@ impl SpravaDoplnkov {
 
     fn oblast_zoznamu(&self) -> Option<Obdlznik> {
         let (hore, _, _) = self.zoznam_y();
-        Some(Obdlznik::novy(0.0, hore - 24.0, W, H - hore + 24.0))
+        Some(Obdlznik::novy(0.0, hore - 24.0, self.stupnica.sirka_plochy, H - hore + 24.0))
     }
 
     // ------------------------------------------------------------------------------------------- udalosti
@@ -339,7 +338,7 @@ impl SpravaDoplnkov {
                 self.riadok = self.riadok.min(self.doplnky.len());
                 self.hlasenie = None;
                 self.posun();
-                OdozvaDoplnkov { prikaz: None, prekresli: Self::cela() }
+                OdozvaDoplnkov { prikaz: None, prekresli: self.cela() }
             }
             UdalostDoplnkov::Chyba(ch) => {
                 if let Stav::Pridavam(adresa) = &self.stav {
@@ -349,11 +348,11 @@ impl SpravaDoplnkov {
                 } else {
                     self.hlasenie = Some(ch);
                 }
-                OdozvaDoplnkov { prikaz: None, prekresli: Self::cela() }
+                OdozvaDoplnkov { prikaz: None, prekresli: self.cela() }
             }
             UdalostDoplnkov::Poskodeny => {
                 self.stav = Stav::Poskodeny;
-                OdozvaDoplnkov { prikaz: None, prekresli: Self::cela() }
+                OdozvaDoplnkov { prikaz: None, prekresli: self.cela() }
             }
             UdalostDoplnkov::Kluc(k) => self.kluc(k).unwrap_or(nic),
         }
@@ -370,11 +369,11 @@ impl SpravaDoplnkov {
                 OdozvaZadania::Hotovo(t) => {
                     let t = t.trim().to_string();
                     self.stav = Stav::Pridavam(t.clone());
-                    s(Some(PrikazDoplnkov::Pridaj(t)), Self::cela())
+                    s(Some(PrikazDoplnkov::Pridaj(t)), self.cela())
                 }
                 OdozvaZadania::Spat => {
                     self.stav = Stav::Zoznam;
-                    s(None, Self::cela())
+                    s(None, self.cela())
                 }
             },
             Stav::Pridavam(_) => None,
@@ -383,7 +382,7 @@ impl SpravaDoplnkov {
                     self.stav = Stav::Zoznam;
                     self.doplnky.clear();
                     self.riadok = 0;
-                    s(Some(PrikazDoplnkov::ZacatOdznova), Self::cela())
+                    s(Some(PrikazDoplnkov::ZacatOdznova), self.cela())
                 }
                 Kluc::Spat => s(Some(PrikazDoplnkov::Zavriet), None),
                 _ => None,
@@ -393,18 +392,18 @@ impl SpravaDoplnkov {
                 match k {
                     Kluc::Vlavo | Kluc::Vpravo | Kluc::Hore | Kluc::Dole => {
                         *ano = !*ano;
-                        s(None, Self::cela())
+                        s(None, self.cela())
                     }
                     Kluc::Ok if *ano => {
                         self.doplnky.remove(i);
                         self.stav = Stav::Zoznam;
                         self.riadok = i.min(self.doplnky.len()).max(usize::from(!self.doplnky.is_empty()));
                         self.posun();
-                        s(Some(PrikazDoplnkov::Odober(i)), Self::cela())
+                        s(Some(PrikazDoplnkov::Odober(i)), self.cela())
                     }
                     Kluc::Ok | Kluc::Spat => {
                         self.stav = Stav::Akcie(i, self.akcie(i).len() - 1);
-                        s(None, Self::cela())
+                        s(None, self.cela())
                     }
                     _ => None,
                 }
@@ -415,22 +414,22 @@ impl SpravaDoplnkov {
                 match k {
                     Kluc::Hore if a > 0 => {
                         self.stav = Stav::Akcie(i, a - 1);
-                        s(None, Self::cela())
+                        s(None, self.cela())
                     }
                     Kluc::Dole if a + 1 < akcie.len() => {
                         self.stav = Stav::Akcie(i, a + 1);
-                        s(None, Self::cela())
+                        s(None, self.cela())
                     }
                     Kluc::Spat => {
                         self.stav = Stav::Zoznam;
-                        s(None, Self::cela())
+                        s(None, self.cela())
                     }
                     Kluc::Ok => match akcie[a] {
                         AkciaDoplnku::ZapnutVypnut => {
                             let z = !self.doplnky[i].zapnuty;
                             self.doplnky[i].zapnuty = z;
                             self.stav = Stav::Zoznam;
-                            s(Some(PrikazDoplnkov::Zapni(i, z)), Self::cela())
+                            s(Some(PrikazDoplnkov::Zapni(i, z)), self.cela())
                         }
                         AkciaDoplnku::Vyssie | AkciaDoplnku::Nizsie => {
                             let j = if akcie[a] == AkciaDoplnku::Vyssie { i - 1 } else { i + 1 };
@@ -442,15 +441,15 @@ impl SpravaDoplnkov {
                             let nove = self.akcie(j);
                             let na = nove.iter().position(|x| *x == akcie[a]).unwrap_or(0);
                             self.stav = Stav::Akcie(j, na);
-                            s(Some(PrikazDoplnkov::Presun(i, j)), Self::cela())
+                            s(Some(PrikazDoplnkov::Presun(i, j)), self.cela())
                         }
                         AkciaDoplnku::Obnovit => {
                             self.stav = Stav::Zoznam;
-                            s(Some(PrikazDoplnkov::Obnov(i)), Self::cela())
+                            s(Some(PrikazDoplnkov::Obnov(i)), self.cela())
                         }
                         AkciaDoplnku::Odobrat => {
                             self.stav = Stav::Odobrat(i, false);
-                            s(None, Self::cela())
+                            s(None, self.cela())
                         }
                     },
                     _ => None,
@@ -485,14 +484,14 @@ impl SpravaDoplnkov {
                         self.hlasenie = None;
                         self.stav =
                             Stav::Pridanie(Box::new(ZadanieTextu::nove(self.stupnica, POLE_ADRESY, None)));
-                        s(None, Self::cela())
+                        s(None, self.cela())
                     }
                     Kluc::Ok | Kluc::Ponuka => {
                         if self.riadok == 0 {
                             return None;
                         }
                         self.stav = Stav::Akcie(self.riadok - 1, 0);
-                        s(None, Self::cela())
+                        s(None, self.cela())
                     }
                     Kluc::Spat => s(Some(PrikazDoplnkov::Zavriet), None),
                     // napísané písmeno skočí na ďalší doplnok, ktorý ním začína (vlastník 6. 12., `tv::zoznam`);
@@ -523,9 +522,9 @@ impl SpravaDoplnkov {
         }
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
-        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
+        let mut k = Kreslic::novy(self.stupnica.sirka_plochy, H, mierka, t.okolie);
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
-        let (x0, x1) = (self.lavy, W - TV_OKRAJ_X);
+        let (x0, x1) = (self.lavy, crate::s3::kniznica::pravy(&self.stupnica));
         let sirka = x1 - x0;
         // okno (akcie, potvrdenie, pridávam, poškodený zoznam) stojí samo – zoznam ani nadpis sa pod ním nekreslia
         let okno = !matches!(self.stav, Stav::Zoznam);
@@ -534,7 +533,7 @@ impl SpravaDoplnkov {
             k.text(
                 texty::text(j, "doplnky.nadpis"),
                 x0,
-                TV_OKRAJ_Y + HORE * st.nadpis.velkost,
+                TV_AKCIA_Y + HORE * st.nadpis.velkost,
                 st.nadpis,
                 t.text,
             );
@@ -615,7 +614,7 @@ impl SpravaDoplnkov {
         // hlásenie (chyba) dole
         if let Some(ch) = self.hlasenie.filter(|_| !okno) {
             let h = skrat(&k, texty::text(j, ch.kluc()), sirka, st.text);
-            k.text(&h, x0, H - TV_OKRAJ_Y + DOLE * st.text.velkost, st.text, t.chyba);
+            k.text(&h, x0, H - TV_AKCIA_Y + DOLE * st.text.velkost, st.text, t.chyba);
         }
         // okná
         match &self.stav {
@@ -656,7 +655,7 @@ impl SpravaDoplnkov {
     fn okno(&self, k: &Kreslic, text: &str, tlacidiel: usize) -> (Obdlznik, Vec<String>, f32, f32) {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
-        let w = r(900.0).min(W - 2.0 * TV_OKRAJ_X);
+        let w = r(900.0).min(self.stupnica.sirka_plochy - 2.0 * TV_OKRAJ_X);
         let p = r(40.0).min(56.0);
         let riadky = prvky_tv::zalom(k, text, w - 2.0 * p, st.text);
         let th = st.text.velkost + r(36.0);
@@ -664,8 +663,13 @@ impl SpravaDoplnkov {
         let text_h = riadky.len().min(3) as f32 * rozstup_riadkov(st.text);
         let h =
             (p + text_h + if tlacidiel > 0 { r(16.0) + tlacidiel as f32 * (th + g) - g } else { 0.0 } + p)
-                .min(H - 2.0 * TV_OKRAJ_Y);
-        (Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(TV_OKRAJ_Y), w, h), riadky, th, g)
+                .min(H - 2.0 * TV_AKCIA_Y);
+        (
+            Obdlznik::novy((self.stupnica.sirka_plochy - w) / 2.0, ((H - h) / 2.0).max(TV_AKCIA_Y), w, h),
+            riadky,
+            th,
+            g,
+        )
     }
 
     fn kresli_okno(&self, k: &mut Kreslic, v: &Vzhlad, text: &str, tlacidla: &[&str]) {

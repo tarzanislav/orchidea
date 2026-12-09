@@ -108,7 +108,7 @@ use orchidea_tv::nastavenia::{
 use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Meniny, Pocasie};
 use orchidea_tv::{Akcia, Domov, Kluc, PocasieDomova, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma, sirka_plochy};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
@@ -721,6 +721,13 @@ struct Obrazovka {
     /// **H89:** šetrič – rodinný album ukazuje fotky: rovina svieti, ale pre slučky je obraz „čierny“ (kláves len
     /// prebudí, Domov sa nekreslí) – do buffra ide len šetrič ([`Obrazovka::prenes_setric`])
     setric: bool,
+    /// **H130:** šírka plochy obrazoviek v bodoch podľa pomeru strán rozhrania (`miery::sirka_plochy`: 16 : 9 =
+    /// 1920, 21 : 9 = 2560 až 2592) – dostanú ju obrazovky v stupnici ([`Obrazovka::stupnica`])
+    plocha: f32,
+    /// **H130:** obrazovka užšia ako snímka (na ploche 21 : 9 obrazovky bez širokého rozloženia – Domov, detail,
+    /// Nastavenia …, 1920 bodov) leží v strede: posun v obrazových bodoch od posledného celého prenosu
+    /// ([`Obrazovka::prenes_cele`]); výrezy a obdĺžniky tej istej obrazovky sa posunú rovnako. Pri 16 : 9 vždy 0.
+    posun_x: usize,
 }
 
 /// H70 (vlastník 7. 12. 20:48: „stlačenie klávesu je PREBUDENIE, ale po prebudení už majú klávesy presné svoje
@@ -961,7 +968,10 @@ impl Obrazovka {
             println!("TV pamäť Domova: neprevzatá – iná mierka {} → {} (H70)", p.mierka, rozhranie.mierka);
         }
         let (pamat, po_prehravani) = PamatDomova::prevezmi(odlozena, rozhranie.mierka);
+        let plocha = sirka_plochy(rozhranie.kreslenie.sirka, rozhranie.kreslenie.vyska);
         let o = Obrazovka {
+            plocha,
+            posun_x: 0,
             kms,
             mierka: rozhranie.mierka,
             doska_4k,
@@ -990,9 +1000,10 @@ impl Obrazovka {
 
     /// R8: stupnica písma podľa veľkosti televízora z EDID (bajty 21, 22 základného bloku) a veľkosti písma
     /// (vzdialenosť diváka – H26 z Nastavení).
+    /// H130: s plochou podľa pomeru strán rozhrania (21 : 9 širšia – obrazovky s menu sa rozložia do celej šírky).
     fn stupnica(&self, velkost: VelkostPisma) -> StupnicaTv {
         let (b21, b22) = (self.edid.get(21).copied().unwrap_or(0), self.edid.get(22).copied().unwrap_or(0));
-        StupnicaTv::pre(&MeraniaObrazovky::z_edid(b21, b22, velkost))
+        StupnicaTv::pre(&MeraniaObrazovky::z_edid(b21, b22, velkost)).na_plochu(self.plocha)
     }
 
     /// H26: nový režim obrazu (poradie v `rezimy`) – snímka podľa rozhrania (H49: pri 4K podľa ostrosti); pri chybe
@@ -1007,6 +1018,8 @@ impl Obrazovka {
         crate::s3::oznam_hdmi(&self.edid, &r.popis());
         self.rezim = ri;
         self.mierka = roz.mierka;
+        self.plocha = sirka_plochy(roz.kreslenie.sirka, roz.kreslenie.vyska);
+        self.posun_x = 0;
         // H62: nová snímka KMS – podklad aj obraz Domova z pamäte neplatia
         self.pamat = PamatDomova::nova(roz.mierka);
         self.po_prehravani = false;
@@ -1054,7 +1067,7 @@ impl Obrazovka {
             // H62: obraz z pamäte hneď – riadok merania odozvy klávesu ho nazve „Domov, z pamäte“
             self.meno = "Domov, z pamäte";
             if let Some(ob) = self.pamat.obraz.take() {
-                self.prenes_body(&ob.platno, 0, 0);
+                self.prenes_cele(&ob.platno);
                 self.pamat.obraz = Some(ob);
             }
             self.domov_na_obrazovke = true;
@@ -1239,11 +1252,28 @@ impl Obrazovka {
     /// Celá obrazovka (iná ako Domov cez podklad) do obrazového buffra.
     fn prenes(&mut self, k: &orchidea_vzhlad::kreslic::Kreslic) {
         self.domov_na_obrazovke = false;
-        self.prenes_body(&k.p, 0, 0);
+        self.prenes_cele(&k.p);
     }
 
-    /// Plátno `p` do obrazového buffra od bodu `x0`, `y0` (orezané na buffer); H27: zapíše meranie odozvy, ak
-    /// obraz odpovedá na kláves.
+    /// **H130:** celé plátno obrazovky do buffra – užšie plátno (obrazovka 1920 bodov na ploche 21 : 9) v strede,
+    /// pásy po bokoch čierne ([`Obrazovka::posun_x`]); pri 16 : 9 (plátno = snímka) ako doteraz.
+    fn prenes_cele(&mut self, p: &orchidea_pismo::Platno) {
+        self.posun_x = 0;
+        if !self.setric
+            && let Some((pamat, riadok, w, h, _)) = self.kms.pamat()
+        {
+            let (w, h) = (w as usize, h as usize);
+            let posun = w.saturating_sub(p.sirka) / 2;
+            if posun > 0 {
+                vycisti_pasy(pamat, riadok, w, h, posun, posun + p.sirka);
+            }
+            self.posun_x = posun;
+        }
+        self.prenes_body(p, 0, 0);
+    }
+
+    /// Plátno `p` do obrazového buffra od bodu `x0`, `y0` (orezané na buffer; H130: + posun obrazovky v strede);
+    /// H27: zapíše meranie odozvy, ak obraz odpovedá na kláves.
     fn prenes_body(&mut self, p: &orchidea_pismo::Platno, x0: usize, y0: usize) {
         // H89: počas šetriča album sa nič iné do buffra nekreslí (napr. nová dlaždica Domova)
         if self.setric {
@@ -1252,6 +1282,7 @@ impl Obrazovka {
         }
         self.prenosov += 1;
         let zaciatok = std::time::Instant::now();
+        let x0 = x0 + self.posun_x;
         if let Some((pamat, riadok, w, h, _)) = self.kms.pamat() {
             prenes_do(pamat, riadok, w as usize, h as usize, p, x0, y0);
         }
@@ -1267,8 +1298,9 @@ impl Obrazovka {
         }
         self.prenosov += 1;
         let zaciatok = std::time::Instant::now();
+        let posun = self.posun_x;
         if let Some((pamat, riadok, w, h, _)) = self.kms.pamat() {
-            prenes_obdlznik_do(pamat, riadok, w as usize, h as usize, p, r);
+            prenes_obdlznik_do(pamat, riadok, w as usize, h as usize, p, r, posun);
         }
         self.zmeraj(zaciatok);
     }
@@ -1306,7 +1338,7 @@ impl Obrazovka {
     fn obraz_po_hybride(&mut self, kluc: &KlucObrazu) -> bool {
         let Some(p) = citaj_obraz(Path::new(OBRAZ_PO_HYBRIDE), kluc) else { return false };
         self.meno = "Domov, z pamäte";
-        self.prenes_body(&p, 0, 0);
+        self.prenes_cele(&p);
         true
     }
 }
@@ -1744,7 +1776,7 @@ fn obnov_obdlznik(
 }
 
 /// H57: z plátna `p` len obdĺžnik `r` (body plátna) na to isté miesto pamäte XRGB8888 (`riadok` bajtov na riadok,
-/// `w × h` bodov) – orezané na buffer.
+/// `w × h` bodov) – orezané na buffer; H130: posunuté o `posun` bodov (obrazovka v strede širšej snímky, inak 0).
 fn prenes_obdlznik_do(
     pamat: &mut [u8],
     riadok: usize,
@@ -1752,14 +1784,15 @@ fn prenes_obdlznik_do(
     h: usize,
     p: &orchidea_pismo::Platno,
     (x0, y0, x1, y1): (usize, usize, usize, usize),
+    posun: usize,
 ) {
-    let x1 = x1.min(w).min(p.sirka);
+    let x1 = x1.min(w.saturating_sub(posun)).min(p.sirka);
     let y1 = y1.min(h).min(p.vyska);
     if x0 >= x1 {
         return;
     }
     for y in y0..y1 {
-        let zac = y * riadok + x0 * 4;
+        let zac = y * riadok + (x0 + posun) * 4;
         let Some(ciel) = pamat.get_mut(zac..zac + (x1 - x0) * 4) else { return };
         for (b, z) in ciel.chunks_exact_mut(4).zip(&p.body[y * p.sirka + x0..y * p.sirka + x1]) {
             b.copy_from_slice(&z.to_le_bytes());
@@ -1786,6 +1819,19 @@ fn zjednot(
     let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
     let (x1, y1) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
     orchidea_tv::navigacia::Obdlznik::novy(x0, y0, x1 - x0, y1 - y0)
+}
+
+/// **H130:** čierne pásy po bokoch obrazovky v strede širšej snímky – stĺpce `0..od` a `po..w` pamäte XRGB8888.
+fn vycisti_pasy(pamat: &mut [u8], riadok: usize, w: usize, h: usize, od: usize, po: usize) {
+    let po = po.min(w);
+    for y in 0..h {
+        let zac = y * riadok;
+        for (a, b) in [(0, od.min(w)), (po, w)] {
+            if let Some(c) = pamat.get_mut(zac + a * 4..zac + b * 4) {
+                c.fill(0);
+            }
+        }
+    }
 }
 
 /// Plátno `p` (0xRRGGBB) do pamäte XRGB8888 (`riadok` bajtov na riadok, `w × h` bodov) od bodu `x0`, `y0`.
@@ -3659,8 +3705,9 @@ fn zive_udaje(volby: &VolbyTv, u: &mut UdajeSystemu) {
 fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, Vec<String>) {
     let z = nt::zoznam_rezimov(&o.rezimy, o.rezim, o.doska_4k);
     // H49: voľba ostrosti len keď doska zvládne 4K a televízor ho ponúka
-    let ostrost_4k = (o.doska_4k && o.rezimy.iter().any(nt::vhodny_rezim_4k))
-        .then(|| volby.ulozene.ostrost_4k.unwrap_or_default());
+    let ostrost_4k = (o.doska_4k
+        && o.rezimy.iter().any(|r| nt::vhodny_rezim_4k(r) || nt::vhodny_rezim_siroky(r)))
+    .then(|| volby.ulozene.ostrost_4k.unwrap_or_default());
     let televizor = crate::samomeranie::rozloz_edid(&o.edid).and_then(|e| e.nazov);
     let (vystupy, karty) = nt::vystupy_zvuku(&crate::zvuk::zariadenia(), televizor.as_deref(), |m| {
         crate::linux::stav_portu_hdmi_vc4(m).is_none_or(|s| s == "connected")
@@ -3742,6 +3789,12 @@ fn relacia_nastaveni(
     // nové údaje po zmene voľby alebo režimu → obrazovka (zameranie ostane) a celé prekreslenie
     macro_rules! obnov_udaje {
         () => {{
+            // H130: nový režim s iným pomerom strán (21 : 9 ↔ 16 : 9) – stupnica s novou plochou pre obrazovky
+            let nova = o.stupnica(volby.velkost());
+            if nova != *st {
+                *st = nova;
+                n.udalost(UdalostSystemu::Stupnica(*st));
+            }
             (u, mapa, karty) = udaje_systemu(volby, o);
             n.udalost(UdalostSystemu::Udaje(Box::new(u.clone())));
             o.kresli_nastavenia(n, v);
@@ -7104,7 +7157,7 @@ mod skusky {
             let mut x = k.take().unwrap();
             obnov_obdlznik(&mut x.p.body, &podklad, sirka, r);
             let x = kreslenie::pocasie_na_podklade(x, &d, &v, &w);
-            prenes_obdlznik_do(&mut buffer, sirka * 4, sirka, vyska, &x.p, r);
+            prenes_obdlznik_do(&mut buffer, sirka * 4, sirka, vyska, &x.p, r, 0);
             k = Some(x);
         });
         println!(
@@ -7196,7 +7249,7 @@ mod skusky {
         for (i, b) in p.body.iter_mut().enumerate() {
             *b = 0x100 + i as u32;
         }
-        prenes_obdlznik_do(&mut pamat, riadok, w, h, &p, (2, 1, 4, 3));
+        prenes_obdlznik_do(&mut pamat, riadok, w, h, &p, (2, 1, 4, 3), 0);
         let bod = |pamat: &[u8], x: usize, y: usize| {
             u32::from_le_bytes(pamat[y * riadok + x * 4..y * riadok + x * 4 + 4].try_into().unwrap())
         };
@@ -7208,9 +7261,9 @@ mod skusky {
             }
         }
         // za okrajom orezané, prázdny nič
-        prenes_obdlznik_do(&mut pamat, riadok, w, h, &p, (5, 3, 9, 9));
+        prenes_obdlznik_do(&mut pamat, riadok, w, h, &p, (5, 3, 9, 9), 0);
         assert_eq!(bod(&pamat, 5, 3), 0x100 + 23);
-        prenes_obdlznik_do(&mut pamat, riadok, w, h, &p, (4, 0, 4, 4));
+        prenes_obdlznik_do(&mut pamat, riadok, w, h, &p, (4, 0, 4, 4), 0);
         assert_eq!(bod(&pamat, 4, 0), 0);
         // obdĺžnik okna v bodoch plátna – zaokrúhlený von, orezaný
         use orchidea_tv::navigacia::Obdlznik;
@@ -7269,7 +7322,7 @@ mod skusky {
                         obnov_obdlznik(&mut k.p.body, &podklad, sirka, r);
                         k = kreslenie::pocasie_na_podklade(k, &d, &v, &w);
                         let mut pamat = vec![0u8; sirka * vyska * 4];
-                        prenes_obdlznik_do(&mut pamat, sirka * 4, sirka, vyska, &k.p, r);
+                        prenes_obdlznik_do(&mut pamat, sirka * 4, sirka, vyska, &k.p, r, 0);
                         for y in r.1..r.3 {
                             for x in r.0..r.2 {
                                 let i = y * sirka + x;
@@ -7943,7 +7996,7 @@ mod skusky {
         let oblast = if na_obrazovke || navrat { oblast } else { Some(cela) };
         let r = pamat.dokresli(d, v, oblast);
         for &o in &r {
-            prenes_obdlznik_do(tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, o);
+            prenes_obdlznik_do(tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, o, 0);
         }
         (navrat, r)
     }
@@ -8265,7 +8318,7 @@ mod skusky {
             prenes_do(&mut tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, 0, 0);
             let t = Instant::now();
             for r in pamat.dokresli(&d, &v, None) {
-                prenes_obdlznik_do(&mut tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, r);
+                prenes_obdlznik_do(&mut tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, r, 0);
             }
             obraz.push((t - z).as_secs_f64() * 1000.0);
             dokreslenie.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -8284,7 +8337,7 @@ mod skusky {
             pocasie_h62(&mut d, p);
             prenes_do(&mut tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, 0, 0);
             for r in pamat.dokresli(&d, &v, None) {
-                prenes_obdlznik_do(&mut tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, r);
+                prenes_obdlznik_do(&mut tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, r, 0);
             }
         });
         println!(
