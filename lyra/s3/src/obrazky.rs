@@ -12,6 +12,14 @@
 //!
 //! Výsledok ([`SirkyServera`]) si volajúci zapamätá ([`SirkyServera::zapis`] – KLÍČ na karte `ORCHIDEA/PAMAT/S3/`)
 //! a nepýta sa znova. Dočasná chyba (sieť, 5xx, 404, 408, 429) nerozhodne nič – overí sa nabudúce.
+//!
+//! **H147 – šírky náhľadov zo servera** (vlákno A, 9. 12. 2026): popis rozhrania S3 (časť 2.10) hovorí, že povolené
+//! šírky dáva server sám – `GET /api/v1/setup` (bez prihlásenia) pole **`image_widths`** (celé čísla ≥ 0, vzostupne;
+//! prázdne = náhľady nie sú); iná šírka → 422 „width not allowed“ (denník 02, 8. 12. 20:11 **\[F\]**). Klient sa
+//! spýta raz za pripojenie ([`crate::Klient::nastavenie_servera`], [`sirky_zo_setup`]) → [`SirkyServera::Nastavene`];
+//! výber šírky [`vyber_sirku`]: **najmenšia povolená ≥ potrebnej, inak najväčšia povolená**, prázdny zoznam →
+//! originál; pozadie [`vyber_sirku_pozadia`] (stačí ~[`SIRKA_POZADIA`], najviac [`NAJVIAC_POZADIA`]). Sondovanie
+//! ([`crate::Klient::over_sirky`]) ostáva len ako záloha, keď `/setup` nejde (starší server).
 
 use orchidea_media::json::{self, Json};
 
@@ -25,6 +33,14 @@ const SIRKY_OD_DO: std::ops::RangeInclusive<u32> = 16..=4096;
 const NAJVIAC_SIRIEK: usize = 32;
 /// Značka zápisu ([`SirkyServera::zapis`]).
 const ZNACKA: &str = "sirky-1";
+/// **H147:** pozadiu (celá obrazovka, kreslí sa zmenšené/zväčšené a stmavené) stačí náhľad široký ~toľko bodov.
+pub const SIRKA_POZADIA: u32 = 1280;
+/// H147: pozadie najviac Full HD – širší náhľad sa pre pozadie neberie, ak je povolená aj užšia šírka.
+pub const NAJVIAC_POZADIA: u32 = 1920;
+/// H147: rozumné šírky zo `/setup` (0 a nezmysly sa vynechajú).
+const SIRKY_SETUP: std::ops::RangeInclusive<u32> = 1..=16_384;
+/// H147: najviac šírok zo `/setup`.
+const NAJVIAC_SIRIEK_SETUP: usize = 64;
 
 /// Ako server zmenšuje obrázky (`?w=`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -39,17 +55,46 @@ pub enum SirkyServera {
     Povolene(Vec<u32>),
     /// zmenšené nejdú – len originály
     Nejdu,
+    /// **H147:** šírky zo servera (`GET /setup` – `image_widths`, zoradené, bez opakovania); prázdne = server
+    /// náhľady nedáva – len originály. Výber [`vyber_sirku`] (najmenšia ≥ potrebnej, inak najväčšia).
+    Nastavene(Vec<u32>),
 }
 
 impl SirkyServera {
-    /// Šírka `w` pre kartu široká `potrebna` bodov; `None` = originál (zmenšené nejdú, alebo žiadna povolená
-    /// šírka nestačí).
+    /// Šírka `w` pre kartu široká `potrebna` bodov; `None` = originál (zmenšené nejdú, alebo – pri šírkach zo
+    /// sondovania – žiadna povolená šírka nestačí). H147: šírky zo servera ([`SirkyServera::Nastavene`]) –
+    /// [`vyber_sirku`] (žiadna nestačí → najväčšia povolená).
     pub fn sirka(&self, potrebna: usize) -> Option<u32> {
         let p = u32::try_from(potrebna.max(1)).unwrap_or(u32::MAX);
         match self {
             SirkyServera::Nezname | SirkyServera::Lubovolne => p.checked_next_multiple_of(KROK_SIRKY),
             SirkyServera::Povolene(v) => v.iter().copied().find(|&w| w >= p),
             SirkyServera::Nejdu => None,
+            SirkyServera::Nastavene(v) => vyber_sirku(v, potrebna),
+        }
+    }
+
+    /// **H147:** šírka náhľadu pre **pozadie** (detail – celá obrazovka) široké `potrebna` bodov: stačí
+    /// ~[`SIRKA_POZADIA`], najviac [`NAJVIAC_POZADIA`] ([`vyber_sirku_pozadia`]); `None` = originál.
+    pub fn sirka_pozadia(&self, potrebna: usize) -> Option<u32> {
+        let p = potrebna.min(SIRKA_POZADIA as usize);
+        match self {
+            SirkyServera::Nezname | SirkyServera::Lubovolne | SirkyServera::Nejdu => self.sirka(p),
+            SirkyServera::Povolene(v) => {
+                let p = u32::try_from(p.max(1)).unwrap_or(u32::MAX);
+                v.iter().copied().find(|&w| w >= p && w <= NAJVIAC_POZADIA)
+            }
+            SirkyServera::Nastavene(v) => vyber_sirku_pozadia(v, potrebna),
+        }
+    }
+
+    /// **H147:** server dáva náhľady (`?w=`) – áno, nie, alebo ešte nevedno (`None`).
+    pub fn nahlady(&self) -> Option<bool> {
+        match self {
+            SirkyServera::Nezname => None,
+            SirkyServera::Lubovolne | SirkyServera::Povolene(_) => Some(true),
+            SirkyServera::Nejdu => Some(false),
+            SirkyServera::Nastavene(v) => Some(!v.is_empty()),
         }
     }
 
@@ -68,10 +113,16 @@ impl SirkyServera {
                 v.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
             ),
             SirkyServera::Nejdu => "zmenšené nie (len originály)".into(),
+            SirkyServera::Nastavene(v) if v.is_empty() => "náhľady nie (server žiadne šírky nedáva)".into(),
+            SirkyServera::Nastavene(v) => format!(
+                "náhľady áno (šírky servera {})",
+                v.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+            ),
         }
     }
 
-    /// Zápis na kartu (text bez adries): `sirky-1 lubovolne`, `sirky-1 povolene 300,500`, `sirky-1 nejdu`.
+    /// Zápis na kartu (text bez adries): `sirky-1 lubovolne`, `sirky-1 povolene 300,500`, `sirky-1 nejdu`;
+    /// H147: `sirky-1 nastavene 160,320,640` a prázdny zoznam `sirky-1 nastavene -`.
     pub fn zapis(&self) -> String {
         match self {
             SirkyServera::Nezname => format!("{ZNACKA} nezname"),
@@ -80,6 +131,10 @@ impl SirkyServera {
                 format!("{ZNACKA} povolene {}", v.iter().map(u32::to_string).collect::<Vec<_>>().join(","))
             }
             SirkyServera::Nejdu => format!("{ZNACKA} nejdu"),
+            SirkyServera::Nastavene(v) if v.is_empty() => format!("{ZNACKA} nastavene -"),
+            SirkyServera::Nastavene(v) => {
+                format!("{ZNACKA} nastavene {}", v.iter().map(u32::to_string).collect::<Vec<_>>().join(","))
+            }
         }
     }
 
@@ -93,6 +148,18 @@ impl SirkyServera {
             ("nezname", None) => SirkyServera::Nezname,
             ("lubovolne", None) => SirkyServera::Lubovolne,
             ("nejdu", None) => SirkyServera::Nejdu,
+            ("nastavene", Some("-")) => SirkyServera::Nastavene(Vec::new()),
+            ("nastavene", Some(z)) => {
+                let mut v = z.split(',').map(|x| x.parse().ok()).collect::<Option<Vec<u32>>>()?;
+                v.retain(|w| SIRKY_SETUP.contains(w));
+                v.sort_unstable();
+                v.dedup();
+                v.truncate(NAJVIAC_SIRIEK_SETUP);
+                if v.is_empty() {
+                    return None;
+                }
+                SirkyServera::Nastavene(v)
+            }
             ("povolene", Some(z)) => {
                 let mut v = z.split(',').map(|x| x.parse().ok()).collect::<Option<Vec<u32>>>()?;
                 v.retain(|w| SIRKY_OD_DO.contains(w));
@@ -112,8 +179,49 @@ impl SirkyServera {
 
 /// Šírka na skúšku zo zoznamu: najbližšia ≥ potrebnej, inak najväčšia.
 pub fn sirka_na_skusku(povolene: &[u32], potrebna: usize) -> Option<u32> {
+    vyber_sirku(povolene, potrebna)
+}
+
+/// **H147 – výber šírky náhľadu** zo šírok servera: **najmenšia povolená ≥ `potrebna`**, inak **najväčšia
+/// povolená** (náhľad je vždy menší ako originál – krabička ho zväčší na kartu); prázdny zoznam → `None` (originál).
+/// Poradie zoznamu nevadí (server ich má dať vzostupne, ale nezoradený zoznam sa vyberie rovnako).
+pub fn vyber_sirku(povolene: &[u32], potrebna: usize) -> Option<u32> {
     let p = u32::try_from(potrebna.max(1)).unwrap_or(u32::MAX);
-    povolene.iter().copied().find(|&w| w >= p).or_else(|| povolene.iter().copied().max())
+    povolene.iter().copied().filter(|&w| w >= p).min().or_else(|| povolene.iter().copied().max())
+}
+
+/// **H147 – šírka náhľadu pozadia** (celá obrazovka, stmavené): stačí ~[`SIRKA_POZADIA`] (menej, keď treba menej):
+/// najmenšia povolená ≥ tejto šírke a ≤ [`NAJVIAC_POZADIA`], inak najväčšia povolená ≤ [`NAJVIAC_POZADIA`]; ak sú
+/// všetky povolené širšie, najmenšia z nich (stále menšia ako originál); prázdny zoznam → `None` (originál).
+pub fn vyber_sirku_pozadia(povolene: &[u32], potrebna: usize) -> Option<u32> {
+    let do_full_hd: Vec<u32> = povolene.iter().copied().filter(|&w| w <= NAJVIAC_POZADIA).collect();
+    if do_full_hd.is_empty() {
+        return povolene.iter().copied().min();
+    }
+    vyber_sirku(&do_full_hd, potrebna.min(SIRKA_POZADIA as usize))
+}
+
+/// **H147:** šírky náhľadov z odpovede `GET /setup` – pole `image_widths` (celé čísla ≥ 0). **Tolerantne:** pole
+/// chýba, je `null` alebo nie je pole → prázdne; prvky, ktoré nie sú celé čísla (aj `300.0` sa berie ako 300),
+/// nula a nezmysly (nad 16 384) sa vynechajú; výsledok zoradený vzostupne bez opakovania, najviac 64 šírok.
+pub fn sirky_zo_setup(j: &Json) -> Vec<u32> {
+    let Some(Json::Pole(p)) = j.kluc("image_widths") else { return Vec::new() };
+    let mut v: Vec<u32> = p
+        .iter()
+        .filter_map(|x| {
+            x.cele().or_else(|| {
+                x.desatinne()
+                    .filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f <= u32::MAX as f64)
+                    .map(|f| f as u64)
+            })
+        })
+        .filter_map(|c| u32::try_from(c).ok())
+        .filter(|w| SIRKY_SETUP.contains(w))
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v.truncate(NAJVIAC_SIRIEK_SETUP);
+    v
 }
 
 /// **Povolené šírky z tela chybovej odpovede** (422, 400): všetky čísla v rozumnom rozsahu ([`SIRKY_OD_DO`]) –
@@ -201,6 +309,83 @@ mod skusky {
             assert_eq!(SirkyServera::rozober(zly), None, "{zly}");
         }
         assert_eq!(SirkyServera::Povolene(vec![300, 500]).opis(), "zmenšené áno (šírky 300, 500)");
+    }
+
+    /// **H147:** výber šírky zo šírok servera – hranice (presne, o 1 viac), žiadna nestačí → najväčšia, prázdny
+    /// zoznam → originál, nezoradený zoznam ako zoradený; pozadie ~1280, najviac 1920.
+    #[test]
+    fn vyber_sirky_h147() {
+        let v = [160, 320, 640, 1280];
+        assert_eq!(vyber_sirku(&v, 320), Some(320), "presne povolená");
+        assert_eq!(vyber_sirku(&v, 321), Some(640), "o bod viac – ďalšia");
+        assert_eq!(vyber_sirku(&v, 0), Some(160), "nula – najmenšia");
+        assert_eq!(vyber_sirku(&v, 1), Some(160));
+        assert_eq!(vyber_sirku(&v, 1280), Some(1280));
+        assert_eq!(vyber_sirku(&v, 1281), Some(1280), "žiadna nestačí – najväčšia povolená");
+        assert_eq!(vyber_sirku(&v, usize::MAX), Some(1280));
+        assert_eq!(vyber_sirku(&[], 240), None, "prázdny zoznam – originál");
+        let nezoradene = [1280, 160, 640, 320, 640];
+        for p in [0, 159, 160, 161, 320, 500, 641, 1280, 5000] {
+            assert_eq!(vyber_sirku(&nezoradene, p), vyber_sirku(&v, p), "nezoradené, {p}");
+        }
+        // pozadie: stačí 1280, najviac 1920
+        assert_eq!(vyber_sirku_pozadia(&[300, 780, 1280, 1920, 3840], 1920), Some(1280));
+        assert_eq!(vyber_sirku_pozadia(&[300, 780, 1600, 3840], 1920), Some(1600));
+        assert_eq!(vyber_sirku_pozadia(&[300, 780, 3840], 1920), Some(780), "najväčšia ≤ 1920");
+        assert_eq!(vyber_sirku_pozadia(&[2560, 3840], 1920), Some(2560), "všetky širšie – najmenšia");
+        assert_eq!(vyber_sirku_pozadia(&[300, 780, 1280], 960), Some(1280), "menší výstup – stačí 960");
+        assert_eq!(vyber_sirku_pozadia(&[300, 1000, 1280], 960), Some(1000));
+        assert_eq!(vyber_sirku_pozadia(&[], 1920), None);
+        // cez stav servera
+        let n = SirkyServera::Nastavene(vec![160, 320, 640]);
+        assert_eq!((n.sirka(240), n.sirka(700), n.sirka_pozadia(1920)), (Some(320), Some(640), Some(640)));
+        assert_eq!(SirkyServera::Nastavene(Vec::new()).sirka(240), None);
+        assert_eq!(SirkyServera::Nastavene(Vec::new()).nahlady(), Some(false));
+        assert_eq!(n.nahlady(), Some(true));
+        assert_eq!(SirkyServera::Nezname.nahlady(), None);
+        assert_eq!(SirkyServera::Lubovolne.sirka_pozadia(1920), Some(1280));
+        assert_eq!(SirkyServera::Lubovolne.sirka_pozadia(1000), Some(1000));
+        assert_eq!(SirkyServera::Povolene(vec![300, 500, 780, 1280]).sirka_pozadia(1920), Some(1280));
+        assert_eq!(SirkyServera::Povolene(vec![300, 2560]).sirka_pozadia(1920), None);
+        assert_eq!(SirkyServera::Nejdu.sirka_pozadia(1920), None);
+        assert!(n.overene() && SirkyServera::Nastavene(Vec::new()).overene());
+    }
+
+    /// **H147:** `image_widths` zo `/setup` tolerantne – chýba, `null`, nie pole, zmiešané prvky, nezoradené.
+    #[test]
+    fn sirky_zo_setup_tolerantne() {
+        let s = |t: &str| sirky_zo_setup(&json::rozober(t.as_bytes()).unwrap());
+        assert_eq!(s(r#"{"needs_setup":false,"image_widths":[160,320,640]}"#), [160, 320, 640]);
+        assert_eq!(s(r#"{"needs_setup":false}"#), Vec::<u32>::new(), "chýba");
+        assert_eq!(s(r#"{"image_widths":null}"#), Vec::<u32>::new(), "null");
+        assert_eq!(s(r#"{"image_widths":"160,320"}"#), Vec::<u32>::new(), "nie pole");
+        assert_eq!(s(r#"{"image_widths":{"a":160}}"#), Vec::<u32>::new(), "objekt nie je pole šírok");
+        assert_eq!(s(r#"{"image_widths":[]}"#), Vec::<u32>::new());
+        assert_eq!(
+            s(r#"{"image_widths":[640,0,"320",160.0,-5,1.5,null,true,99999999,640,"x"]}"#),
+            [160, 320, 640],
+            "zmiešané – len celé kladné šírky, zoradené, bez opakovania"
+        );
+        assert_eq!(s("[160,320]"), Vec::<u32>::new(), "odpoveď nie je objekt");
+    }
+
+    /// H147: zápis šírok zo servera na kartu a späť (aj prázdny zoznam).
+    #[test]
+    fn zapis_nastavenych_h147() {
+        for s in [SirkyServera::Nastavene(vec![160, 320, 640]), SirkyServera::Nastavene(Vec::new())] {
+            assert_eq!(SirkyServera::rozober(&s.zapis()), Some(s.clone()), "{s:?}");
+        }
+        assert_eq!(SirkyServera::Nastavene(Vec::new()).zapis(), "sirky-1 nastavene -");
+        assert_eq!(
+            SirkyServera::rozober("sirky-1 nastavene 640,160,160"),
+            Some(SirkyServera::Nastavene(vec![160, 640]))
+        );
+        for zly in
+            ["sirky-1 nastavene", "sirky-1 nastavene x", "sirky-1 nastavene 0", "sirky-1 nastavene - -"]
+        {
+            assert_eq!(SirkyServera::rozober(zly), None, "{zly}");
+        }
+        assert_eq!(SirkyServera::Nastavene(vec![300, 500]).opis(), "náhľady áno (šírky servera 300, 500)");
     }
 
     /// Tvary chybových odpovedí: RFC 9457 s `errors[]`, pole čísel, rozsah v texte (FastAPI `detail[]`), bez čísel.

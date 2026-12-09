@@ -20,10 +20,11 @@ use crate::typy::{
     rozober_kod_prepojenia, rozober_overenie_sluzby, rozober_prepojenie, rozober_sluzbu, rozober_sluzby,
 };
 use crate::typy::{
-    DetailPolozky, Domov, Parovanie, Plan, Pouzivatel, Problem, StavParovania, StavServera, StranaPoloziek,
-    SuhrnPolozky, Tokeny, UdajePouzivatela, rozober_detail, rozober_deti, rozober_domov, rozober_json,
-    rozober_parovanie, rozober_plan, rozober_pouzivatela, rozober_problem, rozober_retry_after,
-    rozober_rozlozenie, rozober_stav_parovania, rozober_stranu, rozober_tokeny, rozober_udaje_po_priebehu,
+    DetailPolozky, Domov, NastavenieServera, Parovanie, Plan, Pouzivatel, Problem, StavParovania,
+    StavServera, StranaPoloziek, SuhrnPolozky, Tokeny, UdajePouzivatela, rozober_detail, rozober_deti,
+    rozober_domov, rozober_json, rozober_nastavenie_servera, rozober_parovanie, rozober_plan,
+    rozober_pouzivatela, rozober_problem, rozober_retry_after, rozober_rozlozenie, rozober_stav_parovania,
+    rozober_stranu, rozober_tokeny, rozober_udaje_po_priebehu,
 };
 use crate::udalosti::{CitacUdalosti, Udalost};
 use crate::ziadosti::{self, FilterPoloziek, JSON, PlanZiadost, Priebeh, Ziadost};
@@ -789,6 +790,18 @@ impl Klient {
         Ok((o.stav(), o.hlavicka.pole("location").map(str::to_string), html))
     }
 
+    /// **H147:** `GET /setup` bez prihlásenia a bez tokenu – stav prvého spustenia servera a **šírky náhľadov**
+    /// (`image_widths` – [`crate::obrazky`]). Volajúci sa pýta raz za pripojenie (nie pri každom obrázku). Chybový
+    /// stav (404 – starší server bez `/setup`, 5xx) → [`Chyba::Server`]; telo, ktoré nie je objekt JSON →
+    /// [`Chyba::Odpoved`]. Telo odpovede sa číta najviac 64 kB (malý objekt).
+    pub fn nastavenie_servera(&mut self) -> Result<NastavenieServera, Chyba> {
+        let mut o = self.posli(&ziadosti::nastavenie(), None, &[])?;
+        if !o.uspech() {
+            return Err(Chyba::Server(o.problem()));
+        }
+        rozober_nastavenie_servera(&o.cele(NAJVIAC_BAJTOV_NASTAVENIA)?)
+    }
+
     /// Začne párovanie: kód na obrazovku TV ([`Parovanie::kod`]); vlastník ho potvrdí v telefóne alebo na webe.
     pub fn parovanie_zacni(&mut self, meno_zariadenia: &str) -> Result<Parovanie, Chyba> {
         let platforma = self.platforma.clone();
@@ -1173,6 +1186,41 @@ impl Klient {
         v
     }
 
+    /// **H147 – obrázok cez náhľad so zálohou:** podpísaný obrázok `odkaz` ako náhľad šírky `w` (`&w=` za podpis);
+    /// keď server náhľad odmietne kódom **403** (podpis kryje aj `w` **\[H\]**), **422 alebo 400** (šírka nie je
+    /// povolená), skúsi sa raz **originál** (bez `w`). Bez `w` rovno originál. Výsledok: bajty, šírka, ktorá naozaj
+    /// prišla (`None` = originál), a kód odmietnutého náhľadu (do záznamu – adresa nikdy). Iné chyby (sieť, 404,
+    /// 5xx) sa vrátia hneď – originál by dopadol rovnako.
+    pub fn obrazok(
+        &mut self,
+        odkaz: &str,
+        w: Option<u32>,
+        polia: &[(&str, &str)],
+        najviac: usize,
+    ) -> Result<ObrazokZoServera, Chyba> {
+        let mut odmietnuty = None;
+        if w.is_some() {
+            let u = self.adresa_obrazka(odkaz, w)?;
+            let mut o = self.prenos.posli(Metoda::Get, &u, polia, None)?;
+            if o.uspech() {
+                return Ok(ObrazokZoServera { bajty: o.cele(najviac)?, sirka: w, odmietnuty: None });
+            }
+            let stav = o.stav();
+            if !matches!(stav, 400 | 403 | 422) {
+                return Err(Chyba::Server(o.problem()));
+            }
+            // krátke telo chyby dočítať – spojenie sa vráti do bazéna
+            let _ = o.cele(NAJVIAC_BAJTOV_CHYBY_OBRAZKA);
+            odmietnuty = Some(stav);
+        }
+        let u = self.adresa_obrazka(odkaz, None)?;
+        let mut o = self.prenos.posli(Metoda::Get, &u, polia, None)?;
+        if !o.uspech() {
+            return Err(Chyba::Server(o.problem()));
+        }
+        Ok(ObrazokZoServera { bajty: o.cele(najviac)?, sirka: None, odmietnuty })
+    }
+
     /// H93: jedna skúšobná požiadavka [`Klient::over_sirky`] – stav HTTP (0 = bez odpovede); úspech: obrázok,
     /// prvá chyba 4xx: telo (najviac 8 kB).
     fn skus_obrazok(
@@ -1210,10 +1258,23 @@ impl Klient {
     }
 }
 
+/// H147: najväčšie telo odpovede `GET /setup` (malý objekt).
+const NAJVIAC_BAJTOV_NASTAVENIA: usize = 64 << 10;
+
 /// H93: najväčší obrázok pri [`Klient::over_sirky`] (originál plagátu má stovky kB až jednotky MB).
 const NAJVIAC_BAJTOV_OBRAZKA: usize = 8 << 20;
 /// H93: najväčšie čítané telo chybovej odpovede obrázka.
 const NAJVIAC_BAJTOV_CHYBY_OBRAZKA: usize = 8 << 10;
+
+/// **H147:** obrázok zo servera ([`Klient::obrazok`]) – bez adresy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObrazokZoServera {
+    pub bajty: Vec<u8>,
+    /// šírka náhľadu, ktorá prišla; `None` = originál
+    pub sirka: Option<u32>,
+    /// náhľad server odmietol týmto kódom (403, 422, 400) a prišiel originál
+    pub odmietnuty: Option<u16>,
+}
 
 /// **H93:** výsledok [`Klient::over_sirky`] – bez adries (do záznamu len šírky, stavy a bezpečný opis tela).
 #[derive(Debug, Default)]

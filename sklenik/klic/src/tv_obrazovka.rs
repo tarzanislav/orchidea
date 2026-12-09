@@ -2398,6 +2398,8 @@ pub fn prikaz() -> i32 {
     };
     // H37: čítanie balíka aplikácie hybridu (oddiel karty pripojený) – zastaviť pred koncom procesu
     zastav_citanie_balika();
+    // H149 d1: nezapísané plagáty na kartu (najviac 2 s) – inak sa po ďalšom štarte sťahujú znova
+    crate::plagaty::dopis_pri_konci();
     // H73: čakajúca zmena hlasitosti na kartu
     crate::hlasitost::dokonci_domov();
     kod

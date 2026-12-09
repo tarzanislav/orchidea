@@ -168,6 +168,35 @@ pub struct StavServera {
     pub pripraveny: bool,
 }
 
+/// **H147:** odpoveď `GET /setup` – stav prvého spustenia servera a šírky náhľadov obrázkov. Meno servera
+/// (`server_name`) sa zámerne nečíta (nepatrí do záznamov).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NastavenieServera {
+    /// `needs_setup` – server ešte nie je nastavený (prvé spustenie); chýba → `false`
+    pub potrebuje_nastavenie: bool,
+    /// `language` – jazyk servera
+    pub jazyk: Option<String>,
+    /// `image_widths` – šírky náhľadov, ktoré prijme `GET /images/{id}?w=` (zoradené; prázdne = náhľady nie sú,
+    /// aj keď pole chýba alebo je `null` – [`crate::obrazky::sirky_zo_setup`])
+    pub sirky_obrazkov: Vec<u32>,
+    /// pole `image_widths` v odpovedi bolo (aj prázdne); `false` = chýba alebo `null` (starší server)
+    pub sirky_v_odpovedi: bool,
+}
+
+/// **H147:** rozloží odpoveď `GET /setup` tolerantne – len objekt JSON je povinný; neznáme polia sa ignorujú.
+pub fn rozober_nastavenie_servera(telo: &[u8]) -> Result<NastavenieServera, Chyba> {
+    let j = rozober_json(telo)?;
+    if !matches!(j, Json::Objekt(_)) {
+        return Err(Chyba::Odpoved("nastavenie servera nie je objekt JSON".into()));
+    }
+    Ok(NastavenieServera {
+        potrebuje_nastavenie: logicka(&j, "needs_setup").unwrap_or(false),
+        jazyk: text(&j, "language"),
+        sirky_obrazkov: crate::obrazky::sirky_zo_setup(&j),
+        sirky_v_odpovedi: j.kluc("image_widths").is_some_and(|x| *x != Json::Null),
+    })
+}
+
 // --------------------------------------------------------------------------- používateľ, tokeny, párovanie
 
 /// Používateľ (`user`, `GET /me`).

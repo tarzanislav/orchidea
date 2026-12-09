@@ -72,6 +72,12 @@ pub fn pripravenost() -> Ziadost {
     Ziadost { koren: true, ..Ziadost::nova(Metoda::Get, "/ready".into(), None, false) }
 }
 
+/// **H147:** `GET /setup` – stav prvého spustenia servera a šírky náhľadov obrázkov (`image_widths`); bez
+/// prihlásenia, bez tokenu.
+pub fn nastavenie() -> Ziadost {
+    Ziadost::nova(Metoda::Get, "/setup".into(), None, false)
+}
+
 /// `POST /auth/pair/start` – nový kód párovania pre obrazovku TV.
 pub fn parovanie_zacni(meno_zariadenia: &str, platforma: &str) -> Ziadost {
     let telo =

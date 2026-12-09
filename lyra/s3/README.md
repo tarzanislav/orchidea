@@ -24,7 +24,7 @@ systému KLÍČ.
 | hlásenie priebehu | `priebeh(Priebeh)` – štart, každých 10 s, pauza, posun, stop; vráti `UdajePouzivatela` (tvar `user_data`) |
 | domov | `domov` – bloky sú voľné objekty: `id`, `type` a odhad nadpisu, položiek a textu, celý objekt v `Blok::surovy`; neznámy druh v `nezname_bloky`; `rozlozenie_domova`, `rozlozenie_domova_uloz` (`{id, title, hidden}`) |
 | knižnica | `polozky` (filter a kurzor), `polozka` (detail, verzie, prúdy, externé stopy, obsadenie), `deti` (holé pole) |
-| obrázky a titulky | `adresa_obrazka(odkaz, šírka)` (`?w=`), H93: `over_sirky` → `SirkyServera` (ktoré šírky server berie – 422), `adresa_titulkov(odkaz, posun)` |
+| obrázky a titulky | `adresa_obrazka(odkaz, šírka)` (`?w=`); H147: `nastavenie_servera` (`GET /setup` bez tokenu – `image_widths`) → `SirkyServera::Nastavene`, výber `obrazky::vyber_sirku` (najmenšia ≥ potrebnej, inak najväčšia) a `vyber_sirku_pozadia` (~1280, najviac 1920), `obrazok` (náhľad, pri 403/422/400 originál); H93 záloha pre starší server: `over_sirky` (sondovanie – 422); `adresa_titulkov(odkaz, posun)` |
 | udalosti | `udalosti` → `PrudUdalosti` – prírastkový čítač `text/event-stream` podľa WHATWG HTML |
 | prepojené služby | rozšírenia servera podľa identifikátora skupiny (mená dáva server): `sluzby` (schéma, hodnoty, tajomstvá ako surový JSON, `poradie_poli`), prepojenie účtu kódom `sluzba_prepoj_zacni` → `sluzba_prepoj_cakaj` / `sluzba_prepoj_over`, `sluzba_prepojenie`, `sluzba_odpoj`; nastavenia tokenom `sluzba_nastav`, `sluzba_over` |
 | chyby | `Chyba` – sieť (s údajom, či požiadavka mohla odísť), problém servera podľa RFC 9457, odhlásené, uloženie |
@@ -77,8 +77,10 @@ WebAssembly sa skúšky so sieťou nezostavia.
 ## Hypotézy [H] – overí skúšobné pripojenie vlastníka
 
 - `player` v profile: či server prijme iné meno ako `mpv` (predvolené `mpv`),
-- relatívne podpísané adresy sa riešia podľa RFC 3986 voči `…/api/v1/`; parameter `w` obrázka nie je v podpise;
-  ktoré šírky server berie, overí `over_sirky` (H93 – 7. 12. na 02 server odmietol `w` kódom 422),
+- relatívne podpísané adresy sa riešia podľa RFC 3986 voči `…/api/v1/`; parameter `w` obrázka nie je v podpise
+  (8. 12. na 02: `w 160 → 422`, `originál → 200` s tým istým podpisom – 422 je overenie šírky, nie podpisu; keby
+  server vrátil 403, `obrazok` vezme originál); ktoré šírky server berie, povie `GET /setup` (`image_widths`, H147),
+  starší server bez neho – sondovanie `over_sirky` (H93),
 - polia blokov domova okrem `id` a `type` (preto odhad a celý objekt v `Blok::surovy`),
 - obal rozloženia domova: `GET` prijme holé pole aj `{"blocks": […]}`, `PUT` posiela `{"blocks": […]}`,
 - `subtitles.embedded` = `false` (vložené titulky pošle server ako súbor).

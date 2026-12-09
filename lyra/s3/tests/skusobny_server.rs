@@ -86,6 +86,10 @@ struct Stav {
     sirky_obrazkov: Option<Vec<u32>>,
     /// H93: odpoveď 422 vymenuje povolené šírky v `errors[].message`
     sirky_v_tele: bool,
+    /// **H147:** telo odpovede `GET /setup` (`None` = starší server bez `/setup` – 404)
+    setup: Option<String>,
+    /// H147: podpis kryje aj `w` – náhľad (`w`) → 403 `invalid_signature`, originál ide
+    podpis_kryje_w: bool,
 }
 
 /// H93: `iat` prvého tokenu JWT skúšobného servera (s od 1. 1. 1970).
@@ -284,6 +288,10 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
         }
         let st = stav.lock().unwrap();
         let w = z.parameter("w").map(|w| w.parse::<u32>().unwrap_or(0));
+        if w.is_some() && st.podpis_kryje_w {
+            drop(st);
+            return problem(&mut s, 403, "invalid_signature");
+        }
         return match (w, &st.sirky_obrazkov) {
             (None, _) => odpovedz(&mut s, 200, "image/jpeg", &[], b"JPEG-original-plnej-velkosti"),
             (Some(w), Some(l)) if !l.contains(&w) => {
@@ -301,6 +309,14 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
                 odpovedz(&mut s, 422, "application/problem+json", &[], t.as_bytes())
             }
             (Some(w), _) => odpovedz(&mut s, 200, "image/webp", &[], format!("WEBP-{w}").as_bytes()),
+        };
+    }
+    // H147: stav prvého spustenia a šírky náhľadov – bez prihlásenia
+    if cesta == "/setup" && z.metoda == "GET" {
+        let telo = stav.lock().unwrap().setup.clone();
+        return match telo {
+            Some(t) => json_odpoved(&mut s, 200, &t),
+            None => problem(&mut s, 404, "not_found"),
         };
     }
     let verejne = matches!(cesta, "/auth/pair/start" | "/auth/pair/poll" | "/auth/refresh");
@@ -1133,6 +1149,97 @@ fn zmensene_obrazky_422_h93() {
     // obrázok, ktorý server nemá (404) – nič sa nerozhodne
     let v = k.over_sirky("/api/v1/images/chyba?sig=x", 240, &polia);
     assert_eq!((&v.sirky, v.text_pokusov().as_str()), (&SirkyServera::Nezname, "w 240 → 404"));
+}
+
+/// **H147:** `GET /setup` bez tokenu – šírky náhľadov zo servera (nezoradené → zoradené), tolerantne (pole chýba,
+/// `null`), starší server bez `/setup` (404 → chyba – volajúci sonduje ako doteraz).
+#[test]
+fn nastavenie_servera_h147() {
+    let server = spusti();
+    server.stav().setup = Some(
+        r#"{"needs_setup":false,"server_name":"Domaci","language":"sk","image_widths":[640,160,320],"novsie":1}"#
+            .into(),
+    );
+    let (mut k, _) = sparovany(&server);
+    let n = k.nastavenie_servera().unwrap();
+    assert_eq!(n.sirky_obrazkov, [160, 320, 640], "zoradené");
+    assert!(n.sirky_v_odpovedi && !n.potrebuje_nastavenie);
+    assert_eq!(n.jazyk.as_deref(), Some("sk"));
+    assert!(!format!("{n:?}").contains("Domaci"), "meno servera sa nečíta");
+    assert_eq!(server.stav().log, ["GET /api/v1/setup"]);
+    assert!(server.stav().autorizacie.is_empty(), "bez tokenu");
+
+    // pole chýba, `null`, prázdne → žiadne náhľady
+    for (telo, v_odpovedi) in [
+        (r#"{"needs_setup":true}"#, false),
+        (r#"{"needs_setup":false,"image_widths":null}"#, false),
+        (r#"{"image_widths":[]}"#, true),
+    ] {
+        server.stav().setup = Some(telo.into());
+        let n = k.nastavenie_servera().unwrap();
+        assert_eq!((n.sirky_obrazkov.len(), n.sirky_v_odpovedi), (0, v_odpovedi), "{telo}");
+    }
+    // nie objekt → chyba odpovede
+    server.stav().setup = Some("[160]".into());
+    assert!(matches!(k.nastavenie_servera(), Err(Chyba::Odpoved(_))));
+    // starší server bez `/setup`
+    server.stav().setup = None;
+    match k.nastavenie_servera() {
+        Err(Chyba::Server(p)) => assert_eq!(p.stav, 404),
+        x => panic!("{x:?}"),
+    }
+}
+
+/// **H147:** plagát cez náhľad WebP – šírka vybraná zo šírok `/setup` (najmenšia ≥ potrebnej, inak najväčšia),
+/// `&w=` za podpisom; náhľad odmietnutý (422 – šírka nie je povolená, 403 – podpis kryje aj `w`) → originál
+/// a kód odmietnutia (do záznamu); bez šírky rovno originál.
+#[test]
+fn plagat_cez_nahlad_a_zaloha_h147() {
+    use lyra_s3::obrazky::vyber_sirku;
+    let plagat = "/api/v1/images/p1?uid=u1&exp=4102444800&sig=img";
+    let polia = [("Accept", "image/webp, image/jpeg;q=0.9")];
+    let server = spusti();
+    {
+        let mut st = server.stav();
+        st.setup = Some(r#"{"image_widths":[780,160,320]}"#.into());
+        st.sirky_obrazkov = Some(vec![160, 320, 780]);
+    }
+    let (mut k, _) = sparovany(&server);
+    let sirky = k.nastavenie_servera().unwrap().sirky_obrazkov;
+    // karta 233 bodov → 320
+    let w = vyber_sirku(&sirky, 233);
+    assert_eq!(w, Some(320));
+    let o = k.obrazok(plagat, w, &polia, 1 << 20).unwrap();
+    assert_eq!((o.bajty.as_slice(), o.sirka, o.odmietnuty), (&b"WEBP-320"[..], Some(320), None));
+    // žiadna nestačí → najväčšia povolená (nie originál)
+    assert_eq!(vyber_sirku(&sirky, 1000), Some(780));
+    assert_eq!(server.stav().log[1..], [format!("GET {plagat}&w=320")]);
+
+    // šírka, ktorú server neberie (422) → originál
+    server.stav().log.clear();
+    let o = k.obrazok(plagat, Some(300), &polia, 1 << 20).unwrap();
+    assert_eq!((o.sirka, o.odmietnuty), (None, Some(422)));
+    assert_eq!(o.bajty, b"JPEG-original-plnej-velkosti");
+    assert_eq!(server.stav().log, [format!("GET {plagat}&w=300"), format!("GET {plagat}")]);
+
+    // podpis kryje aj `w` (403) → originál
+    server.stav().podpis_kryje_w = true;
+    let o = k.obrazok(plagat, Some(320), &polia, 1 << 20).unwrap();
+    assert_eq!((o.sirka, o.odmietnuty), (None, Some(403)));
+    // bez šírky (prázdny zoznam) rovno originál – jedna požiadavka
+    server.stav().log.clear();
+    assert_eq!(vyber_sirku(&[], 233), None);
+    let o = k.obrazok(plagat, None, &polia, 1 << 20).unwrap();
+    assert_eq!((o.sirka, o.odmietnuty), (None, None));
+    assert_eq!(server.stav().log.len(), 1);
+    // obrázok, ktorý server nemá (404) – originál sa neskúša (dopadol by rovnako)
+    server.stav().log.clear();
+    assert!(matches!(
+        k.obrazok("/api/v1/images/chyba?sig=x", Some(320), &polia, 1 << 20),
+        Err(Chyba::Server(_))
+    ));
+    assert_eq!(server.stav().log.len(), 1);
+    assert!(server.stav().autorizacie.is_empty(), "podpísané obrázky bez tokenu");
 }
 
 /// **H93:** token z úložiska po platnosti (`exp` z JWT voči hodinám – predohrev po dlhej pauze) sa obnoví **vopred**:
