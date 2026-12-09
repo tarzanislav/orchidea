@@ -1939,6 +1939,9 @@ struct StavKarty {
     /// **H72:** stiahnuté obrázky na kódovanie pre kartu (meno, logo, body) – kóduje sa až pri zápise (fronta
     /// prázdna), nie medzi dvoma viditeľnými plagátmi; najviac [`ZAPIS_PO`], potom hneď ako doteraz
     na_kodovanie: Vec<(String, bool, Plagat)>,
+    /// **H149 D1:** práve niektoré vlákno kóduje a zapisuje na kartu – najviac jedno naraz ([`vezmi_zapis`],
+    /// [`ZapisBezi`]); ostatné medzitým berú viditeľné plagáty
+    zapis_bezi: bool,
     /// karta nejde – do konca behu bez nej
     vypnuta: bool,
     /// H60: šírky plagátov, ktoré sú (boli) na karte – na hľadanie toho istého obrázka v inej šírke
@@ -2512,10 +2515,49 @@ fn zapis_po(limit_ram: usize) -> usize {
     (limit_ram / PLAGAT_BAJTOV / 4).clamp(ZAPIS_PO, ZAPIS_PO_NAJVIAC)
 }
 
-/// H58: počet vlákien služby – jadrá − 1 (jedno ostáva slučke obrazovky), najviac [`VLAKIEN`], aspoň 1.
+/// H58: počet vlákien služby – jadrá − 1 (jedno ostáva slučke obrazovky), najviac [`VLAKIEN`], aspoň 1. **H149 d2:**
+/// jadrá **prítomné** (`/sys/devices/system/cpu/present`), nie len zapnuté (`available_parallelism`) – Domov spustený
+/// pri zaparkovaných jadrách (R161: po 20 s nečinnosti 1 jadro – návrat z hybridu, poistka H43) mal inak 1 vlákno
+/// na celý beh procesu.
 pub fn pocet_vlakien() -> usize {
-    let jadier = std::thread::available_parallelism().map_or(1, |n| n.get());
+    vlakien_z_jadier(jadra_pritomne().unwrap_or_else(jadra_online))
+}
+
+/// H149 d2: vlákna služby z počtu jadier.
+fn vlakien_z_jadier(jadier: usize) -> usize {
     jadier.saturating_sub(1).clamp(1, VLAKIEN)
+}
+
+/// H149 d2: zapnuté jadrá (bez zaparkovaných).
+fn jadra_online() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// H149 d2: prítomné jadrá (aj zaparkované) zo `sysfs`; `None` = nedá sa zistiť.
+fn jadra_pritomne() -> Option<usize> {
+    fs::read_to_string("/sys/devices/system/cpu/present").ok().and_then(|t| pocet_z_rozsahu(&t))
+}
+
+/// H149 d2: počet CPU zo zoznamu jadra Linuxu (`0-3`, `0,2-3`, `0`); zlý zápis → `None`.
+fn pocet_z_rozsahu(t: &str) -> Option<usize> {
+    let mut n = 0usize;
+    for c in t.trim().split(',') {
+        let (od, po) = match c.split_once('-') {
+            Some((a, b)) => (a.trim().parse::<usize>().ok()?, b.trim().parse::<usize>().ok()?),
+            None => {
+                let a = c.trim().parse::<usize>().ok()?;
+                (a, a)
+            }
+        };
+        n += po.checked_sub(od)? + 1;
+    }
+    (n > 0).then_some(n)
+}
+
+/// H149 d2: časť riadku pri štarte služby – `vlakien=3 (jadrá prítomné 4, zapnuté 1)`.
+fn opis_vlakien(vlakien: usize, pritomne: Option<usize>, online: usize) -> String {
+    let p = pritomne.map_or("?".to_string(), |p| p.to_string());
+    format!("vlakien={vlakien} (jadrá prítomné {p}, zapnuté {online})")
 }
 
 /// Spustí spoločnú službu procesu (raz; ďalšie volanie nič). `karta` = oddiel karty, `None` = len RAM. H60: s 2.
@@ -2540,9 +2582,11 @@ pub fn spusti_spolocnu(karta: Option<crate::s3::OddielKarty>) {
         });
         // H65: RAM plagátov podľa pamäte krabičky (riadok do záznamu – len čísla)
         let pamat = fs::read_to_string("/proc/meminfo").ok().and_then(|t| pamat_z_meminfo(&t));
-        println!("TV {}", opis_ram(pamat));
+        // H149 d2: aj počet vlákien služby (jadrá prítomné, nie len zapnuté)
+        let vlakien = pocet_vlakien();
+        println!("TV {}; {}", opis_ram(pamat), opis_vlakien(vlakien, jadra_pritomne(), jadra_online()));
         Plagaty::s_kartou(
-            pocet_vlakien(),
+            vlakien,
             Arc::new(|| Box::new(StahovacSiete::default()) as Box<dyn Stahovac>),
             karta,
             Box::new(|r| println!("TV {r}")),
@@ -2561,6 +2605,19 @@ pub fn spusti_spolocnu(karta: Option<crate::s3::OddielKarty>) {
 pub fn sluzba() -> Option<&'static Plagaty> {
     SLUZBA.get()
 }
+
+/// **H149 d1 – koniec procesu Domova** (hybrid, nová verzia, vypnutie): nezapísané plagáty (H142 – až
+/// [`ZAPIS_PO_NAJVIAC`] čaká na kódovanie) sa skúsia zapísať na kartu, najviac [`DOPIS_NAJDLHSIE`] (zvyšok sa
+/// stratí – nabudúce sa stiahne znova). Riadok do záznamu len ak bolo čo zapísať.
+pub fn dopis_pri_konci() {
+    if let Some(r) = sluzba().and_then(|sl| sl.dopis(DOPIS_NAJDLHSIE)) {
+        println!("TV {r}");
+    }
+}
+
+/// H149 d1: najdlhší zápis zvyšku pri konci procesu Domova (02 X96: kódovanie ~50 ms + zápis ~110 ms na plagát –
+/// ≈ 12 plagátov; viac by zdržalo štart hybridu).
+const DOPIS_NAJDLHSIE: Duration = Duration::from_secs(2);
 
 /// **H117 – plagát detailu S3 z RAM hneď:** najširší plagát obrázka s cestou `cesta` (relatívna adresa servera bez
 /// podpisu – [`kluc_adresy`]) alebo s kľúčom titulu `titul`, ktorý je v RAM služby v hocijakej šírke (karta domova či
@@ -3186,6 +3243,51 @@ impl Plagaty {
     }
 }
 
+impl Plagaty {
+    /// **H149 d1:** zápis nezapísaných plagátov na kartu pri konci procesu – po dávkach (bežiaci zápis iného vlákna
+    /// počká), kódovanie skončí po `limit`; zvyšok sa stratí. `Some(riadok)` = bolo čo zapísať (len počty).
+    pub fn dopis(&self, limit: Duration) -> Option<String> {
+        let v = &self.v;
+        v.karta.as_ref()?;
+        let od = Instant::now();
+        let termin = od + limit;
+        let pred = {
+            let s = v.stav();
+            s.karta.na_kodovanie.len() + s.karta.na_zapis.len()
+        };
+        if pred == 0 {
+            return None;
+        }
+        loop {
+            let mut s = v.stav();
+            if (s.karta.na_kodovanie.is_empty() && s.karta.na_zapis.is_empty()) || s.karta.vypnuta {
+                break;
+            }
+            if Instant::now() >= termin {
+                break;
+            }
+            if s.karta.zapis_bezi {
+                // zapisuje vlákno služby – počkať (krátko, len pri konci procesu)
+                drop(s);
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            let (z, k) = vezmi_zapis(&mut s);
+            drop(s);
+            zapis_na_kartu(v, z, k, Prerusenie::Termin(termin));
+        }
+        let zostalo = {
+            let s = v.stav();
+            s.karta.na_kodovanie.len() + s.karta.na_zapis.len()
+        };
+        Some(format!(
+            "plagáty: koniec Domova – na kartu spracovaných {} z {pred}, nezapísaných {zostalo} ({} ms)",
+            pred.saturating_sub(zostalo),
+            od.elapsed().as_millis()
+        ))
+    }
+}
+
 /// Koniec služby (skúšky): vlákna dobehnú a skončia.
 #[cfg(test)]
 impl Plagaty {
@@ -3198,7 +3300,8 @@ impl Plagaty {
 /// Čo má vlákno robiť.
 enum Praca {
     Uloha(Uloha),
-    Zapis(Vec<(String, Vec<u8>)>),
+    /// zápis na kartu: hotové súbory (meno, bajty) a dávka na kódovanie (H149 D1 – vzatá pod zámkom stavu)
+    Zapis(Vec<(String, Vec<u8>)>, Vec<(String, bool, Plagat)>),
     /// H60: údržba karty (staré, limity, voľné miesto) – raz za deň, keď služba nemá prácu
     Udrzba,
     /// H65: z karty do RAM vopred (pri pokoji a chlade, keď nič iné nebeží) – [`vopred_z_karty`]
@@ -3382,13 +3485,18 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
         if zahodene > 0 && s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() {
             s.vyber_zmeneny |= koniec_davky(v, &mut s);
         }
-        // H72: aj len nové chýbajúce logá (stav na kartu bez súboru)
+        // H72: aj len nové chýbajúce logá (stav na kartu bez súboru). **H149 D1:** najviac jedno vlákno naraz
+        // (zápis sa do `pracuje` nepočíta – predtým pri nečinnosti zapisovali všetky vlákna, každé svojich 12, a ďalšia
+        // obrazovka čakala) a počas filmu nie (obrazovku má prehrávač – zapíše sa po návrate, ako vopred H65)
         if (!s.karta.na_zapis.is_empty() || !s.karta.na_kodovanie.is_empty() || s.karta.neexistuju_zapisat)
             && s.pracuje == 0
             && s.fronta.is_empty()
+            && !s.karta.zapis_bezi
+            && !s.bez_obrazovky
         {
             s.karta.neexistuju_zapisat = false;
-            return Some(Praca::Zapis(std::mem::take(&mut s.karta.na_zapis)));
+            let (z, k) = vezmi_zapis(&mut s);
+            return Some(Praca::Zapis(z, k));
         }
         if s.karta.udrzba_caka && s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() {
             s.karta.udrzba_caka = false;
@@ -3545,7 +3653,7 @@ fn pracuj(v: &Vnutro) {
             v,
             match &p {
                 Praca::Uloha(_) => "úloha",
-                Praca::Zapis(_) => "zápis na kartu",
+                Praca::Zapis(..) => "zápis na kartu",
                 Praca::Udrzba => "údržba karty",
                 Praca::Vopred | Praca::Rozohriatie => "z karty vopred",
                 Praca::ZKarty(_) => "z karty",
@@ -3569,7 +3677,8 @@ fn pracuj(v: &Vnutro) {
 /// Jedna práca vlákna (bez konca práce – ten volá [`pracuj`] aj po panike).
 fn vykonaj(v: &Vnutro, p: Praca, stahovac: &mut Option<Box<dyn Stahovac>>) {
     let u = match p {
-        Praca::Zapis(z) => return zapis_na_kartu(v, z),
+        // H149 D1: pri nečinnosti – kódovanie sa preruší, keď pribudne viditeľný plagát (zvyšok nabudúce)
+        Praca::Zapis(z, k) => return zapis_na_kartu(v, z, k, Prerusenie::Fronta),
         Praca::Udrzba => return udrzba(v),
         // H65: z karty do RAM vopred (jedno vlákno, nič iné nebeží)
         Praca::Vopred => return vopred_z_karty(v, None),
@@ -4587,23 +4696,70 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
     {
         s.karta.stav_zmeneny = true;
     }
-    if s.karta.na_zapis.len() + s.karta.na_kodovanie.len() >= zapis_po(v.limity.ram) {
-        let z = std::mem::take(&mut s.karta.na_zapis);
+    // pamäť ohraničená – zapisuje vlákno, ktoré doručilo (H149 D1: ak už iné nezapisuje)
+    if s.karta.na_zapis.len() + s.karta.na_kodovanie.len() >= zapis_po(v.limity.ram) && !s.karta.zapis_bezi {
+        let (z, k) = vezmi_zapis(&mut s);
         drop(s);
-        zapis_na_kartu(v, z);
+        zapis_na_kartu(v, z, k, Prerusenie::Nie);
     }
 }
 
+/// **H149 D1:** dávka zápisu na kartu pod zámkom stavu: hotové súbory a najviac [`ZAPIS_PO`] (najstarších) na
+/// kódovanie; odteraz zapisuje toto vlákno ([`StavKarty::zapis_bezi`] – zruší ho [`ZapisBezi`] na konci zápisu, aj
+/// po panike).
+fn vezmi_zapis(s: &mut Stav) -> (Vec<Subor>, Vec<NaKodovanie>) {
+    s.karta.zapis_bezi = true;
+    let n = s.karta.na_kodovanie.len().min(ZAPIS_PO);
+    (std::mem::take(&mut s.karta.na_zapis), s.karta.na_kodovanie.drain(..n).collect())
+}
+
+/// H149 D1: súbor na zápis na kartu (meno, bajty).
+type Subor = (String, Vec<u8>);
+/// H149 D1: obrázok na kódovanie pre kartu (meno, logo, body).
+type NaKodovanie = (String, bool, Plagat);
+
+/// **H149 D1:** koniec zápisu na kartu (aj po panike) – ďalší zápis smie začať.
+struct ZapisBezi<'a>(&'a Vnutro);
+
+impl Drop for ZapisBezi<'_> {
+    fn drop(&mut self) {
+        self.0.stav().karta.zapis_bezi = false;
+    }
+}
+
+/// **H149 D1:** kedy kódovanie pre kartu prestane a zvyšok vráti na ďalší zápis.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Prerusenie {
+    /// nikdy (pamäť ohraničená – zápis musí prebehnúť)
+    Nie,
+    /// keď vo fronte pribudne plagát (zápis pri nečinnosti – viditeľné majú prednosť)
+    Fronta,
+    /// po termíne (koniec procesu Domova – [`Plagaty::dopis`])
+    Termin(Instant),
+}
+
 /// **H72:** zakóduje odložené obrázky pre kartu (JPEG, logá PNG) – práca CPU cez bránu ([`brana_cpu`]); pridá ich
-/// k `zapis`.
-fn zakoduj_odlozene(v: &Vnutro, zapis: &mut Vec<(String, Vec<u8>)>) {
-    // H142: najviac ZAPIS_PO na jedno otvorenie karty (najstaršie) – zvyšok pri ďalšej nečinnosti
-    let odlozene: Vec<(String, bool, Plagat)> = {
-        let mut s = v.stav();
-        let n = s.karta.na_kodovanie.len().min(ZAPIS_PO);
-        s.karta.na_kodovanie.drain(..n).collect()
-    };
-    for (meno, logo, p) in odlozene {
+/// k `zapis`. H142: najviac [`ZAPIS_PO`] na jedno otvorenie karty – dávku berie [`vezmi_zapis`] pod zámkom (H149 D1).
+/// **H149 D1:** pri [`Prerusenie`] sa zvyšok vráti na začiatok čakajúcich (zapíše sa nabudúce).
+fn zakoduj_odlozene(
+    v: &Vnutro,
+    odlozene: Vec<(String, bool, Plagat)>,
+    zapis: &mut Vec<(String, Vec<u8>)>,
+    prerusenie: Prerusenie,
+) {
+    let mut odlozene = odlozene.into_iter();
+    while let Some((meno, logo, p)) = odlozene.next() {
+        let prerusit = match prerusenie {
+            Prerusenie::Nie => false,
+            Prerusenie::Fronta => !v.stav().fronta.is_empty(),
+            Prerusenie::Termin(t) => Instant::now() >= t,
+        };
+        if prerusit {
+            let mut s = v.stav();
+            let zvysok: Vec<_> = std::iter::once((meno, logo, p)).chain(odlozene).collect();
+            s.karta.na_kodovanie.splice(0..0, zvysok);
+            break;
+        }
         let brana = brana_cpu(v);
         let t = Instant::now();
         let subor = if logo { logo_na_png(&p) } else { na_jpeg(&p) };
@@ -5197,13 +5353,20 @@ fn limity_karty(v: &Vnutro, velkost: Option<u64>) -> LimityPamate {
 /// Zapíše zmenšené plagáty na kartu (jedno pripojenie) a zmaže najmenej nedávno použité nad limit. H60: pred
 /// zápisom voľné miesto (vždy aspoň `volne_aspon`; keď sa nedá uvoľniť, nezapíše sa nič), čas použitia použitých
 /// súborov a stav služby, ak sa zmenil. H63: limity 2. oddielu podľa jeho veľkosti ([`miesto_a_limity`]).
-fn zapis_na_kartu(v: &Vnutro, mut zapis: Vec<(String, Vec<u8>)>) {
+fn zapis_na_kartu(
+    v: &Vnutro,
+    mut zapis: Vec<(String, Vec<u8>)>,
+    kodovat: Vec<(String, bool, Plagat)>,
+    prerusenie: Prerusenie,
+) {
+    // H149 D1: koniec zápisu (aj návrat bez karty, chyba, panika) – ďalší zápis smie začať
+    let _bezi = ZapisBezi(v);
     if v.karta.is_none() {
         return;
     }
     let _f = faza(v, "zápis na kartu");
     // H72: odložené kódovanie (fronta je prázdna alebo ich je ZAPIS_PO)
-    zakoduj_odlozene(v, &mut zapis);
+    zakoduj_odlozene(v, kodovat, &mut zapis, prerusenie);
     let o = match OtvorenaKarta::otvor(v) {
         Ok(o) => o,
         Err(e) => return vypni_kartu(v, &e),
@@ -8498,6 +8661,139 @@ mod skusky {
         assert!(holy_kod_4xx("HTTP 422") && holy_kod_4xx("HTTP 400"));
         assert!(!holy_kod_4xx("HTTP 404") && !holy_kod_4xx("HTTP 422 – bez podrobností"));
         assert!(!holy_kod_4xx("HTTP 503") && !holy_kod_4xx("formát WebP"));
+    }
+
+    /// **H149 D1 (kontrola H149, skúška z prílohy):** pri nečinnosti po obrazovke plagátov (zápis až pri nečinnosti,
+    /// H142) zapisuje na kartu **najviac jedno vlákno** z troch (predtým všetky tri, každé svojich 12) a **počas
+    /// filmu nič** – ďalšia obrazovka nečaká na koniec dávky zápisu; po návrate obrazovky sa zapíše všetko.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn h149_zapis_pri_necinnosti_viac_vlakien_a_film() {
+        let dir = priecinok("h149-zapis");
+        let s = server(44, 0);
+        let s2 = Arc::clone(&s);
+        let pl = Plagaty::s_limitmi(
+            3,
+            Arc::new(move || Box::new(StahovacServera::novy(Arc::clone(&s2))) as Box<dyn Stahovac>),
+            Some(karta_skusky(&dir)),
+            Box::new(|_| {}),
+            LimityPamate { ram: 112 << 20, ..limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG) },
+            Teplo::ziadne(),
+        );
+        pl.v.zapis_oneskorenie_ms.store(100, Ordering::SeqCst);
+        let (d, rx) = kanal();
+        pl.nastav("a", d.clone(), (0..40).map(z).collect());
+        prijmi(&rx, 40);
+        let v_zapise = || {
+            pl.v.fazy.iter().filter(|m| m.lock().unwrap().is_some_and(|(f, _)| f == "zápis na kartu")).count()
+        };
+        // pokoj: najviac jedno vlákno v zápise
+        let mut najviac = 0;
+        let od = Instant::now();
+        while od.elapsed() < Duration::from_millis(400) {
+            najviac = najviac.max(v_zapise());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // film: obrazovku má prehrávač – rozbehnutý zápis dobehne, nový nezačne
+        pl.obrazovka(false);
+        let od = Instant::now();
+        while v_zapise() > 0 && od.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let na_karte_pred = citaj_index(&dir, false).len();
+        let mut pocas_filmu = 0;
+        let od = Instant::now();
+        while od.elapsed() < Duration::from_millis(400) {
+            najviac = najviac.max(v_zapise());
+            pocas_filmu = pocas_filmu.max(v_zapise());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(pocas_filmu, 0, "počas filmu sa nezapisuje");
+        assert_eq!(citaj_index(&dir, false).len(), na_karte_pred, "počas filmu nič nové na karte");
+        assert!(na_karte_pred < 40, "kým nepríde film, zapíše sa len časť ({na_karte_pred})");
+        pl.obrazovka(true);
+        // ďalšia obrazovka (nové plagáty zo siete) – nečaká na zápis
+        let t = Instant::now();
+        pl.nastav("b", d, (40..44).map(z).collect());
+        let _ = rx.recv_timeout(Duration::from_secs(30)).expect("plagát");
+        let prvy = t.elapsed();
+        prijmi(&rx, 3);
+        let od = Instant::now();
+        while citaj_index(&dir, false).len() < 44 && od.elapsed() < Duration::from_secs(60) {
+            najviac = najviac.max(v_zapise());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let na_karte = citaj_index(&dir, false).len();
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(najviac <= 1, "súbežne v zápise {najviac} vlákien; prvý plagát ďalšej obrazovky po {prvy:?}");
+        println!(
+            "H149 súbežne v zápise najviac {najviac}, prvý plagát ďalšej obrazovky po {prvy:?}, na karte {na_karte}"
+        );
+        assert_eq!(na_karte, 44, "po návrate obrazovky sa zapíše všetko");
+    }
+
+    /// **H149 d1:** koniec procesu Domova – nezapísané plagáty (zápis až pri nečinnosti, počas filmu nie) sa zapíšu
+    /// na kartu, najviac po termín; riadok len s počtami. Bez čakajúcich nič.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn h149_dopis_pri_konci_domova() {
+        let dir = priecinok("h149-dopis");
+        let s = server(20, 0);
+        let s2 = Arc::clone(&s);
+        let pl = Plagaty::s_limitmi(
+            2,
+            Arc::new(move || Box::new(StahovacServera::novy(Arc::clone(&s2))) as Box<dyn Stahovac>),
+            Some(karta_skusky(&dir)),
+            Box::new(|_| {}),
+            LimityPamate { ram: 112 << 20, ..limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG) },
+            Teplo::ziadne(),
+        );
+        // film – služba nezapisuje sama (všetko čaká na kódovanie)
+        pl.obrazovka(false);
+        let (d, rx) = kanal();
+        pl.nastav("a", d, (0..20).map(z).collect());
+        prijmi(&rx, 20);
+        cakaj_ziadosti(&s, &pl, 20);
+        assert_eq!(citaj_index(&dir, false).len(), 0);
+        let r = pl.dopis(Duration::from_secs(20)).unwrap();
+        assert!(
+            r.starts_with("plagáty: koniec Domova – na kartu spracovaných 20 z 20, nezapísaných 0 ("),
+            "{r}"
+        );
+        assert_eq!(citaj_index(&dir, false).len(), 20);
+        assert_eq!(pl.dopis(Duration::from_secs(1)), None, "nič nečaká");
+        // termín uplynul – zvyšok ostane (nič sa nezapíše, riadok povie koľko)
+        let (d, rx) = kanal();
+        let nove: Vec<Ziadost> = (0..3)
+            .map(|i| {
+                let a = format!("http://s/n{i}.png?sig=n");
+                s.obrazky.lock().unwrap().insert(a.clone(), png(60, 90));
+                Ziadost { kluc: format!("n{i}"), adresy: vec![a], ..z(0) }
+            })
+            .collect();
+        pl.nastav("b", d, nove);
+        prijmi(&rx, 3);
+        cakaj_ziadosti(&s, &pl, 23);
+        let r = pl.dopis(Duration::ZERO).unwrap();
+        assert!(r.contains("spracovaných 0 z 3, nezapísaných 3"), "{r}");
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **H149 d2:** počet jadier zo zoznamu jadra Linuxu (`present`) a vlákna služby; riadok pri štarte.
+    #[test]
+    fn h149_vlakna_z_pritomnych_jadier() {
+        assert_eq!(pocet_z_rozsahu("0-3\n"), Some(4));
+        assert_eq!(pocet_z_rozsahu("0"), Some(1));
+        assert_eq!(pocet_z_rozsahu("0,2-3"), Some(3));
+        assert_eq!(pocet_z_rozsahu("0-5,7"), Some(7));
+        for zly in ["", "x", "3-1", "0-", "-"] {
+            assert_eq!(pocet_z_rozsahu(zly), None, "{zly}");
+        }
+        assert_eq!((vlakien_z_jadier(1), vlakien_z_jadier(4), vlakien_z_jadier(64)), (1, 3, VLAKIEN));
+        assert_eq!(opis_vlakien(3, Some(4), 1), "vlakien=3 (jadrá prítomné 4, zapnuté 1)");
+        assert_eq!(opis_vlakien(1, None, 1), "vlakien=1 (jadrá prítomné ?, zapnuté 1)");
     }
 
     /// **H147:** pamäť plagátov – plagát už v RAM (zmenšený z originálu) sa po zapnutí náhľadov servera (adresa
