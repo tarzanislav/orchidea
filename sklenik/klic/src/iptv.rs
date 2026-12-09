@@ -57,6 +57,8 @@ const PLATNOST_STANIC: std::time::Duration = std::time::Duration::from_secs(30 *
 const PAUZA_CISLA: std::time::Duration = std::time::Duration::from_millis(1500);
 /// H120 (bod 23): ako dlho ostane hlásenie „číslo nie je v zozname“ (v zozname staníc aj nad obrazom).
 const HLASENIE_CISLA: std::time::Duration = std::time::Duration::from_millis(2000);
+/// **H171:** ako dlho ostane hlásenie „stanica nedostupná (server odmietol)“ v zozname staníc.
+const HLASENIE_STANICE: std::time::Duration = std::time::Duration::from_secs(4);
 /// Najviac číslic čísla stanice (po štvrtej sa vyberie hneď).
 const NAJVIAC_CISLIC: u8 = 4;
 /// Najviac výsledkov hľadania VOD (mriežka ich viac neukáže).
@@ -178,6 +180,21 @@ pub fn druh_chyby(e: &Chyba) -> &'static str {
 fn rok_z_datumu(d: Option<&str>) -> Option<u32> {
     let d = d?.trim();
     d.get(..4).filter(|r| r.bytes().all(|b| b.is_ascii_digit())).and_then(|r| r.parse().ok())
+}
+
+/// **H171:** číslo `n` (napísaných `pocet` číslic) už ďalšia číslica nezmení na iné číslo stanice zo zoznamu `cisla`
+/// – žiadne číslo stanice nezačína číslicami `n` a nie je dlhšie (stanica 64 a nie 640–649, 6400–6499). Nula na
+/// začiatku („03“) nie – počet číslic nesedí s číslom.
+fn jednoznacne_cislo(cisla: &[u32], n: u32, pocet: u8) -> bool {
+    let cifier = |x: u32| x.checked_ilog10().map_or(1, |l| l + 1);
+    let predpona = |m: u32| {
+        let mut x = m;
+        while x > n {
+            x /= 10;
+        }
+        x == n
+    };
+    n > 0 && cifier(n) == u32::from(pocet) && !cisla.iter().any(|&m| m > n && predpona(m))
 }
 
 /// Relácia programu → relácia pre obrazovku C.
@@ -2627,6 +2644,10 @@ pub struct RelaciaIptv {
     vod_predcitane: bool,
     /// H120 (bod 23): hlásenie „číslo nie je v zozname“ (číslo, počet číslic, do kedy)
     cislo_hlasenie: Option<(u32, u8, std::time::Instant)>,
+    /// **H171:** hlásenie „stanica nedostupná (server odmietol)“ v paneli čísla zoznamu – do kedy
+    hlasenie_stanice: Option<std::time::Instant>,
+    /// **H171:** jednoznačné číslo stanice sa vyberie hneď, bez [`PAUZA_CISLA`] ([`jednoznacne_cislo`])
+    cislo_hned: bool,
     /// **H131 (nález H129 D1):** zdroj (menovka) staníc v Živej TV – obnova toho istého zdroja vymení len údaje
     zdroj_stanic: Option<String>,
     /// H131: relácia poslala zmenu zdroja (`OtvorZdroj`, `Pridaj`, `OdoberZdroj` aktívneho) – ďalšie stanice sú
@@ -2660,6 +2681,8 @@ impl RelaciaIptv {
             vod_caka: false,
             vod_predcitane: false,
             cislo_hlasenie: None,
+            hlasenie_stanice: None,
+            cislo_hned: true,
             zdroj_stanic: None,
             iny_zdroj: false,
             aktivny_zdroj: None,
@@ -3297,8 +3320,9 @@ impl RelaciaIptv {
     /// [`PAUZA_CISLA`] ([`RelaciaIptv::termin`], [`RelaciaIptv::cas_vyprsal`]).
     pub fn cislica(&mut self, c: u8, teraz: std::time::Instant) -> VysledokIptv {
         self.pas_menu = None;
-        // H120: nové číslo zruší hlásenie „nie je v zozname“ predošlého
+        // H120: nové číslo zruší hlásenie „nie je v zozname“ predošlého (H171: aj hlásenie o nedostupnej stanici)
         self.cislo_hlasenie = None;
+        self.hlasenie_stanice = None;
         let c = u32::from(c.min(9));
         let (n, pocet) = match self.cislo {
             Some((n, p, _)) => (n.saturating_mul(10).saturating_add(c), p + 1),
@@ -3307,6 +3331,13 @@ impl RelaciaIptv {
         if pocet >= NAJVIAC_CISLIC {
             self.cislo = None;
             return self.vyber_cislo(n, pocet, "4 číslice", teraz);
+        }
+        // H171 (bod 33 – stanica číslom ~5 s, z toho 1,5 s pauza po poslednej číslici): číslo, ktoré ďalšia číslica
+        // nemôže zmeniť na iné číslo stanice v zozname (napr. „64“, keď stanice 640–649 ani 6400–6499 nie sú), sa
+        // vyberie hneď; nula na začiatku (počet číslic nesedí) čaká ako doteraz
+        if self.cislo_hned && jednoznacne_cislo(&self.cisla, n, pocet) {
+            self.cislo = None;
+            return self.vyber_cislo(n, pocet, "jednoznačné", teraz);
         }
         self.cislo = Some((n, pocet, teraz));
         let mut v = VysledokIptv::nic();
@@ -3352,12 +3383,52 @@ impl RelaciaIptv {
 
     /// Kedy sa vyberie rozpísané číslo stanice.
     pub fn termin(&self) -> Option<std::time::Instant> {
-        self.cislo.map(|(_, _, t)| t + PAUZA_CISLA).or(self.cislo_hlasenie.map(|(_, _, t)| t))
+        self.cislo
+            .map(|(_, _, t)| t + PAUZA_CISLA)
+            .or(self.cislo_hlasenie.map(|(_, _, t)| t))
+            .or(self.hlasenie_stanice)
+    }
+
+    /// **H171 (skúška 9. 12., stanica 23 [F]: 4× `server odpovedal 400` a len návrat do zoznamu):** stanica `i` sa
+    /// neotvorila, lebo server žiadosť odmietol (HTTP 4xx) – v paneli čísla (hlavička zoznamu) „<meno> –
+    /// Nedostupná (server odmietol)“ na [`HLASENIE_STANICE`]; v jazyku `j`. Vráti krok (prekresliť).
+    pub fn stanica_nedostupna(
+        &mut self,
+        i: usize,
+        j: orchidea_tv::texty::Jazyk,
+        teraz: std::time::Instant,
+    ) -> VysledokIptv {
+        let mut v = VysledokIptv::nic();
+        let (Some(&n), Some(meno)) = (self.cisla.get(i), self.mena.get(i)) else { return v };
+        let text = format!("{meno} – {}", orchidea_tv::texty::text(j, "iptv.stanica.odmietol"));
+        self.cislo = None;
+        self.cislo_hlasenie = None;
+        self.hlasenie_stanice = Some(teraz + HLASENIE_STANICE);
+        if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
+            && z.udalost(orchidea_tv::iptv::UdalostStanic::Hlasenie(Some((n, text)))).prekresli.is_some()
+        {
+            v.krok = KrokIptv::Kresli;
+        }
+        v
     }
 
     /// Čas prešiel – rozpísané číslo stanice sa vyberie; H120: hlásenie „nie je v zozname“ sa skryje.
     pub fn cas_vyprsal(&mut self, teraz: std::time::Instant) -> VysledokIptv {
         self.pas_menu = None;
+        // H171: hlásenie o nedostupnej stanici preč
+        if self.cislo.is_none()
+            && self.cislo_hlasenie.is_none()
+            && self.hlasenie_stanice.is_some_and(|t| teraz >= t)
+        {
+            self.hlasenie_stanice = None;
+            let mut v = VysledokIptv::nic();
+            if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
+                && z.udalost(orchidea_tv::iptv::UdalostStanic::Hlasenie(None)).prekresli.is_some()
+            {
+                v.krok = KrokIptv::Kresli;
+            }
+            return v;
+        }
         match (self.cislo, self.cislo_hlasenie) {
             (Some((n, pocet, t)), _) if teraz >= t + PAUZA_CISLA => {
                 self.cislo = None;
@@ -4169,6 +4240,35 @@ mod testy {
         assert_eq!(chyba_zdroja(&Chyba::Siet("x".into())), ChybaZdroja::Adresa);
     }
 
+    /// **H171:** jednoznačné číslo stanice – ďalšia číslica ho nezmení na iné číslo stanice zo zoznamu.
+    #[test]
+    fn h171_jednoznacne_cislo() {
+        // 356 staníc 1–356 (02 X96 9. 12.)
+        let cisla: Vec<u32> = (1..=356).collect();
+        for (n, pocet, hned) in [
+            (1, 1, false),  // 10–19, 100–199
+            (3, 1, false),  // 30–39, 300–356
+            (4, 1, false),  // 40–49
+            (11, 2, false), // 110–119
+            (35, 2, false), // 350–356
+            (36, 2, true),  // 360+ nie je
+            (64, 2, true),  // „HBO“ – 640+ nie je
+            (99, 2, true),
+            (120, 3, true),
+            (356, 3, true),
+            (400, 3, true), // nie je v zozname – hneď hlásenie
+            (0, 1, false),  // nula na začiatku čaká
+            (3, 2, false),  // „03“ – počet číslic nesedí
+        ] {
+            assert_eq!(jednoznacne_cislo(&cisla, n, pocet), hned, "{n} ({pocet} číslic)");
+        }
+        // medzery v číslovaní: 5 a 50 – „5“ čaká, „50“ hneď; 7 bez 70–79 hneď
+        assert!(!jednoznacne_cislo(&[5, 7, 50], 5, 1));
+        assert!(jednoznacne_cislo(&[5, 7, 50], 50, 2));
+        assert!(jednoznacne_cislo(&[5, 7, 50], 7, 1));
+        assert!(jednoznacne_cislo(&[], 7, 1), "prázdny zoznam – nič nečaká");
+    }
+
     fn stupnica() -> orchidea_vzhlad::miery::StupnicaTv {
         orchidea_vzhlad::miery::StupnicaTv::pre(&orchidea_vzhlad::miery::MeraniaObrazovky::z_edid(
             110,
@@ -4838,6 +4938,8 @@ mod testy {
         r.prehravana = Some(2);
         assert_eq!((r.susedna(1), r.susedna(-1)), (Some(0), Some(1)));
         // číslo stanice z ovládača: po pauze alebo hneď po štvrtej číslici; neexistujúce len do záznamu
+        // (H171: stanice 1–3 – každé číslo je jednoznačné; tu skúška cesty s pauzou, jednoznačné v h171_cislo_hned)
+        r.cislo_hned = false;
         let t0 = std::time::Instant::now();
         assert!(r.kluc(Kluc::Cislica(2)).prikazy.is_empty());
         assert!(r.termin().is_some());
@@ -4863,6 +4965,20 @@ mod testy {
         assert!(t >= t0 + std::time::Duration::from_secs(4));
         assert!(matches!(r.cas_vyprsal(t).krok, KrokIptv::Kresli), "hlásenie preč z hlavičky");
         assert_eq!((r.rozpisane_cislo(), r.termin()), (None, None));
+        // H171: stanica odmietnutá serverom (HTTP 4xx) – hlásenie v paneli čísla zoznamu 4 s, potom preč
+        assert!(matches!(r.stanica_nedostupna(1, orchidea_tv::texty::Jazyk::Sk, t0).krok, KrokIptv::Kresli));
+        let meno = |r: &RelaciaIptv| match &r.obrazovka {
+            ObrazovkaIptv::Stanice(z) => z.cislo().and_then(|c| c.meno.clone()),
+            _ => None,
+        };
+        assert_eq!(meno(&r).as_deref(), Some("S1 – Nedostupná (server odmietol)"));
+        assert_eq!(r.termin(), Some(t0 + HLASENIE_STANICE));
+        assert!(
+            r.cas_vyprsal(t0 + HLASENIE_STANICE - std::time::Duration::from_millis(1)).prikazy.is_empty()
+        );
+        assert!(meno(&r).is_some(), "pred lehotou ostáva");
+        assert!(matches!(r.cas_vyprsal(t0 + HLASENIE_STANICE).krok, KrokIptv::Kresli), "hlásenie preč");
+        assert_eq!((meno(&r), r.termin()), (None, None));
         // H120: OK počas písania čísla = stanica hneď; číslo hrajúcej stanice ju nespúšťa znova
         r.cislica(2, t0);
         assert!(r.pise_cislo());
@@ -4875,6 +4991,16 @@ mod testy {
         let v = r.potvrd_cislo();
         assert!(v.prikazy.is_empty() && v.zaznam.iter().any(|z| z.contains("už hrá")), "{v:?}");
         r.hra = false;
+        // H171: jednoznačné číslo (stanice 1–3: „2“ sa ďalšou číslicou nezmení na inú stanicu) – hneď, bez pauzy
+        r.cislo_hned = true;
+        let v = r.cislica(2, t0);
+        assert_eq!(v.prikazy, vec![PrikazIptv::Prehraj(1)]);
+        assert!(v.zaznam.iter().any(|z| z == "IPTV: číslo 2 → stanica (jednoznačné)"), "{:?}", v.zaznam);
+        assert!(!r.pise_cislo() && r.termin().is_none());
+        // nula na začiatku čaká ďalej
+        assert!(r.cislica(0, t0).prikazy.is_empty() && r.pise_cislo());
+        r.cas_vyprsal(t0 + std::time::Duration::from_secs(10));
+        r.cas_vyprsal(t0 + std::time::Duration::from_secs(20));
         // Domov aj Späť zo zoznamu → odchod (stav na kartu)
         let v = r.kluc(Kluc::Domov);
         assert!(matches!(v.krok, KrokIptv::Zavriet) && v.prikazy == vec![PrikazIptv::Odchod]);

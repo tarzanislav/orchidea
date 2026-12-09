@@ -2383,6 +2383,19 @@ fn chyba_prehravaca(r: &str) -> bool {
     r.starts_with("FILM_CHYBA")
 }
 
+/// **H171:** chyba prehrávača stanice = server žiadosť odmietol (HTTP 4xx – `sieť: server odpovedal 400`, `sieť:
+/// server adresu odmietol (403)` z `lyra_prud::http`) → kód; iná chyba (sieť, 5xx, dekodér) `None`.
+fn stanica_odmietnuta(r: &str) -> Option<u16> {
+    let t = r.strip_prefix("FILM_CHYBA")?;
+    let kod = |z: &str| {
+        let k: String = z.chars().take_while(char::is_ascii_digit).collect();
+        k.parse::<u16>().ok().filter(|k| (400..500).contains(k))
+    };
+    t.split_once("server odpovedal ")
+        .and_then(|(_, z)| kod(z))
+        .or_else(|| t.split_once("server adresu odmietol (").and_then(|(_, z)| kod(z)))
+}
+
 /// `klic --tv` – Domov na obrazovke, kým ho správca systému nezastaví (koniec vstupu). Návratový kód 0 / 1.
 pub fn prikaz() -> i32 {
     // H62: čas štartu procesu Domova (riadok `TV štart Domova` / návrat po hybride)
@@ -3147,6 +3160,8 @@ fn prehraj_prud(
     let mut koniec_vstupu = false;
     // poistka: od Stop/Späť/Domov alebo chyby prehrávača
     let mut zastavit_od: Option<std::time::Instant> = None;
+    // H171: posledná stanica sa neotvorila – server ju odmietol (kód HTTP 4xx) → hlásenie v zozname
+    let mut odmietnuta: Option<u16> = None;
     loop {
         if zastavit_od.is_some_and(|t| t.elapsed() >= POISTKA_PREHRAVACA) {
             println!("TV IPTV: prehrávač neskončil do 3 s po Stop alebo chybe – ukončený (poistka)");
@@ -3206,6 +3221,7 @@ fn prehraj_prud(
                 }
                 // chyba prehrávača: zastaviť a vrátiť zoznam staníc (poistka, ak neskončí sám)
                 if chyba_prehravaca(&riadok) {
+                    odmietnuta = stanica_odmietnuta(&riadok);
                     stop(&mut vstup_prehravaca);
                     zastavit_od.get_or_insert_with(std::time::Instant::now);
                 }
@@ -3363,6 +3379,11 @@ fn prehraj_prud(
     drop(vstup_prehravaca);
     let _ = dieta.wait();
     r.hra = false;
+    // H171: stanica nedostupná – server žiadosť odmietol; zoznam to povie (nie len návrat bez slova)
+    if let (Some(kod), Some(i)) = (odmietnuta, r.prehravana) {
+        println!("TV IPTV: stanica nedostupná – server odmietol (HTTP {kod}), hlásenie v zozname");
+        let _ = r.stanica_nedostupna(i, v.jazyk, std::time::Instant::now());
+    }
     koniec_vstupu
 }
 
@@ -7350,6 +7371,15 @@ mod skusky {
     fn poistka_prehravaca() {
         assert!(chyba_prehravaca("FILM_CHYBA dekodér: Invalid argument (os error 22)"));
         assert!(!chyba_prehravaca("FILM_ZVUK kodek=aac ramcov=0"));
+        // H171: stanica odmietnutá serverom (4xx) – kód; iné chyby nie
+        assert_eq!(
+            stanica_odmietnuta("FILM_CHYBA prúd: vstup a výstup: sieť: server odpovedal 400"),
+            Some(400)
+        );
+        assert_eq!(stanica_odmietnuta("FILM_CHYBA prúd: sieť: server adresu odmietol (403)"), Some(403));
+        assert_eq!(stanica_odmietnuta("FILM_CHYBA prúd: vstup a výstup: sieť: server odpovedal 503"), None);
+        assert_eq!(stanica_odmietnuta("FILM_CHYBA prúd: otvorenie trvá dlhšie ako 30 s"), None);
+        assert_eq!(stanica_odmietnuta("FILM_UPOZORNENIE sieť: server odpovedal 404"), None);
         // H51b: nefatálne chyby prehrávača film nezastavia – len do záznamu
         for r in
             ["FILM_UPOZORNENIE OSD: Permission denied (os error 13)", "FILM_UPOZORNENIE titulky: zlý súbor"]

@@ -76,6 +76,11 @@
 //!   nové vydanie sa zladí na začiatok toho istého segmentu (doterajší posun len do 1 s). Podávanie segmentov
 //!   čítačke po kusoch (nie všetky segmenty po živý okraj naraz) – nový jazyk naskočí o 0,5–1 s skôr.
 //!
+//! - **H171 – základ relatívnych adries po presmerovaní** (RFC 8216 §4.1, RFC 3986 §5.1.3): zoznam, ktorý prišiel
+//!   po presmerovaní (Xtream: `…/live/…/N.m3u8` → 302 na iný server alebo cestu s dočasným tokenom), skladá
+//!   relatívne adresy segmentov, variantov a vydaní k adrese, z ktorej naozaj prišiel ([`Stahovac::stiahni_s_adresou`]);
+//!   predtým k pôvodnej – segment na zlom mieste a `server odpovedal 400` (02 X96 9. 12., stanica 23, 4×).
+//!
 //! Všetko beží vo vlákne [`crate::vlakno`] – sťahovanie smie čakať na sieť. Adresy sa nikde nevypíšu.
 //!
 //! Hypotézy o S3 (\[H\], overí skúšobné pripojenie vlastníka): či adresy segmentov v zozname nesú podpis
@@ -110,6 +115,20 @@ pub trait Stahovac: Send + Sync {
     fn stiahni_raz(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
         self.stiahni(adresa, rozsah)
     }
+
+    /// **H171:** ako [`Stahovac::stiahni`] (`raz` = [`Stahovac::stiahni_raz`]) a navyše adresa, z ktorej telo naozaj
+    /// prišlo po presmerovaniach (`None` = tá istá, alebo sťahovač to nevie). Je to **základ relatívnych adries**
+    /// zoznamu (RFC 8216 §4.1 → RFC 3986 §5.1.3: základ je adresa, z ktorej sa zdroj naozaj stiahol). Predvolene
+    /// `None`.
+    fn stiahni_s_adresou(
+        &self,
+        adresa: &str,
+        rozsah: Option<(u64, u64)>,
+        raz: bool,
+    ) -> Vysledok<(Box<dyn Read + Send>, Option<String>)> {
+        let t = if raz { self.stiahni_raz(adresa, rozsah)? } else { self.stiahni(adresa, rozsah)? };
+        Ok((t, None))
+    }
 }
 
 /// H104: sťahovač živého samostatného zvuku – každé stiahnutie jeden pokus ([`Stahovac::stiahni_raz`]).
@@ -118,6 +137,15 @@ struct JedenPokus(Arc<dyn Stahovac>);
 impl Stahovac for JedenPokus {
     fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
         self.0.stiahni_raz(adresa, rozsah)
+    }
+
+    fn stiahni_s_adresou(
+        &self,
+        adresa: &str,
+        rozsah: Option<(u64, u64)>,
+        _raz: bool,
+    ) -> Vysledok<(Box<dyn Read + Send>, Option<String>)> {
+        self.0.stiahni_s_adresou(adresa, rozsah, true)
     }
 }
 
@@ -332,14 +360,26 @@ fn stiahni_cele(
     najviac: usize,
     op: Opakovanie,
 ) -> Vysledok<Vec<u8>> {
+    stiahni_cele_s_adresou(st, adresa, rozsah, najviac, op).map(|(v, _)| v)
+}
+
+/// Ako [`stiahni_cele`] a navyše adresa po presmerovaniach (H171 – [`Stahovac::stiahni_s_adresou`]).
+fn stiahni_cele_s_adresou(
+    st: &dyn Stahovac,
+    adresa: &str,
+    rozsah: Option<(u64, u64)>,
+    najviac: usize,
+    op: Opakovanie,
+) -> Vysledok<(Vec<u8>, Option<String>)> {
     let mut zlyhani = 0;
     loop {
         let mut v = Vec::new();
-        match st.stiahni(adresa, rozsah)?.take(najviac as u64 + 1).read_to_end(&mut v) {
+        let (telo, kde) = st.stiahni_s_adresou(adresa, rozsah, false)?;
+        match telo.take(najviac as u64 + 1).read_to_end(&mut v) {
             Ok(_) if v.len() > najviac => {
                 return Err(Chyba::Limit(format!("HLS: zdroj má viac ako {najviac} B")));
             }
-            Ok(_) => return Ok(v),
+            Ok(_) => return Ok((v, kde)),
             // H52: telo prerušené – celé znova (zoznam a kľúč sú malé)
             Err(e) if orchidea_siet::odolnost::docasna_io(&e) => {
                 zlyhani += 1;
@@ -352,9 +392,14 @@ fn stiahni_cele(
     }
 }
 
+/// Zoznam HLS (hlavný alebo mediálny). **H171:** relatívne adresy (varianty, vydania, segmenty, kľúče, `EXT-X-MAP`)
+/// sa skladajú k adrese, z ktorej zoznam **naozaj prišiel** po presmerovaniach (RFC 8216 §4.1, RFC 3986 §5.1.3) –
+/// server IPTV (Xtream) presmeruje `…/live/…/N.m3u8` na iný server alebo cestu s dočasným tokenom a zoznam má
+/// segmenty relatívne k nej; predtým sa skladali k pôvodnej adrese → segment na zlom serveri (400/404). Ďalšie
+/// načítanie živého zoznamu ide znova z pôvodnej adresy (nové presmerovanie – nový token).
 fn nacitaj_zoznam(st: &dyn Stahovac, adresa: &str, op: Opakovanie) -> Vysledok<Hls> {
-    let b = stiahni_cele(st, adresa, None, NAJVIAC_ZOZNAM, op)?;
-    hls::rozober(&orchidea_media::m3u::dekoduj(&b)?.text, adresa)
+    let (b, kde) = stiahni_cele_s_adresou(st, adresa, None, NAJVIAC_ZOZNAM, op)?;
+    hls::rozober(&orchidea_media::m3u::dekoduj(&b)?.text, kde.as_deref().unwrap_or(adresa))
 }
 
 /// H52: telo segmentu, ktoré po prerušení spojenia (reset, čas vypršal, telo kratšie ako `Content-Length`)

@@ -121,11 +121,12 @@ impl KlientHttp {
 
     /// Požiadavka GET s poliami navyše; presmerovania sa nasledujú.
     fn ziadaj(&self, url: &Url, navyse: &[(&str, &str)]) -> Vysledok<bazen::Odpoved> {
-        self.ziadaj_http(url, navyse).map_err(chyba_siete)
+        self.ziadaj_http(url, navyse).map(|(o, _)| o).map_err(chyba_siete)
     }
 
-    /// Ako [`KlientHttp::ziadaj`], ale chyba ostane chybou siete (druh pre opakovanie, H52).
-    fn ziadaj_http(&self, url: &Url, navyse: &[(&str, &str)]) -> Result<bazen::Odpoved, http::Chyba> {
+    /// Ako [`KlientHttp::ziadaj`], ale chyba ostane chybou siete (druh pre opakovanie, H52). H171: aj adresa, z ktorej
+    /// odpoveď naozaj prišla (po presmerovaniach) – základ relatívnych adries zoznamu HLS.
+    fn ziadaj_http(&self, url: &Url, navyse: &[(&str, &str)]) -> Result<(bazen::Odpoved, Url), http::Chyba> {
         let mut polia: Vec<(&str, &str)> =
             self.hlavicky.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         polia.extend_from_slice(navyse);
@@ -151,7 +152,7 @@ impl KlientHttp {
                 o.telo.zahod_zvysok(ZVYSOK_PRESMEROVANIA);
                 continue;
             }
-            return Ok(o);
+            return Ok((o, url));
         }
         Err(http::Chyba::PrilisVelaPresmerovani)
     }
@@ -165,15 +166,15 @@ impl KlientHttp {
         url: &Url,
         navyse: &[(&str, &str)],
         opakovani: u32,
-    ) -> Vysledok<bazen::Odpoved> {
+    ) -> Vysledok<(bazen::Odpoved, Url)> {
         let mut odstup = self.prvy_odstup;
         let mut pokus = 0;
         loop {
             let chyba = match self.ziadaj_http(url, navyse) {
-                Ok(o) if prechodna(o.hlavicka.stav) => {
+                Ok((o, _)) if prechodna(o.hlavicka.stav) => {
                     Chyba::VstupVystup(format!("sieť: server odpovedal {}", o.hlavicka.stav))
                 }
-                Ok(o) => return Ok(o),
+                Ok(x) => return Ok(x),
                 Err(e) if orchidea_siet::odolnost::docasna_chyba_http(&e) => chyba_siete(e),
                 Err(e) => return Err(chyba_siete(e)),
             };
@@ -221,22 +222,33 @@ fn silna_znacka(h: &http::Hlavicka) -> Option<String> {
 
 impl Stahovac for KlientHttp {
     fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
-        self.stiahni_s(adresa, rozsah, self.opakovani)
+        self.stiahni_s(adresa, rozsah, self.opakovani).map(|(t, _)| t)
     }
 
     fn stiahni_raz(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
-        self.stiahni_s(adresa, rozsah, 0)
+        self.stiahni_s(adresa, rozsah, 0).map(|(t, _)| t)
+    }
+
+    /// H171: adresa po presmerovaniach (`None` = bez presmerovania) – nikdy do záznamu (môže niesť token).
+    fn stiahni_s_adresou(
+        &self,
+        adresa: &str,
+        rozsah: Option<(u64, u64)>,
+        raz: bool,
+    ) -> Vysledok<(Box<dyn Read + Send>, Option<String>)> {
+        self.stiahni_s(adresa, rozsah, if raz { 0 } else { self.opakovani })
     }
 }
 
 impl KlientHttp {
-    /// GET zdroja HLS s najviac `opakovani` opakovaniami po dočasnej chybe.
+    /// GET zdroja HLS s najviac `opakovani` opakovaniami po dočasnej chybe; H171: aj adresa po presmerovaniach
+    /// (`None` = tá istá).
     fn stiahni_s(
         &self,
         adresa: &str,
         rozsah: Option<(u64, u64)>,
         opakovani: u32,
-    ) -> Vysledok<Box<dyn Read + Send>> {
+    ) -> Vysledok<(Box<dyn Read + Send>, Option<String>)> {
         // H106: vo vlákne po Stop (aj vlákno zvuku po výmene) už žiadna požiadavka
         if crate::vlakno::zastavene() {
             return Err(Chyba::VstupVystup("sieť: prehrávanie zastavené".into()));
@@ -246,15 +258,16 @@ impl KlientHttp {
         let rozsah = rozsah.filter(|(d, _)| *d > 0);
         let r = rozsah.map(|(d, p)| format!("bytes={p}-{}", p + d - 1));
         let polia: Vec<(&str, &str)> = r.as_deref().map(|r| ("Range", r)).into_iter().collect();
-        let o = self.ziadaj_s_opakovanim(&url, &polia, opakovani)?;
+        let (o, kde) = self.ziadaj_s_opakovanim(&url, &polia, opakovani)?;
+        let kde = (kde != url).then(|| kde.to_string());
         match (o.hlavicka.stav, rozsah) {
-            (200, None) | (206, Some(_)) => Ok(Box::new(o.telo)),
+            (200, None) | (206, Some(_)) => Ok((Box::new(o.telo), kde)),
             // server nečíta od pozície: preskočiť začiatok a vziať len úsek
             (200, Some((d, p))) => {
                 let mut telo = o.telo;
                 std::io::copy(&mut (&mut telo).take(p), &mut std::io::sink())
                     .map_err(|e| Chyba::VstupVystup(format!("sieť: {e}")))?;
-                Ok(Box::new(telo.take(d)))
+                Ok((Box::new(telo.take(d)), kde))
             }
             (s, _) if odmietnuta(s) => Err(Chyba::VstupVystup(format!(
                 "sieť: server adresu odmietol ({s}) – podpísaná adresa vypršala, treba nový plán"
