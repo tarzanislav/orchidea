@@ -13,7 +13,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Kluc, Mys};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -249,9 +249,10 @@ fn mys_menu_kategorie_a_karty() {
     assert_eq!(o.zameranie().0, ZonaZivej::Menu);
 }
 
+/// H116: vodorovne bezpečná plocha akcie (3,5 %, ako knižnica S3), zvislo 5 %.
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x >= TV_OKRAJ_X - 0.5
-        && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
+    x >= TV_AKCIA_X - 0.5
+        && x + w <= 1920.0 - TV_AKCIA_X + 0.5
         && y >= TV_OKRAJ_Y - 0.5
         && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
 }
@@ -449,9 +450,10 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         assert!(texty.len() >= 4, "{meno}: málo textov");
                         for m in &texty {
                             assert!(v_bezpecnej_ploche(m.x, m.y, m.w, m.h), "{meno}: „{}“ mimo", m.co);
+                            // H116: mená staníc, relácie a stĺpec kategórií o 1/3 menšie – najmenší rez názvu karty
                             assert!(
-                                m.velkost + 1e-3 >= st.popis.velkost,
-                                "{meno}: „{}“ menší ako popis",
+                                m.velkost + 1e-3 >= st.nazov_karty().velkost,
+                                "{meno}: „{}“ menší ako názov karty",
                                 m.co
                             );
                         }
@@ -477,7 +479,8 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
 
 /// Hustota mriežky: 6. 12. 16:35 vlastník chcel hustejšiu (5 × 3 → 8 × 6), 7. 12. 21:15 menej stĺpcov (nie 7 –
 /// okolo 5 pri 1080p podľa veľkosti písma) a širší stĺpec kategórií. [F] TV pri 05 (95 × 54 cm), Bežné: 5 × 4 pri menu
-/// s ikonami, 4 × 4 s názvami; pri každej veľkosti písma a televízore aspoň 3 × 2.
+/// s ikonami, 4 × 4 s názvami; pri každej veľkosti písma a televízore aspoň 3 × 2. H116 (8. 12.: pásy, užšie menu
+/// a stĺpec kategórií): karta ~228 bodov ako 7. 12., o stĺpec viac – 5 × 4 s názvami (skúška rozlozenie_obrazovky).
 #[test]
 fn husta_mriezka_pri_beznom_pisme() {
     let stanice: Vec<StanicaZoznamu> = (0..100)

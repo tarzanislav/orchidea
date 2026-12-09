@@ -11,6 +11,7 @@ use super::plagat::{Plagat, na_cele_body, na_rozmer, rozmaz};
 use super::{AkciaS3, ZiadostObrazka};
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
+use crate::s3::kniznica::{PRAVY, texty_karty};
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use lyra_s3::typy::{Blok, Domov, DruhBloku, DruhPolozky, SuhrnPolozky};
@@ -62,8 +63,17 @@ struct Rad {
     karty_y: f32,
     karta_w: f32,
     karta_h: f32,
+    /// H116: šírka stĺpca karty (plagát v jeho strede, názov v celej šírke) – ako v knižnici
+    stlpec_w: f32,
     /// posun riadku doľava (body)
     posun_x: f32,
+}
+
+impl Rad {
+    /// Krok radu – stĺpec a medzera.
+    fn krok(&self, st: &StupnicaTv) -> f32 {
+        self.stlpec_w + medzera(st)
+    }
 }
 
 /// Domov servera S3 – stav a rozloženie.
@@ -201,10 +211,11 @@ impl DomovS3 {
         let lavy = self.lavy;
         let st = self.stupnica;
         let r = |b: f32| st.rozmer(b);
-        let (popis, text) = (st.popis.velkost, st.text.velkost);
+        let text = st.text.velkost;
         let mut y = TV_OKRAJ_Y + st.nadpis.velkost + r(40.0);
         let mut rady = Vec::new();
-        let plagat_w = crate::s3::kniznica::sirka_karty_kniznice(&st, lavy);
+        // H116: plagát aj stĺpec ako v knižnici pri tom istom ľavom okraji (plagát 1 : 1, názov v celom stĺpci)
+        let mriezka = crate::s3::kniznica::mriezka_kniznice(&st, lavy);
         let nadpis_radu = |b: &Blok| b.nazov.clone().filter(|n| !n.trim().is_empty());
         // rady, ktoré zostaví KLÍČ, keď sa bloky servera nespárujú (id `orchidea:…` – F 7456956623): nadpis
         // z katalógu textov
@@ -229,18 +240,18 @@ impl DomovS3 {
             // kompaktné karty (zásada vlastníka 6. 12. 16:46 – plocha využitá naplno; väčšie písmo zväčší všetko);
             // plagáty v šírke karty knižnice pri tom istom ľavom okraji (H60 – jeden plagát pre domov, knižnicu
             // aj Moje zoznamy, kreslený 1 : 1), 2 : 3 ako v knižnici
-            let (kw, kh) = if na_sirku {
-                (r(240.0), r(135.0))
+            let (kw, kh, sw) = if na_sirku {
+                (r(240.0), r(135.0), r(240.0))
             } else {
-                let kw = plagat_w;
-                (kw, (kw * 1.5).floor())
+                let kw = mriezka.karta_w;
+                (kw, (kw * 1.5).floor(), mriezka.stlpec_w)
             };
             if nazov.is_some() || kluc_nazvu.is_some() {
                 *y += text + r(24.0);
             }
-            // miesto pre zväčšenie a rámik pri zameraní
+            // miesto pre zväčšenie a rámik pri zameraní, dva riadky názvu a rok (H116)
             let karty_y = *y + kh * 0.025 + 12.0;
-            let pod = 28.0 + kh * 0.03 + 1.35 * popis + 2.0 * prvky_tv::rozstup_riadkov(st.popis) + 4.0;
+            let pod = prvky_tv::TextyKarty::vyska_pod_kartou(st.nazov_karty(), st.rok_karty(), kh);
             *y = karty_y + kh + pod;
             Rad {
                 druh: DruhRadu::Karty { na_sirku },
@@ -253,6 +264,7 @@ impl DomovS3 {
                 karty_y,
                 karta_w: kw,
                 karta_h: kh,
+                stlpec_w: sw,
                 posun_x: 0.0,
             }
         };
@@ -276,8 +288,9 @@ impl DomovS3 {
                         hore,
                         dole: y,
                         karty_y,
-                        karta_w: W - TV_OKRAJ_X - lavy,
+                        karta_w: PRAVY - lavy,
                         karta_h: kh,
+                        stlpec_w: PRAVY - lavy,
                         posun_x: 0.0,
                     });
                 }
@@ -298,8 +311,9 @@ impl DomovS3 {
                         hore,
                         dole: y,
                         karty_y: hore,
-                        karta_w: W - TV_OKRAJ_X - lavy,
+                        karta_w: PRAVY - lavy,
                         karta_h: h,
+                        stlpec_w: PRAVY - lavy,
                         posun_x: 0.0,
                     });
                 }
@@ -384,21 +398,28 @@ impl DomovS3 {
     /// Poloha karty stĺpca `c` v rade (na stránke, pred posunom nadol).
     fn karta(&self, ri: usize, c: usize) -> Obdlznik {
         let r = &self.rady[ri];
-        let x = self.lavy + c as f32 * (r.karta_w + medzera(&self.stupnica)) - r.posun_x;
+        let x = self.lavy + c as f32 * r.krok(&self.stupnica) - r.posun_x
+            + ((r.stlpec_w - r.karta_w) / 2.0).round();
         Obdlznik::novy(x, r.karty_y, r.karta_w, r.karta_h)
+    }
+
+    /// H116: ľavý okraj stĺpca karty `o` radu `ri` (karta je v jeho strede).
+    fn stlpec_x(&self, ri: usize, o: Obdlznik) -> f32 {
+        let r = &self.rady[ri];
+        o.x - ((r.stlpec_w - r.karta_w) / 2.0).round()
     }
 
     /// Posunie riadok tak, aby bola karta `c` celá v bezpečnej ploche (posun len po celých kartách).
     fn posun_riadku(&mut self, ri: usize, c: usize) -> bool {
-        let g = medzera(&self.stupnica);
+        let st = self.stupnica;
         let r = &mut self.rady[ri];
-        let krok = r.karta_w + g;
-        let sirka = W - TV_OKRAJ_X - self.lavy;
+        let (krok, g) = (r.krok(&st), medzera(&st));
+        let sirka = PRAVY - self.lavy;
         let x = c as f32 * krok;
         let stary = r.posun_x;
         if x < r.posun_x {
             r.posun_x = x;
-        } else if x + r.karta_w > r.posun_x + sirka {
+        } else if x + r.stlpec_w > r.posun_x + sirka {
             let kariet = ((sirka + g) / krok).floor().max(1.0);
             r.posun_x = (c as f32 + 1.0 - kariet).max(0.0) * krok;
         }
@@ -417,12 +438,11 @@ impl DomovS3 {
             return self.pas(ri);
         }
         let o = self.na_obrazovke(self.karta(ri, c));
-        let d = 56.0;
-        Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, (r.dole - r.karty_y) + 2.0 * d)
-            .spoj(&self.pas_nadpisu(ri))
+        let (x, d) = (self.stlpec_x(ri, o), 56.0);
+        Obdlznik::novy(x - d, o.y - d, r.stlpec_w.max(o.w) + 2.0 * d, (r.dole - r.karty_y) + 2.0 * d)
     }
 
-    /// Pás nadpisu radu na obrazovke – vpravo v ňom celý názov zameranej karty.
+    /// Pás nadpisu radu na obrazovke (H116: názov zameranej karty v ňom už nie je – je celý pod plagátom).
     fn pas_nadpisu(&self, ri: usize) -> Obdlznik {
         let st = &self.stupnica;
         let h = st.text.velkost * (orchidea_pismo::HORE - orchidea_pismo::DOLE);
@@ -517,11 +537,8 @@ impl DomovS3 {
                 if !zmenene.contains(&self.rady[ri].polozky[c]) {
                     continue;
                 }
-                // karta (banner celý pás); pás nadpisu radu len pri zameranej karte (celý jej názov v ňom)
-                let mut kusy = vec![self.rozsah_bez_nadpisu(ri, c)];
-                if self.zameranie == Some((ri, c)) && self.rady[ri].druh != DruhRadu::Banner {
-                    kusy.push(self.pas_nadpisu(ri));
-                }
+                // karta (banner celý pás)
+                let kusy = [self.rozsah_bez_nadpisu(ri, c)];
                 for o in kusy.into_iter().filter(|o| o.prekryva(&obrazovka)) {
                     if !self.casti.contains(&o) {
                         self.casti.push(o);
@@ -618,12 +635,10 @@ impl DomovS3 {
             return Self::cela();
         }
         let nova = if posunuty_riadok { self.pas(nr) } else { self.rozsah(nr, nc) };
-        // H57: časti – karty (s rezervou na zväčšenie a tieň) a pásy nadpisov radov (celý názov zameranej karty)
-        self.casti = vec![self.rozsah_bez_nadpisu(ri, c), self.pas_nadpisu(ri)];
-        let nove = [
-            if posunuty_riadok { self.pas(nr) } else { self.rozsah_bez_nadpisu(nr, nc) },
-            self.pas_nadpisu(nr),
-        ];
+        // H57: časti – karty (s rezervou na zväčšenie a tieň); H116: pás nadpisu radu už nie (názov zameranej karty
+        // je pod plagátom)
+        self.casti = vec![self.rozsah_bez_nadpisu(ri, c)];
+        let nove = [if posunuty_riadok { self.pas(nr) } else { self.rozsah_bez_nadpisu(nr, nc) }];
         for o in nove {
             if !self.casti.contains(&o) {
                 self.casti.push(o);
@@ -647,8 +662,8 @@ impl DomovS3 {
     fn kresba_karty(&self, ri: usize, c: usize, zamerana: bool) -> Obdlznik {
         let r = &self.rady[ri];
         let o = self.na_obrazovke(self.karta(ri, c));
-        let d = if zamerana { 56.0 } else { 4.0 };
-        Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, (r.dole - r.karty_y) + 2.0 * d)
+        let (x, d) = (self.stlpec_x(ri, o), if zamerana { 56.0 } else { 4.0 });
+        Obdlznik::novy(x - d, o.y - d, r.stlpec_w.max(o.w) + 2.0 * d, (r.dole - r.karty_y) + 2.0 * d)
     }
 
     /// H57: časti poslednej oblasti `Prekresli` – zmenené body ležia len v nich (pri pohybe stará a nová karta
@@ -681,9 +696,9 @@ impl DomovS3 {
                 continue;
             }
             let rad = &self.rady[ri];
-            let krok = rad.karta_w + medzera(&self.stupnica);
+            let krok = rad.krok(&self.stupnica);
             let od = (rad.posun_x / krok).floor() as usize;
-            let kariet = ((W - TV_OKRAJ_X - self.lavy) / krok).ceil() as usize + 2;
+            let kariet = ((PRAVY - self.lavy) / krok).ceil() as usize + 2;
             for id in rad.polozky.iter().skip(od).take(kariet) {
                 if self.obrazky.contains_key(id) || self.ziadane.contains(id) {
                     continue;
@@ -741,8 +756,8 @@ impl DomovS3 {
                 continue;
             }
             let rad = &self.rady[ri];
-            let krok = rad.karta_w + medzera(&self.stupnica);
-            let kariet = ((W - TV_OKRAJ_X - self.lavy) / krok).ceil() as usize + 2;
+            let krok = rad.krok(&self.stupnica);
+            let kariet = ((PRAVY - self.lavy) / krok).ceil() as usize + 2;
             let (od, n) = if pas.y > H {
                 pod += 1;
                 if pod > *rady_pod.end() {
@@ -865,32 +880,13 @@ impl DomovS3 {
                     // kategórii plagáty patria (postreh vlastníka 6. 12. 13:39)
                     let z = hore + st.text.velkost;
                     let nadpis_vidno = z - orchidea_pismo::DOLE * st.text.velkost <= yd + 0.5;
-                    let mut volne_od = self.lavy;
-                    let v_nadpise = dnu(self.pas_nadpisu(ri));
-                    if nadpis_vidno && let Some(n) = nazov {
-                        if v_nadpise {
-                            k.text(n, self.lavy, z, st.text, t.text);
-                        }
-                        volne_od += k.sirka(n, st.text) + st.rozmer(32.0);
-                    }
-                    // celý názov a rok zameranej karty vpravo v pase nadpisu (pod kompaktnou kartou býva skrátený)
-                    if cely
-                        && v_nadpise
-                        && let Some((zr, zc)) = zameranie
-                        && zr == ri
-                        && let Some(p) = rad.polozky.get(zc).and_then(|id| self.polozka(id))
+                    // H116 (vlastník 8. 12.: „netreba ho tam písať, názov je na posteri“): v pase nadpisu len nadpis
+                    // radu – celý názov zameranej karty je pod plagátom (stĺpec širší ako plagát, dva riadky)
+                    if nadpis_vidno
+                        && let Some(n) = nazov
+                        && dnu(self.pas_nadpisu(ri))
                     {
-                        let (n, d) = nazov_a_podnazov(k, j, p, f32::MAX, st.text);
-                        let txt = match d {
-                            Some(d) => format!("{n} · {d}"),
-                            None => n,
-                        };
-                        let miesto = W - TV_OKRAJ_X - volne_od;
-                        if miesto >= 4.0 * st.text.velkost {
-                            let txt = super::detail::skrat(k, &txt, miesto, st.text);
-                            let w = k.sirka(&txt, st.text);
-                            k.text(&txt, W - TV_OKRAJ_X - w, z, st.text, t.text_druhy);
-                        }
+                        k.text(n, self.lavy, z, st.text, t.text);
                     }
                     for (c, id) in rad.polozky.iter().enumerate() {
                         let o = self.na_obrazovke(self.karta(ri, c));
@@ -898,10 +894,11 @@ impl DomovS3 {
                             continue;
                         }
                         // karta za okrajom bezpečnej plochy – len obrázok
-                        let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
+                        let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= PRAVY + 0.5;
                         let z = cely && zameranie == Some((ri, c));
                         if dnu(self.kresba_karty(ri, c, z)) {
-                            self.karta_polozky(k, v, j, id, o, z, !(cely && cela_karta));
+                            let texty = texty_karty(st, self.stlpec_x(ri, o), rad.stlpec_w.max(o.w));
+                            self.karta_polozky(k, v, j, id, o, texty, z, !(cely && cela_karta));
                         }
                     }
                     if self.stlpcov(ri) > rad.polozky.len() {
@@ -909,7 +906,7 @@ impl DomovS3 {
                         let o = self.na_obrazovke(self.karta(ri, c));
                         let z = cely && zameranie == Some((ri, c));
                         if o.x + o.w >= 0.0 && o.x <= W && dnu(self.kresba_karty(ri, c, z)) {
-                            let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
+                            let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= PRAVY + 0.5;
                             karta_vsetko(k, v, st, o, z, !(cely && cela_karta));
                         }
                     }
@@ -926,6 +923,7 @@ impl DomovS3 {
         j: Jazyk,
         id: &str,
         o: Obdlznik,
+        texty: prvky_tv::TextyKarty,
         zamerana: bool,
         bez_textu: bool,
     ) {
@@ -941,7 +939,7 @@ impl DomovS3 {
         {
             pripravene.insert(id.to_string(), na_rozmer(pl, pw, ph));
         }
-        let (nazov, podnazov) = nazov_a_podnazov(k, j, p, o.w, st.popis);
+        let (nazov, podnazov) = nazov_a_podnazov(k, j, p, texty.w, texty.podnazov);
         let karta = KartaPlagatu {
             obraz: pripravene.get(id).map(|p| p.obrazok()),
             nazov: &nazov,
@@ -950,7 +948,16 @@ impl DomovS3 {
             stitky: [stitky.first().map(|s| s.as_str()), stitky.get(1).map(|s| s.as_str())],
             tlmena: !p.dostupne,
         };
-        prvky_tv::karta_plagatu(k, t, &karta, o.x, o.y, o.w, o.h, st.popis, zamerana, bez_textu);
+        prvky_tv::karta_plagatu_v_stlpci(
+            k,
+            t,
+            &karta,
+            (o.x, o.y, o.w, o.h),
+            st.popis,
+            texty,
+            zamerana,
+            bez_textu,
+        );
     }
 
     fn banner(&self, k: &mut Kreslic, v: &Vzhlad, id: &str, o: Obdlznik, zamerany: bool, bez_textu: bool) {

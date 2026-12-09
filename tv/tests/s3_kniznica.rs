@@ -16,7 +16,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Kluc, Mys};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 use std::collections::BTreeSet;
@@ -595,11 +595,13 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                             {
                                 chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
                             }
-                            if m.x < TV_OKRAJ_X - 0.5 || m.x + m.w > 1920.0 - TV_OKRAJ_X + 0.5 {
+                            // H116: vodorovne bezpečná plocha akcie (3,5 %)
+                            if m.x < TV_AKCIA_X - 0.5 || m.x + m.w > 1920.0 - TV_AKCIA_X + 0.5 {
                                 chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", m.co));
                             }
-                            if !m.ikona && m.velkost + 1e-3 < st.popis.velkost {
-                                chyby.push(format!("{meno}: „{}“ menší ako popis", m.co));
+                            // H116: pod plagátom názov (2/3 popisu) a rok – najmenší rez obrazovky
+                            if !m.ikona && m.velkost + 1e-3 < st.rok_karty().velkost {
+                                chyby.push(format!("{meno}: „{}“ menší ako rok karty", m.co));
                             }
                         }
                         let texty: Vec<&Meranie> = merania
@@ -728,7 +730,8 @@ fn h72_dorucenie_plagatu_prekresli_aj_naznaceny_rad() {
 }
 
 /// Hustota mriežky (zásada vlastníka 6. 12. 16:46 – plocha využitá naplno): pri televízore pri 05, Bežnom písme
-/// a ľavom menu aspoň 10 × 2 plagátov (predtým 8 × 2), pri Najväčšom písme aspoň 4 stĺpce.
+/// a ľavom menu len s ikonami aspoň 8 × 2 plagátov (6. 12.: 10 × 2; H116 – vlastník 8. 12.: celý názov pod plagátom,
+/// stĺpec aspoň na bežný názov), pri Najväčšom písme aspoň 4 stĺpce.
 #[test]
 fn husta_mriezka_plagatov() {
     let lavy = |st: &StupnicaTv| {
@@ -738,7 +741,7 @@ fn husta_mriezka_plagatov() {
     let mut k = KniznicaS3::nova(st, Zalozka::Filmy);
     k.nastav_lavy_okraj(lavy(&st));
     let (s, r) = k.rozmer_mriezky();
-    assert!(s >= 10 && r >= 2, "Bežné písmo: {s} × {r}");
+    assert!(s >= 8 && r >= 2, "Bežné písmo: {s} × {r}");
     for vp in VelkostPisma::VSETKY {
         for (sw, sh) in [(95, 54), (71, 40), (121, 68)] {
             let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
@@ -750,25 +753,36 @@ fn husta_mriezka_plagatov() {
     }
 }
 
-/// Celý názov a rok zameranej karty v hlavičke (pod kompaktným plagátom býva skrátený); pri zmene zamerania
-/// sa prekreslí aj pás hlavičky.
+/// H116 (vlastník 8. 12.: „netreba ho tam písať, názov je na posteri“): názov zameranej karty nie je v hlavičke –
+/// je celý pod plagátom (stĺpec širší ako plagát, dva riadky); pri pohybe v mriežke sa pás hlavičky neprekreslí.
 #[test]
-fn cely_nazov_zameranej_karty_v_hlavicke() {
+fn nazov_zameranej_karty_len_pod_plagatom() {
     let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
     let mut s = s_filmami(StupnicaTv::REFERENCNA);
     let texty = |s: &KniznicaS3| {
         merat_kontrast(true);
         let mut kr = s.kresli(&v, 1.0);
         merat_kontrast(false);
-        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>()
+        kr.merania.take().unwrap_or_default()
     };
-    assert!(!texty(&s).iter().any(|t| t.contains(" · 1990")), "v hlavičke bez zamerania mriežky nič");
     k(&mut s, Kluc::Dole);
-    assert!(texty(&s).iter().any(|t| t == "Svetlo nad jazerom · 1990"), "{:?}", texty(&s));
+    let t = texty(&s);
+    assert!(!t.iter().any(|m| m.co.contains(" · 1990")), "v hlavičke bez názvu zameranej karty");
+    // celý názov pod plagátom (jeden alebo dva riadky, bez „…“) a rok menším rezom
+    let st = StupnicaTv::REFERENCNA;
+    let riadky: Vec<&str> =
+        t.iter().filter(|m| m.velkost == st.nazov_karty().velkost).map(|m| m.co.as_str()).collect();
+    assert!(
+        riadky.contains(&"Svetlo nad jazerom") || riadky.windows(2).any(|w| w == ["Svetlo nad", "jazerom"]),
+        "{riadky:?}"
+    );
+    let nazov = t.iter().find(|m| m.co.starts_with("Svetlo")).expect("názov pod plagátom");
+    let rok = t.iter().find(|m| m.co == "1990").expect("rok pod názvom");
+    assert!(nazov.velkost == st.nazov_karty().velkost && rok.velkost < nazov.velkost, "{nazov:?} {rok:?}");
     let a = k(&mut s, Kluc::Vpravo);
     let AkciaS3::Prekresli(o) = a else { panic!("{a:?}") };
-    assert!(o.y <= TV_OKRAJ_Y && o.w > 1000.0, "prekreslenie s pásom hlavičky: {o:?}");
-    assert!(texty(&s).iter().any(|t| t == "Mesto nad jazerom · 1991"));
+    assert!(o.y > TV_OKRAJ_Y + 32.0, "pri pohybe v mriežke bez pásu hlavičky: {o:?}");
+    assert!(t.iter().any(|m| m.co.starts_with("Mesto")));
 }
 
 /// H57 bod 3: pri pohybe v mriežke sa menia len časti (stará a nová karta, pás hlavičky s celým názvom);

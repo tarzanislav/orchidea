@@ -4,6 +4,10 @@
 //! Page Up / Down, Home / End (`tv::zoznam`), myš (kurzor, klik, koliesko).
 //!
 //! Polohu a šírku určí hostiteľ (za ľavým menu – [`StlpecKategorii::umiestni`]); výška je celá bezpečná plocha.
+//!
+//! H116 (vlastník 8. 12. na 02: „druhé menu – kategórie staníc – o 1/3 užšie, menšie, možno aj viac“): stĺpec je
+//! o 1/3 užší a jeho písmo o 1/3 menšie ([`StupnicaTv::kategoria`] = TV text × 2/3, počty rezom názvu karty) –
+//! v riadku sa zmestí približne rovnako veľa znakov ako doteraz, mriežke staníc ostane viac miesta.
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -11,7 +15,7 @@ use crate::s3::detail::skrat;
 use crate::udalosti::{Kluc, Mys};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_Y, tucny};
 use orchidea_vzhlad::prvky_tv;
 
 const H: f32 = 1080.0;
@@ -80,10 +84,10 @@ impl StlpecKategorii {
         s
     }
 
-    /// Odporúčaná šírka stĺpca pre stupnicu (pri väčšom písme širší): 400 bodov × mierka, najviac 28 % obrazovky –
-    /// celé názvy kategórií (vlastník 7. 12. 21:15; 6. 12. bolo 320 a 24 %).
+    /// Odporúčaná šírka stĺpca pre stupnicu (pri väčšom písme širší): 268 bodov × mierka, najviac 19 % obrazovky
+    /// (H116: o 1/3 užší ako 7. 12. – 400 bodov a 28 %; 6. 12. bolo 320 a 24 %), písmo tiež o 1/3 menšie.
     pub fn odporucana_sirka(st: &StupnicaTv) -> f32 {
-        st.rozmer(400.0).min(1920.0 * 0.28)
+        st.rozmer(268.0).min((1920.0 * 0.19f32).round())
     }
 
     /// Poloha a šírka (napr. po prepnutí ľavého menu medzi ikonami a názvami).
@@ -165,7 +169,7 @@ impl StlpecKategorii {
 
     fn vyska_riadka(&self) -> f32 {
         let st = &self.stupnica;
-        st.text.velkost * (1.0 - 2.0 * DOLE) + st.rozmer(22.0)
+        st.kategoria().velkost * (1.0 - 2.0 * DOLE) + st.rozmer(16.0)
     }
 
     fn krok(&self) -> f32 {
@@ -174,13 +178,13 @@ impl StlpecKategorii {
 
     /// Účarie nadpisu.
     fn nadpis_z(&self) -> f32 {
-        TV_OKRAJ_Y + self.stupnica.rozmer(18.0) + HORE * self.stupnica.text.velkost
-            - self.stupnica.text.velkost * 0.3
+        let v = self.stupnica.kategoria().velkost;
+        TV_OKRAJ_Y + self.stupnica.rozmer(18.0) + HORE * v - v * 0.3
     }
 
     /// Horný okraj zoznamu.
     fn zoznam_y(&self) -> f32 {
-        self.nadpis_z() - DOLE * self.stupnica.text.velkost + self.stupnica.rozmer(16.0)
+        self.nadpis_z() - DOLE * self.stupnica.kategoria().velkost + self.stupnica.rozmer(12.0)
     }
 
     /// Počet riadkov, ktoré sa zmestia.
@@ -342,8 +346,10 @@ impl StlpecKategorii {
     pub fn kresli_polozky(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (t, st) = (v.tema, &self.stupnica);
         let r = |b: f32| st.rozmer(b);
-        let nadpis = skrat(k, &self.nadpis, self.w - 2.0 * r(20.0), st.text);
-        k.text(&nadpis, self.x + r(20.0), self.nadpis_z(), st.text, t.text);
+        // H116: písmo o 1/3 menšie (nadpis tučne), počty rezom názvu karty
+        let (rez, pocet) = (st.kategoria(), st.nazov_karty());
+        let nadpis = skrat(k, &self.nadpis, self.w - 2.0 * r(16.0), tucny(rez));
+        k.text(&nadpis, self.x + r(16.0), self.nadpis_z(), tucny(rez), t.text);
         let vid = self.viditelnych();
         let zam = self.zamerana();
         for i in self.prvy..(self.prvy + vid).min(self.polozky.len()) {
@@ -363,28 +369,28 @@ impl StlpecKategorii {
             } else {
                 t.text_druhy
             };
-            let z = zakladna_v_strede(o.y, o.h, st.text);
+            let z = zakladna_v_strede(o.y, o.h, rez);
             // počet v pilulke vpravo
-            let mut koniec_textu = o.x + o.w - r(14.0);
+            let mut koniec_textu = o.x + o.w - r(10.0);
             if let Some(n) = p.pocet {
                 let c = n.to_string();
-                let ph = st.popis.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
-                let pw = k.sirka(&c, st.popis) + 2.0 * r(12.0);
-                let px = o.x + o.w - r(12.0) - pw;
+                let ph = pocet.velkost * (1.0 - 2.0 * DOLE) + r(6.0);
+                let pw = k.sirka(&c, pocet) + 2.0 * r(8.0);
+                let px = o.x + o.w - r(8.0) - pw;
                 let py = o.y + (o.h - ph) / 2.0;
                 let fill = if zamerana { zmiesaj(t.plocha_vyssia, t.akcent, 40) } else { t.plocha_vyssia };
                 k.obdlznik(px, py, pw, ph, ph / 2.0, fill);
                 k.text(
                     &c,
-                    px + r(12.0),
-                    zakladna_v_strede(py, ph, st.popis),
-                    st.popis,
+                    px + r(8.0),
+                    zakladna_v_strede(py, ph, pocet),
+                    pocet,
                     if zamerana { t.text } else { t.text_druhy },
                 );
-                koniec_textu = px - r(12.0);
+                koniec_textu = px - r(8.0);
             }
-            let txt = skrat(k, &p.nazov, koniec_textu - (o.x + r(14.0)), st.text);
-            k.text(&txt, o.x + r(14.0), z, st.text, farba);
+            let txt = skrat(k, &p.nazov, koniec_textu - (o.x + r(10.0)), rez);
+            k.text(&txt, o.x + r(10.0), z, rez, farba);
             if zamerana {
                 prvky_tv::zameranie(k, t, o.x, o.y, o.w, o.h, R_VELKE);
             }

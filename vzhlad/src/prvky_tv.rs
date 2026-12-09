@@ -57,6 +57,22 @@ pub fn dva_riadky_v_sirke(k: &Kreslic, text: &str, w: f32, rez: Rez) -> Vec<Stri
     r.iter().map(|t| skrat(t)).filter(|t| !t.is_empty()).collect()
 }
 
+/// Text skrátený „…“ na šírku `w` (celý, keď sa zmestí; prázdny, keď sa nezmestí ani jeden znak).
+pub fn skrat_na(k: &Kreslic, text: &str, w: f32, rez: Rez) -> String {
+    if k.sirka(text, rez) <= w {
+        return text.to_string();
+    }
+    let mut z: Vec<char> = text.chars().collect();
+    while !z.is_empty() {
+        z.pop();
+        let s = format!("{}…", z.iter().collect::<String>().trim_end());
+        if k.sirka(&s, rez) <= w {
+            return s;
+        }
+    }
+    String::new()
+}
+
 /// Text zalomený do riadkov šírky najviac `w` (pri medzerách; slovo dlhšie ako `w` ostane samo v riadku).
 pub fn zalom(k: &Kreslic, text: &str, w: f32, rez: Rez) -> Vec<String> {
     let mut riadky: Vec<String> = Vec::new();
@@ -519,6 +535,29 @@ pub struct KartaPlagatu<'a> {
     pub tlmena: bool,
 }
 
+/// H116: texty pod kartou plagátu v **stĺpci** širšom ako plagát (vlastník 8. 12.: „postery nezväčšuj, len ich
+/// horizontálne roztiahni, aby názov bol viditeľný“) – plagát leží v strede stĺpca, názov (najviac dva riadky,
+/// dlhší skrátený „…“) a podnázov (rok, sezóna – menším rezom) na stred stĺpca.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextyKarty {
+    /// rez názvu a rez podnázvu
+    pub nazov: Rez,
+    pub podnazov: Rez,
+    /// ľavý okraj a šírka stĺpca (≥ šírka plagátu)
+    pub x: f32,
+    pub w: f32,
+}
+
+impl TextyKarty {
+    /// Výška textov pod kartou výšky `h` od spodnej hrany karty po dolný ťah podnázvu (zameraná – väčší odstup,
+    /// zväčšenie o 5 %; dva riadky názvu a podnázov) – na rozloženie radov mriežky.
+    pub fn vyska_pod_kartou(nazov: Rez, podnazov: Rez, h: f32) -> f32 {
+        28.0 + h * 0.03 + nazov.velkost + 2.0 * rozstup_riadkov(nazov)
+            - orchidea_pismo::DOLE * podnazov.velkost
+            + 4.0
+    }
+}
+
 /// Karta plagátu: obrázok so zaoblenými rohmi (bez obrázka tlmená plocha s názvom), štítky na tmavej clone,
 /// priebeh dole, pod kartou názov (dva riadky) a podnázov; zameraná je o 5 % väčšia, má tieň a rámik.
 /// `popis` = rez textov pod kartou; `bez_textu` = len obrázok (karta naznačená za okrajom).
@@ -532,6 +571,36 @@ pub fn karta_plagatu(
     w: f32,
     h: f32,
     popis: Rez,
+    zamerana: bool,
+    bez_textu: bool,
+) {
+    karta_plagatu_s(k, t, p, (x, y, w, h), popis, None, zamerana, bez_textu);
+}
+
+/// H116: karta plagátu s textami v stĺpci [`TextyKarty`] (knižnica a domov S3, VOD IPTV); `popis` = rez štítkov
+/// na plagáte a názvu na plagáte bez obrázka.
+#[allow(clippy::too_many_arguments)]
+pub fn karta_plagatu_v_stlpci(
+    k: &mut Kreslic,
+    t: &Tema,
+    p: &KartaPlagatu,
+    (x, y, w, h): (f32, f32, f32, f32),
+    popis: Rez,
+    texty: TextyKarty,
+    zamerana: bool,
+    bez_textu: bool,
+) {
+    karta_plagatu_s(k, t, p, (x, y, w, h), popis, Some(texty), zamerana, bez_textu);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn karta_plagatu_s(
+    k: &mut Kreslic,
+    t: &Tema,
+    p: &KartaPlagatu,
+    (x, y, w, h): (f32, f32, f32, f32),
+    popis: Rez,
+    texty: Option<TextyKarty>,
     zamerana: bool,
     bez_textu: bool,
 ) {
@@ -585,9 +654,22 @@ pub fn karta_plagatu(
     if bez_textu {
         return;
     }
+    let f = if zamerana { t.text } else { t.text_druhy };
+    if let Some(tx) = texty {
+        // H116: v stĺpci – názov na stred (jeden riadok, dlhší dva, potom „…“), podnázov menším rezom
+        let mut z = y + h + if zamerana { 28.0 } else { 20.0 } + tx.nazov.velkost;
+        for riadok in dva_riadky_v_sirke(k, p.nazov, tx.w, tx.nazov) {
+            k.text_v_strede(&riadok, tx.x, tx.w, z, tx.nazov, f);
+            z += rozstup_riadkov(tx.nazov);
+        }
+        if let Some(pn) = p.podnazov {
+            let pn = skrat_na(k, pn, tx.w, tx.podnazov);
+            k.text_v_strede(&pn, tx.x, tx.w, z, tx.podnazov, t.text_druhy);
+        }
+        return;
+    }
     // pod kartou: názov (najviac dva riadky v šírke karty) a podnázov
     let mut z = y + h + if zamerana { 28.0 } else { 20.0 } + popis.velkost;
-    let f = if zamerana { t.text } else { t.text_druhy };
     let mut riadky = dva_riadky(k, p.nazov, w, popis);
     riadky.truncate(2);
     for riadok in riadky {

@@ -51,11 +51,12 @@ pub fn menu_doplnkov(
             p(CastDoplnkov::Hladat, Ikona::Hladat, "menu.hladat", 0, false),
             p(CastDoplnkov::Filmy, Ikona::Film, "menu.filmy", 1, false),
             p(CastDoplnkov::Serialy, Ikona::Serial, "menu.serialy", 1, false),
-            p(CastDoplnkov::Spravovat, Ikona::Nastavenia, "doplnky.spravovat", 2, true),
+            p(CastDoplnkov::Spravovat, Ikona::Nastavenia, "menu.spravovat", 2, true),
         ],
         aktivna,
         rozbalene,
     );
-    m.nastav_uzke(1920.0 - orchidea_vzhlad::miery::TV_OKRAJ_X - m.sirka_s_nazvami() < st.rozmer(1150.0));
+    // H116: obsah po bezpečnú plochu akcie (3,5 %) ako knižnica S3 a Živá TV
+    m.nastav_uzke(1920.0 - orchidea_vzhlad::miery::TV_AKCIA_X - m.sirka_s_nazvami() < st.rozmer(1150.0));
     m
 }

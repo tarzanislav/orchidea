@@ -29,7 +29,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Domov, Kluc, Udalost};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 
@@ -51,6 +51,8 @@ type Kreslenie = Box<dyn Fn(f32) -> Kreslic>;
 fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
     let st = stupnica(vp);
     let p = st.popis.velkost;
+    // H116: pod plagátmi názov (2/3 popisu) a rok – najmenší rez obrazoviek s mriežkou či radmi plagátov
+    let pk = st.rok_karty().velkost;
     let mut v: Vec<(&'static str, f32, Kreslenie)> = Vec::new();
     // Domov TV (stupnica udalosťou Obrazovka; obrázky Pokračovať v mierke režimu)
     v.push((
@@ -70,7 +72,7 @@ fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
     for (id, p) in obr {
         ds.udalost(UdalostDomovaS3::Obrazok(id, p));
     }
-    v.push(("domov S3", p, Box::new(move |m| ds.kresli(&vzhlad(), m))));
+    v.push(("domov S3", pk, Box::new(move |m| ds.kresli(&vzhlad(), m))));
     // knižnica S3
     let mut kn = KniznicaS3::nova(st, Zalozka::Filmy);
     kn.nastav_lavy_okraj(menu_s3(st, PolozkaNavigacie::Filmy, false).sirka());
@@ -80,7 +82,7 @@ fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
     for (i, z) in kn.potrebne_obrazky().into_iter().enumerate() {
         kn.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
     }
-    v.push(("knižnica S3", p, Box::new(move |m| kn.kresli(&vzhlad(), m))));
+    v.push(("knižnica S3", pk, Box::new(move |m| kn.kresli(&vzhlad(), m))));
     // detail filmu
     let mut de = DetailS3::novy(ukazka::detail_filmu_s3(), st);
     for (i, z) in de.potrebne_obrazky().into_iter().enumerate() {
@@ -99,7 +101,8 @@ fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
         })
         .collect();
     let zt = ZivaTv::nova(st, UdajeStanic { zdroj: "Domáca IPTV".into(), stanice, ..UdajeStanic::default() });
-    v.push(("Živá TV", p, Box::new(move |m| zt.kresli(&vzhlad(), m))));
+    // H116: mená staníc, stĺpec kategórií a hlavička o 1/3 menšie – najmenší rez názvu karty
+    v.push(("Živá TV", st.nazov_karty().velkost, Box::new(move |m| zt.kresli(&vzhlad(), m))));
     // Moje zoznamy
     let mut zo = ZoznamyS3::nova(st);
     zo.nastav_lavy_okraj(menu_s3(st, PolozkaNavigacie::MojeZoznamy, false).sirka());
@@ -116,7 +119,7 @@ fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
             .collect(),
     ));
     zo.udalost(UdalostZoznamov::Kluc(Kluc::Vpravo));
-    v.push(("Moje zoznamy", p, Box::new(move |m| zo.kresli(&vzhlad(), m))));
+    v.push(("Moje zoznamy", pk, Box::new(move |m| zo.kresli(&vzhlad(), m))));
     // knižnica VOD (IPTV)
     let mut vod = KniznicaVod::nova(
         st,
@@ -139,7 +142,7 @@ fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
     for (d, id) in vod.potrebne_plagaty() {
         vod.udalost(UdalostVod::Plagat(d, id, ukazka::obrazok_s3(id as usize, 200, 300)));
     }
-    v.push(("knižnica VOD", p, Box::new(move |m| vod.kresli(&vzhlad(), m))));
+    v.push(("knižnica VOD", pk, Box::new(move |m| vod.kresli(&vzhlad(), m))));
     // prehľad Doplnkov
     let r = |n: &str, t: TvarKarty| RiadokKatalogu {
         nazov: n.into(),
@@ -168,7 +171,7 @@ fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
             dp.udalost(UdalostPrehladu::Polozky { ziadost: z, polozky, koniec: true });
         }
     }
-    v.push(("prehľad Doplnkov", p, Box::new(move |m| dp.kresli(&vzhlad(), m))));
+    v.push(("prehľad Doplnkov", pk, Box::new(move |m| dp.kresli(&vzhlad(), m))));
     // Nastavenia systému
     let rezim =
         |sirka, vyska, obnovovanie_mhz, odporucany| RezimObrazu { sirka, vyska, obnovovanie_mhz, odporucany };
@@ -231,9 +234,11 @@ fn ramiky(p: &orchidea_pismo::Platno, f: u32, min: usize) -> usize {
     pocet
 }
 
+/// H116: vodorovne bezpečná plocha akcie (3,5 % – obrazovky s ľavým menu a mriežkou plagátov ju využijú),
+/// zvislo 5 %.
 fn v_bezpecnej_ploche(m: &Meranie) -> bool {
-    m.x >= TV_OKRAJ_X - 0.5
-        && m.x + m.w <= 1920.0 - TV_OKRAJ_X + 0.5
+    m.x >= TV_AKCIA_X - 0.5
+        && m.x + m.w <= 1920.0 - TV_AKCIA_X + 0.5
         && m.y >= TV_OKRAJ_Y - 0.5
         && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5
 }

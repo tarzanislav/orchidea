@@ -12,7 +12,7 @@ use orchidea_tv::s3::Plagat;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -241,9 +241,10 @@ fn plagaty_len_viditelne_a_ohranicena_pamat() {
     assert!(o.pocet_plagatov() <= 61, "plagátov {}", o.pocet_plagatov());
 }
 
+/// H116: vodorovne bezpečná plocha akcie (3,5 %, ako knižnica S3), zvislo 5 %.
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x >= TV_OKRAJ_X - 0.5
-        && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
+    x >= TV_AKCIA_X - 0.5
+        && x + w <= 1920.0 - TV_AKCIA_X + 0.5
         && y >= TV_OKRAJ_Y - 0.5
         && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
 }
@@ -370,7 +371,12 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                             m.w,
                             m.h
                         );
-                        assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
+                        // H116: pod plagátom názov (2/3 popisu) a rok – najmenší rez obrazovky
+                        assert!(
+                            m.velkost + 1e-3 >= st.rok_karty().velkost,
+                            "{meno}: „{}“ menší ako rok karty",
+                            m.co
+                        );
                     }
                     for (i, a) in texty.iter().enumerate() {
                         for b in &texty[i + 1..] {

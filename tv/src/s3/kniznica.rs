@@ -25,7 +25,7 @@ use lyra_s3::typy::{DruhPolozky, StranaPoloziek, SuhrnPolozky};
 use lyra_s3::ziadosti::FilterPoloziek;
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -265,6 +265,8 @@ struct Rozlozenie {
     stlpcov: usize,
     karta_w: f32,
     karta_h: f32,
+    /// H116: šírka stĺpca (plagát v jeho strede, názov v celej šírke)
+    stlpec_w: f32,
     /// výška radu s textami pod kartou a medzerou
     rad_h: f32,
 }
@@ -312,32 +314,64 @@ pub struct KniznicaS3 {
     nahodne_nic: bool,
 }
 
-/// Mriežka plagátov 2 : 3 v obdĺžniku `mriezka` (knižnica S3 aj knižnica VOD IPTV): stĺpce, šírka a výška karty
-/// a výška radu s textami. Karta okolo r(130); keď sa nezmestia dva celé rady, o stĺpec viac (najviac o štyri, karta
-/// nie užšia ako šesť až sedem znakov), inak aspoň jeden celý rad.
-pub(crate) fn mriezka_plagatov(st: &StupnicaTv, mriezka: Obdlznik) -> (usize, f32, f32, f32) {
+/// H116: rozmer mriežky plagátov – stĺpce, plagát, stĺpec (plagát v jeho strede, názov v celej šírke) a rad.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MriezkaPlagatov {
+    pub stlpcov: usize,
+    pub karta_w: f32,
+    pub karta_h: f32,
+    pub stlpec_w: f32,
+    pub rad_h: f32,
+}
+
+/// H116: vzorový názov – bežný názov filmu či seriálu (14 znakov) sa pod plagátom zmestí do jedného riadku
+/// (vlastník 8. 12. na 02: „aby bol text viditeľný v jednom riadku“).
+pub(crate) const VZOR_NAZVU: &str = "Ohnivá krajina";
+
+/// Šírka vzorového názvu v reze názvu karty – najužší stĺpec mriežky.
+pub(crate) fn sirka_vzoru(st: &StupnicaTv) -> f32 {
+    Kreslic::novy(1.0, 1.0, 1.0, 0).sirka(VZOR_NAZVU, st.nazov_karty()).ceil()
+}
+
+/// Texty pod kartou v stĺpci `x`, `w` (rez názvu a roku zo stupnice).
+pub(crate) fn texty_karty(st: &StupnicaTv, x: f32, w: f32) -> prvky_tv::TextyKarty {
+    prvky_tv::TextyKarty { nazov: st.nazov_karty(), podnazov: st.rok_karty(), x, w }
+}
+
+/// Mriežka plagátov 2 : 3 v obdĺžniku `mriezka` (knižnica S3 aj knižnica VOD IPTV) – **dynamicky podľa plochy**
+/// (H116, vlastník 8. 12.: „nech je to dynamický systém“):
+/// 1. **plagát** ako doteraz: okolo r(130); keď sa nezmestia dva celé rady, o stĺpec viac (najviac o štyri, karta
+///    nie užšia ako šesť až sedem znakov popisu), inak aspoň jeden celý rad;
+/// 2. **stĺpec** aspoň taký široký ako plagát a vzorový názov ([`VZOR_NAZVU`]) – stĺpcov toľko, koľko sa ich zmestí
+///    (väčšia plocha = viac stĺpcov), a zvyšok šírky sa rozdelí medzi stĺpce (plocha až po okraj, plagát
+///    sa nezväčší – len stĺpec je širší).
+pub(crate) fn mriezka_plagatov(st: &StupnicaTv, mriezka: Obdlznik) -> MriezkaPlagatov {
     let r = |b: f32| st.rozmer(b);
     let g = medzera(st);
+    let sirka_pri = |stlpcov: usize| ((mriezka.w - (stlpcov - 1) as f32 * g) / stlpcov as f32).floor();
     let rozmery = |stlpcov: usize| {
-        let karta_w = ((mriezka.w - (stlpcov - 1) as f32 * g) / stlpcov as f32).floor();
+        let karta_w = sirka_pri(stlpcov);
         let karta_h = (karta_w * 1.5).floor();
-        // miesto pre zväčšenie a rámik pri zameraní, texty pod kartou (názov v jednom riadku a rok)
-        let pod = 28.0 + karta_h * 0.03 + 1.35 * st.popis.velkost + prvky_tv::rozstup_riadkov(st.popis) + 4.0;
+        // miesto pre zväčšenie a rámik pri zameraní, texty pod kartou (dva riadky názvu a rok)
+        let pod = prvky_tv::TextyKarty::vyska_pod_kartou(st.nazov_karty(), st.rok_karty(), karta_h);
         (karta_w, karta_h, karta_h * 1.025 + 12.0 + pod + r(16.0))
     };
     let zaklad = (((mriezka.w + g) / (r(KARTA_PLAGATU) + g)).floor() as usize).max(2);
     // karta aspoň na šesť až sedem znakov názvu
     let siroka = |n: usize| rozmery(n).0 >= 4.5 * st.popis.velkost;
-    let stlpcov = (zaklad..=zaklad + 4)
+    let plagatov = (zaklad..=zaklad + 4)
         .find(|&n| siroka(n) && rozmery(n).2 * 2.0 <= mriezka.h)
         .or_else(|| (zaklad..=zaklad + 4).find(|&n| siroka(n) && rozmery(n).2 <= mriezka.h))
         .or_else(|| (zaklad..=zaklad + 8).find(|&n| rozmery(n).2 <= mriezka.h))
         .unwrap_or(zaklad + 8);
-    let (karta_w, karta_h, rad_h) = rozmery(stlpcov);
-    (stlpcov, karta_w, karta_h, rad_h)
+    let (karta_w, karta_h, rad_h) = rozmery(plagatov);
+    // stĺpce: plagát a vzorový názov, aspoň dva (pri veľkom písme aj užšie – názov sa zalomí)
+    let najuzsi = karta_w.max(sirka_vzoru(st));
+    let stlpcov = (((mriezka.w + g) / (najuzsi + g)).floor() as usize).clamp(2.min(plagatov), plagatov);
+    MriezkaPlagatov { stlpcov, karta_w, karta_h, stlpec_w: sirka_pri(stlpcov).max(karta_w), rad_h }
 }
 
-/// Hlavička knižnice (záložky, triedenie): `(y, výška)` – spoločné pre rozloženie a [`sirka_karty_kniznice`].
+/// Hlavička knižnice (záložky, triedenie): `(y, výška)` – spoločné pre rozloženie a [`mriezka_kniznice`].
 fn hlavicka(st: &StupnicaTv) -> (f32, f32) {
     let r = |b: f32| st.rozmer(b);
     (TV_OKRAJ_Y, r(64.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(16.0)))
@@ -347,15 +381,19 @@ fn hlavicka(st: &StupnicaTv) -> (f32, f32) {
 /// a hornej hrany `hore`; vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.).
 fn obdlznik_mriezky(st: &StupnicaTv, x0: f32, hore: f32) -> Obdlznik {
     let dole = H - TV_OKRAJ_Y;
-    Obdlznik::novy(x0, hore, W - TV_OKRAJ_X - x0 - st.rozmer(prvky_tv::SIRKA_POSUVNIKA + 16.0), dole - hore)
+    Obdlznik::novy(x0, hore, PRAVY - x0 - st.rozmer(prvky_tv::SIRKA_POSUVNIKA + 16.0), dole - hore)
 }
 
-/// H60 (A 7484329507): šírka karty plagátu knižnice (Filmy, Seriály, Moje zoznamy) pri ľavom okraji `lavy` (za
-/// menu). Domov S3 má karty plagátov v tejto šírke – ten istý titul na domove, v knižnici aj v Mojich zoznamoch
-/// má plagát v jednej šírke: pamäť plagátov hostiteľa ho má presne (bez zmenšenia či zväčšenia) a kreslí sa 1 : 1.
-pub(crate) fn sirka_karty_kniznice(st: &StupnicaTv, lavy: f32) -> f32 {
+/// H116: pravý okraj obsahu – bezpečná plocha akcie (3,5 %, [`TV_AKCIA_X`]).
+pub(crate) const PRAVY: f32 = W - TV_AKCIA_X;
+
+/// H60 (A 7484329507) a H116: mriežka knižnice (Filmy, Seriály, Moje zoznamy) pri ľavom okraji `lavy` (za menu).
+/// Domov S3 má karty plagátov v jej šírke – ten istý titul na domove, v knižnici aj v Mojich zoznamoch má plagát
+/// v jednej šírke: pamäť plagátov hostiteľa ho má presne (bez zmenšenia či zväčšenia) a kreslí sa 1 : 1; stĺpec
+/// (miesto pre názov) je tiež rovnaký.
+pub(crate) fn mriezka_kniznice(st: &StupnicaTv, lavy: f32) -> MriezkaPlagatov {
     let (y, h) = hlavicka(st);
-    mriezka_plagatov(st, obdlznik_mriezky(st, lavy, y + h + st.rozmer(32.0))).1
+    mriezka_plagatov(st, obdlznik_mriezky(st, lavy, y + h + st.rozmer(32.0)))
 }
 
 pub(crate) fn medzera(st: &StupnicaTv) -> f32 {
@@ -441,6 +479,7 @@ impl KniznicaS3 {
                 stlpcov: 1,
                 karta_w: 0.0,
                 karta_h: 0.0,
+                stlpec_w: 0.0,
                 rad_h: 0.0,
             },
             zoznam: None,
@@ -669,7 +708,7 @@ impl KniznicaS3 {
             (Obdlznik::novy(0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0, 0.0, self.lavy)
         };
         let mriezka = obdlznik_mriezky(&st, x0, hore);
-        let (stlpcov, karta_w, karta_h, rad_h) = mriezka_plagatov(&st, mriezka);
+        let MriezkaPlagatov { stlpcov, karta_w, karta_h, stlpec_w, rad_h } = mriezka_plagatov(&st, mriezka);
         self.roz = Rozlozenie {
             hlavicka_y,
             hlavicka_h,
@@ -681,6 +720,7 @@ impl KniznicaS3 {
             stlpcov,
             karta_w,
             karta_h,
+            stlpec_w,
             rad_h,
         };
     }
@@ -689,7 +729,7 @@ impl KniznicaS3 {
     fn oblast_mriezky(&self) -> Obdlznik {
         let m = self.roz.mriezka;
         let d = 24.0;
-        Obdlznik::novy(m.x - d, m.y - d, W - TV_OKRAJ_X - m.x + 2.0 * d, H - (m.y - d))
+        Obdlznik::novy(m.x - d, m.y - d, PRAVY - m.x + 2.0 * d, H - (m.y - d))
     }
 
     /// Radov celých na obrazovke.
@@ -697,18 +737,25 @@ impl KniznicaS3 {
         ((self.roz.mriezka.h / self.roz.rad_h).floor() as usize).max(1)
     }
 
-    /// Karta položky `i` na obrazovke (bez zväčšenia).
+    /// Karta (plagát) položky `i` na obrazovke (bez zväčšenia) – v strede svojho stĺpca ([`Self::stlpec`]).
     fn karta(&self, i: usize) -> Obdlznik {
+        let ro = &self.roz;
+        let s = self.stlpec(i);
+        Obdlznik::novy((s.x + (s.w - ro.karta_w) / 2.0).round(), s.y, ro.karta_w, ro.karta_h)
+    }
+
+    /// H116: stĺpec položky `i` – šírka pre názov pod plagátom (výška ako plagát).
+    fn stlpec(&self, i: usize) -> Obdlznik {
         let ro = &self.roz;
         let (rad, s) = (i / ro.stlpcov, i % ro.stlpcov);
         let g = medzera(&self.stupnica);
         let y = ro.mriezka.y + (rad as f32 - self.prvy_rad as f32) * ro.rad_h + ro.karta_h * 0.025 + 12.0;
-        Obdlznik::novy(ro.mriezka.x + s as f32 * (ro.karta_w + g), y, ro.karta_w, ro.karta_h)
+        Obdlznik::novy(ro.mriezka.x + s as f32 * (ro.stlpec_w + g), y, ro.stlpec_w, ro.karta_h)
     }
 
-    /// Rozsah karty s rámikom, zväčšením a textami.
+    /// Rozsah karty s rámikom, zväčšením a textami (v celom stĺpci).
     fn rozsah_karty(&self, i: usize) -> Obdlznik {
-        let o = self.karta(i);
+        let o = self.stlpec(i);
         let d = 56.0;
         Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, self.roz.rad_h + 2.0 * d)
     }
@@ -753,10 +800,10 @@ impl KniznicaS3 {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
-        let w = r(620.0).min((W - TV_OKRAJ_X - self.lavy) * 0.62);
+        let w = r(620.0).min((PRAVY - self.lavy) * 0.62);
         let y = ro.hlavicka_y + ro.hlavicka_h + r(16.0);
         let rh = (HORE - DOLE) * st.text.velkost + r(28.0);
-        (Obdlznik::novy(W - TV_OKRAJ_X - w, y, w, H - TV_OKRAJ_Y - y), rh, r(24.0))
+        (Obdlznik::novy(PRAVY - w, y, w, H - TV_OKRAJ_Y - y), rh, r(24.0))
     }
 
     /// Výška nadpisu panela.
@@ -1238,19 +1285,20 @@ impl KniznicaS3 {
     fn presun(&mut self, stara: ZonaKniznice, prvy_rad: usize) -> AkciaS3 {
         if prvy_rad != self.prvy_rad {
             // posun mriežky: len mriežka a jej posuvník (hlavička a klávesnica ostanú – A 7444298962); pri prechode
-            // z hlavičky alebo klávesnice aj ich oblasť
-            // v hlavičke je aj celý názov zameranej karty – jej pás sa prekreslí vždy
-            let m = self.oblast_mriezky().spoj(&self.pas_hlavicky());
+            // z hlavičky alebo klávesnice aj ich oblasť (H116: názov zameranej karty už v hlavičke nie je)
+            let m = self.oblast_mriezky();
             return AkciaS3::Prekresli(match stara {
                 ZonaKniznice::Klavesnica(..) => m.spoj(&self.oblast_klavesnice()),
+                ZonaKniznice::Hlavicka(_) => m.spoj(&self.pas_hlavicky()),
                 _ => m,
             });
         }
-        // karta v mriežke: aj pás hlavičky s celým názvom zameranej karty
+        // H116 (vlastník 8. 12.): názov zameranej karty je pod plagátom, nie v hlavičke – pás hlavičky len pri
+        // zameraní v nej
         let oblast = |z: ZonaKniznice| match z {
             ZonaKniznice::Hlavicka(_) => self.pas_hlavicky(),
             ZonaKniznice::Klavesnica(..) => self.oblast_klavesnice(),
-            ZonaKniznice::Mriezka(i) => self.rozsah_karty(i).spoj(&self.pas_hlavicky()),
+            ZonaKniznice::Mriezka(i) => self.rozsah_karty(i),
         };
         // H57: časti – karty (s rezervou), pás hlavičky, klávesnica (nie spoločný obdĺžnik cez celú mriežku)
         let mut casti: Vec<Obdlznik> = Vec::new();
@@ -1258,7 +1306,7 @@ impl KniznicaS3 {
             let c = match z {
                 ZonaKniznice::Hlavicka(_) => vec![self.pas_hlavicky()],
                 ZonaKniznice::Klavesnica(..) => vec![self.oblast_klavesnice()],
-                ZonaKniznice::Mriezka(i) => vec![self.rozsah_karty(i), self.pas_hlavicky()],
+                ZonaKniznice::Mriezka(i) => vec![self.rozsah_karty(i)],
             };
             for o in c {
                 if !casti.contains(&o) {
@@ -1572,22 +1620,21 @@ impl KniznicaS3 {
             let zamerana =
                 cely && self.aktivny && self.panel.is_none() && self.zona == ZonaKniznice::Mriezka(i);
             // kam karta naozaj kreslí: zameraná so zväčšením, tieňom a textami, inak karta a texty pod ňou
+            let stlpec = self.stlpec(i);
             let kresba = if zamerana {
                 self.rozsah_karty(i)
             } else {
-                let o = self.karta(i);
-                Obdlznik::novy(o.x - 4.0, o.y - 4.0, o.w + 8.0, self.roz.rad_h + 8.0)
+                Obdlznik::novy(stlpec.x - 4.0, stlpec.y - 4.0, stlpec.w + 8.0, self.roz.rad_h + 8.0)
             };
-            if !dnu(kresba) || self.karta(i).x + self.karta(i).w > hranica {
+            if !dnu(kresba) || stlpec.x + stlpec.w > hranica {
                 continue;
             }
             // karta na celé obrazové body a plagát presne na jej rozmer – vnútro sa len kopíruje
             let o = karta_na_body(&mut obrazky, &self.polozky[i].id, self.karta(i), mierka);
             let p = &self.polozky[i];
             let st_ = stitky(j, p);
-            let (nazov, podnazov) = nazov_a_podnazov(k, j, p, o.w, st.popis);
-            // v mriežke názov v jednom riadku (dva celé rady na obrazovke)
-            let nazov = skrat(k, &nazov, o.w, st.popis);
+            // H116: názov a rok v celej šírke stĺpca (dlhší názov v dvoch riadkoch)
+            let (nazov, podnazov) = nazov_a_podnazov(k, j, p, stlpec.w, st.rok_karty());
             let karta = KartaPlagatu {
                 obraz: obrazky.get(&p.id).map(|p| p.obrazok()),
                 nazov: &nazov,
@@ -1599,17 +1646,27 @@ impl KniznicaS3 {
             if !cely && o.y > H - TV_OKRAJ_Y {
                 continue;
             }
-            prvky_tv::karta_plagatu(k, t, &karta, o.x, o.y, o.w, o.h, st.popis, zamerana, !cely);
+            let texty = texty_karty(st, stlpec.x, stlpec.w);
+            prvky_tv::karta_plagatu_v_stlpci(
+                k,
+                t,
+                &karta,
+                (o.x, o.y, o.w, o.h),
+                st.popis,
+                texty,
+                zamerana,
+                !cely,
+            );
         }
         // posuvník: načítané rady (a jeden navyše, keď server má ďalšiu stranu)
         let w = r(prvky_tv::SIRKA_POSUVNIKA);
         let radov = self.polozky.len().div_ceil(n) + usize::from(self.kurzor.is_some());
         let vyska = (vidno as f32 * ro.rad_h).min(ro.mriezka.h);
-        if dnu(Obdlznik::novy(W - TV_OKRAJ_X - w - 4.0, ro.mriezka.y - 4.0, w + 8.0, vyska + 8.0)) {
+        if dnu(Obdlznik::novy(PRAVY - w - 4.0, ro.mriezka.y - 4.0, w + 8.0, vyska + 8.0)) {
             prvky_tv::posuvnik(
                 k,
                 t,
-                W - TV_OKRAJ_X - w,
+                PRAVY - w,
                 ro.mriezka.y,
                 w,
                 vyska,
@@ -1788,11 +1845,9 @@ impl KniznicaS3 {
         let h = ro.hlavicka_h;
         let y = ro.hlavicka_y;
         if let Some((_, meno)) = &self.zoznam {
-            // tituly zoznamu: meno zoznamu ako nadpis (najviac polovica šírky – vpravo celý názov zameranej karty)
-            let meno = skrat(k, meno, (W - TV_OKRAJ_X - self.lavy) * 0.5, st.nadpis);
+            // tituly zoznamu: meno zoznamu ako nadpis (H116: názov zameranej karty je pod plagátom – celá šírka)
+            let meno = skrat(k, meno, PRAVY - self.lavy, st.nadpis);
             k.text(&meno, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
-            let x0 = self.lavy + k.sirka(&meno, st.nadpis) + r(32.0);
-            self.kresli_nazov_zameranej(k, v, x0, W - TV_OKRAJ_X);
             return;
         }
         // nadpis (Filmy, Seriály, Hľadať – prepína ľavé menu), vpravo zoradenie, filtre a náhodný výber
@@ -1810,7 +1865,7 @@ impl KniznicaS3 {
         };
         let spolu = |w: &[f32]| w.iter().sum::<f32>() + medzera_prvkov * w.len().saturating_sub(1) as f32;
         let nadpis_w = k.sirka(nadpis, st.nadpis) + r(32.0);
-        let dostupne = W - TV_OKRAJ_X - self.lavy;
+        let dostupne = PRAVY - self.lavy;
         let mut texty_ = self.texty_hlavicky(j, false);
         let mut w = sirky(k, &texty_);
         if nadpis_w + spolu(&w) > dostupne {
@@ -1823,7 +1878,7 @@ impl KniznicaS3 {
             k.text(nadpis, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
             x_nazov += nadpis_w;
         }
-        let mut xi = W - TV_OKRAJ_X - spolu(&w);
+        let mut xi = PRAVY - spolu(&w);
         let prvky_x = xi;
         for (i, (text, wi)) in texty_.iter().zip(&w).enumerate() {
             let zamerany = self.aktivny && self.panel.is_none() && self.zona == ZonaKniznice::Hlavicka(i);
@@ -1840,35 +1895,15 @@ impl KniznicaS3 {
             }
             xi += wi + medzera_prvkov;
         }
-        let x1 = if texty_.is_empty() { W - TV_OKRAJ_X } else { prvky_x - r(24.0) };
+        // H116 (vlastník 8. 12.: „netreba ho tam písať, názov je na posteri“): názov zameranej karty v hlavičke nie je
+        let x1 = if texty_.is_empty() { PRAVY } else { prvky_x - r(24.0) };
         if self.nahodne_nic {
+            // len keď sa zmestí viac ako „…“ (pri veľkom písme by výpustka zasahovala do tlačidiel)
             let txt = skrat(k, texty::text(j, "s3.kniznica.nahodne_nic"), x1 - x_nazov, st.text);
-            k.text(&txt, x_nazov, zakladna_v_strede(y, h, st.text), st.text, t.text);
-        } else if self.panel.is_none() {
-            self.kresli_nazov_zameranej(k, v, x_nazov, x1);
+            if txt.chars().any(|c| c != '…') && k.sirka(&txt, st.text) <= x1 - x_nazov {
+                k.text(&txt, x_nazov, zakladna_v_strede(y, h, st.text), st.text, t.text);
+            }
         }
-    }
-
-    /// Celý názov a rok zameranej karty v hlavičke medzi `x0` a `x1` (pod kompaktnými plagátmi býva skrátený –
-    /// zásada vlastníka 6. 12. 16:46, ako riadok zameranej stanice v Živej TV).
-    fn kresli_nazov_zameranej(&self, k: &mut Kreslic, v: &Vzhlad, x0: f32, x1: f32) {
-        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
-        let ZonaKniznice::Mriezka(i) = self.zona else { return };
-        if !self.aktivny {
-            return;
-        }
-        let Some(p) = self.polozky.get(i) else { return };
-        if x1 - x0 < 4.0 * st.text.velkost {
-            return;
-        }
-        let (nazov, podnazov) = nazov_a_podnazov(k, j, p, f32::MAX, st.text);
-        let txt = match podnazov {
-            Some(d) => format!("{nazov} · {d}"),
-            None => nazov,
-        };
-        let txt = skrat(k, &txt, x1 - x0, st.text);
-        let ro = &self.roz;
-        k.text(&txt, x0, zakladna_v_strede(ro.hlavicka_y, ro.hlavicka_h, st.text), st.text, t.text_druhy);
     }
 
     fn kresli_klavesnicu(&self, k: &mut Kreslic, v: &Vzhlad) {

@@ -11,6 +11,9 @@
 //!   (`tv::zoznam`); myš: kurzor = zameranie, klik = otvoriť, koliesko = posun.
 //!
 //! Obsah obrazovky začína za [`LaveMenu::sirka`]. Šírka nezávisí od jazyka (najdlhší text zo všetkých jazykov).
+//!
+//! H116 (vlastník 8. 12. na 02): názvy **tučne** ([`StupnicaTv::menu`]); pás pri ľavom okraji bezpečnej plochy akcie
+//! ([`TV_AKCIA_X`], 3,5 %) – sklenená podložka leží na jej hranici, ikony a texty majú vnútorný okraj.
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -20,7 +23,7 @@ use crate::udalosti::{Kluc, Mys};
 use orchidea_pismo::{DOLE, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv;
 
 const H: f32 = 1080.0;
@@ -96,6 +99,9 @@ pub struct LaveMenu<T> {
     sirka_mien: f32,
     /// Najdlhší názov položky (všetky jazyky) bez stropu šírky – bublina s menom pri ikonách ho kreslí celý.
     najdlhsi_nazov: f32,
+    /// H116: najdlhší text, ktorý sa kreslí v páse s názvami (položky a „Len ikony“ – „Zobraziť názvy“ len
+    /// v bubline pri ikonách), všetky jazyky
+    najdlhsi_s_nazvami: f32,
     /// obsahu by ostalo málo miesta (veľké písmo, malý TV): menu s názvami len pri zameraní – nad obsahom
     uzke: bool,
     /// náhľad po poslednom pohybe už bol (ďalší až po ďalšom pohybe)
@@ -115,10 +121,12 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             v_menu: false,
             sirka_mien: 0.0,
             najdlhsi_nazov: 0.0,
+            najdlhsi_s_nazvami: 0.0,
             uzke: false,
             nahlad_bol: true,
         };
-        m.najdlhsi_nazov = m.zmeraj_najdlhsi_nazov();
+        m.najdlhsi_nazov = m.zmeraj_najdlhsi_nazov(&Self::texty_prepinaca());
+        m.najdlhsi_s_nazvami = m.zmeraj_najdlhsi_nazov(&["menu.zbalit"]);
         m.sirka_mien = m.zmeraj_sirku_mien();
         m
     }
@@ -136,7 +144,8 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         ["menu.rozbalit", "menu.zbalit"]
     }
 
-    fn zmeraj_najdlhsi_nazov(&self) -> f32 {
+    /// Najdlhší text položiek a textov prepínača `prepinac` (kľúče) zo všetkých jazykov v reze menu.
+    fn zmeraj_najdlhsi_nazov(&self, prepinac: &[&'static str]) -> f32 {
         let st = &self.stupnica;
         let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
         Jazyk::VSETKY
@@ -145,18 +154,26 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
                 self.polozky
                     .iter()
                     .map(move |p| texty::text(j, p.kluc))
-                    .chain(Self::texty_prepinaca().map(move |kl| texty::text(j, kl)))
+                    .chain(prepinac.iter().map(move |kl| texty::text(j, kl)))
             })
-            .map(|t| k.sirka(t, st.text))
+            .map(|t| k.sirka(t, st.menu()))
             .fold(0.0, f32::max)
     }
 
-    fn zmeraj_sirku_mien(&self) -> f32 {
+    /// H116: vodorovné okraje položky s názvom – (pred ikonou, medzi ikonou a textom, za textom) a veľkosť ikony
+    /// pri výške položky `h`. Šírka pásu aj kreslenie z nich vychádzajú rovnako – najdlhší text je celý vnútri
+    /// (vlastník 8. 12.: „písmo vnútri, neprekrýva orámovanie“).
+    fn okraje_s_nazvom(&self, h: f32) -> (f32, f32, f32, f32) {
         let r = |b: f32| self.stupnica.rozmer(b);
-        let najdlhsi = self.najdlhsi_nazov;
+        (r(10.0), r(12.0), r(10.0), (h * 0.42).round())
+    }
+
+    fn zmeraj_sirku_mien(&self) -> f32 {
         let h = self.vyska_polozky();
-        // užšie (vlastník 7. 12. 21:15 – Živá TV): menšie okraje okolo ikony a textu
-        (r(12.0) + h * 0.5 + r(12.0) + najdlhsi + r(14.0)).min(1920.0 * 0.3)
+        let (l, m, p, is) = self.okraje_s_nazvom(h);
+        // užšie (vlastník 7. 12. 21:15 – Živá TV); H116 (8. 12.: „ľavé menu o 1/3 užšie, písmo nechať“): šírka len
+        // z textov, ktoré pás s názvami naozaj kreslí, menšia ikona a rovnaké okraje ako pri kreslení
+        (l + is + m + self.najdlhsi_s_nazvami.ceil() + p).min(1920.0 * 0.3)
     }
 
     /// Výška (a pri ikonách aj šírka) položky: text s okrajmi; pri malom TV a veľkom písme menšia, aby sa všetky
@@ -188,13 +205,18 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     pub fn sirka(&self) -> f32 {
         let r = |b: f32| self.stupnica.rozmer(b);
         let w = if self.rozbalene && !self.uzke { self.sirka_mien } else { self.vyska_polozky() };
-        TV_OKRAJ_X + w + r(10.0) + r(20.0)
+        self.x() + w + r(10.0) + r(20.0)
     }
 
     /// Ľavý okraj obsahu, keby menu bolo s názvami (hostiteľ podľa neho určí `nastav_uzke`).
     pub fn sirka_s_nazvami(&self) -> f32 {
         let r = |b: f32| self.stupnica.rozmer(b);
-        TV_OKRAJ_X + self.sirka_mien + r(10.0) + r(20.0)
+        self.x() + self.sirka_mien + r(10.0) + r(20.0)
+    }
+
+    /// H116: ľavý okraj položiek – podložka (o r(10) vľavo) na hranici bezpečnej plochy akcie.
+    fn x(&self) -> f32 {
+        TV_AKCIA_X + self.stupnica.rozmer(10.0)
     }
 
     /// Málo miesta pre obsah: názvy len pri zameranom menu (nad obsahom), inak ikony.
@@ -304,12 +326,12 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
                     y += skupina_medzera + 2.0 * okraj;
                 }
             }
-            Obdlznik::novy(TV_OKRAJ_X, y, w, h)
+            Obdlznik::novy(self.x(), y, w, h)
         } else {
             // dolná skupina a prepínač zdola
             let od_konca = self.polozky.len() - i;
             let y = H - TV_OKRAJ_Y - okraj - h - od_konca as f32 * krok;
-            Obdlznik::novy(TV_OKRAJ_X, y, w, h)
+            Obdlznik::novy(self.x(), y, w, h)
         }
     }
 
@@ -487,7 +509,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         let (t, st) = (v.tema, &self.stupnica);
         let r = |b: f32| st.rozmer(b);
         let w = self.sirka_polozky();
-        let x = TV_OKRAJ_X - r(10.0);
+        let x = self.x() - r(10.0);
         let pw = w + 2.0 * r(10.0);
         // málo miesta a zamerané menu s názvami: menu je nad obsahom – podklad cez celú výšku, obsah stlmený
         if self.uzke && self.s_nazvami() {
@@ -536,13 +558,17 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             } else {
                 t.text_druhy
             };
-            let is = o.h * 0.5;
-            let ix = if self.s_nazvami() { o.x + r(16.0) } else { o.x + (o.w - is) / 2.0 };
-            k.ikona(self.ikona(i), ix, o.y + (o.h - is) / 2.0, is, farba);
             if self.s_nazvami() {
-                let tx = ix + is + r(16.0);
-                let text = skrat(k, self.text(j, i), o.x + o.w - r(12.0) - tx, st.text);
-                k.text(&text, tx, zakladna_v_strede(o.y, o.h, st.text), st.text, farba);
+                // H116: okraje ako pri meraní šírky pásu – najdlhší text sa zmestí celý
+                let (l, m, p, is) = self.okraje_s_nazvom(o.h);
+                let ix = o.x + l;
+                k.ikona(self.ikona(i), ix, o.y + (o.h - is) / 2.0, is, farba);
+                let tx = ix + is + m;
+                let text = skrat(k, self.text(j, i), o.x + o.w - p - tx + 0.5, st.menu());
+                k.text(&text, tx, zakladna_v_strede(o.y, o.h, st.menu()), st.menu(), farba);
+            } else {
+                let is = o.h * 0.5;
+                k.ikona(self.ikona(i), o.x + (o.w - is) / 2.0, o.y + (o.h - is) / 2.0, is, farba);
             }
             if zamerana {
                 prvky_tv::zameranie(k, t, o.x, o.y, o.w, o.h, rp);
@@ -555,13 +581,13 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             let o = self.polozka(i);
             let txt = self.text(j, i);
             let bh = st.text.velkost * (1.0 - 2.0 * DOLE) + r(20.0);
-            let bw = k.sirka(txt, st.text) + 2.0 * r(18.0);
+            let bw = k.sirka(txt, st.menu()) + 2.0 * r(18.0);
             let bx = o.x + o.w + r(10.0) + r(18.0);
             let by = (o.y + (o.h - bh) / 2.0).clamp(TV_OKRAJ_Y, H - TV_OKRAJ_Y - bh);
             k.tien(bx, by, bw, bh, bh / 2.0, 16.0, t.tien.max(4));
             k.obdlznik(bx, by, bw, bh, bh / 2.0, t.plocha_vyssia);
             k.lem_svetla(bx, by, bw, bh, bh / 2.0, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });
-            k.text(txt, bx + r(18.0), zakladna_v_strede(by, bh, st.text), st.text, t.text);
+            k.text(txt, bx + r(18.0), zakladna_v_strede(by, bh, st.menu()), st.menu(), t.text);
         }
     }
 }

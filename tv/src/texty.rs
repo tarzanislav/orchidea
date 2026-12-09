@@ -210,6 +210,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("menu.zoznamy", "Moje seznamy", "Moje zoznamy", "My lists"),
     ("menu.zdroje", "Zdroje", "Zdroje", "Sources"),
     ("menu.nastavenia", "Nastavení", "Nastavenia", "Settings"),
+    // H116: krátky názov v ľavom menu Doplnkov (menu o 1/3 užšie – „Spravovať doplnky“ je tlačidlo v hlavičke)
+    ("menu.spravovat", "Spravovat", "Spravovať", "Manage"),
     ("menu.kategorie", "Kategorie", "Kategórie", "Categories"),
     ("s3.detail.druh_film", "FILM", "FILM", "MOVIE"),
     ("s3.detail.druh_serial", "SERIÁL", "SERIÁL", "TV SHOW"),

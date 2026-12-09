@@ -17,7 +17,7 @@ use orchidea_tv::s3::{
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 
@@ -114,14 +114,19 @@ fn obsah_vpravo_od_menu_a_citatelny() {
                     assert!(texty.len() >= 3, "{meno}: málo textov");
                     for t in &texty {
                         assert!(t.x >= lavy - 0.5, "{meno}: „{}“ pod menu ({:.0} < {lavy:.0})", t.co, t.x);
+                        // H116: vodorovne bezpečná plocha akcie; najmenší rez = rok pod plagátom
                         assert!(
-                            t.x + t.w <= 1920.0 - TV_OKRAJ_X + 0.5
+                            t.x + t.w <= 1920.0 - TV_AKCIA_X + 0.5
                                 && t.y >= TV_OKRAJ_Y - 0.5
                                 && t.y + t.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
                             "{meno}: „{}“ mimo",
                             t.co
                         );
-                        assert!(t.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", t.co);
+                        assert!(
+                            t.velkost + 1e-3 >= st.rok_karty().velkost,
+                            "{meno}: „{}“ menší ako rok karty",
+                            t.co
+                        );
                     }
                     for (i, a) in texty.iter().enumerate() {
                         for b in &texty[i + 1..] {
