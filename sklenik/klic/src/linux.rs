@@ -1534,12 +1534,18 @@ fn kmsg_nove(f: &mut fs::File) -> Vec<String> {
 
 /// Teplota snímača pamäte DDR (zóna „ddr-thermal“), ak ho čip má.
 fn teplota_pamate() -> Option<f64> {
-    for z in fs::read_dir("/sys/class/thermal").ok()?.flatten() {
-        if citaj(z.path().join("type")).is_some_and(|t| t.contains("ddr")) {
-            return citaj(z.path().join("temp"))?.parse::<f64>().ok().map(|m| m / 1000.0);
-        }
+    // H137: cesta k snímaču pamäte sa hľadá len raz (predtým pri každom prebudení slučky celý /sys/class/thermal);
+    // kým sa nenájde (ovládač ešte nenabehol), hľadá sa ďalej
+    static CESTA: Mutex<Option<PathBuf>> = Mutex::new(None);
+    let mut c = CESTA.lock().ok()?;
+    if c.is_none() {
+        *c = fs::read_dir("/sys/class/thermal")
+            .ok()?
+            .flatten()
+            .find(|z| citaj(z.path().join("type")).is_some_and(|t| t.contains("ddr")))
+            .map(|z| z.path().join("temp"));
     }
-    None
+    citaj(c.as_ref()?)?.parse::<f64>().ok().map(|m| m / 1000.0)
 }
 
 /// R236: grafická karta držaná otvorená (KLÍČ je jej vlastníkom – DRM master), kým nie je zapojený monitor.
@@ -2524,7 +2530,11 @@ pub fn spusti() {
     let mut posledne_hlasenie_ir: Option<Instant> = None;
     // H73: tlačidlá hlasitosti – CEC na TV (AV prijímač), inak softvér v prehrávači (Domov)
     let mut hlasitost = crate::hlasitost::RiadenieHlasitosti::new(novinka(&nastavenie, "hlasitost_cec"));
+    // H137: Domov v pokoji – riadok DOMOV_POKOJ (teplota, takt, jadrá, prebudenia, roviny) raz za 60 s
+    let mut domov_pokoj = crate::domov_pokoj::DomovPokoj::nove();
     loop {
+        // H137: prebudenia hlavnej slučky (riadok DOMOV_POKOJ `slucka_s`)
+        domov_pokoj.prebudenie();
         // krok strážcu: v pokoji každé 4 s, inak každú sekundu (udalosti ho neurýchľujú – sklon teploty
         // sa počíta z rovnomerných krokov)
         if Instant::now() >= dalsi_krok {
@@ -2848,7 +2858,10 @@ pub fn spusti() {
                 k.teplota = teplota;
                 k.porucha = !poda.chybne_jadra.is_empty()
                     || matches!(test_pamate.lock().ok().and_then(|g| *g), Some(Err(_)));
-                k.slepy = pid1 && displej.is_none();
+                // H137: obrazovku má Domov, film alebo hybrid (KLÍČ ju pustil) – doska nie je slepá; predtým kontrolky
+                // počas Domova blikali (Num Lock každé 2 s, teplota každú minútu) a vlákno sa budilo každú sekundu
+                let obrazovka_inde = tv_domov.bezi() || tv_domov.bezal() || film.bezi() || hybrid.bezi();
+                k.slepy = pid1 && displej.is_none() && !obrazovka_inde;
                 if k.slepy && !slepy_hlaseny {
                     hlas(
                         "bez obrazovky – stav na kontrolkách klávesnice (Num Lock bliká = beží; každú minútu teplota: Scroll Lock desiatky, Caps Lock jednotky)",
@@ -2883,8 +2896,47 @@ pub fn spusti() {
             } else {
                 strazca_hybridu = None;
             }
+            // H137: Domov v pokoji (beží, nehrá film, minútu bez stlačenia) – riadok DOMOV_POKOJ raz za 60 s z hodnôt
+            // tohto kroku a z počítadiel jadra (čítajú sa raz za okno – žiadne nové prebúdzanie)
+            let domov_bezi = tv && tv_domov.bezi() && !tv_domov.prehrava() && !film.bezi() && !hybrid.bezi();
+            if domov_pokoj
+                .treba_zacat(domov_bezi && posledna_aktivita.elapsed() >= crate::domov_pokoj::POKOJ_PO)
+            {
+                domov_pokoj.zacni(Instant::now(), crate::domov_pokoj::citaj_pocitadla(tv_domov.pid()));
+            }
+            domov_pokoj.teplota(teplota);
+            if domov_pokoj.cas_riadku(Instant::now()) {
+                let mhz = |subor: &str| {
+                    citaj(format!("{CPU}/cpufreq/policy0/{subor}"))
+                        .and_then(|t| t.parse::<u32>().ok())
+                        .map(|khz| khz / 1000)
+                };
+                let okamih = crate::domov_pokoj::Okamih {
+                    obraz: tv_domov.obraz_slovo(),
+                    teplota,
+                    takt_mhz: mhz("scaling_cur_freq"),
+                    strop_mhz: mhz("scaling_max_freq"),
+                    jadra: citaj(format!("{CPU}/online")).and_then(|t| crate::domov_pokoj::pocet_jadier(&t)),
+                    jadier: hw.jadier(),
+                    park: regulator.zaparkovane(),
+                    vpu_mhz: takt_vpu.as_ref().and_then(|t| t.teraz),
+                    rovina: crate::domov_pokoj::citaj_roviny(),
+                };
+                let p = crate::domov_pokoj::citaj_pocitadla(tv_domov.pid());
+                if let Some(r) = domov_pokoj.uzavri(Instant::now(), p, &okamih) {
+                    hlas_aj_zberacu(&r);
+                }
+            }
             // v pokoji sa strážca prebúdza zriedkavejšie
-            let pokoj = teplota.unwrap_or(0.0) < regulator.profil().ciel - 10.0;
+            // H137: aj Domov na dne – strážca na najnižšej úrovni (1 jadro, najnižší takt), procesor nečinný, 10 s bez
+            // stlačenia a mimo núdze pod stropom: regulátor už nemá kam znížiť, krok po 4 s (02 X96 v Domove ~57 °C –
+            // pokoj podľa teploty pod 45 °C tam nebol nikdy); stlačenie vráti krok do 1 s (nižšie, po čakaní)
+            let na_dne = domov_bezi
+                && regulator.index() == 0
+                && !regulator.nudza()
+                && v.is_some_and(|v| v < crate::strazca::NECINNOST)
+                && posledna_aktivita.elapsed() >= crate::domov_pokoj::DNO_PO;
+            let pokoj = teplota.unwrap_or(0.0) < regulator.profil().ciel - 10.0 || na_dne;
             dalsi_krok = posledny_krok + Duration::from_secs(if pokoj { 4 } else { 1 });
         }
 
@@ -4995,6 +5047,9 @@ pub fn spusti() {
         // H43: poistka Domova čaká na odpoveď alebo ukončuje jeho procesy – prebudiť sa načas (inak nič navyše)
         let cakat =
             tv_domov.termin().map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
+        // H137: činnosť človeka počas čakania (ovládač, klávesnica, CEC) – ďalší krok strážcu najneskôr o 1 s (po kroku
+        // 4 s v Domove na dne sa práca po stlačení zistí rovnako rýchlo ako doteraz)
+        let aktivita_pred = posledna_aktivita;
         udalost = match &udalosti {
             Some(u) => {
                 let ine: Vec<i32> = cec.as_ref().map(|c| vec![c.fd()]).unwrap_or_default();
@@ -5170,6 +5225,9 @@ pub fn spusti() {
                 false
             }
         };
+        if posledna_aktivita != aktivita_pred {
+            dalsi_krok = dalsi_krok.min(Instant::now() + Duration::from_secs(1));
+        }
     }
 }
 
@@ -5214,6 +5272,13 @@ impl BezFilmu {
     // H89: šetrič (album, Nočná orchidea) je len v Domove na 64-bitových doskách – tu zhasínanie ostane
     fn zhasinanie(&self, z: Zhasinanie) -> Zhasinanie {
         z
+    }
+    // H137: riadok DOMOV_POKOJ – Domov je len na 64-bitových doskách
+    fn pid(&self) -> Option<i32> {
+        None
+    }
+    fn obraz_slovo(&self) -> &'static str {
+        "domov"
     }
 }
 
@@ -5292,11 +5357,18 @@ fn spusti_kontrolky(stav: Arc<Mutex<StavKontroliek>>) {
                 Ok(s) => (s.slepy, s.porucha, s.teplota, s.ciel, s.strop),
                 Err(_) => return,
             };
-            let mut k = klavesnice_s_kontrolkami();
-            if !slepy || k.is_empty() {
-                if !zhasnute && !k.is_empty() {
-                    nastav_kontrolky(&mut k, false, false, false);
+            // H137: s obrazovkou sa klávesnice neotvárajú (otvorenie `/dev/input/eventN` zobudí spiacu klávesnicu USB –
+            // R191; predtým každých 5 s) – len raz zhasnúť, ak kontrolky predtým svietili
+            if !slepy {
+                if !zhasnute {
+                    nastav_kontrolky(&mut klavesnice_s_kontrolkami(), false, false, false);
+                    zhasnute = true;
                 }
+                pauza(5000);
+                continue;
+            }
+            let mut k = klavesnice_s_kontrolkami();
+            if k.is_empty() {
                 zhasnute = true;
                 pauza(5000);
                 continue;

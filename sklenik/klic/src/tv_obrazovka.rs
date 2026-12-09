@@ -6668,6 +6668,24 @@ impl RiadenieTv {
         self.prehrava && matches!(self.faza, FazaTv::Bezi { .. })
     }
 
+    /// **H137:** PID bežiaceho procesu Domova (čas procesora do riadku `DOMOV_POKOJ`); `None` = Domov nebeží.
+    pub fn pid(&self) -> Option<i32> {
+        match &self.faza {
+            FazaTv::Bezi { pid, .. } => Some(*pid),
+            _ => None,
+        }
+    }
+
+    /// **H137:** čo je na obrazovke Domova podľa posledného `OBRAZ` (riadok `DOMOV_POKOJ`): `domov`, `setric`,
+    /// `cierny`, `vypnuty`.
+    pub fn obraz_slovo(&self) -> &'static str {
+        // slová riadku `OBRAZ`: zapnuty, cierny, vypnuty, setric
+        match self.obraz {
+            Some(s) if s != slovo_obrazu(StavObrazu::Zapnuty) => s,
+            _ => "domov",
+        }
+    }
+
     fn posli(&mut self, r: &str) {
         use std::io::Write;
         if let FazaTv::Bezi { vstup, .. } = &mut self.faza {
