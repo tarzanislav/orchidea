@@ -46,6 +46,8 @@ pub struct OtvorenyPlan {
     pub hls: bool,
     ovladanie: Option<Ovladanie>,
     prijimac: Option<Receiver<Ovladanie>>,
+    /// H169: rozpoznaný kontajner priameho prúdu (prvé bajty), kým sa otvára
+    kontajner: Arc<std::sync::OnceLock<&'static str>>,
 }
 
 impl OtvorenyPlan {
@@ -58,6 +60,22 @@ impl OtvorenyPlan {
             self.prijimac = None;
         }
         self.ovladanie.as_ref()
+    }
+
+    /// **H169 (bod 15 vlastníka 9. 12. – „otvorenie trvá dlhšie ako 60 s“ bez riadka FILM):** čo otváranie doteraz
+    /// urobilo – kontajner z prvých bajtov, požiadavky a prečítané bajty priameho prúdu (bez adresy).
+    pub fn opis_otvarania(&mut self) -> String {
+        let k = self.kontajner.get().copied().unwrap_or("?");
+        match self.ovladanie().map(Ovladanie::statistika) {
+            Some(st) => format!(
+                "kontajner {k}, požiadaviek {}, prečítané {} MB, opakovaní {}",
+                st.poziadaviek,
+                st.bajtov.div_ceil(1 << 20),
+                st.opakovani
+            ),
+            None if self.hls => "HLS".into(),
+            None => format!("kontajner {k}, bez odpovede servera"),
+        }
     }
 }
 
@@ -98,17 +116,30 @@ pub fn otvor_ulohu(
             move || Ok(Box::new(hls::otvor(st, &a, volby_hls)?) as Box<dyn Kontajner>),
             volby,
         )?;
-        return Ok(OtvorenyPlan { otvaranie, hls: true, ovladanie: None, prijimac: None });
+        return Ok(OtvorenyPlan {
+            otvaranie,
+            hls: true,
+            ovladanie: None,
+            prijimac: None,
+            kontajner: Arc::default(),
+        });
     }
     let otvarac = Arc::new(OtvaracHttp::novy(&u.adresa, overenie)?);
     // prvá požiadavka (dĺžka, značka verzie) – vo vlákne, ovládanie sa odovzdá cez kanál hneď po nej
     let (tx, rx) = sync_channel::<Ovladanie>(1);
     let volby_rozsahu =
         VolbyRozsahu { cakanie_na_adresu: Duration::from_secs(60), ..VolbyRozsahu::default() };
+    let kontajner_otvarania: Arc<std::sync::OnceLock<&'static str>> = Arc::default();
+    let kont = kontajner_otvarania.clone();
     let otvaranie = Otvaranie::spusti(
         move || match ZdrojRozsahu::otvor(otvarac, volby_rozsahu)? {
             Otvorenie::Rozsah(z) => {
                 let _ = tx.send(z.ovladanie());
+                // H169: kontajner z prvých bajtov (blok je už v pamäti zdroja) – pre hlásenie pomalého otvárania
+                let mut d = [0u8; 64];
+                if let Ok(n) = orchidea_media::ZdrojBajtov::citaj_na(&z, 0, &mut d) {
+                    let _ = kont.set(kontajner::rozpoznaj(&d[..n]).map_or("?", |f| f.meno()));
+                }
                 kontajner::otvor(z, Limity::default())
             }
             Otvorenie::BezRozsahu(o) => {
@@ -117,7 +148,13 @@ pub fn otvor_ulohu(
         },
         volby,
     )?;
-    Ok(OtvorenyPlan { otvaranie, hls: false, ovladanie: None, prijimac: Some(rx) })
+    Ok(OtvorenyPlan {
+        otvaranie,
+        hls: false,
+        ovladanie: None,
+        prijimac: Some(rx),
+        kontajner: kontajner_otvarania,
+    })
 }
 
 // ------------------------------------------------------------------ úloha pre samostatný proces prehrávača

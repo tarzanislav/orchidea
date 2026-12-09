@@ -466,3 +466,35 @@ fn h169_skoky_tym_istym_spojenim() {
     let st = bazen.stav();
     assert!(st.znova as usize >= r.len() - 2, "{st:?}");
 }
+
+/// **H169:** opis otvárania priameho prúdu S3 (pre `FILM_CHYBA … otvorenie trvá dlhšie ako 60 s`) – kontajner
+/// z prvých bajtov, požiadavky a MB; adresa nikde.
+#[test]
+fn h169_opis_otvarania_s3() {
+    let data = Arc::new(adts(2000));
+    let s = server(data);
+    let u = lyra_prud::UlohaS3 {
+        adresa: format!("http://127.0.0.1:{}/film?sig=podpis77", s.port),
+        hls: false,
+        dlzka_ms: None,
+        pokracovat_ms: None,
+        posun_prudu_ms: None,
+        useky: Vec::new(),
+        dalsi_diel: false,
+        popis: lyra_prud::PopisUlohy::default(),
+        velkost_titulkov: 1,
+    };
+    let mut o =
+        lyra_prud::otvor_ulohu(&u, None, VolbyVlakna::default(), lyra_prud::VolbyHls::default()).unwrap();
+    let zaciatok = Instant::now();
+    while o.otvaranie.hotove().is_none() {
+        assert!(zaciatok.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let t = o.opis_otvarania();
+    assert!(
+        t.starts_with("kontajner ") && !t.starts_with("kontajner ?") && t.contains("požiadaviek 1,"),
+        "{t}"
+    );
+    assert!(!t.contains("podpis77") && !t.contains("127.0.0.1"), "{t}");
+}
