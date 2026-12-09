@@ -26,6 +26,7 @@ use crate::typy::{
     rozober_pouzivatela, rozober_problem, rozober_retry_after, rozober_rozlozenie, rozober_stav_parovania,
     rozober_stranu, rozober_tokeny, rozober_udaje_po_priebehu,
 };
+use crate::typy::{TitulyZoznamu, ViditelnostZoznamu, ZanerKniznice, ZoznamServera};
 use crate::udalosti::{CitacUdalosti, Udalost};
 use crate::ziadosti::{self, FilterPoloziek, JSON, PlanZiadost, Priebeh, Ziadost};
 
@@ -1372,6 +1373,118 @@ impl Klient {
         neprazdne(id)?;
         let o = self.vykonaj(&ziadosti::pozrete(id, pozrete), &[])?;
         if o.uspech() { Ok(()) } else { Err(Chyba::Server(o.problem())) }
+    }
+
+    /// H172: požiadavka bez tela odpovede (204) – úspech, inak [`Chyba::Server`]; krátke telo sa dočíta (spojenie
+    /// sa vráti do bazéna).
+    fn bez_odpovede(&mut self, z: &Ziadost) -> Result<(), Chyba> {
+        let mut o = self.vykonaj(z, &[])?;
+        if !o.uspech() {
+            return Err(Chyba::Server(o.problem()));
+        }
+        let _ = o.cele(NAJVIAC_BAJTOV_CHYBY);
+        Ok(())
+    }
+
+    /// **H172:** žánre knižnice s počtom titulov (`GET /genres?kind=…`); `druh` = `movie`, `series`, `None` = oba.
+    pub fn zanre_s_poctom(&mut self, druh: Option<&str>) -> Result<Vec<ZanerKniznice>, Chyba> {
+        let b = self.telo(&ziadosti::zanre_druhu(druh))?;
+        crate::typy::rozober_zanre_s_poctom(&b)
+    }
+
+    /// **H172:** titul do obľúbených (`zapnut`) alebo z nich (`PUT/DELETE /items/{id}/favorite`, 204).
+    pub fn oblubene(&mut self, id: &str, zapnut: bool) -> Result<(), Chyba> {
+        neprazdne(id)?;
+        self.bez_odpovede(&ziadosti::oblubene(id, zapnut))
+    }
+
+    /// **H172:** titul do zoznamu „chcem vidieť“ (`zapnut`) alebo z neho (`PUT/DELETE /items/{id}/watchlist`, 204).
+    pub fn chcem_vidiet(&mut self, id: &str, zapnut: bool) -> Result<(), Chyba> {
+        neprazdne(id)?;
+        self.bez_odpovede(&ziadosti::chcem_vidiet(id, zapnut))
+    }
+
+    /// **H172:** zoznamy používateľa na serveri (`GET /me/lists`): obľúbené, chcem vidieť (server ich vytvorí sám),
+    /// vlastné a zdieľané od iných.
+    pub fn zoznamy(&mut self) -> Result<Vec<ZoznamServera>, Chyba> {
+        let b = self.telo(&ziadosti::zoznamy())?;
+        crate::typy::rozober_zoznamy(&b)
+    }
+
+    /// **H172:** zoznam a všetky jeho tituly v poradí (`GET /lists/{id}`).
+    pub fn zoznam(&mut self, id: &str) -> Result<TitulyZoznamu, Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::zoznam(id))?;
+        crate::typy::rozober_tituly_zoznamu(&b)
+    }
+
+    /// **H172:** nový vlastný zoznam (`POST /me/lists` → 201); prázdne meno sa neposiela. Neopakuje sa po chybe siete
+    /// (nie je idempotentný – opakovanie by mohlo vytvoriť dva zoznamy).
+    pub fn zoznam_novy(
+        &mut self,
+        meno: &str,
+        popis: Option<&str>,
+        viditelnost: Option<&ViditelnostZoznamu>,
+    ) -> Result<ZoznamServera, Chyba> {
+        let meno = meno.trim();
+        neprazdne(meno)?;
+        let z = ziadosti::zoznam_novy(
+            meno,
+            popis.filter(|p| !p.trim().is_empty()),
+            viditelnost.map(|v| v.text()),
+        );
+        let b = self.telo(&z)?;
+        crate::typy::rozober_novy_zoznam(&b)
+    }
+
+    /// **H172:** zmena mena, popisu alebo viditeľnosti zoznamu (`PATCH /lists/{id}`); vráti zoznam po zmene.
+    pub fn zoznam_uprav(
+        &mut self,
+        id: &str,
+        meno: Option<&str>,
+        popis: Option<&str>,
+        viditelnost: Option<&ViditelnostZoznamu>,
+    ) -> Result<ZoznamServera, Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::zoznam_uprav(id, meno, popis, viditelnost.map(|v| v.text())))?;
+        crate::typy::rozober_novy_zoznam(&b)
+    }
+
+    /// **H172:** zmaže vlastný zoznam (`DELETE /lists/{id}`, 204); obľúbené a chcem vidieť server nezmaže (chyba).
+    pub fn zoznam_zmaz(&mut self, id: &str) -> Result<(), Chyba> {
+        neprazdne(id)?;
+        self.bez_odpovede(&ziadosti::zoznam_zmaz(id))
+    }
+
+    /// **H172:** titul do zoznamu (`pridat`) alebo zo zoznamu (`PUT/DELETE /lists/{id}/items/{polozka}`, 204).
+    pub fn zoznam_polozka(&mut self, zoznam: &str, polozka: &str, pridat: bool) -> Result<(), Chyba> {
+        neprazdne(zoznam)?;
+        neprazdne(polozka)?;
+        self.bez_odpovede(&ziadosti::zoznam_polozka(zoznam, polozka, pridat))
+    }
+
+    /// **H172:** nové poradie titulov vlastného zoznamu (`PUT /lists/{id}/order`, 204).
+    pub fn zoznam_poradie(&mut self, zoznam: &str, polozky: &[&str]) -> Result<(), Chyba> {
+        neprazdne(zoznam)?;
+        self.bez_odpovede(&ziadosti::zoznam_poradie(zoznam, polozky))
+    }
+
+    /// **H172:** jeden krok zberu kandidátov náhodného výberu ([`crate::kandidati::ZberKandidatov`]) – ďalšia strana
+    /// servera. `Ok(false)` = zber je hotový (nič neposlané). Chyba servera 4xx (napr. neplatný parameter) kombináciu
+    /// vynechá a ostatné pokračujú; iná chyba (sieť, 5xx) stav nemení – volajúci smie skúsiť znova neskôr.
+    pub fn zber_krok(&mut self, z: &mut crate::kandidati::ZberKandidatov) -> Result<bool, Chyba> {
+        let Some(f) = z.dalsia_ziadost() else { return Ok(false) };
+        match self.polozky(&f) {
+            Ok(s) => {
+                z.prijmi(&f, s);
+                Ok(true)
+            }
+            Err(Chyba::Server(p)) if (400..500).contains(&p.stav) && p.stav != 401 => {
+                z.vynechaj(&f);
+                Err(Chyba::Server(p))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Ukončí reláciu HLS z plánu ([`Plan::relacia`]); už ukončená (404) nie je chyba.

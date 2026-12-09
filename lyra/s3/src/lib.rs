@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod chyba;
+pub mod kandidati;
 pub mod klient;
 pub mod obrazky;
 pub mod schopnosti;
@@ -34,6 +35,7 @@ pub mod udalosti;
 pub mod ziadosti;
 
 pub use chyba::Chyba;
+pub use kandidati::{ChybaKandidatov, HodnotyFiltra, ZberKandidatov, vyber_navrhy};
 pub use klient::{
     DovodOdhlasenia, Klient, ObrazokZoServera, Odpoved, OverenieSiriek, PLATFORMA, PREDPONA, Prenos,
     PrenosSiete, PrudUdalosti, RozsahObsahu, ZdrojObnovy,
@@ -43,11 +45,12 @@ pub use schopnosti::{Schopnosti, TitulkySchopnost, VideoSchopnost, ZvukSchopnost
 pub use tokeny::{PametTokenov, SuborTokenov, UlozenieTokenov, ZamokTokenov};
 pub use typy::{
     Blok, BlokRozlozenia, DetailPolozky, Domov, DorucenieTitulkov, DruhBloku, DruhPolozky, DruhPrudu,
-    DruhUseku, ExternaStopa, Hratelnost, KodPrepojenia, KontrolaSluzby, MetodaPrehravania, MoznostZvuku,
-    NastavenieServera, Obrazky, Osoba, OverenieSluzby, Parovanie, Plan, Pouzivatel, PrepojenieUctu,
-    Prihlasenie, Problem, PrudSuboru, RezimZvuku, SkupinaSluzby, StavParovania, StavPrepojenia, StavServera,
-    StavVerzie, StranaPoloziek, SuhrnPolozky, TitulkyPlanu, Tokeny, UdajePouzivatela, Usek, Verzia,
-    VideoPlanu, ZvukPlanu,
+    DruhUseku, DruhZoznamuServera, ExternaStopa, Hratelnost, KodPrepojenia, KontrolaSluzby,
+    MetodaPrehravania, MoznostZvuku, NastavenieServera, Obrazky, Osoba, OverenieSluzby, Parovanie, Plan,
+    Pouzivatel, PrepojenieUctu, Prihlasenie, Problem, PrudSuboru, RezimZvuku, SkupinaSluzby, StavParovania,
+    StavPrepojenia, StavServera, StavVerzie, StranaPoloziek, SuhrnPolozky, TitulkyPlanu, TitulyZoznamu,
+    Tokeny, UdajePouzivatela, Usek, Verzia, VideoPlanu, ViditelnostZoznamu, ZanerKniznice, ZoznamServera,
+    ZvukPlanu,
 };
 pub use udalosti::{CitacUdalosti, Udalost};
 pub use ziadosti::{FilterPoloziek, INTERVAL_PRIEBEHU, PlanZiadost, Priebeh, UdalostPriebehu};

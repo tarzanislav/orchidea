@@ -418,10 +418,21 @@ pub struct UdajePouzivatela {
     pub na_neskor: bool,
     /// `unwatched_count` – nepozreté diely (seriál, sezóna)
     pub nepozretych: Option<u32>,
+    /// **H172:** `started` – titul je pozretý alebo rozpozeraný; pri seriáli a sezóne aspoň jeden diel
+    pub zacate: bool,
+    /// **H172:** `lists` – id vlastných zoznamov používateľa, v ktorých titul je (obľúbené a chcem vidieť sú
+    /// v [`Self::oblubene`] a [`Self::na_neskor`])
+    pub zoznamy: Vec<String>,
 }
+
+/// H172: najviac id zoznamov pri jednom titule (obrana proti obrovskej odpovedi).
+const NAJVIAC_ZOZNAMOV_TITULU: usize = 100;
 
 /// Rozloží údaje používateľa (`user_data` – aj odpoveď na hlásenie priebehu má tento tvar).
 pub fn rozober_udaje_pouzivatela(j: &Json) -> UdajePouzivatela {
+    let mut zoznamy = texty(j, "lists");
+    zoznamy.dedup();
+    zoznamy.truncate(NAJVIAC_ZOZNAMOV_TITULU);
     UdajePouzivatela {
         pozicia_ms: cislo(j, "position_ms"),
         priebeh: desatinne(j, "progress").map(|p| p.clamp(0.0, 1.0)),
@@ -430,6 +441,8 @@ pub fn rozober_udaje_pouzivatela(j: &Json) -> UdajePouzivatela {
         oblubene: logicka(j, "favorite").unwrap_or(false),
         na_neskor: logicka(j, "watchlist").unwrap_or(false),
         nepozretych: cislo(j, "unwatched_count"),
+        zacate: logicka(j, "started").unwrap_or(false),
+        zoznamy,
     }
 }
 
@@ -453,7 +466,9 @@ pub struct SuhrnPolozky {
     /// `badges` – napr. 4K, HDR, Atmos
     pub odznaky: Vec<String>,
     /// **H121:** krajiny pôvodu – protokol servera ich neurčuje (`claude/lyra-s3.md` 2.7), preto tolerantne
-    /// z polí [`POLIA_KRAJINY`] (texty alebo objekty s menom či kódom); prázdne = server ich neposiela **\[H\]**
+    /// z polí [`POLIA_KRAJINY`] (texty alebo objekty s menom či kódom). **H172:** server S3 krajinu pôvodu nemá
+    /// (overené čítaním jeho kódu 9. 12. 2026 – ani pole, ani filter) → pri S3 vždy prázdne; krajinu dodá iný
+    /// zdroj (register titulov KLÍČa)
     pub krajiny: Vec<String>,
     /// `locked` – rodičovský zámok (plagát rozmazať)
     pub zamknute: bool,
@@ -466,6 +481,19 @@ pub struct SuhrnPolozky {
     /// `versions` – počet verzií súboru (v súhrne číslo, v detaile zoznam)
     pub pocet_verzii: Option<u32>,
     pub pouzivatel: UdajePouzivatela,
+}
+
+impl SuhrnPolozky {
+    /// **H172:** titul je pozretý. Film a diel podľa `watched`; seriál a sezóna (server pre ne `watched` neposiela –
+    /// stav počíta z dielov) = začatý (`started`) a bez nepozretých dielov so súborom (`unwatched_count` 0). Seriál
+    /// bez dielov so súborom nie je pozretý (nikdy začatý).
+    pub fn pozrety(&self) -> bool {
+        let u = &self.pouzivatel;
+        match self.druh {
+            DruhPolozky::Serial | DruhPolozky::Sezona => u.pozrete || (u.zacate && u.nepozretych == Some(0)),
+            _ => u.pozrete,
+        }
+    }
 }
 
 /// **H121:** polia, v ktorých môže server poslať krajinu pôvodu (v tomto poradí; prvé neprázdne platí) – opis
@@ -608,6 +636,211 @@ pub fn rozober_deti(telo: &[u8]) -> Result<Vec<SuhrnPolozky>, Chyba> {
         Json::Pole(p) => Ok(p.iter().filter_map(rozober_suhrn).collect()),
         _ => Err(Chyba::Odpoved("deti položky nie sú pole".into())),
     }
+}
+
+/// **H172:** žáner knižnice s počtom titulov (`GET /genres` – `{name, count}`; meno v jazyku používateľa je
+/// hodnota filtra `genre`, počet = filmy a seriály so žánrom, ktoré rola používateľa vidí).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZanerKniznice {
+    pub meno: String,
+    /// `count` – `None` = server počet neposlal (starší tvar – pole textov)
+    pub pocet: Option<u32>,
+}
+
+/// **H172:** `GET /genres` aj s počtom titulov – tie isté pravidlá ako [`rozober_zanre`] (tolerantne, bez prázdnych
+/// a opakovaných, najviac [`NAJVIAC_ZANROV`]); poradie ako zo servera (podľa počtu titulov).
+pub fn rozober_zanre_s_poctom(telo: &[u8]) -> Result<Vec<ZanerKniznice>, Chyba> {
+    let j = rozober_json(telo)?;
+    let polozky = match &j {
+        Json::Pole(p) => p.as_slice(),
+        _ => ["genres", "items"].iter().map(|k| pole(&j, k)).find(|p| !p.is_empty()).unwrap_or(&[]),
+    };
+    let mut v: Vec<ZanerKniznice> = Vec::new();
+    for p in polozky {
+        let meno = match p {
+            Json::Text(t) => Some(t.clone()),
+            _ => ["name", "title", "label", "id"].iter().find_map(|k| text(p, k)),
+        };
+        if let Some(m) = meno.map(|m| m.trim().to_string())
+            && !m.is_empty()
+            && !v.iter().any(|z| z.meno == m)
+            && v.len() < NAJVIAC_ZANROV
+        {
+            v.push(ZanerKniznice { meno: m, pocet: cislo(p, "count") });
+        }
+    }
+    Ok(v)
+}
+
+// ----------------------------------------------------------------------------- H172: zoznamy používateľa
+
+vycet! {
+    /// Druh zoznamu používateľa na serveri (`kind`): obľúbené a chcem vidieť má každý používateľ práve jeden
+    /// (server ich vytvorí sám pri prvom použití), vlastných ľubovoľne.
+    DruhZoznamuServera {
+        Oblubene = "favorites",
+        ChcemVidiet = "watchlist",
+        Vlastny = "custom",
+    }
+}
+
+vycet! {
+    /// Viditeľnosť zoznamu (`visibility`): súkromný, zdieľaný so všetkými používateľmi servera (len čítanie) alebo
+    /// zdieľaný na úpravy (položky smie meniť každý).
+    ViditelnostZoznamu {
+        Sukromny = "private",
+        Zdielany = "shared",
+        ZdielanyNaUpravy = "shared_edit",
+    }
+}
+
+/// **H172:** zoznam používateľa na serveri S3 (`GET /me/lists`, `GET /lists/{id}`, `POST /me/lists`).
+///
+/// **Súkromie:** `Debug` nevypíše meno, popis, majiteľa ani zdroj (rozšírenie servera, s ktorým sa zoznam
+/// synchronizuje – meno služby sa nikde nepíše) – len či sú; do záznamu ide najviac druh a počty.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ZoznamServera {
+    pub id: String,
+    pub druh: DruhZoznamuServera,
+    /// `name` – pri obľúbených a chcem vidieť prázdne (`None`): meno dá klient v jazyku rozhrania
+    pub meno: Option<String>,
+    /// `description`
+    pub popis: Option<String>,
+    pub viditelnost: ViditelnostZoznamu,
+    /// `own` – zoznam prihláseného používateľa (smie ho premenovať, zdieľať, zmazať)
+    pub vlastny: bool,
+    /// `can_edit` – smie pridávať, odoberať a radiť tituly (majiteľ alebo zdieľanie na úpravy)
+    pub smie_upravit: bool,
+    /// `share_count` – s koľkými používateľmi je zdieľaný (len vlastné zoznamy)
+    pub zdielany_s: u32,
+    /// `owner` – meno majiteľa (zdieľaný zoznam iného používateľa)
+    pub majitel: Option<String>,
+    /// `item_count` – `None` = server nepovedal
+    pub pocet: Option<u32>,
+    /// `source` – rozšírenie servera, s ktorým sa zoznam synchronizuje (napr. služba sledovania); `None` = len na
+    /// serveri. Text sa nikdy nepíše do záznamu ani na obrazovku (meno služby).
+    pub zdroj: Option<String>,
+    /// `updated_at` (RFC 3339) – verzia zoznamu pre pamäť (zmenený zoznam = iný čas)
+    pub zmeneny: Option<String>,
+}
+
+impl std::fmt::Debug for ZoznamServera {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZoznamServera")
+            .field("id", &self.id)
+            .field("druh", &self.druh)
+            .field("meno", &self.meno.as_ref().map(|_| "…"))
+            .field("popis", &self.popis.as_ref().map(|_| "…"))
+            .field("viditelnost", &self.viditelnost)
+            .field("vlastny", &self.vlastny)
+            .field("smie_upravit", &self.smie_upravit)
+            .field("zdielany_s", &self.zdielany_s)
+            .field("majitel", &self.majitel.as_ref().map(|_| "…"))
+            .field("pocet", &self.pocet)
+            .field("zdroj", &self.zdroj.is_some())
+            .field("zmeneny", &self.zmeneny)
+            .finish()
+    }
+}
+
+impl ZoznamServera {
+    /// Synchronizovaný rozšírením servera (štítok „prevzatý“ – bez mena služby).
+    pub fn prevzaty(&self) -> bool {
+        self.zdroj.is_some()
+    }
+
+    /// Zdieľaný – vlastný zoznam zdieľaný s inými alebo zoznam iného používateľa.
+    pub fn zdielany(&self) -> bool {
+        !self.vlastny || self.zdielany_s > 0 || self.viditelnost != ViditelnostZoznamu::Sukromny
+    }
+}
+
+/// H172: najdlhšie meno a popis zoznamu (znakov) – dlhšie sa skráti (obrana; obrazovka skracuje sama).
+const NAJDLHSIE_MENO_ZOZNAMU: usize = 200;
+/// H172: najviac zoznamov v odpovedi a titulov v jednom zozname (obrana proti obrovskej odpovedi).
+pub const NAJVIAC_ZOZNAMOV: usize = 500;
+pub const NAJVIAC_TITULOV_ZOZNAMU: usize = 10_000;
+
+/// Text bez riadiacich znakov, orezaný a skrátený; prázdny → `None`.
+fn cisty_text(j: &Json, k: &str) -> Option<String> {
+    let t: String = text(j, k)?.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let t: String = t.trim().chars().take(NAJDLHSIE_MENO_ZOZNAMU).collect();
+    (!t.is_empty()).then_some(t)
+}
+
+/// **H172:** rozloží jeden zoznam (`ListDto`); bez `id` → `None`. Neznámy druh a viditeľnosť ostanú ako `Iny`.
+pub fn rozober_zoznam(j: &Json) -> Option<ZoznamServera> {
+    if !matches!(j, Json::Objekt(_)) {
+        return None;
+    }
+    Some(ZoznamServera {
+        id: text(j, "id")?,
+        druh: DruhZoznamuServera::z_textu(&text(j, "kind").unwrap_or_else(|| "custom".into())),
+        meno: cisty_text(j, "name"),
+        popis: cisty_text(j, "description"),
+        viditelnost: ViditelnostZoznamu::z_textu(&text(j, "visibility").unwrap_or_else(|| "private".into())),
+        vlastny: logicka(j, "own").unwrap_or(true),
+        smie_upravit: logicka(j, "can_edit").unwrap_or(false),
+        zdielany_s: cislo(j, "share_count").unwrap_or(0),
+        majitel: cisty_text(j, "owner"),
+        pocet: cislo(j, "item_count"),
+        zdroj: cisty_text(j, "source"),
+        zmeneny: text(j, "updated_at"),
+    })
+}
+
+/// **H172:** `GET /me/lists` – holé pole zoznamov (tolerantne aj `{lists: […]}` / `{items: […]}`); zoznamy bez id
+/// a opakované id vynechá, najviac [`NAJVIAC_ZOZNAMOV`]. Poradie ako zo servera (vlastné vrátane obľúbených a chcem
+/// vidieť, potom zdieľané od iných).
+pub fn rozober_zoznamy(telo: &[u8]) -> Result<Vec<ZoznamServera>, Chyba> {
+    let j = rozober_json(telo)?;
+    let polozky = match &j {
+        Json::Pole(p) => p.as_slice(),
+        Json::Objekt(_) => {
+            ["lists", "items"].iter().map(|k| pole(&j, k)).find(|p| !p.is_empty()).unwrap_or(&[])
+        }
+        _ => return Err(Chyba::Odpoved("zoznamy nie sú pole".into())),
+    };
+    let mut v: Vec<ZoznamServera> = Vec::new();
+    for z in polozky.iter().filter_map(rozober_zoznam) {
+        if !v.iter().any(|x| x.id == z.id) && v.len() < NAJVIAC_ZOZNAMOV {
+            v.push(z);
+        }
+    }
+    Ok(v)
+}
+
+/// **H172:** zoznam s titulmi (`GET /lists/{id}` – `{list, items}`; tituly v poradí zoznamu, všetky naraz).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TitulyZoznamu {
+    pub zoznam: ZoznamServera,
+    pub polozky: Vec<SuhrnPolozky>,
+}
+
+/// **H172:** rozloží `GET /lists/{id}`; bez objektu `list` s `id` → chyba odpovede. Opakované tituly vynechá, najviac
+/// [`NAJVIAC_TITULOV_ZOZNAMU`].
+pub fn rozober_tituly_zoznamu(telo: &[u8]) -> Result<TitulyZoznamu, Chyba> {
+    let j = rozober_json(telo)?;
+    let zoznam = j
+        .kluc("list")
+        .and_then(rozober_zoznam)
+        .ok_or_else(|| Chyba::Odpoved("zoznam bez „list“ s id".into()))?;
+    let mut polozky: Vec<SuhrnPolozky> = Vec::new();
+    let mut zname = std::collections::HashSet::new();
+    for p in pole(&j, "items").iter().filter_map(rozober_suhrn) {
+        if polozky.len() >= NAJVIAC_TITULOV_ZOZNAMU {
+            break;
+        }
+        if zname.insert(p.id.clone()) {
+            polozky.push(p);
+        }
+    }
+    Ok(TitulyZoznamu { zoznam, polozky })
+}
+
+/// **H172:** rozloží odpoveď na nový zoznam (`POST /me/lists` → 201 `ListDto`).
+pub fn rozober_novy_zoznam(telo: &[u8]) -> Result<ZoznamServera, Chyba> {
+    rozober_zoznam(&rozober_json(telo)?).ok_or_else(|| Chyba::Odpoved("nový zoznam bez id".into()))
 }
 
 /// Osoba v obsadení (`cast[]{name, character, image, person_id}`) alebo v štábe (`crew[]{name, job, image,
@@ -1282,6 +1515,13 @@ fn suhrn_na_ulozenie(s: &SuhrnPolozky, odkaz: &dyn Fn(&str) -> Option<String>) -
     u.push(("watchlist".into(), p.na_neskor.into()));
     if let Some(x) = p.nepozretych {
         u.push(("unwatched_count".into(), x.into()));
+    }
+    // H172: len zapnuté a neprázdne – starší zápis na karte sa nemení
+    if p.zacate {
+        u.push(("started".into(), true.into()));
+    }
+    if !p.zoznamy.is_empty() {
+        u.push(("lists".into(), Json::Pole(p.zoznamy.iter().map(|x| x.as_str().into()).collect())));
     }
     o.push(("user_data".into(), Json::Objekt(u)));
     Json::Objekt(o)
@@ -2204,5 +2444,101 @@ mod skusky {
         assert!(rozober_zanre(br#"{}"#).unwrap().is_empty());
         let vela = format!("[{}]", (0..300).map(|i| format!(r#""z{i}""#)).collect::<Vec<_>>().join(","));
         assert_eq!(rozober_zanre(vela.as_bytes()).unwrap().len(), NAJVIAC_ZANROV);
+    }
+
+    #[test]
+    fn h172_zoznamy_servera() {
+        let t = br#"[
+          {"id":"f1","kind":"favorites","name":"","description":"","visibility":"private","own":true,
+           "can_edit":true,"share_count":0,"owner":"Obyvacka","item_count":3,"source":null,
+           "updated_at":"2026-12-09T20:00:00Z"},
+          {"id":"w1","kind":"watchlist","name":"","visibility":"private","own":true,"can_edit":true,"item_count":0},
+          {"id":"c1","kind":"custom","name":"Na v\u00edkend\n","description":"pre deti","visibility":"shared",
+           "own":true,"can_edit":true,"share_count":2,"owner":"Obyvacka","item_count":12,"source":"sluzba-x"},
+          {"id":"c2","kind":"buduci_druh","name":"Cudzi","visibility":"shared_edit","own":false,"can_edit":true,
+           "owner":"Iny pouzivatel","item_count":1},
+          {"kind":"custom","name":"bez id"},
+          {"id":"c1","kind":"custom","name":"opakovany"}]"#;
+        let z = rozober_zoznamy(t).unwrap();
+        let ids: Vec<&str> = z.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["f1", "w1", "c1", "c2"], "bez id a opakované id preč");
+        assert_eq!(
+            (z[0].druh.clone(), z[0].meno.clone(), z[0].pocet),
+            (DruhZoznamuServera::Oblubene, None, Some(3))
+        );
+        assert_eq!(z[1].druh, DruhZoznamuServera::ChcemVidiet);
+        assert_eq!(z[2].meno.as_deref(), Some("Na víkend"), "riadiace znaky preč, orezané");
+        assert!(z[2].prevzaty() && z[2].zdielany() && !z[0].prevzaty() && !z[0].zdielany());
+        assert_eq!(z[2].viditelnost, ViditelnostZoznamu::Zdielany);
+        assert_eq!(z[3].druh, DruhZoznamuServera::Iny("buduci_druh".into()), "neznámy druh nezlomí rozbor");
+        assert_eq!(
+            (z[3].vlastny, z[3].smie_upravit, z[3].viditelnost.clone()),
+            (false, true, ViditelnostZoznamu::ZdielanyNaUpravy)
+        );
+        // súkromie: Debug bez mena, popisu, majiteľa a mena služby
+        let d = format!("{:?}", z[2]);
+        assert!(
+            !d.contains("víkend") && !d.contains("deti") && !d.contains("Obyvacka") && !d.contains("sluzba"),
+            "{d}"
+        );
+        assert!(d.contains("zdroj: true"), "{d}");
+        // tolerantne aj obal
+        assert_eq!(
+            rozober_zoznamy(br#"{"lists":[{"id":"x"}]}"#).unwrap()[0].druh,
+            DruhZoznamuServera::Vlastny
+        );
+        assert!(rozober_zoznamy(b"7").is_err());
+
+        let t =
+            br#"{"list":{"id":"f1","kind":"favorites","name":"","own":true,"can_edit":true,"item_count":2},
+          "items":[{"id":"m1","kind":"movie","title":"A","user_data":{"watched":true,"favorite":true,
+                     "lists":["c1","c1","c2"],"started":true}},
+                   {"id":"s1","kind":"series","title":"S","user_data":{"started":true,"unwatched_count":0,
+                     "favorite":true}},
+                   {"id":"s2","kind":"series","title":"T","user_data":{"started":false,"unwatched_count":0}},
+                   {"id":"s3","kind":"series","title":"U","user_data":{"started":true,"unwatched_count":4}},
+                   {"id":"m1","kind":"movie","title":"A znova"}]}"#;
+        let tz = rozober_tituly_zoznamu(t).unwrap();
+        assert_eq!(tz.zoznam.id, "f1");
+        let ids: Vec<&str> = tz.polozky.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["m1", "s1", "s2", "s3"]);
+        let u = &tz.polozky[0].pouzivatel;
+        assert_eq!(
+            (u.oblubene, u.zacate, u.zoznamy.clone()),
+            (true, true, vec!["c1".to_string(), "c2".to_string()])
+        );
+        let pozrete: Vec<bool> = tz.polozky.iter().map(SuhrnPolozky::pozrety).collect();
+        assert_eq!(pozrete, [true, true, false, false], "seriál: začatý a bez nepozretých dielov");
+        assert!(rozober_tituly_zoznamu(br#"{"items":[]}"#).is_err(), "bez list");
+        assert_eq!(rozober_novy_zoznam(br#"{"id":"c9","kind":"custom","name":"Novy"}"#).unwrap().id, "c9");
+        assert!(rozober_novy_zoznam(br#"{"name":"bez id"}"#).is_err());
+    }
+
+    #[test]
+    fn h172_udaje_pouzivatela_na_karte_a_spat() {
+        let j = rozober_json(
+            br#"{"version":"1","blocks":[{"id":"b","type":"row","item_ids":["s1","m2"]}],"items":{
+              "s1":{"id":"s1","kind":"series","title":"S","user_data":{"started":true,"unwatched_count":0,"lists":["c1"]}},
+              "m2":{"id":"m2","kind":"movie","title":"M","user_data":{"watched":false}}}}"#,
+        )
+        .unwrap();
+        let d = rozober_domov(j.zapis().as_bytes()).unwrap();
+        let ulozene = domov_na_ulozenie(&d, &|o: &str| Some(o.to_string())).zapis();
+        assert!(!ulozene.contains("\"started\":false") && !ulozene.contains("\"lists\":[]"), "{ulozene}");
+        let d2 = rozober_domov(ulozene.as_bytes()).unwrap();
+        assert_eq!(d2.polozky["s1"].pouzivatel, d.polozky["s1"].pouzivatel);
+        assert!(d2.polozky["s1"].pozrety() && !d2.polozky["m2"].pozrety());
+    }
+
+    #[test]
+    fn h172_zanre_s_poctom() {
+        let z = rozober_zanre_s_poctom(
+            r#"[{"name":"Dráma","count":120},{"name":"Horor","count":84},
+            {"name":" "},{"name":"Horor","count":1},"Komédia"]"#
+                .as_bytes(),
+        )
+        .unwrap();
+        let v: Vec<(&str, Option<u32>)> = z.iter().map(|x| (x.meno.as_str(), x.pocet)).collect();
+        assert_eq!(v, [("Dráma", Some(120)), ("Horor", Some(84)), ("Komédia", None)]);
     }
 }

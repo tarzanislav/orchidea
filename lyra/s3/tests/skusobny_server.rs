@@ -6,7 +6,9 @@
 //! zoznamami, inicializáciou a úsekom), priebeh, domov s voľnými blokmi a neznámym blokom (kúsky „chunked“),
 //! rozloženie domova, knižnica s kurzorom, detail, deti, prúd udalostí rozdelený medzi čítania, chyba podľa
 //! RFC 9457 a prepojené služby (prepojenie účtu kódom – dvakrát „čaká“, potom prepojené; zamietnuté; prepadnuté;
-//! nastavenia tokenom s overením). Skutočný server sa v CI nikdy nevolá.
+//! nastavenia tokenom s overením), H172 zoznamy používateľa (obľúbené, chcem vidieť, vlastné, cudzí zdieľaný –
+//! správanie ako server) a zber kandidátov náhodného výberu (kombinácie filtra, strany, chyba kombinácie).
+//! Skutočný server sa v CI nikdy nevolá.
 //!
 //! WebAssembly nemá zásuvky ani vlákna – tam sa tieto skúšky nezostavia (čisté časti skúša `src`).
 #![cfg(not(target_family = "wasm"))]
@@ -19,8 +21,9 @@ use std::thread;
 use std::time::Duration;
 
 use lyra_s3::{
-    Chyba, DruhBloku, FilterPoloziek, Klient, MetodaPrehravania, PametTokenov, PlanZiadost, Priebeh,
-    Schopnosti, StavParovania, StavPrepojenia, Tokeny, UdalostPriebehu, UlozenieTokenov,
+    Chyba, DruhBloku, DruhZoznamuServera, FilterPoloziek, HodnotyFiltra, Klient, MetodaPrehravania,
+    PametTokenov, PlanZiadost, Priebeh, Schopnosti, StavParovania, StavPrepojenia, Tokeny, UdalostPriebehu,
+    UlozenieTokenov, ViditelnostZoznamu, ZberKandidatov,
 };
 use orchidea_media::json::{self, Json};
 use orchidea_siet::http::{self, Metoda};
@@ -90,6 +93,12 @@ struct Stav {
     setup: Option<String>,
     /// H147: podpis kryje aj `w` – náhľad (`w`) → 403 `invalid_signature`, originál ide
     podpis_kryje_w: bool,
+    /// **H172:** zoznamy používateľa – (id, druh, meno, viditeľnosť, tituly v poradí); obľúbené `f1` a chcem vidieť
+    /// `w1` vzniknú pri prvom použití (ako na serveri), ďalšie `c1`, `c2` … z `POST /me/lists`
+    zoznamy: Vec<(String, &'static str, String, String, Vec<String>)>,
+    dalsi_zoznam: u32,
+    /// H172: telá `POST /me/lists` v poradí príchodu
+    nove_zoznamy: Vec<String>,
 }
 
 /// H93: `iat` prvého tokenu JWT skúšobného servera (s od 1. 1. 1970).
@@ -194,11 +203,13 @@ fn precitaj(s: &mut BufReader<TcpStream>) -> io::Result<Ziadost> {
 fn dovod(stav: u16) -> &'static str {
     match stav {
         200 => "OK",
+        201 => "Created",
         204 => "No Content",
         206 => "Partial Content",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
         410 => "Gone",
         416 => "Range Not Satisfiable",
         422 => "Unprocessable Content",
@@ -395,6 +406,17 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
         (_, p) if p.starts_with("/me/integrations") => {
             sluzby(&mut s, &z, &p["/me/integrations".len()..], stav)
         }
+        // H172: zoznamy používateľa, obľúbené, chcem vidieť, žánre s počtom
+        (_, p)
+            if p == "/me/lists"
+                || p.starts_with("/lists/")
+                || p == "/genres"
+                || (p.starts_with("/items/") && (p.ends_with("/favorite") || p.ends_with("/watchlist"))) =>
+        {
+            zoznamy_servera(&mut s, &z, p, stav)
+        }
+        // H172: zber kandidátov náhodného výberu (strana 200 – skúšobná knižnica po 2 tituloch na stranu)
+        ("GET", "/items") if z.parameter("limit") == Some("200") => kandidati_odpoved(&mut s, &z),
         ("POST", "/auth/logout") => {
             assert!(z.telo.is_empty() && z.pole("content-length") == Some("0"), "odhlásenie bez tela");
             stav.lock().unwrap().odhlasene = true;
@@ -540,6 +562,212 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
             s.write_all(b"\n\r\n: udrziavanie spojenia\n\nevent: playback.progress\r\ndata: {\"position_ms\":1000}\r\n\r\n")
         }
         _ => problem(&mut s, 404, "not_found"),
+    }
+}
+
+/// **H172:** skúšobná knižnica pre zber kandidátov: (id, žánre, jazyky zvuku ISO 639-2, dostupný). Filter `genre`
+/// presne podľa mena, `audio_lang` ako server – `cs`/`cze` → `cze`; hodnotu, ktorú nepreloží (napr. s čiarkou),
+/// potichu vynechá (vráti všetko – preto ju klient nesmie poslať). Strana 2 tituly, kurzor = posun.
+const KNIZNICA_KANDIDATOV: [(&str, &[&str], &[&str], bool); 6] = [
+    ("h1", &["Horor"], &["cze"], true),
+    ("h2", &["Horor", "Thriller"], &["slo"], true),
+    ("h3", &["Horor"], &["cze", "eng"], true),
+    ("h4", &["Horor"], &["cze"], false),
+    ("t1", &["Thriller"], &["cze"], true),
+    ("x1", &["Drama"], &["eng"], true),
+];
+
+fn kandidati_odpoved(s: &mut TcpStream, z: &Ziadost) -> io::Result<()> {
+    assert!(z.parameter("sort").is_some() && z.parameter("order").is_some(), "zber vždy so zoradením");
+    if z.parameter("genre") == Some("Zly") {
+        return problem(s, 400, "invalid_genre");
+    }
+    let zvuk = z.parameter("audio_lang").and_then(|l| match l {
+        "cs" | "cze" | "ces" => Some("cze"),
+        "sk" | "slo" | "slk" => Some("slo"),
+        "en" | "eng" => Some("eng"),
+        _ => None,
+    });
+    let vybrane: Vec<_> = KNIZNICA_KANDIDATOV
+        .iter()
+        .filter(|(_, g, _, _)| z.parameter("genre").is_none_or(|x| g.contains(&x)))
+        .filter(|(_, _, a, _)| zvuk.is_none_or(|x| a.contains(&x)))
+        .collect();
+    let od: usize = z.parameter("cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
+    let strana: Vec<String> = vybrane
+        .iter()
+        .skip(od)
+        .take(2)
+        .map(|(id, _, _, d)| format!(r#"{{"id":"{id}","kind":"movie","title":"{id}","available":{d}}}"#))
+        .collect();
+    let dalsi = if od + 2 < vybrane.len() { format!(r#""{}""#, od + 2) } else { "null".into() };
+    json_odpoved(s, 200, &format!(r#"{{"items":[{}],"next_cursor":{dalsi}}}"#, strana.join(",")))
+}
+
+/// H172: zoznam v tvare servera (`ListDto`).
+fn zoznam_json(z: &(String, &'static str, String, String, Vec<String>), vlastny: bool) -> String {
+    format!(
+        r#"{{"id":"{}","kind":"{}","name":"{}","description":"","visibility":"{}","own":{vlastny},"can_edit":{vlastny},
+            "share_count":0,"owner":"Obyvacka","item_count":{},"source":null,"updated_at":"2026-12-09T20:00:00Z"}}"#,
+        z.0,
+        z.1,
+        z.2,
+        z.3,
+        z.4.len()
+    )
+}
+
+/// H172: zoznamy používateľa, obľúbené a chcem vidieť, žánre s počtom – správanie ako server (systémové zoznamy
+/// vzniknú pri prvom použití a nedajú sa zmazať, cudzí zdieľaný zoznam len na čítanie, prázdne meno 422).
+fn zoznamy_servera(s: &mut TcpStream, z: &Ziadost, cesta: &str, stav: &Mutex<Stav>) -> io::Result<()> {
+    let mut st = stav.lock().unwrap();
+    for (id, druh) in [("f1", "favorites"), ("w1", "watchlist")] {
+        if !st.zoznamy.iter().any(|x| x.0 == id) {
+            st.zoznamy.push((id.into(), druh, String::new(), "private".into(), Vec::new()));
+        }
+    }
+    let cudzi = r#"{"id":"cudzi","kind":"custom","name":"Cudzi","visibility":"shared","own":false,"can_edit":false,
+                    "owner":"Iny","item_count":1}"#;
+    let novy_obsah = |st: &mut Stav, zoznam: &str, polozka: &str, pridat: bool| {
+        if let Some(x) = st.zoznamy.iter_mut().find(|x| x.0 == zoznam) {
+            x.4.retain(|i| i != polozka);
+            if pridat {
+                x.4.push(polozka.to_string());
+            }
+        }
+    };
+    match (z.metoda.as_str(), cesta) {
+        ("GET", "/genres") => {
+            let t = match z.parameter("kind") {
+                Some("series") => r#"[{"name":"Dr\u00e1ma","count":5}]"#,
+                _ => r#"[{"name":"Horor","count":84},{"name":"Thriller","count":12}]"#,
+            };
+            drop(st);
+            json_odpoved(s, 200, t)
+        }
+        ("GET", "/me/lists") => {
+            let mut v: Vec<String> = st.zoznamy.iter().map(|x| zoznam_json(x, true)).collect();
+            v.push(cudzi.into());
+            drop(st);
+            json_odpoved(s, 200, &format!("[{}]", v.join(",")))
+        }
+        ("POST", "/me/lists") => {
+            st.nove_zoznamy.push(String::from_utf8_lossy(&z.telo).into_owned());
+            let meno = z.text("name");
+            if meno.trim().is_empty() {
+                drop(st);
+                let t = r#"{"type":"about:blank","status":422,"code":"validation_failed","title":"Unprocessable Content","errors":[{"field":"name","message":"required"}]}"#;
+                return odpovedz(s, 422, "application/problem+json", &[], t.as_bytes());
+            }
+            st.dalsi_zoznam += 1;
+            let id = format!("c{}", st.dalsi_zoznam);
+            let vid = z.json().kluc("visibility").and_then(Json::text).unwrap_or_else(|| "private".into());
+            st.zoznamy.push((id, "custom", meno, vid, Vec::new()));
+            let t = zoznam_json(st.zoznamy.last().unwrap(), true);
+            drop(st);
+            json_odpoved(s, 201, &t)
+        }
+        (m, p) if p.starts_with("/items/") => {
+            let (id, druh) = match p["/items/".len()..].rsplit_once('/') {
+                Some((id, "favorite")) => (id.to_string(), "f1"),
+                Some((id, _)) => (id.to_string(), "w1"),
+                None => return problem(s, 404, "not_found"),
+            };
+            if id == "neexistuje" {
+                drop(st);
+                return problem(s, 404, "not_found");
+            }
+            novy_obsah(&mut st, druh, &id, m == "PUT");
+            drop(st);
+            odpovedz(s, 204, "application/json", &[], b"")
+        }
+        (m, p) => {
+            let casti: Vec<&str> = p["/lists/".len()..].split('/').collect();
+            if casti[0] == "cudzi" {
+                drop(st);
+                return match m {
+                    "GET" => json_odpoved(s, 200, &format!(r#"{{"list":{cudzi},"items":[]}}"#)),
+                    _ => problem(s, 403, "forbidden"),
+                };
+            }
+            let Some(i) = st.zoznamy.iter().position(|x| x.0 == casti[0]) else {
+                drop(st);
+                return problem(s, 404, "not_found");
+            };
+            match (m, casti.as_slice()) {
+                ("GET", [_]) => {
+                    let mut polozky = Vec::new();
+                    for t in &st.zoznamy[i].4 {
+                        let v = |zoz: &str| st.zoznamy.iter().any(|x| x.0 == zoz && x.4.contains(t));
+                        let vlastne: Vec<String> = st
+                            .zoznamy
+                            .iter()
+                            .filter(|x| x.1 == "custom" && x.4.contains(t))
+                            .map(|x| format!(r#""{}""#, x.0))
+                            .collect();
+                        polozky.push(format!(
+                            r#"{{"id":"{t}","kind":"movie","title":"{t}","user_data":{{"watched":{},"favorite":{},"watchlist":{},"lists":[{}]}}}}"#,
+                            t == "m-pozrety",
+                            v("f1"),
+                            v("w1"),
+                            vlastne.join(",")
+                        ));
+                    }
+                    let t = format!(
+                        r#"{{"list":{},"items":[{}]}}"#,
+                        zoznam_json(&st.zoznamy[i], true),
+                        polozky.join(",")
+                    );
+                    drop(st);
+                    json_odpoved(s, 200, &t)
+                }
+                ("PATCH", [_]) => {
+                    let j = z.json();
+                    let system = st.zoznamy[i].1 != "custom";
+                    if let Some(n) = j.kluc("name").and_then(Json::text) {
+                        if system {
+                            drop(st);
+                            return problem(s, 403, "forbidden");
+                        }
+                        st.zoznamy[i].2 = n;
+                    }
+                    if let Some(v) = j.kluc("visibility").and_then(Json::text) {
+                        st.zoznamy[i].3 = v;
+                    }
+                    let t = zoznam_json(&st.zoznamy[i], true);
+                    drop(st);
+                    json_odpoved(s, 200, &t)
+                }
+                ("DELETE", [_]) => {
+                    if st.zoznamy[i].1 != "custom" {
+                        drop(st);
+                        return problem(s, 409, "conflict");
+                    }
+                    st.zoznamy.remove(i);
+                    drop(st);
+                    odpovedz(s, 204, "application/json", &[], b"")
+                }
+                ("PUT", [_, "order"]) => {
+                    let nove: Vec<String> = match z.json().kluc("items") {
+                        Some(Json::Pole(p)) => p.iter().filter_map(Json::text).collect(),
+                        _ => Vec::new(),
+                    };
+                    st.zoznamy[i].4 = nove;
+                    drop(st);
+                    odpovedz(s, 204, "application/json", &[], b"")
+                }
+                (m @ ("PUT" | "DELETE"), [zoz, "items", polozka]) => {
+                    let (zoz, polozka) = (zoz.to_string(), polozka.to_string());
+                    novy_obsah(&mut st, &zoz, &polozka, m == "PUT");
+                    drop(st);
+                    odpovedz(s, 204, "application/json", &[], b"")
+                }
+                _ => {
+                    drop(st);
+                    problem(s, 404, "not_found")
+                }
+            }
+        }
     }
 }
 
@@ -1729,4 +1957,149 @@ fn h156_obsadeny_zamok_caka_sa_raz() {
     }
     assert_eq!(p.tokeny().map(|t| (t.obnovovaci, t.obnova_odoslana)), Some(("R0".into(), false)));
     assert!(k.sparovane().unwrap(), "tokeny ostali");
+}
+
+/// **H172:** zoznamy používateľa na serveri – obľúbené a chcem vidieť (vzniknú samé), nový zoznam, tituly do
+/// zoznamu a späť, poradie, cudzí zdieľaný zoznam len na čítanie, systémové zoznamy sa nezmažú; žánre s počtom.
+#[test]
+fn h172_zoznamy_oblubene_a_zanre() {
+    let server = spusti();
+    let (mut k, _) = sparovany(&server);
+    let z = k.zoznamy().unwrap();
+    let druhy: Vec<(&str, DruhZoznamuServera, bool)> =
+        z.iter().map(|x| (x.id.as_str(), x.druh.clone(), x.vlastny)).collect();
+    assert_eq!(
+        druhy,
+        [
+            ("f1", DruhZoznamuServera::Oblubene, true),
+            ("w1", DruhZoznamuServera::ChcemVidiet, true),
+            ("cudzi", DruhZoznamuServera::Vlastny, false)
+        ]
+    );
+    assert_eq!(z[0].meno, None, "obľúbené bez mena – meno dá obrazovka");
+
+    k.oblubene("m1", true).unwrap();
+    k.oblubene("m2", true).unwrap();
+    k.chcem_vidiet("m1", true).unwrap();
+    k.oblubene("m-pozrety", true).unwrap();
+    let f = k.zoznam("f1").unwrap();
+    assert_eq!(f.zoznam.pocet, Some(3));
+    let ids: Vec<&str> = f.polozky.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["m1", "m2", "m-pozrety"]);
+    assert!(f.polozky[0].pouzivatel.oblubene && f.polozky[0].pouzivatel.na_neskor);
+    assert!(!f.polozky[1].pouzivatel.na_neskor);
+    let nepozrete: Vec<&str> = f.polozky.iter().filter(|p| !p.pozrety()).map(|p| p.id.as_str()).collect();
+    assert_eq!(nepozrete, ["m1", "m2"], "Obľúbené na krabičke skryjú pozreté");
+    k.oblubene("m2", false).unwrap();
+    assert_eq!(k.zoznam("f1").unwrap().polozky.len(), 2);
+
+    // nový zoznam: meno orezané; prázdne meno sa ani neposiela
+    let novy = k.zoznam_novy("  Na vikend ", None, None).unwrap();
+    assert_eq!(
+        (novy.id.as_str(), novy.meno.as_deref(), novy.druh.clone()),
+        ("c1", Some("Na vikend"), DruhZoznamuServera::Vlastny)
+    );
+    assert!(k.zoznam_novy("   ", None, None).is_err());
+    let zdielany =
+        k.zoznam_novy("Spolocny", Some("pre vsetkych"), Some(&ViditelnostZoznamu::Zdielany)).unwrap();
+    assert_eq!(zdielany.viditelnost, ViditelnostZoznamu::Zdielany);
+    assert_eq!(
+        server.stav().nove_zoznamy,
+        [
+            r#"{"name":"Na vikend"}"#,
+            r#"{"name":"Spolocny","description":"pre vsetkych","visibility":"shared"}"#
+        ]
+    );
+    let u = k.zoznam_uprav("c2", Some("Spolocny 2"), None, None).unwrap();
+    assert_eq!(u.meno.as_deref(), Some("Spolocny 2"));
+
+    k.zoznam_polozka("c1", "m1", true).unwrap();
+    let f = k.zoznam("f1").unwrap();
+    assert_eq!(f.polozky[0].pouzivatel.zoznamy, ["c1"], "user_data.lists – vlastné zoznamy titulu");
+    k.oblubene("m3", true).unwrap();
+    k.zoznam_poradie("f1", &["m3", "m-pozrety", "m1"]).unwrap();
+    let ids: Vec<String> = k.zoznam("f1").unwrap().polozky.into_iter().map(|p| p.id).collect();
+    assert_eq!(ids, ["m3", "m-pozrety", "m1"]);
+    k.zoznam_polozka("c1", "m1", false).unwrap();
+    assert!(k.zoznam("c1").unwrap().polozky.is_empty());
+
+    // cudzí zdieľaný len na čítanie, systémové zoznamy sa nezmažú, neznámy titul 404
+    let Err(Chyba::Server(p)) = k.zoznam_polozka("cudzi", "m1", true) else { panic!("čakaná chyba 403") };
+    assert_eq!(p.stav, 403);
+    let Err(Chyba::Server(p)) = k.zoznam_zmaz("f1") else { panic!("čakaná chyba 409") };
+    assert_eq!(p.stav, 409);
+    let Err(Chyba::Server(p)) = k.oblubene("neexistuje", true) else { panic!("čakaná chyba 404") };
+    assert_eq!(p.stav, 404);
+    k.zoznam_zmaz("c1").unwrap();
+    assert!(!k.zoznamy().unwrap().iter().any(|x| x.id == "c1"));
+    assert!(k.zoznam("c1").is_err());
+
+    let zanre = k.zanre_s_poctom(Some("movie")).unwrap();
+    assert_eq!((zanre[0].meno.as_str(), zanre[0].pocet), ("Horor", Some(84)));
+    assert_eq!(k.zanre_s_poctom(Some("series")).unwrap()[0].meno, "Dráma");
+    let st = server.stav();
+    for r in [
+        "PUT /api/v1/items/m1/favorite",
+        "DELETE /api/v1/items/m2/favorite",
+        "PUT /api/v1/items/m1/watchlist",
+        "PUT /api/v1/lists/c1/items/m1",
+        "PUT /api/v1/lists/f1/order",
+        "PATCH /api/v1/lists/c2",
+        "GET /api/v1/genres?kind=movie",
+    ] {
+        assert!(st.log.iter().any(|x| x == r), "{r}: {:?}", st.log);
+    }
+    assert_eq!(
+        st.log.iter().filter(|x| x.starts_with("POST /api/v1/me/lists")).count(),
+        2,
+        "prázdne meno sa neposlalo"
+    );
+}
+
+/// **H172:** zber kandidátov náhodného výberu – viac žánrov a jazykov ako kombinácie (jedna hodnota na parameter,
+/// nikdy čiarka), strany po kurzore, zjednotenie bez opakovania a bez nedostupných; chybná kombinácia sa vynechá.
+#[test]
+fn h172_zber_kandidatov() {
+    let server = spusti();
+    let (mut k, _) = sparovany(&server);
+    let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let h = HodnotyFiltra {
+        druh: Some("movie".into()),
+        zanre: v(&["Horor", "Thriller", "Zly"]),
+        jazyky_zvuku: v(&["cs", "sk,en"]),
+        jazyky_titulkov: Vec::new(),
+    };
+    let mut z = ZberKandidatov::novy(&h, 42).unwrap();
+    assert_eq!(z.kombinacii(), 3, "Horor·cs, Thriller·cs, Zly·cs – „sk,en“ sa vynechá");
+    let mut chyb = 0;
+    let mut prve_po = None;
+    for krok in 0..20 {
+        match k.zber_krok(&mut z) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(Chyba::Server(p)) => {
+                assert_eq!(p.stav, 400);
+                chyb += 1;
+            }
+            Err(e) => panic!("{e}"),
+        }
+        if prve_po.is_none() && z.prve_strany() {
+            prve_po = Some(krok + 1);
+        }
+    }
+    assert!(z.hotovo());
+    assert_eq!((chyb, prve_po), (1, Some(3)), "prvé strany všetkých kombinácií skôr ako ďalšie strany");
+    let mut ids: Vec<String> = z.kandidati().iter().map(|p| p.id.clone()).collect();
+    ids.sort();
+    // Horor·cze: h1, h3, h4 (nedostupný) – 2 strany; Thriller·cze: t1
+    assert_eq!(ids, ["h1", "h3", "t1"]);
+    let st = server.stav();
+    let zberu: Vec<&String> = st.log.iter().filter(|r| r.contains("limit=200")).collect();
+    assert_eq!(zberu.len(), 4, "{zberu:?}");
+    assert!(zberu.iter().all(|r| r.contains("kind=movie") && r.contains("audio_lang=cs")), "{zberu:?}");
+    assert!(
+        !st.log.iter().any(|r| r.contains("%2C") || r.contains(',')),
+        "nikdy čiarka v parametri: {:?}",
+        st.log
+    );
 }
