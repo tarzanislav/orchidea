@@ -2662,19 +2662,126 @@ impl OdlozenePriebehy {
 /// H117: posielanie správ relácii zdieľané medzi vláknami (vlákno S3, sťahovanie titulkov).
 pub type PosliZdielane = std::sync::Arc<dyn Fn(SpravaS3) + Send + Sync>;
 
-/// **H117:** ako dlho čakať na odpoveď servera pri titulkoch. Denník 02 X96 8. 12. (20:29:15, 20:35:52): vložené
-/// titulky filmu (`emb_…`) server vyťahuje zo súboru až na žiadosť – `titulky – chyba (čas vypršal)` po 30 s
-/// nečinnosti spojenia S3; vlákno S3 medzitým stálo (priebeh, detail čakali). Teraz samostatné vlákno a 2 min.
-const CAKANIE_TITULKOV: Duration = Duration::from_secs(120);
-/// H117: po vypršaní čakania ešte jeden pokus po tomto odstupe (server mohol titulky medzitým vytiahnuť a uložiť).
-const TITULKY_ZNOVA_PO: Duration = Duration::from_secs(20);
-/// H117: najviac súčasných sťahovaní titulkov (rýchle prepínanie v OSD – ďalšie počkajú na ďalšiu zmenu).
+/// **H154 (nález H151 D1, bod 12 vlastníka – titulky bez reštartu):** ako dlho čakať na odpoveď servera pri
+/// titulkoch. Súbor titulkov má desiatky kB; vložené titulky filmu (`emb_…`) server vyťahuje zo súboru až na žiadosť
+/// (denník 02 X96 8. 12.: 20:29:15, 20:35:52 – `titulky – chyba (čas vypršal)` po 30 s). H117 čakal 120 s a po 20 s
+/// ešte 120 s – jedno sťahovanie tak držalo miesto až ~4,3 min a ďalšia voľba v OSD sa vynechala. Teraz 20 s
+/// a zvolená stopa ešte raz po [`TITULKY_ZNOVA_PO`] s čakaním [`CAKANIE_TITULKOV_ZNOVA`] (server ich medzitým mohol
+/// vytiahnuť a uložiť), spolu najviac ~1 min; stopa, ktorá už nie je zvolená, sa neopakuje. \[H\] Či server
+/// po zatvorení spojenia vo vyťahovaní pokračuje, popis rozhrania neurčuje.
+const CAKANIE_TITULKOV: Duration = Duration::from_secs(20);
+/// H154: po vypršaní čakania ešte jeden pokus (len zvolená stopa) po tomto odstupe.
+const TITULKY_ZNOVA_PO: Duration = Duration::from_secs(5);
+/// H154: čakanie pri opakovanom pokuse (server už titulky vyťahuje).
+const CAKANIE_TITULKOV_ZNOVA: Duration = Duration::from_secs(30);
+/// H117: najviac súčasných sťahovaní titulkov; ďalšia voľba čaká na voľné miesto (H154 – nevynechá sa).
 const NAJVIAC_STAHOVANI_TITULKOV: usize = 2;
-static STAHOVANIA_TITULKOV: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// **H117:** stiahne súbor titulkov (podpísaná adresa – bez tokenu) cez bazén spojení procesu s čakaním
-/// [`CAKANIE_TITULKOV`]; `https://` s autoritami Mozilla a časom zo siete ako klient S3. Chyba = druh (bez adresy).
-fn stiahni_titulky(url: &orchidea_siet::http::Url) -> Result<Vec<u8>, &'static str> {
+/// **H154:** lehoty sťahovania titulkov (skúšky ich skracujú).
+#[derive(Debug, Clone, Copy)]
+struct LehotyTitulkov {
+    cakanie: Duration,
+    znova_po: Duration,
+    cakanie_znova: Duration,
+}
+
+/// **H154:** žiadosť o titulky: kľúč = položka a id stopy (adresa sa podpisuje pri každej žiadosti znova).
+struct ZiadostTitulkov {
+    kluc: String,
+    id: String,
+    url: orchidea_siet::http::Url,
+    posli: PosliZdielane,
+}
+
+/// **H154:** čo urobiť so žiadosťou o titulky.
+enum KrokTitulkov {
+    /// spustiť sťahovanie (miesto je zabraté)
+    Spusti(ZiadostTitulkov),
+    /// tá istá stopa sa už sťahuje – výsledok príde s jej id (prehrávač ho ukáže pri zvolenej stope)
+    Pripojene,
+    /// obe miesta sú zabraté – spustí sa po uvoľnení miesta, ak bude ešte zvolená
+    Caka,
+}
+
+/// **H154 (nález H151 D1):** sťahovania titulkov procesu. Tú istú stopu (kľúč) sťahuje najviac jedno vlákno;
+/// pri plných miestach čaká **posledná** voľba (staršia čakajúca sa zruší) a spustí sa, keď sa miesto uvoľní;
+/// sťahovanie stopy, ktorá už nie je zvolená, sa po vypršaní čakania neopakuje (uvoľní miesto hneď).
+struct RadTitulkov {
+    lehoty: LehotyTitulkov,
+    /// stopa, ktorú vlastník chce teraz (posledná voľba; `None` = vypnuté alebo ich prehrávač číta z kontajnera)
+    zvolena: Option<String>,
+    /// kľúče bežiacich sťahovaní (najviac [`NAJVIAC_STAHOVANI_TITULKOV`])
+    beziace: Vec<String>,
+    /// posledná voľba, ktorá čaká na voľné miesto
+    caka: Option<ZiadostTitulkov>,
+}
+
+type ZamokRaduTitulkov = std::sync::Mutex<RadTitulkov>;
+
+/// H154: rad titulkov procesu (vlákno S3 je jedno, sťahovania vo vlastných vláknach).
+static RAD_TITULKOV: ZamokRaduTitulkov = std::sync::Mutex::new(RadTitulkov::novy(LehotyTitulkov {
+    cakanie: CAKANIE_TITULKOV,
+    znova_po: TITULKY_ZNOVA_PO,
+    cakanie_znova: CAKANIE_TITULKOV_ZNOVA,
+}));
+
+fn zamkni_rad(r: &ZamokRaduTitulkov) -> std::sync::MutexGuard<'_, RadTitulkov> {
+    r.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl RadTitulkov {
+    const fn novy(lehoty: LehotyTitulkov) -> Self {
+        RadTitulkov { lehoty, zvolena: None, beziace: Vec::new(), caka: None }
+    }
+
+    /// Voľba bez titulkov súborom (vypnuté, z kontajnera, iný film): čakajúca voľba preč → jej id do záznamu.
+    fn zvol_nic(&mut self) -> Option<String> {
+        self.zvolena = None;
+        self.caka.take().map(|c| c.id)
+    }
+
+    /// Nová voľba stopy → (krok, id zrušenej staršej čakajúcej voľby inej stopy).
+    fn ziadaj(&mut self, z: ZiadostTitulkov) -> (KrokTitulkov, Option<String>) {
+        self.zvolena = Some(z.kluc.clone());
+        let zrusena = self.caka.take().filter(|c| c.kluc != z.kluc).map(|c| c.id);
+        if self.beziace.contains(&z.kluc) {
+            return (KrokTitulkov::Pripojene, zrusena);
+        }
+        if self.beziace.len() < NAJVIAC_STAHOVANI_TITULKOV {
+            self.beziace.push(z.kluc.clone());
+            return (KrokTitulkov::Spusti(z), zrusena);
+        }
+        self.caka = Some(z);
+        (KrokTitulkov::Caka, zrusena)
+    }
+
+    fn je_zvolena(&self, kluc: &str) -> bool {
+        self.zvolena.as_deref() == Some(kluc)
+    }
+
+    /// Sťahovanie `kluc` skončilo (alebo sa vzdalo) – miesto je voľné; čakajúca voľba, ak je ešte zvolená, na rad.
+    fn hotovo(&mut self, kluc: &str) -> Option<ZiadostTitulkov> {
+        if let Some(i) = self.beziace.iter().position(|k| k == kluc) {
+            self.beziace.remove(i);
+        }
+        let c = self.caka.take()?;
+        if !self.je_zvolena(&c.kluc) || self.beziace.contains(&c.kluc) {
+            return None;
+        }
+        self.beziace.push(c.kluc.clone());
+        Some(c)
+    }
+
+    /// Po vypršaní čakania: zvolená stopa sa skúsi ešte raz (miesto ostáva, `None`); inak sa sťahovanie vzdá
+    /// a miesto uvoľní – `Some(čakajúca voľba na spustenie)`.
+    fn po_vyprsani(&mut self, kluc: &str) -> Option<Option<ZiadostTitulkov>> {
+        if self.je_zvolena(kluc) { None } else { Some(self.hotovo(kluc)) }
+    }
+}
+
+/// **H117:** stiahne súbor titulkov (podpísaná adresa – bez tokenu) cez bazén spojení procesu s čakaním na odpoveď
+/// `necinnost`; `https://` s autoritami Mozilla a časom zo siete ako klient S3. Chyba = druh (bez adresy).
+fn stiahni_titulky(url: &orchidea_siet::http::Url, necinnost: Duration) -> Result<Vec<u8>, &'static str> {
     use orchidea_siet::http;
     let overenie = if url.zabezpecene {
         let teraz = cakaj_na_cas().ok_or("čas zo siete ešte nie je")?;
@@ -2684,7 +2791,7 @@ fn stiahni_titulky(url: &orchidea_siet::http::Url) -> Result<Vec<u8>, &'static s
     };
     let n = http::Nastavenie {
         cakanie: Duration::from_secs(10),
-        necinnost: CAKANIE_TITULKOV,
+        necinnost,
         presmerovani: 0,
         overenie: overenie.as_ref().map(|o| o as &dyn orchidea_siet::tls::Overovac),
     };
@@ -2701,30 +2808,76 @@ fn stiahni_titulky(url: &orchidea_siet::http::Url) -> Result<Vec<u8>, &'static s
     o.telo.cele(lyra_prud::s3::NAJVIAC_TITULKOV).map_err(|e| druh_io(&e))
 }
 
-/// **H117:** titulky `id` z adresy `url` vo vlastnom vlákne → `SpravaS3::Titulky` (a riadok do záznamu); po vypršaní
-/// čakania ešte raz po [`TITULKY_ZNOVA_PO`]. Najviac [`NAJVIAC_STAHOVANI_TITULKOV`] naraz.
-fn titulky_vo_vlakne(id: String, url: orchidea_siet::http::Url, posli: PosliZdielane) {
-    use std::sync::atomic::Ordering;
-    if STAHOVANIA_TITULKOV.fetch_add(1, Ordering::SeqCst) >= NAJVIAC_STAHOVANI_TITULKOV {
-        STAHOVANIA_TITULKOV.fetch_sub(1, Ordering::SeqCst);
-        posli(SpravaS3::Zaznam(format!("S3: titulky {id} – priveľa sťahovaní naraz, vynechané")));
-        return;
-    }
+/// **H117/H154:** titulky stopy `id` (kľúč `kluc` = položka a id) z adresy `url` vo vlastnom vlákne →
+/// `SpravaS3::Titulky` (a riadok do záznamu). H154: tá istá stopa sa druhýkrát nesťahuje (pripojí sa k bežiacemu),
+/// pri [`NAJVIAC_STAHOVANI_TITULKOV`] bežiacich čaká posledná voľba na voľné miesto ([`RadTitulkov`]).
+fn titulky_vo_vlakne(
+    rad: &'static ZamokRaduTitulkov,
+    kluc: String,
+    id: String,
+    url: orchidea_siet::http::Url,
+    posli: PosliZdielane,
+) {
     let p = posli.clone();
-    let i = id.clone();
+    let (krok, zrusena) = zamkni_rad(rad).ziadaj(ZiadostTitulkov { kluc, id: id.clone(), url, posli });
+    if let Some(z) = zrusena {
+        p(SpravaS3::Zaznam(format!("S3: titulky {z} – už nie sú zvolené, z radu preč")));
+    }
+    match krok {
+        KrokTitulkov::Spusti(z) => stahuj_titulky(rad, z),
+        KrokTitulkov::Pripojene => {
+            p(SpravaS3::Zaznam(format!("S3: titulky {id} – už sa sťahujú, bez druhého sťahovania")))
+        }
+        KrokTitulkov::Caka => p(SpravaS3::Zaznam(format!(
+            "S3: titulky {id} – {NAJVIAC_STAHOVANI_TITULKOV} sťahovania bežia, spustia sa po uvoľnení miesta"
+        ))),
+    }
+}
+
+/// **H154:** voľba bez titulkov súborom (vypnuté, vložené z kontajnera) – čakajúca voľba sa zruší a bežiace
+/// sťahovanie sa po vypršaní čakania neopakuje.
+fn titulky_nezvolene(rad: &ZamokRaduTitulkov, posli: &PosliZdielane) {
+    if let Some(z) = zamkni_rad(rad).zvol_nic() {
+        posli(SpravaS3::Zaznam(format!("S3: titulky {z} – už nie sú zvolené, z radu preč")));
+    }
+}
+
+/// **H154:** sťahovanie žiadosti `z` (miesto v rade je už zabraté) vo vlastnom vlákne; po skončení uvoľní miesto
+/// a spustí čakajúcu zvolenú stopu.
+fn stahuj_titulky(rad: &'static ZamokRaduTitulkov, z: ZiadostTitulkov) {
+    let ZiadostTitulkov { kluc, id, url, posli } = z;
+    let lehoty = zamkni_rad(rad).lehoty;
+    let (k, i, p) = (kluc.clone(), id.clone(), posli.clone());
     let r = std::thread::Builder::new().name("s3-titulky".into()).spawn(move || {
         let t = Instant::now();
-        let mut r = stiahni_titulky(&url);
+        let mut r = stiahni_titulky(&url, lehoty.cakanie);
+        // Some = miesto už uvoľnené (a čakajúca voľba na spustenie)
+        let mut uvolnene = None;
         if r.as_ref().is_err_and(|d| d.starts_with("čas vypršal")) {
-            posli(SpravaS3::Zaznam(format!(
-                "S3: titulky {id} – server neodpovedal za {} s, ešte raz o {} s",
-                t.elapsed().as_secs(),
-                TITULKY_ZNOVA_PO.as_secs()
-            )));
-            std::thread::sleep(TITULKY_ZNOVA_PO);
-            r = stiahni_titulky(&url);
+            let s = t.elapsed().as_secs();
+            uvolnene = zamkni_rad(rad).po_vyprsani(&kluc);
+            if uvolnene.is_some() {
+                posli(SpravaS3::Zaznam(format!(
+                    "S3: titulky {id} – server neodpovedal za {s} s, už nie sú zvolené – bez opakovania"
+                )));
+            } else {
+                posli(SpravaS3::Zaznam(format!(
+                    "S3: titulky {id} – server neodpovedal za {s} s, ešte raz o {} s",
+                    lehoty.znova_po.as_secs()
+                )));
+                std::thread::sleep(lehoty.znova_po);
+                uvolnene = zamkni_rad(rad).po_vyprsani(&kluc);
+                if uvolnene.is_none() {
+                    r = stiahni_titulky(&url, lehoty.cakanie_znova);
+                } else {
+                    posli(SpravaS3::Zaznam(format!("S3: titulky {id} – už nie sú zvolené, bez opakovania")));
+                }
+            }
         }
-        STAHOVANIA_TITULKOV.fetch_sub(1, Ordering::SeqCst);
+        let dalsia = match uvolnene {
+            Some(d) => d,
+            None => zamkni_rad(rad).hotovo(&kluc),
+        };
         match r {
             Ok(bajty) => {
                 posli(SpravaS3::Zaznam(format!(
@@ -2736,9 +2889,18 @@ fn titulky_vo_vlakne(id: String, url: orchidea_siet::http::Url, posli: PosliZdie
             }
             Err(d) => posli(SpravaS3::Zaznam(format!("S3: titulky {id} – chyba ({d})"))),
         }
+        if let Some(d) = dalsia {
+            (d.posli)(SpravaS3::Zaznam(format!("S3: titulky {} – miesto voľné, sťahujú sa", d.id)));
+            stahuj_titulky(rad, d);
+        }
     });
     if r.is_err() {
-        STAHOVANIA_TITULKOV.fetch_sub(1, Ordering::SeqCst);
+        // miesto voľné; čakajúca voľba sa nespúšťa (vlákna nejdú) – zvolí sa znova pri ďalšej zmene v OSD
+        let mut q = zamkni_rad(rad);
+        if let Some(d) = q.hotovo(&k) {
+            q.hotovo(&d.kluc);
+        }
+        drop(q);
         p(SpravaS3::Zaznam(format!("S3: titulky {i} – vlákno sa nespustilo")));
     }
 }
@@ -5213,6 +5375,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             PrikazS3::Prehravac(r) => self.riadok_prehravaca(&r),
             PrikazS3::KoniecFilmu => {
                 self.dokonci_meranie_filmu();
+                // H154: titulky skončeného filmu sa už nečakajú ani neopakujú
+                if let Some(p) = &self.posli_titulkov {
+                    titulky_nezvolene(&RAD_TITULKOV, p);
+                }
                 if let Some(f) = self.film.take()
                     && let Some(rel) = f.plan.relacia.as_deref()
                     && let Some(k) = self.klient()
@@ -5253,18 +5419,23 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// R447: externé titulky plánu filmu → `SpravaS3::Titulky`; do záznamu id a veľkosť, adresa nie.
     fn titulky_filmu(&mut self) {
-        let Some((id, odkaz)) = self.film.as_ref().and_then(|f| {
+        let posli_titulkov = self.posli_titulkov.clone();
+        let Some((polozka, id, odkaz)) = self.film.as_ref().and_then(|f| {
             let id = vybrane_titulky(&f.plan, f.volby.titulky.as_deref(), f.volby.titulky_zvolene)?;
-            externe_titulky(&f.plan, Some(id))
+            externe_titulky(&f.plan, Some(id)).map(|(id, odkaz)| (f.polozka.clone(), id, odkaz))
         }) else {
+            // H154: bez titulkov súborom (vypnuté, z kontajnera) – čakajúca voľba preč, bežiace sa neopakuje
+            if let Some(p) = &posli_titulkov {
+                titulky_nezvolene(&RAD_TITULKOV, p);
+            }
             return;
         };
-        let posli_titulkov = self.posli_titulkov.clone();
         let Some(k) = self.klient() else { return };
         // H117: vo vlastnom vlákne – vlákno S3 (priebeh, detail, ďalšie príkazy) nečaká na server
         if let Some(posli) = posli_titulkov {
             match k.adresa(&odkaz) {
-                Ok(url) => titulky_vo_vlakne(id, url, posli),
+                // H154: kľúč = položka a stopa (tá istá stopa sa nesťahuje dvakrát); do záznamu len id stopy
+                Ok(url) => titulky_vo_vlakne(&RAD_TITULKOV, format!("{polozka}\n{id}"), id, url, posli),
                 Err(e) => {
                     let d = druh_chyby(&e);
                     (self.posli)(SpravaS3::Zaznam(format!("S3: titulky {id} – chyba ({d})")));
@@ -13098,18 +13269,167 @@ mod skusky {
         });
         let url =
             |c: &str| orchidea_siet::http::Url::rozober(&format!("http://127.0.0.1:{port}{c}")).unwrap();
-        assert!(stiahni_titulky(&url("/t.vtt?sig=x")).unwrap().starts_with(b"WEBVTT"));
-        assert_eq!(stiahni_titulky(&url("/nie.vtt")), Err("server odmietol (stav HTTP)"));
+        assert!(stiahni_titulky(&url("/t.vtt?sig=x"), CAKANIE_TITULKOV).unwrap().starts_with(b"WEBVTT"));
+        assert_eq!(stiahni_titulky(&url("/nie.vtt"), CAKANIE_TITULKOV), Err("server odmietol (stav HTTP)"));
         let (tx, rx) = std::sync::mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
         let posli: PosliZdielane = std::sync::Arc::new(move |s| {
             let _ = tx.lock().unwrap().send(s);
         });
-        titulky_vo_vlakne("ext_1".into(), url("/t.vtt"), posli);
+        static RAD: ZamokRaduTitulkov = std::sync::Mutex::new(RadTitulkov::novy(LehotyTitulkov {
+            cakanie: CAKANIE_TITULKOV,
+            znova_po: TITULKY_ZNOVA_PO,
+            cakanie_znova: CAKANIE_TITULKOV_ZNOVA,
+        }));
+        titulky_vo_vlakne(&RAD, "m\next_1".into(), "ext_1".into(), url("/t.vtt"), posli);
         let z = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(matches!(&z, SpravaS3::Zaznam(z) if z.starts_with("S3: titulky ext_1 – 1 kB za ")), "{z:?}");
         let t = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(matches!(&t, SpravaS3::Titulky(t) if t.id == "ext_1" && t.bajty.starts_with(b"WEBVTT")));
+    }
+
+    /// **H154:** rad titulkov – tá istá stopa raz, pri plných miestach čaká posledná voľba (staršia čakajúca preč),
+    /// nezvolená sa po vypršaní neopakuje a uvoľní miesto čakajúcej, vypnutie zruší čakajúcu.
+    #[test]
+    fn h154_rad_titulkov() {
+        let mut r = RadTitulkov::novy(LehotyTitulkov {
+            cakanie: Duration::ZERO,
+            znova_po: Duration::ZERO,
+            cakanie_znova: Duration::ZERO,
+        });
+        let z = |k: &str| ZiadostTitulkov {
+            kluc: k.into(),
+            id: k.into(),
+            url: orchidea_siet::http::Url::rozober("http://127.0.0.1/t.vtt").unwrap(),
+            posli: std::sync::Arc::new(|_| {}),
+        };
+        assert!(matches!(r.ziadaj(z("a")), (KrokTitulkov::Spusti(_), None)));
+        assert!(
+            matches!(r.ziadaj(z("a")), (KrokTitulkov::Pripojene, None)),
+            "tá istá stopa sa nesťahuje znova"
+        );
+        assert!(matches!(r.ziadaj(z("b")), (KrokTitulkov::Spusti(_), None)));
+        assert!(matches!(r.ziadaj(z("c")), (KrokTitulkov::Caka, None)));
+        assert!(
+            matches!(r.ziadaj(z("d")), (KrokTitulkov::Caka, Some(ref x)) if x == "c"),
+            "staršia čakajúca preč"
+        );
+        // a vypršalo – už nie je zvolená: bez opakovania, miesto voľné → d na rad
+        let d = r.po_vyprsani("a").expect("a sa vzdá").expect("d na rad");
+        assert_eq!(d.kluc, "d");
+        assert_eq!(r.beziace, ["b", "d"]);
+        // d je zvolená – po vypršaní sa skúsi ešte raz (miesto ostáva)
+        assert!(r.po_vyprsani("d").is_none());
+        // ďalšia voľba čaká; vypnutie titulkov ju zruší a nič nejde na rad
+        assert!(matches!(r.ziadaj(z("e")), (KrokTitulkov::Caka, None)));
+        assert_eq!(r.zvol_nic().as_deref(), Some("e"));
+        assert!(r.hotovo("b").is_none());
+        assert!(matches!(r.po_vyprsani("d"), Some(None)), "už nie je zvolená");
+        assert!(r.beziace.is_empty());
+    }
+
+    /// **H154 (nález H151 D1, bod 12 vlastníka – titulky bez reštartu):** pomalý server (vložené titulky vyťahuje až
+    /// na žiadosť). Zapnutá stopa A, znova A (vypnúť a zapnúť v OSD), potom B (pomalá) a nakoniec C – posledná voľba
+    /// sa musí stiahnuť, keď sa miesto uvoľní; A sa nesťahuje druhýkrát. Pred opravou: A dvakrát, C „priveľa
+    /// sťahovaní naraz, vynechané“ a titulky C neprídu (2–4 min ani potom).
+    #[test]
+    fn h154_titulky_posledna_volba_a_bez_dvojiteho() {
+        use std::io::{BufRead, Write};
+        use std::sync::{Arc, Mutex};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let ziadosti: Arc<Mutex<Vec<String>>> = Arc::default();
+        let z = ziadosti.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let z = z.clone();
+                std::thread::spawn(move || {
+                    let mut r = io::BufReader::new(s.try_clone().unwrap());
+                    let mut s = s;
+                    let mut prvy = String::new();
+                    r.read_line(&mut prvy).unwrap_or(0);
+                    loop {
+                        let mut x = String::new();
+                        if r.read_line(&mut x).unwrap_or(0) == 0 || x.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let cesta = prvy.split(' ').nth(1).unwrap_or("").to_string();
+                    z.lock().unwrap().push(cesta.clone());
+                    if cesta.starts_with("/pomale") {
+                        // server vyťahuje titulky – neodpovedá (spojenie drží, kým ho klient nezavrie)
+                        let mut b = [0u8; 64];
+                        let _ = io::Read::read(&mut r, &mut b);
+                        return;
+                    }
+                    let telo = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nAhoj\n";
+                    let _ = s.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{telo}",
+                            telo.len()
+                        )
+                        .as_bytes(),
+                    );
+                });
+            }
+        });
+        let url =
+            |c: &str| orchidea_siet::http::Url::rozober(&format!("http://127.0.0.1:{port}{c}")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let posli: PosliZdielane = Arc::new(move |s| {
+            let _ = tx.lock().unwrap().send(s);
+        });
+        // lehoty skrátené (čakanie 1 s, opakovanie po 0,2 s s čakaním 1 s)
+        static RAD: ZamokRaduTitulkov = std::sync::Mutex::new(RadTitulkov::novy(LehotyTitulkov {
+            cakanie: Duration::from_secs(1),
+            znova_po: Duration::from_millis(200),
+            cakanie_znova: Duration::from_secs(1),
+        }));
+        let ziadaj = |id: &str, cesta: &str| {
+            titulky_vo_vlakne(&RAD, format!("film\n{id}"), id.into(), url(cesta), posli.clone())
+        };
+        ziadaj("emb_a", "/pomale-a.vtt");
+        std::thread::sleep(Duration::from_millis(200));
+        ziadaj("emb_a", "/pomale-a.vtt");
+        std::thread::sleep(Duration::from_millis(200));
+        ziadaj("emb_b", "/pomale-b.vtt");
+        std::thread::sleep(Duration::from_millis(200));
+        ziadaj("ext_c", "/rychle-c.vtt");
+        let mut zaznam = Vec::new();
+        let mut prisli = None;
+        let koniec = Instant::now() + Duration::from_secs(15);
+        while let Some(zostava) = koniec.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(zostava) {
+                Ok(SpravaS3::Titulky(t)) => {
+                    prisli = Some(t.id);
+                    break;
+                }
+                Ok(SpravaS3::Zaznam(z)) => zaznam.push(z),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        let ziadosti = ziadosti.lock().unwrap().clone();
+        println!("H154 záznam {zaznam:?}\nH154 žiadosti {ziadosti:?}");
+        assert_eq!(prisli.as_deref(), Some("ext_c"), "posledná voľba sa stiahne: {zaznam:?}");
+        assert_eq!(
+            ziadosti.iter().filter(|c| c.starts_with("/pomale-a")).count(),
+            1,
+            "A len raz: {ziadosti:?}"
+        );
+        assert!(!zaznam.iter().any(|z| z.contains("vynechané")), "{zaznam:?}");
+        assert!(
+            zaznam.iter().any(|z| z == "S3: titulky emb_a – už sa sťahujú, bez druhého sťahovania"),
+            "{zaznam:?}"
+        );
+        assert!(zaznam.iter().any(|z| z.starts_with("S3: titulky ext_c – 2 sťahovania bežia")), "{zaznam:?}");
+        assert!(
+            zaznam
+                .iter()
+                .any(|z| z.starts_with("S3: titulky emb_a – server neodpovedal za 1 s, už nie sú zvolené")),
+            "{zaznam:?}"
+        );
     }
 
     /// **H117:** hlásenie priebehu, ktoré neprešlo pre sieť (po Stop dlhého filmu), sa pošle znova po 3, 10, 30 s;
