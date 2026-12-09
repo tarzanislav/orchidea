@@ -118,6 +118,24 @@ impl<'a> Citac<'a> {
 
     #[inline]
     fn dopln(&mut self) {
+        // rýchla cesta: v najbližších 8 bajtoch nie je 0xFF (vložená nula ani značka) – všetky bajty, ktoré sa
+        // zmestia, naraz; poloha každého bajtu v zásobníku je tá istá ako v cykle nižšie (bajt i na 56 − bitov − 8i)
+        if self.bitov <= 56
+            && self.znacka.is_none()
+            && let Some(osem) = self.data.get(self.poz..self.poz + 8)
+        {
+            let x = u64::from_be_bytes(osem.try_into().expect("8 bajtov"));
+            // bajt 0xFF v x ⇔ nulový bajt v !x (známy test nulového bajtu v slove)
+            let n = !x;
+            if n.wrapping_sub(0x0101_0101_0101_0101) & !n & 0x8080_8080_8080_8080 == 0 {
+                let k = (56 - self.bitov) / 8 + 1;
+                self.akum |= (x >> (64 - 8 * k)) << (64 - self.bitov - 8 * k);
+                self.poz += k as usize;
+                self.bitov += 8 * k;
+                self.skutocnych += 8 * k;
+                return;
+            }
+        }
         while self.bitov <= 56 {
             let mut b = 0u8;
             let mut skutocny = false;
