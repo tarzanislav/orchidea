@@ -448,6 +448,15 @@ const INA_OS_NS: i64 = 60_000_000_000;
 /// istého segmentu takto presne (ns) – inak má nové vydanie inú os (zvuk ADTS bez času začína od nuly).
 const ZLADENIE_NS: i64 = 1_000_000_000;
 
+/// **H131 (nález H129 d4):** ponechať doterajší posun času zvuku pre nové vydanie (`s_posunom` = prvý paket
+/// nového s doterajším posunom)? Len pri presnom `ref_ns` (začiatok toho istého segmentu) a keď sedí najviac
+/// o [`ZLADENIE_NS`]. Pri inom číslovaní (`presne = false` – rovnaká vzdialenosť od konca) vždy nový posun na
+/// začiatok segmentu: predtým tolerancia 60 s – zvuk bez času zo značky ID3 začína od nuly, takže do minúty od
+/// štartu stanice ostal posunutý o čas od štartu (pakety do polohy prehrávania sa zahadzovali).
+fn ponechat_posun(s_posunom: Option<i64>, ref_ns: i64, presne: bool) -> bool {
+    presne && s_posunom.is_some_and(|t| t.saturating_sub(ref_ns).saturating_abs() <= ZLADENIE_NS)
+}
+
 /// Zvukové vydania skupiny (indexy do `vydania`).
 fn zvukove(vydania: &[Vydanie], skupina: &str) -> Vec<usize> {
     (0..vydania.len())
@@ -2204,9 +2213,8 @@ impl KontajnerHls {
             self.zvuk_posun = None;
             return;
         }
-        let tolerancia = if presne { ZLADENIE_NS } else { INA_OS_NS };
         let s_posunom = self.zvuk_posun.and_then(|d| na_ns(d, zakladna)).map(|d| a0.saturating_add(d));
-        if s_posunom.is_some_and(|t| t.saturating_sub(ref_ns).saturating_abs() <= tolerancia) {
+        if ponechat_posun(s_posunom, ref_ns, presne) {
             return;
         }
         self.zvuk_posun = z_ns(ref_ns.saturating_sub(a0), zakladna);
@@ -2382,5 +2390,114 @@ mod skusky {
         assert_eq!(cas_z_id3(&z[..z.len() - 3]), None);
         assert_eq!(dlzka_id3(&z[..9]), None);
         assert_eq!(dlzka_id3(b"\x47\x40\x00\x10\x00\x00\x00\x00\x00\x00"), None);
+    }
+}
+
+#[cfg(test)]
+mod skusky_h129 {
+    use super::*;
+
+    fn znacka_v24(t: u64) -> Vec<u8> {
+        let mut u = VLASTNIK_CASU.to_vec();
+        u.push(0);
+        u.extend_from_slice(&t.to_be_bytes());
+        let n = u.len();
+        let mut r = b"PRIV".to_vec();
+        r.extend_from_slice(&[0, 0, (n >> 7) as u8 & 0x7F, n as u8 & 0x7F, 0, 0]);
+        r.extend_from_slice(&u);
+        let m = r.len();
+        let mut z = b"ID3\x04\x00\x00".to_vec();
+        z.extend_from_slice(&[0, 0, (m >> 7) as u8 & 0x7F, m as u8 & 0x7F]);
+        z.extend_from_slice(&r);
+        z
+    }
+
+    /// Segment podaný po kusoch `krok` B ako `podaj` (čítanie → `hlava_segmentu`) – čo ide do okna a čas.
+    fn podaj_po_kusoch(seg: &[u8], krok: usize) -> (Vec<u8>, Option<u64>) {
+        let mut p = Podavac::novy(1 << 20, 7, Opakovanie::z(&VolbyHls::default()));
+        p.hlava = Some((7, Vec::new()));
+        let mut von = Vec::new();
+        let mut i = 0;
+        loop {
+            let n = krok.min(seg.len() - i);
+            p.kus = seg[i..i + n].to_vec();
+            p.kus_od = 0;
+            i += n;
+            if p.hlava.is_some() {
+                p.hlava_segmentu(n == 0);
+            }
+            von.extend_from_slice(&p.kus[p.kus_od..]);
+            p.kus.clear();
+            if n == 0 {
+                break;
+            }
+        }
+        assert!(p.hlava.is_none(), "hlava ostala po konci segmentu");
+        (von, p.cas_id3(7))
+    }
+
+    /// H129: značka ID3 rozdelená na ľubovoľné kusy (1 B, cez hlavičku 10 B, cez hranicu značky, 64 KiB), skrátená
+    /// značka na konci segmentu, segment MPEG-TS a „ID“ bez značky.
+    #[test]
+    fn h129_id3_na_hranici_kusov() {
+        let t = (1u64 << 32) + 0x0ABC_DEF0;
+        let z = znacka_v24(t);
+        let mut seg = z.clone();
+        seg.extend_from_slice(&[0xFF, 0xF1, 0x50, 0x80, 1, 2, 3, 4, 5]);
+        for krok in [1usize, 2, 3, 9, 10, 11, z.len() - 1, z.len(), z.len() + 1, 64 << 10] {
+            let (von, cas) = podaj_po_kusoch(&seg, krok);
+            assert_eq!(von, &seg[z.len()..], "kus {krok}");
+            assert_eq!(cas, Some(t), "kus {krok}");
+        }
+        // skrátená značka (segment skončil skôr) – bajty idú ďalej bez zmeny, čas nie
+        for krok in [1usize, 5, 64 << 10] {
+            let skratena = &z[..z.len() - 3];
+            let (von, cas) = podaj_po_kusoch(skratena, krok);
+            assert_eq!((von.as_slice(), cas), (skratena, None), "kus {krok}");
+        }
+        // MPEG-TS a „ID“ bez značky
+        let ts = [0x47u8, 0x40, 0x00, 0x10, 0, 0, 0, 0, 0, 0, 0, 0];
+        let id = b"IDX-nie-je-znacka".to_vec();
+        for krok in [1usize, 2, 64 << 10] {
+            assert_eq!(podaj_po_kusoch(&ts, krok), (ts.to_vec(), None));
+            assert_eq!(podaj_po_kusoch(&id, krok), (id.clone(), None));
+            // len 2 B „ID“ a koniec
+            assert_eq!(podaj_po_kusoch(b"ID", krok), (b"ID".to_vec(), None));
+        }
+        // prázdny segment
+        assert_eq!(podaj_po_kusoch(&[], 1), (Vec::new(), None));
+    }
+
+    /// H129: chybná veľkosť v hlavičke ID3 (bajt s horným bitom – nie synchsafe) – bajty idú ďalej, nič nepadne.
+    #[test]
+    fn h129_id3_zla_velkost() {
+        let mut z = znacka_v24(5);
+        z[6] = 0x80;
+        let (von, cas) = podaj_po_kusoch(&z, 3);
+        assert_eq!((von, cas), (z.clone(), None));
+        // obrovská veľkosť rámca ID3v2.3 a rozšírená hlavička s 0xFFFFFFFF – žiadny pád ani pretečenie
+        let mut v23 = b"ID3\x03\x00\x40\x00\x00\x00\x20".to_vec();
+        v23.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
+        v23.extend_from_slice(&[0u8; 28]);
+        assert_eq!(cas_z_id3(&v23), None);
+        let mut r23 = b"ID3\x03\x00\x00\x00\x00\x00\x20PRIV\xFF\xFF\xFF\xF0\x00\x00".to_vec();
+        r23.extend_from_slice(&[0u8; 22]);
+        assert_eq!(cas_z_id3(&r23), None);
+    }
+
+    /// H131 (nález H129 d4): nové vydanie zvuku bez času zo značky ID3 – pri inom číslovaní (`presne = false`)
+    /// vždy nový posun na začiatok segmentu (aj keď doterajší sedí do 60 s); pri presnom len do `ZLADENIE_NS`.
+    #[test]
+    fn h131_zladenie_noveho_zvuku_bez_id3() {
+        let s = 1_000_000_000i64;
+        let r = 3600 * s;
+        // 30 s po štarte stanice: nová čítačka od nuly, doterajší posun → 30 s pred začiatkom segmentu
+        assert!(!ponechat_posun(Some(r - 30 * s), r, false), "iné číslovanie – nový posun");
+        assert!(!ponechat_posun(Some(r - s / 2), r, false), "iné číslovanie – vždy nový posun");
+        assert!(ponechat_posun(Some(r - s / 2), r, true));
+        assert!(ponechat_posun(Some(r + s), r, true));
+        assert!(!ponechat_posun(Some(r - 2 * s), r, true));
+        assert!(!ponechat_posun(None, r, true));
+        assert!(!ponechat_posun(Some(i64::MIN), i64::MAX, true), "bez pretečenia");
     }
 }
