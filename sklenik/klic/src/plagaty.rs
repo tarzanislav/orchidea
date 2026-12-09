@@ -203,6 +203,10 @@ pub(crate) const PRIJIMA_OBRAZKY: &str = "image/jpeg, image/png;q=0.9, image/web
 const NAJVIAC_BAJTOV: usize = 8 << 20;
 /// Zápis na kartu po toľkých nových plagátoch, aj keď fronta ešte nie je prázdna.
 const ZAPIS_PO: usize = 12;
+/// **H142:** najviac stiahnutých obrázkov čakajúcich na kódovanie pre kartu – až potom ich kóduje a zapisuje vlákno,
+/// ktoré práve doručilo ([`zapis_po`]); inak len pri nečinnosti (fronta prázdna, nič nebeží), po [`ZAPIS_PO`] na jedno
+/// otvorenie karty.
+const ZAPIS_PO_NAJVIAC: usize = 64;
 /// Najviac čítaní z karty počas jedného pripojenia.
 const CITANI_NARAZ: usize = 16;
 /// Kvalita zmenšeného JPEG na karte (90 – takmer nerozoznateľný; 240 × 360 ≈ 20 kB).
@@ -764,7 +768,6 @@ fn zmensi_s_alfou(o: &Obraz, w: usize, h: usize) -> Option<Plagat> {
     let k = o.kanaly();
     let farebnych = if o.alfa { k - 1 } else { k };
     let lin = tabulka_linearna();
-    let srgb = tabulka_srgb();
     let (ow, oh) = (o.sirka, o.vyska);
     // premultiplikované lineárne (0–65535) a alfa (0–65535)
     let vstup: Vec<[u32; 4]> = v
@@ -779,6 +782,34 @@ fn zmensi_s_alfou(o: &Obraz, w: usize, h: usize) -> Option<Plagat> {
             [l(r), l(g), l(b), a * 257]
         })
         .collect();
+    Some(zmensi_premultiplikovane(&vstup, ow, oh, w, h))
+}
+
+/// **H142:** logo v RAM (bod `(255 − α) << 24 | farba zložená na čiernu` – [`dekoduj_logo`]) zmenšené do obdĺžnika
+/// `sirka × vyska` (pomer strán, bez orezania, nezväčšuje sa) bez siete a bez dekódovania – ten istý výpočet ako
+/// [`zmensi_s_alfou`] (farba bodu je už premultiplikovaná, alfa v hornom bajte). IPTV pýta logá v obdĺžniku podľa
+/// pohľadu (mriežka 2 : 1, riadky 16 : 9) a rozloženia obrazovky – každá zmena bola doteraz nové sťahovanie.
+pub fn zmensi_logo(p: &Plagat, sirka: usize, vyska: usize) -> Plagat {
+    let (w, h) = rozmer_loga(p.w, p.h, sirka.max(1), vyska.max(1));
+    if (w, h) == (p.w, p.h) || p.body.len() != p.w * p.h {
+        return p.clone();
+    }
+    let lin = tabulka_linearna();
+    let vstup: Vec<[u32; 4]> = p
+        .body
+        .iter()
+        .map(|&b| {
+            let l = |c: u32| lin[(c & 0xFF) as usize] as u32;
+            [l(b >> 16), l(b >> 8), l(b), (255 - (b >> 24)) * 257]
+        })
+        .collect();
+    zmensi_premultiplikovane(&vstup, p.w, p.h, w, h)
+}
+
+/// H45/H142: premultiplikované lineárne body `[r, g, b, α]` (0–65535) `ow × oh` → logo `w × h` plošným priemerovaním;
+/// bod `(255 − α) << 24 | farba zložená na čiernu` (sRGB).
+fn zmensi_premultiplikovane(vstup: &[[u32; 4]], ow: usize, oh: usize, w: usize, h: usize) -> Plagat {
+    let srgb = tabulka_srgb();
     // vodorovne
     let vx = vahy_plochy(ow, w);
     let mut medzi = vec![[0u32; 4]; w * oh];
@@ -811,7 +842,7 @@ fn zmensi_s_alfou(o: &Obraz, w: usize, h: usize) -> Option<Plagat> {
             body[y * w + x] = ((255 - a) << 24) | (f(s[0]) << 16) | (f(s[1]) << 8) | f(s[2]);
         }
     }
-    Some(Plagat { body, w, h })
+    Plagat { body, w, h }
 }
 
 /// Logo → PNG pre kartu (s alfou len vtedy, keď je niekde priehľadné; farba späť bez premultiplikácie).
@@ -1421,6 +1452,16 @@ impl PamatRam {
         });
         najlepsia_sirka(kandidati, sirka).cloned()
     }
+
+    /// **H142:** kľúč toho istého loga v inom obdĺžniku ([`najlepsi_box`]); `None` = nie je.
+    fn iny_box(&self, obraz: &str, ciel: (usize, usize)) -> Option<String> {
+        let predpona = format!("{obraz}#L");
+        let kandidati = self.mapa.keys().filter_map(|k| {
+            let b = box_z_kluca(k.strip_prefix(&predpona)?)?;
+            (b != ciel).then_some((b, k))
+        });
+        najlepsi_box(kandidati, ciel).cloned()
+    }
 }
 
 /// H60: z obrázkov s danou šírkou ten, ktorý sa najlepšie hodí na `sirka`: najužší aspoň `sirka` široký (zmenší sa),
@@ -1438,6 +1479,36 @@ fn najlepsia_sirka<T>(kandidati: impl Iterator<Item = (usize, T)>, sirka: usize)
         }
     }
     sirsi.or(uzsi).map(|(_, x)| x)
+}
+
+/// **H142:** z obdĺžnikov log (šírka, výška) ten, z ktorého sa logo pre obdĺžnik `ciel` urobí bez siete: najmenší,
+/// ktorý `ciel` pokrýva (obe strany aspoň také – zmenší sa), inak najväčší s oboma stranami aspoň
+/// [`UZSI_ASPON_PROMILE`] cieľa (logo o málo menšie, nezväčšuje sa).
+fn najlepsi_box<T>(kandidati: impl Iterator<Item = ((usize, usize), T)>, ciel: (usize, usize)) -> Option<T> {
+    let mut pokryva: Option<(usize, T)> = None;
+    let mut skoro: Option<(usize, T)> = None;
+    for ((w, h), x) in kandidati {
+        let plocha = w * h;
+        if w >= ciel.0 && h >= ciel.1 {
+            if pokryva.as_ref().is_none_or(|(p, _)| plocha < *p) {
+                pokryva = Some((plocha, x));
+            }
+        } else if w * 1000 >= ciel.0 * UZSI_ASPON_PROMILE
+            && h * 1000 >= ciel.1 * UZSI_ASPON_PROMILE
+            && skoro.as_ref().is_none_or(|(p, _)| plocha > *p)
+        {
+            skoro = Some((plocha, x));
+        }
+    }
+    pokryva.or(skoro).map(|(_, x)| x)
+}
+
+/// H142: obdĺžnik loga z kľúča pamäte (`{obraz}#L128x64` bez predpony `{obraz}#L`).
+fn box_z_kluca(zvysok: &str) -> Option<(usize, usize)> {
+    let (w, h) = zvysok.split_once('x')?;
+    let cislo =
+        |t: &str| (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())).then(|| t.parse().ok()).flatten();
+    Some((cislo(w)?, cislo(h)?))
 }
 
 impl PamatRam {
@@ -1626,9 +1697,72 @@ struct Statistika {
     /// **H78:** dávky z karty cez držaný oddiel (bez zámku a pripájania) a nové držania (pripojenia na obrazovku)
     z_drzanej: usize,
     drzani: usize,
+    /// **H142:** čakanie doručených plagátov (ms od zoznamu obrazovky po doručenie – doručené hneď z RAM v zozname sa
+    /// nepridávajú, dopočítajú sa ako 0) a dekódovanie (zo siete aj z karty) – percentily do riadku `PLAGATY`
+    cakania_ms: Vec<u32>,
+    dekod_ms: Vec<u32>,
+    /// **H142:** vlákno zobudené časovačom, hoci práca čakala a mohlo ju vziať (stratené zobudenie – má byť 0)
+    zobudene_casom: usize,
+}
+
+/// H142: najviac vzoriek čakania a dekódovania v jednej dávke (percentily – pamäť ohraničená).
+const NAJVIAC_VZORIEK: usize = 4096;
+
+/// **H142:** percentil `p` (najbližšie poradie) z `v` a `nul` ďalších núl; `None` bez vzoriek.
+fn percentil(v: &[u32], nul: usize, p: usize) -> Option<u32> {
+    let n = v.len() + nul;
+    if n == 0 {
+        return None;
+    }
+    let poradie = (p * n).div_ceil(100).clamp(1, n);
+    Some(if poradie <= nul { 0 } else { v[poradie - nul - 1] })
+}
+
+/// H142: `p50/p95` v ms, bez vzoriek `-/-` (`v` zoradené).
+fn text_percentilov(v: &[u32], nul: usize) -> String {
+    match (percentil(v, nul, 50), percentil(v, nul, 95)) {
+        (Some(a), Some(b)) => format!("{a}/{b}"),
+        _ => "-/-".to_string(),
+    }
 }
 
 impl Statistika {
+    /// **H142 – krátky riadok dávky (raz za obrazovku)** – len počty a ms, bez adries a mien:
+    /// `PLAGATY nacitanych=30 z_pamate=9 z_karty=9 zo_siete=21 loga=0 cakanie_ms_p50/p95=1600/4600
+    /// dekod_ms_p50/p95=137/442 chyb=2`; `z_pamate` = z RAM a z karty. `None` = nič doručené ani chybné.
+    fn riadok_kratky(&self) -> Option<String> {
+        let n = self.pocet();
+        if n + self.chyby == 0 {
+            return None;
+        }
+        let mut c = self.cakania_ms.clone();
+        c.sort_unstable();
+        let mut d = self.dekod_ms.clone();
+        d.sort_unstable();
+        let mut r = format!(
+            "PLAGATY nacitanych={n} z_pamate={} z_karty={} zo_siete={} loga={} cakanie_ms_p50/p95={} \
+             dekod_ms_p50/p95={} chyb={}",
+            self.ram + self.karta,
+            self.karta,
+            self.siet,
+            self.loga,
+            text_percentilov(&c, n.saturating_sub(c.len())),
+            text_percentilov(&d, 0),
+            self.chyby
+        );
+        if self.zobudene_casom > 0 {
+            r += &format!(" zobudene_casom={}", self.zobudene_casom);
+        }
+        Some(r)
+    }
+
+    /// H142: vzorka dekódovania (zo siete aj z karty).
+    fn dekodovane(&mut self, d: Duration) {
+        if self.dekod_ms.len() < NAJVIAC_VZORIEK {
+            self.dekod_ms.push(d.as_millis().min(u32::MAX as u128) as u32);
+        }
+    }
+
     /// **H72:** riadok log staníc (len čísla) – `None`, keď dávka nemala logo.
     fn riadok_log(&self) -> Option<String> {
         let chyb = self.loga_404 + self.loga_ine;
@@ -1657,6 +1791,10 @@ impl Statistika {
         let ms = od.elapsed().as_millis();
         self.ms_spolu += ms;
         self.ms_najviac = self.ms_najviac.max(ms);
+        // H142: percentily čakania (riadok `PLAGATY`)
+        if self.cakania_ms.len() < NAJVIAC_VZORIEK {
+            self.cakania_ms.push(ms.min(u32::MAX as u128) as u32);
+        }
     }
 
     fn pocet(&self) -> usize {
@@ -1794,6 +1932,9 @@ struct StavKarty {
     vypnuta: bool,
     /// H60: šírky plagátov, ktoré sú (boli) na karte – na hľadanie toho istého obrázka v inej šírke
     sirky: BTreeSet<usize>,
+    /// **H142:** obdĺžniky log (šírka, výška), ktoré sú (boli) na karte – to isté logo v inom obdĺžniku (iný pohľad
+    /// IPTV, iné rozloženie po novej verzii) z karty bez siete; v `STAV.TXT` riadok `loga 128x64 96x54`
+    boxy_log: BTreeSet<(usize, usize)>,
     /// H60: použité súbory, ktorých čas použitia na karte treba obnoviť (pri ďalšom zápise alebo údržbe)
     pouzite: HashSet<String>,
     /// H60: stav (šírky, prvé adresy) sa zmenil – zapíše sa pri ďalšom pripojení na zápis
@@ -2067,9 +2208,54 @@ struct Vnutro {
     cpu: Mutex<()>,
     cpu_bezi: AtomicU64,
     cpu_najviac: AtomicU64,
+    /// **H142:** čo práve robí každé vlákno služby a odkedy ([`faza`]) – priebežný riadok dávky ukáže najdlhšie
+    /// bežiacu fázu (02 X96 8. 12. 21:02: `ešte beží 1, vo fronte 8` 39 s bez príčiny v riadku)
+    fazy: Vec<Mutex<Option<(&'static str, Instant)>>>,
     /// H78 (skúšky): počet dekódovaní z karty ([`dekoduj_z_karty`])
     #[cfg(test)]
     dekodovane_z_karty: AtomicU64,
+    /// H142 (skúšky): pomalá karta – oneskorenie zápisu jedného súboru v ms (02 X96 8. 12.: `zápis` ~110 ms na súbor)
+    #[cfg(test)]
+    zapis_oneskorenie_ms: AtomicU64,
+}
+
+thread_local! {
+    /// **H142:** poradie vlákna služby (index do [`Vnutro::fazy`]); iné vlákno `usize::MAX`
+    static INDEX_VLAKNA: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+/// **H142:** fáza práce vlákna služby – pri zániku sa vráti predošlá.
+struct Faza<'a> {
+    miesto: Option<&'a Mutex<Option<(&'static str, Instant)>>>,
+    pred: Option<(&'static str, Instant)>,
+}
+
+impl Drop for Faza<'_> {
+    fn drop(&mut self) {
+        if let Some(m) = self.miesto {
+            *m.lock().unwrap_or_else(|e| e.into_inner()) = self.pred;
+        }
+    }
+}
+
+/// **H142:** vlákno služby začína fázu `meno` (sieť, brána CPU, karta, zápis, doručenie …) – do priebežného riadku
+/// dávky, ak trvá dlho. Mimo vlákna služby nič. Zámok fázy sa nikdy nedrží so zámkom stavu v opačnom poradí (stav,
+/// potom fáza – len pri riadku).
+fn faza<'a>(v: &'a Vnutro, meno: &'static str) -> Faza<'a> {
+    let miesto = v.fazy.get(INDEX_VLAKNA.with(|c| c.get()));
+    let pred = miesto.and_then(|m| {
+        let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+        g.replace((meno, Instant::now()))
+    });
+    Faza { miesto, pred }
+}
+
+/// **H142:** najdlhšie bežiaca fáza vlákien služby (meno, ako dlho) – `None` = žiadne vlákno nepracuje.
+fn najdlhsia_faza(v: &Vnutro) -> Option<(&'static str, Duration)> {
+    v.fazy
+        .iter()
+        .filter_map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).map(|(f, od)| (f, od.elapsed())))
+        .max_by_key(|(_, d)| *d)
 }
 
 /// **H72 – tepelná brána len pre prácu CPU** (vlákno A, 7. 12. 2026; denník 02 X96: IPTV pri 57–59 °C, cieľ
@@ -2102,6 +2288,7 @@ fn brana_cpu(v: &Vnutro) -> BranaCpu<'_> {
     let po_jednom = v.stav().cpu_po_jednom;
     let z = po_jednom.then(|| {
         let t = Instant::now();
+        let _f = faza(v, "brána CPU");
         let g = v.cpu.lock().unwrap_or_else(|e| e.into_inner());
         let c = t.elapsed();
         if c >= Duration::from_millis(1) {
@@ -2303,6 +2490,16 @@ impl std::fmt::Debug for Plagaty {
 
 /// Spoločná služba procesu `klic --tv` (S3, IPTV a doplnky ju zdieľajú – jedna pamäť, jedna karta).
 static SLUZBA: OnceLock<Plagaty> = OnceLock::new();
+
+/// **H142 – zápis na kartu mimo viditeľných plagátov** (02 X96 8. 12.: obrazovka 30 originálov S3 – `kódovanie 28/198,
+/// zápis 117/172` v tej istej dávke ako `fronta 3624/8051`): po 12 stiahnutých plagátoch vlákno, ktoré práve doručilo,
+/// kódovalo (v teple cez bránu CPU – pred ďalšími viditeľnými) a zapisovalo na kartu (~110 ms súbor, zámok karty)
+/// a medzitým nebralo z fronty. Teraz čaká na kódovanie až štvrtina RAM plagátov (240 × 360), aspoň [`ZAPIS_PO`],
+/// najviac [`ZAPIS_PO_NAJVIAC`] (02 so 112 MiB: 64 ≈ 22 MiB, 1 GB krabička 24 ≈ 8 MiB) – obrazovka a ďalšia sa
+/// zapíšu pri nečinnosti, po [`ZAPIS_PO`] na jedno otvorenie karty (zámok karty krátko, viditeľné medzi tým).
+fn zapis_po(limit_ram: usize) -> usize {
+    (limit_ram / PLAGAT_BAJTOV / 4).clamp(ZAPIS_PO, ZAPIS_PO_NAJVIAC)
+}
 
 /// H58: počet vlákien služby – jadrá − 1 (jedno ostáva slučke obrazovky), najviac [`VLAKIEN`], aspoň 1.
 pub fn pocet_vlakien() -> usize {
@@ -2701,12 +2898,16 @@ impl Plagaty {
             cpu: Mutex::new(()),
             cpu_bezi: AtomicU64::new(0),
             cpu_najviac: AtomicU64::new(0),
+            fazy: (0..vlakien).map(|_| Mutex::new(None)).collect(),
             #[cfg(test)]
             dekodovane_z_karty: AtomicU64::new(0),
+            #[cfg(test)]
+            zapis_oneskorenie_ms: AtomicU64::new(0),
         });
         for i in 0..vlakien {
             let v = Arc::clone(&v);
             let _ = std::thread::Builder::new().name(format!("plagaty-{i}")).spawn(move || {
+                INDEX_VLAKNA.with(|c| c.set(i));
                 let _ = crate::sys::nizka_priorita();
                 // H58: vlákna služby dekódujú každé svoj obrázok – bez ďalších vlákien na rovinu JPEG
                 orchidea_jadro::paralel::v_jednom_vlakne(|| pracuj(&v));
@@ -2880,7 +3081,7 @@ impl Plagaty {
             if !s_kartou || vopred.len() >= najviac_vopred {
                 break;
             }
-            if s.karta.index.as_ref().is_none_or(|ix| na_karte(&u, ix, &s.karta.sirky).is_some()) {
+            if s.karta.index.as_ref().is_none_or(|ix| na_karte(&u, ix, &s.karta).is_some()) {
                 vopred.push(Vopred::Uloha(Uloha { vopred: true, ..u }));
             }
         }
@@ -3030,7 +3231,9 @@ impl OtvorenaKarta {
         let Some(miesto) = v.karta.as_ref() else {
             return Err(io::Error::new(io::ErrorKind::NotFound, "bez karty"));
         };
+        let f = faza(v, "otvorenie karty");
         let o = miesto.otvor()?;
+        drop(f);
         KARTA_OTVORENA.with(|c| c.set(c.get() + 1));
         Ok(OtvorenaKarta(o, v.drzat_pripojene))
     }
@@ -3221,10 +3424,33 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
                 g.vopred_budik = false;
                 g
             }
+            // **H142 – poistka proti stratenému zobudeniu** (02 X96 8. 12. 21:02: 8 log IPTV čakalo vo fronte 39 s –
+            // `ešte beží 1, vo fronte 8` –, hoci ostatné vlákna nemali čo robiť; príčina nie je istá [H]): kým vo
+            // fronte niečo čaká, vlákno spí najviac POISTKA_ZOBUDENIA – len vtedy, nie naprázdno. Ak sa zobudí
+            // časovačom a prácu vziať môže, zobudenie sa stratilo – počet do riadku `PLAGATY` (`zobudene_casom=`).
+            _ if !s.fronta.is_empty() || !s.z_karty.is_empty() => {
+                let (mut g, casovac) = match v.zmena.wait_timeout(s, POISTKA_ZOBUDENIA) {
+                    Ok((g, t)) => (g, t.timed_out()),
+                    Err(e) => {
+                        let (g, t) = e.into_inner();
+                        (g, t.timed_out())
+                    }
+                };
+                let mohlo = g.pracuje < v.vlakien
+                    && (!g.z_karty.is_empty() || (g.vybera == 0 && !g.fronta.is_empty()));
+                if casovac && mohlo {
+                    g.stat.zobudene_casom += 1;
+                }
+                g
+            }
             _ => v.zmena.wait(s).unwrap_or_else(|e| e.into_inner()),
         };
     }
 }
+
+/// **H142:** najdlhší spánok vlákna služby, kým vo fronte niečo čaká ([`dalsia_praca`] – poistka proti stratenému
+/// zobudeniu; bez práce vo fronte vlákno spí bez časovača).
+const POISTKA_ZOBUDENIA: Duration = Duration::from_secs(2);
 
 /// H65: v teple sa vopred z karty nenačítava – zoznamy obrazoviek sa zahodia (počet do riadku dávky).
 /// **H72:** rozohriatie po štarte Domova sa nezahodí, len **odloží** (raz riadok s teplotou): skúsi sa pri ďalšej
@@ -3303,7 +3529,22 @@ fn pracuj(v: &Vnutro) {
     while let Some(p) = dalsia_praca(v) {
         // zápis na kartu a údržba sa medzi pracujúce nepočítajú (bez konca práce)
         let pocita = matches!(p, Praca::Uloha(_) | Praca::Vopred | Praca::Rozohriatie | Praca::ZKarty(_));
+        // H142: fáza práce (priebežný riadok dávky – čo beží dlho)
+        let f = faza(
+            v,
+            match &p {
+                Praca::Uloha(_) => "úloha",
+                Praca::Zapis(_) => "zápis na kartu",
+                Praca::Udrzba => "údržba karty",
+                Praca::Vopred | Praca::Rozohriatie => "z karty vopred",
+                Praca::ZKarty(_) => "z karty",
+            },
+        );
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vykonaj(v, p, &mut stahovac)));
+        drop(f);
+        if let Some(m) = v.fazy.get(INDEX_VLAKNA.with(|c| c.get())) {
+            *m.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
         if let Err(e) = r {
             stahovac = None;
             po_panike(v, e.as_ref());
@@ -3408,11 +3649,16 @@ fn dekoduj_z_karty(v: &Vnutro, x: ZKarty, stahovac: &mut Option<Box<dyn Stahovac
     let ZKarty { u, meno, ina, data, davka } = x;
     let pod_zamkom = KARTA_OTVORENA.with(|c| c.get()) > 0;
     let t = Instant::now();
-    let p = brana_cpu(v).pusti(|| dekoduj_druh(&data, u.druh, u.z.sirka));
+    // H142: čas samotného dekódovania (bez čakania na bránu) do percentilov riadku `PLAGATY`
+    let (p, dek) = brana_cpu(v).pusti(|| {
+        let t = Instant::now();
+        (dekoduj_druh(&data, u.druh, u.z.sirka), t.elapsed())
+    });
     drop(data);
     {
         let mut s = v.stav();
         s.stat.rozpis.dekodovanie_karty.pridaj(t.elapsed());
+        s.stat.dekodovane(dek);
         s.stat.pod_zamkom += pod_zamkom as usize;
         match &p {
             Some(_) => {
@@ -3511,12 +3757,23 @@ fn zapis_riadok(v: &Vnutro, s: &mut Stav, dovod: Option<&str>) {
                     s.fronta.len(),
                     s.predcitanie.len()
                 );
+                // H142: čo beží najdlhšie (fáza vlákna), ak aspoň sekundu
+                if let Some((f, d)) = najdlhsia_faza(v).filter(|(_, d)| *d >= Duration::from_secs(1)) {
+                    r += &format!(", najdlhšie {} ms ({f})", d.as_millis());
+                }
             }
         }
         (v.zaznam)(r);
     }
     // H72: logá staníc vlastným riadkom (odkiaľ, čakanie, chyby 404 a iné)
     if let Some(r) = s.stat.riadok_log() {
+        (v.zaznam)(r);
+    }
+    // H142: krátky riadok raz za obrazovku (dávku) – percentily čakania a dekódovania
+    if let Some(mut r) = s.stat.riadok_kratky() {
+        if let Some(d) = dovod {
+            r += &format!(" ({d})");
+        }
         (v.zaznam)(r);
     }
     s.stat = Statistika::default();
@@ -3614,7 +3871,7 @@ fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
     let subor = if u.druh.je_logo() || s.ram.subory == 0 {
         None
     } else {
-        najdi_subor(u, |m| s.ram.ma_subor(m), &s.karta.sirky)
+        najdi_subor(u, |m| s.ram.ma_subor(m), &s.karta)
     };
     if let Some((m, ina)) = subor {
         if u.predcitanie {
@@ -3633,17 +3890,23 @@ fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
             return None;
         }
     }
-    let ina = if u.druh.je_logo() {
-        None
-    } else {
-        s.ram(u.druh).ina_sirka(&u.z.obraz(u.druh), u.z.sirka).and_then(|k| s.ram(u.druh).daj(&k))
+    // H142: logo v inom obdĺžniku v RAM – zmenší sa bez siete
+    let ina = match u.druh {
+        Druh::Logo { vyska } => {
+            s.ram_log.iny_box(&u.z.obraz(u.druh), (u.z.sirka, vyska)).and_then(|k| s.ram_log.daj(&k))
+        }
+        Druh::Plagat => s.ram.ina_sirka(&u.z.obraz(u.druh), u.z.sirka).and_then(|k| s.ram.daj(&k)),
     };
     let cakatelia = if u.predcitanie { Vec::new() } else { vec![(u.skupina, u.z.kluc.clone(), u.od)] };
     s.bezi.insert(u.pamat.clone(), cakatelia);
     rozbehnuta(u);
     if let Some(p) = ina {
         drop(s);
-        let p = if p.w > u.z.sirka { zmensi_plosne(&p, u.z.sirka) } else { p };
+        let p = match u.druh {
+            Druh::Logo { vyska } => zmensi_logo(&p, u.z.sirka, vyska),
+            Druh::Plagat if p.w > u.z.sirka => zmensi_plosne(&p, u.z.sirka),
+            Druh::Plagat => p,
+        };
         hotovo(v, u, Some(p), Zdroj::RamIna);
         return None;
     }
@@ -3654,14 +3917,14 @@ fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
         let v_ram = |x: &Uloha| {
             !x.druh.je_logo()
                 && (s.ram.ma(&x.pamat)
-                    || (s.ram.subory > 0 && najdi_subor(x, |m| s.ram.ma_subor(m), &s.karta.sirky).is_some()))
+                    || (s.ram.subory > 0 && najdi_subor(x, |m| s.ram.ma_subor(m), &s.karta).is_some()))
         };
         let na_karte_v_fronte: Vec<usize> = s
             .fronta
             .iter()
             .enumerate()
             .filter(|(_, x)| {
-                !s.bezi.contains_key(&x.pamat) && !v_ram(x) && na_karte(x, index, &s.karta.sirky).is_some()
+                !s.bezi.contains_key(&x.pamat) && !v_ram(x) && na_karte(x, index, &s.karta).is_some()
             })
             .map(|(i, _)| i)
             .take(CITANI_NARAZ - 1)
@@ -3683,29 +3946,38 @@ fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
 
 /// H60: meno súboru úlohy na karte, ak tam je: táto šírka, ten istý obrázok v inej šírke ([`najlepsia_sirka`];
 /// `true`), meno spred H60 (H64: nie pri plagáte podľa jazyka).
-fn na_karte(
-    u: &Uloha,
-    ix: &HashMap<String, (u64, SystemTime)>,
-    sirky: &BTreeSet<usize>,
-) -> Option<(String, bool)> {
-    najdi_subor(u, |m| ix.contains_key(m), sirky)
+fn na_karte(u: &Uloha, ix: &HashMap<String, (u64, SystemTime)>, k: &StavKarty) -> Option<(String, bool)> {
+    najdi_subor(u, |m| ix.contains_key(m), k)
 }
 
 /// H60: meno súboru úlohy, ak je (`je` – v indexe karty; H65: aj súbor karty v RAM z rozohriatia) – táto šírka, ten
 /// istý obrázok v inej šírke (`true`), meno spred H60.
-fn najdi_subor(u: &Uloha, je: impl Fn(&str) -> bool, sirky: &BTreeSet<usize>) -> Option<(String, bool)> {
+fn najdi_subor(u: &Uloha, je: impl Fn(&str) -> bool, k: &StavKarty) -> Option<(String, bool)> {
     let m = u.meno();
     if je(&m) {
         return Some((m, false));
     }
-    if !u.druh.je_logo() {
-        let obraz = u.z.obraz(u.druh);
-        let kandidati = sirky.iter().filter(|&&w| w != u.z.sirka).filter_map(|&w| {
-            let m = odtlacok_druhu(&kluc_pamate(&obraz, u.druh, w), u.druh);
-            je(&m).then_some((w, m))
-        });
-        if let Some(m) = najlepsia_sirka(kandidati, u.z.sirka) {
-            return Some((m, true));
+    let obraz = u.z.obraz(u.druh);
+    match u.druh {
+        Druh::Plagat => {
+            let kandidati = k.sirky.iter().filter(|&&w| w != u.z.sirka).filter_map(|&w| {
+                let m = odtlacok_druhu(&kluc_pamate(&obraz, u.druh, w), u.druh);
+                je(&m).then_some((w, m))
+            });
+            if let Some(m) = najlepsia_sirka(kandidati, u.z.sirka) {
+                return Some((m, true));
+            }
+        }
+        // H142: to isté logo v inom obdĺžniku (dekóduje sa z PNG karty rovno do obdĺžnika žiadosti)
+        Druh::Logo { vyska } => {
+            let ciel = (u.z.sirka, vyska);
+            let kandidati = k.boxy_log.iter().filter(|&&b| b != ciel).filter_map(|&(w, h)| {
+                let m = odtlacok_druhu(&kluc_pamate(&obraz, Druh::Logo { vyska: h }, w), u.druh);
+                je(&m).then_some(((w, h), m))
+            });
+            if let Some(m) = najlepsi_box(kandidati, ciel) {
+                return Some((m, true));
+            }
         }
     }
     // H64: plagát podľa jazyka nikdy zo súboru podľa adresy spred H60 (jazyk neoverený)
@@ -4073,7 +4345,9 @@ fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
             odlozit = true;
             continue;
         }
+        let f = faza(v, "sieť");
         let r = st.stiahni(a, najviac, z.povolena);
+        drop(f);
         let c = st.casy();
         let problem = st.problem();
         if c != CasySiete::default() {
@@ -4096,6 +4370,7 @@ fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
                 Some((p, (dek, zm))) => {
                     let mut s = v.stav();
                     s.stat.rozpis.dekodovanie.pridaj(dek);
+                    s.stat.dekodovane(dek);
                     if !u.druh.je_logo() {
                         s.stat.rozpis.zmensenie.pridaj(zm);
                     }
@@ -4259,7 +4534,9 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
     // H58: najprv obrazovke, až potom kódovanie pre kartu
     for (d, k) in dorucit {
         let t = Instant::now();
+        let f = faza(v, "doručenie");
         d(&k, p.clone());
+        drop(f);
         v.stav().stat.rozpis.dorucenie.pridaj(t.elapsed());
     }
     // H60: na kartu len zo siete (iná šírka sa z karty či RAM zmenší pri každom použití – bez zápisu navyše)
@@ -4277,7 +4554,14 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
     if !u.druh.je_logo() && s.karta.sirky.len() < NAJVIAC_SIRIEK && s.karta.sirky.insert(u.z.sirka) {
         s.karta.stav_zmeneny = true;
     }
-    if s.karta.na_zapis.len() + s.karta.na_kodovanie.len() >= ZAPIS_PO {
+    // H142: obdĺžnik loga na karte – to isté logo v inom obdĺžniku sa potom vezme z karty
+    if let Druh::Logo { vyska } = u.druh
+        && s.karta.boxy_log.len() < NAJVIAC_SIRIEK
+        && s.karta.boxy_log.insert((u.z.sirka, vyska))
+    {
+        s.karta.stav_zmeneny = true;
+    }
+    if s.karta.na_zapis.len() + s.karta.na_kodovanie.len() >= zapis_po(v.limity.ram) {
         let z = std::mem::take(&mut s.karta.na_zapis);
         drop(s);
         zapis_na_kartu(v, z);
@@ -4287,7 +4571,12 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
 /// **H72:** zakóduje odložené obrázky pre kartu (JPEG, logá PNG) – práca CPU cez bránu ([`brana_cpu`]); pridá ich
 /// k `zapis`.
 fn zakoduj_odlozene(v: &Vnutro, zapis: &mut Vec<(String, Vec<u8>)>) {
-    let odlozene = std::mem::take(&mut v.stav().karta.na_kodovanie);
+    // H142: najviac ZAPIS_PO na jedno otvorenie karty (najstaršie) – zvyšok pri ďalšej nečinnosti
+    let odlozene: Vec<(String, bool, Plagat)> = {
+        let mut s = v.stav();
+        let n = s.karta.na_kodovanie.len().min(ZAPIS_PO);
+        s.karta.na_kodovanie.drain(..n).collect()
+    };
     for (meno, logo, p) in odlozene {
         let brana = brana_cpu(v);
         let t = Instant::now();
@@ -4433,7 +4722,7 @@ fn vopred_z_karty(v: &Vnutro, otvorene: Option<&OtvorenaKarta>) {
                         continue;
                     }
                     let Some(ix) = s.karta.index.as_ref() else { continue };
-                    let Some((m, _)) = na_karte(u, ix, &s.karta.sirky) else { continue };
+                    let Some((m, _)) = na_karte(u, ix, &s.karta) else { continue };
                     s.bezi.insert(u.pamat.clone(), Vec::new());
                     rozbehnuta(u);
                     m
@@ -4603,7 +4892,7 @@ fn citaj_z_karty(v: &Vnutro, ulohy: Vec<Uloha>, hotovy: &mut dyn FnMut(ZKarty)) 
             .karta
             .index
             .as_ref()
-            .map(|ix| ulohy.iter().map(|u| na_karte(u, ix, &s.karta.sirky)).collect::<Vec<_>>());
+            .map(|ix| ulohy.iter().map(|u| na_karte(u, ix, &s.karta)).collect::<Vec<_>>());
         let drzana = if mena.is_some() { s.drzana.clone() } else { None };
         (mena, drzana)
     };
@@ -4629,7 +4918,7 @@ fn citaj_z_karty(v: &Vnutro, ulohy: Vec<Uloha>, hotovy: &mut dyn FnMut(ZKarty)) 
             nacitaj_kartu(v, o.priecinok());
             let s = v.stav();
             match s.karta.index.as_ref() {
-                Some(ix) => ulohy.iter().map(|u| na_karte(u, ix, &s.karta.sirky)).collect(),
+                Some(ix) => ulohy.iter().map(|u| na_karte(u, ix, &s.karta)).collect(),
                 None => ulohy.iter().map(|_| None).collect(),
             }
         }
@@ -4886,6 +5175,7 @@ fn zapis_na_kartu(v: &Vnutro, mut zapis: Vec<(String, Vec<u8>)>) {
     if v.karta.is_none() {
         return;
     }
+    let _f = faza(v, "zápis na kartu");
     // H72: odložené kódovanie (fronta je prázdna alebo ich je ZAPIS_PO)
     zakoduj_odlozene(v, &mut zapis);
     let o = match OtvorenaKarta::otvor(v) {
@@ -4916,6 +5206,8 @@ fn zapis_na_kartu(v: &Vnutro, mut zapis: Vec<(String, Vec<u8>)>) {
             let t = Instant::now();
             let c = cesta(v, o.priecinok(), &m);
             let r = c.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::write(&c, &b));
+            #[cfg(test)]
+            std::thread::sleep(Duration::from_millis(v.zapis_oneskorenie_ms.load(Ordering::SeqCst)));
             casy.push(t.elapsed());
             match r {
                 Ok(()) => zapisane.push((m, b.len() as u64)),
@@ -5033,6 +5325,8 @@ fn udrzba(v: &Vnutro) {
 struct StavSuboru {
     udrzba: Option<SystemTime>,
     sirky: BTreeSet<usize>,
+    /// H142: obdĺžniky log
+    boxy_log: BTreeSet<(usize, usize)>,
     /// (kľúč prvej adresy, kedy, dôvod)
     prva: Vec<(String, SystemTime, String)>,
     /// H63: zásahy z karty podľa veku a znova stiahnuté po zmazaní – od predošlej údržby
@@ -5085,6 +5379,15 @@ fn citaj_stav(p: &Path) -> StavSuboru {
                 st.sirky =
                     w.iter().filter_map(|x| x.parse().ok()).filter(|&x| x > 0).take(NAJVIAC_SIRIEK).collect()
             }
+            // H142: obdĺžniky log `ŠxV` (staršia verzia riadok nepozná a preskočí ho)
+            ["loga", b @ ..] => {
+                st.boxy_log = b
+                    .iter()
+                    .filter_map(|x| box_z_kluca(x))
+                    .filter(|&(w, h)| w > 0 && h > 0)
+                    .take(NAJVIAC_SIRIEK)
+                    .collect()
+            }
             // H72: logo, ktoré server nemá – len odtlačok adresy
             ["neexistuje", h, t] if h.len() == 16 && st.neexistuju.len() < NAJVIAC_NEEXISTUJUCICH => {
                 if let (Ok(h), Some(t)) = (u64::from_str_radix(h, 16), cas(t)) {
@@ -5109,6 +5412,11 @@ fn prijmi_stav(v: &Vnutro, s: &mut Stav, st: StavSuboru) -> Vec<String> {
     for w in st.sirky {
         if s.karta.sirky.len() < NAJVIAC_SIRIEK {
             s.karta.sirky.insert(w);
+        }
+    }
+    for b in st.boxy_log {
+        if s.karta.boxy_log.len() < NAJVIAC_SIRIEK {
+            s.karta.boxy_log.insert(b);
         }
     }
     s.karta.udrzba = s.karta.udrzba.or(st.udrzba);
@@ -5163,6 +5471,10 @@ fn text_stavu(k: &StavKarty, prva: &HashMap<String, PrvaAdresa>) -> String {
     if !k.sirky.is_empty() {
         let w: Vec<String> = k.sirky.iter().map(|w| w.to_string()).collect();
         t += &format!("sirky {}\n", w.join(" "));
+    }
+    if !k.boxy_log.is_empty() {
+        let b: Vec<String> = k.boxy_log.iter().map(|(w, h)| format!("{w}x{h}")).collect();
+        t += &format!("loga {}\n", b.join(" "));
     }
     if k.vek_zasahov.iter().any(|&n| n > 0) {
         let n: Vec<String> = k.vek_zasahov.iter().map(|n| n.to_string()).collect();
@@ -8248,9 +8560,17 @@ mod skusky {
         assert_eq!(riadky.lock().unwrap().len(), pred, "z RAM bez vlákna – riadok až pri zatvorení");
         pl.zatvorena("a");
         let r = riadky.lock().unwrap()[pred..].join("\n");
-        assert!(r.contains("plagáty: 4 ks (z RAM 4,") && r.ends_with("; pri zatvorení a"), "{r}");
+        assert!(r.contains("plagáty: 4 ks (z RAM 4,") && r.contains("; pri zatvorení a\n"), "{r}");
+        // H142: krátky riadok – z RAM hneď = čakanie 0
+        assert!(
+            r.ends_with(
+                "\nPLAGATY nacitanych=4 z_pamate=4 z_karty=0 zo_siete=0 loga=0 cakanie_ms_p50/p95=0/0 \
+                 dekod_ms_p50/p95=-/- chyb=0 (pri zatvorení a)"
+            ),
+            "{r}"
+        );
         pl.zatvorena("a");
-        assert_eq!(riadky.lock().unwrap().len(), pred + 1, "prázdna dávka – nič");
+        assert_eq!(riadky.lock().unwrap().len(), pred + 2, "prázdna dávka – nič");
         pl.skonci();
     }
 
@@ -8856,6 +9176,391 @@ mod skusky {
              dávke ≈ {stary:.1} ms",
             bajtov / 32 / 1024
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **H142:** výber obdĺžnika loga – najmenší pokrývajúci, inak najväčší s oboma stranami ≥ 85 %; obdĺžnik z kľúča.
+    #[test]
+    fn h142_najlepsi_box_a_kluc() {
+        let b = |v: &[(usize, usize)], c| najlepsi_box(v.iter().map(|&x| (x, x)), c);
+        assert_eq!(b(&[(128, 64), (200, 100), (96, 54)], (96, 50)), Some((96, 54)));
+        assert_eq!(b(&[(128, 64), (200, 100), (96, 54)], (100, 50)), Some((128, 64)));
+        assert_eq!(b(&[(200, 100), (64, 36)], (96, 54)), Some((200, 100)));
+        // len o málo menší (≥ 85 % oboch strán) – najväčší z nich
+        assert_eq!(b(&[(84, 47), (90, 50)], (96, 54)), Some((90, 50)));
+        assert_eq!(b(&[(128, 40), (64, 36)], (96, 54)), None);
+        assert_eq!(box_z_kluca("128x64"), Some((128, 64)));
+        assert_eq!(box_z_kluca("128x"), None);
+        assert_eq!(box_z_kluca("1a8x64"), None);
+    }
+
+    /// **H142:** logo z RAM zmenšené do menšieho obdĺžnika = logo dekódované rovno do neho (alfa aj farba ostanú).
+    #[test]
+    fn h142_zmensi_logo_ako_z_originalu() {
+        let png = logo_png(160, 90);
+        let velke = dekoduj_logo(&png, 128, 72).unwrap();
+        let z_ram = zmensi_logo(&velke, 64, 36);
+        let priamo = dekoduj_logo(&png, 64, 36).unwrap();
+        assert_eq!((z_ram.w, z_ram.h), (priamo.w, priamo.h));
+        let rozdiel = z_ram
+            .body
+            .iter()
+            .zip(&priamo.body)
+            .map(|(a, b)| {
+                (0..4).map(|i| ((a >> (8 * i)) & 0xFF).abs_diff((b >> (8 * i)) & 0xFF)).max().unwrap()
+            })
+            .max()
+            .unwrap();
+        assert!(rozdiel <= 40, "najväčší rozdiel zložky {rozdiel}");
+        assert!(orchidea_tv::s3::ma_priehladnost(&z_ram));
+        // stred biely nepriehľadný, roh priehľadný
+        assert_eq!(bod(&z_ram, 32, 16), (0, 0xFF_FF_FF));
+        assert_eq!(bod(&z_ram, 1, 1).0, 255);
+        // nezväčšuje sa
+        let male = zmensi_logo(&priamo, 128, 72);
+        assert_eq!((male.w, male.h), (64, 36));
+    }
+
+    /// **H142:** to isté logo v inom obdĺžniku (iný pohľad IPTV, iné rozloženie po novej verzii) – z RAM a po novom
+    /// behu z karty, bez siete; väčší obdĺžnik, ktorý žiadne uložené nepokrýva, ide zo siete.
+    #[test]
+    fn h142_logo_z_ineho_obdlznika_ram_a_karta() {
+        let dir = priecinok("h142-loga");
+        let s = server_log(10, 0);
+        let zlb = |i: usize, w: usize| Ziadost { sirka: w, ..zl(i) };
+        let pl = sluzba(&s, 2, Some(&dir));
+        let (d, rx) = kanal();
+        pl.nastav_druh("loga", d.clone(), LOGO, (0..10).map(zl).collect());
+        prijmi(&rx, 10);
+        assert_eq!(s.ziadosti.lock().unwrap().len(), 10);
+        // riadky: menší obdĺžnik – z RAM
+        pl.nastav_druh("loga", d, Druh::Logo { vyska: 27 }, (0..10).map(|i| zlb(i, 48)).collect());
+        for _ in 0..10 {
+            let (_, p) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert_eq!((p.w, p.h), (48, 27));
+        }
+        assert_eq!(s.ziadosti.lock().unwrap().len(), 10, "z RAM v inom obdĺžniku – bez siete");
+        let od = Instant::now();
+        while citaj_index(&dir, false).len() < 10 && od.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        pl.skonci();
+        let stav = fs::read_to_string(dir.join(SUBOR_STAVU)).unwrap();
+        assert!(stav.lines().any(|r| r == "loga 64x36"), "{stav}");
+        // nový beh (nová verzia, iné rozloženie): z karty bez siete; väčší obdĺžnik zo siete
+        let (pl, riadky) =
+            sluzba_s_kartou(&s, karta_skusky(&dir), limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG));
+        let (d, rx) = kanal();
+        pl.nastav_druh("loga", d.clone(), Druh::Logo { vyska: 30 }, (0..10).map(|i| zlb(i, 56)).collect());
+        for _ in 0..10 {
+            let (_, p) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert_eq!((p.w, p.h), (53, 30));
+        }
+        assert_eq!(s.ziadosti.lock().unwrap().len(), 10, "z karty v inom obdĺžniku – bez siete");
+        pl.nastav_druh("loga", d, Druh::Logo { vyska: 72 }, (0..2).map(|i| zlb(i, 128)).collect());
+        prijmi(&rx, 2);
+        assert_eq!(s.ziadosti.lock().unwrap().len(), 12, "väčší obdĺžnik – zo siete");
+        let r = cakaj_riadok(&riadky, "PLAGATY");
+        assert!(r.starts_with("PLAGATY nacitanych="), "{r}");
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **H142:** krátky riadok `PLAGATY` – percentily čakania (doručené hneď z RAM = 0) a dekódovania, len čísla.
+    #[test]
+    fn h142_kratky_riadok_s_percentilmi() {
+        assert_eq!(percentil(&[], 0, 50), None);
+        assert_eq!(percentil(&[10, 20, 30, 40], 0, 50), Some(20));
+        assert_eq!(percentil(&[10, 20, 30, 40], 0, 95), Some(40));
+        assert_eq!(percentil(&[100], 3, 50), Some(0));
+        assert_eq!(percentil(&[100], 3, 95), Some(100));
+        let mut st = Statistika { siet: 3, karta: 1, ram: 2, chyby: 1, loga: 2, ..Default::default() };
+        for ms in [900, 100, 4000, 50] {
+            st.cakania_ms.push(ms);
+        }
+        for d in [140, 260, 90] {
+            st.dekodovane(Duration::from_millis(d));
+        }
+        assert_eq!(
+            st.riadok_kratky().unwrap(),
+            "PLAGATY nacitanych=6 z_pamate=3 z_karty=1 zo_siete=3 loga=2 cakanie_ms_p50/p95=50/4000 \
+             dekod_ms_p50/p95=140/260 chyb=1"
+        );
+        assert!(Statistika::default().riadok_kratky().is_none());
+        let bez = Statistika { ram: 2, ..Default::default() }.riadok_kratky().unwrap();
+        assert!(bez.ends_with("cakanie_ms_p50/p95=0/0 dekod_ms_p50/p95=-/- chyb=0"), "{bez}");
+    }
+
+    /// **H142:** stiahnuté plagáty obrazovky sa na kartu kódujú a zapisujú až pri nečinnosti (nie po 12 medzi
+    /// viditeľnými) a po 12 na jedno otvorenie karty; RAM 112 MiB → čaká najviac 64.
+    #[test]
+    fn h142_zapis_na_kartu_az_pri_necinnosti() {
+        assert_eq!(zapis_po(32 << 20), 24);
+        assert_eq!(zapis_po(112 << 20), ZAPIS_PO_NAJVIAC);
+        assert_eq!(zapis_po(1 << 20), ZAPIS_PO);
+        let dir = priecinok("h142-zapis");
+        let s = server(30, 2);
+        let (pl, _riadky) = sluzba_s_kartou(
+            &s,
+            karta_skusky(&dir),
+            LimityPamate { ram: 112 << 20, ..limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG) },
+        );
+        let (d, rx) = kanal();
+        pl.nastav("a", d, (0..30).map(z).collect());
+        // pred H142 tu už bolo na karte 12 (vlákno ich po 12. plagáte zakódovalo a zapísalo pred 13.)
+        prijmi(&rx, 20);
+        assert_eq!(citaj_index(&dir, false).len(), 0, "kým sa doručuje, na kartu sa nepíše");
+        prijmi(&rx, 10);
+        let od = Instant::now();
+        while citaj_index(&dir, false).len() < 30 && od.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(citaj_index(&dir, false).len(), 30, "pri nečinnosti všetko na kartu");
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **H142:** poistka proti stratenému zobudeniu – vlákno, ktoré zaspalo s prácou vo fronte, ju vezme najneskôr
+    /// po [`POISTKA_ZOBUDENIA`] aj bez zobudenia; počet v riadku `PLAGATY` (`zobudene_casom=1`).
+    #[test]
+    fn h142_poistka_strateneho_zobudenia() {
+        let s = server(2, 0);
+        let (pl, riadky) = sluzba_so_zaznamom(&s, 1, Teplo::ziadne());
+        let (d, rx) = kanal();
+        // vlákno „zostavuje dávku“ (H88) – z fronty sa neberie; potom sa to zmení bez zobudenia
+        pl.v.stav().vybera = 1;
+        pl.nastav("a", d, vec![z(0)]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(rx.try_recv().is_err());
+        pl.v.stav().vybera = 0;
+        let t = Instant::now();
+        rx.recv_timeout(Duration::from_secs(10)).expect("poistka");
+        assert!(t.elapsed() <= POISTKA_ZOBUDENIA + Duration::from_secs(1), "{:?}", t.elapsed());
+        let r = cakaj_riadok(&riadky, "PLAGATY");
+        assert!(r.ends_with(" zobudene_casom=1"), "{r}");
+        pl.skonci();
+    }
+
+    /// **H142:** priebežný riadok dávky ukáže fázu, ktorá beží dlho (sieť, karta, brána …), bez adries.
+    #[test]
+    fn h142_priebezny_riadok_s_fazou() {
+        let s = server(2, 1500);
+        let (pl, riadky) = sluzba_so_zaznamom(&s, 1, Teplo::ziadne());
+        let (d, _rx) = kanal();
+        pl.nastav("a", d.clone(), vec![z(0)]);
+        cakaj_na_prvu(&s);
+        std::thread::sleep(Duration::from_millis(1100));
+        {
+            let mut st = pl.v.stav();
+            st.stat.siet = 1;
+            st.riadok_kazdych = Duration::ZERO;
+        }
+        pl.nastav("b", d, vec![z(1)]);
+        let r = cakaj_riadok(&riadky, "priebežne");
+        assert!(r.contains(" ms (sieť)"), "{r}");
+        pl.skonci();
+    }
+
+    /// H142: „fotografický“ JPEG `w × h` (prechody a šum xorshift) – veľkosťou ako originály servera S3 na 02
+    /// (denník 8. 12.: `prenos … (643 kB)` na plagát).
+    fn jpeg_fotka(w: usize, h: usize, sum: u32) -> Vec<u8> {
+        let mut x: u32 = 0x9e37_79b9;
+        let v: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let (px, py) = (i % w, i / w);
+                let n = (x % sum) as usize;
+                [
+                    ((px * 200 / w) + n).min(255) as u8,
+                    ((py * 180 / h) + n / 2).min(255) as u8,
+                    (((px + py) % 256) / 2 + n).min(255) as u8,
+                ]
+            })
+            .collect();
+        let o = Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(v)).unwrap();
+        orchidea_formaty::jpeg::zapis(&o, &Default::default()).unwrap()
+    }
+
+    /// H142: percentily (p50, p95, max) v ms.
+    fn p50_p95_max(mut v: Vec<f64>) -> (f64, f64, f64) {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p = |q: usize| v[((q * v.len()).div_ceil(100)).clamp(1, v.len()) - 1];
+        (p(50), p(95), *v.last().unwrap())
+    }
+
+    /// H142: prijme `n` doručení – čakanie každého v ms od `t`.
+    fn prijmi_casy(rx: &std::sync::mpsc::Receiver<(String, Plagat)>, n: usize, t: Instant) -> Vec<f64> {
+        (0..n)
+            .map(|_| {
+                rx.recv_timeout(Duration::from_secs(120)).expect("plagát");
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect()
+    }
+
+    /// **Meranie H142** (ručne: `cargo test -p sklenik-klic --bin klic h142_meranie -- --ignored --nocapture`;
+    /// lokálny skúšobný server v pamäti, nič zo skutočnej siete):
+    /// 1. dekódovanie originálu ~640 kB (2000 × 3000) na kartu 200 bodov – celé (DCT 1/8), len entropické dekódovanie
+    ///    (koeficienty, bez IDCT – podiel Huffmana), plné 1:1;
+    /// 2. dve obrazovky S3 po 30 origináloch **v teple** (CPU po jednom), 3 vlákna, sieť ≈ 0,6 × dekódovanie, pomalá
+    ///    karta (zápis súboru ≈ 0,45 × dekódovanie – pomer ako na 02 8. 12.: server+prenos ~150 ms, dekódovanie
+    ///    ~250 ms, zápis ~110 ms) – p50/p95/max čakania;
+    /// 3. logá IPTV: 44 log, mriežka 128 × 64, potom riadky 96 × 54, potom nový beh (karta) a iné rozloženie
+    ///    112 × 60 – koľko log zo siete a čakanie.
+    #[test]
+    #[ignore]
+    fn h142_meranie() {
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let najlepsi = |f: &mut dyn FnMut()| {
+            (0..5)
+                .map(|_| {
+                    let t = Instant::now();
+                    f();
+                    t.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        // 1. dekódovanie originálu (šum tak, aby mal aspoň ~600 kB – ako originály S3 na 02)
+        let orig = [6, 8, 10, 12, 16, 24, 40]
+            .into_iter()
+            .map(|sum| jpeg_fotka(2000, 3000, sum))
+            .find(|b| b.len() >= 600 << 10)
+            .unwrap();
+        let cele = najlepsi(&mut || {
+            dekoduj(&orig, 200).unwrap();
+        });
+        let entropia = najlepsi(&mut || {
+            orchidea_formaty::jpeg::citaj_koeficienty(&orig, &limity()).unwrap();
+        });
+        let plne = najlepsi(&mut || {
+            orchidea_formaty::jpeg::citaj(&orig, &limity()).unwrap();
+        });
+        let p = dekoduj(&orig, 200).unwrap();
+        let karta = na_jpeg(&p).unwrap();
+        let z_karty = najlepsi(&mut || {
+            dekoduj(&karta, 200).unwrap();
+        });
+        println!(
+            "H142 dekódovanie originálu 2000 × 3000 ({} kB) na 200 bodov: spolu {:.1} ms, z toho entropické \
+             (koeficienty) {:.1} ms ({:.0} %); plné 1:1 {:.1} ms; zmenšený z karty ({} kB) {:.2} ms",
+            orig.len() / 1024,
+            ms(cele),
+            ms(entropia),
+            100.0 * entropia.as_secs_f64() / cele.as_secs_f64(),
+            ms(plne),
+            karta.len() / 1024,
+            ms(z_karty)
+        );
+        // 2. dve obrazovky S3 v teple – pevné časy (porovnanie pred/po nezávislé od záťaže stroja): sieť 20 ms, zápis
+        // 15 ms na súbor (pomer k dekódovaniu ~25 ms v službe ako na 02: ~120 ms sieť, ~110 ms zápis, ~200 ms dekódovanie)
+        let (siet, zapis) = (20u64, 15u64);
+        let zo = |i: usize| Ziadost {
+            kluc: format!("o{i}"),
+            adresy: vec![format!("http://s/o{i}.jpg")],
+            sirka: 200,
+            povolena: None,
+            titul: None,
+        };
+        for opakovanie in 0..3 {
+            let s = Arc::new(Server { oneskorenie: Duration::from_millis(siet), ..Default::default() });
+            for i in 0..60 {
+                s.obrazky.lock().unwrap().insert(format!("http://s/o{i}.jpg"), orig.clone());
+            }
+            let dir = priecinok(&format!("h142-meranie-s3-{opakovanie}"));
+            let riadky = Arc::new(Mutex::new(Vec::new()));
+            let (s2, r2) = (Arc::clone(&s), Arc::clone(&riadky));
+            let pl = Plagaty::s_limitmi(
+                3,
+                Arc::new(move || Box::new(StahovacServera::novy(Arc::clone(&s2))) as Box<dyn Stahovac>),
+                Some(karta_skusky(&dir)),
+                Box::new(move |r| {
+                    assert!(!r.contains("http") && !r.contains("://"), "{r}");
+                    r2.lock().unwrap().push(r);
+                }),
+                LimityPamate { ram: 112 << 20, ..limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG) },
+                Teplo { citaj: Box::new(|| Some(60.0)), ciel: 55.0 },
+            );
+            pl.v.zapis_oneskorenie_ms.store(zapis, Ordering::SeqCst);
+            for obrazovka in 0..2 {
+                let (d, rx) = kanal();
+                let t = Instant::now();
+                pl.nastav("s3", d, (obrazovka * 30..obrazovka * 30 + 30).map(zo).collect());
+                let (p50, p95, max) = p50_p95_max(prijmi_casy(&rx, 30, t));
+                let na_karte = citaj_index(&dir, false).len();
+                println!(
+                    "H142 S3 [{opakovanie}] obrazovka {} (30 originálov, v teple, sieť {siet} ms, zápis {zapis} ms/súbor): \
+                     čakanie p50 {p50:.0} ms, p95 {p95:.0} ms, posledný {max:.0} ms; na karte pri poslednom {na_karte}",
+                    obrazovka + 1
+                );
+            }
+            pl.skonci();
+            for r in riadky.lock().unwrap().iter().filter(|r| r.starts_with("PLAGATY")) {
+                println!("H142 riadok: {r}");
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
+        // 3. logá IPTV – iný obdĺžnik (mriežka, riadky, iné rozloženie po novej verzii)
+        let mut x: u32 = 0x1234_5679;
+        let (lw, lh) = (400, 225);
+        let v: Vec<u8> = (0..lw * lh)
+            .flat_map(|i| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let (px, py) = (i % lw, i / lw);
+                let a = if px < lw / 10 || px > lw * 9 / 10 { 0 } else { 255 };
+                [(px * 255 / lw + (x % 24) as usize).min(255) as u8, (py * 255 / lh) as u8, 90, a]
+            })
+            .collect();
+        let logo = orchidea_formaty::png::zapis(
+            &Obraz::novy(lw, lh, Model::Rgb, true, Vzorky::U8(v)).unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let s = Arc::new(Server { oneskorenie: Duration::from_millis(siet / 3 + 1), ..Default::default() });
+        for i in 0..44 {
+            s.obrazky.lock().unwrap().insert(format!("http://s/l{i}.png"), logo.clone());
+        }
+        let zlb = |i: usize, w: usize| Ziadost {
+            kluc: format!("l{i}"),
+            adresy: vec![format!("http://s/l{i}.png")],
+            sirka: w,
+            povolena: None,
+            titul: None,
+        };
+        let dir = priecinok("h142-meranie-loga");
+        let mut pred = 0;
+        for (beh, (w, h)) in [(0, (128, 64)), (0, (96, 54)), (1, (112, 60))] {
+            let pl = sluzba(&s, 3, Some(&dir));
+            let (d, rx) = kanal();
+            let t = Instant::now();
+            pl.nastav_druh("loga", d, Druh::Logo { vyska: h }, (0..44).map(|i| zlb(i, w)).collect());
+            let (p50, p95, max) = p50_p95_max(prijmi_casy(&rx, 44, t));
+            let n = s.ziadosti.lock().unwrap().len();
+            println!(
+                "H142 logá {w} × {h} (beh {beh}, logo {} kB): zo siete {}, čakanie p50 {p50:.0} ms, p95 {p95:.0} \
+                 ms, posledné {max:.0} ms",
+                logo.len() / 1024,
+                n - pred
+            );
+            pred = n;
+            // zápis na kartu (nečinnosť) – potom koniec behu (počet súborov sa 300 ms nezmenil)
+            let (od, mut posledny, mut stabilny) = (Instant::now(), 0, Instant::now());
+            while od.elapsed() < Duration::from_secs(30) {
+                let n = citaj_index(&dir, false).len();
+                if n != posledny {
+                    (posledny, stabilny) = (n, Instant::now());
+                } else if n >= 44 && stabilny.elapsed() > Duration::from_millis(300) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            pl.skonci();
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }
