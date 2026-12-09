@@ -10058,6 +10058,7 @@ mod skusky {
             let t = Instant::now();
             let r = pl.dopis(Duration::from_secs(2)).unwrap();
             let trvalo = t.elapsed();
+            println!("H152 dopis (služba zapisuje: {zapisuje_sluzba}) trval {trvalo:?}: {r}");
             assert!(
                 trvalo < Duration::from_millis(2200),
                 "služba zapisuje {zapisuje_sluzba}: {trvalo:?} – {r}"
