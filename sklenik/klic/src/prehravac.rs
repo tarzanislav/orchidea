@@ -1141,8 +1141,9 @@ fn slucka_zvuku(
             return Ok(());
         }
         kolo(p, u64::from(v.posunov), None);
-        // H126: Pokračovať z dávky – zariadenie sa pustí až po posunoch dávky (aj pri poradí Pokračovať, posun)
-        let mut pustit_zvuk = false;
+        // H126: Pokračovať z dávky – zariadenie sa pustí až po posunoch dávky (aj pri poradí Pokračovať, posun);
+        // H131: neskoršia Pauza tej istej dávky ho nepustí
+        let mut pustit_zvuk = PustenieZvuku::default();
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
             let st = p.stav(t);
@@ -1156,6 +1157,7 @@ fn slucka_zvuku(
                 Prikaz::Pauza if !st.pauza => {
                     p.pauza(t);
                     v.pauz += 1;
+                    pustit_zvuk.pauza();
                     if !z.pauza(true) {
                         pauza_bez_zvuku.zacni(st.cas_ns);
                     }
@@ -1164,7 +1166,9 @@ fn slucka_zvuku(
                 Prikaz::Pokracuj if st.pauza => {
                     p.pokracuj(t);
                     let c = pauza_bez_zvuku.pokracuj(None);
-                    pustit_zvuk |= c.is_none();
+                    if c.is_none() {
+                        pustit_zvuk.pokracuj();
+                    }
                     c
                 }
                 Prikaz::Posun(o) => st.cas_ns.map(|c| (c + o).max(0)),
@@ -1180,7 +1184,7 @@ fn slucka_zvuku(
                 cakajuci = None;
             }
         }
-        z.po_prikazoch(false, pustit_zvuk);
+        z.po_prikazoch(false, pustit_zvuk.pustit());
         let mut zapisane = false;
         let mut nema_zvuk = false;
         for _ in 0..64 {
@@ -1228,6 +1232,30 @@ fn slucka_zvuku(
         } else if nema_zvuk || cakajuci.is_some() {
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+}
+
+/// **H126/H131:** pustenie zariadenia zvuku po dávke príkazov kola slučky (`PrudZvuku::po_prikazoch` – až po
+/// posunoch dávky). H131 (nález H129 d1): rozhoduje posledné z Pokračovať a Pauza – dávka `[Pokračovať, Pauza]`
+/// (dvojklik OK, dávka z OSD alebo CEC počas pomalého kola) zariadenie nepustí: prehrávač stojí v pauze a zvuk
+/// v zariadení nesmie dohrať (hodiny zvuku by po pokračovaní poskočili).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PustenieZvuku(bool);
+
+impl PustenieZvuku {
+    /// Pokračovať (bez posunu na miesto pauzy) – zariadenie pustiť po dávke.
+    pub(crate) fn pokracuj(&mut self) {
+        self.0 = true;
+    }
+
+    /// Pauza – zariadenie ostáva pozastavené (aj keď skôr v dávke bolo Pokračovať).
+    pub(crate) fn pauza(&mut self) {
+        self.0 = false;
+    }
+
+    /// Pustiť zariadenie po dávke?
+    pub(crate) fn pustit(self) -> bool {
+        self.0
     }
 }
 
@@ -1301,8 +1329,8 @@ fn slucka(
         pret.poloha(p.stav(sys::monotonny_ns()).cas_ns);
         let mut posun_na: Option<(i64, u32)> = None;
         // H126 (nález H125 bod 2): Pokračovať z tejto dávky – zariadenie zvuku sa pustí až po posune tohto kola
-        // (`PrudZvuku::po_prikazoch`: najprv vyprázdniť), inak zahrá zvuk spred cieľa
-        let mut pustit_zvuk = false;
+        // (`PrudZvuku::po_prikazoch`: najprv vyprázdniť), inak zahrá zvuk spred cieľa; H131: Pauza po ňom nie
+        let mut pustit_zvuk = PustenieZvuku::default();
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
             let st = p.stav(t);
@@ -1316,6 +1344,7 @@ fn slucka(
                 Prikaz::Pauza if !st.pauza => {
                     p.pauza(t);
                     v.pauz += 1;
+                    pustit_zvuk.pauza();
                     if let Some(z) = zvuk.as_mut()
                         && !z.pauza(true)
                     {
@@ -1332,7 +1361,7 @@ fn slucka(
                             let stlaceni = posun_na.map_or(0, |(_, n)| n);
                             posun_na = Some((c, stlaceni));
                         }
-                        None => pustit_zvuk = true,
+                        None => pustit_zvuk.pokracuj(),
                     }
                 }
                 // H105: pretáčanie sa zbiera, presný cieľ z OSD (`PosunNa`) ide hneď
@@ -1371,7 +1400,7 @@ fn slucka(
         }
         // H126: zvuk po posune vyprázdniť a až potom pustiť pauzu
         if let Some(z) = zvuk.as_mut() {
-            z.po_prikazoch(posunute, pustit_zvuk);
+            z.po_prikazoch(posunute, pustit_zvuk.pustit());
         }
         // H74: strážca – po (re)štarte bez obrazu a dekodér 3 s nič nevrátil, hoci pakety čaká → znova od ďalšieho
         // bodu prístupu (IPTV 7. 12. 21:36: 16,5 s čierna obrazovka so zvukom, dekodovanych=8 zobrazenych=0)
@@ -2024,6 +2053,23 @@ const NV12_V4L2: u32 = v4l2::NV12;
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H131 (nález H129 d1): dávka príkazov jedného kola – rozhoduje posledné z Pokračovať a Pauza; dávka
+    /// `[Pokračovať, Pauza]` zariadenie zvuku nepustí (prehrávač ostáva v pauze), `[Pauza, Pokračovať]` áno.
+    #[test]
+    fn h131_davka_pokracuj_pauza_zvuk_nepusti() {
+        let mut d = PustenieZvuku::default();
+        assert!(!d.pustit(), "bez Pokračovať nič");
+        d.pokracuj();
+        d.pauza();
+        assert!(!d.pustit(), "[Pokračovať, Pauza] – zvuk počas pauzy nie");
+        d.pokracuj();
+        assert!(d.pustit(), "[Pokračovať, Pauza, Pokračovať]");
+        let mut d = PustenieZvuku::default();
+        d.pauza();
+        d.pokracuj();
+        assert!(d.pustit());
+    }
 
     /// H67: kláves preruší skúšku A6 (pred spustením aj počas nej) – obrazovka späť Domovu po uvoľnení (500 ms),
     /// skúška znova čaká na nečinnosť; bežný koniec prehrávača → hotovo.
