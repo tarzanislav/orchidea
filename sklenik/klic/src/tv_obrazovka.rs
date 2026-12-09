@@ -146,6 +146,9 @@ enum Vstup {
     Api(SpravaApi),
     /// H89: šetrič – rodinný album: fotka z vlákna albumu (alebo žiadna na karte)
     Album(crate::setric_album::SpravaAlbumu),
+    /// **H162:** meno a ikona dlaždíc S2 a S3 zo zberača (`_domov` na PC) – po štarte z karty, počas behu po riadku
+    /// `DOMOV_ZBERAC` od správcu systému
+    DomovZberaca(crate::domov_zberaca::Nacitane),
 }
 
 /// H68: správa pre obrazovky API tokenov.
@@ -616,14 +619,65 @@ fn aplikacia_hybridu_pri_starte(jazyk: &'static str, odosli: &mpsc::Sender<Vstup
 
 /// H48: meno a ikona dlaždice aplikácie hybridu do Domova – rovnaký mechanizmus ako vlastná dlaždica servera médií
 /// (C `Domov::nastav_dlazdicu`: PNG s alfou na podklade dlaždice). Bez mena a ikony naše meno a ikona doplnku.
+///
+/// **H162:** meno a ikona po poliach – zberač (`_domov/S2` na PC) > balík .deb > katalóg Domova.
 fn nastav_dlazdicu_hybridu(d: &mut Domov) -> Akcia {
     let a = APLIKACIA_HYBRIDU.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
-    d.nastav_dlazdicu(Aplikacia::Doplnok, a.meno.as_deref(), a.ikona.as_deref())
+    let z = DLAZDICE_ZBERACA.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (meno, ikona) =
+        crate::domov_zberaca::zluc(z.as_ref().map(|z| &z.s2), a.meno.as_deref(), a.ikona.as_deref());
+    d.nastav_dlazdicu(Aplikacia::Doplnok, meno.as_deref(), ikona.as_deref())
 }
 
 /// H48: je na Domove dlaždica aplikácie hybridu (na karte hybridný obraz aj balík)?
 fn je_aplikacia_hybridu() -> bool {
     APLIKACIA_HYBRIDU.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// **H162:** dlaždice S2 a S3 zo zberača (`None` = nič – platí karta a balík .deb) a odtlačok balíka, ktorý Domov
+/// ukazuje; zámok prevzatia – štart a riadok `DOMOV_ZBERAC` nezapisujú na kartu naraz.
+static DLAZDICE_ZBERACA: Mutex<Option<crate::domov_zberaca::DlazdiceZberaca>> = Mutex::new(None);
+static ODTLACOK_ZBERACA: Mutex<String> = Mutex::new(String::new());
+static PREVZATIE_ZBERACA: Mutex<()> = Mutex::new(());
+/// **H162:** vlastné meno a ikona servera médií z karty (`S3/APLIKACIA.TXT`, `S3/IKONA.*`) – nižšia prednosť než
+/// zberač.
+static KARTA_S3: Mutex<Option<crate::s3::DlazdicaKarty>> = Mutex::new(None);
+
+/// **H162:** balík zo zberača vo vlákne (karta sa pripája – nie v hlavnej slučke): pri štarte z karty a `/run`
+/// ([`crate::domov_zberaca::pri_starte`]), počas behu z `/run` ([`crate::domov_zberaca::prevezmi`]); výsledok príde
+/// ako [`Vstup::DomovZberaca`]. Do záznamu len áno/nie, rozmer ikony a odtlačok.
+fn domov_zberaca_vo_vlakne(pri_starte: bool, odosli: mpsc::Sender<Vstup>) {
+    use crate::domov_zberaca as dz;
+    let _ = std::thread::Builder::new().name("domov-zberac".into()).spawn(move || {
+        let _ = sys::nizka_priorita();
+        let _zamok = PREVZATIE_ZBERACA.lock().unwrap_or_else(|e| e.into_inner());
+        let karta = pd::karta();
+        let prijate = Path::new(dz::PRIJATE);
+        let n = if pri_starte {
+            Some(dz::pri_starte(karta.as_ref(), prijate))
+        } else {
+            let posledny = ODTLACOK_ZBERACA.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            dz::prevezmi(karta.as_ref(), prijate, &posledny)
+        };
+        let Some(n) = n else { return };
+        for r in &n.riadky {
+            println!("TV {r}");
+        }
+        if n.odtlacok.is_empty() {
+            return;
+        }
+        *ODTLACOK_ZBERACA.lock().unwrap_or_else(|e| e.into_inner()) = n.odtlacok.clone();
+        let _ = odosli.send(Vstup::DomovZberaca(n));
+    });
+}
+
+/// **H162:** dlaždica servera médií (S3) – meno a ikona po poliach: zberač > karta `S3/…` > katalóg Domova.
+fn nastav_dlazdicu_s3(d: &mut Domov) -> Akcia {
+    let z = DLAZDICE_ZBERACA.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let k = KARTA_S3.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    let (meno, ikona) =
+        crate::domov_zberaca::zluc(z.as_ref().map(|z| &z.s3), k.meno.as_deref(), k.ikona.as_deref());
+    d.nastav_dlazdicu(Aplikacia::MedialnyServer, meno.as_deref(), ikona.as_deref())
 }
 
 /// H37: koniec Domova – čítanie balíka zastaviť a počkať naň (oddiel karty sa odpojí, nič neostane pripojené).
@@ -2380,6 +2434,11 @@ pub fn prikaz() -> i32 {
             if crate::hlasitost::riadok_domova(&r) {
                 continue;
             }
+            // H162: nový balík `_domov` od zberača v `/run` – prevezme ho vlákno (karta), dlaždice sa prekreslia
+            if r.trim() == crate::domov_zberaca::RIADOK_DOMOVU {
+                domov_zberaca_vo_vlakne(false, tx.clone());
+                continue;
+            }
             // H70: tlačidlá ovládača TV okrem šípok, OK a číslic do záznamu s kódom CEC – ktorý kód posiela „Domov“
             // televízora (vlastník 7. 12. 21:10: Domov na ovládači TV nefungoval)
             if let Some(z) = popis_kodu_cec(&r) {
@@ -3739,7 +3798,8 @@ fn prehraj_s3(
                 | Vstup::Doplnky(_)
                 | Vstup::AplikaciaHybridu(_)
                 | Vstup::Api(_)
-                | Vstup::Album(_)),
+                | Vstup::Album(_)
+                | Vstup::DomovZberaca(_)),
             ) => ine.push(x),
             // správca systému zavrel vstup – film sa zastaví, Domov potom skončí
             Ok(Vstup::Koniec) => {
@@ -5235,6 +5295,8 @@ fn beh(
     };
     // H37: dlaždica aplikácie hybridu (S2) – meno a ikona z balíka na karte
     aplikacia_hybridu_pri_starte(jazyk.kod(), odosli);
+    // H162: meno a ikona dlaždíc S2 a S3 zo zberača – z karty (a novší z `/run`) vo vlákne
+    domov_zberaca_vo_vlakne(true, odosli.clone());
     let mut d = Domov::so_stupnicou(udaje(pocasie.clone()), st);
     if je_aplikacia_hybridu() {
         let _ = nastav_dlazdicu_hybridu(&mut d);
@@ -5627,10 +5689,32 @@ fn beh(
                 }
             }
             // vlastník 6. 12.: vlastné meno a ikona dlaždice servera médií (z karty) – Domov ich nakreslí hneď
+            // H162: zberač (`_domov` na PC) má prednosť po poliach
             Ok(Vstup::S3(crate::s3::SpravaS3::Dlazdica(k))) => {
-                let _ = d.nastav_dlazdicu(Aplikacia::MedialnyServer, k.meno.as_deref(), k.ikona.as_deref());
+                *KARTA_S3.lock().unwrap_or_else(|e| e.into_inner()) = Some(k);
+                let _ = nastav_dlazdicu_s3(&mut d);
                 if s3.is_none() && okno.is_none() {
                     o.kresli(&d, &v);
+                }
+            }
+            // H162: meno a ikona dlaždíc S2 a S3 zo zberača – pri zmene počas behu sa dlaždice prekreslia bez reštartu
+            // (ikona sa dekóduje raz v `nastav_dlazdicu`); S2 len keď je jej dlaždica (hybrid a balík na karte)
+            Ok(Vstup::DomovZberaca(n)) => {
+                let nove = n.dlazdice;
+                let zmena = {
+                    let mut z = DLAZDICE_ZBERACA.lock().unwrap_or_else(|e| e.into_inner());
+                    let zmena = *z != nove;
+                    *z = nove;
+                    zmena
+                };
+                if zmena {
+                    let _ = nastav_dlazdicu_s3(&mut d);
+                    if je_aplikacia_hybridu() {
+                        let _ = nastav_dlazdicu_hybridu(&mut d);
+                    }
+                    if o.obraz() == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
+                        o.kresli(&d, &v);
+                    }
                 }
             }
             Ok(Vstup::S3(sprava)) => {
@@ -6164,7 +6248,8 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
                 | Vstup::Doplnky(_)
                 | Vstup::AplikaciaHybridu(_)
                 | Vstup::Api(_)
-                | Vstup::Album(_)),
+                | Vstup::Album(_)
+                | Vstup::DomovZberaca(_)),
             ) => ine.push(x),
             // ako predtým: film dobehne, Domov potom skončí
             Ok(Vstup::Koniec) => koniec.set(true),
@@ -6920,6 +7005,12 @@ impl RiadenieTv {
         z.so_setricom(self.setric)
     }
 
+    /// **H162:** nový balík `_domov` od zberača v `/run` – bežiacemu Domovu riadok `DOMOV_ZBERAC` (existujúca rúra,
+    /// žiadny časovač); Domov, ktorý nebeží, si balík prečíta pri štarte.
+    pub fn domov_zo_zberaca(&mut self) {
+        self.posli(crate::domov_zberaca::RIADOK_DOMOVU);
+    }
+
     /// A8 (4. 12. 2026): Domov poslal `VYPNUT` od posledného volania.
     pub fn vezmi_vypnut(&mut self) -> bool {
         std::mem::take(&mut self.vypnut)
@@ -7020,6 +7111,46 @@ fn spusti_tv(po_hybride: bool, po_merani: bool) -> std::io::Result<Tv> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H162:** dlaždica servera médií (S3) po poliach – zberač > karta `S3/…` > katalóg; zmena balíka zberača
+    /// prekreslí dlaždicu (nové meno, Domov vráti prekreslenie), „nič“ vráti kartu, bez karty katalóg.
+    #[test]
+    fn h162_dlazdica_s3_prednost_zberaca_po_poliach() {
+        use crate::domov_zberaca::{DlazdiceZberaca, Pole};
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+        let mut d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+        *KARTA_S3.lock().unwrap() =
+            Some(crate::s3::DlazdicaKarty { meno: Some("Karta".into()), ikona: None });
+        *DLAZDICE_ZBERACA.lock().unwrap() = Some(DlazdiceZberaca {
+            s3: Pole { meno: Some("Kino".into()), ikona: None },
+            ..Default::default()
+        });
+        assert!(matches!(nastav_dlazdicu_s3(&mut d), Akcia::Prekresli(_)));
+        assert_eq!(d.vlastne_meno(Aplikacia::MedialnyServer), Some("Kino"));
+        // vlastník zmenil meno na PC
+        *DLAZDICE_ZBERACA.lock().unwrap() = Some(DlazdiceZberaca {
+            s3: Pole { meno: Some("Moja aplikácia".into()), ikona: None },
+            ..Default::default()
+        });
+        assert!(matches!(nastav_dlazdicu_s3(&mut d), Akcia::Prekresli(_)));
+        assert_eq!(d.vlastne_meno(Aplikacia::MedialnyServer), Some("Moja aplikácia"));
+        // „nič“ zo zberača → karta; bez karty → katalóg (žiadne vlastné meno)
+        *DLAZDICE_ZBERACA.lock().unwrap() = None;
+        let _ = nastav_dlazdicu_s3(&mut d);
+        assert_eq!(d.vlastne_meno(Aplikacia::MedialnyServer), Some("Karta"));
+        *KARTA_S3.lock().unwrap() = None;
+        let _ = nastav_dlazdicu_s3(&mut d);
+        assert_eq!(d.vlastne_meno(Aplikacia::MedialnyServer), None);
+    }
+
+    /// **H162:** riadok správcu systému `DOMOV_ZBERAC` nie je tlačidlo (vstup slučky nevznikne – spracuje ho vlákno).
+    #[test]
+    fn h162_riadok_domov_zberac_nie_je_tlacidlo() {
+        assert!(vstup_z_riadku(crate::domov_zberaca::RIADOK_DOMOVU).is_none());
+        let mut r = RiadenieTv::nove();
+        r.domov_zo_zberaca(); // Domov nebeží – nič sa nestane
+        assert!(!r.bezi());
+    }
 
     /// **H153 (nález H151):** register vlákna S3 – dvaja súčasne (skúška spojenia po štarte a otvorenie S3) spustia
     /// najviac jedno vlákno; druhý dostane to isté (správy idú do jedného kanála). Chyba spustenia sa nezapamätá.

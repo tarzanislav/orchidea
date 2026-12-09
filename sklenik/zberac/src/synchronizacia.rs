@@ -41,7 +41,7 @@ pub fn bezpecna(c: &str) -> bool {
         && c.split('/').all(|k| !k.is_empty() && k != "." && k != ".." && !k.chars().any(char::is_control))
 }
 
-/// Súbory, ktoré sa nesynchronizujú (programy a ich zálohy, rozpísané súbory, balíky aktualizácie).
+/// Súbory, ktoré sa nesynchronizujú (programy a ich zálohy, rozpísané súbory, balíky aktualizácie, H162: `_domov`).
 ///
 /// **Balíky aktualizácie (`_aktualizacia/`) sa medzi PC a serverom neprenášajú** (28. 11. 2026, 22:25): antivírus
 /// na PC vyhodnotil zberač, ktorý po sieti prijímal programy (`init`, `orchidea-zberac` zo servera), ako škodlivý
@@ -52,6 +52,12 @@ fn vynechat(cesta: &str) -> bool {
         || cesta.starts_with("_aktualizacia/")
         // spotreba limitu z okna zberača patrí len tomuto PC – na server ani späť (vlastník 29. 11. 2026)
         || cesta == crate::sklad::SPOTREBA_LIMITU
+        // H162: `_domov` (meno a ikona dlaždíc S2 a S3) vlastník mení na PC – súbory sa prepisujú, nielen rastú;
+        // synchronizácia by na PC priniesla kópie `.zo-servera`. Ide ako balík (`domov.rs`), server ho drží v slotoch
+        // `.domov-od-pc/`, ktoré sa na PC neprenášajú (meno bez `_` – pravidlo nižšie, tu ešte výslovne).
+        || cesta.split('/').next().is_some_and(|p| {
+            p.eq_ignore_ascii_case(sklenik_korene::domov::PRIECINOK) || p == crate::domov::ULOZENY
+        })
         // A11: riadiace súbory správcu systému na karte servera (VIDEO-BEZI.TXT, JADRA-SPANOK.TXT …) – patria karte
         || (!cesta.contains('/') && meno.ends_with(".TXT") && meno == meno.to_uppercase())
         // v koreni MERANIA sa prenášajú len súbory zberača (`_…`) a priečinky krabičiek („NN názov (adresa)“);

@@ -45,6 +45,8 @@ pub struct Zberac {
     /// H17: súbor nastavenia služby sledovania pozretého (priečinok nastavenia ORCHIDEA, nikdy MERANIA) –
     /// [`crate::sledovanie`]; `None` = zberač ho nepozná (krabičky dostanú „nezname“).
     pub sledovanie: Option<std::path::PathBuf>,
+    /// H162: balík `_domov` (meno a ikona dlaždíc S2 a S3 na Domove) – PC z priečinka, server posledný od PC
+    pub domov: crate::domov::Domov,
 }
 
 impl std::fmt::Debug for Zberac {
@@ -222,6 +224,8 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     | "kus-zberaca"
                     | sklenik_korene::sledovanie::ZIADOST_VERZIA
                     | sklenik_korene::sledovanie::ZIADOST_NASTAV
+                    | sklenik_korene::domov::ZIADOST_ODTLACOK
+                    | sklenik_korene::domov::ZIADOST_NASTAV
             )
         ) {
             // R272: zberač sa nevymení, kým krabičky posielajú
@@ -279,6 +283,47 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                         Some(format!("{od}: služba sledovania pozretého – {e}")),
                     ),
                     None => (zber::odpoved(&kluc, &nonce, "chyba priečinok nastavenia nie je známy"), None),
+                }
+            }
+            // H162: krabička sa pýta na balík `_domov` (meno a ikona dlaždíc S2 a S3) so svojím odtlačkom – rovnaký =
+            // prázdna odpoveď, inak celý balík; do okna raz na krabičku a odtlačok, bez mena a ikony
+            Some(sklenik_korene::domov::ZIADOST) => {
+                let (d, poslany) = z.domov.odpoved_krabicke(&z.sklad.koren, z.server, &sprava);
+                let kto = z.sklad.kto(&sprava);
+                let popis =
+                    poslany.filter(|a| z.ponuky.prvy_raz(&kto, &format!("domov {}", a.odtlacok))).map(|a| {
+                        format!(
+                            "{kto}: domov – balík _domov odovzdaný ({}, odtlačok {})",
+                            a.popis,
+                            sklenik_korene::domov::kratky(&a.odtlacok)
+                        )
+                    });
+                (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), popis)
+            }
+            // H162: PC sa pýta na odtlačok balíka `_domov` servera a posiela iný (len server ho prijme)
+            Some(sklenik_korene::domov::ZIADOST_ODTLACOK) if z.server => (
+                zber::odpoved(
+                    &kluc,
+                    &nonce,
+                    &format!("ok odtlacok={}", z.domov.odtlacok_servera(&z.sklad.koren)),
+                ),
+                None,
+            ),
+            Some(sklenik_korene::domov::ZIADOST_NASTAV) if z.server => {
+                match z.domov.prijmi_od_pc(&z.sklad.koren, &sprava.obsah) {
+                    Ok((o, ulozene)) => (
+                        zber::odpoved(&kluc, &nonce, &format!("ok odtlacok={o}")),
+                        ulozene.map(|a| {
+                            format!(
+                                "domov: balík _domov od PC prijatý ({}, odtlačok {})",
+                                a.popis,
+                                sklenik_korene::domov::kratky(&a.odtlacok)
+                            )
+                        }),
+                    ),
+                    Err(e) => {
+                        (zber::odpoved(&kluc, &nonce, &format!("chyba {e}")), Some(format!("{od}: {e}")))
+                    }
                 }
             }
             // A11: záložný zberač (zrkadlo) na PC sa synchronizuje so serverom

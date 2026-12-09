@@ -224,6 +224,10 @@ mod pozrete;
 // súbor API-TOKENY.TXT na 1. oddiele karty, ovládač v Nastaveniach; uloženie cez vlákno sledovania
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod api_tokeny;
+// H162 (A, 9. 12. 2026): meno a ikona dlaždíc S2 a S3 na Domove zo zberača (`_domov` v priečinku meraní na PC) –
+// otázka procesu 1, `/run`, karta `DOMOV/zberac-1|2`, prednosť po poliach
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod domov_zberaca;
 // H76 (A, 7. 12. 2026): nastavenia aplikácií (S3, Domov, IPTV, doplnky, služba sledovania) na 2. oddiele karty
 // v `ORCHIDEA/NASTAVENIA/` – prechod zo starých priečinkov (`.presunute`), záložná cesta na 1. oddiele
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
