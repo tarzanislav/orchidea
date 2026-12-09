@@ -2809,6 +2809,7 @@ impl RelaciaIptv {
                         v.zaznam.push(format!("IPTV: overujem zdroj ({z:?})"));
                         v.prikazy.push(PrikazIptv::Pridaj(z));
                         self.iny_zdroj = true;
+                        self.zabudni_vod();
                     }
                     Some(PrikazZdroja::ZrusOverenie) => v.zaznam.push("IPTV: overenie zrušené".into()),
                     Some(PrikazZdroja::Zavriet) => self.zavri(&mut v),
@@ -2854,6 +2855,7 @@ impl RelaciaIptv {
                             self.spat.clear();
                             self.obrazovka = ObrazovkaIptv::Ziadna;
                             self.iny_zdroj = true;
+                            self.zabudni_vod();
                         }
                     }
                     Some(P::Pridaj) => {
@@ -2866,6 +2868,7 @@ impl RelaciaIptv {
                             v.zaznam.push(format!("IPTV: odobrať zdroj {id}"));
                             // H131: odobratý aktívny zdroj – ďalšie stanice sú iného zdroja
                             self.iny_zdroj |= self.aktivny_zdroj.as_ref() == Some(&id);
+                            self.zabudni_vod();
                             v.prikazy.push(PrikazIptv::OdoberZdroj(id));
                         }
                     }
@@ -3011,6 +3014,14 @@ impl RelaciaIptv {
             v.zaznam.push(format!("IPTV: VOD – {druh:?}, kategórie sa načítajú"));
             v.prikazy.push(PrikazIptv::VodOtvor);
         }
+    }
+
+    /// **H131 (nález H129 D2):** zmena zdroja (otvorenie, pridanie, odobratie) – kategórie VOD v pamäti relácie
+    /// patria predošlému zdroju: preč, nový zdroj si ich vypýta znova (z pamäte vlákna alebo karty).
+    fn zabudni_vod(&mut self) {
+        self.vod_udaje = None;
+        self.vod_caka = false;
+        self.vod_predcitane = false;
     }
 
     /// Program a logá, ktoré si zoznam staníc pýta (viditeľné, každé raz).
@@ -3354,6 +3365,10 @@ impl RelaciaIptv {
                 let iny_zdroj = std::mem::take(&mut self.iny_zdroj)
                     || self.zdroj_stanic.as_ref().is_some_and(|z| *z != u.zdroj);
                 self.zdroj_stanic = Some(u.zdroj.clone());
+                // H131 (nález H129 D2): kategórie VOD predošlého zdroja preč
+                if iny_zdroj {
+                    self.zabudni_vod();
+                }
                 // overenie zrušené (Späť počas „Overujem…“) – výsledok zahodiť; vlákno zdroj už uložilo
                 if let ObrazovkaIptv::Pridanie(p) = &self.obrazovka
                     && p.stav() != orchidea_tv::iptv::StavZdroja::Overujem
@@ -3490,6 +3505,12 @@ impl RelaciaIptv {
             // istej obrazovke; samostatná knižnica (záložky Živé · Filmy · Seriály) sa už neotvára
             SpravaIptv::Vod(u) => {
                 self.vod_caka = false;
+                // H131 (nález H129 D2): kategórie VOD vypýtané pred zmenou zdroja (prišli po nej, pred stanicami
+                // nového zdroja) – zahodiť
+                if self.iny_zdroj {
+                    v.zaznam.push("IPTV: VOD kategórie predošlého zdroja – zahodené".into());
+                    return v;
+                }
                 let u = *u;
                 if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
                     && z.nastav_vod_udaje(u.clone()).is_some()
@@ -4102,6 +4123,72 @@ mod testy {
             matches!(r.obrazovka, ObrazovkaIptv::Stanice(_)),
             "po overení nového zdroja ostala obrazovka pridania (Overujem…)"
         );
+    }
+
+    /// H129 (kontrola): zmena zdroja v tej istej relácii – kategórie VOD predošlého zdroja nesmú ostať.
+    #[test]
+    fn h129_zmena_zdroja_kategorie_vod() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::iptv::{DruhVod, KategoriaVod, UdajeVod};
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        let mut u = udaje(20);
+        u.vod = true;
+        r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        let stare = UdajeVod {
+            zdroj: "Prvy".into(),
+            kategorie_filmov: vec![KategoriaVod { id: "10".into(), meno: "Akcne".into() }],
+            ..Default::default()
+        };
+        r.sprava(SpravaIptv::Vod(Box::new(stare)));
+        r.otvor_spravu_zdrojov();
+        let z = vec![ZdrojVyberu { id: "z2".into(), menovka: "Druhy".into(), xtream: true, aktivny: false }];
+        r.sprava(SpravaIptv::Zdroje(z));
+        assert_eq!(r.kluc(Kluc::Ok).prikazy, vec![PrikazIptv::OtvorZdroj("z2".into())]);
+        let mut u2 = udaje(5);
+        u2.vod = true;
+        let v = r.sprava(SpravaIptv::Stanice(Box::new(u2)));
+        eprintln!("H129 po zmene zdroja: {:?}", v.prikazy);
+        let v = r.otvor_vod(DruhVod::Filmy);
+        let ObrazovkaIptv::Stanice(zt) = &r.obrazovka else { panic!("Živá TV") };
+        eprintln!(
+            "H129 Filmy nového zdroja: príkazy {:?}, zdroj v hlavičke {:?}, kategórie {:?}",
+            v.prikazy,
+            zt.vod().map(|k| k.zdroj().to_string()),
+            zt.vod_kategorie()
+        );
+        assert!(
+            v.prikazy.contains(&PrikazIptv::VodOtvor) || v.prikazy.contains(&PrikazIptv::VodPredcitaj),
+            "kategórie VOD nového zdroja sa nevypýtali – ostali staré: {:?}",
+            v.prikazy
+        );
+    }
+
+    /// H131 (nález H129 D2): kategórie VOD predošlého zdroja, ktoré prišli po zmene zdroja (pred stanicami
+    /// nového), sa zahodia; nový zdroj si ich vypýta znova a Živá TV nového zdroja staré nemá.
+    #[test]
+    fn h131_neskore_kategorie_vod_po_zmene_zdroja() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::iptv::{KategoriaVod, UdajeVod};
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        let mut u = udaje(20);
+        u.vod = true;
+        r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        r.otvor_spravu_zdrojov();
+        let z = vec![ZdrojVyberu { id: "z2".into(), menovka: "Druhy".into(), xtream: true, aktivny: false }];
+        r.sprava(SpravaIptv::Zdroje(z));
+        assert_eq!(r.kluc(Kluc::Ok).prikazy, vec![PrikazIptv::OtvorZdroj("z2".into())]);
+        let stare = UdajeVod {
+            zdroj: "Prvy".into(),
+            kategorie_filmov: vec![KategoriaVod { id: "10".into(), meno: "Akcne".into() }],
+            ..Default::default()
+        };
+        r.sprava(SpravaIptv::Vod(Box::new(stare)));
+        let mut u2 = udaje(5);
+        u2.vod = true;
+        let v = r.sprava(SpravaIptv::Stanice(Box::new(u2)));
+        assert!(v.prikazy.contains(&PrikazIptv::VodPredcitaj), "{:?}", v.prikazy);
+        let ObrazovkaIptv::Stanice(zt) = &r.obrazovka else { panic!("Živá TV") };
+        assert!(!zt.ma_vod_udaje(), "kategórie VOD predošlého zdroja v Živej TV nového");
     }
 
     /// H57-4: pohyb v zameranom ľavom menu Živej TV kreslí len pás menu na uloženom obsahu – bod po bode rovnako
