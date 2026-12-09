@@ -178,6 +178,12 @@
 //! v RAM alebo na karte (aj zmenšený z originálu), sa po zapnutí náhľadov znova nesťahuje. Riadok `PLAGATY` má pole
 //! `nahlad=ano|nie` (aspoň jeden obrázok S3 dávky prišiel zo siete ako náhľad); náhľad odmietnutý kódom 403
 //! (originál s tým istým podpisom prišiel – podpis zrejme kryje aj `w` **\[H\]**) → originály a riadok s dôvodom.
+//!
+//! **H149 – zápis na kartu jedným vláknom** (kontrola H149 9. 12. 2026 [F skúška]: pri nečinnosti zapisovali všetky
+//! vlákna naraz, aj počas filmu – ďalšia obrazovka čakala na koniec dávky): najviac jedno vlákno kóduje a zapisuje
+//! ([`StavKarty::zapis_bezi`], dávka pod zámkom stavu), počas filmu nič (po návrate obrazovky), kódovanie pri
+//! nečinnosti ustúpi viditeľnému plagátu; pri konci procesu Domova zvyšok na kartu najviac 2 s
+//! ([`dopis_pri_konci`]); vlákna služby z prítomných jadier (aj zaparkovaných – [`pocet_vlakien`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
