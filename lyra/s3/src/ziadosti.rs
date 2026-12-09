@@ -314,7 +314,8 @@ pub fn sluzba_over(skupina: &str, nastavenia: Option<(&Json, &[&str])>) -> Ziado
 /// Filter zoznamu položiek (`GET /items`); prázdne polia sa neposielajú.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FilterPoloziek {
-    /// `kind` – `movie` alebo `series` ([`crate::DruhPolozky::text`])
+    /// `kind` – `movie` alebo `series` ([`crate::DruhPolozky::text`]); **H172:** bez druhu server vráti filmy aj
+    /// seriály (nie sezóny a diely – overené v kóde servera 9. 12. 2026)
     pub druh: Option<String>,
     /// `q` – hľadaný text
     pub hladaj: Option<String>,
@@ -330,7 +331,8 @@ pub struct FilterPoloziek {
     pub hdr: Option<bool>,
     /// `atmos` **\[H\]** (posiela sa `true`/`false`)
     pub atmos: Option<bool>,
-    /// `audio_lang`
+    /// `audio_lang` – **jedna** hodnota (ISO 639-1/639-2); H172: hodnotu s čiarkou server nepreloží a filter
+    /// potichu vynechá – viac jazykov len cez [`crate::kandidati::kombinacie`]
     pub jazyk_zvuku: Option<String>,
     /// `subtitle_lang`
     pub jazyk_titulkov: Option<String>,
@@ -400,6 +402,78 @@ pub fn deti(id: &str) -> Ziadost {
 pub fn pozrete(id: &str, pozrete: bool) -> Ziadost {
     let m = if pozrete { Metoda::Post } else { Metoda::Delete };
     Ziadost::nova(m, format!("/items/{}/watched", usek(id)), None, true)
+}
+
+/// **H172:** `GET /genres?kind=…` – žánre knižnice s počtom titulov; `druh` = `movie` alebo `series`, `None` = oba.
+pub fn zanre_druhu(druh: Option<&str>) -> Ziadost {
+    let cesta = match druh.filter(|d| !d.is_empty()) {
+        Some(d) => format!("/genres?kind={}", zakoduj(d)),
+        None => "/genres".into(),
+    };
+    Ziadost::nova(Metoda::Get, cesta, None, true)
+}
+
+// ------------------------------------------------------------------------- H172: zoznamy a označenia
+
+/// `PUT /items/{id}/favorite` (`zapnut`) alebo `DELETE` – titul do obľúbených používateľa / z nich (204).
+pub fn oblubene(id: &str, zapnut: bool) -> Ziadost {
+    let m = if zapnut { Metoda::Put } else { Metoda::Delete };
+    Ziadost::nova(m, format!("/items/{}/favorite", usek(id)), None, true)
+}
+
+/// `PUT /items/{id}/watchlist` (`zapnut`) alebo `DELETE` – titul do zoznamu „chcem vidieť“ / z neho (204).
+pub fn chcem_vidiet(id: &str, zapnut: bool) -> Ziadost {
+    let m = if zapnut { Metoda::Put } else { Metoda::Delete };
+    Ziadost::nova(m, format!("/items/{}/watchlist", usek(id)), None, true)
+}
+
+/// `GET /me/lists` – zoznamy prihláseného používateľa (obľúbené, chcem vidieť, vlastné) a zdieľané od iných.
+pub fn zoznamy() -> Ziadost {
+    Ziadost::nova(Metoda::Get, "/me/lists".into(), None, true)
+}
+
+/// `GET /lists/{id}` – zoznam a všetky jeho tituly v poradí zoznamu.
+pub fn zoznam(id: &str) -> Ziadost {
+    Ziadost::nova(Metoda::Get, format!("/lists/{}", usek(id)), None, true)
+}
+
+/// `POST /me/lists` `{name, description?, visibility?}` – nový vlastný zoznam (201). **Nie je idempotentný** – po
+/// chybe siete sa neopakuje (vrstva siete opakuje len idempotentné požiadavky).
+pub fn zoznam_novy(meno: &str, popis: Option<&str>, viditelnost: Option<&str>) -> Ziadost {
+    let telo = objekt(vec![
+        ("name", Some(meno.into())),
+        ("description", popis.map(Json::from)),
+        ("visibility", viditelnost.map(Json::from)),
+    ]);
+    Ziadost::nova(Metoda::Post, "/me/lists".into(), Some(telo), true)
+}
+
+/// `PATCH /lists/{id}` – zmena mena, popisu alebo viditeľnosti (len majiteľ; pri obľúbených a chcem vidieť len
+/// viditeľnosť); `None` = nemení sa.
+pub fn zoznam_uprav(id: &str, meno: Option<&str>, popis: Option<&str>, viditelnost: Option<&str>) -> Ziadost {
+    let telo = objekt(vec![
+        ("name", meno.map(Json::from)),
+        ("description", popis.map(Json::from)),
+        ("visibility", viditelnost.map(Json::from)),
+    ]);
+    Ziadost::nova(Metoda::Patch, format!("/lists/{}", usek(id)), Some(telo), true)
+}
+
+/// `DELETE /lists/{id}` – zmaže vlastný zoznam (obľúbené a chcem vidieť sa zmazať nedajú – server odmietne).
+pub fn zoznam_zmaz(id: &str) -> Ziadost {
+    Ziadost::nova(Metoda::Delete, format!("/lists/{}", usek(id)), None, true)
+}
+
+/// `PUT /lists/{id}/items/{polozka}` (`pridat`) alebo `DELETE` – titul do zoznamu / zo zoznamu (204).
+pub fn zoznam_polozka(zoznam: &str, polozka: &str, pridat: bool) -> Ziadost {
+    let m = if pridat { Metoda::Put } else { Metoda::Delete };
+    Ziadost::nova(m, format!("/lists/{}/items/{}", usek(zoznam), usek(polozka)), None, true)
+}
+
+/// `PUT /lists/{id}/order` `{items: […]}` – nové poradie titulov vlastného zoznamu.
+pub fn zoznam_poradie(zoznam: &str, polozky: &[&str]) -> Ziadost {
+    let telo = objekt(vec![("items", Some(Json::Pole(polozky.iter().map(|p| Json::from(*p)).collect())))]);
+    Ziadost::nova(Metoda::Put, format!("/lists/{}/order", usek(zoznam)), Some(telo), true)
 }
 
 /// `DELETE /hls/{id}` – koniec relácie HLS (server prestane pripravovať úseky).
@@ -478,6 +552,42 @@ mod skusky {
         assert_eq!(deti("serial 1").cesta, "/items/serial%201/children");
         assert_eq!(schopnosti_uloz("17", &Schopnosti::nove()).metoda, Metoda::Put);
         assert_eq!(schopnosti_uloz("17", &Schopnosti::nove()).cesta, "/devices/17/capabilities");
+    }
+
+    #[test]
+    fn h172_zoznamy_a_oznacenia() {
+        let t = |z: Ziadost| (z.metoda, z.cesta, z.telo, z.s_tokenom);
+        assert_eq!(t(oblubene("m 1", true)), (Metoda::Put, "/items/m%201/favorite".into(), None, true));
+        assert_eq!(oblubene("m1", false).metoda, Metoda::Delete);
+        assert_eq!(t(chcem_vidiet("m1", true)), (Metoda::Put, "/items/m1/watchlist".into(), None, true));
+        assert_eq!(chcem_vidiet("m1", false).metoda, Metoda::Delete);
+        assert_eq!(t(zoznamy()), (Metoda::Get, "/me/lists".into(), None, true));
+        assert_eq!(zoznam("..").cesta, "/lists/%2E%2E", "identifikátor nikdy neskočí v ceste");
+        assert_eq!(
+            t(zoznam_novy("Na víkend", None, None)),
+            (Metoda::Post, "/me/lists".into(), Some(r#"{"name":"Na víkend"}"#.into()), true)
+        );
+        assert_eq!(
+            zoznam_novy("A", Some("pre deti"), Some("shared")).telo.as_deref(),
+            Some(r#"{"name":"A","description":"pre deti","visibility":"shared"}"#)
+        );
+        assert_eq!(
+            t(zoznam_uprav("z1", None, None, Some("private"))),
+            (Metoda::Patch, "/lists/z1".into(), Some(r#"{"visibility":"private"}"#.into()), true)
+        );
+        assert_eq!(t(zoznam_zmaz("z1")), (Metoda::Delete, "/lists/z1".into(), None, true));
+        assert_eq!(
+            t(zoznam_polozka("z/1", "m1", true)),
+            (Metoda::Put, "/lists/z%2F1/items/m1".into(), None, true)
+        );
+        assert_eq!(zoznam_polozka("z1", "m1", false).metoda, Metoda::Delete);
+        assert_eq!(
+            t(zoznam_poradie("z1", &["b", "a"])),
+            (Metoda::Put, "/lists/z1/order".into(), Some(r#"{"items":["b","a"]}"#.into()), true)
+        );
+        assert_eq!(zanre_druhu(None).cesta, "/genres");
+        assert_eq!(zanre_druhu(Some("movie")).cesta, "/genres?kind=movie");
+        assert_eq!(zanre_druhu(Some("")).cesta, "/genres");
     }
 
     #[test]
