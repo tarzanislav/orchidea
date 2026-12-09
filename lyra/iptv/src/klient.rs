@@ -69,6 +69,13 @@ pub trait Prenos {
     /// [`Chyba::Siet`] alebo [`Chyba::Adresa`] **bez hesla** ([`Chyba::zo_siete`]).
     fn posli(&mut self, url: &Url, polia: &[(&str, &str)]) -> Result<Odpoved, Chyba>;
 
+    /// **H131 (nález H129 d2):** ako [`Prenos::posli`] pre zoznam (M3U, XMLTV, EPG, JSON Xtream) – telo do konca
+    /// spojenia bez close_notify (TLS) sa prijme s upozornením ([`RIADOK_BEZ_CLOSE_NOTIFY`]); obrázky (logá,
+    /// plagáty) a ostatné idú cez [`Prenos::posli`] prísne (skrátené telo = chyba). Predvolene ako `posli`.
+    fn posli_zoznam(&mut self, url: &Url, polia: &[(&str, &str)]) -> Result<Odpoved, Chyba> {
+        self.posli(url, polia)
+    }
+
     /// H59: odpovede na (novom, znovu použitom) spojení od posledného volania – len čísla; prenos bez bazéna
     /// (skúšky, bez siete) `(0, 0)`.
     fn spojenia(&mut self) -> (usize, usize) {
@@ -142,8 +149,9 @@ impl PrenosSiete {
     }
 }
 
-impl Prenos for PrenosSiete {
-    fn posli(&mut self, url: &Url, polia: &[(&str, &str)]) -> Result<Odpoved, Chyba> {
+impl PrenosSiete {
+    /// `zoznam` – H131: telo bez close_notify prijať (zoznam), inak prísne.
+    fn posli_s(&mut self, url: &Url, polia: &[(&str, &str)], zoznam: bool) -> Result<Odpoved, Chyba> {
         let n = http::Nastavenie {
             cakanie: self.cakanie,
             necinnost: self.necinnost,
@@ -153,10 +161,13 @@ impl Prenos for PrenosSiete {
         // H59: GET z bazéna (živé nečinné spojenie, inak nové; po zavretom raz znova na novom)
         let mut o = bazen::ziadaj(self.bazen, http::Metoda::Get, url, polia, None, &mut *self.preloz, &n)
             .map_err(|z| Chyba::zo_siete(z.chyba))?;
-        // H126 (nález H125 bod 4): klient IPTV sťahuje len zoznamy (M3U, XMLTV, EPG, zoznamy Xtream v JSON) –
-        // telo do konca spojenia od servera, ktorý close_notify neposiela, sa prijme s upozornením do denníka
-        // (skrátený JSON, XMLTV či .gz rozbor aj tak odmietne); S3 a aktualizácie ostávajú prísne (iný klient)
-        o.telo.koniec_bez_close_notify(http::KoniecBezCloseNotify::Prijat(upozorni_bez_close_notify));
+        // H126 (nález H125 bod 4): zoznamy (M3U, XMLTV, EPG, zoznamy Xtream v JSON) – telo do konca spojenia od
+        // servera, ktorý close_notify neposiela, sa prijme s upozornením do denníka (skrátený JSON, XMLTV či .gz
+        // rozbor aj tak odmietne, M3U len s úplným posledným riadkom – `nacitaj_m3u`); S3 a aktualizácie ostávajú
+        // prísne (iný klient). H131 (nález H129 d2): logá a plagáty prísne (predvolené – skrátený obrázok nie)
+        if zoznam {
+            o.telo.koniec_bez_close_notify(http::KoniecBezCloseNotify::Prijat(upozorni_bez_close_notify));
+        }
         if o.znova {
             self.spojenia.1 += 1;
         } else {
@@ -167,6 +178,16 @@ impl Prenos for PrenosSiete {
         let telo =
             o.telo.kratke_do_pamate(KRATKE_TELO).map_err(|e| Chyba::zo_siete(http::Chyba::Spojenie(e)))?;
         Ok(Odpoved { hlavicka: o.hlavicka, telo })
+    }
+}
+
+impl Prenos for PrenosSiete {
+    fn posli(&mut self, url: &Url, polia: &[(&str, &str)]) -> Result<Odpoved, Chyba> {
+        self.posli_s(url, polia, false)
+    }
+
+    fn posli_zoznam(&mut self, url: &Url, polia: &[(&str, &str)]) -> Result<Odpoved, Chyba> {
+        self.posli_s(url, polia, true)
     }
 
     fn spojenia(&mut self) -> (usize, usize) {
@@ -179,8 +200,31 @@ impl Prenos for PrenosSiete {
 pub const RIADOK_BEZ_CLOSE_NOTIFY: &str =
     "IPTV_UPOZORNENIE zoznam: telo bez close_notify (TLS, do konca spojenia) – prijaté, môže byť skrátené";
 
+/// H131: telá bez close_notify v procese (počítadlo riadka [`RIADOK_BEZ_CLOSE_NOTIFY`]).
+static BEZ_CLOSE_NOTIFY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    /// H131: telá bez close_notify prečítané v tomto vlákne – `nacitaj_m3u` tak spozná svoje telo (číta ho samo).
+    static BEZ_CLOSE_NOTIFY_VLAKNA: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn upozorni_bez_close_notify() {
-    println!("{RIADOK_BEZ_CLOSE_NOTIFY}");
+    BEZ_CLOSE_NOTIFY_VLAKNA.with(|c| c.set(c.get().wrapping_add(1)));
+    let n = BEZ_CLOSE_NOTIFY.fetch_add(1, std::sync::atomic::Ordering::Relaxed).saturating_add(1);
+    if let Some(r) = riadok_bez_close_notify(n) {
+        println!("{r}");
+    }
+}
+
+/// **H131 (nález H129 d2):** riadok upozornenia pre `n`-té telo bez close_notify v procese – prvé raz, potom len
+/// pri 10., 100., 1000. … (počítadlo `pocet=`); server, ktorý close_notify neposiela vôbec, tak nezahltí denník
+/// riadkom pri každom programe stanice.
+fn riadok_bez_close_notify(n: u64) -> Option<String> {
+    let mut m = 1u64;
+    while m < n {
+        m = m.saturating_mul(10);
+    }
+    (m == n).then(|| format!("{RIADOK_BEZ_CLOSE_NOTIFY} pocet={n}"))
 }
 
 /// Limity tiel odpovedí.
@@ -238,14 +282,19 @@ impl Klient {
     }
 
     /// GET s presmerovaniami; vráti úspešnú odpoveď (2xx) a adresu, z ktorej prišla. Chybový stav → [`Chyba::Stav`].
-    fn otvor_s_adresou(&mut self, adresa: &str) -> Result<(Odpoved, Url), Chyba> {
+    /// `zoznam` – H131: [`Prenos::posli_zoznam`] (telo bez close_notify sa prijme), inak [`Prenos::posli`].
+    fn otvor_s_adresou(&mut self, adresa: &str, zoznam: bool) -> Result<(Odpoved, Url), Chyba> {
         let mut url = Url::rozober(adresa).map_err(Chyba::zo_siete)?;
         let mut polia: Vec<(&str, &str)> = Vec::new();
         if let Some(u) = &self.user_agent {
             polia.push(("User-Agent", u));
         }
         for _ in 0..=http::NAJVIAC_PRESMEROVANI {
-            let o = self.prenos.posli(&url, &polia)?;
+            let o = if zoznam {
+                self.prenos.posli_zoznam(&url, &polia)?
+            } else {
+                self.prenos.posli(&url, &polia)?
+            };
             let stav = o.stav();
             if je_presmerovanie(stav)
                 && let Some(kam) = o.hlavicka.pole("location").map(str::to_string)
@@ -265,9 +314,15 @@ impl Klient {
         Err(Chyba::Siet("priveľa presmerovaní".into()))
     }
 
-    /// Otvorí adresu (GET s presmerovaniami) – telo na čítanie prúdom. Chybový stav → [`Chyba::Stav`].
+    /// Otvorí adresu (GET s presmerovaniami) – telo na čítanie prúdom. Chybový stav → [`Chyba::Stav`]. H131: prísne
+    /// – telo bez close_notify (TLS) je chyba (logá, plagáty); zoznam cez [`Klient::otvor_zoznam`].
     pub fn otvor(&mut self, adresa: &str) -> Result<Odpoved, Chyba> {
-        self.otvor_s_adresou(adresa).map(|(o, _)| o)
+        self.otvor_s_adresou(adresa, false).map(|(o, _)| o)
+    }
+
+    /// **H131:** ako [`Klient::otvor`] pre zoznam (XMLTV, EPG, JSON) – telo bez close_notify sa prijme s upozornením.
+    pub fn otvor_zoznam(&mut self, adresa: &str) -> Result<Odpoved, Chyba> {
+        self.otvor_s_adresou(adresa, true).map(|(o, _)| o)
     }
 
     // ------------------------------------------------------------------------------------------- M3U
@@ -276,9 +331,17 @@ impl Klient {
     /// (RFC 3986 5). Adresa jedného prúdu HLS (zoznam s `#EXT-X-…`) dá zoznam s jednou stanicou. Odpoveď bez
     /// `#EXTM3U`, v ktorej položky nie sú adresy (napr. stránka HTML), je chyba.
     pub fn nacitaj_m3u(&mut self, adresa: &str) -> Result<ZoznamStanic, Chyba> {
-        let (mut o, url) = self.otvor_s_adresou(adresa)?;
+        let (mut o, url) = self.otvor_s_adresou(adresa, true)?;
+        let pred = BEZ_CLOSE_NOTIFY_VLAKNA.with(std::cell::Cell::get);
         let b = o.cele(self.limity.bajtov_m3u)?;
         drop(o);
+        // H131 (nález H129 d2): telo do konca spojenia bez close_notify – prijme sa, len ak je posledný riadok
+        // úplný (inak skrátený zoznam: menej staníc a odrezaná adresa poslednej by sa uložili do pamäte staníc)
+        if BEZ_CLOSE_NOTIFY_VLAKNA.with(std::cell::Cell::get) != pred && !b.ends_with(b"\n") {
+            return Err(Chyba::Siet(
+                "zoznam M3U skrátený (TLS bez close_notify, posledný riadok neúplný)".into(),
+            ));
+        }
         let t = m3u::dekoduj(&b)?;
         drop(b);
         let zaklad = url.to_string();
@@ -322,7 +385,7 @@ impl Klient {
     ) -> Result<Vec<u8>, Chyba> {
         let a = p.adresa_api(akcia, parametre);
         let najviac = self.limity.bajtov_json;
-        match self.otvor(&a) {
+        match self.otvor_zoznam(&a) {
             Ok(mut o) => o.cele(najviac),
             Err(Chyba::Stav(401 | 403)) => Err(Chyba::Prihlasenie(None)),
             Err(e) => Err(e),
@@ -431,7 +494,7 @@ impl Klient {
 
     /// Program XMLTV z adresy (aj zbalený `.xml.gz`) – prúdom, s oknom a filtrom staníc.
     pub fn program(&mut self, adresa: &str, filter: &FiltrProgramu) -> Result<Program, Chyba> {
-        let mut o = self.otvor(adresa)?;
+        let mut o = self.otvor_zoznam(adresa)?;
         rozober_program(&mut o.telo, filter.clone(), self.limity.program)
     }
 
@@ -490,5 +553,94 @@ mod skusky {
         let e = k.otvor("ftp://jan:Tajne9@iptv.example/a").unwrap_err();
         assert!(matches!(e, Chyba::Adresa(_)) && !e.to_string().contains("Tajne9"), "{e}");
         assert!(!format!("{k:?}").contains("iptv"));
+    }
+
+    /// Telo, ktoré na konci zavolá upozornenie ako telo TLS bez close_notify (`KoniecBezCloseNotify::Prijat`).
+    struct TeloBezCloseNotify(io::Cursor<Vec<u8>>, bool);
+
+    impl Read for TeloBezCloseNotify {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            let n = self.0.read(b)?;
+            if n == 0 && !std::mem::replace(&mut self.1, true) {
+                upozorni_bez_close_notify();
+            }
+            Ok(n)
+        }
+    }
+
+    /// Prenos s jedným telom; `bez_close_notify` = telo skončí ako TLS bez close_notify. Zapisuje, ktorou cestou
+    /// išla požiadavka (`z` = zoznam, `o` = prísne).
+    struct PrenosTela {
+        telo: Vec<u8>,
+        bez_close_notify: bool,
+        cesty: std::sync::Arc<std::sync::Mutex<String>>,
+    }
+
+    impl PrenosTela {
+        fn odpoved(&self) -> Odpoved {
+            let h = Hlavicka { stav: 200, dovod: "OK".into(), polia: Vec::new() };
+            let c = io::Cursor::new(self.telo.clone());
+            let telo: Box<dyn Read + Send> =
+                if self.bez_close_notify { Box::new(TeloBezCloseNotify(c, false)) } else { Box::new(c) };
+            Odpoved { hlavicka: h, telo }
+        }
+    }
+
+    impl Prenos for PrenosTela {
+        fn posli(&mut self, _: &Url, _: &[(&str, &str)]) -> Result<Odpoved, Chyba> {
+            self.cesty.lock().unwrap().push('o');
+            Ok(self.odpoved())
+        }
+        fn posli_zoznam(&mut self, _: &Url, _: &[(&str, &str)]) -> Result<Odpoved, Chyba> {
+            self.cesty.lock().unwrap().push('z');
+            Ok(self.odpoved())
+        }
+    }
+
+    fn klient(telo: &[u8], bez_close_notify: bool) -> (Klient, std::sync::Arc<std::sync::Mutex<String>>) {
+        let cesty = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let p = PrenosTela { telo: telo.to_vec(), bez_close_notify, cesty: cesty.clone() };
+        (Klient::novy(Box::new(p)), cesty)
+    }
+
+    /// H131 (nález H129 d2): M3U bez close_notify sa prijme len s úplným posledným riadkom; skrátený (odrezaná
+    /// adresa poslednej stanice) je chyba siete – pamäť staníc ostane.
+    #[test]
+    fn h131_m3u_bez_close_notify_len_uplny() {
+        let cely =
+            b"#EXTM3U\n#EXTINF:-1,Prva\nhttp://iptv.test/1.ts\n#EXTINF:-1,Druha\nhttp://iptv.test/2.ts\n";
+        let skrateny = &cely[..cely.len() - 6];
+        let (mut k, _) = klient(skrateny, true);
+        let e = k.nacitaj_m3u("http://iptv.test/a.m3u").expect_err("skrátený M3U bez close_notify");
+        assert!(matches!(e, Chyba::Siet(_)), "{e:?}");
+        let (mut k, _) = klient(cely, true);
+        assert_eq!(k.nacitaj_m3u("http://iptv.test/a.m3u").unwrap().stanice.len(), 2);
+        // riadne ukončené telo (close_notify, dĺžka tela) ako doteraz
+        let (mut k, _) = klient(skrateny, false);
+        assert_eq!(k.nacitaj_m3u("http://iptv.test/a.m3u").unwrap().stanice.len(), 2);
+    }
+
+    /// H131 (nález H129 d2): zoznamy (M3U, JSON Xtream, XMLTV) cez `posli_zoznam`, ostatné (logá, plagáty –
+    /// `otvor`) prísne cez `posli`.
+    #[test]
+    fn h131_zoznamy_a_obrazky_inou_cestou() {
+        let (mut k, cesty) = klient(b"#EXTM3U\n#EXTINF:-1,A\nhttp://iptv.test/1.ts\n", false);
+        k.nacitaj_m3u("http://iptv.test/a.m3u").unwrap();
+        k.otvor("http://iptv.test/logo.png").unwrap();
+        assert_eq!(cesty.lock().unwrap().as_str(), "zo");
+        let (mut k, cesty) = klient(b"[]", false);
+        let p = PrihlasenieXtream { server: "http://iptv.test".into(), meno: "m".into(), heslo: "h".into() };
+        k.xtream_kategorie(&p, DruhObsahu::Filmy).unwrap();
+        let _ = k.program("http://iptv.test/epg.xml", &FiltrProgramu::okolo(0));
+        assert_eq!(cesty.lock().unwrap().as_str(), "zz");
+    }
+
+    /// H131 (nález H129 d2): upozornenie bez close_notify – prvé raz, potom len pri 10., 100. … (počítadlo).
+    #[test]
+    fn h131_upozornenie_raz_s_pocitadlom() {
+        let riadky: Vec<u64> = (1..=1000).filter(|&n| riadok_bez_close_notify(n).is_some()).collect();
+        assert_eq!(riadky, vec![1, 10, 100, 1000]);
+        assert!(riadok_bez_close_notify(10).unwrap().ends_with("pocet=10"));
+        let _ = riadok_bez_close_notify(u64::MAX);
     }
 }

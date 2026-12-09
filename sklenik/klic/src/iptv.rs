@@ -892,6 +892,13 @@ fn kluc_pamate_vod(zdroj: &str) -> String {
     format!("vod-{zdroj}")
 }
 
+/// **H131 (nález H129 d2):** prepísať pamäť staníc zoznamom zo siete? Nie, keď staníc výrazne ubudlo (pod
+/// polovicu doterajších) – skrátený zoznam (telo bez close_notify, výpadok servera) by pamäť pokazil do ďalšej
+/// obnovy; zoznam na obrazovke sa mení aj tak.
+fn prepisat_pamat(predtym: Option<usize>, teraz: usize) -> bool {
+    predtym.is_none_or(|p| teraz.saturating_mul(2) >= p)
+}
+
 /// H120: kategórie VOD na kartu – značka, potom riadky `F|S<TAB>id<TAB>meno` (bez adries a hesiel; meno zdroja nie).
 fn vod_na_text(u: &orchidea_tv::iptv::UdajeVod) -> String {
     let riadky = |d: char, v: &[orchidea_tv::iptv::KategoriaVod]| {
@@ -2190,7 +2197,18 @@ impl VlaknoIptv {
                         if let Some(p) = pripona {
                             self.pripona = Some(p.to_string());
                         }
-                        let ulozit = self.pamat_text.as_deref() != Some(text.as_str());
+                        // H131 (nález H129 d2): zoznam s výrazne menej stanicami (skrátený – napr. telo bez
+                        // close_notify) na obrazovku ide, ale pamäť staníc na karte neprepíše
+                        let iny_text = self.pamat_text.as_deref() != Some(text.as_str());
+                        let predtym = self.zoznam.as_ref().map(|z| z.stanice.len());
+                        let ulozit = iny_text && prepisat_pamat(predtym, z.stanice.len());
+                        if iny_text && !ulozit {
+                            self.zaznam(format!(
+                                "IPTV: pamäť staníc sa neprepíše – staníc ubudlo ({} → {})",
+                                predtym.unwrap_or(0),
+                                z.stanice.len()
+                            ));
+                        }
                         if zmena {
                             self.nove_stanice(zdroj, z, spojenia);
                         } else {
@@ -4281,6 +4299,18 @@ mod testy {
             "po vstupe do stĺpca položky: {:?}",
             v.prikazy
         );
+    }
+
+    /// H131 (nález H129 d2): pamäť staníc sa neprepíše zoznamom, v ktorom staníc ubudlo pod polovicu.
+    #[test]
+    fn h131_pamat_stanic_pri_ubudnuti() {
+        assert!(!prepisat_pamat(Some(400), 150), "400 → 150 (skrátený zoznam)");
+        assert!(!prepisat_pamat(Some(1), 0));
+        assert!(prepisat_pamat(Some(400), 200));
+        assert!(prepisat_pamat(Some(400), 900));
+        assert!(prepisat_pamat(None, 3), "prvý zoznam");
+        assert!(prepisat_pamat(Some(0), 0));
+        assert!(prepisat_pamat(Some(usize::MAX), usize::MAX), "bez pretečenia");
     }
 
     /// H57-4: pohyb v zameranom ľavom menu Živej TV kreslí len pás menu na uloženom obsahu – bod po bode rovnako
