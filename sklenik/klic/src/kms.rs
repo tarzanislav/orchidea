@@ -714,6 +714,10 @@ pub struct Kms {
     /// H122: držaná snímka sa uvoľnila po prepnutí na prvú snímku ďalšej stanice – ako dlho bola na obrazovke
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     drzana_hotovo: Option<Duration>,
+    /// **H127:** čo sa stalo s hlavnou rovinou, keď sa rovina videa naposledy zapla celá (`zobraz_snimku`):
+    /// `vypnuta`, `priehladna`, `pod_videom` (ostala, video je nad ňou), `ostava` (H74/H122 – bez zmeny), `-` = ešte nie
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    hlavna_pri_videu: &'static str,
 }
 
 /// A6: vlastnosti roviny, ktoré sa menia pri zobrazení snímky.
@@ -886,6 +890,7 @@ impl Kms {
                 video_fb: None,
                 drzana: None,
                 drzana_hotovo: None,
+                hlavna_pri_videu: "-",
             };
             kms.najdi_roviny(1 << ci)?;
             kms.najdi_vlastnosti()?;
@@ -1702,6 +1707,7 @@ impl Kms {
             self.uplatni_s(&[(video, rovina_videa)], ATOMIC_NONBLOCK | PAGE_FLIP_EVENT)?;
             self.video_docasne_vypnute = false;
             self.video_fb = Some(fb);
+            self.hlavna_pri_videu = "ostava";
             if let Some(d) = self.drzana.as_mut() {
                 d.2 = true;
             }
@@ -1721,6 +1727,7 @@ impl Kms {
         if self.vyskusaj(&bez_hlavnej) {
             self.uplatni_s(&bez_hlavnej, ATOMIC_NONBLOCK | PAGE_FLIP_EVENT)?;
             self.video_zapnute = true;
+            self.hlavna_pri_videu = "vypnuta";
             return Ok(());
         }
         // 2. hlavná rovina priehľadná (ARGB8888, alfa 0, malý buffer zväčšený na celý režim)
@@ -1737,13 +1744,47 @@ impl Kms {
             if self.vyskusaj(&s_priehladnou) {
                 self.uplatni_s(&s_priehladnou, ATOMIC_NONBLOCK | PAGE_FLIP_EVENT)?;
                 self.video_zapnute = true;
+                self.hlavna_pri_videu = "priehladna";
                 return Ok(());
             }
         }
         // 3. len rovina videa (Raspberry Pi: video je nad hlavnou rovinou)
         self.uplatni_s(&[(video, rovina_videa)], ATOMIC_NONBLOCK | PAGE_FLIP_EVENT)?;
         self.video_zapnute = true;
+        self.hlavna_pri_videu = "pod_videom";
         Ok(())
+    }
+
+    /// **H127:** čo sa stalo s hlavnou rovinou pri poslednom zapnutí roviny videa (riadok `FILM_ZACIATOK_OBRAZU`):
+    /// `vypnuta`, `priehladna`, `pod_videom`, `ostava` (H74/H122), `-` = video ešte nebolo.
+    pub fn hlavna_pri_videu(&self) -> &'static str {
+        self.hlavna_pri_videu
+    }
+
+    /// **H127:** je nad videom práve zapnutá rovina OSD (`zobraz_osd`, ešte nie `skry_osd`)?
+    pub fn osd_zapnute(&self) -> bool {
+        self.osd.as_ref().is_some_and(|o| o.zapnute)
+    }
+
+    /// **H127:** vlastnosti rovín videa a hlavnej, ktoré menia zloženie obrazu: `video:<…>/hlavna:<…>`, každá ako
+    /// `zpos=<n>;alpha=<n>;blend=<n>;kod=<n>;rozsah=<n>` – len tie, ktoré rovina má (`-` = žiadna). Čísla podľa jadra
+    /// (`drm_color_encoding`, `drm_color_range`, `DRM_MODE_BLEND_*`). Do riadku denníka raz za film.
+    pub fn vlastnosti_rovin(&self) -> String {
+        let popis = |p: Option<u32>| -> String {
+            let Some(m) = p.and_then(|p| self.vlastnosti(p, OBJ_PLANE).ok()) else { return "-".into() };
+            let casti: Vec<String> = [
+                ("zpos", "zpos"),
+                ("alpha", "alpha"),
+                ("pixel blend mode", "blend"),
+                ("COLOR_ENCODING", "kod"),
+                ("COLOR_RANGE", "rozsah"),
+            ]
+            .iter()
+            .filter_map(|&(meno, kratko)| m.get(meno).map(|v| format!("{kratko}={}", v.1)))
+            .collect();
+            if casti.is_empty() { "-".into() } else { casti.join(";") }
+        };
+        format!("video:{}/hlavna:{}", popis(self.video), popis(Some(self.rovina)))
     }
 
     /// A20 (prosba D): OSD nad videom je možné – video beží a karta má prekryvnú rovinu ARGB alebo hlavnú rovinu
