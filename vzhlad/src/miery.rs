@@ -245,6 +245,24 @@ impl MeraniaObrazovky {
         }
     }
 
+    /// **H170** (02, 9. 12.: „EDID 79 × 0 cm“): stupnica z celého základného bloku EDID. Bajty 21 a 22 ako
+    /// [`Self::z_edid`]; keď rozmer nedajú (E-EDID 1.4, odd. 3.6.2: bajt 21 = 79 a bajt 22 = 0 je **pomer strán
+    /// na šírku** (79 + 99) / 100 = 1,78 = 16 : 9, nie rozmer), rozmer obrazu z **prvého podrobného časovača**
+    /// (DTD, bajty 54–71: bajty 12–14 = šírka a výška obrazu v mm, 12 bitov) – len keď je hodnoverný (oba aspoň
+    /// 10 cm, pomer strán 1 : 1 až 4 : 1 a pri známom pomere z bajtu 21 s ním zhodný na ± 0,1). Inak neznámy
+    /// (referenčný 50″).
+    pub fn z_edid_bloku(edid: &[u8], velkost: VelkostPisma) -> MeraniaObrazovky {
+        let b = |i: usize| edid.get(i).copied().unwrap_or(0);
+        let m = Self::z_edid(b(21), b(22), velkost);
+        if m.vyska_cm.is_some() {
+            return m;
+        }
+        match rozmer_z_dtd(edid, pomer_stran_edid(b(21), b(22))) {
+            Some((w, h)) => MeraniaObrazovky { sirka_cm: Some(w), vyska_cm: Some(h), ..m },
+            None => m,
+        }
+    }
+
     /// Výška obrazu v m; pri neznámom rozmere referenčný televízor 50″ 16 : 9.
     pub fn vyska_obrazu_m(&self) -> f32 {
         match self.vyska_cm {
@@ -252,6 +270,39 @@ impl MeraniaObrazovky {
             _ => vyska_obrazu_16_9(TV_UHLOPRIECKA_PALCE),
         }
     }
+}
+
+/// **H170:** pomer strán (šírka / výška) z bajtov 21 a 22 základného bloku EDID 1.4 (odd. 3.6.2): bajt 22 = 0
+/// a bajt 21 ≠ 0 → na šírku (bajt 21 + 99) / 100 (79 → 1,78 = 16 : 9); bajt 21 = 0 a bajt 22 ≠ 0 → na výšku
+/// 100 / (bajt 22 + 99); inak (rozmer v cm alebo neurčený) `None`.
+pub fn pomer_stran_edid(bajt_21: u8, bajt_22: u8) -> Option<f32> {
+    match (bajt_21, bajt_22) {
+        (0, 0) => None,
+        (a, 0) => Some((a as f32 + 99.0) / 100.0),
+        (0, b) => Some(100.0 / (b as f32 + 99.0)),
+        _ => None,
+    }
+}
+
+/// **H170:** rozmer obrazu (šírka, výška v cm) z prvého podrobného časovača (DTD) základného bloku EDID – bajty
+/// 54 + 12, 13 (dolných 8 bitov šírky a výšky v mm) a 54 + 14 (horné 4 bity: šírka vľavo, výška vpravo); len
+/// hodnoverný (oba aspoň 100 mm, pomer 1 až 4, pri známom pomere `pomer` zhodný na ± 0,1), inak `None`.
+pub fn rozmer_z_dtd(edid: &[u8], pomer: Option<f32>) -> Option<(u16, u16)> {
+    let d = edid.get(54..72)?;
+    // podrobný časovač má nenulovú frekvenciu bodov (bajty 0–1); inak je to popisovač (meno, sériové číslo …)
+    if d[0] == 0 && d[1] == 0 {
+        return None;
+    }
+    let w = d[12] as u16 | ((d[14] as u16 >> 4) << 8);
+    let h = d[13] as u16 | ((d[14] as u16 & 0x0F) << 8);
+    if w < 100 || h < 100 {
+        return None;
+    }
+    let p = w as f32 / h as f32;
+    if !(1.0..=4.0).contains(&p) || pomer.is_some_and(|q| (p - q).abs() > 0.1) {
+        return None;
+    }
+    Some(((w + 5) / 10, (h + 5) / 10))
 }
 
 /// Stupnica obrazovky TV krabičky pre konkrétny televízor a vzdialenosť: každý rez má **rovnaký uhol znaku ako pri
@@ -508,6 +559,47 @@ mod skusky {
         // väčší televízor ako referencia: plný vplyv (55″ 0,80 – ako doteraz)
         let v55 = StupnicaTv::pre(&MeraniaObrazovky::z_edid(122, 68, VelkostPisma::Bezne));
         assert!((v55.mierka - 0.801).abs() < 0.01, "{v55:?}");
+    }
+
+    /// H170: „EDID 79 × 0 cm“ (02, 9. 12.) = pomer strán 16 : 9 (E-EDID 1.4) – rozmer z prvého podrobného
+    /// časovača, keď je hodnoverný; inak referenčný 50″ ako doteraz.
+    #[test]
+    fn h170_edid_pomer_stran_a_rozmer_z_dtd() {
+        assert!((pomer_stran_edid(79, 0).unwrap() - 1.78).abs() < 1e-4);
+        assert!((pomer_stran_edid(0, 79).unwrap() - 100.0 / 178.0).abs() < 1e-4);
+        assert_eq!((pomer_stran_edid(95, 54), pomer_stran_edid(0, 0)), (None, None));
+        // základný blok: bajty 21, 22 a DTD (frekvencia bodov 148,5 MHz, obraz šírka × výška mm)
+        let blok = |b21: u8, b22: u8, w_mm: u16, h_mm: u16| {
+            let mut e = vec![0u8; 128];
+            e[21] = b21;
+            e[22] = b22;
+            e[54] = 0x02;
+            e[55] = 0x3A;
+            e[54 + 12] = (w_mm & 0xFF) as u8;
+            e[54 + 13] = (h_mm & 0xFF) as u8;
+            e[54 + 14] = (((w_mm >> 8) as u8) << 4) | (h_mm >> 8) as u8;
+            e
+        };
+        let vp = VelkostPisma::Bezne;
+        let m = MeraniaObrazovky::z_edid_bloku(&blok(79, 0, 950, 540), vp);
+        assert_eq!(m, MeraniaObrazovky::z_edid(95, 54, vp));
+        assert!((StupnicaTv::pre(&m).mierka - 0.94).abs() < 0.01);
+        // rozmer v bajtoch 21 a 22 má prednosť pred DTD
+        assert_eq!(
+            MeraniaObrazovky::z_edid_bloku(&blok(111, 62, 950, 540), vp),
+            MeraniaObrazovky::z_edid(111, 62, vp)
+        );
+        // DTD s pomerom namiesto rozmeru (16 × 9 mm), s iným pomerom ako bajt 21, popisovač bez časovača, krátky
+        // EDID – neznámy rozmer (50″)
+        let nezname = MeraniaObrazovky::z_edid(79, 0, vp);
+        assert_eq!(MeraniaObrazovky::z_edid_bloku(&blok(79, 0, 16, 9), vp), nezname);
+        assert_eq!(MeraniaObrazovky::z_edid_bloku(&blok(79, 0, 950, 950), vp), nezname);
+        let mut bez = blok(79, 0, 950, 540);
+        bez[54] = 0;
+        bez[55] = 0;
+        assert_eq!(MeraniaObrazovky::z_edid_bloku(&bez, vp), nezname);
+        assert_eq!(MeraniaObrazovky::z_edid_bloku(&[], vp), MeraniaObrazovky::z_edid(0, 0, vp));
+        assert_eq!(rozmer_z_dtd(&blok(0, 0, 1210, 680), None), Some((121, 68)));
     }
 
     #[test]

@@ -843,6 +843,21 @@ fn krok_obrazu(obraz: StavObrazu, setric: bool, x: &Vstup) -> KrokObrazu {
     }
 }
 
+/// H170: doplnok riadku `TV obrazovka … · EDID a×b cm` pri EDID 1.4 s pomerom strán namiesto rozmeru (02, 9. 12.:
+/// „79×0 cm“ = 16 : 9) – ` (pomer 1,78 · rozmer z DTD 95×54 cm)` alebo ` (pomer 1,78 · rozmer neznámy – stupnica
+/// 50″)`; pri rozmere v cm prázdny (riadok ako doteraz).
+fn popis_rozmeru_edid(edid: &[u8]) -> String {
+    let b = |i: usize| edid.get(i).copied().unwrap_or(0);
+    let Some(pomer) = orchidea_vzhlad::miery::pomer_stran_edid(b(21), b(22)) else {
+        return String::new();
+    };
+    let pomer = format!("{pomer:.2}").replace('.', ",");
+    match orchidea_vzhlad::miery::rozmer_z_dtd(edid, orchidea_vzhlad::miery::pomer_stran_edid(b(21), b(22))) {
+        Some((w, h)) => format!(" (pomer {pomer} · rozmer z DTD {w}×{h} cm)"),
+        None => format!(" (pomer {pomer} · rozmer neznámy – stupnica 50″)"),
+    }
+}
+
 /// H66: časť riadku merania o otvorení obrazovky – otvorenie karty (zisťovanie výstupov, EDID) a nastavenie obrazu.
 fn popis_otvorenia(karta: std::time::Duration, nastavenie: Option<crate::kms::NastavenieObrazu>) -> String {
     let nastavenie = nastavenie.map_or_else(|| "bez nastavenia".to_string(), |n| n.popis());
@@ -1029,8 +1044,9 @@ impl Obrazovka {
         let edid = kms.edid().unwrap_or_default();
         let (b21, b22) = (edid.get(21).copied().unwrap_or(0), edid.get(22).copied().unwrap_or(0));
         println!(
-            "TV obrazovka {}{odkial} · EDID {b21}×{b22} cm · {} · {otvorenie}",
+            "TV obrazovka {}{odkial} · EDID {b21}×{b22} cm{} · {} · {otvorenie}",
             r.popis(),
+            popis_rozmeru_edid(&edid),
             rozhranie.popis(&r)
         );
         // H83: iný televízor (EDID) alebo režim – profil schopností S3 sa overí znova
@@ -1078,9 +1094,10 @@ impl Obrazovka {
     /// R8: stupnica písma podľa veľkosti televízora z EDID (bajty 21, 22 základného bloku) a veľkosti písma
     /// (vzdialenosť diváka – H26 z Nastavení).
     /// H130: s plochou podľa pomeru strán rozhrania (21 : 9 širšia – obrazovky s menu sa rozložia do celej šírky).
+    /// H170: EDID 1.4 s pomerom strán namiesto rozmeru („79 × 0 cm“ – 02 pri vypnutom televízore) – rozmer
+    /// z podrobného časovača, keď je hodnoverný (`MeraniaObrazovky::z_edid_bloku`).
     fn stupnica(&self, velkost: VelkostPisma) -> StupnicaTv {
-        let (b21, b22) = (self.edid.get(21).copied().unwrap_or(0), self.edid.get(22).copied().unwrap_or(0));
-        StupnicaTv::pre(&MeraniaObrazovky::z_edid(b21, b22, velkost)).na_plochu(self.plocha)
+        StupnicaTv::pre(&MeraniaObrazovky::z_edid_bloku(&self.edid, velkost)).na_plochu(self.plocha)
     }
 
     /// H26: nový režim obrazu (poradie v `rezimy`) – snímka podľa rozhrania (H49: pri 4K podľa ostrosti); pri chybe
