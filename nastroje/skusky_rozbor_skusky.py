@@ -4,7 +4,11 @@
 1. Syntetické riadky každého druhu (aj nové z noci 8./9. 12.: FILM_CPU, FILM_CHLAD, FILM_SPANOK, FILM_DRZANIE,
    FILM_ZACIATOK_OBRAZU, DOMOV_POKOJ, CEC_CISLICA, IPTV_UPOZORNENIE, PLAGATY, prvá snímka po prepnutí stanice …)
    v tvare podľa kódu, ktorý ich píše (`sklenik/klic/src`, `lyra/prud`, `lyra/iptv`).
-2. Súkromie: vo výstupe nikdy adresa, token, meno titulu či súboru ani id krabičky (MAC).
+   H160: riadky z 9. 12. – SETRIC (H145), `zmiesanie=` (H146), náhľady S3 a vlákna plagátov (H147/H149), FILM_BRANA
+   s čakaním na údaje, FILM_BRANA_LEHOTA_I, FILM_BRANA_SUHRN (H148/H152), tokeny S3, dôvody odhlásenia a TV PANIKA
+   (H153/H156), titulky S3 (H154), FILM_CHLAD a strážca „ďalší film rovnakého druhu“ (H133/H139/H141), FILM_SPANOK
+   zdroj= a FILM_DRZANIE snimka=kopia (H136/H141) a časť „Kľúčové otázky skúšky 9. 12.“ (áno / nie / nevieme).
+2. Súkromie: vo výstupe nikdy adresa, token, meno titulu či súboru ani id krabičky (MAC) či id titulkov.
 3. Beh na vzorovom denníku 8. 12. 19:55–21:32 (ak je k dispozícii; cesta v premennej `DENNIK_SERVERA`, inak
    `/mnt/user-data/uploads/ZBER_MERANI/_dennik-servera.txt`) a porovnanie s faktami skúšky 8. 12.
 4. Výkon: denník desiatok MB do pár sekúnd. Nástroj nič nezapisuje.
@@ -196,6 +200,166 @@ SYNTETICKY = [
 ]
 
 
+def pokoj(obraz, teplota, rovina="1920x1080:XR24@50=415MBs"):
+    return (f"DOMOV_POKOJ obraz={obraz} teplota={teplota} ({teplota}-{teplota}) takt=1000/1000 jadra=1/4 park=ano "
+            f"cpu_pct=0.8 klic_ms=80 domov_ms=9 prebudeni_s=3.0 slucka_s=0.25 siet=spi gpu=suspended vpu=666 "
+            f"rovina={rovina} okno_s=60")
+
+
+def chlad(teplota, rozhodnutie, dno_jadier, rozbeh, hladovanie):
+    return (f"FILM_CHLAD teplota={teplota} sklon=+0.30 ustali=64.0 o10min=64.5 tau_s=840 uroven=0/3 dno=0 "
+            f"strop_mhz=1000 jadra={dno_jadier} regulator=0/23 nudza=nie rozhodnutie={rozhodnutie} "
+            f"dno_jadier={dno_jadier} rozbeh_vyn={rozbeh} hladovanie_vyn={hladovanie} merane_mhz=cpu:1000,vdec:667")
+
+
+SUHRN_BRANY = ("FILM_BRANA_SUHRN pred_klucom={pk} veducich=0 skrytych=0 otvoreni={ot} poistka=0 vlozenych_sad=0 "
+               "bez_sad=0 restartov={re} i_po_lehote={i} restartov_po_i={ri} chyb_po_i=0 i_ciastocnych={ic} "
+               "lehota_i={li}")
+EMB = "emb_01a23daa6bac719ca8484d7cb7edf7e6_3"
+
+# H160: riadky KLÍČa, ktoré pribudli 9. 12. (tvar podľa kódu, ktorý ich píše) – okno 18:00–20:00
+SYNTETICKY_9DEC = [
+    # Domov v pokoji a šetrič na menšej rovine (H145) – teplota pred a počas
+    r("18:00:00", pokoj("domov", "57.4")),
+    r("18:10:00", pokoj("domov", "57.8")),
+    r("18:15:00", DOMOV + "SETRIC zaciatok rovina=960x540:RG16 skalovanie=ano mbs=52 dovod_zaloha=- commit_ms=18"),
+    r("18:25:00", pokoj("setric", "56.1", "960x540:RG16@50=52MBs")),
+    r("18:35:00", pokoj("setric", "55.2", "960x540:RG16@50=52MBs")),
+    r("18:44:00", DOMOV + "SETRIC koniec rovina=1920x1080:XR24 skalovanie=nie mbs=415 setric=960x540:RG16 "
+                          "navrat=bez_modesetu navrat_ms=17 trvanie_min=29 dovod_zaloha=-"),
+    # S3: náhľady, plagáty (H147/H149), tokeny pod zámkom (H153/H156)
+    r("18:45:00", TV + "S3: náhľady – šírky 3 (160–780)"),
+    r("18:45:01", TV + "plagáty: RAM 64 MiB (3 % z 3,8 GiB pamäte; ≈ 300 plagátov 240 × 360), logá 8 MiB; vlakien=3 "
+                       "(jadrá prítomné 4, zapnuté 1)"),
+    r("18:45:05", "PLAGATY nacitanych=30 z_pamate=0 z_karty=0 zo_siete=30 loga=0 cakanie_ms_p50/p95=300/900 "
+                  "dekod_ms_p50/p95=40/90 chyb=0 nahlad=ano"),
+    r("18:46:00", DOMOV + "S3: čakám na zámok tokenov (iný proces) – najviac 20 s"),
+    r("18:46:01", TV + "S3: token obnovený (zdroj=karta_iny_klient)"),
+    r("18:46:02", DOMOV + "TV S3: skúška spojenia – vlákno S3 už beží (otvorené skôr), predohrev dostane ono"),
+    r("18:47:00", TV + "S3: token obnovený vopred (platil ešte 45 s)"),
+    r("18:47:00", TV + "S3: token obnovený (zdroj=server)"),
+    # titulky S3 (H154) – id stopy sa nesmie objaviť vo výstupe
+    r("18:50:00", TV + f"S3: titulky {EMB} – 40 kB za 820 ms"),
+    r("18:50:05", TV + f"S3: titulky {EMB} – už sa sťahujú, bez druhého sťahovania"),
+    r("18:50:06", TV + "S3: titulky ext_c – 2 sťahovania bežia, spustia sa po uvoľnení miesta"),
+    r("18:50:07", TV + "S3: titulky ext_b – server neodpovedal za 8 s, ešte raz o 2 s"),
+    r("18:50:10", TV + "S3: titulky ext_c – miesto voľné, sťahujú sa"),
+    r("18:50:11", TV + "S3: titulky ext_c – 12 kB za 1500 ms"),
+    r("18:50:12", TV + "S3: titulky pre prehrávač (SuborTitulkov(ext_c, 12288 B))"),
+    # film S3: zmiešanie pred bankou (H146), teplý štart, rozbeh a hladovanie (H139), spánok zo siete (H141),
+    # posuny s kópiou a čakanie na údaje vs. kľúč (H148)
+    r("19:00:00", TV + "S3: film – prehrávač spustený (UlohaS3(HLS, dĺžka Some(6814176) ms, pokračovať Some(1200000) "
+                       "ms, posun prúdu Some(1200000) ms, 0 úsekov, ďalší diel false, 2 stôp zvuku, 2 titulkov))"),
+    r("19:00:01", TV + "FILM_OBRAZOVKA karta_ms=- modeset=nie commit_ms=-"),
+    r("19:00:02", TV + FILM_S3 + " zmiesanie=pred_bankou"),
+    r("19:00:02", "strážca: chladné prehrávanie – strop 1000 MHz, jadrá 2 (začiatok filmu, meson-vdec, úroveň 0/3, "
+                  "teplá krabička 61.2 °C, na dne 1 jadro až po úseku bez vynechaných snímok)"),
+    r("19:00:03", TV + "FILM_BRANA dovod=start druh=idr cakanie_na_idr_ms=900 zahodenych=0 vlozene_sady=nie "
+                       "restart_dekodera=nie restartov=0 zdroj=segment cakanie_na_udaje_ms=850 kluc_po_ms=0"),
+    r("19:00:15", TV + "FILM_ZACIATOK_OBRAZU hlavna=vypnuta roviny=video:zpos=0/hlavna:zpos=1 farba=1/1/1/obm "
+                       "vzorky=0:16/90/230/22,500:16/91/231/22,1000:16/90/230/22"),
+    r("19:00:32", TV + teplo(30, "61.2-63.0", 704, 720, 9, 771, zvuk=1100, jadier="2/4")),
+    r("19:01:02", TV + chlad("63.0", "rozbeh", 2, 1, 0)),
+    r("19:01:02", TV + teplo(30, "63.0-64.1", 712, 720, 9, 771, zvuk=1150, jadier="2/4")),
+    r("19:01:02", "strážca: chladné prehrávanie – strop 1000 MHz, jadrá 2 (hladovanie siete (bez dát 12) a "
+                  "vynechaných 9 na dne – druhé jadro, takt ostáva)"),
+    r("19:01:32", TV + teplo(30, "64.1-66.2", 720, 720, 0, 780, zvuk=1050, jadier="2/4")),
+    r("19:02:02", TV + chlad("66.2", "hladovanie_2_jadra", 2, 1, 2)),
+    r("19:02:02", "strážca: chladné prehrávanie – strop 1000 MHz, jadrá 1 (úsek na dne bez vynechaných snímok, "
+                  "procesor 30 % – na dne 1 jadro)"),
+    r("19:02:10", TV + "S3_PRIEBEH udalost=pause poloha_ms=1320000"),
+    r("19:02:32", TV + teplo(30, "65.0-65.8", 100, 100, 0, 600, pauza="ano", zvuk=0, kol=120, cpu=0)),
+    r("19:03:02", TV + teplo(30, "64.0-65.0", 0, 0, 0, 1500, pauza="ano", zvuk=0, kol=120, cpu=0)),
+    r("19:03:10", TV + "FILM_SPANOK uspany=ano po_ms=60000 kopia_ms=- osd=nie hlavna=- zdroj=siet"),
+    r("19:03:32", TV + teplo(30, "63.0-64.0", 0, 0, 0, 1500, pauza="ano", zvuk=0, kol=120, cpu=0)),
+    r("19:04:45", TV + "FILM_SPANOK prebudenie=pokracuj spal_ms=95000 zdroj=siet"),
+    r("19:04:46", TV + "FILM_SPANOK obnova_ms=1650"),
+    r("19:05:00", TV + "FILM_POSUN ciel_ms=1300000 od_ms=1200000 stlaceni=3 snimok_znova=12 kopia_ms=16"),
+    r("19:05:02", TV + "FILM_BRANA dovod=posun druh=idr cakanie_na_idr_ms=2400 zahodenych=40 vlozene_sady=nie "
+                       "restart_dekodera=ano restartov=0 zdroj=segment cakanie_na_udaje_ms=600 kluc_po_ms=1800"),
+    r("19:05:02", TV + "FILM_POSUN_OBRAZ po_ms=2450"),
+    r("19:05:10", TV + "FILM_POSUN ciel_ms=1400000 od_ms=1300000 stlaceni=1 snimok_znova=12 kopia_ms=12"),
+    r("19:05:11", TV + "FILM_BRANA dovod=posun druh=cra cakanie_na_idr_ms=700 zahodenych=0 vlozene_sady=nie "
+                       "restart_dekodera=ano restartov=0 zdroj=segment cakanie_na_udaje_ms=650 kluc_po_ms=40"),
+    r("19:05:11", TV + "FILM_POSUN_OBRAZ po_ms=760"),
+    r("19:06:00", TV + SUHRN_BRANY.format(pk=40, ot=3, re=0, i=0, ri=0, ic=0, li="zapnuta")),
+    r("19:06:00", TV + "FILM_TEPLO cast=celok cas_s=358 teplota=61.2-66.2 takt_mhz=1000/1000/1000 strop_mhz=1000/1908 "
+                       "jadier=1/4 strazca=ano cpu_pct=12 dekodovanych=2236 zobrazenych=2236 vynechanych=18 "
+                       "bez_snimky=5000 chladne=1/3"),
+    r("19:06:00", TV + "FILM_ZVUK zariadenie=pcmC0D0p nastavenie=32_bitov ramcov=100000 podteceni=0 "
+                       "oneskorenie_ms=1000 ramcov_spolu=200000 pauza_zariadenia=ano pauz_zariadenim=1 "
+                       "pauz_programom=0 chyb_pauzy=0 zaseknuti=0 obmedzenych=0 zmiesanie=pred_bankou"),
+    r("19:06:00", TV + "FILM_DRZANIE upratanie snimka=kopia"),
+    r("19:06:01", TV + vysledok(358.0, 900, 2236, 2236, 18, "61.2-64.0")),
+    r("19:06:01", "strážca: chladné prehrávanie – strop 1908 MHz, jadrá 4 (koniec filmu – normál)"),
+    # IPTV: obraz I po lehote, reštart strážcom → lehota I vypnutá (H152); ďalšia stanica rovnakého druhu (H141)
+    r("19:20:00", TV + "IPTV: stanica 61 (HLS)"),
+    r("19:20:01", TV + "FILM_OBRAZOVKA karta_ms=- modeset=nie commit_ms=-"),
+    r("19:20:01", TV + FILM_PRUD + " zmiesanie=-"),
+    r("19:20:01", "strážca: chladné prehrávanie – strop 1000 MHz, jadrá 2 (začiatok filmu, meson-vdec, úroveň 0/3)"),
+    r("19:20:04", TV + "FILM_BRANA dovod=start druh=i cakanie_na_idr_ms=2600 zahodenych=120 vlozene_sady=nie "
+                       "restart_dekodera=nie restartov=0 zdroj=prud cakanie_na_udaje_ms=300 kluc_po_ms=2000"),
+    r("19:20:08", TV + "FILM_BRANA dovod=bez_obrazu restart_dekodera=ano dekodovanych=8 drzanych=0 v_dekoderi=20 "
+                       "stav=?"),
+    r("19:20:08", TV + "FILM_BRANA_LEHOTA_I vypnuta dovod=restart"),
+    r("19:20:10", TV + "FILM_BRANA dovod=bez_obrazu druh=idr cakanie_na_idr_ms=1500 zahodenych=60 vlozene_sady=nie "
+                       "restart_dekodera=ano restartov=1 zdroj=prud cakanie_na_udaje_ms=0 kluc_po_ms=1500"),
+    r("19:20:12", TV + SUHRN_BRANY.format(pk=180, ot=2, re=1, i=1, ri=1, ic=2, li="vypnuta")),
+    r("19:20:12", TV + vysledok(11.0, 9800, 50, 60, 0, "60.0-60.4")),
+    r("19:20:12", TV + "FILM_DRZANIE upratanie snimka=dekoder"),
+    r("19:20:12", "strážca: chladné prehrávanie – strop 1908 MHz, jadrá 4 (koniec filmu – normál)"),
+    r("19:20:13", TV + "IPTV: prepnutie stanice ďalšia (Hore, ovládač IR / klávesnica) – bez zastavenia prehrávača"),
+    r("19:20:13", TV + "IPTV: stanica 62 (HLS)"),
+    r("19:20:14", TV + "FILM_OBRAZOVKA karta_ms=- modeset=nie commit_ms=-"),
+    r("19:20:14", TV + FILM_PRUD + " zmiesanie=po_banke"),
+    r("19:20:14", "strážca: chladné prehrávanie – strop 1000 MHz, jadrá 2 (ďalší film rovnakého druhu po konci "
+                  "predošlého, meson-vdec – naučené ostáva, úroveň 0/3, dno 0, rozbeh na 2 jadrách)"),
+    r("19:20:30", TV + vysledok(16.0, 1250, 400, 400, 0, "60.4-60.6")),
+    r("19:20:30", "strážca: chladné prehrávanie – strop 1908 MHz, jadrá 4 (koniec filmu – normál)"),
+    # panika vlákna S3 a nové párovanie (H156) – musí byť jasne vidieť
+    r("19:40:00", DOMOV + "TV PANIKA vlákno s3 – sklenik/klic/src/s3.rs:2101"),
+    r("19:40:00", TV + "S3: vlákno S3 skončilo po chybe (panika) – ďalšie otvorenie S3 spustí nové"),
+    r("19:40:01", DOMOV + "TV S3: vlákno S3 skončilo (panika) – spúšťam nové"),
+    r("19:41:00", TV + "S3: server odmietol obnovovací token (refresh_token_reused) – treba nové párovanie"),
+    r("19:41:01", TV + "S3: priebeh – chyba (odhlásené – treba nové párovanie)"),
+    r("19:45:00", TV + "S3: párovanie schválené"),
+    r("19:46:00", DOMOV + "S3: koniec procesu – obnova tokenu po 2 s ešte beží, proces končí (na karte môže ostať "
+                          "značka – po štarte nové párovanie)"),
+    # druhý šetrič: záloha (naostro odmietnutá) a koniec čiernym obrazom
+    r("19:50:00", DOMOV + "SETRIC zaciatok rovina=1920x1080:XR24 skalovanie=nie mbs=415 "
+                          "dovod_zaloha=naostro_odmietnuta kreslenie=960x540"),
+    r("19:55:00", DOMOV + "SETRIC koniec rovina=cierna mbs=0 setric=1920x1080:XR24 navrat=cierny navrat_ms=3 "
+                          "trvanie_min=5 dovod_zaloha=naostro_odmietnuta"),
+]
+
+# H160: druhá vzorka – záporné odpovede kľúčových otázok (kópia zlyhala, obnova po spánku > 2 s, návrat šetriča so
+# zmenou režimu, titulky vynechané, náhľady odmietnuté 403, OSD nad videom, CEC číslice)
+SYNTETICKY_NIE = [
+    r("20:00:00", TV + "FILM_OBRAZOVKA karta_ms=- modeset=nie commit_ms=-"),
+    r("20:00:00", TV + FILM_S3),
+    r("20:00:05", TV + "FILM_ZACIATOK_OBRAZU hlavna=vypnuta roviny=- farba=1/1/1/obm "
+                       "vzorky=0:16/90/230/22o,500:16/90/230/22o,1000:16/90/230/22"),
+    r("20:01:00", TV + "FILM_SPANOK uspany=ano po_ms=10000 kopia_ms=17 osd=nie hlavna=vypnuta zdroj=subor"),
+    r("20:02:00", TV + "FILM_SPANOK prebudenie=posun spal_ms=60000 zdroj=subor"),
+    r("20:02:03", TV + "FILM_SPANOK obnova_ms=2600"),
+    r("20:02:10", TV + "FILM_POSUN_KOPIA chyba=zlý_rozmer"),
+    r("20:02:10", TV + "FILM_POSUN ciel_ms=90000 od_ms=60000 stlaceni=1 snimok_znova=12 kopia_ms=-"),
+    r("20:03:00", TV + vysledok(180.0, 1000, 100, 100, 0, "55.0-58.0")),
+    r("20:04:00", TV + "S3: titulky ext_9 – priveľa sťahovaní naraz, vynechané"),
+    r("20:04:01", TV + "plagáty: S3 – zmenšené zo servera nejdú (HTTP 403 – bez podrobností, jednoznačné) – ďalej len "
+                       "originály; 403 – podpis servera kryje aj w [H]; karta si to pamätá 7 dní"),
+    r("20:05:00", DOMOV + "SETRIC zaciatok rovina=960x540:RG16 skalovanie=ano mbs=52 dovod_zaloha=- commit_ms=20"),
+    r("20:15:00", DOMOV + "SETRIC koniec rovina=1920x1080:XR24 skalovanie=nie mbs=415 setric=960x540:RG16 "
+                          "navrat=s_modesetom navrat_ms=410 trvanie_min=10 dovod_zaloha=-"),
+    r("20:16:00", "CEC_CISLICA opakovanie cislica=2 od_predosleho_ms=420 od_prveho_ms=420 poradie=1 (bez Released – "
+                  "ide ako nové stlačenie)"),
+    r("20:16:01", "CEC_CISLICA opakovanie cislica=2 od_predosleho_ms=240 od_prveho_ms=660 poradie=2 (bez Released – "
+                  "ide ako nové stlačenie)"),
+    r("20:16:02", "CEC_CISLICA opakovanie cislica=2 od_predosleho_ms=250 od_prveho_ms=910 poradie=3 (bez Released – "
+                  "ide ako nové stlačenie)"),
+]
+
+
 def zapis(priecinok, riadky, meno="_dennik-servera.txt"):
     p = Path(priecinok) / meno
     p.write_text("\n".join(riadky) + "\n", encoding="utf-8")
@@ -314,8 +478,7 @@ class SynteticketRiadky(unittest.TestCase):
     def test_domov(self):
         t = self.text
         self.assertIn("| 10:00:05 | domov | 57.4 (57.2-57.6) | 1000/1000 | 1/4 | ano | 1.0 | 3.0 | 0.25 | zap | "
-                      "suspended "
-                      "| 666 | 1920x1080:XR24@50=415MBs |", t)
+                      "suspended | 666 | 1920x1080:XR24@50=415MBs |", t)
         self.assertIn("| Domov | kláves | 2 | 4 / 12 / 12 |", t)
         self.assertIn("detail z pamäte: 1×", t)
         self.assertIn("detail doplnený zo servera: 1×, p50/p95/max 480 / 480 / 480 ms", t)
@@ -351,6 +514,183 @@ class SynteticketRiadky(unittest.TestCase):
         self.assertEqual(self.subor.stat().st_mtime_ns, mtime)
 
 
+class NoveRiadky9dec(unittest.TestCase):
+    """H160: riadky KLÍČa z 9. 12. (H145–H156) a kľúčové otázky skúšky – kladné odpovede."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.subor = zapis(cls.tmp.name, SYNTETICKY_9DEC)
+        cls.text, cls.r = rs.rozober(str(cls.subor), "02", "18:00", "20:00", "2026-12-09")
+        cls.otazky = cls.text[cls.text.index("## Kľúčové otázky skúšky 9. 12."):]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_setric_h145(self):
+        t = self.text
+        self.assertEqual([d for _, d, _ in self.r.setric], ["zaciatok", "koniec", "zaciatok", "koniec"])
+        # trvanie, rovina šetriča, návrat bez modesetu, teplota pred (posledná a rozsah 30 min) a počas
+        self.assertIn("| 18:15:00 | 18:44:00 | 29 | 960x540:RG16 (52 MB/s) | - | bez_modesetu | 17 | 57,8 "
+                      "(57,4–57,8, 2×) | 55,2–56,1 (2×) |", t)
+        self.assertIn("| 19:50:00 | 19:55:00 | 5 | 1920x1080:XR24 (415 MB/s) | naostro_odmietnuta | cierny | 3 "
+                      "| – | – |", t)
+        self.assertIn("- návrat do Domova: bez_modesetu 1×, cierny 1×", t)
+        self.assertIn("- DOMOV_POKOJ podľa obrazu: domov 2× teplota p50 57,4 °C (57,4–57,8), rovina "
+                      "1920x1080:XR24@50=415MBs; setric 2× teplota p50 55,2 °C (55,2–56,1), rovina "
+                      "960x540:RG16@50=52MBs", t)
+
+    def test_zmiesanie_h146(self):
+        self.assertIn("zmiešanie na stereo pred_bankou (H146)", self.text)
+        self.assertIn("- zmiešanie na stereo (H146, `zmiesanie=`): - 1× (filmy 2); po_banke 1× (filmy 3); "
+                      "pred_bankou 1× (filmy 1), dekod_zvuku_ms za 30 s p50 1100", self.text)
+        self.assertEqual(rs.zmiesanie_filmu(self.r.filmy[0]), "pred_bankou")
+
+    def test_nahlady_plagaty_h147(self):
+        t = self.text
+        self.assertIn("- náhľady S3 18:45:00: šírky 3 (160–780)", t)
+        self.assertIn("náhľad S3 ano", t)
+        self.assertIn("- služba plagátov 18:45:01: vlákien 3 (jadrá prítomné 4, zapnuté 1)", t)
+        self.assertIn("- PLAGATY s poľom nahlad (H147): 1×, nahlad=ano 1×", t)
+
+    def test_brana_h148_h152(self):
+        t = self.text
+        # čakanie na údaje vs. čisté čakanie na kľúč (spolu − údaje) podľa dôvodu
+        self.assertIn("| start | 2 | 2 | 900 / 2600 / 2600 | 300 / 850 / 850 | 50 / 2300 / 2300 | 0 / 2000 | idr 1, "
+                      "i 1 | segment 1, prud 1 |", t)
+        self.assertIn("| posun | 2 | 2 | 700 / 2400 / 2400 | 600 / 650 / 650 | 50 / 1800 / 1800 | 40 / 1800 | idr 1, "
+                      "cra 1 | segment 2 |", t)
+        self.assertIn("- posun: z čakania spolu 3100 ms je na údaje 40 %, na kľúč 60 %", t)
+        self.assertIn("- posuny FILM_POSUN 2×: s kópiou snímky 2× (kópia p50/p95/max 12 / 16 / 16 ms), "
+                      "kopia_ms=- 0×", t)
+        self.assertIn("FILM_POSUN_OBRAZ 2× (nová snímka po p50/p95/max 760 / 2450 / 2450 ms); "
+                      "FILM_POSUN_KOPIA chyba 0×", t)
+        self.assertIn("- FILM_BRANA druh bodu prístupu: idr 3×, cra 1×, i 1× (i = obraz I po 2 s bez IDR – H148)", t)
+        self.assertIn("- FILM_BRANA_SUHRN (H152) za 2 filmov: obraz I po lehote 1 (filmy 2), reštartov po I 1, chýb "
+                      "po I 0, I čiastočných 2, poistka 0; lehota I vypnutá v 1 filmoch (2)", t)
+        self.assertIn("- FILM_BRANA_LEHOTA_I vypnuta: 1× – 19:20:08 film 2 dôvod restart", t)
+        self.assertIn("FILM_BRANA_SUHRN: otvorení 3, poistka 0, reštartov 0; obraz I po lehote 0", t)
+
+    def test_tokeny_parovanie_panika_h153_h156(self):
+        t = self.text
+        # nové párovanie jasne – hneď v súhrne hore, v upozorneniach a v časti S3
+        hore = t[:t.index("## 1.")]
+        self.assertIn("**POZOR – S3: treba nové párovanie** (2×, prvé 19:41:00: server odmietol obnovovací token "
+                      "(refresh_token_reused))", hore)
+        self.assertIn("- **S3 – treba nové párovanie: 2×** (dôvod 1×, následky 1×)", t)
+        self.assertIn("  - 19:41:01 následok: priebeh", t)
+        self.assertIn("- token obnovený: zdroj karta_iny_klient 1×, server 1×; vopred 1×; čakanie na zámok tokenov "
+                      "(iný proces) 1×; skúška spojenia – vlákno S3 už bežalo 1×", t)
+        self.assertIn("- párovanie schválené: 19:45:00", t)
+        self.assertIn("obnova tokenu po 2 s ešte bežala – na karte môže ostať značka", t)
+        self.assertIn("  - 19:40:00 PANIKA vlákno s3 – s3.rs:2101", t)
+        self.assertIn("- S3 – panika vlákna S3: 2×", t)
+        self.assertIn("vlákno S3 skončilo po panike – spúšťam nové", t)
+        # dôvody H156 (pád uprostred obnovy ≠ stratená odpoveď ≠ server odmietol)
+        r = rs.Rozbor()
+        for i, x in enumerate(("S3: pád uprostred obnovy tokenu – značka na karte (nová dvojica sa neuložila) – treba "
+                               "nové párovanie",
+                               "S3: odpoveď na obnovu tokenu sa stratila alebo je neistá – token sa už nepošle, treba "
+                               "nové párovanie",
+                               "S3: server odmietol obnovovací token (bez kódu) – treba nové párovanie")):
+            r.riadok(f"2026-12-09 10:00:0{i}", x)
+        self.assertEqual([d for _, d in r.s3_odhlasenie],
+                         ["pád uprostred obnovy tokenu (značka na karte)",
+                          "odpoveď na obnovu tokenu sa stratila alebo je neistá",
+                          "server odmietol obnovovací token (bez_kódu)"])
+
+    def test_titulky_h154(self):
+        t = self.text
+        self.assertIn("- titulky S3 (H154): 7 riadkov, stôp 3: stiahnuté 2×, už sa sťahujú (bez druhého) 1×, čaká na "
+                      "miesto 1×, server neodpovedal – opakuje 1×, miesto voľné – spustené 1×, pre prehrávač 1×", t)
+        self.assertIn("  - stiahnuté za p50/p95/max 820 / 1500 / 1500 ms (12–40 kB)", t)
+        self.assertIn("  - 18:50:07 server neodpovedal – opakuje (za 8 s)", t)
+
+    def test_strazca_chlad_h133_h139_h141(self):
+        t = self.text
+        self.assertIn("- strážca – zmeny podľa druhu: koniec – normál 3×, hladovanie siete – druhé jadro 1×, začiatok "
+                      "filmu 1×, začiatok filmu – teplá krabička 1×, úsek na dne bez vynechaných – 1 jadro 1×, ďalší "
+                      "film rovnakého druhu – rozbeh na 2 jadrách 1×", t)
+        self.assertIn("  - ďalší film rovnakého druhu (H141 – naučené ostáva): 1× – 19:20:14 film 3", t)
+        self.assertIn("- FILM_CHLAD 2×: rozhodnutia hladovanie_2_jadra 1×, rozbeh 1×; dno jadier 2–2; úsekov s "
+                      "vynechanými vysvetlených rozbehom najviac 1 (film 1), hladovaním siete najviac 2 (film 1)", t)
+        self.assertIn("rozhodnutie hladovanie_2_jadra, dno jadier 2, úsekov s vynechanými – rozbeh 1, hladovanie 2", t)
+        self.assertIn("- FILM_CHLAD rozhodnutia: rozbeh 1×, hladovanie_2_jadra 1×", t)
+        self.assertEqual(rs.druh_zmeny_strazcu("ďalší film rovnakého druhu bez konca predošlého, meson-vdec – naučené "
+                                               "ostáva, úroveň 0/3, dno 0"), "ďalší film rovnakého druhu")
+
+    def test_spanok_drzanie_h136_h141(self):
+        t = self.text
+        self.assertIn("uspaný po 60000 ms, kópia - ms, OSD nie, hlavná -, zdroj siet", t)
+        self.assertIn("prebudenie pokracuj, spal 95000 ms, zdroj siet", t)
+        self.assertIn("upratanie – na rovine ostala snímka: kopia (kópia po spánku dekodéra – H141)", t)
+
+    def test_klucove_otazky_ano(self):
+        q = self.otazky
+        self.assertTrue(self.text.rstrip().endswith(q.rstrip()), "časť je na konci súhrnu")
+        for riadok in (
+            "- Posun bez čiernej (kópia snímky)? → **áno** – 2 z 2 posunov s kópiou (p50 12 ms), nová snímka po "
+            "p50/max 760/2450 ms, chyba kópie 0×",
+            "- Pauza > 60 s → spánok a obnova < 2 s? → **áno** – uspaný 1× (po p50 60000 ms, zdroj siet), obnova "
+            "p50/max 1650/1650 ms",
+            "- Teplota filmu max? → **66,2 °C** – film 1 (19:00:01, S3); strop 65 °C prekročený v 1 filmoch",
+            "- Šetrič bez bliknutia (navrat=bez_modesetu)? → **áno** – bez_modesetu 1× (návrat p50 17 ms), "
+            "ta_ista_rovina 0× z 2 koncov",
+            "- Náhľady S3 áno? → **áno** – PLAGATY nahlad=ano 1× z 1; server šírky 3 (160–780)",
+            "- Token obnovený bez odhlásenia? → **nie** – treba nové párovanie 2× (od 19:41:00: server odmietol "
+            "obnovovací token (refresh_token_reused))",
+            "- Prepínanie titulkov bez „vynechané“? → **áno** – stiahnuté 2×, už sa sťahujú 1×, čakali na miesto 1×, "
+            "chyba/server neodpovedal 1×, vynechané 0×",
+            "- Sivý nádych (FILM_ZACIATOK_OBRAZU, H127)? → **nie z krabičky** – obraz z krabičky v poriadku 1×",
+            "- CEC číslice – časy opakovaní (p50)? → **nevieme** – CEC_CISLICA v denníku servera nie je",
+        ):
+            self.assertIn(riadok, q)
+        self.assertIn("robí ho televízor; podľa zdroja: S3 – v poriadku 1×", q)
+        self.assertEqual(q.count("\n- "), 9)
+
+    def test_sukromie_novych(self):
+        t = self.text
+        self.assertIsNone(MAC_VZOR.search(t))
+        for zakazane in ("emb_", EMB[4:20], "ext_c", "ext_b", "sklenik/", "/src/", "http"):
+            self.assertNotIn(zakazane, t)
+
+
+class KlucoveOtazkyNie(unittest.TestCase):
+    """H160: záporné odpovede – kópia pri posune zlyhala, obnova po spánku ≥ 2 s, šetrič so zmenou režimu, titulky
+    vynechané, náhľady odmietnuté, OSD nad videom; CEC číslice p50."""
+
+    def test_klucove_otazky_nie(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = zapis(d, SYNTETICKY_NIE)
+            text, _ = rs.rozober(str(p), "02", "20:00", "21:00", "2026-12-09")
+        q = text[text.index("## Kľúčové otázky skúšky 9. 12."):]
+        for riadok in (
+            "- Posun bez čiernej (kópia snímky)? → **nie** – FILM_POSUN_KOPIA chyba 1× (po posune čierna)",
+            "- Pauza > 60 s → spánok a obnova < 2 s? → **nie** – uspaný 1× (po p50 10000 ms, zdroj subor), obnova "
+            "p50/max 2600/2600 ms – obnova ≥ 2 s 1×",
+            "- Teplota filmu max? → **58,0 °C** – film 1 (20:00:00, S3); strop 65 °C neprekročený",
+            "- Šetrič bez bliknutia (navrat=bez_modesetu)? → **nie** – návrat s_modesetom 1× z 1",
+            "- Náhľady S3 áno? → **nie** – zmenšené zo servera nejdú 1× (HTTP 403 – bez podrobností, jednoznačné)",
+            "- Token obnovený bez odhlásenia? → **nevieme** – obnova tokenu v okne nebola",
+            "- Prepínanie titulkov bez „vynechané“? → **nie** – vynechané 1×",
+            "- Sivý nádych (FILM_ZACIATOK_OBRAZU, H127)? → **áno – rovina OSD** – OSD nad videom pri začiatku 1× z 1",
+            "- CEC číslice – časy opakovaní (p50)? → **p50 250 ms** – 3 opakovaní, od predošlého 240–420 ms, s "
+            "poradím ≥ 2 (podržanie) 2×",
+        ):
+            self.assertIn(riadok, q)
+        self.assertNotIn("ext_9", text)
+        self.assertIn("kópia snímky pri posune zlyhala (zlý_rozmer) – čierna", text)
+
+    def test_bez_novych_riadkov_nevieme(self):
+        """Okno bez filmov a bez nových riadkov – každá otázka „nevieme“ (nie chyba)."""
+        with tempfile.TemporaryDirectory() as d:
+            p = zapis(d, [r("10:00:05", pokoj("domov", "57.0"))])
+            text, _ = rs.rozober(str(p), "02", "10:00", "11:00", "2026-12-09")
+        q = text[text.index("## Kľúčové otázky skúšky 9. 12."):]
+        self.assertEqual(q.count("→ **nevieme**"), 9, q)
+
+
 class OknoAParametre(unittest.TestCase):
     def test_okno_cez_polnoc_a_predvoleny_den(self):
         with tempfile.TemporaryDirectory() as d:
@@ -383,8 +723,9 @@ class OknoAParametre(unittest.TestCase):
         """~40 MB denníka do pár sekúnd: 6 iných krabičiek (rýchlo preskočené) a krabička 02 celý čas v okne."""
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "_dennik-servera.txt"
-            ine = [x.replace("02 X96 Max Plus", f"0{k} Krabička") for k in range(3, 9) for x in SYNTETICKY]
-            blok = "\n".join(SYNTETICKY + ine) + "\n"
+            vzorka = SYNTETICKY + SYNTETICKY_9DEC  # H160: aj riadky z 9. 12.
+            ine = [x.replace("02 X96 Max Plus", f"0{k} Krabička") for k in range(3, 9) for x in vzorka]
+            blok = "\n".join(vzorka + ine) + "\n"
             with open(p, "w", encoding="utf-8") as f:
                 for _ in range(40_000_000 // len(blok.encode()) + 1):
                     f.write(blok)
@@ -393,8 +734,16 @@ class OknoAParametre(unittest.TestCase):
             text, rr = rs.rozober(str(p), "02", "10:00", "11:00", "2026-12-09")
             trvanie = time.monotonic() - t0
             self.assertLess(trvanie, 8.0, f"{trvanie:.1f} s")
-            self.assertGreater(len(rr.filmy), 1000)
+            self.assertGreater(len(rr.filmy), 500)
             self.assertIsNone(MAC_VZOR.search(text))
+            # H160: okno s novými riadkami (šetrič, tokeny, titulky, brána) – rovnako rýchlo
+            t0 = time.monotonic()
+            text, rr = rs.rozober(str(p), "02", "18:00", "20:00", "2026-12-09")
+            trvanie = time.monotonic() - t0
+            self.assertLess(trvanie, 8.0, f"{trvanie:.1f} s")
+            self.assertGreater(len(rr.setric), 500)
+            self.assertIsNone(MAC_VZOR.search(text))
+            self.assertNotIn("emb_", text)
 
 
 @unittest.skipUnless(VZOR.is_file(), f"vzorový denník {VZOR} nie je")
@@ -453,6 +802,24 @@ class VzorovyDennik8dec(unittest.TestCase):
         self.assertIn("S3: sieť nedostupná 10×", self.text)
         self.assertIn("otvorenie z pamäte: 2×, p50/p95/max 16 / 293 / 293 ms", self.text)
         self.assertIn("S3 token: 4× (platil ešte: 0 s, 0 s, 28 s, 0 s)", self.text)
+
+    def test_klucove_otazky_8dec(self):
+        """H160 na skutočnom denníku (verzia 32dfcba – pred H136, H145, H147, H148): dlhé pauzy bez spánku, teplota nad
+        stropom, náhľady HTTP 422 (fakt 7./8. 12.), riadky TV TV (logá staníc) sa už rozoberú."""
+        q = self.text[self.text.index("## Kľúčové otázky skúšky 9. 12."):]
+        self.assertIn("- Pauza > 60 s → spánok a obnova < 2 s? → **nie** – pauza > 60 s 2× (S3_PRIEBEH, najdlhšia "
+                      "243 s), FILM_SPANOK žiadny", q)
+        self.assertIn("- Teplota filmu max? → **70,3 °C**", q)
+        self.assertIn("- Posun bez čiernej (kópia snímky)? → **nevieme** – 8 posunov bez poľa kopia_ms (verzia pred "
+                      "H148)", q)
+        # dva riadky rozhodnutia o náhľadoch (HTTP 422), nie súhrn dávky `…; zmenšené zo servera nejdú 3 (…)`
+        self.assertIn("- Náhľady S3 áno? → **nie** – zmenšené zo servera nejdú 2× (HTTP 422", q)
+        self.assertIn("- Šetrič bez bliknutia (navrat=bez_modesetu)? → **nevieme**", q)
+        self.assertIn("- Token obnovený bez odhlásenia? → **áno** – riadok zdroj= nie je (verzia pred H153); vopred "
+                      "4×", q)
+        self.assertIn("- dĺžka pauz S3 (S3_PRIEBEH pause → ďalšia udalosť): 10×", self.text)
+        self.assertIn("- logá staníc: dávok 6, zo siete 80", self.text)
+        self.assertIn("| posun | 7 | 0 | 181 / 8258 / 8258 |", self.text)
 
 
 if __name__ == "__main__":
