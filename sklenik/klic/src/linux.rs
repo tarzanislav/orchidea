@@ -12,8 +12,8 @@ use crate::pokoj;
 use crate::radice;
 use crate::samomeranie::{self, NL, ZNACKA_NOSICA, ZNACKA_PORADIA, nadpis};
 use crate::strazca::{
-    ChladnePrehravanie, Hardver, Profil, Regulator, Uroven, je_tv_krabicka, ma_chladnu_sadu, smie_parkovat,
-    stupen_ventilatora, takty_politiky, urovne,
+    ChladnePrehravanie, Hardver, Profil, Regulator, TAU_DOSKY_S, TAU_TV_KRABICKY_S, Uroven, je_tv_krabicka,
+    ma_chladnu_sadu, smie_parkovat, stupen_ventilatora, takty_politiky, urovne,
 };
 use crate::sys;
 use crate::uloziska;
@@ -804,6 +804,30 @@ fn takty_merane() -> Option<String> {
             .filter_map(|(popis, n)| mhz(n).map(|v| format!("{popis} {v:.0} MHz")))
             .collect();
     (!casti.is_empty()).then(|| casti.join(" · "))
+}
+
+/// H133: takty zmerané meračom v čipe Amlogic (debugfs) počas filmu – procesor (`sys_cpu_div16` × 16), dekodéry
+/// VDEC a HEVC, GPU, VPU a pamäť; čo čip nemá, vynechá. Do `FILM_CHLAD merane_mhz=` raz za minútu – ukáže, či
+/// dekodér beží na plnom takte aj v pauze a čo okrem procesora hreje (02 X96 8. 12.: 1000 MHz a 1 jadro, aj tak 70 °C).
+/// Súbor merača má tvar `<Hz>\t+/-<presnosť>Hz` – berie sa prvé číslo.
+fn takty_filmu() -> Option<String> {
+    let d = Path::new("/sys/kernel/debug/meson-clk-msr/clks");
+    let casti: Vec<String> = [
+        ("cpu", "sys_cpu_div16", 16.0),
+        ("vdec", "vdec", 1.0),
+        ("hevcf", "hevcf", 1.0),
+        ("hevcb", "hevcb", 1.0),
+        ("mali", "mali", 1.0),
+        ("vpu", "vpu", 1.0),
+        ("ddr", "ddr_dpll_pt", 1.0),
+    ]
+    .iter()
+    .filter_map(|(kluc, meno, nasobok)| {
+        let hz: f64 = citaj(d.join(meno))?.split_whitespace().next()?.parse().ok()?;
+        Some(format!("{kluc}:{:.0}", hz * nasobok / 1e6))
+    })
+    .collect();
+    (!casti.is_empty()).then(|| casti.join(","))
 }
 
 fn rychlost_siete(mbs: u32) -> String {
@@ -2158,6 +2182,9 @@ pub fn spusti() {
     } else {
         None
     };
+    // H133: časová konštanta dosky pre predpoveď filmu (TV krabička 840 s z merania 02 X96 8. 12.; zmeraná okolím
+    // R123 má prednosť)
+    let tau_predvolena = if je_tv_krabicka(&model) { TAU_TV_KRABICKY_S } else { TAU_DOSKY_S };
     let _ = fs::remove_file(format!("/{}", crate::strazca::SUBOR_CHLADNEHO));
     // R123–R128: odhad okolia, zdroj tepla, predpoveď, úspora v horúcom okolí, tepelný rozpočet
     // R234: posun prvého merania nad izbou podľa zariadenia (zmerané s teplomerom 25. a 26. 11.)
@@ -2197,9 +2224,11 @@ pub fn spusti() {
             let (stupne, zaciatok, jadra) = c.stupne();
             format!(
                 "strážca: chladné prehrávanie (H86) – pri hardvérovom dekodéri strop {} MHz, jadrá najviac {jadra}; \
-                 stupne {} MHz, potom normál",
+                 stupne {} MHz, potom normál; H133: teplá krabička začína na dne, na dne jadier {}, predpoveď τ {:.0} s",
                 stupne[zaciatok] / 1000,
-                stupne.iter().map(|t| (t / 1000).to_string()).collect::<Vec<_>>().join("/")
+                stupne.iter().map(|t| (t / 1000).to_string()).collect::<Vec<_>>().join("/"),
+                c.jadier_dno(),
+                tau_predvolena
             )
         }
         None if !ma_chladnu_sadu(&model) => {
@@ -2561,6 +2590,25 @@ pub fn spusti() {
                 zapis_chladne(c);
             }
             let uroven = chladne.as_ref().map_or(uroven, |c| c.obmedz(uroven, regulator.nudza()));
+            // H133: teplota pre predpoveď filmu (sklon krivky) a riadok rozhodnutí `FILM_CHLAD` raz za 60 s počas filmu
+            if let Some(c) = chladne.as_mut() {
+                let teraz = Instant::now();
+                c.nastav_tau(tau_predvolena, stav_okolia.tau_s);
+                if let Some(t) = teplota {
+                    c.teplota(t, teraz);
+                }
+                let r = c.riadok_stavu(
+                    teraz,
+                    teplota,
+                    &uroven,
+                    (regulator.index(), regulator.pocet_urovni()),
+                    regulator.nudza(),
+                    takty_filmu,
+                );
+                if let Some(r) = r {
+                    hlas_aj_zberacu(&r);
+                }
+            }
             // KLÍČ žije – nakŕmiť strážny časovač
             if let Some(f) = strazny.as_mut() {
                 let _ = f.write_all(b"\0");
