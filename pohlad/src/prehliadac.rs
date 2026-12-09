@@ -236,14 +236,61 @@ pub struct Snimka {
     pub vyska: usize,
     /// pyramída po polovici; úrovne zdieľané (živý náhľad úpravy mení len hrubšie úrovne)
     urovne: Vec<Arc<Uroven>>,
-    /// Pôvodný obraz na zobrazenie (8 b sRGB, natočený) – na porovnanie.
-    obraz: Arc<Obraz>,
+    /// Pôvodný obraz na zobrazenie (8 b sRGB, natočený) – na porovnanie a úpravy ([`Snimka::obraz`]).
+    obraz: Arc<ObrazSnimky>,
     /// Krátky popis (rozmery, hĺbka, formát).
     pub popis: String,
 }
 
 /// Úroveň pyramídy: šírka, výška, body RGBA.
 type Uroven = (usize, usize, Vec<[u8; 4]>);
+
+/// Obraz na zobrazenie bez druhej kópie bodov: body sú už v úrovni 0 pyramídy (RGBA), obraz sa z nej poskladá až pri
+/// prvej potrebe (porovnanie, úpravy) – bit po bite ten istý. Fotka 12 Mpx v pamäti o 36 MB menej (susedné fotky
+/// v pamäti prehliadača ho nikdy nepotrebujú).
+#[derive(Debug)]
+struct ObrazSnimky {
+    /// obraz bez bodov (rozmery, model, metadáta) – alebo celý, keď sa z RGBA nedá poskladať presne
+    sablona: Obraz,
+    /// pôvodná úroveň 0 (aj keď živý náhľad úrovne v snímke nahradí)
+    uroven0: Arc<Uroven>,
+    plny: std::sync::OnceLock<Arc<Obraz>>,
+}
+
+impl ObrazSnimky {
+    /// Z obrazu na zobrazenie a jeho úrovne 0 (z [`rgba`]): 8 b sivý, sivý s alfou, RGB, RGB s alfou sa dajú poskladať
+    /// späť presne, iné tvary sa nechajú celé.
+    fn novy(o: Obraz, uroven0: Arc<Uroven>) -> ObrazSnimky {
+        let presne = matches!(o.vzorky, Vzorky::U8(_))
+            && uroven0.2.len() == o.sirka * o.vyska
+            && matches!((o.kanaly(), o.alfa), (1, false) | (2, true) | (3, false) | (4, true));
+        let plny = std::sync::OnceLock::new();
+        if !presne {
+            let _ = plny.set(Arc::new(o.clone()));
+            return ObrazSnimky { sablona: o, uroven0, plny };
+        }
+        let mut sablona = o;
+        sablona.vzorky = Vzorky::U8(Vec::new());
+        ObrazSnimky { sablona, uroven0, plny }
+    }
+
+    fn obraz(&self) -> Arc<Obraz> {
+        self.plny
+            .get_or_init(|| {
+                let d = &self.uroven0.2;
+                let v: Vec<u8> = match self.sablona.kanaly() {
+                    1 => d.iter().map(|p| p[0]).collect(),
+                    2 => d.iter().flat_map(|p| [p[0], p[3]]).collect(),
+                    3 => d.iter().flat_map(|p| [p[0], p[1], p[2]]).collect(),
+                    _ => d.iter().flat_map(|p| *p).collect(),
+                };
+                let mut o = self.sablona.clone();
+                o.vzorky = Vzorky::U8(v);
+                Arc::new(o)
+            })
+            .clone()
+    }
+}
 
 /// Stĺpce obrazovky na úrovni pyramídy: úroveň, ostré body (od 2×), pre každý stĺpec (xa, xb, váha).
 struct Stlpce {
@@ -410,8 +457,14 @@ impl Snimka {
             let p = polovica(*uw, *uh, d);
             urovne.push(p);
         }
-        let urovne = urovne.into_iter().map(Arc::new).collect();
-        Ok(Snimka { sirka: w, vyska: h, urovne, obraz: Arc::new(o), popis })
+        let urovne: Vec<Arc<Uroven>> = urovne.into_iter().map(Arc::new).collect();
+        let obraz = Arc::new(ObrazSnimky::novy(o, urovne[0].clone()));
+        Ok(Snimka { sirka: w, vyska: h, urovne, obraz, popis })
+    }
+
+    /// Obraz na zobrazenie (8 b sRGB, natočený) – poskladá sa z úrovne 0 pri prvej potrebe, potom sa drží.
+    pub fn obraz(&self) -> Arc<Obraz> {
+        self.obraz.obraz()
     }
 
     /// Úroveň pyramídy, z ktorej kreslí [`Self::bod`] pri mierke `z`.
@@ -1075,7 +1128,7 @@ fn pracuj(
             Ziadost::Porovnanie(a, b) => {
                 let ziskaj = |i: usize| posledne.get(&i).cloned().map(Ok).unwrap_or_else(|| snimka(i));
                 let r = match (ziskaj(a), ziskaj(b)) {
-                    (Ok(x), Ok(y)) => porovnanie::porovnaj(&x.obraz, &y.obraz).map_err(|e| e.to_string()),
+                    (Ok(x), Ok(y)) => porovnanie::porovnaj(&x.obraz(), &y.obraz()).map_err(|e| e.to_string()),
                     (Err(e), _) | (_, Err(e)) => Err(e),
                 };
                 Hotove::Porovnanie(a, b, r)
@@ -1084,7 +1137,7 @@ fn pracuj(
                 let kroky = ulohy.lock().ok().and_then(|u| u.get(&g).cloned()).unwrap_or_default();
                 let zaklad = posledne.get(&i).cloned().map(Ok).unwrap_or_else(|| snimka(i));
                 let r = zaklad.and_then(|z| {
-                    let o = upravy::aplikuj_vsetky(&z.obraz, &kroky).map_err(|e| e.to_string())?;
+                    let o = upravy::aplikuj_vsetky(&z.obraz(), &kroky).map_err(|e| e.to_string())?;
                     let popis = format!("{} × {} · upravené", o.sirka, o.vyska);
                     Snimka::z_obrazu(o, popis).map(Arc::new).map_err(|e| e.to_string())
                 });
@@ -5874,6 +5927,32 @@ mod skusky_mierky {
             &crate::zobrazenie_gpu::UpravaBodov::Ziadna,
         );
         assert!(s.is_err(), "zánik prehliadača uvoľní buffer");
+    }
+
+    /// Obraz snímky sa drží len raz (body v úrovni 0) a pri potrebe sa poskladá späť bit po bite rovnaký ako obraz
+    /// na zobrazenie – sivý, sivý s alfou, RGB, RGB s alfou, aj natočený podľa Exif; živý náhľad úrovne ho nezmení.
+    #[test]
+    fn obraz_snimky_z_urovne_0_ako_povodny() {
+        use orchidea_formaty::obraz::Model;
+        for (model, alfa) in
+            [(Model::Siva, false), (Model::Siva, true), (Model::Rgb, false), (Model::Rgb, true)]
+        {
+            for natocenie in [1u8, 6] {
+                let (w, h) = (37, 23);
+                let k = if model == Model::Siva { 1 } else { 3 } + usize::from(alfa);
+                let d: Vec<u8> = (0..w * h * k).map(|i| (i as u64 * 2_654_435_761 % 251) as u8).collect();
+                let mut o = Obraz::novy(w, h, model, alfa, Vzorky::U8(d)).unwrap();
+                o.metadata.natocenie = natocenie;
+                let ocakavany = nahlady::na_zobrazenie(o.clone()).unwrap();
+                let s = Snimka::z_obrazu(o, String::new()).unwrap();
+                assert!(s.obraz.plny.get().is_none(), "{model:?} {alfa}: body sa nedržia dvakrát");
+                let n =
+                    s.s_upravou(1.0, &UpravaBodov::Tabulka(Box::new(std::array::from_fn(|i| 255 - i as u8))));
+                assert_eq!(*n.obraz(), ocakavany, "{model:?} alfa {alfa} natočenie {natocenie}");
+                assert_eq!(*s.obraz(), ocakavany);
+                assert!(Arc::ptr_eq(&s.obraz(), &n.obraz()), "poskladá sa raz");
+            }
+        }
     }
 
     /// Polovičné zmenšenie pyramídy (rýchla cesta pre nepriehľadné body, zaokrúhlenie bez `roundf`) dáva bit po bite
