@@ -16517,4 +16517,94 @@ mod skusky {
         assert!(t("").contains("(iný kód)"));
         assert!(lyra_s3::DovodOdhlasenia::ServerOdmietol(None).text().contains("(bez kódu)"));
     }
+
+    // ------------------------------------------------------------------ H166 (kontrola H163) – súbeh zabudni z telefónu/PC s obnovou
+    /// H166: server, ktorý pri obnove (`/auth/refresh`) dá vedieť (`prisla`) a počká na „telefón“ (`hotovo`, najviac
+    /// 3 s); potom odpovie ako [`ServerH151`] (nová dvojica).
+    struct ServerH166 {
+        vnutri: ServerH151,
+        prisla: std::sync::mpsc::Sender<()>,
+        hotovo: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl lyra_s3::Prenos for ServerH166 {
+        fn posli(
+            &mut self,
+            metoda: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            polia: &[(&str, &str)],
+            telo: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            if url.cesta == "/api/v1/auth/refresh" {
+                let _ = self.prisla.send(());
+                let _ = self.hotovo.recv_timeout(Duration::from_secs(3));
+            }
+            lyra_s3::Prenos::posli(&mut self.vnutri, metoda, url, polia, telo)
+        }
+    }
+
+    /// H166: obnova práve beží (požiadavka na serveri) a „telefón“ (`nastavenia_krabicky::zapis` – iný server)
+    /// zabudne tokeny a uloží novú adresu – `cez_miesto` = tak ako v prevádzke cez `nastavenia_krabicky::Miesto`,
+    /// inak priamo cez miesto S3. Vráti (tokeny na karte po obnove, ako dlho `zabudni` čakal).
+    fn h166_beh(cez_miesto: bool) -> (bool, Duration) {
+        let d = docasny(if cez_miesto { "h166-miesto" } else { "h166-priecinok" });
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let stav = stav_h155();
+        let (prisla_tx, prisla_rx) = std::sync::mpsc::channel::<()>();
+        let (hotovo_tx, hotovo_rx) = std::sync::mpsc::channel::<()>();
+        let mut k = lyra_s3::Klient::novy(
+            "http://10.0.0.5:8096",
+            Box::new(ServerH166 { vnutri: ServerH151(stav.clone()), prisla: prisla_tx, hotovo: hotovo_rx }),
+            Box::new(TokenyNaKarte::nove(m.clone())),
+        )
+        .unwrap();
+        assert!(k.sparovane().unwrap());
+        let m2 = m.clone();
+        let telefon = std::thread::spawn(move || {
+            prisla_rx.recv().unwrap();
+            let od = Instant::now();
+            if cez_miesto {
+                let miesto = crate::nastavenia_krabicky::Miesto(std::sync::Arc::new(m2.clone()));
+                zabudni(&miesto).unwrap();
+                uloz_adresu_servera(&miesto, "http://10.0.0.9:8096").unwrap();
+            } else {
+                zabudni(&m2).unwrap();
+                uloz_adresu_servera(&m2, "http://10.0.0.9:8096").unwrap();
+            }
+            let cakal = od.elapsed();
+            let _ = hotovo_tx.send(());
+            cakal
+        });
+        let r = k.obnov();
+        let cakal = telefon.join().unwrap();
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap();
+        println!(
+            "H166 {}: obnova {:?}, zabudni čakal {} ms, server prijal {} obnov, tokeny na karte po obnove: {}",
+            if cez_miesto { "cez nastavenia_krabicky::Miesto (prevádzka)" } else { "priamo cez miesto S3" },
+            r.as_ref().map_err(druh_chyby),
+            cakal.as_millis(),
+            stav.lock().unwrap().prijate.len(),
+            if na_karte.is_some() { "sú (vzkriesené k novej adrese)" } else { "nie sú" }
+        );
+        let _ = fs::remove_dir_all(&d);
+        (na_karte.is_some(), cakal)
+    }
+
+    /// **H166-1:** v prevádzke ide `zabudni` z telefónu/PC cez `nastavenia_krabicky::Miesto`, ktorý
+    /// `zamok_tokenov` nepreposiela (predvolené `None`) → nečaká na bežiacu obnovu a obnova potom novú dvojicu
+    /// starého servera uloží na kartu k novej adrese (H163 bod 3 v prevádzke neúčinný).
+    #[test]
+    fn h166_zabudni_z_telefonu_cez_miesto() {
+        let (vzkriesene, cakal) = h166_beh(true);
+        assert!(!vzkriesene, "tokeny starého servera vzkriesené (zabudni čakal {cakal:?})");
+    }
+
+    /// H166: kontrola – priamo cez miesto S3 zabudni počká na obnovu a zmaže až po nej.
+    #[test]
+    fn h166_zabudni_priamo_so_zamkom() {
+        let (vzkriesene, cakal) = h166_beh(false);
+        assert!(!vzkriesene && cakal >= Duration::from_millis(500), "{cakal:?}");
+    }
 }
