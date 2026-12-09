@@ -370,24 +370,20 @@ impl StlpecKategorii {
                 t.text_druhy
             };
             let z = zakladna_v_strede(o.y, o.h, rez);
-            // počet v pilulke vpravo
+            // počet vpravo bez pilulky (posúdenie H116: v užšom stĺpci pilulka brala miesto názvu – „Filmy a seri…“)
             let mut koniec_textu = o.x + o.w - r(10.0);
             if let Some(n) = p.pocet {
                 let c = n.to_string();
-                let ph = pocet.velkost * (1.0 - 2.0 * DOLE) + r(6.0);
-                let pw = k.sirka(&c, pocet) + 2.0 * r(8.0);
-                let px = o.x + o.w - r(8.0) - pw;
-                let py = o.y + (o.h - ph) / 2.0;
-                let fill = if zamerana { zmiesaj(t.plocha_vyssia, t.akcent, 40) } else { t.plocha_vyssia };
-                k.obdlznik(px, py, pw, ph, ph / 2.0, fill);
+                let pw = k.sirka(&c, pocet);
+                let px = o.x + o.w - r(10.0) - pw;
                 k.text(
                     &c,
-                    px + r(8.0),
-                    zakladna_v_strede(py, ph, pocet),
+                    px,
+                    zakladna_v_strede(o.y, o.h, pocet),
                     pocet,
                     if zamerana { t.text } else { t.text_druhy },
                 );
-                koniec_textu = px - r(8.0);
+                koniec_textu = px - r(10.0);
             }
             let txt = skrat(k, &p.nazov, koniec_textu - (o.x + r(10.0)), rez);
             k.text(&txt, o.x + r(10.0), z, rez, farba);

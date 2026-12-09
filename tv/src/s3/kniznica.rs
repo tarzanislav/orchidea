@@ -1991,7 +1991,8 @@ impl KniznicaS3 {
             // zoradenie a filtre; dlhý text sa skráti, pri veľkom písme bez nadpisu obrazovky
             let tucne = tucny(st.text);
             let stitok = texty::text(j, "s3.kniznica.filtre_nadpis");
-            let (okraj, medzera) = (r(28.0), r(10.0));
+            // medzera za dvojbodkou ako medzera písma (posúdenie H116: r(10) pri tučnom reze opticky zmizla)
+            let (okraj, medzera) = (r(28.0), k.sirka(" ", st.text).max(r(10.0)) + r(4.0));
             let stitok_w = k.sirka(stitok, tucne);
             let cely = self.text_filtrov(j);
             let w_pre = |hodnota_w: f32| stitok_w + medzera + hodnota_w + 2.0 * okraj;

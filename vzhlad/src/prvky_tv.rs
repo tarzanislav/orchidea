@@ -664,7 +664,9 @@ fn karta_plagatu_s(
         }
         if let Some(pn) = p.podnazov {
             let pn = skrat_na(k, pn, tx.w, tx.podnazov);
-            k.text_v_strede(&pn, tx.x, tx.w, z, tx.podnazov, t.text_druhy);
+            // rok stlmenejší ako názov (posúdenie H116), pri zameraní ako doteraz
+            let f = if zamerana { t.text_druhy } else { stlmeny_podnazov(t) };
+            k.text_v_strede(&pn, tx.x, tx.w, z, tx.podnazov, f);
         }
         return;
     }
@@ -683,6 +685,18 @@ fn karta_plagatu_s(
     {
         k.text(pn, x, z, popis, t.text_druhy);
     }
+}
+
+/// Podnázov (rok) pod plagátom v stĺpci (posúdenie H116 – rok stlmenejší ako názov): [`Tema::text_druhy`]
+/// vmiešaný do okolia, kým má voči okoliu aspoň 6 : 1 – WCAG 1.4.3 žiada 4,5 a farebné pozadie obrazovky je miestami
+/// svetlejšie ako okolie (skúšky kontrastu nakreslených obrazoviek); najviac o 90/255. Téma s vysokým kontrastom
+/// (7 : 1) rok nestlmí.
+pub fn stlmeny_podnazov(t: &Tema) -> Farba {
+    if t.vysoky_kontrast {
+        return t.text_druhy;
+    }
+    let s = crate::kontrast::najsilnejsie_vmiesanie(t.text_druhy, t.okolie, 90, &[t.okolie], 6.0);
+    orchidea_pismo::zmiesaj(t.text_druhy, t.okolie, s)
 }
 
 /// Výška bloku riadkov s rôznymi rezmi: od vrchu veľkých písmen prvého riadku po účarie posledného

@@ -127,6 +127,9 @@ pub fn tucny(r: Rez) -> Rez {
     Rez { hrubka: r.hrubka * TUCNE, ..r }
 }
 
+/// Ľavé menu TV: ešte hrubší ťah (vlastník 8. 12. „hrubým písmom“; posúdenie H116 – [`TUCNE`] je z 3 m sotva vidno).
+pub const TUCNE_MENU: f32 = 1.75;
+
 /// Mierka rozloženia pri referenčnom televízore: rozmery obrazoviek TV sú v bodoch pôvodného návrhu (text 32)
 /// a pri referencii sa násobia 0,875 – celé rozhranie je o 1/8 menšie (dlaždice, okraje, riadky), písmo podľa
 /// rezov `TV_*`.
@@ -360,7 +363,7 @@ impl StupnicaTv {
 
     /// H116: rez textov ľavého menu – text stupnice tučne (vlastník 8. 12.).
     pub fn menu(&self) -> Rez {
-        tucny(self.text)
+        Rez { hrubka: self.text.hrubka * TUCNE_MENU, ..self.text }
     }
 
     /// Rozmer rozloženia (body pri referencii) v tejto stupnici, zaokrúhlený na mriežku 4 bodov.
