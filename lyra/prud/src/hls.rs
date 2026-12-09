@@ -2357,7 +2357,14 @@ impl KontajnerHls {
     fn prestav_s_klucom(&mut self, i: usize, ciel_ns: i64) -> Vysledok<usize> {
         let mut j = i;
         loop {
-            self.prestav(j)?;
+            if j == i {
+                self.prestav(j)?;
+            } else if self.prestav(j).is_err() {
+                // nález H150: skorší segment nejde (404, sieť, mimo živého okna) – od segmentu s cieľom ako pred H148,
+                // brána počká na kľúč; posun nesmie skončiť chybou, keď segment s cieľom ide
+                self.prestav(i)?;
+                return Ok(i);
+            }
             match self.kluc_v_segmente(j, ciel_ns) {
                 Ok(KlucSegmentu::PredCielom | KlucSegmentu::Nevedno) => return Ok(j),
                 Ok(KlucSegmentu::ZaCielom | KlucSegmentu::Ziadny) if j > 0 && i - j < SEGMENTOV_SPAT => {
