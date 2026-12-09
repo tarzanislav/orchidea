@@ -941,6 +941,10 @@ fn slucka<O: ObrazovkaSw>(
         if let Some(r) = meranie.kolo(kolo_od, p.praca(), || crate::prehravac::pocty_filmu(p, v)) {
             hlas(&r);
         }
+        // H131 (nález H129 D3): cudzia snímka (predošlá stanica, predošlý prehrávač) bez vlastnej do lehoty → čierna
+        if let Some(r) = obrazovka.kms().and_then(|k| k.lehota_drzania(kolo_od)) {
+            hlas(&r);
+        }
         if najviac.is_some_and(|m| start.elapsed() >= m) {
             return Ok(());
         }
@@ -951,8 +955,9 @@ fn slucka<O: ObrazovkaSw>(
         // zbierajú od poslednej známej polohy, posun raz po pokoji)
         pret.poloha(p.stav(sys::monotonny_ns()).cas_ns);
         let mut posun_na: Option<i64> = None;
-        // H126 (nález H125 bod 2): Pokračovať z tejto dávky – zariadenie zvuku sa pustí až po posune tohto kola
-        let mut pustit_zvuk = false;
+        // H126 (nález H125 bod 2): Pokračovať z tejto dávky – zariadenie zvuku sa pustí až po posune tohto kola;
+        // H131: neskoršia Pauza tej istej dávky ho nepustí
+        let mut pustit_zvuk = crate::prehravac::PustenieZvuku::default();
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
             let st = p.stav(t);
@@ -966,6 +971,7 @@ fn slucka<O: ObrazovkaSw>(
                 Prikaz::Pauza if !st.pauza => {
                     p.pauza(t);
                     v.pauz += 1;
+                    pustit_zvuk.pauza();
                     if let Some(z) = zvuk.as_mut()
                         && !z.pauza(true)
                     {
@@ -981,7 +987,7 @@ fn slucka<O: ObrazovkaSw>(
                             pret.zrus();
                             posun_na = Some(c);
                         }
-                        None => pustit_zvuk = true,
+                        None => pustit_zvuk.pokracuj(),
                     }
                 }
                 // H105: pretáčanie sa zbiera, presný cieľ z OSD (`PosunNa`) ide hneď
@@ -1020,7 +1026,7 @@ fn slucka<O: ObrazovkaSw>(
         }
         // H126: zvuk po posune vyprázdniť a až potom pustiť pauzu
         if let Some(z) = zvuk.as_mut() {
-            z.po_prikazoch(posunute, pustit_zvuk);
+            z.po_prikazoch(posunute, pustit_zvuk.pustit());
         }
         // 1. pakety do vlákna dekodéra (najviac PAKETOV_V_RADE nespracovaných)
         while !koniec_toku && d.miesto() {

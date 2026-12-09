@@ -1625,10 +1625,11 @@ fn podklad(
                 Some(casti) => {
                     let (pw, ph, m) = (k.p.sirka, k.p.vyska, k.mierka);
                     for o in casti {
+                        // H131 (nález H129 d5): zápornú šírku či výšku zdola obmedziť – inak panika výrezu
                         let x0 = ((o.x * m).floor().max(0.0) as usize).min(pw);
-                        let x1 = (((o.x + o.w) * m).ceil().max(0.0) as usize).min(pw);
+                        let x1 = (((o.x + o.w) * m).ceil().max(0.0) as usize).min(pw).max(x0);
                         let y0 = ((o.y * m).floor().max(0.0) as usize).min(ph);
-                        let y1 = (((o.y + o.h) * m).ceil().max(0.0) as usize).min(ph);
+                        let y1 = (((o.y + o.h) * m).ceil().max(0.0) as usize).min(ph).max(y0);
                         for y in y0..y1 {
                             let r = y * pw;
                             k.p.body[r + x0..r + x1].copy_from_slice(&body[r + x0..r + x1]);

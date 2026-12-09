@@ -892,6 +892,21 @@ fn kluc_pamate_vod(zdroj: &str) -> String {
     format!("vod-{zdroj}")
 }
 
+/// **H131 (nález H129 d7):** zmaže pamäť staníc zdroja aj jeho kategórie VOD – obe, aj keď prvé zlyhá (predtým
+/// `||` skratovalo a kategórie VOD odobratého zdroja ostali na karte); chyba = prvá z nich.
+fn zmaz_pamat_zdroja(p: &mut dyn PamatStanic, id: &str) -> io::Result<()> {
+    let stanice = p.zmaz(id);
+    let vod = p.zmaz(&kluc_pamate_vod(id));
+    stanice.and(vod)
+}
+
+/// **H131 (nález H129 d2):** prepísať pamäť staníc zoznamom zo siete? Nie, keď staníc výrazne ubudlo (pod
+/// polovicu doterajších) – skrátený zoznam (telo bez close_notify, výpadok servera) by pamäť pokazil do ďalšej
+/// obnovy; zoznam na obrazovke sa mení aj tak.
+fn prepisat_pamat(predtym: Option<usize>, teraz: usize) -> bool {
+    predtym.is_none_or(|p| teraz.saturating_mul(2) >= p)
+}
+
 /// H120: kategórie VOD na kartu – značka, potom riadky `F|S<TAB>id<TAB>meno` (bez adries a hesiel; meno zdroja nie).
 fn vod_na_text(u: &orchidea_tv::iptv::UdajeVod) -> String {
     let riadky = |d: char, v: &[orchidea_tv::iptv::KategoriaVod]| {
@@ -2026,9 +2041,9 @@ impl VlaknoIptv {
             self.pamat_text = None;
             self.len_kategorie = false;
         }
-        // H82: pamäť staníc odobratého zdroja z karty preč (H120: aj kategórie VOD)
+        // H82: pamäť staníc odobratého zdroja z karty preč (H120: aj kategórie VOD; H131: obe, aj keď prvé zlyhá)
         if let Some(p) = self.pamat.as_mut()
-            && (p.zmaz(id).is_err() || p.zmaz(&kluc_pamate_vod(id)).is_err())
+            && zmaz_pamat_zdroja(p.as_mut(), id).is_err()
         {
             self.zaznam("IPTV: pamäť staníc – chyba (karta)".into());
         }
@@ -2190,7 +2205,18 @@ impl VlaknoIptv {
                         if let Some(p) = pripona {
                             self.pripona = Some(p.to_string());
                         }
-                        let ulozit = self.pamat_text.as_deref() != Some(text.as_str());
+                        // H131 (nález H129 d2): zoznam s výrazne menej stanicami (skrátený – napr. telo bez
+                        // close_notify) na obrazovku ide, ale pamäť staníc na karte neprepíše
+                        let iny_text = self.pamat_text.as_deref() != Some(text.as_str());
+                        let predtym = self.zoznam.as_ref().map(|z| z.stanice.len());
+                        let ulozit = iny_text && prepisat_pamat(predtym, z.stanice.len());
+                        if iny_text && !ulozit {
+                            self.zaznam(format!(
+                                "IPTV: pamäť staníc sa neprepíše – staníc ubudlo ({} → {})",
+                                predtym.unwrap_or(0),
+                                z.stanice.len()
+                            ));
+                        }
                         if zmena {
                             self.nove_stanice(zdroj, z, spojenia);
                         } else {
@@ -2511,6 +2537,13 @@ pub struct RelaciaIptv {
     vod_predcitane: bool,
     /// H120 (bod 23): hlásenie „číslo nie je v zozname“ (číslo, počet číslic, do kedy)
     cislo_hlasenie: Option<(u32, u8, std::time::Instant)>,
+    /// **H131 (nález H129 D1):** zdroj (menovka) staníc v Živej TV – obnova toho istého zdroja vymení len údaje
+    zdroj_stanic: Option<String>,
+    /// H131: relácia poslala zmenu zdroja (`OtvorZdroj`, `Pridaj`, `OdoberZdroj` aktívneho) – ďalšie stanice sú
+    /// iného zdroja (aj s tou istou menovkou): nová Živá TV, nie výmena údajov
+    iny_zdroj: bool,
+    /// H131: id aktívneho zdroja zo zoznamu zdrojov (odobratie aktívneho = iný zdroj)
+    aktivny_zdroj: Option<String>,
 }
 
 impl RelaciaIptv {
@@ -2537,6 +2570,9 @@ impl RelaciaIptv {
             vod_caka: false,
             vod_predcitane: false,
             cislo_hlasenie: None,
+            zdroj_stanic: None,
+            iny_zdroj: false,
+            aktivny_zdroj: None,
             id_zdrojov: Vec::new(),
             pas_menu: None,
             kreslic: None,
@@ -2798,6 +2834,8 @@ impl RelaciaIptv {
                     Some(PrikazZdroja::Uloz(z)) => {
                         v.zaznam.push(format!("IPTV: overujem zdroj ({z:?})"));
                         v.prikazy.push(PrikazIptv::Pridaj(z));
+                        self.iny_zdroj = true;
+                        self.zabudni_vod();
                     }
                     Some(PrikazZdroja::ZrusOverenie) => v.zaznam.push("IPTV: overenie zrušené".into()),
                     Some(PrikazZdroja::Zavriet) => self.zavri(&mut v),
@@ -2842,6 +2880,8 @@ impl RelaciaIptv {
                             v.prikazy.push(PrikazIptv::OtvorZdroj(id));
                             self.spat.clear();
                             self.obrazovka = ObrazovkaIptv::Ziadna;
+                            self.iny_zdroj = true;
+                            self.zabudni_vod();
                         }
                     }
                     Some(P::Pridaj) => {
@@ -2852,6 +2892,9 @@ impl RelaciaIptv {
                     Some(P::Odober(i)) => {
                         if let Some(id) = self.id_zdrojov.get(i).cloned() {
                             v.zaznam.push(format!("IPTV: odobrať zdroj {id}"));
+                            // H131: odobratý aktívny zdroj – ďalšie stanice sú iného zdroja
+                            self.iny_zdroj |= self.aktivny_zdroj.as_ref() == Some(&id);
+                            self.zabudni_vod();
                             v.prikazy.push(PrikazIptv::OdoberZdroj(id));
                         }
                     }
@@ -2999,6 +3042,14 @@ impl RelaciaIptv {
         }
     }
 
+    /// **H131 (nález H129 D2):** zmena zdroja (otvorenie, pridanie, odobratie) – kategórie VOD v pamäti relácie
+    /// patria predošlému zdroju: preč, nový zdroj si ich vypýta znova (z pamäte vlákna alebo karty).
+    fn zabudni_vod(&mut self) {
+        self.vod_udaje = None;
+        self.vod_caka = false;
+        self.vod_predcitane = false;
+    }
+
     /// Program a logá, ktoré si zoznam staníc pýta (viditeľné, každé raz).
     fn ziadosti(&mut self, v: &mut VysledokIptv) {
         let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka else { return };
@@ -3088,6 +3139,10 @@ impl RelaciaIptv {
     fn ziadosti_vod(&mut self, v: &mut VysledokIptv) {
         // H120: aj knižnica vložená do Živej TV (Filmy, Seriály bez prechodu do inej obrazovky)
         let k = match &mut self.obrazovka {
+            // H131 (nález H129 D4, bod 20): náhľad Filmov a Seriálov (zameranie v ľavom menu, bez OK) – len
+            // kategórie VOD; položky (pri „Všetky“ celý katalóg poskytovateľa) a plagáty až po vstupe do stĺpca
+            // kategórií alebo mriežky (▶, OK) – chladný systém
+            ObrazovkaIptv::Stanice(z) if z.vod().is_some() && z.menu().v_menu() => return,
             ObrazovkaIptv::Stanice(z) => match z.vod_mut() {
                 Some(k) => k,
                 None => {
@@ -3335,6 +3390,15 @@ impl RelaciaIptv {
                 v.krok = KrokIptv::Kresli;
             }
             SpravaIptv::Stanice(u) => {
+                // H131 (nález H129 D1): stanice iného zdroja (zmena, pridanie, odobratie aktívneho – alebo iná
+                // menovka) nikdy do Živej TV predošlého zdroja
+                let iny_zdroj = std::mem::take(&mut self.iny_zdroj)
+                    || self.zdroj_stanic.as_ref().is_some_and(|z| *z != u.zdroj);
+                self.zdroj_stanic = Some(u.zdroj.clone());
+                // H131 (nález H129 D2): kategórie VOD predošlého zdroja preč
+                if iny_zdroj {
+                    self.zabudni_vod();
+                }
                 // overenie zrušené (Späť počas „Overujem…“) – výsledok zahodiť; vlákno zdroj už uložilo
                 if let ObrazovkaIptv::Pridanie(p) = &self.obrazovka
                     && p.stav() != orchidea_tv::iptv::StavZdroja::Overujem
@@ -3342,6 +3406,8 @@ impl RelaciaIptv {
                     v.zaznam.push("IPTV: stanice po zrušenom overení – zahodené".into());
                     return v;
                 }
+                // H131: pridanie zdroja („Overujem…“) dokončí svoj tok – nový zoznam staníc na obrazovku
+                let pridanie = matches!(self.obrazovka, ObrazovkaIptv::Pridanie(_));
                 self.cisla = u.stanice.iter().map(|x| x.cislo).collect();
                 self.mena = u.stanice.iter().map(|x| x.meno.clone()).collect();
                 self.nacitanie = Some((u.stanice.is_empty(), u.stanice.len()));
@@ -3352,8 +3418,10 @@ impl RelaciaIptv {
                     v.prikazy.push(PrikazIptv::VodPredcitaj);
                 }
                 // H120: obnova zoznamu (zo siete po pamäti) na obrazovke so stanicami – miesto ostane (kategória,
-                // zameraná stanica, Filmy a Seriály; H82 `vymen_udaje`); prvý zoznam (len kategórie) nanovo
+                // zameraná stanica, Filmy a Seriály; H82 `vymen_udaje`); prvý zoznam (len kategórie) nanovo.
+                // H131: len ten istý zdroj a nie pri pridávaní zdroja
                 let stara = match &mut self.obrazovka {
+                    _ if iny_zdroj || pridanie => None,
                     ObrazovkaIptv::Stanice(z) if z.ma_stanice() => Some(z),
                     _ => self.spat.iter_mut().find_map(|o| match o {
                         ObrazovkaIptv::Stanice(z) if z.ma_stanice() => Some(z),
@@ -3390,6 +3458,10 @@ impl RelaciaIptv {
                     *o = ObrazovkaIptv::Stanice(Box::new(z));
                     return v;
                 }
+                // H131: nový zdroj z pridávania – zásobník predošlého zdroja preč (ako pri otvorení zdroja)
+                if pridanie {
+                    self.spat.clear();
+                }
                 self.obrazovka = ObrazovkaIptv::Stanice(Box::new(z));
                 v.krok = KrokIptv::Kresli;
                 self.ziadosti(&mut v);
@@ -3404,6 +3476,8 @@ impl RelaciaIptv {
                 v.krok = KrokIptv::Kresli;
             }
             SpravaIptv::ChybaZdroja(c) => {
+                // H131: overenie nového zdroja zlyhalo – stanice ostávajú zo starého
+                self.iny_zdroj = false;
                 if let ObrazovkaIptv::Pridanie(p) = &mut self.obrazovka
                     && p.udalost(UdalostZdroja::Chyba(c)).prekresli.is_some()
                 {
@@ -3438,6 +3512,7 @@ impl RelaciaIptv {
             SpravaIptv::Zdroje(z) => {
                 use orchidea_tv::iptv::{DruhZdroja, UdalostSpravyZdrojov, ZdrojZoznamu};
                 self.id_zdrojov = z.iter().map(|x| x.id.clone()).collect();
+                self.aktivny_zdroj = z.iter().find(|x| x.aktivny).map(|x| x.id.clone());
                 let zoznam: Vec<ZdrojZoznamu> = z
                     .into_iter()
                     .map(|x| ZdrojZoznamu {
@@ -3460,6 +3535,12 @@ impl RelaciaIptv {
             // istej obrazovke; samostatná knižnica (záložky Živé · Filmy · Seriály) sa už neotvára
             SpravaIptv::Vod(u) => {
                 self.vod_caka = false;
+                // H131 (nález H129 D2): kategórie VOD vypýtané pred zmenou zdroja (prišli po nej, pred stanicami
+                // nového zdroja) – zahodiť
+                if self.iny_zdroj {
+                    v.zaznam.push("IPTV: VOD kategórie predošlého zdroja – zahodené".into());
+                    return v;
+                }
                 let u = *u;
                 if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
                     && z.nastav_vod_udaje(u.clone()).is_some()
@@ -4033,6 +4114,232 @@ mod testy {
             menu_rozbalene: false,
             historia: Vec::new(),
         }
+    }
+
+    /// H129 (kontrola): pridanie zdroja zo správy zdrojov nad zoznamom staníc – po overení (stanice nového zdroja)
+    /// má byť na obrazovke zoznam staníc, nie „Overujem…“.
+    #[test]
+    fn h129_pridanie_zdroja_pod_zoznamom_stanic() {
+        use orchidea_tv::Kluc;
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        r.sprava(SpravaIptv::Stanice(Box::new(udaje(20))));
+        r.otvor_spravu_zdrojov();
+        let z = vec![ZdrojVyberu { id: "z1".into(), menovka: "Doma".into(), xtream: false, aktivny: true }];
+        r.sprava(SpravaIptv::Zdroje(z));
+        assert!(matches!(r.obrazovka, ObrazovkaIptv::Zdroje(_)));
+        // ako `P::Pridaj` v správe zdrojov
+        let p = orchidea_tv::iptv::PridanieZdroja::nova(r.stupnica);
+        r.do_zasobnika(ObrazovkaIptv::Pridanie(Box::new(p)));
+        r.kluc(Kluc::Ok);
+        for c in "http://iptv.test/druhy.m3u".chars() {
+            r.kluc(Kluc::Znak(c));
+        }
+        r.kluc(Kluc::Ok);
+        for c in "Druhy".chars() {
+            r.kluc(Kluc::Znak(c));
+        }
+        let v = r.kluc(Kluc::Ok);
+        assert!(v.prikazy.iter().any(|p| matches!(p, PrikazIptv::Pridaj(_))), "{:?}", v.prikazy);
+        let mut u = udaje(3);
+        u.zdroj = "Druhy".into();
+        let v = r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        eprintln!(
+            "H129 pridanie: krok {:?}, obrazovka Pridanie={}, Stanice={}",
+            v.krok,
+            matches!(r.obrazovka, ObrazovkaIptv::Pridanie(_)),
+            matches!(r.obrazovka, ObrazovkaIptv::Stanice(_))
+        );
+        assert!(
+            matches!(r.obrazovka, ObrazovkaIptv::Stanice(_)),
+            "po overení nového zdroja ostala obrazovka pridania (Overujem…)"
+        );
+    }
+
+    /// H129 (kontrola): zmena zdroja v tej istej relácii – kategórie VOD predošlého zdroja nesmú ostať.
+    #[test]
+    fn h129_zmena_zdroja_kategorie_vod() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::iptv::{DruhVod, KategoriaVod, UdajeVod};
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        let mut u = udaje(20);
+        u.vod = true;
+        r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        let stare = UdajeVod {
+            zdroj: "Prvy".into(),
+            kategorie_filmov: vec![KategoriaVod { id: "10".into(), meno: "Akcne".into() }],
+            ..Default::default()
+        };
+        r.sprava(SpravaIptv::Vod(Box::new(stare)));
+        r.otvor_spravu_zdrojov();
+        let z = vec![ZdrojVyberu { id: "z2".into(), menovka: "Druhy".into(), xtream: true, aktivny: false }];
+        r.sprava(SpravaIptv::Zdroje(z));
+        assert_eq!(r.kluc(Kluc::Ok).prikazy, vec![PrikazIptv::OtvorZdroj("z2".into())]);
+        let mut u2 = udaje(5);
+        u2.vod = true;
+        let v = r.sprava(SpravaIptv::Stanice(Box::new(u2)));
+        eprintln!("H129 po zmene zdroja: {:?}", v.prikazy);
+        let v = r.otvor_vod(DruhVod::Filmy);
+        let ObrazovkaIptv::Stanice(zt) = &r.obrazovka else { panic!("Živá TV") };
+        eprintln!(
+            "H129 Filmy nového zdroja: príkazy {:?}, zdroj v hlavičke {:?}, kategórie {:?}",
+            v.prikazy,
+            zt.vod().map(|k| k.zdroj().to_string()),
+            zt.vod_kategorie()
+        );
+        assert!(
+            v.prikazy.contains(&PrikazIptv::VodOtvor) || v.prikazy.contains(&PrikazIptv::VodPredcitaj),
+            "kategórie VOD nového zdroja sa nevypýtali – ostali staré: {:?}",
+            v.prikazy
+        );
+    }
+
+    /// H131 (nález H129 D2): kategórie VOD predošlého zdroja, ktoré prišli po zmene zdroja (pred stanicami
+    /// nového), sa zahodia; nový zdroj si ich vypýta znova a Živá TV nového zdroja staré nemá.
+    #[test]
+    fn h131_neskore_kategorie_vod_po_zmene_zdroja() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::iptv::{KategoriaVod, UdajeVod};
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        let mut u = udaje(20);
+        u.vod = true;
+        r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        r.otvor_spravu_zdrojov();
+        let z = vec![ZdrojVyberu { id: "z2".into(), menovka: "Druhy".into(), xtream: true, aktivny: false }];
+        r.sprava(SpravaIptv::Zdroje(z));
+        assert_eq!(r.kluc(Kluc::Ok).prikazy, vec![PrikazIptv::OtvorZdroj("z2".into())]);
+        let stare = UdajeVod {
+            zdroj: "Prvy".into(),
+            kategorie_filmov: vec![KategoriaVod { id: "10".into(), meno: "Akcne".into() }],
+            ..Default::default()
+        };
+        r.sprava(SpravaIptv::Vod(Box::new(stare)));
+        let mut u2 = udaje(5);
+        u2.vod = true;
+        let v = r.sprava(SpravaIptv::Stanice(Box::new(u2)));
+        assert!(v.prikazy.contains(&PrikazIptv::VodPredcitaj), "{:?}", v.prikazy);
+        let ObrazovkaIptv::Stanice(zt) = &r.obrazovka else { panic!("Živá TV") };
+        assert!(!zt.ma_vod_udaje(), "kategórie VOD predošlého zdroja v Živej TV nového");
+    }
+
+    /// H129 (kontrola, chladný systém): náhľad Filmov v ľavom menu (pokoj bez OK) – čo sa vypýta zo siete.
+    #[test]
+    fn h129_nahlad_filmov_bez_ok() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::iptv::{CastIptv as C, DruhVod, KategoriaVod, UdajeVod, ZiadostVod};
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        let mut u = udaje(20);
+        u.vod = true;
+        r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        let k = vec![KategoriaVod { id: "10".into(), meno: "Akcne".into() }];
+        r.sprava(SpravaIptv::Vod(Box::new(UdajeVod {
+            zdroj: "Doma".into(),
+            kategorie_filmov: k,
+            ..Default::default()
+        })));
+        let menu = |r: &RelaciaIptv| match &r.obrazovka {
+            ObrazovkaIptv::Stanice(z) => (z.menu().zamerana(), z.menu().v_menu()),
+            _ => panic!("Živá TV"),
+        };
+        let mut n = 0;
+        while !menu(&r).1 && n < 10 {
+            r.kluc(Kluc::Vlavo);
+            n += 1;
+        }
+        r.kluc(Kluc::Zaciatok);
+        let mut n = 0;
+        while menu(&r).0 != Some(C::Filmy) && n < 12 {
+            r.kluc(Kluc::Dole);
+            n += 1;
+        }
+        assert_eq!(menu(&r), (Some(C::Filmy), true));
+        let v = r.pokoj();
+        eprintln!("H129 náhľad Filmov bez OK: {:?}", v.prikazy);
+        assert!(
+            !v.prikazy
+                .contains(&PrikazIptv::VodPolozky(ZiadostVod { druh: DruhVod::Filmy, kategoria: None })),
+            "náhľad Filmov (len prechod šípkou) sťahuje celý katalóg Všetky: {:?}",
+            v.prikazy
+        );
+    }
+
+    /// H131 (nález H129 D4): po náhľade (len kategórie) ▶ do stĺpca kategórií – až teraz položky VOD.
+    #[test]
+    fn h131_polozky_vod_az_po_vstupe() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::iptv::{CastIptv as C, DruhVod, KategoriaVod, UdajeVod, ZiadostVod};
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        let mut u = udaje(20);
+        u.vod = true;
+        r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        let k = vec![KategoriaVod { id: "10".into(), meno: "Akcne".into() }];
+        r.sprava(SpravaIptv::Vod(Box::new(UdajeVod {
+            zdroj: "Doma".into(),
+            kategorie_filmov: k,
+            ..Default::default()
+        })));
+        let menu = |r: &RelaciaIptv| match &r.obrazovka {
+            ObrazovkaIptv::Stanice(z) => (z.menu().zamerana(), z.menu().v_menu()),
+            _ => panic!("Živá TV"),
+        };
+        let mut n = 0;
+        while !menu(&r).1 && n < 10 {
+            r.kluc(Kluc::Vlavo);
+            n += 1;
+        }
+        r.kluc(Kluc::Zaciatok);
+        let mut n = 0;
+        while menu(&r).0 != Some(C::Filmy) && n < 12 {
+            r.kluc(Kluc::Dole);
+            n += 1;
+        }
+        let v = r.pokoj();
+        let ObrazovkaIptv::Stanice(zt) = &r.obrazovka else { panic!("Živá TV") };
+        assert!(
+            zt.vod_kategorie().len() >= 3,
+            "kategórie VOD z pamäte hneď (bod 20): {:?}",
+            zt.vod_kategorie()
+        );
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazIptv::VodPolozky(_))), "{:?}", v.prikazy);
+        let v = r.kluc(Kluc::Vpravo);
+        assert!(!menu(&r).1, "▶ – zameranie v stĺpci kategórií");
+        assert!(
+            v.prikazy.contains(&PrikazIptv::VodPolozky(ZiadostVod { druh: DruhVod::Filmy, kategoria: None })),
+            "po vstupe do stĺpca položky: {:?}",
+            v.prikazy
+        );
+    }
+
+    /// H131 (nález H129 d2): pamäť staníc sa neprepíše zoznamom, v ktorom staníc ubudlo pod polovicu.
+    #[test]
+    fn h131_pamat_stanic_pri_ubudnuti() {
+        assert!(!prepisat_pamat(Some(400), 150), "400 → 150 (skrátený zoznam)");
+        assert!(!prepisat_pamat(Some(1), 0));
+        assert!(prepisat_pamat(Some(400), 200));
+        assert!(prepisat_pamat(Some(400), 900));
+        assert!(prepisat_pamat(None, 3), "prvý zoznam");
+        assert!(prepisat_pamat(Some(0), 0));
+        assert!(prepisat_pamat(Some(usize::MAX), usize::MAX), "bez pretečenia");
+    }
+
+    /// H131 (nález H129 d7): odobratie zdroja zmaže pamäť staníc aj kategórie VOD, aj keď prvé zmazanie zlyhá.
+    #[test]
+    fn h131_odobratie_zdroja_zmaze_obe_pamate() {
+        struct Pamat(Vec<String>);
+        impl PamatStanic for Pamat {
+            fn citaj(&mut self, _: &str) -> io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn zapis(&mut self, _: &str, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn zmaz(&mut self, z: &str) -> io::Result<()> {
+                self.0.push(z.to_string());
+                if self.0.len() == 1 { Err(io::Error::other("karta")) } else { Ok(()) }
+            }
+        }
+        let mut p = Pamat(Vec::new());
+        assert!(zmaz_pamat_zdroja(&mut p, "z1").is_err());
+        assert_eq!(p.0, vec!["z1".to_string(), kluc_pamate_vod("z1")]);
     }
 
     /// H57-4: pohyb v zameranom ľavom menu Živej TV kreslí len pás menu na uloženom obsahu – bod po bode rovnako
