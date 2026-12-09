@@ -397,3 +397,62 @@ fn h114_zaciatok_bez_davky_navyse_pri_cues_na_konci() {
     let (_, bajtov) = m.citac().statistika();
     assert!(bajtov <= dlzka + davka + (16 << 10), "{bajtov} B zo {dlzka} B");
 }
+
+/// **H148 (bod 9 skúšky 8. 12.):** kľúčové snímky len v strede párnych zhlukov (0,48 s, 2,48 s, …; zhluk = 1 s,
+/// 25 snímok). S Cues (body na kľúčových snímkach, `CueClusterPosition` = zhluk s kľúčom) aj bez nich (delenie podľa
+/// polohy + zhluk späť, kým nemá kľúč pred cieľom) musí posun začať tak, aby prvý kľúčový paket obrazu bol **pred
+/// cieľom** – presný posun potom snímky po cieľ dekóduje a nezobrazí, prvá zobrazená snímka je cieľ (nie kľúč o 1–2 s
+/// za cieľom).
+#[test]
+fn h148_posun_ku_klucu_pred_cielom_cues_aj_bez() {
+    let avcc = vec![1u8, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 4, 0x67, 0x64, 0, 0x28, 1, 0, 3, 0x68, 0xEE, 0x3C];
+    let hlavicka = spoj(&[
+        info(1_000_000, 10_000.0),
+        stopy(&[stopa(
+            1,
+            1,
+            "V_MPEG4/ISO/AVC",
+            &[uint(0x23E383, 40_000_000), prvok(0x63A2, &avcc), video(320, 240)],
+        )]),
+    ]);
+    let kluc = |z: u64, k: i64| z % 2 == 0 && k == 12;
+    for s_cues in [true, false] {
+        let mut zhluky = Vec::new();
+        let mut polohy = Vec::new();
+        let mut poloha = hlavicka.len() as u64;
+        for z in 0..10u64 {
+            let bloky: Vec<Vec<u8>> = (0..25i64)
+                .map(|k| simple(1, (k * 40) as i16, kluc(z, k), &[(z * 25 + k as u64) as u8; 12]))
+                .collect();
+            let zh = zhluk(z * 1000, &bloky);
+            polohy.push(poloha);
+            poloha += zh.len() as u64;
+            zhluky.push(zh);
+        }
+        let mut obsah = spoj(&[hlavicka.clone(), spoj(&zhluky)]);
+        if s_cues {
+            let body: Vec<_> =
+                (0..10u64).filter(|z| z % 2 == 0).map(|z| (z * 1000 + 480, 1, polohy[z as usize])).collect();
+            obsah.extend(cues(&body));
+        }
+        let mut m = otvor(spoj(&[ebml("matroska"), segment(&obsah)]));
+        // (cieľ ms, kľúč pred cieľom ms, začiatok čítania – zhluk ms)
+        for (ciel, kluc_ms, zhluk_ms) in [
+            (3300i64, 2480i64, 2000i64),
+            (2300, 480, 0),
+            (9990, 8480, 8000),
+            (480, 480, 0),
+            (5000, 4480, 4000),
+        ] {
+            let t = m.posun(ciel * 1_000_000, Posun::Presny).unwrap();
+            let p = vsetky(&mut m);
+            assert_eq!(p[0].pts, Some(zhluk_ms), "Cues {s_cues}, cieľ {ciel}: čítanie od zhluku");
+            assert!(p[0].prerusenie);
+            let prvy_kluc = p.iter().find(|p| p.klucovy).and_then(|p| p.pts);
+            assert_eq!(prvy_kluc, Some(kluc_ms), "Cues {s_cues}, cieľ {ciel}");
+            assert!(kluc_ms <= ciel && ciel - kluc_ms < 2000, "Cues {s_cues}, cieľ {ciel}");
+            // vrátený čas: bod Cues (kľúč), bez Cues začiatok zhluku – nikdy nie za kľúčom
+            assert!(t <= kluc_ms * 1_000_000, "Cues {s_cues}, cieľ {ciel}: {t}");
+        }
+    }
+}
