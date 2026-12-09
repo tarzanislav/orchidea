@@ -2406,11 +2406,15 @@ pub fn prikaz() -> i32 {
 }
 
 /// R434: spustí vlákno S3 – karta s nastavením ORCHIDEA (proces TV ju nájde sám), profil tejto krabičky, klient
-/// cez sieť (`https://` s overením servera a časom zo siete – R435), správy do kanála slučky.
+/// cez sieť (`https://` s overením servera a časom zo siete – R435), správy do kanála slučky. **H153:** len cez
+/// register procesu ([`jedine_vlakno_s3`]) – keď už vlákno beží (spustila ho skúška spojenia po štarte), vráti ho.
 fn spusti_s3(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::s3::PrikazS3>, String> {
-    let disk = crate::s3::disk_karty().ok_or("karta s nastavením ORCHIDEA nie je")?;
-    let miesto = crate::s3::OddielKarty::spustacieho_disku(&disk).map_err(|e| format!("karta: {e}"))?;
-    vlakno_s3_na(miesto, odosli).map_err(|e| format!("vlákno: {e}"))
+    jedine_vlakno_s3(&VLAKNO_S3, || {
+        let disk = crate::s3::disk_karty().ok_or("karta s nastavením ORCHIDEA nie je")?;
+        let miesto = crate::s3::OddielKarty::spustacieho_disku(&disk).map_err(|e| format!("karta: {e}"))?;
+        vlakno_s3_na(miesto, odosli).map_err(|e| format!("vlákno: {e}"))
+    })
+    .map(|(t, _)| t)
 }
 
 /// R434 + H71: vlákno S3 na oddieloch karty so spoločnou pamäťou domova procesu ([`pamat_s3`]).
@@ -2441,14 +2445,35 @@ fn pamat_s3() -> &'static crate::s3::PamatDomovaS3 {
     P.get_or_init(Default::default)
 }
 
-/// **H71:** vlákno S3 spustené na pozadí po štarte Domova (vlákno skúšky spojenia) – hlavná slučka si ho prevezme
-/// pri prvom použití ([`vlakno_s3_z_pozadia`]); disk karty sa tak nehľadá pri kliknutí.
-static VLAKNO_S3_POZADIE: Mutex<Option<mpsc::Sender<crate::s3::PrikazS3>>> = Mutex::new(None);
+/// **H153 (nález H151) – jediné vlákno S3 procesu Domova:** register pod jedným zámkom; vlákno spúšťa len
+/// [`jedine_vlakno_s3`] – vlákno skúšky spojenia po štarte (H71: disk karty sa tak nehľadá pri kliknutí) aj otvorenie
+/// S3 ([`spusti_s3`]); kto príde druhý, dostane to isté vlákno (skúška spojenia mu len pošle predohrev). Hlavná slučka
+/// si ho vezme pri prvom použití ([`vlakno_s3_z_pozadia`]). Predtým (H71) skúška spojenia odložila svoje vlákno B
+/// sem a otvorenie S3 skôr spustilo vlastné vlákno A; slučka si B už nikdy nevzala → B bežalo do konca procesu
+/// s vlastným klientom a tými istými tokenmi z karty → A aj B obnovili obnovovací token naraz (H117 – pri 80 %
+/// platnosti) → `refresh_token_reused` → tokeny na karte zmazané, nové párovanie.
+static VLAKNO_S3: Mutex<Option<mpsc::Sender<crate::s3::PrikazS3>>> = Mutex::new(None);
 
-/// H71: prevezme vlákno S3 spustené na pozadí, ak slučka ešte vlastné nemá.
+/// **H153:** vlákno S3 z registra procesu `r`; bez neho ho **pod zámkom registra** spustí `spusti` – najviac jedno
+/// vlákno na proces (druhý volajúci počká na zámku a dostane to isté). Chyba spustenia sa nezapamätá (ďalší pokus
+/// pri ďalšom otvorení). Vráti vlákno a `true`, ak ho spustilo toto volanie.
+fn jedine_vlakno_s3<T: Clone>(
+    r: &Mutex<Option<T>>,
+    spusti: impl FnOnce() -> Result<T, String>,
+) -> Result<(T, bool), String> {
+    let mut g = r.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = g.as_ref() {
+        return Ok((t.clone(), false));
+    }
+    let t = spusti()?;
+    *g = Some(t.clone());
+    Ok((t, true))
+}
+
+/// H71, H153: vlákno S3 procesu (spustené na pozadí alebo otvorením S3), ak ho slučka ešte nemá; nové nespúšťa.
 fn vlakno_s3_z_pozadia(s3_vlakno: &mut Option<mpsc::Sender<crate::s3::PrikazS3>>) {
     if s3_vlakno.is_none() {
-        *s3_vlakno = VLAKNO_S3_POZADIE.lock().unwrap_or_else(|e| e.into_inner()).take();
+        *s3_vlakno = VLAKNO_S3.lock().unwrap_or_else(|e| e.into_inner()).clone();
     }
 }
 
@@ -5220,10 +5245,23 @@ fn beh(
             println!("TV {r}");
         }
         // H71: vlákno S3 hneď (spí na kanáli – hlavná slučka si ho prevezme) a po 5 s pokoja predohrev: domov
-        // S3 z karty do RAM, zo servera v chlade – prvé kliknutie na Server médií bez čakania
-        let Ok(t) = vlakno_s3_na(miesto, &tx_dlazdica) else { return };
-        let predohrev = t.clone();
-        *VLAKNO_S3_POZADIE.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+        // S3 z karty do RAM, zo servera v chlade – prvé kliknutie na Server médií bez čakania. H153: len cez register
+        // procesu – keď vlastník otvoril S3 skôr, jeho vlákno dostane predohrev (nové sa nespustí – dve vlákna S3
+        // by obnovili ten istý obnovovací token naraz)
+        let spustene = jedine_vlakno_s3(&VLAKNO_S3, || {
+            vlakno_s3_na(miesto, &tx_dlazdica).map_err(|e| format!("vlákno: {e}"))
+        });
+        let predohrev = match spustene {
+            Ok((t, nove)) => {
+                if !nove {
+                    println!(
+                        "TV S3: skúška spojenia – vlákno S3 už beží (otvorené skôr), predohrev dostane ono"
+                    );
+                }
+                t
+            }
+            Err(e) => return println!("TV S3: {e}"),
+        };
         loop {
             let pokoj = crate::plagaty::pokoj().unwrap_or(crate::plagaty::ROZOHRIATIE_PO);
             if pokoj >= crate::plagaty::ROZOHRIATIE_PO {
@@ -6908,6 +6946,50 @@ fn spusti_tv(po_hybride: bool, po_merani: bool) -> std::io::Result<Tv> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H153 (nález H151):** register vlákna S3 – dvaja súčasne (skúška spojenia po štarte a otvorenie S3) spustia
+    /// najviac jedno vlákno; druhý dostane to isté (správy idú do jedného kanála). Chyba spustenia sa nezapamätá.
+    #[test]
+    fn h153_jedine_vlakno_s3_na_proces() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        let register: Arc<Mutex<Option<mpsc::Sender<u32>>>> = Arc::new(Mutex::new(None));
+        let spustenych = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel::<u32>();
+        let start = Arc::new(Barrier::new(2));
+        let vlakna: Vec<_> = (0..2u32)
+            .map(|i| {
+                let (r, n, tx, b) = (register.clone(), spustenych.clone(), tx.clone(), start.clone());
+                std::thread::spawn(move || {
+                    b.wait();
+                    let (t, nove) = jedine_vlakno_s3(&*r, || {
+                        n.fetch_add(1, Ordering::SeqCst);
+                        // spúšťanie trvá (karta, vlákno) – druhý medzitým príde
+                        std::thread::sleep(Duration::from_millis(100));
+                        Ok(tx)
+                    })
+                    .unwrap();
+                    t.send(i).unwrap();
+                    nove
+                })
+            })
+            .collect();
+        let nove: Vec<bool> = vlakna.into_iter().map(|v| v.join().unwrap()).collect();
+        assert_eq!(spustenych.load(Ordering::SeqCst), 1, "jedno vlákno S3 na proces");
+        assert_eq!(nove.iter().filter(|n| **n).count(), 1, "{nove:?}");
+        drop(tx);
+        let mut prislo: Vec<u32> = rx.try_iter().collect();
+        prislo.sort();
+        assert_eq!(prislo, [0, 1], "obaja posielajú do toho istého vlákna");
+        // ďalší (hlavná slučka po čase) – to isté vlákno, nič nové
+        let (_, nove) = jedine_vlakno_s3(&*register, || panic!("nové vlákno S3 navyše")).unwrap();
+        assert!(!nove);
+        // chyba spustenia sa nezapamätá
+        let prazdny: Mutex<Option<mpsc::Sender<u32>>> = Mutex::new(None);
+        assert!(jedine_vlakno_s3(&prazdny, || Err("karta".into())).is_err());
+        let (t2, _r2) = mpsc::channel::<u32>();
+        assert!(jedine_vlakno_s3(&prazdny, || Ok(t2)).unwrap().1);
+    }
 
     #[test]
     fn poloha_vod_z_riadku() {
