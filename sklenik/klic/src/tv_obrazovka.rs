@@ -3443,6 +3443,8 @@ fn prehraj_s3(
             // (R443: aj zmena stopy alebo nová adresa pri pláne HLS – nový prehrávač od polohy)
             Ok(Vstup::S3(crate::s3::SpravaS3::Film(u))) => {
                 dalsia = Some(u);
+                // H122: posledná snímka ostane na obrazovke, kým nový prehrávač neukáže prvú (bez čiernej)
+                let _ = writeln!(vstup_prehravaca, "{}", crate::kms::RIADOK_PONECHAJ_OBRAZ);
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
                 zastavit_od.get_or_insert_with(std::time::Instant::now);
             }

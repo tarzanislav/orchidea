@@ -58,6 +58,12 @@ const OSD_H: u32 = 1080;
 /// počká najviac toľko a rezervu.
 pub const OTVORENIE: Duration = Duration::from_secs(30);
 
+/// **H122:** riadok denníka po prepnutí stanice bez čiernej – ako dlho ostala posledná snímka predošlej stanice na
+/// obrazovke, kým ju nahradila prvá snímka novej (od konca predošlej po prepnutie na prvú snímku).
+pub fn riadok_prepnutia(drzana: std::time::Duration) -> String {
+    format!("IPTV: prepnutie stanice – prvá snímka {} ms (stará snímka držaná)", drzana.as_millis())
+}
+
 /// H51b: riadok pred otvorením stanice – hostiteľ (Domov) ho prepošle KLÍČU, ktorého poistka po konci prehrávania
 /// (`FILM_VYSLEDOK … stav=ok` pri prepnutí) počká na otvorenie ďalšej stanice, nie len 20 s.
 pub fn riadok_otvarania() -> String {

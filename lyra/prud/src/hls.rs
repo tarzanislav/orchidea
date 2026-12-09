@@ -66,6 +66,15 @@
 //!   nové vydanie v novom vlákne (spájanie počas toho najviac [`PAUZA_PREPNUTIA`] stojí, aby nový zvuk nadviazal
 //!   na polohu žiadosti – obraz má zásobu vo fronte vlákna); po otvorení sa vymení, staré vlákno sa zastaví.
 //!   Posun = nové vlákno. VOD (S3) má zvuk v tom istom vlákne ako doteraz.
+//! - **H122 – Packed Audio s časom zo značky ID3** (RFC 8216 §3.4): zvukové vydanie v tvare ADTS/MP3 má na začiatku
+//!   každého segmentu značku ID3 s rámcom PRIV `com.apple.streaming.transportStreamTimestamp` (33-bitový PTS
+//!   MPEG-2 prvej vzorky – os obrazu MPEG-TS). Značka sa zo segmentu vyberie (čítačka ADTS ju brala ako poškodenie:
+//!   nespojitosť a reset dekodéra zvuku pri každom segmente) a pakety segmentu dostanú čas na osi obrazu. Predtým
+//!   čítačka počítala čas od nuly pri každom otvorení – spájanie len odhadovalo os podľa prvých paketov (02 X96:
+//!   „časy zvuku a obrazu sa líšia o 91656 s“) a po zmene jazyka zostal starý posun, hoci nové vydanie začalo od
+//!   nuly v inom segmente: zvuk o desiatky sekúnd mimo, hladovanie (`zvuk nejde 1000 ms`) až minútu. Bez značky:
+//!   nové vydanie sa zladí na začiatok toho istého segmentu (doterajší posun len do 1 s). Podávanie segmentov
+//!   čítačke po kusoch (nie všetky segmenty po živý okraj naraz) – nový jazyk naskočí o 0,5–1 s skôr.
 //!
 //! Všetko beží vo vlákne [`crate::vlakno`] – sťahovanie smie čakať na sieť. Adresy sa nikde nevypíšu.
 //!
@@ -78,7 +87,7 @@ use std::time::{Duration, Instant};
 
 use orchidea_jadro::{Chyba, Vysledok};
 use orchidea_kryptografia::aes::{DesifrovanieCbc, bez_vyplne_pkcs7};
-use orchidea_media::cas::{na_ns, z_ns};
+use orchidea_media::cas::{Rozbalenie33, na_ns, z_ns};
 use orchidea_media::hls::{
     self, DruhVydania, Hls, Inicializacia, MedialnyZoznam, MoznostiPrehravania, Sifrovanie, Vydanie,
 };
@@ -435,6 +444,9 @@ pub const PAUZA_PREPNUTIA: Duration = Duration::from_secs(1);
 /// RFC 8216 §3.4, začína nulou; PTS obrazu MPEG-TS býva hodiny) – zvuk sa posunie na začiatok obrazu (ns). Bežný
 /// rozdiel živých zoznamov je najviac pár segmentov.
 const INA_OS_NS: i64 = 60_000_000_000;
+/// **H122:** doterajší posun času zvuku platí aj pre nové vydanie, len keď prvý paket nového sedí na začiatok toho
+/// istého segmentu takto presne (ns) – inak má nové vydanie inú os (zvuk ADTS bez času začína od nuly).
+const ZLADENIE_NS: i64 = 1_000_000_000;
 
 /// Zvukové vydania skupiny (indexy do `vydania`).
 fn zvukove(vydania: &[Vydanie], skupina: &str) -> Vec<usize> {
@@ -624,6 +636,10 @@ struct Podavac {
     op: Opakovanie,
     /// H80: začiatky segmentov v živom zdroji – (číslo segmentu, poloha prvého bajtu) – na čas segmentu paketu
     hranice: std::collections::VecDeque<(u64, u64)>,
+    /// H122: začiatok práve sťahovaného segmentu (číslo, bajty), kým sa nezistí značka ID3 Packed Audio
+    hlava: Option<(u64, Vec<u8>)>,
+    /// H122: (číslo segmentu, čas prvej vzorky zo značky ID3 v tikoch 90 kHz) – Packed Audio
+    casy_id3: std::collections::VecDeque<(u64, u64)>,
 }
 
 /// H80: koľko začiatkov segmentov si podávač pamätá.
@@ -642,6 +658,8 @@ impl Podavac {
             init: None,
             op,
             hranice: std::collections::VecDeque::new(),
+            hlava: None,
+            casy_id3: std::collections::VecDeque::new(),
         }
     }
 
@@ -685,6 +703,10 @@ impl Podavac {
             self.kus_od = 0;
             if n == 0 {
                 self.citany = None;
+            }
+            // H122: začiatok segmentu – značka ID3 Packed Audio (čas prvej vzorky) von z toku
+            if self.hlava.is_some() {
+                self.hlava_segmentu(n == 0);
             }
             return Ok(Podanie::Pokrok);
         }
@@ -756,9 +778,138 @@ impl Podavac {
         if self.hranice.len() > NAJVIAC_HRANIC {
             self.hranice.pop_front();
         }
+        // H122: prvé bajty segmentu sa najprv pozrú (značka ID3 Packed Audio)
+        self.hlava = Some((seg.cislo, Vec::new()));
         self.dalsi += 1;
         Ok(Podanie::Pokrok)
     }
+
+    /// **H122 – Packed Audio (RFC 8216 §3.4):** segment zvuku AAC (ADTS), MP3, AC-3 začína značkou ID3 s rámcom
+    /// PRIV `com.apple.streaming.transportStreamTimestamp` – 33-bitový PTS MPEG-2 (90 kHz) prvej vzorky segmentu.
+    /// Prvé bajty segmentu sa zbierajú, kým sa nezistí, či značka je a aká je dlhá; čas sa zapamätá pre segment
+    /// a **značka nejde do okna** – čítačka ADTS by ju brala ako poškodenie (nespojitosť a reset dekodéra zvuku pri
+    /// každom segmente). Bez značky (MPEG-TS, fMP4) idú bajty ďalej bez zmeny.
+    fn hlava_segmentu(&mut self, koniec_segmentu: bool) {
+        let Some((cislo, mut h)) = self.hlava.take() else { return };
+        h.extend_from_slice(&self.kus);
+        self.kus.clear();
+        let rozhodnute = match dlzka_id3(&h) {
+            // ešte nevedno (málo bajtov)
+            None if h.len() < 10 && h.starts_with(&b"ID3"[..h.len().min(3)]) && !koniec_segmentu => None,
+            None => Some(0),
+            Some(d) if d > NAJVIAC_ID3 => Some(0),
+            Some(d) if h.len() >= d => {
+                if let Some(t) = cas_z_id3(&h[..d]) {
+                    self.casy_id3.push_back((cislo, t));
+                    if self.casy_id3.len() > NAJVIAC_HRANIC {
+                        self.casy_id3.pop_front();
+                    }
+                }
+                Some(d)
+            }
+            Some(_) if koniec_segmentu => Some(0),
+            Some(_) => None,
+        };
+        match rozhodnute {
+            Some(od) => {
+                self.kus = h.split_off(od.min(h.len()));
+                self.kus_od = 0;
+            }
+            None => self.hlava = Some((cislo, h)),
+        }
+    }
+
+    /// H122: čas prvej vzorky segmentu `cislo` zo značky ID3 (tiky 90 kHz, 33 bitov).
+    fn cas_id3(&self, cislo: u64) -> Option<u64> {
+        self.casy_id3.iter().rev().find(|(c, _)| *c == cislo).map(|(_, t)| *t)
+    }
+}
+
+/// H122: najdlhšia značka ID3 na začiatku segmentu, ktorá sa ešte zbiera (dlhšia ide do okna bez zmeny).
+const NAJVIAC_ID3: usize = 64 << 10;
+
+/// Vlastník rámca PRIV s časom Packed Audio (RFC 8216 §3.4).
+const VLASTNIK_CASU: &[u8] = b"com.apple.streaming.transportStreamTimestamp";
+
+/// Číslo „synchsafe“ (ID3v2.4 §6.2): 4 bajty po 7 bitoch.
+fn synchsafe(b: &[u8]) -> Option<usize> {
+    (b.len() >= 4 && b[..4].iter().all(|x| x & 0x80 == 0))
+        .then(|| b[..4].iter().fold(0usize, |a, &x| (a << 7) | usize::from(x)))
+}
+
+/// H122: celková dĺžka značky ID3v2 na začiatku `h` (hlavička 10 B + telo + päta 10 B, ID3v2.4 §3.1, §3.4);
+/// `None` = `h` nezačína značkou alebo je kratšie ako hlavička.
+fn dlzka_id3(h: &[u8]) -> Option<usize> {
+    if h.len() < 10 || &h[..3] != b"ID3" || h[3] == 0xFF || h[4] == 0xFF {
+        return None;
+    }
+    let telo = synchsafe(&h[6..10])?;
+    Some(10 + telo + if h[5] & 0x10 != 0 { 10 } else { 0 })
+}
+
+/// Odstránenie nesynchronizácie (ID3v2.4 §6.1): `FF 00` → `FF`.
+fn bez_nesynchronizacie(d: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(d.len());
+    let mut i = 0;
+    while i < d.len() {
+        v.push(d[i]);
+        i += if d[i] == 0xFF && d.get(i + 1) == Some(&0) { 2 } else { 1 };
+    }
+    v
+}
+
+/// **H122:** čas z rámca PRIV `com.apple.streaming.transportStreamTimestamp` celej značky ID3v2.3/2.4 `z`
+/// (RFC 8216 §3.4: 8 B big-endian, horných 31 bitov nula – 33-bitový PTS MPEG-2 v tikoch 90 kHz). Rámce ID3v2.3
+/// §3.3 a ID3v2.4 §4 (veľkosť v 2.4 „synchsafe“, rozšírená hlavička, nesynchronizácia, indikátor dĺžky);
+/// komprimovaný alebo šifrovaný rámec sa preskočí.
+fn cas_z_id3(z: &[u8]) -> Option<u64> {
+    let verzia = *z.get(3)?;
+    if !(3..=4).contains(&verzia) {
+        return None;
+    }
+    let priznaky = z[5];
+    let telo = z.get(10..10 + synchsafe(z.get(6..10)?)?)?;
+    // ID3v2.3: nesynchronizácia platí pre celú značku (aj hlavičky rámcov)
+    let telo = if verzia == 3 && priznaky & 0x80 != 0 { bez_nesynchronizacie(telo) } else { telo.to_vec() };
+    let mut i = 0usize;
+    if priznaky & 0x40 != 0 {
+        // rozšírená hlavička: 2.4 dĺžka vrátane seba (synchsafe), 2.3 dĺžka bez 4 B dĺžky
+        let d = telo.get(..4)?;
+        i = if verzia == 4 { synchsafe(d)? } else { u32::from_be_bytes(d.try_into().ok()?) as usize + 4 };
+    }
+    while i + 10 <= telo.len() && telo[i] != 0 {
+        let id = &telo[i..i + 4];
+        let d = &telo[i + 4..i + 8];
+        let velkost =
+            if verzia == 4 { synchsafe(d)? } else { u32::from_be_bytes(d.try_into().ok()?) as usize };
+        let format = telo[i + 9];
+        let udaje = telo.get(i + 10..i + 10 + velkost)?;
+        i += 10 + velkost;
+        if id != b"PRIV" {
+            continue;
+        }
+        // 2.4: komprimovaný (0x08) alebo šifrovaný (0x04) rámec nie; 2.3: 0x80 a 0x40
+        let (kompr, sifr) = if verzia == 4 { (0x08, 0x04) } else { (0x80, 0x40) };
+        if format & (kompr | sifr) != 0 {
+            continue;
+        }
+        let mut udaje = if verzia == 4 && (format & 0x02 != 0 || priznaky & 0x80 != 0) {
+            bez_nesynchronizacie(udaje)
+        } else {
+            udaje.to_vec()
+        };
+        // 2.4: indikátor dĺžky údajov (4 B synchsafe pred údajmi)
+        if verzia == 4 && format & 0x01 != 0 {
+            udaje = udaje.get(4..)?.to_vec();
+        }
+        let Some(nula) = udaje.iter().position(|&b| b == 0) else { continue };
+        if &udaje[..nula] != VLASTNIK_CASU {
+            continue;
+        }
+        let t: [u8; 8] = udaje.get(nula + 1..nula + 9)?.try_into().ok()?;
+        return Some(u64::from_be_bytes(t) & ((1 << 33) - 1));
+    }
+    None
 }
 
 /// Prúd HLS ako kontajner s posunom.
@@ -806,8 +957,9 @@ pub struct KontajnerHls {
     zvuk_segmenty: std::collections::VecDeque<(u64, i64)>,
     /// H80: po prepnutí – pakety nového zvuku s časom do tohto (ns) sa zahodia (už zneli v starom jazyku)
     zvuk_prah: Option<i64>,
-    /// H80: po prepnutí – prvý paket nového zvuku sa zladí s týmto časom (začiatok segmentu, ns)
-    zvuk_zladit_s: Option<i64>,
+    /// H80: po prepnutí – prvý paket nového zvuku sa zladí s týmto časom (ns); H122: `true` = začiatok toho istého
+    /// segmentu (presné), `false` = poloha prehrávania (odhad)
+    zvuk_zladit_s: Option<(i64, bool)>,
     /// H106: odkedy obraz čaká na zvuk z vlákna (prázdna fronta)
     zvuk_caka_od: Option<Instant>,
     /// H106: obraz ide sám (zvuk z vlákna nejde) – ohlásené do záznamu, pri návrate zvuku sa ohlási jeho čas
@@ -818,6 +970,10 @@ pub struct KontajnerHls {
     zoznam_zmena: bool,
     /// H108 nález 2: vydanie skončilo chybou – hrá zvuk vo variante (index jeho stopy vo variante)
     zvuk_variantu: Option<usize>,
+    /// **H122:** Packed Audio – (segment, posun času paketov v tikoch stopy) zo značky ID3 segmentu
+    id3_posun: Option<(u64, i64)>,
+    /// H122: rozbalenie 33-bitových časov zo značiek ID3
+    id3_rozbalenie: Rozbalenie33,
 }
 
 /// H75/H106: samostatné zvukové vydanie.
@@ -1026,6 +1182,12 @@ fn otvor_zvuk_od(
     let mut z = KontajnerHls::novy_od(st.clone(), adresa, otazka, m, volby, cislo)?;
     z.stopy = z.k.stopy().to_vec();
     z.zaciatok_ns = z.k.zaciatok_ns();
+    // H122: Packed Audio – začiatok na osi zo značky ID3 prvého segmentu (čítačka počíta od nuly)
+    if matches!(z.k.format(), FormatKontajnera::Adts | FormatKontajnera::MpegAudio)
+        && let Some(t) = z.p.cas_id3(z.p.prvy)
+    {
+        z.zaciatok_ns = i64::try_from(i128::from(t) * 100_000 / 9).ok();
+    }
     // H104: až po otvorení živý zvuk – každé ďalšie stiahnutie jeden pokus, bez opakovania tela; chybu rieši
     // obnova s odstupom
     if zivy {
@@ -1170,6 +1332,8 @@ impl KontajnerHls {
             prepinanie: None,
             zoznam_zmena: true,
             zvuk_variantu: None,
+            id3_posun: None,
+            id3_rozbalenie: Rozbalenie33::nove(),
         })
     }
 
@@ -1258,16 +1422,24 @@ impl KontajnerHls {
         self.p = p;
         self.k = k;
         self.caka = false;
+        // H122: nová čítačka Packed Audio počíta čas znova od nuly – posun zo značky sa zistí znova
+        self.id3_posun = None;
         Ok(())
     }
 
-    /// Čítačka čaká na bajty – podávať, kým sa okno nenaplní alebo segmenty nedôjdu. Vráti (pridané bajty, pokrok).
+    /// Čítačka čaká na bajty – podať ďalší kus (najviac [`KUS`]), kým sa okno nenaplní alebo segmenty nedôjdu.
+    /// Vráti (pridané bajty, pokrok). **H122:** po prvom pridanom kuse späť k čítačke – predtým sa podávalo, kým
+    /// sa okno nenaplnilo, t. j. všetky segmenty až po živý okraj (pri štarte stanice aj pri zmene jazyka niekoľko
+    /// segmentov za sebou), a čítačka dostala ďalšie pakety až potom (zvuk nového jazyka o 0,5–1 s neskôr).
     fn podavaj(&mut self) -> Vysledok<(usize, bool)> {
         let mut pridane = 0usize;
         let mut pokrok = false;
         loop {
             match self.p.podaj(&self.st, &self.zoznam, self.otazka.as_deref())? {
-                Podanie::Pridane(n) => pridane += n,
+                Podanie::Pridane(n) => {
+                    pridane += n;
+                    break;
+                }
                 Podanie::Pokrok => pokrok = true,
                 Podanie::Plne => break,
                 Podanie::NovaInicializacia => {
@@ -1313,6 +1485,7 @@ impl KontajnerHls {
         // nedočítaný kus (pri chybe čítania aj nevyplnený) sa nesmie dostať do okna
         self.p.kus.clear();
         self.p.kus_od = 0;
+        self.p.hlava = None;
         if self.p.citany.take().is_some() {
             self.p.zivy.nespojitost();
         }
@@ -1506,7 +1679,8 @@ impl KontajnerHls {
     fn dalsi_vlastny(&mut self) -> Vysledok<Option<Paket>> {
         self.caka = false;
         loop {
-            if let Some(p) = self.k.dalsi_paket()? {
+            if let Some(mut p) = self.k.dalsi_paket()? {
+                self.cas_zo_znacky(&mut p);
                 return Ok(Some(p));
             }
             if !self.k.caka_na_udaje() {
@@ -1552,6 +1726,34 @@ impl KontajnerHls {
             }
             self.caka = true;
             return Ok(None);
+        }
+    }
+
+    /// **H122 – čas Packed Audio zo značky ID3** (RFC 8216 §3.4): čítačka ADTS a MPEG audio počíta čas od nuly
+    /// (formát časy nemá) – každé otvorenie, posun aj iné zvukové vydanie (zmena jazyka) tak malo inú os a spájanie
+    /// s obrazom ju len odhadovalo (prvé pakety, presnosť ~ segment; pri zmene jazyka až desiatky sekúnd – zvuk
+    /// hladoval). Prvý paket každého segmentu so značkou dostane čas zo značky (33-bitový PTS MPEG-2 – tá istá os
+    /// ako obraz MPEG-TS), ďalšie pakety ten istý posun. Segment bez značky pokračuje posunom predošlého.
+    fn cas_zo_znacky(&mut self, p: &mut Paket) {
+        if !matches!(self.k.format(), FormatKontajnera::Adts | FormatKontajnera::MpegAudio) {
+            return;
+        }
+        let seg = self.p.segment_polohy(p.pozicia);
+        if let Some(seg) = seg
+            && self.id3_posun.is_none_or(|(s, _)| s != seg)
+        {
+            let novy = self.p.cas_id3(seg).and_then(|t| {
+                let t = self.id3_rozbalenie.rozbal(t);
+                let zakladna = self.k.stopy().get(p.stopa)?.zakladna;
+                let ns = i64::try_from(i128::from(t) * 100_000 / 9).ok()?;
+                Some(z_ns(ns, zakladna)? - p.pts?)
+            });
+            let d = novy.or(self.id3_posun.map(|(_, d)| d));
+            self.id3_posun = d.map(|d| (seg, d));
+        }
+        if let Some((_, d)) = self.id3_posun {
+            p.pts = p.pts.map(|t| t.saturating_add(d));
+            p.dts = p.dts.map(|t| t.saturating_add(d));
         }
     }
 
@@ -1669,8 +1871,8 @@ impl KontajnerHls {
                         );
                     }
                     p.stopa += od;
-                    if let Some(s) = self.zvuk_zladit_s.take() {
-                        self.zlad_novy_zvuk(&p, s);
+                    if let Some((s, presne)) = self.zvuk_zladit_s.take() {
+                        self.zlad_novy_zvuk(&p, s, presne);
                     }
                     if let Some(d) = self.zvuk_posun {
                         p.pts = p.pts.map(|t| t.saturating_add(d));
@@ -1873,7 +2075,7 @@ impl KontajnerHls {
         // až teraz: starý zvuk z fronty preč (poloha sa medzitým mohla posunúť – berie sa nová)
         let t = fronta.as_ref().and_then(|f| f.vymen_stopy(&stopy_zvuku)).or(t);
         let cislo = novy.p.prvy;
-        let zladit = seg.filter(|(c, _)| *c == cislo).map(|(_, z)| z).or(t);
+        let zladit = seg.filter(|(c, _)| *c == cislo).map(|(_, z)| (z, true)).or(t.map(|t| (t, false)));
         self.zvuk = Some(Zvuk::Priamo(Box::new(novy)));
         self.bez_zvuku_variantu();
         self.zvuk_index = Some(i);
@@ -1964,7 +2166,7 @@ impl KontajnerHls {
         let stopy_zvuku: Vec<usize> = (self.zvuk_od..self.stopy.len()).collect();
         let t = v.fronta().as_ref().and_then(|f| f.vymen_stopy(&stopy_zvuku)).or(self.spoj_posledny[1]);
         let cislo = o.prvy;
-        let zladit = p.seg.filter(|(c, _)| *c == cislo).map(|(_, z)| z).or(t);
+        let zladit = p.seg.filter(|(c, _)| *c == cislo).map(|(_, z)| (z, true)).or(t.map(|t| (t, false)));
         // starý zvuk (aj visiaci) sa zahodí – jeho vlákno sa zastaví, nikto naň nečaká
         self.zvuk = Some(Zvuk::Vlakno(p.z));
         self.bez_zvuku_variantu();
@@ -1989,16 +2191,22 @@ impl KontajnerHls {
     }
 
     /// H80: prvý paket nového zvuku (čas bez posunu) voči začiatku segmentu na časovej osi `ref_ns` – ako pri
-    /// štarte ([`KontajnerHls::zlad_casy`]): doterajší posun, ak sedí, inak žiadny, ak sedí, inak nový posun.
-    fn zlad_novy_zvuk(&mut self, p: &Paket, ref_ns: i64) {
+    /// štarte ([`KontajnerHls::zlad_casy`]). **H122:** najprv vlastný čas paketu, ak sedí (MPEG-TS na osi obrazu,
+    /// Packed Audio s časom zo značky ID3); potom doterajší posun, ak sedí – pri presnom `ref_ns` (začiatok toho
+    /// istého segmentu) najviac o [`ZLADENIE_NS`]; inak nový posun na `ref_ns`. Predtým doterajší posun stačilo, keď
+    /// sedel na 60 s: zvuk ADTS bez času začína pri každom otvorení od nuly, takže po zmene jazyka bol nový zvuk
+    /// posunutý o celý čas od štartu stanice (02 X96, 8. 12. 21:28: „od 24746 ms“) – pakety do polohy prehrávania
+    /// sa zahadzovali desiatky sekúnd a zvuk potom nesedel s obrazom.
+    fn zlad_novy_zvuk(&mut self, p: &Paket, ref_ns: i64, presne: bool) {
         let Some(a0) = cas_paketu(&self.stopy, p) else { return };
         let Some(zakladna) = self.stopy.get(p.stopa).map(|s| s.zakladna) else { return };
-        let s_posunom = self.zvuk_posun.and_then(|d| na_ns(d, zakladna)).map(|d| a0.saturating_add(d));
-        if s_posunom.is_some_and(|t| t.saturating_sub(ref_ns).saturating_abs() <= INA_OS_NS) {
-            return;
-        }
         if a0.saturating_sub(ref_ns).saturating_abs() <= INA_OS_NS {
             self.zvuk_posun = None;
+            return;
+        }
+        let tolerancia = if presne { ZLADENIE_NS } else { INA_OS_NS };
+        let s_posunom = self.zvuk_posun.and_then(|d| na_ns(d, zakladna)).map(|d| a0.saturating_add(d));
+        if s_posunom.is_some_and(|t| t.saturating_sub(ref_ns).saturating_abs() <= tolerancia) {
             return;
         }
         self.zvuk_posun = z_ns(ref_ns.saturating_sub(a0), zakladna);
@@ -2107,5 +2315,72 @@ mod skusky {
         assert!(d.read_to_end(&mut Vec::new()).is_err());
         let mut d = Desifrovany::nove(Box::new(std::io::Cursor::new(Vec::new())), &kluc, &iv);
         assert!(d.read_to_end(&mut Vec::new()).is_err());
+    }
+
+    /// Značka ID3 s rámcom PRIV času Packed Audio: verzia, príznaky značky, formát rámca, údaje rámca.
+    fn znacka(verzia: u8, priznaky: u8, format: u8, udaje: &[u8]) -> Vec<u8> {
+        let n = udaje.len();
+        let mut r = b"PRIV".to_vec();
+        if verzia == 4 {
+            r.extend_from_slice(&[
+                (n >> 21) as u8 & 0x7F,
+                (n >> 14) as u8 & 0x7F,
+                (n >> 7) as u8 & 0x7F,
+                n as u8 & 0x7F,
+            ]);
+        } else {
+            r.extend_from_slice(&(n as u32).to_be_bytes());
+        }
+        r.extend_from_slice(&[0, format]);
+        r.extend_from_slice(udaje);
+        let m = r.len();
+        let mut z = vec![b'I', b'D', b'3', verzia, 0, priznaky];
+        z.extend_from_slice(&[
+            (m >> 21) as u8 & 0x7F,
+            (m >> 14) as u8 & 0x7F,
+            (m >> 7) as u8 & 0x7F,
+            m as u8 & 0x7F,
+        ]);
+        z.extend_from_slice(&r);
+        z
+    }
+
+    fn priv_casu(t: u64) -> Vec<u8> {
+        let mut u = VLASTNIK_CASU.to_vec();
+        u.push(0);
+        u.extend_from_slice(&t.to_be_bytes());
+        u
+    }
+
+    /// H122: čas Packed Audio (RFC 8216 §3.4) z ID3v2.4 aj v2.3, s indikátorom dĺžky, nesynchronizáciou; iný
+    /// vlastník, komprimovaný rámec a skrátená značka nie.
+    #[test]
+    fn h122_cas_zo_znacky_id3() {
+        let t = (1u64 << 32) + 0x1234_5678;
+        let z = znacka(4, 0, 0, &priv_casu(t));
+        assert_eq!(dlzka_id3(&z), Some(z.len()));
+        assert_eq!(cas_z_id3(&z), Some(t));
+        assert_eq!(cas_z_id3(&znacka(3, 0, 0, &priv_casu(t))), Some(t));
+        // horné bity nad 33 sa ignorujú
+        assert_eq!(cas_z_id3(&znacka(4, 0, 0, &priv_casu(t | 1 << 40))), Some(t));
+        // indikátor dĺžky (2.4): 4 B pred údajmi
+        let mut u = vec![0, 0, 0, 53];
+        u.extend_from_slice(&priv_casu(t));
+        assert_eq!(cas_z_id3(&znacka(4, 0, 0x01, &u)), Some(t));
+        // nesynchronizácia rámca: FF 00 → FF
+        let s = 0xFFu64 << 8;
+        let u: Vec<u8> =
+            priv_casu(s).iter().flat_map(|&b| if b == 0xFF { vec![0xFF, 0] } else { vec![b] }).collect();
+        assert_eq!(cas_z_id3(&znacka(4, 0, 0x02, &u)), Some(s));
+        // iný vlastník, komprimovaný rámec, iná verzia, skrátené
+        let mut ine = b"com.example.cas".to_vec();
+        ine.push(0);
+        ine.extend_from_slice(&t.to_be_bytes());
+        assert_eq!(cas_z_id3(&znacka(4, 0, 0, &ine)), None);
+        assert_eq!(cas_z_id3(&znacka(4, 0, 0x08, &priv_casu(t))), None);
+        assert_eq!(cas_z_id3(&znacka(2, 0, 0, &priv_casu(t))), None);
+        assert_eq!(cas_z_id3(&z[..z.len() - 3]), None);
+        assert_eq!(dlzka_id3(&z[..9]), None);
+        assert_eq!(dlzka_id3(b"\x47\x40\x00\x10\x00\x00\x00\x00\x00\x00"), None);
     }
 }
