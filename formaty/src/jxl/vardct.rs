@@ -1797,16 +1797,26 @@ impl Stav {
             // korelácia farieb HF (po dlaždiciach 64×64)
             let (bx0, by0, bw, bh) = skup[1];
             let sirka = bw * 8;
+            // faktory dlaždice sa počítajú raz pre úsek riadku v dlaždici (tie isté čísla ako pri každom bode)
+            let [f0, f1, f2] = f;
             for py in 0..bh * 8 {
-                for px in 0..sirka {
-                    let (fx, fy) = (bx0 * 8 + px, by0 * 8 + py);
+                let fy = by0 * 8 + py;
+                let riadok = py * sirka..(py + 1) * sirka;
+                let (r0, r1, r2) = (&mut f0[riadok.clone()], &f1[riadok.clone()], &mut f2[riadok]);
+                let mut px = 0;
+                while px < sirka {
+                    let fx = bx0 * 8 + px;
+                    let koniec = (px + 64 - fx % 64).min(sirka);
                     let ti = (fy / 64) * self.w64 + fx / 64;
                     let kx = self.cfl_x + self.x_z_y[ti] as f32 / self.cfl_faktor;
                     let kb = self.cfl_b + self.b_z_y[ti] as f32 / self.cfl_faktor;
-                    let i = py * sirka + px;
-                    let yv = f[1][i];
-                    f[0][i] += kx * yv;
-                    f[2][i] += kb * yv;
+                    for ((a, &yv), b) in
+                        r0[px..koniec].iter_mut().zip(&r1[px..koniec]).zip(&mut r2[px..koniec])
+                    {
+                        *a += kx * yv;
+                        *b += kb * yv;
+                    }
+                    px = koniec;
                 }
             }
         }
