@@ -54,13 +54,18 @@ druhého spojenia a zopakovania. Token prijatý v tomto behu ide podľa monotón
 hodinám volajúceho (KLÍČ: čas zo siete). Bez času platnosti ako doteraz. Tie isté pravidlá 1–5; najviac jedna
 obnova na požiadavku; obnova vopred, ktorá nejde (sieť, 429/503, odklad), token zachová.
 
-**H153, H156 – viac klientov nad tými istými tokenmi naraz** (dve vlákna, Domov a prehrávač, dva procesy): obnova
+**H153, H156 – viac klientov nad tými istými tokenmi naraz** (dve vlákna jedného procesu alebo viac procesov
+nad tým istým úložiskom; v KLÍČi má tokeny len proces Domova `klic --tv` – prehrávač S3 ide cez podpísané adresy,
+tokeny nemá): obnova
 ide pod **výhradným zámkom úložiska** (`UlozenieTokenov::zamkni` – `SuborTokenov` a KLÍČ: `flock` na vedľajšom
 súbore zámku, `PametTokenov`: zámok zdieľaný kópiami). Pod zámkom klient úložisko **znova prečíta**:
 
-6. tá istá dvojica, **prázdne alebo nečitateľné úložisko** (oba sloty poškodené, karta na chvíľu bez tokenov) →
+6. tá istá dvojica alebo **nečitateľné úložisko** (chyba čítania; KLÍČ: oba sloty poškodené → `InvalidData`) →
    obnova tokenom v pamäti a nová dvojica sa uloží (karta sa zahojí); ak dvojicu naozaj odvolal server, odpovie
-   401 a tokeny sa zabudnú podľa pravidla 5,
+   401 a tokeny sa zabudnú podľa pravidla 5. **H163:** **zámerne prázdne** úložisko (`nacitaj` → `Ok(None)` –
+   tokeny zmazali nastavenia: iný server, odpojenie) ≠ poškodené → tokeny v pamäti sa zabudnú **bez odoslania**
+   a nič sa neuloží späť (`DovodOdhlasenia::Zmazane`) – inak by obnovovací token starého servera dostal nový server;
+   kto tokeny maže mimo klienta, maže ich pod tým istým zámkom (KLÍČ `s3::zabudni`),
 7. **novšia** dvojica iného klienta (`generacia` – každá nová dvojica zo servera o 1 vyššia, zapisuje sa pri každom
    uložení, súbor bez poľa = 0; pri rovnosti `iat`, potom `exp` prístupového tokenu JWT) → prevezme sa **bez
    požiadavky** na server; **staršia alebo rovnako stará** sa nikdy neprevezme (jej obnovovací token je minutý),
@@ -75,8 +80,12 @@ so starým tokenom a pri jej 401 sa už druhýkrát nečaká; tokeny ostanú. Sy
 WebAssembly) → bez zámku (`ZamokTokenov::ziadny`) – tam smie mať tokeny v rukách len jeden klient; súbežný zápis
 `SuborTokenov` aj tak nikdy nenechá polovicu ani nezlyhá (jedinečný dočasný súbor, vyhrá posledný).
 Prečo klient tokeny zabudol, povie `Klient::dovod_odhlasenia` (riadok záznamu: pád uprostred obnovy – značka,
-stratená odpoveď, alebo server odmietol s kódom). KLÍČ pri konci procesu Domova počká na dobeh bežiacej obnovy
-(najviac 2 s) a zámok drží do konca procesu.
+stratená odpoveď, server odmietol s kódom – len `[a-z0-9_.-]`, najviac 48 znakov, inak „iný kód“ – alebo tokeny
+zmazané v nastaveniach); trvanie poslednej obnovy pod zámkom `Klient::trvanie_obnovy`. Schválené párovanie sa
+ukladá tiež pod zámkom a dostane generáciu vyššiu aj ako dvojica v úložisku. KLÍČ pri konci procesu Domova počká
+na dobeh bežiacej obnovy (najviac 2,5 s) a zámok drží do konca procesu. `SuborTokenov` pri prvom čítaní alebo zápise
+zmaže zvyšky `.novy-<pid>-<číslo>` po páde (len tohto mena v tom istom priečinku; starší ako 1 min, alebo na Linuxe
+proces už nežije – rozpísaný súbor živého procesu nikdy).
 
 ## Skúšky
 

@@ -129,6 +129,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "The media server is not responding. Check that it is on and on the same network.",
     ),
     ("s3.parovanie.znova", "OK – zkusit znovu", "OK – skúsiť znova", "OK – try again"),
+    // H163: tokeny na karte sa nedajú prečítať – nie odhlásenie, nový kód sa nežiada
+    (
+        "s3.parovanie.karta",
+        "Kartu se nepodařilo přečíst – server médií počká. Nový kód není potřeba, otevřete ho znovu později.",
+        "Kartu sa nepodarilo prečítať – server médií počká. Nový kód netreba, otvorte ho znova neskôr.",
+        "The card could not be read – the media server will wait. No new code is needed; open it again later.",
+    ),
     ("s3.spat_zrusit", "Zpět – zrušit", "Späť – zrušiť", "Back – cancel"),
     // server médií S3 – domov a karty položiek
     ("s3.domov.nadpis", "Server médií", "Server médií", "Media server"),

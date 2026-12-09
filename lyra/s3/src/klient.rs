@@ -427,6 +427,17 @@ pub enum DovodOdhlasenia {
     StratenaOdpoved,
     /// server obnovovací token odmietol (4xx) – kód problému (`refresh_token_reused` …), ak ho server dal
     ServerOdmietol(Option<String>),
+    /// **H163 (nález H159 D1):** úložisko je pod zámkom **zámerne prázdne** – tokeny zmazali nastavenia (iný server,
+    /// odpojenie z telefónu alebo PC); tokeny v pamäti sa zabudnú **bez odoslania** a nič sa neuloží späť
+    Zmazane,
+}
+
+/// **H163 (nález H159 d5):** kód problému zo servera do záznamu – len `[a-z0-9_.-]`, 1 až 48 znakov (denník sa zhŕňa
+/// aj do verejných prehľadov; kód je ľubovoľný text servera), inak „iný kód“.
+fn bezpecny_kod(k: &str) -> &str {
+    let ok = (1..=48).contains(&k.len())
+        && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-'));
+    if ok { k } else { "iný kód" }
 }
 
 impl DovodOdhlasenia {
@@ -443,18 +454,27 @@ impl DovodOdhlasenia {
             }
             DovodOdhlasenia::ServerOdmietol(k) => format!(
                 "S3: server odmietol obnovovací token ({}) – treba nové párovanie",
-                k.as_deref().unwrap_or("bez kódu")
+                k.as_deref().map_or("bez kódu", bezpecny_kod)
             ),
+            DovodOdhlasenia::Zmazane => {
+                "S3: tokeny na karte zmazané v nastaveniach (iný server alebo odpojenie) – token sa nepošle, treba \
+                 nové párovanie"
+                    .into()
+            }
         }
     }
 }
 
 /// H153: čo je v úložisku pod zámkom oproti tokenom v pamäti.
 enum VUlozisku {
-    /// tá istá dvojica, alebo úložisko nejde prečítať – ako pred H153; **H156 (nález H155 D3):** aj prázdne úložisko
-    /// (oba sloty poškodené, karta na chvíľu bez tokenov) – obnoviť tokenom v pamäti a novú dvojicu uložiť (karta sa
-    /// zahojí); ak dvojicu naozaj odvolal server, odpovie 401 a tokeny sa zabudnú ako doteraz
+    /// tá istá dvojica, alebo úložisko nejde prečítať – ako pred H153; **H156 (nález H155 D3):** aj poškodené
+    /// úložisko (oba sloty poškodené – chyba `InvalidData`, H163) – obnoviť tokenom v pamäti a novú dvojicu uložiť
+    /// (karta sa zahojí); ak dvojicu naozaj odvolal server, odpovie 401 a tokeny sa zabudnú ako doteraz
     Rovnake,
+    /// **H163 (nález H159 D1):** úložisko je **zámerne prázdne** (`Ok(None)` – tokeny zmazané v nastaveniach: iný
+    /// server, odpojenie) – zabudnúť v pamäti, nič neposlať ani neuložiť (inak by sa zmazané tokeny vrátili na kartu
+    /// a obnovovací token starého servera by dostal nový server)
+    Zmazane,
     /// inú **novšiu** platnú dvojicu uložil iný klient – prevziať, obnovu neposlať (H156: staršia alebo rovnako
     /// stará = [`VUlozisku::Rovnake`])
     Ina(Tokeny),
@@ -488,10 +508,12 @@ enum VUlozisku {
 /// **H153 – viac klientov nad tým istým úložiskom** (dve vlákna S3, Domov a prehrávač): obnova ide pod výhradným
 /// zámkom úložiska ([`UlozenieTokenov::zamkni`]) – zamknúť → **znova prečítať úložisko** → iná platná dvojica (obnovil
 /// ju iný klient) sa prevezme a obnova sa **nepošle**; tokeny v úložisku so značkou odoslanej obnovy iného klienta =
-/// minuté (nepošlú sa) → inak obnova, nová dvojica uložená **pred** uvoľnením zámku. **H156:** prázdne alebo
-/// nečitateľné úložisko = obnoviť tokenom v pamäti a uložiť (karta sa zahojí, D3). Pri odmietnutí
-/// tokenu (napr. `refresh_token_reused`) sa úložisko pred zabudnutím prečíta ešte raz – zabudne sa, len keď je
-/// v ňom stále ten minutý. Zdroj poslednej obnovy: [`Klient::zdroj_obnovy`].
+/// minuté (nepošlú sa) → inak obnova, nová dvojica uložená **pred** uvoľnením zámku. **H156:** nečitateľné
+/// (poškodené) úložisko = obnoviť tokenom v pamäti a uložiť (karta sa zahojí, D3). **H163:** zámerne prázdne
+/// úložisko (`Ok(None)` – tokeny zmazané v nastaveniach) = zabudnúť bez odoslania
+/// ([`DovodOdhlasenia::Zmazane`]). Pri odmietnutí tokenu (napr. `refresh_token_reused`) sa úložisko pred
+/// zabudnutím prečíta ešte raz – zabudne sa, len keď je v ňom stále ten minutý. Zdroj poslednej obnovy:
+/// [`Klient::zdroj_obnovy`].
 pub struct Klient {
     zaklad: Url,
     /// predpona rozhrania (predvolená [`PREDPONA`])
@@ -527,6 +549,9 @@ pub struct Klient {
     generacia: u64,
     /// H156 (d4): prečo sa tokeny naposledy zabudli (pre záznam volajúceho, [`Klient::dovod_odhlasenia`])
     dovod: Option<DovodOdhlasenia>,
+    /// H163 (nález H159 d4): ako dlho trvala posledná obnova zo servera pod zámkom (pre záznam volajúceho,
+    /// [`Klient::trvanie_obnovy`])
+    trvanie: Option<Duration>,
 }
 
 impl std::fmt::Debug for Klient {
@@ -570,6 +595,7 @@ impl Klient {
             znacka_nasa: false,
             generacia: 0,
             dovod: None,
+            trvanie: None,
         })
     }
 
@@ -594,6 +620,13 @@ impl Klient {
     /// stratená odpoveď, odmietnutie serverom) – riadok záznamu [`DovodOdhlasenia::text`]; tokeny samy nikdy.
     pub fn dovod_odhlasenia(&mut self) -> Option<DovodOdhlasenia> {
         self.dovod.take()
+    }
+
+    /// **H163 (nález H159 d4):** trvanie poslednej obnovy zo servera ([`ZdrojObnovy::Server`]) od minulého volania –
+    /// od získania zámku tokenov po uloženie novej dvojice (koľko zámok držala; KLÍČ podľa toho volí lehotu pri konci
+    /// procesu Domova).
+    pub fn trvanie_obnovy(&mut self) -> Option<Duration> {
+        self.trvanie.take()
     }
 
     /// **H117 – obnova vopred aj bez požiadavky** (predohrev, budenie vlákna S3): ak prístupový token už má byť
@@ -712,11 +745,16 @@ impl Klient {
 
     /// Zabudne tokeny v pamäti aj v úložisku (zlyhanie mazania nevadí – v úložisku ostane značka obnovy).
     fn zabudni(&mut self) {
+        self.zabudni_v_pamati();
+        let _ = self.ulozenie.zmaz();
+    }
+
+    /// H163: zabudne tokeny len v pamäti – úložisko je už prázdne (zmazané inde), nič sa doň nepíše.
+    fn zabudni_v_pamati(&mut self) {
         self.tokeny = None;
         self.cakajuce = None;
         self.prijate = None;
         self.nacitane = true;
-        let _ = self.ulozenie.zmaz();
     }
 
     /// Obnovovací token neodišiel alebo ho server nespracoval – platí ďalej, značka sa zruší. Ak sa zrušenie
@@ -732,9 +770,13 @@ impl Klient {
     /// (tokeny v pamäti).
     fn v_ulozisku(&mut self, t: &Tokeny) -> VUlozisku {
         match self.ulozenie.nacitaj() {
-            // H156 (D3): prázdne úložisko pod zámkom nie je „iný klient zabudol“ (jediný klient s tokenmi je vlákno
-            // S3 Domova) – oba sloty poškodené alebo karta na chvíľu bez tokenov; platnú dvojicu v pamäti nezahodiť
-            Err(_) | Ok(None) => VUlozisku::Rovnake,
+            // H156 (D3): poškodené úložisko (oba sloty – `InvalidData`) alebo karta na chvíľu nečitateľná – platnú
+            // dvojicu v pamäti nezahodiť (obnoviť a uložiť – karta sa zahojí; zápis značky na nečitateľnú kartu
+            // zlyhá → nič neodíde)
+            Err(_) => VUlozisku::Rovnake,
+            // H163 (nález H159 D1): zámerne prázdne – tokeny zmazali nastavenia (iný server, odpojenie); vzkriesiť
+            // ich obnovou = obnovovací token starého servera by dostal nový server
+            Ok(None) => VUlozisku::Zmazane,
             Ok(Some(u)) if u.obnovovaci != t.obnovovaci => {
                 if !novsia_dvojica(&u, t) {
                     // H156 (D2): staršia alebo rovnako stará dvojica (kópia z iného oddielu, záložná cesta) – jej
@@ -768,15 +810,15 @@ impl Klient {
     /// dvojica (uložil ju medzitým iný klient – napr. bez zámku) sa prevezme (`true`), inak sa zabudne. H156: len
     /// **novšia** ([`novsia_dvojica`]).
     fn zabudni_minuty(&mut self, t: &Tokeny) -> bool {
-        if let Ok(Some(u)) = self.ulozenie.nacitaj()
-            && u.obnovovaci != t.obnovovaci
-            && !u.obnova_odoslana
-            && novsia_dvojica(&u, t)
-        {
-            self.prevezmi(u);
-            return true;
+        match self.ulozenie.nacitaj() {
+            Ok(Some(u)) if u.obnovovaci != t.obnovovaci && !u.obnova_odoslana && novsia_dvojica(&u, t) => {
+                self.prevezmi(u);
+                return true;
+            }
+            // H163 (nález H159 D1): úložisko už prázdne (zmazané v nastaveniach) – nič doň nepísať
+            Ok(None) => self.zabudni_v_pamati(),
+            _ => self.zabudni(),
         }
-        self.zabudni();
         false
     }
 
@@ -826,6 +868,7 @@ impl Klient {
         let t = self.platne_tokeny()?;
         // H153: výhradný zámok úložiska do uloženia novej dvojice; pod ním úložisko znova – obnovil už iný klient?
         let _zamok = self.ulozenie.zamkni().map_err(Chyba::Ulozenie)?;
+        let od = Instant::now();
         match self.v_ulozisku(&t) {
             VUlozisku::Rovnake => {}
             VUlozisku::Ina(u) => {
@@ -835,6 +878,11 @@ impl Klient {
             VUlozisku::Znacka => {
                 self.zabudni();
                 self.dovod = Some(DovodOdhlasenia::Znacka);
+                return Err(Chyba::Odhlasene(None));
+            }
+            VUlozisku::Zmazane => {
+                self.zabudni_v_pamati();
+                self.dovod = Some(DovodOdhlasenia::Zmazane);
                 return Err(Chyba::Odhlasene(None));
             }
         }
@@ -913,6 +961,7 @@ impl Klient {
         self.prijmi_tokeny(nove)?;
         self.znacka_nasa = false;
         self.zdroj = Some(ZdrojObnovy::Server);
+        self.trvanie = Some(od.elapsed());
         Ok(())
     }
 
@@ -1040,6 +1089,15 @@ impl Klient {
         }
         let s = rozober_stav_parovania(&o.cele(self.najviac_bajtov)?)?;
         if let StavParovania::Schvalene(p) = &s {
+            // H163 (nález H159 d4): uloženie pod zámkom tokenov – obnova iného klienta ho neprepíše a koniec procesu
+            // (KLÍČ: zámok do konca procesu) ho nepreruší v polovici; zámok nejde → uložiť aj tak (schválenie
+            // nestratiť – nové tokeny nikto iný nemá)
+            let _zamok = self.ulozenie.zamkni().ok();
+            // H163 (nález H159 d1): generácia novej dvojice aj podľa úložiska – klient, ktorý kartu nenačítal (chyba
+            // karty), nezačne od 1 pod dvojicou iného klienta
+            if let Ok(Some(u)) = self.ulozenie.nacitaj() {
+                self.generacia = self.generacia.max(u.generacia);
+            }
             self.prijmi_tokeny(p.tokeny.clone())?;
         }
         Ok(s)
