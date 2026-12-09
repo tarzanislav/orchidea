@@ -376,6 +376,37 @@ fn s_parametrom(u: &Url, k: &str, v: &str) -> Url {
 /// H71: surové telo odpovede a jej `ETag` (RFC 9110 8.8.3), ak ho server poslal – [`Klient::domov_podmienene`].
 pub type TeloSEtag = (Vec<u8>, Option<String>);
 
+/// **H153:** odkiaľ je posledná obnova tokenov ([`Klient::zdroj_obnovy`]) – pre riadok záznamu
+/// `S3: token obnovený (zdroj=…)`; tokeny samy nikdy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZdrojObnovy {
+    /// nová dvojica zo servera (`POST /auth/refresh`)
+    Server,
+    /// dvojicu medzitým obnovil iný klient (vlákno, proces) a uložil ju – prevzatá z úložiska bez požiadavky na server
+    KartaInyKlient,
+}
+
+impl ZdrojObnovy {
+    /// Text do záznamu (`server`, `karta_iny_klient`).
+    pub fn text(self) -> &'static str {
+        match self {
+            ZdrojObnovy::Server => "server",
+            ZdrojObnovy::KartaInyKlient => "karta_iny_klient",
+        }
+    }
+}
+
+/// H153: čo je v úložisku pod zámkom oproti tokenom v pamäti.
+enum VUlozisku {
+    /// tá istá dvojica (alebo úložisko nejde prečítať – ako pred H153) – obnoviť
+    Rovnake,
+    /// inú platnú dvojicu uložil iný klient – prevziať, obnovu neposlať
+    Ina(Tokeny),
+    /// tokeny v pamäti sú minuté: iný klient ich zabudol (odhlásenie, odmietnutý token), alebo poslal obnovu
+    /// a odpoveď neuložil (značka) – neposlať
+    Minute { zmazat: bool },
+}
+
 /// Klient servera S3.
 ///
 /// Adresu servera dáva volajúci (vlastník ju zadá raz, uloží sa vedľa tokenov) – nikde nie je napísaná.
@@ -397,6 +428,13 @@ pub type TeloSEtag = (Vec<u8>, Option<String>);
 /// (alebo je už po platnosti – predohrev po dlhej pauze) – bez zbytočnej odpovede 401, druhého spojenia
 /// a zopakovania. Tie isté pravidlá obnovy ako vyššie; keď obnova vopred nejde (sieť, odklad), požiadavka ide so
 /// starým tokenom (a pri 401 už bez druhej obnovy). Bez času platnosti ako doteraz.
+///
+/// **H153 – viac klientov nad tým istým úložiskom** (dve vlákna S3, Domov a prehrávač): obnova ide pod výhradným
+/// zámkom úložiska ([`UlozenieTokenov::zamkni`]) – zamknúť → **znova prečítať úložisko** → iná platná dvojica (obnovil
+/// ju iný klient) sa prevezme a obnova sa **nepošle**; tokeny v úložisku zabudnuté alebo so značkou odoslanej obnovy
+/// iného klienta = minuté (nepošlú sa) → inak obnova, nová dvojica uložená **pred** uvoľnením zámku. Pri odmietnutí
+/// tokenu (napr. `refresh_token_reused`) sa úložisko pred zabudnutím prečíta ešte raz – zabudne sa, len keď je
+/// v ňom stále ten minutý. Zdroj poslednej obnovy: [`Klient::zdroj_obnovy`].
 pub struct Klient {
     zaklad: Url,
     /// predpona rozhrania (predvolená [`PREDPONA`])
@@ -424,6 +462,10 @@ pub struct Klient {
     hodiny: Hodiny,
     /// H93: posledná obnova vopred – koľko token ešte platil (pre záznam volajúceho, [`Klient::obnova_vopred`])
     vopred: Option<Duration>,
+    /// H153: zdroj poslednej obnovy (pre záznam volajúceho, [`Klient::zdroj_obnovy`])
+    zdroj: Option<ZdrojObnovy>,
+    /// H153: zrušenie vlastnej značky „obnova odoslaná“ sa neuložilo – značka v úložisku je naša, token platí
+    znacka_nasa: bool,
 }
 
 impl std::fmt::Debug for Klient {
@@ -463,6 +505,8 @@ impl Klient {
             prijate: None,
             hodiny: Box::new(|| Some(SystemTime::now())),
             vopred: None,
+            zdroj: None,
+            znacka_nasa: false,
         })
     }
 
@@ -475,6 +519,12 @@ impl Klient {
     /// `S3: token obnovený vopred`; token sám nikdy).
     pub fn obnova_vopred(&mut self) -> Option<Duration> {
         self.vopred.take()
+    }
+
+    /// **H153:** zdroj poslednej obnovy tokenov od minulého volania – server, alebo prevzaté z úložiska po inom
+    /// klientovi (záznam `S3: token obnovený (zdroj=…)`; token sám nikdy).
+    pub fn zdroj_obnovy(&mut self) -> Option<ZdrojObnovy> {
+        self.zdroj.take()
     }
 
     /// **H117 – obnova vopred aj bez požiadavky** (predohrev, budenie vlákna S3): ak prístupový token už má byť
@@ -601,8 +651,53 @@ impl Klient {
     /// značky nedá uložiť, v úložisku ostane značka: v tomto behu sa token použije, po novom štarte treba
     /// párovanie (nikdy nie neisto poslaný druhýkrát).
     fn vrat_platny(&mut self, t: Tokeny) {
-        let _ = self.ulozenie.uloz(&t);
+        // H153: neuložená značka je naša – tento klient vie, že token neodišiel (iný klient ju berie ako minutý)
+        self.znacka_nasa = self.ulozenie.uloz(&t).is_err();
         self.tokeny = Some(t);
+    }
+
+    /// **H153:** pod zámkom úložiska – čo je v ňom oproti tokenom `t` v pamäti. Chyba čítania = ako pred H153
+    /// (tokeny v pamäti).
+    fn v_ulozisku(&mut self, t: &Tokeny) -> VUlozisku {
+        match self.ulozenie.nacitaj() {
+            Err(_) => VUlozisku::Rovnake,
+            Ok(None) => VUlozisku::Minute { zmazat: false },
+            Ok(Some(u)) if u.obnovovaci != t.obnovovaci => {
+                if u.obnova_odoslana {
+                    // iný klient poslal obnovu (aj s naším starším tokenom už minutým) a odpoveď neuložil
+                    VUlozisku::Minute { zmazat: true }
+                } else {
+                    VUlozisku::Ina(u)
+                }
+            }
+            Ok(Some(u)) if u.obnova_odoslana && !self.znacka_nasa => VUlozisku::Minute { zmazat: true },
+            Ok(Some(_)) => VUlozisku::Rovnake,
+        }
+    }
+
+    /// **H153:** prevezme dvojicu, ktorú uložil iný klient – ako tokeny z úložiska po štarte (platnosť podľa `exp`
+    /// a hodín, H93).
+    fn prevezmi(&mut self, u: Tokeny) {
+        self.tokeny = Some(u);
+        self.cakajuce = None;
+        self.prijate = None;
+        self.nacitane = true;
+        self.znacka_nasa = false;
+        self.zdroj = Some(ZdrojObnovy::KartaInyKlient);
+    }
+
+    /// **H153:** server obnovu odmietol alebo odpoveď neprišla – pred zabudnutím úložisko ešte raz: iná platná
+    /// dvojica (uložil ju medzitým iný klient – napr. bez zámku) sa prevezme (`true`), inak sa zabudne.
+    fn zabudni_minuty(&mut self, t: &Tokeny) -> bool {
+        if let Ok(Some(u)) = self.ulozenie.nacitaj()
+            && u.obnovovaci != t.obnovovaci
+            && !u.obnova_odoslana
+        {
+            self.prevezmi(u);
+            return true;
+        }
+        self.zabudni();
+        false
     }
 
     fn platne_tokeny(&mut self) -> Result<Tokeny, Chyba> {
@@ -645,6 +740,26 @@ impl Klient {
             }
         }
         let t = self.platne_tokeny()?;
+        // H153: výhradný zámok úložiska do uloženia novej dvojice; pod ním úložisko znova – obnovil už iný klient?
+        let _zamok = self.ulozenie.zamkni().map_err(Chyba::Ulozenie)?;
+        match self.v_ulozisku(&t) {
+            VUlozisku::Rovnake => {}
+            VUlozisku::Ina(u) => {
+                self.prevezmi(u);
+                return Ok(());
+            }
+            VUlozisku::Minute { zmazat } => {
+                if zmazat {
+                    self.zabudni();
+                } else {
+                    self.tokeny = None;
+                    self.cakajuce = None;
+                    self.prijate = None;
+                    self.nacitane = true;
+                }
+                return Err(Chyba::Odhlasene(None));
+            }
+        }
         // (1) trvalá značka ešte pred odoslaním – po páde programu sa token už nepošle
         let mut oznacene = t.clone();
         oznacene.obnova_odoslana = true;
@@ -661,7 +776,9 @@ impl Klient {
             }
             Err(_) => {
                 // odpoveď sa stratila – token je minutý alebo neznámy, nikdy ho neposlať znova
-                self.zabudni();
+                if self.zabudni_minuty(&t) {
+                    return Ok(());
+                }
                 return Err(Chyba::Odhlasene(None));
             }
         };
@@ -680,9 +797,12 @@ impl Klient {
             return Err(Chyba::Server(p));
         }
         if !o.uspech() {
-            // 4xx = server token odmietol; iné 5xx = neisté – token sa už nepošle
+            // 4xx = server token odmietol; iné 5xx = neisté – token sa už nepošle. H153: `refresh_token_reused` =
+            // obnovil ho iný klient – jeho dvojica v úložisku sa prevezme, zabudne sa len minutá
             let p = o.problem();
-            self.zabudni();
+            if self.zabudni_minuty(&t) {
+                return Ok(());
+            }
             return Err(Chyba::Odhlasene(Some(p)));
         }
         self.odklad_obnovy = None;
@@ -694,13 +814,19 @@ impl Klient {
             .and_then(|b| rozober_json(&b).ok())
             .and_then(|j| rozober_tokeny(&j));
         let Some(mut nove) = nove else {
-            self.zabudni();
+            if self.zabudni_minuty(&t) {
+                return Ok(());
+            }
             return Err(Chyba::Odhlasene(None));
         };
         if nove.zariadenie.is_none() {
             nove.zariadenie = t.zariadenie;
         }
-        self.prijmi_tokeny(nove)
+        // (3) uložené ešte pod zámkom (H153) – ďalší klient po ňom už prečíta novú dvojicu
+        self.prijmi_tokeny(nove)?;
+        self.znacka_nasa = false;
+        self.zdroj = Some(ZdrojObnovy::Server);
+        Ok(())
     }
 
     // ------------------------------------------------------------------------------------ odoslanie
