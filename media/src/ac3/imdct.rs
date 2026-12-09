@@ -48,7 +48,7 @@ impl Imdct {
         for c in z.iter_mut() {
             c.im = -c.im;
         }
-        plan.fft(z, 1, pomocne, 0);
+        plan.fft(z, pomocne);
         for (c, p) in z.iter_mut().zip(pomocne.iter()) {
             *c = Komplex { re: p.re, im: -p.im };
         }

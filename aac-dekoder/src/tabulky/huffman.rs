@@ -16,6 +16,7 @@ use super::knihy::{
 use super::{ESC_HODNOTA, KNIHA_ESC, POSUN_INDEXU_SF};
 use crate::bity::Bity;
 use orchidea_jadro::{Chyba, Vysledok};
+use std::sync::OnceLock;
 
 /// Uzol rozhodovacieho stromu: deti pre bit 0 a bit 1. Hodnota `> 0` je index vnútorného uzla, `< 0` je list
 /// s indexom kódového slova `−(hodnota + 1)`; `0` (koreň) ako dieťa nikdy nie je – počas stavby znamená
@@ -64,8 +65,26 @@ pub const fn postav_strom<const N: usize, const V: usize>(kody: &[(u8, u32); N])
     uzly
 }
 
-/// Prejde stromom podľa bitov toku a vráti index kódového slova.
+/// Prejde stromom podľa bitov toku a vráti index kódového slova. H128: ak v toku ostáva aspoň 32 bitov, strom
+/// sa prejde z jedného načítaného slova ([`Bity::pozri32`]) a poloha sa posunie raz o dĺžku kódu – ten istý
+/// výsledok ako po bitoch (skúška `strom_zo_slova_ako_po_bitoch`); pri konci údajov sa číta po bitoch ako doteraz.
 fn dekoduj_strom(strom: &[Uzol], b: &mut Bity) -> Vysledok<u16> {
+    if let Some(w) = b.pozri32() {
+        let mut u = 0usize;
+        for i in 0..32 {
+            let d = strom[u][((w >> (31 - i)) & 1) as usize];
+            if d < 0 {
+                b.posun_overeny(i + 1);
+                return Ok((-(d + 1)) as u16);
+            }
+            u = d as usize;
+        }
+    }
+    dekoduj_strom_po_bitoch(strom, b)
+}
+
+/// Prechod stromom po jednom bite (pôvodná cesta; pri menej ako 32 bitoch do konca údajov).
+fn dekoduj_strom_po_bitoch(strom: &[Uzol], b: &mut Bity) -> Vysledok<u16> {
     let mut u = 0usize;
     loop {
         let d = strom[u][b.citaj(1)? as usize];
@@ -191,10 +210,26 @@ impl KnihaSpektra {
         v
     }
 
+    /// H128: [`KnihaSpektra::hodnoty`] všetkých indexov knihy vopred (pri prvom použití) – bez delenia
+    /// premenlivým deliteľom pri každej n-tici; hodnoty −12 … 16 sa zmestia do `i8`.
+    fn hodnoty_z_tabulky(&self, index: u16) -> [i32; 4] {
+        static TABULKY: OnceLock<[Vec<[i8; 4]>; 11]> = OnceLock::new();
+        let t = TABULKY.get_or_init(|| {
+            std::array::from_fn(|i| {
+                let k = &KNIHY_SPEKTRA[i];
+                (0..k.kody.len()).map(|j| k.hodnoty(j as u16).map(|x| x as i8)).collect()
+            })
+        });
+        match t[self.cislo as usize - 1].get(index as usize) {
+            Some(v) => v.map(i32::from),
+            None => self.hodnoty(index),
+        }
+    }
+
     /// Prečíta jednu n-ticu celú: kódové slovo, bity znamienka (knihy bez znamienka) a únikové postupnosti
     /// (kniha 11). Vráti hodnoty so znamienkom v tvare [`KnihaSpektra::hodnoty`].
     pub fn citaj_ntici(&self, b: &mut Bity) -> Vysledok<[i32; 4]> {
-        let mut v = self.hodnoty(self.dekoduj_index(b)?);
+        let mut v = self.hodnoty_z_tabulky(self.dekoduj_index(b)?);
         let n = self.rozmer as usize;
         if self.bez_znamienka {
             for x in v.iter_mut().take(n) {
@@ -226,4 +261,50 @@ pub fn citaj_unik(b: &mut Bity) -> Vysledok<u32> {
         }
     }
     Ok((1u32 << (n + 4)) + b.citaj(n + 4)?)
+}
+
+#[cfg(test)]
+mod skusky_h128 {
+    use super::*;
+
+    /// H128: prechod stromom z 32-bitového slova = prechod po bitoch (index, poloha aj chyba pri konci) pre všetky
+    /// knihy na náhodných tokoch rôznej dĺžky.
+    #[test]
+    fn strom_zo_slova_ako_po_bitoch() {
+        let stromy: [&[Uzol]; 12] = [
+            &STROM_SF, &STROM_1, &STROM_2, &STROM_3, &STROM_4, &STROM_5, &STROM_6, &STROM_7, &STROM_8,
+            &STROM_9, &STROM_10, &STROM_11,
+        ];
+        let mut x = 0x9e37_79b9u32;
+        let mut nahodne = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        for strom in stromy {
+            for dlzka in [0usize, 1, 2, 3, 4, 5, 9, 64] {
+                let d: Vec<u8> = (0..dlzka).map(|_| nahodne() as u8).collect();
+                let (mut a, mut b) = (Bity::nove(&d), Bity::nove(&d));
+                loop {
+                    let (ra, rb) = (dekoduj_strom(strom, &mut a), dekoduj_strom_po_bitoch(strom, &mut b));
+                    assert_eq!(ra.as_ref().ok(), rb.as_ref().ok(), "dĺžka {dlzka}");
+                    if ra.is_err() {
+                        break;
+                    }
+                    assert_eq!(a.poloha(), b.poloha());
+                }
+            }
+        }
+    }
+
+    /// H128: tabuľka hodnôt n-tíc = výpočet delením pre všetky indexy všetkých kníh.
+    #[test]
+    fn hodnoty_z_tabulky_ako_delenim() {
+        for k in &KNIHY_SPEKTRA {
+            for i in 0..k.kody.len() as u16 {
+                assert_eq!(k.hodnoty_z_tabulky(i), k.hodnoty(i), "kniha {} index {i}", k.cislo);
+            }
+        }
+    }
 }

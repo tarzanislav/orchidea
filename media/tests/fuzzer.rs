@@ -965,18 +965,28 @@ fn ac3_ramce() {
     let mut n = nahoda(23);
     let mut dek = DekoderAc3::novy();
     dek.kontrola_crc = false;
+    // H128: ten istý tok bez pamäte rozdelenia bitov – výstup aj chyby musia byť rovnaké bit po bite
+    let mut bez_pamate = DekoderAc3::novy();
+    bez_pamate.kontrola_crc = false;
+    bez_pamate.pamat_rozdelenia = false;
     let (mut uspesnych, mut tichych) = (0, 0);
     for i in 0..pocet_pokusov() {
         let ticho = i % 2 == 0;
         let zaklad = ramec_ac3(&mut n, ticho);
         let d = if i % 4 < 2 { zaklad } else { zmutuj(&zaklad, &mut n) };
-        if let Ok(k) = dek.dekoduj_ramec(&d) {
+        let v = dek.dekoduj_ramec(&d);
+        let bity = |v: &orchidea_jadro::Vysledok<Vec<Vec<f32>>>| {
+            v.as_ref().ok().map(|k| k.iter().flatten().map(|x| x.to_bits()).collect::<Vec<u32>>())
+        };
+        assert_eq!(bity(&v), bity(&bez_pamate.dekoduj_ramec(&d)), "pokus {i}: pamäť rozdelenia bitov");
+        if let Ok(k) = v {
             assert!(k.iter().all(|kanal| kanal.len() == 1536 && kanal.iter().all(|v| v.is_finite())));
             uspesnych += 1;
             tichych += ticho as usize;
         }
         if i % 97 == 0 {
             dek.reset();
+            bez_pamate.reset();
         }
     }
     // generátor musí naozaj vytvárať platné rámce (inak by fuzzer skúšal len odmietnutie hlavičky)

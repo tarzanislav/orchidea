@@ -48,8 +48,26 @@ impl<'a> Bity<'a> {
         self.poloha += 1;
         b as u32
     }
+    /// `n` ≤ 32 bitov naraz (H128: jedno načítanie 8 bajtov namiesto `n` volaní [`Bity::bit`]); za koncom údajov
+    /// nuly – rovnako ako po bitoch.
     fn citaj(&mut self, n: u32) -> u32 {
-        (0..n).fold(0, |v, _| (v << 1) | self.bit())
+        debug_assert!(n <= 32);
+        if n == 0 {
+            return 0;
+        }
+        let bajt = self.poloha >> 3;
+        let mut w = [0u8; 8];
+        match self.data.get(bajt..bajt.saturating_add(8)) {
+            Some(c) => w.copy_from_slice(c),
+            None => {
+                for (i, x) in w.iter_mut().enumerate() {
+                    *x = self.data.get(bajt.saturating_add(i)).copied().unwrap_or(0);
+                }
+            }
+        }
+        let v = u64::from_be_bytes(w) << (self.poloha & 7);
+        self.poloha += n as usize;
+        (v >> (64 - n)) as u32
     }
     fn priznak(&mut self) -> bool {
         self.bit() == 1
@@ -61,12 +79,31 @@ impl<'a> Bity<'a> {
 
 /// CRC-16 s mnohočlenom x^16 + x^15 + x^2 + 1 (§7.10.1), register od nuly, bity od najvyššieho.
 pub fn crc16(data: &[u8]) -> u16 {
-    let mut r: u16 = 0;
-    for &b in data {
-        r ^= (b as u16) << 8;
-        for _ in 0..8 {
+    crc16_pokracuj(0, data)
+}
+
+/// H128: tabuľka CRC-16 po bajtoch – `TABULKA_CRC[b]` = register po 8 krokoch posuvu zo stavu `b << 8` (ten istý
+/// mnohočlen 0x8005; výpočet po bitoch je v skúške `crc_po_bajtoch_ako_po_bitoch`).
+const TABULKA_CRC: [u16; 256] = {
+    let mut t = [0u16; 256];
+    let mut b = 0;
+    while b < 256 {
+        let mut r = (b as u16) << 8;
+        let mut i = 0;
+        while i < 8 {
             r = if r & 0x8000 != 0 { (r << 1) ^ 0x8005 } else { r << 1 };
+            i += 1;
         }
+        t[b] = r;
+        b += 1;
+    }
+    t
+};
+
+/// Pokračovanie CRC-16 z registra `r` (CRC je posuvný register – CRC celku = pokračovanie z CRC začiatku).
+fn crc16_pokracuj(mut r: u16, data: &[u8]) -> u16 {
+    for &b in data {
+        r = (r << 8) ^ TABULKA_CRC[((r >> 8) as u8 ^ b) as usize];
     }
     r
 }
@@ -186,7 +223,7 @@ struct Delta {
 }
 
 /// Parametre rozdelenia bitov spoločné pre blok (§5.4.3.30–35).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct ParametreRozdelenia {
     sdcycod: u8,
     fdcycod: u8,
@@ -248,6 +285,22 @@ struct StavRamca {
     delta: [Option<Delta>; 6],
     /// Väzba bola v predošlom bloku (kontroly §7.10.2).
     cplinu_predtym: bool,
+    /// H128: počítadlo zápisov exponentov a delty kanála `i` v rámci (kľúč [`KlucRozdelenia`]).
+    zapisy: [u32; 7],
+}
+
+/// H128: všetky vstupy rozdelenia bitov kanála (§7.2.2) – rovnaký kľúč = rovnaké `bap` (výpočet je funkcia týchto
+/// vstupov). Exponenty a delta sú zastúpené počítadlom zápisov v rámci ([`StavRamca::zapisy`]), ostatné hodnotou.
+/// Pri opakovaných exponentoch (stratégia 0 v blokoch 1–5) bez nových parametrov sa `bap` nepočíta znova.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KlucRozdelenia {
+    start: usize,
+    end: usize,
+    rozdelenie: ParametreRozdelenia,
+    fsnroffst: u8,
+    fgaincod: u8,
+    unik: (u8, u8),
+    zapisy: u32,
 }
 
 impl StavRamca {
@@ -275,6 +328,7 @@ impl StavRamca {
             cplsleak: 0,
             delta: Default::default(),
             cplinu_predtym: false,
+            zapisy: [0; 7],
         }
     }
 
@@ -310,6 +364,11 @@ pub struct DekoderAc3 {
     pub zaznam: Option<Vec<String>>,
     /// Pri zázname: bitové polohy blksw a dithflag v každom bloku (nástroj rozhodcu `media_ac3 --uprav`).
     polohy: Option<Vec<(Vec<usize>, Vec<usize>)>>,
+    /// H128: pamäť rozdelenia bitov (predvolene zapnutá; skúšky ju vypnú a porovnajú výstup bit po bite).
+    pub pamat_rozdelenia: bool,
+    /// H128: `bap` kanálov z predošlého bloku rámca a ich kľúče (na začiatku rámca prázdne).
+    bap: Box<[[u8; 256]; 7]>,
+    bap_kluc: [Option<KlucRozdelenia>; 7],
 }
 
 impl Default for DekoderAc3 {
@@ -333,6 +392,9 @@ impl DekoderAc3 {
             dynrng: true,
             zaznam: None,
             polohy: None,
+            pamat_rozdelenia: true,
+            bap: Box::new([[0; 256]; 7]),
+            bap_kluc: [None; 7],
         }
     }
 
@@ -450,7 +512,12 @@ impl DekoderAc3 {
         // §7.10.1: crc1 – prvých 5/8 bez synchronizačného slova, crc2 – celý rámec bez synchronizačného slova
         let slov = h.dlzka / 2;
         let pat_osmin = (slov >> 1) + (slov >> 3);
-        if self.kontrola_crc && (crc16(&ramec[2..pat_osmin * 2]) != 0 || crc16(&ramec[2..]) != 0) {
+        // H128: jeden prechod – register po 5/8 rámca (crc1) pokračuje do konca (crc2)
+        let crc_chyba = || {
+            let r1 = crc16(&ramec[2..pat_osmin * 2]);
+            r1 != 0 || crc16_pokracuj(r1, &ramec[pat_osmin * 2..]) != 0
+        };
+        if self.kontrola_crc && crc_chyba() {
             self.statistika.chyby_crc += 1;
             return Err(chyba("CRC"));
         }
@@ -683,6 +750,7 @@ impl DekoderAc3 {
             dekoduj_exponenty(b, absexp, ngrps, skupina, &mut docasne)?;
             let zac = s.cplstrtmant();
             s.exp[VAZBOVY][zac..zac + n].copy_from_slice(&docasne[1..1 + n]);
+            s.zapisy[VAZBOVY] += 1;
         }
         for ch in 0..nfchans {
             if s.strategia[ch] != 0 {
@@ -697,6 +765,7 @@ impl DekoderAc3 {
                 let mut docasne = [0u8; 256];
                 dekoduj_exponenty(b, absexp, ngrps, skupina, &mut docasne)?;
                 s.exp[ch] = docasne;
+                s.zapisy[ch] += 1;
                 b.preskoc(2); // gainrng (§7.9.5 – len pre pevnú čiarku)
             }
         }
@@ -705,6 +774,7 @@ impl DekoderAc3 {
             let mut docasne = [0u8; 256];
             dekoduj_exponenty(b, absexp, 2, 1, &mut docasne)?;
             s.exp[LFE] = docasne;
+            s.zapisy[LFE] += 1;
         }
         for (i, &st) in s.strategia.iter().enumerate() {
             let pouzity = (i < nfchans) || (i == VAZBOVY && s.cplinu) || (i == LFE && h.lfeon);
@@ -777,13 +847,18 @@ impl DekoderAc3 {
                             d.segmenty.push((offst, len, ba));
                         }
                         s.delta[i] = Some(d);
+                        s.zapisy[i] += 1;
                     }
-                    2 => s.delta[i] = None,
+                    2 => {
+                        s.delta[i] = None;
+                        s.zapisy[i] += 1;
+                    }
                     _ => return Err(chyba("vyhradený kód deltbae")),
                 }
             }
         } else if blk == 0 {
             s.delta = Default::default();
+            s.zapisy.iter_mut().for_each(|z| *z += 1);
         }
         // preskočenie (§5.4.3.58–60)
         if b.priznak() {
@@ -792,24 +867,51 @@ impl DekoderAc3 {
             self.statistika.preskok += 1;
         }
         // rozdelenie bitov (§7.2.2) a mantisy (§7.3)
-        let mut bap = [[0u8; 256]; 7];
+        if blk == 0 {
+            self.bap_kluc = [None; 7];
+        }
         let nulove = s.rozdelenie.csnroffst == 0
             && (0..nfchans).all(|ch| s.fsnroffst[ch] == 0)
             && (!s.cplinu || s.fsnroffst[VAZBOVY] == 0)
             && (!h.lfeon || s.fsnroffst[LFE] == 0);
+        const NULY: [[u8; 256]; 7] = [[0; 256]; 7];
         if nulove {
             self.statistika.nulove_rozdelenie += 1;
         } else {
+            // H128: kanál sa počíta znova len pri zmene niektorého vstupu (inak `bap` z predošlého bloku)
+            let mut kanaly = [(0usize, 0usize, 0usize); 7];
+            let mut n = 0;
             for ch in 0..nfchans {
-                rozdel_bity(s, h, ch, 0, s.endmant[ch], &mut bap[ch])?;
+                kanaly[n] = (ch, 0, s.endmant[ch]);
+                n += 1;
             }
             if s.cplinu {
-                rozdel_bity(s, h, VAZBOVY, s.cplstrtmant(), s.cplendmant(), &mut bap[VAZBOVY])?;
+                kanaly[n] = (VAZBOVY, s.cplstrtmant(), s.cplendmant());
+                n += 1;
             }
             if h.lfeon {
-                rozdel_bity(s, h, LFE, 0, 7, &mut bap[LFE])?;
+                kanaly[n] = (LFE, 0, 7);
+                n += 1;
+            }
+            for &(i, start, end) in &kanaly[..n] {
+                let kluc = KlucRozdelenia {
+                    start,
+                    end,
+                    rozdelenie: s.rozdelenie,
+                    fsnroffst: s.fsnroffst[i],
+                    fgaincod: s.fgaincod[i],
+                    unik: (s.cplfleak, s.cplsleak),
+                    zapisy: s.zapisy[i],
+                };
+                if !self.pamat_rozdelenia || self.bap_kluc[i] != Some(kluc) {
+                    self.bap_kluc[i] = None;
+                    self.bap[i] = [0; 256];
+                    rozdel_bity(s, h, i, start, end, &mut self.bap[i])?;
+                    self.bap_kluc[i] = Some(kluc);
+                }
             }
         }
+        let bap: &[[u8; 256]; 7] = if nulove { &NULY } else { &self.bap };
         for i in 0..6 {
             self.statistika.delta += s.delta[i].is_some() as u64;
         }
@@ -968,12 +1070,16 @@ fn dekoduj_exponenty(
     Ok(())
 }
 
-/// Skupiny mantís (§7.3.5) – zdieľané v rámci bloku naprieč sadami exponentov.
+/// Skupiny mantís (§7.3.5) – zdieľané v rámci bloku naprieč sadami exponentov. H128: pevné polia s počtom
+/// zostávajúcich (predtým `Vec` – alokácia pri každej skupine); poradie ako `pop()` z `[m₃, m₂, m₁]`.
 #[derive(Default)]
 struct Skupiny {
-    b1: Vec<f32>,
-    b2: Vec<f32>,
-    b4: Vec<f32>,
+    b1: [f32; 3],
+    n1: usize,
+    b2: [f32; 3],
+    n2: usize,
+    b4: [f32; 2],
+    n4: usize,
 }
 
 /// Mantisy bap[zac..kon] (§7.3): NaN pre bap = 0.
@@ -989,35 +1095,41 @@ fn citaj_mantisy(
         von[k] = match bap[k] {
             0 => f32::NAN,
             1 => {
-                if skup.b1.is_empty() {
+                if skup.n1 == 0 {
                     let kod = b.citaj(5) as usize;
                     if kod > 26 {
                         return Err(chyba("skupina 3 úrovní > 26")); // bod 18
                     }
-                    skup.b1 = vec![KVANT_3[kod % 3], KVANT_3[(kod % 9) / 3], KVANT_3[kod / 9]];
+                    skup.b1 = [KVANT_3[kod % 3], KVANT_3[(kod % 9) / 3], KVANT_3[kod / 9]];
+                    skup.n1 = 3;
                 }
-                skup.b1.pop().expect("skupina")
+                skup.n1 -= 1;
+                skup.b1[skup.n1]
             }
             2 => {
-                if skup.b2.is_empty() {
+                if skup.n2 == 0 {
                     let kod = b.citaj(7) as usize;
                     if kod > 124 {
                         return Err(chyba("skupina 5 úrovní > 124")); // bod 19
                     }
-                    skup.b2 = vec![KVANT_5[kod % 5], KVANT_5[(kod % 25) / 5], KVANT_5[kod / 25]];
+                    skup.b2 = [KVANT_5[kod % 5], KVANT_5[(kod % 25) / 5], KVANT_5[kod / 25]];
+                    skup.n2 = 3;
                 }
-                skup.b2.pop().expect("skupina")
+                skup.n2 -= 1;
+                skup.b2[skup.n2]
             }
             3 => KVANT_7[(b.citaj(3) as usize).min(6)],
             4 => {
-                if skup.b4.is_empty() {
+                if skup.n4 == 0 {
                     let kod = b.citaj(7) as usize;
                     if kod > 120 {
                         return Err(chyba("skupina 11 úrovní > 120")); // bod 20
                     }
-                    skup.b4 = vec![KVANT_11[kod % 11], KVANT_11[kod / 11]];
+                    skup.b4 = [KVANT_11[kod % 11], KVANT_11[kod / 11]];
+                    skup.n4 = 2;
                 }
-                skup.b4.pop().expect("skupina")
+                skup.n4 -= 1;
+                skup.b4[skup.n4]
             }
             5 => KVANT_15[(b.citaj(4) as usize).min(14)],
             bap => {

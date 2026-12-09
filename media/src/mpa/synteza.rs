@@ -34,8 +34,9 @@ pub(crate) struct Tabulky {
     kratke: [f32; 12],
     cs: [f32; 8],
     ca: [f32; 8],
-    /// matica syntézy N[i][k], i = 0..63, k = 0..31
-    n: [[f32; 32]; 64],
+    /// matica syntézy N[i][k], i = 0..63, k = 0..31 – H128: uložená transponovane `nt[k][i]` (riadok k pre
+    /// všetkých 64 súčtov naraz)
+    nt: [[f32; 64]; 32],
     d: [f32; 512],
 }
 
@@ -49,7 +50,7 @@ pub(crate) fn tabulky() -> &'static Tabulky {
             kratke: [0.0; 12],
             cs: [0.0; 8],
             ca: [0.0; 8],
-            n: [[0.0; 32]; 64],
+            nt: [[0.0; 64]; 32],
             d: [0.0; 512],
         };
         // CD 2.4.3.4: x_i = Σ X_k cos(π/(2n) · (2i + 1 + n/2)(2k + 1))
@@ -95,7 +96,7 @@ pub(crate) fn tabulky() -> &'static Tabulky {
         // CD 2.4.3.2: N_ik = cos((16 + i)(2k + 1)π/64)
         for i in 0..64 {
             for k in 0..32 {
-                t.n[i][k] = cos((16 + i) as f64 * (2 * k + 1) as f64 * PI / 64.0) as f32;
+                t.nt[k][i] = cos((16 + i) as f64 * (2 * k + 1) as f64 * PI / 64.0) as f32;
             }
         }
         for i in 0..512 {
@@ -109,12 +110,14 @@ pub(crate) fn tabulky() -> &'static Tabulky {
 #[derive(Clone, Debug)]
 pub(crate) struct StavSyntezy {
     prekrytie: [[f32; 18]; 32],
+    /// H128: vektor V ako kruhová pamäť – logická poloha `l` (0 = najnovšia hodnota) je `v[(poloha + l) mod 1024]`
     v: Box<[f32; 1024]>,
+    poloha: usize,
 }
 
 impl Default for StavSyntezy {
     fn default() -> Self {
-        StavSyntezy { prekrytie: [[0.0; 18]; 32], v: Box::new([0.0; 1024]) }
+        StavSyntezy { prekrytie: [[0.0; 18]; 32], v: Box::new([0.0; 1024]), poloha: 0 }
     }
 }
 
@@ -214,32 +217,91 @@ impl StavSyntezy {
     }
 
     /// Polyfázová syntéza ([S] §4.3.12.6): 32 vzoriek podpásiem → 32 vzoriek zvuku.
+    ///
+    /// **H128 (chladný systém):** tie isté súčty v tom istom poradí ako doteraz (bit po bite – skúška
+    /// `polyfaza_ako_povodna`), ale (1) V je kruhová pamäť – namiesto posunu 960 hodnôt pri každých 32 vzorkách sa
+    /// posunie len poloha, (2) 64 súčtov maticou N a 32 súčtov oknom D sa počíta naraz (súčet každého prvku ide
+    /// v pôvodnom poradí členov, ale 64, resp. 32 nezávislých súčtov vedľa seba – procesor ich prekryje a prekladač
+    /// ich smie počítať vektorovo, bez zmeny poradia v rámci súčtu).
     pub(crate) fn polyfaza(&mut self, s: &[f32; 32], von: &mut [f32]) {
         let t = tabulky();
-        // posun V o 64 a 64 nových hodnôt maticou N (najnovšie na pozíciách 0–63)
-        self.v.copy_within(0..960, 64);
-        for i in 0..64 {
-            let mut a = 0f32;
-            for k in 0..32 {
-                a += t.n[i][k] * s[k];
+        // 64 nových hodnôt maticou N (logicky na pozíciách 0–63, staršie sa posunú o 64)
+        self.poloha = (self.poloha + 1024 - 64) & 1023;
+        let mut a = [0f32; 64];
+        for (riadok, &sk) in t.nt.iter().zip(s) {
+            for (ai, &n) in a.iter_mut().zip(riadok) {
+                *ai += n * sk;
             }
-            self.v[i] = a;
         }
-        // U z V (8 dvojíc blokov po 32), okno D a súčet 16 hodnôt na výstupnú vzorku
-        for j in 0..32 {
-            let mut a = 0f32;
-            for i in 0..8 {
-                a += self.v[128 * i + j] * t.d[64 * i + j];
-                a += self.v[128 * i + 96 + j] * t.d[64 * i + 32 + j];
+        self.v[self.poloha..self.poloha + 64].copy_from_slice(&a);
+        // U z V (8 dvojíc blokov po 32), okno D a súčet 16 hodnôt na výstupnú vzorku; blok 32 hodnôt V začína
+        // na násobku 32 → v kruhu sa neláme
+        let mut u = [0f32; 32];
+        for i in 0..8 {
+            let z1 = (self.poloha + 128 * i) & 1023;
+            let z2 = (self.poloha + 128 * i + 96) & 1023;
+            let (v1, v2) = (&self.v[z1..z1 + 32], &self.v[z2..z2 + 32]);
+            let (d1, d2) = (&t.d[64 * i..64 * i + 32], &t.d[64 * i + 32..64 * i + 64]);
+            for j in 0..32 {
+                u[j] += v1[j] * d1[j];
+                u[j] += v2[j] * d2[j];
             }
-            von[j] = a;
         }
+        von[..32].copy_from_slice(&u);
     }
 }
 
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H128: kruhová V a súčty vedľa seba = pôvodná syntéza (posun V, súčty po jednom) bit po bite, aj po resete.
+    #[test]
+    fn polyfaza_ako_povodna() {
+        let t = tabulky();
+        let mut v = [0f32; 1024];
+        let mut povodna = |s: &[f32; 32], von: &mut [f32; 32]| {
+            v.copy_within(0..960, 64);
+            for i in 0..64 {
+                let mut a = 0f32;
+                for k in 0..32 {
+                    a += t.nt[k][i] * s[k];
+                }
+                v[i] = a;
+            }
+            for j in 0..32 {
+                let mut a = 0f32;
+                for i in 0..8 {
+                    a += v[128 * i + j] * t.d[64 * i + j];
+                    a += v[128 * i + 96 + j] * t.d[64 * i + 32 + j];
+                }
+                von[j] = a;
+            }
+        };
+        let mut x = 0x1357_9bdfu32;
+        let mut nahodne = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        let mut stav = StavSyntezy::default();
+        for kolo in 0..200 {
+            let s: [f32; 32] = std::array::from_fn(|k| match (kolo + k) % 5 {
+                0 => 0.0,
+                1 => -0.0,
+                _ => (nahodne() as i32) as f32 / 2.1e9,
+            });
+            let (mut a, mut b) = ([0f32; 32], [0f32; 32]);
+            stav.polyfaza(&s, &mut a);
+            povodna(&s, &mut b);
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "kolo {kolo}");
+        }
+        stav.reset();
+        let mut a = [0f32; 32];
+        stav.polyfaza(&[0.0; 32], &mut a);
+        assert!(a.iter().all(|&x| x == 0.0));
+    }
 
     #[test]
     fn motylik_aliasu_je_otocenie() {

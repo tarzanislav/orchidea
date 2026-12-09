@@ -127,3 +127,58 @@ fn zmiesanie_pred_imdct_linearne() {
     // zaokrúhlenie f32: hlboko pod 1 LSB 16 bitov (2^−15 ≈ 3,1e−5) aj pri plnom rozsahu
     assert!(max_rozdiel < 2e-6 * max_hodnota.max(1.0), "rozdiel {max_rozdiel:e} pri špičke {max_hodnota}");
 }
+
+/// xorshift32 – len skúšobné hodnoty
+fn nahodne(x: &mut u32) -> u32 {
+    *x ^= *x << 13;
+    *x ^= *x >> 17;
+    *x ^= *x << 5;
+    *x
+}
+
+/// H128: CRC po bajtoch (tabuľka) a pokračovanie z registra = pôvodný výpočet po bitoch (§7.10.1).
+#[test]
+fn crc_po_bajtoch_ako_po_bitoch() {
+    fn po_bitoch(data: &[u8]) -> u16 {
+        let mut r: u16 = 0;
+        for &b in data {
+            r ^= (b as u16) << 8;
+            for _ in 0..8 {
+                r = if r & 0x8000 != 0 { (r << 1) ^ 0x8005 } else { r << 1 };
+            }
+        }
+        r
+    }
+    let mut x = 0x1234_5678u32;
+    for n in 0..400usize {
+        let d: Vec<u8> = (0..n).map(|_| nahodne(&mut x) as u8).collect();
+        assert_eq!(crc16(&d), po_bitoch(&d), "dĺžka {n}");
+        let p = if n == 0 { 0 } else { nahodne(&mut x) as usize % n };
+        assert_eq!(crc16_pokracuj(crc16(&d[..p]), &d[p..]), po_bitoch(&d), "dĺžka {n}, rez {p}");
+    }
+}
+
+/// H128: čítanie až 32 bitov naraz = pôvodné čítanie po bitoch, aj cez koniec údajov a po preskočení za koniec.
+#[test]
+fn citanie_bitov_naraz_ako_po_bitoch() {
+    let mut x = 0x0bad_f00du32;
+    for dlzka in 0..24usize {
+        let d: Vec<u8> = (0..dlzka).map(|_| nahodne(&mut x) as u8).collect();
+        for _ in 0..50 {
+            let mut a = Bity { data: &d, poloha: 0 };
+            let mut b = a.clone();
+            while a.poloha < dlzka * 8 + 80 {
+                let n = nahodne(&mut x) % 33;
+                if n == 7 {
+                    let k = (nahodne(&mut x) % 20) as usize;
+                    a.preskoc(k);
+                    b.preskoc(k);
+                    continue;
+                }
+                let po_bitoch = (0..n).fold(0u32, |v, _| (v << 1) | b.bit());
+                assert_eq!(a.citaj(n), po_bitoch, "dĺžka {dlzka}, n = {n}, poloha {}", a.poloha);
+                assert_eq!(a.poloha, b.poloha);
+            }
+        }
+    }
+}
