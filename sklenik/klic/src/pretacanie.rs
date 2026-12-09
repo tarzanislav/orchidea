@@ -115,6 +115,11 @@ impl Pretacanie {
         self.seria.map(|s| s.ciel)
     }
 
+    /// **H141 (nález H140 d7):** posledná známa poloha (ns) – z hodín, po posune jeho cieľ, kým hodiny nebežia.
+    pub fn posledna_poloha(&self) -> Option<i64> {
+        self.poloha
+    }
+
     /// Stlačenie pretáčania o `krok` (ns, záporný = dozadu); `os` = časová os filmu (cieľ nie pred jej začiatok
     /// a najviac 1 s pred koncom). Vráti nový cieľ, alebo `None`, keď poloha ešte nie je známa (nič nehrá).
     pub fn stlacenie(&mut self, krok: i64, teraz: Instant, os: impl Into<CasovaOs>) -> Option<i64> {
@@ -158,6 +163,7 @@ impl Pretacanie {
     }
 
     /// **H119:** zozbieraný posun hneď, bez čakania na pokoj (OK počas pretáčania): (cieľ v ns, počet stlačení).
+    /// H141 (nález H140 d1): aj Pokračovať po spánku dekodéra – jeden posun rovno na cieľ pretáčania.
     pub fn hned(&mut self) -> Option<(i64, u32)> {
         self.seria.take().map(|s| (s.ciel, s.spolu))
     }
@@ -424,6 +430,26 @@ mod skusky {
         p.zacni(None);
         p.posunute(200 * S);
         assert_eq!(p.pokracuj(None), None);
+    }
+
+    /// H141 (nález H140 d1, d7): zozbierané pretáčanie sa dá vziať hneď (Pokračovať po spánku dekodéra – jeden posun);
+    /// posledná poloha po posune je jeho cieľ, kým hodiny nebežia.
+    #[test]
+    fn h141_pretacanie_hned_a_poloha_po_posune() {
+        let t0 = Instant::now();
+        let mut pret = Pretacanie::default();
+        assert_eq!((pret.hned(), pret.posledna_poloha()), (None, None));
+        pret.poloha(Some(100 * S));
+        pret.stlacenie(10 * S, t0, None);
+        pret.stlacenie(10 * S, t0 + Duration::from_millis(200), None);
+        assert_eq!(pret.hotovy(t0 + Duration::from_millis(300)), None, "ešte nie je pokoj");
+        assert_eq!(pret.hned(), Some((120 * S, 2)), "hneď, bez pokoja");
+        assert_eq!((pret.ciel(), pret.hotovy(t0 + Duration::from_secs(5)), pret.hned()), (None, None, None));
+        pret.posunute(120 * S);
+        pret.poloha(None);
+        assert_eq!(pret.posledna_poloha(), Some(120 * S), "hodiny po posune nebežia – poloha je cieľ");
+        pret.poloha(Some(121 * S));
+        assert_eq!(pret.posledna_poloha(), Some(121 * S));
     }
 
     #[test]

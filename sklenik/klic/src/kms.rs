@@ -1947,7 +1947,11 @@ impl Kms {
         let vypnuta = (rovina, vec![(fb, 0), (crtc, 0)]);
         if rovina == self.rovina && self.zmensi_hlavnu_rovinu() {
             // H136: OSD na hlavnej rovine – namiesto vypnutia malý priehľadný buffer (jedno nastavenie ako doteraz;
-            // vypnutá rovina G12A/SM1 by podľa hypotézy čítala celé OSD ďalej – pozri `zmensi_hlavnu_rovinu`)
+            // vypnutá rovina G12A/SM1 by podľa hypotézy čítala celé OSD ďalej – pozri `zmensi_hlavnu_rovinu`).
+            // H141 (nález H140 d3): pri videu je hlavná rovina odteraz priehľadná (riadok `FILM_SPANOK hlavna=`)
+            if self.video_zapnute {
+                self.hlavna_pri_videu = "priehladna";
+            }
         } else if rovina != self.rovina || self.vyskusaj(std::slice::from_ref(&vypnuta)) {
             self.uplatni_s(&[vypnuta], 0)?;
         } else if let (Some(p), Some(m)) = (self.priehladny.as_ref(), self.rezim.map(|r| self.rezimy[r])) {

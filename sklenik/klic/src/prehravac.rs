@@ -1425,7 +1425,9 @@ fn slucka(
                     // H136: odtiaľ sa počíta ticho slučky a spánok dekodéra
                     cinnost = Instant::now();
                     spanok_zlyhal = false;
-                    miesto_pauzy = st.cas_ns;
+                    // H141 (nález H140 d7): tesne po posune hodiny čas nemajú – miesto pauzy je cieľ posunu (inak by sa
+                    // táto pauza neuspala: `bez_obrazu`)
+                    miesto_pauzy = st.cas_ns.or(pret.posledna_poloha());
                     if let Some(z) = zvuk.as_mut()
                         && !z.pauza(true)
                     {
@@ -1463,6 +1465,11 @@ fn slucka(
         if let Some((od, miesto)) = spanok {
             let pauza = p.stav(sys::monotonny_ns()).pauza;
             if posun_na.is_some() || !pauza {
+                // H141 (nález H140 d1): Pokračovať, kým čaká zbierané pretáčanie – jeden posun rovno na jeho cieľ
+                // (predtým na miesto pauzy a po pokoji druhý posun na cieľ: druhý reštart dekodéra s krátkou čiernou)
+                if posun_na.is_none() {
+                    posun_na = pret.hned();
+                }
                 let ako = if posun_na.is_some() { Prebudenie::Posun } else { Prebudenie::Pokracuj };
                 posun_na.get_or_insert((miesto, 0));
                 spanok = None;
@@ -1496,15 +1503,11 @@ fn slucka(
                 miesto_pauzy = Some(ciel_ns);
                 spanok_zlyhal = false;
             }
-            let zaradenych = dekoder_odznova(
-                d,
-                obrazovka,
-                &mut drzane,
-                &mut prepinana,
-                r.uvolni,
-                poradie,
-                snimky.kopia.is_some(),
-            )?;
+            // H141 (nález H140 d2): kópia len keď ju rovina naozaj ukazuje
+            let na_rovine =
+                kopia_na_rovine(snimky.kopia.as_ref().map(|k| k.fb()), obrazovka.zobrazena_snimka());
+            let zaradenych =
+                dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, r.uvolni, poradie, na_rovine)?;
             straz.zatvorena("posun", true, brana, Instant::now());
             brana.novy_dekoder();
             println!(
@@ -1533,15 +1536,9 @@ fn slucka(
                 d.stav()
             );
             let uvolni = p.znova_obraz();
-            dekoder_odznova(
-                d,
-                obrazovka,
-                &mut drzane,
-                &mut prepinana,
-                uvolni,
-                poradie,
-                snimky.kopia.is_some(),
-            )?;
+            let na_rovine =
+                kopia_na_rovine(snimky.kopia.as_ref().map(|k| k.fb()), obrazovka.zobrazena_snimka());
+            dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, uvolni, poradie, na_rovine)?;
             straz.zatvorena("bez_obrazu", true, brana, Instant::now());
             brana.novy_dekoder();
             v_dekoderi.clear();
@@ -1934,6 +1931,14 @@ fn vzorka_zaciatku(
     }
 }
 
+/// **H141 (nález H140 d2):** ukazuje rovina videa kópiu snímky z pauzy (`kopia` = jej buffer, `zobrazena` =
+/// `Kms::zobrazena_snimka`)? Kópia sa ruší až pri udalosti prepnutia – medzi `zobraz_snimku` prvej novej snímky
+/// a udalosťou (1–2 obnovenia) už rovina ukazuje snímku dekodéra a posun ju musí vypnúť (inak by dekodér dostal
+/// späť aj zobrazovaný buffer – H74 „sivé plochy“). Predtým stačilo `kopia.is_some()`.
+fn kopia_na_rovine(kopia: Option<u32>, zobrazena: Option<u32>) -> bool {
+    kopia.is_some() && kopia == zobrazena
+}
+
 /// H74 (A, 7. 12. 2026): dekodér odznova – posun alebo reštart strážcom obrazu. `uvolni` = snímky, ktoré jadro
 /// prehrávania pustilo (čakajúce). `VIDIOC_STREAMOFF` na fronte toku (OUTPUT) – dev-decoder.rst, „Seek“.
 ///
@@ -2306,6 +2311,15 @@ const NV12_V4L2: u32 = v4l2::NV12;
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H141 (nález H140 d2): kópia z pauzy je na rovine len vtedy, keď ju rovina naozaj ukazuje.
+    #[test]
+    fn h141_kopia_na_rovine_len_ked_ju_rovina_ukazuje() {
+        assert!(kopia_na_rovine(Some(77), Some(77)));
+        assert!(!kopia_na_rovine(Some(77), Some(42)), "prvá nová snímka už ide na rovinu – posun ju vypne");
+        assert!(!kopia_na_rovine(Some(77), None), "rovina vypnutá");
+        assert!(!kopia_na_rovine(None, Some(42)) && !kopia_na_rovine(None, None));
+    }
 
     /// H141 (nález H140): upratanie – zobrazená snímka dekodéra / kópia z pauzy / žiadna (rovina vypnutá alebo cudzia)
     /// × držať (stanica, `PONECHAJ_OBRAZ`) áno/nie. Kópia na rovine po spánku dekodéra sa drží ako snímka dekodéra
