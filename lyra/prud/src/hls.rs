@@ -876,7 +876,8 @@ fn cas_z_id3(z: &[u8]) -> Option<u64> {
     if !(3..=4).contains(&verzia) {
         return None;
     }
-    let priznaky = z[5];
+    // H131 (nález H129 d6): krátky vstup (4–5 B) bez paniky
+    let priznaky = *z.get(5)?;
     let telo = z.get(10..10 + synchsafe(z.get(6..10)?)?)?;
     // ID3v2.3: nesynchronizácia platí pre celú značku (aj hlavičky rámcov)
     let telo = if verzia == 3 && priznaky & 0x80 != 0 { bez_nesynchronizacie(telo) } else { telo.to_vec() };
@@ -2483,6 +2484,14 @@ mod skusky_h129 {
         let mut r23 = b"ID3\x03\x00\x00\x00\x00\x00\x20PRIV\xFF\xFF\xFF\xF0\x00\x00".to_vec();
         r23.extend_from_slice(&[0u8; 22]);
         assert_eq!(cas_z_id3(&r23), None);
+    }
+
+    /// H131 (nález H129 d6): krátka značka (4–5 B s verziou 3 alebo 4) – žiadny čas, žiadna panika.
+    #[test]
+    fn h131_cas_z_id3_kratky_vstup() {
+        for z in [&b"ID3\x04"[..], b"ID3\x03\x00", b"ID3\x04\x00", b"ID3", b""] {
+            assert_eq!(cas_z_id3(z), None, "{z:?}");
+        }
     }
 
     /// H131 (nález H129 d4): nové vydanie zvuku bez času zo značky ID3 – pri inom číslovaní (`presne = false`)

@@ -892,6 +892,14 @@ fn kluc_pamate_vod(zdroj: &str) -> String {
     format!("vod-{zdroj}")
 }
 
+/// **H131 (nález H129 d7):** zmaže pamäť staníc zdroja aj jeho kategórie VOD – obe, aj keď prvé zlyhá (predtým
+/// `||` skratovalo a kategórie VOD odobratého zdroja ostali na karte); chyba = prvá z nich.
+fn zmaz_pamat_zdroja(p: &mut dyn PamatStanic, id: &str) -> io::Result<()> {
+    let stanice = p.zmaz(id);
+    let vod = p.zmaz(&kluc_pamate_vod(id));
+    stanice.and(vod)
+}
+
 /// **H131 (nález H129 d2):** prepísať pamäť staníc zoznamom zo siete? Nie, keď staníc výrazne ubudlo (pod
 /// polovicu doterajších) – skrátený zoznam (telo bez close_notify, výpadok servera) by pamäť pokazil do ďalšej
 /// obnovy; zoznam na obrazovke sa mení aj tak.
@@ -2033,9 +2041,9 @@ impl VlaknoIptv {
             self.pamat_text = None;
             self.len_kategorie = false;
         }
-        // H82: pamäť staníc odobratého zdroja z karty preč (H120: aj kategórie VOD)
+        // H82: pamäť staníc odobratého zdroja z karty preč (H120: aj kategórie VOD; H131: obe, aj keď prvé zlyhá)
         if let Some(p) = self.pamat.as_mut()
-            && (p.zmaz(id).is_err() || p.zmaz(&kluc_pamate_vod(id)).is_err())
+            && zmaz_pamat_zdroja(p.as_mut(), id).is_err()
         {
             self.zaznam("IPTV: pamäť staníc – chyba (karta)".into());
         }
@@ -4311,6 +4319,27 @@ mod testy {
         assert!(prepisat_pamat(None, 3), "prvý zoznam");
         assert!(prepisat_pamat(Some(0), 0));
         assert!(prepisat_pamat(Some(usize::MAX), usize::MAX), "bez pretečenia");
+    }
+
+    /// H131 (nález H129 d7): odobratie zdroja zmaže pamäť staníc aj kategórie VOD, aj keď prvé zmazanie zlyhá.
+    #[test]
+    fn h131_odobratie_zdroja_zmaze_obe_pamate() {
+        struct Pamat(Vec<String>);
+        impl PamatStanic for Pamat {
+            fn citaj(&mut self, _: &str) -> io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn zapis(&mut self, _: &str, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn zmaz(&mut self, z: &str) -> io::Result<()> {
+                self.0.push(z.to_string());
+                if self.0.len() == 1 { Err(io::Error::other("karta")) } else { Ok(()) }
+            }
+        }
+        let mut p = Pamat(Vec::new());
+        assert!(zmaz_pamat_zdroja(&mut p, "z1").is_err());
+        assert_eq!(p.0, vec!["z1".to_string(), kluc_pamate_vod("z1")]);
     }
 
     /// H57-4: pohyb v zameranom ľavom menu Živej TV kreslí len pás menu na uloženom obsahu – bod po bode rovnako
