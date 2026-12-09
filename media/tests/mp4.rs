@@ -225,3 +225,53 @@ fn zivy_fmp4_zaciatok_osi() {
         assert_eq!((p.len(), p[0].pts), (15, Some(3600 * 12_800)));
     }
 }
+
+/// Zdroj v pamäti, ktorý si pamätá, odkiaľ sa čítalo (H169 – koľko súboru prečíta otvorenie).
+#[derive(Debug)]
+struct MeranyZdroj {
+    z: PametovyZdroj,
+    citania: std::sync::Mutex<Vec<(u64, usize)>>,
+}
+
+impl orchidea_media::ZdrojBajtov for MeranyZdroj {
+    fn dlzka(&self) -> u64 {
+        self.z.dlzka()
+    }
+    fn citaj_na(&self, pozicia: u64, ciel: &mut [u8]) -> orchidea_jadro::Vysledok<usize> {
+        self.citania.lock().unwrap().push((pozicia, ciel.len()));
+        self.z.citaj_na(pozicia, ciel)
+    }
+}
+
+/// **H169 (bod 15 vlastníka 9. 12. – film S3 sa za 60 s neotvoril, 57 nových spojení):** otvorenie fragmentovaného
+/// MP4 (WEB-DL z DASH) s fragmentmi väčšími ako dávka čítača (4 MiB) prešlo hlavičky **všetkých** fragmentov – na
+/// sieti nová požiadavka a 4 MiB na každý fragment. Teraz sa prechod boxov končí prvým `moof` (s `mvex`), resp.
+/// za `moov` bez `mvex`; pakety a posun ostávajú rovnaké.
+#[test]
+fn h169_otvorenie_fmp4_necita_cely_subor() {
+    use orchidea_media::ZdrojBajtov;
+    let data = fragmentovany_s(12, 1 << 20);
+    let dlzka = data.len() as u64;
+    assert!(dlzka > 60 << 20);
+    let z = std::sync::Arc::new(MeranyZdroj {
+        z: PametovyZdroj::novy(data.clone()),
+        citania: std::sync::Mutex::new(Vec::new()),
+    });
+    let mut m = Mp4::otvor(z.clone(), Limity::default()).unwrap();
+    let citania = z.citania.lock().unwrap().clone();
+    let najdalej = citania.iter().map(|(p, n)| p + *n as u64).max().unwrap_or(0);
+    assert!(najdalej <= 8 << 20, "otvorenie čítalo po {najdalej} B zo {dlzka} B: {citania:?}");
+    assert!(citania.len() <= 4, "{citania:?}");
+    // pakety ako predtým: 12 fragmentov po 5 vzorkách
+    let p = vsetky(&mut m);
+    assert_eq!(p.len(), 60);
+    assert!(p[0].klucovy && p[5].klucovy && p[59].data.len() == (1 << 20) + 4);
+    assert_eq!(z.dlzka(), dlzka);
+    // nefragmentované s `moov` na začiatku aj na konci: otvorenie a pakety bez zmeny
+    for na_konci in [false, true] {
+        let d = typicky(2, na_konci, false);
+        let mut m = Mp4::otvor(PametovyZdroj::novy(d), Limity::default()).unwrap();
+        assert_eq!(m.trvanie_ns(), Some(3_000_000_000));
+        assert!(!vsetky(&mut m).is_empty());
+    }
+}

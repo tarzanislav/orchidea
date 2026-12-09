@@ -539,7 +539,8 @@ impl DetailS3 {
         self.okno
     }
 
-    fn je_serial(&self) -> bool {
+    /// Detail seriálu (H169: „Prehrať“ seriálu – diel vyberie KLÍČ).
+    pub fn je_serial(&self) -> bool {
         self.detail.suhrn.druh == DruhPolozky::Serial
     }
 

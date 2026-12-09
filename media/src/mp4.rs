@@ -76,6 +76,15 @@ impl<'a> Iterator for Boxy<'a> {
     }
 }
 
+/// H169: obsah `moov` má `mvex` – súbor môže mať fragmenty (`moof`). Poškodený `moov` = áno (hľadá sa ďalej ako
+/// predtým; chybu ohlási rozbor `moov`).
+fn ma_mvex(moov: &[u8]) -> bool {
+    boxy(moov).any(|b| match b {
+        Ok((t, _)) => &t == b"mvex",
+        Err(_) => true,
+    })
+}
+
 fn meno_typu(t: [u8; 4]) -> String {
     t.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '?' }).collect()
 }
@@ -426,6 +435,15 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             // živý prúd: za inicializáciou idú fragmenty – ďalej sa nehľadá
             if zivy && moov.is_some() {
                 prvy_moof = Some(p);
+                break;
+            }
+            // **H169 (bod 15 vlastníka 9. 12. – film S3 sa neotvoril za 60 s, 57 nových spojení):** za `moov` bez
+            // `mvex` fragmenty nie sú (ISO/IEC 14496-12 §8.8.1) a s `mvex` stačí prvý `moof` – boxy najvyššej
+            // úrovne sa ďalej neprechádzajú. Predtým sa prešiel celý súbor: fragmentované MP4 (WEB-DL z DASH,
+            // fragment väčší ako dávka čítača) = jedna nová požiadavka HTTP a 4 MiB na každý fragment.
+            if let Some(mv) = &moov
+                && (prvy_moof.is_some() || !ma_mvex(mv))
+            {
                 break;
             }
         }

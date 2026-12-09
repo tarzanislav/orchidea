@@ -290,8 +290,18 @@ impl OtvaracHttp {
 
 impl Otvarac for OtvaracHttp {
     fn otvor(&self, od: u64, znacka: Option<&str>) -> Vysledok<OdpovedRozsahu> {
-        let rozsah = format!("bytes={od}-");
-        let mut polia: Vec<(&str, &str)> = vec![("Range", &rozsah)];
+        self.otvor_rozsah(&format!("bytes={od}-"), znacka)
+    }
+
+    /// H169: úsek `bytes=od-po` – telo sa prečíta celé, spojenie ostane v bazéne na ďalšiu požiadavku.
+    fn otvor_usek(&self, od: u64, po: u64, znacka: Option<&str>) -> Vysledok<OdpovedRozsahu> {
+        self.otvor_rozsah(&format!("bytes={od}-{po}"), znacka)
+    }
+}
+
+impl OtvaracHttp {
+    fn otvor_rozsah(&self, rozsah: &str, znacka: Option<&str>) -> Vysledok<OdpovedRozsahu> {
+        let mut polia: Vec<(&str, &str)> = vec![("Range", rozsah)];
         if let Some(z) = znacka {
             polia.push(("If-Range", z));
         }
