@@ -4978,9 +4978,14 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         self.generacia_adresy = g;
         self.priecinok_s3 = Some(p);
         let ina = adresa.is_none() || adresa != self.adresa_klienta;
-        // H163 (nález H159 D1): tá istá adresa, ale zmena mimo vlákna (zabudnutie a nové uloženie) – tokeny na karte
-        // mohli byť zmazané; klient (tokeny v pamäti) nanovo z karty, pamäť domova ostáva
-        if zmenena && !ina && self.klient.is_some() {
+        // H163 (nález H159 D1): tá istá adresa, ale zmena mimo vlákna a tokeny na karte zmazané (zabudnutie a nové
+        // uloženie tej istej adresy) – klient s tokenmi v pamäti preč (stav by hlásil „spárované“), pamäť domova
+        // ostáva; tá istá adresa uložená znova s tokenmi na karte = nič (H83)
+        if zmenena
+            && !ina
+            && self.klient.is_some()
+            && matches!(TokenyNaKarte::nove(self.m.clone()).nacitaj(), Ok(None))
+        {
             self.klient = None;
             self.overenie_od = None;
         }
@@ -16260,6 +16265,56 @@ mod skusky {
         assert!(pocas, "zabudni nemaže pod rukami bežiacej obnovy");
         assert!(cakal >= Duration::from_millis(500), "{cakal:?}");
         assert!(matches!(r, Err(lyra_s3::Chyba::Odhlasene(None))) && prijate == 0 && na_karte.is_none());
+    }
+
+    /// **H163 (D1):** zabudnutie mimo vlákna a nové uloženie **tej istej** adresy – klient s tokenmi v pamäti nehlási
+    /// „spárované“ (tokeny na karte sú preč) a nič neobnoví.
+    #[test]
+    fn h163_zabudnute_ta_ista_adresa() {
+        let d = docasny("h163-ta-ista");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let stav = stav_h155();
+        let st = stav.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            lyra_s3::Klient::novy(adresa, Box::new(ServerH151(st.clone())), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m.clone(),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let stavy = |srx: &std::sync::mpsc::Receiver<SpravaS3>| {
+            let mut v = Vec::new();
+            while let Ok(s) = srx.recv_timeout(Duration::from_millis(700)) {
+                if let SpravaS3::Stav { server, sparovane } = s {
+                    v.push((server, sparovane));
+                }
+            }
+            v
+        };
+        tx.send(PrikazS3::Domov).unwrap();
+        tx.send(PrikazS3::Stav).unwrap();
+        let pred = stavy(&srx);
+        let obnov_pred = stav.lock().unwrap().prijate.len();
+        zabudni(&m).unwrap();
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        tx.send(PrikazS3::ZmenaNastaveni).unwrap();
+        let po = stavy(&srx);
+        drop(tx);
+        let obnov_po = stav.lock().unwrap().prijate.len();
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap();
+        println!("H163 tá istá adresa: stavy pred {pred:?}, po {po:?}; obnov {obnov_pred} → {obnov_po}");
+        let _ = fs::remove_dir_all(&d);
+        assert_eq!(pred.last(), Some(&(true, true)));
+        assert_eq!(po, [(true, false)]);
+        assert!(obnov_po == obnov_pred && na_karte.is_none());
     }
 
     /// **H163 (D1):** zmazanie pri oboch slotoch poškodených zapíše „zmazané“ (nie ostane „poškodené“ – to by
