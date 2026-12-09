@@ -808,6 +808,14 @@ fn opatovne_pouzitie_obnovovacieho_tokenu_odhlasi() {
     assert!(matches!(e, Chyba::Odhlasene(Some(_))), "{e:?}");
     assert_eq!(e.kod(), Some("refresh_token_reused"));
     assert_eq!(p.tokeny(), None, "tokeny zabudnuté – treba nové párovanie");
+    // H156 (nález H155 d4): dôvod pre záznam – server odmietol (nie pád uprostred obnovy), hlásenie raz
+    let d = k.dovod_odhlasenia().expect("dôvod odhlásenia");
+    assert_eq!(d, lyra_s3::DovodOdhlasenia::ServerOdmietol(Some("refresh_token_reused".into())));
+    assert_eq!(
+        d.text(),
+        "S3: server odmietol obnovovací token (refresh_token_reused) – treba nové párovanie"
+    );
+    assert_eq!(k.dovod_odhlasenia(), None);
     assert!(matches!(k.domov(), Err(Chyba::Nesparovane)));
     assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY"]);
 
@@ -819,12 +827,16 @@ fn opatovne_pouzitie_obnovovacieho_tokenu_odhlasi() {
     assert!(matches!(k.domov(), Err(Chyba::Odhlasene(None))));
     assert_eq!(p.tokeny(), None);
     assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY"], "R0 neodišiel");
+    let d = k.dovod_odhlasenia();
+    assert_eq!(d, Some(lyra_s3::DovodOdhlasenia::Znacka), "pád uprostred obnovy – značka");
+    assert!(d.unwrap().text().starts_with("S3: pád uprostred obnovy tokenu – značka na karte"));
 
     // odpoveď na obnovu sa stratila – neisté, token sa už nepošle
     let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R-ZRUS"));
     let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
     assert!(matches!(k.domov(), Err(Chyba::Odhlasene(None))));
     assert_eq!(p.tokeny(), None);
+    assert_eq!(k.dovod_odhlasenia(), Some(lyra_s3::DovodOdhlasenia::StratenaOdpoved));
     assert!(matches!(k.domov(), Err(Chyba::Nesparovane)));
     assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY", "R-ZRUS"]);
 

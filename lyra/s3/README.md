@@ -54,7 +54,29 @@ druhého spojenia a zopakovania. Token prijatý v tomto behu ide podľa monotón
 hodinám volajúceho (KLÍČ: čas zo siete). Bez času platnosti ako doteraz. Tie isté pravidlá 1–5; najviac jedna
 obnova na požiadavku; obnova vopred, ktorá nejde (sieť, 429/503, odklad), token zachová.
 
-Tokeny smie mať v rukách len jeden program naraz.
+**H153, H156 – viac klientov nad tými istými tokenmi naraz** (dve vlákna, Domov a prehrávač, dva procesy): obnova
+ide pod **výhradným zámkom úložiska** (`UlozenieTokenov::zamkni` – `SuborTokenov` a KLÍČ: `flock` na vedľajšom
+súbore zámku, `PametTokenov`: zámok zdieľaný kópiami). Pod zámkom klient úložisko **znova prečíta**:
+
+6. tá istá dvojica, **prázdne alebo nečitateľné úložisko** (oba sloty poškodené, karta na chvíľu bez tokenov) →
+   obnova tokenom v pamäti a nová dvojica sa uloží (karta sa zahojí); ak dvojicu naozaj odvolal server, odpovie
+   401 a tokeny sa zabudnú podľa pravidla 5,
+7. **novšia** dvojica iného klienta (`generacia` – každá nová dvojica zo servera o 1 vyššia, zapisuje sa pri každom
+   uložení, súbor bez poľa = 0; pri rovnosti `iat`, potom `exp` prístupového tokenu JWT) → prevezme sa **bez
+   požiadavky** na server; **staršia alebo rovnako stará** sa nikdy neprevezme (jej obnovovací token je minutý),
+8. **značka** „obnova odoslaná“ iného klienta (pád uprostred obnovy) → token sa nepošle, tokeny sa zabudnú, treba
+   nové párovanie,
+9. nová dvojica sa uloží **pred** uvoľnením zámku – ďalší klient ju po ňom už prečíta,
+10. pri odmietnutí tokenu (napr. `refresh_token_reused`) sa úložisko pred zabudnutím prečíta ešte raz – novšia
+    dvojica iného klienta sa prevezme.
+
+Na zámok sa čaká najviac **20 s** (`CAKANIE_NA_ZAMOK`), potom chyba `TimedOut`: obnova sa nepošle, požiadavka ide
+so starým tokenom a pri jej 401 sa už druhýkrát nečaká; tokeny ostanú. Systém bez zámkov súborov (Android,
+WebAssembly) → bez zámku (`ZamokTokenov::ziadny`) – tam smie mať tokeny v rukách len jeden klient; súbežný zápis
+`SuborTokenov` aj tak nikdy nenechá polovicu ani nezlyhá (jedinečný dočasný súbor, vyhrá posledný).
+Prečo klient tokeny zabudol, povie `Klient::dovod_odhlasenia` (riadok záznamu: pád uprostred obnovy – značka,
+stratená odpoveď, alebo server odmietol s kódom). KLÍČ pri konci procesu Domova počká na dobeh bežiacej obnovy
+(najviac 2 s) a zámok drží do konca procesu.
 
 ## Skúšky
 

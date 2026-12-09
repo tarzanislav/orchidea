@@ -35,8 +35,8 @@ pub mod ziadosti;
 
 pub use chyba::Chyba;
 pub use klient::{
-    Klient, ObrazokZoServera, Odpoved, OverenieSiriek, PLATFORMA, PREDPONA, Prenos, PrenosSiete,
-    PrudUdalosti, RozsahObsahu, ZdrojObnovy,
+    DovodOdhlasenia, Klient, ObrazokZoServera, Odpoved, OverenieSiriek, PLATFORMA, PREDPONA, Prenos,
+    PrenosSiete, PrudUdalosti, RozsahObsahu, ZdrojObnovy,
 };
 pub use obrazky::SirkyServera;
 pub use schopnosti::{Schopnosti, TitulkySchopnost, VideoSchopnost, ZvukSchopnost};

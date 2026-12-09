@@ -4801,9 +4801,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// **H93:** prístupový token sa obnovil vopred (pred požiadavkou, bez 401) – riadok do záznamu; token nikdy.
     /// **H153:** aj zdroj každej obnovy – server, alebo dvojica z karty po inom klientovi (bez požiadavky na server).
+    /// **H156:** aj dôvod zabudnutia tokenov ([`lyra_s3::DovodOdhlasenia`]).
     fn zaznam_tokenu(&mut self) {
         let Some(k) = self.klient.as_mut() else { return };
-        let (vopred, zdroj) = (k.obnova_vopred(), k.zdroj_obnovy());
+        let (vopred, zdroj, dovod) = (k.obnova_vopred(), k.zdroj_obnovy(), k.dovod_odhlasenia());
         if let Some(zostavalo) = vopred {
             (self.posli)(SpravaS3::Zaznam(format!(
                 "S3: token obnovený vopred (platil ešte {} s)",
@@ -4812,6 +4813,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         if let Some(z) = zdroj {
             (self.posli)(SpravaS3::Zaznam(format!("S3: token obnovený (zdroj={})", z.text())));
+        }
+        // H156 (nález H155 d4): prečo treba nové párovanie – pád uprostred obnovy (značka na karte) ≠ server odmietol
+        if let Some(d) = dovod {
+            (self.posli)(SpravaS3::Zaznam(d.text()));
         }
     }
 

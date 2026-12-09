@@ -415,6 +415,40 @@ impl ZdrojObnovy {
     }
 }
 
+/// **H156 (nález H155 d4):** prečo klient tokeny zabudol ([`Klient::dovod_odhlasenia`]) – pre riadok záznamu, aby sa
+/// dal rozlíšiť pád uprostred obnovy (značka) od odmietnutia serverom; tokeny samy nikdy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DovodOdhlasenia {
+    /// v úložisku značka „obnova odoslaná“ bez uloženej odpovede – program (tento po štarte alebo iný klient)
+    /// skončil uprostred obnovy; token sa už nepošle
+    Znacka,
+    /// odpoveď na obnovu sa stratila, je nečitateľná alebo neistá (5xx bez `Retry-After`) – token je minutý alebo
+    /// neznámy
+    StratenaOdpoved,
+    /// server obnovovací token odmietol (4xx) – kód problému (`refresh_token_reused` …), ak ho server dal
+    ServerOdmietol(Option<String>),
+}
+
+impl DovodOdhlasenia {
+    /// Riadok do záznamu (bez tokenov a adries).
+    pub fn text(&self) -> String {
+        match self {
+            DovodOdhlasenia::Znacka => {
+                "S3: pád uprostred obnovy tokenu – značka na karte (nová dvojica sa neuložila) – treba nové párovanie"
+                    .into()
+            }
+            DovodOdhlasenia::StratenaOdpoved => {
+                "S3: odpoveď na obnovu tokenu sa stratila alebo je neistá – token sa už nepošle, treba nové párovanie"
+                    .into()
+            }
+            DovodOdhlasenia::ServerOdmietol(k) => format!(
+                "S3: server odmietol obnovovací token ({}) – treba nové párovanie",
+                k.as_deref().unwrap_or("bez kódu")
+            ),
+        }
+    }
+}
+
 /// H153: čo je v úložisku pod zámkom oproti tokenom v pamäti.
 enum VUlozisku {
     /// tá istá dvojica, alebo úložisko nejde prečítať – ako pred H153; **H156 (nález H155 D3):** aj prázdne úložisko
@@ -491,6 +525,8 @@ pub struct Klient {
     znacka_nasa: bool,
     /// H156: najvyššia známa generácia dvojice ([`Tokeny::generacia`]) – nová dvojica dostane o 1 vyššiu
     generacia: u64,
+    /// H156 (d4): prečo sa tokeny naposledy zabudli (pre záznam volajúceho, [`Klient::dovod_odhlasenia`])
+    dovod: Option<DovodOdhlasenia>,
 }
 
 impl std::fmt::Debug for Klient {
@@ -533,6 +569,7 @@ impl Klient {
             zdroj: None,
             znacka_nasa: false,
             generacia: 0,
+            dovod: None,
         })
     }
 
@@ -551,6 +588,12 @@ impl Klient {
     /// klientovi (záznam `S3: token obnovený (zdroj=…)`; token sám nikdy).
     pub fn zdroj_obnovy(&mut self) -> Option<ZdrojObnovy> {
         self.zdroj.take()
+    }
+
+    /// **H156 (nález H155 d4):** prečo klient od minulého volania zabudol tokeny (značka po páde uprostred obnovy,
+    /// stratená odpoveď, odmietnutie serverom) – riadok záznamu [`DovodOdhlasenia::text`]; tokeny samy nikdy.
+    pub fn dovod_odhlasenia(&mut self) -> Option<DovodOdhlasenia> {
+        self.dovod.take()
     }
 
     /// **H117 – obnova vopred aj bez požiadavky** (predohrev, budenie vlákna S3): ak prístupový token už má byť
@@ -750,6 +793,7 @@ impl Klient {
         if t.obnova_odoslana {
             // obnovovací token už odišiel a odpoveď sa neuložila – nikdy ho neposlať znova
             self.zabudni();
+            self.dovod = Some(DovodOdhlasenia::Znacka);
             return Err(Chyba::Odhlasene(None));
         }
         Ok(t)
@@ -790,6 +834,7 @@ impl Klient {
             }
             VUlozisku::Znacka => {
                 self.zabudni();
+                self.dovod = Some(DovodOdhlasenia::Znacka);
                 return Err(Chyba::Odhlasene(None));
             }
         }
@@ -812,6 +857,7 @@ impl Klient {
                 if self.zabudni_minuty(&t) {
                     return Ok(());
                 }
+                self.dovod = Some(DovodOdhlasenia::StratenaOdpoved);
                 return Err(Chyba::Odhlasene(None));
             }
         };
@@ -836,6 +882,11 @@ impl Klient {
             if self.zabudni_minuty(&t) {
                 return Ok(());
             }
+            self.dovod = Some(if stav < 500 {
+                DovodOdhlasenia::ServerOdmietol(p.kod.clone())
+            } else {
+                DovodOdhlasenia::StratenaOdpoved
+            });
             return Err(Chyba::Odhlasene(Some(p)));
         }
         self.odklad_obnovy = None;
@@ -850,6 +901,7 @@ impl Klient {
             if self.zabudni_minuty(&t) {
                 return Ok(());
             }
+            self.dovod = Some(DovodOdhlasenia::StratenaOdpoved);
             return Err(Chyba::Odhlasene(None));
         };
         if nove.zariadenie.is_none() {
