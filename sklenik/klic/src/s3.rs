@@ -113,6 +113,12 @@
 //!   (`AkciaS3::Nahodny` → `PrikazS3::Nahodny` → detail, nič → hlásenie v knižnici), zoradenie a filtre Filmov
 //!   a Seriálov zvlášť na karte (slot `KNIZNICA`, riadky `filmy …` / `serialy …`) – uložia sa po zatvorení panela,
 //!   ďalšie otvorenie ich obnoví (`KniznicaS3::s_nastavenim`).
+//! - **H121 Náhodný výber v ľavom menu** (vlastník 8. 12. 21:01, `s3-filtre-spec.md`): Náhodný výber z menu podľa
+//!   uložených filtrov náhodného výberu (riadok `nahodny …` v slote `KNIZNICA`) – vo Filmoch filmy, v Seriáloch
+//!   seriály, inak oba (vlákno pýta každý druh zvlášť); podpoložka Filtre otvorí panel filtrov náhodného výberu
+//!   v knižnici (inak vo Filmoch), zmena sa uloží hneď. Krajinu pôvodu server filtrovať nevie – filtruje krabička
+//!   (`lyra_s3::FilterPoloziek::krajina`, aj v indexe knižnice); riadok „súhrn – krajina pôvodu v N z M“ raz za beh
+//!   a mená všetkých polí detailu ukážu, či ju server posiela.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
