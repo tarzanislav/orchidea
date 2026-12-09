@@ -18,8 +18,9 @@
 //!   `DOMOV/`, `SLEDOVANIE/`). Hlavná slučka potom pošle Domovu riadok [`RIADOK_DOMOVU`]. Starší zberač žiadosť
 //!   nepozná (odpoveď bez značky) → nič sa nemení, ďalšia otázka o [`OTAZKA_STARY_ZBERAC`].
 //! - **Domov** ([`pri_starte`], [`prevezmi`]): pri štarte prečíta balík z karty (`DOMOV/zberac-1`, `-2` – dva sloty
-//!   s poradovým číslom a CRC-32 ako voľba počasia, [`crate::s3::zapis_slot`]: výpadok napájania počas zápisu nechá
-//!   predošlý balík celý; H76: 2. oddiel karty, inak 1.; X96 = USB kľúč, vnútorná pamäť nikdy). Novší v `/run` uloží
+//!   s poradovým číslom a odtlačkom BLAKE3, [`kd::zapis_pamat`] / [`kd::citaj_pamat`] spoločné so Zapisovačom:
+//!   výpadok napájania počas zápisu nechá predošlý balík celý; H76: `ORCHIDEA/NASTAVENIA/DOMOV/` na 2. oddiele karty,
+//!   inak `DOMOV/` na 1.; X96 = USB kľúč, vnútorná pamäť nikdy). Novší v `/run` uloží
 //!   na kartu. Po riadku [`RIADOK_DOMOVU`] (bez nového časovača) to isté počas behu – dlaždice sa prekreslia bez
 //!   reštartu. Odtlačok karty dá do `/run`, aby sa proces 1 po štarte pýtal s ním (balík sa nesťahuje znova).
 //! - **Prednosť po poliach** ([`zluc`]) – meno a ikona zvlášť: zdieľaný priečinok `_domov` (zberač) > karta `S3/…`
@@ -48,8 +49,6 @@ pub const RIADOK_DOMOVU: &str = "DOMOV_ZBERAC";
 pub const PRIJATE: &str = "/run/sklenik/domov";
 const SUBOR_BALIKA: &str = "balik";
 const SUBOR_ODTLACKU: &str = "odtlacok";
-/// Slot balíka v priečinku `DOMOV/` na karte (`zberac-1`, `zberac-2`).
-const SLOT: &str = "zberac";
 /// Ako často sa proces 1 pýta zberača (zmena na PC sa na Domove ukáže najneskôr približne za tento čas + minúta).
 pub const OTAZKA_KAZDYCH: Duration = Duration::from_secs(120);
 /// Po chybe siete, zberača alebo odmietnutom balíku.
@@ -247,19 +246,17 @@ fn z_pamate(prijate: &Path) -> Option<(kd::Balik, Vec<u8>)> {
     kd::Balik::z_bajtov(&d).ok().map(|b| (b, d))
 }
 
-/// Balík na karte (`DOMOV/zberac-1|2`); nič alebo oba sloty poškodené → `Ok(None)`.
+/// Balík na karte (`DOMOV/zberac-1|2` – [`kd::citaj_pamat`], spoločné so Zapisovačom); nič alebo oba sloty
+/// poškodené → `Ok(None)`.
 pub fn z_karty(m: &impl MiestoS3) -> io::Result<Option<(kd::Balik, Vec<u8>)>> {
     let o = m.otvor()?;
-    let Some(d) = crate::s3::citaj_slot_najviac(o.priecinok(), SLOT, kd::NAJVIAC_BALIK)? else {
-        return Ok(None);
-    };
-    Ok(kd::Balik::z_bajtov(&d).ok().map(|b| (b, d)))
+    Ok(kd::citaj_pamat(o.priecinok()))
 }
 
-/// Uloží zápis balíka na kartu (starší slot, `fsync` – výpadok nechá predošlý celý).
-pub fn na_kartu(m: &impl MiestoS3, zapis: &[u8]) -> io::Result<()> {
+/// Uloží balík na kartu ([`kd::zapis_pamat`] – starší slot, `fsync`: výpadok nechá predošlý celý).
+pub fn na_kartu(m: &impl MiestoS3, b: &kd::Balik) -> io::Result<()> {
     let o = m.otvor()?;
-    crate::s3::zapis_slot_najviac(o.priecinok(), SLOT, zapis, kd::NAJVIAC_BALIK).map(|_| ())
+    kd::zapis_pamat(o.priecinok(), b)
 }
 
 /// Čo Domov ukáže: dlaždice zo zberača (`None` = nič, platí karta a balík .deb), odtlačok a riadky záznamu.
@@ -308,7 +305,7 @@ pub fn pri_starte(karta: Option<&impl MiestoS3>, prijate: &Path) -> Nacitane {
 
 fn uloz_a_pouzi(n: &mut Nacitane, karta: Option<&impl MiestoS3>, b: kd::Balik, zapis: &[u8]) {
     n.odtlacok = kd::odtlacok(zapis);
-    let kde = match karta.map(|k| na_kartu(k, zapis)) {
+    let kde = match karta.map(|k| na_kartu(k, &b)) {
         Some(Ok(())) => "uložené na kartu".to_string(),
         Some(Err(e)) => format!("karta sa nedá zapísať ({:?}) – len do vypnutia", e.kind()),
         None => "karta nie je – len do vypnutia".into(),

@@ -3,7 +3,8 @@
 //! `S2`); balík, limity a odtlačok sú v KORENIACH ([`sklenik_korene::domov`]).
 //!
 //! - **Zdroj pravdy je PC.** Zberač na PC zloží balík z `_domov` ([`kd::zo_priecinka`] – len `S2/` a `S3/`, len
-//!   `APLIKACIA.TXT` ≤ 4 KiB a ikona ≤ 1 MiB s podpisom PNG/JPEG, skryté súbory nie, `_ikony-na-vyber` nie) a drží
+//!   `APLIKACIA.TXT` ≤ 4 KiB a ikona ≤ 1 MiB s podpisom PNG/JPEG – `IKONA.*`, inak jediný alebo najnovší obrázok
+//!   ([`kd::vyber_ikonu`]), skryté súbory nie, `_ikony-na-vyber` nie) a drží
 //!   ho v pamäti, kým sa nezmení podpis priečinka (veľkosti a časy súborov – [`kd::podpis`]); obsah sa teda číta len
 //!   po zmene. **Na PC sa nič nevytvára ani nemaže** – `_domov` zberač len číta a synchronizácia meraní ho vynecháva
 //!   (`synchronizacia::vynechat`): zmenený text by inak na PC priniesol kópiu `.zo-servera`.
@@ -46,12 +47,9 @@ impl std::fmt::Debug for Aktualny {
 }
 
 impl Aktualny {
-    fn z_baliku(b: &kd::Balik, odmietnute: &[String]) -> Aktualny {
+    /// `popis` – [`kd::Balik::popis`] alebo na PC [`kd::ZPriecinka::popis`] (aj výber ikony a odmietnuté).
+    fn z_baliku(b: &kd::Balik, popis: String) -> Aktualny {
         let zapis = b.do_bajtov();
-        let mut popis = b.popis();
-        if !odmietnute.is_empty() {
-            popis += &format!(" · odmietnuté: {}", odmietnute.join(", "));
-        }
         Aktualny { odtlacok: kd::odtlacok(&zapis), zapis: Arc::new(zapis), popis }
     }
 }
@@ -79,13 +77,14 @@ impl Domov {
         if server {
             if !p.nacitane {
                 p.nacitane = true;
-                p.balik = kd::citaj_slot(&koren.join(ULOZENY)).map(|(b, _)| Aktualny::z_baliku(&b, &[]));
+                p.balik =
+                    kd::citaj_slot(&koren.join(ULOZENY)).map(|(b, _)| Aktualny::z_baliku(&b, b.popis()));
             }
         } else {
             let podpis = kd::podpis(koren);
             if p.podpis.as_ref() != Some(&podpis) || p.balik.is_none() {
                 let z = kd::zo_priecinka(koren);
-                p.balik = Some(Aktualny::z_baliku(&z.balik, &z.odmietnute));
+                p.balik = Some(Aktualny::z_baliku(&z.balik, z.popis()));
                 p.podpis = Some(podpis);
             }
         }
@@ -110,7 +109,7 @@ impl Domov {
     /// serveri, `Some(aktualny)` keď sa uložil). Chyba je pevný text bez obsahu.
     pub fn prijmi_od_pc(&self, koren: &Path, obsah: &[u8]) -> Result<(String, Option<Aktualny>), String> {
         let b = kd::Balik::z_bajtov(obsah).map_err(|e| format!("balík _domov odmietnutý – {e}"))?;
-        let novy = Aktualny::z_baliku(&b, &[]);
+        let novy = Aktualny::z_baliku(&b, b.popis());
         if self.aktualny(koren, true).is_some_and(|a| a.odtlacok == novy.odtlacok) {
             return Ok((novy.odtlacok, None));
         }
@@ -201,7 +200,7 @@ mod skusky {
         fs::write(s3.join("IKONA.PNG"), png(64, 64)).unwrap();
         let a = d.aktualny(&k, false).unwrap();
         assert_ne!(a.odtlacok, nic.odtlacok);
-        assert_eq!(a.popis, "S2 nič · S3 meno áno, ikona 64×64");
+        assert_eq!(a.popis, "S2 nič · S3 meno áno, ikona 64×64 · S3 ikona: IKONA");
         // krabička bez balíka dostane celý, s rovnakým nič
         let (b, poslany) = d.odpoved_krabicke(&k, false, &Sprava::nova().s(kd::POLE_ODTLACKU, ""));
         assert_eq!(b, *a.zapis);

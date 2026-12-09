@@ -19,6 +19,14 @@
 //!   ISO/IEC 15948, alebo SOFn, JPEG – ISO/IEC 10918-1 B.2.2). Zápis je **kanonický** (pevné poradie, žiadne časy
 //!   ani mená súborov), preto je odtlačok stabilný: rovnaký obsah = rovnaký odtlačok na PC, serveri aj krabičke.
 //!   Prázdny balík („nič“ – `_domov` chýba alebo je prázdny) je tiež balík: krabičky potom použijú kartu a balík .deb.
+//! - **Výber ikony** ([`vyber_ikonu`], vlastník 9. 12. 15:56 – ikony nepremenoval): (a) `IKONA.PNG|JPG|JPEG` bez
+//!   ohľadu na veľkosť písmen (aj `IKONA.png`), ak je; (b) inak jediný obrázok `.png`, `.jpg`, `.jpeg` v priečinku
+//!   (meno nevadí); (c) inak pri viacerých **najnovší podľa času zmeny** (vlastník ho skopíroval posledný), pri
+//!   rovnakom čase prvý podľa mena. Skryté súbory (`.…`, `._…`) a podpriečinky nie. Do záznamu len „ikona: IKONA |
+//!   jediná | najnovšia z N“ – nikdy meno súboru.
+//! - **Pamäť na karte krabičky** ([`zapis_pamat`], [`citaj_pamat`] – KLÍČ aj Zapisovač): v priečinku nastavení Domova
+//!   ([`PAMAT_NA_KARTE`] na 2. oddiele FAT32, bez neho [`PAMAT_NA_KARTE_ZALOZNA`] na 1. oddiele) dva sloty
+//!   `zberac-1`, `zberac-2` s poradím a odtlačkom BLAKE3 – výpadok napájania počas zápisu nechá predošlý balík celý.
 //! - **Súkromie:** `Debug` typov nevypíše obsah, [`Balik::popis`] len „S3 meno áno, ikona 256×256“ a odtlačok
 //!   8 znakov – meno ani ikona nikdy do denníka ani záznamu.
 
@@ -40,6 +48,14 @@ pub const NAJVIAC_IKONA: usize = 1 << 20;
 pub const NAJVIAC_BALIK: usize = 2 * (NAJVIAC_TEXT + NAJVIAC_IKONA) + 64;
 /// Najdlhšie meno dlaždice v znakoch (ako meno z karty `S3/APLIKACIA.TXT`).
 pub const NAJDLHSIE_MENO: usize = 120;
+/// Pamäť balíka na karte krabičky – priečinok nastavení Domova na 2. oddiele FAT32 (H76, KLÍČ `nastavenia_oddiel`).
+pub const PAMAT_NA_KARTE: &str = "ORCHIDEA/NASTAVENIA/DOMOV";
+/// Karta bez 2. oddielu: priečinok `DOMOV/` na 1. oddiele (záložná cesta H76).
+pub const PAMAT_NA_KARTE_ZALOZNA: &str = "DOMOV";
+/// Sloty pamäte na karte (`zberac-1`, `zberac-2`).
+const SLOT_PAMATE: &str = "zberac";
+/// Sloty servera zberača (`balik-1`, `balik-2`).
+const SLOT_SERVERA: &str = "balik";
 
 /// Krabička → zberač: aký balík mám (pole [`POLE_ODTLACKU`], prázdne = žiadny). Odpoveď bajtmi
 /// (`sklenik_korene::zber::odpoved_bajty`): prázdna = bez zmeny, inak celý balík ([`rozober_odpoved`]).
@@ -352,11 +368,94 @@ pub fn rozmer_ikony(d: &[u8]) -> Option<(u32, u32)> {
 // PC: balík z priečinka `_domov`
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Balík z priečinka a čo sa odmietlo (riadky bez obsahu, napr. „S3: ikona > 1 MiB – odmietnutá“).
+/// Ako sa vybrala ikona aplikácie (do záznamu – nikdy meno súboru).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VyberIkony {
+    /// `IKONA.PNG|JPG|JPEG` (bez ohľadu na veľkosť písmen)
+    Ikona,
+    /// jediný obrázok v priečinku
+    Jedina,
+    /// najnovší podľa času zmeny z N obrázkov
+    Najnovsia(usize),
+}
+
+impl VyberIkony {
+    /// „IKONA“, „jediná“, „najnovšia z 3“.
+    pub fn popis(self) -> String {
+        match self {
+            VyberIkony::Ikona => "IKONA".into(),
+            VyberIkony::Jedina => "jediná".into(),
+            VyberIkony::Najnovsia(n) => format!("najnovšia z {n}"),
+        }
+    }
+}
+
+/// Balík z priečinka, výber ikon a čo sa odmietlo (riadky bez obsahu, napr. „S3: ikona > 1 MiB – odmietnutá“).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ZPriecinka {
     pub balik: Balik,
+    pub vyber: Vec<(Aplikacia, VyberIkony)>,
     pub odmietnute: Vec<String>,
+}
+
+impl ZPriecinka {
+    /// Riadok bez obsahu: [`Balik::popis`], výber ikon („S3 ikona: najnovšia z 2“) a odmietnuté súbory.
+    pub fn popis(&self) -> String {
+        let mut t = self.balik.popis();
+        for (a, v) in &self.vyber {
+            t += &format!(" · {} ikona: {}", a.meno(), v.popis());
+        }
+        if !self.odmietnute.is_empty() {
+            t += &format!(" · odmietnuté: {}", self.odmietnute.join(", "));
+        }
+        t
+    }
+}
+
+/// Obrázok podľa prípony (`.png`, `.jpg`, `.jpeg` bez ohľadu na veľkosť písmen).
+fn je_obrazok(meno: &str) -> bool {
+    let m = meno.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg"].iter().any(|p| m.ends_with(p))
+}
+
+/// Súbory priečinka `d` (bez skrytých `.…`, `._…` a podpriečinkov), zoradené podľa mena: (cesta, meno, čas zmeny).
+fn subory(d: &Path) -> Vec<(PathBuf, String, std::time::SystemTime)> {
+    let mut v: Vec<_> = fs::read_dir(d)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let m = e.file_name().to_string_lossy().to_string();
+            let cas = e.metadata().ok()?.modified().unwrap_or(std::time::UNIX_EPOCH);
+            (!m.starts_with('.')).then(|| (e.path(), m, cas))
+        })
+        .collect();
+    v.sort_by(|a, b| a.1.cmp(&b.1));
+    v
+}
+
+/// **Výber ikony** v priečinku aplikácie `d`: (a) `IKONA.PNG|JPG|JPEG` bez ohľadu na veľkosť písmen; (b) jediný
+/// obrázok; (c) najnovší podľa času zmeny, pri rovnakom čase prvý podľa mena. Žiadny obrázok → `None`.
+pub fn vyber_ikonu(d: &Path) -> Option<(PathBuf, VyberIkony)> {
+    if let Some(c) = SUBORY_IKONY.iter().find_map(|m| najdi(d, m, false)) {
+        return Some((c, VyberIkony::Ikona));
+    }
+    let obrazky: Vec<_> = subory(d).into_iter().filter(|(_, m, _)| je_obrazok(m)).collect();
+    match obrazky.len() {
+        0 => None,
+        1 => obrazky.into_iter().next().map(|(c, ..)| (c, VyberIkony::Jedina)),
+        n => {
+            // zoradené podľa mena – pri rovnakom čase ostane prvý (`>` nie `>=`)
+            let mut najnovsi = &obrazky[0];
+            for o in &obrazky[1..] {
+                if o.2 > najnovsi.2 {
+                    najnovsi = o;
+                }
+            }
+            Some((najnovsi.0.clone(), VyberIkony::Najnovsia(n)))
+        }
+    }
 }
 
 /// Položka priečinka `d` s menom `meno` bez ohľadu na veľkosť písmen (Windows); skryté (`.…`, `._…`) nie.
@@ -389,8 +488,8 @@ pub fn priecinok_domova(koren: &Path) -> Option<PathBuf> {
     najdi(koren, PRIECINOK, true)
 }
 
-/// **Balík z priečinka** `koren/_domov`: len `S2/` a `S3/` a v nich len `APLIKACIA.TXT` a prvá z ikon
-/// [`SUBORY_IKONY`]; skryté súbory (`.…`, `._…` z macOS) a iné priečinky (`_ikony-na-vyber`) nie. Súbor nad limit,
+/// **Balík z priečinka** `koren/_domov`: len `S2/` a `S3/` a v nich len `APLIKACIA.TXT` a ikona podľa
+/// [`vyber_ikonu`]; skryté súbory (`.…`, `._…` z macOS) a iné priečinky (`_ikony-na-vyber`) nie. Súbor nad limit,
 /// text, ktorý nie je UTF-8, alebo ikona bez podpisu PNG/JPEG sa vynechá a ide do [`ZPriecinka::odmietnute`].
 /// Priečinok chýba = prázdny balík („nič“).
 pub fn zo_priecinka(koren: &Path) -> ZPriecinka {
@@ -408,7 +507,8 @@ pub fn zo_priecinka(koren: &Path) -> ZPriecinka {
                 Err(e) => z.odmietnute.push(format!("{}: {e} – odmietnutý", a.meno())),
             }
         }
-        if let Some(c) = SUBORY_IKONY.iter().find_map(|m| najdi(&d, m, false)) {
+        if let Some((c, vyber)) = vyber_ikonu(&d) {
+            z.vyber.push((a, vyber));
             let r = citaj_najviac(&c, NAJVIAC_IKONA)
                 .map_err(|_| "ikona sa nedá prečítať")
                 .and_then(|b| over_ikonu(&b).map(|druh| (druh, b)));
@@ -429,17 +529,14 @@ pub fn podpis(koren: &Path) -> Vec<(String, u64, u128)> {
     let Some(domov) = priecinok_domova(koren) else { return v };
     for a in Aplikacia::VSETKY {
         let Some(d) = najdi(&domov, a.meno(), true) else { continue };
-        for m in std::iter::once(SUBOR_TEXTU).chain(SUBORY_IKONY) {
-            if let Some(c) = najdi(&d, m, false)
-                && let Ok(md) = fs::metadata(&c)
-            {
-                let cas = md
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |t| t.as_nanos());
-                v.push((c.to_string_lossy().to_string(), md.len(), cas));
+        // text a všetky obrázky (výber ikony závisí od mien a časov všetkých)
+        for (c, m, cas) in subory(&d) {
+            if !(m.eq_ignore_ascii_case(SUBOR_TEXTU) || je_obrazok(&m)) {
+                continue;
             }
+            let dlzka = fs::metadata(&c).map_or(0, |md| md.len());
+            let cas = cas.duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_nanos());
+            v.push((c.to_string_lossy().to_string(), dlzka, cas));
         }
     }
     v
@@ -490,8 +587,8 @@ pub fn odtlacok_z_odpovede(t: &str) -> Option<String> {
 const ZNACKA_SLOTU: &[u8; 4] = b"ODS1";
 const HLAVICKA_SLOTU: usize = 4 + 8 + 4;
 
-fn cesta_slotu(d: &Path, i: u8) -> PathBuf {
-    d.join(format!("balik-{i}"))
+fn cesta_slotu(d: &Path, meno: &str, i: u8) -> PathBuf {
+    d.join(format!("{meno}-{i}"))
 }
 
 /// Platný slot → (poradie, zápis balíka); poškodený alebo neúplný → `None`. Slot: značka, poradie (u64 LE), dĺžka
@@ -510,33 +607,55 @@ fn rozober_slot(d: &[u8]) -> Option<(u64, Vec<u8>)> {
         .then(|| (poradie, obsah[HLAVICKA_SLOTU..].to_vec()))
 }
 
-fn sloty(d: &Path) -> Vec<(u8, u64, Vec<u8>)> {
+fn sloty(d: &Path, meno: &str) -> Vec<(u8, u64, Vec<u8>)> {
     [1u8, 2]
         .into_iter()
         .filter_map(|i| {
-            let b = citaj_najviac(&cesta_slotu(d, i), HLAVICKA_SLOTU + NAJVIAC_BALIK + 32).ok()?;
+            let b = citaj_najviac(&cesta_slotu(d, meno, i), HLAVICKA_SLOTU + NAJVIAC_BALIK + 32).ok()?;
             rozober_slot(&b).map(|(p, z)| (i, p, z))
         })
         .collect()
 }
 
-/// Posledný uložený balík (platný slot s vyšším poradím); nič → `None`.
-pub fn citaj_slot(d: &Path) -> Option<(Balik, Vec<u8>)> {
-    sloty(d)
+fn citaj_slot_s(d: &Path, meno: &str) -> Option<(Balik, Vec<u8>)> {
+    sloty(d, meno)
         .into_iter()
         .filter_map(|(_, p, z)| Balik::z_bajtov(&z).ok().map(|b| (p, b, z)))
         .max_by_key(|x| x.0)
         .map(|(_, b, z)| (b, z))
 }
 
-/// Uloží zápis balíka do staršieho (alebo neplatného) slotu s poradím o 1 vyšším, `fsync` súboru aj priečinka –
-/// výpadok napájania uprostred nechá predošlý balík celý.
+/// Server zberača: posledný uložený balík (`balik-1|2`, platný slot s vyšším poradím); nič → `None`.
+pub fn citaj_slot(d: &Path) -> Option<(Balik, Vec<u8>)> {
+    citaj_slot_s(d, SLOT_SERVERA)
+}
+
+/// Server zberača: uloží zápis balíka (`balik-1|2`) – [`uloz_slot_s`].
 pub fn uloz_slot(d: &Path, zapis: &[u8]) -> io::Result<()> {
+    uloz_slot_s(d, SLOT_SERVERA, zapis)
+}
+
+/// **Pamäť na karte krabičky** (KLÍČ aj Zapisovač): posledný balík zo slotov `zberac-1|2` v priečinku `d`
+/// (na karte [`PAMAT_NA_KARTE`], bez 2. oddielu [`PAMAT_NA_KARTE_ZALOZNA`]); nič alebo oba sloty poškodené → `None`.
+/// Vráti balík a jeho zápis (odtlačok = [`odtlacok`] zápisu).
+pub fn citaj_pamat(d: &Path) -> Option<(Balik, Vec<u8>)> {
+    citaj_slot_s(d, SLOT_PAMATE)
+}
+
+/// **Pamäť na karte krabičky** (KLÍČ aj Zapisovač): zapíše balík do staršieho slotu `zberac-1|2` v priečinku `d`
+/// (vytvorí ho) s poradím o 1 vyšším, `fsync` súboru aj priečinka – výpadok nechá predošlý balík celý.
+pub fn zapis_pamat(d: &Path, b: &Balik) -> io::Result<()> {
+    uloz_slot_s(d, SLOT_PAMATE, &b.do_bajtov())
+}
+
+/// Uloží zápis balíka do staršieho (alebo neplatného) slotu `meno-1|2` s poradím o 1 vyšším, `fsync` súboru aj
+/// priečinka – výpadok napájania uprostred nechá predošlý balík celý.
+fn uloz_slot_s(d: &Path, meno: &str, zapis: &[u8]) -> io::Result<()> {
     if zapis.len() > NAJVIAC_BALIK {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "balík je priveľký"));
     }
     fs::create_dir_all(d)?;
-    let platne = sloty(d);
+    let platne = sloty(d, meno);
     let najnovsi = platne.iter().max_by_key(|s| s.1);
     let poradie = najnovsi.map_or(1, |s| s.1 + 1);
     let ciel = if matches!(najnovsi, Some((1, ..))) { 2 } else { 1 };
@@ -547,7 +666,8 @@ pub fn uloz_slot(d: &Path, zapis: &[u8]) -> io::Result<()> {
     v.extend_from_slice(zapis);
     let k = crate::aktualizacia::odtlacok(&v);
     v.extend_from_slice(&k);
-    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).open(cesta_slotu(d, ciel))?;
+    let mut f =
+        fs::OpenOptions::new().write(true).create(true).truncate(true).open(cesta_slotu(d, meno, ciel))?;
     f.write_all(&v)?;
     f.sync_all()?;
     drop(f);
@@ -686,6 +806,87 @@ mod skusky {
         let _ = fs::remove_dir_all(&k);
     }
 
+    fn nastav_cas(p: &Path, s: u64) {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_765_000_000 + s);
+        fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+    }
+
+    /// Výber ikony (vlastník 9. 12. 15:56, 16:02): `IKONA.png` (veľkosť písmen nevadí) má prednosť pred ostatnými
+    /// obrázkami; inak jediný obrázok; inak najnovší podľa času zmeny, pri rovnakom čase prvý podľa mena. Skryté
+    /// `._…` a podpriečinky nie; do popisu len „IKONA | jediná | najnovšia z N“.
+    #[test]
+    fn vyber_ikony_ikona_jedina_najnovsia() {
+        let k = docasny("vyber");
+        let s3 = k.join("_domov").join("S3");
+        let s2 = k.join("_domov").join("S2");
+        fs::create_dir_all(s3.join("podpriecinok")).unwrap();
+        fs::create_dir_all(&s2).unwrap();
+        // (a) IKONA.png pred novším obrázkom s iným menom
+        fs::write(s3.join("IKONA.png"), png(64, 64)).unwrap();
+        fs::write(s3.join("Moja aplikácia.png"), png(32, 32)).unwrap();
+        nastav_cas(&s3.join("IKONA.png"), 0);
+        nastav_cas(&s3.join("Moja aplikácia.png"), 100);
+        fs::write(s3.join("podpriecinok").join("z.png"), png(9, 9)).unwrap();
+        // (b) jediný obrázok s iným menom (skrytý `._` sa nepočíta)
+        fs::write(s2.join("Kino logo.JPG"), png(48, 40)).unwrap();
+        fs::write(s2.join("._Kino logo.JPG"), b"macOS").unwrap();
+        fs::write(s2.join("APLIKACIA.TXT"), "meno=Kino\r\n").unwrap();
+        let z = zo_priecinka(&k);
+        assert_eq!(rozmer_ikony(z.balik.s3.ikona().unwrap()), Some((64, 64)));
+        assert_eq!(
+            rozmer_ikony(z.balik.s2.ikona().unwrap()),
+            Some((48, 40)),
+            "druh podľa podpisu, nie prípony"
+        );
+        assert_eq!(z.vyber, vec![(Aplikacia::S2, VyberIkony::Jedina), (Aplikacia::S3, VyberIkony::Ikona)]);
+        let p = z.popis();
+        assert!(p.contains("S2 ikona: jediná · S3 ikona: IKONA"), "{p}");
+        assert!(!p.contains("Kino") && !p.contains("logo") && !p.contains("aplikácia.png"), "{p}");
+        // ikona.PNG nájde aj malými písmenami v mene
+        fs::rename(s3.join("IKONA.png"), s3.join("ikona.PNG")).unwrap();
+        assert_eq!(vyber_ikonu(&s3).unwrap().1, VyberIkony::Ikona);
+        // (c) bez IKONA – najnovší z troch; pri rovnakom čase prvý podľa mena
+        fs::remove_file(s3.join("ikona.PNG")).unwrap();
+        fs::write(s3.join("b.png"), png(2, 2)).unwrap();
+        fs::write(s3.join("a.jpeg"), png(3, 3)).unwrap();
+        nastav_cas(&s3.join("b.png"), 50);
+        nastav_cas(&s3.join("a.jpeg"), 20);
+        let (c, v) = vyber_ikonu(&s3).unwrap();
+        assert_eq!(
+            (c.file_name().unwrap().to_string_lossy().to_string(), v),
+            ("Moja aplikácia.png".into(), VyberIkony::Najnovsia(3))
+        );
+        let p1 = podpis(&k);
+        nastav_cas(&s3.join("b.png"), 100);
+        assert_ne!(podpis(&k), p1, "zmena času obrázka mení podpis (výber)");
+        let (c, _) = vyber_ikonu(&s3).unwrap();
+        assert_eq!(c.file_name().unwrap(), "Moja aplikácia.png", "rovnaký čas – prvý podľa mena");
+        nastav_cas(&s3.join("b.png"), 200);
+        assert_eq!(vyber_ikonu(&s3).unwrap().0.file_name().unwrap(), "b.png");
+        assert!(vyber_ikonu(&s3.join("podpriecinok").join("nic")).is_none());
+        let _ = fs::remove_dir_all(&k);
+    }
+
+    /// Pamäť na karte (KLÍČ aj Zapisovač): `zberac-1|2`, výpadok uprostred zápisu nechá predošlý celý.
+    #[test]
+    fn pamat_na_karte_dva_sloty() {
+        let d = docasny("pamat");
+        assert!(citaj_pamat(&d).is_none());
+        let mut b1 = Balik::default();
+        b1.s3.text = Some("meno=Kino".into());
+        zapis_pamat(&d, &b1).unwrap();
+        let mut b2 = b1.clone();
+        b2.s2.ikona = Some((DruhIkony::Png, png(16, 16)));
+        zapis_pamat(&d, &b2).unwrap();
+        let (b, z) = citaj_pamat(&d).unwrap();
+        assert_eq!((b, odtlacok(&z)), (b2.clone(), b2.odtlacok()));
+        let s1 = fs::read(d.join("zberac-1")).unwrap();
+        fs::write(d.join("zberac-1"), &s1[..10]).unwrap();
+        assert_eq!(citaj_pamat(&d).unwrap().0, b2);
+        assert!(citaj_slot(&d).is_none(), "sloty servera sú iné súbory");
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn sloty_servera_vypadok_necha_predosly() {
         let d = docasny("sloty");
@@ -699,8 +900,8 @@ mod skusky {
         uloz_slot(&d, &b2.do_bajtov()).unwrap();
         assert_eq!(citaj_slot(&d).unwrap().0, b2);
         // výpadok uprostred tretieho zápisu (starší slot – balik-1 – polovičatý) → ostáva b2 celý
-        let s1 = fs::read(cesta_slotu(&d, 1)).unwrap();
-        fs::write(cesta_slotu(&d, 1), &s1[..s1.len() / 2]).unwrap();
+        let s1 = fs::read(cesta_slotu(&d, SLOT_SERVERA, 1)).unwrap();
+        fs::write(cesta_slotu(&d, SLOT_SERVERA, 1), &s1[..s1.len() / 2]).unwrap();
         assert_eq!(citaj_slot(&d).unwrap().0, b2);
         // ďalší zápis ide do poškodeného slotu
         let nic = Balik::default();
