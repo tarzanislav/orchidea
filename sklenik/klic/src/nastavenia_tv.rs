@@ -412,12 +412,9 @@ pub fn vhodny_rezim(r: &Rezim) -> bool {
     !r.prekladany && (720..=1080).contains(&r.vyska) && (pomer || siroky) && (49.0..=61.0).contains(&r.obnova)
 }
 
-/// H130: pomer strán 21 : 9 – 64 : 27 (2560 × 1080, 2,370), 43 : 18 (3440 × 1440, 2,389), 12 : 5 (3840 × 1600,
-/// 2,4); ± 2 % okolo 2,37 až 2,4.
-pub fn rezim_21_9(r: &Rezim) -> bool {
-    let p = r.sirka as f64 / r.vyska.max(1) as f64;
-    (2.32..=2.45).contains(&p)
-}
+/// H130: pomer strán 21 : 9 a široký televízor – H135: v `kms` (Domov ich potrebuje aj v
+/// [`crate::kms::vyber_rezim_domov`]).
+pub use crate::kms::{rezim_21_9, siroky_televizor};
 
 /// **H130:** široký režim nad 1080 riadkov – **3440 × 1440** a **3840 × 1600** (21 : 9), progresívny, 24 – 60 Hz;
 /// takt HDMI ako 4K (3840 × 1600 pri 60 Hz ~ 2/3 taktu 4K60) – len na doske, ktorá zvládne 4K ([`vhodny`]).
@@ -426,13 +423,6 @@ pub fn vhodny_rezim_siroky(r: &Rezim) -> bool {
     !r.prekladany
         && matches!((r.sirka, r.vyska), (3440, 1440) | (3840, 1600))
         && (23.0..=61.0).contains(&r.obnova)
-}
-
-/// **H130:** široký televízor (21 : 9) – preferovaný režim z EDID (prvý podrobný časovač = natívne rozlíšenie
-/// panelu) má pomer 21 : 9. Len vtedy sa na výber ponúknu režimy 21 : 9 – televízor 16 : 9, ktorý 2560 × 1080
-/// v zozname tiež má (napr. pre počítače), ostáva bez zmeny.
-pub fn siroky_televizor(rezimy: &[Rezim]) -> bool {
-    rezimy.iter().any(|r| r.preferovany && rezim_21_9(r))
 }
 
 /// H130: režim na výber pre tento televízor – [`vhodny`]; 21 : 9 len na širokom televízore.

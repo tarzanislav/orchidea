@@ -116,6 +116,9 @@ pub struct ZoznamIptv {
     pub program: Vec<TajnaAdresa>,
     /// odchýlky zoznamu (na zobrazenie, nikdy dôvod na pád)
     pub odchylky: Vec<String>,
+    /// **H135 (nález H134 d1):** telo zoznamu M3U skončilo koncom spojenia TLS bez close_notify – zoznam môže byť
+    /// skrátený (pamäť staníc ho pri veľkom úbytku neprepíše hneď); Xtream a riadne ukončené telo `false`
+    pub bez_close_notify: bool,
 }
 
 /// Malé písmená bez diakritiky – hľadanie „jednotka“ nájde „Jednotka HD“, „cesko“ nájde „Česko“.

@@ -462,6 +462,32 @@ mod testy {
         assert!(format!("{a:?}").contains("kľúč skrytý"));
         assert!(!format!("{:?}", AesGcm::novy(&[7; 16]).unwrap()).contains('7'), "Debug bez kľúča a H");
         println!("cesta AES na tomto procesore: {}", c.meno());
+        assert_vyzadovana_cesta(c, std::env::var("ORCHIDEA_VYZADUJ_AES").ok().as_deref());
+    }
+
+    /// **H135 (nález H134 d3):** CI vyžaduje cestu premennou `ORCHIDEA_VYZADUJ_AES` (`arm`, `x86`, `soft`; prázdna
+    /// alebo chýbajúca = bez požiadavky) – stroj bez PMULL by inak prešiel skúškami len softvérom bez varovania
+    /// a cesta PMULL (02 X96, Cortex-A55) by v CI nebola povinne skúšaná.
+    fn assert_vyzadovana_cesta(c: Cesta, vyzaduj: Option<&str>) {
+        if let Some(v) = vyzaduj.map(str::trim).filter(|v| !v.is_empty()) {
+            assert!(
+                v.eq_ignore_ascii_case(c.meno()),
+                "CI vyžaduje cestu AES/GHASH „{v}“, procesor ide cestou „{}“ (HWCAP_AES a HWCAP_PMULL?)",
+                c.meno()
+            );
+        }
+    }
+
+    /// H135 (nález H134 d3): požiadavka na cestu – zhoda bez ohľadu na veľkosť písmen, iná cesta zlyhá.
+    #[test]
+    fn vyzadovana_cesta_aes() {
+        assert_vyzadovana_cesta(Cesta::Arm, Some("arm"));
+        assert_vyzadovana_cesta(Cesta::Arm, Some("Arm"));
+        assert_vyzadovana_cesta(Cesta::X86, Some(" x86 "));
+        assert_vyzadovana_cesta(Cesta::Softver, None);
+        assert_vyzadovana_cesta(Cesta::Softver, Some(""));
+        let r = std::panic::catch_unwind(|| assert_vyzadovana_cesta(Cesta::Softver, Some("arm")));
+        assert!(r.is_err(), "softvér namiesto požadovanej cesty ARM musí zlyhať");
     }
 
     #[test]

@@ -5146,6 +5146,10 @@ pub fn spusti() {
                     {
                         hlas(&r);
                     }
+                    // H135 (H131 d8): časy opakovaní číslic z ovládača TV (podržaná číslica vs. „11“)
+                    for r in c.vezmi_opakovania_cislic() {
+                        hlas(&r);
+                    }
                     // H27: čakanie tlačidla ovládača TV v jadre – do záznamu po 10 a pri pomalom
                     if let Some(ms) = c.vezmi_cakanie()
                         && tv_domov.bezi()

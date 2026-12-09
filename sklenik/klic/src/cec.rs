@@ -316,21 +316,55 @@ const MEDZERA_DRZANIA_NS: u64 = 800_000_000;
 pub(crate) struct DrzanieCec {
     /// podržané tlačidlo a čas jeho posledného `<User Control Pressed>` (monotónne ns)
     drzane: Option<(u8, u64)>,
+    /// H135: čas prvého `<User Control Pressed>` reťaze opakovaní a počet opakovaní v nej
+    retaz: Option<(u64, u32)>,
+    /// H135: posledné opakovanie – (od predošlého Pressed, od prvého Pressed reťaze) v ns a jeho poradie (1 = prvé)
+    posledne: Option<(u64, u64, u32)>,
 }
 
 impl DrzanieCec {
     /// `<User Control Pressed>` s tlačidlom `kod` v čase `ns`: `true` = opakovanie podržaného (to isté tlačidlo bez
     /// `<User Control Released>` medzi nimi, do 0,8 s od predošlého).
     pub(crate) fn stlacene(&mut self, kod: u8, ns: u64) -> bool {
-        let opakovanie =
-            self.drzane.is_some_and(|(k, t)| k == kod && ns.saturating_sub(t) <= MEDZERA_DRZANIA_NS);
+        let predosle = self.drzane.filter(|&(k, t)| k == kod && ns.saturating_sub(t) <= MEDZERA_DRZANIA_NS);
         self.drzane = Some((kod, ns));
-        opakovanie
+        match predosle {
+            Some((_, t)) => {
+                let (od, n) = self.retaz.unwrap_or((t, 0));
+                self.retaz = Some((od, n + 1));
+                self.posledne = Some((ns.saturating_sub(t), ns.saturating_sub(od), n + 1));
+                true
+            }
+            None => {
+                self.retaz = Some((ns, 0));
+                self.posledne = None;
+                false
+            }
+        }
     }
 
     /// `<User Control Released>` – ďalšie stlačenie je nové.
     pub(crate) fn pustene(&mut self) {
         self.drzane = None;
+        self.retaz = None;
+        self.posledne = None;
+    }
+
+    /// **H135 (H131 d8 – len meranie):** riadok denníka k opakovaniu číslice (0x20–0x29) bez `<User Control
+    /// Released>`: časy od predošlého a od prvého Pressed a poradie – podklad, či ide o podržanie (televízor opakuje
+    /// po 200–500 ms, reťaz pokračuje) alebo o dvojité stlačenie („11“ – jedno opakovanie). Číslica ide ďalej ako
+    /// nové stlačenie (H126) bez zmeny; len prvé 4 opakovania reťaze (podržanie nezahltí denník).
+    pub(crate) fn riadok_opakovania_cislice(&self, kod: u8) -> Option<String> {
+        let (od_predosleho, od_prveho, n) = self.posledne?;
+        ((0x20..=0x29).contains(&kod) && n <= 4).then(|| {
+            format!(
+                "CEC_CISLICA opakovanie cislica={} od_predosleho_ms={} od_prveho_ms={} poradie={n} (bez Released – \
+                 ide ako nové stlačenie)",
+                kod - 0x20,
+                od_predosleho / 1_000_000,
+                od_prveho / 1_000_000
+            )
+        })
     }
 }
 
@@ -447,6 +481,8 @@ pub struct Cec {
     cakanie_ms: Option<u64>,
     /// H35: podržané tlačidlo ovládača TV (opakovanie vs. nové stlačenie)
     drzanie: DrzanieCec,
+    /// H135: riadky denníka k opakovaniam číslic ([`DrzanieCec::riadok_opakovania_cislice`])
+    opakovania_cislic: Vec<String>,
     /// H73: zvuk na zbernici (AV prijímač, odmietnutie hlasitosti) a fyzická adresa, pre ktorú platí
     zvuk: ZvukCec,
     zvuk_pa: Option<u16>,
@@ -497,6 +533,7 @@ impl Cec {
             tlacidiel: 0,
             cakanie_ms: None,
             drzanie: DrzanieCec::default(),
+            opakovania_cislic: Vec::new(),
             tv_spal: 0,
             odoslanych_ok: 0,
             odoslanych_chyba: 0,
@@ -834,6 +871,10 @@ impl Cec {
                     // H35: televízor pri podržaní opakuje Pressed – volajúci pošle ďalej len navigačné tlačidlá
                     if self.drzanie.stlacene(k, if s.rx_ts > 0 { s.rx_ts } else { teraz_ns }) {
                         u = Some(Udalost::Opakovanie(k));
+                        // H135 (H131 d8): časy opakovaní číslic do denníka (podklad pre podržanú číslicu)
+                        if let Some(r) = self.drzanie.riadok_opakovania_cislice(k) {
+                            self.opakovania_cislic.push(r);
+                        }
                     }
                 }
                 Some(Udalost::Opakovanie(_)) => {}
@@ -858,6 +899,11 @@ impl Cec {
     /// H27: čakanie tlačidla ovládača TV v jadre od posledného volania (ms).
     pub fn vezmi_cakanie(&mut self) -> Option<u64> {
         self.cakanie_ms.take()
+    }
+
+    /// H135 (H131 d8): riadky `CEC_CISLICA` od posledného volania (časy opakovaní číslic).
+    pub fn vezmi_opakovania_cislic(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.opakovania_cislic)
     }
 
     /// Riadok do záznamu.
@@ -1096,5 +1142,38 @@ mod skusky {
         // OK podržané – opakovanie (volajúci ho Domovu ani prehrávaču nepošle, hybrid ho dostane)
         assert!(!d.stlacene(0x00, ms(4000)));
         assert!(d.stlacene(0x00, ms(4500)));
+    }
+
+    /// H135 (H131 d8 – meranie): riadok denníka k opakovaniu číslice – časy od predošlého a od prvého Pressed,
+    /// poradie; len číslice a prvé 4 opakovania reťaze, po Released nič; šípka nič.
+    #[test]
+    fn h135_riadok_opakovania_cislice() {
+        let ms = |m: u64| m * 1_000_000;
+        let mut d = DrzanieCec::default();
+        assert!(!d.stlacene(0x21, ms(1000)));
+        assert_eq!(d.riadok_opakovania_cislice(0x21), None, "prvé stlačenie");
+        assert!(d.stlacene(0x21, ms(1250)));
+        let r = d.riadok_opakovania_cislice(0x21).unwrap();
+        assert!(
+            r.starts_with("CEC_CISLICA opakovanie cislica=1 od_predosleho_ms=250 od_prveho_ms=250 poradie=1")
+        );
+        for (t, n) in [(1700, 2), (2150, 3), (2600, 4)] {
+            assert!(d.stlacene(0x21, ms(t)));
+            let r = d.riadok_opakovania_cislice(0x21).unwrap();
+            assert!(
+                r.contains(&format!("od_predosleho_ms=450 od_prveho_ms={} poradie={n}", t - 1000)),
+                "{r}"
+            );
+        }
+        assert!(d.stlacene(0x21, ms(3050)));
+        assert_eq!(d.riadok_opakovania_cislice(0x21), None, "piate opakovanie – bez riadka");
+        d.pustene();
+        assert_eq!(d.riadok_opakovania_cislice(0x21), None);
+        assert!(!d.stlacene(0x29, ms(4000)));
+        assert!(d.stlacene(0x29, ms(4300)));
+        assert!(d.riadok_opakovania_cislice(0x29).unwrap().contains("cislica=9 od_predosleho_ms=300"));
+        assert!(!d.stlacene(0x02, ms(5000)));
+        assert!(d.stlacene(0x02, ms(5400)));
+        assert_eq!(d.riadok_opakovania_cislice(0x02), None, "šípka");
     }
 }

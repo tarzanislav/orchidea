@@ -93,36 +93,51 @@ pub fn zataz_systemu(stat: &str) -> Option<(u64, u64)> {
     Some((zaneprazdnene, zaneprazdnene + necinne))
 }
 
-/// H128: čas procesora vlákien podľa mena z obsahov `/proc/self/task/<tid>/stat`: (meno vlákna, (utime, stime)
-/// v tikoch), vlákna s rovnakým menom sčítané, zoradené podľa mena. Meno je pole 2 v zátvorkách (najviac 15 znakov,
-/// môže obsahovať medzery a zátvorky – berie sa po poslednú `)`); znaky mimo písmen, číslic, `-` a `_` → `_`.
-fn cas_vlakien<'a>(staty: impl IntoIterator<Item = &'a str>) -> Vec<(String, (u64, u64))> {
-    let mut v: Vec<(String, (u64, u64))> = Vec::new();
+/// H135: čas vlákna – (TID, meno, (utime, stime) v tikoch).
+type CasVlakna = (u64, String, (u64, u64));
+
+/// H128: čas procesora vlákien z obsahov `/proc/self/task/<tid>/stat`. **H135 (nález H134 d6):** po TID (pole 1),
+/// nie po mene – (TID, meno vlákna, (utime, stime) v tikoch), zoradené podľa TID; súčet podľa mena až pri výpise
+/// ([`vlakna_usek`]). Meno je pole 2 v zátvorkách (najviac 15 znakov, môže obsahovať medzery a zátvorky – berie sa
+/// po poslednú `)`); znaky mimo písmen, číslic, `-` a `_` → `_`.
+fn cas_vlakien<'a>(staty: impl IntoIterator<Item = &'a str>) -> Vec<CasVlakna> {
+    let mut v: Vec<CasVlakna> = Vec::new();
     for stat in staty {
         let (Some(od), Some(do_)) = (stat.find('('), stat.rfind(')')) else { continue };
-        let Some((u, s)) = cas_cpu(stat) else { continue };
+        let Some(cas) = cas_cpu(stat) else { continue };
+        let Ok(tid) = stat[..od].trim().parse::<u64>() else { continue };
         let meno: String = stat[od + 1..do_.max(od + 1)]
             .chars()
             .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
             .collect();
-        match v.binary_search_by(|(m, _)| m.as_str().cmp(&meno)) {
-            Ok(i) => v[i].1 = (v[i].1.0 + u, v[i].1.1 + s),
-            Err(i) => v.insert(i, (meno, (u, s))),
+        if let Err(i) = v.binary_search_by_key(&tid, |x| x.0) {
+            v.insert(i, (tid, meno, cas));
         }
     }
     v
 }
 
-/// H128: najdrahšie vlákna za úsek – `meno:ms:ms_jadra/…` (rozdiel dvoch [`cas_vlakien`]; vlákno, ktoré skončilo,
-/// sa nepočíta, nové od nuly), najviac [`VLAKIEN_CPU`], bez nulových; nič = `-`.
-fn vlakna_usek(od: &[(String, (u64, u64))], po: &[(String, (u64, u64))]) -> String {
-    let mut d: Vec<(&str, u64, u64)> = po
-        .iter()
-        .map(|(m, (u, s))| {
-            let (pu, ps) = od.binary_search_by(|(x, _)| x.as_str().cmp(m)).map_or((0, 0), |i| od[i].1);
-            let jadro = s.saturating_sub(ps) * TIK_MS;
-            (m.as_str(), u.saturating_sub(pu) * TIK_MS + jadro, jadro)
-        })
+/// H128: najdrahšie vlákna za úsek – `meno:ms:ms_jadra/…`, najviac [`VLAKIEN_CPU`], bez nulových; nič = `-`.
+/// **H135 (nález H134 d6):** rozdiel po TID – vlákno, ktoré medzi vzorkami vzniklo (aj s menom skončeného), od nuly;
+/// TID použité znova (iné meno alebo menší čas) tiež od nuly; skončené vlákno sa nepočíta (jeho čas po `od` sa už
+/// nedá zistiť). Vlákna s rovnakým menom sa sčítajú až potom (predtým súčet podľa mena – skončené vlákno zrušilo
+/// čas nového).
+fn vlakna_usek(od: &[CasVlakna], po: &[CasVlakna]) -> String {
+    let mut podla_mena: Vec<(&str, u64, u64)> = Vec::new();
+    for (tid, m, (u, s)) in po {
+        let (pu, ps) = match od.binary_search_by_key(tid, |x| x.0) {
+            Ok(i) if od[i].1 == *m && od[i].2.0 <= *u && od[i].2.1 <= *s => od[i].2,
+            _ => (0, 0),
+        };
+        let (du, ds) = (u - pu, s - ps);
+        match podla_mena.iter_mut().find(|x| x.0 == m.as_str()) {
+            Some(x) => (x.1, x.2) = (x.1 + du, x.2 + ds),
+            None => podla_mena.push((m.as_str(), du, ds)),
+        }
+    }
+    let mut d: Vec<(&str, u64, u64)> = podla_mena
+        .into_iter()
+        .map(|(m, du, ds)| (m, (du + ds) * TIK_MS, ds * TIK_MS))
         .filter(|&(_, ms, _)| ms > 0)
         .collect();
     d.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
@@ -278,7 +293,7 @@ pub struct MeranieFilmu {
     hostitel_ns: u64,
     /// H128: začiatok úseku `FILM_CPU`, čas vlákien vtedy a súčet taktu vzoriek úseku
     cpu_od: Snimok,
-    vlakna_od: Vec<(String, (u64, u64))>,
+    vlakna_od: Vec<CasVlakna>,
     cpu_takt: (u64, u64),
 }
 
@@ -357,16 +372,22 @@ impl MeranieFilmu {
         m
     }
 
-    /// H128: čas vlákien procesu teraz (jeden malý súbor na vlákno).
-    fn vlakna(&self) -> Vec<(String, (u64, u64))> {
+    /// H128: čas vlákien procesu teraz (jeden malý súbor na vlákno). H135: meno skrátené jadrom uprostred
+    /// viacbajtového znaku nevadí (bajty → text s náhradou; predtým sa také vlákno ticho vynechalo).
+    fn vlakna(&self) -> Vec<CasVlakna> {
         let staty: Vec<String> = std::fs::read_dir(self.koren.join("proc/self/task"))
-            .map(|d| d.flatten().filter_map(|z| citaj(&z.path().join("stat"))).collect())
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|z| std::fs::read(z.path().join("stat")).ok())
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .collect()
+            })
             .unwrap_or_default();
         cas_vlakien(staty.iter().map(String::as_str))
     }
 
     /// H128: riadok `FILM_CPU` za úsek od `cpu_od` po `po` (pozri hlavičku modulu).
-    fn riadok_cpu(&self, po: &Snimok, vlakna: &[(String, (u64, u64))]) -> String {
+    fn riadok_cpu(&self, po: &Snimok, vlakna: &[CasVlakna]) -> String {
         let p = praca_minus(po.praca, self.cpu_od.praca);
         let ms = |ns: u64| ns / 1_000_000;
         let cpu_ms = self.cpu_od.cpu.zip(po.cpu).map_or("-".to_string(), |((u0, s0), (u1, s1))| {
@@ -782,9 +803,13 @@ mod skusky {
             "13 (a (b) c) S 1 2 3 4 5 6 7 8 9 10 0 0 0",
             "poškodený",
         ]);
-        let mena: Vec<&str> = v.iter().map(|(m, _)| m.as_str()).collect();
-        assert_eq!(mena, ["a__b__c", "klic", "plagaty-0", "prehravac-s3"]);
-        assert_eq!(v[2].1, (3, 3));
+        // H135: po TID (zoradené), mená ako predtým
+        let mena: Vec<(u64, &str)> = v.iter().map(|(t, m, _)| (*t, m.as_str())).collect();
+        assert_eq!(
+            mena,
+            [(9, "klic"), (10, "prehravac-s3"), (11, "plagaty-0"), (12, "plagaty-0"), (13, "a__b__c")]
+        );
+        assert_eq!((v[2].2, v[3].2), ((1, 1), (2, 2)));
         // úsek: klic +200 tikov (jadro 0), prehravac-s3 +30 (jadro 20), nové vlákno 5 (jadro 1), skončené
         // (plagaty-0) a nulové sa nepočítajú
         let po = cas_vlakien([
@@ -795,6 +820,35 @@ mod skusky {
         ]);
         assert_eq!(vlakna_usek(&v, &po), "klic:2000:0/prehravac-s3:300:200/lyra-titulky:50:10");
         assert_eq!(vlakna_usek(&po, &po), "-");
+    }
+
+    /// H135 (nález H134 d6): vlákna s rovnakým menom, z ktorých jedno medzi vzorkami skončí a nové vznikne – rozdiel
+    /// podľa TID (nové od nuly), súčet podľa mena až pri výpise; predtým skončené vlákno zrušilo čas nového (0 ms).
+    /// Opätovne použité TID s iným menom alebo menším časom = nové vlákno.
+    #[test]
+    fn h135_vlakna_podla_tid() {
+        let od = cas_vlakien([
+            "9 (klic) S 1 2 3 4 5 6 7 8 9 10 400 20 0",
+            "20 (plagaty-0) S 1 2 3 4 5 6 7 8 9 10 300 10 0",
+            "30 (plagaty-1) S 1 2 3 4 5 6 7 8 9 10 50 0 0",
+        ]);
+        let po = cas_vlakien([
+            "9 (klic) S 1 2 3 4 5 6 7 8 9 10 400 20 0",
+            // TID 20 skončilo, nové plagaty-0 (TID 21) pracovalo 100 tikov
+            "21 (plagaty-0) S 1 2 3 4 5 6 7 8 9 10 100 0 0",
+            // TID 30 opätovne použité iným vláknom
+            "30 (lyra-titulky) S 1 2 3 4 5 6 7 8 9 10 7 0 0",
+        ]);
+        assert_eq!(vlakna_usek(&od, &po), "plagaty-0:1000:0/lyra-titulky:70:0");
+        // TID opätovne použité vláknom s rovnakým menom a menším časom – od nuly
+        let po2 = cas_vlakien(["30 (plagaty-1) S 1 2 3 4 5 6 7 8 9 10 4 2 0"]);
+        assert_eq!(vlakna_usek(&od, &po2), "plagaty-1:60:20");
+        // dve živé vlákna s rovnakým menom – spolu v jednej položke
+        let po3 = cas_vlakien([
+            "20 (plagaty-0) S 1 2 3 4 5 6 7 8 9 10 310 10 0",
+            "22 (plagaty-0) S 1 2 3 4 5 6 7 8 9 10 5 5 0",
+        ]);
+        assert_eq!(vlakna_usek(&od, &po3), "plagaty-0:200:50");
     }
 
     /// H128: `FILM_CPU` až po druhom úseku (60 s), časti práce a vlákna za celých 60 s.

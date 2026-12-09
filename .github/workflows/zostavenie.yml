@@ -39,13 +39,17 @@ jobs:
       matrix:
         include:
           - { meno: "Linux x86-64", os: ubuntu-latest, gpu: Vulkan }
-          - { meno: "Linux ARM64", os: ubuntu-24.04-arm, gpu: Vulkan }
+          # H135 (nález H134 d3): ARM64 stroje GitHubu (Neoverse) majú AES a PMULL – skúšky kryptografie zlyhajú,
+          # ak by išli len softvérom (cesta PMULL = 02 X96, Cortex-A55); macOS a slabé ARM64 zatiaľ bez požiadavky
+          - { meno: "Linux ARM64", os: ubuntu-24.04-arm, gpu: Vulkan, aes: arm }
           - { meno: "Windows x86-64", os: windows-latest, gpu: D3d12 }
           - { meno: "macOS ARM64", os: macos-latest, gpu: Metal }
     runs-on: ${{ matrix.os }}
     env:
       # skúšky GPU zlyhajú, ak sa zariadenie nenájde – nič neprejde potichu
       ORCHIDEA_VYZADUJ_GPU: ${{ matrix.gpu }}
+      # H135: cesta AES/GHASH (`arm`, `x86`) – prázdna = bez požiadavky
+      ORCHIDEA_VYZADUJ_AES: ${{ matrix.aes }}
     steps:
       - uses: actions/checkout@v5
       - name: Prekladač podľa rust-toolchain.toml
@@ -59,6 +63,18 @@ jobs:
         run: |
           echo "### Zariadenia – ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
           cargo run --locked -p orchidea-gpu --example zariadenia | tee -a "$GITHUB_STEP_SUMMARY"
+      # H135 (nález H134 d3): profil procesora do súhrnu – príznaky aes/pmull (ARM64), aes/pclmulqdq (x86-64) ako
+      # doklad k požiadavke ORCHIDEA_VYZADUJ_AES
+      - name: Procesor – model a príznaky kryptografie
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -o pipefail
+          { echo "### Procesor – ${{ matrix.meno }}"; echo '```'
+            lscpu | grep -E '^(Architecture|Vendor ID|Model name|Model):' || true
+            echo "príznaky: $(grep -m1 -E '^(Features|flags)' /proc/cpuinfo | grep -o -w -E 'aes|pmull|pclmulqdq' | sort -u | tr '\n' ' ')"
+            echo "ORCHIDEA_VYZADUJ_AES=${ORCHIDEA_VYZADUJ_AES:-}"
+            echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Skúšky (ladiaci preklad)
         run: cargo test --locked --workspace
       - name: Skúšky (optimalizovaný preklad)
@@ -234,7 +250,10 @@ jobs:
             docker run --rm --memory=1g --memory-swap=1g --cpus=4 -e ORCHIDEA_BEZ_GPU=1 \
               -v "$PWD:$PWD" -w "$PWD" ubuntu:24.04 "$b" || exit 1
           done
+      # H135 (nález H134 d8): `shell: bash` = pipefail – pád meracieho programu v kontajneri (panika 101, pamäť 1 GB
+      # → OOM 137) za `| tee` už neprejde (beh 9. 12. na main: všetkých 6 programov celý výstup, bez paniky)
       - name: Meranie v obmedzenom kontajneri
+        shell: bash
         run: |
           echo "### Meranie – slabé zariadenie (4 jadrá, 1 GB, bez GPU)" >> "$GITHUB_STEP_SUMMARY"
           for e in meranie vektor dlazdice meranie_formatov aac_banka_meranie aac_spektrum_meranie; do

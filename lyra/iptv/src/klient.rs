@@ -163,7 +163,7 @@ impl PrenosSiete {
             .map_err(|z| Chyba::zo_siete(z.chyba))?;
         // H126 (nález H125 bod 4): zoznamy (M3U, XMLTV, EPG, zoznamy Xtream v JSON) – telo do konca spojenia od
         // servera, ktorý close_notify neposiela, sa prijme s upozornením do denníka (skrátený JSON, XMLTV či .gz
-        // rozbor aj tak odmietne, M3U len s úplným posledným riadkom – `nacitaj_m3u`); S3 a aktualizácie ostávajú
+        // rozbor aj tak odmietne, M3U po posledný úplný riadok – `nacitaj_m3u`, H135); S3 a aktualizácie ostávajú
         // prísne (iný klient). H131 (nález H129 d2): logá a plagáty prísne (predvolené – skrátený obrázok nie)
         if zoznam {
             o.telo.koniec_bez_close_notify(http::KoniecBezCloseNotify::Prijat(upozorni_bez_close_notify));
@@ -225,6 +225,26 @@ fn riadok_bez_close_notify(n: u64) -> Option<String> {
         m = m.saturating_mul(10);
     }
     (m == n).then(|| format!("{RIADOK_BEZ_CLOSE_NOTIFY} pocet={n}"))
+}
+
+/// **H135 (nález H134 d2):** telo M3U bez close_notify, ktoré nekončí `\n` – odreže neúplný posledný riadok (môže
+/// byť odrezaná adresa poslednej stanice); vráti počet odrezaných bajtov, `None` = telo končí `\n` (úplné).
+fn odrez_neuplny_koniec(b: &mut Vec<u8>) -> Option<usize> {
+    if b.is_empty() || b.ends_with(b"\n") {
+        return None;
+    }
+    let ponechat = b.iter().rposition(|&c| c == b'\n').map_or(0, |i| i + 1);
+    let n = b.len() - ponechat;
+    b.truncate(ponechat);
+    Some(n)
+}
+
+/// H135: riadok denníka – neúplný koniec zoznamu M3U vynechaný (počty, bez adresy a obsahu riadka).
+fn riadok_odrezany_koniec(bajtov: usize, stanic: usize) -> String {
+    format!(
+        "IPTV_UPOZORNENIE zoznam M3U: telo bez close_notify bez koncového \\n – neúplný posledný riadok ({bajtov} B) \
+         vynechaný, staníc {stanic}"
+    )
 }
 
 /// Limity tiel odpovedí.
@@ -333,14 +353,15 @@ impl Klient {
     pub fn nacitaj_m3u(&mut self, adresa: &str) -> Result<ZoznamStanic, Chyba> {
         let (mut o, url) = self.otvor_s_adresou(adresa, true)?;
         let pred = BEZ_CLOSE_NOTIFY_VLAKNA.with(std::cell::Cell::get);
-        let b = o.cele(self.limity.bajtov_m3u)?;
+        let mut b = o.cele(self.limity.bajtov_m3u)?;
         drop(o);
-        // H131 (nález H129 d2): telo do konca spojenia bez close_notify – prijme sa, len ak je posledný riadok
-        // úplný (inak skrátený zoznam: menej staníc a odrezaná adresa poslednej by sa uložili do pamäte staníc)
-        if BEZ_CLOSE_NOTIFY_VLAKNA.with(std::cell::Cell::get) != pred && !b.ends_with(b"\n") {
-            return Err(Chyba::Siet(
-                "zoznam M3U skrátený (TLS bez close_notify, posledný riadok neúplný)".into(),
-            ));
+        // H131 (nález H129 d2): telo do konca spojenia bez close_notify môže byť skrátené. H135 (nález H134 d2):
+        // bez koncového `\n` sa zoznam neodmietne celý (mnohé M3U posledný riadok neukončujú) – prijme sa po
+        // posledný úplný riadok, neúplný koniec (možno odrezaná adresa) sa zahodí; `#EXTINF` bez adresy rozbor
+        // vynechá (odchýlka). Pamäť staníc pri veľkom úbytku chráni príznak `ZoznamIptv::bez_close_notify`.
+        let mut odrezane = None;
+        if BEZ_CLOSE_NOTIFY_VLAKNA.with(std::cell::Cell::get) != pred {
+            odrezane = odrez_neuplny_koniec(&mut b);
         }
         let t = m3u::dekoduj(&b)?;
         drop(b);
@@ -359,6 +380,11 @@ impl Klient {
                     return Err(Chyba::Odpoved("odpoveď nie je zoznam M3U".into()));
                 }
                 z.odchylky.extend(t.odchylky);
+                if let Some(n) = odrezane {
+                    println!("{}", riadok_odrezany_koniec(n, z.stanice.len()));
+                    z.odchylky
+                        .push(format!("neúplný posledný riadok ({n} B) vynechaný – telo bez close_notify"));
+                }
                 Ok(z)
             }
             DruhZoznamu::HlsHlavny | DruhZoznamu::HlsMedialny => {
@@ -478,8 +504,12 @@ impl Klient {
     pub fn stanice(&mut self, z: &ZdrojIptv) -> Result<ZoznamIptv, Chyba> {
         match &z.zdroj {
             Zdroj::M3u { adresa, epg } => {
+                // H135 (nález H134 d1): telo bez close_notify (počítadlo vlákna) – príznak pre pamäť staníc
+                let pred = BEZ_CLOSE_NOTIFY_VLAKNA.with(std::cell::Cell::get);
                 let m = self.nacitaj_m3u(adresa)?;
-                Ok(ZoznamIptv::z_m3u(&z.id, &m, epg.as_deref()))
+                let mut v = ZoznamIptv::z_m3u(&z.id, &m, epg.as_deref());
+                v.bez_close_notify = BEZ_CLOSE_NOTIFY_VLAKNA.with(std::cell::Cell::get) != pred;
+                Ok(v)
             }
             Zdroj::Xtream { server, meno, heslo } => {
                 let p =
@@ -603,21 +633,64 @@ mod skusky {
         (Klient::novy(Box::new(p)), cesty)
     }
 
-    /// H131 (nález H129 d2): M3U bez close_notify sa prijme len s úplným posledným riadkom; skrátený (odrezaná
-    /// adresa poslednej stanice) je chyba siete – pamäť staníc ostane.
+    /// H131 (nález H129 d2), H135 (nález H134 d2): M3U bez close_notify a bez koncového `\n` sa neodmietne celé –
+    /// prijme sa po poslednú úplnú položku (#EXTINF + adresa), neúplný koniec (odrezaná adresa) sa zahodí
+    /// s odchýlkou; zoznam ručne robený bez `\n` na konci tak príde (bez poslednej stanice). Predtým chyba siete.
     #[test]
-    fn h131_m3u_bez_close_notify_len_uplny() {
+    fn h135_m3u_bez_close_notify_po_poslednu_uplnu() {
         let cely =
             b"#EXTM3U\n#EXTINF:-1,Prva\nhttp://iptv.test/1.ts\n#EXTINF:-1,Druha\nhttp://iptv.test/2.ts\n";
+        // odrezaná adresa poslednej stanice: prvá ostane, odrezaná nie
         let skrateny = &cely[..cely.len() - 6];
         let (mut k, _) = klient(skrateny, true);
-        let e = k.nacitaj_m3u("http://iptv.test/a.m3u").expect_err("skrátený M3U bez close_notify");
-        assert!(matches!(e, Chyba::Siet(_)), "{e:?}");
+        let z = k.nacitaj_m3u("http://iptv.test/a.m3u").expect("skrátený M3U bez close_notify");
+        assert_eq!(
+            z.stanice.iter().map(|s| s.adresa.as_str()).collect::<Vec<_>>(),
+            ["http://iptv.test/1.ts"]
+        );
+        assert!(z.odchylky.iter().any(|o| o.contains("neúplný posledný riadok")), "{:?}", z.odchylky);
+        // odrezané uprostred #EXTINF druhej stanice
+        let (mut k, _) = klient(&cely[..cely.len() - 30], true);
+        assert_eq!(k.nacitaj_m3u("http://iptv.test/a.m3u").unwrap().stanice.len(), 1);
+        // úplné telo s `\n`: obe, bez odchýlky
         let (mut k, _) = klient(cely, true);
-        assert_eq!(k.nacitaj_m3u("http://iptv.test/a.m3u").unwrap().stanice.len(), 2);
-        // riadne ukončené telo (close_notify, dĺžka tela) ako doteraz
+        let z = k.nacitaj_m3u("http://iptv.test/a.m3u").unwrap();
+        assert_eq!(z.stanice.len(), 2);
+        assert!(z.odchylky.is_empty(), "{:?}", z.odchylky);
+        // riadne ukončené telo (close_notify, dĺžka tela) ako doteraz – aj posledná bez `\n`
         let (mut k, _) = klient(skrateny, false);
         assert_eq!(k.nacitaj_m3u("http://iptv.test/a.m3u").unwrap().stanice.len(), 2);
+        // odrezanie: počty bajtov, prázdne a úplné telo bez zmeny
+        let mut b = b"a\nbc".to_vec();
+        assert_eq!(odrez_neuplny_koniec(&mut b), Some(2));
+        assert_eq!(b, b"a\n");
+        let mut b = b"abc".to_vec();
+        assert_eq!((odrez_neuplny_koniec(&mut b), b.len()), (Some(3), 0));
+        let mut b = b"a\n".to_vec();
+        assert_eq!((odrez_neuplny_koniec(&mut b), b.len()), (None, 2));
+        assert_eq!(odrez_neuplny_koniec(&mut Vec::new()), None);
+        let r = riadok_odrezany_koniec(6, 1);
+        assert!(
+            r.starts_with("IPTV_UPOZORNENIE zoznam M3U") && r.ends_with("(6 B) vynechaný, staníc 1"),
+            "{r}"
+        );
+    }
+
+    /// H135 (nález H134 d1): `stanice` zdroja M3U nesie príznak tela bez close_notify (pamäť staníc podľa neho).
+    #[test]
+    fn h135_stanice_m3u_priznak_bez_close_notify() {
+        let cely = b"#EXTM3U\n#EXTINF:-1,Prva\nhttp://iptv.test/1.ts\n";
+        let zdroj = ZdrojIptv {
+            id: "z1".into(),
+            menovka: "Skúška".into(),
+            zdroj: Zdroj::M3u { adresa: "http://iptv.test/a.m3u".into(), epg: None },
+        };
+        let (mut k, _) = klient(cely, true);
+        let z = k.stanice(&zdroj).unwrap();
+        assert!(z.bez_close_notify);
+        assert_eq!(z.stanice.len(), 1);
+        let (mut k, _) = klient(cely, false);
+        assert!(!k.stanice(&zdroj).unwrap().bez_close_notify);
     }
 
     /// H131 (nález H129 d2): zoznamy (M3U, JSON Xtream, XMLTV) cez `posli_zoznam`, ostatné (logá, plagáty –
