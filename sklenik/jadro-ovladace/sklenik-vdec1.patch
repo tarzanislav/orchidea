@@ -9,7 +9,7 @@
  
  #include "vdec_1.h"
  #include "vdec_helpers.h"
-@@ -22,6 +24,46 @@
+@@ -22,6 +24,79 @@
  
  #define MC_SIZE			(4096 * 4)
  
@@ -53,16 +53,52 @@
 +	}
 +}
 +
++/*
++ * H136 (ORCHIDEA OS): takt VDEC_1 podľa obsahu. Hlavné jadro nastaví VDEC_1 napevno na 666 MHz aj pre film
++ * 1080p25, ktorý potrebuje zlomok výkonu 4K30 (makroblokov za sekundu: 1080p25 204 000, 4K30 983 040).
++ * KLÍČ zapíše želaný takt (MHz) pred otvorením dekodéra; 0 = 666 MHz ako hlavné jadro (predvolené – bez
++ * zmeny), povolené 500, 400, 333, 250 (delidlá pevných PLL). Takt sa mení pred spustením procesora
++ * dekodéra pri zastavených hodinách (ako sklenik_hevc.c). Zmena platí od ďalšieho spustenia dekodéra.
++ * /sys/module/meson_vdec/parameters/sklenik_takt_vdec1_mhz
++ */
++static int sklenik_takt_vdec1_mhz;
++module_param(sklenik_takt_vdec1_mhz, int, 0644);
++MODULE_PARM_DESC(sklenik_takt_vdec1_mhz, "H136: takt VDEC_1 v MHz (0 = 666 ako hlavné jadro; 500, 400, 333, 250)");
++
++static void sklenik_takt_vdec1(struct amvdec_core *core)
++{
++	int mhz = READ_ONCE(sklenik_takt_vdec1_mhz);
++	unsigned long hz;
++
++	if (mhz != 500 && mhz != 400 && mhz != 333 && mhz != 250)
++		return;
++	hz = mhz * 1000000UL + 666666;
++	clk_disable_unprepare(core->vdec_1_clk);
++	if (clk_set_rate(core->vdec_1_clk, hz))
++		dev_warn(core->dev_dec, "sklenik H136: takt VDEC_1 %d MHz sa nenastavil\n", mhz);
++	if (clk_prepare_enable(core->vdec_1_clk)) {
++		/* poistka: späť na takt hlavného jadra (vdec_1_stop hodiny vypína – musia byť zapnuté) */
++		clk_set_rate(core->vdec_1_clk, 666666666);
++		if (clk_prepare_enable(core->vdec_1_clk))
++			dev_err(core->dev_dec, "sklenik H136: hodiny VDEC_1 sa nezapli\n");
++		return;
++	}
++	dev_info(core->dev_dec, "sklenik H136: takt VDEC_1 %lu Hz\n", clk_get_rate(core->vdec_1_clk));
++}
++
  static int
  vdec_1_load_firmware(struct amvdec_session *sess, const char *fwname)
  {
-@@ -234,6 +276,10 @@
+@@ -234,6 +309,13 @@
  	else
  		amvdec_clear_dos_bits(core, MDEC_PIC_DC_CTRL, BIT(17));
  
 +	/* R237: pokusné zápisy (len počas skúšky videa) */
 +	if (sklenik_zapisy[0])
 +		sklenik_pokusne_zapisy(core);
++
++	/* H136: takt VDEC_1 podľa obsahu (parameter 0 = bez zmeny) */
++	sklenik_takt_vdec1(core);
 +
  	/* Enable firmware processor */
  	amvdec_write_dos(core, MPSR, 1);

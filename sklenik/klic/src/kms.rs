@@ -1932,7 +1932,10 @@ impl Kms {
             return Err(io::Error::other("OSD: rovine chýba FB_ID alebo CRTC_ID"));
         };
         let vypnuta = (rovina, vec![(fb, 0), (crtc, 0)]);
-        if rovina != self.rovina || self.vyskusaj(std::slice::from_ref(&vypnuta)) {
+        if rovina == self.rovina && self.zmensi_hlavnu_rovinu() {
+            // H136: OSD na hlavnej rovine – namiesto vypnutia malý priehľadný buffer (jedno nastavenie ako doteraz;
+            // vypnutá rovina G12A/SM1 by podľa hypotézy čítala celé OSD ďalej – pozri `zmensi_hlavnu_rovinu`)
+        } else if rovina != self.rovina || self.vyskusaj(std::slice::from_ref(&vypnuta)) {
             self.uplatni_s(&[vypnuta], 0)?;
         } else if let (Some(p), Some(m)) = (self.priehladny.as_ref(), self.rezim.map(|r| self.rezimy[r])) {
             self.uplatni_s(&[(rovina, self.rovina_s(p, &m))], 0)?;
@@ -1944,6 +1947,29 @@ impl Kms {
             o.zapnute = false;
         }
         Ok(())
+    }
+
+    /// **H136 – malá hlavná rovina namiesto veľkého OSD:** ovládač meson-drm pri vypnutí hlavnej roviny na G12A/SM1
+    /// len odpojí OSD1 od zmiešania (`meson_plane_atomic_disable`: bit `VIU_OSD1_POSTBLD_SRC_OSD1` v
+    /// `OSD1_BLEND_SRC_CTRL`); povolenie bloku OSD1 vo `VIU_OSD1_CTRL_STAT` a okno buffra ostávajú z posledného
+    /// nastavenia → obvod OSD pravdepodobne číta posledný buffer ďalej (hypotéza – skryté OSD 1920 × 1080 ARGB pri
+    /// 50 Hz ≈ 415 MB/s). Preto malý priehľadný buffer (štvrtina režimu, ARGB8888, roztiahnutý – ten istý ako
+    /// „priehľadná“ hlavná rovina pri videu): obvod číta ~0,5 MB na obnovenie namiesto 8,3 MB. Nastavenie čaká na
+    /// uplatnenie (registre OSD zapíše prerušenie pri obnovení). `false` = nedá sa (bez ARGB8888, skúška nanečisto
+    /// zlyhala, chyba) – volajúci rovinu vypne ako doteraz.
+    fn zmensi_hlavnu_rovinu(&mut self) -> bool {
+        let Some(m) = self.rezim.map(|r| self.rezimy[r]) else { return false };
+        if self.priehladny.is_none() && self.formaty.contains(&ARGB8888) {
+            let k = Kreslenie {
+                sirka: (m.hdisplay as u32).div_ceil(4),
+                vyska: (m.vdisplay as u32).div_ceil(4),
+                bitov: 32,
+            };
+            self.priehladny = self.novy_buffer_f(k, ARGB8888).ok();
+        }
+        let Some(p) = self.priehladny.as_ref() else { return false };
+        let mala = (self.rovina, self.rovina_s(p, &m));
+        self.vyskusaj(std::slice::from_ref(&mala)) && self.uplatni_s(&[mala], 0).is_ok()
     }
 
     /// Rovina pre OSD: prekryvné roviny ARGB, potom hlavná – každá so `zpos` nad videom (skúška nanečisto).
@@ -2131,6 +2157,10 @@ impl Kms {
         {
             ostatne.extend(self.vypnutie_roviny(o.rovina.0));
         }
+        // H136: viditeľné OSD na hlavnej rovine – pred vypnutím malý priehľadný buffer (`zmensi_hlavnu_rovinu`)
+        if self.osd.as_ref().is_some_and(|o| o.zapnute && o.rovina.0 == self.rovina) {
+            let _ = self.zmensi_hlavnu_rovinu();
+        }
         let mut bez_hlavnej = ostatne.clone();
         bez_hlavnej.extend(self.vypnutie_roviny(self.rovina));
         let ok = self.uplatni(&bez_hlavnej, false).is_ok()
@@ -2179,6 +2209,23 @@ impl Kms {
         self.uplatni_s(&[(video, vec![(v.fb_id, 0), (v.crtc_id, 0)])], 0)?;
         self.video_docasne_vypnute = true;
         self.pust_drzanu();
+        Ok(())
+    }
+
+    /// **H136 – kópia snímky v pauze:** rovina videa ukáže snímku `fb` (rovnaký rozmer ako zobrazená – zdroj a cieľ
+    /// sa nemenia) a **počká**, kým ju jadro uplatní (bez `ATOMIC_NONBLOCK`, bez udalosti) – po návrate obvod obrazu
+    /// predošlú snímku dekodéra už nečíta a dekodér ju smie dostať späť. Len keď rovina videa práve ukazuje vlastnú
+    /// snímku (nie dočasne vypnutá, nie držaná snímka predošlej stanice); inak chyba a nič sa nemení.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn zobraz_snimku_hned(&mut self, fb: u32) -> io::Result<()> {
+        let (Some(v), Some(video)) = (self.ids_videa, self.video) else {
+            return Err(io::Error::other("karta nemá rovinu videa"));
+        };
+        if !self.video_zapnute || self.video_docasne_vypnute || self.drzana.is_some() {
+            return Err(io::Error::other("rovina videa neukazuje vlastnú snímku"));
+        }
+        self.uplatni_s(&[(video, vec![(v.fb_id, fb as u64)])], 0)?;
+        self.video_fb = Some(fb);
         Ok(())
     }
 
