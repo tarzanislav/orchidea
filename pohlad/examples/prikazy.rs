@@ -15,6 +15,10 @@
 //! - `prikazy herbar <katalóg> pridaj <priečinok> [--bez-podpriecinkov]` / `obnov` / `znova` / `hladaj <dotaz>` – katalóg
 //!   fotiek; `hladaj` vypíše riadok `ZAZNAM cesta | dátum | fotoaparát | kľúče` na každý nájdený súbor
 //! - `prikazy zmensi <vstup> <výstup.surove> <šírka> <výška>` – zmenšenie a surové vzorky (ako `formaty prevod`)
+//! - `prikazy gpu <fotka> [šírka výška] [--opakovani N]` – meranie zobrazenia fotky na GPU proti procesoru (V3):
+//!   riadky `ZARIADENIE popis` / `NEDOSTUPNE dôvod` a pre každé GPU, mierku (prispôsobené, 1:1, 2×) a úpravu (bez,
+//!   živá sýtosť) `ZOBRAZENIE zariadenie | mierka m | úprava | procesor ms | gpu_prva ms | gpu ms | rozdielnych n |
+//!   najviac k`; predvolene okno 1920 × 1080 a 9 opakovaní
 //! - `prikazy klavesnica <rozloženie.xkb>` – rozloženie klávesnice XKB (okno pre Linux): riadok
 //!   `K evdev stlačené zamknuté skupina symbol znak` pre každý kláves a kombináciu modifikátorov (na porovnanie s libxkbcommon)
 
@@ -364,6 +368,30 @@ fn spusti(a: &[String]) -> Result<(), String> {
                 }
                 x => Err(format!("neznámy príkaz katalógu fotografií (Herbár): {x}")),
             }
+        }
+        Some("gpu") if a.len() >= 3 => {
+            let data = std::fs::read(&a[2]).map_err(|e| e.to_string())?;
+            let obraz = orchidea_formaty::citaj(&data, &Limity::default()).map_err(|e| e.to_string())?;
+            let cislo = |i: usize, p: usize| a.get(i).and_then(|v| v.parse().ok()).unwrap_or(p);
+            let (sirka, vyska) = if a.len() >= 5 && !a[3].starts_with("--") { (cislo(3, 1920), cislo(4, 1080)) } else { (1920, 1080) };
+            let opakovani = hodnota(a, "--opakovani").and_then(|v| v.parse().ok()).unwrap_or(9);
+            let (zariadenia, dovody) = orchidea_gpu::zariadenie::vsetky_zariadenia();
+            for z in &zariadenia {
+                println!("ZARIADENIE {}", z.popis());
+            }
+            for d in &dovody {
+                println!("NEDOSTUPNE {d}");
+            }
+            println!("FOTKA {} × {} · okno {sirka} × {vyska} · {opakovani} opakovaní", obraz.sirka, obraz.vyska);
+            let riadky =
+                orchidea_pohlad::prehliadac::zmeraj_zobrazenie(obraz, sirka, vyska, opakovani).map_err(|e| e.to_string())?;
+            for r in riadky {
+                println!(
+                    "ZOBRAZENIE {} | mierka {:.2} | {} | procesor {:.1} ms | gpu_prva {:.1} ms | gpu {:.1} ms | rozdielnych {} | najviac {}",
+                    r.zariadenie, r.mierka, r.uprava, r.procesor_ms, r.gpu_prva_ms, r.gpu_ms, r.rozdielnych, r.najviac
+                );
+            }
+            Ok(())
         }
         Some("klavesnica") if a.len() == 3 => {
             let t = std::fs::read_to_string(&a[2]).map_err(|e| e.to_string())?;

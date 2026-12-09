@@ -4761,6 +4761,123 @@ fn kresli_nahlad(k: &mut Kreslic, n: &Snimka, cx: i32, cy: i32) {
 }
 
 /// Zloží bod s alfou na šachovnicu (políčka 8 × 8 bodov rozhrania; `x`, `y` a `m` v pixeloch).
+/// Jeden riadok merania [`zmeraj_zobrazenie`].
+#[derive(Debug, Clone)]
+pub struct MeranieZobrazenia {
+    /// zariadenie GPU (popis)
+    pub zariadenie: String,
+    /// pixelov obrazovky na bod fotky
+    pub mierka: f32,
+    /// živá úprava: „bez“ alebo „sýtosť“
+    pub uprava: &'static str,
+    /// medián snímky na procesore (ms) – pri úprave vrátane úprav úrovní pyramídy (živý náhľad bez GPU)
+    pub procesor_ms: f64,
+    /// prvá snímka na GPU vrátane nahrania úrovne (ms)
+    pub gpu_prva_ms: f64,
+    /// medián ďalších snímok na GPU (ms)
+    pub gpu_ms: f64,
+    /// bodov, v ktorých sa GPU líši od procesora, a najväčší rozdiel zložky (0–255)
+    pub rozdielnych: usize,
+    pub najviac: u32,
+}
+
+/// V3 krok 3 – meranie zobrazenia fotky na skutočnom GPU (príkaz `prikazy gpu`): plocha `sirka × vyska` s fotkou
+/// prispôsobenou, 1 : 1 a 2× priblíženou, bez úpravy a so živou sýtosťou – procesor (ako okno Pohľadu) proti každému
+/// GPU (`gpu::vsetky_zariadenia`, aj vektorový vykonávač). Čas procesora a GPU je medián `opakovani` snímok; prvá
+/// snímka GPU zvlášť (nahranie úrovne do trvalého bufferu).
+pub fn zmeraj_zobrazenie(
+    obraz: Obraz,
+    sirka: usize,
+    vyska: usize,
+    opakovani: usize,
+) -> orchidea_jadro::Vysledok<Vec<MeranieZobrazenia>> {
+    let s = Arc::new(Snimka::z_obrazu(obraz, String::new())?);
+    let opakovani = opakovani.max(1);
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let prisposobena = (sirka as f32 / s.sirka as f32).min(vyska as f32 / s.vyska as f32);
+    let zariadenia = orchidea_gpu::zariadenie::vsetky_zariadenia().0;
+    let mut von = Vec::new();
+    for zp in [prisposobena, 1.0, 2.0] {
+        // stred fotky v strede plochy
+        let ox = sirka as f32 / 2.0 - s.sirka as f32 * zp / 2.0;
+        let oy = vyska as f32 / 2.0 - s.vyska as f32 * zp / 2.0;
+        let ixs: Vec<f32> = (0..sirka).map(|x| (x as f32 + 0.5 - ox) / zp).collect();
+        let iys: Vec<f32> = (0..vyska).map(|y| (y as f32 + 0.5 - oy) / zp).collect();
+        for (meno, uprava) in [("bez", UpravaBodov::Ziadna), ("sýtosť", UpravaBodov::Sytost(1.5))] {
+            // procesor: to isté ako kresli_prehliadac pri jednej fotke (živá úprava – úrovne pyramídy nanovo)
+            let mut ocak = Vec::new();
+            let mut casy = Vec::new();
+            for _ in 0..opakovani {
+                let t = std::time::Instant::now();
+                let upravena;
+                let b: &Snimka = match uprava {
+                    UpravaBodov::Ziadna => &s,
+                    _ => {
+                        upravena = s.s_upravou(zp, &uprava);
+                        &upravena
+                    }
+                };
+                let st = b.stlpce(&ixs, zp);
+                let mut body = vec![0u32; sirka * vyska];
+                paralel::pre_kusy(&mut body, sirka.max(1), |y, riadok| {
+                    let iy = iys[y];
+                    if iy < 0.0 || iy >= b.vyska as f32 {
+                        return;
+                    }
+                    let r = b.riadok_stlpcov(&st, iy);
+                    for (x, o) in riadok.iter_mut().enumerate() {
+                        let ix = ixs[x];
+                        if ix >= 0.0 && ix < b.sirka as f32 {
+                            *o = na_pozadi(b.bod_stlpca(&st, x, r), x, y, 1.0);
+                        }
+                    }
+                });
+                casy.push(t.elapsed().as_secs_f64() * 1e3);
+                ocak = body;
+            }
+            let procesor_ms = median(casy);
+            for z in &zariadenia {
+                let mut g = GpuFotky::nove(z.clone());
+                let t = std::time::Instant::now();
+                let Some(mut body) = g.kresli(&s, &ixs, &iys, zp, 0, 8, 0, &uprava) else { continue };
+                let gpu_prva_ms = t.elapsed().as_secs_f64() * 1e3;
+                let mut casy = Vec::new();
+                for _ in 0..opakovani {
+                    let t = std::time::Instant::now();
+                    if let Some(b) = g.kresli(&s, &ixs, &iys, zp, 0, 8, 0, &uprava) {
+                        body = b;
+                    }
+                    casy.push(t.elapsed().as_secs_f64() * 1e3);
+                }
+                // body mimo fotky: procesor ich nechal 0 (= pozadie 0 pri GPU)
+                let rozdielnych = body.iter().zip(&ocak).filter(|(a, b)| a != b).count();
+                let najviac = body
+                    .iter()
+                    .zip(&ocak)
+                    .flat_map(|(a, b)| {
+                        (0..3).map(move |c| ((a >> (8 * c)) & 255).abs_diff((b >> (8 * c)) & 255))
+                    })
+                    .max()
+                    .unwrap_or(0);
+                von.push(MeranieZobrazenia {
+                    zariadenie: z.popis().to_string(),
+                    mierka: zp,
+                    uprava: meno,
+                    procesor_ms,
+                    gpu_prva_ms,
+                    gpu_ms: median(casy),
+                    rozdielnych,
+                    najviac,
+                });
+            }
+        }
+    }
+    Ok(von)
+}
+
 fn na_pozadi(b: [u8; 4], x: usize, y: usize, m: f32) -> Farba {
     // nepriehľadný bod: (v · 255 + 127) / 255 = v – šachovnica netreba
     if b[3] == 255 {
@@ -5425,6 +5542,25 @@ mod skusky_mierky {
                         assert!(najviac <= 1, "{meno}: z {zp}, ({ox}, {oy}), m {m}: rozdiel {najviac}");
                     }
                 }
+            }
+        }
+    }
+
+    /// Meranie `prikazy gpu`: každé zariadenie, tri mierky, bez úpravy aj so sýtosťou – vektorový vykonávač a Vulkan
+    /// (llvmpipe) bod po bode ako procesor, časy kladné.
+    #[test]
+    fn meranie_zobrazenia_na_gpu() {
+        let (w, h) = (203usize, 151usize);
+        let v: Vec<u8> = (0..w * h).flat_map(|i| [(i * 7) as u8, (i / w * 3) as u8, (i % w) as u8]).collect();
+        let o = Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(v)).unwrap();
+        let r = zmeraj_zobrazenie(o, 160, 120, 1).unwrap();
+        assert!(r.len() >= 6, "aspoň vektorový vykonávač × 3 mierky × 2 úpravy");
+        for m in &r {
+            assert!(m.procesor_ms > 0.0 && m.gpu_ms > 0.0 && m.gpu_prva_ms > 0.0, "{m:?}");
+            if m.zariadenie.starts_with("Procesor") || m.zariadenie.contains("llvmpipe") {
+                assert_eq!(m.rozdielnych, 0, "{m:?}");
+            } else {
+                assert!(m.najviac <= 1, "{m:?}");
             }
         }
     }
