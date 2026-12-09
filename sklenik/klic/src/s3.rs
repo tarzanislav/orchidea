@@ -10493,7 +10493,10 @@ mod skusky {
             // dva kroky naraz (podržaná šípka) – časti oboch klávesov; aj od prvej karty (tieň pod menu → celé)
             for zaciatok in [false, true] {
                 if zaciatok {
-                    for kl in [Kluc::Zaciatok, Kluc::Hore] {
+                    // H121: hlavička knižnice má jediný prvok („Filtre:“) – v knižnici od prvej karty
+                    let od: &[Kluc] =
+                        if kniznica { &[Kluc::Zaciatok] } else { &[Kluc::Zaciatok, Kluc::Hore] };
+                    for &kl in od {
                         r.kluc(kl);
                         vzor.kluc(kl);
                     }
@@ -11067,12 +11070,14 @@ mod skusky {
             ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(st, Zalozka::Filmy))),
             &mut VysledokS3::nic(),
         );
-        // Ponuka v knižnici → panel → Nastavenia (5× ▼) → vlákno načíta údaje → nastavenia nad knižnicou
+        // Ponuka v knižnici → panel → Nastavenia (H121: za Náhodným výberom a Filtrami 6× ▼) → vlákno načíta údaje
+        // → nastavenia nad knižnicou
         r.kluc(Kluc::Ponuka);
         assert_eq!(r.menu.zamerana(), Some(orchidea_tv::s3::PolozkaNavigacie::Filmy));
-        for _ in 0..4 {
+        for _ in 0..6 {
             r.kluc(Kluc::Dole);
         }
+        assert_eq!(r.menu.zamerana(), Some(orchidea_tv::s3::PolozkaNavigacie::Nastavenia));
         assert_eq!(r.kluc(Kluc::Ok).prikazy, vec![PrikazS3::Nastavenia]);
         let v = r.sprava(SpravaS3::Nastavenia(Box::default()));
         assert_eq!(v.krok, KrokS3::Kresli);
@@ -11165,6 +11170,11 @@ mod skusky {
             ..Default::default()
         };
         tx.send(PrikazS3::Polozky(Box::new(f.clone()))).unwrap();
+        // H121: raz za beh riadok, či súhrn nesie krajinu pôvodu (bez hodnôt)
+        assert!(matches!(
+            srx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            SpravaS3::Zaznam(z) if z == "S3: súhrn – krajina pôvodu v 0 z 1 titulov"
+        ));
         match srx.recv_timeout(Duration::from_secs(10)).unwrap() {
             SpravaS3::Kniznica(orchidea_tv::s3::UdalostKniznice::Strana(f2, strana)) => {
                 assert_eq!(*f2, f, "ten istý filter späť");
