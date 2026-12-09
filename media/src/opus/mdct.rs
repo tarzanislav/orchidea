@@ -35,11 +35,29 @@ fn jednotkovy(uhol: f64) -> Komplex {
 }
 
 /// Plán FFT dĺžky `n` (n = 2^a · 3^b · 5^c): rozklad na základy a koreňe jednotky `e^(−2πik/n)`.
+///
+/// **H128 (chladný systém):** výpočet je ten istý ako pôvodná rekurzia (decimácia v čase, `RekurzivnaFft`
+/// ostala ako referencia v skúškach) – rovnaké násobenia a sčítania v rovnakom poradí, výsledok **bit po bite
+/// rovnaký** – ale bez rekurzie a bez delenia so zvyškom pri každom otočení: listy rekurzie sa naplnia vopred
+/// vypočítaným poradím vstupu ([`PlanFft::poradie`]), úrovne sa počítajú od najhlbšej po celú dĺžku nad súvislými
+/// úsekmi a otočenia aj matice malých DFT sú v tabuľkách. Na 02 X96 (Cortex-A55) bolo delenie 64-bitovým UDIV
+/// (desiatky taktov) pri každom z r² koreňov motýľa – AC-3 počíta IFFT 128 a 64 pri každom bloku.
 #[derive(Clone, Debug)]
 pub(crate) struct PlanFft {
     n: usize,
-    zaklady: Vec<usize>,
-    korene: Vec<Komplex>,
+    /// `von[i] = vstup[poradie[i]]` – listy rekurzie (číslice indexu v zmiešanej sústave obrátene).
+    poradie: Vec<u32>,
+    /// Úrovne od najhlbšej: (základ r, dĺžka úseku m, otočenia `[k·r + q] = korene[q·k·n/m]` pre k < m/r,
+    /// matica DFT `[s·r + q] = korene[(q·s·d·n/m) mod n]`).
+    urovne: Vec<Uroven>,
+}
+
+#[derive(Clone, Debug)]
+struct Uroven {
+    r: usize,
+    m: usize,
+    otocenia: Vec<Komplex>,
+    dft: Vec<Komplex>,
 }
 
 impl PlanFft {
@@ -53,35 +71,120 @@ impl PlanFft {
             }
         }
         assert_eq!(m, 1, "FFT: dĺžka {n} nie je 2^a·3^b·5^c");
-        let korene = (0..n).map(|k| jednotkovy(-2.0 * core::f64::consts::PI * k as f64 / n as f64)).collect();
-        PlanFft { n, zaklady, korene }
+        let korene: Vec<Komplex> =
+            (0..n).map(|k| jednotkovy(-2.0 * core::f64::consts::PI * k as f64 / n as f64)).collect();
+        // listy: úsek von dĺžky m na úrovni u berie vstup od `zac` s krokom `krok` (ako rekurzia)
+        let mut poradie = vec![0u32; n];
+        fn listy(zaklady: &[usize], zac: usize, krok: usize, von: &mut [u32]) {
+            let m = von.len();
+            if m == 1 {
+                von[0] = zac as u32;
+                return;
+            }
+            let r = zaklady[0];
+            let d = m / r;
+            for q in 0..r {
+                listy(&zaklady[1..], zac + q * krok, krok * r, &mut von[q * d..(q + 1) * d]);
+            }
+        }
+        if n > 0 {
+            listy(&zaklady, 0, 1, &mut poradie);
+        }
+        let mut urovne = Vec::new();
+        let mut m = n;
+        for &r in &zaklady {
+            let d = m / r;
+            let mierka = n / m;
+            let mut otocenia = Vec::with_capacity(d * r);
+            for k in 0..d {
+                for q in 0..r {
+                    otocenia.push(korene[(q * k * mierka) % n]);
+                }
+            }
+            let mut dft = Vec::with_capacity(r * r);
+            for s in 0..r {
+                for q in 0..r {
+                    dft.push(korene[(q * s * d * mierka) % n]);
+                }
+            }
+            urovne.push(Uroven { r, m, otocenia, dft });
+            m = d;
+        }
+        urovne.reverse();
+        PlanFft { n, poradie, urovne }
     }
 
-    /// Dopredná FFT (decimácia v čase, rekurzívne): `von[k] = Σ_j vstup[j·krok] · e^(−2πijk/m)`.
-    pub(crate) fn fft(&self, vstup: &[Komplex], krok: usize, von: &mut [Komplex], uroven: usize) {
-        let m = von.len();
-        if m == 1 {
-            von[0] = vstup[0];
-            return;
+    /// Dopredná FFT: `von[k] = Σ_j vstup[j] · e^(−2πijk/n)` (`vstup` aj `von` dĺžky n). Bitovo rovnaká ako
+    /// pôvodnej rekurzii (pozri opis plánu).
+    pub(crate) fn fft(&self, vstup: &[Komplex], von: &mut [Komplex]) {
+        let n = self.n;
+        let (vstup, von) = (&vstup[..n], &mut von[..n]);
+        for (v, &j) in von.iter_mut().zip(&self.poradie) {
+            *v = vstup[j as usize];
         }
-        let r = self.zaklady[uroven];
-        let d = m / r;
-        for q in 0..r {
-            self.fft(&vstup[q * krok..], krok * r, &mut von[q * d..(q + 1) * d], uroven + 1);
-        }
-        let mierka = self.n / m; // index koreňa celej dĺžky
-        let mut a = [Komplex::default(); 5];
-        for k in 0..d {
-            for (q, aq) in a.iter_mut().enumerate().take(r) {
-                // otočenie (twiddle) e^(−2πi·q·k/m) pred motýľom
-                *aq = von[q * d + k].nasob(self.korene[(q * k * mierka) % self.n]);
+        for u in &self.urovne {
+            match u.r {
+                4 => Self::uroven4(u, von),
+                2 => Self::uroven2(u, von),
+                _ => Self::uroven(u, von),
             }
-            for s in 0..r {
-                let mut suma = a[0];
-                for (q, aq) in a.iter().enumerate().take(r).skip(1) {
-                    suma = suma.plus(aq.nasob(self.korene[(q * s * d * mierka) % self.n]));
+        }
+    }
+
+    /// Úroveň so základom 4 – rozpísaná slučka `uroven` (rovnaké operácie v rovnakom poradí).
+    #[inline]
+    fn uroven4(u: &Uroven, von: &mut [Komplex]) {
+        let d = u.m / 4;
+        let w: &[Komplex; 16] = u.dft[..16].try_into().expect("matica 4 × 4");
+        for usek in von.chunks_exact_mut(u.m) {
+            let (u0, zvysok) = usek.split_at_mut(d);
+            let (u1, zvysok) = zvysok.split_at_mut(d);
+            let (u2, u3) = zvysok.split_at_mut(d);
+            for (k, t) in u.otocenia.chunks_exact(4).enumerate() {
+                let a0 = u0[k].nasob(t[0]);
+                let a1 = u1[k].nasob(t[1]);
+                let a2 = u2[k].nasob(t[2]);
+                let a3 = u3[k].nasob(t[3]);
+                u0[k] = a0.plus(a1.nasob(w[1])).plus(a2.nasob(w[2])).plus(a3.nasob(w[3]));
+                u1[k] = a0.plus(a1.nasob(w[5])).plus(a2.nasob(w[6])).plus(a3.nasob(w[7]));
+                u2[k] = a0.plus(a1.nasob(w[9])).plus(a2.nasob(w[10])).plus(a3.nasob(w[11]));
+                u3[k] = a0.plus(a1.nasob(w[13])).plus(a2.nasob(w[14])).plus(a3.nasob(w[15]));
+            }
+        }
+    }
+
+    /// Úroveň so základom 2.
+    #[inline]
+    fn uroven2(u: &Uroven, von: &mut [Komplex]) {
+        let d = u.m / 2;
+        let (w1, w3) = (u.dft[1], u.dft[3]);
+        for usek in von.chunks_exact_mut(u.m) {
+            let (u0, u1) = usek.split_at_mut(d);
+            for (k, t) in u.otocenia.chunks_exact(2).enumerate() {
+                let a0 = u0[k].nasob(t[0]);
+                let a1 = u1[k].nasob(t[1]);
+                u0[k] = a0.plus(a1.nasob(w1));
+                u1[k] = a0.plus(a1.nasob(w3));
+            }
+        }
+    }
+
+    /// Všeobecná úroveň (základ 3 a 5 – CELT).
+    fn uroven(u: &Uroven, von: &mut [Komplex]) {
+        let (r, d) = (u.r, u.m / u.r);
+        let mut a = [Komplex::default(); 5];
+        for usek in von.chunks_exact_mut(u.m) {
+            for k in 0..d {
+                for (q, aq) in a.iter_mut().enumerate().take(r) {
+                    *aq = usek[q * d + k].nasob(u.otocenia[k * r + q]);
                 }
-                von[k + s * d] = suma;
+                for s in 0..r {
+                    let mut suma = a[0];
+                    for (q, aq) in a.iter().enumerate().take(r).skip(1) {
+                        suma = suma.plus(aq.nasob(u.dft[s * r + q]));
+                    }
+                    usek[k + s * d] = suma;
+                }
             }
         }
     }
@@ -112,7 +215,7 @@ impl SpatnaMdct {
             .map(|j| Komplex { re: x[2 * j * krok], im: x[(n - 1 - 2 * j) * krok] }.nasob(self.pred[j]))
             .collect();
         let mut w = vec![Komplex::default(); n / 2];
-        self.fft.fft(&z, 1, &mut w, 0);
+        self.fft.fft(&z, &mut w);
         for p in 0..n / 2 {
             let s = w[p].nasob(self.po[p]);
             u[2 * p] = s.re;
@@ -165,6 +268,97 @@ pub fn okno_celt() -> Vec<f32> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// Pôvodná rekurzívna FFT (do H128, ORCHIDEA) – referencia pre bitovú zhodu s [`PlanFft::fft`].
+    struct RekurzivnaFft {
+        n: usize,
+        zaklady: Vec<usize>,
+        korene: Vec<Komplex>,
+    }
+
+    impl RekurzivnaFft {
+        fn nova(n: usize) -> RekurzivnaFft {
+            let mut zaklady = Vec::new();
+            let mut m = n;
+            for r in [4, 2, 3, 5] {
+                while m.is_multiple_of(r) {
+                    zaklady.push(r);
+                    m /= r;
+                }
+            }
+            let korene =
+                (0..n).map(|k| jednotkovy(-2.0 * core::f64::consts::PI * k as f64 / n as f64)).collect();
+            RekurzivnaFft { n, zaklady, korene }
+        }
+
+        fn fft(&self, vstup: &[Komplex], krok: usize, von: &mut [Komplex], uroven: usize) {
+            let m = von.len();
+            if m == 1 {
+                von[0] = vstup[0];
+                return;
+            }
+            let r = self.zaklady[uroven];
+            let d = m / r;
+            for q in 0..r {
+                self.fft(&vstup[q * krok..], krok * r, &mut von[q * d..(q + 1) * d], uroven + 1);
+            }
+            let mierka = self.n / m;
+            let mut a = [Komplex::default(); 5];
+            for k in 0..d {
+                for (q, aq) in a.iter_mut().enumerate().take(r) {
+                    *aq = von[q * d + k].nasob(self.korene[(q * k * mierka) % self.n]);
+                }
+                for s in 0..r {
+                    let mut suma = a[0];
+                    for (q, aq) in a.iter().enumerate().take(r).skip(1) {
+                        suma = suma.plus(aq.nasob(self.korene[(q * s * d * mierka) % self.n]));
+                    }
+                    von[k + s * d] = suma;
+                }
+            }
+        }
+    }
+
+    /// H128: iteratívna FFT s tabuľkami = pôvodná rekurzia **bit po bite** (aj znamienko nuly) na náhodných
+    /// vstupoch, nulách, ±0, veľkých a malých číslach – dĺžky AC-3 (64, 128) aj CELT (60, 120, 240, 480).
+    #[test]
+    fn iterativna_fft_bitovo_ako_rekurzia() {
+        let mut x = 0x9e37_79b9u32;
+        let mut nahodne = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        for n in [1usize, 2, 4, 8, 64, 128, 60, 120, 240, 480, 30, 15] {
+            let plan = PlanFft::novy(n);
+            let r = RekurzivnaFft::nova(n);
+            for pokus in 0..40 {
+                let vstup: Vec<Komplex> = (0..n)
+                    .map(|i| {
+                        let mut v = || match pokus % 4 {
+                            0 => (nahodne() as i32) as f32 / 2.0e9,
+                            1 => f32::from_bits(nahodne() & 0xbfff_ffff), // aj podnormálne, bez NaN a ∞
+                            2 => [0.0, -0.0, 1.0, -1.0][(i + pokus) % 4],
+                            _ => (nahodne() >> 8) as f32 * if nahodne() & 1 == 0 { 1.0 } else { -1.0 },
+                        };
+                        Komplex { re: v(), im: v() }
+                    })
+                    .collect();
+                let mut a = vec![Komplex::default(); n];
+                let mut b = vec![Komplex::default(); n];
+                plan.fft(&vstup, &mut a);
+                r.fft(&vstup, 1, &mut b, 0);
+                for (k, (p, q)) in a.iter().zip(&b).enumerate() {
+                    assert_eq!(
+                        (p.re.to_bits(), p.im.to_bits()),
+                        (q.re.to_bits(), q.im.to_bits()),
+                        "n = {n}, pokus {pokus}, k = {k}"
+                    );
+                }
+            }
+        }
+    }
 
     fn priama(x: &[f32], n: usize) -> Vec<f64> {
         (0..2 * n)
