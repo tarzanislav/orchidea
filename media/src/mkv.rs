@@ -26,7 +26,7 @@ use crate::zdroj::{Citac, ZdrojBajtov};
 use crate::znacky::{NAJVIAC_OBAL, Znacky};
 use crate::zvuk::RozlozenieKanalov;
 use orchidea_jadro::{Chyba, Vysledok, Zlomok};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Identifikátory prvkov EBML a Matrosky (RFC 8794, RFC 9559) – s bitmi dĺžky, ako sú v súbore.
 mod id {
@@ -304,8 +304,16 @@ struct BodPosunu {
 
 /// **H148:** najviac zhlukov späť pri posune bez Cues (hľadanie kľúčovej snímky pred cieľom).
 const ZHLUKOV_SPAT: usize = 16;
-/// H148: najviac paketov prečítaných v jednom zhluku pri hľadaní kľúča.
+/// H148: najviac paketov prečítaných v jednom zhluku pri hľadaní kľúča (H152: prvkov – hlavičiek blokov).
 const NAJVIAC_PAKETOV_ZHLUKU: usize = 4096;
+/// **H152 (nález H150 D2):** dávka čítania pri posune bez Cues (delenie aj hlavičky blokov) – na sieti jedna
+/// požiadavka s rozsahom za čítanie.
+const DAVKA_HLADANIA: usize = 64 << 10;
+/// **H152 (nález H150 D2):** najviac bajtov, ktoré prečíta hľadanie kľúča späť (po prvom delení) – potom od zhluku
+/// s cieľom (brána dekodéra počká na kľúč).
+const NAJVIAC_HLADANIA_KLUCA_B: u64 = 8 << 20;
+/// H152: najviac krokov po veľkosti zhluku (hlavička) od známeho zhluku k hľadanému pri kroku späť.
+const KROKOV_PO_ZHLUKOCH: usize = 8;
 
 /// Rozpracovaný zhluk.
 #[derive(Debug, Clone, Copy)]
@@ -1415,76 +1423,223 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
     /// kľúčový bit / `BlockGroup` bez `ReferenceBlock`) – dekodér by čakal na kľúč za cieľom (skupina obrazov až
     /// sekundy). Preto sa zhluk prečíta (len po cieľ) a keď v ňom kľúč obrazu s časom ≤ cieľ nie je, ide sa
     /// o zhluk späť (najviac [`ZHLUKOV_SPAT`]). Súbor bez obrazu: ako doteraz.
+    ///
+    /// **H152 (nález H150 D2 – 35 MB a 100 čítaní pri GOP 4 s, najhoršie 157 MB):** všetko malou dávkou
+    /// ([`DAVKA_HLADANIA`]); zhluk sa prechádza len po **hlavičkách prvkov** ([`Mkv::kluc_v_zhluku`]); krok späť
+    /// nedelí celý súbor znova – zhluky nájdené pri delení sa pamätajú a zhluk pred `q` sa hľadá od najbližšieho
+    /// známeho (krokmi po veľkosti zhluku, inak delením len v [známy, q)); hľadanie prečíta najviac
+    /// [`NAJVIAC_HLADANIA_KLUCA_B`]. Keď sa kľúč pred cieľom nenájde, posun ide od zhluku s cieľom (predtým od
+    /// posledného prezretého zhluku bez kľúča – čítanie navyše bez úžitku).
     fn posun_delenim_ku_klucu(&mut self, ciel: i64) -> Vysledok<(u64, i64)> {
-        let (mut q, mut cas) = self.posun_delenim(ciel)?;
+        let davka = self.c.davka();
+        self.c.nastav_davku(DAVKA_HLADANIA);
+        let r = self.ku_klucu(ciel);
+        self.c.nastav_davku(davka);
+        r
+    }
+
+    fn ku_klucu(&mut self, ciel: i64) -> Vysledok<(u64, i64)> {
+        let mut zname = BTreeMap::new();
+        let (q0, cas0) = self.posun_delenim(ciel, None, &mut zname)?;
         let Some(obraz) = self.stopy.iter().position(|s| s.druh == DruhStopy::Video) else {
-            return Ok((q, cas));
+            return Ok((q0, cas0));
         };
         let prvy = self.prvy_zhluk.unwrap_or(0);
+        let bajtov_od = self.c.statistika().1;
+        let (mut q, mut cas) = (q0, cas0);
         for _ in 0..ZHLUKOV_SPAT {
-            if self.kluc_v_zhluku(q, ciel, obraz)? || q <= prvy || cas <= 0 {
+            if self.kluc_v_zhluku(q, ciel, obraz)? {
+                return Ok((q, cas));
+            }
+            if q <= prvy || cas <= 0 || self.c.statistika().1 - bajtov_od >= NAJVIAC_HLADANIA_KLUCA_B {
                 break;
             }
-            match self.posun_delenim(cas - 1)? {
+            match self.posun_delenim(cas - 1, Some(q), &mut zname)? {
                 (p, t) if p < q => (q, cas) = (p, t),
                 _ => break,
             }
         }
-        Ok((q, cas))
+        Ok((q0, cas0))
     }
 
-    /// H148: má zhluk na polohe `q` kľúčový paket obrazu (stopa `obraz`) s časom ≤ `ciel`? Číta sa len tento zhluk
-    /// a len po cieľ; poloha čítania sa potom nastaví znova (volajúci).
+    /// H148: má zhluk na polohe `q` kľúčový paket obrazu (stopa `obraz`) s časom ≤ `ciel`? **H152 (nález H150 D2):**
+    /// len z **hlavičiek prvkov** (EBML, RFC 8794): `Timestamp` zhluku; pri `SimpleBlock` prvé bajty tela – číslo
+    /// stopy (vint), relatívny čas (int16) a príznaky (bit 0x80 = kľúčový; Matroska, RFC 9559 – SimpleBlock); pri
+    /// `BlockGroup` hlavičky jeho prvkov – `Block` (stopa, čas) a `ReferenceBlock` (bez neho je blok kľúčový). Telá
+    /// blokov sa nečítajú (predtým celý zhluk dávkou 4 MiB). Končí prvým blokom obrazu za cieľom. Poloha čítania sa
+    /// potom nastaví znova (volajúci).
     fn kluc_v_zhluku(&mut self, q: u64, ciel: i64, obraz: usize) -> Vysledok<bool> {
-        self.p = q;
-        self.zhluk = None;
-        self.fronta.clear();
-        let mut cas_zhluku = None;
+        let Some(st) = self.stav.get(obraz) else { return Ok(false) };
+        let (cislo, oneskorenie) = (st.cislo, st.oneskorenie);
+        let h = match self.hlavicka_na(q) {
+            Ok(Prvok::Hlavicka(h)) if h.id == id::CLUSTER => h,
+            Err(Chyba::VstupVystup(e)) => return Err(Chyba::VstupVystup(e)),
+            _ => return Ok(false),
+        };
+        let zaciatok = q + h.dlzka as u64;
+        let koniec = h.velkost.map_or(self.koniec, |v| zaciatok.saturating_add(v).min(self.koniec));
+        let mut p = zaciatok;
+        let mut cas_zhluku = 0i64;
         for _ in 0..NAJVIAC_PAKETOV_ZHLUKU {
-            let Some(p) = self.dalsi_paket()? else { return Ok(false) };
-            let z = self.zhluk.and_then(|z| z.cas);
-            if cas_zhluku.is_some() && z != cas_zhluku {
+            if p >= koniec {
+                break;
+            }
+            let h = match self.hlavicka_na(p) {
+                Ok(Prvok::Hlavicka(h)) => h,
+                Ok(Prvok::Koniec) => break,
+                Err(Chyba::VstupVystup(e)) => return Err(Chyba::VstupVystup(e)),
+                Err(_) => break,
+            };
+            // zhluk neznámej veľkosti končí ďalším prvkom najvyššej úrovne
+            if h.id == id::CLUSTER || UROVEN_1.contains(&h.id) {
+                break;
+            }
+            let Some(v) = h.velkost else { break };
+            let telo = p + h.dlzka as u64;
+            p = telo.saturating_add(v);
+            let blok = match h.id {
+                id::TIMESTAMP if v <= 8 => {
+                    let d = self.c.bajty(telo, v as usize)?;
+                    cas_zhluku = uint(d).ok().and_then(|c| i64::try_from(c).ok()).unwrap_or(0);
+                    continue;
+                }
+                id::SIMPLE_BLOCK => self.hlava_bloku(telo, v)?.map(|(s, rel, pr)| (s, rel, pr & 0x80 != 0)),
+                id::BLOCK_GROUP => self.hlava_skupiny(telo, v)?,
+                _ => continue,
+            };
+            let Some((_, rel, klucovy)) = blok.filter(|b| b.0 == cislo) else { continue };
+            if cas_zhluku.saturating_add(rel).saturating_sub(oneskorenie) > ciel {
                 return Ok(false);
             }
-            cas_zhluku = cas_zhluku.or(z);
-            if p.stopa != obraz {
-                continue;
-            }
-            if p.pts.or(p.dts).is_some_and(|t| t > ciel) {
-                return Ok(false);
-            }
-            if p.klucovy {
+            if klucovy {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// Posun bez Cues: delenie intervalu podľa polohy v súbore – najneskorší zhluk s časom ≤ cieľ.
-    fn posun_delenim(&mut self, ciel: i64) -> Vysledok<(u64, i64)> {
-        let prvy = self.prvy_zhluk.unwrap_or(self.koniec);
-        let Some((prvy, cas_prveho)) = self.hladaj_zhluk(prvy, self.koniec)? else {
-            return Ok((self.koniec, 0));
+    /// H152: (číslo stopy, relatívny čas, príznaky) z prvých bajtov tela bloku na `telo` (dĺžka `v`) – Matroska
+    /// `SimpleBlock` / `Block`: vint stopy, int16 čas voči zhluku, bajt príznakov.
+    fn hlava_bloku(&mut self, telo: u64, v: u64) -> Vysledok<Option<(u64, i64, u8)>> {
+        let d = self.c.bajty(telo, v.min(12) as usize)?;
+        let Ok((stopa, n)) = vint(d) else { return Ok(None) };
+        let Some(h) = d.get(n..n + 3) else { return Ok(None) };
+        Ok(Some((stopa, i64::from(i16::from_be_bytes([h[0], h[1]])), h[2])))
+    }
+
+    /// H152: `BlockGroup` na `telo` (dĺžka `v`) z hlavičiek jeho prvkov: (stopa, relatívny čas, kľúčový = bez
+    /// `ReferenceBlock`).
+    fn hlava_skupiny(&mut self, telo: u64, v: u64) -> Vysledok<Option<(u64, i64, bool)>> {
+        let koniec = telo.saturating_add(v);
+        let mut p = telo;
+        let mut blok = None;
+        let mut referencia = false;
+        while p < koniec {
+            let h = match self.hlavicka_na(p) {
+                Ok(Prvok::Hlavicka(h)) => h,
+                Err(Chyba::VstupVystup(e)) => return Err(Chyba::VstupVystup(e)),
+                _ => return Ok(None),
+            };
+            let Some(d) = h.velkost else { return Ok(None) };
+            let t = p + h.dlzka as u64;
+            match h.id {
+                id::BLOCK => blok = self.hlava_bloku(t, d)?,
+                id::REFERENCE_BLOCK => referencia = true,
+                _ => {}
+            }
+            p = t.saturating_add(d);
+        }
+        Ok(blok.map(|(s, rel, _)| (s, rel, !referencia)))
+    }
+
+    /// H152: poloha za zhlukom na `q` (hlavička zhluku so známou veľkosťou), inak `None`.
+    fn za_zhlukom(&mut self, q: u64) -> Vysledok<Option<u64>> {
+        Ok(match self.hlavicka_na(q) {
+            Ok(Prvok::Hlavicka(h)) if h.id == id::CLUSTER => {
+                h.velkost.map(|v| (q + h.dlzka as u64).saturating_add(v))
+            }
+            Err(Chyba::VstupVystup(e)) => return Err(Chyba::VstupVystup(e)),
+            _ => None,
+        })
+    }
+
+    /// Posun bez Cues: delenie intervalu podľa polohy v súbore – najneskorší zhluk s časom ≤ cieľ. **H152:** `pred`
+    /// = len zhluky pred touto polohou (krok späť pri hľadaní kľúča); interval začína najbližším známym zhlukom
+    /// s časom ≤ cieľ zo `zname` (zhluky nájdené pri predošlom delení) – nie celý súbor znova – a pri kroku späť sa
+    /// najprv skúsi ísť od neho po veľkostiach zhlukov (najviac [`KROKOV_PO_ZHLUKOCH`]).
+    fn posun_delenim(
+        &mut self,
+        ciel: i64,
+        pred: Option<u64>,
+        zname: &mut BTreeMap<u64, i64>,
+    ) -> Vysledok<(u64, i64)> {
+        let hi0 = pred.unwrap_or(self.koniec);
+        let (prvy, cas_prveho) = match zname.range(..hi0).rev().find(|&(_, &t)| t <= ciel) {
+            Some((&p, &t)) => (p, t),
+            None => {
+                let prvy = self.prvy_zhluk.unwrap_or(self.koniec);
+                let Some((p, t)) = self.hladaj_zhluk(prvy, hi0)? else {
+                    return Ok((self.koniec, 0));
+                };
+                zname.insert(p, t);
+                (p, t)
+            }
         };
         let davka = self.c.davka();
-        self.c.nastav_davku(64 << 10); // malé čítania pri hľadaní
-        let mut najlepsi = (prvy, cas_prveho);
-        let (mut lo, mut hi) = (prvy, self.koniec);
+        self.c.nastav_davku(DAVKA_HLADANIA); // malé čítania pri hľadaní
+        let r = self.delenie(ciel, (prvy, cas_prveho), hi0, pred.is_some(), zname);
+        self.c.nastav_davku(davka);
+        r
+    }
+
+    fn delenie(
+        &mut self,
+        ciel: i64,
+        od: (u64, i64),
+        hi0: u64,
+        krokmi: bool,
+        zname: &mut BTreeMap<u64, i64>,
+    ) -> Vysledok<(u64, i64)> {
+        let mut najlepsi = od;
+        // H152: krok späť – od známeho zhluku po veľkostiach zhlukov, kým ďalší nezačína na `hi0`
+        if krokmi {
+            for _ in 0..KROKOV_PO_ZHLUKOCH {
+                let Some(za) = self.za_zhlukom(najlepsi.0)? else { break };
+                if za == hi0 {
+                    return Ok(najlepsi);
+                }
+                if za > hi0 {
+                    break;
+                }
+                match self.over_zhluk(za)? {
+                    Some(t) if t <= ciel => {
+                        zname.insert(za, t);
+                        najlepsi = (za, t);
+                    }
+                    _ => break,
+                }
+            }
+        }
+        let (mut lo, mut hi) = (najlepsi.0, hi0);
         let mut pokusov = 0;
         while hi > lo + 1 && pokusov < 64 {
             pokusov += 1;
             let stred = lo + (hi - lo) / 2;
             match self.hladaj_zhluk(stred, hi)? {
-                Some((q, cas)) if cas <= ciel => {
-                    if cas >= najlepsi.1 {
-                        najlepsi = (q, cas);
+                Some((q, cas)) => {
+                    zname.insert(q, cas);
+                    if cas <= ciel {
+                        if cas >= najlepsi.1 {
+                            najlepsi = (q, cas);
+                        }
+                        lo = q.max(stred);
+                    } else {
+                        hi = stred;
                     }
-                    lo = q.max(stred);
                 }
-                _ => hi = stred,
+                None => hi = stred,
             }
         }
-        self.c.nastav_davku(davka);
         Ok(najlepsi)
     }
 }

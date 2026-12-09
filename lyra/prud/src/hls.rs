@@ -571,6 +571,9 @@ enum Podanie {
     Nic,
     /// ďalší segment má inú inicializáciu – treba novú čítačku
     NovaInicializacia,
+    /// **H152 (nález H150 D1):** hľadanie kľúča pri posune – segment [`Podavac::zastav_za`] je celý v okne, ďalší sa
+    /// nesťahuje
+    Zastavene,
 }
 
 /// Podávanie inicializácie a segmentov do živého zdroja.
@@ -664,6 +667,9 @@ struct Podavac {
     hlava: Option<(u64, Vec<u8>)>,
     /// H122: (číslo segmentu, čas prvej vzorky zo značky ID3 v tikoch 90 kHz) – Packed Audio
     casy_id3: std::collections::VecDeque<(u64, u64)>,
+    /// **H152 (nález H150 D1):** hľadanie kľúča pri posune – segment za týmto číslom sa nezačne sťahovať; koniec
+    /// segmentu zistí čítačka (dôjdu jej údaje), nie prvý paket ďalšieho segmentu
+    zastav_za: Option<u64>,
 }
 
 /// H80: koľko začiatkov segmentov si podávač pamätá.
@@ -684,7 +690,15 @@ impl Podavac {
             hranice: std::collections::VecDeque::new(),
             hlava: None,
             casy_id3: std::collections::VecDeque::new(),
+            zastav_za: None,
         }
+    }
+
+    /// H152: segment [`Podavac::zastav_za`] je celý v okne (aj posledný kus) – ďalší sa nesťahuje.
+    fn zastaveny(&self) -> bool {
+        self.zastav_za.is_some_and(|c| self.dalsi > c)
+            && self.citany.is_none()
+            && self.kus_od >= self.kus.len()
     }
 
     /// H80: číslo segmentu, z ktorého je bajt `pozicia` živého zdroja.
@@ -733,6 +747,10 @@ impl Podavac {
                 self.hlava_segmentu(n == 0);
             }
             return Ok(Podanie::Pokrok);
+        }
+        // H152: hľadanie kľúča pri posune – za segmentom so zastavením nič ďalšie
+        if self.zastaveny() {
+            return Ok(Podanie::Zastavene);
         }
         // H47: živý zoznam ušiel – segmenty, ktoré sme ešte nestiahli, z neho už zmizli (prehrávanie zaostalo
         // alebo zoznam sa dlho nenačítal) → pokračovať najstarším, ktorý v ňom je, ako nespojitosťou (inak by
@@ -1012,6 +1030,9 @@ pub struct KontajnerHls {
     zvuk_pred_obrazom: (u64, Option<i64>, Option<i64>),
     /// **H148:** pakety variantu prečítané pri posune (hľadanie kľúčovej snímky v segmente) – idú von prvé
     vratene: std::collections::VecDeque<Paket>,
+    /// **H152 (nález H150 D1):** posuny za sebou, pri ktorých hľadanie kľúča nenašlo v segmentoch ani jeden kľúčový
+    /// paket obrazu (kľúče sa v prúde nerozoznávajú) – od [`POSUNOV_BEZ_KLUCA`] sa už nehľadá
+    posunov_bez_kluca: u8,
 }
 
 /// H75/H106: samostatné zvukové vydanie.
@@ -1375,6 +1396,7 @@ impl KontajnerHls {
             id3_rozbalenie: Rozbalenie33::nove(),
             zvuk_pred_obrazom: (0, None, None),
             vratene: std::collections::VecDeque::new(),
+            posunov_bez_kluca: 0,
         })
     }
 
@@ -1483,7 +1505,7 @@ impl KontajnerHls {
                     break;
                 }
                 Podanie::Pokrok => pokrok = true,
-                Podanie::Plne => break,
+                Podanie::Plne | Podanie::Zastavene => break,
                 Podanie::NovaInicializacia => {
                     // iná inicializácia (napr. iné rozlíšenie) – nová čítačka od tohto segmentu, časy z tfdt
                     let dalsi = self.p.dalsi;
@@ -1619,7 +1641,7 @@ fn otvor_od(
     while !p.prvy_hotovy() && p.zivy.v_okne() < NA_OTVORENIE.min(volby.okno) {
         match p.podaj(st, z, otazka)? {
             Podanie::Pridane(_) | Podanie::Pokrok => {}
-            Podanie::Plne | Podanie::NovaInicializacia => break,
+            Podanie::Plne | Podanie::NovaInicializacia | Podanie::Zastavene => break,
             Podanie::Nic if p.dalsi == p.prvy => {
                 return Err(Chyba::MimoRozsahu(format!("HLS: segment {cislo} nie je v zozname")));
             }
@@ -1777,6 +1799,10 @@ impl KontajnerHls {
             if pridane > 0 || pokrok {
                 continue;
             }
+            // H152 (nález H150 D1): hľadanie kľúča – segment je dočítaný a ďalší sa nesťahuje (koniec segmentu)
+            if self.p.zastaveny() {
+                return Ok(None);
+            }
             if self.p.zivy.volne() == 0 {
                 return Err(Chyba::Limit(format!(
                     "HLS: okno {} B je plné a čítačka stále čaká – zväčšiť okno",
@@ -1848,12 +1874,18 @@ impl KontajnerHls {
     }
 
     /// **H148:** na začiatku (od otvorenia alebo posunu ešte nič neodišlo) čaká paket zvuku, ktorý je pred prvým
-    /// paketom obrazu o viac ako [`ZVUK_PRED_OBRAZOM_NS`] → jeho čas (ns; zahodiť), inak `None`.
+    /// paketom obrazu o viac ako [`ZVUK_PRED_OBRAZOM_NS`] → jeho čas (ns; zahodiť), inak `None`. **H152 (nález H150
+    /// d7):** porovnáva sa len s paketom **stopy obrazu** – čakajúci paket variantu môže byť aj titulky alebo údaje
+    /// (s neskorším časom by sa zahodil zvuk, ktorý k obrazu patrí).
     fn zvuk_pred_obrazom(&self) -> Option<i64> {
         if self.spoj_posledny != [None, None] || self.spoj_skonceny[0] {
             return None;
         }
         let cas = |i: usize| self.spoj_cakajuci[i].as_ref().and_then(|p| cas_paketu(&self.stopy, p));
+        let prvy = self.spoj_cakajuci[0].as_ref()?;
+        if self.stopy.get(prvy.stopa).is_none_or(|s| s.druh != DruhStopy::Video) {
+            return None;
+        }
         let (obraz, zvuk) = (cas(0)?, cas(1)?);
         (zvuk < obraz.saturating_sub(ZVUK_PRED_OBRAZOM_NS)).then_some(zvuk)
     }
@@ -2354,8 +2386,21 @@ impl KontajnerHls {
     /// dekódujú a nezobrazia (presný posun), namiesto čakania na kľúč za cieľom. Segmenty, ktoré začínajú kľúčom
     /// (bežne; RFC 8216 §4.3.5.1 `EXT-X-INDEPENDENT-SEGMENTS`), stoja len prvý paket obrazu (ten ostane vo fronte).
     /// Chyba pri hľadaní = od segmentu `i` ako doteraz (brána dekodéra počká na kľúč). Vráti index segmentu.
+    ///
+    /// **H152 (nález H150 D1 – posun bez rozpoznaného kľúča stiahol 10 segmentov namiesto 1):** koniec segmentu
+    /// zistí čítačka (podávač ďalší segment počas hľadania nezačne sťahovať – [`Podavac::zastav_za`]); po
+    /// [`SEGMENTOV_BEZ_KLUCA`] segmentoch bez kľúča sa hľadanie vzdá (od segmentu s cieľom, brána počká na kľúč);
+    /// hľadanie prečíta najviac [`NAJVIAC_HLADANIA_B`] bajtov; prúd, v ktorom [`POSUNOV_BEZ_KLUCA`] posunov za
+    /// sebou nenašlo ani jeden kľúč (napr. MPEG-TS s H.264 s obrazmi I bez IDR a bez SEI), ďalej nehľadá.
     fn prestav_s_klucom(&mut self, i: usize, ciel_ns: i64) -> Vysledok<usize> {
+        if self.posunov_bez_kluca >= POSUNOV_BEZ_KLUCA {
+            self.prestav(i)?;
+            return Ok(i);
+        }
         let mut j = i;
+        let mut bez_kluca = 0usize;
+        let mut kluc_videny = false;
+        let mut rozpocet = NAJVIAC_HLADANIA_B;
         loop {
             if j == i {
                 self.prestav(j)?;
@@ -2365,12 +2410,24 @@ impl KontajnerHls {
                 self.prestav(i)?;
                 return Ok(i);
             }
-            match self.kluc_v_segmente(j, ciel_ns) {
+            let r = self.kluc_v_segmente(j, ciel_ns, &mut rozpocet);
+            if matches!(r, Ok(KlucSegmentu::PredCielom | KlucSegmentu::ZaCielom)) {
+                kluc_videny = true;
+                self.posunov_bez_kluca = 0;
+            }
+            match r {
                 Ok(KlucSegmentu::PredCielom | KlucSegmentu::Nevedno) => return Ok(j),
-                Ok(KlucSegmentu::ZaCielom | KlucSegmentu::Ziadny) if j > 0 && i - j < SEGMENTOV_SPAT => {
+                Ok(KlucSegmentu::ZaCielom) if j > 0 && i - j < SEGMENTOV_SPAT => j -= 1,
+                Ok(KlucSegmentu::Ziadny)
+                    if j > 0 && i - j < SEGMENTOV_SPAT && bez_kluca + 1 < SEGMENTOV_BEZ_KLUCA =>
+                {
+                    bez_kluca += 1;
                     j -= 1
                 }
                 Ok(_) | Err(_) => {
+                    if matches!(r, Ok(KlucSegmentu::Ziadny)) && !kluc_videny {
+                        self.posunov_bez_kluca = self.posunov_bez_kluca.saturating_add(1);
+                    }
                     if j != i || self.vratene.is_empty() {
                         self.prestav(i)?;
                     }
@@ -2381,11 +2438,24 @@ impl KontajnerHls {
     }
 
     /// H148: pakety segmentu `j` (práve otvoreného) do prvého kľúčového paketu obrazu – ostanú vo fronte
-    /// [`KontajnerHls::vratene`].
-    fn kluc_v_segmente(&mut self, j: usize, ciel_ns: i64) -> Vysledok<KlucSegmentu> {
+    /// [`KontajnerHls::vratene`]. **H152:** podávač počas hľadania nezačne sťahovať ďalší segment (koniec segmentu
+    /// = čítačke dôjdu údaje); `rozpocet` = bajty, ktoré hľadanie ešte smie prečítať.
+    fn kluc_v_segmente(&mut self, j: usize, ciel_ns: i64, rozpocet: &mut usize) -> Vysledok<KlucSegmentu> {
         let Some(cislo) = self.zoznam.segmenty.get(j).map(|s| s.cislo) else {
             return Ok(KlucSegmentu::Nevedno);
         };
+        self.p.zastav_za = Some(cislo);
+        let r = self.kluc_v_segmente_do(cislo, ciel_ns, rozpocet);
+        self.p.zastav_za = None;
+        r
+    }
+
+    fn kluc_v_segmente_do(
+        &mut self,
+        cislo: u64,
+        ciel_ns: i64,
+        rozpocet: &mut usize,
+    ) -> Vysledok<KlucSegmentu> {
         let obraz: Vec<usize> = self
             .k
             .stopy()
@@ -2398,12 +2468,17 @@ impl KontajnerHls {
             return Ok(KlucSegmentu::Nevedno);
         }
         let mut vratene = std::collections::VecDeque::new();
+        let mut bajtov = 0usize;
         let vysledok = loop {
-            if vratene.len() >= NAJVIAC_VRATENYCH {
+            // nález H150 d6: vrátené pakety ohraničené aj bajtmi (4K: segment desiatky MB mimo okna čítača)
+            if vratene.len() >= NAJVIAC_VRATENYCH || bajtov >= NAJVIAC_VRATENYCH_B {
                 break KlucSegmentu::Nevedno;
             }
+            if bajtov >= *rozpocet {
+                break KlucSegmentu::Rozpocet;
+            }
             let Some(p) = self.dalsi_vlastny()? else {
-                // rastúci zoznam ešte bez ďalších údajov alebo koniec – nevedno, ostane sa
+                // rastúci zoznam ešte bez ďalších údajov – nevedno, ostane sa; koniec segmentu (H152) alebo prúdu
                 break if self.caka { KlucSegmentu::Nevedno } else { KlucSegmentu::Ziadny };
             };
             if self.p.segment_polohy(p.pozicia).is_some_and(|c| c > cislo) {
@@ -2412,6 +2487,7 @@ impl KontajnerHls {
             }
             let kluc = obraz.contains(&p.stopa) && p.klucovy;
             let cas = cas_paketu(self.k.stopy(), &p);
+            bajtov = bajtov.saturating_add(p.data.len());
             vratene.push_back(p);
             if kluc {
                 break match cas {
@@ -2420,6 +2496,7 @@ impl KontajnerHls {
                 };
             }
         };
+        *rozpocet = rozpocet.saturating_sub(bajtov);
         self.vratene = vratene;
         Ok(vysledok)
     }
@@ -2436,12 +2513,24 @@ enum KlucSegmentu {
     Ziadny,
     /// nedá sa zistiť (bez obrazu, rastúci zoznam bez údajov, priveľa paketov)
     Nevedno,
+    /// H152: hľadanie minulo [`NAJVIAC_HLADANIA_B`] – od segmentu s cieľom
+    Rozpocet,
 }
 
 /// H148: najviac segmentov späť pri hľadaní kľúčovej snímky pred cieľom posunu.
 const SEGMENTOV_SPAT: usize = 4;
 /// H148: najviac paketov prečítaných pri hľadaní kľúča v jednom segmente (potom sa ostane – brána počká).
 const NAJVIAC_VRATENYCH: usize = 8192;
+/// **H152 (nález H150 d6):** najviac bajtov paketov prečítaných pri hľadaní kľúča v jednom segmente – držia sa mimo
+/// okna čítača (4K HEVC: segment 6 s ≈ 20–40 MB).
+const NAJVIAC_VRATENYCH_B: usize = 16 << 20;
+/// **H152 (nález H150 D1):** najviac bajtov, ktoré hľadanie kľúča pri jednom posune prečíta (všetky segmenty) –
+/// potom od segmentu s cieľom (brána počká na kľúč).
+const NAJVIAC_HLADANIA_B: usize = 24 << 20;
+/// **H152 (nález H150 D1):** po toľkých segmentoch bez kľúča sa hľadanie vzdá (od segmentu s cieľom).
+const SEGMENTOV_BEZ_KLUCA: usize = 2;
+/// **H152 (nález H150 D1):** po toľkých posunoch za sebou bez jediného rozpoznaného kľúča sa v prúde už nehľadá.
+const POSUNOV_BEZ_KLUCA: u8 = 2;
 
 #[cfg(test)]
 mod skusky {

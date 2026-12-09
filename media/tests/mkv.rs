@@ -458,3 +458,86 @@ fn h148_posun_ku_klucu_pred_cielom_cues_aj_bez() {
         }
     }
 }
+
+/// **H152 (nález H150 D2):** Matroska bez Cues – posun s krokmi späť ku kľúču číta len hlavičky blokov malou dávkou
+/// a pri kroku späť nedelí celý súbor znova. 300 zhlukov × 1 s (25 snímok po 4 kB, ≈ 30 MB), cieľ 251,5 s.
+/// Po H148 (skúška H150): kľúč každý zhluk 24 čítaní / 5,7 MB, GOP 4 s **100 / 35,4 MB**, každých 16 zhlukov
+/// 274 / 108,7 MB, len v zhluku 0 **375 / 156,6 MB**. H152 (zmerané): 24 / 1,6 MB, 33 / 2,1 MB, 77 / 5,0 MB,
+/// 92 / 6,0 MB.
+#[test]
+fn h152_bez_cues_posun_cita_malo() {
+    let avcc = vec![1u8, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 4, 0x67, 0x64, 0, 0x28, 1, 0, 3, 0x68, 0xEE, 0x3C];
+    let hlavicka = spoj(&[
+        info(1_000_000, 300_000.0),
+        stopy(&[stopa(
+            1,
+            1,
+            "V_MPEG4/ISO/AVC",
+            &[uint(0x23E383, 40_000_000), prvok(0x63A2, &avcc), video(320, 240)],
+        )]),
+    ]);
+    // (kľúč každých n zhlukov, najviac čítaní, najviac bajtov, začiatok čítania ms)
+    for (kazdy, najviac_citani, najviac_bajtov, od_ms) in [
+        (1u64, 40u64, 3_000_000u64, 251_000i64),
+        (4, 45, 3_500_000, 248_000),
+        (16, 85, 6_000_000, 240_000),
+        // kľúč pred cieľom do 16 zhlukov nie je – od zhluku s cieľom (brána počká na kľúč)
+        (100_000, 100, 7_000_000, 251_000),
+    ] {
+        let zhluky: Vec<Vec<u8>> = (0..300u64)
+            .map(|z| {
+                let bloky: Vec<Vec<u8>> = (0..25i64)
+                    .map(|k| {
+                        simple(1, (k * 40) as i16, k == 0 && z.is_multiple_of(kazdy), &vec![z as u8; 4000])
+                    })
+                    .collect();
+                zhluk(z * 1000, &bloky)
+            })
+            .collect();
+        let obsah = spoj(&[hlavicka.clone(), spoj(&zhluky)]);
+        let mut m = otvor(spoj(&[ebml("matroska"), segment(&obsah)]));
+        let (c0, b0) = m.citac().statistika();
+        let t = m.posun(251_500_000_000, Posun::Presny).unwrap();
+        let (c1, b1) = m.citac().statistika();
+        let p = m.dalsi_paket().unwrap().unwrap();
+        println!(
+            "H152 MKV bez Cues, kľúč každých {kazdy}: posun {} ms, čítaní {}, bajtov {}",
+            t / 1_000_000,
+            c1 - c0,
+            b1 - b0
+        );
+        assert_eq!((t / 1_000_000, p.pts), (od_ms, Some(od_ms)), "kľúč každých {kazdy}");
+        assert!(c1 - c0 <= najviac_citani, "kľúč každých {kazdy}: čítaní {}", c1 - c0);
+        assert!(b1 - b0 <= najviac_bajtov, "kľúč každých {kazdy}: bajtov {}", b1 - b0);
+    }
+}
+
+/// **H152 (nález H150 D2):** `BlockGroup` – kľúčový je blok bez `ReferenceBlock` (z hlavičiek prvkov skupiny, telo
+/// bloku sa nečíta); bez Cues, kľúč len v zhluku 8, cieľ 12,5 s → čítanie od zhluku 8.
+#[test]
+fn h152_bez_cues_block_group_kluc_z_hlaviciek() {
+    let hlavicka = spoj(&[
+        info(1_000_000, 20_000.0),
+        stopy(&[stopa(1, 1, "V_MPEG4/ISO/AVC", &[uint(0x23E383, 40_000_000), video(320, 240)])]),
+    ]);
+    let zhluky: Vec<Vec<u8>> = (0..20u64)
+        .map(|z| {
+            let bloky: Vec<Vec<u8>> = (0..25i64)
+                .map(|k| {
+                    let blok = prvok(0xA1, &telo_bloku(1, (k * 40) as i16, 0, &[&[z as u8; 3000]]));
+                    if z == 8 && k == 0 {
+                        prvok(0xA0, &blok)
+                    } else {
+                        prvok(0xA0, &spoj(&[blok, uint(0xFB, 40)]))
+                    }
+                })
+                .collect();
+            zhluk(z * 1000, &bloky)
+        })
+        .collect();
+    let obsah = spoj(&[hlavicka, spoj(&zhluky)]);
+    let mut m = otvor(spoj(&[ebml("matroska"), segment(&obsah)]));
+    let t = m.posun(12_500_000_000, Posun::Presny).unwrap();
+    let p = vsetky(&mut m);
+    assert_eq!((t, p[0].pts, p[0].klucovy), (8_000_000_000, Some(8000), true));
+}

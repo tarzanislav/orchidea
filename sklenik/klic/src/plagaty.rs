@@ -1950,6 +1950,12 @@ struct StavKarty {
     zapis_bezi: bool,
     /// karta nejde – do konca behu bez nej
     vypnuta: bool,
+    /// **H152 (nález H150 D3):** koniec procesu – termín [`Plagaty::dopis`]; platí pre každý zápis na kartu (aj
+    /// vlákna služby, ktorý práve beží) do konca procesu – žiadny zápis po ňom (SIGTERM / koniec procesu počas
+    /// `fs::write` by nechal neúplný súbor)
+    termin_konca: Option<Instant>,
+    /// H152: priemerný zápis jedného súboru na kartu z posledného zápisu (odhad pri termíne – koľko kódovať)
+    odhad_zapisu: Option<Duration>,
     /// H60: šírky plagátov, ktoré sú (boli) na karte – na hľadanie toho istého obrázka v inej šírke
     sirky: BTreeSet<usize>,
     /// **H142:** obdĺžniky log (šírka, výška), ktoré sú (boli) na karte – to isté logo v inom obdĺžniku (iný pohľad
@@ -1986,6 +1992,13 @@ struct StavKarty {
     uvod: BTreeMap<String, (SystemTime, Vec<String>)>,
     /// **H78:** súbory, ktoré sa po čítaní nedali dekódovať (mimo zámku) – zmažú sa pri najbližšom otvorení karty
     chybne: Vec<String>,
+}
+
+impl StavKarty {
+    /// **H152 (nález H150 D3):** termín konca procesu ([`Plagaty::dopis`]) uplynul – na kartu sa už nezapisuje.
+    fn po_konci(&self) -> bool {
+        self.termin_konca.is_some_and(|t| Instant::now() >= t)
+    }
 }
 
 /// H63: kôš veku zásahu z karty: index v [`KOSE_VEKU_DNI`] (vek ≤ toľko dní), inak posledný (nad 120 d).
@@ -2622,8 +2635,14 @@ pub fn dopis_pri_konci() {
 }
 
 /// H149 d1: najdlhší zápis zvyšku pri konci procesu Domova (02 X96: kódovanie ~50 ms + zápis ~110 ms na plagát –
-/// ≈ 12 plagátov; viac by zdržalo štart hybridu).
+/// ≈ 12 plagátov; viac by zdržalo štart hybridu). **H152 (nález H150 D3):** termín platí aj pre zápis súborov
+/// (predtým len pred kódovaním – skúška 2,7 s); po ňom najviac [`DOPIS_DOBEH`] na dobeh zápisu vlákna služby.
 const DOPIS_NAJDLHSIE: Duration = Duration::from_secs(2);
+/// **H152 (nález H150 D3):** po termíne [`Plagaty::dopis`] najviac takto dlho čakať, kým zápis vlákna služby
+/// (zastaví sa pred ďalším súborom) dobehne – spolu s termínom ďaleko pod lehotou konca procesu (5 s, potom SIGTERM).
+const DOPIS_DOBEH: Duration = Duration::from_millis(400);
+/// **H152:** odhad zápisu jedného súboru na kartu, kým sa nezmeria (02 X96: ~110 ms – skúška H150).
+const ODHAD_ZAPISU: Duration = Duration::from_millis(110);
 
 /// **H117 – plagát detailu S3 z RAM hneď:** najširší plagát obrázka s cestou `cesta` (relatívna adresa servera bez
 /// podpisu – [`kluc_adresy`]) alebo s kľúčom titulu `titul`, ktorý je v RAM služby v hocijakej šírke (karta domova či
@@ -3252,13 +3271,19 @@ impl Plagaty {
 impl Plagaty {
     /// **H149 d1:** zápis nezapísaných plagátov na kartu pri konci procesu – po dávkach (bežiaci zápis iného vlákna
     /// počká), kódovanie skončí po `limit`; zvyšok sa stratí. `Some(riadok)` = bolo čo zapísať (len počty).
+    ///
+    /// **H152 (nález H150 D3):** termín platí aj pre zápis súborov a pre zápis vlákna služby, ktorý práve beží
+    /// ([`StavKarty::termin_konca`] – do konca procesu); kódovanie nechá čas na zápis zakódovaných
+    /// ([`zakoduj_odlozene`]). Po termíne sa najviac [`DOPIS_DOBEH`] čaká, kým zápis vlákna služby dobehne (žiadny
+    /// rozpísaný súbor pri konci procesu).
     pub fn dopis(&self, limit: Duration) -> Option<String> {
         let v = &self.v;
         v.karta.as_ref()?;
         let od = Instant::now();
         let termin = od + limit;
         let pred = {
-            let s = v.stav();
+            let mut s = v.stav();
+            s.karta.termin_konca = Some(s.karta.termin_konca.map_or(termin, |t| t.min(termin)));
             s.karta.na_kodovanie.len() + s.karta.na_zapis.len()
         };
         if pred == 0 {
@@ -3266,7 +3291,8 @@ impl Plagaty {
         }
         loop {
             let mut s = v.stav();
-            if (s.karta.na_kodovanie.is_empty() && s.karta.na_zapis.is_empty()) || s.karta.vypnuta {
+            let caka = s.karta.na_kodovanie.len() + s.karta.na_zapis.len();
+            if caka == 0 || s.karta.vypnuta {
                 break;
             }
             if Instant::now() >= termin {
@@ -3281,6 +3307,16 @@ impl Plagaty {
             let (z, k) = vezmi_zapis(&mut s);
             drop(s);
             zapis_na_kartu(v, z, k, Prerusenie::Termin(termin));
+            // H152: kolo bez pokroku (do termínu by sa už nestihlo nič) – koniec, nie kolá s otváraním karty
+            let s = v.stav();
+            if s.karta.na_kodovanie.len() + s.karta.na_zapis.len() >= caka {
+                break;
+            }
+        }
+        // H152: zápis vlákna služby sa zastaví pred ďalším súborom – počkať, kým dobehne
+        let dobeh = termin.max(Instant::now()) + DOPIS_DOBEH;
+        while v.stav().karta.zapis_bezi && Instant::now() < dobeh {
+            std::thread::sleep(Duration::from_millis(10));
         }
         let zostalo = {
             let s = v.stav();
@@ -3499,6 +3535,7 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
             && s.fronta.is_empty()
             && !s.karta.zapis_bezi
             && !s.bez_obrazovky
+            && !s.karta.po_konci()
         {
             s.karta.neexistuju_zapisat = false;
             let (z, k) = vezmi_zapis(&mut s);
@@ -4752,14 +4789,19 @@ fn zakoduj_odlozene(
     odlozene: Vec<(String, bool, Plagat)>,
     zapis: &mut Vec<(String, Vec<u8>)>,
     prerusenie: Prerusenie,
+    termin: Option<Instant>,
 ) {
+    let mut posledne = Duration::ZERO;
     let mut odlozene = odlozene.into_iter();
     while let Some((meno, logo, p)) = odlozene.next() {
+        // H152 (nález H150 D3): pri termíne kódovať len, kým ostáva čas aj na zápis zakódovaných (a tohto)
         let prerusit = match prerusenie {
-            Prerusenie::Nie => false,
             Prerusenie::Fronta => !v.stav().fronta.is_empty(),
-            Prerusenie::Termin(t) => Instant::now() >= t,
-        };
+            Prerusenie::Nie | Prerusenie::Termin(_) => false,
+        } || termin.is_some_and(|t| {
+            let odhad = v.stav().karta.odhad_zapisu.unwrap_or(ODHAD_ZAPISU);
+            Instant::now() + posledne + odhad * (zapis.len() as u32 + 1) >= t
+        });
         if prerusit {
             let mut s = v.stav();
             let zvysok: Vec<_> = std::iter::once((meno, logo, p)).chain(odlozene).collect();
@@ -4770,7 +4812,8 @@ fn zakoduj_odlozene(
         let t = Instant::now();
         let subor = if logo { logo_na_png(&p) } else { na_jpeg(&p) };
         drop(brana);
-        v.stav().stat.rozpis.kodovanie.pridaj(t.elapsed());
+        posledne = t.elapsed();
+        v.stav().stat.rozpis.kodovanie.pridaj(posledne);
         if let Some(j) = subor {
             zapis.push((meno, j));
         }
@@ -5371,8 +5414,14 @@ fn zapis_na_kartu(
         return;
     }
     let _f = faza(v, "zápis na kartu");
+    // H152 (nález H150 D3): termín – vlastný (dopis) alebo koniec procesu (aj zápis vlákna služby)
+    let termin = termin_zapisu(v, prerusenie);
     // H72: odložené kódovanie (fronta je prázdna alebo ich je ZAPIS_PO)
-    zakoduj_odlozene(v, kodovat, &mut zapis, prerusenie);
+    zakoduj_odlozene(v, kodovat, &mut zapis, prerusenie, termin);
+    if zapis.is_empty() && termin.is_some() {
+        // H152: pri termíne nič na zápis – karta sa neotvára
+        return;
+    }
     let o = match OtvorenaKarta::otvor(v) {
         Ok(o) => o,
         Err(e) => return vypni_kartu(v, &e),
@@ -5396,14 +5445,24 @@ fn zapis_na_kartu(
     let mut zapisane = Vec::new();
     let mut chyba = None;
     let mut casy = Vec::new();
+    let mut zvysok = Vec::new();
     if miesta_dost {
-        for (m, b) in zapis {
+        let mut najdlhsi = Duration::ZERO;
+        let mut subory = zapis.into_iter();
+        while let Some((m, b)) = subory.next() {
+            // H152 (nález H150 D3): termín aj pri zápise – súbor, ktorý by sa už nestihol, ostane na neskôr
+            if termin.is_some_and(|t| Instant::now() + najdlhsi >= t) {
+                zvysok = std::iter::once((m, b)).chain(subory).collect();
+                break;
+            }
             let t = Instant::now();
             let c = cesta(v, o.priecinok(), &m);
             let r = c.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::write(&c, &b));
             #[cfg(test)]
             std::thread::sleep(Duration::from_millis(v.zapis_oneskorenie_ms.load(Ordering::SeqCst)));
-            casy.push(t.elapsed());
+            let d = t.elapsed();
+            najdlhsi = najdlhsi.max(d);
+            casy.push(d);
             match r {
                 Ok(()) => zapisane.push((m, b.len() as u64)),
                 Err(e) => {
@@ -5414,8 +5473,14 @@ fn zapis_na_kartu(
         }
     }
     let mut s = v.stav();
+    if !casy.is_empty() {
+        s.karta.odhad_zapisu = Some(casy.iter().sum::<Duration>() / casy.len() as u32);
+    }
     for c in casy {
         s.stat.rozpis.zapis.pridaj(c);
+    }
+    if !zvysok.is_empty() {
+        s.karta.na_zapis.splice(0..0, zvysok);
     }
     let cas_zapisu = teraz.unwrap_or_else(SystemTime::now);
     let ix = s.karta.index.get_or_insert_with(HashMap::new);
@@ -5437,6 +5502,19 @@ fn zapis_na_kartu(
     }
     if let Some(e) = chyba {
         vypni_kartu(v, &e);
+    }
+}
+
+/// **H152 (nález H150 D3):** termín zápisu na kartu – vlastný ([`Prerusenie::Termin`]) alebo koniec procesu
+/// ([`StavKarty::termin_konca`]), skorší z nich.
+fn termin_zapisu(v: &Vnutro, prerusenie: Prerusenie) -> Option<Instant> {
+    let vlastny = match prerusenie {
+        Prerusenie::Termin(t) => Some(t),
+        Prerusenie::Nie | Prerusenie::Fronta => None,
+    };
+    match (vlastny, v.stav().karta.termin_konca) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -9942,5 +10020,64 @@ mod skusky {
             pl.skonci();
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **H152 (nález H150 D3):** `dopis` s termínom 2 s ho neprekročí ani zápisom (40 čakajúcich, zápis 110 ms na
+    /// súbor ako 02 X96 – skúška H150: 2,70 s), aj keď práve zapisuje vlákno služby (jeho zápis sa zastaví pred
+    /// ďalším súborom a dobehne, kým `dopis` skončí – žiadny rozpísaný súbor pri konci procesu). Nič sa nestratí:
+    /// zapísané + čakajúce = 40; po termíne služba na kartu nezapisuje (ani nečinná – žiadne kolá naprázdno).
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn h152_dopis_neprekroci_termin_ani_zapisom() {
+        for zapisuje_sluzba in [false, true] {
+            let dir = priecinok(if zapisuje_sluzba { "h152-dopis-b" } else { "h152-dopis-a" });
+            let s = server(40, 0);
+            let s2 = Arc::clone(&s);
+            let pl = Plagaty::s_limitmi(
+                2,
+                Arc::new(move || Box::new(StahovacServera::novy(Arc::clone(&s2))) as Box<dyn Stahovac>),
+                Some(karta_skusky(&dir)),
+                Box::new(|_| {}),
+                LimityPamate { ram: 112 << 20, ..limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG) },
+                Teplo::ziadne(),
+            );
+            pl.v.zapis_oneskorenie_ms.store(110, Ordering::SeqCst);
+            pl.obrazovka(false);
+            let (d, rx) = kanal();
+            pl.nastav("a", d, (0..40).map(z).collect());
+            prijmi(&rx, 40);
+            cakaj_ziadosti(&s, &pl, 40);
+            if zapisuje_sluzba {
+                pl.obrazovka(true);
+                let od = Instant::now();
+                while !pl.v.stav().karta.zapis_bezi && od.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert!(pl.v.stav().karta.zapis_bezi, "služba zapisuje");
+            }
+            let t = Instant::now();
+            let r = pl.dopis(Duration::from_secs(2)).unwrap();
+            let trvalo = t.elapsed();
+            println!("H152 dopis (služba zapisuje: {zapisuje_sluzba}) trval {trvalo:?}: {r}");
+            assert!(
+                trvalo < Duration::from_millis(2200),
+                "služba zapisuje {zapisuje_sluzba}: {trvalo:?} – {r}"
+            );
+            assert!(!pl.v.stav().karta.zapis_bezi, "služba zapisuje {zapisuje_sluzba}: zápis dobehol");
+            let zapisanych = citaj_index(&dir, false).len();
+            let caka = {
+                let st = pl.v.stav();
+                st.karta.na_kodovanie.len() + st.karta.na_zapis.len()
+            };
+            assert!(zapisanych >= 10, "služba zapisuje {zapisuje_sluzba}: zapísaných {zapisanych} – {r}");
+            assert_eq!(zapisanych + caka, 40, "služba zapisuje {zapisuje_sluzba}: {r}");
+            // po termíne služba nezapisuje ani pri nečinnosti
+            pl.obrazovka(true);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(citaj_index(&dir, false).len(), zapisanych, "služba zapisuje {zapisuje_sluzba}");
+            assert!(!pl.v.stav().karta.zapis_bezi);
+            pl.skonci();
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }

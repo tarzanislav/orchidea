@@ -160,3 +160,62 @@ fn h148_segmenty_s_klucom_na_zaciatku_bez_stahovania_navyse() {
     // segmenty 5, 6, 7 – každý raz (prvý paket z hľadania kľúča sa nestratil ani nestiahol znova)
     assert_eq!(s.pocet(".m4s") - pred, 3);
 }
+
+/// **H152 (nález H150 D1):** segmenty bez rozpoznaného kľúča (napr. MPEG-TS s H.264 s obrazmi I bez IDR a bez SEI –
+/// `ts.rs` `klucova_jednotka` = false) – posun stiahne najviac 3 segmenty (s cieľom, jeden pred ním, znova s
+/// cieľom), nie 10 ako po H148; po dvoch takých posunoch sa v prúde už nehľadá (1 segment). Pakety od cieľového
+/// segmentu nechýbajú.
+#[test]
+fn h152_posun_bez_kluca_najviac_tri_segmenty() {
+    let s = server(|_| false);
+    let mut k = otvor(&s);
+    for (n, (ciel, najviac)) in
+        [(7_500_000_000i64, 3usize), (5_500_000_000, 3), (3_500_000_000, 1), (6_200_000_000, 1)]
+            .into_iter()
+            .enumerate()
+    {
+        let pred = s.pocet(".m4s");
+        let t = k.posun(ciel, Posun::Presny).unwrap();
+        let pri_posune = s.pocet(".m4s") - pred;
+        assert_eq!(t, ciel / SEK * SEK, "posun {n}: od segmentu s cieľom");
+        assert!(
+            pri_posune <= najviac,
+            "posun {n} na {ciel}: stiahnutých segmentov {pri_posune} (najviac {najviac})"
+        );
+        let v = vsetky(&mut k);
+        assert_eq!(cas(&k, &v[0]), t, "posun {n}");
+        assert!(v[0].prerusenie, "posun {n}");
+        assert_eq!(v.len() as i64, (8 * SEK - t) / 40_000_000, "posun {n}");
+    }
+}
+
+/// **H152 (nález H150 D1):** koniec segmentu bez kľúča zistí čítačka – pri hľadaní sa ďalší segment nesťahuje
+/// (po H148 sa kvôli prvému paketu stiahol aj segment za ním).
+#[test]
+fn h152_koniec_segmentu_z_citacky_bez_stahovania_dalsieho() {
+    // kľúč len na začiatku segmentu 4 (4,0 s); cieľ 5,5 s v segmente 5 bez kľúča
+    let s = server(|f| f == 20);
+    let mut k = otvor(&s);
+    let pred = s.pocet(".m4s");
+    let t = k.posun(5_500_000_000, Posun::Presny).unwrap();
+    assert_eq!(t, 4 * SEK);
+    assert_eq!(s.pocet(".m4s") - pred, 2, "segment 5 (bez kľúča – koniec z čítačky, segment 6 nie) a 4");
+    let v = vsetky(&mut k);
+    assert_eq!((cas(&k, &v[0]), v.len()), (4 * SEK, 100));
+    assert!(v[0].klucovy && v[0].prerusenie);
+}
+
+/// Nález H150 K1 (oprava cbbf167, skúška H150): segment pred cieľom nejde (404 – starý segment živého okna), segment
+/// s cieľom ide, ale kľúč nemá – posun pokračuje od segmentu s cieľom, nie chyba (prehrávač by film ukončil).
+#[test]
+fn h150_segment_pred_cielom_404() {
+    let mut s = Arc::try_unwrap(server(|f| f == 30)).ok().unwrap();
+    s.subory.remove(&format!("{ZAKLAD}seg_00006.m4s"));
+    let s = Arc::new(s);
+    let mut k = otvor(&s);
+    let r = k.posun(7_500_000_000, Posun::Presny);
+    assert!(r.is_ok(), "posun zlyhal – prehrávač by film ukončil");
+    assert_eq!(r.unwrap(), 7 * SEK);
+    let v = vsetky(&mut k);
+    assert_eq!((v.len(), cas(&k, &v[0]), v[0].prerusenie), (25, 7 * SEK, true));
+}

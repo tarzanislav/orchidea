@@ -3999,12 +3999,24 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 )));
             }
         };
-        let nove = SirkyServera::Nastavene(n.sirky_obrazkov.clone());
         // predošlé: pamäť vlákna (ten istý server), inak karta
         let predosle = match &self.sirky_obrazkov {
             Some((a, s)) if *a == adresa => s.clone(),
             _ => nacitaj_sirky(&self.m, &adresa).unwrap_or_default(),
         };
+        // H152 (nález H150 d1): `/setup` bez poľa `image_widths` (starší server) – ako keď `/setup` nejde: karta, inak
+        // sondovanie; predtým „žiadne šírky“ = len originály pre celé pripojenie (väčšie sťahovanie a dekódovanie).
+        // Prázdny zoznam z karty zapísaný kvôli chýbajúcemu poľu (H147) neplatí – sonduje sa znova.
+        if !n.sirky_v_odpovedi {
+            if matches!(&predosle, SirkyServera::Nastavene(v) if v.is_empty()) {
+                self.sirky_obrazkov = Some((adresa, SirkyServera::Nezname));
+                self.overenie_sirok = None;
+            }
+            return (self.posli)(SpravaS3::Zaznam(
+                "S3: náhľady – /setup bez poľa image_widths → sondovanie".into(),
+            ));
+        }
+        let nove = SirkyServera::Nastavene(n.sirky_obrazkov.clone());
         let mut riadok = riadok_nahladov(&n);
         if predosle != nove {
             if let Err(e) = uloz_sirky(&self.m, &adresa, &nove) {
@@ -4543,6 +4555,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             return self.chyba("adresa", "karta");
         }
         self.klient = Some(k);
+        // H152 (nález H150 d2): nové pripojenie aj tu (adresa nastavená vláknom – párovanie) – šírky náhľadov sa
+        // pred prvými obrázkami zistia znova (`/setup`), nie až po 10 min
+        self.nahlady_od = None;
         self.overenie_od = https.then(Instant::now);
         // H83: zmenu zapísalo samo vlákno – generácia a adresa nového klienta (klient() ju už znova nerieši)
         if let Ok((_, p)) = adresa_a_priecinok(&self.m) {
@@ -14082,6 +14097,44 @@ mod skusky {
         );
         let _ = fs::remove_dir_all(d);
         let _ = fs::remove_dir_all(d2);
+    }
+
+    /// **H152 (nález H150 d1, d2):** `/setup` bez poľa `image_widths` (starší server) → sondovanie ako pri
+    /// nedostupnom `/setup`, nie len originály – aj keď karta má prázdny zoznam, ktorý tam H147 zapísal kvôli
+    /// chýbajúcemu poľu; nová adresa nastavená vláknom (párovanie) = nové pripojenie – `/setup` hneď, nie po 10 min.
+    #[test]
+    fn h152_setup_bez_sirok_sondovanie_a_nova_adresa() {
+        let d = docasny("h152-nahlady");
+        let m = Priecinok(d.clone());
+        let a = "http://10.0.0.5:8096";
+        uloz_adresu_servera(&m, a).unwrap();
+        uloz_sirky(&m, a, &lyra_s3::SirkyServera::Nastavene(Vec::new())).unwrap();
+        let setup = std::sync::Arc::new(std::sync::Mutex::new(Some(
+            r#"{"needs_setup":false,"server_name":"Doma"}"#.to_string(),
+        )));
+        let (mut v, log, zaznam) = vlakno_h147(&m, &setup);
+        v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
+        assert_eq!(
+            zaznam.lock().unwrap().first().map(String::as_str),
+            Some("S3: náhľady – /setup bez poľa image_widths → sondovanie")
+        );
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|x| x.1.starts_with("/api/v1/images/karta?") && x.1.contains("&w=")),
+            "sondovanie: {:?}",
+            log.lock().unwrap()
+        );
+        // d2: adresa nastavená vláknom – šírky náhľadov sa zistia znova hneď
+        let setupov = |l: &Ziadosti| l.lock().unwrap().iter().filter(|x| x.1 == "/api/v1/setup").count();
+        let pred = setupov(&log);
+        assert!(v.nahlady_od.is_some());
+        v.adresa(adresa("http://10.0.0.6:8096"));
+        assert!(v.nahlady_od.is_none(), "nové pripojenie");
+        v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
+        assert_eq!(setupov(&log), pred + 1);
+        let _ = fs::remove_dir_all(d);
     }
 
     // ------------------------------------------------------------------------------------- H99: knižnica z pamäte
