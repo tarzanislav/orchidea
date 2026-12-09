@@ -2398,12 +2398,26 @@ pub fn prikaz() -> i32 {
     };
     // H37: čítanie balíka aplikácie hybridu (oddiel karty pripojený) – zastaviť pred koncom procesu
     zastav_citanie_balika();
+    // H156 (nález H155 D4): obnova tokenu S3, ktorá práve beží, dobehne a uloží (najviac 2 s); zámok tokenov sa drží
+    // do konca procesu – vlákno S3 novú obnovu nezačne (inak by po konci uprostred obnovy ostala na karte značka
+    // a po štarte nové párovanie). Spolu s dopisom plagátov (≤ 2,4 s) pod lehotou konca pred hybridom (5 s).
+    if VLAKNO_S3.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        let (zamok, riadok) = crate::s3::zamok_tokenov_pri_konci(KONIEC_ZAMOK_TOKENOV);
+        if let Some(r) = riadok {
+            println!("TV {r}");
+        }
+        // jadro zámok pustí až so zatvorením deskriptora pri konci procesu
+        std::mem::forget(zamok);
+    }
     // H149 d1: nezapísané plagáty na kartu (najviac 2 s) – inak sa po ďalšom štarte sťahujú znova
     crate::plagaty::dopis_pri_konci();
     // H73: čakajúca zmena hlasitosti na kartu
     crate::hlasitost::dokonci_domov();
     kod
 }
+
+/// **H156 (nález H155 D4):** najdlhšie čakanie na dobeh obnovy tokenu S3 pri konci procesu Domova.
+const KONIEC_ZAMOK_TOKENOV: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// R434: spustí vlákno S3 – karta s nastavením ORCHIDEA (proces TV ju nájde sám), profil tejto krabičky, klient
 /// cez sieť (`https://` s overením servera a časom zo siete – R435), správy do kanála slučky. **H153:** len cez

@@ -690,6 +690,43 @@ impl<M: MiestoS3> UlozenieTokenov for TokenyNaKarte<M> {
     }
 }
 
+/// **H156 (nález H155 D4) – koniec procesu Domova uprostred obnovy tokenu** (hybrid, meranie pri nečinnosti, nová
+/// verzia): zámok obnovy tokenov ([`ZAMOK_TOKENOV_KARTY`]) najviac `najdlhsie` – obnova, ktorá práve beží, dobehne
+/// a novú dvojicu uloží (inak by na karte ostala značka „obnova odoslaná“ → po štarte nové párovanie). Volajúci
+/// zámok drží **do konca procesu**: novú obnovu vlákno S3 nezačne (čaká na zámku a skončí s procesom bez značky).
+/// Riadok denníka len keď sa čakalo, nedočkalo alebo zámok nejde (bez ciest a tokenov).
+pub fn zamok_tokenov_pri_konci(najdlhsie: Duration) -> (Option<lyra_s3::ZamokTokenov>, Option<String>) {
+    zamok_tokenov_pri_konci_na(Path::new(ZAMOK_TOKENOV_KARTY), najdlhsie)
+}
+
+/// [`zamok_tokenov_pri_konci`] so súborom zámku `cesta` (skúšky).
+pub(crate) fn zamok_tokenov_pri_konci_na(
+    cesta: &Path,
+    najdlhsie: Duration,
+) -> (Option<lyra_s3::ZamokTokenov>, Option<String>) {
+    let od = Instant::now();
+    if let Some(d) = cesta.parent() {
+        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(d);
+    }
+    match lyra_s3::tokeny::zamkni_subor(cesta, najdlhsie) {
+        Ok(z) => {
+            let ms = od.elapsed().as_millis();
+            let riadok = (ms >= 50)
+                .then(|| format!("S3: koniec procesu – obnova tokenu dobehla a uložila sa ({ms} ms)"));
+            (Some(z), riadok)
+        }
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => (
+            None,
+            Some(format!(
+                "S3: koniec procesu – obnova tokenu po {} s ešte beží, proces končí (na karte môže ostať značka – \
+                 po štarte nové párovanie)",
+                najdlhsie.as_secs()
+            )),
+        ),
+        Err(e) => (None, Some(format!("S3: koniec procesu – zámok tokenov nejde ({})", druh_io(&e)))),
+    }
+}
+
 /// Adresa servera, ako ju vlastník napíše (ovládačom R424 alebo USB klávesnicou): bez schémy → `http://`; len
 /// tlačiteľné ASCII bez medzier, najviac 200 znakov, s menom hostiteľa.
 pub fn over_adresu(a: &str) -> Result<String, &'static str> {
@@ -15611,5 +15648,81 @@ mod skusky {
         for x in [d, d2, d3] {
             let _ = fs::remove_dir_all(&x);
         }
+    }
+
+    /// H156: skúšobný server H151 s pomalou obnovou tokenu (obnova „práve beží“).
+    struct PomalyH156(ServerH151, Duration);
+
+    impl lyra_s3::Prenos for PomalyH156 {
+        fn posli(
+            &mut self,
+            m: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            p: &[(&str, &str)],
+            telo: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            if url.cesta.ends_with("/auth/refresh") {
+                std::thread::sleep(self.1);
+            }
+            self.0.posli(m, url, p, telo)
+        }
+    }
+
+    /// **H156 (nález H155 D4):** koniec procesu Domova uprostred obnovy tokenu. Kým obnova beží, je na karte značka
+    /// „obnova odoslaná“ – proces, ktorý by skončil v tejto chvíli (pred H156), ju tam nechá a po štarte treba nové
+    /// párovanie. [`zamok_tokenov_pri_konci_na`] počká na dobeh (nová dvojica uložená, bez značky) a zámok drží –
+    /// novú obnovu už nikto nezačne.
+    #[test]
+    fn h156_koniec_procesu_pocka_na_obnovu() {
+        let d = docasny("h156-koniec");
+        let m = Priecinok(d.clone());
+        let stav = stav_h155();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let cesta = m.zamok_tokenov().unwrap();
+        let mut k = lyra_s3::Klient::novy(
+            "http://10.0.0.5:8096",
+            Box::new(PomalyH156(ServerH151(stav.clone()), Duration::from_millis(400))),
+            Box::new(TokenyNaKarte::nove(m.clone())),
+        )
+        .unwrap();
+        let obnova = std::thread::spawn(move || k.obnov().is_ok());
+        // obnova beží – na karte značka (koniec procesu teraz = párovanie po štarte)
+        let od = Instant::now();
+        while !TokenyNaKarte::nove(m.clone()).nacitaj().ok().flatten().is_some_and(|t| t.obnova_odoslana) {
+            assert!(od.elapsed() < Duration::from_secs(5), "obnova sa nezačala");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (zamok, riadok) = zamok_tokenov_pri_konci_na(&cesta, Duration::from_secs(2));
+        let cakal = od.elapsed();
+        // „koniec procesu“: čo ostane na karte
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap().expect("tokeny na karte");
+        let nova_obnova = lyra_s3::tokeny::zamkni_subor(&cesta, Duration::from_millis(100));
+        println!(
+            "H156 koniec procesu po {} ms: {riadok:?}; značka na karte {}",
+            cakal.as_millis(),
+            na_karte.obnova_odoslana
+        );
+        assert!(zamok.as_ref().is_some_and(|z| z.drzi()), "{riadok:?}");
+        assert!(!na_karte.obnova_odoslana, "značka na karte – po štarte nové párovanie");
+        assert_eq!(na_karte.obnovovaci, "OBNOVOVACI-TAJNY-151-1", "nová dvojica uložená");
+        assert!(
+            riadok
+                .is_some_and(|r| r.starts_with("S3: koniec procesu – obnova tokenu dobehla a uložila sa ("))
+        );
+        assert_eq!(
+            nova_obnova.map(|_| ()).unwrap_err().kind(),
+            io::ErrorKind::TimedOut,
+            "zámok sa drží – novú obnovu vlákno S3 nezačne"
+        );
+        assert!(obnova.join().unwrap());
+        drop(zamok);
+        // nikto nedrží → hneď, bez riadku; cudzí drží dlhšie → riadok o značke
+        let (z, r) = zamok_tokenov_pri_konci_na(&cesta, Duration::from_secs(2));
+        assert!(z.is_some() && r.is_none(), "{r:?}");
+        let (z2, r2) = zamok_tokenov_pri_konci_na(&cesta, Duration::from_millis(100));
+        assert!(z2.is_none());
+        assert!(r2.is_some_and(|r| r.contains("ešte beží") && r.contains("značka")));
+        drop(z);
+        let _ = fs::remove_dir_all(&d);
     }
 }
