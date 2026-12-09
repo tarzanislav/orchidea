@@ -429,29 +429,51 @@ fn vystup_platno(p: skladanie::Platno, m: &hlavicky::Metadata) -> Vysledok<Obraz
         return Err(chyba("plátno má iný počet farebných rovín"));
     }
     let k = farebnych + alfa_i.is_some() as usize;
-    let px = p.w * p.h;
     let alfa = alfa_i.map(|i| &p.dodatocne[i]);
-    let mut f = vec![0f32; px * k];
-    for i in 0..px {
-        for (c, r) in p.farba.iter().enumerate() {
-            f[i * k + c] = r[i];
-        }
-        if let Some(a) = alfa {
-            f[i * k + farebnych] = a[i];
-        }
-    }
+    // roviny → body s kanálmi po sebe, priamo v cieľovom type (bez medzivýsledku f32 pri celých číslach)
     let hlbka = m.hlbka;
     let vzorky = if hlbka.plavajuca {
-        Vzorky::F32(f)
+        Vzorky::F32(prekladaj_roviny(&p, alfa, k, &|x| x))
     } else if hlbka.bitov <= 8 {
-        Vzorky::U8(f.iter().map(|&x| (x.clamp(0.0, 1.0) * 255.0).round() as u8).collect())
+        Vzorky::U8(prekladaj_roviny(&p, alfa, k, &|x| na_cele(x, 255.0) as u8))
     } else {
-        Vzorky::U16(f.iter().map(|&x| (x.clamp(0.0, 1.0) * 65_535.0).round() as u16).collect())
+        Vzorky::U16(prekladaj_roviny(&p, alfa, k, &|x| na_cele(x, 65_535.0) as u16))
     };
     Obraz::novy(p.w, p.h, model, alfa_i.is_some(), vzorky)
 }
 
-/// Popis farby z hlavičky (cICP, sRGB, gama).
+/// `(x.clamp(0.0, 1.0) * max).round()` bez volania `roundf` z knižnice: hodnota je 0–max (alebo NaN → 0 ako pri
+/// `as`), `v − trunc(v)` je presné a polovica sa zaokrúhli nahor ako `round` – bit po bite to isté.
+#[inline]
+fn na_cele(x: f32, max: f32) -> u32 {
+    let v = x.clamp(0.0, 1.0) * max;
+    let i = v as u32;
+    i + u32::from(v - i as f32 >= 0.5)
+}
+
+/// Roviny plátna (farby a alfa) → body s `k` kanálmi po sebe, po kusoch vo vláknach.
+fn prekladaj_roviny<T: Copy + Default + Send>(
+    p: &skladanie::Platno,
+    alfa: Option<&Vec<f32>>,
+    k: usize,
+    f: &(dyn Fn(f32) -> T + Sync),
+) -> Vec<T> {
+    const KUS: usize = 1 << 14;
+    let mut v = vec![T::default(); p.w * p.h * k];
+    orchidea_jadro::paralel::pre_kusy(&mut v, KUS * k, |n, kus| {
+        for (j, bod) in kus.chunks_exact_mut(k).enumerate() {
+            let i = n * KUS + j;
+            for (o, r) in bod.iter_mut().zip(&p.farba) {
+                *o = f(r[i]);
+            }
+            if let Some(a) = alfa {
+                bod[k - 1] = f(a[i]);
+            }
+        }
+    });
+    v
+}
+
 fn popis_farby(o: &mut Obraz, m: &hlavicky::Metadata, ciel: &CielXyb) {
     let f = &m.farba;
     if f.priestor != 2 && !f.chce_icc {

@@ -612,7 +612,9 @@ fn sekanty(n: usize) -> &'static [f32] {
     })
 }
 
-/// Nenormovaná DCT-III (`x[i] = Σ G[k] cos(π k (2i+1) / 2n)`) na mieste; `t` je pomocné pole dĺžky ≥ n.
+/// Nenormovaná DCT-III (`x[i] = Σ G[k] cos(π k (2i+1) / 2n)`) na mieste; `t` je pomocné pole dĺžky ≥ n. Pôvodná
+/// podoba po jednom pruhu – podľa nej sa overuje [`dct3_pruhy`].
+#[cfg(test)]
 fn dct3(v: &mut [f32], t: &mut [f32]) {
     let n = v.len();
     if n == 1 {
@@ -658,7 +660,8 @@ fn dct2(v: &mut [f32], t: &mut [f32]) {
     }
 }
 
-/// Spätná DCT 1D v norme JPEG XL: `x[i] = Σ c_k F[k] cos(…)`, c_0 = 1, inak √2.
+/// Spätná DCT 1D v norme JPEG XL: `x[i] = Σ c_k F[k] cos(…)`, c_0 = 1, inak √2 (po jednom pruhu – na skúšku).
+#[cfg(test)]
 fn idct_1d(v: &mut [f32], t: &mut [f32]) {
     for x in v.iter_mut().skip(1) {
         *x *= std::f32::consts::SQRT_2;
@@ -677,11 +680,94 @@ fn dct_1d(v: &mut [f32], t: &mut [f32]) {
     }
 }
 
+/// Počet pruhov (riadkov alebo stĺpcov), ktoré spätná DCT počíta naraz.
+const PRUHY: usize = 8;
+type Pruh = [f32; PRUHY];
+
+/// [`dct3`] pre [`PRUHY`] pruhov naraz: v každom pruhu presne tie isté operácie v tom istom poradí (aj `+ 0.0` pri
+/// m = 0) – bit po bite to isté, ale prekladač počíta pruhy vektorovo.
+fn dct3_pruhy(v: &mut [Pruh], t: &mut [Pruh]) {
+    let n = v.len();
+    if n == 1 {
+        return;
+    }
+    let h = n / 2;
+    let (e, o) = t[..n].split_at_mut(h);
+    for m in 0..h {
+        e[m] = v[2 * m];
+        let (a, b) = (v[2 * m + 1], if m > 0 { v[2 * m - 1] } else { [0.0; PRUHY] });
+        o[m] = std::array::from_fn(|l| a[l] + b[l]);
+    }
+    let (v1, v2) = v.split_at_mut(h);
+    dct3_pruhy(e, v1);
+    dct3_pruhy(o, v2);
+    let sec = sekanty(n);
+    for i in 0..h {
+        let (ei, oi, s) = (e[i], o[i], sec[i]);
+        let r: Pruh = std::array::from_fn(|l| oi[l] * s);
+        v[i] = std::array::from_fn(|l| ei[l] + r[l]);
+        v[n - 1 - i] = std::array::from_fn(|l| ei[l] - r[l]);
+    }
+}
+
+/// [`idct_1d`] pre [`PRUHY`] pruhov naraz.
+fn idct_1d_pruhy(v: &mut [Pruh], t: &mut [Pruh]) {
+    for x in v.iter_mut().skip(1) {
+        for c in x.iter_mut() {
+            *c *= std::f32::consts::SQRT_2;
+        }
+    }
+    dct3_pruhy(v, t);
+}
+
+/// Spätná 2D DCT po [`PRUHY`] riadkoch a potom po [`PRUHY`] stĺpcoch naraz (chýbajúce pruhy na okraji sú nuly, ich
+/// výsledok sa zahodí – pruhy sa navzájom neovplyvňujú); pomocné polia `M` pruhov (M ≥ w, h).
+fn idct_2d_pruhy<const M: usize>(d: &mut [f32], krok: usize, w: usize, h: usize) {
+    let mut l = [[0f32; PRUHY]; M];
+    let mut t = [[0f32; PRUHY]; M];
+    if w > 1 {
+        for y0 in (0..h).step_by(PRUHY) {
+            let r = (h - y0).min(PRUHY);
+            for (i, p) in l[..w].iter_mut().enumerate() {
+                *p = std::array::from_fn(|c| if c < r { d[(y0 + c) * krok + i] } else { 0.0 });
+            }
+            idct_1d_pruhy(&mut l[..w], &mut t);
+            for (i, p) in l[..w].iter().enumerate() {
+                for (c, &x) in p[..r].iter().enumerate() {
+                    d[(y0 + c) * krok + i] = x;
+                }
+            }
+        }
+    }
+    if h > 1 {
+        for x0 in (0..w).step_by(PRUHY) {
+            let r = (w - x0).min(PRUHY);
+            for (y, p) in l[..h].iter_mut().enumerate() {
+                let riadok = &d[y * krok + x0..y * krok + x0 + r];
+                *p = std::array::from_fn(|c| if c < r { riadok[c] } else { 0.0 });
+            }
+            idct_1d_pruhy(&mut l[..h], &mut t);
+            for (y, p) in l[..h].iter().enumerate() {
+                d[y * krok + x0..y * krok + x0 + r].copy_from_slice(&p[..r]);
+            }
+        }
+    }
+}
+
 /// 2D DCT obdĺžnika `w × h` v `d` (riadky s krokom `krok`), dopredne alebo spätne.
 fn dct_2d(d: &mut [f32], krok: usize, w: usize, h: usize, spatne: bool) {
+    if spatne {
+        // po pruhoch (bit po bite ako `idct_1d` po jednom); pomocné polia podľa veľkosti bloku
+        match w.max(h) {
+            0..=8 => idct_2d_pruhy::<8>(d, krok, w, h),
+            9..=32 => idct_2d_pruhy::<32>(d, krok, w, h),
+            _ => idct_2d_pruhy::<256>(d, krok, w, h),
+        }
+        return;
+    }
     let mut riadok = [0f32; 256];
     let mut t = [0f32; 256];
-    let f = if spatne { idct_1d } else { dct_1d };
+    let f = dct_1d;
     if w > 1 {
         for y in 0..h {
             f(&mut d[y * krok..y * krok + w], &mut t);
@@ -2086,4 +2172,62 @@ fn epf(
         }
     }
     von
+}
+
+#[cfg(test)]
+mod skusky_pruhov {
+    use super::*;
+
+    /// Pôvodná spätná 2D DCT po jednom riadku a stĺpci (`idct_1d`).
+    fn idct_2d_po_jednom(d: &mut [f32], krok: usize, w: usize, h: usize) {
+        let (mut riadok, mut t) = ([0f32; 256], [0f32; 256]);
+        if w > 1 {
+            for y in 0..h {
+                idct_1d(&mut d[y * krok..y * krok + w], &mut t);
+            }
+        }
+        if h > 1 {
+            for x in 0..w {
+                for y in 0..h {
+                    riadok[y] = d[y * krok + x];
+                }
+                idct_1d(&mut riadok[..h], &mut t);
+                for y in 0..h {
+                    d[y * krok + x] = riadok[y];
+                }
+            }
+        }
+    }
+
+    /// Spätná DCT po pruhoch = po jednom bit po bite (všetky rozmery blokov JPEG XL, krok väčší ako šírka, riedke
+    /// koeficienty aj −0, okrajové pruhy s nulami).
+    #[test]
+    fn idct_po_pruhoch_ako_po_jednom() {
+        let mut stav = 9u64;
+        let rozmery = [1usize, 2, 4, 8, 16, 32, 64, 128, 256];
+        for &w in &rozmery {
+            for &h in &rozmery {
+                if w * h > 128 * 256 {
+                    continue;
+                }
+                let krok = w + 5;
+                let mut a = vec![0f32; krok * h];
+                for (i, x) in a.iter_mut().enumerate() {
+                    stav =
+                        stav.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    let r = ((stav >> 40) % 4001) as f32 - 2000.0;
+                    *x = match (stav >> 20) % 5 {
+                        0 | 1 => r * 0.37,
+                        2 => -0.0,
+                        _ if i % 7 == 0 => r,
+                        _ => 0.0,
+                    };
+                }
+                let mut b = a.clone();
+                dct_2d(&mut a, krok, w, h, true);
+                idct_2d_po_jednom(&mut b, krok, w, h);
+                assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "{w} × {h}");
+            }
+        }
+    }
 }
