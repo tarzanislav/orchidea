@@ -764,6 +764,25 @@ mod testy {
         }
     }
 
+    /// H128: GHASH hardvérom po štyroch blokoch s jednou redukciou = softvér po blokoch – všetky dĺžky AAD
+    /// a údajov okolo hraníc štvoríc (aj zvyšky 1–3 bloky a neúplný blok), mnoho kľúčov H.
+    #[test]
+    fn ghash_po_stvoriciach_ako_po_blokoch() {
+        let mut s = 0x0123_4567_89ab_cdefu64;
+        for pokus in 0..60 {
+            let k = nahodne_bajty(&mut s, if pokus % 2 == 0 { 16 } else { 32 });
+            let soft = AesGcm::s_cestou(&k, Cesta::Softver).unwrap();
+            let aad = nahodne_bajty(&mut s, pokus % 41);
+            for n in (0..=200).chain([255, 256, 257, 1024, 16384]) {
+                let data = nahodne_bajty(&mut s, n);
+                let cakane = soft.ghash(&aad, &data);
+                for c in cesty() {
+                    assert_eq!(AesGcm::s_cestou(&k, c).unwrap().ghash(&aad, &data), cakane, "{c:?} n={n}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn gcm_pocitadlo_pretecie_mod_2_32() {
         // inc₃₂ (SP 800-38D 6.2): počítadlo od 0xffff_fffe – priamo cez CTR proti referencii

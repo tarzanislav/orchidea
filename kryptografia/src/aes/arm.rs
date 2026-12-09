@@ -50,21 +50,22 @@ impl Kluce {
 
     /// GHASH s hodnotou H (doklad o PMULL sú tieto kľúče).
     pub(super) fn ghash(&self, h: u128) -> Ghash {
-        Ghash { h }
+        // SAFETY: Kluce vznikajú len na procesore s PMULL.
+        Ghash { mocniny: unsafe { mocniny(h) } }
     }
 }
 
-/// GHASH cez PMULL – vzniká len z [`Kluce`].
+/// GHASH cez PMULL – vzniká len z [`Kluce`]. H128: mocniny H, H², H³, H⁴ (štyri bloky s jednou redukciou).
 #[derive(Clone)]
 pub(super) struct Ghash {
-    h: u128,
+    mocniny: [u128; 4],
 }
 
 impl Ghash {
     /// Y ← (Y ⊕ Bᵢ) · H pre všetky bloky (posledný doplnený nulami).
     pub(super) fn pridaj(&self, y: &mut u128, data: &[u8]) {
         // SAFETY: Ghash vzniká len z Kluce – procesor má PMULL.
-        unsafe { ghash(self.h, y, data) }
+        unsafe { ghash(&self.mocniny, y, data) }
     }
 }
 
@@ -151,34 +152,65 @@ unsafe fn nasob64(a: u64, b: u64) -> u128 {
     unsafe { vmull_p64(a, b) }
 }
 
+/// x · y bez prenosu a bez redukcie (Karatsuba): 256 bitov (horná, dolná polovica) vo formáte pre [`redukuj`].
 #[target_feature(enable = "neon,aes")]
 #[inline]
 #[allow(unused_unsafe)]
-unsafe fn nasob(x: u128, h0: u64, h1: u64) -> u128 {
+unsafe fn sucin(x: u128, y: u128) -> (u128, u128) {
     let (a, b) = (x as u64, (x >> 64) as u64);
+    let (c, d) = (y as u64, (y >> 64) as u64);
     // SAFETY: procesor má PMULL (overil volajúci).
-    let (dole, hore, stred) = unsafe { (nasob64(a, h0), nasob64(b, h1), nasob64(a ^ b, h0 ^ h1)) };
+    let (dole, hore, stred) = unsafe { (nasob64(a, c), nasob64(b, d), nasob64(a ^ b, c ^ d)) };
     let stred = stred ^ dole ^ hore;
-    redukuj(hore ^ (stred >> 64), dole ^ (stred << 64))
+    (hore ^ (stred >> 64), dole ^ (stred << 64))
 }
 
+/// H, H², H³, H⁴ v GF(2¹²⁸).
 #[target_feature(enable = "neon,aes")]
 #[allow(unused_unsafe)]
-unsafe fn ghash(h: u128, y: &mut u128, data: &[u8]) {
-    let (h0, h1) = (h as u64, (h >> 64) as u64);
-    let mut v = *y;
-    let mut kusy = data.chunks_exact(16);
-    for kus in &mut kusy {
-        let b: [u8; 16] = kus.try_into().unwrap_or([0; 16]);
+unsafe fn mocniny(h: u128) -> [u128; 4] {
+    let mut m = [h; 4];
+    for i in 1..4 {
         // SAFETY: procesor má PMULL (overil volajúci).
-        v = unsafe { nasob(v ^ u128::from_be_bytes(b), h0, h1) };
+        let (hore, dole) = unsafe { sucin(m[i - 1], h) };
+        m[i] = redukuj(hore, dole);
+    }
+    m
+}
+
+/// GHASH (SP 800-38D 6.4). H128: po štyroch blokoch Y ← (Y ⊕ B₁)·H⁴ ⊕ B₂·H³ ⊕ B₃·H² ⊕ B₄·H – súčiny bez redukcie
+/// sa sčítajú (XOR) a redukujú raz (ako `x86::ghash`; skúšky natívne na ARM64 v CI porovnajú so softvérom).
+#[target_feature(enable = "neon,aes")]
+#[allow(unused_unsafe)]
+unsafe fn ghash(m: &[u128; 4], y: &mut u128, data: &[u8]) {
+    let blok = |k: &[u8]| u128::from_be_bytes(k.try_into().unwrap_or([0; 16]));
+    let mut v = *y;
+    let mut stvorice = data.chunks_exact(64);
+    for s in &mut stvorice {
+        // SAFETY: procesor má PMULL (overil volajúci).
+        let ((h0, d0), (h1, d1), (h2, d2), (h3, d3)) = unsafe {
+            (
+                sucin(v ^ blok(&s[..16]), m[3]),
+                sucin(blok(&s[16..32]), m[2]),
+                sucin(blok(&s[32..48]), m[1]),
+                sucin(blok(&s[48..]), m[0]),
+            )
+        };
+        v = redukuj(h0 ^ h1 ^ h2 ^ h3, d0 ^ d1 ^ d2 ^ d3);
+    }
+    let mut kusy = stvorice.remainder().chunks_exact(16);
+    for kus in &mut kusy {
+        // SAFETY: ako vyššie.
+        let (hore, dole) = unsafe { sucin(v ^ blok(kus), m[0]) };
+        v = redukuj(hore, dole);
     }
     let zvysok = kusy.remainder();
     if !zvysok.is_empty() {
         let mut b = [0u8; 16];
         b[..zvysok.len()].copy_from_slice(zvysok);
         // SAFETY: ako vyššie.
-        v = unsafe { nasob(v ^ u128::from_be_bytes(b), h0, h1) };
+        let (hore, dole) = unsafe { sucin(v ^ u128::from_be_bytes(b), m[0]) };
+        v = redukuj(hore, dole);
     }
     *y = v;
 }

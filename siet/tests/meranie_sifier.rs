@@ -86,3 +86,40 @@ fn meranie_cbc() {
         );
     }
 }
+
+/// H128: cena dešifrovania filmu – 60 s toku 8 Mb/s (60 MB) v záznamoch TLS po 16 KB (RFC 8446 §5.1, plné záznamy)
+/// každou dostupnou cestou AES-GCM a ChaCha20-Poly1305; výsledok v µs procesora na 1 s obsahu (najrýchlejší z 3).
+#[test]
+#[ignore]
+fn cena_filmu_8_mbs() {
+    let (sekund, zaznam) = (60usize, 16usize << 10);
+    let zaznamov = sekund * 8_000_000 / 8 / zaznam;
+    let nonce = [9u8; 12];
+    let aad = [0x17u8, 3, 3, 0x40, 0x11];
+    let mut sifra = vec![0x3cu8; zaznam];
+    let mut kopia = vec![0u8; zaznam];
+    let mut meraj = |meno: &str, z: Zasifruj<'_>, d: Desifruj<'_>| {
+        let t = z(&mut sifra);
+        let najlepsi = (0..3)
+            .map(|_| {
+                let od = Instant::now();
+                for _ in 0..zaznamov {
+                    kopia.copy_from_slice(&sifra);
+                    assert!(d(&mut kopia, &t));
+                }
+                od.elapsed().as_secs_f64()
+            })
+            .fold(f64::MAX, f64::min);
+        println!("TLS 8 Mb/s {meno:<24} {:>8.0} µs/s", najlepsi * 1e6 / sekund as f64);
+    };
+    for c in Cesta::VSETKY.into_iter().filter(|c| c.dostupna()) {
+        let g = AesGcm::s_cestou(&[1u8; 16], c).unwrap();
+        meraj(&format!("AES-128-GCM ({})", c.meno()), &mut |d| g.zasifruj(&nonce, &aad, d), &mut |d, t| {
+            g.desifruj(&nonce, &aad, d, t).is_ok()
+        });
+    }
+    let k = [3u8; 32];
+    meraj("ChaCha20-Poly1305", &mut |d| sklenik_korene::zasifruj(&k, &nonce, &aad, d), &mut |d, t| {
+        sklenik_korene::desifruj(&k, &nonce, &aad, d, t).is_ok()
+    });
+}
