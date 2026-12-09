@@ -440,9 +440,15 @@ pub fn vyber_rezim(rezimy: &[Rezim], ciel: Ciel) -> Option<usize> {
 /// (v Európe 50 Hz – menší takt ako 60 Hz); pri rovnakej obnove presná (50,000 pred 49,95). Ak ju TV neponúka, ako
 /// doteraz najchladnejší režim. Film si režim vyberá sám podľa snímok za sekundu. [H] Rozdiel teploty medzi 24 a 50 Hz
 /// pri nemennom Domove je malý – overí meranie na krabičke.
+///
+/// **H135 (zvyšok H130):** široký televízor ([`siroky_televizor`] – natívny režim z EDID 21 : 9) dostane najprv
+/// **2560 × 1080** s tým istým pravidlom obnovy (plocha Domova 21 : 9 bez čiernych pásov). Ako pri 4K (Domov vždy
+/// Full HD) ostáva Domov na 1080 riadkoch aj na doske 4K – 3440 × 1440 a 3840 × 1600 len ručne v Nastaveniach;
+/// televízor bez 2560 × 1080 a televízor 16 : 9 (aj keď 2560 × 1080 ponúka) ako doteraz.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn vyber_rezim_domov(rezimy: &[Rezim]) -> Option<usize> {
-    for (w, h) in [(1920u16, 1080u16), (1280, 720)] {
+    let siroky = siroky_televizor(rezimy).then_some((2560u16, 1080u16));
+    for (w, h) in siroky.into_iter().chain([(1920u16, 1080u16), (1280, 720)]) {
         let najlepsi = rezimy
             .iter()
             .enumerate()
@@ -457,6 +463,22 @@ pub fn vyber_rezim_domov(rezimy: &[Rezim]) -> Option<usize> {
         }
     }
     vyber_rezim(rezimy, Ciel::Chladny)
+}
+
+/// H130: pomer strán 21 : 9 – 64 : 27 (2560 × 1080, 2,370), 43 : 18 (3440 × 1440, 2,389), 12 : 5 (3840 × 1600,
+/// 2,4); ± 2 % okolo 2,37 až 2,4. H135: presunuté z `nastavenia_tv` (Domov ho potrebuje aj v [`vyber_rezim_domov`]).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn rezim_21_9(r: &Rezim) -> bool {
+    let p = r.sirka as f64 / r.vyska.max(1) as f64;
+    (2.32..=2.45).contains(&p)
+}
+
+/// **H130:** široký televízor (21 : 9) – preferovaný režim z EDID (prvý podrobný časovač = natívne rozlíšenie
+/// panelu) má pomer 21 : 9. Len vtedy sa na výber ponúknu režimy 21 : 9 – televízor 16 : 9, ktorý 2560 × 1080
+/// v zozname tiež má (napr. pre počítače), ostáva bez zmeny. H135: presunuté z `nastavenia_tv`.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn siroky_televizor(rezimy: &[Rezim]) -> bool {
+    rezimy.iter().any(|r| r.preferovany && rezim_21_9(r))
 }
 
 /// Ako sa kreslí: rozmery plátna a bity na bod. Plátno menšie ako režim zväčší obvod obrazu.
@@ -2893,6 +2915,40 @@ mod skusky {
             vec![r(1920, 1080, 49.95, 148352), r(1920, 1080, 50.0, 148500), r(1920, 1080, 60.0, 148500)];
         assert_eq!(vyber_rezim_domov(&presna), Some(1), "presných 50 Hz");
         assert_eq!(vyber_rezim_domov(&[]), None);
+    }
+
+    /// H135 (zvyšok H130): Domov širokého televízora (natívny režim EDID 21 : 9) – 2560 × 1080 s pravidlom obnovy
+    /// Domova; televízor 16 : 9 bez zmeny, aj keď 2560 × 1080 ponúka; 3440 × 1440 nikdy sám.
+    #[test]
+    fn h135_domov_siroky_televizor() {
+        let mut siroky = vec![
+            r(2560, 1080, 60.0, 198000),
+            r(2560, 1080, 50.0, 185625),
+            r(1920, 1080, 60.0, 148500),
+            r(1920, 1080, 50.0, 148500),
+            r(1280, 720, 60.0, 74250),
+        ];
+        siroky[0].preferovany = true;
+        assert_eq!(vyber_rezim_domov(&siroky), Some(1), "2560 × 1080 pri 50 Hz");
+        // televízor 16 : 9 s 2560 × 1080 v zozname (pre počítače): Full HD 50 Hz ako doteraz
+        let mut tv16 = siroky.clone();
+        tv16[0].preferovany = false;
+        tv16[2].preferovany = true;
+        assert_eq!(vyber_rezim_domov(&tv16), Some(3), "16 : 9 bez zmeny");
+        // natívny 3440 × 1440 (široký) s 2560 × 1080: 2560 × 1080, nie 3440 × 1440
+        let mut uw =
+            vec![r(3440, 1440, 60.0, 319750), r(2560, 1080, 60.0, 198000), r(1920, 1080, 60.0, 148500)];
+        uw[0].preferovany = true;
+        assert_eq!(vyber_rezim_domov(&uw), Some(1));
+        // široký bez 2560 × 1080: Full HD ako doteraz
+        let mut bez = vec![r(3840, 1600, 60.0, 397000), r(1920, 1080, 50.0, 148500)];
+        bez[0].preferovany = true;
+        assert!(siroky_televizor(&bez));
+        assert_eq!(vyber_rezim_domov(&bez), Some(1));
+        // široký s 2560 × 1080 len 24/30 Hz: Full HD 50 Hz (pravidlo obnovy Domova)
+        let mut pomaly = vec![r(2560, 1080, 30.0, 99000), r(1920, 1080, 50.0, 148500)];
+        pomaly[0].preferovany = true;
+        assert_eq!(vyber_rezim_domov(&pomaly), Some(1));
     }
 
     #[test]
