@@ -907,6 +907,48 @@ fn prepisat_pamat(predtym: Option<usize>, teraz: usize) -> bool {
     predtym.is_none_or(|p| teraz.saturating_mul(2) >= p)
 }
 
+/// **H135 (nález H134 d1):** čo s pamäťou staníc po obnove zo siete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PamatPoObnove {
+    /// uložiť zoznam na kartu
+    Ulozit,
+    /// neprepísať – možno skrátený zoznam (telo bez close_notify a staníc ubudlo pod polovicu); zapamätať si ho
+    /// ako kandidáta
+    Odlozit,
+    /// bez zmeny (rovnaký text ako pamäť)
+    Nic,
+}
+
+/// **H135 (nález H134 d1):** rozhodnutie o pamäti staníc. Ochrana pred skráteným zoznamom (H131) len pri tele bez
+/// close_notify (`mozno_skrateny`); riadne ukončené telo (close_notify, dĺžka tela) sa uloží aj pri veľkom úbytku –
+/// skutočné zmenšenie balíka. Odložený zoznam sa uloží, keď príde rovnaký druhý raz po sebe (`opakovany`), aj keď
+/// je už na obrazovke (predtým ostal na karte navždy starý väčší zoznam).
+fn pamat_po_obnove(
+    iny_text: bool,
+    predtym: Option<usize>,
+    teraz: usize,
+    mozno_skrateny: bool,
+    opakovany: bool,
+) -> PamatPoObnove {
+    if opakovany {
+        PamatPoObnove::Ulozit
+    } else if !iny_text {
+        PamatPoObnove::Nic
+    } else if !mozno_skrateny || prepisat_pamat(predtym, teraz) {
+        PamatPoObnove::Ulozit
+    } else {
+        PamatPoObnove::Odlozit
+    }
+}
+
+/// H135: odtlačok textu pamäte (odložený zoznam – bez kópie celého textu v pamäti vlákna).
+fn odtlacok_pamate(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
 /// H120: kategórie VOD na kartu – značka, potom riadky `F|S<TAB>id<TAB>meno` (bez adries a hesiel; meno zdroja nie).
 fn vod_na_text(u: &orchidea_tv::iptv::UdajeVod) -> String {
     let riadky = |d: char, v: &[orchidea_tv::iptv::KategoriaVod]| {
@@ -1235,6 +1277,8 @@ struct VlaknoIptv {
     len_kategorie: bool,
     /// H82: text pamäte zobrazeného zoznamu (zmena = porovnanie) a prípona prúdu Xtream
     pamat_text: Option<String>,
+    /// H135 (nález H134 d1): odtlačok zoznamu, ktorý pamäť neprepísal (možno skrátený) – rovnaký znova = uložiť
+    odlozena_pamat: Option<u64>,
     pripona: Option<String>,
     /// H82: stanica z pamäte M3U čaká na adresu zo siete; H105: zruší ju odchod alebo iný výber
     cakajuci_prehraj: Option<KlucStanice>,
@@ -1356,6 +1400,7 @@ impl VlaknoIptv {
             z_pamate: false,
             len_kategorie: false,
             pamat_text: None,
+            odlozena_pamat: None,
             pripona: None,
             cakajuci_prehraj: None,
             zdroje: ZoznamZdrojov::default(),
@@ -2039,6 +2084,7 @@ impl VlaknoIptv {
             self.obnova_gen += 1;
             self.obnovuje = false;
             self.pamat_text = None;
+            self.odlozena_pamat = None;
             self.len_kategorie = false;
         }
         // H82: pamäť staníc odobratého zdroja z karty preč (H120: aj kategórie VOD; H131: obe, aj keď prvé zlyhá)
@@ -2205,18 +2251,35 @@ impl VlaknoIptv {
                         if let Some(p) = pripona {
                             self.pripona = Some(p.to_string());
                         }
-                        // H131 (nález H129 d2): zoznam s výrazne menej stanicami (skrátený – napr. telo bez
-                        // close_notify) na obrazovku ide, ale pamäť staníc na karte neprepíše
+                        // H131 (nález H129 d2): zoznam s výrazne menej stanicami (skrátený – telo bez
+                        // close_notify) na obrazovku ide, ale pamäť staníc na karte neprepíše; H135 (nález H134
+                        // d1): len pri tele bez close_notify, a rovnaký zoznam druhý raz po sebe sa uloží
                         let iny_text = self.pamat_text.as_deref() != Some(text.as_str());
                         let predtym = self.zoznam.as_ref().map(|z| z.stanice.len());
-                        let ulozit = iny_text && prepisat_pamat(predtym, z.stanice.len());
-                        if iny_text && !ulozit {
+                        let odtlacok = odtlacok_pamate(&text);
+                        let opakovany = self.odlozena_pamat == Some(odtlacok);
+                        let rozhodnutie = pamat_po_obnove(
+                            iny_text,
+                            predtym,
+                            z.stanice.len(),
+                            z.bez_close_notify,
+                            opakovany,
+                        );
+                        let ulozit = rozhodnutie == PamatPoObnove::Ulozit;
+                        if rozhodnutie == PamatPoObnove::Odlozit {
                             self.zaznam(format!(
-                                "IPTV: pamäť staníc sa neprepíše – staníc ubudlo ({} → {})",
+                                "IPTV: pamäť staníc sa neprepíše – staníc ubudlo ({} → {}), telo bez \
+                                 close_notify; rovnaký zoznam pri ďalšej obnove sa uloží",
                                 predtym.unwrap_or(0),
                                 z.stanice.len()
                             ));
+                        } else if opakovany {
+                            self.zaznam(format!(
+                                "IPTV: pamäť staníc – menší zoznam ({}) prišiel druhý raz po sebe, ukladá sa",
+                                z.stanice.len()
+                            ));
                         }
+                        self.odlozena_pamat = (rozhodnutie == PamatPoObnove::Odlozit).then_some(odtlacok);
                         if zmena {
                             self.nove_stanice(zdroj, z, spojenia);
                         } else {
@@ -4319,6 +4382,29 @@ mod testy {
         assert!(prepisat_pamat(None, 3), "prvý zoznam");
         assert!(prepisat_pamat(Some(0), 0));
         assert!(prepisat_pamat(Some(usize::MAX), usize::MAX), "bez pretečenia");
+    }
+
+    /// H135 (nález H134 d1): skutočné zmenšenie balíka (riadne ukončené telo) sa do pamäte staníc uloží hneď;
+    /// pri tele bez close_notify sa veľký úbytok odloží a rovnaký zoznam druhý raz po sebe sa uloží – aj keď je
+    /// už na obrazovke (rovnaký text ako `pamat_text`). Predtým ostal na karte navždy starý väčší zoznam.
+    #[test]
+    fn h135_pamat_stanic_skutocne_zmensenie() {
+        use PamatPoObnove as P;
+        // 1200 → 500, riadne ukončené telo: uložiť (skutočné zmenšenie balíka)
+        assert_eq!(pamat_po_obnove(true, Some(1200), 500, false, false), P::Ulozit);
+        // to isté bez close_notify: odložiť (možno skrátené)
+        assert_eq!(pamat_po_obnove(true, Some(1200), 500, true, false), P::Odlozit);
+        // ďalšia obnova s rovnakým zoznamom (už na obrazovke, `iny_text == false`): uložiť
+        assert_eq!(pamat_po_obnove(false, Some(500), 500, true, true), P::Ulozit);
+        // po návrate z pamäte karty (zasa 1200 na obrazovke) a rovnakom menšom zozname: uložiť
+        assert_eq!(pamat_po_obnove(true, Some(1200), 500, true, true), P::Ulozit);
+        // bez zmeny textu a bez odloženého: nič; malý úbytok bez close_notify: uložiť
+        assert_eq!(pamat_po_obnove(false, Some(500), 500, false, false), P::Nic);
+        assert_eq!(pamat_po_obnove(true, Some(400), 300, true, false), P::Ulozit);
+        assert_eq!(pamat_po_obnove(true, None, 3, true, false), P::Ulozit, "prvý zoznam");
+        // odtlačok: rovnaký text = rovnaký, iný text = iný
+        assert_eq!(odtlacok_pamate("z\ta\n"), odtlacok_pamate("z\ta\n"));
+        assert_ne!(odtlacok_pamate("z\ta\n"), odtlacok_pamate("z\tb\n"));
     }
 
     /// H131 (nález H129 d7): odobratie zdroja zmaže pamäť staníc aj kategórie VOD, aj keď prvé zmazanie zlyhá.

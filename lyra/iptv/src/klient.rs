@@ -478,8 +478,12 @@ impl Klient {
     pub fn stanice(&mut self, z: &ZdrojIptv) -> Result<ZoznamIptv, Chyba> {
         match &z.zdroj {
             Zdroj::M3u { adresa, epg } => {
+                // H135 (nález H134 d1): telo bez close_notify (počítadlo vlákna) – príznak pre pamäť staníc
+                let pred = BEZ_CLOSE_NOTIFY_VLAKNA.with(std::cell::Cell::get);
                 let m = self.nacitaj_m3u(adresa)?;
-                Ok(ZoznamIptv::z_m3u(&z.id, &m, epg.as_deref()))
+                let mut v = ZoznamIptv::z_m3u(&z.id, &m, epg.as_deref());
+                v.bez_close_notify = BEZ_CLOSE_NOTIFY_VLAKNA.with(std::cell::Cell::get) != pred;
+                Ok(v)
             }
             Zdroj::Xtream { server, meno, heslo } => {
                 let p =
@@ -618,6 +622,23 @@ mod skusky {
         // riadne ukončené telo (close_notify, dĺžka tela) ako doteraz
         let (mut k, _) = klient(skrateny, false);
         assert_eq!(k.nacitaj_m3u("http://iptv.test/a.m3u").unwrap().stanice.len(), 2);
+    }
+
+    /// H135 (nález H134 d1): `stanice` zdroja M3U nesie príznak tela bez close_notify (pamäť staníc podľa neho).
+    #[test]
+    fn h135_stanice_m3u_priznak_bez_close_notify() {
+        let cely = b"#EXTM3U\n#EXTINF:-1,Prva\nhttp://iptv.test/1.ts\n";
+        let zdroj = ZdrojIptv {
+            id: "z1".into(),
+            menovka: "Skúška".into(),
+            zdroj: Zdroj::M3u { adresa: "http://iptv.test/a.m3u".into(), epg: None },
+        };
+        let (mut k, _) = klient(cely, true);
+        let z = k.stanice(&zdroj).unwrap();
+        assert!(z.bez_close_notify);
+        assert_eq!(z.stanice.len(), 1);
+        let (mut k, _) = klient(cely, false);
+        assert!(!k.stanice(&zdroj).unwrap().bez_close_notify);
     }
 
     /// H131 (nález H129 d2): zoznamy (M3U, JSON Xtream, XMLTV) cez `posli_zoznam`, ostatné (logá, plagáty –
