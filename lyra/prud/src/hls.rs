@@ -1874,12 +1874,18 @@ impl KontajnerHls {
     }
 
     /// **H148:** na začiatku (od otvorenia alebo posunu ešte nič neodišlo) čaká paket zvuku, ktorý je pred prvým
-    /// paketom obrazu o viac ako [`ZVUK_PRED_OBRAZOM_NS`] → jeho čas (ns; zahodiť), inak `None`.
+    /// paketom obrazu o viac ako [`ZVUK_PRED_OBRAZOM_NS`] → jeho čas (ns; zahodiť), inak `None`. **H152 (nález H150
+    /// d7):** porovnáva sa len s paketom **stopy obrazu** – čakajúci paket variantu môže byť aj titulky alebo údaje
+    /// (s neskorším časom by sa zahodil zvuk, ktorý k obrazu patrí).
     fn zvuk_pred_obrazom(&self) -> Option<i64> {
         if self.spoj_posledny != [None, None] || self.spoj_skonceny[0] {
             return None;
         }
         let cas = |i: usize| self.spoj_cakajuci[i].as_ref().and_then(|p| cas_paketu(&self.stopy, p));
+        let prvy = self.spoj_cakajuci[0].as_ref()?;
+        if self.stopy.get(prvy.stopa).is_none_or(|s| s.druh != DruhStopy::Video) {
+            return None;
+        }
         let (obraz, zvuk) = (cas(0)?, cas(1)?);
         (zvuk < obraz.saturating_sub(ZVUK_PRED_OBRAZOM_NS)).then_some(zvuk)
     }
