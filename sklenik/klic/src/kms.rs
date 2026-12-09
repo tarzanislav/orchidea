@@ -2182,6 +2182,22 @@ impl Kms {
         Ok(())
     }
 
+    /// **H136 – kópia snímky v pauze:** rovina videa ukáže snímku `fb` (rovnaký rozmer ako zobrazená – zdroj a cieľ
+    /// sa nemenia) a **počká**, kým ju jadro uplatní (bez `ATOMIC_NONBLOCK`, bez udalosti) – po návrate obvod obrazu
+    /// predošlú snímku dekodéra už nečíta a dekodér ju smie dostať späť. Len keď rovina videa práve ukazuje vlastnú
+    /// snímku (nie dočasne vypnutá, nie držaná snímka predošlej stanice); inak chyba a nič sa nemení.
+    pub fn zobraz_snimku_hned(&mut self, fb: u32) -> io::Result<()> {
+        let (Some(v), Some(video)) = (self.ids_videa, self.video) else {
+            return Err(io::Error::other("karta nemá rovinu videa"));
+        };
+        if !self.video_zapnute || self.video_docasne_vypnute || self.drzana.is_some() {
+            return Err(io::Error::other("rovina videa neukazuje vlastnú snímku"));
+        }
+        self.uplatni_s(&[(video, vec![(v.fb_id, fb as u64)])], 0)?;
+        self.video_fb = Some(fb);
+        Ok(())
+    }
+
     /// Požiada o udalosť pri najbližšom obnovení displeja (keď sa snímka nemení, iné hodiny prehrávanie nemá).
     pub fn cakaj_na_obnovu(&self) -> io::Result<()> {
         let typ =

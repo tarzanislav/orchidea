@@ -126,6 +126,12 @@ fn synchronizuj(fd: i32, priznak: u64) {
     let _ = sys::ioctl_struct(fd, DMA_BUF_IOCTL_SYNC, &mut p);
 }
 
+/// **H136:** synchronizácia dmabuf na čítanie procesorom pre kópiu snímky v pauze (`spanok_dekodera`) – `true`
+/// začiatok, `false` koniec čítania.
+pub(crate) fn synchronizuj_citanie(fd: i32, zaciatok: bool) {
+    synchronizuj(fd, if zaciatok { DMA_BUF_SYNC_START } else { DMA_BUF_SYNC_END });
+}
+
 /// Prečíta vzorku snímky dekodéra: `roviny` = (dmabuf, posun, riadok) jasu a farby (ako `roviny_kms`), viditeľná
 /// časť `sirka` × `vyska`. Mapuje len na čítanie a len toľko, koľko treba; snímku musí držať volajúci (dekodér do nej
 /// nepíše).

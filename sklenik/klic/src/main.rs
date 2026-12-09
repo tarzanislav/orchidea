@@ -195,6 +195,10 @@ mod brana_dekodera;
 // (`FILM_ZACIATOK_OBRAZU`)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod zaciatok_obrazu;
+// H136 (A, 9. 12. 2026): chladná pauza – ticho slučky prehrávača (budík príkazov namiesto obnovenia displeja) a spánok
+// dekodéra meson-vdec (STREAMOFF → vypnuté napájanie a takt obvodu), posledná snímka ako kópia na rovine videa
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod spanok_dekodera;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;
