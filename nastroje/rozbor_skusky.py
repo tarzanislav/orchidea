@@ -973,6 +973,15 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
         elif tag == "FILM_BRANA":
             d = (f"čakanie na IDR {p.get('cakanie_na_idr_ms', '?')} ms, "
                  f"reštart dekodéra {p.get('restart_dekodera', '?')}")
+            # H148: čakanie na údaje (prvý paket obrazu) oddelene od čakania na kľúč; druh a zdroj bodu prístupu
+            if "cakanie_na_udaje_ms" in p:
+                d += (f", z toho na údaje {p.get('cakanie_na_udaje_ms')} ms, kľúč po "
+                      f"{p.get('kluc_po_ms', '?')} ms média, druh {bezpecne_slovo(p.get('druh', '?'))}, "
+                      f"zdroj {bezpecne_slovo(p.get('zdroj', '?'))}")
+            elif p.get("zahodenych") == "0":
+                d += ", zahodených 0 – prvý paket už bol kľúč (čakanie = údaje, nie kľúč)"
+            else:
+                d += f", zahodených {p.get('zahodenych', '?')}"
         elif tag == "FILM_POSUN_UDAJE":
             d = f"prvé údaje po {p.get('cakanie_ms', '?')} ms (pokus {p.get('pokus', '?')})"
         elif tag == "FILM_POSUN_ZLYHAL":

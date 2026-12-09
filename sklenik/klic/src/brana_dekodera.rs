@@ -34,6 +34,23 @@
 //!
 //! [`StrazObrazu`]: keď po (re)štarte dekodéra a otvorení brány nie je obraz a dekodér [`BEZ_OBRAZU`] nevráti
 //! žiadnu snímku, hoci v ňom pakety čakajú, prehrávač dekodér reštartuje a začne od ďalšieho bodu prístupu.
+//!
+//! **H148 (A, 9. 12. 2026) – čakanie po posune, pokračovaní a štarte stanice** (bod 9 skúšky 8. 12.: „po posune
+//! niekedy čierna obrazovka“). Rozbor denníka 02 X96 ([F]): všetky tri dlhé čakania (20:28 pokračovanie 7760 ms,
+//! 20:37 posun +10 s 8258 ms, IPTV stanica 52 13 885 ms) mali `zahodenych=0` – brána nezahodila **ani jeden**
+//! paket, prvý paket obrazu po zatvorení už bol IDR. Sekundy teda neboli čakanie na kľúčovú snímku, ale na **prvý
+//! paket obrazu zo zdroja** (sieť, server S3 prekladá, spájanie samostatného zvuku HLS). Riadok `FILM_BRANA` to
+//! odteraz rozlíši: `cakanie_na_udaje_ms` (po prvý paket obrazu), `kluc_po_ms` (mediálny čas od prvého paketu po
+//! bod prístupu), `druh` presne podľa normy a `zdroj` bodu prístupu. Navyše:
+//! - **druh bodu prístupu** ([`DruhPristupu`]): `idr` (H.264 `nal_unit_type` 5, HEVC IDR_W_RADL/IDR_N_LP),
+//!   `cra`, `bla` (HEVC 21, 16–18), `irap` (HEVC rezervované IRAP 22, 23), `recovery` (H.264 SEI recovery point,
+//!   D.2.8), `i` (H.264 obraz I – kľúčový podľa kontajnera, alebo po lehote), `kluc` (iné toky), `poistka`;
+//! - **obraz I po lehote** ([`LEHOTA_I_NS`]): živý prúd H.264 bez IDR, bez SEI bodu obnovy a bez kľúčového bitu
+//!   (MPEG-TS `random_access_indicator`) nečaká na poistku ([`POISTKA_PAKETOV`] ≈ 6–12 s) – po 2 s mediálneho času
+//!   sa brána otvorí na prvom obraze I (všetky rezy I/SI, `slice_type` 7 alebo 9; pri `slice_type` 2/4 prvý rez)
+//!   ako otvorený prístup (vedúce obrazy skryté ako pri obraze I s kľúčovým bitom). Norma takému obrazu nezaručuje
+//!   čistý obraz (P za ním sa smie odkazovať aj pred neho – 8.2.5.3) – krátke chyby sú lepšie ako sekundy čiernej.
+//!   HEVC: obrázok I bez IRAP sa z hlavičky rezu nedá rozpoznať bez PPS (`num_extra_slice_header_bits`) – len IRAP.
 
 use std::time::{Duration, Instant};
 
@@ -42,6 +59,11 @@ use orchidea_media::r5::TokVidea;
 /// Po koľkých zahodených paketoch s obrazom sa brána otvorí aj bez bodu prístupu (≈ 6 s pri 50, 12,5 s pri 24
 /// snímkach/s – dlhšia skupina obrazov sa v bežných filmoch a vysielaní nevyskytuje).
 pub const POISTKA_PAKETOV: u32 = 300;
+/// **H148:** H.264 bez bodu prístupu takto dlho (mediálny čas od prvého zahodeného obrazu, ns) → brána sa otvorí na
+/// prvom obraze I (otvorený prístup, druh `i`).
+pub const LEHOTA_I_NS: i64 = 2_000_000_000;
+/// **H148:** bez časov paketov namiesto [`LEHOTA_I_NS`] počet zahodených obrazov (2 s pri 25 snímkach/s).
+pub const LEHOTA_I_PAKETOV: u32 = 50;
 /// Najviac bajtov odložených sád parametrov (bežne pod 1 kB; HEVC so SEI do niekoľko kB).
 const NAJVIAC_SAD: usize = 64 << 10;
 
@@ -55,12 +77,49 @@ pub enum Pristup {
     Otvoreny,
 }
 
+/// **H148:** druh bodu náhodného prístupu podľa normy (slovo do riadku `FILM_BRANA druh=`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DruhPristupu {
+    /// H.264 IDR (`nal_unit_type` 5), HEVC IDR_W_RADL a IDR_N_LP (19, 20)
+    Idr,
+    /// HEVC CRA_NUT (21)
+    Cra,
+    /// HEVC BLA_W_LP, BLA_W_RADL, BLA_N_LP (16–18)
+    Bla,
+    /// HEVC rezervované IRAP (RSV_IRAP_VCL22, 23)
+    Irap,
+    /// H.264 obraz za SEI „recovery point“ (D.2.8)
+    Obnova,
+    /// H.264 obraz I bez IDR – kľúčový podľa kontajnera alebo po [`LEHOTA_I_NS`]
+    ObrazI,
+    /// iné toky – kľúčový paket podľa kontajnera
+    Kluc,
+}
+
+impl DruhPristupu {
+    pub fn slovo(self) -> &'static str {
+        match self {
+            DruhPristupu::Idr => "idr",
+            DruhPristupu::Cra => "cra",
+            DruhPristupu::Bla => "bla",
+            DruhPristupu::Irap => "irap",
+            DruhPristupu::Obnova => "recovery",
+            DruhPristupu::ObrazI => "i",
+            DruhPristupu::Kluc => "kluc",
+        }
+    }
+}
+
 /// Čo brána z paketu vyčítala (len hlavičky jednotiek NAL a začiatok hlavičky rezu – nič sa nedekóduje).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RozborPaketu {
     /// paket nesie obraz (rez / obrázok VCL)
     pub obraz: bool,
     pub pristup: Option<Pristup>,
+    /// H148: druh bodu prístupu (spolu s `pristup`)
+    pub druh: Option<DruhPristupu>,
+    /// H148: H.264 obraz I (`slice_type` 2, 4, 7, 9 prvého rezu) – aj bez kľúčového bitu a bez SEI
+    pub i_obraz: bool,
     /// H.264: obraz bez odkazov (`nal_ref_idc` 0)
     pub bez_odkazov: bool,
     /// HEVC: obrázok RASL (8, 9)
@@ -228,7 +287,9 @@ pub fn rozober(tok: TokVidea, d: &[u8], klucovy: bool) -> RozborPaketu {
                     6 => obnova |= sei_bod_obnovy(n),
                     5 => {
                         r.obraz = true;
+                        r.i_obraz = true;
                         r.pristup = Some(Pristup::Uzavrety);
+                        r.druh = Some(DruhPristupu::Idr);
                         return r;
                     }
                     1 => {
@@ -237,9 +298,13 @@ pub fn rozober(tok: TokVidea, d: &[u8], klucovy: bool) -> RozborPaketu {
                         let mut b = Bity::nove(&n[1..]);
                         // first_mb_in_slice, slice_type (7.3.3); 2, 4 = I, SI (7–9 = všetky rezy obrazu rovnaké)
                         let typ_rezu = b.ue().and_then(|_| b.ue());
-                        let i_obraz = typ_rezu.is_some_and(|t| t % 5 == 2 || t % 5 == 4);
-                        if obnova || (klucovy && i_obraz) {
+                        r.i_obraz = typ_rezu.is_some_and(|t| t % 5 == 2 || t % 5 == 4);
+                        if obnova {
                             r.pristup = Some(Pristup::Otvoreny);
+                            r.druh = Some(DruhPristupu::Obnova);
+                        } else if klucovy && r.i_obraz {
+                            r.pristup = Some(Pristup::Otvoreny);
+                            r.druh = Some(DruhPristupu::ObrazI);
                         }
                         return r;
                     }
@@ -257,11 +322,14 @@ pub fn rozober(tok: TokVidea, d: &[u8], klucovy: bool) -> RozborPaketu {
                     0..=31 => {
                         r.obraz = true;
                         r.rasl = matches!(typ, 8 | 9);
-                        r.pristup = match typ {
-                            19 | 20 => Some(Pristup::Uzavrety),
-                            16..=18 | 21..=23 => Some(Pristup::Otvoreny),
-                            _ => None,
+                        (r.pristup, r.druh) = match typ {
+                            19 | 20 => (Some(Pristup::Uzavrety), Some(DruhPristupu::Idr)),
+                            16..=18 => (Some(Pristup::Otvoreny), Some(DruhPristupu::Bla)),
+                            21 => (Some(Pristup::Otvoreny), Some(DruhPristupu::Cra)),
+                            22 | 23 => (Some(Pristup::Otvoreny), Some(DruhPristupu::Irap)),
+                            _ => (None, None),
                         };
+                        r.i_obraz = r.pristup.is_some();
                         return r;
                     }
                     _ => {}
@@ -271,6 +339,7 @@ pub fn rozober(tok: TokVidea, d: &[u8], klucovy: bool) -> RozborPaketu {
         _ => {
             r.obraz = !d.is_empty();
             r.pristup = klucovy.then_some(Pristup::Uzavrety);
+            r.druh = klucovy.then_some(DruhPristupu::Kluc);
         }
     }
     r
@@ -314,6 +383,8 @@ pub struct StatBrany {
     pub bez_sad: u64,
     /// snímky vedúcich obrazov s odkazmi, ktoré sa nezobrazili ([`Brana::skryt_pred`])
     pub skrytych: u64,
+    /// H148: otvorenia na obraze I po [`LEHOTA_I_NS`] (bez IDR, SEI aj kľúčového bitu)
+    pub i_po_lehote: u64,
 }
 
 /// Brána: zatvorená po štarte, [`Brana::zavri`] a pri pakete s `prerusenie`; otvorí ju bod náhodného prístupu.
@@ -336,6 +407,8 @@ pub struct Brana {
     posledne: Option<&'static str>,
     /// dekodér začína odznova (otvorenie, reštart) – H.264 a HEVC až od bodu prístupu so sadami parametrov
     potrebuje_sady: bool,
+    /// H148: čas prvého zahodeného obrazu od zatvorenia (lehota obrazu I)
+    prvy_zahodeny: Option<i64>,
     pub stat: StatBrany,
 }
 
@@ -351,6 +424,7 @@ impl Brana {
             skryt_pred: None,
             posledne: None,
             potrebuje_sady: true,
+            prvy_zahodeny: None,
             stat: StatBrany::default(),
         }
     }
@@ -370,6 +444,7 @@ impl Brana {
         self.okno_h264 = None;
         self.okno_rasl = false;
         self.skryt_pred = None;
+        self.prvy_zahodeny = None;
     }
 
     pub fn otvorena(&self) -> bool {
@@ -382,7 +457,7 @@ impl Brana {
         self.skryt_pred
     }
 
-    /// Druh posledného otvorenia: `idr`, `otvoreny`, `kluc` (iné toky), `poistka`.
+    /// Druh posledného otvorenia ([`DruhPristupu::slovo`] alebo `poistka`).
     pub fn posledne(&self) -> Option<&'static str> {
         self.posledne
     }
@@ -405,14 +480,24 @@ impl Brana {
         if prerusenie {
             self.zavri();
         }
-        let r = rozober(self.tok, data, klucovy);
+        let mut r = rozober(self.tok, data, klucovy);
         if !self.otvorena {
-            let druh = match r.pristup {
-                Some(Pristup::Uzavrety) if matches!(self.tok, TokVidea::H264 | TokVidea::Hevc) => "idr",
-                Some(Pristup::Uzavrety) => "kluc",
-                Some(Pristup::Otvoreny) => "otvoreny",
+            // H148: H.264 bez bodu prístupu dlhšie ako LEHOTA_I_NS – prvý obraz I ako otvorený prístup
+            let po_lehote = r.pristup.is_none()
+                && r.i_obraz
+                && self.tok == TokVidea::H264
+                && self.lehota_i_uplynula(pts_ns);
+            if po_lehote {
+                r.pristup = Some(Pristup::Otvoreny);
+                r.druh = Some(DruhPristupu::ObrazI);
+            }
+            let druh = match r.druh {
+                Some(d) => d.slovo(),
                 None if r.obraz && self.zahodenych >= POISTKA_PAKETOV => "poistka",
                 None => {
+                    if r.obraz && self.prvy_zahodeny.is_none() {
+                        self.prvy_zahodeny = pts_ns.or(Some(i64::MIN));
+                    }
                     self.zahod_pred_klucom(&r, data);
                     return false;
                 }
@@ -421,6 +506,9 @@ impl Brana {
             if s_obrazom && druh != "poistka" && self.potrebuje_sady && !r.sady && self.sady.is_empty() {
                 // bod prístupu bez SPS/PPS po novom štarte dekodéra – dekodér by ho nerozobral; čaká sa ďalej
                 self.stat.bez_sad += 1;
+                if self.prvy_zahodeny.is_none() {
+                    self.prvy_zahodeny = pts_ns.or(Some(i64::MIN));
+                }
                 self.zahod_pred_klucom(&r, data);
                 return false;
             }
@@ -428,6 +516,9 @@ impl Brana {
                 self.stat.poistka += 1;
             } else {
                 self.stat.otvoreni += 1;
+            }
+            if po_lehote {
+                self.stat.i_po_lehote += 1;
             }
             if !r.sady && !self.sady.is_empty() {
                 let mut s = std::mem::take(&mut self.sady);
@@ -476,6 +567,15 @@ impl Brana {
         true
     }
 
+    /// H148: od prvého zahodeného obrazu uplynulo [`LEHOTA_I_NS`] mediálneho času (bez časov: [`LEHOTA_I_PAKETOV`]
+    /// zahodených obrazov).
+    fn lehota_i_uplynula(&self, pts_ns: Option<i64>) -> bool {
+        match (self.prvy_zahodeny, pts_ns) {
+            (Some(prvy), Some(t)) if prvy != i64::MIN => t.saturating_sub(prvy) >= LEHOTA_I_NS,
+            _ => self.zahodenych >= LEHOTA_I_PAKETOV,
+        }
+    }
+
     /// Paket pred bodom prístupu sa zahodí; jeho sady parametrov sa odložia (sada sekvencie začne novú skupinu,
     /// samotné PPS sa pridajú k odloženým).
     fn zahod_pred_klucom(&mut self, r: &RozborPaketu, data: &[u8]) {
@@ -510,12 +610,23 @@ pub const BEZ_OBRAZU: Duration = Duration::from_secs(3);
 /// Najviac reštartov za sebou bez obrazu (potom sa už len čaká – zlý prúd, sieť).
 pub const NAJVIAC_RESTARTOV: u32 = 3;
 
+/// **H148:** odkiaľ je bod prístupu, na ktorom sa brána otvorila (riadok `FILM_BRANA zdroj=`): `index` – posun
+/// v súbore podľa indexu kontajnera (Matroska `Cues`, ISO BMFF `stss`), `segment` – posun HLS na začiatok segmentu
+/// s cieľom (RFC 8216), `prud` – štart, nespojitosť, reštart dekodéra (bod prístupu priamo z prúdu).
+pub const ZDROJ_INDEX: &str = "index";
+pub const ZDROJ_SEGMENT: &str = "segment";
+pub const ZDROJ_PRUD: &str = "prud";
+
 /// H74: strážca obrazu po (re)štarte dekodéra a dôvody zatvorenia brány (riadok `FILM_BRANA`).
 #[derive(Debug)]
 pub struct StrazObrazu {
     /// dôvod posledného zatvorenia brány: `start`, `posun`, `nespojitost`, `bez_obrazu`
     dovod: &'static str,
+    /// H148: odkiaľ prúd po zatvorení začína ([`ZDROJ_INDEX`], [`ZDROJ_SEGMENT`], [`ZDROJ_PRUD`])
+    zdroj: &'static str,
     zatvorena_od: Instant,
+    /// H148: prvý paket obrazu po zatvorení (okamih a čas paketu) – čakanie na údaje a mediálny čas po bod prístupu
+    prvy_paket: Option<(Instant, Option<i64>)>,
     /// pri zatvorení sa dekodér reštartoval (posun, bez_obrazu)
     restart: bool,
     /// stav počítadiel brány pri zatvorení (zahodené a vložené sady do riadku)
@@ -534,7 +645,9 @@ impl StrazObrazu {
     pub fn nova(teraz: Instant) -> StrazObrazu {
         StrazObrazu {
             dovod: "start",
+            zdroj: ZDROJ_PRUD,
             zatvorena_od: teraz,
+            prvy_paket: None,
             restart: false,
             pred_klucom: 0,
             vlozenych_sad: 0,
@@ -545,10 +658,20 @@ impl StrazObrazu {
         }
     }
 
-    /// Brána sa zatvorila (`restart` = dekodér začína odznova – potom sa čaká na obraz).
-    pub fn zatvorena(&mut self, dovod: &'static str, restart: bool, b: &Brana, teraz: Instant) {
+    /// Brána sa zatvorila (`restart` = dekodér začína odznova – potom sa čaká na obraz; `zdroj` – H148, odkiaľ
+    /// prúd pokračuje).
+    pub fn zatvorena(
+        &mut self,
+        dovod: &'static str,
+        zdroj: &'static str,
+        restart: bool,
+        b: &Brana,
+        teraz: Instant,
+    ) {
         self.dovod = dovod;
+        self.zdroj = zdroj;
         self.zatvorena_od = teraz;
+        self.prvy_paket = None;
         self.restart = restart;
         self.pred_klucom = b.stat.pred_klucom;
         self.vlozenych_sad = b.stat.vlozenych_sad;
@@ -558,14 +681,31 @@ impl StrazObrazu {
         }
     }
 
-    /// Brána sa otvorila – vráti riadok `FILM_BRANA` (len čísla a slová).
-    pub fn otvorena(&mut self, b: &Brana, teraz: Instant) -> String {
+    /// **H148:** paket obrazu zo zdroja, kým je brána zatvorená (volať pred [`Brana::posud`]) – zapamätá sa prvý.
+    pub fn paket(&mut self, teraz: Instant, pts_ns: Option<i64>) {
+        if self.prvy_paket.is_none() {
+            self.prvy_paket = Some((teraz, pts_ns));
+        }
+    }
+
+    /// Brána sa otvorila na pakete s časom `pts_ns` – vráti riadok `FILM_BRANA` (len čísla a slová).
+    ///
+    /// `cakanie_na_idr_ms` = od zatvorenia po otvorenie (ako doteraz, spolu s čakaním na údaje); **H148:**
+    /// `cakanie_na_udaje_ms` = od zatvorenia po prvý paket obrazu zo zdroja (sieť, server), `kluc_po_ms` = mediálny
+    /// čas od prvého paketu po bod prístupu (`-` bez časov), `zdroj` = [`ZDROJ_INDEX`] / [`ZDROJ_SEGMENT`] /
+    /// [`ZDROJ_PRUD`]. Čisté čakanie na kľúčovú snímku = `cakanie_na_idr_ms − cakanie_na_udaje_ms`.
+    pub fn otvorena(&mut self, b: &Brana, teraz: Instant, pts_ns: Option<i64>) -> String {
         if self.caka_na_obraz {
             self.pokrok = Some(teraz);
         }
+        let (prvy, prvy_pts) = self.prvy_paket.unwrap_or((teraz, pts_ns));
+        let kluc_po = match (prvy_pts, pts_ns) {
+            (Some(a), Some(k)) => (k.saturating_sub(a).max(0) / 1_000_000).to_string(),
+            _ => "-".into(),
+        };
         format!(
             "FILM_BRANA dovod={} druh={} cakanie_na_idr_ms={} zahodenych={} vlozene_sady={} restart_dekodera={} \
-             restartov={}",
+             restartov={} zdroj={} cakanie_na_udaje_ms={} kluc_po_ms={kluc_po}",
             self.dovod,
             b.posledne().unwrap_or("-"),
             teraz.saturating_duration_since(self.zatvorena_od).as_millis(),
@@ -573,6 +713,8 @@ impl StrazObrazu {
             if b.stat.vlozenych_sad > self.vlozenych_sad { "ano" } else { "nie" },
             if self.restart { "ano" } else { "nie" },
             self.restartov,
+            self.zdroj,
+            prvy.saturating_duration_since(self.zatvorena_od).as_millis(),
         )
     }
 
@@ -611,7 +753,7 @@ impl StrazObrazu {
         let s = &b.stat;
         format!(
             "FILM_BRANA_SUHRN pred_klucom={} veducich={} skrytych={} otvoreni={} poistka={} vlozenych_sad={} \
-             bez_sad={} restartov={}",
+             bez_sad={} restartov={} i_po_lehote={}",
             s.pred_klucom,
             s.veducich,
             s.skrytych,
@@ -619,7 +761,8 @@ impl StrazObrazu {
             s.poistka,
             s.vlozenych_sad,
             s.bez_sad,
-            self.restartov
+            self.restartov,
+            s.i_po_lehote
         )
     }
 }
@@ -775,7 +918,7 @@ mod skusky {
         assert_eq!(b.skryt_pred(), None);
         assert!(!b.posud(&mut p(8), Some(600), false, false));
         assert!(b.posud(&mut p_s_obnovou(9), Some(640), false, false));
-        assert_eq!(b.posledne(), Some("otvoreny"));
+        assert_eq!(b.posledne(), Some("recovery"));
     }
 
     #[test]
@@ -885,8 +1028,9 @@ mod skusky {
         // pred otvorením brány (čaká sa na IDR) sa nič nereštartuje
         assert!(!s.treba_restart(t(10_000), true, false));
         assert!(b.posud(&mut idr(0), Some(0), true, true));
-        let r = s.otvorena(&b, t(500));
+        let r = s.otvorena(&b, t(500), Some(0));
         assert!(r.starts_with("FILM_BRANA dovod=start druh=idr cakanie_na_idr_ms=500 "), "{r}");
+        assert!(r.ends_with(" zdroj=prud cakanie_na_udaje_ms=500 kluc_po_ms=0"), "{r}");
         assert!(r.contains(" restart_dekodera=nie"), "{r}");
         // 8 snímok, potom dekodér stojí (IPTV 21:36: dekodovanych=8 zobrazenych=0)
         s.snimka(t(900));
@@ -897,31 +1041,178 @@ mod skusky {
         assert!(!s.treba_restart(t(7000), false, false));
         assert!(!s.treba_restart(t(9900), true, false));
         assert!(s.treba_restart(t(10_000), true, false));
-        s.zatvorena("bez_obrazu", true, &b, t(10_000));
+        s.zatvorena("bez_obrazu", ZDROJ_PRUD, true, &b, t(10_000));
         b.novy_dekoder();
+        s.paket(t(10_100), Some(40));
         assert!(!b.posud(&mut p(1), Some(40), false, false));
         assert!(b.posud(&mut idr(2), Some(80), true, false));
-        let r = s.otvorena(&b, t(10_400));
+        let r = s.otvorena(&b, t(10_400), Some(80));
         assert!(
             r.contains("dovod=bez_obrazu")
                 && r.contains("zahodenych=1")
                 && r.contains("restart_dekodera=ano")
         );
-        assert!(r.ends_with("restartov=1"), "{r}");
+        assert!(r.contains(" restartov=1 zdroj=prud cakanie_na_udaje_ms=100 kluc_po_ms=0"), "{r}");
         // obraz je – strážca mlčí
         s.zobrazena();
         assert!(!s.treba_restart(t(60_000), true, false));
         // najviac NAJVIAC_RESTARTOV za sebou
         let mut n = 0;
         for i in 0..10u64 {
-            s.zatvorena("posun", true, &b, t(100_000 * (i + 1)));
-            s.otvorena(&b, t(100_000 * (i + 1)));
+            s.zatvorena("posun", ZDROJ_SEGMENT, true, &b, t(100_000 * (i + 1)));
+            s.otvorena(&b, t(100_000 * (i + 1)), None);
             if s.treba_restart(t(100_000 * (i + 1) + 3000), true, false) {
                 n += 1;
             }
         }
         assert_eq!(n, NAJVIAC_RESTARTOV);
         assert!(s.suhrn(&b).starts_with("FILM_BRANA_SUHRN pred_klucom=1 "));
+        assert!(s.suhrn(&b).ends_with(" i_po_lehote=0"));
+    }
+
+    #[test]
+    fn h148_druh_pristupu_podla_normy() {
+        let druh = |tok, d: &[u8], k| rozober(tok, d, k).druh.map(DruhPristupu::slovo);
+        assert_eq!(druh(TokVidea::H264, &idr(0), true), Some("idr"));
+        assert_eq!(druh(TokVidea::H264, &p_s_obnovou(1), false), Some("recovery"));
+        assert_eq!(druh(TokVidea::H264, &i_otv(2), true), Some("i"));
+        assert_eq!(
+            druh(TokVidea::H264, &i_otv(2), false),
+            None,
+            "obraz I bez kľúčového bitu nie je hneď bod"
+        );
+        assert!(rozober(TokVidea::H264, &i_otv(2), false).i_obraz);
+        assert!(!rozober(TokVidea::H264, &p(3), true).i_obraz);
+        let nal = |typ: u8| vec![0, 0, 0, 1, typ << 1, 0x01, 0xAF];
+        for (typ, slovo) in
+            [(19, "idr"), (20, "idr"), (21, "cra"), (16, "bla"), (17, "bla"), (18, "bla"), (22, "irap")]
+        {
+            assert_eq!(druh(TokVidea::Hevc, &nal(typ), false), Some(slovo), "HEVC typ {typ}");
+        }
+        assert_eq!(druh(TokVidea::Hevc, &nal(1), true), None);
+        assert_eq!(druh(TokVidea::Vp9, &[1, 2], true), Some("kluc"));
+        assert_eq!(druh(TokVidea::Vp9, &[1, 2], false), None);
+    }
+
+    /// 25 snímok/s v ns: snímka `i` → čas.
+    fn ns25(i: u32) -> i64 {
+        i64::from(i) * 40_000_000
+    }
+
+    /// Prúd ako vysielanie MPEG-TS: IDR len každých 10 s, medzi nimi obraz I so sadami parametrov a so SEI bodom
+    /// obnovy (`s_obnovou`) alebo bez neho každú 1 s, ostatné P; kľúčový bit kontajnera len pri IDR (a pri SEI –
+    /// čítačka MPEG-TS ho tak nastaví, `klucova_jednotka`).
+    fn vysielanie(s_obnovou: bool, dlzka: u32) -> Vec<(Vec<u8>, i64, bool)> {
+        (0..dlzka)
+            .map(|i| {
+                if i % 250 == 0 {
+                    (idr(i), ns25(i), true)
+                } else if i % 25 == 0 && s_obnovou {
+                    let sei = [0u8, 0, 0, 1, 0x06, 0x06, 0x01, 0x84, 0x80];
+                    ([SPS, PPS, &sei[..], &rez(0x61, 7, i)].concat(), ns25(i), true)
+                } else if i % 25 == 0 {
+                    (i_otv(i), ns25(i), false)
+                } else {
+                    (p(i), ns25(i), false)
+                }
+            })
+            .collect()
+    }
+
+    /// Prvý pustený paket od štartu v polohe `od` (nový dekodér): (index, druh).
+    fn prvy_pusteny(s: &[(Vec<u8>, i64, bool)], od: usize) -> Option<(usize, &'static str)> {
+        let mut b = Brana::nova(TokVidea::H264);
+        for (i, (d, t, k)) in s.iter().enumerate().skip(od) {
+            let mut d = d.clone();
+            if b.posud(&mut d, Some(*t), *k, i == od) {
+                return Some((i, b.posledne().unwrap_or("-")));
+            }
+        }
+        None
+    }
+
+    /// **H148 (bod 4 zadania):** stanica s IDR len každých 10 s a obrazmi I s SEI bodom obnovy každú 1 s – štart
+    /// kdekoľvek dá prvý obraz do 1 s mediálneho času (bod obnovy, nie IDR o 10 s).
+    #[test]
+    fn h148_vysielanie_s_bodmi_obnovy_prvy_obraz_do_1_s() {
+        let s = vysielanie(true, 600);
+        for od in 1..500 {
+            let (i, druh) = prvy_pusteny(&s, od).expect("brána sa otvorí");
+            let cakanie_ns = s[i].1 - s[od].1;
+            assert!(cakanie_ns < 1_000_000_000, "štart v snímke {od}: prvý obraz {i} po {cakanie_ns} ns");
+            assert!(matches!(druh, "idr" | "recovery"), "{od}: {druh}");
+        }
+    }
+
+    /// **H148:** obraz I bez SEI a bez kľúčového bitu – po [`LEHOTA_I_NS`] sa brána otvorí na ňom (druh `i`), nie
+    /// až na IDR o 10 s alebo poistke 300 paketov.
+    #[test]
+    fn h148_obraz_i_po_lehote() {
+        let s = vysielanie(false, 600);
+        for od in [1usize, 30, 263, 300] {
+            let (i, druh) = prvy_pusteny(&s, od).expect("brána sa otvorí");
+            let cakanie_ns = s[i].1 - s[od].1;
+            let do_idr = s.iter().skip(od).position(|(_, _, k)| *k).map(|x| x + od);
+            if do_idr.is_some_and(|x| s[x].1 - s[od].1 <= LEHOTA_I_NS) {
+                assert_eq!(druh, "idr", "{od}");
+            } else {
+                assert_eq!(druh, "i", "{od}");
+                assert!(
+                    (LEHOTA_I_NS..LEHOTA_I_NS + 1_000_000_000).contains(&cakanie_ns),
+                    "{od}: {cakanie_ns}"
+                );
+            }
+        }
+        let mut b = Brana::nova(TokVidea::H264);
+        for (i, (d, t, k)) in s.iter().enumerate().skip(30).take(80) {
+            let _ = b.posud(&mut d.clone(), Some(*t), *k, i == 30);
+        }
+        assert_eq!((b.stat.i_po_lehote, b.posledne()), (1, Some("i")));
+        // bez časov paketov: LEHOTA_I_PAKETOV zahodených obrazov
+        let mut b = Brana::nova(TokVidea::H264);
+        let mut pusteny = None;
+        for (i, (d, _, k)) in s.iter().enumerate().skip(1).take(200) {
+            if b.posud(&mut d.clone(), None, *k, i == 1) {
+                pusteny = Some(i);
+                break;
+            }
+        }
+        assert_eq!(pusteny, Some(75), "prvý obraz I po 50 zahodených (snímky 1–74 bez 25 a 50)");
+    }
+
+    /// **H148:** riadok rozlíši čakanie na údaje od čakania na kľúčovú snímku – posun 20:37:01 (02 X96, 8. 12.):
+    /// 8258 ms, `zahodenych=0` = prvý paket po 8258 ms už bol IDR.
+    #[test]
+    fn h148_riadok_cakanie_na_udaje_a_kluc() {
+        let t0 = Instant::now();
+        let t = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut b = Brana::nova(TokVidea::H264);
+        let mut s = StrazObrazu::nova(t0);
+        assert!(b.posud(&mut idr(0), Some(0), true, true));
+        s.otvorena(&b, t(10), Some(0));
+        // posun: prvý paket (IDR na začiatku segmentu) príde až po 8258 ms
+        s.zatvorena("posun", ZDROJ_SEGMENT, true, &b, t(1000));
+        b.novy_dekoder();
+        s.paket(t(9258), Some(ns25(500)));
+        assert!(b.posud(&mut idr(500), Some(ns25(500)), true, true));
+        let r = s.otvorena(&b, t(9258), Some(ns25(500)));
+        assert!(r.contains(" druh=idr cakanie_na_idr_ms=8258 zahodenych=0 "), "{r}");
+        assert!(r.ends_with(" zdroj=segment cakanie_na_udaje_ms=8258 kluc_po_ms=0"), "{r}");
+        // údaje hneď, kľúč o 0,52 s mediálneho času neskôr (13 obrazov P zahodených)
+        s.zatvorena("posun", ZDROJ_INDEX, true, &b, t(20_000));
+        b.novy_dekoder();
+        let mut otvorena = None;
+        for (k, i) in (512..600u32).enumerate() {
+            let (mut d, kl) = if i % 25 == 0 { (idr(i), true) } else { (p(i), false) };
+            s.paket(t(20_005 + k as u64 * 2), Some(ns25(i)));
+            if b.posud(&mut d, Some(ns25(i)), kl, k == 0) {
+                otvorena = Some(s.otvorena(&b, t(20_005 + k as u64 * 2), Some(ns25(i))));
+                break;
+            }
+        }
+        let r = otvorena.unwrap();
+        assert!(r.contains(" cakanie_na_idr_ms=31 zahodenych=13 "), "{r}");
+        assert!(r.ends_with(" zdroj=index cakanie_na_udaje_ms=5 kluc_po_ms=520"), "{r}");
     }
 
     #[test]
