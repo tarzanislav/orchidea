@@ -426,7 +426,17 @@ pub const HORIZONT_FILMU_S: f64 = 600.0;
 /// strážca ide na dno hneď (nie po stupni za 30 s) a nezvyšuje pre dlhé kolo ani vyťaženie – len pre chýbajúce snímky.
 pub const REZERVA_PREDPOVEDE_C: f64 = 1.0;
 /// H133: obnovenia bez dát z kontajnera v úseku, od ktorých sú vynechané snímky hladovaním siete (nie výkonom).
-const PRAH_HLADOVANIA: u64 = 10;
+/// H139 (D2): 10 → 30 (a najmenej 5 % zobrazených snímok) – 02 X96 8. 12. 20:24:22 rozbeh na 1 jadre `bez_udajov=14`
+/// pri `cpu_pct=38` (výkon, nie sieť), skutočné hladovanie siete 20:28:24 `bez_udajov=753`.
+const PRAH_HLADOVANIA: u64 = 30;
+/// H139 (D2): vyťaženie (% jedného jadra – hlavné vlákno, alebo proces na povolené jadro), od ktorého prázdna fronta
+/// kontajnera nie je hladovanie siete, ale následok nedostatku výkonu (sieťové vlákno súperí so slučkou) – úsek sa
+/// na snímky hodnotí.
+const CPU_ZATAZ_HLADOVANIA: f64 = 80.0;
+/// H139 (D1): proces prehrávača (% jedného jadra), pod ktorým smie dno po úseku bez vynechaných snímok prejsť z
+/// rozbehu na [`JADIER_NA_DNE`] (8. 12.: ustálené prehrávanie na 1 jadre 5–22 %, rozbeh na 1 jadre 38–44 % so 7 a 12
+/// vynechanými snímkami).
+const CPU_NA_JEDNO_JADRO: f64 = 50.0;
 /// H133: riadok `FILM_CHLAD` počas filmu najviac raz za minútu.
 pub const RIADOK_STAVU: Duration = Duration::from_secs(60);
 /// H133: vzorka teploty pre predpoveď každých 10 s, posledných 5 min (regresná priamka cez 30 bodov).
@@ -458,6 +468,10 @@ pub struct Predpoved {
 impl VyhladTeploty {
     /// Vzorka teploty (volá sa v každom kroku strážcu; uloží sa najviac raz za 10 s).
     pub fn vzorka(&mut self, teraz: Instant, t: f64) {
+        // H139 (d1): NaN alebo nekonečno by v `predpoved` dalo NaN hranice `clamp` (panika v PID 1)
+        if !t.is_finite() {
+            return;
+        }
         let z = *self.zaciatok.get_or_insert(teraz);
         let s = teraz.saturating_duration_since(z).as_secs_f64();
         if self.body.last().is_some_and(|(p, _)| s - p < VZORKA_VYHLADU_S) {
@@ -602,6 +616,12 @@ struct FilmChladu {
     rozhodnutie: &'static str,
     /// H133: kedy naposledy riadok `FILM_CHLAD`
     posledny_stav: Option<Instant>,
+    /// H139 (D1): na dne jadrá chladného prehrávania (2), nie [`JADIER_NA_DNE`] – teplý štart, kým úsek na dne nie je
+    /// bez vynechaných snímok (D2: aj po hladovaní s vynechanými snímkami na jednom jadre)
+    dno_dve_jadra: bool,
+    /// H139 (d6): úseky s vynechanými snímkami v rozbehu a pri hladovaní siete (do `FILM_CHLAD`)
+    rozbeh_vynechanych: u32,
+    hladovanie_vynechanych: u32,
 }
 
 /// H133: voľby politiky chladného prehrávania (predvolene všetky zapnuté; skúška modelu porovná pôvodnú politiku H86).
@@ -640,6 +660,10 @@ impl Default for VolbyChladu {
 ///   (`bez_udajov` ≥ 10) vynechané snímky nehodnotia (výkon procesora by nepomohol); z najdlhšieho kola sa odpočíta
 ///   kolo OSD (kláves); **predpoveď** ([`VyhladTeploty`]) – keď by teplota o 10 min prekročila strop − 1 °C, hneď
 ///   dno a zvyšuje sa len pre chýbajúce snímky; na dne 1 jadro ([`JADIER_NA_DNE`]).
+/// - H139 (D1, D2 kontroly H138): teplý štart na takte dna, ale **s 2 jadrami**, kým úsek na dne nie je bez
+///   vynechaných snímok (a procesor pod [`CPU_NA_JEDNO_JADRO`]); rozbeh na dne vynechané snímky hodnotí – úroveň hneď
+///   o stupeň vyššie (dno nie), nie až po 60 s; hladovanie len pri rezerve procesora (pod [`CPU_ZATAZ_HLADOVANIA`])
+///   a od [`PRAH_HLADOVANIA`] obnovení; hladovanie s vynechanými snímkami na 1 jadre vráti druhé jadro (takt nie).
 /// - **Koniec** (`FILM_VYSLEDOK`, `FILM_CHYBA`), koniec prehrávania u hostiteľa alebo poistka – prehrávač mlčí
 ///   [`LEHOTA_ZIVOTA`] → normál.
 ///
@@ -732,10 +756,16 @@ impl ChladnePrehravanie {
     /// Strop (jadrá, takt kHz) na úrovni; normál = bez obmedzenia.
     fn strop_urovne(&self, uroven: usize) -> (u32, u32) {
         match self.stupne.get(uroven) {
-            Some(&t) if uroven == 0 => (self.jadier_dno, t),
+            Some(&t) if uroven == 0 => (self.jadra_dna(), t),
             Some(&t) => (self.jadier_chlad, t),
             None => (self.jadier, self.fmax),
         }
+    }
+
+    /// H139 (D1): jadrá na dne teraz – počas rozbehu teplého štartu (a po hladovaní s vynechanými snímkami na jednom
+    /// jadre) jadrá chladného prehrávania, inak [`ChladnePrehravanie::jadier_dno`].
+    fn jadra_dna(&self) -> u32 {
+        if self.film.as_ref().is_some_and(|f| f.dno_dve_jadra) { self.jadier_chlad } else { self.jadier_dno }
     }
 
     /// Úroveň regulátora počas filmu: **strop** chladného prehrávania a pod ním **dno** – na chladnom stupni presne
@@ -804,10 +834,14 @@ impl ChladnePrehravanie {
             return r;
         }
         let perioda_ms = fps.filter(|f| *f > 1.0 && *f < 300.0).map_or(40.0, |f| 1000.0 / f);
-        let predtym = self.film.as_ref().map(|f| f.uroven);
+        // H139: aj zmena jadier na tej istej úrovni (prepnutie stanice IPTV z dna s 1 jadrom na rozbeh s 2 jadrami)
+        let predtym = self.film.as_ref().map(|f| self.strop_urovne(f.uroven));
         let teply =
             self.volby.teply_start && teplota.zip(profil).is_some_and(|(t, p)| t >= p.ciel - POD_CIELOM_C);
         let start = if teply { 0 } else { self.zaciatok };
+        // H139 (D1): teplý štart na takte dna, ale s jadrami chladného prehrávania, kým úsek nie je bez vynechaných
+        // snímok – 8. 12. rozbeh na 1 jadre a 1000 MHz 7 a 12 vynechaných snímok, kolo 380 a 283 ms
+        let dno_dve_jadra = start == 0 && self.jadier_dno < self.jadier_chlad;
         self.film = Some(FilmChladu {
             uroven: start,
             dno: 0,
@@ -818,16 +852,27 @@ impl ChladnePrehravanie {
             vyhlad: VyhladTeploty::default(),
             rozhodnutie: if teply { "zaciatok_teply" } else { "zaciatok" },
             posledny_stav: Some(teraz),
+            dno_dve_jadra,
+            rozbeh_vynechanych: 0,
+            hladovanie_vynechanych: 0,
         });
         if let (Some(t), Some(f)) = (teplota, self.film.as_mut()) {
             f.vyhlad.vzorka(teraz, t);
         }
-        (predtym != Some(start)).then(|| {
+        (predtym != Some(self.strop_urovne(start))).then(|| {
             let teplo = match teplota {
                 Some(t) if teply => format!(", teplá krabička {t:.1} °C"),
                 _ => String::new(),
             };
-            self.riadok_zmeny(&format!("začiatok filmu, {dekoder}, úroveň {start}/{}{teplo}", self.normal()))
+            let rozbeh = if dno_dve_jadra {
+                format!(", na dne {} jadro až po úseku bez vynechaných snímok", self.jadier_dno)
+            } else {
+                String::new()
+            };
+            self.riadok_zmeny(&format!(
+                "začiatok filmu, {dekoder}, úroveň {start}/{}{teplo}{rozbeh}",
+                self.normal()
+            ))
         })
     }
 
@@ -893,13 +938,27 @@ impl ChladnePrehravanie {
             return None;
         }
         let rozbeh = f.usekov <= 1;
-        let hladovanie = u.bez_udajov >= PRAH_HLADOVANIA;
+        // H139 (D2): prázdna fronta kontajnera pri plnom procesore je následok nedostatku výkonu (na 1 jadre súperí
+        // sieťové vlákno so slučkou, zvukom a hostiteľom), nie hladovanie siete – taký úsek sa hodnotí
+        let zataz = u.hlavne_pct.is_some_and(|p| p >= CPU_ZATAZ_HLADOVANIA)
+            || u.cpu_pct.is_some_and(|p| p >= CPU_ZATAZ_HLADOVANIA * jadra_teraz as f64);
+        let hladovanie = !zataz && u.bez_udajov >= PRAH_HLADOVANIA.max(u.zobrazenych / 20);
         let mut zhorsenie: Vec<String> = Vec::new();
         let prah = PRAH_VYNECHANYCH.max(u.zobrazenych / 200);
-        // prvý úsek obsahuje rozbeh (prvé snímky, nastavenie obrazovky), hladovanie siete výkon nerieši
-        let snimky_hodnotit = !rozbeh && !hladovanie;
-        if snimky_hodnotit && u.vynechanych >= prah {
-            zhorsenie.push(format!("vynechaných {}", u.vynechanych));
+        let vynechane = u.vynechanych >= prah;
+        if vynechane && rozbeh {
+            f.rozbeh_vynechanych += 1;
+        }
+        if vynechane && hladovanie {
+            f.hladovanie_vynechanych += 1;
+        }
+        // prvý úsek obsahuje rozbeh (prvé snímky, nastavenie obrazovky), hladovanie siete výkon nerieši;
+        // H139 (D1): rozbeh na dne sa hodnotí – chýbajúce snímky zvýšia úroveň hneď (dno nie), nie až po 60 s
+        let rozbeh_na_dne = rozbeh && f.uroven == 0;
+        let snimky_hodnotit = (!rozbeh || rozbeh_na_dne) && !hladovanie;
+        if snimky_hodnotit && vynechane {
+            let v_rozbehu = if rozbeh { " v rozbehu" } else { "" };
+            zhorsenie.push(format!("vynechaných {}{v_rozbehu}", u.vynechanych));
         }
         if snimky_hodnotit
             && u.vynechanych > 0
@@ -937,8 +996,9 @@ impl ChladnePrehravanie {
                 return None;
             }
             f.uroven += 1;
-            f.rozhodnutie = "zhorsenie";
-            if snimky_chybali {
+            f.rozhodnutie = if rozbeh { "zhorsenie_rozbeh" } else { "zhorsenie" };
+            // H139: rozbeh dno nezdvihne – snímky môže zahodiť aj otvorenie a nastavenie obrazovky
+            if snimky_chybali && !rozbeh {
                 f.dno = f.dno.max(f.uroven);
             }
             let uroven = f.uroven;
@@ -955,6 +1015,30 @@ impl ChladnePrehravanie {
         } else {
             "drzi"
         };
+        if f.uroven == 0 && self.jadier_dno < self.jadier_chlad {
+            if hladovanie && vynechane && !f.dno_dve_jadra {
+                // H139 (D2): na 1 jadre súperí sieťové vlákno (TLS, HTTP, HLS) so slučkou – druhé jadro, takt ostáva
+                // (únik jadra ~35 mW – model H133)
+                f.dno_dve_jadra = true;
+                f.rozhodnutie = "hladovanie_2_jadra";
+                return Some(self.riadok_zmeny(&format!(
+                    "hladovanie siete (bez dát {}) a vynechaných {} na dne – druhé jadro, takt ostáva",
+                    u.bez_udajov, u.vynechanych
+                )));
+            }
+            let rezerva = u.cpu_pct.is_none_or(|p| p < CPU_NA_JEDNO_JADRO)
+                && u.hlavne_pct.is_none_or(|p| p < CPU_NA_JEDNO_JADRO);
+            if f.dno_dve_jadra && u.vynechanych == 0 && !hladovanie && rezerva {
+                // H139 (D1): úsek na dne bez vynechaných snímok a s rezervou procesora – až teraz 1 jadro (H133)
+                f.dno_dve_jadra = false;
+                f.rozhodnutie = "dno_1_jadro";
+                let cpu = u.cpu_pct.map_or("-".into(), |p| format!("{p:.0}"));
+                return Some(self.riadok_zmeny(&format!(
+                    "úsek na dne bez vynechaných snímok, procesor {cpu} % – na dne {} jadro",
+                    self.jadier_dno
+                )));
+            }
+        }
         let t = teplota?;
         if (t <= profil.ciel - POD_CIELOM_C && !horuco) || f.uroven <= f.dno {
             return None;
@@ -1034,7 +1118,8 @@ impl ChladnePrehravanie {
     ///
     /// ```text
     /// FILM_CHLAD teplota=66.3 sklon=+0.42 ustali=72.1 o10min=69.0 tau_s=840 uroven=0/3 dno=0 strop_mhz=1000 jadra=1
-    ///   regulator=0/23 nudza=ano rozhodnutie=predpoved merane_mhz=cpu:1000,vdec:667,hevcf:0,vpu:666
+    ///   regulator=0/23 nudza=ano rozhodnutie=predpoved dno_jadier=1 rozbeh_vyn=0 hladovanie_vyn=0
+    ///   merane_mhz=cpu:1000,vdec:667,hevcf:0,vpu:666
     /// ```
     #[allow(clippy::too_many_arguments)]
     pub fn riadok_stavu(
@@ -1047,17 +1132,25 @@ impl ChladnePrehravanie {
         merane: impl FnOnce() -> Option<String>,
     ) -> Option<String> {
         let normal = self.normal();
-        let p = self.predpoved();
         let tau = self.tau_s;
-        let f = self.film.as_mut()?;
-        if f.posledny_stav.is_some_and(|s| teraz.saturating_duration_since(s) < RIADOK_STAVU) {
+        // H139 (d3): predpoveď (regresia) len keď je riadok na rade
+        if self
+            .film
+            .as_ref()?
+            .posledny_stav
+            .is_some_and(|s| teraz.saturating_duration_since(s) < RIADOK_STAVU)
+        {
             return None;
         }
+        let p = self.predpoved();
+        let jadra_dna = self.jadra_dna();
+        let f = self.film.as_mut()?;
         f.posledny_stav = Some(teraz);
         let c = |x: Option<f64>| x.map_or("-".to_string(), |v| format!("{v:.1}"));
+        // H139 (d6): jadrá dna a úseky s vynechanými snímkami, ktoré rozbeh alebo hladovanie siete vysvetlili
         let mut r = format!(
             "FILM_CHLAD teplota={} sklon={} ustali={} o10min={} tau_s={tau:.0} uroven={}/{normal} dno={} strop_mhz={} \
-             jadra={} regulator={}/{} nudza={} rozhodnutie={}",
+             jadra={} regulator={}/{} nudza={} rozhodnutie={} dno_jadier={jadra_dna} rozbeh_vyn={} hladovanie_vyn={}",
             c(teplota),
             p.map_or("-".to_string(), |p| format!("{:+.2}", p.sklon * 60.0)),
             c(p.map(|p| p.ustalena)),
@@ -1069,7 +1162,9 @@ impl ChladnePrehravanie {
             regulator.0,
             regulator.1,
             if nudza { "ano" } else { "nie" },
-            f.rozhodnutie
+            f.rozhodnutie,
+            f.rozbeh_vynechanych,
+            f.hladovanie_vynechanych
         );
         if let Some(m) = merane() {
             r += &format!(" merane_mhz={m}");
@@ -1940,19 +2035,28 @@ mod skusky_prehravania {
     }
 
     #[test]
-    fn tepla_krabicka_zacina_na_dne_s_jednym_jadrom() {
+    fn tepla_krabicka_zacina_na_dne_rozbeh_na_dvoch_jadrach() {
         let mut c = x96();
         let t0 = Instant::now();
-        // 02 X96 8. 12. 20:23:52: Domov 56 °C (cieľ 55, cieľ − 3 = 52) → hneď dno
+        // 02 X96 8. 12. 20:23:52: Domov 56 °C (cieľ 55, cieľ − 3 = 52) → hneď dno; H139 (D1): rozbeh s 2 jadrami
         let r = c.riadok(FILM_HW, Some(56.0), X96, t0).unwrap();
         assert_eq!(
             r,
-            "strážca: chladné prehrávanie – strop 667 MHz, jadrá 1 (začiatok filmu, meson-vdec, úroveň 0/3, \
-             teplá krabička 56.0 °C)"
+            "strážca: chladné prehrávanie – strop 667 MHz, jadrá 2 (začiatok filmu, meson-vdec, úroveň 0/3, \
+             teplá krabička 56.0 °C, na dne 1 jadro až po úseku bez vynechaných snímok)"
+        );
+        let u = c.obmedz(plna(), false);
+        assert_eq!((u.jadra, u.takt_khz), (2, 667_000));
+        assert_eq!(c.jadier_dno(), 1);
+        // úsek bez vynechaných snímok, procesor 14 % – až teraz 1 jadro
+        let r = c.riadok(&teplo_02(750, 750, 0, 780, 0, 14, 0, 14), Some(56.5), X96, t0).unwrap();
+        assert_eq!(
+            r,
+            "strážca: chladné prehrávanie – strop 667 MHz, jadrá 1 (úsek na dne bez vynechaných snímok, procesor 14 % \
+             – na dne 1 jadro)"
         );
         let u = c.obmedz(plna(), false);
         assert_eq!((u.jadra, u.takt_khz), (1, 667_000));
-        assert_eq!(c.jadier_dno(), 1);
         // pôvodná politika H86: ~60 % a 2 jadrá
         let mut p = ChladnePrehravanie::s_volbami(
             &S905X3,
@@ -2074,7 +2178,7 @@ mod skusky_prehravania {
             .unwrap();
         assert!(r.starts_with("FILM_CHLAD teplota=60.3 sklon=+"), "{r}");
         assert!(
-            r.contains(" tau_s=600 uroven=0/3 dno=0 strop_mhz=1000 jadra=1 regulator=0/23 nudza=ano rozhodnutie=zaciatok_teply merane_mhz=cpu:1000,vdec:667"),
+            r.contains(" tau_s=600 uroven=0/3 dno=0 strop_mhz=1000 jadra=1 regulator=0/23 nudza=ano rozhodnutie=zaciatok_teply dno_jadier=2 rozbeh_vyn=0 hladovanie_vyn=0 merane_mhz=cpu:1000,vdec:667"),
             "{r}"
         );
         assert_eq!(merane, 1);
@@ -2288,5 +2392,240 @@ mod simulacia_02 {
         let iptv = krivka(62.0, 11.0);
         assert!((s3 - 66.4).abs() < 3.5, "S3 {s3:.1}");
         assert!((iptv - 69.8).abs() < 2.0, "IPTV {iptv:.1}");
+    }
+}
+
+/// H138 (kontrola nočných zlúčení) – skúšky D1, D2, d1 prevzaté ako regresné (H139); D1 po oprave: prvé zvýšenie
+/// po 30 s (rozbeh na dne sa hodnotí), nie po 60 s.
+#[cfg(test)]
+mod skusky_h138 {
+    use super::*;
+    const TAKTY_02: [u32; 8] =
+        [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+    const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
+    const FILM: &str = "TV (A8): TV FILM verzia=1 subor=s3 kontajner=MP4 tok=HEVC video=3840x2160 fps=23.976 \
+        dekoder=meson-vdec rezim=1920x1080@50.000";
+    fn usek(vynechanych: u64, bez_udajov: u64, cpu: f64) -> UsekFilmu {
+        UsekFilmu {
+            cas_s: 30.0,
+            posunov: 0,
+            zobrazenych: 650,
+            vynechanych,
+            bez_snimky: 900,
+            kolo_najviac_ms: Some(250),
+            cpu_pct: Some(cpu),
+            hlavne_pct: Some(cpu * 0.6),
+            bez_obrazu: false,
+            osd_najviac_ms: Some(0),
+            bez_udajov,
+        }
+    }
+    #[test]
+    fn h138_horuco_hladovanie_neskor_vo_filme_nezvysi() {
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        c.nastav_tau(TAU_TV_KRABICKY_S, None);
+        let t0 = Instant::now();
+        c.riadok(FILM, Some(57.0), X96, t0);
+        for s in 1..=1200u64 {
+            let t = (57.0 + 0.02 * s as f64).min(66.0);
+            let teraz = t0 + Duration::from_secs(s);
+            c.teplota(t, teraz);
+            if s % 30 == 0 {
+                let u = if s <= 300 {
+                    UsekFilmu { vynechanych: 0, kolo_najviac_ms: Some(12), ..usek(0, 0, 15.0) }
+                } else {
+                    usek(25, 12, 95.0)
+                };
+                c.usek(&u, Some(t), X96, teraz);
+            }
+        }
+        assert!(c.uroven() != Some(0), "15 min sekania na 1 jadre – strážca nezvýšil (hladovanie + horúco)");
+    }
+    #[test]
+    fn h138_rozbeh_na_dne_kolko_trva_zvysenie() {
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        let t0 = Instant::now();
+        c.riadok(FILM, Some(57.0), X96, t0);
+        let mut prve = None;
+        for s in (30..=120u64).step_by(30) {
+            let teraz = t0 + Duration::from_secs(s);
+            c.teplota(57.5, teraz);
+            if c.usek(&usek(40, 0, 50.0), Some(57.5), X96, teraz).is_some() && prve.is_none() {
+                prve = Some(s);
+            }
+        }
+        // H138: 60 s (rozbeh na 1 jadre sa nehodnotil); H139: hneď prvý úsek
+        assert_eq!(prve, Some(30));
+    }
+    #[test]
+    fn h138_predpoved_nan() {
+        let mut v = VyhladTeploty::default();
+        let z = Instant::now();
+        for s in (0..=200u64).step_by(10) {
+            v.vzorka(z + Duration::from_secs(s), if s == 150 { f64::NAN } else { 60.0 });
+        }
+        assert!(std::panic::catch_unwind(|| v.predpoved(840.0, 600.0)).is_ok(), "panika pri NaN");
+    }
+}
+
+/// H139: teplý štart s 2 jadrami v rozbehu (D1), hladovanie len pri rezerve procesora (D2), Odroid C4 (dno 667 MHz).
+#[cfg(test)]
+mod skusky_h139 {
+    use super::*;
+    /// S905X3 (X96 Max Plus bez obmedzenia politiky, Odroid C4): stupne 667/1200/1512 MHz.
+    const S905X3: [u32; 12] = [
+        100_000, 250_000, 500_000, 667_000, 1_000_000, 1_200_000, 1_398_000, 1_512_000, 1_608_000, 1_704_000,
+        1_800_000, 1_908_000,
+    ];
+    const TAKTY_02: [u32; 8] =
+        [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+    const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
+    /// Odroid C4 – [`Profil::pre_model`] (ostatné dosky): cieľ 60, strop 70 °C.
+    const ODROID: Profil = Profil { ciel: 60.0, strop: 70.0 };
+    const FILM: &str = "TV (A8): TV FILM verzia=1 subor=iptv kontajner=TS tok=H264 video=1920x1080 fps=25.000 \
+        dekoder=meson-vdec rezim=1920x1080@50.000";
+
+    fn usek(vynechanych: u64, bez_udajov: u64, cpu: f64, kolo: u64) -> UsekFilmu {
+        UsekFilmu {
+            cas_s: 30.0,
+            posunov: 0,
+            zobrazenych: 750 - vynechanych,
+            vynechanych,
+            bez_snimky: 750,
+            kolo_najviac_ms: Some(kolo),
+            cpu_pct: Some(cpu),
+            hlavne_pct: Some(cpu * 0.6),
+            bez_obrazu: false,
+            osd_najviac_ms: Some(0),
+            bez_udajov,
+        }
+    }
+
+    /// Uplatnená úroveň do riadku `FILM_CHLAD` (skúška ju len vypíše).
+    const DNO_02: Uroven = Uroven { jadra: 1, takt_khz: 1_000_000, prikon: 0.1, vykon: 0.1 };
+
+    fn jadra_takt(c: &ChladnePrehravanie) -> (u32, u32) {
+        let plna = *urovne(&S905X3, 4).last().unwrap();
+        let u = c.obmedz(plna, false);
+        (u.jadra, u.takt_khz)
+    }
+
+    #[test]
+    fn h139_teply_start_rozbeh_na_dvoch_jadrach_02_x96() {
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        let t0 = Instant::now();
+        // Domov 56 °C – teplá krabička: dno 1000 MHz, ale 2 jadrá
+        let r = c.riadok(FILM, Some(56.0), X96, t0).unwrap();
+        assert!(r.contains("strop 1000 MHz, jadrá 2") && r.contains("na dne 1 jadro až po úseku"), "{r}");
+        assert_eq!(jadra_takt(&c), (2, 1_000_000));
+        // rozbeh bez vynechaných snímok, procesor 38 % – 1 jadro
+        let r = c.usek(&usek(0, 0, 38.0, 30), Some(56.5), X96, t0 + Duration::from_secs(30)).unwrap();
+        assert!(r.contains("jadrá 1 (úsek na dne bez vynechaných snímok, procesor 38 %"), "{r}");
+        assert_eq!(jadra_takt(&c), (1, 1_000_000));
+        // prepnutie stanice IPTV (nový riadok `FILM` bez konca) – rozbeh znova na 2 jadrách, riadok do denníka
+        let r = c.riadok(FILM, Some(57.0), X96, t0 + Duration::from_secs(40)).unwrap();
+        assert!(r.contains("strop 1000 MHz, jadrá 2 (začiatok filmu"), "{r}");
+        assert_eq!(jadra_takt(&c), (2, 1_000_000));
+        // úsek s vynechanými snímkami pod prahom (1) – 2 jadrá ostávajú; s vysokým procesorom tiež
+        assert_eq!(c.usek(&usek(1, 0, 20.0, 20), Some(57.0), X96, t0 + Duration::from_secs(70)), None);
+        assert_eq!(c.usek(&usek(0, 0, 60.0, 20), Some(57.0), X96, t0 + Duration::from_secs(100)), None);
+        assert_eq!(jadra_takt(&c), (2, 1_000_000));
+        assert!(c.usek(&usek(0, 0, 20.0, 20), Some(57.0), X96, t0 + Duration::from_secs(130)).is_some());
+        assert_eq!(jadra_takt(&c), (1, 1_000_000));
+    }
+
+    #[test]
+    fn h139_rozbeh_na_dne_s_vynechanymi_hned_vyssie_dno_nie() {
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        let t0 = Instant::now();
+        c.riadok(FILM, Some(56.0), X96, t0);
+        // 8. 12. 20:24:22 (na 1 jadre): vynechaných 7, bez dát 14, procesor 38 % – teraz hneď vyššie (nie hladovanie)
+        let r = c.usek(&usek(7, 14, 38.0, 380), Some(57.0), X96, t0 + Duration::from_secs(30)).unwrap();
+        assert!(r.contains("strop 1200 MHz, jadrá 2 (zhoršenie: vynechaných 7 v rozbehu, úroveň 1/"), "{r}");
+        // dno sa nezdvihlo: pokoj a teplo → späť na dno, stále 2 jadrá (dno ešte neoverené)
+        let r = c.usek(&usek(0, 0, 14.0, 9), Some(57.5), X96, t0 + Duration::from_secs(60)).unwrap();
+        assert!(r.contains("strop 1000 MHz, jadrá 2 (pokoj"), "{r}");
+        // ďalší čistý úsek na dne – 1 jadro
+        let r = c.usek(&usek(0, 0, 14.0, 9), Some(58.0), X96, t0 + Duration::from_secs(90)).unwrap();
+        assert!(r.contains("jadrá 1 (úsek na dne bez vynechaných snímok"), "{r}");
+        let s = c.riadok_stavu(t0 + Duration::from_secs(91), Some(58.0), &DNO_02, (0, 23), false, || None);
+        assert!(s.unwrap().contains(" dno_jadier=1 rozbeh_vyn=1 hladovanie_vyn=0"));
+    }
+
+    #[test]
+    fn h139_odroid_c4_dno_667_mhz_nesekne_dlhsie_nez_usek() {
+        // Odroid C4 (S905X3, dno 667 MHz), teplá doska 58 °C (cieľ 60 − 3): rozbeh na 667 MHz a 2 jadrách
+        let mut c = ChladnePrehravanie::nove(&S905X3, 4, true).unwrap();
+        let t0 = Instant::now();
+        let r = c.riadok(FILM, Some(58.0), ODROID, t0).unwrap();
+        assert!(r.contains("strop 667 MHz, jadrá 2"), "{r}");
+        // a) 1080p: rozbeh na 667 MHz zahodí snímky → hneď 1200 MHz; potom plynulo → späť na dno (2 jadrá), potom 1
+        let mut cas = 30;
+        let mut krok = |c: &mut ChladnePrehravanie, u: UsekFilmu| {
+            let r = c.usek(&u, Some(58.5), ODROID, t0 + Duration::from_secs(cas));
+            cas += 30;
+            (r, jadra_takt(c))
+        };
+        assert_eq!(krok(&mut c, usek(12, 0, 44.0, 283)).1, (2, 1_200_000));
+        assert_eq!(krok(&mut c, usek(0, 0, 10.0, 8)).1, (2, 667_000));
+        assert_eq!(krok(&mut c, usek(0, 0, 21.0, 12)).1, (1, 667_000));
+        for _ in 0..10 {
+            assert_eq!(krok(&mut c, usek(0, 0, 21.0, 12)), (None, (1, 667_000)));
+        }
+        // b) náročný tok (667 MHz nestačí ani na 2 jadrách): každý úsek so snímkami chýbajúcimi → o stupeň za úsek
+        let mut c = ChladnePrehravanie::nove(&S905X3, 4, true).unwrap();
+        c.riadok(FILM, Some(58.0), ODROID, t0);
+        let krok = |c: &mut ChladnePrehravanie, s: u64| {
+            c.usek(&usek(20, 0, 60.0, 60), Some(59.0), ODROID, t0 + Duration::from_secs(s));
+            c.uroven()
+        };
+        assert_eq!(krok(&mut c, 30), Some(1), "po prvom úseku (30 s), nie po 60 s");
+        assert_eq!(krok(&mut c, 60), Some(2));
+        assert_eq!(krok(&mut c, 90), Some(3), "normál po 90 s");
+        // aj na 1512 MHz chýbali snímky – v tomto filme normál ostáva (dno sa zdvihlo, bez kmitania)
+        for s in 4..12u64 {
+            c.usek(&usek(0, 0, 15.0, 8), Some(62.0), ODROID, t0 + Duration::from_secs(30 * s));
+        }
+        assert_eq!(c.uroven(), Some(3));
+    }
+
+    #[test]
+    fn h139_hladovanie_len_pri_rezerve_procesora() {
+        let t0 = Instant::now();
+        let na_jednom_jadre = || {
+            let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+            c.riadok(FILM, Some(57.0), X96, t0);
+            c.usek(&usek(0, 0, 15.0, 12), Some(57.0), X96, t0 + Duration::from_secs(30)).unwrap();
+            assert_eq!(jadra_takt(&c), (1, 1_000_000));
+            c
+        };
+        // procesor plný (95 % jedného jadra) a fronta prázdna 200× – výkon, nie sieť: hodnotí sa, vyššie
+        let mut c = na_jednom_jadre();
+        let r = c.usek(&usek(25, 200, 95.0, 250), Some(58.0), X96, t0 + Duration::from_secs(60)).unwrap();
+        assert!(r.contains("zhoršenie: vynechaných 25") && r.contains("úroveň 1/"), "{r}");
+        // 8. 12. rozbeh: bez dát 14 pri procesore 38 % – pod prahom hladovania, hodnotí sa
+        let mut c = na_jednom_jadre();
+        assert!(c.usek(&usek(7, 14, 38.0, 30), Some(58.0), X96, t0 + Duration::from_secs(60)).is_some());
+        assert_eq!(c.uroven(), Some(1));
+        // skutočné hladovanie siete (procesor 15 %) s vynechanými snímkami: úroveň nie, ale druhé jadro (takt ostáva)
+        let mut c = na_jednom_jadre();
+        let r = c.usek(&usek(25, 200, 15.0, 30), Some(58.0), X96, t0 + Duration::from_secs(60)).unwrap();
+        assert!(r.contains("jadrá 2 (hladovanie siete (bez dát 200) a vynechaných 25 na dne"), "{r}");
+        assert_eq!((c.uroven(), jadra_takt(&c)), (Some(0), (2, 1_000_000)));
+        // hladovanie trvá – nič ďalšie; potom čistý úsek – znova 1 jadro
+        assert_eq!(c.usek(&usek(25, 300, 15.0, 30), Some(58.0), X96, t0 + Duration::from_secs(90)), None);
+        assert!(c.usek(&usek(0, 0, 15.0, 12), Some(58.0), X96, t0 + Duration::from_secs(120)).is_some());
+        assert_eq!(jadra_takt(&c), (1, 1_000_000));
+        let s = c.riadok_stavu(t0 + Duration::from_secs(121), None, &DNO_02, (0, 23), false, || None);
+        assert!(s.unwrap().contains(" rozbeh_vyn=0 hladovanie_vyn=2"));
+        // horúco (predpoveď nad strop − 1 °C) a 1 jadro nestíha: hladovanie pri plnom procesore sa hodnotí
+        let mut c = na_jednom_jadre();
+        c.nastav_tau(TAU_TV_KRABICKY_S, None);
+        for s in 30..=400u64 {
+            c.teplota(57.0 + 0.02 * s as f64, t0 + Duration::from_secs(s));
+        }
+        assert!(c.predpoved().is_some_and(|p| p.o_horizont > X96.strop - REZERVA_PREDPOVEDE_C));
+        let r = c.usek(&usek(25, 40, 92.0, 250), Some(65.0), X96, t0 + Duration::from_secs(400)).unwrap();
+        assert!(r.contains("vynechaných 25"), "{r}");
     }
 }
