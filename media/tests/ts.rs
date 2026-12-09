@@ -262,3 +262,55 @@ fn trvanie_okolo_info(t: Option<i64>, sekund: i64) {
     let t = t.unwrap();
     assert!((t - sekund * 1_000_000_000).abs() < 100_000_000, "trvanie {t}");
 }
+
+/// **H148 (bod 9 skúšky 8. 12.):** vysielanie H.264 s IDR len každých 10 s a medzi nimi obrazmi I so SEI „recovery
+/// point“ (ITU-T H.264 D.2.8) každú 1 s. Čítačka ich označí ako kľúčové (bod obnovy) – posun v súbore začne pri bode
+/// obnovy pred cieľom (najviac 1 s pred ním), nie pri IDR o až 10 s skôr, a prúd od ľubovoľného miesta (štart stanice
+/// v strede skupiny) má prvý kľúčový paket do 1 s mediálneho času.
+#[test]
+fn h148_body_obnovy_medzi_idr_kluc_do_1_s() {
+    const SNIMOK: u64 = 25 * 24;
+    let au = |i: u64| -> Vec<u8> {
+        let mut r = vec![0, 0, 0, 1, 0x09, 0xF0];
+        if i.is_multiple_of(250) {
+            r.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88]);
+        } else if i.is_multiple_of(25) {
+            // SEI recovery point (payloadType 6, veľkosť 1, recovery_frame_cnt 0 …), potom rez I (nal_ref_idc 3)
+            r.extend_from_slice(&[0, 0, 0, 1, 0x06, 0x06, 0x01, 0x84, 0x80, 0, 0, 0, 1, 0x61, 0x88]);
+        } else {
+            r.extend_from_slice(&[0, 0, 0, 1, 0x41, 0x9A]);
+        }
+        r.resize(400, i as u8);
+        r
+    };
+    let mut z = Zapisovac::novy(188);
+    z.pat(&[(1, 0x1000)]);
+    z.pmt(0x1000, 1, &[], &[(0x1B, 0x100, vec![])]);
+    let mut polohy = Vec::new();
+    for i in 0..SNIMOK {
+        polohy.push(z.data.len());
+        let t = START + i * 3600;
+        // random_access_indicator len pri IDR (vysielanie ho pri bodoch obnovy často nemá)
+        z.pes(0x100, 0xE0, Some(t), Some(t), i.is_multiple_of(250), &au(i), false);
+    }
+    let d = z.data;
+    let mut m = otvor_ts(d.clone());
+    for ciel_ms in [3300i64, 9990, 10_500, 12_960, 23_040] {
+        let ciel = ns(START) + ciel_ms * 1_000_000;
+        let t = m.posun(ciel, Posun::KlucovyPred).unwrap();
+        let p = m.dalsi_paket().unwrap().unwrap();
+        assert!(p.klucovy && p.prerusenie, "cieľ {ciel_ms}");
+        assert_eq!(ns(p.pts.unwrap() as u64), t);
+        assert!(t <= ciel && ciel - t < 1_000_000_000, "cieľ {ciel_ms}: kľúč {t} – viac ako 1 s pred cieľom");
+    }
+    // živý prúd od ľubovoľnej snímky (PAT/PMT vpredu, potom stred skupiny): kľúč do 1 s
+    for od in [1usize, 13, 263, 401] {
+        let mut zivy = d[..polohy[0]].to_vec();
+        zivy.extend_from_slice(&d[polohy[od]..]);
+        let mut m = otvor_ts(zivy);
+        let p = vsetky(&mut m);
+        let prvy = p[0].pts.unwrap();
+        let kluc = p.iter().find(|p| p.klucovy).unwrap().pts.unwrap();
+        assert!(kluc - prvy < 25 * 3600, "štart v snímke {od}: kľúč po {} tikoch", kluc - prvy);
+    }
+}

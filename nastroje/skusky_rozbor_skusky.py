@@ -116,6 +116,11 @@ SYNTETICKY = [
     r("10:12:30", TV + "FILM_PRETACANIE stlaceni=11 ciel_ms=660000 poloha_filmu_ms=600000"),
     r("10:12:31", TV + "FILM_POSUN ciel_ms=660000 od_ms=600000 stlaceni=11 snimok_znova=12"),
     r("10:12:33", TV + "FILM_POSUN_UDAJE ciel_ms=660000 pokus=0 cakanie_ms=1800"),
+    # H148: posun s kópiou snímky, brána s čakaním na údaje a druhom/zdrojom bodu prístupu
+    r("10:12:35", TV + "FILM_POSUN ciel_ms=680000 od_ms=670000 stlaceni=1 snimok_znova=12 kopia_ms=14"),
+    r("10:12:36", TV + "FILM_BRANA dovod=posun druh=idr cakanie_na_idr_ms=1210 zahodenych=0 vlozene_sady=nie "
+                       "restart_dekodera=ano restartov=0 zdroj=segment cakanie_na_udaje_ms=1200 kluc_po_ms=0"),
+    r("10:12:36", TV + "FILM_POSUN_OBRAZ po_ms=1650"),
     r("10:12:40", TV + "FILM_POSUN_ZLYHAL ciel_ms=700000 pokus=0 cakanie_ms=6000 riesenie=novy_plan"),
     r("10:12:41", TV + "FILM_SPANOK uspany=nie dovod=kopia_na_rovinu"),
     r("10:12:45", TV + "FILM_ZVUK_HLADUJE ms=512 cas_ms=663017 diera=nie"),
@@ -153,6 +158,7 @@ SYNTETICKY = [
     r("10:20:13", TV + "FILM_DRZANIE upratanie snimka=dekoder"),
     r("10:20:13", "strážca: chladné prehrávanie – strop 1908 MHz, jadrá 4 (koniec filmu – normál)"),
     r("10:20:14", TV + "HLS: zvukových vydaní 1 (jazyky cs), vybraté cs"),
+    r("10:20:14", TV + "HLS_ZVUK_PRED_OBRAZOM zahodenych=650 zvuk_ms=1000 obraz_ms=14870 rozdiel_ms=13870"),
     r("10:20:14", TV + "FILM_OBRAZOVKA karta_ms=- modeset=nie commit_ms=-"),
     r("10:20:14", TV + FILM_PRUD),
     r("10:20:15", TV + "IPTV: prepnutie stanice – prvá snímka 640 ms (stará snímka držaná)"),
@@ -258,6 +264,10 @@ class SynteticketRiadky(unittest.TestCase):
         self.assertIn("ZLYHAL – čakanie 6000 ms, pokus 0, riešenie novy_plan", t)
         self.assertIn("pretáčanie držaním – stlačení 11", t)
         self.assertIn("čakanie na IDR 181 ms", t)
+        self.assertIn("zahodených 0 – prvý paket už bol kľúč (čakanie = údaje, nie kľúč)", t)
+        self.assertIn("z 670 s na 680 s (skok 10 s), stlačení 1, kópia snímky 14 ms", t)
+        self.assertIn("z toho na údaje 1200 ms, kľúč po 0 ms média, druh idr, zdroj segment", t)
+        self.assertIn("nová snímka po 1650 ms (dovtedy kópia poslednej, nie čierna – H148)", t)
 
     def test_zvuk(self):
         t = self.text
@@ -265,6 +275,8 @@ class SynteticketRiadky(unittest.TestCase):
         self.assertIn("`HLS: zvuk nejde` 1×, `zvuk sa pripojil` 1×", t)
         self.assertIn("`časy zvuku a obrazu sa líšia`: 1× (o 100 s)", t)
         self.assertIn("`nový zvuk má inú časovú os`: 1×", t)
+        self.assertIn("`HLS_ZVUK_PRED_OBRAZOM` (H148, zvuk pred prvým obrazom zahodený): 1×, rozdiel p50/p95/max ms "
+                      "13870", t)
         self.assertIn("po 3184 ms, zahodené 1942 ms, stálo 1250 ms, odchýlka -15 ms", t)
         # riadok HLS otvárajúcej sa stanice patrí jej, nie predošlej
         self.assertIn("10:20:01 film 2: vydaní 3 (en,hu,cs), vybraté cs", t)

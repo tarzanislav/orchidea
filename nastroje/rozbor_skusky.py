@@ -418,6 +418,10 @@ class Rozbor:
             return
         if t.startswith("HLS: ") or t.startswith("TS: "):
             return self._hls(ts, t)
+        if t.startswith("HLS_ZVUK_PRED_OBRAZOM "):
+            # H148: samostatný zvuk pred prvým obrazom zahodený (štart stanice, posun) – rozdiel časov v ms
+            return self._udalost(self.zvuk_hls, ts, self.film_pre(ts, vpred=True), "pred_obrazom",
+                                 cele(polia(t).get("rozdiel_ms")))
         if t.startswith("IPTV"):
             return self._iptv(ts, t)
         if t.startswith("S3"):
@@ -563,7 +567,8 @@ class Rozbor:
         elif tag == "FILM_DRZANIE":
             druh = t.split(" ")[1] if " " in t else "?"
             self.drzanie.append((ts, cf, bezpecne_slovo(druh), p))
-        elif tag in ("FILM_POSUN", "FILM_POSUN_UDAJE", "FILM_POSUN_ZLYHAL", "FILM_PRETACANIE"):
+        elif tag in ("FILM_POSUN", "FILM_POSUN_UDAJE", "FILM_POSUN_ZLYHAL", "FILM_PRETACANIE", "FILM_POSUN_OBRAZ",
+                     "FILM_POSUN_KOPIA"):
             self.posuny.append((ts, cf, tag, p))
         elif tag == "FILM_BRANA":
             if f:
@@ -970,11 +975,26 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
             else:
                 d = "?"
             d += f", stlačení {p.get('stlaceni', '?')}"
+            if p.get("kopia_ms") not in (None, "-"):
+                d += f", kópia snímky {p.get('kopia_ms')} ms"
         elif tag == "FILM_BRANA":
             d = (f"čakanie na IDR {p.get('cakanie_na_idr_ms', '?')} ms, "
                  f"reštart dekodéra {p.get('restart_dekodera', '?')}")
+            # H148: čakanie na údaje (prvý paket obrazu) oddelene od čakania na kľúč; druh a zdroj bodu prístupu
+            if "cakanie_na_udaje_ms" in p:
+                d += (f", z toho na údaje {p.get('cakanie_na_udaje_ms')} ms, kľúč po "
+                      f"{p.get('kluc_po_ms', '?')} ms média, druh {bezpecne_slovo(p.get('druh', '?'))}, "
+                      f"zdroj {bezpecne_slovo(p.get('zdroj', '?'))}")
+            elif p.get("zahodenych") == "0":
+                d += ", zahodených 0 – prvý paket už bol kľúč (čakanie = údaje, nie kľúč)"
+            else:
+                d += f", zahodených {p.get('zahodenych', '?')}"
         elif tag == "FILM_POSUN_UDAJE":
             d = f"prvé údaje po {p.get('cakanie_ms', '?')} ms (pokus {p.get('pokus', '?')})"
+        elif tag == "FILM_POSUN_OBRAZ":
+            d = f"nová snímka po {p.get('po_ms', '?')} ms (dovtedy kópia poslednej, nie čierna – H148)"
+        elif tag == "FILM_POSUN_KOPIA":
+            d = f"kópia snímky pri posune zlyhala ({bezpecne_slovo(p.get('chyba', '?'))}) – čierna"
         elif tag == "FILM_POSUN_ZLYHAL":
             d = (f"ZLYHAL – čakanie {p.get('cakanie_ms', '?')} ms, pokus {p.get('pokus', '?')}, riešenie "
                  f"{bezpecne_slovo(p.get('riesenie', '?'))}")
@@ -1202,6 +1222,9 @@ def vypis_zvuku(r, filmy):
     o.append(f"- `časy zvuku a obrazu sa líšia`: {len(lisia)}×" + (
         f" (o {', '.join(str(x[3]) for x in lisia[:8])} s)" if lisia else ""))
     o.append(f"- `nový zvuk má inú časovú os`: {len(nova)}×")
+    pred = [x[3] for x in r.zvuk_hls if x[2] == "pred_obrazom" and x[3] is not None]
+    o.append(f"- `HLS_ZVUK_PRED_OBRAZOM` (H148, zvuk pred prvým obrazom zahodený): {len(pred)}×"
+             + (f", rozdiel p50/p95/max ms {p50_p95_max(pred)}" if pred else ""))
     hlad = [x for x in r.zvuk_hls if x[2] == "hladuje"]
     obn = [x for x in r.zvuk_hls if x[2] == "obnoveny"]
     o.append(f"- FILM_ZVUK_HLADUJE {len(hlad)}×, FILM_ZVUK_OBNOVENY {len(obn)}×")

@@ -425,6 +425,11 @@ impl FilmS3 {
         })
     }
 
+    /// **H148:** plán HLS – posun začína segmentom (riadok `FILM_BRANA zdroj=segment`), inak priamy prúd (index).
+    pub fn hls(&self) -> bool {
+        self.uloha.hls
+    }
+
     /// Otvorí kontajner (vo vlákne `lyra-prud`; tu sa čaká na hlavičku) a posunie ho na pokračovanie (`resume_ms`).
     pub fn otvor(&self) -> Result<Box<dyn Kontajner>, String> {
         let volby = VolbyVlakna { najviac_bajtov: predvoleny_rozpocet(), ..VolbyVlakna::default() };

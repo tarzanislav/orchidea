@@ -302,6 +302,11 @@ struct BodPosunu {
     pozicia: u64,
 }
 
+/// **H148:** najviac zhlukov späť pri posune bez Cues (hľadanie kľúčovej snímky pred cieľom).
+const ZHLUKOV_SPAT: usize = 16;
+/// H148: najviac paketov prečítaných v jednom zhluku pri hľadaní kľúča.
+const NAJVIAC_PAKETOV_ZHLUKU: usize = 4096;
+
 /// Rozpracovaný zhluk.
 #[derive(Debug, Clone, Copy)]
 struct Zhluk {
@@ -1373,7 +1378,7 @@ impl<Z: ZdrojBajtov> Kontajner for Mkv<Z> {
                 let i = body.partition_point(|b| b.cas <= ciel).saturating_sub(1);
                 (body[i].pozicia, body[i].cas)
             }
-            None => self.posun_delenim(ciel)?,
+            None => self.posun_delenim_ku_klucu(ciel)?,
         };
         self.p = pozicia;
         self.zhluk = None;
@@ -1403,6 +1408,56 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
             Some(b) => self.blok(b, pozicia, Some(s)),
             None => Err(Chyba::PoskodeneData("BlockGroup bez bloku".into())),
         }
+    }
+
+    /// **H148 – posun bez Cues ku kľúčovej snímke pred cieľom:** zhluk s časom ≤ cieľ ([`Mkv::posun_delenim`]) nemusí
+    /// mať kľúčovú snímku obrazu pred cieľom (zhluky nezačínajú vždy kľúčom – Matroska kľúč nevyžaduje, `SimpleBlock`
+    /// kľúčový bit / `BlockGroup` bez `ReferenceBlock`) – dekodér by čakal na kľúč za cieľom (skupina obrazov až
+    /// sekundy). Preto sa zhluk prečíta (len po cieľ) a keď v ňom kľúč obrazu s časom ≤ cieľ nie je, ide sa
+    /// o zhluk späť (najviac [`ZHLUKOV_SPAT`]). Súbor bez obrazu: ako doteraz.
+    fn posun_delenim_ku_klucu(&mut self, ciel: i64) -> Vysledok<(u64, i64)> {
+        let (mut q, mut cas) = self.posun_delenim(ciel)?;
+        let Some(obraz) = self.stopy.iter().position(|s| s.druh == DruhStopy::Video) else {
+            return Ok((q, cas));
+        };
+        let prvy = self.prvy_zhluk.unwrap_or(0);
+        for _ in 0..ZHLUKOV_SPAT {
+            if self.kluc_v_zhluku(q, ciel, obraz)? || q <= prvy || cas <= 0 {
+                break;
+            }
+            match self.posun_delenim(cas - 1)? {
+                (p, t) if p < q => (q, cas) = (p, t),
+                _ => break,
+            }
+        }
+        Ok((q, cas))
+    }
+
+    /// H148: má zhluk na polohe `q` kľúčový paket obrazu (stopa `obraz`) s časom ≤ `ciel`? Číta sa len tento zhluk
+    /// a len po cieľ; poloha čítania sa potom nastaví znova (volajúci).
+    fn kluc_v_zhluku(&mut self, q: u64, ciel: i64, obraz: usize) -> Vysledok<bool> {
+        self.p = q;
+        self.zhluk = None;
+        self.fronta.clear();
+        let mut cas_zhluku = None;
+        for _ in 0..NAJVIAC_PAKETOV_ZHLUKU {
+            let Some(p) = self.dalsi_paket()? else { return Ok(false) };
+            let z = self.zhluk.and_then(|z| z.cas);
+            if cas_zhluku.is_some() && z != cas_zhluku {
+                return Ok(false);
+            }
+            cas_zhluku = cas_zhluku.or(z);
+            if p.stopa != obraz {
+                continue;
+            }
+            if p.pts.or(p.dts).is_some_and(|t| t > ciel) {
+                return Ok(false);
+            }
+            if p.klucovy {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Posun bez Cues: delenie intervalu podľa polohy v súbore – najneskorší zhluk s časom ≤ cieľ.
