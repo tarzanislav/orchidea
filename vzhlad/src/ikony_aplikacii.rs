@@ -56,6 +56,26 @@ pub const VSETKY: [Aplikacia; 17] = [
     Aplikacia::VsetkyAplikacie,
 ];
 
+/// Poradie aplikácií na domovskej obrazovke TV (Domov) – **jediné miesto**, podľa ktorého radí Domov (C) aj KLÍČ
+/// (A, dlaždica aplikácie hybridu): LÝRA → server médií (S3) → Živá TV → doplnok vlastníka (aplikácia hybridu S2)
+/// → Web (budúci prehliadač internetu); ostatné za nimi v poradí od hostiteľa (vlastník 9. 12. 2026 14:42 – skôr
+/// LÝRA → server médií → doplnok, 6. 12.).
+pub const PORADIE_DOMOVA: [Aplikacia; 5] = [
+    Aplikacia::Lyra,
+    Aplikacia::MedialnyServer,
+    Aplikacia::ZivaTv,
+    Aplikacia::Doplnok,
+    Aplikacia::WebovyPrehliadac,
+];
+
+/// Zoradí aplikácie pre Domov podľa [`PORADIE_DOMOVA`]: najprv tie z neho (ktoré v zozname sú), potom ostatné
+/// v doterajšom poradí. Zoradený zoznam sa nezmení (rovnaké údaje v inom poradí = tie isté údaje).
+pub fn zorad_pre_domov(v: &mut Vec<Aplikacia>) {
+    let mut nove: Vec<Aplikacia> = PORADIE_DOMOVA.iter().copied().filter(|a| v.contains(a)).collect();
+    nove.extend(v.iter().copied().filter(|a| !PORADIE_DOMOVA.contains(a)));
+    *v = nove;
+}
+
 impl Aplikacia {
     /// Popis pod ikonou (tradičný pojem; tvorivý názov len pri produktoch).
     pub fn meno(self) -> &'static str {
@@ -408,6 +428,31 @@ mod skusky {
                 );
             }
         }
+    }
+
+    /// H161: poradie Domova (vlastník 9. 12. 14:42) – LÝRA, server médií, Živá TV, doplnok, Web, potom ostatné
+    /// v doterajšom poradí; chýbajúce sa preskočia, dvakrát zoradené = raz zoradené.
+    #[test]
+    fn poradie_domova_h161() {
+        use Aplikacia as A;
+        let mut v = vec![A::Nastavenia, A::WebovyPrehliadac, A::ZivaTv, A::FilmySerialy, A::Doplnok, A::Lyra];
+        v.push(A::MedialnyServer);
+        zorad_pre_domov(&mut v);
+        let cakane = [
+            A::Lyra,
+            A::MedialnyServer,
+            A::ZivaTv,
+            A::Doplnok,
+            A::WebovyPrehliadac,
+            A::Nastavenia,
+            A::FilmySerialy,
+        ];
+        assert_eq!(v, cakane);
+        zorad_pre_domov(&mut v);
+        assert_eq!(v, cakane);
+        let mut v = vec![A::Subory, A::ZivaTv, A::Lyra];
+        zorad_pre_domov(&mut v);
+        assert_eq!(v, [A::Lyra, A::ZivaTv, A::Subory]);
     }
 
     #[test]

@@ -45,6 +45,86 @@ fn popis_aplikacie(k: &Kreslic, d: &Domov, j: Jazyk, a: Aplikacia, bunka: f32, r
     }
 }
 
+/// H161 (vlastník 9. 12. 14:42): **podnázov dlaždice** aplikácie č. `i` z `Domov::prvky` – druhý riadok pod menom
+/// najmenším povoleným rezom Domova (popis stupnice) v tlmenej farbe textu; zatiaľ len Živá TV („IPTV“). Vráti text
+/// a ľavý okraj riadku, keď sa zmestí **v oboch stavoch dlaždice** (zameraná aj nie – pri pohybe nebliká):
+///
+/// - meno má jeden riadok (podnázov ide do druhého riadku popisu, ktorý rozloženie pod ikonou počíta) a podnázov
+///   je v šírke bunky ako meno;
+/// - riadok je v bezpečnej ploche, v rozsahu prvku (`Domov::rozsah` – prekreslenie pri pohybe), pri Mozaike vnútri
+///   panela Aplikácie s okrajom 12 bodov, po radoch v páse svojho radu;
+/// - nedotkne sa iného prvku: nezameraný podnázov ani zväčšeného prvku s rámikom zamerania (zameraný môže byť
+///   ktorýkoľvek), zameraný podnázov ani nezameraného prvku s odstupom hrúbky rámika.
+///
+/// Inak `None` – pri tej veľkosti písma, rozlíšení a usporiadaní sa nekreslí (pod popis sa nezmenšuje).
+pub fn podnazov_dlazdice(k: &Kreslic, d: &Domov, j: Jazyk, i: usize) -> Option<(&'static str, f32)> {
+    use orchidea_vzhlad::miery::{TV_ZAMERANE_ZVACSENIE, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP};
+    let (PrvokDomova::Aplikacia(a), o) = *d.prvky().get(i)? else { return None };
+    let text = texty::podnazov_aplikacie(j, a)?;
+    let rez = d.stupnica().popis;
+    let bunka = match d.rozlozenie_riadkov() {
+        Some(r) => r.bunka,
+        None => {
+            let n = d.prvky()[..i].iter().filter(|(p, _)| matches!(p, PrvokDomova::Aplikacia(_))).count();
+            bunka_aplikacie(n).1
+        }
+    };
+    let w = k.sirka(text, rez);
+    let meno = popis_aplikacie(k, d, j, a, bunka, rez);
+    if w > bunka - 8.0 || prvky_tv::dva_riadky_v_sirke(k, &meno, bunka - 8.0, rez).len() != 1 {
+        return None;
+    }
+    let x = o.x + (o.w - w) / 2.0;
+    let rozsah = d.rozsah(i);
+    // pás radu (po radoch) alebo panel Aplikácie s okrajom 12 bodov (Mozaika)
+    let (hore, dole, vlavo, vpravo) = match d.rozlozenie_riadkov() {
+        Some(r) => {
+            let (h, dn) = r.riadky[r.prvky[i].2];
+            (h - d.posun(), dn - d.posun(), TV_OKRAJ_X, W - TV_OKRAJ_X)
+        }
+        None => {
+            let p = panely()[0];
+            (p.y + 12.0, p.y + p.h - 12.0, p.x + 12.0, p.x + p.w - 12.0)
+        }
+    };
+    let ram = TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA;
+    for z in [false, true] {
+        let zakladna = prvky_tv::zakladna_popisu(o.y, o.w, rez, z, 1);
+        let (y0, y1) = (zakladna - rez.velkost, zakladna);
+        let vnutri = x >= vlavo.max(TV_OKRAJ_X).max(rozsah.x)
+            && x + w <= vpravo.min(W - TV_OKRAJ_X).min(rozsah.x + rozsah.w)
+            && y0 >= hore.max(TV_OKRAJ_Y).max(rozsah.y)
+            && y1 <= dole.min(H - TV_OKRAJ_Y).min(rozsah.y + rozsah.h);
+        if !vnutri {
+            return None;
+        }
+        for (_, q) in d.prvky().iter().enumerate().filter(|(n, _)| *n != i).map(|(_, p)| *p) {
+            // okolie iného prvku: pri nezameranom podnázve zväčšenie a rámik (ten prvok môže byť zameraný)
+            let (ox, oy) = if z {
+                (TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_HRUBKA)
+            } else {
+                (
+                    q.w * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + ram,
+                    q.h * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + ram,
+                )
+            };
+            let dotyk = x < q.x + q.w + ox && x + w > q.x - ox && y0 < q.y + q.h + oy && y1 > q.y - oy;
+            if dotyk {
+                return None;
+            }
+        }
+    }
+    Some((text, x))
+}
+
+/// H161: nakreslí podnázov dlaždice `i` (stav `z`), ak sa zmestí ([`podnazov_dlazdice`]) – jeden riadok textu.
+fn podnazov(k: &mut Kreslic, d: &Domov, t: &Tema, j: Jazyk, i: usize, z: bool) {
+    if let Some((text, x)) = podnazov_dlazdice(k, d, j, i) {
+        let (o, rez) = (d.prvky()[i].1, d.stupnica().popis);
+        k.text(text, x, prvky_tv::zakladna_popisu(o.y, o.w, rez, z, 1), rez, t.text_druhy);
+    }
+}
+
 fn nahlad(d: &Domov, i: usize) -> Option<Obrazok<'_>> {
     d.udaje().pokracovanie.get(i)?.nahlad.as_ref().map(|(body, w, h)| Obrazok { body, w: *w, h: *h })
 }
@@ -443,6 +523,7 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                     prvky_tv::aplikacia_s_ikonou(
                         k, t, a, ikona, &popis, o.x, o.y, o.w, bunka, st.popis, z, None,
                     );
+                    podnazov(k, d, t, j, i, z);
                 }
                 PrvokDomova::PridatModul => pridat_modul(k, t, st, j, o, bunka_aplikacie(7).1, z),
                 PrvokDomova::Pocasie => {
@@ -582,6 +663,9 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                     prvky_tv::aplikacia_s_ikonou(
                         k, t, a, ikona, &popis, o.x, o.y, o.w, r.bunka, st.popis, z, None,
                     );
+                    if vlastna {
+                        podnazov(k, d, t, j, i, z);
+                    }
                 }
                 PrvokDomova::Zdroj(dz) => {
                     let popis = texty::aplikacia(j, dz.ikona());

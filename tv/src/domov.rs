@@ -315,13 +315,11 @@ struct VlastnaDlazdica {
     stvorec: Option<(usize, Vec<u32>)>,
 }
 
-/// Poradie aplikácií na Domove: **LÝRA → server médií → doplnok vlastníka** hneď na začiatku (rozhodnutie
-/// vlastníka 6. 12., A 7455405194), ostatné v poradí od hostiteľa.
+/// Poradie aplikácií na Domove: **LÝRA → server médií → Živá TV → doplnok vlastníka → Web** na začiatku, ostatné
+/// v poradí od hostiteľa – jediné miesto je `vzhlad::ikony_aplikacii::PORADIE_DOMOVA` (vlastník 9. 12. 14:42, H161;
+/// skôr LÝRA → server médií → doplnok, 6. 12., A 7455405194).
 fn poradie_aplikacii(v: &mut Vec<Aplikacia>) {
-    let prve = [Aplikacia::Lyra, Aplikacia::MedialnyServer, Aplikacia::Doplnok];
-    let mut nove: Vec<Aplikacia> = prve.iter().copied().filter(|a| v.contains(a)).collect();
-    nove.extend(v.iter().copied().filter(|a| !prve.contains(a)));
-    *v = nove;
+    orchidea_vzhlad::ikony_aplikacii::zorad_pre_domov(v);
 }
 
 #[derive(Debug, Clone)]
@@ -816,8 +814,8 @@ mod skusky {
         assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::MedialnyServer));
         stlac(&mut d, Kluc::Dole);
         assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::Subory));
-        // z poslednej aplikácie v rade doprava na Počasie (pravý stĺpec)
-        d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::Fotografie));
+        // z poslednej aplikácie v rade doprava na Počasie (pravý stĺpec; H161: Web pred Fotografiami)
+        d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::WebovyPrehliadac));
         stlac(&mut d, Kluc::Vpravo);
         assert_eq!(d.zamerany(), PrvokDomova::Pocasie);
         // Vypnúť nie je susedom Aktualizácií (kritika A) – z Aktualizácií doprava ide na Stav krabičky alebo nič

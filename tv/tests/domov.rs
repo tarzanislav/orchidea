@@ -701,22 +701,39 @@ fn skusobna_ikona(strana: usize, priehladna: bool) -> Vec<u8> {
     orchidea_formaty::png::zapis(&o, &Default::default()).unwrap()
 }
 
-/// Poradie aplikácií: LÝRA → server médií → doplnok vlastníka hneď na začiatku, ostatné v poradí hostiteľa
-/// (rozhodnutie vlastníka 6. 12.).
+/// Poradie aplikácií: LÝRA → server médií → Živá TV → doplnok vlastníka → Web na začiatku, ostatné v poradí
+/// hostiteľa (vlastník 9. 12. 14:42, H161 – jediné miesto `ikony_aplikacii::PORADIE_DOMOVA`; skôr 6. 12.).
 #[test]
-fn poradie_lyra_server_medii_doplnok() {
+fn poradie_lyra_server_medii_ziva_tv_doplnok_web() {
     use orchidea_vzhlad::ikony_aplikacii::Aplikacia as A;
     let mut u = ukazka::udaje(Jazyk::Sk, false, 1.0);
-    u.aplikacie = vec![A::ZivaTv, A::Doplnok, A::Nastavenia, A::Lyra, A::MedialnyServer, A::StavKrabicky];
+    u.aplikacie = vec![
+        A::ZivaTv,
+        A::Doplnok,
+        A::Nastavenia,
+        A::WebovyPrehliadac,
+        A::Lyra,
+        A::MedialnyServer,
+        A::StavKrabicky,
+    ];
     let mut d = Domov::novy(u.clone());
-    let cakane = vec![A::Lyra, A::MedialnyServer, A::Doplnok, A::ZivaTv, A::Nastavenia, A::StavKrabicky];
+    let cakane = vec![
+        A::Lyra,
+        A::MedialnyServer,
+        A::ZivaTv,
+        A::Doplnok,
+        A::WebovyPrehliadac,
+        A::Nastavenia,
+        A::StavKrabicky,
+    ];
     assert_eq!(d.udaje().aplikacie, cakane);
     let apl: Vec<A> = d
         .prvky()
         .iter()
         .filter_map(|(p, _)| if let PrvokDomova::Aplikacia(a) = p { Some(*a) } else { None })
         .collect();
-    assert_eq!(apl[..6], cakane[..]);
+    // na Domove najviac 6 aplikácií (potom Všetky a Pridať modul) – Stav krabičky je až v zozname Všetky
+    assert_eq!(apl[..6], cakane[..6]);
     // tie isté údaje v inom poradí od hostiteľa = žiadna zmena (chladný systém – minúta neprekresľuje celý Domov)
     assert_eq!(d.udalost(orchidea_tv::Udalost::Udaje(Box::new(u))), orchidea_tv::Akcia::Nic);
 }
@@ -895,4 +912,176 @@ fn podklad_pocasia_z_podkladu_domova() {
             assert!(a.p == kreslenie::prve_spustenie_pocasia(&d, &v, m, &okno).p, "mierka {m}: okno iné");
         }
     }
+}
+
+/// H161 (vlastník 9. 12. 14:42): podnázov „IPTV“ pod menom dlaždice Živá TV. Pre **každú kombináciu** veľkosti
+/// písma, veľkosti televízora z EDID (Mozaika aj po radoch), rozlíšenia 720p, 1080p, 4K a jazyka sa vypíše, kde sa
+/// zmestí (`kreslenie::podnazov_dlazdice`). Na nakreslenom obraze: kde sa zmestí, je nakreslený najmenším povoleným
+/// rezom (popis stupnice) v tlmenej farbe, v bezpečnej ploche, pri Mozaike v paneli s okrajom 12 bodov, v šírke
+/// bunky pod stredom ikony, v rozsahu prvku (prekreslenie), neprekryje iný text ani prvok, nedotkne sa rámika
+/// zamerania (zameraná Živá TV aj prvok pod ňou), na obrazovke je práve jeden rámik a kontrast stačí; kde sa
+/// nezmestí, nie je nakreslený vôbec (nezmenšuje sa).
+#[test]
+fn podnazov_iptv_pod_zivou_tv_h161() {
+    use orchidea_tv::Udalost;
+    use orchidea_vzhlad::ikony_aplikacii::Aplikacia as A;
+    let ziva = PrvokDomova::Aplikacia(A::ZivaTv);
+    let rozmery: &[(u8, u8)] =
+        if PLNE { &[(70, 39), (95, 54), (111, 62), (143, 80), (188, 106)] } else { &[(95, 54)] };
+    let rozlisenia: &[(f32, &str)] =
+        if PLNE { &[(2.0 / 3.0, "720p"), (1.0, "1080p"), (2.0, "4K")] } else { &[(1.0, "1080p")] };
+    // údaje raz pre jazyk a rozlíšenie (náhľady filmov); zoznam aplikácií ako v KLÍČi s aplikáciou hybridu
+    let mut udaje = Vec::new();
+    for j in Jazyk::VSETKY {
+        for &(m, _) in rozlisenia {
+            let mut u = ukazka::udaje(j, true, m);
+            u.aplikacie =
+                vec![A::Lyra, A::MedialnyServer, A::ZivaTv, A::Doplnok, A::FilmySerialy, A::Nastavenia];
+            udaje.push(((j, m), u));
+        }
+    }
+    let udaje = |j: Jazyk, m: f32| udaje.iter().find(|(k, _)| *k == (j, m)).unwrap().1.clone();
+    let mut tabulka = vec![format!(
+        "{:<10} {:>7} {:>6} {:<9} {}",
+        "písmo",
+        "TV",
+        "mierka",
+        "usporiad.",
+        rozlisenia.iter().map(|(_, r)| format!("{r:<16}")).collect::<String>()
+    )];
+    let (mut zmestil, mut nezmestil) = (0, 0);
+    for vp in VelkostPisma::VSETKY {
+        for &(sw, sh) in rozmery {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            let usp = Usporiadanie::pre(&st);
+            let mut riadok = format!(
+                "{:<10} {:>4}×{:<3} {:>6.3} {:<9} ",
+                vp.text(),
+                sw,
+                sh,
+                st.mierka,
+                if usp == Usporiadanie::Mozaika { "Mozaika" } else { "Riadky" }
+            );
+            for &(m, rozl) in rozlisenia {
+                let mut ano = Vec::new();
+                for j in Jazyk::VSETKY {
+                    let mut d = Domov::so_stupnicou(udaje(j, m), st);
+                    d.zamer(ziva);
+                    let i = d.prvky().iter().position(|(p, _)| *p == ziva).unwrap();
+                    let miera = orchidea_vzhlad::kreslic::Kreslic::novy(1.0, 1.0, m, 0);
+                    if kreslenie::podnazov_dlazdice(&miera, &d, j, i).is_some() {
+                        ano.push(j.kod());
+                        zmestil += 1;
+                    } else {
+                        nezmestil += 1;
+                    }
+                    // nakreslený obraz: 1080p pri každej kombinácii (čeština), 720p a 4K pri 50″ (Mozaika aj po radoch)
+                    let kreslit = j == Jazyk::Cs && (m == 1.0 || (sw, sh) == (111, 62));
+                    if !kreslit || (!PLNE && m != 1.0) {
+                        continue;
+                    }
+                    let meno = format!("{} {sw}×{sh} {rozl} {}", vp.text(), j.kod());
+                    over_podnazov(&meno, &d, j, m, i, &st, usp);
+                    // prvok pod Živou TV zameraný – podnázov (ak je) sa nedotkne jeho rámika
+                    if d.udalost(Udalost::Kluc(Kluc::Dole)) != orchidea_tv::Akcia::Nic {
+                        over_podnazov(&format!("{meno} (zameraný prvok pod)"), &d, j, m, i, &st, usp);
+                    }
+                }
+                let bunka = if ano.len() == Jazyk::VSETKY.len() {
+                    "áno".to_string()
+                } else if ano.is_empty() {
+                    "nie".to_string()
+                } else {
+                    format!("áno ({})", ano.join(","))
+                };
+                riadok.push_str(&format!("{bunka:<16}"));
+            }
+            tabulka.push(riadok);
+        }
+    }
+    println!("H161 podnázov „IPTV“ pod Živou TV – kde sa zmestí:\n{}", tabulka.join("\n"));
+    assert!(zmestil > 0, "podnázov sa nezmestil nikde");
+    println!("zmestil sa v {zmestil}, nezmestil v {nezmestil} kombináciách (× jazyk)");
+}
+
+/// Nakreslí Domov `d` v mierke `m` a overí podnázov Živej TV (prvok `i`): nakreslený práve vtedy, keď sa zmestí
+/// (pri zameranej Živej TV), a potom pravidlá z [`podnazov_iptv_pod_zivou_tv_h161`].
+fn over_podnazov(meno: &str, d: &Domov, j: Jazyk, m: f32, i: usize, st: &StupnicaTv, usp: Usporiadanie) {
+    let v = vzhlad(&NOC, PozadieDomova::Farebne, j);
+    let (k, merania) = zmeraj(|| kreslenie::domov(d, &v, m));
+    let text = orchidea_tv::texty::text(j, "aplikacia.ziva_tv_podnazov");
+    let podnazvy: Vec<&Meranie> = merania.iter().filter(|t| !t.ikona && t.co == text).collect();
+    let miera = orchidea_vzhlad::kreslic::Kreslic::novy(1.0, 1.0, m, 0);
+    let ma_byt = kreslenie::podnazov_dlazdice(&miera, d, j, i);
+    let zamerana = d.zamerany() == d.prvky()[i].0;
+    if zamerana {
+        assert_eq!(
+            podnazvy.len(),
+            usize::from(ma_byt.is_some()),
+            "{meno}: podnázov nakreslený {}×",
+            podnazvy.len()
+        );
+    }
+    // práve jeden rámik zamerania
+    let ramiky: Vec<_> =
+        oblasti(&k.p, NOC.zameranie).into_iter().filter(|o| o.2 - o.0 >= 40 && o.3 - o.1 >= 40).collect();
+    assert_eq!(ramiky.len(), 1, "{meno}: rámikov zamerania {}", ramiky.len());
+    let Some(t) = podnazvy.first() else { return };
+    assert!(podnazvy.len() == 1, "{meno}: podnázov viac ráz");
+    let o = d.prvky()[i].1;
+    let r = (t.x, t.y, t.w, t.h);
+    assert!(
+        (t.velkost - st.popis.velkost).abs() < 1e-3,
+        "{meno}: podnázov nie je rezom popisu ({})",
+        t.velkost
+    );
+    assert_eq!(t.farba, NOC.text_druhy, "{meno}: podnázov nie je v tlmenej farbe");
+    assert!(
+        t.x >= TV_OKRAJ_X - 0.5
+            && t.x + t.w <= 1920.0 - TV_OKRAJ_X + 0.5
+            && t.y >= TV_OKRAJ_Y - 0.5
+            && t.y + t.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+        "{meno}: podnázov mimo bezpečnej plochy {r:?}"
+    );
+    let bunka = d.rozlozenie_riadkov().map_or(orchidea_tv::domov::bunka_aplikacie(0).1, |rr| rr.bunka);
+    assert!(t.w <= bunka - 8.0 + 0.5, "{meno}: podnázov širší ako bunka");
+    assert!(((t.x + t.w / 2.0) - (o.x + o.w / 2.0)).abs() < 1.0, "{meno}: podnázov nie je pod stredom ikony");
+    assert!(t.y > o.y + o.h, "{meno}: podnázov nie je pod ikonou");
+    if usp == Usporiadanie::Mozaika {
+        let p = panely()[0];
+        assert!(
+            t.x >= p.x + 12.0
+                && t.x + t.w <= p.x + p.w - 12.0
+                && t.y >= p.y + 12.0
+                && t.y + t.h <= p.y + p.h - 12.0,
+            "{meno}: podnázov {r:?} presahuje okraj panela {p:?}"
+        );
+    }
+    let rozsah = d.rozsah(i);
+    assert!(
+        t.x >= rozsah.x
+            && t.x + t.w <= rozsah.x + rozsah.w
+            && t.y >= rozsah.y
+            && t.y + t.h <= rozsah.y + rozsah.h,
+        "{meno}: podnázov mimo rozsahu prvku {rozsah:?}"
+    );
+    for u in merania.iter().filter(|u| !u.ikona && !std::ptr::eq(*u, *t) && !u.co.trim().is_empty()) {
+        assert!(
+            !prekryva(r, &Obdlznik::novy(u.x, u.y, u.w, u.h)),
+            "{meno}: podnázov sa prekrýva s „{}“",
+            u.co
+        );
+    }
+    for (n, (p, q)) in d.prvky().iter().enumerate() {
+        assert!(n == i || !prekryva(r, q), "{meno}: podnázov zasahuje do {p:?}");
+    }
+    // žiadny bod rámika zamerania v okolí podnázvu (2 body)
+    let (x0, y0) = (((t.x - 2.0) * m).floor() as usize, ((t.y - 2.0) * m).floor() as usize);
+    let (x1, y1) = (((t.x + t.w + 2.0) * m).ceil() as usize, ((t.y + t.h + 2.0) * m).ceil() as usize);
+    let dotyk = (y0..y1.min(k.p.vyska))
+        .any(|y| (x0..x1.min(k.p.sirka)).any(|x| k.p.body[y * k.p.sirka + x] == NOC.zameranie));
+    assert!(!dotyk, "{meno}: podnázov sa dotýka rámika zamerania");
+    let mut chyby = Vec::new();
+    over_kontrast(meno, &NOC, &[(*t).clone()], &mut chyby);
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
