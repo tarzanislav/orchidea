@@ -412,6 +412,29 @@ impl StupnicaTv {
         if mensi.velkost < zaklad.velkost { mensi } else { zaklad }
     }
 
+    /// **H170** (vlastník 9. 12. na 02, bod 38: „Nastavenia systému – písmo o 1/3 menšie, všetko príliš veľké,
+    /// čo najviac nastavení na obrazovke“): **hustá stupnica** obrazovky so zoznamom nastavení – vlastná, nie
+    /// globálna veľkosť písma (voľba „veľkosť písma“ ju mení rovnako ako ostatné obrazovky). Rozloženie × 2/3, rezy
+    /// × 2/3 s pravidlami rezu karty ([`Self::nazov_karty`], [`Self::kategoria`]): nad referenciou rastú
+    /// s mierkou, pod referenciu sa nezmenšujú (televízor nad ~60″ – pod [`TV_MIERKA_PLNEHO_NAZVU`] áno) – popis
+    /// = názov karty (16 bodov pri referencii), text = kategória (18), nadpis 26, titul 38. Najmenší rez ostáva
+    /// rok pod plagátom ([`TV_ROK_KARTY`]).
+    pub fn husta(&self) -> StupnicaTv {
+        let tretina = |r: Rez| Rez {
+            meno: r.meno,
+            velkost: (r.velkost * 2.0 / 3.0 / 2.0).round() * 2.0,
+            hrubka: r.hrubka * 2.0 / 3.0,
+        };
+        StupnicaTv {
+            mierka: self.mierka * 2.0 / 3.0,
+            popis: self.nazov_karty(),
+            text: self.kategoria(),
+            nadpis: self.rez_karty(tretina(TV_NADPIS)),
+            titul: self.rez_karty(tretina(TV_TITUL)),
+            sirka_plochy: self.sirka_plochy,
+        }
+    }
+
     /// H116: rez textov ľavého menu – text stupnice tučne (vlastník 8. 12.).
     pub fn menu(&self) -> Rez {
         Rez { hrubka: self.text.hrubka * TUCNE_MENU, ..self.text }
