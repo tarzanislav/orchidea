@@ -30,7 +30,12 @@ pub fn kluc(f: &lyra_s3::FilterPoloziek) -> Option<String> {
     if f.kurzor.is_some() || f.hladaj.is_some() || f.osoba.is_some() || !matches!(druh, "movie" | "series") {
         return None;
     }
-    Some(lyra_s3::ziadosti::polozky(f).cesta)
+    // H121: krajinu pôvodu filtruje krabička (v ceste žiadosti nie je) – iná krajina = iná položka pamäte
+    let cesta = lyra_s3::ziadosti::polozky(f).cesta;
+    Some(match &f.krajina {
+        Some(k) => format!("{cesta}#krajina={}", k.trim().to_lowercase()),
+        None => cesta,
+    })
 }
 
 /// Záložka filtra do denníka (`Filmy`, `Seriály`).
@@ -414,6 +419,10 @@ mod skusky {
         assert_eq!(kluc(&f).as_deref(), Some("/items?kind=movie&sort=added&order=desc&limit=60"));
         let g = lyra_s3::FilterPoloziek { zaner: Some("Drama".into()), ..f.clone() };
         assert_ne!(kluc(&g), kluc(&f), "iný filter = iná položka");
+        // H121: krajinu filtruje krabička – v ceste žiadosti nie je, v kľúči pamäte áno
+        let cz = lyra_s3::FilterPoloziek { krajina: Some("CZ".into()), ..f.clone() };
+        assert_eq!(kluc(&cz).as_deref(), Some("/items?kind=movie&sort=added&order=desc&limit=60#krajina=cz"));
+        assert_ne!(kluc(&cz), kluc(&lyra_s3::FilterPoloziek { krajina: Some("SK".into()), ..f.clone() }));
         assert_eq!(zalozka(&lyra_s3::FilterPoloziek { druh: Some("series".into()), ..f.clone() }), "Seriály");
         for zly in [
             lyra_s3::FilterPoloziek { kurzor: Some("c2".into()), ..f.clone() },

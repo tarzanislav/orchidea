@@ -1,6 +1,14 @@
 //! Knižnica a hľadanie servera S3 (`GET /items`): **Filmy**, **Seriály** a **Hľadať** (prepína ľavé menu – na
-//! obrazovke len nadpis, postreh vlastníka 7. 12.), vpravo v hlavičke **zoradenie**, **filtre** a **náhodný výber**
-//! (paneli vpravo nad mriežkou) a **mriežka plagátov** 2 : 3. Ďalšie strany sa pýtajú cez kurzor servera, keď sa
+//! obrazovke len nadpis, postreh vlastníka 7. 12.), vpravo v hlavičke **„Filtre:“** so zvoleným zoradením
+//! a filtrami (panel vpravo nad mriežkou) a **mriežka plagátov** 2 : 3.
+//!
+//! **H121 (vlastník 8. 12. 21:01, `s3-filtre-spec.md`):** hlavička „**Filtre:** Pridané – najnovšie“ (tučne
+//! s dvojbodkou, pomlčka namiesto bodky); jeden zoznam zoradení a filtrov v poradí [`VOLBY`] (predvolené Pridané –
+//! najnovšie); filtre len Žáner, Krajina pôvodu, Jazyk zvuku, Jazyk titulkov ([`Filter`] – HDR, Dolby Atmos,
+//! rozlíšenie a rok preč, staré uložené hodnoty sa bez chyby vynechajú). **Náhodný výber** je v ľavom menu
+//! (`navigacia.rs`); jeho filtre (rovnaké štyri) sú panel tejto obrazovky ([`KniznicaS3::otvor_filtre_nahodneho`]).
+//! Krajinu pôvodu server filtrovať nevie – filtruje krabička (`lyra_s3::FilterPoloziek::krajina`); riadok sa ukáže,
+//! len keď server krajiny posiela ([`UdalostKniznice::Krajiny`] alebo v načítaných tituloch). Ďalšie strany sa pýtajú cez kurzor servera, keď sa
 //! zameranie blíži ku koncu načítaných; odpoveď na starú žiadosť (iná záložka, iné hľadanie) sa zahodí.
 //!
 //! **Hľadanie:** pole a klávesnica na obrazovke vľavo, výsledky vpravo; znaky aj z USB klávesnice a ovládača ako
@@ -25,7 +33,7 @@ use lyra_s3::typy::{DruhPolozky, StranaPoloziek, SuhrnPolozky};
 use lyra_s3::ziadosti::FilterPoloziek;
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_X, TV_OKRAJ_Y, tucny};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,7 +84,7 @@ impl Triedenie {
         )
     }
 
-    /// Text zoradenia so smerom („Pridané · najnovšie“).
+    /// Text zoradenia so smerom („Pridané – najnovšie“).
     fn kluc(self, opacne: bool) -> &'static str {
         match (self, opacne) {
             (Triedenie::Pridane, false) => "s3.kniznica.t.pridane_nove",
@@ -95,77 +103,66 @@ impl Triedenie {
     }
 }
 
-/// Možnosti panela Zoradiť v poradí na obrazovke: (triedenie, opačne).
-const ZORADENIA: [(Triedenie, bool); 8] = [
-    (Triedenie::Pridane, false),
-    (Triedenie::Pridane, true),
-    (Triedenie::Rok, false),
-    (Triedenie::Rok, true),
-    (Triedenie::Nazov, false),
-    (Triedenie::Nazov, true),
-    (Triedenie::Hodnotenie, false),
-    (Triedenie::Hodnotenie, true),
-];
-
-/// Prvok hlavičky Filmov a Seriálov (vpravo).
+/// Riadok zoznamu **Filtre** knižnice (H121): zoradenie (triedenie, opačne) alebo filter s možnosťami.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PrvokHlavicky {
-    Zoradit,
-    Filtre,
-    Nahodne,
+pub enum VolbaKniznice {
+    Zoradenie(Triedenie, bool),
+    Filter(Filter),
 }
 
-/// Filter knižnice – riadok panela Filtre (len to, čo server vie – `FilterPoloziek`).
+/// **H121 (vlastník 8. 12.):** zoradenia a filtre Filmov aj Seriálov v poradí na obrazovke; prvé je predvolené.
+/// Hodnotenie – najnižšie doplnil A (vlastník potvrdí).
+pub const VOLBY: [VolbaKniznice; 12] = [
+    VolbaKniznice::Zoradenie(Triedenie::Pridane, false),
+    VolbaKniznice::Zoradenie(Triedenie::Pridane, true),
+    VolbaKniznice::Zoradenie(Triedenie::Rok, false),
+    VolbaKniznice::Zoradenie(Triedenie::Rok, true),
+    VolbaKniznice::Filter(Filter::Zaner),
+    VolbaKniznice::Filter(Filter::Krajina),
+    VolbaKniznice::Filter(Filter::JazykZvuku),
+    VolbaKniznice::Filter(Filter::JazykTitulkov),
+    VolbaKniznice::Zoradenie(Triedenie::Nazov, false),
+    VolbaKniznice::Zoradenie(Triedenie::Nazov, true),
+    VolbaKniznice::Zoradenie(Triedenie::Hodnotenie, false),
+    VolbaKniznice::Zoradenie(Triedenie::Hodnotenie, true),
+];
+
+/// Prvok hlavičky Filmov a Seriálov (vpravo) – H121: len „Filtre:“ (náhodný výber je v ľavom menu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrvokHlavicky {
+    Filtre,
+}
+
+/// Filter knižnice a náhodného výberu (H121: len tieto, v tomto poradí). Žáner a jazyky filtruje server, krajinu
+/// pôvodu krabička.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
     Zaner,
-    Rok,
-    Rozlisenie,
-    Hdr,
-    Atmos,
+    Krajina,
     JazykZvuku,
     JazykTitulkov,
 }
 
 impl Filter {
-    pub const VSETKY: [Filter; 7] = [
-        Filter::Zaner,
-        Filter::Rok,
-        Filter::Rozlisenie,
-        Filter::Hdr,
-        Filter::Atmos,
-        Filter::JazykZvuku,
-        Filter::JazykTitulkov,
-    ];
+    pub const VSETKY: [Filter; 4] =
+        [Filter::Zaner, Filter::Krajina, Filter::JazykZvuku, Filter::JazykTitulkov];
 
     fn kluc(self) -> &'static str {
         match self {
             Filter::Zaner => "s3.kniznica.f.zaner",
-            Filter::Rok => "s3.kniznica.f.rok",
-            Filter::Rozlisenie => "s3.kniznica.f.rozlisenie",
-            Filter::Hdr => "s3.kniznica.f.hdr",
-            Filter::Atmos => "s3.kniznica.f.atmos",
+            Filter::Krajina => "s3.kniznica.f.krajina",
             Filter::JazykZvuku => "s3.kniznica.f.jazyk_zvuku",
             Filter::JazykTitulkov => "s3.kniznica.f.jazyk_titulkov",
         }
     }
 }
 
-/// Hodnoty parametra `resolution` servera **\[H\]** (`4k` je v opise servera, ostatné odhad).
-const ROZLISENIA: [(&str, &str); 3] = [("4k", "4K"), ("1080p", "1080p"), ("720p", "720p")];
-
-/// Najstarší rok vo filtri; najnovší je najnovší rok v načítaných tituloch (bez nich [`ROK_BEZ_TITULOV`]).
-const ROK_NAJSTARSI: u32 = 1920;
-const ROK_BEZ_TITULOV: u32 = 2026;
-
-/// Zvolené filtre knižnice (`None` = všetky).
+/// Zvolené filtre knižnice alebo náhodného výberu (`None` = všetky).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FiltreKniznice {
     pub zaner: Option<String>,
-    pub rok: Option<u32>,
-    pub rozlisenie: Option<String>,
-    pub hdr: Option<bool>,
-    pub atmos: Option<bool>,
+    /// krajina pôvodu – filtruje krabička (`FilterPoloziek::krajina`)
+    pub krajina: Option<String>,
     pub jazyk_zvuku: Option<String>,
     pub jazyk_titulkov: Option<String>,
 }
@@ -173,30 +170,113 @@ pub struct FiltreKniznice {
 impl FiltreKniznice {
     /// Počet zapnutých filtrov.
     pub fn pocet(&self) -> usize {
-        [
-            self.zaner.is_some(),
-            self.rok.is_some(),
-            self.rozlisenie.is_some(),
-            self.hdr.is_some(),
-            self.atmos.is_some(),
-            self.jazyk_zvuku.is_some(),
-            self.jazyk_titulkov.is_some(),
-        ]
-        .iter()
-        .filter(|&&b| b)
-        .count()
+        [&self.zaner, &self.krajina, &self.jazyk_zvuku, &self.jazyk_titulkov]
+            .iter()
+            .filter(|f| f.is_some())
+            .count()
+    }
+
+    /// Hodnota filtra `f`.
+    fn hodnota(&self, f: Filter) -> &Option<String> {
+        match f {
+            Filter::Zaner => &self.zaner,
+            Filter::Krajina => &self.krajina,
+            Filter::JazykZvuku => &self.jazyk_zvuku,
+            Filter::JazykTitulkov => &self.jazyk_titulkov,
+        }
+    }
+
+    fn hodnota_mut(&mut self, f: Filter) -> &mut Option<String> {
+        match f {
+            Filter::Zaner => &mut self.zaner,
+            Filter::Krajina => &mut self.krajina,
+            Filter::JazykZvuku => &mut self.jazyk_zvuku,
+            Filter::JazykTitulkov => &mut self.jazyk_titulkov,
+        }
+    }
+
+    /// Filtre do žiadosti servera (krajinu prefiltruje klient v krabičke).
+    fn do_filtra(&self, f: &mut FilterPoloziek) {
+        f.zaner = self.zaner.clone();
+        f.krajina = self.krajina.clone();
+        f.jazyk_zvuku = self.jazyk_zvuku.clone();
+        f.jazyk_titulkov = self.jazyk_titulkov.clone();
+    }
+
+    /// Časti riadku nastavenia (`g=…;k=…;zv=…;ti=…`, hodnoty zakódované ako [`KniznicaS3::nastavenie_kniznice`]).
+    fn na_casti(&self, v: &mut Vec<String>) {
+        for (k, h) in [
+            ("g", &self.zaner),
+            ("k", &self.krajina),
+            ("zv", &self.jazyk_zvuku),
+            ("ti", &self.jazyk_titulkov),
+        ] {
+            if let Some(h) = h {
+                v.push(format!("{k}={}", zakoduj(h)));
+            }
+        }
+    }
+
+    /// Jedna časť riadku nastavenia (`kľúč`, dekódovaná hodnota); neznámy kľúč (aj staré `y`, `r`, `h`, `a` – rok,
+    /// rozlíšenie, HDR, Atmos pred H121) a neplatná hodnota sa vynechajú → `false`.
+    fn z_casti(&mut self, kl: &str, h: String) -> bool {
+        let jazyk = |h: &str| super::nastavenia::JAZYKY.contains(&h);
+        match kl {
+            "g" if !h.trim().is_empty() => self.zaner = Some(h),
+            "k" if !h.trim().is_empty() => self.krajina = Some(h),
+            "zv" if jazyk(&h) => self.jazyk_zvuku = Some(h),
+            "ti" if jazyk(&h) => self.jazyk_titulkov = Some(h),
+            _ => return false,
+        }
+        true
+    }
+
+    /// **H121:** filtre náhodného výberu z uloženého riadku (`v1;g=…;k=…;zv=…;ti=…`); iná verzia alebo poškodený
+    /// riadok = bez filtrov.
+    pub fn z_nastavenia(t: &str) -> FiltreKniznice {
+        let mut f = FiltreKniznice::default();
+        let mut casti = t.trim().split(';');
+        if casti.next() != Some("v1") {
+            return f;
+        }
+        for c in casti {
+            if let Some((kl, h)) = c.split_once('=') {
+                f.z_casti(kl, dekoduj(h));
+            }
+        }
+        f
+    }
+
+    /// **H121:** riadok nastavenia filtrov náhodného výberu ([`Self::z_nastavenia`]).
+    pub fn nastavenie(&self) -> String {
+        let mut v = vec!["v1".to_string()];
+        self.na_casti(&mut v);
+        v.join(";")
     }
 }
 
-/// Riadok panela: text a hodnota vpravo (len riadky filtrov).
-type RiadokPanela = (String, Option<String>);
+/// **H121:** žiadosť náhodného výberu z ľavého menu: druh `druh` (`None` = filmy aj seriály – hostiteľ vyberie
+/// z oboch) a uložené filtre náhodného výberu `nastavenie` ([`FiltreKniznice::nastavenie`]); bez zoradenia a strany.
+pub fn filter_nahodneho(nastavenie: &str, druh: Option<DruhPolozky>) -> FilterPoloziek {
+    let mut f = FilterPoloziek { druh: druh.map(|d| d.text().into()), ..Default::default() };
+    FiltreKniznice::z_nastavenia(nastavenie).do_filtra(&mut f);
+    f
+}
 
-/// Panel nad mriežkou (vpravo): zoradenie, filtre alebo možnosti jedného filtra (index zameraného riadku).
+/// Riadok panela: text, hodnota vpravo (riadky filtrov) a prepínač (riadky zoradenia – `Some(zvolené)`).
+type RiadokPanela = (String, Option<String>, Option<bool>);
+
+/// Panel nad mriežkou (vpravo) – index zameraného riadku.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Panel {
-    Zoradenie(usize),
-    Filtre(usize),
+    /// zoznam Filtre knižnice (zoradenia a filtre – [`KniznicaS3::volby`])
+    Volby(usize),
+    /// možnosti filtra knižnice
     Moznosti(Filter, usize),
+    /// H121: filtre náhodného výberu a na konci „Vybrať náhodný titul“
+    Nahodne(usize),
+    /// H121: možnosti filtra náhodného výberu
+    MoznostiNahodne(Filter, usize),
 }
 
 /// Časť obrazovky so zameraním.
@@ -224,6 +304,9 @@ pub enum UdalostKniznice {
     Mys(crate::udalosti::Mys),
     /// žánre servera (odpoveď na [`KniznicaS3::potrebne_zanre`]) – možnosti filtra Žáner
     Zanre(Vec<String>),
+    /// H121: krajiny pôvodu, ktoré hostiteľ pozná (napr. z indexu knižnice) – možnosti filtra Krajina pôvodu
+    /// spolu s krajinami načítaných titulov; prázdne = server krajiny neposiela, riadok je skrytý
+    Krajiny(Vec<String>),
     /// náhodný výber ([`AkciaS3::Nahodny`]) nenašiel nič – obrazovka ukáže hlásenie
     NahodnyNic,
 }
@@ -312,6 +395,10 @@ pub struct KniznicaS3 {
     panel: Option<Panel>,
     /// náhodný výber nenašiel nič – hlásenie v hlavičke do ďalšieho klávesu
     nahodne_nic: bool,
+    /// H121: krajiny pôvodu od hostiteľa ([`UdalostKniznice::Krajiny`])
+    krajiny: Vec<String>,
+    /// H121: filtre náhodného výberu – `Some` od [`Self::otvor_filtre_nahodneho`] (hostiteľ ich potom uloží)
+    nahodne: Option<FiltreKniznice>,
 }
 
 /// H116: rozmer mriežky plagátov – stĺpce, plagát, stĺpec (plagát v jeho strede, názov v celej šírke) a rad.
@@ -489,6 +576,8 @@ impl KniznicaS3 {
             zanre_vyziadane: false,
             panel: None,
             nahodne_nic: false,
+            krajiny: Vec::new(),
+            nahodne: None,
         };
         k.zona = if zalozka == Zalozka::Hladat {
             ZonaKniznice::Klavesnica(0, 0)
@@ -574,24 +663,13 @@ impl KniznicaS3 {
         if self.opacne {
             v.push("o=1".into());
         }
-        let f = &self.filtre;
-        let mut pridaj = |k: &str, h: Option<String>| {
-            if let Some(h) = h {
-                v.push(format!("{k}={}", zakoduj(&h)));
-            }
-        };
-        pridaj("g", f.zaner.clone());
-        pridaj("y", f.rok.map(|r| r.to_string()));
-        pridaj("r", f.rozlisenie.clone());
-        pridaj("h", f.hdr.map(|b| u8::from(b).to_string()));
-        pridaj("a", f.atmos.map(|b| u8::from(b).to_string()));
-        pridaj("zv", f.jazyk_zvuku.clone());
-        pridaj("ti", f.jazyk_titulkov.clone());
+        self.filtre.na_casti(&mut v);
         v.join(";")
     }
 
     /// Knižnica `zalozka` s uloženým nastavením ([`KniznicaS3::nastavenie_kniznice`]); neznáma verzia alebo
-    /// poškodený riadok = predvolené (pridané od najnovšieho, bez filtrov).
+    /// poškodený riadok = predvolené (pridané od najnovšieho, bez filtrov). H121: staré filtre (rok, rozlíšenie,
+    /// HDR, Atmos) a neznáme časti sa vynechajú, ostatné platia.
     pub fn s_nastavenim(st: StupnicaTv, zalozka: Zalozka, nastavenie: &str) -> KniznicaS3 {
         let mut k = KniznicaS3::nova(st, zalozka);
         let mut casti = nastavenie.trim().split(';');
@@ -601,26 +679,18 @@ impl KniznicaS3 {
         for c in casti {
             let Some((kl, h)) = c.split_once('=') else { continue };
             let h = dekoduj(h);
-            let ano_nie = |h: &str| match h {
-                "1" => Some(true),
-                "0" => Some(false),
-                _ => None,
-            };
             match kl {
                 "t" => {
-                    if let Some(t) = ZORADENIA.iter().map(|z| z.0).find(|t| t.text_parametra() == h) {
+                    let triedenia =
+                        [Triedenie::Pridane, Triedenie::Rok, Triedenie::Nazov, Triedenie::Hodnotenie];
+                    if let Some(t) = triedenia.into_iter().find(|t| t.text_parametra() == h) {
                         k.triedenie = t;
                     }
                 }
                 "o" => k.opacne = h == "1",
-                "g" if !h.is_empty() => k.filtre.zaner = Some(h),
-                "y" => k.filtre.rok = h.parse().ok(),
-                "r" if ROZLISENIA.iter().any(|r| r.0 == h) => k.filtre.rozlisenie = Some(h),
-                "h" => k.filtre.hdr = ano_nie(&h),
-                "a" => k.filtre.atmos = ano_nie(&h),
-                "zv" if super::nastavenia::JAZYKY.contains(&h.as_str()) => k.filtre.jazyk_zvuku = Some(h),
-                "ti" if super::nastavenia::JAZYKY.contains(&h.as_str()) => k.filtre.jazyk_titulkov = Some(h),
-                _ => {}
+                kl => {
+                    k.filtre.z_casti(kl, h);
+                }
             }
         }
         k.nova_ziadost();
@@ -668,13 +738,90 @@ impl KniznicaS3 {
         self.polozky.len()
     }
 
-    /// Prvky hlavičky vpravo: zoradenie, filtre, náhodný výber (len Filmy a Seriály; Hľadať a tituly zoznamu majú
-    /// len nadpis – Filmy, Seriály a Hľadať prepína ľavé menu).
+    /// Prvky hlavičky vpravo: „Filtre:“ (len Filmy a Seriály; Hľadať a tituly zoznamu majú len nadpis – Filmy,
+    /// Seriály a Hľadať prepína ľavé menu; H121: náhodný výber je v ľavom menu).
     fn prvky_hlavicky(&self) -> Vec<PrvokHlavicky> {
         if self.zoznam.is_some() || self.zalozka == Zalozka::Hladat {
             return Vec::new();
         }
-        vec![PrvokHlavicky::Zoradit, PrvokHlavicky::Filtre, PrvokHlavicky::Nahodne]
+        vec![PrvokHlavicky::Filtre]
+    }
+
+    /// **H121:** riadky zoznamu Filtre ([`VOLBY`]) – Krajina pôvodu len keď sú krajiny známe alebo je zvolená.
+    fn volby(&self) -> Vec<VolbaKniznice> {
+        VOLBY
+            .iter()
+            .copied()
+            .filter(|v| *v != VolbaKniznice::Filter(Filter::Krajina) || self.krajina_viditelna(&self.filtre))
+            .collect()
+    }
+
+    /// **H121:** filtre panela náhodného výberu (Krajina pôvodu ako v [`Self::volby`]).
+    fn filtre_nahodneho(&self) -> Vec<Filter> {
+        let f = self.nahodne.clone().unwrap_or_default();
+        Filter::VSETKY
+            .iter()
+            .copied()
+            .filter(|x| *x != Filter::Krajina || self.krajina_viditelna(&f))
+            .collect()
+    }
+
+    fn krajina_viditelna(&self, f: &FiltreKniznice) -> bool {
+        f.krajina.is_some() || !self.krajiny_pozname().is_empty()
+    }
+
+    /// **H121:** krajiny pôvodu – od hostiteľa a z načítaných titulov, zoradené podľa abecedy (bez veľkosti písmen).
+    fn krajiny_pozname(&self) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for k in self.krajiny.iter().chain(self.polozky.iter().flat_map(|p| p.krajiny.iter())) {
+            let k = k.trim();
+            if !k.is_empty() && !v.iter().any(|x| x.eq_ignore_ascii_case(k)) {
+                v.push(k.to_string());
+            }
+        }
+        v.sort_by_key(|a| a.to_lowercase());
+        v
+    }
+
+    /// **H121:** otvorí panel filtrov náhodného výberu (ľavé menu – Filtre pod Náhodným výberom) s uloženými filtrami
+    /// `nastavenie` ([`FiltreKniznice::nastavenie`]). Len Filmy a Seriály (nie Hľadať ani tituly zoznamu).
+    pub fn otvor_filtre_nahodneho(&mut self, nastavenie: &str) -> AkciaS3 {
+        if !self.prvky_hlavicky().contains(&PrvokHlavicky::Filtre) {
+            return AkciaS3::Nic;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.nahodne = Some(FiltreKniznice::z_nastavenia(nastavenie));
+        self.panel = Some(Panel::Nahodne(0));
+        Self::cela()
+    }
+
+    /// **H121:** filtre náhodného výberu na uloženie (`Some` po [`Self::otvor_filtre_nahodneho`]).
+    pub fn nastavenie_nahodneho(&self) -> Option<String> {
+        self.nahodne.as_ref().map(FiltreKniznice::nastavenie)
+    }
+
+    /// **H121:** otvorený panel je panel filtrov náhodného výberu (skúšky).
+    pub fn panel_nahodneho(&self) -> bool {
+        matches!(self.panel, Some(Panel::Nahodne(_) | Panel::MoznostiNahodne(..)))
+    }
+
+    /// **H121:** text hlavičky za „Filtre:“ – zoradenie a zapnuté filtre („Pridané – najnovšie, Žáner – Akčný“).
+    pub fn text_filtrov(&self, j: texty::Jazyk) -> String {
+        let mut v = vec![texty::text(j, self.triedenie.kluc(self.opacne)).to_string()];
+        for f in Filter::VSETKY {
+            if let Some(h) = self.filtre.hodnota(f) {
+                v.push(format!("{} – {}", texty::text(j, f.kluc()), Self::meno_hodnoty(f, h)));
+            }
+        }
+        v.join(", ")
+    }
+
+    /// Meno hodnoty filtra na obrazovke (jazyk menom, ostatné ako sú).
+    fn meno_hodnoty(f: Filter, h: &str) -> String {
+        match f {
+            Filter::JazykZvuku | Filter::JazykTitulkov => super::meno_jazyka(h),
+            _ => h.to_string(),
+        }
     }
 
     fn rozloz(&mut self) {
@@ -840,22 +987,17 @@ impl KniznicaS3 {
                 let (sort, order) = self.triedenie.parametre(self.opacne);
                 f.triedenie = Some(sort.into());
                 f.poradie = Some(order.into());
-                let fi = &self.filtre;
-                f.zaner = fi.zaner.clone();
-                f.rok = fi.rok;
-                f.rozlisenie = fi.rozlisenie.clone();
-                f.hdr = fi.hdr;
-                f.atmos = fi.atmos;
-                f.jazyk_zvuku = fi.jazyk_zvuku.clone();
-                f.jazyk_titulkov = fi.jazyk_titulkov.clone();
+                self.filtre.do_filtra(&mut f);
             }
         }
         f
     }
 
-    /// Filter náhodného výberu: druh a filtre (bez zoradenia, strany a kurzora).
+    /// H121: filter náhodného výberu z panela: druh tejto knižnice a filtre náhodného výberu (bez zoradenia,
+    /// strany a kurzora).
     fn filter_nahodny(&self) -> FilterPoloziek {
-        FilterPoloziek { triedenie: None, poradie: None, limit: None, kurzor: None, ..self.filter(None) }
+        let druh = if self.zalozka == Zalozka::Serialy { DruhPolozky::Serial } else { DruhPolozky::Film };
+        filter_nahodneho(&self.nastavenie_nahodneho().unwrap_or_default(), Some(druh))
     }
 
     /// Zahodí položky a pripraví prvú stranu (pri hľadaní len s neprázdnym textom).
@@ -1029,7 +1171,17 @@ impl KniznicaS3 {
                 z.dedup();
                 self.zanre = Some(z);
                 match self.panel {
-                    Some(Panel::Moznosti(Filter::Zaner, _)) => AkciaS3::Prekresli(self.oblast_panela()),
+                    Some(Panel::Moznosti(Filter::Zaner, _) | Panel::MoznostiNahodne(Filter::Zaner, _)) => {
+                        AkciaS3::Prekresli(self.oblast_panela())
+                    }
+                    _ => AkciaS3::Nic,
+                }
+            }
+            UdalostKniznice::Krajiny(k) => {
+                let pred = self.panel.is_some().then(|| self.krajiny_pozname());
+                self.krajiny = k;
+                match pred {
+                    Some(p) if p != self.krajiny_pozname() => Self::cela(),
                     _ => AkciaS3::Nic,
                 }
             }
@@ -1042,137 +1194,79 @@ impl KniznicaS3 {
 
     // ------------------------------------------------------------------------- panel zoradenia a filtrov
 
-    /// Možnosti filtra `f` (prvá „Všetky“) a index zvolenej.
-    fn moznosti_filtra(&self, j: texty::Jazyk, f: Filter) -> (Vec<String>, usize) {
-        let vsetky = texty::text(j, "s3.kniznica.f.vsetky").to_string();
-        let fi = &self.filtre;
-        let s_pozicie = |n: Option<usize>| n.map_or(0, |i| i + 1);
-        match f {
-            Filter::Zaner => {
-                let z = self.zanre.as_deref().unwrap_or(&[]);
-                let mut v = vec![vsetky];
-                v.extend(z.iter().cloned());
-                // zvolený žáner, ktorý server už nevracia, ostane v zozname (dá sa zrušiť)
-                let i = match &fi.zaner {
-                    None => 0,
-                    Some(g) => match z.iter().position(|x| x == g) {
-                        Some(i) => i + 1,
-                        None => {
-                            v.push(g.clone());
-                            v.len() - 1
-                        }
-                    },
-                };
-                (v, i)
+    /// Možnosti filtra `f` (prvá „Všetky“) pri zvolených filtroch `fi` a index zvolenej. Zvolená hodnota, ktorú
+    /// server (alebo krajiny titulov) už nevracia, ostane v zozname – dá sa zrušiť.
+    fn moznosti_filtra(&self, j: texty::Jazyk, f: Filter, fi: &FiltreKniznice) -> (Vec<String>, usize) {
+        let mut v = vec![texty::text(j, "s3.kniznica.f.vsetky").to_string()];
+        let s_hodnotami = |v: &mut Vec<String>, hodnoty: &[String], zvolena: &Option<String>| -> usize {
+            v.extend(hodnoty.iter().cloned());
+            match zvolena {
+                None => 0,
+                Some(g) => match hodnoty.iter().position(|x| x == g) {
+                    Some(i) => i + 1,
+                    None => {
+                        v.push(g.clone());
+                        v.len() - 1
+                    }
+                },
             }
-            Filter::Rok => {
-                let roky = self.roky();
-                let mut v = vec![vsetky];
-                v.extend(roky.iter().map(|r| r.to_string()));
-                (v, s_pozicie(fi.rok.and_then(|r| roky.iter().position(|&x| x == r))))
-            }
-            Filter::Rozlisenie => {
-                let mut v = vec![vsetky];
-                v.extend(ROZLISENIA.iter().map(|r| r.1.to_string()));
-                (
-                    v,
-                    s_pozicie(
-                        fi.rozlisenie.as_deref().and_then(|h| ROZLISENIA.iter().position(|r| r.0 == h)),
-                    ),
-                )
-            }
-            Filter::Hdr | Filter::Atmos => {
-                let h = if f == Filter::Hdr { fi.hdr } else { fi.atmos };
-                let v = vec![
-                    vsetky,
-                    texty::text(j, "s3.kniznica.f.ano").into(),
-                    texty::text(j, "s3.kniznica.f.nie").into(),
-                ];
-                (
-                    v,
-                    match h {
-                        None => 0,
-                        Some(true) => 1,
-                        Some(false) => 2,
-                    },
-                )
-            }
+        };
+        let i = match f {
+            Filter::Zaner => s_hodnotami(&mut v, self.zanre.as_deref().unwrap_or(&[]), &fi.zaner),
+            Filter::Krajina => s_hodnotami(&mut v, &self.krajiny_pozname(), &fi.krajina),
             Filter::JazykZvuku | Filter::JazykTitulkov => {
-                let h = if f == Filter::JazykZvuku { &fi.jazyk_zvuku } else { &fi.jazyk_titulkov };
                 let jazyky = &super::nastavenia::JAZYKY;
-                let mut v = vec![vsetky];
                 v.extend(jazyky.iter().map(|k| super::meno_jazyka(k)));
-                (v, s_pozicie(h.as_deref().and_then(|k| jazyky.iter().position(|x| *x == k))))
+                fi.hodnota(f)
+                    .as_deref()
+                    .and_then(|k| jazyky.iter().position(|x| *x == k))
+                    .map_or(0, |i| i + 1)
             }
-        }
+        };
+        (v, i)
     }
 
-    /// Roky filtra od najnovšieho titulu (alebo zvoleného roka) po [`ROK_NAJSTARSI`].
-    fn roky(&self) -> Vec<u32> {
-        let najnovsi = self
-            .polozky
-            .iter()
-            .filter_map(|p| p.rok)
-            .chain(self.filtre.rok)
-            .max()
-            .unwrap_or(ROK_BEZ_TITULOV)
-            .max(ROK_NAJSTARSI);
-        (ROK_NAJSTARSI..=najnovsi).rev().collect()
-    }
-
-    /// Nastaví filter `f` na možnosť `i` ([`Self::moznosti_filtra`]).
-    fn nastav_filter(&mut self, f: Filter, i: usize) {
-        let fi = &mut self.filtre;
+    /// Hodnota filtra `f` pre možnosť `i` ([`Self::moznosti_filtra`]; 0 = všetky).
+    fn hodnota_moznosti(&self, f: Filter, i: usize, fi: &FiltreKniznice) -> Option<String> {
+        let i = i.checked_sub(1)?;
         match f {
             Filter::Zaner => {
-                let z = self.zanre.as_deref().unwrap_or(&[]);
-                fi.zaner = match i {
-                    0 => None,
-                    i => z.get(i - 1).cloned().or_else(|| fi.zaner.clone()),
-                };
+                self.zanre.as_deref().unwrap_or(&[]).get(i).cloned().or_else(|| fi.zaner.clone())
             }
-            Filter::Rok => {
-                let roky = self.roky();
-                self.filtre.rok = i.checked_sub(1).and_then(|i| roky.get(i).copied());
-            }
-            Filter::Rozlisenie => {
-                fi.rozlisenie = i.checked_sub(1).and_then(|i| ROZLISENIA.get(i)).map(|r| r.0.into())
-            }
-            Filter::Hdr => fi.hdr = [None, Some(true), Some(false)].get(i).copied().flatten(),
-            Filter::Atmos => fi.atmos = [None, Some(true), Some(false)].get(i).copied().flatten(),
-            Filter::JazykZvuku => {
-                fi.jazyk_zvuku =
-                    i.checked_sub(1).and_then(|i| super::nastavenia::JAZYKY.get(i)).map(|k| k.to_string())
-            }
-            Filter::JazykTitulkov => {
-                fi.jazyk_titulkov =
-                    i.checked_sub(1).and_then(|i| super::nastavenia::JAZYKY.get(i)).map(|k| k.to_string())
+            Filter::Krajina => self.krajiny_pozname().get(i).cloned().or_else(|| fi.krajina.clone()),
+            Filter::JazykZvuku | Filter::JazykTitulkov => {
+                super::nastavenia::JAZYKY.get(i).map(|k| k.to_string())
             }
         }
     }
 
-    /// Riadkov panela (zoradenie 8; filtre 7 + Zrušiť filtre; možnosti filtra).
+    /// Riadkov panela (Filtre: [`Self::volby`]; náhodný výber: filtre a „Vybrať náhodný titul“; možnosti filtra).
     fn riadkov_panela(&self, p: Panel) -> usize {
         match p {
-            Panel::Zoradenie(_) => ZORADENIA.len(),
-            Panel::Filtre(_) => Filter::VSETKY.len() + 1,
-            Panel::Moznosti(f, _) => self.moznosti_filtra(texty::Jazyk::Sk, f).0.len(),
+            Panel::Volby(_) => self.volby().len(),
+            Panel::Nahodne(_) => self.filtre_nahodneho().len() + 1,
+            Panel::Moznosti(f, _) => self.moznosti_filtra(texty::Jazyk::Sk, f, &self.filtre).0.len(),
+            Panel::MoznostiNahodne(f, _) => {
+                self.moznosti_filtra(texty::Jazyk::Sk, f, &self.nahodne.clone().unwrap_or_default()).0.len()
+            }
         }
     }
 
     /// Kláves pri otvorenom paneli: ▲▼ (aj o stranu, na začiatok a koniec, skok na písmeno), OK vyberie, Späť
-    /// a ◀ o úroveň späť. Zmena zoradenia alebo filtra hneď pýta prvú stranu (mriežka za panelom sa obnoví).
+    /// a ◀ o úroveň späť. Zmena zoradenia alebo filtra knižnice hneď pýta prvú stranu (mriežka za panelom sa
+    /// obnoví); filtre náhodného výberu sa len zapamätajú (hostiteľ ich uloží), posledný riadok vyberie titul.
     fn kluc_panela(&mut self, p: Panel, k: Kluc) -> AkciaS3 {
         let n = self.riadkov_panela(p);
         let zam = match p {
-            Panel::Zoradenie(z) | Panel::Filtre(z) | Panel::Moznosti(_, z) => z,
+            Panel::Volby(z) | Panel::Nahodne(z) | Panel::Moznosti(_, z) | Panel::MoznostiNahodne(_, z) => z,
         };
         let s_indexom = |p: Panel, i: usize| match p {
-            Panel::Zoradenie(_) => Panel::Zoradenie(i),
-            Panel::Filtre(_) => Panel::Filtre(i),
+            Panel::Volby(_) => Panel::Volby(i),
+            Panel::Nahodne(_) => Panel::Nahodne(i),
             Panel::Moznosti(f, _) => Panel::Moznosti(f, i),
+            Panel::MoznostiNahodne(f, _) => Panel::MoznostiNahodne(f, i),
         };
-        let riadok_filtra = |f: Filter| Filter::VSETKY.iter().position(|&x| x == f).unwrap_or(0);
+        let nahodne = self.nahodne.clone().unwrap_or_default();
         let novy = match k {
             Kluc::Hore if zam > 0 => Some(zam - 1),
             Kluc::Dole if zam + 1 < n => Some(zam + 1),
@@ -1181,7 +1275,8 @@ impl KniznicaS3 {
             }
             k if crate::zoznam::je_skok(k) => {
                 let (texty_, _) = match p {
-                    Panel::Moznosti(f, _) => self.moznosti_filtra(texty::Jazyk::Sk, f),
+                    Panel::Moznosti(f, _) => self.moznosti_filtra(texty::Jazyk::Sk, f, &self.filtre),
+                    Panel::MoznostiNahodne(f, _) => self.moznosti_filtra(texty::Jazyk::Sk, f, &nahodne),
                     _ => (Vec::new(), 0),
                 };
                 crate::zoznam::skok(texty_.iter().map(String::as_str), zam, k).filter(|&i| i != zam)
@@ -1192,43 +1287,64 @@ impl KniznicaS3 {
             self.panel = Some(s_indexom(p, i));
             return AkciaS3::Prekresli(self.oblast_panela());
         }
+        let riadok_volby =
+            |s: &Self, f: Filter| s.volby().iter().position(|&x| x == VolbaKniznice::Filter(f)).unwrap_or(0);
+        let riadok_nahodneho =
+            |s: &Self, f: Filter| s.filtre_nahodneho().iter().position(|&x| x == f).unwrap_or(0);
         match (p, k) {
-            (Panel::Zoradenie(z), Kluc::Ok) => {
-                let (t, o) = ZORADENIA[z];
-                self.panel = None;
-                if (t, o) != (self.triedenie, self.opacne) {
-                    self.triedenie = t;
-                    self.opacne = o;
-                    self.nova_ziadost();
-                }
-                Self::cela()
-            }
-            (Panel::Filtre(z), Kluc::Ok) => {
-                match Filter::VSETKY.get(z) {
-                    Some(&f) => {
-                        let vybrana = self.moznosti_filtra(texty::Jazyk::Sk, f).1;
-                        self.panel = Some(Panel::Moznosti(f, vybrana));
+            (Panel::Volby(z), Kluc::Ok) => match self.volby().get(z).copied() {
+                Some(VolbaKniznice::Zoradenie(t, o)) => {
+                    self.panel = None;
+                    if (t, o) != (self.triedenie, self.opacne) {
+                        self.triedenie = t;
+                        self.opacne = o;
+                        self.nova_ziadost();
                     }
-                    None => {
-                        if self.filtre != FiltreKniznice::default() {
-                            self.filtre = FiltreKniznice::default();
-                            self.nova_ziadost();
-                        }
-                    }
+                    Self::cela()
                 }
-                Self::cela()
-            }
+                Some(VolbaKniznice::Filter(f)) => {
+                    let vybrana = self.moznosti_filtra(texty::Jazyk::Sk, f, &self.filtre).1;
+                    self.panel = Some(Panel::Moznosti(f, vybrana));
+                    Self::cela()
+                }
+                None => AkciaS3::Nic,
+            },
+            (Panel::Nahodne(z), Kluc::Ok) => match self.filtre_nahodneho().get(z).copied() {
+                Some(f) => {
+                    let vybrana = self.moznosti_filtra(texty::Jazyk::Sk, f, &nahodne).1;
+                    self.panel = Some(Panel::MoznostiNahodne(f, vybrana));
+                    Self::cela()
+                }
+                // posledný riadok: náhodný titul podľa filtrov (panel sa zavrie, detail otvorí hostiteľ)
+                None => {
+                    self.panel = None;
+                    AkciaS3::Nahodny(Box::new(self.filter_nahodny()))
+                }
+            },
             (Panel::Moznosti(f, z), Kluc::Ok) => {
-                let pred = self.filtre.clone();
-                self.nastav_filter(f, z);
-                if self.filtre != pred {
+                let h = self.hodnota_moznosti(f, z, &self.filtre);
+                if *self.filtre.hodnota(f) != h {
+                    *self.filtre.hodnota_mut(f) = h;
                     self.nova_ziadost();
                 }
-                self.panel = Some(Panel::Filtre(riadok_filtra(f)));
+                // H121: po výbere späť na mriežku – hlavička ukáže „Filtre: …“ so zvolenou hodnotou
+                self.panel = None;
+                Self::cela()
+            }
+            (Panel::MoznostiNahodne(f, z), Kluc::Ok) => {
+                let h = self.hodnota_moznosti(f, z, &nahodne);
+                let mut nove = nahodne;
+                *nove.hodnota_mut(f) = h;
+                self.nahodne = Some(nove);
+                self.panel = Some(Panel::Nahodne(riadok_nahodneho(self, f)));
                 Self::cela()
             }
             (Panel::Moznosti(f, _), Kluc::Spat | Kluc::Vlavo) => {
-                self.panel = Some(Panel::Filtre(riadok_filtra(f)));
+                self.panel = Some(Panel::Volby(riadok_volby(self, f)));
+                Self::cela()
+            }
+            (Panel::MoznostiNahodne(f, _), Kluc::Spat | Kluc::Vlavo) => {
+                self.panel = Some(Panel::Nahodne(riadok_nahodneho(self, f)));
                 Self::cela()
             }
             (_, Kluc::Spat | Kluc::Vlavo) => {
@@ -1452,20 +1568,15 @@ impl KniznicaS3 {
                         return self.kluc(Kluc::Ok);
                     }
                     Kluc::Ok => match prvky.get(i) {
-                        Some(PrvokHlavicky::Zoradit) => {
-                            let z = ZORADENIA
-                                .iter()
-                                .position(|z| *z == (self.triedenie, self.opacne))
-                                .unwrap_or(0);
-                            self.panel = Some(Panel::Zoradenie(z));
-                            return Self::cela();
-                        }
+                        // H121: zoznam Filtre so zameraným zvoleným zoradením
                         Some(PrvokHlavicky::Filtre) => {
-                            self.panel = Some(Panel::Filtre(0));
+                            let z = self
+                                .volby()
+                                .iter()
+                                .position(|v| *v == VolbaKniznice::Zoradenie(self.triedenie, self.opacne))
+                                .unwrap_or(0);
+                            self.panel = Some(Panel::Volby(z));
                             return Self::cela();
-                        }
-                        Some(PrvokHlavicky::Nahodne) => {
-                            return AkciaS3::Nahodny(Box::new(self.filter_nahodny()));
                         }
                         None => return AkciaS3::Nic,
                     },
@@ -1718,32 +1829,45 @@ impl KniznicaS3 {
         let (o, rh, pd) = self.rozmer_panela();
         k.obdlznik(o.x, o.y, o.w, o.h, R_VELKE, t.plocha);
         k.ram_dnu(o.x, o.y, o.w, o.h, R_VELKE, 2.0, t.okraj_silny);
-        let (nadpis, riadky, vybrana, zam): (String, Vec<RiadokPanela>, Option<usize>, usize) = match p {
-            Panel::Zoradenie(z) => (
-                texty::text(j, "s3.kniznica.zoradit").into(),
-                ZORADENIA.iter().map(|(t_, o_)| (texty::text(j, t_.kluc(*o_)).to_string(), None)).collect(),
-                ZORADENIA.iter().position(|z| *z == (self.triedenie, self.opacne)),
+        let nahodne = self.nahodne.clone().unwrap_or_default();
+        // riadok filtra: meno a zvolená hodnota vpravo
+        let riadok_filtra = |f: Filter, fi: &FiltreKniznice| -> RiadokPanela {
+            let (m, i) = self.moznosti_filtra(j, f, fi);
+            (texty::text(j, f.kluc()).to_string(), m.get(i).cloned(), None)
+        };
+        let moznosti = |f: Filter, fi: &FiltreKniznice| -> Vec<RiadokPanela> {
+            let (m, i) = self.moznosti_filtra(j, f, fi);
+            let mut v: Vec<RiadokPanela> =
+                m.into_iter().enumerate().map(|(x, t)| (t, None, Some(x == i))).collect();
+            if f == Filter::Zaner && self.zanre.is_none() {
+                v.push((texty::text(j, "s3.detail.nacitavam").into(), None, None));
+            }
+            v
+        };
+        let (nadpis, riadky, zam): (String, Vec<RiadokPanela>, usize) = match p {
+            Panel::Volby(z) => (
+                texty::text(j, "s3.kniznica.filtre").into(),
+                self.volby()
+                    .iter()
+                    .map(|v| match *v {
+                        VolbaKniznice::Zoradenie(t_, o_) => (
+                            texty::text(j, t_.kluc(o_)).to_string(),
+                            None,
+                            Some((t_, o_) == (self.triedenie, self.opacne)),
+                        ),
+                        VolbaKniznice::Filter(f) => riadok_filtra(f, &self.filtre),
+                    })
+                    .collect(),
                 z,
             ),
-            Panel::Filtre(z) => {
-                let mut v: Vec<RiadokPanela> = Filter::VSETKY
-                    .iter()
-                    .map(|&f| {
-                        let (m, i) = self.moznosti_filtra(j, f);
-                        (texty::text(j, f.kluc()).to_string(), m.get(i).cloned())
-                    })
-                    .collect();
-                v.push((texty::text(j, "s3.kniznica.zrusit_filtre").into(), None));
-                (texty::text(j, "s3.kniznica.filtre").into(), v, None, z)
+            Panel::Nahodne(z) => {
+                let mut v: Vec<RiadokPanela> =
+                    self.filtre_nahodneho().into_iter().map(|f| riadok_filtra(f, &nahodne)).collect();
+                v.push((texty::text(j, "s3.nahodny.vybrat").into(), None, None));
+                (texty::text(j, "s3.nahodny.nadpis").into(), v, z)
             }
-            Panel::Moznosti(f, z) => {
-                let (m, i) = self.moznosti_filtra(j, f);
-                let mut v: Vec<RiadokPanela> = m.into_iter().map(|x| (x, None)).collect();
-                if f == Filter::Zaner && self.zanre.is_none() {
-                    v.push((texty::text(j, "s3.detail.nacitavam").into(), None));
-                }
-                (texty::text(j, f.kluc()).into(), v, Some(i), z)
-            }
+            Panel::Moznosti(f, z) => (texty::text(j, f.kluc()).into(), moznosti(f, &self.filtre), z),
+            Panel::MoznostiNahodne(f, z) => (texty::text(j, f.kluc()).into(), moznosti(f, &nahodne), z),
         };
         let x = o.x + pd;
         let w = o.w - 2.0 * pd;
@@ -1757,7 +1881,8 @@ impl KniznicaS3 {
         let posuvnik = n > vidno;
         let sirka_posuvnika = if posuvnik { r(prvky_tv::SIRKA_POSUVNIKA + 16.0) } else { 0.0 };
         let vyber = zmiesaj(t.plocha_vyssia, t.akcent, 70);
-        for (i, (text, hodnota)) in riadky.iter().enumerate().skip(od).take(pocet) {
+        let s_prepinacmi = riadky.iter().any(|r| r.2.is_some());
+        for (i, (text, hodnota, prepinac)) in riadky.iter().enumerate().skip(od).take(pocet) {
             let ry = y0 + (i - od) as f32 * rh;
             let (rx, rw, rv) = (x, w - sirka_posuvnika, rh - r(6.0));
             let zamerany = i == zam && self.aktivny;
@@ -1765,11 +1890,11 @@ impl KniznicaS3 {
                 k.obdlznik(rx, ry, rw, rv, r(12.0), vyber);
             }
             let mut tx = rx + r(16.0);
-            if let Some(vyb) = vybrana {
+            if let Some(zvolena) = *prepinac {
                 // krúžok: zvolená plný, ostatné obrys (stav tvarom)
                 let rk = (st.text.velkost * 0.42).round();
                 let (cx, cy) = (tx + rk, ry + rv / 2.0);
-                if i == vyb {
+                if zvolena {
                     k.kruh(cx, cy, rk, t.text);
                 } else {
                     let hr = r(4.0).max(3.0);
@@ -1784,6 +1909,9 @@ impl KniznicaS3 {
                     );
                 }
                 tx = cx + rk + r(16.0);
+            } else if s_prepinacmi && hodnota.is_some() {
+                // H121: riadok filtra medzi zoradeniami – text zarovnaný s textami za krúžkami
+                tx += 2.0 * (st.text.velkost * 0.42).round() + r(16.0);
             }
             let zaklad = zakladna_v_strede(ry, rv, st.text);
             let koniec = rx + rw - r(16.0);
@@ -1821,23 +1949,6 @@ impl KniznicaS3 {
         }
     }
 
-    /// Texty prvkov hlavičky (plné alebo skrátené).
-    fn texty_hlavicky(&self, j: texty::Jazyk, kratke: bool) -> Vec<String> {
-        self.prvky_hlavicky()
-            .iter()
-            .map(|p| match p {
-                PrvokHlavicky::Zoradit if kratke => texty::text(j, "s3.kniznica.zoradit").into(),
-                PrvokHlavicky::Zoradit => texty::text(j, self.triedenie.kluc(self.opacne)).into(),
-                PrvokHlavicky::Filtre => match self.filtre.pocet() {
-                    0 => texty::text(j, "s3.kniznica.filtre").into(),
-                    n => texty::text_s(j, "s3.kniznica.filtre_n", &[("n", &n.to_string())]),
-                },
-                PrvokHlavicky::Nahodne if kratke => texty::text(j, "s3.kniznica.nahodne_kratko").into(),
-                PrvokHlavicky::Nahodne => texty::text(j, "s3.kniznica.nahodne").into(),
-            })
-            .collect()
-    }
-
     fn kresli_hlavicku(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
@@ -1850,7 +1961,7 @@ impl KniznicaS3 {
             k.text(&meno, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
             return;
         }
-        // nadpis (Filmy, Seriály, Hľadať – prepína ľavé menu), vpravo zoradenie, filtre a náhodný výber
+        // nadpis (Filmy, Seriály, Hľadať – prepína ľavé menu), vpravo „Filtre:“ so zoradením a filtrami
         let nadpis = texty::text(
             j,
             match self.zalozka {
@@ -1859,44 +1970,49 @@ impl KniznicaS3 {
                 Zalozka::Hladat => "s3.kniznica.hladat",
             },
         );
-        let medzera_prvkov = r(16.0);
-        let sirky = |k: &Kreslic, texty_: &[String]| -> Vec<f32> {
-            texty_.iter().map(|x| k.sirka(x, st.text) + r(56.0)).collect()
-        };
-        let spolu = |w: &[f32]| w.iter().sum::<f32>() + medzera_prvkov * w.len().saturating_sub(1) as f32;
         let nadpis_w = k.sirka(nadpis, st.nadpis) + r(32.0);
         let dostupne = PRAVY - self.lavy;
-        let mut texty_ = self.texty_hlavicky(j, false);
-        let mut w = sirky(k, &texty_);
-        if nadpis_w + spolu(&w) > dostupne {
-            texty_ = self.texty_hlavicky(j, true);
-            w = sirky(k, &texty_);
-        }
-        let s_nadpisom = nadpis_w + spolu(&w) <= dostupne;
         let mut x_nazov = self.lavy;
-        if s_nadpisom {
-            k.text(nadpis, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
-            x_nazov += nadpis_w;
-        }
-        let mut xi = PRAVY - spolu(&w);
-        let prvky_x = xi;
-        for (i, (text, wi)) in texty_.iter().zip(&w).enumerate() {
-            let zamerany = self.aktivny && self.panel.is_none() && self.zona == ZonaKniznice::Hlavicka(i);
+        let mut prvky_x = PRAVY;
+        if !self.prvky_hlavicky().is_empty() {
+            // H121 (vlastník 8. 12.): „**Filtre:** Pridané – najnovšie“ – tučný nadpis s dvojbodkou a zvolené
+            // zoradenie a filtre; dlhý text sa skráti, pri veľkom písme bez nadpisu obrazovky
+            let tucne = tucny(st.text);
+            let stitok = texty::text(j, "s3.kniznica.filtre_nadpis");
+            let (okraj, medzera) = (r(28.0), r(10.0));
+            let stitok_w = k.sirka(stitok, tucne);
+            let cely = self.text_filtrov(j);
+            let w_pre = |hodnota_w: f32| stitok_w + medzera + hodnota_w + 2.0 * okraj;
+            let s_nadpisom = nadpis_w + w_pre(k.sirka(&cely, st.text).min(r(260.0))) <= dostupne;
+            let miesto = if s_nadpisom { dostupne - nadpis_w } else { dostupne };
+            let hodnota = skrat(k, &cely, miesto - w_pre(0.0), st.text);
+            let wi = w_pre(k.sirka(&hodnota, st.text));
+            if s_nadpisom {
+                k.text(nadpis, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
+                x_nazov += nadpis_w;
+            }
+            let xi = PRAVY - wi;
+            prvky_x = xi;
+            let zamerany = self.aktivny && self.panel.is_none() && self.zona == ZonaKniznice::Hlavicka(0);
             let fill = if zamerany {
                 zmiesaj(t.plocha_vyssia, t.akcent, 70)
             } else {
                 zmiesaj(t.plocha_vyssia, t.okolie, 128)
             };
-            k.obdlznik(xi, y, *wi, h, h / 2.0, fill);
-            let farba = if zamerany || self.filtre.pocet() > 0 && i == 1 { t.text } else { t.text_druhy };
-            k.text_v_strede(text, xi, *wi, zakladna_v_strede(y, h, st.text), st.text, farba);
+            k.obdlznik(xi, y, wi, h, h / 2.0, fill);
+            let zaklad = zakladna_v_strede(y, h, st.text);
+            k.text(stitok, xi + okraj, zaklad, tucne, t.text);
+            let farba = if zamerany || self.filtre.pocet() > 0 { t.text } else { t.text_druhy };
+            k.text(&hodnota, xi + okraj + stitok_w + medzera, zaklad, st.text, farba);
             if zamerany {
-                prvky_tv::zameranie(k, t, xi, y, *wi, h, h / 2.0);
+                prvky_tv::zameranie(k, t, xi, y, wi, h, h / 2.0);
             }
-            xi += wi + medzera_prvkov;
+        } else {
+            k.text(nadpis, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
+            x_nazov += nadpis_w;
         }
         // H116 (vlastník 8. 12.: „netreba ho tam písať, názov je na posteri“): názov zameranej karty v hlavičke nie je
-        let x1 = if texty_.is_empty() { PRAVY } else { prvky_x - r(24.0) };
+        let x1 = if prvky_x >= PRAVY { PRAVY } else { prvky_x - r(24.0) };
         if self.nahodne_nic {
             // len keď sa zmestí viac ako „…“ (pri veľkom písme by výpustka zasahovala do tlačidiel)
             let txt = skrat(k, texty::text(j, "s3.kniznica.nahodne_nic"), x1 - x_nazov, st.text);

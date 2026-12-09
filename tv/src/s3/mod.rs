@@ -25,13 +25,16 @@ pub mod zoznamy;
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
 pub use detail::{DetailS3, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu};
 pub use domov::{DomovS3, UdalostDomovaS3};
-pub use kniznica::{Filter, FiltreKniznice, KniznicaS3, Triedenie, UdalostKniznice, Zalozka, ZonaKniznice};
+pub use kniznica::{
+    Filter, FiltreKniznice, KniznicaS3, Triedenie, UdalostKniznice, VOLBY, VolbaKniznice, Zalozka,
+    ZonaKniznice, filter_nahodneho,
+};
 pub use nastavenia::{
     NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokNastaveni, SluzbaNastaveni,
     UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
 };
 pub use navigacia::{
-    NavigaciaS3, OdozvaNavigacie, PolozkaNavigacie, PrikazNavigacie, UdalostNavigacie, menu_s3,
+    NavigaciaS3, OdozvaNavigacie, POLOZKY_MENU, PolozkaNavigacie, PrikazNavigacie, UdalostNavigacie, menu_s3,
 };
 pub use osd::{
     CastRoviny, KapitolaOsd, OdozvaOsd, OsdS3, PozadieRoviny, PrikazOsd, RovinaArgb, StopaTitulkovOsd,
@@ -86,8 +89,9 @@ pub enum AkciaS3 {
     Oznac { id: String, co: Oznacenie, zapnut: bool },
     /// pridať položku do zoznamu (detail – Do zoznamu): hostiteľ otvorí výber zoznamu (Moje zoznamy)
     DoZoznamu(String),
-    /// náhodný výber v knižnici (Filmy, Seriály): hostiteľ vyberie náhodný titul podľa filtra (druh a filtre – bez
-    /// zoradenia a strany) a otvorí jeho detail; nič → [`UdalostKniznice::NahodnyNic`]
+    /// náhodný výber (H121: panel filtrov náhodného výberu v knižnici – „Vybrať náhodný titul“): hostiteľ vyberie
+    /// náhodný titul podľa filtra (druh a filtre – bez zoradenia a strany) a otvorí jeho detail; nič →
+    /// [`UdalostKniznice::NahodnyNic`]
     Nahodny(Box<lyra_s3::ziadosti::FilterPoloziek>),
 }
 
