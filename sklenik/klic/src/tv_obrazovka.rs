@@ -9149,4 +9149,58 @@ mod skusky {
             println!("H94 meranie: Nočná orchidea mierka {mierka}: {casy:?} ms");
         }
     }
+
+    /// **H145:** Nočná orchidea v mierke šetriča na menšej rovine (0,5 – plátno 960 × 540) proti referencii – celé
+    /// kreslenie v mierke 1 zmenšené 2 × 2 priemerom: rovnaké rozloženie (ťažisko svetlých bodov – kvet, hodiny,
+    /// dátum, meniny – do 2 bodov), rovnaký jas (do 10 %) a po prenose do RGB565 s rozptýlením rovnaký priemer.
+    #[test]
+    fn h145_nocna_orchidea_v_mierke_setrica_proti_referencii() {
+        let v = Vzhlad {
+            tema: orchidea_vzhlad::tema::TEMY[0],
+            pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+            jazyk: orchidea_tv::texty::Jazyk::Sk,
+        };
+        let d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), StupnicaTv::REFERENCNA);
+        let male = kreslenie::setric(&d, &v, 0.5);
+        let velke = kreslenie::setric(&d, &v, 1.0);
+        assert_eq!((male.p.sirka, male.p.vyska), (960, 540));
+        assert_eq!((velke.p.sirka, velke.p.vyska), (1920, 1080));
+        let jas = |f: u32| f64::from(((f >> 16) & 0xFF) + ((f >> 8) & 0xFF) + (f & 0xFF)) / 3.0;
+        // referencia: veľké plátno zmenšené 2 × 2 priemerom jasu
+        let referencia: Vec<f64> = (0..540 * 960)
+            .map(|i| {
+                let (x, y) = (2 * (i % 960), 2 * (i / 960));
+                [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .iter()
+                    .map(|(dx, dy)| jas(velke.p.body[(y + dy) * 1920 + x + dx]))
+                    .sum::<f64>()
+                    / 4.0
+            })
+            .collect();
+        let maly_jas: Vec<f64> = male.p.body.iter().map(|&f| jas(f)).collect();
+        let tazisko = |j: &[f64]| {
+            let (mut s, mut sx, mut sy) = (0.0, 0.0, 0.0);
+            for (i, &b) in j.iter().enumerate() {
+                s += b;
+                sx += b * (i % 960) as f64;
+                sy += b * (i / 960) as f64;
+            }
+            (s, sx / s.max(1.0), sy / s.max(1.0))
+        };
+        let (sm, xm, ym) = tazisko(&maly_jas);
+        let (sr, xr, yr) = tazisko(&referencia);
+        assert!(sm > 0.0 && sr > 0.0, "kvet a hodiny");
+        assert!((sm / sr - 1.0).abs() < 0.10, "jas {sm} proti {sr}");
+        assert!((xm - xr).abs() < 2.0 && (ym - yr).abs() < 2.0, "ťažisko ({xm}, {ym}) proti ({xr}, {yr})");
+        // prenos do buffra šetriča 960 × 540 RGB565 (riadok ako hlúpy buffer meson – 1920 B): priemerný jas ostáva
+        let (w, h, riadok) = (960usize, 540usize, 1920usize);
+        let mut pamat = vec![0u8; riadok * h];
+        crate::setric_rovina::prenes(&male.p.body, 960, 540, &mut pamat, riadok, w, h, crate::kms::RGB565);
+        let jas565 = |b: u16| {
+            let (r, g, m) = (u32::from(b >> 11) & 31, u32::from(b >> 5) & 63, u32::from(b) & 31);
+            (f64::from(r) * 255.0 / 31.0 + f64::from(g) * 255.0 / 63.0 + f64::from(m) * 255.0 / 31.0) / 3.0
+        };
+        let s565: f64 = pamat.chunks_exact(2).map(|c| jas565(u16::from_le_bytes([c[0], c[1]]))).sum();
+        assert!((s565 / sm - 1.0).abs() < 0.02, "RGB565 {s565} proti plátnu {sm}");
+    }
 }
