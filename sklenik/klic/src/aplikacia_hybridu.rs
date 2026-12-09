@@ -20,6 +20,9 @@
 //! Kreslí ju Domov **rovnakým mechanizmom ako vlastnú dlaždicu servera médií** (C `Domov::nastav_dlazdicu` – meno
 //! a bajty PNG; dekódovanie, zmenšenie a priehľadná ikona s alfou na podklade dlaždice robí Domov).
 //!
+//! **H162:** meno a ikona zo zberača (`_domov/S2` v priečinku meraní na PC – `domov_zberaca.rs`) majú prednosť po
+//! poliach pred balíkom; dlaždica sa však ukáže len s hybridným obrazom a balíkom na karte ako doteraz.
+//!
 //! **Súkromie:** meno, ikona, meno balíka ani cesty nejdú do záznamu, zberaču ani na GitHub – riadky záznamu
 //! hovoria len „meno a ikona aplikácie z balíka – áno/nie, ikona Š×V“.
 

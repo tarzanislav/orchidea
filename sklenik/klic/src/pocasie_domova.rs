@@ -18,6 +18,9 @@
 //!   server zberača, [`sklenik_korene::pocasie::CASY`]), po chybe najskôr o 30 min; bez zadaného miesta spí, kým
 //!   nepríde voľba. Domov sa prekreslí len pri zmene údajov.
 //! - **Stav počasia** z kódu WMO (tabuľka 4677) – [`stav_z_kodu`].
+//!
+//! H162: v tom istom priečinku `DOMOV/` sú aj sloty `zberac-1`, `zberac-2` – meno a ikona dlaždíc S2 a S3 zo zberača
+//! ([`crate::domov_zberaca`]).
 
 use crate::s3::{MiestoS3, OddielKarty, Otvorene};
 use orchidea_tv::udalosti::{DenPredpovede, Pocasie, StavPocasia};

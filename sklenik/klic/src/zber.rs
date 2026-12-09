@@ -383,6 +383,9 @@ fn posli_rad() -> Result<(), String> {
                 // H17: nastavenie služby sledovania pozretého – najviac raz za 15 min, vo vlastnom vlákne
                 #[cfg(target_pointer_width = "64")]
                 crate::pozrete::po_odpovedi_zberaca();
+                // H162: meno a ikona dlaždíc S2 a S3 zo zberača (`_domov` na PC) – najviac raz za 2 min, vo vlastnom vlákne
+                #[cfg(target_pointer_width = "64")]
+                crate::domov_zberaca::po_odpovedi_zberaca();
             }
             Ok(o) => return Err(format!("zberač: {o}")),
             Err(e) => {

@@ -4259,6 +4259,12 @@ pub fn spusti() {
                     },
                 );
                 let (krok, hlasenia) = tv_domov.krok(smie_tv);
+                // H162: nový balík `_domov` od zberača (proces 1 ho dal do `/run`) – bežiaci Domov ho prevezme a dlaždice
+                // prekreslí; Domov, ktorý nebeží, si ho prečíta pri štarte
+                #[cfg(target_pointer_width = "64")]
+                if crate::domov_zberaca::vezmi_novy() {
+                    tv_domov.domov_zo_zberaca();
+                }
                 for t in hlasenia {
                     hlas(&t);
                     crate::zber::hlasenie(&t);

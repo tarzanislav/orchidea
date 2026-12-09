@@ -2239,7 +2239,8 @@ pub(crate) fn meno_dlazdice(text: &str) -> Option<String> {
 }
 
 /// Vlastník 6. 12.: meno a ikona dlaždice servera médií z priečinka `S3/` na karte ([`SUBOR_MENA_DLAZDICE`],
-/// [`SUBORY_IKONY_DLAZDICE`]); chýba alebo sa nedá prečítať = `None` (Domov ukáže naše meno a ikonu).
+/// [`SUBORY_IKONY_DLAZDICE`]); chýba alebo sa nedá prečítať = `None` (Domov ukáže naše meno a ikonu). **H162:** meno
+/// a ikona zo zberača (`_domov/S3` v priečinku meraní na PC – [`crate::domov_zberaca`]) majú prednosť po poliach.
 pub fn dlazdica_z_karty(m: &impl MiestoS3) -> io::Result<DlazdicaKarty> {
     let o = m.otvor()?;
     let p = o.priecinok();
