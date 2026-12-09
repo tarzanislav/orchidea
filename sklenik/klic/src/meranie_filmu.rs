@@ -14,7 +14,7 @@
 //!   cpu_ms=<utime>/<stime> demux_ms=<n> demux_najviac_ms=<n> bez_udajov=<n> dekod_zvuku_ms=<n> zmiesanie_ms=<n>
 //!   blokov_zvuku=<n> kol=<n> praca_ms=<n> kolo_najviac_ms=<n> osd_ms=<n> osd_najviac_ms=<n> posunov=<n>
 //!   dekodovanych=<n> zobrazenych=<n>
-//!   vynechanych=<n> bez_snimky=<n> zahodenych=<n> zahodenych_posun=<n> zahodenych_plna=<n> zahodenych_dvojitych=<n>
+//!   vynechanych=<n> bez_snimky=<n> pauza=ano|nie zahodenych=<n> zahodenych_posun=<n> zahodenych_plna=<n> zahodenych_dvojitych=<n>
 //!   zahodenych_neznamych=<n> zahodenych_brana=<n> chladne=<úroveň>/<normál>|-
 //! ```
 //!
@@ -31,6 +31,9 @@
 //!   kreslili na celú rovinu 1920 × 1080 dvakrát (`argb_roviny`); od H84/H85 len zmenený výrez do trvalej roviny
 //!   (`RovinaArgb`) – tu sa ukáže, koľko to trvá na krabičke. H87: meria aj slučka softvérového dekodéra
 //!   (`prehravac_sw`, HEVC a H.264) – `FILM_TEPLO cast=usek` každých 30 s aj tam; doteraz mala `osd_ms=0`.
+//! - `pauza` (H141, nález H140 D2) – v úseku bola pauza (začala, trvala alebo skončila): od H136 slučka v tichu pauzy
+//!   nežiada udalosti obnovenia, takže `bez_snimky` takého úseku je nižšie ako pri hraní – strážca z neho základ
+//!   obnovení bez snímky neberie.
 //! - `zahodenych_posun` – snímky pred cieľom presného posunu (pretáčanie), `zahodenych_brana` – vedúce obrazy po
 //!   bode prístupu (H74). Snímky, ktoré nestihli svoj čas, sú `vynechanych` (výkon), nie `zahodenych`.
 //! - `chladne` (H86) – úroveň chladného prehrávania strážcu KLÍČA (`0` = dno, `<normál>` = bez obmedzenia) zo súboru
@@ -180,6 +183,10 @@ pub struct PoctyFilmu {
     pub bez_snimky: u64,
     /// všetky zahodené pri príchode z dekodéra (`Vysledok::zahodenych` – brána H74 aj jadro prehrávania)
     pub zahodenych: u64,
+    /// **H141 (nález H140 D2):** počet páuz (príkaz Pauza) od začiatku filmu
+    pub pauz: u64,
+    /// H141: prehrávanie práve stojí v pauze (v rozdiele za úsek: na začiatku alebo na konci úseku)
+    pub pauza: bool,
 }
 
 impl PoctyFilmu {
@@ -191,7 +198,14 @@ impl PoctyFilmu {
             vynechanych: self.vynechanych.saturating_sub(o.vynechanych),
             bez_snimky: self.bez_snimky.saturating_sub(o.bez_snimky),
             zahodenych: self.zahodenych.saturating_sub(o.zahodenych),
+            pauz: self.pauz.saturating_sub(o.pauz),
+            pauza: self.pauza || o.pauza,
         }
+    }
+
+    /// **H141 (nález H140 D2):** v úseku (rozdiel [`PoctyFilmu::minus`]) bola pauza – začala, trvala alebo skončila.
+    fn s_pauzou(self) -> bool {
+        self.pauz > 0 || self.pauza
     }
 }
 
@@ -542,7 +556,7 @@ impl MeranieFilmu {
              strazca={} cpu_pct={} hlavne_pct={} system_pct={} cpu_ms={cpu_ms} demux_ms={} demux_najviac_ms={} \
              bez_udajov={} dekod_zvuku_ms={} zmiesanie_ms={} blokov_zvuku={} kol={} praca_ms={} \
              kolo_najviac_ms={} osd_ms={} osd_najviac_ms={} posunov={} dekodovanych={} zobrazenych={} vynechanych={} bez_snimky={} \
-             zahodenych={} zahodenych_posun={} zahodenych_plna={} zahodenych_dvojitych={} zahodenych_neznamych={} \
+             pauza={} zahodenych={} zahodenych_posun={} zahodenych_plna={} zahodenych_dvojitych={} zahodenych_neznamych={} \
              zahodenych_brana={} chladne={}",
             trvanie.as_secs_f64(),
             t(u.teplota.0),
@@ -578,6 +592,7 @@ impl MeranieFilmu {
             f.zobrazenych,
             f.vynechanych,
             f.bez_snimky,
+            if f.s_pauzou() { "ano" } else { "nie" },
             f.zahodenych,
             p.zahodenych_pred_cielom,
             p.zahodenych_plna_fronta,
@@ -742,6 +757,8 @@ mod skusky {
             vynechanych: 3,
             bez_snimky: 4,
             zahodenych: 160,
+            pauz: 0,
+            pauza: false,
         };
         let r = m.kolo(t0 + USEK, praca, || film).expect("riadok po 30 s");
         assert!(r.starts_with("FILM_TEPLO cast=usek cas_s=30 "), "{r}");
@@ -767,6 +784,7 @@ mod skusky {
         assert_eq!((pole(&r, "osd_ms"), pole(&r, "osd_najviac_ms")), ("35", "35"));
         assert_eq!(pole(&r, "posunov"), "2");
         assert_eq!(pole(&r, "zahodenych"), "160");
+        assert_eq!(pole(&r, "pauza"), "nie");
         assert_eq!(pole(&r, "zahodenych_posun"), "150");
         // brána H74: zahodené prehrávačom mimo jadra prehrávania
         assert_eq!(pole(&r, "zahodenych_brana"), "10");
@@ -852,6 +870,17 @@ mod skusky {
     }
 
     /// H128: `FILM_CPU` až po druhom úseku (60 s), časti práce a vlákna za celých 60 s.
+    /// H141 (nález H140 D2): `pauza=ano` v úseku, kde pauza začala, trvala alebo skončila.
+    #[test]
+    fn h141_usek_s_pauzou() {
+        let p = |pauz, pauza| PoctyFilmu { pauz, pauza, ..PoctyFilmu::default() };
+        assert!(!p(2, false).minus(p(2, false)).s_pauzou(), "bez pauzy");
+        assert!(p(3, false).minus(p(2, false)).s_pauzou(), "začala aj skončila v úseku");
+        assert!(p(3, true).minus(p(2, false)).s_pauzou(), "začala");
+        assert!(p(2, true).minus(p(2, true)).s_pauzou(), "trvala celý úsek");
+        assert!(p(2, false).minus(p(2, true)).s_pauzou(), "skončila");
+    }
+
     #[test]
     #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn riadok_cpu_kazdu_minutu() {

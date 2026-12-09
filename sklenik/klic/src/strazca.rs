@@ -566,6 +566,9 @@ pub struct UsekFilmu {
     pub osd_najviac_ms: Option<u64>,
     /// H133: čítania kontajnera bez dát (hladovanie siete)
     pub bez_udajov: u64,
+    /// **H141 (nález H140 D2):** v úseku bola pauza (`pauza=ano` – začala, trvala alebo skončila) – od H136 slučka
+    /// v tichu pauzy nežiada udalosti obnovenia, `bez_snimky` je nižšie ako pri hraní
+    pub pauza: bool,
 }
 
 /// Hodnota poľa `kluc=` v riadku (polia oddelené medzerou).
@@ -592,6 +595,7 @@ impl UsekFilmu {
             bez_obrazu: cislo("dekodovanych") == Some(0) && cislo("zobrazenych") == Some(0),
             osd_najviac_ms: cislo("osd_najviac_ms"),
             bez_udajov: cislo("bez_udajov").unwrap_or(0),
+            pauza: pole_riadku(r, "pauza") == Some("ano"),
         })
     }
 }
@@ -971,7 +975,9 @@ impl ChladnePrehravanie {
             let v_rozbehu = if rozbeh { " v rozbehu" } else { "" };
             zhorsenie.push(format!("vynechaných {}{v_rozbehu}", u.vynechanych));
         }
+        // H141 (nález H140 D2): úsek s pauzou – obnovenia bez snímky sa nehodnotia (ticho H136 ich v pauze nehlási)
         if snimky_hodnotit
+            && !u.pauza
             && u.vynechanych > 0
             && let Some(z) = f.bez_snimky_zaklad
             && u.bez_snimky as f64 > z * u.cas_s + prah as f64
@@ -1017,8 +1023,13 @@ impl ChladnePrehravanie {
                 self.riadok_zmeny(&format!("zhoršenie: {}, úroveň {uroven}/{normal}", zhorsenie.join(", "))),
             );
         }
+        // H141 (nález H140 D2): úsek s pauzou základ neznižuje – ticho H136 v pauze nehlási obnovenia (predtým pauza
+        // `bez_snimky` zvyšovala a `min` ju ignoroval; od H136 by základ klesol a 1 vynechaná snímka neskôr zdvihla
+        // úroveň aj dno do konca filmu)
         let za_s = u.bez_snimky as f64 / u.cas_s;
-        f.bez_snimky_zaklad = Some(f.bez_snimky_zaklad.map_or(za_s, |z| z.min(za_s)));
+        if !u.pauza {
+            f.bez_snimky_zaklad = Some(f.bez_snimky_zaklad.map_or(za_s, |z| z.min(za_s)));
+        }
         f.rozhodnutie = if rozbeh {
             "rozbeh"
         } else if hladovanie {
@@ -1961,6 +1972,7 @@ mod skusky_prehravania {
                 bez_obrazu: false,
                 osd_najviac_ms: Some(0),
                 bez_udajov: 0,
+                pauza: false,
             }
         );
         // celok filmu nie; pomlčky (bez /proc) = nevedno
@@ -2312,6 +2324,7 @@ mod simulacia_02 {
                     bez_obrazu: false,
                     osd_najviac_ms: Some(0),
                     bez_udajov: 0,
+                    pauza: false,
                 };
                 c.usek(&usek, Some(teplota), X96, teraz);
             }
@@ -2429,6 +2442,7 @@ mod skusky_h138 {
             bez_obrazu: false,
             osd_najviac_ms: Some(0),
             bez_udajov,
+            pauza: false,
         }
     }
     #[test]
@@ -2509,6 +2523,7 @@ mod skusky_h139 {
             bez_obrazu: false,
             osd_najviac_ms: Some(0),
             bez_udajov,
+            pauza: false,
         }
     }
 
@@ -2663,5 +2678,73 @@ mod skusky_h139 {
         assert!(c.predpoved().is_some_and(|p| p.o_horizont > X96.strop - REZERVA_PREDPOVEDE_C));
         let r = c.usek(&usek(25, 40, 92.0, 250), Some(65.0), X96, t0 + Duration::from_secs(400)).unwrap();
         assert!(r.contains("vynechaných 25"), "{r}");
+    }
+}
+
+/// H140 (kontrola nočných zlúčení, D2) – prevzaté ako regresné (H141): krátka pauza (1–10 s) v tichu H136 znížila
+/// `bez_snimky` úseku → nižší základ → neskôr jedna vynechaná snímka = „zhoršenie: bez snímky“ a dno hore do konca
+/// filmu. Oprava: úsek s pauzou (`pauza=ano` v `FILM_TEPLO`) základ neznižuje a „bez snímky“ v ňom nehodnotí.
+#[cfg(test)]
+mod skusky_h140 {
+    use super::*;
+    const TAKTY_02: [u32; 8] =
+        [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+    const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
+    const FILM: &str = "TV (A8): TV FILM verzia=1 subor=s3 kontajner=MP4 tok=H264 video=1920x800 fps=23.976 \
+        dekoder=meson-vdec rezim=1920x1080@50.000";
+    fn u(zobrazenych: u64, vynechanych: u64, bez_snimky: u64, pauza: bool) -> UsekFilmu {
+        UsekFilmu {
+            cas_s: 30.0,
+            posunov: 0,
+            zobrazenych,
+            vynechanych,
+            bez_snimky,
+            kolo_najviac_ms: Some(12),
+            cpu_pct: Some(14.0),
+            hlavne_pct: Some(8.0),
+            bez_obrazu: false,
+            osd_najviac_ms: Some(0),
+            bez_udajov: 0,
+            pauza,
+        }
+    }
+    fn beh(usky: &[UsekFilmu]) -> (Option<usize>, Vec<String>) {
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        let t0 = Instant::now();
+        c.riadok(FILM, Some(56.0), X96, t0);
+        let mut riadky = Vec::new();
+        for (i, x) in usky.iter().enumerate() {
+            let teraz = t0 + Duration::from_secs(30 * (i as u64 + 1));
+            c.teplota(56.0, teraz);
+            if let Some(r) = c.usek(x, Some(56.0), X96, teraz) {
+                riadky.push(r);
+            }
+        }
+        (c.uroven(), riadky)
+    }
+    #[test]
+    fn h140_kratka_pauza_v_tichu_nezvysi_uroven() {
+        // 23,976 snímky/s pri 50 Hz: ~26 obnovení bez novej snímky za sekundu
+        let (bez, rb) = beh(&[u(719, 0, 781, false), u(719, 0, 781, false), u(718, 1, 782, false)]);
+        // 21 s hrá (546 bez snímky), 9 s pauza: 1 s pred tichom 50 obnovení, potom ticho bez udalostí
+        let (s, rs) = beh(&[u(719, 0, 781, false), u(503, 0, 546 + 50, true), u(718, 1, 782, false)]);
+        assert_eq!(bez, s, "krátka pauza v úseku zmenila úroveň strážcu: {rs:?} (bez pauzy {rb:?})");
+        assert_eq!(s, Some(0));
+        // pauza cez hranicu úsekov: úsek, v ktorom skončila (začal v pauze, 25 s hrá), tiež základ nezníži
+        let (d, rd) = beh(&[
+            u(719, 0, 781, false),
+            u(240, 0, 260 + 50, true),
+            u(599, 0, 651, true),
+            u(718, 1, 782, false),
+        ]);
+        assert_eq!(d, Some(0), "{rd:?}");
+        // bez opravy (úsek s pauzou ako hranie) by 1 vynechaná snímka zdvihla úroveň – skúška zmyslu
+        let (z, rz) = beh(&[u(719, 0, 781, false), u(503, 0, 596, false), u(718, 1, 782, false)]);
+        assert_eq!(z, Some(1), "{rz:?}");
+        assert!(rz.iter().any(|r| r.contains("bez snímky 782")), "{rz:?}");
+        // riadok `FILM_TEPLO … pauza=ano` (meranie_filmu)
+        let r = "TV (A8): TV FILM_TEPLO cast=usek cas_s=30 dekodovanych=503 zobrazenych=503 bez_snimky=596 pauza=ano";
+        assert!(UsekFilmu::z_riadku(r).is_some_and(|x| x.pauza));
+        assert!(UsekFilmu::z_riadku(&r.replace("pauza=ano", "pauza=nie")).is_some_and(|x| !x.pauza));
     }
 }

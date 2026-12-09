@@ -227,6 +227,9 @@ pub(crate) fn pocty_filmu(p: &Prehravanie, v: &Vysledok) -> crate::meranie_filmu
         vynechanych: st.synchronizacia.vynechanych,
         bez_snimky: v.bez_snimky,
         zahodenych: v.zahodenych,
+        // H141 (nález H140 D2): úsek s pauzou strážcu nezníži základ obnovení bez snímky
+        pauz: u64::from(v.pauz),
+        pauza: st.pauza,
     }
 }
 
