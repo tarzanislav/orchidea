@@ -191,6 +191,10 @@ mod prehravac_prud;
 // parametrov) a strážca obrazu (3 s bez snímky → reštart dekodéra)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod brana_dekodera;
+// H127 (A, 9. 12. 2026): „sivý nádych“ na začiatku filmu a stanice – vzorky prvých snímok a stav rovín do denníka
+// (`FILM_ZACIATOK_OBRAZU`)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod zaciatok_obrazu;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;

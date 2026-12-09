@@ -66,6 +66,7 @@ use crate::ovladac::Prikaz;
 use crate::pretacanie::{CasovaOs, PauzaBezZvuku, Pretacanie};
 use crate::sys;
 use crate::v4l2::{self, PrudDekodera, UdalostDekodera};
+use crate::zaciatok_obrazu::{self, ZaciatokObrazu};
 use crate::zvuk::film::{PrudZvuku, VystupZvuku};
 use orchidea_media::kontajner::{self, Kontajner, Posun};
 use orchidea_media::limity::Limity;
@@ -946,6 +947,8 @@ fn prehraj_vnutro(
     // H74: brána pred dekodérom (až od bodu prístupu so sadami parametrov) a strážca obrazu
     let mut brana = Brana::nova(tok);
     let mut straz = StrazObrazu::nova(Instant::now());
+    // H127: vzorky prvých snímok a stav rovín (sivý nádych na začiatku – body 13, 22 testu 8. 12.)
+    let mut zaciatok = ZaciatokObrazu::nove(zaciatok_obrazu::popis_farby(&par.farba));
     let r = slucka(
         &mut p,
         &mut d,
@@ -961,9 +964,13 @@ fn prehraj_vnutro(
         najviac,
         start,
         v,
-        (&mut brana, &mut straz, v4l2::snimky_v_poradi_indexov(&dekoder.ovladac)),
+        (&mut brana, &mut straz, v4l2::snimky_v_poradi_indexov(&dekoder.ovladac), &mut zaciatok),
         &mut meranie,
     );
+    // H127: film (stanica) skončil skôr ako posledná vzorka – riadok s tým, čo je
+    if let Some(r) = zaciatok.riadok() {
+        hlas(&r);
+    }
     hlas(&straz.suhrn(&brana));
     koniec_merania(&mut meranie, &p, v, hlas);
     // H47 (A, 6. 12. 2026): `FILM_CHYBA` so stavom dekodéra (beží fronta toku, buffre, snímky v dekodéri) a počtom
@@ -1218,7 +1225,7 @@ fn slucka(
     najviac: Option<Duration>,
     start: Instant,
     v: &mut Vysledok,
-    (brana, straz, poradie): (&mut Brana, &mut StrazObrazu, bool),
+    (brana, straz, poradie, zaciatok): (&mut Brana, &mut StrazObrazu, bool, &mut ZaciatokObrazu),
     meranie: &mut crate::meranie_filmu::MeranieFilmu,
 ) -> Result<(), String> {
     // H74: stlačenia pretáčania sa zbierajú, posun ide raz po krátkom pokoji
@@ -1521,7 +1528,14 @@ fn slucka(
                 .map(|s| s.fb);
             match (vyber.zobraz, fb) {
                 (Some(z), Some(fb)) => match obrazovka.zobraz_snimku(fb, zdroj, ciel) {
-                    Ok(()) => prepinana = Some((z, vyber.nahradena)),
+                    Ok(()) => {
+                        prepinana = Some((z, vyber.nahradena));
+                        // H127: vzorka snímky, ktorá ide na obrazovku (drží ju prehrávač – dekodér do nej nepíše)
+                        let teraz = Instant::now();
+                        if zaciatok.treba(teraz) {
+                            vzorka_zaciatku(zaciatok, obrazovka, d, drzane.get(&z).copied(), zdroj, teraz);
+                        }
+                    }
                     Err(e) => {
                         v.chybnych += 1;
                         // jadro si myslí, že `z` je na obrazovke – vrátiť ho späť (inak by sa `nahradena` uvoľnila
@@ -1614,6 +1628,30 @@ fn slucka(
         if r[0] & POLLERR != 0 && r[1] == 0 {
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+/// **H127:** vzorka práve zobrazovanej snímky (buffer `index` dekodéra) do [`ZaciatokObrazu`]; pri prvej aj stav
+/// rovín z KMS. Keď sú všetky vzorky, riadok `FILM_ZACIATOK_OBRAZU` hneď do denníka.
+fn vzorka_zaciatku(
+    zaciatok: &mut ZaciatokObrazu,
+    obrazovka: &Kms,
+    d: &PrudDekodera,
+    index: Option<u32>,
+    zdroj: (u32, u32),
+    teraz: Instant,
+) {
+    let roviny = index.and_then(|i| d.snimky()?.roviny_kms(i as usize));
+    let vzorka = match roviny {
+        Some(r) => zaciatok_obrazu::citaj_snimku(r, zdroj.0, zdroj.1).map_err(|e| e.to_string()),
+        None => Err("snímka bez dmabuf".into()),
+    };
+    if zaciatok.treba_roviny() {
+        zaciatok.roviny_pri_starte(obrazovka.hlavna_pri_videu(), obrazovka.vlastnosti_rovin());
+    }
+    zaciatok.pridaj(teraz, vzorka, obrazovka.osd_zapnute());
+    if let Some(r) = zaciatok.riadok_hotovy() {
+        println!("{r}");
     }
 }
 

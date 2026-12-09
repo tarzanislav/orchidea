@@ -39,6 +39,7 @@ unsafe extern "C" {
         posun: i64,
     ) -> *mut c_void;
     fn munmap(adresa: *mut c_void, dlzka: usize) -> c_int;
+    fn lseek(fd: c_int, posun: i64, odkial: c_int) -> i64;
     fn syscall(cislo: std::ffi::c_long, ...) -> std::ffi::c_long;
     fn prctl(volba: c_int, ...) -> c_int;
     fn fcntl(fd: c_int, prikaz: c_int, ...) -> c_int;
@@ -924,6 +925,52 @@ impl Mapa {
 }
 
 impl Drop for Mapa {
+    fn drop(&mut self) {
+        // SAFETY: odmapuje sa presne oblasť, ktorú vrátil mmap, raz.
+        unsafe { munmap(self.ptr as *mut c_void, self.dlzka) };
+    }
+}
+
+/// **H127:** pamäť zariadenia namapovaná **len na čítanie** (snímka dekodéra cez dmabuf exportovaný `O_RDONLY` –
+/// vzorka obrazu na začiatku filmu, `zaciatok_obrazu`) – uvoľní sa pri zániku. Zápis do nej sa nedá ani omylom
+/// (`PROT_READ`, prístup len cez `&[u8]`).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub struct MapaCitania {
+    ptr: *const u8,
+    dlzka: usize,
+}
+
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+impl MapaCitania {
+    /// Namapuje `dlzka` bajtov zariadenia `fd` od posunu `posun` (násobok stránky) len na čítanie (zdieľane).
+    pub fn otvor(fd: c_int, dlzka: usize, posun: u64) -> io::Result<MapaCitania> {
+        if dlzka == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "mapa dĺžky 0"));
+        }
+        // SAFETY: jadro vráti novú oblasť alebo MAP_FAILED; PROT_READ (1), MAP_SHARED (1).
+        let p = unsafe { mmap(std::ptr::null_mut(), dlzka, 1, 1, fd, posun as i64) };
+        if p as isize == -1 || p.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(MapaCitania { ptr: p as *const u8, dlzka })
+    }
+
+    pub fn bajty(&self) -> &[u8] {
+        // SAFETY: oblasť je namapovaná na čítanie s dĺžkou `dlzka` a žije, kým žije MapaCitania.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.dlzka) }
+    }
+}
+
+/// **H127:** dĺžka súboru alebo buffra za deskriptorom (`lseek` na koniec – dmabuf vráti veľkosť buffra, jadro Linux
+/// `dma_buf_llseek`); pred mapovaním, aby sa nečítalo za koncom (SIGBUS).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn dlzka_za_deskriptorom(fd: c_int) -> io::Result<u64> {
+    // SAFETY: lseek len číta stav deskriptora (SEEK_END = 2, posun 0); chyba = -1.
+    let n = unsafe { lseek(fd, 0, 2) };
+    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as u64) }
+}
+
+impl Drop for MapaCitania {
     fn drop(&mut self) {
         // SAFETY: odmapuje sa presne oblasť, ktorú vrátil mmap, raz.
         unsafe { munmap(self.ptr as *mut c_void, self.dlzka) };
