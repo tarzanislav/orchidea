@@ -387,6 +387,22 @@ fn zivy_iny_cislovanie_podla_konca_zoznamu() {
     assert_eq!(stopy[zvuk].druh, DruhStopy::Zvuk);
     let mut p = Vec::new();
     citaj(&mut k, obraz, 40, &mut p);
+    // H132: živý zvuk je vo vlákne (H106) a obraz ho smie predbehnúť o 2 s (PREDSTIH_NS, H75); bez fronty prehrávača
+    // je poloha prepnutia posledný odovzdaný zvuk. Na vyťaženom stroji zvuk ešte zaostával (CI Windows, Linux ARM64,
+    // macOS, Android; lokálne 1 z 10 behov na jednom jadre s 8 vláknami skúšok: „segment 103, od 264 ms“) – prepnutie
+    // bolo správne od skutočnej polohy zvuku, no skúška predpokladala zvuk pri obraze. Pred prepnutím zvuk dočítať po
+    // obraz: kým vlákno nič nepodalo, čakať (inak by spájanie pustilo ďalší obraz), potom po pakete (menší čas prvý)
+    let posledny = |p: &[Paket], s: usize| p.iter().rev().find(|x| x.stopa == s).and_then(|x| x.pts);
+    let od = Instant::now();
+    while posledny(&p, zvuk).unwrap_or(0) + RAMEC <= posledny(&p, obraz).unwrap() {
+        assert!(od.elapsed() < Duration::from_secs(10), "zvuk nedobehol obraz");
+        if k.naplnenie_zvuku().is_some_and(|(_, n)| n == 0) {
+            std::thread::sleep(Duration::from_millis(1));
+        } else if let Some(x) = k.dalsi_paket().unwrap() {
+            p.push(x);
+        }
+    }
+    assert_eq!(p.iter().filter(|x| x.stopa == obraz).count(), 40, "obraz počas dočítania zvuku nešiel ďalej");
     assert_eq!(volba.dalsie(1), Some(2));
     citaj(&mut k, obraz, 74, &mut p);
     let zvuku: Vec<&Paket> = p.iter().filter(|x| x.stopa == zvuk).collect();
