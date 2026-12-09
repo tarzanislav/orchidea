@@ -32,7 +32,8 @@
 //!   zbierania = posun hneď a po pauze aj Prehrať; Späť zbieranie zruší. Predtým ◀ ▶ pri skrytom OSD = hneď celý posun pri
 //!   každom stlačení (reštart dekodéra, nová požiadavka HLS – film „stál“, zvuk „cvakal“). OSD otvorené klávesom OK,
 //!   ▲, ◀ ▶ má zameranie na časovej osi (OK = Prehrať/Pozastaviť), ▼ = pás tlačidiel (Zvuk, Titulky, Kapitoly).
-//! - **H119 – strážca posunu** ([`StrazPosunu`]): keď po posune do 3 s z prúdu neprišiel ani jeden paket obrazu,
+//! - **H119 – strážca posunu** ([`StrazPosunu`]): keď po posune do 3 s (H126: HLS 6 s; čas do prvých údajov ide do
+//!   denníka – `FILM_POSUN_UDAJE`) z prúdu neprišiel ani jeden paket obrazu,
 //!   riadok `FILM_POSUN_ZLYHAL` a jeden ďalší pokus – HLS: `S3_NOVA_ADRESA poloha_ms=<cieľ>` (hostiteľ vypýta nový
 //!   plán od cieľa a spustí nový prehrávač – server začne prekladať od cieľa), priamy prúd: posun znova. Príčina
 //!   ([F] denník + [H]): posun o +320 s za úsek, ktorý server ešte nepreložil (rastúci zoznam HLS) – vlákno HLS čakalo
@@ -368,7 +369,7 @@ pub struct FilmS3 {
     posunov_titulkov: Cell<u64>,
     /// H119: zberač pretáčania (◀ ▶ a ⏪ ⏩ ⏮ ⏭) – film hrá ďalej, posun až po pokoji
     pret: RefCell<Pretacanie>,
-    /// H119: strážca posunu – bez údajov z prúdu do 3 s → nový plán od cieľa (HLS) alebo posun znova
+    /// H119: strážca posunu – bez údajov z prúdu do 3 s (H126: HLS 6 s) → nový plán od cieľa (HLS) alebo posun znova
     straz_posunu: RefCell<StrazPosunu>,
     /// H119: počet posunov slučky pri poslednom kole strážcu a či ďalší posun je pokus strážcu (nie nový posun)
     posunov_straze: Cell<u64>,
@@ -396,7 +397,12 @@ impl FilmS3 {
             vnutorne_titulky: RefCell::new(None),
             posunov_titulkov: Cell::new(0),
             pret: RefCell::new(Pretacanie::default()),
-            straz_posunu: RefCell::new(StrazPosunu::default()),
+            // H126: HLS S3 – server prekladá od cieľa, dlhšia lehota pred novým plánom
+            straz_posunu: RefCell::new(StrazPosunu::s_lehotou(if uloha.hls {
+                StrazPosunu::LEHOTA_HLS
+            } else {
+                StrazPosunu::LEHOTA
+            })),
             posunov_straze: Cell::new(0),
             pokus_straze: Cell::new(false),
             ciel_posunu: Cell::new(None),
@@ -504,7 +510,8 @@ impl FilmS3 {
             return riadky;
         }
         if st.cas_ns.is_some() || self.udaje_po_posune() {
-            straz.udaje();
+            // H126: čas od posunu po prvé údaje do denníka (meranie lehoty strážcu)
+            riadky.extend(straz.udaje(teraz).map(|u| u.riadok()));
             return riadky;
         }
         let Some(z) = straz.kontrola(teraz) else { return riadky };
@@ -1814,9 +1821,11 @@ mod skusky {
         let t1 = prvy_paket_videa(&mut p, Duration::from_secs(2)).expect("obraz do 2 s po posune");
         assert!(od.elapsed() < Duration::from_secs(2));
         assert!((ciel - 2 * SEK..=ciel).contains(&t1), "od kľúčovej snímky pred cieľom: {t1} (cieľ {ciel})");
-        // strážca posunu: údaje prišli – nič nehlási
+        // strážca posunu: údaje prišli – žiadne zlyhanie, len meranie (H126)
         assert!(film.pretacanie_v(&p, 1, Instant::now()).is_empty());
-        assert!(film.pretacanie_v(&p, 1, Instant::now() + Duration::from_secs(10)).is_empty());
+        let r = film.pretacanie_v(&p, 1, Instant::now() + Duration::from_secs(10));
+        assert!(r.len() == 1 && r[0].starts_with("FILM_POSUN_UDAJE "), "{r:?}");
+        assert!(film.pretacanie_v(&p, 1, Instant::now() + Duration::from_secs(20)).is_empty());
     }
 
     /// **H119 (vlastník 8. 12. 20:34: pauza, posun z OSD, OK → čierna):** počas pauzy ◀ ◀ (OSD so zameraním na
@@ -1942,6 +1951,7 @@ mod skusky {
     /// 63 s čierna, žiadny paket): posun v rámci zoznamu dá údaje (strážca mlčí); posun za posledný segment do 3 s
     /// nič → `FILM_POSUN_ZLYHAL … riesenie=novy_plan` a `S3_NOVA_ADRESA` s cieľom (hostiteľ spustí nový plán od
     /// cieľa – server začne prekladať odtiaľ); keď ani potom nič, strážca sa vzdá (žiadne nekonečné opakovanie).
+    /// H126: lehota HLS 6 s, čas do prvých údajov ide do denníka.
     #[test]
     fn h119_velky_skok_hls_straz() {
         let (film, mut p, _s) = film_hls(5, false);
@@ -1958,7 +1968,11 @@ mod skusky {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(film.udaje_po_posune(), "údaje po posune v rámci zoznamu");
-        assert!(film.pretacanie_v(&p, 1, t0 + Duration::from_secs(4)).is_empty(), "strážca mlčí");
+        // H126: strážca nehlási zlyhanie, len čas do prvých údajov (meranie)
+        assert_eq!(
+            film.pretacanie_v(&p, 1, t0 + Duration::from_secs(4)),
+            [format!("FILM_POSUN_UDAJE ciel_ms={} pokus=0 cakanie_ms=4000", (z + 6 * SEK) / 1_000_000)]
+        );
         // veľký skok: +100 s za posledný segment (server ešte neprekladal)
         let ciel = z + 106 * SEK;
         film.posun_na(ciel);
@@ -1966,18 +1980,20 @@ mod skusky {
         p.posun(ciel, Posun::Presny).unwrap();
         let t0 = Instant::now();
         assert!(film.pretacanie_v(&p, 2, t0).is_empty());
-        assert!(film.pretacanie_v(&p, 2, t0 + Duration::from_millis(2900)).is_empty());
+        // H126 (nález H125 bod 5): HLS – po 3 s ešte nie (server prekladá od cieľa 3–6 s), nový plán až po 6 s
+        assert!(film.pretacanie_v(&p, 2, t0 + Duration::from_secs(3)).is_empty(), "HLS: 3 s ešte čaká");
+        assert!(film.pretacanie_v(&p, 2, t0 + Duration::from_millis(5900)).is_empty());
         let ms = ciel / 1_000_000;
         assert_eq!(
-            film.pretacanie_v(&p, 2, t0 + Duration::from_secs(3)),
+            film.pretacanie_v(&p, 2, t0 + Duration::from_secs(6)),
             [
-                format!("FILM_POSUN_ZLYHAL ciel_ms={ms} pokus=0 cakanie_ms=3000 riesenie=novy_plan"),
+                format!("FILM_POSUN_ZLYHAL ciel_ms={ms} pokus=0 cakanie_ms=6000 riesenie=novy_plan"),
                 "S3_NOVA_ADRESA poloha_ms=106000".to_string()
             ]
         );
         assert_eq!(
-            film.pretacanie_v(&p, 2, t0 + Duration::from_secs(6)),
-            [format!("FILM_POSUN_ZLYHAL ciel_ms={ms} pokus=1 cakanie_ms=3000 riesenie=vzdane")]
+            film.pretacanie_v(&p, 2, t0 + Duration::from_secs(12)),
+            [format!("FILM_POSUN_ZLYHAL ciel_ms={ms} pokus=1 cakanie_ms=6000 riesenie=vzdane")]
         );
         assert!(film.pretacanie_v(&p, 2, t0 + Duration::from_secs(60)).is_empty(), "vzdal sa");
         // OSD a hlásenie ukazujú cieľ (nie starú polohu), kým nebežia hodiny

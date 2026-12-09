@@ -206,10 +206,44 @@ impl PauzaBezZvuku {
 /// ňom nič, strážca sa vzdá (žiadne nekonečné opakovanie). Postreh vlastníka (02 X96, 8. 12. 20:34): posun z OSD
 /// o +320 s v HLS S3 → 63 s čierna obrazovka bez jediného paketu (`FILM_POSUN` bez `FILM_BRANA`), potom koniec
 /// filmu. Bez vlastného časovača – volajúci sa pýta v kole slučky ([`StrazPosunu::kontrola`]).
-#[derive(Debug, Default)]
+///
+/// **H126 (nález H125 bod 5):** lehota podľa zdroja – HLS S3 [`StrazPosunu::LEHOTA_HLS`] (server prekladá od cieľa
+/// 3–6 s [H]; pri 3 s by šiel zbytočný nový plán a nový prehrávač), ostatné [`StrazPosunu::LEHOTA`]. Čas od posunu
+/// po prvé údaje ide do denníka (`FILM_POSUN_UDAJE`, [`StrazPosunu::udaje`]) – meranie, aká lehota stačí.
+#[derive(Debug)]
 pub struct StrazPosunu {
     /// cieľ (ns, os kontajnera), kedy začal posun alebo jeho ďalší pokus, a koľký je to pokus (0 = prvý posun)
     cakany: Option<(i64, Instant, u32)>,
+    /// H126: najdlhšie čakanie na prvé údaje po posune
+    lehota: Duration,
+}
+
+impl Default for StrazPosunu {
+    fn default() -> Self {
+        StrazPosunu::s_lehotou(StrazPosunu::LEHOTA)
+    }
+}
+
+/// **H126:** po posune prišli údaje – za koľko (riadok denníka na meranie lehoty strážcu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UdajePoPosune {
+    pub ciel_ns: i64,
+    /// pokus, po ktorom údaje prišli (0 = pôvodný posun)
+    pub pokus: u32,
+    /// od začiatku pokusu (ms)
+    pub cakanie_ms: u64,
+}
+
+impl UdajePoPosune {
+    /// Riadok denníka `FILM_POSUN_UDAJE` (cieľ v ms osi kontajnera ako `FILM_POSUN`).
+    pub fn riadok(&self) -> String {
+        format!(
+            "FILM_POSUN_UDAJE ciel_ms={} pokus={} cakanie_ms={}",
+            self.ciel_ns / 1_000_000,
+            self.pokus,
+            self.cakanie_ms
+        )
+    }
 }
 
 /// Čo urobiť, keď posun do lehoty nedal údaje.
@@ -239,10 +273,17 @@ impl ZlyhanyPosun {
 }
 
 impl StrazPosunu {
-    /// Najdlhšie čakanie na prvé údaje po posune.
+    /// Najdlhšie čakanie na prvé údaje po posune (priamy prúd, súbor).
     pub const LEHOTA: Duration = Duration::from_secs(3);
+    /// **H126:** najdlhšie čakanie pri HLS S3 – server po posune prekladá od cieľa (nový plán až potom).
+    pub const LEHOTA_HLS: Duration = Duration::from_secs(6);
     /// Koľko ďalších pokusov po zlyhanom posune.
     pub const POKUSOV: u32 = 1;
+
+    /// H126: strážca s vlastnou lehotou ([`StrazPosunu::LEHOTA`], [`StrazPosunu::LEHOTA_HLS`]).
+    pub fn s_lehotou(lehota: Duration) -> StrazPosunu {
+        StrazPosunu { cakany: None, lehota }
+    }
 
     /// Posun sa vykonal (nový cieľ – počítadlo pokusov odznova).
     pub fn posun(&mut self, ciel_ns: i64, teraz: Instant) {
@@ -250,8 +291,11 @@ impl StrazPosunu {
     }
 
     /// Po posune prišli údaje (alebo film skončil, alebo prišiel iný posun cez [`StrazPosunu::posun`]) – nič nečaká.
-    pub fn udaje(&mut self) {
-        self.cakany = None;
+    /// H126: vráti, za koľko prišli (ak sa čakalo) – riadok do denníka na meranie lehoty.
+    pub fn udaje(&mut self, teraz: Instant) -> Option<UdajePoPosune> {
+        let (ciel_ns, od, pokus) = self.cakany.take()?;
+        let cakanie_ms = teraz.saturating_duration_since(od).as_millis().min(u128::from(u64::MAX)) as u64;
+        Some(UdajePoPosune { ciel_ns, pokus, cakanie_ms })
     }
 
     /// Čaká sa na údaje po posune?
@@ -264,7 +308,7 @@ impl StrazPosunu {
     pub fn kontrola(&mut self, teraz: Instant) -> Option<ZlyhanyPosun> {
         let (ciel_ns, od, pokus) = self.cakany?;
         let cakanie = teraz.saturating_duration_since(od);
-        if cakanie < Self::LEHOTA {
+        if cakanie < self.lehota {
             return None;
         }
         let znova = pokus < Self::POKUSOV;
@@ -310,7 +354,7 @@ mod skusky {
         assert_eq!(s.kontrola(t(60_000)), None);
         // údaje prišli včas – nič
         s.posun(10 * S, t(70_000));
-        s.udaje();
+        assert!(s.udaje(t(70_500)).is_some());
         assert_eq!(s.kontrola(t(80_000)), None);
         // nový posun počas čakania začne odznova (pokus 0)
         s.posun(10 * S, t(90_000));
@@ -320,6 +364,35 @@ mod skusky {
     }
 
     const S: i64 = 1_000_000_000;
+
+    /// **H126 (nález H125 bod 5):** HLS S3 – server prekladá od cieľa 3–6 s: bez údajov 3 s ešte nič (predtým nový
+    /// plán po 3 s), zlyhanie až po 6 s; údaje po 4,5 s = riadok na meranie `FILM_POSUN_UDAJE … cakanie_ms=4500`
+    /// a žiadny nový plán. Predvolená lehota (priamy prúd) ostáva 3 s.
+    #[test]
+    fn h126_lehota_hls_a_meranie() {
+        let t0 = Instant::now();
+        let t = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut s = StrazPosunu::s_lehotou(StrazPosunu::LEHOTA_HLS);
+        s.posun(454 * S, t(0));
+        assert_eq!(s.kontrola(t(3_000)), None, "HLS: 3 s ešte čaká");
+        assert_eq!(s.kontrola(t(5_999)), None);
+        let z = s.kontrola(t(6_000)).expect("6 s bez údajov");
+        assert_eq!(
+            z.riadok("novy_plan"),
+            "FILM_POSUN_ZLYHAL ciel_ms=454000 pokus=0 cakanie_ms=6000 riesenie=novy_plan"
+        );
+        // údaje po 4,5 s – meranie, nič viac
+        s.posun(100 * S, t(20_000));
+        assert_eq!(s.kontrola(t(24_000)), None);
+        let u = s.udaje(t(24_500)).expect("čakalo sa");
+        assert_eq!(u.riadok(), "FILM_POSUN_UDAJE ciel_ms=100000 pokus=0 cakanie_ms=4500");
+        assert_eq!(s.udaje(t(25_000)), None, "raz");
+        assert_eq!(s.kontrola(t(40_000)), None);
+        // predvolený strážca: 3 s
+        let mut d = StrazPosunu::default();
+        d.posun(S, t(0));
+        assert!(d.kontrola(t(3_000)).is_some());
+    }
 
     /// **H109 (nález kontroly H108 5):** pauza pri zvuku, ktorý pauzu nevie, posun počas nej, Pokračovať – film ide
     /// od cieľa posunu (predtým späť na miesto pauzy: 100 s namiesto 200 s). Zozbierané pretáčanie má prednosť.
