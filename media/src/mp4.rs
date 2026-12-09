@@ -1253,11 +1253,22 @@ fn popis_zvuku(typ: [u8; 4], o: &[u8], stopa: &mut Stopa, stav: &mut StavStopy) 
         let ramec = ramec_v1.filter(|&r| r > 0).unwrap_or((p.bajtov as u32).saturating_mul(kanalov.max(1)));
         stav.pcm_ramec = Some((ramec, (frekvencia / 50).max(1)));
     }
-    let kanalov = u8::try_from(kanalov).unwrap_or(0).max(1);
+    let mut kanalov = u8::try_from(kanalov).unwrap_or(0).max(1);
+    let mut rozlozenie = RozlozenieKanalov::predvolene(kanalov).unwrap_or_default();
+    // H154 (nález H151 d1): AC-3 – kanály a rozloženie z `dac3` (ETSI TS 102 366 F.4: acmod, lfeon), nie z počtu
+    // kanálov záznamu (F.3: pole sa neberie do úvahy, býva 2) ani predvolené rozloženie (4 kanály = FL FR BL BR, ale
+    // 3/1 = FL FR FC BC) – inak dekodér pri výstupe stereo nezmiešal ani jeden rámec. E-AC-3 (`dec3`) vlastný dekodér
+    // nemá (priechod), rozloženie z kontajnera sa nepoužíva.
+    if matches!(stopa.kodek, Kodek::Ac3)
+        && let [_, b, _, ..] = stopa.konfiguracia[..]
+    {
+        rozlozenie = crate::ac3::rozlozenie_acmod((b >> 3) & 7, (b >> 2) & 1 != 0);
+        kanalov = rozlozenie.kanalov() as u8;
+    }
     stopa.zvuk = Some(ParametreZvuku {
         frekvencia,
         kanalov,
-        rozlozenie: RozlozenieKanalov::predvolene(kanalov).unwrap_or_default(),
+        rozlozenie,
         bitov: match &stopa.kodek {
             Kodek::Pcm(p) => Some(p.bitov),
             _ => None,

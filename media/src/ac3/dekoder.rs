@@ -16,8 +16,8 @@ use crate::stopa::ParametreZvuku;
 use crate::zvuk::{BlokZvuku, DekoderZvuku, RozlozenieKanalov, VzorkyZvuku, orez};
 use orchidea_jadro::{Chyba, Vysledok};
 
-/// H124: zmiešanie na stereo v dekodéri – rozloženie stopy, pre ktoré sú koeficienty, a koeficienty (ľavý, pravý)
-/// pre jej kanály v spoločnom poradí.
+/// H124: zmiešanie na stereo v dekodéri – rozloženie, pre ktoré sú koeficienty (H154: posledného rámca), a koeficienty
+/// (ľavý, pravý) pre jeho kanály v spoločnom poradí.
 #[derive(Debug, Clone)]
 struct ZmiesanieStereo {
     rozlozenie: RozlozenieKanalov,
@@ -74,13 +74,19 @@ impl DekoderZvuku for Ac3Dekoder {
             RozlozenieKanalov::predvolene(kanalov as u8).unwrap_or(RozlozenieKanalov::STEREO)
         });
         let ramcov = 1536;
-        let (data, rozlozenie_vystupu) = match &self.stereo {
+        let (data, rozlozenie_vystupu) = match &mut self.stereo {
             Some(z) => {
-                // ako prevodník pri zmiešaní dekódovaných kanálov: iné rozloženie ako pri jeho vytvorení je chyba
-                if rozlozenie != z.rozlozenie {
-                    return Err(Chyba::MimoRozsahu(
-                        "AC-3: rozloženie toku nesedí so zmiešaním na stereo – treba nový prevodník".into(),
-                    ));
+                // H154 (nález H151 d1): rozloženie určí rámec (BSI acmod + lfeon, A/52 §5.4.2.3), kontajner je len
+                // nápoveda – Matroska dá len počet kanálov (4 = FL FR BL BR, rámec 3/1 = FL FR FC BC, 2/2 = FL FR
+                // SL SR), predtým tu bola chyba pri každom rámci (film bez zvuku). Iné rozloženie rámca ako to, pre
+                // ktoré sú koeficienty (aj zmena počas toku – prepnutie programov 2/0 ↔ 3/2) → koeficienty
+                // ITU-R BS.775 pre rozloženie rámca, tie isté, aké by dal prevodník HDMI stope s týmto rozložením.
+                // Výstup ostáva stereo, prevodník sa nemení.
+                let r = h.rozlozenie();
+                if r != z.rozlozenie {
+                    z.koeficienty =
+                        crate::hdmi::zmiesanie_stereo(r).iter().map(|k| [k[0] as f32, k[1] as f32]).collect();
+                    z.rozlozenie = r;
                 }
                 self.zmiesane.resize(2 * ramcov, 0.0);
                 self.dekoder.dekoduj_ramec_stereo(&paket.data, &z.koeficienty, &mut self.zmiesane)?;

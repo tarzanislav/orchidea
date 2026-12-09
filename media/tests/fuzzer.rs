@@ -1531,3 +1531,130 @@ fn ac3_zvuk_stereo_vystup_zvuku() {
         vystup_zvuku(&stopa, &tv(vec![FormatVzoriekHdmi::S16Le], 2, true), volby, None).expect("výstup");
     assert!(matches!(p.cesta(), CestaZvuku::Priechod(_)) && d.is_none());
 }
+
+/// **H154 (nález H151 d1):** AC-3 4.0 (3/1), 4.0 bočné (2/2), 2/1, 2/0 + LFE, 3/0 + LFE a 2/2 + LFE v Matroske
+/// (kontajner dá len počet kanálov → predvolené rozloženie, napr. 4 = FL FR BL BR) a v MP4 (`dac3`, ETSI TS 102 366
+/// F.4) pri výstupe stereo: rozloženie určí rámec (BSI acmod + lfeon, ATSC A/52 §5.4.2.3), kontajner je len
+/// nápoveda – všetky rámce sa dekódujú a bajty pre ovládač sú tie isté ako pri stope so správnym rozložením.
+/// Pred opravou: pri 3/1, 2/2 … 0 zo všetkých rámcov (chyba dekodéra „rozloženie toku nesedí so zmiešaním“).
+/// Aj zmena rozloženia počas toku (prepnutie programov 2/0 ↔ 3/1 ↔ 3/2) – žiadny rámec nevypadne.
+#[test]
+fn h154_ac3_rozlozenie_z_ramca_nie_z_kontajnera() {
+    use orchidea_media::prehravanie::vystup_zvuku;
+    use orchidea_media::r5::{FormatVzoriekHdmi, SchopnostiHdmi};
+    use orchidea_media::stopa::ParametreZvuku;
+    use orchidea_media::{CestaZvuku, VolbyZvuku};
+    use spolocne::mp4::{StopaMp4, bx, subor, zvuk};
+    let stereo = SchopnostiHdmi {
+        formaty: vec![FormatVzoriekHdmi::S16Le],
+        max_kanalov: 2,
+        frekvencie: vec![],
+        max_bitov: 24,
+        priechod_ac3: false,
+        priechod_eac3: false,
+        oneskorenie_tv_ns: None,
+    };
+    let volby = VolbyZvuku::default();
+    // stopa → (dobrých rámcov, chýb, bajty pre ovládač)
+    let prehraj = |stopa: &Stopa, pakety: &[Paket]| -> (usize, usize, Vec<u8>) {
+        let (mut p, d) = vystup_zvuku(stopa, &stereo, volby, None).expect("výstup");
+        let mut d = d.expect("dekodér");
+        assert_eq!(p.cesta(), CestaZvuku::ZmiesanieNaStereo);
+        let mut blok = BlokZvuku::f32(48_000, RozlozenieKanalov::STEREO);
+        let (mut ok, mut chyb, mut von) = (0, 0, Vec::new());
+        for paket in pakety {
+            match d.dekoduj(paket, &mut blok).and_then(|_| p.pcm(&blok)) {
+                Ok(z) => {
+                    ok += 1;
+                    von.extend(z.data);
+                }
+                Err(_) => chyb += 1,
+            }
+        }
+        (ok, chyb, von)
+    };
+    let mut n = nahoda(154);
+    let mut vysledky = Vec::new();
+    for (acmod, lfe) in [(5u8, false), (6, false), (4, false), (2, true), (3, true), (6, true), (7, true)] {
+        let mut ramce = platne_ramce_ac3(&mut n, 12, |h| h.fscod == 0 && h.acmod == acmod && h.lfeon == lfe);
+        for r in &mut ramce {
+            nastav_crc_ac3(r);
+        }
+        let pakety: Vec<Paket> = ramce
+            .iter()
+            .enumerate()
+            .map(|(i, r)| Paket { data: r.clone(), pts: Some(i as i64 * 1536), ..Paket::default() })
+            .collect();
+        let h = orchidea_media::ac3::Hlavicka::z_bajtov(&ramce[0]).expect("hlavička");
+        let kanalov = h.kanalov() as u8;
+        let spravna = |rozlozenie| {
+            let mut s = Stopa::nova(1, Kodek::Ac3, orchidea_media::cas::zakladna_90k());
+            s.zvuk = Some(ParametreZvuku { frekvencia: 48_000, kanalov, rozlozenie, bitov: None });
+            s
+        };
+        // Matroska: A_AC3 bez CodecPrivate – kontajner vie len počet kanálov
+        let mkv = spravna(RozlozenieKanalov::predvolene(kanalov).expect("predvolené"));
+        let (ok_ref, chyb_ref, ref_) = prehraj(&spravna(h.rozlozenie()), &pakety);
+        assert_eq!((ok_ref, chyb_ref), (12, 0), "acmod {acmod} lfe {lfe}: stopa so správnym rozložením");
+        let (ok, chyb, von) = prehraj(&mkv, &pakety);
+        vysledky.push(format!("acmod {acmod} lfe {lfe}: kontajner {ok}/{} chýb {chyb}", pakety.len()));
+        assert!(von == ref_, "acmod {acmod} lfe {lfe}: ako so správnym rozložením ({vysledky:?})");
+        // MP4: počet kanálov záznamu 2 (ETSI TS 102 366 F.3 – pole sa neberie do úvahy), skutočnosť v dac3
+        let bsi = |acmod: u8, lfe: bool| -> Vec<u8> {
+            // fscod 2 b, bsid 5 b, bsmod 3 b, acmod 3 b, lfeon 1 b, bit_rate_code 5 b, rezerva 5 b
+            let v: u32 = (8 << 17) | (u32::from(acmod) << 11) | (u32::from(lfe) << 10) | (14 << 5);
+            v.to_be_bytes()[1..].to_vec()
+        };
+        let d = subor(
+            &[StopaMp4 {
+                id: 1,
+                video: false,
+                mierka: 48_000,
+                vzorky: ramce.iter().map(|r| (r.clone(), 1536, 0, true)).collect(),
+                vzoriek_v_kusku: 4,
+                uprava: None,
+                zaznam: zvuk(b"ac-3", 2, 16, 48_000, &bx(b"dac3", &bsi(acmod, lfe))),
+            }],
+            false,
+            false,
+            false,
+        );
+        let mut m = Mp4::otvor(PametovyZdroj::novy(d), Limity::default()).expect("MP4");
+        let stopa = m.stopy()[0].clone();
+        assert_eq!(
+            stopa.zvuk.map(|z| (z.kanalov, z.rozlozenie)),
+            Some((kanalov, h.rozlozenie())),
+            "acmod {acmod} lfe {lfe}: MP4 z dac3"
+        );
+        let mut pakety_mp4 = Vec::new();
+        while let Some(p) = m.dalsi_paket().expect("paket") {
+            pakety_mp4.push(p);
+        }
+        let (ok, chyb, von) = prehraj(&stopa, &pakety_mp4);
+        assert_eq!((ok, chyb), (12, 0), "acmod {acmod} lfe {lfe}: MP4");
+        assert!(von == ref_, "acmod {acmod} lfe {lfe}: MP4 ako so správnym rozložením");
+    }
+    println!("H154 {vysledky:?}");
+    // prepnutie programov počas toku (3/2 + LFE → 2/0 → 3/1 → 2/2) pri zmiešaní na stereo: žiadny rámec nevypadne
+    let mut zmes = Vec::new();
+    for (acmod, lfe) in [(7u8, true), (2, false), (5, false), (6, false)] {
+        zmes.extend(platne_ramce_ac3(&mut n, 3, |h| h.fscod == 0 && h.acmod == acmod && h.lfeon == lfe));
+    }
+    for r in &mut zmes {
+        nastav_crc_ac3(r);
+    }
+    let pakety: Vec<Paket> = zmes
+        .iter()
+        .enumerate()
+        .map(|(i, r)| Paket { data: r.clone(), pts: Some(i as i64 * 1536), ..Paket::default() })
+        .collect();
+    let mut s = Stopa::nova(1, Kodek::Ac3, orchidea_media::cas::zakladna_90k());
+    s.zvuk = Some(ParametreZvuku {
+        frekvencia: 48_000,
+        kanalov: 6,
+        rozlozenie: RozlozenieKanalov::S5_1,
+        bitov: None,
+    });
+    let (ok, chyb, _) = prehraj(&s, &pakety);
+    assert_eq!((ok, chyb), (12, 0), "zmena rozloženia počas toku");
+}
