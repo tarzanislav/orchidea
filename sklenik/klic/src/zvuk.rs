@@ -723,6 +723,27 @@ pub mod film {
     /// H118: zariadenie, ktoré má čo hrať (aspoň periódu) a mimo pauzy toľko času nezahralo ani rámec, sa vyprázdni
     /// a pripraví znova – zvuk nesmie mlčať až do ďalšej pauzy.
     pub const ZASEKNUTIE_NS: i64 = 2_000_000_000;
+    /// **H126 (nález H125 bod 7):** po toľkých zaseknutiach za sebou (bez jediného zahraného rámca medzi nimi) sa
+    /// odstup strážcu predlžuje a riadky denníka riedia.
+    const ZASEKNUTI_BEZ_ODKLADU: u32 = 3;
+    /// H126: najdlhší odstup strážcu pri trvalo stojacom zariadení (odpojené HDMI).
+    const NAJDLHSIE_ZASEKNUTIE_NS: i64 = 60_000_000_000;
+
+    /// **H126 (nález H125 bod 7):** po koľkých ns bez zahraného rámca strážca zasiahne, keď už `za_sebou`-krát za
+    /// sebou zasiahol: 2 s, po [`ZASEKNUTI_BEZ_ODKLADU`] dvojnásobok (4, 8, 16, 32 s) až [`NAJDLHSIE_ZASEKNUTIE_NS`].
+    /// Predtým trvalo stojaca DMA (odpojené HDMI) každé 2 s DROP, PREPARE a riadok denníka – bez konca.
+    fn lehota_zaseknutia(za_sebou: u32) -> i64 {
+        match za_sebou.checked_sub(ZASEKNUTI_BEZ_ODKLADU - 1) {
+            None | Some(0) => ZASEKNUTIE_NS,
+            Some(n) => ZASEKNUTIE_NS.saturating_mul(1i64 << n.min(8)).min(NAJDLHSIE_ZASEKNUTIE_NS),
+        }
+    }
+
+    /// H126: riadok denníka pri `n`-tom zaseknutí za sebou – prvé [`ZASEKNUTI_BEZ_ODKLADU`], potom len 4., 8.,
+    /// 16. … (pri odstupe 60 s ≈ riadok za 1, 2, 4 … hodiny).
+    fn hlasit_zaseknutie(n: u32) -> bool {
+        n <= ZASEKNUTI_BEZ_ODKLADU || n.is_power_of_two()
+    }
 
     /// H118: zariadenie ALSA tak, ako ho používa [`PrudZvuku`] – skutočný súbor `/dev/snd/pcm…` ([`AlsaSubor`]),
     /// v skúškach falošné zariadenie (napr. bez pauzy).
@@ -839,6 +860,8 @@ pub mod film {
         pub chyb_pauzy: u32,
         /// H118: zariadenie mimo pauzy nehralo [`ZASEKNUTIE_NS`] – vyprázdnené a pripravené znova
         pub zaseknuti: u32,
+        /// H126: zaseknutia za sebou bez zahraného rámca (odstup strážcu – [`lehota_zaseknutia`])
+        zaseknuti_za_sebou: u32,
     }
 
     impl PrudZvuku {
@@ -933,6 +956,7 @@ pub mod film {
                 pauz_programom: 0,
                 chyb_pauzy: 0,
                 zaseknuti: 0,
+                zaseknuti_za_sebou: 0,
             }
         }
 
@@ -1164,6 +1188,20 @@ pub mod film {
             self.hrane = (0, self.zariadenie.cas_ns());
         }
 
+        /// **H126 (nález H125 bod 2):** koniec príkazov ovládača v kole slučky prehrávača – `posunute` = slučka v tomto
+        /// kole posunula (nezahraté rámce spred cieľa preč, [`PrudZvuku::zahod`]), `pokracuj` = v dávke bolo
+        /// Pokračovať (pustenie pauzy, [`PrudZvuku::pauza`]). Najprv vyprázdniť, potom pustiť: OSD po pauze pošle
+        /// v jednej dávke `[PosunNa, Pokracuj]` a zariadenie s pauzou (X96) pustené hneď pri Pokračovať hralo zvuk
+        /// spred cieľa, kým slučka posúvala (posun kontajnera, dekodér odznova – 60 ms = 2880 rámcov pri 48 kHz).
+        pub fn po_prikazoch(&mut self, posunute: bool, pokracuj: bool) {
+            if posunute {
+                self.zahod();
+            }
+            if pokracuj {
+                self.pauza(false);
+            }
+        }
+
         /// Rámce v zariadení, ktoré ešte nezazneli.
         pub fn oneskorenie(&self) -> Option<i64> {
             self.zariadenie.oneskorenie().ok()
@@ -1177,15 +1215,30 @@ pub mod film {
             let t = self.zariadenie.cas_ns();
             let hrane = self.zapisanych.saturating_sub(d);
             if hrane != self.hrane.0 || self.pauza != PauzaZvuku::Nie || d < self.perioda as u64 {
+                // H126: zariadenie znova hrá – odstup strážcu odznova
+                if hrane > self.hrane.0 && self.zaseknuti_za_sebou > 0 {
+                    if self.zaseknuti_za_sebou > ZASEKNUTI_BEZ_ODKLADU {
+                        println!(
+                            "FILM_UPOZORNENIE zvuk: zariadenie znova hrá (po {} zaseknutiach za sebou)",
+                            self.zaseknuti_za_sebou
+                        );
+                    }
+                    self.zaseknuti_za_sebou = 0;
+                }
                 self.hrane = (hrane, t);
-            } else if t.saturating_sub(self.hrane.1) >= ZASEKNUTIE_NS {
+            } else if t.saturating_sub(self.hrane.1) >= lehota_zaseknutia(self.zaseknuti_za_sebou) {
                 self.zaseknuti += 1;
-                println!(
-                    "FILM_UPOZORNENIE zvuk: zariadenie stojí {} ms (v ňom {d} rámcov) – vyprázdnené a pripravené \
-                     znova (zaseknuti={})",
-                    t.saturating_sub(self.hrane.1) / 1_000_000,
-                    self.zaseknuti
-                );
+                self.zaseknuti_za_sebou += 1;
+                if hlasit_zaseknutie(self.zaseknuti_za_sebou) {
+                    println!(
+                        "FILM_UPOZORNENIE zvuk: zariadenie stojí {} ms (v ňom {d} rámcov) – vyprázdnené a pripravené \
+                         znova (zaseknuti={}, za sebou {}, ďalší zásah najskôr o {} s)",
+                        t.saturating_sub(self.hrane.1) / 1_000_000,
+                        self.zaseknuti,
+                        self.zaseknuti_za_sebou,
+                        lehota_zaseknutia(self.zaseknuti_za_sebou) / 1_000_000_000
+                    );
+                }
                 self.odloz_nezahrate();
                 self.hrane = (self.zapisanych, t);
                 return None;
@@ -1576,6 +1629,78 @@ pub mod film {
             s.hraj(1_000);
             assert_eq!(s.z.zaseknuti, 1);
             assert!(s.zahrate().len() > pred, "po strážcovi hrá");
+        }
+
+        /// **H126 (nález H125 bod 2):** pauza zariadením (X96), počas nej posun z OSD a OK – dávka
+        /// `[PosunNa, Pokracuj]` v jednom kole slučky, posun (kontajner, dekodér odznova) trvá 60 ms. Staré poradie
+        /// (pustiť pri Pokračovať, vyprázdniť až po posune) zahrá 2880 rámcov (60 ms) spred cieľa;
+        /// [`PrudZvuku::po_prikazoch`] (vyprázdniť, potom pustiť) ani jeden a zvuk od cieľa ide bez diery.
+        #[test]
+        fn h126_pokracovanie_v_davke_s_posunom() {
+            for nove in [false, true] {
+                let mut s = Sim::nova(true);
+                s.hraj(2_000);
+                s.pauza();
+                s.hraj(500);
+                let stare = s.zahrate().len();
+                // kolo slučky: Pokračovať (hodiny), posun na cieľ (nový zvuk od rámca 0) – 60 ms, potom zvuk
+                let t = s.f.cas_ns();
+                s.h.pokracuj(t);
+                s.h.posun(0, t);
+                if !nove {
+                    assert!(s.z.pauza(false));
+                }
+                s.f.uplynie(60);
+                if nove {
+                    s.z.po_prikazoch(true, true);
+                } else {
+                    s.z.zahod();
+                }
+                s.cakajuci = None;
+                s.dalsi = 0;
+                let spred_ciela = s.zahrate().len() - stare;
+                assert_eq!(
+                    spred_ciela,
+                    if nove { 0 } else { 2880 },
+                    "rámce spred cieľa (nové poradie: {nove})"
+                );
+                if nove {
+                    s.f.0.borrow_mut().zahrate.clear();
+                    s.hraj(2_000);
+                    assert!(s.zahrate().len() > 48_000, "po pokračovaní hrá od cieľa");
+                    bez_diery(&s.zahrate());
+                    assert_eq!(
+                        s.f.0.borrow().argumenty_pauzy,
+                        vec![true],
+                        "pauza zariadenia sa zrušila vyprázdnením"
+                    );
+                }
+            }
+        }
+
+        /// **H126 (nález H125 bod 7):** trvalo stojaca DMA (odpojené HDMI) 200 s – strážca zasiahne 2, 4, 6 s, potom
+        /// s odstupom 4, 8, 16, 32, 60, 60 s: 9 zásahov (predtým každé 2 s = 100× DROP, PREPARE a riadok); riadky len
+        /// pri 1.–4. a 8. Po návrate DMA zvuk hrá a odstup ide odznova (ďalšie zaseknutie po 2 s).
+        #[test]
+        fn h126_trvalo_stojace_zariadenie_s_odstupom() {
+            let lehoty: Vec<i64> = (0..9).map(|n| lehota_zaseknutia(n) / 1_000_000_000).collect();
+            assert_eq!(lehoty, [2, 2, 2, 4, 8, 16, 32, 60, 60]);
+            assert_eq!(lehota_zaseknutia(u32::MAX), NAJDLHSIE_ZASEKNUTIE_NS);
+            let hlasene: Vec<u32> = (1..=40).filter(|&n| hlasit_zaseknutie(n)).collect();
+            assert_eq!(hlasene, [1, 2, 3, 4, 8, 16, 32]);
+            let mut s = Sim::nova(true);
+            s.hraj(1_000);
+            s.f.0.borrow_mut().dma = false;
+            s.hraj(200_000);
+            assert_eq!(s.z.zaseknuti, 9, "zásahy s predlžovaným odstupom");
+            s.f.0.borrow_mut().dma = true;
+            let pred = s.zahrate().len();
+            s.hraj(1_000);
+            assert!(s.zahrate().len() > pred, "po návrate DMA hrá");
+            assert_eq!(s.z.zaseknuti_za_sebou, 0, "odstup odznova");
+            s.f.0.borrow_mut().dma = false;
+            s.hraj(2_500);
+            assert_eq!(s.z.zaseknuti, 10, "ďalšie zaseknutie znova po 2 s");
         }
 
         /// **H118:** posun počas pauzy – zariadenie ostane ticho až do Pokračovať (doteraz DROP zrušil pauzu

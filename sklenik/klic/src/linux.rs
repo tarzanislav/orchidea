@@ -5065,18 +5065,11 @@ pub fn spusti() {
                                 // H43: podržané Späť (Exit) – poistka Domova
                                 tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(*k), true);
                                 // H119: počas filmu podržaná ◀ ▶ = ⏪ ⏩ (pretáčanie; IPTV ich ignoruje – nie ďalší
-                                // a ďalší jazyk zvuku)
+                                // a ďalší jazyk zvuku); H126: číslice vždy ako nové stlačenie („11“ bez Released)
                                 let vo_filme = tv_domov.prehrava() || film.bezi();
-                                match crate::ovladac::pretacanie_drzanim_cec(*k).filter(|_| vo_filme) {
-                                    Some(p) => {
-                                        film.tlacidlo_cec(p);
-                                        tv_domov.tlacidlo_cec(p);
-                                    }
-                                    None if crate::ovladac::opakuje_sa_cec(*k) => {
-                                        film.tlacidlo_cec(*k);
-                                        tv_domov.tlacidlo_cec(*k);
-                                    }
-                                    None => {}
+                                if let Some(p) = crate::ovladac::opakovanie_cec(*k, vo_filme) {
+                                    film.tlacidlo_cec(p);
+                                    tv_domov.tlacidlo_cec(p);
                                 }
                             }
                             cec::Udalost::TvSpi => hybrid.tv_spi(),

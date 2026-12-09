@@ -151,8 +151,12 @@ impl Prenos for PrenosSiete {
             overenie: self.overenie.as_deref().map(|o| o as &dyn Overovac),
         };
         // H59: GET z bazéna (živé nečinné spojenie, inak nové; po zavretom raz znova na novom)
-        let o = bazen::ziadaj(self.bazen, http::Metoda::Get, url, polia, None, &mut *self.preloz, &n)
+        let mut o = bazen::ziadaj(self.bazen, http::Metoda::Get, url, polia, None, &mut *self.preloz, &n)
             .map_err(|z| Chyba::zo_siete(z.chyba))?;
+        // H126 (nález H125 bod 4): klient IPTV sťahuje len zoznamy (M3U, XMLTV, EPG, zoznamy Xtream v JSON) –
+        // telo do konca spojenia od servera, ktorý close_notify neposiela, sa prijme s upozornením do denníka
+        // (skrátený JSON, XMLTV či .gz rozbor aj tak odmietne); S3 a aktualizácie ostávajú prísne (iný klient)
+        o.telo.koniec_bez_close_notify(http::KoniecBezCloseNotify::Prijat(upozorni_bez_close_notify));
         if o.znova {
             self.spojenia.1 += 1;
         } else {
@@ -168,6 +172,15 @@ impl Prenos for PrenosSiete {
     fn spojenia(&mut self) -> (usize, usize) {
         std::mem::take(&mut self.spojenia)
     }
+}
+
+/// **H126:** riadok denníka – zoznam IPTV prišiel cez TLS bez close_notify (prijatý, môže byť skrátený). Bez
+/// adresy a prihlasovacích údajov.
+pub const RIADOK_BEZ_CLOSE_NOTIFY: &str =
+    "IPTV_UPOZORNENIE zoznam: telo bez close_notify (TLS, do konca spojenia) – prijaté, môže byť skrátené";
+
+fn upozorni_bez_close_notify() {
+    println!("{RIADOK_BEZ_CLOSE_NOTIFY}");
 }
 
 /// Limity tiel odpovedí.

@@ -75,6 +75,37 @@ impl From<io::Error> for Chyba {
     }
 }
 
+/// **H126 (nález H125 bod 4):** osobitný druh chyby čítania tela – telo „do konca spojenia“ ([`Ramec::DoKonca`])
+/// cez TLS skončilo bez upozornenia close_notify (RFC 8446 6.1), môže byť skrátené. Ide v `io::Error` druhu
+/// `UnexpectedEof` ([`je_telo_bez_close_notify`]); text do denníka je bez adresy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeloBezCloseNotify;
+
+impl std::fmt::Display for TeloBezCloseNotify {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "telo bez close_notify (TLS, telo do konca spojenia) – môže byť skrátené")
+    }
+}
+
+impl std::error::Error for TeloBezCloseNotify {}
+
+/// H126: je chyba čítania tela [`TeloBezCloseNotify`]?
+pub fn je_telo_bez_close_notify(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|x| x.is::<TeloBezCloseNotify>())
+}
+
+/// **H126 (nález H125 bod 4):** čo s telom „do konca spojenia“, ktoré cez TLS skončilo bez close_notify (server,
+/// ktorý ho neposiela – napr. niektoré zoznamy IPTV).
+#[derive(Debug, Clone, Copy, Default)]
+pub enum KoniecBezCloseNotify {
+    /// chyba [`TeloBezCloseNotify`] – predvolené a povinné pre S3 a aktualizácie (skrátené telo sa nesmie prijať)
+    #[default]
+    Chyba,
+    /// telo sa prijme ako celé a `upozornenie` sa zavolá raz (riadok do denníka, bez adresy) – len nekritické
+    /// zoznamy (M3U, XMLTV, EPG), ktorých skrátenie poznať pri rozbore alebo neškodí
+    Prijat(fn()),
+}
+
 /// Adresa `http://hostiteľ[:port]/cesta?otázka` (RFC 3986). Úlomok (`#…`) sa zahodí – na server nejde.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Url {
@@ -507,12 +538,23 @@ pub struct Telo<R> {
     kusy: StavKusov,
     /// H115: kontrola konca tela „do konca spojenia“ ([`Telo::s_kontrolou_konca`])
     neriadny_koniec: Option<fn(&R) -> bool>,
+    /// H126: čo pri neriadnom konci ([`Telo::koniec_bez_close_notify`]) a či upozornenie už išlo
+    bez_close_notify: KoniecBezCloseNotify,
+    upozornene: bool,
 }
 
 impl<R: BufRead> Telo<R> {
     pub fn nove(r: R, ramec: Ramec) -> Telo<R> {
         let zostava = if let Ramec::Dlzka(n) = ramec { n } else { 0 };
-        Telo { r, ramec, zostava, kusy: StavKusov::Velkost, neriadny_koniec: None }
+        Telo {
+            r,
+            ramec,
+            zostava,
+            kusy: StavKusov::Velkost,
+            neriadny_koniec: None,
+            bez_close_notify: KoniecBezCloseNotify::Chyba,
+            upozornene: false,
+        }
     }
 
     /// H115 (nález H113): telo „do konca spojenia“ ([`Ramec::DoKonca`]) je celé, len keď spojenie skončilo
@@ -522,6 +564,12 @@ impl<R: BufRead> Telo<R> {
     pub fn s_kontrolou_konca(mut self, neriadny: fn(&R) -> bool) -> Telo<R> {
         self.neriadny_koniec = Some(neriadny);
         self
+    }
+
+    /// **H126:** čo s telom do konca spojenia, ktoré skončilo neriadne – predvolená chyba [`TeloBezCloseNotify`];
+    /// [`KoniecBezCloseNotify::Prijat`] len pre nekritické zoznamy (IPTV M3U, XMLTV, EPG).
+    pub fn koniec_bez_close_notify(&mut self, k: KoniecBezCloseNotify) {
+        self.bez_close_notify = k;
     }
 
     pub fn ramec(&self) -> Ramec {
@@ -582,10 +630,16 @@ impl<R: BufRead> Read for Telo<R> {
             Ramec::DoKonca => {
                 let n = self.r.read(buf)?;
                 if n == 0 && self.neriadny_koniec.is_some_and(|f| f(&self.r)) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "telo do konca spojenia bez close_notify (TLS) – môže byť skrátené",
-                    ));
+                    match self.bez_close_notify {
+                        KoniecBezCloseNotify::Chyba => {
+                            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, TeloBezCloseNotify));
+                        }
+                        KoniecBezCloseNotify::Prijat(upozornenie) => {
+                            if !std::mem::replace(&mut self.upozornene, true) {
+                                upozornenie();
+                            }
+                        }
+                    }
                 }
                 Ok(n)
             }
@@ -1267,6 +1321,35 @@ mod testy {
         assert_eq!(t.s_kontrolou_konca(|_| true).cele(100).unwrap(), b"ahoj!", "dĺžka bez zmeny");
         let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n");
         assert_eq!(t.s_kontrolou_konca(|_| true).cele(100).unwrap(), b"ok", "kúsky bez zmeny");
+    }
+
+    /// **H126 (nález H125 bod 4):** telo do konca spojenia bez close_notify – predvolene osobitná chyba
+    /// [`TeloBezCloseNotify`] (rozoznateľná, text bez adresy); pre nekritický zoznam
+    /// ([`KoniecBezCloseNotify::Prijat`]) sa telo prijme celé a upozornenie ide **raz** (aj keď sa po konci číta
+    /// znova). Riadny koniec upozornenie nedá.
+    #[test]
+    fn telo_bez_close_notify_prijat_s_upozornenim() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static UPOZORNENI: AtomicUsize = AtomicUsize::new(0);
+        fn upozorni() {
+            UPOZORNENI.fetch_add(1, Ordering::Relaxed);
+        }
+        let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\n\r\n#EXTM3U\n");
+        let e = t.s_kontrolou_konca(|_| true).cele(100).unwrap_err();
+        assert!(je_telo_bez_close_notify(&e), "{e}");
+        assert_eq!(e.to_string(), "telo bez close_notify (TLS, telo do konca spojenia) – môže byť skrátené");
+        assert!(!je_telo_bez_close_notify(&io::Error::new(io::ErrorKind::UnexpectedEof, "iné")));
+        let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\n\r\n#EXTM3U\n");
+        let mut t = t.s_kontrolou_konca(|_| true);
+        t.koniec_bez_close_notify(KoniecBezCloseNotify::Prijat(upozorni));
+        assert_eq!(t.cele(100).unwrap(), b"#EXTM3U\n");
+        assert_eq!(t.read(&mut [0u8; 4]).unwrap(), 0, "po konci znova 0");
+        assert_eq!(UPOZORNENI.load(Ordering::Relaxed), 1, "upozornenie raz");
+        let (_, t) = odpoved(b"HTTP/1.1 200 OK\r\n\r\n#EXTM3U\n");
+        let mut t = t.s_kontrolou_konca(|_| false);
+        t.koniec_bez_close_notify(KoniecBezCloseNotify::Prijat(upozorni));
+        assert_eq!(t.cele(100).unwrap(), b"#EXTM3U\n");
+        assert_eq!(UPOZORNENI.load(Ordering::Relaxed), 1, "riadny koniec – bez upozornenia");
     }
 
     #[test]

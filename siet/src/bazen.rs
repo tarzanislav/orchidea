@@ -502,6 +502,15 @@ impl Telo {
         self.ramec
     }
 
+    /// **H126 (nález H125 bod 4):** telo do konca spojenia, ktoré cez TLS skončilo bez close_notify – predvolene
+    /// chyba [`http::TeloBezCloseNotify`] (S3, aktualizácie); [`http::KoniecBezCloseNotify::Prijat`] len pre
+    /// nekritické zoznamy (IPTV M3U, XMLTV, EPG). Spojenie po takom tele do bazéna nejde nikdy.
+    pub fn koniec_bez_close_notify(&mut self, k: http::KoniecBezCloseNotify) {
+        if let Some(t) = self.telo.as_mut() {
+            t.koniec_bez_close_notify(k);
+        }
+    }
+
     /// Telo je vybavené – prečítané celé (spojenie sa vrátilo do bazéna alebo zavrelo), alebo zahodené.
     pub fn docitane(&self) -> bool {
         self.telo.is_none()
