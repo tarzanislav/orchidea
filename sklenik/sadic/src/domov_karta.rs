@@ -63,32 +63,16 @@ impl DomovZPc {
         format!("{ZACIATOK} áno – {} · odtlačok {}", self.popis_balika, kd::kratky(&self.odtlacok))
     }
 
-    /// **Súbory pamäte pre čerstvý 2. oddiel** (cesta s `/`, obsah): presne to, čo zapíše
-    /// [`kd::zapis_pamat`] do prázdneho priečinka pamäte – zapíše sa do dočasného priečinka (nie do priečinka
-    /// meraní) a prečíta späť; formát slotov tak určujú len KORENE.
+    /// **Súbory pamäte pre čerstvý 2. oddiel** (cesta s `/`, obsah): presne to, čo [`kd::zapis_pamat`] zapíše do
+    /// prázdneho priečinka pamäte ([`kd::subory_novej_pamate`] – bez dočasného priečinka, aj vo WebAssembly); formát
+    /// slotov tak určujú len KORENE.
     pub fn subory_na_novy_oddiel(&self) -> std::io::Result<Vec<crate::zip::SuborZPamate>> {
-        let n =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let t = std::env::temp_dir().join(format!("sadic-domov-{}-{n}", std::process::id()));
-        let r = (|| {
-            std::fs::create_dir_all(&t)?;
-            kd::zapis_pamat(&t, &self.balik)?;
-            let mut v = Vec::new();
-            for e in std::fs::read_dir(&t)? {
-                let e = e?;
-                if e.file_type()?.is_file() {
-                    let meno = e.file_name().to_string_lossy().into_owned();
-                    v.push((
-                        format!("{}/{meno}", kd::PAMAT_NA_KARTE.trim_end_matches('/')),
-                        std::fs::read(e.path())?,
-                    ));
-                }
-            }
-            v.sort();
-            Ok(v)
-        })();
-        let _ = std::fs::remove_dir_all(&t);
-        r
+        let mut v: Vec<_> = kd::subory_novej_pamate(&self.balik)
+            .into_iter()
+            .map(|(meno, obsah)| (format!("{}/{meno}", kd::PAMAT_NA_KARTE.trim_end_matches('/')), obsah))
+            .collect();
+        v.sort();
+        Ok(v)
     }
 }
 
@@ -211,10 +195,13 @@ mod skusky {
         d
     }
 
+    /// Dočasný priečinok skúšky – vo WebAssembly (WASI) v pracovnom priečinku (temp_dir ani process::id tam nie sú;
+    /// skúšky s ním sú tam aj tak vynechané).
     fn docasny(meno: &str) -> PathBuf {
+        let zaklad = if cfg!(target_family = "wasm") { PathBuf::from(".") } else { std::env::temp_dir() };
         let n =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let d = std::env::temp_dir().join(format!("sadic-h165-{meno}-{}-{n}", std::process::id()));
+        let d = zaklad.join(format!("sadic-h165-{meno}-{n}"));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -251,6 +238,7 @@ mod skusky {
     /// Balík z priečinka meraní = `zo_priecinka` KORENÍ (rovnaký odtlačok ako zo zberača); bez `_domov` nič; riadky
     /// bez mena a ikony; priečinok meraní sa nezmení.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h165_balik_z_priecinka_merani_a_riadky_bez_obsahu() {
         let k = docasny("balik");
         assert!(DomovZPc::z_adresara(&k).is_none(), "bez _domov nič");
@@ -286,6 +274,7 @@ mod skusky {
     /// Riadok do `zapisane.txt` je jedna časť, ktorú zberač (`prehlad::citaj_zapisane`) nevezme za meno, odtlačok
     /// ani druhý oddiel karty.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h165_riadok_do_zoznamu_zapisanych_kariet() {
         let k = docasny("zoznam");
         let d = DomovZPc::z_adresara(&merania(&k)).unwrap();
@@ -311,6 +300,7 @@ mod skusky {
     /// odtlačok sedí so `zo_priecinka`. Bez `_domov` sa nezapíše nič (koreň 2. oddielu ostane len s menovkou); malá
     /// karta bez 2. oddielu → nezapísané.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h165_zapis_obrazu_pamat_na_druhom_oddiele() {
         let k = docasny("obraz");
         let m = merania(&k);
@@ -411,6 +401,7 @@ mod skusky {
     /// odtlačok → nič, výpadok uprostred zápisu nechá predošlý balík; bez 2. oddielu `DOMOV` na 1. oddiele; bez
     /// `_domov` nič – meno na karte (`S3/APLIKACIA.TXT`) sa nikdy nemení.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h165_pripojena_karta_druhy_oddiel_rovnake_vypadok() {
         let k = docasny("pripojena");
         let m = merania(&k);

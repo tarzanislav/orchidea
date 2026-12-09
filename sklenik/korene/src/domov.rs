@@ -648,6 +648,24 @@ pub fn zapis_pamat(d: &Path, b: &Balik) -> io::Result<()> {
     uloz_slot_s(d, SLOT_PAMATE, &b.do_bajtov())
 }
 
+/// Slot: značka, poradie (u64 LE), dĺžka (u32 LE), zápis, BLAKE3 všetkého pred ním.
+fn zakoduj_slot(poradie: u64, zapis: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(HLAVICKA_SLOTU + zapis.len() + 32);
+    v.extend_from_slice(ZNACKA_SLOTU);
+    v.extend_from_slice(&poradie.to_le_bytes());
+    v.extend_from_slice(&(zapis.len() as u32).to_le_bytes());
+    v.extend_from_slice(zapis);
+    let k = crate::aktualizacia::odtlacok(&v);
+    v.extend_from_slice(&k);
+    v
+}
+
+/// **Pamäť pre čerstvý (prázdny) priečinok na karte** bez súborového systému: (meno súboru, obsah) – presne to, čo
+/// [`zapis_pamat`] zapíše do prázdneho priečinka (`zberac-1`, poradie 1). Zapisovač ich dá do obrazu karty.
+pub fn subory_novej_pamate(b: &Balik) -> Vec<(String, Vec<u8>)> {
+    vec![(format!("{SLOT_PAMATE}-1"), zakoduj_slot(1, &b.do_bajtov()))]
+}
+
 /// Uloží zápis balíka do staršieho (alebo neplatného) slotu `meno-1|2` s poradím o 1 vyšším, `fsync` súboru aj
 /// priečinka – výpadok napájania uprostred nechá predošlý balík celý.
 fn uloz_slot_s(d: &Path, meno: &str, zapis: &[u8]) -> io::Result<()> {
@@ -659,13 +677,7 @@ fn uloz_slot_s(d: &Path, meno: &str, zapis: &[u8]) -> io::Result<()> {
     let najnovsi = platne.iter().max_by_key(|s| s.1);
     let poradie = najnovsi.map_or(1, |s| s.1 + 1);
     let ciel = if matches!(najnovsi, Some((1, ..))) { 2 } else { 1 };
-    let mut v = Vec::with_capacity(HLAVICKA_SLOTU + zapis.len() + 32);
-    v.extend_from_slice(ZNACKA_SLOTU);
-    v.extend_from_slice(&poradie.to_le_bytes());
-    v.extend_from_slice(&(zapis.len() as u32).to_le_bytes());
-    v.extend_from_slice(zapis);
-    let k = crate::aktualizacia::odtlacok(&v);
-    v.extend_from_slice(&k);
+    let v = zakoduj_slot(poradie, zapis);
     let mut f =
         fs::OpenOptions::new().write(true).create(true).truncate(true).open(cesta_slotu(d, meno, ciel))?;
     f.write_all(&v)?;
@@ -701,10 +713,12 @@ mod skusky {
         d
     }
 
+    /// Dočasný priečinok skúšky – vo WebAssembly (WASI) v pracovnom priečinku (temp_dir tam nie je).
     fn docasny(meno: &str) -> PathBuf {
+        let zaklad = if cfg!(target_family = "wasm") { PathBuf::from(".") } else { std::env::temp_dir() };
         let n =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let d = std::env::temp_dir().join(format!("orchidea-domov-{meno}-{n}"));
+        let d = zaklad.join(format!("orchidea-domov-{meno}-{n}"));
         let _ = fs::remove_dir_all(&d);
         d
     }
@@ -884,6 +898,14 @@ mod skusky {
         fs::write(d.join("zberac-1"), &s1[..10]).unwrap();
         assert_eq!(citaj_pamat(&d).unwrap().0, b2);
         assert!(citaj_slot(&d).is_none(), "sloty servera sú iné súbory");
+        // pamäť pre čerstvý priečinok bez súborového systému = to, čo zapíše zapis_pamat do prázdneho
+        let prazdny = docasny("pamat-nova");
+        zapis_pamat(&prazdny, &b2).unwrap();
+        let v = subory_novej_pamate(&b2);
+        assert_eq!(v.len(), 1);
+        assert_eq!(fs::read(prazdny.join(&v[0].0)).unwrap(), v[0].1);
+        assert_eq!(fs::read_dir(&prazdny).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&prazdny);
         let _ = fs::remove_dir_all(&d);
     }
 

@@ -41,7 +41,8 @@ pub fn bezpecna(c: &str) -> bool {
         && c.split('/').all(|k| !k.is_empty() && k != "." && k != ".." && !k.chars().any(char::is_control))
 }
 
-/// Súbory, ktoré sa nesynchronizujú (programy a ich zálohy, rozpísané súbory, balíky aktualizácie, H162: `_domov`).
+/// Súbory, ktoré sa nesynchronizujú (programy a ich zálohy, rozpísané súbory, balíky aktualizácie, H162: sloty
+/// servera `.domov-od-pc/`). `_domov` tu nie je – ten vynecháva len PC ([`len_na_pc`]).
 ///
 /// **Balíky aktualizácie (`_aktualizacia/`) sa medzi PC a serverom neprenášajú** (28. 11. 2026, 22:25): antivírus
 /// na PC vyhodnotil zberač, ktorý po sieti prijímal programy (`init`, `orchidea-zberac` zo servera), ako škodlivý
@@ -52,18 +53,25 @@ fn vynechat(cesta: &str) -> bool {
         || cesta.starts_with("_aktualizacia/")
         // spotreba limitu z okna zberača patrí len tomuto PC – na server ani späť (vlastník 29. 11. 2026)
         || cesta == crate::sklad::SPOTREBA_LIMITU
-        // H162: `_domov` (meno a ikona dlaždíc S2 a S3) vlastník mení na PC – súbory sa prepisujú, nielen rastú;
-        // synchronizácia by na PC priniesla kópie `.zo-servera`. Ide ako balík (`domov.rs`), server ho drží v slotoch
-        // `.domov-od-pc/`, ktoré sa na PC neprenášajú (meno bez `_` – pravidlo nižšie, tu ešte výslovne).
-        || cesta.split('/').next().is_some_and(|p| {
-            p.eq_ignore_ascii_case(sklenik_korene::domov::PRIECINOK) || p == crate::domov::ULOZENY
-        })
+        // H162: balík `_domov` drží server v slotoch `.domov-od-pc/` – na PC sa neprenášajú (meno bez `_` – pravidlo
+        // nižšie, tu ešte výslovne)
+        || cesta.split('/').next().is_some_and(|p| p == crate::domov::ULOZENY)
         // A11: riadiace súbory správcu systému na karte servera (VIDEO-BEZI.TXT, JADRA-SPANOK.TXT …) – patria karte
         || (!cesta.contains('/') && meno.ends_with(".TXT") && meno == meno.to_uppercase())
         // v koreni MERANIA sa prenášajú len súbory zberača (`_…`) a priečinky krabičiek („NN názov (adresa)“);
         // iné (stiahnuté a rozbalené balíky a pod. – 29. 11. 2026 sa po zmazaní na PC vrátili zo servera) nie
         || (!cesta.contains('/') && !meno.starts_with('_'))
         || cesta.split_once('/').is_some_and(|(prvy, _)| !prvy.starts_with('_') && !prvy.contains('('))
+}
+
+/// **H162/H167 – `_domov` len na PC (zrkadlo):** meno a ikonu dlaždíc S2 a S3 vlastník mení na PC – súbory sa
+/// prepisujú, nielen rastú; synchronizácia by na PC priniesla kópie `.zo-servera`. Nový PC preto `_domov` v **oboch
+/// smeroch** ignoruje (nič nenahrá, nič nestiahne, žiadny riadok) a balík posiela serveru len cez `domov-odtlacok`
+/// a `domov-nastav` (`domov.rs`). **Server `_domov` ďalej prijíma, vydáva a uvádza v zozname ako doteraz** – starý
+/// zberač na PC (pred H162) ho nahráva; keby ho server odmietal, starý PC by každú minútu skúšal znova a obe strany
+/// by písali riadky (nález H167).
+pub fn len_na_pc(cesta: &str) -> bool {
+    cesta.split('/').next().is_some_and(|p| p.eq_ignore_ascii_case(sklenik_korene::domov::PRIECINOK))
 }
 
 /// Všetky súbory priečinka MERANIA: cesta (oddeľovač `/`) → veľkosť.
@@ -326,8 +334,16 @@ fn rovnaky_zaciatok<S: Server>(sv: &mut S, koren: &Path, c: &str, po: u64) -> Re
     Ok(vzdialeny == miestny.as_bytes())
 }
 
-/// Obojsmerná synchronizácia priečinka MERANIA na PC (`koren`) so serverom.
+/// Obojsmerná synchronizácia priečinka MERANIA na PC (`koren`) so serverom. H167: `_domov` sa neprenáša ani jedným
+/// smerom ([`len_na_pc`]).
 pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, String> {
+    synchronizuj_s(sv, koren, true)
+}
+
+/// [`synchronizuj`]; `bez_domova = false` = správanie zberača na PC pred H162 (`_domov` ako ostatné súbory) – len
+/// skúšky kompatibility starý PC × nový server.
+fn synchronizuj_s<S: Server>(sv: &mut S, koren: &Path, bez_domova: bool) -> Result<Vysledok, String> {
+    let preskoc = |c: &str| bez_domova && len_na_pc(c);
     let mut v = Vysledok::default();
     let mut konflikt = std::collections::BTreeSet::new();
     let text = String::from_utf8(sv.bajty(&ziadost("zoznam"))?).map_err(|_| "zoznam nie je text")?;
@@ -335,7 +351,7 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
         .lines()
         .filter_map(|r| r.split_once('\t'))
         .filter_map(|(d, c)| Some((c.to_string(), d.parse().ok()?)))
-        .filter(|(c, _)| bezpecna(c))
+        .filter(|(c, _)| bezpecna(c) && !preskoc(c))
         .collect();
     // zoznam zariadení: zlúčiť oboma smermi (čísla krabičiek ostanú rovnaké)
     if let Some(&d) = vzdialene.get(crate::zoznam::SUBOR) {
@@ -351,7 +367,7 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
     let polozky = crate::zoznam::Zoznam::otvor(koren).map(|z| z.polozky()).unwrap_or_default();
     let zdvojeny = |c: &str| crate::sklad::zdvojeny(c, &polozky);
     // až po premenovaní podľa zoznamu – presunuté merania sa prenesú pod správnou cestou
-    let miestne = zoznam(koren);
+    let miestne: BTreeMap<String, u64> = zoznam(koren).into_iter().filter(|(c, _)| !preskoc(c)).collect();
     if let Ok(t) = fs::read(koren.join(crate::zoznam::SUBOR)) {
         let r = sv.text(&ziadost("nahraj").s("cesta", crate::zoznam::SUBOR).s_obsahom(t))?;
         if !r.starts_with("ok") {
@@ -754,6 +770,83 @@ mod skusky {
         assert!(nahraj(&srv, &sv.zoznam, &zla).is_err());
         let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
     }
+    /// Súbory pod `d` s obsahom (porovnanie „nič nepribudlo ani sa nezmenilo“).
+    fn obsah_stromu(d: &Path) -> Vec<(String, Vec<u8>)> {
+        fn prejdi(d: &Path, k: &Path, v: &mut Vec<(String, Vec<u8>)>) {
+            for e in fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    prejdi(&p, k, v);
+                } else {
+                    v.push((
+                        p.strip_prefix(k).unwrap().to_string_lossy().replace('\\', "/"),
+                        fs::read(&p).unwrap(),
+                    ));
+                }
+            }
+        }
+        let mut v = Vec::new();
+        prejdi(d, d, &mut v);
+        v.sort();
+        v
+    }
+
+    /// **H167 – nový PC × nový (aj starý) server:** `_domov` sa neprenáša ani jedným smerom – PC nič nenahrá, zo
+    /// servera (kópie od starého PC, iný obsah) nič nestiahne, žiadne `.zo-servera`, žiadny konflikt ani riadok,
+    /// ani pri ďalšej synchronizácii. Server `_domov` stále uvádza v zozname (starý PC).
+    #[test]
+    fn h167_domov_novy_pc_ignoruje_oba_smery() {
+        let (pc, srv) = (docasny("pc-domov"), docasny("srv-domov"));
+        zapis(&pc, "_domov/S3/APLIKACIA.TXT", "meno=Kino\r\n");
+        zapis(&pc, "_domov/_ikony-na-vyber/a.png", "png");
+        zapis(&pc, "_Domov/S2/IKONA.png", "png s2");
+        // kópie, ktoré na server nahral starý PC (iný, dlhší obsah)
+        zapis(&srv, "_domov/S3/APLIKACIA.TXT", "meno=Moja aplikácia – staršie meno\r\n");
+        zapis(&srv, "_domov/S2/IKONA.PNG", "starsia ikona");
+        assert!(len_na_pc("_domov/S3/APLIKACIA.TXT") && len_na_pc("_DOMOV/x") && !len_na_pc("_domovy/x"));
+        assert!(zoznam(&srv).contains_key("_domov/S3/APLIKACIA.TXT"), "server _domov uvádza (starý PC)");
+        let zoznam_srv = crate::zoznam::Zoznam::otvor(&srv).unwrap();
+        let mut sv = Miestny { koren: srv.clone(), zoznam: zoznam_srv };
+        synchronizuj(&mut sv, &pc).unwrap();
+        let (pred_pc, pred_srv) = (obsah_stromu(&pc), obsah_stromu(&srv));
+        assert!(
+            pred_pc.iter().all(|(c, _)| !c.contains(".zo-servera") && !c.contains(".z-pc")),
+            "{pred_pc:?}"
+        );
+        assert!(pred_srv.iter().all(|(c, _)| !c.contains(".z-pc") && !c.contains("ikony-na-vyber")));
+        for _ in 0..2 {
+            let v = synchronizuj(&mut sv, &pc).unwrap();
+            assert_eq!(v, Vysledok::default(), "každú minútu nič");
+        }
+        assert_eq!(obsah_stromu(&pc), pred_pc);
+        assert_eq!(obsah_stromu(&srv), pred_srv);
+        assert_eq!(fs::read_to_string(pc.join("_domov/S3/APLIKACIA.TXT")).unwrap(), "meno=Kino\r\n");
+        let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
+    }
+
+    /// **H167 – starý PC (pred H162) × nový server:** server `_domov` prijme ako doteraz (bez chyby a riadku) a pri
+    /// ďalšej synchronizácii sa nič neprenáša znova – žiadne opakovanie každú minútu.
+    #[test]
+    fn h167_domov_stary_pc_novy_server_bez_opakovania() {
+        let (pc, srv) = (docasny("pc-domov-stary"), docasny("srv-domov-novy"));
+        zapis(&pc, "_domov/S3/APLIKACIA.TXT", "meno=Kino\r\n");
+        zapis(&pc, "_domov/_ikony-na-vyber/a.png", "png");
+        let zoznam_srv = crate::zoznam::Zoznam::otvor(&srv).unwrap();
+        let mut sv = Miestny { koren: srv.clone(), zoznam: zoznam_srv };
+        let v = synchronizuj_s(&mut sv, &pc, false).unwrap();
+        assert!(v.konflikty.is_empty(), "{v:?}");
+        assert!(v.nahrate_b > 0);
+        assert_eq!(fs::read_to_string(srv.join("_domov/S3/APLIKACIA.TXT")).unwrap(), "meno=Kino\r\n");
+        for _ in 0..2 {
+            assert_eq!(synchronizuj_s(&mut sv, &pc, false).unwrap(), Vysledok::default(), "každú minútu nič");
+        }
+        // potom nový PC na tom istom priečinku: nič nové, nič nezmizne
+        let pred = obsah_stromu(&pc);
+        assert_eq!(synchronizuj(&mut sv, &pc).unwrap(), Vysledok::default());
+        assert_eq!(obsah_stromu(&pc), pred);
+        let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
+    }
+
     /// Spotreba limitu (okno zberača) sa nikam neprenáša: PC ju na server nenahrá, zo servera sa nestiahne a server
     /// ju nevydá ani neprijme.
     #[test]

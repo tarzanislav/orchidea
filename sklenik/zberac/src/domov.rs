@@ -7,7 +7,8 @@
 //!   ([`kd::vyber_ikonu`]), skryté súbory nie, `_ikony-na-vyber` nie) a drží
 //!   ho v pamäti, kým sa nezmení podpis priečinka (veľkosti a časy súborov – [`kd::podpis`]); obsah sa teda číta len
 //!   po zmene. **Na PC sa nič nevytvára ani nemaže** – `_domov` zberač len číta a synchronizácia meraní ho vynecháva
-//!   (`synchronizacia::vynechat`): zmenený text by inak na PC priniesol kópiu `.zo-servera`.
+//!   ([`crate::synchronizacia::len_na_pc`] – oba smery, len PC; server ho od starého PC prijíma ako doteraz – H167):
+//!   zmenený text by inak na PC priniesol kópiu `.zo-servera`.
 //! - **PC → server** ([`Domov::posli_serveru`]): pri každej synchronizácii (raz za minútu) sa PC opýta na odtlačok
 //!   balíka servera ([`kd::ZIADOST_ODTLACOK`]) a pri rozdiele pošle celý balík ([`kd::ZIADOST_NASTAV`]). Prázdny
 //!   alebo chýbajúci `_domov` = balík „nič“ – aj ten sa pošle (krabičky potom použijú kartu a balík .deb).
@@ -149,10 +150,13 @@ mod skusky {
     use super::*;
     use std::fs;
 
+    /// Dočasný priečinok skúšky – vo WebAssembly (WASI) v pracovnom priečinku (temp_dir tam nie je).
     fn docasny(meno: &str) -> std::path::PathBuf {
+        let zaklad =
+            if cfg!(target_family = "wasm") { std::path::PathBuf::from(".") } else { std::env::temp_dir() };
         let n =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let d = std::env::temp_dir().join(format!("orchidea-zberac-domov-{meno}-{n}"));
+        let d = zaklad.join(format!("orchidea-zberac-domov-{meno}-{n}"));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
