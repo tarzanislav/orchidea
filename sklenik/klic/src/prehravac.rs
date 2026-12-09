@@ -1619,6 +1619,10 @@ fn slucka(
             let na_rovine =
                 kopia_na_rovine(snimky.kopia.as_ref().map(|k| k.fb()), obrazovka.zobrazena_snimka());
             dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, uvolni, poradie, na_rovine)?;
+            // H152 (nález H150 D4): reštart po otvorení na obraze I po lehote – do konca prúdu len skutočný kľúč
+            if brana.zlyhanie_dekodera(true) {
+                println!("FILM_BRANA_LEHOTA_I vypnuta dovod=restart");
+            }
             straz.zatvorena("bez_obrazu", ZDROJ_PRUD, true, brana, Instant::now());
             brana.novy_dekoder();
             v_dekoderi.clear();
@@ -1771,7 +1775,13 @@ fn slucka(
                         }
                     }
                 }
-                UdalostDekodera::Chybna => v.chybnych += 1,
+                UdalostDekodera::Chybna => {
+                    v.chybnych += 1;
+                    // H152 (nález H150 D4): chybná snímka za obrazom I po lehote – ďalej len skutočný kľúč
+                    if brana.zlyhanie_dekodera(false) {
+                        println!("FILM_BRANA_LEHOTA_I vypnuta dovod=chyba");
+                    }
+                }
                 UdalostDekodera::Koniec => koniec_dekodera = true,
             }
         }
