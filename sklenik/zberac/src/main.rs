@@ -20,11 +20,16 @@
 //! `media.txt` – nástroj CI).
 //!
 //! R264: aktualizácie krabičiek a samotného zberača z podpriečinka `_aktualizacia` (pozri [`aktualizacia`]).
+//!
+//! H162: meno a ikona dlaždíc S2 a S3 na Domove pre všetky krabičky z podpriečinka `_domov` (pozri [`domov`]) – PC
+//! ho len číta, serveru ho posiela ako balík pri synchronizácii, krabičkám ho dáva server (alebo PC bez servera).
 
 // Windows: program s oknom – pri spustení dvojklikom bez čierneho okna konzoly (skúšky ostávajú v konzole)
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod aktualizacia;
+// H162: meno a ikona dlaždíc S2 a S3 na Domove z priečinka `_domov` – balík PC → server → krabičky
+mod domov;
 // H91: karta Prehľad – ako krabička naozaj beží (súhrn denníka servera po krabičkách)
 #[cfg(any(windows, test))]
 mod beh;
@@ -464,6 +469,7 @@ fn main() {
         // H17: nastavenie služby sledovania pozretého – priečinok nastavenia ORCHIDEA (PC %APPDATA%\ORCHIDEA, server
         // /run/orchidea-zberac v pamäti), nikdy priečinok MERANIA
         sledovanie: sledovanie::subor(),
+        domov: Default::default(),
     });
     // A3 (2. 12.): server sleduje od štartu aj krabičky známe zo skladu (priečinok „NN …“), posledný čas z denníka
     if z.server {
@@ -564,6 +570,7 @@ fn main() {
             let mut neuspechy = 0u32;
             let mut chyba_prevzatia = String::new();
             let mut chyba_sledovania = String::new();
+            let mut chyba_domova = String::new();
             // ohlásený stav (None = po štarte ešte nič) – riadok do denníka len pri zmene
             let mut ohlasene: Option<bool> = None;
             loop {
@@ -607,6 +614,24 @@ fn main() {
                                     }
                                     Err(_) => {}
                                 }
+                            }
+                            // H162: balík `_domov` (meno a ikona dlaždíc S2 a S3) – serveru len pri inom odtlačku (do
+                            // denníka len áno/nie a rozmer ikony, rovnaká chyba len raz)
+                            match z.domov.posli_serveru(&mut sv, &z.sklad.koren) {
+                                Ok(Some(a)) => {
+                                    chyba_domova.clear();
+                                    hlas(&format!(
+                                        "domov: balík _domov odovzdaný serveru ({}, odtlačok {})",
+                                        a.popis,
+                                        sklenik_korene::domov::kratky(&a.odtlacok)
+                                    ))
+                                }
+                                Ok(None) => chyba_domova.clear(),
+                                Err(e) if e != chyba_domova => {
+                                    hlas(&format!("domov: {e}"));
+                                    chyba_domova = e;
+                                }
+                                Err(_) => {}
                             }
                             // R272: novú verziu zberača pre Windows si PC prevezme zo servera (inštalácia sama – H25,
                             // kliknutím v okne alebo pri ďalšom spustení)
@@ -825,6 +850,107 @@ mod skusky {
         d
     }
 
+    /// H162: balík `_domov` PC → server → krabička na slučke (kľúč domácnosti): synchronizácia `_domov` neprenáša
+    /// (na PC nič nepribudne), PC pošle balík, krabička ho dostane celý len pri inom odtlačku; server po reštarte
+    /// (bez PC) dáva posledný; cudzí kľúč nič nevydá; PC bez servera dáva balík krabičke priamo.
+    #[test]
+    fn h162_domov_pc_server_krabicka_cez_slucku() {
+        use sklenik_korene::domov as kd;
+        let (ds, dp) = (docasny("domov-server"), docasny("domov-pc"));
+        let kluc = [7u8; 32];
+        let novy_zberac = |koren: &std::path::Path, server: bool| {
+            Arc::new(siet::Zberac {
+                sklad: sklad::Sklad::novy(koren).unwrap(),
+                ponuky: aktualizacia::Ponuky::novy(koren),
+                kluc: Box::new(move || Some(kluc)),
+                cas: || (2026, 12, 9, 15, 0, 0),
+                hlas: Box::new(|_| {}),
+                server,
+                server_nazive: Default::default(),
+                spojenia: Default::default(),
+                sledovanie: None,
+                domov: Default::default(),
+            })
+        };
+        let Some((a, _, p)) = na_slucke(novy_zberac(&ds, true)) else {
+            eprintln!("slučka nie je dostupná – skúška vynechaná");
+            return;
+        };
+        let adresa = SocketAddr::from((a, p));
+        // PC: _domov s menom a syntetickou ikonou S3, výber ikon a pokyny
+        let s3 = dp.join("_domov").join("S3");
+        std::fs::create_dir_all(dp.join("_domov").join("_ikony-na-vyber")).unwrap();
+        std::fs::create_dir_all(&s3).unwrap();
+        std::fs::write(dp.join("_domov").join("CITAJ-MA.txt"), "pokyny").unwrap();
+        std::fs::write(dp.join("_domov").join("_ikony-na-vyber").join("a.png"), b"\x89PNG").unwrap();
+        std::fs::write(s3.join("APLIKACIA.TXT"), "\u{feff}# poznámka\r\nmeno=Kino\r\n").unwrap();
+        let mut ikona = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+        ikona.extend_from_slice(b"IHDR");
+        ikona.extend_from_slice(&[0, 0, 0, 96, 0, 0, 0, 96, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        std::fs::write(s3.join("IKONA.PNG"), &ikona).unwrap();
+        let na_pc = |d: &std::path::Path| {
+            let mut v: Vec<_> = walk(d);
+            v.sort();
+            v
+        };
+        let mut sv = synchronizacia::SietovyServer { adresa, kluc, nonce: synchronizacia::Nonce::default() };
+        synchronizacia::synchronizuj(&mut sv, &dp).unwrap();
+        assert!(!ds.join("_domov").exists(), "synchronizácia _domov neprenáša");
+        // stav PC po prvej synchronizácii (zoznam zariadení vzniká synchronizáciou – nie H162)
+        let pred = na_pc(&dp);
+        let dpc = domov::Domov::default();
+        let odovzdany = dpc.posli_serveru(&mut sv, &dp).unwrap().expect("odovzdaný serveru");
+        // ďalšia synchronizácia: na PC nič nepribudlo ani nezmizlo (slot servera sa nevracia)
+        synchronizacia::synchronizuj(&mut sv, &dp).unwrap();
+        assert_eq!(na_pc(&dp), pred);
+        // krabička bez balíka dostane celý (overený kľúčom domácnosti)
+        let krabicka = |odtlacok: &str, kluc: [u8; 32], adresa: SocketAddr| {
+            let s = Sprava::nova()
+                .s("zariadenie", "Amlogic X96")
+                .s("meno", "x96")
+                .s("mac", "02:00:00:00:00:02")
+                .s("ziadost", kd::ZIADOST)
+                .s(kd::POLE_ODTLACKU, odtlacok);
+            zber::poziadaj(adresa, &kluc, &[3; 12], &s, Duration::from_secs(3))
+        };
+        let d = krabicka("", kluc, adresa).unwrap();
+        let kd::Odpoved::Novy(b, zapis) = kd::rozober_odpoved(&d).unwrap() else { panic!("bez balíka") };
+        assert_eq!(b.s3.meno().as_deref(), Some("Kino"));
+        assert_eq!(kd::odtlacok(&zapis), odovzdany.odtlacok);
+        assert!(
+            krabicka(&odovzdany.odtlacok, kluc, adresa).unwrap().is_empty(),
+            "rovnaký odtlačok – bez zmeny"
+        );
+        assert!(krabicka("", [1; 32], adresa).is_err(), "cudzí kľúč");
+        // reštart servera bez PC: nový zberač na tom istom priečinku dáva posledný balík
+        let Some((a2, _, p2)) = na_slucke(novy_zberac(&ds, true)) else { return };
+        let d = krabicka("", kluc, SocketAddr::from((a2, p2))).unwrap();
+        assert_eq!(kd::odtlacok(&d), odovzdany.odtlacok);
+        // server nebeží, krabičke odpovedá PC priamo z _domov
+        let pc = novy_zberac(&dp, false);
+        pc.server_nazive.store(false, std::sync::atomic::Ordering::Relaxed);
+        let Some((a3, _, p3)) = na_slucke(pc) else { return };
+        let d = krabicka("", kluc, SocketAddr::from((a3, p3))).unwrap();
+        assert_eq!(kd::odtlacok(&d), odovzdany.odtlacok);
+    }
+
+    /// Všetky súbory pod `d` (relatívne cesty).
+    fn walk(d: &std::path::Path) -> Vec<String> {
+        fn prejdi(d: &std::path::Path, k: &std::path::Path, v: &mut Vec<String>) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    prejdi(&p, k, v);
+                } else {
+                    v.push(p.strip_prefix(k).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let mut v = Vec::new();
+        prejdi(d, d, &mut v);
+        v
+    }
+
     /// A11: záložný zberač na PC nájde server (vlastné hľadanie), krabičke odpovedá len server, synchronizácia cez sieť
     /// overená kľúčom domácnosti; s cudzím kľúčom server nič nevydá.
     #[test]
@@ -841,6 +967,7 @@ mod skusky {
             server_nazive: Default::default(),
             spojenia: Default::default(),
             sledovanie: None,
+            domov: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -914,6 +1041,7 @@ mod skusky {
             server_nazive: Default::default(),
             spojenia: Default::default(),
             sledovanie: None,
+            domov: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -968,6 +1096,7 @@ mod skusky {
             server_nazive: std::sync::atomic::AtomicBool::new(false),
             spojenia: Default::default(),
             sledovanie: None,
+            domov: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z.clone()) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1040,6 +1169,7 @@ mod skusky {
             server_nazive: Default::default(),
             spojenia: Default::default(),
             sledovanie: None,
+            domov: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1144,6 +1274,7 @@ mod skusky {
             server_nazive: Default::default(),
             spojenia: Default::default(),
             sledovanie: None,
+            domov: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1256,6 +1387,7 @@ mod skusky {
             server_nazive: Default::default(),
             spojenia: Default::default(),
             sledovanie: None,
+            domov: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1316,6 +1448,7 @@ mod skusky {
                 server_nazive: Default::default(),
                 spojenia: Default::default(),
                 sledovanie: Some(subor.to_path_buf()),
+                domov: Default::default(),
             })
         };
         let Some((a, _, p)) = na_slucke(zberac(&ds, true, &subor_servera)) else {

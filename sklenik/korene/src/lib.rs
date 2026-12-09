@@ -14,6 +14,8 @@
 pub mod aktualizacia;
 /// Miestny čas SEČ/SELČ (R277).
 pub mod cas;
+/// H162: meno a ikona dlaždíc S2 a S3 na Domove zo zdieľaného priečinka `_domov` – balík PC → server → krabičky.
+pub mod domov;
 /// Kontrola súborového systému FAT len čítaním (fatgen103) – karty krabičiek pri štarte (1. 12. 2026).
 pub mod kontrola_fat;
 /// A18: skúšobné médiá mimo balíka aktualizácie – zoznam, sklad podľa odtlačku, sťahovanie od zberača (4. 12. 2026).
