@@ -10,8 +10,17 @@ Z `_dennik-servera.txt` (riadky `YYYY-MM-DD HH:MM:SS  <krabička> (<id>): <riado
 3. zvuk (FILM_ZVUK*, riadky HLS, jazyk),
 4. obraz (FILM_OBRAZOVKA, FILM_ZACIATOK_OBRAZU s vyhodnotením podľa pravidiel H127 – `zaciatok_obrazu.rs`),
 5. IPTV (prvá snímka po prepnutí, IPTV_UPOZORNENIE, pamäť staníc, VOD, CEC_CISLICA),
-6. Domov (DOMOV_POKOJ, odozva kláves → obraz, S3, plagáty, chyby siete),
-7. upozornenia (FILM_CHYBA, pády, reštarty, zhoršenia strážcu).
+6. Domov (DOMOV_POKOJ, šetrič na menšej rovine SETRIC – trvanie, návrat, teplota pred/počas, odozva kláves → obraz,
+   S3, plagáty, chyby siete),
+7. upozornenia (FILM_CHYBA, pády, reštarty, zhoršenia strážcu, S3 – treba nové párovanie, lehota obrazu I),
+8. S3 – tokeny a párovanie (H153, H156), titulky (H154), náhľady (H147),
+a na konci „Kľúčové otázky skúšky 9. 12.“ – automatické odpovede áno / nie / nevieme.
+
+H160 (9. 12.): riadky, ktoré pribudli v KLÍČi 9. 12. – `SETRIC zaciatok/koniec` (H145), `zmiesanie=` vo FILM
+a FILM_ZVUK (H146), `S3: náhľady`, `PLAGATY … nahlad=`, `plagáty: … vlakien=` (H147/H149), `FILM_BRANA` s čakaním na
+údaje, `FILM_BRANA_LEHOTA_I`, `FILM_BRANA_SUHRN … i_po_lehote …` (H148/H152), tokeny S3 a dôvody odhlásenia,
+`TV PANIKA` (H153/H156), titulky S3 (H154), `FILM_CHLAD … dno_jadier rozbeh_vyn hladovanie_vyn` a zmeny strážcu
+„ďalší film rovnakého druhu“ (H133/H139/H141), `FILM_SPANOK zdroj=`, `FILM_DRZANIE … snimka=kopia` (H136/H141).
 
 Súkromie: vypisujú sa len čísla, slová z pevného slovníka a číslo krabičky – nikdy adresy, tokeny, mená titulov
 ani id krabičiek (MAC). Voľný text (FILM_CHYBA, dôvody) prechádza cez `bezpecny_text`. Súbor sa len číta – nástroj
@@ -34,8 +43,9 @@ from pathlib import Path
 
 # koniec hlavičky riadka: „ (<id krabičky>): “ – id je MAC so spojovníkmi (zberač) alebo dvojbodkami
 ID_KRABICKY = re.compile(r" \([0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5}\): ")
-# predpony zdroja riadka: Domov/prehrávač (`TV (A8): TV …`), skúška A6 (`film (A6): …`), stdout KLÍČa (`KLÍČ: …`)
-PREDPONA = re.compile(r"^(?:KLÍČ: )?(?:(?:TV|film) \(A\d+[a-z]?\): )?(?:TV )?")
+# predpony zdroja riadka: Domov/prehrávač (`TV (A8): TV …`), skúška A6 (`film (A6): …`), stdout KLÍČa (`KLÍČ: …`);
+# H160: aj dvojité `TV TV …` (Domov píše `TV IPTV logá`, `TV PANIKA`, `TV S3: skúška spojenia` s vlastným „TV “)
+PREDPONA = re.compile(r"^(?:KLÍČ: )?(?:(?:TV|film) \(A\d+[a-z]?\): )?(?:TV )*")
 # pole kľúč=hodnota (kľúč môže mať lomku: `obr/s`, `cakanie_ms_p50/p95`)
 POLE = re.compile(r"([A-Za-z_][A-Za-z0-9_/]*)=(\S*)")
 
@@ -216,6 +226,33 @@ def krivka(hodnoty, najviac=12):
     return " → ".join(ds(x) for x in h)
 
 
+def druh_zmeny_strazcu(dovod):
+    """H133/H139/H141: druh zmeny strážcu podľa dôvodu v zátvorke riadka `strážca: chladné prehrávanie – …` (texty
+    `strazca.rs`: `riadok_zmeny`, `skonci`)."""
+    if dovod.startswith("začiatok filmu"):
+        return "začiatok filmu – teplá krabička" if "teplá krabička" in dovod else "začiatok filmu"
+    if dovod.startswith("ďalší film rovnakého druhu"):
+        m = re.search(r"rozbeh na (\d+) jadr", dovod)
+        return f"ďalší film rovnakého druhu – rozbeh na {m.group(1)} jadrách" if m else "ďalší film rovnakého druhu"
+    if dovod.startswith("hladovanie siete"):
+        return "hladovanie siete – druhé jadro"
+    if dovod.startswith("úsek na dne bez vynechaných"):
+        return "úsek na dne bez vynechaných – 1 jadro"
+    if dovod.startswith("zhoršenie"):
+        return "zhoršenie"
+    if dovod.startswith("predpoveď"):
+        return "predpoveď"
+    if dovod.startswith("pokoj"):
+        return "pokoj"
+    if "normál" in dovod:
+        return "koniec – normál"
+    return "iné"
+
+
+def p50(hodnoty):
+    return cs(percentil(hodnoty, 50)) if hodnoty else "–"
+
+
 # ---------------------------------------------------------------------------------------------- model
 
 
@@ -253,6 +290,7 @@ class Film:
         self.obnovene = []
         self.sw = []
         self.obnova_spojenia = 0
+        self.brana_suhrn = None  # H148/H152: polia FILM_BRANA_SUHRN
 
     # --- odvodené hodnoty
     def nazov_zdroja(self):
@@ -363,6 +401,24 @@ class Rozbor:
         self.poistky = []
         self.verzie = []
         self.ostatne_tagy = {}
+        # H160: riadky, ktoré pribudli 9. 12. (H145–H156)
+        self.pauza_s3_od = None  # (ts, film) poslednej `S3_PRIEBEH udalost=pause` bez ďalšej udalosti
+        self.pauzy_s3_dlzky = []  # (ts, film, s, ďalšia udalosť)
+        self.setric = []  # (ts, „zaciatok“ | „koniec“, polia) – H145
+        self.brana_lehota_i = []  # (ts, film, dôvod) – H152 FILM_BRANA_LEHOTA_I
+        self.strazca_druhy = []  # (ts, film, druh zmeny) – H133/H139/H141
+        self.s3_nahlady = []  # (ts, text) – H147 `S3: náhľady – …`
+        self.plagaty_vlakna = []  # (ts, vlákien, jadrá prítomné, zapnuté) – H147/H149
+        self.plagaty_nahlad_nejde = []  # (ts, skupina, dôvod) – H147 náhľady servera odmietnuté
+        self.s3_token_zdroj = []  # (ts, zdroj) – H153 `S3: token obnovený (zdroj=…)`
+        self.s3_zamok = []  # ts – H156 `S3: čakám na zámok tokenov`
+        self.s3_skuska_vlakno = []  # ts – H153 skúška spojenia, vlákno S3 už beží
+        self.s3_odhlasenie = []  # (ts, dôvod) – H156: treba nové párovanie
+        self.s3_odhlasenie_vlastnik = []  # (ts, text) – odhlásenie z ponuky (nie chyba)
+        self.s3_parovanie = []  # ts – párovanie schválené
+        self.s3_koniec_procesu = []  # (ts, text) – obnova tokenu pri konci Domova
+        self.s3_panika = []  # (ts, text) – H156 vlákno S3 skončilo po panike
+        self.titulky = []  # (ts, druh, číslo, ms, id) – H154 (id sa nikdy nevypisuje, len počíta)
 
     # --- filmy
     def _novy(self, ts, zo_kontextu=False):
@@ -413,8 +469,17 @@ class Rozbor:
         if t.startswith("S3_PRIEBEH "):
             p = polia(t)
             f = self.film_pre(ts)
-            if p.get("udalost") == "pause" and f:
-                f.pauzy_s3 += 1
+            u = p.get("udalost")
+            # H160: dĺžka pauzy = od `pause` po ďalšiu udalosť (progress, stop) – aj pre verzie pred H136
+            if self.pauza_s3_od and u != "pause":
+                od_ts, cf = self.pauza_s3_od
+                self.pauzy_s3_dlzky.append((od_ts, cf, sekundy(ts) - sekundy(od_ts), bezpecne_slovo(u or "?")))
+                self.pauza_s3_od = None
+            if u == "pause":
+                if f:
+                    f.pauzy_s3 += 1
+                if not self.pauza_s3_od:
+                    self.pauza_s3_od = (ts, f.cislo if f else None)
             return
         if t.startswith("HLS: ") or t.startswith("TS: "):
             return self._hls(ts, t)
@@ -424,6 +489,17 @@ class Rozbor:
                                  cele(polia(t).get("rozdiel_ms")))
         if t.startswith("IPTV"):
             return self._iptv(ts, t)
+        if t.startswith("SETRIC zaciatok") or t.startswith("SETRIC koniec"):
+            # H145: šetrič Domova na menšej rovine (`setric_rovina.rs`)
+            self.setric.append((ts, "zaciatok" if t.startswith("SETRIC zaciatok") else "koniec", polia(t)))
+            return
+        if t.startswith("PANIKA vlákno"):
+            # H156: `TV PANIKA vlákno <meno> – <súbor:riadok>` – len meno vlákna a meno súboru kódu s riadkom
+            m = re.match(r"PANIKA vlákno (\S+)", t)
+            miesto = re.search(r"([A-Za-z0-9_\-]+\.rs):(\d+)", t)
+            self.pady.append((ts, f"PANIKA vlákno {bezpecne_slovo(m.group(1) if m else '?')} – "
+                                  f"{miesto.group(1) + ':' + miesto.group(2) if miesto else '?'}"))
+            return
         if t.startswith("S3"):
             return self._s3(ts, t)
         if t.startswith("PRUD_ZVUK_VOLBA"):
@@ -447,6 +523,15 @@ class Rozbor:
             if m:
                 ks, siet, ch, pr, na = m.groups()
                 self.plagaty_davky.append((ts, int(ks), int(siet), int(pr), int(na), int(ch or 0)))
+            # H147/H149: `plagáty: RAM … ; vlakien=3 (jadrá prítomné 4, zapnuté 1)` pri štarte služby
+            m = re.search(r"vlakien=(\d+) \(jadrá prítomné (\d+|\?), zapnuté (\d+)\)", t)
+            if m:
+                self.plagaty_vlakna.append((ts, m.group(1), m.group(2), m.group(3)))
+            # H147: `plagáty: <skupina> – zmenšené zo servera nejdú (HTTP 403 …) – ďalej len originály …` (aj z karty:
+            # `… nejdú (z karty: …, pred N h) – len originály`); nie súhrn dávky `…; zmenšené zo servera nejdú N (…)`
+            m = re.match(r"plagáty: (\S+) – zmenšené zo servera nejdú \((.*?)\) – (?:ďalej )?len originály", t)
+            if m:
+                self.plagaty_nahlad_nejde.append((ts, bezpecne_slovo(m.group(1)), bezpecny_text(m.group(2), 80)))
             return self._siet(ts, t)
         if t.startswith("štart Domova") or t.startswith("návrat (Domov)") or t.startswith("Domov: pomalé"):
             self.domov_cas.append((ts, t))
@@ -494,6 +579,7 @@ class Rozbor:
         f = self.film_pre(ts)  # aj „koniec filmu – normál“ po FILM_VYSLEDOK patrí filmu, ktorý skončil
         if f:
             f.strazca.append((ts, strop, jadra, dovod))
+        self.strazca_druhy.append((ts, f.cislo if f else None, druh_zmeny_strazcu(m.group(3))))  # druh z celého textu
         if dovod.startswith("zhoršenie"):
             self.zhorsenia.append((ts, f.cislo if f else None, strop, jadra, dovod))
 
@@ -590,6 +676,13 @@ class Rozbor:
         elif tag == "FILM_OBNOVA":
             if f:
                 f.obnova_spojenia += 1
+        elif tag == "FILM_BRANA_SUHRN":
+            # H148/H152: súhrn brány za film – obraz I po lehote, reštarty a chyby po ňom, lehota vypnutá
+            if f:
+                f.brana_suhrn = p
+        elif tag == "FILM_BRANA_LEHOTA_I":
+            # H152: `FILM_BRANA_LEHOTA_I vypnuta dovod=restart|chyba` – do konca prúdu len skutočný kľúč
+            self.brana_lehota_i.append((ts, cf, bezpecne_slovo(p.get("dovod", "?"))))
         else:
             self.ostatne_tagy[tag] = self.ostatne_tagy.get(tag, 0) + 1
 
@@ -693,6 +786,8 @@ class Rozbor:
         self._siet(ts, t)
 
     def _s3(self, ts, t):
+        if self._s3_novy(ts, t):
+            return
         m = re.match(
             r"S3: film – prehrávač spustený \(UlohaS3\((\w+), dĺžka Some\((\d+)\) ms, pokračovať Some\((\d+)\)", t
         )
@@ -734,6 +829,118 @@ class Rozbor:
             self.s3_token.append((ts, int(m.group(1)) if m else None, zlyhala))
             return
         self._siet(ts, t)
+
+    def _s3_novy(self, ts, t):
+        """H160: riadky S3 z 9. 12. – náhľady (H147), tokeny a párovanie (H153, H156), titulky (H154). `True` = riadok
+        spracovaný. Id titulkov (`emb_…`, `ext_…`) sa nikdy nevypisuje – len počíta."""
+        if t.startswith("S3: titulky "):
+            return self._titulky(ts, t)
+        if t.startswith("S3: náhľady – "):
+            r = t[len("S3: náhľady – "):]
+            m = re.match(r"šírky (\d+) \((\d+)–(\d+)\)", r)
+            if m:
+                text = f"šírky {m.group(1)} ({m.group(2)}–{m.group(3)})"
+            elif r.startswith("žiadne"):
+                text = "žiadne" + (" (server pole image_widths neposlal)" if "image_widths" in r else "")
+            elif "/setup nedostupné" in r:
+                d = re.search(r"nedostupné \((.*?)\) →", r)
+                text = f"/setup nedostupné ({bezpecny_text(d.group(1), 40) if d else '?'}) → sondovanie"
+            elif "bez poľa image_widths" in r:
+                text = "/setup bez poľa image_widths → sondovanie"
+            else:
+                text = bezpecny_text(r, 60)
+            self.s3_nahlady.append((ts, text))
+            return True
+        m = re.match(r"S3: token obnovený \(zdroj=(\w+)\)", t)
+        if m:
+            self.s3_token_zdroj.append((ts, bezpecne_slovo(m.group(1))))
+            return True
+        if t.startswith("S3: čakám na zámok tokenov"):
+            self.s3_zamok.append(ts)
+            return True
+        if t.startswith("S3: skúška spojenia – vlákno S3 už beží"):
+            self.s3_skuska_vlakno.append(ts)
+            return True
+        if t.startswith("S3: párovanie schválené"):
+            self.s3_parovanie.append(ts)
+            return True
+        if t.startswith("S3: odhlásené – adresa servera ostáva") or t.startswith("S3: odhlásiť"):
+            self.s3_odhlasenie_vlastnik.append((ts, "odhlásenie v Nastaveniach S3"))
+            return True
+        if t.startswith("S3: koniec procesu – "):
+            if "ešte beží" in t:
+                m = re.search(r"po (\d+) s ešte beží", t)
+                text = f"obnova tokenu po {m.group(1) if m else '?'} s ešte bežala – na karte môže ostať značka"
+            elif "dobehla" in t:
+                m = re.search(r"\((\d+) ms\)", t)
+                text = f"obnova tokenu dobehla a uložila sa ({m.group(1) if m else '?'} ms)"
+            else:
+                text = bezpecny_text(t[len("S3: koniec procesu – "):], 80)
+            self.s3_koniec_procesu.append((ts, text))
+            return True
+        if "(panika)" in t and t.startswith("S3: vlákno S3 skončilo"):
+            self.s3_panika.append((ts, "vlákno S3 skončilo po panike" + (" – spúšťam nové" if "spúšťam" in t else "")))
+            return True
+        # H156: prečo treba nové párovanie – dôvod presne (pád uprostred obnovy ≠ server odmietol)
+        if t.startswith("S3: pád uprostred obnovy"):
+            self.s3_odhlasenie.append((ts, "pád uprostred obnovy tokenu (značka na karte)"))
+            return True
+        if t.startswith("S3: odpoveď na obnovu tokenu sa stratila"):
+            self.s3_odhlasenie.append((ts, "odpoveď na obnovu tokenu sa stratila alebo je neistá"))
+            return True
+        m = re.match(r"S3: server odmietol obnovovací token \(([^)]*)\)", t)
+        if m:
+            kod = bezpecne_slovo(m.group(1).replace(" ", "_"))
+            self.s3_odhlasenie.append((ts, f"server odmietol obnovovací token ({kod})"))
+            return True
+        if "treba nové párovanie" in t:
+            # následok (priebeh, obnova, otvorenie) – len začiatok riadka po „ (“ alebo „ – “, bez adries
+            co = re.split(r" \(| – ", t[len("S3: "):], maxsplit=1)[0]
+            self.s3_odhlasenie.append((ts, "následok: " + bezpecny_text(co, 50)))
+            return True
+        return False
+
+    def _titulky(self, ts, t):
+        """H154: `S3: titulky <id> – už sa sťahujú / 2 sťahovania bežia / miesto voľné / server neodpovedal / N kB za
+        M ms / chyba (…)`; `S3: titulky pre prehrávač (…)` – odovzdané prehrávaču."""
+        if t.startswith("S3: titulky pre prehrávač"):
+            b = re.search(r"(\d+) B\)", t)
+            self.titulky.append((ts, "pre prehrávač", int(b.group(1)) // 1024 if b else None, None, None))
+            return True
+        if t.startswith("S3: titulky sa nezapísali"):
+            self.titulky.append((ts, "nezapísali sa", None, None, None))
+            return True
+        m = re.match(r"S3: titulky (\S+) – (.*)", t)
+        if not m:
+            return False
+        ident, r = m.group(1), m.group(2)
+        cislo_, ms = None, None
+        if "vynechan" in r:
+            druh = "VYNECHANÉ"  # pred H154: „priveľa sťahovaní naraz, vynechané“
+        elif r.startswith("už sa sťahujú"):
+            druh = "už sa sťahujú (bez druhého)"
+        elif re.match(r"\d+ sťahovania bežia", r):
+            druh = "čaká na miesto"
+        elif r.startswith("miesto voľné"):
+            druh = "miesto voľné – spustené"
+        elif r.startswith("server neodpovedal"):
+            s = re.search(r"za (\d+) s", r)
+            cislo_ = int(s.group(1)) if s else None
+            druh = "server neodpovedal – opakuje" if "ešte raz" in r else "server neodpovedal – bez opakovania"
+        elif r.startswith("už nie sú zvolené"):
+            druh = "už nie sú zvolené"
+        elif re.match(r"\d+ kB", r):
+            k = re.match(r"(\d+) kB(?: za (\d+) ms)?", r)
+            cislo_ = int(k.group(1))
+            ms = int(k.group(2)) if k.group(2) else None
+            druh = "stiahnuté"
+        elif r.startswith("chyba"):
+            d = re.search(r"chyba \((.*)\)", r)
+            druh = "chyba: " + bezpecny_text(d.group(1) if d else "?", 50)
+        else:
+            druh = bezpecny_text(r, 50)
+        self.titulky.append((ts, druh, cislo_, ms, ident))
+        return True
 
     def _vstup(self, ts, t):
         m = re.match(r"vstup \(([^)]*)\): (kláves|pokoj|stlačenie) → (?:obraz|správca systému) (\d+) ms(.*)", t)
@@ -917,6 +1124,7 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
     o += tabulka(["#", "začiatok", "zdroj", "tok", "rozmer", "fps", "prvý obraz ms", "dĺžka s", "výsledok",
                   "teplota °C", "takt MHz min/priem/max", "jadrá min", "zobr./dek., vyn."], riadky)
     o.append("")
+    o += vypis_strazcu(r, filmy)
     for f in filmy:
         o += vypis_filmu(f)
 
@@ -928,6 +1136,13 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
     if pauzy:
         o.append("- pauzy: " + "; ".join(f"film {c}: S3_PRIEBEH pause {n}×, úsekov s pauza=ano {u}"
                                          for c, n, u in pauzy))
+        o.append("")
+    if r.pauzy_s3_dlzky:
+        d = [x[2] for x in r.pauzy_s3_dlzky]
+        dlhe = [x for x in r.pauzy_s3_dlzky if x[2] > 60]
+        o.append(f"- dĺžka pauz S3 (S3_PRIEBEH pause → ďalšia udalosť): {len(d)}×, p50/max {p50(d)}/{cs(max(d))} s; "
+                 f"nad 60 s {len(dlhe)}×" + (" (" + ", ".join(f"{hm(ts)} film {cf or '–'} {cs(s)} s → {u}"
+                                                            for ts, cf, s, u in dlhe[:8]) + ")" if dlhe else ""))
         o.append("")
     riadky = []
     for ts, cf, p in r.spanok:
@@ -953,6 +1168,11 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
                  f"vypnuté {p.get('vypnute', '?')}")
         elif druh == "upratanie":
             d = f"upratanie – na rovine ostala snímka: {bezpecne_slovo(p.get('snimka', '?'))}"
+            if p.get("snimka") == "kopia":
+                d += " (kópia po spánku dekodéra – H141)"
+        elif druh == "cudzia_snimka":
+            d = (f"cudzia snímka vypnutá {bezpecne_slovo(p.get('vypnute', '?'))} (dôvod "
+                 f"{bezpecne_slovo(p.get('dovod', '?'))})")
         else:
             d = f"{druh} {bezpecny_text(' '.join(f'{k}={v}' for k, v in p.items()), 60)}"
         riadky.append([hm(ts), cf or "–", "FILM_DRZANIE", d])
@@ -1008,6 +1228,7 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
     else:
         o.append("- posuny: žiadne")
     o.append("")
+    o += vypis_cakania(r, filmy)
 
     # 3. zvuk
     o += vypis_zvuku(r, filmy)
@@ -1056,13 +1277,42 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
     obn = [(f.cislo, f.obnova_spojenia) for f in filmy if f.obnova_spojenia]
     if obn:
         o.append("- FILM_OBNOVA (stanica sa pripájala znova): " + ", ".join(f"film {c}: {n}×" for c, n in obn))
+    # H160: S3 – nové párovanie musí byť vidieť (H156), panika vlákna S3, lehota obrazu I vypnutá (H152)
+    duvody = [x for x in r.s3_odhlasenie if not x[1].startswith("následok")]
+    if r.s3_odhlasenie:
+        o.append(f"- **S3 – treba nové párovanie: {len(r.s3_odhlasenie)}×** (dôvod {len(duvody)}×, následky "
+                 f"{len(r.s3_odhlasenie) - len(duvody)}×)")
+        for ts, t in r.s3_odhlasenie[:10]:
+            o.append(f"  - {hm(ts)} {t}")
+    else:
+        o.append("- S3 – treba nové párovanie: nie")
+    for ts, t in r.s3_koniec_procesu:
+        if "značka" in t:
+            o.append(f"- S3 koniec procesu Domova: {hm(ts)} {t}")
+    if r.s3_panika:
+        o.append(f"- S3 – panika vlákna S3: {len(r.s3_panika)}×"
+                 + "".join(f"\n  - {hm(ts)} {t}" for ts, t in r.s3_panika[:6]))
+    if r.brana_lehota_i:
+        o.append(f"- FILM_BRANA_LEHOTA_I vypnutá (H152 – po obraze I reštart/chyba dekodéra): "
+                 f"{len(r.brana_lehota_i)}× ("
+                 + ", ".join(f"{hm(ts)} film {cf or '–'} {d}" for ts, cf, d in r.brana_lehota_i[:8]) + ")")
     o.append("")
+
+    # 8. S3 (H147, H153, H154, H156)
+    o += vypis_s3(r)
+
+    # kľúčové otázky skúšky 9. 12.
+    o += klucove_otazky(r, filmy)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(o)) + "\n"
 
 
 def kluc_fakty(r, filmy):
-    """Najdôležitejšie čísla na prvý pohľad (podrobnosti v častiach 1–7)."""
+    """Najdôležitejšie čísla na prvý pohľad (podrobnosti v častiach 1–8, odpovede na konci)."""
     o = []
+    if r.s3_odhlasenie:
+        # H156: nové párovanie musí byť vidieť hneď – prvý z kľúčových faktov
+        ts, t = r.s3_odhlasenie[0]
+        o.append(f"- **POZOR – S3: treba nové párovanie** ({len(r.s3_odhlasenie)}×, prvé {hm(ts)}: {t})")
     s_teplotou = [(f.teplota()[1], f) for f in filmy if f.teplota()[1] is not None]
     if s_teplotou:
         t, f = max(s_teplotou, key=lambda x: x[0])
@@ -1087,6 +1337,7 @@ def kluc_fakty(r, filmy):
     domov = r.vstup.get(("Domov", "kláves"))
     if domov:
         o.append(f"- odozva Domova kláves → obraz (p50/p95/max ms): {p50_p95_max(domov)}")
+    o.append("- odpovede áno/nie/nevieme: časť „Kľúčové otázky skúšky 9. 12.“ na konci")
     return o
 
 
@@ -1103,8 +1354,10 @@ def vypis_filmu(f):
     if fp:
         zvuk = fp.get("zvuk", "")
         cesta = zvuk.split(":")[1] if ":" in zvuk else zvuk
+        zm = zmiesanie_filmu(f)
         o.append(f"- dekodér {bezpecne_slovo(fp.get('dekoder', '?'))}, režim {fp.get('rezim', '?')}, zvuk "
-                 f"{bezpecne_slovo(cesta)}, monotónne hodiny {fp.get('monotonne', '?')}")
+                 f"{bezpecne_slovo(cesta)}, monotónne hodiny {fp.get('monotonne', '?')}"
+                 + (f", zmiešanie na stereo {zm} (H146)" if zm else ""))
     tmin, tmax = f.teplota()
     kr = [rozsah(p.get("teplota"))[1] for _, p in f.useky]
     t = f"- teplota {ds(tmin)}–{ds(tmax)} °C"
@@ -1116,7 +1369,16 @@ def vypis_filmu(f):
         o.append(f"- FILM_CHLAD ({len(f.chlad)}×, posledný {hm(f.chlad[-1][0])}): teplota {posl.get('teplota', '?')}, "
                  f"sklon {posl.get('sklon', '?')} °C/min, ustáli sa {posl.get('ustali', '?')}, o 10 min "
                  f"{posl.get('o10min', '?')}, úroveň {posl.get('uroven', '?')}, rozhodnutie "
-                 f"{bezpecne_slovo(posl.get('rozhodnutie', '?'))}")
+                 f"{bezpecne_slovo(posl.get('rozhodnutie', '?'))}"
+                 + (f", dno jadier {posl.get('dno_jadier')}, úsekov s vynechanými – rozbeh "
+                    f"{posl.get('rozbeh_vyn', '?')}, hladovanie {posl.get('hladovanie_vyn', '?')}"
+                    if "dno_jadier" in posl else ""))
+        roz = {}
+        for _, p in f.chlad:
+            k = bezpecne_slovo(p.get("rozhodnutie", "?"))
+            roz[k] = roz.get(k, 0) + 1
+        if len(f.chlad) > 1:
+            o.append("- FILM_CHLAD rozhodnutia: " + ", ".join(f"{k} {n}×" for k, n in roz.items()))
         merane = [p.get("merane_mhz") for _, p in f.chlad if p.get("merane_mhz")]
         if merane:
             hodn = {}
@@ -1172,9 +1434,132 @@ def vypis_filmu(f):
         o.append(f"- FILM_SIET: spojení nové {n.get('spojeni_nove', '?')}, znova {n.get('spojeni_znova', '?')}; "
                  f"TLS chacha {n.get('tls_chacha', '?')}, aes {n.get('tls_aes', '?')} (aes_hw {n.get('aes_hw', '?')}); "
                  f"opakovaní {n.get('opakovani', '?')}")
+    if f.brana_suhrn and "i_po_lehote" in f.brana_suhrn:
+        b = f.brana_suhrn
+        o.append(f"- FILM_BRANA_SUHRN: otvorení {b.get('otvoreni', '?')}, poistka {b.get('poistka', '?')}, reštartov "
+                 f"{b.get('restartov', '?')}; obraz I po lehote {b.get('i_po_lehote', '?')}, reštartov po I "
+                 f"{b.get('restartov_po_i', '?')}, chýb po I {b.get('chyb_po_i', '?')}, I čiastočných "
+                 f"{b.get('i_ciastocnych', '?')}, lehota I {bezpecne_slovo(b.get('lehota_i', '?'))}")
     for ts, text in f.chyby:
         o.append(f"- FILM_CHYBA {hm(ts)}: {text}")
     o.append("")
+    return o
+
+
+def zmiesanie_filmu(f):
+    """H146: `zmiesanie=` z riadka FILM (pri štarte), inak z FILM_ZVUK (na konci); `None` = verzia pred H146."""
+    for z in (f.film or {}, f.zvuk or {}):
+        if "zmiesanie" in z:
+            return bezpecne_slovo(z["zmiesanie"])
+    return None
+
+
+def dekod_zvuku_30s(f):
+    """Priemer `dekod_zvuku_ms` za 30 s úsekov bez pauzy (None bez úsekov)."""
+    dz = [cele(p.get("dekod_zvuku_ms")) for _, p in f.useky if p.get("pauza") != "ano"]
+    dz = [x for x in dz if x is not None]
+    return sum(dz) / len(dz) if dz else None
+
+
+def vypis_strazcu(r, filmy):
+    """H133/H139/H141: zmeny strážcu podľa druhu a rozhodnutia FILM_CHLAD (dno jadier, rozbeh, hladovanie)."""
+    o = []
+    if r.strazca_druhy:
+        druhy = {}
+        for _, _, d in r.strazca_druhy:
+            druhy[d] = druhy.get(d, 0) + 1
+        o.append("- strážca – zmeny podľa druhu: "
+                 + ", ".join(f"{d} {n}×" for d, n in sorted(druhy.items(), key=lambda x: (-x[1], x[0]))))
+        dalsi = [(ts, cf, d) for ts, cf, d in r.strazca_druhy if d.startswith("ďalší film")]
+        if dalsi:
+            o.append(f"  - ďalší film rovnakého druhu (H141 – naučené ostáva): {len(dalsi)}× – "
+                     + ", ".join(f"{hm(ts)} film {cf or '–'}" for ts, cf, _ in dalsi[:10])
+                     + (" …" if len(dalsi) > 10 else ""))
+    chlad = [(f.cislo, p) for f in filmy for _, p in f.chlad]
+    if chlad:
+        roz = {}
+        for _, p in chlad:
+            k = bezpecne_slovo(p.get("rozhodnutie", "?"))
+            roz[k] = roz.get(k, 0) + 1
+        t = f"- FILM_CHLAD {len(chlad)}×: rozhodnutia " + ", ".join(
+            f"{k} {n}×" for k, n in sorted(roz.items(), key=lambda x: (-x[1], x[0])))
+        dno = [cele(p.get("dno_jadier")) for _, p in chlad]
+        dno = [x for x in dno if x is not None]
+        if dno:
+            rb = max(((cele(p.get("rozbeh_vyn")) or 0, c) for c, p in chlad), key=lambda x: x[0])
+            hl = max(((cele(p.get("hladovanie_vyn")) or 0, c) for c, p in chlad), key=lambda x: x[0])
+            t += (f"; dno jadier {min(dno)}–{max(dno)}; úsekov s vynechanými vysvetlených rozbehom najviac {rb[0]}"
+                  + (f" (film {rb[1]})" if rb[0] else "") + f", hladovaním siete najviac {hl[0]}"
+                  + (f" (film {hl[1]})" if hl[0] else ""))
+        else:
+            t += "; dno_jadier/rozbeh_vyn/hladovanie_vyn – nie sú (verzia pred H139)"
+        o.append(t)
+    if o:
+        o.append("")
+    return o
+
+
+def vypis_cakania(r, filmy):
+    """H148: čakanie po zatvorení brány – na údaje (prvý paket obrazu zo zdroja) vs. čisté čakanie na kľúč
+    (`cakanie_na_idr_ms − cakanie_na_udaje_ms`); posun s kópiou snímky namiesto čiernej."""
+    o = []
+    skupiny = {}
+    for f in filmy:
+        for _, p in f.brana:
+            skupiny.setdefault(bezpecne_slovo(p.get("dovod", "?")), []).append(p)
+    riadky = []
+    for dovod in sorted(skupiny, key=lambda d: ["start", "posun", "nespojitost", "bez_obrazu"].index(d)
+                        if d in ("start", "posun", "nespojitost", "bez_obrazu") else 9):
+        ps = skupiny[dovod]
+        spolu = [cele(p.get("cakanie_na_idr_ms")) for p in ps]
+        spolu = [x for x in spolu if x is not None]
+        nove = [p for p in ps if "cakanie_na_udaje_ms" in p]
+        udaje = [cele(p.get("cakanie_na_udaje_ms")) for p in nove]
+        ciste = [max(0, a - b) for a, b in ((cele(p.get("cakanie_na_idr_ms")), cele(p.get("cakanie_na_udaje_ms")))
+                                            for p in nove) if a is not None and b is not None]
+        udaje = [x for x in udaje if x is not None]
+        kluc = [cele(p.get("kluc_po_ms")) for p in nove]
+        kluc = [x for x in kluc if x is not None]
+        druh, zdroj = {}, {}
+        for p in ps:
+            if "druh" in p:
+                k = bezpecne_slovo(p["druh"])
+                druh[k] = druh.get(k, 0) + 1
+            if "zdroj" in p:
+                k = bezpecne_slovo(p["zdroj"])
+                zdroj[k] = zdroj.get(k, 0) + 1
+        riadky.append([dovod, len(ps), len(nove), p50_p95_max(spolu), p50_p95_max(udaje), p50_p95_max(ciste),
+                       f"{p50(kluc)} / {max(kluc) if kluc else '–'}",
+                       ", ".join(f"{k} {n}" for k, n in druh.items()) or "–",
+                       ", ".join(f"{k} {n}" for k, n in zdroj.items()) or "–"])
+    if riadky:
+        o.append("Čakanie po zatvorení brány (FILM_BRANA, H148 – ms p50 / p95 / max; čisté na kľúč = spolu − údaje):")
+        o.append("")
+        o += tabulka(["dôvod", "počet", "s rozpisom H148", "spolu", "na údaje", "čisté na kľúč",
+                      "kľúč po ms média p50 / max", "druh", "zdroj"], riadky)
+        for dovod in ("posun", "start"):
+            nove = [p for p in skupiny.get(dovod, []) if "cakanie_na_udaje_ms" in p]
+            u = sum(cele(p.get("cakanie_na_udaje_ms")) or 0 for p in nove)
+            s = sum(cele(p.get("cakanie_na_idr_ms")) or 0 for p in nove)
+            if nove and s > 0:
+                podiel = 100 * u / s
+                o.append(f"- {dovod}: z čakania spolu {s} ms je na údaje {ds(podiel, 0)} %, na kľúč "
+                         f"{ds(100 - podiel, 0)} % → [H] čaká sa najmä na "
+                         + ("údaje zo zdroja (sieť, server)" if podiel >= 50 else "kľúčovú snímku (skupina obrazov)"))
+        o.append("")
+    pos = [p for _, _, tag, p in r.posuny if tag == "FILM_POSUN"]
+    if pos:
+        s_kopiou = [cele(p["kopia_ms"]) for p in pos if cele(p.get("kopia_ms")) is not None]
+        pomlcka = sum(1 for p in pos if p.get("kopia_ms") == "-")
+        bez_pola = sum(1 for p in pos if "kopia_ms" not in p)
+        obraz = [cele(p.get("po_ms")) for _, _, tag, p in r.posuny if tag == "FILM_POSUN_OBRAZ"]
+        obraz = [x for x in obraz if x is not None]
+        chyby = sum(1 for _, _, tag, _ in r.posuny if tag == "FILM_POSUN_KOPIA")
+        o.append(f"- posuny FILM_POSUN {len(pos)}×: s kópiou snímky {len(s_kopiou)}× (kópia p50/p95/max "
+                 f"{p50_p95_max(s_kopiou)} ms), kopia_ms=- {pomlcka}×, bez poľa kopia_ms (pred H148) {bez_pola}×; "
+                 f"FILM_POSUN_OBRAZ {len(obraz)}× (nová snímka po p50/p95/max {p50_p95_max(obraz)} ms); "
+                 f"FILM_POSUN_KOPIA chyba {chyby}×")
+        o.append("")
     return o
 
 
@@ -1197,6 +1582,23 @@ def vypis_zvuku(r, filmy):
     o.append(f"- FILM_ZVUK: {len(s_zvukom)} filmov; podtečení spolu "
              f"{sum(cele(f.zvuk.get('podteceni')) or 0 for f in s_zvukom)}; s ramcov=0 "
              f"{sum(1 for f in s_zvukom if f.zvuk.get('ramcov') == '0')}")
+    # H146: kde sa zmiešava na stereo a koľko stojí dekódovanie zvuku (za 30 s bez pauzy)
+    zm = {}
+    for f in filmy:
+        z = zmiesanie_filmu(f)
+        if z is not None:
+            zm.setdefault(z, []).append(f)
+    if zm:
+        casti = []
+        for z, fs in sorted(zm.items()):
+            dz = [x for x in (dekod_zvuku_30s(f) for f in fs) if x is not None]
+            casti.append(f"{z} {len(fs)}× (filmy {', '.join(str(f.cislo) for f in fs[:8])}"
+                         + (" …" if len(fs) > 8 else "") + ")"
+                         + (f", dekod_zvuku_ms za 30 s p50 {p50(dz)}" if dz else ""))
+        o.append("- zmiešanie na stereo (H146, `zmiesanie=`): " + "; ".join(casti)
+                 + " – pred_bankou = dekodér pred IMDCT, po_banke = prevodník HDMI, - = bez zmiešania")
+    else:
+        o.append("- zmiešanie na stereo (`zmiesanie=`): v riadkoch FILM/FILM_ZVUK nie je (verzia pred H146)")
     if riadky:
         o.append("")
         o += tabulka(["film", "zdroj", "ramcov", "ramcov_spolu", "podtečení", "zaseknutí", "hladovaní",
@@ -1252,6 +1654,33 @@ def vypis_obrazu(r, filmy):
         o.append(f"- FILM_BRANA bez obrazu / nespojitosť: {len(r.brana_bez_obrazu)}× – " + ", ".join(
             f"{hm(ts)} film {cf or '–'} ({bezpecne_slovo(p.get('dovod', '?'))})"
             for ts, cf, p in r.brana_bez_obrazu[:10]))
+    # H148/H152: druh bodu prístupu, obraz I po lehote a jeho poistky
+    druhy = {}
+    for f in filmy:
+        for _, p in f.brana:
+            if "druh" in p:
+                k = bezpecne_slovo(p["druh"])
+                druhy[k] = druhy.get(k, 0) + 1
+    if druhy:
+        o.append("- FILM_BRANA druh bodu prístupu: " + ", ".join(
+            f"{k} {n}×" for k, n in sorted(druhy.items(), key=lambda x: (-x[1], x[0])))
+                 + (" (i = obraz I po 2 s bez IDR – H148)" if "i" in druhy else ""))
+    suhrny = [(f.cislo, f.brana_suhrn) for f in filmy if f.brana_suhrn and "i_po_lehote" in f.brana_suhrn]
+    if suhrny:
+        def sucet(k):
+            return sum(cele(s.get(k)) or 0 for _, s in suhrny)
+        vyp = [c for c, s in suhrny if s.get("lehota_i") == "vypnuta"]
+        s_i = [c for c, s in suhrny if (cele(s.get("i_po_lehote")) or 0) > 0]
+        o.append(f"- FILM_BRANA_SUHRN (H152) za {len(suhrny)} filmov: obraz I po lehote {sucet('i_po_lehote')}"
+                 + (f" (filmy {', '.join(str(c) for c in s_i[:8])})" if s_i else "")
+                 + f", reštartov po I {sucet('restartov_po_i')}, chýb po I {sucet('chyb_po_i')}, I čiastočných "
+                 f"{sucet('i_ciastocnych')}, poistka {sucet('poistka')}; lehota I vypnutá v {len(vyp)} filmoch"
+                 + (f" ({', '.join(str(c) for c in vyp[:8])})" if vyp else ""))
+    elif any(f.brana_suhrn for f in filmy):
+        o.append("- FILM_BRANA_SUHRN: bez polí obrazu I (verzia pred H152)")
+    if r.brana_lehota_i:
+        o.append(f"- FILM_BRANA_LEHOTA_I vypnuta: {len(r.brana_lehota_i)}× – " + ", ".join(
+            f"{hm(ts)} film {cf or '–'} dôvod {d}" for ts, cf, d in r.brana_lehota_i[:10]))
     o.append("")
     if r.zaciatky_obrazu:
         o.append("FILM_ZACIATOK_OBRAZU (vzorky `ms:y5/y50/y95/sýtosť`, `o` = OSD; verdikt podľa pravidiel H127 [H]):")
@@ -1368,6 +1797,7 @@ def vypis_domova(r):
     else:
         o.append("- DOMOV_POKOJ: žiadny (verzia pred H137 alebo Domov nebol v pokoji)")
         o.append("")
+    o += vypis_setrica(r)
     if r.vstup:
         o.append("Odozva `vstup (…)` (ms):")
         o.append("")
@@ -1402,10 +1832,17 @@ def vypis_domova(r):
                  f"{sum(x[5] for x in d)}; najdlhšie {max(x[4] for x in d)} ms"
                  + (f"; priemer dávok zo siete {cs(sum(x[3] for x in siet) / len(siet))} ms" if siet else ""))
     if r.plagaty:
+        if not r.plagaty_davky:
+            o.append(f"- PLAGATY: {len(r.plagaty)}×")
         for ts, p in r.plagaty[:10]:
             o.append(f"  - PLAGATY {hm(ts)}: načítaných {p.get('nacitanych', '?')}, zo siete {p.get('zo_siete', '?')}, "
                      f"čakanie p50/p95 {p.get('cakanie_ms_p50/p95', '?')} ms, dekódovanie p50/p95 "
-                     f"{p.get('dekod_ms_p50/p95', '?')} ms, chýb {p.get('chyb', '?')}")
+                     f"{p.get('dekod_ms_p50/p95', '?')} ms, chýb {p.get('chyb', '?')}"
+                     + (f", náhľad S3 {bezpecne_slovo(p['nahlad'])}" if "nahlad" in p else ""))
+        if len(r.plagaty) > 10:
+            o.append(f"  - … ďalších {len(r.plagaty) - 10} riadkov PLAGATY")
+    for ts, v, pr, zap in r.plagaty_vlakna[:4]:
+        o.append(f"- služba plagátov {hm(ts)}: vlákien {v} (jadrá prítomné {pr}, zapnuté {zap}) – H149")
     if r.siet_chyby:
         druhy = {}
         for ts, d, z in r.siet_chyby:
@@ -1415,6 +1852,356 @@ def vypis_domova(r):
             o.append(f"  - {z}: {d} {len(h)}× ({', '.join(hm(x) for x in h[:8])}{' …' if len(h) > 8 else ''})")
     else:
         o.append("- chyby siete: žiadne")
+    o.append("")
+    return o
+
+
+def teplota_pokoja(p):
+    return cislo(p.get("teplota"))
+
+
+def epizody_setrica(r):
+    """H145: dvojice `SETRIC zaciatok` → `SETRIC koniec` (koniec bez začiatku v okne – začiatok odhadnutý z
+    `trvanie_min`; začiatok bez konca – šetrič ešte bežal na konci okna)."""
+    out = []
+    otvorena = None
+    for ts, druh, p in r.setric:
+        if druh == "zaciatok":
+            if otvorena:
+                out.append(otvorena)
+            otvorena = {"zac": ts, "zp": p, "kon": None, "kp": None}
+        else:
+            e = otvorena or {"zac": None, "zp": None}
+            e["kon"], e["kp"] = ts, p
+            out.append(e)
+            otvorena = None
+    if otvorena:
+        out.append(otvorena)
+    return out
+
+
+def vypis_setrica(r):
+    """H145: šetrič na menšej rovine – trvanie, návrat do Domova (bez modesetu = televízor nezabliká), teplota
+    v DOMOV_POKOJ pred šetričom (30 min, obraz Domova) a počas neho."""
+    o = []
+    pokoj = [(sekundy(ts), p) for ts, p, _ in r.domov_pokoj]
+    if r.domov_pokoj:
+        podla = {}
+        for _, p in pokoj:
+            podla.setdefault(bezpecne_slovo(p.get("obraz", "?")), []).append(p)
+        casti = []
+        for obraz, ps in podla.items():
+            t = [x for x in (teplota_pokoja(p) for p in ps) if x is not None]
+            rov = {bezpecne_slovo(p.get("rovina", "-")) for p in ps}
+            casti.append(f"{obraz} {len(ps)}×" + (f" teplota p50 {ds(percentil(t, 50))} °C ({ds(min(t))}–{ds(max(t))})"
+                                                   if t else "") + f", rovina {', '.join(sorted(rov)[:3])}")
+        o.append("- DOMOV_POKOJ podľa obrazu: " + "; ".join(casti))
+    ep = epizody_setrica(r)
+    if not ep:
+        o.append("- šetrič (SETRIC zaciatok/koniec, H145): v okne nebol")
+        o.append("")
+        return o
+    riadky = []
+    for e in ep:
+        zp, kp = e["zp"] or {}, e["kp"] or {}
+        zac = sekundy(e["zac"]) if e["zac"] else None
+        kon = sekundy(e["kon"]) if e["kon"] else None
+        if zac is None and kon is not None and cele(kp.get("trvanie_min")) is not None:
+            zac = kon - 60 * cele(kp.get("trvanie_min"))
+        if zp:
+            rov = f"{bezpecne_slovo(zp.get('rovina', '?'))} ({zp.get('mbs', '?')} MB/s)"
+        else:
+            rov = bezpecne_slovo(kp.get("setric", "?"))
+        pred = [teplota_pokoja(p) for s, p in pokoj
+                if zac is not None and zac - 1800 <= s < zac and p.get("obraz") != "setric"]
+        pred = [x for x in pred if x is not None]
+        pocas = [teplota_pokoja(p) for s, p in pokoj
+                 if zac is not None and zac <= s <= (kon if kon is not None else float("inf"))]
+        pocas = [x for x in pocas if x is not None]
+        riadky.append([
+            hm(e["zac"]) if e["zac"] else "pred oknom", hm(e["kon"]) if e["kon"] else "beží",
+            kp.get("trvanie_min", "–"), rov, bezpecne_slovo((zp or kp).get("dovod_zaloha", "-")),
+            bezpecne_slovo(kp.get("navrat", "–")), kp.get("navrat_ms", "–"),
+            (f"{ds(pred[-1])} ({ds(min(pred))}–{ds(max(pred))}, {len(pred)}×)" if pred else "–"),
+            (f"{ds(min(pocas))}–{ds(max(pocas))} ({len(pocas)}×)" if pocas else "–"),
+        ])
+    o.append("")
+    o.append("Šetrič na menšej rovine (SETRIC, H145; teplota °C z DOMOV_POKOJ – pred = 30 min pred šetričom, "
+             "posledná (rozsah)):")
+    o.append("")
+    o += tabulka(["začiatok", "koniec", "trvanie min", "rovina šetriča", "dôvod zálohy", "návrat", "návrat ms",
+                  "teplota pred", "teplota počas"], riadky)
+    nav = [bezpecne_slovo(e["kp"].get("navrat", "?")) for e in ep if e["kp"]]
+    if nav:
+        pocty = {}
+        for n in nav:
+            pocty[n] = pocty.get(n, 0) + 1
+        o.append("- návrat do Domova: " + ", ".join(f"{k} {n}×" for k, n in pocty.items())
+                 + " (bez_modesetu = televízor nezabliká)")
+    o.append("")
+    return o
+
+
+def vypis_s3(r):
+    """H147, H153, H154, H156: náhľady servera, tokeny a párovanie, titulky."""
+    o = ["## 8. S3 – tokeny, párovanie, titulky, náhľady", ""]
+    # tokeny
+    zdroje = {}
+    for _, z in r.s3_token_zdroj:
+        zdroje[z] = zdroje.get(z, 0) + 1
+    vopred = [x for x in r.s3_token if not x[2]]
+    z = ", ".join(f"{k} {n}×" for k, n in zdroje.items()) or "– (riadok zdroj= nie je)"
+    o.append(f"- token obnovený: zdroj {z}"
+             f"; vopred {len(vopred)}×; čakanie na zámok tokenov (iný proces) {len(r.s3_zamok)}×; skúška spojenia – "
+             f"vlákno S3 už bežalo {len(r.s3_skuska_vlakno)}×")
+    zlyhala = [x for x in r.s3_token if x[2]]
+    if zlyhala:
+        o.append(f"- obnova tokenu zlyhala: {len(zlyhala)}× ({', '.join(hm(x[0]) for x in zlyhala[:8])})")
+    if r.s3_odhlasenie:
+        o.append(f"- **treba nové párovanie: {len(r.s3_odhlasenie)}×**")
+        for ts, t in r.s3_odhlasenie[:10]:
+            o.append(f"  - {hm(ts)} {t}")
+    else:
+        o.append("- treba nové párovanie: nie")
+    if r.s3_parovanie:
+        o.append(f"- párovanie schválené: {', '.join(hm(x) for x in r.s3_parovanie)}")
+    for ts, t in r.s3_odhlasenie_vlastnik:
+        o.append(f"- {hm(ts)} {t} (vlastník)")
+    for ts, t in r.s3_koniec_procesu:
+        o.append(f"- koniec procesu Domova {hm(ts)}: {t}")
+    for ts, t in r.s3_panika:
+        o.append(f"- {hm(ts)} {t}")
+    # titulky
+    if r.titulky:
+        druhy = {}
+        for _, d, _, _, _ in r.titulky:
+            druhy[d] = druhy.get(d, 0) + 1
+        stop = len({i for _, _, _, _, i in r.titulky if i})
+        ms = [m for _, d, _, m, _ in r.titulky if d == "stiahnuté" and m is not None]
+        kb = [k for _, d, k, _, _ in r.titulky if d == "stiahnuté" and k is not None]
+        o.append(f"- titulky S3 (H154): {len(r.titulky)} riadkov, stôp {stop}: "
+                 + ", ".join(f"{d} {n}×" for d, n in druhy.items()))
+        if ms:
+            o.append(f"  - stiahnuté za p50/p95/max {p50_p95_max(ms)} ms ({min(kb)}–{max(kb)} kB)")
+        for ts, d, c, _, _ in r.titulky:
+            if d.startswith("server neodpovedal") or d.startswith("chyba") or d == "VYNECHANÉ":
+                o.append(f"  - {hm(ts)} {d}" + (f" (za {c} s)" if c is not None and "neodpovedal" in d else ""))
+    else:
+        o.append("- titulky S3: v okne sa nesťahovali")
+    # náhľady
+    for ts, t in r.s3_nahlady[:6]:
+        o.append(f"- náhľady S3 {hm(ts)}: {t}")
+    nahlad = [p for _, p in r.plagaty if "nahlad" in p]
+    if nahlad:
+        ano = [p for p in nahlad if p.get("nahlad") == "ano"]
+        nie_siet = [p for p in nahlad if p.get("nahlad") != "ano" and (cele(p.get("zo_siete")) or 0) > 0]
+        o.append(f"- PLAGATY s poľom nahlad (H147): {len(nahlad)}×, nahlad=ano {len(ano)}×, nahlad=nie so "
+                 f"sťahovaním zo siete {len(nie_siet)}×")
+    for ts, sk, d in r.plagaty_nahlad_nejde:
+        o.append(f"- {hm(ts)} plagáty {sk}: zmenšené zo servera nejdú ({d})")
+    o.append("")
+    return o
+
+
+def odpoved(otazka, ano_nie, fakty):
+    return f"- {otazka} → **{ano_nie}** – {fakty}"
+
+
+def klucove_otazky(r, filmy):
+    """Automatické odpovede na otázky skúšky 9. 12. (áno / nie / nevieme) – z riadkov okna, pravidlá v komentároch."""
+    o = ["## Kľúčové otázky skúšky 9. 12.", ""]
+
+    # 1. posun bez čiernej – H148 kópia poslednej snímky
+    pos = [p for _, _, tag, p in r.posuny if tag == "FILM_POSUN"]
+    kopie = [cele(p["kopia_ms"]) for p in pos if cele(p.get("kopia_ms")) is not None]
+    pomlcka = sum(1 for p in pos if p.get("kopia_ms") == "-")
+    chyby = sum(1 for _, _, tag, _ in r.posuny if tag == "FILM_POSUN_KOPIA")
+    obraz = [cele(p.get("po_ms")) for _, _, tag, p in r.posuny if tag == "FILM_POSUN_OBRAZ"]
+    obraz = [x for x in obraz if x is not None]
+    q = "Posun bez čiernej (kópia snímky)?"
+    if not pos:
+        o.append(odpoved(q, "nevieme", "posun v okne nebol"))
+    elif all("kopia_ms" not in p for p in pos):
+        o.append(odpoved(q, "nevieme", f"{len(pos)} posunov bez poľa kopia_ms (verzia pred H148)"))
+    elif chyby:
+        o.append(odpoved(q, "nie", f"FILM_POSUN_KOPIA chyba {chyby}× (po posune čierna); s kópiou {len(kopie)} "
+                                   f"z {len(pos)}"))
+    elif kopie:
+        o.append(odpoved(q, "áno", f"{len(kopie)} z {len(pos)} posunov s kópiou (p50 {p50(kopie)} ms), nová snímka "
+                                   f"po p50/max {p50(obraz)}/{max(obraz) if obraz else '–'} ms, chyba kópie 0×"
+                         + (f"; {pomlcka}× kopia_ms=- (kópia už na rovine po spánku alebo bez kópie – overiť)"
+                            if pomlcka else "")))
+    else:
+        o.append(odpoved(q, "nevieme", f"všetkých {len(pos)} posunov s kopia_ms=- (kópia už na rovine alebo bez "
+                                       "kópie)"))
+
+    # 2. pauza > 60 s → spánok dekodéra a obnova pod 2 s (H136/H141: zo siete spánok po 60 s)
+    q = "Pauza > 60 s → spánok a obnova < 2 s?"
+    uspane = [(ts, cf, p) for ts, cf, p in r.spanok if p.get("uspany") == "ano"]
+    neuspane = [(ts, cf, p) for ts, cf, p in r.spanok if p.get("uspany") == "nie"]
+    obnovy = [cele(p.get("obnova_ms")) for _, _, p in r.spanok if "obnova_ms" in p]
+    obnovy = [x for x in obnovy if x is not None]
+    dlhe_s3 = [x for x in r.pauzy_s3_dlzky if x[2] > 60]  # S3_PRIEBEH pause → ďalšia udalosť
+    dlhe = 0  # úseky FILM_TEPLO s pauzou aspoň 2 za sebou (≥ 60 s)
+    for f in filmy:
+        rad = 0
+        for _, p in f.useky:
+            rad = rad + 1 if p.get("pauza") == "ano" else 0
+            if rad == 2:
+                dlhe += 1
+    if uspane:
+        po = [cele(p.get("po_ms")) for _, _, p in uspane]
+        po = [x for x in po if x is not None]
+        zdroj = {bezpecne_slovo(p.get("zdroj", "?")) for _, _, p in uspane}
+        fakty = (f"uspaný {len(uspane)}× (po p50 {p50(po)} ms, zdroj {', '.join(sorted(zdroj))}), obnova "
+                 f"p50/max {p50(obnovy)}/{max(obnovy) if obnovy else '–'} ms")
+        if not obnovy:
+            o.append(odpoved(q, "nevieme", fakty + " – obnova nezmeraná (film skončil v pauze?)"))
+        elif max(obnovy) >= 2000:
+            o.append(odpoved(q, "nie", fakty + f" – obnova ≥ 2 s {sum(1 for x in obnovy if x >= 2000)}×"))
+        else:
+            o.append(odpoved(q, "áno", fakty))
+    elif neuspane:
+        o.append(odpoved(q, "nie", f"spánok nenastal – uspany=nie {len(neuspane)}× (dôvod "
+                                   + ", ".join(bezpecny_text(p.get("dovod", "?"), 30) for _, _, p in neuspane[:3])
+                                   + ")"))
+    elif dlhe_s3:
+        najdlhsia = cs(max(x[2] for x in dlhe_s3))
+        o.append(odpoved(q, "nie", f"pauza > 60 s {len(dlhe_s3)}× (S3_PRIEBEH, najdlhšia {najdlhsia} "
+                                   "s), FILM_SPANOK žiadny – spánok nenastal (verzia pred H136?)"))
+    elif dlhe:
+        o.append(odpoved(q, "nie", f"pauza ≥ 60 s {dlhe}× (úseky FILM_TEPLO pauza=ano), FILM_SPANOK žiadny"))
+    else:
+        o.append(odpoved(q, "nevieme", "pauza > 60 s v okne nebola (FILM_SPANOK ani dlhá pauza v úsekoch)"))
+
+    # 3. teplota filmu max (strop 65 °C)
+    q = "Teplota filmu max?"
+    s_t = [(f.teplota()[1], f) for f in filmy if f.teplota()[1] is not None]
+    if s_t:
+        t, f = max(s_t, key=lambda x: x[0])
+        nad = [g for x, g in s_t if x > 65.0]
+        o.append(odpoved(q, f"{ds(t)} °C", f"film {f.cislo} ({hm(f.zaciatok)}, {f.nazov_zdroja()}); strop 65 °C "
+                                          + (f"prekročený v {len(nad)} filmoch" if nad else "neprekročený")))
+    else:
+        o.append(odpoved(q, "nevieme", "film s teplotou v okne nebol"))
+
+    # 4. šetrič bez bliknutia – návrat bez modesetu (H145)
+    q = "Šetrič bez bliknutia (navrat=bez_modesetu)?"
+    nav = [bezpecne_slovo(p.get("navrat", "?")) for _, d, p in r.setric if d == "koniec"]
+    ms = [cele(p.get("navrat_ms")) for _, d, p in r.setric if d == "koniec" and p.get("navrat") == "bez_modesetu"]
+    ms = [x for x in ms if x is not None]
+    zle = [n for n in nav if n in ("s_modesetom", "chyba")]
+    dobre = [n for n in nav if n in ("bez_modesetu", "ta_ista_rovina")]
+    if not r.setric:
+        o.append(odpoved(q, "nevieme", "šetrič v okne nebol (SETRIC zaciatok/koniec chýba)"))
+    elif zle:
+        o.append(odpoved(q, "nie", f"návrat {', '.join(zle)} {len(zle)}× z {len(nav)}"))
+    elif dobre:
+        o.append(odpoved(q, "áno", f"bez_modesetu {nav.count('bez_modesetu')}× (návrat p50 {p50(ms)} ms), "
+                                   f"ta_ista_rovina {nav.count('ta_ista_rovina')}× z {len(nav)} koncov"))
+    else:
+        o.append(odpoved(q, "nevieme", "šetrič neskončil návratom do Domova (" + (", ".join(nav) or "beží") + ")"))
+
+    # 5. náhľady S3 (H147)
+    q = "Náhľady S3 áno?"
+    nahlad = [p for _, p in r.plagaty if "nahlad" in p]
+    ano = [p for p in nahlad if p.get("nahlad") == "ano"]
+    nie_siet = [p for p in nahlad if p.get("nahlad") != "ano" and (cele(p.get("zo_siete")) or 0) > 0]
+    sirky = [t for _, t in r.s3_nahlady if t.startswith("šírky")]
+    if ano:
+        o.append(odpoved(q, "áno", f"PLAGATY nahlad=ano {len(ano)}× z {len(nahlad)}"
+                         + (f"; server {sirky[-1]}" if sirky else "")))
+    elif r.plagaty_nahlad_nejde:
+        o.append(odpoved(q, "nie", f"zmenšené zo servera nejdú {len(r.plagaty_nahlad_nejde)}× ("
+                         + r.plagaty_nahlad_nejde[0][2] + ")"))
+    elif nie_siet:
+        o.append(odpoved(q, "nie", f"{len(nie_siet)} dávok PLAGATY zo siete s nahlad=nie (môžu byť aj plagáty mimo "
+                                   "S3)" + (f"; server {sirky[-1]}" if sirky else "")))
+    elif any(t.startswith("žiadne") for _, t in r.s3_nahlady):
+        o.append(odpoved(q, "nie", "server šírky náhľadov nedáva (`S3: náhľady – žiadne`)"))
+    else:
+        o.append(odpoved(q, "nevieme", "plagáty S3 zo siete v okne neboli" + (f"; server {sirky[-1]}" if sirky
+                                                                             else "")))
+
+    # 6. token obnovený bez odhlásenia (H153, H156)
+    q = "Token obnovený bez odhlásenia?"
+    vopred = [x for x in r.s3_token if not x[2]]
+    if r.s3_odhlasenie:
+        dovody = [t for _, t in r.s3_odhlasenie if not t.startswith("následok")] or [r.s3_odhlasenie[0][1]]
+        o.append(odpoved(q, "nie", f"treba nové párovanie {len(r.s3_odhlasenie)}× (od {hm(r.s3_odhlasenie[0][0])}: "
+                                   f"{dovody[0]})"))
+    elif r.s3_token_zdroj or vopred:
+        zdroje = {}
+        for _, z in r.s3_token_zdroj:
+            zdroje[z] = zdroje.get(z, 0) + 1
+        o.append(odpoved(q, "áno", (("zdroj " + ", ".join(f"{k} {n}×" for k, n in zdroje.items())) if zdroje
+                                    else "riadok zdroj= nie je (verzia pred H153)")
+                                   + f"; vopred {len(vopred)}×; treba nové párovanie 0×"))
+    else:
+        o.append(odpoved(q, "nevieme", "obnova tokenu v okne nebola"))
+
+    # 7. titulky – prepínanie bez „vynechané“ (H154)
+    q = "Prepínanie titulkov bez „vynechané“?"
+    vyn = [x for x in r.titulky if x[1] == "VYNECHANÉ"]
+    stiahnute = [x for x in r.titulky if x[1] == "stiahnuté"]
+    chyb = [x for x in r.titulky if x[1].startswith("chyba") or x[1].startswith("server neodpovedal")]
+    if not r.titulky:
+        o.append(odpoved(q, "nevieme", "titulky S3 sa v okne nesťahovali"))
+    elif vyn:
+        o.append(odpoved(q, "nie", f"vynechané {len(vyn)}× (verzia pred H154?)"))
+    elif stiahnute:
+        caka = sum(1 for x in r.titulky if x[1] == "čaká na miesto")
+        prip = sum(1 for x in r.titulky if x[1].startswith("už sa sťahujú"))
+        o.append(odpoved(q, "áno", f"stiahnuté {len(stiahnute)}×, už sa sťahujú {prip}×, čakali na miesto {caka}×, "
+                                   f"chyba/server neodpovedal {len(chyb)}×, vynechané 0×"))
+    else:
+        o.append(odpoved(q, "nie", f"bez „vynechané“, ale nič sa nestiahlo (chyba/server neodpovedal {len(chyb)}×)"))
+
+    # 8. sivý nádych – FILM_ZACIATOK_OBRAZU podľa pravidiel H127
+    q = "Sivý nádych (FILM_ZACIATOK_OBRAZU, H127)?"
+    verdikty = []
+    for ts, cf, p, text in r.zaciatky_obrazu:
+        film = next((f for f in filmy if f.cislo == cf), None)
+        verdikty.append((ts, cf, film.nazov_zdroja() if film else "?", vyhodnot_zaciatok(p.get("hlavna"),
+                                                                                         vzorky_obrazu(text))))
+    dek = [v for v in verdikty if v[3].startswith("DEKODÉR")]
+    osd = [v for v in verdikty if "OSD nad videom" in v[3]]
+    tv = [v for v in verdikty if "TELEVÍZOR" in v[3] or "skôr televízor" in v[3]]
+    # postup skúšky: A – S3 (Pokračovať od …), B – IPTV (ČT1) – verdikt aj podľa zdroja
+    podla = {}
+    for _, _, z, v in verdikty:
+        druh = ("dekodér" if v.startswith("DEKODÉR") else "OSD" if "OSD nad videom" in v
+                else "v poriadku" if ("TELEVÍZOR" in v or "skôr televízor" in v) else "bez záveru")
+        k = podla.setdefault("IPTV" if z.startswith("IPTV") else z, {})
+        k[druh] = k.get(druh, 0) + 1
+    zdroje = "; podľa zdroja: " + "; ".join(
+        f"{z} – " + ", ".join(f"{d} {n}×" for d, n in k.items()) for z, k in podla.items())
+    if not verdikty:
+        o.append(odpoved(q, "nevieme", "FILM_ZACIATOK_OBRAZU v okne nie je"))
+    elif dek:
+        o.append(odpoved(q, "áno – dekodér", f"{len(dek)}× z {len(verdikty)} ("
+                         + ", ".join(f"{hm(ts)} film {cf} {z}" for ts, cf, z, _ in dek[:5]) + ")" + zdroje))
+    elif osd:
+        o.append(odpoved(q, "áno – rovina OSD", f"OSD nad videom pri začiatku {len(osd)}× z {len(verdikty)} ("
+                         + ", ".join(f"{hm(ts)} film {cf} {z}" for ts, cf, z, _ in osd[:5]) + ")" + zdroje))
+    elif len(tv) == len(verdikty):
+        o.append(odpoved(q, "nie z krabičky", f"obraz z krabičky v poriadku {len(tv)}× – ak vlastník nádych videl, "
+                                              "robí ho televízor" + zdroje))
+    else:
+        o.append(odpoved(q, "nevieme", f"bez záveru {len(verdikty) - len(tv)}× z {len(verdikty)} (sivá scéna, chyba "
+                                       f"vzoriek), v poriadku {len(tv)}×" + zdroje))
+
+    # 9. CEC číslice – časy opakovaní bez Released
+    q = "CEC číslice – časy opakovaní (p50)?"
+    od = [cele(p.get("od_predosleho_ms")) for _, p in r.cec]
+    od = [x for x in od if x is not None]
+    if od:
+        retaze = sum(1 for _, p in r.cec if (cele(p.get("poradie")) or 0) >= 2)
+        o.append(odpoved(q, f"p50 {p50(od)} ms", f"{len(od)} opakovaní, od predošlého {min(od)}–{max(od)} ms, "
+                                                 f"s poradím ≥ 2 (podržanie) {retaze}×"))
+    else:
+        o.append(odpoved(q, "nevieme", "CEC_CISLICA v denníku servera nie je (píše sa do denníka na karte – treba "
+                                       "ho od vlastníka)"))
     o.append("")
     return o
 
