@@ -236,6 +236,9 @@ mod nastavenia_krabicky;
 // `ORCHIDEA/ALBUM/` na pozadí v chlade, zmenšené na rozmer obrazovky, poradie náhodne bez opakovania
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod setric_album;
+// H145 (A, 9. 12. 2026): šetrič Domova na menšej rovine (960 × 540 RGB565 zväčšený obvodom obrazu, rozptýlenie 4 × 4)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod setric_rovina;
 
 /// Verzia SKLENÍKA (dátum a odtlačok zostavenia z CI) – na obrazovke, aby bolo vidieť, ktorá karta beží.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
