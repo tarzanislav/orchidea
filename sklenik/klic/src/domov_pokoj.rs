@@ -3,7 +3,8 @@
 //! Model H133 (02 X96 8. 12.): Domov sám, bez filmu, sa ustáli okolo 57,5 °C a každý jeho stupeň sa prenesie do filmu
 //! (film pridá ~15 °C). Čo v Domove v pokoji (nikto nestláča ovládač) hreje, sa doteraz nedalo zmerať – denník servera
 //! nemal z Domova ani teplotu, ani takt, ani počet jadier. Správca systému (KLÍČ) preto v pokoji Domova raz za 60 s
-//! pošle zberaču jeden krátky riadok (prvú hodinu pokoja, potom raz za 10 min):
+//! zapíše do denníka jeden krátky riadok (prvú hodinu pokoja, potom raz za 10 min); **H141 (nález H140 D4):** zberaču
+//! ide len prvý riadok pokoja a potom raz za 10 min – správa zberaču zobudí čip siete (R191):
 //!
 //! `DOMOV_POKOJ obraz=domov teplota=57.4 (57.2-57.6) takt=1000/1000 jadra=1/4 park=ano cpu_pct=0.6 klic_ms=90
 //! domov_ms=10 prebudeni_s=3.2 slucka_s=0.27 siet=zap gpu=suspended vpu=666 rovina=1920x1080:XR24@50=415MBs
@@ -33,6 +34,9 @@ pub const RIADOK_KAZDYCH: Duration = Duration::from_secs(60);
 pub const RIADOK_NESKOR: Duration = Duration::from_secs(600);
 /// Koľko riadkov po minúte, potom po 10 min.
 pub const RIADKOV_PO_MINUTE: u32 = 60;
+/// **H141 (nález H140 D4):** v prvej hodine pokoja ide zberaču len každý takýto riadok (raz za 10 min), ostatné len
+/// do denníka na karte ([`DomovPokoj::zberacu`]).
+pub const ZBERACU_KAZDY: u32 = 10;
 /// H137: po koľkých sekundách bez stlačenia sa strážca v Domove na dne budí len raz za 4 s (`linux.rs`).
 pub const DNO_PO: Duration = Duration::from_secs(10);
 /// H137: čip siete nespí počas filmu a takto dlho po poslednom stlačení v Domove (S3, IPTV, plagáty, hlásenie
@@ -146,6 +150,14 @@ impl DomovPokoj {
         self.riadkov = self.riadkov.saturating_add(1);
         self.okno = Some(Okno { od: teraz, pocitadla: p, teplota: None, slucka: 0 });
         Some(r)
+    }
+
+    /// **H141 (nález H140 D4):** má posledný riadok ([`DomovPokoj::uzavri`]) ísť aj zberaču? Správa zberaču zobudí
+    /// čip siete (`zber::hlasenie` → `TREBA_SIET`, R191) – v hlbokom pokoji Domova by ho riadok budil každú minútu
+    /// a meral by sám seba (`siet=`, `prebudeni_s`). Prvý riadok pokoja áno (sieť ešte beží – [`SIET_PO_CINNOSTI`]),
+    /// potom každý [`ZBERACU_KAZDY`]-tý (raz za 10 min) a po prvej hodine každý (aj tak raz za 10 min).
+    pub fn zberacu(&self) -> bool {
+        self.riadkov == 1 || self.riadkov.is_multiple_of(ZBERACU_KAZDY) || self.riadkov > RIADKOV_PO_MINUTE
     }
 }
 
@@ -590,5 +602,27 @@ connector[37]: HDMI-A-1
         d.riadkov = RIADKOV_PO_MINUTE;
         assert!(!d.cas_riadku(t0 + Duration::from_secs(60)));
         assert!(d.cas_riadku(t0 + Duration::from_secs(600)));
+    }
+
+    /// H141 (nález H140 D4): zberaču (a teda zobudenie čipu siete) prvý riadok pokoja, potom raz za 10 min.
+    #[test]
+    fn h141_zberacu_raz_za_10_min() {
+        let mut d = DomovPokoj::nove();
+        let zberacu: Vec<u32> = (1..=63)
+            .filter(|&n| {
+                d.riadkov = n;
+                d.zberacu()
+            })
+            .collect();
+        assert_eq!(zberacu, [1, 10, 20, 30, 40, 50, 60, 61, 62, 63]);
+        // skutočný beh: prvý riadok po uzavretí okna
+        let mut d = DomovPokoj::nove();
+        let t0 = Instant::now();
+        assert!(d.treba_zacat(true));
+        d.zacni(t0, Pocitadla::default());
+        assert!(d.uzavri(t0 + POKOJ_PO, Pocitadla::default(), &Okamih::default()).is_some());
+        assert!(d.zberacu(), "prvý riadok – sieť ešte beží");
+        assert!(d.uzavri(t0 + 2 * POKOJ_PO, Pocitadla::default(), &Okamih::default()).is_some());
+        assert!(!d.zberacu(), "druhý len do denníka");
     }
 }

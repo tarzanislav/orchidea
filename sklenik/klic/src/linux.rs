@@ -2938,7 +2938,12 @@ pub fn spusti() {
                 };
                 let p = crate::domov_pokoj::citaj_pocitadla(tv_domov.pid());
                 if let Some(r) = domov_pokoj.uzavri(Instant::now(), p, &okamih) {
-                    hlas_aj_zberacu(&r);
+                    // H141 (nález H140 D4): zberaču len raz za 10 min – správa zberaču zobudí čip siete (R191)
+                    if domov_pokoj.zberacu() {
+                        hlas_aj_zberacu(&r);
+                    } else {
+                        hlas(&r);
+                    }
                 }
             }
             // v pokoji sa strážca prebúdza zriedkavejšie
