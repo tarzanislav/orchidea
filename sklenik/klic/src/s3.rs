@@ -2534,6 +2534,19 @@ fn budenie_tokenu(do_obnovy: Option<Duration>, neskor: Option<Instant>, teraz: I
     Some(d.max(odklad).max(Duration::from_secs(1)))
 }
 
+/// **H126 (nález H125 bod 6):** obnovený token, ktorý je hneď zase na obnovu (do obnovy menej ako toľko), sa
+/// znova obnovuje až po [`ODSTUP_OBNOVY_TOKENU`].
+const NAJKRATSIE_DO_OBNOVY: Duration = Duration::from_secs(10);
+
+/// **H117, H126:** odklad ďalšej obnovy tokenu vopred po pokuse – obnovené (`Ok(true)`) a nový token má do obnovy
+/// aspoň [`NAJKRATSIE_DO_OBNOVY`]: bez odkladu (budenie podľa novej platnosti); inak (chyba, netreba, bez klienta,
+/// alebo obnovený token je hneď zase na obnovu – napr. JWT len s `exp`, hodiny krabičky napred) o
+/// [`ODSTUP_OBNOVY_TOKENU`]. Predtým po `Ok(true)` vždy bez odkladu → budenie a obnova každú 1 s až 15 min.
+fn odklad_obnovy_tokenu(obnovene: bool, do_obnovy: Option<Duration>, teraz: Instant) -> Option<Instant> {
+    let hned_znova = do_obnovy.is_some_and(|d| d < NAJKRATSIE_DO_OBNOVY);
+    (!obnovene || hned_znova).then(|| teraz + ODSTUP_OBNOVY_TOKENU)
+}
+
 /// **H117:** odstupy ďalších pokusov o hlásenie priebehu, ktoré neprešlo pre sieť (po 3 pokusoch prenosu).
 const ODSTUPY_PRIEBEHU: [Duration; 3] =
     [Duration::from_secs(3), Duration::from_secs(10), Duration::from_secs(30)];
@@ -4218,8 +4231,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     }
                     let r = self.klient.as_mut().map(|k| k.obnov_ak_treba());
                     // obnovené → ďalšie budenie podľa novej platnosti; inak (chyba, netreba, bez klienta) s odkladom
-                    self.obnova_tokenu_neskor =
-                        (!matches!(r, Some(Ok(true)))).then(|| Instant::now() + ODSTUP_OBNOVY_TOKENU);
+                    // – H126: aj keď je obnovený token hneď zase na obnovu
+                    let obnovene = matches!(r, Some(Ok(true)));
+                    let do_obnovy =
+                        if obnovene { self.klient.as_mut().and_then(|k| k.do_obnovy()) } else { None };
+                    self.obnova_tokenu_neskor = odklad_obnovy_tokenu(obnovene, do_obnovy, Instant::now());
                     if let Some(Err(e)) = r {
                         let d = druh_chyby(&e);
                         (self.posli)(SpravaS3::Zaznam(format!("S3: obnova tokenu vopred zlyhala ({d})")));
@@ -12807,6 +12823,22 @@ mod skusky {
         assert_eq!(budenie_tokenu(Some(Duration::ZERO), None, t), Some(s(1)), "najmenej 1 s");
         assert_eq!(budenie_tokenu(Some(Duration::ZERO), Some(t + s(60)), t), Some(s(60)), "po chybe odklad");
         assert_eq!(budenie_tokenu(Some(s(90)), Some(t + s(60)), t), Some(s(90)));
+    }
+
+    /// **H126 (nález H125 bod 6):** obnova vopred prešla, ale nový token je hneď zase na obnovu (do obnovy 0 s – JWT
+    /// len s `exp`, hodiny krabičky napred) → ďalšie budenie o 60 s, nie o 1 s (predtým obnova každú sekundu až
+    /// 15 min). Obnovený token s dlhou platnosťou – budenie podľa nej; chyba – odklad ako doteraz.
+    #[test]
+    fn h126_obnovy_tokenu_nie_kazdu_sekundu() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let budenie =
+            |obnovene: bool, d: Option<Duration>| budenie_tokenu(d, odklad_obnovy_tokenu(obnovene, d, t), t);
+        assert_eq!(budenie(true, Some(Duration::ZERO)), Some(s(60)), "obnovený, hneď zase na obnovu");
+        assert_eq!(budenie(true, Some(s(9))), Some(s(60)));
+        assert_eq!(budenie(true, Some(s(600))), Some(s(600)), "obnovený – podľa novej platnosti");
+        assert_eq!(odklad_obnovy_tokenu(true, None, t), None, "platnosť nevedno – nebudí sa");
+        assert_eq!(budenie(false, Some(Duration::ZERO)), Some(s(60)), "chyba – odklad");
     }
 
     /// **H117 (vlastník 8. 12. 20:43):** film bez českého a slovenského zvuku → titulky CZ, inak SK, automaticky (aj
