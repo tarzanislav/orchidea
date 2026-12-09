@@ -39,6 +39,31 @@ pub const DNO_PO: Duration = Duration::from_secs(10);
 /// priebehu po filme idú z procesu Domova – správca chladu o nich nevie); v hlbokom pokoji spí (R191).
 pub const SIET_PO_CINNOSTI: Duration = Duration::from_secs(180);
 
+/// **H137:** potrebuje Domov sieť? Počas filmu (`film`) áno; pri bežiacom Domove [`SIET_PO_CINNOSTI`] po poslednej
+/// činnosti človeka (`od_cinnosti`) – S3, IPTV, plagáty a hlásenie priebehu idú z procesu Domova a správca chladu
+/// (R191) by inak čip siete uspal uprostred práce. V hlbokom pokoji Domova nie (čip siete spí).
+pub fn siet_treba_domovu(film: bool, domov_bezi: bool, od_cinnosti: Duration) -> bool {
+    film || (domov_bezi && od_cinnosti < SIET_PO_CINNOSTI)
+}
+
+/// **H137:** strážca v Domove na dne – Domov beží bez filmu (`domov_bezi`), najnižšia úroveň (`index` 0 – 1 jadro,
+/// najnižší takt), mimo núdze pod stropom, procesor nečinný (`vytazenie` pod [`crate::strazca::NECINNOST`]) a
+/// [`DNO_PO`] bez stlačenia: regulátor už nemá kam znížiť – krok po 4 s namiesto 1 s (menej prebudení). Pri neznámom
+/// vyťažení nie.
+pub fn strazca_na_dne(
+    domov_bezi: bool,
+    index: usize,
+    nudza: bool,
+    vytazenie: Option<f64>,
+    od_cinnosti: Duration,
+) -> bool {
+    domov_bezi
+        && index == 0
+        && !nudza
+        && vytazenie.is_some_and(|v| v < crate::strazca::NECINNOST)
+        && od_cinnosti >= DNO_PO
+}
+
 /// Stav počítadiel jadra na začiatku okna (všetko sa číta raz za okno).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Pocitadla {
@@ -441,6 +466,25 @@ crtc[35]: crtc-0
 connector[37]: HDMI-A-1
 \tcrtc=crtc-0
 ";
+
+    #[test]
+    fn siet_a_dno_strazcu() {
+        let s = Duration::from_secs;
+        // film vždy; Domov 3 min po stlačení áno, potom nie; Domov nebeží – nie
+        assert!(siet_treba_domovu(true, false, s(3600)));
+        assert!(siet_treba_domovu(false, true, s(179)));
+        assert!(!siet_treba_domovu(false, true, s(180)));
+        assert!(!siet_treba_domovu(false, false, s(0)));
+        // na dne: všetko splnené
+        assert!(strazca_na_dne(true, 0, false, Some(0.02), s(10)));
+        // inak nie: Domov nebeží (film), vyššia úroveň, núdza, práca, neznáme vyťaženie, krátko po stlačení
+        assert!(!strazca_na_dne(false, 0, false, Some(0.02), s(60)));
+        assert!(!strazca_na_dne(true, 1, false, Some(0.02), s(60)));
+        assert!(!strazca_na_dne(true, 0, true, Some(0.02), s(60)));
+        assert!(!strazca_na_dne(true, 0, false, Some(0.15), s(60)));
+        assert!(!strazca_na_dne(true, 0, false, None, s(60)));
+        assert!(!strazca_na_dne(true, 0, false, Some(0.02), s(9)));
+    }
 
     #[test]
     fn roviny_z_drm_debugfs() {

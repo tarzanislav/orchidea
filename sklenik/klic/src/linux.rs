@@ -2708,10 +2708,11 @@ pub fn spusti() {
                 // filmu a [`crate::domov_pokoj::SIET_PO_CINNOSTI`] po poslednom stlačení čip siete nespí (02 X96 8. 12.
                 // 20:29 po Stop filmu 3× „S3: priebeh – chyba (sieť nedostupná)“, o 7 s v poriadku; 7. 12. IPTV „výpadok
                 // siete“ 4× – [H] rozhranie vypnuté R191); v hlbokom pokoji Domova (šetrič, vypnutý obraz) spí ako doteraz
-                let domov_treba = tv_domov.prehrava()
-                    || film.bezi()
-                    || (tv_domov.bezi()
-                        && posledna_aktivita.elapsed() < crate::domov_pokoj::SIET_PO_CINNOSTI);
+                let domov_treba = crate::domov_pokoj::siet_treba_domovu(
+                    tv_domov.prehrava() || film.bezi(),
+                    tv_domov.bezi(),
+                    posledna_aktivita.elapsed(),
+                );
                 let zber_treba = crate::zber::treba_siet()
                     || crate::internet::treba_siet()
                     || hybrid.bezi()
@@ -2944,11 +2945,13 @@ pub fn spusti() {
             // H137: aj Domov na dne – strážca na najnižšej úrovni (1 jadro, najnižší takt), procesor nečinný, 10 s bez
             // stlačenia a mimo núdze pod stropom: regulátor už nemá kam znížiť, krok po 4 s (02 X96 v Domove ~57 °C –
             // pokoj podľa teploty pod 45 °C tam nebol nikdy); stlačenie vráti krok do 1 s (nižšie, po čakaní)
-            let na_dne = domov_bezi
-                && regulator.index() == 0
-                && !regulator.nudza()
-                && v.is_some_and(|v| v < crate::strazca::NECINNOST)
-                && posledna_aktivita.elapsed() >= crate::domov_pokoj::DNO_PO;
+            let na_dne = crate::domov_pokoj::strazca_na_dne(
+                domov_bezi,
+                regulator.index(),
+                regulator.nudza(),
+                v,
+                posledna_aktivita.elapsed(),
+            );
             let pokoj = teplota.unwrap_or(0.0) < regulator.profil().ciel - 10.0 || na_dne;
             dalsi_krok = posledny_krok + Duration::from_secs(if pokoj { 4 } else { 1 });
         }
