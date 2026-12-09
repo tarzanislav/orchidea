@@ -250,7 +250,10 @@ jobs:
             docker run --rm --memory=1g --memory-swap=1g --cpus=4 -e ORCHIDEA_BEZ_GPU=1 \
               -v "$PWD:$PWD" -w "$PWD" ubuntu:24.04 "$b" || exit 1
           done
+      # H135 (nález H134 d8): `shell: bash` = pipefail – pád meracieho programu v kontajneri (panika 101, pamäť 1 GB
+      # → OOM 137) za `| tee` už neprejde (beh 9. 12. na main: všetkých 6 programov celý výstup, bez paniky)
       - name: Meranie v obmedzenom kontajneri
+        shell: bash
         run: |
           echo "### Meranie – slabé zariadenie (4 jadrá, 1 GB, bez GPU)" >> "$GITHUB_STEP_SUMMARY"
           for e in meranie vektor dlazdice meranie_formatov aac_banka_meranie aac_spektrum_meranie; do
