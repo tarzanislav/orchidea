@@ -608,6 +608,20 @@ impl PrevodnikZvuku {
         self.obmedzovac.obmedzenych
     }
 
+    /// H124: koeficienty zmiešania na stereo (ľavý, pravý) pre kanály zdroja; prázdne, ak sa nezmiešava.
+    pub fn koeficienty_zmiesania(&self) -> &[[f64; 2]] {
+        &self.zmiesanie
+    }
+
+    /// H124: dekodér zmiešava na stereo sám týmito koeficientmi ([`Self::koeficienty_zmiesania`]) – prevodník
+    /// odteraz prijíma bloky stereo a robí len obmedzovač, zaokrúhlenie a zápis (hlasitosť a obmedzovač rovnaké).
+    pub fn zmiesane_v_dekoderi(&mut self) {
+        if self.cesta == CestaZvuku::ZmiesanieNaStereo {
+            self.rozlozenie = RozlozenieKanalov::STEREO;
+            self.cleny = ClenyZmiesania::z_koeficientov(&[[1.0, 0.0], [0.0, 1.0]]);
+        }
+    }
+
     fn zapis(&self, v: i64, ciel: &mut Vec<u8>) {
         if self.bajtov == 2 {
             ciel.extend_from_slice(&(v as i16).to_le_bytes());

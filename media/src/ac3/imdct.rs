@@ -78,8 +78,16 @@ impl Imdct {
         oneskorenie: &mut [f32; 256],
         pcm: &mut [f32],
     ) {
-        let w = &OKNO;
         let mut x = [0f32; N];
+        self.okno(koef, kratke, &mut x);
+        Self::prekrytie(&x, oneskorenie, pcm);
+    }
+
+    /// H124: kroky 2–5 (§7.9.4.1, §7.9.4.2) – 256 koeficientov → N vzoriek po okne a preusporiadaní, pred
+    /// prekrytím. Lineárne v koeficientoch: transformácia súčtu spektier rovnakého druhu (dlhý blok, resp. dva
+    /// krátke) je súčet transformácií – na tom stojí zmiešanie na stereo pred IMDCT (§7.8).
+    pub(super) fn okno(&self, koef: &[f32; 256], kratke: bool, x: &mut [f32; N]) {
+        let w = &OKNO;
         if !kratke {
             // §7.9.4.1
             let mut y = [Komplex::default(); N / 4];
@@ -117,6 +125,63 @@ impl Imdct {
                 x[3 * N / 4 + 2 * n + 1] = -y2[N / 8 - n - 1].re * w[N / 4 - 2 * n - 2];
             }
         }
+    }
+
+    /// H124: jeden blok zmiešania na stereo pred IMDCT. `koef[c]` sú koeficienty kanála `c` v poradí toku (už po
+    /// dithere a dynrng), `k[c]` jeho koeficienty zmiešania (ľavý, pravý), `kratke[c]` prepnutie bloku (blksw; LFE
+    /// vždy dlhý). Kanály sa sčítajú vo frekvenčnej oblasti **len s kanálmi rovnakého druhu transformácie** (jedna
+    /// IMDCT 512 alebo dve IMDCT 256 – koeficienty krátkych blokov sú prekladané, súčet po prvkoch ich zachová);
+    /// ak má blok oba druhy, strana sa transformuje dvakrát a vzorky po okne sa sčítajú. Potom jedno prekrytie na
+    /// stranu s jej oneskorením. Kanál s nulovým koeficientom (LFE pri stereo) sa netransformuje.
+    pub(super) fn stereo_blok(
+        &self,
+        koef: &[[f32; 256]],
+        k: &[[f32; 2]],
+        kratke: &[bool],
+        oneskorenie: &mut [[f32; 256]; 2],
+        lavy: &mut [f32],
+        pravy: &mut [f32],
+    ) {
+        // spektrá strán po druhoch transformácie: [dlhý, krátky][ľavá, pravá]
+        let mut spektrum = [[[0f32; 256]; 2]; 2];
+        let mut pouzite = [[false; 2]; 2];
+        for ((x, kc), &kr) in koef.iter().zip(k).zip(kratke) {
+            let druh = kr as usize;
+            for strana in 0..2 {
+                let kk = kc[strana];
+                if kk == 0.0 {
+                    continue;
+                }
+                pouzite[druh][strana] = true;
+                for (y, &v) in spektrum[druh][strana].iter_mut().zip(x.iter()) {
+                    *y += kk * v;
+                }
+            }
+        }
+        for (strana, pcm) in [lavy, pravy].into_iter().enumerate() {
+            let mut x = [0f32; N];
+            let mut prvy = true;
+            for druh in 0..2 {
+                if !pouzite[druh][strana] {
+                    continue;
+                }
+                if prvy {
+                    self.okno(&spektrum[druh][strana], druh == 1, &mut x);
+                    prvy = false;
+                } else {
+                    let mut x2 = [0f32; N];
+                    self.okno(&spektrum[druh][strana], druh == 1, &mut x2);
+                    for (a, b) in x.iter_mut().zip(x2.iter()) {
+                        *a += *b;
+                    }
+                }
+            }
+            Self::prekrytie(&x, &mut oneskorenie[strana], pcm);
+        }
+    }
+
+    /// Krok 6: prekrytie a sčítanie – `pcm[n] = 2·(x[n] + oneskorenie[n])`, nové oneskorenie je druhá polovica `x`.
+    pub(super) fn prekrytie(x: &[f32; N], oneskorenie: &mut [f32; 256], pcm: &mut [f32]) {
         for n in 0..N / 2 {
             pcm[n] = 2.0 * (x[n] + oneskorenie[n]);
             oneskorenie[n] = x[N / 2 + n];

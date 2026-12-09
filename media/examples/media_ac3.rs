@@ -5,6 +5,9 @@
 //!   Na stdout `AC3 …` (pokrytie nástrojov), `ZVUK kanalov= frekvencia= vzoriek=` a `VYSLEDOK ramcov= chyb=`.
 //!   Prepínače pred súborom: `--bez-ditheru` zakáže dither, `--bez-dynrng` dynamický rozsah (§7.7.1 – voľba
 //!   poslucháča), `--bloky` vypíše `BLOK <n> …` (príznaky a parametre každého bloku) pred riadkom `AC3`.
+//!   `--stereo` (H124): zmiešanie na stereo pred IMDCT (`DekoderAc3::dekoduj_ramec_stereo`) koeficientmi
+//!   `hdmi::zmiesanie_stereo` podľa rozloženia rámca – výstup 2 kanály; na stdout aj `ZMIESANIE l,p l,p …`
+//!   (koeficienty kanálov prvého rámca v spoločnom poradí – rozhodca nimi zmieša dekódovanie všetkých kanálov).
 //! - `media_ac3 --uprav <vstup.ac3> <výstup.ac3> [--dither 0|1] [--blksw-kazdy N [--blksw-spolu] |
 //!   --blksw-zoznam blok:kanál,… | --blksw-pridaj blok:kanál,…]` – prepíše bity
 //!   dithflag a blksw v rámcoch a prepočíta crc1 a crc2 (A/52 §7.10.1); na stdout `BLKSW <blok> <kanál>` pre každý
@@ -43,8 +46,10 @@ fn main() {
     let mut bez_ditheru = false;
     let mut bez_dynrng = false;
     let mut bloky = false;
+    let mut stereo = false;
     while let Some(p) = a.first().filter(|p| p.starts_with("--")).cloned() {
         match p.as_str() {
+            "--stereo" => stereo = true,
             "--bez-ditheru" => bez_ditheru = true,
             "--bez-dynrng" => bez_dynrng = true,
             "--bloky" => bloky = true,
@@ -61,9 +66,24 @@ fn main() {
         dek.zaznam = Some(Vec::new());
     }
     let (mut ramcov, mut chyb, mut vzoriek, mut kanalov, mut frekvencia) = (0, 0, 0usize, 0, 0);
+    let mut zmiesane = vec![0f32; 2 * 1536];
+    let mut koeficienty_vypisane = false;
     for (i, h) in ramce(&d) {
         ramcov += 1;
-        match dek.dekoduj_ramec(&d[i..i + h.dlzka]) {
+        let vysledok = if stereo {
+            let k = orchidea_media::hdmi::zmiesanie_stereo(h.rozlozenie());
+            if !koeficienty_vypisane {
+                let t: Vec<String> = k.iter().map(|x| format!("{},{}", x[0], x[1])).collect();
+                println!("ZMIESANIE {}", t.join(" "));
+                koeficienty_vypisane = true;
+            }
+            let k32: Vec<[f32; 2]> = k.iter().map(|x| [x[0] as f32, x[1] as f32]).collect();
+            dek.dekoduj_ramec_stereo(&d[i..i + h.dlzka], &k32, &mut zmiesane)
+                .map(|_| vec![zmiesane[..1536].to_vec(), zmiesane[1536..].to_vec()])
+        } else {
+            dek.dekoduj_ramec(&d[i..i + h.dlzka])
+        };
+        match vysledok {
             Ok(k) => {
                 kanalov = k.len();
                 frekvencia = h.frekvencia;

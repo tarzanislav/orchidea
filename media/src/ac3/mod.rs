@@ -8,6 +8,9 @@
 //! rematrix (§7.5) → dynamický rozsah dynrng (§7.7.1, predvolene zapnutý – „shall, by default“) → IMDCT, okno,
 //! prekrytie (§7.9). Výstup: všetky kanály toku v spoločnom poradí (FL FR FC LFE … podľa masky rozloženia),
 //! plávajúca čiarka ±1,0, bez zmiešania (§7.8 patrí výstupu s menej kanálmi – R5b zmiešava na stereo).
+//! **H124:** pri výstupe stereo zmieša dekodér kanály už vo frekvenčnej oblasti pred IMDCT
+//! ([`DekoderAc3::dekoduj_ramec_stereo`] – koeficienty a normovanie z `hdmi::zmiesanie_stereo`, 2 transformácie
+//! namiesto 6 na blok); obmedzovač špičiek a zaokrúhlenie ostávajú v prevodníku HDMI.
 //!
 //! **Miesta, kde text nestačí alebo je nepresný – rozhodnuté a zapísané:**
 //! - pseudokód `calc_lowcomp` (§7.2.2.4) má za `if ((b0 + 256) == b1)` bodkočiarku (prázdny príkaz) – v ďalších
@@ -289,6 +292,11 @@ pub struct DekoderAc3 {
     imdct: imdct::Imdct,
     /// Druhá polovica okna predošlého bloku, v poradí toku (kanály plnej šírky, potom LFE).
     oneskorenie: [[f32; 256]; 6],
+    /// H124: pri zmiešaní na stereo pred IMDCT ([`DekoderAc3::dekoduj_ramec_stereo`]) oneskorenie strán (ľavá,
+    /// pravá) – prekrytie je lineárne, takže stačí zmiešané oneskorenie `Σ k·oneskorenie[kanál]`.
+    oneskorenie_stereo: [[f32; 256]; 2],
+    /// H124: posledný rámec bol dekódovaný so zmiešaním na stereo (pri zmene režimu sa oneskorenie vynuluje).
+    rezim_stereo: bool,
     nahoda: u32,
     hlavicka: Option<Hlavicka>,
     statistika: StatistikaAc3,
@@ -315,6 +323,8 @@ impl DekoderAc3 {
         DekoderAc3 {
             imdct: imdct::Imdct::nova(),
             oneskorenie: [[0.0; 256]; 6],
+            oneskorenie_stereo: [[0.0; 256]; 2],
+            rezim_stereo: false,
             nahoda: 0x2545_F491,
             hlavicka: None,
             statistika: StatistikaAc3::default(),
@@ -328,6 +338,7 @@ impl DekoderAc3 {
 
     pub fn reset(&mut self) {
         self.oneskorenie = [[0.0; 256]; 6];
+        self.oneskorenie_stereo = [[0.0; 256]; 2];
         self.hlavicka = None;
     }
 
@@ -359,6 +370,78 @@ impl DekoderAc3 {
 
     /// Dekóduje jeden synchronizačný rámec: kanály v spoločnom poradí (`Hlavicka::rozlozenie`), po 1536 vzoriek.
     pub fn dekoduj_ramec(&mut self, ramec: &[u8]) -> Vysledok<Vec<Vec<f32>>> {
+        let (h, mut b) = self.zaciatok_ramca(ramec, false)?;
+        let nfchans = h.nfchans();
+        let mut stav = StavRamca::novy();
+        let poradie = h.poradie_vystupu();
+        let mut vystup: Vec<Vec<f32>> = vec![vec![0.0; 1536]; h.kanalov()];
+        let mut pcm = [0f32; 256];
+        for blk in 0..6 {
+            let koef = self.blok_ramca(&mut b, &h, &mut stav, blk)?;
+            for ch in 0..h.kanalov() {
+                let kratke = ch < nfchans && stav.blksw[ch];
+                self.imdct.blok(&koef[ch], kratke, &mut self.oneskorenie[ch], &mut pcm);
+                let ciel = poradie.iter().position(|&p| p == ch).unwrap_or(ch);
+                vystup[ciel][blk * 256..(blk + 1) * 256].copy_from_slice(&pcm);
+            }
+        }
+        Ok(vystup)
+    }
+
+    /// **H124:** dekóduje rámec a zmieša ho na stereo **vo frekvenčnej oblasti pred IMDCT** (A/52 §7.8: zmiešanie
+    /// je lineárne a spätná transformácia s oknom a prekrytím §7.9.4 tiež – zmiešať koeficienty a transformovať
+    /// 2 strany je to isté ako transformovať všetky kanály a zmiešať vzorky, až na zaokrúhlenie). Namiesto 6 IMDCT
+    /// na blok (5.1 vrátane LFE) sú 2.
+    ///
+    /// `koeficienty[c]` = (ľavý, pravý) pre výstupný kanál `c` v spoločnom poradí – rovnaký index ako výstup
+    /// [`DekoderAc3::dekoduj_ramec`]; kanál bez koeficientu (index za koncom) sa vynechá. Dither (dithflag) a
+    /// dynrng sa uplatnia na koeficienty každého kanála pred zmiešaním, rovnako ako pri dekódovaní všetkých kanálov
+    /// (tá istá postupnosť ditheru). Kanály s rôznym prepnutím bloku (`blksw` – jedna IMDCT 512 alebo dve IMDCT 256)
+    /// sa zmiešajú len v rámci rovnakého druhu transformácie; ak blok má oba druhy, každá strana sa transformuje
+    /// dvakrát a vzorky po okne sa sčítajú pred prekrytím. Oneskorenie (prekrytie) je jedno na stranu.
+    ///
+    /// `von` = planárne 2 × 1536 vzoriek (ľavá, potom pravá), plávajúca čiarka bez orezania (súčet koeficientov
+    /// strany môže byť nad 1 – špičky rieši obmedzovač výstupu).
+    pub fn dekoduj_ramec_stereo(
+        &mut self,
+        ramec: &[u8],
+        koeficienty: &[[f32; 2]],
+        von: &mut [f32],
+    ) -> Vysledok<()> {
+        if von.len() != 2 * 1536 {
+            return Err(chyba("výstup zmiešania nie je 2 × 1536 vzoriek"));
+        }
+        let (h, mut b) = self.zaciatok_ramca(ramec, true)?;
+        let nfchans = h.nfchans();
+        // koeficienty v poradí toku (kanály plnej šírky, potom LFE)
+        let mut k = [[0f32; 2]; 6];
+        for (ciel, &ch) in h.poradie_vystupu().iter().enumerate() {
+            if let Some(&kc) = koeficienty.get(ciel) {
+                k[ch] = kc;
+            }
+        }
+        let mut stav = StavRamca::novy();
+        for blk in 0..6 {
+            let koef = self.blok_ramca(&mut b, &h, &mut stav, blk)?;
+            let mut kratke = [false; 6];
+            kratke[..nfchans].copy_from_slice(&stav.blksw[..nfchans]);
+            let (lavy, pravy) = von.split_at_mut(1536);
+            self.imdct.stereo_blok(
+                &koef,
+                &k[..h.kanalov()],
+                &kratke[..h.kanalov()],
+                &mut self.oneskorenie_stereo,
+                &mut lavy[blk * 256..(blk + 1) * 256],
+                &mut pravy[blk * 256..(blk + 1) * 256],
+            );
+        }
+        Ok(())
+    }
+
+    /// Spoločný začiatok rámca: hlavička, crc1 a crc2, zmena kanálov (oneskorenie sa vynuluje), BSI. Vráti hlavičku
+    /// a čítač na začiatku prvého `audblk`. `stereo` = režim zmiešania na stereo pred IMDCT (pri zmene režimu
+    /// sa oneskorenie vynuluje – patrí inému výstupu).
+    fn zaciatok_ramca<'a>(&mut self, ramec: &'a [u8], stereo: bool) -> Vysledok<(Hlavicka, Bity<'a>)> {
         let h = Hlavicka::z_bajtov(ramec).ok_or_else(|| chyba("hlavička"))?;
         if ramec.len() < h.dlzka {
             return Err(chyba("rámec je kratší ako frmsizecod"));
@@ -371,15 +454,15 @@ impl DekoderAc3 {
             self.statistika.chyby_crc += 1;
             return Err(chyba("CRC"));
         }
-        if let Some(p) = self.hlavicka
-            && (p.acmod != h.acmod || p.lfeon != h.lfeon)
-        {
-            // zmena kanálov: oneskorenie patrí iným kanálom
+        let zmena_kanalov = self.hlavicka.is_some_and(|p| p.acmod != h.acmod || p.lfeon != h.lfeon);
+        if zmena_kanalov || stereo != self.rezim_stereo {
+            // zmena kanálov alebo režimu: oneskorenie patrí iným kanálom
             self.oneskorenie = [[0.0; 256]; 6];
+            self.oneskorenie_stereo = [[0.0; 256]; 2];
         }
+        self.rezim_stereo = stereo;
         self.hlavicka = Some(h);
         self.statistika.ramcov += 1;
-        let nfchans = h.nfchans();
         let mut b = Bity { data: ramec, poloha: 40 };
         // BSI (tabuľka 5.2)
         b.preskoc(5 + 3 + 3); // bsid, bsmod, acmod (už v hlavičke)
@@ -417,24 +500,23 @@ impl DekoderAc3 {
             let addbsil = b.citaj(6) as usize;
             b.preskoc((addbsil + 1) * 8);
         }
-        let mut stav = StavRamca::novy();
-        let poradie = h.poradie_vystupu();
-        let mut vystup: Vec<Vec<f32>> = vec![vec![0.0; 1536]; h.kanalov()];
-        let mut pcm = [0f32; 256];
-        for blk in 0..6 {
-            let koef = self.blok(&mut b, &h, &mut stav, blk)?;
-            if b.poloha > h.dlzka * 8 {
-                return Err(chyba("blok presahuje koniec rámca")); // §7.10.2 bod 21
-            }
-            self.statistika.blokov += 1;
-            for ch in 0..h.kanalov() {
-                let kratke = ch < nfchans && stav.blksw[ch];
-                self.imdct.blok(&koef[ch], kratke, &mut self.oneskorenie[ch], &mut pcm);
-                let ciel = poradie.iter().position(|&p| p == ch).unwrap_or(ch);
-                vystup[ciel][blk * 256..(blk + 1) * 256].copy_from_slice(&pcm);
-            }
+        Ok((h, b))
+    }
+
+    /// Jeden blok rámca: rozbor a koeficienty ([`DekoderAc3::blok`]) a kontrola konca rámca.
+    fn blok_ramca(
+        &mut self,
+        b: &mut Bity,
+        h: &Hlavicka,
+        stav: &mut StavRamca,
+        blk: usize,
+    ) -> Vysledok<Vec<[f32; 256]>> {
+        let koef = self.blok(b, h, stav, blk)?;
+        if b.poloha > h.dlzka * 8 {
+            return Err(chyba("blok presahuje koniec rámca")); // §7.10.2 bod 21
         }
-        Ok(vystup)
+        self.statistika.blokov += 1;
+        Ok(koef)
     }
 
     /// Jeden blok `audblk` (tabuľka 5.3): rozbor a výpočet transformačných koeficientov všetkých kanálov.
