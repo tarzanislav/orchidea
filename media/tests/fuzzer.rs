@@ -1460,8 +1460,18 @@ fn platne_ramce_ac3(
     skuska.kontrola_crc = false;
     let mut v = Vec::new();
     for _ in 0..(2000 * pocet).max(20_000) {
-        let r = ramec_ac3(n, true);
-        if Hlavicka::z_bajtov(&r).is_some_and(|h| filter(&h)) && skuska.dekoduj_ramec(&r).is_ok() {
+        let mut r = ramec_ac3(n, true);
+        if !Hlavicka::z_bajtov(&r).is_some_and(|h| filter(&h)) {
+            continue;
+        }
+        // H158: CRC (crc1, crc2 – posledné 2 bajty) už pred overením – skúšky ich nastavia tak či tak a crc2 prepíše
+        // koniec rámca; predtým „platný“ rámec po nastavení CRC skúška nerozobrala (semienka 9 a 22: „blok presahuje
+        // koniec rámca“). Rámec platný v stave dekodéra po doteraz **prijatých** rámcoch (tak ich dekóduje skúška) –
+        // odmietnutý pokus stav nemení.
+        nastav_crc_ac3(&mut r);
+        let mut d = skuska.clone();
+        if d.dekoduj_ramec(&r).is_ok() {
+            skuska = d;
             v.push(r);
             if v.len() == pocet {
                 break;
