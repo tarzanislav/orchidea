@@ -33,6 +33,7 @@
 //! FILM_TEPLO cast=usek|celok cas_s=<s> teplota=… takt_mhz=<min>/<priemer>/<max> strop_mhz=… strazca=ano|nie cpu_pct=… …   (H81: `meranie_filmu`)
 //! FILM_ZVUK_HLADUJE ms=<fronta zvuku prázdna> cas_ms=<poloha> diera=ano|nie   (H111: zariadenie dohralo, zvuk nejde – obraz ide ďalej)
 //! FILM_ZVUK_OBNOVENY po_ms=<hladovanie> zahodene_ms=<zvuk pred hodinami> stalo_ms=<hodiny stáli – nebol ani obraz> odchylka_ms=<zvuk − hodiny pri prevzatí>   (H111)
+//! FILM_SPANOK uspany=ano po_ms=<n> kopia_ms=<n|-> osd=ano|nie hlavna=<…> | uspany=nie dovod=<…> | prebudenie=pokracuj|posun spal_ms=<n> | obnova_ms=<n>   (H136: pauza – dekodér meson-vdec zastavený, `spanok_dekodera`)
 //! ```
 //!
 //! H81 (A, 8. 12. 2026): `FILM_TEPLO` každých 30 s počas filmu (slučka hardvérového dekodéra) a `cast=celok` za celý
@@ -1434,6 +1435,7 @@ fn slucka(
             if p.stav(sys::monotonny_ns()).pauza {
                 cinnost = Instant::now();
                 miesto_pauzy = Some(ciel_ns);
+                spanok_zlyhal = false;
             }
             let zaradenych = dekoder_odznova(
                 d,
