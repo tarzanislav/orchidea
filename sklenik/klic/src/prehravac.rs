@@ -1570,7 +1570,7 @@ fn slucka(
             // H148: meson-vdec vypína pri posune rovinu videa (čierna, kým nepríde nová snímka – zo siete aj
             // sekundy) – posledná zobrazená snímka sa skopíruje a ostane na obrazovke; chyba = čierna ako doteraz
             let kopia = if !na_rovine && poradie {
-                match kopia_zobrazenej(d, obrazovka, snimky, zdroj) {
+                match kopia_zobrazenej(d, obrazovka, snimky, zdroj, true) {
                     Ok(t) => t,
                     Err(e) => {
                         println!("FILM_POSUN_KOPIA chyba={}", e.replace(' ', "_"));
@@ -2037,6 +2037,13 @@ fn kopia_na_rovine(kopia: Option<u32>, zobrazena: Option<u32>) -> bool {
     kopia.is_some() && kopia == zobrazena
 }
 
+/// **H152 (nález H150 d4):** kópia snímky (`kopia`) ešte trvá, ale rovina už dostala snímku dekodéra (`zobrazena` je
+/// jedna z `dekoderove`) – okno H141 medzi `zobraz_snimku` prvej novej snímky a udalosťou prepnutia. Posun vtedy
+/// vráti na rovinu kópiu (predtým rovinu vypol – čierna, kým nepríde snímka po posune).
+fn kopia_znova(kopia: Option<u32>, zobrazena: Option<u32>, dekoderove: &[u32]) -> bool {
+    kopia.is_some() && zobrazena.is_some_and(|z| Some(z) != kopia && dekoderove.contains(&z))
+}
+
 /// H74 (A, 7. 12. 2026): dekodér odznova – posun alebo reštart strážcom obrazu. `uvolni` = snímky, ktoré jadro
 /// prehrávania pustilo (čakajúce). `VIDIOC_STREAMOFF` na fronte toku (OUTPUT) – dev-decoder.rst, „Seek“.
 ///
@@ -2091,7 +2098,7 @@ fn uspi_dekoder(
     snimky: &mut Snimky,
     zdroj: (u32, u32),
 ) -> Result<Option<Duration>, String> {
-    let trvala = kopia_zobrazenej(d, obrazovka, snimky, zdroj)?;
+    let trvala = kopia_zobrazenej(d, obrazovka, snimky, zdroj, false)?;
     d.vyprazdni().map_err(|e| format!("streamoff:{e}"))?;
     Ok(trvala)
 }
@@ -2100,13 +2107,25 @@ fn uspi_dekoder(
 /// (`snimky.kopia`) a rovina ju ukáže (čaká na uplatnenie). Vráti čas kópie; `None` = rovina neukazuje snímku
 /// dekodéra (alebo kópia už je). **H148:** aj pri posune počas hrania – namiesto čiernej (meson-vdec: rovina sa pri
 /// posune vypína, kým nepríde nová snímka; S3 HLS 8. 12. až 8 s) ostane na obrazovke posledná snímka.
+/// **H152 (nález H150 d4):** `posun` – keď kópia ešte trvá, ale rovina už dostala snímku dekodéra (okno H141 –
+/// udalosť prepnutia ešte neprišla), na rovinu sa vráti kópia ([`kopia_znova`]) namiesto čiernej; pri posune
+/// `dekoder_odznova` zruší rozpracované prepnutie (`prepinana`), takže kópia ostane, kým ju nenahradí nová snímka.
 fn kopia_zobrazenej(
     d: &mut PrudDekodera,
     obrazovka: &mut Kms,
     snimky: &mut Snimky,
     zdroj: (u32, u32),
+    posun: bool,
 ) -> Result<Option<Duration>, String> {
     let zobrazena = obrazovka.zobrazena_snimka();
+    if posun {
+        let dekoderove: Vec<u32> = snimky.kms.iter().flatten().map(|s| s.fb).collect();
+        if let Some(k) = snimky.kopia.as_ref().filter(|k| kopia_znova(Some(k.fb()), zobrazena, &dekoderove)) {
+            let t = Instant::now();
+            obrazovka.zobraz_snimku_hned(k.fb()).map_err(|e| format!("kopia_znova_na_rovinu:{e}"))?;
+            return Ok(Some(t.elapsed()));
+        }
+    }
     let index = zobrazena
         .filter(|_| snimky.kopia.is_none())
         .and_then(|fb| snimky.kms.iter().position(|s| s.as_ref().is_some_and(|s| s.fb == fb)));
@@ -2428,6 +2447,18 @@ mod skusky {
         assert!(!kopia_na_rovine(Some(77), Some(42)), "prvá nová snímka už ide na rovinu – posun ju vypne");
         assert!(!kopia_na_rovine(Some(77), None), "rovina vypnutá");
         assert!(!kopia_na_rovine(None, Some(42)) && !kopia_na_rovine(None, None));
+    }
+
+    /// **H152 (nález H150 d4):** posun v okne H141 (kópia trvá, rovina už dostala snímku dekodéra) – kópia späť na
+    /// rovinu; inak nie (kópia už na rovine, rovina vypnutá, cudzia snímka, bez kópie).
+    #[test]
+    fn h152_kopia_znova_v_okne_prepnutia() {
+        let dekoderove = [41, 42, 43];
+        assert!(kopia_znova(Some(77), Some(42), &dekoderove));
+        assert!(!kopia_znova(Some(77), Some(77), &dekoderove), "kópia je na rovine – netreba");
+        assert!(!kopia_znova(Some(77), None, &dekoderove), "rovina vypnutá");
+        assert!(!kopia_znova(Some(77), Some(9), &dekoderove), "cudzia snímka");
+        assert!(!kopia_znova(None, Some(42), &dekoderove), "bez kópie – nová kópia (H148)");
     }
 
     /// H141 (nález H140): upratanie – zobrazená snímka dekodéra / kópia z pauzy / žiadna (rovina vypnutá alebo cudzia)
