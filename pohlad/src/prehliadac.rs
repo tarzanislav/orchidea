@@ -335,48 +335,65 @@ fn upravene_body(d: &[[u8; 4]], u: &UpravaBodov) -> Vec<[u8; 4]> {
 fn polovica(w: usize, h: usize, d: &[[u8; 4]]) -> (usize, usize, Vec<[u8; 4]>) {
     let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
     let (dek, kod) = tabulky();
+    // pevné dĺžky tabuliek – index bajtom (a orezaný kód) netreba pri každom bode kontrolovať
+    let dek: &[f32; 256] = dek.as_slice().try_into().expect("256 hodnôt");
+    let kod: &[u8; 4096] = kod.as_slice().try_into().expect("4096 kódov");
     // krytie a / 255 tabuľkou (to isté delenie raz pre každú hodnotu)
     static KRYTIE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
     let krytie = KRYTIE.get_or_init(|| std::array::from_fn(|a| a as f32 / 255.0));
-    let zakoduj = |l: f32| kod[upravy::zaokruhli_nezaporne(l.clamp(0.0, 1.0) * 4095.0) as usize];
+    // `zaokruhli_nezaporne` z hodnoty 0–4095 dá najviac 4095 – `min` len ukáže prekladaču, že index je v tabuľke
+    let zakoduj = |l: f32| kod[(upravy::zaokruhli_nezaporne(l.clamp(0.0, 1.0) * 4095.0) as usize).min(4095)];
+    // nepriehľadné (bežná fotka): a = 1 presne, s · 1 = s – to isté ako všeobecný výpočet
+    let nepriehladne = |p: [u8; 4], q: [u8; 4], r: [u8; 4], t: [u8; 4]| -> [u8; 4] {
+        let mut o = [0, 0, 0, 255];
+        for c in 0..3 {
+            let s = ((dek[p[c] as usize] + dek[q[c] as usize]) + dek[r[c] as usize]) + dek[t[c] as usize];
+            o[c] = zakoduj(s / 4.0);
+        }
+        o
+    };
+    // všeobecne: krytie, body mimo obrazu na okraji sa vynechajú
+    let vseobecne = |x: usize, y: usize| -> [u8; 4] {
+        let (x0, y0) = (2 * x, 2 * y);
+        let body = [(x0, y0), (x0 + 1, y0), (x0, y0 + 1), (x0 + 1, y0 + 1)];
+        let mut s = [0f32; 4];
+        let mut n = 0.0;
+        for (bx, by) in body {
+            if bx < w && by < h {
+                let p = d[by * w + bx];
+                let a = krytie[p[3] as usize];
+                for c in 0..3 {
+                    s[c] += dek[p[c] as usize] * a;
+                }
+                s[3] += a;
+                n += 1.0;
+            }
+        }
+        let a = s[3] / n;
+        let mut o = [0u8; 4];
+        for c in 0..3 {
+            let l = if s[3] > 0.0 { s[c] / s[3] } else { 0.0 };
+            o[c] = zakoduj(l);
+        }
+        o[3] = upravy::zaokruhli_nezaporne(a * 255.0) as u8;
+        o
+    };
     let mut v = vec![[0u8; 4]; nw * nh];
     paralel::pre_kusy(&mut v, nw, |y, riadok| {
-        for (x, o) in riadok.iter_mut().enumerate() {
-            let (x0, y0) = (2 * x, 2 * y);
-            if x0 + 1 < w && y0 + 1 < h {
-                let (p, q, r, t) =
-                    (d[y0 * w + x0], d[y0 * w + x0 + 1], d[(y0 + 1) * w + x0], d[(y0 + 1) * w + x0 + 1]);
-                if p[3] & q[3] & r[3] & t[3] == 255 {
-                    // nepriehľadné (bežná fotka): a = 1 presne, s · 1 = s – to isté ako všeobecný výpočet
-                    for c in 0..3 {
-                        let s = ((dek[p[c] as usize] + dek[q[c] as usize]) + dek[r[c] as usize])
-                            + dek[t[c] as usize];
-                        o[c] = zakoduj(s / 4.0);
-                    }
-                    o[3] = 255;
-                    continue;
-                }
+        let y0 = 2 * y;
+        let mut hotovo = 0;
+        if y0 + 1 < h {
+            // dvojice bodov z dvoch riadkov zdroja bez výpočtu indexov; posledný stĺpec nepárnej šírky všeobecne
+            let (horny, dolny) =
+                (d[y0 * w..y0 * w + w].as_chunks::<2>().0, d[(y0 + 1) * w..(y0 + 2) * w].as_chunks::<2>().0);
+            for (x, ((o, &[p, q]), &[r, t])) in riadok.iter_mut().zip(horny).zip(dolny).enumerate() {
+                *o =
+                    if p[3] & q[3] & r[3] & t[3] == 255 { nepriehladne(p, q, r, t) } else { vseobecne(x, y) };
             }
-            let body = [(x0, y0), (x0 + 1, y0), (x0, y0 + 1), (x0 + 1, y0 + 1)];
-            let mut s = [0f32; 4];
-            let mut n = 0.0;
-            for (bx, by) in body {
-                if bx < w && by < h {
-                    let p = d[by * w + bx];
-                    let a = krytie[p[3] as usize];
-                    for c in 0..3 {
-                        s[c] += dek[p[c] as usize] * a;
-                    }
-                    s[3] += a;
-                    n += 1.0;
-                }
-            }
-            let a = s[3] / n;
-            for c in 0..3 {
-                let l = if s[3] > 0.0 { s[c] / s[3] } else { 0.0 };
-                o[c] = zakoduj(l);
-            }
-            o[3] = upravy::zaokruhli_nezaporne(a * 255.0) as u8;
+            hotovo = horny.len();
+        }
+        for (x, o) in riadok.iter_mut().enumerate().skip(hotovo) {
+            *o = vseobecne(x, y);
         }
     });
     (nw, nh, v)
