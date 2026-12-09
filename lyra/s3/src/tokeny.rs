@@ -96,8 +96,27 @@ pub fn zamkni_subor(cesta: &Path, najdlhsie: Duration) -> io::Result<ZamokTokeno
     }
 }
 
+/// **H156 (CI Android):** zámky súborov na tejto platforme naozaj fungujú – skúsi [`zamkni_subor`] na dočasnom súbore
+/// v `priecinok` (potom ho zmaže). Na systéme bez zámkov (`File::try_lock` → `Unsupported`, napr. Android) je
+/// zámok [`ZamokTokenov::ziadny`] → `false`; skúšky, ktoré od zámku súboru závisia, sa tam preskočia.
+pub fn zamky_suborov_funguju(priecinok: &Path) -> bool {
+    let p = priecinok.join(format!(".skuska-zamku-{}-{}", std::process::id(), dalsie_cislo()));
+    let funguje = zamkni_subor(&p, Duration::ZERO).is_ok_and(|z| z.drzi());
+    let _ = std::fs::remove_file(&p);
+    funguje
+}
+
+/// H156: poradové číslo dočasného súboru v procese (jedinečné meno pri súbežnom zápise).
+fn dalsie_cislo() -> u64 {
+    static CISLO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    CISLO.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Tokeny v súbore: zápis do nového súboru vedľa (práva 0600), `fsync`, premenovanie na pôvodné meno
 /// (atomická výmena v tom istom priečinku – POSIX `rename`) a `fsync` priečinka, aby zmena mena prežila výpadok.
+/// **H156 (CI Android):** dočasný súbor má jedinečné meno (`.novy-<pid>-<číslo>`) – dvaja pisatelia naraz (systém
+/// bez zámkov súborov) si ho navzájom nepremenujú ani nezmažú (predtým druhé premenovanie `NotFound`); vyhrá
+/// posledné premenovanie, súbor je vždy celý.
 #[derive(Debug, Clone)]
 pub struct SuborTokenov {
     cesta: PathBuf,
@@ -112,10 +131,18 @@ impl SuborTokenov {
         &self.cesta
     }
 
+    /// Dočasný súbor verzií spred H156 (pevné meno) – zvyšok po páde sa pri zápise zmaže.
     fn docasny(&self) -> PathBuf {
         let mut meno = self.cesta.file_name().map(|m| m.to_os_string()).unwrap_or_default();
         meno.push(".novy");
         self.cesta.with_file_name(meno)
+    }
+
+    /// H156: jedinečný dočasný súbor tohto zápisu (proces a poradové číslo).
+    fn docasny_jedinecny(&self) -> PathBuf {
+        let mut meno = self.docasny().into_os_string();
+        meno.push(format!("-{}-{}", std::process::id(), dalsie_cislo()));
+        PathBuf::from(meno)
     }
 
     /// H153: vedľajší súbor zámku obnovy (`tokeny.json.zamok`) – samotný súbor tokenov sa pri zápise nahrádza
@@ -156,8 +183,9 @@ impl UlozenieTokenov for SuborTokenov {
         if let Some(p) = self.cesta.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(p)?;
         }
-        let docasny = self.docasny();
-        // zvyšok po páde – nový súbor musí vzniknúť s právami 0600, nie zdediť staré
+        // zvyšok po páde verzie spred H156 (pevné meno) preč; nový súbor vzniká vždy nový (`create_new`, 0600)
+        let _ = std::fs::remove_file(self.docasny());
+        let docasny = self.docasny_jedinecny();
         let _ = std::fs::remove_file(&docasny);
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
@@ -299,6 +327,13 @@ mod skusky {
     fn h153_zamok_suboru() {
         let dir = std::env::temp_dir().join(format!("lyra-s3-zamok-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // H156 (CI Android): systém bez zámkov súborov – zámok je `ziadny`, skúška vylúčenia nemá čo overiť
+        if !zamky_suborov_funguju(&dir) {
+            assert!(!SuborTokenov::novy(dir.join("tokeny.json")).zamkni().unwrap().drzi());
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
         let mut s = SuborTokenov::novy(dir.join("s3").join("tokeny.json"));
         let z = s.zamkni().unwrap();
         assert!(z.drzi());
@@ -324,6 +359,34 @@ mod skusky {
             assert_eq!(m, 0o600);
         }
         assert!(!s.cesta().exists(), "zámok nevytvorí súbor tokenov");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **H156 (CI Android – bez zámkov súborov):** dvaja pisatelia toho istého súboru naraz bez zámku – nikdy
+    /// `NotFound` (predtým rovnaké meno dočasného súboru: jeden ho premenoval druhému pod rukami); súbor je vždy celá
+    /// dvojica jedného z nich.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WebAssembly – bez vlákien a dočasného priečinka")]
+    fn h156_subezny_zapis_bez_zamku() {
+        let dir = std::env::temp_dir().join(format!("lyra-s3-subezne-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cesta = dir.join("tokeny.json");
+        let vlakna: Vec<_> = (0..4u32)
+            .map(|i| {
+                let mut s = SuborTokenov::novy(&cesta);
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        s.uloz(&t(i)).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for v in vlakna {
+            v.join().unwrap();
+        }
+        let n = SuborTokenov::novy(&cesta).nacitaj().unwrap().unwrap();
+        assert!((0..4).any(|i| n == t(i)));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "žiadne dočasné súbory");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -362,6 +425,13 @@ mod skusky {
         s.uloz(&d).unwrap();
         assert_eq!(s.nacitaj().unwrap(), Some(d));
         assert!(!s.docasny().exists());
+        // H156: po zápise žiadne dočasné súbory (ani jedinečné)
+        let docasne: Vec<_> = std::fs::read_dir(dir.join("s3"))
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|m| m.contains(".novy"))
+            .collect();
+        assert!(docasne.is_empty(), "{docasne:?}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

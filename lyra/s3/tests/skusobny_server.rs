@@ -1469,8 +1469,13 @@ fn bez_opakovania(server: &Server) {
 fn h153_dvaja_klienti_jeden_subor_obnova_naraz() {
     use lyra_s3::{SuborTokenov, ZdrojObnovy};
     use std::sync::Barrier;
-    let server = spusti();
     let d = docasny_h153("h153-subor");
+    // H156 (CI Android): bez zámkov súborov sa dvaja klienti nevylúčia – skúška nemá čo overiť
+    if !lyra_s3::tokeny::zamky_suborov_funguju(&d) {
+        let _ = std::fs::remove_dir_all(&d);
+        return;
+    }
+    let server = spusti();
     let cesta = d.join("tokeny.json");
     SuborTokenov::novy(&cesta).uloz(&tokeny("A0", "R0")).unwrap();
     let novy = || Klient::cez_siet(&server.adresa, None, Box::new(SuborTokenov::novy(&cesta))).unwrap();
@@ -1635,6 +1640,11 @@ fn h153_zamok_po_pade_procesu() {
         return;
     }
     let d = docasny_h153("h153-pad");
+    // H156 (CI Android): systém bez zámkov súborov – nie je čo pustiť
+    if !lyra_s3::tokeny::zamky_suborov_funguju(&d) {
+        let _ = std::fs::remove_dir_all(&d);
+        return;
+    }
     let zamok = d.join("tokeny.json.zamok");
     let mut dieta = Command::new(std::env::current_exe().unwrap())
         .args(["h153_pomocnik_drzi_zamok", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
