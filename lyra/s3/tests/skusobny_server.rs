@@ -683,6 +683,8 @@ fn tokeny(a: &str, r: &str) -> Tokeny {
         zariadenie: Some("zar-7".into()),
         druh: Some("Bearer".into()),
         obnova_odoslana: false,
+        // H156: generácia = číslo prístupového tokenu skúšobného servera (A1 = prvá obnova, STARY-A = 0)
+        generacia: a.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0),
     }
 }
 
@@ -806,6 +808,14 @@ fn opatovne_pouzitie_obnovovacieho_tokenu_odhlasi() {
     assert!(matches!(e, Chyba::Odhlasene(Some(_))), "{e:?}");
     assert_eq!(e.kod(), Some("refresh_token_reused"));
     assert_eq!(p.tokeny(), None, "tokeny zabudnuté – treba nové párovanie");
+    // H156 (nález H155 d4): dôvod pre záznam – server odmietol (nie pád uprostred obnovy), hlásenie raz
+    let d = k.dovod_odhlasenia().expect("dôvod odhlásenia");
+    assert_eq!(d, lyra_s3::DovodOdhlasenia::ServerOdmietol(Some("refresh_token_reused".into())));
+    assert_eq!(
+        d.text(),
+        "S3: server odmietol obnovovací token (refresh_token_reused) – treba nové párovanie"
+    );
+    assert_eq!(k.dovod_odhlasenia(), None);
     assert!(matches!(k.domov(), Err(Chyba::Nesparovane)));
     assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY"]);
 
@@ -817,12 +827,16 @@ fn opatovne_pouzitie_obnovovacieho_tokenu_odhlasi() {
     assert!(matches!(k.domov(), Err(Chyba::Odhlasene(None))));
     assert_eq!(p.tokeny(), None);
     assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY"], "R0 neodišiel");
+    let d = k.dovod_odhlasenia();
+    assert_eq!(d, Some(lyra_s3::DovodOdhlasenia::Znacka), "pád uprostred obnovy – značka");
+    assert!(d.unwrap().text().starts_with("S3: pád uprostred obnovy tokenu – značka na karte"));
 
     // odpoveď na obnovu sa stratila – neisté, token sa už nepošle
     let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R-ZRUS"));
     let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
     assert!(matches!(k.domov(), Err(Chyba::Odhlasene(None))));
     assert_eq!(p.tokeny(), None);
+    assert_eq!(k.dovod_odhlasenia(), Some(lyra_s3::DovodOdhlasenia::StratenaOdpoved));
     assert!(matches!(k.domov(), Err(Chyba::Nesparovane)));
     assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY", "R-ZRUS"]);
 
@@ -1467,8 +1481,13 @@ fn bez_opakovania(server: &Server) {
 fn h153_dvaja_klienti_jeden_subor_obnova_naraz() {
     use lyra_s3::{SuborTokenov, ZdrojObnovy};
     use std::sync::Barrier;
-    let server = spusti();
     let d = docasny_h153("h153-subor");
+    // H156 (CI Android): bez zámkov súborov sa dvaja klienti nevylúčia – skúška nemá čo overiť
+    if !lyra_s3::tokeny::zamky_suborov_funguju(&d) {
+        let _ = std::fs::remove_dir_all(&d);
+        return;
+    }
+    let server = spusti();
     let cesta = d.join("tokeny.json");
     SuborTokenov::novy(&cesta).uloz(&tokeny("A0", "R0")).unwrap();
     let novy = || Klient::cez_siet(&server.adresa, None, Box::new(SuborTokenov::novy(&cesta))).unwrap();
@@ -1633,6 +1652,11 @@ fn h153_zamok_po_pade_procesu() {
         return;
     }
     let d = docasny_h153("h153-pad");
+    // H156 (CI Android): systém bez zámkov súborov – nie je čo pustiť
+    if !lyra_s3::tokeny::zamky_suborov_funguju(&d) {
+        let _ = std::fs::remove_dir_all(&d);
+        return;
+    }
     let zamok = d.join("tokeny.json.zamok");
     let mut dieta = Command::new(std::env::current_exe().unwrap())
         .args(["h153_pomocnik_drzi_zamok", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
@@ -1658,4 +1682,51 @@ fn h153_zamok_po_pade_procesu() {
     assert!(od.elapsed() < Duration::from_secs(2), "po páde procesu hneď: {:?}", od.elapsed());
     drop(z);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **H156 (nález H155 d1):** zámok tokenov drží iný proces (čakanie skončí `TimedOut`): obnova vopred zlyhá,
+/// požiadavka ide so starým tokenom; pri jej 401 sa na zámok **nečaká druhýkrát** (pred H156 vlákno S3 nemé až
+/// 2 × lehota), chyba je úložisko `TimedOut` (záznam „zámok tokenov“), tokeny ostanú a obnova neodišla.
+#[derive(Clone)]
+struct ObsadenyZamok {
+    vnutro: PametTokenov,
+    pokusov: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl UlozenieTokenov for ObsadenyZamok {
+    fn nacitaj(&mut self) -> io::Result<Option<Tokeny>> {
+        self.vnutro.nacitaj()
+    }
+    fn uloz(&mut self, t: &Tokeny) -> io::Result<()> {
+        self.vnutro.uloz(t)
+    }
+    fn zmaz(&mut self) -> io::Result<()> {
+        self.vnutro.zmaz()
+    }
+    fn zamkni(&mut self) -> io::Result<lyra_s3::ZamokTokenov> {
+        self.pokusov.fetch_add(1, Ordering::SeqCst);
+        Err(io::Error::new(io::ErrorKind::TimedOut, "zámok tokenov drží iný klient"))
+    }
+}
+
+#[test]
+fn h156_obsadeny_zamok_caka_sa_raz() {
+    let server = spusti();
+    server.stav().pristupovy = "NOVSI-NA-SERVERI".into();
+    let stary = jwt(ZACIATOK_JWT - 2000, ZACIATOK_JWT - 1100);
+    let p = PametTokenov::s_tokenmi(tokeny(&stary, "R0"));
+    let pokusov = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let u = ObsadenyZamok { vnutro: p.clone(), pokusov: pokusov.clone() };
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(u)).unwrap();
+    k.nastav_hodiny(Box::new(|| Some(std::time::UNIX_EPOCH + Duration::from_secs(ZACIATOK_JWT))));
+    let e = k.domov().unwrap_err();
+    assert!(matches!(&e, Chyba::Ulozenie(x) if x.kind() == io::ErrorKind::TimedOut), "{e:?}");
+    assert_eq!(pokusov.load(Ordering::SeqCst), 1, "na zámok sa čaká raz (vopred), po 401 už nie");
+    {
+        let st = server.stav();
+        assert_eq!(st.log, ["GET /api/v1/home"], "so starým tokenom, obnova neodišla");
+        assert!(st.prijate_obnovovacie.is_empty());
+    }
+    assert_eq!(p.tokeny().map(|t| (t.obnovovaci, t.obnova_odoslana)), Some(("R0".into(), false)));
+    assert!(k.sparovane().unwrap(), "tokeny ostali");
 }
