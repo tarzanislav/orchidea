@@ -619,6 +619,9 @@ struct FilmChladu {
     /// H139 (D1): na dne jadrá chladného prehrávania (2), nie [`JADIER_NA_DNE`] – teplý štart, kým úsek na dne nie je
     /// bez vynechaných snímok (D2: aj po hladovaní s vynechanými snímkami na jednom jadre)
     dno_dve_jadra: bool,
+    /// H139: prvý úsek teplého štartu pod stropom – aj v núdzi regulátora (strop − 3 °C) jadrá rozbehu, takt rozhoduje
+    /// regulátor (8. 12. 20:29:25 štart filmu pri 63 °C v núdzi na 1 jadre: 12 vynechaných snímok, kolo 283 ms)
+    rozbeh_v_nudzi: bool,
     /// H139 (d6): úseky s vynechanými snímkami v rozbehu a pri hladovaní siete (do `FILM_CHLAD`)
     rozbeh_vynechanych: u32,
     hladovanie_vynechanych: u32,
@@ -780,8 +783,13 @@ impl ChladnePrehravanie {
     pub fn obmedz(&self, u: Uroven, nudza: bool) -> Uroven {
         let Some(f) = &self.film else { return u };
         let (jadra_strop, takt_strop) = self.strop_urovne(f.uroven);
-        let (jadra_dno, takt_dno) =
-            if nudza { (1, 0) } else { self.strop_urovne(f.uroven.min(self.normal().saturating_sub(1))) };
+        let (jadra_dno, takt_dno) = if nudza {
+            // H139: rozbeh v núdzi (prvý úsek, štart pod stropom) – jadrá rozbehu, takt regulátora; únik jadra ~35 mW
+            // na ~30 s je pri τ dosky ~840 s tepelne zanedbateľný (< 0,1 °C)
+            (if f.rozbeh_v_nudzi { self.jadra_dna() } else { 1 }, 0)
+        } else {
+            self.strop_urovne(f.uroven.min(self.normal().saturating_sub(1)))
+        };
         let jadra = u.jadra.clamp(jadra_dno.min(jadra_strop), jadra_strop);
         let takt_khz =
             if u.takt_khz > 0 { u.takt_khz.clamp(takt_dno.min(takt_strop), takt_strop) } else { 0 };
@@ -853,6 +861,7 @@ impl ChladnePrehravanie {
             rozhodnutie: if teply { "zaciatok_teply" } else { "zaciatok" },
             posledny_stav: Some(teraz),
             dno_dve_jadra,
+            rozbeh_v_nudzi: dno_dve_jadra && teplota.zip(profil).is_some_and(|(t, p)| t < p.strop),
             rozbeh_vynechanych: 0,
             hladovanie_vynechanych: 0,
         });
@@ -927,6 +936,8 @@ impl ChladnePrehravanie {
         let f = self.film.as_mut()?;
         f.zivot = teraz;
         f.usekov += 1;
+        // H139: prvý úsek (rozbeh) skončil – v núdzi ďalej rozhoduje regulátor
+        f.rozbeh_v_nudzi = false;
         if u.cas_s < NAJKRATSI_USEK_S || u.posunov > 0 {
             // pretáčanie zahadzuje snímky a predlžuje kolá – úsek sa nehodnotí
             f.rozhodnutie = "posun";
@@ -2587,6 +2598,31 @@ mod skusky_h139 {
             c.usek(&usek(0, 0, 15.0, 8), Some(62.0), ODROID, t0 + Duration::from_secs(30 * s));
         }
         assert_eq!(c.uroven(), Some(3));
+    }
+
+    #[test]
+    fn h139_rozbeh_v_nudzi_dve_jadra_len_prvy_usek_pod_stropom() {
+        let t0 = Instant::now();
+        let mut r = Regulator::novy(urovne(&TAKTY_02, 4), X96);
+        // 63 °C – núdza regulátora (strop − 3 °C): regulátor na najnižšej úrovni (1 jadro, 1000 MHz)
+        let u = r.krok_s_vytazenim(63.0, 1.0, Some(0.3));
+        assert!(r.nudza());
+        assert_eq!((u.jadra, u.takt_khz), (1, 1_000_000));
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        c.riadok(FILM, Some(63.0), X96, t0);
+        let o = c.obmedz(u, true);
+        assert_eq!((o.jadra, o.takt_khz), (2, 1_000_000), "rozbeh v núdzi na 2 jadrách, takt regulátora");
+        // po prvom úseku rozhoduje regulátor (1 jadro), aj keď dno ešte nie je overené
+        c.usek(&usek(4, 0, 40.0, 200), Some(63.5), X96, t0 + Duration::from_secs(30));
+        assert_eq!(c.obmedz(u, true), u);
+        // štart pri strope alebo nad ním – len regulátor
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        c.riadok(FILM, Some(65.0), X96, t0);
+        assert_eq!(c.obmedz(u, true), u);
+        // bez teploty (neznáma = núdza) – len regulátor
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        c.riadok(FILM, None, X96, t0);
+        assert_eq!(c.obmedz(u, true), u);
     }
 
     #[test]

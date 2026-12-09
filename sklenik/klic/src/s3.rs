@@ -5774,10 +5774,14 @@ fn da_sa_obnovit(k: &orchidea_tv::s3::KniznicaS3, ukazana: &lyra_s3::StranaPoloz
     k.zoznam().is_none() && !k.panel_otvoreny() && k.pocet() <= ukazana.polozky.len()
 }
 
-/// H71: časť obdĺžnika na obrazovke 1920 × 1080 (body návrhu); celá mimo → `None`.
-fn na_obrazovke(o: &orchidea_tv::navigacia::Obdlznik) -> Option<orchidea_tv::navigacia::Obdlznik> {
+/// H71: časť obdĺžnika na obrazovke `sirka` × 1080 (body návrhu); celá mimo → `None`. H139 (D6 kontroly H138): šírka
+/// plochy relácie (H130 – široký televízor 2560), nie pevných 1920 – plagát karty vpravo od 1920 sa inak neprekreslil.
+fn na_obrazovke(
+    o: &orchidea_tv::navigacia::Obdlznik,
+    sirka: f32,
+) -> Option<orchidea_tv::navigacia::Obdlznik> {
     let (x0, y0) = (o.x.max(0.0), o.y.max(0.0));
-    let (x1, y1) = ((o.x + o.w).min(1920.0), (o.y + o.h).min(1080.0));
+    let (x1, y1) = ((o.x + o.w).min(sirka.max(1920.0)), (o.y + o.h).min(1080.0));
     (x1 > x0 && y1 > y0).then(|| orchidea_tv::navigacia::Obdlznik::novy(x0, y0, x1 - x0, y1 - y0))
 }
 
@@ -7457,7 +7461,7 @@ impl RelaciaS3 {
                         orchidea_tv::s3::AkciaS3::Prekresli(oblast) => {
                             let c = kn.casti_prekreslenia();
                             let casti = if c.is_empty() {
-                                na_obrazovke(&oblast).into_iter().collect()
+                                na_obrazovke(&oblast, self.stupnica.sirka_plochy).into_iter().collect()
                             } else {
                                 c.to_vec()
                             };
@@ -7543,7 +7547,7 @@ impl RelaciaS3 {
                     // H72 (A) + H71: plagát domova a knižnice mení len svoju kartu – výrez (H57-3), nie celé kreslenie
                     // (meranie H72 na x86: celé 30 ms, karta 0,7 ms; 02 celé 150–210 ms); karta mimo obrazovky – nič
                     orchidea_tv::s3::AkciaS3::Prekresli(oblast) if s_vyrezmi => {
-                        if let Some(c) = na_obrazovke(&oblast) {
+                        if let Some(c) = na_obrazovke(&oblast, self.stupnica.sirka_plochy) {
                             v.krok = KrokS3::KresliOblast { casti: vec![c] };
                         }
                     }
@@ -11914,6 +11918,8 @@ mod skusky {
             pripady.push((StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp)), false, 0));
         }
         pripady.extend([(stupnica(), false, 5), (stupnica(), true, 0), (stupnica(), true, 3)]);
+        // H139 (D6): široký televízor 21 : 9 – plocha 2560, karty aj vpravo od 1920
+        pripady.extend([(stupnica().na_plochu(2560.0), false, 0), (stupnica().na_plochu(2560.0), true, 3)]);
         for (st, zoznam, posun) in pripady {
             let (mut r, mut v) = kniznica_so_stranou(st, 1.0, zoznam, &strana);
             for _ in 0..posun {
@@ -11949,6 +11955,34 @@ mod skusky {
             }
         }
         assert!(naznacenych > 0, "knižnica pýta aj naznačený rad pod celými");
+    }
+
+    /// H138 (D6) → H139 regresná: široký televízor (plocha 2560) – plagát karty vpravo od x = 1920 sa po doručení
+    /// prekreslí celý (výrez pokryje celú kartu), nie `Nic` ani výrez orezaný na 1920.
+    #[test]
+    fn h138_plagat_karty_za_1920_na_sirokej_ploche() {
+        let st = stupnica().na_plochu(2560.0);
+        let (mut r, _) = kniznica_so_stranou(st, 1.0, false, &strana_s_plagatmi(60));
+        let karty = match &r.obrazovka {
+            ObrazovkaS3::Kniznica(k) => k.karty_na_obrazovke(),
+            _ => panic!("knižnica"),
+        };
+        assert!(karty.iter().any(|(_, o)| o.x + o.w > 1920.0), "na ploche 2560 sú karty aj vpravo od 1920");
+        let p = orchidea_tv::s3::Plagat { body: vec![0x405060; 240 * 360], w: 240, h: 360 };
+        let mut zle = Vec::new();
+        for (id, o) in karty.iter().filter(|(_, o)| o.x + o.w > 1920.0) {
+            let pokryva = match r.sprava(SpravaS3::Obrazok(id.clone(), p.clone())).krok {
+                KrokS3::Kresli => true,
+                KrokS3::KresliOblast { casti } => {
+                    casti.iter().any(|c| c.x <= o.x + 1.0 && c.x + c.w >= o.x + o.w - 1.0)
+                }
+                _ => false,
+            };
+            if !pokryva {
+                zle.push((id.clone(), o.x));
+            }
+        }
+        assert!(zle.is_empty(), "plagát sa neprekreslí celý: {zle:?}");
     }
 
     /// **H72:** plagát doručený na domov aj do knižnice prenesie len výrez svojej karty – obraz po ňom je **bod po

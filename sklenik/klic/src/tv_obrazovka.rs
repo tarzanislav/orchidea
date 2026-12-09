@@ -944,8 +944,25 @@ impl Obrazovka {
             Some(roz) => roz,
             None => {
                 let r = rezimy[ri];
-                nastav_s_rozhranim(&mut kms, ri, &r, ostrost)
-                    .map_err(|e| format!("režim {}: {e}", r.popis()))?
+                match nastav_s_rozhranim(&mut kms, ri, &r, ostrost) {
+                    Ok(roz) => roz,
+                    Err(e) => {
+                        // H139 (D5): široký režim Domova (2560 × 1080) sa nenastavil – záloha Full HD, nie chyba
+                        let Some(z) = crate::kms::zaloha_rezimu_domov(&rezimy).filter(|&z| z != ri) else {
+                            return Err(format!("režim {}: {e}", r.popis()));
+                        };
+                        let rz = rezimy[z];
+                        println!(
+                            "TV obrazovka: režim Domova {} sa nenastavil ({e}) – záloha {} (H139)",
+                            r.popis(),
+                            rz.popis()
+                        );
+                        let roz = nastav_s_rozhranim(&mut kms, z, &rz, ostrost)
+                            .map_err(|e| format!("režim {}: {e}", rz.popis()))?;
+                        ri = z;
+                        roz
+                    }
+                }
             }
         };
         let r = rezimy[ri];
@@ -1078,6 +1095,7 @@ impl Obrazovka {
         self.posledny_domov = Some(teraz);
         // bez platného obrazu z pamäte (prvé kreslenie, iný jazyk, písmo, mierka) celý Domov
         let cela = orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1);
+        let cele_kreslenie = !self.domov_na_obrazovke;
         let oblast = if self.domov_na_obrazovke { oblast } else { Some(cela) };
         let skladanie = std::time::Instant::now();
         let obdlzniky = self.pamat.dokresli(d, v, oblast);
@@ -1085,6 +1103,12 @@ impl Obrazovka {
         let kusov = self.pamat.podklad.as_ref().map_or(0, |p| p.meranie().0);
         let pocet = obdlzniky.len();
         if let Some(ob) = self.pamat.obraz.take() {
+            // H139 (D3 kontroly H138): celé kreslenie bez pamäte (štart, iný kľúč obrazu) – Domov v strede širšej
+            // snímky a pásy čierne ako pri prenose z pamäte; dovtedy s posledným posunom (štart vľavo, po širokej
+            // obrazovke S3/IPTV vľavo so zvyškom predošlej obrazovky vpravo)
+            if cele_kreslenie {
+                self.do_stredu(ob.platno.sirka);
+            }
             for r in obdlzniky {
                 self.prenes_obdlznik(&ob.platno, r);
             }
@@ -1258,18 +1282,24 @@ impl Obrazovka {
     /// **H130:** celé plátno obrazovky do buffra – užšie plátno (obrazovka 1920 bodov na ploche 21 : 9) v strede,
     /// pásy po bokoch čierne ([`Obrazovka::posun_x`]); pri 16 : 9 (plátno = snímka) ako doteraz.
     fn prenes_cele(&mut self, p: &orchidea_pismo::Platno) {
+        self.do_stredu(p.sirka);
+        self.prenes_body(p, 0, 0);
+    }
+
+    /// H130, H139 (D3): obrazovka široká `sirka` bodov v strede snímky – posun ([`Obrazovka::posun_x`]) a čierne pásy
+    /// po bokoch; pri 16 : 9 (plátno = snímka) posun 0 a pásy nie sú.
+    fn do_stredu(&mut self, sirka: usize) {
         self.posun_x = 0;
         if !self.setric
             && let Some((pamat, riadok, w, h, _)) = self.kms.pamat()
         {
             let (w, h) = (w as usize, h as usize);
-            let posun = w.saturating_sub(p.sirka) / 2;
+            let posun = w.saturating_sub(sirka) / 2;
             if posun > 0 {
-                vycisti_pasy(pamat, riadok, w, h, posun, posun + p.sirka);
+                vycisti_pasy(pamat, riadok, w, h, posun, posun + sirka);
             }
             self.posun_x = posun;
         }
-        self.prenes_body(p, 0, 0);
     }
 
     /// Plátno `p` do obrazového buffra od bodu `x0`, `y0` (orezané na buffer; H130: + posun obrazovky v strede);
@@ -3704,9 +3734,11 @@ fn zive_udaje(volby: &VolbyTv, u: &mut UdajeSystemu) {
 /// Údaje pre obrazovku Nastavení, poradie režimov v KMS a mená kariet zvuku (podľa riadkov obrazovky).
 fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, Vec<String>) {
     let z = nt::zoznam_rezimov(&o.rezimy, o.rezim, o.doska_4k);
-    // H49: voľba ostrosti len keď doska zvládne 4K a televízor ho ponúka
+    // H49: voľba ostrosti len keď doska zvládne 4K a televízor ho ponúka; H139 (d4): režimy 21 : 9 nad 1080 riadkov
+    // len pri širokom televízore (TV 16 : 9 ich v zozname môže mať, na výber ich nedostane)
+    let siroky = crate::kms::siroky_televizor(&o.rezimy);
     let ostrost_4k = (o.doska_4k
-        && o.rezimy.iter().any(|r| nt::vhodny_rezim_4k(r) || nt::vhodny_rezim_siroky(r)))
+        && o.rezimy.iter().any(|r| nt::vhodny_rezim_4k(r) || (siroky && nt::vhodny_rezim_siroky(r))))
     .then(|| volby.ulozene.ostrost_4k.unwrap_or_default());
     let televizor = crate::samomeranie::rozloz_edid(&o.edid).and_then(|e| e.nazov);
     let (vystupy, karty) = nt::vystupy_zvuku(&crate::zvuk::zariadenia(), televizor.as_deref(), |m| {
