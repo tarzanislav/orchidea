@@ -460,6 +460,7 @@ impl Snimka {
 
     /// To isté ako [`Self::bod`] pre bod v obraze (stĺpec `x` zo [`Self::stlpce`], riadok
     /// z [`Self::riadok_stlpcov`]) – bod po bode rovnaké, len bez opakovaného výpočtu súradníc.
+    #[cfg(test)]
     fn bod_stlpca(&self, s: &Stlpce, x: usize, (ya, yb, ty): (usize, usize, f32)) -> [u8; 4] {
         let (xa, xb, tx) = s.x[x];
         if s.ostre {
@@ -474,6 +475,49 @@ impl Snimka {
             o[c] = (hore * (1.0 - ty) + dole * ty).round() as u8;
         }
         o
+    }
+
+    /// Riadok plochy fotky na procesore: pre každý stĺpec obrazovky bod ako [`Self::bod_stlpca`] na šachovnici
+    /// ([`na_pozadi`]) – bod po bode to isté, len riadky úrovne sa vyberú raz, `1 − t` raz a zaokrúhlenie bez
+    /// `roundf` (hodnota je nezáporná). Body mimo obrazu (`ixs` mimo 0 … šírka) sa nemenia. `y` = riadok obrazovky
+    /// (šachovnica), `m` = mierka prostredia.
+    #[allow(clippy::too_many_arguments)]
+    fn kresli_riadok(
+        &self,
+        s: &Stlpce,
+        (ya, yb, ty): (usize, usize, f32),
+        ixs: &[f32],
+        y: usize,
+        m: f32,
+        riadok: &mut [Farba],
+    ) {
+        let bw = self.sirka as f32;
+        if s.ostre {
+            let d = &self.urovne[0].2[ya * self.sirka..(ya + 1) * self.sirka];
+            for ((x, o), &ix) in riadok.iter_mut().enumerate().zip(ixs) {
+                if ix >= 0.0 && ix < bw {
+                    *o = na_pozadi(d[s.x[x].0], x, y, m);
+                }
+            }
+            return;
+        }
+        let (uw, _, d) = &*self.urovne[s.uroven];
+        let (ra, rb) = (&d[ya * uw..(ya + 1) * uw], &d[yb * uw..(yb + 1) * uw]);
+        let uy = 1.0 - ty;
+        for (((x, o), &ix), &(xa, xb, tx)) in riadok.iter_mut().enumerate().zip(ixs).zip(&s.x) {
+            if ix < 0.0 || ix >= bw {
+                continue;
+            }
+            let (p, q, r, t) = (ra[xa], ra[xb], rb[xa], rb[xb]);
+            let ux = 1.0 - tx;
+            let mut b = [0u8; 4];
+            for c in 0..4 {
+                let hore = p[c] as f32 * ux + q[c] as f32 * tx;
+                let dole = r[c] as f32 * ux + t[c] as f32 * tx;
+                b[c] = upravy::zaokruhli_nezaporne(hore * uy + dole * ty) as u8;
+            }
+            *o = na_pozadi(b, x, y, m);
+        }
     }
 
     /// V3 krok 3: tabuľky zobrazenia pre kernel na GPU – pre každý stĺpec a riadok obrazovky susedné body úrovne
@@ -3919,20 +3963,14 @@ impl Prehliadac {
                     // jedna fotka: súradnice stĺpcov raz za snímku (bod po bode rovnaké ako `bod`)
                     let ixs: Vec<f32> = (0..px_w).map(|x| ((x as f32 + 0.5) / m - ox) / z).collect();
                     let stlpce = b_ref.stlpce(&ixs, zp);
-                    let (bw, bh) = (b_ref.sirka as f32, b_ref.vyska as f32);
+                    let bh = b_ref.vyska as f32;
                     paralel::pre_kusy(&mut p.body[px_hore * sw..(px_hore + px_h) * sw], sw, |y, riadok| {
                         let iy = ((y as f32 + 0.5) / m - oy) / z;
                         if iy < 0.0 || iy >= bh {
                             return;
                         }
                         let r = b_ref.riadok_stlpcov(&stlpce, iy);
-                        for (x, o) in riadok[..px_w].iter_mut().enumerate() {
-                            let ix = ixs[x];
-                            if ix < 0.0 || ix >= bw {
-                                continue;
-                            }
-                            *o = na_pozadi(b_ref.bod_stlpca(&stlpce, x, r), x, y + px_hore, m);
-                        }
+                        b_ref.kresli_riadok(&stlpce, r, &ixs, y + px_hore, m, &mut riadok[..px_w]);
                     });
                 } else {
                     paralel::pre_kusy(&mut p.body[px_hore * sw..(px_hore + px_h) * sw], sw, |y, riadok| {
@@ -4828,12 +4866,7 @@ pub fn zmeraj_zobrazenie(
                         return;
                     }
                     let r = b.riadok_stlpcov(&st, iy);
-                    for (x, o) in riadok.iter_mut().enumerate() {
-                        let ix = ixs[x];
-                        if ix >= 0.0 && ix < b.sirka as f32 {
-                            *o = na_pozadi(b.bod_stlpca(&st, x, r), x, y, 1.0);
-                        }
-                    }
+                    b.kresli_riadok(&st, r, &ixs, y, 1.0, riadok);
                 });
                 casy.push(t.elapsed().as_secs_f64() * 1e3);
                 ocak = body;
@@ -5403,6 +5436,18 @@ mod skusky_mierky {
                             s.bod(ix, iy, zp),
                             "z {zp}, ox {ox}, m {m}, ({x}, {y})"
                         );
+                    }
+                    // celý riadok naraz (okno Pohľadu): to isté ako bod po bode na šachovnici, body mimo obrazu
+                    // ostanú
+                    let mut riadok = vec![0x123456u32; ixs.len()];
+                    s.kresli_riadok(&st, r, &ixs, y, m, &mut riadok);
+                    for (x, &ix) in ixs.iter().enumerate() {
+                        let ocak = if ix < 0.0 || ix >= w as f32 {
+                            0x123456
+                        } else {
+                            na_pozadi(s.bod_stlpca(&st, x, r), x, y, m)
+                        };
+                        assert_eq!(riadok[x], ocak, "riadok: z {zp}, ox {ox}, m {m}, ({x}, {y})");
                     }
                 }
             }
