@@ -6667,6 +6667,14 @@ impl RelaciaS3 {
                 v.prikazy.extend(detail.potrebne_deti().into_iter().map(PrikazS3::Deti));
                 detail.zabudni_ziadosti();
                 let mut z = detail.potrebne_obrazky();
+                // **H142:** plagát detailu, ktorý ešte nemá (nebol v RAM – náhodný výber, Moje zoznamy …), pred
+                // pozadím stránky – služba plagátov ide podľa poradia a v teple dekóduje po jednom; pozadie (1920
+                // bodov z originálu) je najdrahšie (02 X96 8. 12. 20:11:52: detail 9 obrázkov zo siete, priemer
+                // 1663 ms, najdlhšie 2392 ms – vlastník: „plagát v detaile ~2 s“)
+                if let Some(i) = z.iter().position(|x| x.id.strip_suffix("#plagat") == Some(detail.id())) {
+                    let p = z.remove(i);
+                    z.insert(0, p);
+                }
                 // H117: plagát z RAM bol užší – ostrejší v šírke detailu na pozadí (po pozadí stránky)
                 match &self.detail_hned.ostry_plagat {
                     Some(o) if o.id.strip_suffix("#plagat") == Some(detail.id()) => {
@@ -12721,6 +12729,33 @@ mod skusky {
         assert_eq!((v.len(), v.last().map(String::as_str)), (n + 1, Some("http://10.0.0.7:8096")), "{v:?}");
         drop(tx);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **H142:** plagát detailu, ktorý nie je v RAM, sa pýta pred pozadím stránky (služba plagátov ide podľa poradia).
+    #[test]
+    fn h142_detail_plagat_pred_pozadim() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::UdalostDomovaS3;
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        r.detail_hned.plagat_z_ram = |_, _| None;
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","layout":"poster","item_ids":["m1"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1","backdrop":"/b/1"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+        let v = r.kluc(Kluc::Ok);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Detail(d) if d.id() == "m1"));
+        let ziadosti: Vec<String> = v
+            .prikazy
+            .iter()
+            .flat_map(|p| match p {
+                PrikazS3::Obrazky { ziadosti, .. } => ziadosti.iter().map(|z| z.id.clone()).collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(ziadosti.first().map(String::as_str), Some("m1#plagat"), "{ziadosti:?}");
+        assert!(ziadosti.contains(&"m1".to_string()), "pozadie po plagáte: {ziadosti:?}");
     }
 
     /// **H117 (vlastník 8. 12. 20:23):** OK na karte → detail **hneď** (prvé kreslenie pred odpoveďou servera) zo
