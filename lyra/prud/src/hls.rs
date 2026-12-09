@@ -1031,7 +1031,8 @@ pub struct KontajnerHls {
     /// **H148:** pakety variantu prečítané pri posune (hľadanie kľúčovej snímky v segmente) – idú von prvé
     vratene: std::collections::VecDeque<Paket>,
     /// **H152 (nález H150 D1):** posuny za sebou, pri ktorých hľadanie kľúča nenašlo v segmentoch ani jeden kľúčový
-    /// paket obrazu (kľúče sa v prúde nerozoznávajú) – od [`POSUNOV_BEZ_KLUCA`] sa už nehľadá
+    /// paket obrazu (kľúče sa v prúde nerozoznávajú) – od [`POSUNOV_BEZ_KLUCA`] sa už nehľadá; **H158:** vynuluje
+    /// ho aj kľúčový paket obrazu pri prehrávaní ([`Kontajner::dalsi_paket`])
     posunov_bez_kluca: u8,
 }
 
@@ -1688,10 +1689,18 @@ impl Kontajner for KontajnerHls {
     }
 
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
-        if self.zvuk.is_none() {
-            return self.dalsi_vlastny();
+        let p = if self.zvuk.is_none() { self.dalsi_vlastny()? } else { self.dalsi_spojeny()? };
+        // **H158 (nález H157 d2):** kľúčový paket obrazu pri prehrávaní – prúd kľúče rozoznáva (len dlhá GOP, dva
+        // posuny ich v okne hľadania nenašli) → pri ďalšom posune sa znova hľadá. Prúd bez rozpoznaných kľúčov
+        // (H152 – MPEG-TS s obrazmi I bez IDR a SEI) ostane bez hľadania.
+        if self.posunov_bez_kluca > 0
+            && let Some(p) = &p
+            && p.klucovy
+            && self.stopy.get(p.stopa).is_some_and(|s| s.druh == orchidea_media::stopa::DruhStopy::Video)
+        {
+            self.posunov_bez_kluca = 0;
         }
-        self.dalsi_spojeny()
+        Ok(p)
     }
 
     fn caka_na_udaje(&self) -> bool {

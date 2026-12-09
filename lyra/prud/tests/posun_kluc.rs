@@ -219,3 +219,27 @@ fn h150_segment_pred_cielom_404() {
     let v = vsetky(&mut k);
     assert_eq!((v.len(), cas(&k, &v[0]), v[0].prerusenie), (25, 7 * SEK, true));
 }
+
+/// **H158 (nález H157 d2):** prúd s dlhou GOP (kľúč len v 0 s a 4,4 s, segmenty 1 s) – dva posuny, ktoré v okne
+/// hľadania (2 segmenty) kľúč nenašli, hľadanie vypnú; kľúčový paket pri prehrávaní ho zapne znova. Tretí posun
+/// na 5,5 s potom začne pri kľúči 4,4 s (segment 4), nie od 5 s bez kľúča (brána by čakala do poistky).
+#[test]
+fn h158_kluc_pri_prehravani_obnovi_hladanie() {
+    let s = server(|f| f == 0 || f == 22);
+    let mut k = otvor(&s);
+    for (ciel, od) in [(3_500_000_000i64, 3 * SEK), (2_500_000_000, 2 * SEK)] {
+        assert_eq!(k.posun(ciel, Posun::Presny).unwrap(), od, "posun na {ciel}: bez kľúča v okne");
+        // chvíľu sa hrá – kľúč ešte neprišiel
+        for _ in 0..5 {
+            let p = k.dalsi_paket().unwrap().unwrap();
+            assert!(!p.klucovy);
+        }
+    }
+    // hrá sa ďalej cez kľúč 4,4 s
+    let v = vsetky(&mut k);
+    assert!(v.iter().any(|p| p.klucovy && cas(&k, p) == 4_400_000_000));
+    let t = k.posun(5_500_000_000, Posun::Presny).unwrap();
+    assert_eq!(t, 4 * SEK, "hľadanie znova zapnuté – od segmentu s kľúčom 4,4 s (pred H158 od 5 s)");
+    let v = vsetky(&mut k);
+    assert_eq!(v.iter().find(|p| p.klucovy).map(|p| cas(&k, p)), Some(4_400_000_000));
+}
