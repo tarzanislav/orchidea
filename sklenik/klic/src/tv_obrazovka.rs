@@ -4893,8 +4893,10 @@ impl AlbumDomova {
             self.snimok =
                 self.setric.potrebny_snimok().map(|ms| teraz + Duration::from_millis(u64::from(ms)));
         }
-        let (_, cas) = miestny_cas(teraz_unix_ms().div_euclid(1000));
-        if self.minuta != Some(cas) {
+        // H164: hodiny až s časom zo siete (pred SNTP 1. 1. 1970 – bez hodín, dátum fotky z Exif ostáva)
+        if let Some((_, cas)) = cas_setrica(teraz_unix_ms(), zostavene_s())
+            && self.minuta != Some(cas)
+        {
             self.minuta = Some(cas);
             kresli |= self.setric.udalost(UdalostAlbumu::Cas { hodina: cas.hodina, minuta: cas.minuta });
         }
@@ -5020,6 +5022,20 @@ fn zhasnutie_domova(k: KrokObrazu, druh: DruhSetrica, po_min: u16, nad_domovom: 
     })
 }
 
+/// **H164 (kontrola šetriča, bod 5):** miestny čas pre hodiny šetriča (Nočná orchidea, album) – len keď hodiny
+/// krabičky už nastavil čas zo siete (SNTP): nie skorší než čas zostavenia KLÍČA, pri neznámom 1. 11. 2026
+/// (`s3::cas_pre_overenie` – R435, to isté pravidlo ako overovanie `https://`). Inak `None` – šetrič hodiny, dátum
+/// a meniny skryje (krabička bez hodín s batériou by pred SNTP ukázala 1. 1. 1970).
+fn cas_setrica(unix_ms: i64, zostavene_s: i64) -> Option<(Datum, Cas)> {
+    let s = unix_ms.div_euclid(1000);
+    crate::s3::cas_pre_overenie(s, zostavene_s).map(|_| miestny_cas(s))
+}
+
+/// H164: čas zostavenia KLÍČA v s (0 = neznámy) – hranica [`cas_setrica`].
+fn zostavene_s() -> i64 {
+    crate::aktualizacia::cas() as i64
+}
+
 /// **H94:** bežiaci šetrič „Nočná orchidea“ nad Domovom (C `kreslenie::setric`: čierna plocha, tlmený kvet, hodiny,
 /// dátum, meniny). Hodiny aj posun proti vypáleniu OLED (C `kreslenie::posun_setrica` – 9 polôh ±8 bodov, mení sa
 /// **každú minútu**) sa menia raz za minútu: slučka sa budí len na celú minútu ([`do_dalsej_minuty`]) a kreslí len
@@ -5092,7 +5108,9 @@ fn krok_nocnej(
     }
     let _ = d.udalost(Udalost::Minuta(cas, datum));
     let t = std::time::Instant::now();
-    let k = kreslenie::setric(d, v, o.mierka_setrica());
+    // H164: pred časom zo siete bez hodín, dátumu a menín (len kvet s posunom proti vypáleniu)
+    let znamy = cas_setrica(teraz_unix_ms(), zostavene_s()).is_some();
+    let k = kreslenie::setric_s_casom(d, v, o.mierka_setrica(), znamy);
     o.prenes_setric(&k);
     let trvanie = t.elapsed();
     n.nakreslene(datum, cas, trvanie);
@@ -5113,8 +5131,14 @@ fn zacni_nocnu(
     o.zacni_setric();
     let t = krok_nocnej(&mut n, o, d, v, pocasie);
     println!(
-        "TV obraz: šetrič – nočná orchidea ({preco}; kreslenie {} ms)",
-        t.unwrap_or_default().as_millis()
+        "TV obraz: šetrič – nočná orchidea ({preco}; kreslenie {} ms{})",
+        t.unwrap_or_default().as_millis(),
+        // H164: pri skúške je jasné, prečo na šetriči nie sú hodiny
+        if cas_setrica(teraz_unix_ms(), zostavene_s()).is_none() {
+            "; bez hodín – čas zo siete ešte nie je"
+        } else {
+            ""
+        }
     );
     n
 }
@@ -6501,6 +6525,16 @@ enum RiadokDomova<'a> {
     Zaznam(&'a str),
 }
 
+/// **H164 (kontrola šetriča, bod 7):** riadok denníka pri zmene šetriča od Domova (`SETRIC N`; `None` = 0 – nad S3,
+/// oknom Počasia, IPTV, Doplnkami, Nastaveniami alebo bez šetriča) – predtým sa `SETRIC` do denníka nedostal a pri
+/// skúške nebolo vidno, prečo obraz zhasol vtedy. Bez zmeny nič (Domov ho posiela len pri zmene).
+fn zmena_setrica(stary: Option<u16>, novy: Option<u16>) -> Option<String> {
+    (stary != novy).then(|| match novy {
+        Some(n) => format!("TV (A8): šetrič po {n} min nečinnosti (SETRIC {n})"),
+        None => "TV (A8): šetrič nie – zhasínanie podľa zhasni= a vypni= (SETRIC 0)".to_string(),
+    })
+}
+
 fn riadok_domova(r: &str) -> RiadokDomova<'_> {
     match r.trim() {
         "VYPNUT" => RiadokDomova::Vypnut,
@@ -6624,7 +6658,12 @@ impl RiadenieTv {
                                 RiadokDomova::Prehravanie(p) => self.prehrava = p,
                                 RiadokDomova::Zijem | RiadokDomova::LenPoistke => {}
                                 RiadokDomova::Hybrid(j) => self.hybrid = Some((j.to_string(), teraz)),
-                                RiadokDomova::Setric(n) => self.setric = (n > 0).then_some(n),
+                                RiadokDomova::Setric(n) => {
+                                    // H164: zmena do denníka – pri skúške vidno, po koľkých minútach príde šetrič
+                                    let novy = (n > 0).then_some(n);
+                                    h.extend(zmena_setrica(self.setric, novy));
+                                    self.setric = novy;
+                                }
                                 RiadokDomova::Zaznam(r) => h.push(format!("TV (A8): {r}")),
                             }
                         }
@@ -9206,6 +9245,51 @@ mod skusky {
         assert_eq!(KrokObrazu::Zhasni(StavObrazu::Vypnuty).stav_zhasnutia(), StavObrazu::Vypnuty);
         assert_eq!(krok_obrazu(cierny, false, &Vstup::Setric), KrokObrazu::Setric, "po ochrane šetrič");
         assert_eq!(krok_obrazu(StavObrazu::Zapnuty, true, &Vstup::Setric), KrokObrazu::Nic, "šetrič už beží");
+    }
+
+    /// **H164 (kontrola šetriča, bod 5):** hodiny šetriča (Nočná orchidea, album) len s časom zo siete – 1. 1. 1970
+    /// (krabička bez hodín s batériou pred SNTP) ani čas pred zostavením KLÍČA nie; potom miestny čas ako Domov
+    /// (SEČ v zime, SELČ v lete); pri neznámom čase zostavenia hranica 1. 11. 2026.
+    #[test]
+    fn h164_cas_setrica_len_po_case_zo_siete() {
+        let zostavene = 1_796_083_200; // 1. 12. 2026 0:00 UTC
+        assert_eq!(cas_setrica(0, zostavene), None, "1. 1. 1970");
+        assert_eq!(cas_setrica(0, 0), None, "1. 1. 1970, zostavenie neznáme");
+        assert_eq!(cas_setrica(3_600_000 * 5, 0), None);
+        assert_eq!(cas_setrica((zostavene - 60) * 1000, zostavene), None, "pred zostavením");
+        // 9. 12. 2026 14:30 UTC = 15:30 SEČ
+        let t = 1_796_826_600;
+        let (datum, cas) = cas_setrica(t * 1000, zostavene).expect("čas zo siete");
+        assert_eq!((datum.rok, datum.mesiac, datum.den, cas.hodina, cas.minuta), (2026, 12, 9, 15, 30));
+        assert_eq!(
+            cas_setrica(t * 1000, 0),
+            Some(miestny_cas(t)),
+            "neznáme zostavenie – hranica 1. 11. 2026"
+        );
+        // 1. 7. 2026 10:00 UTC = 12:00 SELČ (zostavenie neznáme – pred 1. 11. 2026 nie)
+        assert_eq!(cas_setrica(1_782_900_000_000, 0), None);
+        let (_, leto) = cas_setrica(1_782_900_000_000, 1_782_000_000).expect("po zostavení");
+        assert_eq!((leto.hodina, leto.minuta), (12, 0));
+    }
+
+    /// **H164 (kontrola šetriča, bod 7):** `SETRIC N` od Domova do denníka len pri zmene – začiatok (po N min), nad
+    /// Nastaveniami `SETRIC 0`, návrat do Domova znova N; ten istý stav nič.
+    #[test]
+    fn h164_zmena_setrica_do_dennika() {
+        assert_eq!(
+            zmena_setrica(None, Some(10)).as_deref(),
+            Some("TV (A8): šetrič po 10 min nečinnosti (SETRIC 10)")
+        );
+        assert_eq!(zmena_setrica(Some(10), Some(10)), None);
+        assert_eq!(
+            zmena_setrica(Some(10), None).as_deref(),
+            Some("TV (A8): šetrič nie – zhasínanie podľa zhasni= a vypni= (SETRIC 0)")
+        );
+        assert_eq!(zmena_setrica(None, None), None);
+        assert!(zmena_setrica(None, Some(5)).is_some_and(|r| !r.contains("SETRIC zaciatok")));
+        // riadok od Domova sa rozpozná ako doteraz (aj `SETRIC zaciatok …` H145 ostáva záznamom)
+        assert_eq!(riadok_domova("SETRIC 15"), RiadokDomova::Setric(15));
+        assert!(matches!(riadok_domova("SETRIC zaciatok rovina=960x540:RG16"), RiadokDomova::Zaznam(_)));
     }
 
     /// H94: Nočná orchidea sa prekreslí len raz za minútu (hodiny a posun proti vypáleniu OLED – C ho mení každú
