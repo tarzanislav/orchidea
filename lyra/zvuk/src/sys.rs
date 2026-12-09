@@ -33,6 +33,8 @@ pub fn ioctl_raz<T: Copy>(fd: c_int, poziadavka: c_ulong, s: &mut T) -> io::Resu
 
 /// H118: `ioctl` s celým číslom **hodnotou** (nie ukazovateľ) – napr. `SNDRV_PCM_IOCTL_PAUSE`, ktorého argument jadro
 /// berie priamo ako `push` (`snd_pcm_common_ioctl`); pri prerušení signálom (EINTR) znova.
+// H132: volá ho len `vystup` (zostavuje sa len pre 64 bitov) – na 32-bitovom ARM (ARMv6, ARMv7) inak dead_code
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn ioctl_hodnotou(fd: c_int, poziadavka: c_ulong, hodnota: c_ulong) -> io::Result<()> {
     loop {
         // SAFETY: argument je celé číslo (hodnota), nie ukazovateľ; deskriptor kontroluje jadro

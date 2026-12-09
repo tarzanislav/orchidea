@@ -1375,14 +1375,33 @@ jobs:
         run: |
           skusaj() {
             meno="$1"; log="$2"; sock="$3"; shift 3
-            "$@" -nographic -no-reboot -monitor "unix:$sock,server,nowait" > "$log" 2>&1 &
-            q=$!
-            for i in $(seq 1 150); do
-              grep -q "ORCHIDEA OS pripravený" "$log" && break
-              kill -0 $q 2>/dev/null || break
-              sleep 2
-            done
+            # H132: RPi Zero (ARMv6, jedno jadro) 8. a 9. 12. (b27d2a9) – výpis sa po 7,7 s času hosťa zastavil (ani
+            # ďalší krok KLÍČa, ktorý v skúške ohlási „pripravený“ najneskôr 150 s po štarte) a za 5 min nič; riadok
+            # „pripravený … 10.30 s“ v zázname patrí až nasledujúcej skúške (jadro RPi 5). Kontrola bola správna, systém
+            # v emulátore stál; opakovanie behu prešlo. Bez karty (RPi 2, Zero) preto druhý pokus po 200 s – so stavom
+            # procesora z monitora (či hosť stojí vo WFI, alebo počíta) a záznamom 1. pokusu medzi artefaktmi;
+            # s kartou (RPi 3) nie – prvý štart kartu mení. Zlyhá, len keď nenaštartujú oba pokusy.
+            pokusov=1; limit=150
+            case " $* " in *" -drive "*) ;; *) pokusov=2; limit=100 ;; esac
             echo "#### $meno" >> "$GITHUB_STEP_SUMMARY"
+            for pokus in $(seq 1 $pokusov); do
+              rm -f "$sock"
+              "$@" -nographic -no-reboot -monitor "unix:$sock,server,nowait" > "$log" 2>&1 &
+              q=$!
+              for i in $(seq 1 $limit); do
+                grep -q "ORCHIDEA OS pripravený" "$log" && break
+                kill -0 $q 2>/dev/null || break
+                sleep 2
+              done
+              grep -q "ORCHIDEA OS pripravený" "$log" && break
+              echo "⚠️ $meno – pokus $pokus: „ORCHIDEA OS pripravený“ do $((limit * 2)) s nie je; posledný riadok KLÍČa:" \
+                "$(grep -a 'KLÍČ' "$log" | tail -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+              if kill -0 $q 2>/dev/null; then python3 nastroje/stav_qemu.py "$sock" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+              if [ "$pokus" -lt "$pokusov" ]; then
+                kill $q 2>/dev/null || true; wait $q 2>/dev/null || true
+                cp "$log" "${log%.log}-pokus$pokus.log"
+              fi
+            done
             if grep -q "ORCHIDEA OS pripravený" "$log"; then
               grep "KLÍČ" "$log" | sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
               rozmer=$(grep -o "obrazovka: [0-9]*×[0-9]*" "$log" | head -1 | grep -o "[0-9]*×[0-9]*" || true)
