@@ -174,17 +174,7 @@ impl Hlavicka {
 
     /// Rozloženie výstupu (spoločné poradie): 1+1 ako dva kanály, 2/1 so zadným stredom, 2/2 a 3/2 s bočnými.
     pub fn rozlozenie(&self) -> RozlozenieKanalov {
-        type R = RozlozenieKanalov;
-        let maska = match self.acmod {
-            0 | 2 => R::STEREO.0,
-            1 => R::PREDNY_STRED,
-            3 => R::STEREO.0 | R::PREDNY_STRED,
-            4 => R::STEREO.0 | R::ZADNY_STRED,
-            5 => R::STEREO.0 | R::PREDNY_STRED | R::ZADNY_STRED,
-            6 => R::STEREO.0 | R::BOCNY_LAVY | R::BOCNY_PRAVY,
-            _ => R::STEREO.0 | R::PREDNY_STRED | R::BOCNY_LAVY | R::BOCNY_PRAVY,
-        } | if self.lfeon { R::BASY } else { 0 };
-        RozlozenieKanalov(maska)
+        rozlozenie_acmod(self.acmod, self.lfeon)
     }
 
     /// Poradie výstupu: pre každý výstupný kanál index v poradí toku (tabuľka 5.8; LFE je posledný v toku).
@@ -209,6 +199,23 @@ impl Hlavicka {
         }
         p
     }
+}
+
+/// Rozloženie kanálov podľa acmod a lfeon (ATSC A/52 §5.4.2.3 a §5.4.2.7, tabuľka 5.8) v spoločnom poradí:
+/// 1+1 ako dva kanály, 2/1 so zadným stredom, 2/2 a 3/2 s bočnými. **H154:** aj pre `dac3` v MP4 (ETSI TS 102 366
+/// F.4 – tie isté polia ako BSI rámca).
+pub fn rozlozenie_acmod(acmod: u8, lfeon: bool) -> RozlozenieKanalov {
+    type R = RozlozenieKanalov;
+    let maska = match acmod & 7 {
+        0 | 2 => R::STEREO.0,
+        1 => R::PREDNY_STRED,
+        3 => R::STEREO.0 | R::PREDNY_STRED,
+        4 => R::STEREO.0 | R::ZADNY_STRED,
+        5 => R::STEREO.0 | R::PREDNY_STRED | R::ZADNY_STRED,
+        6 => R::STEREO.0 | R::BOCNY_LAVY | R::BOCNY_PRAVY,
+        _ => R::STEREO.0 | R::PREDNY_STRED | R::BOCNY_LAVY | R::BOCNY_PRAVY,
+    } | if lfeon { R::BASY } else { 0 };
+    RozlozenieKanalov(maska)
 }
 
 /// Stratégia exponentov (tabuľka 7.4): 0 = opakovať, 1 = D15, 2 = D25, 3 = D45.
