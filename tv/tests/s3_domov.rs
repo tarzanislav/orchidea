@@ -622,3 +622,35 @@ fn stranka_stoji_kym_je_rad_viditelny() {
         }
     }
 }
+
+/// **H170** (vlastník 9. 12. 21:27, bod 23): pri posune radu doprava plagáty nezaliezajú pod ľavé menu – vľavo od
+/// pravého okraja podložky menu (ľavý okraj obsahu − r(20)) je len pozadie, aj keď sú rady posunuté; vpravo od neho
+/// sa kreslia.
+#[test]
+fn h170_rady_neprekryvaju_lave_menu() {
+    use orchidea_tv::s3::{PolozkaNavigacie, menu_s3};
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let st = stupnica(vp);
+        let menu = menu_s3(st, PolozkaNavigacie::Domov, true);
+        let mut s = s_obrazkami(st);
+        s.nastav_lavy_okraj(menu.sirka());
+        // každý rad posunúť doprava (zameranie ďaleko vpravo), potom na prvý rad
+        for _ in 0..4 {
+            for _ in 0..12 {
+                s.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
+            }
+            s.udalost(UdalostDomovaS3::Kluc(Kluc::Dole));
+        }
+        let k = s.kresli(&v, 1.0);
+        let mut pozadie = orchidea_vzhlad::kreslic::Kreslic::novy(st.sirka_plochy, 1080.0, 1.0, NOC.okolie);
+        orchidea_vzhlad::prvky_tv::pozadie_domova(&mut pozadie, &NOC, PozadieDomova::Farebne, None);
+        let x0 = (menu.sirka() - st.rozmer(20.0)).floor() as usize;
+        let w = k.p.sirka;
+        let pod_menu = (0..k.p.vyska).flat_map(|y| (0..x0).map(move |x| y * w + x));
+        let zlych = pod_menu.filter(|&i| k.p.body[i] != pozadie.p.body[i]).count();
+        assert_eq!(zlych, 0, "{}: {zlych} bodov radov pod ľavým menu (x < {x0})", vp.text());
+        let vpravo = (0..k.p.vyska).flat_map(|y| (x0..w).map(move |x| y * w + x));
+        assert!(vpravo.filter(|&i| k.p.body[i] != pozadie.p.body[i]).count() > 10_000, "rady sa kreslia");
+    }
+}

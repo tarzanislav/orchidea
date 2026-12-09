@@ -852,6 +852,10 @@ impl DomovS3 {
         }
         // zameranie na obrazovke – bez neho, keď je zamerané ľavé menu
         let zameranie = if self.aktivny { self.zameranie } else { None };
+        // H170 (vlastník 9. 12., bod 23): rady sa kreslia len vpravo od ľavého menu – posunutý rad plagátov
+        // nezalezie pod menu (ako mriežka Filmov a Seriálov, ktorá sa vodorovne neposúva)
+        let orez = k.orez();
+        k.nastav_orez(Some(self.orez_radov(k)));
         for (ri, rad) in self.rady.iter().enumerate() {
             let (hore, dole) = (rad.hore - self.posun_y, rad.dole - self.posun_y);
             if dole < 0.0 || hore > H {
@@ -918,6 +922,15 @@ impl DomovS3 {
                 }
             }
         }
+        k.nastav_orez(orez);
+    }
+
+    /// **H170:** orezanie kreslenia radov (obrazové body x0, y0, x1, y1) – od pravého okraja podložky ľavého menu
+    /// (ľavý okraj obsahu − r(20), `LaveMenu::sirka`), v rámci orezania hostiteľa.
+    fn orez_radov(&self, k: &Kreslic) -> (usize, usize, usize, usize) {
+        let x0 = ((self.lavy - self.stupnica.rozmer(20.0)).max(0.0) * k.mierka).floor() as usize;
+        let (a0, b0, a1, b1) = k.orez().unwrap_or((0, 0, k.p.sirka, k.p.vyska));
+        (a0.max(x0), b0, a1, b1)
     }
 
     #[allow(clippy::too_many_arguments)]
