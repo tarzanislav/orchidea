@@ -218,9 +218,13 @@ jobs:
       - name: Prekladač podľa rust-toolchain.toml
         run: rustup toolchain install && rustup show
       - name: Zostavenie skúšok a meraní
+        # H132: pipefail – chyba prekladu pred `| jq` zastaví krok (inak prázdny binarky.txt = 0 skúšok, prejde potichu);
+        # json-render-diagnostics – chyby prekladu v čitateľnom tvare v zázname (nie len v JSON pre jq)
+        shell: bash
         run: |
-          cargo test --locked --workspace --release --no-run --message-format=json \
+          cargo test --locked --workspace --release --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true and .executable != null) | .executable' > binarky.txt
+          test -s binarky.txt
           cargo build --locked --workspace --release --examples
           cat binarky.txt
       - name: Skúšky v obmedzenom kontajneri
@@ -263,9 +267,11 @@ jobs:
       - name: Skúšky (32-bitový ARM, bitová zhoda s ostatnými platformami)
         run: cargo test --locked --workspace --release --target armv7-unknown-linux-gnueabihf
       - name: Balík pre skutočné Raspberry Pi (32-bit ARMv7 – RPi 2, 3, 4)
+        shell: bash
         run: |
-          cargo test --locked --workspace --release --target armv7-unknown-linux-gnueabihf --no-run --message-format=json \
+          cargo test --locked --workspace --release --target armv7-unknown-linux-gnueabihf --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true and .executable != null) | .executable' > binarky.txt
+          test -s binarky.txt
           cargo build --locked --workspace --release --examples --target armv7-unknown-linux-gnueabihf
           sh nastroje/rpi_balik.sh orchidea-rpi-32bit-armv7 target/armv7-unknown-linux-gnueabihf/release/examples < binarky.txt
       - uses: actions/upload-artifact@v4
@@ -291,9 +297,14 @@ jobs:
           sh nastroje/balicky.sh gcc-arm-linux-gnueabihf
           printf 'FROM ubuntu:24.04\nCOPY balicky.sh /\nRUN sh /balicky.sh qemu-user\n' | docker build -q -t rpi1 -f - nastroje
       - name: Zostavenie skúšok pre ARMv6
+        # H132: od 8. 12. (H118) sa skúšky pre ARMv6 nepreložili (dead_code na 32 bitoch), no bez pipefail krok prešiel
+        # s prázdnym binarky.txt, skúšky „prešli“ bez jedinej a zlyhal až balík (chmod … skusky/*); teraz zlyhá tu
+        # a chyba prekladu je v zázname čitateľne
+        shell: bash
         run: |
-          cargo test --locked --workspace --release --target arm-unknown-linux-musleabihf --no-run --message-format=json \
+          cargo test --locked --workspace --release --target arm-unknown-linux-musleabihf --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true and .executable != null) | .executable' > binarky.txt
+          test -s binarky.txt
           cat binarky.txt
       - name: Skúšky v kontajneri – procesor ARM1176 (ako RPi 1 a Zero), 1 jadro, 512 MB, bez GPU
         run: |
@@ -1308,13 +1319,15 @@ jobs:
           rustup toolchain install && rustup show
           rustup target add aarch64-linux-android x86_64-linux-android
       - name: Zostavenie skúšok (ARM64 a x86-64)
+        shell: bash
         run: |
           NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android30-clang"
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK_BIN/x86_64-linux-android30-clang"
           cargo test --locked --workspace --release --target aarch64-linux-android --no-run
-          cargo test --locked --workspace --release --target x86_64-linux-android --no-run --message-format=json \
+          cargo test --locked --workspace --release --target x86_64-linux-android --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true and .executable != null) | .executable' > binarky.txt
+          test -s binarky.txt
           cat binarky.txt
       - name: Povolenie KVM pre emulátor
         run: |
