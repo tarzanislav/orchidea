@@ -129,6 +129,25 @@ pub fn riadok_obnovy(obnova: Duration) -> String {
     format!("FILM_SPANOK obnova_ms={}", obnova.as_millis())
 }
 
+/// Takty VDEC_1, ktoré dávajú delidlá pevných PLL čipu (MHz) – ako parameter jadra `sklenik_takt_vdec1_mhz`.
+pub const TAKTY_VDEC1_MHZ: [u32; 4] = [250, 333, 400, 500];
+/// Predpoklad [H]: VDEC_1 pri 666 MHz dekóduje H.264 4K30 (4096 × 2176, 1 044 480 makroblokov/s) → ~1568
+/// makroblokov/s na MHz. Treba overiť meraním (FILM_VYSLEDOK vynechaných snímok pri nižšom takte).
+pub const MAKROBLOKOV_NA_MHZ: u64 = 1568;
+
+/// **H136 – takt VDEC_1 podľa obsahu (pripravené, vypnuté):** najnižší povolený takt (MHz), pri ktorom dekodér
+/// zvládne video `sirka` × `vyska` pri `fps` s rezervou 2× (makroblokov 16 × 16 za sekundu); `0` = bez zmeny
+/// (666 MHz ako hlavné jadro – nároky nad 500 MHz alebo neznáma frekvencia). 1080p25 → 333, 1080p50 → 0, 720p50
+/// → 250. KLÍČ by ho zapísal do `/sys/module/meson_vdec/parameters/sklenik_takt_vdec1_mhz` pred otvorením
+/// dekodéra – zapojí A po meraní na 02 X96 (parameter jadra je predvolene 0).
+#[allow(dead_code)] // H136: zapojí A po overení rezervy meraním
+pub fn takt_vdec1_mhz(sirka: u32, vyska: u32, fps: Option<f64>) -> u32 {
+    let Some(fps) = fps.filter(|f| f.is_finite() && *f > 0.0 && *f <= 120.0) else { return 0 };
+    let mb = u64::from(sirka.div_ceil(16)) * u64::from(vyska.div_ceil(16));
+    let treba = (mb as f64 * fps * 2.0 / MAKROBLOKOV_NA_MHZ as f64).ceil() as u64;
+    TAKTY_VDEC1_MHZ.iter().copied().find(|&t| u64::from(t) >= treba).unwrap_or(0)
+}
+
 /// Skopíruje viditeľnú časť snímky NV12 (`sirka` × `vyska`) z roviny jasu `y` (riadok `riadok_y` B) a farby `uv`
 /// (riadok `riadok_uv` B) do cieľa (`cy`, krok `krok_cy`, `cuv`, krok `krok_cuv`). Chyba, keď je zdroj alebo cieľ
 /// kratší ako rozmer.
@@ -327,6 +346,24 @@ mod skusky {
         );
         assert_eq!(riadok_prebudenia(Prebudenie::Posun, ms(3)), "FILM_SPANOK prebudenie=posun spal_ms=3");
         assert_eq!(riadok_obnovy(ms(412)), "FILM_SPANOK obnova_ms=412");
+    }
+
+    /// H136: takt VDEC_1 podľa makroblokov za sekundu s rezervou 2× – 1080p25/30 333 MHz, 1080p50/60 a 4K bez zmeny
+    /// (666), 720p50 a SD 250, neznáma frekvencia bez zmeny.
+    #[test]
+    fn h136_takt_vdec1_podla_obsahu() {
+        assert_eq!(takt_vdec1_mhz(1920, 1080, Some(25.0)), 333);
+        assert_eq!(takt_vdec1_mhz(1920, 1080, Some(30000.0 / 1001.0)), 333);
+        assert_eq!(
+            takt_vdec1_mhz(1920, 1080, Some(50.0)),
+            0,
+            "1080p50 potrebuje viac ako 500 MHz s rezervou"
+        );
+        assert_eq!(takt_vdec1_mhz(3840, 2160, Some(24.0)), 0);
+        assert_eq!(takt_vdec1_mhz(1280, 720, Some(50.0)), 250);
+        assert_eq!(takt_vdec1_mhz(720, 576, Some(25.0)), 250);
+        assert_eq!(takt_vdec1_mhz(1920, 1080, None), 0);
+        assert_eq!(takt_vdec1_mhz(1920, 1080, Some(f64::NAN)), 0);
     }
 
     /// H136: kópia NV12 – viditeľná časť po riadkoch (rôzne kroky zdroja a cieľa), krátky zdroj = chyba.
