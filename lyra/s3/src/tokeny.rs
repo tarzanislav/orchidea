@@ -272,6 +272,7 @@ mod skusky {
             zariadenie: Some("17".into()),
             druh: Some("Bearer".into()),
             obnova_odoslana: false,
+            generacia: 0,
         }
     }
 

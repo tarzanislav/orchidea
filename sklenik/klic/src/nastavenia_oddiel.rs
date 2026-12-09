@@ -98,17 +98,38 @@ static ZALOZNA_OHLASENA: AtomicBool = AtomicBool::new(false);
 /// IPTV, doplnky, služba sledovania). Prvé volanie v procese najprv prenesie staré nastavenia ([`presun`], riadky
 /// do denníka); bez 2. oddielu alebo s 2. oddielom len na čítanie záložná cesta na 1. oddiele.
 pub fn otvor(karta: &OddielKarty, aplikacia: &str) -> io::Result<Otvorene> {
-    PRESUN.call_once(|| {
-        for r in riadky(&presun(karta, &APLIKACIE)) {
-            println!("{r}");
-        }
-    });
+    prechod_raz(karta);
     otvor_s(karta, aplikacia, &mut |r| {
         // riadok o záložnej ceste raz za beh (otvára sa pri každom čítaní a zápise); obnovenie je raz samo od seba
         if !r.ends_with(ZALOZNA) || !ZALOZNA_OHLASENA.swap(true, Ordering::Relaxed) {
             println!("{r}");
         }
     })
+}
+
+/// Prechod ([`presun`]) raz za beh procesu, riadky do denníka.
+fn prechod_raz(karta: &OddielKarty) {
+    PRESUN.call_once(|| {
+        for r in riadky(&presun(karta, &APLIKACIE)) {
+            println!("{r}");
+        }
+    });
+}
+
+/// **H156 (nález H155 D2) – tokeny S3 nikdy cez záložnú cestu:** priečinok nastavení aplikácie ako [`otvor`], ale
+/// keď karta 2. oddiel má a ten sa práve nedá pripojiť, **chyba** namiesto 1. oddielu. Záložná cesta tam ukáže
+/// staršiu dvojicu (`.presunute` spred prechodu) a uloženie tam rozdelí tokeny na dva oddiely – obnovovací token zo
+/// staršej kópie je minutý (`refresh_token_reused` – server odhlási zariadenie). Chyba je bezpečná: čítanie pod
+/// zámkom obnovy = obnoviť tokenom v pamäti, značka sa nezapíše = nič neodíde, uloženie novej dvojice počká.
+/// Karta bez 2. oddielu → 1. oddiel (tam tokeny vždy boli).
+pub fn otvor_bez_zaloznej(karta: &OddielKarty, aplikacia: &str) -> io::Result<Otvorene> {
+    prechod_raz(karta);
+    otvor_bez_zaloznej_s(karta, aplikacia)
+}
+
+/// [`otvor_bez_zaloznej`] bez prechodu.
+pub fn otvor_bez_zaloznej_s<K: KartaNastaveni + ?Sized>(k: &K, aplikacia: &str) -> io::Result<Otvorene> {
+    if k.ma_datovy() { k.otvor_nove(aplikacia) } else { k.otvor_zalozne(aplikacia) }
 }
 
 /// Koniec riadku denníka o záložnej ceste.
@@ -763,6 +784,30 @@ mod testy {
         assert!(stary.join("server-1.presunute").exists());
         assert_eq!(citaj_slot(&k.nove("S3"), "tokeny").unwrap().unwrap(), TOKEN.as_bytes());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **H156 (nález H155 D2):** tokeny S3 nikdy cez záložnú cestu – 2. oddiel sa na chvíľu nedá pripojiť → chyba
+    /// (nie staršia dvojica z `.presunute` na 1. oddiele, nič sa tam ani neobnoví); karta bez 2. oddielu → 1. oddiel.
+    #[test]
+    fn tokeny_bez_zaloznej_cesty() {
+        let d = docasny("bez-zaloznej");
+        let mut k = Karta::nova(&d, true);
+        let stary = k.prvy().join("S3");
+        fs::create_dir_all(&stary).unwrap();
+        zapis_slot(&stary, "tokeny", TOKEN.as_bytes()).unwrap();
+        assert_eq!(presun(&k, &["S3"]).subory, 1);
+        assert_eq!(otvor_bez_zaloznej_s(&k, "S3").unwrap().priecinok(), k.nove("S3"));
+        for chyba in [6, 19, 22, 30, 13] {
+            k.chyba_noveho = Some(chyba);
+            let e = otvor_bez_zaloznej_s(&k, "S3").unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(chyba));
+        }
+        assert!(aktivne(&stary).is_empty(), "z .presunute sa nič neobnovilo");
+        let d2 = docasny("bez-zaloznej-1");
+        let k1 = Karta::nova(&d2, false);
+        assert_eq!(otvor_bez_zaloznej_s(&k1, "S3").unwrap().priecinok(), k1.prvy().join("S3"));
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&d2);
     }
 
     #[test]

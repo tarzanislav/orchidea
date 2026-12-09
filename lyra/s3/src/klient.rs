@@ -130,6 +130,25 @@ fn sekundy(t: Option<SystemTime>) -> Option<u64> {
     t?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
+/// **H156 (nález H155 D2):** je dvojica `u` z úložiska **novšia** ako `t` v pamäti? Podľa [`Tokeny::generacia`]
+/// (každá nová dvojica zo servera o 1 vyššia); pri rovnosti (súbory spred H156 – obe 0) podľa `iat`, potom `exp`
+/// prístupového tokenu JWT ([`casy_jwt`] – čas servera). Nevie sa → nie: staršiu ani rovnako starú dvojicu klient
+/// nikdy neprevezme (jej obnovovací token je už minutý – poslať ho = `refresh_token_reused`, odhlásenie zariadenia).
+fn novsia_dvojica(u: &Tokeny, t: &Tokeny) -> bool {
+    match u.generacia.cmp(&t.generacia) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => {
+            let (u_exp, u_iat) = casy_jwt(&u.pristupovy).unwrap_or((None, None));
+            let (t_exp, t_iat) = casy_jwt(&t.pristupovy).unwrap_or((None, None));
+            match (u_iat, t_iat) {
+                (Some(a), Some(b)) if a != b => a > b,
+                _ => matches!((u_exp, t_exp), (Some(a), Some(b)) if a > b),
+            }
+        }
+    }
+}
+
 /// Odpoveď servera: hlavička a telo na čítanie prúdom.
 pub struct Odpoved {
     pub hlavicka: Hlavicka,
@@ -402,7 +421,8 @@ enum VUlozisku {
     /// (oba sloty poškodené, karta na chvíľu bez tokenov) – obnoviť tokenom v pamäti a novú dvojicu uložiť (karta sa
     /// zahojí); ak dvojicu naozaj odvolal server, odpovie 401 a tokeny sa zabudnú ako doteraz
     Rovnake,
-    /// inú platnú dvojicu uložil iný klient – prevziať, obnovu neposlať
+    /// inú **novšiu** platnú dvojicu uložil iný klient – prevziať, obnovu neposlať (H156: staršia alebo rovnako
+    /// stará = [`VUlozisku::Rovnake`])
     Ina(Tokeny),
     /// **značka odoslanej obnovy iného klienta** (pád uprostred obnovy – odpoveď sa neuložila): tokeny v pamäti
     /// sú minuté alebo neisté – neposlať, zabudnúť (nové párovanie)
@@ -469,6 +489,8 @@ pub struct Klient {
     zdroj: Option<ZdrojObnovy>,
     /// H153: zrušenie vlastnej značky „obnova odoslaná“ sa neuložilo – značka v úložisku je naša, token platí
     znacka_nasa: bool,
+    /// H156: najvyššia známa generácia dvojice ([`Tokeny::generacia`]) – nová dvojica dostane o 1 vyššiu
+    generacia: u64,
 }
 
 impl std::fmt::Debug for Klient {
@@ -510,6 +532,7 @@ impl Klient {
             vopred: None,
             zdroj: None,
             znacka_nasa: false,
+            generacia: 0,
         })
     }
 
@@ -631,8 +654,11 @@ impl Klient {
         Ok(())
     }
 
-    /// Nová dvojica tokenov: najprv sa uloží, až potom sa použije.
-    fn prijmi_tokeny(&mut self, t: Tokeny) -> Result<(), Chyba> {
+    /// Nová dvojica tokenov: najprv sa uloží, až potom sa použije. H156: dostane generáciu o 1 vyššiu ako
+    /// najvyššia známa ([`Tokeny::generacia`]).
+    fn prijmi_tokeny(&mut self, mut t: Tokeny) -> Result<(), Chyba> {
+        self.generacia += 1;
+        t.generacia = self.generacia;
         self.tokeny = None;
         self.nacitane = true;
         self.cakajuce = Some(t);
@@ -667,7 +693,11 @@ impl Klient {
             // S3 Domova) – oba sloty poškodené alebo karta na chvíľu bez tokenov; platnú dvojicu v pamäti nezahodiť
             Err(_) | Ok(None) => VUlozisku::Rovnake,
             Ok(Some(u)) if u.obnovovaci != t.obnovovaci => {
-                if u.obnova_odoslana {
+                if !novsia_dvojica(&u, t) {
+                    // H156 (D2): staršia alebo rovnako stará dvojica (kópia z iného oddielu, záložná cesta) – jej
+                    // obnovovací token je minutý; nikdy neprevziať – obnoviť vlastnou a uložiť
+                    VUlozisku::Rovnake
+                } else if u.obnova_odoslana {
                     // iný klient poslal obnovu (aj s naším starším tokenom už minutým) a odpoveď neuložil
                     VUlozisku::Znacka
                 } else {
@@ -682,6 +712,7 @@ impl Klient {
     /// **H153:** prevezme dvojicu, ktorú uložil iný klient – ako tokeny z úložiska po štarte (platnosť podľa `exp`
     /// a hodín, H93).
     fn prevezmi(&mut self, u: Tokeny) {
+        self.generacia = self.generacia.max(u.generacia);
         self.tokeny = Some(u);
         self.cakajuce = None;
         self.prijate = None;
@@ -691,11 +722,13 @@ impl Klient {
     }
 
     /// **H153:** server obnovu odmietol alebo odpoveď neprišla – pred zabudnutím úložisko ešte raz: iná platná
-    /// dvojica (uložil ju medzitým iný klient – napr. bez zámku) sa prevezme (`true`), inak sa zabudne.
+    /// dvojica (uložil ju medzitým iný klient – napr. bez zámku) sa prevezme (`true`), inak sa zabudne. H156: len
+    /// **novšia** ([`novsia_dvojica`]).
     fn zabudni_minuty(&mut self, t: &Tokeny) -> bool {
         if let Ok(Some(u)) = self.ulozenie.nacitaj()
             && u.obnovovaci != t.obnovovaci
             && !u.obnova_odoslana
+            && novsia_dvojica(&u, t)
         {
             self.prevezmi(u);
             return true;
@@ -709,6 +742,9 @@ impl Klient {
         if self.tokeny.is_none() && !self.nacitane {
             self.tokeny = self.ulozenie.nacitaj().map_err(Chyba::Ulozenie)?;
             self.nacitane = true;
+            if let Some(t) = &self.tokeny {
+                self.generacia = self.generacia.max(t.generacia);
+            }
         }
         let t = self.tokeny.clone().ok_or(Chyba::Nesparovane)?;
         if t.obnova_odoslana {
@@ -819,7 +855,9 @@ impl Klient {
         if nove.zariadenie.is_none() {
             nove.zariadenie = t.zariadenie;
         }
-        // (3) uložené ešte pod zámkom (H153) – ďalší klient po ňom už prečíta novú dvojicu
+        // (3) uložené ešte pod zámkom (H153) – ďalší klient po ňom už prečíta novú dvojicu; H156: generácia o 1
+        // vyššia ako odoslaná dvojica
+        self.generacia = self.generacia.max(t.generacia);
         self.prijmi_tokeny(nove)?;
         self.znacka_nasa = false;
         self.zdroj = Some(ZdrojObnovy::Server);

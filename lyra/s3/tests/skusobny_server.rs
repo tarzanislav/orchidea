@@ -683,6 +683,8 @@ fn tokeny(a: &str, r: &str) -> Tokeny {
         zariadenie: Some("zar-7".into()),
         druh: Some("Bearer".into()),
         obnova_odoslana: false,
+        // H156: generácia = číslo prístupového tokenu skúšobného servera (A1 = prvá obnova, STARY-A = 0)
+        generacia: a.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0),
     }
 }
 

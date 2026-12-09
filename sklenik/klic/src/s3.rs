@@ -317,6 +317,12 @@ pub trait MiestoS3 {
         self.otvor()
     }
 
+    /// **H156 (nález H155 D2):** priečinok tokenov S3 – ten istý ako [`MiestoS3::otvor`], ale **nikdy záložná
+    /// cesta H76** (karta s 2. oddielom, ktorý sa práve nedá pripojiť → chyba, nie staršia kópia na 1. oddiele).
+    fn otvor_tokeny(&self) -> io::Result<Otvorene> {
+        self.otvor()
+    }
+
     /// **H153:** súbor zámku obnovy tokenov S3 (`flock` – vylúči vlákna aj procesy KLÍČA, ktoré obnovujú ten istý
     /// obnovovací token); `None` = bez zámku. Mimo karty, aby karta nebola pripojená celý čas obnovy (sieť).
     fn zamok_tokenov(&self) -> Option<PathBuf> {
@@ -410,6 +416,11 @@ impl MiestoS3 for OddielKarty {
     /// H76: `ORCHIDEA/NASTAVENIA/S3/` na 2. oddiele (prechod zo `S3/`, bez 2. oddielu `S3/` ako doteraz).
     fn otvor(&self) -> io::Result<Otvorene> {
         crate::nastavenia_oddiel::otvor(self, PRIECINOK_NA_NOSICI)
+    }
+
+    /// H156: tokeny bez záložnej cesty ([`crate::nastavenia_oddiel::otvor_bez_zaloznej`]).
+    fn otvor_tokeny(&self) -> io::Result<Otvorene> {
+        crate::nastavenia_oddiel::otvor_bez_zaloznej(self, PRIECINOK_NA_NOSICI)
     }
 
     /// H71: na dátovom oddiele `ORCHIDEA/PAMAT/S3/`, bez neho `S3/` na prvom.
@@ -647,9 +658,10 @@ impl<M: MiestoS3> TokenyNaKarte<M> {
     }
 }
 
+/// H156: tokeny len cez [`MiestoS3::otvor_tokeny`] (nikdy záložná cesta H76).
 impl<M: MiestoS3> UlozenieTokenov for TokenyNaKarte<M> {
     fn nacitaj(&mut self) -> io::Result<Option<Tokeny>> {
-        let o = self.miesto.otvor()?;
+        let o = self.miesto.otvor_tokeny()?;
         let Some(b) = citaj_slot(o.priecinok(), TOKENY)? else { return Ok(None) };
         let j = rozober_json(&b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         tokeny_z_json(&j)
@@ -658,12 +670,12 @@ impl<M: MiestoS3> UlozenieTokenov for TokenyNaKarte<M> {
     }
 
     fn uloz(&mut self, t: &Tokeny) -> io::Result<()> {
-        let o = self.miesto.otvor()?;
+        let o = self.miesto.otvor_tokeny()?;
         zapis_slot(o.priecinok(), TOKENY, tokeny_json(t).zapis().as_bytes()).map(|_| ())
     }
 
     fn zmaz(&mut self) -> io::Result<()> {
-        let o = self.miesto.otvor()?;
+        let o = self.miesto.otvor_tokeny()?;
         zmaz_slot(o.priecinok(), TOKENY)
     }
 
@@ -8809,6 +8821,7 @@ pub fn skuska(argumenty: &[String]) -> i32 {
         zariadenie: Some("skuska-zariadenie".into()),
         druh: Some("Bearer".into()),
         obnova_odoslana: false,
+        generacia: 0,
     };
     let t2 =
         Tokeny { pristupovy: "skuska-pristup-2".into(), obnovovaci: "skuska-obnova-2".into(), ..t1.clone() };
@@ -8984,6 +8997,7 @@ mod skusky {
             zariadenie: Some("z".into()),
             druh: None,
             obnova_odoslana: true,
+            generacia: 0,
         };
         k.uloz(&t).unwrap();
         assert_eq!(k.nacitaj().unwrap(), Some(t.clone()));
@@ -9311,6 +9325,7 @@ mod skusky {
             zariadenie: Some(zariadenie.into()),
             druh: Some("Bearer".into()),
             obnova_odoslana: false,
+            generacia: 0,
         };
         let k = lyra_s3::Klient::novy(
             "http://10.0.0.5:8096",
@@ -9569,6 +9584,7 @@ mod skusky {
                 zariadenie: Some("zar-1".into()),
                 druh: Some("Bearer".into()),
                 obnova_odoslana: false,
+                generacia: 0,
             };
             lyra_s3::Klient::novy(
                 a,
@@ -9883,6 +9899,7 @@ mod skusky {
                 zariadenie: Some("zar-7".into()),
                 druh: Some("Bearer".into()),
                 obnova_odoslana: false,
+                generacia: 0,
             })
             .unwrap();
         let log: Ziadosti = Default::default();
@@ -9982,6 +9999,7 @@ mod skusky {
                 zariadenie: Some("zar-7".into()),
                 druh: Some("Bearer".into()),
                 obnova_odoslana: false,
+                generacia: 0,
             })
             .unwrap();
         let log: Ziadosti = Default::default();
@@ -10347,6 +10365,7 @@ mod skusky {
                 zariadenie: Some("zar-7".into()),
                 druh: Some("Bearer".into()),
                 obnova_odoslana: false,
+                generacia: 0,
             })
             .unwrap();
         // R446: veľkosť titulkov z karty ide do každej úlohy
@@ -11575,6 +11594,7 @@ mod skusky {
                 zariadenie: Some("zar-7".into()),
                 druh: Some("Bearer".into()),
                 obnova_odoslana: false,
+                generacia: 0,
             })
             .unwrap();
         let log: Ziadosti = Default::default();
@@ -12045,6 +12065,7 @@ mod skusky {
             zariadenie: Some("z".into()),
             druh: Some("Bearer".into()),
             obnova_odoslana: false,
+            generacia: 0,
         };
         let mut k = lyra_s3::Klient::novy(
             "http://10.0.0.5:8096",
@@ -12139,6 +12160,7 @@ mod skusky {
                 zariadenie: Some("zar-7".into()),
                 druh: Some("Bearer".into()),
                 obnova_odoslana: false,
+                generacia: 0,
             })
             .unwrap();
         let log: Ziadosti = Default::default();
@@ -12690,6 +12712,7 @@ mod skusky {
             zariadenie: Some("zar-71".into()),
             druh: Some("Bearer".into()),
             obnova_odoslana: false,
+            generacia: 0,
         };
         TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
         let domov = Arc::new(Mutex::new(domov_vlastnika("PODPIS-TAJNY-1", "Prvý film")));
@@ -12971,6 +12994,7 @@ mod skusky {
                 zariadenie: Some("z".into()),
                 druh: None,
                 obnova_odoslana: false,
+                generacia: 0,
             })),
         )
         .unwrap();
@@ -13065,6 +13089,7 @@ mod skusky {
             zariadenie: Some("zar-83".into()),
             druh: Some("Bearer".into()),
             obnova_odoslana: false,
+            generacia: 0,
         };
         TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
         let domov = Arc::new(Mutex::new(domov_vlastnika("PODPIS-83", "Film")));
@@ -13391,6 +13416,7 @@ mod skusky {
                 zariadenie: Some("z".into()),
                 druh: Some("Bearer".into()),
                 obnova_odoslana: false,
+                generacia: 0,
             };
             let k = lyra_s3::Klient::novy(
                 "http://10.0.0.5:8096",
@@ -13449,6 +13475,7 @@ mod skusky {
                 zariadenie: Some("z".into()),
                 druh: Some("Bearer".into()),
                 obnova_odoslana: false,
+                generacia: 0,
             })
             .unwrap();
         let setup = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -13892,6 +13919,7 @@ mod skusky {
                 zariadenie: Some("zar-7".into()),
                 druh: Some("Bearer".into()),
                 obnova_odoslana: false,
+                generacia: 0,
             })
             .unwrap();
         let log: Ziadosti = Default::default();
@@ -14181,6 +14209,7 @@ mod skusky {
                 zariadenie: Some("zar-7".into()),
                 druh: Some("Bearer".into()),
                 obnova_odoslana: false,
+                generacia: 0,
             })
             .unwrap();
         // Seriály už majú uložené zoradenie (názov); H121: aj staré filtre HDR a Atmos – vynechajú sa bez chyby
@@ -14696,6 +14725,7 @@ mod skusky {
             zariadenie: Some("zar-99".into()),
             druh: Some("Bearer".into()),
             obnova_odoslana: false,
+            generacia: 0,
         };
         TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
         (d, m)
@@ -15325,6 +15355,7 @@ mod skusky {
             zariadenie: Some("zar-151".into()),
             druh: Some("Bearer".into()),
             obnova_odoslana: false,
+            generacia: 0,
         };
         TokenyNaKarte::nove(m.clone()).uloz(&tokeny).unwrap();
         let spusti = || {
@@ -15410,6 +15441,7 @@ mod skusky {
             zariadenie: Some("zar-155".into()),
             druh: Some("Bearer".into()),
             obnova_odoslana: false,
+            generacia: 0,
         }
     }
 
@@ -15480,5 +15512,104 @@ mod skusky {
             ("OBNOVOVACI-TAJNY-151-1", false)
         );
         assert!(!stav.lock().unwrap().odhlasene);
+    }
+
+    /// **H155-2 → H156 (D2):** karta na chvíľu ukáže **staršiu** dvojicu (záložná cesta H76 – `.presunute` na prvom
+    /// oddiele, alebo posledné uloženie išlo na iný oddiel). Pred H156 ju klient pod zámkom prevzal (`Ina`) a ďalšia
+    /// obnova poslala minutý obnovovací token → `refresh_token_reused` → server odhlásil zariadenie. Teraz sa
+    /// prevezme len novšia dvojica (`generacia`, potom `iat`/`exp`) – staršia = obnoviť vlastnou a uložiť.
+    #[test]
+    fn h155_starsia_dvojica_na_karte() {
+        let d = docasny("h155-starsia");
+        let m = Priecinok(d.clone());
+        let stav = stav_h155();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let snimka = sloty_h155(&d);
+        let mut k = klient_h155(&m, &stav);
+        k.obnov().unwrap();
+        assert_eq!(k.zdroj_obnovy(), Some(lyra_s3::ZdrojObnovy::Server));
+        assert_eq!(TokenyNaKarte::nove(m.clone()).nacitaj().unwrap().unwrap().generacia, 1);
+        // karta ukáže staršiu dvojicu 0 (kópia z iného oddielu)
+        for (p, _) in sloty_h155(&d) {
+            fs::remove_file(p).unwrap();
+        }
+        for (p, b) in &snimka {
+            fs::write(p, b).unwrap();
+        }
+        let r1 = k.obnov();
+        let z1 = k.zdroj_obnovy();
+        let r2 = k.obnov();
+        let st = stav.lock().unwrap();
+        println!(
+            "H155-2 prvá obnova so staršou kartou: {:?} zdroj {:?}; druhá: {:?}; server prijal {} obnov, \
+             zariadenie odhlásené serverom: {}",
+            r1.as_ref().map_err(druh_chyby),
+            z1.map(|z| z.text()),
+            r2.as_ref().map_err(druh_chyby),
+            st.prijate.len(),
+            st.odhlasene
+        );
+        let (odhlasene, prijate) = (st.odhlasene, st.prijate.clone());
+        drop(st);
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&d);
+        assert!(!odhlasene, "starší (minutý) obnovovací token z karty prevzatý a poslaný znova");
+        assert!(r1.is_ok() && r2.is_ok());
+        assert_eq!(z1, Some(lyra_s3::ZdrojObnovy::Server), "staršia dvojica sa neprevezme");
+        assert_eq!(prijate, ["OBNOVOVACI-TAJNY-151-0", "OBNOVOVACI-TAJNY-151-1", "OBNOVOVACI-TAJNY-151-2"]);
+        assert_eq!((na_karte.obnovovaci.as_str(), na_karte.generacia), ("OBNOVOVACI-TAJNY-151-3", 3));
+    }
+
+    /// **H156 (D2):** súbory spred H156 (bez poľa `generacia` – obe 0): novšia dvojica podľa `iat` prístupového tokenu
+    /// sa prevezme, staršia nie; novšia so značkou odoslanej obnovy = pád iného klienta → zabudnúť.
+    #[test]
+    fn h156_porovnanie_veku_bez_generacie() {
+        let d = docasny("h156-iat");
+        let m = Priecinok(d.clone());
+        let stav = stav_h155();
+        let mut t0 = tokeny_h155(0);
+        // `iat` o 100 s skôr – staršia dvojica
+        t0.pristupovy = {
+            let iat =
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 100;
+            let telo = format!(r#"{{"sub":"u1","n":0,"iat":{iat},"exp":{}}}"#, iat + 5);
+            format!("{}.{}.p", b64url_h151(br#"{"alg":"HS256"}"#), b64url_h151(telo.as_bytes()))
+        };
+        let mut t1 = tokeny_h155(1);
+        t1.obnovovaci = "OBNOVOVACI-TAJNY-151-0".into();
+        // klient má v pamäti novšiu (iat teraz), karta staršiu (iat −100 s) → obnoví vlastnou
+        TokenyNaKarte::nove(m.clone()).uloz(&t1).unwrap();
+        let mut k = klient_h155(&m, &stav);
+        assert!(k.sparovane().unwrap());
+        let mut stara = t0.clone();
+        stara.obnovovaci = "OBNOVOVACI-STARY".into();
+        TokenyNaKarte::nove(m.clone()).uloz(&stara).unwrap();
+        k.obnov().unwrap();
+        assert_eq!(k.zdroj_obnovy(), Some(lyra_s3::ZdrojObnovy::Server));
+        assert_eq!(stav.lock().unwrap().prijate, ["OBNOVOVACI-TAJNY-151-0"]);
+        // klient so staršou (iat −100 s) v pamäti, karta novšia bez generácie → prevezme
+        let d2 = docasny("h156-iat-2");
+        let m2 = Priecinok(d2.clone());
+        TokenyNaKarte::nove(m2.clone()).uloz(&t0).unwrap();
+        let mut k2 = klient_h155(&m2, &stav);
+        assert!(k2.sparovane().unwrap());
+        let mut nova = tokeny_h155(7);
+        nova.obnovovaci = "OBNOVOVACI-INY-KLIENT".into();
+        TokenyNaKarte::nove(m2.clone()).uloz(&nova).unwrap();
+        k2.obnov().unwrap();
+        assert_eq!(k2.zdroj_obnovy(), Some(lyra_s3::ZdrojObnovy::KartaInyKlient));
+        // novšia so značkou = pád iného klienta uprostred obnovy → nič neodíde, zabudnúť
+        let d3 = docasny("h156-iat-3");
+        let m3 = Priecinok(d3.clone());
+        TokenyNaKarte::nove(m3.clone()).uloz(&t0).unwrap();
+        let mut k3 = klient_h155(&m3, &stav);
+        assert!(k3.sparovane().unwrap());
+        nova.obnova_odoslana = true;
+        TokenyNaKarte::nove(m3.clone()).uloz(&nova).unwrap();
+        assert!(matches!(k3.obnov(), Err(lyra_s3::Chyba::Odhlasene(None))));
+        assert_eq!(stav.lock().unwrap().prijate.len(), 1, "nič ďalšie neodišlo");
+        for x in [d, d2, d3] {
+            let _ = fs::remove_dir_all(&x);
+        }
     }
 }

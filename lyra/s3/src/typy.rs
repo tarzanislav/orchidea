@@ -249,14 +249,18 @@ pub struct Tokeny {
     /// obnovovací token už odišiel na server a odpoveď (nová dvojica) ešte nie je uložená – taký token sa už
     /// nikdy nepošle; ak program skončí v tejto chvíli, po štarte treba nové párovanie
     pub obnova_odoslana: bool,
+    /// **H156 (nález H155 D2):** poradové číslo dvojice – každá nová dvojica zo servera (obnova, párovanie) má
+    /// o 1 vyššie ako predchádzajúca; zapisuje sa pri každom uložení (pole `generacia`), súbor spred H156 bez
+    /// poľa = 0. Klient z úložiska prevezme len **novšiu** dvojicu (staršia má minutý obnovovací token).
+    pub generacia: u64,
 }
 
 impl std::fmt::Debug for Tokeny {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Tokeny(prístupový …, obnovovací …, platí {:?} s, zariadenie {:?}, obnova odoslaná {})",
-            self.plati_s, self.zariadenie, self.obnova_odoslana
+            "Tokeny(prístupový …, obnovovací …, platí {:?} s, zariadenie {:?}, obnova odoslaná {}, generácia {})",
+            self.plati_s, self.zariadenie, self.obnova_odoslana, self.generacia
         )
     }
 }
@@ -270,6 +274,7 @@ pub fn rozober_tokeny(j: &Json) -> Option<Tokeny> {
         zariadenie: text(j, "device_id"),
         druh: text(j, "token_type"),
         obnova_odoslana: false,
+        generacia: 0,
     })
 }
 
@@ -289,6 +294,8 @@ pub fn tokeny_json(t: &Tokeny) -> Json {
         o.push(("token_type".into(), d.as_str().into()));
     }
     o.push(("obnova_odoslana".into(), t.obnova_odoslana.into()));
+    // H156: poradové číslo dvojice – vždy (aj 0), aby bolo vidno, že súbor zapísal klient s porovnaním veku
+    o.push(("generacia".into(), t.generacia.into()));
     Json::Objekt(o)
 }
 
@@ -296,6 +303,8 @@ pub fn tokeny_json(t: &Tokeny) -> Json {
 pub fn tokeny_z_json(j: &Json) -> Option<Tokeny> {
     let mut t = rozober_tokeny(j)?;
     t.obnova_odoslana = logicka(j, "obnova_odoslana").unwrap_or(false);
+    // H156: súbor spred H156 bez poľa = 0
+    t.generacia = cislo(j, "generacia").unwrap_or(0);
     Some(t)
 }
 
