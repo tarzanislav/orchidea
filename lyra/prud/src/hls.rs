@@ -891,16 +891,22 @@ fn cas_z_id3(z: &[u8]) -> Option<u64> {
     if priznaky & 0x40 != 0 {
         // rozšírená hlavička: 2.4 dĺžka vrátane seba (synchsafe), 2.3 dĺžka bez 4 B dĺžky
         let d = telo.get(..4)?;
-        i = if verzia == 4 { synchsafe(d)? } else { u32::from_be_bytes(d.try_into().ok()?) as usize + 4 };
+        // checked_add: na 32-bitových cieľoch (ARMv6/ARMv7, WASM) by 0xFFFFFFFF + 4 pretieklo
+        i = if verzia == 4 {
+            synchsafe(d)?
+        } else {
+            (u32::from_be_bytes(d.try_into().ok()?) as usize).checked_add(4)?
+        };
     }
-    while i + 10 <= telo.len() && telo[i] != 0 {
+    while i < telo.len() && telo.len() - i >= 10 && telo[i] != 0 {
         let id = &telo[i..i + 4];
         let d = &telo[i + 4..i + 8];
         let velkost =
             if verzia == 4 { synchsafe(d)? } else { u32::from_be_bytes(d.try_into().ok()?) as usize };
         let format = telo[i + 9];
-        let udaje = telo.get(i + 10..i + 10 + velkost)?;
-        i += 10 + velkost;
+        let koniec = (i + 10).checked_add(velkost)?;
+        let udaje = telo.get(i + 10..koniec)?;
+        i = koniec;
         if id != b"PRIV" {
             continue;
         }
