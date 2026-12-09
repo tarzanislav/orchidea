@@ -450,6 +450,15 @@ pub const PAUZA_PREPNUTIA: Duration = Duration::from_secs(1);
 /// RFC 8216 §3.4, začína nulou; PTS obrazu MPEG-TS býva hodiny) – zvuk sa posunie na začiatok obrazu (ns). Bežný
 /// rozdiel živých zoznamov je najviac pár segmentov.
 const INA_OS_NS: i64 = 60_000_000_000;
+/// **H148:** na začiatku (štart, posun) sa zahodí samostatný zvuk, ktorý je pred prvým paketom obrazu o viac ako
+/// toto (ns, ~ jeden rámec AAC). IPTV stanica 52 (02 X96, 8. 12. 21:12 a 21:15): 13,9 s bez obrazu, zvuk hral
+/// (`blokov_zvuku`), brána sa otvorila bez jediného zahodeného paketu a jadro potom držalo snímky obrazu (čas pred
+/// hodinami zo zvuku) – \[H\] zvukové vydanie začínalo o ~14 s skôr ako obraz (iný začiatok živého okna zvuku
+/// a obrazu, RFC 8216 §6.3.3) a spájanie podľa času púšťalo najprv celý ten zvuk. Zvuk pred obrazom sa bez obrazu
+/// nedá prehrať synchrónne – obraz má začať hneď, zvuk sa pripojí od času prvej snímky.
+const ZVUK_PRED_OBRAZOM_NS: i64 = 25_000_000;
+/// H148: najviac paketov zvuku zahodených v jednom volaní (zvyšok v ďalšom – slučka jadra sa nezastaví).
+const NAJVIAC_ZAHODENIA_ZVUKU: u32 = 4096;
 /// **H122:** doterajší posun času zvuku platí aj pre nové vydanie, len keď prvý paket nového sedí na začiatok toho
 /// istého segmentu takto presne (ns) – inak má nové vydanie inú os (zvuk ADTS bez času začína od nuly).
 const ZLADENIE_NS: i64 = 1_000_000_000;
@@ -998,6 +1007,11 @@ pub struct KontajnerHls {
     id3_posun: Option<(u64, i64)>,
     /// H122: rozbalenie 33-bitových časov zo značiek ID3
     id3_rozbalenie: Rozbalenie33,
+    /// **H148:** pakety samostatného zvuku zahodené na začiatku (štart, posun), lebo sú pred prvým paketom obrazu
+    /// (počet, prvý a posledný čas v ns) – ohlási sa raz pri prvom pakete obrazu
+    zvuk_pred_obrazom: (u64, Option<i64>, Option<i64>),
+    /// **H148:** pakety variantu prečítané pri posune (hľadanie kľúčovej snímky v segmente) – idú von prvé
+    vratene: std::collections::VecDeque<Paket>,
 }
 
 /// H75/H106: samostatné zvukové vydanie.
@@ -1359,6 +1373,8 @@ impl KontajnerHls {
             zvuk_variantu: None,
             id3_posun: None,
             id3_rozbalenie: Rozbalenie33::nove(),
+            zvuk_pred_obrazom: (0, None, None),
+            vratene: std::collections::VecDeque::new(),
         })
     }
 
@@ -1447,6 +1463,7 @@ impl KontajnerHls {
         self.p = p;
         self.k = k;
         self.caka = false;
+        self.vratene.clear();
         // H122: nová čítačka Packed Audio počíta čas znova od nuly – posun zo značky sa zistí znova
         self.id3_posun = None;
         Ok(())
@@ -1666,6 +1683,7 @@ impl Kontajner for KontajnerHls {
         self.zvuk_zladit_s = None;
         self.spoj_cakajuci = [None, None];
         self.spoj_posledny = [None, None];
+        self.zvuk_pred_obrazom = (0, None, None);
         // H108 nález 2: hrá zvuk vo variante (vydanie skončilo chybou) – vydanie sa už neposúva
         let zvuk_variantu = self.zvuk_variantu.is_some();
         self.spoj_skonceny = [false, self.zvuk.is_none() || zvuk_variantu];
@@ -1720,6 +1738,10 @@ impl KontajnerHls {
     /// Ďalší paket variantu (bez samostatného zvuku).
     fn dalsi_vlastny(&mut self) -> Vysledok<Option<Paket>> {
         self.caka = false;
+        // H148: pakety prečítané pri posune (hľadanie kľúčovej snímky) najprv
+        if let Some(p) = self.vratene.pop_front() {
+            return Ok(Some(p));
+        }
         loop {
             if let Some(mut p) = self.k.dalsi_paket()? {
                 self.cas_zo_znacky(&mut p);
@@ -1825,6 +1847,17 @@ impl KontajnerHls {
         }
     }
 
+    /// **H148:** na začiatku (od otvorenia alebo posunu ešte nič neodišlo) čaká paket zvuku, ktorý je pred prvým
+    /// paketom obrazu o viac ako [`ZVUK_PRED_OBRAZOM_NS`] → jeho čas (ns; zahodiť), inak `None`.
+    fn zvuk_pred_obrazom(&self) -> Option<i64> {
+        if self.spoj_posledny != [None, None] || self.spoj_skonceny[0] {
+            return None;
+        }
+        let cas = |i: usize| self.spoj_cakajuci[i].as_ref().and_then(|p| cas_paketu(&self.stopy, p));
+        let (obraz, zvuk) = (cas(0)?, cas(1)?);
+        (zvuk < obraz.saturating_sub(ZVUK_PRED_OBRAZOM_NS)).then_some(zvuk)
+    }
+
     /// H75: obraz a samostatný zvuk spojené podľa času (menší čas prvý).
     fn dalsi_spojeny(&mut self) -> Vysledok<Option<Paket>> {
         // H80: žiadosť prehrávača o iné zvukové vydanie
@@ -1876,80 +1909,96 @@ impl KontajnerHls {
             }
         }
         let od = self.zvuk_od;
-        while self.spoj_cakajuci[1].is_none() && !self.spoj_skonceny[1] {
-            let (r, seg, caka) = match self.zvuk.as_mut() {
-                None => break,
-                Some(Zvuk::Priamo(z)) => {
-                    // H104: zvuk čaká na ďalší pokus obnovy – nečítať ho (obraz nesmie čakať na zvuk; `moze_bez(1)`
-                    // pustí obraz ďalej), len budík na čas pokusu
-                    if let Some(o) = z.obnova_o
-                        && Instant::now() < o
-                    {
-                        crate::vlakno::budik(o);
-                        break;
-                    }
-                    let r = z.dalsi_paket();
-                    let (seg, caka) = match &r {
-                        Ok(Some(p)) => (z.p.segment_polohy(p.pozicia), false),
-                        Ok(None) => (None, z.caka_na_udaje()),
-                        Err(_) => (None, false),
-                    };
-                    (r, seg, caka)
-                }
-                Some(Zvuk::Vlakno(v)) => match v.dalsi() {
-                    Ok(Some((p, seg))) => (Ok(Some(p)), seg, false),
-                    Ok(None) => (Ok(None), None, !v.skonceny()),
-                    Err(e) => (Err(e), None, false),
-                },
-            };
-            match r {
-                Ok(Some(mut p)) => {
-                    if let Some(t) = self.zvuk_caka_od.take()
-                        && std::mem::take(&mut self.zvuk_sam)
-                    {
-                        hlas_text(
-                            &self.volby,
-                            &format!("HLS: zvuk sa pripojil po {} ms", t.elapsed().as_millis()),
-                        );
-                    }
-                    p.stopa += od;
-                    if let Some((s, presne)) = self.zvuk_zladit_s.take() {
-                        self.zlad_novy_zvuk(&p, s, presne);
-                    }
-                    if let Some(d) = self.zvuk_posun {
-                        p.pts = p.pts.map(|t| t.saturating_add(d));
-                        p.dts = p.dts.map(|t| t.saturating_add(d));
-                    }
-                    let t = cas_paketu(&self.stopy, &p);
-                    // H80: čas začiatku segmentu zvuku (na nájdenie segmentu pri prepnutí)
-                    if let (Some(c), Some(t)) = (seg, t)
-                        && self.zvuk_segmenty.back().is_none_or(|(x, _)| *x != c)
-                    {
-                        self.zvuk_segmenty.push_back((c, t));
-                        if self.zvuk_segmenty.len() > NAJVIAC_HRANIC {
-                            self.zvuk_segmenty.pop_front();
+        let mut zahodenych_teraz = 0u32;
+        // H148: cyklus len pre zahodenie zvuku pred prvým paketom obrazu (inak jeden prechod ako doteraz)
+        loop {
+            while self.spoj_cakajuci[1].is_none() && !self.spoj_skonceny[1] {
+                let (r, seg, caka) = match self.zvuk.as_mut() {
+                    None => break,
+                    Some(Zvuk::Priamo(z)) => {
+                        // H104: zvuk čaká na ďalší pokus obnovy – nečítať ho (obraz nesmie čakať na zvuk;
+                        // `moze_bez(1)` pustí obraz ďalej), len budík na čas pokusu
+                        if let Some(o) = z.obnova_o
+                            && Instant::now() < o
+                        {
+                            crate::vlakno::budik(o);
+                            break;
                         }
+                        let r = z.dalsi_paket();
+                        let (seg, caka) = match &r {
+                            Ok(Some(p)) => (z.p.segment_polohy(p.pozicia), false),
+                            Ok(None) => (None, z.caka_na_udaje()),
+                            Err(_) => (None, false),
+                        };
+                        (r, seg, caka)
                     }
-                    // H80: po prepnutí – čo už znelo v starom jazyku, preč
-                    if let (Some(prah), Some(t)) = (self.zvuk_prah, t) {
-                        if t <= prah {
-                            continue;
+                    Some(Zvuk::Vlakno(v)) => match v.dalsi() {
+                        Ok(Some((p, seg))) => (Ok(Some(p)), seg, false),
+                        Ok(None) => (Ok(None), None, !v.skonceny()),
+                        Err(e) => (Err(e), None, false),
+                    },
+                };
+                match r {
+                    Ok(Some(mut p)) => {
+                        if let Some(t) = self.zvuk_caka_od.take()
+                            && std::mem::take(&mut self.zvuk_sam)
+                        {
+                            hlas_text(
+                                &self.volby,
+                                &format!("HLS: zvuk sa pripojil po {} ms", t.elapsed().as_millis()),
+                            );
                         }
-                        self.zvuk_prah = None;
+                        p.stopa += od;
+                        if let Some((s, presne)) = self.zvuk_zladit_s.take() {
+                            self.zlad_novy_zvuk(&p, s, presne);
+                        }
+                        if let Some(d) = self.zvuk_posun {
+                            p.pts = p.pts.map(|t| t.saturating_add(d));
+                            p.dts = p.dts.map(|t| t.saturating_add(d));
+                        }
+                        let t = cas_paketu(&self.stopy, &p);
+                        // H80: čas začiatku segmentu zvuku (na nájdenie segmentu pri prepnutí)
+                        if let (Some(c), Some(t)) = (seg, t)
+                            && self.zvuk_segmenty.back().is_none_or(|(x, _)| *x != c)
+                        {
+                            self.zvuk_segmenty.push_back((c, t));
+                            if self.zvuk_segmenty.len() > NAJVIAC_HRANIC {
+                                self.zvuk_segmenty.pop_front();
+                            }
+                        }
+                        // H80: po prepnutí – čo už znelo v starom jazyku, preč
+                        if let (Some(prah), Some(t)) = (self.zvuk_prah, t) {
+                            if t <= prah {
+                                continue;
+                            }
+                            self.zvuk_prah = None;
+                        }
+                        self.spoj_cakajuci[1] = Some(p);
                     }
-                    self.spoj_cakajuci[1] = Some(p);
+                    Ok(None) => self.spoj_skonceny[1] = !caka,
+                    Err(_) => {
+                        // chyba zvuku (VOD, poškodené údaje) obraz nezastaví
+                        self.spoj_skonceny[1] = true;
+                        self.zvuk_variantu_namiesto_vydania("skončilo chybou");
+                    }
                 }
-                Ok(None) => self.spoj_skonceny[1] = !caka,
-                Err(_) => {
-                    // chyba zvuku (VOD, poškodené údaje) obraz nezastaví
-                    self.spoj_skonceny[1] = true;
-                    self.zvuk_variantu_namiesto_vydania("skončilo chybou");
-                }
+                break;
+            }
+            if !self.spoj_zladene {
+                self.zlad_casy();
+            }
+            if zahodenych_teraz < NAJVIAC_ZAHODENIA_ZVUKU
+                && let Some(t) = self.zvuk_pred_obrazom()
+            {
+                let z = &mut self.zvuk_pred_obrazom;
+                z.0 += 1;
+                z.1 = z.1.or(Some(t));
+                z.2 = Some(t);
+                self.spoj_cakajuci[1] = None;
+                zahodenych_teraz += 1;
+                continue;
             }
             break;
-        }
-        if !self.spoj_zladene {
-            self.zlad_casy();
         }
         let cas = |p: &Option<Paket>| p.as_ref().and_then(|p| cas_paketu(&self.stopy, p));
         let vyber = match (&self.spoj_cakajuci[0], &self.spoj_cakajuci[1]) {
@@ -1976,6 +2025,22 @@ impl KontajnerHls {
         }
         if let Some(i) = vyber {
             let p = self.spoj_cakajuci[i].take();
+            // H148: prvý paket obrazu po zahodení zvuku pred ním – raz do záznamu
+            if i == 0
+                && self.spoj_posledny[0].is_none()
+                && let (n @ 1.., Some(a), Some(b)) = std::mem::take(&mut self.zvuk_pred_obrazom)
+            {
+                let o = cas(&p).unwrap_or(b);
+                hlas_text(
+                    &self.volby,
+                    &format!(
+                        "HLS_ZVUK_PRED_OBRAZOM zahodenych={n} zvuk_ms={} obraz_ms={} rozdiel_ms={}",
+                        a / 1_000_000,
+                        o / 1_000_000,
+                        o.saturating_sub(a) / 1_000_000
+                    ),
+                );
+            }
             if let Some(t) = cas(&p) {
                 self.spoj_posledny[i] = Some(t);
             }
@@ -2277,10 +2342,99 @@ impl KontajnerHls {
             }
         }
         let i = self.index_v_case(ciel).min(self.zoznam.segmenty.len().saturating_sub(1));
-        self.prestav(i)?;
+        let i = self.prestav_s_klucom(i, ciel_ns)?;
         Ok(self.zaciatky.get(i).copied().unwrap_or(0).saturating_add(posun))
     }
+
+    /// **H148 – posun od kľúčovej snímky pred cieľom:** nová čítačka od segmentu `i` (obsahuje cieľ). Segment sa
+    /// číta od začiatku (nie od stredu); keď jeho prvý kľúčový paket obrazu (fMP4 `trun` –
+    /// `sample_is_non_sync_sample` 0, ISO/IEC 14496-12 §8.8.3.1; MPEG-TS IDR alebo SEI bodu obnovy) je až za cieľom
+    /// alebo v segmente nie je,
+    /// začne sa o segment skôr (najviac [`SEGMENTOV_SPAT`]) – dekodér má kľúč pred cieľom a snímky do cieľa sa
+    /// dekódujú a nezobrazia (presný posun), namiesto čakania na kľúč za cieľom. Segmenty, ktoré začínajú kľúčom
+    /// (bežne; RFC 8216 §4.3.5.1 `EXT-X-INDEPENDENT-SEGMENTS`), stoja len prvý paket obrazu (ten ostane vo fronte).
+    /// Chyba pri hľadaní = od segmentu `i` ako doteraz (brána dekodéra počká na kľúč). Vráti index segmentu.
+    fn prestav_s_klucom(&mut self, i: usize, ciel_ns: i64) -> Vysledok<usize> {
+        let mut j = i;
+        loop {
+            self.prestav(j)?;
+            match self.kluc_v_segmente(j, ciel_ns) {
+                Ok(KlucSegmentu::PredCielom | KlucSegmentu::Nevedno) => return Ok(j),
+                Ok(KlucSegmentu::ZaCielom | KlucSegmentu::Ziadny) if j > 0 && i - j < SEGMENTOV_SPAT => {
+                    j -= 1
+                }
+                Ok(_) | Err(_) => {
+                    if j != i || self.vratene.is_empty() {
+                        self.prestav(i)?;
+                    }
+                    return Ok(i);
+                }
+            }
+        }
+    }
+
+    /// H148: pakety segmentu `j` (práve otvoreného) do prvého kľúčového paketu obrazu – ostanú vo fronte
+    /// [`KontajnerHls::vratene`].
+    fn kluc_v_segmente(&mut self, j: usize, ciel_ns: i64) -> Vysledok<KlucSegmentu> {
+        let Some(cislo) = self.zoznam.segmenty.get(j).map(|s| s.cislo) else {
+            return Ok(KlucSegmentu::Nevedno);
+        };
+        let obraz: Vec<usize> = self
+            .k
+            .stopy()
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.druh == orchidea_media::stopa::DruhStopy::Video)
+            .map(|(i, _)| i)
+            .collect();
+        if obraz.is_empty() {
+            return Ok(KlucSegmentu::Nevedno);
+        }
+        let mut vratene = std::collections::VecDeque::new();
+        let vysledok = loop {
+            if vratene.len() >= NAJVIAC_VRATENYCH {
+                break KlucSegmentu::Nevedno;
+            }
+            let Some(p) = self.dalsi_vlastny()? else {
+                // rastúci zoznam ešte bez ďalších údajov alebo koniec – nevedno, ostane sa
+                break if self.caka { KlucSegmentu::Nevedno } else { KlucSegmentu::Ziadny };
+            };
+            if self.p.segment_polohy(p.pozicia).is_some_and(|c| c > cislo) {
+                vratene.push_back(p);
+                break KlucSegmentu::Ziadny;
+            }
+            let kluc = obraz.contains(&p.stopa) && p.klucovy;
+            let cas = cas_paketu(self.k.stopy(), &p);
+            vratene.push_back(p);
+            if kluc {
+                break match cas {
+                    Some(t) if t > ciel_ns => KlucSegmentu::ZaCielom,
+                    _ => KlucSegmentu::PredCielom,
+                };
+            }
+        };
+        self.vratene = vratene;
+        Ok(vysledok)
+    }
 }
+
+/// H148: kľúčový paket obrazu v segmente (pri posune).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KlucSegmentu {
+    /// kľúč s časom ≤ cieľ – odtiaľto
+    PredCielom,
+    /// prvý kľúč segmentu je až za cieľom
+    ZaCielom,
+    /// segment kľúč nemá
+    Ziadny,
+    /// nedá sa zistiť (bez obrazu, rastúci zoznam bez údajov, priveľa paketov)
+    Nevedno,
+}
+
+/// H148: najviac segmentov späť pri hľadaní kľúčovej snímky pred cieľom posunu.
+const SEGMENTOV_SPAT: usize = 4;
+/// H148: najviac paketov prečítaných pri hľadaní kľúča v jednom segmente (potom sa ostane – brána počká).
+const NAJVIAC_VRATENYCH: usize = 8192;
 
 #[cfg(test)]
 mod skusky {
