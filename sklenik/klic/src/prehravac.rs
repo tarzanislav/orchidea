@@ -383,13 +383,17 @@ fn schopnosti_vystupu(
 /// Snímky dekodéra ako buffre KMS (podľa indexu CAPTURE).
 struct Snimky {
     kms: Vec<Option<SnimkaKms>>,
+    /// **H136:** kópia poslednej snímky z pauzy (spiaci dekodér) na rovine videa, kým ju nenahradí nová snímka.
+    kopia: Option<kms::SnimkaVPamati>,
 }
 
 impl Snimky {
+    /// Zruší snímky aj kópiu z pauzy – rovina videa ich už nesmie ukazovať (volajúci ju najprv vypne).
     fn zrus(&mut self, k: &Kms) {
         for s in self.kms.drain(..).flatten() {
             k.zrus_snimku(s);
         }
+        self.kopia = None;
     }
 
     /// H122: vyberie snímku s buffrom `fb` (ostatné sa potom zrušia).
@@ -975,7 +979,7 @@ fn prehraj_vnutro(
     if dekoder.ovladac == "meson-vdec" {
         v.poradie_od = Some(0);
     }
-    let mut snimky = Snimky { kms: Vec::new() };
+    let mut snimky = Snimky { kms: Vec::new(), kopia: None };
     let mut stat = StatZvuku::default();
     // H74: brána pred dekodérom (až od bodu prístupu so sadami parametrov) a strážca obrazu
     let mut brana = Brana::nova(tok);
@@ -1311,12 +1315,11 @@ fn slucka(
     // počas pauzy). H118: `PrudZvuku::pauza` pauzu urobí vždy bez posunu (vráti `true`) – ostáva len ako poistka
     let mut pauza_bez_zvuku = PauzaBezZvuku::default();
     // H136: chladná pauza – posledná činnosť (pauza, posun počas nej), posledná snímka z dekodéra, ticho slučky,
-    // spánok dekodéra (od kedy, miesto pauzy), kópia poslednej snímky na rovine videa (kým ju nenahradí nová)
+    // spánok dekodéra (od kedy, miesto pauzy); kópia poslednej snímky na rovine videa je `snimky.kopia`
     let mut cinnost = Instant::now();
     let mut snimka_od = Instant::now();
     let mut ticho = false;
     let mut spanok: Option<(Instant, i64)> = None;
-    let mut kopia: Option<kms::SnimkaVPamati> = None;
     let mut spanok_zlyhal = false;
     let mut miesto_pauzy: Option<i64> = None;
     let mut prebudenie_od: Option<Instant> = None;
@@ -1407,7 +1410,7 @@ fn slucka(
                 prebudenie_od = (!pauza).then(Instant::now);
                 println!("{}", spanok_dekodera::riadok_prebudenia(ako, od.elapsed()));
             }
-        } else if prebudenie_od.is_none() && kopia.is_some() && !p.stav(sys::monotonny_ns()).pauza {
+        } else if prebudenie_od.is_none() && snimky.kopia.is_some() && !p.stav(sys::monotonny_ns()).pauza {
             // posun počas spánku a Pokračovať neskôr – čas obnovy od Pokračovať
             prebudenie_od = Some(Instant::now());
         }
@@ -1439,7 +1442,7 @@ fn slucka(
                 &mut prepinana,
                 r.uvolni,
                 poradie,
-                kopia.is_some(),
+                snimky.kopia.is_some(),
             )?;
             straz.zatvorena("posun", true, brana, Instant::now());
             brana.novy_dekoder();
@@ -1469,7 +1472,15 @@ fn slucka(
                 d.stav()
             );
             let uvolni = p.znova_obraz();
-            dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, uvolni, poradie, kopia.is_some())?;
+            dekoder_odznova(
+                d,
+                obrazovka,
+                &mut drzane,
+                &mut prepinana,
+                uvolni,
+                poradie,
+                snimky.kopia.is_some(),
+            )?;
             straz.zatvorena("bez_obrazu", true, brana, Instant::now());
             brana.novy_dekoder();
             v_dekoderi.clear();
@@ -1650,8 +1661,8 @@ fn slucka(
                 v.prvy_obraz_ms.get_or_insert(start.elapsed().as_millis() as u64);
                 straz.zobrazena();
                 // H136: nová snímka nahradila kópiu z pauzy – kópia preč, čas obnovy po prebudení do denníka
-                if kopia.as_ref().is_some_and(|k| obrazovka.zobrazena_snimka() != Some(k.fb())) {
-                    kopia = None;
+                if snimky.kopia.as_ref().is_some_and(|k| obrazovka.zobrazena_snimka() != Some(k.fb())) {
+                    snimky.kopia = None;
                     if let Some(t) = prebudenie_od.take() {
                         println!("{}", spanok_dekodera::riadok_obnovy(t.elapsed()));
                     }
@@ -1777,7 +1788,7 @@ fn slucka(
                 zlyhalo: spanok_zlyhal,
             };
             match (spanok_dekodera::uspat(&podmienky), miesto) {
-                (Ok(()), Some(miesto)) => match uspi_dekoder(d, obrazovka, snimky, &mut kopia, zdroj) {
+                (Ok(()), Some(miesto)) => match uspi_dekoder(d, obrazovka, snimky, zdroj) {
                     Ok(kopia_trvala) => {
                         spanok = Some((Instant::now(), miesto));
                         println!(
@@ -1902,7 +1913,7 @@ fn dekoder_odznova(
 }
 
 /// **H136 – spánok dekodéra v pauze:** snímka dekodéra, ktorú rovina videa práve ukazuje, sa skopíruje do vlastnej
-/// snímky v pamäti obrazu (`kopia`) a rovina ju ukáže (čaká na uplatnenie – potom obvod obrazu buffer dekodéra
+/// snímky v pamäti obrazu (`snimky.kopia`) a rovina ju ukáže (čaká na uplatnenie – potom obvod obrazu buffer dekodéra
 /// nečíta); potom `VIDIOC_STREAMOFF` toku – meson-vdec zastaví reláciu (`vdec_poweroff`: napájanie a takt obvodu
 /// dekodéra vypnuté). Snímky, ktoré drží prehrávač, ostávajú jeho (fronta snímok beží ďalej, dekodér do nich
 /// nepíše); Pokračovať ich vráti cez [`dekoder_odznova`]. Vráti čas kópie (`None` = netreba – rovina neukazuje
@@ -1910,14 +1921,13 @@ fn dekoder_odznova(
 fn uspi_dekoder(
     d: &mut PrudDekodera,
     obrazovka: &mut Kms,
-    snimky: &Snimky,
-    kopia: &mut Option<kms::SnimkaVPamati>,
+    snimky: &mut Snimky,
     zdroj: (u32, u32),
 ) -> Result<Option<Duration>, String> {
     let mut trvala = None;
     let zobrazena = obrazovka.zobrazena_snimka();
     let index = zobrazena
-        .filter(|_| kopia.is_none())
+        .filter(|_| snimky.kopia.is_none())
         .and_then(|fb| snimky.kms.iter().position(|s| s.as_ref().is_some_and(|s| s.fb == fb)));
     if let Some(i) = index {
         let t = Instant::now();
@@ -1927,7 +1937,7 @@ fn uspi_dekoder(
         let mut k = obrazovka.snimka_nv12_v_pamati(zdroj.0, zdroj.1).map_err(|e| format!("kopia:{e}"))?;
         spanok_dekodera::kopiruj_snimku(roviny, w, h, &mut k).map_err(|e| format!("kopia:{e}"))?;
         obrazovka.zobraz_snimku_hned(k.fb()).map_err(|e| format!("kopia_na_rovinu:{e}"))?;
-        *kopia = Some(k);
+        snimky.kopia = Some(k);
         trvala = Some(t.elapsed());
     }
     d.vyprazdni().map_err(|e| format!("streamoff:{e}"))?;
