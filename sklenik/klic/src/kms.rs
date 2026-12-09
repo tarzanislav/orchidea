@@ -447,7 +447,20 @@ pub fn vyber_rezim(rezimy: &[Rezim], ciel: Ciel) -> Option<usize> {
 /// televízor bez 2560 × 1080 a televízor 16 : 9 (aj keď 2560 × 1080 ponúka) ako doteraz.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn vyber_rezim_domov(rezimy: &[Rezim]) -> Option<usize> {
-    let siroky = siroky_televizor(rezimy).then_some((2560u16, 1080u16));
+    rezim_domov(rezimy, siroky_televizor(rezimy))
+}
+
+/// **H139 (D5 kontroly H138):** záloha režimu Domova bez širokého režimu – Full HD (inak 720p) s pravidlom obnovy
+/// [`vyber_rezim_domov`]; keď sa 2560 × 1080 širokého televízora nedá nastaviť (atomický commit zlyhá – takt HDMI,
+/// šírka roviny), Domov nabehne na 1920 × 1080 namiesto chyby obrazovky.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn zaloha_rezimu_domov(rezimy: &[Rezim]) -> Option<usize> {
+    rezim_domov(rezimy, false)
+}
+
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+fn rezim_domov(rezimy: &[Rezim], siroky: bool) -> Option<usize> {
+    let siroky = siroky.then_some((2560u16, 1080u16));
     for (w, h) in siroky.into_iter().chain([(1920u16, 1080u16), (1280, 720)]) {
         let najlepsi = rezimy
             .iter()
@@ -2977,6 +2990,8 @@ mod skusky {
         ];
         siroky[0].preferovany = true;
         assert_eq!(vyber_rezim_domov(&siroky), Some(1), "2560 × 1080 pri 50 Hz");
+        // H139 (D5): záloha, keď sa 2560 × 1080 nenastaví – Full HD 50 Hz
+        assert_eq!(zaloha_rezimu_domov(&siroky), Some(3), "záloha Full HD 50 Hz");
         // televízor 16 : 9 s 2560 × 1080 v zozname (pre počítače): Full HD 50 Hz ako doteraz
         let mut tv16 = siroky.clone();
         tv16[0].preferovany = false;
