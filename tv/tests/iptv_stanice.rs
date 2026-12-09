@@ -404,10 +404,8 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                     }
                     if *n == "všetky" {
                         // zameraná stanica 8 s dlhým menom (skrátené), „ďalej“ pre ňu
-                        assert!(
-                            texty.iter().any(|m| m.co.starts_with("Stanica s") && m.co.ends_with('…')),
-                            "{meno}"
-                        );
+                        // H130: pri menšej mierke (Menšie, dolná hranica 0,55) sa dlhé meno môže zmestiť celé
+                        assert!(texty.iter().any(|m| m.co.starts_with("Stanica s")), "{meno}");
                         assert!(texty.iter().any(|m| m.co.contains("Noc")), "{meno}: ďalej");
                     }
                     if PLNE && t.meno == NOC.meno && j == Jazyk::Sk {

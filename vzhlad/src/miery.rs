@@ -354,7 +354,8 @@ impl StupnicaTv {
         if r.velkost >= zaklad.velkost {
             return r;
         }
-        Self::rez_v(zaklad, (self.mierka / TV_MIERKA_PLNEHO_NAZVU).min(1.0))
+        let mensi = Self::rez_v(zaklad, (self.mierka / TV_MIERKA_PLNEHO_NAZVU).min(1.0));
+        if mensi.velkost < zaklad.velkost { mensi } else { zaklad }
     }
 
     /// H116: rez textov ľavého menu – text stupnice tučne (vlastník 8. 12.).
@@ -539,12 +540,15 @@ mod skusky {
                     kat.velkost < st.text.velkost && (kat.velkost >= TV_KATEGORIA.velkost || !plny),
                     "{palce}″ {vp:?}"
                 );
+                // pod mierkou plného názvu (H130) v pomere, aký mali pri nej (kategória 18 : text 24, názov 16 :
+                // popis 20) – na celé 2 body
+                let (pk, pn) = if plny { (2.0 / 3.0, 2.0 / 3.0) } else { (0.75, 0.8) };
                 assert!(
-                    kat == TV_KATEGORIA || (kat.velkost - st.text.velkost * 2.0 / 3.0).abs() <= 2.0,
+                    kat == TV_KATEGORIA || (kat.velkost - st.text.velkost * pk).abs() <= 2.0,
                     "{palce}″ {vp:?}: {kat:?}"
                 );
                 assert!(
-                    n == TV_NAZOV_KARTY || (n.velkost - st.popis.velkost * 2.0 / 3.0).abs() <= 2.0,
+                    n == TV_NAZOV_KARTY || (n.velkost - st.popis.velkost * pn).abs() <= 2.0,
                     "{palce}″ {vp:?}: {n:?} {:?}",
                     st.popis
                 );

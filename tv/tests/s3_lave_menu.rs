@@ -17,7 +17,7 @@ use orchidea_tv::s3::{
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 
@@ -117,8 +117,8 @@ fn obsah_vpravo_od_menu_a_citatelny() {
                         // H116: vodorovne bezpečná plocha akcie; najmenší rez = rok pod plagátom
                         assert!(
                             t.x + t.w <= 1920.0 - TV_AKCIA_X + 0.5
-                                && t.y >= TV_OKRAJ_Y - 0.5
-                                && t.y + t.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+                                && t.y >= TV_AKCIA_Y - 0.5
+                                && t.y + t.h <= 1080.0 - TV_AKCIA_Y + 0.5,
                             "{meno}: „{}“ mimo",
                             t.co
                         );
@@ -230,7 +230,7 @@ fn nahodny_vyber_v_menu_h121() {
             let o: Vec<_> = (0..m.pocet()).map(|i| m.polozka(i)).collect();
             for (i, a) in o.iter().enumerate() {
                 assert!(
-                    a.y >= TV_OKRAJ_Y - 0.5 && a.y + a.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+                    a.y >= TV_AKCIA_Y - 0.5 && a.y + a.h <= 1080.0 - TV_AKCIA_Y + 0.5,
                     "{co}: položka {i}"
                 );
                 assert!(a.x >= TV_AKCIA_X - 0.5, "{co}: položka {i} vľavo");

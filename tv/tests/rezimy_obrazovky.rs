@@ -29,7 +29,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Domov, Kluc, Udalost};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 
@@ -239,8 +239,8 @@ fn ramiky(p: &orchidea_pismo::Platno, f: u32, min: usize) -> usize {
 fn v_bezpecnej_ploche(m: &Meranie) -> bool {
     m.x >= TV_AKCIA_X - 0.5
         && m.x + m.w <= 1920.0 - TV_AKCIA_X + 0.5
-        && m.y >= TV_OKRAJ_Y - 0.5
-        && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5
+        && m.y >= TV_AKCIA_Y - 0.5
+        && m.y + m.h <= 1080.0 - TV_AKCIA_Y + 0.5
 }
 
 #[test]
