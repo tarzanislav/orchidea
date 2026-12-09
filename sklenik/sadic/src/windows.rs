@@ -130,7 +130,7 @@ fn u64_na(b: &[u8], i: usize) -> u64 {
 }
 
 /// Čísla diskov, na ktorých leží zväzok (zväzok môže siahať na viac diskov).
-fn disky_zvazku(meno: &str) -> BTreeSet<u32> {
+pub(crate) fn disky_zvazku(meno: &str) -> BTreeSet<u32> {
     let Ok(h) = otvor(meno, 0, 0) else { return BTreeSet::new() };
     let mut out = vec![0u8; 1024];
     if ioctl(&h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut out).is_err() {
@@ -154,7 +154,7 @@ fn systemove_disky() -> BTreeSet<u32> {
 }
 
 /// Všetky zväzky (oddiely s písmenom aj bez neho) na disku.
-fn zvazky_na_disku(cislo: u32) -> Vec<String> {
+pub(crate) fn zvazky_na_disku(cislo: u32) -> Vec<String> {
     let mut out = Vec::new();
     let mut meno = [0u16; 260];
     // SAFETY: buffer má uvedenú dĺžku; rukoväť hľadania sa zatvorí nižšie.
