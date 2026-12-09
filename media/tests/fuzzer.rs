@@ -1369,6 +1369,10 @@ fn nastav_crc_ac3(ramec: &mut [u8]) {
 
 /// H124: rámce generátora s 6 platnými blokmi (bap 0 – výstup je dither, náhodné blksw, dithflag, dynrng, väzba,
 /// rematrix), ktoré dekodér prijme; `filter` vyberie režim (hlavička).
+///
+/// **H158 (nález H157 D2):** úzky filter (fscod, acmod aj lfeon) prepustí ≈ 1/48 rámcov a dekodér z nich prijme len
+/// časť – 200 pokusov na rámec pri 3 rámcoch nestačilo (semienko 3: 1 z 3). Pokusov je `2000 · počet`, najmenej
+/// 20 000; slučka skončí hneď po `pocet` rámcoch, takže pri šťastí to nič nestojí.
 fn platne_ramce_ac3(
     n: &mut Nahoda,
     pocet: usize,
@@ -1378,7 +1382,7 @@ fn platne_ramce_ac3(
     let mut skuska = DekoderAc3::novy();
     skuska.kontrola_crc = false;
     let mut v = Vec::new();
-    for _ in 0..200 * pocet {
+    for _ in 0..(2000 * pocet).max(20_000) {
         let r = ramec_ac3(n, true);
         if Hlavicka::z_bajtov(&r).is_some_and(|h| filter(&h)) && skuska.dekoduj_ramec(&r).is_ok() {
             v.push(r);
