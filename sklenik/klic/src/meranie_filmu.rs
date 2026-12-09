@@ -37,7 +37,21 @@
 //!   [`crate::strazca::SUBOR_CHLADNEHO`]; `-` = chladné prehrávanie nebeží (vypnuté, softvérový dekodér). Strážca
 //!   tento riadok číta (preposlaný hostiteľom) a podľa úseku strop zvýši alebo zníži.
 //!
-//! Chladný systém: vzorka = 4–6 malých súborov sysfs a procfs raz za sekundu, v slučke len porovnanie času.
+//! **H128 – cena procesora podľa častí** raz za [`USEK_CPU`] (každý druhý úsek), riadok hneď za `FILM_TEPLO`:
+//!
+//! ```text
+//! FILM_CPU cas_s=<s> takt_mhz=<priemer> cpu_ms=<proces> zvuk_ms=<dekodér> prevod_ms=<HDMI> demux_ms=<n> osd_ms=<n>
+//!   vlakna=<meno>:<ms>/<meno>:<ms>/…
+//! ```
+//!
+//! - `cpu_ms` – čas procesora procesu (utime + stime) za úsek; `zvuk_ms`, `prevod_ms`, `demux_ms`, `osd_ms` – časti
+//!   práce slučky (ako `dekod_zvuku_ms`, `zmiesanie_ms`, `demux_ms`, `osd_ms` v `FILM_TEPLO`, ale za ten istý úsek);
+//! - `vlakna` – najdrahšie vlákna procesu (najviac [`VLAKIEN_CPU`], podľa mena z `/proc/self/task/*/stat`, vlákna
+//!   s rovnakým menom spolu, len s nenulovým časom): slučka prehrávača, čítanie prúdu (sieť, TLS, HTTP), titulky.
+//!   Delené taktom = podiel jadra: pri 1000 MHz je 600 ms za 60 s 1 % jadra.
+//!
+//! Chladný systém: vzorka = 4–6 malých súborov sysfs a procfs raz za sekundu, v slučke len porovnanie času; čas
+//! vlákien = jeden malý súbor na vlákno raz za minútu.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -48,6 +62,10 @@ use orchidea_media::prehravanie::PracaJadra;
 pub const USEK: Duration = Duration::from_secs(30);
 /// Ako často vzorka taktu, stropu, jadier a teploty.
 pub const VZORKA: Duration = Duration::from_secs(1);
+/// H128: `FILM_CPU` každý druhý úsek.
+pub const USEK_CPU: Duration = Duration::from_secs(60);
+/// H128: najviac vlákien v `FILM_CPU`.
+const VLAKIEN_CPU: usize = 6;
 /// `utime`/`stime` v `/proc/*/stat` sú v tikoch USER_HZ – v ABI Linuxu (arm, arm64, x86) vždy 100 za sekundu.
 const TIK_MS: u64 = 10;
 
@@ -72,6 +90,42 @@ pub fn zataz_systemu(stat: &str) -> Option<(u64, u64)> {
     let necinne = pole(3) + pole(4);
     let zaneprazdnene = pole(0) + pole(1) + pole(2) + pole(5) + pole(6) + pole(7);
     Some((zaneprazdnene, zaneprazdnene + necinne))
+}
+
+/// H128: čas procesora vlákien podľa mena z obsahov `/proc/self/task/<tid>/stat`: (meno vlákna, utime + stime
+/// v tikoch), vlákna s rovnakým menom sčítané, zoradené podľa mena. Meno je pole 2 v zátvorkách (najviac 15 znakov,
+/// môže obsahovať medzery a zátvorky – berie sa po poslednú `)`); znaky mimo písmen, číslic, `-` a `_` → `_`.
+fn cas_vlakien<'a>(staty: impl IntoIterator<Item = &'a str>) -> Vec<(String, u64)> {
+    let mut v: Vec<(String, u64)> = Vec::new();
+    for stat in staty {
+        let (Some(od), Some(do_)) = (stat.find('('), stat.rfind(')')) else { continue };
+        let Some((u, s)) = cas_cpu(stat) else { continue };
+        let meno: String = stat[od + 1..do_.max(od + 1)]
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        match v.binary_search_by(|(m, _)| m.as_str().cmp(&meno)) {
+            Ok(i) => v[i].1 += u + s,
+            Err(i) => v.insert(i, (meno, u + s)),
+        }
+    }
+    v
+}
+
+/// H128: najdrahšie vlákna za úsek – `meno:ms/meno:ms/…` (rozdiel dvoch [`cas_vlakien`]; vlákno, ktoré skončilo,
+/// sa nepočíta, nové od nuly), najviac [`VLAKIEN_CPU`], bez nulových; nič = `-`.
+fn vlakna_usek(od: &[(String, u64)], po: &[(String, u64)]) -> String {
+    let mut d: Vec<(&str, u64)> = po
+        .iter()
+        .map(|(m, t)| {
+            let pred = od.binary_search_by(|(x, _)| x.as_str().cmp(m)).map_or(0, |i| od[i].1);
+            (m.as_str(), t.saturating_sub(pred) * TIK_MS)
+        })
+        .filter(|&(_, ms)| ms > 0)
+        .collect();
+    d.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let casti: Vec<String> = d.iter().take(VLAKIEN_CPU).map(|(m, ms)| format!("{m}:{ms}")).collect();
+    if casti.is_empty() { "-".to_string() } else { casti.join("/") }
 }
 
 /// Počet jadier zo zoznamu sysfs (`0-3`, `0,2-3`, `0`).
@@ -219,6 +273,10 @@ pub struct MeranieFilmu {
     kol: u64,
     praca_slucky_ns: u64,
     hostitel_ns: u64,
+    /// H128: začiatok úseku `FILM_CPU`, čas vlákien vtedy a súčet taktu vzoriek úseku
+    cpu_od: Snimok,
+    vlakna_od: Vec<(String, u64)>,
+    cpu_takt: (u64, u64),
 }
 
 impl MeranieFilmu {
@@ -274,11 +332,53 @@ impl MeranieFilmu {
             kol: 0,
             praca_slucky_ns: 0,
             hostitel_ns: 0,
+            cpu_od: Snimok {
+                cas: teraz,
+                cpu: None,
+                hlavne: None,
+                system: None,
+                praca,
+                film,
+                kol: 0,
+                praca_slucky_ns: 0,
+                hostitel_ns: 0,
+            },
+            vlakna_od: Vec::new(),
+            cpu_takt: (0, 0),
         };
         let s = m.snimok(teraz, praca, film);
         m.film = s;
         m.usek_od = s;
+        m.cpu_od = s;
+        m.vlakna_od = m.vlakna();
         m
+    }
+
+    /// H128: čas vlákien procesu teraz (jeden malý súbor na vlákno).
+    fn vlakna(&self) -> Vec<(String, u64)> {
+        let staty: Vec<String> = std::fs::read_dir(self.koren.join("proc/self/task"))
+            .map(|d| d.flatten().filter_map(|z| citaj(&z.path().join("stat"))).collect())
+            .unwrap_or_default();
+        cas_vlakien(staty.iter().map(String::as_str))
+    }
+
+    /// H128: riadok `FILM_CPU` za úsek od `cpu_od` po `po` (pozri hlavičku modulu).
+    fn riadok_cpu(&self, po: &Snimok, vlakna: &[(String, u64)]) -> String {
+        let p = praca_minus(po.praca, self.cpu_od.praca);
+        let ms = |ns: u64| ns / 1_000_000;
+        let cpu_ms = self.cpu_od.cpu.zip(po.cpu).map_or("-".to_string(), |((u0, s0), (u1, s1))| {
+            ((u1.saturating_sub(u0) + s1.saturating_sub(s0)) * TIK_MS).to_string()
+        });
+        format!(
+            "FILM_CPU cas_s={:.0} takt_mhz={} cpu_ms={cpu_ms} zvuk_ms={} prevod_ms={} demux_ms={} osd_ms={} vlakna={}",
+            po.cas.duration_since(self.cpu_od.cas).as_secs_f64(),
+            self.cpu_takt.0.checked_div(self.cpu_takt.1).map_or("-".to_string(), |k| (k / 1000).to_string()),
+            ms(p.dekodovanie_zvuku_ns),
+            ms(p.prevod_zvuku_ns),
+            ms(p.demux_ns),
+            ms(po.hostitel_ns.saturating_sub(self.cpu_od.hostitel_ns)),
+            vlakna_usek(&self.vlakna_od, vlakna),
+        )
     }
 
     fn snimok(&self, teraz: Instant, praca: PracaJadra, film: PoctyFilmu) -> Snimok {
@@ -336,6 +436,9 @@ impl MeranieFilmu {
             let v = self.vzorka();
             self.usek.pridaj(&v);
             self.celok.pridaj(&v);
+            if let Some(t) = v.takt_khz {
+                self.cpu_takt = (self.cpu_takt.0 + t, self.cpu_takt.1 + 1);
+            }
         }
         // najdlhšie čítanie paketu v úseku: najdlhšie od začiatku sa zmenilo → bolo v tomto úseku
         if praca.demux_najviac_ns > self.usek_od.praca.demux_najviac_ns {
@@ -346,9 +449,18 @@ impl MeranieFilmu {
             return None;
         }
         let s = self.snimok(teraz, praca, film());
-        let r = self.riadok("usek", &self.usek_od, &s, &self.usek);
+        let mut r = self.riadok("usek", &self.usek_od, &s, &self.usek);
         self.usek_od = s;
         self.usek = Usek::default();
+        // H128: každý druhý úsek aj `FILM_CPU` (samostatný riadok výstupu prehrávača)
+        if teraz.duration_since(self.cpu_od.cas) + USEK / 2 >= USEK_CPU {
+            let vlakna = self.vlakna();
+            r.push('\n');
+            r.push_str(&self.riadok_cpu(&s, &vlakna));
+            self.cpu_od = s;
+            self.vlakna_od = vlakna;
+            self.cpu_takt = (0, 0);
+        }
         Some(r)
     }
 
@@ -653,6 +765,70 @@ mod skusky {
         assert_eq!(suhrn.strazca, Some(true));
         assert_eq!(suhrn.takt_mhz.map(|t| (t.0, t.2)), Some((1000, 1416)));
         assert!(suhrn.polia().starts_with(" takt_mhz=1000/"), "{}", suhrn.polia());
+        let _ = std::fs::remove_dir_all(&k);
+    }
+
+    /// H128: čas vlákien podľa mena – rovnaké mená spolu, meno so zátvorkou a medzerou, poškodený riadok vynechaný.
+    #[test]
+    fn vlakna_podla_mena() {
+        let v = cas_vlakien([
+            "9 (klic) S 1 2 3 4 5 6 7 8 9 10 400 20 0",
+            "10 (prehravac-s3) S 1 2 3 4 5 6 7 8 9 10 90 30 0",
+            "11 (plagaty-0) S 1 2 3 4 5 6 7 8 9 10 1 1 0",
+            "12 (plagaty-0) S 1 2 3 4 5 6 7 8 9 10 2 2 0",
+            "13 (a (b) c) S 1 2 3 4 5 6 7 8 9 10 0 0 0",
+            "poškodený",
+        ]);
+        let mena: Vec<&str> = v.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(mena, ["a__b__c", "klic", "plagaty-0", "prehravac-s3"]);
+        assert_eq!(v[2].1, 6);
+        // úsek: klic +200 tikov, prehravac-s3 +30, nové vlákno 5, skončené (plagaty-0) a nulové sa nepočítajú
+        let po = cas_vlakien([
+            "9 (klic) S 1 2 3 4 5 6 7 8 9 10 600 20 0",
+            "10 (prehravac-s3) S 1 2 3 4 5 6 7 8 9 10 100 50 0",
+            "13 (a (b) c) S 1 2 3 4 5 6 7 8 9 10 0 0 0",
+            "14 (lyra-titulky) S 1 2 3 4 5 6 7 8 9 10 4 1 0",
+        ]);
+        assert_eq!(vlakna_usek(&v, &po), "klic:2000/prehravac-s3:300/lyra-titulky:50");
+        assert_eq!(vlakna_usek(&po, &po), "-");
+    }
+
+    /// H128: `FILM_CPU` až po druhom úseku (60 s), časti práce a vlákna za celých 60 s.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn riadok_cpu_kazdu_minutu() {
+        let k = strom("cpu");
+        let ulohy = k.join("proc/self/task");
+        for (tid, t) in [
+            (9, "9 (klic) S 1 2 3 4 5 6 7 8 9 10 100 20 0"),
+            (10, "10 (prehravac-s3) S 1 2 3 4 5 6 7 8 9 10 0 0 0"),
+        ] {
+            std::fs::create_dir_all(ulohy.join(tid.to_string())).unwrap();
+            std::fs::write(ulohy.join(format!("{tid}/stat")), t).unwrap();
+        }
+        let t0 = Instant::now();
+        let mut m = MeranieFilmu::s_korenom(&k, t0, PracaJadra::default(), PoctyFilmu::default());
+        let r = m.kolo(t0 + USEK, PracaJadra::default(), PoctyFilmu::default).unwrap();
+        assert!(!r.contains("FILM_CPU"), "{r}");
+        std::fs::write(ulohy.join("9/stat"), "9 (klic) S 1 2 3 4 5 6 7 8 9 10 400 20 0").unwrap();
+        std::fs::write(ulohy.join("10/stat"), "10 (prehravac-s3) S 1 2 3 4 5 6 7 8 9 10 150 40 0").unwrap();
+        std::fs::write(k.join("proc/self/stat"), "9 (klic) S 1 2 3 4 5 6 7 8 9 10 100 20 0").unwrap();
+        let praca = PracaJadra {
+            demux_ns: 3_000_000,
+            dekodovanie_zvuku_ns: 250_000_000,
+            prevod_zvuku_ns: 9_000_000,
+            ..PracaJadra::default()
+        };
+        let r = m.kolo(t0 + 2 * USEK, praca, PoctyFilmu::default).unwrap();
+        let (teplo, cpu) = r.split_once('\n').expect("dva riadky");
+        assert!(teplo.starts_with("FILM_TEPLO cast=usek ") && !teplo.contains("vlakna="), "{teplo}");
+        assert!(cpu.starts_with("FILM_CPU cas_s=60 takt_mhz=1416 "), "{cpu}");
+        assert_eq!(pole(cpu, "zvuk_ms"), "250");
+        assert_eq!(pole(cpu, "prevod_ms"), "9");
+        assert_eq!(pole(cpu, "demux_ms"), "3");
+        assert_eq!(pole(cpu, "vlakna"), "klic:3000/prehravac-s3:1900");
+        // ďalší FILM_CPU až o minútu
+        assert!(!m.kolo(t0 + 3 * USEK, praca, PoctyFilmu::default).unwrap().contains("FILM_CPU"));
         let _ = std::fs::remove_dir_all(&k);
     }
 
