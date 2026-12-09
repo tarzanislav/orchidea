@@ -182,7 +182,8 @@ type Rezimy = &'static [(&'static str, f32)];
 const P720: (&str, f32) = ("1280×720", 2.0 / 3.0);
 const P1080: (&str, f32) = ("1920×1080", 1.0);
 const P4K: (&str, f32) = ("3840×2160", 2.0);
-const VSETKY_TV: [(&str, u8, u8, (u32, u32), Rezimy); 9] = [
+type Televizor = (&'static str, u8, u8, (u32, u32), Rezimy);
+const VSETKY_TV: [Televizor; 9] = [
     ("32″", 71, 40, (1920, 1080), &[P720, P1080]),
     ("43″", 95, 54, (1920, 1080), &[P720, P1080, P4K]),
     ("55″", 122, 68, (1920, 1080), &[P1080, P4K]),
@@ -785,8 +786,7 @@ fn h130_vacsia_obrazovka_viac_stlpcov() {
     assert!(s21 > s43 && z21 > z43, "21 : 9: S3 {s21} (16 : 9 {s43}), Živá TV {z21} ({z43})");
     assert_eq!(st.akcia_x(), 92.0);
     assert!(vpravo >= 92.0 && vpravo <= 92.0 + st.rozmer(24.0) + s21 as f32 + 0.5, "vpravo {vpravo}");
-    assert_eq!(TV_AKCIA_Y, 40.0);
-    assert!(TV_AKCIA_Y >= 0.035 * 1080.0 && TV_AKCIA_Y < 0.04 * 1080.0);
+    const { assert!(TV_AKCIA_Y == 40.0 && TV_AKCIA_Y >= 0.035 * 1080.0 && TV_AKCIA_Y < 0.04 * 1080.0) };
     // knižnica: hlavička na hranici 3,5 % zhora
     let st = stupnica(95, 54, VelkostPisma::Bezne);
     let menu = menu_s3(st, PolozkaNavigacie::Filmy, true);
