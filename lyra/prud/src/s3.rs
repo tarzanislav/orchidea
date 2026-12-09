@@ -99,6 +99,22 @@ pub fn otvor_ulohu(
     volby: VolbyVlakna,
     volby_hls: VolbyHls,
 ) -> Vysledok<OtvorenyPlan> {
+    otvor_ulohu_so_zvukom(u, overenie, volby, volby_hls, None)
+}
+
+/// **H168 – zvuková stopa priameho prúdu S3** (vlastník 9. 12., bod 13: počas filmu MKV zmena zvuku CZ → FR nič
+/// neurobila). Priamy prúd (`direct`) je celý súbor so všetkými zvukovými stopami – voľbu stopy robí prehrávač, nie
+/// server (nová podpísaná adresa toho istého súboru zvuk nemení). S `volba` sa kontajner vo vlákne obalí
+/// [`crate::volba_zvuku::JedenZvuk`] so stopou, ktorú úloha označila ako vybranú ([`index_zvuku_ulohy`]); prehrávač
+/// potom prepína stopu za behu cez `volba` (ako zvuk stanice IPTV, H80). HLS: `volba` sa nepoužije (zvuk dáva
+/// plán servera).
+pub fn otvor_ulohu_so_zvukom(
+    u: &UlohaS3,
+    overenie: Option<Arc<dyn Overovac + Send + Sync>>,
+    volby: VolbyVlakna,
+    volby_hls: VolbyHls,
+    volba: Option<Arc<crate::volba_zvuku::VolbaZvuku>>,
+) -> Vysledok<OtvorenyPlan> {
     if u.hls {
         let st: Arc<dyn hls::Stahovac> = Arc::new(KlientHttp::novy(overenie));
         let volby_hls = VolbyHls {
@@ -131,6 +147,12 @@ pub fn otvor_ulohu(
         VolbyRozsahu { cakanie_na_adresu: Duration::from_secs(60), ..VolbyRozsahu::default() };
     let kontajner_otvarania: Arc<std::sync::OnceLock<&'static str>> = Arc::default();
     let kont = kontajner_otvarania.clone();
+    let vybrany = u
+        .popis
+        .zvuk
+        .iter()
+        .find(|s| s.vybrana)
+        .and_then(|s| Some((s.id.parse::<u32>().ok()?, s.jazyk.clone())));
     let otvaranie = Otvaranie::spusti(
         move || match ZdrojRozsahu::otvor(otvarac, volby_rozsahu)? {
             Otvorenie::Rozsah(z) => {
@@ -140,7 +162,16 @@ pub fn otvor_ulohu(
                 if let Ok(n) = orchidea_media::ZdrojBajtov::citaj_na(&z, 0, &mut d) {
                     let _ = kont.set(kontajner::rozpoznaj(&d[..n]).map_or("?", |f| f.meno()));
                 }
-                kontajner::otvor(z, Limity::default())
+                let k = kontajner::otvor(z, Limity::default())?;
+                Ok(match &volba {
+                    Some(v) => {
+                        let stopa = vybrany
+                            .as_ref()
+                            .and_then(|(p, j)| index_zvuku_ulohy(k.stopy(), *p, j.as_deref()));
+                        crate::volba_zvuku::obal_so_stopou(k, v, stopa)
+                    }
+                    None => k,
+                })
             }
             Otvorenie::BezRozsahu(o) => {
                 Err(Chyba::Chybajuce(format!("S3: priamy prúd bez čítania od pozície (stav {})", o.stav)))
@@ -424,6 +455,57 @@ pub fn riadok_zmeny(poloha_ms: u64, zvuk: Option<u32>, titulky: Option<&str>) ->
         "S3_ZMENA poloha_ms={poloha_ms} zvuk={} titulky={titulky}",
         zvuk.map_or("-".to_string(), |z| z.to_string())
     )
+}
+
+/// **H168:** ako [`riadok_zmeny`]; `v_prehravaci` = zvukovú stopu už prepol prehrávač sám (priamy prúd, stopa
+/// v kontajneri) – hostiteľ pre zvuk nový plán nežiada (pole `prehravac=1`).
+pub fn riadok_zmeny_v(
+    poloha_ms: u64,
+    zvuk: Option<u32>,
+    titulky: Option<&str>,
+    v_prehravaci: bool,
+) -> String {
+    let r = riadok_zmeny(poloha_ms, zvuk, titulky);
+    if v_prehravaci { format!("{r} prehravac=1") } else { r }
+}
+
+/// **H168:** index zvukovej stopy kontajnera pre zvukový prúd servera `prud` (jazyk `jazyk` zo servera). Index
+/// prúdu servera je poradie stopy v súbore (Matroska `TrackEntry`, MP4 `trak` – ako ffprobe), preto najprv ten istý
+/// index – ak je to zvuková stopa a jazyk nesedí len vtedy, keď ho majú oba (639-1 aj 639-2, [`crate::volba_zvuku::zakladny_jazyk`]);
+/// inak jediná zvuková stopa toho jazyka. Nič iné (radšej ostane doterajšia stopa).
+pub fn index_zvuku_ulohy(stopy: &[orchidea_media::Stopa], prud: u32, jazyk: Option<&str>) -> Option<usize> {
+    let zvukove: Vec<(usize, orchidea_media::Stopa)> = stopy
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.druh == orchidea_media::stopa::DruhStopy::Zvuk)
+        .map(|(i, s)| (i, s.clone()))
+        .collect();
+    vydanie_pre_prud(&zvukove, prud, jazyk).map(|i| zvukove[i].0)
+}
+
+/// **H168:** poradie vydania (v zozname `stopy` = (index v kontajneri, stopa) zo
+/// [`crate::volba_zvuku::VolbaZvuku::stopy_kontajnera`]) pre zvukový prúd servera – pravidlo [`index_zvuku_ulohy`].
+pub fn vydanie_pre_prud(
+    stopy: &[(usize, orchidea_media::Stopa)],
+    prud: u32,
+    jazyk: Option<&str>,
+) -> Option<usize> {
+    let jazyk_z = |t: Option<&str>| {
+        t.map(crate::volba_zvuku::zakladny_jazyk).filter(|j| !j.is_empty() && j != "und" && j != "mul")
+    };
+    let chceny = jazyk_z(jazyk);
+    let sedi = |s: &orchidea_media::Stopa| match (&chceny, jazyk_z(s.jazyk.as_deref())) {
+        (Some(a), Some(b)) => *a == b,
+        _ => true,
+    };
+    if let Some(i) = stopy.iter().position(|(k, s)| *k == prud as usize && sedi(s)) {
+        return Some(i);
+    }
+    let chceny = chceny?;
+    let mut rovnake =
+        stopy.iter().enumerate().filter(|(_, (_, s))| jazyk_z(s.jazyk.as_deref()).as_ref() == Some(&chceny));
+    let prva = rovnake.next()?.0;
+    rovnake.next().is_none().then_some(prva)
 }
 
 /// Najviac bajtov súboru titulkov na vstupe prehrávača (bežné SRT a WebVTT majú desiatky až stovky KiB).

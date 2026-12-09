@@ -16,7 +16,7 @@
 
 use super::AkciaS3;
 use super::detail::skrat;
-use super::meno_jazyka;
+use super::meno_stopy;
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
 use crate::texty::{self, Jazyk};
@@ -892,10 +892,8 @@ impl OsdS3 {
     /// Text zvukovej stopy: meno (alebo jazyk), kodek a kanály, komentár.
     fn text_zvuku(&self, j: Jazyk, i: usize) -> String {
         let z = &self.zvuk[i];
-        let mut t = z
-            .nazov
-            .clone()
-            .or_else(|| z.jazyk.as_deref().map(meno_jazyka))
+        // H168: meno jazyka v jazyku obrazovky, názov stopy len ako doplnok (bod 12)
+        let mut t = meno_stopy(j, z.jazyk.as_deref(), z.nazov.as_deref())
             .unwrap_or_else(|| texty::text_s(j, "s3.osd.stopa", &[("n", &(i + 1).to_string())]));
         let mut technika = Vec::new();
         if let Some(k) = &z.kodek {
@@ -918,10 +916,7 @@ impl OsdS3 {
         let Some(t) = i.checked_sub(1).map(|i| &self.titulky[i]) else {
             return texty::text(j, "s3.osd.vypnute").to_string();
         };
-        let mut s = t
-            .nazov
-            .clone()
-            .or_else(|| t.jazyk.as_deref().map(meno_jazyka))
+        let mut s = meno_stopy(j, t.jazyk.as_deref(), t.nazov.as_deref())
             .unwrap_or_else(|| texty::text_s(j, "s3.osd.stopa", &[("n", &i.to_string())]));
         if t.sdh {
             s.push_str(" (SDH)");

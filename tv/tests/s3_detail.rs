@@ -574,3 +574,23 @@ fn jeden_ramik_a_prekreslenie_len_zmien() {
         }
     }
 }
+
+/// **H168 (vlastník 9. 12., body 14 a 16):** „Verzia: automaticky“ pri viacerých verziách = FHD (1080p), nie 4K HDR,
+/// ktorú server uvádza ako preferovanú (4K len zvolená); po výbere verzie v okne skočí zameranie na Prehrať
+/// (Pokračovať) – predtým ostalo na tlačidle Verzia.
+#[test]
+fn h168_verzia_automaticky_fhd_a_zameranie_na_prehrat() {
+    let detail = ukazka::detail_filmu_s3();
+    assert_eq!(detail.preferovana_verzia.as_deref(), Some("v1"), "server preferuje 4K HDR");
+    assert_eq!(orchidea_tv::s3::verzia_automaticky(&detail), Some(1), "automaticky = 1080p (v2)");
+    let mut d = film(StupnicaTv::REFERENCNA);
+    na_tlacidlo(&mut d, 2);
+    kluc(&mut d, Kluc::Ok);
+    assert!(matches!(d.okno(), OknoDetailu::Verzia(_)));
+    // 4K zvolená vlastníkom
+    kluc(&mut d, Kluc::Dole);
+    kluc(&mut d, Kluc::Ok);
+    assert_eq!(d.okno(), OknoDetailu::Ziadne);
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, 0)), "zameranie na Prehrať (Pokračovať)");
+    assert!(matches!(kluc(&mut d, Kluc::Ok), AkciaS3::PrehrajVolbu { verzia: Some(v), .. } if v == "v1"));
+}

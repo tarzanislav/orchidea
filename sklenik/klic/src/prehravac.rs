@@ -832,6 +832,12 @@ fn prehraj_stanice(
     }
 }
 
+/// **H168:** režim `r`, v ktorom CRTC beží, sa hodí aj pre video s neznámou snímkovou frekvenciou namiesto `ciel`:
+/// rovnaké rozmery, neprekladaný, obnova 23–61 Hz (bežný video režim ako `kms::rezim_pre_video`).
+fn rezim_pre_neznamu_frekvenciu(r: &kms::Rezim, ciel: &kms::Rezim) -> bool {
+    (r.sirka, r.vyska) == (ciel.sirka, ciel.vyska) && !r.prekladany && (23.0..=61.0).contains(&r.obnova)
+}
+
 /// Prehrá súbor na obrazovke (najviac `najviac` času). `hlas` dostane riadok `FILM` hneď po otvorení. Výsledok
 /// (čo sa stihlo) aj pri chybe.
 pub fn prehraj(
@@ -985,6 +991,24 @@ fn prehraj_vnutro(
     }
     let rezimy = obrazovka.rezimy();
     let ri = kms::rezim_pre_video(&rezimy, fps).ok_or("televízor neponúka vhodný režim")?;
+    // H168 (vlastník 9. 12., bod 27: zmena zvuku epizódy S3 = najprv čierna): film S3 so snímkovou frekvenciou, ktorú
+    // prúd nehlási (fMP4 z HLS – „fps=?“), a predošlý prehrávač toho istého filmu nechal snímku v režime rovnakých
+    // rozmerov (nový prehrávač po zmene stopy, H122) → ten režim ostáva, bez modesetu (21:30:17: 23,976 → 50 Hz)
+    let ri = match obrazovka.rezim_predosleho_prehravaca() {
+        Some(j)
+            if nazov == "s3"
+                && fps.is_none()
+                && j != ri
+                && rezim_pre_neznamu_frekvenciu(&rezimy[j], &rezimy[ri]) =>
+        {
+            hlas(&format!(
+                "FILM_REZIM ostava={}x{}@{:.3} namiesto={:.3} dovod=fps_neznama",
+                rezimy[j].sirka, rezimy[j].vyska, rezimy[j].obnova, rezimy[ri].obnova
+            ));
+            j
+        }
+        _ => ri,
+    };
     // rovnaký režim (rozmery a obnova) sa v tom istom procese nenastavuje znova – televízor by sa synchronizoval
     // odznova; H66: v novom procese to isté rozhodne `Kms::nastav` podľa režimu CRTC v jadre (len rovina, bez modesetu)
     let rovnaky = obrazovka.nastaveny_rezim().is_some_and(|(r, _)| {
@@ -2546,6 +2570,26 @@ const NV12_V4L2: u32 = v4l2::NV12;
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H168 (bod 27 – zmena zvuku epizódy S3 = čierna):** režim predošlého prehrávača ostáva pre video s neznámou
+    /// frekvenciou len pri rovnakých rozmeroch a bežnom (neprekladanom) video režime.
+    #[test]
+    fn h168_rezim_pre_neznamu_frekvenciu() {
+        let r = |sirka: u16, vyska: u16, obnova: f64, prekladany: bool| kms::Rezim {
+            sirka,
+            vyska,
+            obnova,
+            takt_khz: 148_500,
+            prekladany,
+            preferovany: false,
+        };
+        let ciel = r(1920, 1080, 50.0, false);
+        assert!(rezim_pre_neznamu_frekvenciu(&r(1920, 1080, 23.976, false), &ciel));
+        assert!(rezim_pre_neznamu_frekvenciu(&r(1920, 1080, 60.0, false), &ciel));
+        assert!(!rezim_pre_neznamu_frekvenciu(&r(1280, 720, 50.0, false), &ciel), "iné rozmery");
+        assert!(!rezim_pre_neznamu_frekvenciu(&r(1920, 1080, 25.0, true), &ciel), "prekladaný");
+        assert!(!rezim_pre_neznamu_frekvenciu(&r(1920, 1080, 120.0, false), &ciel), "nie video režim");
+    }
 
     /// H141 (nález H140 d2): kópia z pauzy je na rovine len vtedy, keď ju rovina naozaj ukazuje.
     #[test]

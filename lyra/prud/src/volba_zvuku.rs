@@ -80,9 +80,60 @@ pub fn zakladny_jazyk(j: &str) -> String {
         "deu" | "ger" => "de".into(),
         "hun" => "hu".into(),
         "pol" => "pl".into(),
-        _ => z,
+        // H168: ďalšie jazyky ISO 639-2 (B aj T) → 639-1 – stopa súboru („fre“) a servera („fra“, „fr“) sa zhodujú
+        _ => ISO_639_2
+            .iter()
+            .find(|(_, b, t)| z == *b || z == *t)
+            .map_or(z.clone(), |(j, ..)| (*j).to_string()),
     }
 }
+
+/// **H168:** ISO 639-1 a ISO 639-2/B, 639-2/T (ISO 639-2:1998, tabuľka kódov) – jazyky, ktoré sa v stopách filmov
+/// a staníc vyskytujú najčastejšie (čeština, slovenčina, angličtina … sú vyššie v [`zakladny_jazyk`]).
+const ISO_639_2: [(&str, &str, &str); 42] = [
+    ("fr", "fre", "fra"),
+    ("es", "spa", "spa"),
+    ("it", "ita", "ita"),
+    ("pt", "por", "por"),
+    ("nl", "dut", "nld"),
+    ("ru", "rus", "rus"),
+    ("uk", "ukr", "ukr"),
+    ("be", "bel", "bel"),
+    ("hr", "hrv", "hrv"),
+    ("sr", "srp", "srp"),
+    ("bs", "bos", "bos"),
+    ("sl", "slv", "slv"),
+    ("mk", "mac", "mkd"),
+    ("bg", "bul", "bul"),
+    ("ro", "rum", "ron"),
+    ("el", "gre", "ell"),
+    ("tr", "tur", "tur"),
+    ("sv", "swe", "swe"),
+    ("da", "dan", "dan"),
+    ("no", "nor", "nor"),
+    ("nb", "nob", "nob"),
+    ("fi", "fin", "fin"),
+    ("is", "ice", "isl"),
+    ("et", "est", "est"),
+    ("lv", "lav", "lav"),
+    ("lt", "lit", "lit"),
+    ("sq", "alb", "sqi"),
+    ("ca", "cat", "cat"),
+    ("ga", "gle", "gle"),
+    ("ja", "jpn", "jpn"),
+    ("zh", "chi", "zho"),
+    ("ko", "kor", "kor"),
+    ("hi", "hin", "hin"),
+    ("ar", "ara", "ara"),
+    ("he", "heb", "heb"),
+    ("fa", "per", "fas"),
+    ("th", "tha", "tha"),
+    ("vi", "vie", "vie"),
+    ("id", "ind", "ind"),
+    ("ms", "may", "msa"),
+    ("ta", "tam", "tam"),
+    ("la", "lat", "lat"),
+];
 
 /// Zvukové vydanie na výber (HLS `EXT-X-MEDIA:TYPE=AUDIO` alebo zvuková stopa MPEG-TS) – nikdy adresa.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -124,6 +175,8 @@ pub fn poradie_jazyka_s(
 #[derive(Default)]
 struct StavVolby {
     vydania: Vec<ZvukoveVydanie>,
+    /// **H168:** zvukové stopy kontajnera v poradí vydaní – (index v kontajneri, stopa); len pri [`JedenZvuk`]
+    stopy: Vec<(usize, Stopa)>,
     aktualne: Option<usize>,
     ziadost: Option<usize>,
     /// H114 (H112 nález 1): vydanie, na ktoré sa práve prepína (kontajner si žiadosť zobral, nové vydanie sa ešte
@@ -195,6 +248,12 @@ impl VolbaZvuku {
         self.zamkni().aktualne
     }
 
+    /// **H168:** kam sa ide – čakajúca žiadosť, potom vydanie, ktoré sa otvára, potom hrajúce (ako [`VolbaZvuku::dalsie`]).
+    pub fn ciel(&self) -> Option<usize> {
+        let s = self.zamkni();
+        s.ziadost.or(s.prebieha).or(s.aktualne)
+    }
+
     /// **H114:** vydanie, na ktoré sa práve prepína (nové sa otvára), `None` = neprepína sa.
     pub fn prebieha(&self) -> Option<usize> {
         self.zamkni().prebieha
@@ -248,6 +307,12 @@ impl VolbaZvuku {
     /// Riadky do záznamu od posledného volania.
     pub fn hlasenia(&self) -> Vec<String> {
         std::mem::take(&mut self.zamkni().hlasenia)
+    }
+
+    /// **H168:** zvukové stopy kontajnera v poradí vydaní – (index stopy v kontajneri, stopa); prázdne = kontajner
+    /// nie je obalený [`JedenZvuk`] (jedna zvuková stopa, HLS so samostatnými vydaniami).
+    pub fn stopy_kontajnera(&self) -> Vec<(usize, Stopa)> {
+        self.zamkni().stopy.clone()
     }
 
     // --- strana kontajnera ---
@@ -419,13 +484,29 @@ impl std::fmt::Debug for JedenZvuk {
 /// Obalí kontajner, ak má aspoň dve zvukové stopy a voľbu ešte nevyplnil (HLS so samostatnými vydaniami ju
 /// vyplní sám); inak ho vráti bez zmeny.
 pub fn obal(k: Box<dyn Kontajner>, volba: &Arc<VolbaZvuku>) -> Box<dyn Kontajner> {
+    obal_so_stopou(k, volba, None)
+}
+
+/// **H168 (vlastník 9. 12., bod 13 – zmena zvuku filmu S3 nič neurobila):** ako [`obal`], ale začne zvukovou
+/// stopou kontajnera `stopa` (index v `k.stopy()`), ak je zvuková – priamy prúd S3 začne stopou, ktorú vybral plán
+/// servera alebo vlastník v OSD (predtým jadro vzalo predvolenú stopu súboru a voľbu nikto neuplatnil). Bez nej
+/// poradie jazykov ako pri staniciach.
+pub fn obal_so_stopou(
+    k: Box<dyn Kontajner>,
+    volba: &Arc<VolbaZvuku>,
+    stopa: Option<usize>,
+) -> Box<dyn Kontajner> {
     let zvukove: Vec<usize> =
         (0..k.stopy().len()).filter(|&i| k.stopy()[i].druh == DruhStopy::Zvuk).collect();
     if zvukove.len() < 2 || !volba.vydania().is_empty() {
         return k;
     }
     let vydania: Vec<ZvukoveVydanie> = zvukove.iter().map(|&i| vydanie_stopy(&k.stopy()[i])).collect();
-    let vybrata = poradie_jazyka_s(&vydania, volba.preferovany(), volba.poradie()).unwrap_or(0);
+    let vybrata = stopa
+        .and_then(|s| zvukove.iter().position(|&z| z == s))
+        .or_else(|| poradie_jazyka_s(&vydania, volba.preferovany(), volba.poradie()))
+        .unwrap_or(0);
+    volba.zamkni().stopy = zvukove.iter().map(|&i| (i, k.stopy()[i].clone())).collect();
     let mut stopy = Vec::new();
     let mut mapa = Vec::new();
     let mut zvuk = 0;
@@ -545,6 +626,15 @@ impl Kontajner for JedenZvuk {
 
     fn zaciatok_ns(&self) -> Option<i64> {
         self.k.zaciatok_ns()
+    }
+
+    // H168: priamy prúd S3 (Matroska) – kapitoly a značky súboru ostávajú aj s voľbou zvuku (OSD Kapitoly)
+    fn znacky(&self) -> Option<&orchidea_media::znacky::Znacky> {
+        self.k.znacky()
+    }
+
+    fn kapitoly(&self) -> &[orchidea_media::Kapitola] {
+        self.k.kapitoly()
     }
 
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {

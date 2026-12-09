@@ -1165,6 +1165,19 @@ impl Kms {
         })
     }
 
+    /// **H168:** index režimu ([`Kms::rezimy`]), ktorý nastavil predošlý proces prehrávača a nechal na rovine videa
+    /// svoju poslednú snímku (H122 – nový prehrávač po zmene zvuku filmu S3); `None` = rovina videa bez cudzej
+    /// snímky (napr. po Domove), CRTC bez režimu, vypnutý alebo režim mimo zoznamu konektora.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn rezim_predosleho_prehravaca(&self) -> Option<usize> {
+        if !self.cudzia_snimka_videa() {
+            return None;
+        }
+        let s = self.aktivny_stav().ok().filter(|s| s.aktivny)?;
+        let m = s.rezim?;
+        self.rezimy.iter().position(|r| rovnake_casovanie(r, &m))
+    }
+
     /// H66: posledné nastavenie obrazu (`nastav`) – modeset áno/nie, dôvod a čas; `None` = ešte nebolo.
     pub fn posledne_nastavenie(&self) -> Option<NastavenieObrazu> {
         self.posledne

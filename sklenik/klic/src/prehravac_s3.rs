@@ -38,6 +38,13 @@
 //!   plán od cieľa a spustí nový prehrávač – server začne prekladať od cieľa), priamy prúd: posun znova. Príčina
 //!   ([F] denník + [H]): posun o +320 s za úsek, ktorý server ešte nepreložil (rastúci zoznam HLS) – vlákno HLS čakalo
 //!   na zoznam až 60 s (`VolbyHls::cakanie_na_segment`), obraz čierny, potom chyba a koniec filmu (`chybnych=1`).
+//! - **H168 – zvuková stopa priameho prúdu** (vlastník 9. 12. na 02, bod 13: film MKV, zvuk CZ → FR v OSD nič
+//!   neurobil – denník 20:49:19, 20:49:57, 20:52:20 `S3_ZMENA zvuk=2`, prehrávač dostal len novú adresu toho istého
+//!   súboru; bod 27: zmena zvuku epizódy = čierna – plán prešiel z priameho prúdu na prekladanie HLS s iným režimom
+//!   obrazovky): kontajner priameho prúdu je obalený voľbou zvuku (`lyra_prud::volba_zvuku::JedenZvuk`) so stopou,
+//!   ktorú úloha označila. Zmena zvuku v OSD: stopa s rovnakým kodekom a parametrami → prepne prehrávač sám
+//!   (voľba v kontajneri + posun na tú istú polohu, `S3_ZMENA … prehravac=1`, riadok `FILM_ZVUK_VOLBA`), inak
+//!   hostiteľ (nový prehrávač so stopou z toho istého súboru, alebo nový plán servera, keď ju prehrávač nedekóduje).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -45,9 +52,12 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use lyra_prud::s3::{HlasenieS3, RIADOK_DALSI, UlohaS3, riadok_novej_adresy, riadok_priebehu, riadok_zmeny};
+use lyra_prud::s3::{
+    HlasenieS3, RIADOK_DALSI, UlohaS3, otvor_ulohu_so_zvukom, riadok_novej_adresy, riadok_priebehu,
+    riadok_zmeny, riadok_zmeny_v,
+};
 use lyra_prud::{
-    FrontaZvuku, OtvaracHttp, Ovladanie, VolbyHls, VolbyVlakna, ZasahFronty, otvor_ulohu, predvoleny_rozpocet,
+    FrontaZvuku, OtvaracHttp, Ovladanie, VolbaZvuku, VolbyHls, VolbyVlakna, ZasahFronty, predvoleny_rozpocet,
 };
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::Prehravanie;
@@ -341,6 +351,23 @@ fn prikaz_posunu_osd(h: &HlasenieS3, ms: u64) -> Prikaz {
     Prikaz::PosunNa(h.cas_ns(ms))
 }
 
+/// **H168:** riadok denníka voľby zvukovej stopy priameho prúdu: `FILM_ZVUK_VOLBA <udalosť> stopa=2/3 jazyk=fr
+/// kodek=AC-3 kanaly=6` (len čísla, jazyk a kodek – bez mien stôp).
+fn riadok_volby_zvuku(stopy: &[(usize, orchidea_media::Stopa)], i: usize, udalost: &str) -> String {
+    let s = stopy.get(i).map(|x| &x.1);
+    format!(
+        "FILM_ZVUK_VOLBA {udalost} stopa={}/{} jazyk={} kodek={} kanaly={}",
+        i + 1,
+        stopy.len(),
+        s.and_then(|s| s.jazyk.as_deref())
+            .map(lyra_prud::volba_zvuku::zakladny_jazyk)
+            .filter(|j| !j.is_empty())
+            .unwrap_or_else(|| "-".into()),
+        s.map_or_else(|| "-".into(), |s| s.kodek.meno().to_string()),
+        s.and_then(|s| s.zvuk).map_or_else(|| "-".into(), |z| z.kanalov.to_string())
+    )
+}
+
 /// Stav filmu S3 v prehrávači: otvorenie zdroja, hlásenie priebehu, obnova adresy, OSD.
 pub struct FilmS3 {
     uloha: UlohaS3,
@@ -380,6 +407,9 @@ pub struct FilmS3 {
     zasah: RefCell<Option<(ZasahFronty, Vec<usize>)>>,
     /// H126: posledná ◀ ▶ (smer `true` = ▶) pohybom v OSD mimo časovej osi, alebo jej zahodené opakovanie, a kedy
     drzanie: Cell<Option<(bool, Instant)>>,
+    /// **H168:** voľba zvukovej stopy priameho prúdu (kontajner vo vlákne obalený `JedenZvuk`) – zmena zvuku v OSD
+    /// prepne stopu v prehrávači; HLS: `None` (zvuk dáva plán servera)
+    volba_zvuku: Option<Arc<VolbaZvuku>>,
 }
 
 impl FilmS3 {
@@ -391,6 +421,7 @@ impl FilmS3 {
         tlacidla: Receiver<Tlacidlo>,
         titulky: Receiver<SuborTitulkov>,
     ) -> Result<FilmS3, String> {
+        let uloha_hls = uloha.hls;
         Ok(FilmS3 {
             subory_titulkov: titulky,
             subor_titulkov: RefCell::new(None),
@@ -422,6 +453,7 @@ impl FilmS3 {
             cas: Cell::new(None),
             kolo: Cell::new(None),
             ohlasena_adresa: Cell::new(false),
+            volba_zvuku: (!uloha_hls).then(|| VolbaZvuku::nova(None)),
         })
     }
 
@@ -433,8 +465,17 @@ impl FilmS3 {
     /// Otvorí kontajner (vo vlákne `lyra-prud`; tu sa čaká na hlavičku) a posunie ho na pokračovanie (`resume_ms`).
     pub fn otvor(&self) -> Result<Box<dyn Kontajner>, String> {
         let volby = VolbyVlakna { najviac_bajtov: predvoleny_rozpocet(), ..VolbyVlakna::default() };
-        let mut o = otvor_ulohu(&self.uloha, self.overenie.clone(), volby, VolbyHls::default())
-            .map_err(|e| format!("S3: {e}"))?;
+        // H168: priamy prúd – zvuková stopa podľa úlohy (plán servera alebo voľba v OSD) a prepínanie za behu
+        let mut o = otvor_ulohu_so_zvukom(
+            &self.uloha,
+            self.overenie.clone(),
+            volby,
+            // H168: HLS servera – riadky o zvukových vydaniach do denníka (počty a jazyky, bez adries): overí sa,
+            // či prekladaný prúd ponúka viac zvukov (prepnutie bez nového plánu ako IPTV, bod 35)
+            VolbyHls { hlasenie: Some(Arc::new(|r: &str| println!("{r}"))), ..VolbyHls::default() },
+            self.volba_zvuku.clone(),
+        )
+        .map_err(|e| format!("S3: {e}"))?;
         let zaciatok = Instant::now();
         let mut k = loop {
             if let Some(r) = o.otvaranie.hotove() {
@@ -461,6 +502,14 @@ impl FilmS3 {
             .map(|(i, _)| i)
             .collect();
         *self.zasah.borrow_mut() = Some((k.zasah_fronty(), obraz));
+        // H168: zvuk priameho prúdu – fronta vlákna pre prepnutie stopy za behu; do denníka počet stôp a hrajúca
+        if let Some(v) = &self.volba_zvuku {
+            v.nastav_frontu(Arc::new(k.zasah_fronty()));
+            let st = v.stopy_kontajnera();
+            if let Some(i) = v.aktualne().filter(|_| st.len() >= 2) {
+                println!("{}", riadok_volby_zvuku(&st, i, "start"));
+            }
+        }
         // H107: poloha pre server a OSD je čas filmu – MPEG-TS a HLS z TS nezačínajú PTS 0 (začiatok osi kontajnera)
         self.hlasenie.borrow_mut().nastav_zaciatok_osi(k.zaciatok_ns());
         if let Some(ciel) = self.hlasenie.borrow().pokracovanie_ns() {
@@ -484,6 +533,56 @@ impl FilmS3 {
             None => self.prikazy_bez_osd(p, self.tlacidla.try_iter().collect()),
         }
         self.kolo_hlasenia(p, posunov);
+        // H168: prepnutie zvukovej stopy kontajnerom vo vlákne (hotové, iný kodek) do denníka
+        if let Some(v) = &self.volba_zvuku {
+            for r in v.hlasenia() {
+                println!("FILM_ZVUK_VOLBA {r}");
+            }
+        }
+    }
+
+    /// **H168 (vlastník 9. 12., bod 13 – zmena zvuku CZ → FR počas filmu MKV nič neurobila; bod 27 – zmena zvuku
+    /// s čiernou obrazovkou):** zvuk `prud` (index prúdu servera) priameho prúdu prepne prehrávač sám – súbor má
+    /// všetky zvukové stopy, nová podpísaná adresa od servera (predtým `S3_ADRESA` po novom pláne) zvuk nemenila.
+    /// Stopa sa vyberie v kontajneri (`JedenZvuk`, ako zvuk stanice IPTV – H80) a film sa posunie na tú istú polohu:
+    /// jadro aj fronta vlákna majú zvuk starej stopy dopredu (pri filme stovky MiB, rezerva `JedenZvuk` 2 MiB) –
+    /// po posune ide od polohy už len nová stopa; obraz stojí ako pri pretáčaní (kópia snímky H148, bez čiernej),
+    /// bez nového procesu a bez nového plánu (server by mohol prejsť na prekladanie HLS s iným režimom obrazovky).
+    /// `false` = prehrávač stopu neprepol (HLS, stopa nie je v kontajneri, iný kodek či parametre – jadro má jeden
+    /// dekodér zvuku) – rozhodne hostiteľ (nový prehrávač so stopou, alebo nový plán).
+    fn prepni_zvuk(&self, prud: u32, h: &HlasenieS3, poloha_ms: u64) -> bool {
+        let Some(v) = &self.volba_zvuku else { return false };
+        let stopy = v.stopy_kontajnera();
+        let jazyk =
+            self.uloha.popis.zvuk.iter().find(|s| s.id == prud.to_string()).and_then(|s| s.jazyk.clone());
+        let Some(i) = lyra_prud::s3::vydanie_pre_prud(&stopy, prud, jazyk.as_deref()) else {
+            println!(
+                "FILM_ZVUK_VOLBA prúd {prud} v kontajneri nie je ({} zvukových stôp) – rozhodne hostiteľ",
+                stopy.len()
+            );
+            return false;
+        };
+        let aktualne = v.ciel();
+        if aktualne == Some(i) {
+            return true;
+        }
+        if let Some(a) = aktualne.and_then(|a| stopy.get(a))
+            && !lyra_prud::volba_zvuku::zhodny_zvuk(&a.1, &stopy[i].1)
+        {
+            println!(
+                "{} – iný kodek alebo parametre, nový prehrávač",
+                riadok_volby_zvuku(&stopy, i, "nejde")
+            );
+            return false;
+        }
+        if !v.prepni(i) {
+            return false;
+        }
+        println!("{} – posun na {poloha_ms} ms", riadok_volby_zvuku(&stopy, i, "prepni"));
+        if let Prikaz::PosunNa(c) = prikaz_posunu_osd(h, poloha_ms) {
+            self.posun_na(c);
+        }
+        true
     }
 
     /// **H119:** zberač pretáčania (posun po pokoji) a strážca posunu – v každom kole slučky.
@@ -812,10 +911,17 @@ impl FilmS3 {
                     }
                 }
                 Some(PrikazOsd::Zvuk(z)) => {
+                    // H168: priamy prúd – stopu prepne prehrávač sám (hostiteľ nový plán nežiada); inak hostiteľ
+                    let v_prehravaci = z.is_some_and(|z| self.prepni_zvuk(z, h, poloha_ms));
                     s.zvuk = z;
                     println!(
                         "{}",
-                        riadok_zmeny(poloha_ms, s.zvuk, titulky_pre_hostitela(s.titulky.as_deref()))
+                        riadok_zmeny_v(
+                            poloha_ms,
+                            s.zvuk,
+                            titulky_pre_hostitela(s.titulky.as_deref()),
+                            v_prehravaci
+                        )
                     );
                 }
                 Some(PrikazOsd::Titulky(id)) => {
@@ -824,6 +930,17 @@ impl FilmS3 {
                     s.tit_nacitane = false;
                     s.pgs_index = None;
                     self.vyber_vnutorne(p, s.titulky.as_deref());
+                    // H168 (bod 13: titulky FR sa nezapli, `S3_ZMENA titulky=-`): do denníka aj vnútorná stopa
+                    // kontajnera (hostiteľovi ide ako „-“) a či ju jadro odkladá
+                    println!(
+                        "FILM_TITULKY_VOLBA titulky={} vnutorne={}",
+                        match s.titulky.as_deref() {
+                            None => "vypnute",
+                            Some(i) if i.starts_with(KONTAJNER) => i,
+                            Some(_) => "servera",
+                        },
+                        if self.vnutorne_titulky.borrow().is_some() { "ano" } else { "nie" }
+                    );
                     println!(
                         "{}",
                         riadok_zmeny(poloha_ms, s.zvuk, titulky_pre_hostitela(s.titulky.as_deref()))
@@ -2008,6 +2125,118 @@ mod skusky {
         assert!(film.pretacanie_v(&p, 2, t0 + Duration::from_secs(60)).is_empty(), "vzdal sa");
         // OSD a hlásenie ukazujú cieľ (nie starú polohu), kým nebežia hodiny
         assert_eq!(film.ciel_posunu.get(), Some(ciel));
+    }
+
+    /// **H168:** MPEG-TS so zvukmi AAC česky (výplň 0xC5), AAC francúzsky (0xF4) a AC-3 anglicky – ako súbor
+    /// filmu S3 s viacerými zvukovými stopami (index prúdu servera = poradie stopy: obraz 0, zvuky 1, 2, 3).
+    fn ts_tri_zvuky(sekund: u64) -> Vec<u8> {
+        let jazyk = |j: &[u8; 3]| vec![0x0A, 4, j[0], j[1], j[2], 0];
+        let zac: u64 = 900_000;
+        let mut z = ts_skusobny::Zapisovac::novy(188);
+        z.pat(&[(1, 0x1000)]);
+        z.pmt(
+            0x1000,
+            1,
+            &[],
+            &[
+                (0x1B, 0x100, vec![]),
+                (0x0F, 0x101, jazyk(b"ces")),
+                (0x0F, 0x102, jazyk(b"fre")),
+                (0x81, 0x103, jazyk(b"eng")),
+            ],
+        );
+        let (mut aac, mut ac3) = (0u64, 0u64);
+        for s in 0..25 * sekund {
+            let t = zac + s * 3600;
+            let idr = s % 25 == 0;
+            z.pes(0x100, 0xE0, Some(t), Some(t), idr, &ts_skusobny::h264(idr, 300, s as u8), false);
+            while zac + aac * 1920 <= t + 3600 {
+                let ta = zac + aac * 1920;
+                z.pes(0x101, 0xC0, Some(ta), None, true, &ts_skusobny::adts(200, 0xC5), true);
+                z.pes(0x102, 0xC1, Some(ta), None, true, &ts_skusobny::adts(200, 0xF4), true);
+                aac += 1;
+            }
+            while zac + ac3 * 2880 <= t + 3600 {
+                z.pes(0x103, 0xBD, Some(zac + ac3 * 2880), None, true, &ts_skusobny::ac3(0xE7), true);
+                ac3 += 1;
+            }
+        }
+        z.data
+    }
+
+    /// **H168 (vlastník 9. 12., bod 13 – počas filmu MKV zmena zvuku CZ → FR nič neurobila, hral ďalej CZ):**
+    /// priamy prúd začne zvukovou stopou, ktorú úloha označila (predtým jadro vzalo predvolenú stopu súboru a voľba
+    /// sa nikde neuplatnila); zmena zvuku v OSD prepne stopu v prehrávači (voľba kontajnera + posun na polohu – bez
+    /// nového plánu a procesu). Stopa s iným kodekom (jadro má jeden dekodér) a stopa, ktorá v súbore nie je →
+    /// `false` (rozhodne hostiteľ).
+    #[test]
+    fn h168_zvuk_priameho_prudu_v_prehravaci() {
+        let port = server(ts_tri_zvuky(8));
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=0 dlzka_ms=8000 pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
+             S3_ZVUK index=1 jazyk=cze nazov=- kodek=aac kanaly=2 znaky=-\n\
+             S3_ZVUK index=2 jazyk=fre nazov=- kodek=aac kanaly=2 znaky=v\n\
+             S3_ZVUK index=3 jazyk=eng nazov=- kodek=ac3 kanaly=2 znaky=-\n\
+             S3_ADRESA http://127.0.0.1:{port}/api/v1/stream/1?uid=1&exp=9&sig=podpis\nS3_KONIEC\n"
+        );
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
+        let film = FilmS3::novy(
+            u,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+        )
+        .unwrap();
+        let mut k = film.otvor().unwrap();
+        let v = film.volba_zvuku.clone().expect("priamy prúd má voľbu zvuku");
+        assert_eq!(v.stopy_kontajnera().iter().map(|x| x.0).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(v.aktualne(), Some(1), "začína francúzskou (vybraná v úlohe), nie prvou");
+        let zvuk = k.stopy().iter().position(|s| s.druh == orchidea_media::stopa::DruhStopy::Zvuk).unwrap();
+        assert_eq!(k.stopy().iter().filter(|s| s.druh == orchidea_media::stopa::DruhStopy::Zvuk).count(), 1);
+        let mut zvukovych = 0;
+        let od = Instant::now();
+        while zvukovych < 20 && od.elapsed() < Duration::from_secs(20) {
+            let Some(pk) = k.dalsi_paket().unwrap() else {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            if pk.stopa == zvuk {
+                assert_eq!(pk.data[199], 0xF4, "francúzsky zvuk");
+                zvukovych += 1;
+            }
+        }
+        assert_eq!(zvukovych, 20);
+        // OSD: česky (AAC ako francúzština) – prepne prehrávač a posunie sa na polohu
+        let h = film.hlasenie.borrow();
+        assert!(film.prepni_zvuk(1, &h, 3000));
+        assert_eq!(v.ciel(), Some(0), "žiadosť pre kontajner");
+        let Some(Prikaz::PosunNa(ciel)) = film.prikaz() else { panic!("posun na tú istú polohu") };
+        assert_eq!(h.poloha_ms(ciel), 3000);
+        // tá istá stopa znova – nič
+        assert!(film.prepni_zvuk(1, &h, 3000));
+        assert!(film.prikaz().is_none());
+        // anglicky AC-3: iný kodek → hostiteľ (nový prehrávač so stopou)
+        assert!(!film.prepni_zvuk(3, &h, 3000));
+        assert!(film.prikaz().is_none());
+        // stopa, ktorá v súbore nie je
+        assert!(!film.prepni_zvuk(9, &h, 3000));
+        drop(h);
+        // slučka prehrávača posunie (ako po OSD) – kontajner zoberie žiadosť, od polohy len český zvuk
+        k.posun(ciel, Posun::KlucovyPred).unwrap();
+        let mut ceskych = 0;
+        let od = Instant::now();
+        while ceskych < 20 && od.elapsed() < Duration::from_secs(20) {
+            let Some(pk) = k.dalsi_paket().unwrap() else {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            if pk.stopa == zvuk && pk.data[199] == 0xC5 {
+                ceskych += 1;
+            }
+        }
+        assert_eq!(ceskych, 20, "po prepnutí český zvuk");
+        assert_eq!(v.aktualne(), Some(0));
+        assert!(v.hlasenia().iter().any(|r| r.contains("zvuk prepnutý na cs")), "riadok do denníka");
     }
 
     /// **H119 – žiadny starý zvuk po posune** (falošný priamy prúd S3 MPEG-TS s obrazom a zvukom AAC): po posune

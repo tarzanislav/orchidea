@@ -3856,6 +3856,9 @@ fn prehraj_s3(
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
                 zastavit_od.get_or_insert_with(std::time::Instant::now);
             }
+            // H168: riadky vlákna S3 do denníka hneď (zmena stopy, titulky) – predtým až po filme a s časom konca
+            // filmu (9. 12.: „zmena stopy“ z 20:49 v denníku o 20:54:52)
+            Ok(Vstup::S3(crate::s3::SpravaS3::Zaznam(z))) => println!("TV {z}"),
             Ok(Vstup::S3(sprava)) => odlozene.push(sprava),
             Ok(
                 x @ (Vstup::Pocasie(_)
@@ -5853,7 +5856,10 @@ fn beh(
                             match dalsia {
                                 // R439: ďalší diel – nový proces prehrávača (H70: nie po tlačidle Domov)
                                 Some(u) if !k && !DOMOV_POCAS_FILMU.load(Ordering::Relaxed) => {
-                                    println!("TV S3: ďalší diel – nový prehrávač");
+                                    // H168: aj zmena stopy (HLS, iný kodek zvuku) a nový plán strážcu posunu
+                                    println!(
+                                        "TV S3: nová úloha (ďalší diel alebo zmena stopy) – nový prehrávač"
+                                    );
                                     uloha = u;
                                 }
                                 _ => break k,

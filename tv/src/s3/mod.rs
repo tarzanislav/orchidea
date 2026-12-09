@@ -11,6 +11,7 @@
 pub mod adresa;
 pub mod detail;
 pub mod domov;
+mod jazyky;
 pub mod kniznica;
 pub mod nastavenia;
 pub mod navigacia;
@@ -23,7 +24,7 @@ pub mod titulky_pgs;
 pub mod zoznamy;
 
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
-pub use detail::{DetailS3, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu};
+pub use detail::{DetailS3, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu, verzia_automaticky};
 pub use domov::{DomovS3, UdalostDomovaS3};
 pub use kniznica::{
     Filter, FiltreKniznice, KniznicaS3, Triedenie, UdalostKniznice, VOLBY, VolbaKniznice, Zalozka,
@@ -125,18 +126,5 @@ pub struct ZiadostObrazka {
     pub sirka: u32,
 }
 
-/// Meno jazyka podľa kódu ISO 639 (vlastné meno jazyka); neznámy kód veľkými písmenami.
-pub(crate) fn meno_jazyka(kod: &str) -> String {
-    match kod.to_ascii_lowercase().as_str() {
-        "sk" | "slk" | "slo" => "Slovenčina".into(),
-        "cs" | "ces" | "cze" => "Čeština".into(),
-        "en" | "eng" => "English".into(),
-        "de" | "deu" | "ger" => "Deutsch".into(),
-        "pl" | "pol" => "Polski".into(),
-        "hu" | "hun" => "Magyar".into(),
-        "it" | "ita" => "Italiano".into(),
-        "nl" | "nld" | "dut" => "Nederlands".into(),
-        "fr" | "fra" | "fre" => "Français".into(),
-        _ => kod.to_uppercase(),
-    }
-}
+// H168: mená jazykov v jazyku rozhrania (bod 12 vlastníka 9. 12.) – `jazyky.rs`
+pub(crate) use jazyky::{meno_jazyka, meno_stopy};
