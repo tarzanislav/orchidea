@@ -99,6 +99,8 @@ struct Stav {
     dalsi_zoznam: u32,
     /// H172: telá `POST /me/lists` v poradí príchodu
     nove_zoznamy: Vec<String>,
+    /// H177 D1: koľkokrát ešte žáner „Pretazeny“ odpovie 429 s `Retry-After`
+    pretazeny_429: u32,
 }
 
 /// H93: `iat` prvého tokenu JWT skúšobného servera (s od 1. 1. 1970).
@@ -416,7 +418,7 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
             zoznamy_servera(&mut s, &z, p, stav)
         }
         // H172: zber kandidátov náhodného výberu (strana 200 – skúšobná knižnica po 2 tituloch na stranu)
-        ("GET", "/items") if z.parameter("limit") == Some("200") => kandidati_odpoved(&mut s, &z),
+        ("GET", "/items") if z.parameter("limit") == Some("200") => kandidati_odpoved(&mut s, &z, stav),
         ("POST", "/auth/logout") => {
             assert!(z.telo.is_empty() && z.pole("content-length") == Some("0"), "odhlásenie bez tela");
             stav.lock().unwrap().odhlasene = true;
@@ -577,10 +579,35 @@ const KNIZNICA_KANDIDATOV: [(&str, &[&str], &[&str], bool); 6] = [
     ("x1", &["Drama"], &["eng"], true),
 ];
 
-fn kandidati_odpoved(s: &mut TcpStream, z: &Ziadost) -> io::Result<()> {
+fn kandidati_odpoved(s: &mut TcpStream, z: &Ziadost, stav: &Mutex<Stav>) -> io::Result<()> {
     assert!(z.parameter("sort").is_some() && z.parameter("order").is_some(), "zber vždy so zoradením");
-    if z.parameter("genre") == Some("Zly") {
-        return problem(s, 400, "invalid_genre");
+    match z.parameter("genre") {
+        // trvalá chyba kombinácie
+        Some("Zly") => return problem(s, 400, "invalid_genre"),
+        // opakovaná chyba servera len pri tejto kombinácii (H177 D2)
+        Some("Chybny") => return problem(s, 500, "internal"),
+        // dočasné preťaženie (H177 D1) – kombinácia sa nesmie vyradiť
+        Some("Pretazeny") => {
+            let mut st = stav.lock().unwrap();
+            if st.pretazeny_429 > 0 {
+                st.pretazeny_429 -= 1;
+                drop(st);
+                let t = r#"{"type":"about:blank","status":429,"code":"too_many_requests","title":"Too Many Requests"}"#;
+                return odpovedz(
+                    s,
+                    429,
+                    "application/problem+json",
+                    &[("Retry-After", "1".into())],
+                    t.as_bytes(),
+                );
+            }
+            return json_odpoved(
+                s,
+                200,
+                r#"{"items":[{"id":"p1","kind":"movie","title":"p1"}],"next_cursor":null}"#,
+            );
+        }
+        _ => {}
     }
     let zvuk = z.parameter("audio_lang").and_then(|l| match l {
         "cs" | "cze" | "ces" => Some("cze"),
@@ -723,6 +750,11 @@ fn zoznamy_servera(s: &mut TcpStream, z: &Ziadost, cesta: &str, stav: &Mutex<Sta
                 }
                 ("PATCH", [_]) => {
                     let j = z.json();
+                    // H177 d6: server, ktorý na PATCH odpovie bez tela (204)
+                    if j.kluc("description").and_then(Json::text).as_deref() == Some("bez-tela") {
+                        drop(st);
+                        return odpovedz(s, 204, "application/json", &[], b"");
+                    }
                     let system = st.zoznamy[i].1 != "custom";
                     if let Some(n) = j.kluc("name").and_then(Json::text) {
                         if system {
@@ -2010,8 +2042,17 @@ fn h172_zoznamy_oblubene_a_zanre() {
             r#"{"name":"Spolocny","description":"pre vsetkych","visibility":"shared"}"#
         ]
     );
-    let u = k.zoznam_uprav("c2", Some("Spolocny 2"), None, None).unwrap();
-    assert_eq!(u.meno.as_deref(), Some("Spolocny 2"));
+    let u = k.zoznam_uprav("c2", Some(" Spolocny 2 "), None, None).unwrap().unwrap();
+    assert_eq!(u.meno.as_deref(), Some("Spolocny 2"), "meno orezané");
+    assert_eq!(
+        k.zoznam_uprav("c2", None, Some("bez-tela"), None).unwrap(),
+        None,
+        "PATCH bez tela (204) = úspech"
+    );
+    let patch_pred = server.stav().log.iter().filter(|r| r.starts_with("PATCH")).count();
+    assert!(k.zoznam_uprav("c2", Some("  "), None, None).is_err(), "prázdne meno sa nepošle");
+    assert!(k.zoznam_poradie("c2", &[]).is_err(), "prázdne poradie sa nepošle");
+    assert_eq!(server.stav().log.iter().filter(|r| r.starts_with("PATCH")).count(), patch_pred);
 
     k.zoznam_polozka("c1", "m1", true).unwrap();
     let f = k.zoznam("f1").unwrap();
@@ -2060,27 +2101,24 @@ fn h172_zoznamy_oblubene_a_zanre() {
 /// nikdy čiarka), strany po kurzore, zjednotenie bez opakovania a bez nedostupných; chybná kombinácia sa vynechá.
 #[test]
 fn h172_zber_kandidatov() {
+    use lyra_s3::KrokZberu;
     let server = spusti();
     let (mut k, _) = sparovany(&server);
     let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let h = HodnotyFiltra {
-        druh: Some("movie".into()),
+        druh: Some("Movie".into()),
         zanre: v(&["Horor", "Thriller", "Zly"]),
-        jazyky_zvuku: v(&["cs", "sk,en"]),
+        jazyky_zvuku: v(&["cs", "ces", "sk,en"]),
         jazyky_titulkov: Vec::new(),
     };
     let mut z = ZberKandidatov::novy(&h, 42).unwrap();
-    assert_eq!(z.kombinacii(), 3, "Horor·cs, Thriller·cs, Zly·cs – „sk,en“ sa vynechá");
-    let mut chyb = 0;
+    assert_eq!(z.kombinacii(), 3, "Horor·cze, Thriller·cze, Zly·cze – „ces“ = „cs“, „sk,en“ sa vynechá");
+    let mut kroky = Vec::new();
     let mut prve_po = None;
     for krok in 0..20 {
         match k.zber_krok(&mut z) {
-            Ok(true) => {}
-            Ok(false) => break,
-            Err(Chyba::Server(p)) => {
-                assert_eq!(p.stav, 400);
-                chyb += 1;
-            }
+            Ok(KrokZberu::Hotovo) => break,
+            Ok(x) => kroky.push(x),
             Err(e) => panic!("{e}"),
         }
         if prve_po.is_none() && z.prve_strany() {
@@ -2088,7 +2126,12 @@ fn h172_zber_kandidatov() {
         }
     }
     assert!(z.hotovo());
-    assert_eq!((chyb, prve_po), (1, Some(3)), "prvé strany všetkých kombinácií skôr ako ďalšie strany");
+    assert_eq!(
+        kroky,
+        [KrokZberu::Strana, KrokZberu::Strana, KrokZberu::Vyradena { stav: Some(400) }, KrokZberu::Strana],
+        "trvalá chyba vyradí kombináciu hneď, ostatné pokračujú"
+    );
+    assert_eq!(prve_po, Some(3), "prvé strany všetkých kombinácií skôr ako ďalšie strany");
     let mut ids: Vec<String> = z.kandidati().iter().map(|p| p.id.clone()).collect();
     ids.sort();
     // Horor·cze: h1, h3, h4 (nedostupný) – 2 strany; Thriller·cze: t1
@@ -2096,10 +2139,45 @@ fn h172_zber_kandidatov() {
     let st = server.stav();
     let zberu: Vec<&String> = st.log.iter().filter(|r| r.contains("limit=200")).collect();
     assert_eq!(zberu.len(), 4, "{zberu:?}");
-    assert!(zberu.iter().all(|r| r.contains("kind=movie") && r.contains("audio_lang=cs")), "{zberu:?}");
+    assert!(zberu.iter().all(|r| r.contains("kind=movie") && r.contains("audio_lang=cze")), "{zberu:?}");
     assert!(
         !st.log.iter().any(|r| r.contains("%2C") || r.contains(',')),
         "nikdy čiarka v parametri: {:?}",
         st.log
     );
+}
+
+/// **H177 D1, D2:** preťaženie (429) kombináciu nevyradí – `Err` s `opakovat_po`, po čakaní pokračuje; opakovaná
+/// chyba 500 jednej kombinácie nezastaví ostatné a po 3 pokusoch ju vyradí; prvé strany sa dokončia.
+#[test]
+fn h177_zber_pretazenie_a_opakovana_chyba() {
+    use lyra_s3::KrokZberu;
+    let server = spusti();
+    server.stav().pretazeny_429 = 2;
+    let (mut k, _) = sparovany(&server);
+    let h = HodnotyFiltra {
+        zanre: ["Chybny", "Pretazeny", "Thriller"].iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    };
+    let mut z = ZberKandidatov::novy(&h, 7).unwrap();
+    let (mut pretazenie, mut chyb_500, mut vyradene) = (0, 0, Vec::new());
+    for _ in 0..30 {
+        match k.zber_krok(&mut z) {
+            Ok(KrokZberu::Hotovo) => break,
+            Ok(KrokZberu::Strana) => {}
+            Ok(KrokZberu::Vyradena { stav }) => vyradene.push(stav),
+            Err(e) if e.stav() == Some(429) => {
+                assert_eq!(e.opakovat_po(), Some(Duration::from_secs(1)), "počkať podľa Retry-After");
+                pretazenie += 1;
+            }
+            Err(e) if e.stav() == Some(500) => chyb_500 += 1,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert!(z.hotovo() && z.prve_strany());
+    assert_eq!((pretazenie, chyb_500, vyradene), (2, 2, vec![Some(500)]), "500: 2× skús znova, 3. vyradí");
+    let mut ids: Vec<String> = z.kandidati().iter().map(|p| p.id.clone()).collect();
+    ids.sort();
+    assert_eq!(ids, ["h2", "p1", "t1"], "preťažená kombinácia nakoniec prišla, chybná nie");
+    assert_eq!(z.vyradenych(), 1);
 }

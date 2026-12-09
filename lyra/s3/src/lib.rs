@@ -35,7 +35,9 @@ pub mod udalosti;
 pub mod ziadosti;
 
 pub use chyba::Chyba;
-pub use kandidati::{ChybaKandidatov, HodnotyFiltra, ZberKandidatov, vyber_navrhy};
+pub use kandidati::{
+    CastFiltra, ChybaKandidatov, HodnotyFiltra, KrokZberu, ZberKandidatov, kod_jazyka, vyber_navrhy,
+};
 pub use klient::{
     DovodOdhlasenia, Klient, ObrazokZoServera, Odpoved, OverenieSiriek, PLATFORMA, PREDPONA, Prenos,
     PrenosSiete, PrudUdalosti, RozsahObsahu, ZdrojObnovy,

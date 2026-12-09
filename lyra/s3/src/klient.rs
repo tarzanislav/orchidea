@@ -1437,17 +1437,31 @@ impl Klient {
         crate::typy::rozober_novy_zoznam(&b)
     }
 
-    /// **H172:** zmena mena, popisu alebo viditeľnosti zoznamu (`PATCH /lists/{id}`); vráti zoznam po zmene.
+    /// **H172:** zmena mena, popisu alebo viditeľnosti zoznamu (`PATCH /lists/{id}`); meno sa oreže a prázdne sa
+    /// nepošle (ako pri novom zozname). Vráti zoznam po zmene; server bez tela (204) → `Ok(None)` – zmena prešla,
+    /// volajúci si zoznam upraví sám alebo načíta znova (nález H177 d6; server dnes vracia 200 so zoznamom).
     pub fn zoznam_uprav(
         &mut self,
         id: &str,
         meno: Option<&str>,
         popis: Option<&str>,
         viditelnost: Option<&ViditelnostZoznamu>,
-    ) -> Result<ZoznamServera, Chyba> {
+    ) -> Result<Option<ZoznamServera>, Chyba> {
         neprazdne(id)?;
-        let b = self.telo(&ziadosti::zoznam_uprav(id, meno, popis, viditelnost.map(|v| v.text())))?;
-        crate::typy::rozober_novy_zoznam(&b)
+        let meno = meno.map(str::trim);
+        if let Some(m) = meno {
+            neprazdne(m)?;
+        }
+        let z = ziadosti::zoznam_uprav(id, meno, popis, viditelnost.map(|v| v.text()));
+        let mut o = self.vykonaj(&z, &[])?;
+        if !o.uspech() {
+            return Err(Chyba::Server(o.problem()));
+        }
+        let b = o.cele(self.najviac_bajtov)?;
+        if o.stav() == 204 || b.iter().all(u8::is_ascii_whitespace) {
+            return Ok(None);
+        }
+        crate::typy::rozober_novy_zoznam(&b).map(Some)
     }
 
     /// **H172:** zmaže vlastný zoznam (`DELETE /lists/{id}`, 204); obľúbené a chcem vidieť server nezmaže (chyba).
@@ -1466,24 +1480,50 @@ impl Klient {
     /// **H172:** nové poradie titulov vlastného zoznamu (`PUT /lists/{id}/order`, 204).
     pub fn zoznam_poradie(&mut self, zoznam: &str, polozky: &[&str]) -> Result<(), Chyba> {
         neprazdne(zoznam)?;
+        if polozky.is_empty() || polozky.iter().any(|p| p.is_empty()) {
+            return Err(Chyba::Adresa("prázdne poradie zoznamu".into()));
+        }
         self.bez_odpovede(&ziadosti::zoznam_poradie(zoznam, polozky))
     }
 
     /// **H172:** jeden krok zberu kandidátov náhodného výberu ([`crate::kandidati::ZberKandidatov`]) – ďalšia strana
-    /// servera. `Ok(false)` = zber je hotový (nič neposlané). Chyba servera 4xx (napr. neplatný parameter) kombináciu
-    /// vynechá a ostatné pokračujú; iná chyba (sieť, 5xx) stav nemení – volajúci smie skúsiť znova neskôr.
-    pub fn zber_krok(&mut self, z: &mut crate::kandidati::ZberKandidatov) -> Result<bool, Chyba> {
-        let Some(f) = z.dalsia_ziadost() else { return Ok(false) };
-        match self.polozky(&f) {
+    /// servera (nálezy H177 D1, D2, d2):
+    /// - `Ok(Strana)` – strana prišla; `Ok(Hotovo)` – zber je hotový, nič sa neposlalo;
+    /// - `Ok(Vyradena)` – kombinácia vyradená, ostatné pokračujú: trvalá chyba 4xx (napr. 400 – neplatný parameter)
+    ///   hneď, opakovaná chyba tej istej kombinácie (5xx okrem 503, 404, 410, nečitateľná odpoveď) po
+    ///   [`crate::kandidati::NAJVIAC_CHYB_KOMBINACIE`] pokusoch;
+    /// - `Err` – dočasná chyba, skúsiť neskôr: preťaženie (429, 503 – počkať [`Chyba::opakovat_po`]), 408, sieť,
+    ///   tokeny (401, odhlásené, úložisko) – stav zberu sa nemení; pri opakovanej chybe kombinácie (ešte pod stropom)
+    ///   sa chyba započíta a ďalší krok skúsi najprv iné kombinácie.
+    pub fn zber_krok(
+        &mut self,
+        z: &mut crate::kandidati::ZberKandidatov,
+    ) -> Result<crate::kandidati::KrokZberu, Chyba> {
+        use crate::kandidati::KrokZberu;
+        let Some(f) = z.dalsia_ziadost() else { return Ok(KrokZberu::Hotovo) };
+        let e = match self.polozky(&f) {
             Ok(s) => {
                 z.prijmi(&f, s);
-                Ok(true)
+                return Ok(KrokZberu::Strana);
             }
-            Err(Chyba::Server(p)) if (400..500).contains(&p.stav) && p.stav != 401 => {
+            Err(e) => e,
+        };
+        let stav = e.stav();
+        let kombinacie = match (&e, stav) {
+            // 401 a tokeny rieši klient a volajúci; preťaženie a sieť sú spoločné, nie chyba kombinácie
+            (Chyba::Server(_), Some(401 | 408 | 429 | 503)) => None,
+            (Chyba::Server(_), Some(404 | 410)) => Some(false),
+            (Chyba::Server(_), Some(s)) if (400..500).contains(&s) => Some(true),
+            (Chyba::Server(_), Some(_)) | (Chyba::Odpoved(_), _) => Some(false),
+            _ => None,
+        };
+        match kombinacie {
+            Some(true) => {
                 z.vynechaj(&f);
-                Err(Chyba::Server(p))
+                Ok(KrokZberu::Vyradena { stav })
             }
-            Err(e) => Err(e),
+            Some(false) if z.zlyhalo(&f) => Ok(KrokZberu::Vyradena { stav }),
+            _ => Err(e),
         }
     }
 

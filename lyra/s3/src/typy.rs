@@ -430,8 +430,10 @@ const NAJVIAC_ZOZNAMOV_TITULU: usize = 100;
 
 /// Rozloží údaje používateľa (`user_data` – aj odpoveď na hlásenie priebehu má tento tvar).
 pub fn rozober_udaje_pouzivatela(j: &Json) -> UdajePouzivatela {
+    // všetky opakovania preč (nie len susedné – nález H177 d1), poradie ostáva
+    let mut videne = std::collections::HashSet::new();
     let mut zoznamy = texty(j, "lists");
-    zoznamy.dedup();
+    zoznamy.retain(|z| videne.insert(z.clone()));
     zoznamy.truncate(NAJVIAC_ZOZNAMOV_TITULU);
     UdajePouzivatela {
         pozicia_ms: cislo(j, "position_ms"),
@@ -779,13 +781,14 @@ pub fn rozober_zoznam(j: &Json) -> Option<ZoznamServera> {
         meno: cisty_text(j, "name"),
         popis: cisty_text(j, "description"),
         viditelnost: ViditelnostZoznamu::z_textu(&text(j, "visibility").unwrap_or_else(|| "private".into())),
-        vlastny: logicka(j, "own").unwrap_or(true),
+        // bez poľa radšej „cudzí“ – obrazovka neponúkne premenovať ani zmazať (nález H177 d4)
+        vlastny: logicka(j, "own").unwrap_or(false),
         smie_upravit: logicka(j, "can_edit").unwrap_or(false),
         zdielany_s: cislo(j, "share_count").unwrap_or(0),
         majitel: cisty_text(j, "owner"),
         pocet: cislo(j, "item_count"),
         zdroj: cisty_text(j, "source"),
-        zmeneny: text(j, "updated_at"),
+        zmeneny: cisty_text(j, "updated_at"),
     })
 }
 
@@ -811,10 +814,20 @@ pub fn rozober_zoznamy(telo: &[u8]) -> Result<Vec<ZoznamServera>, Chyba> {
 }
 
 /// **H172:** zoznam s titulmi (`GET /lists/{id}` – `{list, items}`; tituly v poradí zoznamu, všetky naraz).
-#[derive(Debug, Clone, PartialEq)]
+/// **Súkromie:** `Debug` ukáže zoznam (bez mien) a len počet titulov – nie ich názvy (nález H177 d8).
+#[derive(Clone, PartialEq)]
 pub struct TitulyZoznamu {
     pub zoznam: ZoznamServera,
     pub polozky: Vec<SuhrnPolozky>,
+}
+
+impl std::fmt::Debug for TitulyZoznamu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TitulyZoznamu")
+            .field("zoznam", &self.zoznam)
+            .field("titulov", &self.polozky.len())
+            .finish()
+    }
 }
 
 /// **H172:** rozloží `GET /lists/{id}`; bez objektu `list` s `id` → chyba odpovede. Opakované tituly vynechá, najviac
@@ -2483,16 +2496,16 @@ mod skusky {
         );
         assert!(d.contains("zdroj: true"), "{d}");
         // tolerantne aj obal
-        assert_eq!(
-            rozober_zoznamy(br#"{"lists":[{"id":"x"}]}"#).unwrap()[0].druh,
-            DruhZoznamuServera::Vlastny
-        );
+        let x = &rozober_zoznamy(br#"{"lists":[{"id":"x","updated_at":"2026-12-09\u0007"}]}"#).unwrap()[0];
+        assert_eq!(x.druh, DruhZoznamuServera::Vlastny);
+        assert_eq!((x.vlastny, x.smie_upravit), (false, false), "bez own a can_edit nič neponúknuť");
+        assert_eq!(x.zmeneny.as_deref(), Some("2026-12-09"), "riadiace znaky preč");
         assert!(rozober_zoznamy(b"7").is_err());
 
         let t =
             br#"{"list":{"id":"f1","kind":"favorites","name":"","own":true,"can_edit":true,"item_count":2},
           "items":[{"id":"m1","kind":"movie","title":"A","user_data":{"watched":true,"favorite":true,
-                     "lists":["c1","c1","c2"],"started":true}},
+                     "lists":["c1","c2","c1"],"started":true}},
                    {"id":"s1","kind":"series","title":"S","user_data":{"started":true,"unwatched_count":0,
                      "favorite":true}},
                    {"id":"s2","kind":"series","title":"T","user_data":{"started":false,"unwatched_count":0}},
@@ -2500,6 +2513,11 @@ mod skusky {
                    {"id":"m1","kind":"movie","title":"A znova"}]}"#;
         let tz = rozober_tituly_zoznamu(t).unwrap();
         assert_eq!(tz.zoznam.id, "f1");
+        let d = format!("{tz:?}");
+        assert!(
+            d.contains("titulov: 4") && !d.contains("A znova") && !d.contains("nazov"),
+            "Debug bez názvov: {d}"
+        );
         let ids: Vec<&str> = tz.polozky.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["m1", "s1", "s2", "s3"]);
         let u = &tz.polozky[0].pouzivatel;
