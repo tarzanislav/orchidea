@@ -35,7 +35,8 @@ pub mod ziadosti;
 
 pub use chyba::Chyba;
 pub use klient::{
-    Klient, Odpoved, OverenieSiriek, PLATFORMA, PREDPONA, Prenos, PrenosSiete, PrudUdalosti, RozsahObsahu,
+    Klient, ObrazokZoServera, Odpoved, OverenieSiriek, PLATFORMA, PREDPONA, Prenos, PrenosSiete,
+    PrudUdalosti, RozsahObsahu,
 };
 pub use obrazky::SirkyServera;
 pub use schopnosti::{Schopnosti, TitulkySchopnost, VideoSchopnost, ZvukSchopnost};
@@ -43,10 +44,10 @@ pub use tokeny::{PametTokenov, SuborTokenov, UlozenieTokenov};
 pub use typy::{
     Blok, BlokRozlozenia, DetailPolozky, Domov, DorucenieTitulkov, DruhBloku, DruhPolozky, DruhPrudu,
     DruhUseku, ExternaStopa, Hratelnost, KodPrepojenia, KontrolaSluzby, MetodaPrehravania, MoznostZvuku,
-    Obrazky, Osoba, OverenieSluzby, Parovanie, Plan, Pouzivatel, PrepojenieUctu, Prihlasenie, Problem,
-    PrudSuboru, RezimZvuku, SkupinaSluzby, StavParovania, StavPrepojenia, StavServera, StavVerzie,
-    StranaPoloziek, SuhrnPolozky, TitulkyPlanu, Tokeny, UdajePouzivatela, Usek, Verzia, VideoPlanu,
-    ZvukPlanu,
+    NastavenieServera, Obrazky, Osoba, OverenieSluzby, Parovanie, Plan, Pouzivatel, PrepojenieUctu,
+    Prihlasenie, Problem, PrudSuboru, RezimZvuku, SkupinaSluzby, StavParovania, StavPrepojenia, StavServera,
+    StavVerzie, StranaPoloziek, SuhrnPolozky, TitulkyPlanu, Tokeny, UdajePouzivatela, Usek, Verzia,
+    VideoPlanu, ZvukPlanu,
 };
 pub use udalosti::{CitacUdalosti, Udalost};
 pub use ziadosti::{FilterPoloziek, INTERVAL_PRIEBEHU, PlanZiadost, Priebeh, UdalostPriebehu};
