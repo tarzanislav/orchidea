@@ -154,7 +154,8 @@ impl SetricAlbum {
         let r = |b: f32| st.rozmer(b);
         let rez = rez_hodin(st, 1.4);
         let (dx, dy) = posun(f.poradie);
-        let hodiny = self.cas.map(|(h, m)| format!("{h}:{m:02}"));
+        // tvar času ako Domov a Nočná orchidea – „09:05“ (orchidea_lokalizacia::datum::cas, kontrola šetriča H164)
+        let hodiny = self.cas.map(|(h, m)| orchidea_lokalizacia::datum::cas(h, m));
         let datum = f.fotka.datum.map(|(rok, mesiac, den)| {
             orchidea_lokalizacia::datum_cislami(i32::from(rok), mesiac, den, v.jazyk)
         });

@@ -851,7 +851,7 @@ fn pocasie(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, pd: &PocasieDom
 
 /// Čas „20:45“ (24-hodinový vo všetkých jazykoch).
 fn cas(c: Cas) -> String {
-    format!("{:02}:{:02}", c.hodina, c.minuta)
+    orchidea_lokalizacia::datum::cas(c.hodina, c.minuta)
 }
 
 /// Prvé spustenie Počasia: Domov bez počasia pod tmavou clonou a okno [`OknoPocasia`] – text o súkromí a výber

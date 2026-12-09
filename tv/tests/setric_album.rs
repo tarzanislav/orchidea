@@ -173,3 +173,19 @@ fn h164_hodiny_albumu_v_bezpecnej_ploche_pri_kazdom_posune() {
         }
     }
 }
+
+/// Kontrola šetriča H164: hodiny albumu majú ten istý tvar ako Domov a Nočná orchidea – „09:05“ (nula na začiatku,
+/// `orchidea_lokalizacia::datum::cas`), nie „9:05“.
+#[test]
+fn hodiny_albumu_s_nulou_ako_nocna_orchidea() {
+    let mut s = SetricAlbum::novy(StupnicaTv::REFERENCNA, nastavenia(false));
+    s.udalost(UdalostAlbumu::Fotka(Box::new(fotka(1920, 1080, 128))));
+    s.udalost(UdalostAlbumu::Cas { hodina: 9, minuta: 5 });
+    merat_kontrast(true);
+    let mut k = s.kresli(&v(Jazyk::Sk), 1.0);
+    merat_kontrast(false);
+    let merania: Vec<Meranie> = k.merania.take().unwrap_or_default();
+    let texty: Vec<&str> = merania.iter().map(|m| m.co.as_str()).collect();
+    assert!(texty.contains(&"09:05"), "hodiny albumu: {texty:?}");
+    assert!(!texty.contains(&"9:05"), "hodiny albumu bez nuly: {texty:?}");
+}
