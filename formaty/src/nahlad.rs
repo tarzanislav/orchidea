@@ -235,7 +235,8 @@ mod tests {
                     4 => (Model::Rgb, true),
                     _ => (Model::Cmyk, true),
                 };
-                let d: Vec<u16> = (0..w * h * k).map(|i| (i * 2_654_435_761 % 65_521) as u16).collect();
+                let d: Vec<u16> =
+                    (0..w * h * k).map(|i| (i as u64 * 2_654_435_761 % 65_521) as u16).collect();
                 let mut o = Obraz::novy(w, h, model, alfa, Vzorky::U16(d.clone())).unwrap();
                 for n in 1..=8u8 {
                     o.metadata.natocenie = n;
