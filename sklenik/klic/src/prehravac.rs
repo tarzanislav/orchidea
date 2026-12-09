@@ -38,6 +38,8 @@
 //! FILM_POSUN ciel_ms=<n> od_ms=<n|-> stlaceni=<n> snimok_znova=<n> kopia_ms=<n|->   (H148: kopia_ms – posledná snímka ostala na obrazovke namiesto čiernej)
 //! FILM_POSUN_OBRAZ po_ms=<n>   (H148: kópia z posunu nahradená novou snímkou – ako dlho stál obraz po posune)
 //! FILM_POSUN_KOPIA chyba=<slovo>   (H148: kópia sa nepodarila – po posune čierna ako predtým)
+//! FILM_START otvorene_ms=<n> dekoder_ms=<n> zdroj_ms=<n|-> dekodovana_ms=<n|-> obraz_ms=<n> sive=<n>   (H171: rozpis štartu, raz)
+//! FILM_CISTY_ZACIATOK skrytych=<n> ms=<n> dovod=cista|lehota|chyba   (H171: stanica – sivé snímky dekodéra skryté)
 //! FILM_BRANA dovod=start|posun|nespojitost|bez_obrazu druh=idr|cra|bla|irap|recovery|i|kluc|poistka cakanie_na_idr_ms=<n> zahodenych=<n> vlozene_sady=ano|nie restart_dekodera=ano|nie restartov=<n> zdroj=index|segment|prud cakanie_na_udaje_ms=<n> kluc_po_ms=<n|->   (H74, H148: `brana_dekodera`)
 //! ```
 //!
@@ -148,6 +150,30 @@ pub struct Vysledok {
     pub zataz: Option<crate::meranie_filmu::SuhrnZataze>,
     /// H111: hladovania zvuku za film (riadky `FILM_ZVUK_HLADUJE` – najviac [`NAJVIAC_RIADKOV_HLADU`]).
     pub hladovani: u32,
+    /// **H171:** časy štartu od začiatku prehrávania (ms) do riadku `FILM_START` – kontajner otvorený (stanica:
+    /// zoznamy HLS a prvý segment), dekodér otvorený, prvá zmena zdroja (snímky dekodéra pripravené), prvá snímka
+    /// z dekodéra
+    pub start_otvorene_ms: Option<u64>,
+    pub start_dekoder_ms: Option<u64>,
+    pub start_zdroj_ms: Option<u64>,
+    pub start_dekodovana_ms: Option<u64>,
+}
+
+impl Vysledok {
+    /// **H171:** riadok rozpisu štartu (raz, pri prvej zobrazenej snímke):
+    /// `FILM_START otvorene_ms=<n> dekoder_ms=<n> zdroj_ms=<n|-> dekodovana_ms=<n|-> obraz_ms=<n> sive=<n>` – kde sa
+    /// míňa čas od žiadosti po prvý obraz (body 33, 34 skúšky 9. 12.: prepnutie stanice 1,3–1,9 s, číslom ~5 s).
+    pub fn riadok_startu(&self, sive: u32) -> String {
+        let ms = |x: Option<u64>| x.map_or("-".into(), |m| m.to_string());
+        format!(
+            "FILM_START otvorene_ms={} dekoder_ms={} zdroj_ms={} dekodovana_ms={} obraz_ms={} sive={sive}",
+            ms(self.start_otvorene_ms),
+            ms(self.start_dekoder_ms),
+            ms(self.start_zdroj_ms),
+            ms(self.start_dekodovana_ms),
+            ms(self.prvy_obraz_ms)
+        )
+    }
 }
 
 /// H111: najviac hladovaní zvuku za film s riadkami `FILM_ZVUK_HLADUJE` / `FILM_ZVUK_OBNOVENY` (zvuk, ktorý ide len
@@ -897,6 +923,8 @@ fn prehraj_vnutro(
             }
         })?
     };
+    // H171: rozpis štartu – kontajner otvorený
+    v.start_otvorene_ms = Some(start.elapsed().as_millis() as u64);
     // prúd len so zvukom (rádio, I2): obrazovku drží hostiteľ – KMS sa neotvorí (otvorenú z predošlej stanice
     // prehrávač pustí), schopnosti zvuku z EDID v sysfs
     if !k.stopy().iter().any(|s| s.druh == DruhStopy::Video)
@@ -1041,6 +1069,7 @@ fn prehraj_vnutro(
         }
     };
     let mut d = PrudDekodera::otvor(&dekoder.cesta, fourcc, vw, vh).map_err(|e| format!("dekodér: {e}"))?;
+    v.start_dekoder_ms = Some(start.elapsed().as_millis() as u64);
     // meson-vdec (S905X3 – X96, Odroid C4): značkám snímok sa neverí od začiatku – 1. 12. 14:26 (65cacd4) vrátil
     // pred prvou neznámou značkou aj značku o ~157 paketov dopredu (preskocenych=157, dekodovanych 546 zo ~700)
     if dekoder.ovladac == "meson-vdec" {
@@ -1053,6 +1082,8 @@ fn prehraj_vnutro(
     let mut straz = StrazObrazu::nova(Instant::now());
     // H127: vzorky prvých snímok a stav rovín (sivý nádych na začiatku – body 13, 22 testu 8. 12.)
     let mut zaciatok = ZaciatokObrazu::nove(zaciatok_obrazu::popis_farby(&par.farba));
+    // H171 (body 33, 34 skúšky 9. 12.): živá stanica – sivé snímky dekodéra na začiatku sa neukážu
+    let mut cisty = zaciatok_obrazu::CistyZaciatok::novy(nazov == "prud");
     let r = slucka(
         &mut p,
         &mut d,
@@ -1068,7 +1099,7 @@ fn prehraj_vnutro(
         najviac,
         start,
         v,
-        (&mut brana, &mut straz, v4l2::snimky_v_poradi_indexov(&dekoder.ovladac), &mut zaciatok),
+        (&mut brana, &mut straz, v4l2::snimky_v_poradi_indexov(&dekoder.ovladac), &mut zaciatok, &mut cisty),
         &mut meranie,
         // H141 (nález H140 D3): film zo siete (S3, stanica) – dekodér spí až po dlhšej pauze
         nazov == "s3" || nazov == "prud",
@@ -1403,7 +1434,13 @@ fn slucka(
     najviac: Option<Duration>,
     start: Instant,
     v: &mut Vysledok,
-    (brana, straz, poradie, zaciatok): (&mut Brana, &mut StrazObrazu, bool, &mut ZaciatokObrazu),
+    (brana, straz, poradie, zaciatok, cisty): (
+        &mut Brana,
+        &mut StrazObrazu,
+        bool,
+        &mut ZaciatokObrazu,
+        &mut zaciatok_obrazu::CistyZaciatok,
+    ),
     meranie: &mut crate::meranie_filmu::MeranieFilmu,
     siet: bool,
     zdroj_posunu: &'static str,
@@ -1722,9 +1759,11 @@ fn slucka(
                         snimky.kms.push(Some(fb));
                     }
                     v.zmien_zdroja += 1;
+                    v.start_zdroj_ms.get_or_insert(start.elapsed().as_millis() as u64);
                 }
                 UdalostDekodera::Snimka { index, id } => {
                     v.dekodovanych += 1;
+                    v.start_dekodovana_ms.get_or_insert(start.elapsed().as_millis() as u64);
                     posledna_snimka = Instant::now();
                     snimka_od = posledna_snimka;
                     straz.snimka(posledna_snimka);
@@ -1810,7 +1849,11 @@ fn slucka(
             if udalosti.iter().any(|u| u.prepnutie)
                 && let Some((_, nahradena)) = prepinana.take()
             {
-                v.prvy_obraz_ms.get_or_insert(start.elapsed().as_millis() as u64);
+                if v.prvy_obraz_ms.is_none() {
+                    v.prvy_obraz_ms = Some(start.elapsed().as_millis() as u64);
+                    // H171: rozpis štartu (otvorenie, dekodér, snímky, sivé skryté)
+                    println!("{}", v.riadok_startu(cisty.skrytych()));
+                }
                 straz.zobrazena();
                 // H136: nová snímka nahradila kópiu z pauzy – kópia preč, čas obnovy po prebudení do denníka
                 if snimky.kopia.as_ref().is_some_and(|k| obrazovka.zobrazena_snimka() != Some(k.fb())) {
@@ -1840,37 +1883,77 @@ fn slucka(
                 .and_then(|&i| snimky.kms.get(i as usize))
                 .and_then(|s| s.as_ref())
                 .map(|s| s.fb);
-            match (vyber.zobraz, fb) {
-                (Some(z), Some(fb)) => match obrazovka.zobraz_snimku(fb, zdroj, ciel) {
-                    Ok(()) => {
-                        prepinana = Some((z, vyber.nahradena));
-                        // H127: vzorka snímky, ktorá ide na obrazovku (drží ju prehrávač – dekodér do nej nepíše)
-                        let teraz = Instant::now();
-                        if zaciatok.treba(teraz) {
-                            vzorka_zaciatku(zaciatok, obrazovka, d, drzane.get(&z).copied(), zdroj, teraz);
+            // H171: čistý začiatok stanice – sivá snímka dekodéra sa nezobrazí (ostáva snímka predošlej stanice)
+            let skryt = match (vyber.zobraz, fb) {
+                (Some(z), Some(_)) if cisty.treba() => {
+                    let teraz = Instant::now();
+                    let roviny = drzane.get(&z).and_then(|&i| d.snimky()?.roviny_kms(i as usize));
+                    let vzorka = match roviny {
+                        Some(r) => {
+                            zaciatok_obrazu::citaj_snimku(r, zdroj.0, zdroj.1).map_err(|e| e.to_string())
                         }
+                        None => Err("snímka bez dmabuf".into()),
+                    };
+                    let skryt = !cisty.posud(teraz, &vzorka);
+                    if let Some(r) = cisty.riadok() {
+                        println!("{r}");
                     }
-                    Err(e) => {
-                        v.chybnych += 1;
-                        // jadro si myslí, že `z` je na obrazovke – vrátiť ho späť (inak by sa `nahradena` uvoľnila
-                        // z obrazovky a `z` by ostal držaný naveky)
-                        if p.vyber_neprijaty(&vyber) {
+                    if skryt {
+                        // držaná snímka predošlej stanice ostáva – jej lehota znova od teraz (najviac NAJDLHSIE_SIVE)
+                        obrazovka.predlz_drzanie(teraz);
+                    }
+                    skryt
+                }
+                _ => false,
+            };
+            if skryt {
+                // jadro prehrávania má snímku `z` za zobrazenú; predošlá skrytá (nahradená) ide späť dekodéru hneď –
+                // prepnutie roviny (a jeho udalosť) nebude
+                if let Some(i) = vyber.nahradena.and_then(|n| drzane.remove(&n)) {
+                    d.vrat(i).map_err(|e| format!("dekodér: {e}"))?;
+                }
+                v.bez_snimky += 1;
+                obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?;
+            } else {
+                match (vyber.zobraz, fb) {
+                    (Some(z), Some(fb)) => match obrazovka.zobraz_snimku(fb, zdroj, ciel) {
+                        Ok(()) => {
+                            prepinana = Some((z, vyber.nahradena));
+                            // H127: vzorka snímky, ktorá ide na obrazovku (drží ju prehrávač – dekodér do nej nepíše)
+                            let teraz = Instant::now();
+                            if zaciatok.treba(teraz) {
+                                vzorka_zaciatku(
+                                    zaciatok,
+                                    obrazovka,
+                                    d,
+                                    drzane.get(&z).copied(),
+                                    zdroj,
+                                    teraz,
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            v.chybnych += 1;
+                            // jadro si myslí, že `z` je na obrazovke – vrátiť ho späť (inak by sa `nahradena` uvoľnila
+                            // z obrazovky a `z` by ostal držaný naveky)
+                            if p.vyber_neprijaty(&vyber) {
+                                v.neprijatych += 1;
+                            }
+                            if v.prvy_obraz_ms.is_none() {
+                                return Err(format!("snímka na rovinu videa: {e}"));
+                            }
+                            obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?;
+                        }
+                    },
+                    (z, _) => {
+                        v.bez_snimky += 1;
+                        if z.is_some() && p.vyber_neprijaty(&vyber) {
                             v.neprijatych += 1;
                         }
-                        if v.prvy_obraz_ms.is_none() {
-                            return Err(format!("snímka na rovinu videa: {e}"));
+                        // H136: v tichu pauzy ďalšiu udalosť nežiadať
+                        if !ticho {
+                            obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?
                         }
-                        obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?;
-                    }
-                },
-                (z, _) => {
-                    v.bez_snimky += 1;
-                    if z.is_some() && p.vyber_neprijaty(&vyber) {
-                        v.neprijatych += 1;
-                    }
-                    // H136: v tichu pauzy ďalšiu udalosť nežiadať
-                    if !ticho {
-                        obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?
                     }
                 }
             }
