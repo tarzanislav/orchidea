@@ -14,7 +14,7 @@
 //! program a logá len pre viditeľné stanice, každé raz.
 
 use super::stanice::{PrikazStanic, RelaciaZoznamu, UdajeStanic, UdalostStanic};
-use super::vod::DruhVod;
+use super::vod::{DruhVod, KniznicaVod, PolozkaKategorii, PrikazVod, UdajeVod, UdalostVod};
 use crate::kreslenie::Vzhlad;
 use crate::lave_menu::{LaveMenu, PolozkaMenu, PrikazMenu, UdalostMenu};
 use crate::navigacia::Obdlznik;
@@ -174,6 +174,15 @@ pub struct ZivaTv {
     casti: Vec<Obdlznik>,
     /// stanice v riadkoch (logo, číslo, meno, práve beží s časom a priebehom) namiesto mriežky
     riadky: bool,
+    /// H120 (vlastník 8. 12., bod 20): kategórie VOD od hostiteľa (pamäť RAM a karta) – Filmy a Seriály v tej istej
+    /// obrazovke bez OK
+    vod_udaje: Option<UdajeVod>,
+    /// H120: vložená knižnica VOD (`Some` = v stĺpci kategórie VOD, vpravo plagáty titulov)
+    vod: Option<Box<KniznicaVod>>,
+    /// H120: knižnica z minulého náhľadu – načítané položky a plagáty ostanú (návrat bez siete)
+    vod_odlozena: Option<Box<KniznicaVod>>,
+    /// H120: položky stĺpca kategórií pri VOD
+    vod_kategorie: Vec<PolozkaKategorii>,
 }
 
 impl ZivaTv {
@@ -223,6 +232,10 @@ impl ZivaTv {
             cislo: None,
             casti: Vec::new(),
             riadky: false,
+            vod_udaje: None,
+            vod: None,
+            vod_odlozena: None,
+            vod_kategorie: Vec::new(),
         };
         z.obnov_kategorie();
         z.obnov_filter();
@@ -234,6 +247,8 @@ impl ZivaTv {
             z.stlpec.zameraj(true);
         }
         z.posun_do_pohladu();
+        // H120: aktívna časť menu = to, čo obsah ukazuje (Obľúbené pri obľúbených) – náhľad Živej TV funguje
+        z.menu.nastav_aktivnu(z.cast_obsahu());
         z
     }
 
@@ -265,6 +280,10 @@ impl ZivaTv {
         let mut z = ZivaTv::nova(self.stupnica, u);
         z.riadky = self.riadky;
         z.menu = self.menu.clone();
+        // H120: Filmy a Seriály (vložená knižnica) ostanú
+        z.vod_udaje = self.vod_udaje.take();
+        z.vod = self.vod.take();
+        z.vod_odlozena = self.vod_odlozena.take();
         z.teraz = self.teraz;
         z.posun_s = self.posun_s;
         z.loga = loga;
@@ -292,6 +311,9 @@ impl ZivaTv {
             zona
         });
         z.posun_do_pohladu();
+        // H120: Filmy a Seriály (kategórie VOD v stĺpci) a aktívna časť menu podľa obsahu
+        z.obnov_kategorie();
+        z.menu.nastav_aktivnu(z.cast_obsahu());
         *self = z;
     }
 
@@ -367,6 +389,13 @@ impl ZivaTv {
 
     /// Kategórie stĺpca (jazyk stĺpca: mená skupín sú zo zdroja, ostatné texty sa prekreslia pri kreslení).
     fn obnov_kategorie(&mut self) {
+        // H120: pri Filmoch a Seriáloch kategórie VOD
+        if let Some(kn) = &self.vod {
+            self.vod_kategorie = kn.polozky_kategorii();
+            self.nastav_stlpec(texty::Jazyk::Sk);
+            return;
+        }
+        self.vod_kategorie.clear();
         let mut k = Vec::new();
         if self.vysledky.is_some() || self.aktivna == KategoriaStanic::Vysledky {
             k.push(KategoriaStanic::Vysledky);
@@ -383,12 +412,14 @@ impl ZivaTv {
 
     /// Položky stĺpca v jazyku `j` (vybraná = aktívna kategória; zameranie a posun ostanú).
     fn nastav_stlpec(&mut self, j: texty::Jazyk) {
-        let polozky: Vec<Kategoria> = self
-            .kategorie
-            .iter()
-            .map(|&k| Kategoria { nazov: self.text_kategorie(j, k), pocet: self.pocet_kategorie(k) })
-            .collect();
-        let vybrana = self.kategorie.iter().position(|&k| k == self.aktivna).unwrap_or(0);
+        let polozky = self.polozky_stlpca(j);
+        let vybrana = match &self.vod {
+            Some(kn) => {
+                let a = kn.aktivna_kategoria();
+                self.vod_kategorie.iter().position(|&p| p == a).unwrap_or(0)
+            }
+            None => self.kategorie.iter().position(|&k| k == self.aktivna).unwrap_or(0),
+        };
         self.stlpec.nastav_polozky_s_vyberom(polozky, vybrana);
         self.stlpec.nastav_nadpis(texty::text(j, "menu.kategorie"));
     }
@@ -487,7 +518,8 @@ impl ZivaTv {
 
     /// Viditeľné stanice (indexy v zozname hostiteľa).
     pub fn viditelne(&self) -> Vec<usize> {
-        if self.hladanie.is_some() {
+        // H120: pri Filmoch a Seriáloch stanice nie sú na obrazovke
+        if self.hladanie.is_some() || self.vod.is_some() {
             return Vec::new();
         }
         let m = self.mriezka();
@@ -536,7 +568,7 @@ impl ZivaTv {
     /// H45 (A): stanice s logom, ktoré ešte nie je, na strane mriežky **pod** a **nad** viditeľnou (v tomto poradí)
     /// – hostiteľ ich načíta za viditeľnými. Nič neoznačí ako vypýtané.
     pub fn loga_okolia(&self) -> Vec<usize> {
-        if self.hladanie.is_some() {
+        if self.hladanie.is_some() || self.vod.is_some() {
             return Vec::new();
         }
         let m = self.mriezka();
@@ -615,6 +647,11 @@ impl ZivaTv {
         let w = StlpecKategorii::odporucana_sirka(&self.stupnica);
         self.stlpec.umiestni(self.menu.sirka(), w);
         self.posun_do_pohladu();
+        // H120: mriežka plagátov vloženej knižnice za stĺpcom
+        let o = self.obdlznik_vod();
+        for kn in [self.vod.as_mut(), self.vod_odlozena.as_mut()].into_iter().flatten() {
+            kn.umiestni_vlozenu(o);
+        }
     }
 
     // ------------------------------------------------------------------------------------- udalosti
@@ -644,7 +681,8 @@ impl ZivaTv {
                         self.hladanie = None;
                         self.menu.nastav_aktivnu(CastIptv::Hladat);
                         self.do_zony(ZonaZivej::Menu);
-                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                        // H120: aktívna časť = obsah (napr. Obľúbené)
+                        self.menu.nastav_aktivnu(self.cast_obsahu());
                         OdozvaStanic { prikaz: None, prekresli: Self::cela() }
                     }
                     OdozvaZadania::Nic => nic,
@@ -686,7 +724,8 @@ impl ZivaTv {
                 for i in skoncene {
                     self.vyziadany_program.remove(&i);
                 }
-                if zmena && self.hladanie.is_none() {
+                // H120: Filmy a Seriály priebeh relácií nemajú – minúta ich neprekresľuje
+                if zmena && self.hladanie.is_none() && self.vod.is_none() {
                     OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() }
                 } else {
                     nic
@@ -699,20 +738,12 @@ impl ZivaTv {
                     return nic;
                 }
                 self.program.insert(stanica, novy);
-                if self.viditelne().contains(&stanica) {
-                    OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() }
-                } else {
-                    nic
-                }
+                self.prekresli_stanicu(stanica)
             }
             UdalostStanic::Logo(i, p) => {
                 self.vyziadane_loga.remove(&i);
                 self.loga.insert(i, p);
-                if self.viditelne().contains(&i) {
-                    OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() }
-                } else {
-                    nic
-                }
+                self.prekresli_stanicu(i)
             }
             UdalostStanic::Vysledky(v) => {
                 let n = self.u.stanice.len();
@@ -749,38 +780,31 @@ impl ZivaTv {
         }
     }
 
-    /// Príkaz menu → príkaz pre hostiteľa (a zmena obrazovky).
+    /// Príkaz menu → príkaz pre hostiteľa (a zmena obrazovky). H120: aktívna časť menu je tá, ktorú obsah ukazuje
+    /// (Obľúbené, História, Živá TV, Filmy, Seriály – [`Self::cast_obsahu`]); predtým ostávala Živá TV a náhľad
+    /// späť na Živú TV po Obľúbených sa nespustil (menu ho pri aktívnej časti nepýta – „nefunguje všade“).
     fn prikaz_menu(&mut self, p: PrikazMenu<CastIptv>, prekresli: Option<Obdlznik>) -> OdozvaStanic {
         match p {
             PrikazMenu::Otvor(c) => {
-                // menu ukáže aktívnu časť len pri časti tejto obrazovky; Filmy, Seriály, História a Zdroje
-                // otvorí hostiteľ (aktívna ostane Živá TV, kým sa nevráti)
                 let prikaz = match c {
                     CastIptv::Hladat => {
-                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                        self.zatvor_vod();
+                        self.menu.nastav_aktivnu(self.cast_obsahu());
                         self.hladanie =
                             Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)));
                         return OdozvaStanic { prikaz: None, prekresli: Self::cela() };
                     }
-                    CastIptv::Oblubene => {
-                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
-                        let p = self.otvor_kategoriu(KategoriaStanic::Oblubene, true);
+                    CastIptv::Oblubene | CastIptv::Historia | CastIptv::ZivaTv => {
+                        self.zatvor_vod();
+                        let p = self.otvor_kategoriu(Self::kategoria_casti(c), true);
+                        self.menu.nastav_aktivnu(self.cast_obsahu());
                         return OdozvaStanic { prikaz: None, prekresli: p };
                     }
-                    CastIptv::ZivaTv => {
-                        let p = self.otvor_kategoriu(KategoriaStanic::Vsetky, true);
-                        return OdozvaStanic { prikaz: None, prekresli: p };
-                    }
-                    CastIptv::Filmy => PrikazStanic::Vod(DruhVod::Filmy),
-                    CastIptv::Serialy => PrikazStanic::Vod(DruhVod::Serialy),
-                    CastIptv::Historia => {
-                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
-                        let p = self.otvor_kategoriu(KategoriaStanic::Historia, true);
-                        return OdozvaStanic { prikaz: None, prekresli: p };
-                    }
+                    // H120: Filmy a Seriály v tej istej obrazovke – zameranie do stĺpca kategórií VOD
+                    CastIptv::Filmy | CastIptv::Serialy => return self.otvor_vod(Self::druh_casti(c), true),
                     CastIptv::Zdroje => PrikazStanic::Zdroje,
                 };
-                self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                self.menu.nastav_aktivnu(self.cast_obsahu());
                 OdozvaStanic { prikaz: Some(prikaz), prekresli: Self::cela() }
             }
             PrikazMenu::DoObsahu => {
@@ -793,29 +817,23 @@ impl ZivaTv {
             }
             PrikazMenu::Spat => OdozvaStanic { prikaz: Some(PrikazStanic::Zavriet), prekresli: None },
             // menu bez OK: časť tejto obrazovky sa ukáže hneď, zameranie ostane v menu; Hľadať (klávesnica by
-            // vzala klávesy) len cez OK; Filmy a Seriály otvorí hostiteľ (A: zameranie ponechať v menu)
-            PrikazMenu::Nahlad(c) => {
-                let k = match c {
-                    CastIptv::Oblubene => KategoriaStanic::Oblubene,
-                    CastIptv::Historia => KategoriaStanic::Historia,
-                    CastIptv::ZivaTv => KategoriaStanic::Vsetky,
-                    CastIptv::Filmy | CastIptv::Serialy => {
-                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
-                        let druh = if c == CastIptv::Filmy { DruhVod::Filmy } else { DruhVod::Serialy };
-                        return OdozvaStanic {
-                            prikaz: Some(PrikazStanic::Vod(druh)),
-                            prekresli: Self::cela(),
-                        };
-                    }
-                    CastIptv::Hladat | CastIptv::Zdroje => {
-                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
-                        return OdozvaStanic { prikaz: None, prekresli };
-                    }
-                };
-                self.menu.nastav_aktivnu(CastIptv::ZivaTv);
-                let p = self.otvor_kategoriu(k, false);
-                OdozvaStanic { prikaz: None, prekresli: Self::spoj(p, prekresli) }
-            }
+            // vzala klávesy) len cez OK. H120: Filmy a Seriály tiež – v stĺpci kategórie VOD, vpravo plagáty
+            PrikazMenu::Nahlad(c) => match c {
+                CastIptv::Filmy | CastIptv::Serialy => {
+                    let o = self.otvor_vod(Self::druh_casti(c), false);
+                    OdozvaStanic { prikaz: o.prikaz, prekresli: Self::spoj(o.prekresli, prekresli) }
+                }
+                CastIptv::Hladat | CastIptv::Zdroje => {
+                    self.menu.nastav_aktivnu(self.cast_obsahu());
+                    OdozvaStanic { prikaz: None, prekresli }
+                }
+                c => {
+                    self.zatvor_vod();
+                    let p = self.otvor_kategoriu(Self::kategoria_casti(c), false);
+                    self.menu.nastav_aktivnu(self.cast_obsahu());
+                    OdozvaStanic { prikaz: None, prekresli: Self::spoj(p, prekresli) }
+                }
+            },
         }
     }
 
@@ -825,16 +843,21 @@ impl ZivaTv {
         if self.zona != ZonaZivej::Menu || self.hladanie.is_some() {
             return None;
         }
-        self.menu.potrebny_pokoj()
+        // H120 (bod 20 – „pôsobí pomaly“): časti sú v pamäti (stanice, kategórie VOD) – kratší pokoj
+        self.menu.potrebny_pokoj().map(|ms| ms.min(POKOJ_NAHLADU_MS))
     }
 
     /// Príkaz stĺpca kategórií.
     fn prikaz_stlpca(&mut self, p: PrikazStlpca, prekresli: Option<Obdlznik>) -> OdozvaStanic {
+        if self.vod.is_some() {
+            return self.prikaz_stlpca_vod(p, prekresli);
+        }
         match p {
             PrikazStlpca::Vyber(i) => {
                 let k = self.kategorie[i];
                 let p = self.otvor_kategoriu(k, true);
-                OdozvaStanic { prikaz: None, prekresli: p }
+                self.menu.nastav_aktivnu(self.cast_obsahu());
+                OdozvaStanic { prikaz: None, prekresli: Self::spoj(p, Some(self.menu.oblast())) }
             }
             PrikazStlpca::DoMenu => {
                 self.do_zony(ZonaZivej::Menu);
@@ -853,6 +876,13 @@ impl ZivaTv {
     }
 
     fn kluc(&mut self, k: Kluc) -> OdozvaStanic {
+        // H120: hľadanie vo Filmoch a Seriáloch – klávesnica knižnice
+        if self.vod.as_ref().is_some_and(|kn| kn.hladanie().is_some()) {
+            return self.kluc_hladania_vod(k);
+        }
+        if self.zona == ZonaZivej::Mriezka && self.vod.is_some() {
+            return self.kluc_vod(k);
+        }
         match self.zona {
             ZonaZivej::Menu => {
                 let o = self.menu.udalost(UdalostMenu::Kluc(k));
@@ -1034,6 +1064,10 @@ impl ZivaTv {
                 },
             };
         }
+        // H120: plagáty VOD myšou nie (len menu a stĺpec)
+        if self.vod.is_some() {
+            return OdozvaStanic::default();
+        }
         let mr = self.mriezka();
         let od = self.prvy_rad * mr.stlpcov;
         let po = (od + mr.radov * mr.stlpcov).min(self.filter.len());
@@ -1095,8 +1129,8 @@ impl ZivaTv {
         casti: &[Obdlznik],
         s_menu: bool,
     ) -> Vec<(Obdlznik, Platno)> {
-        let k = self.kresli_s(v, mierka, s_menu, Some(casti));
-        casti.iter().map(|&o| crate::kreslenie::vyrez(&k, o)).collect()
+        let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+        self.kresli_casti_do(&mut k, v, casti, s_menu)
     }
 
     /// H57 (A 7483156962 bod 4): obrazovka **bez ľavého menu** – menu ([`Self::menu`]) nakreslí hostiteľ na
@@ -1128,8 +1162,25 @@ impl ZivaTv {
         s_menu: bool,
     ) -> Vec<(Obdlznik, Platno)> {
         k.priprav(W, H, v.tema.okolie);
-        self.kresli_s_do(k, v, s_menu, Some(casti));
-        casti.iter().map(|&o| crate::kreslenie::vyrez(k, o)).collect()
+        // H120 (vlastník 8. 12., bod 24): každá časť zvlášť s orezaním (H84 `nastav_orez` – body vnútri bod po bode
+        // rovnako) – karty, ktoré do časti len zasahujú (rezerva na zväčšenie a tieň zameranej), kreslia len body
+        // v nej; predtým sa pri kroku v mriežke kreslilo celých ~12 kariet okolo a riadok kariet nad riadkom pod
+        // mriežkou
+        let (pw, ph, m) = (k.p.sirka, k.p.vyska, k.mierka);
+        let vysledok = casti
+            .iter()
+            .map(|&o| {
+                let x0 = ((o.x * m).floor().max(0.0) as usize).min(pw);
+                let y0 = ((o.y * m).floor().max(0.0) as usize).min(ph);
+                let x1 = (((o.x + o.w) * m).ceil().max(0.0) as usize).min(pw).max(x0);
+                let y1 = (((o.y + o.h) * m).ceil().max(0.0) as usize).min(ph).max(y0);
+                k.nastav_orez(Some((x0, y0, x1, y1)));
+                self.kresli_s_do(k, v, s_menu, Some(&[o]));
+                crate::kreslenie::vyrez(k, o)
+            })
+            .collect();
+        k.nastav_orez(None);
+        vysledok
     }
 
     /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len podklad).
@@ -1139,25 +1190,25 @@ impl ZivaTv {
             *k = z.kresli(v, k.mierka);
             return;
         }
+        // H120: hľadanie vo Filmoch alebo Seriáloch – klávesnica knižnice
+        if let Some(z) = self.vod.as_ref().and_then(|kn| kn.hladanie()) {
+            *k = z.kresli(v, k.mierka);
+            return;
+        }
         // stĺpec v jazyku obrazovky (texty Obľúbené, Všetky, Výsledky a nadpis)
         let mut s = self.stlpec.clone();
-        let polozky: Vec<Kategoria> = self
-            .kategorie
-            .iter()
-            .map(|&kat| Kategoria {
-                nazov: self.text_kategorie(v.jazyk, kat),
-                pocet: self.pocet_kategorie(kat),
-            })
-            .collect();
-        s.prepis_mena(polozky);
+        s.prepis_mena(self.polozky_stlpca(v.jazyk));
         s.nastav_nadpis(texty::text(v.jazyk, "menu.kategorie"));
         // H57: pozadie a sklenené podložky stĺpca a menu (tieň, lem) sa nemenia s obsahom – podklad v pamäti
         let menu_v_podklade = s_menu && !self.menu.nad_obsahom();
-        podklad(k, v, &s, menu_v_podklade.then_some(&self.menu));
+        podklad(k, v, &s, menu_v_podklade.then_some(&self.menu), oblast);
         if dnu(rozsirene(s.oblast(), REZERVA)) {
             s.kresli_polozky(k, v);
         }
-        self.obsah(k, v, &dnu);
+        match &self.vod {
+            Some(kn) => self.obsah_vod(k, v, kn, &dnu),
+            None => self.obsah(k, v, &dnu),
+        }
         if s_menu && (!menu_v_podklade || dnu(rozsirene(self.menu.oblast(), REZERVA))) {
             if self.menu.nad_obsahom()
                 && let Some(m) = k.merania.as_mut()
@@ -1552,7 +1603,15 @@ thread_local! {
 
 /// H57 (A 7483156962 bod 2): farebné pozadie, podložka stĺpca kategórií a podložky ľavého menu – tiene, lemy
 /// a sklo boli ~85 % kreslenia Živej TV a s obsahom sa nemenia; nakreslia sa raz a potom sa len skopírujú.
-fn podklad(k: &mut Kreslic, v: &Vzhlad, s: &StlpecKategorii, menu: Option<&LaveMenu<CastIptv>>) {
+/// H120 (bod 24): pri čiastočnom kreslení (`oblast`) sa z pamäte skopírujú len riadky a stĺpce častí (pri pohybe
+/// v mriežke dve karty a riadok pod ňou namiesto celých 8 MB) – zvyšok plátna sa z výrezov nepoužije.
+fn podklad(
+    k: &mut Kreslic,
+    v: &Vzhlad,
+    s: &StlpecKategorii,
+    menu: Option<&LaveMenu<CastIptv>>,
+    oblast: Option<&[Obdlznik]>,
+) {
     let kluc = KlucPodkladu {
         tema: *v.tema,
         mierka: k.mierka.to_bits(),
@@ -1562,7 +1621,22 @@ fn podklad(k: &mut Kreslic, v: &Vzhlad, s: &StlpecKategorii, menu: Option<&LaveM
     };
     let hotove = PODKLAD.with(|c| match &*c.borrow() {
         Some((kl, body)) if *kl == kluc => {
-            k.p.body.copy_from_slice(body);
+            match oblast {
+                Some(casti) => {
+                    let (pw, ph, m) = (k.p.sirka, k.p.vyska, k.mierka);
+                    for o in casti {
+                        let x0 = ((o.x * m).floor().max(0.0) as usize).min(pw);
+                        let x1 = (((o.x + o.w) * m).ceil().max(0.0) as usize).min(pw);
+                        let y0 = ((o.y * m).floor().max(0.0) as usize).min(ph);
+                        let y1 = (((o.y + o.h) * m).ceil().max(0.0) as usize).min(ph);
+                        for y in y0..y1 {
+                            let r = y * pw;
+                            k.p.body[r + x0..r + x1].copy_from_slice(&body[r + x0..r + x1]);
+                        }
+                    }
+                }
+                None => k.p.body.copy_from_slice(body),
+            }
             true
         }
         _ => false,
@@ -1570,10 +1644,332 @@ fn podklad(k: &mut Kreslic, v: &Vzhlad, s: &StlpecKategorii, menu: Option<&LaveM
     if hotove {
         return;
     }
+    // H120: podklad do pamäte vždy celý (pri čiastočnom kreslení s orezaním by inak ostal nedokreslený)
+    let orez = k.orez();
+    k.nastav_orez(None);
     prvky_tv::pozadie_domova(k, v.tema, PozadieDomova::Farebne, None);
     s.kresli_podlozku(k, v);
     if let Some(m) = menu {
         m.kresli_podlozky(k, v);
     }
     PODKLAD.with(|c| *c.borrow_mut() = Some((kluc, k.p.body.clone())));
+    k.nastav_orez(orez);
+}
+
+/// H120 (vlastník 8. 12., bod 20 – náhľad „pôsobí pomaly“): pokoj v ľavom menu pred náhľadom časti. Stanice aj
+/// kategórie VOD sú v pamäti, kreslenie ~180–210 ms (02 X96) – 300 ms pokoja ([`crate::lave_menu::POKOJ_MENU_MS`])
+/// sa skracuje; pri držanej šípke (opakovanie ≤ 125 ms) náhľad stále nepríde.
+pub const POKOJ_NAHLADU_MS: u32 = 200;
+
+/// **H120 (vlastník 8. 12., bod 20): Filmy a Seriály bez OK a bez prechodu do inej obrazovky.** Náhľad (alebo OK)
+/// Filmov či Seriálov v ľavom menu nechá tú istú obrazovku: stĺpec kategórií sa hneď zmení na kategórie VOD (z
+/// pamäte hostiteľa, [`ZivaTv::nastav_vod_udaje`]) a vpravo je mriežka plagátov vloženej knižnice
+/// ([`KniznicaVod::vlozena`]). Živá TV vybavuje menu, stĺpec a prechody (◀ v prvom stĺpci mriežky do stĺpca, Späť
+/// späť na stanice); pohyb v mriežke, položky a plagáty knižnica. Hostiteľ dodáva údaje cez
+/// [`ZivaTv::vod_udalost`] a pýta si ich z [`ZivaTv::vod_mut`] (`potrebne_polozky`, `potrebne_plagaty`).
+impl ZivaTv {
+    /// Kategórie VOD (filmy, seriály) od hostiteľa – náhľad Filmov a Seriálov ich ukáže hneď. Vráti oblasť na
+    /// prekreslenie, keď sú Filmy alebo Seriály na obrazovke.
+    pub fn nastav_vod_udaje(&mut self, u: UdajeVod) -> Option<Obdlznik> {
+        self.verzia = crate::domov::nova_verzia();
+        for kn in [self.vod.as_mut(), self.vod_odlozena.as_mut()].into_iter().flatten() {
+            kn.nastav_udaje(u.clone());
+        }
+        self.vod_udaje = Some(u);
+        self.vod.as_ref()?;
+        self.obnov_kategorie();
+        Self::cela()
+    }
+
+    /// Filmy alebo Seriály na obrazovke ako po OK v ľavom menu (`do_stlpca`) alebo po náhľade (zameranie ostane).
+    /// Príkaz [`PrikazStanic::Vod`] = kategórie VOD ešte nie sú.
+    pub fn ukaz_vod(&mut self, druh: DruhVod, do_stlpca: bool) -> OdozvaStanic {
+        self.verzia = crate::domov::nova_verzia();
+        self.casti.clear();
+        self.otvor_vod(druh, do_stlpca)
+    }
+
+    /// Má obrazovka stanice (nie len kategórie zdroja – H82)?
+    pub fn ma_stanice(&self) -> bool {
+        !self.u.stanice.is_empty()
+    }
+
+    /// Položky stĺpca kategórií pri Filmoch a Seriáloch (prázdne pri staniciach).
+    pub fn vod_kategorie(&self) -> &[PolozkaKategorii] {
+        &self.vod_kategorie
+    }
+
+    /// Má obrazovka kategórie VOD (náhľad bez čakania)?
+    pub fn ma_vod_udaje(&self) -> bool {
+        self.vod_udaje.is_some()
+    }
+
+    /// Vložená knižnica, keď sú na obrazovke Filmy alebo Seriály.
+    pub fn vod(&self) -> Option<&KniznicaVod> {
+        self.vod.as_deref()
+    }
+
+    /// Vložená knižnica (hostiteľ si z nej pýta položky a plagáty – obraz sa tým nemení).
+    pub fn vod_mut(&mut self) -> Option<&mut KniznicaVod> {
+        self.vod.as_deref_mut()
+    }
+
+    /// Píše sa text (hľadanie staníc alebo titulov)?
+    pub fn pise_text(&self) -> bool {
+        self.hladanie.is_some() || self.vod.as_ref().is_some_and(|kn| kn.hladanie().is_some())
+    }
+
+    /// Údaje knižnice od hostiteľa (položky, chyba, plagát, výsledky hľadania). Plagát odloženej knižnice (náhľad
+    /// skončil) sa len uloží.
+    pub fn vod_udalost(&mut self, u: UdalostVod) -> OdozvaStanic {
+        self.verzia = crate::domov::nova_verzia();
+        self.casti.clear();
+        let nic = OdozvaStanic::default();
+        let Some(kn) = self.vod.as_mut() else {
+            if let Some(kn) = self.vod_odlozena.as_mut() {
+                kn.udalost(u);
+            }
+            return nic;
+        };
+        let plagat = matches!(u, UdalostVod::Plagat(..));
+        if kn.udalost(u).prekresli.is_none() {
+            return nic;
+        }
+        if plagat {
+            // H120 (bod 24): plagát mení len mriežku – výrez, nie celá obrazovka
+            return OdozvaStanic { prikaz: None, prekresli: Some(kn.oblast_vlozenej()) };
+        }
+        // položky alebo výsledky: počty v stĺpci a mriežka (zameranie v mriežke len tam, kde bolo)
+        if self.zona != ZonaZivej::Mriezka {
+            kn.zameraj_mriezku(false);
+        }
+        self.obnov_kategorie();
+        OdozvaStanic { prikaz: None, prekresli: Self::spoj(self.oblast_obsahu(), Some(self.stlpec.oblast())) }
+    }
+
+    /// H120 (vlastník 8. 12., bod 24 – „rýchle ako blesk“): logo alebo program viditeľnej stanice `s` menia len jej
+    /// kartu (a riadok pod mriežkou pri zameranej) – časti ([`Self::casti_prekreslenia`]) namiesto celého obsahu
+    /// (predtým každé logo prekreslilo celú mriežku a kláves čakal za ňou).
+    fn prekresli_stanicu(&mut self, s: usize) -> OdozvaStanic {
+        if self.hladanie.is_some() || self.vod.is_some() {
+            return OdozvaStanic::default();
+        }
+        let m = self.mriezka();
+        let od = (self.prvy_rad * m.stlpcov).min(self.filter.len());
+        let po = (od + m.radov * m.stlpcov).min(self.filter.len());
+        let Some(i) = (od..po).find(|&i| self.filter[i] == s) else { return OdozvaStanic::default() };
+        let karta = self.rozsah_karty(i);
+        self.casti = vec![karta];
+        if self.zona == ZonaZivej::Mriezka && i == self.stanica_i {
+            self.casti.push(self.oblast_dalej());
+        }
+        let p = self.casti.iter().fold(karta, |a, b| a.spoj(b));
+        OdozvaStanic { prikaz: None, prekresli: Some(p) }
+    }
+
+    /// Časť menu, ktorú obsah ukazuje.
+    fn cast_obsahu(&self) -> CastIptv {
+        match (&self.vod, self.aktivna) {
+            (Some(kn), _) if kn.druh() == DruhVod::Filmy => CastIptv::Filmy,
+            (Some(_), _) => CastIptv::Serialy,
+            (None, KategoriaStanic::Oblubene) => CastIptv::Oblubene,
+            (None, KategoriaStanic::Historia) => CastIptv::Historia,
+            (None, _) => CastIptv::ZivaTv,
+        }
+    }
+
+    /// Kategória staníc časti menu (Obľúbené, História, Živá TV = Všetky).
+    fn kategoria_casti(c: CastIptv) -> KategoriaStanic {
+        match c {
+            CastIptv::Oblubene => KategoriaStanic::Oblubene,
+            CastIptv::Historia => KategoriaStanic::Historia,
+            _ => KategoriaStanic::Vsetky,
+        }
+    }
+
+    fn druh_casti(c: CastIptv) -> DruhVod {
+        if c == CastIptv::Serialy { DruhVod::Serialy } else { DruhVod::Filmy }
+    }
+
+    /// Obdĺžnik mriežky plagátov – od mriežky staníc po spodný okraj bezpečnej plochy.
+    fn obdlznik_vod(&self) -> Obdlznik {
+        let m = self.mriezka();
+        Obdlznik::novy(m.x, m.y, m.w, (H - TV_OKRAJ_Y - m.y).max(1.0))
+    }
+
+    /// Položky stĺpca kategórií v jazyku `j` (stanice alebo VOD).
+    fn polozky_stlpca(&self, j: texty::Jazyk) -> Vec<Kategoria> {
+        match &self.vod {
+            Some(kn) => self
+                .vod_kategorie
+                .iter()
+                .map(|&p| Kategoria { nazov: kn.text_polozky(j, p), pocet: kn.pocet_polozky(p) })
+                .collect(),
+            None => self
+                .kategorie
+                .iter()
+                .map(|&k| Kategoria { nazov: self.text_kategorie(j, k), pocet: self.pocet_kategorie(k) })
+                .collect(),
+        }
+    }
+
+    /// Filmy alebo Seriály na obrazovke (náhľad – zameranie ostáva v menu; OK – do stĺpca kategórií). Bez kategórií
+    /// v pamäti ich hostiteľ načíta ([`PrikazStanic::Vod`]); stĺpec dovtedy ukáže Hľadať a Všetky.
+    fn otvor_vod(&mut self, druh: DruhVod, do_stlpca: bool) -> OdozvaStanic {
+        let ramec = self.obdlznik_vod();
+        self.hladanie = None;
+        let kn = match self.vod.take().or_else(|| self.vod_odlozena.take()) {
+            Some(mut kn) => {
+                kn.umiestni_vlozenu(ramec);
+                kn
+            }
+            None => {
+                let u = self
+                    .vod_udaje
+                    .clone()
+                    .unwrap_or_else(|| UdajeVod { zdroj: self.u.zdroj.clone(), ..UdajeVod::default() });
+                Box::new(KniznicaVod::nova(self.stupnica, u, druh).vlozena(ramec))
+            }
+        };
+        self.vod = Some(kn);
+        let kn = self.vod.as_mut().expect("knižnica VOD");
+        kn.nastav_druh(druh);
+        kn.zameraj_mriezku(false);
+        self.obnov_kategorie();
+        // OK – do stĺpca; náhľad nechá zameranie v menu (zameranie v mriežke staníc ide do stĺpca)
+        if do_stlpca || matches!(self.zona, ZonaZivej::Mriezka | ZonaZivej::Zobrazenie) {
+            self.do_zony(ZonaZivej::Kategorie);
+        }
+        self.menu.nastav_aktivnu(self.cast_obsahu());
+        let prikaz = self.vod_udaje.is_none().then_some(PrikazStanic::Vod(druh));
+        OdozvaStanic { prikaz, prekresli: Self::cela() }
+    }
+
+    /// Filmy a Seriály preč z obrazovky (knižnica sa odloží s položkami a plagátmi) – stĺpec so skupinami staníc.
+    fn zatvor_vod(&mut self) {
+        if let Some(kn) = self.vod.take() {
+            self.vod_odlozena = Some(kn);
+            self.obnov_kategorie();
+            if self.zona == ZonaZivej::Mriezka && self.filter.is_empty() {
+                self.do_zony(ZonaZivej::Kategorie);
+            }
+            self.posun_do_pohladu();
+        }
+    }
+
+    /// Späť vo Filmoch a Seriáloch – späť na stanice, zameranie v menu na aktívnej časti.
+    fn spat_z_vod(&mut self) -> OdozvaStanic {
+        self.zatvor_vod();
+        self.menu.nastav_aktivnu(self.cast_obsahu());
+        self.do_zony(ZonaZivej::Menu);
+        OdozvaStanic { prikaz: None, prekresli: Self::cela() }
+    }
+
+    /// Stĺpec kategórií pri Filmoch a Seriáloch: OK vyberie kategóriu (Hľadať otvorí klávesnicu), ▶ do mriežky,
+    /// ◀ do menu, Späť na stanice.
+    fn prikaz_stlpca_vod(&mut self, p: PrikazStlpca, prekresli: Option<Obdlznik>) -> OdozvaStanic {
+        let Some(kn) = self.vod.as_mut() else { return OdozvaStanic::default() };
+        match p {
+            PrikazStlpca::Vyber(i) => {
+                let Some(&p) = self.vod_kategorie.get(i) else { return OdozvaStanic::default() };
+                kn.vyber_kategoriu(p);
+                if kn.hladanie().is_none() && kn.zameraj_mriezku(true) {
+                    self.do_zony(ZonaZivej::Mriezka);
+                } else {
+                    kn.zameraj_mriezku(false);
+                }
+                self.obnov_kategorie();
+                OdozvaStanic { prikaz: None, prekresli: Self::cela() }
+            }
+            PrikazStlpca::DoMenu => {
+                self.do_zony(ZonaZivej::Menu);
+                OdozvaStanic { prikaz: None, prekresli: Self::spoj(prekresli, Some(self.menu.oblast())) }
+            }
+            PrikazStlpca::DoObsahu => {
+                if !kn.zameraj_mriezku(true) && !kn.mriezka_zamerana() {
+                    self.do_zony(ZonaZivej::Kategorie);
+                    return OdozvaStanic { prikaz: None, prekresli };
+                }
+                self.do_zony(ZonaZivej::Mriezka);
+                OdozvaStanic { prikaz: None, prekresli: Self::spoj(prekresli, self.oblast_obsahu()) }
+            }
+            PrikazStlpca::Spat => self.spat_z_vod(),
+        }
+    }
+
+    /// Kláves v mriežke plagátov: ◀ v prvom stĺpci do stĺpca kategórií, ▲ v prvom rade nič, Späť na stanice;
+    /// ostatné knižnica (pohyb, OK = detail, skok na písmeno, o stranu).
+    fn kluc_vod(&mut self, k: Kluc) -> OdozvaStanic {
+        let Some(kn) = self.vod.as_mut() else { return OdozvaStanic::default() };
+        let (i, n) = kn.poloha();
+        match k {
+            Kluc::Vlavo if i.is_multiple_of(n.max(1)) => {
+                kn.zameraj_mriezku(false);
+                self.do_zony(ZonaZivej::Kategorie);
+                return OdozvaStanic {
+                    prikaz: None,
+                    prekresli: Self::spoj(self.oblast_obsahu(), Some(self.stlpec.oblast())),
+                };
+            }
+            Kluc::Hore if i < n => return OdozvaStanic::default(),
+            Kluc::Spat => return self.spat_z_vod(),
+            _ => {}
+        }
+        let o = kn.udalost(UdalostVod::Kluc(k));
+        self.casti = kn.casti_prekreslenia().to_vec();
+        let prikaz = match o.prikaz {
+            Some(PrikazVod::Otvor(d, id)) => Some(PrikazStanic::VodDetail(d, id)),
+            Some(PrikazVod::Hladaj(d, t)) => Some(PrikazStanic::VodHladaj(d, t)),
+            Some(PrikazVod::Zavriet) => return self.spat_z_vod(),
+            None => None,
+        };
+        OdozvaStanic { prikaz, prekresli: o.prekresli }
+    }
+
+    /// Klávesnica hľadania titulov (knižnica): po zatvorení (hotovo, Späť, ◀ na okraji) zameranie do stĺpca.
+    fn kluc_hladania_vod(&mut self, k: Kluc) -> OdozvaStanic {
+        let Some(kn) = self.vod.as_mut() else { return OdozvaStanic::default() };
+        let o = kn.udalost(UdalostVod::Kluc(k));
+        let prikaz = match o.prikaz {
+            Some(PrikazVod::Hladaj(d, t)) => Some(PrikazStanic::VodHladaj(d, t)),
+            _ => None,
+        };
+        if kn.hladanie().is_some() {
+            return OdozvaStanic { prikaz, prekresli: o.prekresli };
+        }
+        kn.zameraj_mriezku(false);
+        self.obnov_kategorie();
+        self.do_zony(ZonaZivej::Kategorie);
+        OdozvaStanic { prikaz, prekresli: Self::cela() }
+    }
+
+    /// Obsah pri Filmoch a Seriáloch: nadpis kategórie s počtom titulov a menom zdroja (rezy a okraje ako hlavička
+    /// staníc – H116), pod ním mriežka plagátov.
+    fn obsah_vod(&self, k: &mut Kreslic, v: &Vzhlad, kn: &KniznicaVod, dnu: &dyn Fn(Obdlznik) -> bool) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let m = self.mriezka();
+        if dnu(Obdlznik::novy(m.x - REZERVA, 0.0, W - m.x + REZERVA, m.y)) {
+            let (rn, rp) = (rez_nadpisu(st), rez_mena(st));
+            let nadpis = kn.text_polozky(j, kn.aktivna_kategoria());
+            let pocet = kn.pocet_titulov().map(|n| n.to_string());
+            let ph = rp.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
+            let py = m.nadpis_z - rn.velkost * 0.5 - ph / 2.0 + rn.velkost * 0.1;
+            let zdroj_w =
+                if kn.zdroj().is_empty() { 0.0 } else { (k.sirka(kn.zdroj(), rp) + r(28.0)).min(m.w * 0.3) };
+            let pw = pocet.as_ref().map_or(0.0, |p| k.sirka(p, rp) + 2.0 * r(10.0));
+            let nadpis = skrat(k, &nadpis, (m.w - zdroj_w - pw - r(54.0)).max(r(40.0)), rn);
+            let nx = k.text(&nadpis, m.x, m.nadpis_z, rn, t.text).max(m.x + k.sirka(&nadpis, rn));
+            if let Some(p) = &pocet {
+                k.obdlznik(nx + r(14.0), py, pw, ph, ph / 2.0, t.plocha_vyssia);
+                k.text(p, nx + r(14.0) + r(10.0), zakladna_v_strede(py, ph, rp), rp, t.text_druhy);
+            }
+            if zdroj_w > 0.0 {
+                let zdroj = skrat(k, kn.zdroj(), zdroj_w - r(28.0), rp);
+                let zw = k.sirka(&zdroj, rp);
+                k.text(&zdroj, PRAVY - zw, zakladna_v_strede(py, ph, rp), rp, t.text_druhy);
+            }
+        }
+        kn.kresli_vlozenu(k, v, dnu);
+    }
 }
