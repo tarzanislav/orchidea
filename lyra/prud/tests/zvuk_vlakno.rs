@@ -602,6 +602,14 @@ fn h106_fronta_zvuku_ohranicena() {
     // zvyšok: všetok obraz a zvuk bez medzery (posledné snímka a rámec čakajú na ďalší segment)
     citaj(&mut k, obraz, 30 * 25 - 1, Duration::from_secs(10), &mut p);
     assert_eq!(obrazu(&p, obraz), 30 * 25 - 1);
+    // H132: obraz smie predbehnúť zvuk z vlákna o 2 s (PREDSTIH_NS) – zvuk dočítať ako v skúške 503 (H122); macOS
+    // ARM64 v CI (3e5f636, optimalizovaný preklad): 1326 rámcov namiesto 1360 pri poslednej snímke
+    let od = Instant::now();
+    while (p.iter().filter(|x| x.stopa == zvuk).count() as u64) < ramce(28).end
+        && od.elapsed() < Duration::from_secs(5)
+    {
+        citaj(&mut k, obraz, usize::MAX, Duration::from_millis(20), &mut p);
+    }
     let casy: Vec<i64> = p.iter().filter(|x| x.stopa == zvuk).map(|x| x.pts.unwrap()).collect();
     assert_eq!(casy[0], ZACIATOK as i64);
     assert!(casy.windows(2).all(|w| w[1] - w[0] == RAMEC as i64), "zvuk bez medzery");

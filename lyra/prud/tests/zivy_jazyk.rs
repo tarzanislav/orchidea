@@ -378,8 +378,13 @@ fn h122_start_stanice_po_kusoch() {
     eprintln!("H122 meranie štartu: otvorené {otvorene:?}, prvá snímka {prva:?}, 2 s obrazu {dve_s:?}");
     let dve_s = dve_s.expect("2 s obrazu");
     // otvorenie: zoznamy + prvý segment (≈ 0,8 s); druhý segment po kusoch ≈ 0,7 s; predtým aj tretí (≈ 2,2 s)
+    // H132: na pomalom stroji (macOS ARM64 v CI, ladiaci preklad: otvorené 2,3 s a 3,6 s, 2 s obrazu o 2,1 s a 3,0 s
+    // neskôr – pomer 0,91 a 0,83) sa predĺži otvorenie aj druhý segment rovnako – obe sú ten istý kus práce
+    // (segment ≈ 1 MiB po kusoch: sťahovanie a rozbor). Hranica preto rastie s otvorením: 1,1 s alebo 1,4 × otvorenie;
+    // predtým (tretí segment navyše) by bol pomer ≈ 2,7
+    let hranica = Duration::from_millis(1100).max(otvorene.mul_f64(1.4));
     assert!(
-        dve_s < otvorene + Duration::from_millis(1100),
-        "2 s obrazu až po {dve_s:?} (otvorené {otvorene:?})"
+        dve_s < otvorene + hranica,
+        "2 s obrazu až po {dve_s:?} (otvorené {otvorene:?}, hranica {hranica:?})"
     );
 }
