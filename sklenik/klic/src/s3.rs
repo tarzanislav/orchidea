@@ -2964,11 +2964,19 @@ fn stahuj_titulky(rad: &'static ZamokRaduTitulkov, z: ZiadostTitulkov) {
                 }
             }
         }
-        let dalsia = match uvolnene {
-            Some(d) => d,
-            None => zamkni_rad(rad).hotovo(&kluc),
+        // H158 (nález H157 d4): je stopa (položka a id) ešte zvolená? – zistí sa pred uvoľnením miesta
+        let (dalsia, zvolena) = {
+            let mut rad = zamkni_rad(rad);
+            let zvolena = rad.je_zvolena(&kluc);
+            (uvolnene.unwrap_or_else(|| rad.hotovo(&kluc)), zvolena)
         };
         match r {
+            // H158 (nález H157 d4): správa nesie len id stopy – výsledok stopy, ktorá už nie je zvolená (koniec filmu,
+            // iná voľba), by dostal prehrávač ďalšieho filmu s rovnakým id (`ext_1`); zahodí sa
+            Ok(bajty) if !zvolena => posli(SpravaS3::Zaznam(format!(
+                "S3: titulky {id} – {} kB, už nie sú zvolené – zahodené",
+                bajty.len().div_ceil(1024)
+            ))),
             Ok(bajty) => {
                 posli(SpravaS3::Zaznam(format!(
                     "S3: titulky {id} – {} kB za {} ms",
@@ -13743,6 +13751,90 @@ mod skusky {
                 .any(|z| z.starts_with("S3: titulky emb_a – server neodpovedal za 1 s, už nie sú zvolené")),
             "{zaznam:?}"
         );
+    }
+
+    /// **H158 (nález H157 d4):** titulky filmu A (`ext_1`) prídu až po konci filmu A, keď hrá film B s titulkami
+    /// `ext_1` – správa nesie len id stopy, preto sa výsledok stopy, ktorá už nie je zvolená, zahodí (do záznamu len
+    /// id a veľkosť). Prehrávač filmu B dostane len svoje titulky.
+    #[test]
+    fn h158_titulky_ineho_filmu_sa_neposlu() {
+        use std::io::{BufRead, Write};
+        use std::sync::{Arc, Mutex};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (pusti_tx, pusti_rx) = std::sync::mpsc::channel::<()>();
+        let pusti_rx = Arc::new(Mutex::new(pusti_rx));
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let pusti = pusti_rx.clone();
+                std::thread::spawn(move || {
+                    let mut r = io::BufReader::new(s.try_clone().unwrap());
+                    let mut s = s;
+                    let mut prvy = String::new();
+                    r.read_line(&mut prvy).unwrap_or(0);
+                    loop {
+                        let mut x = String::new();
+                        if r.read_line(&mut x).unwrap_or(0) == 0 || x.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let cesta = prvy.split(' ').nth(1).unwrap_or("").to_string();
+                    if cesta.starts_with("/film-a") {
+                        // odpoveď filmu A až keď skúška povie (po konci filmu A)
+                        let _ = pusti.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                    }
+                    let telo = format!("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n{cesta}\n");
+                    let _ = s.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{telo}",
+                            telo.len()
+                        )
+                        .as_bytes(),
+                    );
+                });
+            }
+        });
+        let url =
+            |c: &str| orchidea_siet::http::Url::rozober(&format!("http://127.0.0.1:{port}{c}")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let posli: PosliZdielane = Arc::new(move |s| {
+            let _ = tx.lock().unwrap().send(s);
+        });
+        static RAD: ZamokRaduTitulkov = std::sync::Mutex::new(RadTitulkov::novy(LehotyTitulkov {
+            cakanie: Duration::from_secs(10),
+            znova_po: Duration::from_millis(200),
+            cakanie_znova: Duration::from_secs(1),
+        }));
+        // film A: titulky ext_1 (server odpovie neskôr); koniec filmu A (KoniecFilmu → bez voľby); film B: ext_1
+        titulky_vo_vlakne(&RAD, "film-a\next_1".into(), "ext_1".into(), url("/film-a.vtt"), posli.clone());
+        std::thread::sleep(Duration::from_millis(200));
+        titulky_nezvolene(&RAD, &posli);
+        titulky_vo_vlakne(&RAD, "film-b\next_1".into(), "ext_1".into(), url("/film-b.vtt"), posli.clone());
+        let mut titulky = Vec::new();
+        let mut zaznam = Vec::new();
+        let cakaj = |do_: Instant, titulky: &mut Vec<String>, zaznam: &mut Vec<String>| {
+            while let Some(zostava) = do_.checked_duration_since(Instant::now()) {
+                match rx.recv_timeout(zostava) {
+                    Ok(SpravaS3::Titulky(t)) => titulky.push(String::from_utf8_lossy(&t.bajty).into_owned()),
+                    Ok(SpravaS3::Zaznam(z)) => zaznam.push(z),
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        };
+        cakaj(Instant::now() + Duration::from_millis(1500), &mut titulky, &mut zaznam);
+        assert_eq!(titulky.len(), 1, "titulky filmu B: {zaznam:?}");
+        assert!(titulky[0].contains("/film-b.vtt"), "{titulky:?}");
+        // teraz dobehne sťahovanie filmu A – prehrávaču filmu B nejde
+        pusti_tx.send(()).unwrap();
+        cakaj(Instant::now() + Duration::from_millis(1500), &mut titulky, &mut zaznam);
+        println!("H158 záznam {zaznam:?}");
+        assert_eq!(titulky.len(), 1, "titulky filmu A po jeho konci prišli prehrávaču B: {titulky:?}");
+        assert!(
+            zaznam.iter().any(|z| z.starts_with("S3: titulky ext_1 – 1 kB, už nie sú zvolené – zahodené"))
+        );
+        assert!(RAD.lock().unwrap().beziace.is_empty(), "miesto uvoľnené");
     }
 
     /// **H117:** hlásenie priebehu, ktoré neprešlo pre sieť (po Stop dlhého filmu), sa pošle znova po 3, 10, 30 s;
