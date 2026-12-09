@@ -1661,3 +1661,50 @@ fn h153_zamok_po_pade_procesu() {
     drop(z);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// **H156 (nález H155 d1):** zámok tokenov drží iný proces (čakanie skončí `TimedOut`): obnova vopred zlyhá,
+/// požiadavka ide so starým tokenom; pri jej 401 sa na zámok **nečaká druhýkrát** (pred H156 vlákno S3 nemé až
+/// 2 × lehota), chyba je úložisko `TimedOut` (záznam „zámok tokenov“), tokeny ostanú a obnova neodišla.
+#[derive(Clone)]
+struct ObsadenyZamok {
+    vnutro: PametTokenov,
+    pokusov: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl UlozenieTokenov for ObsadenyZamok {
+    fn nacitaj(&mut self) -> io::Result<Option<Tokeny>> {
+        self.vnutro.nacitaj()
+    }
+    fn uloz(&mut self, t: &Tokeny) -> io::Result<()> {
+        self.vnutro.uloz(t)
+    }
+    fn zmaz(&mut self) -> io::Result<()> {
+        self.vnutro.zmaz()
+    }
+    fn zamkni(&mut self) -> io::Result<lyra_s3::ZamokTokenov> {
+        self.pokusov.fetch_add(1, Ordering::SeqCst);
+        Err(io::Error::new(io::ErrorKind::TimedOut, "zámok tokenov drží iný klient"))
+    }
+}
+
+#[test]
+fn h156_obsadeny_zamok_caka_sa_raz() {
+    let server = spusti();
+    server.stav().pristupovy = "NOVSI-NA-SERVERI".into();
+    let stary = jwt(ZACIATOK_JWT - 2000, ZACIATOK_JWT - 1100);
+    let p = PametTokenov::s_tokenmi(tokeny(&stary, "R0"));
+    let pokusov = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let u = ObsadenyZamok { vnutro: p.clone(), pokusov: pokusov.clone() };
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(u)).unwrap();
+    k.nastav_hodiny(Box::new(|| Some(std::time::UNIX_EPOCH + Duration::from_secs(ZACIATOK_JWT))));
+    let e = k.domov().unwrap_err();
+    assert!(matches!(&e, Chyba::Ulozenie(x) if x.kind() == io::ErrorKind::TimedOut), "{e:?}");
+    assert_eq!(pokusov.load(Ordering::SeqCst), 1, "na zámok sa čaká raz (vopred), po 401 už nie");
+    {
+        let st = server.stav();
+        assert_eq!(st.log, ["GET /api/v1/home"], "so starým tokenom, obnova neodišla");
+        assert!(st.prijate_obnovovacie.is_empty());
+    }
+    assert_eq!(p.tokeny().map(|t| (t.obnovovaci, t.obnova_odoslana)), Some(("R0".into(), false)));
+    assert!(k.sparovane().unwrap(), "tokeny ostali");
+}

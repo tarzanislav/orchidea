@@ -686,7 +686,15 @@ impl<M: MiestoS3> UlozenieTokenov for TokenyNaKarte<M> {
         if let Some(d) = p.parent() {
             fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
         }
-        lyra_s3::tokeny::zamkni_subor(&p, lyra_s3::tokeny::CAKANIE_NA_ZAMOK)
+        // H156 (nález H155 d1): zámok drží iný – jasný riadok denníka (nie „karta“), potom čakať najviac lehotu
+        match lyra_s3::tokeny::zamkni_subor(&p, Duration::ZERO) {
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                let lehota = lyra_s3::tokeny::CAKANIE_NA_ZAMOK;
+                println!("S3: čakám na zámok tokenov (iný proces) – najviac {} s", lehota.as_secs());
+                lyra_s3::tokeny::zamkni_subor(&p, lehota)
+            }
+            r => r,
+        }
     }
 }
 
@@ -2532,6 +2540,9 @@ pub enum SpravaS3 {
 
 /// Druh chyby bez obsahu (text chyby môže niesť podrobnosti servera – do záznamu ide len toto). Sieť sa delí na
 /// druhy (6. 12. 2026 – 3. 12. bolo len „sieť“, a to zahŕňalo aj DNS a TLS): [`druh_siete`].
+/// H156 (d1): druh chyby, keď obnovu tokenov drží iný proces dlhšie ako [`lyra_s3::tokeny::CAKANIE_NA_ZAMOK`].
+pub const ZAMOK_TOKENOV_INY: &str = "zámok tokenov (iný proces)";
+
 pub fn druh_chyby(e: &lyra_s3::Chyba) -> &'static str {
     use lyra_s3::Chyba::*;
     match e {
@@ -2541,6 +2552,8 @@ pub fn druh_chyby(e: &lyra_s3::Chyba) -> &'static str {
         Odpoved(_) => "nečakaná odpoveď",
         Nesparovane => "nespárované",
         Odhlasene(_) => "odhlásené – treba nové párovanie",
+        // H156 (nález H155 d1): zámok tokenov v /run (obnovu drží iný proces), nie karta
+        Ulozenie(e) if e.kind() == io::ErrorKind::TimedOut => ZAMOK_TOKENOV_INY,
         Ulozenie(_) => "karta",
         Odlozene(_) => "server preťažený",
     }
@@ -15724,5 +15737,53 @@ mod skusky {
         assert!(r2.is_some_and(|r| r.contains("ešte beží") && r.contains("značka")));
         drop(z);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **H156 (nález H155 d1):** obnovu drží iný proces dlhšie ako lehota zámku → v denníku „zámok tokenov (iný
+    /// proces)“, nie „karta“ (pred H156 `S3: obnova tokenu vopred zlyhala (karta)` – zámok je v `/run`, nie na karte);
+    /// lehota 20 s (bolo 60 s).
+    #[test]
+    fn h156_druh_chyby_zamku_tokenov() {
+        let u = |k: io::ErrorKind| druh_chyby(&lyra_s3::Chyba::Ulozenie(io::Error::new(k, "x")));
+        assert_eq!(u(io::ErrorKind::TimedOut), "zámok tokenov (iný proces)");
+        assert_eq!(u(io::ErrorKind::PermissionDenied), "karta");
+        assert_eq!(lyra_s3::tokeny::CAKANIE_NA_ZAMOK, Duration::from_secs(20));
+    }
+
+    /// **H155-3 → H156 (d1):** zámok tokenov drží iný proces dlhšie ako lehota (20 s) → obnova skončí `TimedOut`
+    /// („zámok tokenov (iný proces)“), nič sa nepošle, tokeny ostanú (v pamäti aj na karte, bez značky); po uvoľnení
+    /// ďalšia obnova prejde. Trvá ~20 s.
+    #[test]
+    #[ignore = "H155-3 – trvá 20 s (lehota zámku)"]
+    fn h155_zamok_timeout_bez_odhlasenia() {
+        let d = docasny("h155-timeout");
+        let m = Priecinok(d.clone());
+        let stav = stav_h155();
+        TokenyNaKarte::nove(m.clone()).uloz(&tokeny_h155(0)).unwrap();
+        let mut k = klient_h155(&m, &stav);
+        assert!(k.sparovane().unwrap());
+        let cudzi =
+            lyra_s3::tokeny::zamkni_subor(&m.zamok_tokenov().unwrap(), Duration::from_secs(1)).unwrap();
+        let od = Instant::now();
+        let r = k.obnov();
+        let cakal = od.elapsed();
+        let prijate = stav.lock().unwrap().prijate.len();
+        let sparovane = k.sparovane().unwrap();
+        let na_karte = TokenyNaKarte::nove(m.clone()).nacitaj().unwrap();
+        drop(cudzi);
+        let r2 = k.obnov();
+        println!(
+            "H155-3 obnova pri cudzom zámku: {:?} po {} ms; obnov na serveri {prijate}; spárované {sparovane}; \
+             na karte {} (značka {}); po uvoľnení: {:?}",
+            r.as_ref().map_err(druh_chyby),
+            cakal.as_millis(),
+            na_karte.is_some(),
+            na_karte.as_ref().is_some_and(|t| t.obnova_odoslana),
+            r2.as_ref().map_err(druh_chyby)
+        );
+        let _ = fs::remove_dir_all(&d);
+        assert_eq!(r.as_ref().map_err(druh_chyby).unwrap_err(), ZAMOK_TOKENOV_INY);
+        assert!(cakal >= Duration::from_secs(19) && cakal < Duration::from_secs(25), "{cakal:?}");
+        assert!(prijate == 0 && sparovane && na_karte.is_some_and(|t| !t.obnova_odoslana) && r2.is_ok());
     }
 }

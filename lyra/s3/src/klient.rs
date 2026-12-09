@@ -893,6 +893,8 @@ impl Klient {
         }
         let mut t = self.platne_tokeny()?;
         let mut obnovene = false;
+        // H156 (nález H155 d1): zámok tokenov drží iný proces – pri 401 sa naň už druhýkrát nečaká
+        let mut zamok_obsadeny = None;
         if let Some((zostava, cela)) = self.platnost(&t)
             && obnovit_vopred(zostava, cela)
         {
@@ -903,6 +905,7 @@ impl Klient {
                 }
                 // server zariadenie odhlásil alebo token odmietol – ako pri 401
                 Err(e @ Chyba::Odhlasene(_)) => return Err(e),
+                Err(Chyba::Ulozenie(e)) if e.kind() == io::ErrorKind::TimedOut => zamok_obsadeny = Some(e),
                 // sieť, odklad, preťaženie, úložisko – skúsi sa so starým tokenom (možno ešte platí)
                 Err(_) => {}
             }
@@ -911,6 +914,10 @@ impl Klient {
         let mut o = self.posli(z, Some(&t.pristupovy), navyse)?;
         if o.stav() != 401 || obnovene {
             return Ok(o);
+        }
+        if let Some(e) = zamok_obsadeny {
+            // starý token server neberie a obnovu drží iný proces – chyba hneď (nie ďalšia lehota zámku)
+            return Err(Chyba::Ulozenie(e));
         }
         // H71: krátke telo odpovede 401 dočítať – spojenie sa vráti do bazéna (H54) a požiadavka zopakovaná po
         // obnove tokenov ide po ňom bez novej výmeny TLS (obnova sama ide vždy na novom spojení)

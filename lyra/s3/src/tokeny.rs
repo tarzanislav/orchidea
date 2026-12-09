@@ -33,10 +33,14 @@ pub trait UlozenieTokenov {
     }
 }
 
-/// **H153:** najdlhšie čakanie na zámok tokenov – iný klient ho drží len počas jednej obnovy (spojenie najviac 10 s,
-/// nečinnosť 30 s); potom chyba [`io::ErrorKind::TimedOut`] a obnova sa nepošle (radšej ako ten istý obnovovací
-/// token dvakrát).
-pub const CAKANIE_NA_ZAMOK: Duration = Duration::from_secs(60);
+/// **H153:** najdlhšie čakanie na zámok tokenov; potom chyba [`io::ErrorKind::TimedOut`] a obnova sa nepošle (radšej
+/// ako ten istý obnovovací token dvakrát) – tokeny ostanú, ďalší pokus neskôr. **H156 (nález H155 d1):** 20 s (bolo
+/// 60 s). Iný klient drží zámok počas jednej obnovy: bežne zlomok sekundy (karta 3× a jedna požiadavka), v najhoršom
+/// prípade aj dlhšie ako minútu – prenos s opakovaním (3 pokusy, kým nič neodišlo), každý pokus spojenie 10 s na
+/// každú adresu (A aj AAAA), TLS a odpoveď do 30 s. Čakať na taký prípad nemá zmysel: volajúci (vlákno S3) by bolo
+/// celý čas nemé; po lehote ide požiadavka so starým tokenom (a pri 401 už bez ďalšieho čakania –
+/// [`crate::Klient`]).
+pub const CAKANIE_NA_ZAMOK: Duration = Duration::from_secs(20);
 
 /// **H153:** výhradný zámok úložiska tokenov ([`UlozenieTokenov::zamkni`]); uvoľní sa zánikom – zámok súboru aj
 /// pri páde programu (jadro ho pustí so zatvorením deskriptora).
