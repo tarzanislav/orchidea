@@ -1627,6 +1627,11 @@ fn h153_pomocnik_drzi_zamok() {
 #[cfg(unix)]
 fn h153_zamok_po_pade_procesu() {
     use std::process::{Command, Stdio};
+    // 32-bitový ARM v CI beží pod qemu-arm (`-L` sysroot len pre rodiča) – dieťa cez `current_exe()` nenabehne
+    // (ako `siet/tests/preklad_klica.rs`); proces s pádom overujú 64-bitové ciele, logika zámku je rovnaká
+    if cfg!(target_arch = "arm") {
+        return;
+    }
     let d = docasny_h153("h153-pad");
     let zamok = d.join("tokeny.json.zamok");
     let mut dieta = Command::new(std::env::current_exe().unwrap())
