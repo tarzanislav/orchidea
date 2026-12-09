@@ -469,13 +469,17 @@ mod testy {
     /// alebo chýbajúca = bez požiadavky) – stroj bez PMULL by inak prešiel skúškami len softvérom bez varovania
     /// a cesta PMULL (02 X96, Cortex-A55) by v CI nebola povinne skúšaná.
     fn assert_vyzadovana_cesta(c: Cesta, vyzaduj: Option<&str>) {
-        if let Some(v) = vyzaduj.map(str::trim).filter(|v| !v.is_empty()) {
-            assert!(
-                v.eq_ignore_ascii_case(c.meno()),
-                "CI vyžaduje cestu AES/GHASH „{v}“, procesor ide cestou „{}“ (HWCAP_AES a HWCAP_PMULL?)",
-                c.meno()
-            );
-        }
+        assert!(
+            cesta_vyhovuje(c, vyzaduj),
+            "CI vyžaduje cestu AES/GHASH „{}“, procesor ide cestou „{}“ (HWCAP_AES a HWCAP_PMULL?)",
+            vyzaduj.unwrap_or("").trim(),
+            c.meno()
+        );
+    }
+
+    /// Bez paniky – WebAssembly (wasm32-wasip1) má panic=abort, `catch_unwind` tam paniku nezachytí.
+    fn cesta_vyhovuje(c: Cesta, vyzaduj: Option<&str>) -> bool {
+        vyzaduj.map(str::trim).filter(|v| !v.is_empty()).is_none_or(|v| v.eq_ignore_ascii_case(c.meno()))
     }
 
     /// H135 (nález H134 d3): požiadavka na cestu – zhoda bez ohľadu na veľkosť písmen, iná cesta zlyhá.
@@ -486,8 +490,11 @@ mod testy {
         assert_vyzadovana_cesta(Cesta::X86, Some(" x86 "));
         assert_vyzadovana_cesta(Cesta::Softver, None);
         assert_vyzadovana_cesta(Cesta::Softver, Some(""));
-        let r = std::panic::catch_unwind(|| assert_vyzadovana_cesta(Cesta::Softver, Some("arm")));
-        assert!(r.is_err(), "softvér namiesto požadovanej cesty ARM musí zlyhať");
+        assert!(
+            !cesta_vyhovuje(Cesta::Softver, Some("arm")),
+            "softvér namiesto požadovanej cesty ARM musí zlyhať"
+        );
+        assert!(!cesta_vyhovuje(Cesta::X86, Some("arm")));
     }
 
     #[test]
