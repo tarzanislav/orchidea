@@ -61,6 +61,15 @@ env:
   FIP_COMMIT: b54e3bbbcf5613d451230d359d264844eeda7166
   # Tanix TX68 (Allwinner H618, R118): ARM Trusted Firmware – časť BL31, ktorú U-Boot pre 64-bit Allwinner potrebuje
   TFA_TAG: v2.15.0
+  # H173: čo hybridný obraz (S2) potrebuje priamo v jadre – jeden zoznam pre jadrá 64-bit RPi aj Amlogic S905X3
+  # (Odroid C4, X96 Max Plus): squashfs a overlay (obraz), uinput a devtmpfs (virtuálna klávesnica pre ovládač TV –
+  # uzol /dev/uinput), menné priestory a pamäť cgroup (oddelenie aplikácie). Chýbajúca položka = chyba behu.
+  HYBRID_JADRO: >-
+    CONFIG_SQUASHFS=y CONFIG_SQUASHFS_ZSTD=y CONFIG_OVERLAY_FS=y CONFIG_INPUT_UINPUT=y CONFIG_DEVTMPFS=y
+    CONFIG_NAMESPACES=y CONFIG_USER_NS=y CONFIG_CGROUPS=y CONFIG_MEMCG=y
+  # H173: riadok KLÍČA v emulátore – jadro naozaj má všetko pre hybrid (nielen v nastavení): súborové systémy,
+  # zariadenia loop a uinput a radič pamäti cgroup v2
+  HYBRID_ZACIATOK: "hybrid – jadro: squashfs ✓ overlay ✓ ext4 ✓ loop ✓ uinput ✓ pamäť cgroup ✓"
 
 jobs:
   jadro:
@@ -137,9 +146,10 @@ jobs:
           for riadok in CONFIG_DRM_VC4=y CONFIG_DRM_VC4_HDMI_CEC=y; do
             grep -qxF "$riadok" "jadro-vystup/jadro-${{ matrix.id }}.config" || { echo "❌ $riadok chýba v jadre (obraz R190)"; exit 1; }
           done
-          # hybridný obraz (vlákno F): squashfs, overlay a uinput priamo v jadre na 64-bitových RPi
+          # hybridný obraz (vlákno F): squashfs, overlay a uinput priamo v jadre na 64-bitových RPi (H173: spoločný
+          # zoznam HYBRID_JADRO – ten istý kontroluje aj jadro Amlogic S905X3)
           case "${{ matrix.id }}" in v8*)
-            for riadok in CONFIG_SQUASHFS=y CONFIG_SQUASHFS_ZSTD=y CONFIG_OVERLAY_FS=y CONFIG_INPUT_UINPUT=y CONFIG_USER_NS=y CONFIG_MEMCG=y; do
+            for riadok in $HYBRID_JADRO; do
               grep -qxF "$riadok" "jadro-vystup/jadro-${{ matrix.id }}.config" || { echo "❌ $riadok chýba v jadre (hybridný obraz)"; exit 1; }
             done ;;
           esac
@@ -730,19 +740,36 @@ jobs:
         with:
           path: jadro-vystup
           key: ${{ steps.pamat.outputs.cache-primary-key }}
-      - name: Kontrola nastavenia jadra – ovládače Odroidu C4 musia byť priamo v jadre
+      - name: Kontrola nastavenia jadra – ovládače Odroidu C4 a X96 aj hybrid musia byť priamo v jadre
         run: |
           k=jadro-vystup/amlogic/jadro-s905x3.config
-          chyb=0
           {
             echo "### Jadro Amlogic S905X3 (Odroid C4, X96 Max Plus) – Linux ${ODROID_JADRO} ($(du -h jadro-vystup/amlogic/Image | cut -f1))"
-            grep -qx "# CONFIG_MODULES is not set" "$k" && echo "- ✅ bez modulov (všetko v jadre)" || { echo "- ❌ jadro má moduly"; chyb=1; }
+            grep -qx "# CONFIG_MODULES is not set" "$k" && echo "- ✅ bez modulov (všetko v jadre)" || echo "- ❌ jadro má moduly"
             for riadok in $(grep -E '^CONFIG_[A-Z0-9_]+=y$' sklenik/jadro-odroid.config); do
-              if grep -qxF "$riadok" "$k"; then echo "- ✅ \`$riadok\`"; else echo "- ❌ \`$riadok\` chýba"; chyb=1; fi
+              if grep -qxF "$riadok" "$k"; then echo "- ✅ \`$riadok\`"; else echo "- ❌ \`$riadok\` chýba"; fi
             done
+            # H173: hybridný obraz (S2) – rovnaký zoznam ako pre 64-bit RPi (HYBRID_JADRO); predtým sa nastavenie
+            # sklenik/jadro.config pri tomto jadre nekontrolovalo vôbec
+            for riadok in $HYBRID_JADRO; do
+              if grep -qxF "$riadok" "$k"; then echo "- ✅ \`$riadok\` (hybrid)"; else echo "- ❌ \`$riadok\` chýba (hybrid)"; fi
+            done
+            # H173: spoločné nastavenie sklenik/jadro.config – len prehľad (veľa riadkov patrí len Raspberry Pi)
+            echo "<details><summary>sklenik/jadro.config v tomto jadre</summary>"; echo
+            grep -E '^(CONFIG_|# CONFIG_)' sklenik/jadro.config | while read -r riadok; do
+              if grep -qxF "$riadok" "$k"; then echo "- ✅ \`$riadok\`"
+              else echo "- ⚪ \`$riadok\` (pre tento procesor neplatí alebo ho jadro nastavilo inak)"; fi
+            done
+            echo; echo "</details>"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          for riadok in $(grep -E '^CONFIG_[A-Z0-9_]+=y$' sklenik/jadro-odroid.config); do grep -qxF "$riadok" "$k" || exit 1; done
+          # rozhodnutie mimo rúry (premenná v rúre by sa stratila)
           grep -qx "# CONFIG_MODULES is not set" "$k"
+          for riadok in $(grep -E '^CONFIG_[A-Z0-9_]+=y$' sklenik/jadro-odroid.config); do
+            grep -qxF "$riadok" "$k" || { echo "::error::$riadok chýba v jadre S905X3"; exit 1; }
+          done
+          for riadok in $HYBRID_JADRO; do
+            grep -qxF "$riadok" "$k" || { echo "::error::$riadok chýba v jadre S905X3 (hybridný obraz – H173)"; exit 1; }
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: jadro-s905x3
@@ -1497,6 +1524,13 @@ jobs:
           else
             echo "⚠️ moduly hybridu (H30) na karte nie sú – skúška v emulátore preskočená" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+          # H173: jadro kernel8.img (RPi 3, 4, 400) za behu – KLÍČ našiel všetko pre hybrid (aj /dev/uinput)
+          if grep -qF "KLÍČ: $HYBRID_ZACIATOK" qemu-rpi3.log; then
+            echo "✅ jadro kernel8.img: $HYBRID_ZACIATOK (H173)" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ jadro kernel8.img nemá všetko pre hybrid: $(grep -o 'hybrid – jadro: .*' qemu-rpi3.log | head -1)" \
+              | tee -a "$GITHUB_STEP_SUMMARY"; chyby=$((chyby+1))
+          fi
           skusaj "Raspberry Pi 2 (ARMv7)" qemu-rpi2.log qm-rpi2.sock qemu-system-arm -M raspi2b -m 1G \
             -kernel boot/kernel7.img -dtb boot/bcm2709-rpi-2-b.dtb -initrd boot/initramfs7.cpio.gz \
             -append "earlycon=pl011,mmio32,0x3f201000 console=ttyAMA0,115200 $spolocne" || chyby=$((chyby+1))
@@ -1540,6 +1574,14 @@ jobs:
           skusaj_bez_obrazovky "Jadro Amlogic S905X3 na procesore Cortex-A55 (nie celý Odroid ani X96)" qemu-odroid.log qemu-system-aarch64 \
             -M virt,gic-version=2 -cpu cortex-a55 -m 1G -kernel boot/amlogic/Image -initrd boot/initramfs8.cpio.gz \
             -append "earlycon=pl011,0x9000000 console=ttyAMA0 $spolocne" || chyby=$((chyby+1))
+          # H173: jadro Amlogic S905X3 (Odroid C4, X96 Max Plus) za behu – KLÍČ našiel všetko pre hybrid (aj
+          # /dev/uinput – bez neho v hybride nejde ovládač TV); predtým sa to pri tomto jadre neoverovalo
+          if grep -qF "KLÍČ: $HYBRID_ZACIATOK" qemu-odroid.log; then
+            echo "✅ jadro Amlogic S905X3: $HYBRID_ZACIATOK (H173)" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ jadro Amlogic S905X3 nemá všetko pre hybrid: $(grep -o 'hybrid – jadro: .*' qemu-odroid.log | head -1)" \
+              | tee -a "$GITHUB_STEP_SUMMARY"; chyby=$((chyby+1))
+          fi
           test $chyby -eq 0
       - uses: actions/upload-artifact@v4
         if: always()
