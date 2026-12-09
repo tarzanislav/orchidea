@@ -321,3 +321,77 @@ impl BankaFiltrov {
         self.predosly_tvar = tvar;
     }
 }
+
+/// **H146 (A, 9. 12. 2026): okienkovaná IMDCT rámca bez vlastného prekrytia** – pre zmiešanie na stereo pred bankou
+/// filtrov ([`crate::dekoder::DekoderAac::zmiesavaj_na_stereo_pred_bankou`]). Výsledok rámca sa **pripočíta** k dvom
+/// poliam: `prva` = prvá polovica okienkovaného bloku (patrí výstupu tohto rámca), `druha` = druhá polovica
+/// (prekrytie do ďalšieho rámca). Tvar ľavej polovice okna (`window_shape` predošlého rámca) dáva volajúci.
+///
+/// IMDCT, okno aj prekrytie so sčítaním sú **lineárne** v spektre: pri rovnakej trojici (predošlý tvar, sekvencia,
+/// tvar) je `Σ a_c · synteza(X_c) = synteza(Σ a_c · X_c)` (líši sa len zaokrúhlenie `f32`). Výpočet je ten istý
+/// ako v [`BankaFiltrov::syntetizuj`] (tie isté tabuľky a okná); tá sa nemení – bitovo presná cesta ostáva.
+#[derive(Clone, Debug)]
+pub struct SyntezaBezPrekrytia {
+    tabulky: &'static Tabulky,
+    /// DCT-IV (1024).
+    u: Vec<f32>,
+    /// Pomocné pole FFT (512).
+    z: Vec<Komplex>,
+    /// Blok 2048 pre krátke okná.
+    blok: Vec<f32>,
+}
+
+impl Default for SyntezaBezPrekrytia {
+    fn default() -> SyntezaBezPrekrytia {
+        SyntezaBezPrekrytia::nova()
+    }
+}
+
+impl SyntezaBezPrekrytia {
+    pub fn nova() -> SyntezaBezPrekrytia {
+        SyntezaBezPrekrytia {
+            tabulky: tabulky(),
+            u: vec![0.0; DLZKA_RAMCA],
+            z: vec![Komplex::default(); DLZKA_RAMCA / 2],
+            blok: vec![0.0; 2 * DLZKA_RAMCA],
+        }
+    }
+
+    /// Jeden rámec: 1024 koeficientov (pri EIGHT_SHORT 8 × 128 po oknách) → `prva += ` prvá polovica,
+    /// `druha += ` druhá polovica okienkovaného bloku 2048 (mierka ako [`BankaFiltrov::syntetizuj`]).
+    pub fn pripocitaj(
+        &mut self,
+        spektrum: &[f32; DLZKA_RAMCA],
+        sekvencia: SekvenciaOkien,
+        predosly_tvar: TvarOkna,
+        tvar: TvarOkna,
+        prva: &mut [f32; DLZKA_RAMCA],
+        druha: &mut [f32; DLZKA_RAMCA],
+    ) {
+        let t = self.tabulky;
+        let (p, c) = (predosly_tvar as usize, tvar as usize);
+        if sekvencia == SekvenciaOkien::OsemKratkych {
+            self.blok.fill(0.0);
+            for w in 0..POCET_KRATKYCH {
+                let koef = &spektrum[KRATKE_OKNO * w..KRATKE_OKNO * (w + 1)];
+                t.kratka.dct4(koef, &mut self.u, &mut self.z);
+                let lave = if w == 0 { &t.kratke[p] } else { &t.kratke[c] };
+                let o = POSUN_KRATKYCH + KRATKE_OKNO * w;
+                let (a, b) = self.blok[o..o + 2 * KRATKE_OKNO].split_at_mut(KRATKE_OKNO);
+                pripocitaj_s_oknom(&self.u[..KRATKE_OKNO], lave, &t.kratke[c], a, b);
+            }
+            let (a, b) = self.blok.split_at(DLZKA_RAMCA);
+            for (v, x) in prva.iter_mut().zip(a) {
+                *v += x;
+            }
+            for (v, x) in druha.iter_mut().zip(b) {
+                *v += x;
+            }
+        } else {
+            t.dlha.dct4(spektrum, &mut self.u, &mut self.z);
+            let lave = if sekvencia == SekvenciaOkien::DlheStop { &t.stop[p] } else { &t.dlhe[p] };
+            let prave = if sekvencia == SekvenciaOkien::DlheStart { &t.stop[c] } else { &t.dlhe[c] };
+            pripocitaj_s_oknom(&self.u, lave, prave, prva, druha);
+        }
+    }
+}

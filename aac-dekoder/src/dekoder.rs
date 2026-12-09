@@ -11,7 +11,7 @@
 
 use orchidea_jadro::{Chyba, Vysledok};
 
-use crate::banka::{BankaFiltrov, DLZKA_RAMCA, SekvenciaOkien, TvarOkna};
+use crate::banka::{BankaFiltrov, DLZKA_RAMCA, SekvenciaOkien, SyntezaBezPrekrytia, TvarOkna};
 use crate::bity::Bity;
 use crate::konfiguracia::{AOT_LC, KonfiguraciaAac};
 use crate::sbr::prvok::PrvokSbr;
@@ -264,6 +264,183 @@ struct StavVazby {
 /// Najviac výstupných kanálov (konformančný tok ISO al08 má 48).
 const NAJVIAC_KANALOV: usize = 64;
 
+/// **H146 (A, 9. 12. 2026): stav zmiešania na stereo pred bankou filtrov** – voľba
+/// [`DekoderAac::zmiesavaj_na_stereo_pred_bankou`] (predvolene vypnutá).
+///
+/// Banka filtrov (IMDCT, okno, prekrytie so sčítaním) je lineárna; okno rámca kanála určuje trojica (tvar okna
+/// predošlého rámca, `window_sequence`, `window_shape`). Kanály s rovnakou trojicou tvoria v rámci **skupinu**:
+/// spektrá skupiny (už po TNS a väzbách – tie sú po kanáloch) sa zmiešajú koeficientmi strany a urobí sa jedna
+/// IMDCT na stranu. Skupina s jedným kanálom do oboch strán (stred) – jedna IMDCT kanála a zmiešanie v čase.
+/// Prekrytie sa drží **zmiešané** (po stranách): prekrytie kanála je len pripočítané k výstupu ďalšieho rámca
+/// (nevažuje sa už oknom), takže súčet prekrytí s koeficientmi je presne prekrytie zmiešaného výstupu – pri zmene
+/// skupín (prepnutie okien uprostred toku) netreba prechodový rámec ani prekrytie po kanáloch. Tvar okna
+/// predošlého rámca sa drží po kanáloch (ľavá polovica okna ďalšieho rámca).
+#[derive(Debug)]
+struct PredBankou {
+    /// (ľavý, pravý) pre kanál dekodéra (poradie prvkov); kanál s oboma nulovými (LFE) sa nesyntetizuje vôbec
+    koef: Vec<[f32; 2]>,
+    /// `window_shape` predošlého rámca po kanáloch
+    tvary: Vec<TvarOkna>,
+    /// výstup rámca a prekrytie do ďalšieho rámca po stranách (mierka banky, ±32768)
+    vystup: [Box<[f32; DLZKA_RAMCA]>; 2],
+    prekrytie: [Box<[f32; DLZKA_RAMCA]>; 2],
+    /// zmiešané spektrum strany skupiny; polovice bloku kanála pri zmiešaní v čase
+    spektrum: Box<[f32; DLZKA_RAMCA]>,
+    prva: Box<[f32; DLZKA_RAMCA]>,
+    druha: Box<[f32; DLZKA_RAMCA]>,
+    synteza: SyntezaBezPrekrytia,
+    /// pomocné polia skupín (bez alokácie v slučke)
+    hotove: Vec<bool>,
+    clenovia: Vec<usize>,
+    /// štatistika: IMDCT rámcov (dlhá alebo 8 krátkych) a dekódovaných blokov
+    transformacii: u64,
+    blokov: u64,
+}
+
+impl PredBankou {
+    fn nove(koef: Vec<[f32; 2]>) -> PredBankou {
+        let nuly = || Box::new([0.0f32; DLZKA_RAMCA]);
+        PredBankou {
+            koef,
+            tvary: Vec::new(),
+            vystup: [nuly(), nuly()],
+            prekrytie: [nuly(), nuly()],
+            spektrum: nuly(),
+            prva: nuly(),
+            druha: nuly(),
+            synteza: SyntezaBezPrekrytia::nova(),
+            hotove: Vec::new(),
+            clenovia: Vec::new(),
+            transformacii: 0,
+            blokov: 0,
+        }
+    }
+
+    /// Kanál `c` ide do zmiešania: bol v bloku a má nenulový koeficient.
+    fn aktivny(&self, kanaly: &[StavKanala], c: usize) -> bool {
+        kanaly.get(c).is_some_and(|k| k.v_bloku) && self.koef[c] != [0.0, 0.0]
+    }
+
+    /// Kľúč skupiny kanála: (tvar predošlého rámca, sekvencia, tvar).
+    fn kluc(&self, kanaly: &[StavKanala], c: usize) -> (TvarOkna, SekvenciaOkien, TvarOkna) {
+        (self.tvary[c], kanaly[c].ics.sekvencia, kanaly[c].ics.tvar)
+    }
+
+    /// Syntéza bloku: zmiešané strany (ľavá, pravá) do `vystup` (±1,0, 1024 vzoriek). `kanalov` = kanály
+    /// rozloženia; pri inom počte ako koeficienty chyba (banky sa nezmenia).
+    fn syntetizuj(
+        &mut self,
+        kanaly: &[StavKanala],
+        kanalov: usize,
+        vystup: &mut Vec<Vec<f32>>,
+    ) -> Vysledok<()> {
+        if self.koef.len() != kanalov {
+            return Err(Chyba::PoskodeneData(format!(
+                "AAC: zmiešanie pred bankou pre {} kanálov, blok má {kanalov}",
+                self.koef.len()
+            )));
+        }
+        self.tvary.resize(kanalov, TvarOkna::Sinus);
+        self.hotove.clear();
+        self.hotove.resize(kanalov, false);
+        for o in 0..2 {
+            self.vystup[o].copy_from_slice(&self.prekrytie[o][..]);
+            self.prekrytie[o].fill(0.0);
+        }
+        for c in 0..kanalov {
+            if self.hotove[c] || !self.aktivny(kanaly, c) {
+                continue;
+            }
+            let kluc = self.kluc(kanaly, c);
+            self.clenovia.clear();
+            for d in c..kanalov {
+                if !self.hotove[d] && self.aktivny(kanaly, d) && self.kluc(kanaly, d) == kluc {
+                    self.clenovia.push(d);
+                    self.hotove[d] = true;
+                }
+            }
+            let strany = [0, 1].map(|o| self.clenovia.iter().any(|&d| self.koef[d][o] != 0.0));
+            let (predosly, sekvencia, tvar) = kluc;
+            if self.clenovia.len() == 1 && strany == [true, true] {
+                // jeden kanál do oboch strán (stred): jedna IMDCT kanála, zmiešanie v čase
+                self.prva.fill(0.0);
+                self.druha.fill(0.0);
+                self.synteza.pripocitaj(
+                    &kanaly[c].spektrum,
+                    sekvencia,
+                    predosly,
+                    tvar,
+                    &mut self.prva,
+                    &mut self.druha,
+                );
+                self.transformacii += 1;
+                for o in 0..2 {
+                    let k = self.koef[c][o];
+                    for (v, x) in self.vystup[o].iter_mut().zip(self.prva.iter()) {
+                        *v += k * x;
+                    }
+                    for (v, x) in self.prekrytie[o].iter_mut().zip(self.druha.iter()) {
+                        *v += k * x;
+                    }
+                }
+                continue;
+            }
+            for o in (0..2).filter(|&o| strany[o]) {
+                // zmiešané spektrum strany: Σ k · X kanálov skupiny
+                let mut prvy = true;
+                for &d in &self.clenovia {
+                    let k = self.koef[d][o];
+                    if k == 0.0 {
+                        continue;
+                    }
+                    let x = &kanaly[d].spektrum;
+                    if prvy {
+                        for (s, x) in self.spektrum.iter_mut().zip(x.iter()) {
+                            *s = k * x;
+                        }
+                        prvy = false;
+                    } else {
+                        for (s, x) in self.spektrum.iter_mut().zip(x.iter()) {
+                            *s += k * x;
+                        }
+                    }
+                }
+                self.synteza.pripocitaj(
+                    &self.spektrum,
+                    sekvencia,
+                    predosly,
+                    tvar,
+                    &mut self.vystup[o],
+                    &mut self.prekrytie[o],
+                );
+                self.transformacii += 1;
+            }
+        }
+        // tvar okna predošlého rámca – všetky kanály bloku (aj LFE bez koeficientov)
+        for (t, k) in self.tvary.iter_mut().zip(kanaly) {
+            if k.v_bloku {
+                *t = k.ics.tvar;
+            }
+        }
+        self.blokov += 1;
+        vystup.resize_with(2, Vec::new);
+        vystup.truncate(2);
+        for (v, z) in vystup.iter_mut().zip(&self.vystup) {
+            v.clear();
+            v.extend(z.iter().map(|x| x * NA_JEDNOTKU));
+        }
+        Ok(())
+    }
+
+    /// Zabudne prekrytie a tvary okien (po posune).
+    fn vynuluj(&mut self) {
+        for p in &mut self.prekrytie {
+            p.fill(0.0);
+        }
+        self.tvary.iter_mut().for_each(|t| *t = TvarOkna::Sinus);
+    }
+}
+
 /// Dekodér jednej stopy AAC.
 #[derive(Debug)]
 pub struct DekoderAac {
@@ -295,6 +472,8 @@ pub struct DekoderAac {
     sbr_ramce: Vec<crate::sbr::prvok::VlastnostiRamca>,
     /// háčik merania (H22): `TNS_MAX_BANDS` (dlhé, krátke okno) namiesto [`tns_max_pasiem`]
     tns_max: Option<[u16; 2]>,
+    /// H146: zmiešanie na stereo pred bankou filtrov (`None` = vypnuté, predvolené – bitovo presná cesta)
+    pred_bankou: Option<Box<PredBankou>>,
 }
 
 fn chyba_spektra(e: crate::spektrum::ChybaSpektra) -> Chyba {
@@ -416,6 +595,7 @@ impl DekoderAac {
             sbr_hlavicky: Vec::new(),
             sbr_ramce: Vec::new(),
             tns_max: None,
+            pred_bankou: None,
         };
         let pce = d.konf.pce.clone();
         d.nastav_mapu(&pce);
@@ -432,12 +612,54 @@ impl DekoderAac {
         &self.konf
     }
 
+    /// **H146 (A, 9. 12. 2026) – voľba, predvolene vypnutá: zmiešanie na stereo pred bankou filtrov.**
+    /// `koeficienty[c]` = (ľavý, pravý) pre kanál `c` dekodéra (poradie, v akom [`Self::dekoduj`] vracia kanály bez
+    /// voľby – poradie prvkov alebo PCE). Pri `true` vracia [`Self::dekoduj`] odteraz **2 kanály** (ľavý, pravý) –
+    /// `Σ k · kanál` bez orezania (obmedzovač a zaokrúhlenie robí volajúci), spektrá kanálov s rovnakými oknami sa
+    /// zmiešajú pred IMDCT ([`PredBankou`]): pri 5.1 s rovnakými oknami 2 IMDCT namiesto 6, LFE s nulovými
+    /// koeficientmi sa nesyntetizuje. Od dekódovania po kanáloch a zmiešania po banke sa líši len zaokrúhlením
+    /// `f32` (nie je bitovo rovnaké – skúšky `zmiesanie_pred_bankou_*`).
+    ///
+    /// `false` (voľba ostane vypnutá): SBR/PS (HE-AAC – SBR spracúva časový signál kanála nelineárne), už
+    /// dekódovaný blok (prekrytie bánk po kanáloch by sa stratilo – volá sa pred prvým blokom), menej ako 3
+    /// koeficienty, iný počet než kanály rozloženia, koeficient nekonečný alebo všetky nulové. Raz zapnutá ostane.
+    pub fn zmiesavaj_na_stereo_pred_bankou(&mut self, koeficienty: &[[f32; 2]]) -> bool {
+        if self.pred_bankou.is_some() {
+            return true;
+        }
+        let kanalov_ok = self.kanalov == 0 || self.kanalov == koeficienty.len();
+        let koef_ok = koeficienty.iter().flatten().all(|k| k.is_finite())
+            && koeficienty.iter().flatten().any(|&k| k != 0.0);
+        if self.sbr_fs.is_some()
+            || self.konf.ps
+            || !self.kanaly.is_empty()
+            || koeficienty.len() < 3
+            || koeficienty.len() > NAJVIAC_KANALOV
+            || !kanalov_ok
+            || !koef_ok
+        {
+            return false;
+        }
+        self.pred_bankou = Some(Box::new(PredBankou::nove(koeficienty.to_vec())));
+        true
+    }
+
+    /// H146: štatistika zmiešania pred bankou – (IMDCT rámcov, blokov); `None` = voľba vypnutá. Bez voľby by
+    /// bolo IMDCT = kanály × bloky.
+    pub fn transformacii_pred_bankou(&self) -> Option<(u64, u64)> {
+        self.pred_bankou.as_ref().map(|z| (z.transformacii, z.blokov))
+    }
+
     /// **Implicitné SBR:** konfigurácia bez SBR s jadrom do 24 kHz (MP4/ADTS bez signalizácie HE-AAC) – skúšobne
     /// dekóduje prvú jednotku s SBR; ak obsahuje údaje SBR, zapne SBR s dvojnásobnou frekvenciou (pri mono aj PS).
     /// Volá sa pred prvým [`DekoderAac::dekoduj`]; vráti, či sa SBR zaplo.
     pub fn zisti_implicitne_sbr(&mut self, prva: &[u8]) -> bool {
         let k = &self.konf;
-        if self.sbr_fs.is_some() || k.frekvencia > 24_000 || k.typ_objektu != AOT_LC {
+        if self.sbr_fs.is_some()
+            || k.frekvencia > 24_000
+            || k.typ_objektu != AOT_LC
+            || self.pred_bankou.is_some()
+        {
             return false;
         }
         let mut skusobna = k.clone();
@@ -564,6 +786,13 @@ impl DekoderAac {
             Self::tns_kanala(&st.ics, st.tns.as_ref(), idx, tns_max, &mut st.spektrum)?;
         }
         self.pridaj_vazby(true)?;
+        if let Some(z) = self.pred_bankou.as_deref_mut() {
+            // H146: zmiešanie na stereo pred bankou filtrov (voľba)
+            z.syntetizuj(&self.kanaly, self.kanalov, vystup)?;
+            self.pridaj_nezavisle(vystup)?;
+            self.pocty.pripocitaj(&p);
+            return Ok(());
+        }
         vystup.resize_with(self.kanalov, Vec::new);
         vystup.truncate(self.kanalov);
         for (ch, v) in vystup.iter_mut().enumerate() {
@@ -947,6 +1176,18 @@ impl DekoderAac {
                 st.banka.syntetizuj(&v.spektrum, v.ics.sekvencia, v.ics.tvar, &mut self.pcm);
                 for (ch, z) in ciele {
                     let zisk = v.zisky[z][0] * NA_JEDNOTKU;
+                    if let Some(pb) = self.pred_bankou.as_deref() {
+                        // H146: výstup je zmiešaný – väzba ide do strán s koeficientmi cieľa
+                        for (o, y) in vystup.iter_mut().enumerate().take(2) {
+                            let k = pb.koef.get(ch).map_or(0.0, |k| k[o]) * zisk;
+                            if k != 0.0 {
+                                for (y, x) in y.iter_mut().zip(self.pcm.iter()) {
+                                    *y += k * x;
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     for (y, x) in vystup[ch].iter_mut().zip(self.pcm.iter()) {
                         *y += zisk * x;
                     }
@@ -965,6 +1206,9 @@ impl DekoderAac {
         }
         for v in &mut self.stav_vazieb {
             v.banka.vynuluj();
+        }
+        if let Some(z) = self.pred_bankou.as_deref_mut() {
+            z.vynuluj();
         }
     }
 
@@ -1249,6 +1493,173 @@ mod skusky {
         // cieľ SCE so značkou 5 v rozložení nie je
         blok[2 + ics.len() + 5] = (5, 4);
         assert!(matches!(d.dekoduj(&bity(&blok), &mut v), Err(Chyba::PoskodeneData(_))));
+    }
+
+    /// H146: koeficienty 5.1 → stereo (ITU-R BS.775 normované na výkon ako `media::hdmi::zmiesanie_stereo`, H118)
+    /// v poradí kanálov dekodéra C, L, R, Ls, Rs, LFE.
+    const KOEF_51: [[f32; 2]; 6] =
+        [[0.5, 0.5], [0.707_106_77, 0.0], [0.0, 0.707_106_77], [0.5, 0.0], [0.0, 0.5], [0.0, 0.0]];
+
+    /// Pseudonáhodné čísla pre skúšky (LCG).
+    struct Nahoda(u64);
+
+    impl Nahoda {
+        fn dalsie(&mut self) -> u32 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) as u32
+        }
+        /// rovnomerne v ⟨−1, 1)
+        fn znamienkove(&mut self) -> f32 {
+            self.dalsie() as f32 / (1u64 << 30) as f32 - 1.0
+        }
+    }
+
+    /// Ďalšia sekvencia okien kanála podľa povolených prechodov (T403 tab. 2): po START len krátke, po krátkych
+    /// krátke alebo STOP, inak dlhé alebo START.
+    fn dalsia_sekvencia(predosla: SekvenciaOkien, n: &mut Nahoda, prepinat: bool) -> SekvenciaOkien {
+        use SekvenciaOkien::*;
+        let r = n.dalsie() % 4;
+        match predosla {
+            DlheStart => OsemKratkych,
+            OsemKratkych if r < 2 => OsemKratkych,
+            OsemKratkych => DlheStop,
+            _ if prepinat && r == 0 => DlheStart,
+            _ => LenDlhe,
+        }
+    }
+
+    /// H146 (c): zmiešanie pred bankou = banky po kanáloch a zmiešanie po nich tými istými koeficientmi – aj pri
+    /// prepínaní sekvencií a tvarov okien po kanáloch uprostred toku (skupiny sa menia rámec po rámci), pri kanáli
+    /// mimo bloku a po resete. Odchýlka len zo zaokrúhlenia `f32` (najviac tisíciny najnižšieho bitu 16-bitového
+    /// zvuku); počet IMDCT: rovnaké okná 2 na blok namiesto 6.
+    #[test]
+    fn zmiesanie_pred_bankou_ako_po_banke() {
+        let mut kanaly: Vec<StavKanala> = (0..6)
+            .map(|i| StavKanala {
+                banka: BankaFiltrov::novy(),
+                sum: GeneratorSumu::pre_kanal(i),
+                spektrum: Box::new([0.0; DLZKA_RAMCA]),
+                ics: IcsInfo::default(),
+                tns: None,
+                v_bloku: true,
+            })
+            .collect();
+        let mut pb = PredBankou::nove(KOEF_51.to_vec());
+        let mut n = Nahoda(146);
+        let mut pcm = Box::new([0.0f32; DLZKA_RAMCA]);
+        let mut v = Vec::new();
+        let (mut najviac, mut sucet_e, mut sucet_s, mut vzoriek) = (0f64, 0f64, 0f64, 0usize);
+        let mut kratkych = 0;
+        for ramec in 0..600 {
+            // 0–99 všetky kanály dlhé a sínus; 100–399 sekvencie a tvary náhodne po kanáloch; 400–599 tvary po
+            // pároch, raz kanál mimo bloku; 300 reset
+            let faza = ramec / 100;
+            if ramec == 300 {
+                pb.vynuluj();
+                kanaly.iter_mut().for_each(|k| k.banka.vynuluj());
+            }
+            let tvar_bloku = TvarOkna::z_bitu((n.dalsie() % 2) as u8);
+            for (c, k) in kanaly.iter_mut().enumerate() {
+                k.v_bloku = !(ramec == 450 && c == 3);
+                k.ics.sekvencia = match faza {
+                    0 => SekvenciaOkien::LenDlhe,
+                    _ => dalsia_sekvencia(k.ics.sekvencia, &mut n, true),
+                };
+                k.ics.tvar = match faza {
+                    0 => TvarOkna::Sinus,
+                    1..=3 => TvarOkna::z_bitu((n.dalsie() % 2) as u8),
+                    _ if c % 2 == 1 => tvar_bloku,
+                    _ => TvarOkna::z_bitu((n.dalsie() % 2) as u8),
+                };
+                kratkych += usize::from(k.ics.sekvencia == SekvenciaOkien::OsemKratkych);
+                // spektrum klesajúce s frekvenciou, hlasitosť po rámcoch (−40 až 0 dB pod ~−10 dBFS)
+                let hlas = 400_000.0 * 10f32.powf(-2.0 * (n.dalsie() % 100) as f32 / 100.0);
+                for (i, x) in k.spektrum.iter_mut().enumerate() {
+                    let f = if k.ics.sekvencia == SekvenciaOkien::OsemKratkych { i % 128 * 8 } else { i };
+                    *x = hlas * n.znamienkove() / (1.0 + f as f32 / 64.0);
+                }
+            }
+            // referencia: banky po kanáloch (ako dekódovanie bez voľby), zmiešanie po banke v f64
+            let mut ref_l = vec![0f64; DLZKA_RAMCA];
+            let mut ref_r = vec![0f64; DLZKA_RAMCA];
+            for (c, k) in kanaly.iter_mut().enumerate().filter(|(_, k)| k.v_bloku) {
+                k.banka.syntetizuj(&k.spektrum, k.ics.sekvencia, k.ics.tvar, &mut pcm);
+                for (i, x) in pcm.iter().enumerate() {
+                    let x = f64::from(x * NA_JEDNOTKU);
+                    ref_l[i] += f64::from(KOEF_51[c][0]) * x;
+                    ref_r[i] += f64::from(KOEF_51[c][1]) * x;
+                }
+            }
+            let pred = pb.transformacii;
+            pb.syntetizuj(&kanaly, 6, &mut v).unwrap();
+            assert_eq!((v.len(), v[0].len()), (2, DLZKA_RAMCA));
+            if faza == 0 {
+                assert_eq!(pb.transformacii - pred, 2, "rovnaké okná: 2 IMDCT namiesto 6");
+            }
+            assert!(pb.transformacii - pred <= 5, "najviac 5 IMDCT (LFE sa nesyntetizuje)");
+            if ramec == 450 || ramec == 451 {
+                // kanál mimo bloku (poškodený tok): banka po kanáloch drží jeho prekrytie až do ďalšieho bloku
+                // s kanálom, zmiešané prekrytie ho vydá hneď – líši sa len tento a nasledujúci rámec
+                continue;
+            }
+            for (vy, re) in v.iter().zip([&ref_l, &ref_r]) {
+                for (&a, &b) in vy.iter().zip(re.iter()) {
+                    let e = (f64::from(a) - b) * 32768.0;
+                    najviac = najviac.max(e.abs());
+                    sucet_e += e * e;
+                    sucet_s += b * b * 32768.0 * 32768.0;
+                    vzoriek += 1;
+                }
+            }
+        }
+        assert!(kratkych > 300, "krátke okná: {kratkych}");
+        let snr = 10.0 * (sucet_s / sucet_e.max(1e-30)).log10();
+        let rms = (sucet_e / vzoriek as f64).sqrt();
+        eprintln!("H146 pred bankou: najviac {najviac:.5} LSB16, RMS {rms:.6} LSB16, SNR {snr:.1} dB");
+        assert!(najviac < 0.02 && snr > 120.0, "najviac {najviac} LSB16, SNR {snr} dB");
+        // počet kanálov iný než koeficienty → chyba, nie pád
+        assert!(matches!(pb.syntetizuj(&kanaly, 5, &mut v), Err(Chyba::PoskodeneData(_))));
+    }
+
+    /// H146: voľba sa zapne len pred prvým blokom, bez SBR/PS a s rozumnými koeficientmi; zapnutá s iným počtom
+    /// kanálov v toku → chyba bloku, náhodné bloky bez pádu.
+    #[test]
+    fn zmiesanie_pred_bankou_podmienky() {
+        let k = hlavicka_adts(&adts(100, false)).unwrap().konfiguracia;
+        let k51 = KonfiguraciaAac { konfiguracia_kanalov: 6, ..k.clone() };
+        let mut d = DekoderAac::novy(k51.clone()).unwrap();
+        assert!(d.transformacii_pred_bankou().is_none(), "predvolene vypnuté");
+        assert!(!d.zmiesavaj_na_stereo_pred_bankou(&KOEF_51[..2]), "menej ako 3 kanály");
+        assert!(!d.zmiesavaj_na_stereo_pred_bankou(&[[0.0; 2]; 6]), "všetky nulové");
+        assert!(!d.zmiesavaj_na_stereo_pred_bankou(&[[f32::NAN, 0.0]; 6]), "nekonečné");
+        assert!(d.zmiesavaj_na_stereo_pred_bankou(&KOEF_51));
+        assert!(d.zmiesavaj_na_stereo_pred_bankou(&KOEF_51), "raz zapnutá ostane");
+        assert_eq!(d.transformacii_pred_bankou(), Some((0, 0)));
+        // HE-AAC: SBR pracuje s časovým signálom kanála – nie
+        let mut he = DekoderAac::novy(KonfiguraciaAac { sbr: Some(88_200), ..k51.clone() }).unwrap();
+        assert!(!he.zmiesavaj_na_stereo_pred_bankou(&KOEF_51));
+        // po dekódovanom bloku už nie (prekrytie bánk po kanáloch by sa stratilo)
+        let (blok, _) = blok_he(false);
+        let mut po = DekoderAac::novy(k51.clone()).unwrap();
+        let mut v = Vec::new();
+        let _ = po.dekoduj(&blok, &mut v);
+        assert!(!po.zmiesavaj_na_stereo_pred_bankou(&KOEF_51));
+        // tok s 1 kanálom pri koeficientoch pre 6 → chyba bloku (ako nezhoda kanálov v `media`)
+        assert!(matches!(d.dekoduj(&blok, &mut v), Err(Chyba::PoskodeneData(_))));
+        // náhodné bloky so zapnutou voľbou: bez pádu, výstup 2 kanály po 1024 alebo chyba
+        let mut d = DekoderAac::novy(k51).unwrap();
+        assert!(d.zmiesavaj_na_stereo_pred_bankou(&KOEF_51));
+        let mut n = Nahoda(7);
+        for i in 0..2000 {
+            let dlzka = 1 + (n.dalsie() as usize + i) % 900;
+            let mut b: Vec<u8> = (0..dlzka).map(|_| n.dalsie() as u8).collect();
+            if i % 2 == 0 {
+                b[0] = if i % 4 == 0 { 0x00 } else { 0x20 } | (b[0] & 0x0F);
+            }
+            if d.dekoduj(&b, &mut v).is_ok() {
+                assert!(v.len() == 2 && v.iter().all(|c| c.len() == 1024 && c.iter().all(|s| s.is_finite())));
+            }
+        }
     }
 
     /// Poškodené údaje nesmú dekodér zhodiť: náhodné bloky aj bloky so začiatkom platného prvku.
