@@ -2331,6 +2331,12 @@ fn chyba_prehravaca(r: &str) -> bool {
 pub fn prikaz() -> i32 {
     // H62: čas štartu procesu Domova (riadok `TV štart Domova` / návrat po hybride)
     let start = std::time::Instant::now();
+    // H156 (nález H155 d3): panika ktoréhokoľvek vlákna Domova do denníka – stderr procesu nikam nevedie. Len meno
+    // vlákna a miesto v kóde, nie text paniky (mohla by v ňom byť adresa či odpoveď servera)
+    std::panic::set_hook(Box::new(|i| {
+        let miesto = i.location().map(|m| format!("{}:{}", m.file(), m.line())).unwrap_or_default();
+        println!("TV PANIKA vlákno {} – {miesto}", std::thread::current().name().unwrap_or("?"));
+    }));
     // H17: vlákno služby sledovania pozretého (nastavenie od zberača na kartu, fronta hlásení) – hlásenia prehrávania
     // posiela hostiteľ prehrávača cez `pozrete::nahlas` (F/D)
     if !crate::pozrete::spusti_v_tv() {
@@ -2423,7 +2429,7 @@ const KONIEC_ZAMOK_TOKENOV: std::time::Duration = std::time::Duration::from_secs
 /// cez sieť (`https://` s overením servera a časom zo siete – R435), správy do kanála slučky. **H153:** len cez
 /// register procesu ([`jedine_vlakno_s3`]) – keď už vlákno beží (spustila ho skúška spojenia po štarte), vráti ho.
 fn spusti_s3(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::s3::PrikazS3>, String> {
-    jedine_vlakno_s3(&VLAKNO_S3, || {
+    jedine_vlakno_s3(&VLAKNO_S3, crate::s3::vlakno_zije, || {
         let disk = crate::s3::disk_karty().ok_or("karta s nastavením ORCHIDEA nie je")?;
         let miesto = crate::s3::OddielKarty::spustacieho_disku(&disk).map_err(|e| format!("karta: {e}"))?;
         vlakno_s3_na(miesto, odosli).map_err(|e| format!("vlákno: {e}"))
@@ -2470,14 +2476,22 @@ static VLAKNO_S3: Mutex<Option<mpsc::Sender<crate::s3::PrikazS3>>> = Mutex::new(
 
 /// **H153:** vlákno S3 z registra procesu `r`; bez neho ho **pod zámkom registra** spustí `spusti` – najviac jedno
 /// vlákno na proces (druhý volajúci počká na zámku a dostane to isté). Chyba spustenia sa nezapamätá (ďalší pokus
-/// pri ďalšom otvorení). Vráti vlákno a `true`, ak ho spustilo toto volanie.
+/// pri ďalšom otvorení). Vráti vlákno a `true`, ak ho spustilo toto volanie. **H156 (nález H155 d3):** vlákno, ktoré
+/// už nežije (`zije` – po panike), sa nahradí novým (riadok do denníka); predtým register držal mŕtve vlákno a S3
+/// do konca procesu neodpovedalo.
 fn jedine_vlakno_s3<T: Clone>(
     r: &Mutex<Option<T>>,
+    zije: impl Fn(&T) -> bool,
     spusti: impl FnOnce() -> Result<T, String>,
 ) -> Result<(T, bool), String> {
     let mut g = r.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(t) = g.as_ref() {
-        return Ok((t.clone(), false));
+    match g.as_ref() {
+        Some(t) if zije(t) => return Ok((t.clone(), false)),
+        Some(_) => {
+            println!("TV S3: vlákno S3 skončilo (panika) – spúšťam nové");
+            *g = None;
+        }
+        None => {}
     }
     let t = spusti()?;
     *g = Some(t.clone());
@@ -2485,9 +2499,14 @@ fn jedine_vlakno_s3<T: Clone>(
 }
 
 /// H71, H153: vlákno S3 procesu (spustené na pozadí alebo otvorením S3), ak ho slučka ešte nemá; nové nespúšťa.
+/// H156 (nález H155 d3): vlákno, ktoré už nežije (panika), slučka zahodí – ďalšie otvorenie S3 spustí nové.
 fn vlakno_s3_z_pozadia(s3_vlakno: &mut Option<mpsc::Sender<crate::s3::PrikazS3>>) {
+    if s3_vlakno.as_ref().is_some_and(|t| !crate::s3::vlakno_zije(t)) {
+        *s3_vlakno = None;
+    }
     if s3_vlakno.is_none() {
-        *s3_vlakno = VLAKNO_S3.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        *s3_vlakno =
+            VLAKNO_S3.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(crate::s3::vlakno_zije);
     }
 }
 
@@ -5262,7 +5281,7 @@ fn beh(
         // S3 z karty do RAM, zo servera v chlade – prvé kliknutie na Server médií bez čakania. H153: len cez register
         // procesu – keď vlastník otvoril S3 skôr, jeho vlákno dostane predohrev (nové sa nespustí – dve vlákna S3
         // by obnovili ten istý obnovovací token naraz)
-        let spustene = jedine_vlakno_s3(&VLAKNO_S3, || {
+        let spustene = jedine_vlakno_s3(&VLAKNO_S3, crate::s3::vlakno_zije, || {
             vlakno_s3_na(miesto, &tx_dlazdica).map_err(|e| format!("vlákno: {e}"))
         });
         let predohrev = match spustene {
@@ -6976,12 +6995,16 @@ mod skusky {
                 let (r, n, tx, b) = (register.clone(), spustenych.clone(), tx.clone(), start.clone());
                 std::thread::spawn(move || {
                     b.wait();
-                    let (t, nove) = jedine_vlakno_s3(&*r, || {
-                        n.fetch_add(1, Ordering::SeqCst);
-                        // spúšťanie trvá (karta, vlákno) – druhý medzitým príde
-                        std::thread::sleep(Duration::from_millis(100));
-                        Ok(tx)
-                    })
+                    let (t, nove) = jedine_vlakno_s3(
+                        &*r,
+                        |_| true,
+                        || {
+                            n.fetch_add(1, Ordering::SeqCst);
+                            // spúšťanie trvá (karta, vlákno) – druhý medzitým príde
+                            std::thread::sleep(Duration::from_millis(100));
+                            Ok(tx)
+                        },
+                    )
                     .unwrap();
                     t.send(i).unwrap();
                     nove
@@ -6996,13 +7019,57 @@ mod skusky {
         prislo.sort();
         assert_eq!(prislo, [0, 1], "obaja posielajú do toho istého vlákna");
         // ďalší (hlavná slučka po čase) – to isté vlákno, nič nové
-        let (_, nove) = jedine_vlakno_s3(&*register, || panic!("nové vlákno S3 navyše")).unwrap();
+        let (_, nove) = jedine_vlakno_s3(&*register, |_| true, || panic!("nové vlákno S3 navyše")).unwrap();
         assert!(!nove);
         // chyba spustenia sa nezapamätá
         let prazdny: Mutex<Option<mpsc::Sender<u32>>> = Mutex::new(None);
-        assert!(jedine_vlakno_s3(&prazdny, || Err("karta".into())).is_err());
+        assert!(jedine_vlakno_s3(&prazdny, |_| true, || Err("karta".into())).is_err());
         let (t2, _r2) = mpsc::channel::<u32>();
-        assert!(jedine_vlakno_s3(&prazdny, || Ok(t2)).unwrap().1);
+        assert!(jedine_vlakno_s3(&prazdny, |_| true, || Ok(t2)).unwrap().1);
+    }
+
+    /// **H156 (nález H155 d3):** vlákno S3 spadlo (panika) – register drží jeho `Sender`, ale prijímač je preč. Pred
+    /// H156 ho [`jedine_vlakno_s3`] vrátil ďalej (S3 do konca procesu neodpovedalo); teraz sa nahradí novým a
+    /// riadok o panike je v zázname vlákna.
+    #[test]
+    fn h156_mrtve_vlakno_s3_sa_nahradi() {
+        let d = std::env::temp_dir().join(format!("h156-panika-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let m = crate::s3::Priecinok(d.clone());
+        crate::s3::uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        let (stx, srx) = mpsc::channel::<crate::s3::SpravaS3>();
+        // klient sa nedá vytvoriť bez paniky – vlákno spadne pri prvom príkaze, ktorý ho potrebuje
+        let tx = crate::s3::spusti_vlakno(
+            m.clone(),
+            Box::new(|_: &crate::s3::Priecinok| lyra_s3::Schopnosti::nove()),
+            Box::new(|_, _, _| panic!("skúška H156 – panika vlákna S3")),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        assert!(crate::s3::vlakno_zije(&tx));
+        let register = Mutex::new(Some(tx.clone()));
+        tx.send(crate::s3::PrikazS3::Domov).unwrap();
+        let mut zaznam = Vec::new();
+        while let Ok(s) = srx.recv_timeout(Duration::from_secs(10)) {
+            if let crate::s3::SpravaS3::Zaznam(z) = s {
+                zaznam.push(z);
+            }
+        }
+        assert!(zaznam.iter().any(|z| z == crate::s3::PANIKA_VLAKNA_S3), "{zaznam:?}");
+        assert!(!crate::s3::vlakno_zije(&tx), "vlákno po panike skončilo");
+        let (novy, _r) = mpsc::channel::<crate::s3::PrikazS3>();
+        let (t, nove) = jedine_vlakno_s3(&register, crate::s3::vlakno_zije, || Ok(novy)).unwrap();
+        assert!(nove, "mŕtve vlákno nahradené novým");
+        assert!(crate::s3::vlakno_zije(&t));
+        let (t2, nove2) = jedine_vlakno_s3(&register, crate::s3::vlakno_zije, || panic!("navyše")).unwrap();
+        assert!(!nove2 && crate::s3::vlakno_zije(&t2));
+        let mut s3_vlakno = Some(tx);
+        // slučka zahodí mŕtve vlákno (zaregistrované nové si vezme až z ozajstného registra procesu)
+        vlakno_s3_z_pozadia(&mut s3_vlakno);
+        assert!(s3_vlakno.as_ref().is_none_or(crate::s3::vlakno_zije));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

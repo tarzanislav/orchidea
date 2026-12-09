@@ -2073,7 +2073,35 @@ pub enum PrikazS3 {
     /// **H83:** nastavenia sa zmenili mimo vlákna (telefón alebo PC – H79, Nastavenia TV): iná adresa servera =
     /// klient, pamäť domova (RAM aj `ORCHIDEA/PAMAT/S3/`), obrázky a index knižnice preč, potom `SpravaS3::Stav`
     ZmenaNastaveni,
+    /// **H156 (nález H155 d3):** nič – skúška, či vlákno žije ([`vlakno_zije`]: odoslanie zlyhá, keď vlákno skončilo,
+    /// napr. po panike). Nepočíta sa ako činnosť (obnova tokenu) a nepreruší párovanie.
+    Zije,
 }
+
+/// **H156 (nález H155 d3):** vlákno S3 ešte žije – prázdny príkaz [`PrikazS3::Zije`] prejde (po panike vlákna je
+/// prijímač preč a odoslanie zlyhá).
+pub fn vlakno_zije(t: &std::sync::mpsc::Sender<PrikazS3>) -> bool {
+    t.send(PrikazS3::Zije).is_ok()
+}
+
+/// **H156 (nález H155 d3):** stráž vlákna S3 – pri zániku počas paniky pošle riadok [`PANIKA_VLAKNA_S3`] do
+/// záznamu (vlákno potom skončí; register Domova ho pri ďalšom otvorení S3 nahradí – [`vlakno_zije`]).
+struct StrazPanikyS3(PosliPodZamkom);
+
+/// Posielanie správ vlákna S3 spoločné pre viac vlákien (plagáty, titulky, stráž paniky).
+type PosliPodZamkom = std::sync::Arc<std::sync::Mutex<Box<dyn Fn(SpravaS3) + Send>>>;
+
+impl Drop for StrazPanikyS3 {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            (self.0.lock().unwrap_or_else(|e| e.into_inner()))(SpravaS3::Zaznam(PANIKA_VLAKNA_S3.into()));
+        }
+    }
+}
+
+/// H156 (d3): riadok denníka po panike vlákna S3 (bez textu paniky – môže v ňom byť čokoľvek zo servera).
+pub const PANIKA_VLAKNA_S3: &str =
+    "S3: vlákno S3 skončilo po chybe (panika) – ďalšie otvorenie S3 spustí nové";
 
 /// R441: kandidáti na kľúč jazyka v `GET /me/track-preferences` – tvar rozhranie neurčuje ([H] A e073c4b);
 /// zapisuje sa len do kľúča, ktorý server už vrátil.
@@ -3871,10 +3899,13 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
     let posli_titulkov = std::sync::Arc::clone(&posli);
     let posli_titulkov: PosliZdielane =
         std::sync::Arc::new(move |s| (posli_titulkov.lock().unwrap_or_else(|e| e.into_inner()))(s));
+    // H156 (nález H155 d3): panika vlákna do záznamu (stderr procesu Domova nikam nevedie) – stráž pri zániku
+    let straz = StrazPanikyS3(std::sync::Arc::clone(&posli));
     let posli: Box<dyn Fn(SpravaS3) + Send> =
         Box::new(move |s| (posli.lock().unwrap_or_else(|e| e.into_inner()))(s));
     let pamat_kniznic = pamat_domova.kniznice();
     std::thread::Builder::new().name("s3".into()).spawn(move || {
+        let _straz = straz;
         let mut v = VlaknoS3::novy(
             miesto,
             profil,
@@ -3909,6 +3940,10 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                     },
                 },
             };
+            // H156 (d3): skúška, či vlákno žije – nič (ani činnosť pre obnovu tokenu)
+            if p == PrikazS3::Zije {
+                continue;
+            }
             if !z_fronty {
                 v.posledny_prikaz = Some(Instant::now());
             }
@@ -5276,7 +5311,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             PrikazS3::Stav => self.stav(),
             PrikazS3::Adresa(a) => self.adresa(a),
             PrikazS3::ZmenaNastaveni => self.zmena_nastaveni(true),
-            PrikazS3::Parovanie { .. } => {}
+            PrikazS3::Parovanie { .. } | PrikazS3::Zije => {}
             // H71: profil deň z pamäte vlákna; domov podmienene, do pamäte a s rozpisom času
             PrikazS3::Profil => self.profil_prikaz(),
             PrikazS3::Domov => self.domov(false),
@@ -6020,7 +6055,7 @@ fn cakaj_medzi_otazkami(
     loop {
         match rx.recv_timeout(koniec.saturating_duration_since(Instant::now())) {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return true,
-            Ok(PrikazS3::Predohrev) => {}
+            Ok(PrikazS3::Predohrev | PrikazS3::Zije) => {}
             Ok(iny) => {
                 *odlozeny = Some(iny);
                 return false;
