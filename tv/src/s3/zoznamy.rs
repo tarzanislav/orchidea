@@ -63,6 +63,18 @@ pub enum UdalostZoznamov {
     Chyba,
 }
 
+/// **H172 (bod 7):** pole mena nového zoznamu na serveri S3 (spoločné zadanie textu – klávesnica na obrazovke aj USB).
+pub const POLE_NOVEHO_ZOZNAMU: crate::zadanie::Pole = crate::zadanie::Pole {
+    nadpis: "s3.zoznamy.novy",
+    navod: Some("s3.zoznamy.novy_navod"),
+    napoveda: Some("s3.zoznamy.meno"),
+    klavesnica: crate::zadanie::DruhKlavesnice::Text,
+    skryte: false,
+    povinne: true,
+    potvrdit: "s3.zoznamy.vytvorit",
+    spat: "s3.spat_zrusit",
+};
+
 /// Príkaz pre hostiteľa.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrikazZoznamov {

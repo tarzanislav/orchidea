@@ -52,8 +52,8 @@ pub use prepojenie::{ObrazovkaPrepojenia, StavObrazovkyPrepojenia, UdalostPrepoj
 pub use titulky::{TitulkyS3, UdalostTitulkov};
 pub use titulky_pgs::TitulkyPgs;
 pub use zoznamy::{
-    CielZoznamov, DruhZoznamu, OdozvaZoznamov, PrikazZoznamov, UdalostZoznamov, ZameranieZoznamov,
-    ZoznamTitulov, ZoznamyS3,
+    CielZoznamov, DruhZoznamu, OdozvaZoznamov, POLE_NOVEHO_ZOZNAMU, PrikazZoznamov, UdalostZoznamov,
+    ZameranieZoznamov, ZoznamTitulov, ZoznamyS3,
 };
 
 use crate::navigacia::Obdlznik;

@@ -2128,6 +2128,8 @@ pub enum PrikazS3 {
     NahodneNavrhy { filtre: Box<orchidea_tv::s3::FiltreNahodneho>, vynechat: Vec<String> },
     /// **H172:** zásobník kandidátov vopred (zmena filtra, otvorenie Náhodného výberu) – bez odpovede
     NahodneVopred(Box<orchidea_tv::s3::FiltreNahodneho>),
+    /// **H172 (bod 7):** nový vlastný zoznam na serveri S3 s týmto menom; potom Moje zoznamy znova
+    NovyZoznam(String),
     /// **H172 (bod 4):** obľúbené / chcem vidieť na serveri (`PUT/DELETE /items/{id}/favorite|watchlist`);
     /// `detail` = potom nový detail (server potvrdí stav) → [`SpravaS3::Oznacene`]
     Oznac { polozka: String, co: orchidea_tv::s3::Oznacenie, zapnut: bool, detail: bool },
@@ -4986,6 +4988,9 @@ struct VlaknoS3<M> {
     predvolby_stop: Option<(Instant, Option<PredvolbyStop>)>,
 }
 
+/// **H172 (bod 7):** najdlhšie meno nového zoznamu (znakov).
+const NAJDLHSIE_MENO_ZOZNAMU: usize = 60;
+
 /// **H168:** predvoľby stôp servera sa pred filmom pýtajú znova najskôr po tomto čase (zmena v nastaveniach S3 na
 /// TV ich zabudne hneď).
 const PLATNOST_PREDVOLIEB: Duration = Duration::from_secs(30 * 60);
@@ -6616,6 +6621,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
             PrikazS3::NahodneNavrhy { filtre, vynechat } => self.nahodne_navrhy(&filtre, &vynechat),
             PrikazS3::NahodneVopred(filtre) => self.nahodne_vopred(&filtre),
+            // H172 (bod 7): nový zoznam na serveri (nie je idempotentný – po chybe sa neopakuje); Moje zoznamy znova
+            PrikazS3::NovyZoznam(meno) => {
+                let r = match self.klient() {
+                    Some(k) => k.zoznam_novy(&meno, None, None).map(|_| ()),
+                    None => Err(lyra_s3::Chyba::Nesparovane),
+                };
+                (self.posli)(SpravaS3::Zaznam(match &r {
+                    Ok(()) => "S3: nový zoznam vytvorený na serveri".to_string(),
+                    Err(e) => format!("S3: nový zoznam – chyba ({})", druh_chyby(e)),
+                }));
+                self.zoznamy();
+            }
             PrikazS3::Oznac { polozka, co, zapnut, detail } => {
                 use orchidea_tv::s3::Oznacenie as O;
                 let r = match self.klient() {
@@ -7708,6 +7725,8 @@ enum ObrazovkaS3 {
     Prepojenie(Box<orchidea_tv::s3::ObrazovkaPrepojenia>, String),
     /// Moje zoznamy (C `ZoznamyS3`) – zoznamy zo služby sledovania
     Zoznamy(Box<orchidea_tv::s3::ZoznamyS3>),
+    /// **H172 (bod 7):** meno nového zoznamu na serveri S3 (spoločné zadanie textu)
+    NovyZoznam(Box<orchidea_tv::zadanie::ZadanieTextu>),
 }
 
 /// Čo má hostiteľ urobiť po kroku relácie.
@@ -8518,6 +8537,7 @@ impl RelaciaS3 {
             ObrazovkaS3::Nastavenia(n) => Some(n.kresli(v, self.mierka)),
             ObrazovkaS3::Prepojenie(o, _) => Some(o.kresli(v, self.mierka)),
             ObrazovkaS3::Zoznamy(z) => Some(z.kresli(v, self.mierka)),
+            ObrazovkaS3::NovyZoznam(z) => Some(z.kresli(v, self.mierka)),
         }
     }
 
@@ -8525,7 +8545,7 @@ impl RelaciaS3 {
     /// v SMS a USB klávesnica.
     pub fn pise_text(&self) -> bool {
         match &self.obrazovka {
-            ObrazovkaS3::Adresa(_) => true,
+            ObrazovkaS3::Adresa(_) | ObrazovkaS3::NovyZoznam(_) => true,
             ObrazovkaS3::Kniznica(k) => k.zalozka() == orchidea_tv::s3::Zalozka::Hladat,
             _ => false,
         }
@@ -9080,6 +9100,25 @@ impl RelaciaS3 {
             ObrazovkaS3::Ziadna if k == Kluc::Spat => orchidea_tv::s3::AkciaS3::Zavriet,
             ObrazovkaS3::Ziadna => return v,
             ObrazovkaS3::Adresa(o) => o.udalost(orchidea_tv::s3::UdalostAdresy::Kluc(k)),
+            ObrazovkaS3::NovyZoznam(z) => {
+                use orchidea_tv::zadanie::{OdozvaZadania as O, UdalostZadania};
+                match z.udalost(UdalostZadania::Kluc(k)) {
+                    O::Nic => {}
+                    O::Prekresli(_) => v.krok = KrokS3::Kresli,
+                    O::Spat => self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, &mut v),
+                    O::Hotovo(meno) => {
+                        // meno zoznamu do denníka nie (súkromné) – len dĺžka
+                        v.zaznam.push(format!(
+                            "S3: Moje zoznamy – nový zoznam (meno {} znakov)",
+                            meno.chars().count()
+                        ));
+                        v.prikazy.push(PrikazS3::NovyZoznam(meno));
+                        self.pamat_kniznic.zabudni_zoznamy();
+                        self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, &mut v);
+                    }
+                }
+                return v;
+            }
             ObrazovkaS3::Parovanie(o) => o.udalost(orchidea_tv::s3::UdalostParovania::Kluc(k)),
             ObrazovkaS3::Domov(d) => d.udalost(orchidea_tv::s3::UdalostDomovaS3::Kluc(k)),
             ObrazovkaS3::Kniznica(kn) => kn.udalost(orchidea_tv::s3::UdalostKniznice::Kluc(k)),
@@ -9173,12 +9212,33 @@ impl RelaciaS3 {
                 self.otvor(ObrazovkaS3::Kniznica(Box::new(k)), v);
                 self.ziadosti(v, false);
             }
+            // H172 (bod 7): zoznamy zo servera S3 – meno nového zoznamu; služba sledovania je len na čítanie
+            Some(P::Novy) if self.zoznamy_servera() => {
+                let z = orchidea_tv::zadanie::ZadanieTextu::nove(
+                    self.stupnica,
+                    orchidea_tv::s3::POLE_NOVEHO_ZOZNAMU,
+                    None,
+                )
+                .s_najdlhsou(NAJDLHSIE_MENO_ZOZNAMU);
+                v.zaznam.push("S3: Moje zoznamy – nový zoznam: meno".into());
+                self.otvor(ObrazovkaS3::NovyZoznam(Box::new(z)), v);
+            }
             Some(P::Novy) => v.zaznam.push(
                 "S3: Moje zoznamy – nový zoznam sa nevytvára (služba sledovania len na čítanie)".into(),
             ),
             Some(P::Znova) => v.prikazy.push(PrikazS3::Zoznamy),
             Some(P::Zavriet) => self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, v),
             Some(P::Otvor(_)) | None => {}
+        }
+    }
+
+    /// **H172 (bod 7):** Moje zoznamy na obrazovke sú zo servera S3 (nie zo služby sledovania)?
+    fn zoznamy_servera(&self) -> bool {
+        match &self.obrazovka {
+            ObrazovkaS3::Zoznamy(z) => {
+                z.zoznamy().is_some_and(|x| x.iter().any(|x| x.id.starts_with(PREDPONA_ZOZNAMU_SERVERA)))
+            }
+            _ => false,
         }
     }
 
@@ -17186,6 +17246,51 @@ mod skusky {
         });
         assert!(v.prikazy.iter().any(|p| matches!(p, PrikazS3::PolozkyZoznamu { .. })), "{:?}", v.prikazy);
         assert_ne!(v.krok, KrokS3::Nic);
+        // bod 7: Nový zoznam pri zoznamoch servera – meno (USB klávesnica alebo klávesnica na obrazovke) → príkaz
+        // vláknu, späť na Moje zoznamy; meno nie je v denníku
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::MojeZoznamy, &mut v);
+        r.sprava(SpravaS3::Zoznamy(orchidea_tv::s3::UdalostZoznamov::Zoznamy(k.clone())));
+        let mut v = VysledokS3::nic();
+        r.odozva_zoznamov(
+            orchidea_tv::s3::OdozvaZoznamov {
+                prikaz: Some(orchidea_tv::s3::PrikazZoznamov::Novy),
+                prekresli: None,
+            },
+            &mut v,
+        );
+        assert!(matches!(r.obrazovka, ObrazovkaS3::NovyZoznam(_)) && r.pise_text());
+        r.kluc(Kluc::Znak('K'));
+        r.kluc(Kluc::Znak('i'));
+        let v = r.kluc(Kluc::Ok);
+        assert_eq!(v.prikazy, [PrikazS3::NovyZoznam("Ki".into())]);
+        assert!(v.zaznam.iter().all(|z| !z.contains("Ki")), "{:?}", v.zaznam);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)));
+        // Späť zruší bez príkazu
+        let mut v = VysledokS3::nic();
+        r.odozva_zoznamov(
+            orchidea_tv::s3::OdozvaZoznamov {
+                prikaz: Some(orchidea_tv::s3::PrikazZoznamov::Novy),
+                prekresli: None,
+            },
+            &mut v,
+        );
+        let v = r.kluc(Kluc::Spat);
+        assert!(v.prikazy.is_empty() && matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)));
+    }
+
+    /// **H172 (bod 7):** vlákno – nový zoznam na server (`POST /me/lists`), potom Moje zoznamy znova; meno nie je
+    /// v denníku.
+    #[test]
+    fn h172_novy_zoznam_vo_vlakne() {
+        let (mut v, log, spravy, _, d) = vlakno_h181("h172-novy-zoznam", 10);
+        v.prikaz(PrikazS3::NovyZoznam("Tajne meno".into()));
+        let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| x.1.clone()).collect();
+        assert_eq!(cesty.iter().filter(|c| *c == "/api/v1/me/lists").count(), 2, "{cesty:?}");
+        let z = zaznamy_h181(&spravy);
+        assert!(z.iter().any(|z| z.starts_with("S3: nový zoznam")), "{z:?}");
+        assert!(z.iter().all(|z| !z.contains("Tajne")), "{z:?}");
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]
