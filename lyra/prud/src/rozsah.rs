@@ -145,6 +145,8 @@ struct Spolocne {
     poziadaviek: AtomicU64,
     opakovani: AtomicU64,
     vymen: AtomicU64,
+    /// H175 d4: server na úsek `bytes=od-po` odpovedal 200 – ďalej len `bytes=od-` (ako pred H169)
+    bez_usekov: AtomicBool,
 }
 
 impl Spolocne {
@@ -276,6 +278,7 @@ impl ZdrojRozsahu {
             poziadaviek: AtomicU64::new(0),
             opakovani: AtomicU64::new(0),
             vymen: AtomicU64::new(0),
+            bez_usekov: AtomicBool::new(false),
         });
         let mut pokus = 0;
         let o = loop {
@@ -364,7 +367,11 @@ impl ZdrojRozsahu {
     fn ziadaj(&self, od: u64, usek: u64) -> Vysledok<Prud> {
         let mut pokus = 0u32;
         let mut vymen = 0u32;
-        let po = if usek == 0 { None } else { Some(od.saturating_add(usek - 1).min(self.dlzka - 1)) };
+        let mut po = if usek == 0 || self.sp.bez_usekov.load(Ordering::Relaxed) {
+            None
+        } else {
+            Some(od.saturating_add(usek - 1).min(self.dlzka - 1))
+        };
         loop {
             self.sp.poziadaviek.fetch_add(1, Ordering::Relaxed);
             let otvarac = self.sp.otvarac().clone();
@@ -390,6 +397,14 @@ impl ZdrojRozsahu {
                     }
                     let koniec = r.po.saturating_add(1).min(self.dlzka);
                     return Ok(Prud { od, poz: od, koniec, usek: koniec < self.dlzka, telo: o.telo });
+                }
+                // **H175 d4:** server vie len `bytes=od-` (na úsek celý súbor 200) – hneď znova bez úseku a ďalej už
+                // len tak; 200 aj potom = zmena súboru alebo koniec čítania od pozície (nižšie)
+                Ok(o) if o.stav == 200 && po.is_some() => {
+                    drop(o);
+                    self.sp.bez_usekov.store(true, Ordering::Relaxed);
+                    po = None;
+                    continue;
                 }
                 // `If-Range` nesedí (súbor sa zmenil) alebo server prestal čítať od pozície
                 Ok(o) if o.stav == 200 => {
@@ -644,6 +659,44 @@ pub(crate) mod skusky {
             Otvorenie::Rozsah(z) => z,
             Otvorenie::BezRozsahu(o) => panic!("čakal sa rozsah, prišlo {o:?}"),
         }
+    }
+
+    /// **H175 d4:** server, ktorý úsek `bytes=od-po` nevie (odpovie 200 s celým súborom), ale `bytes=od-` áno – čítanie
+    /// po skoku ide ďalej bez úsekov ako pred H169, dáta sedia. Pred opravou: „server prestal čítať od pozície“.
+    #[test]
+    fn h175_server_bez_usekov() {
+        struct LenOtvorene(Arc<PametovyServer>, Mutex<Vec<String>>);
+        impl Otvarac for LenOtvorene {
+            fn otvor(&self, od: u64, znacka: Option<&str>) -> Vysledok<OdpovedRozsahu> {
+                self.1.lock().unwrap().push(format!("{od}-"));
+                OtvaracServera(self.0.clone()).otvor(od, znacka)
+            }
+            fn otvor_usek(&self, od: u64, po: u64, _: Option<&str>) -> Vysledok<OdpovedRozsahu> {
+                self.1.lock().unwrap().push(format!("{od}-{po}"));
+                let d = self.0.data.lock().unwrap().clone();
+                Ok(OdpovedRozsahu {
+                    stav: 200,
+                    rozsah: None,
+                    dlzka_tela: Some(d.len() as u64),
+                    znacka: None,
+                    telo: Box::new(std::io::Cursor::new(d)),
+                })
+            }
+        }
+        let d = data(100_000);
+        let s = PametovyServer::novy(d.clone(), Some("\"v1\""));
+        let o = Arc::new(LenOtvorene(s, Mutex::new(Vec::new())));
+        let z = match ZdrojRozsahu::otvor(o.clone(), rychle()).unwrap() {
+            Otvorenie::Rozsah(z) => z,
+            Otvorenie::BezRozsahu(o) => panic!("{o:?}"),
+        };
+        let mut b = vec![0u8; 3000];
+        for p in [0u64, 50_000, 90_000, 10_000, 60_000] {
+            z.citaj_presne(p, &mut b).unwrap();
+            assert_eq!(b[..], d[p as usize..p as usize + 3000]);
+        }
+        let r = o.1.lock().unwrap().clone();
+        assert_eq!(r.iter().filter(|x| !x.ends_with('-')).count(), 1, "úsek len raz: {r:?}");
     }
 
     #[test]
