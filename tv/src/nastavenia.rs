@@ -43,6 +43,7 @@ use crate::navigacia::Obdlznik;
 use crate::s3::detail::skrat;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
+use crate::vianoce::VolbaVianoc;
 use orchidea_lokalizacia::{KalendarMien, cislo, datum_cislami};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
@@ -210,6 +211,8 @@ pub struct UdajeSystemu {
     pub meno_sledovania: Option<String>,
     /// šetrič obrazovky (vlastník 7. 12. – rodinný album)
     pub setric: NastaveniaSetrica,
+    /// H174: vianočný vzhľad (Automaticky / Vždy / Nikdy)
+    pub vianoce: VolbaVianoc,
 }
 
 impl Default for UdajeSystemu {
@@ -233,6 +236,7 @@ impl Default for UdajeSystemu {
             api_sledovanie: None,
             meno_sledovania: None,
             setric: NastaveniaSetrica::default(),
+            vianoce: VolbaVianoc::default(),
         }
     }
 }
@@ -269,6 +273,8 @@ pub enum PrikazSystemu {
     Setric(NastaveniaSetrica),
     /// **H173:** šetrič hneď (riadok „Vyskúšať šetrič“) – kláves ho ukončí a vráti Nastavenia
     SetricUkazka,
+    /// H174: vianočný vzhľad – hostiteľ uloží voľbu a hneď vymení tému (zlatý rámik, ozdoby)
+    Vianoce(VolbaVianoc),
     Zavriet,
 }
 
@@ -302,8 +308,8 @@ pub enum RiadokSystemu {
     VelkostPisma,
     Televizor,
     VystupZvuku,
+    /// pripojenie a adresa IP v jednom riadku (H174 po kontrole H183, D2 – skupina Sieť má jeden riadok)
     Pripojenie,
-    AdresaIp,
     Doplnky,
     ZdrojeIptv,
     ServerMedii,
@@ -316,6 +322,8 @@ pub enum RiadokSystemu {
     ApiTmdb,
     /// H68: služba sledovania
     ApiSledovanie,
+    /// H174: vianočný vzhľad (v skupine Obraz)
+    Vianoce,
     /// šetrič obrazovky: druh, po koľkých minútach, interval fotiek, prelínanie, hodiny
     SetricDruh,
     SetricPo,
@@ -338,7 +346,6 @@ impl RiadokSystemu {
             RiadokSystemu::Televizor => "nastavenia.televizor",
             RiadokSystemu::VystupZvuku => "nastavenia.vystup_zvuku",
             RiadokSystemu::Pripojenie => "nastavenia.pripojenie",
-            RiadokSystemu::AdresaIp => "nastavenia.adresa_ip",
             RiadokSystemu::Doplnky => "nastavenia.doplnky",
             RiadokSystemu::ZdrojeIptv => "nastavenia.zdroje_iptv",
             RiadokSystemu::ServerMedii => "aplikacia.server_medii",
@@ -348,6 +355,7 @@ impl RiadokSystemu {
             RiadokSystemu::ApiTelefon => "nastavenia.api.telefon",
             RiadokSystemu::ApiTmdb => "nastavenia.api.tmdb",
             RiadokSystemu::ApiSledovanie => "nastavenia.api.sledovanie",
+            RiadokSystemu::Vianoce => "nastavenia.vianoce",
             RiadokSystemu::SetricDruh => "nastavenia.setric.druh",
             RiadokSystemu::SetricPo => "nastavenia.setric.po",
             RiadokSystemu::SetricInterval => "nastavenia.setric.interval",
@@ -396,8 +404,10 @@ pub struct NastaveniaSystemu {
     posun_y: f32,
     /// H170: poloha prvkov na stránke (pred posunom nadol) – [`NastaveniaSystemu::rozloz`]
     poloha: Vec<Obdlznik>,
-    /// H170: prvý prvok druhého stĺpca (`prvky.len()` = jeden stĺpec)
-    rozdel: usize,
+    /// H170: prvé prvky ďalších stĺpcov (prázdne = jeden stĺpec); H174 (D2 kontroly H183): dva alebo tri stĺpce
+    rozdel: Vec<usize>,
+    /// H174: počet stĺpcov, pre ktorý sa rozkladá (šírka stĺpca a zalomenie poznámok)
+    stlpcov_n: usize,
 }
 
 /// Text voľby veľkosti písma (vzdialenosť diváka v zátvorke).
@@ -454,7 +464,8 @@ impl NastaveniaSystemu {
             okno: OknoSystemu::Ziadne,
             posun_y: 0.0,
             poloha: Vec::new(),
-            rozdel: 0,
+            rozdel: Vec::new(),
+            stlpcov_n: 1,
         };
         n.zostav(None);
         n
@@ -467,7 +478,7 @@ impl NastaveniaSystemu {
 
     /// H170: počet stĺpcov skupín (1 alebo 2).
     pub fn stlpcov(&self) -> usize {
-        if self.rozdel < self.prvky.len() { 2 } else { 1 }
+        self.rozdel.len() + 1
     }
 
     /// H170: stĺpec riadka `r` (0, 1); `None` = riadok na obrazovke nie je.
@@ -526,6 +537,9 @@ impl NastaveniaSystemu {
         if u.televizor.is_some() {
             p.push(Prvok::Riadok(R::Televizor));
         }
+        // H174: vianočný vzhľad (Automaticky / Vždy / Nikdy) – v skupine Obraz, bez vlastného nadpisu: všetky
+        // nastavenia ostanú na jednej obrazovke (H170, 02 pri bežnom písme)
+        p.push(Prvok::Riadok(R::Vianoce));
         if !u.vystupy_zvuku.is_empty() {
             p.push(Prvok::Nadpis("nastavenia.skupina.zvuk"));
             p.push(Prvok::Riadok(R::VystupZvuku));
@@ -546,10 +560,8 @@ impl NastaveniaSystemu {
         // H173: šetrič hneď – bez čakania na „Zapnúť po“
         p.push(Prvok::Riadok(R::SetricUkazka));
         p.push(Prvok::Nadpis("nastavenia.skupina.siet"));
+        // H174 (D2 kontroly H183): pripojenie aj adresa IP v jednom riadku – všetky nastavenia na jednej obrazovke
         p.push(Prvok::Riadok(R::Pripojenie));
-        if u.adresa_ip.is_some() {
-            p.push(Prvok::Riadok(R::AdresaIp));
-        }
         p.extend([
             Prvok::Nadpis("nastavenia.skupina.zdroje"),
             Prvok::Riadok(R::ServerMedii),
@@ -589,7 +601,9 @@ impl NastaveniaSystemu {
     /// Výška riadka – H170: riadok TV ([`orchidea_vzhlad::miery::TV_TLACIDLO`] 72 bodov) v hustej stupnici.
     fn vyska_riadku(&self) -> f32 {
         let st = &self.stupnica;
-        st.rozmer(72.0).max((HORE - DOLE) * st.text.velkost + st.rozmer(20.0))
+        // H174 (D2 kontroly H183): hustejší zvislý rytmus – riadok 64 bodov, okraj okolo textu 12 bodov (predtým
+        // 72 a 20); medzera pre rámik zamerania ostáva
+        st.rozmer(64.0).max((HORE - DOLE) * st.text.velkost + st.rozmer(12.0))
     }
 
     /// H170: medzera pod riadkom – rámik zamerania (odstup 4 a hrúbka 4 body, nemení sa so stupnicou) a ešte
@@ -606,7 +620,8 @@ impl NastaveniaSystemu {
     /// Výška nadpisu skupiny – pod textom miesto na rámik zameraného riadka pod ním (H170: aspoň rámik).
     fn vyska_nadpisu(&self) -> f32 {
         let st = &self.stupnica;
-        (HORE - DOLE) * st.popis.velkost + st.rozmer(20.0) + self.pod_nadpisom()
+        // H174 (D2 kontroly H183): hustejšie – nad textom nadpisu 14 bodov (predtým 20)
+        (HORE - DOLE) * st.popis.velkost + st.rozmer(14.0) + self.pod_nadpisom()
     }
 
     /// H170: medzera medzi textom nadpisu skupiny a jej prvým riadkom (aspoň rámik zamerania a 4 body).
@@ -667,7 +682,19 @@ impl NastaveniaSystemu {
 
     /// H170: šírka stĺpca pri dvoch stĺpcoch – celá bezpečná plocha akcie bez medzery a posuvníka.
     fn sirka_dvoch(&self) -> f32 {
-        ((W - 2.0 * OKRAJ_X - self.medzera_stlpcov() - self.miesto_posuvnika()) / 2.0).floor()
+        self.sirka_pri(2)
+    }
+
+    /// H174 (D2 kontroly H183): šírka stĺpca pri `n` stĺpcoch (celá bezpečná plocha akcie bez medzier a posuvníka).
+    fn sirka_pri(&self, n: usize) -> f32 {
+        let n = n.max(1) as f32;
+        ((W - 2.0 * OKRAJ_X - (n - 1.0) * self.medzera_stlpcov() - self.miesto_posuvnika()) / n).floor()
+    }
+
+    /// H174 (D2 kontroly H183): najviac stĺpcov – toľko, koľko ich má šírku na riadok (meno a hodnota, 760 bodov
+    /// hustej stupnice), najviac tri.
+    fn najviac_stlpcov(&self) -> usize {
+        (2..=3).rev().find(|&n| self.sirka_pri(n) >= self.stupnica.rozmer(760.0)).unwrap_or(1)
     }
 
     /// H170: dva stĺpce, keď sa do stĺpca zmestí riadok (meno a hodnota – 760 bodov hustej stupnice; pri
@@ -679,8 +706,8 @@ impl NastaveniaSystemu {
     /// Šírka stĺpca zoznamu: pri dvoch stĺpcoch polovica plochy; pri jednom 900 bodov hustej stupnice (vpravo
     /// ostane miesto pre výber – režim obrazu s „odporúčané“ sa doň zmestí).
     fn sirka(&self) -> f32 {
-        if self.dva_stlpce() {
-            self.sirka_dvoch()
+        if self.stlpcov_n >= 2 {
+            self.sirka_pri(self.stlpcov_n)
         } else {
             self.stupnica.rozmer(900.0).min(W - 2.0 * OKRAJ_X - self.miesto_posuvnika())
         }
@@ -693,7 +720,7 @@ impl NastaveniaSystemu {
 
     /// H170: stĺpec prvku `i`.
     fn stlpec(&self, i: usize) -> usize {
-        usize::from(i >= self.rozdel)
+        self.rozdel.iter().filter(|&&z| i >= z).count()
     }
 
     /// Výška prvku a medzera pod ním.
@@ -711,21 +738,43 @@ impl NastaveniaSystemu {
     fn rozloz(&mut self) {
         let n = self.prvky.len();
         let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
-        let vysky: Vec<(f32, f32)> = self.prvky.iter().map(|p| self.vyska_prvku(&k, p)).collect();
-        let vyska = |a: usize, b: usize| vysky[a..b].iter().map(|(h, m)| h + m).sum::<f32>();
-        self.rozdel = n;
-        if self.dva_stlpce() {
-            let mut najnizsi = f32::MAX;
-            for z in (1..n).filter(|&i| matches!(self.prvky[i], Prvok::Nadpis(_))) {
-                let v = vyska(0, z).max(vyska(z, n));
-                if v <= najnizsi + 0.01 {
-                    najnizsi = v;
-                    self.rozdel = z;
+        // H174 (D2 kontroly H183): dva stĺpce; keď sa obsah do nich nezmestí nad spodok plochy, tri (ak majú šírku)
+        let najviac = if self.dva_stlpce() { self.najviac_stlpcov() } else { 1 };
+        let miesto = self.dole() - self.hore();
+        let od = if najviac >= 2 { 2 } else { 1 };
+        for pocet in od..=najviac {
+            self.stlpcov_n = pocet;
+            let vysky: Vec<(f32, f32)> = self.prvky.iter().map(|p| self.vyska_prvku(&k, p)).collect();
+            let vyska = |a: usize, b: usize| vysky[a..b].iter().map(|(h, m)| h + m).sum::<f32>();
+            let nadpisy: Vec<usize> = (1..n).filter(|&i| matches!(self.prvky[i], Prvok::Nadpis(_))).collect();
+            // rozdelenie s najnižším najvyšším stĺpcom (pri zhode viac v prvých stĺpcoch)
+            let mut najlepsie: (f32, Vec<usize>) = (vyska(0, n), Vec::new());
+            if pocet == 2 {
+                for &z in &nadpisy {
+                    let v = vyska(0, z).max(vyska(z, n));
+                    if v <= najlepsie.0 + 0.01 {
+                        najlepsie = (v, vec![z]);
+                    }
+                }
+            } else if pocet == 3 {
+                for (a, &z1) in nadpisy.iter().enumerate() {
+                    for &z2 in &nadpisy[a + 1..] {
+                        let v = vyska(0, z1).max(vyska(z1, z2)).max(vyska(z2, n));
+                        if v <= najlepsie.0 + 0.01 {
+                            najlepsie = (v, vec![z1, z2]);
+                        }
+                    }
                 }
             }
+            self.rozdel = najlepsie.1;
+            if najlepsie.0 <= miesto + 0.01 {
+                break;
+            }
         }
+        self.stlpcov_n = self.stlpcov();
+        let vysky: Vec<(f32, f32)> = self.prvky.iter().map(|p| self.vyska_prvku(&k, p)).collect();
         let (w, hore) = (self.sirka(), self.hore());
-        let mut y = [hore, hore];
+        let mut y = [hore; 3];
         self.poloha = (0..n)
             .map(|i| {
                 let c = self.stlpec(i);
@@ -816,6 +865,10 @@ impl NastaveniaSystemu {
                 u.vystupy_zvuku.iter().map(|v| text_vystupu(j, v)).collect(),
                 u.vystup_zvuku.min(u.vystupy_zvuku.len() - 1),
             ),
+            RiadokSystemu::Vianoce => (
+                VolbaVianoc::VSETKY.iter().map(|v| texty::text(j, v.kluc_textu()).to_string()).collect(),
+                VolbaVianoc::VSETKY.iter().position(|v| *v == u.vianoce).unwrap_or(0),
+            ),
             RiadokSystemu::SetricDruh => (
                 DruhSetrica::VSETKY.iter().map(|d| texty::text(j, d.kluc()).to_string()).collect(),
                 DruhSetrica::VSETKY.iter().position(|d| *d == u.setric.druh).unwrap_or(0),
@@ -880,6 +933,10 @@ impl NastaveniaSystemu {
             // v riadku bez „odporúčané“ (to je vo výbere) – hodnota sa zmestí aj pri väčšom písme
             return u.rezimy.get(u.rezim).map(|x| text_rezimu(j, &RezimObrazu { odporucany: false, ..*x }));
         }
+        // H174: v riadku krátko (obdobie je v ponuke výberu) – meno riadka s tvorivým názvom je dlhé
+        if r == RiadokSystemu::Vianoce && u.vianoce == VolbaVianoc::Automaticky {
+            return Some(texty::text(j, "nastavenia.vianoce.automaticky_kratko").to_string());
+        }
         let (m, i) = self.moznosti(j, r);
         if let Some(h) = m.into_iter().nth(i) {
             return Some(h);
@@ -890,24 +947,7 @@ impl NastaveniaSystemu {
             }
             RiadokSystemu::Televizor => u.televizor.clone(),
             RiadokSystemu::VystupZvuku => u.vystupy_zvuku.first().map(|v| text_vystupu(j, v)),
-            RiadokSystemu::Pripojenie => Some(match &u.pripojenie {
-                Pripojenie::Ziadne => texty::text(j, "nastavenia.siet.ziadne").to_string(),
-                Pripojenie::Ethernet { rychlost_mbit: None } => {
-                    texty::text(j, "nastavenia.siet.ethernet").to_string()
-                }
-                Pripojenie::Ethernet { rychlost_mbit: Some(m) } => {
-                    format!(
-                        "{} · {}\u{a0}Mbit/s",
-                        texty::text(j, "nastavenia.siet.ethernet"),
-                        cislo(*m as f64, 0, j)
-                    )
-                }
-                Pripojenie::Wifi { siet, signal } => match signal {
-                    Some(s) => format!("Wi-Fi · {siet} · {}\u{a0}%", (*s).min(100)),
-                    None => format!("Wi-Fi · {siet}"),
-                },
-            }),
-            RiadokSystemu::AdresaIp => u.adresa_ip.clone(),
+            RiadokSystemu::Pripojenie => self.hodnoty_pripojenia(j).into_iter().next(),
             RiadokSystemu::Verzia => Some(u.verzia.clone()).filter(|v| !v.is_empty()),
             RiadokSystemu::Krabicka => Some(u.krabicka.clone()).filter(|v| !v.is_empty()),
             RiadokSystemu::Teplota => u.teplota_c.map(|t| format!("{}\u{a0}°C", cislo(t as f64, 0, j))),
@@ -917,6 +957,40 @@ impl NastaveniaSystemu {
             }
             _ => None,
         }
+    }
+
+    /// H174 (D2 kontroly H183): hodnota riadka Pripojenie od najúplnejšej po najkratšiu – „Wi-Fi · sieť · 72 % ·
+    /// 192.168.1.25“, bez mena siete, bez sily signálu, nakoniec len adresa; kreslenie vezme prvú, ktorá sa zmestí
+    /// (adresa IP ostane vidieť aj pri dlhom mene siete).
+    fn hodnoty_pripojenia(&self, j: Jazyk) -> Vec<String> {
+        let u = &self.udaje;
+        let mut casti: Vec<Vec<String>> = match &u.pripojenie {
+            Pripojenie::Ziadne => vec![vec![texty::text(j, "nastavenia.siet.ziadne").to_string()]],
+            Pripojenie::Ethernet { rychlost_mbit } => {
+                let e = texty::text(j, "nastavenia.siet.ethernet").to_string();
+                match rychlost_mbit {
+                    Some(m) => {
+                        vec![vec![e.clone(), format!("{}\u{a0}Mbit/s", cislo(*m as f64, 0, j))], vec![e]]
+                    }
+                    None => vec![vec![e]],
+                }
+            }
+            Pripojenie::Wifi { siet, signal } => {
+                let sila = signal.map(|s| format!("{}\u{a0}%", s.min(100)));
+                let mut v =
+                    vec![["Wi-Fi".to_string(), siet.clone()].into_iter().chain(sila.clone()).collect()];
+                v.push(["Wi-Fi".to_string()].into_iter().chain(sila).collect());
+                v.push(vec!["Wi-Fi".to_string()]);
+                v
+            }
+        };
+        if let Some(ip) = &u.adresa_ip {
+            for c in &mut casti {
+                c.push(ip.clone());
+            }
+            casti.push(vec![ip.clone()]);
+        }
+        casti.into_iter().map(|c| c.join(" · ")).collect()
     }
 
     /// H68: meno riadka – služba sledovania s menom z karty, ostatné z katalógu.
@@ -935,8 +1009,8 @@ impl NastaveniaSystemu {
     /// Oblasť výberu hodnoty: H170 – pri dvoch stĺpcoch na mieste druhého stĺpca (ako zameraný riadok), pri
     /// jednom vpravo od zoznamu.
     fn oblast_vyberu(&self) -> Obdlznik {
-        if self.stlpcov() == 2 {
-            let x = self.x_stlpca(1 - self.stlpec(self.zamerany));
+        if self.stlpcov() >= 2 {
+            let x = self.x_stlpca(self.stlpec_vyberu());
             let w = self.sirka();
             return Obdlznik::novy(x - 8.0, TV_OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * TV_OKRAJ_Y + 16.0);
         }
@@ -949,7 +1023,13 @@ impl NastaveniaSystemu {
     /// H170 (d2 kontroly H179): výber hodnoty leží vľavo od riadka (riadok v pravom stĺpci) – zatvára ho ▶ (späť
     /// k riadku), inak ◀.
     fn vyber_vlavo(&self) -> bool {
-        self.stlpcov() == 2 && self.stlpec(self.zamerany) == 1
+        self.stlpcov() >= 2 && self.stlpec_vyberu() < self.stlpec(self.zamerany)
+    }
+
+    /// H174: stĺpec, na mieste ktorého leží výber hodnoty – susedný vpravo, pri poslednom stĺpci vľavo.
+    fn stlpec_vyberu(&self) -> usize {
+        let c = self.stlpec(self.zamerany);
+        if c + 1 < self.stlpcov() { c + 1 } else { c.saturating_sub(1) }
     }
 
     fn cela() -> Option<Obdlznik> {
@@ -1054,6 +1134,10 @@ impl NastaveniaSystemu {
                 let o = OstrostRozhrania::VSETKY[i.min(1)];
                 u.ostrost_4k = Some(o);
                 PrikazSystemu::Ostrost4k(o)
+            }
+            RiadokSystemu::Vianoce => {
+                u.vianoce = VolbaVianoc::VSETKY[i.min(VolbaVianoc::VSETKY.len() - 1)];
+                PrikazSystemu::Vianoce(u.vianoce)
             }
             RiadokSystemu::SetricDruh
             | RiadokSystemu::SetricPo
@@ -1190,7 +1274,7 @@ impl NastaveniaSystemu {
                 };
             }
             // H170: ◀ ▶ do susedného stĺpca – riadok s najbližším stredom (na stránke)
-            Kluc::Vlavo | Kluc::Vpravo if self.stlpcov() == 2 => {
+            Kluc::Vlavo | Kluc::Vpravo if self.stlpcov() >= 2 => {
                 let c = self.stlpec(self.zamerany);
                 let ciel = if k == Kluc::Vpravo { c + 1 } else { c.wrapping_sub(1) };
                 let o = self.prvok(self.zamerany);
@@ -1275,7 +1359,7 @@ impl NastaveniaSystemu {
         let sirka = self.sirka_textu();
         // H170: výber hodnoty pri dvoch stĺpcoch leží na mieste druhého stĺpca – ten sa nekreslí
         let skryty = match self.okno {
-            OknoSystemu::Vyber(..) if self.stlpcov() == 2 => Some(1 - self.stlpec(self.zamerany)),
+            OknoSystemu::Vyber(..) if self.stlpcov() >= 2 => Some(self.stlpec_vyberu()),
             _ => None,
         };
         for (i, prvok) in self.prvky.iter().enumerate() {
@@ -1330,6 +1414,13 @@ impl NastaveniaSystemu {
                         | RiadokSystemu::ApiTelefon => Some(texty::text(j, "nastavenia.otvorit").to_string()),
                         RiadokSystemu::SetricUkazka => {
                             Some(texty::text(j, "nastavenia.setric.spustit").to_string())
+                        }
+                        // H174 (D2 kontroly H183): pripojenie s adresou IP – najúplnejšia hodnota, ktorá sa zmestí
+                        RiadokSystemu::Pripojenie => {
+                            let sirka = (o.w - 2.0 * p) * 0.6;
+                            let v = self.hodnoty_pripojenia(j);
+                            let vhodna = v.iter().find(|h| k.sirka(h, st.text) <= sirka).cloned();
+                            vhodna.or_else(|| v.last().map(|h| skrat(&k, h, sirka, st.text)))
                         }
                         _ => self.hodnota(j, *rd).map(|h| skrat(&k, &h, (o.w - 2.0 * p) * 0.55, st.text)),
                     };

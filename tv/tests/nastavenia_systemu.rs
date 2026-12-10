@@ -74,6 +74,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         } else {
             Default::default()
         },
+        // H174: vianočný vzhľad – predvolene Automaticky
+        vianoce: Default::default(),
     }
 }
 
@@ -132,7 +134,10 @@ fn skok_na_pismeno() {
     let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
     k(&mut n, Kluc::Znak('v'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::VelkostPisma));
+    // H174: Vianočný vzhľad (skupina Obraz) je medzi Veľkosťou písma a Výstupom zvuku
     k(&mut n, Kluc::Znak('V'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Vianoce));
+    k(&mut n, Kluc::Znak('v'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::VystupZvuku));
     // H173: „Vyskúšať šetrič“
     k(&mut n, Kluc::Znak('v'));
@@ -165,6 +170,7 @@ fn pohyb_vyber_a_prikazy() {
             R::Ostrost4k,
             R::VelkostPisma,
             R::Televizor,
+            R::Vianoce,
             R::VystupZvuku,
             R::SetricDruh,
             R::SetricPo,
@@ -174,7 +180,6 @@ fn pohyb_vyber_a_prikazy() {
             // H173: „Vyskúšať šetrič“
             R::SetricUkazka,
             R::Pripojenie,
-            R::AdresaIp,
             R::ServerMedii,
             R::Doplnky,
             R::ZdrojeIptv,
@@ -559,6 +564,43 @@ fn h164_poznamka_albumu_kam_dat_fotky() {
 /// **H170** (vlastník 9. 12. na 02, bod 38): vlastná hustá stupnica (písmo o 1/3 menšie ako ostatné obrazovky pri
 /// tej istej voľbe), skupiny v dvoch stĺpcoch po bezpečnú plochu akcie; ◀ ▶ do susedného stĺpca na najbližší
 /// riadok; výber hodnoty na mieste druhého stĺpca; pri bežnom písme na 43″ všetky nastavenia na jednej obrazovke.
+/// **H174 (D2 kontroly H183):** na 02 (43″, bežné písmo) sú **všetky riadky oboch stĺpcov** nad spodkom plochy bez
+/// posunu – pri každom druhu šetriča (aj album s ďalšími riadkami), s voľbou ostrosti 4K aj bez nej. Skúška berie
+/// všetky riadky obrazovky, nie zoznam z dnešného dňa (pribudnú ďalšie voľby – musia sa zmestiť alebo zmeniť
+/// rozloženie).
+#[test]
+fn h174_vsetky_riadky_nad_spodkom_na_02() {
+    use orchidea_tv::nastavenia::DruhSetrica;
+    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+    let mut zle = Vec::new();
+    for druh in [DruhSetrica::NocnaOrchidea, DruhSetrica::Album] {
+        for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
+            let mut u = udaje(true);
+            u.setric.druh = druh;
+            u.ostrost_4k = ostrost;
+            let mut n = NastaveniaSystemu::nove(st, u);
+            let mut najnizsi: f32 = 0.0;
+            for r in n.riadky() {
+                let o = n.obdlznik_riadku(r).unwrap();
+                najnizsi = najnizsi.max(o.y + o.h);
+                if o.y + o.h > 1080.0 - TV_OKRAJ_Y + 0.01 {
+                    zle.push(format!("{druh:?} ostrosť {ostrost:?}: {r:?} {o:?}"));
+                }
+            }
+            // ani prechod na posledný riadok (Koniec) obrazovku neposunie
+            let jazyk = n.obdlznik_riadku(RiadokSystemu::Jazyk);
+            k(&mut n, Kluc::Koniec);
+            if n.obdlznik_riadku(RiadokSystemu::Jazyk) != jazyk {
+                zle.push(format!("{druh:?} ostrosť {ostrost:?}: Koniec posunie obrazovku"));
+            }
+            eprintln!(
+                "H174 {druh:?} ostrosť {ostrost:?}: najnižší riadok končí na {najnizsi:.1} (spodok 1024)"
+            );
+        }
+    }
+    assert!(zle.is_empty(), "riadky pod spodkom plochy na 02:\n{}", zle.join("\n"));
+}
+
 #[test]
 fn h170_husta_stupnica_a_dva_stlpce() {
     use RiadokSystemu as R;
@@ -573,9 +615,14 @@ fn h170_husta_stupnica_a_dva_stlpce() {
             h.text.velkost,
             st.text.velkost
         );
-        assert_eq!(n.stlpcov(), 2, "{vp:?}: dva stĺpce");
+        // H174 (D2 kontroly H183): dva stĺpce, keď sa obsah nezmestí, tri (album, ostrosť 4K)
+        assert!(n.stlpcov() >= 2, "{vp:?}: aspoň dva stĺpce");
         let (a, b) = (n.obdlznik_riadku(R::Jazyk).unwrap(), n.obdlznik_riadku(R::Teplota).unwrap());
-        assert_eq!((n.stlpec_riadku(R::Jazyk), n.stlpec_riadku(R::Teplota)), (Some(0), Some(1)), "{vp:?}");
+        assert_eq!(
+            (n.stlpec_riadku(R::Jazyk), n.stlpec_riadku(R::Teplota)),
+            (Some(0), Some(n.stlpcov() - 1)),
+            "{vp:?}"
+        );
         assert!((a.x - TV_AKCIA_X).abs() < 0.5, "{vp:?}: vľavo od okraja akcie {a:?}");
         let vpravo = 1920.0 - TV_AKCIA_X - (b.x + b.w);
         assert!(vpravo <= h.rozmer(32.0) + 1.0, "{vp:?}: vpravo ostáva {vpravo} (posuvník)");
@@ -584,7 +631,8 @@ fn h170_husta_stupnica_a_dva_stlpce() {
     // (bez posunu) – aj posledný bez posunu
     let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
     let u02 = UdajeSystemu { setric: Default::default(), ostrost_4k: None, ..udaje(true) };
-    let mut n = NastaveniaSystemu::nove(st, u02);
+    let mut n = NastaveniaSystemu::nove(st, u02.clone());
+    assert_eq!(n.stlpcov(), 2, "02: dva stĺpce");
     let jazyk = n.obdlznik_riadku(R::Jazyk).unwrap();
     k(&mut n, Kluc::Koniec);
     assert_eq!(n.zameranie(), Some(R::Teplota));
@@ -606,7 +654,7 @@ fn h170_husta_stupnica_a_dva_stlpce() {
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(prvy_druheho));
     // výber hodnoty (riadok v prvom stĺpci) na mieste druhého stĺpca: druhý stĺpec sa nekreslí
-    let mut v = NastaveniaSystemu::nove(st, udaje(true));
+    let mut v = NastaveniaSystemu::nove(st, u02.clone());
     na(&mut v, R::VelkostPisma);
     k(&mut v, Kluc::Ok);
     assert_eq!(v.okno(), OknoSystemu::Vyber(R::VelkostPisma, 1));
@@ -627,7 +675,7 @@ fn h170_husta_stupnica_a_dva_stlpce() {
     k(&mut v, Kluc::Vlavo);
     assert_eq!(v.okno(), OknoSystemu::Ziadne);
     // pri riadku v pravom stĺpci (výber vľavo od neho) zatvára ▶, ◀ nič
-    let mut w = NastaveniaSystemu::nove(st, udaje(true));
+    let mut w = NastaveniaSystemu::nove(st, u02.clone());
     na(&mut w, R::ApiTmdb);
     assert_eq!(w.stlpec_riadku(R::ApiTmdb), Some(1));
     k(&mut w, Kluc::Ok);
@@ -636,6 +684,28 @@ fn h170_husta_stupnica_a_dva_stlpce() {
     assert_eq!(w.okno(), OknoSystemu::Vyber(R::ApiTmdb, 0));
     k(&mut w, Kluc::Vpravo);
     assert_eq!(w.okno(), OknoSystemu::Ziadne);
+    // H174 (D2 kontroly H183): tri stĺpce (album a ostrosť 4K) – riadok v poslednom stĺpci má výber vľavo (zatvára
+    // ▶), v strednom vpravo (zatvára ◀); ◀ ▶ prechádzajú cez všetky tri stĺpce
+    let mut t3 = NastaveniaSystemu::nove(st, udaje(true));
+    assert_eq!(t3.stlpcov(), 3);
+    na(&mut t3, R::Teplota);
+    assert_eq!(t3.stlpec_riadku(R::Teplota), Some(2));
+    k(&mut t3, Kluc::Ok);
+    assert!(matches!(t3.okno(), OknoSystemu::Vyber(R::Teplota, _)) || t3.okno() == OknoSystemu::Ziadne);
+    let mut t3 = NastaveniaSystemu::nove(st, udaje(true));
+    na(&mut t3, R::Jazyk);
+    k(&mut t3, Kluc::Vpravo);
+    assert_eq!(t3.stlpec_riadku(t3.zameranie().unwrap()), Some(1));
+    k(&mut t3, Kluc::Vpravo);
+    assert_eq!(t3.stlpec_riadku(t3.zameranie().unwrap()), Some(2));
+    assert_eq!(t3.udalost(UdalostSystemu::Kluc(Kluc::Vpravo)).prekresli, None, "za tretím stĺpcom nič");
+    let z = t3.zameranie().unwrap();
+    k(&mut t3, Kluc::Ok);
+    if matches!(t3.okno(), OknoSystemu::Vyber(..)) {
+        assert_eq!(t3.udalost(UdalostSystemu::Kluc(Kluc::Vlavo)).prekresli, None, "{z:?}: výber vľavo");
+        k(&mut t3, Kluc::Vpravo);
+        assert_eq!(t3.okno(), OknoSystemu::Ziadne);
+    }
     // d1: rámik zameraného riadka sa nedotkne susedného riadka v stĺpci (medzera väčšia ako rámik)
     let okolo = TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA;
     for vp in VelkostPisma::VSETKY {

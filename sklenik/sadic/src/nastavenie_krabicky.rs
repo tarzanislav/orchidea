@@ -66,7 +66,7 @@ pub struct Pole {
 }
 
 /// Sekcie v poradí karty Setup.
-pub const SEKCIE: [Sekcia; 8] = [
+pub const SEKCIE: [Sekcia; 9] = [
     Sekcia {
         id: "api_tokeny",
         nazov: [
@@ -144,10 +144,20 @@ pub const SEKCIE: [Sekcia; 8] = [
             "Family album: photos (JPEG, PNG) from the folder ORCHIDEA\\ALBUM on the 2nd card partition instead of a black screen.",
         ],
     },
+    // H174: vzhľad – vianočný vzhľad (krabička `nastavenia_krabicky::sekcia_vzhladu`)
+    Sekcia {
+        id: "vzhlad",
+        nazov: ["Vzhled", "Vzhľad", "Appearance"],
+        popis: [
+            "Vánoční vzhled (Zimní orchidej): automaticky od 1. adventní neděle do 7. 1., vždy nebo nikdy.",
+            "Vianočný vzhľad (Zimná orchidea): automaticky od 1. adventnej nedele do 7. 1., vždy alebo nikdy.",
+            "Christmas look (Winter orchid): automatic from the 1st Sunday of Advent to 7 Jan, always or never.",
+        ],
+    },
 ];
 
 /// Všetky polia karty Setup v poradí.
-pub const POLIA: [Pole; 20] = [
+pub const POLIA: [Pole; 21] = [
     Pole {
         id: "tmdb",
         sekcia: 0,
@@ -329,6 +339,18 @@ pub const POLIA: [Pole; 20] = [
         na_kartu: true,
         nazov: ["Hodiny a datum fotky", "Hodiny a dátum fotky", "Clock and photo date"],
         napoveda: ["ano nebo nie", "ano alebo nie", "ano (yes) or nie (no)"],
+    },
+    Pole {
+        id: "vianocny_vzhlad",
+        sekcia: 8,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Vánoční vzhled", "Vianočný vzhľad", "Christmas look"],
+        napoveda: [
+            "automaticky, vzdy nebo nikdy",
+            "automaticky, vzdy alebo nikdy",
+            "automaticky (automatic), vzdy (always) or nikdy (never)",
+        ],
     },
 ];
 
@@ -1175,6 +1197,20 @@ mod skusky {
         let t = text_tokenov(&h).unwrap().unwrap();
         assert!(t.contains("setric_druh=album\r\n") && t.contains("setric_po_min=15\r\n"), "{t}");
         assert_eq!(popis_karty(Jazyk::Sk, &h), vec!["Šetrič obrazovky"]);
+    }
+
+    /// H174: vianočný vzhľad – sekcia Vzhľad s jedným poľom s id krabičky, na kartu aj cez sieť.
+    #[test]
+    fn h174_vianocny_vzhlad_v_setupe() {
+        let s = SEKCIE.iter().position(|x| x.id == "vzhlad").expect("sekcia Vzhľad");
+        let ids: Vec<&str> = polia_sekcie(s).into_iter().map(|i| POLIA[i].id).collect();
+        assert_eq!(ids, ["vianocny_vzhlad"]);
+        assert!(polia_sekcie(s).into_iter().all(|i| POLIA[i].na_kartu && !POLIA[i].tajne));
+        let mut h = Hodnoty::default();
+        h.nastav("vianocny_vzhlad", "vzdy");
+        let t = text_tokenov(&h).unwrap().unwrap();
+        assert!(t.contains("vianocny_vzhlad=vzdy\r\n"), "{t}");
+        assert_eq!(popis_karty(Jazyk::Sk, &h), vec!["Vzhľad"]);
     }
 
     #[test]

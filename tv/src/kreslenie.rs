@@ -21,7 +21,7 @@ use orchidea_vzhlad::ikony_aplikacii::{self, Aplikacia};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{R, R_VELKE, Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, Obrazok, PozadieDomova, StavPocasia, rez_hodin, zameranie};
-use orchidea_vzhlad::tema::{CLONA_OBRAZU, Tema};
+use orchidea_vzhlad::tema::{CLONA_OBRAZU, Sviatok, Tema};
 use orchidea_vzhlad::znak::{self, Znak};
 
 const W: f32 = 1920.0;
@@ -498,6 +498,11 @@ fn mozaika_podklad(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     for (p, n) in panely().iter().zip(nadpisy) {
         prvky_tv::panel(k, t, p.x, p.y, p.w, p.h, n.map(|n| texty::text(j, n)), st.text);
     }
+    // H174: vianočná vetvička cez pravý horný roh panela Aplikácie (v podklade – kreslí sa raz)
+    if t.sviatok == Sviatok::Vianoce {
+        let ap = panely()[0];
+        orchidea_vzhlad::ozdoby::vetvicka(k, t, ap.x + ap.w, ap.y);
+    }
 }
 
 /// Nakreslí jeden kus Domova (poloha a stav z modelu).
@@ -588,9 +593,8 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
             k.cisla(&cas(u.cas), dn.x + 32.0, dn.y + 32.0 + hodiny.velkost, hodiny, t.text);
             let datum = texty::datum(j, u.datum);
             k.text(&datum, dn.x + 32.0, zd, st.text, t.text);
-            if let Some(m) = riadok_menin(k, j, &u.meniny, dn.w - 32.0 - 20.0, st.popis) {
-                k.text(&m, dn.x + 32.0, zm, st.popis, t.text_druhy);
-            }
+            let riadok = riadok_pozdravu_a_menin(k, j, t, u.datum, &u.meniny, dn.w - 32.0 - 20.0, st.popis);
+            kresli_pozdrav_a_meniny(k, &riadok, dn.x + 32.0, zm, st.popis, farba_pozdravu(t), t.text_druhy);
         }
         // Zdroje – nepripojené tlmene (nedajú sa zamerať)
         Kus::Zdroj { i, z } => {
@@ -619,9 +623,15 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                 zameranie(k, t, po.x - 12.0, po.y - posun - 8.0, po.w + 12.0, po.h + 8.0, R_VELKE);
             }
             k.text(&texty::datum(j, u.datum), TV_OKRAJ_X, r.zaklad_datumu - posun, st.text, t.text);
-            if let Some(m) = riadok_menin(k, j, &u.meniny, r.pocasie.x - 24.0 - TV_OKRAJ_X, st.popis) {
-                k.text(&m, TV_OKRAJ_X, r.zaklad_menin - posun, st.popis, t.text_druhy);
-            }
+            // H174: s pozdravom celá šírka bezpečnej plochy (riadok menín je vždy pod blokom počasia), inak ako doteraz
+            let sirka = if crate::vianoce::pozdrav_v_teme(t, u.datum).is_some() {
+                W - 2.0 * TV_OKRAJ_X
+            } else {
+                r.pocasie.x - 24.0 - TV_OKRAJ_X
+            };
+            let riadok = riadok_pozdravu_a_menin(k, j, t, u.datum, &u.meniny, sirka, st.popis);
+            let z = r.zaklad_menin - posun;
+            kresli_pozdrav_a_meniny(k, &riadok, TV_OKRAJ_X, z, st.popis, farba_pozdravu(t), t.text_druhy);
             if let Some(p) = u.pocasie.udaje() {
                 let zdroj = format!("{} · {}", p.obec, texty::text(j, "pocasie.zdroj_kratko"));
                 k.text(&zdroj, TV_OKRAJ_X, r.zaklad_zdroja - posun, st.popis, t.text_druhy);
@@ -1064,32 +1074,143 @@ pub fn setric_s_casom(d: &Domov, v: &Vzhlad, mierka: f32, cas_znamy: bool) -> Kr
     let u = d.udaje();
     let (dx, dy) = posun_setrica(u.cas);
     let mut k = Kreslic::novy(W, H, mierka, 0x000000);
-    // kvet: logo zväčšené a stlmené na 22 % (čierny bod okolo ostane čierny)
-    let mut kv = Kreslic::novy(640.0, 640.0, mierka, 0x000000);
-    znak::kresli(&mut kv, Znak::Orchidea, t, 0.0, 0.0, 640.0);
+    // kvet: logo zväčšené a stlmené na 22 % (čierny bod okolo ostane čierny); H174: stlmený kvet je v pamäti pre
+    // tému a mierku – kreslí sa raz, potom sa každú minútu len skopíruje (bod po bode to isté ako kreslený znova)
     let (ox, oy) = (((1180.0 + dx) * mierka) as usize, ((240.0 + dy) * mierka) as usize);
-    for r in 0..kv.p.vyska {
-        for c in 0..kv.p.sirka {
-            let b = kv.p.body[r * kv.p.sirka + c];
-            let (py, px) = (oy + r, ox + c);
-            if py < k.p.vyska && px < k.p.sirka {
-                k.p.body[py * k.p.sirka + px] = zmiesaj(0x000000, b, 56);
-            }
+    KVET_SETRICA.with(|c| {
+        let mut c = c.borrow_mut();
+        let kluc = (t.meno, mierka.to_bits());
+        if c.as_ref().is_none_or(|(kl, _, _)| *kl != kluc) {
+            let mut kv = Kreslic::novy(640.0, 640.0, mierka, 0x000000);
+            znak::kresli(&mut kv, Znak::Orchidea, t, 0.0, 0.0, 640.0);
+            let stlmeny: Vec<u32> = kv.p.body.iter().map(|&b| zmiesaj(0x000000, b, 56)).collect();
+            *c = Some((kluc, kv.p.sirka, stlmeny));
         }
-    }
+        let Some((_, sirka, body)) = c.as_ref() else { return };
+        for (r, riadok) in body.chunks(*sirka).enumerate() {
+            let py = oy + r;
+            if py >= k.p.vyska || ox >= k.p.sirka {
+                break;
+            }
+            let n = riadok.len().min(k.p.sirka - ox);
+            k.p.body[py * k.p.sirka + ox..py * k.p.sirka + ox + n].copy_from_slice(&riadok[..n]);
+        }
+    });
+    let vianoce = t.sviatok == Sviatok::Vianoce;
+    let minuta = crate::vianoce::minuta(u.datum, u.cas);
     if !cas_znamy {
+        // H174: sneh aj bez hodín (posun s minútou)
+        if vianoce {
+            orchidea_vzhlad::ozdoby::sneh_setrica(&mut k, minuta, &[]);
+        }
         return k;
     }
     let hodiny = rez_hodin(st, 2.2);
     // tlmené sivé na čiernej (≥ 4,5 : 1); v téme s vysokým kontrastom farby témy (7 : 1)
     let (tlmena, tlmena2) = if t.vysoky_kontrast { (t.text, t.text_druhy) } else { (0x9A9EA6, 0x8A8E96) };
+    // H174: pozdrav v tlmenom zlate (5,4 : 1 na čiernej), v téme s vysokým kontrastom farba hviezdy témy
+    let zlata = if t.vysoky_kontrast { t.hviezda } else { zmiesaj(t.hviezda, 0x000000, 90) };
     let (x, y) = (220.0 + dx, 520.0 + dy);
-    k.cisla(&cas(u.cas), x, y, hodiny, tlmena);
-    k.text(&texty::datum(j, u.datum), x + 4.0, y + 40.0 + st.text.velkost, st.text, tlmena);
-    if let Some(m) = riadok_menin(&k, j, &u.meniny, W - TV_OKRAJ_X - x - 4.0, st.popis) {
-        k.text(&m, x + 4.0, y + 80.0 + st.text.velkost + st.popis.velkost, st.popis, tlmena2);
+    let cas_text = cas(u.cas);
+    let datum = texty::datum(j, u.datum);
+    let riadok = riadok_pozdravu_a_menin(&k, j, t, u.datum, &u.meniny, W - TV_OKRAJ_X - x - 4.0, st.popis);
+    let zm = y + 80.0 + st.text.velkost + st.popis.velkost;
+    if vianoce {
+        // H174: sneh mimo bloku textu (text ostane na čiernej – kontrast sa nemení)
+        let sirka_menin = riadok.0.map_or(0.0, |p| k.sirka(p, st.popis))
+            + riadok.1.as_deref().map_or(0.0, |m| k.sirka(m, st.popis));
+        let w = k.sirka_cisel(&cas_text, hodiny).max(k.sirka(&datum, st.text) + 4.0).max(sirka_menin + 4.0);
+        let (hore, dole) = (y - hodiny.velkost, zm - DOLE * st.popis.velkost);
+        let blok = (x - 24.0, hore - 24.0, w + 48.0, dole - hore + 48.0);
+        orchidea_vzhlad::ozdoby::sneh_setrica(&mut k, minuta, &[blok]);
     }
+    k.cisla(&cas_text, x, y, hodiny, tlmena);
+    k.text(&datum, x + 4.0, y + 40.0 + st.text.velkost, st.text, tlmena);
+    kresli_pozdrav_a_meniny(&mut k, &riadok, x + 4.0, zm, st.popis, zlata, tlmena2);
     k
+}
+
+/// **H174 (d2 kontroly H183):** uvoľní stlmený kvet šetriča z pamäte (po skončení šetriča – 0,4 MB pri mierke 0,5,
+/// 6,5 MB pri 4K); ďalší šetrič ho nakreslí znova.
+pub fn zabudni_kvet_setrica() {
+    KVET_SETRICA.with(|c| *c.borrow_mut() = None);
+}
+
+/// H174: stlmený kvet šetriča – kľúč (meno témy, mierka), strana v obrazových bodoch, body.
+type KvetSetrica = ((&'static str, u32), usize, Vec<u32>);
+
+thread_local! {
+    /// H174: stlmený kvet šetriča (jeden – pri mierke 0,5 je to 0,4 MB).
+    static KVET_SETRICA: std::cell::RefCell<Option<KvetSetrica>> = const { std::cell::RefCell::new(None) };
+}
+
+/// H174: farba pozdravu v riadku menín – zlato hviezdy témy, keď má voči ploche dosť kontrastu na text (tmavé
+/// témy), inak akcent v texte.
+fn farba_pozdravu(t: &Tema) -> orchidea_pismo::Farba {
+    if orchidea_vzhlad::kontrast::pomer(t.hviezda, t.plocha) >= 5.0 { t.hviezda } else { t.akcent_v_texte }
+}
+
+/// H174: riadok menín s pozdravom vianočného vzhľadu ([`crate::vianoce::pozdrav_v_teme`]) – (pozdrav, zvyšok
+/// riadku): „Veselé Vianoce“ + „ · Meniny: Adam, Eva“. Keď sa celý nezmestí do `sirka`: pozdrav a prvá skupina
+/// menín; inak **meniny ako bez pozdravu** (meniny majú prednosť – 26. 12. Štefan). V deň bez mien len pozdrav.
+/// Bez pozdravu (bežná téma, iný deň) presne [`riadok_menin`].
+#[allow(clippy::too_many_arguments)]
+fn riadok_pozdravu_a_menin(
+    k: &Kreslic,
+    j: Jazyk,
+    t: &Tema,
+    datum: crate::udalosti::Datum,
+    m: &[crate::udalosti::Meniny],
+    sirka: f32,
+    rez: Rez,
+) -> (Option<&'static str>, Option<String>) {
+    let bez = || (None, riadok_menin(k, j, m, sirka, rez));
+    let Some(kl) = crate::vianoce::pozdrav_v_teme(t, datum) else { return bez() };
+    let p = texty::text(j, kl);
+    let wp = k.sirka(p, rez);
+    if wp > sirka {
+        return bez();
+    }
+    let Some(cely) = texty::meniny(j, m) else { return (Some(p), None) };
+    let s = format!(" · {cely}");
+    if wp + k.sirka(&s, rez) <= sirka {
+        return (Some(p), Some(s));
+    }
+    if let Some(prva) = m.iter().position(|s| !s.mena.is_empty())
+        && let Some(kratky) = texty::meniny(j, &m[prva..=prva])
+    {
+        let s = format!(" · {kratky}");
+        if wp + k.sirka(&s, rez) <= sirka {
+            return (Some(p), Some(s));
+        }
+        // prvá skupina skrátená „…“, keď z nej ostane aspoň začiatok mena (6. 1. CZ: Baltazar, Kašpar, Melichar)
+        let s = crate::s3::detail::skrat(k, &s, sirka - wp, rez);
+        let navestie = texty::text_s(j, "domov.meniny", &[("mena", "")]).chars().count();
+        if s.chars().count() >= 3 + navestie + 4 {
+            return (Some(p), Some(s));
+        }
+    }
+    bez()
+}
+
+/// H174: nakreslí riadok z [`riadok_pozdravu_a_menin`] – pozdrav vo farbe `f_pozdravu`, za ním meniny vo `f_menin`.
+#[allow(clippy::too_many_arguments)]
+fn kresli_pozdrav_a_meniny(
+    k: &mut Kreslic,
+    riadok: &(Option<&'static str>, Option<String>),
+    x: f32,
+    zakladna: f32,
+    rez: Rez,
+    f_pozdravu: orchidea_pismo::Farba,
+    f_menin: orchidea_pismo::Farba,
+) {
+    let mut x = x;
+    if let Some(p) = riadok.0 {
+        x = k.text(p, x, zakladna, rez, f_pozdravu);
+    }
+    if let Some(m) = &riadok.1 {
+        k.text(m, x, zakladna, rez, f_menin);
+    }
 }
 
 /// Riadok menín do šírky `sirka`: všetky skupiny („Name day: Ondřej · SK Ondrej, Andrej“), keď sa nezmestia, len

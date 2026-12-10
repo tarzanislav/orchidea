@@ -196,7 +196,9 @@ pub fn vzor_suboru() -> String {
      setric_po_min=\r\n\
      setric_interval_s=\r\n\
      setric_prelinanie=\r\n\
-     setric_hodiny=\r\n"
+     setric_hodiny=\r\n\
+     # Vianočný vzhľad (Zimná orchidea): automaticky (od 1. adventnej nedele do 7. 1.), vzdy alebo nikdy\r\n\
+     vianocny_vzhlad=\r\n"
         .to_string()
 }
 
@@ -2047,7 +2049,7 @@ mod skusky {
         let mut nove =
             || Some(DalsieNastavenia { zo_suboru: true, ..dalsie(&d, Arc::new(Mutex::new(Vec::new()))) });
         let vzor = vzor_suboru();
-        for id in crate::nastavenia_krabicky::POLIA_SETRICA {
+        for id in crate::nastavenia_krabicky::POLIA_SETRICA.iter().chain(&["vianocny_vzhlad"]) {
             assert!(vzor.contains(&format!("\r\n{id}=\r\n")), "vzor: {id}");
         }
         let s =

@@ -42,6 +42,7 @@ use orchidea_tv::nastavenia::{
     SETRIC_INTERVAL_S, SETRIC_PO_MIN, VystupZvuku,
 };
 use orchidea_tv::texty::Jazyk;
+use orchidea_tv::vianoce::VolbaVianoc;
 use orchidea_vzhlad::miery::VelkostPisma;
 use std::io;
 use std::path::Path;
@@ -109,6 +110,8 @@ pub struct UlozeneNastavenia {
     /// **H89:** šetrič obrazovky (druh – Nočná orchidea alebo rodinný album, zapnúť po, interval fotiek, prelínanie,
     /// hodiny); `setric_…=` – rovnaké kódy ako `/api/nastavenia` a `API-TOKENY.TXT`
     pub setric: Option<NastaveniaSetrica>,
+    /// **H174:** vianočný vzhľad (`vianocny_vzhlad=automaticky|vzdy|nikdy`); `None` = automaticky
+    pub vianoce: Option<VolbaVianoc>,
 }
 
 /// H49: kód ostrosti rozhrania na karte (`ostrost_4k=usporna|ostra`).
@@ -173,6 +176,9 @@ impl UlozeneNastavenia {
                 kod_ano_nie(s.hodiny)
             );
         }
+        if let Some(v) = self.vianoce {
+            t += &format!("vianocny_vzhlad={}\n", v.kod());
+        }
         t
     }
 
@@ -190,6 +196,7 @@ impl UlozeneNastavenia {
                 "rezim" => n.rezim = UlozenyRezim::z_textu(h),
                 "vystup_zvuku" => n.vystup_zvuku = Some(h.to_string()).filter(|h| platne_meno_karty(h)),
                 "ostrost_4k" => n.ostrost_4k = ostrost_z_kodu(h),
+                "vianocny_vzhlad" => n.vianoce = VolbaVianoc::z_kodu(h),
                 k if k.starts_with("setric_") => {
                     // H89: neplatná hodnota platí ako neuložená – ostatné voľby šetriča ostanú
                     let mut s = n.setric.unwrap_or_default();
@@ -226,6 +233,9 @@ impl UlozeneNastavenia {
         }
         if let Some(s) = self.setric {
             v.push(popis_setrica(&s));
+        }
+        if let Some(x) = self.vianoce {
+            v.push(format!("vianočný vzhľad {}", x.kod()));
         }
         if v.is_empty() { "nič uložené (predvolené)".into() } else { v.join(", ") }
     }
@@ -397,6 +407,34 @@ pub fn uloz_setric<M: MiestoS3>(m: &M, s: NastaveniaSetrica) -> io::Result<()> {
     n.setric = Some(s);
     uloz(m, &n)?;
     nastav_setric(Some(s));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H174: vianočný vzhľad – voľba v procese TV (karta pri štarte, voľba na TV, `/api/nastavenia`, `API-TOKENY.TXT`)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H174:** posledná známa voľba vianočného vzhľadu v procese TV; `None` = nič uložené (Automaticky). Domov ju
+/// číta pri každej minúte – zmena z telefónu alebo PC platí najneskôr o minútu.
+static VIANOCE: std::sync::Mutex<Option<VolbaVianoc>> = std::sync::Mutex::new(None);
+
+/// H174: uložená voľba vianočného vzhľadu (`None` = nič uložené).
+pub fn vianoce_ulozene() -> Option<VolbaVianoc> {
+    *VIANOCE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// H174: nová voľba vianočného vzhľadu pre tento proces (po načítaní z karty alebo uložení).
+pub fn nastav_vianoce(v: Option<VolbaVianoc>) {
+    *VIANOCE.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// **H174:** uloží len vianočný vzhľad – prečíta slot `nastavenia`, zmení voľbu a zapíše (ostatné voľby ostanú);
+/// platí hneď aj v tomto procese. Pre `/api/nastavenia` a `API-TOKENY.TXT`.
+pub fn uloz_vianoce<M: MiestoS3>(m: &M, v: VolbaVianoc) -> io::Result<()> {
+    let mut n = citaj(m)?;
+    n.vianoce = Some(v);
+    uloz(m, &n)?;
+    nastav_vianoce(Some(v));
     Ok(())
 }
 
@@ -805,8 +843,11 @@ mod skusky {
                 prelinanie: true,
                 hodiny: false,
             }),
+            vianoce: Some(VolbaVianoc::Vzdy),
         };
         let t = n.text();
+        // H174: vianočný vzhľad
+        assert!(t.contains("vianocny_vzhlad=vzdy\n") && n.popis().contains("vianočný vzhľad vzdy"), "{t}");
         assert!(t.contains("setric_druh=album\n") && t.contains("setric_interval_s=300\n"), "{t}");
         assert!(t.contains("setric_prelinanie=ano\n") && t.contains("setric_hodiny=nie\n"), "{t}");
         assert!(t.contains("rezim=1920x1080@59940\n") && t.contains("velkost_pisma=najvacsie\n"), "{t}");
@@ -825,7 +866,7 @@ mod skusky {
     fn zla_hodnota_neplati_ostatne_ostanu() {
         let n = UlozeneNastavenia::z_textu(
             "# x\njazyk=de\nkalendar_mien=sk\nvelkost_pisma=obrovske\nrezim=1920x@50\nvystup_zvuku=a b\nostrost_4k=rozmazana\n\
-             neznamy=1\nbez rovnitka\n",
+             vianocny_vzhlad=niekedy\nneznamy=1\nbez rovnitka\n",
         );
         assert_eq!(
             n,
