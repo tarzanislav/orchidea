@@ -138,7 +138,10 @@
 //!   výber servera: „vybrané“ v OSD, súbor nikto neposlal). (c) Titulky pri zvuku mimo CZ/SK v poradí CZ → SK → EN →
 //!   originál, aj nepredvolené ([`stopy_podla_poradia`]); predvoľby stôp servera ([`PredvolbyStop`]) majú prednosť.
 //!   (d) „Verzia: automaticky“ = FHD, HD, nižšia (`orchidea_tv::s3::verzia_automaticky`). (e) Riadky vlákna S3 idú do
-//!   denníka hneď aj počas filmu (predtým až po ňom s časom konca filmu).
+//!   denníka hneď aj počas filmu (predtým až po ňom s časom konca filmu). Po kontrole H178: verzie najprv tie, ktoré
+//!   krabička prehrá (`orchidea_tv::s3::poradie_verzii` so schopnosťami – 10-bitová FHD za HD 8 b), pri pláne
+//!   `unsupported` ďalšia verzia ([`NAJVIAC_DALSICH_VERZII`]); predvoľby stôp servera sú pred poradím Domova, nie
+//!   namiesto neho ([`zluc_poradie`]).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -2479,8 +2482,8 @@ fn dorucitelne_titulky(plan: &lyra_s3::Plan, t: &lyra_s3::TitulkyPlanu) -> bool 
 }
 
 /// **H83, H117, H168:** zvuk a titulky filmu podľa poradia jazykov, keď ich vlastník v detaile nezvolil. Poradie:
-/// predvoľby stôp servera S3 ([`PredvolbyStop`] – nastavené majú prednosť), inak poradie Domova (H79 – telefón
-/// alebo PC; predvolené cs → sk → en → pôvodný). Vráti zmenu oproti plánu servera: (zvukový prúd, titulky).
+/// predvoľby stôp servera S3 ([`PredvolbyStop`] – nastavené majú prednosť), potom poradie Domova (H79 – telefón
+/// alebo PC; predvolené cs → sk → en → pôvodný) – [`zluc_poradie`]. Vráti zmenu oproti plánu servera: (zvukový prúd, titulky).
 /// - **Zvuk:** prvý jazyk poradia, ktorý plán ponúka (hrateľný, nie komentár); `povodny` = zvuk servera (pôvodný).
 ///   Zvuk servera v tom istom jazyku ostáva (iné kanály – server vie lepšie).
 /// - **Titulky (H168 – vlastník 9. 12., bod 17: film v hindčine, vnútorné titulky bez príznaku „predvolené“ sa
@@ -2501,11 +2504,9 @@ fn stopy_podla_poradia(
     let jazyk = |j: &Option<String>| j.as_deref().map(zakladny_jazyk).filter(|j| !j.is_empty() && j != "und");
     let zvuk_servera = plan.zvuk.as_ref().and_then(|z| z.zdrojovy_prud);
     let jazyk_servera = plan.zvuk.as_ref().and_then(|z| jazyk(&z.jazyk));
-    // poradie zvuku: predvoľby servera (bez „pôvodného“ – potom zvuk servera), inak Domova
-    let poradie_zvuku: Vec<String> = match pred.filter(|x| !x.zvuk.is_empty()) {
-        Some(x) => x.zvuk.iter().cloned().chain([POVODNY.to_string()]).collect(),
-        None => p.zvuk.iter().map(|j| if j == POVODNY { j.clone() } else { zakladny_jazyk(j) }).collect(),
-    };
+    // poradie zvuku (kontrola H178 D3): predvoľby servera, **potom** poradie Domova (CZ → SK → EN → pôvodný), bez
+    // opakovania – predvoľby poradie nenahradia (server `["cs"]` a film so SK zvukom = SK, nie pôvodný)
+    let poradie_zvuku = zluc_poradie(pred.map_or(&[][..], |x| x.zvuk.as_slice()), &p.zvuk);
     let mut zvuk = None;
     let mut jazyk_zvuku = jazyk_servera.clone();
     for j in poradie_zvuku {
@@ -2546,12 +2547,9 @@ fn stopy_podla_poradia(
         }
         RezimTitulkov::Automaticky | RezimTitulkov::Vzdy => {}
     }
-    // poradie titulkov: predvoľby servera, inak Domova; `povodny` = jazyk zvuku (na konci, ak v poradí nie je)
+    // poradie titulkov: predvoľby servera, potom Domova (D3); `povodny` = jazyk zvuku (na konci, ak v poradí nie je)
     let mut poradie: Vec<String> = Vec::new();
-    let zdroj: Vec<String> = match pred.filter(|x| !x.titulky.is_empty()) {
-        Some(x) => x.titulky.clone(),
-        None => p.titulky.clone(),
-    };
+    let zdroj = zluc_poradie(pred.map_or(&[][..], |x| x.titulky.as_slice()), &p.titulky);
     for j in zdroj.iter().chain([POVODNY.to_string()].iter()) {
         let j = if j == POVODNY { jazyk_zvuku.clone() } else { zakladny_jazyk(j) };
         if !j.is_empty() && !poradie.contains(&j) {
@@ -2574,6 +2572,43 @@ fn stopy_podla_poradia(
         return (zvuk, vysledok(Some(t)));
     }
     (zvuk, vysledok(vynutena))
+}
+
+/// **H168 (kontrola H178 D2):** po automatickej verzii, ktorú server odmietol (`unsupported`), najviac toľko ďalších
+/// verzií v poradí (každá = plán navyše).
+const NAJVIAC_DALSICH_VERZII: usize = 2;
+
+/// **H168:** verzia do záznamu: „2/3 (1080p, 8 b, preferovaná servera)“ – bez mien súborov.
+fn popis_verzie(d: &lyra_s3::DetailPolozky, i: usize) -> String {
+    let Some(v) = d.verzie.get(i) else { return format!("{}/{}", i + 1, d.verzie.len()) };
+    let hlbka = v
+        .prudy
+        .iter()
+        .find(|p| p.druh == lyra_s3::typy::DruhPrudu::Video)
+        .and_then(|p| p.bitova_hlbka)
+        .map_or(String::new(), |b| format!(", {b} b"));
+    format!(
+        "{}/{} ({}{hlbka}{})",
+        i + 1,
+        d.verzie.len(),
+        v.trieda_rozlisenia.as_deref().unwrap_or("?"),
+        if d.preferovana_verzia.as_deref() == Some(v.id.as_str()) { ", preferovaná servera" } else { "" }
+    )
+}
+
+/// **H168 (kontrola H178 D3):** poradie jazykov – najprv predvoľby servera S3, potom poradie Domova (základné jazyky,
+/// `povodny` ostáva), bez opakovania. Prázdne predvoľby = poradie Domova.
+fn zluc_poradie(server: &[String], domov: &[String]) -> Vec<String> {
+    use crate::nastavenia_krabicky::POVODNY;
+    use lyra_prud::volba_zvuku::zakladny_jazyk;
+    let mut v: Vec<String> = Vec::new();
+    for j in server.iter().chain(domov) {
+        let j = if j == POVODNY { j.clone() } else { zakladny_jazyk(j) };
+        if !j.is_empty() && !v.contains(&j) {
+            v.push(j);
+        }
+    }
+    v
 }
 
 /// **H168:** zvolené titulky → zmena oproti výberu servera (`Servera`, keď je to tá istá stopa alebo server nevybral
@@ -6304,35 +6339,48 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     fn plan(&mut self, polozka: String, od_zaciatku: bool, volby: VolbyFilmu) {
         // R430 (6. 12.): bez dekodéra videa sa film nespustí – povedať to rovno, nie chybou prehrávača
-        if (self.profil)(&self.m).video.is_empty() {
+        let schopnosti = (self.profil)(&self.m);
+        if schopnosti.video.is_empty() {
             (self.posli)(SpravaS3::Zaznam(format!("S3: prehrať – {BEZ_VIDEA}")));
             return self.chyba("prehrať", "bez dekodéra videa");
         }
         // R442: detail položky (názov pre OSD); H168 (vlastník 9. 12., bod 14): bez zvolenej verzie pri viacerých
-        // verziách „automaticky“ = FHD, ak nie je, HD, potom nižšia – 4K len zvolená (aj diel seriálu, Prehrať z Domova)
+        // verziách „automaticky“ = FHD, ak nie je, HD, potom nižšia – 4K len zvolená (aj diel seriálu, Prehrať z Domova);
+        // kontrola H178 D2: najprv verzie, ktoré krabička prehrá (10-bitová FHD za HD 8 b), pri `unsupported` ďalšia
         let detail = self.klient().and_then(|k| k.polozka(&polozka).ok());
         let mut volby = volby;
+        let mut dalsie_verzie: Vec<usize> = Vec::new();
         if volby.subor.is_none()
             && let Some(d) = &detail
-            && let Some(i) = orchidea_tv::s3::verzia_automaticky(d)
+            && d.verzie.len() >= 2
+            && let Some((&i, zvysok)) = orchidea_tv::s3::poradie_verzii(d, Some(&schopnosti)).split_first()
         {
-            let v = &d.verzie[i];
             (self.posli)(SpravaS3::Zaznam(format!(
-                "S3: prehrať – verzia automaticky {}/{} ({}{})",
-                i + 1,
-                d.verzie.len(),
-                v.trieda_rozlisenia.as_deref().unwrap_or("?"),
-                if d.preferovana_verzia.as_deref() == Some(v.id.as_str()) {
-                    ", preferovaná servera"
-                } else {
-                    ""
-                }
+                "S3: prehrať – verzia automaticky {}",
+                popis_verzie(d, i)
             )));
-            volby.subor = Some(v.id.clone());
+            volby.subor = Some(d.verzie[i].id.clone());
+            dalsie_verzie = zvysok.iter().copied().take(NAJVIAC_DALSICH_VERZII).collect();
         }
-        let (mut plan, mut url) = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &volby) {
-            Ok(x) => x,
-            Err(z) => {
+        let (mut plan, mut url) = loop {
+            let z = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &volby) {
+                Ok(x) => break x,
+                Err(z) => z,
+            };
+            // D2: automatická verzia, ktorú server pre krabičku nevie pripraviť – ďalšia v poradí
+            if z.contains("metóda unsupported")
+                && let Some(d) = &detail
+                && !dalsie_verzie.is_empty()
+            {
+                let i = dalsie_verzie.remove(0);
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: prehrať – {z}; ďalšia verzia {}",
+                    popis_verzie(d, i)
+                )));
+                volby.subor = Some(d.verzie[i].id.clone());
+                continue;
+            }
+            {
                 (self.posli)(SpravaS3::Zaznam(format!("S3: prehrať – {z}")));
                 // H169: server odmietol plán – ak je to seriál (napr. „Prehrať“ odinakiaľ ako z tlačidla detailu),
                 // prehrá sa diel podľa poradia; diel ani film sa znova nepýtajú
@@ -10837,6 +10885,21 @@ mod skusky {
                 "/api/v1/items/k1" => ("application/json", br#"{"id":"k1","kind":"movie","title":"K"}"#.to_vec()),
                 "/api/v1/genres" => ("application/json", br#"[{"name":"Akcia"},"Drama"]"#.to_vec()),
                 // R442: detail pre názov v OSD – film1 je film, e2 diel seriálu
+                // H168 (kontrola H178 D2): film s tromi verziami – 4K HEVC 10 b (preferovaná), FHD HEVC 10 b, HD H.264
+                // a FHD H.264 8 b, ktorú server odmietne
+                "/api/v1/items/ver1" => (
+                    "application/json",
+                    br#"{"id":"ver1","kind":"movie","title":"Verzie","preferred_version_id":"v4k","versions":[
+                      {"id":"v4k","resolution_class":"4k","streams":[{"index":0,"kind":"video","codec":"hevc",
+                        "width":3840,"height":2160,"bit_depth":10}]},
+                      {"id":"vfhd10","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"hevc",
+                        "width":1920,"height":1080,"bit_depth":10}]},
+                      {"id":"vfhd8","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"h264",
+                        "width":1920,"height":1080,"bit_depth":8}]},
+                      {"id":"vhd","resolution_class":"720p","streams":[{"index":0,"kind":"video","codec":"h264",
+                        "width":1280,"height":720,"bit_depth":8}]}]}"#
+                        .to_vec(),
+                ),
                 "/api/v1/items/film1" => (
                     "application/json",
                     br#"{"id":"film1","kind":"movie","title":"Film jeden","year":2019}"#.to_vec(),
@@ -10893,6 +10956,15 @@ mod skusky {
                 c if c.starts_with("/api/v1/subtitles/e3.srt") => {
                     ("text/plain", b"1\n00:00:01,000 --> 00:00:02,000\nAhoj\n".to_vec())
                 }
+                "/api/v1/playback/plan" if t.contains("\"ver1\"") && t.contains("\"vfhd8\"") => (
+                    "application/json",
+                    br#"{"method":"unsupported","url":null,"reasons":["container"]}"#.to_vec(),
+                ),
+                "/api/v1/playback/plan" if t.contains("\"ver1\"") => (
+                    "application/json",
+                    br#"{"method":"direct","url":"/api/v1/stream/v?sig=a","container":"mkv","duration_ms":9000000}"#
+                        .to_vec(),
+                ),
                 // H168: priamy prúd s tromi zvukmi (cs priamo, fr priamo, en len prekladom) a titulkami
                 "/api/v1/playback/plan" if t.contains("\"zv1\"") => (
                     "application/json",
@@ -11532,6 +11604,71 @@ mod skusky {
             x => panic!("{x:?}"),
         }
         assert!(plany()[3].contains("\"audio_stream\":3") && !plany()[3].contains("ext_7"), "{:?}", plany());
+        tx.send(PrikazS3::KoniecFilmu).unwrap();
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **H168 (kontrola H178 D2 – 10-bitový obraz, denník 02 9. 12. 21:26 `unsupported, bit_depth:10`):** „Verzia:
+    /// automaticky“ podľa schopností krabičky – HEVC (aj FHD 10 b) krabička s H.264 8 b nedekóduje, preto FHD H.264
+    /// 8 b; server ju odmietne (`unsupported`) → ďalšia verzia v poradí (HD H.264), nie chyba filmu.
+    #[test]
+    fn h168_verzia_automaticky_podla_schopnosti() {
+        let d = docasny("h168ver");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("zar-7".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+                generacia: 0,
+            })
+            .unwrap();
+        let log: Ziadosti = Default::default();
+        let l = log.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            lyra_s3::Klient::novy(adresa, Box::new(ServerVlakna { otazok, log: l.clone() }), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        tx.send(PrikazS3::Plan { polozka: "ver1".into(), od_zaciatku: true }).unwrap();
+        match dalsia() {
+            SpravaS3::Zaznam(z) => assert_eq!(z, "S3: prehrať – verzia automaticky 3/4 (1080p, 8 b)"),
+            x => panic!("{x:?}"),
+        }
+        match dalsia() {
+            SpravaS3::Zaznam(z) => {
+                assert!(
+                    z.contains("metóda unsupported") && z.ends_with("ďalšia verzia 4/4 (720p, 8 b)"),
+                    "{z}"
+                )
+            }
+            x => panic!("{x:?}"),
+        }
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("plán direct (priamo)")));
+        assert!(matches!(dalsia(), SpravaS3::Film(u) if !u.hls));
+        let plany: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| x.1 == "/api/v1/playback/plan")
+            .map(|x| x.2.clone())
+            .collect();
+        assert_eq!(plany.len(), 2, "{plany:?}");
+        assert!(plany[0].contains("\"vfhd8\"") && plany[1].contains("\"vhd\""), "{plany:?}");
         tx.send(PrikazS3::KoniecFilmu).unwrap();
         let _ = fs::remove_dir_all(&d);
     }
@@ -15803,6 +15940,15 @@ mod skusky {
         );
         let auto = PredvolbyStop { rezim: None, ..en_pred };
         assert_eq!(stopy_podla_poradia(&plan("ces", cs, cs_tit), &p, Some(&auto)), (Some(2), z("ext_5")));
+        // kontrola H178 D3: predvoľby servera poradie Domova nenahradia – server `cs`, film so SK zvukom → SK (nie
+        // pôvodný), titulky server `cs`, film v hindčine so SK titulkami → SK (nie hindské)
+        let len_cs = PredvolbyStop { zvuk: vec!["cs".into()], titulky: vec!["cs".into()], rezim: None };
+        let hin_sk_en = r#"{"stream":1,"language":"hin","playable":"direct"},{"stream":2,"language":"slk","playable":"direct"},
+                          {"stream":3,"language":"eng","playable":"direct"}"#;
+        assert_eq!(stopy_podla_poradia(&plan("hin", hin_sk_en, ""), &p, Some(&len_cs)).0, Some(2));
+        let sk_hin = r#"{"id":"ext_1","language":"hin"},{"id":"ext_2","language":"slk"}"#;
+        assert_eq!(stopy_podla_poradia(&plan("hin", hin, sk_hin), &p, Some(&len_cs)), (None, z("ext_2")));
+        assert_eq!(zluc_poradie(&["fr".into(), "cze".into()], &p.zvuk), ["fr", "cs", "sk", "en", "povodny"]);
     }
 
     /// **H168 (vlastník 9. 12., body 18 a 27 – titulky v OSD vybrané, ale nebežia):** v úlohe prehrávača je vybraná

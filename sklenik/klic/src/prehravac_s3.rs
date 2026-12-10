@@ -351,19 +351,20 @@ fn prikaz_posunu_osd(h: &HlasenieS3, ms: u64) -> Prikaz {
     Prikaz::PosunNa(h.cas_ns(ms))
 }
 
-/// **H168:** riadok denníka voľby zvukovej stopy priameho prúdu: `FILM_ZVUK_VOLBA <udalosť> stopa=2/3 jazyk=fr
-/// kodek=AC-3 kanaly=6` (len čísla, jazyk a kodek – bez mien stôp).
+/// **H168:** riadok denníka voľby zvukovej stopy priameho prúdu: `FILM_ZVUK_VOLBA udalost=<start|prepni|nejde>
+/// stopa=2/3 jazyk=fr kodek=AC-3 kanaly=6` (len čísla, jazyk a kodek – bez mien stôp).
 fn riadok_volby_zvuku(stopy: &[(usize, orchidea_media::Stopa)], i: usize, udalost: &str) -> String {
     let s = stopy.get(i).map(|x| &x.1);
     format!(
-        "FILM_ZVUK_VOLBA {udalost} stopa={}/{} jazyk={} kodek={} kanaly={}",
+        "FILM_ZVUK_VOLBA udalost={udalost} stopa={}/{} jazyk={} kodek={} kanaly={}",
         i + 1,
         stopy.len(),
         s.and_then(|s| s.jazyk.as_deref())
             .map(lyra_prud::volba_zvuku::zakladny_jazyk)
             .filter(|j| !j.is_empty())
             .unwrap_or_else(|| "-".into()),
-        s.map_or_else(|| "-".into(), |s| s.kodek.meno().to_string()),
+        // kontrola H178 d2: meno kodeku bez medzier („PCM 16 b“, „MPEG audio vrstva 2“) – riadok kľúč=hodnota
+        s.map_or_else(|| "-".into(), |s| s.kodek.meno().split_whitespace().collect::<Vec<_>>().join("_")),
         s.and_then(|s| s.zvuk).map_or_else(|| "-".into(), |z| z.kanalov.to_string())
     )
 }
@@ -536,7 +537,7 @@ impl FilmS3 {
         // H168: prepnutie zvukovej stopy kontajnerom vo vlákne (hotové, iný kodek) do denníka
         if let Some(v) = &self.volba_zvuku {
             for r in v.hlasenia() {
-                println!("FILM_ZVUK_VOLBA {r}");
+                println!("FILM_ZVUK_VOLBA udalost=kontajner {r}");
             }
         }
     }
@@ -556,29 +557,24 @@ impl FilmS3 {
         let jazyk =
             self.uloha.popis.zvuk.iter().find(|s| s.id == prud.to_string()).and_then(|s| s.jazyk.clone());
         let Some(i) = lyra_prud::s3::vydanie_pre_prud(&stopy, prud, jazyk.as_deref()) else {
-            println!(
-                "FILM_ZVUK_VOLBA prúd {prud} v kontajneri nie je ({} zvukových stôp) – rozhodne hostiteľ",
-                stopy.len()
-            );
+            println!("FILM_ZVUK_VOLBA udalost=nie_je prud={prud} zvukovych_stop={}", stopy.len());
             return false;
         };
         let aktualne = v.ciel();
         if aktualne == Some(i) {
             return true;
         }
+        // kontrola H178 D1: aj tá istá konfigurácia kodeku (AAC LC ↔ HE-AAC, OpusHead) – inak nový prehrávač
         if let Some(a) = aktualne.and_then(|a| stopy.get(a))
-            && !lyra_prud::volba_zvuku::zhodny_zvuk(&a.1, &stopy[i].1)
+            && !lyra_prud::volba_zvuku::zhodny_zvuk_suboru(&a.1, &stopy[i].1)
         {
-            println!(
-                "{} – iný kodek alebo parametre, nový prehrávač",
-                riadok_volby_zvuku(&stopy, i, "nejde")
-            );
+            println!("{} dovod=iny_kodek_alebo_konfiguracia", riadok_volby_zvuku(&stopy, i, "nejde"));
             return false;
         }
         if !v.prepni(i) {
             return false;
         }
-        println!("{} – posun na {poloha_ms} ms", riadok_volby_zvuku(&stopy, i, "prepni"));
+        println!("{} posun_ms={poloha_ms}", riadok_volby_zvuku(&stopy, i, "prepni"));
         if let Prikaz::PosunNa(c) = prikaz_posunu_osd(h, poloha_ms) {
             self.posun_na(c);
         }

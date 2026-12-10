@@ -438,6 +438,24 @@ pub fn zhodny_zvuk(a: &Stopa, b: &Stopa) -> bool {
     a.kodek == b.kodek && a.zakladna == b.zakladna && a.zvuk == b.zvuk
 }
 
+/// **H168 (kontrola H178 D1):** zhoda pre prepnutie zvukovej stopy **súboru** (Matroska, MP4) bez nového dekodéra –
+/// navyše tá istá konfigurácia kodeku (`CodecPrivate`, `esds` = AudioSpecificConfig, `OpusHead`) a oneskorenie
+/// kodeku. Jadro dekóduje novú stopu dekodérom nastaveným podľa prvej: AAC LC a HE-AAC majú v kontajneri rovnakú
+/// výstupnú frekvenciu (`ParametreZvuku`), ale iný ASC – dekodér LC by HE-AAC dekódoval bez SBR a hodiny zvuku by
+/// išli dvakrát rýchlo. MPEG-TS (ADTS – hlavička v každom rámci, H80) stačí [`zhodny_zvuk`]. Nezhoda = nový prehrávač.
+pub fn zhodny_zvuk_suboru(a: &Stopa, b: &Stopa) -> bool {
+    zhodny_zvuk(a, b)
+        && a.konfiguracia == b.konfiguracia
+        && a.oneskorenie_kodeku_ns == b.oneskorenie_kodeku_ns
+}
+
+/// **H168 (kontrola H178 d5):** zvuk, ktorý prehrávač filmu dekóduje vlastným dekodérom (profil S3: AAC aj HE-AAC,
+/// AC-3, FLAC, MP3, MP2, Opus, PCM); E-AC-3, DTS, TrueHD a Vorbis nie.
+pub fn dekodovatelny_zvuk(k: &orchidea_media::Kodek) -> bool {
+    use orchidea_media::Kodek as K;
+    matches!(k, K::Pcm(_) | K::Flac | K::Opus | K::MpegAudio { .. } | K::Ac3 | K::Aac | K::AacLatm)
+}
+
 /// Text vydania do záznamu: `cs (2/3)`.
 pub fn popis(v: &[ZvukoveVydanie], i: usize) -> String {
     let j = v.get(i).and_then(|x| x.jazyk.clone()).unwrap_or_else(|| "?".into());

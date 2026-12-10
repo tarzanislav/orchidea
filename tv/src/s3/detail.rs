@@ -366,10 +366,37 @@ fn rozlisenie(v: &Verzia) -> Option<String> {
 /// Medzi rovnako veľkými: bez HDR pred HDR (tone mapping prehrávač nemá), 8 b pred 10 b, preferovaná servera, poradie.
 /// Len verzie v poriadku; jedna verzia (alebo žiadna v poriadku) = `None` (rozhodne server ako doteraz).
 /// Trieda: `resolution_class` servera, inak rozmer videa – šírka rozhoduje (1920 × 800 je FHD), inak výška.
+/// Bez schopností krabičky (obrazovka detailu) – [`poradie_verzii`] s `None`.
 pub fn verzia_automaticky(d: &DetailPolozky) -> Option<usize> {
     if d.verzie.len() < 2 {
         return None;
     }
+    poradie_verzii(d, None).first().copied()
+}
+
+/// **H168 (kontrola H178 D2 – 10-bitový obraz):** verzia sa dá na krabičke prehrať podľa jej schopností (profil
+/// S3): kodek videa, ktorý dekóduje, bitová hĺbka a rozmery najviac jej, HDR len keď ho zobrazí. Verzia bez údajov
+/// o videu = áno (rozhodne server). Denník 02 9. 12. 21:26: `metóda unsupported, dôvody: bit_depth:10`.
+pub fn verzia_hratelna(v: &Verzia, s: &lyra_s3::Schopnosti) -> bool {
+    let Some(p) = v.prudy.iter().find(|p| p.druh == DruhPrudu::Video) else { return true };
+    let Some(kodek) = p.kodek.as_deref().map(|k| k.trim().to_ascii_lowercase()) else { return true };
+    let kodek = match kodek.as_str() {
+        "avc" | "avc1" | "h.264" => "h264".to_string(),
+        "h265" | "h.265" | "hvc1" | "hev1" => "hevc".to_string(),
+        _ => kodek,
+    };
+    let Some(x) = s.video.iter().find(|x| x.kodek.eq_ignore_ascii_case(&kodek)) else { return false };
+    let hdr_verzie = !v.hdr.is_empty() || !p.hdr.is_empty() || p.dv_profil.is_some();
+    p.bitova_hlbka.unwrap_or(8) <= x.max_bitova_hlbka
+        && p.sirka.is_none_or(|w| w <= x.max_sirka.max(1))
+        && p.vyska.is_none_or(|h| h <= x.max_vyska.max(1))
+        && (!hdr_verzie || !x.hdr.is_empty())
+}
+
+/// **H168:** verzie v poriadku v poradí „Verzia: automaticky“ (bod 14 – FHD, HD, nižšia, 4K), so schopnosťami
+/// krabičky `s` (KLÍČ) najprv tie, ktoré sa dajú prehrať ([`verzia_hratelna`]; D2 – 10-bitová FHD až za HD 8 b).
+/// KLÍČ pri plánie `unsupported` skúsi ďalšiu v poradí.
+pub fn poradie_verzii(d: &DetailPolozky, s: Option<&lyra_s3::Schopnosti>) -> Vec<usize> {
     // 0 = FHD, 1 = HD, 2 = nižšia (menšie číslo = bližšie k HD), 3 = 4K a vyššie, 4 = nevedno
     let trieda = |v: &Verzia| -> (u8, u32) {
         let z_textu = v.trieda_rozlisenia.as_deref().map(|t| t.trim().to_ascii_lowercase()).and_then(|t| {
@@ -407,12 +434,14 @@ pub fn verzia_automaticky(d: &DetailPolozky) -> Option<usize> {
         v.prudy.iter().find(|p| p.druh == DruhPrudu::Video).and_then(|p| p.bitova_hlbka).unwrap_or(8) > 8
     };
     let preferovana = |v: &Verzia| d.preferovana_verzia.as_deref() != Some(v.id.as_str());
-    d.verzie
-        .iter()
-        .enumerate()
-        .filter(|(_, v)| v.stav == StavVerzie::VPoriadku)
-        .min_by_key(|(i, v)| (trieda(v), hdr(v), hlbka(v), preferovana(v), *i))
-        .map(|(i, _)| i)
+    let nehratelna = |v: &Verzia| s.is_some_and(|s| !verzia_hratelna(v, s));
+    let mut v: Vec<usize> =
+        (0..d.verzie.len()).filter(|&i| d.verzie[i].stav == StavVerzie::VPoriadku).collect();
+    v.sort_by_key(|&i| {
+        let x = &d.verzie[i];
+        (nehratelna(x), trieda(x), hdr(x), hlbka(x), preferovana(x), i)
+    });
+    v
 }
 
 /// HDR verzie skrátene (HDR10, DV …), bez opakovania.

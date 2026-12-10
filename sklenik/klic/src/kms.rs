@@ -273,6 +273,25 @@ pub const RIADOK_PONECHAJ_OBRAZ: &str = "PONECHAJ_OBRAZ";
 /// H122: prehrávač dostal [`RIADOK_PONECHAJ_OBRAZ`].
 static PONECHAT_OBRAZ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// **H168 (kontrola H178 d4):** riadok hostiteľa pre **nový** prehrávač toho istého filmu (zmena stopy, nová
+/// relácia HLS, nie ďalší diel): režim obrazovky predošlého prehrávača smie ostať, keď prúd snímkovú frekvenciu
+/// nehlási ([`Kms::rezim_predosleho_prehravaca`]).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const RIADOK_PONECHAJ_REZIM: &str = "PONECHAJ_REZIM";
+static PONECHAT_REZIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// H168: prehrávač dostal [`RIADOK_PONECHAJ_REZIM`].
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn ponechaj_rezim() {
+    PONECHAT_REZIM.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// H168: smie nový prehrávač ostať v režime predošlého (ten istý film)?
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn ponechat_rezim() -> bool {
+    PONECHAT_REZIM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// H122: hostiteľ chce snímku ponechať (riadok [`RIADOK_PONECHAJ_OBRAZ`] na vstupe prehrávača).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn ponechaj_obraz() {

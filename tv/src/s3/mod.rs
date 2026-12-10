@@ -24,7 +24,10 @@ pub mod titulky_pgs;
 pub mod zoznamy;
 
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
-pub use detail::{DetailS3, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu, verzia_automaticky};
+pub use detail::{
+    DetailS3, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu, poradie_verzii, verzia_automaticky,
+    verzia_hratelna,
+};
 pub use domov::{DomovS3, UdalostDomovaS3};
 pub use kniznica::{
     Filter, FiltreKniznice, KniznicaS3, Triedenie, UdalostKniznice, VOLBY, VolbaKniznice, Zalozka,

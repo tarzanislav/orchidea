@@ -152,7 +152,7 @@ pub fn otvor_ulohu_so_zvukom(
         .zvuk
         .iter()
         .find(|s| s.vybrana)
-        .and_then(|s| Some((s.id.parse::<u32>().ok()?, s.jazyk.clone())));
+        .and_then(|s| Some((s.id.parse::<u32>().ok()?, s.jazyk.clone(), s.kodek.clone())));
     let otvaranie = Otvaranie::spusti(
         move || match ZdrojRozsahu::otvor(otvarac, volby_rozsahu)? {
             Otvorenie::Rozsah(z) => {
@@ -165,9 +165,11 @@ pub fn otvor_ulohu_so_zvukom(
                 let k = kontajner::otvor(z, Limity::default())?;
                 Ok(match &volba {
                     Some(v) => {
-                        let stopa = vybrany
-                            .as_ref()
-                            .and_then(|(p, j)| index_zvuku_ulohy(k.stopy(), *p, j.as_deref()));
+                        let stopa = match &vybrany {
+                            Some((p, j, kodek)) => index_zvuku_ulohy(k.stopy(), *p, j.as_deref())
+                                .or_else(|| zalozny_zvuk(k.stopy(), kodek.as_deref())),
+                            None => zalozny_zvuk(k.stopy(), None),
+                        };
                         crate::volba_zvuku::obal_so_stopou(k, v, stopa)
                     }
                     None => k,
@@ -481,6 +483,38 @@ pub fn index_zvuku_ulohy(stopy: &[orchidea_media::Stopa], prud: u32, jazyk: Opti
         .map(|(i, s)| (i, s.clone()))
         .collect();
     vydanie_pre_prud(&zvukove, prud, jazyk).map(|i| zvukove[i].0)
+}
+
+/// **H168 (kontrola H178 d5):** zvuková stopa, keď stopu servera nevedno určiť ([`index_zvuku_ulohy`] = `None`):
+/// stopa s kodekom zvuku plánu (`kodek` – meno ako ffprobe), inak predvolená stopa súboru, ak ju prehrávač dekóduje,
+/// inak prvá, ktorú dekóduje ([`crate::volba_zvuku::dekodovatelny_zvuk`]); nič = predvolená stopa súboru (ako jadro
+/// pred H168). Nie poradie jazykov – prvá česká stopa môže byť DTS (bez zvuku).
+pub fn zalozny_zvuk(stopy: &[orchidea_media::Stopa], kodek: Option<&str>) -> Option<usize> {
+    use orchidea_media::Kodek as K;
+    let zvukove: Vec<usize> =
+        (0..stopy.len()).filter(|&i| stopy[i].druh == orchidea_media::stopa::DruhStopy::Zvuk).collect();
+    let sedi_kodek = |k: &K| match kodek.map(|t| t.trim().to_ascii_lowercase()).as_deref() {
+        Some("aac") => matches!(k, K::Aac | K::AacLatm),
+        Some("ac3") => *k == K::Ac3,
+        Some("eac3") => *k == K::Eac3,
+        Some("dts") => *k == K::Dts,
+        Some("truehd") => *k == K::TrueHd,
+        Some("flac") => *k == K::Flac,
+        Some("opus") => *k == K::Opus,
+        Some("mp3") => *k == K::MpegAudio { vrstva: 3 },
+        Some("mp2") => *k == K::MpegAudio { vrstva: 2 },
+        Some("vorbis") => *k == K::Vorbis,
+        Some(t) if t.starts_with("pcm") => matches!(k, K::Pcm(_)),
+        _ => false,
+    };
+    let dekoduje = |i: &usize| crate::volba_zvuku::dekodovatelny_zvuk(&stopy[*i].kodek);
+    zvukove
+        .iter()
+        .copied()
+        .find(|&i| sedi_kodek(&stopy[i].kodek))
+        .or_else(|| zvukove.iter().copied().filter(dekoduje).find(|&i| stopy[i].predvolena))
+        .or_else(|| zvukove.iter().copied().find(dekoduje))
+        .or_else(|| zvukove.iter().copied().find(|&i| stopy[i].predvolena))
 }
 
 /// **H168:** poradie vydania (v zozname `stopy` = (index v kontajneri, stopa) zo
@@ -929,6 +963,44 @@ impl HlasenieS3 {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H168 (kontrola H178 D1, d5):** prepnutie zvuku súboru len pri tej istej konfigurácii kodeku (AAC LC ↔ HE-AAC
+    /// = nový prehrávač); záložná stopa podľa kodeku plánu, inak predvolená dekódovateľná, nie prvá v poradí jazykov.
+    #[test]
+    fn h168_zhoda_konfiguracie_a_zalozny_zvuk() {
+        use orchidea_jadro::Zlomok;
+        use orchidea_media::Kodek;
+        use orchidea_media::stopa::{ParametreZvuku, Stopa};
+        use orchidea_media::zvuk::RozlozenieKanalov;
+        let zvuk = |kodek: Kodek, asc: &[u8], predvolena: bool| {
+            let mut s = Stopa::nova(1, kodek, Zlomok::novy(1, 1000).unwrap());
+            s.konfiguracia = asc.to_vec();
+            s.predvolena = predvolena;
+            s.zvuk = Some(ParametreZvuku {
+                frekvencia: 48_000,
+                kanalov: 2,
+                rozlozenie: RozlozenieKanalov::STEREO,
+                bitov: None,
+            });
+            s
+        };
+        let lc = zvuk(Kodek::Aac, &[0x11, 0x90], false);
+        let he = zvuk(Kodek::Aac, &[0x2B, 0x11, 0x88, 0x00], false);
+        assert!(crate::volba_zvuku::zhodny_zvuk(&lc, &he), "parametre kontajnera rovnaké");
+        assert!(!crate::volba_zvuku::zhodny_zvuk_suboru(&lc, &he), "iný ASC – nový prehrávač");
+        assert!(crate::volba_zvuku::zhodny_zvuk_suboru(&lc, &lc.clone()));
+        // d5: DTS česky (prvá, predvolená), AC-3, AAC – kodek plánu „ac3“ → AC-3; bez kodeku → AC-3 (prvá dekódovateľná,
+        // predvolená je DTS); kodek, ktorý súbor nemá → prvá dekódovateľná
+        let mut obraz = Stopa::nova(0, Kodek::H264, Zlomok::novy(1, 1000).unwrap());
+        obraz.druh = orchidea_media::stopa::DruhStopy::Video;
+        let stopy = [obraz, zvuk(Kodek::Dts, &[], true), zvuk(Kodek::Ac3, &[], false), lc.clone()];
+        assert_eq!(zalozny_zvuk(&stopy, Some("ac3")), Some(2));
+        assert_eq!(zalozny_zvuk(&stopy, Some("aac")), Some(3));
+        assert_eq!(zalozny_zvuk(&stopy, None), Some(2));
+        assert_eq!(zalozny_zvuk(&stopy, Some("truehd")), Some(2));
+        // len nedekódovateľné – predvolená stopa súboru (ako jadro pred H168)
+        assert_eq!(zalozny_zvuk(&stopy[..2], Some("eac3")), Some(1));
+    }
 
     fn plan(hls: bool) -> Plan {
         Plan {

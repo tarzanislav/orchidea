@@ -157,7 +157,20 @@ pub(crate) fn doplnok_nazvu(nazov: Option<&str>) -> Option<String> {
             && !je_jazyk(s)
             && !TECHNICKE.contains(&s.as_str())
     });
-    navyse.then(|| do_pisma(n))
+    // kontrola H178 d1: znak, ktorý písmo nemá ani po prepise (azbuka, gréčtina, CJK) – doplnok preč, meno jazyka
+    // stačí (inak samé „?“)
+    let t = do_pisma(n);
+    (navyse && v_pisme(&t)).then_some(t)
+}
+
+thread_local! {
+    /// Písmo obrazovky raz na vlákno (len otázka, či znak má; `Pismo` drží pamäť masiek – nie je `Sync`).
+    static PISMO: orchidea_pismo::Pismo = orchidea_pismo::Pismo::stonka();
+}
+
+/// Každý znak textu (okrem medzier) má písmo obrazovky.
+fn v_pisme(t: &str) -> bool {
+    PISMO.with(|p| t.chars().all(|c| c.is_whitespace() || p.ma(c)))
 }
 
 /// **H168:** kód jazyka z názvu stopy bez kódu jazyka („Français“, „Czech“ → „fr“, „cs“) – prvé slovo, ktoré je
@@ -219,8 +232,31 @@ pub(crate) fn do_pisma(t: &str) -> String {
             'Ğ' => "G",
             'ţ' | 'ț' => "t",
             'Ţ' | 'Ț' => "T",
-            'đ' => "d",
-            'Đ' => "D",
+            'đ' | 'ð' => "d",
+            'Đ' | 'Ð' => "D",
+            // kontrola H178 d1: typografické znaky a pobaltské písmená (písmo ich nemá)
+            '’' | '‘' | '‚' | '′' => "'",
+            '“' | '”' | '„' | '«' | '»' | '″' => "\"",
+            '—' | '−' => "–",
+            '¿' | '¡' => "",
+            'þ' => "th",
+            'Þ' => "Th",
+            'ė' => "e",
+            'Ė' => "E",
+            'į' => "i",
+            'Į' => "I",
+            'ų' | 'ŭ' => "u",
+            'Ų' | 'Ŭ' => "U",
+            'ģ' => "g",
+            'Ģ' => "G",
+            'ķ' => "k",
+            'Ķ' => "K",
+            'ļ' => "l",
+            'Ļ' => "L",
+            'ņ' => "n",
+            'Ņ' => "N",
+            'ŗ' => "r",
+            'Ŗ' => "R",
             _ => {
                 v.push(c);
                 continue;
@@ -288,5 +324,13 @@ mod skusky {
         let t = do_pisma("Français, Español, Straße, Łódź, Ærø");
         assert_eq!(t, "Francais, Espanol, Strasse, Lódz, AEro");
         assert!(t.chars().all(|c| p.ma(c) || c == ' '), "{t}");
+        // kontrola H178 d1: typografický apostrof a úvodzovky, pomlčka, pobaltské písmená
+        let t = do_pisma("Director’s “Cut” — «¿Qué?» þing ė į ų ģ ķ ļ ņ ŗ ŭ ð");
+        assert_eq!(t, "Director's \"Cut\" – \"Qué?\" thing e i u g k l n r u d");
+        assert!(t.chars().all(|c| p.ma(c) || c == ' '), "{t}");
+        assert_eq!(doplnok_nazvu(Some("Director’s Commentary")).as_deref(), Some("Director's Commentary"));
+        // znaky mimo písma aj po prepise (azbuka) – doplnok preč, len meno jazyka
+        assert_eq!(doplnok_nazvu(Some("Комментарий режиссёра")), None);
+        assert_eq!(meno_stopy(Jazyk::Sk, Some("rus"), Some("Комментарий")).as_deref(), Some("Ruština"));
     }
 }

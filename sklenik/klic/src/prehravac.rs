@@ -592,6 +592,11 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
                 crate::kms::ponechaj_obraz();
                 continue;
             }
+            // H168 (kontrola H178 d4): nový prehrávač toho istého filmu – režim predošlého smie ostať
+            if r == crate::kms::RIADOK_PONECHAJ_REZIM {
+                crate::kms::ponechaj_rezim();
+                continue;
+            }
             if let Some(a) = lyra_prud::s3::adresa_z_riadku(&r) {
                 let _ = tx_adresy.send(a.to_string());
                 continue;
@@ -993,10 +998,12 @@ fn prehraj_vnutro(
     let ri = kms::rezim_pre_video(&rezimy, fps).ok_or("televízor neponúka vhodný režim")?;
     // H168 (vlastník 9. 12., bod 27: zmena zvuku epizódy S3 = najprv čierna): film S3 so snímkovou frekvenciou, ktorú
     // prúd nehlási (fMP4 z HLS – „fps=?“), a predošlý prehrávač toho istého filmu nechal snímku v režime rovnakých
-    // rozmerov (nový prehrávač po zmene stopy, H122) → ten režim ostáva, bez modesetu (21:30:17: 23,976 → 50 Hz)
+    // rozmerov (nový prehrávač po zmene stopy, H122; hostiteľ to potvrdí riadkom `PONECHAJ_REZIM` – nie pri ďalšom
+    // dieli, kontrola H178 d4) → ten režim ostáva, bez modesetu (21:30:17: 23,976 → 50 Hz)
     let ri = match obrazovka.rezim_predosleho_prehravaca() {
         Some(j)
             if nazov == "s3"
+                && crate::kms::ponechat_rezim()
                 && fps.is_none()
                 && j != ri
                 && rezim_pre_neznamu_frekvenciu(&rezimy[j], &rezimy[ri]) =>

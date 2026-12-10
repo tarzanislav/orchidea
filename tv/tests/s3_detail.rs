@@ -594,3 +594,33 @@ fn h168_verzia_automaticky_fhd_a_zameranie_na_prehrat() {
     assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, 0)), "zameranie na Prehrať (Pokračovať)");
     assert!(matches!(kluc(&mut d, Kluc::Ok), AkciaS3::PrehrajVolbu { verzia: Some(v), .. } if v == "v1"));
 }
+
+/// **H168 (kontrola H178 D2):** poradie verzií podľa schopností krabičky – HEVC a 10 b, ktoré krabička nedekóduje,
+/// až za verzie, ktoré prehrá (FHD H.264 8 b, potom HD); bez schopností (obrazovka detailu) FHD 8 b pred FHD 10 b.
+#[test]
+fn h168_poradie_verzii_podla_schopnosti() {
+    let d = lyra_s3::typy::rozober_detail(
+        br#"{"id":"ver1","kind":"movie","title":"Verzie","preferred_version_id":"v4k","versions":[
+          {"id":"v4k","resolution_class":"4k","streams":[{"index":0,"kind":"video","codec":"hevc",
+            "width":3840,"height":2160,"bit_depth":10}]},
+          {"id":"vfhd10","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"hevc",
+            "width":1920,"height":1080,"bit_depth":10}]},
+          {"id":"vfhd8","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"h264",
+            "width":1920,"height":1080,"bit_depth":8}]},
+          {"id":"vhd","resolution_class":"720p","streams":[{"index":0,"kind":"video","codec":"h264",
+            "width":1280,"height":720,"bit_depth":8}]}]}"#,
+    )
+    .unwrap();
+    let h264 = lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8);
+    assert_eq!(orchidea_tv::s3::poradie_verzii(&d, Some(&h264)), [2, 3, 1, 0]);
+    let hevc8 = lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8).video("hevc", 1920, 1080, 8);
+    assert_eq!(orchidea_tv::s3::poradie_verzii(&d, Some(&hevc8)), [2, 3, 1, 0], "HEVC len 8 b");
+    let hevc10 = lyra_s3::Schopnosti::nove().video("hevc", 3840, 2160, 10);
+    assert_eq!(
+        orchidea_tv::s3::poradie_verzii(&d, Some(&hevc10)),
+        [1, 0, 2, 3],
+        "HEVC 10 b a 4K – H.264 nie"
+    );
+    assert_eq!(orchidea_tv::s3::verzia_automaticky(&d), Some(2));
+    assert!(!orchidea_tv::s3::verzia_hratelna(&d.verzie[1], &hevc8));
+}
