@@ -356,6 +356,8 @@ const COLOR_GRAYTEXT: i32 = 17;
 // H69: záložky a karta Setup
 const WM_NOTIFY: u32 = 0x4E;
 const WM_SIET: u32 = WM_APP + 4;
+/// H182: obrazy so S2 a bez S2 sú zostavené (výsledok vo [`VYSLEDOK_OBRAZOV`]).
+const WM_OBRAZY: u32 = WM_APP + 5;
 const WS_GROUP: u32 = 0x0002_0000;
 const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 const BS_AUTORADIOBUTTON: u32 = 0x9;
@@ -398,6 +400,8 @@ const ID_SUCET: i32 = 128;
 const ID_ZBERAC: i32 = 129;
 /// Pripraviť hybrid: súkromné doplnky z priečinka DOPLNKY a HYBRID.TXT na pripojenú kartu (vlastník 30. 11. 2026).
 const ID_HYBRID: i32 = 130;
+/// H182: Zostaviť obrazy „so S2“ a „bez S2“ s 2. oddielom do priečinka OBRAZY (vlastník 9. 12. 20:07).
+const ID_OBRAZY: i32 = 131;
 
 /// H69: záložky „Zápis karty“ | „Nastavenie krabičky (Setup)“ pod hlavičkou.
 const ID_ZALOZKY: i32 = 140;
@@ -416,6 +420,8 @@ const ID_S_POPIS: i32 = 409;
 const ID_S_UKAZ: i32 = 410;
 const ID_S_ULOZ: i32 = 411;
 const ID_S_STAV: i32 = 412;
+/// H182: „Zapamätať na tomto PC“ – polia karty Setup šifrované DPAPI ([`crate::nastavenia_pc`]).
+const ID_S_ZAPAMATAJ: i32 = 413;
 const ID_S_MENO_POLA: i32 = 600;
 const ID_S_POLE: i32 = 700;
 
@@ -455,6 +461,7 @@ const VSETKY: &[i32] = &[
     ID_ZBERAC,
     ID_ZAPIS,
     ID_HYBRID,
+    ID_OBRAZY,
     ID_PRIEBEH,
     ID_STAV,
     ID_PATA,
@@ -495,8 +502,9 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (214, 24, 394, 120, 24),
     (ID_JAZYK, 150, 390, 220, 200),
     (ID_ZBERAC, 386, 392, 190, 24),
-    (ID_ZAPIS, 24, 438, 396, 46),
-    (ID_HYBRID, 428, 438, 148, 46),
+    (ID_ZAPIS, 24, 438, 300, 46),
+    (ID_HYBRID, 332, 438, 120, 46),
+    (ID_OBRAZY, 460, 438, 116, 46),
     (ID_PRIEBEH, 24, 496, 552, 12),
     (ID_STAV, 24, 516, 552, 44),
     (ID_PATA, 24, 568, 430, 22),
@@ -506,7 +514,7 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
 /// Všetky prvky okna vrátane karty Setup (na skrývanie).
 fn vsetky_prvky() -> Vec<i32> {
     let mut v = VSETKY.to_vec();
-    v.extend([ID_ZALOZKY, ID_JAZYK_OKNA, 421, 422, 423]);
+    v.extend([ID_ZALOZKY, ID_JAZYK_OKNA, 421, 422, 423, ID_S_ZAPAMATAJ]);
     v.extend(ID_S_KARTA..=ID_S_STAV);
     for i in 0..nk::POLIA.len() as i32 {
         v.extend([ID_S_MENO_POLA + i, ID_S_POLE + i]);
@@ -553,7 +561,11 @@ fn rozlozenie_setup(s: &Stav) -> Vec<(i32, i32, i32, i32, i32)> {
         r.push((ID_S_MENO_POLA + i as i32, 24, y + 4, 172, 24));
         r.push((ID_S_POLE + i as i32, 200, y, 376, 28));
     }
-    r.extend([(ID_S_ULOZ, 24, 552, 552, 40), (ID_S_STAV, 24, 597, 552, 38)]);
+    r.extend([
+        (ID_S_ULOZ, 24, 552, 360, 40),
+        (ID_S_ZAPAMATAJ, 396, 560, 180, 24),
+        (ID_S_STAV, 24, 597, 552, 38),
+    ]);
     r
 }
 
@@ -1022,6 +1034,8 @@ fn zamkni(s: &Stav, pracuje: bool) {
         ID_MENOVKA,
         ID_UPLNE,
         ID_SUCET,
+        ID_HYBRID,
+        ID_OBRAZY,
     ] {
         // SAFETY: naše prvky.
         unsafe { EnableWindow(prvok(s.hwnd, id), (!pracuje) as i32) };
@@ -1173,6 +1187,7 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         (ID_OBNOV, "okno.obnovit"),
         (ID_ZBERAC, "okno.zberac"),
         (ID_HYBRID, "okno.hybrid"),
+        (ID_OBRAZY, "okno.obrazy"),
         (ID_PATA, "okno.pata"),
         (301, "okno.krok.uloha"),
         (303, "okno.krok.disk"),
@@ -1225,6 +1240,7 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         (ID_S_HLADAJ, tx(j, "okno.setup.hladat")),
         (ID_S_NACITAJ, tx(j, "okno.setup.nacitat_z_krabicky")),
         (ID_S_UKAZ, tx(j, "okno.setup.ukazat_hesla")),
+        (ID_S_ZAPAMATAJ, tx(j, "okno.setup.zapamatat")),
     ] {
         nastav_text(prvok(h, id), t);
     }
@@ -1620,6 +1636,206 @@ fn klik_hybrid(hwnd: Hwnd) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// H182: obrazy „so S2“ a „bez S2“, nastavenia krabičky zapamätané na tomto PC
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Druh práce „zostavenie obrazov“ (`Stav::druh_prace`; 0–3 zápis, napálenie, formát, kontrola).
+const DRUH_OBRAZY: u8 = 4;
+
+/// Výsledok zostavenia obrazov (z vlákna do okna): v poriadku, riadky bez mien balíkov.
+static VYSLEDOK_OBRAZOV: Mutex<Option<(bool, String)>> = Mutex::new(None);
+
+/// „Zostaviť obrazy“ – z vybraného obrazu ORCHIDEA dva súbory `.img` s 2. oddielom („so S2“, „bez S2“) do priečinka
+/// `OBRAZY` vedľa Zapisovača ([`crate::obraz_s2`]); vo vlákne, výsledok príde ako WM_OBRAZY. Zrušiť sa dá tlačidlom
+/// Zápis (počas práce „Zrušiť“).
+fn klik_obrazy(hwnd: Hwnd) {
+    let Some((obraz, j, pracuje, zrus)) = s_stavom(|s| (s.obraz.clone(), s.jazyk, s.pracuje, s.zrus.clone()))
+    else {
+        return;
+    };
+    if pracuje {
+        return;
+    }
+    let Some(obraz) = obraz else {
+        sprava(hwnd, tx(j, "okno.chyba.najprv_obraz"), MB_ICONWARNING);
+        return;
+    };
+    let vedla = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let ciel = vedla.join(crate::obraz_s2::PRIECINOK);
+    let mut otazka = txs(j, "okno.obrazy.potvrd", &[("priecinok", &ciel.display().to_string())]);
+    // staré obrazy sa nemažú (v priečinku meraní sa nič nemaže) – len povedať, koľko miesta zaberajú
+    let (stare, bajtov) = crate::obraz_s2::stare_obrazy(&ciel);
+    if stare > 0 {
+        let gb = format!("{:.1}", bajtov as f64 / 1e9);
+        otazka +=
+            &format!("\n\n{}", txs(j, "okno.obrazy.stare", &[("pocet", &stare.to_string()), ("gb", &gb)]));
+    }
+    if sprava(hwnd, &otazka, MB_OKCANCEL | MB_ICONINFORMATION) != 1 {
+        return;
+    }
+    s_stavom(|s| {
+        s.pracuje = true;
+        s.druh_prace = DRUH_OBRAZY;
+        zamkni(s, true);
+        // SAFETY: náš ukazovateľ priebehu.
+        unsafe {
+            SendMessageW(prvok(s.hwnd, ID_PRIEBEH), PBM_SETSTATE, 1, 0);
+            SendMessageW(prvok(s.hwnd, ID_PRIEBEH), PBM_SETPOS, 0, 0);
+        }
+        FARBA_STAVU.store(FARBA_BEZNA, Ordering::Relaxed);
+        nastav_text(prvok(s.hwnd, ID_STAV), tx(j, "okno.obrazy.zostavujem"));
+    });
+    zrus.store(false, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let doplnky = vedla.join(crate::hybrid_karta::DOPLNKY);
+        let domov = crate::domov_karta::DomovZPc::vedla_programu();
+        let mut miesta = vec![vedla.clone()];
+        miesta.extend(obraz.parent().map(|p| p.to_path_buf()));
+        miesta.extend(std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("Downloads")));
+        let hybrid = if crate::obraz_s2::je_zip_s_hybridom(&obraz) {
+            None
+        } else {
+            crate::obraz_s2::najdi_zip_s_hybridom(&miesta)
+        };
+        let teraz = crate::oddiely::teraz() as i64;
+        let mut riadky = Vec::new();
+        let mut ok = true;
+        let varianty = [crate::obraz_s2::Variant::SoS2, crate::obraz_s2::Variant::BezS2];
+        for (i, v) in varianty.into_iter().enumerate() {
+            let z = crate::obraz_s2::Ziadost {
+                obraz: &obraz,
+                hybrid: hybrid.as_deref(),
+                variant: v,
+                doplnky: &doplnky,
+                domov: domov.as_ref(),
+                ciel: &ciel,
+                unix_s: teraz,
+            };
+            let mut posledny = Instant::now();
+            let mut priebeh = |h: u64, n: u64| {
+                if h < n && posledny.elapsed().as_millis() < 250 {
+                    return;
+                }
+                posledny = Instant::now();
+                let percent = h.saturating_mul(100) / n.max(1);
+                let promile = (i as u64 * 500 + percent * 5).min(1000);
+                if let Ok(mut g) = TEXT_PRIEBEHU.lock() {
+                    *g = txs(
+                        jazyk_priebehu(),
+                        "okno.obrazy.priebeh",
+                        &[("variant", v.text()), ("percent", &percent.to_string())],
+                    );
+                }
+                // SAFETY: odoslanie správy oknu z iného vlákna je vo Win32 dovolené.
+                unsafe { PostMessageW(hwnd, WM_PRIEBEH, promile as usize, 0) };
+            };
+            match crate::obraz_s2::zostav(&z, &mut priebeh, &zrus) {
+                Ok(o) => riadky.push(format!("✓ {}", o.popis())),
+                Err(e) => {
+                    ok = false;
+                    riadky.push(format!("✗ {}: {e}", v.text()));
+                }
+            }
+        }
+        riadky.push(domov.as_ref().map_or_else(crate::domov_karta::bez_priecinka, |d| d.popis()));
+        if let Ok(mut g) = VYSLEDOK_OBRAZOV.lock() {
+            *g = Some((ok, riadky.join("\n")));
+        }
+        // SAFETY: ako vyššie.
+        unsafe { PostMessageW(hwnd, WM_OBRAZY, 0, 0) };
+    });
+}
+
+/// Výsledok zostavenia obrazov (WM_OBRAZY).
+fn obrazy_hotovo(hwnd: Hwnd) {
+    let Some((ok, t)) = VYSLEDOK_OBRAZOV.lock().ok().and_then(|mut g| g.take()) else { return };
+    // okno sa zatvára (WM_CLOSE počas práce) – ako po zápise
+    if s_stavom(|s| s.zavriet).unwrap_or(false) {
+        // SAFETY: naše okno.
+        unsafe { DestroyWindow(hwnd) };
+        return;
+    }
+    let Some(j) = s_stavom(|s| {
+        s.pracuje = false;
+        zamkni(s, false);
+        // SAFETY: náš ukazovateľ priebehu.
+        unsafe {
+            SendMessageW(prvok(s.hwnd, ID_PRIEBEH), PBM_SETSTATE, if ok { 1 } else { 2 }, 0);
+            if ok {
+                SendMessageW(prvok(s.hwnd, ID_PRIEBEH), PBM_SETPOS, 1000, 0);
+            }
+        }
+        FARBA_STAVU.store(if ok { FARBA_OK } else { FARBA_CHYBA }, Ordering::Relaxed);
+        nastav_text(prvok(s.hwnd, ID_STAV), t.lines().next().unwrap_or(""));
+        s.jazyk
+    }) else {
+        return;
+    };
+    let nadpis = tx(j, if ok { "okno.obrazy.hotovo" } else { "okno.obrazy.chyba" });
+    let text = format!("{nadpis}\n\n{t}\n\n{}", tx(j, "okno.obrazy.ako_zapisat"));
+    sprava(hwnd, &text, if ok { MB_ICONINFORMATION } else { MB_ICONWARNING });
+}
+
+/// Nastavenia krabičky zapamätané na tomto PC (DPAPI) do polí karty Setup; zaškrtne „Zapamätať na tomto PC“.
+fn nacitaj_zapamatane(hwnd: Hwnd) {
+    let r = crate::nastavenia_pc::nacitaj();
+    let Some(j) = s_stavom(|s| {
+        if let Ok(Some(h)) = &r {
+            for (i, p) in nk::POLIA.iter().enumerate() {
+                if let Some(v) = h.hodnota(p.id) {
+                    nastav_text(prvok(s.hwnd, ID_S_POLE + i as i32), v);
+                }
+            }
+            // SAFETY: náš prvok.
+            unsafe { SendMessageW(prvok(s.hwnd, ID_S_ZAPAMATAJ), BM_SETCHECK, 1, 0) };
+        }
+        s.jazyk
+    }) else {
+        return;
+    };
+    match r {
+        Ok(Some(h)) => {
+            let t = txs(j, "okno.setup.zapamatane_nacitane", &[("polia", &mena_poli(j, &h.vyplnene()))]);
+            stav_setup(hwnd, &t, FARBA_BEZNA);
+        }
+        Ok(None) => {}
+        Err(e) => stav_setup(hwnd, &format!("✗ {e}"), FARBA_CHYBA),
+    }
+}
+
+/// „Zapamätať na tomto PC“: zaškrtnuté – polia karty Setup šifrované DPAPI na PC; nezaškrtnuté a `aj_zabudni` –
+/// zapamätané sa zmažú. Vráti riadok stavu (prázdny = nič sa nestalo); nikdy hodnoty.
+fn zapamataj(s: &Stav, aj_zabudni: bool) -> String {
+    let j = s.jazyk;
+    if zaskrtnute(s, ID_S_ZAPAMATAJ) {
+        match crate::nastavenia_pc::uloz(&hodnoty_setup(s)) {
+            Ok(p) => txs(j, "okno.setup.zapamatane", &[("polia", &mena_poli(j, &p))]),
+            Err(e) => format!("✗ {e}"),
+        }
+    } else if aj_zabudni {
+        match crate::nastavenia_pc::zmaz() {
+            Ok(true) => tx(j, "okno.setup.zabudnute").to_string(),
+            Ok(false) => String::new(),
+            Err(e) => format!("✗ {e}"),
+        }
+    } else {
+        String::new()
+    }
+}
+
+/// Zaškrtnutie „Zapamätať na tomto PC“ – hneď uloží alebo zabudne.
+fn klik_zapamataj(hwnd: Hwnd) {
+    let t = s_stavom(|s| zapamataj(s, true)).unwrap_or_default();
+    if !t.is_empty() {
+        let farba = if t.starts_with('✗') { FARBA_CHYBA } else { FARBA_OK };
+        stav_setup(hwnd, &t, farba);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // H69: karta „Nastavenie krabičky (Setup)“
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1688,7 +1904,7 @@ fn zapni_tmavy_rezim(hwnd: Hwnd) {
             DwmSetWindowAttribute(hwnd, 19, &ano as *const i32 as *const c_void, 4);
         }
         let (explorer, cfd, prazdne) = (w("DarkMode_Explorer"), w("DarkMode_CFD"), w(""));
-        let zaskrtavacie = [ID_ZBERAC, ID_UPLNE, ID_S_KARTA, ID_S_SIET, ID_S_UKAZ];
+        let zaskrtavacie = [ID_ZBERAC, ID_UPLNE, ID_S_KARTA, ID_S_SIET, ID_S_UKAZ, ID_S_ZAPAMATAJ];
         let zoznamy =
             [ID_KARTA, ID_JAZYK, ID_ULOHA, ID_SYSTEM, ID_SCHEMA, ID_S_KRABICKY, ID_S_SEKCIA, ID_JAZYK_OKNA];
         let tlacidla = [
@@ -1696,6 +1912,7 @@ fn zapni_tmavy_rezim(hwnd: Hwnd) {
             ID_OBNOV,
             ID_ZAPIS,
             ID_HYBRID,
+            ID_OBRAZY,
             ID_ROZSIRENE,
             ID_ISO_VYBER,
             ID_S_HLADAJ,
@@ -1985,6 +2202,9 @@ fn klik_uloz_setup(hwnd: Hwnd) {
         },
         _ => (tx(j, "okno.setup.vlozenych_viac_kariet_orchidea").to_string(), FARBA_POZOR),
     };
+    // H182: „Zapamätať na tomto PC“ – uložiť aj na PC (šifrované)
+    let z = s_stavom(|s| zapamataj(s, false)).unwrap_or_default();
+    let t = if z.is_empty() { t } else { format!("{t} {z}") };
     stav_setup(hwnd, &t, farba);
 }
 
@@ -2150,9 +2370,11 @@ fn tokeny_po_zapise(hwnd: Hwnd) {
 
 fn klik_zapis(hwnd: Hwnd) {
     // ak práca beží, tlačidlo zápis ruší
-    let Some((pracuje, j)) = s_stavom(|s| (s.pracuje, s.jazyk)) else { return };
+    let Some((pracuje, j, druh)) = s_stavom(|s| (s.pracuje, s.jazyk, s.druh_prace)) else { return };
     if pracuje {
-        if sprava(hwnd, tx(j, "okno.zrusit_zapis"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == 6 {
+        // H188 d5: pri zostavovaní obrazov iná otázka (karta sa nemení)
+        let otazka = tx(j, if druh == DRUH_OBRAZY { "okno.zrusit_obrazy" } else { "okno.zrusit_zapis" });
+        if sprava(hwnd, otazka, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == 6 {
             s_stavom(|s| s.zrus.store(true, Ordering::Relaxed));
         }
         return;
@@ -2192,6 +2414,10 @@ fn klik_zapis(hwnd: Hwnd) {
     };
     if !skuska && sprava(hwnd, &zhrnutie, MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != 1 {
         return;
+    }
+    // H182: „Zapamätať na tomto PC“ – polia karty Setup šifrované na PC (na kartu idú aj teraz)
+    if druh == 0 {
+        s_stavom(|s| zapamataj(s, false));
     }
     let Some((dovol, zrus)) = s_stavom(|s| {
         s.pracuje = true;
@@ -2239,6 +2465,11 @@ fn hotovo(hwnd: Hwnd) {
                 let druhy = platforma::DRUHY_ODDIEL.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
                 if druhy.contains("NESKOPÍROVAL") {
                     txs(j, "okno.hotovo.ale", &[("co", druhy.rsplit(" · ").next().unwrap_or(&druhy))])
+                } else if druhy.contains("S2 na karte: áno") {
+                    // H182 (H188 D3c): obraz so S2 – jasne, že S2 je na karte
+                    tx(j, "okno.hotovo.s2_ano").to_string()
+                } else if druhy.contains("S2 na karte: nie") {
+                    tx(j, "okno.hotovo.s2_nie").to_string()
                 } else if druhy.contains("hybridný obraz") {
                     txs(j, "okno.hotovo.hybrid", &[("druhy", &druhy)])
                 } else {
@@ -2484,6 +2715,8 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                 // Enter na karte Setup nesmie spustiť zápis karty (skryté predvolené tlačidlo)
                 (ID_ZAPIS, 0) if !s_stavom(|s| s.setup).unwrap_or(false) => klik_zapis(hwnd),
                 (ID_HYBRID, 0) => klik_hybrid(hwnd),
+                (ID_OBRAZY, 0) => klik_obrazy(hwnd),
+                (ID_S_ZAPAMATAJ, 0) => klik_zapamataj(hwnd),
                 // H69: karta Setup
                 (ID_S_KARTA | ID_S_SIET, 0) => {
                     s_stavom(|s| {
@@ -2523,6 +2756,10 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
             siet_hotovo(hwnd);
             0
         }
+        WM_OBRAZY => {
+            obrazy_hotovo(hwnd);
+            0
+        }
         WM_DROPFILES => {
             let hdrop = wp as isize;
             let mut buf = vec![0u16; 1024];
@@ -2543,7 +2780,8 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                         return;
                     }
                     // obraz SKLENÍK do jednoduchého režimu, všetko ostatné (ISO …) do napálenia
-                    if !iso && meno.starts_with("sklenik") && !s.rozsirene {
+                    // H182: aj obraz so S2 / bez S2 zo Zapisovača („ORCHIDEA … .img“ z priečinka OBRAZY)
+                    if !iso && (meno.starts_with("sklenik") || meno.starts_with("orchidea")) && !s.rozsirene {
                         nastav_obraz(s, Some(p));
                     } else {
                         if !s.rozsirene || s.uloha != U_NAPAL {
@@ -2825,6 +3063,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZBERAC);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, ID_ZAPIS);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_HYBRID);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_OBRAZY);
         let pb = prvok_novy(hwnd, "msctls_progress32", "", 0, 0, ID_PRIEBEH);
         SendMessageW(pb, PBM_SETRANGE32, 0, 1000);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_STAV);
@@ -2908,6 +3147,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         }
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_S_UKAZ);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_S_ULOZ);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_S_ZAPAMATAJ);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_S_STAV);
         if tmavy_rezim() {
             zapni_tmavy_rezim(hwnd);
@@ -2955,6 +3195,8 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
             nastav_obraz(s, najdi_obraz());
             nacitaj_disky(s);
         });
+        // H182: nastavenia krabičky zapamätané na tomto PC do karty Setup
+        nacitaj_zapamatane(hwnd);
         ShowWindow(hwnd, 5);
         UpdateWindow(hwnd);
         if s_stavom(|s| s.skuska.is_some()).unwrap_or(false) {

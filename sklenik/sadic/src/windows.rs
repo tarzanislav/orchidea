@@ -56,6 +56,103 @@ pub fn nahodne(b: &mut [u8]) -> io::Result<()> {
     if r == 0 { Ok(()) } else { Err(io::Error::other(format!("BCryptGenRandom zlyhal (0x{r:08x})"))) }
 }
 
+// ---- H182: DPAPI (šifrovanie nastavení krabičky na PC – rozsah používateľa Windows) ----
+
+/// DATA_BLOB (dpapi.h): dĺžka a ukazovateľ.
+#[repr(C)]
+struct BlokDpapi {
+    dlzka: u32,
+    data: *mut u8,
+}
+
+#[link(name = "crypt32")]
+unsafe extern "system" {
+    fn CryptProtectData(
+        vstup: *const BlokDpapi,
+        popis: *const u16,
+        entropia: *const BlokDpapi,
+        rezervovane: *mut c_void,
+        vyzva: *mut c_void,
+        priznaky: u32,
+        vystup: *mut BlokDpapi,
+    ) -> i32;
+    fn CryptUnprotectData(
+        vstup: *const BlokDpapi,
+        popis: *mut *mut u16,
+        entropia: *const BlokDpapi,
+        rezervovane: *mut c_void,
+        vyzva: *mut c_void,
+        priznaky: u32,
+        vystup: *mut BlokDpapi,
+    ) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LocalFree(h: *mut c_void) -> *mut c_void;
+}
+
+/// CRYPTPROTECT_UI_FORBIDDEN – nikdy nič nepýtať (aj bez prihláseného okna).
+const DPAPI_BEZ_OKNA: u32 = 0x1;
+
+/// Spoločné volanie DPAPI: `chran` = zašifrovať, inak rozšifrovať; výsledok sa skopíruje a blok systému uvoľní.
+fn dpapi(data: &[u8], chran: bool) -> io::Result<Vec<u8>> {
+    let mut vstup_kopia = data.to_vec();
+    let mut entropia = crate::nastavenia_pc::ENTROPIA.to_vec();
+    let vstup = BlokDpapi { dlzka: vstup_kopia.len() as u32, data: vstup_kopia.as_mut_ptr() };
+    let ent = BlokDpapi { dlzka: entropia.len() as u32, data: entropia.as_mut_ptr() };
+    let mut vystup = BlokDpapi { dlzka: 0, data: std::ptr::null_mut() };
+    let popis = siroky("ORCHIDEA Zapisovač");
+    // SAFETY: vstupné bloky ukazujú na živé vektory s udanou dĺžkou; výstupný blok vyplní systém (LocalAlloc).
+    let ok = unsafe {
+        if chran {
+            CryptProtectData(
+                &vstup,
+                popis.as_ptr(),
+                &ent,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                DPAPI_BEZ_OKNA,
+                &mut vystup,
+            )
+        } else {
+            CryptUnprotectData(
+                &vstup,
+                std::ptr::null_mut(),
+                &ent,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                DPAPI_BEZ_OKNA,
+                &mut vystup,
+            )
+        }
+    };
+    if ok == 0 || vystup.data.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: systém vrátil blok s dĺžkou `vystup.dlzka`; po skopírovaní ho vynuluje (H188 d8 – otvorený text nemá
+    // ostať v pamäti) a uvoľní LocalFree (jediný vlastník).
+    let v = unsafe {
+        let blok = std::slice::from_raw_parts_mut(vystup.data, vystup.dlzka as usize);
+        let v = blok.to_vec();
+        blok.fill(0);
+        LocalFree(vystup.data.cast());
+        v
+    };
+    vstup_kopia.fill(0);
+    Ok(v)
+}
+
+/// H182: zašifruje údaje DPAPI (rozsah používateľa – rozšifruje ich len ten istý používateľ na tom istom PC).
+pub fn dpapi_zasifruj(data: &[u8]) -> io::Result<Vec<u8>> {
+    dpapi(data, true)
+}
+
+/// H182: rozšifruje blok z [`dpapi_zasifruj`].
+pub fn dpapi_rozsifruj(blok: &[u8]) -> io::Result<Vec<u8>> {
+    dpapi(blok, false)
+}
+
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const ZDIELAJ_VSETKO: u32 = 1 | 2;

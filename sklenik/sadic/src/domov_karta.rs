@@ -180,7 +180,7 @@ pub fn na_pripojenu_kartu(d: Option<&DomovZPc>, prvy: &Path, datove: &[PathBuf],
 }
 
 #[cfg(test)]
-mod skusky {
+pub(crate) mod skusky {
     use super::*;
     use std::fs;
     use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -490,7 +490,11 @@ mod skusky {
     }
 
     /// Obsah súboru `cesta` (po častiach, bez ohľadu na veľkosť písmen) na oddiele FAT32 od bajtu `zaklad`.
-    fn citaj_subor_fat32<D: Read + Seek>(d: &mut D, zaklad: u64, cesta: &[&str]) -> Option<Vec<u8>> {
+    pub(crate) fn citaj_subor_fat32<D: Read + Seek>(
+        d: &mut D,
+        zaklad: u64,
+        cesta: &[&str],
+    ) -> Option<Vec<u8>> {
         let bpb = citaj(d, zaklad, 512);
         let u16_ = |i: usize| u64::from(u16::from_le_bytes([bpb[i], bpb[i + 1]]));
         let u32_ = |i: usize| u64::from(u32::from_le_bytes(bpb[i..i + 4].try_into().unwrap()));

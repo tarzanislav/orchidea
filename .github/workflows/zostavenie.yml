@@ -853,6 +853,80 @@ jobs:
           "select vdisk file=`"$vhd`"`r`ndetach vdisk" | Out-File -Encoding ascii "$t\dp2.txt"
           diskpart /s "$t\dp2.txt" | Out-Null
           Write-Output "✅ ORCHIDEA Zapisovač: zápis s overením, poistky, nastavenie, záloha, obnova a okno (obraz zo ZIP)"
+      # H182 (nález H188 D1): kód Zapisovača len pre Windows – DPAPI (h182_dpapi_tam_a_spat), obrazy so S2 / bez S2
+      - name: H182 – skúšky Zapisovača vo Windows (DPAPI, obrazy so S2 a bez S2, zápis na kartu)
+        run: cargo test --locked --release -p sklenik-sadic
+      - name: H182 – obraz „bez S2“ a nastavenia z PC (DPAPI) na virtuálnom disku
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $s = "target\release\sadic.exe"
+          $t = "$env:RUNNER_TEMP\h182"
+          New-Item -ItemType Directory -Force "$t\m\_domov\S3", "$t\d", "$t\OBRAZY" | Out-Null
+          "meno=Skuska Kino" | Out-File -Encoding ascii "$t\m\_domov\S3\APLIKACIA.TXT"
+          & $s skusobny-obraz "$t\sklenik-skuska.img" 64; if ($LASTEXITCODE) { throw "skúšobný obraz" }
+          $vystup = & $s zostav-obraz "$t\sklenik-skuska.img" bez-s2 "ciel=$t\OBRAZY" "doplnky=$t\d" "merania=$t\m" 2>&1 | Out-String
+          $kod = $LASTEXITCODE
+          Write-Output $vystup
+          if ($kod -or $vystup -notmatch 'obraz bez S2') { throw "zostav-obraz bez S2 zlyhal (kód $kod)" }
+          $obraz = (Get-ChildItem "$t\OBRAZY\*bez S2.img" | Select-Object -First 1).FullName
+          # so S2 bez ZIP-u karty s hybridom: zreteľná chyba a kód ≠ 0
+          & $s zostav-obraz "$t\sklenik-skuska.img" so-s2 "ciel=$t\OBRAZY" "doplnky=$t\d" "merania=$t\m" "hybrid=$t\sklenik-skuska.img"
+          if ($LASTEXITCODE -eq 0) { throw "so S2 bez ZIP-u karty s hybridom nemalo prejsť" }
+          # nastavenia z PC: šifrované DPAPI, druhé „uloz“ zlúči so zapamätanými, „zobraz“ len mená polí
+          & $s nastavenia-pc zmaz | Out-Null
+          "tmdb=SKUSKA-KLUC-H182`ns3_adresa=192.0.2.10:8096" | & $s nastavenia-pc uloz
+          if ($LASTEXITCODE) { throw "nastavenia-pc uloz" }
+          "iptv_adresa=http://192.0.2.20/zoznam.m3u" | & $s nastavenia-pc uloz
+          if ($LASTEXITCODE) { throw "nastavenia-pc uloz (zlúčenie)" }
+          $z = & $s nastavenia-pc zobraz | Out-String
+          Write-Output $z
+          if ($z -notmatch 'tmdb' -or $z -notmatch 's3_adresa' -or $z -notmatch 'iptv_adresa' -or $z -match 'SKUSKA-KLUC') {
+            throw "nastavenia-pc zobraz: zlúčenie alebo hodnoty vo výstupe"
+          }
+          $dpapi = "$env:LOCALAPPDATA\ORCHIDEA\Zapisovac\nastavenia-krabicky.dpapi"
+          if (-not (Test-Path $dpapi)) { throw "súbor DPAPI nevznikol" }
+          if ([System.IO.File]::ReadAllText($dpapi) -match 'SKUSKA-KLUC') { throw "otvorený text v súbore DPAPI" }
+          # zápis obrazu bez S2 s nastaveniami z PC: 1. oddiel bez záznamu 2., 2. oddiel cez celý disk, API-TOKENY.TXT
+          $vhd = "$t\h182.vhd"
+          "create vdisk file=`"$vhd`" maximum=2300 type=expandable`r`nattach vdisk" | Out-File -Encoding ascii "$t\dp1.txt"
+          diskpart /s "$t\dp1.txt" | Out-Null
+          $n = (Get-DiskImage -ImagePath $vhd | Get-Disk).Number
+          $vystup = & $s zapis $obraz $n --potvrdzujem $n --dovol-virtualny meno=h182 nastavenia-pc 2>&1 | Out-String
+          $kod = $LASTEXITCODE
+          Write-Output $vystup
+          if ($kod -or $vystup -notmatch 'S2 na karte: nie' -or $vystup -notmatch 'API-TOKENY.TXT na karte') {
+            throw "zápis obrazu bez S2 s nastaveniami z PC zlyhal (kód $kod)"
+          }
+          if ($vystup -match 'SKUSKA-KLUC|192\.0\.2') { throw "hodnoty nastavení vo výstupe" }
+          Update-Disk -Number $n
+          Start-Sleep -Seconds 3
+          $oddiely = @(Get-Partition -DiskNumber $n | Sort-Object Offset)
+          if ($oddiely.Count -ne 2) { throw "na karte nie sú 2 oddiely ($($oddiely.Count))" }
+          if ($oddiely[1].Size -lt 2GB) { throw "2. oddiel nie je cez celý disk ($($oddiely[1].Size) B)" }
+          foreach ($p in $oddiely) {
+            if (-not $p.DriveLetter -or $p.DriveLetter -eq [char]0) { $p | Add-PartitionAccessPath -AssignDriveLetter }
+          }
+          $oddiely = @(Get-Partition -DiskNumber $n | Sort-Object Offset)
+          $p1 = "$($oddiely[0].DriveLetter):"; $p2 = "$($oddiely[1].DriveLetter):"
+          $tokeny = Get-Content "$p1\API-TOKENY.TXT" -Raw
+          if ($tokeny -notmatch 'tmdb=SKUSKA-KLUC-H182' -or $tokeny -notmatch 'iptv_adresa=http://192\.0\.2\.20/zoznam\.m3u') {
+            throw "API-TOKENY.TXT na 1. oddiele nesedí"
+          }
+          if (Test-Path "$p1\HYBRID.TXT") { throw "HYBRID.TXT na karte – obraz má začínať Domovom" }
+          if (-not (Test-Path "$p2\ORCHIDEA\NASTAVENIA\DOMOV\zberac-1")) { throw "pamäť _domov na 2. oddiele chýba" }
+          if (Test-Path "$p2\ORCHIDEA\OBRAZ.TXT") { throw "zoznam obrazu nemá ísť na kartu" }
+          if ([System.IO.File]::ReadAllText("$env:APPDATA\ORCHIDEA\zapisane.txt") -match 'SKUSKA-KLUC|192\.0\.2') {
+            throw "hodnoty nastavení v zapisane.txt"
+          }
+          Write-Output (chkdsk $p1 2>&1 | Out-String)
+          Write-Output (chkdsk $p2 2>&1 | Out-String)
+          & $s nastavenia-pc zmaz; if ($LASTEXITCODE) { throw "nastavenia-pc zmaz" }
+          $z = & $s nastavenia-pc zobraz | Out-String
+          if ($z -notmatch 'nie sú zapamätané' -or (Test-Path $dpapi)) { throw "nastavenia-pc zmaz nezmazal" }
+          "select vdisk file=`"$vhd`"`r`ndetach vdisk" | Out-File -Encoding ascii "$t\dp2.txt"
+          diskpart /s "$t\dp2.txt" | Out-Null
+          Write-Output "✅ H182: obraz bez S2, nastavenia z PC (DPAPI, zlúčenie, zmazanie) a zápis na virtuálny disk"
       - uses: actions/upload-artifact@v4
         with:
           name: sadic-windows-x64

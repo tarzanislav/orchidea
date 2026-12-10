@@ -632,6 +632,11 @@ mod skusky {
         assert!(vynechat("aktualizacia-zberac-windows/zberac-windows-x86_64/popis.txt"));
         assert!(!vynechat("02 X96 Max Plus (46-00-00-00-00-02)/2026-11-29 00-05 63feb51/12.txt"));
         assert!(!vynechat("01 ODROID C4 (x)/A.TXT"));
+        // H182: obrazy so S2 / bez S2 (OBRAZY) a súkromné doplnky (DOPLNKY) vedľa Zapisovača sa nesynchronizujú
+        assert!(
+            vynechat("OBRAZY/ORCHIDEA 10-12-2026 05-30 so S2.img") && vynechat("OBRAZY/x bez S2.img.cast")
+        );
+        assert!(vynechat("DOPLNKY/aplikacia_1.0_arm64.deb"));
         assert!(
             vynechat("_aktualizacia/.stiahnute.txt") && vynechat("_aktualizacia/.predosla-klic-aarch64/init")
         );

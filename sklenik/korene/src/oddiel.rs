@@ -274,18 +274,21 @@ pub fn vytvor<D: Read + Write + Seek>(
     menovka: &[u8; 11],
     synchronizuj: &mut dyn FnMut(&mut D) -> io::Result<()>,
 ) -> Result<Zaznam, String> {
-    vytvor_s(disk, sektorov, cislo_zvazku, menovka, &mut |_, _| {}, synchronizuj)
+    vytvor_s(disk, sektorov, cislo_zvazku, menovka, &mut |_, _| Ok(()), synchronizuj)
 }
 
 /// Ako [`vytvor`], ale `pred_tabulkou` dostane naformátovaný oddiel **skôr, než sa zapíše záznam do tabuľky
 /// oddielov** – súbory (napr. hybridný obraz, R278) sa tak zapíšu, kým oddiel nikto nevidí: Windows ho nepripojí
 /// a nič doň nezapíše skôr (29. 11. 2026: karta s prázdnym druhým oddielom, len System Volume Information).
+/// **H182:** keď `pred_tabulkou` vráti chybu (súbory sa nezapísali celé), záznam do tabuľky sa **nezapíše** – na
+/// karte neostane oddiel s neúplným obsahom (napr. hybrid, ktorého dlaždicu by KLÍČ ukázal); chyba povie, že
+/// kartu treba zapísať znova.
 pub fn vytvor_s<D: Read + Write + Seek>(
     disk: &mut D,
     sektorov: u64,
     cislo_zvazku: u32,
     menovka: &[u8; 11],
-    pred_tabulkou: &mut dyn FnMut(&mut D, &Zaznam),
+    pred_tabulkou: &mut dyn FnMut(&mut D, &Zaznam) -> Result<(), String>,
     synchronizuj: &mut dyn FnMut(&mut D) -> io::Result<()>,
 ) -> Result<Zaznam, String> {
     let mbr = citaj_sektor(disk, 0).map_err(|e| format!("čítanie sektora 0: {e}"))?;
@@ -294,7 +297,8 @@ pub fn vytvor_s<D: Read + Write + Seek>(
     naformatuj(disk, u64::from(z.zaciatok) * SEKTOR, &f, cislo_zvazku, menovka)
         .and_then(|()| synchronizuj(disk))
         .map_err(|e| format!("zápis FAT32: {e}"))?;
-    pred_tabulkou(disk, &z);
+    pred_tabulkou(disk, &z)
+        .map_err(|e| format!("{e} – druhý oddiel sa do tabuľky nezapísal, kartu zapíšte znova"))?;
     synchronizuj(disk).map_err(|e| format!("zápis súborov: {e}"))?;
     // sektor 0 sa znova prečíta tesne pred zápisom – zapíše sa len doplnený záznam
     let mbr2 = citaj_sektor(disk, 0).map_err(|e| format!("čítanie sektora 0: {e}"))?;
@@ -634,6 +638,272 @@ pub fn zapis_subory<D: Read + Write + Seek>(
     Ok(posuny)
 }
 
+// ---------------------------------------------------------------- H182: súbor v koreni existujúceho oddielu FAT32
+
+/// Čítanie po celých sektoroch od posunu `kde` (Zapisovač vo Windows číta disk len po sektoroch).
+fn citaj_b<D: Read + Seek>(disk: &mut D, kde: u64, n: u64) -> Result<Vec<u8>, String> {
+    let mut b = vec![0u8; n as usize];
+    disk.seek(SeekFrom::Start(kde)).and_then(|_| disk.read_exact(&mut b)).map_err(|e| e.to_string())?;
+    Ok(b)
+}
+
+/// Zápis po celých sektoroch od posunu `kde`.
+fn zapis_b<D: Write + Seek>(disk: &mut D, kde: u64, b: &[u8]) -> Result<(), String> {
+    disk.seek(SeekFrom::Start(kde)).and_then(|_| disk.write_all(b)).map_err(|e| e.to_string())
+}
+
+/// Položka koreňového priečinka nájdená podľa mena: rozsah záznamov (dlhé meno + krátky) a prvý klaster.
+struct NajdenaPolozka {
+    od: usize,
+    po: usize,
+    klaster: u32,
+}
+
+/// Položka s menom `meno` (bez ohľadu na veľkosť písmen – dlhé meno VFAT alebo krátke 8.3) v obsahu priečinka;
+/// priečinky a menovka sa preskočia. Vráti aj všetky krátke mená (na nové jedinečné krátke meno).
+fn najdi_v_priecinku(obsah: &[u8], meno: &str) -> (Option<NajdenaPolozka>, Vec<[u8; 11]>) {
+    let mut kratke_mena = Vec::new();
+    let mut najdena = None;
+    let (mut dlhe, mut od): (Vec<u16>, Option<usize>) = (Vec::new(), None);
+    // (poradie posledného kúska, kontrolný súčet krátkeho mena) rozpísaného dlhého mena
+    let mut lfn: Option<(u8, u8)> = None;
+    for (i, e) in obsah.chunks_exact(32).enumerate() {
+        match e[0] {
+            0 => break,
+            0xE5 => {
+                (dlhe, od, lfn) = (Vec::new(), None, None);
+                continue;
+            }
+            _ => {}
+        }
+        if e[11] & 0x3F == 0x0F {
+            let kus: Vec<u16> = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30]
+                .iter()
+                .map(|&p| u16::from_le_bytes([e[p], e[p + 1]]))
+                .take_while(|&c| c != 0 && c != 0xFFFF)
+                .collect();
+            let poradie = e[0] & 0x1F;
+            if e[0] & 0x40 != 0 {
+                // prvý (posledný kúsok mena) – nové dlhé meno s očakávaným poradím a súčtom
+                (dlhe, od, lfn) = (kus, Some(i), Some((poradie, e[13])));
+            } else if lfn.is_some_and(|(p, sucet)| p == poradie + 1 && sucet == e[13]) {
+                let mut k = kus;
+                k.extend(dlhe);
+                dlhe = k;
+                lfn = Some((poradie, e[13]));
+            } else {
+                // osirotený kúsok (iné poradie alebo súčet) – dlhé meno neplatí
+                (dlhe, od, lfn) = (Vec::new(), None, None);
+            }
+            continue;
+        }
+        let mut k = [0u8; 11];
+        k.copy_from_slice(&e[..11]);
+        kratke_mena.push(k);
+        // fatgen103: dlhé meno patrí krátkemu, len keď je celé (posledný kúsok má poradie 1) a súčet sedí
+        let platne = lfn.is_some_and(|(p, sucet)| p == 1 && sucet == sucet_mena(&k));
+        let dlhe_meno = if platne { String::from_utf16_lossy(&dlhe) } else { String::new() };
+        let zaciatok = if platne { od.unwrap_or(i) } else { i };
+        (dlhe, od, lfn) = (Vec::new(), None, None);
+        if e[11] & 0x18 != 0 || najdena.is_some() {
+            continue;
+        }
+        let kratke = {
+            let z = String::from_utf8_lossy(&e[..8]).trim_end().to_string();
+            let p = String::from_utf8_lossy(&e[8..11]).trim_end().to_string();
+            if p.is_empty() { z } else { format!("{z}.{p}") }
+        };
+        if dlhe_meno.eq_ignore_ascii_case(meno) || kratke.eq_ignore_ascii_case(meno) {
+            let klaster = (u32::from(u16::from_le_bytes([e[20], e[21]])) << 16)
+                | u32::from(u16::from_le_bytes([e[26], e[27]]));
+            najdena = Some(NajdenaPolozka { od: zaciatok, po: i + 1, klaster });
+        }
+    }
+    (najdena, kratke_mena)
+}
+
+/// **H182 – súbor v koreni existujúceho oddielu FAT32** (napr. `HYBRID.TXT` alebo `API-TOKENY.TXT` na prvom oddiele
+/// obrazu či karty – nie pripojeného, priamo na disku) podľa fatgen103: `obsah` = `Some` súbor pridá alebo nahradí
+/// (starý sa zmaže a jeho klastre uvoľnia), `None` ho zmaže (nič, keď nie je). Nové klastre sú **prvé voľné**
+/// (v skrátenom obraze A19 ostávajú v jeho použitej časti, ak je tam miesto), dlhé meno VFAT, keď meno nie je 8.3;
+/// zmenia sa len sektory tabuliek FAT (všetky kópie), priečinka a FSInfo (presný počet voľných klastrov). Disk sa
+/// číta aj zapisuje po celých sektoroch; potom sa súbor prečíta späť cez tabuľku FAT a porovná. `zaklad` = začiatok
+/// oddielu v bajtoch. Vráti počet klastrov súboru.
+pub fn zapis_do_korena<D: Read + Write + Seek>(
+    disk: &mut D,
+    zaklad: u64,
+    meno: &str,
+    obsah: Option<&[u8]>,
+    unix_s: i64,
+) -> Result<usize, String> {
+    use crate::kontrola_fat::Geometria;
+    if !zaklad.is_multiple_of(SEKTOR) || meno.is_empty() || meno.contains(['/', '\\']) {
+        return Err("zlý začiatok oddielu alebo meno súboru".into());
+    }
+    let bs = citaj_sektor(disk, zaklad / SEKTOR).map_err(|e| format!("zavádzací sektor: {e}"))?;
+    let g = Geometria::zo_sektora(&bs).map_err(|e| e.to_string())?;
+    if g.typ != "FAT32" || g.bajtov != SEKTOR || !g.zrkadlenie || !g.platny(g.koren_klaster) {
+        return Err("oddiel nie je FAT32 so sektorom 512 B a zrkadlenými tabuľkami FAT".into());
+    }
+    let fat_b = g.fat_b();
+    if fat_b > crate::kontrola_fat::NAJVIAC_FAT_B {
+        return Err("tabuľka FAT je priveľká".into());
+    }
+    let stara_fat = citaj_b(disk, zaklad + g.fat_od(0), fat_b).map_err(|e| format!("FAT: {e}"))?;
+    let mut fat = stara_fat.clone();
+    let hodnota = |fat: &[u8], k: u64| {
+        u32::from_le_bytes(fat[k as usize * 4..k as usize * 4 + 4].try_into().unwrap_or([0; 4]))
+    };
+    let nastav = |fat: &mut [u8], k: u64, v: u32| {
+        let i = k as usize * 4;
+        let stare = u32::from_le_bytes(fat[i..i + 4].try_into().unwrap_or([0; 4]));
+        fat[i..i + 4].copy_from_slice(&((stare & 0xF000_0000) | (v & 0x0FFF_FFFF)).to_le_bytes());
+    };
+    let retaz = |fat: &[u8], k0: u64| -> Result<Vec<u64>, String> {
+        let mut v = Vec::new();
+        let mut k = k0;
+        while g.platny(k) {
+            if v.len() as u64 > g.klastrov {
+                return Err("reťaz klastrov je zacyklená".into());
+            }
+            v.push(k);
+            k = u64::from(hodnota(fat, k) & 0x0FFF_FFFF);
+        }
+        Ok(v)
+    };
+    // koreňový priečinok celý (všetky jeho klastre)
+    let mut klastre_korena = retaz(&fat, g.koren_klaster)?;
+    let kb = g.klaster_b();
+    let mut priecinok = Vec::new();
+    for &k in &klastre_korena {
+        priecinok.extend(citaj_b(disk, zaklad + g.klaster_od(k), kb).map_err(|e| format!("priečinok: {e}"))?);
+    }
+    let povodny_priecinok = priecinok.clone();
+    let (najdena, mut kratke_mena) = najdi_v_priecinku(&priecinok, meno);
+    if let Some(n) = &najdena {
+        for e in priecinok[n.od * 32..n.po * 32].chunks_exact_mut(32) {
+            e[0] = 0xE5;
+        }
+        for k in retaz(&fat, u64::from(n.klaster))? {
+            nastav(&mut fat, k, 0);
+        }
+        kratke_mena.retain(|k| priecinok.chunks_exact(32).any(|e| e[0] != 0xE5 && e[..11] == k[..]));
+    }
+    let mut klastre_suboru = Vec::new();
+    if let Some(obsah) = obsah {
+        // prvé voľné klastre
+        let treba = (obsah.len() as u64).div_ceil(kb);
+        let mut k = 2;
+        while (klastre_suboru.len() as u64) < treba {
+            if !g.platny(k) {
+                return Err("na oddiele nie je miesto na súbor".into());
+            }
+            if hodnota(&fat, k) & 0x0FFF_FFFF == 0 {
+                klastre_suboru.push(k);
+            }
+            k += 1;
+        }
+        for (i, &k) in klastre_suboru.iter().enumerate() {
+            let dalsi = klastre_suboru.get(i + 1).map_or(0x0FFF_FFFF, |&n| n as u32);
+            nastav(&mut fat, k, dalsi);
+        }
+        // záznamy priečinka: dlhé meno + krátky záznam na prvé voľné miesto (0xE5 alebo za koncom)
+        let kratke = if je_kratke(meno) { kratke_meno(meno, &[]) } else { kratke_meno(meno, &kratke_mena) };
+        let prvy = klastre_suboru.first().map_or(0, |&k| k as u32);
+        let dlzka = u32::try_from(obsah.len()).map_err(|_| "súbor je priveľký".to_string())?;
+        let zaznamy = zaznamy_polozky(meno, kratke, false, prvy, dlzka, dos_cas(unix_s));
+        let n = zaznamy.len();
+        let volne = |p: &[u8], i: usize| p.get(i * 32).is_none_or(|&b| b == 0 || b == 0xE5);
+        let mut kde = None;
+        let mut i = 0;
+        while kde.is_none() {
+            if (i..i + n).all(|j| volne(&priecinok, j)) {
+                kde = Some(i);
+            }
+            i += 1;
+        }
+        let kde = kde.unwrap_or(0);
+        // priečinok sa predĺži o klaster(y), keď sa záznamy nezmestia
+        while (kde + n + 1) * 32 > priecinok.len() {
+            let novy = (2..g.klastrov + 2)
+                .find(|&k| hodnota(&fat, k) & 0x0FFF_FFFF == 0)
+                .ok_or("na oddiele nie je miesto na priečinok")?;
+            if let Some(&posledny) = klastre_korena.last() {
+                nastav(&mut fat, posledny, novy as u32);
+            }
+            nastav(&mut fat, novy, 0x0FFF_FFFF);
+            klastre_korena.push(novy);
+            priecinok.resize(priecinok.len() + kb as usize, 0);
+        }
+        for (j, z) in zaznamy.iter().enumerate() {
+            priecinok[(kde + j) * 32..(kde + j + 1) * 32].copy_from_slice(z);
+        }
+        // obsah súboru (posledný klaster doplnený nulami na celé sektory)
+        for (i, &k) in klastre_suboru.iter().enumerate() {
+            let kus = &obsah[i * kb as usize..((i + 1) * kb as usize).min(obsah.len())];
+            let mut b = kus.to_vec();
+            b.resize(kus.len().div_ceil(SEKTOR as usize) * SEKTOR as usize, 0);
+            zapis_b(disk, zaklad + g.klaster_od(k), &b).map_err(|e| format!("{meno}: {e}"))?;
+        }
+    } else if najdena.is_none() {
+        return Ok(0);
+    }
+    // tabuľky FAT (len zmenené sektory, všetky kópie), potom priečinok (len zmenené klastre – nový súbor je viditeľný
+    // až s celou reťazou) a FSInfo
+    for s in 0..g.fat_sektorov {
+        let r = (s * SEKTOR) as usize..((s + 1) * SEKTOR) as usize;
+        if fat[r.clone()] != stara_fat[r.clone()] {
+            for kopia in 0..g.kopii {
+                zapis_b(disk, zaklad + g.fat_od(kopia) + s * SEKTOR, &fat[r.clone()])
+                    .map_err(|e| format!("FAT: {e}"))?;
+            }
+        }
+    }
+    for (i, &k) in klastre_korena.iter().enumerate() {
+        let kus = &priecinok[i * kb as usize..(i + 1) * kb as usize];
+        if povodny_priecinok.get(i * kb as usize..(i + 1) * kb as usize) != Some(kus) {
+            zapis_b(disk, zaklad + g.klaster_od(k), kus).map_err(|e| format!("priečinok: {e}"))?;
+        }
+    }
+    if (1..g.vyhradene).contains(&g.fsinfo) {
+        let mut fi = citaj_sektor(disk, zaklad / SEKTOR + g.fsinfo).map_err(|e| format!("FSInfo: {e}"))?;
+        if fi[0..4] == 0x4161_5252u32.to_le_bytes() && fi[484..488] == 0x6141_7272u32.to_le_bytes() {
+            let volnych = (2..g.klastrov + 2).filter(|&k| hodnota(&fat, k) & 0x0FFF_FFFF == 0).count() as u32;
+            fi[488..492].copy_from_slice(&volnych.to_le_bytes());
+            fi[492..496].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            zapis_b(disk, zaklad + g.fsinfo * SEKTOR, &fi).map_err(|e| format!("FSInfo: {e}"))?;
+        }
+    }
+    disk.flush().map_err(|e| e.to_string())?;
+    // kontrola čítaním: tabuľka FAT, priečinok a obsah súboru cez reťaz z tabuľky na disku
+    let fat_disk =
+        citaj_b(disk, zaklad + g.fat_od(0), fat_b).map_err(|e| format!("kontrola čítaním: {e}"))?;
+    let mut priecinok_disk = Vec::new();
+    for k in retaz(&fat_disk, g.koren_klaster)? {
+        priecinok_disk.extend(
+            citaj_b(disk, zaklad + g.klaster_od(k), kb).map_err(|e| format!("kontrola čítaním: {e}"))?,
+        );
+    }
+    if fat_disk != fat || priecinok_disk != priecinok {
+        return Err("kontrola čítaním: tabuľka FAT alebo priečinok sa nezhoduje so zapísaným".into());
+    }
+    if let Some(obsah) = obsah {
+        // len zapísané sektory (posledný klaster súboru môže byť za koncom súboru obrazu)
+        let mut precitane = Vec::new();
+        for (i, k) in klastre_suboru.iter().enumerate() {
+            let n = (obsah.len() as u64 - i as u64 * kb).min(kb).div_ceil(SEKTOR) * SEKTOR;
+            let b =
+                citaj_b(disk, zaklad + g.klaster_od(*k), n).map_err(|e| format!("kontrola čítaním: {e}"))?;
+            precitane.extend(b);
+        }
+        precitane.truncate(obsah.len());
+        if precitane != obsah || najdi_v_priecinku(&priecinok_disk, meno).0.is_none() {
+            return Err(format!("kontrola čítaním: {meno} sa nezhoduje so zapísaným"));
+        }
+    }
+    Ok(klastre_suboru.len())
+}
+
 /// Menovka zväzku zo zavádzacieho sektora oddielu (pre záznam menovky v koreni).
 fn f_menovka<D: Read + Seek>(disk: &mut D, zaklad: u64) -> Result<[u8; 11], String> {
     let s = citaj_sektor(disk, zaklad / SEKTOR).map_err(|e| format!("zavádzací sektor: {e}"))?;
@@ -922,13 +1192,26 @@ mod tests {
             sektorov,
             7,
             MENOVKA_KARTY,
-            &mut |d, _| videne = Some(citaj_sektor(d, 0).unwrap()[462..478].to_vec()),
+            &mut |d, _| {
+                videne = Some(citaj_sektor(d, 0).unwrap()[462..478].to_vec());
+                Ok(())
+            },
             &mut |_| Ok(()),
         )
         .unwrap();
         assert_eq!(videne, Some(vec![0u8; 16]), "počas zápisu súborov je záznam 2 v tabuľke prázdny");
         assert_ne!(citaj_sektor(&mut disk, 0).unwrap()[462..478], [0u8; 16]);
         assert_eq!(z.zaciatok, 532_480);
+        // H182: súbory sa nezapísali → záznam sa nezapíše (na karte nie je oddiel s neúplným obsahom)
+        let mut disk = Riedky::default();
+        disk.zapis(0, &mbr_karty());
+        let e =
+            vytvor_s(&mut disk, sektorov, 7, MENOVKA_KARTY, &mut |_, _| Err("súbor X".into()), &mut |_| {
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(e.starts_with("súbor X") && e.contains("zapíšte znova"), "{e}");
+        assert_eq!(citaj_sektor(&mut disk, 0).unwrap(), mbr_karty(), "sektor 0 bez zmeny");
     }
 
     #[test]
@@ -983,6 +1266,135 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// Oddiel ako samostatný disk od bajtu `zaklad` (pre úplnú kontrolu `oprava_fat::analyzuj`).
+    struct Oddiel<'a> {
+        d: &'a mut Riedky,
+        zaklad: u64,
+    }
+
+    impl Read for Oddiel<'_> {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            self.d.read(b)
+        }
+    }
+
+    impl Seek for Oddiel<'_> {
+        fn seek(&mut self, p: SeekFrom) -> io::Result<u64> {
+            match p {
+                SeekFrom::Start(n) => self.d.seek(SeekFrom::Start(self.zaklad + n)).map(|x| x - self.zaklad),
+                _ => Err(io::Error::other("len od začiatku")),
+            }
+        }
+    }
+
+    /// Obsah súboru `meno` v koreni oddielu (cez tabuľku FAT na disku), `None` = nie je.
+    fn subor_v_koreni(disk: &mut Riedky, zaklad: u64, meno: &str) -> Option<Vec<u8>> {
+        let g =
+            crate::kontrola_fat::Geometria::zo_sektora(&citaj_sektor(disk, zaklad / 512).unwrap()).unwrap();
+        let fat = disk.citaj(zaklad + g.fat_od(0), g.fat_b() as usize);
+        let dalsi = |k: u64| {
+            u64::from(
+                u32::from_le_bytes(fat[k as usize * 4..k as usize * 4 + 4].try_into().unwrap()) & 0x0FFF_FFFF,
+            )
+        };
+        let mut koren = Vec::new();
+        let mut k = g.koren_klaster;
+        while g.platny(k) {
+            koren.extend(disk.citaj(zaklad + g.klaster_od(k), g.klaster_b() as usize));
+            k = dalsi(k);
+        }
+        let n = najdi_v_priecinku(&koren, meno).0?;
+        let e = &koren[(n.po - 1) * 32..n.po * 32];
+        let dlzka = u32::from_le_bytes(e[28..32].try_into().unwrap()) as usize;
+        let mut b = Vec::new();
+        let mut k = u64::from(n.klaster);
+        while g.platny(k) {
+            b.extend(disk.citaj(zaklad + g.klaster_od(k), g.klaster_b() as usize));
+            k = dalsi(k);
+        }
+        b.truncate(dlzka);
+        Some(b)
+    }
+
+    /// H182: súbor v koreni existujúceho oddielu FAT32 – pridanie (8.3 aj dlhé meno), nahradenie, zmazanie a veľa
+    /// súborov (priečinok sa predĺži); úplná kontrola (`oprava_fat`) bez chýb a FSInfo presne.
+    #[test]
+    fn h182_subor_v_koreni_pridaj_nahrad_zmaz() {
+        let mut disk = Riedky::default();
+        let (zaciatok, dlzka) = (8192u32, 540_672u32);
+        let f = rozvrh(u64::from(dlzka), zaciatok).unwrap();
+        let zaklad = u64::from(zaciatok) * 512;
+        naformatuj(&mut disk, zaklad, &f, 9, MENOVKA_KARTY).unwrap();
+        let kontrola = |disk: &mut Riedky| {
+            let a = crate::oprava_fat::analyzuj(&mut Oddiel { d: disk, zaklad }).unwrap();
+            assert!(!a.chyba() && !a.chyby.fsinfo, "{a:?}");
+            a
+        };
+        assert_eq!(
+            zapis_do_korena(&mut disk, zaklad, "HYBRID.TXT", Some(b"program=doplnok\n"), 1_796_000_000),
+            Ok(1)
+        );
+        let tokeny: Vec<u8> = (0..5000u32).map(|i| b'a' + (i % 26) as u8).collect();
+        assert_eq!(zapis_do_korena(&mut disk, zaklad, "API-TOKENY.TXT", Some(&tokeny), 1_796_000_000), Ok(2));
+        assert_eq!(
+            subor_v_koreni(&mut disk, zaklad, "hybrid.txt").as_deref(),
+            Some(&b"program=doplnok\n"[..])
+        );
+        assert_eq!(subor_v_koreni(&mut disk, zaklad, "API-TOKENY.TXT"), Some(tokeny.clone()));
+        let a = kontrola(&mut disk);
+        assert_eq!((a.suborov, a.volnych), (2, u64::from(f.klastrov()) - 1 - 3));
+        // nahradenie: starý obsah preč, klastre sa použijú znova (prvé voľné)
+        assert_eq!(zapis_do_korena(&mut disk, zaklad, "HYBRID.TXT", Some(b"program=iny\n"), 0), Ok(1));
+        assert_eq!(subor_v_koreni(&mut disk, zaklad, "HYBRID.TXT").as_deref(), Some(&b"program=iny\n"[..]));
+        assert_eq!(kontrola(&mut disk).suborov, 2);
+        // zmazanie; druhé zmazanie nič
+        assert_eq!(zapis_do_korena(&mut disk, zaklad, "api-tokeny.txt", None, 0), Ok(0));
+        assert!(subor_v_koreni(&mut disk, zaklad, "API-TOKENY.TXT").is_none());
+        assert_eq!(zapis_do_korena(&mut disk, zaklad, "API-TOKENY.TXT", None, 0), Ok(0));
+        let a = kontrola(&mut disk);
+        assert_eq!((a.suborov, a.volnych), (1, u64::from(f.klastrov()) - 1 - 1));
+        // osirotené dlhé meno (iný kontrolný súčet) pred krátkym záznamom INY.TXT: dlhé meno neplatí – zmazanie
+        // „API-TOKENY.TXT“ nezmaže INY.TXT (nález H188 d1)
+        assert_eq!(zapis_do_korena(&mut disk, zaklad, "INY.TXT", Some(b"iny"), 0), Ok(1));
+        let g = crate::kontrola_fat::Geometria::zo_sektora(&citaj_sektor(&mut disk, zaklad / 512).unwrap())
+            .unwrap();
+        let koren = disk.citaj(zaklad + g.klaster_od(g.koren_klaster), 4096);
+        let i = koren.chunks(32).position(|e| &e[..11] == b"INY     TXT").unwrap();
+        let k = kratke_meno("INY.TXT", &[]);
+        let mut sirota = zaznamy_polozky("api-tokeny.txt", *b"API-TO~1TXT", false, 0, 0, (0, 0));
+        sirota.pop();
+        assert!(sirota.len() == 2 && sirota[0][13] != sucet_mena(&k));
+        // INY.TXT posunúť za osirotené kúsky (miesto pred ním je voľné po zmazaných súboroch alebo na konci)
+        let volne = koren.chunks(32).position(|e| e[0] == 0).unwrap();
+        let mut novy = koren.clone();
+        novy[i * 32] = 0xE5;
+        for (j, z) in
+            sirota.iter().chain(std::iter::once(&koren[i * 32..i * 32 + 32].try_into().unwrap())).enumerate()
+        {
+            novy[(volne + j) * 32..(volne + j + 1) * 32].copy_from_slice(z);
+        }
+        disk.zapis(zaklad + g.klaster_od(g.koren_klaster), &novy);
+        assert_eq!(zapis_do_korena(&mut disk, zaklad, "API-TOKENY.TXT", None, 0), Ok(0), "nič na zmazanie");
+        assert_eq!(subor_v_koreni(&mut disk, zaklad, "INY.TXT").as_deref(), Some(&b"iny"[..]));
+        assert!(subor_v_koreni(&mut disk, zaklad, "api-tokeny.txt").is_none());
+        // 150 súborov s dlhým menom (3 záznamy) – koreň (klaster 4 KiB = 128 záznamov) sa predĺži
+        for i in 0..150 {
+            let m = format!("dlhe meno suboru {i}.txt");
+            zapis_do_korena(&mut disk, zaklad, &m, Some(m.as_bytes()), 0).unwrap();
+        }
+        for i in [0, 77, 149] {
+            let m = format!("dlhe meno suboru {i}.txt");
+            assert_eq!(subor_v_koreni(&mut disk, zaklad, &m), Some(m.clone().into_bytes()));
+        }
+        assert_eq!(kontrola(&mut disk).suborov, 152);
+        // prázdny súbor, zlé mená a oddiel, ktorý nie je FAT32
+        assert_eq!(zapis_do_korena(&mut disk, zaklad, "PRAZDNY.TXT", Some(b""), 0), Ok(0));
+        assert_eq!(subor_v_koreni(&mut disk, zaklad, "PRAZDNY.TXT"), Some(Vec::new()));
+        assert!(zapis_do_korena(&mut disk, zaklad, "a/b.txt", Some(b"x"), 0).is_err());
+        assert!(zapis_do_korena(&mut disk, 512, "A.TXT", Some(b"x"), 0).is_err());
+        kontrola(&mut disk);
     }
 
     #[test]

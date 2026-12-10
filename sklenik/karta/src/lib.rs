@@ -74,7 +74,11 @@ impl Fat32 {
             .map(|i| &mbr[446 + 16 * i..462 + 16 * i])
             .find(|p| matches!(p[4], 0x0B | 0x0C))
             .ok_or("obraz nemá oddiel FAT32")?;
-        let oddiel = u32_na(zaznam, 8) * SEKTOR;
+        Fat32::na(z, u32_na(zaznam, 8) * SEKTOR)
+    }
+
+    /// H182: oddiel FAT32, ktorý začína na bajte `oddiel` (napr. druhý oddiel obrazu).
+    fn na(z: &mut (impl Read + Seek), oddiel: u64) -> Result<Fat32, String> {
         let vbr = citaj_na(z, oddiel, 512).map_err(|e| format!("oddiel FAT32 sa nedá prečítať: {e}"))?;
         if &vbr[82..90] != b"FAT32   " || vbr[510..512] != [0x55, 0xAA] {
             return Err("prvý oddiel nie je platný FAT32".into());
@@ -206,6 +210,17 @@ fn meno_83(meno: &str) -> Option<[u8; 11]> {
 /// firmvér dekodéra videa je na karte ako samostatný súbor (licencia Amlogic nedovoľuje vložiť ho do jadra).
 pub fn citaj_subor(z: &mut (impl Read + Seek), cesta: &str) -> Result<Vec<u8>, String> {
     let f = Fat32::najdi(z)?;
+    citaj_subor_z(z, &f, cesta)
+}
+
+/// H182: ako [`citaj_subor`], ale z oddielu FAT32, ktorý začína na bajte `oddiel` (napr. obsah druhého oddielu
+/// obrazu `ORCHIDEA/OBRAZ.TXT`).
+pub fn citaj_subor_na(z: &mut (impl Read + Seek), oddiel: u64, cesta: &str) -> Result<Vec<u8>, String> {
+    let f = Fat32::na(z, oddiel)?;
+    citaj_subor_z(z, &f, cesta)
+}
+
+fn citaj_subor_z(z: &mut (impl Read + Seek), f: &Fat32, cesta: &str) -> Result<Vec<u8>, String> {
     let casti: Vec<&str> = cesta.split('/').filter(|c| !c.is_empty()).collect();
     let mut adresar = f.korenovy;
     for (i, cast) in casti.iter().enumerate() {
