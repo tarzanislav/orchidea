@@ -714,7 +714,7 @@ impl<Z: ZdrojBajtov> Kontajner for Ogg<Z> {
             return Err(Chyba::Chybajuce("živý prúd Ogg – posun v čase nie je možný".into()));
         }
         let ciel_ns = match sposob {
-            Posun::Presny => ciel_ns - self.stopy[0].predbeh_posunu_ns,
+            Posun::Presny | Posun::KlucBlizko => ciel_ns - self.stopy[0].predbeh_posunu_ns,
             _ => ciel_ns,
         };
         let predskok = self.stav[0].predskok;

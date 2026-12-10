@@ -53,6 +53,30 @@ fn posun_na_klucovu_snimku() {
     }
 }
 
+/// **H195 (pretáčanie, vlákno A 10. 12.: „cieľ na kľúčovú snímku z indexu, do 1 s“):** `Posun::KlucBlizko` vyberie
+/// synchronizačnú vzorku (`stss`, kľúč každú 1 s) najbližšiu cieľu – pred ním aj za ním; čítanie začne ňou (prvý
+/// paket obrazu je kľúčový s tým časom). Kľúč ďalej ako 1 s → ako `Presny` (čas nie je blízky kľúč).
+#[test]
+fn h195_posun_na_blizky_kluc_stss() {
+    use orchidea_media::kontajner::je_blizky_kluc;
+    let mut m = Mp4::otvor(PametovyZdroj::novy(typicky(4, false, false)), Limity::default()).unwrap();
+    for (ciel_ms, ocak_ms) in
+        [(1_600i64, 2_000i64), (2_300, 2_000), (1_500, 1_000), (400, 0), (600, 1_000), (3_600, 3_000)]
+    {
+        let t = m.posun(ciel_ms * 1_000_000, Posun::KlucBlizko).unwrap();
+        assert_eq!(t, ocak_ms * 1_000_000, "cieľ {ciel_ms}");
+        assert!(je_blizky_kluc(ciel_ms * 1_000_000, t), "cieľ {ciel_ms}");
+        let p = vsetky(&mut m);
+        let v = p.iter().find(|p| p.stopa == 0).unwrap();
+        assert!(v.klucovy && v.prerusenie, "cieľ {ciel_ms}");
+        assert_eq!(v.pts.unwrap() * 1000 / 12800, ocak_ms, "cieľ {ciel_ms}");
+    }
+    // za koncom: najbližší kľúč 3 s je ďalej ako 1 s – presný posun (od kľúča pred cieľom, čas nie je blízky)
+    let t = m.posun(9_999_000_000, Posun::KlucBlizko).unwrap();
+    assert_eq!(t, m.posun(9_999_000_000, Posun::Presny).unwrap());
+    assert!(!je_blizky_kluc(9_999_000_000, t));
+}
+
 #[test]
 fn quicktime_pcm_v_paketoch_20_ms() {
     let vzorky = (0..48_000u32).map(|i| ((i as u16).to_le_bytes().to_vec(), 1, 0, true)).collect();

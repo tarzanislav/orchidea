@@ -120,13 +120,18 @@ SYNTETICKY = [
     r("10:12:23", TV + "FILM_BRANA dovod=posun druh=idr cakanie_na_idr_ms=181 zahodenych=0 vlozene_sady=nie "
                        "restart_dekodera=ano restartov=0"),
     r("10:12:30", TV + "FILM_PRETACANIE stlaceni=11 ciel_ms=660000 poloha_filmu_ms=600000"),
-    r("10:12:31", TV + "FILM_POSUN ciel_ms=660000 od_ms=600000 stlaceni=11 snimok_znova=12"),
+    r("10:12:31", TV + "FILM_POSUN ciel_ms=660000 od_ms=600000 stlaceni=11 snimok_znova=12 sposob=kluc "
+                       "kluc_ms=660480 blizko=ano"),
     r("10:12:33", TV + "FILM_POSUN_UDAJE ciel_ms=660000 pokus=0 cakanie_ms=1800"),
     # H148: posun s kópiou snímky, brána s čakaním na údaje a druhom/zdrojom bodu prístupu
     r("10:12:35", TV + "FILM_POSUN ciel_ms=680000 od_ms=670000 stlaceni=1 snimok_znova=12 kopia_ms=14"),
     r("10:12:36", TV + "FILM_BRANA dovod=posun druh=idr cakanie_na_idr_ms=1210 zahodenych=0 vlozene_sady=nie "
                        "restart_dekodera=ano restartov=0 zdroj=segment cakanie_na_udaje_ms=1200 kluc_po_ms=0"),
     r("10:12:36", TV + "FILM_POSUN_OBRAZ po_ms=1650"),
+    # H195: čistý obraz po posune (sivé skryté pod kópiou) a strážca slučky prehrávača
+    r("10:12:37", TV + "FILM_POSUN_CISTY skrytych=2 ms=1284 dovod=cista citanie_us=900/2400/3 "
+                       "vzorky=60/114/114/2,85/114/114/0,16/70/180/9"),
+    r("10:12:38", TV + "FILM_ZASEKNUTIE etapa=dekoder_odznova bez_pokroku_ms=3004 stav=stoji"),
     r("10:12:40", TV + "FILM_POSUN_ZLYHAL ciel_ms=700000 pokus=0 cakanie_ms=6000 riesenie=novy_plan"),
     r("10:12:41", TV + "FILM_SPANOK uspany=nie dovod=kopia_na_rovinu"),
     r("10:12:45", TV + "FILM_ZVUK_HLADUJE ms=512 cas_ms=663017 diera=nie"),
@@ -472,6 +477,11 @@ class SynteticketRiadky(unittest.TestCase):
         self.assertIn("z 670 s na 680 s (skok 10 s), stlačení 1, kópia snímky 14 ms", t)
         self.assertIn("z toho na údaje 1200 ms, kľúč po 0 ms média, druh idr, zdroj segment", t)
         self.assertIn("nová snímka po 1650 ms (dovtedy kópia poslednej, nie čierna – H148)", t)
+        # H195
+        self.assertIn("z 600 s na 660 s (skok 60 s), stlačení 11, na kľúč 660480 ms (do 1 s od cieľa)", t)
+        self.assertIn("čistý obraz po posune: skrytých sivých 2, otvorené po 1284 ms (cista), vzorky y5/y50/y95/sýtosť "
+                      "60/114/114/2,85/114/114/0,16/70/180/9", t)
+        self.assertIn("ZASEKNUTIE slučky – časť dekoder_odznova, bez pokroku 3004 ms, stav stoji", t)
 
     def test_zvuk(self):
         t = self.text

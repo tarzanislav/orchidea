@@ -1352,7 +1352,9 @@ impl<Z: ZdrojBajtov> Kontajner for Ts<Z> {
         }
         let predbeh = match sposob {
             Posun::KlucovyPred => 0,
-            Posun::Presny => self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0),
+            Posun::Presny | Posun::KlucBlizko => {
+                self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0)
+            }
         };
         let ciel = z_ns(ciel_ns.saturating_sub(predbeh), zakladna_90k()).unwrap_or(0);
         let davka = self.c.davka();

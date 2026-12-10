@@ -1378,7 +1378,9 @@ impl<Z: ZdrojBajtov> Kontajner for Mkv<Z> {
     fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64> {
         let predbeh = match sposob {
             Posun::KlucovyPred => 0,
-            Posun::Presny => self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0),
+            Posun::Presny | Posun::KlucBlizko => {
+                self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0)
+            }
         };
         let ciel = z_ns(ciel_ns.saturating_sub(predbeh).max(0), self.zakladna).unwrap_or(0);
         // stopa, podľa ktorej sa posúva: prvé video, inak prvá stopa s bodmi posunu
@@ -1397,7 +1399,18 @@ impl<Z: ZdrojBajtov> Kontajner for Mkv<Z> {
         let (pozicia, cas) = match cislo {
             Some(c) => {
                 let body: Vec<_> = self.body.iter().filter(|b| b.stopa == c).collect();
-                let i = body.partition_point(|b| b.cas <= ciel).saturating_sub(1);
+                let mut i = body.partition_point(|b| b.cas <= ciel).saturating_sub(1);
+                // H195: pretáčanie – bod posunu (kľúč z `Cues`) najbližší cieľu do 1 s, pred ním aj za ním
+                if sposob == Posun::KlucBlizko {
+                    let z = z_ns(ciel_ns.max(0), self.zakladna).unwrap_or(0);
+                    let j = body.partition_point(|b| b.cas <= z);
+                    let ns = |k: usize| body.get(k).and_then(|b| na_ns(b.cas, self.zakladna));
+                    match crate::kontajner::blizky_kluc(j.checked_sub(1).and_then(ns), ns(j), ciel_ns) {
+                        Some(false) => i = j - 1,
+                        Some(true) => i = j,
+                        None => {}
+                    }
+                }
                 (body[i].pozicia, body[i].cas)
             }
             None => self.posun_delenim_ku_klucu(ciel)?,

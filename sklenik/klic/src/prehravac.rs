@@ -1534,6 +1534,8 @@ fn slucka(
     let mut prebudenie_od: Option<Instant> = None;
     // H148: od kedy je na rovine kópia snímky z posunu počas hrania (riadok FILM_POSUN_OBRAZ, nie FILM_SPANOK)
     let mut kopia_posunu: Option<Instant> = None;
+    // H195: po posune s kópiou na rovine sa sivé snímky dekodéra nezobrazia (ostáva kópia) – `FILM_POSUN_CISTY`
+    let mut cisty_posun: Option<zaciatok_obrazu::CistyZaciatok> = None;
     // H195: strážny časovač slučky – kolo, ktoré stojí 3 s, do denníka s časťou kola; po 8 s koniec prehrávača
     // (10. 12. 17:39 na 02 slučka po posune stála do reštartu napájaním)
     let straz_slucky = StrazcaSlucky::spusti();
@@ -1649,7 +1651,10 @@ fn slucka(
         if let Some((ciel_ns, stlaceni)) = posun_na {
             let od = p.stav(sys::monotonny_ns()).cas_ns;
             straz_slucky.etapa(Etapa::Posun);
-            let r = match p.posun(ciel_ns, Posun::Presny) {
+            // H195: pretáčanie v súbore s indexom – na kľúčovú snímku do 1 s od cieľa (bez dekódovania naprázdno)
+            let presne = prebudenie.is_some() || p.stav(sys::monotonny_ns()).pauza;
+            let sposob = sposob_posunu(zdroj_posunu, presne, od, ciel_ns);
+            let r = match p.posun(ciel_ns, sposob) {
                 Ok(r) => r,
                 // H136: posun po spánku zlyhal – obraz odznova od ďalšieho bodu prístupu (ako strážca obrazu)
                 Err(e) if prebudenie.is_some() => {
@@ -1690,16 +1695,24 @@ fn slucka(
                     kopia_na_rovine(snimky.kopia.as_ref().map(|k| k.fb()), obrazovka.zobrazena_snimka());
                 kopia_posunu.get_or_insert_with(Instant::now);
             }
+            // H195: kópia na rovine – sivé snímky po reštarte dekodéra sa skryjú (riadok predošlého posunu, ak
+            // ešte nebol, ide teraz)
+            if let Some(r) = cisty_posun.as_mut().and_then(|c| c.riadok(Instant::now(), true)) {
+                println!("{r}");
+            }
+            cisty_posun =
+                (na_rovine && poradie).then(|| zaciatok_obrazu::CistyZaciatok::po_posune(Instant::now()));
             straz_slucky.etapa(Etapa::DekoderOdznova);
             let zaradenych =
                 dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, r.uvolni, poradie, na_rovine)?;
             straz.zatvorena("posun", zdroj_posunu, true, brana, Instant::now());
             brana.novy_dekoder();
             println!(
-                "FILM_POSUN ciel_ms={} od_ms={} stlaceni={stlaceni} snimok_znova={zaradenych} kopia_ms={}",
+                "FILM_POSUN ciel_ms={} od_ms={} stlaceni={stlaceni} snimok_znova={zaradenych} kopia_ms={} {}",
                 ciel_ns / 1_000_000,
                 od.map_or("-".into(), |c| (c / 1_000_000).to_string()),
                 kopia.map_or("-".into(), |t| t.as_millis().to_string()),
+                pole_sposobu(sposob, ciel_ns, r.cas_ns),
             );
             v_dekoderi.clear();
             cas_paketu.clear();
@@ -1993,6 +2006,32 @@ fn slucka(
                     }
                     skryt
                 }
+                // H195: po posune – kým rovina ukazuje kópiu poslednej snímky, sivá snímka dekodéra sa nezobrazí
+                (Some(z), Some(_)) => match cisty_posun.as_mut().filter(|c| c.treba()) {
+                    Some(c) => {
+                        let teraz = Instant::now();
+                        let skryt = if kopia_na_rovine(
+                            snimky.kopia.as_ref().map(|k| k.fb()),
+                            obrazovka.zobrazena_snimka(),
+                        ) {
+                            let roviny = drzane.get(&z).and_then(|&i| d.snimky()?.roviny_kms(i as usize));
+                            let vzorka = match roviny {
+                                Some(r) => zaciatok_obrazu::citaj_snimku(r, zdroj.0, zdroj.1)
+                                    .map_err(|e| e.to_string()),
+                                None => Err("snímka bez dmabuf".into()),
+                            };
+                            !c.posud(teraz, &vzorka, teraz.elapsed())
+                        } else {
+                            c.bez_drzania(teraz);
+                            false
+                        };
+                        if let Some(r) = c.riadok(teraz, false) {
+                            println!("{r}");
+                        }
+                        skryt
+                    }
+                    None => false,
+                },
                 _ => false,
             };
             if skryt {
@@ -2209,6 +2248,39 @@ fn vzorka_zaciatku(
     zaciatok.pridaj(teraz, vzorka, obrazovka.osd_zapnute());
     if let Some(r) = zaciatok.riadok_hotovy() {
         println!("{r}");
+    }
+}
+
+/// **H195:** od akého skoku sa pretáčanie posúva na blízku kľúčovú snímku (menší posun – zmena zvukovej stopy na
+/// tom istom mieste, návrat po pauze – ostáva presný).
+const SKOK_NA_KLUC_NS: i64 = 2_000_000_000;
+
+/// **H195 (vlákno A 10. 12.: „posun cieliť na kľúčovú snímku z indexu, cieľ do 1 s“):** spôsob posunu – pretáčanie
+/// (skok aspoň [`SKOK_NA_KLUC_NS`] od polohy `od`) v súbore s indexom (`zdroj` = [`ZDROJ_INDEX`]: Matroska `Cues`,
+/// MP4 `stss`) ide na kľúčovú snímku najbližšiu cieľu do 1 s ([`Posun::KlucBlizko`]) – prvá snímka po posune je
+/// kľúčová a zobrazí sa hneď, dekodér nedekóduje sekundy snímok, ktoré sa nezobrazia. `presne` (prebudenie po
+/// pauze, posun počas pauzy), malý skok, HLS a neznáma poloha – [`Posun::Presny`] ako doteraz.
+fn sposob_posunu(zdroj: &str, presne: bool, od: Option<i64>, ciel_ns: i64) -> Posun {
+    if zdroj == ZDROJ_INDEX
+        && !presne
+        && od.is_some_and(|o| o.abs_diff(ciel_ns) >= SKOK_NA_KLUC_NS.unsigned_abs())
+    {
+        Posun::KlucBlizko
+    } else {
+        Posun::Presny
+    }
+}
+
+/// **H195:** pole riadku `FILM_POSUN`: `sposob=presny` alebo `sposob=kluc kluc_ms=<čas kľúča> blizko=ano|nie`
+/// (`nie` = kľúč ďalej ako 1 s – zobrazí sa od 1 s pred cieľom).
+fn pole_sposobu(sposob: Posun, ciel_ns: i64, cas_ns: i64) -> String {
+    match sposob {
+        Posun::KlucBlizko => format!(
+            "sposob=kluc kluc_ms={} blizko={}",
+            cas_ns / 1_000_000,
+            if orchidea_media::kontajner::je_blizky_kluc(ciel_ns, cas_ns) { "ano" } else { "nie" }
+        ),
+        _ => "sposob=presny".into(),
     }
 }
 
@@ -2641,6 +2713,37 @@ mod skusky {
         assert!(!rezim_pre_neznamu_frekvenciu(&r(1280, 720, 50.0, false), &ciel), "iné rozmery");
         assert!(!rezim_pre_neznamu_frekvenciu(&r(1920, 1080, 25.0, true), &ciel), "prekladaný");
         assert!(!rezim_pre_neznamu_frekvenciu(&r(1920, 1080, 120.0, false), &ciel), "nie video režim");
+    }
+
+    /// **H195:** pretáčanie (skok ≥ 2 s) v súbore s indexom ide na blízky kľúč; po pauze, malý skok (zmena zvuku na
+    /// tom istom mieste), HLS po segmentoch, živý prúd a neznáma poloha presne. Pole riadku `FILM_POSUN`.
+    #[test]
+    fn h195_sposob_posunu_a_riadok() {
+        let s = 1_000_000_000i64;
+        assert_eq!(sposob_posunu(ZDROJ_INDEX, false, Some(290 * s), 279 * s), Posun::KlucBlizko);
+        assert_eq!(sposob_posunu(ZDROJ_INDEX, false, Some(226 * s), 235 * s), Posun::KlucBlizko);
+        assert_eq!(
+            sposob_posunu(ZDROJ_INDEX, true, Some(290 * s), 279 * s),
+            Posun::Presny,
+            "pauza / prebudenie"
+        );
+        assert_eq!(sposob_posunu(ZDROJ_INDEX, false, Some(566_053_000_000), 566_040_000_000), Posun::Presny);
+        assert_eq!(sposob_posunu(ZDROJ_SEGMENT, false, Some(100 * s), 400 * s), Posun::Presny, "HLS");
+        assert_eq!(sposob_posunu(ZDROJ_PRUD, false, Some(100 * s), 400 * s), Posun::Presny);
+        assert_eq!(
+            sposob_posunu(ZDROJ_INDEX, false, None, 400 * s),
+            Posun::Presny,
+            "hodiny po posune ešte nebežia"
+        );
+        assert_eq!(pole_sposobu(Posun::Presny, 279 * s, 270 * s), "sposob=presny");
+        assert_eq!(
+            pole_sposobu(Posun::KlucBlizko, 279_410_000_000, 279_000_000_000),
+            "sposob=kluc kluc_ms=279000 blizko=ano"
+        );
+        assert_eq!(
+            pole_sposobu(Posun::KlucBlizko, 279_410_000_000, 275_000_000_000),
+            "sposob=kluc kluc_ms=275000 blizko=nie"
+        );
     }
 
     /// H141 (nález H140 d2): kópia z pauzy je na rovine len vtedy, keď ju rovina naozaj ukazuje.

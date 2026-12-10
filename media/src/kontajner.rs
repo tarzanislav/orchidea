@@ -121,6 +121,35 @@ pub enum Posun {
     /// Kľúčový paket pred cieľom so začiatkom o predbeh dekodéra skôr; pakety pred cieľom sa dekódujú, ale
     /// nezobrazia ani nezahrajú (presné na snímku a vzorku).
     Presny,
+    /// **H195 – pretáčanie:** kľúčový paket z indexu (Matroska `Cues`, MP4 `stss`) najbližší cieľu, pred ním aj za
+    /// ním, najviac [`BLIZKO_KLUCA_NS`] od cieľa – prehrávanie začne priamo ním (prvá dekódovaná snímka je prvá
+    /// zobrazená, nič sa nezahadzuje); bez takého kľúča (alebo bez indexu) ako [`Posun::Presny`] a jadro prehrávania
+    /// nezobrazí len pakety viac ako [`BLIZKO_KLUCA_NS`] pred cieľom. Vráti čas kľúčového paketu – [`je_blizky_kluc`]
+    /// povie, či posun skončil na blízkom kľúči.
+    KlucBlizko,
+}
+
+/// **H195:** najväčšia vzdialenosť kľúčového paketu od cieľa pri [`Posun::KlucBlizko`] (vlákno A 10. 12.: „cieľ do
+/// 1 s“).
+pub const BLIZKO_KLUCA_NS: i64 = 1_000_000_000;
+
+/// **H195:** posun [`Posun::KlucBlizko`] na cieľ `ciel_ns` vrátil čas `cas_ns` – je to kľúčový paket do
+/// [`BLIZKO_KLUCA_NS`] od cieľa (prehrávanie od neho), alebo presný posun (pakety pred cieľom sa nezobrazia)?
+pub fn je_blizky_kluc(ciel_ns: i64, cas_ns: i64) -> bool {
+    cas_ns.abs_diff(ciel_ns) <= BLIZKO_KLUCA_NS.unsigned_abs()
+}
+
+/// **H195:** z dvoch kľúčov okolo cieľa (`pred_ns` ≤ cieľ, `po_ns` > cieľ – v ns) vyberie bližší, ak je do
+/// [`BLIZKO_KLUCA_NS`]: `Some(false)` = ten pred cieľom, `Some(true)` = ten za ním, `None` = žiadny blízky (rovnaká
+/// vzdialenosť – ten pred cieľom).
+pub fn blizky_kluc(pred_ns: Option<i64>, po_ns: Option<i64>, ciel_ns: i64) -> Option<bool> {
+    let d = |t: Option<i64>| t.map(|t| t.abs_diff(ciel_ns)).filter(|&d| d <= BLIZKO_KLUCA_NS.unsigned_abs());
+    match (d(pred_ns), d(po_ns)) {
+        (Some(a), Some(b)) => Some(b < a),
+        (Some(_), None) => Some(false),
+        (None, Some(_)) => Some(true),
+        (None, None) => None,
+    }
 }
 
 /// Čítačka kontajnera.
@@ -277,6 +306,21 @@ mod skusky {
             d[k * velkost + posun] = 0x47;
         }
         d
+    }
+
+    /// H195: blízky kľúč – bližší z dvoch do 1 s, rovnaká vzdialenosť = pred cieľom, ďalej ako 1 s = žiadny.
+    #[test]
+    fn blizky_kluc_do_sekundy() {
+        let s = 1_000_000_000i64;
+        assert_eq!(blizky_kluc(Some(9 * s), Some(12 * s), 10 * s), Some(false));
+        assert_eq!(blizky_kluc(Some(8 * s), Some(10 * s + s / 2), 10 * s), Some(true));
+        assert_eq!(blizky_kluc(Some(10 * s - s / 2), Some(10 * s + s / 2), 10 * s), Some(false));
+        assert_eq!(blizky_kluc(Some(10 * s - s / 4), Some(10 * s + s / 5), 10 * s), Some(true));
+        assert_eq!(blizky_kluc(Some(8 * s), Some(12 * s), 10 * s), None);
+        assert_eq!(blizky_kluc(None, None, 10 * s), None);
+        assert_eq!(blizky_kluc(Some(10 * s), None, 10 * s), Some(false));
+        assert!(je_blizky_kluc(10 * s, 9 * s) && je_blizky_kluc(10 * s, 11 * s));
+        assert!(!je_blizky_kluc(10 * s, 9 * s - 1) && !je_blizky_kluc(10 * s, 11 * s + 1));
     }
 
     #[test]

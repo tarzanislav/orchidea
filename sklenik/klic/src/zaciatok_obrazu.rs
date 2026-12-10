@@ -78,6 +78,23 @@ pub fn siva_dekodera(v: &Vzorka) -> bool {
     v.sytost == 0 && (24..=220).contains(&v.y50) && (v.y95 - v.y50 <= 1 || v.y50 - v.y5 <= 1)
 }
 
+/// **H195 – po posune** (postreh vlastníka 10. 12. 18:09: „1× dopredu → zamrzne, posunie, často štvorčeky,
+/// zosivenie, potom nabehne“): snímka dekodéra po reštarte (posun = `STREAMOFF`), ktorá je **z veľkej časti sivá** –
+/// aspoň ~45 % vzoriek jasu má tú istú strednú hodnotu (±1) ako pri [`siva_dekodera`], ale farba len skoro žiadna
+/// (`sytost` ≤ 2: časť snímky už dekódovaná, zvyšok sivé plátno – S3 9. 12. `85/114/114/0` [F]). Platí len po posune
+/// a len kým je na rovine kópia poslednej snímky – omyl (plochá sivá scéna) znamená najviac
+/// [`NAJDLHSIE_SIVE_PO_POSUNE`] dlhšie stojaci obraz, nie chybu.
+pub fn siva_po_posune(v: &Vzorka) -> bool {
+    v.sytost <= 2 && (24..=220).contains(&v.y50) && (v.y95 - v.y50 <= 1 || v.y50 - v.y5 <= 1)
+}
+
+/// **H195:** po posune najdlhšie skrývanie sivých snímok – od prvej snímky dekodéra po posune (čakanie na údaje
+/// a dekódovanie po cieľ do lehoty nepatria; 10. 12. prvá nová snímka 0,6–2 s po posune [F]).
+pub const NAJDLHSIE_SIVE_PO_POSUNE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// **H195:** najviac vzoriek posúdených snímok v riadku `FILM_POSUN_CISTY` (meranie – ako vyzerá obraz po posune).
+const VZORIEK_PO_POSUNE: usize = 6;
+
 /// **H171:** najdlhšie skrývanie sivých snímok dekodéra – **od začiatku stanice** (H176 D2: od žiadosti o stanicu,
 /// nie od prvej snímky; inak by obraz predošlej stanice so zvukom novej stál až 3 s + 5 s). 9. 12. prvá snímka
 /// 1,0–3,8 s po štarte, sivá fáza 1–2 s [F] – potom sa ukáže, čo je (aj sivé).
@@ -106,6 +123,10 @@ pub struct CistyZaciatok {
     citanie_spolu_us: u128,
     citani: u32,
     vypisany: bool,
+    /// **H195:** brána po posune (nie začiatok stanice) – prvá posúdená snímka (od nej lehota) a vzorky do denníka
+    posun: bool,
+    prva: Option<Instant>,
+    vzorky: Vec<Vzorka>,
 }
 
 impl CistyZaciatok {
@@ -122,7 +143,17 @@ impl CistyZaciatok {
             citanie_spolu_us: 0,
             citani: 0,
             vypisany: false,
+            posun: false,
+            prva: None,
+            vzorky: Vec::new(),
         }
+    }
+
+    /// **H195 – čistý obraz po posune:** kým je na rovine kópia poslednej snímky (posun počas hrania), každá snímka
+    /// určená na obrazovku sa posúdi ([`siva_po_posune`]); sivá sa nezobrazí – kópia ostáva, najviac
+    /// [`NAJDLHSIE_SIVE_PO_POSUNE`] od prvej snímky po posune. `start` – posun. Riadok `FILM_POSUN_CISTY`.
+    pub fn po_posune(start: Instant) -> CistyZaciatok {
+        CistyZaciatok { posun: true, ..CistyZaciatok::novy(true, start) }
     }
 
     /// Treba posúdiť snímku pred zobrazením?
@@ -155,12 +186,24 @@ impl CistyZaciatok {
         self.citanie_spolu_us += us;
         self.citani += 1;
         let t = teraz.saturating_duration_since(self.start);
+        // H195: po posune lehota od prvej snímky a mierne prísnejšia sivá (časť už dekódovaná)
+        let (siva, t, lehota): (fn(&Vzorka) -> bool, _, _) = if self.posun {
+            if let Ok(v) = vzorka
+                && self.vzorky.len() < VZORIEK_PO_POSUNE
+            {
+                self.vzorky.push(*v);
+            }
+            let prva = *self.prva.get_or_insert(teraz);
+            (siva_po_posune, teraz.saturating_duration_since(prva), NAJDLHSIE_SIVE_PO_POSUNE)
+        } else {
+            (siva_dekodera, t, NAJDLHSIE_SIVE)
+        };
         let dovod = match vzorka {
-            Ok(v) if siva_dekodera(v) && t < NAJDLHSIE_SIVE => {
+            Ok(v) if siva(v) && t < lehota => {
                 self.skrytych += 1;
                 return false;
             }
-            Ok(v) if siva_dekodera(v) => "lehota",
+            Ok(v) if siva(v) => "lehota",
             Ok(_) => "cista",
             Err(_) => "chyba",
         };
@@ -190,6 +233,21 @@ impl CistyZaciatok {
             return None;
         }
         self.vypisany = true;
+        if self.posun {
+            // H195: po posune vždy aj vzorky posúdených snímok (y5/y50/y95/sýtosť) – ako vyzerá obraz po reštarte
+            let vzorky: Vec<String> =
+                self.vzorky.iter().map(|v| format!("{}/{}/{}/{}", v.y5, v.y50, v.y95, v.sytost)).collect();
+            return Some(format!(
+                "FILM_POSUN_CISTY skrytych={} ms={} dovod={} citanie_us={}/{}/{} vzorky={}",
+                self.skrytych,
+                self.ms,
+                self.dovod,
+                self.citanie_najviac_us,
+                self.citanie_spolu_us,
+                self.citani,
+                if vzorky.is_empty() { "-".to_string() } else { vzorky.join(",") }
+            ));
+        }
         Some(format!(
             "FILM_CISTY_ZACIATOK skrytych={} ms={} dovod={} citanie_us={}/{}/{}",
             self.skrytych, self.ms, self.dovod, self.citanie_najviac_us, self.citanie_spolu_us, self.citani
@@ -559,6 +617,59 @@ mod skusky {
         // S3 / súbor – vypnutý
         let mut c = CistyZaciatok::novy(false, t0);
         assert!(!c.treba() && c.riadok(prva, true).is_none());
+    }
+
+    /// **H195:** po posune – sivá aj s trochou farby (časť snímky dekódovaná, `sytost` ≤ 2) sa skryje, lehota
+    /// [`NAJDLHSIE_SIVE_PO_POSUNE`] od **prvej snímky po posune** (nie od posunu – čakanie na údaje do nej nepatrí),
+    /// riadok `FILM_POSUN_CISTY` so vzorkami posúdených snímok; bez kópie na rovine (`bez_drzania`) nič.
+    #[test]
+    fn h195_cisty_obraz_po_posune() {
+        let v = |y5, y50, y95, sytost| Vzorka { y5, y50, y95, sytost, hore: y50 };
+        let ciastocne_siva = Ok(v(60, 114, 114, 2));
+        let dobra = Ok(v(16, 70, 180, 9));
+        let us = |n| Duration::from_micros(n);
+        let t0 = Instant::now();
+        // prvá snímka 1,2 s po posune (údaje zo siete) – skrývanie od nej
+        let prva = t0 + Duration::from_millis(1200);
+        let mut c = CistyZaciatok::po_posune(t0);
+        assert!(c.treba());
+        assert!(!c.posud(prva, &ciastocne_siva, us(800)));
+        assert!(!c.posud(prva + Duration::from_millis(42), &Ok(v(85, 114, 114, 0)), us(900)));
+        assert!(c.riadok(prva, false).is_none(), "ešte nie je otvorená");
+        assert!(c.posud(prva + Duration::from_millis(84), &dobra, us(700)));
+        assert!(!c.treba());
+        assert_eq!(
+            c.riadok(prva, false).as_deref(),
+            Some(
+                "FILM_POSUN_CISTY skrytych=2 ms=1284 dovod=cista citanie_us=900/2400/3 \
+                 vzorky=60/114/114/2,85/114/114/0,16/70/180/9"
+            )
+        );
+        assert!(c.riadok(prva, true).is_none(), "raz");
+        // lehota od prvej snímky: 1,5 s sivej → ukáže sa (kópia nestojí naveky)
+        let mut c = CistyZaciatok::po_posune(t0);
+        assert!(!c.posud(prva, &ciastocne_siva, us(800)));
+        assert!(!c.posud(
+            prva + NAJDLHSIE_SIVE_PO_POSUNE - Duration::from_millis(1),
+            &ciastocne_siva,
+            us(800)
+        ));
+        assert!(c.posud(prva + NAJDLHSIE_SIVE_PO_POSUNE, &ciastocne_siva, us(800)));
+        assert!(
+            c.riadok(prva, false).is_some_and(|r| r.contains("skrytych=2 ") && r.contains("dovod=lehota"))
+        );
+        // čistá hneď – riadok aj tak (meranie)
+        let mut c = CistyZaciatok::po_posune(t0);
+        assert!(c.posud(prva, &dobra, us(600)));
+        assert!(c.riadok(prva, false).is_some_and(|r| r.contains("skrytych=0 ms=1200 dovod=cista")));
+        // kópia na rovine nie je – nič sa neskrýva ani nepíše
+        let mut c = CistyZaciatok::po_posune(t0);
+        c.bez_drzania(prva);
+        assert!(!c.treba() && c.riadok(prva, true).is_none());
+        // farebná plocha so stredným jasom nie je sivá ani po posune; začiatok stanice ostáva prísny (sýtosť 0)
+        assert!(!siva_po_posune(&v(100, 114, 114, 3)));
+        assert!(siva_po_posune(&v(60, 114, 114, 2)) && !siva_dekodera(&v(60, 114, 114, 2)));
+        assert!(!siva_po_posune(&v(16, 16, 16, 0)), "čierna nie je sivá");
     }
 
     /// **H171 (bod 36):** biely pásik v prvých riadkoch snímky – `hore` ≈ 235, inak jas hornej časti obrazu.
