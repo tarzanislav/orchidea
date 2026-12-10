@@ -362,6 +362,34 @@ pub fn poistka(n: &Nosic, meno: &str, co: Poistka) -> Result<bool, String> {
     vysledok.map_err(|e| format!("poistka: {e}"))
 }
 
+/// H187 (O3): krátka značka v priečinku `MERANIA` – prečíta ju (`novy` = None) alebo prepíše celú. Vlastný bod
+/// pripojenia: meranie rýchlosti kľúča beží súčasne so skúškami, ktoré píšu poistky ([`poistka`]).
+pub fn znacka_merani(n: &Nosic, meno: &str, novy: Option<&str>) -> Result<Option<String>, String> {
+    const BOD: &str = "/run/karta-znacka";
+    let _ = fs::create_dir_all(BOD);
+    crate::kontrola_karty::pripoj_fat(
+        &format!("/dev/{}", n.oddiel),
+        BOD,
+        sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
+    )
+    .map_err(|e| format!("pripojenie: {e}"))?;
+    let vysledok = (|| -> std::io::Result<Option<String>> {
+        let priecinok = Path::new(BOD).join(PRIECINOK);
+        let cesta = priecinok.join(meno);
+        let stary = fs::read_to_string(&cesta).ok();
+        if let Some(t) = novy {
+            fs::create_dir_all(&priecinok)?;
+            let mut f = fs::File::create(&cesta)?;
+            f.write_all(format!("{t}\r\n").as_bytes())?;
+            f.sync_all()?;
+        }
+        Ok(stary)
+    })();
+    let _ = sys::odpoj(BOD);
+    sys::zapis_vyrovnavacie();
+    vysledok.map_err(|e| format!("{meno}: {e}"))
+}
+
 /// R199: súbor v priečinku `MERANIA` – prečíta ho (`append` = None) alebo k nemu pripíše riadok.
 pub fn subor_merani(n: &Nosic, meno: &str, append: Option<&str>) -> Result<Option<String>, String> {
     const BOD: &str = "/run/karta-pokusy";

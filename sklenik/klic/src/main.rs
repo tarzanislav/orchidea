@@ -89,6 +89,10 @@ mod meranie_filmu;
 // prerušenia skúšok na pozadí (skúša sa na každom systéme s falošnými hodinami)
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod odklad_merania;
+// H187 (A, 10. 12. 2026): spúšťací USB kľúč – hlásenie jeho problémov zberaču aj z RAM (O1), neuspávať ho (O2), meranie
+// jeho rýchlosti raz za verziu (O3); čisté funkcie so skúškami na vzorových riadkoch jadra
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod usb_kluc;
 // R226: zvuk cez HDMI – vlastný zápis do ALSA, skúšobný tón pri štarte
 // R247: záznamy merania pre zberač meraní (LOVEC ZBERAČ) v miestnej sieti
 #[cfg(target_os = "linux")]

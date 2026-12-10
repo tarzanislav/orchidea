@@ -17,6 +17,11 @@
 //!   skončí, Domov sa vráti; čo nedobehlo, zopakuje sa pri ďalšej nečinnosti. Meranie raz po každom štarte; keď sa za
 //!   [`BEZ_NECINNOSTI`] nečinnosť nenájde, riadok do denníka (nevadí).
 //!
+//! **H187 (O3, rozbor H184):** meranie nezačne v tej istej sekunde ako šetrič – nečinnosť musí trvať ešte
+//! [`ODSTUP_MERANIA`] (11 min bez klávesu, 2 min po vypnutí obrazu) a šetrič na TV (ak je) aspoň [`ODSTUP_MERANIA`].
+//! Dňa 9. 12. o 10:40:16 začali na 02 X96 meranie aj šetrič v tej istej sekunde a spúšťací USB kľúč sa pri prvom
+//! prístupe merania stratil.
+//!
 //! Krabičky bez Domova (meracie, server zberača) a skúška v emulátore merajú po štarte ako doteraz
 //! ([`Rezim::PoStarom`]). Stavový automat má čas zvonka – skúšky s falošnými hodinami a vstupom.
 
@@ -27,6 +32,9 @@ use std::time::{Duration, Instant};
 pub const NECINNOST: Duration = Duration::from_secs(600);
 /// Obraz TV vypnutý (Vypnúť, televízor zaspal, zhasnutie) – meranie už po minúte bez klávesu.
 pub const NECINNOST_PO_VYPNUTI: Duration = Duration::from_secs(60);
+/// **H187 (O3):** odstup merania – nečinnosť ([`NECINNOST`], [`NECINNOST_PO_VYPNUTI`]) ešte takto dlho a šetrič
+/// na TV aspoň takto dlho; meranie (prvý veľký prístup ku kľúču) nezačne v tej istej sekunde ako šetrič.
+pub const ODSTUP_MERANIA: Duration = Duration::from_secs(60);
 /// Bez nečinnosti tak dlho – riadok do denníka (meranie stále čaká; nevadí).
 pub const BEZ_NECINNOSTI: Duration = Duration::from_secs(24 * 3600);
 /// Nastavenie z karty sa nenašlo ani do tejto doby po štarte – krabička meria po starom.
@@ -96,6 +104,8 @@ pub struct Necinnost {
     pub obraz_vypnuty: bool,
     /// Film v Domove alebo hybrid – krabička sa používa.
     pub pouziva_sa: bool,
+    /// **H187 (O3):** šetrič (aj Čierna obrazovka) je na TV tak dlho; `None` = nie je.
+    pub setric: Option<Duration>,
     /// Čip pod cieľom strážcu (alebo bez snímača).
     pub chladno: bool,
     /// Systém je pripravený (minúta po štarte, skúška pamäte hotová, prerušené skúšky dobehli).
@@ -108,8 +118,8 @@ pub struct Necinnost {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Udalost {
     /// Meranie začalo (`min` bez klávesu, `obraz_vypnuty` = spustil ho vypnutý obraz TV, `prerusene` = koľkokrát ho
-    /// predtým prerušil kláves).
-    Spustene { min: u64, obraz_vypnuty: bool, prerusene: u32 },
+    /// predtým prerušil kláves, `setric_s` = H187: koľko sekúnd už bol na TV šetrič).
+    Spustene { min: u64, obraz_vypnuty: bool, prerusene: u32, setric_s: Option<u64> },
     /// Kláves počas merania (po `s` sekundách merania).
     Prerusene { s: u64 },
     /// Všetko hotové (`min` od prvého spustenia, `prerusene` = koľkokrát).
@@ -124,9 +134,10 @@ impl Udalost {
     /// Riadok do denníka.
     pub fn riadok(&self) -> String {
         match *self {
-            Udalost::Spustene { min, obraz_vypnuty, prerusene } => format!(
-                "meranie spustené pri nečinnosti ({min} min bez klávesu{}){}",
+            Udalost::Spustene { min, obraz_vypnuty, prerusene, setric_s } => format!(
+                "meranie spustené pri nečinnosti ({min} min bez klávesu{}{}){}",
                 if obraz_vypnuty { ", obraz TV vypnutý" } else { "" },
+                setric_s.map(|s| format!(", šetrič {s} s")).unwrap_or_default(),
                 if prerusene > 0 {
                     format!(" – pokračuje po {prerusene}. prerušení")
                 } else {
@@ -154,7 +165,7 @@ impl Udalost {
 
 /// Riadok pri rozhodnutí na krabičke s Domovom.
 pub const RIADOK_ODLOZENE: &str = "meranie po štarte odložené – Domov hneď (meranie pri nečinnosti: 10 min bez \
-                                   klávesu alebo minúta po vypnutí obrazu TV)";
+                                   klávesu alebo minúta po vypnutí obrazu TV, potom ešte minúta odstupu)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Faza {
@@ -259,20 +270,24 @@ impl OdkladMerania {
                 Some(Udalost::Dokoncene { min, prerusene: self.prerusene })
             }
             Faza::Caka { od } => {
+                // H187 (O3): nečinnosť ešte ODSTUP_MERANIA a šetrič (ak je) aspoň toľko – nie v tej istej sekunde
                 let necinna = !n.pouziva_sa
-                    && (n.bez_klavesu >= NECINNOST
-                        || (n.obraz_vypnuty && n.bez_klavesu >= NECINNOST_PO_VYPNUTI));
-                if necinna && n.pripravene && n.chladno {
+                    && (n.bez_klavesu >= NECINNOST + ODSTUP_MERANIA
+                        || (n.obraz_vypnuty && n.bez_klavesu >= NECINNOST_PO_VYPNUTI + ODSTUP_MERANIA));
+                let po_setrici = n.setric.is_none_or(|s| s >= ODSTUP_MERANIA);
+                if necinna && po_setrici && n.pripravene && n.chladno {
                     self.faza = Faza::Bezi { od: teraz };
                     self.prve.get_or_insert(teraz);
                     self.chlad_hlaseny = false;
                     return Some(Udalost::Spustene {
                         min: n.bez_klavesu.as_secs() / 60,
-                        obraz_vypnuty: n.obraz_vypnuty && n.bez_klavesu < NECINNOST,
+                        obraz_vypnuty: n.obraz_vypnuty && n.bez_klavesu < NECINNOST + ODSTUP_MERANIA,
                         prerusene: self.prerusene,
+                        setric_s: n.setric.map(|s| s.as_secs()),
                     });
                 }
-                if necinna && n.pripravene && !std::mem::replace(&mut self.chlad_hlaseny, true) {
+                if necinna && po_setrici && n.pripravene && !std::mem::replace(&mut self.chlad_hlaseny, true)
+                {
                     return Some(Udalost::CakaNaChlad);
                 }
                 let caka = teraz.saturating_duration_since(od);
@@ -393,6 +408,7 @@ mod skusky {
             bez_klavesu,
             obraz_vypnuty: false,
             pouziva_sa: false,
+            setric: None,
             chladno: true,
             pripravene: true,
             hotovo: false,
@@ -421,8 +437,8 @@ mod skusky {
         assert_eq!(p.krok(&necinnost(min(60)), t0 + min(60)), None, "po starom odklad nič nerobí");
     }
 
-    /// Domov hneď, meranie až po 10 min bez klávesu (alebo minútu po vypnutí obrazu TV), nie počas filmu, nie
-    /// v teple; skúšky majú hodiny od začiatku merania.
+    /// Domov hneď, meranie až po 10 min bez klávesu (alebo minútu po vypnutí obrazu TV) a minúte odstupu (H187), nie
+    /// počas filmu, nie v teple; skúšky majú hodiny od začiatku merania.
     #[test]
     fn h67_meranie_az_pri_necinnosti() {
         let t0 = Instant::now();
@@ -437,21 +453,24 @@ mod skusky {
         assert_eq!(o.krok(&teplo, t0 + min(32)), Some(Udalost::CakaNaChlad));
         assert_eq!(o.krok(&teplo, t0 + min(33)), None, "chlad sa hlási raz");
         let t1 = t0 + min(40);
+        assert_eq!(o.krok(&necinnost(min(10)), t1), None, "10 min – ešte minúta odstupu (H187)");
         assert_eq!(
-            o.krok(&necinnost(min(10)), t1),
-            Some(Udalost::Spustene { min: 10, obraz_vypnuty: false, prerusene: 0 })
+            o.krok(&necinnost(min(11)), t1),
+            Some(Udalost::Spustene { min: 11, obraz_vypnuty: false, prerusene: 0, setric_s: None })
         );
         assert!(o.bezi() && o.smie_merat());
         assert_eq!(o.cas_skusok(9999.0, t1), Some(POSUN_SKUSOK_S), "skúšky od začiatku merania");
         assert_eq!(o.cas_skusok(9999.0, t1 + Duration::from_secs(80)), Some(90.0), "HEVC o 80 s");
         assert_eq!(o.krok(&necinnost(min(12)), t1 + min(2)), None, "bez klávesu meria ďalej");
-        // obraz TV vypnutý tlačidlom Vypnúť – meranie po minúte
+        // obraz TV vypnutý tlačidlom Vypnúť – meranie po minúte a minúte odstupu (H187)
         let mut v = OdkladMerania::nove(t0);
         v.rozhodni(Rezim::Odlozene, t0);
         let vypnuty = Necinnost { obraz_vypnuty: true, ..necinnost(min(1)) };
+        assert_eq!(v.krok(&vypnuty, t0 + min(5)), None, "minúta po vypnutí – ešte odstup");
+        let vypnuty = Necinnost { obraz_vypnuty: true, ..necinnost(min(2)) };
         assert_eq!(
-            v.krok(&vypnuty, t0 + min(5)),
-            Some(Udalost::Spustene { min: 1, obraz_vypnuty: true, prerusene: 0 })
+            v.krok(&vypnuty, t0 + min(6)),
+            Some(Udalost::Spustene { min: 2, obraz_vypnuty: true, prerusene: 0, setric_s: None })
         );
     }
 
@@ -461,24 +480,24 @@ mod skusky {
         let t0 = Instant::now();
         let mut o = OdkladMerania::nove(t0);
         o.rozhodni(Rezim::Odlozene, t0);
-        let t1 = t0 + min(10);
-        assert!(matches!(o.krok(&necinnost(min(10)), t1), Some(Udalost::Spustene { .. })));
+        let t1 = t0 + min(11);
+        assert!(matches!(o.krok(&necinnost(min(11)), t1), Some(Udalost::Spustene { .. })));
         // kláves 90 s po začiatku merania (posledná činnosť pred 1 s)
         let t2 = t1 + Duration::from_secs(91);
         assert_eq!(o.krok(&necinnost(Duration::from_secs(1)), t2), Some(Udalost::Prerusene { s: 91 }));
         assert!(!o.bezi() && !o.smie_merat() && o.cas_skusok(100.0, t2).is_none(), "skúšky stoja");
         assert_eq!(o.krok(&necinnost(min(5)), t2 + min(5)), None, "5 min – ešte nie");
-        let t3 = t2 + min(10);
+        let t3 = t2 + min(11);
         assert_eq!(
-            o.krok(&necinnost(min(10)), t3),
-            Some(Udalost::Spustene { min: 10, obraz_vypnuty: false, prerusene: 1 })
+            o.krok(&necinnost(min(11)), t3),
+            Some(Udalost::Spustene { min: 11, obraz_vypnuty: false, prerusene: 1, setric_s: None })
         );
         let film = Necinnost { pouziva_sa: true, ..necinnost(min(20)) };
         assert!(matches!(o.krok(&film, t3 + min(1)), Some(Udalost::Prerusene { .. })), "film v Domove");
         let t4 = t3 + min(20);
         assert!(matches!(o.krok(&necinnost(min(11)), t4), Some(Udalost::Spustene { prerusene: 2, .. })));
         let hotovo = Necinnost { hotovo: true, ..necinnost(min(15)) };
-        assert_eq!(o.krok(&hotovo, t4 + min(4)), Some(Udalost::Dokoncene { min: 35, prerusene: 2 }));
+        assert_eq!(o.krok(&hotovo, t4 + min(4)), Some(Udalost::Dokoncene { min: 36, prerusene: 2 }));
         assert!(!o.bezi() && !o.smie_merat());
         assert_eq!(o.krok(&necinnost(Duration::ZERO), t4 + min(5)), None, "po dokončení už nič");
     }
@@ -510,12 +529,61 @@ mod skusky {
         let t0 = Instant::now();
         let mut o = OdkladMerania::nove(t0);
         o.rozhodni(Rezim::Odlozene, t0);
-        let t1 = t0 + min(10);
-        assert!(matches!(o.krok(&necinnost(min(10)), t1), Some(Udalost::Spustene { .. })));
+        let t1 = t0 + min(11);
+        assert!(matches!(o.krok(&necinnost(min(11)), t1), Some(Udalost::Spustene { .. })));
         assert!(!smie_domov(o.odlozene(), &BranaDomova { film_bezi: true, ..b }), "film A6 hrá");
         let klaves = necinnost(Duration::from_millis(200));
         assert!(matches!(o.krok(&klaves, t1 + min(4)), Some(Udalost::Prerusene { s: 240 })));
         assert!(smie_domov(o.odlozene(), &b), "prehrávač zastavený – Domov sa vráti");
+    }
+
+    /// **H187 (O3):** meranie nezačne v tej istej sekunde ako šetrič – 9. 12. 10:40:16 na 02 X96 začali spolu a
+    /// spúšťací USB kľúč sa pri prvom prístupe merania stratil. Šetrič po 10 min: meranie o minútu neskôr; šetrič
+    /// neskôr ako nečinnosť: meranie počká, kým je šetrič na TV minútu; bez šetriča len minúta odstupu.
+    #[test]
+    fn o3_odstup_od_setrica() {
+        let t0 = Instant::now();
+        let s = |bez: Duration, setric: Duration| Necinnost { setric: Some(setric), ..necinnost(bez) };
+        let mut o = OdkladMerania::nove(t0);
+        o.rozhodni(Rezim::Odlozene, t0);
+        let sek = Duration::from_secs;
+        // šetrič po 10 min bez klávesu (rovnaký čas ako nečinnosť pred H187)
+        assert_eq!(
+            o.krok(&s(min(10), sek(0)), t0 + min(10)),
+            None,
+            "šetrič práve začal – nie v tej istej sekunde"
+        );
+        assert_eq!(o.krok(&s(min(10) + sek(30), sek(30)), t0 + min(10) + sek(30)), None);
+        assert_eq!(o.krok(&s(min(11) - sek(1), sek(59)), t0 + min(11) - sek(1)), None);
+        assert_eq!(
+            o.krok(&s(min(11), sek(60)), t0 + min(11)),
+            Some(Udalost::Spustene { min: 11, obraz_vypnuty: false, prerusene: 0, setric_s: Some(60) })
+        );
+        // šetrič začal neskôr ako nečinnosť (napr. po prebudení televízora) – počká minútu šetriča
+        let mut p = OdkladMerania::nove(t0);
+        p.rozhodni(Rezim::Odlozene, t0);
+        assert_eq!(p.krok(&s(min(12), sek(20)), t0 + min(12)), None);
+        assert!(matches!(
+            p.krok(&s(min(12) + sek(40), sek(60)), t0 + min(12) + sek(40)),
+            Some(Udalost::Spustene { setric_s: Some(60), .. })
+        ));
+        // bez šetriča (zhasni=0, Čierna obrazovka vypnutá) – len minúta odstupu
+        let mut q = OdkladMerania::nove(t0);
+        q.rozhodni(Rezim::Odlozene, t0);
+        assert_eq!(q.krok(&necinnost(min(10) + sek(59)), t0 + min(11)), None);
+        assert!(matches!(
+            q.krok(&necinnost(min(11)), t0 + min(11)),
+            Some(Udalost::Spustene { setric_s: None, .. })
+        ));
+        // teplo: „počká na chlad“ až po odstupe od šetriča (nie hneď so šetričom)
+        let mut r = OdkladMerania::nove(t0);
+        r.rozhodni(Rezim::Odlozene, t0);
+        let teplo = |setric: Duration| Necinnost { chladno: false, ..s(min(15), setric) };
+        assert_eq!(r.krok(&teplo(sek(10)), t0 + min(15)), None);
+        assert_eq!(r.krok(&teplo(sek(70)), t0 + min(16)), Some(Udalost::CakaNaChlad));
+        // šetrič počas merania meranie neprerušuje (kláves áno – ako doteraz)
+        assert!(o.bezi());
+        assert_eq!(o.krok(&s(min(15), sek(300)), t0 + min(15)), None);
     }
 
     /// Za 24 h bez nečinnosti riadok do denníka (raz za deň čakania).
@@ -538,13 +606,17 @@ mod skusky {
     #[test]
     fn h67_riadky_dennika() {
         assert!(RIADOK_ODLOZENE.starts_with("meranie po štarte odložené – Domov hneď"));
-        let s = Udalost::Spustene { min: 12, obraz_vypnuty: false, prerusene: 0 }.riadok();
+        let s = Udalost::Spustene { min: 12, obraz_vypnuty: false, prerusene: 0, setric_s: None }.riadok();
         assert_eq!(s, "meranie spustené pri nečinnosti (12 min bez klávesu)");
-        let s = Udalost::Spustene { min: 1, obraz_vypnuty: true, prerusene: 2 }.riadok();
+        let s = Udalost::Spustene { min: 2, obraz_vypnuty: true, prerusene: 2, setric_s: None }.riadok();
         assert_eq!(
             s,
-            "meranie spustené pri nečinnosti (1 min bez klávesu, obraz TV vypnutý) – pokračuje po 2. prerušení"
+            "meranie spustené pri nečinnosti (2 min bez klávesu, obraz TV vypnutý) – pokračuje po 2. prerušení"
         );
+        // H187: koľko už bol na TV šetrič (zberač hľadá len začiatok „meranie spustené pri nečinnosti“)
+        let s =
+            Udalost::Spustene { min: 11, obraz_vypnuty: false, prerusene: 0, setric_s: Some(61) }.riadok();
+        assert_eq!(s, "meranie spustené pri nečinnosti (11 min bez klávesu, šetrič 61 s)");
         assert!(Udalost::Prerusene { s: 5 }.riadok().starts_with("meranie prerušené klávesom – Domov"));
         assert!(Udalost::Dokoncene { min: 4, prerusene: 0 }.riadok().starts_with("meranie dokončené"));
     }
