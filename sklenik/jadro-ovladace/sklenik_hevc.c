@@ -24,7 +24,11 @@
  *     voľných snímok v esparseri); pri chýbajúcom buffri sa skúša znova až po 10 ms,
  *   - **8-bitové snímky priamo do NV12** (dvojitý zápis bez komprimovaných kópií) – menej toku pamäte.
  *
- * Zatiaľ len 8-bitové video (Main); 10-bitové (Main 10) potrebuje komprimované referencie – ďalší krok.
+ * 10-bitové video (Main 10, od 10. 12. 2026): jadro HEVC číta referencie s 10 bitmi len v komprimovanom tvare
+ * (rámcová kompresia Amlogic). Pre každý buffer V4L2 je preto navyše komprimovaná kópia (telo + hlavičky stránok
+ * pre MMU dekodéra, mikrokód sm1_hevc_mmu.bin je verzia s MMU) a dekodér zapisuje naraz dvakrát: komprimovanú
+ * referenciu a druhým zápisom NV12 s 8 bitmi (obvod sám zmenší 10 → 8 bitov). Program dostane rovnaké NV12 ako
+ * pri 8-bitovom videe.
  */
 
 #include <linux/clk.h>
@@ -128,6 +132,7 @@
 #define PP_MPRED_NAD		0x8000
 #define PP_RPM			0x100
 #define PP_LMEM			0xa00
+#define PP_MMU_VBH		0x5000	/* MMU dekodéra (len 10 bitov) */
 
 #define O_IPP		0
 #define O_SAO_NAD	(O_IPP + PP_IPP)
@@ -144,7 +149,16 @@
 #define O_MPRED_NAD	(O_DBLK_DATA2 + PP_DBLK_DATA2)
 #define O_RPM		(O_MPRED_NAD + PP_MPRED_NAD)
 #define O_LMEM		(O_RPM + PP_RPM)
-#define PP_SPOLU	ALIGN(O_LMEM + PP_LMEM, SZ_64K)
+#define O_MMU_VBH	(O_LMEM + PP_LMEM)
+#define PP_SPOLU	ALIGN(O_MMU_VBH + PP_MMU_VBH, SZ_64K)
+
+/*
+ * Komprimované referencie (10 bitov): hlavičky stránok jednej snímky a mapa stránok MMU (zoznam 4 KiB stránok
+ * tela snímky, ktorá sa práve dekóduje). Stránky MMU sú vždy 4 KiB bez ohľadu na veľkosť stránky jadra.
+ */
+#define KOMPR_HLAVICKY		0x48000
+#define KOMPR_MAPA		0x4800
+#define KOMPR_STRANKA		SZ_4K
 
 /* pohybové vektory jednej snímky (zarovnané na 64 KiB) */
 #define MV_FULL_HD	(0x40000 + SZ_64K)
@@ -268,6 +282,18 @@ struct skl_hevc {
 
 	bool ma_vps, ma_sps, ma_pps, ma_start;
 	bool zoznam_nastaveny;	/* tabuľka adries snímok (ANC2AXI) zapísaná */
+
+	/* 10 bitov: komprimované kópie snímok (podľa indexu buffra V4L2) a mapa stránok MMU */
+	bool desat_bitov;
+	u32 kompr_velkost;	/* telo + hlavičky (amvdec_am21c_size) pri alokácii */
+	u32 kompr_telo;		/* dĺžka tela (amvdec_am21c_body_size) */
+	u32 kompr_snimok;
+	void *kompr_virt[SKL_SNIMOK];
+	dma_addr_t kompr[SKL_SNIMOK];
+	void *hlav_virt[SKL_SNIMOK];
+	dma_addr_t hlav[SKL_SNIMOK];
+	u32 *mapa_virt;
+	dma_addr_t mapa;
 
 	struct skl_snimka snimky[SKL_SNIMOK];
 	struct skl_snimka *aktualna;
@@ -629,31 +655,109 @@ static void vypocitaj_poc(struct skl_hevc *h, bool bez_rasl)
 		h->poc_predch_tid0 = h->poc;
 }
 
-/* tabuľka adries snímok pre kompenzáciu pohybu: snímka i → Y na kanvase 2i, Cb/Cr na 2i + 1 */
-static void nastav_tabulku_snimok(struct skl_hevc *h)
+/* komprimované kópie snímok preč (pri zmene formátu a na konci) */
+static void uvolni_kompr(struct skl_hevc *h)
+{
+	struct device *dev = jadro(h)->dev;
+	u32 i;
+
+	for (i = 0; i < SKL_SNIMOK; i++) {
+		if (h->kompr_virt[i])
+			dma_free_coherent(dev, h->kompr_velkost, h->kompr_virt[i], h->kompr[i]);
+		if (h->hlav_virt[i])
+			dma_free_coherent(dev, KOMPR_HLAVICKY, h->hlav_virt[i], h->hlav[i]);
+		h->kompr_virt[i] = NULL;
+		h->hlav_virt[i] = NULL;
+	}
+	if (h->mapa_virt)
+		dma_free_coherent(dev, KOMPR_MAPA, h->mapa_virt, h->mapa);
+	h->mapa_virt = NULL;
+	h->kompr_snimok = 0;
+}
+
+/* komprimované kópie pre n buffrov pri aktuálnych rozmeroch; pamäť CMA – pri nedostatku chyba, nie zlý obraz */
+static int priprav_kompr(struct skl_hevc *h, u32 n)
+{
+	struct device *dev = jadro(h)->dev;
+	u32 velkost = amvdec_am21c_size(h->sirka, h->vyska);
+	u32 i;
+
+	uvolni_kompr(h);
+	if (velkost / KOMPR_STRANKA > KOMPR_MAPA / sizeof(u32))
+		return -E2BIG;
+	h->kompr_velkost = velkost;
+	h->kompr_telo = amvdec_am21c_body_size(h->sirka, h->vyska);
+	h->mapa_virt = dma_alloc_coherent(dev, KOMPR_MAPA, &h->mapa, GFP_KERNEL);
+	if (!h->mapa_virt)
+		return -ENOMEM;
+	for (i = 0; i < n; i++) {
+		h->kompr_virt[i] = dma_alloc_coherent(dev, velkost, &h->kompr[i], GFP_KERNEL);
+		h->hlav_virt[i] = dma_alloc_coherent(dev, KOMPR_HLAVICKY, &h->hlav[i], GFP_KERNEL);
+		if (!h->kompr_virt[i] || !h->hlav_virt[i]) {
+			uvolni_kompr(h);
+			return -ENOMEM;
+		}
+	}
+	h->kompr_snimok = n;
+	dev_info(dev, "sklenik-hevc: 10-bitové video %ux%u – komprimované referencie %u × %u KiB\n",
+		 h->sirka, h->vyska, n, (velkost + KOMPR_HLAVICKY) / SZ_1K);
+	return 0;
+}
+
+/*
+ * Tabuľka adries snímok pre kompenzáciu pohybu. 8 bitov: snímka i → Y na kanvase 2i, Cb/Cr na 2i + 1 (referencie
+ * sa čítajú priamo z NV12). 10 bitov: snímka i → kanvas i s hlavičkami stránok komprimovanej kópie (MMU).
+ * Vráti false, ak na komprimované kópie nie je pamäť (dekódovanie sa ukončí s chybou).
+ */
+static bool nastav_tabulku_snimok(struct skl_hevc *h)
 {
 	struct vb2_queue *q = v4l2_m2m_get_dst_vq(h->sess->m2m_ctx);
 	u32 n = min_t(u32, vb2_get_num_buffers(q), SKL_SNIMOK);
 	dma_addr_t y = 0, uv = 0;
 	u32 i;
+	int ret;
+
+	if (h->desat_bitov) {
+		ret = priprav_kompr(h, n);
+		if (ret) {
+			dev_err(jadro(h)->dev,
+				"sklenik-hevc: 10-bitové video %ux%u – na komprimované referencie nie je pamäť (%d)\n",
+				h->sirka, h->vyska, ret);
+			return false;
+		}
+		/* referencie: hlavičky stránok (MMU); telo a hlavičky v jednom bloku za sebou */
+		zapis(h, HEVCD_MPP_DECOMP_CTL1, BIT(4));
+		zapis(h, HEVC_CM_BODY_LENGTH, h->kompr_telo);
+		zapis(h, HEVC_CM_HEADER_OFFSET, h->kompr_telo);
+		zapis(h, HEVC_CM_HEADER_LENGTH, amvdec_am21c_head_size(h->sirka, h->vyska));
+		zapis(h, HEVC_SAO_MMU_VH0_ADDR, h->pp + O_MMU_VBH);
+		zapis(h, HEVC_SAO_MMU_VH1_ADDR, h->pp + O_MMU_VBH + PP_MMU_VBH / 2);
+		zapis(h, HEVC_ASSIST_MMU_MAP_ADDR, h->mapa);
+	} else {
+		uvolni_kompr(h);
+		/* referencie čítať ako dve roviny NV12 (bez komprimácie) */
+		zapis(h, HEVCD_MPP_DECOMP_CTL1, BIT(31));
+	}
 
 	zapis(h, HEVCD_MPP_ANC2AXI_TBL_CONF_ADDR, BIT(1) | BIT(2));
 	for (i = 0; i < SKL_SNIMOK; i++) {
 		struct vb2_buffer *vb = i < n ? vb2_get_buffer(q, i) : NULL;
 
 		if (vb) {
-			y = vb2_dma_contig_plane_dma_addr(vb, 0);
+			y = h->desat_bitov ? h->hlav[i] : vb2_dma_contig_plane_dma_addr(vb, 0);
 			uv = vb2_dma_contig_plane_dma_addr(vb, 1);
 		}
 		/* nepoužité miesta ukazujú na posledný buffer (nikdy nie na nulu) */
 		zapis(h, HEVCD_MPP_ANC2AXI_TBL_DATA, y >> 5);
-		zapis(h, HEVCD_MPP_ANC2AXI_TBL_DATA, uv >> 5);
+		if (!h->desat_bitov)
+			zapis(h, HEVCD_MPP_ANC2AXI_TBL_DATA, uv >> 5);
 	}
 	zapis(h, HEVCD_MPP_ANC2AXI_TBL_CONF_ADDR, 1);
 	zapis(h, HEVCD_MPP_ANC_CANVAS_ACCCONFIG_ADDR, 1);
 	for (i = 0; i < 32; i++)
 		zapis(h, HEVCD_MPP_ANC_CANVAS_DATA_ADDR, 0);
 	h->zoznam_nastaveny = true;
+	return true;
 }
 
 static void uvolni_mv(struct skl_hevc *h)
@@ -761,8 +865,11 @@ static void nastav_referencie(struct skl_hevc *h)
 				r = s;
 			}
 			idx = r->vbuf->vb2_buf.index;
-			zapis(h, HEVCD_MPP_ANC_CANVAS_DATA_ADDR,
-			      ((2 * idx + 1) << 16) | ((2 * idx + 1) << 8) | (2 * idx));
+			if (h->desat_bitov)	/* komprimovaná kópia: jas aj farba na jednom kanvase */
+				zapis(h, HEVCD_MPP_ANC_CANVAS_DATA_ADDR, (idx << 16) | (idx << 8) | idx);
+			else
+				zapis(h, HEVCD_MPP_ANC_CANVAS_DATA_ADDR,
+				      ((2 * idx + 1) << 16) | ((2 * idx + 1) << 8) | (2 * idx));
 		}
 	}
 }
@@ -885,10 +992,27 @@ static void nastav_vystup_a_filtre(struct skl_hevc *h)
 	zapis(h, HEVC_SAO_Y_LENGTH, vb2_plane_size(vb, 0));
 	zapis(h, HEVC_SAO_C_LENGTH, vb2_plane_size(vb, 1));
 
+	if (h->desat_bitov) {
+		u32 idx = vb->index;
+		u32 i, prva = (u32)(h->kompr[idx] >> 12);	/* číslo 4 KiB stránky */
+
+		/* komprimovaná kópia tejto snímky: telo cez MMU (mapa stránok), hlavičky stránok */
+		if (h->nova_snimka)
+			for (i = 0; i < h->kompr_velkost / KOMPR_STRANKA; i++)
+				h->mapa_virt[i] = prva + i;
+		zapis(h, HEVC_CM_BODY_START_ADDR, h->kompr[idx]);
+		zapis(h, HEVC_CM_HEADER_START_ADDR, h->hlav[idx]);
+	}
+
 	if (h->nova_snimka) {
-		/* len nekomprimovaný zápis (NV12); zreťazenie odblokovania od 1280 bodov */
+		/*
+		 * 8 bitov: len nekomprimovaný zápis (NV12). 10 bitov: prvý zápis komprimovaná referencia (bit 8),
+		 * druhý NV12 s 8 bitmi (bit 9). Zreťazenie odblokovania od 1280 bodov.
+		 */
 		v = (0x57 << 8) & ~0x300;
 		v |= BIT(9);
+		if (h->desat_bitov)
+			v |= BIT(8);
 		if (h->sirka >= 1280)
 			v |= BIT(4);
 		zapis(h, HEVC_DBLK_CFGB, v);
@@ -902,8 +1026,16 @@ static void nastav_vystup_a_filtre(struct skl_hevc *h)
 	/* lineárne uloženie, poradie bajtov pre NV12 */
 	v = citaj(h, HEVC_SAO_CTRL1) & ~0x3ff0;
 	v |= 0xff0;
+	if (h->desat_bitov)
+		v &= ~0x3;	/* zapnuté oba zápisy: komprimovaný (bit 0) aj dvojitý NV12 (bit 1) */
 	zapis(h, HEVC_SAO_CTRL1, v);
+	/*
+	 * NV12 bez zmenšenia (bity 23:16), komprimovaná kópia s plnými 10 bitmi (bit 9 = 0); 10 bitov: hlavičky
+	 * stránok z HEVC_CM_HEADER_START_ADDR (bit 10)
+	 */
 	v = citaj(h, HEVC_SAO_CTRL5) & ~(0xff << 16);
+	if (h->desat_bitov)
+		v = (v & ~BIT(9)) | BIT(10);
 	zapis(h, HEVC_SAO_CTRL5, v);
 	v = citaj(h, HEVCD_IPP_AXIIF_CONFIG) & ~0x30;
 	v = (v & ~0xf) | 0xf;
@@ -1024,8 +1156,10 @@ static bool spracuj_rez(struct skl_hevc *h)
 	}
 
 	if (h->nova_snimka) {
-		if (!h->zoznam_nastaveny)
-			nastav_tabulku_snimok(h);
+		if (!h->zoznam_nastaveny && !nastav_tabulku_snimok(h)) {
+			amvdec_abort(sess);
+			return true;
+		}
 		h->aktualna = nova_snimka(h);
 		if (!h->aktualna) {
 			/* žiadny voľný buffer: vydať čakajúcu snímku a skúsiť o chvíľu */
@@ -1093,18 +1227,28 @@ static bool skontroluj_format(struct skl_hevc *h)
 	u32 sirka = p->sirka, vyska = p->vyska;
 	u32 lcu = 1 << (p->log2_min_cb_minus3 + 3 + p->log2_rozdiel_cb);
 	u32 hlbka = (p->bitova_hlbka & 0xf) + 8;
+	u32 hlbka_farby = ((p->bitova_hlbka >> 4) & 0xf) + 8;
 	u32 dpb = clamp_t(u32, p->max_dpb_minus1 + 1 + 3, 4, SKL_SNIMOK);
+	bool desat;
 
 	if (!sirka || !vyska || lcu < 16 || lcu > 64 || sirka > 4096 || vyska > 2304) {
 		dev_err(jadro(h)->dev, "sklenik-hevc: neplatné rozmery %ux%u (CTB %u)\n", sirka, vyska, lcu);
 		amvdec_abort(h->sess);
 		return true;
 	}
-	if (hlbka != 8) {
-		dev_err(jadro(h)->dev, "sklenik-hevc: %u-bitové video zatiaľ nie (len 8-bitové)\n", hlbka);
+	/*
+	 * Main a Main 10: jas aj farba 8 až 10 bitov (9 bitov sa v praxi nepoužíva – nie). Hĺbku farby mikrokód
+	 * zapisuje do bitov 7:4; ak tam je niečo iné ako 8 alebo 10, rozhoduje jas (8-bitové video ako doteraz).
+	 */
+	if (hlbka_farby != 8 && hlbka_farby != 10)
+		hlbka_farby = hlbka;
+	if (hlbka != 8 && hlbka != 10) {
+		dev_err(jadro(h)->dev, "sklenik-hevc: video s %u/%u bitmi (jas/farba) nie – len 8 alebo 10 bitov\n",
+			hlbka, hlbka_farby);
 		amvdec_abort(h->sess);
 		return true;
 	}
+	desat = hlbka == 10 || hlbka_farby == 10;
 	if (p->dlazdice & 1)
 		dev_warn_once(jadro(h)->dev, "sklenik-hevc: dlaždice (tiles) zatiaľ nie – obraz môže mať chyby\n");
 	h->lcu = lcu;
@@ -1121,10 +1265,11 @@ static bool skontroluj_format(struct skl_hevc *h)
 	if (!h->perioda_ns)
 		h->perioda_ns = NSEC_PER_SEC / 60;	/* neznáma frekvencia – opatrne 60 snímok/s */
 
-	if (sirka == h->sirka && vyska == h->vyska && h->zoznam_nastaveny)
+	if (sirka == h->sirka && vyska == h->vyska && desat == h->desat_bitov && h->zoznam_nastaveny)
 		return false;
 	h->sirka = sirka;
 	h->vyska = vyska;
+	h->desat_bitov = desat;
 	h->zoznam_nastaveny = false;
 	h->cakame_format = true;
 	mutex_unlock(&h->zamok);
@@ -1243,8 +1388,9 @@ static void skl_resume(struct amvdec_session *sess)
 	if (h->cakame_format && h->rpm_cakajuci) {
 		h->cakame_format = false;
 		skl_nastav_pracovnu_pamat(h);
-		nastav_tabulku_snimok(h);
-		if (!spracuj_rez(h))
+		if (!nastav_tabulku_snimok(h))
+			amvdec_abort(sess);
+		else if (!spracuj_rez(h))
 			h->rpm_cakajuci = false;
 	}
 	mutex_unlock(&h->zamok);
@@ -1306,6 +1452,7 @@ static int skl_stop(struct amvdec_session *sess)
 		nastav_takt(h, 0);
 	mutex_unlock(&h->zamok);
 	uvolni_mv(h);
+	uvolni_kompr(h);
 	dma_free_coherent(core->dev, PP_SPOLU, h->pp_virt, h->pp);
 	return 0;
 }
