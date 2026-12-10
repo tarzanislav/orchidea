@@ -1025,8 +1025,36 @@ pub(crate) fn stitky(j: Jazyk, p: &SuhrnPolozky) -> Vec<String> {
     if !p.dostupne {
         v.push(texty::text(j, "s3.polozka.chyba").to_string());
     }
-    v.extend(p.odznaky.iter().filter(|o| !je_odznak_rozlisenia(o)).cloned());
+    v.extend(p.odznaky.iter().filter_map(|o| bez_rozlisenia(o)));
     v
+}
+
+/// **H170 (d6 kontroly H179):** odznak bez rozlíšenia – aj zložený („4K HDR“ → „HDR“, „1080p HDR10“ → „HDR10“,
+/// „4K Ultra HD“ → nič): slová (oddelené medzerou, `·`, `/`, `,`, `|`; „HDR10+“ ostane celé) s rozlíšením a dvojice „Full HD“,
+/// „Ultra HD“ vypadnú; bez zmeny ostane pôvodný text, bez slov nič.
+pub(crate) fn bez_rozlisenia(o: &str) -> Option<String> {
+    let slova: Vec<&str> = o
+        .split(|c: char| c.is_whitespace() || matches!(c, '·' | '/' | ',' | '|'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut ostava = Vec::new();
+    let mut i = 0;
+    while i < slova.len() {
+        let dvojica = (slova[i].eq_ignore_ascii_case("full") || slova[i].eq_ignore_ascii_case("ultra"))
+            && slova.get(i + 1).is_some_and(|b| b.eq_ignore_ascii_case("hd"));
+        if dvojica {
+            i += 2;
+            continue;
+        }
+        if !je_odznak_rozlisenia(slova[i]) {
+            ostava.push(slova[i]);
+        }
+        i += 1;
+    }
+    if ostava.len() == slova.len() {
+        return (!o.trim().is_empty()).then(|| o.to_string());
+    }
+    (!ostava.is_empty()).then(|| ostava.join(" "))
 }
 
 /// **H170:** odznak servera je rozlíšenie obrazu – SD, HD, FHD, UHD, 2K, 4K, 8K, „Full HD“, počet riadkov
@@ -1122,7 +1150,7 @@ fn oznam(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, text: &str, o: Obdlznik) 
 
 #[cfg(test)]
 mod skusky {
-    use super::je_odznak_rozlisenia;
+    use super::{bez_rozlisenia, je_odznak_rozlisenia};
 
     /// H170: odznaky rozlíšenia (na plagáte v zoznamoch nie sú) a iné odznaky (ostávajú).
     #[test]
@@ -1136,5 +1164,14 @@ mod skusky {
         for o in ["HDR", "HDR10", "DV", "Atmos", "5.1", "CZ", "2024", "IMAX", ""] {
             assert!(!je_odznak_rozlisenia(o), "{o}");
         }
+        // d6 kontroly H179: zložené odznaky – rozlíšenie preč, ostatné ostane
+        let b = |o: &str| bez_rozlisenia(o);
+        assert_eq!(b("4K HDR"), Some("HDR".into()));
+        assert_eq!(b("1080p HDR10"), Some("HDR10".into()));
+        assert_eq!(b("4K · Dolby Vision"), Some("Dolby Vision".into()));
+        assert_eq!(b("HDR10+ / 4K"), Some("HDR10+".into()));
+        assert_eq!((b("4K Ultra HD"), b("8K UHD"), b("Full HD"), b("4K")), (None, None, None, None));
+        assert_eq!((b("Atmos"), b("Dolby Atmos")), (Some("Atmos".into()), Some("Dolby Atmos".into())));
+        assert_eq!(b("  "), None);
     }
 }
