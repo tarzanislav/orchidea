@@ -1028,7 +1028,7 @@ impl Kreslic {
             let ciel = &mut self.p.body[py * sirka..(py + 1) * sirka];
             // priemer 2 × 2 vzoriek bodu (`polovica` = `zmiesaj(·, ·, 128)` bez delenia); riadky obrazu raz
             let (riadok1, riadok2) = (&o[r1..r1 + ow], &o[r2..r2 + ow]);
-            let vzorka = |px: usize| priemer_vzoriek(riadok1, riadok2, stlpce[px - px0]);
+            let vzorka = |px: usize| priemer_vzoriek(riadok1, riadok2, r1 == r2, stlpce[px - px0]);
             // ako `Kreslic::tvar_v`: body mimo plného úseku z oboch strán (krytie < 1), vnútro bez vzdialenosti;
             // plný bod (krytie 1, H120 bez zaokrúhľovania – 255) je `zmiesaj(b, v, 255)` = v
             let mut okraj = |px: usize| -> bool {
@@ -1340,10 +1340,13 @@ fn polovica(p: Farba, f: Farba) -> Farba {
     rb | g << 8
 }
 
-/// Priemer 2 × 2 vzoriek – stĺpce `s1`, `s2` v riadkoch `r1`, `r2` (najprv vodorovne, potom zvisle).
+/// Priemer 2 × 2 vzoriek – stĺpce `s1`, `s2` v riadkoch `r1`, `r2` (najprv vodorovne, potom zvisle). Pri zväčšení
+/// (pozadie z obrázka filmu) býva stĺpec alebo riadok ten istý: `polovica(a, a)` = `a` bez horného bajtu
+/// ((255 · x + 127) / 255 = x) – zmes sa vtedy vynechá, výsledok je ten istý.
 #[inline(always)]
-fn priemer_vzoriek(r1: &[Farba], r2: &[Farba], (s1, s2): (usize, usize)) -> Farba {
-    polovica(polovica(r1[s1], r1[s2]), polovica(r2[s1], r2[s2]))
+fn priemer_vzoriek(r1: &[Farba], r2: &[Farba], rovnake_riadky: bool, (s1, s2): (usize, usize)) -> Farba {
+    let vodorovne = |r: &[Farba]| if s1 == s2 { r[s1] & 0x00FF_FFFF } else { polovica(r[s1], r[s2]) };
+    if rovnake_riadky { vodorovne(r1) } else { polovica(vodorovne(r1), vodorovne(r2)) }
 }
 
 fn zaobleny(dx: f32, dy: f32, hx: f32, hy: f32, r: f32) -> f32 {
@@ -1628,6 +1631,7 @@ mod skusky {
             for y in 0..=255u32 {
                 let (p, f) = (x << 16 | y << 8 | (x ^ y), 0xAB00_0000 | y << 16 | x << 8 | (255 - x));
                 assert_eq!(polovica(p, f), zmiesaj(p, f, 128), "{p:08x} {f:08x}");
+                assert_eq!(polovica(f, f), f & 0x00FF_FFFF, "{f:08x}");
             }
         }
         for a in 0..=255u8 {
