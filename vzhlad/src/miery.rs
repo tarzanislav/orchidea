@@ -251,13 +251,18 @@ impl MeraniaObrazovky {
     /// (DTD, bajty 54–71: bajty 12–14 = šírka a výška obrazu v mm, 12 bitov) – len keď je hodnoverný (oba aspoň
     /// 10 cm, pomer strán 1 : 1 až 4 : 1 a pri známom pomere z bajtu 21 s ním zhodný na ± 0,1). Inak neznámy
     /// (referenčný 50″).
+    ///
+    /// **D3 kontroly H179:** najprv hlavička a kontrolný súčet základného bloku ([`platny_edid`] – ako
+    /// `samomeranie::rozloz_edid` KLÍČa); neplatný blok (napr. samé 0xFF pri zlom čítaní DDC) = neznámy rozmer.
     pub fn z_edid_bloku(edid: &[u8], velkost: VelkostPisma) -> MeraniaObrazovky {
-        let b = |i: usize| edid.get(i).copied().unwrap_or(0);
-        let m = Self::z_edid(b(21), b(22), velkost);
+        if !platny_edid(edid) {
+            return Self::z_edid(0, 0, velkost);
+        }
+        let m = Self::z_edid(edid[21], edid[22], velkost);
         if m.vyska_cm.is_some() {
             return m;
         }
-        match rozmer_z_dtd(edid, pomer_stran_edid(b(21), b(22))) {
+        match rozmer_z_dtd(edid, pomer_stran_bloku(edid)) {
             Some((w, h)) => MeraniaObrazovky { sirka_cm: Some(w), vyska_cm: Some(h), ..m },
             None => m,
         }
@@ -284,9 +289,27 @@ pub fn pomer_stran_edid(bajt_21: u8, bajt_22: u8) -> Option<f32> {
     }
 }
 
+/// **H170 (D3 kontroly H179):** základný blok EDID je platný – aspoň 128 bajtov, hlavička 00 FF FF FF FF FF FF 00
+/// a súčet prvých 128 bajtov deliteľný 256 (VESA E-EDID, odd. 3.3 a 3.11).
+pub fn platny_edid(edid: &[u8]) -> bool {
+    edid.len() >= 128
+        && edid[..8] == [0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]
+        && edid[..128].iter().fold(0u8, |a, &b| a.wrapping_add(b)) == 0
+}
+
+/// **H170 (D3):** pomer strán z bajtov 21 a 22 platného bloku, len pri EDID 1.4 a novšom (bajt 18 = 1, bajt 19 ≥ 4) –
+/// EDID 1.3 pomer strán takto nezapisuje (jeden nulový bajt tam nie je pomer).
+pub fn pomer_stran_bloku(edid: &[u8]) -> Option<f32> {
+    if !platny_edid(edid) || edid[18] != 1 || edid[19] < 4 {
+        return None;
+    }
+    pomer_stran_edid(edid[21], edid[22])
+}
+
 /// **H170:** rozmer obrazu (šírka, výška v cm) z prvého podrobného časovača (DTD) základného bloku EDID – bajty
 /// 54 + 12, 13 (dolných 8 bitov šírky a výšky v mm) a 54 + 14 (horné 4 bity: šírka vľavo, výška vpravo); len
-/// hodnoverný (oba aspoň 100 mm, pomer 1 až 4, pri známom pomere `pomer` zhodný na ± 0,1), inak `None`.
+/// hodnoverný (oba aspoň 100 mm, šírka najviac 3 m – asi 130″, pomer 1,2 až 2,5 – d4 kontroly H179; pri známom
+/// pomere `pomer` zhodný na ± 0,1), inak `None`.
 pub fn rozmer_z_dtd(edid: &[u8], pomer: Option<f32>) -> Option<(u16, u16)> {
     let d = edid.get(54..72)?;
     // podrobný časovač má nenulovú frekvenciu bodov (bajty 0–1); inak je to popisovač (meno, sériové číslo …)
@@ -295,11 +318,11 @@ pub fn rozmer_z_dtd(edid: &[u8], pomer: Option<f32>) -> Option<(u16, u16)> {
     }
     let w = d[12] as u16 | ((d[14] as u16 >> 4) << 8);
     let h = d[13] as u16 | ((d[14] as u16 & 0x0F) << 8);
-    if w < 100 || h < 100 {
+    if w < 100 || h < 100 || w > 3000 {
         return None;
     }
     let p = w as f32 / h as f32;
-    if !(1.0..=4.0).contains(&p) || pomer.is_some_and(|q| (p - q).abs() > 0.1) {
+    if !(1.2..=2.5).contains(&p) || pomer.is_some_and(|q| (p - q).abs() > 0.1) {
         return None;
     }
     Some(((w + 5) / 10, (h + 5) / 10))
@@ -591,9 +614,17 @@ mod skusky {
         assert!((pomer_stran_edid(79, 0).unwrap() - 1.78).abs() < 1e-4);
         assert!((pomer_stran_edid(0, 79).unwrap() - 100.0 / 178.0).abs() < 1e-4);
         assert_eq!((pomer_stran_edid(95, 54), pomer_stran_edid(0, 0)), (None, None));
-        // základný blok: bajty 21, 22 a DTD (frekvencia bodov 148,5 MHz, obraz šírka × výška mm)
+        // platný základný blok EDID 1.4: hlavička, verzia, bajty 21, 22 a DTD (frekvencia bodov 148,5 MHz, obraz
+        // šírka × výška mm), kontrolný súčet
+        let sucet = |e: &mut Vec<u8>| {
+            e[127] = 0;
+            e[127] = 0u8.wrapping_sub(e[..127].iter().fold(0u8, |a, &b| a.wrapping_add(b)));
+        };
         let blok = |b21: u8, b22: u8, w_mm: u16, h_mm: u16| {
             let mut e = vec![0u8; 128];
+            e[..8].copy_from_slice(&[0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]);
+            e[18] = 1;
+            e[19] = 4;
             e[21] = b21;
             e[22] = b22;
             e[54] = 0x02;
@@ -601,6 +632,7 @@ mod skusky {
             e[54 + 12] = (w_mm & 0xFF) as u8;
             e[54 + 13] = (h_mm & 0xFF) as u8;
             e[54 + 14] = (((w_mm >> 8) as u8) << 4) | (h_mm >> 8) as u8;
+            sucet(&mut e);
             e
         };
         let vp = VelkostPisma::Bezne;
@@ -620,9 +652,30 @@ mod skusky {
         let mut bez = blok(79, 0, 950, 540);
         bez[54] = 0;
         bez[55] = 0;
+        sucet(&mut bez);
         assert_eq!(MeraniaObrazovky::z_edid_bloku(&bez, vp), nezname);
         assert_eq!(MeraniaObrazovky::z_edid_bloku(&[], vp), MeraniaObrazovky::z_edid(0, 0, vp));
         assert_eq!(rozmer_z_dtd(&blok(0, 0, 1210, 680), None), Some((121, 68)));
+        // d4: DTD 4000 × 1000 mm (pomer 4) a šírka nad 3 m – nie
+        assert_eq!(rozmer_z_dtd(&blok(0, 0, 4000, 1000), None), None);
+        assert_eq!(rozmer_z_dtd(&blok(0, 0, 3200, 1800), None), None);
+        // D3 kontroly H179: neplatný blok (samé 0xFF pri zlom čítaní DDC, samé 0, zlý súčet) = neznámy rozmer
+        // (50″), nie 255 × 255 cm
+        let neznamy = MeraniaObrazovky::z_edid(0, 0, vp);
+        assert!(!platny_edid(&[0xFF; 128]) && !platny_edid(&[0; 256]));
+        assert_eq!(MeraniaObrazovky::z_edid_bloku(&[0xFF; 128], vp), neznamy);
+        assert_eq!(MeraniaObrazovky::z_edid_bloku(&[0; 128], vp), neznamy);
+        let mut zly = blok(111, 62, 0, 0);
+        zly[127] = zly[127].wrapping_add(1);
+        assert_eq!(MeraniaObrazovky::z_edid_bloku(&zly, vp), neznamy);
+        assert!(platny_edid(&blok(111, 62, 0, 0)));
+        // EDID 1.3: jeden nulový bajt nie je pomer strán – rozmer z DTD bez porovnania pomeru
+        let mut e13 = blok(79, 0, 950, 540);
+        e13[19] = 3;
+        sucet(&mut e13);
+        assert_eq!(pomer_stran_bloku(&e13), None);
+        assert!((pomer_stran_bloku(&blok(79, 0, 950, 540)).unwrap() - 1.78).abs() < 1e-4);
+        assert_eq!(MeraniaObrazovky::z_edid_bloku(&e13, vp), MeraniaObrazovky::z_edid(95, 54, vp));
     }
 
     #[test]

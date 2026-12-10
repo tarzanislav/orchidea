@@ -844,18 +844,23 @@ fn krok_obrazu(obraz: StavObrazu, setric: bool, x: &Vstup) -> KrokObrazu {
     }
 }
 
-/// H170: doplnok riadku `TV obrazovka … · EDID a×b cm` pri EDID 1.4 s pomerom strán namiesto rozmeru (02, 9. 12.:
-/// „79×0 cm“ = 16 : 9) – ` (pomer 1,78 · rozmer z DTD 95×54 cm)` alebo ` (pomer 1,78 · rozmer neznámy – stupnica
-/// 50″)`; pri rozmere v cm prázdny (riadok ako doteraz).
+/// H170: doplnok riadku `TV obrazovka … · EDID a×b cm`, keď bajty 21 a 22 rozmer nedajú (02, 9. 12.: „79×0 cm“ =
+/// pomer 16 : 9 v EDID 1.4) – ` (pomer 1,78 · rozmer z DTD 95×54 cm)`, ` (rozmer z DTD …)` pri 0×0, inak ` (… rozmer
+/// neznámy – stupnica 50″)`; D3 kontroly H179: neplatný blok (hlavička, súčet) ` (neplatný EDID – stupnica 50″)`.
+/// Rovnaké pravidlá ako stupnica (`MeraniaObrazovky::z_edid_bloku`); pri rozmere v cm prázdny (riadok ako doteraz).
 fn popis_rozmeru_edid(edid: &[u8]) -> String {
-    let b = |i: usize| edid.get(i).copied().unwrap_or(0);
-    let Some(pomer) = orchidea_vzhlad::miery::pomer_stran_edid(b(21), b(22)) else {
+    use orchidea_vzhlad::miery::{platny_edid, pomer_stran_bloku, rozmer_z_dtd};
+    if !platny_edid(edid) {
+        return " (neplatný EDID – stupnica 50″)".to_string();
+    }
+    if edid[21] != 0 && edid[22] != 0 {
         return String::new();
-    };
-    let pomer = format!("{pomer:.2}").replace('.', ",");
-    match orchidea_vzhlad::miery::rozmer_z_dtd(edid, orchidea_vzhlad::miery::pomer_stran_edid(b(21), b(22))) {
-        Some((w, h)) => format!(" (pomer {pomer} · rozmer z DTD {w}×{h} cm)"),
-        None => format!(" (pomer {pomer} · rozmer neznámy – stupnica 50″)"),
+    }
+    let pomer = pomer_stran_bloku(edid);
+    let p = pomer.map(|p| format!("pomer {} · ", format!("{p:.2}").replace('.', ","))).unwrap_or_default();
+    match rozmer_z_dtd(edid, pomer) {
+        Some((w, h)) => format!(" ({p}rozmer z DTD {w}×{h} cm)"),
+        None => format!(" ({p}rozmer neznámy – stupnica 50″)"),
     }
 }
 
