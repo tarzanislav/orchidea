@@ -982,13 +982,14 @@ fn main() {
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("iptv_sprava_prazdna{pripona}.png"));
     }
     // ľavé menu našich aplikácií (vlastník 6. 12. 14:08) – len ikony (zameraná s bublinou) a ikony s názvami,
-    // vedľa stĺpec kategórií s počtami; obsah vpravo len naznačený
+    // vedľa stĺpec kategórií s počtami; obsah vpravo len naznačený. H170 (d11 kontroly H179): skutočné menu IPTV
+    // (Živá TV · Filmy · Seriály hore, písmo o 1/3 menšie tučné)
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         use orchidea_tv::lave_menu::UdalostMenu;
         use orchidea_tv::stlpec_kategorii::StlpecKategorii;
         let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
         for (rozbalene, meno) in [(false, "lave_menu_ikony"), (true, "lave_menu_nazvy")] {
-            let mut m = ukazka::menu_iptv(st, rozbalene);
+            let mut m = orchidea_tv::iptv::menu_iptv(st, orchidea_tv::iptv::CastIptv::ZivaTv, rozbalene);
             let mut s = StlpecKategorii::novy(
                 st,
                 m.sirka(),
