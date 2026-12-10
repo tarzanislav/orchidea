@@ -1130,6 +1130,12 @@ pub fn setric_s_casom(d: &Domov, v: &Vzhlad, mierka: f32, cas_znamy: bool) -> Kr
     k
 }
 
+/// **H174 (d2 kontroly H183):** uvoľní stlmený kvet šetriča z pamäte (po skončení šetriča – 0,4 MB pri mierke 0,5,
+/// 6,5 MB pri 4K); ďalší šetrič ho nakreslí znova.
+pub fn zabudni_kvet_setrica() {
+    KVET_SETRICA.with(|c| *c.borrow_mut() = None);
+}
+
 /// H174: stlmený kvet šetriča – kľúč (meno témy, mierka), strana v obrazových bodoch, body.
 type KvetSetrica = ((&'static str, u32), usize, Vec<u32>);
 

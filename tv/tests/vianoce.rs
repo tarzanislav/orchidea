@@ -123,6 +123,16 @@ fn kontrast_vianocneho_prostredia() {
                         &mut chyby,
                     );
                 }
+                // d6 kontroly H183: po radoch posunutý Domov (zameraný posledný prvok) – rezané rady hore a dole
+                // ležia na snehovom ráme a záveji
+                let mut d =
+                    Domov::so_stupnicou(udaje_dna(j, den, meniny.clone()), stupnica(VelkostPisma::Najvacsie));
+                let posledny = d.prvky().last().unwrap().0;
+                d.zamer(posledny);
+                assert!(d.posun() > 0.0, "Domov sa posunul");
+                let (_, m) = zmeraj(|| kreslenie::domov(&d, &v, 1.0));
+                pocet += m.len();
+                over_kontrast(&format!("Domov posunutý {} {}", t.meno, j.kod()), t, &m, &mut chyby);
                 let d = Domov::novy(udaje_dna(j, den, meniny.clone()));
                 let (_, m) = zmeraj(|| kreslenie::setric(&d, &v, 1.0));
                 pocet += m.len();

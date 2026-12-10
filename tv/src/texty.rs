@@ -615,7 +615,6 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.pripojenie", "Připojení", "Pripojenie", "Connection"),
     ("nastavenia.siet.ziadne", "Nepřipojeno", "Nepripojené", "Not connected"),
     ("nastavenia.siet.ethernet", "Kabel (Ethernet)", "Kábel (Ethernet)", "Cable (Ethernet)"),
-    ("nastavenia.adresa_ip", "Adresa IP", "Adresa IP", "IP address"),
     ("nastavenia.doplnky", "Doplňky LÝRY", "Doplnky LÝRY", "LÝRA add-ons"),
     ("nastavenia.zdroje_iptv", "Zdroje IPTV", "Zdroje IPTV", "IPTV sources"),
     ("nastavenia.otvorit", "Otevřít", "Otvoriť", "Open"),
