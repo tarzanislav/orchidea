@@ -804,28 +804,73 @@ fn scsi_pod(adresar: &Path, hlbka: u32, v: &mut Vec<PathBuf>) {
 /// R159: USB úložisko spí medzi zápismi (uspanie jadra po `oneskorenie_ms` bez práce) alebo bdie (`spat` =
 /// false – pôvodne). Nastaví zariadenie USB aj disk SCSI na ňom. Vráti mená nastavených zariadení USB.
 pub fn nastav_spanok_usb(koren: &Path, spat: bool, oneskorenie_ms: u32) -> Vec<String> {
+    nastav_spanok_usb_okrem(koren, spat, oneskorenie_ms, None).0
+}
+
+/// O2 (H187): disky (`sda` …) na zariadení USB – adresáre `block/<disk>` pod jeho diskami SCSI.
+fn disky_usb(scsi: &[PathBuf]) -> Vec<String> {
+    scsi.iter()
+        .flat_map(|s| fs::read_dir(s.join("block")).into_iter().flatten().flatten())
+        .map(|z| z.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// O2 (H187): meno zariadenia USB (napr. `1-2`), na ktorom je disk `disk` (napr. `sda`) – spúšťací USB kľúč pre
+/// hlásenia jadra (O1).
+pub fn usb_zariadenie_disku(koren: &Path, disk: &str) -> Option<String> {
+    usb_ulozisko(koren).into_iter().find_map(|z| {
+        let mut scsi = Vec::new();
+        scsi_pod(&z, 4, &mut scsi);
+        if disky_usb(&scsi).iter().any(|d| d == disk) {
+            z.file_name().map(|m| m.to_string_lossy().into_owned())
+        } else {
+            None
+        }
+    })
+}
+
+/// R159 + **O2 (H187):** ako [`nastav_spanok_usb`], ale zariadenie USB s diskom `bdie_disk` (spúšťací USB kľúč)
+/// bdie aj pri `spat` – 9. 12. 2026 sa spúšťací kľúč 02 X96 po uspaní pri prvom prístupe merania nespamätal (H184);
+/// ostatné USB úložiská spia ďalej. Vráti (mená nastavených zariadení USB, meno zariadenia, ktoré pri `spat` bdie ako
+/// spúšťací kľúč).
+pub fn nastav_spanok_usb_okrem(
+    koren: &Path,
+    spat: bool,
+    oneskorenie_ms: u32,
+    bdie_disk: Option<&str>,
+) -> (Vec<String>, Option<String>) {
     let mut mena = Vec::new();
+    let mut bdie = None;
     for z in usb_ulozisko(koren) {
         let mut ciele = vec![z.clone()];
         scsi_pod(&z, 4, &mut ciele);
+        let spustaci = spat && bdie_disk.is_some_and(|d| disky_usb(&ciele[1..]).iter().any(|x| x == d));
         let mut ok = true;
         for c in &ciele {
             let _ = fs::write(c.join("power/autosuspend_delay_ms"), oneskorenie_ms.to_string());
-            ok &= fs::write(c.join("power/control"), if spat { "auto" } else { "on" }).is_ok();
+            ok &= fs::write(c.join("power/control"), if spat && !spustaci { "auto" } else { "on" }).is_ok();
         }
         if ok && let Some(m) = z.file_name() {
-            mena.push(m.to_string_lossy().into_owned());
+            let m = m.to_string_lossy().into_owned();
+            if spustaci {
+                bdie = Some(m.clone());
+            }
+            mena.push(m);
         }
     }
-    mena
+    (mena, bdie)
 }
 
-/// Súčet času v spánku a v činnosti (ms) všetkých USB úložísk – podiel spánku sa počíta z rozdielov.
-pub fn cas_spanku_usb(koren: &Path) -> Option<(u64, u64)> {
+/// Súčet času v spánku a v činnosti (ms) všetkých USB úložísk – podiel spánku sa počíta z rozdielov. O2 (H187): bez
+/// zariadenia `okrem` (spúšťací kľúč, ktorý bdie – podiel spánku ostatných by len riedil).
+pub fn cas_spanku_usb(koren: &Path, okrem: Option<&str>) -> Option<(u64, u64)> {
     let mut spi = 0u64;
     let mut bdie = 0u64;
     let mut nasiel = false;
     for z in usb_ulozisko(koren) {
+        if okrem.is_some_and(|o| z.file_name().is_some_and(|m| m == o)) {
+            continue;
+        }
         let cislo = |s: &str| fs::read_to_string(z.join("power").join(s)).ok()?.trim().parse::<u64>().ok();
         if let (Some(s), Some(a)) = (cislo("runtime_suspended_time"), cislo("runtime_active_time")) {
             spi += s;
@@ -1439,7 +1484,59 @@ mod skusky {
         assert_eq!(fs::read_to_string(disk.join("power/autosuspend_delay_ms")).unwrap(), "2000");
         nastav_spanok_usb(&k, false, 2000);
         assert_eq!(fs::read_to_string(d.join("1-2/power/control")).unwrap(), "on");
-        assert_eq!(cas_spanku_usb(&k), Some((900, 100)));
+        assert_eq!(cas_spanku_usb(&k, None), Some((900, 100)));
+        let _ = fs::remove_dir_all(&k);
+    }
+
+    /// O2 (H187): spúšťací USB kľúč (disk `sda` na 1-2) pri úspore bdie, iné USB úložisko (1-3, disk `sdb`) spí ďalej;
+    /// bez spúšťacieho disku (štart z karty, `usb_kluc_spi=ano`) spia všetky ako doteraz; podiel spánku bez kľúča.
+    #[cfg(unix)]
+    #[test]
+    fn o2_spustaci_kluc_bdie() {
+        let k = std::env::temp_dir().join(format!("sklenik-usbkluc-o2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&k);
+        let d = k.join("sys/bus/usb/devices");
+        let kluc = |zar: &str, disk: &str, h: u32| {
+            let scsi = d.join(format!("{zar}/{zar}:1.0/host{h}/target{h}:0:0/{h}:0:0:0"));
+            fs::create_dir_all(scsi.join("power")).unwrap();
+            fs::create_dir_all(scsi.join("block").join(disk)).unwrap();
+            fs::create_dir_all(d.join(zar).join("power")).unwrap();
+            // rozhranie úložiska (v skutočnom /sys odkaz na adresár rozhrania)
+            fs::create_dir_all(d.join(format!("{zar}:1.0"))).unwrap();
+            fs::write(d.join(format!("{zar}:1.0/bInterfaceClass")), "08\n").unwrap();
+            fs::write(d.join(zar).join("power/runtime_suspended_time"), "900\n").unwrap();
+            fs::write(d.join(zar).join("power/runtime_active_time"), "100\n").unwrap();
+            scsi
+        };
+        let disk_a = kluc("1-2", "sda", 0);
+        let disk_b = kluc("1-3", "sdb", 1);
+        let control = |p: &Path| fs::read_to_string(p.join("power/control")).unwrap();
+        assert_eq!(usb_zariadenie_disku(&k, "sda").as_deref(), Some("1-2"));
+        assert_eq!(usb_zariadenie_disku(&k, "sdb").as_deref(), Some("1-3"));
+        assert_eq!(usb_zariadenie_disku(&k, "mmcblk0"), None);
+        let (mena, bdie) = nastav_spanok_usb_okrem(&k, true, 2000, Some("sda"));
+        assert_eq!((mena, bdie.as_deref()), (vec!["1-2".to_string(), "1-3".to_string()], Some("1-2")));
+        assert_eq!(
+            (control(&d.join("1-2")), control(&disk_a)),
+            ("on".into(), "on".into()),
+            "spúšťací kľúč bdie"
+        );
+        assert_eq!(
+            (control(&d.join("1-3")), control(&disk_b)),
+            ("auto".into(), "auto".into()),
+            "iný kľúč spí"
+        );
+        assert_eq!(cas_spanku_usb(&k, Some("1-2")), Some((900, 100)), "len kľúč, ktorý spí");
+        assert_eq!(cas_spanku_usb(&k, None), Some((1800, 200)));
+        // štart z karty SD (alebo usb_kluc_spi=ano): spia všetky ako pred H187
+        let (_, bdie) = nastav_spanok_usb_okrem(&k, true, 2000, None);
+        assert_eq!((bdie, control(&d.join("1-2")), control(&disk_a)), (None, "auto".into(), "auto".into()));
+        let (_, bdie) = nastav_spanok_usb_okrem(&k, true, 2000, Some("mmcblk0"));
+        assert_eq!((bdie, control(&d.join("1-2"))), (None, "auto".into()));
+        // pôvodné periférie: bdie všetko, spúšťací kľúč sa nehlási zvlášť
+        let (mena, bdie) = nastav_spanok_usb_okrem(&k, false, 2000, Some("sda"));
+        assert_eq!((mena.len(), bdie), (2, None));
+        assert_eq!((control(&d.join("1-3")), control(&disk_b)), ("on".into(), "on".into()));
         let _ = fs::remove_dir_all(&k);
     }
 }

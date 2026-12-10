@@ -541,6 +541,10 @@ pub struct NastavenieZariadenia {
     /// potom české), `ziadny`; prázdne alebo chýba = predvolený podľa jazyka (mená sa neprekladajú). Význam
     /// kódu (aj s diakritikou, napr. `žiadny`) určí balík `orchidea-lokalizacia` (`KalendarMien::z_kodu`).
     pub kalendar_mien: Option<String>,
+    /// H187 (O2) – spúšťací USB kľúč spí medzi zápismi ako pred H187 (R159): `Some(true)` = áno; inak (predvolené
+    /// `nie`) bdie – 9. 12. 2026 sa kľúč 02 X96 po uspaní nespamätal (H184). Ostatné USB úložiská spia vždy (R159).
+    /// Samostatný prepínač s predvolením `nie` (novinky z [`NOVINKY`] sú predvolene zapnuté).
+    pub usb_kluc_spi: Option<bool>,
 }
 
 /// R183 – blok prepínačov do SKLENIK.TXT (píše ho SADIČ a doplní ho aj KLÍČ, ak chýba): všetko zapnuté,
@@ -562,7 +566,9 @@ pub fn blok_prepinacov() -> String {
          # teplota v izbe pri štarte z teplomera (°C), napr. izba=24,5 – presné okolie; prázdne = odhad KLÍČA\n\
          izba=\n\
          # domovská obrazovka TV (Domov) s ovládačom namiesto stavovej obrazovky – skúšobne (A8)\n\
-         domov=nie\n",
+         domov=nie\n\
+         # spúšťací USB kľúč spí medzi zápismi: nie = bdie (H187), ano = spí ako predtým (R159)\n\
+         usb_kluc_spi=nie\n",
     );
     for (k, popis) in NOVINKY {
         t += &format!("# {popis}\n{k}=ano\n");
@@ -705,6 +711,10 @@ impl NastavenieZariadenia {
                 "novinky" => match ano_nie(v) {
                     Some(m) => n.novinky = Some(m),
                     None => upozornenia.push(format!("riadok {}: novinky má byť ano alebo nie", i + 1)),
+                },
+                "usb_kluc_spi" => match ano_nie(v) {
+                    Some(m) => n.usb_kluc_spi = Some(m),
+                    None => upozornenia.push(format!("riadok {}: usb_kluc_spi má byť ano alebo nie", i + 1)),
                 },
                 k if NOVINKY.iter().any(|(kluc, _)| *kluc == k) => match ano_nie(v) {
                     Some(true) => n.vypnute.retain(|x| x != k),
@@ -1206,6 +1216,13 @@ mod skusky {
             (None, Some(false), Some("ano"), Some(true), Some(false), 0),
             "R199: pokus raz na každom zariadení"
         );
+        // H187 (O2): spúšťací USB kľúč predvolene bdie; `usb_kluc_spi=ano` vráti spánok
+        assert_eq!(z.usb_kluc_spi, Some(false));
+        assert_eq!(NastavenieZariadenia::z_textu("meno=x\n").0.usb_kluc_spi, None);
+        let (z, u) = NastavenieZariadenia::z_textu("usb_kluc_spi=ano\n");
+        assert_eq!((z.usb_kluc_spi, u.len()), (Some(true), 0));
+        let (z, u) = NastavenieZariadenia::z_textu("usb_kluc_spi=mozno\n");
+        assert_eq!((z.usb_kluc_spi, u.len()), (None, 1));
         assert!(NOVINKY.iter().all(|(k, _)| z.novinka(k)));
         let (z, u) = NastavenieZariadenia::z_textu("novinky=ano\ntakt_obrazu=nie\nsiet=nie\n");
         assert!(u.is_empty() && !z.novinka("takt_obrazu") && !z.novinka("siet") && z.novinka("dekoder"));
