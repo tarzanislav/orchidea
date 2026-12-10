@@ -35,8 +35,9 @@ pub const NAJDLHSI_ODKLAD_ZBERU: Duration = Duration::from_secs(5 * 60);
 /// **H181 d3:** toľko chýb za sebou s odkladom [`ODKLAD_ZBERU`], potom sa odklad zdvojuje.
 pub const CHYB_BEZ_ZDVOJENIA: u32 = 3;
 /// **Nález H181 D1:** zber na pozadí len po tomto pokoji – od posledného príkazu relácie aj klávesu ovládača (strana
-/// sa nedá prerušiť; kým vlastník vyberá kartu alebo filtre, vlákno S3 je voľné).
-pub const POKOJ_ZBERU: Duration = Duration::from_secs(2);
+/// sa nedá prerušiť; kým vlastník vyberá kartu alebo filtre, vlákno S3 je voľné). **H190 D6:** 5 s – pri čítaní
+/// kariet a klikaní zber zriedka zasiahne.
+pub const POKOJ_ZBERU: Duration = Duration::from_secs(5);
 /// **H181 D1:** strana zberu na pozadí (titulov) – menšia ako strana na odpoveď (200), kratšia požiadavka.
 pub const STRANA_NA_POZADI: u32 = 100;
 /// **H181 D1:** teplá krabička – zber na pozadí čaká, teplota sa pozrie znova po tomto čase.

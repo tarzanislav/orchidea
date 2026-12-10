@@ -192,11 +192,10 @@ fn main() {
         let filtre = FiltreNahodneho::z_nastavenia("v2;d=film;g=Horor,Thriller;zv=cs;n=10");
         let mut kn = KniznicaS3::nahodneho(st, filtre);
         kn.nastav_lavy_okraj(menu.sirka());
-        kn.udalost(UdalostKniznice::Navrhy {
-            tituly: ukazka::strana_s3("navrh", 0, 10, None).polozky,
-            z_kolkych: 236,
-            opakuju_sa: false,
-        });
+        // H190 D2: druhý návrh je v Obľúbených – ★ v rohu karty
+        let mut tituly = ukazka::strana_s3("navrh", 0, 10, None).polozky;
+        tituly[1].pouzivatel.oblubene = true;
+        kn.udalost(UdalostKniznice::Navrhy { tituly, z_kolkych: 236, opakuju_sa: false });
         for (i, z) in kn.potrebne_obrazky().into_iter().enumerate() {
             kn.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
         }

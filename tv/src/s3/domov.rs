@@ -102,6 +102,8 @@ pub struct DomovS3 {
     casti: Vec<Obdlznik>,
     /// H71: počet zmenených položiek pri poslednej obnove údajov ([`DomovS3::zmien_pri_obnove`])
     zmien: usize,
+    /// **H190 D2:** krátke hlásenie vpravo hore (Pridané do Obľúbených …) do ďalšieho klávesu
+    hlasenie: Option<&'static str>,
 }
 
 /// H57: najviac toľko pripravených obrázkov bannerov (napr. 2 bannery × bez zamerania a zväčšený).
@@ -163,6 +165,7 @@ impl DomovS3 {
             aktivny: true,
             casti: Vec::new(),
             zmien: 0,
+            hlasenie: None,
         };
         d.rozloz(None);
         d
@@ -180,6 +183,60 @@ impl DomovS3 {
 
     fn polozka(&self, id: &str) -> Option<&SuhrnPolozky> {
         self.domov.polozky.get(id)
+    }
+
+    /// **H190 D2 (bod 4):** zameraný titul (karta radu alebo banner; nie „Zobraziť všetko“) – Ponuka na karte pridá
+    /// alebo odoberie Obľúbené bez otvorenia titulu.
+    pub fn zamerany_titul(&self) -> Option<&SuhrnPolozky> {
+        if !self.aktivny {
+            return None;
+        }
+        self.zamerana().and_then(|id| self.polozka(id))
+    }
+
+    /// **H190 D1:** stav Obľúbených titulu `id` sa zmenil (potvrdil server) – karty s ním dostanú alebo stratia ★.
+    pub fn nastav_oblubene(&mut self, id: &str, oblubene: bool) -> AkciaS3 {
+        match self.domov.polozky.get_mut(id) {
+            Some(p) if p.pouzivatel.oblubene != oblubene => p.pouzivatel.oblubene = oblubene,
+            _ => return AkciaS3::Nic,
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.casti.clear();
+        let mut oblast: Option<Obdlznik> = None;
+        for ri in 0..self.rady.len() {
+            for c in 0..self.rady[ri].polozky.len() {
+                if self.rady[ri].polozky[c] == id {
+                    let o = if self.rady[ri].druh == DruhRadu::Banner {
+                        self.pas(ri)
+                    } else {
+                        self.rozsah(ri, c)
+                    };
+                    oblast = Some(oblast.map_or(o, |a| a.spoj(&o)));
+                }
+            }
+        }
+        oblast.map_or(AkciaS3::Nic, AkciaS3::Prekresli)
+    }
+
+    /// **H190 D2:** krátke hlásenie vpravo hore (kľúč textu) do ďalšieho klávesu.
+    pub fn ukaz_hlasenie(&mut self, kluc: &'static str) -> AkciaS3 {
+        self.verzia = crate::domov::nova_verzia();
+        self.casti.clear();
+        self.hlasenie = Some(kluc);
+        AkciaS3::Prekresli(self.oblast_hlasenia())
+    }
+
+    /// **H190 D2:** hlásenie na obrazovke (skúšky).
+    pub fn hlasenie(&self) -> Option<&'static str> {
+        self.hlasenie
+    }
+
+    /// **H190 D2:** pás hlásenia – pilulka vpravo hore nad radmi (aj pri posunutom domove).
+    fn oblast_hlasenia(&self) -> Obdlznik {
+        let st = &self.stupnica;
+        let h = st.rozmer(64.0).max(st.text.velkost * 1.6);
+        let x0 = self.lavy.max(pravy(st) - st.rozmer(900.0));
+        Obdlznik::novy(x0 - 16.0, TV_AKCIA_Y - 16.0, pravy(st) - x0 + 32.0, h + 32.0)
     }
 
     /// Zameranie je v obsahu. Hostiteľ dá `false`, keď je zamerané ľavé menu – obsah sa potom kreslí bez rámika
@@ -493,7 +550,24 @@ impl DomovS3 {
                 }
                 oblast.map_or(AkciaS3::Nic, AkciaS3::Prekresli)
             }
-            UdalostDomovaS3::Kluc(k) => self.kluc(k),
+            UdalostDomovaS3::Kluc(k) => {
+                let a = self.kluc(k);
+                // H190 D2: hlásenie do ďalšieho klávesu
+                if self.hlasenie.take().is_none() {
+                    return a;
+                }
+                let p = self.oblast_hlasenia();
+                match a {
+                    AkciaS3::Nic => AkciaS3::Prekresli(p),
+                    AkciaS3::Prekresli(o) => {
+                        if !self.casti.is_empty() && !self.casti.contains(&p) {
+                            self.casti.push(p);
+                        }
+                        AkciaS3::Prekresli(o.spoj(&p))
+                    }
+                    a => a,
+                }
+            }
         }
     }
 
@@ -923,6 +997,26 @@ impl DomovS3 {
             }
         }
         k.nastav_orez(orez);
+        // H190 D2: hlásenie – pilulka vpravo hore nad radmi
+        if let Some(hl) = self.hlasenie
+            && dnu(self.oblast_hlasenia())
+        {
+            let r = |b: f32| st.rozmer(b);
+            let o = self.oblast_hlasenia();
+            let (y, h) = (o.y + 16.0, o.h - 32.0);
+            let max_w = o.w - 32.0;
+            let txt = super::detail::skrat(k, texty::text(j, hl), max_w - 2.0 * r(28.0), st.text);
+            let w = k.sirka(&txt, st.text) + 2.0 * r(28.0);
+            let x = pravy(st) - w;
+            k.obdlznik(x, y, w, h, h / 2.0, t.plocha_vyssia);
+            k.text(
+                &txt,
+                x + r(28.0),
+                orchidea_vzhlad::kreslic::zakladna_v_strede(y, h, st.text),
+                st.text,
+                t.text,
+            );
+        }
     }
 
     /// **H170:** orezanie kreslenia radov (obrazové body x0, y0, x1, y1) – od pravého okraja podložky ľavého menu
@@ -976,6 +1070,10 @@ impl DomovS3 {
             zamerana,
             bez_textu,
         );
+        // H190 D2: ★ na karte v Obľúbených
+        if p.pouzivatel.oblubene {
+            super::plagat::hviezda_oblubenych(k, t, st, (o.x, o.y, o.w, o.h), zamerana);
+        }
     }
 
     fn banner(&self, k: &mut Kreslic, v: &Vzhlad, id: &str, o: Obdlznik, zamerany: bool, bez_textu: bool) {

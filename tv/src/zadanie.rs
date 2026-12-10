@@ -457,7 +457,8 @@ impl ZadanieTextu {
     fn hotovo(&self) -> OdozvaZadania {
         let t =
             if self.pole_def.klavesnica == DruhKlavesnice::Adresa { self.text.trim() } else { &self.text };
-        if t.is_empty() && self.pole_def.povinne {
+        // H190 D3: povinné pole len z medzier sa nepotvrdí (meno zoznamu)
+        if t.trim().is_empty() && self.pole_def.povinne {
             OdozvaZadania::Nic
         } else {
             OdozvaZadania::Hotovo(t.to_string())

@@ -505,6 +505,92 @@ fn oblubene_hlasenie_h172() {
     assert!(t.pouzivatel.oblubene, "chyba servera – stav bez zmeny");
 }
 
+/// **H190 D1, D4:** zoznam Obľúbených – odobratý titul zmizne hneď (bez nového načítania), zameranie ostane na
+/// susednej karte (pri poslednej na predošlej) a na obrazovke; posledný preč = prázdne Obľúbené.
+#[test]
+fn h190_oblubene_odobratie_zameranie() {
+    for (n, ciel) in [(30usize, 29usize), (30, 22), (12, 11), (12, 0)] {
+        let mut s = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, "s3-zoznam:obľúbené", "Obľúbené");
+        s.nastav_zoznam_oblubenych();
+        odpovedz(&mut s, n, None);
+        k(&mut s, Kluc::Koniec);
+        for _ in 0..200 {
+            let ZonaKniznice::Mriezka(i) = s.zameranie() else { break };
+            if i <= ciel {
+                break;
+            }
+            // ◀ v rade, na začiatku radu ▲
+            k(&mut s, Kluc::Vlavo);
+            if s.zameranie() == ZonaKniznice::Mriezka(i) {
+                k(&mut s, Kluc::Hore);
+            }
+        }
+        while let ZonaKniznice::Mriezka(i) = s.zameranie()
+            && i < ciel
+        {
+            k(&mut s, Kluc::Vpravo);
+        }
+        assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(ciel));
+        let id = s.zamerany_titul().expect("karta").id.clone();
+        assert!(matches!(
+            s.udalost(UdalostKniznice::Oznacene { id: id.clone(), oblubene: false, ok: true }),
+            AkciaS3::Prekresli(_)
+        ));
+        assert_eq!(s.polozky().len(), n - 1, "titul zmizol");
+        assert!(s.polozky().iter().all(|p| p.id != id));
+        assert!(s.potrebna_strana().is_none(), "bez nového načítania zo servera");
+        let cakane = if ciel == n - 1 { ciel - 1 } else { ciel };
+        assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(cakane), "n={n} cieľ={ciel}");
+        let z = s.zamerany_titul().expect("zameraná karta").id.clone();
+        assert!(s.karty_na_obrazovke().iter().any(|x| x.0 == z), "zameraná karta je na obrazovke");
+    }
+    // posledný titul preč → prázdne Obľúbené (rada, ako pridať), zameranie mimo mriežky
+    let mut s = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, "s3-zoznam:obľúbené", "Obľúbené");
+    s.nastav_zoznam_oblubenych();
+    odpovedz(&mut s, 1, None);
+    k(&mut s, Kluc::Koniec);
+    let id = s.zamerany_titul().expect("karta").id.clone();
+    s.udalost(UdalostKniznice::Oznacene { id, oblubene: false, ok: true });
+    assert!(s.polozky().is_empty() && s.zamerany_titul().is_none());
+    let _ = s.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
+    // mimo zoznamu Obľúbených titul ostáva, len ★ (karta sa prekreslí)
+    let mut s = s_filmami(StupnicaTv::REFERENCNA);
+    let id = s.polozky()[0].id.clone();
+    assert!(matches!(s.nastav_oblubene(&id, true), AkciaS3::Prekresli(_)));
+    assert_eq!(s.nastav_oblubene(&id, true), AkciaS3::Nic, "bez zmeny nič");
+    assert_eq!(s.nastav_oblubene("nie-je", true), AkciaS3::Nic);
+    assert!(s.polozky()[0].pouzivatel.oblubene);
+}
+
+/// **H190 D2:** ★ na karte Obľúbených – hviezda vo farbe textu na kruhu vo farbe okolia: kontrast aspoň 4,5 : 1
+/// vo všetkých témach aj vo vianočnom vzhľade; kreslí sa (karta v Obľúbených má v rohu iné body ako bez nej).
+#[test]
+fn h190_hviezda_oblubenych_kontrast() {
+    for t in TEMY.iter().chain(orchidea_vzhlad::tema::VIANOCNE.iter()) {
+        let p = orchidea_vzhlad::kontrast::pomer(t.text, t.okolie);
+        assert!(p >= 4.5, "{}: ★ {p:.2} : 1", t.meno);
+    }
+    let v = Vzhlad {
+        tema: &orchidea_vzhlad::tema::NOC_VIANOCE,
+        pozadie: PozadieDomova::Farebne,
+        jazyk: Jazyk::Sk,
+    };
+    let mut s = s_filmami(StupnicaTv::REFERENCNA);
+    let bez = s.kresli(&v, 1.0).p;
+    let id = s.polozky()[0].id.clone();
+    s.nastav_oblubene(&id, true);
+    let s_hviezdou = s.kresli(&v, 1.0).p;
+    let (_, o) = s.karty_na_obrazovke().into_iter().find(|x| x.0 == id).expect("karta");
+    // pravý horný roh karty
+    let (x0, y0) = ((o.x + o.w * 0.6) as usize, o.y as usize);
+    let (x1, y1) = ((o.x + o.w) as usize, (o.y + o.h * 0.3) as usize);
+    let rozdiel = (y0..y1)
+        .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+        .filter(|&(x, y)| bez.body[y * bez.sirka + x] != s_hviezdou.body[y * s_hviezdou.sirka + x])
+        .count();
+    assert!(rozdiel > 50, "★ v rohu karty ({rozdiel} bodov)");
+}
+
 #[test]
 fn kniznica_s_triedenim_od_prvej_ziadosti() {
     let mut s = KniznicaS3::s_triedenim(StupnicaTv::REFERENCNA, Zalozka::Serialy, Triedenie::Pridane);

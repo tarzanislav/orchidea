@@ -7960,7 +7960,8 @@ mod skusky {
             p.po_klavese(t, r.potrebny_pokoj());
             v
         };
-        kluc(&mut r, &mut p, Kluc::Ponuka, t0);
+        // H190: Ponuka na karte Domova S3 = Obľúbené – ľavé menu ◀
+        kluc(&mut r, &mut p, Kluc::Vlavo, t0);
         assert_eq!(p.termin(), None, "menu na otvorenej časti");
         for i in 1..=3 {
             let v = kluc(&mut r, &mut p, Kluc::Dole, t0 + ms(100 * i));
@@ -8270,7 +8271,7 @@ mod skusky {
         .unwrap();
         let (mut r3, _) = crate::s3::RelaciaS3::nova(st, 1.0);
         r3.sprava(crate::s3::SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(domov))));
-        r3.kluc(Kluc::Ponuka);
+        r3.kluc(Kluc::Vlavo);
         let mut smer = Kluc::Hore;
         let cele = median(&mut || {
             let k = r3.kresli(&v).unwrap();

@@ -2802,6 +2802,8 @@ pub enum SpravaS3 {
         kluc: String,
         stav: orchidea_tv::s3::StavNahodneho,
     },
+    /// **H190 D3:** nový zoznam: `None` = vytvorený, inak kľúč textu chyby (hlásenie v poli mena)
+    NovyZoznam(Option<&'static str>),
     /// **H172 (bod 4):** výsledok označenia (`ok = false` – server neodpovedal, stav bez zmeny)
     Oznacene {
         polozka: String,
@@ -3705,6 +3707,9 @@ const NAJVIAC_ZOZNAMOV_V_PAMATI: usize = 8;
 /// **H172 (bod 7):** id zoznamu servera S3 na obrazovke (karty Moje zoznamy, tituly zoznamu) – predpona odlíši
 /// zoznamy servera od zoznamov služby sledovania (záloha pre starší server).
 const PREDPONA_ZOZNAMU_SERVERA: &str = "s3-zoznam:";
+/// **H190 D5:** karta Chcem vidieť, keď ho server ešte nemá (vytvorí ho pri prvom použití) – tituly prázdne.
+const ID_CHCEM_VIDIET_SERVERA: &str = "s3-zoznam:chcem-vidieť";
+
 /// **H172 (bod 4):** Obľúbené z ľavého menu – zoznam obľúbených servera (id zistí vlákno z `GET /me/lists`).
 const ID_OBLUBENE_SERVERA: &str = "s3-zoznam:obľúbené";
 
@@ -3716,7 +3721,8 @@ fn karty_zoznamov_servera(
 ) -> Vec<orchidea_tv::s3::ZoznamTitulov> {
     use lyra_s3::DruhZoznamuServera as D;
     use orchidea_tv::s3::{DruhZoznamu, ZoznamTitulov};
-    z.iter()
+    let mut k = z
+        .iter()
         .map(|x| {
             let (druh, meno) = match &x.druh {
                 D::Oblubene => {
@@ -3737,7 +3743,23 @@ fn karty_zoznamov_servera(
                 zdielany: !matches!(x.druh, D::Oblubene | D::ChcemVidiet) && x.zdielany(),
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    // H190 D5: Obľúbené a Chcem vidieť vždy (server ich vytvorí pri prvom použití) – zatiaľ prázdne s počtom 0
+    let karta = |id: &str, druh, kluc| ZoznamTitulov {
+        id: id.to_string(),
+        meno: orchidea_tv::texty::text(j, kluc).to_string(),
+        pocet: Some(0),
+        druh,
+        prevzaty: false,
+        zdielany: false,
+    };
+    if !z.iter().any(|x| x.druh == D::ChcemVidiet) {
+        k.insert(0, karta(ID_CHCEM_VIDIET_SERVERA, DruhZoznamu::ChcemVidiet, "s3.domov.chcem_vidiet"));
+    }
+    if !z.iter().any(|x| x.druh == D::Oblubene) {
+        k.insert(0, karta(ID_OBLUBENE_SERVERA, DruhZoznamu::Oblubene, "menu.oblubene"));
+    }
+    k
 }
 
 /// Moje zoznamy: Obľúbené a Chcem vidieť zo služby sledovania (zbierky `/favorites`, `/watchlist` – len čítanie).
@@ -4217,6 +4239,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let teraz = Instant::now();
         if let Some(t) = self.nahodne.odklad.filter(|&t| teraz < t) {
             return Err(BrzdaZberu::Cakaj(t - teraz));
+        }
+        // H190 D6: detail na obrazovke – vlastník číta a stlačí Prehrať; znova po pokoji
+        if (self.detail_otvoreny)() {
+            return Err(BrzdaZberu::Cakaj(self.nahodne.pokoj));
         }
         let od_prikazu = self
             .posledny_prikaz
@@ -4962,6 +4988,8 @@ struct VlaknoS3<M> {
     hra_film: fn() -> bool,
     /// **H181 D1:** pokoj od posledného klávesu ovládača ([`crate::plagaty::pokoj`]; `None` = nevedno)
     pokoj_klaves: fn() -> Option<Duration>,
+    /// **H190 D6:** relácia má na obrazovke detail ([`DETAIL_NA_OBRAZOVKE`]) – zber na pozadí čaká
+    detail_otvoreny: fn() -> bool,
     /// **H154:** detail vopred sa v teple vynechal – riadok do záznamu raz, kým krabička nevychladne
     detail_vopred_v_teple: bool,
     /// H71: posledný predohrev bez domova v pamäti a bez klienta (S3 nenastavené) – karta sa potom skúša najviac
@@ -4986,6 +5014,14 @@ struct VlaknoS3<M> {
     zoznamy_v_pamati: Option<(Instant, Vec<lyra_pozrete::Zoznam>)>,
     /// **H168:** predvoľby stôp servera (kedy, predvoľby; `None` = server ich nedal) – [`PLATNOST_PREDVOLIEB`]
     predvolby_stop: Option<(Instant, Option<PredvolbyStop>)>,
+}
+
+/// **H190 D6:** relácia S3 má na obrazovke detail – zber Náhodného výberu na pozadí čaká (vlákno S3 ho číta cez
+/// `VlaknoS3::detail_otvoreny`).
+static DETAIL_NA_OBRAZOVKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn detail_na_obrazovke() -> bool {
+    DETAIL_NA_OBRAZOVKE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// **H172 (bod 7):** najdlhšie meno nového zoznamu (znakov).
@@ -5079,6 +5115,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
             hra_film: if cfg!(test) { || false } else { crate::tv_obrazovka::hra_film },
             pokoj_klaves: if cfg!(test) { || None } else { crate::plagaty::pokoj },
+            detail_otvoreny: if cfg!(test) { || false } else { detail_na_obrazovke },
             detail_vopred_v_teple: false,
             hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
             poradie,
@@ -5436,12 +5473,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H172 (bod 7): zoznamy servera S3 – obľúbené, chcem vidieť, vlastné a zdieľané (server ich sám
         // synchronizuje so službou sledovania, ak je prepojená); naplnia sa hneď po spárovaní, bez ďalšieho
         // tokenu. Starší server bez nich → služba sledovania ako doteraz.
-        if let Some(z) = self.zoznamy_servera() {
-            let u = orchidea_tv::s3::UdalostZoznamov::Zoznamy(karty_zoznamov_servera(
-                crate::tv_obrazovka::jazyk_karty(),
-                &z,
-            ));
-            return (self.posli)(SpravaS3::Zoznamy(u));
+        match self.zoznamy_servera() {
+            Some(Ok(z)) => {
+                let u = orchidea_tv::s3::UdalostZoznamov::Zoznamy(karty_zoznamov_servera(
+                    crate::tv_obrazovka::jazyk_karty(),
+                    &z,
+                ));
+                return (self.posli)(SpravaS3::Zoznamy(u));
+            }
+            // H190 D5: chyba servera S3 (nie starší server) – „Server médií neodpovedá“, OK = znova
+            Some(Err(_)) => {
+                return (self.posli)(SpravaS3::Zoznamy(orchidea_tv::s3::UdalostZoznamov::Chyba));
+            }
+            None => {}
         }
         if let Some((od, z)) =
             self.zoznamy_v_pamati.as_ref().filter(|(od, _)| od.elapsed() < PLATNOST_ZOZNAMU)
@@ -5492,11 +5536,17 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// v pamäti (návrat do zoznamu bez požiadavky). Do záznamu len počty.
     /// **H172 (bod 7):** zoznamy servera S3 (`GET /me/lists`); `None` = server ich nedal (chyba, starší server).
     /// Zapamätá id obľúbených (ľavé menu Obľúbené). Do záznamu len počty.
-    fn zoznamy_servera(&mut self) -> Option<Vec<lyra_s3::ZoznamServera>> {
+    fn zoznamy_servera(&mut self) -> Option<Result<Vec<lyra_s3::ZoznamServera>, String>> {
         let r = self.klient()?.zoznamy();
         match r {
-            // server S3 vždy dá aspoň obľúbené a chcem vidieť – prázdna odpoveď = server zoznamy nemá (starší)
-            Ok(z) if z.is_empty() => None,
+            // H190 D5: starší server zoznamy nemá (cesta neexistuje) → služba sledovania; `[]` = zoznamy prázdne
+            Err(e) if matches!(e.stav(), Some(404 | 405)) => {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: Moje zoznamy – server S3 zoznamy nemá ({}) → služba sledovania",
+                    druh_chyby(&e)
+                )));
+                None
+            }
             Ok(z) => {
                 self.oblubene_servera =
                     z.iter().find(|x| x.druh == lyra_s3::DruhZoznamuServera::Oblubene).map(|x| x.id.clone());
@@ -5507,14 +5557,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     z.iter().filter(|x| !x.vlastny).count(),
                     z.iter().filter(|x| x.prevzaty()).count()
                 )));
-                Some(z)
+                Some(Ok(z))
             }
             Err(e) => {
-                (self.posli)(SpravaS3::Zaznam(format!(
-                    "S3: Moje zoznamy – server S3: chyba ({}) → služba sledovania",
-                    druh_chyby(&e)
-                )));
-                None
+                let d = druh_chyby(&e).to_string();
+                (self.posli)(SpravaS3::Zaznam(format!("S3: Moje zoznamy – server S3: chyba ({d})")));
+                Some(Err(d))
             }
         }
     }
@@ -5523,13 +5571,23 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// a Chcem vidieť sa pozreté **skryjú** (na serveri ostanú – odporúčanie, otázka vlastníkovi).
     fn tituly_zoznamu_servera(&mut self, zoznam: &str, f: Box<lyra_s3::FilterPoloziek>) {
         let mut id = zoznam.strip_prefix(PREDPONA_ZOZNAMU_SERVERA).unwrap_or(zoznam).to_string();
+        // H190 D5: zoznam, ktorý server ešte nemá (obľúbené či chcem vidieť pred prvým použitím) = prázdny, nie chyba
+        let prazdny =
+            |f: Box<lyra_s3::FilterPoloziek>| orchidea_tv::s3::UdalostKniznice::Strana(f, Box::default());
+        if zoznam == ID_CHCEM_VIDIET_SERVERA {
+            let u = prazdny(f);
+            return (self.posli)(SpravaS3::TitulyZoznamu { zoznam: zoznam.to_string(), udalost: u });
+        }
         if zoznam == ID_OBLUBENE_SERVERA {
-            if self.oblubene_servera.is_none() {
-                let _ = self.zoznamy_servera();
-            }
-            match self.oblubene_servera.clone() {
-                Some(o) => id = o,
-                None => {
+            let server = if self.oblubene_servera.is_none() { self.zoznamy_servera() } else { None };
+            match (self.oblubene_servera.clone(), server) {
+                (Some(o), _) => id = o,
+                (None, Some(Ok(_))) => {
+                    (self.posli)(SpravaS3::Zaznam("S3: Obľúbené – na serveri zatiaľ prázdne".into()));
+                    let u = prazdny(f);
+                    return (self.posli)(SpravaS3::TitulyZoznamu { zoznam: zoznam.to_string(), udalost: u });
+                }
+                (None, _) => {
                     (self.posli)(SpravaS3::Zaznam("S3: Obľúbené – zoznam obľúbených servera nie je".into()));
                     let u = orchidea_tv::s3::UdalostKniznice::Chyba(f);
                     return (self.posli)(SpravaS3::TitulyZoznamu { zoznam: zoznam.to_string(), udalost: u });
@@ -6631,7 +6689,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     Ok(()) => "S3: nový zoznam vytvorený na serveri".to_string(),
                     Err(e) => format!("S3: nový zoznam – chyba ({})", druh_chyby(e)),
                 }));
-                self.zoznamy();
+                // H190 D3: výsledok relácii (chyba v poli mena); 422 = meno server neprijal
+                (self.posli)(SpravaS3::NovyZoznam(match &r {
+                    Ok(()) => None,
+                    Err(e) if e.stav() == Some(422) => Some("s3.zoznamy.meno_neplatne"),
+                    Err(_) => Some("s3.zoznamy.nevytvoreny"),
+                }));
+                if r.is_ok() {
+                    self.zoznamy();
+                }
             }
             PrikazS3::Oznac { polozka, co, zapnut, detail } => {
                 use orchidea_tv::s3::Oznacenie as O;
@@ -7795,6 +7861,9 @@ pub struct RelaciaS3 {
     /// **H172:** posledné návrhy náhodného výberu (kľúč filtrov, tituly, z koľkých, opakujú sa) – ostávajú, kým sa
     /// filter nezmení (bod 3g)
     posledne_navrhy: Option<(String, Vec<lyra_s3::SuhrnPolozky>, usize, bool)>,
+    /// **H190 D1:** jeden zdroj pravdy o Obľúbených v relácii – zmeny potvrdené serverom (id → stav). Uplatnia sa na
+    /// všetky obrazovky (aj v zásobníku Späť), pamäte detailov, súhrnov a strán a na údaje, ktoré prídu neskôr.
+    oblubene: std::collections::HashMap<String, bool>,
     /// **H95:** uložené nastavenie knižníc z vlákna (riadky `<záložka> <text C>` – [`SpravaS3::NastavenieKniznice`])
     nastavenie_kniznic: String,
     /// **H95:** zmenené zoradenie či filter knižnice (záložka, text C) – uloží sa po zatvorení panela (alebo pri
@@ -7943,6 +8012,8 @@ impl VysledokS3 {
 impl RelaciaS3 {
     /// Nová relácia; `mierka` = výška výstupu / 1080 (ako Domov). Prvý príkaz pre vlákno: [`PrikazS3::Stav`].
     pub fn nova(stupnica: orchidea_vzhlad::miery::StupnicaTv, mierka: f32) -> (RelaciaS3, Vec<PrikazS3>) {
+        // H190 D6: nová relácia – detail ešte nie je (stará mohla skončiť v detaile)
+        DETAIL_NA_OBRAZOVKE.store(false, std::sync::atomic::Ordering::Relaxed);
         (
             RelaciaS3 {
                 obrazovka: ObrazovkaS3::Ziadna,
@@ -7953,6 +8024,7 @@ impl RelaciaS3 {
                 zanre_vyziadane: false,
                 zanre_chyba: None,
                 posledne_navrhy: None,
+                oblubene: std::collections::HashMap::new(),
                 nastavenie_kniznic: String::new(),
                 nastavenie_na_ulozenie: None,
                 ulozene_v_relacii: String::new(),
@@ -8291,7 +8363,7 @@ impl RelaciaS3 {
         {
             return;
         }
-        // H172: zásobník nových filtrov vopred – strany až v pokoji 2 s (H181 D1); nedokončené medzistavy
+        // H172: zásobník nových filtrov vopred – strany až v pokoji 5 s (H181 D1, H190 D6); nedokončené medzistavy
         // zaškrtávania vlákno zahodí, zbiera sa len najnovší filter (H181 D2)
         if let Some(f) = k.filtre_nahodneho_vyberu() {
             v.prikazy.push(PrikazS3::NahodneVopred(Box::new(f.clone())));
@@ -8999,6 +9071,7 @@ impl RelaciaS3 {
         {
             meta.0 = teraz;
         }
+        self.oznam_detail();
         v
     }
 
@@ -9075,15 +9148,19 @@ impl RelaciaS3 {
         let s_panelom = self.s_menu() && !self.pise_text();
         // H172 (bod 4): Ponuka na karte (Filmy, Seriály, Náhodný výber, tituly zoznamu, Obľúbené) = pridať do
         // Obľúbených / odobrať bez otvorenia titulu; ľavé menu potom ◀ na ľavom okraji (alebo Ponuka mimo karty)
-        if s_panelom
-            && k == Kluc::Ponuka
-            && let ObrazovkaS3::Kniznica(kn) = &self.obrazovka
-            && let Some(t) = kn.zamerany_titul()
-        {
-            let zapnut = !t.pouzivatel.oblubene;
+        // H190 D2 (bod 4): aj na Domove S3; titul mimo knižnice (zoznam služby sledovania) nie
+        let titul = match &self.obrazovka {
+            ObrazovkaS3::Kniznica(kn) if s_panelom && k == Kluc::Ponuka => kn.zamerany_titul(),
+            ObrazovkaS3::Domov(d) if s_panelom && k == Kluc::Ponuka => d.zamerany_titul(),
+            _ => None,
+        }
+        .filter(|t| !t.id.starts_with(PREDPONA_MIMO_KNIZNICE))
+        .map(|t| (t.id.clone(), self.je_oblubene(t)));
+        if let Some((id, oblubene)) = titul {
+            let zapnut = !oblubene;
             v.zaznam.push(format!("S3: Ponuka na karte – Obľúbené = {zapnut}"));
             v.prikazy.push(PrikazS3::Oznac {
-                polozka: t.id.clone(),
+                polozka: id,
                 co: orchidea_tv::s3::Oznacenie::Oblubene,
                 zapnut,
                 detail: false,
@@ -9114,7 +9191,7 @@ impl RelaciaS3 {
                         ));
                         v.prikazy.push(PrikazS3::NovyZoznam(meno));
                         self.pamat_kniznic.zabudni_zoznamy();
-                        self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, &mut v);
+                        // H190 D3: zadanie ostane do odpovede servera (chyba sa ukáže v poli mena)
                     }
                 }
                 return v;
@@ -9200,15 +9277,24 @@ impl RelaciaS3 {
         }
         match o.prikaz {
             Some(P::Otvor(id)) if !id.is_empty() => {
-                let meno = match &self.obrazovka {
-                    ObrazovkaS3::Zoznamy(z) => {
-                        z.zoznamy().and_then(|x| x.iter().find(|x| x.id == id)).map(|x| x.meno.clone())
-                    }
+                let karta = match &self.obrazovka {
+                    ObrazovkaS3::Zoznamy(z) => z
+                        .zoznamy()
+                        .and_then(|x| x.iter().find(|x| x.id == id))
+                        .map(|x| (x.meno.clone(), x.druh)),
                     _ => None,
                 };
                 v.zaznam.push("S3: Moje zoznamy – otvoriť zoznam".into());
                 self.hladanie = None;
-                let k = orchidea_tv::s3::KniznicaS3::zoznamu(self.stupnica, &id, &meno.unwrap_or_default());
+                let (meno, druh) = karta.unzip();
+                let mut k =
+                    orchidea_tv::s3::KniznicaS3::zoznamu(self.stupnica, &id, &meno.unwrap_or_default());
+                // H190 D1: Obľúbené servera aj cez Moje zoznamy – odobratý titul zmizne
+                if id.starts_with(PREDPONA_ZOZNAMU_SERVERA)
+                    && druh == Some(orchidea_tv::s3::DruhZoznamu::Oblubene)
+                {
+                    k.nastav_zoznam_oblubenych();
+                }
                 self.otvor(ObrazovkaS3::Kniznica(Box::new(k)), v);
                 self.ziadosti(v, false);
             }
@@ -9229,6 +9315,74 @@ impl RelaciaS3 {
             Some(P::Znova) => v.prikazy.push(PrikazS3::Zoznamy),
             Some(P::Zavriet) => self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, v),
             Some(P::Otvor(_)) | None => {}
+        }
+    }
+
+    /// **H190 D1:** je titul v Obľúbených – zmena potvrdená v relácii má prednosť pred údajmi karty.
+    fn je_oblubene(&self, t: &lyra_s3::SuhrnPolozky) -> bool {
+        self.oblubene.get(&t.id).copied().unwrap_or(t.pouzivatel.oblubene)
+    }
+
+    /// **H190 D1:** server potvrdil zmenu Obľúbených titulu `id` – zapamätať a uplatniť všade: obrazovka (knižnicu na
+    /// obrazovke rieši jej hlásenie `Oznacene`), obrazovky v zásobníku Späť, posledné návrhy, pamäť detailov
+    /// a súhrnov (H117 – detail z pamäte ukáže nový stav) a strany knižníc a titulov zoznamov (H99).
+    fn zmen_oblubene(&mut self, id: &str, z: bool, v: &mut VysledokS3) {
+        self.oblubene.insert(id.to_string(), z);
+        for (i, o) in std::iter::once(&mut self.obrazovka).chain(self.spat.iter_mut()).enumerate() {
+            let na_obrazovke = i == 0;
+            match o {
+                ObrazovkaS3::Kniznica(kn) if !na_obrazovke => {
+                    let _ = kn.nastav_oblubene(id, z);
+                }
+                ObrazovkaS3::Detail(d) => {
+                    if d.nastav_oblubene(id, z) && na_obrazovke {
+                        v.krok = KrokS3::Kresli;
+                    }
+                }
+                ObrazovkaS3::Domov(d) => {
+                    let a = d.nastav_oblubene(id, z);
+                    if na_obrazovke && a != orchidea_tv::s3::AkciaS3::Nic && v.krok == KrokS3::Nic {
+                        v.krok = KrokS3::Kresli;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((_, tituly, ..)) = self.posledne_navrhy.as_mut() {
+            for t in tituly.iter_mut().filter(|t| t.id == id) {
+                t.pouzivatel.oblubene = z;
+            }
+        }
+        {
+            let mut p = crate::s3_detail::zamkni(&self.detail_hned.pamat);
+            p.suhrny.nastav_oblubene(id, z);
+            p.detaily.nastav_oblubene(id, z);
+        }
+        self.pamat_kniznic.nastav_oblubene(id, z);
+    }
+
+    /// **H190 D1:** údaje, ktoré prídu po zmene Obľúbených (strana, tituly zoznamu, detail, domov, návrhy – aj
+    /// z pamäte alebo odpoveď na staršiu žiadosť), dostanú stav potvrdený v relácii.
+    fn uplatni_oblubene(&self, s: &mut SpravaS3) {
+        use orchidea_tv::s3::{UdalostDetailuS3 as UD, UdalostDomovaS3 as UDo, UdalostKniznice as UK};
+        if self.oblubene.is_empty() {
+            return;
+        }
+        let prepis = |p: &mut lyra_s3::SuhrnPolozky| {
+            if let Some(&z) = self.oblubene.get(&p.id) {
+                p.pouzivatel.oblubene = z;
+            }
+        };
+        match s {
+            SpravaS3::Kniznica(UK::Strana(_, st))
+            | SpravaS3::TitulyZoznamu { udalost: UK::Strana(_, st), .. } => {
+                st.polozky.iter_mut().for_each(prepis)
+            }
+            SpravaS3::Detail(UD::Udaje(d)) => prepis(&mut d.suhrn),
+            SpravaS3::DetailVopred(d) => prepis(&mut d.suhrn),
+            SpravaS3::Domov(UDo::Udaje(d)) => d.polozky.values_mut().for_each(prepis),
+            SpravaS3::NahodneNavrhy { tituly, .. } => tituly.iter_mut().for_each(prepis),
+            _ => {}
         }
     }
 
@@ -9354,7 +9508,8 @@ impl RelaciaS3 {
             P::Oblubene => {
                 self.hladanie = None;
                 let meno = orchidea_tv::texty::text(crate::tv_obrazovka::jazyk_karty(), "menu.oblubene");
-                let k = orchidea_tv::s3::KniznicaS3::zoznamu(self.stupnica, ID_OBLUBENE_SERVERA, meno);
+                let mut k = orchidea_tv::s3::KniznicaS3::zoznamu(self.stupnica, ID_OBLUBENE_SERVERA, meno);
+                k.nastav_zoznam_oblubenych();
                 self.otvor(ObrazovkaS3::Kniznica(Box::new(k)), v);
                 self.ziadosti(v, false);
             }
@@ -9423,6 +9578,13 @@ impl RelaciaS3 {
     }
 
     /// Správa z vlákna S3.
+    /// **H190 D6:** vláknu S3 (zber Náhodného výberu na pozadí), či je na obrazovke detail – vtedy sa nezbiera
+    /// (Prehrať nikdy nečaká na stranu zberu).
+    fn oznam_detail(&self) {
+        DETAIL_NA_OBRAZOVKE
+            .store(matches!(self.obrazovka, ObrazovkaS3::Detail(_)), std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn sprava(&mut self, s: SpravaS3) -> VysledokS3 {
         // H71: správa bez kreslenia (obnova domova bez zmeny, stav, obrázok mimo obrazovky) obraz na TV nezmenila,
         // hoci obrazovka zmenila verziu (žiadosti o obrázky) – obraz platí ďalej (ako pri klávese – H62); inak by
@@ -9430,6 +9592,8 @@ impl RelaciaS3 {
         let pred = self.verzia_obrazovky();
         let druh = std::mem::discriminant(&self.obrazovka);
         let zasobnik = self.spat.len();
+        let mut s = s;
+        self.uplatni_oblubene(&mut s);
         let mut v = self.sprava_obrazovky(s);
         let teraz = self.verzia_obrazovky();
         if v.krok == KrokS3::Nic
@@ -9443,6 +9607,7 @@ impl RelaciaS3 {
         // H117: detail vopred zameranej karty (údaje mohli zameranie zmeniť – termín pri tej istej karte ostáva)
         self.naplanuj_vopred(false);
         self.riadok_detailu(&mut v);
+        self.oznam_detail();
         v
     }
 
@@ -9722,30 +9887,43 @@ impl RelaciaS3 {
                     self.ziadosti(&mut v, false);
                 }
             }
-            // H172 (bod 4): hlásenie v hlavičke knižnice a stav titulu; z Obľúbených odobratý titul zmizne
+            // H172 (bod 4), H190 D1: stav Obľúbených všade (obrazovka, zásobník Späť, pamäte) a hlásenie na obrazovke
             SpravaS3::Oznacene { polozka, co, zapnute, ok } => {
-                if co == orchidea_tv::s3::Oznacenie::Oblubene
-                    && let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
-                {
-                    let a = kn.udalost(orchidea_tv::s3::UdalostKniznice::Oznacene {
-                        id: polozka.clone(),
-                        oblubene: zapnute,
-                        ok,
-                    });
-                    self.akcia(a, &mut v);
-                    if ok
-                        && !zapnute
-                        && let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
-                        && kn.zoznam() == Some(ID_OBLUBENE_SERVERA)
-                    {
-                        kn.obnov_zoznam();
-                        v.krok = KrokS3::Kresli;
-                        self.ziadosti(&mut v, false);
+                if co == orchidea_tv::s3::Oznacenie::Oblubene {
+                    if ok {
+                        self.zmen_oblubene(&polozka, zapnute, &mut v);
                     }
+                    let hlasenie = match (ok, zapnute) {
+                        (false, _) => "s3.kniznica.chyba",
+                        (true, true) => "s3.oblubene.pridane",
+                        (true, false) => "s3.oblubene.odobrate",
+                    };
+                    let a = match &mut self.obrazovka {
+                        ObrazovkaS3::Kniznica(kn) => kn.udalost(orchidea_tv::s3::UdalostKniznice::Oznacene {
+                            id: polozka.clone(),
+                            oblubene: zapnute,
+                            ok,
+                        }),
+                        ObrazovkaS3::Domov(d) => d.ukaz_hlasenie(hlasenie),
+                        _ => orchidea_tv::s3::AkciaS3::Nic,
+                    };
+                    self.akcia(a, &mut v);
                 }
                 // Moje zoznamy (počty) – pri ďalšom otvorení znova
                 if ok {
                     self.pamat_kniznic.zabudni_zoznamy();
+                }
+            }
+            // H190 D3: nový zoznam – vytvorený = späť na Moje zoznamy (prídu znova zo servera); chyba v poli mena
+            SpravaS3::NovyZoznam(chyba) => {
+                if let ObrazovkaS3::NovyZoznam(z) = &mut self.obrazovka {
+                    match chyba {
+                        None => self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, &mut v),
+                        Some(kl) => {
+                            let _ = z.udalost(orchidea_tv::zadanie::UdalostZadania::Chyba(kl));
+                            v.krok = KrokS3::Kresli;
+                        }
+                    }
                 }
             }
             SpravaS3::NahodneStav { kluc, stav } => {
@@ -11788,9 +11966,11 @@ mod skusky {
                 c if c.starts_with("/api/v1/images/") => ("image/png", orchidea_pismo::Platno::nove(40, 60, 0x10_20_30).png()),
                 _ => ("application/json", b"{}".to_vec()),
             };
+            // H190 D5: starší server – zoznamy servera nemá (404), Moje zoznamy zo služby sledovania
+            let stav = if url.cesta == "/api/v1/me/lists" { 404 } else { 200 };
             Ok(lyra_s3::Odpoved {
                 hlavicka: orchidea_siet::http::Hlavicka {
-                    stav: 200,
+                    stav,
                     dovod: "OK".into(),
                     polia: vec![("content-type".into(), typ.into())],
                 },
@@ -13291,7 +13471,7 @@ mod skusky {
         assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli);
         assert!(!r.menu.v_menu() && matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
         // panel → Seriály → knižnica nad domovom; panel → Domov → späť na ten istý domov
-        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Vlavo);
         r.kluc(Kluc::Dole);
         r.kluc(Kluc::Dole);
         assert_eq!(r.menu.zamerana(), Some(P::Serialy));
@@ -13302,13 +13482,13 @@ mod skusky {
         // C 1235af3: domov v zásobníku má zameranie späť (menu ho počas výberu stlmilo)
         let Some(ObrazovkaS3::Domov(d)) = r.spat.last_mut() else { panic!("domov v zásobníku") };
         assert!(!d.nastav_aktivny(true));
-        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Vlavo);
         r.kluc(Kluc::Hore);
         r.kluc(Kluc::Hore);
         let v = r.kluc(Kluc::Ok);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)) && r.spat.is_empty() && v.prikazy.is_empty());
         // Moje zoznamy: obrazovka zoznamov a žiadosť vláknu (zoznamy zo služby sledovania)
-        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Vlavo);
         for _ in 0..3 {
             r.kluc(Kluc::Dole);
         }
@@ -13316,7 +13496,7 @@ mod skusky {
         assert_eq!(v.prikazy, vec![PrikazS3::Zoznamy]);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)));
         // prepínač ikony / názvy na konci menu → voľba vláknu (uloží ju na kartu pre všetky aplikácie)
-        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Vlavo);
         assert!(r.menu.v_menu());
         let n = r.menu.pocet();
         for _ in 0..n {
@@ -13356,7 +13536,7 @@ mod skusky {
         .unwrap();
         r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
         assert_eq!(r.potrebny_pokoj(), None, "zameraný obsah");
-        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Vlavo);
         assert!(r.menu.v_menu());
         assert_eq!(r.potrebny_pokoj(), None, "zameraná otvorená časť");
         assert_eq!(r.pokoj().krok, KrokS3::Nic, "bez pokoja nič");
@@ -13419,21 +13599,21 @@ mod skusky {
         assert!(!r.menu.v_menu() && matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
         assert!(!r.obsah_aktivny(true), "obsah zameraný");
         // ▶ pred uplynutím pokoja: najprv náhľad zameranej časti, potom do jej obsahu
-        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Vlavo);
         r.kluc(Kluc::Dole);
         let v = r.kluc(Kluc::Vpravo);
         assert!(polozky(&v) && v.krok == KrokS3::Kresli, "{v:?}");
         assert!(kniznica(&r, Zalozka::Filmy) && !r.menu.v_menu());
         assert_eq!(r.potrebny_pokoj(), None);
         // OK po náhľade: do obsahu bez novej žiadosti servera
-        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Vlavo);
         r.kluc(Kluc::Dole);
         r.pokoj();
         assert!(kniznica(&r, Zalozka::Serialy) && r.menu.v_menu());
         let v = r.kluc(Kluc::Ok);
         assert!(!polozky(&v) && !r.menu.v_menu() && kniznica(&r, Zalozka::Serialy), "{v:?}");
         // rýchly pohyb (bez pokoja medzi klávesmi) náhľad nevyvolá – len posledná zameraná časť
-        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Vlavo);
         r.kluc(Kluc::Hore);
         r.kluc(Kluc::Hore);
         assert!(kniznica(&r, Zalozka::Serialy), "pohyb bez pokoja obsah nemení");
@@ -13489,7 +13669,7 @@ mod skusky {
                 r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov.clone()))));
                 // menu s názvami: prepínač na konci menu, potom ▶ späť do obsahu
                 if rozbalene != r.menu.rozbalene() {
-                    r.kluc(Kluc::Ponuka);
+                    r.kluc(Kluc::Vlavo);
                     for _ in 0..r.menu.pocet() {
                         r.kluc(Kluc::Dole);
                     }
@@ -13788,7 +13968,7 @@ mod skusky {
                     };
                     let (mut r, mut vzor) = (nova(), nova());
                     // do menu (celé kreslenie – obsah bez zamerania), voliteľne prepínač ikony ↔ názvy
-                    let mut uvod = vec![Kluc::Ponuka];
+                    let mut uvod = vec![Kluc::Vlavo];
                     if prepnut {
                         uvod.extend(std::iter::repeat_n(Kluc::Dole, r.menu.pocet()));
                         uvod.push(Kluc::Ok);
@@ -13879,7 +14059,7 @@ mod skusky {
         };
         // menu → Hľadať → OK: písanie, zameranie na klávesnici
         let do_hladania = |r: &mut RelaciaS3| {
-            r.kluc(Kluc::Ponuka);
+            r.kluc(Kluc::Vlavo);
             for _ in 0..10 {
                 if r.menu.zamerana() == Some(P::Hladat) {
                     break;
@@ -13911,7 +14091,7 @@ mod skusky {
         assert_eq!(r.kluc(Kluc::Domov).krok, KrokS3::Zavriet);
         // Domov z detailu filmu (knižnica → detail, zásobník 2)
         let mut r = novy();
-        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Vlavo);
         r.kluc(Kluc::Dole);
         let v = r.kluc(Kluc::Ok);
         // H95: žánre pre panel filtrov (raz za reláciu) pred prvou stranou
@@ -13933,7 +14113,7 @@ mod skusky {
         assert!(r.spat.is_empty() && !r.kresli_sa());
         // Domov zo zameraného ľavého menu
         let mut r = novy();
-        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Vlavo);
         assert!(r.menu.v_menu());
         assert_eq!(r.kluc(Kluc::Domov).krok, KrokS3::Zavriet);
     }
@@ -13950,8 +14130,8 @@ mod skusky {
         )
         .unwrap();
         r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
-        // Ponuka na domove → bočný panel; ▼ na Filmy, OK → knižnica Filmy a hneď žiadosť o prvú stranu
-        let v = r.kluc(Kluc::Ponuka);
+        // ◀ na domove → bočný panel (H190: Ponuka na karte = Obľúbené); ▼ na Filmy, OK → knižnica Filmy a hneď žiadosť o prvú stranu
+        let v = r.kluc(Kluc::Vlavo);
         assert_eq!(v.krok, KrokS3::Kresli);
         assert!(r.menu.v_menu() && v.prikazy.is_empty());
         // H57: pohyb v menu = len pás menu
@@ -14810,6 +14990,10 @@ mod skusky {
         .unwrap();
         let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
         tx.send(PrikazS3::Zoznamy).unwrap();
+        // H190 D5: starší server (404 na zoznamy servera) → služba sledovania
+        assert!(
+            matches!(dalsia(), SpravaS3::Zaznam(z) if z.starts_with("S3: Moje zoznamy – server S3 zoznamy nemá"))
+        );
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: Moje zoznamy – zoznamov 2"));
         match dalsia() {
             SpravaS3::Zoznamy(orchidea_tv::s3::UdalostZoznamov::Zoznamy(v)) => {
@@ -17207,6 +17391,11 @@ mod skusky {
         assert_eq!((k[1].druh, k[1].meno.as_str()), (DruhZoznamu::ChcemVidiet, "Chcem vidieť"));
         assert!(k[2].prevzaty && !k[2].zdielany && k[3].zdielany && !k[0].zdielany && !k[0].prevzaty);
         assert_eq!(k[2].meno, "Na vikend");
+        // H190 D5: `[]` = zoznamy servera prázdne – Obľúbené a Chcem vidieť s počtom 0 (server ich vytvorí neskôr)
+        let p = karty_zoznamov_servera(orchidea_tv::texty::Jazyk::Sk, &[]);
+        let ids: Vec<&str> = p.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, [ID_OBLUBENE_SERVERA, ID_CHCEM_VIDIET_SERVERA]);
+        assert!(p.iter().all(|x| x.pocet == Some(0)));
         // Obľúbené z ľavého menu: tituly zoznamu obľúbených servera
         let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
         let mut v = VysledokS3::nic();
@@ -17237,15 +17426,17 @@ mod skusky {
             [PrikazS3::Oznac { polozka: "m1".into(), co: Oznacenie::Oblubene, zapnut: false, detail: false }]
         );
         assert!(!r.menu.v_menu(), "ľavé menu sa neotvorilo");
-        // odobraté: hlásenie a tituly Obľúbených znova (bez pamäte – titul zmizne)
+        // odobraté: hlásenie a titul zmizne hneď, bez nového načítania (H190 D4)
         let v = r.sprava(SpravaS3::Oznacene {
             polozka: "m1".into(),
             co: Oznacenie::Oblubene,
             zapnute: false,
             ok: true,
         });
-        assert!(v.prikazy.iter().any(|p| matches!(p, PrikazS3::PolozkyZoznamu { .. })), "{:?}", v.prikazy);
+        assert!(v.prikazy.is_empty(), "{:?}", v.prikazy);
         assert_ne!(v.krok, KrokS3::Nic);
+        let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("Obľúbené") };
+        assert!(kn.polozky().is_empty() && kn.je_zoznam_oblubenych());
         // bod 7: Nový zoznam pri zoznamoch servera – meno (USB klávesnica alebo klávesnica na obrazovke) → príkaz
         // vláknu, späť na Moje zoznamy; meno nie je v denníku
         let mut v = VysledokS3::nic();
@@ -17265,6 +17456,12 @@ mod skusky {
         let v = r.kluc(Kluc::Ok);
         assert_eq!(v.prikazy, [PrikazS3::NovyZoznam("Ki".into())]);
         assert!(v.zaznam.iter().all(|z| !z.contains("Ki")), "{:?}", v.zaznam);
+        // H190 D3: zadanie ostane do odpovede; chyba servera v poli mena, vytvorený → Moje zoznamy
+        assert!(matches!(r.obrazovka, ObrazovkaS3::NovyZoznam(_)));
+        let v = r.sprava(SpravaS3::NovyZoznam(Some("s3.zoznamy.meno_neplatne")));
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::NovyZoznam(z) if z.ukazuje_chybu()));
+        r.sprava(SpravaS3::NovyZoznam(None));
         assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)));
         // Späť zruší bez príkazu
         let mut v = VysledokS3::nic();
@@ -17286,7 +17483,12 @@ mod skusky {
         let (mut v, log, spravy, _, d) = vlakno_h181("h172-novy-zoznam", 10);
         v.prikaz(PrikazS3::NovyZoznam("Tajne meno".into()));
         let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| x.1.clone()).collect();
-        assert_eq!(cesty.iter().filter(|c| *c == "/api/v1/me/lists").count(), 2, "{cesty:?}");
+        // skúšobný server odpovie `{}` – nový zoznam nečitateľný → chyba v poli mena (H190 D3), zoznamy sa nepýtajú
+        assert_eq!(cesty.iter().filter(|c| *c == "/api/v1/me/lists").count(), 1, "{cesty:?}");
+        assert!(
+            spravy.lock().unwrap().contains(&SpravaS3::NovyZoznam(Some("s3.zoznamy.nevytvoreny"))),
+            "chyba relácii"
+        );
         let z = zaznamy_h181(&spravy);
         assert!(z.iter().any(|z| z.starts_with("S3: nový zoznam")), "{z:?}");
         assert!(z.iter().all(|z| !z.contains("Tajne")), "{z:?}");
@@ -18386,7 +18588,7 @@ mod skusky {
         )
         .unwrap();
         r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
-        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Vlavo);
         r.kluc(Kluc::Dole);
         assert_eq!(r.menu.zamerana(), Some(P::Filmy));
         let v = r.pokoj();
@@ -19630,19 +19832,24 @@ mod skusky {
         v.hra_film = || true;
         assert!(!v.zber_na_pozadi());
         assert_eq!(v.budenie_zberu(), None);
-        // pokoj: príkaz relácie práve teraz → čaká ~2 s; kláves pred 0,5 s → ~1,5 s
+        // pokoj: príkaz relácie práve teraz → čaká ~5 s; kláves pred 0,5 s → ~4,5 s
         v.hra_film = || false;
         v.posledny_prikaz = Some(Instant::now());
         assert!(!v.zber_na_pozadi());
         let b = v.budenie_zberu().unwrap();
-        assert!(b > Duration::from_millis(1500) && b <= Duration::from_secs(2), "{b:?}");
-        v.posledny_prikaz = Instant::now().checked_sub(Duration::from_secs(5));
+        assert!(b > Duration::from_millis(4500) && b <= Duration::from_secs(5), "{b:?}");
+        v.posledny_prikaz = Instant::now().checked_sub(Duration::from_secs(9));
         v.pokoj_klaves = || Some(Duration::from_millis(500));
         let b = v.budenie_zberu().unwrap();
-        assert!(b > Duration::from_millis(1000) && b <= Duration::from_millis(1500), "{b:?}");
+        assert!(b > Duration::from_millis(4000) && b <= Duration::from_millis(4500), "{b:?}");
         assert!(items_h181(&log).is_empty(), "teplo, film ani pohyb – žiadna strana");
-        // pokoj ≥ 2 s: krok zberu, strana 100 titulov
-        v.pokoj_klaves = || Some(Duration::from_secs(3));
+        // H190 D6: detail na obrazovke – nič, znova po pokoji
+        v.pokoj_klaves = || Some(Duration::from_secs(6));
+        v.detail_otvoreny = || true;
+        assert!(!v.zber_na_pozadi());
+        assert_eq!(v.budenie_zberu(), Some(crate::s3_nahodny::POKOJ_ZBERU));
+        v.detail_otvoreny = || false;
+        // pokoj ≥ 5 s: krok zberu, strana 100 titulov
         assert!(v.zber_na_pozadi());
         let i = items_h181(&log);
         assert_eq!(i.len(), 1);
@@ -19652,7 +19859,7 @@ mod skusky {
     }
 
     /// **H181 D1:** vlákno so slučkou – príkaz používateľa hneď po návrhoch nečaká na stranu zberu (zber začne až
-    /// po pokoji 2 s, vlákno sa naň samo zobudí).
+    /// po pokoji 5 s, vlákno sa naň samo zobudí).
     #[test]
     fn h181_d1_prikaz_po_navrhoch_bez_zdrzania() {
         let (m, d) = sparuj_h181("h181-d1-vlakno");
@@ -19687,8 +19894,8 @@ mod skusky {
         cakaj(&|s| matches!(s, SpravaS3::NahodneNavrhy { .. }));
         assert!(t.elapsed() < Duration::from_millis(400), "príkazy čakali {:?}", t.elapsed());
         assert_eq!(items_h181(&log).len(), 1, "počas pohybu žiadna strana zberu");
-        // pokoj 2 s → vlákno sa zobudí samo a zber pokračuje menšími stranami
-        std::thread::sleep(Duration::from_millis(3200));
+        // pokoj 5 s → vlákno sa zobudí samo a zber pokračuje menšími stranami
+        std::thread::sleep(Duration::from_millis(6400));
         let i = items_h181(&log);
         assert!(i.len() >= 2, "{i:?}");
         let pokoj = {
@@ -19696,7 +19903,7 @@ mod skusky {
             let zanre = l.iter().find(|x| x.1 == "/api/v1/genres").unwrap().0;
             l.iter().filter(|x| x.1.starts_with("/api/v1/items?")).nth(1).unwrap().0 - zanre
         };
-        assert!(pokoj >= Duration::from_millis(1900), "zber pred pokojom: {pokoj:?}");
+        assert!(pokoj >= Duration::from_millis(4900), "zber pred pokojom: {pokoj:?}");
         assert!(i[1..].iter().all(|x| x.contains("limit=100")), "{i:?}");
         drop(tx);
         let _ = fs::remove_dir_all(d);
@@ -19793,5 +20000,105 @@ mod skusky {
         v.prikaz(PrikazS3::Odhlas);
         assert!(v.nahodne.zasobniky.is_empty(), "odhlásenie");
         let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H190 D1:** Ponuka na karte (Obľúbené) → jeden stav všade: pamäť detailu a súhrnu, detail otvorený z pamäte,
+    /// knižnica pod detailom po zmene v detaile; ďalšia Ponuka pošle opačný stav. D2: Ponuka aj na Domove S3.
+    #[test]
+    fn h190_oblubene_vsade() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{Oznacenie, PolozkaNavigacie as P, UdalostDomovaS3, UdalostKniznice};
+        let oznac = |v: &VysledokS3| {
+            v.prikazy.iter().find_map(|p| match p {
+                PrikazS3::Oznac { polozka, co: Oznacenie::Oblubene, zapnut, detail: false } => {
+                    Some((polozka.clone(), *zapnut))
+                }
+                _ => None,
+            })
+        };
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::Filmy, &mut v);
+        let f = v
+            .prikazy
+            .iter()
+            .find_map(|p| match p {
+                PrikazS3::Polozky(f) => Some(f.clone()),
+                _ => None,
+            })
+            .expect("strana Filmov");
+        let strana = lyra_s3::typy::rozober_stranu(
+            br#"{"items":[{"id":"k1","kind":"movie","title":"K","user_data":{"favorite":false}}],"next_cursor":null}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(f, Box::new(strana))));
+        r.kluc(Kluc::Dole);
+        let d = lyra_s3::typy::rozober_detail(
+            br#"{"id":"k1","kind":"movie","title":"K","user_data":{"favorite":false}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::DetailVopred(Box::new(d)));
+        assert_eq!(oznac(&r.kluc(Kluc::Ponuka)), Some(("k1".to_string(), true)));
+        r.sprava(SpravaS3::Oznacene {
+            polozka: "k1".into(),
+            co: Oznacenie::Oblubene,
+            zapnute: true,
+            ok: true,
+        });
+        {
+            let mut p = crate::s3_detail::zamkni(&r.detail_hned.pamat);
+            assert_eq!(p.suhrny.najdi("k1").map(|s| s.pouzivatel.oblubene), Some(true));
+            assert_eq!(p.detaily.najdi("k1").map(|(_, d)| d.suhrn.pouzivatel.oblubene), Some(true));
+        }
+        // OK → detail z pamäte (bez servera) ukazuje „v Obľúbených“
+        r.kluc(Kluc::Ok);
+        let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
+        assert!(det.oblubene());
+        // v detaile odobrať → Späť → karta v knižnici má nový stav; Ponuka pošle opačný (pridať)
+        r.sprava(SpravaS3::Oznacene {
+            polozka: "k1".into(),
+            co: Oznacenie::Oblubene,
+            zapnute: false,
+            ok: true,
+        });
+        let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
+        assert!(!det.oblubene());
+        r.kluc(Kluc::Spat);
+        let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("knižnica") };
+        assert_eq!(kn.zamerany_titul().map(|t| t.pouzivatel.oblubene), Some(false));
+        assert_eq!(oznac(&r.kluc(Kluc::Ponuka)), Some(("k1".to_string(), true)));
+        // údaje, ktoré prídu neskôr (stará odpoveď), dostanú potvrdený stav
+        let mut s = SpravaS3::DetailVopred(Box::new(
+            lyra_s3::typy::rozober_detail(
+                br#"{"id":"k1","kind":"movie","title":"K","user_data":{"favorite":true}}"#,
+            )
+            .unwrap(),
+        ));
+        r.uplatni_oblubene(&mut s);
+        let SpravaS3::DetailVopred(d) = s else { unreachable!() };
+        assert!(!d.suhrn.pouzivatel.oblubene);
+        // Domov S3: Ponuka na karte = Obľúbené (ľavé menu ◀), hlásenie a ★
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","layout":"poster","item_ids":["m1"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+        assert_eq!(oznac(&r.kluc(Kluc::Ponuka)), Some(("m1".to_string(), true)));
+        assert!(!r.menu.v_menu(), "ľavé menu sa neotvorilo");
+        let v = r.sprava(SpravaS3::Oznacene {
+            polozka: "m1".into(),
+            co: Oznacenie::Oblubene,
+            zapnute: true,
+            ok: true,
+        });
+        assert_ne!(v.krok, KrokS3::Nic);
+        let ObrazovkaS3::Domov(d) = &r.obrazovka else { panic!("domov") };
+        assert_eq!(d.hlasenie(), Some("s3.oblubene.pridane"));
+        assert_eq!(d.zamerany_titul().map(|t| t.pouzivatel.oblubene), Some(true));
+        r.kluc(Kluc::Vpravo);
+        let ObrazovkaS3::Domov(d) = &r.obrazovka else { panic!("domov") };
+        assert_eq!(d.hlasenie(), None, "hlásenie do ďalšieho klávesu");
     }
 }

@@ -1420,6 +1420,23 @@ impl DetailS3 {
     // ------------------------------------------------------------------------------------- udalosti
 
     /// Odozva na udalosť.
+    /// **H190:** titul je v Obľúbených (tlačidlo Obľúbené – skúšky).
+    pub fn oblubene(&self) -> bool {
+        self.detail.suhrn.pouzivatel.oblubene
+    }
+
+    /// **H190 D1:** stav Obľúbených titulu `id` sa zmenil inde (Ponuka na karte, potvrdil server) – tlačidlo
+    /// Obľúbené ukáže nový stav. Vráti, či sa zmenil (hostiteľ prekreslí, ak je detail na obrazovke).
+    pub fn nastav_oblubene(&mut self, id: &str, oblubene: bool) -> bool {
+        let u = &mut self.detail.suhrn.pouzivatel;
+        if self.detail.suhrn.id != id || u.oblubene == oblubene {
+            return false;
+        }
+        u.oblubene = oblubene;
+        self.verzia = crate::domov::nova_verzia();
+        true
+    }
+
     pub fn udalost(&mut self, u: UdalostDetailuS3) -> AkciaS3 {
         self.verzia = crate::domov::nova_verzia();
         match u {

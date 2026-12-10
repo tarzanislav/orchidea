@@ -420,6 +420,9 @@ pub struct KniznicaS3 {
     /// H172: obrazovka „Náhodný výber“ (bod 3a) – návrhy od hostiteľa, nie strany servera
     rezim_nahodny: bool,
     stav_nahodneho: StavNahodneho,
+    /// **H190 D1, D2, D4:** tituly zoznamu Obľúbených (z ľavého menu aj z Mojich zoznamov) – odobratý titul zmizne
+    /// hneď (bez nového načítania), prázdny zoznam s radou, ako pridať
+    zoznam_oblubenych: bool,
 }
 
 /// H116: rozmer mriežky plagátov – stĺpce, plagát, stĺpec (plagát v jeho strede, názov v celej šírke) a rad.
@@ -624,6 +627,7 @@ impl KniznicaS3 {
             nahodne: None,
             nahodne_pri_otvoreni: None,
             rezim_nahodny: false,
+            zoznam_oblubenych: false,
             stav_nahodneho: StavNahodneho::Prazdny,
         };
         k.zona = if zalozka == Zalozka::Hladat {
@@ -823,6 +827,44 @@ impl KniznicaS3 {
         k.zona = ZonaKniznice::Hlavicka(0);
         k.nova_ziadost();
         k
+    }
+
+    /// **H190:** tituly zoznamu sú Obľúbené (hostiteľ podľa druhu zoznamu) – odobratý titul zmizne, prázdny zoznam
+    /// s radou „Pridáte ich tlačidlom Ponuka…“.
+    pub fn nastav_zoznam_oblubenych(&mut self) {
+        self.zoznam_oblubenych = true;
+    }
+
+    /// **H190:** je to zoznam Obľúbených ([`Self::nastav_zoznam_oblubenych`]).
+    pub fn je_zoznam_oblubenych(&self) -> bool {
+        self.zoznam_oblubenych
+    }
+
+    /// **H190 D1, D4:** stav Obľúbených titulu `id` sa zmenil (potvrdil server – Ponuka na karte, detail, iná
+    /// obrazovka): karta dostane alebo stratí ★; v zozname Obľúbených odobratý titul zmizne a zameranie ostane na
+    /// susednej karte (pri poslednej na predošlej) bez nového načítania. Titul tu nie je = nič.
+    pub fn nastav_oblubene(&mut self, id: &str, oblubene: bool) -> AkciaS3 {
+        let Some(i) = self.polozky.iter().position(|p| p.id == id) else { return AkciaS3::Nic };
+        if self.zoznam_oblubenych && !oblubene {
+            self.verzia = crate::domov::nova_verzia();
+            self.polozky.remove(i);
+            if let ZonaKniznice::Mriezka(z) = self.zona {
+                if self.polozky.is_empty() {
+                    self.zona = ZonaKniznice::Hlavicka(0);
+                    self.prvy_rad = 0;
+                } else {
+                    let z = if z > i { z - 1 } else { z };
+                    self.zameraj_kartu(z.min(self.polozky.len() - 1));
+                }
+            }
+            return self.cela();
+        }
+        if self.polozky[i].pouzivatel.oblubene == oblubene {
+            return AkciaS3::Nic;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.polozky[i].pouzivatel.oblubene = oblubene;
+        AkciaS3::Prekresli(self.rozsah_karty(i))
     }
 
     /// Identifikátor zoznamu (len pri titulov zoznamu).
@@ -1383,15 +1425,17 @@ impl KniznicaS3 {
                 self.cela()
             }
             UdalostKniznice::Oznacene { id, oblubene, ok } => {
-                if ok && let Some(p) = self.polozky.iter_mut().find(|p| p.id == id) {
-                    p.pouzivatel.oblubene = oblubene;
-                }
+                let a = if ok { self.nastav_oblubene(&id, oblubene) } else { AkciaS3::Nic };
                 self.hlasenie = Some(match (ok, oblubene) {
                     (false, _) => "s3.kniznica.chyba",
                     (true, true) => "s3.oblubene.pridane",
                     (true, false) => "s3.oblubene.odobrate",
                 });
-                AkciaS3::Prekresli(self.pas_hlavicky())
+                match a {
+                    AkciaS3::Prekresli(o) => AkciaS3::Prekresli(o.spoj(&self.pas_hlavicky())),
+                    AkciaS3::Nic => AkciaS3::Prekresli(self.pas_hlavicky()),
+                    a => a,
+                }
             }
             UdalostKniznice::StavNahodneho(stav) => {
                 if !self.rezim_nahodny || self.stav_nahodneho == stav {
@@ -2021,6 +2065,10 @@ impl KniznicaS3 {
                 zamerana,
                 !cely,
             );
+            // H190 D2: ★ na karte v Obľúbených
+            if p.pouzivatel.oblubene {
+                super::plagat::hviezda_oblubenych(k, t, st, (o.x, o.y, o.w, o.h), zamerana);
+            }
         }
         // posuvník: načítané rady (a jeden navyše, keď server má ďalšiu stranu)
         let w = r(prvky_tv::SIRKA_POSUVNIKA);
@@ -2054,12 +2102,15 @@ impl KniznicaS3 {
                 "s3.kniznica.napiste"
             } else if self.caka.is_some() || self.pripravena.is_some() {
                 "s3.detail.nacitavam"
+            } else if self.zoznam_oblubenych {
+                // H190 D2: prázdne Obľúbené s radou, ako ich pridať
+                "s3.oblubene.prazdne"
             } else {
                 "s3.kniznica.nic"
             };
             let text = texty::text(j, kluc);
             let sirka = ro.mriezka.w.min(hranica - ro.mriezka.x);
-            for riadok in prvky_tv::zalom(k, text, sirka, st.text).iter().take(2).enumerate() {
+            for riadok in prvky_tv::zalom(k, text, sirka, st.text).iter().take(3).enumerate() {
                 k.text(
                     riadok.1,
                     ro.mriezka.x,

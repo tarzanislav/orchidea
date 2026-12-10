@@ -202,6 +202,27 @@ impl PamatKniznicS3 {
         zmena
     }
 
+    /// **H190 D1:** stav Obľúbených titulu `id` potvrdený serverom – v stranách knižníc aj v tituloch zoznamov
+    /// (otvorenie Filmov z pamäte ukáže nový stav).
+    pub fn nastav_oblubene(&self, id: &str, oblubene: bool) {
+        let mut v = self.vnutro();
+        for s in &mut v.strany {
+            let mut zmena = false;
+            for p in s.strana.polozky.iter_mut().filter(|p| p.id == id && p.pouzivatel.oblubene != oblubene) {
+                p.pouzivatel.oblubene = oblubene;
+                zmena = true;
+            }
+            if zmena {
+                s.obsah = obsah(&s.strana);
+            }
+        }
+        for (_, _, s) in &mut v.zoznamy.tituly {
+            for p in s.polozky.iter_mut().filter(|p| p.id == id) {
+                p.pouzivatel.oblubene = oblubene;
+            }
+        }
+    }
+
     /// Zabudne všetko v RAM (odhlásenie, iný server) aj Moje zoznamy; karta sa potom už nečíta (zmaže ju
     /// [`zmaz_z_karty`]).
     pub fn zabudni(&self) {
