@@ -2756,7 +2756,8 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                         return;
                     }
                     // obraz SKLENÍK do jednoduchého režimu, všetko ostatné (ISO …) do napálenia
-                    if !iso && meno.starts_with("sklenik") && !s.rozsirene {
+                    // H182: aj obraz so S2 / bez S2 zo Zapisovača („ORCHIDEA … .img“ z priečinka OBRAZY)
+                    if !iso && (meno.starts_with("sklenik") || meno.starts_with("orchidea")) && !s.rozsirene {
                         nastav_obraz(s, Some(p));
                     } else {
                         if !s.rozsirene || s.uloha != U_NAPAL {

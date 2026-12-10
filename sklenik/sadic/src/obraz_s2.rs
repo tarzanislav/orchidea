@@ -198,6 +198,12 @@ pub fn rozpoznaj<R: Read + Seek>(f: &mut R) -> Option<Result<ObrazSDruhym, Strin
         return None;
     }
     let zaklad = u64::from(z[1].zaciatok) * oddiel::SEKTOR;
+    // obraz zo [`zostav`] končí presne druhým oddielom – záloha celej karty (`sadic zaloha`, aj karty zapísanej
+    // iným programom z takého obrazu) je dlhšia a obnoví sa celá, bit po bite
+    let koniec = (u64::from(z[1].zaciatok) + u64::from(z[1].dlzka)) * oddiel::SEKTOR;
+    if f.seek(SeekFrom::End(0)).ok()? != koniec {
+        return None;
+    }
     let bs = oddiel::citaj_sektor(f, zaklad / oddiel::SEKTOR).ok()?;
     if &bs[71..82] != oddiel::MENOVKA_KARTY {
         return None;
@@ -519,7 +525,16 @@ pub fn zostav(
         Ok(())
     })
     .map_err(|e| {
-        if zrus.load(Ordering::Relaxed) { "zrušené".to_string() } else { format!("druhý oddiel: {e}") }
+        if zrus.load(Ordering::Relaxed) {
+            return "zrušené".to_string();
+        }
+        // mená súkromných doplnkov do správy nejdú
+        subory
+            .iter()
+            .filter(|(c, _, _)| c.starts_with("HYBRID/doplnky/"))
+            .fold(format!("druhý oddiel: {e}"), |t, (c, _, _)| {
+                t.replace(c.as_str(), "HYBRID/doplnky/(súkromný doplnok)")
+            })
     })?;
     for (i, p) in polozky.iter_mut().enumerate() {
         p.posun = posuny[i];
@@ -584,15 +599,6 @@ pub fn zostav(
         domov: ma_domov,
         odtlacok: hs.dokonci().to_string(),
     })
-}
-
-/// **Miesto pre párovanie S3 zo Zapisovača (návrh H173 7.3 bod 3 – čaká na otázku 2 vlastníkovi).** Párovanie
-/// tu zatiaľ nie je: Zapisovač by pre každú kartu zavolal `pair/start` (klient `lyra_s3` s úložiskom v pamäti),
-/// ukázal kód v okne, po potvrdení v S3 dostal z `pair/poll` tokeny a na kartu (len do `API-TOKENY.TXT` pri zápise,
-/// nikdy do obrazu) by išiel jediný riadok `s3_parovanie=<id zariadenia>:<obnovovací token>`, ktorý KLÍČ pri prvom
-/// štarte hneď vymení. Dovtedy krabička páruje kódom na TV ako doteraz – `None` = nič sa nepridá.
-pub fn parovanie_s3() -> Option<String> {
-    None
 }
 
 #[cfg(test)]
@@ -721,7 +727,9 @@ mod skusky {
             ]),
         )
         .unwrap();
-        assert!(je_zip_s_hybridom(&zip) && najdi_zip_s_hybridom(&[k.clone()]) == Some(zip.clone()));
+        assert!(
+            je_zip_s_hybridom(&zip) && najdi_zip_s_hybridom(std::slice::from_ref(&k)) == Some(zip.clone())
+        );
         let dop = k.join("DOPLNKY");
         std::fs::create_dir_all(&dop).unwrap();
         let m = merania(&k, "Skúška Kino");
@@ -801,8 +809,15 @@ mod skusky {
         // ten istý čas znova → nové meno, starý obraz ostáva
         let znova = zostav(&ziadost(Variant::BezS2), &mut |_, _| {}, &zrus).unwrap();
         assert!(znova.cesta.to_string_lossy().ends_with(" bez S2 2.img") && bez.cesta.exists());
-        // obyčajný obraz nie je obraz s druhým oddielom
+        // obyčajný obraz nie je obraz s druhým oddielom; záloha celej karty s takým obrazom (dlhšia) tiež nie
         assert!(rozpoznaj(&mut std::io::Cursor::new(img.clone())).is_none());
+        let zaloha = k.join("zaloha.img");
+        std::fs::copy(&bez.cesta, &zaloha).unwrap();
+        let mut zf = std::fs::OpenOptions::new().read(true).write(true).open(&zaloha).unwrap();
+        assert!(rozpoznaj(&mut zf).is_some_and(|r| r.is_ok()));
+        zf.set_len(zf.metadata().unwrap().len() + (64 << 20)).unwrap();
+        assert!(rozpoznaj(&mut zf).is_none(), "záloha karty sa obnoví celá");
+        drop(zf);
         // --- zápis obrazu so S2 na kartu ako Zapisovač (vykonaj): prvý oddiel bez záznamu druhého, overenie
         let karta_s = |meno: &str| {
             let c = k.join(meno);

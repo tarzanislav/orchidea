@@ -216,7 +216,10 @@ mod skusky {
             t.contains("s3_adresa=192.0.2.10:8096\r\n")
                 && t.contains("iptv_xmltv=http://192.0.2.20/program.xml")
         );
-        assert!(t.contains("\r\nwifi=\r\nwifi_heslo=\r\n"), "Wi-Fi ide do SKLENIK.TXT, nie do API-TOKENY.TXT");
+        assert!(
+            t.contains("\r\nwifi=\r\nwifi_heslo=\r\n"),
+            "Wi-Fi ide do SKLENIK.TXT, nie do API-TOKENY.TXT"
+        );
         assert!(!t.contains("SkusobnaSiet") && !t.contains("skusobneheslo"));
         assert_eq!(text_na_kartu(&Hodnoty::default()), Ok(None));
         assert_eq!(parovanie_s3(), None, "párovanie S3 zo Zapisovača zatiaľ nie (otázka vlastníkovi)");
