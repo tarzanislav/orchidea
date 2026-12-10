@@ -134,6 +134,9 @@ fn skok_na_pismeno() {
     assert_eq!(n.zameranie(), Some(RiadokSystemu::VelkostPisma));
     k(&mut n, Kluc::Znak('V'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::VystupZvuku));
+    // H173: „Vyskúšať šetrič“
+    k(&mut n, Kluc::Znak('v'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::SetricUkazka));
     k(&mut n, Kluc::Znak('v'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::Verzia));
     k(&mut n, Kluc::Znak('t'));
@@ -168,6 +171,8 @@ fn pohyb_vyber_a_prikazy() {
             R::SetricInterval,
             R::SetricPrelinanie,
             R::SetricHodiny,
+            // H173: „Vyskúšať šetrič“
+            R::SetricUkazka,
             R::Pripojenie,
             R::AdresaIp,
             R::ServerMedii,
@@ -245,7 +250,8 @@ fn pohyb_vyber_a_prikazy() {
     assert!(n.riadky().contains(&R::SetricHodiny));
     k(&mut n, Kluc::Dole);
     k(&mut n, Kluc::Ok);
-    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricPo, 1));
+    // H173: voľby „Zapnúť po“ 1, 3, 5, 10 … – 10 min je štvrtá
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricPo, 3));
     k(&mut n, Kluc::Dole);
     let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
     assert_eq!((s.po_min, s.druh), (15, DruhSetrica::Album));
@@ -647,4 +653,40 @@ fn h170_husta_stupnica_a_dva_stlpce() {
             }
         }
     }
+}
+
+/// **H173 (vlastník 9. 12., bod 44):** „Čierna obrazovka“ je tretia voľba šetriča (riadky albumu pri nej nie sú),
+/// „Zapnúť po“ ponúka aj 1 a 3 min a riadok „Vyskúšať šetrič“ (úkon, vpravo „Spustiť“) pošle hostiteľovi príkaz.
+#[test]
+fn h173_cierna_obrazovka_zapnut_po_a_vyskusat() {
+    use orchidea_tv::nastavenia::{DruhSetrica, SETRIC_PO_MIN};
+    type R = RiadokSystemu;
+    assert_eq!(SETRIC_PO_MIN[..2], [1, 3]);
+    let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(false));
+    na(&mut n, R::SetricDruh);
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricDruh, 0));
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Dole);
+    let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
+    assert_eq!(s.druh, DruhSetrica::Cierna);
+    assert!(!n.riadky().contains(&R::SetricInterval) && n.zameranie() == Some(R::SetricDruh));
+    // znova otvorený výber ukazuje Čiernu obrazovku ako vybranú
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricDruh, 2));
+    k(&mut n, Kluc::Spat);
+    // „Zapnúť po“ 1 min
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricPo, 3));
+    for _ in 0..3 {
+        k(&mut n, Kluc::Hore);
+    }
+    let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
+    assert_eq!((s.po_min, s.druh), (1, DruhSetrica::Cierna));
+    // „Vyskúšať šetrič“ hneď pod šetričom
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::SetricUkazka));
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::SetricUkazka));
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
 }

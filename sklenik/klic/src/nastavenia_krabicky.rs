@@ -1005,13 +1005,18 @@ fn sekcia_setrica(j: Jazyk, ulozene: Option<orchidea_tv::nastavenia::NastaveniaS
             pole(
                 "setric_druh",
                 t3(j, "Spořič", "Šetrič", "Screen saver"),
-                t3(j, "nocna nebo album", "nocna alebo album", "nocna (night orchid) or album"),
+                t3(
+                    j,
+                    "nocna, album nebo cierna",
+                    "nocna, album alebo cierna",
+                    "nocna (night orchid), album or cierna (black)",
+                ),
                 kod_druhu_setrica(s.druh).into(),
             ),
             pole(
                 "setric_po_min",
                 t3(j, "Zapnout po (min)", "Zapnúť po (min)", "Start after (min)"),
-                "5, 10, 15, 30, 60".into(),
+                "1, 3, 5, 10, 15, 30, 60".into(),
                 s.po_min.to_string(),
             ),
             pole(

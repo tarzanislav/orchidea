@@ -42,6 +42,11 @@ pub enum StavObrazu {
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub const SETRIC_NAJMENEJ_S: u64 = 30 * 60;
 
+/// **H173 (Q2 z kontroly H164, odporúčanie A):** pri `vypni=0` (obraz sa nikdy nevypína) šetrič beží najviac toľko
+/// sekúnd – potom čierny obraz (rovina zhasne, HDMI beží, prebudenie okamžité); predtým kreslil bez konca.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const SETRIC_STROP_S: u64 = 2 * 3600;
+
 /// Zhasínanie obrazu v pokoji (bez stlačenia na vstupe).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Zhasinanie {
@@ -49,6 +54,10 @@ pub struct Zhasinanie {
     pub cierny_po_s: Option<u64>,
     /// Po koľkých sekundách pokoja sa obraz vypne (`None` = nikdy).
     pub vypnuty_po_s: Option<u64>,
+    /// **H173 (Q2):** do koľkých sekúnd pokoja smie byť „čierny“ obraz šetričom (`None` = bez stropu) – pri
+    /// `vypni=0` [`SETRIC_STROP_S`] po začiatku šetriča (aj „Čierna obrazovka“ – D1 kontroly H180), potom len čierny
+    /// ([`cierny_je_setric`]) a meranie pri nečinnosti smie obrazovku prevziať.
+    pub setric_do_s: Option<u64>,
 }
 
 impl Zhasinanie {
@@ -60,7 +69,7 @@ impl Zhasinanie {
             Some(m) => Some(m as u64 * 60),
             None => Some(predvolene),
         };
-        Zhasinanie { cierny_po_s: s(zhasni_min, 180), vypnuty_po_s: s(vypni_min, 600) }
+        Zhasinanie { cierny_po_s: s(zhasni_min, 180), vypnuty_po_s: s(vypni_min, 600), setric_do_s: None }
     }
 
     /// **H89 (šetrič – rodinný album, vlastník 7. 12.), H94 (aj Nočná orchidea – jedno pravidlo pre oba druhy):**
@@ -75,7 +84,31 @@ impl Zhasinanie {
         Zhasinanie {
             cierny_po_s: Some(zaciatok),
             vypnuty_po_s: self.vypnuty_po_s.map(|v| v.max(zaciatok + SETRIC_NAJMENEJ_S)),
+            // H173 (Q2): pri `vypni=0` šetrič najviac 2 h, potom čierny obraz
+            setric_do_s: self.vypnuty_po_s.is_none().then_some(zaciatok + SETRIC_STROP_S),
         }
+    }
+
+    /// **H173 – šetrič „Čierna obrazovka“** (vlastník 9. 12., bod 44): obraz čierny po „Zapnúť po“ (`po_min`), vypnutý
+    /// podľa `vypni=`, najskôr však s čiernym – bez [`SETRIC_NAJMENEJ_S`] (nič sa nekreslí, televízor nemá prečo
+    /// svietiť dlhšie); `vypni=0` ostáva nikdy. Bez šetriča (`None`, 0) bez zmeny. **D1 kontroly H180:** pri `vypni=0`
+    /// rovnaký strop [`SETRIC_STROP_S`] ako šetrič s obrazom – obraz ostáva čierny, ale po strope to už nie je šetrič
+    /// a meranie pri nečinnosti (skúška A6, tepelný pokus) smie obrazovku prevziať (predtým čakalo navždy).
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn len_cierny(self, po_min: Option<u16>) -> Zhasinanie {
+        let Some(p) = po_min.filter(|p| *p > 0) else { return self };
+        let zaciatok = u64::from(p) * 60;
+        Zhasinanie {
+            cierny_po_s: Some(zaciatok),
+            vypnuty_po_s: self.vypnuty_po_s.map(|v| v.max(zaciatok)),
+            setric_do_s: self.vypnuty_po_s.is_none().then_some(zaciatok + SETRIC_STROP_S),
+        }
+    }
+
+    /// **H173 (Q2):** šetrič už dosiahol strop pri `vypni=0` ([`SETRIC_STROP_S`]) – obraz je ďalej len čierny.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn po_strope_setrica(&self, necinnost_s: u64) -> bool {
+        self.setric_do_s.is_some_and(|d| necinnost_s >= d)
     }
 
     pub fn stav(&self, necinnost_s: u64) -> StavObrazu {
@@ -504,6 +537,7 @@ pub fn cierny_je_setric(
     r.faza.is_none()
         && r.stav == StavObrazu::Cierny
         && z.stav(necinnost_s) == StavObrazu::Cierny
+        && !z.po_strope_setrica(necinnost_s)
         && !ochrana_pamate
         && !tv_spi
 }
@@ -1024,6 +1058,56 @@ mod skusky {
         // vypni= > 0: vypnutý ako doteraz
         let z = Zhasinanie::pre_tv(None, None).so_setricom(Some(10));
         assert_eq!(spi(&z, 30), (StavObrazu::Vypnuty, false));
+    }
+
+    /// **H173 (Q2):** pri `vypni=0` šetrič najviac 2 h od začiatku, potom len čierny obraz (rovina zhasne); s `vypni=`
+    /// > 0 strop netreba (obraz sa vypne skôr).
+    #[test]
+    fn h173_strop_setrica_pri_vypni_0() {
+        let nikdy = Zhasinanie::pre_tv(None, Some(0)).so_setricom(Some(10));
+        let r = |necinnost| rozhodni(None, ZAKLADNE_FAZY, &FAZY, necinnost, Ciel::Chladny, &nikdy);
+        let zaciatok = 600;
+        assert!(cierny_je_setric(&r(zaciatok), &nikdy, zaciatok, false, false));
+        let tesne = zaciatok + SETRIC_STROP_S - 1;
+        assert!(cierny_je_setric(&r(tesne), &nikdy, tesne, false, false), "ešte šetrič");
+        let po = zaciatok + SETRIC_STROP_S;
+        assert_eq!(r(po).stav, StavObrazu::Cierny, "obraz ostáva čierny (vypni=0 – nikdy vypnutý)");
+        assert!(!cierny_je_setric(&r(po), &nikdy, po, false, false), "po 2 h len čierny – šetrič končí");
+        assert!(nikdy.po_strope_setrica(po) && !nikdy.po_strope_setrica(tesne));
+        // s vypni= > 0 strop nie je (vypnutý najskôr 30 min po začiatku šetriča ako doteraz)
+        let z = Zhasinanie::pre_tv(None, None).so_setricom(Some(10));
+        assert_eq!(z.setric_do_s, None);
+        assert!(!z.po_strope_setrica(1_000_000));
+    }
+
+    /// **H173 – šetrič „Čierna obrazovka“:** čierny po „Zapnúť po“ (aj keď `zhasni=` je kratšie – zhasínanie nesmie
+    /// predbehnúť zvolený šetrič), vypnutý podľa `vypni=`, najskôr s čiernym – bez 30 min navyše; `vypni=0` nikdy.
+    #[test]
+    fn h173_cierna_obrazovka_bez_30_min() {
+        let z = Zhasinanie::pre_tv(Some(2), None).len_cierny(Some(5));
+        assert_eq!((z.cierny_po_s, z.vypnuty_po_s, z.setric_do_s), (Some(300), Some(600), None));
+        assert_eq!(
+            (z.stav(299), z.stav(300), z.stav(600)),
+            (StavObrazu::Zapnuty, StavObrazu::Cierny, StavObrazu::Vypnuty)
+        );
+        // vypni= kratšie ako „Zapnúť po“ – vypnutý až s čiernym
+        let kratke = Zhasinanie::pre_tv(None, Some(3)).len_cierny(Some(10));
+        assert_eq!((kratke.stav(599), kratke.stav(600)), (StavObrazu::Zapnuty, StavObrazu::Vypnuty));
+        let nikdy = Zhasinanie::pre_tv(None, Some(0)).len_cierny(Some(1));
+        assert_eq!((nikdy.stav(60), nikdy.stav(1_000_000)), (StavObrazu::Cierny, StavObrazu::Cierny));
+        // D1 kontroly H180: pri `vypni=0` strop 2 h ako pri šetriči s obrazom (obraz ostáva čierny)
+        assert_eq!(nikdy.setric_do_s, Some(60 + SETRIC_STROP_S));
+        let po = 60 + SETRIC_STROP_S;
+        assert!(!nikdy.po_strope_setrica(po - 1) && nikdy.po_strope_setrica(po));
+        assert_eq!(nikdy.stav(po), StavObrazu::Cierny);
+        // bez šetriča bez zmeny
+        let bez = Zhasinanie::pre_tv(None, None);
+        assert_eq!((bez.len_cierny(None), bez.len_cierny(Some(0))), (bez, bez));
+        // so šetričom (obraz) vypnutý najskôr 30 min po začiatku – pri čiernej nie
+        assert_eq!(
+            Zhasinanie::pre_tv(None, None).so_setricom(Some(5)).vypnuty_po_s,
+            Some(300 + SETRIC_NAJMENEJ_S)
+        );
     }
 
     #[test]

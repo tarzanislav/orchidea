@@ -130,6 +130,22 @@ pub enum DruhSetrica {
     NocnaOrchidea,
     /// fotky rodiny z karty (`ORCHIDEA/ALBUM/`, tv::album)
     Album,
+    /// **H173 (vlastník 9. 12., bod 44):** čierna obrazovka – nič sa nekreslí, obraz zhasne po „Zapnúť po“
+    Cierna,
+}
+
+impl DruhSetrica {
+    /// H173: druhy v poradí výberu na obrazovke.
+    pub const VSETKY: [DruhSetrica; 3] =
+        [DruhSetrica::NocnaOrchidea, DruhSetrica::Album, DruhSetrica::Cierna];
+
+    fn kluc(self) -> &'static str {
+        match self {
+            DruhSetrica::NocnaOrchidea => "nastavenia.setric.nocna",
+            DruhSetrica::Album => "nastavenia.setric.album",
+            DruhSetrica::Cierna => "nastavenia.setric.cierna",
+        }
+    }
 }
 
 /// Nastavenia šetriča obrazovky (A uloží na kartu, `/api/nastavenia` a Setup; vlastník 7. 12.).
@@ -158,8 +174,8 @@ impl Default for NastaveniaSetrica {
     }
 }
 
-/// Voľby „Zapnúť po“ (min) a „Fotka každých“ (s).
-pub const SETRIC_PO_MIN: [u16; 5] = [5, 10, 15, 30, 60];
+/// Voľby „Zapnúť po“ (min) a „Fotka každých“ (s). H173: aj 1 a 3 min (vlastník 9. 12. – šetrič sa dá vyskúšať).
+pub const SETRIC_PO_MIN: [u16; 7] = [1, 3, 5, 10, 15, 30, 60];
 pub const SETRIC_INTERVAL_S: [u16; 5] = [10, 30, 60, 300, 900];
 
 /// Údaje nastavení od hostiteľa.
@@ -251,6 +267,8 @@ pub enum PrikazSystemu {
     VratRezim,
     /// nové nastavenia šetriča obrazovky (celé – hostiteľ ich uloží)
     Setric(NastaveniaSetrica),
+    /// **H173:** šetrič hneď (riadok „Vyskúšať šetrič“) – kláves ho ukončí a vráti Nastavenia
+    SetricUkazka,
     Zavriet,
 }
 
@@ -304,6 +322,8 @@ pub enum RiadokSystemu {
     SetricInterval,
     SetricPrelinanie,
     SetricHodiny,
+    /// H173: „Vyskúšať šetrič“ – úkon (šetrič hneď)
+    SetricUkazka,
 }
 
 impl RiadokSystemu {
@@ -333,6 +353,7 @@ impl RiadokSystemu {
             RiadokSystemu::SetricInterval => "nastavenia.setric.interval",
             RiadokSystemu::SetricPrelinanie => "nastavenia.setric.prelinanie",
             RiadokSystemu::SetricHodiny => "nastavenia.setric.hodiny",
+            RiadokSystemu::SetricUkazka => "nastavenia.setric.ukazka",
         }
     }
 }
@@ -522,6 +543,8 @@ impl NastaveniaSystemu {
                 Prvok::Poznamka("nastavenia.setric.album.poznamka"),
             ]);
         }
+        // H173: šetrič hneď – bez čakania na „Zapnúť po“
+        p.push(Prvok::Riadok(R::SetricUkazka));
         p.push(Prvok::Nadpis("nastavenia.skupina.siet"));
         p.push(Prvok::Riadok(R::Pripojenie));
         if u.adresa_ip.is_some() {
@@ -794,17 +817,19 @@ impl NastaveniaSystemu {
                 u.vystup_zvuku.min(u.vystupy_zvuku.len() - 1),
             ),
             RiadokSystemu::SetricDruh => (
-                ["nastavenia.setric.nocna", "nastavenia.setric.album"]
-                    .map(|k| texty::text(j, k).to_string())
-                    .to_vec(),
-                usize::from(u.setric.druh == DruhSetrica::Album),
+                DruhSetrica::VSETKY.iter().map(|d| texty::text(j, d.kluc()).to_string()).collect(),
+                DruhSetrica::VSETKY.iter().position(|d| *d == u.setric.druh).unwrap_or(0),
             ),
             RiadokSystemu::SetricPo => (
                 SETRIC_PO_MIN
                     .iter()
                     .map(|m| texty::text_s(j, "nastavenia.setric.min", &[("n", &m.to_string())]))
                     .collect(),
-                SETRIC_PO_MIN.iter().position(|&m| m == u.setric.po_min).unwrap_or(1),
+                SETRIC_PO_MIN
+                    .iter()
+                    .position(|&m| m == u.setric.po_min)
+                    .or_else(|| SETRIC_PO_MIN.iter().position(|&m| m == NastaveniaSetrica::default().po_min))
+                    .unwrap_or(0),
             ),
             RiadokSystemu::SetricInterval => (
                 SETRIC_INTERVAL_S
@@ -1038,7 +1063,7 @@ impl NastaveniaSystemu {
                 let n = &mut u.setric;
                 match r {
                     RiadokSystemu::SetricDruh => {
-                        n.druh = if i == 1 { DruhSetrica::Album } else { DruhSetrica::NocnaOrchidea }
+                        n.druh = DruhSetrica::VSETKY[i.min(DruhSetrica::VSETKY.len() - 1)]
                     }
                     RiadokSystemu::SetricPo => n.po_min = SETRIC_PO_MIN[i.min(SETRIC_PO_MIN.len() - 1)],
                     RiadokSystemu::SetricInterval => {
@@ -1147,6 +1172,9 @@ impl NastaveniaSystemu {
                     }
                     RiadokSystemu::ApiTelefon => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::ApiSparovanie), prekresli: None }
+                    }
+                    RiadokSystemu::SetricUkazka => {
+                        OdozvaSystemu { prikaz: Some(PrikazSystemu::SetricUkazka), prekresli: None }
                     }
                     r if self.ma_vyber(r) => {
                         let (m, i) = self.moznosti(Jazyk::Sk, r);
@@ -1300,6 +1328,9 @@ impl NastaveniaSystemu {
                         | RiadokSystemu::ZdrojeIptv
                         | RiadokSystemu::ServerMedii
                         | RiadokSystemu::ApiTelefon => Some(texty::text(j, "nastavenia.otvorit").to_string()),
+                        RiadokSystemu::SetricUkazka => {
+                            Some(texty::text(j, "nastavenia.setric.spustit").to_string())
+                        }
                         _ => self.hodnota(j, *rd).map(|h| skrat(&k, &h, (o.w - 2.0 * p) * 0.55, st.text)),
                     };
                     let w_h = hodnota.as_ref().map_or(0.0, |h| k.sirka(h, st.text) + r(24.0));

@@ -1260,19 +1260,57 @@ fn priprav_dev(dev: &str, group: &str, vstupy: &[String], bez_hw_dekodera: bool)
     Ok(pocet)
 }
 
-/// Čo má jadro pre hybrid (riadok do záznamu): súborové systémy, loop, uinput, radič pamäti cgroup.
+/// Čo má jadro pre hybrid (riadok do záznamu): súborové systémy, loop, uinput, radič pamäti cgroup. H173: na konci
+/// aj bežiace jadro a čas jeho zostavenia (`uname -r`, `uname -v`) – staré jadro na karte vidno hneď (aktualizácia R264
+/// jadro nemení; 01 a 02 S905X3 hlásili 9. 12. `uinput ✗`, hoci jadro z CI ho má).
 fn stav_jadra() -> String {
     let fs_jadra = fs::read_to_string("/proc/filesystems").unwrap_or_default();
     let cgroups = fs::read_to_string("/proc/cgroups").unwrap_or_default();
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
-    stav_jadra_z(
+    let stav = stav_jadra_z(
         &fs_jadra,
         &cgroups,
         &cmdline,
         Path::new("/dev/loop-control").exists(),
         Path::new("/dev/uinput").exists(),
         pamat_cgroup2(),
-    )
+    );
+    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let version = fs::read_to_string("/proc/sys/kernel/version").unwrap_or_default();
+    format!("{stav} · {}", verzia_jadra(&release, &version))
+}
+
+/// **H173:** „jadro 6.18.64-sklenik zostavené 9. 12. 2026 05:42 UTC“ (`uname -r`, čas z `uname -v`); bez času
+/// zostavenia len vydanie.
+fn verzia_jadra(release: &str, version: &str) -> String {
+    let release = release.trim();
+    let release = if release.is_empty() { "?" } else { release };
+    match cas_zostavenia_jadra(version) {
+        Some(c) => format!("jadro {release} zostavené {c}"),
+        None => format!("jadro {release}"),
+    }
+}
+
+/// **H173:** čas zostavenia z `uname -v` (`#1 SMP PREEMPT Tue Dec  9 05:42:00 UTC 2026` – výstup `date` pri
+/// zostavení) → „9. 12. 2026 05:42 UTC“ (dátum ako všade v ORCHIDEI); iný tvar → `None`.
+fn cas_zostavenia_jadra(v: &str) -> Option<String> {
+    const MESIACE: [&str; 12] =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let t: Vec<&str> = v.split_whitespace().collect();
+    let i = t.iter().position(|x| MESIACE.contains(x))?;
+    let mesiac = MESIACE.iter().position(|m| *m == t[i])? + 1;
+    let den: u32 = t.get(i + 1)?.parse().ok().filter(|d| (1..=31).contains(d))?;
+    let (h, zvysok) = t.get(i + 2)?.split_once(':')?;
+    let m = zvysok.split(':').next()?;
+    if h.len() != 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let rok = t[i + 3..].iter().find_map(|x| x.parse::<u32>().ok().filter(|r| (2000..3000).contains(r)))?;
+    let pasmo = t
+        .get(i + 3)
+        .filter(|x| x.len() <= 5 && x.bytes().all(|b| b.is_ascii_uppercase()))
+        .map_or(String::new(), |p| format!(" {p}"));
+    Some(format!("{den}. {mesiac}. {rok} {h}:{m}{pasmo}"))
 }
 
 /// Radič pamäti v cgroup v2 (ten používa hybrid, R403): `memory` v `cgroup.controllers` koreňa. Od jadra 6.11
@@ -4817,6 +4855,19 @@ mod skusky {
             "{t}"
         );
         assert!(stav_jadra_z("", "", "", false, false, None).contains("pamäť cgroup ✗ (nie je)"));
+        // H173: bežiace jadro a čas jeho zostavenia (staré jadro na karte vidno hneď)
+        assert_eq!(
+            verzia_jadra("6.18.64-sklenik\n", "#1 SMP PREEMPT Tue Dec  9 05:42:00 UTC 2026\n"),
+            "jadro 6.18.64-sklenik zostavené 9. 12. 2026 05:42 UTC"
+        );
+        assert_eq!(
+            verzia_jadra("6.12.47-sklenik", "#1 SMP PREEMPT Thu Nov 27 21:03:11 2025"),
+            "jadro 6.12.47-sklenik zostavené 27. 11. 2025 21:03"
+        );
+        assert_eq!(verzia_jadra("6.1.0", "#1 SMP Debian"), "jadro 6.1.0");
+        assert_eq!(verzia_jadra("", ""), "jadro ?");
+        assert_eq!(cas_zostavenia_jadra("#1 Dec 99 05:42:00 UTC 2026"), None, "deň mimo rozsahu");
+        assert_eq!(cas_zostavenia_jadra("#1 Dec 9 5:42:00 UTC 2026"), None);
         // jadro 6.11+ bez CONFIG_MEMCG_V1: /proc/cgroups pamäť nemá, cgroup v2 áno (03 RPi 3 B+ 29. 11.)
         let bez_v1 = "#subsys_name\thierarchy\tnum_cgroups\tenabled\ncpu\t0\t1\t1\n";
         assert!(stav_jadra_z("", bez_v1, "", true, true, Some(true)).contains("pamäť cgroup ✓"));
