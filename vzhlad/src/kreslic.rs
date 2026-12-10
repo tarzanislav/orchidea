@@ -170,7 +170,7 @@ impl Kreslic {
         plne: impl Fn(f32, f32) -> bool,
     ) {
         let (ox0, oy0, ox1, oy1) = self.hranice();
-        let plne_a = a.round() as u8;
+        let plne_a = bajt(a);
         let (xa, xb) = ((x0.floor() as i32 - 1).max(ox0), ((x1.ceil() as i32) + 1).min(ox1));
         if xa >= xb {
             return;
@@ -188,14 +188,12 @@ impl Kreslic {
                 vp -= 1;
             }
             let riadok = &mut self.p.body[y as usize * sirka..(y as usize + 1) * sirka];
-            for b in &mut riadok[vl as usize..vp as usize] {
-                *b = zmiesaj(*b, f, plne_a);
-            }
+            zmiesaj_usek(&mut riadok[vl as usize..vp as usize], f, plne_a);
             for x in (xa..vl).chain(vp..xb) {
                 let k = (0.5 - d(x as f32 + 0.5, by)).clamp(0.0, 1.0);
                 if k > 0.0 {
                     let i = x as usize;
-                    riadok[i] = zmiesaj(riadok[i], f, (k * a).round() as u8);
+                    riadok[i] = zmiesaj(riadok[i], f, bajt(k * a));
                 }
             }
         }
@@ -239,7 +237,7 @@ impl Kreslic {
                 let k = (0.5 - d(x as f32 + 0.5, by)).clamp(0.0, 1.0);
                 if k > 0.0 {
                     let i = x as usize;
-                    riadok[i] = zmiesaj(riadok[i], f, (k * a).round() as u8);
+                    riadok[i] = zmiesaj(riadok[i], f, bajt(k * a));
                 }
             }
         }
@@ -258,7 +256,42 @@ impl Kreslic {
         let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let r = r.min(hx).min(hy);
         let d = |px: f32, py: f32| zaobleny(px - cx, py - cy, hx, hy, r);
-        self.tvar_s_vnutrom(x, y, x + w, y + h, f, a, d, vnutro_zaobleneho(cx, cy, hx, hy, r));
+        self.tvar_v(x, y, x + w, y + h, f, a, d);
+    }
+
+    /// Ako [`Kreslic::tvar`] pre tvar, ktorého vzdialenosť `d` je v každom riadku najprv nerastúca a potom
+    /// neklesajúca (zaoblený obdĺžnik – [`zaobleny`] neklesá s |dx| a |dx| bodu je v riadku „V“): plne pokryté body
+    /// (vzdialenosť ≤ −0,5, pokrytie 1) sú v riadku jeden súvislý úsek. Body sa počítajú z oboch strán po prvý plný
+    /// bod (každý bod mimo úseku raz, ako doteraz) a úsek sa vyplní naraz – aj v kruhu a pilulke, kde kríž
+    /// [`vnutro_zaobleneho`] nič nenájde. Bod po bode rovnaké ako [`Kreslic::tvar`] (plný bod tam dostal
+    /// `bajt(1 · a)` = `bajt(a)`).
+    #[allow(clippy::too_many_arguments)]
+    fn tvar_v(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, f: Farba, a: f32, d: impl Fn(f32, f32) -> f32) {
+        let (ox0, oy0, ox1, oy1) = self.hranice();
+        let plne_a = bajt(a);
+        let (xa, xb) = ((x0.floor() as i32 - 1).max(ox0), ((x1.ceil() as i32) + 1).min(ox1));
+        if xa >= xb {
+            return;
+        }
+        let sirka = self.p.sirka;
+        for y in (y0.floor() as i32 - 1).max(oy0)..((y1.ceil() as i32) + 1).min(oy1) {
+            let by = y as f32 + 0.5;
+            let riadok = &mut self.p.body[y as usize * sirka..(y as usize + 1) * sirka];
+            // bod mimo úseku zmieša, plný bod ukončí hľadanie z tejto strany
+            let mut okraj = |x: i32| -> bool {
+                let k = (0.5 - d(x as f32 + 0.5, by)).clamp(0.0, 1.0);
+                if k >= 1.0 {
+                    return true;
+                }
+                if k > 0.0 {
+                    let i = x as usize;
+                    riadok[i] = zmiesaj(riadok[i], f, bajt(k * a));
+                }
+                false
+            };
+            let (vl, vp) = plny_usek(xa, xb, &mut okraj);
+            zmiesaj_usek(&mut riadok[vl as usize..vp as usize], f, plne_a);
+        }
     }
 
     /// Zaoblený obdĺžnik s plynulým prechodom farby uhlopriečne z ľavého horného rohu (`f1`) do pravého dolného
@@ -276,9 +309,9 @@ impl Kreslic {
                 let k = (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0);
                 if k > 0.0 {
                     let t = (((bx - x) / w + (by - y) / h) / 2.0).clamp(0.0, 1.0);
-                    let f = zmiesaj(f1, f2, (t * 255.0).round() as u8);
+                    let f = zmiesaj(f1, f2, bajt(t * 255.0));
                     let i = py as usize * self.p.sirka + px as usize;
-                    self.p.body[i] = zmiesaj(self.p.body[i], f, (k * 255.0).round() as u8);
+                    self.p.body[i] = zmiesaj(self.p.body[i], f, bajt(k * 255.0));
                 }
             }
         }
@@ -308,7 +341,7 @@ impl Kreslic {
                 }
                 let d = zaobleny(bx - cx, by - cy - dy, hx, hy, r);
                 let v = if d <= 0.0 { 1.0 } else { (1.0 - d / roz).max(0.0).powi(2) };
-                let a = (sila as f32 * v * mimo).round() as u8;
+                let a = bajt(sila as f32 * v * mimo);
                 if a > 0 {
                     let i = py as usize * self.p.sirka + px as usize;
                     self.p.body[i] = zmiesaj(self.p.body[i], 0x000000, a);
@@ -341,7 +374,7 @@ impl Kreslic {
                 let k = (0.5 - ((d + t / 2.0).abs() - t / 2.0)).clamp(0.0, 1.0);
                 if k > 0.0 {
                     let i = py as usize * self.p.sirka + px as usize;
-                    self.p.body[i] = zmiesaj(self.p.body[i], f, (k * a).round() as u8);
+                    self.p.body[i] = zmiesaj(self.p.body[i], f, bajt(k * a));
                 }
             };
             // diera je v riadku jeden súvislý úsek: zľava po ňu, sprava po ňu – vnútro sa ani neprechádza
@@ -537,7 +570,7 @@ impl Kreslic {
                 if k <= 0.0 {
                     break;
                 }
-                z.push((k * sila as f32).round() as u8);
+                z.push(bajt(k * sila as f32));
             }
         };
         let pouzi = |b: Farba, z: &[u8]| z.iter().fold(b, |b, &a| zmiesaj(b, 0x000000, a));
@@ -753,25 +786,29 @@ impl Kreslic {
             |px: usize, dx: f32| ((px as f32 + dx - x) / w * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
         let sy =
             |py: usize, dy: f32| ((py as f32 + dy - y) / h * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
-        let vnutri = vnutro_zaobleneho(cx, cy, hx, hy, r);
         // 1 : 1 (obraz pripravený na rozmer cieľa, cieľ na celých bodoch): obe vzorky stĺpca aj riadka sú ten istý
         // bod obrazu a priemer `zmiesaj(a, a, 128)` = a – vnútro sa len skopíruje, bod po bode rovnako
         if ow as f32 == w && oh as f32 == h && x.fract() == 0.0 && y.fract() == 0.0 && x >= 0.0 && y >= 0.0 {
             let (ox, oy) = (x as usize, y as usize);
             for py in py0..py1 {
                 let riadok = &o[(py - oy) * ow..(py - oy + 1) * ow];
-                let i0 = py * sirka;
-                for px in px0..px1 {
-                    let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
-                    let f = riadok[px - ox];
-                    if vnutri(bx, by) {
-                        self.p.body[i0 + px] = f;
-                        continue;
+                let by = py as f32 + 0.5;
+                let ciel = &mut self.p.body[py * sirka..(py + 1) * sirka];
+                // ako `Kreslic::tvar_v`: body mimo plného úseku z oboch strán, úsek sa skopíruje naraz
+                let mut okraj = |px: usize| -> bool {
+                    let k = (0.5 - zaobleny(px as f32 + 0.5 - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0);
+                    if k >= 1.0 {
+                        return true;
                     }
-                    let k = (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0);
                     if k > 0.0 {
-                        self.p.body[i0 + px] = zmiesaj(self.p.body[i0 + px], f, (k * 255.0).round() as u8);
+                        ciel[px] = zmiesaj(ciel[px], riadok[px - ox], bajt(k * 255.0));
                     }
+                    false
+                };
+                let (vl, vp) = plny_usek(px0, px1, &mut okraj);
+                // prázdny úsek (obraz celý mimo orezania) obraz neindexuje – `vl` môže byť za jeho koncom
+                if vl < vp {
+                    ciel[vl..vp].copy_from_slice(&riadok[vl - ox..vp - ox]);
                 }
             }
             return;
@@ -779,22 +816,30 @@ impl Kreslic {
         let stlpce: Vec<(usize, usize)> = (px0..px1).map(|px| (sx(px, 0.25), sx(px, 0.75))).collect();
         for py in py0..py1 {
             let (r1, r2) = (sy(py, 0.25) * ow, sy(py, 0.75) * ow);
-            for (px, &(s1, s2)) in (px0..px1).zip(&stlpce) {
-                let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
-                let k = if vnutri(bx, by) {
-                    1.0
-                } else {
-                    (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0)
-                };
-                if k <= 0.0 {
-                    continue;
-                }
+            let by = py as f32 + 0.5;
+            let ciel = &mut self.p.body[py * sirka..(py + 1) * sirka];
+            // priemer 2 × 2 vzoriek bodu
+            let vzorka = |px: usize| {
+                let (s1, s2) = stlpce[px - px0];
                 let a = zmiesaj(o[r1 + s1], o[r1 + s2], 128);
                 let b = zmiesaj(o[r2 + s1], o[r2 + s2], 128);
-                let i = py * sirka + px;
-                // H120: vnútro (k = 1) bez zaokrúhľovania – rovnaká hodnota 255
-                let kr = if k >= 1.0 { 255 } else { (k * 255.0).round() as u8 };
-                self.p.body[i] = zmiesaj(self.p.body[i], zmiesaj(a, b, 128), kr);
+                zmiesaj(a, b, 128)
+            };
+            // ako `Kreslic::tvar_v`: body mimo plného úseku z oboch strán (krytie < 1), vnútro bez vzdialenosti;
+            // plný bod (krytie 1, H120 bez zaokrúhľovania – 255) je `zmiesaj(b, v, 255)` = v
+            let mut okraj = |px: usize| -> bool {
+                let k = (0.5 - zaobleny(px as f32 + 0.5 - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0);
+                if k >= 1.0 {
+                    return true;
+                }
+                if k > 0.0 {
+                    ciel[px] = zmiesaj(ciel[px], vzorka(px), bajt(k * 255.0));
+                }
+                false
+            };
+            let (vl, vp) = plny_usek(px0, px1, &mut okraj);
+            for (px, b) in (vl..vp).zip(&mut ciel[vl..vp]) {
+                *b = vzorka(px);
             }
         }
     }
@@ -963,7 +1008,7 @@ impl Kreslic {
         let krytie = |za: f32| {
             let v = (za / prechod.max(1e-3)).clamp(0.0, 1.0);
             let k = 1.0 - v * v * (3.0 - 2.0 * v);
-            (a as f32 * k).round() as u8
+            bajt(a as f32 * k)
         };
         let sirka = self.p.sirka;
         for py in y0..y1 {
@@ -978,7 +1023,7 @@ impl Kreslic {
             let body = &mut self.p.body[py * sirka + x0..py * sirka + x1];
             match riadok {
                 Some(0) => {}
-                Some(ka) => body.iter_mut().for_each(|b| *b = zmiesaj(*b, f, ka)),
+                Some(ka) => zmiesaj_usek(body, f, ka),
                 None => {
                     for (px, b) in (x0..x1).zip(body.iter_mut()) {
                         let bx = (px as f32 + 0.5) / m;
@@ -1022,6 +1067,60 @@ fn vnutro_s_okrajom(cx: f32, cy: f32, hx: f32, hy: f32, r: f32, o: f32) -> impl 
     }
 }
 
+/// Plný úsek riadku `[vl, vp)` medzi `od` a `po`: `okraj(x)` spracuje bod mimo úseku a vráti `true` pre prvý plný
+/// bod; hľadá sa zľava, potom sprava (po nájdený ľavý koniec). Tvar musí mať plné body v riadku súvislé. Prázdny
+/// rozsah (`od` ≥ `po`, napr. obraz celý mimo orezania) dá prázdny úsek.
+#[inline]
+fn plny_usek<T>(od: T, po: T, okraj: &mut impl FnMut(T) -> bool) -> (T, T)
+where
+    T: Copy + PartialOrd + std::ops::Add<Output = T> + std::ops::Sub<Output = T> + From<u8>,
+{
+    let jeden = T::from(1u8);
+    if od >= po {
+        return (od, od);
+    }
+    let mut vl = od;
+    while vl < po && !okraj(vl) {
+        vl = vl + jeden;
+    }
+    let mut vp = po;
+    while vp > vl && !okraj(vp - jeden) {
+        vp = vp - jeden;
+    }
+    (vl, vp)
+}
+
+/// `v.round() as u8` (aj orezanie na 0–255; NaN ostane NaN a `as` dá 0) bez volania `roundf`: `c − trunc(c)` je presné
+/// a polovica sa zaokrúhli nahor ako `round` – bit po bite to isté (skúška `bajt_ako_round_a_usek_ako_zmiesaj`).
+#[inline]
+fn bajt(v: f32) -> u8 {
+    let c = v.clamp(0.0, 255.0);
+    let i = c as u32;
+    (i + u32::from(c - i as f32 >= 0.5)) as u8
+}
+
+/// Zmieša úsek bodov s farbou `f` v pomere `a` – bod po bode ako [`zmiesaj`] (farba a pomer sú v celom úseku tie
+/// isté, preto sa súčin farby a `+ 127` počíta raz a úsek ide vektorovo).
+#[inline]
+fn zmiesaj_usek(usek: &mut [Farba], f: Farba, a: u8) {
+    if a == 255 {
+        usek.fill(f);
+        return;
+    }
+    let a = a as u32;
+    let na = 255 - a;
+    // v / 255 = ((v + 1) · 257) >> 16 pre každé v ≤ 65 535 (tu najviac 255 · 255 + 127) – len 32-bitové násobenie,
+    // ktoré ide vektorovo; `+ 1` je už v `fa`
+    let fa = [16u32, 8, 0].map(|s| ((f >> s) & 0xFF) * a + 128);
+    let del = |v: u32| (v * 257) >> 16;
+    for b in usek {
+        let p = *b;
+        *b = del(((p >> 16) & 0xFF) * na + fa[0]) << 16
+            | del(((p >> 8) & 0xFF) * na + fa[1]) << 8
+            | del((p & 0xFF) * na + fa[2]);
+    }
+}
+
 fn zaobleny(dx: f32, dy: f32, hx: f32, hy: f32, r: f32) -> f32 {
     let qx = dx.abs() - (hx - r);
     let qy = dy.abs() - (hy - r);
@@ -1031,6 +1130,176 @@ fn zaobleny(dx: f32, dy: f32, hx: f32, hy: f32, r: f32) -> f32 {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// Pôvodné kreslenie obrazu (krížom vnútra a vzdialenosťou po bodoch) – meradlo pre `obraz` s plným úsekom.
+    #[allow(clippy::too_many_arguments)]
+    fn obraz_povodny(
+        k: &mut Kreslic,
+        o: &[Farba],
+        ow: usize,
+        oh: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+    ) {
+        let m = k.mierka;
+        let (mut x, mut y, mut w, mut h, r) = (x * m, y * m, w * m, h * m, r * m);
+        // H57: takmer celé obrazové body (zaokrúhlenie pri mierke 2/3 – 720p) sa berú ako celé, aby obraz
+        // pripravený na rozmer cieľa išiel rýchlou cestou 1 : 1
+        let blizko = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        if blizko(w, ow as f32) && blizko(h, oh as f32) && blizko(x, x.round()) && blizko(y, y.round()) {
+            (x, y, w, h) = (x.round(), y.round(), ow as f32, oh as f32);
+        }
+        let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+        let sirka = k.p.sirka;
+        let (ox0, oy0, ox1, oy1) = k.hranice();
+        let (ox0, oy0, ox1, oy1) = (ox0 as usize, oy0 as usize, ox1 as usize, oy1 as usize);
+        let (px0, px1) = ((x.floor().max(0.0) as usize).max(ox0), ((x + w).ceil() as usize).min(ox1));
+        let (py0, py1) = ((y.floor().max(0.0) as usize).max(oy0), ((y + h).ceil() as usize).min(oy1));
+        let sx =
+            |px: usize, dx: f32| ((px as f32 + dx - x) / w * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
+        let sy =
+            |py: usize, dy: f32| ((py as f32 + dy - y) / h * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
+        let vnutri = vnutro_zaobleneho(cx, cy, hx, hy, r);
+        // 1 : 1 (obraz pripravený na rozmer cieľa, cieľ na celých bodoch): obe vzorky stĺpca aj riadka sú ten istý
+        // bod obrazu a priemer `zmiesaj(a, a, 128)` = a – vnútro sa len skopíruje, bod po bode rovnako
+        if ow as f32 == w && oh as f32 == h && x.fract() == 0.0 && y.fract() == 0.0 && x >= 0.0 && y >= 0.0 {
+            let (ox, oy) = (x as usize, y as usize);
+            for py in py0..py1 {
+                let riadok = &o[(py - oy) * ow..(py - oy + 1) * ow];
+                let i0 = py * sirka;
+                for px in px0..px1 {
+                    let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let f = riadok[px - ox];
+                    if vnutri(bx, by) {
+                        k.p.body[i0 + px] = f;
+                        continue;
+                    }
+                    let kk = (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0);
+                    if kk > 0.0 {
+                        k.p.body[i0 + px] = zmiesaj(k.p.body[i0 + px], f, (kk * 255.0).round() as u8);
+                    }
+                }
+            }
+            return;
+        }
+        let stlpce: Vec<(usize, usize)> = (px0..px1).map(|px| (sx(px, 0.25), sx(px, 0.75))).collect();
+        for py in py0..py1 {
+            let (r1, r2) = (sy(py, 0.25) * ow, sy(py, 0.75) * ow);
+            for (px, &(s1, s2)) in (px0..px1).zip(&stlpce) {
+                let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+                let kk = if vnutri(bx, by) {
+                    1.0
+                } else {
+                    (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0)
+                };
+                if kk <= 0.0 {
+                    continue;
+                }
+                let a = zmiesaj(o[r1 + s1], o[r1 + s2], 128);
+                let b = zmiesaj(o[r2 + s1], o[r2 + s2], 128);
+                let i = py * sirka + px;
+                // H120: vnútro (k = 1) bez zaokrúhľovania – rovnaká hodnota 255
+                let kr = if kk >= 1.0 { 255 } else { (kk * 255.0).round() as u8 };
+                k.p.body[i] = zmiesaj(k.p.body[i], zmiesaj(a, b, 128), kr);
+            }
+        }
+    }
+
+    /// Zaoblený obdĺžnik (aj kruh, pilulka, ostrý roh, priesvitný, čiastočne mimo plátna) a obraz (1 : 1 aj
+    /// zmenšený, čiastočne aj celý mimo plátna) s plným úsekom riadku = pôvodné kreslenie bod po bode – mierky 1,
+    /// 2/3, 1,5.
+    #[test]
+    fn plny_usek_ako_po_bodoch() {
+        let mut stav = 11u64;
+        let mut c = |n: f32| {
+            stav = stav.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (stav >> 40) as f32 / (1u64 << 24) as f32 * n
+        };
+        let obr: Vec<Farba> = (0..37 * 23u32).map(|i| i.wrapping_mul(2_654_435_761) & 0xFF_FFFF).collect();
+        for &m in &[1.0f32, 2.0 / 3.0, 1.5] {
+            for i in 0..300 {
+                let (w, h) = (1.0 + c(120.0), 1.0 + c(90.0));
+                let (x, y) = (c(220.0) - 40.0, c(160.0) - 30.0);
+                let r = match i % 4 {
+                    0 => 0.0,
+                    1 => w.min(h) / 2.0,
+                    2 => h / 2.0,
+                    _ => c(30.0),
+                };
+                let a = [255.0, 235.0, 128.4, 0.6][i % 4];
+                let pozadie = |k: &mut Kreslic| {
+                    for (j, b) in k.p.body.iter_mut().enumerate() {
+                        *b = (j as u32).wrapping_mul(40_503) & 0xFF_FFFF;
+                    }
+                };
+                let mut nove = Kreslic::novy(200.0, 150.0, m, 0);
+                let mut stare = Kreslic::novy(200.0, 150.0, m, 0);
+                pozadie(&mut nove);
+                pozadie(&mut stare);
+                nove.obdlznik_a(x, y, w, h, r, 0x3366CC, a);
+                {
+                    let (xx, yy, ww, hh, rr) = (x * m, y * m, w * m, h * m, r * m);
+                    let (cx, cy, hx, hy) = (xx + ww / 2.0, yy + hh / 2.0, ww / 2.0, hh / 2.0);
+                    let rr = rr.min(hx).min(hy);
+                    let d = |px: f32, py: f32| zaobleny(px - cx, py - cy, hx, hy, rr);
+                    stare.tvar_s_vnutrom(
+                        xx,
+                        yy,
+                        xx + ww,
+                        yy + hh,
+                        0x3366CC,
+                        a,
+                        d,
+                        vnutro_zaobleneho(cx, cy, hx, hy, rr),
+                    );
+                }
+                assert!(nove.p.body == stare.p.body, "obdĺžnik {i}, mierka {m}");
+                // obraz: 1 : 1 (rozmer cieľa = rozmer obrazu, celé body) aj zmenšený
+                let (ow, oh) = (37usize, 23usize);
+                let (ox, oy) = ((x * m).round().max(0.0) / m, (y * m).round().max(0.0) / m);
+                // orezanie: celé plátno, pás vpravo (obraz často celý mimo neho – H170), pás hore
+                let pw = nove.p.sirka;
+                for orez in [None, Some((pw * 2 / 3, 0, pw, 150)), Some((0, 0, pw, 20))] {
+                    nove.nastav_orez(orez);
+                    stare.nastav_orez(orez);
+                    for (xx, yy, ww, hh) in
+                        [(ox, oy, ow as f32 / m, oh as f32 / m), (x, y, w, h), (x - 300.0, y, w, h)]
+                    {
+                        nove.obraz(&obr, ow, oh, xx, yy, ww, hh, r.min(ww / 2.0));
+                        obraz_povodny(&mut stare, &obr, ow, oh, xx, yy, ww, hh, r.min(ww / 2.0));
+                        assert!(nove.p.body == stare.p.body, "obraz {i}, mierka {m}, {xx} {yy} {orez:?}");
+                    }
+                }
+                nove.nastav_orez(None);
+                stare.nastav_orez(None);
+            }
+        }
+    }
+
+    /// `bajt` = `round() as u8` pre všetky hodnoty f32 v −2 … 300 po krokoch 1/4096, hranice, NaN a nekonečná;
+    /// `zmiesaj_usek` = `zmiesaj` bod po bode pre všetky pomery.
+    #[test]
+    fn bajt_ako_round_a_usek_ako_zmiesaj() {
+        let mut v = -2.0f32;
+        while v < 300.0 {
+            assert_eq!(bajt(v), v.round() as u8, "{v}");
+            v += 1.0 / 4096.0;
+        }
+        for x in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5, 254.5, 255.49, -0.5, 0.49999997, 1e30] {
+            assert_eq!(bajt(x), x.round() as u8, "{x}");
+        }
+        let body: Vec<Farba> = (0..997u32).map(|i| i.wrapping_mul(2_654_435_761) & 0xFF_FFFF).collect();
+        for a in 0..=255u8 {
+            for f in [0x000000, 0xFFFFFF, 0x12_80_FE, 0xA5_3C_01] {
+                let mut usek = body.clone();
+                zmiesaj_usek(&mut usek, f, a);
+                assert!(usek.iter().zip(&body).all(|(&n, &p)| n == zmiesaj(p, f, a)), "a {a}, f {f:06x}");
+            }
+        }
+    }
     use crate::miery::TEXT;
 
     /// H120: svetlý lem s dierou (vnútro sa nepočíta) je bod po bode rovnaký ako lem počítaný v celej ploche
