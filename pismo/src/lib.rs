@@ -595,19 +595,20 @@ impl Platno {
             if c != ' ' && c != '\u{a0}' {
                 let m = pismo.maska(c, velkost, hrubka, sklon);
                 let (dx, dy) = (pero.round() as i32 - m.ox, y - m.oy);
+                // stĺpce masky v orezaní raz pre znak (tie isté body ako skúška každého bodu)
+                let mx0 = (ox0 - dx).clamp(0, m.sirka as i32) as usize;
+                let mx1 = (ox1 - dx).clamp(mx0 as i32, m.sirka as i32) as usize;
                 for my in 0..m.vyska {
                     let py = dy + my as i32;
-                    if py < oy0 || py >= oy1 {
+                    if py < oy0 || py >= oy1 || mx0 >= mx1 {
                         continue;
                     }
-                    for mx in 0..m.sirka {
-                        let a = m.kryt[my * m.sirka + mx];
-                        let px = dx + mx as i32;
-                        if a == 0 || px < ox0 || px >= ox1 {
-                            continue;
+                    let kryt = &m.kryt[my * m.sirka + mx0..my * m.sirka + mx1];
+                    let i0 = py as usize * self.sirka + (dx + mx0 as i32) as usize;
+                    for (b, &a) in self.body[i0..i0 + kryt.len()].iter_mut().zip(kryt) {
+                        if a != 0 {
+                            *b = zmiesaj(*b, farba, a);
                         }
-                        let i = py as usize * self.sirka + px as usize;
-                        self.body[i] = zmiesaj(self.body[i], farba, a);
                     }
                 }
             }
