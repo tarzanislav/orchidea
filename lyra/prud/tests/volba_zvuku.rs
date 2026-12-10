@@ -441,3 +441,50 @@ fn h104_neuspesne_prepnutie_ohlasi_volbe() {
     assert!(p.iter().filter(|x| x.stopa == zvuk).all(|x| x.data[199] == 0xC5));
     assert_eq!(p.iter().filter(|x| x.stopa == zvuk).count() as u64, RAMCOV, "zvuk bez prerušenia");
 }
+
+/// **H168 (vlastník 9. 12., bod 13 – zmena zvuku filmu S3 nič neurobila):** priamy prúd začne zvukovou stopou,
+/// ktorú vybral plán servera alebo OSD (index prúdu servera = poradie stopy v súbore; pri nezhode jazyka jediná
+/// stopa toho jazyka) – predtým jadro vždy vzalo predvolenú stopu súboru. Voľba pozná stopy kontajnera pre
+/// prepínanie za behu.
+#[test]
+fn h168_priamy_prud_zacne_zvolenou_stopou() {
+    let otvor = || {
+        let zdroj = orchidea_media::zivy::ZivyZdroj::novy(16 << 20);
+        zdroj.pridaj(&ts_dva_jazyky());
+        zdroj.ukonci();
+        orchidea_media::kontajner::otvor_zivy(zdroj, orchidea_media::Limity::default()).unwrap()
+    };
+    let k = otvor();
+    let zvukove: Vec<usize> =
+        (0..k.stopy().len()).filter(|&i| k.stopy()[i].druh == DruhStopy::Zvuk).collect();
+    let en = zvukove.iter().copied().find(|&i| k.stopy()[i].jazyk.as_deref() == Some("eng")).unwrap();
+    let cs = zvukove.iter().copied().find(|&i| k.stopy()[i].jazyk.as_deref() == Some("ces")).unwrap();
+    // index servera = index stopy; jazyk 639-1 aj 639-2 sedí
+    assert_eq!(lyra_prud::s3::index_zvuku_ulohy(k.stopy(), en as u32, Some("en")), Some(en));
+    assert_eq!(lyra_prud::s3::index_zvuku_ulohy(k.stopy(), en as u32, None), Some(en));
+    // index nesedí s jazykom → jediná stopa toho jazyka
+    assert_eq!(lyra_prud::s3::index_zvuku_ulohy(k.stopy(), cs as u32, Some("eng")), Some(en));
+    assert_eq!(lyra_prud::s3::index_zvuku_ulohy(k.stopy(), 9, Some("cze")), Some(cs));
+    // nič nesedí → nič (ostane doterajšia stopa)
+    assert_eq!(lyra_prud::s3::index_zvuku_ulohy(k.stopy(), 9, None), None);
+    assert_eq!(lyra_prud::s3::index_zvuku_ulohy(k.stopy(), 9, Some("fre")), None);
+    // obal so stopou en (cs je v súbore prvá a poradie cs → sk → en by vybralo cs)
+    let volba = VolbaZvuku::nova(None);
+    let mut k = lyra_prud::volba_zvuku::obal_so_stopou(k, &volba, Some(en));
+    assert_eq!(volba.aktualne(), Some(1), "en je druhé vydanie");
+    let st = volba.stopy_kontajnera();
+    assert_eq!(st.iter().map(|x| x.0).collect::<Vec<_>>(), [cs, en]);
+    let stopy = k.stopy().to_vec();
+    let obraz = stopy.iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+    let mut p = Vec::new();
+    citaj(&mut *k, obraz, usize::MAX, &mut p);
+    // celý zvuk je anglický (výplň 0xE7), každý rámec raz
+    let zvuk = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).unwrap();
+    let zvuku: Vec<&Paket> = p.iter().filter(|x| x.stopa == zvuk).collect();
+    assert_eq!(zvuku.len() as u64, RAMCOV);
+    assert!(zvuku.iter().all(|x| x.data[199] == 0xE7), "len anglický zvuk");
+    // bez zvolenej stopy (alebo stopa nie je zvuková) – poradie jazykov ako stanica (cs)
+    let volba = VolbaZvuku::nova(None);
+    let _k = lyra_prud::volba_zvuku::obal_so_stopou(otvor(), &volba, Some(obraz));
+    assert_eq!(volba.aktualne(), Some(0));
+}

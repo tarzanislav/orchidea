@@ -19,7 +19,7 @@
 //! hostiteľ ich pošle späť ([`UdalostDetailuS3::Deti`], [`UdalostDetailuS3::Obrazok`]).
 
 use super::plagat::{Plagat, rozmaz};
-use super::{AkciaS3, Oznacenie, StopaTitulkov, ZiadostObrazka, meno_jazyka};
+use super::{AkciaS3, Oznacenie, StopaTitulkov, ZiadostObrazka, meno_stopy};
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
 use crate::texty::{self, Jazyk};
@@ -361,6 +361,89 @@ fn rozlisenie(v: &Verzia) -> Option<String> {
     })
 }
 
+/// **H168 (vlastník 9. 12., bod 14):** „Verzia: automaticky“ pri viacerých verziách – **FHD (1080)**, ak nie je,
+/// **HD (720)**, potom najbližšia nižšia; 4K (a vyššie) len keď inej niet (zvoliť ju môže vlastník v okne Verzia).
+/// Medzi rovnako veľkými: bez HDR pred HDR (tone mapping prehrávač nemá), 8 b pred 10 b, preferovaná servera, poradie.
+/// Len verzie v poriadku; jedna verzia (alebo žiadna v poriadku) = `None` (rozhodne server ako doteraz).
+/// Trieda: `resolution_class` servera, inak rozmer videa – šírka rozhoduje (1920 × 800 je FHD), inak výška.
+/// Bez schopností krabičky (obrazovka detailu) – [`poradie_verzii`] s `None`.
+pub fn verzia_automaticky(d: &DetailPolozky) -> Option<usize> {
+    if d.verzie.len() < 2 {
+        return None;
+    }
+    poradie_verzii(d, None).first().copied()
+}
+
+/// **H168 (kontrola H178 D2 – 10-bitový obraz):** verzia sa dá na krabičke prehrať podľa jej schopností (profil
+/// S3): kodek videa, ktorý dekóduje, bitová hĺbka a rozmery najviac jej, HDR len keď ho zobrazí. Verzia bez údajov
+/// o videu = áno (rozhodne server). Denník 02 9. 12. 21:26: `metóda unsupported, dôvody: bit_depth:10`.
+pub fn verzia_hratelna(v: &Verzia, s: &lyra_s3::Schopnosti) -> bool {
+    let Some(p) = v.prudy.iter().find(|p| p.druh == DruhPrudu::Video) else { return true };
+    let Some(kodek) = p.kodek.as_deref().map(|k| k.trim().to_ascii_lowercase()) else { return true };
+    let kodek = match kodek.as_str() {
+        "avc" | "avc1" | "h.264" => "h264".to_string(),
+        "h265" | "h.265" | "hvc1" | "hev1" => "hevc".to_string(),
+        _ => kodek,
+    };
+    let Some(x) = s.video.iter().find(|x| x.kodek.eq_ignore_ascii_case(&kodek)) else { return false };
+    let hdr_verzie = !v.hdr.is_empty() || !p.hdr.is_empty() || p.dv_profil.is_some();
+    p.bitova_hlbka.unwrap_or(8) <= x.max_bitova_hlbka
+        && p.sirka.is_none_or(|w| w <= x.max_sirka.max(1))
+        && p.vyska.is_none_or(|h| h <= x.max_vyska.max(1))
+        && (!hdr_verzie || !x.hdr.is_empty())
+}
+
+/// **H168:** verzie v poriadku v poradí „Verzia: automaticky“ (bod 14 – FHD, HD, nižšia, 4K), so schopnosťami
+/// krabičky `s` (KLÍČ) najprv tie, ktoré sa dajú prehrať ([`verzia_hratelna`]; D2 – 10-bitová FHD až za HD 8 b).
+/// KLÍČ pri plánie `unsupported` skúsi ďalšiu v poradí.
+pub fn poradie_verzii(d: &DetailPolozky, s: Option<&lyra_s3::Schopnosti>) -> Vec<usize> {
+    // 0 = FHD, 1 = HD, 2 = nižšia (menšie číslo = bližšie k HD), 3 = 4K a vyššie, 4 = nevedno
+    let trieda = |v: &Verzia| -> (u8, u32) {
+        let z_textu = v.trieda_rozlisenia.as_deref().map(|t| t.trim().to_ascii_lowercase()).and_then(|t| {
+            Some(match t.as_str() {
+                "4k" | "2160p" | "uhd" | "8k" | "4320p" | "1440p" | "2k" => (3, 0),
+                "1080p" | "1080i" | "fhd" | "fullhd" => (0, 0),
+                "720p" | "hd" => (1, 0),
+                "sd" | "576p" | "576i" | "480p" | "480i" => (2, 1000 - 576),
+                _ => return None,
+            })
+        });
+        if let Some(t) = z_textu {
+            return t;
+        }
+        let video = v.prudy.iter().find(|p| p.druh == DruhPrudu::Video);
+        match (video.and_then(|p| p.sirka), video.and_then(|p| p.vyska)) {
+            (Some(w), _) if w >= 3000 => (3, 0),
+            (Some(w), _) if w >= 1700 => (0, 0),
+            (Some(w), _) if w >= 1200 => (1, 0),
+            (Some(w), _) => (2, 1200u32.saturating_sub(w)),
+            (None, Some(h)) if h >= 2000 => (3, 0),
+            (None, Some(h)) if h >= 1000 => (0, 0),
+            (None, Some(h)) if h >= 700 => (1, 0),
+            (None, Some(h)) => (2, 700u32.saturating_sub(h)),
+            (None, None) => (4, 0),
+        }
+    };
+    let hdr = |v: &Verzia| {
+        !v.hdr.is_empty()
+            || v.prudy
+                .iter()
+                .any(|p| p.druh == DruhPrudu::Video && (!p.hdr.is_empty() || p.dv_profil.is_some()))
+    };
+    let hlbka = |v: &Verzia| {
+        v.prudy.iter().find(|p| p.druh == DruhPrudu::Video).and_then(|p| p.bitova_hlbka).unwrap_or(8) > 8
+    };
+    let preferovana = |v: &Verzia| d.preferovana_verzia.as_deref() != Some(v.id.as_str());
+    let nehratelna = |v: &Verzia| s.is_some_and(|s| !verzia_hratelna(v, s));
+    let mut v: Vec<usize> =
+        (0..d.verzie.len()).filter(|&i| d.verzie[i].stav == StavVerzie::VPoriadku).collect();
+    v.sort_by_key(|&i| {
+        let x = &d.verzie[i];
+        (nehratelna(x), trieda(x), hdr(x), hlbka(x), preferovana(x), i)
+    });
+    v
+}
+
 /// HDR verzie skrátene (HDR10, DV …), bez opakovania.
 fn hdr(v: &Verzia) -> Vec<String> {
     let mut z: Vec<String> = v.hdr.clone();
@@ -604,6 +687,8 @@ impl DetailS3 {
         let d = &self.detail;
         self.zvolena_verzia
             .and_then(|i| d.verzie.get(i))
+            // H168 (bod 14): automaticky = FHD, HD, nižšia (4K len zvolená)
+            .or_else(|| verzia_automaticky(d).and_then(|i| d.verzie.get(i)))
             .or_else(|| d.preferovana_verzia.as_ref().and_then(|id| d.verzie.iter().find(|v| &v.id == id)))
             .or_else(|| d.verzie.first())
     }
@@ -906,10 +991,11 @@ impl DetailS3 {
         let Some(v) = self.detail.verzie.get(i) else { return [Vec::new(), Vec::new()] };
         let mut zvuk = Vec::new();
         for (n, p) in v.prudy.iter().filter(|p| p.druh == DruhPrudu::Zvuk).enumerate() {
-            let mut c = vec![p.jazyk.as_deref().map_or_else(
-                || texty::text_s(j, "s3.detail.stopa_n", &[("n", &(n + 1).to_string())]),
-                meno_jazyka,
-            )];
+            // H168: meno jazyka v jazyku obrazovky, názov stopy len ako doplnok (bod 12)
+            let mut c =
+                vec![meno_stopy(j, p.jazyk.as_deref(), p.nazov.as_deref()).unwrap_or_else(|| {
+                    texty::text_s(j, "s3.detail.stopa_n", &[("n", &(n + 1).to_string())])
+                })];
             if let Some(k) = kodek_zvuku(p.kodek.as_deref(), p.profil.as_deref(), p.priestorovy.as_deref()) {
                 c.push(match p.kanaly {
                     Some(n) => format!("{k} {}", kanaly(n)),
@@ -919,27 +1005,20 @@ impl DetailS3 {
             if p.komentar {
                 c.push(texty::text(j, "s3.detail.komentar").to_string());
             }
-            if let Some(nz) = p.nazov.as_deref().filter(|t| !t.trim().is_empty()) {
-                c.push(nz.to_string());
-            }
             zvuk.push((c.join(" · "), StopaOkna::Zvuk(p.index.unwrap_or(n as u32))));
         }
         let mut titulky =
             vec![(texty::text(j, "s3.detail.titulky_vypnute").to_string(), StopaOkna::TitulkyVypnute)];
         let popis_titulkov =
             |jazyk: Option<&str>, vynutene: bool, sdh: bool, nazov: Option<&str>, n: usize| {
-                let mut c = vec![jazyk.map_or_else(
-                    || texty::text_s(j, "s3.detail.stopa_n", &[("n", &(n + 1).to_string())]),
-                    meno_jazyka,
-                )];
+                let mut c = vec![meno_stopy(j, jazyk, nazov).unwrap_or_else(|| {
+                    texty::text_s(j, "s3.detail.stopa_n", &[("n", &(n + 1).to_string())])
+                })];
                 if vynutene {
                     c.push(texty::text(j, "s3.detail.vynutene").to_string());
                 }
                 if sdh {
                     c.push(texty::text(j, "s3.detail.sdh").to_string());
-                }
-                if let Some(nz) = nazov.filter(|t| !t.trim().is_empty()) {
-                    c.push(nz.to_string());
                 }
                 c.join(" · ")
             };
@@ -1658,6 +1737,11 @@ impl DetailS3 {
             return self.zvolena_verzia;
         }
         let d = &self.detail;
+        // H168 (bod 14): stopy zvolené pre automatickú verziu (FHD, HD, nižšia); bez volieb Prehrať bez verzie –
+        // automatickú verziu vyberie hostiteľ (KLÍČ) aj pre diely seriálu a Prehrať mimo detailu
+        if let Some(a) = verzia_automaticky(d).filter(|a| self.stopy.contains_key(a)) {
+            return Some(a);
+        }
         let pref = d
             .preferovana_verzia
             .as_ref()
@@ -1699,7 +1783,14 @@ impl DetailS3 {
                         // štítky kvality ukazujú zvolenú verziu
                         let zamerany = self.druhy[self.tlacidlo];
                         self.rozloz();
-                        self.tlacidlo = self.druhy.iter().position(|d| *d == zamerany).unwrap_or(0);
+                        // H168 (vlastník 9. 12., bod 16): po výbere verzie zameranie na Prehrať (aj „Pokračovať“)
+                        self.tlacidlo = self
+                            .druhy
+                            .iter()
+                            .position(|d| *d == DruhTlacidla::Prehrat)
+                            .or_else(|| self.druhy.iter().position(|d| *d == zamerany))
+                            .unwrap_or(0);
+                        self.zona = Zona::Tlacidla;
                     }
                     Kluc::Spat => self.okno = OknoDetailu::Ziadne,
                     _ => return AkciaS3::Nic,

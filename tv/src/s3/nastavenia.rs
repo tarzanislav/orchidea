@@ -271,7 +271,7 @@ impl NastaveniaS3 {
     fn moznosti(&self, j: Jazyk, r: RiadokNastaveni) -> (Vec<String>, usize) {
         let jazyky = |prazdny: &str, vybrany: &Option<String>| {
             let mut v = vec![texty::text(j, prazdny).to_string()];
-            v.extend(JAZYKY.iter().map(|k| meno_jazyka(k)));
+            v.extend(JAZYKY.iter().map(|k| meno_jazyka(j, k)));
             let i = vybrany.as_deref().and_then(|k| JAZYKY.iter().position(|x| *x == k)).map_or(0, |i| i + 1);
             (v, i)
         };

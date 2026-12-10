@@ -2937,7 +2937,7 @@ fn relacia_iptv(
                     let mut ine_vod = Vec::new();
                     let mut titulky = Vec::new();
                     let (koniec, odlozene, _) =
-                        prehraj_s3(&u, vstup, odosli, Some(&riadky_tx), &mut ine_vod, &mut titulky);
+                        prehraj_s3(&u, vstup, odosli, Some(&riadky_tx), &mut ine_vod, &mut titulky, false);
                     println!("PREHRAVANIE 0");
                     zaciatok = std::time::Instant::now();
                     if let (Some(t), Some(d)) = (hlasit, u.dlzka_ms) {
@@ -3662,6 +3662,15 @@ fn riadok_prehravaca_pre_vlakno(r: &str) -> bool {
         || r.trim() == "S3_DALSI"
 }
 
+/// **H168 (kontrola H178 d4):** nová úloha je ten istý film (zmena stopy, nová relácia HLS od polohy), nie ďalší
+/// diel – rovnaký názov a podnázov pre OSD a rovnaká dĺžka (diel seriálu má iný podnázov „S1 E2 · …“).
+fn ten_isty_film(stara: &lyra_prud::UlohaS3, nova: &lyra_prud::UlohaS3) -> bool {
+    stara.dlzka_ms.is_some()
+        && stara.dlzka_ms == nova.dlzka_ms
+        && stara.popis.nazov == nova.popis.nazov
+        && stara.popis.podnazov == nova.popis.podnazov
+}
+
 /// R447: súbor titulkov na vstup prehrávača (`S3_TITULKY_SUBOR`, D 684dec2); do záznamu id a dĺžka.
 fn zapis_titulky_prehravacu(w: &mut dyn std::io::Write, t: &crate::s3::SuborTitulkov) {
     match lyra_prud::s3::zapis_titulky(w, &t.id, &t.bajty) {
@@ -3719,6 +3728,8 @@ fn prehraj_s3(
     ine: &mut Vec<Vstup>,
     // R447: na vstupe titulky pre tento prehrávač (hneď po úlohe), na výstupe titulky pre ďalší
     titulky: &mut Vec<crate::s3::SuborTitulkov>,
+    // H168 (kontrola H178 d4): nová úloha toho istého filmu (zmena stopy) – režim obrazovky smie ostať
+    ten_isty_film: bool,
 ) -> (bool, Vec<crate::s3::SpravaS3>, Option<lyra_prud::UlohaS3>) {
     use std::io::{BufRead, Write};
     use std::process::{Command, Stdio};
@@ -3763,6 +3774,9 @@ fn prehraj_s3(
     // predošlého (`FILM_VYSLEDOK … stav=ok`) počká na otvorenie (najviac 30 s + rezerva), nie len 20 s. Bez čakajúcej
     // otázky poistky riadok nič nerobí a do záznamu nejde.
     println!("TV {}", crate::prehravac_prud::riadok_otvarania());
+    if ten_isty_film {
+        let _ = writeln!(vstup_prehravaca, "{}", crate::kms::RIADOK_PONECHAJ_REZIM);
+    }
     for t in titulky.drain(..) {
         zapis_titulky_prehravacu(&mut vstup_prehravaca, &t);
     }
@@ -3856,6 +3870,9 @@ fn prehraj_s3(
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
                 zastavit_od.get_or_insert_with(std::time::Instant::now);
             }
+            // H168: riadky vlákna S3 do denníka hneď (zmena stopy, titulky) – predtým až po filme a s časom konca
+            // filmu (9. 12.: „zmena stopy“ z 20:49 v denníku o 20:54:52)
+            Ok(Vstup::S3(crate::s3::SpravaS3::Zaznam(z))) => println!("TV {z}"),
             Ok(Vstup::S3(sprava)) => odlozene.push(sprava),
             Ok(
                 x @ (Vstup::Pocasie(_)
@@ -4893,7 +4910,7 @@ fn relacia_doplnkov(
                     let mut ine_prud = Vec::new();
                     let mut titulky = Vec::new();
                     let (koniec, s3, _) =
-                        prehraj_s3(&u, vstup, odosli, Some(&riadky_tx), &mut ine_prud, &mut titulky);
+                        prehraj_s3(&u, vstup, odosli, Some(&riadky_tx), &mut ine_prud, &mut titulky, false);
                     println!("PREHRAVANIE 0");
                     if let Some(p) = pozrete {
                         let riadky: Vec<String> = riadky_rx
@@ -5846,14 +5863,31 @@ fn beh(
                         let mut uloha = uloha;
                         let mut odlozene = Vec::new();
                         let mut titulky = Vec::new();
+                        let mut ten_isty = false;
                         let koniec_vstupu = loop {
-                            let (k, mut odl, dalsia) =
-                                prehraj_s3(&uloha, vstup, odosli, s3_vlakno.as_ref(), &mut ine, &mut titulky);
+                            let (k, mut odl, dalsia) = prehraj_s3(
+                                &uloha,
+                                vstup,
+                                odosli,
+                                s3_vlakno.as_ref(),
+                                &mut ine,
+                                &mut titulky,
+                                ten_isty,
+                            );
                             odlozene.append(&mut odl);
                             match dalsia {
                                 // R439: ďalší diel – nový proces prehrávača (H70: nie po tlačidle Domov)
                                 Some(u) if !k && !DOMOV_POCAS_FILMU.load(Ordering::Relaxed) => {
-                                    println!("TV S3: ďalší diel – nový prehrávač");
+                                    // H168: aj zmena stopy (HLS, iný kodek zvuku) a nový plán strážcu posunu
+                                    ten_isty = ten_isty_film(&uloha, &u);
+                                    println!(
+                                        "TV S3: nová úloha ({}) – nový prehrávač",
+                                        if ten_isty {
+                                            "ten istý film – zmena stopy"
+                                        } else {
+                                            "ďalší diel"
+                                        }
+                                    );
                                     uloha = u;
                                 }
                                 _ => break k,
@@ -7178,6 +7212,22 @@ fn spusti_tv(po_hybride: bool, po_merani: bool) -> std::io::Result<Tv> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H168 (kontrola H178 d4):** režim obrazovky predošlého prehrávača smie ostať len pri tom istom filme (zmena
+    /// stopy) – ďalší diel seriálu (iný podnázov) nie.
+    #[test]
+    fn h168_ten_isty_film_nie_dalsi_diel() {
+        let u = |podnazov: &str, dlzka: u64| {
+            let t = format!(
+                "S3_ULOHA verzia=1 hls=1 dlzka_ms={dlzka} pokracovat_ms=- posun_prudu_ms=- dalsi=1\n\
+                 S3_NAZOV nazov=Seri%C3%A1l podnazov={podnazov}\nS3_ADRESA http://a/b.m3u8?sig=x\nS3_KONIEC\n"
+            );
+            lyra_prud::UlohaS3::citaj(&mut std::io::Cursor::new(t.into_bytes())).unwrap()
+        };
+        assert!(ten_isty_film(&u("S1%20E1", 1_000), &u("S1%20E1", 1_000)), "zmena stopy");
+        assert!(!ten_isty_film(&u("S1%20E1", 1_000), &u("S1%20E2", 1_000)), "ďalší diel");
+        assert!(!ten_isty_film(&u("S1%20E1", 1_000), &u("S1%20E1", 2_000)), "iná dĺžka");
+    }
 
     /// **H162:** dlaždica servera médií (S3) po poliach – zberač > karta `S3/…` > katalóg; zmena balíka zberača
     /// prekreslí dlaždicu (nové meno, Domov vráti prekreslenie), „nič“ vráti kartu, bez karty katalóg.

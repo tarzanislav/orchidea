@@ -813,16 +813,16 @@ impl KniznicaS3 {
         let mut v = vec![texty::text(j, self.triedenie.kluc(self.opacne)).to_string()];
         for f in Filter::VSETKY {
             if let Some(h) = self.filtre.hodnota(f) {
-                v.push(format!("{} – {}", texty::text(j, f.kluc()), Self::meno_hodnoty(f, h)));
+                v.push(format!("{} – {}", texty::text(j, f.kluc()), Self::meno_hodnoty(j, f, h)));
             }
         }
         v.join(", ")
     }
 
     /// Meno hodnoty filtra na obrazovke (jazyk menom, ostatné ako sú).
-    fn meno_hodnoty(f: Filter, h: &str) -> String {
+    fn meno_hodnoty(j: texty::Jazyk, f: Filter, h: &str) -> String {
         match f {
-            Filter::JazykZvuku | Filter::JazykTitulkov => super::meno_jazyka(h),
+            Filter::JazykZvuku | Filter::JazykTitulkov => super::meno_jazyka(j, h),
             _ => h.to_string(),
         }
     }
@@ -1224,7 +1224,7 @@ impl KniznicaS3 {
             Filter::Krajina => s_hodnotami(&mut v, &self.krajiny_pozname(), &fi.krajina),
             Filter::JazykZvuku | Filter::JazykTitulkov => {
                 let jazyky = &super::nastavenia::JAZYKY;
-                v.extend(jazyky.iter().map(|k| super::meno_jazyka(k)));
+                v.extend(jazyky.iter().map(|k| super::meno_jazyka(j, k)));
                 fi.hodnota(f)
                     .as_deref()
                     .and_then(|k| jazyky.iter().position(|x| *x == k))
