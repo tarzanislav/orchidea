@@ -4125,7 +4125,7 @@ struct VlaknoS3<M> {
     nahlady_znova: bool,
     /// **H171:** `GET /setup` zlyhal dočasne (sieť, čas, 408, 429, 5xx) – kedy; ďalšia otázka pri obrázkoch po
     /// [`NAHLADY_PO_CHYBE`] (nie až po [`NAHLADY_ZNOVA_PO`] a novom otvorení S3)
-    nahlady_chyba: Option<Instant>,
+    nahlady_chyba: Option<(Instant, Duration)>,
     /// stiahnuté obrázky (bajty) – ten istý plagát sa znova nesťahuje
     pamat_obrazkov: PamatObrazkov,
     /// H71: pamäť domova servera (spoločná s hostiteľom – otvorenie S3 bez čakania)
@@ -4368,7 +4368,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     fn zisti_nahlady(&mut self) {
         use lyra_s3::SirkyServera;
         // H171: po dočasnej chybe znova o [`NAHLADY_PO_CHYBE`] (predtým až nové pripojenie alebo otvorenie po 10 min)
-        let po_chybe = self.nahlady_chyba.is_some_and(|t| t.elapsed() >= NAHLADY_PO_CHYBE);
+        let po_chybe = self.nahlady_chyba.is_some_and(|(t, d)| t.elapsed() >= d);
         if self.nahlady_od.is_some() && !self.nahlady_znova && !po_chybe {
             return;
         }
@@ -4395,10 +4395,14 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     lyra_s3::Chyba::Server(p) => format!("HTTP {}", p.stav),
                     e => druh_chyby(e).to_string(),
                 };
-                // H171: dočasná chyba – znova o 30 s (pri ďalších obrázkoch), medzitým karta alebo sondovanie
+                // H171: dočasná chyba – znova o 30 s (pri ďalších obrázkoch), medzitým karta alebo sondovanie; H176 d7:
+                // ďalšia chyba za sebou zdvojnásobí odstup až po [`NAHLADY_ZNOVA_PO`] (nedostupný server nezdrží každú
+                // dávku obrázkov a nepíše riadok každých 30 s)
                 let znova = if docasna_chyba_nahladov(&e) {
-                    self.nahlady_chyba = Some(Instant::now());
-                    format!("; znova o {} s", NAHLADY_PO_CHYBE.as_secs())
+                    let odstup =
+                        self.nahlady_chyba.map_or(NAHLADY_PO_CHYBE, |(_, d)| (d * 2).min(NAHLADY_ZNOVA_PO));
+                    self.nahlady_chyba = Some((Instant::now(), odstup));
+                    format!("; znova o {} s", odstup.as_secs())
                 } else {
                     self.nahlady_chyba = None;
                     String::new()
@@ -15090,10 +15094,25 @@ mod skusky {
         *setup.lock().unwrap() = Some(r#"{"image_widths":[200,400,800,1280,1920]}"#.into());
         v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
         assert_eq!(setupov(&log), 1);
-        // po 30 s – znova; náhľady hneď (záznam z karty „nejdú“ neplatí)
-        v.nahlady_chyba = Some(Instant::now() - NAHLADY_PO_CHYBE);
+        // H176 d7: ďalšia dočasná chyba za sebou – odstup 60 s, potom 120 s … najviac 600 s
+        for (n, odstup) in [(2, 60), (3, 120), (4, 240), (5, 480), (6, 600), (7, 600)] {
+            *setup.lock().unwrap() = Some("!siet".into());
+            v.nahlady_chyba = v.nahlady_chyba.map(|(_, d)| (Instant::now() - d, d));
+            v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
+            assert_eq!(setupov(&log), n);
+            assert!(
+                zaznam.lock().unwrap().last().is_some_and(|r| r.ends_with(&format!("; znova o {odstup} s"))),
+                "{:?}",
+                zaznam.lock().unwrap().last()
+            );
+            v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
+            assert_eq!(setupov(&log), n, "pred odstupom nie");
+        }
+        // po odstupe – znova; náhľady hneď (záznam z karty „nejdú“ neplatí)
+        *setup.lock().unwrap() = Some(r#"{"image_widths":[200,400,800,1280,1920]}"#.into());
+        v.nahlady_chyba = v.nahlady_chyba.map(|(_, d)| (Instant::now() - d, d));
         let z = v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
-        assert_eq!(setupov(&log), 2, "po dočasnej chybe znova");
+        assert_eq!(setupov(&log), 8, "po dočasnej chybe znova");
         assert_eq!(w_147(&z[0]).as_deref(), Some("200"), "{:?}", z[0].adresy.len());
         assert_eq!(
             zaznam.lock().unwrap().last().map(String::as_str),
@@ -15108,7 +15127,7 @@ mod skusky {
         *setup.lock().unwrap() = None;
         v.klient = None;
         v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
-        assert_eq!(setupov(&log), 3);
+        assert_eq!(setupov(&log), 9);
         assert!(v.nahlady_chyba.is_none(), "404 nie je dočasná");
         assert!(
             zaznam
