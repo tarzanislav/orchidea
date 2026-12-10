@@ -58,6 +58,18 @@ pub struct Tema {
     pub chyba: Farba,
     /// sila tieňa pod plávajúcimi prvkami (krytie jednej vrstvy 0–255)
     pub tien: u8,
+    /// **H174:** sviatočná varianta témy (vianočné ozdoby v pozadí, znak s hviezdou, zlatý rámik zamerania)
+    pub sviatok: Sviatok,
+}
+
+/// **H174 (vlastník 9. 12. 22:31):** sviatočná varianta témy – terajšie prostredie ostáva, pribudnú doplnky
+/// (`crate::ozdoby`). Farby obsahu sa nemenia, len rámik zamerania.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Sviatok {
+    #[default]
+    Ziadny,
+    /// vianočný vzhľad (Zimná orchidea) – od 1. adventnej nedele do 7. 1.
+    Vianoce,
 }
 
 /// Tmavá – predvolená (schválená vlastníkom 28. 11. 2026).
@@ -87,6 +99,7 @@ pub const NOC: Tema = Tema {
     hviezda: 0xF2C14E,
     chyba: 0xFF7A70,
     tien: 7,
+    sviatok: Sviatok::Ziadny,
 };
 
 /// Svetlá teplá – plátno, teplá sivobéžová, nie biela.
@@ -116,6 +129,7 @@ pub const LAN: Tema = Tema {
     hviezda: 0x8F5E06,
     chyba: 0xA3221B,
     tien: 4,
+    sviatok: Sviatok::Ziadny,
 };
 
 /// Svetlá chladná – sivá ako hmla, nie biela.
@@ -145,6 +159,7 @@ pub const HMLA: Tema = Tema {
     hviezda: 0x94630A,
     chyba: 0xA3221B,
     tien: 4,
+    sviatok: Sviatok::Ziadny,
 };
 
 /// Polotmavá – stredná sivá na denné svetlo (obývačka s TV cez deň).
@@ -174,6 +189,7 @@ pub const SUMRAK: Tema = Tema {
     hviezda: 0xF5CC66,
     chyba: 0xFFB0A8,
     tien: 8,
+    sviatok: Sviatok::Ziadny,
 };
 
 /// Vysoký kontrast – prístupnosť (text aspoň 7 : 1, WCAG 2.2 AAA), výrazné okraje a žltý rámik zamerania.
@@ -203,6 +219,7 @@ pub const TRN: Tema = Tema {
     hviezda: 0xFFD24D,
     chyba: 0xFF9C94,
     tien: 0,
+    sviatok: Sviatok::Ziadny,
 };
 
 /// Čierna – pre OLED televízory a obrazovky (čierny bod nesvieti: menej energie a tepla – chladný systém).
@@ -232,10 +249,58 @@ pub const POLNOC: Tema = Tema {
     hviezda: 0xF2C14E,
     chyba: 0xFF7A70,
     tien: 0,
+    sviatok: Sviatok::Ziadny,
 };
 
 /// Všetky témy v poradí ponuky (prvá je predvolená).
 pub const TEMY: [&Tema; 6] = [&NOC, &LAN, &HMLA, &SUMRAK, &TRN, &POLNOC];
+
+/// **H174:** vianočný rámik zamerania v tmavých témach – teplé svetlé zlato (iné ako `hviezda` každej témy aj ako
+/// zlatá ozdôb, aby skúška „práve jeden rámik“ rámik rozoznala); kontrast voči okoliu, ploche aj prvku ≥ 5,8 : 1.
+pub const ZAMERANIE_VIANOCE_TMAVE: Farba = 0xFFD36B;
+/// **H174:** vianočný rámik zamerania vo svetlých témach – tmavé zlato (≥ 4,4 : 1 voči okoliu, ≥ 5,4 : 1 voči ploche).
+pub const ZAMERANIE_VIANOCE_SVETLE: Farba = 0x6E4700;
+
+/// Vianočná Noc – predvolená téma TV so zlatým rámikom a ozdobami.
+pub const NOC_VIANOCE: Tema =
+    Tema { meno: "Noc (Vianoce)", zameranie: ZAMERANIE_VIANOCE_TMAVE, sviatok: Sviatok::Vianoce, ..NOC };
+pub const LAN_VIANOCE: Tema =
+    Tema { meno: "Ľan (Vianoce)", zameranie: ZAMERANIE_VIANOCE_SVETLE, sviatok: Sviatok::Vianoce, ..LAN };
+pub const HMLA_VIANOCE: Tema =
+    Tema { meno: "Hmla (Vianoce)", zameranie: ZAMERANIE_VIANOCE_SVETLE, sviatok: Sviatok::Vianoce, ..HMLA };
+pub const SUMRAK_VIANOCE: Tema = Tema {
+    meno: "Súmrak (Vianoce)",
+    zameranie: ZAMERANIE_VIANOCE_TMAVE,
+    sviatok: Sviatok::Vianoce,
+    ..SUMRAK
+};
+/// Tŕň (prístupnosť) si nechá žltý rámik – len ozdoby mimo obsahu.
+pub const TRN_VIANOCE: Tema = Tema { meno: "Tŕň (Vianoce)", sviatok: Sviatok::Vianoce, ..TRN };
+pub const POLNOC_VIANOCE: Tema = Tema {
+    meno: "Polnoc (Vianoce)",
+    zameranie: ZAMERANIE_VIANOCE_TMAVE,
+    sviatok: Sviatok::Vianoce,
+    ..POLNOC
+};
+
+/// **H174:** vianočné varianty tém v poradí [`TEMY`].
+pub const VIANOCNE: [&Tema; 6] =
+    [&NOC_VIANOCE, &LAN_VIANOCE, &HMLA_VIANOCE, &SUMRAK_VIANOCE, &TRN_VIANOCE, &POLNOC_VIANOCE];
+
+/// Poradie témy `t` (bežnej aj vianočnej) v [`TEMY`]; neznáma = 0 (Noc).
+fn poradie(t: &Tema) -> usize {
+    TEMY.iter().chain(VIANOCNE.iter()).position(|x| x.meno == t.meno).map_or(0, |i| i % TEMY.len())
+}
+
+/// **H174:** vianočná varianta témy `t` (z vianočnej tá istá).
+pub fn vianocna(t: &Tema) -> &'static Tema {
+    VIANOCNE[poradie(t)]
+}
+
+/// **H174:** bežná téma k téme `t` (z bežnej tá istá).
+pub fn bezna(t: &Tema) -> &'static Tema {
+    TEMY[poradie(t)]
+}
 
 /// Téma podľa tvorivého mena (zapamätaná voľba v nastaveniach); neznáme meno = predvolená.
 pub fn podla_mena(meno: &str) -> &'static Tema {
@@ -303,6 +368,29 @@ mod skusky {
             let c = crate::kontrast::sytost(t.okolie);
             assert!(c <= 2.0, "téma {}: okolie #{:06X} má C*ab {c:.2}", t.meno, t.okolie);
         }
+    }
+
+    /// H174: vianočná varianta sa od bežnej líši len menom, rámikom zamerania (okrem Tŕňa) a príznakom; rámik nie
+    /// je zhodný so žiadnou inou farbou témy (skúška „práve jeden rámik“ hľadá presnú farbu).
+    #[test]
+    fn h174_vianocne_varianty() {
+        for (b, v) in TEMY.iter().zip(VIANOCNE) {
+            assert_eq!(v.sviatok, Sviatok::Vianoce);
+            assert_eq!(b.sviatok, Sviatok::Ziadny);
+            assert_eq!(Tema { meno: b.meno, zameranie: b.zameranie, sviatok: Sviatok::Ziadny, ..*v }, **b);
+            assert_eq!(vianocna(b), v);
+            assert_eq!(vianocna(v), v);
+            assert_eq!(bezna(v), *b);
+            assert_eq!(bezna(b), *b);
+            assert_ne!(v.meno, b.meno);
+            if !v.vysoky_kontrast {
+                assert_ne!(v.zameranie, b.zameranie, "{}", v.meno);
+            }
+            for f in [v.hviezda, v.akcent, v.akcent_v_texte, v.uspech, v.chyba, v.text, v.text_druhy] {
+                assert_ne!(v.zameranie, f, "{}: rámik má farbu inej úlohy", v.meno);
+            }
+        }
+        assert_eq!(podla_mena("Noc (Vianoce)"), &NOC, "vianočná téma sa neukladá – meno nájde bežnú Noc");
     }
 
     #[test]

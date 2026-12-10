@@ -43,6 +43,7 @@ use crate::navigacia::Obdlznik;
 use crate::s3::detail::skrat;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
+use crate::vianoce::VolbaVianoc;
 use orchidea_lokalizacia::{KalendarMien, cislo, datum_cislami};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
@@ -210,6 +211,8 @@ pub struct UdajeSystemu {
     pub meno_sledovania: Option<String>,
     /// šetrič obrazovky (vlastník 7. 12. – rodinný album)
     pub setric: NastaveniaSetrica,
+    /// H174: vianočný vzhľad (Automaticky / Vždy / Nikdy)
+    pub vianoce: VolbaVianoc,
 }
 
 impl Default for UdajeSystemu {
@@ -233,6 +236,7 @@ impl Default for UdajeSystemu {
             api_sledovanie: None,
             meno_sledovania: None,
             setric: NastaveniaSetrica::default(),
+            vianoce: VolbaVianoc::default(),
         }
     }
 }
@@ -269,6 +273,8 @@ pub enum PrikazSystemu {
     Setric(NastaveniaSetrica),
     /// **H173:** šetrič hneď (riadok „Vyskúšať šetrič“) – kláves ho ukončí a vráti Nastavenia
     SetricUkazka,
+    /// H174: vianočný vzhľad – hostiteľ uloží voľbu a hneď vymení tému (zlatý rámik, ozdoby)
+    Vianoce(VolbaVianoc),
     Zavriet,
 }
 
@@ -316,6 +322,8 @@ pub enum RiadokSystemu {
     ApiTmdb,
     /// H68: služba sledovania
     ApiSledovanie,
+    /// H174: vianočný vzhľad (skupina Vzhľad)
+    Vianoce,
     /// šetrič obrazovky: druh, po koľkých minútach, interval fotiek, prelínanie, hodiny
     SetricDruh,
     SetricPo,
@@ -348,6 +356,7 @@ impl RiadokSystemu {
             RiadokSystemu::ApiTelefon => "nastavenia.api.telefon",
             RiadokSystemu::ApiTmdb => "nastavenia.api.tmdb",
             RiadokSystemu::ApiSledovanie => "nastavenia.api.sledovanie",
+            RiadokSystemu::Vianoce => "nastavenia.vianoce",
             RiadokSystemu::SetricDruh => "nastavenia.setric.druh",
             RiadokSystemu::SetricPo => "nastavenia.setric.po",
             RiadokSystemu::SetricInterval => "nastavenia.setric.interval",
@@ -530,6 +539,9 @@ impl NastaveniaSystemu {
             p.push(Prvok::Nadpis("nastavenia.skupina.zvuk"));
             p.push(Prvok::Riadok(R::VystupZvuku));
         }
+        // H174: vzhľad – vianočný vzhľad (Automaticky / Vždy / Nikdy)
+        p.push(Prvok::Nadpis("nastavenia.skupina.vzhlad"));
+        p.push(Prvok::Riadok(R::Vianoce));
         // šetrič obrazovky (vlastník 7. 12. – rodinný album): pri albume aj interval, prelínanie a hodiny
         p.push(Prvok::Nadpis("nastavenia.skupina.setric"));
         p.push(Prvok::Riadok(R::SetricDruh));
@@ -816,6 +828,10 @@ impl NastaveniaSystemu {
                 u.vystupy_zvuku.iter().map(|v| text_vystupu(j, v)).collect(),
                 u.vystup_zvuku.min(u.vystupy_zvuku.len() - 1),
             ),
+            RiadokSystemu::Vianoce => (
+                VolbaVianoc::VSETKY.iter().map(|v| texty::text(j, v.kluc_textu()).to_string()).collect(),
+                VolbaVianoc::VSETKY.iter().position(|v| *v == u.vianoce).unwrap_or(0),
+            ),
             RiadokSystemu::SetricDruh => (
                 DruhSetrica::VSETKY.iter().map(|d| texty::text(j, d.kluc()).to_string()).collect(),
                 DruhSetrica::VSETKY.iter().position(|d| *d == u.setric.druh).unwrap_or(0),
@@ -1054,6 +1070,10 @@ impl NastaveniaSystemu {
                 let o = OstrostRozhrania::VSETKY[i.min(1)];
                 u.ostrost_4k = Some(o);
                 PrikazSystemu::Ostrost4k(o)
+            }
+            RiadokSystemu::Vianoce => {
+                u.vianoce = VolbaVianoc::VSETKY[i.min(VolbaVianoc::VSETKY.len() - 1)];
+                PrikazSystemu::Vianoce(u.vianoce)
             }
             RiadokSystemu::SetricDruh
             | RiadokSystemu::SetricPo

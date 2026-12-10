@@ -23,6 +23,9 @@ pub fn pas(o: Obdlznik, m: f32, sirka: usize, vyska: usize) -> Option<(usize, us
     (x0 == 0 && y0 == 0 && x1 > 0 && y1 > 0).then_some((x1, y1))
 }
 
+/// H174: kľúč podložiek v pamäti – `LaveMenu::kluc_podloziek` a meno témy.
+type KlucPodloziek = ((bool, bool, bool), &'static str);
+
 /// Pás ľavého menu v bodoch plátna: obsah obrazovky bez menu, obsah s podložkami menu (podľa kľúča podložiek) a
 /// plátno pásu, na ktoré sa pri pohybe v menu kreslí. Len pás, nie celá obrazovka – menej kopírovania a pamäte;
 /// plátno ostáva (aj pamäť znakov písma).
@@ -34,8 +37,9 @@ pub struct PasMenu {
     plna: (usize, usize),
     /// obsah obrazovky (bez menu) v páse, body po riadkoch
     obsah: Vec<u32>,
-    /// H57: obsah s podložkami menu a kľúč podložiek (`LaveMenu::kluc_podloziek`), pre ktorý platí
-    podlozky: Option<((bool, bool, bool), Vec<u32>)>,
+    /// H57: obsah s podložkami menu a kľúč podložiek (`LaveMenu::kluc_podloziek`, H174: a meno témy – vianočná
+    /// téma má iné pozadie), pre ktorý platí
+    podlozky: Option<(KlucPodloziek, Vec<u32>)>,
     k: Kreslic,
     /// H57: koľkokrát sa podložky kreslili (skúšky – podložky z pamäte)
     #[cfg(test)]
@@ -88,7 +92,7 @@ impl PasMenu {
         if pas(menu.oblast(), self.k.mierka, self.plna.0, self.plna.1) != Some((self.sirka, self.vyska)) {
             return None;
         }
-        let kluc = menu.kluc_podloziek();
+        let kluc = (menu.kluc_podloziek(), v.tema.meno);
         match &self.podlozky {
             Some((kl, body)) if *kl == kluc => self.k.p.body.copy_from_slice(body),
             _ => {

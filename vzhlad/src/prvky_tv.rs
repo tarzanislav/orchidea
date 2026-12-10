@@ -414,6 +414,7 @@ pub fn pozadie_domova(k: &mut Kreslic, t: &Tema, p: PozadieDomova, obraz: Option
         akcent: t.akcent,
         tmava: t.tmava,
         vysoky_kontrast: t.vysoky_kontrast,
+        sviatok: t.sviatok,
         mierka: k.mierka.to_bits(),
         sirka: k.p.sirka,
         vyska: k.p.vyska,
@@ -438,6 +439,8 @@ struct KlucPozadia {
     akcent: Farba,
     tmava: bool,
     vysoky_kontrast: bool,
+    /// H174: vianočná varianta má v pozadí snehový rám
+    sviatok: crate::tema::Sviatok,
     mierka: u32,
     sirka: usize,
     vyska: usize,
@@ -469,6 +472,15 @@ fn pozadie_z_obrazu(k: &mut Kreslic, t: &Tema, o: Obrazok) {
     k.clona(0.0, 0.0, w, h, zaklad, a.max(150));
     // vlastník 12:43: celé pozadie „iba trošíčku tmavšie“ – o 8 %
     k.clona(0.0, 0.0, w, h, 0x000000, 20);
+    ozdoby_pozadia(k, t);
+}
+
+/// **H174:** vianočná varianta témy – snehový rám (vločky mimo plochy akcie a závej) do pozadia; kreslí sa s ním,
+/// teda raz (farebné pozadie je v pamäti `POZADIE`).
+fn ozdoby_pozadia(k: &mut Kreslic, t: &Tema) {
+    if t.sviatok == crate::tema::Sviatok::Vianoce {
+        crate::ozdoby::ram_so_snehom(k, t);
+    }
 }
 
 /// Farebné pozadie: prechod, mäkká žiara akcentu zľava hore a jemné stmavenie.
@@ -505,6 +517,7 @@ fn pozadie_farebne(k: &mut Kreslic, t: &Tema) {
     }
     // vlastník 12:43: celé pozadie „iba trošíčku tmavšie“ – o 8 %
     k.clona(0.0, 0.0, w, h, 0x000000, 20);
+    ozdoby_pozadia(k, t);
 }
 
 /// Panel ako jemné sklo (nie sivá plocha): mierne svetlejšia výplň s nádychom pozadia, svetlý lem hore a mäkký tieň
@@ -889,5 +902,35 @@ mod skusky {
                 assert!(a.p.body == b.p.body && b.p.body == c.p.body, "{} {mierka}", t.meno);
             }
         }
+    }
+
+    /// H174: vianočné pozadie je v pamäti samostatne (kľúč `sviatok`) – po vianočnom bežné bod po bode ako čerstvé,
+    /// vianočné sa líši len v páse rámu (mimo plochy akcie s odstupom).
+    #[test]
+    fn h174_vianocne_pozadie_v_pamati() {
+        use crate::tema::{NOC, NOC_VIANOCE};
+        let mierka = 0.5;
+        POZADIE.with(|c| *c.borrow_mut() = None);
+        let mut cerstve = Kreslic::novy(1920.0, 1080.0, mierka, 0);
+        pozadie_farebne(&mut cerstve, &NOC);
+        let mut v = Kreslic::novy(1920.0, 1080.0, mierka, 0);
+        pozadie_domova(&mut v, &NOC_VIANOCE, PozadieDomova::Farebne, None);
+        let mut b = Kreslic::novy(1920.0, 1080.0, mierka, 0);
+        pozadie_domova(&mut b, &NOC, PozadieDomova::Farebne, None);
+        assert!(b.p.body == cerstve.p.body, "bežné po vianočnom");
+        let p = crate::ozdoby::PasyRamu::pre(1920.0, 1080.0);
+        let w = v.p.sirka;
+        let mut ine = 0;
+        for (i, (x, y)) in v.p.body.iter().zip(&b.p.body).enumerate() {
+            if x != y {
+                ine += 1;
+                let (bx, by) = ((i % w) as f32 / mierka, (i / w) as f32 / mierka);
+                assert!(
+                    bx <= p.vlavo + 4.0 || bx >= p.vpravo - 4.0 || by <= p.hore + 4.0 || by >= p.dole - 4.0,
+                    "ozdoba v ({bx}, {by})"
+                );
+            }
+        }
+        assert!(ine > 1000, "rám nie je vidieť ({ine} bodov)");
     }
 }

@@ -32,6 +32,10 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("domov.vypnut_ano", "Vypnout", "Vypnúť", "Turn off"),
     ("domov.vypnut_nie", "Zrušit", "Zrušiť", "Cancel"),
     ("domov.meniny", "Svátek: {mena}", "Meniny: {mena}", "Name day: {mena}"),
+    // H174: pozdravy vianočného vzhľadu (riadok menín)
+    ("sviatok.vianoce", "Veselé Vánoce", "Veselé Vianoce", "Merry Christmas"),
+    ("sviatok.novy_rok", "Šťastný nový rok", "Šťastný nový rok", "Happy New Year"),
+    ("sviatok.traja_krali", "Tři králové", "Traja králi", "Epiphany"),
     // dátum na Domove (bez roka)
     // mesiac v druhom páde (po čísle dňa)
     // aplikácie a položky Domova
@@ -627,6 +631,22 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // H68 (A): API tokeny – kľúč TMDB a služba sledovania zadané v krabičke (telefón alebo PC, ovládač, súbor na karte)
     // šetrič obrazovky – rodinný album (vlastník 7. 12.)
     ("nastavenia.skupina.setric", "Spořič obrazovky", "Šetrič obrazovky", "Screen saver"),
+    // H174: vianočný vzhľad (tradičný pojem, tvorivé meno v zátvorke)
+    ("nastavenia.skupina.vzhlad", "Vzhled", "Vzhľad", "Appearance"),
+    (
+        "nastavenia.vianoce",
+        "Vánoční vzhled (Zimní orchidej)",
+        "Vianočný vzhľad (Zimná orchidea)",
+        "Christmas look (Winter orchid)",
+    ),
+    (
+        "nastavenia.vianoce.automaticky",
+        "Automaticky (1. adventní neděle – 7. 1.)",
+        "Automaticky (1. adventná nedeľa – 7. 1.)",
+        "Automatic (1st Sunday of Advent – 7 Jan)",
+    ),
+    ("nastavenia.vianoce.vzdy", "Vždy", "Vždy", "Always"),
+    ("nastavenia.vianoce.nikdy", "Nikdy", "Nikdy", "Never"),
     ("nastavenia.setric.druh", "Spořič", "Šetrič", "Screen saver"),
     ("nastavenia.setric.nocna", "Noční orchidej", "Nočná orchidea", "Night orchid"),
     ("nastavenia.setric.album", "Rodinné album", "Rodinný album", "Family album"),

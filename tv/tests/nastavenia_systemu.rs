@@ -74,6 +74,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         } else {
             Default::default()
         },
+        // H174: vianočný vzhľad – predvolene Automaticky
+        vianoce: Default::default(),
     }
 }
 
@@ -134,6 +136,9 @@ fn skok_na_pismeno() {
     assert_eq!(n.zameranie(), Some(RiadokSystemu::VelkostPisma));
     k(&mut n, Kluc::Znak('V'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::VystupZvuku));
+    // H174: Vianočný vzhľad (skupina Vzhľad) je medzi Výstupom zvuku a Vyskúšať šetrič
+    k(&mut n, Kluc::Znak('v'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Vianoce));
     // H173: „Vyskúšať šetrič“
     k(&mut n, Kluc::Znak('v'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::SetricUkazka));
@@ -166,6 +171,7 @@ fn pohyb_vyber_a_prikazy() {
             R::VelkostPisma,
             R::Televizor,
             R::VystupZvuku,
+            R::Vianoce,
             R::SetricDruh,
             R::SetricPo,
             R::SetricInterval,

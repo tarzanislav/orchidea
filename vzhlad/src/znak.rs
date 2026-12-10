@@ -66,14 +66,40 @@ fn farby(t: &Tema) -> (Farba, Farba, Farba) {
     (t.akcent, pysk, zmiesaj(t.akcent, 0xFFFFFF, 190))
 }
 
-/// Nakreslí znak `z` veľkosti `s` bodov s ľavým horným rohom v (x, y).
+/// Špicatý list (dva oblúky) z bodu (bx, by) smerom `uhol` (stupne), dĺžky `l` a šírky `w` – list cezmíny.
+fn spicaty_list(bx: f32, by: f32, uhol: f32, l: f32, w: f32) -> Vec<(f32, f32)> {
+    let (s, c) = uhol.to_radians().sin_cos();
+    let mut v = Vec::new();
+    for strana in [1.0f32, -1.0] {
+        for i in 0..=12 {
+            let u = if strana > 0.0 { i as f32 / 12.0 } else { 1.0 - i as f32 / 12.0 };
+            let (px, py) = (u * l, strana * w / 2.0 * (u * std::f32::consts::PI).sin());
+            v.push((bx + px * c - py * s, by + px * s + py * c));
+        }
+    }
+    v
+}
+
+/// Nakreslí znak `z` veľkosti `s` bodov s ľavým horným rohom v (x, y). **H174:** vo vianočnej variante témy
+/// (`Tema::sviatok`) má namiesto stĺpika zlatú päťcípu hviezdu a vpravo dole vetvičku cezmíny (dva listy a tri
+/// bobule) – stále v mriežke 20 × 20.
 pub fn kresli(k: &mut Kreslic, z: Znak, t: &Tema, x: f32, y: f32, s: f32) {
     let q = s / 20.0;
     let (listky, pysk, stlpik) = farby(t);
+    let vianoce = t.sviatok == crate::tema::Sviatok::Vianoce;
     let mut tvar = |body: Vec<(f32, f32)>, f: Farba| {
         let b: Vec<(f32, f32)> = body.into_iter().map(|(bx, by)| (x + bx * q, y + by * q)).collect();
         k.mnohouholnik(&b, f);
     };
+    // H174: stĺpik → hviezda (stred a polomer stĺpika návrhu)
+    let stlpik_alebo_hviezda =
+        |tvar: &mut dyn FnMut(Vec<(f32, f32)>, Farba), cx: f32, cy: f32, a: f32, b: f32| {
+            if vianoce {
+                tvar(crate::ozdoby::hviezda5(cx, cy + 0.1, a.max(b) * 1.45), t.hviezda);
+            } else {
+                tvar(elipsa(cx, cy, a, b, 90.0), stlpik);
+            }
+        };
     match z {
         Znak::Orchidea => {
             // dva dolné kališné lístky, horný kališný lístok, dva široké bočné lístky, pysk a stĺpik
@@ -83,14 +109,14 @@ pub fn kresli(k: &mut Kreslic, z: Znak, t: &Tema, x: f32, y: f32, s: f32) {
             tvar(listok(10.0, 10.2, 192.0, 8.4, 5.8), listky);
             tvar(listok(10.0, 10.2, -12.0, 8.4, 5.8), listky);
             tvar(elipsa(10.0, 13.4, 2.6, 3.4, 90.0), pysk);
-            tvar(elipsa(10.0, 10.0, 1.5, 1.2, 90.0), stlpik);
+            stlpik_alebo_hviezda(&mut tvar, 10.0, 10.0, 1.5, 1.2);
         }
         Znak::Geometria => {
             for u in [-90.0, -18.0, 198.0, 54.0, 126.0] {
                 tvar(listok(10.0, 10.0, u, 7.6, 4.2), listky);
             }
             tvar(elipsa(10.0, 12.6, 2.2, 2.6, 90.0), pysk);
-            tvar(elipsa(10.0, 10.0, 1.3, 1.3, 0.0), stlpik);
+            stlpik_alebo_hviezda(&mut tvar, 10.0, 10.0, 1.3, 1.3);
         }
         Znak::Monogram => {
             // písmeno O z dvoch polmesiacov (ľavý a pravý lístok), pysk dole spája ich konce
@@ -109,7 +135,16 @@ pub fn kresli(k: &mut Kreslic, z: Znak, t: &Tema, x: f32, y: f32, s: f32) {
             tvar(polmesiac(1.0), listky);
             tvar(polmesiac(-1.0), listky);
             tvar(elipsa(10.0, 15.2, 2.4, 2.9, 90.0), pysk);
-            tvar(elipsa(10.0, 4.4, 1.2, 1.2, 0.0), stlpik);
+            stlpik_alebo_hviezda(&mut tvar, 10.0, 4.4, 1.2, 1.2);
+        }
+    }
+    if vianoce {
+        // cezmína vpravo dole: dva listy a tri bobule
+        let o = crate::ozdoby::Ozdoby::pre(t);
+        tvar(spicaty_list(15.4, 16.6, -28.0, 3.8, 1.6), o.ihlicie);
+        tvar(spicaty_list(15.4, 16.6, 38.0, 3.4, 1.5), o.ihlicie_tmave);
+        for (bx, by) in [(15.0, 17.3), (16.3, 17.7), (15.5, 18.5)] {
+            tvar(elipsa(bx, by, 0.75, 0.75, 0.0), o.cervena);
         }
     }
 }
@@ -117,12 +152,13 @@ pub fn kresli(k: &mut Kreslic, z: Znak, t: &Tema, x: f32, y: f32, s: f32) {
 #[cfg(test)]
 mod skusky {
     use super::*;
-    use crate::tema::{LAN, NOC};
+    use crate::tema::{LAN, LAN_VIANOCE, NOC, NOC_VIANOCE};
 
     #[test]
     fn znak_je_v_mriezke_a_nie_je_kruh_s_bodkami() {
         for z in ZNAKY {
-            for t in [&NOC, &LAN] {
+            // H174: aj vianočná varianta (hviezda a cezmína)
+            for t in [&NOC, &LAN, &NOC_VIANOCE, &LAN_VIANOCE] {
                 let mut k = Kreslic::novy(40.0, 40.0, 1.0, t.plocha);
                 kresli(&mut k, z, t, 10.0, 10.0, 20.0);
                 // nič mimo mriežky 20 × 20 (s okrajom 1 bodu na vyhladenie)
