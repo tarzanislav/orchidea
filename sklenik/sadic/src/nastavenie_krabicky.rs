@@ -286,7 +286,12 @@ pub const POLIA: [Pole; 20] = [
         tajne: false,
         na_kartu: true,
         nazov: ["Spořič", "Šetrič", "Screen saver"],
-        napoveda: ["nocna nebo album", "nocna alebo album", "nocna (night orchid) or album"],
+        // H173 (S8 kontroly H180): aj „Čierna obrazovka“ (KLÍČ ju prijme)
+        napoveda: [
+            "nocna, album nebo cierna",
+            "nocna, album alebo cierna",
+            "nocna (night orchid), album or cierna (black)",
+        ],
     },
     Pole {
         id: "setric_po_min",
@@ -294,7 +299,12 @@ pub const POLIA: [Pole; 20] = [
         tajne: false,
         na_kartu: true,
         nazov: ["Zapnout po (min)", "Zapnúť po (min)", "Start after (min)"],
-        napoveda: ["5, 10, 15, 30 nebo 60", "5, 10, 15, 30 alebo 60", "5, 10, 15, 30 or 60"],
+        // H173 (S8): aj 1 a 3 min (šetrič sa dá vyskúšať)
+        napoveda: [
+            "1, 3, 5, 10, 15, 30 nebo 60",
+            "1, 3, 5, 10, 15, 30 alebo 60",
+            "1, 3, 5, 10, 15, 30 or 60",
+        ],
     },
     Pole {
         id: "setric_interval_s",

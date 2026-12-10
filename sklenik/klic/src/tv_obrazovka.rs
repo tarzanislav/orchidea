@@ -91,9 +91,10 @@
 //!   H67, spiaci televízor pri `vypni=0`) vždy zhasne rovinu, aj bežiaci šetrič ukončí.
 //! - **Šetrič na každej obrazovke okrem filmu** (H173, vlastník 9. 12. bod 44 – „zhasínanie nesmie predbehnúť
 //!   zvolený šetrič“; predtým H101 nad S3, Počasím, IPTV, Doplnkami a Nastaveniami `SETRIC 0` → čierny po `zhasni=`,
-//!   3 min): Domov hlási `SETRIC N` stále; nad S3 a oknom Počasia šetrič v slučke Domova, nad Nastaveniami, IPTV
-//!   a Doplnkami [`setric_nad_relaciou`] – kláves vráti tú istú obrazovku. Voľba „Čierna obrazovka“ = `SETRIC N C`
-//!   (správca: čierny obraz po N min, nič sa nekreslí); riadok Nastavení „Vyskúšať šetrič“ ho spustí hneď.
+//!   3 min): Domov hlási `SETRIC N` stále; nad S3 a oknom Počasia šetrič v slučke Domova, nad Nastaveniami, IPTV,
+//!   Doplnkami a API tokenmi [`setric_nad_relaciou`] – kláves vráti tú istú obrazovku. Voľba „Čierna obrazovka“ =
+//!   `SETRIC N C` (správca: čierny obraz po N min, nič sa nekreslí); riadok Nastavení „Vyskúšať šetrič“ ho spustí
+//!   hneď.
 //!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
@@ -813,8 +814,8 @@ enum KrokObrazu {
 }
 
 impl KrokObrazu {
-    /// **H101:** stav roviny pri zhasnutí na obrazovke bez šetriča (IPTV, Doplnky, Nastavenia) – `OBRAZ setric` je
-    /// čierny obraz.
+    /// **H101:** stav roviny pri zhasnutí obrazovky s vlastnou slučkou – `OBRAZ setric` je čierny obraz (H173: šetrič
+    /// tam spúšťa [`setric_nad_relaciou`], toto platí pre `OBRAZ cierny|vypnuty`).
     fn stav_zhasnutia(self) -> StavObrazu {
         if let KrokObrazu::Zhasni(s) = self { s } else { StavObrazu::Cierny }
     }
@@ -2792,7 +2793,7 @@ fn relacia_iptv(
                 posledny_kluc = zaciatok;
             }
             z_dat = matches!(&prijate, Ok(x) if je_plagat_iptv(x));
-            // H70: kláves pri zhasnutom obraze len prebudí (predtým sa v IPTV aj vykonal); H101: šetrič tu nie je
+            // H70: kláves pri zhasnutom obraze len prebudí (predtým sa v IPTV aj vykonal); H173: aj šetrič
             match o.krok_obrazu(&prijate) {
                 KrokObrazu::Spracuj => {}
                 KrokObrazu::Nic => continue,
@@ -4225,8 +4226,7 @@ fn relacia_nastaveni(
         } else {
             prijmi(vstup).map_err(|_| mpsc::RecvTimeoutError::Disconnected)
         };
-        // H70: kláves pri zhasnutom obraze ho len prebudí (ako na Domove); stav obrazu drží obrazovka; H101: šetrič
-        // tu nie je
+        // H70: kláves pri zhasnutom obraze ho len prebudí (ako na Domove); stav obrazu drží obrazovka; H173: aj šetrič
         match o.krok_obrazu(&prijate) {
             KrokObrazu::Spracuj => {}
             KrokObrazu::Nic => continue,
@@ -4455,7 +4455,7 @@ fn relacia_nastaveni(
             // H173: „Vyskúšať šetrič“ – šetrič hneď nad Nastaveniami, kláves ich vráti (nevykoná sa – H70)
             PrikazSystemu::SetricUkazka => {
                 println!("TV nastavenia: vyskúšať šetrič ({})", nt::popis_setrica(&nt::setric()));
-                match setric_nad_relaciou(o, *st, v, vstup, "Nastavení", true) {
+                match setric_nad_relaciou(o, *st, v, vstup, "Nastavenia", true) {
                     KoniecSetrica::Prebud { klaves } => {
                         o.kresli_nastavenia(n, v);
                         o.zapni(klaves);
@@ -4547,7 +4547,7 @@ fn relacia_sparovania(
     };
     let mut server = spusti(&mut s);
     o.prenes(&s.kresli(v, o.mierka));
-    let mut obraz = StavObrazu::Zapnuty;
+    let meno = o.meno;
     loop {
         // budenie len pri zmene minúty odpočtu alebo konci platnosti kódu (chladný systém)
         let cakaj = server.as_ref().map_or(Duration::from_secs(3600), |(_, k)| {
@@ -4555,16 +4555,37 @@ fn relacia_sparovania(
             let do_minuty = Duration::from_millis((z.as_millis() % 60_000) as u64);
             if do_minuty.is_zero() { z.min(Duration::from_secs(60)) } else { do_minuty }
         });
-        let prijate = if obraz == StavObrazu::Zapnuty {
+        let prijate = if o.obraz() == StavObrazu::Zapnuty {
             prijmi_do(vstup, cakaj.max(Duration::from_millis(20)))
         } else {
             prijmi(vstup).map_err(|_| mpsc::RecvTimeoutError::Disconnected)
         };
-        if obraz != StavObrazu::Zapnuty && matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))) {
-            o.prenes(&s.kresli(v, o.mierka));
-            let _ = o.stav(StavObrazu::Zapnuty);
-            obraz = StavObrazu::Zapnuty;
-            continue;
+        // H70: kláves pri zhasnutom obraze ho len prebudí; H173 (S1 kontroly H180): šetrič aj tu (predtým len čierny
+        // obraz, hoci Domov už hlási `SETRIC N`), zhasnutie do denníka (N3)
+        match o.krok_obrazu(&prijate) {
+            KrokObrazu::Spracuj => {}
+            KrokObrazu::Nic => continue,
+            KrokObrazu::Prebud => {
+                o.prenes(&s.kresli(v, o.mierka));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                continue;
+            }
+            KrokObrazu::Setric => {
+                match setric_nad_relaciou(o, st, v, vstup, "API tokeny", false) {
+                    KoniecSetrica::Prebud { klaves } => {
+                        o.meno = meno;
+                        o.prenes(&s.kresli(v, o.mierka));
+                        o.zapni(klaves);
+                    }
+                    KoniecSetrica::Zhasnuty => {}
+                    KoniecSetrica::KoniecVstupu => return true,
+                }
+                continue;
+            }
+            KrokObrazu::Zhasni(z) => {
+                zhasni_relaciu(o, z, "API tokeny");
+                continue;
+            }
         }
         let odozva = match prijate {
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -4599,17 +4620,8 @@ fn relacia_sparovania(
                 s.udalost(UdalostSparovania::Stav(stav))
             }
             Ok(Vstup::Api(_)) => continue,
-            // H101: `OBRAZ setric` – šetrič tu nie je, čierny obraz
-            Ok(x @ (Vstup::Obraz(_) | Vstup::Setric)) => {
-                let z = if let Vstup::Obraz(z) = x { z } else { StavObrazu::Cierny };
-                if z == StavObrazu::Zapnuty && obraz != z {
-                    o.prenes(&s.kresli(v, o.mierka));
-                }
-                if o.stav(z) {
-                    obraz = z;
-                }
-                continue;
-            }
+            // vybavené vyššie (H70 – `krok_obrazu`)
+            Ok(Vstup::Obraz(_) | Vstup::Setric) => continue,
             Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
                 let k = kluce_vstupu(&x, false, None);
                 match k.first() {
@@ -4662,14 +4674,34 @@ fn relacia_zadania_api(
     let mut z = ZadanieApi::nove(st, druh);
     o.prenes(&z.kresli(v, o.mierka));
     let mut uloha = 0u64;
-    let mut obraz = StavObrazu::Zapnuty;
+    let meno = o.meno;
     loop {
         let prijate = prijmi(vstup);
-        if obraz != StavObrazu::Zapnuty && matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))) {
-            o.prenes(&z.kresli(v, o.mierka));
-            let _ = o.stav(StavObrazu::Zapnuty);
-            obraz = StavObrazu::Zapnuty;
-            continue;
+        // H70: kláves pri zhasnutom obraze ho len prebudí; H173 (S1 kontroly H180): šetrič aj tu, zhasnutie do denníka
+        match o.krok_obrazu(&prijate) {
+            KrokObrazu::Spracuj => {}
+            KrokObrazu::Nic => continue,
+            KrokObrazu::Prebud => {
+                o.prenes(&z.kresli(v, o.mierka));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                continue;
+            }
+            KrokObrazu::Setric => {
+                match setric_nad_relaciou(o, st, v, vstup, "API tokeny", false) {
+                    KoniecSetrica::Prebud { klaves } => {
+                        o.meno = meno;
+                        o.prenes(&z.kresli(v, o.mierka));
+                        o.zapni(klaves);
+                    }
+                    KoniecSetrica::Zhasnuty => {}
+                    KoniecSetrica::KoniecVstupu => return true,
+                }
+                continue;
+            }
+            KrokObrazu::Zhasni(s) => {
+                zhasni_relaciu(o, s, "API tokeny");
+                continue;
+            }
         }
         let odozvy: Vec<OdozvaApi> = match prijate {
             Err(_) | Ok(Vstup::Koniec) => return true,
@@ -4692,17 +4724,8 @@ fn relacia_zadania_api(
                 }
             },
             Ok(Vstup::Api(_)) => continue,
-            // H101: `OBRAZ setric` – šetrič tu nie je, čierny obraz
-            Ok(x @ (Vstup::Obraz(_) | Vstup::Setric)) => {
-                let s = if let Vstup::Obraz(s) = x { s } else { StavObrazu::Cierny };
-                if s == StavObrazu::Zapnuty && obraz != s {
-                    o.prenes(&z.kresli(v, o.mierka));
-                }
-                if o.stav(s) {
-                    obraz = s;
-                }
-                continue;
-            }
+            // vybavené vyššie (H70 – `krok_obrazu`)
+            Ok(Vstup::Obraz(_) | Vstup::Setric) => continue,
             Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
                 let k = kluce_vstupu(&x, z.pise_text(), Some(znaky));
                 if k.contains(&Kluc::Domov) {
@@ -4851,7 +4874,7 @@ fn relacia_doplnkov(
             };
             po_casovaci = matches!(prijate, Err(mpsc::RecvTimeoutError::Timeout));
             let klaves = matches!(prijate, Ok(Vstup::Klaves(_) | Vstup::Tlacidlo(_)));
-            // H70: kláves pri zhasnutom obraze len prebudí (predtým sa v Doplnkoch aj vykonal); H101: šetrič tu nie je
+            // H70: kláves pri zhasnutom obraze len prebudí (predtým sa v Doplnkoch aj vykonal); H173: aj šetrič
             match o.krok_obrazu(&prijate) {
                 KrokObrazu::Spracuj => {}
                 KrokObrazu::Nic => continue,
@@ -5410,8 +5433,8 @@ fn skonci_setric(
     }
 }
 
-/// **H173 (N3):** obrazovka s vlastnou slučkou (Nastavenia, IPTV, Doplnky) zhasla – riadok do denníka (predtým tam
-/// zhasnutie nič nezapísalo a pri skúške nebolo vidno, kedy obraz zhasol).
+/// **H173 (N3):** obrazovka s vlastnou slučkou (Nastavenia, IPTV, Doplnky, API tokeny) zhasla – riadok do denníka
+/// (predtým tam zhasnutie nič nezapísalo a pri skúške nebolo vidno, kedy obraz zhasol).
 fn zhasni_relaciu(o: &mut Obrazovka, s: StavObrazu, kde: &str) {
     if o.stav(s) {
         println!("TV obraz: {} ({kde})", if s == StavObrazu::Cierny { "čierny" } else { "vypnutý" });
@@ -5432,12 +5455,17 @@ enum KoniecSetrica {
 /// Najviac správ odložených počas šetriča nad reláciou (vrátia sa jej po prebudení; staršie nad limit preč).
 const NAJVIAC_ODLOZENYCH: usize = 512;
 
-/// **H173 (vlastník 9. 12., bod 44):** šetrič nad Nastaveniami, IPTV a Doplnkami (predtým tam len čierny obraz po
-/// `zhasni=` – H101) a riadok Nastavení „Vyskúšať šetrič“ (`ukazka`). Beží tu, kým nepríde kláves, `OBRAZ zapnuty` alebo
-/// zhasnutie; obrazovka relácie ostáva v buffri Domova (šetrič na menšej rovine – H145) a po prebudení ju relácia
-/// nakreslí znova (kláves sa nevykoná – H70). Ostatné správy sa po konci vrátia do kanála slučky (relácia ich
-/// spracuje po svojom). Nočná orchidea z vlastného modelu Domova (čas, dátum, meniny), album cez vlastnú službu albumu
-/// (bez fotiek Nočná orchidea), „Čierna obrazovka“ len zhasne rovinu.
+/// **S6 kontroly H180:** kláves takto skoro po spustení „Vyskúšať šetrič“ je druhé stlačenie toho istého OK (ovládač
+/// ho niekedy pošle dvakrát) – vyskúšanie neukončí.
+const UKAZKA_BEZ_KLAVESU: Duration = Duration::from_millis(800);
+
+/// **H173 (vlastník 9. 12., bod 44):** šetrič nad Nastaveniami, IPTV, Doplnkami a API tokenmi (S1 kontroly H180;
+/// predtým tam len čierny obraz po `zhasni=` – H101) a riadok Nastavení „Vyskúšať šetrič“ (`ukazka`). Beží tu, kým
+/// nepríde kláves, `OBRAZ zapnuty` alebo zhasnutie; obrazovka relácie ostáva v buffri Domova (šetrič na menšej rovine
+/// – H145) a po prebudení ju relácia nakreslí znova (kláves sa nevykoná – H70). Ostatné správy sa po konci vrátia do
+/// kanála slučky (relácia ich spracuje po svojom). Nočná orchidea z vlastného modelu Domova (čas, dátum, meniny),
+/// album cez vlastnú službu albumu (bez fotiek Nočná orchidea), „Čierna obrazovka“ len zhasne rovinu (pri vyskúšaní
+/// čaká na kláves tu). S6: kláves do [`UKAZKA_BEZ_KLAVESU`] po spustení vyskúšania sa ignoruje (dvojité OK).
 fn setric_nad_relaciou(
     o: &mut Obrazovka,
     st: StupnicaTv,
@@ -5446,15 +5474,20 @@ fn setric_nad_relaciou(
     kde: &str,
     ukazka: bool,
 ) -> KoniecSetrica {
+    let zaciatok = std::time::Instant::now();
     let n = nt::setric();
     let po = ohlas_setric();
     let preco =
-        if ukazka { format!("vyskúšanie z {kde}") } else { format!("po {po} min nečinnosti – {kde}") };
-    if n.druh == DruhSetrica::Cierna {
+        if ukazka { format!("vyskúšanie – {kde}") } else { format!("po {po} min nečinnosti – {kde}") };
+    let cierna = n.druh == DruhSetrica::Cierna;
+    if cierna {
         if o.stav(StavObrazu::Cierny) {
             println!("TV obraz: čierny – šetrič Čierna obrazovka ({preco})");
         }
-        return KoniecSetrica::Zhasnuty;
+        // S6 kontroly H180: pri vyskúšaní čaká na kláves tu (druhé OK hneď po spustení sa ignoruje – nižšie)
+        if !ukazka {
+            return KoniecSetrica::Zhasnuty;
+        }
     }
     let pocasie = PocasieDomova::Bez;
     let mut d = Domov::so_stupnicou(udaje(pocasie.clone()), st);
@@ -5472,7 +5505,7 @@ fn setric_nad_relaciou(
             println!("TV obraz: šetrič – rodinný album ({}; {preco})", nt::popis_setrica(&n));
         }
     }
-    if album.is_none() {
+    if album.is_none() && !cierna {
         nocna = Some(zacni_nocnu(o, &mut d, v, &pocasie, &preco));
     }
     let mut odlozene: std::collections::VecDeque<Vstup> = std::collections::VecDeque::new();
@@ -5487,15 +5520,25 @@ fn setric_nad_relaciou(
             Some(a) => a.termin().map_or(Duration::from_secs(3600), |t| {
                 t.saturating_duration_since(std::time::Instant::now())
             }),
-            None => do_dalsej_minuty(teraz_unix_ms()),
+            None if nocna.is_some() => do_dalsej_minuty(teraz_unix_ms()),
+            // Čierna obrazovka (vyskúšanie) – nič sa nekreslí, budí len vstup
+            None => Duration::from_secs(3600),
         };
         let prijate = prijmi_do(vstup, cakaj);
         // počas šetriča je obraz pre slučky „čierny“: kláves a `OBRAZ zapnuty` prebudia, `OBRAZ setric` nič
         match o.krok_obrazu(&prijate) {
             KrokObrazu::Prebud => {
-                break KoniecSetrica::Prebud {
-                    klaves: matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))),
-                };
+                let klaves = matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_)));
+                // S6 kontroly H180 (N2): ovládač niekedy pošle OK dvakrát – druhé stlačenie tesne po spustení
+                // vyskúšania ho neukončí
+                if ukazka && klaves && zaciatok.elapsed() < UKAZKA_BEZ_KLAVESU {
+                    println!(
+                        "TV obraz: kláves {} ms po spustení vyskúšania šetriča – ignorovaný (dvojité stlačenie)",
+                        zaciatok.elapsed().as_millis()
+                    );
+                    continue;
+                }
+                break KoniecSetrica::Prebud { klaves };
             }
             KrokObrazu::Zhasni(s) => {
                 let preco = if s == StavObrazu::Cierny { "čierny obraz" } else { "vypnutý obraz" };
@@ -9755,6 +9798,38 @@ mod skusky {
         let _ = dieta.wait();
         // bez šetriča (zhasni=0, nič uložené) `SETRIC 0` aj pri Čiernej obrazovke bez značky
         assert_eq!(riadok_setrica(&mut ohlaseny, 0, true).as_deref(), Some("SETRIC 0"));
+    }
+
+    /// **D1 kontroly H180:** „Čierna obrazovka“ pri `vypni=0` – obraz je čierny navždy, ale po strope 2 h (Q2) to už
+    /// nie je šetrič: skúška A6 a tepelný pokus pri nečinnosti smú obrazovku prevziať (predtým čakali navždy a meranie
+    /// pri nečinnosti nedobehlo) – rovnako ako pri Nočnej orchidei. Ako `linux.rs`: `setric_na_tv` = šetrič na
+    /// obrazovke, televízor nespí a strop ešte nie je.
+    #[test]
+    fn h180_d1_cierna_pri_vypni_0_strop_2_h() {
+        let (mut dieta, mut d, _tx) = falosny_domov();
+        for cierna in [false, true] {
+            (d.setric, d.setric_cierna) = (Some(10), cierna);
+            let z = d.zhasinanie(crate::chlad::Zhasinanie::pre_tv(None, Some(0)));
+            let smie: Vec<(String, bool)> = [600, 7_800, 36_000, 864_000]
+                .into_iter()
+                .map(|n| {
+                    let stav = z.stav(n);
+                    d.obraz(stav, stav == StavObrazu::Cierny && !z.po_strope_setrica(n));
+                    let setric_na_tv = d.setric_na_obrazovke() && !z.po_strope_setrica(n);
+                    (d.obraz_slovo().to_string(), !setric_na_tv)
+                })
+                .collect();
+            let slovo = if cierna { "cierny" } else { "setric" };
+            assert_eq!(
+                smie,
+                [(slovo, false), ("cierny", true), ("cierny", true), ("cierny", true)]
+                    .map(|(s, b)| (s.to_string(), b))
+                    .to_vec(),
+                "Čierna obrazovka: {cierna}"
+            );
+        }
+        let _ = dieta.kill();
+        let _ = dieta.wait();
     }
 
     /// **H101 (nález kontroly 1):** horúca pamäť DDR (R164) – správca systému po minúte pokoja pošle `OBRAZ cierny`;

@@ -2350,10 +2350,15 @@ pub fn spusti() {
         ));
     }
     let mut posledna_aktivita = Instant::now();
-    // H173 (Q2): strop šetriča pri `vypni=0` ohlásený (riadok raz pri prechode); N1: skúška A6 čaká na koniec šetriča
+    // H173 (Q2): strop šetriča pri `vypni=0` ohlásený (riadok raz pri prechode); N1: skúška A6 (S4: aj tepelný pokus)
+    // čaká na koniec šetriča
     let mut strop_setrica_ohlaseny = false;
     #[cfg(target_pointer_width = "64")]
     let mut a6_caka_na_setric = false;
+    #[cfg(target_pointer_width = "64")]
+    let mut pokus_caka_na_setric = false;
+    // S4: kedy bol šetrič na TV naposledy – tepelný pokus naň čaká (`cakat_na_obrazovku_pokusu`)
+    let mut setric_naposledy: Option<Instant> = None;
     let mut alr = SietPodlaPotreby::nova();
     let mut alr_vzorka: Option<(String, u64, u64)> = None;
     let mut alr_prepnuti = 0u32;
@@ -3652,12 +3657,14 @@ pub fn spusti() {
             // H101: šetrič len pri „čiernom“ z nečinnosti – pri ochrane pamäte (R164), skúške zvuku (H67) a spiacom
             // televízore (R181) zhasne rovina
             tv_domov.obraz(r.stav, chlad::cierny_je_setric(&r, &zh, necinnost, ochrana_pamate, tv_spi));
-            // H173 (Q2, odporúčanie A): pri `vypni=0` po 2 h šetriča len čierny obraz – riadok raz pri prechode
+            // H173 (Q2, odporúčanie A): pri `vypni=0` po 2 h šetriča len čierny obraz – riadok raz pri prechode; D1
+            // kontroly H180: aj pri „Čiernej obrazovke“ (obraz ostáva čierny, meranie pri nečinnosti potom smie)
             let po_strope =
                 r.faza.is_none() && r.stav == StavObrazu::Cierny && zh.po_strope_setrica(necinnost);
             if po_strope && !strop_setrica_ohlaseny {
                 hlas(&format!(
-                    "TV (A8): šetrič končí po {} h (vypni=0 – obraz sa nevypína) – ďalej čierny obraz (H173)",
+                    "TV (A8): šetrič {} h pri vypni=0 (obraz sa nevypína) – ďalej len čierny obraz, skúška A6 \
+                     a tepelný pokus pri nečinnosti smú (H173)",
                     chlad::SETRIC_STROP_S / 3600
                 ));
             }
@@ -4136,6 +4143,14 @@ pub fn spusti() {
             m.odlozene_skusky(odklad.odlozene() && !skusky_hotove && !skusky_bezia);
         }
         regulator.nastav_naplno(skusky_bezia);
+        // H173 (N1, skúška 9. 12. 19:12 na 02; S4 kontroly H180): šetrič na TV (aj „Čierna obrazovka“) meranie pri
+        // nečinnosti neprerušuje – skúška A6 ani tepelný pokus obrazovku nepreberú pred očami človeka; počkajú na
+        // vypnutý obraz, spiaci televízor (CEC) alebo strop 2 h pri `vypni=0` (Q2, D1). Na 32-bitových doskách šetrič
+        // nie je (`BezFilmu`).
+        let setric_na_tv = tv_domov.setric_na_obrazovke() && !tv_spi && !strop_setrica_ohlaseny;
+        if setric_na_tv {
+            setric_naposledy = Some(Instant::now());
+        }
         // vlákno F (R409–R411): hybridný obraz z HYBRID.TXT – až keď meranie a skúšky dobehli, nie počas tepelného
         // pokusu ani na serveri zberača. Strážca teploty, strážny časovač a zber procesov bežia ďalej; počas
         // hybridu sa krabička nepýta na aktualizácie ani nereštartuje (aktualizacia::hybrid_bezi).
@@ -4176,28 +4191,23 @@ pub fn spusti() {
             {
                 // H67: na krabičke s Domovom film len pri meraní pri nečinnosti – obrazovku mu najprv odovzdá Domov
                 // (obraz do `/run`, po skúške Domov z pamäte)
-                // H173 (N1, skúška 9. 12. 19:12 na 02): počas šetriča (aj „Čierna obrazovka“) nie – skúšobný film by ho
-                // prerušil pred očami človeka; počká na vypnutý obraz alebo spiaci televízor (CEC); po strope šetriča
-                // pri `vypni=0` (2 h, Q2) už áno
-                let setric_na_tv = tv_domov.setric_na_obrazovke() && !tv_spi;
-                if odlozene
+                // H173 (N1): počas šetriča (`setric_na_tv`) nie – skúšobný film by ho prerušil
+                let a6_chce = odlozene
                     && odklad.bezi()
                     && smie_zaklad
                     && film_treba
                     && !hybrid.bezi()
-                    && film.chce_obrazovku()
-                {
-                    if setric_na_tv {
-                        if !a6_caka_na_setric {
-                            hlas(
-                                "meranie pri nečinnosti: skúška prehrávania A6 počká – na TV je šetrič (H173)",
-                            );
-                        }
-                    } else {
-                        tv_domov.odovzdaj_meraniu(false);
+                    && film.chce_obrazovku();
+                if a6_chce && setric_na_tv {
+                    if !a6_caka_na_setric {
+                        hlas("meranie pri nečinnosti: skúška prehrávania A6 počká – na TV je šetrič (H173)");
                     }
-                    a6_caka_na_setric = setric_na_tv;
+                } else if a6_chce {
+                    tv_domov.odovzdaj_meraniu(false);
                 }
+                // S3 kontroly H180: po prerušení klávesom (alebo konci čakania) znova od začiatku – riadok pri ďalšej
+                // nečinnosti znova
+                a6_caka_na_setric = a6_chce && setric_na_tv;
                 // R273: na Odroide C4 zatiaľ nie – 29. 11. 2026 po HOTOVÉ merania (12:28, a77f37f – prvá verzia
                 // so skúškou filmu) sa Odroid odmlčal a do večera sa neozval (hypotéza: zamrznutie pri prehrávaní);
                 // X96 (ten istý čip) skúšku prešiel (15:27, stav=ok). Kým sa príčina nezmeria, film len na X96.
@@ -4268,9 +4278,15 @@ pub fn spusti() {
             #[cfg(target_pointer_width = "64")]
             {
                 let domov = nastavenie.as_ref().and_then(|(_, n)| n.domov) == Some(true);
-                if drzi_pokus {
+                // H173 (S4 kontroly H180): tepelný pokus pri nečinnosti počas šetriča počká ako skúška A6
+                if drzi_pokus && setric_na_tv {
+                    if !pokus_caka_na_setric {
+                        hlas("meranie pri nečinnosti: tepelný pokus počká – na TV je šetrič (H173)");
+                    }
+                } else if drzi_pokus {
                     tv_domov.odovzdaj_meraniu(true);
                 }
+                pokus_caka_na_setric = drzi_pokus && setric_na_tv;
                 // H67: pri odklade Domov hneď – nečaká na meranie ani skúšky (tie čakajú na nečinnosť); HYBRID.TXT má
                 // prednosť ako doteraz
                 let smie_tv = crate::odklad_merania::smie_domov(
@@ -4422,13 +4438,16 @@ pub fn spusti() {
                 && !displej.as_ref().is_some_and(|d| d.je_kms())
                 && !vystupy_hdmi().is_empty();
             // H67: pri odklade samomeranie až pri nečinnosti (strop 3 min od jej začiatku, nie od štartu); tepelný
-            // pokus počká, kým Domov odovzdá obrazovku KLÍČU (najviac 30 s – potom rýchla skúška)
+            // pokus počká, kým Domov odovzdá obrazovku KLÍČU (najviac 30 s – potom rýchla skúška); H173 (S4): kým je na
+            // TV šetrič, Domov obrazovku neodovzdá – pokus čaká ďalej a po konci šetriča má Domov znova 30 s (inak by
+            // namiesto pokusu bežala rýchla skúška so šetričom)
             let od_merania = odklad.od_zaciatku(Instant::now()).map_or(up, |d| d.as_secs_f64());
+            let po_setrici = setric_naposledy.map_or(f64::MAX, |t| t.elapsed().as_secs_f64());
             let cakat_na_obrazovku_pokusu = odklad.odlozene()
                 && pokus_chce
                 && !pokus
                 && !displej.as_ref().is_some_and(|d| d.je_kms())
-                && od_merania < 30.0;
+                && od_merania.min(po_setrici) < 30.0;
             if odklad.smie_merat()
                 && !cakat_na_obraz
                 && !cakat_na_obrazovku_pokusu
@@ -5326,6 +5345,10 @@ impl BezFilmu {
     // H89: šetrič (album, Nočná orchidea) je len v Domove na 64-bitových doskách – tu zhasínanie ostane
     fn zhasinanie(&self, z: Zhasinanie) -> Zhasinanie {
         z
+    }
+    // H173 (N1, S4): šetrič na obrazovke – tu nikdy (meranie pri nečinnosti je len pri Domove)
+    fn setric_na_obrazovke(&self) -> bool {
+        false
     }
     // H137: riadok DOMOV_POKOJ – Domov je len na 64-bitových doskách
     fn pid(&self) -> Option<i32> {
