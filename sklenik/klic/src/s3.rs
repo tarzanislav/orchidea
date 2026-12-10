@@ -2517,9 +2517,11 @@ fn vlozene_zo_suboru(plan: &lyra_s3::Plan, id: &str) -> bool {
 ///   ([`dorucitelne_titulky`]). Predtým (H117): pri anglickom zvuku EN titulky nikdy a „originál“ nebol.
 ///   Režim servera `subtitle_mode`: žiadne / vždy (aj pri domácom zvuku) / len vynútené.
 /// - Jazyk zvuku nevedno (server ho nedal) → voľba servera ostáva.
-/// - **H193 (vlastník 10. 12. 18:51):** uvedené pravidlá sú „Inteligentný výber“ (predvolený). Výber „podľa
-///   nastavení S3“ ([`crate::nastavenia_krabicky::PoradieJazykov::inteligentny`]): zvuk len podľa predvolieb
-///   servera, inak zvuk servera (pôvodný); titulky len jazyky servera (vždy), bez nich vypnuté.
+/// - **H193 (vlastník 10. 12. 18:51, rozhodnutie A):** uvedené pravidlá sú „Inteligentný výber“ (predvolený, aj
+///   neuložený) – **predvoľby servera (jazyky, `subtitle_mode`) ho neprebíjajú**. Výber „podľa nastavení S3“
+///   (výslovná voľba na krabičke – [`crate::nastavenia_krabicky::PoradieJazykov::inteligentny`]): zvuk len podľa
+///   predvolieb servera, inak zvuk servera (pôvodný); titulky podľa režimu servera, inak jazyky servera (vždy),
+///   bez nich vypnuté.
 fn stopy_podla_poradia(
     plan: &lyra_s3::Plan,
     p: &crate::nastavenia_krabicky::PoradieJazykov,
@@ -2532,14 +2534,16 @@ fn stopy_podla_poradia(
     let jazyk_servera = plan.zvuk.as_ref().and_then(|z| jazyk(&z.jazyk));
     // poradie zvuku (kontrola H178 D3): predvoľby servera, **potom** poradie Domova (CZ → SK → EN → pôvodný), bez
     // opakovania – predvoľby poradie nenahradia (server `["cs"]` a film so SK zvukom = SK, nie pôvodný)
-    // H193: Inteligentný výber (predvolený) – poradie Domova CZ → SK → EN → pôvodný za predvoľbami servera;
-    // podľa nastavení S3 – len predvoľby servera, inak zvuk servera (pôvodný)
+    // H193 (rozhodnutie A 10. 12.: „všetko nechať na inteligentnom výbere“): Inteligentný výber (predvolený) – len
+    // poradie Domova CZ → SK → EN → pôvodný, predvoľby servera nie; podľa nastavení S3 (výslovná voľba na
+    // krabičke) – len predvoľby servera, inak zvuk servera (pôvodný)
     let (inteligentny_zvuk, inteligentne_titulky) = p.inteligentny();
     let povodny = [POVODNY.to_string()];
-    let poradie_zvuku = zluc_poradie(
-        pred.map_or(&[][..], |x| x.zvuk.as_slice()),
-        if inteligentny_zvuk { &p.zvuk } else { &povodny },
-    );
+    let poradie_zvuku = if inteligentny_zvuk {
+        zluc_poradie(&[], &p.zvuk)
+    } else {
+        zluc_poradie(pred.map_or(&[][..], |x| x.zvuk.as_slice()), &povodny)
+    };
     let mut zvuk = None;
     let mut jazyk_zvuku = jazyk_servera.clone();
     for j in poradie_zvuku {
@@ -2561,13 +2565,18 @@ fn stopy_podla_poradia(
     let Some(jazyk_zvuku) = jazyk_zvuku else {
         return (zvuk, TitulkyPoradia::Servera);
     };
-    // H193: podľa nastavení S3 – bez jazykov titulkov servera vypnuté, s nimi vždy (režim servera má prednosť)
+    // H193: Inteligentný výber – pravidlo vlastníka (režim servera `subtitle_mode` ho neprebíja); podľa nastavení
+    // S3 – režim servera, inak s jazykmi titulkov servera vždy, bez nich vypnuté
     let jazyky_servera = pred.is_some_and(|x| !x.titulky.is_empty());
-    let rezim = pred.and_then(|x| x.rezim).unwrap_or(match (inteligentne_titulky, jazyky_servera) {
-        (true, _) => RezimTitulkov::Automaticky,
-        (false, true) => RezimTitulkov::Vzdy,
-        (false, false) => RezimTitulkov::Ziadne,
-    });
+    let rezim = if inteligentne_titulky {
+        RezimTitulkov::Automaticky
+    } else {
+        pred.and_then(|x| x.rezim).unwrap_or(if jazyky_servera {
+            RezimTitulkov::Vzdy
+        } else {
+            RezimTitulkov::Ziadne
+        })
+    };
     let vybrane_servera = plan.titulky.iter().find(|t| t.vybrane);
     let vysledok = |id: Option<&lyra_s3::TitulkyPlanu>| vysledok_titulkov(vybrane_servera, id);
     // vynútené (preklad cudzojazyčných častí) patria k zvuku: v jazyku zvuku, inak bez jazyka
@@ -2588,10 +2597,12 @@ fn stopy_podla_poradia(
     }
     // poradie titulkov: predvoľby servera, potom Domova (D3); `povodny` = jazyk zvuku (na konci, ak v poradí nie je)
     let mut poradie: Vec<String> = Vec::new();
-    let zdroj = zluc_poradie(
-        pred.map_or(&[][..], |x| x.titulky.as_slice()),
-        if inteligentne_titulky { &p.titulky } else { &[] },
-    );
+    // H193: Inteligentný – poradie Domova; podľa S3 – jazyky servera (bez nich pri režime „vždy“ poradie Domova)
+    let zdroj = if inteligentne_titulky || !jazyky_servera {
+        zluc_poradie(&[], &p.titulky)
+    } else {
+        zluc_poradie(pred.map_or(&[][..], |x| x.titulky.as_slice()), &[])
+    };
     let navyse: &[String] = if inteligentne_titulky { &povodny } else { &[] };
     for j in zdroj.iter().chain(navyse.iter()) {
         let j = if j == POVODNY { jazyk_zvuku.clone() } else { zakladny_jazyk(j) };
@@ -17154,25 +17165,39 @@ mod skusky {
         )
         .unwrap();
         assert_eq!(stopy_podla_poradia(&bez_suboru, &p, None), (None, z("emb_f_3")));
-        // predvoľby servera: titulky fr pred poradím Domova
+        // H193 (rozhodnutie A): predvoľby servera platia len pri výslovnej voľbe „podľa nastavení S3“ na krabičke;
+        // Inteligentný výber (predvolený) ich neberie
+        let s3 = PoradieJazykov {
+            inteligentny_zvuk: Some(false),
+            inteligentne_titulky: Some(false),
+            ..PoradieJazykov::default()
+        };
+        let s3_zvuk = PoradieJazykov { inteligentny_zvuk: Some(false), ..PoradieJazykov::default() };
+        // predvoľby servera: titulky fr (podľa S3); inteligentný – EN pred originálom
         let fr_en = r#"{"id":"ext_1","language":"eng"},{"id":"ext_2","language":"fre"}"#;
         let pred = PredvolbyStop::z_json(
             &orchidea_media::json::rozober(br#"{"audio_languages":[],"subtitle_languages":["fra"]}"#)
                 .unwrap(),
         );
         assert_eq!(pred.titulky, ["fr"]);
-        assert_eq!(stopy_podla_poradia(&plan("hin", hin, fr_en), &p, Some(&pred)), (None, z("ext_2")));
-        // režim „žiadne“ – nič (server nevybral nič → voľba servera)
+        assert_eq!(stopy_podla_poradia(&plan("hin", hin, fr_en), &s3, Some(&pred)), (None, z("ext_2")));
+        assert_eq!(stopy_podla_poradia(&plan("hin", hin, fr_en), &p, Some(&pred)), (None, z("ext_1")));
+        // režim „žiadne“ – podľa S3 nič (server nevybral nič → voľba servera); inteligentný ho neprebíja
         let ziadne = PredvolbyStop { rezim: Some(RezimTitulkov::Ziadne), ..PredvolbyStop::default() };
         assert_eq!(
-            stopy_podla_poradia(&plan("hin", hin, fr_en), &p, Some(&ziadne)),
+            stopy_podla_poradia(&plan("hin", hin, fr_en), &s3, Some(&ziadne)),
             (None, TitulkyPoradia::Servera)
         );
-        // režim „vždy“ – aj pri českom zvuku české titulky
+        assert_eq!(stopy_podla_poradia(&plan("hin", hin, fr_en), &p, Some(&ziadne)), (None, z("ext_1")));
+        // režim „vždy“ – podľa S3 aj pri českom zvuku české titulky; inteligentný: k českému zvuku len vynútené
         let cs = r#"{"stream":1,"language":"ces","playable":"direct"},{"stream":2,"language":"eng","playable":"direct"}"#;
         let cs_tit = r#"{"id":"ext_5","language":"cze"}"#;
         let vzdy = PredvolbyStop { rezim: Some(RezimTitulkov::Vzdy), ..PredvolbyStop::default() };
-        assert_eq!(stopy_podla_poradia(&plan("ces", cs, cs_tit), &p, Some(&vzdy)), (None, z("ext_5")));
+        assert_eq!(stopy_podla_poradia(&plan("ces", cs, cs_tit), &s3, Some(&vzdy)), (None, z("ext_5")));
+        assert_eq!(
+            stopy_podla_poradia(&plan("ces", cs, cs_tit), &p, Some(&vzdy)),
+            (None, TitulkyPoradia::Servera)
+        );
         assert_eq!(stopy_podla_poradia(&plan("ces", cs, cs_tit), &p, None), (None, TitulkyPoradia::Servera));
         // zvuk z predvolieb servera (en pred cs) – a titulky k nemu podľa pravidla (cs)
         let en_pred = PredvolbyStop::z_json(
@@ -17189,10 +17214,17 @@ mod skusky {
                 Some(RezimTitulkov::LenVynutene)
             )
         );
-        let auto = PredvolbyStop { rezim: None, ..en_pred };
-        assert_eq!(stopy_podla_poradia(&plan("ces", cs, cs_tit), &p, Some(&auto)), (Some(2), z("ext_5")));
-        // kontrola H178 D3: predvoľby servera poradie Domova nenahradia – server `cs`, film so SK zvukom → SK (nie
-        // pôvodný), titulky server `cs`, film v hindčine so SK titulkami → SK (nie hindské)
+        let auto = PredvolbyStop { rezim: None, ..en_pred.clone() };
+        assert_eq!(
+            stopy_podla_poradia(&plan("ces", cs, cs_tit), &s3_zvuk, Some(&auto)),
+            (Some(2), z("ext_5"))
+        );
+        // inteligentný: predvoľby zvuku servera (en) ani `OnlyForced` neprebíjajú – český zvuk ostáva
+        assert_eq!(
+            stopy_podla_poradia(&plan("ces", cs, cs_tit), &p, Some(&en_pred)),
+            (None, TitulkyPoradia::Servera)
+        );
+        // inteligentný: server `cs`, film so SK zvukom → SK (nie pôvodný), film v hindčine so SK titulkami → SK
         let len_cs = PredvolbyStop { zvuk: vec!["cs".into()], titulky: vec!["cs".into()], rezim: None };
         let hin_sk_en = r#"{"stream":1,"language":"hin","playable":"direct"},{"stream":2,"language":"slk","playable":"direct"},
                           {"stream":3,"language":"eng","playable":"direct"}"#;
