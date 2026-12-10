@@ -126,6 +126,8 @@
 //!   najväčšia; pozadie (≥ 1280 bodov – detail, banner) ~1280, najviac 1920; prázdny zoznam → originály. `/setup`
 //!   nejde (starší server) → šírky z karty, inak sondovanie H93. Riadok `S3: náhľady – šírky N (min–max)` / `žiadne`
 //!   / `/setup nedostupné (…) → sondovanie`; v riadku `PLAGATY` pole `nahlad=ano|nie` ([`crate::plagaty`]).
+//!   **H171:** dočasná chyba `/setup` (sieť, 408, 429, 5xx) → znova o 30 s pri ďalších obrázkoch (riadok `…; znova o
+//!   30 s`); po úspechu služba plagátov zabudne „zmenšené nejdú“ pre povolené šírky vždy, nie len pri zmene zoznamu.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -1540,6 +1542,21 @@ const OVERENIE_SIRIEK_ZNOVA: Duration = Duration::from_secs(600);
 /// **H147:** otvorenie S3 sa na šírky náhľadov (`GET /setup`) pýta znova najskôr po tomto čase od poslednej otázky;
 /// nové pripojenie (nový klient – zmena adresy, po hodine nový overovač `https://`) vždy.
 const NAHLADY_ZNOVA_PO: Duration = Duration::from_secs(600);
+
+/// **H171 (skúška 9. 12. [F]):** `GET /setup` zlyhal dočasne – ďalšia otázka najskôr po tomto čase (len keď S3 žiada
+/// obrázky). 02 X96 9. 12.: 20:07:47 `/setup nedostupné (sieť nedostupná)` hneď po štarte a ďalšia otázka až 21:23:33
+/// – 76 min len originály (`nahlad=ano` 6× zo 64 dávok, potom už každá dávka zo siete náhľadom).
+const NAHLADY_PO_CHYBE: Duration = Duration::from_secs(30);
+
+/// **H171:** chyba `GET /setup`, po ktorej sa oplatí spýtať znova o chvíľu ([`NAHLADY_PO_CHYBE`]): sieť, preťažený
+/// server (408, 429, 5xx, odklad). 404 (starší server bez `/setup`) a iné 4xx nie – ostáva raz za pripojenie.
+fn docasna_chyba_nahladov(e: &lyra_s3::Chyba) -> bool {
+    match e {
+        lyra_s3::Chyba::Siet { .. } | lyra_s3::Chyba::Odlozene(_) => true,
+        lyra_s3::Chyba::Server(p) => matches!(p.stav, 408 | 429) || p.stav >= 500,
+        _ => false,
+    }
+}
 
 /// **H147:** riadok denníka raz za pripojenie – `S3: náhľady – šírky 4 (160–1280)`, `S3: náhľady – žiadne` (bez
 /// adresy a mena servera).
@@ -4106,6 +4123,9 @@ struct VlaknoS3<M> {
     nahlady_od: Option<Instant>,
     /// H147: otvorenie S3 po [`NAHLADY_ZNOVA_PO`] – pred ďalšími obrázkami sa spýtať znova (obnova)
     nahlady_znova: bool,
+    /// **H171:** `GET /setup` zlyhal dočasne (sieť, čas, 408, 429, 5xx) – kedy; ďalšia otázka pri obrázkoch po
+    /// [`NAHLADY_PO_CHYBE`] (nie až po [`NAHLADY_ZNOVA_PO`] a novom otvorení S3)
+    nahlady_chyba: Option<(Instant, Duration)>,
     /// stiahnuté obrázky (bajty) – ten istý plagát sa znova nesťahuje
     pamat_obrazkov: PamatObrazkov,
     /// H71: pamäť domova servera (spoločná s hostiteľom – otvorenie S3 bez čakania)
@@ -4226,6 +4246,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             overenie_sirok: None,
             nahlady_od: None,
             nahlady_znova: false,
+            nahlady_chyba: None,
             pamat_obrazkov: PamatObrazkov::default(),
             pamat_domova,
             etag_domova: None,
@@ -4289,7 +4310,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H93: šírky, ktoré server berie (z karty, inak overené na prvom obrázku)
         let sirky = self.priprav_sirky(&ziadosti, mierka);
         let Some(k) = self.klient() else { return Vec::new() };
-        ziadosti
+        // H171 („jeden plagát sa nenačítal“ 9. 12. – denník bez chyby plagátu): obrázok bez platnej adresy sa nežiada
+        // – počet do denníka (adresa nikdy)
+        let mut bez_adresy = 0usize;
+        let v: Vec<crate::plagaty::Ziadost> = ziadosti
             .into_iter()
             .filter_map(|z| {
                 let sirka = ((z.sirka as f32 * mierka).ceil() as usize).max(1);
@@ -4312,7 +4336,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 } else {
                     sirky.sirka(sirka)
                 };
-                let original = k.adresa_obrazka(&z.odkaz, None).ok()?.to_string();
+                let Ok(original) = k.adresa_obrazka(&z.odkaz, None).map(|u| u.to_string()) else {
+                    bez_adresy += 1;
+                    return None;
+                };
                 let mut adresy = Vec::new();
                 if !len_originaly && let Some(u) = w.and_then(|w| k.adresa_obrazka(&z.odkaz, Some(w)).ok()) {
                     adresy.push(u.to_string());
@@ -4323,7 +4350,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let titul = crate::register_titulov::kluc_plagatu_s3(&z.id, &z.odkaz);
                 Some(crate::plagaty::Ziadost { kluc: z.id, adresy, sirka, povolena: None, titul })
             })
-            .collect()
+            .collect();
+        if bez_adresy > 0 {
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: obrázky – {bez_adresy} bez platnej adresy (plagát sa nežiada, ostane náhradný)"
+            )));
+        }
+        v
     }
 
     /// **H147 – šírky náhľadov zo servera:** raz za pripojenie (nový klient; otvorenie S3 po [`NAHLADY_ZNOVA_PO`])
@@ -4334,7 +4367,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// za pripojenie, nie pri obrázku.
     fn zisti_nahlady(&mut self) {
         use lyra_s3::SirkyServera;
-        if self.nahlady_od.is_some() && !self.nahlady_znova {
+        // H171: po dočasnej chybe znova o [`NAHLADY_PO_CHYBE`] (predtým až nové pripojenie alebo otvorenie po 10 min)
+        let po_chybe = self.nahlady_chyba.is_some_and(|(t, d)| t.elapsed() >= d);
+        if self.nahlady_od.is_some() && !self.nahlady_znova && !po_chybe {
             return;
         }
         let Some(k) = self.klient() else { return };
@@ -4351,14 +4386,29 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         self.nahlady_od = Some(Instant::now());
         self.nahlady_znova = false;
         let n = match r {
-            Ok(n) => n,
+            Ok(n) => {
+                self.nahlady_chyba = None;
+                n
+            }
             Err(e) => {
                 let preco = match &e {
                     lyra_s3::Chyba::Server(p) => format!("HTTP {}", p.stav),
                     e => druh_chyby(e).to_string(),
                 };
+                // H171: dočasná chyba – znova o 30 s (pri ďalších obrázkoch), medzitým karta alebo sondovanie; H176 d7:
+                // ďalšia chyba za sebou zdvojnásobí odstup až po [`NAHLADY_ZNOVA_PO`] (nedostupný server nezdrží každú
+                // dávku obrázkov a nepíše riadok každých 30 s)
+                let znova = if docasna_chyba_nahladov(&e) {
+                    let odstup =
+                        self.nahlady_chyba.map_or(NAHLADY_PO_CHYBE, |(_, d)| (d * 2).min(NAHLADY_ZNOVA_PO));
+                    self.nahlady_chyba = Some((Instant::now(), odstup));
+                    format!("; znova o {} s", odstup.as_secs())
+                } else {
+                    self.nahlady_chyba = None;
+                    String::new()
+                };
                 return (self.posli)(SpravaS3::Zaznam(format!(
-                    "S3: náhľady – /setup nedostupné ({preco}) → sondovanie"
+                    "S3: náhľady – /setup nedostupné ({preco}) → sondovanie{znova}"
                 )));
             }
         };
@@ -4381,15 +4431,17 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         let nove = SirkyServera::Nastavene(n.sirky_obrazkov.clone());
         let mut riadok = riadok_nahladov(&n);
-        if predosle != nove {
-            if let Err(e) = uloz_sirky(&self.m, &adresa, &nove) {
-                riadok += &format!("; na kartu nie ({:?})", e.kind());
-            }
-            // nový zoznam zo servera – staré „zmenšené nejdú“ (sondovanie, 422 spred H147) pre tieto šírky neplatí
-            if let Some(sl) = crate::plagaty::sluzba() {
-                for a in &adresy {
-                    sl.zmensene_overene("s3", a);
-                }
+        if predosle != nove
+            && let Err(e) = uloz_sirky(&self.m, &adresa, &nove)
+        {
+            riadok += &format!("; na kartu nie ({:?})", e.kind());
+        }
+        // šírky povolil server – staré „zmenšené nejdú“ (sondovanie, 422 spred H147, záznam z karty) pre ne neplatí.
+        // H171: vždy, nie len pri zmene zoznamu – rovnaký zoznam na karte neznamená, že služba plagátov zabudla
+        // (záznam „prva“ z karty sa načíta až s kartou plagátov; zabudnutie ho pred načítaním zablokuje)
+        if let Some(sl) = crate::plagaty::sluzba() {
+            for a in &adresy {
+                sl.zmensene_overene("s3", a);
             }
         }
         (self.posli)(SpravaS3::Zaznam(riadok));
@@ -14802,6 +14854,16 @@ mod skusky {
             self.log.lock().unwrap().push((format!("{metoda:?}"), url.cesta.clone(), token.to_string()));
             let (stav, data) = match url.cesta.as_str() {
                 "/api/v1/setup" => match self.setup.lock().unwrap().clone() {
+                    // H171: sieť nedostupná (krabička tesne po štarte)
+                    Some(t) if t == "!siet" => {
+                        return Err(lyra_s3::Chyba::Siet {
+                            chyba: orchidea_siet::http::Chyba::Spojenie(io::Error::new(
+                                io::ErrorKind::NetworkUnreachable,
+                                "skúška",
+                            )),
+                            odoslane: false,
+                        });
+                    }
                     Some(t) => (200, t.into_bytes()),
                     None => (404, br#"{"status":404,"code":"not_found","title":"Not Found"}"#.to_vec()),
                 },
@@ -15002,6 +15064,78 @@ mod skusky {
         assert!(v.nahlady_od.is_none(), "nové pripojenie");
         v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
         assert_eq!(setupov(&log), pred + 1);
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H171 (skúška 9. 12., 02 X96 [F]):** `/setup` hneď po štarte zlyhal pre sieť („sieť nedostupná“) – ďalšia otázka
+    /// prišla až o 76 min (do vtedy len originály). Teraz po dočasnej chybe znova o [`NAHLADY_PO_CHYBE`] pri ďalších
+    /// obrázkoch (nie skôr – chladne); po 404 (starší server) nie.
+    #[test]
+    fn h171_setup_po_docasnej_chybe_znova() {
+        let d = docasny("h171-nahlady");
+        let m = Priecinok(d.clone());
+        let a = "http://10.0.0.5:8096";
+        uloz_adresu_servera(&m, a).unwrap();
+        // na karte „zmenšené nejdú“ zo sondovania (02 X96: 8. 12. 20:11, platí 7 dní)
+        uloz_sirky(&m, a, &lyra_s3::SirkyServera::Nejdu).unwrap();
+        let setup = std::sync::Arc::new(std::sync::Mutex::new(Some("!siet".to_string())));
+        let (mut v, log, zaznam) = vlakno_h147(&m, &setup);
+        let setupov = |l: &Ziadosti| l.lock().unwrap().iter().filter(|x| x.1 == "/api/v1/setup").count();
+        let z = v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
+        assert_eq!(setupov(&log), 1);
+        assert!(z.iter().all(|x| x.adresy.len() == 1), "zatiaľ originály (karta)");
+        assert!(
+            zaznam.lock().unwrap()[0].starts_with("S3: náhľady – /setup nedostupné (")
+                && zaznam.lock().unwrap()[0].ends_with("→ sondovanie; znova o 30 s"),
+            "{:?}",
+            zaznam.lock().unwrap()
+        );
+        // hneď ďalšia obrazovka – bez otázky (chladne)
+        *setup.lock().unwrap() = Some(r#"{"image_widths":[200,400,800,1280,1920]}"#.into());
+        v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
+        assert_eq!(setupov(&log), 1);
+        // H176 d7: ďalšia dočasná chyba za sebou – odstup 60 s, potom 120 s … najviac 600 s
+        for (n, odstup) in [(2, 60), (3, 120), (4, 240), (5, 480), (6, 600), (7, 600)] {
+            *setup.lock().unwrap() = Some("!siet".into());
+            v.nahlady_chyba = v.nahlady_chyba.map(|(_, d)| (Instant::now() - d, d));
+            v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
+            assert_eq!(setupov(&log), n);
+            assert!(
+                zaznam.lock().unwrap().last().is_some_and(|r| r.ends_with(&format!("; znova o {odstup} s"))),
+                "{:?}",
+                zaznam.lock().unwrap().last()
+            );
+            v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
+            assert_eq!(setupov(&log), n, "pred odstupom nie");
+        }
+        // po odstupe – znova; náhľady hneď (záznam z karty „nejdú“ neplatí)
+        *setup.lock().unwrap() = Some(r#"{"image_widths":[200,400,800,1280,1920]}"#.into());
+        v.nahlady_chyba = v.nahlady_chyba.map(|(_, d)| (Instant::now() - d, d));
+        let z = v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
+        assert_eq!(setupov(&log), 8, "po dočasnej chybe znova");
+        assert_eq!(w_147(&z[0]).as_deref(), Some("200"), "{:?}", z[0].adresy.len());
+        assert_eq!(
+            zaznam.lock().unwrap().last().map(String::as_str),
+            Some("S3: náhľady – šírky 5 (200–1920)")
+        );
+        assert!(v.nahlady_chyba.is_none());
+        assert_eq!(
+            nacitaj_sirky(&m, a).unwrap(),
+            lyra_s3::SirkyServera::Nastavene(vec![200, 400, 800, 1280, 1920])
+        );
+        // starší server (404) – nie je dočasná chyba, znova až pri novom pripojení
+        *setup.lock().unwrap() = None;
+        v.klient = None;
+        v.ziadosti_sluzby(vec![ziadost_147("karta", 200)], 1.0);
+        assert_eq!(setupov(&log), 9);
+        assert!(v.nahlady_chyba.is_none(), "404 nie je dočasná");
+        assert!(
+            zaznam
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r == "S3: náhľady – /setup nedostupné (HTTP 404) → sondovanie")
+        );
         let _ = fs::remove_dir_all(d);
     }
 

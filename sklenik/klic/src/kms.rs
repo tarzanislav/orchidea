@@ -798,6 +798,10 @@ pub struct Kms {
     /// H122: držaná snímka sa uvoľnila po prepnutí na prvú snímku ďalšej stanice – ako dlho bola na obrazovke
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     drzana_hotovo: Option<Duration>,
+    /// **H171:** lehota držanej snímky beží od tohto času (nová stanica dávala len sivé snímky –
+    /// [`Kms::predlz_drzanie`]); `None` = od začiatku držania
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    drzana_lehota_od: Option<Instant>,
     /// **H131:** od kedy rovina videa ukazuje snímku predošlého prehrávača ([`RIADOK_PONECHAJ_OBRAZ`] –
     /// `nastav_pre_video` ju nechal), kým tento proces neukáže vlastnú ([`LEHOTA_DRZANIA`])
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
@@ -986,6 +990,7 @@ impl Kms {
                 video_fb: None,
                 drzana: None,
                 drzana_hotovo: None,
+                drzana_lehota_od: None,
                 cudzia_od: None,
                 cudzia_pauza_od: None,
                 hlavna_pri_videu: "-",
@@ -2253,6 +2258,7 @@ impl Kms {
         }
         self.drzana = Some((s, Instant::now(), false));
         self.drzana_hotovo = None;
+        self.drzana_lehota_od = None;
     }
 
     /// **H141 (nález H140):** ako [`Kms::drz_snimku`] pre kópiu snímky z pauzy (spiaci dekodér, H136 – rovina videa
@@ -2272,6 +2278,24 @@ impl Kms {
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     pub fn zobrazena_snimka(&self) -> Option<u32> {
         self.video_fb.filter(|_| self.video_zapnute && !self.video_docasne_vypnute)
+    }
+
+    /// **H171 (čistý začiatok stanice):** nová stanica dáva zatiaľ len sivé snímky dekodéra (prehrávač ich skrýva –
+    /// `zaciatok_obrazu::CistyZaciatok`) – lehota držanej snímky predošlej stanice ([`LEHOTA_DRZANIA`]) beží znova
+    /// od `teraz`, aby namiesto sivej nebola čierna. Celkový čas stráži volajúci (`NAJDLHSIE_SIVE`). Bez držanej
+    /// snímky (alebo už nahradenej) nič.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn predlz_drzanie(&mut self, teraz: Instant) {
+        if self.drzana.as_ref().is_some_and(|d| !d.2) {
+            self.drzana_lehota_od = Some(teraz);
+        }
+    }
+
+    /// **H176 D1, d5:** rovina videa ukazuje nenahradenú snímku predošlej stanice (`drz_snimku` a tento prehrávač
+    /// ešte neukázal vlastnú) – čistý začiatok smie skrývať sivé snímky a upratanie stanice ju nesmie vypnúť.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn drzi_predoslu(&self) -> bool {
+        self.drzana.as_ref().is_some_and(|d| !d.2)
     }
 
     /// H122: držaná snímka predošlej stanice sa práve uvoľnila po prvej snímke ďalšej – ako dlho bola na obrazovke
@@ -2296,7 +2320,8 @@ impl Kms {
             lehota_s_pauzou(self.cudzia_od, self.cudzia_pauza_od, pauza, teraz);
         self.cudzia_od = cudzia_od;
         self.cudzia_pauza_od = pauza_od;
-        let drzana = self.drzana.as_ref().map(|d| (d.1, d.2));
+        // H171: po predĺžení (sivé snímky novej stanice) lehota od predĺženia
+        let drzana = self.drzana.as_ref().map(|d| (self.drzana_lehota_od.unwrap_or(d.1).max(d.1), d.2));
         let (druh, t) = vyprsane_drzanie(drzana, porovnat, self.video_zapnute, teraz)?;
         let vypnute = self.vypni_video().is_ok();
         self.cudzia_od = None;

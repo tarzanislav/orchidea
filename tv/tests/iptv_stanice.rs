@@ -565,3 +565,17 @@ fn rozpisane_cislo_v_hlavicke() {
     assert!(o.udalost(UdalostStanic::Cislo(None)).prekresli.is_some());
     assert!(o.kresli(&v, 1.0).p == pred);
 }
+
+/// **H176 d1 (A):** hlásenie „Nedostupná (server odmietol)“ v hlavičke zoznamu ukáže číslo stanice tak, ako ho
+/// používateľ pozná – „23“, nie „0023“ (predtým `cislic` = 4 → nuly na začiatku).
+#[test]
+fn h176_hlasenie_cislo_bez_nul() {
+    let mut o = ZoznamStanic::nova(StupnicaTv::REFERENCNA, udaje());
+    odpovedz(&mut o);
+    let a = o.udalost(UdalostStanic::Hlasenie(Some((23, "Nedostupná (server odmietol)".into()))));
+    assert!(a.prekresli.is_some());
+    let c = o.cislo().unwrap();
+    assert_eq!((c.text().as_str(), c.meno.as_deref()), ("23", Some("Nedostupná (server odmietol)")));
+    assert!(o.udalost(UdalostStanic::Hlasenie(None)).prekresli.is_some());
+    assert!(o.cislo().is_none());
+}

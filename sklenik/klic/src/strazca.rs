@@ -439,6 +439,8 @@ const CPU_ZATAZ_HLADOVANIA: f64 = 80.0;
 const CPU_NA_JEDNO_JADRO: f64 = 50.0;
 /// H133: riadok `FILM_CHLAD` počas filmu najviac raz za minútu.
 pub const RIADOK_STAVU: Duration = Duration::from_secs(60);
+/// **H171:** po zvýšení úrovne pre vynechané snímky sa účinok meria na toľkých ďalších hodnotených úsekoch (30 s).
+const USEKOV_OVERENIA: u32 = 2;
 /// H133: vzorka teploty pre predpoveď každých 10 s, posledných 5 min (regresná priamka cez 30 bodov).
 const VZORKA_VYHLADU_S: f64 = 10.0;
 const OKNO_VYHLADU_S: f64 = 300.0;
@@ -569,6 +571,14 @@ pub struct UsekFilmu {
     /// **H141 (nález H140 D2):** v úseku bola pauza (`pauza=ano` – začala, trvala alebo skončila) – od H136 slučka
     /// v tichu pauzy nežiada udalosti obnovenia, `bez_snimky` je nižšie ako pri hraní
     pub pauza: bool,
+    /// **H171:** najvyšší zmeraný takt v úseku (`takt_mhz=<min>/<priemer>/<max>`, vzorky raz za sekundu) – do
+    /// riadku „zvýšenie nepomohlo“ ako dôkaz, či procesor vyšší strop vôbec použil
+    pub takt_najviac_mhz: Option<u64>,
+}
+
+/// **H176 D3:** obnovenia bez snímky v úseku nad základom filmu (`zaklad` za sekundu; bez základu 0).
+fn bez_nad_zakladom(u: &UsekFilmu, zaklad: Option<f64>) -> u64 {
+    zaklad.map_or(0, |z| (u.bez_snimky as f64 - z * u.cas_s).max(0.0) as u64)
 }
 
 /// Hodnota poľa `kluc=` v riadku (polia oddelené medzerou).
@@ -596,6 +606,9 @@ impl UsekFilmu {
             osd_najviac_ms: cislo("osd_najviac_ms"),
             bez_udajov: cislo("bez_udajov").unwrap_or(0),
             pauza: pole_riadku(r, "pauza") == Some("ano"),
+            takt_najviac_mhz: pole_riadku(r, "takt_mhz")
+                .and_then(|t| t.rsplit('/').next())
+                .and_then(|t| t.parse::<u64>().ok()),
         })
     }
 }
@@ -669,6 +682,48 @@ struct FilmChladu {
     /// H139 (d6): úseky s vynechanými snímkami v rozbehu a pri hladovaní siete (do `FILM_CHLAD`)
     rozbeh_vynechanych: u32,
     hladovanie_vynechanych: u32,
+    /// **H171:** úseky s vynechanými snímkami, ktoré vysvetlilo dlhé kolo OSD (do `FILM_CHLAD osd_vyn=`)
+    osd_vynechanych: u32,
+    /// **H171:** zvýšenie úrovne pre vynechané snímky čaká na overenie účinku ([`USEKOV_OVERENIA`] úsekov)
+    skuska: Option<SkuskaZvysenia>,
+    /// **H171:** zvýšenie pre vynechané snímky nepomohlo – vynechané snímky úroveň nad túto už nezvýšia (film; ďalší
+    /// film rovnakého druhu ju preberie ako naučené)
+    strop_ucinku: Option<usize>,
+}
+
+/// **H171:** zvýšenie úrovne pre vynechané snímky – stav pred ním a vynechané snímky po ňom (overenie účinku).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SkuskaZvysenia {
+    /// úroveň a dno pred zvýšením (návrat, keď nepomohlo)
+    pred: usize,
+    dno_pred: usize,
+    /// takt stropu pred zvýšením (kHz) – do riadku denníka
+    takt_pred_khz: u32,
+    /// vynechané snímky v úseku, ktorý zvýšenie spustil
+    vynechanych: u64,
+    /// **H176 D3:** obnovenia bez snímky nad základom v úseku, ktorý zvýšenie spustil (0 = dôvod nebol „bez snímky“)
+    bez_nad: u64,
+    /// hodnotené úseky po zvýšení, ich vynechané snímky, obnovenia bez snímky nad základom a najvyšší zmeraný takt
+    usekov: u32,
+    vynechanych_po: u64,
+    bez_nad_po: u64,
+    takt_po_mhz: Option<u64>,
+}
+
+impl SkuskaZvysenia {
+    /// **H176 D3:** zvýšenie nepomohlo? Procesor vyšší strop **nepoužil** (najvyšší zmeraný takt po ≤ strop pred –
+    /// 9. 12.: 1000 MHz aj na 3/3) → stačí, že chýbajúcich snímok neubudlo aspoň o polovicu; **použil** ho → vráti sa
+    /// až pri zlepšení pod pätinu (zvýšenie, ktoré pomohlo o 30–49 %, ostáva). Zvýšenie pre „bez snímky“ pomohlo aj
+    /// vtedy, keď ubudli obnovenia bez snímky nad základom.
+    fn nepomohlo(&self) -> bool {
+        let vyuzity = self.takt_po_mhz.is_some_and(|t| t * 1000 > u64::from(self.takt_pred_khz));
+        // po / úsek ≥ pred × (1 − potrebné zlepšenie)
+        let (krat_po, krat_pred) = if vyuzity { (5, 4) } else { (2, 1) };
+        let n = u64::from(self.usekov);
+        let bez_zlepsenia = |po: u64, pred: u64| po * krat_po >= pred * krat_pred * n;
+        bez_zlepsenia(self.vynechanych_po, self.vynechanych)
+            && (self.bez_nad == 0 || bez_zlepsenia(self.bez_nad_po, self.bez_nad))
+    }
 }
 
 /// H133: voľby politiky chladného prehrávania (predvolene všetky zapnuté; skúška modelu porovná pôvodnú politiku H86).
@@ -717,6 +772,13 @@ impl Default for VolbyChladu {
 ///   v tom istom prehrávaní (prepnutie stanice IPTV, reštart prehrávača S3) – do [`PLATNOST_NAUCENEHO`] po konci
 ///   predošlého alebo bez neho – ponechá naučený stav (úroveň, takt dna, základ, predpoveď); prvý úsek je rozbeh
 ///   na 2 jadrách ako teplý štart (A 8:16); iný druh = nový rozbeh od začiatku.
+/// - **H171 (skúška 9. 12. [F]: 16 zvýšení, vynechané snímky neubudli ani raz, zmeraný takt aj na 3/3 1000 MHz;
+///   02 X96 až 72,6 °C):** vynechané snímky pri **dlhom kole OSD** (`osd_najviac_ms` nad periódou snímky, proces aj
+///   slučka pod [`CPU_NA_JEDNO_JADRO`]) úroveň nezvyšujú (`rozhodnutie=osd`, `osd_vyn=`); každé zvýšenie pre
+///   vynechané snímky sa **overí** na [`USEKOV_OVERENIA`] ďalších hodnotených úsekoch – vynechaných neubudlo aspoň
+///   o polovicu (H176 D3: procesor vyšší strop nepoužil; keď ho použil, aspoň o pätinu; pri „bez snímky“ aj podľa
+///   obnovení bez snímky nad základom) → úroveň aj dno späť (`zvýšenie nepomohlo`) a vynechané snímky ju v tomto filme (a ďalšom filme
+///   rovnakého druhu) nad ňu už nezvýšia (`strop_ucinku=`). Vyťaženie procesora a dlhé kolo bez OSD zvyšujú ďalej.
 ///
 /// Čistá logika bez hardvéru: uplatní sa na úroveň regulátora ([`ChladnePrehravanie::obmedz`]) – strop taktu
 /// a jadier a pod ním dno filmu (regulátor by pri vyťažení nad 15 % a teplote nad cieľom film zadusil); v núdzi
@@ -927,6 +989,9 @@ impl ChladnePrehravanie {
             rozbeh_v_nudzi: dno_dve_jadra && teplota.zip(profil).is_some_and(|(t, p)| t < p.strop),
             rozbeh_vynechanych: 0,
             hladovanie_vynechanych: 0,
+            osd_vynechanych: 0,
+            skuska: None,
+            strop_ucinku: None,
         });
         if let (Some(t), Some(f)) = (teplota, self.film.as_mut()) {
             f.vyhlad.vzorka(teraz, t);
@@ -1007,6 +1072,8 @@ impl ChladnePrehravanie {
         // dno cez stanice IPTV len rástlo (po 3 staniciach normál, chladné prehrávanie vypnuté); úroveň ostáva
         f.dno = 0;
         f.bez_snimky_zaklad = None;
+        // H171: overenie zvýšenia patrí filmu (stanici); strop účinku ostáva ako naučené (rovnaký druh filmu)
+        f.skuska = None;
         if let Some(t) = teplota {
             f.vyhlad.vzorka(teraz, t);
         }
@@ -1095,22 +1162,76 @@ impl ChladnePrehravanie {
         if vynechane && hladovanie {
             f.hladovanie_vynechanych += 1;
         }
+        // H171 (skúška 9. 12. [F]): dlhé kolo OSD (titulky, správa o zvuku, časová os – `osd_najviac_ms` nad periódou
+        // snímky) pri nízkom vyťažení – vynechané snímky robí kreslenie OSD v slučke, nie strop taktu: 39 úsekov
+        // s kolom OSD 34–76 ms malo 222 vynechaných snímok, 29 úsekov bez neho 65; kolo OSD pri úrovni 3/3 (1908 MHz,
+        // 4 jadrá) 41–76 ms ako pri 1000 MHz – vyšší strop ho neskrátil (zmeraný takt stále 1000 MHz)
+        let osd_dlhe = u.osd_najviac_ms.is_some_and(|o| o as f64 > f.perioda_ms)
+            && u.cpu_pct.is_none_or(|p| p < CPU_NA_JEDNO_JADRO)
+            && u.hlavne_pct.is_none_or(|p| p < CPU_NA_JEDNO_JADRO);
+        if vynechane && osd_dlhe {
+            f.osd_vynechanych += 1;
+        }
         // prvý úsek obsahuje rozbeh (prvé snímky, nastavenie obrazovky), hladovanie siete výkon nerieši;
         // H139 (D1): rozbeh na dne sa hodnotí – chýbajúce snímky zvýšia úroveň hneď (dno nie), nie až po 60 s
         let rozbeh_na_dne = rozbeh && f.uroven == 0;
-        let snimky_hodnotit = (!rozbeh || rozbeh_na_dne) && !hladovanie;
-        if snimky_hodnotit && vynechane {
+        let snimky_hodnotit = (!rozbeh || rozbeh_na_dne) && !hladovanie && !osd_dlhe;
+        // H171: overenie účinku posledného zvýšenia pre vynechané snímky – po [`USEKOV_OVERENIA`] hodnotených úsekoch
+        // (nie rozbeh, hladovanie, OSD, posun, pauza): vynechaných neubudlo aspoň o polovicu → späť a v tomto filme
+        // už nie vyššie (9. 12.: 16 zvýšení, ani jedno vynechané snímky neznížilo; film 7 na 3/3 1908 MHz/4 jadrá
+        // od 21:08:53 do konca, 70–72 °C)
+        // vyťažený procesor (proces alebo slučka nad [`CPU_NA_JEDNO_JADRO`]) = vynechané snímky môžu byť výkonom –
+        // overenie sa zruší (zvýšenie ostáva)
+        let vytazeny = u.cpu_pct.is_some_and(|p| p >= CPU_NA_JEDNO_JADRO)
+            || u.hlavne_pct.is_some_and(|p| p >= CPU_NA_JEDNO_JADRO);
+        if let Some(mut sk) = f.skuska.take()
+            && !vytazeny
+        {
+            if snimky_hodnotit && !rozbeh {
+                sk.usekov += 1;
+                sk.vynechanych_po += u.vynechanych;
+                sk.bez_nad_po += bez_nad_zakladom(u, f.bez_snimky_zaklad);
+                sk.takt_po_mhz = sk.takt_po_mhz.max(u.takt_najviac_mhz);
+            }
+            if sk.usekov < USEKOV_OVERENIA {
+                f.skuska = Some(sk);
+            } else if sk.nepomohlo() {
+                f.uroven = sk.pred;
+                f.dno = sk.dno_pred.min(sk.pred);
+                f.strop_ucinku = Some(sk.pred);
+                f.rozhodnutie = "zvysenie_nepomohlo";
+                let takt = sk.takt_po_mhz.map_or("-".into(), |t| t.to_string());
+                return Some(self.riadok_zmeny(&format!(
+                    "zvýšenie nepomohlo – vynechaných pred {}, po {} za {} úseky, takt najviac {takt} MHz \
+                     (strop pred {} MHz) – späť na úroveň {}/{normal}, pre vynechané snímky v tomto filme už nie vyššie",
+                    sk.vynechanych,
+                    sk.vynechanych_po,
+                    sk.usekov,
+                    sk.takt_pred_khz / 1000,
+                    sk.pred
+                )));
+            }
+        }
+        // H171: kým sa zvýšenie overuje, alebo nad úrovňou, kde zvýšenie nepomohlo, vynechané snímky úroveň nezvýšia
+        let nad_ucinkom = f.strop_ucinku.is_some_and(|m| f.uroven >= m);
+        let snimky_zvysia = snimky_hodnotit && f.skuska.is_none() && !nad_ucinkom;
+        if snimky_hodnotit && vynechane && !snimky_zvysia {
+            f.rozhodnutie = if nad_ucinkom { "bez_ucinku" } else { "overuje" };
+        }
+        if snimky_zvysia && vynechane {
             let v_rozbehu = if rozbeh { " v rozbehu" } else { "" };
             zhorsenie.push(format!("vynechaných {}{v_rozbehu}", u.vynechanych));
         }
         // H141 (nález H140 D2): úsek s pauzou – obnovenia bez snímky sa nehodnotia (ticho H136 ich v pauze nehlási)
-        if snimky_hodnotit
+        let mut bez_nad = 0;
+        if snimky_zvysia
             && !u.pauza
             && u.vynechanych > 0
             && let Some(z) = f.bez_snimky_zaklad
             && u.bez_snimky as f64 > z * u.cas_s + prah as f64
         {
             zhorsenie.push(format!("bez snímky {} (základ {:.0})", u.bez_snimky, z * u.cas_s));
+            bez_nad = bez_nad_zakladom(u, f.bez_snimky_zaklad);
         }
         // snímky chýbali – úroveň, kde sa to stalo, je pre tento film zlá (dno sa zdvihne); kolo a vyťaženie stráži
         // pri znižovaní odhad (× pomer taktov), preto po nich dno ostáva (OSD po klávese nezdvihne strop na celý film)
@@ -1140,6 +1261,22 @@ impl ChladnePrehravanie {
                 f.rozhodnutie = "zhorsenie_normal";
                 return None;
             }
+            // H171: zvýšenie pre chýbajúce snímky sa overí na ďalších úsekoch; zvýšenie pre vyťaženie alebo dlhé kolo
+            // overenie predošlého zruší (úroveň sa zmenila z iného dôvodu)
+            f.skuska = None;
+            if snimky_chybali {
+                f.skuska = Some(SkuskaZvysenia {
+                    pred: f.uroven,
+                    dno_pred: f.dno,
+                    takt_pred_khz: takt_teraz,
+                    vynechanych: u.vynechanych,
+                    bez_nad,
+                    usekov: 0,
+                    vynechanych_po: 0,
+                    bez_nad_po: 0,
+                    takt_po_mhz: None,
+                });
+            }
             f.uroven += 1;
             f.rozhodnutie = if rozbeh { "zhorsenie_rozbeh" } else { "zhorsenie" };
             // H139: rozbeh dno nezdvihne – snímky môže zahodiť aj otvorenie a nastavenie obrazovky
@@ -1162,6 +1299,13 @@ impl ChladnePrehravanie {
             "rozbeh"
         } else if hladovanie {
             "hladovanie"
+        } else if vynechane && osd_dlhe {
+            // H171: vynechané snímky pri dlhom kole OSD – úroveň sa nemení
+            "osd"
+        } else if vynechane && f.skuska.is_some() {
+            "overuje"
+        } else if vynechane && nad_ucinkom {
+            "bez_ucinku"
         } else {
             "drzi"
         };
@@ -1217,6 +1361,8 @@ impl ChladnePrehravanie {
         };
         let f = self.film.as_mut()?;
         f.uroven = nizsia;
+        // H171: zníženie (pokoj, predpoveď) – overenie zvýšenia už neplatí
+        f.skuska = None;
         let dovod = if horuco {
             f.rozhodnutie = "predpoved";
             let p = predpoved?;
@@ -1265,7 +1411,8 @@ impl ChladnePrehravanie {
     ///
     /// ```text
     /// FILM_CHLAD teplota=66.3 sklon=+0.42 ustali=72.1 o10min=69.0 tau_s=840 uroven=0/3 dno=0 strop_mhz=1000 jadra=1
-    ///   regulator=0/23 nudza=ano rozhodnutie=predpoved dno_jadier=1 rozbeh_vyn=0 hladovanie_vyn=0
+    ///   regulator=0/23 nudza=ano rozhodnutie=predpoved dno_jadier=1 rozbeh_vyn=0 hladovanie_vyn=0 osd_vyn=0
+    ///   strop_ucinku=-
     ///   merane_mhz=cpu:1000,vdec:667,hevcf:0,vpu:666
     /// ```
     #[allow(clippy::too_many_arguments)]
@@ -1297,7 +1444,8 @@ impl ChladnePrehravanie {
         // H139 (d6): jadrá dna a úseky s vynechanými snímkami, ktoré rozbeh alebo hladovanie siete vysvetlili
         let mut r = format!(
             "FILM_CHLAD teplota={} sklon={} ustali={} o10min={} tau_s={tau:.0} uroven={}/{normal} dno={} strop_mhz={} \
-             jadra={} regulator={}/{} nudza={} rozhodnutie={} dno_jadier={jadra_dna} rozbeh_vyn={} hladovanie_vyn={}",
+             jadra={} regulator={}/{} nudza={} rozhodnutie={} dno_jadier={jadra_dna} rozbeh_vyn={} hladovanie_vyn={} \
+             osd_vyn={} strop_ucinku={}",
             c(teplota),
             p.map_or("-".to_string(), |p| format!("{:+.2}", p.sklon * 60.0)),
             c(p.map(|p| p.ustalena)),
@@ -1311,7 +1459,9 @@ impl ChladnePrehravanie {
             if nudza { "ano" } else { "nie" },
             f.rozhodnutie,
             f.rozbeh_vynechanych,
-            f.hladovanie_vynechanych
+            f.hladovanie_vynechanych,
+            f.osd_vynechanych,
+            f.strop_ucinku.map_or("-".to_string(), |m| m.to_string())
         );
         if let Some(m) = merane() {
             r += &format!(" merane_mhz={m}");
@@ -2098,6 +2248,7 @@ mod skusky_prehravania {
                 hlavne_pct: Some(33.0),
                 bez_obrazu: false,
                 osd_najviac_ms: Some(0),
+                takt_najviac_mhz: Some(1200),
                 bez_udajov: 0,
                 pauza: false,
             }
@@ -2107,6 +2258,120 @@ mod skusky_prehravania {
         let p = UsekFilmu::z_riadku("FILM_TEPLO cast=usek cas_s=30 cpu_pct=- hlavne_pct=- kolo_najviac_ms=0")
             .unwrap();
         assert_eq!((p.cpu_pct, p.hlavne_pct, p.kolo_najviac_ms), (None, None, Some(0)));
+    }
+
+    /// H171: úsek s kolom OSD `osd` ms (titulky, správa o zvuku), `vyn` vynechanými snímkami, procesorom `cpu` %
+    /// a najvyšším zmeraným taktom `takt` MHz (tvar 02 X96 9. 12., film 7).
+    fn teplo_osd(vyn: u64, osd: u64, cpu: u64, takt: u64) -> String {
+        format!(
+            "TV (A8): TV FILM_TEPLO cast=usek cas_s=30 teplota=69.1-69.5 takt_mhz=1000/1000/{takt} \
+             strop_mhz=1000/1908 jadier=1/4 strazca=ano cpu_pct={cpu} hlavne_pct={} system_pct=8 cpu_ms=1460/160 \
+             demux_ms=3 demux_najviac_ms=0 bez_udajov=0 dekod_zvuku_ms=1058 zmiesanie_ms=155 blokov_zvuku=939 \
+             kol=1235 praca_ms=1968 kolo_najviac_ms={} osd_ms={} osd_najviac_ms={osd} posunov=0 dekodovanych=722 \
+             zobrazenych={} vynechanych={vyn} bez_snimky=0 pauza=nie zahodenych=0 chladne=0/3",
+            cpu.min(5),
+            osd + 4,
+            osd * 5,
+            722 - vyn
+        )
+    }
+
+    /// **H171 (skúška 9. 12., 02 X96 [F]):** (a) vynechané snímky pri dlhom kole OSD (film 7 s titulkami: kolo OSD
+    /// 60–76 ms pri 24 snímkach/s, procesor 5 %) úroveň nezvyšujú – predtým 1000 → 1200 → 1500 → 1908 MHz/4 jadrá
+    /// a vynechaných ostalo rovnako; (b) zvýšenie pre vynechané snímky bez OSD (film 1: 5, 5 vynechaných pri 1000
+    /// aj 1200 MHz) sa po 2 úsekoch bez účinku vráti a v tomto filme sa pre vynechané snímky už nezvýši; vyťaženie
+    /// procesora zvyšuje ďalej; (c) zvýšenie, ktoré pomohlo, ostáva.
+    #[test]
+    fn h171_osd_a_overenie_zvysenia() {
+        // (a) film 7: teplá krabička – dno; rozbeh a ďalšie úseky s dlhým kolom OSD
+        let mut c = x96();
+        let t0 = Instant::now();
+        c.riadok(FILM_HW, Some(68.9), X96, t0);
+        assert_eq!(c.uroven(), Some(0));
+        for (vyn, osd) in [(6, 67), (5, 60), (8, 63), (9, 64), (13, 76)] {
+            let r = c.riadok(&teplo_osd(vyn, osd, 5, 1000), Some(66.0), X96, t0);
+            assert!(r.as_ref().is_none_or(|r| !r.contains("zhoršenie")), "{r:?}");
+            assert_eq!(c.uroven(), Some(0), "OSD {osd} ms, vynechaných {vyn}");
+        }
+        assert_eq!(c.film.as_ref().map(|f| (f.osd_vynechanych, f.rozhodnutie)), Some((5, "osd")));
+        // ten istý film bez OSD a s vynechanými snímkami – zvýšenie áno (snímky chýbajú inak)
+        let r = c.riadok(&teplo_osd(5, 0, 5, 1000), Some(52.0), X96, t0).unwrap();
+        assert!(r.contains("zhoršenie: vynechaných 5"), "{r}");
+
+        // (b) film 1: chladná krabička – začiatok na stupni 1 (1200 MHz)
+        let mut c = x96();
+        c.riadok(FILM_HW, Some(50.0), X96, t0);
+        assert_eq!(c.uroven(), Some(1));
+        assert_eq!(c.riadok(&teplo_osd(0, 0, 5, 1200), Some(50.0), X96, t0), None, "rozbeh");
+        let r = c.riadok(&teplo_osd(5, 0, 5, 1200), Some(50.0), X96, t0).unwrap();
+        assert!(r.contains("strop 1512 MHz") && r.contains("zhoršenie: vynechaných 5"), "{r}");
+        assert_eq!(c.uroven(), Some(2));
+        // overenie: prvý úsek po zvýšení – ešte nič, ani ďalšie zvýšenie
+        assert_eq!(c.riadok(&teplo_osd(5, 0, 5, 1500), Some(50.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(2));
+        let r = c.riadok(&teplo_osd(4, 0, 5, 1500), Some(50.0), X96, t0).unwrap();
+        assert!(
+            r.starts_with(
+                "strážca: chladné prehrávanie – strop 1200 MHz, jadrá 2 (zvýšenie nepomohlo – vynechaných pred 5, \
+                 po 9 za 2 úseky, takt najviac 1500 MHz (strop pred 1200 MHz) – späť na úroveň 1/3"
+            ),
+            "{r}"
+        );
+        assert_eq!(c.uroven(), Some(1));
+        // vynechané snímky už úroveň nezvýšia (nad stropom účinku)
+        for _ in 0..3 {
+            assert_eq!(c.riadok(&teplo_osd(6, 0, 5, 1200), Some(50.0), X96, t0), None);
+            assert_eq!(c.uroven(), Some(1));
+        }
+        assert_eq!(c.film.as_ref().map(|f| (f.strop_ucinku, f.rozhodnutie)), Some((Some(1), "bez_ucinku")));
+        // vyťažený procesor zvyšuje ďalej
+        let r = c.riadok(&teplo(0, 0, 0, 8, 90, 75), Some(50.0), X96, t0).unwrap();
+        assert!(r.contains("procesor 90/75 %"), "{r}");
+        assert_eq!(c.uroven(), Some(2));
+
+        // (c) zvýšenie pomohlo (5 → 0, 1) – ostáva; ďalšie vynechané snímky zvýšia znova
+        let mut c = x96();
+        c.riadok(FILM_HW, Some(50.0), X96, t0);
+        c.riadok(&teplo_osd(0, 0, 5, 1200), Some(50.0), X96, t0);
+        assert!(c.riadok(&teplo_osd(5, 0, 5, 1200), Some(50.0), X96, t0).is_some());
+        assert_eq!(c.riadok(&teplo_osd(0, 0, 5, 1500), Some(50.0), X96, t0), None);
+        assert_eq!(c.riadok(&teplo_osd(1, 0, 5, 1500), Some(50.0), X96, t0), None);
+        assert_eq!(c.uroven(), Some(2));
+        assert!(c.film.as_ref().is_some_and(|f| f.skuska.is_none() && f.strop_ucinku.is_none()));
+        let r = c.riadok(&teplo_osd(7, 0, 5, 1500), Some(50.0), X96, t0).unwrap();
+        assert!(r.contains("strop 1908 MHz") && r.contains("zhoršenie: vynechaných 7"), "{r}");
+    }
+
+    /// **H176 D3:** prah overenia podľa taktu – vynechaných ubudlo o 40 % (5 → 3, 3): procesor vyšší strop použil
+    /// (1500 MHz > 1200) → zvýšenie ostáva; nepoužil (1200 MHz) → späť. Zvýšenie pre „bez snímky“ pomohlo, keď ubudli
+    /// obnovenia bez snímky nad základom, aj keď 1 vynechaná snímka ostala.
+    #[test]
+    fn h176_overenie_podla_taktu_a_bez_snimky() {
+        let t0 = Instant::now();
+        for (takt_po, ostava) in [(1500, true), (1200, false)] {
+            let mut c = x96();
+            c.riadok(FILM_HW, Some(50.0), X96, t0);
+            c.riadok(&teplo_osd(0, 0, 5, 1200), Some(50.0), X96, t0);
+            assert!(c.riadok(&teplo_osd(5, 0, 5, 1200), Some(50.0), X96, t0).is_some());
+            assert_eq!(c.uroven(), Some(2));
+            c.riadok(&teplo_osd(3, 0, 5, takt_po), Some(50.0), X96, t0);
+            let r = c.riadok(&teplo_osd(3, 0, 5, takt_po), Some(50.0), X96, t0);
+            // ostáva (a vynechaných je stále nad prahom → o stupeň vyššie), alebo späť na 1
+            assert_eq!(c.uroven() == Some(1), !ostava, "takt po {takt_po}: {r:?}");
+            assert_eq!(r.is_some_and(|r| r.contains("zvýšenie nepomohlo")), !ostava);
+        }
+        // „bez snímky“: základ 360 (rozbeh), potom 1 vynechaná a 500 bez snímky → zvýšenie; po ňom 1 vynechaná, 360
+        let mut c = x96();
+        c.riadok(FILM_HW, Some(50.0), X96, t0);
+        c.riadok(&teplo(0, 0, 360, 8, 20, 15), Some(50.0), X96, t0);
+        c.riadok(&teplo(0, 0, 360, 8, 20, 15), Some(50.0), X96, t0);
+        let r = c.riadok(&teplo(0, 1, 500, 8, 20, 15), Some(50.0), X96, t0).unwrap();
+        assert!(r.contains("bez snímky 500"), "{r}");
+        assert_eq!(c.uroven(), Some(2));
+        assert!(c.riadok(&teplo(0, 1, 360, 8, 20, 15), Some(50.0), X96, t0).is_none());
+        assert!(c.riadok(&teplo(0, 1, 360, 8, 20, 15), Some(50.0), X96, t0).is_none());
+        assert_eq!(c.uroven(), Some(2), "obnovenia bez snímky ubudli – zvýšenie pomohlo");
+        assert!(c.film.as_ref().is_some_and(|f| f.skuska.is_none() && f.strop_ucinku.is_none()));
     }
 
     /// H133: riadok `FILM_TEPLO cast=usek` 02 X96 8. 12. (tvar H81, hodnoty zo skutočného úseku) – pauza, rozbeh,
@@ -2328,7 +2593,7 @@ mod skusky_prehravania {
             .unwrap();
         assert!(r.starts_with("FILM_CHLAD teplota=60.3 sklon=+"), "{r}");
         assert!(
-            r.contains(" tau_s=600 uroven=0/3 dno=0 strop_mhz=1000 jadra=1 regulator=0/23 nudza=ano rozhodnutie=zaciatok_teply dno_jadier=2 rozbeh_vyn=0 hladovanie_vyn=0 merane_mhz=cpu:1000,vdec:667"),
+            r.contains(" tau_s=600 uroven=0/3 dno=0 strop_mhz=1000 jadra=1 regulator=0/23 nudza=ano rozhodnutie=zaciatok_teply dno_jadier=2 rozbeh_vyn=0 hladovanie_vyn=0 osd_vyn=0 strop_ucinku=- merane_mhz=cpu:1000,vdec:667"),
             "{r}"
         );
         assert_eq!(merane, 1);
@@ -2450,6 +2715,7 @@ mod simulacia_02 {
                     hlavne_pct: Some(pct),
                     bez_obrazu: false,
                     osd_najviac_ms: Some(0),
+                    takt_najviac_mhz: None,
                     bez_udajov: 0,
                     pauza: false,
                 };
@@ -2568,6 +2834,7 @@ mod skusky_h138 {
             hlavne_pct: Some(cpu * 0.6),
             bez_obrazu: false,
             osd_najviac_ms: Some(0),
+            takt_najviac_mhz: None,
             bez_udajov,
             pauza: false,
         }
@@ -2649,6 +2916,7 @@ mod skusky_h139 {
             hlavne_pct: Some(cpu * 0.6),
             bez_obrazu: false,
             osd_najviac_ms: Some(0),
+            takt_najviac_mhz: None,
             bez_udajov,
             pauza: false,
         }
@@ -2832,6 +3100,7 @@ mod skusky_h140 {
             hlavne_pct: Some(8.0),
             bez_obrazu: false,
             osd_najviac_ms: Some(0),
+            takt_najviac_mhz: None,
             bez_udajov: 0,
             pauza,
         }
@@ -2902,6 +3171,7 @@ mod skusky_h141 {
             hlavne_pct: Some(cpu * 0.6),
             bez_obrazu: false,
             osd_najviac_ms: Some(0),
+            takt_najviac_mhz: None,
             bez_udajov: 0,
             pauza: false,
         }

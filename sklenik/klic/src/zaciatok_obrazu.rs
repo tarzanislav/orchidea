@@ -18,8 +18,11 @@
 //!
 //! Riadok (raz za film/stanicu, po [`CASY_MS`] poslednej vzorke alebo na konci, ak film skončil skôr):
 //! ```text
-//! FILM_ZACIATOK_OBRAZU hlavna=<vypnuta|priehladna|pod_videom|ostava|-> roviny=<video:…/hlavna:…> farba=<z>/<p>/<m>/<obm|plny|?> vzorky=<ms>:<y5>/<y50>/<y95>/<s>[o],…
+//! FILM_ZACIATOK_OBRAZU hlavna=<vypnuta|priehladna|pod_videom|ostava|-> roviny=<video:…/hlavna:…> farba=<z>/<p>/<m>/<obm|plny|?> vzorky=<ms>:<y5>/<y50>/<y95>/<s>[o],… hore=<jas>,…
+//! FILM_CISTY_ZACIATOK skrytych=<n> ms=<n> dovod=cista|lehota|chyba|bez_drzania|koniec citanie_us=<max>/<súčet>/<počet>   (H171, H176)
 //! ```
+//! - `hore` (H171, bod 36 – „tenký biely pásik úplne hore“): medián jasu prvých dvoch riadkov snímky pri každej
+//!   vzorke; pásik v snímke dekodéra ≈ 235, inak je pásik nad videom (rovina OSD, televízor);
 //! - `ms` – čas od prvej zobrazenej snímky (0, 0,5, 1, 2, 3, 5, 8, 12 s), vzorka je snímka, ktorá sa práve posiela
 //!   na rovinu videa (procesor ju len číta cez dmabuf – 64 × 36 bodov jasu a 32 × 18 párov farby, ~1 ms);
 //! - `y5/y50/y95` – 5., 50. a 95. percentil jasu Y (kód 0–255; obmedzený rozsah 16–235), `s` – priemerná sýtosť
@@ -61,6 +64,137 @@ pub struct Vzorka {
     pub y95: u8,
     /// priemer |Cb − 128| + |Cr − 128|
     pub sytost: u8,
+    /// **H171 (bod 36 skúšky 9. 12. – „tenký biely pásik úplne hore“):** medián jasu prvých dvoch riadkov snímky
+    /// (64 stĺpcov mriežky) – pásik v snímke dekodéra (~235) alebo až nad ňou (rovina, televízor)
+    pub hore: u8,
+}
+
+/// **H171 (body 33, 34 skúšky 9. 12.):** snímka dekodéra **bez obsahu** – aspoň ~45 % vzoriek jasu má tú istú
+/// strednú hodnotu (±1) a farba nie je žiadna (`sytost` 0 – Cb = Cr = 128 skoro všade). 02 X96 9. 12. [F]: stanica 52
+/// trikrát `84/84/84/0`, `106/106/106/0`, `124/124/124/0` prvú 1–2 s, stanica 71 `65/109/109/0`, S3 `85/114/114/0`,
+/// `43/43/43/0`; žiadna z 30 normálnych vzoriek IPTV toto nespĺňa (čierna `y50` < 24 a biela `y50` > 220 nie sú
+/// sivé – úvodná čierna, titulky na bielom).
+pub fn siva_dekodera(v: &Vzorka) -> bool {
+    v.sytost == 0 && (24..=220).contains(&v.y50) && (v.y95 - v.y50 <= 1 || v.y50 - v.y5 <= 1)
+}
+
+/// **H171:** najdlhšie skrývanie sivých snímok dekodéra – **od začiatku stanice** (H176 D2: od žiadosti o stanicu,
+/// nie od prvej snímky; inak by obraz predošlej stanice so zvukom novej stál až 3 s + 5 s). 9. 12. prvá snímka
+/// 1,0–3,8 s po štarte, sivá fáza 1–2 s [F] – potom sa ukáže, čo je (aj sivé).
+pub const NAJDLHSIE_SIVE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// **H171 – čistý začiatok stanice** (body 33, 34 skúšky 9. 12.: „po prepnutí veľmi často sivý a kockovaný obraz“):
+/// kým stanica neukázala prvú snímku a na obrazovke je ešte **nenahradená snímka predošlej stanice** (H122, H176 d5 –
+/// prvá stanica po Domove ani po vypršaní držania nič neskrýva, inak by namiesto sivej bola čierna), každá snímka
+/// určená na obrazovku sa pred zobrazením posúdi ([`citaj_snimku`] – 64 × 36 bodov cez dmabuf, čas v `citanie_us`);
+/// sivá snímka dekodéra ([`siva_dekodera`]) sa nezobrazí – ostáva snímka predošlej stanice, najviac do
+/// [`NAJDLHSIE_SIVE`] od začiatku stanice. Prvá čistá snímka (alebo lehota, chyba čítania, nič držané) bránu otvorí
+/// natrvalo.
+#[derive(Debug)]
+pub struct CistyZaciatok {
+    zapnuty: bool,
+    /// začiatok stanice (žiadosť – otváranie prúdu)
+    start: Instant,
+    hotovo: bool,
+    skrytych: u32,
+    /// dôvod otvorenia: `cista`, `lehota`, `chyba`, `bez_drzania` (H176 d5), `koniec` (H176 d2)
+    dovod: &'static str,
+    /// ms od začiatku stanice po otvorenie brány
+    ms: u128,
+    /// H176 d3: čítanie snímok cez dmabuf – najdlhšie a súčet (µs), počet čítaní
+    citanie_najviac_us: u128,
+    citanie_spolu_us: u128,
+    citani: u32,
+    vypisany: bool,
+}
+
+impl CistyZaciatok {
+    /// `zapnuty` – živá stanica (IPTV); film S3 a súbor nie. `start` – začiatok stanice.
+    pub fn novy(zapnuty: bool, start: Instant) -> CistyZaciatok {
+        CistyZaciatok {
+            zapnuty,
+            start,
+            hotovo: false,
+            skrytych: 0,
+            dovod: "",
+            ms: 0,
+            citanie_najviac_us: 0,
+            citanie_spolu_us: 0,
+            citani: 0,
+            vypisany: false,
+        }
+    }
+
+    /// Treba posúdiť snímku pred zobrazením?
+    pub fn treba(&self) -> bool {
+        self.zapnuty && !self.hotovo
+    }
+
+    fn otvor(&mut self, teraz: Instant, dovod: &'static str) {
+        self.hotovo = true;
+        self.dovod = dovod;
+        self.ms = teraz.saturating_duration_since(self.start).as_millis();
+    }
+
+    /// **H176 d5:** na obrazovke nie je nenahradená snímka predošlej stanice (prvá stanica po Domove, držanie
+    /// vypršalo) – brána sa otvorí bez čítania (skrytá snímka by dala čiernu).
+    pub fn bez_drzania(&mut self, teraz: Instant) {
+        self.otvor(teraz, "bez_drzania");
+    }
+
+    /// Posúdi vzorku snímky určenej na obrazovku v čase `teraz` (čítanie trvalo `citanie`): `true` = zobraziť (brána
+    /// sa otvorí), `false` = skryť (sivá snímka dekodéra a lehota od začiatku stanice ešte trvá).
+    pub fn posud(
+        &mut self,
+        teraz: Instant,
+        vzorka: &Result<Vzorka, String>,
+        citanie: std::time::Duration,
+    ) -> bool {
+        let us = citanie.as_micros();
+        self.citanie_najviac_us = self.citanie_najviac_us.max(us);
+        self.citanie_spolu_us += us;
+        self.citani += 1;
+        let t = teraz.saturating_duration_since(self.start);
+        let dovod = match vzorka {
+            Ok(v) if siva_dekodera(v) && t < NAJDLHSIE_SIVE => {
+                self.skrytych += 1;
+                return false;
+            }
+            Ok(v) if siva_dekodera(v) => "lehota",
+            Ok(_) => "cista",
+            Err(_) => "chyba",
+        };
+        self.otvor(teraz, dovod);
+        true
+    }
+
+    /// Koľko sivých snímok sa skrylo.
+    pub fn skrytych(&self) -> u32 {
+        self.skrytych
+    }
+
+    /// Riadok denníka po otvorení brány (raz; IPTV vždy, keď sa niečo čítalo alebo skrylo – H176 d3 čas čítania):
+    /// `FILM_CISTY_ZACIATOK skrytych=<n> ms=<od začiatku stanice> dovod=cista|lehota|chyba|bez_drzania|koniec
+    /// citanie_us=<najviac>/<súčet>/<počet>`. `koniec` = `true` – stanica skončila skôr, ako bránu otvorila (H176 d2).
+    pub fn riadok(&mut self, teraz: Instant, koniec: bool) -> Option<String> {
+        if self.vypisany || !self.zapnuty {
+            return None;
+        }
+        if !self.hotovo {
+            if !koniec || (self.skrytych == 0 && self.citani == 0) {
+                return None;
+            }
+            self.otvor(teraz, "koniec");
+        }
+        if self.skrytych == 0 && self.citani == 0 {
+            return None;
+        }
+        self.vypisany = true;
+        Some(format!(
+            "FILM_CISTY_ZACIATOK skrytych={} ms={} dovod={} citanie_us={}/{}/{}",
+            self.skrytych, self.ms, self.dovod, self.citanie_najviac_us, self.citanie_spolu_us, self.citani
+        ))
+    }
 }
 
 /// Percentil `p` (0–100) z histogramu `n` hodnôt – najmenšia hodnota, pod ktorou (vrátane) je aspoň `p` % vzoriek.
@@ -111,11 +245,22 @@ pub fn vzorka_nv12(
             sucet += u64::from(cb.abs_diff(128)) + u64::from(cr.abs_diff(128));
         }
     }
+    // H171: prvé dva riadky (64 stĺpcov) – medián jasu
+    let mut hist_hore = [0u32; 256];
+    let mut n_hore = 0u32;
+    for r in 0..2usize.min(vyska as usize) {
+        for i in 0..MRIEZKA_X {
+            let x = ((2 * i + 1) * sirka / (2 * MRIEZKA_X)) as usize;
+            hist_hore[*y.get(r * riadok_y + x)? as usize] += 1;
+            n_hore += 1;
+        }
+    }
     Some(Vzorka {
         y5: percentil(&hist, n, 5),
         y50: percentil(&hist, n, 50),
         y95: percentil(&hist, n, 95),
         sytost: (sucet / u64::from(fx * fy)).min(255) as u8,
+        hore: percentil(&hist_hore, n_hore, 50),
     })
 }
 
@@ -244,12 +389,19 @@ impl ZaciatokObrazu {
                 Err(e) => format!("{ms}:chyba({})", e.replace([' ', ','], "_")),
             })
             .collect();
+        // H171 (bod 36): jas prvých riadkov každej vzorky (biely pásik hore v snímke dekodéra ~235)
+        let hore: Vec<String> = self
+            .vzorky
+            .iter()
+            .map(|(_, v, _)| v.as_ref().map_or("-".into(), |v| v.hore.to_string()))
+            .collect();
         Some(format!(
-            "FILM_ZACIATOK_OBRAZU hlavna={} roviny={} farba={} vzorky={}",
+            "FILM_ZACIATOK_OBRAZU hlavna={} roviny={} farba={} vzorky={} hore={}",
             self.hlavna,
             self.roviny,
             self.farba,
-            vzorky.join(",")
+            vzorky.join(","),
+            hore.join(",")
         ))
     }
 }
@@ -299,7 +451,124 @@ mod skusky {
         // nevyplnená / sivá snímka dekodéra: Y = Cb = Cr = 128
         let (y, uv) = snimka(1920, 800, 1920, |_, _| 128, 128, 128);
         let v = vzorka_nv12(&y, 1920, &uv, 1920, 1920, 800).unwrap();
-        assert_eq!(v, Vzorka { y5: 128, y50: 128, y95: 128, sytost: 0 });
+        assert_eq!(v, Vzorka { y5: 128, y50: 128, y95: 128, sytost: 0, hore: 128 });
+    }
+
+    /// **H171:** sivé snímky dekodéra zo skúšky 9. 12. (02 X96, `FILM_ZACIATOK_OBRAZU`) sa poznajú, normálne vzorky
+    /// staníc IPTV z toho istého večera nie (žiadna falošná sivá – inak by sa nová stanica zbytočne zdržala).
+    #[test]
+    fn h171_siva_snimka_dekodera_zo_skusky() {
+        let v = |y5, y50, y95, sytost| Vzorka { y5, y50, y95, sytost, hore: y50 };
+        // sivé: stanica 52 (3×), stanica 71, S3 film 3 a film 9
+        for s in [
+            v(84, 84, 84, 0),
+            v(106, 106, 106, 0),
+            v(124, 124, 124, 0),
+            v(65, 109, 109, 0),
+            v(85, 114, 114, 0),
+        ] {
+            assert!(siva_dekodera(&s), "{s:?}");
+        }
+        assert!(siva_dekodera(&v(43, 43, 43, 0)));
+        // normálne vzorky 9. 12. (aj tmavé, čiernobiele a biele) a nejednoznačné so štipkou farby (stanice 50, 70, 1 –
+        // sýtosť 4: možno sivé, ale pravidlo ich nezdrží; S3 film 1 `83/106/130/0` – rozpätie) – nie
+        for s in [
+            v(47, 93, 251, 31),
+            v(16, 16, 32, 1),
+            v(19, 49, 70, 18),
+            v(16, 41, 88, 4),
+            v(64, 74, 122, 4),
+            v(124, 133, 194, 4),
+            v(16, 117, 201, 0),
+            v(16, 27, 88, 2),
+            v(16, 21, 23, 5),
+            v(16, 16, 17, 1),
+            v(17, 21, 63, 4),
+            v(1, 64, 126, 4),
+            v(94, 133, 188, 4),
+            v(254, 255, 255, 0),
+            v(107, 110, 119, 0),
+            v(83, 106, 130, 0),
+            v(7, 150, 201, 10),
+        ] {
+            assert!(!siva_dekodera(&s), "{s:?}");
+        }
+    }
+
+    /// **H171, H176 D2/d2/d3:** čistý začiatok – sivé snímky sa skryjú, prvá čistá bránu otvorí (riadok raz, s časom
+    /// čítania); lehota [`NAJDLHSIE_SIVE`] od **začiatku stanice**; bez držanej snímky sa neskrýva; stanica skončená
+    /// počas skrývania napíše `dovod=koniec`; film S3 (vypnutý) nič.
+    #[test]
+    fn h171_cisty_zaciatok() {
+        let siva = Ok(Vzorka { y5: 84, y50: 84, y95: 84, sytost: 0, hore: 84 });
+        let dobra = Ok(Vzorka { y5: 16, y50: 16, y95: 32, sytost: 1, hore: 16 });
+        let us = |n| Duration::from_micros(n);
+        let t0 = Instant::now();
+        let prva = t0 + Duration::from_millis(1500);
+        let mut c = CistyZaciatok::novy(true, t0);
+        assert!(c.treba());
+        for i in 0..25u64 {
+            assert!(!c.posud(prva + Duration::from_millis(40 * i), &siva, us(900)), "snímka {i}");
+        }
+        assert!(c.riadok(prva, false).is_none(), "ešte nie je otvorená");
+        assert!(c.posud(prva + Duration::from_millis(1018), &dobra, us(1200)));
+        assert!(!c.treba());
+        assert_eq!(c.skrytych(), 25);
+        assert_eq!(
+            c.riadok(prva, false).as_deref(),
+            Some("FILM_CISTY_ZACIATOK skrytych=25 ms=2518 dovod=cista citanie_us=1200/23700/26")
+        );
+        assert!(c.riadok(prva, true).is_none(), "raz");
+        // D2: lehota od začiatku stanice – prvá snímka o 2,9 s, sivá ukázaná o 5 s (nie o 7,9 s)
+        let mut c = CistyZaciatok::novy(true, t0);
+        assert!(!c.posud(t0 + Duration::from_millis(2900), &siva, us(800)));
+        assert!(!c.posud(t0 + NAJDLHSIE_SIVE - Duration::from_millis(1), &siva, us(800)));
+        assert!(c.posud(t0 + NAJDLHSIE_SIVE, &siva, us(800)));
+        assert_eq!(
+            c.riadok(t0, false).as_deref(),
+            Some("FILM_CISTY_ZACIATOK skrytych=2 ms=5000 dovod=lehota citanie_us=800/2400/3")
+        );
+        // čistá hneď – riadok s časom čítania (d3)
+        let mut c = CistyZaciatok::novy(true, t0);
+        assert!(c.posud(prva, &dobra, us(700)));
+        assert_eq!(
+            c.riadok(prva, false).as_deref(),
+            Some("FILM_CISTY_ZACIATOK skrytych=0 ms=1500 dovod=cista citanie_us=700/700/1")
+        );
+        // chyba čítania – brána sa otvorí
+        let mut c = CistyZaciatok::novy(true, t0);
+        assert!(!c.posud(prva, &siva, us(10)));
+        assert!(c.posud(prva + Duration::from_millis(40), &Err("x".into()), us(10)));
+        assert!(c.riadok(prva, false).is_some_and(|r| r.contains("skrytych=1 ms=1540 dovod=chyba")));
+        // d5: nič sa nedrží (prvá stanica po Domove) – bez čítania, bez skrývania, bez riadku
+        let mut c = CistyZaciatok::novy(true, t0);
+        c.bez_drzania(prva);
+        assert!(!c.treba());
+        assert!(c.riadok(prva, true).is_none());
+        // d2: stanica skončila počas skrývania (rýchle šípky) – riadok s dôvodom koniec
+        let mut c = CistyZaciatok::novy(true, t0);
+        assert!(!c.posud(prva, &siva, us(900)));
+        assert!(!c.posud(prva + Duration::from_millis(40), &siva, us(950)));
+        assert!(c.riadok(prva, false).is_none());
+        assert_eq!(
+            c.riadok(t0 + Duration::from_millis(3000), true).as_deref(),
+            Some("FILM_CISTY_ZACIATOK skrytych=2 ms=3000 dovod=koniec citanie_us=950/1850/2")
+        );
+        // stanica bez jedinej snímky – nič
+        assert!(CistyZaciatok::novy(true, t0).riadok(prva, true).is_none());
+        // S3 / súbor – vypnutý
+        let mut c = CistyZaciatok::novy(false, t0);
+        assert!(!c.treba() && c.riadok(prva, true).is_none());
+    }
+
+    /// **H171 (bod 36):** biely pásik v prvých riadkoch snímky – `hore` ≈ 235, inak jas hornej časti obrazu.
+    #[test]
+    fn h171_hore_biely_pasik() {
+        let (y, uv) = snimka(1280, 720, 1280, |_, r| if r < 4 { 235 } else { 40 }, 128, 128);
+        let v = vzorka_nv12(&y, 1280, &uv, 1280, 1280, 720).unwrap();
+        assert_eq!((v.hore, v.y50), (235, 40));
+        let (y, uv) = snimka(1280, 720, 1280, |_, _| 40, 128, 128);
+        assert_eq!(vzorka_nv12(&y, 1280, &uv, 1280, 1280, 720).unwrap().hore, 40);
     }
 
     #[test]
@@ -325,8 +594,8 @@ mod skusky {
         let t0 = Instant::now();
         assert!(z.treba(t0), "prvá snímka sa vzorkuje vždy");
         z.roviny_pri_starte("vypnuta", "video:zpos=0/hlavna:zpos=1".into());
-        let siva = Vzorka { y5: 120, y50: 128, y95: 136, sytost: 1 };
-        let dobra = Vzorka { y5: 16, y50: 90, y95: 230, sytost: 22 };
+        let siva = Vzorka { y5: 120, y50: 128, y95: 136, sytost: 1, hore: 128 };
+        let dobra = Vzorka { y5: 16, y50: 90, y95: 230, sytost: 22, hore: 235 };
         z.pridaj(t0, Ok(siva), false);
         assert!(!z.treba(t0 + Duration::from_millis(499)));
         for &ms in &CASY_MS[1..] {
@@ -342,7 +611,7 @@ mod skusky {
             r,
             "FILM_ZACIATOK_OBRAZU hlavna=vypnuta roviny=video:zpos=0/hlavna:zpos=1 farba=1/1/1/obm \
              vzorky=0:120/128/136/1,500:120/128/136/1o,1000:120/128/136/1,2000:16/90/230/22,3000:16/90/230/22,\
-             5000:16/90/230/22,8000:16/90/230/22,12000:16/90/230/22"
+             5000:16/90/230/22,8000:16/90/230/22,12000:16/90/230/22 hore=128,128,128,235,235,235,235,235"
         );
         assert!(z.riadok().is_none() && !z.treba(t0 + Duration::from_secs(20)), "riadok len raz");
     }
@@ -353,15 +622,15 @@ mod skusky {
         let mut z = ZaciatokObrazu::nove("2/2/2/?".into());
         assert!(z.riadok().is_none(), "bez vzoriek nič");
         let t0 = Instant::now();
-        z.pridaj(t0, Ok(Vzorka { y5: 16, y50: 60, y95: 200, sytost: 9 }), false);
+        z.pridaj(t0, Ok(Vzorka { y5: 16, y50: 60, y95: 200, sytost: 9, hore: 40 }), false);
         z.pridaj(
             t0 + Duration::from_millis(510),
-            Ok(Vzorka { y5: 17, y50: 61, y95: 201, sytost: 10 }),
+            Ok(Vzorka { y5: 17, y50: 61, y95: 201, sytost: 10, hore: 41 }),
             false,
         );
         assert_eq!(
             z.riadok().unwrap(),
-            "FILM_ZACIATOK_OBRAZU hlavna=- roviny=- farba=2/2/2/? vzorky=0:16/60/200/9,510:17/61/201/10"
+            "FILM_ZACIATOK_OBRAZU hlavna=- roviny=- farba=2/2/2/? vzorky=0:16/60/200/9,510:17/61/201/10 hore=40,41"
         );
         // chyba čítania: riadok hneď a ďalšie vzorky už nie
         let mut z = ZaciatokObrazu::nove("2/2/2/?".into());
@@ -369,7 +638,7 @@ mod skusky {
         assert!(!z.treba(t0 + Duration::from_secs(1)));
         assert_eq!(
             z.riadok_hotovy().unwrap(),
-            "FILM_ZACIATOK_OBRAZU hlavna=- roviny=- farba=2/2/2/? vzorky=0:chyba(Permission_denied_(os_error_13))"
+            "FILM_ZACIATOK_OBRAZU hlavna=- roviny=- farba=2/2/2/? vzorky=0:chyba(Permission_denied_(os_error_13)) hore=-"
         );
     }
 

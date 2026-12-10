@@ -540,6 +540,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.stanice.nadpis", "Živá TV", "Živá TV", "Live TV"),
     ("iptv.stanice.zive", "Živě", "Živé", "Live"),
     ("iptv.cislo.nie_je", "Není v seznamu", "Nie je v zozname", "Not in the list"),
+    // H171 (A): stanica sa neotvorila – server žiadosť odmietol (HTTP 4xx)
+    (
+        "iptv.stanica.odmietol",
+        "Nedostupná (server odmítl)",
+        "Nedostupná (server odmietol)",
+        "Unavailable (server refused)",
+    ),
     // správa zdrojov IPTV
     ("iptv.sprava.nadpis", "Zdroje IPTV", "Zdroje IPTV", "IPTV sources"),
     ("iptv.sprava.m3u", "Seznam stanic M3U", "Zoznam staníc M3U", "M3U station list"),

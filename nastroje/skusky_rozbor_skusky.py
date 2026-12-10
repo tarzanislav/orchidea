@@ -8,6 +8,8 @@
    s čakaním na údaje, FILM_BRANA_LEHOTA_I, FILM_BRANA_SUHRN (H148/H152), tokeny S3, dôvody odhlásenia a TV PANIKA
    (H153/H156), titulky S3 (H154), FILM_CHLAD a strážca „ďalší film rovnakého druhu“ (H133/H139/H141), FILM_SPANOK
    zdroj= a FILM_DRZANIE snimka=kopia (H136/H141) a časť „Kľúčové otázky skúšky 9. 12.“ (áno / nie / nevieme).
+   H176: riadky z 10. 12. – FILM_START, FILM_CISTY_ZACIATOK, `hore=` (biely pásik hore), strážca „zvýšenie
+   nepomohlo“, FILM_CHLAD osd_vyn/strop_ucinku a kľúčové otázky 10–12 (H171/H176).
 2. Súkromie: vo výstupe nikdy adresa, token, meno titulu či súboru ani id krabičky (MAC) či id titulkov.
 3. Beh na vzorovom denníku 8. 12. 19:55–21:32 (ak je k dispozícii; cesta v premennej `DENNIK_SERVERA`, inak
    `/mnt/user-data/uploads/ZBER_MERANI/_dennik-servera.txt`) a porovnanie s faktami skúšky 8. 12.
@@ -360,6 +362,44 @@ SYNTETICKY_NIE = [
 ]
 
 
+# H176: riadky KLÍČa z 10. 12. (H171/H176) – rozpis štartu, čistý začiatok stanice, biely pásik hore, strážca
+# „zvýšenie nepomohlo“ a FILM_CHLAD osd_vyn/strop_ucinku (tvar podľa `prehravac.rs`, `zaciatok_obrazu.rs`,
+# `strazca.rs`) – okno 21:00–22:00
+CHLAD_H171 = ("FILM_CHLAD teplota=62.0 sklon=+0.10 ustali=63.0 o10min=62.5 tau_s=840 uroven={u}/3 dno=0 "
+              "strop_mhz=1200 jadra=2 regulator=0/23 nudza=nie rozhodnutie={roz} dno_jadier=2 rozbeh_vyn=0 "
+              "hladovanie_vyn=0 osd_vyn={osd} strop_ucinku={su} merane_mhz=cpu:1000,vdec:667")
+SYNTETICKY_10DEC = [
+    # stanica 1: sivé skryté pod snímkou predošlej (čistá), biely pásik v snímke dekodéra
+    r("21:00:00", TV + "IPTV: stanica 23 (HLS)"),
+    r("21:00:01", TV + FILM_PRUD + " zmiesanie=-"),
+    r("21:00:01", "strážca: chladné prehrávanie – strop 1000 MHz, jadrá 2 (začiatok filmu, meson-vdec, úroveň 0/3)"),
+    r("21:00:04", TV + "FILM_CISTY_ZACIATOK skrytych=25 ms=2518 dovod=cista citanie_us=1200/23700/26"),
+    r("21:00:04", TV + "FILM_START otvorene_ms=850 dekoder_ms=900 zdroj_ms=1400 dekodovana_ms=1500 obraz_ms=2600 "
+                       "sive=25"),
+    r("21:00:13", TV + "FILM_ZACIATOK_OBRAZU hlavna=vypnuta roviny=- farba=1/1/1/obm "
+                       "vzorky=0:120/128/136/1,500:16/60/230/22,1000:16/62/230/22 hore=128,235,235"),
+    r("21:00:31", TV + teplo(30, "61.0-62.0", 1400, 1500, 30, 10, jadier="2/4")),
+    r("21:00:31", "strážca: chladné prehrávanie – strop 1200 MHz, jadrá 2 (zhoršenie: vynechaných 30, úroveň 1/3)"),
+    r("21:01:01", TV + CHLAD_H171.format(u=1, roz="overuje", osd=1, su="-")),
+    r("21:01:31", TV + CHLAD_H171.format(u=1, roz="overuje", osd=1, su="-")),
+    r("21:02:01", "strážca: chladné prehrávanie – strop 1000 MHz, jadrá 2 (zvýšenie nepomohlo – vynechaných pred 30, "
+                  "po 64 za 2 úseky, takt najviac 1000 MHz (strop pred 1000 MHz) – späť na úroveň 0/3, pre "
+                  "vynechané snímky v tomto filme už nie vyššie)"),
+    r("21:02:01", TV + CHLAD_H171.format(u=0, roz="zvysenie_nepomohlo", osd=2, su=1)),
+    r("21:02:30", TV + vysledok(150.0, 2600, 7000, 7100, 100, "61.0-62.5")),
+    r("21:02:30", "strážca: chladné prehrávanie – strop 1908 MHz, jadrá 4 (koniec filmu – normál)"),
+    # stanica 2: sivé aj po lehote 5 s (ukázané), bez pásika
+    r("21:03:00", TV + "IPTV: stanica 24 (HLS)"),
+    r("21:03:01", TV + FILM_PRUD + " zmiesanie=-"),
+    r("21:03:06", TV + "FILM_CISTY_ZACIATOK skrytych=2 ms=5000 dovod=lehota citanie_us=800/2400/3"),
+    r("21:03:06", TV + "FILM_START otvorene_ms=700 dekoder_ms=760 zdroj_ms=- dekodovana_ms=1200 obraz_ms=5000 "
+                       "sive=2"),
+    r("21:03:15", TV + "FILM_ZACIATOK_OBRAZU hlavna=vypnuta roviny=- farba=1/1/1/obm "
+                       "vzorky=0:16/90/230/22,500:16/91/231/22 hore=60,61"),
+    r("21:04:00", TV + vysledok(60.0, 5000, 2900, 3000, 0, "60.0-61.0")),
+]
+
+
 def zapis(priecinok, riadky, meno="_dennik-servera.txt"):
     p = Path(priecinok) / meno
     p.write_text("\n".join(riadky) + "\n", encoding="utf-8")
@@ -647,7 +687,7 @@ class NoveRiadky9dec(unittest.TestCase):
         ):
             self.assertIn(riadok, q)
         self.assertIn("robí ho televízor; podľa zdroja: S3 – v poriadku 1×", q)
-        self.assertEqual(q.count("\n- "), 9)
+        self.assertEqual(q.count("\n- "), 12)
 
     def test_sukromie_novych(self):
         t = self.text
@@ -688,7 +728,86 @@ class KlucoveOtazkyNie(unittest.TestCase):
             p = zapis(d, [r("10:00:05", pokoj("domov", "57.0"))])
             text, _ = rs.rozober(str(p), "02", "10:00", "11:00", "2026-12-09")
         q = text[text.index("## Kľúčové otázky skúšky 9. 12."):]
-        self.assertEqual(q.count("→ **nevieme**"), 9, q)
+        self.assertEqual(q.count("→ **nevieme**"), 12, q)
+
+
+class NoveRiadky10dec(unittest.TestCase):
+    """H176: riadky KLÍČa z 10. 12. (H171/H176) a kľúčové otázky 10–12."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.subor = zapis(cls.tmp.name, SYNTETICKY_10DEC)
+        cls.text, cls.r = rs.rozober(str(cls.subor), "02", "21:00", "22:00", "2026-12-09")
+        cls.otazky = cls.text[cls.text.index("## Kľúčové otázky skúšky 9. 12."):]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_start_a_cisty_zaciatok(self):
+        t = self.text
+        self.assertEqual(len(self.r.film_start), 2)
+        self.assertEqual(len(self.r.cisty_zaciatok), 2)
+        self.assertIn("- FILM_START 2× (p50/max ms od začiatku): otvorené 700/850, dekodér 760/900, zmena zdroja "
+                      "1400/1400, prvá dekódovaná 1200/1500, prvý obraz 2600/5000; sivé skryté spolu 27 (najviac 25)",
+                      t)
+        self.assertIn("- FILM_CISTY_ZACIATOK 2×: dôvod cista 1×, lehota 1×; skrytých sivých spolu 27 (najviac 25); "
+                      "skrývanie p50/max 2518/5000 ms; čítanie dmabuf najviac 1200 µs, priemer 900 µs (29 čítaní)", t)
+        self.assertIn("  - lehota (sivé ukázané po 5 s od začiatku stanice): 1× – 21:03:06 film 2", t)
+
+    def test_hore_pasik(self):
+        t = self.text
+        self.assertIn("| 128,235,235 (pásik 2/3) |", t)
+        self.assertIn("| 60,61 |", t)
+        vz = rs.vzorky_obrazu("0:16/60/230/22,500:chyba(x),1000:16/200/235/30")
+        self.assertEqual(rs.pasik_hore(vz, "235,-,235"), (1, 2, "235,-,235"))
+        self.assertIsNone(rs.pasik_hore(vz, None))
+
+    def test_strazca_nepomohlo_a_chlad(self):
+        t = self.text
+        self.assertEqual(rs.druh_zmeny_strazcu("zvýšenie nepomohlo – vynechaných pred 30, po 64 za 2 úseky"),
+                         "zvýšenie nepomohlo – späť (H171)")
+        self.assertEqual(len(self.r.nepomohlo), 1)
+        self.assertIn("- zvýšenie nepomohlo (H171/H176 – úroveň späť): 1× – 21:02:01 film 1: zvýšenie nepomohlo – "
+                      "vynechaných pred 30, po 64 za 2 úseky, takt najviac 1000 MHz (strop pred 1000 …", t)
+        self.assertIn("- FILM_CHLAD 3×: rozhodnutia overuje 2×, zvysenie_nepomohlo 1×", t)
+        self.assertIn("úsekov s vynechanými vysvetlených kolom OSD najviac 2 (film 1); strop účinku (zvýšenie "
+                      "nepomohlo) film 1 úroveň 1", t)
+        self.assertIn("rozhodnutie zvysenie_nepomohlo, dno jadier 2, úsekov s vynechanými – rozbeh 0, hladovanie 0, "
+                      "OSD 2, strop účinku 1", t)
+
+    def test_klucove_otazky_10_az_12(self):
+        q = self.otazky
+        for riadok in (
+            "- Prepnutie stanice bez sivej/kockatej snímky (H171 čistý začiatok)? → **nie – lehota** – sivé ukázané "
+            "po lehote 5 s 1× z 2 (21:03:06 film 2); skrytých sivých spolu 27; prvý obraz p50/max 2600/5000 ms "
+            "(FILM_START 2×)",
+            "- Biely pásik hore v snímke dekodéra (hore=, H171)? → **áno – dekodér** – pásik v aspoň polovici vzoriek "
+            "1× z 2 (21:00:13 film 1 2/3)",
+            "- Strážca – zbytočné zvýšenie vrátené (H171/H176)? → **áno** – zvýšenie nepomohlo 1× (úroveň späť): "
+            "21:02:01 film 1; zhoršení spolu 1",
+        ):
+            self.assertIn(riadok, q)
+        self.assertEqual(q.count("\n- "), 12)
+
+    def test_klucove_otazky_cista_a_bez_pasika(self):
+        riadky = [x for x in SYNTETICKY_10DEC if "21:03" not in x and "21:04" not in x and "hore=128" not in x]
+        riadky.append(r("21:00:13", TV + "FILM_ZACIATOK_OBRAZU hlavna=vypnuta roviny=- farba=1/1/1/obm "
+                                         "vzorky=0:16/90/230/22,500:16/91/231/22 hore=60,61"))
+        with tempfile.TemporaryDirectory() as d:
+            p = zapis(d, riadky)
+            text, _ = rs.rozober(str(p), "02", "21:00", "22:00", "2026-12-09")
+        q = text[text.index("## Kľúčové otázky skúšky 9. 12."):]
+        self.assertIn("- Prepnutie stanice bez sivej/kockatej snímky (H171 čistý začiatok)? → **áno** – 1 začiatkov, "
+                      "sivé snímky dekodéra skryté spolu 25, lehota 0×; prvý obraz p50/max 2600/2600 ms", q)
+        self.assertIn("- Biely pásik hore v snímke dekodéra (hore=, H171)? → **nie v snímke** – 1 začiatkov bez "
+                      "pásika v snímke dekodéra", q)
+
+    def test_sukromie_10dec(self):
+        self.assertIsNone(MAC_VZOR.search(self.text))
+        for zakazane in ("http", "sklenik/", "/src/"):
+            self.assertNotIn(zakazane, self.text)
 
 
 class OknoAParametre(unittest.TestCase):

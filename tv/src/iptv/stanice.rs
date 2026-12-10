@@ -98,6 +98,9 @@ pub enum UdalostStanic {
     Vysledky(Vec<usize>),
     /// rozpísané číslo stanice z ovládača (číslo, počet číslic) – zbiera a vyberá hostiteľ; `None` = skryť
     Cislo(Option<(u32, u8)>),
+    /// **H171 (A):** hlásenie o stanici v paneli čísla – číslo stanice a text (napr. „ČT1 – Nedostupná (server
+    /// odmietol)“, jazyk pripraví hostiteľ); `None` = skryť. Skryje ho aj ďalšie [`UdalostStanic::Cislo`]
+    Hlasenie(Option<(u32, String)>),
     /// menu bez OK: pokoj po pohybe v ľavom menu ([`super::ZivaTv::potrebny_pokoj`])
     Pokoj,
 }
@@ -662,6 +665,22 @@ impl ZoznamStanic {
                     return nic;
                 }
                 // číslo je v hlavičke vpravo (namiesto zdroja) – prekreslí sa hlavička
+                OdozvaStanic { prikaz: None, prekresli: self.oblast_zaloziek() }
+            }
+            UdalostStanic::Hlasenie(h) => {
+                let nove = h.map(|(cislo, text)| super::cislo::RozpisaneCislo {
+                    cislo,
+                    // H176 d1: hotové číslo – bez núl na začiatku a bez podčiarkovníka
+                    cislic: 0,
+                    meno: Some(text),
+                });
+                if nove == self.cislo {
+                    return nic;
+                }
+                self.cislo = nove;
+                if self.hladanie.is_some() {
+                    return nic;
+                }
                 OdozvaStanic { prikaz: None, prekresli: self.oblast_zaloziek() }
             }
         }

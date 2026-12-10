@@ -774,6 +774,25 @@ impl ZivaTv {
                 let nova = super::cislo::oblast(&self.stupnica, self.cislo.as_ref());
                 OdozvaStanic { prikaz: None, prekresli: Self::spoj(stara, nova) }
             }
+            // H171 (A): hlásenie o stanici (nedostupná) v paneli čísla – text pripravil hostiteľ
+            UdalostStanic::Hlasenie(h) => {
+                let nove = h.map(|(cislo, text)| super::cislo::RozpisaneCislo {
+                    cislo,
+                    // H176 d1: hotové číslo – bez núl na začiatku a bez podčiarkovníka
+                    cislic: 0,
+                    meno: Some(text),
+                });
+                if nove == self.cislo {
+                    return nic;
+                }
+                let stara = super::cislo::oblast(&self.stupnica, self.cislo.as_ref());
+                self.cislo = nove;
+                if self.hladanie.is_some() {
+                    return nic;
+                }
+                let nova = super::cislo::oblast(&self.stupnica, self.cislo.as_ref());
+                OdozvaStanic { prikaz: None, prekresli: Self::spoj(stara, nova) }
+            }
         }
     }
 
