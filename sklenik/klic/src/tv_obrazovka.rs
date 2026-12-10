@@ -2411,6 +2411,81 @@ fn prijmi_s_poistkou(
     }
 }
 
+/// **H195, H196 D2:** poistka prehrávača v hostiteľovi – Stop, Domov, chyba alebo nový film spustí odpočet; po
+/// [`POISTKA_PREHRAVACA`] SIGKILL, po ďalšom [`POISTKA_PREHRAVACA`] sa proces, ktorý ani potom neskončil (stav D –
+/// zaseknuté volanie jadra), opustí. Opakované Stop/Domov odpočet nepredĺži; po SIGKILL ho už nič nevynuluje
+/// (predtým každé Stop po poistke znova SIGKILL a opustenie o 3 s ďalej – pri stláčaní Stop nikdy).
+#[derive(Debug, Default)]
+struct PoistkaPrehravaca {
+    zastavit_od: Option<std::time::Instant>,
+    zabity_od: Option<std::time::Instant>,
+}
+
+/// Čo urobiť s prehrávačom po termíne poistky.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KrokPoistky {
+    Nic,
+    /// SIGKILL
+    Zabi,
+    /// opustiť (stav D)
+    Opusti,
+}
+
+impl PoistkaPrehravaca {
+    /// Stop, Domov, chyba prehrávača, nový film: odpočet do SIGKILL (len prvý raz; po SIGKILL nič).
+    fn zastav(&mut self, teraz: std::time::Instant) {
+        if self.zabity_od.is_none() {
+            self.zastavit_od.get_or_insert(teraz);
+        }
+    }
+
+    /// Začiatok bežiaceho odpočtu (termín = začiatok + [`POISTKA_PREHRAVACA`]) – pre [`prijmi_s_poistkou`].
+    fn od(&self) -> Option<std::time::Instant> {
+        self.zastavit_od.or(self.zabity_od)
+    }
+
+    /// Termín poistky, ak beží.
+    fn termin(&self) -> Option<std::time::Instant> {
+        self.od().map(|t| t + POISTKA_PREHRAVACA)
+    }
+
+    fn krok(&mut self, teraz: std::time::Instant) -> KrokPoistky {
+        match (self.zastavit_od, self.zabity_od) {
+            (Some(t), _) if teraz >= t + POISTKA_PREHRAVACA => {
+                self.zastavit_od = None;
+                self.zabity_od.get_or_insert(teraz);
+                KrokPoistky::Zabi
+            }
+            (None, Some(t)) if teraz >= t + POISTKA_PREHRAVACA => KrokPoistky::Opusti,
+            _ => KrokPoistky::Nic,
+        }
+    }
+}
+
+/// **H196 D1:** výstup prehrávača po riadkoch do kanála slučky (`Vstup::Prehravac`, na konci
+/// `Vstup::PrehravacKoniec`). Vráti príznak opustenia: po ňom vlákno nič nepošle – ani riadky, ani koniec (opustený
+/// prehrávač, ktorý raz skončí, by inak ukončil slučku ďalšieho filmu či stanice a Domov by čakal na živý prehrávač).
+fn citaj_vystup_prehravaca(
+    vystup: impl std::io::Read + Send + 'static,
+    tx: mpsc::Sender<Vstup>,
+    meno: &str,
+) -> std::io::Result<std::sync::Arc<AtomicBool>> {
+    use std::io::BufRead;
+    let opusteny = std::sync::Arc::new(AtomicBool::new(false));
+    let o = std::sync::Arc::clone(&opusteny);
+    std::thread::Builder::new().name(meno.into()).spawn(move || {
+        for r in std::io::BufReader::new(vystup).lines().map_while(Result::ok) {
+            if o.load(Ordering::Relaxed) || tx.send(Vstup::Prehravac(r)).is_err() {
+                return;
+            }
+        }
+        if !o.load(Ordering::Relaxed) {
+            let _ = tx.send(Vstup::PrehravacKoniec);
+        }
+    })?;
+    Ok(opusteny)
+}
+
 /// **H195:** riadok záznamu – prehrávač neskončil ani do [`POISTKA_PREHRAVACA`] po SIGKILL (proces v stave D:
 /// zaseknuté volanie jadra, napr. ovládač dekodéra alebo obrazovky) – hostiteľ ho opustí a vráti obrazovku
 /// (10. 12. 17:39 na 02: film stál, Domov čakal na prehrávač do reštartu napájaním).
@@ -2421,18 +2496,111 @@ fn riadok_opusteneho(kto: &str) -> String {
     )
 }
 
+/// H195, H196 D7: riadok opustenia do záznamu aj do denníka na karte.
+fn zaznam_opusteneho(kto: &str) {
+    let r = riadok_opusteneho(kto);
+    println!("{r}");
+    do_dennika_karty(r);
+}
+
+/// **H196 D3:** riadok Domova pre správcu systému – riadený reštart krabičky (`RESTART_KRABICKY <dôvod>`).
+const RIADOK_RESTART: &str = "RESTART_KRABICKY";
+/// **H196 D3 (rozhodnutie A 10. 12.):** opustený prehrávač, ktorý po takom čase ešte žije (stav D), drží kartu obrazu
+/// (vlastník DRM), dekodér V4L2 aj zvuk – Domov obrazovku ani dekodér nedostane → riadený reštart.
+const LEHOTA_OPUSTENEHO: Duration = Duration::from_secs(10);
+/// **H196 D3:** opustené prehrávače, ktoré ešte žijú (najviac 1 – druhý = reštart hneď).
+static OPUSTENE_ZIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// **H196 D3:** treba riadený reštart? `zivych` = živé opustené prehrávače vrátane tohto, `od_opustenia` = ako dlho
+/// tento po opustení ešte žije.
+fn treba_restart_po_opusteni(zivych: usize, od_opustenia: Duration) -> bool {
+    zivych >= 2 || od_opustenia >= LEHOTA_OPUSTENEHO
+}
+
 /// **H195:** pozbiera skončený proces prehrávača; opustený (stav D) vo vlastnom vlákne – slučka Domova naň nečaká.
+/// **H196 D3:** opustený, ktorý do [`LEHOTA_OPUSTENEHO`] neskončí (alebo druhý naraz), → žiadosť o riadený reštart
+/// krabičky (vlastník nemusí ťahať napájanie); skončí skôr → riadok s časom.
 fn pozbieraj_prehravac(mut dieta: std::process::Child, opusteny: bool) {
     if !opusteny {
         let _ = dieta.wait();
         return;
     }
+    let zivych = OPUSTENE_ZIVE.fetch_add(1, Ordering::Relaxed) + 1;
     let vlakno = std::thread::Builder::new().name("opusteny-prehravac".into()).spawn(move || {
-        let _ = dieta.wait();
+        let od = std::time::Instant::now();
+        loop {
+            if !matches!(dieta.try_wait(), Ok(None)) {
+                OPUSTENE_ZIVE.fetch_sub(1, Ordering::Relaxed);
+                println!("TV: opustený prehrávač skončil {} ms po opustení (H196)", od.elapsed().as_millis());
+                return;
+            }
+            if treba_restart_po_opusteni(zivych, od.elapsed()) {
+                let d = if zivych >= 2 {
+                    format!("{zivych} opustené prehrávače v stave D (zaseknuté volanie jadra)")
+                } else {
+                    format!(
+                        "opustený prehrávač je {} s po SIGKILL stále v stave D – drží obrazovku, dekodér a zvuk",
+                        od.elapsed().as_secs() + POISTKA_PREHRAVACA.as_secs()
+                    )
+                };
+                do_dennika_karty(format!("TV: žiadosť o riadený reštart – {d}"));
+                println!("{RIADOK_RESTART} {d}");
+                let _ = dieta.wait();
+                OPUSTENE_ZIVE.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
     });
     if vlakno.is_err() {
         println!("TV: vlákno na opustený prehrávač sa nespustilo – ostane nepozbieraný");
     }
+}
+
+/// **H196 D7:** priečinok miestneho denníka na dátovom oddiele karty (bez neho `DENNIK/` na 1. oddiele).
+const PRIECINOK_DENNIKA: &str = "ORCHIDEA/DENNIK";
+const SUBOR_DENNIKA: &str = "PREHRAVAC.TXT";
+/// **H196 D7:** najväčší denník – potom ide do `PREHRAVAC.1.TXT` (predošlý preč) a začne sa nový.
+const NAJVIAC_DENNIKA: u64 = 256 << 10;
+/// **H196 D7:** najviac riadkov za beh Domova (opakovaná chyba stanice nezaťaží kartu).
+const NAJVIAC_RIADKOV_DENNIKA: usize = 64;
+static RIADKOV_DENNIKA: AtomicUsize = AtomicUsize::new(0);
+
+/// **H196 D7 (rozhodnutie A 10. 12.):** riadok aj do miestneho denníka na karte (`ORCHIDEA/DENNIK/PREHRAVAC.TXT`) –
+/// zaseknutie, chyba prehrávača, opustenie a žiadosť o reštart sa prečítajú aj po vytiahnutí napájania, keď cesta
+/// k zberaču stojí (10. 12. 17:39: z 02 neprišiel 9 min ani jeden riadok). Vo vlastnom vlákne (slučka nečaká na
+/// kartu), čas v sekundách od 1. 1. 1970 a od štartu.
+fn do_dennika_karty(riadok: String) {
+    if RIADKOV_DENNIKA.fetch_add(1, Ordering::Relaxed) >= NAJVIAC_RIADKOV_DENNIKA {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("dennik-karty".into()).spawn(move || {
+        let Some(d) = crate::s3::disk_karty() else { return };
+        let Ok(o) = crate::s3::OddielKarty::spustacieho_disku(&d) else { return };
+        let otv =
+            if o.ma_datovy() { o.otvor_na_datovom(PRIECINOK_DENNIKA) } else { o.otvor_priecinok("DENNIK") };
+        let Ok(otv) = otv else { return };
+        let cesta = otv.priecinok().join(SUBOR_DENNIKA);
+        if std::fs::metadata(&cesta).is_ok_and(|m| m.len() > NAJVIAC_DENNIKA) {
+            let _ = std::fs::rename(&cesta, otv.priecinok().join("PREHRAVAC.1.TXT"));
+        }
+        let cas =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let hore = std::fs::read_to_string("/proc/uptime")
+            .ok()
+            .and_then(|t| t.split_whitespace().next().and_then(|s| s.parse::<f64>().ok()))
+            .map_or(0, |s| s as u64);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&cesta) {
+            use std::io::Write;
+            let _ = f.write_all(format!("{cas} +{hore}s {riadok}\r\n").as_bytes());
+            let _ = f.sync_all();
+        }
+    });
+}
+
+/// **H196 D7:** riadky prehrávača, ktoré idú aj do denníka na karte – zaseknutie slučky a chyba prehrávača.
+fn riadok_do_dennika_karty(r: &str) -> bool {
+    !r.contains("://") && (r.starts_with("FILM_ZASEKNUTIE ") || chyba_prehravaca(r))
 }
 
 /// Riadok prehrávača hlási chybu, po ktorej prehrávanie skončilo (`FILM_CHYBA …`). H51b: o fatálnosti rozhoduje
@@ -3180,7 +3348,7 @@ fn prehraj_prud(
 ) -> bool {
     // obrazovka relácie pri rádiu (inak ju drží prehrávač)
     let mut obraz_radia: Option<Obrazovka> = None;
-    use std::io::{BufRead, Write};
+    use std::io::Write;
     use std::process::{Command, Stdio};
     let mut dieta = match Command::new("/proc/self/exe")
         .args(["--prehraj", "--prud"])
@@ -3214,20 +3382,12 @@ fn prehraj_prud(
         return false;
     }
     println!("TV IPTV: prehrávač spustený ({uloha:?})");
-    let tx = odosli.clone();
-    let citanie = std::thread::Builder::new().name("prehravac-prud".into()).spawn(move || {
-        for r in std::io::BufReader::new(vystup).lines().map_while(Result::ok) {
-            if tx.send(Vstup::Prehravac(r)).is_err() {
-                return;
-            }
-        }
-        let _ = tx.send(Vstup::PrehravacKoniec);
-    });
-    if citanie.is_err() {
+    // H196 D1: čítanie s príznakom opustenia – oneskorený koniec opusteného prehrávača neukončí ďalšiu stanicu
+    let Ok(citanie_opustene) = citaj_vystup_prehravaca(vystup, odosli.clone(), "prehravac-prud") else {
         let _ = dieta.kill();
         let _ = dieta.wait();
         return false;
-    }
+    };
     // H120: stanica hrá – číslo hrajúcej stanice ju nespúšťa znova
     r.hra = true;
     let stop = |w: &mut std::process::ChildStdin| {
@@ -3235,26 +3395,27 @@ fn prehraj_prud(
     };
     let mut koniec_vstupu = false;
     // poistka: od Stop/Späť/Domov alebo chyby prehrávača
-    let mut zastavit_od: Option<std::time::Instant> = None;
     // H171: posledná stanica sa neotvorila – server ju odmietol (kód HTTP 4xx) → hlásenie v zozname
     let mut odmietnuta: Option<u16> = None;
-    // H195: od SIGKILL poistky – prehrávač, ktorý neskončí ani potom (stav D), sa opustí
-    let mut zabity_od: Option<std::time::Instant> = None;
+    // poistka: Stop, chyba → po 3 s SIGKILL; H195: po ďalších 3 s opustiť (stav D); H196 D2: odpočet sa nepredlžuje
+    let mut poistka_prehravaca = PoistkaPrehravaca::default();
     let mut opusteny = false;
     loop {
-        if zastavit_od.is_some_and(|t| t.elapsed() >= POISTKA_PREHRAVACA) {
-            println!("TV IPTV: prehrávač neskončil do 3 s po Stop alebo chybe – ukončený (poistka)");
-            let _ = dieta.kill();
-            zastavit_od = None;
-            zabity_od = Some(std::time::Instant::now());
-        }
-        if zastavit_od.is_none() && zabity_od.is_some_and(|t| t.elapsed() >= POISTKA_PREHRAVACA) {
-            println!("{}", riadok_opusteneho("IPTV"));
-            opusteny = true;
-            break;
+        match poistka_prehravaca.krok(std::time::Instant::now()) {
+            KrokPoistky::Zabi => {
+                println!("TV IPTV: prehrávač neskončil do 3 s po Stop alebo chybe – ukončený (poistka)");
+                let _ = dieta.kill();
+            }
+            KrokPoistky::Opusti => {
+                citanie_opustene.store(true, Ordering::Relaxed);
+                zaznam_opusteneho("IPTV");
+                opusteny = true;
+                break;
+            }
+            KrokPoistky::Nic => {}
         }
         // číslo stanice: čaká sa najviac do termínu výberu; poistka: najviac do jej termínu (kontrola hore)
-        let poistka = zastavit_od.or(zabity_od).map(|t| t + POISTKA_PREHRAVACA);
+        let poistka = poistka_prehravaca.termin();
         let prijate = match r.termin() {
             Some(t) if poistka.is_none_or(|p| t <= p) => {
                 match prijmi_do(vstup, t.saturating_duration_since(std::time::Instant::now())) {
@@ -3287,7 +3448,7 @@ fn prehraj_prud(
                     Ok(x) => Ok(x),
                 }
             }
-            _ => match prijmi_s_poistkou(vstup, zastavit_od.or(zabity_od)) {
+            _ => match prijmi_s_poistkou(vstup, poistka_prehravaca.od()) {
                 Err(true) => continue,
                 Err(false) => Err(mpsc::RecvError),
                 Ok(x) => Ok(x),
@@ -3300,6 +3461,10 @@ fn prehraj_prud(
                 if !riadok.contains("://") {
                     println!("TV {riadok}");
                 }
+                // H196 D7: zaseknutie a chyba aj do denníka na karte
+                if riadok_do_dennika_karty(&riadok) {
+                    do_dennika_karty(format!("TV IPTV {riadok}"));
+                }
                 // H80: vlastník prepol jazyk zvuku – zapamätať pre stanicu (nastavenia IPTV na karte)
                 if let (Some(j), Some(i)) = (lyra_prud::volba_zvuku::volba_z_riadku(&riadok), r.prehravana) {
                     let _ = vlakno.send(crate::iptv::PrikazIptv::JazykZvuku(i, j));
@@ -3308,7 +3473,7 @@ fn prehraj_prud(
                 if chyba_prehravaca(&riadok) {
                     odmietnuta = stanica_odmietnuta(&riadok);
                     stop(&mut vstup_prehravaca);
-                    zastavit_od.get_or_insert_with(std::time::Instant::now);
+                    poistka_prehravaca.zastav(std::time::Instant::now());
                 }
                 // rádio: obrazovku má relácia – zoznam staníc
                 if riadok.trim() == "PRUD_LEN_ZVUK" && obraz_radia.is_none() {
@@ -3330,7 +3495,7 @@ fn prehraj_prud(
             Ok(Vstup::Koniec) => {
                 koniec_vstupu = true;
                 stop(&mut vstup_prehravaca);
-                zastavit_od.get_or_insert_with(std::time::Instant::now);
+                poistka_prehravaca.zastav(std::time::Instant::now());
                 continue;
             }
             // prepnutie stanice: úloha ďalšej stanice tomu istému prehrávaču (obrazovku rádia uvoľniť)
@@ -3426,7 +3591,7 @@ fn prehraj_prud(
                     println!("TV IPTV: OK počas vysielania – zoznam staníc (H70)");
                 }
                 stop(&mut vstup_prehravaca);
-                zastavit_od.get_or_insert_with(std::time::Instant::now);
+                poistka_prehravaca.zastav(std::time::Instant::now());
                 continue;
             }
             KrokZivej::Prehravacu(p) => {
@@ -3793,7 +3958,7 @@ fn prehraj_s3(
     // H168 (kontrola H178 d4): nová úloha toho istého filmu (zmena stopy) – režim obrazovky smie ostať
     ten_isty_film: bool,
 ) -> (bool, Vec<crate::s3::SpravaS3>, Option<lyra_prud::UlohaS3>) {
-    use std::io::{BufRead, Write};
+    use std::io::Write;
     use std::process::{Command, Stdio};
     let mut odlozene = Vec::new();
     let koniec_filmu = |vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>| {
@@ -3842,45 +4007,37 @@ fn prehraj_s3(
     for t in titulky.drain(..) {
         zapis_titulky_prehravacu(&mut vstup_prehravaca, &t);
     }
-    let tx = odosli.clone();
-    let citanie = std::thread::Builder::new().name("prehravac-s3".into()).spawn(move || {
-        for r in std::io::BufReader::new(vystup).lines().map_while(Result::ok) {
-            if tx.send(Vstup::Prehravac(r)).is_err() {
-                return;
-            }
-        }
-        let _ = tx.send(Vstup::PrehravacKoniec);
-    });
-    if citanie.is_err() {
+    // H196 D1: čítanie s príznakom opustenia – oneskorený koniec opusteného prehrávača neukončí ďalší film
+    let Ok(citanie_opustene) = citaj_vystup_prehravaca(vystup, odosli.clone(), "prehravac-s3") else {
         let _ = dieta.kill();
         let _ = dieta.wait();
         koniec_filmu(vlakno);
         return (false, odlozene, None);
-    }
+    };
     let mut koniec_vstupu = false;
     let mut dalsia: Option<lyra_prud::UlohaS3> = None;
     let posli = |w: &mut std::process::ChildStdin, p: ovladac::Prikaz| {
         let _ = writeln!(w, "{}", ovladac::riadok(p));
     };
-    // poistka: od Stop, Domov alebo chyby prehrávača
-    let mut zastavit_od: Option<std::time::Instant> = None;
-    // H195: od SIGKILL poistky – proces, ktorý neskončí ani potom (stav D: volanie jadra sa nevráti), sa opustí
-    let mut zabity_od: Option<std::time::Instant> = None;
+    // poistka: od Stop, Domov alebo chyby prehrávača; H195: po SIGKILL ešte 3 s, potom opustiť (stav D)
+    let mut poistka = PoistkaPrehravaca::default();
     let mut opusteny = false;
     loop {
-        let prijate = match prijmi_s_poistkou(vstup, zastavit_od.or(zabity_od)) {
-            Err(true) if zastavit_od.is_some() => {
-                println!("TV S3: prehrávač neskončil do 3 s po Stop alebo chybe – ukončený (poistka)");
-                let _ = dieta.kill();
-                zastavit_od = None;
-                zabity_od = Some(std::time::Instant::now());
-                continue;
-            }
-            Err(true) => {
-                println!("{}", riadok_opusteneho("S3"));
-                opusteny = true;
-                break;
-            }
+        let prijate = match prijmi_s_poistkou(vstup, poistka.od()) {
+            Err(true) => match poistka.krok(std::time::Instant::now()) {
+                KrokPoistky::Zabi => {
+                    println!("TV S3: prehrávač neskončil do 3 s po Stop alebo chybe – ukončený (poistka)");
+                    let _ = dieta.kill();
+                    continue;
+                }
+                KrokPoistky::Opusti => {
+                    citanie_opustene.store(true, Ordering::Relaxed);
+                    zaznam_opusteneho("S3");
+                    opusteny = true;
+                    break;
+                }
+                KrokPoistky::Nic => continue,
+            },
             Err(false) => Err(mpsc::RecvError),
             Ok(x) => Ok(x),
         };
@@ -3889,9 +4046,13 @@ fn prehraj_s3(
                 if riadok_prehravaca_do_zaznamu(&r) {
                     println!("TV {r}");
                 }
+                // H196 D7: zaseknutie a chyba aj do denníka na karte
+                if riadok_do_dennika_karty(&r) {
+                    do_dennika_karty(format!("TV S3 {r}"));
+                }
                 if chyba_prehravaca(&r) {
                     posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
-                    zastavit_od.get_or_insert_with(std::time::Instant::now);
+                    poistka.zastav(std::time::Instant::now());
                 }
                 if riadok_prehravaca_pre_vlakno(&r)
                     && let Some(t) = vlakno
@@ -3905,7 +4066,7 @@ fn prehraj_s3(
                 let _ = writeln!(vstup_prehravaca, "{}", riadok_tlacidla_pre_prehravac(t));
                 // Domov a Stop film vždy zastavia – keď prehrávač neodpovedá, poistka
                 if matches!(t, Tlacidlo::Domov | Tlacidlo::Stop) {
-                    zastavit_od.get_or_insert_with(std::time::Instant::now);
+                    poistka.zastav(std::time::Instant::now());
                 }
                 // H70: Domov – po filme na Domov (nie späť na detail)
                 if t == Tlacidlo::Domov {
@@ -3915,7 +4076,7 @@ fn prehraj_s3(
             // H70: kláves Domov (Windows, Home Page, domček ovládača IR) ako tlačidlo Domov – film zastaví
             Ok(Vstup::Klaves(k)) if ovladac::z_klavesu(k) == Some(Tlacidlo::Domov) => {
                 let _ = writeln!(vstup_prehravaca, "{}", riadok_tlacidla_pre_prehravac(Tlacidlo::Domov));
-                zastavit_od.get_or_insert_with(std::time::Instant::now);
+                poistka.zastav(std::time::Instant::now());
                 DOMOV_POCAS_FILMU.store(true, Ordering::Relaxed);
             }
             Ok(Vstup::Klaves(k)) => {
@@ -3939,7 +4100,7 @@ fn prehraj_s3(
                 // H122: posledná snímka ostane na obrazovke, kým nový prehrávač neukáže prvú (bez čiernej)
                 let _ = writeln!(vstup_prehravaca, "{}", crate::kms::RIADOK_PONECHAJ_OBRAZ);
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
-                zastavit_od.get_or_insert_with(std::time::Instant::now);
+                poistka.zastav(std::time::Instant::now());
             }
             // H168: riadky vlákna S3 do denníka hneď (zmena stopy, titulky) – predtým až po filme a s časom konca
             // filmu (9. 12.: „zmena stopy“ z 20:49 v denníku o 20:54:52)
@@ -3960,7 +4121,7 @@ fn prehraj_s3(
             Ok(Vstup::Koniec) => {
                 koniec_vstupu = true;
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
-                zastavit_od.get_or_insert_with(std::time::Instant::now);
+                poistka.zastav(std::time::Instant::now());
             }
         }
     }
@@ -7101,6 +7262,8 @@ pub struct RiadenieTv {
     obraz: Option<&'static str>,
     /// Domov poslal `VYPNUT` – vyberie ho hlavná slučka ([`RiadenieTv::vezmi_vypnut`])
     vypnut: bool,
+    /// **H196 D3:** Domov žiada riadený reštart krabičky (`RESTART_KRABICKY <dôvod>`) – [`RiadenieTv::vezmi_restart`]
+    restart: Option<String>,
     /// Domov prehráva film (`PREHRAVANIE 1` … `PREHRAVANIE 0`)
     prehrava: bool,
     /// H43: riadky záznamu mimo kroku (tlačidlo Domov po vzdaní) – vyberie ich najbližší krok
@@ -7155,6 +7318,8 @@ enum RiadokDomova<'a> {
     /// H89, H94: šetrič (album alebo Nočná orchidea) po N minútach nečinnosti (`SETRIC N`; 0 = žiadny šetrič); H173:
     /// `true` = „Čierna obrazovka“ (`SETRIC N C`)
     Setric(u16, bool),
+    /// **H196 D3:** riadený reštart krabičky (`RESTART_KRABICKY <dôvod>`) – opustený prehrávač v stave D
+    Restart(&'a str),
     /// ostatné – do záznamu
     Zaznam(&'a str),
 }
@@ -7190,6 +7355,9 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
         "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
         t if t.starts_with("TV FILM_OTVARA ") => RiadokDomova::LenPoistke,
         t if let Some((n, cierna)) = setric_z_riadku(t) => RiadokDomova::Setric(n, cierna),
+        t if let Some(d) = t.strip_prefix(RIADOK_RESTART).and_then(|d| d.strip_prefix(' ')) => {
+            RiadokDomova::Restart(d.trim())
+        }
         t => match t.strip_prefix(RIADOK_HYBRID).and_then(|j| j.strip_prefix(' ')) {
             Some(j) if !j.trim().is_empty() => RiadokDomova::Hybrid(j.trim()),
             _ => RiadokDomova::Zaznam(r),
@@ -7306,6 +7474,10 @@ impl RiadenieTv {
                                     let novy = ((n > 0).then_some(n), cierna && n > 0);
                                     h.extend(zmena_setrica((self.setric, self.setric_cierna), novy));
                                     (self.setric, self.setric_cierna) = novy;
+                                }
+                                RiadokDomova::Restart(d) => {
+                                    h.push(format!("TV (A8): Domov žiada riadený reštart – {d}"));
+                                    self.restart.get_or_insert_with(|| d.to_string());
                                 }
                                 RiadokDomova::Zaznam(r) => h.push(format!("TV (A8): {r}")),
                             }
@@ -7585,6 +7757,11 @@ impl RiadenieTv {
     /// A8 (4. 12. 2026): Domov poslal `VYPNUT` od posledného volania.
     pub fn vezmi_vypnut(&mut self) -> bool {
         std::mem::take(&mut self.vypnut)
+    }
+
+    /// **H196 D3:** Domov požiadal o riadený reštart krabičky – dôvod (raz).
+    pub fn vezmi_restart(&mut self) -> Option<String> {
+        self.restart.take()
     }
 
     /// H37/H48: Domov skončil (sám alebo ukončený) po žiadosti `HYBRID` – žiadosť pre hlavnú slučku, Domov po
@@ -7937,6 +8114,82 @@ mod skusky {
         assert!(matches!(prijmi_s_poistkou(&rx, None), Ok(Vstup::Koniec)));
         drop(tx);
         assert_eq!(prijmi_s_poistkou(&rx, None).err(), Some(false));
+    }
+
+    /// **H196 D2:** poistka – SIGKILL 3 s po prvom Stop (ďalšie Stop odpočet nepredĺžia), opustenie 3 s po SIGKILL;
+    /// Stop alebo Domov po SIGKILL opustenie neodložia (predtým nové SIGKILL a opustenie o 3 s ďalej).
+    #[test]
+    fn h196_poistka_prehravaca_nepredlzuje() {
+        let t0 = Instant::now();
+        let s = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut p = PoistkaPrehravaca::default();
+        assert_eq!((p.od(), p.termin(), p.krok(s(60_000))), (None, None, KrokPoistky::Nic), "bez Stop nič");
+        p.zastav(s(0));
+        p.zastav(s(2_000));
+        assert_eq!(p.termin(), Some(s(3_000)));
+        assert_eq!(p.krok(s(2_999)), KrokPoistky::Nic);
+        assert_eq!(p.krok(s(3_000)), KrokPoistky::Zabi);
+        // vlastník stláča Stop pri zamrznutom obraze
+        p.zastav(s(5_000));
+        p.zastav(s(5_900));
+        assert_eq!(p.od(), Some(s(3_000)));
+        assert_eq!(p.krok(s(5_999)), KrokPoistky::Nic);
+        assert_eq!(p.krok(s(6_000)), KrokPoistky::Opusti);
+        assert_eq!(p.krok(s(9_000)), KrokPoistky::Opusti);
+    }
+
+    /// **H196 D1:** po opustení čítacie vlákno nič nepošle – ani riadok, ani koniec (opustený prehrávač, ktorý raz
+    /// skončí, neukončí ďalší film); bez opustenia riadky a koniec ako doteraz.
+    #[test]
+    fn h196_citanie_opusteneho_mlci() {
+        struct Rura(mpsc::Receiver<Vec<u8>>);
+        impl std::io::Read for Rura {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                // blokuje ako rúra zaseknutého procesu; zatvorená = koniec
+                let Ok(d) = self.0.recv() else { return Ok(0) };
+                b[..d.len()].copy_from_slice(&d);
+                Ok(d.len())
+            }
+        }
+        let (tx, rx) = mpsc::channel::<Vstup>();
+        let (zapis, rura) = mpsc::channel::<Vec<u8>>();
+        let opusteny = citaj_vystup_prehravaca(Rura(rura), tx.clone(), "skuska-citania").unwrap();
+        zapis.send(b"FILM_TEPLO cast=usek\n".to_vec()).unwrap();
+        assert!(
+            matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Vstup::Prehravac(r)) if r == "FILM_TEPLO cast=usek")
+        );
+        opusteny.store(true, Ordering::Relaxed);
+        // proces v stave D sa raz vráti: posledný riadok a koniec výstupu
+        zapis.send(b"FILM_VYSLEDOK stav=chyba\n".to_vec()).unwrap();
+        drop(zapis);
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "nič po opustení");
+        // bez opustenia koniec ako doteraz
+        let (zapis, rura) = mpsc::channel::<Vec<u8>>();
+        let _ = citaj_vystup_prehravaca(Rura(rura), tx, "skuska-citania").unwrap();
+        drop(zapis);
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Vstup::PrehravacKoniec)));
+    }
+
+    /// **H196 D3, D7:** riadený reštart – opustený prehrávač živý 10 s po opustení alebo druhý opustený naraz; riadok
+    /// Domova `RESTART_KRABICKY` pre správcu; do denníka na karte len zaseknutie a chyba (bez adries).
+    #[test]
+    fn h196_restart_po_opusteni_a_dennik_karty() {
+        assert!(!treba_restart_po_opusteni(1, Duration::from_secs(9)));
+        assert!(treba_restart_po_opusteni(1, LEHOTA_OPUSTENEHO));
+        assert!(treba_restart_po_opusteni(2, Duration::ZERO), "najviac 1 opustený");
+        assert_eq!(
+            riadok_domova("RESTART_KRABICKY opustený prehrávač v stave D\r"),
+            RiadokDomova::Restart("opustený prehrávač v stave D")
+        );
+        assert!(matches!(riadok_domova("RESTART_KRABICKYx"), RiadokDomova::Zaznam(_)));
+        let mut r = RiadenieTv { restart: Some("x".into()), ..RiadenieTv::default() };
+        assert_eq!((r.vezmi_restart().as_deref(), r.vezmi_restart()), (Some("x"), None));
+        assert!(riadok_do_dennika_karty("FILM_ZASEKNUTIE etapa=kopia bez_pokroku_ms=3001 stav=stoji"));
+        assert!(riadok_do_dennika_karty(
+            "FILM_CHYBA prehrávač stojí 8 s (etapa kopia) – ukončený strážcom slučky"
+        ));
+        assert!(!riadok_do_dennika_karty("FILM_CHYBA sieť: https://server/x"), "adresy nikdy");
+        assert!(!riadok_do_dennika_karty("FILM_TEPLO cast=usek"));
     }
 
     #[test]

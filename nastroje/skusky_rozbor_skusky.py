@@ -132,6 +132,8 @@ SYNTETICKY = [
     r("10:12:37", TV + "FILM_POSUN_CISTY skrytych=2 ms=1284 dovod=cista citanie_us=900/2400/3 "
                        "vzorky=60/114/114/2,85/114/114/0,16/70/180/9"),
     r("10:12:38", TV + "FILM_ZASEKNUTIE etapa=dekoder_odznova bez_pokroku_ms=3004 stav=stoji"),
+    r("10:12:39", TV + "FILM_POSUN ciel_ms=690000 od_ms=680000 stlaceni=1 snimok_znova=12 kopia_ms=15 sposob=kluc "
+                       "kluc_ms=- blizko=-"),
     r("10:12:40", TV + "FILM_POSUN_ZLYHAL ciel_ms=700000 pokus=0 cakanie_ms=6000 riesenie=novy_plan"),
     r("10:12:41", TV + "FILM_SPANOK uspany=nie dovod=kopia_na_rovinu"),
     r("10:12:45", TV + "FILM_ZVUK_HLADUJE ms=512 cas_ms=663017 diera=nie"),
@@ -482,6 +484,7 @@ class SynteticketRiadky(unittest.TestCase):
         self.assertIn("čistý obraz po posune: skrytých sivých 2, otvorené po 1284 ms (cista), vzorky y5/y50/y95/sýtosť "
                       "60/114/114/2,85/114/114/0,16/70/180/9", t)
         self.assertIn("ZASEKNUTIE slučky – časť dekoder_odznova, bez pokroku 3004 ms, stav stoji", t)
+        self.assertIn("z 680 s na 690 s (skok 10 s), stlačení 1, kópia snímky 15 ms, na kľúč (čas kľúča neznámy", t)
 
     def test_zvuk(self):
         t = self.text

@@ -4488,6 +4488,10 @@ pub fn spusti() {
                     posledna_aktivita.elapsed(),
                 ));
                 // A8 (4. 12. 2026): Vypnúť na Domove – v ďalšom kroku ako nečinnosť (vyššie: vypnutý obraz, CEC)
+                // H196 D3: Domov žiada riadený reštart – opustený prehrávač v stave D drží obrazovku a dekodér
+                if let Some(d) = tv_domov.vezmi_restart() {
+                    crate::aktualizacia::riadeny_restart(&d);
+                }
                 if tv_domov.vezmi_vypnut() {
                     vypnute_z_domova = Some(Instant::now());
                     let t = format!(

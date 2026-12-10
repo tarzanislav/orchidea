@@ -1538,7 +1538,8 @@ fn slucka(
     let mut cisty_posun: Option<zaciatok_obrazu::CistyZaciatok> = None;
     // H195: strážny časovač slučky – kolo, ktoré stojí 3 s, do denníka s časťou kola; po 8 s koniec prehrávača
     // (10. 12. 17:39 na 02 slučka po posune stála do reštartu napájaním)
-    let straz_slucky = StrazcaSlucky::spusti();
+    // H196 D6: film zo súboru – čítanie kontajnera v slučke (USB disk po spánku) má dlhšiu lehotu
+    let straz_slucky = StrazcaSlucky::spusti(!siet);
     // H195: chybné pakety obrazu po sebe – kolo ich prečíta najviac `CHYB_V_KOLE` (inak nekonečné kolo bez výstupu)
     let mut chyb_po_sebe: u32 = 0;
     loop {
@@ -2137,8 +2138,10 @@ fn slucka(
             if let Some(z) = zvuk.as_ref() {
                 let t = Instant::now();
                 while z.oneskorenie().is_some_and(|d| d > 0) && t.elapsed() < Duration::from_secs(3) {
-                    // H195: dohrávanie je pokrok (najviac 3 s = lehota hlásenia strážcu)
-                    let _ = straz_slucky.pokrok();
+                    // H195: dohrávanie je pokrok (najviac 3 s = lehota hlásenia strážcu); H196 d2: riadok po státí
+                    if let Some(r) = straz_slucky.pokrok() {
+                        println!("{r}");
+                    }
                     straz_slucky.etapa(Etapa::Koniec);
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -2259,7 +2262,9 @@ const SKOK_NA_KLUC_NS: i64 = 2_000_000_000;
 /// (skok aspoň [`SKOK_NA_KLUC_NS`] od polohy `od`) v súbore s indexom (`zdroj` = [`ZDROJ_INDEX`]: Matroska `Cues`,
 /// MP4 `stss`) ide na kľúčovú snímku najbližšiu cieľu do 1 s ([`Posun::KlucBlizko`]) – prvá snímka po posune je
 /// kľúčová a zobrazí sa hneď, dekodér nedekóduje sekundy snímok, ktoré sa nezobrazia. `presne` (prebudenie po
-/// pauze, posun počas pauzy), malý skok, HLS a neznáma poloha – [`Posun::Presny`] ako doteraz.
+/// pauze, posun počas pauzy), malý skok, HLS a neznáma poloha – [`Posun::Presny`] ako doteraz. **H196 d4:** aj
+/// `PosunNa` z OSD (kapitola, „Preskočiť“) so skokom ≥ 2 s ide na blízky kľúč – pretáčanie S3 posiela tiež
+/// `PosunNa`, rozlíšiť sa nedajú; kapitoly bývajú na kľúči, inak najviac 1 s od cieľa (H105 „presne“ tu do 1 s).
 fn sposob_posunu(zdroj: &str, presne: bool, od: Option<i64>, ciel_ns: i64) -> Posun {
     if zdroj == ZDROJ_INDEX
         && !presne
@@ -2272,9 +2277,11 @@ fn sposob_posunu(zdroj: &str, presne: bool, od: Option<i64>, ciel_ns: i64) -> Po
 }
 
 /// **H195:** pole riadku `FILM_POSUN`: `sposob=presny` alebo `sposob=kluc kluc_ms=<čas kľúča> blizko=ano|nie`
-/// (`nie` = kľúč ďalej ako 1 s – zobrazí sa od 1 s pred cieľom).
+/// (`nie` = kľúč ďalej ako 1 s – zobrazí sa od 1 s pred cieľom). **H196 D5:** vlákno siete (S3), ktoré posun do
+/// 50 ms nedokončí, vráti cieľ – čas kľúča nie je známy: `kluc_ms=- blizko=-` (nie cieľ vydávaný za kľúč).
 fn pole_sposobu(sposob: Posun, ciel_ns: i64, cas_ns: i64) -> String {
     match sposob {
+        Posun::KlucBlizko if cas_ns == ciel_ns => "sposob=kluc kluc_ms=- blizko=-".into(),
         Posun::KlucBlizko => format!(
             "sposob=kluc kluc_ms={} blizko={}",
             cas_ns / 1_000_000,
@@ -2743,6 +2750,11 @@ mod skusky {
         assert_eq!(
             pole_sposobu(Posun::KlucBlizko, 279_410_000_000, 275_000_000_000),
             "sposob=kluc kluc_ms=275000 blizko=nie"
+        );
+        // H196 D5: vlákno siete posun nedokončilo – vrátilo cieľ, čas kľúča neznámy
+        assert_eq!(
+            pole_sposobu(Posun::KlucBlizko, 279_410_000_000, 279_410_000_000),
+            "sposob=kluc kluc_ms=- blizko=-"
         );
     }
 

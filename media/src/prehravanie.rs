@@ -1114,11 +1114,10 @@ impl Prehravanie {
         self.koniec_suboru = false;
         self.stav.koniec_videa = self.video.is_none();
         self.stav.koniec_zvuku = self.zvuk.is_none();
-        // H195: pretáčanie – zobrazí sa od 1 s pred cieľom: blízky kľúč (do 1 s) celý, inak (kľúč ďalej, alebo
-        // vlákno siete ešte posúva a čas nevie) sa zahodí len to, čo je viac ako 1 s pred cieľom
+        // H195: pretáčanie – od kľúča, najskôr 1 s pred cieľom (H196 D4: vedúce snímky otvoreného GOP nie)
         self.ciel_ns = match sposob {
             Posun::Presny => Some(ciel_ns),
-            Posun::KlucBlizko => Some(ciel_ns.saturating_sub(crate::kontajner::BLIZKO_KLUCA_NS)),
+            Posun::KlucBlizko => Some(crate::kontajner::prah_kluca_blizko(ciel_ns, cas)),
             Posun::KlucovyPred => None,
         };
         self.sync.prerusenie();
@@ -1851,7 +1850,8 @@ mod skusky {
     }
 
     /// **H195:** pretáčanie `KlucBlizko` – čítačka (tu bez indexu) začne kľúčom 120 (5,005 s) pred cieľom 6 s; jadro
-    /// zobrazí všetko od 1 s pred cieľom, teda hneď kľúč 120 (nie až 144 po 24 nezobrazených snímkach ako `Presny`).
+    /// zobrazí všetko od kľúča (najskôr 1 s pred cieľom), teda hneď kľúč 120 (nie až 144 po 24 nezobrazených snímkach
+    /// ako `Presny`).
     #[test]
     fn h195_kluc_blizko_od_sekundy_pred_cielom() {
         let p = Prehravanie::otvor(Box::new(Umely::novy(true, true)), &hdmi(), &VolbyPrehravania::default())

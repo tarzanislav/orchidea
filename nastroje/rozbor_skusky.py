@@ -553,6 +553,10 @@ class Rozbor:
             return
         if "aktualizácia" in t and "pripravená" in t:
             return  # ten istý reštart ohlási „reštart do verzie“
+        if "riadený reštart" in t:
+            # H196 D3: Domov požiadal o riadený reštart (opustený prehrávač v stave D) – dôvod do reštartov
+            self.restarty.append((ts, bezpecny_text(t)))
+            return
         if "bez ohláseného reštartu" in t:
             # „spustila sa bez ohláseného reštartu, predošlá správa pred N min“ / „znova sa spustila N s po predošlej
             # správe bez ohláseného reštartu“ (A3b) – pád, strážny časovač alebo napájanie
@@ -1252,7 +1256,10 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
             if p.get("kopia_ms") not in (None, "-"):
                 d += f", kópia snímky {p.get('kopia_ms')} ms"
             # H195: pretáčanie na blízku kľúčovú snímku (do 1 s od cieľa) alebo presný posun
-            if p.get("sposob") == "kluc":
+            if p.get("sposob") == "kluc" and p.get("blizko") not in ("ano", "nie"):
+                # H196 D5: vlákno siete posun ešte nedokončilo – čas kľúča neznámy
+                d += ", na kľúč (čas kľúča neznámy – vlákno siete ešte posúvalo)"
+            elif p.get("sposob") == "kluc":
                 d += (f", na kľúč {p.get('kluc_ms', '?')} ms"
                       f" ({'do 1 s od cieľa' if p.get('blizko') == 'ano' else 'ďalej ako 1 s – od 1 s pred cieľom'})")
             elif p.get("sposob") == "presny":

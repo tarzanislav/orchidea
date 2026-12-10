@@ -123,9 +123,9 @@ pub enum Posun {
     Presny,
     /// **H195 – pretáčanie:** kľúčový paket z indexu (Matroska `Cues`, MP4 `stss`) najbližší cieľu, pred ním aj za
     /// ním, najviac [`BLIZKO_KLUCA_NS`] od cieľa – prehrávanie začne priamo ním (prvá dekódovaná snímka je prvá
-    /// zobrazená, nič sa nezahadzuje); bez takého kľúča (alebo bez indexu) ako [`Posun::Presny`] a jadro prehrávania
-    /// nezobrazí len pakety viac ako [`BLIZKO_KLUCA_NS`] pred cieľom. Vráti čas kľúčového paketu – [`je_blizky_kluc`]
-    /// povie, či posun skončil na blízkom kľúči.
+    /// zobrazená); bez takého kľúča (alebo bez indexu – MPEG-TS, Ogg, Matroska bez `Cues`) kontajner ako
+    /// [`Posun::Presny`]. Jadro prehrávania zobrazí pakety od [`prah_kluca_blizko`] (čas kľúča, najskôr 1 s pred
+    /// cieľom). Vráti čas kľúčového paketu – [`je_blizky_kluc`] povie, či posun skončil na blízkom kľúči.
     KlucBlizko,
 }
 
@@ -137,6 +137,15 @@ pub const BLIZKO_KLUCA_NS: i64 = 1_000_000_000;
 /// [`BLIZKO_KLUCA_NS`] od cieľa (prehrávanie od neho), alebo presný posun (pakety pred cieľom sa nezobrazia)?
 pub fn je_blizky_kluc(ciel_ns: i64, cas_ns: i64) -> bool {
     cas_ns.abs_diff(ciel_ns) <= BLIZKO_KLUCA_NS.unsigned_abs()
+}
+
+/// **H195 (kontrola H196 D4):** od akého času jadro prehrávania zobrazí snímky po posune [`Posun::KlucBlizko`] –
+/// od kľúča (`cas_ns` z kontajnera), najskôr [`BLIZKO_KLUCA_NS`] pred cieľom. Vedúce snímky otvoreného GOP (H.264
+/// obraz I s bodom obnovy, HEVC CRA – v poradí dekódovania za kľúčom, čas pred ním, odkazujú na predošlý GOP – kocky)
+/// sa tak nezobrazia; kľúč ďalej ako 1 s → od 1 s pred cieľom; čas neznámy (vlákno siete vráti cieľ) → od cieľa
+/// ako [`Posun::Presny`].
+pub fn prah_kluca_blizko(ciel_ns: i64, cas_ns: i64) -> i64 {
+    cas_ns.max(ciel_ns.saturating_sub(BLIZKO_KLUCA_NS))
 }
 
 /// **H195:** z dvoch kľúčov okolo cieľa (`pred_ns` ≤ cieľ, `po_ns` > cieľ – v ns) vyberie bližší, ak je do
@@ -321,6 +330,11 @@ mod skusky {
         assert_eq!(blizky_kluc(Some(10 * s), None, 10 * s), Some(false));
         assert!(je_blizky_kluc(10 * s, 9 * s) && je_blizky_kluc(10 * s, 11 * s));
         assert!(!je_blizky_kluc(10 * s, 9 * s - 1) && !je_blizky_kluc(10 * s, 11 * s + 1));
+        // H196 D4: prah zobrazenia – od kľúča (vedúce snímky s časom pred ním nie), najskôr 1 s pred cieľom
+        assert_eq!(prah_kluca_blizko(10 * s, 9 * s + s / 2), 9 * s + s / 2);
+        assert_eq!(prah_kluca_blizko(10 * s, 10 * s + s / 2), 10 * s + s / 2, "kľúč za cieľom");
+        assert_eq!(prah_kluca_blizko(10 * s, 6 * s), 9 * s, "kľúč ďalej – od 1 s pred cieľom");
+        assert_eq!(prah_kluca_blizko(10 * s, 10 * s), 10 * s, "čas neznámy – ako presný");
     }
 
     #[test]

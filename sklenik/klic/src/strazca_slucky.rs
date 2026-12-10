@@ -31,6 +31,10 @@ use std::time::{Duration, Instant};
 pub const HLASENIE: Duration = Duration::from_secs(3);
 /// Po takom čase bez nového kola strážca prehrávač ukončí (film sa zastaví, hostiteľ vráti obrazovku).
 pub const KONIEC: Duration = Duration::from_secs(8);
+/// **H196 D6:** film zo súboru (LÝRA, USB disk) – čítanie kontajnera je v slučke a blokuje: disk, ktorý zaspal, sa
+/// roztáča 3–10 s, pri chybnom sektore jadro opakuje čítanie desiatky sekúnd. V častiach kola, ktoré čítajú súbor
+/// (`pakety`, `posun`, `zvuk`), koniec až po tomto čase; volania V4L2 a KMS ostávajú na [`KONIEC`].
+pub const KONIEC_CITANIA: Duration = Duration::from_secs(30);
 /// Ako často sa strážca pozrie na pokrok.
 const KONTROLA: Duration = Duration::from_secs(1);
 
@@ -113,9 +117,22 @@ pub enum Zasah {
     Ukonci,
 }
 
-/// Rozhodnutie strážcu: slučka je `bez_pokroku` bez nového kola, `hlasene` = riadok o státí už išiel.
-pub fn posud(bez_pokroku: Duration, hlasene: bool) -> Zasah {
-    if bez_pokroku >= KONIEC {
+impl Etapa {
+    /// **H196 D6:** časť kola, ktorá pri filme zo súboru číta súbor (jadro prehrávania číta kontajner v slučke).
+    fn cita_subor(self) -> bool {
+        matches!(self, Etapa::Pakety | Etapa::Posun | Etapa::Zvuk)
+    }
+}
+
+/// Lehota konca pre časť kola `etapa`; `subor` = film zo súboru (nie zo siete – tam číta vlákno siete).
+pub fn lehota_konca(etapa: Etapa, subor: bool) -> Duration {
+    if subor && etapa.cita_subor() { KONIEC_CITANIA } else { KONIEC }
+}
+
+/// Rozhodnutie strážcu: slučka je `bez_pokroku` bez nového kola, `hlasene` = riadok o státí už išiel, `koniec` =
+/// lehota konca pre časť kola, v ktorej slučka stojí ([`lehota_konca`]).
+pub fn posud(bez_pokroku: Duration, hlasene: bool, koniec: Duration) -> Zasah {
+    if bez_pokroku >= koniec {
         Zasah::Ukonci
     } else if bez_pokroku >= HLASENIE && !hlasene {
         Zasah::Hlas
@@ -147,6 +164,8 @@ struct Spolocne {
     /// riadok `stav=stoji` už išiel (slučka po pokroku dopíše `stav=pokracuje`)
     hlasene: AtomicBool,
     koniec: AtomicBool,
+    /// H196 D6: film zo súboru – dlhšia lehota pri čítaní
+    subor: bool,
 }
 
 impl Spolocne {
@@ -164,14 +183,16 @@ pub struct StrazcaSlucky {
 }
 
 impl StrazcaSlucky {
-    /// Spustí vlákno strážcu (keď sa vlákno nespustí, slučka ide bez strážcu ako doteraz).
-    pub fn spusti() -> StrazcaSlucky {
+    /// Spustí vlákno strážcu (keď sa vlákno nespustí, slučka ide bez strážcu ako doteraz). `subor` = film zo súboru
+    /// (čítanie kontajnera v slučke – [`KONIEC_CITANIA`]), nie zo siete.
+    pub fn spusti(subor: bool) -> StrazcaSlucky {
         let s = Arc::new(Spolocne {
             zaciatok: Instant::now(),
             pokrok_ms: AtomicU64::new(0),
             etapa: AtomicU8::new(Etapa::Kolo as u8),
             hlasene: AtomicBool::new(false),
             koniec: AtomicBool::new(false),
+            subor,
         });
         let s2 = Arc::clone(&s);
         let vlakno =
@@ -207,9 +228,17 @@ impl Drop for StrazcaSlucky {
     }
 }
 
+/// `O_NONBLOCK` (Linux – ARM, ARM64, x86-64: 0o4000).
+const O_NONBLOCK: i32 = 0o4000;
+
 /// Riadok na výstup prehrávača vlastným deskriptorom (nie cez zámok `stdout`); chyba = nič (nie je kam písať).
+/// **H196 d1:** nový opis súboru s `O_NONBLOCK` – plná rúra (hostiteľ nečíta) strážcu nezablokuje, riadok sa vynechá
+/// a SIGKILL príde aj tak (deskriptor 1 slučky ostáva blokujúci).
 fn napis(r: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/proc/self/fd/1") {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Ok(mut f) =
+        std::fs::OpenOptions::new().write(true).custom_flags(O_NONBLOCK).open("/proc/self/fd/1")
+    {
         // jeden zápis do rúry (≤ PIPE_BUF) sa s riadkom slučky nepremieša
         let _ = f.write_all(format!("{r}\n").as_bytes());
     }
@@ -223,7 +252,7 @@ fn vlakno(s: &Spolocne) {
         }
         let bez = s.bez_pokroku(Instant::now());
         let etapa = Etapa::z_cisla(s.etapa.load(Ordering::Relaxed));
-        match posud(bez, s.hlasene.load(Ordering::Relaxed)) {
+        match posud(bez, s.hlasene.load(Ordering::Relaxed), lehota_konca(etapa, s.subor)) {
             Zasah::Nic => {}
             Zasah::Hlas => {
                 s.hlasene.store(true, Ordering::Relaxed);
@@ -247,12 +276,28 @@ mod tests {
     /// H195: rozhodnutie strážcu – pod 3 s nič, od 3 s raz riadok, od 8 s koniec (aj keď riadok už išiel).
     #[test]
     fn posudenie_statia() {
-        assert_eq!(posud(Duration::from_millis(536), false), Zasah::Nic);
-        assert_eq!(posud(Duration::from_millis(2999), false), Zasah::Nic);
-        assert_eq!(posud(HLASENIE, false), Zasah::Hlas);
-        assert_eq!(posud(Duration::from_secs(5), true), Zasah::Nic);
-        assert_eq!(posud(KONIEC, true), Zasah::Ukonci);
-        assert_eq!(posud(KONIEC, false), Zasah::Ukonci);
+        assert_eq!(posud(Duration::from_millis(536), false, KONIEC), Zasah::Nic);
+        assert_eq!(posud(Duration::from_millis(2999), false, KONIEC), Zasah::Nic);
+        assert_eq!(posud(HLASENIE, false, KONIEC), Zasah::Hlas);
+        assert_eq!(posud(Duration::from_secs(5), true, KONIEC), Zasah::Nic);
+        assert_eq!(posud(KONIEC, true, KONIEC), Zasah::Ukonci);
+        assert_eq!(posud(KONIEC, false, KONIEC), Zasah::Ukonci);
+    }
+
+    /// H196 D6: film zo súboru – čítanie (pakety, posun, zvuk) 30 s, V4L2 a KMS 8 s; zo siete všetko 8 s.
+    #[test]
+    fn lehota_citania_suboru() {
+        for e in [Etapa::Pakety, Etapa::Posun, Etapa::Zvuk] {
+            assert_eq!(lehota_konca(e, true), KONIEC_CITANIA, "{e:?}");
+            assert_eq!(lehota_konca(e, false), KONIEC, "{e:?} zo siete");
+        }
+        for e in [Etapa::Kopia, Etapa::DekoderOdznova, Etapa::Dekoder, Etapa::Obrazovka, Etapa::Spanok] {
+            assert_eq!(lehota_konca(e, true), KONIEC, "{e:?}");
+        }
+        // USB disk sa roztáča 10 s – riadok o státí áno, koniec nie
+        let l = lehota_konca(Etapa::Pakety, true);
+        assert_eq!(posud(Duration::from_secs(10), true, l), Zasah::Nic);
+        assert_eq!(posud(Duration::from_secs(30), true, l), Zasah::Ukonci);
     }
 
     /// H195: riadky v pevnom tvare – `FILM_ZASEKNUTIE` (len slová a čísla) a `FILM_CHYBA` pre hostiteľa.
@@ -274,7 +319,7 @@ mod tests {
     /// H195: pokrok po ohlásenom státí vráti riadok `stav=pokracuje` s časom státia a etapou; bez státia nič.
     #[test]
     fn pokrok_po_stati() {
-        let st = StrazcaSlucky::spusti();
+        let st = StrazcaSlucky::spusti(false);
         assert_eq!(st.pokrok(), None);
         st.etapa(Etapa::Kopia);
         // státie ohlásené (ako by to urobilo vlákno po 3 s)

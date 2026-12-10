@@ -1005,6 +1005,66 @@ pub fn restartuj_ak_mozno() {
     });
 }
 
+/// **H196 D3:** súbor dôvodov riadeného reštartu v priečinku `MERANIA` na 1. oddiele spúšťacieho disku (prečíta sa
+/// aj po vytiahnutí napájania).
+const SUBOR_RESTARTOV: &str = "RESTARTY.TXT";
+/// **H196 D3:** najdlhšie čakanie riadeného reštartu na koniec sťahovania a zápisu aktualizácie.
+const CAKANIE_NA_AKTUALIZACIU: Duration = Duration::from_secs(600);
+
+/// **H196 D3:** práve sa sťahuje alebo zapisuje aktualizácia (práca s kartou v tomto module) – reštart počká.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+fn zapis_aktualizacie_bezi() -> bool {
+    STAHUJE.load(Ordering::Relaxed) || KARTA_ZAMOK.try_lock().is_err()
+}
+
+/// **H196 D3 (rozhodnutie A 10. 12. 2026):** riadený reštart krabičky na žiadosť Domova – prehrávač po SIGKILL
+/// ostal v stave D (zaseknuté volanie jadra) a drží kartu obrazu, dekodér aj zvuk, takže Domov obrazovku nedostane
+/// (10. 12. 17:39 na 02: vlastník musel vytiahnuť napájanie). Nie počas sťahovania a zápisu aktualizácie (počká,
+/// najviac [`CAKANIE_NA_AKTUALIZACIU`]); dôvod do denníka, zberaču aj na kartu (`MERANIA/RESTARTY.TXT`), potom
+/// zápis vyrovnávacích pamätí a reštart. Druhá žiadosť počas prebiehajúceho reštartu nič.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn riadeny_restart(dovod: &str) {
+    if RESTART.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let dovod = dovod.to_string();
+    let _ = std::thread::Builder::new().name("riadeny-restart".into()).spawn(move || {
+        let od = Instant::now();
+        if zapis_aktualizacie_bezi() {
+            hlas("riadený reštart (H196): čaká na koniec sťahovania a zápisu aktualizácie");
+            while zapis_aktualizacie_bezi() && od.elapsed() < CAKANIE_NA_AKTUALIZACIU {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        let t = format!("riadený reštart krabičky (H196): {dovod}");
+        hlas(&t);
+        crate::zber::hlasenie(&t);
+        {
+            let _z = KARTA_ZAMOK.lock();
+            let spustaci = SPUSTACI.lock().ok().and_then(|s| s.clone());
+            if let Some(n) = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next() {
+                let cas = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                if let Err(e) = zaznam::subor_merani(&n, SUBOR_RESTARTOV, Some(&format!("{cas} {t}"))) {
+                    hlas(&format!("riadený reštart (H196): dôvod sa na kartu nezapísal ({e})"));
+                }
+            }
+        }
+        // A18: médium, ktoré sa práve zapisuje na 2. oddiel, sa dopíše a oddiel odpojí (najviac 10 s)
+        crate::media::pred_restartom();
+        // hlásenie odíde pred reštartom (najviac 3 s – bez zberača sa nečaká dlhšie)
+        let od = Instant::now();
+        while !crate::zber::rad_prazdny() && od.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        let e = sys::vypni(true);
+        hlas(&format!("riadený reštart (H196): reštart sa nepodaril ({e})"));
+        RESTART.store(false, Ordering::SeqCst);
+    });
+}
+
 /// H51: prečo reštart do pripravenej verzie prišiel práve teraz (riadok zberaču).
 const DOVOD_RESTARTU: &str = "krabička nečinná (meranie dobehlo, nebeží hybrid, film ani človek pri Domove)";
 
