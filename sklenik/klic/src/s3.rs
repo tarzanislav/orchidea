@@ -14795,6 +14795,52 @@ mod skusky {
         assert_eq!(zaznam.iter().filter(|z| z.contains("server neodpovedal")).count(), 2, "{zaznam:?}");
     }
 
+    /// **H175 d1:** titulky odložené pri štarte filmu sa po odklade nepýtajú, keď medzitým film skončil (voľba zrušená)
+    /// – server ich nevyťahuje zbytočne a miesto v rade sa uvoľní. Pred opravou: požiadavka po odklade aj tak.
+    #[test]
+    fn h175_odlozene_titulky_po_konci_filmu() {
+        use std::sync::{Arc, Mutex};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let spojeni = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sp = spojeni.clone();
+        std::thread::spawn(move || {
+            for _s in l.incoming().flatten() {
+                sp.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let url = orchidea_siet::http::Url::rozober(&format!("http://127.0.0.1:{port}/emb.vtt")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let posli: PosliZdielane = Arc::new(move |s| {
+            let _ = tx.lock().unwrap().send(s);
+        });
+        static RAD: ZamokRaduTitulkov = std::sync::Mutex::new(RadTitulkov::novy(LehotyTitulkov {
+            cakanie: Duration::from_secs(1),
+            znova_po: Duration::from_millis(100),
+            cakanie_znova: Duration::from_secs(1),
+            opakovani: 1,
+        }));
+        titulky_vo_vlakne(
+            &RAD,
+            "film\nemb_1".into(),
+            "emb_1".into(),
+            url,
+            posli.clone(),
+            Duration::from_millis(300),
+        );
+        // koniec filmu počas odkladu (KoniecFilmu → titulky_nezvolene)
+        titulky_nezvolene(&RAD, &posli);
+        let z = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            matches!(&z, SpravaS3::Zaznam(z) if z == "S3: titulky emb_1 – po odklade už nie sú zvolené, nesťahujú sa"),
+            "{z:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(spojeni.load(std::sync::atomic::Ordering::SeqCst), 0, "server sa nepýtal");
+        assert!(zamkni_rad(&RAD).beziace.is_empty(), "miesto uvoľnené");
+    }
+
     /// **H158 (nález H157 d4):** titulky filmu A (`ext_1`) prídu až po konci filmu A, keď hrá film B s titulkami
     /// `ext_1` – správa nesie len id stopy, preto sa výsledok stopy, ktorá už nie je zvolená, zahodí (do záznamu len
     /// id a veľkosť). Prehrávač filmu B dostane len svoje titulky.
