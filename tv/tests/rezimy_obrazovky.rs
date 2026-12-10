@@ -202,7 +202,9 @@ fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
             ..UdajeSystemu::default()
         },
     );
-    v.push(("Nastavenia systému", p, Box::new(move |m| ns.kresli(&vzhlad(), m))));
+    // H170: Nastavenia systému majú vlastnú hustú stupnicu (písmo o 1/3 menšie) – najmenšie písmo je jej popis
+    let popis_nastaveni = ns.stupnica().popis.velkost.max(st.rok_karty().velkost);
+    v.push(("Nastavenia systému", popis_nastaveni, Box::new(move |m| ns.kresli(&vzhlad(), m))));
     v
 }
 

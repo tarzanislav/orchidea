@@ -305,7 +305,9 @@ pub fn strana_s3(seria: &str, od: usize, n: usize, dalsi: Option<&str>) -> lyra_
     lyra_s3::typy::rozober_stranu(json.as_bytes()).expect("strana")
 }
 
-/// Ľavé menu IPTV (ukážka): Hľadať · Obľúbené · História | Živá TV · Filmy · Seriály | dole Zdroje; aktívna Živá TV.
+/// Ľavé menu (ukážka všeobecného `LaveMenu` – skúšky správania): Hľadať · Obľúbené ·
+/// História | Živá TV · Filmy · Seriály | dole Zdroje; aktívna Živá TV. Skutočné menu IPTV (H170: Živá TV · Filmy ·
+/// Seriály hore, menšie písmo) je `orchidea_tv::iptv::menu_iptv`.
 pub fn menu_iptv(
     st: orchidea_vzhlad::miery::StupnicaTv,
     rozbalene: bool,

@@ -1020,3 +1020,18 @@ fn kresli_casti_ako_kusy_celeho() {
         assert!(male >= 3, "časti menšie ako oblasť ({male}×)");
     }
 }
+
+/// **H170** (vlastník 9. 12., bod 10 – DÔLEŽITÉ): na plagátoch v knižnici (a na domove S3, v Mojich zoznamoch –
+/// spoločné štítky karty) nie je odznak rozlíšenia (4K, 1080, SD …) – kvalita sa vyberá až v detaile; iné odznaky
+/// servera (HDR) ostávajú.
+#[test]
+fn h170_plagat_bez_odznaku_rozlisenia() {
+    let s = s_filmami(stupnica(VelkostPisma::Bezne));
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    merat_kontrast(true);
+    let mut kr = s.kresli(&v, 1.0);
+    merat_kontrast(false);
+    let texty: Vec<String> = kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+    assert!(texty.iter().any(|t| t == "HDR"), "HDR ostáva: {texty:?}");
+    assert!(!texty.iter().any(|t| t == "4K"), "4K na plagáte: {texty:?}");
+}

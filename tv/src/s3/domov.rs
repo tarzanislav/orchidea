@@ -852,6 +852,10 @@ impl DomovS3 {
         }
         // zameranie na obrazovke – bez neho, keď je zamerané ľavé menu
         let zameranie = if self.aktivny { self.zameranie } else { None };
+        // H170 (vlastník 9. 12., bod 23): rady sa kreslia len vpravo od ľavého menu – posunutý rad plagátov
+        // nezalezie pod menu (ako mriežka Filmov a Seriálov, ktorá sa vodorovne neposúva)
+        let orez = k.orez();
+        k.nastav_orez(Some(self.orez_radov(k)));
         for (ri, rad) in self.rady.iter().enumerate() {
             let (hore, dole) = (rad.hore - self.posun_y, rad.dole - self.posun_y);
             if dole < 0.0 || hore > H {
@@ -918,6 +922,15 @@ impl DomovS3 {
                 }
             }
         }
+        k.nastav_orez(orez);
+    }
+
+    /// **H170:** orezanie kreslenia radov (obrazové body x0, y0, x1, y1) – od pravého okraja podložky ľavého menu
+    /// (ľavý okraj obsahu − r(20), `LaveMenu::sirka`), v rámci orezania hostiteľa.
+    fn orez_radov(&self, k: &Kreslic) -> (usize, usize, usize, usize) {
+        let x0 = ((self.lavy - self.stupnica.rozmer(20.0)).max(0.0) * k.mierka).floor() as usize;
+        let (a0, b0, a1, b1) = k.orez().unwrap_or((0, 0, k.p.sirka, k.p.vyska));
+        (a0.max(x0), b0, a1, b1)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1001,7 +1014,9 @@ impl DomovS3 {
     }
 }
 
-/// Štítky karty: zámok, chýbajúci súbor a odznaky servera (najviac dva sa zmestia).
+/// Štítky karty: zámok, chýbajúci súbor a odznaky servera (najviac dva sa zmestia). **H170** (vlastník 9. 12.,
+/// bod 10 – DÔLEŽITÉ): odznak **rozlíšenia** (1080, SD, 4K …) na plagáte v zoznamoch nie je – kvalita sa vyberá až
+/// v detaile ([`je_odznak_rozlisenia`]).
 pub(crate) fn stitky(j: Jazyk, p: &SuhrnPolozky) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     if p.zamknute {
@@ -1010,8 +1025,51 @@ pub(crate) fn stitky(j: Jazyk, p: &SuhrnPolozky) -> Vec<String> {
     if !p.dostupne {
         v.push(texty::text(j, "s3.polozka.chyba").to_string());
     }
-    v.extend(p.odznaky.iter().cloned());
+    v.extend(p.odznaky.iter().filter_map(|o| bez_rozlisenia(o)));
     v
+}
+
+/// **H170 (d6 kontroly H179):** odznak bez rozlíšenia – aj zložený („4K HDR“ → „HDR“, „1080p HDR10“ → „HDR10“,
+/// „4K Ultra HD“ → nič): slová (oddelené medzerou, `·`, `/`, `,`, `|`; „HDR10+“ ostane celé) s rozlíšením a dvojice „Full HD“,
+/// „Ultra HD“ vypadnú; bez zmeny ostane pôvodný text, bez slov nič.
+pub(crate) fn bez_rozlisenia(o: &str) -> Option<String> {
+    let slova: Vec<&str> = o
+        .split(|c: char| c.is_whitespace() || matches!(c, '·' | '/' | ',' | '|'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut ostava = Vec::new();
+    let mut i = 0;
+    while i < slova.len() {
+        let dvojica = (slova[i].eq_ignore_ascii_case("full") || slova[i].eq_ignore_ascii_case("ultra"))
+            && slova.get(i + 1).is_some_and(|b| b.eq_ignore_ascii_case("hd"));
+        if dvojica {
+            i += 2;
+            continue;
+        }
+        if !je_odznak_rozlisenia(slova[i]) {
+            ostava.push(slova[i]);
+        }
+        i += 1;
+    }
+    if ostava.len() == slova.len() {
+        return (!o.trim().is_empty()).then(|| o.to_string());
+    }
+    (!ostava.is_empty()).then(|| ostava.join(" "))
+}
+
+/// **H170:** odznak servera je rozlíšenie obrazu – SD, HD, FHD, UHD, 2K, 4K, 8K, „Full HD“, počet riadkov
+/// (480 … 4320) s písmenom `p` / `i` alebo bez neho (bez ohľadu na veľké písmená a medzery).
+pub(crate) fn je_odznak_rozlisenia(o: &str) -> bool {
+    let o: String =
+        o.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>().to_ascii_lowercase();
+    if matches!(o.as_str(), "sd" | "hd" | "fhd" | "fullhd" | "uhd" | "2k" | "4k" | "8k" | "4kuhd" | "uhd4k") {
+        return true;
+    }
+    let cislo = o.strip_suffix('p').or_else(|| o.strip_suffix('i')).unwrap_or(&o);
+    matches!(
+        cislo,
+        "360" | "480" | "540" | "576" | "720" | "900" | "1080" | "1440" | "1600" | "2160" | "4320"
+    )
 }
 
 /// Názov a podnázov karty. Diel: názov seriálu a „S2 · D3 · názov dielu“ (bez názvu dielu, keď sa nezmestí do
@@ -1087,5 +1145,33 @@ fn oznam(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, text: &str, o: Obdlznik) 
     for riadok in &riadky {
         k.text(riadok, o.x + r(32.0), z, st.text, t.text);
         z += rozstup;
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::{bez_rozlisenia, je_odznak_rozlisenia};
+
+    /// H170: odznaky rozlíšenia (na plagáte v zoznamoch nie sú) a iné odznaky (ostávajú).
+    #[test]
+    fn h170_odznak_rozlisenia() {
+        for o in [
+            "4K", "4k", "SD", "HD", "FHD", "Full HD", "UHD", "8K", "1080", "1080p", "1080i", "720p", "2160p",
+            "576i",
+        ] {
+            assert!(je_odznak_rozlisenia(o), "{o}");
+        }
+        for o in ["HDR", "HDR10", "DV", "Atmos", "5.1", "CZ", "2024", "IMAX", ""] {
+            assert!(!je_odznak_rozlisenia(o), "{o}");
+        }
+        // d6 kontroly H179: zložené odznaky – rozlíšenie preč, ostatné ostane
+        let b = |o: &str| bez_rozlisenia(o);
+        assert_eq!(b("4K HDR"), Some("HDR".into()));
+        assert_eq!(b("1080p HDR10"), Some("HDR10".into()));
+        assert_eq!(b("4K · Dolby Vision"), Some("Dolby Vision".into()));
+        assert_eq!(b("HDR10+ / 4K"), Some("HDR10+".into()));
+        assert_eq!((b("4K Ultra HD"), b("8K UHD"), b("Full HD"), b("4K")), (None, None, None, None));
+        assert_eq!((b("Atmos"), b("Dolby Atmos")), (Some("Atmos".into()), Some("Dolby Atmos".into())));
+        assert_eq!(b("  "), None);
     }
 }

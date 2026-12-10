@@ -433,7 +433,7 @@ impl Domov {
             if d.stvorec.as_ref().is_some_and(|(n, _)| *n == px) {
                 continue;
             }
-            d.stvorec = crate::dlazdica::stvorec(ikona, d.aplikacia, px).map(|b| (px, b));
+            d.stvorec = crate::dlazdica::stvorec(ikona, px).map(|b| (px, b));
         }
     }
 

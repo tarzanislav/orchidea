@@ -61,23 +61,25 @@ pub enum CastIptv {
     Zdroje,
 }
 
-/// Položky ľavého menu IPTV.
+/// Položky ľavého menu IPTV. **H170** (vlastník 9. 12. na 02): blok Živá TV · Filmy · Seriály hore, pod ním
+/// Hľadať · Obľúbené · História (bod 30), dole Zdroje; písmo o 1/3 menšie, tučné ostáva (bod 29).
 pub fn menu_iptv(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool) -> LaveMenu<CastIptv> {
     let p = |id, ikona, kluc, skupina, dole| PolozkaMenu { id, ikona, kluc, skupina, dole };
     LaveMenu::nove(
         st,
         vec![
-            p(CastIptv::Hladat, Ikona::Hladat, "menu.hladat", 0, false),
-            p(CastIptv::Oblubene, Ikona::Hviezda, "menu.oblubene", 0, false),
-            p(CastIptv::Historia, Ikona::Historia, "menu.historia", 0, false),
-            p(CastIptv::ZivaTv, Ikona::ZivaTv, "menu.ziva_tv", 1, false),
-            p(CastIptv::Filmy, Ikona::Film, "menu.filmy", 1, false),
-            p(CastIptv::Serialy, Ikona::Serial, "menu.serialy", 1, false),
+            p(CastIptv::ZivaTv, Ikona::ZivaTv, "menu.ziva_tv", 0, false),
+            p(CastIptv::Filmy, Ikona::Film, "menu.filmy", 0, false),
+            p(CastIptv::Serialy, Ikona::Serial, "menu.serialy", 0, false),
+            p(CastIptv::Hladat, Ikona::Hladat, "menu.hladat", 1, false),
+            p(CastIptv::Oblubene, Ikona::Hviezda, "menu.oblubene", 1, false),
+            p(CastIptv::Historia, Ikona::Historia, "menu.historia", 1, false),
             p(CastIptv::Zdroje, Ikona::Nastavenia, "menu.zdroje", 2, true),
         ],
         aktivna,
         rozbalene,
     )
+    .s_pismom(crate::lave_menu::PismoMenu::MensieTucne)
 }
 
 /// Kategória stĺpca.

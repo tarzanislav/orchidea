@@ -799,6 +799,74 @@ impl Kreslic {
         }
     }
 
+    /// **H170:** obraz s priehľadnosťou – body 0xTTRRGGBB, kde TT je **priehľadnosť** (0 = nepriehľadný bod, ako
+    /// v [`Kreslic::obraz`]; 255 = celkom priehľadný) – zmenšený do obdĺžnika so zaoblenými rohmi `r` a zložený na
+    /// to, čo je pod ním (priemer 2 × 2 vzoriek, farba vážená krytím). Vlastná ikona dlaždice Domova cez celú
+    /// dlaždicu (vlastník 9. 12.): priehľadné časti ikony ukážu pozadie Domova.
+    #[allow(clippy::too_many_arguments)]
+    pub fn obraz_s_priehladnostou(
+        &mut self,
+        o: &[Farba],
+        ow: usize,
+        oh: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+    ) {
+        if ow == 0 || oh == 0 || o.len() < ow * oh {
+            return;
+        }
+        let m = self.mierka;
+        let (x, y, w, h, r) = (x * m, y * m, w * m, h * m, r * m);
+        let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+        let sirka = self.p.sirka;
+        let (ox0, oy0, ox1, oy1) = self.hranice();
+        let (ox0, oy0, ox1, oy1) = (ox0 as usize, oy0 as usize, ox1 as usize, oy1 as usize);
+        let (px0, px1) = ((x.floor().max(0.0) as usize).max(ox0), ((x + w).ceil() as usize).min(ox1));
+        let (py0, py1) = ((y.floor().max(0.0) as usize).max(oy0), ((y + h).ceil() as usize).min(oy1));
+        let sx =
+            |px: usize, dx: f32| ((px as f32 + dx - x) / w * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
+        let sy =
+            |py: usize, dy: f32| ((py as f32 + dy - y) / h * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
+        let vnutri = vnutro_zaobleneho(cx, cy, hx, hy, r);
+        let stlpce: Vec<(usize, usize)> = (px0..px1).map(|px| (sx(px, 0.25), sx(px, 0.75))).collect();
+        for py in py0..py1 {
+            let (r1, r2) = (sy(py, 0.25) * ow, sy(py, 0.75) * ow);
+            for (px, &(s1, s2)) in (px0..px1).zip(&stlpce) {
+                let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+                let k = if vnutri(bx, by) {
+                    1.0
+                } else {
+                    (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0)
+                };
+                if k <= 0.0 {
+                    continue;
+                }
+                // štyri vzorky: krytie (255 − priehľadnosť) a farba vážená krytím
+                let (mut a, mut c) = (0u32, [0u32; 3]);
+                for v in [o[r1 + s1], o[r1 + s2], o[r2 + s1], o[r2 + s2]] {
+                    let kr = 255 - (v >> 24);
+                    a += kr;
+                    for (i, z) in c.iter_mut().enumerate() {
+                        *z += ((v >> (16 - 8 * i)) & 0xFF) * kr;
+                    }
+                }
+                if a == 0 {
+                    continue;
+                }
+                let f = ((c[0] / a) << 16) | ((c[1] / a) << 8) | (c[2] / a);
+                let kr = (k * a as f32 / 4.0).round().clamp(0.0, 255.0) as u8;
+                if kr == 0 {
+                    continue;
+                }
+                let i = py * sirka + px;
+                self.p.body[i] = zmiesaj(self.p.body[i], f, kr);
+            }
+        }
+    }
+
     /// Stmaví (alebo zosvetlí) obdĺžnik – clona okolo výberu, popis cez fotku.
     pub fn clona(&mut self, x: f32, y: f32, w: f32, h: f32, f: Farba, a: u8) {
         self.obdlznik_a(x, y, w, h, 0.0, f, a as f32);

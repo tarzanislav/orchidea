@@ -797,3 +797,147 @@ fn h130_vacsia_obrazovka_viac_stlpcov() {
     let hore = kr.merania.take().unwrap_or_default().iter().map(|m| m.y).fold(f32::MAX, f32::min);
     assert!((TV_AKCIA_Y..TV_AKCIA_Y + 40.0).contains(&hore), "najvyšší text {hore}");
 }
+
+// ------------------------------------------------------------------------------------------------------------------
+// H170 – využitie plochy (vlastník 9. 12., body 6 a 39: „pruhy prázdne naľavo a napravo sú úplne všade“)
+
+/// H170: ďalšie obrazovky na meranie využitej plochy (k [`obrazovky`]): Domov, Nastavenia systému, Moje zoznamy S3
+/// s menu, nastavenia S3, detail filmu S3.
+fn obrazovky_h170(st: StupnicaTv) -> Vec<(&'static str, Kreslenie)> {
+    use orchidea_tv::nastavenia::{NastaveniaSystemu, RezimObrazu, UdajeSystemu};
+    use orchidea_tv::s3::{
+        DetailS3, NastaveniaS3, SluzbaNastaveni, UdajeNastaveni, UdalostDetailuS3, UdalostZoznamov,
+        VelkostTitulkov, ZoznamTitulov, ZoznamyS3,
+    };
+    let vz = |j: Jazyk| Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+    let mut v = obrazovky(st);
+    let d = orchidea_tv::Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, true, 1.0), st);
+    v.insert(0, ("Domov", Box::new(move |m, j| orchidea_tv::kreslenie::domov(&d, &vz(j), m))));
+    let u = UdajeSystemu {
+        rezimy: vec![RezimObrazu { sirka: 1920, vyska: 1080, obnovovanie_mhz: 50000, odporucany: true }],
+        televizor: Some("Televízor".into()),
+        verzia: "9. 12. 2026 20:00 (d305265)".into(),
+        krabicka: "02 X96".into(),
+        teplota_c: Some(52.0),
+        ..UdajeSystemu::default()
+    };
+    let n = NastaveniaSystemu::nove(st, u);
+    v.push(("Nastavenia systému", Box::new(move |m, j| n.kresli(&vz(j), m))));
+    let menu = menu_s3(st, PolozkaNavigacie::MojeZoznamy, true);
+    let mut z = ZoznamyS3::nova(st);
+    z.nastav_lavy_okraj(menu.sirka());
+    z.udalost(UdalostZoznamov::Zoznamy(
+        (0..12)
+            .map(|i| ZoznamTitulov {
+                id: format!("z{i}"),
+                meno: format!("Zoznam {i}"),
+                pocet: Some(i * 3),
+                ..Default::default()
+            })
+            .collect(),
+    ));
+    v.push((
+        "Moje zoznamy S3",
+        Box::new(move |m, j| {
+            let mut k = z.kresli(&vz(j), m);
+            menu.kresli_na(&mut k, &vz(j));
+            k
+        }),
+    ));
+    let ns = NastaveniaS3::nove(
+        st,
+        UdajeNastaveni {
+            jazyk_zvuku: None,
+            jazyk_titulkov: Some("sk".into()),
+            velkost_titulkov: VelkostTitulkov::Stredne,
+            sluzby: vec![SluzbaNastaveni {
+                id: "s0".into(),
+                nazov: "Služba sledovania".into(),
+                prepojenie_kodom: true,
+                prepojena: Some(true),
+            }],
+        },
+    );
+    v.push(("nastavenia S3", Box::new(move |m, j| ns.kresli(&vz(j), m))));
+    let mut f = DetailS3::novy(ukazka::detail_filmu_s3(), st);
+    for (i, z) in f.potrebne_obrazky().into_iter().enumerate() {
+        let w = z.sirka as usize;
+        f.udalost(UdalostDetailuS3::Obrazok(z.id, ukazka::obrazok_s3(i + 3, w, w * 9 / 16)));
+    }
+    v.push(("detail filmu S3", Box::new(move |m, j| f.kresli(&vz(j), m))));
+    v
+}
+
+/// H170: pásy vľavo a vpravo (body) – prvý a posledný stĺpec, v ktorom sa obraz `k` líši od samotného pozadia
+/// obrazoviek TV o viac ako tieň (súčet rozdielov zložiek > 48).
+fn pasy(k: &Kreslic) -> (usize, usize) {
+    let (w, h) = (k.p.sirka, k.p.vyska);
+    let mut b = Kreslic::novy(w as f32, h as f32, 1.0, NOC.okolie);
+    orchidea_vzhlad::prvky_tv::pozadie_domova(&mut b, &NOC, PozadieDomova::Farebne, None);
+    let rozdiel =
+        |a: u32, c: u32| (0..3).map(|i| ((a >> (8 * i)) & 0xFF).abs_diff((c >> (8 * i)) & 0xFF)).sum::<u32>();
+    let obsah = |x: usize| (0..h).any(|y| rozdiel(k.p.body[y * w + x], b.p.body[y * w + x]) > 48);
+    let l = (0..w).find(|&x| obsah(x)).unwrap_or(w);
+    let p = (0..w).rev().find(|&x| obsah(x)).map_or(w, |x| w - 1 - x);
+    (l, p)
+}
+
+/// H170 tabuľka: pás vľavo a vpravo a využitá šírka každej obrazovky pri 43″ (EDID 95 × 54 cm – 02 počas skúšky)
+/// a EDID 79 × 0 (pomer strán, bez rozmeru – referenčný 50″), bežné písmo, 1920 × 1080:
+/// `cargo test -p orchidea-tv --test rozlozenie_obrazovky h170_tabulka -- --nocapture`.
+#[test]
+fn h170_tabulka_vyuzitia_plochy() {
+    for (tv, sw, sh) in [("43″ (95×54)", 95u8, 54u8), ("EDID 79×0", 79, 0)] {
+        let st = stupnica(sw, sh, VelkostPisma::Bezne);
+        // obsah za ľavým menu: ľavý okraj obsahu, písmo menu, stĺpce × rady mriežky
+        let menu = menu_s3(st, PolozkaNavigacie::Filmy, true);
+        let kn = kniznica(st, menu.sirka());
+        let z = ziva(st, true, false);
+        println!(
+            "OBSAH|{tv}|S3 menu do {:.0} (písmo {}), knižnica {:?} (plagát {:.0})|IPTV menu do {:.0} (písmo {}), mriežka {:?}",
+            menu.sirka(),
+            menu.rez().velkost,
+            kn.rozmer_mriezky(),
+            kn.karty_na_obrazovke()[0].1.w,
+            z.menu().sirka(),
+            z.menu().rez().velkost,
+            z.rozmer_mriezky()
+        );
+        // pred H170: menu tučným textom stupnice (PismoMenu::Tucne – ako Doplnky), knižnica pri jeho okraji
+        let tucne =
+            |m: orchidea_tv::lave_menu::LaveMenu<_>| m.s_pismom(orchidea_tv::lave_menu::PismoMenu::Tucne);
+        let menu_pred = tucne(menu_s3(st, PolozkaNavigacie::Filmy, true));
+        let iptv_pred = orchidea_tv::iptv::menu_iptv(st, orchidea_tv::iptv::CastIptv::ZivaTv, true)
+            .s_pismom(orchidea_tv::lave_menu::PismoMenu::Tucne);
+        println!(
+            "OBSAH PRED|{tv}|S3 menu do {:.0} (písmo {}), knižnica {:?} (plagát {:.0})|IPTV menu do {:.0} (písmo {})",
+            menu_pred.sirka(),
+            menu_pred.rez().velkost,
+            kniznica(st, menu_pred.sirka()).rozmer_mriezky(),
+            kniznica(st, menu_pred.sirka()).karty_na_obrazovke()[0].1.w,
+            iptv_pred.sirka(),
+            iptv_pred.rez().velkost
+        );
+        for (meno, kresli) in obrazovky_h170(st) {
+            let k = kresli(1.0, Jazyk::Sk);
+            let (l, p) = pasy(&k);
+            let w = k.p.sirka;
+            // obrázky na posúdenie očami (len ručne): H170_SNIMKY=/tmp/snimky
+            if let Some(d) = std::env::var_os("H170_SNIMKY") {
+                let d = std::path::PathBuf::from(d);
+                std::fs::create_dir_all(&d).expect("priečinok");
+                let subor = format!(
+                    "{}-{}.png",
+                    if sh == 0 { "79x0" } else { "43" },
+                    meno.replace([' ', '–', ','], "-")
+                );
+                std::fs::write(d.join(subor), k.p.png()).expect("zápis");
+            }
+            println!(
+                "PLOCHA|{tv}|mierka {:.3}|{meno}|vľavo {l}|vpravo {p}|využité {:.1} %",
+                st.mierka,
+                (w - l - p) as f32 * 100.0 / w as f32
+            );
+        }
+    }
+}

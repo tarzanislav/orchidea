@@ -618,7 +618,8 @@ fn aplikacia_hybridu_pri_starte(jazyk: &'static str, odosli: &mpsc::Sender<Vstup
 }
 
 /// H48: meno a ikona dlaždice aplikácie hybridu do Domova – rovnaký mechanizmus ako vlastná dlaždica servera médií
-/// (C `Domov::nastav_dlazdicu`: PNG s alfou na podklade dlaždice). Bez mena a ikony naše meno a ikona doplnku.
+/// (C `Domov::nastav_dlazdicu`: PNG s alfou – H170 cez celú dlaždicu, priehľadné body ukážu pozadie Domova). Bez
+/// mena a ikony naše meno a ikona doplnku.
 ///
 /// **H162:** meno a ikona po poliach – zberač (`_domov/S2` na PC) > balík .deb > katalóg Domova.
 fn nastav_dlazdicu_hybridu(d: &mut Domov) -> Akcia {
@@ -843,6 +844,26 @@ fn krok_obrazu(obraz: StavObrazu, setric: bool, x: &Vstup) -> KrokObrazu {
     }
 }
 
+/// H170: doplnok riadku `TV obrazovka … · EDID a×b cm`, keď bajty 21 a 22 rozmer nedajú (02, 9. 12.: „79×0 cm“ =
+/// pomer 16 : 9 v EDID 1.4) – ` (pomer 1,78 · rozmer z DTD 95×54 cm)`, ` (rozmer z DTD …)` pri 0×0, inak ` (… rozmer
+/// neznámy – stupnica 50″)`; D3 kontroly H179: neplatný blok (hlavička, súčet) ` (neplatný EDID – stupnica 50″)`.
+/// Rovnaké pravidlá ako stupnica (`MeraniaObrazovky::z_edid_bloku`); pri rozmere v cm prázdny (riadok ako doteraz).
+fn popis_rozmeru_edid(edid: &[u8]) -> String {
+    use orchidea_vzhlad::miery::{platny_edid, pomer_stran_bloku, rozmer_z_dtd};
+    if !platny_edid(edid) {
+        return " (neplatný EDID – stupnica 50″)".to_string();
+    }
+    if edid[21] != 0 && edid[22] != 0 {
+        return String::new();
+    }
+    let pomer = pomer_stran_bloku(edid);
+    let p = pomer.map(|p| format!("pomer {} · ", format!("{p:.2}").replace('.', ","))).unwrap_or_default();
+    match rozmer_z_dtd(edid, pomer) {
+        Some((w, h)) => format!(" ({p}rozmer z DTD {w}×{h} cm)"),
+        None => format!(" ({p}rozmer neznámy – stupnica 50″)"),
+    }
+}
+
 /// H66: časť riadku merania o otvorení obrazovky – otvorenie karty (zisťovanie výstupov, EDID) a nastavenie obrazu.
 fn popis_otvorenia(karta: std::time::Duration, nastavenie: Option<crate::kms::NastavenieObrazu>) -> String {
     let nastavenie = nastavenie.map_or_else(|| "bez nastavenia".to_string(), |n| n.popis());
@@ -1029,8 +1050,9 @@ impl Obrazovka {
         let edid = kms.edid().unwrap_or_default();
         let (b21, b22) = (edid.get(21).copied().unwrap_or(0), edid.get(22).copied().unwrap_or(0));
         println!(
-            "TV obrazovka {}{odkial} · EDID {b21}×{b22} cm · {} · {otvorenie}",
+            "TV obrazovka {}{odkial} · EDID {b21}×{b22} cm{} · {} · {otvorenie}",
             r.popis(),
+            popis_rozmeru_edid(&edid),
             rozhranie.popis(&r)
         );
         // H83: iný televízor (EDID) alebo režim – profil schopností S3 sa overí znova
@@ -1078,9 +1100,10 @@ impl Obrazovka {
     /// R8: stupnica písma podľa veľkosti televízora z EDID (bajty 21, 22 základného bloku) a veľkosti písma
     /// (vzdialenosť diváka – H26 z Nastavení).
     /// H130: s plochou podľa pomeru strán rozhrania (21 : 9 širšia – obrazovky s menu sa rozložia do celej šírky).
+    /// H170: EDID 1.4 s pomerom strán namiesto rozmeru („79 × 0 cm“ – 02 pri vypnutom televízore) – rozmer
+    /// z podrobného časovača, keď je hodnoverný (`MeraniaObrazovky::z_edid_bloku`).
     fn stupnica(&self, velkost: VelkostPisma) -> StupnicaTv {
-        let (b21, b22) = (self.edid.get(21).copied().unwrap_or(0), self.edid.get(22).copied().unwrap_or(0));
-        StupnicaTv::pre(&MeraniaObrazovky::z_edid(b21, b22, velkost)).na_plochu(self.plocha)
+        StupnicaTv::pre(&MeraniaObrazovky::z_edid_bloku(&self.edid, velkost)).na_plochu(self.plocha)
     }
 
     /// H26: nový režim obrazu (poradie v `rezimy`) – snímka podľa rozhrania (H49: pri 4K podľa ostrosti); pri chybe

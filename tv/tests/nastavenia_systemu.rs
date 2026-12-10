@@ -14,7 +14,10 @@ use orchidea_tv::nastavenia::{
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANIE_HRUBKA,
+    TV_ZAMERANIE_ODSTUP, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -308,13 +311,13 @@ fn pohyb_vyber_a_prikazy() {
     assert!(n.udalost(UdalostSystemu::PotvrdRezim(None)).prekresli.is_some());
     assert_eq!(n.okno(), OknoSystemu::Ziadne);
     assert_eq!(n.udalost(UdalostSystemu::PotvrdRezim(None)).prekresli, None, "zatvorené už bolo");
-    // nová stupnica (väčšie písmo): zameranie ostane
-    n.udalost(UdalostSystemu::Stupnica(StupnicaTv::pre(&MeraniaObrazovky::z_edid(
-        111,
-        62,
-        VelkostPisma::Najvacsie,
-    ))));
+    // nová stupnica (väčšie písmo): zameranie ostane; H170 (K1 kontroly H179) – obrazovka ostane v hustej
+    // stupnici a v dvoch stĺpcoch (veľkosť písma sa mení práve touto udalosťou)
+    let nova = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
+    n.udalost(UdalostSystemu::Stupnica(nova));
     assert_eq!(n.zameranie(), Some(R::VystupZvuku));
+    assert_eq!(*n.stupnica(), nova.husta());
+    assert_eq!(n.stlpcov(), 2);
 }
 
 fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
@@ -408,6 +411,9 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         {
                             chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", x.co, x.najmensi));
                         }
+                        // H170: texty v bezpečnej ploche grafiky (5 % – D2 kontroly H179; podložky riadkov
+                        // na 3,5 %); písmo hustej stupnice obrazovky (o 1/3 menšie), nie menšie ako jej popis ani
+                        // ako rok pod plagátom (najmenší rez TV)
                         let v_ploche = x.x >= TV_OKRAJ_X - 0.5
                             && x.x + x.w <= 1920.0 - TV_OKRAJ_X + 0.5
                             && x.y >= TV_OKRAJ_Y - 0.5
@@ -415,7 +421,8 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         if !v_ploche {
                             chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", x.co));
                         }
-                        if x.velkost + 1e-3 < st.popis.velkost {
+                        let najmensi = s.stupnica().popis.velkost.max(st.rok_karty().velkost);
+                        if x.velkost + 1e-3 < najmensi {
                             chyby.push(format!("{meno}: „{}“ menší ako popis", x.co));
                         }
                     }
@@ -539,6 +546,105 @@ fn h164_poznamka_albumu_kam_dat_fotky() {
             let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, ..udaje(false) });
             na(&mut n, RiadokSystemu::SetricPo);
             assert!(!texty(&n, j).contains("ORCHIDEA/ALBUM"), "{vp:?} {j:?}: poznámka pri Nočnej orchidei");
+        }
+    }
+}
+
+/// **H170** (vlastník 9. 12. na 02, bod 38): vlastná hustá stupnica (písmo o 1/3 menšie ako ostatné obrazovky pri
+/// tej istej voľbe), skupiny v dvoch stĺpcoch po bezpečnú plochu akcie; ◀ ▶ do susedného stĺpca na najbližší
+/// riadok; výber hodnoty na mieste druhého stĺpca; pri bežnom písme na 43″ všetky nastavenia na jednej obrazovke.
+#[test]
+fn h170_husta_stupnica_a_dva_stlpce() {
+    use RiadokSystemu as R;
+    for vp in VelkostPisma::VSETKY {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+        let n = NastaveniaSystemu::nove(st, udaje(true));
+        let h = n.stupnica();
+        assert_eq!(*h, st.husta(), "{vp:?}");
+        assert!(
+            h.text.velkost <= (st.text.velkost * 2.0 / 3.0).ceil() + 2.0 && h.text.velkost < st.text.velkost,
+            "{vp:?}: text {} pri {}",
+            h.text.velkost,
+            st.text.velkost
+        );
+        assert_eq!(n.stlpcov(), 2, "{vp:?}: dva stĺpce");
+        let (a, b) = (n.obdlznik_riadku(R::Jazyk).unwrap(), n.obdlznik_riadku(R::Teplota).unwrap());
+        assert_eq!((n.stlpec_riadku(R::Jazyk), n.stlpec_riadku(R::Teplota)), (Some(0), Some(1)), "{vp:?}");
+        assert!((a.x - TV_AKCIA_X).abs() < 0.5, "{vp:?}: vľavo od okraja akcie {a:?}");
+        let vpravo = 1920.0 - TV_AKCIA_X - (b.x + b.w);
+        assert!(vpravo <= h.rozmer(32.0) + 1.0, "{vp:?}: vpravo ostáva {vpravo} (posuvník)");
+    }
+    // bežné písmo na 43″ ako na 02 (šetrič Nočná orchidea, televízor bez 4K): všetky riadky na jednej obrazovke
+    // (bez posunu) – aj posledný bez posunu
+    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+    let u02 = UdajeSystemu { setric: Default::default(), ostrost_4k: None, ..udaje(true) };
+    let mut n = NastaveniaSystemu::nove(st, u02);
+    let jazyk = n.obdlznik_riadku(R::Jazyk).unwrap();
+    k(&mut n, Kluc::Koniec);
+    assert_eq!(n.zameranie(), Some(R::Teplota));
+    assert_eq!(n.obdlznik_riadku(R::Jazyk), Some(jazyk), "bez posunu – všetko na obrazovke");
+    // ◀ ▶: do druhého stĺpca na najbližší riadok a späť
+    k(&mut n, Kluc::Zaciatok);
+    assert_eq!(n.zameranie(), Some(R::Jazyk));
+    assert!(n.udalost(UdalostSystemu::Kluc(Kluc::Vpravo)).prekresli.is_some());
+    let z = n.zameranie().unwrap();
+    assert_eq!(n.stlpec_riadku(z), Some(1), "{z:?}");
+    assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::Vpravo)).prekresli, None, "vpravo už nie je stĺpec");
+    k(&mut n, Kluc::Vlavo);
+    assert_eq!(n.zameranie(), Some(R::Jazyk));
+    assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::Vlavo)).prekresli, None);
+    // dole z posledného riadka prvého stĺpca na prvý riadok druhého
+    let prvy_druheho = n.riadky().into_iter().find(|r| n.stlpec_riadku(*r) == Some(1)).unwrap();
+    let posledny_prveho = n.riadky().into_iter().rev().find(|r| n.stlpec_riadku(*r) == Some(0)).unwrap();
+    na(&mut n, posledny_prveho);
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(prvy_druheho));
+    // výber hodnoty (riadok v prvom stĺpci) na mieste druhého stĺpca: druhý stĺpec sa nekreslí
+    let mut v = NastaveniaSystemu::nove(st, udaje(true));
+    na(&mut v, R::VelkostPisma);
+    k(&mut v, Kluc::Ok);
+    assert_eq!(v.okno(), OknoSystemu::Vyber(R::VelkostPisma, 1));
+    let vz = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    merat_kontrast(true);
+    let mut kr = v.kresli(&vz, 1.0);
+    merat_kontrast(false);
+    let m = kr.merania.take().unwrap_or_default();
+    let druhy = n.obdlznik_riadku(prvy_druheho).unwrap();
+    assert!(
+        m.iter().any(|x| x.co.starts_with("Najväčšie") && x.x >= druhy.x - 8.0),
+        "voľby vo výbere vpravo"
+    );
+    assert!(!m.iter().any(|x| x.co == "Teplota procesora"), "druhý stĺpec pod výberom sa nekreslí");
+    // d2 kontroly H179: výber pri riadku v ľavom stĺpci (vpravo od neho) zatvára ◀, ▶ nič
+    assert_eq!(v.udalost(UdalostSystemu::Kluc(Kluc::Vpravo)).prekresli, None);
+    assert_eq!(v.okno(), OknoSystemu::Vyber(R::VelkostPisma, 1));
+    k(&mut v, Kluc::Vlavo);
+    assert_eq!(v.okno(), OknoSystemu::Ziadne);
+    // pri riadku v pravom stĺpci (výber vľavo od neho) zatvára ▶, ◀ nič
+    let mut w = NastaveniaSystemu::nove(st, udaje(true));
+    na(&mut w, R::ApiTmdb);
+    assert_eq!(w.stlpec_riadku(R::ApiTmdb), Some(1));
+    k(&mut w, Kluc::Ok);
+    assert_eq!(w.okno(), OknoSystemu::Vyber(R::ApiTmdb, 0));
+    assert_eq!(w.udalost(UdalostSystemu::Kluc(Kluc::Vlavo)).prekresli, None);
+    assert_eq!(w.okno(), OknoSystemu::Vyber(R::ApiTmdb, 0));
+    k(&mut w, Kluc::Vpravo);
+    assert_eq!(w.okno(), OknoSystemu::Ziadne);
+    // d1: rámik zameraného riadka sa nedotkne susedného riadka v stĺpci (medzera väčšia ako rámik)
+    let okolo = TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA;
+    for vp in VelkostPisma::VSETKY {
+        let n = NastaveniaSystemu::nove(StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp)), udaje(true));
+        let riadky: Vec<_> =
+            n.riadky().into_iter().map(|r| (n.stlpec_riadku(r), n.obdlznik_riadku(r).unwrap())).collect();
+        for d in riadky.windows(2) {
+            let ((c1, a), (c2, b)) = (d[0], d[1]);
+            if c1 == c2 && b.y > a.y {
+                assert!(
+                    b.y - (a.y + a.h) > okolo + 0.5,
+                    "{vp:?}: medzera {} pri rámiku {okolo}",
+                    b.y - (a.y + a.h)
+                );
+            }
         }
     }
 }

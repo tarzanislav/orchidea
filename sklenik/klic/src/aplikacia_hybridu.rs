@@ -670,8 +670,8 @@ fn vyber_z_taru(tar: &CitacTar) -> ZBalika {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Meno a ikona dlaždice aplikácie hybridu pre Domov – rovnaký mechanizmus ako vlastná dlaždica servera médií
-/// (vlastník 6. 12., C `Domov::nastav_dlazdicu`): ikona ako bajty PNG, dekóduje a zmenší ju Domov (priehľadná na
-/// podklade dlaždice, alfa). `Debug` nevypíše nič z mena ani ikony (súkromné).
+/// (vlastník 6. 12., C `Domov::nastav_dlazdicu`): ikona ako bajty PNG, dekóduje a zmenší ju Domov (H170: cez celú
+/// dlaždicu, priehľadné body ukážu pozadie Domova). `Debug` nevypíše nič z mena ani ikony (súkromné).
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct Dlazdica {
     /// meno aplikácie v jazyku Domova; `None` = ešte nie je známe – meno z katalógu Domova

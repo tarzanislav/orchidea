@@ -291,9 +291,12 @@ fn nahodny_vyber_v_menu_h121() {
                 let f = t.iter().find(|x| x.co == filtre).unwrap_or_else(|| panic!("{co} {j:?}: Filtre"));
                 let n =
                     t.iter().find(|x| x.co == nahodny).unwrap_or_else(|| panic!("{co} {j:?}: Náhodný výber"));
-                // pri referencii 18 / 28; pri menšom písme drží podpoložku spodná hranica rezu kategórie (18)
+                // pri referencii 18 / 28; pri menšom písme drží podpoložku spodná hranica rezu kategórie (18);
+                // H170: menu S3 o 1/3 menšie (kategória) – podpoložka najviac 0,8 položky, ak ju nedrží spodná
+                // hranica písma (rok pod plagátom; najväčšie písmo 26 / 32)
                 assert!(
-                    f.velkost <= n.velkost * 0.8,
+                    f.velkost < n.velkost
+                        && f.velkost <= (n.velkost * 0.8).max(st.rok_karty().velkost) + 1e-3,
                     "{co} {j:?}: omnoho menšie písmo {} / {}",
                     f.velkost,
                     n.velkost

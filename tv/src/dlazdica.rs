@@ -3,21 +3,22 @@
 //! nejdú. Bez nich má dlaždica naše meno a našu ikonu.
 //!
 //! Ikona je PNG (aj JPEG) ľubovoľnej veľkosti: dekóduje ju `formaty` a zmenší Lanczos v lineárnom svetle (rovnako
-//! ako plagáty S3). **Priehľadná ikona** leží v strede dlaždice na podklade – zvislom prechode farieb aplikácie
-//! (ako pri našej ikone), **nepriehľadná** vyplní celú dlaždicu (orez na štvorec zo stredu). Zaoblenie, tieň
-//! a svetlý lem pridá kreslenie dlaždice (`vzhlad::ikony_aplikacii::kresli_obraz`). Štvorec sa pripraví raz pre
-//! rozmer dlaždice (2 × body – ostrý aj pri 4K), nie pri každom kreslení (chladný systém).
+//! ako plagáty S3). **H170** (vlastník 9. 12. 20:04 – „ikona S3/S2 cez celú plochu dlaždice“): ikona **vyplní celú
+//! dlaždicu** – nepriehľadná orezom na štvorec zo stredu (pomer strán ostáva, okraje sa orežú), priehľadná sa
+//! najprv oreže na svoj obsah (bez priehľadného okraja) a jej dlhšia strana vyplní dlaždicu; priehľadné body ostanú
+//! priehľadné (bez nášho prechodu – ukáže sa pozadie Domova); keď logo na pozadí nemá kontrast 3 : 1, dostane
+//! podložku dlaždice (D1 kontroly H179, `vzhlad::ikony_aplikacii::podlozka_pod_logo`). Zaoblenie pridá kreslenie dlaždice
+//! (`vzhlad::ikony_aplikacii::kresli_obraz`), tieň už nie. Štvorec sa pripraví raz pre rozmer dlaždice
+//! (2 × body – ostrý aj pri 4K), nie pri každom kreslení (chladný systém).
 
 use orchidea_formaty::nahlad::nahlad_z_dat;
 use orchidea_formaty::obraz::{Limity, Model, Obraz, Vzorky};
 use orchidea_formaty::zmensenie::zmensi;
-use orchidea_pismo::zmiesaj;
-use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 
 /// Najväčšia strana ikony po načítaní (väčšie sa zmenšia hneď – ikona nezaberá pamäť zbytočne).
 const NAJVIAC: usize = 512;
-/// Priehľadná ikona zaberie takúto časť strany dlaždice.
-const PODIEL_IKONY: f32 = 0.72;
+/// H170: bod s krytím pod touto hranicou je pri orezaní priehľadného okraja ikony „prázdny“.
+const KRYTIE_OBSAHU: u8 = 16;
 /// Najdlhšie meno dlaždice v znakoch (dlhšie sa skráti; popis pod ikonou má aj tak najviac dva riadky).
 pub const NAJDLHSIE_MENO: usize = 40;
 
@@ -60,59 +61,57 @@ fn priehladna(o: &Obraz) -> bool {
     o.alfa && (0..o.vyska).any(|y| (0..o.sirka).any(|x| bod(o, v, x, y).3 < 250))
 }
 
-/// Štvorec dlaždice `px × px` (0xRRGGBB po riadkoch) z ikony `o` pre aplikáciu `a` (farby podkladu).
-pub(crate) fn stvorec(o: &Obraz, a: Aplikacia, px: usize) -> Option<Vec<u32>> {
+/// Štvorec dlaždice `px × px` (po riadkoch, 0xTTRRGGBB – TT = priehľadnosť, 0 = nepriehľadný) z ikony `o`.
+/// H170: cez celú dlaždicu – nepriehľadná ikona orezom na štvorec zo stredu, priehľadná orezom na obsah a dlhšou
+/// stranou na dlaždicu (kratšia v strede, okolo priehľadné).
+pub(crate) fn stvorec(o: &Obraz, px: usize) -> Option<Vec<u32>> {
     let px = px.clamp(8, 2048);
-    let (tmava, svetla) = a.farby();
-    if priehladna(o) {
-        // ikona v strede na podklade: zachovaný pomer strán, dlhšia strana = PODIEL_IKONY × dlaždica
-        let s = (px as f32 * PODIEL_IKONY).round().max(1.0);
-        let q = s / o.sirka.max(o.vyska) as f32;
-        let (w, h) =
-            (((o.sirka as f32 * q).round() as usize).max(1), ((o.vyska as f32 * q).round() as usize).max(1));
-        let z = zmensi(o, w, h).ok()?;
-        let Vzorky::U8(v) = &z.vzorky else { return None };
-        let (x0, y0) = ((px - w.min(px)) / 2, (px - h.min(px)) / 2);
-        let mut body = Vec::with_capacity(px * px);
-        for y in 0..px {
-            // zvislý prechod svetlá → tmavá (podklad dlaždice)
-            let podklad = zmiesaj(svetla, tmava, (y * 255 / (px - 1).max(1)) as u8);
-            for x in 0..px {
-                let mut f = podklad;
-                if (x0..x0 + w).contains(&x) && (y0..y0 + h).contains(&y) {
-                    let (r, g, b, al) = bod(&z, v, x - x0, y - y0);
-                    let ikona = ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
-                    f = zmiesaj(podklad, ikona, al);
+    let Vzorky::U8(v) = &o.vzorky else { return None };
+    // štvorec v obrázku (x0, y0, strana) – môže presahovať obrázok (mimo je priehľadné)
+    let (x0, y0, strana) = if priehladna(o) {
+        let (mut l, mut h, mut p, mut d) = (o.sirka, o.vyska, 0, 0);
+        for y in 0..o.vyska {
+            for x in 0..o.sirka {
+                if bod(o, v, x, y).3 >= KRYTIE_OBSAHU {
+                    (l, h, p, d) = (l.min(x), h.min(y), p.max(x + 1), d.max(y + 1));
                 }
-                body.push(f);
             }
         }
-        Some(body)
-    } else {
-        // nepriehľadná ikona vyplní dlaždicu: orez na štvorec zo stredu, potom zmenšenie
-        let strana = o.sirka.min(o.vyska);
-        let k = o.kanaly();
-        let Vzorky::U8(v) = &o.vzorky else { return None };
-        let (ox, oy) = ((o.sirka - strana) / 2, (o.vyska - strana) / 2);
-        let mut orez = Vec::with_capacity(strana * strana * k);
-        for y in oy..oy + strana {
-            orez.extend_from_slice(&v[(y * o.sirka + ox) * k..(y * o.sirka + ox + strana) * k]);
+        if p <= l || d <= h {
+            return None;
         }
-        let mut c = o.clone();
-        c.sirka = strana;
-        c.vyska = strana;
-        c.vzorky = Vzorky::U8(orez);
-        let z = if strana == px { c } else { zmensi(&c, px, px).ok()? };
-        let Vzorky::U8(v) = &z.vzorky else { return None };
-        Some(
-            (0..px * px)
-                .map(|i| {
-                    let (r, g, b, _) = bod(&z, v, i % px, i / px);
-                    ((r as u32) << 16) | ((g as u32) << 8) | b as u32
-                })
-                .collect(),
-        )
+        let strana = (p - l).max(d - h);
+        let x0 = l as isize - ((strana - (p - l)) / 2) as isize;
+        let y0 = h as isize - ((strana - (d - h)) / 2) as isize;
+        (x0, y0, strana)
+    } else {
+        let strana = o.sirka.min(o.vyska);
+        (((o.sirka - strana) / 2) as isize, ((o.vyska - strana) / 2) as isize, strana)
+    };
+    // výrez štvorca s krytím (RGBA), mimo obrázka priehľadné
+    let mut orez = Vec::with_capacity(strana * strana * 4);
+    for y in 0..strana as isize {
+        for x in 0..strana as isize {
+            let (sx, sy) = (x + x0, y + y0);
+            if sx < 0 || sy < 0 || sx as usize >= o.sirka || sy as usize >= o.vyska {
+                orez.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                let (r, g, b, a) = bod(o, v, sx as usize, sy as usize);
+                orez.extend_from_slice(&[r, g, b, a]);
+            }
+        }
     }
+    let c = Obraz::novy(strana, strana, Model::Rgb, true, Vzorky::U8(orez)).ok()?;
+    let z = if strana == px { c } else { zmensi(&c, px, px).ok()? };
+    let Vzorky::U8(v) = &z.vzorky else { return None };
+    Some(
+        (0..px * px)
+            .map(|i| {
+                let (r, g, b, a) = bod(&z, v, i % px, i / px);
+                ((255 - a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | b as u32
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
