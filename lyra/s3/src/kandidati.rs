@@ -47,8 +47,10 @@ pub const NAJVIAC_CHYB_KOMBINACIE: u8 = 3;
 const GAMA: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// Zoradenia servera, z ktorých sa pre kombináciu náhodne vyberie jedno (so smerom) – pri väčšej knižnici ako
-/// rozpočet strán tak zber nezačína vždy tým istým koncom (server náhodné zoradenie nemá).
-const ZORADENIA: [&str; 4] = ["title", "year", "added", "rating"];
+/// rozpočet strán tak zber nezačína vždy tým istým koncom (server náhodné zoradenie nemá). **Nález H181 D4:** len
+/// zoradenia, ktoré na návrhoch nevidno – podľa názvu (A–C) alebo roku (najstaršie) by prvá dávka z prvej strany
+/// pôsobila nenáhodne; dátum pridania a hodnotenie s náhodným smerom ich premiešajú.
+const ZORADENIA: [&str; 2] = ["added", "rating"];
 
 /// Hodnoty filtra náhodného výberu: v rámci filtra „alebo“, medzi filtrami „a“. Prázdny zoznam = bez filtra.
 /// Krajinu pôvodu server nevie – filtruje ju volajúci (register titulov), sem nepatrí.
@@ -266,6 +268,9 @@ struct Kombinacia {
     /// kurzor ďalšej strany (`None` pred prvou stranou)
     kurzor: Option<String>,
     stran: usize,
+    /// **H181 D1:** titulov vypýtaných v prijatých stranách (strany na pozadí sú menšie – rozpočet sa počíta
+    /// v tituloch, nie v stranách)
+    titulov: u64,
     /// opakované chyby (D2) – po [`NAJVIAC_CHYB_KOMBINACIE`] koniec
     chyb: u8,
     /// posledná strana prišla, alebo kombinácia vyradená
@@ -338,10 +343,18 @@ impl ZberKandidatov {
             .enumerate()
             .map(|(i, mut f)| {
                 let r = zamiesaj(nahoda.wrapping_add((i as u64).wrapping_mul(GAMA)));
-                f.triedenie = Some(ZORADENIA[(r % 4) as usize].into());
+                f.triedenie = Some(ZORADENIA[(r % ZORADENIA.len() as u64) as usize].into());
                 f.poradie = Some(if (r >> 2) & 1 == 0 { "asc" } else { "desc" }.into());
                 f.limit = Some(STRANA_KANDIDATOV);
-                Kombinacia { filter: f, kurzor: None, stran: 0, chyb: 0, koniec: false, vyradena: false }
+                Kombinacia {
+                    filter: f,
+                    kurzor: None,
+                    stran: 0,
+                    titulov: 0,
+                    chyb: 0,
+                    koniec: false,
+                    vyradena: false,
+                }
             })
             .collect();
         Ok(ZberKandidatov {
@@ -353,24 +366,47 @@ impl ZberKandidatov {
         })
     }
 
-    fn otvorena(&self, k: &Kombinacia) -> bool {
-        !k.koniec && k.stran < self.najviac_stran
+    /// Rozpočet kombinácie v tituloch: `najviac_stran` strán po [`STRANA_KANDIDATOV`].
+    fn rozpocet(&self) -> u64 {
+        self.najviac_stran as u64 * u64::from(STRANA_KANDIDATOV)
     }
 
-    /// Ďalší dotaz: najprv prvá strana každej kombinácie, potom ďalšie strany tej s najmenej stranami; vždy prednostne
-    /// kombinácia s menej chybami (chybná nezdrží ostatné – D2); `None` = zber je hotový.
+    fn otvorena(&self, k: &Kombinacia) -> bool {
+        !k.koniec && k.titulov < self.rozpocet()
+    }
+
+    /// Ďalší dotaz: najprv prvá strana každej kombinácie, potom ďalšie strany tej s najmenej vypýtanými titulmi; vždy
+    /// prednostne kombinácia s menej chybami (chybná nezdrží ostatné – D2); `None` = zber je hotový.
     pub fn dalsia_ziadost(&self) -> Option<FilterPoloziek> {
+        self.dalsia_ziadost_strana(STRANA_KANDIDATOV)
+    }
+
+    /// **H181 D1:** ako [`Self::dalsia_ziadost`], ale strana najviac `limit` titulov (1 až [`STRANA_KANDIDATOV`];
+    /// zber na pozadí pýta menšie strany – kratšia požiadavka). Kurzor servera je miesto v zozname, takže ďalšia
+    /// strana môže mať inú veľkosť.
+    pub fn dalsia_ziadost_strana(&self, limit: u32) -> Option<FilterPoloziek> {
         let otvorene = || self.kombinacie.iter().filter(|k| self.otvorena(k));
+        let zvysok = |k: &Kombinacia| self.rozpocet().saturating_sub(k.titulov);
         otvorene()
             .filter(|k| k.stran == 0)
             .min_by_key(|k| k.chyb)
-            .or_else(|| otvorene().min_by_key(|k| (k.chyb, k.stran)))
-            .map(Kombinacia::ziadost)
+            .or_else(|| otvorene().min_by_key(|k| (k.chyb, k.titulov)))
+            .map(|k| {
+                let mut f = k.ziadost();
+                let l = u64::from(limit.clamp(1, STRANA_KANDIDATOV)).min(zvysok(k).max(1));
+                f.limit = Some(l as u32);
+                f
+            })
     }
 
+    /// Kombinácia dotazu `f` (veľkosť strany môže byť iná – [`Self::dalsia_ziadost_strana`]).
     fn kombinacia_mut(&mut self, f: &FilterPoloziek) -> Option<&mut Kombinacia> {
-        let n = self.najviac_stran;
-        self.kombinacie.iter_mut().find(|k| !k.koniec && k.stran < n && k.ziadost() == *f)
+        let rozpocet = self.rozpocet();
+        let rovnaky = |k: &Kombinacia| {
+            let g = FilterPoloziek { limit: k.filter.limit, ..f.clone() };
+            g == k.ziadost()
+        };
+        self.kombinacie.iter_mut().find(|k| !k.koniec && k.titulov < rozpocet && rovnaky(k))
     }
 
     /// Strana servera na dotaz `f` (z [`Self::dalsia_ziadost`]): dostupné tituly, ktoré ešte nie sú, sa pridajú.
@@ -378,6 +414,7 @@ impl ZberKandidatov {
     pub fn prijmi(&mut self, f: &FilterPoloziek, s: StranaPoloziek) -> bool {
         let Some(k) = self.kombinacia_mut(f) else { return false };
         k.stran += 1;
+        k.titulov += u64::from(f.limit.unwrap_or(STRANA_KANDIDATOV).clamp(1, STRANA_KANDIDATOV));
         k.koniec = s.dalsi_kurzor.is_none() || s.polozky.is_empty();
         k.kurzor = s.dalsi_kurzor;
         self.stran += 1;
@@ -739,7 +776,32 @@ mod skusky {
                 (f.triedenie.unwrap(), f.poradie.unwrap())
             })
             .collect();
-        assert_eq!(roz.len(), 8, "4 zoradenia × 2 smery");
+        assert_eq!(roz.len(), 4, "2 zoradenia × 2 smery");
+        // H181 D4: názov ani rok (prvá dávka by bola A–C alebo najstaršie filmy)
+        assert!(roz.iter().all(|(z, _)| z == "added" || z == "rating"), "{roz:?}");
+    }
+
+    #[test]
+    fn h181_mensie_strany_rozpocet_v_tituloch() {
+        // rozpočet 2 strany po 200 = 400 titulov: prvá strana 200, potom strany po 100 → ešte 2 menšie
+        let mut z = ZberKandidatov::s_limitmi(&HodnotyFiltra::default(), 5, 12, 2).unwrap();
+        let f1 = z.dalsia_ziadost().unwrap();
+        assert_eq!(f1.limit, Some(200));
+        assert!(z.prijmi(&f1, strana(&["a"], Some("200"))));
+        let f2 = z.dalsia_ziadost_strana(100).unwrap();
+        assert_eq!((f2.limit, f2.kurzor.as_deref()), (Some(100), Some("200")));
+        assert!(z.prijmi(&f2, strana(&["b"], Some("300"))), "menšia strana patrí tej istej kombinácii");
+        // stará odpoveď (iný kurzor) sa zahodí aj pri inej veľkosti strany
+        assert!(!z.prijmi(&f2, strana(&["zz"], Some("300"))));
+        let f3 = z.dalsia_ziadost_strana(150).unwrap();
+        assert_eq!(f3.limit, Some(100), "zvyšok rozpočtu");
+        assert!(z.prijmi(&f3, strana(&["c"], Some("400"))));
+        assert!(z.hotovo() && z.dalsia_ziadost_strana(100).is_none());
+        assert_eq!(z.stran(), 3);
+        // obrana: 0 a viac ako 200
+        let z = ZberKandidatov::novy(&HodnotyFiltra::default(), 5).unwrap();
+        assert_eq!(z.dalsia_ziadost_strana(0).unwrap().limit, Some(1));
+        assert_eq!(z.dalsia_ziadost_strana(999).unwrap().limit, Some(200));
     }
 
     #[test]

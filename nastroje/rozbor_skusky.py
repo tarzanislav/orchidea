@@ -841,6 +841,19 @@ class Rozbor:
         if t.startswith("S3: náhodný výber – z "):
             self.s3_casy.append((ts, "náhodný výber (bez času)", None))
             return
+        # H172/H181 (d2): návrhy Náhodného výberu – zásobník server (prvá strana pri OK) alebo RAM, čas od príkazu
+        m = re.match(r"S3: náhodný výber – .* · zásobník (server|RAM) · .* · za (\d+) ms \(strán (\d+)", t)
+        if m:
+            self.s3_casy.append((ts, f"náhodný výber – zásobník {m.group(1)}", int(m.group(2))))
+            return
+        m = re.match(r"S3: náhodný výber – zásobník hotový: .*\(posledná strana za (\d+) ms\)", t)
+        if m:
+            self.s3_casy.append((ts, "náhodný výber – zásobník hotový (posledná strana na pozadí)", int(m.group(1))))
+            return
+        if t.startswith("S3: náhodný výber – zber na pozadí"):
+            druh = "teplo" if "teplá" in t else "chyba" if "chyba" in t else "iné"
+            self.s3_casy.append((ts, f"náhodný výber – zber na pozadí: {druh}", None))
+            return
         if "token obnovený" in t or "obnova tokenu" in t:
             m = re.search(r"platil ešte (\d+) s", t)
             zlyhala = "zlyhala" in t

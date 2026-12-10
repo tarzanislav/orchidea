@@ -183,6 +183,39 @@ fn main() {
         o.udalost(UdalostAdresy::Neplatna);
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_adresa_chyba{pripona}.png"));
     }
+    // H172: server médií S3 – Náhodný výber: návrhy s ľavým menu, panel filtrov a viac žánrov (zaškrtávanie),
+    // bežné a najväčšie písmo
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::s3::{FiltreNahodneho, KniznicaS3, PolozkaNavigacie, UdalostKniznice, menu_s3};
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let menu = menu_s3(st, PolozkaNavigacie::NahodnyVyber, true);
+        let filtre = FiltreNahodneho::z_nastavenia("v2;d=film;g=Horor,Thriller;zv=cs;n=10");
+        let mut kn = KniznicaS3::nahodneho(st, filtre);
+        kn.nastav_lavy_okraj(menu.sirka());
+        // H190 D2: druhý návrh je v Obľúbených – ★ v rohu karty
+        let mut tituly = ukazka::strana_s3("navrh", 0, 10, None).polozky;
+        tituly[1].pouzivatel.oblubene = true;
+        kn.udalost(UdalostKniznice::Navrhy { tituly, z_kolkych: 236, opakuju_sa: false });
+        for (i, z) in kn.potrebne_obrazky().into_iter().enumerate() {
+            kn.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
+        }
+        kn.udalost(UdalostKniznice::Kluc(Kluc::Dole));
+        let mut k = kn.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_nahodny{pripona}.png"));
+        let zanre = ["Akčný", "Dráma", "Horor", "Komédia", "Thriller"];
+        kn.udalost(UdalostKniznice::Zanre(zanre.iter().map(|z| z.to_string()).collect()));
+        kn.udalost(UdalostKniznice::Kluc(Kluc::Hore));
+        kn.otvor_filtre_nahodneho();
+        let mut k = kn.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_nahodny_filtre{pripona}.png"));
+        kn.udalost(UdalostKniznice::Kluc(Kluc::Dole));
+        kn.udalost(UdalostKniznice::Kluc(Kluc::Ok));
+        let mut k = kn.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_nahodny_zanre{pripona}.png"));
+    }
     // IPTV (I3) – zoznam staníc: vymyslené stanice a vlastné jednoduché logá (žiadne skutočné značky)
     {
         use orchidea_tv::iptv::{

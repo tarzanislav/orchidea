@@ -30,6 +30,8 @@ pub enum PolozkaNavigacie {
     Filmy,
     Serialy,
     MojeZoznamy,
+    /// **H172 (vlastník 9. 12., bod 4):** Obľúbené – zoznam obľúbených servera S3 (pozreté sa skryjú)
+    Oblubene,
     /// H121: náhodný titul podľa filtrov náhodného výberu (akcia – len ľavé menu)
     NahodnyVyber,
     /// H121: panel filtrov náhodného výberu (podpoložka menším písmom pod Náhodným výberom – len ľavé menu)
@@ -57,6 +59,7 @@ impl PolozkaNavigacie {
             PolozkaNavigacie::Filmy => "s3.kniznica.filmy",
             PolozkaNavigacie::Serialy => "s3.kniznica.serialy",
             PolozkaNavigacie::MojeZoznamy => "s3.zoznamy.nadpis",
+            PolozkaNavigacie::Oblubene => "menu.oblubene",
             PolozkaNavigacie::NahodnyVyber => "s3.kniznica.nahodne",
             PolozkaNavigacie::FiltreNahodneho => "s3.kniznica.filtre",
             PolozkaNavigacie::Hladat => "s3.kniznica.hladat",
@@ -71,6 +74,7 @@ impl PolozkaNavigacie {
             PolozkaNavigacie::Filmy => Ikona::Film,
             PolozkaNavigacie::Serialy => Ikona::Serial,
             PolozkaNavigacie::MojeZoznamy => Ikona::Zoznam,
+            PolozkaNavigacie::Oblubene => Ikona::Hviezda,
             PolozkaNavigacie::NahodnyVyber => Ikona::Nahodne,
             PolozkaNavigacie::FiltreNahodneho => Ikona::Upravy,
             PolozkaNavigacie::Hladat => Ikona::Hladat,
@@ -82,11 +86,12 @@ impl PolozkaNavigacie {
 
 /// **H121:** položky ľavého menu S3 v poradí zhora: blok Domov · Filmy · Seriály · Moje zoznamy, samostatný blok
 /// **Náhodný výber** s podpoložkou **Filtre** (vlastník 8. 12. 21:01), blok Hľadať, dole Nastavenia a Odhlásiť.
-pub const POLOZKY_MENU: [PolozkaNavigacie; 9] = [
+pub const POLOZKY_MENU: [PolozkaNavigacie; 10] = [
     PolozkaNavigacie::Domov,
     PolozkaNavigacie::Filmy,
     PolozkaNavigacie::Serialy,
     PolozkaNavigacie::MojeZoznamy,
+    PolozkaNavigacie::Oblubene,
     PolozkaNavigacie::NahodnyVyber,
     PolozkaNavigacie::FiltreNahodneho,
     PolozkaNavigacie::Hladat,
@@ -122,7 +127,9 @@ pub fn menu_s3(
         .collect();
     // H170 (vlastník 9. 12., bod 5): písmo menu o 1/3 menšie a nie tučné
     let mut m = LaveMenu::nove(st, polozky, aktivna, rozbalene)
-        .s_podpolozkami(&[P::FiltreNahodneho], &[P::NahodnyVyber, P::FiltreNahodneho])
+        // H172 (vlastník 9. 12., bod 3a): Náhodný výber je obrazovka (náhľad po pokoji, OK = ďalšie návrhy),
+        // Filtre ostávajú akcia (len OK)
+        .s_podpolozkami(&[P::FiltreNahodneho], &[P::FiltreNahodneho])
         .s_pismom(crate::lave_menu::PismoMenu::MensieBezne);
     // hlavička knižnice (záložky a triedenie) a karty potrebujú aspoň takúto šírku – inak názvy len pri zameraní
     m.nastav_uzke(crate::s3::kniznica::pravy(&st) - m.sirka_s_nazvami() < st.rozmer(1150.0));

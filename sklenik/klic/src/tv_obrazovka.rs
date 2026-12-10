@@ -949,6 +949,12 @@ impl Drop for ZivaObrazovka {
     }
 }
 
+/// **H181 D1:** hrá film – akýkoľvek (S3, IPTV, LÝRA, aj hybrid): Domov nemá obrazovku (má ju prehrávač). Práca na
+/// pozadí (zber Náhodného výberu S3) vtedy nejde – chladný systém. Pred prvou obrazovkou Domova tiež `true`.
+pub(crate) fn hra_film() -> bool {
+    POTVRDENIE.obrazoviek.load(Ordering::SeqCst) == 0
+}
+
 /// Plocha obrazovky TV v bodoch (obrazovky C kreslia 1920 × 1080 v mierke režimu).
 const PLOCHA: (f32, f32) = (1920.0, 1080.0);
 
@@ -7954,7 +7960,8 @@ mod skusky {
             p.po_klavese(t, r.potrebny_pokoj());
             v
         };
-        kluc(&mut r, &mut p, Kluc::Ponuka, t0);
+        // H190: Ponuka na karte Domova S3 = Obľúbené – ľavé menu ◀
+        kluc(&mut r, &mut p, Kluc::Vlavo, t0);
         assert_eq!(p.termin(), None, "menu na otvorenej časti");
         for i in 1..=3 {
             let v = kluc(&mut r, &mut p, Kluc::Dole, t0 + ms(100 * i));
@@ -7966,10 +7973,10 @@ mod skusky {
         let v = r.pokoj();
         assert_eq!(v.prikazy, vec![crate::s3::PrikazS3::Zoznamy], "len posledná časť (Moje zoznamy)");
         assert!(r.potrebny_pokoj().is_none() && p.termin().is_none());
-        // Hľadať a dolná skupina bez termínu
+        // H172: Obľúbené a Náhodný výber majú náhľad (termín); Filtre, Hľadať a dolná skupina bez termínu
         for i in 0..3 {
             kluc(&mut r, &mut p, Kluc::Dole, t0 + ms(700 + i));
-            assert_eq!(p.termin(), None);
+            assert_eq!(p.termin().is_some(), i < 2, "{i}");
         }
         // späť na Filmy a ▶ – náhľad a do obsahu, termín zrušený
         for i in 0..5 {
@@ -8264,7 +8271,7 @@ mod skusky {
         .unwrap();
         let (mut r3, _) = crate::s3::RelaciaS3::nova(st, 1.0);
         r3.sprava(crate::s3::SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(domov))));
-        r3.kluc(Kluc::Ponuka);
+        r3.kluc(Kluc::Vlavo);
         let mut smer = Kluc::Hore;
         let cele = median(&mut || {
             let k = r3.kresli(&v).unwrap();

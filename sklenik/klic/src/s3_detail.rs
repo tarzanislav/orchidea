@@ -66,6 +66,13 @@ impl PamatDetailov {
         Some(r)
     }
 
+    /// **H190 D1:** stav Obľúbených titulu `id` potvrdený serverom – detail v pamäti ostáva platný s novým stavom.
+    pub fn nastav_oblubene(&mut self, id: &str, oblubene: bool) {
+        for (_, d) in self.v.iter_mut().filter(|(_, d)| d.suhrn.id == id) {
+            d.suhrn.pouzivatel.oblubene = oblubene;
+        }
+    }
+
     /// Vek detailu v pamäti (bez zmeny poradia).
     pub fn vek(&self, id: &str) -> Option<Duration> {
         self.v.iter().find(|(_, d)| d.suhrn.id == id).map(|(t, _)| t.elapsed())
@@ -124,6 +131,13 @@ impl PamatSuhrnov {
 
     pub fn najdi(&self, id: &str) -> Option<&SuhrnPolozky> {
         self.mapa.get(id)
+    }
+
+    /// **H190 D1:** stav Obľúbených titulu `id` potvrdený serverom.
+    pub fn nastav_oblubene(&mut self, id: &str, oblubene: bool) {
+        if let Some(s) = self.mapa.get_mut(id) {
+            s.pouzivatel.oblubene = oblubene;
+        }
     }
 
     #[cfg(test)]

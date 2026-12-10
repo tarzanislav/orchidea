@@ -13,6 +13,7 @@ pub mod detail;
 pub mod domov;
 mod jazyky;
 pub mod kniznica;
+pub mod nahodny;
 pub mod nastavenia;
 pub mod navigacia;
 pub mod osd;
@@ -31,8 +32,9 @@ pub use detail::{
 pub use domov::{DomovS3, UdalostDomovaS3};
 pub use kniznica::{
     Filter, FiltreKniznice, KniznicaS3, Triedenie, UdalostKniznice, VOLBY, VolbaKniznice, Zalozka,
-    ZonaKniznice, filter_nahodneho,
+    ZonaKniznice,
 };
+pub use nahodny::{DruhNahodneho, FiltreNahodneho, RiadokNahodneho, StavNahodneho};
 pub use nastavenia::{
     NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokNastaveni, SluzbaNastaveni,
     UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
@@ -50,8 +52,8 @@ pub use prepojenie::{ObrazovkaPrepojenia, StavObrazovkyPrepojenia, UdalostPrepoj
 pub use titulky::{TitulkyS3, UdalostTitulkov};
 pub use titulky_pgs::TitulkyPgs;
 pub use zoznamy::{
-    CielZoznamov, DruhZoznamu, OdozvaZoznamov, PrikazZoznamov, UdalostZoznamov, ZameranieZoznamov,
-    ZoznamTitulov, ZoznamyS3,
+    CielZoznamov, DruhZoznamu, OdozvaZoznamov, POLE_NOVEHO_ZOZNAMU, PrikazZoznamov, UdalostZoznamov,
+    ZameranieZoznamov, ZoznamTitulov, ZoznamyS3,
 };
 
 use crate::navigacia::Obdlznik;
@@ -97,6 +99,10 @@ pub enum AkciaS3 {
     /// náhodný titul podľa filtra (druh a filtre – bez zoradenia a strany) a otvorí jeho detail; nič →
     /// [`UdalostKniznice::NahodnyNic`]
     Nahodny(Box<lyra_s3::ziadosti::FilterPoloziek>),
+    /// **H172 – Náhodný výber** (body 3a–g): hostiteľ vypýta návrhy podľa filtrov (`filtre.pocet` titulov);
+    /// `dalsie` = iné ako tie na obrazovke (tlačidlo Ďalšie návrhy, OK na Náhodnom výbere v menu, Zobraziť návrhy).
+    /// Obrazovka už ukazuje „Hľadám…“ – hostiteľ ju prekreslí.
+    NahodneNavrhy { filtre: Box<FiltreNahodneho>, dalsie: bool },
 }
 
 /// Čo sa na položke označuje (detail – okrúhle tlačidlá).

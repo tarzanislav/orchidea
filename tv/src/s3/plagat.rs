@@ -207,6 +207,24 @@ fn ramcek(v: &[f32], w: usize, h: usize, r: usize, vodorovne: bool) -> Vec<f32> 
     out
 }
 
+/// **H190 D2:** malá ★ v pravom hornom rohu karty, ktorá je v Obľúbených (aj pri zväčšenej zameranej karte) – hviezda
+/// vo farbe textu na kruhu vo farbe okolia témy (kontrast ako text, aj vo vianočnom vzhľade).
+pub(crate) fn hviezda_oblubenych(
+    k: &mut orchidea_vzhlad::kreslic::Kreslic,
+    t: &orchidea_vzhlad::tema::Tema,
+    st: &orchidea_vzhlad::miery::StupnicaTv,
+    o: (f32, f32, f32, f32),
+    zamerana: bool,
+) {
+    let (x, y, w, _) = orchidea_vzhlad::prvky_tv::zvacseny_na_body(o.0, o.1, o.2, o.3, zamerana, k.mierka);
+    let d = st.rozmer(30.0).min(w * 0.3).round();
+    let okraj = st.rozmer(6.0);
+    let (x0, y0) = (x + w - d - okraj, y + okraj);
+    k.obdlznik(x0, y0, d, d, d / 2.0, t.okolie);
+    let ik = (d * 0.64).round();
+    k.ikona(orchidea_vzhlad::ikony::Ikona::Hviezda, x0 + (d - ik) / 2.0, y0 + (d - ik) / 2.0, ik, t.text);
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
