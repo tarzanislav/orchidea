@@ -1941,31 +1941,47 @@ pub(super) enum Sigma<'a> {
     Stala(f32),
 }
 
-/// Filtre obnovy (Gabor, EPF) nad tromi rovinami `w × hh`.
+/// Filtre obnovy (Gabor, EPF) nad tromi rovinami `w × hh` – po rovinách, bez prepletených kópií.
 pub(super) fn obnov(obraz: &mut [Vec<f32>; 3], w: usize, hh: usize, h: &HlavickaSnimky, sigma: Sigma) {
-    let f = &h.filtre;
-    if f.gabor || f.epf_iteracie > 0 {
-        let mut p: Vec<[f32; 3]> = (0..w * hh).map(|i| [obraz[0][i], obraz[1][i], obraz[2][i]]).collect();
+    obnov_filtrami(obraz, w, hh, &h.filtre, sigma);
+}
+
+/// [`obnov`] s filtrami `f`. Gabor ide po kanáloch z podloženej kópie roviny – pri EPF rovno do vnútra
+/// podložených rovín prvého kroku EPF, inak späť do roviny; EPF potom po krokoch medzi dvoma sadami podložených
+/// rovín, posledný krok rovno do `obraz`.
+fn obnov_filtrami(obraz: &mut [Vec<f32>; 3], w: usize, hh: usize, f: &super::hlavicky::Filtre, sigma: Sigma) {
+    const P: usize = EPF_OKRAJ;
+    let epf_zapnuty = f.epf_iteracie > 0;
+    if w == 0 || hh == 0 || !(f.gabor || epf_zapnuty) {
+        return;
+    }
+    let pw = w + 2 * P;
+    let mut vstup: [Vec<f32>; 3] = Default::default();
+    for (c, rovina) in obraz.iter_mut().enumerate() {
         if f.gabor {
-            let pod = podloz(|i| p[i], w, hh, 1);
-            p = gabor(&pod, w, hh, f.gabor_vahy);
-        }
-        if f.epf_iteracie > 0 {
-            let stala;
-            let (hodnoty, w8): (&[f32], usize) = match sigma {
-                Sigma::Bloky { hodnoty, w8 } => (hodnoty, w8),
-                Sigma::Stala(s) => {
-                    stala = vec![s; w.div_ceil(8) * hh.div_ceil(8)];
-                    (&stala, w.div_ceil(8))
-                }
-            };
-            p = epf(p, w, hh, w8, hodnoty, f);
-        }
-        for (i, v) in p.iter().enumerate() {
-            for c in 0..3 {
-                obraz[c][i] = v[c];
+            let pod = podloz_rovinu(|y| &rovina[y * w..y * w + w], w, hh, 1);
+            if epf_zapnuty {
+                let ciel = &mut vstup[c];
+                *ciel = vec![0f32; pw * (hh + 2 * P)];
+                gabor_rovina(&pod, w, hh, 1, f.gabor_vahy[c], &mut ciel[P * pw..(P + hh) * pw], pw, P);
+                dopln_okraj(ciel, w, hh, P);
+            } else {
+                gabor_rovina(&pod, w, hh, 1, f.gabor_vahy[c], &mut rovina[..w * hh], w, 0);
             }
+        } else {
+            vstup[c] = podloz_rovinu(|y| &rovina[y * w..y * w + w], w, hh, P);
         }
+    }
+    if epf_zapnuty {
+        let stala;
+        let (hodnoty, w8): (&[f32], usize) = match sigma {
+            Sigma::Bloky { hodnoty, w8 } => (hodnoty, w8),
+            Sigma::Stala(s) => {
+                stala = vec![s; w.div_ceil(8) * hh.div_ceil(8)];
+                (&stala, w.div_ceil(8))
+            }
+        };
+        epf(obraz, vstup, w, hh, w8, hodnoty, f);
     }
 }
 
@@ -2053,37 +2069,102 @@ fn zrkadli(mut i: isize, n: usize) -> usize {
     }
 }
 
-/// Prepletené roviny s okrajom `p` zrkadlených pixelov (riadok má `w + 2p` pixelov).
-fn podloz(z: impl Fn(usize) -> [f32; 3], w: usize, h: usize, p: usize) -> Vec<[f32; 3]> {
+/// Rovina s okrajom `p` zrkadlených bodov (riadok má `w + 2p` bodov) do `v`; `riadok(y)` dá riadok zdroja
+/// (`w` bodov). Riadky vo vláknach.
+fn podloz_do<'a>(riadok: impl Fn(usize) -> &'a [f32] + Sync, w: usize, h: usize, p: usize, v: &mut Vec<f32>) {
+    const RIADKOV: usize = 32;
     let pw = w + 2 * p;
-    let stlpce: Vec<usize> = (0..pw).map(|x| zrkadli(x as isize - p as isize, w)).collect();
-    let mut v = Vec::with_capacity(pw * (h + 2 * p));
-    for y in 0..h + 2 * p {
-        let sy = zrkadli(y as isize - p as isize, h);
-        v.extend(stlpce.iter().map(|&sx| z(sy * w + sx)));
-    }
-    v
-}
-
-/// Gaborov filter: 3×3, stred 1, strany w1, uhlopriečky w2, normované; okraje zrkadlené.
-fn gabor(src: &[[f32; 3]], w: usize, h: usize, vahy: [(f32, f32); 3]) -> Vec<[f32; 3]> {
-    let pw = w + 2;
-    let norma = vahy.map(|(w1, w2)| 1.0 / (1.0 + 4.0 * w1 + 4.0 * w2));
-    let mut von = vec![[0f32; 3]; w * h];
-    paralel::pre_kusy(&mut von, w * 16, |i, kus| {
-        for (j, o) in kus.iter_mut().enumerate() {
-            let (y, x) = ((i * w * 16 + j) / w, (i * w * 16 + j) % w);
-            let b = (y + 1) * pw + x + 1;
-            for c in 0..3 {
-                let (w1, w2) = vahy[c];
-                let g = |k: usize| src[k][c];
-                let strana = g(b - pw) + g(b - 1) + g(b + 1) + g(b + pw);
-                let diag = g(b - pw - 1) + g(b - pw + 1) + g(b + pw - 1) + g(b + pw + 1);
-                o[c] = (g(b) + strana * w1 + diag * w2) * norma[c];
+    let lave: Vec<usize> = (0..p).map(|x| zrkadli(x as isize - p as isize, w)).collect();
+    let prave: Vec<usize> = (0..p).map(|x| zrkadli((w + x) as isize, w)).collect();
+    v.resize(pw * (h + 2 * p), 0.0);
+    paralel::pre_kusy(v, pw * RIADKOV, |i, kus| {
+        for (r, ciel) in kus.chunks_exact_mut(pw).enumerate() {
+            let zdroj = riadok(zrkadli((i * RIADKOV + r) as isize - p as isize, h));
+            ciel[p..p + w].copy_from_slice(zdroj);
+            for (o, &sx) in ciel[..p].iter_mut().zip(&lave) {
+                *o = zdroj[sx];
+            }
+            for (o, &sx) in ciel[p + w..].iter_mut().zip(&prave) {
+                *o = zdroj[sx];
             }
         }
     });
-    von
+}
+
+/// [`podloz_do`] do novej roviny (nulová pamäť od systému – bez zápisu núl navyše).
+fn podloz_rovinu<'a>(riadok: impl Fn(usize) -> &'a [f32] + Sync, w: usize, h: usize, p: usize) -> Vec<f32> {
+    let mut v = vec![0f32; (w + 2 * p) * (h + 2 * p)];
+    podloz_do(riadok, w, h, p, &mut v);
+    v
+}
+
+/// Doplní okraj `p` zrkadlených bodov podloženej roviny z jej vnútra (`w × h`) – to isté ako [`podloz_do`].
+fn dopln_okraj(v: &mut [f32], w: usize, h: usize, p: usize) {
+    let pw = w + 2 * p;
+    let lave: Vec<usize> = (0..p).map(|x| zrkadli(x as isize - p as isize, w)).collect();
+    let prave: Vec<usize> = (0..p).map(|x| zrkadli((w + x) as isize, w)).collect();
+    for riadok in v[p * pw..(p + h) * pw].chunks_exact_mut(pw) {
+        for (x, &sx) in lave.iter().enumerate() {
+            riadok[x] = riadok[p + sx];
+        }
+        for (x, &sx) in prave.iter().enumerate() {
+            riadok[p + w + x] = riadok[p + sx];
+        }
+    }
+    for y in (0..p).chain(p + h..h + 2 * p) {
+        let sy = zrkadli(y as isize - p as isize, h) + p;
+        v.copy_within(sy * pw..(sy + 1) * pw, y * pw);
+    }
+}
+
+/// Tri roviny po kusoch `kus` prvkov vo vláknach; `f` dostane poradové číslo kusa a kusy všetkých troch rovín.
+fn pre_kusy_rovin(roviny: [&mut [f32]; 3], kus: usize, f: impl Fn(usize, [&mut [f32]; 3]) + Sync) {
+    let [a, b, c] = roviny;
+    let mut kusy: Vec<[&mut [f32]; 3]> = a
+        .chunks_mut(kus)
+        .zip(b.chunks_mut(kus))
+        .zip(c.chunks_mut(kus))
+        .map(|((a, b), c)| [a, b, c])
+        .collect();
+    paralel::pre_kusy(&mut kusy, 1, |i, k| {
+        let [a, b, c] = &mut k[0];
+        f(i, [&mut **a, &mut **b, &mut **c]);
+    });
+}
+
+/// Gaborov filter jednej roviny: 3×3, stred 1, strany w1, uhlopriečky w2, normované; `pod` je rovina podložená
+/// okrajom `p` ≥ 1 zrkadlených bodov, výsledok `w × h` do riadkov `von` (krok riadku `krok`, prvý bod riadku
+/// na `posun`). Každý bod tými istými operáciami v tom istom poradí (riadky sa vektorizujú, výsledok bit po bite
+/// ako po bodoch).
+#[allow(clippy::too_many_arguments)]
+fn gabor_rovina(
+    pod: &[f32],
+    w: usize,
+    h: usize,
+    p: usize,
+    (w1, w2): (f32, f32),
+    von: &mut [f32],
+    krok: usize,
+    posun: usize,
+) {
+    const RIADKOV: usize = 16;
+    let pw = w + 2 * p;
+    let norma = 1.0 / (1.0 + 4.0 * w1 + 4.0 * w2);
+    paralel::pre_kusy(&mut von[..h * krok], krok * RIADKOV, |i, kus| {
+        for (r, riadok) in kus.chunks_exact_mut(krok).enumerate() {
+            let o = &mut riadok[posun..posun + w];
+            let b = (i * RIADKOV + r + p) * pw + p;
+            let (hore, stred, dole) = (&pod[b - pw - 1..], &pod[b - 1..], &pod[b + pw - 1..]);
+            let (h0, h1, h2) = (&hore[..w], &hore[1..w + 1], &hore[2..w + 2]);
+            let (s0, s1, s2) = (&stred[..w], &stred[1..w + 1], &stred[2..w + 2]);
+            let (d0, d1, d2) = (&dole[..w], &dole[1..w + 1], &dole[2..w + 2]);
+            for x in 0..w {
+                let strana = h1[x] + s0[x] + s2[x] + d1[x];
+                let diag = h0[x] + h2[x] + d0[x] + d2[x];
+                o[x] = (s1[x] + strana * w1 + diag * w2) * norma;
+            }
+        }
+    });
 }
 
 type Posuny = &'static [(isize, isize)];
@@ -2099,8 +2180,43 @@ struct EpfKrok<'a> {
 }
 
 impl EpfKrok<'_> {
-    /// Bod `x, y` (index `b` v podloženom obraze).
-    fn bod(&self, zdroj: &[[f32; 3]], b: usize, x: usize, y: usize, s: f32) -> [f32; 3] {
+    /// Bod `x, y` (index `b` v podložených rovinách kanálov) – tie isté operácie ako [`EpfKrok::bod_prepletene`].
+    fn bod(&self, rov: &[Vec<f32>; 3], b: usize, x: usize, y: usize, s: f32) -> [f32; 3] {
+        let b = b as isize;
+        let px = |i: isize| -> [f32; 3] { [0, 1, 2].map(|c| rov[c][i as usize]) };
+        let stred = px(b);
+        if s < 0.3 {
+            return stred;
+        }
+        let mut sm = self.nasobok;
+        if (y + 1) & 0b110 == 0 || x.is_multiple_of(8) || x % 8 == 7 {
+            sm *= self.okraj;
+        }
+        let neg_inv = 6.6 * (std::f32::consts::FRAC_1_SQRT_2 - 1.0) / s * sm;
+        let mut suma_vah = 1.0f32;
+        let mut suma = stred;
+        for &k in self.jadro {
+            let mut a = [0f32; 3];
+            for &d in self.vzd {
+                let (p1, p0) = (px(b + k + d), px(b + d));
+                for c in 0..3 {
+                    a[c] += (p1[c] - p0[c]).abs();
+                }
+            }
+            let vzdial = self.sc[0] * a[0] + self.sc[1] * a[1] + self.sc[2] * a[2];
+            let vaha = (1.0 + vzdial * neg_inv).max(0.0);
+            suma_vah += vaha;
+            let pk = px(b + k);
+            for c in 0..3 {
+                suma[c] += vaha * pk[c];
+            }
+        }
+        suma.map(|v| v / suma_vah)
+    }
+
+    /// Pôvodný výpočet bodu nad prepletenými rovinami (`b` = index v podloženom obraze) – meradlo zhody.
+    #[cfg(test)]
+    fn bod_prepletene(&self, zdroj: &[[f32; 3]], b: usize, x: usize, y: usize, s: f32) -> [f32; 3] {
         let b = b as isize;
         let stred = zdroj[b as usize];
         if s < 0.3 {
@@ -2133,18 +2249,15 @@ impl EpfKrok<'_> {
         suma.map(|v| v / suma_vah)
     }
 
-    /// 8 bodov bloku (x = 8·bx … 8·bx + 7, prvý na indexe `b0` v podloženom obraze) z rovín kanálov.
-    fn pruhy(&self, rov: &[Vec<f32>; 3], b0: usize, y: usize, s: f32, von: &mut [[f32; 3]; 8]) {
+    /// 8 bodov bloku (x = 8·bx … 8·bx + 7, prvý na indexe `b0` v podložených rovinách) – výsledok po kanáloch.
+    fn pruhy(&self, rov: &[Vec<f32>; 3], b0: usize, y: usize, s: f32) -> [[f32; 8]; 3] {
         let pruh = |c: usize, i: isize| -> [f32; 8] {
             let i = (b0 as isize + i) as usize;
             rov[c][i..i + 8].try_into().expect("8 bodov")
         };
         let stred: [[f32; 8]; 3] = std::array::from_fn(|c| pruh(c, 0));
         if s < 0.3 {
-            for (l, o) in von.iter_mut().enumerate() {
-                *o = [stred[0][l], stred[1][l], stred[2][l]];
-            }
-            return;
+            return stred;
         }
         let okraj_riadku = (y + 1) & 0b110 == 0;
         let zaklad = 6.6 * (std::f32::consts::FRAC_1_SQRT_2 - 1.0) / s;
@@ -2181,99 +2294,107 @@ impl EpfKrok<'_> {
                 }
             }
         }
-        for (l, o) in von.iter_mut().enumerate() {
-            *o = [0, 1, 2].map(|c| suma[c][l] / suma_vah[l]);
-        }
+        suma.map(|sc| std::array::from_fn(|l| sc[l] / suma_vah[l]))
     }
 }
 
-/// Filter zachovávajúci hrany (EPF), 1–3 kroky nad prepletenými rovinami (riadky paralelne).
-fn epf(
-    src: Vec<[f32; 3]>,
-    w: usize,
-    h: usize,
-    w8: usize,
-    sigma: &[f32],
-    f: &super::hlavicky::Filtre,
-) -> Vec<[f32; 3]> {
-    epf_cesta(src, w, h, w8, sigma, f, true)
-}
+const JADRO_2: [(isize, isize); 12] =
+    [(0, -2), (-1, -1), (0, -1), (1, -1), (-2, 0), (-1, 0), (1, 0), (2, 0), (-1, 1), (0, 1), (1, 1), (0, 2)];
+const JADRO_1: [(isize, isize); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+const VZD_0: [(isize, isize); 5] = [(0, -1), (1, 0), (0, 0), (-1, 0), (0, 1)];
+const VZD_1: [(isize, isize); 5] = [(0, -1), (0, 0), (0, 1), (-1, 0), (1, 0)];
+const VZD_2: [(isize, isize); 1] = [(0, 0)];
+/// Okraj podložených rovín pre EPF (jadro 2 + vzdialenosť 1).
+const EPF_OKRAJ: usize = 3;
 
-/// [`epf`]; `po_blokoch` = celé bloky 8 bodov naraz (`EpfKrok::pruhy`), inak každý bod zvlášť (na skúšku zhody).
-fn epf_cesta(
-    src: Vec<[f32; 3]>,
-    w: usize,
-    h: usize,
-    w8: usize,
-    sigma: &[f32],
-    f: &super::hlavicky::Filtre,
-    po_blokoch: bool,
-) -> Vec<[f32; 3]> {
-    const JADRO_2: [(isize, isize); 12] = [
-        (0, -2),
-        (-1, -1),
-        (0, -1),
-        (1, -1),
-        (-2, 0),
-        (-1, 0),
-        (1, 0),
-        (2, 0),
-        (-1, 1),
-        (0, 1),
-        (1, 1),
-        (0, 2),
-    ];
-    const JADRO_1: [(isize, isize); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
-    const VZD_0: [(isize, isize); 5] = [(0, -1), (1, 0), (0, 0), (-1, 0), (0, 1)];
-    const VZD_1: [(isize, isize); 5] = [(0, -1), (0, 0), (0, 1), (-1, 0), (1, 0)];
-    const VZD_2: [(isize, isize); 1] = [(0, 0)];
-    const P: usize = 3;
-    let pw = w + 2 * P;
-    let kroky: &[usize] = match f.epf_iteracie {
+/// Kroky EPF podľa počtu iterácií (0 = jadro 12 bodov, 1 a 2 = jadro 4 body).
+fn epf_kroky(f: &super::hlavicky::Filtre) -> &'static [usize] {
+    match f.epf_iteracie {
         1 => &[1],
         2 => &[1, 2],
         _ => &[0, 1, 2],
+    }
+}
+
+/// Posuny jadra a vzdialeností kroku v podloženom obraze so šírkou riadku `pw` a násobok sigma kroku.
+fn epf_krok_posuny(krok: usize, pw: usize, f: &super::hlavicky::Filtre) -> (Vec<isize>, Vec<isize>, f32) {
+    let (jadro, vzd): (Posuny, Posuny) = match krok {
+        0 => (&JADRO_2, &VZD_0),
+        1 => (&JADRO_1, &VZD_1),
+        _ => (&JADRO_1, &VZD_2),
     };
-    let mut src = podloz(|i| src[i], w, h, P);
-    let mut von = vec![[0f32; 3]; w * h];
+    let o = |&(dx, dy): &(isize, isize)| dy * pw as isize + dx;
+    let nasobok = match krok {
+        0 => f.epf_sigma0,
+        2 => f.epf_sigma2,
+        _ => 1.0,
+    };
+    (jadro.iter().map(o).collect(), vzd.iter().map(o).collect(), nasobok)
+}
+
+/// Filter zachovávajúci hrany (EPF), 1–3 kroky; `vstup` sú roviny kanálov podložené okrajom [`EPF_OKRAJ`],
+/// výsledok `w × h` do `obraz`. Kroky idú medzi dvoma sadami podložených rovín (výsledok kroku rovno do vnútra
+/// druhej sady), posledný rovno do `obraz`; riadky vo vláknach, celé bloky 8 bodov naraz ([`EpfKrok::pruhy`]),
+/// zvyšok riadku po bode ([`EpfKrok::bod`]).
+fn epf(
+    obraz: &mut [Vec<f32>; 3],
+    mut vstup: [Vec<f32>; 3],
+    w: usize,
+    h: usize,
+    w8: usize,
+    sigma: &[f32],
+    f: &super::hlavicky::Filtre,
+) {
+    const P: usize = EPF_OKRAJ;
+    const RIADKOV: usize = 8;
+    let pw = w + 2 * P;
+    let kroky = epf_kroky(f);
+    let mut dalsi: [Vec<f32>; 3] = Default::default();
+    if kroky.len() > 1 {
+        dalsi = std::array::from_fn(|_| vec![0f32; pw * (h + 2 * P)]);
+    }
     for (n, &krok) in kroky.iter().enumerate() {
-        let (jadro, vzd): (Posuny, Posuny) = match krok {
-            0 => (&JADRO_2, &VZD_0),
-            1 => (&JADRO_1, &VZD_1),
-            _ => (&JADRO_1, &VZD_2),
+        let (jadro, vzd, nasobok) = epf_krok_posuny(krok, pw, f);
+        let ep = EpfKrok { jadro: &jadro, vzd: &vzd, nasobok, okraj: f.epf_okraj, sc: f.epf_kanaly };
+        let posledny = n + 1 == kroky.len();
+        let (ciel, krok_riadku, posun): ([&mut [f32]; 3], usize, usize) = if posledny {
+            let [o0, o1, o2] = &mut *obraz;
+            ([&mut o0[..w * h], &mut o1[..w * h], &mut o2[..w * h]], w, 0)
+        } else {
+            let [d0, d1, d2] = &mut dalsi;
+            let vnutro = P * pw..(P + h) * pw;
+            ([&mut d0[vnutro.clone()], &mut d1[vnutro.clone()], &mut d2[vnutro]], pw, P)
         };
-        let o = |(dx, dy): (isize, isize)| dy * pw as isize + dx;
-        let jadro: Vec<isize> = jadro.iter().map(|&d| o(d)).collect();
-        let vzd: Vec<isize> = vzd.iter().map(|&d| o(d)).collect();
-        let nasobok = match krok {
-            0 => f.epf_sigma0,
-            2 => f.epf_sigma2,
-            _ => 1.0,
-        };
-        let sc = f.epf_kanaly;
-        let zdroj = &src;
-        // roviny kanálov – 8 susedných bodov jedného kanála leží za sebou (pruhy pre `epf_pruhy`)
-        let roviny: [Vec<f32>; 3] = std::array::from_fn(|c| zdroj.iter().map(|p| p[c]).collect());
-        let ep = EpfKrok { jadro: &jadro, vzd: &vzd, nasobok, okraj: f.epf_okraj, sc };
-        paralel::pre_kusy(&mut von, w * 8, |i, kus| {
-            for (r, riadok) in kus.chunks_mut(w).enumerate() {
-                let y = i * 8 + r;
+        let rov = &vstup;
+        pre_kusy_rovin(ciel, krok_riadku * RIADKOV, |i, [k0, k1, k2]| {
+            for r in 0..k0.len() / krok_riadku {
+                let y = i * RIADKOV + r;
+                let b = (y + P) * pw + P;
+                let s_riadku = &sigma[(y / 8) * w8..];
+                let od = r * krok_riadku + posun;
+                let (r0, r1, r2) = (&mut k0[od..od + w], &mut k1[od..od + w], &mut k2[od..od + w]);
                 // celé bloky 8 bodov naraz (sigma bloku je pre všetky pruhy tá istá), zvyšok riadku po bode
-                let celych = if po_blokoch { w / 8 * 8 } else { 0 };
-                for (bx, ciel) in riadok[..celych].chunks_exact_mut(8).enumerate() {
-                    let s = sigma[(y / 8) * w8 + bx];
-                    ep.pruhy(&roviny, (y + P) * pw + bx * 8 + P, y, s, ciel.try_into().expect("8 bodov"));
+                let celych = w / 8;
+                for (bx, &s) in s_riadku[..celych].iter().enumerate() {
+                    let v = ep.pruhy(rov, b + bx * 8, y, s);
+                    let x = bx * 8;
+                    r0[x..x + 8].copy_from_slice(&v[0]);
+                    r1[x..x + 8].copy_from_slice(&v[1]);
+                    r2[x..x + 8].copy_from_slice(&v[2]);
                 }
-                for (x, out) in riadok.iter_mut().enumerate().skip(celych) {
-                    *out = ep.bod(zdroj, (y + P) * pw + x + P, x, y, sigma[(y / 8) * w8 + x / 8]);
+                for x in celych * 8..w {
+                    let v = ep.bod(rov, b + x, x, y, s_riadku[x / 8]);
+                    (r0[x], r1[x], r2[x]) = (v[0], v[1], v[2]);
                 }
             }
         });
-        if n + 1 < kroky.len() {
-            src = podloz(|i| von[i], w, h, P);
+        if !posledny {
+            for v in dalsi.iter_mut() {
+                dopln_okraj(v, w, h, P);
+            }
+            std::mem::swap(&mut vstup, &mut dalsi);
         }
     }
-    von
 }
 
 #[cfg(test)]
@@ -2301,23 +2422,83 @@ mod skusky_pruhov {
         }
     }
 
-    /// Filter EPF po 8 bodoch bloku = pôvodný výpočet bod po bode (`EpfKrok::bod`) bit po bite – 1, 2 aj 3 kroky,
-    /// šírky s neúplným posledným blokom, sigma pod 0,3 (bez filtra) aj nad.
+    /// Prepletené roviny s okrajom `p` zrkadlených pixelov (pôvodný tvar pred výpočtom po rovinách).
+    fn podloz(z: impl Fn(usize) -> [f32; 3], w: usize, h: usize, p: usize) -> Vec<[f32; 3]> {
+        let pw = w + 2 * p;
+        let stlpce: Vec<usize> = (0..pw).map(|x| zrkadli(x as isize - p as isize, w)).collect();
+        let mut v = Vec::with_capacity(pw * (h + 2 * p));
+        for y in 0..h + 2 * p {
+            let sy = zrkadli(y as isize - p as isize, h);
+            v.extend(stlpce.iter().map(|&sx| z(sy * w + sx)));
+        }
+        v
+    }
+
+    /// Pôvodný Gaborov filter nad prepletenými rovinami.
+    fn gabor_prepletene(src: &[[f32; 3]], w: usize, h: usize, vahy: [(f32, f32); 3]) -> Vec<[f32; 3]> {
+        let pw = w + 2;
+        let norma = vahy.map(|(w1, w2)| 1.0 / (1.0 + 4.0 * w1 + 4.0 * w2));
+        let mut von = vec![[0f32; 3]; w * h];
+        for (j, o) in von.iter_mut().enumerate() {
+            let (y, x) = (j / w, j % w);
+            let b = (y + 1) * pw + x + 1;
+            for c in 0..3 {
+                let (w1, w2) = vahy[c];
+                let g = |k: usize| src[k][c];
+                let strana = g(b - pw) + g(b - 1) + g(b + 1) + g(b + pw);
+                let diag = g(b - pw - 1) + g(b - pw + 1) + g(b + pw - 1) + g(b + pw + 1);
+                o[c] = (g(b) + strana * w1 + diag * w2) * norma[c];
+            }
+        }
+        von
+    }
+
+    /// Pôvodný EPF bod po bode nad prepletenými rovinami.
+    fn epf_prepletene(
+        src: Vec<[f32; 3]>,
+        w: usize,
+        h: usize,
+        w8: usize,
+        sigma: &[f32],
+        f: &crate::jxl::hlavicky::Filtre,
+    ) -> Vec<[f32; 3]> {
+        const P: usize = EPF_OKRAJ;
+        let pw = w + 2 * P;
+        let mut src = podloz(|i| src[i], w, h, P);
+        let mut von = vec![[0f32; 3]; w * h];
+        let kroky = epf_kroky(f);
+        for (n, &krok) in kroky.iter().enumerate() {
+            let (jadro, vzd, nasobok) = epf_krok_posuny(krok, pw, f);
+            let ep = EpfKrok { jadro: &jadro, vzd: &vzd, nasobok, okraj: f.epf_okraj, sc: f.epf_kanaly };
+            for (j, o) in von.iter_mut().enumerate() {
+                let (y, x) = (j / w, j % w);
+                *o = ep.bod_prepletene(&src, (y + P) * pw + x + P, x, y, sigma[(y / 8) * w8 + x / 8]);
+            }
+            if n + 1 < kroky.len() {
+                src = podloz(|i| von[i], w, h, P);
+            }
+        }
+        von
+    }
+
+    /// Gabor a EPF po rovinách (riadky a bloky 8 bodov naraz) = pôvodný výpočet bod po bode nad prepletenými
+    /// rovinami bit po bite – Gabor sám, EPF 1, 2 aj 3 kroky, s Gaborom aj bez, úzke a nízke obrazy (zrkadlenie
+    /// okraja cez viac odrazov), neúplný posledný blok, sigma pod 0,3 (bez filtra) aj nad.
     #[test]
-    fn epf_po_blokoch_ako_po_bodoch() {
+    fn obnova_po_rovinach_ako_po_bodoch() {
         let mut stav = 3u64;
         let mut nahodne = || {
             stav = stav.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             (stav >> 40) as f32 / (1u64 << 24) as f32
         };
-        for (w, h) in [(8usize, 8usize), (13, 9), (37, 21), (64, 17)] {
+        for (w, h) in [(1usize, 1usize), (2, 5), (8, 8), (13, 9), (37, 21), (64, 17), (5, 2)] {
             let src: Vec<[f32; 3]> = (0..w * h).map(|_| [nahodne(), nahodne() * 0.2, nahodne()]).collect();
             let w8 = w.div_ceil(8);
             let sigma: Vec<f32> = (0..w8 * h.div_ceil(8)).map(|_| nahodne() * 2.0).collect();
-            for iteracie in 1..=3 {
-                let f = super::super::hlavicky::Filtre {
-                    gabor: false,
-                    gabor_vahy: [(0.0, 0.0); 3],
+            for (gabor, iteracie) in [(true, 0), (false, 1), (false, 2), (false, 3), (true, 1), (true, 3)] {
+                let f = crate::jxl::hlavicky::Filtre {
+                    gabor,
+                    gabor_vahy: [(0.115169525, 0.061248592), (0.11, 0.06), (0.12, 0.07)],
                     epf_iteracie: iteracie,
                     epf_ostrost: [0.0; 8],
                     epf_kanaly: [40.0, 5.0, 3.5],
@@ -2327,15 +2508,21 @@ mod skusky_pruhov {
                     epf_okraj: 2.0 / 3.0,
                     epf_sigma_modular: 1.0,
                 };
-                let nove = epf(src.clone(), w, h, w8, &sigma, &f);
-                // pôvodný výpočet: každý bod cez EpfKrok::bod
-                let povodne = epf_cesta(src.clone(), w, h, w8, &sigma, &f, false);
+                let mut povodne = src.clone();
+                if gabor {
+                    povodne = gabor_prepletene(&podloz(|i| povodne[i], w, h, 1), w, h, f.gabor_vahy);
+                }
+                if iteracie > 0 {
+                    povodne = epf_prepletene(povodne, w, h, w8, &sigma, &f);
+                }
+                let mut roviny: [Vec<f32>; 3] = std::array::from_fn(|c| src.iter().map(|p| p[c]).collect());
+                obnov_filtrami(&mut roviny, w, h, &f, Sigma::Bloky { hodnoty: &sigma, w8 });
                 assert!(
-                    nove.iter()
-                        .flatten()
-                        .zip(povodne.iter().flatten())
-                        .all(|(a, b)| a.to_bits() == b.to_bits()),
-                    "{w} × {h}, krokov {iteracie}"
+                    povodne
+                        .iter()
+                        .enumerate()
+                        .all(|(i, p)| (0..3).all(|c| p[c].to_bits() == roviny[c][i].to_bits())),
+                    "{w} × {h}, Gabor {gabor}, krokov {iteracie}"
                 );
             }
         }
