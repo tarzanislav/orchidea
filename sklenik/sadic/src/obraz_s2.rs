@@ -709,6 +709,8 @@ mod skusky {
     #[test]
     #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h182_obrazy_so_s2_a_bez_s2_a_zapis_na_kartu() {
+        // karta 3,25 GiB: za prvým oddielom (1028 MiB) ešte 2,2 GiB – najmenší druhý oddiel karty je 2 GiB
+        const KARTA: u64 = 3328 << 20;
         let k = docasny("obrazy");
         let t = 1_796_877_000;
         // obraz A19 (prvý oddiel 1 GiB, skrátený) s HYBRID.TXT ako v ZIP-e karty s hybridom (karta-hybrid.yml)
@@ -811,13 +813,13 @@ mod skusky {
         assert!(znova.cesta.to_string_lossy().ends_with(" bez S2 2.img") && bez.cesta.exists());
         // obyčajný obraz nie je obraz s druhým oddielom; záloha celej karty s takým obrazom (dlhšia) tiež nie
         assert!(rozpoznaj(&mut std::io::Cursor::new(img.clone())).is_none());
-        let zaloha = k.join("zaloha.img");
-        std::fs::copy(&bez.cesta, &zaloha).unwrap();
-        let mut zf = std::fs::OpenOptions::new().read(true).write(true).open(&zaloha).unwrap();
+        // (súbory skúšky čím menšie – Windows a NTFS bez riedkych súborov v CI)
+        let mut zf = std::fs::OpenOptions::new().read(true).write(true).open(&znova.cesta).unwrap();
         assert!(rozpoznaj(&mut zf).is_some_and(|r| r.is_ok()));
         zf.set_len(zf.metadata().unwrap().len() + (64 << 20)).unwrap();
         assert!(rozpoznaj(&mut zf).is_none(), "záloha karty sa obnoví celá");
         drop(zf);
+        std::fs::remove_file(&znova.cesta).unwrap();
         // --- zápis obrazu so S2 na kartu ako Zapisovač (vykonaj): prvý oddiel bez záznamu druhého, overenie
         let karta_s = |meno: &str| {
             let c = k.join(meno);
@@ -828,7 +830,7 @@ mod skusky {
                 .truncate(true)
                 .open(&c)
                 .unwrap();
-            d.set_len(4 << 30).unwrap();
+            d.set_len(KARTA).unwrap();
             d
         };
         let mut karta = karta_s("karta.img");
@@ -848,7 +850,7 @@ mod skusky {
         );
         let v = crate::zip::druhy_oddiel_s_hybridom(
             &mut karta,
-            (4u64 << 30) / 512,
+            KARTA / 512,
             0x1820_0001,
             &so.cesta,
             &[],
@@ -857,10 +859,7 @@ mod skusky {
             &mut |d| d.sync_all(),
         );
         let zk = v.oddiel.unwrap();
-        assert_eq!(
-            (zk.zaciatok, u64::from(zk.zaciatok) + u64::from(zk.dlzka)),
-            (2_105_344, (4u64 << 30) / 512)
-        );
+        assert_eq!((zk.zaciatok, u64::from(zk.zaciatok) + u64::from(zk.dlzka)), (2_105_344, KARTA / 512));
         assert!(v.z_obrazu);
         assert_eq!(v.hybrid, Some(Ok((o.subory.len(), o.subory.iter().map(|p| p.dlzka).sum()))));
         let zk2 = bez_chyb(&mut karta, 1);
@@ -877,15 +876,46 @@ mod skusky {
             assert_eq!(ck(&mut karta, &c.split('/').collect::<Vec<_>>()).as_ref(), Some(d), "{c}");
         }
         assert!(sklenik_karta::citaj_subor(&mut karta, "HYBRID.TXT").is_ok());
+        // pamäť `_domov` na karte = odtlačok balíka z priečinka meraní (KLÍČ `citaj_pamat`)
+        let pk = k.join("pamat-karty");
+        std::fs::create_dir_all(&pk).unwrap();
+        for (c, _) in &pamat {
+            let d = ck(&mut karta, &c.split('/').collect::<Vec<_>>()).unwrap();
+            std::fs::write(pk.join(c.rsplit('/').next().unwrap()), d).unwrap();
+        }
+        let (b, _) = sklenik_korene::domov::citaj_pamat(&pk).expect("KLÍČ prečíta pamäť z karty");
+        assert_eq!(b.odtlacok(), domov.odtlacok);
+        // nastavenia z PC pri zápise (`sadic zapis … nastavenia-pc`): API-TOKENY.TXT priamo na 1. oddiel karty
+        let mut h = crate::nastavenie_krabicky::Hodnoty::default();
+        h.nastav("s3_adresa", "192.0.2.10:8096");
+        h.nastav("iptv_adresa", "http://192.0.2.20/zoznam.m3u");
+        h.nastav("wifi", "SkusobnaSiet");
+        let tokeny = crate::nastavenia_pc::text_na_kartu(&h).unwrap().unwrap();
+        let p1 = 8192u64 * 512;
+        oddiel::zapis_do_korena(
+            &mut karta,
+            p1,
+            crate::nastavenie_krabicky::SUBOR_TOKENOV,
+            Some(tokeny.as_bytes()),
+            t,
+        )
+        .unwrap();
+        let na_karte =
+            crate::domov_karta::skusky::citaj_subor_fat32(&mut karta, p1, &["API-TOKENY.TXT"]).unwrap();
+        assert_eq!(na_karte, tokeny.as_bytes());
+        assert!(tokeny.contains("\r\ns3_adresa=192.0.2.10:8096\r\n") && !tokeny.contains("SkusobnaSiet"));
+        bez_chyb(&mut karta, 0);
         // druhá karta: pamäť `_domov` z PC (iné meno) nahradí pamäť z obrazu – na karte len jedna, tá z PC
         let iny = crate::domov_karta::DomovZPc::z_adresara(&merania(&k, "Skúška Iné")).unwrap();
         assert_ne!(iny.odtlacok, domov.odtlacok);
         let dalsie = iny.subory_na_novy_oddiel().unwrap();
+        drop(karta);
+        std::fs::remove_file(k.join("karta.img")).unwrap();
         let mut karta2 = karta_s("karta2.img");
         karta2.write_all(&prvy).unwrap();
         let v2 = crate::zip::druhy_oddiel_s_hybridom(
             &mut karta2,
-            (4u64 << 30) / 512,
+            KARTA / 512,
             0x1820_0002,
             &so.cesta,
             &dalsie,
@@ -905,7 +935,7 @@ mod skusky {
             );
             assert_eq!(na_karte.as_ref(), Some(d), "{c}");
         }
-        drop((f, g, karta, karta2));
+        drop((f, g, karta2));
         let _ = std::fs::remove_dir_all(&k);
     }
 

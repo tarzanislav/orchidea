@@ -1741,6 +1741,12 @@ fn klik_obrazy(hwnd: Hwnd) {
 /// Výsledok zostavenia obrazov (WM_OBRAZY).
 fn obrazy_hotovo(hwnd: Hwnd) {
     let Some((ok, t)) = VYSLEDOK_OBRAZOV.lock().ok().and_then(|mut g| g.take()) else { return };
+    // okno sa zatvára (WM_CLOSE počas práce) – ako po zápise
+    if s_stavom(|s| s.zavriet).unwrap_or(false) {
+        // SAFETY: naše okno.
+        unsafe { DestroyWindow(hwnd) };
+        return;
+    }
     let Some(j) = s_stavom(|s| {
         s.pracuje = false;
         zamkni(s, false);
