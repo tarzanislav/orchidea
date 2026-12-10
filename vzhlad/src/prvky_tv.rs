@@ -3,7 +3,7 @@
 //! TV (Domov) a panel ako jemné sklo. Texty prichádzajú zvonka (lokalizácia) – tu nie je žiadny text pre používateľa.
 
 use crate::ikony_aplikacii::{self, Aplikacia};
-use crate::kreslic::{Kreslic, zakladna_v_strede};
+use crate::kreslic::{Kreslic, bajt, zakladna_v_strede};
 use crate::miery::*;
 use crate::tema::{CLONA_OBRAZU, TEXT_NA_OBRAZE, Tema};
 use orchidea_pismo::{Farba, zmiesaj};
@@ -505,13 +505,20 @@ fn pozadie_farebne(k: &mut Kreslic, t: &Tema) {
     } else {
         120.0
     };
+    // vodorovná vzdialenosť stĺpca od stredu žiary raz pre stĺpec (ten istý výpočet ako v každom bode)
+    let stlpce: Vec<f32> = (0..pw).map(|px| px as f32 / m - cx).collect();
     for py in 0..k.p.vyska {
-        for px in 0..pw {
-            let d = ((px as f32 / m - cx).hypot(py as f32 / m - cy) / rr).min(1.0);
-            let a = (sila * (1.0 - d) * (1.0 - d)).round() as u8;
+        let dy = py as f32 / m - cy;
+        let riadok = &mut k.p.body[py * pw..(py + 1) * pw];
+        for (b, &dx) in riadok.iter_mut().zip(&stlpce) {
+            let d = (dx.hypot(dy) / rr).min(1.0);
+            // za stredom vzdialenosť len rastie – od prvého bodu mimo kruhu je krytie 0 až do konca riadka
+            if d >= 1.0 && dx > 0.0 {
+                break;
+            }
+            let a = bajt(sila * (1.0 - d) * (1.0 - d));
             if a > 0 {
-                let i = py * pw + px;
-                k.p.body[i] = zmiesaj(k.p.body[i], ziara, a);
+                *b = zmiesaj(*b, ziara, a);
             }
         }
     }

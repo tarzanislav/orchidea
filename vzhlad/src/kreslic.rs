@@ -1297,7 +1297,7 @@ where
 /// `v.round() as u8` (aj orezanie na 0–255; NaN ostane NaN a `as` dá 0) bez volania `roundf`: `c − trunc(c)` je presné
 /// a polovica sa zaokrúhli nahor ako `round` – bit po bite to isté (skúška `bajt_ako_round_a_usek_ako_zmiesaj`).
 #[inline]
-fn bajt(v: f32) -> u8 {
+pub(crate) fn bajt(v: f32) -> u8 {
     let c = v.clamp(0.0, 255.0);
     let i = c as u32;
     (i + u32::from(c - i as f32 >= 0.5)) as u8
