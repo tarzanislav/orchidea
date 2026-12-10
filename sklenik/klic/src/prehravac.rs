@@ -442,9 +442,9 @@ impl Snimky {
     }
 
     /// **H141:** čo upratanie urobí so snímkou `zobrazena` na rovine videa ([`snimka_pri_upratani`]).
-    fn pri_upratani(&self, zobrazena: Option<u32>, drzat: bool) -> SnimkaPriUpratani {
+    fn pri_upratani(&self, zobrazena: Option<u32>, drzat: bool, predosla: bool) -> SnimkaPriUpratani {
         let dekoderove: Vec<u32> = self.kms.iter().flatten().map(|s| s.fb).collect();
-        snimka_pri_upratani(zobrazena, &dekoderove, self.kopia.as_ref().map(|k| k.fb()), drzat)
+        snimka_pri_upratani(zobrazena, &dekoderove, self.kopia.as_ref().map(|k| k.fb()), drzat, predosla)
     }
 }
 
@@ -455,6 +455,9 @@ enum SnimkaPriUpratani {
     Dekoderova(u32),
     /// kópia snímky z pauzy (spiaci dekodér, H136) ostane na rovine – `Kms::drz_kopiu`
     Kopia,
+    /// **H176 D1:** rovina ešte ukazuje nenahradenú snímku predošlej stanice (karta ju drží – tento prehrávač
+    /// skrýval sivé snímky) – ostáva pre ďalšiu stanicu
+    Predosla,
     /// rovina videa preč (čierna) – koniec filmu, alebo rovina neukazuje snímku tohto prehrávača
     Ziadna,
 }
@@ -465,6 +468,7 @@ impl SnimkaPriUpratani {
         match self {
             SnimkaPriUpratani::Dekoderova(_) => "dekoder",
             SnimkaPriUpratani::Kopia => "kopia",
+            SnimkaPriUpratani::Predosla => "predosla",
             SnimkaPriUpratani::Ziadna => "ziadna",
         }
     }
@@ -474,15 +478,19 @@ impl SnimkaPriUpratani {
 /// `dekoderove` = buffre snímok dekodéra, `kopia` = kópia z pauzy, `drzat` = stanica IPTV alebo `PONECHAJ_OBRAZ`.
 /// Predtým sa zobrazená snímka hľadala len medzi snímkami dekodéra – po spánku dekodéra (pauza > 10 s) rovina
 /// ukazuje kópiu, takže reštart prehrávača S3 (iná stopa, titulky, nový plán HLS) dal čiernu na 1–4 s.
+/// **H176 D1:** `predosla` = karta drží nenahradenú snímku predošlej stanice (`Kms::drzi_predoslu` – stanica ešte
+/// neukázala vlastnú, skrývala sivé) → [`SnimkaPriUpratani::Predosla`], rovina ostáva.
 fn snimka_pri_upratani(
     zobrazena: Option<u32>,
     dekoderove: &[u32],
     kopia: Option<u32>,
     drzat: bool,
+    predosla: bool,
 ) -> SnimkaPriUpratani {
     match zobrazena.filter(|_| drzat) {
         Some(fb) if kopia == Some(fb) => SnimkaPriUpratani::Kopia,
         Some(fb) if dekoderove.contains(&fb) => SnimkaPriUpratani::Dekoderova(fb),
+        _ if drzat && predosla => SnimkaPriUpratani::Predosla,
         _ => SnimkaPriUpratani::Ziadna,
     }
 }
@@ -1083,7 +1091,7 @@ fn prehraj_vnutro(
     // H127: vzorky prvých snímok a stav rovín (sivý nádych na začiatku – body 13, 22 testu 8. 12.)
     let mut zaciatok = ZaciatokObrazu::nove(zaciatok_obrazu::popis_farby(&par.farba));
     // H171 (body 33, 34 skúšky 9. 12.): živá stanica – sivé snímky dekodéra na začiatku sa neukážu
-    let mut cisty = zaciatok_obrazu::CistyZaciatok::novy(nazov == "prud");
+    let mut cisty = zaciatok_obrazu::CistyZaciatok::novy(nazov == "prud", start);
     let r = slucka(
         &mut p,
         &mut d,
@@ -1110,6 +1118,14 @@ fn prehraj_vnutro(
     if let Some(r) = zaciatok.riadok() {
         hlas(&r);
     }
+    // H176 d2: stanica skončila skôr, ako ukázala snímku (rýchle prepínanie počas skrývania sivých snímok) – čo sa
+    // skrylo a rozpis štartu aj tak
+    if let Some(r) = cisty.riadok(Instant::now(), true) {
+        hlas(&r);
+    }
+    if v.prvy_obraz_ms.is_none() && v.start_dekoder_ms.is_some() {
+        hlas(&v.riadok_startu(cisty.skrytych()));
+    }
     hlas(&straz.suhrn(&brana));
     koniec_merania(&mut meranie, &p, v, hlas);
     // H47 (A, 6. 12. 2026): `FILM_CHYBA` so stavom dekodéra (beží fronta toku, buffre, snímky v dekodéri) a počtom
@@ -1128,13 +1144,16 @@ fn prehraj_vnutro(
     // `PONECHAJ_OBRAZ` nechá na obrazovke (CLOSEFB). H141 (nález H140): po spánku dekodéra (pauza > 10 s) je na
     // rovine kópia snímky – drží sa rovnako (predtým čierna, kým nový prehrávač neukázal prvú)
     let drzat = nazov == "prud" || kms::ponechat_obraz();
-    let rozhodnutie = snimky.pri_upratani(obrazovka.zobrazena_snimka(), drzat);
+    let rozhodnutie = snimky.pri_upratani(obrazovka.zobrazena_snimka(), drzat, obrazovka.drzi_predoslu());
     if drzat {
         hlas(&format!("FILM_DRZANIE upratanie snimka={}", rozhodnutie.slovo()));
     }
     let drzana = match rozhodnutie {
         SnimkaPriUpratani::Dekoderova(fb) => snimky.vezmi(fb).map(|s| obrazovka.drz_snimku(s)),
         SnimkaPriUpratani::Kopia => snimky.kopia.take().map(|k| obrazovka.drz_kopiu(k)),
+        // H176 D1: stanica skončila počas skrývania sivých snímok – na rovine je ešte snímka predošlej stanice,
+        // ostáva aj pre ďalšiu (predtým rovina preč → čierna)
+        SnimkaPriUpratani::Predosla => Some(()),
         SnimkaPriUpratani::Ziadna => None,
     };
     if drzana.is_none() {
@@ -1885,6 +1904,11 @@ fn slucka(
                 .map(|s| s.fb);
             // H171: čistý začiatok stanice – sivá snímka dekodéra sa nezobrazí (ostáva snímka predošlej stanice)
             let skryt = match (vyber.zobraz, fb) {
+                (Some(_), Some(_)) if cisty.treba() && !obrazovka.drzi_predoslu() => {
+                    // H176 d5: nič sa nedrží (prvá stanica po Domove, držanie vypršalo) – skrytá snímka by dala čiernu
+                    cisty.bez_drzania(Instant::now());
+                    false
+                }
                 (Some(z), Some(_)) if cisty.treba() => {
                     let teraz = Instant::now();
                     let roviny = drzane.get(&z).and_then(|&i| d.snimky()?.roviny_kms(i as usize));
@@ -1894,8 +1918,8 @@ fn slucka(
                         }
                         None => Err("snímka bez dmabuf".into()),
                     };
-                    let skryt = !cisty.posud(teraz, &vzorka);
-                    if let Some(r) = cisty.riadok() {
+                    let skryt = !cisty.posud(teraz, &vzorka, teraz.elapsed());
+                    if let Some(r) = cisty.riadok(teraz, false) {
                         println!("{r}");
                     }
                     if skryt {
@@ -2552,18 +2576,27 @@ mod skusky {
         use SnimkaPriUpratani::*;
         let dekoderove = [41, 42, 43];
         // dekodérová snímka na rovine
-        assert_eq!(snimka_pri_upratani(Some(42), &dekoderove, None, true), Dekoderova(42));
-        assert_eq!(snimka_pri_upratani(Some(42), &dekoderove, None, false), Ziadna);
+        assert_eq!(snimka_pri_upratani(Some(42), &dekoderove, None, true, false), Dekoderova(42));
+        assert_eq!(snimka_pri_upratani(Some(42), &dekoderove, None, false, false), Ziadna);
         // kópia z pauzy na rovine (dekodér spal) – nález H140: predtým `vezmi` → None → čierna
-        assert_eq!(snimka_pri_upratani(Some(77), &dekoderove, Some(77), true), Kopia);
-        assert_eq!(snimka_pri_upratani(Some(77), &dekoderove, Some(77), false), Ziadna);
+        assert_eq!(snimka_pri_upratani(Some(77), &dekoderove, Some(77), true, false), Kopia);
+        assert_eq!(snimka_pri_upratani(Some(77), &dekoderove, Some(77), false, false), Ziadna);
         // kópia ešte existuje, ale na rovine už je nová snímka dekodéra (prepnutie po prebudení) – drží sa tá
-        assert_eq!(snimka_pri_upratani(Some(43), &dekoderove, Some(77), true), Dekoderova(43));
+        assert_eq!(snimka_pri_upratani(Some(43), &dekoderove, Some(77), true, false), Dekoderova(43));
         // rovina vypnutá (dočasne pri posune) alebo ukazuje snímku, ktorú tento prehrávač nemá
         for drzat in [true, false] {
-            assert_eq!(snimka_pri_upratani(None, &dekoderove, Some(77), drzat), Ziadna);
-            assert_eq!(snimka_pri_upratani(Some(99), &dekoderove, Some(77), drzat), Ziadna);
-            assert_eq!(snimka_pri_upratani(Some(99), &[], None, drzat), Ziadna);
+            assert_eq!(snimka_pri_upratani(None, &dekoderove, Some(77), drzat, false), Ziadna);
+            assert_eq!(snimka_pri_upratani(Some(99), &dekoderove, Some(77), drzat, false), Ziadna);
+            assert_eq!(snimka_pri_upratani(Some(99), &[], None, drzat, false), Ziadna);
+            // H176 D1: rovina ukazuje snímku, ktorú karta drží za predošlú stanicu – pri stanici (drzat) ostáva
+            assert_eq!(
+                snimka_pri_upratani(Some(99), &dekoderove, None, drzat, true),
+                if drzat { Predosla } else { Ziadna }
+            );
+            assert_eq!(
+                snimka_pri_upratani(None, &dekoderove, None, drzat, true),
+                if drzat { Predosla } else { Ziadna }
+            );
         }
         assert_eq!([Dekoderova(1).slovo(), Kopia.slovo(), Ziadna.slovo()], ["dekoder", "kopia", "ziadna"]);
     }

@@ -2291,6 +2291,13 @@ impl Kms {
         }
     }
 
+    /// **H176 D1, d5:** rovina videa ukazuje nenahradenú snímku predošlej stanice (`drz_snimku` a tento prehrávač
+    /// ešte neukázal vlastnú) – čistý začiatok smie skrývať sivé snímky a upratanie stanice ju nesmie vypnúť.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn drzi_predoslu(&self) -> bool {
+        self.drzana.as_ref().is_some_and(|d| !d.2)
+    }
+
     /// H122: držaná snímka predošlej stanice sa práve uvoľnila po prvej snímke ďalšej – ako dlho bola na obrazovke
     /// (raz; ďalšie volanie `None`).
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
