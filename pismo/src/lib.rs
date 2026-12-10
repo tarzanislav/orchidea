@@ -503,17 +503,23 @@ pub type Farba = u32;
 ///
 /// H84: `#[inline]` – volá sa pre každý bod kreslenia aj z iných balíkov (kreslič, OSD); bez neho sa medzi balíkmi
 /// nevloží a volanie stojí viac ako samotný výpočet.
+///
+/// V každom kanáli `(x · (255 − a) + y · a + 127) / 255`. Bez delenia: v / 255 = (v + 1 + (v >> 8)) >> 8 pre každé
+/// v ≤ 65 534 (tu najviac 255 · 255 + 127) a červená s modrou naraz v dvoch 16-bitových poliach jedného u32
+/// (súčty ≤ 65 407 do susedného poľa nepretečú) – bit po bite to isté (skúška `zmiesaj_ako_delenie`, všetkých
+/// 256³ kombinácií x, y, a).
 #[inline]
 pub fn zmiesaj(p: Farba, f: Farba, a: u8) -> Farba {
     if a == 255 {
         return f;
     }
     let a = a as u32;
-    let kanal = |s: u32| -> u32 {
-        let (x, y) = ((p >> s) & 0xFF, (f >> s) & 0xFF);
-        ((x * (255 - a) + y * a + 127) / 255) << s
-    };
-    kanal(16) | kanal(8) | kanal(0)
+    let na = 255 - a;
+    let rb = (p & 0x00FF_00FF) * na + (f & 0x00FF_00FF) * a + 0x007F_007F;
+    let rb = ((rb + 0x0001_0001 + ((rb >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF;
+    let g = ((p >> 8) & 0xFF) * na + ((f >> 8) & 0xFF) * a + 127;
+    let g = (g + 1 + (g >> 8)) >> 8;
+    rb | g << 8
 }
 
 /// Plátno: obraz v pamäti (0xRRGGBB po riadkoch).
@@ -621,6 +627,39 @@ impl Platno {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// `zmiesaj` = pôvodný vzorec s delením v každom kanáli – všetky x, y, a (256³) v každom kanáli a náhodné
+    /// celé body aj s horným bajtom.
+    #[test]
+    fn zmiesaj_ako_delenie() {
+        let povodny = |p: Farba, f: Farba, a: u8| -> Farba {
+            if a == 255 {
+                return f;
+            }
+            let a = a as u32;
+            let kanal = |s: u32| -> u32 {
+                let (x, y) = ((p >> s) & 0xFF, (f >> s) & 0xFF);
+                ((x * (255 - a) + y * a + 127) / 255) << s
+            };
+            kanal(16) | kanal(8) | kanal(0)
+        };
+        for a in 0..=255u8 {
+            for x in 0..=255u32 {
+                for y in 0..=255u32 {
+                    // tri kanály naraz s rôznymi hodnotami (každá trojica x, y sa objaví v každom kanáli)
+                    let p = x << 16 | (255 - x) << 8 | (x ^ 0x5A);
+                    let f = y << 16 | (y ^ 0xA5) << 8 | (255 - y);
+                    assert_eq!(zmiesaj(p, f, a), povodny(p, f, a), "{p:06x} {f:06x} {a}");
+                }
+            }
+        }
+        let mut st = 7u64;
+        for _ in 0..1_000_000 {
+            st = st.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let (p, f, a) = ((st >> 32) as u32, st as u32, (st >> 24) as u8);
+            assert_eq!(zmiesaj(p, f, a), povodny(p, f, a), "{p:08x} {f:08x} {a}");
+        }
+    }
 
     const ABECEDA: &str = "AÁÄBCČDĎEÉĚFGHIÍJKLĹĽMNŇOÓÔÖPQRŔŘSŠTŤUÚŮÜVWXYÝZŽ\
         aáäbcčdďeéěfghiíjklĺľmnňoóôöpqrŕřsštťuúůüvwxyýzž0123456789.,:;-–+=/()[]<>%°!?\"'_×·•*#…✓✗≈τ";
