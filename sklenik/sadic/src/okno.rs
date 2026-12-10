@@ -1639,6 +1639,9 @@ fn klik_hybrid(hwnd: Hwnd) {
 // H182: obrazy „so S2“ a „bez S2“, nastavenia krabičky zapamätané na tomto PC
 // ---------------------------------------------------------------------------------------------------------------
 
+/// Druh práce „zostavenie obrazov“ (`Stav::druh_prace`; 0–3 zápis, napálenie, formát, kontrola).
+const DRUH_OBRAZY: u8 = 4;
+
 /// Výsledok zostavenia obrazov (z vlákna do okna): v poriadku, riadky bez mien balíkov.
 static VYSLEDOK_OBRAZOV: Mutex<Option<(bool, String)>> = Mutex::new(None);
 
@@ -1662,12 +1665,20 @@ fn klik_obrazy(hwnd: Hwnd) {
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
     let ciel = vedla.join(crate::obraz_s2::PRIECINOK);
-    let otazka = txs(j, "okno.obrazy.potvrd", &[("priecinok", &ciel.display().to_string())]);
+    let mut otazka = txs(j, "okno.obrazy.potvrd", &[("priecinok", &ciel.display().to_string())]);
+    // staré obrazy sa nemažú (v priečinku meraní sa nič nemaže) – len povedať, koľko miesta zaberajú
+    let (stare, bajtov) = crate::obraz_s2::stare_obrazy(&ciel);
+    if stare > 0 {
+        let gb = format!("{:.1}", bajtov as f64 / 1e9);
+        otazka +=
+            &format!("\n\n{}", txs(j, "okno.obrazy.stare", &[("pocet", &stare.to_string()), ("gb", &gb)]));
+    }
     if sprava(hwnd, &otazka, MB_OKCANCEL | MB_ICONINFORMATION) != 1 {
         return;
     }
     s_stavom(|s| {
         s.pracuje = true;
+        s.druh_prace = DRUH_OBRAZY;
         zamkni(s, true);
         // SAFETY: náš ukazovateľ priebehu.
         unsafe {
@@ -2359,9 +2370,11 @@ fn tokeny_po_zapise(hwnd: Hwnd) {
 
 fn klik_zapis(hwnd: Hwnd) {
     // ak práca beží, tlačidlo zápis ruší
-    let Some((pracuje, j)) = s_stavom(|s| (s.pracuje, s.jazyk)) else { return };
+    let Some((pracuje, j, druh)) = s_stavom(|s| (s.pracuje, s.jazyk, s.druh_prace)) else { return };
     if pracuje {
-        if sprava(hwnd, tx(j, "okno.zrusit_zapis"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == 6 {
+        // H188 d5: pri zostavovaní obrazov iná otázka (karta sa nemení)
+        let otazka = tx(j, if druh == DRUH_OBRAZY { "okno.zrusit_obrazy" } else { "okno.zrusit_zapis" });
+        if sprava(hwnd, otazka, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == 6 {
             s_stavom(|s| s.zrus.store(true, Ordering::Relaxed));
         }
         return;
@@ -2452,6 +2465,11 @@ fn hotovo(hwnd: Hwnd) {
                 let druhy = platforma::DRUHY_ODDIEL.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
                 if druhy.contains("NESKOPÍROVAL") {
                     txs(j, "okno.hotovo.ale", &[("co", druhy.rsplit(" · ").next().unwrap_or(&druhy))])
+                } else if druhy.contains("S2 na karte: áno") {
+                    // H182 (H188 D3c): obraz so S2 – jasne, že S2 je na karte
+                    tx(j, "okno.hotovo.s2_ano").to_string()
+                } else if druhy.contains("S2 na karte: nie") {
+                    tx(j, "okno.hotovo.s2_nie").to_string()
                 } else if druhy.contains("hybridný obraz") {
                     txs(j, "okno.hotovo.hybrid", &[("druhy", &druhy)])
                 } else {

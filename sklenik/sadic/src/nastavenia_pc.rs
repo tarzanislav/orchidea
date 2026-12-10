@@ -12,8 +12,10 @@
 //! `api_tokeny::rozober_subor`, KLÍČ ich pri štarte prevezme a súbor hneď prepíše bez tokenov a hesiel); Wi-Fi do
 //! `SKLENIK.TXT` (len kľúč WPA). Okno ich pri štarte načíta do karty Setup – zápis karty ich tak dá na kartu sám.
 //!
-//! Na Linuxe (a v skúškach bez Windows) sa nič neukladá – DPAPI je len vo Windows; skúška šifrovania je
-//! `#[cfg(windows)]` (beží v CI Windows).
+//! Na Linuxe (a v skúškach bez Windows) sa nič neukladá – DPAPI je len vo Windows. Skúška šifrovania
+//! `h182_dpapi_tam_a_spat` je `#[cfg(windows)]` – beží v CI Windows v úlohe Zapisovača (`zostavenie.yml`, krok
+//! „H182 – skúšky Zapisovača vo Windows“, `cargo test -p sklenik-sadic`); tam aj `nastavenia-pc uloz|zobraz|zmaz` a
+//! zápis obrazu „bez S2“ s `nastavenia-pc` na virtuálny disk (H188 D1).
 
 use std::path::PathBuf;
 
@@ -163,6 +165,8 @@ pub fn zmaz() -> Result<bool, String> {
 
 /// [`zmaz`] v priečinku `d`.
 pub fn zmaz_z(d: &std::path::Path) -> Result<bool, String> {
+    // aj zvyšok rozpísaného súboru po výpadku (H188 d8)
+    let _ = std::fs::remove_file(d.join(format!("{SUBOR}.tmp")));
     match std::fs::remove_file(d.join(SUBOR)) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),

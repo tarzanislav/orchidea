@@ -697,6 +697,33 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("okno.obrazy", "Sestavit obrazy", "Zostaviť obrazy", "Build images"),
     (
+        "okno.obrazy.stare",
+        "Ve složce OBRAZY je {pocet} starších obrazů ({gb} GB). Zapisovač je nemaže – pokud je nepotřebujete, smažte \
+         je sami.",
+        "V priečinku OBRAZY je {pocet} starších obrazov ({gb} GB). Zapisovač ich nemaže – ak ich nepotrebujete, \
+         zmažte ich sami.",
+        "The OBRAZY folder has {pocet} older images ({gb} GB). The Writer does not delete them – if you do not need \
+         them, delete them yourself.",
+    ),
+    (
+        "okno.zrusit_obrazy",
+        "Zrušit sestavování obrazů? Rozpracovaný obraz se smaže, karta se nemění.",
+        "Zrušiť zostavovanie obrazov? Rozpracovaný obraz sa zmaže, karta sa nemení.",
+        "Cancel building the images? The unfinished image is deleted, no card is changed.",
+    ),
+    (
+        "okno.hotovo.s2_ano",
+        "✓ Hotovo – karta je zapsaná a ověřená. S2 na kartě: ano (dlaždice na Domově).",
+        "✓ Hotovo – karta je zapísaná a overená. S2 na karte: áno (dlaždica na Domove).",
+        "✓ Done – the card is written and verified. S2 on the card: yes (tile on Home).",
+    ),
+    (
+        "okno.hotovo.s2_nie",
+        "✓ Hotovo – karta je zapsaná a ověřená. S2 na kartě: ne (obraz bez S2).",
+        "✓ Hotovo – karta je zapísaná a overená. S2 na karte: nie (obraz bez S2).",
+        "✓ Done – the card is written and verified. S2 on the card: no (image without S2).",
+    ),
+    (
         "okno.obrazy.potvrd",
         "Zapisovač z vybraného obrazu ORCHIDEA sestaví dva soubory .img s 2. oddílem – „so S2“ (dlaždice S2 na Domově: \
          hybrid s nejnovějším soukromým doplňkem ze složky DOPLNKY) a „bez S2“ – do složky:\n{priecinok}\n\nJméno a ikona S2/S3 ze složky měření \

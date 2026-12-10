@@ -94,7 +94,8 @@ const POMOC: &str = "ORCHIDEA Zapisovač (SADIČ) – zápis kariet ORCHIDEA OS,
   sadic krabicka hladaj [adresa…]                nájde krabičky v domácej sieti (aj na zadanej adrese)
   sadic krabicka nacitaj <adresa> <kód z TV>     čo krabička dovolí nastaviť (len mená polí, bez hodnôt)
   sadic krabicka uloz <adresa> <kód z TV>        uloží riadky id=hodnota zo štandardného vstupu (napr. tmdb=…)
-  sadic nastavenia-pc uloz|zobraz|zmaz           nastavenia krabičky na tomto PC (šifrované DPAPI, len Windows)
+  sadic nastavenia-pc uloz|zobraz|zmaz           nastavenia krabičky na tomto PC (šifrované DPAPI, len Windows;
+                                                 uloz zlúči riadky id=hodnota so zapamätanými, id= pole zmaže)
   sadic zapis <obraz> <disk> [nast.] nastavenia-pc   zapíše kartu aj s nimi (API-TOKENY.TXT na 1. oddiel)
 
   ROZŠÍRENÉ
@@ -129,7 +130,8 @@ const POMOC_EN: &str = "ORCHIDEA Writer (Zapisovač, SADIČ) – writes ORCHIDEA
   sadic krabicka hladaj [address…]               finds boxes on the home network (also at a given address)
   sadic krabicka nacitaj <address> <TV code>     what the box allows to set (field names only, no values)
   sadic krabicka uloz <address> <TV code>        saves id=value lines from standard input (e.g. tmdb=…)
-  sadic nastavenia-pc uloz|zobraz|zmaz           box settings on this PC (encrypted with DPAPI, Windows only)
+  sadic nastavenia-pc uloz|zobraz|zmaz           box settings on this PC (encrypted with DPAPI, Windows only;
+                                                 uloz merges id=value lines with the remembered ones, id= clears)
   sadic zapis <image> <drive> [sett.] nastavenia-pc  writes the card with them (API-TOKENY.TXT on the 1st partition)
 
   ADVANCED
@@ -305,6 +307,10 @@ fn zostav_obraz(cesta: &str, zvysok: &[&str]) -> Vysledok<()> {
         _ => vec![obraz_s2::Variant::SoS2, obraz_s2::Variant::BezS2],
     };
     let teraz = oddiely::teraz() as i64;
+    let stare = obraz_s2::riadok_starych(&ciel);
+    if !stare.is_empty() {
+        println!("{stare}");
+    }
     let mut chyby = Vec::new();
     for v in varianty {
         let z = obraz_s2::Ziadost {
@@ -353,7 +359,8 @@ fn prikaz_nastavenia_pc(prikaz: &str) -> Vysledok<()> {
         "uloz" => {
             let mut vstup = String::new();
             std::io::stdin().read_to_string(&mut vstup)?;
-            let mut h = Hodnoty::default();
+            // H188 d7: zlúči so zapamätanými (prázdne `id=` pole zmaže)
+            let mut h: Hodnoty = nastavenia_pc::nacitaj().map_err(|e| Chyba(1, e))?.unwrap_or_default();
             for r in vstup.lines().map(str::trim).filter(|r| !r.is_empty() && !r.starts_with('#')) {
                 let (k, v) =
                     r.split_once('=').ok_or_else(|| Chyba(1, "riadok bez = (tvar id=hodnota)".into()))?;
@@ -834,6 +841,9 @@ mod platforma {
             None
         };
         let dlzka = s_druhym.as_ref().map_or(dlzka, |o| o.dlzka_prveho);
+        // zdroj súborov 2. oddielu: rozbalený obraz so zoznamom (aj zo ZIP-u – H188 d9), inak zadaný súbor (ZIP s HYBRID/)
+        let zdroj_druheho =
+            if s_druhym.is_some() { cesta.clone() } else { std::path::PathBuf::from(u.obraz) };
         // H165: meno a ikona dlaždíc S2 a S3 z priečinka meraní (`_domov` vedľa Zapisovača, len čítanie) – na čerstvý
         // 2. oddiel tým istým zápisom ako hybridný obraz
         let domov =
@@ -860,6 +870,11 @@ mod platforma {
         // úplný a karta musí uniesť celý oddiel; zapíše sa a overí presne súbor obrazu ako doteraz
         if orchidea {
             over_rozmery(&mut f, dlzka, d.velkost)?;
+        }
+        // H182 (H188 D3a): zdroj má súbory na 2. oddiel (S2, pamäť Domova) – karta ho musí uniesť, inak sa nič nezapíše
+        if u.zapisovat && orchidea && zip::zdroj_druheho(&zdroj_druheho).0 > 0 {
+            let koniec = crate::obraz_s2::koniec_prveho(&mut f).unwrap_or(0);
+            crate::obraz_s2::over_miesto_karty(koniec, d.velkost).map_err(|e| Chyba(2, e))?;
         }
         if u.zapisovat && !potvrd(&d) {
             return Err(Chyba(2, "nepotvrdené – nič sa nezapísalo".into()));
@@ -918,11 +933,11 @@ mod platforma {
         // – až po úspešnom overení obrazu a pred tým, ako Windows znovu prečíta tabuľku oddielov
         // R278: ZIP karty môže niesť aj súbory pre druhý oddiel (priečinok HYBRID/ – hybridný obraz); zapíšu sa a
         // skontrolujú ešte pred záznamom oddielu v tabuľke – kartu s hybridom vlastník zapíše jedným zápisom
-        let (druhy, domov_riadok) = match (u.zapisovat && orchidea && skutocny == ocakavany).then(|| {
-            druhy_oddiel(&mut zariadenie, &d, std::path::Path::new(u.obraz), domov.as_ref(), priebeh)
-        }) {
-            Some((t, r)) => (Some(t), Some(r)),
-            None => (None, None),
+        let (druhy, domov_riadok, chyba_druheho) = match (u.zapisovat && orchidea && skutocny == ocakavany)
+            .then(|| druhy_oddiel(&mut zariadenie, &d, &zdroj_druheho, domov.as_ref(), priebeh))
+        {
+            Some((t, r, c)) => (Some(t), Some(r), c),
+            None => (None, None, None),
         };
         if let Ok(mut g) = DRUHY_ODDIEL.lock() {
             *g = druhy.clone();
@@ -932,7 +947,7 @@ mod platforma {
         }
         // H182: nastavenia z PC (API-TOKENY.TXT) na 1. oddiel – len na overený obraz, pred ohlásením oddielov
         let riadok_tokenov = match tokeny {
-            Some(t) if u.zapisovat && orchidea && skutocny == ocakavany => {
+            Some(t) if u.zapisovat && orchidea && skutocny == ocakavany && chyba_druheho.is_none() => {
                 Some(tokeny_na_kartu(&mut zariadenie, t))
             }
             _ => None,
@@ -950,6 +965,16 @@ mod platforma {
                 1,
                 format!("OVERENIE ZLYHALO: na disku je iný obsah{kde} (karta môže byť poškodená)"),
             ));
+        }
+        // H182 (H188 D3b): súbory na 2. oddiel (S2, pamäť Domova) sa nezapísali – záznam oddielu sa nezapísal, karta
+        // nie je hotová (chyba, nie „Hotovo“)
+        if let Some(e) = chyba_druheho {
+            let znova = if e.contains("zapíšte znova") {
+                String::new()
+            } else {
+                " – kartu zapíšte znova".into()
+            };
+            return Err(Chyba(1, format!("KARTA NIE JE HOTOVÁ: 2. oddiel sa nezapísal – {e}{znova}")));
         }
         if u.zapisovat && orchidea {
             zapis_do_zoznamu(
@@ -1042,19 +1067,21 @@ mod platforma {
     /// ([`zip::druhy_oddiel_s_hybridom`] – spoločný kód so skúškou v CI). Vráti popis do zoznamu zapísaných kariet
     /// a do okna; chyba nezhodí zápis karty (obraz je už zapísaný a overený). H165: tým istým zápisom aj pamäť
     /// `_domov` (meno a ikona dlaždíc S2 a S3 – [`crate::domov_karta`]); druhý riadok = výsledok pre ňu.
+    /// H182: tretia hodnota = chyba, pre ktorú karta nie je hotová ([`zip::DruhyOddiel::chyba`]).
     fn druhy_oddiel(
         zariadenie: &mut Disk,
         d: &InfoDisku,
         obraz: &std::path::Path,
         domov: Option<&crate::domov_karta::DomovZPc>,
         priebeh: &mut dyn FnMut(Faza, u64, u64),
-    ) -> (String, String) {
+    ) -> (String, String, Option<String>) {
         use crate::domov_karta as dk;
         use sklenik_korene::oddiel;
         if zariadenie.sektor != 512 {
             let t = format!("druhý oddiel nie – sektor {} B", zariadenie.sektor);
             let r = dk::riadok_zapisu_obrazu(domov, Err(t.as_str()), None);
-            return (t, r);
+            let c = (zip::zdroj_druheho(obraz).0 > 0).then(|| t.clone());
+            return (t, r, c);
         }
         let (dalsie, chyba_domova) = match dk::subory_pre_obraz(domov) {
             Ok(v) => (v, None),
@@ -1072,6 +1099,8 @@ mod platforma {
             &mut |h, n| priebeh(Faza::Kopirovanie, h, n),
             &mut |p| p.d.dokonci(),
         );
+        // H182 (H188 D3): chyba, pre ktorú karta nie je hotová, a či je S2 na karte – pred rozobratím výsledku
+        let (chyba, z_obrazu, s2) = (v.chyba(), v.z_obrazu, v.s2);
         let vysledok_domova = chyba_domova.map(Err).or(v.dalsie);
         let domov_riadok = dk::riadok_zapisu_obrazu(
             domov,
@@ -1083,7 +1112,7 @@ mod platforma {
             Err(e) => format!("druhý oddiel nie – {e}"),
         };
         // H182: obraz so S2 / bez S2 – súbory zo zoznamu obrazu (pri S2 s hybridným obrazom)
-        let co = if v.z_obrazu { "súbory z obrazu" } else { "hybridný obraz" };
+        let co = if z_obrazu { "súbory z obrazu" } else { "hybridný obraz" };
         match v.hybrid {
             None => {}
             Some(Ok((n, b))) => {
@@ -1093,10 +1122,18 @@ mod platforma {
                     disk::velkost(b)
                 )
             }
-            Some(Err(e)) if v.z_obrazu => t += &format!(" · SÚBORY Z OBRAZU SA NESKOPÍROVALI – {e}"),
+            Some(Err(e)) if z_obrazu => t += &format!(" · SÚBORY Z OBRAZU SA NESKOPÍROVALI – {e}"),
             Some(Err(e)) => t += &format!(" · HYBRIDNÝ OBRAZ SA NESKOPÍROVAL – {e}"),
         }
-        (t, domov_riadok)
+        // H182 (H188 D3c): pri obraze so zoznamom jasne, či je S2 na karte
+        if z_obrazu && chyba.is_none() {
+            t += if s2 {
+                " · S2 na karte: áno (dlaždica na Domove)"
+            } else {
+                " · S2 na karte: nie (obraz bez S2)"
+            };
+        }
+        (t, domov_riadok, chyba)
     }
 
     /// R247: kľúč domácnosti (zberač meraní) – uložený, alebo pri zápise nový zo systémového generátora.
@@ -1200,8 +1237,19 @@ mod platforma {
         if let Some(t) = DRUHY_ODDIEL.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat) {
             println!("{t}");
         }
-        if let Some(t) = NASTAVENIA_KARTY.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat) {
+        let nastavenia = NASTAVENIA_KARTY.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat);
+        if let Some(t) = &nastavenia {
             println!("{t}");
+        }
+        // H182 (H188 d6): nastavenia z PC chcené, ale nie sú na karte → chyba (návratový kód 1)
+        if zapisovat && tokeny.is_some() && !nastavenia.as_deref().is_some_and(|t| !t.contains("NEZAPÍSANÉ"))
+        {
+            return Err(Chyba(
+                1,
+                "nastavenia z PC (API-TOKENY.TXT) na karte NIE SÚ – obraz nie je ORCHIDEA OS alebo zápis zlyhal; \
+                 použite kartu Nastavenie krabičky (Setup)"
+                    .into(),
+            ));
         }
         if zapisovat {
             println!("Kartu môžete vybrať a vložiť do Raspberry Pi.");

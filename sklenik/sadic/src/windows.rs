@@ -130,12 +130,16 @@ fn dpapi(data: &[u8], chran: bool) -> io::Result<Vec<u8>> {
     if ok == 0 || vystup.data.is_null() {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: systém vrátil blok s dĺžkou `vystup.dlzka`; po skopírovaní ho uvoľní LocalFree (jediný vlastník).
+    // SAFETY: systém vrátil blok s dĺžkou `vystup.dlzka`; po skopírovaní ho vynuluje (H188 d8 – otvorený text nemá
+    // ostať v pamäti) a uvoľní LocalFree (jediný vlastník).
     let v = unsafe {
-        let v = std::slice::from_raw_parts(vystup.data, vystup.dlzka as usize).to_vec();
+        let blok = std::slice::from_raw_parts_mut(vystup.data, vystup.dlzka as usize);
+        let v = blok.to_vec();
+        blok.fill(0);
         LocalFree(vystup.data.cast());
         v
     };
+    vstup_kopia.fill(0);
     Ok(v)
 }
 

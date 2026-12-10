@@ -25,7 +25,12 @@
 //! **Zápis takého obrazu Zapisovačom** ([`rozpoznaj`]): zapíše sa a bajt po bajte overí len prvý oddiel (po koniec
 //! použitej časti – A19) so **zmazaným záznamom druhého oddielu** v MBR; druhý oddiel sa potom vytvorí **cez celú
 //! kartu** ako pri ZIP-e s hybridom (R278) a súbory zo zoznamu sa doň skopírujú zo súboru obrazu, každý skontrolovaný
-//! čítaním (CRC-32). Iný program (Rufus, Etcher) zapíše obraz bit po bite – karta má malý druhý oddiel a funguje.
+//! čítaním (CRC-32). Iný program (Rufus, Etcher) zapíše obraz bit po bite – karta má len malý druhý oddiel (obsah +
+//! 64 MiB): obraz „bez S2“ funguje, **S2 nie** (hybrid potrebuje na dátový obraz ≥ 320 MiB voľných, `klic/src/hybrid.rs`
+//! – dlaždica by sa ukázala, ale hybrid by sa nespustil). Obraz „so S2“ zapisujte len Zapisovačom.
+//!
+//! **Staré obrazy sa nemažú** (v priečinku meraní sa nič nemaže) – okno a výstup príkazu povedia, koľko miesta
+//! zaberajú ([`stare_obrazy`]); zmaže ich vlastník sám.
 //!
 //! **Tokeny, heslá ani adresy v obraze nikdy nie sú** – nastavenia z PC idú na kartu až pri zápise
 //! ([`crate::nastavenia_pc`]). Do výstupu a okna len počty a veľkosti – mená balíkov a aplikácií nie.
@@ -113,6 +118,8 @@ pub struct Zostavene {
     pub balikov_v_doplnkoch: usize,
     pub domov: bool,
     pub odtlacok: String,
+    /// ZIP karty s hybridom, z ktorého je obraz Debianu (meno a dátum súboru; pri „bez S2“ nič)
+    pub zip_hybridu: Option<String>,
 }
 
 impl Zostavene {
@@ -133,7 +140,23 @@ impl Zostavene {
             },
             if self.domov { ", meno a ikona S2/S3 z priečinka meraní" } else { "" },
             &self.odtlacok[..self.odtlacok.len().min(16)]
-        )
+        ) + &self.zip_hybridu.as_ref().map(|z| format!(" · Debian zo ZIP-u {z}")).unwrap_or_default()
+    }
+}
+
+/// Meno a dátum ZIP-u (napr. „sklenik-rpi-hybrid.zip z 9. 12. 2026 18:50“) – nech je vidno, z ktorého dňa je Debian.
+fn popis_zipu(p: &Path) -> String {
+    let meno = p.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
+    match std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+    {
+        Some(d) => {
+            let (r, m, den, h, mi) = sklenik_korene::cas::miestny(d.as_secs() as i64);
+            format!("{meno} z {den}. {m}. {r} {h}:{mi:02}")
+        }
+        None => meno,
     }
 }
 
@@ -188,6 +211,55 @@ pub struct ObrazSDruhym {
     pub zaplata_mbr: sklenik_karta::Zaplata,
     /// súbory na skopírovanie na nový druhý oddiel (bez zoznamu)
     pub subory: Vec<PolozkaObrazu>,
+    /// koniec prvého oddielu (bajty) – za ním musí byť na karte miesto na 2. oddiel ([`over_miesto_karty`])
+    pub koniec_prveho: u64,
+    /// obraz „so S2“ (`variant=` v zozname)
+    pub so_s2: bool,
+}
+
+/// Koniec prvého oddielu obrazu podľa MBR (bajty), `None` = nie je MBR.
+pub fn koniec_prveho<R: Read + Seek>(f: &mut R) -> Option<u64> {
+    let z = oddiel::zaznamy(&oddiel::citaj_sektor(f, 0).ok()?)?;
+    Some((u64::from(z[0].zaciatok) + u64::from(z[0].dlzka)) * oddiel::SEKTOR)
+}
+
+/// **H182 (H188 D3a):** unesie karta s `velkost` bajtmi za prvým oddielom (koniec `koniec_prveho`) druhý oddiel? Zapisovač
+/// ho vytvára cez zvyšok karty, najmenej 2 GiB (`korene::oddiel::NAJMENEJ_SEKTOROV`). Chyba = nič nezapisovať.
+pub fn over_miesto_karty(koniec_prveho: u64, velkost: u64) -> Result<(), String> {
+    let zarovnanie = ZAROVNANIE * oddiel::SEKTOR;
+    let treba = koniec_prveho.div_ceil(zarovnanie) * zarovnanie + oddiel::NAJMENEJ_SEKTOROV * oddiel::SEKTOR;
+    if velkost < treba {
+        return Err(format!(
+            "na karte nie je miesto na 2. oddiel so S2 a pamäťou Domova: karta má {} MB, treba aspoň {} MB – \
+             použite väčšiu kartu (nič sa nezapísalo)",
+            velkost / 1_000_000,
+            treba.div_ceil(1_000_000)
+        ));
+    }
+    Ok(())
+}
+
+/// Staré obrazy v priečinku `ciel` (počet a bajty súborov `.img`) – Zapisovač ich nemaže, len o nich povie.
+pub fn stare_obrazy(ciel: &Path) -> (usize, u64) {
+    std::fs::read_dir(ciel)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("img")))
+        .filter_map(|e| e.metadata().ok().filter(std::fs::Metadata::is_file).map(|m| m.len()))
+        .fold((0, 0), |(n, b), d| (n + 1, b + d))
+}
+
+/// Riadok o starých obrazoch (prázdny, keď nie sú) – pre výstup príkazu.
+pub fn riadok_starych(ciel: &Path) -> String {
+    match stare_obrazy(ciel) {
+        (0, _) => String::new(),
+        (n, b) => format!(
+            "V priečinku {PRIECINOK} je {n} starších obrazov ({:.1} GB) – Zapisovač ich nemaže; ak ich nepotrebujete, \
+             zmažte ich sami.",
+            b as f64 / 1e9
+        ),
+    }
 }
 
 /// **Je to obraz so zoznamom [`OBSAH`] na druhom oddiele?** `None` = nie (obyčajný obraz – zapíše sa celý ako
@@ -237,6 +309,8 @@ fn over_obsah<R: Read + Seek>(f: &mut R, z: &[oddiel::Zaznam; 4], t: &str) -> Re
         dlzka_prveho,
         zaplata_mbr: sklenik_karta::Zaplata { posun: 462, data: vec![0u8; 16] },
         subory,
+        koniec_prveho: (u64::from(z[0].zaciatok) + u64::from(z[0].dlzka)) * oddiel::SEKTOR,
+        so_s2: t.lines().any(|r| r.trim() == format!("variant={}", Variant::SoS2.text())),
     })
 }
 
@@ -517,13 +591,8 @@ pub fn zostav(
         if zrus.load(Ordering::Relaxed) {
             return "zrušené".to_string();
         }
-        // mená súkromných doplnkov do správy nejdú
-        subory
-            .iter()
-            .filter(|(c, _, _)| c.starts_with("HYBRID/doplnky/"))
-            .fold(format!("druhý oddiel: {e}"), |t, (c, _, _)| {
-                t.replace(c.as_str(), "HYBRID/doplnky/(súkromný doplnok)")
-            })
+        // mená súkromných balíkov do správy nejdú (H188 D2)
+        crate::zip::bez_mien_balikov(&format!("druhý oddiel: {e}"), subory.iter().map(|(c, _, _)| c.as_str()))
     })?;
     for (i, p) in polozky.iter_mut().enumerate() {
         p.posun = posuny[i];
@@ -587,6 +656,7 @@ pub fn zostav(
         balikov_v_doplnkoch,
         domov: ma_domov,
         odtlacok: hs.dokonci().to_string(),
+        zip_hybridu: (z.variant == Variant::SoS2).then(|| popis_zipu(zip_hybridu)),
     })
 }
 
@@ -661,6 +731,35 @@ mod skusky {
                 SeekFrom::Start(n) => self.f.seek(SeekFrom::Start(self.zaklad + n)).map(|x| x - self.zaklad),
                 _ => Err(std::io::Error::other("len od začiatku")),
             }
+        }
+    }
+
+    /// „Karta“, ktorá odmietne zápis obsahu balíka S2 (sektor plný bajtov 9 – syntetický .deb v skúške).
+    struct Odmietne {
+        f: File,
+    }
+
+    impl Read for Odmietne {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            self.f.read(b)
+        }
+    }
+
+    impl Write for Odmietne {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if b.len() >= 512 && b[..512].iter().all(|&x| x == 9) {
+                return Err(std::io::Error::other("I/O chyba karty (skúška)"));
+            }
+            self.f.write(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.f.flush()
+        }
+    }
+
+    impl Seek for Odmietne {
+        fn seek(&mut self, p: SeekFrom) -> std::io::Result<u64> {
+            self.f.seek(p)
         }
     }
 
@@ -954,9 +1053,55 @@ mod skusky {
             &mut |_, _| {},
             &mut |d| d.sync_all(),
         );
+        assert!(v3.chyba().is_some() && v3.oddiel.is_err(), "H188 D3b: karta nie je hotová");
         let e = v3.hybrid.unwrap().unwrap_err();
         assert!(e.contains("CRC-32") && e.contains("debian13-arm64.sqfs"), "{e}");
-        drop((f, g, karta3));
+        assert_eq!(
+            oddiel::zaznamy(&oddiel::citaj_sektor(&mut karta3, 0).unwrap()).unwrap()[1],
+            oddiel::Zaznam::default(),
+            "H188 D3b: záznam 2. oddielu s neúplným obsahom sa nezapísal"
+        );
+        drop(karta3);
+        std::fs::remove_file(k.join("karta3.img")).unwrap();
+        // H188 D2: karta odmietne zápis balíka S2 – meno balíka nie je v žiadnej chybe; záznam 2. oddielu nie je
+        {
+            let mut w = std::fs::OpenOptions::new().write(true).open(&so.cesta).unwrap();
+            w.seek(SeekFrom::Start(sqfs_v_obraze.posun + 1000)).unwrap();
+            w.write_all(&[sqfs[1000]]).unwrap();
+        }
+        let mut karta4 = Odmietne { f: karta_s("karta4.img") };
+        karta4.f.write_all(&prvy).unwrap();
+        let v4 = crate::zip::druhy_oddiel_s_hybridom(
+            &mut karta4,
+            KARTA / 512,
+            0x1820_0004,
+            &so.cesta,
+            &[],
+            t,
+            &mut |_, _| {},
+            &mut |d| d.f.sync_all(),
+        );
+        let chyby = format!("{:?} {:?} {:?} {:?}", v4.oddiel, v4.hybrid, v4.dalsie, v4.chyba());
+        assert!(chyby.contains(crate::zip::BALIK_S2) && chyby.contains("zapíšte znova"), "{chyby}");
+        assert!(!chyby.contains(".deb") && !chyby.contains("druha-apka"), "meno balíka v chybe: {chyby}");
+        assert_eq!(
+            oddiel::zaznamy(&oddiel::citaj_sektor(&mut karta4.f, 0).unwrap()).unwrap()[1],
+            oddiel::Zaznam::default()
+        );
+        drop(karta4);
+        std::fs::remove_file(k.join("karta4.img")).unwrap();
+        // H188 D3c: zdroj 2. oddielu – „so S2“ má S2, „bez S2“ nie; D3a: malá karta sa odmietne vopred
+        assert_eq!(crate::zip::zdroj_druheho(&so.cesta), (4, true));
+        assert_eq!(crate::zip::zdroj_druheho(&bez.cesta), (1, false));
+        assert_eq!(crate::zip::zdroj_druheho(&iba_img), (0, false));
+        assert!(over_miesto_karty(o.koniec_prveho, 3 << 30).unwrap_err().contains("väčšiu kartu"));
+        assert!(over_miesto_karty(o.koniec_prveho, KARTA).is_ok());
+        assert!(o.so_s2 && !rozpoznaj(&mut g).unwrap().unwrap().so_s2);
+        // staré obrazy sa nemažú, len spočítajú
+        let (n, b) = stare_obrazy(&ciel);
+        assert_eq!((n, b), (2, so.velkost + bez.velkost));
+        assert!(riadok_starych(&ciel).contains("2 starších obrazov"));
+        drop((f, g));
         let _ = std::fs::remove_dir_all(&k);
     }
 
