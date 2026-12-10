@@ -22,6 +22,11 @@ a FILM_ZVUK (H146), `S3: náhľady`, `PLAGATY … nahlad=`, `plagáty: … vlaki
 `TV PANIKA` (H153/H156), titulky S3 (H154), `FILM_CHLAD … dno_jadier rozbeh_vyn hladovanie_vyn` a zmeny strážcu
 „ďalší film rovnakého druhu“ (H133/H139/H141), `FILM_SPANOK zdroj=`, `FILM_DRZANIE … snimka=kopia` (H136/H141).
 
+H171/H176 (10. 12.): `FILM_START` (rozpis štartu), `FILM_CISTY_ZACIATOK` (sivé snímky dekodéra skryté pod snímkou
+predošlej stanice, dôvod, `citanie_us`), `hore=` vo FILM_ZACIATOK_OBRAZU (biely pásik hore, bod 36), `FILM_CHLAD …
+osd_vyn strop_ucinku` a rozhodnutia `osd`/`overuje`/`bez_ucinku`/`zvysenie_nepomohlo`, zmena strážcu „zvýšenie
+nepomohlo“; kľúčové otázky 10–12.
+
 Súkromie: vypisujú sa len čísla, slová z pevného slovníka a číslo krabičky – nikdy adresy, tokeny, mená titulov
 ani id krabičiek (MAC). Voľný text (FILM_CHYBA, dôvody) prechádza cez `bezpecny_text`. Súbor sa len číta – nástroj
 nič nezapisuje (ani do ZBER_MERANI).
@@ -240,6 +245,8 @@ def druh_zmeny_strazcu(dovod):
         return "úsek na dne bez vynechaných – 1 jadro"
     if dovod.startswith("zhoršenie"):
         return "zhoršenie"
+    if dovod.startswith("zvýšenie nepomohlo"):
+        return "zvýšenie nepomohlo – späť (H171)"
     if dovod.startswith("predpoveď"):
         return "predpoveď"
     if dovod.startswith("pokoj"):
@@ -373,6 +380,9 @@ class Rozbor:
         self.zvuk_hls = []  # (ts, film, druh, hodnota)
         self.jazyk = []  # (ts, film, text)
         self.zaciatky_obrazu = []  # (ts, film, polia, text vzoriek)
+        self.film_start = []  # (ts, film, polia) – H171 FILM_START (rozpis štartu)
+        self.cisty_zaciatok = []  # (ts, film, polia) – H171 FILM_CISTY_ZACIATOK (sivé snímky dekodéra skryté)
+        self.nepomohlo = []  # (ts, film, dôvod) – H171 strážca „zvýšenie nepomohlo“
         self.obrazovky = []  # (ts, film, polia)
         self.brana_bez_obrazu = []
         self.prepnutia_prva = []  # (ts, ms)
@@ -582,6 +592,8 @@ class Rozbor:
         self.strazca_druhy.append((ts, f.cislo if f else None, druh_zmeny_strazcu(m.group(3))))  # druh z celého textu
         if dovod.startswith("zhoršenie"):
             self.zhorsenia.append((ts, f.cislo if f else None, strop, jadra, dovod))
+        elif dovod.startswith("zvýšenie nepomohlo"):
+            self.nepomohlo.append((ts, f.cislo if f else None, dovod))
 
     def _film(self, ts, t):
         tag = t.split(" ", 1)[0]
@@ -670,6 +682,12 @@ class Rozbor:
             self.zaciatky_obrazu.append((ts, cf, p, m.group(1) if m else ""))
             if f:
                 f.zaciatok_obrazu = p
+        elif tag == "FILM_START":
+            # H171: rozpis štartu – otvorené, dekodér, zmena zdroja, prvá dekódovaná, prvý obraz (ms), sivé skryté
+            self.film_start.append((ts, cf, p))
+        elif tag == "FILM_CISTY_ZACIATOK":
+            # H171/H176: sivé snímky dekodéra skryté na začiatku stanice, dôvod otvorenia a čas čítania dmabuf
+            self.cisty_zaciatok.append((ts, cf, p))
         elif tag == "FILM_SW":
             if f:
                 f.sw.append((ts, p))
@@ -979,6 +997,29 @@ def vzorky_obrazu(text):
         y5, y50, y95, s = (cele(x) for x in casti)
         out.append((cele(ms), y5, y50, y95, s, osd, False))
     return out
+
+
+# H171 (bod 36 – „tenký biely pásik úplne hore“): prahy [H] – vzorka má pásik v snímke dekodéra, keď je medián
+# jasu prvých dvoch riadkov (`hore=`) aspoň 200 a aspoň o 80 kódov nad mediánom celej snímky (y50)
+PASIK_HORE_JAS = 200
+PASIK_HORE_NAD_Y50 = 80
+
+
+def pasik_hore(vzorky, hore_text):
+    """`hore=128,235,-,…` k vzorkám v rovnakom poradí → (vzoriek s pásikom, platných vzoriek, text hodnôt);
+    bez poľa `hore` (verzia pred H171) → None."""
+    if hore_text is None:
+        return None
+    hodnoty = hore_text.split(",") if hore_text else []
+    s_pasikom = platnych = 0
+    for v, h in zip(vzorky, hodnoty):
+        jas = cele(h)
+        if v[6] or jas is None or v[2] is None:
+            continue
+        platnych += 1
+        if jas >= PASIK_HORE_JAS and jas - v[2] >= PASIK_HORE_NAD_Y50:
+            s_pasikom += 1
+    return s_pasikom, platnych, hore_text
 
 
 # prahy [H] k pravidlám `zaciatok_obrazu.rs`: „s blízko 0“ = sýtosť najviac 4; „y5 vysoko“ = nad 40; „úzke y5–y95“ =
@@ -1372,7 +1413,9 @@ def vypis_filmu(f):
                  f"{bezpecne_slovo(posl.get('rozhodnutie', '?'))}"
                  + (f", dno jadier {posl.get('dno_jadier')}, úsekov s vynechanými – rozbeh "
                     f"{posl.get('rozbeh_vyn', '?')}, hladovanie {posl.get('hladovanie_vyn', '?')}"
-                    if "dno_jadier" in posl else ""))
+                    if "dno_jadier" in posl else "")
+                 + (f", OSD {posl.get('osd_vyn')}, strop účinku {posl.get('strop_ucinku', '-')}"
+                    if "osd_vyn" in posl else ""))
         roz = {}
         for _, p in f.chlad:
             k = bezpecne_slovo(p.get("rozhodnutie", "?"))
@@ -1493,7 +1536,20 @@ def vypis_strazcu(r, filmy):
                   + (f" (film {hl[1]})" if hl[0] else ""))
         else:
             t += "; dno_jadier/rozbeh_vyn/hladovanie_vyn – nie sú (verzia pred H139)"
+        osd = [(cele(p.get("osd_vyn")) or 0, c) for c, p in chlad if "osd_vyn" in p]
+        if osd:
+            najv = max(osd, key=lambda x: x[0])
+            ucinok = sorted({(c, p["strop_ucinku"]) for c, p in chlad
+                             if p.get("strop_ucinku") not in (None, "-")}, key=lambda x: str(x))
+            t += (f"; úsekov s vynechanými vysvetlených kolom OSD najviac {najv[0]}"
+                  + (f" (film {najv[1]})" if najv[0] else "")
+                  + ("; strop účinku (zvýšenie nepomohlo) " + ", ".join(f"film {c} úroveň {u}" for c, u in ucinok)
+                     if ucinok else "; strop účinku nikde"))
         o.append(t)
+    if r.nepomohlo:
+        o.append(f"- zvýšenie nepomohlo (H171/H176 – úroveň späť): {len(r.nepomohlo)}× – " + "; ".join(
+            f"{hm(ts)} film {cf or '–'}: {bezpecny_text(d, 220)}" for ts, cf, d in r.nepomohlo[:6])
+                 + (" …" if len(r.nepomohlo) > 6 else ""))
     if o:
         o.append("")
     return o
@@ -1681,9 +1737,12 @@ def vypis_obrazu(r, filmy):
     if r.brana_lehota_i:
         o.append(f"- FILM_BRANA_LEHOTA_I vypnuta: {len(r.brana_lehota_i)}× – " + ", ".join(
             f"{hm(ts)} film {cf or '–'} dôvod {d}" for ts, cf, d in r.brana_lehota_i[:10]))
+    o += vypis_startu(r)
     o.append("")
     if r.zaciatky_obrazu:
-        o.append("FILM_ZACIATOK_OBRAZU (vzorky `ms:y5/y50/y95/sýtosť`, `o` = OSD; verdikt podľa pravidiel H127 [H]):")
+        o.append("FILM_ZACIATOK_OBRAZU (vzorky `ms:y5/y50/y95/sýtosť`, `o` = OSD; verdikt podľa pravidiel H127 [H]; "
+                 f"hore = jas prvých dvoch riadkov, pásik = hore ≥ {PASIK_HORE_JAS} a o ≥ {PASIK_HORE_NAD_Y50} nad "
+                 "y50 [H]):")
         o.append("")
         riadky = []
         for ts, cf, p, text in r.zaciatky_obrazu:
@@ -1692,13 +1751,56 @@ def vypis_obrazu(r, filmy):
                 f"{v[0]}:chyba" if v[6] else f"{v[0]}:{v[1]}/{v[2]}/{v[3]}/{v[4]}{'o' if v[5] else ''}" for v in vz
             )
             film = next((f for f in filmy if f.cislo == cf), None)
+            ph = pasik_hore(vz, p.get("hore"))
+            hore = "–" if ph is None else (ph[2] + (f" (pásik {ph[0]}/{ph[1]})" if ph[0] else ""))
             riadky.append([hm(ts), cf or "–", film.nazov_zdroja() if film else "–",
                            bezpecne_slovo(p.get("hlavna", "-")), bezpecne_slovo(p.get("farba", "-")),
-                           kratke, vyhodnot_zaciatok(p.get("hlavna"), vz)])
-        o += tabulka(["čas", "film", "zdroj", "hlavná", "farba z/p/m/rozsah", "vzorky", "verdikt"], riadky)
+                           kratke, hore, vyhodnot_zaciatok(p.get("hlavna"), vz)])
+        o += tabulka(["čas", "film", "zdroj", "hlavná", "farba z/p/m/rozsah", "vzorky", "hore", "verdikt"], riadky)
     else:
         o.append("- FILM_ZACIATOK_OBRAZU: žiadny (verzia pred H127 alebo bez filmu)")
     o.append("")
+    return o
+
+
+def vypis_startu(r):
+    """H171/H176: rozpis štartu (`FILM_START`) a čistý začiatok stanice (`FILM_CISTY_ZACIATOK` – sivé snímky
+    dekodéra skryté pod snímkou predošlej stanice, dôvod otvorenia, čas čítania dmabuf)."""
+    o = []
+    if r.film_start:
+        def stlpec(k):
+            hodn = [cele(p.get(k)) for _, _, p in r.film_start]
+            hodn = [x for x in hodn if x is not None]
+            return f"{p50(hodn)}/{max(hodn)}" if hodn else "–"
+        sive = [cele(p.get("sive")) or 0 for _, _, p in r.film_start]
+        o.append(f"- FILM_START {len(r.film_start)}× (p50/max ms od začiatku): otvorené {stlpec('otvorene_ms')}, "
+                 f"dekodér {stlpec('dekoder_ms')}, zmena zdroja {stlpec('zdroj_ms')}, prvá dekódovaná "
+                 f"{stlpec('dekodovana_ms')}, prvý obraz {stlpec('obraz_ms')}; sivé skryté spolu {sum(sive)}"
+                 + (f" (najviac {max(sive)})" if sive else ""))
+    if r.cisty_zaciatok:
+        dovody = {}
+        for _, _, p in r.cisty_zaciatok:
+            k = bezpecne_slovo(p.get("dovod", "?"))
+            dovody[k] = dovody.get(k, 0) + 1
+        skryte = [cele(p.get("skrytych")) or 0 for _, _, p in r.cisty_zaciatok]
+        ms = [cele(p.get("ms")) for _, _, p in r.cisty_zaciatok]
+        ms = [x for x in ms if x is not None]
+        t = (f"- FILM_CISTY_ZACIATOK {len(r.cisty_zaciatok)}×: dôvod " + ", ".join(
+            f"{k} {n}×" for k, n in sorted(dovody.items(), key=lambda x: (-x[1], x[0])))
+             + f"; skrytých sivých spolu {sum(skryte)} (najviac {max(skryte)})"
+             + (f"; skrývanie p50/max {p50(ms)}/{max(ms)} ms" if ms else ""))
+        citanie = [p.get("citanie_us", "").split("/") for _, _, p in r.cisty_zaciatok]
+        citanie = [[cele(x) for x in c] for c in citanie if len(c) == 3]
+        citanie = [c for c in citanie if None not in c and c[2] > 0]
+        if citanie:
+            spolu, pocet = sum(c[1] for c in citanie), sum(c[2] for c in citanie)
+            t += (f"; čítanie dmabuf najviac {max(c[0] for c in citanie)} µs, priemer {spolu // pocet} µs "
+                  f"({pocet} čítaní)")
+        o.append(t)
+        lehota = [(ts, cf) for ts, cf, p in r.cisty_zaciatok if p.get("dovod") == "lehota"]
+        if lehota:
+            o.append(f"  - lehota (sivé ukázané po 5 s od začiatku stanice): {len(lehota)}× – "
+                     + ", ".join(f"{hm(ts)} film {cf or '–'}" for ts, cf in lehota[:10]))
     return o
 
 
@@ -2202,6 +2304,59 @@ def klucove_otazky(r, filmy):
     else:
         o.append(odpoved(q, "nevieme", "CEC_CISLICA v denníku servera nie je (píše sa do denníka na karte – treba "
                                        "ho od vlastníka)"))
+
+    # 10. prepnutie stanice bez sivej a kockatej snímky – H171/H176 čistý začiatok (FILM_CISTY_ZACIATOK)
+    q = "Prepnutie stanice bez sivej/kockatej snímky (H171 čistý začiatok)?"
+    cz = r.cisty_zaciatok
+    lehota = [(ts, cf) for ts, cf, p in cz if p.get("dovod") == "lehota"]
+    chyba = [(ts, cf) for ts, cf, p in cz if p.get("dovod") == "chyba"]
+    skryte = sum(cele(p.get("skrytych")) or 0 for _, _, p in cz)
+    obraz = [cele(p.get("obraz_ms")) for _, _, p in r.film_start]
+    obraz = [x for x in obraz if x is not None]
+    start = (f"; prvý obraz p50/max {p50(obraz)}/{max(obraz)} ms (FILM_START {len(r.film_start)}×)"
+             if obraz else "")
+    if not cz:
+        o.append(odpoved(q, "nevieme", "FILM_CISTY_ZACIATOK v okne nie je (verzia pred H171, stanica bez snímky "
+                                       "predošlej alebo bez prepnutia)" + start))
+    elif lehota:
+        o.append(odpoved(q, "nie – lehota", f"sivé ukázané po lehote 5 s {len(lehota)}× z {len(cz)} ("
+                         + ", ".join(f"{hm(ts)} film {cf or '–'}" for ts, cf in lehota[:5])
+                         + f"); skrytých sivých spolu {skryte}" + start))
+    elif chyba:
+        o.append(odpoved(q, "nevieme", f"čítanie snímky zlyhalo {len(chyba)}× z {len(cz)} (obraz pustený bez "
+                                       f"posúdenia); skrytých sivých spolu {skryte}" + start))
+    else:
+        o.append(odpoved(q, "áno", f"{len(cz)} začiatkov, sivé snímky dekodéra skryté spolu {skryte}, lehota 0×"
+                                   + start))
+
+    # 11. biely pásik hore (bod 36) – jas prvých riadkov snímky dekodéra (`hore=`, H171)
+    q = "Biely pásik hore v snímke dekodéra (hore=, H171)?"
+    s_hore = [(ts, cf, pasik_hore(vzorky_obrazu(text), p.get("hore"))) for ts, cf, p, text in r.zaciatky_obrazu]
+    s_hore = [(ts, cf, ph) for ts, cf, ph in s_hore if ph is not None and ph[1] > 0]
+    s_pasikom = [(ts, cf, ph) for ts, cf, ph in s_hore if ph[0] * 2 >= ph[1]]
+    if not s_hore:
+        o.append(odpoved(q, "nevieme", "FILM_ZACIATOK_OBRAZU s poľom hore v okne nie je (verzia pred H171)"))
+    elif s_pasikom:
+        o.append(odpoved(q, "áno – dekodér", f"pásik v aspoň polovici vzoriek {len(s_pasikom)}× z {len(s_hore)} ("
+                         + ", ".join(f"{hm(ts)} film {cf or '–'} {ph[0]}/{ph[1]}" for ts, cf, ph in s_pasikom[:5])
+                         + ")"))
+    else:
+        o.append(odpoved(q, "nie v snímke", f"{len(s_hore)} začiatkov bez pásika v snímke dekodéra – ak ho vlastník "
+                                            "videl, [H] robí ho rovina, zmena mierky alebo televízor"))
+
+    # 12. strážca – zvýšenie pre vynechané snímky, ktoré nepomohlo (H171/H176 – úroveň späť)
+    q = "Strážca – zbytočné zvýšenie vrátené (H171/H176)?"
+    overene = [p for f in filmy for _, p in f.chlad if "strop_ucinku" in p]
+    if r.nepomohlo:
+        o.append(odpoved(q, "áno", f"zvýšenie nepomohlo {len(r.nepomohlo)}× (úroveň späť): " + ", ".join(
+            f"{hm(ts)} film {cf or '–'}" for ts, cf, _ in r.nepomohlo[:5]) + f"; zhoršení spolu {len(r.zhorsenia)}"))
+    elif not r.zhorsenia:
+        o.append(odpoved(q, "nevieme", "zvýšenie strážcu v okne nebolo"))
+    elif not overene:
+        o.append(odpoved(q, "nevieme", f"zhoršení {len(r.zhorsenia)}, FILM_CHLAD bez strop_ucinku (verzia pred "
+                                       "H171)"))
+    else:
+        o.append(odpoved(q, "nie – pomohlo", f"zhoršení {len(r.zhorsenia)}, žiadne „zvýšenie nepomohlo“"))
     o.append("")
     return o
 
