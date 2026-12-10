@@ -675,6 +675,73 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("okno.setup.hladat", "Hledat", "Hľadať", "Search"),
     ("okno.setup.nacitat_z_krabicky", "Načíst z krabičky", "Načítať z krabičky", "Load from the box"),
     ("okno.setup.ukazat_hesla", "Zobrazit hesla", "Ukázať heslá", "Show passwords"),
+    // H182: nastavenia krabičky zapamätané na tomto PC (DPAPI) a obrazy so S2 / bez S2
+    ("okno.setup.zapamatat", "Zapamatovat na tomto PC", "Zapamätať na tomto PC", "Remember on this PC"),
+    (
+        "okno.setup.zapamatane",
+        "Zapamatováno na tomto PC (šifrovaně): {polia}.",
+        "Zapamätané na tomto PC (šifrované): {polia}.",
+        "Remembered on this PC (encrypted): {polia}.",
+    ),
+    (
+        "okno.setup.zabudnute",
+        "Zapamatovaná nastavení na tomto PC jsou smazaná.",
+        "Zapamätané nastavenia na tomto PC sú zmazané.",
+        "The settings remembered on this PC are deleted.",
+    ),
+    (
+        "okno.setup.zapamatane_nacitane",
+        "Načtena zapamatovaná nastavení z tohoto PC: {polia}. Při zápisu karty půjdou na kartu.",
+        "Načítané zapamätané nastavenia z tohto PC: {polia}. Pri zápise karty pôjdu na kartu.",
+        "Loaded the settings remembered on this PC: {polia}. They go to the card when it is written.",
+    ),
+    ("okno.obrazy", "Sestavit obrazy", "Zostaviť obrazy", "Build images"),
+    (
+        "okno.obrazy.potvrd",
+        "Zapisovač z vybraného obrazu ORCHIDEA sestaví dva soubory .img s 2. oddílem – „so S2“ (hybrid se soukromým \
+         doplňkem ze složky DOPLNKY) a „bez S2“ – do složky:\n{priecinok}\n\nJméno a ikona S2/S3 ze složky měření \
+         (_domov). Tokeny ani hesla v obrazu nebudou. Trvá to několik minut. Pokračovat?",
+        "Zapisovač z vybraného obrazu ORCHIDEA zostaví dva súbory .img s 2. oddielom – „so S2“ (hybrid so súkromným \
+         doplnkom z priečinka DOPLNKY) a „bez S2“ – do priečinka:\n{priecinok}\n\nMeno a ikona S2/S3 z priečinka \
+         meraní (_domov). Tokeny ani heslá v obraze nebudú. Trvá to niekoľko minút. Pokračovať?",
+        "The Writer builds two .img files with a 2nd partition from the selected ORCHIDEA image – “so S2” (hybrid \
+         with the private add-on from the DOPLNKY folder) and “bez S2” – into the folder:\n{priecinok}\n\nName and \
+         icon of S2/S3 from the measurements folder (_domov). No tokens or passwords go into the image. It takes a \
+         few minutes. Continue?",
+    ),
+    (
+        "okno.obrazy.zostavujem",
+        "Sestavuji obrazy so S2 a bez S2…",
+        "Zostavujem obrazy so S2 a bez S2…",
+        "Building the images so S2 and bez S2…",
+    ),
+    (
+        "okno.obrazy.priebeh",
+        "Sestavuji obraz {variant} – {percent} %",
+        "Zostavujem obraz {variant} – {percent} %",
+        "Building the image {variant} – {percent} %",
+    ),
+    (
+        "okno.obrazy.hotovo",
+        "✓ Obrazy jsou sestavené a zkontrolované.",
+        "✓ Obrazy sú zostavené a skontrolované.",
+        "✓ The images are built and checked.",
+    ),
+    (
+        "okno.obrazy.chyba",
+        "⚠ Některý obraz se nesestavil:",
+        "⚠ Niektorý obraz sa nezostavil:",
+        "⚠ An image was not built:",
+    ),
+    (
+        "okno.obrazy.ako_zapisat",
+        "Kartu zapíšete tlačítkem Vybrat → obraz ze složky OBRAZY → Zapsat; 2. oddíl se roztáhne na celou kartu. \
+         Nastavení krabičky ze záložky Nastavení krabičky jdou na kartu při zápisu.",
+        "Kartu zapíšete tlačidlom Vybrať → obraz z priečinka OBRAZY → Zapísať; 2. oddiel sa roztiahne na celú kartu. \
+         Nastavenia krabičky zo záložky Nastavenie krabičky idú na kartu pri zápise.",
+        "Write the card with Choose → an image from the OBRAZY folder → Write; the 2nd partition grows to the whole \
+         card. Box settings from the Box settings tab go to the card when it is written.",
+    ),
     ("okno.setup.kod_z_tv", "kód z TV", "kód z TV", "code from TV"),
     (
         "okno.setup.krabicka_domacej_sieti",
