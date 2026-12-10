@@ -287,7 +287,7 @@ fn citaj_vnutorne(
         }));
     }
     let surove = rozbal_riadky(&h, &idat)?;
-    let mut o = rozvin(&h, &surove, &paleta, trns.as_deref())?;
+    let mut o = rozvin(&h, surove, &paleta, trns.as_deref())?;
     o.farba = farba;
     o.metadata = meta;
     Ok(Ok(o))
@@ -326,37 +326,47 @@ fn prechody(h: &Hlavicka) -> Vec<(usize, usize, usize, usize, usize, usize)> {
         .collect()
 }
 
-/// Rozbalí IDAT a odstráni filtre. Vráti riadky všetkých prechodov za sebou (bez bajtov filtra).
+/// Rozbalí IDAT a odstráni filtre. Vráti riadky všetkých prechodov za sebou (bez bajtov filtra) – na mieste
+/// v rozbalených údajoch (riadok sa po odfiltrovaní posunie na koniec hotových), bez druhej kópie obrazu.
 fn rozbal_riadky(h: &Hlavicka, idat: &[u8]) -> Vysledok<Vec<u8>> {
     let mut ocakavane = 0usize;
+    let mut najdlhsi = 0usize;
     for &(.., pw, pv) in &prechody(h) {
         if pw > 0 && pv > 0 {
             ocakavane += pv * (h.bajtov_riadku(pw) + 1);
+            najdlhsi = najdlhsi.max(h.bajtov_riadku(pw));
         }
     }
-    let mut d = deflate::zlib_rozbal(idat, ocakavane)?;
+    // presná veľkosť je známa – bez presúvania pri raste
+    let mut d = Vec::with_capacity(ocakavane);
+    deflate::zlib_rozbal_do(idat, ocakavane, &mut d)?;
     if d.len() < ocakavane {
         return Err(chyba("obrazové údaje sú neúplné"));
     }
     let bpp = (h.vzoriek_na_pixel() * h.hlbka as usize).div_ceil(8);
-    let mut von = Vec::with_capacity(ocakavane);
-    let mut poz = 0;
+    // riadok nad prvým riadkom prechodu sú nuly
+    let nuly = vec![0u8; najdlhsi];
+    let (mut von, mut poz) = (0usize, 0usize);
     for &(.., pw, pv) in &prechody(h) {
         if pw == 0 || pv == 0 {
             continue;
         }
         let r = h.bajtov_riadku(pw);
-        let zaciatok = von.len();
+        let zaciatok = von;
         for y in 0..pv {
             let filter = d[poz];
-            let riadok = &mut d[poz + 1..poz + 1 + r];
-            let predosly: &[u8] = if y == 0 { &[] } else { &von[zaciatok + (y - 1) * r..zaciatok + y * r] };
-            odfiltruj(filter, riadok, predosly, bpp)?;
-            von.extend_from_slice(riadok);
+            // hotové riadky (posunuté) ležia celé pred bajtom filtra tohto riadku
+            let (hotove, zvysok) = d.split_at_mut(poz + 1);
+            let predosly: &[u8] =
+                if y == 0 { &nuly[..r] } else { &hotove[zaciatok + (y - 1) * r..zaciatok + y * r] };
+            odfiltruj(filter, &mut zvysok[..r], predosly, bpp)?;
+            d.copy_within(poz + 1..poz + 1 + r, von);
+            von += r;
             poz += r + 1;
         }
     }
-    Ok(von)
+    d.truncate(von);
+    Ok(d)
 }
 
 #[inline]
@@ -372,37 +382,77 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
+/// Odstráni filter riadku `r`; `predosly` je odfiltrovaný riadok nad ním (nad prvým riadkom nuly), `bpp` bajtov
+/// na bod (najmenej 1). Po bodoch s `bpp` bajtmi naraz – tie isté vzorce ako po bajtoch.
 fn odfiltruj(filter: u8, r: &mut [u8], predosly: &[u8], bpp: usize) -> Vysledok<()> {
-    let hore = |i: usize| -> u8 { if predosly.is_empty() { 0 } else { predosly[i] } };
+    let hore = &predosly[..r.len()];
     match filter {
         0 => {}
-        1 => {
-            for i in bpp..r.len() {
-                r[i] = r[i].wrapping_add(r[i - bpp]);
-            }
-        }
         2 => {
-            if !predosly.is_empty() {
-                for (x, &p) in r.iter_mut().zip(predosly) {
-                    *x = x.wrapping_add(p);
-                }
+            for (x, &p) in r.iter_mut().zip(hore) {
+                *x = x.wrapping_add(p);
             }
         }
-        3 => {
-            for i in 0..r.len() {
-                let a = if i >= bpp { r[i - bpp] as u16 } else { 0 };
-                r[i] = r[i].wrapping_add(((a + hore(i) as u16) / 2) as u8);
-            }
-        }
-        4 => {
-            for i in 0..r.len() {
-                let (a, c) = if i >= bpp { (r[i - bpp], hore(i - bpp)) } else { (0, 0) };
-                r[i] = r[i].wrapping_add(paeth(a, hore(i), c));
-            }
-        }
+        1 | 3 | 4 => match bpp {
+            1 => odfiltruj_body::<1>(filter, r, hore),
+            2 => odfiltruj_body::<2>(filter, r, hore),
+            3 => odfiltruj_body::<3>(filter, r, hore),
+            4 => odfiltruj_body::<4>(filter, r, hore),
+            6 => odfiltruj_body::<6>(filter, r, hore),
+            8 => odfiltruj_body::<8>(filter, r, hore),
+            _ => odfiltruj_po_bajtoch(filter, r, hore, bpp),
+        },
         _ => return Err(chyba(&format!("neznámy filter riadku {filter}"))),
     }
     Ok(())
+}
+
+/// Filtre Sub (1), Average (3), Paeth (4) po bodoch s `B` bajtmi; ľavý sused prvého bodu aj ľavý horný sú 0.
+fn odfiltruj_body<const B: usize>(filter: u8, r: &mut [u8], hore: &[u8]) {
+    if !r.len().is_multiple_of(B) {
+        return odfiltruj_po_bajtoch(filter, r, hore, B);
+    }
+    let (mut a, mut c) = ([0u8; B], [0u8; B]);
+    let body = r.as_chunks_mut::<B>().0.iter_mut().zip(hore.as_chunks::<B>().0);
+    match filter {
+        1 => {
+            for (bod, _) in body {
+                for k in 0..B {
+                    bod[k] = bod[k].wrapping_add(a[k]);
+                }
+                a = *bod;
+            }
+        }
+        3 => {
+            for (bod, b) in body {
+                for k in 0..B {
+                    bod[k] = bod[k].wrapping_add(((a[k] as u16 + b[k] as u16) / 2) as u8);
+                }
+                a = *bod;
+            }
+        }
+        _ => {
+            for (bod, b) in body {
+                for k in 0..B {
+                    bod[k] = bod[k].wrapping_add(paeth(a[k], b[k], c[k]));
+                }
+                a = *bod;
+                c = *b;
+            }
+        }
+    }
+}
+
+/// Filtre Sub, Average, Paeth po bajtoch (všeobecne pre ľubovoľné `bpp`).
+fn odfiltruj_po_bajtoch(filter: u8, r: &mut [u8], hore: &[u8], bpp: usize) {
+    for i in 0..r.len() {
+        let (a, c) = if i >= bpp { (r[i - bpp], hore[i - bpp]) } else { (0, 0) };
+        r[i] = r[i].wrapping_add(match filter {
+            1 => a,
+            3 => ((a as u16 + hore[i] as u16) / 2) as u8,
+            _ => paeth(a, hore[i], c),
+        });
+    }
 }
 
 /// Vzorka `i` riadku s hĺbkou pod 8 bitov.
@@ -413,7 +463,61 @@ fn male_bity(riadok: &[u8], i: usize, hlbka: usize) -> u8 {
 }
 
 /// Rozvinie odfiltrované riadky do obrazu (paleta → RGB(A), tRNS → alfa, nízke hĺbky → 8 bitov, Adam7).
-fn rozvin(h: &Hlavicka, surove: &[u8], paleta: &[[u8; 3]], trns: Option<&[u8]>) -> Vysledok<Obraz> {
+fn rozvin(h: &Hlavicka, mut surove: Vec<u8>, paleta: &[[u8; 3]], trns: Option<&[u8]>) -> Vysledok<Obraz> {
+    if h.prekladane || h.hlbka != 8 {
+        return rozvin_vseobecne(h, surove, paleta, trns);
+    }
+    // bez prekladania pri 8 bitoch: sivá, sivá s alfou, RGB a RGBA bez tRNS sú už hotové body (riadky bez bajtov
+    // filtra = výstup, bez kópie); paleta cez tabuľku bodov
+    let (w, v) = (h.sirka as usize, h.vyska as usize);
+    let n = w * v;
+    let hotove = match h.typ_farby {
+        // tRNS pri sivej a RGB robí alfu z kľúča – všeobecná cesta
+        0 if !trns.is_some_and(|t| t.len() >= 2) => Some((Model::Siva, false, 1)),
+        2 if !trns.is_some_and(|t| t.len() >= 6) => Some((Model::Rgb, false, 3)),
+        4 => Some((Model::Siva, true, 2)),
+        6 => Some((Model::Rgb, true, 4)),
+        _ => None,
+    };
+    let (model, alfa, vzorky) = if let Some((model, alfa, k)) = hotove {
+        surove.truncate(k * n);
+        (model, alfa, surove)
+    } else if h.typ_farby == 3 {
+        let indexy = &surove[..n];
+        if indexy.iter().max().is_some_and(|&m| m as usize >= paleta.len()) {
+            return Err(chyba("index mimo palety"));
+        }
+        let alfa = trns.is_some();
+        let mut tab = [[0u8; 4]; 256];
+        for (i, (t, f)) in tab.iter_mut().zip(paleta).enumerate() {
+            *t = [f[0], f[1], f[2], trns.and_then(|t| t.get(i).copied()).unwrap_or(255)];
+        }
+        let mut von = Vec::with_capacity(n * (3 + alfa as usize));
+        if alfa {
+            von.extend(indexy.iter().flat_map(|&i| tab[i as usize]));
+        } else {
+            von.extend(indexy.iter().flat_map(|&i| {
+                let [r, g, b, _] = tab[i as usize];
+                [r, g, b]
+            }));
+        }
+        (Model::Rgb, alfa, von)
+    } else {
+        return rozvin_vseobecne(h, surove, paleta, trns);
+    };
+    let mut o = Obraz::novy(w, v, model, alfa, Vzorky::U8(vzorky))?;
+    o.bitov = 8;
+    Ok(o)
+}
+
+/// Všeobecné rozvinutie (každá hĺbka, prekladanie Adam7, tRNS kľúč).
+fn rozvin_vseobecne(
+    h: &Hlavicka,
+    surove: Vec<u8>,
+    paleta: &[[u8; 3]],
+    trns: Option<&[u8]>,
+) -> Vysledok<Obraz> {
+    let surove = &surove[..];
     let (w, v) = (h.sirka as usize, h.vyska as usize);
     let hlbka = h.hlbka as usize;
     // výstupné kanály
@@ -729,6 +833,44 @@ fn filtruj(riadky: &[u8], r: usize, bpp: usize, bez_filtra: bool) -> Vec<u8> {
 #[cfg(test)]
 mod testy {
     use super::*;
+
+    /// Filtre Sub, Average, Paeth po bodoch = pôvodný výpočet po bajtoch (každé `bpp` 1–8, prvý riadok s nulami
+    /// aj s predošlým riadkom, dĺžka riadku nie násobok bodu).
+    #[test]
+    fn filtre_po_bodoch_ako_po_bajtoch() {
+        let mut stav = 5u64;
+        let mut bajt = || {
+            stav = stav.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (stav >> 33) as u8
+        };
+        for bpp in 1..=8usize {
+            for n in [bpp, 7 * bpp, 7 * bpp + 1, 64 * bpp] {
+                let hore: Vec<u8> = (0..n).map(|_| bajt()).collect();
+                let nuly = vec![0u8; n];
+                let riadok: Vec<u8> = (0..n).map(|_| bajt()).collect();
+                for filter in [1u8, 3, 4] {
+                    for predosly in [&nuly, &hore] {
+                        let mut nove = riadok.clone();
+                        odfiltruj(filter, &mut nove, predosly, bpp).unwrap();
+                        let mut povodne = riadok.clone();
+                        odfiltruj_po_bajtoch(filter, &mut povodne, predosly, bpp);
+                        assert_eq!(nove, povodne, "bpp {bpp}, dĺžka {n}, filter {filter}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Index mimo palety pri 8 bitoch (rýchla cesta) je chyba ako vo všeobecnej ceste.
+    #[test]
+    fn index_mimo_palety() {
+        let h = Hlavicka { sirka: 2, vyska: 1, hlbka: 8, typ_farby: 3, prekladane: false };
+        assert!(rozvin(&h, vec![0, 1], &[[1, 2, 3], [4, 5, 6]], None).is_ok());
+        assert!(rozvin(&h, vec![0, 2], &[[1, 2, 3], [4, 5, 6]], None).is_err());
+        assert!(rozvin_vseobecne(&h, vec![0, 2], &[[1, 2, 3], [4, 5, 6]], None).is_err());
+        let o = rozvin(&h, vec![1, 0], &[[1, 2, 3], [4, 5, 6]], Some(&[9])).unwrap();
+        assert_eq!(o.vzorky, Vzorky::U8(vec![4, 5, 6, 255, 1, 2, 3, 9]));
+    }
     use orchidea_jadro::nahoda::Nahoda;
 
     fn obraz(w: usize, h: usize, model: Model, alfa: bool, sesnast: bool, farieb: u64) -> Obraz {
