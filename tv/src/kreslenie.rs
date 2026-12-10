@@ -700,7 +700,7 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
             let o = Obdlznik::novy(o.x, o.y - posun, o.w, o.h);
             match p {
                 PrvokDomova::Aplikacia(a) => match d.ikona_aplikacie(a) {
-                    Some(i) => ikony_aplikacii::kresli_obraz(k, i.body, i.w, i.h, o.x, o.y, o.w, false),
+                    Some(i) => ikony_aplikacii::kresli_obraz(k, a, i.body, i.w, i.h, o.x, o.y, o.w, false),
                     None => ikony_aplikacii::kresli(k, a, o.x, o.y, o.w, false),
                 },
                 PrvokDomova::System(a) => ikony_aplikacii::kresli(k, a, o.x, o.y, o.w, false),

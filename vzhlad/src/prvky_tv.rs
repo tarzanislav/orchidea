@@ -164,7 +164,7 @@ pub fn aplikacia_s_ikonou(
     let q = if zamerana { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
     let (zs, zx, zy) = (s * q, x - s * (q - 1.0) / 2.0, y - s * (q - 1.0) / 2.0);
     match vlastna {
-        Some(o) => ikony_aplikacii::kresli_obraz(k, o.body, o.w, o.h, zx, zy, zs, zamerana),
+        Some(o) => ikony_aplikacii::kresli_obraz(k, a, o.body, o.w, o.h, zx, zy, zs, zamerana),
         None => ikony_aplikacii::kresli(k, a, zx, zy, zs, zamerana),
     }
     if zamerana {

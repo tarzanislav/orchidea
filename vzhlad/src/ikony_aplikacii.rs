@@ -214,12 +214,14 @@ pub fn kresli(k: &mut Kreslic, a: Aplikacia, x: f32, y: f32, s: f32, zdvihnuta: 
 
 /// Dlaždica s vlastným obrazom (`o` – štvorec `ow × oh`, napr. ikona z karty vlastníka). **H170** (vlastník 9. 12.,
 /// Domov: „ikona S3/S2 cez celú plochu dlaždice“): obraz **vyplní celú dlaždicu** so zaoblením dlaždice, bez tieňa
-/// a bez nášho podkladu – body 0xTTRRGGBB s priehľadnosťou TT ([`Kreslic::obraz_s_priehladnostou`]: priehľadné
-/// časti ukážu pozadie Domova); svetlý lem len pri celkom nepriehľadnom obraze (okraj dlaždice). Zameraná dlaždica
-/// (`_zdvihnuta`) je väčšia a má rámik – to kreslí volajúci.
+/// – body 0xTTRRGGBB s priehľadnosťou TT ([`Kreslic::obraz_s_priehladnostou`]: priehľadné časti ukážu pozadie
+/// Domova); svetlý lem len pri nepriehľadnom obraze (rohy kryté – okraj dlaždice). **D1 kontroly H179:** logo
+/// priehľadnej ikony musí byť na pozadí vidno – pri kontraste pod 3 : 1 (WCAG 2.2, 1.4.11) leží pod ním podložka
+/// dlaždice ([`podlozka_pod_logo`]). Zameraná dlaždica (`_zdvihnuta`) je väčšia a má rámik – to kreslí volajúci.
 #[allow(clippy::too_many_arguments)]
 pub fn kresli_obraz(
     k: &mut Kreslic,
+    a: Aplikacia,
     o: &[Farba],
     ow: usize,
     oh: usize,
@@ -228,11 +230,92 @@ pub fn kresli_obraz(
     s: f32,
     _zdvihnuta: bool,
 ) {
+    if ow == 0 || oh == 0 || o.len() < ow * oh {
+        return;
+    }
     let r = s * 0.24;
+    let nepriehladny = [o[0], o[ow - 1], o[(oh - 1) * ow], o[oh * ow - 1]].iter().all(|b| b >> 24 == 0);
+    if !nepriehladny {
+        podlozka_pod_logo(k, a, o, ow, oh, (x, y, s, r));
+    }
     k.obraz_s_priehladnostou(o, ow, oh, x, y, s, s, r);
-    if o.iter().all(|b| b >> 24 == 0) {
+    if nepriehladny {
         k.lem_svetla(x, y, s, s, r, (s * 0.014).max(1.0), 0xFFFFFF, 110);
     }
+}
+
+/// Najmenší kontrast loga priehľadnej ikony voči tomu, na čom leží (WCAG 2.2, 1.4.11 – grafika).
+pub const KONTRAST_LOGA: f64 = 3.0;
+
+/// **H170 (D1 kontroly H179):** farba loga – priemer krytých bodov ikony (vzorky 32 × 32, vážené krytím);
+/// `None` = ikona je celá priehľadná.
+pub fn farba_loga(o: &[Farba], ow: usize, oh: usize) -> Option<Farba> {
+    if ow == 0 || oh == 0 || o.len() < ow * oh {
+        return None;
+    }
+    let (mut vaha, mut c) = (0u64, [0u64; 3]);
+    for j in 0..32 {
+        for i in 0..32 {
+            let b = o[(j * oh / 32) * ow + i * ow / 32];
+            let kr = 255 - (b >> 24) as u64;
+            vaha += kr;
+            for (n, z) in c.iter_mut().enumerate() {
+                *z += ((b >> (16 - 8 * n)) & 0xFF) as u64 * kr;
+            }
+        }
+    }
+    (vaha > 0).then(|| (((c[0] / vaha) << 16) | ((c[1] / vaha) << 8) | (c[2] / vaha)) as Farba)
+}
+
+/// **H170 (D1):** podložka pod priehľadnú ikonu, keď logo na tom, čo je pod dlaždicou (priemer plátna – vzorky
+/// 16 × 16), nemá kontrast [`KONTRAST_LOGA`]: náš prechod farieb aplikácie `a`, ak s ním logo kontrast má, inak
+/// neutrálna tmavá alebo svetlá plocha (tá s väčším kontrastom – aspoň 3 : 1 pri každej farbe loga).
+pub fn podlozka_pod_logo(
+    k: &mut Kreslic,
+    a: Aplikacia,
+    o: &[Farba],
+    ow: usize,
+    oh: usize,
+    (x, y, s, r): (f32, f32, f32, f32),
+) {
+    let Some(logo) = farba_loga(o, ow, oh) else { return };
+    let m = k.mierka;
+    let (w, h) = (k.p.sirka, k.p.vyska);
+    let (mut c, mut n) = ([0u64; 3], 0u64);
+    for j in 0..16 {
+        for i in 0..16 {
+            let px = ((x + s * (i as f32 + 0.5) / 16.0) * m) as usize;
+            let py = ((y + s * (j as f32 + 0.5) / 16.0) * m) as usize;
+            if px < w && py < h {
+                let b = k.p.body[py * w + px];
+                for (q, z) in c.iter_mut().enumerate() {
+                    *z += ((b >> (16 - 8 * q)) & 0xFF) as u64;
+                }
+                n += 1;
+            }
+        }
+    }
+    if n == 0 {
+        return;
+    }
+    let pozadie = (((c[0] / n) << 16) | ((c[1] / n) << 8) | (c[2] / n)) as Farba;
+    if crate::kontrast::pomer(logo, pozadie) >= KONTRAST_LOGA {
+        return;
+    }
+    let (tmava, svetla) = a.farby();
+    if crate::kontrast::pomer(logo, zmiesaj(tmava, svetla, 128)) >= KONTRAST_LOGA
+        && crate::kontrast::pomer(logo, tmava).min(crate::kontrast::pomer(logo, svetla)) >= KONTRAST_LOGA
+    {
+        k.obdlznik_s_prechodom(x, y, s, s, r, svetla, tmava);
+        return;
+    }
+    let (tmava, svetla) = (0x1C1E28, 0xECEEF4);
+    let f = if crate::kontrast::pomer(logo, tmava) >= crate::kontrast::pomer(logo, svetla) {
+        tmava
+    } else {
+        svetla
+    };
+    k.obdlznik(x, y, s, s, r, f);
 }
 
 /// Symbol ikony `a` (bez dlaždice).

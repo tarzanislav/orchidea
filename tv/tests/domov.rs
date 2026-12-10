@@ -1206,3 +1206,52 @@ fn h170_vlastna_ikona_cez_celu_dlazdicu() {
         assert!(bod >> 24 == 0 && (0..3).all(|c| (bod >> (8 * c)) & 0xFF >= 0xF0), "({x}, {y}) {bod:08x}");
     }
 }
+
+/// **H170 (D1 kontroly H179):** priehľadná vlastná ikona cez celú dlaždicu – logo (tmavé, biele, farebné) má vo
+/// všetkých témach kontrast aspoň 3 : 1 voči tomu, čo je pod ním v dlaždici (pozadie
+/// Domova alebo podložka, keď ho pozadie nedáva – WCAG 2.2, 1.4.11).
+#[test]
+fn h170_logo_priehladnej_ikony_ma_kontrast() {
+    use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
+    use orchidea_vzhlad::ikony_aplikacii::{Aplikacia as A, KONTRAST_LOGA};
+    use orchidea_vzhlad::kontrast::pomer;
+    let logo = |f: u32| {
+        let strana = 120usize;
+        let mut v = Vec::with_capacity(strana * strana * 4);
+        for y in 0..strana {
+            for x in 0..strana {
+                let (dx, dy) = (x as f32 - 60.0, y as f32 - 60.0);
+                let a = if (dx * dx + dy * dy).sqrt() < 48.0 { 255 } else { 0 };
+                v.extend_from_slice(&[(f >> 16) as u8, (f >> 8) as u8, f as u8, a]);
+            }
+        }
+        let o = Obraz::novy(strana, strana, Model::Rgb, true, Vzorky::U8(v)).unwrap();
+        orchidea_formaty::png::zapis(&o, &Default::default()).unwrap()
+    };
+    let mut u = ukazka::udaje(Jazyk::Sk, false, 1.0);
+    u.aplikacie = vec![A::Lyra, A::MedialnyServer, A::ZivaTv, A::Nastavenia];
+    let mut chyby = Vec::new();
+    for farba in [0x181C30u32, 0xFFFFFF, 0xF0B020, 0x2060E0] {
+        let mut d = Domov::so_stupnicou(u.clone(), stupnica(VelkostPisma::Bezne));
+        d.nastav_dlazdicu(A::MedialnyServer, Some("S3"), Some(&logo(farba)));
+        let o = d
+            .prvky()
+            .iter()
+            .find(|(p, _)| *p == PrvokDomova::Aplikacia(A::MedialnyServer))
+            .map(|(_, o)| *o)
+            .expect("dlaždica");
+        assert_ne!(d.zamerany(), PrvokDomova::Aplikacia(A::MedialnyServer));
+        // (Atmosféra bez obrázka = Farebné)
+        for t in TEMY {
+            let p = kreslenie::domov(&d, &vzhlad(t, PozadieDomova::Farebne, Jazyk::Sk), 1.0).p;
+            let bod = |x: f32, y: f32| p.body[y as usize * p.sirka + x as usize];
+            // stred = logo, roh vnútri zaoblenej dlaždice (mimo kruhu loga) = pod logom
+            let (stred, roh) = (bod(o.x + o.w / 2.0, o.y + o.h / 2.0), bod(o.x + 0.1 * o.w, o.y + 0.1 * o.h));
+            let k = pomer(stred, roh);
+            if k + 1e-6 < KONTRAST_LOGA {
+                chyby.push(format!("{} logo {farba:06x}: {k:.2} : 1 ({stred:06x} na {roh:06x})", t.meno));
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
