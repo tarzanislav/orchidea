@@ -303,16 +303,31 @@ impl Kreslic {
         let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let r = r.min(hx).min(hy);
         let (ox0, oy0, sw, sh) = self.hranice();
+        let sirka = self.p.sirka;
+        let (xa, xb) = ((x.floor() as i32 - 1).max(ox0), ((x + w).ceil() as i32 + 1).min(sw));
         for py in (y.floor() as i32 - 1).max(oy0)..((y + h).ceil() as i32 + 1).min(sh) {
-            for px in (x.floor() as i32 - 1).max(ox0)..((x + w).ceil() as i32 + 1).min(sw) {
-                let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+            let by = py as f32 + 0.5;
+            let riadok = &mut self.p.body[py as usize * sirka..(py as usize + 1) * sirka];
+            let farba = |bx: f32| {
+                zmiesaj(f1, f2, bajt((((bx - x) / w + (by - y) / h) / 2.0).clamp(0.0, 1.0) * 255.0))
+            };
+            // ako `Kreslic::tvar_v`: body mimo plného úseku z oboch strán; plný bod (krytie 1) je
+            // `zmiesaj(b, farba, 255)` = farba – bez vzdialenosti
+            let mut okraj = |px: i32| -> bool {
+                let bx = px as f32 + 0.5;
                 let k = (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0);
-                if k > 0.0 {
-                    let t = (((bx - x) / w + (by - y) / h) / 2.0).clamp(0.0, 1.0);
-                    let f = zmiesaj(f1, f2, bajt(t * 255.0));
-                    let i = py as usize * self.p.sirka + px as usize;
-                    self.p.body[i] = zmiesaj(self.p.body[i], f, bajt(k * 255.0));
+                if k >= 1.0 {
+                    return true;
                 }
+                if k > 0.0 {
+                    let i = px as usize;
+                    riadok[i] = zmiesaj(riadok[i], farba(bx), bajt(k * 255.0));
+                }
+                false
+            };
+            let (vl, vp) = plny_usek(xa, xb, &mut okraj);
+            for px in vl..vp {
+                riadok[px as usize] = farba(px as f32 + 0.5);
             }
         }
     }
@@ -818,13 +833,9 @@ impl Kreslic {
             let (r1, r2) = (sy(py, 0.25) * ow, sy(py, 0.75) * ow);
             let by = py as f32 + 0.5;
             let ciel = &mut self.p.body[py * sirka..(py + 1) * sirka];
-            // priemer 2 × 2 vzoriek bodu
-            let vzorka = |px: usize| {
-                let (s1, s2) = stlpce[px - px0];
-                let a = zmiesaj(o[r1 + s1], o[r1 + s2], 128);
-                let b = zmiesaj(o[r2 + s1], o[r2 + s2], 128);
-                zmiesaj(a, b, 128)
-            };
+            // priemer 2 × 2 vzoriek bodu (`polovica` = `zmiesaj(·, ·, 128)` bez delenia); riadky obrazu raz
+            let (riadok1, riadok2) = (&o[r1..r1 + ow], &o[r2..r2 + ow]);
+            let vzorka = |px: usize| priemer_vzoriek(riadok1, riadok2, stlpce[px - px0]);
             // ako `Kreslic::tvar_v`: body mimo plného úseku z oboch strán (krytie < 1), vnútro bez vzdialenosti;
             // plný bod (krytie 1, H120 bez zaokrúhľovania – 255) je `zmiesaj(b, v, 255)` = v
             let mut okraj = |px: usize| -> bool {
@@ -1109,22 +1120,52 @@ fn zmiesaj_usek(usek: &mut [Farba], f: Farba, a: u8) {
     }
     let a = a as u32;
     let na = 255 - a;
-    // v / 255 = ((v + 1) · 257) >> 16 pre každé v ≤ 65 535 (tu najviac 255 · 255 + 127) – len 32-bitové násobenie,
-    // ktoré ide vektorovo; `+ 1` je už v `fa`
-    let fa = [16u32, 8, 0].map(|s| ((f >> s) & 0xFF) * a + 128);
-    let del = |v: u32| (v * 257) >> 16;
+    // v / 255 = (v + 1 + (v >> 8)) >> 8 pre každé v ≤ 65 534 (tu najviac 255 · 255 + 127); červená a modrá naraz
+    // v dvoch 16-bitových poliach jedného u32 (súčiny ≤ 65 152 a súčet s `+ 1 + (v >> 8)` ≤ 65 407 nepretečú do
+    // susedného poľa) – dve násobenia na bod namiesto troch, bez delenia
+    let fa = [16u32, 8, 0].map(|s| ((f >> s) & 0xFF) * a + 127);
+    let (fa_rb, fa_g) = (fa[0] << 16 | fa[2], fa[1]);
     for b in usek {
         let p = *b;
-        *b = del(((p >> 16) & 0xFF) * na + fa[0]) << 16
-            | del(((p >> 8) & 0xFF) * na + fa[1]) << 8
-            | del((p & 0xFF) * na + fa[2]);
+        let rb = (p & 0x00FF_00FF) * na + fa_rb;
+        let rb = ((rb + 0x0001_0001 + ((rb >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF;
+        let g = ((p >> 8) & 0xFF) * na + fa_g;
+        let g = (g + 1 + (g >> 8)) >> 8;
+        *b = rb | g << 8;
     }
+}
+
+/// `zmiesaj(p, f, 128)` – zmes v pomere 128 (priemer vzoriek obrazu) bit po bite rovnako, bez delenia: červená
+/// a modrá v dvoch 16-bitových poliach u32, v / 255 = (v + 1 + (v >> 8)) >> 8 (v ≤ 255 · 255 + 127, ako
+/// [`zmiesaj_usek`]).
+#[inline(always)]
+fn polovica(p: Farba, f: Farba) -> Farba {
+    let rb = (p & 0x00FF_00FF) * 127 + (f & 0x00FF_00FF) * 128 + 0x007F_007F;
+    let rb = ((rb + 0x0001_0001 + ((rb >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF;
+    let g = ((p >> 8) & 0xFF) * 127 + ((f >> 8) & 0xFF) * 128 + 127;
+    let g = (g + 1 + (g >> 8)) >> 8;
+    rb | g << 8
+}
+
+/// Priemer 2 × 2 vzoriek – stĺpce `s1`, `s2` v riadkoch `r1`, `r2` (najprv vodorovne, potom zvisle).
+#[inline(always)]
+fn priemer_vzoriek(r1: &[Farba], r2: &[Farba], (s1, s2): (usize, usize)) -> Farba {
+    polovica(polovica(r1[s1], r1[s2]), polovica(r2[s1], r2[s2]))
 }
 
 fn zaobleny(dx: f32, dy: f32, hx: f32, hy: f32, r: f32) -> f32 {
     let qx = dx.abs() - (hx - r);
     let qy = dy.abs() - (hy - r);
-    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    let (ax, ay) = (qx.max(0.0), qy.max(0.0));
+    // mimo rohu je jedna zložka 0 a hypot(x, ±0) = |x| presne (norma IEEE 754) – volanie hypotf len v rohu
+    let dlzka = if ay == 0.0 {
+        ax.abs()
+    } else if ax == 0.0 {
+        ay.abs()
+    } else {
+        ax.hypot(ay)
+    };
+    dlzka + qx.max(qy).min(0.0) - r
 }
 
 #[cfg(test)]
@@ -1208,6 +1249,28 @@ mod skusky {
         }
     }
 
+    /// Pôvodný zaoblený obdĺžnik s prechodom (vzdialenosť v každom bode) – meradlo pre `obdlznik_s_prechodom`.
+    #[allow(clippy::too_many_arguments)]
+    fn prechod_povodny(k: &mut Kreslic, x: f32, y: f32, w: f32, h: f32, r: f32, f1: Farba, f2: Farba) {
+        let m = k.mierka;
+        let (x, y, w, h, r) = (x * m, y * m, w * m, h * m, r * m);
+        let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+        let r = r.min(hx).min(hy);
+        let (ox0, oy0, sw, sh) = k.hranice();
+        for py in (y.floor() as i32 - 1).max(oy0)..((y + h).ceil() as i32 + 1).min(sh) {
+            for px in (x.floor() as i32 - 1).max(ox0)..((x + w).ceil() as i32 + 1).min(sw) {
+                let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+                let kk = (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0);
+                if kk > 0.0 {
+                    let t = (((bx - x) / w + (by - y) / h) / 2.0).clamp(0.0, 1.0);
+                    let f = zmiesaj(f1, f2, (t * 255.0).round() as u8);
+                    let i = py as usize * k.p.sirka + px as usize;
+                    k.p.body[i] = zmiesaj(k.p.body[i], f, (kk * 255.0).round() as u8);
+                }
+            }
+        }
+    }
+
     /// Zaoblený obdĺžnik (aj kruh, pilulka, ostrý roh, priesvitný, čiastočne mimo plátna) a obraz (1 : 1 aj
     /// zmenšený, čiastočne aj celý mimo plátna) s plným úsekom riadku = pôvodné kreslenie bod po bode – mierky 1,
     /// 2/3, 1,5.
@@ -1257,6 +1320,9 @@ mod skusky {
                     );
                 }
                 assert!(nove.p.body == stare.p.body, "obdĺžnik {i}, mierka {m}");
+                nove.obdlznik_s_prechodom(x, y, w, h, r, 0x204060, 0xE0A010);
+                prechod_povodny(&mut stare, x, y, w, h, r, 0x204060, 0xE0A010);
+                assert!(nove.p.body == stare.p.body, "obdĺžnik s prechodom {i}, mierka {m}");
                 // obraz: 1 : 1 (rozmer cieľa = rozmer obrazu, celé body) aj zmenšený
                 let (ow, oh) = (37usize, 23usize);
                 let (ox, oy) = ((x * m).round().max(0.0) / m, (y * m).round().max(0.0) / m);
@@ -1280,7 +1346,7 @@ mod skusky {
     }
 
     /// `bajt` = `round() as u8` pre všetky hodnoty f32 v −2 … 300 po krokoch 1/4096, hranice, NaN a nekonečná;
-    /// `zmiesaj_usek` = `zmiesaj` bod po bode pre všetky pomery.
+    /// `zmiesaj_usek` = `zmiesaj` bod po bode pre všetky pomery; `polovica` = `zmiesaj(·, ·, 128)`.
     #[test]
     fn bajt_ako_round_a_usek_ako_zmiesaj() {
         let mut v = -2.0f32;
@@ -1292,6 +1358,26 @@ mod skusky {
             assert_eq!(bajt(x), x.round() as u8, "{x}");
         }
         let body: Vec<Farba> = (0..997u32).map(|i| i.wrapping_mul(2_654_435_761) & 0xFF_FFFF).collect();
+        // `zaobleny` = pôvodný vzorec s hypot vždy (bit po bite, aj ±0 a body na osiach a v rohoch)
+        let mut st = 1u64;
+        for _ in 0..200_000 {
+            st = st.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let n = |k: u32| ((st >> k) & 0xFFFF) as f32 / 256.0 - 128.0;
+            let (dx, dy, hx, hy) = (n(0).round() / 2.0, n(16), n(32).abs(), n(48).abs());
+            let r = (n(8).abs() / 4.0).min(hx).min(hy);
+            let povodny = {
+                let (qx, qy) = (dx.abs() - (hx - r), dy.abs() - (hy - r));
+                qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+            };
+            assert_eq!(zaobleny(dx, dy, hx, hy, r).to_bits(), povodny.to_bits(), "{dx} {dy} {hx} {hy} {r}");
+        }
+        // `polovica` = `zmiesaj(·, ·, 128)` pre všetky dvojice hodnôt kanála (aj s horným bajtom)
+        for x in 0..=255u32 {
+            for y in 0..=255u32 {
+                let (p, f) = (x << 16 | y << 8 | (x ^ y), 0xAB00_0000 | y << 16 | x << 8 | (255 - x));
+                assert_eq!(polovica(p, f), zmiesaj(p, f, 128), "{p:08x} {f:08x}");
+            }
+        }
         for a in 0..=255u8 {
             for f in [0x000000, 0xFFFFFF, 0x12_80_FE, 0xA5_3C_01] {
                 let mut usek = body.clone();
