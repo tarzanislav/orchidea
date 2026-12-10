@@ -1831,6 +1831,12 @@ def vypis_startu(r):
             spolu, pocet = sum(c[1] for c in citanie), sum(c[2] for c in citanie)
             t += (f"; čítanie dmabuf najviac {max(c[0] for c in citanie)} µs, priemer {spolu // pocet} µs "
                   f"({pocet} čítaní)")
+        # H195 (doplnok 19:59): čas do čistého obrazu – prvá snímka (prva_ms) a z toho skrývanie (ms − prva_ms)
+        prve = [(cele(p.get("prva_ms")), cele(p.get("ms"))) for _, _, p in r.cisty_zaciatok]
+        prve = [(a, b) for a, b in prve if a is not None and b is not None]
+        if prve:
+            t += (f"; prvá snímka p50/max {p50([a for a, _ in prve])}/{max(a for a, _ in prve)} ms, čistý obraz "
+                  f"o p50/max {p50([b - a for a, b in prve])}/{max(b - a for a, b in prve)} ms neskôr")
         o.append(t)
         lehota = [(ts, cf) for ts, cf, p in r.cisty_zaciatok if p.get("dovod") == "lehota"]
         if lehota:

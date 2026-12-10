@@ -380,7 +380,8 @@ SYNTETICKY_10DEC = [
     r("21:00:00", TV + "IPTV: stanica 23 (HLS)"),
     r("21:00:01", TV + FILM_PRUD + " zmiesanie=-"),
     r("21:00:01", "strážca: chladné prehrávanie – strop 1000 MHz, jadrá 2 (začiatok filmu, meson-vdec, úroveň 0/3)"),
-    r("21:00:04", TV + "FILM_CISTY_ZACIATOK skrytych=25 ms=2518 dovod=cista citanie_us=1200/23700/26"),
+    r("21:00:04", TV + "FILM_CISTY_ZACIATOK skrytych=25 ms=2518 dovod=cista citanie_us=1200/23700/26 prva_ms=1500 "
+                       "vzorky=84/84/84/0"),
     r("21:00:04", TV + "FILM_START otvorene_ms=850 dekoder_ms=900 zdroj_ms=1400 dekodovana_ms=1500 obraz_ms=2600 "
                        "sive=25"),
     r("21:00:13", TV + "FILM_ZACIATOK_OBRAZU hlavna=vypnuta roviny=- farba=1/1/1/obm "
@@ -788,7 +789,8 @@ class NoveRiadky10dec(unittest.TestCase):
                       "1400/1400, prvá dekódovaná 1200/1500, prvý obraz 2600/5000; sivé skryté spolu 27 (najviac 25)",
                       t)
         self.assertIn("- FILM_CISTY_ZACIATOK 2×: dôvod cista 1×, lehota 1×; skrytých sivých spolu 27 (najviac 25); "
-                      "skrývanie p50/max 2518/5000 ms; čítanie dmabuf najviac 1200 µs, priemer 900 µs (29 čítaní)", t)
+                      "skrývanie p50/max 2518/5000 ms; čítanie dmabuf najviac 1200 µs, priemer 900 µs (29 čítaní); "
+                      "prvá snímka p50/max 1500/1500 ms, čistý obraz o p50/max 1018/1018 ms neskôr", t)
         self.assertIn("  - lehota (sivé ukázané po 5 s od začiatku stanice): 1× – 21:03:06 film 2", t)
 
     def test_hore_pasik(self):
