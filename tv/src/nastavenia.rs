@@ -322,7 +322,7 @@ pub enum RiadokSystemu {
     ApiTmdb,
     /// H68: služba sledovania
     ApiSledovanie,
-    /// H174: vianočný vzhľad (skupina Vzhľad)
+    /// H174: vianočný vzhľad (v skupine Obraz)
     Vianoce,
     /// šetrič obrazovky: druh, po koľkých minútach, interval fotiek, prelínanie, hodiny
     SetricDruh,
@@ -535,13 +535,13 @@ impl NastaveniaSystemu {
         if u.televizor.is_some() {
             p.push(Prvok::Riadok(R::Televizor));
         }
+        // H174: vianočný vzhľad (Automaticky / Vždy / Nikdy) – v skupine Obraz, bez vlastného nadpisu: všetky
+        // nastavenia ostanú na jednej obrazovke (H170, 02 pri bežnom písme)
+        p.push(Prvok::Riadok(R::Vianoce));
         if !u.vystupy_zvuku.is_empty() {
             p.push(Prvok::Nadpis("nastavenia.skupina.zvuk"));
             p.push(Prvok::Riadok(R::VystupZvuku));
         }
-        // H174: vzhľad – vianočný vzhľad (Automaticky / Vždy / Nikdy)
-        p.push(Prvok::Nadpis("nastavenia.skupina.vzhlad"));
-        p.push(Prvok::Riadok(R::Vianoce));
         // šetrič obrazovky (vlastník 7. 12. – rodinný album): pri albume aj interval, prelínanie a hodiny
         p.push(Prvok::Nadpis("nastavenia.skupina.setric"));
         p.push(Prvok::Riadok(R::SetricDruh));

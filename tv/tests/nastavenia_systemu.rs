@@ -134,11 +134,11 @@ fn skok_na_pismeno() {
     let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
     k(&mut n, Kluc::Znak('v'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::VelkostPisma));
+    // H174: Vianočný vzhľad (skupina Obraz) je medzi Veľkosťou písma a Výstupom zvuku
     k(&mut n, Kluc::Znak('V'));
-    assert_eq!(n.zameranie(), Some(RiadokSystemu::VystupZvuku));
-    // H174: Vianočný vzhľad (skupina Vzhľad) je medzi Výstupom zvuku a Vyskúšať šetrič
-    k(&mut n, Kluc::Znak('v'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::Vianoce));
+    k(&mut n, Kluc::Znak('v'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::VystupZvuku));
     // H173: „Vyskúšať šetrič“
     k(&mut n, Kluc::Znak('v'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::SetricUkazka));
@@ -170,8 +170,8 @@ fn pohyb_vyber_a_prikazy() {
             R::Ostrost4k,
             R::VelkostPisma,
             R::Televizor,
-            R::VystupZvuku,
             R::Vianoce,
+            R::VystupZvuku,
             R::SetricDruh,
             R::SetricPo,
             R::SetricInterval,

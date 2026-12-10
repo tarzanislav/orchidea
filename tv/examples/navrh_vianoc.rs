@@ -1,6 +1,6 @@
 //! **H174 – obrázky návrhu vianočného vzhľadu** (Zimná orchidea) z programu obrazovky – ten istý kód, ktorý pobeží
 //! na krabičke: Domov (Mozaika aj po radoch) v dňoch s pozdravom, téma Polnoc, šetrič Nočná orchidea so snehom
-//! (a o minútu neskôr), Nastavenia → Vzhľad a znak bežný a vianočný.
+//! (a o minútu neskôr), Nastavenia → Obraz → Vianočný vzhľad a znak bežný a vianočný.
 //!
 //! `cargo run --release -p orchidea-tv --example navrh_vianoc [priečinok]` (predvolený `vzhlad/navrh/varianty`).
 
@@ -84,7 +84,7 @@ fn main() {
     let _ = d.udalost(Udalost::Minuta(Cas { hodina: 20, minuta: 46 }, datum(2026, 12, 24)));
     uloz(&kreslenie::setric(&d, &v(&NOC_VIANOCE, sk), 1.0).p, &var, "vianoce_setric_o_minutu.png");
 
-    // Nastavenia → Vzhľad: zameraný riadok a otvorený výber
+    // Nastavenia → Obraz → Vianočný vzhľad: zameraný riadok a otvorený výber
     let mut n =
         NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, UdajeSystemu { jazyk: sk, ..Default::default() });
     for _ in 0..40 {

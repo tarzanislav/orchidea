@@ -7,7 +7,7 @@
 //!   vetvičke (mimo rozsahu každého prvku a textu), v znaku a riadku menín panela Dnes a v rámiku zamerania;
 //! - **pamäť**: kvet šetriča z pamäte = kreslený znova, prepnutie témy prekreslí celý Domov;
 //! - **šetrič**: tá istá minúta = ten istý obraz, ďalšia minúta = sneh inde, text na čiernej;
-//! - **Nastavenia**: skupina Vzhľad, riadok a príkaz.
+//! - **Nastavenia**: riadok v skupine Obraz a príkaz; všetky nastavenia 02 ostanú na jednej obrazovke.
 
 #![allow(dead_code)]
 

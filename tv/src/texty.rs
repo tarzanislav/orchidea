@@ -632,7 +632,6 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // šetrič obrazovky – rodinný album (vlastník 7. 12.)
     ("nastavenia.skupina.setric", "Spořič obrazovky", "Šetrič obrazovky", "Screen saver"),
     // H174: vianočný vzhľad (tradičný pojem, tvorivé meno v zátvorke)
-    ("nastavenia.skupina.vzhlad", "Vzhled", "Vzhľad", "Appearance"),
     (
         "nastavenia.vianoce",
         "Vánoční vzhled (Zimní orchidej)",

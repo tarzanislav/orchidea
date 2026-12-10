@@ -5,7 +5,7 @@
 //! - **Obdobie** ([`je_obdobie`]): od **1. adventnej nedele** (nedeľa medzi 27. 11. a 3. 12. = 4. nedeľa pred
 //!   25. 12. – Veľká noc netreba) do 31. 12. a **1.–7. 1.**; 8. 1. 0:00 späť. Miestny čas SEČ (od novembra do
 //!   januára vždy +1 h – letný čas do toho nezasahuje).
-//! - **Voľba** ([`VolbaVianoc`]): Automaticky (podľa obdobia) / Vždy / Nikdy – Nastavenia → Vzhľad, slot
+//! - **Voľba** ([`VolbaVianoc`]): Automaticky (podľa obdobia) / Vždy / Nikdy – Nastavenia → Obraz, slot
 //!   `nastavenia` (`vianocny_vzhlad=`).
 //! - **Čas neznámy** (krabička bez hodín s batériou pred časom zo siete – SNTP; hostiteľ dá `None`, pravidlo H164):
 //!   automatika vypnutá – inak by 1. 1. 1970 zapol Vianoce v lete.
@@ -18,7 +18,7 @@
 use crate::udalosti::{Cas, Datum};
 use orchidea_vzhlad::tema::{self, Tema};
 
-/// Voľba vianočného vzhľadu (Nastavenia → Vzhľad).
+/// Voľba vianočného vzhľadu (Nastavenia → Obraz).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VolbaVianoc {
     /// podľa obdobia – od 1. adventnej nedele do 7. 1. (len so známym časom)
