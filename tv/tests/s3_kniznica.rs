@@ -486,6 +486,25 @@ fn nahodny_vyber_obrazovka_h172() {
     );
 }
 
+/// **H172 (bod 4):** zameraný titul pre Ponuku na karte; označenie Obľúbené zmení súhrn a ukáže hlásenie v hlavičke
+/// do ďalšieho klávesu (aj chyba servera).
+#[test]
+fn oblubene_hlasenie_h172() {
+    let mut s = s_filmami(StupnicaTv::REFERENCNA);
+    assert!(s.zamerany_titul().is_none(), "hlavička – nie karta");
+    k(&mut s, Kluc::Dole);
+    let id = s.zamerany_titul().expect("karta").id.clone();
+    assert!(matches!(
+        s.udalost(UdalostKniznice::Oznacene { id: id.clone(), oblubene: true, ok: true }),
+        AkciaS3::Prekresli(_)
+    ));
+    assert!(s.zamerany_titul().unwrap().pouzivatel.oblubene);
+    assert!(matches!(k(&mut s, Kluc::Vpravo), AkciaS3::Prekresli(_)), "hlásenie zmizne pri ďalšom klávese");
+    s.udalost(UdalostKniznice::Oznacene { id: id.clone(), oblubene: false, ok: false });
+    let t = s.polozky().iter().find(|p| p.id == id).unwrap();
+    assert!(t.pouzivatel.oblubene, "chyba servera – stav bez zmeny");
+}
+
 #[test]
 fn kniznica_s_triedenim_od_prvej_ziadosti() {
     let mut s = KniznicaS3::s_triedenim(StupnicaTv::REFERENCNA, Zalozka::Serialy, Triedenie::Pridane);

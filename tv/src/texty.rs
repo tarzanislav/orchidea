@@ -954,6 +954,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.nahodny.vybrat", "Vybrat náhodný titul", "Vybrať náhodný titul", "Pick a random title"),
     // H172: obrazovka Náhodný výber
     ("s3.nahodny.zobrazit", "Zobrazit návrhy", "Zobraziť návrhy", "Show suggestions"),
+    ("s3.oblubene.pridane", "Přidáno do Oblíbených", "Pridané do Obľúbených", "Added to Favourites"),
+    ("s3.oblubene.odobrate", "Odebráno z Oblíbených", "Odobraté z Obľúbených", "Removed from Favourites"),
     ("s3.nahodny.dalsie", "Další návrhy", "Ďalšie návrhy", "More suggestions"),
     ("s3.nahodny.druh", "Druh", "Druh", "Type"),
     ("s3.nahodny.vsetko", "Vše", "Všetko", "All"),

@@ -7966,10 +7966,10 @@ mod skusky {
         let v = r.pokoj();
         assert_eq!(v.prikazy, vec![crate::s3::PrikazS3::Zoznamy], "len posledná časť (Moje zoznamy)");
         assert!(r.potrebny_pokoj().is_none() && p.termin().is_none());
-        // H172: Náhodný výber má náhľad (termín); Filtre, Hľadať a dolná skupina bez termínu
+        // H172: Obľúbené a Náhodný výber majú náhľad (termín); Filtre, Hľadať a dolná skupina bez termínu
         for i in 0..3 {
             kluc(&mut r, &mut p, Kluc::Dole, t0 + ms(700 + i));
-            assert_eq!(p.termin().is_some(), i == 0, "{i}");
+            assert_eq!(p.termin().is_some(), i < 2, "{i}");
         }
         // späť na Filmy a ▶ – náhľad a do obsahu, termín zrušený
         for i in 0..5 {

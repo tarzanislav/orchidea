@@ -2128,6 +2128,9 @@ pub enum PrikazS3 {
     NahodneNavrhy { filtre: Box<orchidea_tv::s3::FiltreNahodneho>, vynechat: Vec<String> },
     /// **H172:** zásobník kandidátov vopred (zmena filtra, otvorenie Náhodného výberu) – bez odpovede
     NahodneVopred(Box<orchidea_tv::s3::FiltreNahodneho>),
+    /// **H172 (bod 4):** obľúbené / chcem vidieť na serveri (`PUT/DELETE /items/{id}/favorite|watchlist`);
+    /// `detail` = potom nový detail (server potvrdí stav) → [`SpravaS3::Oznacene`]
+    Oznac { polozka: String, co: orchidea_tv::s3::Oznacenie, zapnut: bool, detail: bool },
     /// Filmy: posledná voľba zoradenia a filtrov na kartu – `NASTAVENIA/S3/` slot `KNIZNICA`. **H95:** riadky
     /// `<záložka> <text C>` (`filmy …`, `serialy …` – [`zluc_nastavenie_kniznice`]); vlákno ich zlúči s uloženými
     /// (ostatné záložky ostanú) a zapíše celé
@@ -2796,6 +2799,13 @@ pub enum SpravaS3 {
     NahodneStav {
         kluc: String,
         stav: orchidea_tv::s3::StavNahodneho,
+    },
+    /// **H172 (bod 4):** výsledok označenia (`ok = false` – server neodpovedal, stav bez zmeny)
+    Oznacene {
+        polozka: String,
+        co: orchidea_tv::s3::Oznacenie,
+        zapnute: bool,
+        ok: bool,
     },
     /// **H117:** detail vopred (len do pamäte detailov relácie – OK potom nečaká na sieť)
     DetailVopred(Box<lyra_s3::DetailPolozky>),
@@ -3689,6 +3699,44 @@ const OBRAZKY_TMDB: &str = "https://image.tmdb.org/t/p";
 const PREDPONA_MIMO_KNIZNICE: &str = "mimo-kniznice:";
 /// Najviac zoznamov s titulmi v pamäti.
 const NAJVIAC_ZOZNAMOV_V_PAMATI: usize = 8;
+
+/// **H172 (bod 7):** id zoznamu servera S3 na obrazovke (karty Moje zoznamy, tituly zoznamu) – predpona odlíši
+/// zoznamy servera od zoznamov služby sledovania (záloha pre starší server).
+const PREDPONA_ZOZNAMU_SERVERA: &str = "s3-zoznam:";
+/// **H172 (bod 4):** Obľúbené z ľavého menu – zoznam obľúbených servera (id zistí vlákno z `GET /me/lists`).
+const ID_OBLUBENE_SERVERA: &str = "s3-zoznam:obľúbené";
+
+/// **H172 (bod 7):** zoznamy servera S3 → karty Moje zoznamy: Obľúbené, Chcem vidieť (mená v jazyku rozhrania),
+/// vlastné a zdieľané; synchronizované rozšírením servera = „prevzatý“ (meno služby nikde).
+fn karty_zoznamov_servera(
+    j: orchidea_tv::texty::Jazyk,
+    z: &[lyra_s3::ZoznamServera],
+) -> Vec<orchidea_tv::s3::ZoznamTitulov> {
+    use lyra_s3::DruhZoznamuServera as D;
+    use orchidea_tv::s3::{DruhZoznamu, ZoznamTitulov};
+    z.iter()
+        .map(|x| {
+            let (druh, meno) = match &x.druh {
+                D::Oblubene => {
+                    (DruhZoznamu::Oblubene, orchidea_tv::texty::text(j, "menu.oblubene").to_string())
+                }
+                D::ChcemVidiet => (
+                    DruhZoznamu::ChcemVidiet,
+                    orchidea_tv::texty::text(j, "s3.domov.chcem_vidiet").to_string(),
+                ),
+                _ => (DruhZoznamu::Vlastny, x.meno.clone().unwrap_or_else(|| x.id.clone())),
+            };
+            ZoznamTitulov {
+                id: format!("{PREDPONA_ZOZNAMU_SERVERA}{}", x.id),
+                meno,
+                pocet: x.pocet,
+                druh,
+                prevzaty: x.prevzaty(),
+                zdielany: !matches!(x.druh, D::Oblubene | D::ChcemVidiet) && x.zdielany(),
+            }
+        })
+        .collect()
+}
 
 /// Moje zoznamy: Obľúbené a Chcem vidieť zo služby sledovania (zbierky `/favorites`, `/watchlist` – len čítanie).
 const ID_OBLUBENE: &str = "orchidea:oblubene";
@@ -4722,6 +4770,8 @@ struct VlaknoS3<M> {
     index_kniznice: Option<(Instant, Instant, IndexKniznice)>,
     /// **H172:** Náhodný výber – zásobníky kandidátov, pamäť videných návrhov
     nahodne: NahodneVlakna,
+    /// **H172 (bod 4):** id zoznamu obľúbených na serveri S3 (z `GET /me/lists`)
+    oblubene_servera: Option<String>,
     /// verzia zoznamu služby (`updated_at` a počet) z posledného `GET /lists` – id zoznamu → verzia
     verzie_zoznamov: std::collections::HashMap<String, String>,
     /// klient služby sledovania na čítanie zoznamov (z karty; skúšky falošný server)
@@ -4862,6 +4912,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             krajiny_opisane: false,
             index_kniznice: None,
             nahodne: NahodneVlakna::default(),
+            oblubene_servera: None,
             verzie_zoznamov: std::collections::HashMap::new(),
             vytvor_sledovanie,
             klient_sledovania: None,
@@ -5236,6 +5287,16 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// Moje zoznamy: zoznamy zo služby sledovania – **H99:** najviac raz za [`PLATNOST_ZOZNAMU`] (dovtedy z pamäte
     /// vlákna; náhľad ani OK nič nesťahujú), inak jedna požiadavka.
     fn zoznamy(&mut self) {
+        // H172 (bod 7): zoznamy servera S3 – obľúbené, chcem vidieť, vlastné a zdieľané (server ich sám
+        // synchronizuje so službou sledovania, ak je prepojená); naplnia sa hneď po spárovaní, bez ďalšieho
+        // tokenu. Starší server bez nich → služba sledovania ako doteraz.
+        if let Some(z) = self.zoznamy_servera() {
+            let u = orchidea_tv::s3::UdalostZoznamov::Zoznamy(karty_zoznamov_servera(
+                crate::tv_obrazovka::jazyk_karty(),
+                &z,
+            ));
+            return (self.posli)(SpravaS3::Zoznamy(u));
+        }
         if let Some((od, z)) =
             self.zoznamy_v_pamati.as_ref().filter(|(od, _)| od.elapsed() < PLATNOST_ZOZNAMU)
         {
@@ -5283,7 +5344,87 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// Moje zoznamy: tituly zoznamu služby sledovania → strana knižnice. Titul, ktorý server S3 má, sa dá
     /// prehrať; ostatné sú stlmené (nie sú v knižnici) s plagátom z obrázkového servera TMDB. Tituly sú 15 min
     /// v pamäti (návrat do zoznamu bez požiadavky). Do záznamu len počty.
+    /// **H172 (bod 7):** zoznamy servera S3 (`GET /me/lists`); `None` = server ich nedal (chyba, starší server).
+    /// Zapamätá id obľúbených (ľavé menu Obľúbené). Do záznamu len počty.
+    fn zoznamy_servera(&mut self) -> Option<Vec<lyra_s3::ZoznamServera>> {
+        let r = self.klient()?.zoznamy();
+        match r {
+            // server S3 vždy dá aspoň obľúbené a chcem vidieť – prázdna odpoveď = server zoznamy nemá (starší)
+            Ok(z) if z.is_empty() => None,
+            Ok(z) => {
+                self.oblubene_servera =
+                    z.iter().find(|x| x.druh == lyra_s3::DruhZoznamuServera::Oblubene).map(|x| x.id.clone());
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: Moje zoznamy – zo servera S3: zoznamov {} (vlastných {}, zdieľaných od iných {}, prevzatých {})",
+                    z.len(),
+                    z.iter().filter(|x| x.vlastny).count(),
+                    z.iter().filter(|x| !x.vlastny).count(),
+                    z.iter().filter(|x| x.prevzaty()).count()
+                )));
+                Some(z)
+            }
+            Err(e) => {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: Moje zoznamy – server S3: chyba ({}) → služba sledovania",
+                    druh_chyby(&e)
+                )));
+                None
+            }
+        }
+    }
+
+    /// **H172 (body 4, 7):** tituly zoznamu servera S3 (`GET /lists/{id}` – všetky naraz, hrateľné); v Obľúbených
+    /// a Chcem vidieť sa pozreté **skryjú** (na serveri ostanú – odporúčanie, otázka vlastníkovi).
+    fn tituly_zoznamu_servera(&mut self, zoznam: &str, f: Box<lyra_s3::FilterPoloziek>) {
+        let mut id = zoznam.strip_prefix(PREDPONA_ZOZNAMU_SERVERA).unwrap_or(zoznam).to_string();
+        if zoznam == ID_OBLUBENE_SERVERA {
+            if self.oblubene_servera.is_none() {
+                let _ = self.zoznamy_servera();
+            }
+            match self.oblubene_servera.clone() {
+                Some(o) => id = o,
+                None => {
+                    (self.posli)(SpravaS3::Zaznam("S3: Obľúbené – zoznam obľúbených servera nie je".into()));
+                    let u = orchidea_tv::s3::UdalostKniznice::Chyba(f);
+                    return (self.posli)(SpravaS3::TitulyZoznamu { zoznam: zoznam.to_string(), udalost: u });
+                }
+            }
+        }
+        let r = match self.klient() {
+            Some(k) => k.zoznam(&id).map_err(|e| druh_chyby(&e).to_string()),
+            None => Err("bez spojenia".into()),
+        };
+        let u = match r {
+            Ok(t) => {
+                let skryt = matches!(
+                    t.zoznam.druh,
+                    lyra_s3::DruhZoznamuServera::Oblubene | lyra_s3::DruhZoznamuServera::ChcemVidiet
+                );
+                let vsetkych = t.polozky.len();
+                let polozky: Vec<lyra_s3::SuhrnPolozky> =
+                    t.polozky.into_iter().filter(|p| !(skryt && p.pozrety())).collect();
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: zoznam servera – titulov {vsetkych}, na obrazovke {} (pozreté skryté: {})",
+                    polozky.len(),
+                    if skryt { "áno" } else { "nie" }
+                )));
+                orchidea_tv::s3::UdalostKniznice::Strana(
+                    f,
+                    Box::new(lyra_s3::StranaPoloziek { polozky, dalsi_kurzor: None }),
+                )
+            }
+            Err(d) => {
+                (self.posli)(SpravaS3::Zaznam(format!("S3: zoznam servera – chyba ({d})")));
+                orchidea_tv::s3::UdalostKniznice::Chyba(f)
+            }
+        };
+        (self.posli)(SpravaS3::TitulyZoznamu { zoznam: zoznam.to_string(), udalost: u });
+    }
+
     fn polozky_zoznamu(&mut self, zoznam: &str, f: Box<lyra_s3::FilterPoloziek>) {
+        if zoznam.starts_with(PREDPONA_ZOZNAMU_SERVERA) {
+            return self.tituly_zoznamu_servera(zoznam, f);
+        }
         let verzia = self.verzie_zoznamov.get(zoznam).cloned();
         let v_pamati = self
             .pamat_zoznamov
@@ -6315,6 +6456,26 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
             PrikazS3::NahodneNavrhy { filtre, vynechat } => self.nahodne_navrhy(&filtre, &vynechat),
             PrikazS3::NahodneVopred(filtre) => self.nahodne_vopred(&filtre),
+            PrikazS3::Oznac { polozka, co, zapnut, detail } => {
+                use orchidea_tv::s3::Oznacenie as O;
+                let r = match self.klient() {
+                    Some(k) => match co {
+                        O::Oblubene => k.oblubene(&polozka, zapnut),
+                        O::ChcemVidiet => k.chcem_vidiet(&polozka, zapnut),
+                        O::Pozrete => k.pozrete(&polozka, zapnut),
+                    },
+                    None => Err(lyra_s3::Chyba::Nesparovane),
+                };
+                let ok = r.is_ok();
+                (self.posli)(SpravaS3::Zaznam(match &r {
+                    Ok(()) => format!("S3: označené {co:?} = {zapnut}"),
+                    Err(e) => format!("S3: označiť {co:?} – chyba ({})", druh_chyby(e)),
+                }));
+                (self.posli)(SpravaS3::Oznacene { polozka: polozka.clone(), co, zapnute: zapnut, ok });
+                if detail {
+                    self.prikaz(PrikazS3::Polozka(polozka));
+                }
+            }
             PrikazS3::Nahodny(f) => {
                 let nahoda = nahodne_cislo();
                 let z_indexu = self.index_kniznice.as_ref().and_then(|(_, cely, i)| {
@@ -8391,8 +8552,10 @@ impl RelaciaS3 {
                 self.novy_detail = false;
                 v.prikazy.push(PrikazS3::Pozrete { polozka: id, pozrete: zapnut });
             }
-            A::Oznac { co, zapnut, .. } => {
-                v.zaznam.push(format!("S3: označiť {co:?} = {zapnut} – čaká na klienta servera (D)"))
+            // H172 (bod 4): Obľúbené a Chcem vidieť na serveri S3 (detail – okrúhle tlačidlá)
+            A::Oznac { id, co, zapnut } => {
+                self.novy_detail = false;
+                v.prikazy.push(PrikazS3::Oznac { polozka: id, co, zapnut, detail: true });
             }
             A::DoZoznamu(_) => v.zaznam.push("S3: do zoznamu – zatiaľ nezapojené".into()),
             // C (dohoda s F/A 7494692826): náhodný výber v knižnici – H95: filter knižnice serveru bez zmeny, titul
@@ -8541,7 +8704,9 @@ impl RelaciaS3 {
                 if let Some(f) = k.potrebna_strana() {
                     if let Some(z) = k.zoznam().map(str::to_string) {
                         // H99: tituly zoznamu z pamäte (kým platia) – bez príkazu vláknu
-                        match self.pamat_kniznic.tituly(&z).filter(|_| f.kurzor.is_none()) {
+                        // H172: zoznamy servera S3 vždy čerstvé (Obľúbené po pridaní či odobratí, pozreté skryté)
+                        let z_pamate = f.kurzor.is_none() && !z.starts_with(PREDPONA_ZOZNAMU_SERVERA);
+                        match self.pamat_kniznic.tituly(&z).filter(|_| z_pamate) {
                             Some((vek, strana)) => {
                                 v.zaznam.push(format!(
                                     "S3: Moje zoznamy – tituly z pamäte (vek {} s)",
@@ -8724,6 +8889,23 @@ impl RelaciaS3 {
         // Ponuka na domove a v knižnici servera = ľavé menu (Domov, Filmy, Seriály, Moje zoznamy, Hľadať,
         // Nastavenia, Odhlásiť); predtým Ponuka na domove otvorila knižnicu (R440) a v knižnici nastavenia (R441)
         let s_panelom = self.s_menu() && !self.pise_text();
+        // H172 (bod 4): Ponuka na karte (Filmy, Seriály, Náhodný výber, tituly zoznamu, Obľúbené) = pridať do
+        // Obľúbených / odobrať bez otvorenia titulu; ľavé menu potom ◀ na ľavom okraji (alebo Ponuka mimo karty)
+        if s_panelom
+            && k == Kluc::Ponuka
+            && let ObrazovkaS3::Kniznica(kn) = &self.obrazovka
+            && let Some(t) = kn.zamerany_titul()
+        {
+            let zapnut = !t.pouzivatel.oblubene;
+            v.zaznam.push(format!("S3: Ponuka na karte – Obľúbené = {zapnut}"));
+            v.prikazy.push(PrikazS3::Oznac {
+                polozka: t.id.clone(),
+                co: orchidea_tv::s3::Oznacenie::Oblubene,
+                zapnut,
+                detail: false,
+            });
+            return v;
+        }
         if s_panelom && k == Kluc::Ponuka {
             self.otvor_panel(&mut v);
             return v;
@@ -8841,6 +9023,7 @@ impl RelaciaS3 {
         use orchidea_tv::s3::{PolozkaNavigacie as P, Zalozka};
         match &self.obrazovka {
             ObrazovkaS3::Kniznica(k) if k.je_nahodny() => P::NahodnyVyber,
+            ObrazovkaS3::Kniznica(k) if k.zoznam() == Some(ID_OBLUBENE_SERVERA) => P::Oblubene,
             ObrazovkaS3::Kniznica(k) if k.zoznam().is_some() => P::MojeZoznamy,
             ObrazovkaS3::Kniznica(k) => match k.zalozka() {
                 Zalozka::Filmy => P::Filmy,
@@ -8943,6 +9126,14 @@ impl RelaciaS3 {
             // H172 (vlastník 9. 12., body 3a–c): Náhodný výber je obrazovka (nie akcia ani panel nad Filmami) –
             // posledné návrhy tých istých filtrov, inak nové; druh je filter (Všetko / Film / Seriál), nie obrazovka
             P::NahodnyVyber => self.otvor_nahodny(v),
+            // H172 (bod 4): Obľúbené – zoznam obľúbených servera S3 (pozreté skryté), vždy čerstvý
+            P::Oblubene => {
+                self.hladanie = None;
+                let meno = orchidea_tv::texty::text(crate::tv_obrazovka::jazyk_karty(), "menu.oblubene");
+                let k = orchidea_tv::s3::KniznicaS3::zoznamu(self.stupnica, ID_OBLUBENE_SERVERA, meno);
+                self.otvor(ObrazovkaS3::Kniznica(Box::new(k)), v);
+                self.ziadosti(v, false);
+            }
             // H172: podpoložka Filtre – panel filtrov na obrazovke Náhodný výber (pozadie: návrhy, nie Filmy)
             P::FiltreNahodneho => {
                 let nahodny = matches!(&self.obrazovka, ObrazovkaS3::Kniznica(k) if k.je_nahodny());
@@ -9303,6 +9494,32 @@ impl RelaciaS3 {
                     });
                     self.akcia(a, &mut v);
                     self.ziadosti(&mut v, false);
+                }
+            }
+            // H172 (bod 4): hlásenie v hlavičke knižnice a stav titulu; z Obľúbených odobratý titul zmizne
+            SpravaS3::Oznacene { polozka, co, zapnute, ok } => {
+                if co == orchidea_tv::s3::Oznacenie::Oblubene
+                    && let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
+                {
+                    let a = kn.udalost(orchidea_tv::s3::UdalostKniznice::Oznacene {
+                        id: polozka.clone(),
+                        oblubene: zapnute,
+                        ok,
+                    });
+                    self.akcia(a, &mut v);
+                    if ok
+                        && !zapnute
+                        && let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
+                        && kn.zoznam() == Some(ID_OBLUBENE_SERVERA)
+                    {
+                        kn.obnov_zoznam();
+                        v.krok = KrokS3::Kresli;
+                        self.ziadosti(&mut v, false);
+                    }
+                }
+                // Moje zoznamy (počty) – pri ďalšom otvorení znova
+                if ok {
+                    self.pamat_kniznic.zabudni_zoznamy();
                 }
             }
             SpravaS3::NahodneStav { kluc, stav } => {
@@ -9679,7 +9896,7 @@ impl RelaciaS3 {
         let o = self.menu.udalost(UdalostMenu::Pokoj);
         let Some(PrikazMenu::Nahlad(p)) = o.prikaz else { return v };
         v.zaznam.push(format!("S3: náhľad menu – {p:?}"));
-        if !matches!(p, P::Domov | P::Filmy | P::Serialy | P::MojeZoznamy | P::NahodnyVyber) {
+        if !matches!(p, P::Domov | P::Filmy | P::Serialy | P::MojeZoznamy | P::Oblubene | P::NahodnyVyber) {
             // (iné časti potrebny_pokoj nedá) – menu späť na otvorenú časť
             let a = self.aktivna_polozka();
             self.menu.nastav_aktivnu(a);
@@ -12938,6 +13155,19 @@ mod skusky {
         r.kluc(Kluc::Dole);
         assert_eq!(r.pokoj().prikazy, vec![PrikazS3::Zoznamy]);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)) && r.spat.len() == 1 && r.menu.v_menu());
+        // H172 (bod 4): Obľúbené – zoznam obľúbených servera S3 (tituly sa vypýtajú), zameranie v menu
+        r.kluc(Kluc::Dole);
+        assert_eq!((r.menu.zamerana(), r.potrebny_pokoj()), (Some(P::Oblubene), Some(POKOJ_MENU_MS)));
+        let v = r.pokoj();
+        assert!(
+            v.prikazy.iter().any(
+                |p| matches!(p, PrikazS3::PolozkyZoznamu { zoznam, .. } if zoznam == ID_OBLUBENE_SERVERA)
+            ),
+            "{:?}",
+            v.prikazy
+        );
+        assert_eq!(r.aktivna_polozka(), P::Oblubene);
+        assert!(r.spat.len() == 1 && r.menu.v_menu());
         // H172: Náhodný výber je časť s náhľadom – obrazovka Náhodný výber (návrhy sa vypýtajú), zameranie v menu
         r.kluc(Kluc::Dole);
         assert_eq!((r.menu.zamerana(), r.potrebny_pokoj()), (Some(P::NahodnyVyber), Some(POKOJ_MENU_MS)));
@@ -13685,11 +13915,11 @@ mod skusky {
             ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(st, Zalozka::Filmy))),
             &mut VysledokS3::nic(),
         );
-        // Ponuka v knižnici → panel → Nastavenia (H121: za Náhodným výberom a Filtrami 6× ▼) → vlákno načíta údaje
-        // → nastavenia nad knižnicou
+        // Ponuka v knižnici → panel → Nastavenia (H121: za Náhodným výberom a Filtrami, H172: aj Obľúbenými 7× ▼)
+        // → vlákno načíta údaje → nastavenia nad knižnicou
         r.kluc(Kluc::Ponuka);
         assert_eq!(r.menu.zamerana(), Some(orchidea_tv::s3::PolozkaNavigacie::Filmy));
-        for _ in 0..6 {
+        for _ in 0..7 {
             r.kluc(Kluc::Dole);
         }
         assert_eq!(r.menu.zamerana(), Some(orchidea_tv::s3::PolozkaNavigacie::Nastavenia));
@@ -16730,6 +16960,68 @@ mod skusky {
     /// serverom – žánre raz za reláciu (aj pre ďalšiu knižnicu), filter ide serveru bez zmeny, náhodný titul otvorí
     /// detail a „nič“ ukáže hlásenie, zoradenie a filtre sa po zatvorení panela uložia na kartu (Seriály ostanú)
     /// a ďalšia relácia ich obnoví.
+    /// **H172 (body 4, 7):** zoznamy servera S3 → karty Moje zoznamy (Obľúbené a Chcem vidieť menom v jazyku
+    /// rozhrania, prevzatý bez mena služby, zdieľaný); Obľúbené z ľavého menu = tituly zoznamu obľúbených servera;
+    /// Ponuka na karte odoberie titul z Obľúbených, hlásenie a zoznam znova (bez pamäte).
+    #[test]
+    fn h172_zoznamy_servera_a_oblubene() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{DruhZoznamu, Oznacenie, PolozkaNavigacie as P, UdalostKniznice};
+        let z = lyra_s3::typy::rozober_zoznamy(
+            br#"[{"id":"f1","kind":"favorites","name":"","own":true,"can_edit":true,"item_count":3},
+                {"id":"w1","kind":"watchlist","name":"","own":true,"item_count":0},
+                {"id":"c1","kind":"custom","name":"Na vikend","own":true,"can_edit":true,"item_count":2,"source":"x"},
+                {"id":"c2","kind":"custom","name":"Cudzi","own":false,"visibility":"shared"}]"#,
+        )
+        .unwrap();
+        let k = karty_zoznamov_servera(orchidea_tv::texty::Jazyk::Sk, &z);
+        let ids: Vec<&str> = k.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["s3-zoznam:f1", "s3-zoznam:w1", "s3-zoznam:c1", "s3-zoznam:c2"]);
+        assert_eq!((k[0].druh, k[0].meno.as_str(), k[0].pocet), (DruhZoznamu::Oblubene, "Obľúbené", Some(3)));
+        assert_eq!((k[1].druh, k[1].meno.as_str()), (DruhZoznamu::ChcemVidiet, "Chcem vidieť"));
+        assert!(k[2].prevzaty && !k[2].zdielany && k[3].zdielany && !k[0].zdielany && !k[0].prevzaty);
+        assert_eq!(k[2].meno, "Na vikend");
+        // Obľúbené z ľavého menu: tituly zoznamu obľúbených servera
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::Oblubene, &mut v);
+        let filter = v
+            .prikazy
+            .iter()
+            .find_map(|p| match p {
+                PrikazS3::PolozkyZoznamu { zoznam, filter } if zoznam == ID_OBLUBENE_SERVERA => {
+                    Some(filter.clone())
+                }
+                _ => None,
+            })
+            .expect("tituly Obľúbených");
+        assert_eq!(r.aktivna_polozka(), P::Oblubene);
+        let strana = lyra_s3::typy::rozober_stranu(
+            br#"{"items":[{"id":"m1","kind":"movie","title":"A","user_data":{"favorite":true}}],"next_cursor":null}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::TitulyZoznamu {
+            zoznam: ID_OBLUBENE_SERVERA.into(),
+            udalost: UdalostKniznice::Strana(filter, Box::new(strana)),
+        });
+        // Ponuka na karte: titul je obľúbený → odobrať (bez otvorenia titulu, bez ľavého menu)
+        let v = r.kluc(Kluc::Ponuka);
+        assert_eq!(
+            v.prikazy,
+            [PrikazS3::Oznac { polozka: "m1".into(), co: Oznacenie::Oblubene, zapnut: false, detail: false }]
+        );
+        assert!(!r.menu.v_menu(), "ľavé menu sa neotvorilo");
+        // odobraté: hlásenie a tituly Obľúbených znova (bez pamäte – titul zmizne)
+        let v = r.sprava(SpravaS3::Oznacene {
+            polozka: "m1".into(),
+            co: Oznacenie::Oblubene,
+            zapnute: false,
+            ok: true,
+        });
+        assert!(v.prikazy.iter().any(|p| matches!(p, PrikazS3::PolozkyZoznamu { .. })), "{:?}", v.prikazy);
+        assert_ne!(v.krok, KrokS3::Nic);
+    }
+
     #[test]
     fn h95_filmy_v_relacii() {
         use orchidea_tv::Kluc;

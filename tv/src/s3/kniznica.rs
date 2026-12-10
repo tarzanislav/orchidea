@@ -313,6 +313,13 @@ pub enum UdalostKniznice {
     },
     /// **H172:** stav náhodného výberu bez návrhov (hľadá sa, nič, priveľa kombinácií, chyba servera)
     StavNahodneho(StavNahodneho),
+    /// **H172 (bod 4):** titul `id` pridaný do obľúbených / odobratý (`oblubene`) – súhrn sa zmení a hlavička ukáže
+    /// hlásenie do ďalšieho klávesu; `ok = false` = server neodpovedal (hlásenie chyby, stav bez zmeny)
+    Oznacene {
+        id: String,
+        oblubene: bool,
+        ok: bool,
+    },
 }
 
 /// Kláves klávesnice hľadania.
@@ -399,6 +406,8 @@ pub struct KniznicaS3 {
     panel: Option<Panel>,
     /// náhodný výber nenašiel nič – hlásenie v hlavičke do ďalšieho klávesu
     nahodne_nic: bool,
+    /// **H172:** hlásenie v hlavičke do ďalšieho klávesu (kľúč textu – Pridané do Obľúbených …)
+    hlasenie: Option<&'static str>,
     /// H121: krajiny pôvodu od hostiteľa ([`UdalostKniznice::Krajiny`])
     krajiny: Vec<String>,
     /// H121, H172: filtre náhodného výberu (režim [`Self::nahodneho`]; hostiteľ ich po zmene uloží)
@@ -588,6 +597,7 @@ impl KniznicaS3 {
             zanre_vyziadane: false,
             panel: None,
             nahodne_nic: false,
+            hlasenie: None,
             krajiny: Vec::new(),
             nahodne: None,
             nahodne_pri_otvoreni: None,
@@ -621,6 +631,21 @@ impl KniznicaS3 {
     /// **H172:** je to obrazovka Náhodný výber.
     pub fn je_nahodny(&self) -> bool {
         self.rezim_nahodny
+    }
+
+    /// **H172 (bod 4):** zameraný titul v mriežke (Ponuka na karte – Obľúbené bez otvorenia titulu).
+    pub fn zamerany_titul(&self) -> Option<&SuhrnPolozky> {
+        match self.zona {
+            ZonaKniznice::Mriezka(i) if self.panel.is_none() => self.polozky.get(i),
+            _ => None,
+        }
+    }
+
+    /// **H172:** tituly zoznamu znova od prvej strany (Obľúbené po odobratí titulu).
+    pub fn obnov_zoznam(&mut self) {
+        if self.zoznam.is_some() {
+            self.nova_ziadost();
+        }
     }
 
     /// **H172:** stav náhodného výberu (skúšky, hostiteľ).
@@ -1266,7 +1291,7 @@ impl KniznicaS3 {
                 }
             }
             UdalostKniznice::Kluc(k) => {
-                let hlasenie = std::mem::take(&mut self.nahodne_nic);
+                let hlasenie = std::mem::take(&mut self.nahodne_nic) | self.hlasenie.take().is_some();
                 match self.kluc(k) {
                     AkciaS3::Nic if hlasenie => AkciaS3::Prekresli(self.pas_hlavicky()),
                     AkciaS3::Prekresli(o) if hlasenie => {
@@ -1324,6 +1349,17 @@ impl KniznicaS3 {
                     };
                 }
                 self.cela()
+            }
+            UdalostKniznice::Oznacene { id, oblubene, ok } => {
+                if ok && let Some(p) = self.polozky.iter_mut().find(|p| p.id == id) {
+                    p.pouzivatel.oblubene = oblubene;
+                }
+                self.hlasenie = Some(match (ok, oblubene) {
+                    (false, _) => "s3.kniznica.chyba",
+                    (true, true) => "s3.oblubene.pridane",
+                    (true, false) => "s3.oblubene.odobrate",
+                });
+                AkciaS3::Prekresli(self.pas_hlavicky())
             }
             UdalostKniznice::StavNahodneho(stav) => {
                 if !self.rezim_nahodny || self.stav_nahodneho == stav {
@@ -2176,6 +2212,12 @@ impl KniznicaS3 {
         let h = ro.hlavicka_h;
         let y = ro.hlavicka_y;
         if let Some((_, meno)) = &self.zoznam {
+            // H172: hlásenie (Pridané do Obľúbených …) nahradí nadpis do ďalšieho klávesu
+            if let Some(hl) = self.hlasenie {
+                let txt = skrat(k, texty::text(j, hl), pravy(&self.stupnica) - self.lavy, st.text);
+                k.text(&txt, self.lavy, zakladna_v_strede(y, h, st.text), st.text, t.text);
+                return;
+            }
             // tituly zoznamu: meno zoznamu ako nadpis (H116: názov zameranej karty je pod plagátom – celá šírka)
             let meno = skrat(k, meno, pravy(&self.stupnica) - self.lavy, st.nadpis);
             k.text(&meno, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
@@ -2238,9 +2280,10 @@ impl KniznicaS3 {
         }
         // H116 (vlastník 8. 12.: „netreba ho tam písať, názov je na posteri“): názov zameranej karty v hlavičke nie je
         let x1 = if prvky_x >= pravy(&self.stupnica) { pravy(&self.stupnica) } else { prvky_x - r(24.0) };
-        if self.nahodne_nic {
+        let hlasenie = if self.nahodne_nic { Some("s3.kniznica.nahodne_nic") } else { self.hlasenie };
+        if let Some(kluc_hlasenia) = hlasenie {
             // len keď sa zmestí viac ako „…“ (pri veľkom písme by výpustka zasahovala do tlačidiel)
-            let txt = skrat(k, texty::text(j, "s3.kniznica.nahodne_nic"), x1 - x_nazov, st.text);
+            let txt = skrat(k, texty::text(j, kluc_hlasenia), x1 - x_nazov, st.text);
             if txt.chars().any(|c| c != '…') && k.sirka(&txt, st.text) <= x1 - x_nazov {
                 k.text(&txt, x_nazov, zakladna_v_strede(y, h, st.text), st.text, t.text);
             }
@@ -2278,10 +2321,17 @@ impl KniznicaS3 {
         let miesto = if s_nadpisom { dostupne - nadpis_w } else { dostupne };
         let zhrnutie = skrat(k, &cele, miesto - w_pre(0.0), st.popis);
         let w_filtre = w_pre(k.sirka(&zhrnutie, st.popis));
-        if s_nadpisom {
+        let x_filtre = pravy_ - w_filtre;
+        let x_dalsie_ = x_filtre - r(16.0) - w_dalsie;
+        if let Some(hl) = self.hlasenie {
+            // H172: hlásenie (Pridané do Obľúbených …) namiesto nadpisu do ďalšieho klávesu
+            let txt = skrat(k, texty::text(j, hl), x_dalsie_ - r(24.0) - self.lavy, st.text);
+            if txt.chars().any(|c| c != '…') {
+                k.text(&txt, self.lavy, zaklad, st.text, t.text);
+            }
+        } else if s_nadpisom {
             k.text(nadpis, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
         }
-        let x_filtre = pravy_ - w_filtre;
         let x_dalsie = x_filtre - r(16.0) - w_dalsie;
         let zamerany =
             |i: usize| self.aktivny && self.panel.is_none() && self.zona == ZonaKniznice::Hlavicka(i);

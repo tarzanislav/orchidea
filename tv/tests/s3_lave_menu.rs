@@ -215,6 +215,7 @@ fn nahodny_vyber_v_menu_h121() {
             P::Filmy,
             P::Serialy,
             P::MojeZoznamy,
+            P::Oblubene,
             P::NahodnyVyber,
             P::FiltreNahodneho,
             P::Hladat,
@@ -240,14 +241,20 @@ fn nahodny_vyber_v_menu_h121() {
             }
             // bloky: medzera pred Náhodným výberom a za Filtrami väčšia ako v bloku; podpoložka nižšia
             let medzera = |i: usize| o[i + 1].y - (o[i].y + o[i].h);
-            assert!(medzera(3) > medzera(0) + 1.0 && medzera(5) > medzera(0) + 1.0, "{co}: samostatný blok");
-            assert!(medzera(4) < medzera(3), "{co}: Filtre v bloku Náhodného výberu");
-            assert!(o[5].h < o[4].h, "{co}: podpoložka nižšia");
+            // H172: Obľúbené (4) v prvom bloku pod Mojimi zoznamami
+            assert!(medzera(3) < medzera(4), "{co}: Obľúbené v bloku so zoznamami");
+            assert!(medzera(4) > medzera(0) + 1.0 && medzera(6) > medzera(0) + 1.0, "{co}: samostatný blok");
+            assert!(medzera(5) < medzera(4), "{co}: Filtre v bloku Náhodného výberu");
+            assert!(o[6].h < o[5].h, "{co}: podpoložka nižšia");
             // akcie: OK nemení aktívnu časť, náhľad po pokoji nie je
             m.zameraj(true);
             for _ in 0..3 {
                 m.udalost(UdalostMenu::Kluc(Kluc::Dole));
             }
+            // H172 (bod 4): Obľúbené pod Mojimi zoznamami – časť s náhľadom
+            assert_eq!(m.zamerana(), Some(P::Oblubene));
+            assert!(m.potrebny_pokoj().is_some(), "{co}: Obľúbené – náhľad");
+            m.udalost(UdalostMenu::Kluc(Kluc::Dole));
             assert_eq!(m.zamerana(), Some(P::NahodnyVyber));
             // H172 (bod 3a): Náhodný výber je časť – náhľad po pokoji (obrazovka Náhodný výber), OK = Otvor
             // (hostiteľ: ďalšie návrhy, zameranie ostáva v menu)
