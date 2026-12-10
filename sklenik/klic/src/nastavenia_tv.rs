@@ -411,6 +411,34 @@ pub fn uloz_setric<M: MiestoS3>(m: &M, s: NastaveniaSetrica) -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// H174: vianočný vzhľad – voľba v procese TV (karta pri štarte, voľba na TV, `/api/nastavenia`, `API-TOKENY.TXT`)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H174:** posledná známa voľba vianočného vzhľadu v procese TV; `None` = nič uložené (Automaticky). Domov ju
+/// číta pri každej minúte – zmena z telefónu alebo PC platí najneskôr o minútu.
+static VIANOCE: std::sync::Mutex<Option<VolbaVianoc>> = std::sync::Mutex::new(None);
+
+/// H174: uložená voľba vianočného vzhľadu (`None` = nič uložené).
+pub fn vianoce_ulozene() -> Option<VolbaVianoc> {
+    *VIANOCE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// H174: nová voľba vianočného vzhľadu pre tento proces (po načítaní z karty alebo uložení).
+pub fn nastav_vianoce(v: Option<VolbaVianoc>) {
+    *VIANOCE.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// **H174:** uloží len vianočný vzhľad – prečíta slot `nastavenia`, zmení voľbu a zapíše (ostatné voľby ostanú);
+/// platí hneď aj v tomto procese. Pre `/api/nastavenia` a `API-TOKENY.TXT`.
+pub fn uloz_vianoce<M: MiestoS3>(m: &M, v: VolbaVianoc) -> io::Result<()> {
+    let mut n = citaj(m)?;
+    n.vianoce = Some(v);
+    uloz(m, &n)?;
+    nastav_vianoce(Some(v));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // režimy obrazu
 // ---------------------------------------------------------------------------------------------------------------
 

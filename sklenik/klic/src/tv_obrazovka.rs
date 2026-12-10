@@ -4040,6 +4040,8 @@ impl VolbyTv {
         };
         // H89: šetrič obrazovky platí v celom procese (Domov pri nečinnosti, `/api/nastavenia`)
         nt::nastav_setric(ulozene.setric);
+        // H174: vianočný vzhľad tiež (Domov pri minúte, `/api/nastavenia`)
+        nt::nastav_vianoce(ulozene.vianoce);
         VolbyTv {
             ulozene,
             karta,
@@ -4067,9 +4069,9 @@ impl VolbyTv {
         self.ulozene.velkost_pisma.unwrap_or(VelkostPisma::Bezne)
     }
 
-    /// H174: voľba vianočného vzhľadu (nič uložené = Automaticky).
+    /// H174: voľba vianočného vzhľadu (nič uložené = Automaticky) – z procesu (aj zmena z telefónu alebo PC).
     fn vianoce(&self) -> orchidea_tv::vianoce::VolbaVianoc {
-        self.ulozene.vianoce.unwrap_or_default()
+        nt::vianoce_ulozene().or(self.ulozene.vianoce).unwrap_or_default()
     }
 
     /// Voľby pre tento proces a pre prehrávač: kalendár Domova, režim pre `Obrazovka::otvor`, karta zvuku, jazyk OSD.
@@ -4090,6 +4092,10 @@ impl VolbyTv {
         // H89: šetrič mohol medzitým prísť z telefónu alebo PC (`/api/nastavenia` – `nt::uloz_setric`) – neprepísať
         if let Some(s) = nt::setric_ulozeny() {
             self.ulozene.setric = Some(s);
+        }
+        // H174: vianočný vzhľad tiež
+        if let Some(x) = nt::vianoce_ulozene() {
+            self.ulozene.vianoce = Some(x);
         }
         match &self.karta {
             Some(k) => match nt::uloz(k, &self.ulozene) {
@@ -4473,6 +4479,7 @@ fn relacia_nastaveni(
             // H174: vianočný vzhľad – uloží sa a platí hneď (nová téma – zlatý rámik, ozdoby; Nastavenia celé)
             PrikazSystemu::Vianoce(volba) => {
                 volby.ulozene.vianoce = Some(volba);
+                nt::nastav_vianoce(Some(volba));
                 volby.uloz();
                 if let Some(r) = prepni_temu(v, volba) {
                     println!("{r}");
