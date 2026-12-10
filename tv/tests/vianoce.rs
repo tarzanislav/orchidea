@@ -410,5 +410,13 @@ fn nastavenia_vzhlad_vianocny() {
         for v in VolbaVianoc::VSETKY {
             assert_ne!(orchidea_tv::texty::text(j, v.kluc_textu()), "?");
         }
+        // meno riadka aj hodnota sa zmestia celé (bez „…“) – predvolene krátko „Automaticky“
+        let n =
+            NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, UdajeSystemu { jazyk: j, ..Default::default() });
+        let (_, m) = zmeraj(|| n.kresli(&vzhlad(&NOC_VIANOCE, j), 1.0));
+        let nazov = orchidea_tv::texty::text(j, "nastavenia.vianoce");
+        let hodnota = orchidea_tv::texty::text(j, "nastavenia.vianoce.automaticky_kratko");
+        assert!(m.iter().any(|m| m.co == nazov), "{}: „{nazov}“ celé", j.kod());
+        assert!(m.iter().any(|m| m.co == hodnota), "{}: „{hodnota}“", j.kod());
     }
 }

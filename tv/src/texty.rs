@@ -645,6 +645,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Automaticky (1. adventná nedeľa – 7. 1.)",
         "Automatic (1st Sunday of Advent – 7 Jan)",
     ),
+    ("nastavenia.vianoce.automaticky_kratko", "Automaticky", "Automaticky", "Automatic"),
     ("nastavenia.vianoce.vzdy", "Vždy", "Vždy", "Always"),
     ("nastavenia.vianoce.nikdy", "Nikdy", "Nikdy", "Never"),
     ("nastavenia.setric.druh", "Spořič", "Šetrič", "Screen saver"),

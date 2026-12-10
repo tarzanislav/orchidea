@@ -896,6 +896,10 @@ impl NastaveniaSystemu {
             // v riadku bez „odporúčané“ (to je vo výbere) – hodnota sa zmestí aj pri väčšom písme
             return u.rezimy.get(u.rezim).map(|x| text_rezimu(j, &RezimObrazu { odporucany: false, ..*x }));
         }
+        // H174: v riadku krátko (obdobie je v ponuke výberu) – meno riadka s tvorivým názvom je dlhé
+        if r == RiadokSystemu::Vianoce && u.vianoce == VolbaVianoc::Automaticky {
+            return Some(texty::text(j, "nastavenia.vianoce.automaticky_kratko").to_string());
+        }
         let (m, i) = self.moznosti(j, r);
         if let Some(h) = m.into_iter().nth(i) {
             return Some(h);
