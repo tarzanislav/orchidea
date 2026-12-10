@@ -441,7 +441,12 @@ impl FilmS3 {
                 break r.map_err(|e| format!("S3: {e}"))?;
             }
             if zaciatok.elapsed() >= OTVORENIE {
-                return Err(format!("S3: otvorenie trvá dlhšie ako {} s", OTVORENIE.as_secs()));
+                // H169: kontajner, požiadavky a prečítané MB – riadok FILM pri tom nie je
+                return Err(format!(
+                    "S3: otvorenie trvá dlhšie ako {} s ({})",
+                    OTVORENIE.as_secs(),
+                    o.opis_otvarania()
+                ));
             }
             std::thread::sleep(Duration::from_millis(20));
         };

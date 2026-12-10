@@ -95,8 +95,12 @@ fn obsluz(s: TcpStream, subory: &Subory, etag: &str, poziadavky: &Mutex<Vec<Stri
         let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     };
-    let od: Option<usize> =
-        pole("range").and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok());
+    // `bytes=od-` alebo (H169) úsek `bytes=od-po`
+    let rozsah: Option<(usize, Option<usize>)> = pole("range").and_then(|r| {
+        let (a, b) = r.strip_prefix("bytes=")?.split_once('-')?;
+        Some((a.parse().ok()?, if b.is_empty() { None } else { Some(b.parse().ok()?) }))
+    });
+    let od = rozsah.map(|r| r.0);
     let cele = od.is_none() || pole("if-range").is_some_and(|z| z != etag);
     let (hlavicka, telo) = match od {
         Some(od) if !cele && od >= data.len() => (
@@ -106,15 +110,17 @@ fn obsluz(s: TcpStream, subory: &Subory, etag: &str, poziadavky: &Mutex<Vec<Stri
             ),
             &data[..0],
         ),
-        Some(od) if !cele => (
-            format!(
-                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {od}-{}/{}\r\nContent-Length: {}\r\nETag: {etag}\r\n",
-                data.len() - 1,
-                data.len(),
-                data.len() - od
-            ),
-            &data[od..],
-        ),
+        Some(od) if !cele => {
+            let po = rozsah.and_then(|r| r.1).map_or(data.len() - 1, |p| p.min(data.len() - 1));
+            (
+                format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {od}-{po}/{}\r\nContent-Length: {}\r\nETag: {etag}\r\n",
+                    data.len(),
+                    po + 1 - od
+                ),
+                &data[od..=po],
+            )
+        }
         _ => (format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: {etag}\r\n", data.len()), &data[..]),
     };
     let _ = s.write_all(format!("{hlavicka}Accept-Ranges: bytes\r\nConnection: close\r\n\r\n").as_bytes());
@@ -370,4 +376,125 @@ fn plan_s3_hls() {
     assert!(obsah(&v) == obsah(&subor[125..]), "pakety po posune: {} / {}", v.len(), subor.len() - 125);
     let p = s.poziadavky.lock().unwrap();
     assert!(p.iter().all(|r| r.contains("sig=x")), "každá adresa s podpisom zo zoznamu");
+}
+
+/// **H169 (bod 15 vlastníka 9. 12. – film S3 sa neotvoril za 60 s: 57 požiadaviek = 57 nových spojení TLS, 0 znova):**
+/// server s trvalými spojeniami (HTTP/1.1 keep-alive). Skoky po súbore idú úsekmi `bytes=od-po`, telo sa prečíta celé
+/// a ďalšia požiadavka ide **tým istým spojením**; súvislé čítanie zväčšuje úsek. Pred opravou každý skok = nové
+/// spojenie (`bytes=od-` na celý zvyšok súboru sa nedá dočítať).
+#[test]
+fn h169_skoky_tym_istym_spojenim() {
+    use lyra_prud::KlientHttp;
+    use orchidea_media::ZdrojBajtov;
+    let data: Arc<Vec<u8>> =
+        Arc::new((0..(40usize << 20)).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect());
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let spojeni = Arc::new(AtomicUsize::new(0));
+    let rozsahy = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (d, sp, rz) = (data.clone(), spojeni.clone(), rozsahy.clone());
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            sp.fetch_add(1, Ordering::SeqCst);
+            let (d, rz) = (d.clone(), rz.clone());
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut s = s;
+                loop {
+                    let mut rozsah = None;
+                    loop {
+                        let mut riadok = String::new();
+                        if r.read_line(&mut riadok).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let riadok = riadok.trim_end();
+                        if riadok.is_empty() {
+                            break;
+                        }
+                        if let Some(v) =
+                            riadok.strip_prefix("Range: ").or_else(|| riadok.strip_prefix("range: "))
+                        {
+                            rozsah = Some(v.to_string());
+                        }
+                    }
+                    let r0 = rozsah.unwrap_or_default();
+                    rz.lock().unwrap().push(r0.clone());
+                    let (a, b) = r0.strip_prefix("bytes=").and_then(|x| x.split_once('-')).unwrap();
+                    let od: usize = a.parse().unwrap();
+                    let po: usize =
+                        if b.is_empty() { d.len() - 1 } else { b.parse::<usize>().unwrap().min(d.len() - 1) };
+                    let h = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {od}-{po}/{}\r\nContent-Length: {}\r\n\r\n",
+                        d.len(),
+                        po + 1 - od
+                    );
+                    if s.write_all(h.as_bytes()).is_err() || s.write_all(&d[od..=po]).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let bazen: &'static orchidea_siet::bazen::Bazen =
+        Box::leak(Box::new(orchidea_siet::bazen::Bazen::novy(4, 8, Duration::from_secs(30))));
+    let o = OtvaracHttp::s_klientom(
+        KlientHttp::novy(None).s_bazenom(bazen),
+        &format!("http://127.0.0.1:{port}/film.mp4?sig=x"),
+    )
+    .unwrap();
+    let volby = VolbyRozsahu { blok: 1 << 20, blokov: 4, ..VolbyRozsahu::default() };
+    let z = match ZdrojRozsahu::otvor(Arc::new(o), volby).unwrap() {
+        Otvorenie::Rozsah(z) => z,
+        Otvorenie::BezRozsahu(o) => panic!("{o:?}"),
+    };
+    // čítanie ako pri otváraní kontajnera: začiatok, skoky ďalej (fragmenty, Cues na konci), späť, súvislé čítanie
+    let mut b = vec![0u8; 4096];
+    for p in [0u64, 9 << 20, 17 << 20, 30 << 20, (40 << 20) - 5000, 2 << 20] {
+        z.citaj_presne(p, &mut b).unwrap();
+        assert_eq!(b[..], data[p as usize..p as usize + 4096]);
+    }
+    let mut v = vec![0u8; 20 << 20];
+    z.citaj_presne(3 << 20, &mut v).unwrap();
+    assert!(v[..] == data[3 << 20..23 << 20]);
+    let r = rozsahy.lock().unwrap().clone();
+    assert_eq!(r[0], "bytes=0-", "prvá požiadavka celý súbor (dĺžka)");
+    assert!(r[1..].iter().all(|x| !x.ends_with('-')), "po skoku úseky: {r:?}");
+    // súvislé čítanie 20 MiB: úseky rastú (4, 8, 16 MiB) – nie 20 požiadaviek po 1 MiB
+    assert!(r.len() <= 10, "{r:?}");
+    let n = spojeni.load(Ordering::SeqCst);
+    assert!(n <= 2, "skoky majú ísť tým istým spojením: spojení {n}, požiadaviek {}: {r:?}", r.len());
+    let st = bazen.stav();
+    assert!(st.znova as usize >= r.len() - 2, "{st:?}");
+}
+
+/// **H169:** opis otvárania priameho prúdu S3 (pre `FILM_CHYBA … otvorenie trvá dlhšie ako 60 s`) – kontajner
+/// z prvých bajtov, požiadavky a MB; adresa nikde.
+#[test]
+fn h169_opis_otvarania_s3() {
+    let data = Arc::new(adts(2000));
+    let s = server(data);
+    let u = lyra_prud::UlohaS3 {
+        adresa: format!("http://127.0.0.1:{}/film?sig=podpis77", s.port),
+        hls: false,
+        dlzka_ms: None,
+        pokracovat_ms: None,
+        posun_prudu_ms: None,
+        useky: Vec::new(),
+        dalsi_diel: false,
+        popis: lyra_prud::PopisUlohy::default(),
+        velkost_titulkov: 1,
+    };
+    let mut o =
+        lyra_prud::otvor_ulohu(&u, None, VolbyVlakna::default(), lyra_prud::VolbyHls::default()).unwrap();
+    let zaciatok = Instant::now();
+    while o.otvaranie.hotove().is_none() {
+        assert!(zaciatok.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let t = o.opis_otvarania();
+    assert!(
+        t.starts_with("kontajner ") && !t.starts_with("kontajner ?") && t.contains("požiadaviek 1,"),
+        "{t}"
+    );
+    assert!(!t.contains("podpis77") && !t.contains("127.0.0.1"), "{t}");
 }

@@ -3,8 +3,13 @@
 //!
 //! - Súbor sa číta po **blokoch** (predvolene 1 MiB); posledné bloky ostávajú v pamäti (LRU), aby skok späť
 //!   o kúsok (index MP4, hlavičky Matroska) nešiel znova na sieť.
-//! - **Súvislé čítanie pokračuje tým istým spojením** (jedna požiadavka `bytes=od-` na celý zvyšok súboru) –
-//!   nová požiadavka len pri skoku.
+//! - **Súvislé čítanie pokračuje tým istým spojením** (prvá požiadavka `bytes=0-` na celý súbor) – nová
+//!   požiadavka len pri skoku.
+//! - **H169 – skok bez novej výmeny TLS:** po skoku ide požiadavka na **úsek** `bytes=od-po`
+//!   ([`VolbyRozsahu::usek`], pri súvislom čítaní sa zdvojnásobuje až po [`VolbyRozsahu::najviac_usek`]). Telo úseku
+//!   sa prečíta celé, spojenie sa vráti do bazéna (`orchidea_siet::bazen`) a ďalšia požiadavka ide po ňom; pri skoku
+//!   z rozčítaného úseku sa zvyšok do [`ZAHODIT_NAJVIAC`] dočíta (spojenie ostane), väčší sa zavrie. Denník 02
+//!   9. 12. (film S3 20:55:55): 57 požiadaviek pri otváraní = 57 nových spojení TLS, 0 znova použitých.
 //! - **Prerušené spojenie** sa obnoví od posledného prijatého bajtu (nie od začiatku bloku), najviac
 //!   [`VolbyRozsahu::pokusov`] razy s predlžujúcou sa prestávkou; chyba 5xx, 408 a 429 tiež.
 //! - **Zmena súboru na serveri** sa rozpozná: silná značka verzie (`ETag`) ide v poli `If-Range` (server, ktorého
@@ -72,7 +77,18 @@ impl std::fmt::Debug for OdpovedRozsahu {
 /// zadaná. Chybový stav servera nie je chyba otvárača – vráti sa ako [`OdpovedRozsahu::stav`]; chyba siete áno.
 pub trait Otvarac: Send + Sync {
     fn otvor(&self, od: u64, znacka: Option<&str>) -> Vysledok<OdpovedRozsahu>;
+
+    /// **H169:** požiadavka na úsek `od..=po` (`Range: bytes=od-po`) – celé telo sa dá prečítať a spojenie ostane na
+    /// ďalšiu požiadavku. Predvolene celý zvyšok súboru ([`Otvarac::otvor`]); server, ktorý koniec úseku nedodrží,
+    /// pošle viac – zdroj si vezme len to, čo potrebuje.
+    fn otvor_usek(&self, od: u64, po: u64, znacka: Option<&str>) -> Vysledok<OdpovedRozsahu> {
+        let _ = po;
+        self.otvor(od, znacka)
+    }
 }
+
+/// **H169:** najviac bajtov zvyšku úseku, ktoré sa pri skoku dočítajú, aby spojenie ostalo (inak sa zavrie).
+pub const ZAHODIT_NAJVIAC: u64 = 128 << 10;
 
 /// Nastavenie zdroja.
 #[derive(Debug, Clone, Copy)]
@@ -87,6 +103,11 @@ pub struct VolbyRozsahu {
     pub prestavka: Duration,
     /// ako dlho čakať na novú adresu po vypršaní podpísanej (0 = hneď chyba)
     pub cakanie_na_adresu: Duration,
+    /// **H169:** najmenší úsek požiadavky po skoku (B; 0 = vždy celý zvyšok súboru `bytes=od-` ako predtým). Úsek
+    /// pokryje aj celé čítanie volajúceho (okno čítačky kontajnera 4 MiB = jedna požiadavka, prečíta sa celá).
+    pub usek: u64,
+    /// H169: najväčší úsek pri súvislom čítaní (úsek sa po každom dočítanom zdvojnásobí)
+    pub najviac_usek: u64,
 }
 
 impl Default for VolbyRozsahu {
@@ -97,6 +118,8 @@ impl Default for VolbyRozsahu {
             pokusov: 4,
             prestavka: Duration::from_millis(250),
             cakanie_na_adresu: Duration::ZERO,
+            usek: 1 << 20,
+            najviac_usek: 64 << 20,
         }
     }
 }
@@ -122,6 +145,8 @@ struct Spolocne {
     poziadaviek: AtomicU64,
     opakovani: AtomicU64,
     vymen: AtomicU64,
+    /// H175 d4: server na úsek `bytes=od-po` odpovedal 200 – ďalej len `bytes=od-` (ako pred H169)
+    bez_usekov: AtomicBool,
 }
 
 impl Spolocne {
@@ -180,7 +205,35 @@ struct Stav {
     /// bloky (začiatok, obsah); posledný = naposledy použitý
     bloky: Vec<(u64, Arc<[u8]>)>,
     /// otvorené spojenie a pozícia, kde pokračuje
-    prud: Option<(u64, Box<dyn Read + Send>)>,
+    prud: Option<Prud>,
+    /// H169: kde skončil posledný dočítaný úsek (súvislé čítanie → väčší ďalší úsek) a jeho veľkosť
+    dalej: Option<(u64, u64)>,
+}
+
+/// Telo odpovede: začiatok, pozícia, kde čítanie pokračuje, a koniec tela (bez neho).
+struct Prud {
+    od: u64,
+    poz: u64,
+    koniec: u64,
+    /// H169: server dodržal úsek (koniec pred koncom súboru) – zvyšok sa smie dočítať, spojenie ostane
+    usek: bool,
+    telo: Box<dyn Read + Send>,
+}
+
+impl Prud {
+    /// H169: telo dočítané po koniec – jedno čítanie navyše vráti 0 a spojenie ide do bazéna (chyba nevadí).
+    fn dokonci(mut self) {
+        let _ = self.telo.read(&mut [0u8; 1]);
+    }
+
+    /// H169: skok z rozčítaného tela – krátky zvyšok úseku dočítať (spojenie ostane), inak zavrieť.
+    fn opusti(mut self) {
+        let zvysok = self.koniec.saturating_sub(self.poz);
+        if self.usek && zvysok <= ZAHODIT_NAJVIAC {
+            let _ = std::io::copy(&mut (&mut self.telo).take(zvysok), &mut std::io::sink());
+            self.dokonci();
+        }
+    }
 }
 
 /// Súbor na serveri s čítaním od pozície.
@@ -225,6 +278,7 @@ impl ZdrojRozsahu {
             poziadaviek: AtomicU64::new(0),
             opakovani: AtomicU64::new(0),
             vymen: AtomicU64::new(0),
+            bez_usekov: AtomicBool::new(false),
         });
         let mut pokus = 0;
         let o = loop {
@@ -258,7 +312,17 @@ impl ZdrojRozsahu {
                     znacka: o.znacka.clone(),
                     volby,
                     sp,
-                    stav: Mutex::new(Stav { bloky: Vec::new(), prud: Some((0, o.telo)) }),
+                    stav: Mutex::new(Stav {
+                        bloky: Vec::new(),
+                        prud: Some(Prud {
+                            od: 0,
+                            poz: 0,
+                            koniec: r.po.saturating_add(1),
+                            usek: false,
+                            telo: o.telo,
+                        }),
+                        dalej: None,
+                    }),
                 };
                 Ok(Otvorenie::Rozsah(zdroj))
             }
@@ -299,14 +363,23 @@ impl ZdrojRozsahu {
         !cas.timed_out()
     }
 
-    /// Nová požiadavka od `od` s kontrolou, že ide o ten istý súbor.
-    fn ziadaj(&self, od: u64) -> Vysledok<Box<dyn Read + Send>> {
+    /// Nová požiadavka od `od` (H169: úsek najviac `usek` B, 0 = celý zvyšok) s kontrolou, že ide o ten istý súbor.
+    fn ziadaj(&self, od: u64, usek: u64) -> Vysledok<Prud> {
         let mut pokus = 0u32;
         let mut vymen = 0u32;
+        let mut po = if usek == 0 || self.sp.bez_usekov.load(Ordering::Relaxed) {
+            None
+        } else {
+            Some(od.saturating_add(usek - 1).min(self.dlzka - 1))
+        };
         loop {
             self.sp.poziadaviek.fetch_add(1, Ordering::Relaxed);
             let otvarac = self.sp.otvarac().clone();
-            let chyba = match otvarac.otvor(od, self.znacka.as_deref()) {
+            let odpoved = match po {
+                Some(po) => otvarac.otvor_usek(od, po, self.znacka.as_deref()),
+                None => otvarac.otvor(od, self.znacka.as_deref()),
+            };
+            let chyba = match odpoved {
                 Ok(o) if o.stav == 206 => {
                     let r = o
                         .rozsah
@@ -322,7 +395,16 @@ impl ZdrojRozsahu {
                     if ina_dlzka || ina_znacka {
                         return Err(Chyba::PoskodeneData("sieť: súbor sa na serveri zmenil".into()));
                     }
-                    return Ok(o.telo);
+                    let koniec = r.po.saturating_add(1).min(self.dlzka);
+                    return Ok(Prud { od, poz: od, koniec, usek: koniec < self.dlzka, telo: o.telo });
+                }
+                // **H175 d4:** server vie len `bytes=od-` (na úsek celý súbor 200) – hneď znova bez úseku a ďalej už
+                // len tak; 200 aj potom = zmena súboru alebo koniec čítania od pozície (nižšie)
+                Ok(o) if o.stav == 200 && po.is_some() => {
+                    drop(o);
+                    self.sp.bez_usekov.store(true, Ordering::Relaxed);
+                    po = None;
+                    continue;
                 }
                 // `If-Range` nesedí (súbor sa zmenil) alebo server prestal čítať od pozície
                 Ok(o) if o.stav == 200 => {
@@ -359,7 +441,8 @@ impl ZdrojRozsahu {
         }
     }
 
-    fn blok(&self, s: &mut Stav, zaciatok: u64) -> Vysledok<Arc<[u8]>> {
+    /// Blok od `zaciatok`; `potreba_do` = kam siaha čítanie volajúceho (H169: veľkosť úseku po skoku).
+    fn blok(&self, s: &mut Stav, zaciatok: u64, potreba_do: u64) -> Vysledok<Arc<[u8]>> {
         if let Some(i) = s.bloky.iter().position(|(z, _)| *z == zaciatok) {
             let b = s.bloky.remove(i);
             let d = b.1.clone();
@@ -372,18 +455,50 @@ impl ZdrojRozsahu {
         let mut zlyhani = 0u32;
         while hotovo < n {
             let poz = zaciatok + hotovo as u64;
-            if s.prud.as_ref().is_none_or(|(p, _)| *p != poz) {
-                s.prud = None;
-                s.prud = Some((poz, self.ziadaj(poz)?));
+            if s.prud.as_ref().is_none_or(|p| p.poz != poz || p.poz >= p.koniec) {
+                // H169: súvislé čítanie za dočítaným úsekom → dvojnásobný úsek; skok → úsek od začiatku
+                let usek = match (s.prud.take(), s.dalej) {
+                    (Some(p), _) if p.poz == poz => {
+                        let u = p.koniec - p.od;
+                        p.dokonci();
+                        u
+                    }
+                    (Some(p), _) => {
+                        p.opusti();
+                        0
+                    }
+                    (None, Some((kde, u))) if kde == poz => u,
+                    (None, _) => 0,
+                };
+                // celé bloky po koniec čítania volajúceho (okno čítačky) – úsek sa prečíta celý
+                let potreba = potreba_do.saturating_sub(poz).div_ceil(self.volby.blok) * self.volby.blok;
+                let najviac = self.volby.najviac_usek.max(self.volby.usek);
+                let usek = if self.volby.usek == 0 {
+                    0
+                } else if usek == 0 {
+                    potreba.clamp(self.volby.usek, najviac)
+                } else {
+                    usek.saturating_mul(2).max(potreba).clamp(self.volby.usek, najviac)
+                };
+                s.prud = Some(self.ziadaj(poz, usek)?);
             }
-            let Some((p, telo)) = s.prud.as_mut() else { continue };
-            let chyba = match telo.read(&mut d[hotovo..]) {
+            let Some(p) = s.prud.as_mut() else { continue };
+            let k = (n - hotovo).min(usize::try_from(p.koniec - p.poz).unwrap_or(usize::MAX));
+            let chyba = match p.telo.read(&mut d[hotovo..hotovo + k]) {
                 Ok(0) => Chyba::VstupVystup(format!("sieť: spojenie skončilo pri bajte {poz}")),
                 Ok(k) => {
                     hotovo += k;
-                    *p += k as u64;
+                    p.poz += k as u64;
                     self.sp.bajtov.fetch_add(k as u64, Ordering::Relaxed);
                     zlyhani = 0;
+                    // H169: úsek dočítaný – spojenie späť do bazéna hneď (nie až pri ďalšej požiadavke)
+                    if p.poz >= p.koniec
+                        && p.koniec < self.dlzka
+                        && let Some(p) = s.prud.take()
+                    {
+                        s.dalej = Some((p.koniec, p.koniec - p.od));
+                        p.dokonci();
+                    }
                     continue;
                 }
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
@@ -422,7 +537,7 @@ impl ZdrojBajtov for ZdrojRozsahu {
         while hotovo < ciel.len() && pozicia + (hotovo as u64) < self.dlzka {
             let p = pozicia + hotovo as u64;
             let z = p / self.volby.blok * self.volby.blok;
-            let b = self.blok(&mut s, z)?;
+            let b = self.blok(&mut s, z, pozicia + ciel.len() as u64)?;
             let od = (p - z) as usize;
             let k = b.len().saturating_sub(od).min(ciel.len() - hotovo);
             if k == 0 {
@@ -544,6 +659,44 @@ pub(crate) mod skusky {
             Otvorenie::Rozsah(z) => z,
             Otvorenie::BezRozsahu(o) => panic!("čakal sa rozsah, prišlo {o:?}"),
         }
+    }
+
+    /// **H175 d4:** server, ktorý úsek `bytes=od-po` nevie (odpovie 200 s celým súborom), ale `bytes=od-` áno – čítanie
+    /// po skoku ide ďalej bez úsekov ako pred H169, dáta sedia. Pred opravou: „server prestal čítať od pozície“.
+    #[test]
+    fn h175_server_bez_usekov() {
+        struct LenOtvorene(Arc<PametovyServer>, Mutex<Vec<String>>);
+        impl Otvarac for LenOtvorene {
+            fn otvor(&self, od: u64, znacka: Option<&str>) -> Vysledok<OdpovedRozsahu> {
+                self.1.lock().unwrap().push(format!("{od}-"));
+                OtvaracServera(self.0.clone()).otvor(od, znacka)
+            }
+            fn otvor_usek(&self, od: u64, po: u64, _: Option<&str>) -> Vysledok<OdpovedRozsahu> {
+                self.1.lock().unwrap().push(format!("{od}-{po}"));
+                let d = self.0.data.lock().unwrap().clone();
+                Ok(OdpovedRozsahu {
+                    stav: 200,
+                    rozsah: None,
+                    dlzka_tela: Some(d.len() as u64),
+                    znacka: None,
+                    telo: Box::new(std::io::Cursor::new(d)),
+                })
+            }
+        }
+        let d = data(100_000);
+        let s = PametovyServer::novy(d.clone(), Some("\"v1\""));
+        let o = Arc::new(LenOtvorene(s, Mutex::new(Vec::new())));
+        let z = match ZdrojRozsahu::otvor(o.clone(), rychle()).unwrap() {
+            Otvorenie::Rozsah(z) => z,
+            Otvorenie::BezRozsahu(o) => panic!("{o:?}"),
+        };
+        let mut b = vec![0u8; 3000];
+        for p in [0u64, 50_000, 90_000, 10_000, 60_000] {
+            z.citaj_presne(p, &mut b).unwrap();
+            assert_eq!(b[..], d[p as usize..p as usize + 3000]);
+        }
+        let r = o.1.lock().unwrap().clone();
+        assert_eq!(r.iter().filter(|x| !x.ends_with('-')).count(), 1, "úsek len raz: {r:?}");
     }
 
     #[test]
