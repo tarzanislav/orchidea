@@ -497,17 +497,21 @@ fn matica(k: Kodovanie, i: usize) -> Vysledok<[Vec<f32>; 3]> {
 
 type Matica = Arc<[Vec<f32>; 3]>;
 
-/// Predvolené matice (počítajú sa raz za beh programu).
-fn predvolene_matice() -> Vysledok<Vec<Matica>> {
-    static M: OnceLock<Vec<Matica>> = OnceLock::new();
-    if let Some(m) = M.get() {
-        return Ok(m.clone());
-    }
-    let mut v = Vec::with_capacity(17);
-    for i in 0..17 {
-        v.push(Arc::new(matica(predvolene(i), i)?));
-    }
-    Ok(M.get_or_init(|| v).clone())
+/// Kvantizačné matice snímky.
+enum Matice {
+    /// Predvolené – každá sa počíta až pri prvom použití, raz za beh programu ([`predvolena_matica`]).
+    Predvolene,
+    /// Zo súboru (všetkých 17).
+    Vlastne(Vec<Matica>),
+}
+
+/// Predvolená matica `i` (0..17) – počíta sa pri prvom použití, raz za beh programu. Väčšina fotiek použije len
+/// niekoľko z 17 (najväčšie 256 × 256 skoro nikdy) – všetky naraz stáli ≈ 110 mil. inštrukcií pri prvej fotke.
+fn predvolena_matica(i: usize) -> &'static [Vec<f32>; 3] {
+    static M: [OnceLock<[Vec<f32>; 3]>; 17] = [const { OnceLock::new() }; 17];
+    M[i].get_or_init(|| {
+        matica(predvolene(i), i).expect("predvolené matice sú platné (skúška predvolene_matice_platne)")
+    })
 }
 
 /// Prečíta kódovanie jednej matice.
@@ -1117,7 +1121,7 @@ pub(super) struct Stav {
     w64: usize,
     sigma: Vec<f32>,
     epf: Option<(f32, [f32; 8])>,
-    matice: Vec<Matica>,
+    matice: Matice,
     presety: u32,
     prechody: Vec<Prechod>,
     koef: Vec<Option<KoefSkupiny>>,
@@ -1253,7 +1257,7 @@ impl Stav {
             sigma: vec![0.0; bw8 * bh8],
             epf: (h.filtre.epf_iteracie > 0)
                 .then(|| (h.filtre.epf_kvant_nas * 65536.0 / globalna_mierka as f32, h.filtre.epf_ostrost)),
-            matice: Vec::new(),
+            matice: Matice::Vlastne(Vec::new()),
             presety: 1,
             prechody: Vec::new(),
             koef: (0..r.skupin()).map(|_| None).collect(),
@@ -1435,7 +1439,7 @@ impl Stav {
 
     pub fn hf_global(&mut self, c: &mut Citac, strom: Option<&StromAKody>) -> Vysledok<()> {
         self.matice = if c.bool() {
-            predvolene_matice()?
+            Matice::Predvolene
         } else {
             let mut matice = Vec::with_capacity(17);
             for i in 0..17 {
@@ -1443,7 +1447,7 @@ impl Stav {
                 let k = citaj_kodovanie(c, i, stream as u32, strom, self.hlbka)?;
                 matice.push(Arc::new(matica(k, i)?));
             }
-            matice
+            Matice::Vlastne(matice)
         };
         self.presety = c.u(ceil_log2(self.roz.skupin() as u32)) + 1;
         let pocet_prechodov = self.posuny.len() + 1;
@@ -1772,7 +1776,10 @@ impl Stav {
                 let (mw, _) = ROZMER_MATICE[mi];
                 let prehod = typ.prehodit();
                 let nas = 65536.0 / (self.globalna_mierka as f32 * hf_mul as f32) * qm[c];
-                let m = &self.matice[mi][c];
+                let m = match &self.matice {
+                    Matice::Predvolene => &predvolena_matica(mi)[c],
+                    Matice::Vlastne(v) => &v[mi][c],
+                };
                 for yy in 0..h {
                     for xx in 0..w {
                         // matica je pre širší tvar; pri vyššom bloku prehodená
@@ -2419,6 +2426,16 @@ mod skusky_pruhov {
                     d[y * krok + x] = riadok[y];
                 }
             }
+        }
+    }
+
+    /// Všetkých 17 predvolených kvantizačných matíc je platných ([`predvolena_matica`] na nich nespadne).
+    #[test]
+    fn predvolene_matice_platne() {
+        for (i, &(w, h)) in ROZMER_MATICE.iter().enumerate() {
+            let m = matica(predvolene(i), i).expect("predvolená matica");
+            assert!(m.iter().all(|k| k.len() == w * h), "matica {i}");
+            assert_eq!(predvolena_matica(i), &m, "matica {i}");
         }
     }
 
