@@ -14,7 +14,10 @@ use orchidea_tv::nastavenia::{
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANIE_HRUBKA,
+    TV_ZAMERANIE_ODSTUP, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -308,13 +311,13 @@ fn pohyb_vyber_a_prikazy() {
     assert!(n.udalost(UdalostSystemu::PotvrdRezim(None)).prekresli.is_some());
     assert_eq!(n.okno(), OknoSystemu::Ziadne);
     assert_eq!(n.udalost(UdalostSystemu::PotvrdRezim(None)).prekresli, None, "zatvorené už bolo");
-    // nová stupnica (väčšie písmo): zameranie ostane
-    n.udalost(UdalostSystemu::Stupnica(StupnicaTv::pre(&MeraniaObrazovky::z_edid(
-        111,
-        62,
-        VelkostPisma::Najvacsie,
-    ))));
+    // nová stupnica (väčšie písmo): zameranie ostane; H170 (K1 kontroly H179) – obrazovka ostane v hustej
+    // stupnici a v dvoch stĺpcoch (veľkosť písma sa mení práve touto udalosťou)
+    let nova = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
+    n.udalost(UdalostSystemu::Stupnica(nova));
     assert_eq!(n.zameranie(), Some(R::VystupZvuku));
+    assert_eq!(*n.stupnica(), nova.husta());
+    assert_eq!(n.stlpcov(), 2);
 }
 
 fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
@@ -408,12 +411,13 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         {
                             chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", x.co, x.najmensi));
                         }
-                        // H170: bezpečná plocha akcie (3,5 %); písmo hustej stupnice obrazovky (o 1/3 menšie),
-                        // nie menšie ako jej popis ani ako rok pod plagátom (najmenší rez TV)
-                        let v_ploche = x.x >= TV_AKCIA_X - 0.5
-                            && x.x + x.w <= 1920.0 - TV_AKCIA_X + 0.5
-                            && x.y >= TV_AKCIA_Y - 0.5
-                            && x.y + x.h <= 1080.0 - TV_AKCIA_Y + 0.5;
+                        // H170: texty v bezpečnej ploche grafiky (5 % – D2 kontroly H179; podložky riadkov
+                        // na 3,5 %); písmo hustej stupnice obrazovky (o 1/3 menšie), nie menšie ako jej popis ani
+                        // ako rok pod plagátom (najmenší rez TV)
+                        let v_ploche = x.x >= TV_OKRAJ_X - 0.5
+                            && x.x + x.w <= 1920.0 - TV_OKRAJ_X + 0.5
+                            && x.y >= TV_OKRAJ_Y - 0.5
+                            && x.y + x.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
                         if !v_ploche {
                             chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", x.co));
                         }
@@ -611,4 +615,36 @@ fn h170_husta_stupnica_a_dva_stlpce() {
         "voľby vo výbere vpravo"
     );
     assert!(!m.iter().any(|x| x.co == "Teplota procesora"), "druhý stĺpec pod výberom sa nekreslí");
+    // d2 kontroly H179: výber pri riadku v ľavom stĺpci (vpravo od neho) zatvára ◀, ▶ nič
+    assert_eq!(v.udalost(UdalostSystemu::Kluc(Kluc::Vpravo)).prekresli, None);
+    assert_eq!(v.okno(), OknoSystemu::Vyber(R::VelkostPisma, 1));
+    k(&mut v, Kluc::Vlavo);
+    assert_eq!(v.okno(), OknoSystemu::Ziadne);
+    // pri riadku v pravom stĺpci (výber vľavo od neho) zatvára ▶, ◀ nič
+    let mut w = NastaveniaSystemu::nove(st, udaje(true));
+    na(&mut w, R::ApiTmdb);
+    assert_eq!(w.stlpec_riadku(R::ApiTmdb), Some(1));
+    k(&mut w, Kluc::Ok);
+    assert_eq!(w.okno(), OknoSystemu::Vyber(R::ApiTmdb, 0));
+    assert_eq!(w.udalost(UdalostSystemu::Kluc(Kluc::Vlavo)).prekresli, None);
+    assert_eq!(w.okno(), OknoSystemu::Vyber(R::ApiTmdb, 0));
+    k(&mut w, Kluc::Vpravo);
+    assert_eq!(w.okno(), OknoSystemu::Ziadne);
+    // d1: rámik zameraného riadka sa nedotkne susedného riadka v stĺpci (medzera väčšia ako rámik)
+    let okolo = TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA;
+    for vp in VelkostPisma::VSETKY {
+        let n = NastaveniaSystemu::nove(StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp)), udaje(true));
+        let riadky: Vec<_> =
+            n.riadky().into_iter().map(|r| (n.stlpec_riadku(r), n.obdlznik_riadku(r).unwrap())).collect();
+        for d in riadky.windows(2) {
+            let ((c1, a), (c2, b)) = (d[0], d[1]);
+            if c1 == c2 && b.y > a.y {
+                assert!(
+                    b.y - (a.y + a.h) > okolo + 0.5,
+                    "{vp:?}: medzera {} pri rámiku {okolo}",
+                    b.y - (a.y + a.h)
+                );
+            }
+        }
+    }
 }

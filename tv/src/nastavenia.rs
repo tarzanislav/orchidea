@@ -46,12 +46,16 @@ use crate::udalosti::Kluc;
 use orchidea_lokalizacia::{KalendarMien, cislo, datum_cislami};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    R_VELKE, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
-/// H170: okraje obrazovky – bezpečná plocha akcie (3,5 %, ITU-R BT.1848-1), nie 5 % grafiky.
+/// H170: okraje podložiek (riadky, výber) – bezpečná plocha akcie (3,5 %, ITU-R BT.1848-1); **texty** (nadpis
+/// obrazovky, nadpisy skupín, poznámky, mená a hodnoty riadkov) ležia v bezpečnej ploche grafiky 5 %
+/// ([`TV_OKRAJ_X`], [`TV_OKRAJ_Y`]) – vnútorný okraj podľa H116 (D2 kontroly H179).
 const OKRAJ_X: f32 = TV_AKCIA_X;
 const OKRAJ_Y: f32 = TV_AKCIA_Y;
 
@@ -562,19 +566,24 @@ impl NastaveniaSystemu {
     /// Výška riadka – H170: riadok TV ([`orchidea_vzhlad::miery::TV_TLACIDLO`] 72 bodov) v hustej stupnici.
     fn vyska_riadku(&self) -> f32 {
         let st = &self.stupnica;
-        st.rozmer(72.0).max((HORE - DOLE) * st.text.velkost + st.rozmer(24.0))
+        st.rozmer(72.0).max((HORE - DOLE) * st.text.velkost + st.rozmer(20.0))
     }
 
-    /// H170: medzera pod riadkom – aspoň rámik zamerania (odstup 4 a hrúbka 4 body, nemení sa so stupnicou),
-    /// aby rámik nezasiahol susedný riadok.
+    /// H170: medzera pod riadkom – rámik zamerania (odstup 4 a hrúbka 4 body, nemení sa so stupnicou) a ešte
+    /// 4 body, aby sa rámik nedotkol susedného riadka (d1 kontroly H179 – pri 720p sa hrany vyhladzujú).
     fn medzera_riadkov(&self) -> f32 {
-        self.stupnica.rozmer(8.0).max(ZAMERANIE_OKOLO)
+        self.stupnica.rozmer(8.0).max(ZAMERANIE_OKOLO + 4.0)
+    }
+
+    /// H170 (D2 kontroly H179): vnútorný okraj textov v stĺpci – texty od 5 % šírky (podložky od 3,5 %).
+    fn vnutri(&self) -> f32 {
+        self.stupnica.rozmer(28.0).max(TV_OKRAJ_X - OKRAJ_X)
     }
 
     /// Výška nadpisu skupiny – pod textom miesto na rámik zameraného riadka pod ním (H170: aspoň rámik).
     fn vyska_nadpisu(&self) -> f32 {
         let st = &self.stupnica;
-        (HORE - DOLE) * st.popis.velkost + st.rozmer(28.0) + self.pod_nadpisom()
+        (HORE - DOLE) * st.popis.velkost + st.rozmer(20.0) + self.pod_nadpisom()
     }
 
     /// H170: medzera medzi textom nadpisu skupiny a jej prvým riadkom (aspoň rámik zamerania a 4 body).
@@ -589,7 +598,7 @@ impl NastaveniaSystemu {
         let st = &self.stupnica;
         let riadkov = Jazyk::VSETKY
             .iter()
-            .map(|&j| prvky_tv::zalom(k, texty::text(j, kl), self.sirka(), st.popis).len())
+            .map(|&j| prvky_tv::zalom(k, texty::text(j, kl), self.sirka_textu(), st.popis).len())
             .max()
             .unwrap_or(1)
             .clamp(1, RIADKOV_POZNAMKY);
@@ -604,7 +613,12 @@ impl NastaveniaSystemu {
 
     /// Dolný okraj zoznamu.
     fn dole(&self) -> f32 {
-        H - OKRAJ_Y - 8.0
+        H - TV_OKRAJ_Y
+    }
+
+    /// H170: šírka textov nadpisov skupín a poznámok (stĺpec bez vnútorných okrajov).
+    fn sirka_textu(&self) -> f32 {
+        self.sirka() - 2.0 * self.vnutri()
     }
 
     /// H41: možností výberu na obrazovke (rovnaký výpočet ako kreslenie výberu).
@@ -616,7 +630,7 @@ impl NastaveniaSystemu {
 
     /// Horný okraj zoznamu (pod nadpisom obrazovky).
     fn hore(&self) -> f32 {
-        OKRAJ_Y + (HORE - DOLE) * self.stupnica.nadpis.velkost + self.stupnica.rozmer(24.0)
+        TV_OKRAJ_Y + (HORE - DOLE) * self.stupnica.nadpis.velkost + self.stupnica.rozmer(16.0)
     }
 
     /// H170: medzera medzi stĺpcami a miesto na posuvník vpravo (medzera a dráha).
@@ -899,12 +913,18 @@ impl NastaveniaSystemu {
         if self.stlpcov() == 2 {
             let x = self.x_stlpca(1 - self.stlpec(self.zamerany));
             let w = self.sirka();
-            return Obdlznik::novy(x - 8.0, OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * OKRAJ_Y + 16.0);
+            return Obdlznik::novy(x - 8.0, TV_OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * TV_OKRAJ_Y + 16.0);
         }
         let x = OKRAJ_X + self.sirka() + self.miesto_posuvnika() + self.stupnica.rozmer(16.0);
         let w = (W - OKRAJ_X - x).max(self.stupnica.rozmer(400.0));
         let x = (W - OKRAJ_X - w).min(x);
-        Obdlznik::novy(x - 8.0, OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * OKRAJ_Y + 16.0)
+        Obdlznik::novy(x - 8.0, TV_OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * TV_OKRAJ_Y + 16.0)
+    }
+
+    /// H170 (d2 kontroly H179): výber hodnoty leží vľavo od riadka (riadok v pravom stĺpci) – zatvára ho ▶ (späť
+    /// k riadku), inak ◀.
+    fn vyber_vlavo(&self) -> bool {
+        self.stlpcov() == 2 && self.stlpec(self.zamerany) == 1
     }
 
     fn cela() -> Option<Obdlznik> {
@@ -923,7 +943,8 @@ impl NastaveniaSystemu {
             }
             UdalostSystemu::Stupnica(st) => {
                 let predtym = self.zameranie();
-                self.stupnica = st;
+                // H170 (K1 kontroly H179): aj po zmene veľkosti písma v Nastaveniach hustá stupnica
+                self.stupnica = st.husta();
                 self.posun_y = 0.0;
                 self.zostav(predtym);
                 OdozvaSystemu { prikaz: None, prekresli: Self::cela() }
@@ -1089,7 +1110,8 @@ impl NastaveniaSystemu {
                     self.okno = OknoSystemu::Ziadne;
                     return OdozvaSystemu { prikaz: Some(prikaz), prekresli: Self::cela() };
                 }
-                Kluc::Spat | Kluc::Vlavo => {
+                // H170 (d2): zatvára šípka smerom späť k riadku (opačná ako strana výberu)
+                k if k == Kluc::Spat || k == if self.vyber_vlavo() { Kluc::Vpravo } else { Kluc::Vlavo } => {
                     self.okno = OknoSystemu::Ziadne;
                     return OdozvaSystemu { prikaz: None, prekresli: Self::cela() };
                 }
@@ -1212,16 +1234,17 @@ impl NastaveniaSystemu {
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        // H170 (D2): texty v bezpečnej ploche grafiky 5 %
         k.text(
             texty::text(j, "nastavenia.nadpis"),
-            OKRAJ_X,
-            OKRAJ_Y + HORE * st.nadpis.velkost,
+            TV_OKRAJ_X,
+            TV_OKRAJ_Y + HORE * st.nadpis.velkost,
             st.nadpis,
             t.text,
         );
         let hore = self.hore();
-        let sirka = self.sirka();
-        let p = r(28.0);
+        let p = self.vnutri();
+        let sirka = self.sirka_textu();
         // H170: výber hodnoty pri dvoch stĺpcoch leží na mieste druhého stĺpca – ten sa nekreslí
         let skryty = match self.okno {
             OknoSystemu::Vyber(..) if self.stlpcov() == 2 => Some(1 - self.stlpec(self.zamerany)),
@@ -1230,25 +1253,31 @@ impl NastaveniaSystemu {
         for (i, prvok) in self.prvky.iter().enumerate() {
             let o = self.na_obrazovke(i);
             // len celé prvky v bezpečnej ploche pod nadpisom
-            if o.y < hore - 0.5 || o.y + o.h > H - OKRAJ_Y + 0.5 || skryty == Some(self.stlpec(i)) {
+            if o.y < hore - 0.5 || o.y + o.h > self.dole() + 0.5 || skryty == Some(self.stlpec(i)) {
                 continue;
             }
             match prvok {
                 Prvok::Nadpis(kl) => {
                     // nadpis skupiny len s jej prvým riadkom (nie osamotený dole)
                     let dalsi = self.na_obrazovke(i + 1);
-                    if dalsi.y + dalsi.h > H - OKRAJ_Y + 0.5 {
+                    if dalsi.y + dalsi.h > self.dole() + 0.5 {
                         continue;
                     }
                     let z = o.y + o.h - self.pod_nadpisom() + DOLE * st.popis.velkost;
-                    k.text(&skrat(&k, texty::text(j, kl), sirka, st.popis), o.x, z, st.popis, t.text_druhy);
+                    k.text(
+                        &skrat(&k, texty::text(j, kl), sirka, st.popis),
+                        o.x + p,
+                        z,
+                        st.popis,
+                        t.text_druhy,
+                    );
                 }
                 Prvok::Poznamka(kl) => {
                     let mut z = o.y + r(16.0) + HORE * st.popis.velkost;
                     for riadok in
                         prvky_tv::zalom(&k, texty::text(j, kl), sirka, st.popis).iter().take(RIADKOV_POZNAMKY)
                     {
-                        k.text(riadok, o.x, z, st.popis, t.text_druhy);
+                        k.text(riadok, o.x + p, z, st.popis, t.text_druhy);
                         z += rozstup_riadkov(st.popis);
                     }
                 }
@@ -1291,7 +1320,7 @@ impl NastaveniaSystemu {
         prvky_tv::posuvnik(
             &mut k,
             t,
-            self.x_stlpca(self.stlpcov() - 1) + sirka + r(16.0),
+            self.x_stlpca(self.stlpcov() - 1) + self.sirka() + r(16.0),
             hore,
             r(prvky_tv::SIRKA_POSUVNIKA),
             dole - hore,
