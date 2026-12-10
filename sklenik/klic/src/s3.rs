@@ -2486,9 +2486,19 @@ impl PredvolbyStop {
 
 /// **H168:** titulky, ktoré prehrávač naozaj dostane bez ďalšieho: súbor od hostiteľa (externé, textové so súborom
 /// servera – [`externe_titulky`]) alebo pri HLS vložená stopa v prúde (server ju vpáli – nový plán).
+/// **H193:** pri priamom prúde aj každá vložená stopa – prehrávač ju číta z prehrávaného súboru (aj PGS), stopu bez
+/// dekodéra si vypýta od servera súborom.
 fn dorucitelne_titulky(plan: &lyra_s3::Plan, t: &lyra_s3::TitulkyPlanu) -> bool {
-    externe_titulky(plan, Some(&t.id)).is_some()
-        || plan.je_hls() && t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene
+    externe_titulky(plan, Some(&t.id)).is_some() || t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene
+}
+
+/// **H193 (vlastník 10. 12. 17:57: „prehrávač musí vedieť prehrávať akýkoľvek typ titulkov priamo zo súboru … nič
+/// neextrahovať“):** vložená stopa priameho prúdu – číta ju prehrávač z kontajnera, hostiteľ ju od servera
+/// nesťahuje (predtým server stopu vyťahoval: 02, 17:55 – 20 s bez odpovede, potom 13,8 s). Pri HLS (server
+/// prekladá, súbor prehrávač nemá) ako doteraz – súbor servera alebo vpálenie.
+fn vlozene_zo_suboru(plan: &lyra_s3::Plan, id: &str) -> bool {
+    !plan.je_hls()
+        && plan.titulky.iter().any(|t| t.id == id && t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene)
 }
 
 /// **H83, H117, H168:** zvuk a titulky filmu podľa poradia jazykov, keď ich vlastník v detaile nezvolil. Poradie:
@@ -2651,13 +2661,10 @@ fn uplatni_ucinne_titulky(
     plan: &lyra_s3::Plan,
     volby: &VolbyFilmu,
 ) {
+    // H193: vložené aj pri priamom prúde (prehrávač ich číta zo súboru)
     let ucinne = vybrane_titulky(plan, volby.titulky.as_deref(), volby.titulky_zvolene).filter(|id| {
         externe_titulky(plan, Some(*id)).is_some()
-            || plan.je_hls()
-                && plan
-                    .titulky
-                    .iter()
-                    .any(|t| t.id == *id && t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene)
+            || plan.titulky.iter().any(|t| t.id == *id && t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene)
     });
     for t in titulky {
         t.vybrana = ucinne == Some(t.id.as_str());
@@ -2738,6 +2745,20 @@ fn zvuk_v_prehravaci(r: &str) -> bool {
     r.starts_with("S3_ZMENA ") && r.split_whitespace().any(|c| c == "prehravac=1")
 }
 
+/// **H193:** riadok `S3_ZMENA … titulky_zdroj=<subor|server>` – `Some(true)`: vloženú stopu prehrávač z kontajnera
+/// nečíta (bez dekodéra) a žiada súbor servera; `Some(false)`: číta ju z prehrávaného súboru (nič nesťahovať);
+/// `None`: bez údaja (ako doteraz).
+fn titulky_od_servera(r: &str) -> Option<bool> {
+    if !r.starts_with("S3_ZMENA ") {
+        return None;
+    }
+    r.split_whitespace().find_map(|c| match c {
+        "titulky_zdroj=server" => Some(true),
+        "titulky_zdroj=subor" => Some(false),
+        _ => None,
+    })
+}
+
 /// R439: výber stôp pre plán (`PlanZiadost::zvukovy_prud`, `titulky`).
 #[derive(Debug, Clone, Default, PartialEq)]
 struct VolbyFilmu {
@@ -2770,6 +2791,8 @@ fn zmena_z_riadku(r: &str) -> Option<(u64, VolbyFilmu)> {
             }
             // H168: zvuk prepol prehrávač ([`zvuk_v_prehravaci`])
             ("prehravac", "1") => {}
+            // H193: odkiaľ prehrávač titulky berie ([`titulky_od_servera`])
+            ("titulky_zdroj", "subor" | "server") => {}
             _ => return None,
         }
     }
@@ -6830,14 +6853,20 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// R447: externé titulky plánu filmu → `SpravaS3::Titulky`; do záznamu id a veľkosť, adresa nie.
     fn titulky_filmu(&mut self) {
-        self.titulky_filmu_po(Duration::ZERO)
+        self.titulky_filmu_po(Duration::ZERO, false)
     }
 
     /// H169: ako [`Self::titulky_filmu`], sťahovanie začne po `odklad` (štart filmu – prednosť má film).
-    fn titulky_filmu_po(&mut self, odklad: Duration) {
+    /// **H193 (vlastník 10. 12.: „nič neextrahovať“):** vložené titulky priameho prúdu číta prehrávač z prehrávaného
+    /// súboru – server ich vyťahuje len na žiadosť prehrávača (`zo_servera`: `S3_ZMENA … titulky_zdroj=server`, stopa
+    /// bez dekodéra v prehrávači, napr. VobSub).
+    fn titulky_filmu_po(&mut self, odklad: Duration, zo_servera: bool) {
         let posli_titulkov = self.posli_titulkov.clone();
         let Some((polozka, id, odkaz)) = self.film.as_ref().and_then(|f| {
             let id = vybrane_titulky(&f.plan, f.volby.titulky.as_deref(), f.volby.titulky_zvolene)?;
+            if !zo_servera && vlozene_zo_suboru(&f.plan, id) {
+                return None;
+            }
             externe_titulky(&f.plan, Some(id)).map(|(id, odkaz)| (f.polozka.clone(), id, odkaz))
         }) else {
             // H154: bez titulkov súborom (vypnuté, z kontajnera) – čakajúca voľba preč, bežiace sa neopakuje
@@ -7206,7 +7235,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 self.film = Some(FilmVlakna { polozka, plan, volby, nazov, zvuk_prehravaca });
                 self.meranie_filmu = MeranieFilmu::default();
                 (self.posli)(SpravaS3::Film(u));
-                self.titulky_filmu_po(ODKLAD_TITULKOV_PRI_STARTE);
+                self.titulky_filmu_po(ODKLAD_TITULKOV_PRI_STARTE, false);
             }
             Err(e) => {
                 (self.posli)(SpravaS3::Zaznam(bez_adresy(&format!("S3: prehrať – {e}"), &url)));
@@ -7352,10 +7381,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let nove = VolbyFilmu { zvuk: film.volby.zvuk, ..volby };
                 // R448: len titulky (priamy prúd, alebo HLS bez vloženej stopy) – bez nového plánu
                 if !zmena_ziada_plan(&film.plan, &film.volby, &nove) {
-                    (self.posli)(SpravaS3::Zaznam("S3: zmena titulkov – bez nového plánu".into()));
+                    let zdroj = titulky_od_servera(r);
+                    (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: zmena titulkov – bez nového plánu{}",
+                        match zdroj {
+                            Some(false) => ", titulky zo súboru v prehrávači",
+                            Some(true) => ", titulky súborom servera (prehrávač ich zo súboru nečíta)",
+                            None => "",
+                        }
+                    )));
                     film.volby = nove;
                     self.film = Some(film);
-                    self.titulky_filmu();
+                    // H193: vložené zo súboru – nič nesťahovať (`titulky_filmu_po` ich bez žiadosti vynechá)
+                    self.titulky_filmu_po(Duration::ZERO, zdroj == Some(true));
                     return;
                 }
                 return self.nova_adresa(film, poloha, nove, "zmena titulkov");
@@ -11953,6 +11991,19 @@ mod skusky {
                           {"id":"emb_f_9","delivery":"embedded","format":"subrip","language":"fre"}]}"#
                         .to_vec(),
                 ),
+                // H193: priamy prúd s vloženými titulkami, ktoré server vie vytiahnuť (adresa) – vybrané
+                "/api/v1/playback/plan" if t.contains("\"h193\"") => (
+                    "application/json",
+                    br#"{"method":"direct","url":"/api/v1/stream/h?sig=a","container":"mkv","duration_ms":9000000,
+                        "audio":{"source_stream":1,"language":"eng"},
+                        "audio_options":[{"stream":1,"language":"eng","playable":"direct","codec":"ac3"}],
+                        "subtitles":[{"id":"emb_f_4","delivery":"embedded","format":"subrip","language":"cze",
+                          "url":"/api/v1/subtitles/e4.srt?sig=t","selected":true}]}"#
+                        .to_vec(),
+                ),
+                c if c.starts_with("/api/v1/subtitles/e4.srt") => {
+                    ("text/plain", b"1\n00:00:01,000 --> 00:00:02,000\nAhoj\n".to_vec())
+                }
                 "/api/v1/playback/plan" if t.contains("\"zly\"") => (
                     "application/json",
                     br#"{"method":"unsupported","url":null,"reasons":["video_codec"]}"#.to_vec(),
@@ -16868,6 +16919,116 @@ mod skusky {
         assert_eq!(stopy_podla_poradia(&plan("ces", cs, vynutene), &p), (None, TitulkyPoradia::Servera));
     }
 
+    /// **H193 (vlastník 10. 12.: „nič neextrahovať“; 02, 17:55 – server vyťahoval vložené titulky 20 s a 13,8 s):**
+    /// priamy prúd – vložené titulky vybrané v úlohe hostiteľ od servera nesťahuje (číta ich prehrávač zo súboru),
+    /// ani pri `S3_ZMENA … titulky_zdroj=subor`; súbor servera len na žiadosť prehrávača (`titulky_zdroj=server` –
+    /// stopa bez dekodéra). Rozbor riadku a pravidlo [`vlozene_zo_suboru`].
+    #[test]
+    fn h193_vlozene_priameho_prudu_bez_vytahovania() {
+        let r = "S3_ZMENA poloha_ms=5 zvuk=1 titulky=emb_f_4 titulky_zdroj=subor";
+        assert_eq!(zmena_z_riadku(r).map(|x| x.1.titulky), Some(Some("emb_f_4".into())));
+        assert_eq!(titulky_od_servera(r), Some(false));
+        assert_eq!(
+            titulky_od_servera("S3_ZMENA poloha_ms=5 zvuk=1 titulky=x titulky_zdroj=server"),
+            Some(true)
+        );
+        assert_eq!(titulky_od_servera("S3_ZMENA poloha_ms=5 zvuk=1 titulky=x"), None);
+        assert_eq!(zmena_z_riadku("S3_ZMENA poloha_ms=5 titulky=x titulky_zdroj=ine"), None);
+        let plan = |t: &str| lyra_s3::typy::rozober_plan(t.as_bytes()).unwrap();
+        let tit = r#""subtitles":[{"id":"emb_1","delivery":"embedded","format":"subrip","url":"/e1"},
+                     {"id":"ext_2","delivery":"external","url":"/b.vtt"}]"#;
+        let priamy = plan(&format!(r#"{{"method":"direct","url":"/s",{tit}}}"#));
+        let hls = plan(&format!(r#"{{"method":"hls","url":"/h.m3u8",{tit}}}"#));
+        assert!(vlozene_zo_suboru(&priamy, "emb_1"));
+        assert!(!vlozene_zo_suboru(&priamy, "ext_2"), "externé súborom");
+        assert!(!vlozene_zo_suboru(&hls, "emb_1"), "HLS – súbor prehrávač nemá, ako doteraz");
+
+        let d = docasny("h193vloz");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("zar-7".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+                generacia: 0,
+            })
+            .unwrap();
+        let log: Ziadosti = Default::default();
+        let l = log.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            lyra_s3::Klient::novy(adresa, Box::new(ServerVlakna { otazok, log: l.clone() }), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        let titulkov =
+            || log.lock().unwrap().iter().filter(|x| x.1.starts_with("/api/v1/subtitles/")).count();
+        // do stavu: žiadne titulky súborom
+        let po_stav = || {
+            tx.send(PrikazS3::Stav).unwrap();
+            let mut z = Vec::new();
+            loop {
+                match dalsia() {
+                    SpravaS3::Stav { .. } => break z,
+                    SpravaS3::Titulky(t) => panic!("vložené sa nesťahujú: {t:?}"),
+                    SpravaS3::Zaznam(x) => z.push(x),
+                    _ => {}
+                }
+            }
+        };
+        tx.send(PrikazS3::Plan { polozka: "h193".into(), od_zaciatku: true }).unwrap();
+        loop {
+            match dalsia() {
+                SpravaS3::Film(u) => {
+                    let v: Vec<&str> =
+                        u.popis.titulky.iter().filter(|t| t.vybrana).map(|t| t.id.as_str()).collect();
+                    assert_eq!(v, ["emb_f_4"], "vybrané vložené – prehrávač ich číta zo súboru");
+                    break;
+                }
+                SpravaS3::Titulky(t) => panic!("{t:?}"),
+                _ => {}
+            }
+        }
+        // štart: odklad titulkov uplynie – nič sa nesťahuje
+        std::thread::sleep(ODKLAD_TITULKOV_PRI_STARTE + Duration::from_millis(300));
+        po_stav();
+        tx.send(PrikazS3::Prehravac(r.replace("poloha_ms=5", "poloha_ms=1000"))).unwrap();
+        let z = po_stav();
+        assert!(z.iter().any(|x| x.ends_with("titulky zo súboru v prehrávači")), "{z:?}");
+        assert_eq!(titulkov(), 0, "server titulky nevyťahuje");
+        // prehrávač stopu nedekóduje → súbor servera
+        tx.send(PrikazS3::Prehravac(
+            "S3_ZMENA poloha_ms=2000 zvuk=1 titulky=emb_f_4 titulky_zdroj=server".into(),
+        ))
+        .unwrap();
+        let od = std::time::Instant::now();
+        loop {
+            match dalsia() {
+                SpravaS3::Titulky(t) => {
+                    assert_eq!(t.id, "emb_f_4");
+                    break;
+                }
+                _ => assert!(od.elapsed() < Duration::from_secs(10)),
+            }
+        }
+        assert_eq!(titulkov(), 1);
+        tx.send(PrikazS3::KoniecFilmu).unwrap();
+        let _ = fs::remove_dir_all(&d);
+    }
+
     /// **H168 (vlastník 9. 12., bod 17 – film v hindčine, vnútorné titulky bez príznaku „predvolené“ sa nezapli):**
     /// zvuk nie je CZ/SK → titulky CZ → SK → EN → originál (aj nepredvolené), napokon stopa bez jazyka; predvoľby
     /// stôp servera S3 (`audio_languages`, `subtitle_languages`, `subtitle_mode`) majú prednosť.
@@ -16897,13 +17058,14 @@ mod skusky {
         // len originál
         let len_hin = r#"{"id":"emb_f_4","language":"hin"}"#;
         assert_eq!(stopy_podla_poradia(&plan("hin", hin, len_hin), &p, None), (None, z("emb_f_4")));
-        // vložené textové bez súboru prehrávač nedostane – nezapnú sa (OSD by ukázalo vybrané, ale nebežali)
+        // H193: vložené textové bez súboru servera číta prehrávač z prehrávaného súboru – zapnú sa (predtým H168:
+        // nedoručiteľné, ostal výber servera)
         let bez_suboru = lyra_s3::typy::rozober_plan(
             br#"{"method":"direct","url":"/s","audio":{"source_stream":1,"language":"hin"},
                "subtitles":[{"id":"emb_f_3","delivery":"embedded","format":"subrip","language":"eng"}]}"#,
         )
         .unwrap();
-        assert_eq!(stopy_podla_poradia(&bez_suboru, &p, None), (None, TitulkyPoradia::Servera));
+        assert_eq!(stopy_podla_poradia(&bez_suboru, &p, None), (None, z("emb_f_3")));
         // predvoľby servera: titulky fr pred poradím Domova
         let fr_en = r#"{"id":"ext_1","language":"eng"},{"id":"ext_2","language":"fre"}"#;
         let pred = PredvolbyStop::z_json(
@@ -16990,11 +17152,15 @@ mod skusky {
         let ext = VolbyFilmu { titulky: Some("ext_7".into()), titulky_zvolene: true, ..Default::default() };
         uplatni_ucinne_titulky(&mut u.popis.titulky, &priamo, &ext);
         assert_eq!(vybrane(&u), ["ext_7"]);
-        // priamy prúd: vložené textové bez súboru servera prehrávač nedostane – nie vybrané
+        // H193: priamy prúd – vložené textové bez súboru servera číta prehrávač z prehrávaného súboru – vybrané
         let vlozene =
             VolbyFilmu { titulky: Some("emb_f_6".into()), titulky_zvolene: true, ..Default::default() };
         uplatni_ucinne_titulky(&mut u.popis.titulky, &priamo, &vlozene);
-        assert!(vybrane(&u).is_empty());
+        assert_eq!(vybrane(&u), ["emb_f_6"]);
+        // H193: priamy prúd – vložené PGS ostávajú v úlohe (prehrávač ich číta zo súboru)
+        let pgs = VolbyFilmu { titulky: Some("emb_f_4".into()), titulky_zvolene: true, ..Default::default() };
+        uplatni_ucinne_titulky(&mut u.popis.titulky, &priamo, &pgs);
+        assert_eq!(vybrane(&u), ["emb_f_4"]);
         // HLS: vložené bez súboru vpáli server (nový plán) – vybrané
         let hls = plan("remux", tit);
         let mut u = lyra_prud::UlohaS3::z_planu(&hls, "http://x/s.m3u8").unwrap();

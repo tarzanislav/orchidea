@@ -125,6 +125,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Code valid for less than a minute",
     ),
     ("s3.parovanie.caka", "Čekám na potvrzení…", "Čakám na potvrdenie…", "Waiting for confirmation…"),
+    // H193: titulky súborom od servera ešte neprišli (voľba ostáva zapnutá)
+    ("s3.titulky.pripravuju", "Titulky se připravují…", "Titulky sa pripravujú…", "Preparing subtitles…"),
     ("s3.parovanie.ziadam_kod", "Žádám server o kód…", "Žiadam server o kód…", "Requesting a code…"),
     (
         "s3.parovanie.chyba",

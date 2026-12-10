@@ -353,14 +353,15 @@ impl PopisUlohy {
                 })
                 .take(NAJVIAC_STOP)
                 .collect(),
-            // vložené obrazové PGS číta prehrávač sám z kontajnera (`kontajner:<index>`, dohoda C a F) – zo zoznamu
-            // servera preč, inak by boli dvakrát (a server by ich napaľoval)
+            // HLS: vložené obrazové PGS zo zoznamu servera preč (server by ich napaľoval). **H193:** priamy prúd – stopa
+            // ostáva so značkami servera (vynútené, SDH, jazyk) a prehrávač ju číta z kontajnera (`emb_…_<index>`)
             titulky: plan
                 .titulky
                 .iter()
                 .filter(|t| platne_id(&t.id))
                 .filter(|t| {
-                    !(t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene
+                    !(plan.je_hls()
+                        && t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene
                         && t.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("pgs")))
                 })
                 .map(|t| StopaUlohy {
@@ -1126,7 +1127,7 @@ mod skusky {
         assert_eq!(h.dalsi_diel(2_970_000_000_000), Some("e2"), "30 s pred koncom");
     }
 
-    /// Vložené PGS servera sa do úlohy nedostanú (prehrávač ich číta z kontajnera), externé a vložené textové áno.
+    /// HLS: vložené PGS servera sa do úlohy nedostanú, externé a vložené textové áno; priamy prúd (H193) – všetky.
     #[test]
     fn vlozene_pgs_zo_zoznamu_von() {
         let mut p = plan(true);
@@ -1148,6 +1149,11 @@ mod skusky {
         ];
         let ids: Vec<String> = PopisUlohy::z_planu(&p).titulky.into_iter().map(|s| s.id).collect();
         assert_eq!(ids, ["emb_1_4", "ext_9"]);
+        // H193: priamy prúd – vložené PGS ostávajú (prehrávač ich číta zo súboru so značkami servera)
+        p.relacia = None;
+        p.url = Some("/stream/1?sig=x".into());
+        let ids: Vec<String> = PopisUlohy::z_planu(&p).titulky.into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["emb_1_3", "emb_1_4", "ext_9"]);
     }
 
     #[test]

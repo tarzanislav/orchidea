@@ -358,6 +358,18 @@ impl OsdS3 {
         self.viditelne
     }
 
+    /// **H193:** stopy titulkov v ponuke (automatika titulkov po zmene zvuku v prehrávači).
+    pub fn stopy_titulkov(&self) -> &[StopaTitulkovOsd] {
+        &self.titulky
+    }
+
+    /// **H193:** titulky vybrané prehrávačom (automatika po zmene zvuku) – len značka vybranej stopy v zozname
+    /// (zoznam je pri zmene zvuku zatvorený – nič sa neprekresľuje); `None` alebo neznáme id = vypnuté.
+    pub fn nastav_titulky(&mut self, id: Option<&str>) {
+        self.titulky_vybrane =
+            id.and_then(|id| self.titulky.iter().position(|t| t.id == id)).map_or(0, |i| i + 1);
+    }
+
     pub fn zameranie(&self) -> (ZonaOsd, TlacidloOsd) {
         (self.zona, self.tlacidlo)
     }

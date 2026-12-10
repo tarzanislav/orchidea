@@ -27,7 +27,7 @@ use crate::klient::zamkni;
 use orchidea_formaty::pgs::{DekoderPgs, ObrazokPgs, segmenty_bloku};
 use orchidea_media::prehravanie::PaketTitulkov;
 use orchidea_media::stopa::{Kodek, Stopa};
-use orchidea_media::titulky::{self, Poloha, Titulky, Titulok, Usek, ass::HlavickaAss};
+use orchidea_media::titulky::{self, Titulky, Titulok, Usek, ass::HlavickaAss};
 use orchidea_pismo::{DOLE, HORE, Pismo, Platno};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -229,8 +229,6 @@ enum Zdroj {
     Bez,
 }
 
-/// Trvanie textovej udalosti bez trvania z kontajnera.
-const PREDVOLENE_TRVANIE_NS: i64 = 4_000_000_000;
 /// Najviac udalostí textovej stopy kontajnera v pamäti (staršie sa zahodia).
 const NAJVIAC_UDALOSTI: usize = 4096;
 /// Najviac čakajúcich skupín PGS.
@@ -253,49 +251,9 @@ fn riadky_udalosti(t: &Titulok) -> Vec<String> {
     t.riadky.iter().map(|r| text_riadku(r)).collect()
 }
 
-/// Text paketu textovej stopy: MP4 `tx3g` (2 B dĺžka + UTF-8, ISO/IEC 14496-17), `wvtt` (rámčeky `vttc` → `payl`,
-/// ISO/IEC 14496-30), inak UTF-8 priamo (Matroska `S_TEXT/UTF8`).
-pub fn text_paketu(d: &[u8]) -> String {
-    // wvtt: rámčeky ISO BMFF (veľkosť, typ)
-    if d.len() >= 8 && (&d[4..8] == b"vttc" || &d[4..8] == b"vtte") {
-        let mut text = String::new();
-        let mut i = 0;
-        while i + 8 <= d.len() {
-            let n = u32::from_be_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]) as usize;
-            if n < 8 || i + n > d.len() {
-                break;
-            }
-            let typ = &d[i + 4..i + 8];
-            if typ == b"vttc" {
-                // vnorené rámčeky vttc
-                let mut j = i + 8;
-                while j + 8 <= i + n {
-                    let m = u32::from_be_bytes([d[j], d[j + 1], d[j + 2], d[j + 3]]) as usize;
-                    if m < 8 || j + m > i + n {
-                        break;
-                    }
-                    if &d[j + 4..j + 8] == b"payl" {
-                        if !text.is_empty() {
-                            text.push('\n');
-                        }
-                        text.push_str(&String::from_utf8_lossy(&d[j + 8..j + m]));
-                    }
-                    j += m;
-                }
-            }
-            i += n;
-        }
-        return text;
-    }
-    // tx3g: dĺžka textu (16 b) – prvý bajt čistého textu je tlačiteľný znak, nie riadiaci
-    if d.len() >= 2 && d[0] < 0x20 {
-        let n = u16::from_be_bytes([d[0], d[1]]) as usize;
-        if 2 + n <= d.len() {
-            return String::from_utf8_lossy(&d[2..2 + n]).into_owned();
-        }
-    }
-    String::from_utf8_lossy(d).into_owned()
-}
+/// Text paketu textovej stopy (MP4 `tx3g`, `wvtt`, Matroska `S_TEXT/UTF8`) – **H193:** spoločné s prehrávačom
+/// filmov KLÍČa (`orchidea_media::titulky::pakety`).
+pub use orchidea_media::titulky::pakety::text_paketu;
 
 impl StavTitulkov {
     /// Externé titulky.
@@ -330,17 +288,11 @@ impl StavTitulkov {
             let Some(pts) = p.pts_ns.map(|t| t - zaciatok_ns) else { continue };
             match &mut self.zdroj {
                 Zdroj::VnutornyText { ass, udalosti } => {
-                    let do_ns = pts + p.trvanie_ns.filter(|&t| t > 0).unwrap_or(PREDVOLENE_TRVANIE_NS);
-                    let t = match ass {
-                        Some(h) => h.udalost_matroska(&String::from_utf8_lossy(&p.data), pts, do_ns),
-                        None => {
-                            let (riadky, _) = titulky::srt::text_na_riadky(&text_paketu(&p.data));
-                            Titulok { od_ns: pts, do_ns, riadky, poloha: Poloha::Predvolena, id: None }
-                        }
-                    };
-                    if t.riadky.iter().all(|r| text_riadku(r).trim().is_empty()) {
+                    // H193: paket → udalosť spoločne s prehrávačom filmov KLÍČa
+                    let do_ns = titulky::pakety::koniec_udalosti(pts, p.trvanie_ns);
+                    let Some(t) = titulky::pakety::udalost_paketu(ass.as_ref(), &p.data, pts, do_ns) else {
                         continue;
-                    }
+                    };
                     let i = udalosti.partition_point(|u| u.od_ns <= t.od_ns);
                     // ten istý paket po posune znova – nepridať dvakrát
                     if udalosti[..i].iter().rev().take_while(|u| u.od_ns == t.od_ns).any(|u| *u == t) {

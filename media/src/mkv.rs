@@ -269,7 +269,8 @@ fn kodek(codec_id: &str, bitov: Option<u8>) -> Kodek {
         "V_VP8" => Kodek::Vp8,
         "V_MPEG1" | "V_MPEG2" => Kodek::Mpeg2Video,
         "V_MPEG4/ISO/SP" | "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/AP" => Kodek::Mpeg4Cast2,
-        "S_TEXT/UTF8" => Kodek::TextUtf8,
+        // H193: WebVTT v Matroske/WebM (Matroska Codec Specifications) – text značky WebVTT ako textová stopa
+        "S_TEXT/UTF8" | "S_TEXT/WEBVTT" | "D_WEBVTT/SUBTITLES" => Kodek::TextUtf8,
         "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA" => Kodek::Ass,
         "S_HDMV/PGS" => Kodek::Pgs,
         "S_VOBSUB" => Kodek::VobSub,

@@ -16,6 +16,7 @@
 //! limity veľkosti a počtu, text v UTF-8 (BOM sa odstráni; neplatné bajty → U+FFFD a odchýlka).
 
 pub mod ass;
+pub mod pakety;
 pub mod srt;
 pub mod vtt;
 
@@ -157,6 +158,33 @@ impl Titulky {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
+    }
+
+    /// **H193:** prázdne titulky pre udalosti zo stopy kontajnera (pribúdajú pri čítaní – [`Titulky::vloz`]).
+    pub fn prazdne(format: FormatTitulkov, ass: Option<ass::HlavickaAss>) -> Titulky {
+        Titulky { ass, ..Titulky::nove(format) }
+    }
+
+    /// **H193:** vloží udalosť zo stopy kontajnera na miesto podľa začiatku (hľadanie v čase ostáva platné); tá istá
+    /// udalosť druhýkrát (ten istý paket po posune) sa nepridá. `false` = nepridaná (prázdna, rovnaká, nad limit).
+    pub fn vloz(&mut self, t: Titulok) -> bool {
+        if t.do_ns <= t.od_ns || self.udalosti.len() >= NAJVIAC_UDALOSTI {
+            return false;
+        }
+        let i = self.udalosti.partition_point(|u| u.od_ns <= t.od_ns);
+        if self.udalosti[..i].iter().rev().take_while(|u| u.od_ns == t.od_ns).any(|u| *u == t) {
+            return false;
+        }
+        self.najdlhsia_ns = self.najdlhsia_ns.max(t.do_ns - t.od_ns);
+        self.udalosti.insert(i, t);
+        true
+    }
+
+    /// **H193:** zahodí udalosti, ktoré skončili pred `pred_ns` (pamäť stopy kontajnera ostáva malá); počet zahodených.
+    pub fn zahod_skoncene(&mut self, pred_ns: i64) -> usize {
+        let n = self.udalosti.len();
+        self.udalosti.retain(|u| u.do_ns >= pred_ns);
+        n - self.udalosti.len()
     }
 
     pub(crate) fn pridaj(&mut self, t: Titulok) -> Vysledok<()> {
