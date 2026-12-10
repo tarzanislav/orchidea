@@ -744,3 +744,19 @@ fn menu_bez_ok_v_zivej_tv() {
     }
     assert_eq!(o.udalost(UdalostStanic::Pokoj).prikaz, Some(PrikazStanic::Vod(DruhVod::Filmy)));
 }
+
+/// **H176 d1 (A):** hlásenie „Nedostupná (server odmietol)“ na živej TV ukáže číslo stanice „23“, nie „0023“.
+#[test]
+fn h176_hlasenie_cislo_bez_nul() {
+    let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
+    odpovedz(&mut o);
+    assert!(
+        o.udalost(UdalostStanic::Hlasenie(Some((23, "Nedostupná (server odmietol)".into()))))
+            .prekresli
+            .is_some()
+    );
+    let c = o.cislo().unwrap();
+    assert_eq!((c.text().as_str(), c.meno.as_deref()), ("23", Some("Nedostupná (server odmietol)")));
+    assert!(o.udalost(UdalostStanic::Hlasenie(None)).prekresli.is_some());
+    assert!(o.cislo().is_none());
+}

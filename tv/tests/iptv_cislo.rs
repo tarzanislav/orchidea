@@ -82,3 +82,14 @@ fn zmena_a_skrytie() {
     o.kresli_do(&mut k, &v);
     assert!(k.p.body.iter().all(|&b| b == 0x123456));
 }
+
+/// **H176 d1 (A):** hlásenie o stanici („23 – Nedostupná (server odmietol)“) ukáže číslo bez núl na začiatku a bez
+/// podčiarkovníka (`cislic` 0 = hotové číslo); rozpísané číslo ako doteraz.
+#[test]
+fn h176_hotove_cislo_bez_nul() {
+    assert_eq!(c(23, 0, Some("ČT1 – Nedostupná (server odmietol)")).text(), "23");
+    assert_eq!(c(356, 0, None).text(), "356");
+    assert_eq!(c(23, 2, None).text(), "23_");
+    assert_eq!(c(3, 3, None).text(), "003_");
+    assert_eq!(c(1234, 4, None).text(), "1234");
+}

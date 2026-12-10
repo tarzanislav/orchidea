@@ -778,7 +778,8 @@ impl ZivaTv {
             UdalostStanic::Hlasenie(h) => {
                 let nove = h.map(|(cislo, text)| super::cislo::RozpisaneCislo {
                     cislo,
-                    cislic: super::cislo::NAJVIAC_CISLIC,
+                    // H176 d1: hotové číslo – bez núl na začiatku a bez podčiarkovníka
+                    cislic: 0,
                     meno: Some(text),
                 });
                 if nove == self.cislo {

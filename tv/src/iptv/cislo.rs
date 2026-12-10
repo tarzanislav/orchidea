@@ -22,6 +22,8 @@ pub const NAJVIAC_CISLIC: u8 = 4;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RozpisaneCislo {
     pub cislo: u32,
+    /// napísané číslice; **H176 d1 (A):** 0 = hotové číslo (hlásenie o stanici) – bez núl na začiatku a bez
+    /// podčiarkovníka
     pub cislic: u8,
     /// meno stanice s číslom (`None` = v zozname nie je)
     pub meno: Option<String>,
@@ -30,6 +32,10 @@ pub struct RozpisaneCislo {
 impl RozpisaneCislo {
     /// Text čísla: nuly na začiatku podľa počtu číslic, podčiarkovník, kým sa dá písať ďalej.
     pub fn text(&self) -> String {
+        // H176 d1: hlásenie o stanici („23 – Nedostupná“), nie „0023“
+        if self.cislic == 0 {
+            return self.cislo.to_string();
+        }
         let w = self.cislic.clamp(1, NAJVIAC_CISLIC) as usize;
         let mut t = format!("{:0w$}", self.cislo);
         if self.cislic < NAJVIAC_CISLIC {
