@@ -698,16 +698,16 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("okno.obrazy", "Sestavit obrazy", "Zostaviť obrazy", "Build images"),
     (
         "okno.obrazy.potvrd",
-        "Zapisovač z vybraného obrazu ORCHIDEA sestaví dva soubory .img s 2. oddílem – „so S2“ (hybrid se soukromým \
-         doplňkem ze složky DOPLNKY) a „bez S2“ – do složky:\n{priecinok}\n\nJméno a ikona S2/S3 ze složky měření \
-         (_domov). Tokeny ani hesla v obrazu nebudou. Trvá to několik minut. Pokračovat?",
-        "Zapisovač z vybraného obrazu ORCHIDEA zostaví dva súbory .img s 2. oddielom – „so S2“ (hybrid so súkromným \
-         doplnkom z priečinka DOPLNKY) a „bez S2“ – do priečinka:\n{priecinok}\n\nMeno a ikona S2/S3 z priečinka \
-         meraní (_domov). Tokeny ani heslá v obraze nebudú. Trvá to niekoľko minút. Pokračovať?",
-        "The Writer builds two .img files with a 2nd partition from the selected ORCHIDEA image – “so S2” (hybrid \
-         with the private add-on from the DOPLNKY folder) and “bez S2” – into the folder:\n{priecinok}\n\nName and \
-         icon of S2/S3 from the measurements folder (_domov). No tokens or passwords go into the image. It takes a \
-         few minutes. Continue?",
+        "Zapisovač z vybraného obrazu ORCHIDEA sestaví dva soubory .img s 2. oddílem – „so S2“ (dlaždice S2 na Domově: \
+         hybrid s nejnovějším soukromým doplňkem ze složky DOPLNKY) a „bez S2“ – do složky:\n{priecinok}\n\nJméno a ikona S2/S3 ze složky měření \
+         (_domov). Oba obrazy začínají Domovem. Tokeny ani hesla v obrazu nebudou. Trvá to několik minut. Pokračovat?",
+        "Zapisovač z vybraného obrazu ORCHIDEA zostaví dva súbory .img s 2. oddielom – „so S2“ (dlaždica S2 na Domove: \
+         hybrid s najnovším súkromným doplnkom z priečinka DOPLNKY) a „bez S2“ – do priečinka:\n{priecinok}\n\nMeno a ikona S2/S3 z priečinka \
+         meraní (_domov). Oba obrazy začínajú Domovom. Tokeny ani heslá v obraze nebudú. Trvá to niekoľko minút. Pokračovať?",
+        "The Writer builds two .img files with a 2nd partition from the selected ORCHIDEA image – “so S2” (S2 tile on \
+         Home: hybrid with the newest private add-on from the DOPLNKY folder) and “bez S2” – into the folder:\n{priecinok}\n\nName and \
+         icon of S2/S3 from the measurements folder (_domov). Both images start with Home. No tokens or passwords go \
+         into the image. It takes a few minutes. Continue?",
     ),
     (
         "okno.obrazy.zostavujem",

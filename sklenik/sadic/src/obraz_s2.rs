@@ -9,8 +9,15 @@
 //!
 //! | variant | prvý oddiel | druhý oddiel |
 //! |---|---|---|
-//! | so S2 | obraz + `HYBRID.TXT` (`program=doplnok`, ako „Pripraviť hybrid“) | `HYBRID/` zo ZIP-u karty s hybridom (obraz Debianu, karta-hybrid.yml – odtiaľ ho berie aj „Pripraviť hybrid“: z 2. oddielu karty zapísanej týmto ZIP-om), `HYBRID/doplnky/*.deb` z `DOPLNKY\`, pamäť `_domov` |
+//! | so S2 | obraz bez `HYBRID.TXT` | `HYBRID/` zo ZIP-u karty s hybridom (obraz Debianu, karta-hybrid.yml – odtiaľ ho berie aj „Pripraviť hybrid“: z 2. oddielu karty zapísanej týmto ZIP-om), **najnovší** `.deb` z `DOPLNKY\` do `HYBRID/doplnky/`, pamäť `_domov` |
 //! | bez S2 | obraz bez `HYBRID.TXT` | pamäť `_domov` |
+//!
+//! **Oba obrazy začínajú Domovom** (vlastník 9. 12. 20:07, rozhodnutie A 10. 12.): `HYBRID.TXT` (R409 – spustenie
+//! aplikácie hneď po štarte) v obraze nie je nikdy – ZIP karty s hybridom ho má s iným programom, zmaže sa. S2 je
+//! v obraze „so S2“ len **dlaždica na Domove** – KLÍČ ju ukáže, keď je na oddiele FAT 2.–4. (alebo 1.) obraz
+//! hybridu a v `HYBRID/doplnky/` aspoň jeden `.deb` (`aplikacia_hybridu::dlazdica_z_nosica`), a po OK spustí
+//! hybrid bez `HYBRID.TXT` s `program=doplnok` (`hybrid.rs` `nastavenie_pre_domov`, R421 – program z `.desktop`
+//! jediného doplnku; pri viacerých by chýbal riadok `doplnok=`, preto do obrazu ide len najnovší balík).
 //!
 //! Oba majú na druhom oddiele [`OBSAH`] – zoznam súborov (posun v obraze, dĺžka, CRC-32, cesta). Mená súborov
 //! obrazu: `ORCHIDEA 10-12-2026 05-30 so S2.img` (dátum a čas SEČ/SELČ, bez mien aplikácií).
@@ -101,7 +108,9 @@ pub struct Zostavene {
     /// súbory na druhom oddiele (bez zoznamu)
     pub suborov: usize,
     pub bajtov: u64,
+    /// súkromné doplnky v obraze (len najnovší – 0 alebo 1) a koľko ich bolo v `DOPLNKY\`
     pub balikov: usize,
+    pub balikov_v_doplnkoch: usize,
     pub domov: bool,
     pub odtlacok: String,
 }
@@ -117,7 +126,11 @@ impl Zostavene {
             self.suborov,
             if self.suborov == 1 { "súbor" } else { "súbory" },
             self.bajtov.div_ceil(1 << 20),
-            if self.balikov > 0 { format!(", súkromné doplnky {}", self.balikov) } else { String::new() },
+            match (self.balikov, self.balikov_v_doplnkoch) {
+                (0, _) => String::new(),
+                (_, n) if n > 1 => format!(", súkromný doplnok: najnovší z {n} (dlaždica S2 na Domove)"),
+                _ => ", súkromný doplnok 1 (dlaždica S2 na Domove)".into(),
+            },
             if self.domov { ", meno a ikona S2/S3 z priečinka meraní" } else { "" },
             &self.odtlacok[..self.odtlacok.len().min(16)]
         )
@@ -128,18 +141,6 @@ impl Zostavene {
 pub fn meno_suboru(unix_s: i64, v: Variant) -> String {
     let (r, m, d, h, mi) = sklenik_korene::cas::miestny(unix_s);
     format!("ORCHIDEA {d:02}-{m:02}-{r} {h:02}-{mi:02} {}.img", v.text())
-}
-
-/// Text `HYBRID.TXT` obrazu so S2 – ako „Pripraviť hybrid“ (`program=doplnok`, pri viacerých balíkoch najnovší).
-fn text_hybridu(najnovsi: Option<&str>) -> String {
-    let mut t = String::from(
-        "# ORCHIDEA – hybrid: spustí súkromný doplnok (Zapisovač, obraz so S2). Vypnutie: zmazať tento súbor.\n\
-         program=doplnok\n",
-    );
-    if let Some(n) = najnovsi {
-        t += &format!("doplnok={n}\n");
-    }
-    t
 }
 
 /// Riadok zoznamu s pevnou dĺžkou (posun a dĺžka 16 číslic hex, CRC 8) – zoznam sa zapíše najprv s nulami a po
@@ -383,8 +384,7 @@ pub fn zostav(
     let koniec_prveho = (u64::from(zz[0].zaciatok) + u64::from(zz[0].dlzka)) * oddiel::SEKTOR;
     // 2. súbory druhého oddielu
     let mut subory: Vec<(String, u64, Zdroj)> = Vec::new();
-    let mut balikov = 0;
-    let mut najnovsi = None;
+    let (mut balikov, mut balikov_v_doplnkoch) = (0, 0);
     let zip_hybridu = z.hybrid.unwrap_or(z.obraz);
     if z.variant == Variant::SoS2 {
         let h = polozky_hybridu(zip_hybridu)?;
@@ -406,16 +406,12 @@ pub fn zostav(
                 z.doplnky.display()
             ));
         }
-        balikov = b.len();
-        if b.len() > 1 {
-            najnovsi = b.last().map(|(p, _)| {
-                let s = p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-                s.split('_').next().unwrap_or(&s).to_string()
-            });
-        }
-        for (p, n) in b {
+        // len najnovší balík: dlaždica S2 bez HYBRID.TXT spustí jedinú aplikáciu doplnkov (R421)
+        balikov_v_doplnkoch = b.len();
+        if let Some((p, n)) = b.into_iter().last() {
             let meno = p.file_name().map(|m| m.to_string_lossy().to_string()).unwrap_or_default();
             subory.push((format!("HYBRID/doplnky/{meno}"), n, Zdroj::Subor(p)));
+            balikov = 1;
         }
     }
     let domov = match z.domov {
@@ -466,17 +462,10 @@ pub fn zostav(
         kopiruj(&mut zdroj, &mut w, dlzka_zdroja.min(koniec_prveho))
             .map_err(|e| format!("kopírovanie obrazu: {e}"))?;
     }
-    // prvý oddiel: HYBRID.TXT podľa variantu (obraz zo ZIP-u karty s hybridom ho má s iným programom)
+    // prvý oddiel: bez HYBRID.TXT – oba obrazy začínajú Domovom (ZIP karty s hybridom ho má, zmaže sa)
     let zaklad1 = u64::from(zz[0].zaciatok) * oddiel::SEKTOR;
-    let hybrid_txt = (z.variant == Variant::SoS2).then(|| text_hybridu(najnovsi.as_deref()));
-    oddiel::zapis_do_korena(
-        &mut out,
-        zaklad1,
-        "HYBRID.TXT",
-        hybrid_txt.as_deref().map(str::as_bytes),
-        z.unix_s,
-    )
-    .map_err(|e| format!("HYBRID.TXT: {e}"))?;
+    oddiel::zapis_do_korena(&mut out, zaklad1, "HYBRID.TXT", None, z.unix_s)
+        .map_err(|e| format!("HYBRID.TXT: {e}"))?;
     // 4. druhý oddiel: obsah + 64 MiB, zarovnané na 4 MiB, aspoň najmenší FAT32
     let zaciatok = (koniec_prveho / oddiel::SEKTOR).div_ceil(ZAROVNANIE) * ZAROVNANIE;
     let obsah_b: u64 = subory.iter().map(|(_, n, _)| n.div_ceil(32 << 10) * (32 << 10)).sum::<u64>()
@@ -568,9 +557,8 @@ pub fn zostav(
         }
     }
     sklenik_karta::citaj_nastavenie(&mut out).map_err(|e| format!("kontrola: {e}"))?;
-    let h = sklenik_karta::citaj_subor(&mut out, "HYBRID.TXT").ok();
-    if h.as_deref() != hybrid_txt.as_deref().map(str::as_bytes) {
-        return Err("kontrola: HYBRID.TXT na prvom oddiele nesedí".into());
+    if sklenik_karta::citaj_subor(&mut out, "HYBRID.TXT").is_ok() {
+        return Err("kontrola: na prvom oddiele ostal HYBRID.TXT".into());
     }
     // odtlačok BLAKE3 celého obrazu (ako pri zápise karty)
     let mut hs = orchidea_jadro::Hasovac::novy();
@@ -596,6 +584,7 @@ pub fn zostav(
         suborov: polozky.len(),
         bajtov: polozky.iter().map(|p| p.dlzka).sum(),
         balikov,
+        balikov_v_doplnkoch,
         domov: ma_domov,
         odtlacok: hs.dokonci().to_string(),
     })
@@ -762,7 +751,12 @@ mod skusky {
         let mut posledny = (0, 0);
         let so = zostav(&ziadost(Variant::SoS2), &mut |h, n| posledny = (h, n), &zrus).unwrap();
         assert_eq!(so.cesta, ciel.join(meno_suboru(t, Variant::SoS2)));
-        assert_eq!((so.balikov, so.domov, so.suborov), (2, true, 5), "sqfs, verzie, 2 × deb, pamäť");
+        assert_eq!(
+            (so.balikov, so.balikov_v_doplnkoch, so.domov, so.suborov),
+            (1, 2, true, 4),
+            "sqfs, verzie, deb, pamäť"
+        );
+        assert!(so.popis().contains("najnovší z 2"), "{}", so.popis());
         assert_eq!(posledny.0, posledny.1, "priebeh do 100 %");
         let p = so.popis();
         assert!(!p.contains("aplikacia") && !p.contains("druha") && !p.contains("Kino"), "{p}");
@@ -776,14 +770,15 @@ mod skusky {
         let o = rozpoznaj(&mut f).unwrap().unwrap();
         let cesty: Vec<&str> = o.subory.iter().map(|p| p.cesta.as_str()).collect();
         assert!(cesty.contains(&OBRAZ_HYBRIDU) && cesty.contains(&"HYBRID/doplnky/druha-apka_2.1_arm64.deb"));
+        assert!(!cesty.contains(&"HYBRID/doplnky/aplikacia_1.0_arm64.deb"), "len najnovší balík");
         assert!(cesty.iter().any(|c| c.starts_with("ORCHIDEA/NASTAVENIA/DOMOV/")));
         let sqfs_v_obraze = o.subory.iter().find(|p| p.cesta == OBRAZ_HYBRIDU).unwrap();
         let mut b = vec![0u8; sqfs.len()];
         f.seek(SeekFrom::Start(sqfs_v_obraze.posun)).unwrap();
         f.read_exact(&mut b).unwrap();
         assert_eq!(b, sqfs);
-        let h = String::from_utf8(sklenik_karta::citaj_subor(&mut f, "HYBRID.TXT").unwrap()).unwrap();
-        assert!(h.contains("\nprogram=doplnok\n") && h.contains("\ndoplnok=druha-apka\n"), "{h}");
+        // oba obrazy začínajú Domovom: HYBRID.TXT zo ZIP-u karty s hybridom je preč, S2 je len dlaždica
+        assert!(sklenik_karta::citaj_subor(&mut f, "HYBRID.TXT").is_err());
         assert!(sklenik_karta::citaj_nastavenie(&mut f).is_ok());
         // oddiely: prvý 1 GiB od 4 MiB, druhý hneď za ním (1028 MiB), obsah + 64 MiB, zarovnané na 4 MiB
         let z = oddiel::zaznamy(&oddiel::citaj_sektor(&mut f, 0).unwrap()).unwrap();
@@ -795,7 +790,11 @@ mod skusky {
         let zaklad2 = bez_chyb(&mut f, 1);
         let citaj = |f: &mut File, c: &[&str]| crate::domov_karta::skusky::citaj_subor_fat32(f, zaklad2, c);
         assert_eq!(citaj(&mut f, &["HYBRID", "debian13-arm64.sqfs"]), Some(sqfs.clone()));
-        assert_eq!(citaj(&mut f, &["HYBRID", "doplnky", "aplikacia_1.0_arm64.deb"]), Some(vec![7u8; 5000]));
+        assert_eq!(
+            citaj(&mut f, &["HYBRID", "doplnky", "druha-apka_2.1_arm64.deb"]),
+            Some(vec![9u8; 70_000])
+        );
+        assert!(citaj(&mut f, &["HYBRID", "doplnky", "aplikacia_1.0_arm64.deb"]).is_none());
         // v obraze nie sú tokeny ani nastavenia z PC
         assert!(sklenik_karta::citaj_subor(&mut f, "API-TOKENY.TXT").is_err());
         // --- bez S2: bez HYBRID.TXT (zo ZIP-u karty s hybridom zmazaný), na 2. oddiele len pamäť
@@ -875,7 +874,7 @@ mod skusky {
         for (c, d) in &pamat {
             assert_eq!(ck(&mut karta, &c.split('/').collect::<Vec<_>>()).as_ref(), Some(d), "{c}");
         }
-        assert!(sklenik_karta::citaj_subor(&mut karta, "HYBRID.TXT").is_ok());
+        assert!(sklenik_karta::citaj_subor(&mut karta, "HYBRID.TXT").is_err(), "karta začína Domovom");
         // pamäť `_domov` na karte = odtlačok balíka z priečinka meraní (KLÍČ `citaj_pamat`)
         let pk = k.join("pamat-karty");
         std::fs::create_dir_all(&pk).unwrap();
