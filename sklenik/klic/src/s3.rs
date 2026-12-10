@@ -2094,6 +2094,9 @@ pub enum PrikazS3 {
     Nastavenia,
     /// R441: predvolený jazyk zvuku (`true`) alebo titulkov (`false`); `None` = pôvodný / vypnuté
     Jazyk { zvuk: bool, jazyk: Option<String> },
+    /// **H193:** „Inteligentný výber“ zvuku (`true`) alebo titulkov v nastaveniach S3 – na kartu (slot jazykov
+    /// Domova); voľba jazyka ([`PrikazS3::Jazyk`]) ho vypne
+    Inteligentny { zvuk: bool },
     /// R441: odhlásiť televízor zo servera – adresa ostáva, tokeny preč → párovanie
     Odhlas,
     /// R444: prepojenie účtu služby (skupiny) kódom – kód a otázky na stav → `SpravaS3::Prepojenie`
@@ -2514,6 +2517,9 @@ fn vlozene_zo_suboru(plan: &lyra_s3::Plan, id: &str) -> bool {
 ///   ([`dorucitelne_titulky`]). Predtým (H117): pri anglickom zvuku EN titulky nikdy a „originál“ nebol.
 ///   Režim servera `subtitle_mode`: žiadne / vždy (aj pri domácom zvuku) / len vynútené.
 /// - Jazyk zvuku nevedno (server ho nedal) → voľba servera ostáva.
+/// - **H193 (vlastník 10. 12. 18:51):** uvedené pravidlá sú „Inteligentný výber“ (predvolený). Výber „podľa
+///   nastavení S3“ ([`crate::nastavenia_krabicky::PoradieJazykov::inteligentny`]): zvuk len podľa predvolieb
+///   servera, inak zvuk servera (pôvodný); titulky len jazyky servera (vždy), bez nich vypnuté.
 fn stopy_podla_poradia(
     plan: &lyra_s3::Plan,
     p: &crate::nastavenia_krabicky::PoradieJazykov,
@@ -2526,7 +2532,14 @@ fn stopy_podla_poradia(
     let jazyk_servera = plan.zvuk.as_ref().and_then(|z| jazyk(&z.jazyk));
     // poradie zvuku (kontrola H178 D3): predvoľby servera, **potom** poradie Domova (CZ → SK → EN → pôvodný), bez
     // opakovania – predvoľby poradie nenahradia (server `["cs"]` a film so SK zvukom = SK, nie pôvodný)
-    let poradie_zvuku = zluc_poradie(pred.map_or(&[][..], |x| x.zvuk.as_slice()), &p.zvuk);
+    // H193: Inteligentný výber (predvolený) – poradie Domova CZ → SK → EN → pôvodný za predvoľbami servera;
+    // podľa nastavení S3 – len predvoľby servera, inak zvuk servera (pôvodný)
+    let (inteligentny_zvuk, inteligentne_titulky) = p.inteligentny();
+    let povodny = [POVODNY.to_string()];
+    let poradie_zvuku = zluc_poradie(
+        pred.map_or(&[][..], |x| x.zvuk.as_slice()),
+        if inteligentny_zvuk { &p.zvuk } else { &povodny },
+    );
     let mut zvuk = None;
     let mut jazyk_zvuku = jazyk_servera.clone();
     for j in poradie_zvuku {
@@ -2548,7 +2561,13 @@ fn stopy_podla_poradia(
     let Some(jazyk_zvuku) = jazyk_zvuku else {
         return (zvuk, TitulkyPoradia::Servera);
     };
-    let rezim = pred.and_then(|x| x.rezim).unwrap_or_default();
+    // H193: podľa nastavení S3 – bez jazykov titulkov servera vypnuté, s nimi vždy (režim servera má prednosť)
+    let jazyky_servera = pred.is_some_and(|x| !x.titulky.is_empty());
+    let rezim = pred.and_then(|x| x.rezim).unwrap_or(match (inteligentne_titulky, jazyky_servera) {
+        (true, _) => RezimTitulkov::Automaticky,
+        (false, true) => RezimTitulkov::Vzdy,
+        (false, false) => RezimTitulkov::Ziadne,
+    });
     let vybrane_servera = plan.titulky.iter().find(|t| t.vybrane);
     let vysledok = |id: Option<&lyra_s3::TitulkyPlanu>| vysledok_titulkov(vybrane_servera, id);
     // vynútené (preklad cudzojazyčných častí) patria k zvuku: v jazyku zvuku, inak bez jazyka
@@ -2569,8 +2588,12 @@ fn stopy_podla_poradia(
     }
     // poradie titulkov: predvoľby servera, potom Domova (D3); `povodny` = jazyk zvuku (na konci, ak v poradí nie je)
     let mut poradie: Vec<String> = Vec::new();
-    let zdroj = zluc_poradie(pred.map_or(&[][..], |x| x.titulky.as_slice()), &p.titulky);
-    for j in zdroj.iter().chain([POVODNY.to_string()].iter()) {
+    let zdroj = zluc_poradie(
+        pred.map_or(&[][..], |x| x.titulky.as_slice()),
+        if inteligentne_titulky { &p.titulky } else { &[] },
+    );
+    let navyse: &[String] = if inteligentne_titulky { &povodny } else { &[] };
+    for j in zdroj.iter().chain(navyse.iter()) {
         let j = if j == POVODNY { jazyk_zvuku.clone() } else { zakladny_jazyk(j) };
         if !j.is_empty() && !poradie.contains(&j) {
             poradie.push(j);
@@ -6600,8 +6623,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             PrikazS3::Jazyk { zvuk, jazyk } => {
                 // H168: predvoľby stôp sa zmenili – pred ďalším filmom znova zo servera
                 self.predvolby_stop = None;
-                self.jazyk(zvuk, jazyk)
+                self.jazyk(zvuk, jazyk);
+                // H193: konkrétna voľba (pôvodný, vypnuté, jazyk) vypne Inteligentný výber
+                self.vyber_jazyka(zvuk, false);
             }
+            PrikazS3::Inteligentny { zvuk } => self.vyber_jazyka(zvuk, true),
             PrikazS3::Odhlas => {
                 if let Some(k) = self.klient.as_mut() {
                     let _ = k.odhlas();
@@ -6909,6 +6935,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
+    /// **H193:** Inteligentný výber (zvuk, titulky) z poradia jazykov Domova; bez poradia (skúšky) zapnutý.
+    fn inteligentny_vyber(&self) -> (bool, bool) {
+        (self.poradie)().map_or((true, true), |p| p.inteligentny())
+    }
+
     /// R446: veľkosť titulkov pre úlohu prehrávača – index vo `VelkostTitulkov::VSETKY` (karta nedostupná → stredné).
     fn velkost_titulkov_ulohy(&self) -> u8 {
         let v = self.m.otvor().map(|o| velkost_titulkov(o.priecinok())).unwrap_or_default();
@@ -6921,6 +6952,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if let Ok(o) = self.m.otvor() {
             u.velkost_titulkov = velkost_titulkov(o.priecinok());
         }
+        // H193: Inteligentný výber (neuložený = predvolený zapnutý)
+        (u.inteligentny_zvuk, u.inteligentne_titulky) = self.inteligentny_vyber();
         let Some(k) = self.klient() else { return self.chyba("nastavenia", "bez servera") };
         let mut zaznam = Vec::new();
         match k.preferencie_stop() {
@@ -6952,6 +6985,24 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             (self.posli)(SpravaS3::Zaznam(z));
         }
         (self.posli)(SpravaS3::Nastavenia(Box::new(u)));
+    }
+
+    /// **H193:** „Inteligentný výber“ zvuku alebo titulkov na kartu (slot jazykov Domova) – bez karty len záznam.
+    fn vyber_jazyka(&mut self, zvuk: bool, inteligentny: bool) {
+        let co = if zvuk { "zvuku" } else { "titulkov" };
+        let r = match crate::pocasie_domova::karta() {
+            Some(k) => {
+                crate::nastavenia_krabicky::uloz_vyber_jazyka(&k, zvuk, inteligentny).map_err(|_| "karta")
+            }
+            None => Err("karta nedostupná"),
+        };
+        (self.posli)(SpravaS3::Zaznam(match r {
+            Ok(()) => format!(
+                "S3: nastavenia – výber {co}: {}",
+                if inteligentny { "inteligentný" } else { "podľa nastavení S3" }
+            ),
+            Err(d) => format!("S3: nastavenia – výber {co} – chyba ({d})"),
+        }));
     }
 
     /// R441: predvolený jazyk – zapíše sa len do kľúča, ktorý server v predvoľbách už má (tolerantne, A e073c4b).
@@ -7225,6 +7276,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     (u.popis.nazov, u.popis.podnazov) = nazov_pre_osd(&d.suhrn);
                 }
                 u.velkost_titulkov = self.velkost_titulkov_ulohy();
+                u.inteligentne_titulky = self.inteligentny_vyber().1;
                 let nazov = (u.popis.nazov.clone(), u.popis.podnazov.clone());
                 (self.posli)(SpravaS3::Zaznam(format!(
                     "S3: prehrať – plán {}{}{}",
@@ -7613,6 +7665,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         u.pokracovat_ms = Some(poloha);
         (u.popis.nazov, u.popis.podnazov) = f.nazov.clone();
         u.velkost_titulkov = self.velkost_titulkov_ulohy();
+        u.inteligentne_titulky = self.inteligentny_vyber().1;
         if !f.plan.je_hls() {
             uplatni_zvuk(&mut u.popis.zvuk, f.zvuk_prehravaca);
         }
@@ -8878,6 +8931,7 @@ impl RelaciaS3 {
         match p {
             P::JazykZvuku(j) => v.prikazy.push(PrikazS3::Jazyk { zvuk: true, jazyk: j }),
             P::JazykTitulkov(j) => v.prikazy.push(PrikazS3::Jazyk { zvuk: false, jazyk: j }),
+            P::Inteligentny { zvuk } => v.prikazy.push(PrikazS3::Inteligentny { zvuk }),
             P::VelkostTitulkov(t) => v.prikazy.push(PrikazS3::VelkostTitulkov(t)),
             // R444: obrazovka prepojenia nad nastaveniami; meno služby z údajov nastavení (inak skupina)
             P::Prepoj(skupina) => {
@@ -13138,6 +13192,7 @@ mod skusky {
             dalsi_diel: false,
             popis: Default::default(),
             velkost_titulkov: 1,
+            inteligentne_titulky: true,
         };
         assert_eq!(r.sprava(SpravaS3::Film(u.clone())).krok, KrokS3::Prehraj(u.clone()));
         let v = r.po_filme();
@@ -14390,6 +14445,9 @@ mod skusky {
         r.prikaz_nastaveni(PrikazNastaveni::JazykTitulkov(None), &mut v);
         r.prikaz_nastaveni(PrikazNastaveni::Odhlasit, &mut v);
         r.prikaz_nastaveni(PrikazNastaveni::VelkostTitulkov(orchidea_tv::s3::VelkostTitulkov::Velke), &mut v);
+        // H193: Inteligentný výber
+        r.prikaz_nastaveni(PrikazNastaveni::Inteligentny { zvuk: false }, &mut v);
+        assert_eq!(v.prikazy.pop(), Some(PrikazS3::Inteligentny { zvuk: false }));
         assert_eq!(
             v.prikazy,
             vec![
@@ -14512,6 +14570,8 @@ mod skusky {
         }
         tx.send(PrikazS3::Jazyk { zvuk: true, jazyk: Some("sk".into()) }).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("jazyk zvuku uložený")));
+        // H193: konkrétny jazyk vypne Inteligentný výber (na kartu – v skúške karta nie je)
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("výber zvuku")));
         // R444: prepojenie služby – kód, potom stav po intervale; kód ani účet nie v zázname
         tx.send(PrikazS3::Prepoj("sl1".into())).unwrap();
         match dalsia() {
@@ -17027,6 +17087,34 @@ mod skusky {
         assert_eq!(titulkov(), 1);
         tx.send(PrikazS3::KoniecFilmu).unwrap();
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **H193 (vlastník 10. 12. 18:51):** „Inteligentný výber“ (predvolený, aj neuložený) = pravidlá poradia;
+    /// „podľa nastavení S3“ – zvuk servera ostáva (pôvodný), titulky bez jazykov servera vypnuté, s nimi vždy.
+    #[test]
+    fn h193_inteligentny_vyber_alebo_podla_s3() {
+        use crate::nastavenia_krabicky::PoradieJazykov;
+        let plan = lyra_s3::typy::rozober_plan(
+            br#"{"method":"direct","url":"/s","audio":{"source_stream":1,"language":"eng"},
+               "audio_options":[{"stream":1,"language":"eng","playable":"direct"},
+                 {"stream":2,"language":"cze","playable":"direct"}],
+               "subtitles":[{"id":"emb_f_3","delivery":"embedded","format":"subrip","language":"cze"},
+                 {"id":"emb_f_4","delivery":"embedded","format":"subrip","language":"slk","selected":true}]}"#,
+        )
+        .unwrap();
+        let z = |id: &str| TitulkyPoradia::Zapnute(id.into());
+        // predvolené (neuložené) = inteligentný: zvuk CZ, k domácemu zvuku len vynútené (žiadne) → vypnuté
+        let p = PoradieJazykov::default();
+        assert_eq!(stopy_podla_poradia(&plan, &p, None), (Some(2), TitulkyPoradia::Vypnute));
+        // zvuk podľa S3 (pôvodný EN), titulky inteligentné → plné CZ
+        let p = PoradieJazykov { inteligentny_zvuk: Some(false), ..PoradieJazykov::default() };
+        assert_eq!(stopy_podla_poradia(&plan, &p, None), (None, z("emb_f_3")));
+        // oboje podľa S3 bez predvolieb: zvuk servera, titulky vypnuté
+        let p = PoradieJazykov { inteligentne_titulky: Some(false), ..p };
+        assert_eq!(stopy_podla_poradia(&plan, &p, None), (None, TitulkyPoradia::Vypnute));
+        // podľa S3 s jazykom titulkov servera sk → SK vždy
+        let pred = PredvolbyStop { titulky: vec!["sk".into()], ..PredvolbyStop::default() };
+        assert_eq!(stopy_podla_poradia(&plan, &p, Some(&pred)), (None, TitulkyPoradia::Servera));
     }
 
     /// **H168 (vlastník 9. 12., bod 17 – film v hindčine, vnútorné titulky bez príznaku „predvolené“ sa nezapli):**

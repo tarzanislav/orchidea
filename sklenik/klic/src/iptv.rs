@@ -1903,6 +1903,7 @@ impl VlaknoIptv {
             dalsi_diel: false,
             popis: lyra_prud::PopisUlohy { nazov, podnazov, ..Default::default() },
             velkost_titulkov: 1,
+            inteligentne_titulky: true,
         };
         Some((u, titul))
     }

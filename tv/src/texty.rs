@@ -954,6 +954,14 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.nastavenia.stredne", "Střední", "Stredné", "Medium"),
     ("s3.nastavenia.velke", "Velké", "Veľké", "Large"),
     ("s3.nastavenia.povodny", "Původní", "Pôvodný", "Original"),
+    // H193 (vlastník 10. 12. 18:51): predvolená voľba jazyka zvuku a titulkov
+    ("s3.nastavenia.inteligentny", "Inteligentní výběr", "Inteligentný výber", "Smart choice"),
+    (
+        "s3.nastavenia.inteligentny_popis",
+        "Zvuk CZ, SK, EN; k cizímu zvuku titulky CZ/SK",
+        "Zvuk CZ, SK, EN; k cudziemu zvuku titulky CZ/SK",
+        "Audio CZ, SK, EN; CZ/SK subtitles for foreign audio",
+    ),
     ("s3.nastavenia.prepojena", "Propojeno", "Prepojené", "Linked"),
     ("s3.nastavenia.neprepojena", "Nepropojeno", "Neprepojené", "Not linked"),
     ("s3.nastavenia.na_webe", "Na webu serveru", "Na webe servera", "On the server's website"),

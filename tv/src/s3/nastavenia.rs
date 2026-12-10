@@ -6,6 +6,10 @@
 //! na serveri `PUT /me/track-preferences`, veľkosť titulkov v krabičke, odhlásenie `POST /auth/logout`) a pošle nové
 //! údaje ([`UdalostNastaveni::Udaje`]). Výstup je vlastný ([`OdozvaNastaveni`]) – `AkciaS3` sa nemení.
 //!
+//! **H193 (vlastník 10. 12. 18:51):** jazyk zvuku aj titulkov má prvú možnosť „Inteligentný výber“ (v krabičke
+//! predvolený): zvuk CZ → SK → EN → pôvodný; titulky k cudziemu zvuku plné CZ/SK, k domácemu len vynútené a pri
+//! zmene zvuku počas filmu sa prepnú. Zapnutý ukáže pod riadkami jazykov jeden riadok popisu malým písmom.
+//!
 //! Pohyb: hore a dole po riadkoch (obrazovka sa posúva, aby bol zameraný riadok celý viditeľný), OK otvorí výber
 //! vpravo (šípky, OK vyberie, Späť zavrie) alebo vykoná akciu; Späť zavrie nastavenia.
 
@@ -76,6 +80,12 @@ pub struct UdajeNastaveni {
     pub jazyk_zvuku: Option<String>,
     /// predvolený jazyk titulkov; `None` = vypnuté
     pub jazyk_titulkov: Option<String>,
+    /// **H193 (vlastník 10. 12. 18:51):** „Inteligentný výber“ zvuku (CZ → SK → EN → pôvodný) – má prednosť pred
+    /// `jazyk_zvuku`; v krabičke predvolený
+    pub inteligentny_zvuk: bool,
+    /// **H193:** „Inteligentný výber“ titulkov (k cudziemu zvuku plné CZ/SK, k domácemu len vynútené, prepnutie
+    /// zvuku prepne titulky) – má prednosť pred `jazyk_titulkov`; v krabičke predvolený
+    pub inteligentne_titulky: bool,
     pub velkost_titulkov: VelkostTitulkov,
     pub sluzby: Vec<SluzbaNastaveni>,
 }
@@ -85,6 +95,10 @@ pub struct UdajeNastaveni {
 pub enum PrikazNastaveni {
     JazykZvuku(Option<String>),
     JazykTitulkov(Option<String>),
+    /// **H193:** zapnúť „Inteligentný výber“ zvuku (`zvuk`) alebo titulkov; voľba jazyka ho vypne
+    Inteligentny {
+        zvuk: bool,
+    },
     VelkostTitulkov(VelkostTitulkov),
     /// otvoriť prepojenie služby `id` kódom
     Prepoj(String),
@@ -120,11 +134,13 @@ pub enum RiadokNastaveni {
     Odhlasit,
 }
 
-/// Prvok na obrazovke: nadpis skupiny alebo riadok.
+/// Prvok na obrazovke: nadpis skupiny, riadok alebo popis (jeden riadok malým písmom).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Prvok {
     Nadpis(&'static str),
     Riadok(RiadokNastaveni),
+    /// **H193:** krátky popis voľby (kľúč textu) pod riadkami
+    Popis(&'static str),
 }
 
 /// Čo je otvorené nad zoznamom.
@@ -188,8 +204,12 @@ impl NastaveniaS3 {
             Prvok::Nadpis("s3.nastavenia.prehravanie"),
             Prvok::Riadok(RiadokNastaveni::JazykZvuku),
             Prvok::Riadok(RiadokNastaveni::JazykTitulkov),
-            Prvok::Riadok(RiadokNastaveni::VelkostTitulkov),
         ];
+        // H193: čo robí inteligentný výber – jeden riadok malým písmom, len keď je zvolený
+        if self.udaje.inteligentny_zvuk || self.udaje.inteligentne_titulky {
+            p.push(Prvok::Popis("s3.nastavenia.inteligentny_popis"));
+        }
+        p.push(Prvok::Riadok(RiadokNastaveni::VelkostTitulkov));
         if !self.udaje.sluzby.is_empty() {
             p.push(Prvok::Nadpis("s3.nastavenia.sluzby"));
             p.extend((0..self.udaje.sluzby.len()).map(|i| Prvok::Riadok(RiadokNastaveni::Sluzba(i))));
@@ -217,6 +237,12 @@ impl NastaveniaS3 {
         (HORE - DOLE) * st.popis.velkost + st.rozmer(40.0)
     }
 
+    /// H193: výška popisu voľby (jeden riadok malým písmom).
+    fn vyska_popisu(&self) -> f32 {
+        let st = &self.stupnica;
+        (HORE - DOLE) * st.popis.velkost + st.rozmer(4.0)
+    }
+
     /// Horný okraj zoznamu (pod nadpisom obrazovky).
     fn hore(&self) -> f32 {
         TV_OKRAJ_Y + (HORE - DOLE) * self.stupnica.nadpis.velkost + self.stupnica.rozmer(24.0)
@@ -234,12 +260,13 @@ impl NastaveniaS3 {
             let h = match p {
                 Prvok::Nadpis(_) => self.vyska_nadpisu(),
                 Prvok::Riadok(_) => self.vyska_riadku(),
+                Prvok::Popis(_) => self.vyska_popisu(),
             };
             if j == i {
                 return Obdlznik::novy(TV_OKRAJ_X, y, self.sirka(), h);
             }
             y += h + match p {
-                Prvok::Riadok(_) => self.stupnica.rozmer(8.0),
+                Prvok::Riadok(_) | Prvok::Popis(_) => self.stupnica.rozmer(8.0),
                 Prvok::Nadpis(_) => 0.0,
             };
         }
@@ -268,16 +295,28 @@ impl NastaveniaS3 {
     }
 
     /// Možnosti výberu riadku (texty) a vybraná.
+    /// H193: jazyky majú na začiatku „Inteligentný výber“ (index 0), potom pôvodný / vypnuté (1) a jazyky (2 …).
     fn moznosti(&self, j: Jazyk, r: RiadokNastaveni) -> (Vec<String>, usize) {
-        let jazyky = |prazdny: &str, vybrany: &Option<String>| {
-            let mut v = vec![texty::text(j, prazdny).to_string()];
+        let jazyky = |prazdny: &str, vybrany: &Option<String>, inteligentny: bool| {
+            let mut v = vec![
+                texty::text(j, "s3.nastavenia.inteligentny").to_string(),
+                texty::text(j, prazdny).to_string(),
+            ];
             v.extend(JAZYKY.iter().map(|k| meno_jazyka(j, k)));
-            let i = vybrany.as_deref().and_then(|k| JAZYKY.iter().position(|x| *x == k)).map_or(0, |i| i + 1);
+            let i = if inteligentny {
+                0
+            } else {
+                vybrany.as_deref().and_then(|k| JAZYKY.iter().position(|x| *x == k)).map_or(1, |i| i + 2)
+            };
             (v, i)
         };
         match r {
-            RiadokNastaveni::JazykZvuku => jazyky("s3.nastavenia.povodny", &self.udaje.jazyk_zvuku),
-            RiadokNastaveni::JazykTitulkov => jazyky("s3.osd.vypnute", &self.udaje.jazyk_titulkov),
+            RiadokNastaveni::JazykZvuku => {
+                jazyky("s3.nastavenia.povodny", &self.udaje.jazyk_zvuku, self.udaje.inteligentny_zvuk)
+            }
+            RiadokNastaveni::JazykTitulkov => {
+                jazyky("s3.osd.vypnute", &self.udaje.jazyk_titulkov, self.udaje.inteligentne_titulky)
+            }
             RiadokNastaveni::VelkostTitulkov => (
                 VelkostTitulkov::VSETKY.iter().map(|v| texty::text(j, v.kluc()).to_string()).collect(),
                 VelkostTitulkov::VSETKY.iter().position(|v| *v == self.udaje.velkost_titulkov).unwrap_or(1),
@@ -360,13 +399,24 @@ impl NastaveniaS3 {
                     Kluc::Hore if i > 0 => self.okno = OknoNastaveni::Vyber(r, i - 1),
                     Kluc::Dole if i + 1 < n => self.okno = OknoNastaveni::Vyber(r, i + 1),
                     Kluc::Ok => {
-                        let jazyk = |i: usize| i.checked_sub(1).map(|i| JAZYKY[i].to_string());
+                        // H193: 0 = Inteligentný výber, 1 = pôvodný / vypnuté, 2 … jazyky
+                        let jazyk = |i: usize| i.checked_sub(2).map(|i| JAZYKY[i].to_string());
                         let prikaz = match r {
+                            RiadokNastaveni::JazykZvuku if i == 0 => {
+                                self.udaje.inteligentny_zvuk = true;
+                                PrikazNastaveni::Inteligentny { zvuk: true }
+                            }
+                            RiadokNastaveni::JazykTitulkov if i == 0 => {
+                                self.udaje.inteligentne_titulky = true;
+                                PrikazNastaveni::Inteligentny { zvuk: false }
+                            }
                             RiadokNastaveni::JazykZvuku => {
+                                self.udaje.inteligentny_zvuk = false;
                                 self.udaje.jazyk_zvuku = jazyk(i);
                                 PrikazNastaveni::JazykZvuku(jazyk(i))
                             }
                             RiadokNastaveni::JazykTitulkov => {
+                                self.udaje.inteligentne_titulky = false;
                                 self.udaje.jazyk_titulkov = jazyk(i);
                                 PrikazNastaveni::JazykTitulkov(jazyk(i))
                             }
@@ -377,6 +427,8 @@ impl NastaveniaS3 {
                             }
                         };
                         self.okno = OknoNastaveni::Ziadne;
+                        // H193: popis inteligentného výberu sa ukáže alebo skryje
+                        self.zostav(Some(r));
                         return OdozvaNastaveni { prikaz: Some(prikaz), prekresli: Self::cela() };
                     }
                     Kluc::Spat | Kluc::Vlavo => {
@@ -505,6 +557,17 @@ impl NastaveniaS3 {
                     }
                     let z = o.y + o.h - r(12.0) + DOLE * st.popis.velkost;
                     k.text(&skrat(&k, texty::text(j, kl), sirka, st.popis), o.x, z, st.popis, t.text_druhy);
+                }
+                Prvok::Popis(kl) => {
+                    // H193: jeden riadok malým písmom pod riadkami jazykov (skrátený do šírky zoznamu)
+                    let z = o.y + o.h - r(4.0) + DOLE * st.popis.velkost;
+                    k.text(
+                        &skrat(&k, texty::text(j, kl), sirka, st.popis),
+                        o.x + p,
+                        z,
+                        st.popis,
+                        t.text_druhy,
+                    );
                 }
                 Prvok::Riadok(rd) => {
                     let zamerany = i == self.zamerany && self.okno == OknoNastaveni::Ziadne;
@@ -660,6 +723,59 @@ impl NastaveniaS3 {
                 prvky_tv::zameranie(k, t, tx, ty, tw, th, th / 2.0);
             }
             tx += tw + r(24.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use orchidea_vzhlad::miery::{MeraniaObrazovky, VelkostPisma};
+
+    /// Spodok posledného prvku zoznamu (bez posunu) – zoznam je na jednej obrazovke, keď je nad okrajom.
+    fn spodok(st: StupnicaTv, sluzieb: usize, inteligentny: bool) -> f32 {
+        let u = UdajeNastaveni {
+            inteligentny_zvuk: inteligentny,
+            inteligentne_titulky: inteligentny,
+            sluzby: (0..sluzieb)
+                .map(|i| SluzbaNastaveni {
+                    id: format!("s{i}"),
+                    nazov: "Služba".into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let n = NastaveniaS3::nove(st, u);
+        let o = n.prvok(n.prvky.len() - 1);
+        o.y + o.h
+    }
+
+    /// **H193 (A: „Nastavenia na 02 musia ostať na jednej obrazovke“):** popis inteligentného výberu (jeden riadok
+    /// malým písmom) pridá len svoju výšku; pri dvoch službách a bežnom písme sa zoznam zmestí bez posunu.
+    #[test]
+    fn h193_popis_inteligentneho_vyberu_na_jednej_obrazovke() {
+        let dole = H - TV_OKRAJ_Y - 8.0;
+        for (meno, st) in [
+            ("referenčná", StupnicaTv::REFERENCNA),
+            ("95 × 54 cm, bežné", StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne))),
+        ] {
+            for sluzieb in 0..=2 {
+                let (bez, s) = (spodok(st, sluzieb, false), spodok(st, sluzieb, true));
+                println!(
+                    "H193 nastavenia {meno}, služieb {sluzieb}: spodok {bez:.0} → {s:.0} (okraj {dole:.0})"
+                );
+                assert!(s <= dole, "{meno}, služieb {sluzieb}: {s} > {dole}");
+            }
+            // popis sa zmestí celý (bez skrátenia) do šírky zoznamu v každom jazyku
+            let n = NastaveniaS3::nove(st, UdajeNastaveni::default());
+            let k = Kreslic::novy(W, H, 1.0, 0);
+            for j in [Jazyk::Cs, Jazyk::Sk, Jazyk::En] {
+                let t = texty::text(j, "s3.nastavenia.inteligentny_popis");
+                let w = k.sirka(t, st.popis);
+                println!("H193 popis {meno} {j:?}: {w:.0} z {:.0}", n.sirka() - st.rozmer(28.0));
+                assert!(w <= n.sirka() - st.rozmer(28.0), "{meno} {j:?}: popis {w} je širší ako zoznam");
+            }
         }
     }
 }

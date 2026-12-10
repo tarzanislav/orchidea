@@ -235,6 +235,9 @@ pub struct UlohaS3 {
     /// veľkosť titulkov z nastavení S3: 0 malé, 1 stredné (predvolené), 2 veľké – poradie
     /// `orchidea_tv::s3::VelkostTitulkov::VSETKY`; vyplní hostiteľ (R445)
     pub velkost_titulkov: u8,
+    /// **H193:** inteligentný výber titulkov (nastavenia, predvolený) – prehrávač po zmene zvuku hneď prepne titulky
+    /// (cudzí zvuk → plné CZ/SK, domáci → len vynútené); `false` = titulky ostávajú, ako ich vlastník zvolil
+    pub inteligentne_titulky: bool,
 }
 
 /// Najviac stôp zvuku a titulkov v úlohe; dĺžka textu (znakov).
@@ -645,6 +648,7 @@ impl UlohaS3 {
             dalsi_diel: plan.dalsia_polozka.is_some(),
             popis: PopisUlohy::z_planu(plan),
             velkost_titulkov: 1,
+            inteligentne_titulky: true,
         })
     }
 
@@ -660,6 +664,10 @@ impl UlohaS3 {
             u8::from(self.dalsi_diel)
         )?;
         writeln!(w, "S3_VELKOST_TITULKOV {}", self.velkost_titulkov.min(2))?;
+        // H193: len vypnutý inteligentný výber (chýbajúci riadok = zapnutý, predvolené)
+        if !self.inteligentne_titulky {
+            writeln!(w, "S3_INTELIGENTNE_TITULKY 0")?;
+        }
         for u in &self.useky {
             let druh: String = u.druh.text().chars().filter(|c| c.is_ascii_graphic()).take(32).collect();
             writeln!(w, "S3_USEK druh={druh} od_ms={} do_ms={}", u.od_ms, cislo_alebo_pomlcka(u.do_ms))?;
@@ -683,6 +691,7 @@ impl UlohaS3 {
             dalsi_diel: false,
             popis: PopisUlohy::default(),
             velkost_titulkov: 1,
+            inteligentne_titulky: true,
         };
         let mut hlavicka = false;
         for _ in 0..NAJVIAC_RIADKOV {
@@ -729,6 +738,9 @@ impl UlohaS3 {
                         .and_then(|v| v.parse::<u8>().ok())
                         .filter(|v| *v <= 2)
                         .unwrap_or(1);
+                }
+                "S3_INTELIGENTNE_TITULKY" => {
+                    u.inteligentne_titulky = riadok.split_ascii_whitespace().nth(1) != Some("0");
                 }
                 "S3_ADRESA" => u.adresa = adresa_z_riadku(riadok).unwrap_or_default().to_string(),
                 s if u.popis.citaj_riadok(s, &p)? => {}
@@ -1265,6 +1277,12 @@ mod skusky {
         assert_eq!(precitana.popis.nazov, u.popis.nazov);
         assert_eq!(precitana.popis, u.popis);
         assert_eq!(precitana.velkost_titulkov, 2);
+        assert!(precitana.inteligentne_titulky, "H193: predvolene inteligentný výber titulkov");
+        let mut bez = u.clone();
+        bez.inteligentne_titulky = false;
+        let mut v = Vec::new();
+        bez.zapis(&mut v).unwrap();
+        assert!(!UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap().inteligentne_titulky);
         assert!(precitana.popis.titulky[1].vybrana && precitana.popis.titulky[1].sdh);
         assert!(!format!("{precitana:?}").contains("Film"), "výpis bez názvu");
         // zmena stopy a ďalší diel – riadky, ktoré číta hostiteľ (R439)

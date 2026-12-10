@@ -120,9 +120,9 @@ pub const SEKCIE: [Sekcia; 9] = [
         id: "jazyky",
         nazov: ["Jazyky zvuku a titulků", "Jazyky zvuku a titulkov", "Audio and subtitle languages"],
         popis: [
-            "Pořadí jazyků, např. cs, sk, en (krabička dnes používá cs → sk → en → původní).",
-            "Poradie jazykov, napr. cs, sk, en (krabička dnes používa cs → sk → en → pôvodný).",
-            "Language order, e.g. cs, sk, en (the box uses cs → sk → en → original today).",
+            "Pořadí jazyků, např. cs, sk, en (výchozí cs → sk → en → původní); výběr: inteligentní (výchozí) nebo server.",
+            "Poradie jazykov, napr. cs, sk, en (predvolené cs → sk → en → pôvodný); výber: inteligentný (predvolený) alebo server.",
+            "Language order, e.g. cs, sk, en (default cs → sk → en → original); choice: smart (default) or server.",
         ],
     },
     Sekcia {
@@ -157,7 +157,7 @@ pub const SEKCIE: [Sekcia; 9] = [
 ];
 
 /// Všetky polia karty Setup v poradí.
-pub const POLIA: [Pole; 21] = [
+pub const POLIA: [Pole; 23] = [
     Pole {
         id: "tmdb",
         sekcia: 0,
@@ -273,6 +273,23 @@ pub const POLIA: [Pole; 21] = [
         na_kartu: true,
         nazov: ["Titulky", "Titulky", "Subtitles"],
         napoveda: ["cs, sk, en", "cs, sk, en", "cs, sk, en"],
+    },
+    // H193 (vlastník 10. 12. 18:51): Inteligentný výber (predvolený) alebo podľa nastavení S3
+    Pole {
+        id: "vyber_zvuku",
+        sekcia: 5,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Výběr zvuku", "Výber zvuku", "Audio choice"],
+        napoveda: ["inteligentny nebo server", "inteligentny alebo server", "inteligentny or server"],
+    },
+    Pole {
+        id: "vyber_titulkov",
+        sekcia: 5,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Výběr titulků", "Výber titulkov", "Subtitle choice"],
+        napoveda: ["inteligentny nebo server", "inteligentny alebo server", "inteligentny or server"],
     },
     Pole {
         id: "wifi",

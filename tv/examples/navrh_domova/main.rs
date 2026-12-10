@@ -915,6 +915,9 @@ fn main() {
     let udaje = UdajeNastaveni {
         jazyk_zvuku: None,
         jazyk_titulkov: Some("sk".into()),
+        // H193: predvolený inteligentný výber (popis pod riadkami)
+        inteligentny_zvuk: true,
+        inteligentne_titulky: true,
         velkost_titulkov: VelkostTitulkov::Stredne,
         sluzby: vec![SluzbaNastaveni {
             id: "s1".into(),

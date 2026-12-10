@@ -1078,8 +1078,11 @@ impl FilmS3 {
                     // H168: priamy prúd – stopu prepne prehrávač sám (hostiteľ nový plán nežiada); inak hostiteľ
                     let v_prehravaci = z.is_some_and(|z| self.prepni_zvuk(z, h, poloha_ms));
                     s.zvuk = z;
-                    // H193: titulky k novému zvuku hneď (ručná voľba titulkov platí len do ďalšej zmeny zvuku)
-                    self.titulky_po_zmene_zvuku(p, s);
+                    // H193: titulky k novému zvuku hneď (ručná voľba titulkov platí len do ďalšej zmeny zvuku) – pri
+                    // inteligentnom výbere titulkov v nastaveniach (predvolený)
+                    if self.uloha.inteligentne_titulky {
+                        self.titulky_po_zmene_zvuku(p, s);
+                    }
                     println!(
                         "{}",
                         riadok_zmeny_titulkov(
