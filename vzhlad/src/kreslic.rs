@@ -463,11 +463,20 @@ impl Kreslic {
         let (ox0, oy0, sw, sh) = self.hranice();
         let sirka = self.p.sirka;
         let (xa, xb) = ((x.floor() as i32 - 1).max(ox0), ((x + w).ceil() as i32 + 1).min(sw));
+        if xa >= xb {
+            return;
+        }
+        // farby prechodu pre 256 pomerov a podiel stĺpca `(bx − x) / w` raz pre stĺpec – tie isté výpočty ako
+        // v každom bode (`zmiesaj(f1, f2, bajt(t · 255))`, t z podielu stĺpca a riadka)
+        let farby: Vec<Farba> = (0..=255u8).map(|a| zmiesaj(f1, f2, a)).collect();
+        let stlpce: Vec<f32> = (xa..xb).map(|px| (px as f32 + 0.5 - x) / w).collect();
         for py in (y.floor() as i32 - 1).max(oy0)..((y + h).ceil() as i32 + 1).min(sh) {
             let by = py as f32 + 0.5;
             let riadok = &mut self.p.body[py as usize * sirka..(py as usize + 1) * sirka];
-            let farba = |bx: f32| {
-                zmiesaj(f1, f2, bajt((((bx - x) / w + (by - y) / h) / 2.0).clamp(0.0, 1.0) * 255.0))
+            let podiel_riadka = (by - y) / h;
+            let farba = |px: i32| {
+                farby[bajt(((stlpce[(px - xa) as usize] + podiel_riadka) / 2.0).clamp(0.0, 1.0) * 255.0)
+                    as usize]
             };
             // ako `Kreslic::tvar_v`: body mimo plného úseku z oboch strán; plný bod (krytie 1) je
             // `zmiesaj(b, farba, 255)` = farba – bez vzdialenosti
@@ -479,13 +488,13 @@ impl Kreslic {
                 }
                 if k > 0.0 {
                     let i = px as usize;
-                    riadok[i] = zmiesaj(riadok[i], farba(bx), bajt(k * 255.0));
+                    riadok[i] = zmiesaj(riadok[i], farba(px), bajt(k * 255.0));
                 }
                 false
             };
             let (vl, vp) = plny_usek(xa, xb, &mut okraj);
             for px in vl..vp {
-                riadok[px as usize] = farba(px as f32 + 0.5);
+                riadok[px as usize] = farba(px);
             }
         }
     }
@@ -502,22 +511,48 @@ impl Kreslic {
         let (ox0, oy0, sw, sh) = self.hranice();
         // H27: vnútro tvaru tieň nemá – vzdialenosť sa tam nepočíta
         let vnutri = vnutro_zaobleneho(cx, cy, hx, hy, r);
+        // krytie čiernou v bode (None = bod sa nemení)
+        let krytie = |bx: f32, by: f32| -> Option<u8> {
+            if vnutri(bx, by) {
+                return None;
+            }
+            let mimo = (zaobleny(bx - cx, by - cy, hx, hy, r) + 0.5).clamp(0.0, 1.0);
+            if mimo <= 0.0 {
+                return None;
+            }
+            let d = zaobleny(bx - cx, by - cy - dy, hx, hy, r);
+            let v = if d <= 0.0 { 1.0 } else { (1.0 - d / roz).max(0.0).powi(2) };
+            let a = bajt(sila as f32 * v * mimo);
+            (a > 0).then_some(a)
+        };
+        let (xa, xb) = (((x - roz).floor() as i32).max(ox0), ((x + w + roz).ceil() as i32).min(sw));
+        if xa >= xb {
+            return;
+        }
+        // stĺpce rovnej časti (|dx| ≤ hx − r, teda qx ≤ 0 v `zaobleny`) – súvislý úsek [rl, rp)
+        let rovny = |px: i32| (px as f32 + 0.5 - cx).abs() - (hx - r) <= 0.0;
+        let rl = (xa..xb).find(|&px| rovny(px)).unwrap_or(xb);
+        let rp = (rl..xb).find(|&px| !rovny(px)).unwrap_or(xb);
+        let sirka = self.p.sirka;
         for py in ((y - roz).floor() as i32).max(oy0)..((y + h + dy + roz).ceil() as i32).min(sh) {
-            for px in ((x - roz).floor() as i32).max(ox0)..((x + w + roz).ceil() as i32).min(sw) {
-                let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
-                if vnutri(bx, by) {
+            let by = py as f32 + 0.5;
+            let riadok = &mut self.p.body[py as usize * sirka..(py as usize + 1) * sirka];
+            // riadok nad alebo pod rovnou časťou (qy > 0): v rovných stĺpcoch je vzdialenosť qy − r a posunutá
+            // vzdialenosť qy' − r alebo ≤ 0 (v = 1) – krytie je v celom úseku to isté; zmieša sa naraz
+            let nad_pod = (by - cy).abs() - (hy - r) > 0.0;
+            for px in xa..xb {
+                if nad_pod && px == rl {
+                    if let Some(a) = krytie(rl as f32 + 0.5, by) {
+                        zmiesaj_usek(&mut riadok[rl as usize..rp as usize], 0x000000, a);
+                    }
                     continue;
                 }
-                let mimo = (zaobleny(bx - cx, by - cy, hx, hy, r) + 0.5).clamp(0.0, 1.0);
-                if mimo <= 0.0 {
+                if nad_pod && px > rl && px < rp {
                     continue;
                 }
-                let d = zaobleny(bx - cx, by - cy - dy, hx, hy, r);
-                let v = if d <= 0.0 { 1.0 } else { (1.0 - d / roz).max(0.0).powi(2) };
-                let a = bajt(sila as f32 * v * mimo);
-                if a > 0 {
-                    let i = py as usize * self.p.sirka + px as usize;
-                    self.p.body[i] = zmiesaj(self.p.body[i], 0x000000, a);
+                if let Some(a) = krytie(px as f32 + 0.5, by) {
+                    let i = px as usize;
+                    riadok[i] = zmiesaj(riadok[i], 0x000000, a);
                 }
             }
         }
@@ -1429,6 +1464,46 @@ mod skusky {
         }
     }
 
+    /// Pôvodný tieň mimo tvaru (každý bod zvlášť) – meradlo pre `tien_mimo`.
+    #[allow(clippy::too_many_arguments)]
+    fn tien_mimo_povodny(
+        k: &mut Kreslic,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        posun_y: f32,
+        rozsah: f32,
+        sila: u8,
+    ) {
+        let m = k.mierka;
+        let (x, y, w, h, r, dy, roz) = (x * m, y * m, w * m, h * m, r * m, posun_y * m, rozsah * m);
+        let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+        let r = r.min(hx).min(hy);
+        let (ox0, oy0, sw, sh) = k.hranice();
+        let vnutri = vnutro_zaobleneho(cx, cy, hx, hy, r);
+        for py in ((y - roz).floor() as i32).max(oy0)..((y + h + dy + roz).ceil() as i32).min(sh) {
+            for px in ((x - roz).floor() as i32).max(ox0)..((x + w + roz).ceil() as i32).min(sw) {
+                let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+                if vnutri(bx, by) {
+                    continue;
+                }
+                let mimo = (zaobleny(bx - cx, by - cy, hx, hy, r) + 0.5).clamp(0.0, 1.0);
+                if mimo <= 0.0 {
+                    continue;
+                }
+                let d = zaobleny(bx - cx, by - cy - dy, hx, hy, r);
+                let v = if d <= 0.0 { 1.0 } else { (1.0 - d / roz).max(0.0).powi(2) };
+                let a = (sila as f32 * v * mimo).round() as u8;
+                if a > 0 {
+                    let i = py as usize * k.p.sirka + px as usize;
+                    k.p.body[i] = zmiesaj(k.p.body[i], 0x000000, a);
+                }
+            }
+        }
+    }
+
     /// Zaoblený obdĺžnik (aj kruh, pilulka, ostrý roh, priesvitný, čiastočne mimo plátna) a obraz (1 : 1 aj
     /// zmenšený, čiastočne aj celý mimo plátna) s plným úsekom riadku = pôvodné kreslenie bod po bode – mierky 1,
     /// 2/3, 1,5.
@@ -1492,6 +1567,11 @@ mod skusky {
                 assert!(nove.p.body == stare.p.body, "vrstvy tieňa {i}, mierka {m}");
                 nove.nastav_orez(None);
                 stare.nastav_orez(None);
+                // tieň mimo tvaru (aj ostrý roh, priesvitný panel)
+                let (posun_t, rozsah_t, sila_t) = (c(8.0), 1.0 + c(30.0), 20 + (i % 200) as u8);
+                nove.tien_mimo(x, y, w, h, r, posun_t, rozsah_t, sila_t);
+                tien_mimo_povodny(&mut stare, x, y, w, h, r, posun_t, rozsah_t, sila_t);
+                assert!(nove.p.body == stare.p.body, "tieň mimo tvaru {i}, mierka {m}");
                 nove.obdlznik_s_prechodom(x, y, w, h, r, 0x204060, 0xE0A010);
                 prechod_povodny(&mut stare, x, y, w, h, r, 0x204060, 0xE0A010);
                 assert!(nove.p.body == stare.p.body, "obdĺžnik s prechodom {i}, mierka {m}");
