@@ -231,6 +231,7 @@ mod skusky {
 
     #[cfg(not(windows))]
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h182_mimo_windows_sa_nic_neuklada() {
         let d = std::env::temp_dir().join(format!("h182-pc-{}", std::process::id()));
         assert!(uloz_do(&d, &hodnoty()).unwrap_err().contains("len vo Windows"));
