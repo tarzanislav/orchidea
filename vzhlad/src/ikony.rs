@@ -57,6 +57,8 @@ pub enum Ikona {
     NaVysku,
     /// záložka (zoznam „chcem vidieť“)
     Zalozka,
+    /// **H194:** vyplnená záložka – titul je v „Chcem vidieť“ (ako plná hviezda pri Obľúbených)
+    ZalozkaPlna,
     /// fajka – pozreté, zvolená možnosť
     Fajka,
     /// živá televízia – obrazovka so stojanom a znakom prehrávania (ľavé menu IPTV)
@@ -74,7 +76,7 @@ pub enum Ikona {
 }
 
 /// Všetky ikony (na list dizajnového systému a skúšky).
-pub const VSETKY: [Ikona; 56] = [
+pub const VSETKY: [Ikona; 57] = [
     Ikona::Otvorit,
     Ikona::OtocVlavo,
     Ikona::OtocVpravo,
@@ -124,6 +126,7 @@ pub const VSETKY: [Ikona; 56] = [
     Ikona::NaSirku,
     Ikona::NaVysku,
     Ikona::Zalozka,
+    Ikona::ZalozkaPlna,
     Ikona::Fajka,
     Ikona::ZivaTv,
     Ikona::Serial,
@@ -218,6 +221,7 @@ impl Ikona {
             Ikona::Upravy => "Úpravy",
             Ikona::Zoznam => "Zoznam",
             Ikona::Zalozka => "Záložka",
+            Ikona::ZalozkaPlna => "Záložka (v zozname)",
             Ikona::Fajka => "Pozreté, zvolené",
             Ikona::ZivaTv => "Živá TV",
             Ikona::Serial => "Seriály",
@@ -391,7 +395,8 @@ impl Ikona {
             ],
             Ikona::Plus => vec![vec![(10.0, 4.0), (10.0, 16.0)], vec![(4.0, 10.0), (16.0, 10.0)]],
             // záložka: pás so zárezom dole
-            Ikona::Zalozka => {
+            // H194: vyplnená záložka – obrys ten istý (hrana ťahom), vnútro výplňou
+            Ikona::Zalozka | Ikona::ZalozkaPlna => {
                 vec![vec![(5.5, 3.0), (14.5, 3.0), (14.5, 17.0), (10.0, 13.0), (5.5, 17.0), (5.5, 3.0)]]
             }
             Ikona::Fajka => vec![vec![(3.5, 10.5), (8.0, 15.0), (16.5, 5.5)]],
@@ -529,6 +534,9 @@ impl Ikona {
             // trojuholník je o 0,8 bodu vpravo od geometrického stredu – opticky stojí v strede kruhu
             Ikona::Prehrat => Some(vec![(7.3, 4.5), (16.3, 10.0), (7.3, 15.5)]),
             Ikona::Hviezda => Some(hviezda(1.0)),
+            Ikona::ZalozkaPlna => {
+                Some(vec![(5.5, 3.0), (14.5, 3.0), (14.5, 17.0), (10.0, 13.0), (5.5, 17.0)])
+            }
             Ikona::Tema => Some(obluk(10.0, 10.0, 7.5, 90.0, 270.0)),
             _ => None,
         }

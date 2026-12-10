@@ -624,3 +624,83 @@ fn h168_poradie_verzii_podla_schopnosti() {
     assert_eq!(orchidea_tv::s3::verzia_automaticky(&d), Some(2));
     assert!(!orchidea_tv::s3::verzia_hratelna(&d.verzie[1], &hevc8));
 }
+
+/// **H194 (rozhodnutie vlastníka 10. 12. 17:35 na 02):** „Verzia: automaticky“ najprv hľadá dabing **CZ, potom
+/// SK** (poradie jazykov zvuku), až medzi nimi FHD → HD → nižšia → 4K; hrateľnosť na krabičke rozhoduje pred
+/// jazykom (nehrateľná CZ verzia až za hrateľnými); komentár nie je dabing; jazyk aj z mena stopy; poradie jazykov
+/// SK → CZ prehodí skupiny.
+#[test]
+fn h194_verzia_automaticky_dabing_cz_sk() {
+    let d = lyra_s3::typy::rozober_detail(
+        br#"{"id":"dab1","kind":"movie","title":"Verzie","versions":[
+          {"id":"vfhd_en","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"h264",
+            "width":1920,"height":1080},{"index":1,"kind":"audio","codec":"eac3","channels":6,"language":"eng"},
+            {"index":2,"kind":"audio","codec":"aac","channels":2,"language":"ces","is_commentary":true}]},
+          {"id":"vhd_sk","resolution_class":"720p","streams":[{"index":0,"kind":"video","codec":"h264",
+            "width":1280,"height":720},{"index":1,"kind":"audio","codec":"ac3","channels":6,"language":"slk"}]},
+          {"id":"v4k_cz","resolution_class":"4k","streams":[{"index":0,"kind":"video","codec":"h264",
+            "width":3840,"height":2160},{"index":1,"kind":"audio","codec":"ac3","channels":6,"language":"cze"}]},
+          {"id":"vfhd_sk10","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"hevc",
+            "width":1920,"height":1080,"bit_depth":10},{"index":1,"kind":"audio","codec":"aac","channels":2,
+            "language":"sk"}]},
+          {"id":"vsd_cz","resolution_class":"sd","streams":[{"index":0,"kind":"video","codec":"h264",
+            "width":720,"height":576},{"index":1,"kind":"audio","codec":"mp2","channels":2,"title":"Czech"}]}]}"#,
+    )
+    .unwrap();
+    let id = |p: Vec<usize>| p.iter().map(|&i| d.verzie[i].id.clone()).collect::<Vec<_>>();
+    // bez schopností (obrazovka detailu): CZ (SD pred 4K), SK (FHD pred HD), ostatné; komentár CZ nie je dabing
+    assert_eq!(
+        id(orchidea_tv::s3::poradie_verzii(&d, None)),
+        ["vsd_cz", "v4k_cz", "vfhd_sk10", "vhd_sk", "vfhd_en"]
+    );
+    assert_eq!(orchidea_tv::s3::verzia_automaticky(&d), Some(4), "automaticky = CZ (dabing pred FHD)");
+    // krabička H.264 do 1080p 8 b: hrateľné najprv (CZ SD, SK HD, EN FHD), potom nehrateľné podľa jazyka
+    let h264 = lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8);
+    assert_eq!(
+        id(orchidea_tv::s3::poradie_verzii(&d, Some(&h264))),
+        ["vsd_cz", "vhd_sk", "vfhd_en", "v4k_cz", "vfhd_sk10"]
+    );
+    // poradie jazykov zvuku SK → CZ (vlastník ho môže prehodiť)
+    assert_eq!(
+        id(orchidea_tv::s3::poradie_verzii_jazykov(&d, Some(&h264), &["sk", "cs"])),
+        ["vhd_sk", "vsd_cz", "vfhd_en", "vfhd_sk10", "v4k_cz"]
+    );
+    // bez dabingu (len EN): poradie H168 bez zmeny
+    assert_eq!(id(orchidea_tv::s3::poradie_verzii_jazykov(&d, None, &[]))[0], "vfhd_en");
+}
+
+/// **H194 (vlastník 10. 12. 18:26 na 02):** okrúhle tlačidlá ukážu nový stav hneď po OK (C ho prepne, hostiteľ
+/// kreslí hneď – skúška KLÍČa `h194_oznacenie_hned_a_chyba_spat`); **Chcem vidieť** v zozname má vyplnenú záložku
+/// (ako plnú hviezdu pri Obľúbených), mimo zoznamu obrys.
+#[test]
+fn h194_chcem_vidiet_vyplnena_zalozka() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let ikony = |d: &DetailS3| {
+        merat_kontrast(true);
+        let mut kr = d.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| m.ikona)
+            .map(|m| m.co)
+            .collect::<Vec<_>>()
+    };
+    let mut d = film(StupnicaTv::REFERENCNA);
+    let plna = orchidea_vzhlad::ikony::Ikona::ZalozkaPlna.meno();
+    let obrys = orchidea_vzhlad::ikony::Ikona::Zalozka.meno();
+    let pred = ikony(&d);
+    assert!(pred.iter().any(|m| m == obrys) && !pred.iter().any(|m| m == plna), "{pred:?}");
+    na_tlacidlo(&mut d, 5);
+    assert!(matches!(
+        kluc(&mut d, Kluc::Ok),
+        AkciaS3::Oznac { co: Oznacenie::ChcemVidiet, zapnut: true, .. }
+    ));
+    assert!(d.chcem_vidiet(), "stav hneď po OK");
+    let po = ikony(&d);
+    assert!(po.iter().any(|m| m == plna), "vyplnená záložka: {po:?}");
+    // server odmietol – hostiteľ vráti stav
+    assert!(d.nastav_oznacenie("m2", Oznacenie::ChcemVidiet, false));
+    assert!(!d.chcem_vidiet() && ikony(&d).iter().any(|m| m == obrys));
+}

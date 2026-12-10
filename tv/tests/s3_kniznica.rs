@@ -1176,17 +1176,73 @@ fn kresli_casti_ako_kusy_celeho() {
     }
 }
 
-/// **H170** (vlastník 9. 12., bod 10 – DÔLEŽITÉ): na plagátoch v knižnici (a na domove S3, v Mojich zoznamoch –
-/// spoločné štítky karty) nie je odznak rozlíšenia (4K, 1080, SD …) – kvalita sa vyberá až v detaile; iné odznaky
-/// servera (HDR) ostávajú.
+/// **H194** (vlastník 10. 12. 17:33 na 02 – „DV P8“, „AAC 2.0“, „EAC3 5.1“ na plagátoch: „všetko odstrániť, na
+/// plagátoch nič“; H170 odstránil len rozlíšenie): žiadna karta knižnice nekreslí odznak kvality servera – ani
+/// rozlíšenie (4K), ani HDR / DV, ani zvuk; kvalita je len v detaile titulu.
 #[test]
-fn h170_plagat_bez_odznaku_rozlisenia() {
+fn h194_plagat_bez_stitkov_kvality() {
     let s = s_filmami(stupnica(VelkostPisma::Bezne));
     let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
     merat_kontrast(true);
     let mut kr = s.kresli(&v, 1.0);
     merat_kontrast(false);
     let texty: Vec<String> = kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
-    assert!(texty.iter().any(|t| t == "HDR"), "HDR ostáva: {texty:?}");
-    assert!(!texty.iter().any(|t| t == "4K"), "4K na plagáte: {texty:?}");
+    assert!(!texty.is_empty(), "karty bez textu?");
+    for o in ["4K", "HDR", "DV P8", "AAC 2.0", "EAC3 5.1", "Atmos"] {
+        assert!(!texty.iter().any(|t| t.contains(o)), "{o} na plagáte: {texty:?}");
+    }
+}
+
+/// **H194 (vlastník 10. 12. 18:16 na 02 – „čo najmenej klikania“):** ▶ z ľavého menu na Filmoch či Seriáloch ide
+/// **na titul v mriežke** (pri prvom otvorení prvý titul), nie na Filtre; v mriežke ostáva naposledy zameraný titul;
+/// Filtre sú ▲ z prvého radu. Kým tituly nie sú, prvý sa zameria, keď prídu (kláves medzitým to zruší). Náhodný
+/// výber (Ďalšie návrhy) a Obľúbené (tituly zoznamu) rovnako; Hľadať ostáva na klávesnici.
+#[test]
+fn h194_vpravo_z_menu_na_titul() {
+    let st = StupnicaTv::REFERENCNA;
+    let mut s = s_filmami(st);
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0), "Filtre");
+    assert!(s.vstup_z_menu());
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0), "prvý titul");
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Vpravo);
+    let z = s.zameranie();
+    assert!(matches!(z, ZonaKniznice::Mriezka(i) if i > 0));
+    assert!(!s.vstup_z_menu(), "v mriežke ostáva");
+    assert_eq!(s.zameranie(), z, "naposledy zameraný titul");
+    // Filtre ▲ z prvého radu
+    k(&mut s, Kluc::Hore);
+    k(&mut s, Kluc::Hore);
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
+    // tituly ešte nie sú: prvý po príchode strany
+    let mut s = KniznicaS3::nova(st, Zalozka::Serialy);
+    assert!(!s.vstup_z_menu());
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
+    odpovedz(&mut s, 30, None);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0), "prvý titul, keď prišli");
+    // kláves pred príchodom (človek si zvolil sám) – ostáva
+    let mut s = KniznicaS3::nova(st, Zalozka::Serialy);
+    s.vstup_z_menu();
+    k(&mut s, Kluc::Vlavo);
+    odpovedz(&mut s, 30, None);
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
+    // Hľadať: klávesnica
+    let mut s = KniznicaS3::nova(st, Zalozka::Hladat);
+    assert!(!s.vstup_z_menu());
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(0, 0));
+    // Náhodný výber: z Ďalších návrhov na prvý návrh (aj keď návrhy prídu neskôr)
+    let mut s = KniznicaS3::nahodneho(st, Default::default());
+    s.vstup_z_menu();
+    s.udalost(UdalostKniznice::Navrhy { tituly: navrhy(10), z_kolkych: 50, opakuju_sa: false });
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+    let mut s = KniznicaS3::nahodneho(st, Default::default());
+    s.udalost(UdalostKniznice::Navrhy { tituly: navrhy(10), z_kolkych: 50, opakuju_sa: false });
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
+    assert!(s.vstup_z_menu());
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+    // Obľúbené / tituly zoznamu: z mena zoznamu na prvý titul
+    let mut s = KniznicaS3::zoznamu(st, "z1", "Obľúbené");
+    s.vstup_z_menu();
+    odpovedz(&mut s, 5, None);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
 }

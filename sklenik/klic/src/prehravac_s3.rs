@@ -126,6 +126,8 @@ struct StavOsd {
     /// a odkedy čaká
     dlh: Option<(u32, u32, u32, u32)>,
     dlh_od: Option<Instant>,
+    /// **H194:** kedy sa skryté OSD ukázalo klávesom – do riadku `FILM_OSD zobrazene po_ms=` pri odoslaní do KMS
+    zobrazenie_od: Option<Instant>,
 }
 
 /// H87: najviac toľko obrazových riadkov roviny v jednom páse kreslenia (1/17 výšky 1080p). x86 (`h87_meranie_x86`,
@@ -297,6 +299,18 @@ fn zjednot_px(zmena: &mut Option<(u32, u32, u32, u32)>, novy: (u32, u32, u32, u3
             (ax, by, ax2 - ax, by2 - by)
         }
     });
+}
+
+/// **H194:** zameranie OSD do riadku denníka `FILM_OSD`: `skryte`, `os`, `tlacidla:<tlačidlo>`, `zvuk:<riadok>` …
+fn popis_zamerania(osd: &OsdS3) -> String {
+    if !osd.viditelne() {
+        return "skryte".into();
+    }
+    match osd.zameranie() {
+        (ZonaOsd::Os, _) => "os".into(),
+        (ZonaOsd::Tlacidla, t) => format!("tlacidla:{}", format!("{t:?}").to_lowercase()),
+        (z, _) => format!("{z:?}").to_lowercase(),
+    }
 }
 
 /// Kláves ovládača → kláves OSD (navigácia); tlačidlá prehrávania idú rovno do prehrávača.
@@ -741,6 +755,7 @@ impl FilmS3 {
                 neodoslane: None,
                 dlh: None,
                 dlh_od: None,
+                zobrazenie_od: None,
             });
         }
         // súbory titulkov: drží sa posledný (hostiteľ posiela len vybranú stopu)
@@ -802,6 +817,12 @@ impl FilmS3 {
         });
         let dlzka_ms = dlzka_ms.unwrap_or(0);
         let mut zmena: Option<(u32, u32, u32, u32)> = None;
+        // H194 (vlastník 10. 12. 17:35, 17:50): rozlíšenie hrajúceho videa v OSD („1080p“) – podľa rozmeru zo
+        // skutočného prúdu (kontajner, SPS); prekreslí sa len pri zmene
+        let rozmer = p.info().video.as_ref().and_then(|v| v.parametre.as_ref()).map(|v| (v.sirka, v.vyska));
+        if let Some(r) = s.osd.nastav_obraz(rozmer) {
+            zjednot(&mut zmena, r);
+        }
         let mut udalosti = vec![
             UdalostOsd::Stav { poloha_ms, dlzka_ms, pauza: st.pauza },
             UdalostOsd::Cas((t / 1_000_000).max(0) as u64),
@@ -890,9 +911,25 @@ impl FilmS3 {
         poloha_ms: u64,
         zmena: &mut Option<(u32, u32, u32, u32)>,
     ) {
+        // H194 (vlastník 10. 12. 17:52 na 02: „spodná časť sa ukáže až po 2× šípka dole“): každý kláves OSD do
+        // denníka – zameranie pred ním a po ňom (`FILM_OSD kluc=dole pred=skryte po=tlacidla:prehratpauza`)
+        let kluc = match &u {
+            UdalostOsd::Kluc(k) => Some((*k, popis_zamerania(&s.osd))),
+            _ => None,
+        };
         let o = s.osd.udalost(u);
         if let Some(r) = o.prekresli {
             zjednot(zmena, r);
+        }
+        if let Some((k, pred)) = kluc {
+            println!(
+                "FILM_OSD kluc={} pred={pred} po={}",
+                format!("{k:?}").to_lowercase(),
+                popis_zamerania(&s.osd)
+            );
+            if pred == "skryte" && s.osd.viditelne() {
+                s.zobrazenie_od = Some(Instant::now());
+            }
         }
         {
             match o.prikaz {
@@ -993,7 +1030,13 @@ impl FilmS3 {
         };
         if let Some(rovina) = s.rovina.as_ref() {
             match kms.zobraz_osd(rovina.bajty(), OSD_W, OSD_H, z) {
-                Ok(()) => s.zapnute = true,
+                Ok(()) => {
+                    s.zapnute = true;
+                    // H194: od klávesu po odoslanie celého panela do KMS (pásy H87 a dĺžka kola slučky)
+                    if let Some(t) = s.zobrazenie_od.take() {
+                        println!("FILM_OSD zobrazene po_ms={}", t.elapsed().as_millis());
+                    }
+                }
                 Err(e) => {
                     // karta rovinu nad videom nemá: ďalej bez OSD
                     println!("FILM_UPOZORNENIE OSD: {e}"); // H51b: film hrá ďalej
@@ -1502,6 +1545,7 @@ mod skusky {
             neodoslane: None,
             dlh: None,
             dlh_od: None,
+            zobrazenie_od: None,
         };
         tx.send(subor("ext_1")).unwrap();
         *film.subor_titulkov.borrow_mut() = film.subory_titulkov.try_iter().last();
@@ -1614,6 +1658,7 @@ mod skusky {
             neodoslane: None,
             dlh: None,
             dlh_od: None,
+            zobrazenie_od: None,
         };
         tx.send(SuborTitulkov { id: "pgs_1".into(), obsah }).unwrap();
         *film.subor_titulkov.borrow_mut() = film.subory_titulkov.try_iter().last();
@@ -1661,6 +1706,7 @@ mod skusky {
             neodoslane: None,
             dlh: None,
             dlh_od: None,
+            zobrazenie_od: None,
         };
         let porovnaj = |s: &StavOsd| {
             let cela = orchidea_tv::s3::argb_roviny(1.0, |k| {
@@ -1873,6 +1919,7 @@ mod skusky {
             neodoslane: None,
             dlh: None,
             dlh_od: None,
+            zobrazenie_od: None,
         };
         (film, p, s)
     }

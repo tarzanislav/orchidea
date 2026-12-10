@@ -311,6 +311,8 @@ fn jedna_stopa_bez_tlacidla_zvuku() {
 fn stavy(st: StupnicaTv) -> Vec<(&'static str, OsdS3)> {
     let mut panel = osd(st);
     stav(&mut panel, 75_000, true);
+    // H194: rozlíšenie videa naľavo od tlačidiel prehrávania (malým písmom) – v kontrole čitateľnosti aj prekrytia
+    panel.nastav_obraz(Some((1920, 1072)));
     k(&mut panel, Kluc::Dole);
     for _ in 0..10 {
         k(&mut panel, Kluc::Vlavo);
@@ -691,4 +693,117 @@ fn kapitoly() {
     // film bez kapitol (alebo s jednou) – bez tlačidla
     let o = osd(StupnicaTv::REFERENCNA);
     assert!(!o.tlacidla().contains(&TlacidloOsd::Kapitoly));
+}
+
+/// **H194 (vlastník 10. 12. 17:52 na 02 – „spodná časť (zvuk, kapitoly, titulky) sa ukáže až po 2× šípka dole,
+/// predtým stačilo 1×“):** jedno ▼ – zo skrytého OSD aj z časovej osi (OSD otvorené OK, ▲, ◀ ▶ alebo pretáčaním
+/// hostiteľa) – je hneď na páse tlačidiel so Zvukom, Titulkami a Kapitolami (zameranie Prehrať/Pozastaviť) a panel
+/// sa prekreslí; druhé ▼ už nič nemení. Aj pri najväčšom písme (dva rady tlačidiel v dieli s Ďalším dielom).
+#[test]
+fn h194_dole_raz_na_pas_tlacidiel() {
+    for st in [StupnicaTv::REFERENCNA, stupnica(VelkostPisma::Najvacsie)] {
+        for prvy in [None, Some(Kluc::Ok), Some(Kluc::Hore), Some(Kluc::Vpravo), Some(Kluc::Zaciatok)] {
+            let mut o = s_kapitolami(st);
+            stav(&mut o, 1_600_000, false);
+            match prvy {
+                // pretáčanie hostiteľa (◀ ▶ držané): os s cieľom
+                Some(Kluc::Zaciatok) => {
+                    o.pretacanie(Some(1_700_000));
+                }
+                Some(p) => {
+                    k(&mut o, p);
+                }
+                None => {}
+            }
+            if prvy.is_some() {
+                assert_eq!((o.viditelne(), o.zameranie().0), (true, ZonaOsd::Os), "{prvy:?}");
+            }
+            let odozva = o.udalost(UdalostOsd::Kluc(Kluc::Dole));
+            assert!(odozva.prekresli.is_some(), "{prvy:?}: panel sa prekreslí");
+            assert_eq!(odozva.prikaz, None, "{prvy:?}: ▼ nič neprehráva ani neposúva");
+            assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PrehratPauza), "{prvy:?}");
+            assert_eq!(o.ciel_ms(), None, "{prvy:?}: cieľ pretáčania preč");
+            let t = o.tlacidla();
+            for tl in [TlacidloOsd::Kapitoly, TlacidloOsd::Zvuk, TlacidloOsd::Titulky] {
+                assert!(t.contains(&tl), "{prvy:?}: {tl:?} na páse");
+            }
+            let druhe = o.udalost(UdalostOsd::Kluc(Kluc::Dole));
+            assert_eq!(druhe, Default::default(), "{prvy:?}: druhé ▼ nič");
+            assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PrehratPauza));
+        }
+    }
+}
+
+/// **H194 (vlastník 10. 12. 17:35, 17:50 na 02):** rozlíšenie videa v spodnom riadku OSD – naľavo od tlačidiel
+/// prehrávania malým písmom (rez popisu), podľa skutočného rozmeru prúdu („1080p“ aj pre 1920 × 1072 a širokouhlý
+/// 1920 × 800); prekreslí sa len pri zmene textu a viditeľnom paneli.
+#[test]
+fn h194_rozlisenie_v_osd() {
+    use orchidea_tv::s3::text_rozlisenia as t;
+    let r = |w, h| t(w, h);
+    assert_eq!(r(1920, 1080).as_deref(), Some("1080p"));
+    assert_eq!(r(1920, 1072).as_deref(), Some("1080p"));
+    assert_eq!(r(1920, 800).as_deref(), Some("1080p"));
+    assert_eq!(r(1440, 1080).as_deref(), Some("1080p"));
+    assert_eq!(r(3840, 2160).as_deref(), Some("2160p"));
+    assert_eq!(r(3840, 1600).as_deref(), Some("2160p"));
+    assert_eq!(r(2560, 1440).as_deref(), Some("1440p"));
+    assert_eq!(r(1280, 720).as_deref(), Some("720p"));
+    assert_eq!(r(1280, 536).as_deref(), Some("720p"));
+    assert_eq!(r(720, 576).as_deref(), Some("576p"));
+    assert_eq!(r(720, 480).as_deref(), Some("480p"));
+    assert_eq!((r(0, 0), r(1920, 0)), (None, None));
+    let st = StupnicaTv::REFERENCNA;
+    let mut o = osd(st);
+    assert_eq!(o.nastav_obraz(Some((1920, 1072))), None, "skryté OSD sa nekreslí");
+    assert_eq!(o.rozlisenie(), Some("1080p"));
+    k(&mut o, Kluc::Dole);
+    assert_eq!(o.nastav_obraz(Some((1920, 1080))), None, "ten istý text – nič");
+    assert!(o.nastav_obraz(Some((1280, 720))).is_some(), "zmena pri viditeľnom paneli");
+    assert_eq!(o.rozlisenie(), Some("720p"));
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    merat_kontrast(true);
+    let mut kr = o.kresli(&v, 1.0, 0x000000);
+    merat_kontrast(false);
+    let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+    let m = merania.iter().find(|m| m.co == "720p").expect("rozlíšenie nakreslené");
+    assert_eq!(m.velkost, st.popis.velkost, "malým písmom");
+    // naľavo od tlačidiel prehrávania (stred obrazovky), v ich rade (spodná polovica panela)
+    assert!(m.x + m.w < 1920.0 / 2.0 - 100.0 && m.y > 1080.0 * 0.75, "{m:?}");
+    // neznámy rozmer: nič
+    assert!(o.nastav_obraz(None).is_some());
+    merat_kontrast(true);
+    let mut kr = o.kresli(&v, 1.0, 0x000000);
+    merat_kontrast(false);
+    assert!(!kr.merania.take().unwrap_or_default().iter().any(|m| m.co.ends_with('p') && m.co.len() <= 5));
+}
+
+/// **H194 (vlastník 10. 12. 17:50 na 02):** vo výbere zvuku pri každej stope malým písmom aj druh zvuku – kodek
+/// a kanály („E-AC-3 5.1“, „AAC 2.0“) za menom jazyka; meno stopy ostáva textom.
+#[test]
+fn h194_druh_zvuku_v_zozname() {
+    let st = StupnicaTv::REFERENCNA;
+    let mut o = osd(st);
+    assert_eq!(o.druh_zvuku(0).as_deref(), Some("E-AC-3 5.1"));
+    assert_eq!(o.druh_zvuku(2).as_deref(), Some("AAC 2.0"));
+    k(&mut o, Kluc::Dole);
+    while o.zameranie().1 != TlacidloOsd::Zvuk {
+        k(&mut o, Kluc::Vpravo);
+    }
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.zameranie().0, ZonaOsd::Zvuk);
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    merat_kontrast(true);
+    let mut kr = o.kresli(&v, 1.0, 0x000000);
+    merat_kontrast(false);
+    let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+    for druh in ["E-AC-3 5.1", "AC-3 2.0", "AAC 2.0"] {
+        let m = merania.iter().find(|m| m.co == druh).unwrap_or_else(|| panic!("{druh}: {merania:?}"));
+        assert_eq!(m.velkost, st.popis.velkost, "{druh} malým písmom");
+        let meno = merania
+            .iter()
+            .find(|x| x.velkost == st.text.velkost && (x.y - m.y).abs() < 20.0 && x.x < m.x)
+            .unwrap_or_else(|| panic!("{druh}: meno stopy naľavo v tom istom riadku"));
+        assert!(!meno.co.contains("5.1") && !meno.co.contains("2.0"), "{}", meno.co);
+    }
 }

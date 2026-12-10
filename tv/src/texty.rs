@@ -955,6 +955,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.nastavenia.prepojena", "Propojeno", "Prepojené", "Linked"),
     ("s3.nastavenia.neprepojena", "Nepropojeno", "Neprepojené", "Not linked"),
     ("s3.nastavenia.na_webe", "Na webu serveru", "Na webe servera", "On the server's website"),
+    // H194: ostatné rozšírenia servera (bez prepojenia kódom) sa v TV neukazujú
+    (
+        "s3.nastavenia.dalsie_na_webe",
+        "Další služby serveru nastavíte na webu serveru",
+        "Ďalšie služby servera nastavíte na webe servera",
+        "Set up other server services on the server's website",
+    ),
     ("s3.nastavenia.adresa", "Adresa serveru", "Adresa servera", "Server address"),
     ("s3.nastavenia.odhlasit", "Odhlásit televizor", "Odhlásiť televízor", "Sign out this TV"),
     ("s3.nastavenia.zrusit", "Zrušit", "Zrušiť", "Cancel"),
@@ -982,6 +989,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.nahodny.zobrazit", "Zobrazit návrhy", "Zobraziť návrhy", "Show suggestions"),
     ("s3.oblubene.pridane", "Přidáno do Oblíbených", "Pridané do Obľúbených", "Added to Favourites"),
     ("s3.oblubene.odobrate", "Odebráno z Oblíbených", "Odobraté z Obľúbených", "Removed from Favourites"),
+    // H194: označenie ukázané hneď server odmietol – stav späť
+    (
+        "s3.oznacenie.chyba",
+        "Nepodařilo se – zkuste znovu",
+        "Nepodarilo sa – skúste znova",
+        "Failed – try again",
+    ),
     ("s3.nahodny.dalsie", "Další návrhy", "Ďalšie návrhy", "More suggestions"),
     ("s3.nahodny.druh", "Druh", "Druh", "Type"),
     ("s3.nahodny.vsetko", "Vše", "Všetko", "All"),
