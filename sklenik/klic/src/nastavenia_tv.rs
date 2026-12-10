@@ -248,11 +248,12 @@ pub fn uloz<M: MiestoS3>(m: &M, n: &UlozeneNastavenia) -> io::Result<()> {
 // H89: šetrič obrazovky – rodinný album (vlastník 7. 12.; obrazovka C `orchidea_tv::album`, 36d6c93)
 // ---------------------------------------------------------------------------------------------------------------
 
-/// H89: kód druhu šetriča (`setric_druh=nocna|album`).
+/// H89: kód druhu šetriča (`setric_druh=nocna|album`; H173 aj `cierna`).
 pub fn kod_druhu_setrica(d: DruhSetrica) -> &'static str {
     match d {
         DruhSetrica::NocnaOrchidea => "nocna",
         DruhSetrica::Album => "album",
+        DruhSetrica::Cierna => "cierna",
     }
 }
 
@@ -286,13 +287,16 @@ fn bez_diakritiky(t: &str) -> String {
         .collect()
 }
 
-/// H89: druh šetriča z textu (`nocna`, `nočná orchidea`, `night`, `album`, `rodinný album`, `family album` …).
+/// H89: druh šetriča z textu (`nocna`, `nočná orchidea`, `night`, `album`, `rodinný album`, `family album` …;
+/// H173 `cierna`, `čierna obrazovka`, `černá`, `black`).
 pub fn druh_setrica_z_textu(t: &str) -> Option<DruhSetrica> {
     let t = bez_diakritiky(t);
     if t.contains("album") {
         Some(DruhSetrica::Album)
     } else if ["nocn", "orchid", "night"].iter().any(|z| t.contains(z)) {
         Some(DruhSetrica::NocnaOrchidea)
+    } else if ["ciern", "cern", "black"].iter().any(|z| t.contains(z)) {
+        Some(DruhSetrica::Cierna)
     } else {
         None
     }
@@ -355,6 +359,7 @@ pub fn zmen_setric(s: &mut NastaveniaSetrica, kluc: &str, hodnota: &str) -> bool
 pub fn popis_setrica(s: &NastaveniaSetrica) -> String {
     match s.druh {
         DruhSetrica::NocnaOrchidea => format!("šetrič Nočná orchidea po {} min", s.po_min),
+        DruhSetrica::Cierna => format!("šetrič Čierna obrazovka po {} min", s.po_min),
         DruhSetrica::Album => format!(
             "šetrič album po {} min, fotka každých {} s, prelínanie {}, hodiny {}",
             s.po_min,
@@ -841,11 +846,18 @@ mod skusky {
         assert_eq!(druh_setrica_z_textu("family ALBUM"), Some(DruhSetrica::Album));
         assert_eq!(druh_setrica_z_textu("Nočná orchidea"), Some(DruhSetrica::NocnaOrchidea));
         assert_eq!(druh_setrica_z_textu("Noční orchidej"), Some(DruhSetrica::NocnaOrchidea));
-        assert_eq!(druh_setrica_z_textu("cierna"), None);
+        // H173: čierna obrazovka
+        assert_eq!(druh_setrica_z_textu("cierna"), Some(DruhSetrica::Cierna));
+        assert_eq!(druh_setrica_z_textu("Čierna obrazovka"), Some(DruhSetrica::Cierna));
+        assert_eq!(druh_setrica_z_textu("Černá obrazovka"), Some(DruhSetrica::Cierna));
+        assert_eq!(druh_setrica_z_textu("black screen"), Some(DruhSetrica::Cierna));
+        assert_eq!(druh_setrica_z_textu("modrá"), None);
         assert_eq!(po_min_z_textu("10"), Some(10));
         assert_eq!(po_min_z_textu(" 30 min "), Some(30));
         assert_eq!(po_min_z_textu("1 h"), Some(60));
         assert_eq!(po_min_z_textu("7"), None, "len voľby obrazovky");
+        // H173: aj 1 a 3 min (šetrič sa dá vyskúšať)
+        assert_eq!((po_min_z_textu("1"), po_min_z_textu("3 min")), (Some(1), Some(3)));
         assert_eq!(interval_z_textu("30 s"), Some(30));
         assert_eq!(interval_z_textu("5 min"), Some(300));
         assert_eq!(interval_z_textu("900"), Some(900));

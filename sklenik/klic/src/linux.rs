@@ -2350,6 +2350,10 @@ pub fn spusti() {
         ));
     }
     let mut posledna_aktivita = Instant::now();
+    // H173 (Q2): strop šetriča pri `vypni=0` ohlásený (riadok raz pri prechode); N1: skúška A6 čaká na koniec šetriča
+    let mut strop_setrica_ohlaseny = false;
+    #[cfg(target_pointer_width = "64")]
+    let mut a6_caka_na_setric = false;
     let mut alr = SietPodlaPotreby::nova();
     let mut alr_vzorka: Option<(String, u64, u64)> = None;
     let mut alr_prepnuti = 0u32;
@@ -3648,6 +3652,16 @@ pub fn spusti() {
             // H101: šetrič len pri „čiernom“ z nečinnosti – pri ochrane pamäte (R164), skúške zvuku (H67) a spiacom
             // televízore (R181) zhasne rovina
             tv_domov.obraz(r.stav, chlad::cierny_je_setric(&r, &zh, necinnost, ochrana_pamate, tv_spi));
+            // H173 (Q2, odporúčanie A): pri `vypni=0` po 2 h šetriča len čierny obraz – riadok raz pri prechode
+            let po_strope =
+                r.faza.is_none() && r.stav == StavObrazu::Cierny && zh.po_strope_setrica(necinnost);
+            if po_strope && !strop_setrica_ohlaseny {
+                hlas(&format!(
+                    "TV (A8): šetrič končí po {} h (vypni=0 – obraz sa nevypína) – ďalej čierny obraz (H173)",
+                    chlad::SETRIC_STROP_S / 3600
+                ));
+            }
+            strop_setrica_ohlaseny = po_strope;
             // H67: vypnutý obraz TV (nečinnosť, Vypnúť, televízor zaspal) – meranie smie začať skôr
             stav_obrazu_tv = Some(r.stav);
             // R181: televízor ide s obrazom krabičky – zapne sa s ním a zaspí s ním
@@ -4162,6 +4176,10 @@ pub fn spusti() {
             {
                 // H67: na krabičke s Domovom film len pri meraní pri nečinnosti – obrazovku mu najprv odovzdá Domov
                 // (obraz do `/run`, po skúške Domov z pamäte)
+                // H173 (N1, skúška 9. 12. 19:12 na 02): počas šetriča (aj „Čierna obrazovka“) nie – skúšobný film by ho
+                // prerušil pred očami človeka; počká na vypnutý obraz alebo spiaci televízor (CEC); po strope šetriča
+                // pri `vypni=0` (2 h, Q2) už áno
+                let setric_na_tv = tv_domov.setric_na_obrazovke() && !tv_spi;
                 if odlozene
                     && odklad.bezi()
                     && smie_zaklad
@@ -4169,7 +4187,16 @@ pub fn spusti() {
                     && !hybrid.bezi()
                     && film.chce_obrazovku()
                 {
-                    tv_domov.odovzdaj_meraniu(false);
+                    if setric_na_tv {
+                        if !a6_caka_na_setric {
+                            hlas(
+                                "meranie pri nečinnosti: skúška prehrávania A6 počká – na TV je šetrič (H173)",
+                            );
+                        }
+                    } else {
+                        tv_domov.odovzdaj_meraniu(false);
+                    }
+                    a6_caka_na_setric = setric_na_tv;
                 }
                 // R273: na Odroide C4 zatiaľ nie – 29. 11. 2026 po HOTOVÉ merania (12:28, a77f37f – prvá verzia
                 // so skúškou filmu) sa Odroid odmlčal a do večera sa neozval (hypotéza: zamrznutie pri prehrávaní);

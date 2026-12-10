@@ -630,6 +630,10 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.setric.druh", "Spořič", "Šetrič", "Screen saver"),
     ("nastavenia.setric.nocna", "Noční orchidej", "Nočná orchidea", "Night orchid"),
     ("nastavenia.setric.album", "Rodinné album", "Rodinný album", "Family album"),
+    // H173 (vlastník 9. 12., bod 44): čierna obrazovka ako voľba šetriča a šetrič hneď na vyskúšanie
+    ("nastavenia.setric.cierna", "Černá obrazovka", "Čierna obrazovka", "Black screen"),
+    ("nastavenia.setric.ukazka", "Vyzkoušet spořič", "Vyskúšať šetrič", "Try the screen saver"),
+    ("nastavenia.setric.spustit", "Spustit", "Spustiť", "Start"),
     ("nastavenia.setric.po", "Zapnout po", "Zapnúť po", "Start after"),
     ("nastavenia.setric.interval", "Fotka každých", "Fotka každých", "Photo every"),
     ("nastavenia.setric.prelinanie", "Prolínání fotek", "Prelínanie fotiek", "Photo crossfade"),

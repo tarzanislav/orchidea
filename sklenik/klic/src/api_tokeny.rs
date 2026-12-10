@@ -190,8 +190,8 @@ pub fn vzor_suboru() -> String {
      # Wi-Fi – názov siete a heslo (krabička uloží len kľúč WPA; platí od ďalšieho štartu)\r\n\
      wifi=\r\n\
      wifi_heslo=\r\n\
-     # Šetrič obrazovky: nocna alebo album (fotky JPEG, PNG z priečinka ORCHIDEA/ALBUM/ na 2. oddiele karty);\r\n\
-     # zapnúť po minútach 5, 10, 15, 30, 60; fotka každých 10, 30, 60, 300, 900 sekúnd; prelínanie a hodiny ano/nie\r\n\
+     # Šetrič obrazovky: nocna, album (fotky JPEG, PNG z priečinka ORCHIDEA/ALBUM/ na 2. oddiele karty) alebo cierna;\r\n\
+     # zapnúť po minútach 1, 3, 5, 10, 15, 30, 60; fotka každých 10, 30, 60, 300, 900 sekúnd; prelínanie a hodiny ano/nie\r\n\
      setric_druh=\r\n\
      setric_po_min=\r\n\
      setric_interval_s=\r\n\
