@@ -78,6 +78,7 @@ use crate::kms::{self, Kms, SnimkaKms};
 use crate::ovladac::Prikaz;
 use crate::pretacanie::{CasovaOs, PauzaBezZvuku, Pretacanie};
 use crate::spanok_dekodera::{self, Prebudenie};
+use crate::strazca_slucky::{Etapa, StrazcaSlucky};
 use crate::sys;
 use crate::v4l2::{self, PrudDekodera, UdalostDekodera};
 use crate::zaciatok_obrazu::{self, ZaciatokObrazu};
@@ -100,6 +101,12 @@ const POLLIN: i16 = 1;
 const POLLPRI: i16 = 2;
 const POLLOUT: i16 = 4;
 const POLLERR: i16 = 8;
+
+/// **H195:** najviac chybných paketov obrazu za jedno kolo slučky – zdroj, ktorý vracia len chyby, kolo nezasekne
+/// (predtým `while` bez konca: žiadny výstup, žiadny príkaz, 100 % jadra).
+const CHYB_V_KOLE: u32 = 64;
+/// **H195:** chybné pakety obrazu po sebe bez jediného dobrého → film skončí chybou (hostiteľ vráti obrazovku).
+const CHYB_PO_SEBE: u32 = 4096;
 
 /// Výsledok prehrávania (do riadku `FILM_VYSLEDOK`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1527,7 +1534,15 @@ fn slucka(
     let mut prebudenie_od: Option<Instant> = None;
     // H148: od kedy je na rovine kópia snímky z posunu počas hrania (riadok FILM_POSUN_OBRAZ, nie FILM_SPANOK)
     let mut kopia_posunu: Option<Instant> = None;
+    // H195: strážny časovač slučky – kolo, ktoré stojí 3 s, do denníka s časťou kola; po 8 s koniec prehrávača
+    // (10. 12. 17:39 na 02 slučka po posune stála do reštartu napájaním)
+    let straz_slucky = StrazcaSlucky::spusti();
+    // H195: chybné pakety obrazu po sebe – kolo ich prečíta najviac `CHYB_V_KOLE` (inak nekonečné kolo bez výstupu)
+    let mut chyb_po_sebe: u32 = 0;
     loop {
+        if let Some(r) = straz_slucky.pokrok() {
+            println!("{r}");
+        }
         // H81: čas kola mimo čakania a riadok `FILM_TEPLO` každých 30 s (vzorka taktu raz za sekundu)
         let kolo_od = Instant::now();
         if let Some(r) = meranie.kolo(kolo_od, p.praca(), || pocty_filmu(p, v)) {
@@ -1552,6 +1567,7 @@ fn slucka(
         // H126 (nález H125 bod 2): Pokračovať z tejto dávky – zariadenie zvuku sa pustí až po posune tohto kola
         // (`PrudZvuku::po_prikazoch`: najprv vyprázdniť), inak zahrá zvuk spred cieľa; H131: Pauza po ňom nie
         let mut pustit_zvuk = PustenieZvuku::default();
+        straz_slucky.etapa(Etapa::Prikazy);
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
             let st = p.stav(t);
@@ -1632,6 +1648,7 @@ fn slucka(
         let posunute = posun_na.is_some();
         if let Some((ciel_ns, stlaceni)) = posun_na {
             let od = p.stav(sys::monotonny_ns()).cas_ns;
+            straz_slucky.etapa(Etapa::Posun);
             let r = match p.posun(ciel_ns, Posun::Presny) {
                 Ok(r) => r,
                 // H136: posun po spánku zlyhal – obraz odznova od ďalšieho bodu prístupu (ako strážca obrazu)
@@ -1656,6 +1673,7 @@ fn slucka(
                 kopia_na_rovine(snimky.kopia.as_ref().map(|k| k.fb()), obrazovka.zobrazena_snimka());
             // H148: meson-vdec vypína pri posune rovinu videa (čierna, kým nepríde nová snímka – zo siete aj
             // sekundy) – posledná zobrazená snímka sa skopíruje a ostane na obrazovke; chyba = čierna ako doteraz
+            straz_slucky.etapa(Etapa::Kopia);
             let kopia = if !na_rovine && poradie {
                 match kopia_zobrazenej(d, obrazovka, snimky, zdroj, true) {
                     Ok(t) => t,
@@ -1672,6 +1690,7 @@ fn slucka(
                     kopia_na_rovine(snimky.kopia.as_ref().map(|k| k.fb()), obrazovka.zobrazena_snimka());
                 kopia_posunu.get_or_insert_with(Instant::now);
             }
+            straz_slucky.etapa(Etapa::DekoderOdznova);
             let zaradenych =
                 dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, r.uvolni, poradie, na_rovine)?;
             straz.zatvorena("posun", zdroj_posunu, true, brana, Instant::now());
@@ -1705,6 +1724,7 @@ fn slucka(
             let uvolni = p.znova_obraz();
             let na_rovine =
                 kopia_na_rovine(snimky.kopia.as_ref().map(|k| k.fb()), obrazovka.zobrazena_snimka());
+            straz_slucky.etapa(Etapa::DekoderOdznova);
             dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, uvolni, poradie, na_rovine)?;
             // H152 (nález H150 D4): reštart po otvorení na obraze I po lehote – do konca prúdu len skutočný kľúč
             if brana.zlyhanie_dekodera(true) {
@@ -1730,13 +1750,17 @@ fn slucka(
             posledna_snimka = Instant::now();
         }
         // H136: spiaci dekodér (fronta toku zastavená) nedostáva nič – prvý paket by ho znova zapol
+        straz_slucky.etapa(Etapa::Pakety);
+        let mut chyb_v_kole = 0u32;
         while spanok.is_none()
+            && chyb_v_kole < CHYB_V_KOLE
             && !koniec_toku
             && v_dekoderi.len() < najviac_v_dekoderi
             && let Some((i, pamat)) = d.volny_vstup()
         {
             match p.dalsi_paket_videa() {
                 Ok(Some(mut pv)) => {
+                    chyb_po_sebe = 0;
                     // H74: brána – do dekodéra až od bodu prístupu (po štarte, posune, nespojitosti)
                     let otvorena = brana.otvorena();
                     if otvorena && pv.prerusenie {
@@ -1774,14 +1798,23 @@ fn slucka(
                     koniec_toku = p.stav(sys::monotonny_ns()).koniec_videa;
                     break;
                 }
-                // chybný paket (poškodený súbor) – preskočí sa, jadro prehrávania ho započíta
-                Err(_) => v.chybnych += 1,
+                // chybný paket (poškodený súbor) – preskočí sa, jadro prehrávania ho započíta; H195: zdroj, ktorý
+                // vracia len chyby, kolo nezasekne (najviac `CHYB_V_KOLE` za kolo) a po `CHYB_PO_SEBE` film skončí
+                Err(e) => {
+                    v.chybnych += 1;
+                    chyb_v_kole += 1;
+                    chyb_po_sebe += 1;
+                    if chyb_po_sebe >= CHYB_PO_SEBE {
+                        return Err(format!("zdroj obrazu: {chyb_po_sebe} chybných paketov po sebe ({e})"));
+                    }
+                }
             }
         }
         if koniec_toku && spanok.is_none() {
             d.koniec_toku();
         }
         // 2. dekodér (H136: spiaci nie)
+        straz_slucky.etapa(Etapa::Dekoder);
         let hlasenia =
             if spanok.is_none() { d.spracuj().map_err(|e| format!("dekodér: {e}"))? } else { Vec::new() };
         for u in hlasenia {
@@ -1889,6 +1922,7 @@ fn slucka(
         }
         ticho = ticho_ted;
         // 3. obnovenie displeja – ktorá snímka ďalej (jadro prehrávania, L6)
+        straz_slucky.etapa(Etapa::Obrazovka);
         let mut udalosti = Vec::new();
         if sys::cakaj_na_viac(&[(obrazovka.fd_udalosti(), POLLIN)], 0).is_ok_and(|r| r[0] & POLLIN != 0) {
             udalosti = obrazovka.udalosti().map_err(|e| format!("udalosti obrazovky: {e}"))?;
@@ -2019,6 +2053,7 @@ fn slucka(
             obrazovka.cakaj_na_obnovu().map_err(|e| format!("obrazovka neodpovedá: {e}"))?;
         }
         // 4. zvuk (A7): dopĺňať, kým sa zmestí; meranie oneskorenia po zápise a aspoň 4× za sekundu (R5c)
+        straz_slucky.etapa(Etapa::Zvuk);
         if let Some(z) = zvuk.as_mut() {
             let mut zapisane = false;
             for _ in 0..64 {
@@ -2063,6 +2098,9 @@ fn slucka(
             if let Some(z) = zvuk.as_ref() {
                 let t = Instant::now();
                 while z.oneskorenie().is_some_and(|d| d > 0) && t.elapsed() < Duration::from_secs(3) {
+                    // H195: dohrávanie je pokrok (najviac 3 s = lehota hlásenia strážcu)
+                    let _ = straz_slucky.pokrok();
+                    straz_slucky.etapa(Etapa::Koniec);
                     std::thread::sleep(Duration::from_millis(20));
                 }
             }
@@ -2072,6 +2110,7 @@ fn slucka(
         // kópia snímky na rovinu videa, potom STREAMOFF toku (ovládač vypne napájanie a takt obvodu); pri chybe
         // dekodér beží ako doteraz
         if spanok.is_none() && ticho {
+            straz_slucky.etapa(Etapa::Spanok);
             let miesto = p.stav(sys::monotonny_ns()).cas_ns.or(miesto_pauzy);
             let podmienky = spanok_dekodera::Podmienky {
                 ticho,
@@ -2116,7 +2155,12 @@ fn slucka(
         // 6. čakanie na dekodér, obrazovku alebo miesto vo zvuku (najviac 100 ms – kontrola času); zvuk len keď
         // čaká blok (inak by zariadenie s voľným miestom budilo naprázdno)
         // voľný buffer toku budí len vtedy, keď je čo poslať (inak by poll vracal hneď – zbytočné teplo)
-        let tok = if koniec_toku || v_dekoderi.len() >= najviac_v_dekoderi { 0 } else { POLLOUT };
+        // H195: kolo skončilo pre chybné pakety – na voľný buffer toku nečakať (inak by poll vracal hneď)
+        let tok = if koniec_toku || v_dekoderi.len() >= najviac_v_dekoderi || chyb_v_kole >= CHYB_V_KOLE {
+            0
+        } else {
+            POLLOUT
+        };
         // H136: spiaci dekodér sa nesleduje (deskriptor -1 – jadro ho preskočí; zastavená fronta toku by hlásila
         // POLLERR a čakanie by sa vracalo hneď)
         let fd_dekodera = if spanok.is_some() { -1 } else { d.fd() };
@@ -2131,6 +2175,7 @@ fn slucka(
             fds.push((b, POLLIN));
         }
         meranie.kolo_slucky(kolo_od.elapsed());
+        straz_slucky.etapa(Etapa::Cakanie);
         let cakanie_ms = if ticho { spanok_dekodera::BUDENIE_V_TICHU_MS } else { 100 };
         let r = sys::cakaj_na_viac(&fds, cakanie_ms).map_err(|e| format!("čakanie: {e}"))?;
         if budik.is_some() && r.last().is_some_and(|&b| b & POLLIN != 0) {

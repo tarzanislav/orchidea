@@ -2411,6 +2411,30 @@ fn prijmi_s_poistkou(
     }
 }
 
+/// **H195:** riadok záznamu – prehrávač neskončil ani do [`POISTKA_PREHRAVACA`] po SIGKILL (proces v stave D:
+/// zaseknuté volanie jadra, napr. ovládač dekodéra alebo obrazovky) – hostiteľ ho opustí a vráti obrazovku
+/// (10. 12. 17:39 na 02: film stál, Domov čakal na prehrávač do reštartu napájaním).
+fn riadok_opusteneho(kto: &str) -> String {
+    format!(
+        "TV {kto}: prehrávač neskončil ani {} s po SIGKILL (zaseknuté volanie jadra) – opustený, návrat (H195)",
+        POISTKA_PREHRAVACA.as_secs()
+    )
+}
+
+/// **H195:** pozbiera skončený proces prehrávača; opustený (stav D) vo vlastnom vlákne – slučka Domova naň nečaká.
+fn pozbieraj_prehravac(mut dieta: std::process::Child, opusteny: bool) {
+    if !opusteny {
+        let _ = dieta.wait();
+        return;
+    }
+    let vlakno = std::thread::Builder::new().name("opusteny-prehravac".into()).spawn(move || {
+        let _ = dieta.wait();
+    });
+    if vlakno.is_err() {
+        println!("TV: vlákno na opustený prehrávač sa nespustilo – ostane nepozbieraný");
+    }
+}
+
 /// Riadok prehrávača hlási chybu, po ktorej prehrávanie skončilo (`FILM_CHYBA …`). H51b: o fatálnosti rozhoduje
 /// prehrávač – nefatálne (OSD, titulky, riadok od hostiteľa) píše ako `FILM_UPOZORNENIE …`, tie idú len do záznamu.
 fn chyba_prehravaca(r: &str) -> bool {
@@ -3214,14 +3238,23 @@ fn prehraj_prud(
     let mut zastavit_od: Option<std::time::Instant> = None;
     // H171: posledná stanica sa neotvorila – server ju odmietol (kód HTTP 4xx) → hlásenie v zozname
     let mut odmietnuta: Option<u16> = None;
+    // H195: od SIGKILL poistky – prehrávač, ktorý neskončí ani potom (stav D), sa opustí
+    let mut zabity_od: Option<std::time::Instant> = None;
+    let mut opusteny = false;
     loop {
         if zastavit_od.is_some_and(|t| t.elapsed() >= POISTKA_PREHRAVACA) {
             println!("TV IPTV: prehrávač neskončil do 3 s po Stop alebo chybe – ukončený (poistka)");
             let _ = dieta.kill();
             zastavit_od = None;
+            zabity_od = Some(std::time::Instant::now());
+        }
+        if zastavit_od.is_none() && zabity_od.is_some_and(|t| t.elapsed() >= POISTKA_PREHRAVACA) {
+            println!("{}", riadok_opusteneho("IPTV"));
+            opusteny = true;
+            break;
         }
         // číslo stanice: čaká sa najviac do termínu výberu; poistka: najviac do jej termínu (kontrola hore)
-        let poistka = zastavit_od.map(|t| t + POISTKA_PREHRAVACA);
+        let poistka = zastavit_od.or(zabity_od).map(|t| t + POISTKA_PREHRAVACA);
         let prijate = match r.termin() {
             Some(t) if poistka.is_none_or(|p| t <= p) => {
                 match prijmi_do(vstup, t.saturating_duration_since(std::time::Instant::now())) {
@@ -3254,7 +3287,7 @@ fn prehraj_prud(
                     Ok(x) => Ok(x),
                 }
             }
-            _ => match prijmi_s_poistkou(vstup, zastavit_od) {
+            _ => match prijmi_s_poistkou(vstup, zastavit_od.or(zabity_od)) {
                 Err(true) => continue,
                 Err(false) => Err(mpsc::RecvError),
                 Ok(x) => Ok(x),
@@ -3429,7 +3462,7 @@ fn prehraj_prud(
     }
     drop(obraz_radia);
     drop(vstup_prehravaca);
-    let _ = dieta.wait();
+    pozbieraj_prehravac(dieta, opusteny);
     r.hra = false;
     // H171: stanica nedostupná – server žiadosť odmietol; zoznam to povie (nie len návrat bez slova)
     if let (Some(kod), Some(i)) = (odmietnuta, r.prehravana) {
@@ -3831,13 +3864,22 @@ fn prehraj_s3(
     };
     // poistka: od Stop, Domov alebo chyby prehrávača
     let mut zastavit_od: Option<std::time::Instant> = None;
+    // H195: od SIGKILL poistky – proces, ktorý neskončí ani potom (stav D: volanie jadra sa nevráti), sa opustí
+    let mut zabity_od: Option<std::time::Instant> = None;
+    let mut opusteny = false;
     loop {
-        let prijate = match prijmi_s_poistkou(vstup, zastavit_od) {
-            Err(true) => {
+        let prijate = match prijmi_s_poistkou(vstup, zastavit_od.or(zabity_od)) {
+            Err(true) if zastavit_od.is_some() => {
                 println!("TV S3: prehrávač neskončil do 3 s po Stop alebo chybe – ukončený (poistka)");
                 let _ = dieta.kill();
                 zastavit_od = None;
+                zabity_od = Some(std::time::Instant::now());
                 continue;
+            }
+            Err(true) => {
+                println!("{}", riadok_opusteneho("S3"));
+                opusteny = true;
+                break;
             }
             Err(false) => Err(mpsc::RecvError),
             Ok(x) => Ok(x),
@@ -3923,8 +3965,8 @@ fn prehraj_s3(
         }
     }
     drop(vstup_prehravaca);
-    // proces TV nie je správca systému – dieťa pozbiera sám
-    let _ = dieta.wait();
+    // proces TV nie je správca systému – dieťa pozbiera sám (H195: opustené až vo vlákne, keď raz skončí)
+    pozbieraj_prehravac(dieta, opusteny);
     // pri ďalšom diele vlákno už drží nový film (starú reláciu HLS ukončilo samo) – koniec neposielať
     if dalsia.is_none() {
         koniec_filmu(vlakno);
