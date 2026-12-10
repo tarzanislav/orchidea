@@ -259,6 +259,164 @@ impl Kreslic {
         self.tvar_v(x, y, x + w, y + h, f, a, d);
     }
 
+    /// Vrstvy mäkkého tieňa ikony: `n` zaoblených obdĺžnikov čiernou s krytím `sila` – vrstva `i` je
+    /// `obdlznik_a(x − e/2, y + posun − e/2, s + e, s + e, r + e/2, čierna, sila)` pre `e = rozsah · (1 − i/n)`.
+    /// Bod po bode ako `n` takých volaní za sebou. Po riadkoch: každá vrstva nájde svoj plný úsek ako
+    /// [`Kreslic::tvar_v`] (krytie okrajových bodov si zapamätá); potom sa vrstvy v tom istom poradí použijú na svoje
+    /// okraje a na časť plného úseku mimo **spoločného** plného úseku všetkých vrstiev – ten dostane `n`-krát
+    /// zmiešanie s čiernou naraz z tabuľky pre kanál (ako [`Kreslic::tien`]). Každý bod tak dostane tie isté
+    /// zmiešania v tom istom poradí. Doteraz každá vrstva vyplnila celú plochu ikony (ikony Domova – 24 % kreslenia).
+    #[allow(clippy::too_many_arguments)]
+    pub fn vrstvy_tiena(
+        &mut self,
+        x: f32,
+        y: f32,
+        s: f32,
+        r: f32,
+        posun: f32,
+        rozsah: f32,
+        n: usize,
+        sila: f32,
+    ) {
+        if n == 0 {
+            return;
+        }
+        let m = self.mierka;
+        let (ox0, oy0, ox1, oy1) = self.hranice();
+        // vrstva v obrazových bodoch – tie isté výpočty ako `obdlznik_a` a rozsah riadkov a stĺpcov ako `tvar_v`
+        struct Vrstva {
+            cx: f32,
+            cy: f32,
+            hx: f32,
+            hy: f32,
+            r: f32,
+            xa: i32,
+            xb: i32,
+            ya: i32,
+            yb: i32,
+        }
+        let vrstvy: Vec<Vrstva> = (0..n)
+            .map(|i| {
+                let e = rozsah * (1.0 - i as f32 / n as f32);
+                let (vx, vy, w, h, rr) = (x - e / 2.0, y + posun - e / 2.0, s + e, s + e, r + e / 2.0);
+                let (vx, vy, w, h, rr) = (vx * m, vy * m, w * m, h * m, rr * m);
+                let (cx, cy, hx, hy) = (vx + w / 2.0, vy + h / 2.0, w / 2.0, h / 2.0);
+                Vrstva {
+                    cx,
+                    cy,
+                    hx,
+                    hy,
+                    r: rr.min(hx).min(hy),
+                    xa: (vx.floor() as i32 - 1).max(ox0),
+                    xb: ((vx + w).ceil() as i32 + 1).min(ox1),
+                    ya: (vy.floor() as i32 - 1).max(oy0),
+                    yb: ((vy + h).ceil() as i32 + 1).min(oy1),
+                }
+            })
+            .collect();
+        let plne_a = bajt(sila);
+        // n-krát zmiešanie s čiernou pri pokrytí 1 – pre každú hodnotu kanála
+        let mut tabulka = [0u8; 256];
+        for (c, t) in tabulka.iter_mut().enumerate() {
+            let mut v = c as Farba;
+            for _ in 0..n {
+                v = zmiesaj(v, 0x000000, plne_a) & 0xFF;
+            }
+            *t = v as u8;
+        }
+        let ya = vrstvy.iter().map(|v| v.ya).min().unwrap_or(0);
+        let yb = vrstvy.iter().map(|v| v.yb).max().unwrap_or(0);
+        let sirka = self.p.sirka;
+        // pre vrstvu v riadku: kreslí, plný úsek [vl, vp), krytie okrajových bodov + 1 (0 = bod sa nemení) –
+        // zľava od `xa`, sprava od `xb − 1`
+        let mut usek = vec![(false, 0i32, 0i32); n];
+        let mut lave: Vec<Vec<u16>> = vec![Vec::new(); n];
+        let mut prave: Vec<Vec<u16>> = vec![Vec::new(); n];
+        for py in ya..yb {
+            let by = py as f32 + 0.5;
+            let mut vsetky = true;
+            for (i, v) in vrstvy.iter().enumerate() {
+                let kresli = py >= v.ya && py < v.yb && v.xa < v.xb;
+                usek[i].0 = kresli;
+                if !kresli {
+                    vsetky = false;
+                    continue;
+                }
+                let krytie = |px: i32| -> Option<u16> {
+                    let k =
+                        (0.5 - zaobleny(px as f32 + 0.5 - v.cx, by - v.cy, v.hx, v.hy, v.r)).clamp(0.0, 1.0);
+                    if k >= 1.0 {
+                        None
+                    } else if k > 0.0 {
+                        Some(bajt(k * sila) as u16 + 1)
+                    } else {
+                        Some(0)
+                    }
+                };
+                let (l, p) = (&mut lave[i], &mut prave[i]);
+                l.clear();
+                p.clear();
+                let mut vl = v.xa;
+                while vl < v.xb {
+                    match krytie(vl) {
+                        Some(a) => l.push(a),
+                        None => break,
+                    }
+                    vl += 1;
+                }
+                let mut vp = v.xb;
+                while vp > vl {
+                    match krytie(vp - 1) {
+                        Some(a) => p.push(a),
+                        None => break,
+                    }
+                    vp -= 1;
+                }
+                usek[i].1 = vl;
+                usek[i].2 = vp;
+            }
+            // spoločný plný úsek (len keď v riadku kreslia všetky vrstvy)
+            let (cl, cp) = if vsetky {
+                (usek.iter().map(|u| u.1).max().unwrap_or(0), usek.iter().map(|u| u.2).min().unwrap_or(0))
+            } else {
+                (0, 0)
+            };
+            let spolocny = cl < cp;
+            let riadok = &mut self.p.body[py as usize * sirka..(py as usize + 1) * sirka];
+            let zmiesaj_kryt = |b: &mut Farba, a: u16| {
+                if a > 0 {
+                    *b = zmiesaj(*b, 0x000000, (a - 1) as u8);
+                }
+            };
+            for (i, v) in vrstvy.iter().enumerate() {
+                let (kresli, vl, vp) = usek[i];
+                if !kresli {
+                    continue;
+                }
+                for (b, &a) in riadok[v.xa as usize..vl as usize].iter_mut().zip(&lave[i]) {
+                    zmiesaj_kryt(b, a);
+                }
+                if spolocny {
+                    zmiesaj_usek(&mut riadok[vl as usize..cl as usize], 0x000000, plne_a);
+                    zmiesaj_usek(&mut riadok[cp as usize..vp as usize], 0x000000, plne_a);
+                } else {
+                    zmiesaj_usek(&mut riadok[vl as usize..vp as usize], 0x000000, plne_a);
+                }
+                for (b, &a) in riadok[vp as usize..v.xb as usize].iter_mut().rev().zip(&prave[i]) {
+                    zmiesaj_kryt(b, a);
+                }
+            }
+            if spolocny {
+                for b in &mut riadok[cl as usize..cp as usize] {
+                    let p = *b;
+                    *b = (tabulka[(p >> 16 & 0xFF) as usize] as Farba) << 16
+                        | (tabulka[(p >> 8 & 0xFF) as usize] as Farba) << 8
+                        | tabulka[(p & 0xFF) as usize] as Farba;
+                }
+            }
+        }
+    }
+
     /// Ako [`Kreslic::tvar`] pre tvar, ktorého vzdialenosť `d` je v každom riadku najprv nerastúca a potom
     /// neklesajúca (zaoblený obdĺžnik – [`zaobleny`] neklesá s |dx| a |dx| bodu je v riadku „V“): plne pokryté body
     /// (vzdialenosť ≤ −0,5, pokrytie 1) sú v riadku jeden súvislý úsek. Body sa počítajú z oboch strán po prvý plný
@@ -1320,6 +1478,20 @@ mod skusky {
                     );
                 }
                 assert!(nove.p.body == stare.p.body, "obdĺžnik {i}, mierka {m}");
+                // vrstvy tieňa ikony = n zaoblených obdĺžnikov za sebou (aj s orezaním)
+                let (s_, rr, posun, rozsah) = (w, w * 0.24, w * 0.05 + c(3.0), w * 0.105 + c(6.0));
+                let n = (rozsah.round() as usize).clamp(3, 24);
+                let orez = (i % 2 == 1).then(|| (nove.p.sirka / 3, 10, nove.p.sirka * 2 / 3, 120));
+                nove.nastav_orez(orez);
+                stare.nastav_orez(orez);
+                nove.vrstvy_tiena(x, y, s_, rr, posun, rozsah, n, 7.0);
+                for j in 0..n {
+                    let e = rozsah * (1.0 - j as f32 / n as f32);
+                    stare.obdlznik_a(x - e / 2.0, y + posun - e / 2.0, s_ + e, s_ + e, rr + e / 2.0, 0, 7.0);
+                }
+                assert!(nove.p.body == stare.p.body, "vrstvy tieňa {i}, mierka {m}");
+                nove.nastav_orez(None);
+                stare.nastav_orez(None);
                 nove.obdlznik_s_prechodom(x, y, w, h, r, 0x204060, 0xE0A010);
                 prechod_povodny(&mut stare, x, y, w, h, r, 0x204060, 0xE0A010);
                 assert!(nove.p.body == stare.p.body, "obdĺžnik s prechodom {i}, mierka {m}");

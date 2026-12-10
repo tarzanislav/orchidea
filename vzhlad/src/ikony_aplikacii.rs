@@ -197,10 +197,8 @@ pub fn kresli(k: &mut Kreslic, a: Aplikacia, x: f32, y: f32, s: f32, zdvihnuta: 
     let (posun, rozsah, sila) =
         if zdvihnuta { (s * 0.10, s * 0.18, 7.0) } else { (s * 0.05, s * 0.105, 7.0) };
     let n = (rozsah.round() as usize).clamp(3, 24);
-    for i in 0..n {
-        let e = rozsah * (1.0 - i as f32 / n as f32);
-        k.obdlznik_a(x - e / 2.0, y + posun - e / 2.0, s + e, s + e, r + e / 2.0, 0x000000, sila);
-    }
+    // n vrstiev naraz (bod po bode ako n zaoblených obdĺžnikov za sebou – `Kreslic::vrstvy_tiena`)
+    k.vrstvy_tiena(x, y, s, r, posun, rozsah, n, sila);
     k.obdlznik_s_prechodom(x, y, s, s, r, svetla, tmava);
     k.lem_svetla(x, y, s, s, r, (s * 0.014).max(1.0), 0xFFFFFF, 110);
     let stred = zmiesaj(tmava, svetla, 128);
