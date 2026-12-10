@@ -249,13 +249,16 @@ fn nahodny_vyber_v_menu_h121() {
                 m.udalost(UdalostMenu::Kluc(Kluc::Dole));
             }
             assert_eq!(m.zamerana(), Some(P::NahodnyVyber));
-            assert_eq!(m.potrebny_pokoj(), None, "{co}: Náhodný výber len cez OK");
-            assert_eq!(m.udalost(UdalostMenu::Pokoj).prikaz, None);
+            // H172 (bod 3a): Náhodný výber je časť – náhľad po pokoji (obrazovka Náhodný výber), OK = Otvor
+            // (hostiteľ: ďalšie návrhy, zameranie ostáva v menu)
+            assert!(m.potrebny_pokoj().is_some(), "{co}: Náhodný výber – náhľad");
+            assert_eq!(m.udalost(UdalostMenu::Pokoj).prikaz, Some(PrikazMenu::Nahlad(P::NahodnyVyber)));
             assert_eq!(
                 m.udalost(UdalostMenu::Kluc(Kluc::Ok)).prikaz,
                 Some(PrikazMenu::Otvor(P::NahodnyVyber))
             );
-            assert_eq!(m.aktivna(), P::Filmy, "{co}: aktívna časť ostáva");
+            assert_eq!(m.aktivna(), P::NahodnyVyber, "{co}: aktívna časť po náhľade");
+            // Filtre ostávajú akcia: len OK, aktívna časť sa nemení
             m.udalost(UdalostMenu::Kluc(Kluc::Dole));
             assert_eq!(m.zamerana(), Some(P::FiltreNahodneho));
             assert_eq!(m.potrebny_pokoj(), None);
@@ -263,6 +266,7 @@ fn nahodny_vyber_v_menu_h121() {
                 m.udalost(UdalostMenu::Kluc(Kluc::Ok)).prikaz,
                 Some(PrikazMenu::Otvor(P::FiltreNahodneho))
             );
+            assert_eq!(m.aktivna(), P::NahodnyVyber, "{co}: aktívna časť ostáva");
             m.udalost(UdalostMenu::Kluc(Kluc::Dole));
             assert_eq!(m.zamerana(), Some(P::Hladat));
             assert!(m.potrebny_pokoj().is_some(), "{co}: Hľadať – náhľad ako doteraz");

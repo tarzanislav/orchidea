@@ -23,6 +23,7 @@
 
 use super::detail::skrat;
 use super::domov::{nazov_a_podnazov, stitky};
+use super::nahodny::{DruhNahodneho, FiltreNahodneho, NAJVIAC_NAVRHOV, RiadokNahodneho, StavNahodneho};
 use super::plagat::{Plagat, karta_na_body, rozmaz};
 use super::{AkciaS3, ZiadostObrazka};
 use crate::kreslenie::Vzhlad;
@@ -32,6 +33,7 @@ use crate::udalosti::Kluc;
 use lyra_s3::typy::{DruhPolozky, StranaPoloziek, SuhrnPolozky};
 use lyra_s3::ziadosti::FilterPoloziek;
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
+use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_AKCIA_Y, TV_OKRAJ_X, tucny};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
@@ -130,6 +132,8 @@ pub const VOLBY: [VolbaKniznice; 12] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PrvokHlavicky {
     Filtre,
+    /// H172: Náhodný výber – ďalšie (iné) návrhy
+    Dalsie,
 }
 
 /// Filter knižnice a náhodného výberu (H121: len tieto, v tomto poradí). Žáner a jazyky filtruje server, krajinu
@@ -254,16 +258,9 @@ impl FiltreKniznice {
     }
 }
 
-/// **H121:** žiadosť náhodného výberu z ľavého menu: druh `druh` (`None` = filmy aj seriály – hostiteľ vyberie
-/// z oboch) a uložené filtre náhodného výberu `nastavenie` ([`FiltreKniznice::nastavenie`]); bez zoradenia a strany.
-pub fn filter_nahodneho(nastavenie: &str, druh: Option<DruhPolozky>) -> FilterPoloziek {
-    let mut f = FilterPoloziek { druh: druh.map(|d| d.text().into()), ..Default::default() };
-    FiltreKniznice::z_nastavenia(nastavenie).do_filtra(&mut f);
-    f
-}
-
-/// Riadok panela: text, hodnota vpravo (riadky filtrov) a prepínač (riadky zoradenia – `Some(zvolené)`).
-type RiadokPanela = (String, Option<String>, Option<bool>);
+/// Riadok panela: text, hodnota vpravo (riadky filtrov), prepínač (riadky zoradenia a možností – `Some(zvolené)`)
+/// a H172: prepínač je zaškrtávacie políčko (viac hodnôt) namiesto krúžku.
+type RiadokPanela = (String, Option<String>, Option<bool>, bool);
 
 /// Panel nad mriežkou (vpravo) – index zameraného riadku.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,10 +269,10 @@ enum Panel {
     Volby(usize),
     /// možnosti filtra knižnice
     Moznosti(Filter, usize),
-    /// H121: filtre náhodného výberu a na konci „Vybrať náhodný titul“
+    /// H121, H172: filtre náhodného výberu (riadky [`KniznicaS3::riadky_nahodneho`]) a na konci „Zobraziť návrhy“
     Nahodne(usize),
-    /// H121: možnosti filtra náhodného výberu
-    MoznostiNahodne(Filter, usize),
+    /// H172: možnosti riadku náhodného výberu (Druh a Počet – jedna, ostatné viac hodnôt)
+    MoznostiNahodne(RiadokNahodneho, usize),
 }
 
 /// Časť obrazovky so zameraním.
@@ -308,6 +305,14 @@ pub enum UdalostKniznice {
     Krajiny(Vec<String>),
     /// náhodný výber ([`AkciaS3::Nahodny`]) nenašiel nič – obrazovka ukáže hlásenie
     NahodnyNic,
+    /// **H172:** návrhy náhodného výberu (režim [`KniznicaS3::nahodneho`]) – nahradia doterajšie
+    Navrhy {
+        tituly: Vec<SuhrnPolozky>,
+        z_kolkych: usize,
+        opakuju_sa: bool,
+    },
+    /// **H172:** stav náhodného výberu bez návrhov (hľadá sa, nič, priveľa kombinácií, chyba servera)
+    StavNahodneho(StavNahodneho),
 }
 
 /// Kláves klávesnice hľadania.
@@ -396,8 +401,14 @@ pub struct KniznicaS3 {
     nahodne_nic: bool,
     /// H121: krajiny pôvodu od hostiteľa ([`UdalostKniznice::Krajiny`])
     krajiny: Vec<String>,
-    /// H121: filtre náhodného výberu – `Some` od [`Self::otvor_filtre_nahodneho`] (hostiteľ ich potom uloží)
-    nahodne: Option<FiltreKniznice>,
+    /// H121, H172: filtre náhodného výberu (režim [`Self::nahodneho`]; hostiteľ ich po zmene uloží)
+    nahodne: Option<FiltreNahodneho>,
+    /// H172: filtre pri otvorení panela – po zatvorení inými sa vypýtajú nové návrhy (výsledky platia, kým sa filter
+    /// nezmení – bod 3g)
+    nahodne_pri_otvoreni: Option<FiltreNahodneho>,
+    /// H172: obrazovka „Náhodný výber“ (bod 3a) – návrhy od hostiteľa, nie strany servera
+    rezim_nahodny: bool,
+    stav_nahodneho: StavNahodneho,
 }
 
 /// H116: rozmer mriežky plagátov – stĺpce, plagát, stĺpec (plagát v jeho strede, názov v celej šírke) a rad.
@@ -579,6 +590,9 @@ impl KniznicaS3 {
             nahodne_nic: false,
             krajiny: Vec::new(),
             nahodne: None,
+            nahodne_pri_otvoreni: None,
+            rezim_nahodny: false,
+            stav_nahodneho: StavNahodneho::Prazdny,
         };
         k.zona = if zalozka == Zalozka::Hladat {
             ZonaKniznice::Klavesnica(0, 0)
@@ -588,6 +602,58 @@ impl KniznicaS3 {
         k.rozloz();
         k.nova_ziadost();
         k
+    }
+
+    /// **H172 – obrazovka Náhodný výber** (body 3a–c, 9): nadpis „Náhodný výber“, vpravo **Ďalšie návrhy** a **Filtre:**
+    /// so zhrnutím filtrov malým písmom, mriežka návrhov od hostiteľa ([`UdalostKniznice::Navrhy`]); žiadne strany
+    /// servera ani pozadie Filmov. OK na karte = detail, Späť = späť do menu (hostiteľ).
+    pub fn nahodneho(st: StupnicaTv, filtre: FiltreNahodneho) -> KniznicaS3 {
+        let mut k = KniznicaS3::nova(st, Zalozka::Filmy);
+        k.rezim_nahodny = true;
+        k.nahodne = Some(filtre);
+        k.pripravena = None;
+        k.caka = None;
+        k.koniec = true;
+        k.zona = ZonaKniznice::Hlavicka(0);
+        k
+    }
+
+    /// **H172:** je to obrazovka Náhodný výber.
+    pub fn je_nahodny(&self) -> bool {
+        self.rezim_nahodny
+    }
+
+    /// **H172:** stav náhodného výberu (skúšky, hostiteľ).
+    pub fn stav_nahodneho(&self) -> StavNahodneho {
+        self.stav_nahodneho
+    }
+
+    /// **H172:** filtre náhodného výberu (režim Náhodný výber).
+    pub fn filtre_nahodneho_vyberu(&self) -> Option<&FiltreNahodneho> {
+        self.nahodne.as_ref()
+    }
+
+    /// **H172:** id návrhov na obrazovke (hostiteľ ich v ďalšej dávke vynechá).
+    pub fn id_poloziek(&self) -> Vec<String> {
+        self.polozky.iter().map(|p| p.id.clone()).collect()
+    }
+
+    /// **H172:** návrhy na obrazovke (hostiteľ ich drží pre návrat na obrazovku).
+    pub fn polozky(&self) -> &[SuhrnPolozky] {
+        &self.polozky
+    }
+
+    /// **H172:** hostiteľ hľadá nové návrhy – „Hľadám…“ (staré návrhy ostanú, kým nepríde dávka).
+    fn hladam(&mut self) {
+        self.stav_nahodneho = StavNahodneho::Hladam;
+        self.nahodne_nic = false;
+    }
+
+    /// **H172:** akcia „nové návrhy“ s aktuálnymi filtrami.
+    fn navrhy(&mut self, dalsie: bool) -> AkciaS3 {
+        self.hladam();
+        let filtre = Box::new(self.nahodne.clone().unwrap_or_default());
+        AkciaS3::NahodneNavrhy { filtre, dalsie }
     }
 
     /// Knižnica `zalozka` s triedením `triedenie` už pri prvej žiadosti (Zobraziť všetko pri „Novo pridané“ –
@@ -742,6 +808,9 @@ impl KniznicaS3 {
     /// Prvky hlavičky vpravo: „Filtre:“ (len Filmy a Seriály; Hľadať a tituly zoznamu majú len nadpis – Filmy,
     /// Seriály a Hľadať prepína ľavé menu; H121: náhodný výber je v ľavom menu).
     fn prvky_hlavicky(&self) -> Vec<PrvokHlavicky> {
+        if self.rezim_nahodny {
+            return vec![PrvokHlavicky::Dalsie, PrvokHlavicky::Filtre];
+        }
         if self.zoznam.is_some() || self.zalozka == Zalozka::Hladat {
             return Vec::new();
         }
@@ -757,14 +826,57 @@ impl KniznicaS3 {
             .collect()
     }
 
-    /// **H121:** filtre panela náhodného výberu (Krajina pôvodu ako v [`Self::volby`]).
-    fn filtre_nahodneho(&self) -> Vec<Filter> {
+    /// **H172:** riadky panela náhodného výberu – Druh, Žáner, Krajina pôvodu (len keď sú krajiny známe alebo
+    /// zvolené), Jazyk zvuku, Jazyk titulkov, Počet návrhov; za nimi riadok „Zobraziť návrhy“.
+    fn riadky_nahodneho(&self) -> Vec<RiadokNahodneho> {
+        let krajina = self.nahodne.as_ref().is_some_and(|f| !f.krajiny.is_empty())
+            || !self.krajiny_pozname().is_empty();
+        [
+            RiadokNahodneho::Druh,
+            RiadokNahodneho::Zaner,
+            RiadokNahodneho::Krajina,
+            RiadokNahodneho::JazykZvuku,
+            RiadokNahodneho::JazykTitulkov,
+            RiadokNahodneho::Pocet,
+        ]
+        .into_iter()
+        .filter(|r| *r != RiadokNahodneho::Krajina || krajina)
+        .collect()
+    }
+
+    /// **H172:** možnosti riadku `r` náhodného výberu: (hodnota alebo `None` pre „Všetky“, text, zvolená). Žáner
+    /// a krajina zo servera (zvolená, ktorú server už nedáva, ostane – dá sa zrušiť), jazyky zo zoznamu nastavení.
+    fn moznosti_nahodneho(&self, j: texty::Jazyk, r: RiadokNahodneho) -> Vec<(Option<String>, String, bool)> {
         let f = self.nahodne.clone().unwrap_or_default();
-        Filter::VSETKY
-            .iter()
-            .copied()
-            .filter(|x| *x != Filter::Krajina || self.krajina_viditelna(&f))
-            .collect()
+        match r {
+            RiadokNahodneho::Druh => DruhNahodneho::VSETKY
+                .iter()
+                .map(|d| (None, texty::text(j, d.kluc()).to_string(), *d == f.druh))
+                .collect(),
+            RiadokNahodneho::Pocet => {
+                (1..=NAJVIAC_NAVRHOV).map(|n| (None, n.to_string(), n == f.pocet)).collect()
+            }
+            r => {
+                let zvolene = f.hodnoty_riadku(r).cloned().unwrap_or_default();
+                let mut hodnoty: Vec<String> = match r {
+                    RiadokNahodneho::Zaner => self.zanre.clone().unwrap_or_default(),
+                    RiadokNahodneho::Krajina => self.krajiny_pozname(),
+                    _ => super::nastavenia::JAZYKY.iter().map(|x| x.to_string()).collect(),
+                };
+                for z in &zvolene {
+                    if !hodnoty.contains(z) {
+                        hodnoty.push(z.clone());
+                    }
+                }
+                let mut v =
+                    vec![(None, texty::text(j, "s3.nahodny.vsetky_zrusit").to_string(), zvolene.is_empty())];
+                v.extend(hodnoty.into_iter().map(|h| {
+                    let zvolena = zvolene.contains(&h);
+                    (Some(h.clone()), FiltreNahodneho::meno_hodnoty(r, &h), zvolena)
+                }));
+                v
+            }
+        }
     }
 
     fn krajina_viditelna(&self, f: &FiltreKniznice) -> bool {
@@ -786,21 +898,21 @@ impl KniznicaS3 {
         v
     }
 
-    /// **H121:** otvorí panel filtrov náhodného výberu (ľavé menu – Filtre pod Náhodným výberom) s uloženými filtrami
-    /// `nastavenie` ([`FiltreKniznice::nastavenie`]). Len Filmy a Seriály (nie Hľadať ani tituly zoznamu).
-    pub fn otvor_filtre_nahodneho(&mut self, nastavenie: &str) -> AkciaS3 {
-        if !self.prvky_hlavicky().contains(&PrvokHlavicky::Filtre) {
+    /// **H121, H172:** otvorí panel filtrov náhodného výberu (ľavé menu – Filtre pod Náhodným výberom, tlačidlo
+    /// Filtre) – len na obrazovke Náhodný výber ([`Self::nahodneho`]).
+    pub fn otvor_filtre_nahodneho(&mut self) -> AkciaS3 {
+        if !self.rezim_nahodny {
             return AkciaS3::Nic;
         }
         self.verzia = crate::domov::nova_verzia();
-        self.nahodne = Some(FiltreKniznice::z_nastavenia(nastavenie));
+        self.nahodne_pri_otvoreni = self.nahodne.clone();
         self.panel = Some(Panel::Nahodne(0));
         self.cela()
     }
 
     /// **H121:** filtre náhodného výberu na uloženie (`Some` po [`Self::otvor_filtre_nahodneho`]).
     pub fn nastavenie_nahodneho(&self) -> Option<String> {
-        self.nahodne.as_ref().map(FiltreKniznice::nastavenie)
+        self.nahodne.as_ref().map(FiltreNahodneho::nastavenie)
     }
 
     /// **H121:** otvorený panel je panel filtrov náhodného výberu (skúšky).
@@ -1001,13 +1113,6 @@ impl KniznicaS3 {
         f
     }
 
-    /// H121: filter náhodného výberu z panela: druh tejto knižnice a filtre náhodného výberu (bez zoradenia,
-    /// strany a kurzora).
-    fn filter_nahodny(&self) -> FilterPoloziek {
-        let druh = if self.zalozka == Zalozka::Serialy { DruhPolozky::Serial } else { DruhPolozky::Film };
-        filter_nahodneho(&self.nastavenie_nahodneho().unwrap_or_default(), Some(druh))
-    }
-
     /// Zahodí položky a pripraví prvú stranu (pri hľadaní len s neprázdnym textom).
     fn nova_ziadost(&mut self) {
         self.polozky.clear();
@@ -1179,9 +1284,9 @@ impl KniznicaS3 {
                 z.dedup();
                 self.zanre = Some(z);
                 match self.panel {
-                    Some(Panel::Moznosti(Filter::Zaner, _) | Panel::MoznostiNahodne(Filter::Zaner, _)) => {
-                        AkciaS3::Prekresli(self.oblast_panela())
-                    }
+                    Some(
+                        Panel::Moznosti(Filter::Zaner, _) | Panel::MoznostiNahodne(RiadokNahodneho::Zaner, _),
+                    ) => AkciaS3::Prekresli(self.oblast_panela()),
                     _ => AkciaS3::Nic,
                 }
             }
@@ -1196,6 +1301,42 @@ impl KniznicaS3 {
             UdalostKniznice::NahodnyNic => {
                 self.nahodne_nic = true;
                 AkciaS3::Prekresli(self.pas_hlavicky())
+            }
+            UdalostKniznice::Navrhy { tituly, z_kolkych, opakuju_sa } => {
+                if !self.rezim_nahodny {
+                    return AkciaS3::Nic;
+                }
+                self.polozky = tituly;
+                self.stav_nahodneho = if self.polozky.is_empty() {
+                    StavNahodneho::Nic
+                } else {
+                    StavNahodneho::Navrhy { z_kolkych, opakuju_sa }
+                };
+                // nové návrhy: obrázky starých preč (každý sa pýta raz), zameranie na prvú kartu, ak bolo v mriežke
+                self.ziadane.clear();
+                self.obrazky.borrow_mut().retain(|id, _| self.polozky.iter().any(|p| &p.id == id));
+                self.prvy_rad = 0;
+                if let ZonaKniznice::Mriezka(_) = self.zona {
+                    self.zona = if self.polozky.is_empty() {
+                        ZonaKniznice::Hlavicka(0)
+                    } else {
+                        ZonaKniznice::Mriezka(0)
+                    };
+                }
+                self.cela()
+            }
+            UdalostKniznice::StavNahodneho(stav) => {
+                if !self.rezim_nahodny || self.stav_nahodneho == stav {
+                    return AkciaS3::Nic;
+                }
+                self.stav_nahodneho = stav;
+                if !matches!(stav, StavNahodneho::Hladam | StavNahodneho::Navrhy { .. }) {
+                    self.polozky.clear();
+                    if let ZonaKniznice::Mriezka(_) = self.zona {
+                        self.zona = ZonaKniznice::Hlavicka(0);
+                    }
+                }
+                self.cela()
             }
         }
     }
@@ -1248,15 +1389,13 @@ impl KniznicaS3 {
         }
     }
 
-    /// Riadkov panela (Filtre: [`Self::volby`]; náhodný výber: filtre a „Vybrať náhodný titul“; možnosti filtra).
+    /// Riadkov panela (Filtre: [`Self::volby`]; náhodný výber: riadky a „Zobraziť návrhy“; možnosti filtra).
     fn riadkov_panela(&self, p: Panel) -> usize {
         match p {
             Panel::Volby(_) => self.volby().len(),
-            Panel::Nahodne(_) => self.filtre_nahodneho().len() + 1,
+            Panel::Nahodne(_) => self.riadky_nahodneho().len() + 1,
             Panel::Moznosti(f, _) => self.moznosti_filtra(texty::Jazyk::Sk, f, &self.filtre).0.len(),
-            Panel::MoznostiNahodne(f, _) => {
-                self.moznosti_filtra(texty::Jazyk::Sk, f, &self.nahodne.clone().unwrap_or_default()).0.len()
-            }
+            Panel::MoznostiNahodne(r, _) => self.moznosti_nahodneho(texty::Jazyk::Sk, r).len(),
         }
     }
 
@@ -1274,7 +1413,6 @@ impl KniznicaS3 {
             Panel::Moznosti(f, _) => Panel::Moznosti(f, i),
             Panel::MoznostiNahodne(f, _) => Panel::MoznostiNahodne(f, i),
         };
-        let nahodne = self.nahodne.clone().unwrap_or_default();
         let novy = match k {
             Kluc::Hore if zam > 0 => Some(zam - 1),
             Kluc::Dole if zam + 1 < n => Some(zam + 1),
@@ -1282,10 +1420,12 @@ impl KniznicaS3 {
                 crate::zoznam::presun(k, zam, n, self.riadkov_na_panel()).filter(|&i| i != zam)
             }
             k if crate::zoznam::je_skok(k) => {
-                let (texty_, _) = match p {
-                    Panel::Moznosti(f, _) => self.moznosti_filtra(texty::Jazyk::Sk, f, &self.filtre),
-                    Panel::MoznostiNahodne(f, _) => self.moznosti_filtra(texty::Jazyk::Sk, f, &nahodne),
-                    _ => (Vec::new(), 0),
+                let texty_: Vec<String> = match p {
+                    Panel::Moznosti(f, _) => self.moznosti_filtra(texty::Jazyk::Sk, f, &self.filtre).0,
+                    Panel::MoznostiNahodne(r, _) => {
+                        self.moznosti_nahodneho(texty::Jazyk::Sk, r).into_iter().map(|x| x.1).collect()
+                    }
+                    _ => Vec::new(),
                 };
                 crate::zoznam::skok(texty_.iter().map(String::as_str), zam, k).filter(|&i| i != zam)
             }
@@ -1298,7 +1438,7 @@ impl KniznicaS3 {
         let riadok_volby =
             |s: &Self, f: Filter| s.volby().iter().position(|&x| x == VolbaKniznice::Filter(f)).unwrap_or(0);
         let riadok_nahodneho =
-            |s: &Self, f: Filter| s.filtre_nahodneho().iter().position(|&x| x == f).unwrap_or(0);
+            |s: &Self, r: RiadokNahodneho| s.riadky_nahodneho().iter().position(|&x| x == r).unwrap_or(0);
         match (p, k) {
             (Panel::Volby(z), Kluc::Ok) => match self.volby().get(z).copied() {
                 Some(VolbaKniznice::Zoradenie(t, o)) => {
@@ -1317,16 +1457,18 @@ impl KniznicaS3 {
                 }
                 None => AkciaS3::Nic,
             },
-            (Panel::Nahodne(z), Kluc::Ok) => match self.filtre_nahodneho().get(z).copied() {
-                Some(f) => {
-                    let vybrana = self.moznosti_filtra(texty::Jazyk::Sk, f, &nahodne).1;
-                    self.panel = Some(Panel::MoznostiNahodne(f, vybrana));
+            (Panel::Nahodne(z), Kluc::Ok) => match self.riadky_nahodneho().get(z).copied() {
+                Some(r) => {
+                    let m = self.moznosti_nahodneho(texty::Jazyk::Sk, r);
+                    let vybrana = m.iter().position(|x| x.2).unwrap_or(0);
+                    self.panel = Some(Panel::MoznostiNahodne(r, vybrana));
                     self.cela()
                 }
-                // posledný riadok: náhodný titul podľa filtrov (panel sa zavrie, detail otvorí hostiteľ)
+                // posledný riadok: Zobraziť návrhy (panel sa zavrie, hostiteľ hľadá – „Hľadám…“ hneď, bod 3f)
                 None => {
                     self.panel = None;
-                    AkciaS3::Nahodny(Box::new(self.filter_nahodny()))
+                    self.nahodne_pri_otvoreni = None;
+                    self.navrhy(true)
                 }
             },
             (Panel::Moznosti(f, z), Kluc::Ok) => {
@@ -1339,21 +1481,47 @@ impl KniznicaS3 {
                 self.panel = None;
                 self.cela()
             }
-            (Panel::MoznostiNahodne(f, z), Kluc::Ok) => {
-                let h = self.hodnota_moznosti(f, z, &nahodne);
-                let mut nove = nahodne;
-                *nove.hodnota_mut(f) = h;
+            (Panel::MoznostiNahodne(r, z), Kluc::Ok) => {
+                let m = self.moznosti_nahodneho(texty::Jazyk::Sk, r);
+                let Some((hodnota, _, _)) = m.get(z).cloned() else { return AkciaS3::Nic };
+                let mut nove = self.nahodne.clone().unwrap_or_default();
+                match r {
+                    RiadokNahodneho::Druh => {
+                        nove.druh = DruhNahodneho::VSETKY.get(z).copied().unwrap_or_default()
+                    }
+                    RiadokNahodneho::Pocet => nove.pocet = (z + 1).min(NAJVIAC_NAVRHOV as usize) as u8,
+                    r => match hodnota {
+                        // „Všetky“ zruší výber
+                        None => {
+                            if let Some(v) = nove.hodnoty_riadku_mut(r) {
+                                v.clear();
+                            }
+                        }
+                        Some(h) => nove.prepni(r, &h),
+                    },
+                }
                 self.nahodne = Some(nove);
-                self.panel = Some(Panel::Nahodne(riadok_nahodneho(self, f)));
-                self.cela()
+                // jedna hodnota (Druh, Počet): späť na riadky; viac hodnôt: ostáva na možnostiach (ďalšie zaškrtnutie)
+                if !r.viac_hodnot() {
+                    self.panel = Some(Panel::Nahodne(riadok_nahodneho(self, r)));
+                    return self.cela();
+                }
+                AkciaS3::Prekresli(self.oblast_panela())
             }
             (Panel::Moznosti(f, _), Kluc::Spat | Kluc::Vlavo) => {
                 self.panel = Some(Panel::Volby(riadok_volby(self, f)));
                 self.cela()
             }
-            (Panel::MoznostiNahodne(f, _), Kluc::Spat | Kluc::Vlavo) => {
-                self.panel = Some(Panel::Nahodne(riadok_nahodneho(self, f)));
+            (Panel::MoznostiNahodne(r, _), Kluc::Spat | Kluc::Vlavo) => {
+                self.panel = Some(Panel::Nahodne(riadok_nahodneho(self, r)));
                 self.cela()
+            }
+            // H172: panel náhodného výberu zatvorený – iné filtre ako pri otvorení = nové návrhy (bod 3g)
+            (Panel::Nahodne(_), Kluc::Spat | Kluc::Vlavo) => {
+                self.panel = None;
+                let zmena =
+                    self.nahodne_pri_otvoreni.take().is_some_and(|f| Some(&f) != self.nahodne.as_ref());
+                if zmena { self.navrhy(false) } else { self.cela() }
             }
             (_, Kluc::Spat | Kluc::Vlavo) => {
                 self.panel = None;
@@ -1576,6 +1744,11 @@ impl KniznicaS3 {
                         return self.kluc(Kluc::Ok);
                     }
                     Kluc::Ok => match prvky.get(i) {
+                        // H172: Náhodný výber – ďalšie návrhy, panel filtrov náhodného výberu
+                        Some(PrvokHlavicky::Dalsie) => return self.navrhy(true),
+                        Some(PrvokHlavicky::Filtre) if self.rezim_nahodny => {
+                            return self.otvor_filtre_nahodneho();
+                        }
                         // H121: zoznam Filtre so zameraným zvoleným zoradením
                         Some(PrvokHlavicky::Filtre) => {
                             let z = self
@@ -1800,7 +1973,14 @@ impl KniznicaS3 {
         }
         // stav mriežky: načítava sa, nič, chyba, napíšte
         if self.polozky.is_empty() && dnu(self.oblast_mriezky()) {
-            let kluc = if self.chyba {
+            let kluc = if self.rezim_nahodny {
+                match self.stav_nahodneho {
+                    StavNahodneho::Chyba => "s3.kniznica.chyba",
+                    StavNahodneho::Nic | StavNahodneho::Navrhy { .. } => "s3.nahodny.nic",
+                    StavNahodneho::PrilisVela => "s3.nahodny.prilis_vela",
+                    StavNahodneho::Prazdny | StavNahodneho::Hladam => "s3.nahodny.hladam",
+                }
+            } else if self.chyba {
                 "s3.kniznica.chyba"
             } else if self.zalozka == Zalozka::Hladat && self.hladaj.trim().is_empty() {
                 "s3.kniznica.napiste"
@@ -1845,14 +2025,14 @@ impl KniznicaS3 {
         // riadok filtra: meno a zvolená hodnota vpravo
         let riadok_filtra = |f: Filter, fi: &FiltreKniznice| -> RiadokPanela {
             let (m, i) = self.moznosti_filtra(j, f, fi);
-            (texty::text(j, f.kluc()).to_string(), m.get(i).cloned(), None)
+            (texty::text(j, f.kluc()).to_string(), m.get(i).cloned(), None, false)
         };
         let moznosti = |f: Filter, fi: &FiltreKniznice| -> Vec<RiadokPanela> {
             let (m, i) = self.moznosti_filtra(j, f, fi);
             let mut v: Vec<RiadokPanela> =
-                m.into_iter().enumerate().map(|(x, t)| (t, None, Some(x == i))).collect();
+                m.into_iter().enumerate().map(|(x, t)| (t, None, Some(x == i), false)).collect();
             if f == Filter::Zaner && self.zanre.is_none() {
-                v.push((texty::text(j, "s3.detail.nacitavam").into(), None, None));
+                v.push((texty::text(j, "s3.detail.nacitavam").into(), None, None, false));
             }
             v
         };
@@ -1866,6 +2046,7 @@ impl KniznicaS3 {
                             texty::text(j, t_.kluc(o_)).to_string(),
                             None,
                             Some((t_, o_) == (self.triedenie, self.opacne)),
+                            false,
                         ),
                         VolbaKniznice::Filter(f) => riadok_filtra(f, &self.filtre),
                     })
@@ -1873,13 +2054,28 @@ impl KniznicaS3 {
                 z,
             ),
             Panel::Nahodne(z) => {
-                let mut v: Vec<RiadokPanela> =
-                    self.filtre_nahodneho().into_iter().map(|f| riadok_filtra(f, &nahodne)).collect();
-                v.push((texty::text(j, "s3.nahodny.vybrat").into(), None, None));
+                let mut v: Vec<RiadokPanela> = self
+                    .riadky_nahodneho()
+                    .into_iter()
+                    .map(|r| {
+                        (texty::text(j, r.kluc()).to_string(), Some(nahodne.text_riadku(j, r)), None, false)
+                    })
+                    .collect();
+                v.push((texty::text(j, "s3.nahodny.zobrazit").into(), None, None, false));
                 (texty::text(j, "s3.nahodny.nadpis").into(), v, z)
             }
             Panel::Moznosti(f, z) => (texty::text(j, f.kluc()).into(), moznosti(f, &self.filtre), z),
-            Panel::MoznostiNahodne(f, z) => (texty::text(j, f.kluc()).into(), moznosti(f, &nahodne), z),
+            Panel::MoznostiNahodne(r, z) => {
+                let mut v: Vec<RiadokPanela> = self
+                    .moznosti_nahodneho(j, r)
+                    .into_iter()
+                    .map(|(_, t_, zvolena)| (t_, None, Some(zvolena), r.viac_hodnot()))
+                    .collect();
+                if r == RiadokNahodneho::Zaner && self.zanre.is_none() {
+                    v.push((texty::text(j, "s3.detail.nacitavam").into(), None, None, false));
+                }
+                (texty::text(j, r.kluc()).into(), v, z)
+            }
         };
         let x = o.x + pd;
         let w = o.w - 2.0 * pd;
@@ -1894,7 +2090,7 @@ impl KniznicaS3 {
         let sirka_posuvnika = if posuvnik { r(prvky_tv::SIRKA_POSUVNIKA + 16.0) } else { 0.0 };
         let vyber = zmiesaj(t.plocha_vyssia, t.akcent, 70);
         let s_prepinacmi = riadky.iter().any(|r| r.2.is_some());
-        for (i, (text, hodnota, prepinac)) in riadky.iter().enumerate().skip(od).take(pocet) {
+        for (i, (text, hodnota, prepinac, stvorec)) in riadky.iter().enumerate().skip(od).take(pocet) {
             let ry = y0 + (i - od) as f32 * rh;
             let (rx, rw, rv) = (x, w - sirka_posuvnika, rh - r(6.0));
             let zamerany = i == zam && self.aktivny;
@@ -1902,7 +2098,19 @@ impl KniznicaS3 {
                 k.obdlznik(rx, ry, rw, rv, r(12.0), vyber);
             }
             let mut tx = rx + r(16.0);
-            if let Some(zvolena) = *prepinac {
+            if let (Some(zvolena), true) = (*prepinac, *stvorec) {
+                // H172: zaškrtávacie políčko (viac hodnôt): zvolené plné s fajkou, ostatné obrys
+                let rk = (st.text.velkost * 0.42).round();
+                let (x0, y0) = (tx, ry + rv / 2.0 - rk);
+                if zvolena {
+                    k.obdlznik(x0, y0, 2.0 * rk, 2.0 * rk, r(6.0), t.text);
+                    k.ikona(Ikona::Fajka, x0 + rk * 0.25, y0 + rk * 0.25, rk * 1.5, t.plocha);
+                } else {
+                    let hr = r(4.0).max(3.0);
+                    k.ram(x0 + hr / 2.0, y0 + hr / 2.0, 2.0 * rk - hr, 2.0 * rk - hr, r(6.0), hr, t.text);
+                }
+                tx = x0 + 2.0 * rk + r(16.0);
+            } else if let Some(zvolena) = *prepinac {
                 // krúžok: zvolená plný, ostatné obrys (stav tvarom)
                 let rk = (st.text.velkost * 0.42).round();
                 let (cx, cy) = (tx + rk, ry + rv / 2.0);
@@ -1973,6 +2181,10 @@ impl KniznicaS3 {
             k.text(&meno, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
             return;
         }
+        if self.rezim_nahodny {
+            self.kresli_hlavicku_nahodneho(k, v);
+            return;
+        }
         // nadpis (Filmy, Seriály, Hľadať – prepína ľavé menu), vpravo „Filtre:“ so zoradením a filtrami
         let nadpis = texty::text(
             j,
@@ -2032,6 +2244,64 @@ impl KniznicaS3 {
             if txt.chars().any(|c| c != '…') && k.sirka(&txt, st.text) <= x1 - x_nazov {
                 k.text(&txt, x_nazov, zakladna_v_strede(y, h, st.text), st.text, t.text);
             }
+        }
+    }
+
+    /// **H172:** hlavička Náhodného výberu: nadpis vľavo, vpravo pilulky **Ďalšie návrhy** a **Filtre:** so
+    /// zhrnutím zvolených filtrov **malým písmom** („žiadny filter“ – bod 3a); dlhé zhrnutie sa skráti, pri úzkej
+    /// ploche bez nadpisu.
+    fn kresli_hlavicku_nahodneho(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let ro = &self.roz;
+        let (y, h) = (ro.hlavicka_y, ro.hlavicka_h);
+        let tucne = tucny(st.text);
+        let okraj = r(24.0);
+        let pravy_ = pravy(&self.stupnica);
+        let zaklad = zakladna_v_strede(y, h, st.text);
+        let zaklad_male = zakladna_v_strede(y, h, st.popis);
+        let filtre = self.nahodne.clone().unwrap_or_default();
+        // pilulka Ďalšie návrhy (ikona a text)
+        let dalsie = texty::text(j, "s3.nahodny.dalsie");
+        let ik = (st.text.velkost * 0.8).round();
+        let w_dalsie = okraj + ik + r(12.0) + k.sirka(dalsie, st.text) + okraj;
+        // pilulka Filtre: tučne „Filtre:“ a zhrnutie malým písmom
+        let stitok = texty::text(j, "s3.kniznica.filtre_nadpis");
+        let medzera = k.sirka(" ", st.text).max(r(10.0)) + r(4.0);
+        let stitok_w = k.sirka(stitok, tucne);
+        let nadpis = texty::text(j, "s3.kniznica.nahodne");
+        let nadpis_w = k.sirka(nadpis, st.nadpis) + r(32.0);
+        let dostupne = pravy_ - self.lavy - w_dalsie - r(16.0);
+        let cele = filtre.zhrnutie(j);
+        let w_pre = |hw: f32| okraj + stitok_w + medzera + hw + okraj;
+        let s_nadpisom = nadpis_w + w_pre(k.sirka(&cele, st.popis).min(r(300.0))) <= dostupne;
+        let miesto = if s_nadpisom { dostupne - nadpis_w } else { dostupne };
+        let zhrnutie = skrat(k, &cele, miesto - w_pre(0.0), st.popis);
+        let w_filtre = w_pre(k.sirka(&zhrnutie, st.popis));
+        if s_nadpisom {
+            k.text(nadpis, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
+        }
+        let x_filtre = pravy_ - w_filtre;
+        let x_dalsie = x_filtre - r(16.0) - w_dalsie;
+        let zamerany =
+            |i: usize| self.aktivny && self.panel.is_none() && self.zona == ZonaKniznice::Hlavicka(i);
+        let fill = |z: bool| {
+            if z { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { zmiesaj(t.plocha_vyssia, t.okolie, 128) }
+        };
+        // Ďalšie návrhy (index 0)
+        k.obdlznik(x_dalsie, y, w_dalsie, h, h / 2.0, fill(zamerany(0)));
+        k.ikona(Ikona::Nahodne, x_dalsie + okraj, y + (h - ik) / 2.0, ik, t.text);
+        k.text(dalsie, x_dalsie + okraj + ik + r(12.0), zaklad, st.text, t.text);
+        if zamerany(0) {
+            prvky_tv::zameranie(k, t, x_dalsie, y, w_dalsie, h, h / 2.0);
+        }
+        // Filtre: zhrnutie (index 1)
+        k.obdlznik(x_filtre, y, w_filtre, h, h / 2.0, fill(zamerany(1)));
+        k.text(stitok, x_filtre + okraj, zaklad, tucne, t.text);
+        let farba = if filtre.bez_filtra() { t.text_druhy } else { t.text };
+        k.text(&zhrnutie, x_filtre + okraj + stitok_w + medzera, zaklad_male, st.popis, farba);
+        if zamerany(1) {
+            prvky_tv::zameranie(k, t, x_filtre, y, w_filtre, h, h / 2.0);
         }
     }
 

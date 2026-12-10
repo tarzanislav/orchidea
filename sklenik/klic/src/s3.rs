@@ -2123,6 +2123,11 @@ pub enum PrikazS3 {
     Zanre,
     /// Filmy: náhodný titul podľa filtra (jednoduchý = len druh) → `SpravaS3::Nahodny` (H95: z `AkciaS3::Nahodny`)
     Nahodny(Box<lyra_s3::FilterPoloziek>),
+    /// **H172 – Náhodný výber** (body 3e, 3g): `filtre.pocet` návrhov zo zásobníka kandidátov filtra (prvá strana –
+    /// odpoveď, ďalšie na pozadí); tituly vo `vynechat` (práve na obrazovke) nie → [`SpravaS3::NahodneNavrhy`]
+    NahodneNavrhy { filtre: Box<orchidea_tv::s3::FiltreNahodneho>, vynechat: Vec<String> },
+    /// **H172:** zásobník kandidátov vopred (zmena filtra, otvorenie Náhodného výberu) – bez odpovede
+    NahodneVopred(Box<orchidea_tv::s3::FiltreNahodneho>),
     /// Filmy: posledná voľba zoradenia a filtrov na kartu – `NASTAVENIA/S3/` slot `KNIZNICA`. **H95:** riadky
     /// `<záložka> <text C>` (`filmy …`, `serialy …` – [`zluc_nastavenie_kniznice`]); vlákno ich zlúči s uloženými
     /// (ostatné záložky ostanú) a zapíše celé
@@ -2780,6 +2785,18 @@ pub enum SpravaS3 {
     ZanreChyba,
     /// Filmy: id náhodného titulu (`None` = nič nenájdené) – relácia otvorí detail ako OK na karte
     Nahodny(Option<String>),
+    /// **H172:** návrhy náhodného výberu pre filtre s kľúčom `kluc` (`FiltreNahodneho::kluc_zasobnika`)
+    NahodneNavrhy {
+        kluc: String,
+        tituly: Vec<lyra_s3::SuhrnPolozky>,
+        z_kolkych: usize,
+        opakuju_sa: bool,
+    },
+    /// **H172:** náhodný výber bez návrhov (nič, priveľa kombinácií, chyba servera)
+    NahodneStav {
+        kluc: String,
+        stav: orchidea_tv::s3::StavNahodneho,
+    },
     /// **H117:** detail vopred (len do pamäte detailov relácie – OK potom nečaká na sieť)
     DetailVopred(Box<lyra_s3::DetailPolozky>),
     /// **H95:** uložené nastavenie knižníc (zoradenie a filtre Filmov a Seriálov – riadky `<záložka> <text C>`)
@@ -3859,6 +3876,253 @@ fn nahodny_titul(
     Ok((Some(kandidati.swap_remove((zamiesaj(nahoda) % n as u64) as usize)), n))
 }
 
+// --------------------------------------------------------------- H172: Náhodný výber – zásobníky a pamäť videných
+
+/// **H172:** zásobník kandidátov jedného filtra (`FiltreNahodneho::kluc_zasobnika`).
+struct ZasobnikNahodneho {
+    kluc: String,
+    zber: lyra_s3::ZberKandidatov,
+    od: Instant,
+    /// filtre (krajiny filtruje vlákno – server ich nevie)
+    filtre: orchidea_tv::s3::FiltreNahodneho,
+}
+
+/// **H172:** Náhodný výber vo vlákne S3 – zásobníky (najviac [`crate::s3_nahodny::NAJVIAC_ZASOBNIKOV`], RAM),
+/// pamäť videných (z karty pri prvom použití), odklad zberu na pozadí po chybe.
+#[derive(Default)]
+struct NahodneVlakna {
+    zasobniky: Vec<ZasobnikNahodneho>,
+    videne: Option<crate::s3_nahodny::PamatVidenych>,
+    videne_zmenene: bool,
+    videne_zapisane: Option<Instant>,
+    odklad: Option<Instant>,
+}
+
+/// Sekundy od 1970 (hodiny systému; pred SNTP 1970 – pamäť videných potom len v rámci behu).
+fn teraz_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// **H172:** pamäť videných návrhov z karty (slot v pamäti S3); chyba alebo nič = prázdna.
+fn nacitaj_videne<M: MiestoS3 + ?Sized>(m: &M) -> crate::s3_nahodny::PamatVidenych {
+    use crate::s3_nahodny::{NAJVIAC_BAJTOV_VIDENYCH, PamatVidenych, SLOT_VIDENYCH};
+    let b = m
+        .otvor_pamat()
+        .and_then(|o| citaj_slot_najviac(o.priecinok(), SLOT_VIDENYCH, NAJVIAC_BAJTOV_VIDENYCH));
+    match b {
+        Ok(Some(b)) => PamatVidenych::z_textu(&String::from_utf8_lossy(&b)),
+        _ => PamatVidenych::default(),
+    }
+}
+
+/// **H172:** zapíše pamäť videných návrhov na kartu.
+fn uloz_videne<M: MiestoS3 + ?Sized>(m: &M, t: &str) -> io::Result<()> {
+    use crate::s3_nahodny::{NAJVIAC_BAJTOV_VIDENYCH, SLOT_VIDENYCH};
+    let o = m.otvor_pamat()?;
+    zapis_slot_najviac(o.priecinok(), SLOT_VIDENYCH, t.as_bytes(), NAJVIAC_BAJTOV_VIDENYCH).map(|_| ())
+}
+
+impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
+    /// **H172:** zásobník filtra `f` (platný v RAM, inak nový zber); chyba filtra (priveľa kombinácií, neplatná
+    /// hodnota) → stav pre obrazovku.
+    fn zasobnik_nahodneho(
+        &mut self,
+        f: &orchidea_tv::s3::FiltreNahodneho,
+    ) -> Result<ZasobnikNahodneho, orchidea_tv::s3::StavNahodneho> {
+        use crate::s3_nahodny::{NAJVIAC_ZASOBNIKOV, PLATNOST_ZASOBNIKA};
+        let kluc = f.kluc_zasobnika();
+        self.nahodne.zasobniky.retain(|z| z.od.elapsed() < PLATNOST_ZASOBNIKA);
+        if let Some(i) = self.nahodne.zasobniky.iter().position(|z| z.kluc == kluc) {
+            return Ok(self.nahodne.zasobniky.remove(i));
+        }
+        let zber = lyra_s3::ZberKandidatov::novy(&f.hodnoty(), nahodne_cislo()).map_err(|e| match e {
+            lyra_s3::ChybaKandidatov::PrilisVelaKombinacii { .. } => {
+                orchidea_tv::s3::StavNahodneho::PrilisVela
+            }
+            lyra_s3::ChybaKandidatov::NeplatnaHodnota(_) => orchidea_tv::s3::StavNahodneho::Nic,
+        })?;
+        while self.nahodne.zasobniky.len() >= NAJVIAC_ZASOBNIKOV {
+            self.nahodne.zasobniky.remove(0);
+        }
+        Ok(ZasobnikNahodneho { kluc, zber, od: Instant::now(), filtre: f.clone() })
+    }
+
+    /// **H172:** kandidáti zásobníka po filtri krajiny (server ho nevie – krajiny zo súhrnov, keď sú).
+    fn kandidati_nahodneho(z: &ZasobnikNahodneho) -> Vec<&lyra_s3::SuhrnPolozky> {
+        z.zber
+            .kandidati()
+            .iter()
+            .filter(|p| {
+                z.filtre.krajiny.is_empty()
+                    || z.filtre.krajiny.iter().any(|k| lyra_s3::ziadosti::ma_krajinu(p, k))
+            })
+            .collect()
+    }
+
+    /// **H172 (body 3e, 3g):** návrhy náhodného výberu – zásobník z RAM (hneď), inak zber po prvú stranu s kandidátmi;
+    /// výber `pocet` titulov bez videných za 7 dní a bez tých na obrazovke → [`SpravaS3::NahodneNavrhy`].
+    fn nahodne_navrhy(&mut self, f: &orchidea_tv::s3::FiltreNahodneho, vynechat: &[String]) {
+        use crate::s3_nahodny::{NAJVIAC_KROKOV_PRED_ODPOVEDOU, OKNO_VIDENYCH, popis_filtra};
+        let od = Instant::now();
+        let kluc = f.kluc_zasobnika();
+        let popis = popis_filtra(f);
+        let mut z = match self.zasobnik_nahodneho(f) {
+            Ok(z) => z,
+            Err(stav) => {
+                (self.posli)(SpravaS3::Zaznam(format!("S3: náhodný výber – {popis} · filter: {stav:?}")));
+                return (self.posli)(SpravaS3::NahodneStav { kluc, stav });
+            }
+        };
+        let stran_pred = z.zber.stran();
+        let mut chyba = None;
+        for _ in 0..NAJVIAC_KROKOV_PRED_ODPOVEDOU {
+            if z.zber.hotovo() || (z.zber.stran() > 0 && !Self::kandidati_nahodneho(&z).is_empty()) {
+                break;
+            }
+            let Some(k) = self.klient() else {
+                chyba = Some("bez spojenia".to_string());
+                break;
+            };
+            match k.zber_krok(&mut z.zber) {
+                Ok(_) => {}
+                Err(e) => {
+                    chyba = Some(druh_chyby(&e).to_string());
+                    if let Some(po) = e.opakovat_po() {
+                        self.nahodne.odklad = Some(Instant::now() + po);
+                    }
+                    break;
+                }
+            }
+        }
+        let zdroj = if stran_pred > 0 { "RAM" } else { "server" };
+        let teraz = teraz_s();
+        if self.nahodne.videne.is_none() {
+            self.nahodne.videne = Some(nacitaj_videne(&self.m));
+        }
+        let videne = self.nahodne.videne.clone().unwrap_or_default();
+        let kandidati: Vec<lyra_s3::SuhrnPolozky> =
+            Self::kandidati_nahodneho(&z).into_iter().cloned().collect();
+        let nevidenych = kandidati
+            .iter()
+            .filter(|p| videne.vek(&p.id, teraz).is_none_or(|v| v >= OKNO_VIDENYCH.as_secs()))
+            .count();
+        let nahoda = nahodne_cislo();
+        let mut vyber = lyra_s3::vyber_navrhy(
+            &kandidati,
+            usize::from(f.pocet),
+            OKNO_VIDENYCH.as_secs(),
+            nahoda,
+            &|id| videne.vek(id, teraz),
+            &|id| vynechat.iter().any(|x| x == id),
+        );
+        // malá knižnica: okrem titulov na obrazovke nič – radšej tie isté ako „nič sa nenašlo“
+        if vyber.is_empty() {
+            vyber = lyra_s3::vyber_navrhy(
+                &kandidati,
+                usize::from(f.pocet),
+                OKNO_VIDENYCH.as_secs(),
+                nahoda,
+                &|id| videne.vek(id, teraz),
+                &|_| false,
+            );
+        }
+        let tituly: Vec<lyra_s3::SuhrnPolozky> = vyber.iter().map(|&i| kandidati[i].clone()).collect();
+        let opakuju_sa =
+            tituly.iter().any(|t| videne.vek(&t.id, teraz).is_some_and(|v| v < OKNO_VIDENYCH.as_secs()));
+        (self.posli)(SpravaS3::Zaznam(format!(
+            "S3: náhodný výber – {popis} · kombinácií {} · zásobník {zdroj} · kandidátov {} (nevidených {nevidenych}) ·              návrhov {} · za {} ms (strán {}{}){}",
+            z.zber.kombinacii(),
+            kandidati.len(),
+            tituly.len(),
+            od.elapsed().as_millis(),
+            z.zber.stran(),
+            if z.zber.hotovo() { ", hotovo" } else { "" },
+            chyba.as_deref().map(|c| format!(" · chyba ({c})")).unwrap_or_default()
+        )));
+        let sprava = if !tituly.is_empty() {
+            if let Some(p) = self.nahodne.videne.as_mut() {
+                p.zapamataj(tituly.iter().map(|t| t.id.as_str()), teraz);
+                self.nahodne.videne_zmenene = true;
+            }
+            SpravaS3::NahodneNavrhy { kluc, tituly, z_kolkych: kandidati.len(), opakuju_sa }
+        } else if chyba.is_some() && kandidati.is_empty() {
+            SpravaS3::NahodneStav { kluc, stav: orchidea_tv::s3::StavNahodneho::Chyba }
+        } else {
+            SpravaS3::NahodneStav { kluc, stav: orchidea_tv::s3::StavNahodneho::Nic }
+        };
+        self.nahodne.zasobniky.push(z);
+        (self.posli)(sprava);
+        self.uloz_videne_nahodneho(false);
+    }
+
+    /// **H172:** zásobník filtra vopred – len vznikne (strany dopĺňa [`Self::zber_na_pozadi`]).
+    fn nahodne_vopred(&mut self, f: &orchidea_tv::s3::FiltreNahodneho) {
+        if let Ok(z) = self.zasobnik_nahodneho(f) {
+            self.nahodne.zasobniky.push(z);
+        }
+    }
+
+    /// **H172:** pamäť videných na kartu – pri zmene, najviac raz za [`crate::s3_nahodny::ZAPIS_VIDENYCH_PO`]
+    /// (`hned` = bez čakania).
+    fn uloz_videne_nahodneho(&mut self, hned: bool) {
+        let n = &mut self.nahodne;
+        if !n.videne_zmenene
+            || (!hned
+                && n.videne_zapisane.is_some_and(|t| t.elapsed() < crate::s3_nahodny::ZAPIS_VIDENYCH_PO))
+        {
+            return;
+        }
+        let Some(t) = n.videne.as_ref().map(|p| p.na_text(teraz_s())) else { return };
+        n.videne_zapisane = Some(Instant::now());
+        match uloz_videne(&self.m, &t) {
+            Ok(()) => self.nahodne.videne_zmenene = false,
+            Err(e) => (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: náhodný výber – pamäť videných sa neuložila ({:?})",
+                e.kind()
+            ))),
+        }
+    }
+
+    /// **H172:** jeden krok zberu na pozadí (vlákno nemá iný príkaz): prvý nedokončený zásobník, ak nehrá film
+    /// a neplatí odklad po chybe; `true` = krok bol (slučka hneď pozrie príkazy). Inak zapíše čakajúcu pamäť videných.
+    fn zber_na_pozadi(&mut self) -> bool {
+        use crate::s3_nahodny::{ODKLAD_ZBERU, PLATNOST_ZASOBNIKA};
+        if self.film.is_some() || self.nahodne.odklad.is_some_and(|t| Instant::now() < t) {
+            return false;
+        }
+        let Some(i) = self
+            .nahodne
+            .zasobniky
+            .iter()
+            .position(|z| !z.zber.hotovo() && z.od.elapsed() < PLATNOST_ZASOBNIKA)
+        else {
+            self.uloz_videne_nahodneho(false);
+            return false;
+        };
+        let mut z = self.nahodne.zasobniky.remove(i);
+        let vysledok = match self.klient() {
+            Some(k) => k.zber_krok(&mut z.zber).map(|_| ()),
+            None => Err(lyra_s3::Chyba::Nesparovane),
+        };
+        if let Err(e) = vysledok {
+            self.nahodne.odklad = Some(Instant::now() + e.opakovat_po().unwrap_or(ODKLAD_ZBERU));
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: náhodný výber – zber na pozadí: chyba ({}), odklad",
+                druh_chyby(&e)
+            )));
+        } else if z.zber.hotovo() {
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: náhodný výber – zásobník hotový: kandidátov {}, strán {}, vyradených kombinácií {}",
+                z.zber.kandidati().len(),
+                z.zber.stran(),
+                z.zber.vyradenych()
+            )));
+        }
+        self.nahodne.zasobniky.insert(i, z);
+        true
+    }
+}
+
 /// Uloží nastavenie knižnice (text obrazovky C – zoradenie a filtre) do priečinka S3 na karte (od H76
 /// `ORCHIDEA/NASTAVENIA/S3/`) slot `KNIZNICA` (dva sloty + CRC ako ostatné nastavenia).
 pub fn uloz_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M, t: &str) -> io::Result<()> {
@@ -4357,6 +4621,8 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                     Ok(p) => (p, false),
                     Err(std::sync::mpsc::TryRecvError::Empty) => match obrazky.pop_front() {
                         Some(p) => (p, true),
+                        // H172: zásobník Náhodného výberu na pozadí – po strane, keď nič iné nečaká a nehrá film
+                        None if v.zber_na_pozadi() => continue,
                         // H117: kým je S3 činné, vlákno sa zobudí pri 80 % platnosti tokenu a obnoví ho vopred
                         None => match v.cakaj_na_prikaz(&rx) {
                             Some(p) => (p, false),
@@ -4454,6 +4720,8 @@ struct VlaknoS3<M> {
     /// Moje zoznamy: knižnica servera na spárovanie titulov zoznamov (obnova po [`PLATNOST_INDEXU`])
     /// (posledné doplnenie, posledné celé načítanie, index)
     index_kniznice: Option<(Instant, Instant, IndexKniznice)>,
+    /// **H172:** Náhodný výber – zásobníky kandidátov, pamäť videných návrhov
+    nahodne: NahodneVlakna,
     /// verzia zoznamu služby (`updated_at` a počet) z posledného `GET /lists` – id zoznamu → verzia
     verzie_zoznamov: std::collections::HashMap<String, String>,
     /// klient služby sledovania na čítanie zoznamov (z karty; skúšky falošný server)
@@ -4593,6 +4861,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             detail_opisany: false,
             krajiny_opisane: false,
             index_kniznice: None,
+            nahodne: NahodneVlakna::default(),
             verzie_zoznamov: std::collections::HashMap::new(),
             vytvor_sledovanie,
             klient_sledovania: None,
@@ -6044,6 +6313,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 (self.posli)(SpravaS3::Zaznam(riadok));
                 (self.posli)(sprava);
             }
+            PrikazS3::NahodneNavrhy { filtre, vynechat } => self.nahodne_navrhy(&filtre, &vynechat),
+            PrikazS3::NahodneVopred(filtre) => self.nahodne_vopred(&filtre),
             PrikazS3::Nahodny(f) => {
                 let nahoda = nahodne_cislo();
                 let z_indexu = self.index_kniznice.as_ref().and_then(|(_, cely, i)| {
@@ -7178,6 +7449,9 @@ pub struct RelaciaS3 {
     zanre_vyziadane: bool,
     /// **H101 (nález 8):** posledná chyba žánrov (sieť) – znova najskôr po [`ODSTUP_ZANROV`]
     zanre_chyba: Option<Instant>,
+    /// **H172:** posledné návrhy náhodného výberu (kľúč filtrov, tituly, z koľkých, opakujú sa) – ostávajú, kým sa
+    /// filter nezmení (bod 3g)
+    posledne_navrhy: Option<(String, Vec<lyra_s3::SuhrnPolozky>, usize, bool)>,
     /// **H95:** uložené nastavenie knižníc z vlákna (riadky `<záložka> <text C>` – [`SpravaS3::NastavenieKniznice`])
     nastavenie_kniznic: String,
     /// **H95:** zmenené zoradenie či filter knižnice (záložka, text C) – uloží sa po zatvorení panela (alebo pri
@@ -7335,6 +7609,7 @@ impl RelaciaS3 {
                 zanre: None,
                 zanre_vyziadane: false,
                 zanre_chyba: None,
+                posledne_navrhy: None,
                 nastavenie_kniznic: String::new(),
                 nastavenie_na_ulozenie: None,
                 ulozene_v_relacii: String::new(),
@@ -7624,7 +7899,9 @@ impl RelaciaS3 {
     /// zoznamu ani Hľadať).
     fn nastavenie_obrazovky(&self) -> Option<(orchidea_tv::s3::Zalozka, String, bool)> {
         match &self.obrazovka {
-            ObrazovkaS3::Kniznica(k) if k.zoznam().is_none() && kluc_zalozky(k.zalozka()).is_some() => {
+            ObrazovkaS3::Kniznica(k)
+                if !k.je_nahodny() && k.zoznam().is_none() && kluc_zalozky(k.zalozka()).is_some() =>
+            {
                 Some((k.zalozka(), k.nastavenie_kniznice(), k.panel_otvoreny()))
             }
             _ => None,
@@ -7667,15 +7944,59 @@ impl RelaciaS3 {
         let Some(t) = k.nastavenie_nahodneho() else { return };
         let ulozene = nastavenie_zalozky(&self.nastavenie_kniznic, KLUC_NAHODNEHO);
         if ulozene == Some(t.as_str())
-            || (ulozene.is_none() && t == orchidea_tv::s3::FiltreKniznice::default().nastavenie())
+            || (ulozene.is_none() && t == orchidea_tv::s3::FiltreNahodneho::default().nastavenie())
         {
             return;
+        }
+        // H172: zásobník nových filtrov hneď na pozadí – kým sa panel zavrie, návrhy sú spravidla pripravené
+        if let Some(f) = k.filtre_nahodneho_vyberu() {
+            v.prikazy.push(PrikazS3::NahodneVopred(Box::new(f.clone())));
         }
         let riadok = format!("{KLUC_NAHODNEHO} {t}");
         self.nastavenie_kniznic = zluc_nastavenie_kniznice(&self.nastavenie_kniznic, &riadok);
         self.ulozene_v_relacii = zluc_nastavenie_kniznice(&self.ulozene_v_relacii, &riadok);
         v.zaznam.push(format!("S3: náhodný výber – filtre uložené ({t})"));
         v.prikazy.push(PrikazS3::UlozKniznicu(riadok));
+    }
+
+    /// **H172:** obrazovka Náhodný výber s uloženými filtrami; posledné návrhy tých istých filtrov (relácia ich drží –
+    /// výsledky platia, kým sa filter nezmení), inak sa vypýtajú (`v`).
+    fn otvor_nahodny(&mut self, v: &mut VysledokS3) {
+        self.hladanie = None;
+        let filtre = orchidea_tv::s3::FiltreNahodneho::z_nastavenia(&self.nastavenie_nahodneho());
+        let kluc = filtre.kluc_zasobnika();
+        let mut kn = orchidea_tv::s3::KniznicaS3::nahodneho(self.stupnica, filtre.clone());
+        match self.posledne_navrhy.as_ref().filter(|n| n.0 == kluc) {
+            Some((_, tituly, z_kolkych, opakuju_sa)) => {
+                let _ = kn.udalost(orchidea_tv::s3::UdalostKniznice::Navrhy {
+                    tituly: tituly.clone(),
+                    z_kolkych: *z_kolkych,
+                    opakuju_sa: *opakuju_sa,
+                });
+            }
+            None => {
+                let _ = kn.udalost(orchidea_tv::s3::UdalostKniznice::StavNahodneho(
+                    orchidea_tv::s3::StavNahodneho::Hladam,
+                ));
+                v.prikazy.push(PrikazS3::NahodneNavrhy { filtre: Box::new(filtre), vynechat: Vec::new() });
+            }
+        }
+        self.otvor(ObrazovkaS3::Kniznica(Box::new(kn)), v);
+        self.ziadosti(v, false);
+    }
+
+    /// **H172 (bod 3b):** ďalšie (iné) návrhy na obrazovke Náhodný výber – „Hľadám…“ a príkaz vláknu.
+    fn dalsie_navrhy(&mut self, v: &mut VysledokS3) {
+        let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka else { return };
+        if !kn.je_nahodny() {
+            return;
+        }
+        let filtre = kn.filtre_nahodneho_vyberu().cloned().unwrap_or_default();
+        let vynechat = kn.id_poloziek();
+        let _ = kn
+            .udalost(orchidea_tv::s3::UdalostKniznice::StavNahodneho(orchidea_tv::s3::StavNahodneho::Hladam));
+        v.prikazy.push(PrikazS3::NahodneNavrhy { filtre: Box::new(filtre), vynechat });
+        v.krok = KrokS3::Kresli;
     }
 
     /// **H121:** uložené filtre náhodného výberu (riadok nastavenia; bez nich prázdny).
@@ -8076,7 +8397,21 @@ impl RelaciaS3 {
             A::DoZoznamu(_) => v.zaznam.push("S3: do zoznamu – zatiaľ nezapojené".into()),
             // C (dohoda s F/A 7494692826): náhodný výber v knižnici – H95: filter knižnice serveru bez zmeny, titul
             // potom otvorí `SpravaS3::Nahodny`
-            A::Nahodny(f) => v.prikazy.push(PrikazS3::Nahodny(f)),
+            A::Nahodny(f) => {
+                v.prikazy.push(PrikazS3::Nahodny(f));
+                // H172 (3f): panel sa zavrel bez prekreslenia – obraz s panelom nesmie ostať platný (H62)
+                v.krok = KrokS3::Kresli;
+            }
+            // H172: návrhy náhodného výberu (Ďalšie návrhy, Zobraziť návrhy, zmena filtrov) – obrazovka už ukazuje
+            // „Hľadám…“ a panel je zavretý → prekresliť hneď (3f), vynechať tituly na obrazovke
+            A::NahodneNavrhy { filtre, dalsie } => {
+                let vynechat = match &self.obrazovka {
+                    ObrazovkaS3::Kniznica(k) if dalsie => k.id_poloziek(),
+                    _ => Vec::new(),
+                };
+                v.prikazy.push(PrikazS3::NahodneNavrhy { filtre, vynechat });
+                v.krok = KrokS3::Kresli;
+            }
         }
     }
 
@@ -8344,6 +8679,22 @@ impl RelaciaS3 {
             }
             match o.prikaz {
                 // C 1235af3: zameranie späť do obsahu – obsah znova s rámikom (aj ten, ktorý pôjde do zásobníka)
+                // H172 (bod 3b): OK na Náhodnom výbere – nové (iné) návrhy, zameranie ostáva v menu (ďalšie OK = ďalšie
+                // tituly, do mriežky ▶); prvé otvorenie návrhy vypýta samo
+                Some(PrikazMenu::Otvor(p @ orchidea_tv::s3::PolozkaNavigacie::NahodnyVyber)) => {
+                    let uz_otvoreny = matches!(&self.obrazovka, ObrazovkaS3::Kniznica(k) if k.je_nahodny());
+                    // obrazovka, ktorá ide do zásobníka, so zameraním (návrat Späť) – ako pri inej časti menu
+                    if !uz_otvoreny {
+                        self.obsah_aktivny(true);
+                    }
+                    self.otvor_z_panela(p, &mut v);
+                    if uz_otvoreny {
+                        self.dalsie_navrhy(&mut v);
+                    }
+                    self.obsah_aktivny(false);
+                    self.menu.nastav_aktivnu(p);
+                    v.krok = KrokS3::Kresli;
+                }
                 Some(PrikazMenu::Otvor(p)) => {
                     self.menu.zameraj(false);
                     self.obsah_aktivny(true);
@@ -8489,6 +8840,7 @@ impl RelaciaS3 {
     fn aktivna_polozka(&self) -> orchidea_tv::s3::PolozkaNavigacie {
         use orchidea_tv::s3::{PolozkaNavigacie as P, Zalozka};
         match &self.obrazovka {
+            ObrazovkaS3::Kniznica(k) if k.je_nahodny() => P::NahodnyVyber,
             ObrazovkaS3::Kniznica(k) if k.zoznam().is_some() => P::MojeZoznamy,
             ObrazovkaS3::Kniznica(k) => match k.zalozka() {
                 Zalozka::Filmy => P::Filmy,
@@ -8588,46 +8940,17 @@ impl RelaciaS3 {
                 self.cakaju_nastavenia = true;
                 v.prikazy.push(PrikazS3::Nastavenia);
             }
-            // H121 (vlastník 8. 12.): náhodný výber z ľavého menu podľa uložených filtrov – druh podľa toho, odkiaľ
-            // sa volá: z Filmov filmy, zo Seriálov seriály, inak oba (vlákno pýta každý druh zvlášť)
-            P::NahodnyVyber => {
-                let druh = match &self.obrazovka {
-                    ObrazovkaS3::Kniznica(k) if k.zoznam().is_none() => match k.zalozka() {
-                        Zalozka::Filmy => Some(lyra_s3::DruhPolozky::Film),
-                        Zalozka::Serialy => Some(lyra_s3::DruhPolozky::Serial),
-                        Zalozka::Hladat => None,
-                    },
-                    _ => None,
-                };
-                let meno = match &druh {
-                    Some(lyra_s3::DruhPolozky::Film) => "filmy",
-                    Some(_) => "seriály",
-                    None => "filmy aj seriály",
-                };
-                let f = orchidea_tv::s3::filter_nahodneho(&self.nastavenie_nahodneho(), druh);
-                v.zaznam.push(format!(
-                    "S3: náhodný výber z menu – {meno} (filtrov {})",
-                    [&f.zaner, &f.krajina, &f.jazyk_zvuku, &f.jazyk_titulkov]
-                        .iter()
-                        .filter(|x| x.is_some())
-                        .count()
-                ));
-                v.prikazy.push(PrikazS3::Nahodny(Box::new(f)));
-            }
-            // H121: panel filtrov náhodného výberu – v knižnici na obrazovke (Filmy, Seriály), inak vo Filmoch
+            // H172 (vlastník 9. 12., body 3a–c): Náhodný výber je obrazovka (nie akcia ani panel nad Filmami) –
+            // posledné návrhy tých istých filtrov, inak nové; druh je filter (Všetko / Film / Seriál), nie obrazovka
+            P::NahodnyVyber => self.otvor_nahodny(v),
+            // H172: podpoložka Filtre – panel filtrov na obrazovke Náhodný výber (pozadie: návrhy, nie Filmy)
             P::FiltreNahodneho => {
-                let v_kniznici = matches!(&self.obrazovka,
-                    ObrazovkaS3::Kniznica(k) if k.zoznam().is_none() && kluc_zalozky(k.zalozka()).is_some());
-                if !v_kniznici {
-                    self.hladanie = None;
-                    let kn = self.nova_kniznica(Zalozka::Filmy);
-                    self.otvor(ObrazovkaS3::Kniznica(Box::new(kn)), v);
-                    self.kniznica_z_pamate = true;
-                    self.ziadosti(v, false);
+                let nahodny = matches!(&self.obrazovka, ObrazovkaS3::Kniznica(k) if k.je_nahodny());
+                if !nahodny {
+                    self.otvor_nahodny(v);
                 }
-                let t = self.nastavenie_nahodneho();
                 if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka {
-                    let _ = kn.otvor_filtre_nahodneho(&t);
+                    let _ = kn.otvor_filtre_nahodneho();
                 }
             }
             // vlastník 7. 12.: zoznamy zo služby sledovania (S3 ich len zobrazuje)
@@ -8964,6 +9287,37 @@ impl RelaciaS3 {
             }
             // Filmy: náhodný titul → detail ako OK na karte (H95: len keď je knižnica ešte na obrazovke); nič →
             // hlásenie v knižnici (C `UdalostKniznice::NahodnyNic`) – len pás hlavičky
+            // H172: návrhy náhodného výberu – relácia ich drží (návrat na obrazovku); na obrazovke len pre tie isté
+            // filtre (staršia odpoveď po zmene filtra sa zahodí)
+            SpravaS3::NahodneNavrhy { kluc, tituly, z_kolkych, opakuju_sa } => {
+                self.posledne_navrhy = Some((kluc.clone(), tituly.clone(), z_kolkych, opakuju_sa));
+                if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
+                    && kn.je_nahodny()
+                    && kn.filtre_nahodneho_vyberu().map(|f| f.kluc_zasobnika()).as_deref()
+                        == Some(kluc.as_str())
+                {
+                    let a = kn.udalost(orchidea_tv::s3::UdalostKniznice::Navrhy {
+                        tituly,
+                        z_kolkych,
+                        opakuju_sa,
+                    });
+                    self.akcia(a, &mut v);
+                    self.ziadosti(&mut v, false);
+                }
+            }
+            SpravaS3::NahodneStav { kluc, stav } => {
+                if self.posledne_navrhy.as_ref().is_some_and(|n| n.0 == kluc) {
+                    self.posledne_navrhy = None;
+                }
+                if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
+                    && kn.je_nahodny()
+                    && kn.filtre_nahodneho_vyberu().map(|f| f.kluc_zasobnika()).as_deref()
+                        == Some(kluc.as_str())
+                {
+                    let a = kn.udalost(orchidea_tv::s3::UdalostKniznice::StavNahodneho(stav));
+                    self.akcia(a, &mut v);
+                }
+            }
             SpravaS3::Nahodny(Some(id)) => {
                 // H121: náhodný výber je v ľavom menu – detail z každej obrazovky s menu (domov, knižnica, zoznamy)
                 if self.s_menu() {
@@ -9325,7 +9679,7 @@ impl RelaciaS3 {
         let o = self.menu.udalost(UdalostMenu::Pokoj);
         let Some(PrikazMenu::Nahlad(p)) = o.prikaz else { return v };
         v.zaznam.push(format!("S3: náhľad menu – {p:?}"));
-        if !matches!(p, P::Domov | P::Filmy | P::Serialy | P::MojeZoznamy) {
+        if !matches!(p, P::Domov | P::Filmy | P::Serialy | P::MojeZoznamy | P::NahodnyVyber) {
             // (iné časti potrebny_pokoj nedá) – menu späť na otvorenú časť
             let a = self.aktivna_polozka();
             self.menu.nastav_aktivnu(a);
@@ -12584,7 +12938,14 @@ mod skusky {
         r.kluc(Kluc::Dole);
         assert_eq!(r.pokoj().prikazy, vec![PrikazS3::Zoznamy]);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)) && r.spat.len() == 1 && r.menu.v_menu());
-        // Hľadať (klávesnica), Nastavenia, Odhlásiť (dolná skupina) a prepínač – bez náhľadu
+        // H172: Náhodný výber je časť s náhľadom – obrazovka Náhodný výber (návrhy sa vypýtajú), zameranie v menu
+        r.kluc(Kluc::Dole);
+        assert_eq!((r.menu.zamerana(), r.potrebny_pokoj()), (Some(P::NahodnyVyber), Some(POKOJ_MENU_MS)));
+        let v = r.pokoj();
+        assert!(v.prikazy.iter().any(|p| matches!(p, PrikazS3::NahodneNavrhy { .. })), "{:?}", v.prikazy);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Kniznica(k) if k.je_nahodny()) && r.spat.len() == 1);
+        assert!(r.menu.v_menu());
+        // Filtre (akcia), Hľadať (klávesnica), Nastavenia, Odhlásiť (dolná skupina) a prepínač – bez náhľadu
         for _ in 0..r.menu.pocet() {
             r.kluc(Kluc::Dole);
             assert_eq!(r.potrebny_pokoj(), None, "{:?}", r.menu.zamerana());
@@ -16424,7 +16785,6 @@ mod skusky {
             }
             vsetko
         };
-        let prikazy = |vs: &[VysledokS3]| vs.iter().flat_map(|v| v.prikazy.clone()).collect::<Vec<_>>();
         let zanrov = || log.lock().unwrap().iter().filter(|x| x.1 == "/api/v1/genres").count();
         let ma = |p: &[PrikazS3], f: &dyn Fn(&lyra_s3::FilterPoloziek) -> bool| {
             p.iter().any(|p| matches!(p, PrikazS3::Polozky(x) if f(x)))
@@ -16491,67 +16851,81 @@ mod skusky {
         assert!(log.lock().unwrap().iter().any(|x| x.1.starts_with("/api/v1/items?")
             && x.1.contains("genre=Akcia")
             && x.1.contains("sort=year")));
-        let nahodny = |p: &[PrikazS3]| {
+        let nahodne = |p: &[PrikazS3]| {
             p.iter()
                 .find_map(|p| match p {
-                    PrikazS3::Nahodny(f) => Some((**f).clone()),
+                    PrikazS3::NahodneNavrhy { filtre, vynechat } => {
+                        Some(((**filtre).clone(), vynechat.clone()))
+                    }
                     _ => None,
                 })
-                .expect("náhodný výber")
+                .expect("návrhy náhodného výberu")
         };
-        // H121: Náhodný výber z ľavého menu vo Filmoch – filmy, filtre náhodného výberu (zatiaľ žiadne – nie filtre
-        // knižnice), bez zoradenia a strany → titul → detail
+        // H172 (3a–c, 9): Náhodný výber z ľavého menu – obrazovka Náhodný výber (nie Filmy), filtre zatiaľ žiadne
+        // (druh Všetko), návrhy zo servera (zber kandidátov – strana 200) → mriežka návrhov
         let mut v = VysledokS3::nic();
         r.otvor_z_panela(P::NahodnyVyber, &mut v);
-        let f = nahodny(&v.prikazy);
-        assert_eq!(
-            (f.druh.as_deref(), f.zaner.as_deref(), f.triedenie.as_deref(), f.limit),
-            (Some("movie"), None, None, None)
-        );
+        let (f, vynechat) = nahodne(&v.prikazy);
+        assert_eq!(f, orchidea_tv::s3::FiltreNahodneho::default());
+        assert!(vynechat.is_empty());
+        assert_eq!(r.aktivna_polozka(), P::NahodnyVyber);
         let vs = tok(&mut r, v);
-        assert!(prikazy(&vs).contains(&PrikazS3::Polozka("k1".into())), "{:?}", prikazy(&vs));
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)), "náhodný titul otvorený");
+        let ObrazovkaS3::Kniznica(k) = &r.obrazovka else { panic!("Náhodný výber") };
+        assert!(k.je_nahodny() && k.pocet() == 1, "{:?}", k.stav_nahodneho());
+        assert!(vs.iter().flat_map(|v| &v.zaznam).any(|z| z.starts_with("S3: náhodný výber – druh=vsetko")));
+        assert!(
+            log.lock().unwrap().iter().any(|x| x.1.starts_with("/api/v1/items?")
+                && x.1.contains("limit=200")
+                && !x.1.contains("kind=")),
+            "Všetko = filmy aj seriály jedným dotazom"
+        );
+        // OK na Náhodnom výbere v menu (3b): ďalšie návrhy, zameranie ostáva v menu – nie „Nový zoznam“
+        let v = r.kluc(Kluc::Ponuka);
+        tok(&mut r, v);
+        assert_eq!(r.menu.zamerana(), Some(P::NahodnyVyber), "menu na otvorenej časti");
+        let v = r.kluc(Kluc::Ok);
+        let (_, vynechat) = nahodne(&v.prikazy);
+        assert_eq!(vynechat, ["k1"], "ďalšie návrhy bez titulov na obrazovke");
+        assert!(r.menu.v_menu(), "zameranie ostáva v menu");
+        tok(&mut r, v);
         let v = r.kluc(Kluc::Spat);
         tok(&mut r, v);
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Kniznica(_)));
-        // Filtre náhodného výberu (podpoložka menu): Žáner → Drama – riadok `nahodny` sa uloží hneď, knižnica bez
-        // zmeny
+        // Filtre náhodného výberu (podpoložka menu): panel na obrazovke Náhodný výber; Žáner → Drama – riadok
+        // `nahodny` sa uloží hneď (v2) a zásobník sa začne plniť vopred
         let mut v = VysledokS3::nic();
         r.otvor_z_panela(P::FiltreNahodneho, &mut v);
-        let ObrazovkaS3::Kniznica(k) = &r.obrazovka else { panic!("Filmy") };
-        assert!(k.panel_nahodneho());
+        let ObrazovkaS3::Kniznica(k) = &r.obrazovka else { panic!("Náhodný výber") };
+        assert!(k.je_nahodny() && k.panel_nahodneho());
         tok(&mut r, v);
+        r.kluc(Kluc::Dole);
         r.kluc(Kluc::Ok);
         r.kluc(Kluc::Dole);
         r.kluc(Kluc::Dole);
         let v = r.kluc(Kluc::Ok);
-        assert_eq!(ulozene(&v.prikazy), ["nahodny v1;g=Drama"]);
+        assert_eq!(ulozene(&v.prikazy), ["nahodny v2;d=vsetko;g=Drama;n=10"]);
+        assert!(v.prikazy.iter().any(|p| matches!(p, PrikazS3::NahodneVopred(_))), "{:?}", v.prikazy);
         assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::Polozky(_))), "{:?}", v.prikazy);
         tok(&mut r, v);
-        // posledný riadok panela: Vybrať náhodný titul (žáner Drama – server nič) → hlásenie v knižnici
-        for _ in 0..4 {
-            r.kluc(Kluc::Dole);
-        }
-        let v = r.kluc(Kluc::Ok);
-        let f = nahodny(&v.prikazy);
-        assert_eq!((f.druh.as_deref(), f.zaner.as_deref()), (Some("movie"), Some("Drama")));
-        let vs = tok(&mut r, v);
-        assert!(vs.iter().flat_map(|v| &v.zaznam).any(|z| z == "S3: náhodný výber – nič nenájdené"));
-        assert!(!prikazy(&vs).iter().any(|p| matches!(p, PrikazS3::Polozka(_))));
-        assert!(vs.iter().any(|v| matches!(v.krok, KrokS3::KresliOblast { .. })), "hlásenie – len výrez");
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Kniznica(_)));
-        // z Domova: filmy aj seriály (druh nie je) s uloženými filtrami náhodného výberu
+        // Späť (možnosti → riadky), Späť (panel zavretý, iné filtre) → nové návrhy: žáner Drama – server nič
+        r.kluc(Kluc::Spat);
+        let v = r.kluc(Kluc::Spat);
+        let (f, _) = nahodne(&v.prikazy);
+        assert_eq!(f.zanre, ["Drama"]);
+        assert_eq!(v.krok, KrokS3::Kresli, "panel zavretý a „Hľadám…“ hneď (3f)");
+        tok(&mut r, v);
+        let ObrazovkaS3::Kniznica(k) = &r.obrazovka else { panic!("Náhodný výber") };
+        assert_eq!(k.stav_nahodneho(), orchidea_tv::s3::StavNahodneho::Nic);
+        // z Domova späť na Náhodný výber: posledné návrhy tých istých filtrov ostali (bez novej otázky)? – po „nič“
+        // sa pýta znova
         let mut v = VysledokS3::nic();
         r.otvor_z_panela(P::Domov, &mut v);
         tok(&mut r, v);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
         let mut v = VysledokS3::nic();
         r.otvor_z_panela(P::NahodnyVyber, &mut v);
-        let f = nahodny(&v.prikazy);
-        assert_eq!((f.druh.as_deref(), f.zaner.as_deref()), (None, Some("Drama")));
-        assert!(v.zaznam.iter().any(|z| z == "S3: náhodný výber z menu – filmy aj seriály (filtrov 1)"));
+        let (f, _) = nahodne(&v.prikazy);
+        assert_eq!(f.zanre, ["Drama"], "uložené filtre náhodného výberu");
         tok(&mut r, v);
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
         let v = r.kluc(Kluc::Domov);
         assert!(ulozene(&v.prikazy).is_empty());
         let (mut r, p) = RelaciaS3::nova(stupnica(), 1.0);
@@ -16561,11 +16935,11 @@ mod skusky {
         let ObrazovkaS3::Kniznica(k) = &r.obrazovka else { panic!("Filmy") };
         assert_eq!(k.nastavenie_kniznice(), "v1;t=year;g=Akcia");
         tok(&mut r, v);
-        assert_eq!(r.nastavenie_nahodneho(), "v1;g=Drama", "filtre náhodného výberu z karty");
+        assert_eq!(r.nastavenie_nahodneho(), "v2;d=vsetko;g=Drama;n=10", "filtre náhodného výberu z karty");
         drop(tx);
         assert_eq!(
             nacitaj_nastavenie_kniznice(&m).as_deref(),
-            Some("serialy v1;t=title;h=1;a=0\nfilmy v1;t=year;g=Akcia\nnahodny v1;g=Drama\n")
+            Some("serialy v1;t=title;h=1;a=0\nfilmy v1;t=year;g=Akcia\nnahodny v2;d=vsetko;g=Drama;n=10\n")
         );
         let _ = fs::remove_dir_all(&d);
     }
