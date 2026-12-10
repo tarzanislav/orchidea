@@ -58,6 +58,9 @@ pub enum MeranieKarty {
     Bezi(u64),
     /// Súvislé čítanie MB/s a náhodné čítania 4 KB za sekundu.
     Hotovo(f64, f64),
+    /// H187 (O3, d5 kontroly H189): ako [`MeranieKarty::Hotovo`], ale prevzaté zo značky na USB kľúči (zmerané skôr
+    /// pri tejto verzii) – na obrazovke a v zázname označené, nie ako čerstvé meranie.
+    Prevzate(f64, f64),
     /// Karta dlho neodpovedá – pri koľkých MB sa meranie zastavilo.
     Zaseknute(u64),
     /// Chyba systému pri čítaní.
@@ -668,13 +671,22 @@ pub fn nakresli_s_opisom(
             (String::new(), TLMENY)
         } else {
             match s.meranie_karty {
-                MeranieKarty::Hotovo(mb, iops) => (
+                MeranieKarty::Hotovo(mb, iops) | MeranieKarty::Prevzate(mb, iops) => (
                     format!(
-                        "· {} {} MB/s · {} {}/s",
+                        "· {} {} MB/s · {} {}/s{}",
                         j.t("čítanie", "čtení", "read"),
                         j.cislo(*mb, 1),
                         j.t("náhodne", "náhodně", "random 4K"),
-                        iops.round()
+                        iops.round(),
+                        if matches!(s.meranie_karty, MeranieKarty::Prevzate(..)) {
+                            j.t(
+                                " (zo značky – zmerané skôr pri tejto verzii)",
+                                " (ze značky – změřeno dříve u této verze)",
+                                " (from marker – measured earlier with this version)",
+                            )
+                        } else {
+                            ""
+                        }
                     ),
                     TLMENY,
                 ),
@@ -1039,6 +1051,21 @@ mod skusky {
 
     fn podiel_textu(p: &Platno) -> f64 {
         p.body.iter().filter(|&&b| b != POZADIE).count() as f64 / p.body.len() as f64
+    }
+
+    /// H187 (d5 kontroly H189): rýchlosť prevzatá zo značky na kľúči je v opise obrazovky (záznam) označená.
+    #[test]
+    fn h187_rychlost_zo_znacky_oznacena() {
+        let pismo = Pismo::stonka();
+        let s = supis();
+        let opis = |m: &MeranieKarty| {
+            let st = Stav { meranie_karty: m, ..stav(&s, Some(45.0)) };
+            nakresli_s_opisom(&pismo, 1280, 720, &st, Jazyk::Sk).1.join("\n")
+        };
+        let cerstve = opis(&MeranieKarty::Hotovo(22.4, 1830.0));
+        let prevzate = opis(&MeranieKarty::Prevzate(22.4, 1830.0));
+        assert!(cerstve.contains("22,4 MB/s") && !cerstve.contains("zo značky"), "{cerstve}");
+        assert!(prevzate.contains("22,4 MB/s") && prevzate.contains("zo značky"), "{prevzate}");
     }
 
     #[test]

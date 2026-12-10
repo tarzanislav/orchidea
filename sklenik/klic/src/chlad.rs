@@ -804,7 +804,7 @@ fn scsi_pod(adresar: &Path, hlbka: u32, v: &mut Vec<PathBuf>) {
 /// R159: USB úložisko spí medzi zápismi (uspanie jadra po `oneskorenie_ms` bez práce) alebo bdie (`spat` =
 /// false – pôvodne). Nastaví zariadenie USB aj disk SCSI na ňom. Vráti mená nastavených zariadení USB.
 pub fn nastav_spanok_usb(koren: &Path, spat: bool, oneskorenie_ms: u32) -> Vec<String> {
-    nastav_spanok_usb_okrem(koren, spat, oneskorenie_ms, None).0
+    nastav_spanok_usb_okrem(koren, spat, oneskorenie_ms, None, None).0
 }
 
 /// O2 (H187): disky (`sda` …) na zariadení USB – adresáre `block/<disk>` pod jeho diskami SCSI.
@@ -831,20 +831,25 @@ pub fn usb_zariadenie_disku(koren: &Path, disk: &str) -> Option<String> {
 
 /// R159 + **O2 (H187):** ako [`nastav_spanok_usb`], ale zariadenie USB s diskom `bdie_disk` (spúšťací USB kľúč)
 /// bdie aj pri `spat` – 9. 12. 2026 sa spúšťací kľúč 02 X96 po uspaní pri prvom prístupe merania nespamätal (H184);
-/// ostatné USB úložiská spia ďalej. Vráti (mená nastavených zariadení USB, meno zariadenia, ktoré pri `spat` bdie ako
-/// spúšťací kľúč).
+/// ostatné USB úložiská spia ďalej. **D3 (kontrola H189):** spúšťací kľúč sa pozná aj podľa zariadenia USB
+/// `bdie_zariadenie` (cesta v /sys, napr. `1-2`) – po resete sa kľúč znova ohlási s novým diskom (`sdb`), kým stará
+/// `sda` drží pripojenie. Vráti (mená nastavených zariadení USB, meno zariadenia, ktoré pri `spat` bdie ako spúšťací
+/// kľúč).
 pub fn nastav_spanok_usb_okrem(
     koren: &Path,
     spat: bool,
     oneskorenie_ms: u32,
     bdie_disk: Option<&str>,
+    bdie_zariadenie: Option<&str>,
 ) -> (Vec<String>, Option<String>) {
     let mut mena = Vec::new();
     let mut bdie = None;
     for z in usb_ulozisko(koren) {
         let mut ciele = vec![z.clone()];
         scsi_pod(&z, 4, &mut ciele);
-        let spustaci = spat && bdie_disk.is_some_and(|d| disky_usb(&ciele[1..]).iter().any(|x| x == d));
+        let spustaci = spat
+            && (bdie_zariadenie.is_some_and(|b| z.file_name().is_some_and(|m| m == b))
+                || bdie_disk.is_some_and(|d| disky_usb(&ciele[1..]).iter().any(|x| x == d)));
         let mut ok = true;
         for c in &ciele {
             let _ = fs::write(c.join("power/autosuspend_delay_ms"), oneskorenie_ms.to_string());
@@ -1514,7 +1519,7 @@ mod skusky {
         assert_eq!(usb_zariadenie_disku(&k, "sda").as_deref(), Some("1-2"));
         assert_eq!(usb_zariadenie_disku(&k, "sdb").as_deref(), Some("1-3"));
         assert_eq!(usb_zariadenie_disku(&k, "mmcblk0"), None);
-        let (mena, bdie) = nastav_spanok_usb_okrem(&k, true, 2000, Some("sda"));
+        let (mena, bdie) = nastav_spanok_usb_okrem(&k, true, 2000, Some("sda"), None);
         assert_eq!((mena, bdie.as_deref()), (vec!["1-2".to_string(), "1-3".to_string()], Some("1-2")));
         assert_eq!(
             (control(&d.join("1-2")), control(&disk_a)),
@@ -1529,12 +1534,24 @@ mod skusky {
         assert_eq!(cas_spanku_usb(&k, Some("1-2")), Some((900, 100)), "len kľúč, ktorý spí");
         assert_eq!(cas_spanku_usb(&k, None), Some((1800, 200)));
         // štart z karty SD (alebo usb_kluc_spi=ano): spia všetky ako pred H187
-        let (_, bdie) = nastav_spanok_usb_okrem(&k, true, 2000, None);
+        let (_, bdie) = nastav_spanok_usb_okrem(&k, true, 2000, None, None);
         assert_eq!((bdie, control(&d.join("1-2")), control(&disk_a)), (None, "auto".into(), "auto".into()));
-        let (_, bdie) = nastav_spanok_usb_okrem(&k, true, 2000, Some("mmcblk0"));
+        let (_, bdie) = nastav_spanok_usb_okrem(&k, true, 2000, Some("mmcblk0"), None);
         assert_eq!((bdie, control(&d.join("1-2"))), (None, "auto".into()));
+        // D3 (H189): kľúč 1-2 sa po resete znova ohlásil s diskom sdb (stará sda drží pripojenie) – bdie podľa
+        // zariadenia USB, nie podľa mena disku
+        fs::rename(disk_a.join("block/sda"), disk_a.join("block/sdb")).unwrap();
+        let (_, bdie) = nastav_spanok_usb_okrem(&k, true, 2000, Some("sda"), None);
+        assert_eq!((bdie, control(&d.join("1-2"))), (None, "auto".into()), "len podľa disku by kľúč zaspal");
+        let (_, bdie) = nastav_spanok_usb_okrem(&k, true, 2000, Some("sda"), Some("1-2"));
+        assert_eq!(
+            (bdie.as_deref(), control(&d.join("1-2")), control(&disk_a), control(&d.join("1-3"))),
+            (Some("1-2"), "on".into(), "on".into(), "auto".into())
+        );
+        assert_eq!(usb_zariadenie_disku(&k, "sda"), None, "stará sda už nie je na kľúči");
+        fs::rename(disk_a.join("block/sdb"), disk_a.join("block/sda")).unwrap();
         // pôvodné periférie: bdie všetko, spúšťací kľúč sa nehlási zvlášť
-        let (mena, bdie) = nastav_spanok_usb_okrem(&k, false, 2000, Some("sda"));
+        let (mena, bdie) = nastav_spanok_usb_okrem(&k, false, 2000, Some("sda"), Some("1-2"));
         assert_eq!((mena.len(), bdie), (2, None));
         assert_eq!((control(&d.join("1-3")), control(&disk_b)), ("on".into(), "on".into()));
         let _ = fs::remove_dir_all(&k);

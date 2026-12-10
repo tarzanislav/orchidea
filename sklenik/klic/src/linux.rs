@@ -91,14 +91,18 @@ fn spustaci_usb_disk(n: &Option<(String, NastavenieZariadenia)>) -> Option<Strin
 }
 
 /// R159 + **O2 (H187):** spánok USB úložísk podľa periférií (`spat`) – spúšťací USB kľúč bdie, kým `usb_kluc_spi=ano`
-/// v SKLENIK.TXT nevráti jeho spánok. Vráti (nastavené zariadenia USB, zariadenie spúšťacieho kľúča, ktoré bdie).
+/// v SKLENIK.TXT nevráti jeho spánok. D3 (H189): kľúč sa pozná podľa disku z nastavenia aj podľa zariadenia USB
+/// `kluc_usb` (napr. `1-2`) – po resete sa môže ohlásiť ako `sdb`. Vráti (nastavené zariadenia USB, zariadenie
+/// spúšťacieho kľúča, ktoré bdie).
 fn nastav_usb_uloziska(
     spat: bool,
     n: &Option<(String, NastavenieZariadenia)>,
+    kluc_usb: Option<&str>,
 ) -> (Vec<String>, Option<String>) {
     let spi_kluc = n.as_ref().is_some_and(|(_, n)| n.usb_kluc_spi == Some(true));
     let bdie = crate::usb_kluc::disk_bdie(spustaci_usb_disk(n).as_deref(), spi_kluc);
-    chlad::nastav_spanok_usb_okrem(Path::new("/"), spat, USB_SPANOK_MS, bdie.as_deref())
+    let zariadenie = bdie.as_ref().and(kluc_usb);
+    chlad::nastav_spanok_usb_okrem(Path::new("/"), spat, USB_SPANOK_MS, bdie.as_deref(), zariadenie)
 }
 
 /// H86: riadok prehrávača od hostiteľa (Domov, skúška A6) pre chladné prehrávanie – zmena do denníka aj zberaču
@@ -1781,36 +1785,39 @@ fn spusti_meranie(u: Ulozisko, meranie: Arc<Mutex<MeranieKarty>>) {
         std::thread::sleep(Duration::from_secs(3));
         // H187 (O3): USB kľúč najprv jemne zobudiť – 1 sektor, potom pauza; až potom 64 MB a záznamy (záznamy čakajú
         // na koniec merania karty). Značka rýchlosti len pre USB kľúč – karty SD sa merajú ako doteraz.
+        // d2 (H189): stav „meria sa“ už pred zobudením – stráž „meranie karty stojí“ (20 s) pokryje aj zobudenie a
+        // čítanie značky
+        nastav(MeranieKarty::Bezi(0));
         let usb = u.meno.starts_with("sd");
         let mut znacka: Option<(zaznam::Nosic, String)> = None;
         if usb {
-            zobud_usb_kluc(&u.meno);
+            let Some(ms) = zobud_usb_kluc(&u.meno) else {
+                // neodpovedá – meranie rýchlosti by len čakalo; riadok zberaču poslalo zobudenie
+                nastav(MeranieKarty::Chyba("USB kľúč pred meraním neodpovedá".into()));
+                return;
+            };
             let nosic = zaznam::Nosic {
                 oddiel: format!("{}1", u.meno),
                 popis: "USB kľúč".into(),
                 skratka: "USB".into(),
             };
             let seriove = zaznam::seriove_cislo().unwrap_or_else(|| "-".into());
-            if let Some(kluc) = crate::usb_kluc::kluc_rychlosti(&seriove, crate::VERZIA, &u.meno, u.bajtov) {
-                // H187 (O3): rýchlosť kľúča (čítanie 64 MB) raz za verziu – inak hodnota z tohto merania
-                let zmerane = zaznam::znacka_merani(&nosic, crate::usb_kluc::SUBOR_RYCHLOSTI, None)
+            let kluc = crate::usb_kluc::kluc_rychlosti(&seriove, crate::VERZIA, &u.meno, u.bajtov);
+            // H187 (O3): rýchlosť kľúča (čítanie 64 MB) raz za verziu – inak hodnota zo značky
+            let zmerane = kluc.as_deref().and_then(|k| {
+                zaznam::znacka_merani(&nosic, crate::usb_kluc::SUBOR_RYCHLOSTI, None)
                     .ok()
                     .flatten()
-                    .and_then(|t| crate::usb_kluc::rychlost_z_textu(&t, &kluc));
-                if let Some((mbs, iops)) = zmerane {
-                    nastav(MeranieKarty::Hotovo(mbs, iops));
-                    // aj zberaču (raz za štart) – overenie O3 v denníku servera
-                    hlas_aj_zberacu(&format!(
-                        "karta {}: čítanie {mbs:.1} MB/s, náhodne 4 KB {iops:.0}/s – zmerané už pri tejto verzii, 64 MB \
-                         sa znova nečíta (H187)",
-                        u.meno
-                    ));
-                    return;
-                }
-                znacka = Some((nosic, kluc));
+                    .and_then(|t| crate::usb_kluc::rychlost_z_textu(&t, k))
+            });
+            // d4 (H189): zobudenie a rýchlosť jedným riadkom zberaču (menej budení čipu siete)
+            hlas_aj_zberacu(&crate::usb_kluc::riadok_zobudenia(&u.meno, ms, zmerane));
+            if let Some((mbs, iops)) = zmerane {
+                nastav(MeranieKarty::Prevzate(mbs, iops));
+                return;
             }
+            znacka = kluc.map(|k| (nosic, k));
         }
-        nastav(MeranieKarty::Bezi(0));
         hlas(&format!("meriam rýchlosť karty {}", u.meno));
         match zmeraj_kartu(&format!("/dev/{}", u.meno), u.bajtov, &|mb| nastav(MeranieKarty::Bezi(mb))) {
             Ok(v) => {
@@ -1837,27 +1844,22 @@ fn spusti_meranie(u: Ulozisko, meranie: Arc<Mutex<MeranieKarty>>) {
 
 /// **H187 (O3):** jemné zobudenie USB kľúča pred prvým veľkým prístupom merania – zabudne vyrovnávaciu pamäť disku
 /// (inak by čítanie kľúč neoslovilo), prečíta 1 sektor a počká [`crate::usb_kluc::PAUZA_PO_ZOBUDENI`]. 9. 12. 2026 sa
-/// spúšťací kľúč 02 X96 stratil pri prvom prístupe merania po 10 min spánku (H184). Len čítanie; riadok aj zberaču.
-fn zobud_usb_kluc(disk: &str) {
+/// spúšťací kľúč 02 X96 stratil pri prvom prístupe merania po 10 min spánku (H184). Len čítanie. Vráti čas čítania
+/// sektora (ms); `None` = kľúč neodpovedá (riadok hneď aj zberaču).
+fn zobud_usb_kluc(disk: &str) -> Option<u128> {
     let t = Instant::now();
     let vysledok = fs::File::open(format!("/dev/{disk}")).and_then(|f| {
         sys::zabudni_v_pamati(&f);
         let mut sektor = [0u8; 512];
         f.read_exact_at(&mut sektor, 0)
     });
-    // aj zberaču (raz za meranie, v tej istej chvíli ako „meranie spustené“ – čip siete je hore aj tak)
-    match vysledok {
-        Ok(()) => hlas_aj_zberacu(&format!(
-            "USB kľúč {disk}: zobudený pred meraním (1 sektor za {} ms) – meranie o {:.1} s (H187)",
-            t.elapsed().as_millis(),
-            crate::usb_kluc::PAUZA_PO_ZOBUDENI.as_secs_f64()
-        )),
-        Err(e) => hlas_aj_zberacu(&format!(
-            "USB kľúč {disk}: pred meraním neodpovedá ({e}) – po {} ms (H187)",
-            t.elapsed().as_millis()
-        )),
+    let ms = t.elapsed().as_millis();
+    if let Err(e) = vysledok {
+        hlas_aj_zberacu(&format!("USB kľúč {disk}: pred meraním neodpovedá ({e}) – po {ms} ms (H187)"));
+        return None;
     }
     std::thread::sleep(crate::usb_kluc::PAUZA_PO_ZOBUDENI);
+    Some(ms)
 }
 
 /// Stlačená pamäť zram na zariadeniach s ≤ 1 GB RAM (R94): stránky, ktoré sa práve nepoužívajú, sa stlačia
@@ -2934,7 +2936,8 @@ pub fn spusti() {
                             nosice = None;
                             // O2 (H187): úspora USB bežala bez nastavenia – spúšťací kľúč teraz bdie
                             if tv && periferie_teraz == Some(true) && !usb_spanok_zakazany {
-                                (usb_nastavene, usb_kluc_bdie) = nastav_usb_uloziska(true, &nastavenie);
+                                (usb_nastavene, usb_kluc_bdie) =
+                                    nastav_usb_uloziska(true, &nastavenie, kmsg.kluc_usb.as_deref());
                                 usb_spanok_od =
                                     chlad::cas_spanku_usb(Path::new("/"), usb_kluc_bdie.as_deref());
                             }
@@ -3131,7 +3134,8 @@ pub fn spusti() {
                 // nový USB kľúč tiež spí medzi zápismi (R159) – spúšťací nie (O2, H187); nové zariadenia stromu USB
                 // tiež (R191)
                 if tv && periferie_teraz == Some(true) {
-                    (usb_nastavene, usb_kluc_bdie) = nastav_usb_uloziska(!usb_spanok_zakazany, &nastavenie);
+                    (usb_nastavene, usb_kluc_bdie) =
+                        nastav_usb_uloziska(!usb_spanok_zakazany, &nastavenie, kmsg.kluc_usb.as_deref());
                     if novinka(&nastavenie, "usb_strom") && usb_strom_po_starte && !usb_strom_hybrid {
                         usb_strom = chlad::nastav_spanok_usb_stromu(Path::new("/"), true);
                     }
@@ -3169,7 +3173,8 @@ pub fn spusti() {
                 {
                     kmsg.kluc_usb = Some(u);
                 }
-                for t in jadro_usb.prijmi(std::mem::take(&mut kmsg.usb_problemy), Instant::now()) {
+                let zahodene = std::mem::take(&mut kmsg.usb_zahodene);
+                for t in jadro_usb.prijmi(std::mem::take(&mut kmsg.usb_problemy), zahodene, Instant::now()) {
                     hlas_aj_zberacu(&t);
                 }
                 if let Some(d) = spustaci.as_deref()
@@ -3950,7 +3955,8 @@ pub fn spusti() {
             if periferie_teraz != Some(r.periferie) {
                 let p = r.periferie;
                 // R159; O2 (H187): spúšťací USB kľúč bdie
-                (usb_nastavene, usb_kluc_bdie) = nastav_usb_uloziska(p && !usb_spanok_zakazany, &nastavenie);
+                (usb_nastavene, usb_kluc_bdie) =
+                    nastav_usb_uloziska(p && !usb_spanok_zakazany, &nastavenie, kmsg.kluc_usb.as_deref());
                 // R191: celý strom USB (klávesnica, myš, čip siete, rozbočovače) spí, keď sa nič nedeje
                 if novinka(&nastavenie, "usb_strom") {
                     // R239: Odroid 27. 11. – USB kľúč za rozbočovačom VL817 sa pri štarte vôbec neohlásil; strom
@@ -4583,9 +4589,9 @@ pub fn spusti() {
                     usb_spanok_zakazany = true;
                     usb_spanok_od = None;
                     usb_nastavene = chlad::nastav_spanok_usb(Path::new("/"), false, USB_SPANOK_MS);
-                    usb_kluc_bdie = None;
-                    // H187 (O1): aj zberaču (raz za štart – potom už úložisko nespí)
-                    hlas_aj_zberacu("USB úložisko: zápis zlyhal počas úspory – do konca behu bdie");
+                    // H187 (O1): aj zberaču (raz za štart – potom už úložisko nespí); D2 (H189): ak spúšťací kľúč bdel
+                    // (O2), príčina nie je jeho uspanie – text to povie a riadok „bdie (spúšťací kľúč …)“ ostáva
+                    hlas_aj_zberacu(&crate::usb_kluc::riadok_zapis_zlyhal(usb_kluc_bdie.as_deref()));
                 }
             }
             let up = uptime().unwrap_or(0.0);
@@ -5877,6 +5883,8 @@ struct Hlasenia {
     kluc_usb: Option<String>,
     /// H187 (O1): riadky jadra o problémoch USB a SCSI pre zberač (hlavná slučka ich odoberá s obmedzením).
     usb_problemy: Vec<String>,
+    /// d1 (H189): koľko takých riadkov sa do radu nezmestilo (búrka) – do súhrnu „ďalších N“.
+    usb_zahodene: u32,
 }
 
 impl Hlasenia {
@@ -5896,6 +5904,7 @@ impl Hlasenia {
             uroven: if model.contains("Raspberry Pi") { 3 } else { 4 },
             kluc_usb: None,
             usb_problemy: Vec::new(),
+            usb_zahodene: 0,
         }
     }
 
@@ -5920,10 +5929,12 @@ impl Hlasenia {
                         self.sd_chyby_citania.push(disk);
                     }
                     // H187 (O1): problémy USB kľúča a diskov SCSI – zberaču aj bez kľúča (systém beží z RAM)
-                    if let Some(r) = crate::usb_kluc::riadok_jadra(&zaznam, self.kluc_usb.as_deref())
-                        && self.usb_problemy.len() < crate::usb_kluc::NAJVIAC_V_RADE
-                    {
-                        self.usb_problemy.push(r);
+                    if let Some(r) = crate::usb_kluc::riadok_jadra(&zaznam, self.kluc_usb.as_deref()) {
+                        if self.usb_problemy.len() < crate::usb_kluc::NAJVIAC_V_RADE {
+                            self.usb_problemy.push(r);
+                        } else {
+                            self.usb_zahodene = self.usb_zahodene.saturating_add(1);
+                        }
                     }
                     if let Some(h) = hlasenie_obrazu(&zaznam) {
                         if self.obraz.len() >= 160 {

@@ -1216,6 +1216,21 @@ mod skusky {
             (None, Some(false), Some("ano"), Some(true), Some(false), 0),
             "R199: pokus raz na každom zariadení"
         );
+        // H187 (d10 kontroly H189): aj najdlhšie nastavenie (meno a sieť 32 znakov, kľúč zberača, rola) sa zmestí do
+        // miesta pre SKLENIK.TXT v obraze (`zaplaty_nastavenia`: text + nový riadok) – každý nový prepínač ho míňa
+        let miesto = include_bytes!("../../boot/sklenik.txt").len();
+        let najdlhsie = Nastavenie {
+            meno: Some("a".repeat(32)),
+            wifi: Some("W".repeat(32)),
+            wifi_heslo: Some("h".repeat(63)),
+            jazyk: Some("sk-sk".into()),
+            meranie: Some(true),
+            zberac: Some([0xab; 32]),
+            rola: Some(ROLY.iter().max_by_key(|r| r.len()).unwrap().to_string()),
+        }
+        .text();
+        assert!(najdlhsie.len() < miesto, "SKLENIK.TXT {} B, miesto {miesto} B", najdlhsie.len());
+        assert_eq!(NastavenieZariadenia::z_textu(&najdlhsie).1, Vec::<String>::new());
         // H187 (O2): spúšťací USB kľúč predvolene bdie; `usb_kluc_spi=ano` vráti spánok
         assert_eq!(z.usb_kluc_spi, Some(false));
         assert_eq!(NastavenieZariadenia::z_textu("meno=x\n").0.usb_kluc_spi, None);
