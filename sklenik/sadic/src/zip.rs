@@ -565,16 +565,35 @@ fn zapis_na_druhy<D: Read + Write + Seek>(
         }
         _ => w.write_all(&dalsie[i - vybrane.len()].1),
     })?;
-    // kontrola čítaním: obsah každého súboru z disku musí mať CRC-32 ako v ZIP-e (H182: ako v zozname obrazu)
+    // kontrola čítaním: obsah každého súboru z disku musí mať CRC-32 ako v ZIP-e (H182: ako v zozname obrazu a navyše
+    // bajt po bajte so súborom obrazu)
     let mut kus = vec![0u8; 4 << 20];
+    let mut zdroj = Vec::new();
     for (i, p) in vybrane.iter().enumerate() {
         let mut crc = Crc32::novy();
         let mut zostava = p.dlzka();
+        let mut v_obraze = match p {
+            ZdrojDruheho::Obraz(o) => Some(o.posun),
+            ZdrojDruheho::Zip(_) => None,
+        };
         disk.seek(SeekFrom::Start(posuny[i])).map_err(|e| e.to_string())?;
         while zostava > 0 {
             let n = zostava.min(kus.len() as u64) as usize;
             disk.read_exact(&mut kus[..n])
                 .map_err(|e| format!("{}: kontrola čítaním: {e}", p.do_spravy()))?;
+            if let (Some(od), Some(f)) = (v_obraze.as_mut(), f.as_mut()) {
+                zdroj.resize(n, 0);
+                f.seek(SeekFrom::Start(*od))
+                    .and_then(|_| f.read_exact(&mut zdroj))
+                    .map_err(|e| format!("{}: čítanie obrazu: {e}", p.do_spravy()))?;
+                if zdroj[..] != kus[..n] {
+                    return Err(format!(
+                        "{}: na disku je iný obsah než v obraze – karta môže byť poškodená",
+                        p.do_spravy()
+                    ));
+                }
+                *od += n as u64;
+            }
             crc.pridaj(&kus[..n]);
             zostava -= n as u64;
             hotovo += n as u64;

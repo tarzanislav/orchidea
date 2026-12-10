@@ -935,7 +935,29 @@ mod skusky {
             );
             assert_eq!(na_karte.as_ref(), Some(d), "{c}");
         }
-        drop((f, g, karta2));
+        drop(karta2);
+        std::fs::remove_file(k.join("karta2.img")).unwrap();
+        // poškodený obraz na PC (zmenený bajt obrazu Debianu) – zápis na kartu to odhalí (CRC-32 zo zoznamu)
+        {
+            let mut w = std::fs::OpenOptions::new().write(true).open(&so.cesta).unwrap();
+            w.seek(SeekFrom::Start(sqfs_v_obraze.posun + 1000)).unwrap();
+            w.write_all(&[sqfs[1000] ^ 0x55]).unwrap();
+        }
+        let mut karta3 = karta_s("karta3.img");
+        karta3.write_all(&prvy).unwrap();
+        let v3 = crate::zip::druhy_oddiel_s_hybridom(
+            &mut karta3,
+            KARTA / 512,
+            0x1820_0003,
+            &so.cesta,
+            &[],
+            t,
+            &mut |_, _| {},
+            &mut |d| d.sync_all(),
+        );
+        let e = v3.hybrid.unwrap().unwrap_err();
+        assert!(e.contains("CRC-32") && e.contains("debian13-arm64.sqfs"), "{e}");
+        drop((f, g, karta3));
         let _ = std::fs::remove_dir_all(&k);
     }
 
