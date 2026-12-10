@@ -3319,6 +3319,8 @@ pub fn spusti() {
                         nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
                     );
                     crate::zber::zapni(k, identita_zberaca(&model, n));
+                    // H198: dôvod riadeného reštartu z karty zberaču (raz)
+                    crate::aktualizacia::dovod_restartu_po_starte();
                     // H33: zavádzacie súbory RPi po sieti – stav skúšobného štartu (tryboot), prepínač
                     crate::zavadzanie::pri_starte(
                         nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
@@ -4488,8 +4490,11 @@ pub fn spusti() {
                     posledna_aktivita.elapsed(),
                 ));
                 // A8 (4. 12. 2026): Vypnúť na Domove – v ďalšom kroku ako nečinnosť (vyššie: vypnutý obraz, CEC)
-                // H196 D3: Domov žiada riadený reštart – opustený prehrávač v stave D drží obrazovku a dekodér
-                if let Some(d) = tv_domov.vezmi_restart() {
+                // H196 D3, H198 N1: opustený prehrávač v stave D drží obrazovku a dekodér – rozhoduje správca (aj keď
+                // Domov medzitým skončil)
+                if let Some(d) =
+                    tv_domov.restart_po_opusteni(Instant::now(), crate::tv_obrazovka::proces_zije)
+                {
                     crate::aktualizacia::riadeny_restart(&d);
                 }
                 if tv_domov.vezmi_vypnut() {
