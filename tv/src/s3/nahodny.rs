@@ -258,9 +258,9 @@ impl FiltreNahodneho {
     }
 
     /// Meno hodnoty na obrazovke (jazyk menom, ostatné ako sú).
-    pub fn meno_hodnoty(r: RiadokNahodneho, h: &str) -> String {
+    pub fn meno_hodnoty(j: Jazyk, r: RiadokNahodneho, h: &str) -> String {
         match r {
-            RiadokNahodneho::JazykZvuku | RiadokNahodneho::JazykTitulkov => super::meno_jazyka(h),
+            RiadokNahodneho::JazykZvuku | RiadokNahodneho::JazykTitulkov => super::meno_jazyka(j, h),
             _ => h.to_string(),
         }
     }
@@ -272,7 +272,7 @@ impl FiltreNahodneho {
             RiadokNahodneho::Pocet => self.pocet.to_string(),
             r => match self.hodnoty_riadku(r) {
                 Some(v) if !v.is_empty() => {
-                    v.iter().map(|h| Self::meno_hodnoty(r, h)).collect::<Vec<_>>().join(", ")
+                    v.iter().map(|h| Self::meno_hodnoty(j, r, h)).collect::<Vec<_>>().join(", ")
                 }
                 _ => texty::text(j, "s3.kniznica.f.vsetky").to_string(),
             },
@@ -282,6 +282,16 @@ impl FiltreNahodneho {
     /// **Riadok zvolených filtrov** pod nadpisom obrazovky (bod 3a): „žiadny filter“ alebo „Film · Žáner – Horor,
     /// Thriller · Jazyk zvuku – Čeština“.
     pub fn zhrnutie(&self, j: Jazyk) -> String {
+        self.zhrnutie_s(j, false)
+    }
+
+    /// **Nález H181 D3:** kratšie zhrnutie, keď sa celé nezmestí ani do dvoch riadkov – z každého filtra prvá
+    /// hodnota a počet ďalších („Žáner – Horor +2“).
+    pub fn zhrnutie_kratke(&self, j: Jazyk) -> String {
+        self.zhrnutie_s(j, true)
+    }
+
+    fn zhrnutie_s(&self, j: Jazyk, kratke: bool) -> String {
         if self.bez_filtra() {
             return texty::text(j, "s3.nahodny.ziadny_filter").to_string();
         }
@@ -295,9 +305,15 @@ impl FiltreNahodneho {
             RiadokNahodneho::JazykZvuku,
             RiadokNahodneho::JazykTitulkov,
         ] {
-            if self.pocet_hodnot(r) > 0 {
-                casti.push(format!("{} – {}", texty::text(j, r.kluc()), self.text_riadku(j, r)));
+            let n = self.pocet_hodnot(r);
+            if n == 0 {
+                continue;
             }
+            let hodnota = match self.hodnoty_riadku(r).and_then(|v| v.first()) {
+                Some(h) if kratke && n > 1 => format!("{} +{}", Self::meno_hodnoty(j, r, h), n - 1),
+                _ => self.text_riadku(j, r),
+            };
+            casti.push(format!("{} – {hodnota}", texty::text(j, r.kluc())));
         }
         casti.join(" · ")
     }
@@ -397,6 +413,11 @@ mod skusky {
         f.prepni(RiadokNahodneho::Zaner, "Thriller");
         f.prepni(RiadokNahodneho::JazykZvuku, "cs");
         assert_eq!(f.zhrnutie(Jazyk::Sk), "Film · Žáner – Horor, Thriller · Jazyk zvuku – Čeština");
+        // H181 D3: kratšie zhrnutie – prvá hodnota a počet ďalších
+        f.prepni(RiadokNahodneho::JazykZvuku, "en");
+        assert_eq!(f.zhrnutie_kratke(Jazyk::Sk), "Film · Žáner – Horor +1 · Jazyk zvuku – Čeština +1");
+        f.prepni(RiadokNahodneho::JazykZvuku, "en");
+        assert_eq!(FiltreNahodneho::default().zhrnutie_kratke(Jazyk::Sk), "žiadny filter");
         f.prepni(RiadokNahodneho::Zaner, "Horor");
         assert_eq!(f.zanre, ["Thriller"]);
         let h = f.hodnoty();

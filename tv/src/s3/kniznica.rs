@@ -348,6 +348,8 @@ struct Rozlozenie {
     /// pás záložiek: horný okraj a výška tlačidiel
     hlavicka_y: f32,
     hlavicka_h: f32,
+    /// **H181 D3:** riadky zhrnutia filtrov pod hlavičkou (Náhodný výber – najviac 2 riadky malým písmom; inak 0)
+    zhrnutie_h: f32,
     /// pole hľadania a kláves (len pri hľadaní)
     pole: Obdlznik,
     klaves: (f32, f32),
@@ -477,6 +479,25 @@ pub(crate) fn mriezka_plagatov(st: &StupnicaTv, mriezka: Obdlznik) -> MriezkaPla
     MriezkaPlagatov { stlpcov, karta_w, karta_h, stlpec_w: sirka_pri(stlpcov).max(karta_w), rad_h }
 }
 
+/// **H181 D3:** výška riadku zhrnutia filtrov Náhodného výberu (malé písmo).
+fn riadok_zhrnutia(st: &StupnicaTv) -> f32 {
+    (HORE - DOLE) * st.popis.velkost + st.rozmer(4.0)
+}
+
+/// **H181 D3:** zhrnutie filtrov do riadkov šírky `w` – zalomené medzi filtrami („ · “), dlhý filter aj vnútri.
+fn riadky_zhrnutia(k: &Kreslic, text: &str, w: f32, rez: Rez) -> Vec<String> {
+    let mut riadky: Vec<String> = Vec::new();
+    for cast in text.split(" · ") {
+        let spolu = riadky.last().map(|r| format!("{r} · {cast}"));
+        match spolu {
+            Some(t) if k.sirka(&t, rez) <= w => *riadky.last_mut().expect("posledný riadok") = t,
+            _ if k.sirka(cast, rez) <= w => riadky.push(cast.to_string()),
+            _ => riadky.extend(prvky_tv::zalom(k, cast, w, rez)),
+        }
+    }
+    riadky
+}
+
 /// Hlavička knižnice (záložky, triedenie): `(y, výška)` – spoločné pre rozloženie a [`mriezka_kniznice`].
 fn hlavicka(st: &StupnicaTv) -> (f32, f32) {
     let r = |b: f32| st.rozmer(b);
@@ -579,6 +600,7 @@ impl KniznicaS3 {
             roz: Rozlozenie {
                 hlavicka_y: 0.0,
                 hlavicka_h: 0.0,
+                zhrnutie_h: 0.0,
                 pole: Obdlznik::novy(0.0, 0.0, 0.0, 0.0),
                 klaves: (0.0, 0.0),
                 klaves_mg: 0.0,
@@ -621,6 +643,8 @@ impl KniznicaS3 {
         let mut k = KniznicaS3::nova(st, Zalozka::Filmy);
         k.rezim_nahodny = true;
         k.nahodne = Some(filtre);
+        // H181 D3: miesto pre riadky zhrnutia filtrov pod hlavičkou
+        k.rozloz();
         k.pripravena = None;
         k.caka = None;
         k.koniec = true;
@@ -897,7 +921,7 @@ impl KniznicaS3 {
                     vec![(None, texty::text(j, "s3.nahodny.vsetky_zrusit").to_string(), zvolene.is_empty())];
                 v.extend(hodnoty.into_iter().map(|h| {
                     let zvolena = zvolene.contains(&h);
-                    (Some(h.clone()), FiltreNahodneho::meno_hodnoty(r, &h), zvolena)
+                    (Some(h.clone()), FiltreNahodneho::meno_hodnoty(j, r, &h), zvolena)
                 }));
                 v
             }
@@ -968,7 +992,13 @@ impl KniznicaS3 {
         let st = self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let (hlavicka_y, hlavicka_h) = hlavicka(&st);
-        let mut hore = hlavicka_y + hlavicka_h + r(32.0);
+        // H181 D3: Náhodný výber – pod hlavičkou dva riadky zhrnutia filtrov (miesto stále – mriežka neskáče)
+        let zhrnutie_h = if self.rezim_nahodny && self.zoznam.is_none() {
+            r(8.0) + 2.0 * riadok_zhrnutia(&st)
+        } else {
+            0.0
+        };
+        let mut hore = hlavicka_y + hlavicka_h + zhrnutie_h + r(32.0);
         let dole = H - TV_AKCIA_Y;
         let (pole, klaves, klaves_mg, klaves_odstup, x0) = if self.zalozka == Zalozka::Hladat {
             let pole_h = r(72.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(24.0));
@@ -999,6 +1029,7 @@ impl KniznicaS3 {
         self.roz = Rozlozenie {
             hlavicka_y,
             hlavicka_h,
+            zhrnutie_h,
             pole,
             klaves,
             klaves_mg,
@@ -1069,7 +1100,7 @@ impl KniznicaS3 {
             0.0,
             self.roz.hlavicka_y - 16.0,
             self.stupnica.sirka_plochy,
-            self.roz.hlavicka_h + 32.0,
+            self.roz.hlavicka_h + self.roz.zhrnutie_h + 32.0,
         )
     }
 
@@ -1093,7 +1124,8 @@ impl KniznicaS3 {
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
         let w = r(620.0).min((pravy(&self.stupnica) - self.lavy) * 0.62);
-        let y = ro.hlavicka_y + ro.hlavicka_h + r(16.0);
+        // H181 D3: pod riadkami zhrnutia filtrov (Náhodný výber) – zhrnutie sa pri zaškrtávaní mení nad panelom
+        let y = ro.hlavicka_y + ro.hlavicka_h + ro.zhrnutie_h + r(16.0);
         let rh = (HORE - DOLE) * st.text.velkost + r(28.0);
         (Obdlznik::novy(pravy(&self.stupnica) - w, y, w, H - TV_AKCIA_Y - y), rh, r(24.0))
     }
@@ -2290,9 +2322,9 @@ impl KniznicaS3 {
         }
     }
 
-    /// **H172:** hlavička Náhodného výberu: nadpis vľavo, vpravo pilulky **Ďalšie návrhy** a **Filtre:** so
-    /// zhrnutím zvolených filtrov **malým písmom** („žiadny filter“ – bod 3a); dlhé zhrnutie sa skráti, pri úzkej
-    /// ploche bez nadpisu.
+    /// **H172:** hlavička Náhodného výberu: nadpis vľavo, vpravo pilulky **Ďalšie návrhy** a **Filtre**. **Nález
+    /// H181 D3** (bod 3a – „malé písmo“): zvolené filtre v samostatnom riadku pod nadpisom malým písmom v druhej
+    /// farbe („žiadny filter“); dlhé zhrnutie v dvoch riadkoch, až potom kratšie („Horor +2“) a výpustka.
     fn kresli_hlavicku_nahodneho(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
@@ -2302,37 +2334,29 @@ impl KniznicaS3 {
         let okraj = r(24.0);
         let pravy_ = pravy(&self.stupnica);
         let zaklad = zakladna_v_strede(y, h, st.text);
-        let zaklad_male = zakladna_v_strede(y, h, st.popis);
         let filtre = self.nahodne.clone().unwrap_or_default();
         // pilulka Ďalšie návrhy (ikona a text)
         let dalsie = texty::text(j, "s3.nahodny.dalsie");
         let ik = (st.text.velkost * 0.8).round();
         let w_dalsie = okraj + ik + r(12.0) + k.sirka(dalsie, st.text) + okraj;
-        // pilulka Filtre: tučne „Filtre:“ a zhrnutie malým písmom
-        let stitok = texty::text(j, "s3.kniznica.filtre_nadpis");
-        let medzera = k.sirka(" ", st.text).max(r(10.0)) + r(4.0);
-        let stitok_w = k.sirka(stitok, tucne);
-        let nadpis = texty::text(j, "s3.kniznica.nahodne");
-        let nadpis_w = k.sirka(nadpis, st.nadpis) + r(32.0);
-        let dostupne = pravy_ - self.lavy - w_dalsie - r(16.0);
-        let cele = filtre.zhrnutie(j);
-        let w_pre = |hw: f32| okraj + stitok_w + medzera + hw + okraj;
-        let s_nadpisom = nadpis_w + w_pre(k.sirka(&cele, st.popis).min(r(300.0))) <= dostupne;
-        let miesto = if s_nadpisom { dostupne - nadpis_w } else { dostupne };
-        let zhrnutie = skrat(k, &cele, miesto - w_pre(0.0), st.popis);
-        let w_filtre = w_pre(k.sirka(&zhrnutie, st.popis));
+        // pilulka Filtre (tučne)
+        let stitok = texty::text(j, "s3.kniznica.filtre");
+        let w_filtre = okraj + k.sirka(stitok, tucne) + okraj;
         let x_filtre = pravy_ - w_filtre;
-        let x_dalsie_ = x_filtre - r(16.0) - w_dalsie;
+        let x_dalsie = x_filtre - r(16.0) - w_dalsie;
+        let miesto = x_dalsie - r(24.0) - self.lavy;
         if let Some(hl) = self.hlasenie {
             // H172: hlásenie (Pridané do Obľúbených …) namiesto nadpisu do ďalšieho klávesu
-            let txt = skrat(k, texty::text(j, hl), x_dalsie_ - r(24.0) - self.lavy, st.text);
+            let txt = skrat(k, texty::text(j, hl), miesto, st.text);
             if txt.chars().any(|c| c != '…') {
                 k.text(&txt, self.lavy, zaklad, st.text, t.text);
             }
-        } else if s_nadpisom {
-            k.text(nadpis, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
+        } else {
+            let nadpis = skrat(k, texty::text(j, "s3.kniznica.nahodne"), miesto, st.nadpis);
+            if nadpis.chars().any(|c| c != '…') {
+                k.text(&nadpis, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
+            }
         }
-        let x_dalsie = x_filtre - r(16.0) - w_dalsie;
         let zamerany =
             |i: usize| self.aktivny && self.panel.is_none() && self.zona == ZonaKniznice::Hlavicka(i);
         let fill = |z: bool| {
@@ -2345,13 +2369,27 @@ impl KniznicaS3 {
         if zamerany(0) {
             prvky_tv::zameranie(k, t, x_dalsie, y, w_dalsie, h, h / 2.0);
         }
-        // Filtre: zhrnutie (index 1)
+        // Filtre (index 1)
         k.obdlznik(x_filtre, y, w_filtre, h, h / 2.0, fill(zamerany(1)));
         k.text(stitok, x_filtre + okraj, zaklad, tucne, t.text);
-        let farba = if filtre.bez_filtra() { t.text_druhy } else { t.text };
-        k.text(&zhrnutie, x_filtre + okraj + stitok_w + medzera, zaklad_male, st.popis, farba);
         if zamerany(1) {
             prvky_tv::zameranie(k, t, x_filtre, y, w_filtre, h, h / 2.0);
+        }
+        // riadok zvolených filtrov pod hlavičkou (najviac 2 riadky)
+        let w = pravy_ - self.lavy;
+        let mut riadky = riadky_zhrnutia(k, &filtre.zhrnutie(j), w, st.popis);
+        if riadky.len() > 2 {
+            riadky = riadky_zhrnutia(k, &filtre.zhrnutie_kratke(j), w, st.popis);
+        }
+        if riadky.len() > 2 {
+            let zvysok = riadky[1..].join(" · ");
+            riadky.truncate(1);
+            riadky.push(skrat(k, &zvysok, w, st.popis));
+        }
+        let rh = riadok_zhrnutia(st);
+        for (i, riadok) in riadky.iter().enumerate() {
+            let y0 = y + h + r(8.0) + i as f32 * rh;
+            k.text(riadok, self.lavy, zakladna_v_strede(y0, rh, st.popis), st.popis, t.text_druhy);
         }
     }
 

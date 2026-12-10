@@ -1499,8 +1499,18 @@ impl Klient {
         &mut self,
         z: &mut crate::kandidati::ZberKandidatov,
     ) -> Result<crate::kandidati::KrokZberu, Chyba> {
+        self.zber_krok_strana(z, crate::kandidati::STRANA_KANDIDATOV)
+    }
+
+    /// **H181 D1:** ako [`Self::zber_krok`], ale strana najviac `limit` titulov (zber na pozadí – kratšia požiadavka,
+    /// príkaz používateľa nečaká dlho).
+    pub fn zber_krok_strana(
+        &mut self,
+        z: &mut crate::kandidati::ZberKandidatov,
+        limit: u32,
+    ) -> Result<crate::kandidati::KrokZberu, Chyba> {
         use crate::kandidati::KrokZberu;
-        let Some(f) = z.dalsia_ziadost() else { return Ok(KrokZberu::Hotovo) };
+        let Some(f) = z.dalsia_ziadost_strana(limit) else { return Ok(KrokZberu::Hotovo) };
         let e = match self.polozky(&f) {
             Ok(s) => {
                 z.prijmi(&f, s);

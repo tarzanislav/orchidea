@@ -949,6 +949,12 @@ impl Drop for ZivaObrazovka {
     }
 }
 
+/// **H181 D1:** hrá film – akýkoľvek (S3, IPTV, LÝRA, aj hybrid): Domov nemá obrazovku (má ju prehrávač). Práca na
+/// pozadí (zber Náhodného výberu S3) vtedy nejde – chladný systém. Pred prvou obrazovkou Domova tiež `true`.
+pub(crate) fn hra_film() -> bool {
+    POTVRDENIE.obrazoviek.load(Ordering::SeqCst) == 0
+}
+
 /// Plocha obrazovky TV v bodoch (obrazovky C kreslia 1920 × 1080 v mierke režimu).
 const PLOCHA: (f32, f32) = (1920.0, 1080.0);
 

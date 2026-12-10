@@ -3937,13 +3937,69 @@ struct ZasobnikNahodneho {
 
 /// **H172:** Náhodný výber vo vlákne S3 – zásobníky (najviac [`crate::s3_nahodny::NAJVIAC_ZASOBNIKOV`], RAM),
 /// pamäť videných (z karty pri prvom použití), odklad zberu na pozadí po chybe.
-#[derive(Default)]
 struct NahodneVlakna {
     zasobniky: Vec<ZasobnikNahodneho>,
     videne: Option<crate::s3_nahodny::PamatVidenych>,
     videne_zmenene: bool,
     videne_zapisane: Option<Instant>,
     odklad: Option<Instant>,
+    /// **H181 d3:** chýb zberu za sebou (odklad rastie – [`crate::s3_nahodny::odklad_po_chybe`])
+    chyb_za_sebou: u32,
+    /// **H181 D2:** kľúč zásobníka, z ktorého sú návrhy na obrazovke (vopred ho nezahodí)
+    na_obrazovke: Option<String>,
+    /// **H181 D1:** pokoj pred krokom zberu na pozadí ([`crate::s3_nahodny::POKOJ_ZBERU`])
+    pokoj: Duration,
+    /// **H181 D1:** zber čaká pre teplo – riadok do záznamu raz, kým krabička nevychladne
+    v_teple: bool,
+    /// **H181 D1:** koniec posledného príkazu relácie (pokoj sa počíta od neho aj od jeho začiatku)
+    prikaz_hotovy: Option<Instant>,
+}
+
+impl Default for NahodneVlakna {
+    fn default() -> Self {
+        NahodneVlakna {
+            zasobniky: Vec::new(),
+            videne: None,
+            videne_zmenene: false,
+            videne_zapisane: None,
+            odklad: None,
+            chyb_za_sebou: 0,
+            na_obrazovke: None,
+            pokoj: crate::s3_nahodny::POKOJ_ZBERU,
+            v_teple: false,
+            prikaz_hotovy: None,
+        }
+    }
+}
+
+impl NahodneVlakna {
+    /// **H181 d15:** iný server (adresa, odhlásenie a nové párovanie) – zásobníky a odklad preč (id titulov a kurzory
+    /// patria starému serveru); pamäť videných ostáva.
+    fn zabudni_zasobniky(&mut self) {
+        self.zasobniky.clear();
+        self.na_obrazovke = None;
+        self.odklad = None;
+        self.chyb_za_sebou = 0;
+    }
+
+    /// **H181 d3:** chyba zberu (odpoveď aj pozadie) – odklad podľa `Retry-After`, inak rastúci po chybách za sebou.
+    fn chyba_zberu(&mut self, e: &lyra_s3::Chyba) -> Duration {
+        self.chyb_za_sebou = self.chyb_za_sebou.saturating_add(1);
+        let po = e.opakovat_po().unwrap_or_else(|| crate::s3_nahodny::odklad_po_chybe(self.chyb_za_sebou));
+        self.odklad = Some(Instant::now() + po);
+        po
+    }
+}
+
+/// **H181 D1:** prečo zber na pozadí teraz nejde.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrzdaZberu {
+    /// nie je čo zbierať alebo hrá film – čaká sa na príkaz (bez budenia)
+    Nic,
+    /// krabička je teplá – znova o [`crate::s3_nahodny::TEPLO_ZNOVA`]
+    Teplo,
+    /// pokoj alebo odklad po chybe – znova o tento čas
+    Cakaj(Duration),
 }
 
 /// Sekundy od 1970 (hodiny systému; pred SNTP 1970 – pamäť videných potom len v rámci behu).
@@ -4035,9 +4091,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 Ok(_) => {}
                 Err(e) => {
                     chyba = Some(druh_chyby(&e).to_string());
-                    if let Some(po) = e.opakovat_po() {
-                        self.nahodne.odklad = Some(Instant::now() + po);
-                    }
+                    // H181 d3: odklad zberu na pozadí aj pri chybe siete (nielen pri `Retry-After`)
+                    let _ = self.nahodne.chyba_zberu(&e);
                     break;
                 }
             }
@@ -4078,7 +4133,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let opakuju_sa =
             tituly.iter().any(|t| videne.vek(&t.id, teraz).is_some_and(|v| v < OKNO_VIDENYCH.as_secs()));
         (self.posli)(SpravaS3::Zaznam(format!(
-            "S3: náhodný výber – {popis} · kombinácií {} · zásobník {zdroj} · kandidátov {} (nevidených {nevidenych}) ·              návrhov {} · za {} ms (strán {}{}){}",
+            "S3: náhodný výber – {popis} · kombinácií {} · zásobník {zdroj} · kandidátov {} (nevidených {nevidenych}) \
+             · návrhov {} · za {} ms (strán {}{}){}",
             z.zber.kombinacii(),
             kandidati.len(),
             tituly.len(),
@@ -4087,11 +4143,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             if z.zber.hotovo() { ", hotovo" } else { "" },
             chyba.as_deref().map(|c| format!(" · chyba ({c})")).unwrap_or_default()
         )));
+        if chyba.is_none() && z.zber.stran() > stran_pred {
+            self.nahodne.chyb_za_sebou = 0;
+        }
         let sprava = if !tituly.is_empty() {
             if let Some(p) = self.nahodne.videne.as_mut() {
                 p.zapamataj(tituly.iter().map(|t| t.id.as_str()), teraz);
                 self.nahodne.videne_zmenene = true;
             }
+            self.nahodne.na_obrazovke = Some(kluc.clone());
             SpravaS3::NahodneNavrhy { kluc, tituly, z_kolkych: kandidati.len(), opakuju_sa }
         } else if chyba.is_some() && kandidati.is_empty() {
             SpravaS3::NahodneStav { kluc, stav: orchidea_tv::s3::StavNahodneho::Chyba }
@@ -4103,8 +4163,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         self.uloz_videne_nahodneho(false);
     }
 
-    /// **H172:** zásobník filtra vopred – len vznikne (strany dopĺňa [`Self::zber_na_pozadi`]).
+    /// **H172:** zásobník filtra vopred – len vznikne (strany dopĺňa [`Self::zber_na_pozadi`], najnovší prvý).
+    /// **H181 D2:** nedokončené zásobníky iných filtrov (medzistavy pri zaškrtávaní) preč – okrem toho, z ktorého
+    /// sú návrhy na obrazovke; hotové ostávajú (návrat k filtru bez servera).
     fn nahodne_vopred(&mut self, f: &orchidea_tv::s3::FiltreNahodneho) {
+        let kluc = f.kluc_zasobnika();
+        let na = self.nahodne.na_obrazovke.clone();
+        self.nahodne
+            .zasobniky
+            .retain(|z| z.zber.hotovo() || z.kluc == kluc || na.as_deref() == Some(z.kluc.as_str()));
         if let Ok(z) = self.zasobnik_nahodneho(f) {
             self.nahodne.zasobniky.push(z);
         }
@@ -4131,40 +4198,104 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
-    /// **H172:** jeden krok zberu na pozadí (vlákno nemá iný príkaz): prvý nedokončený zásobník, ak nehrá film
-    /// a neplatí odklad po chybe; `true` = krok bol (slučka hneď pozrie príkazy). Inak zapíše čakajúcu pamäť videných.
+    /// **H181 D1:** smie teraz krok zberu na pozadí? Nehrá žiadny film (ani IPTV či LÝRA), je čo zbierať, krabička
+    /// nie je teplá, neplatí odklad po chybe a od posledného príkazu relácie aj klávesu ovládača ubehol pokoj
+    /// [`crate::s3_nahodny::POKOJ_ZBERU`].
+    fn podmienky_zberu(&self) -> Result<(), BrzdaZberu> {
+        use crate::s3_nahodny::PLATNOST_ZASOBNIKA;
+        if self.film.is_some() || (self.hra_film)() {
+            return Err(BrzdaZberu::Nic);
+        }
+        if !self.nahodne.zasobniky.iter().any(|z| !z.zber.hotovo() && z.od.elapsed() < PLATNOST_ZASOBNIKA) {
+            return Err(BrzdaZberu::Nic);
+        }
+        if (self.teplo)() {
+            return Err(BrzdaZberu::Teplo);
+        }
+        let teraz = Instant::now();
+        if let Some(t) = self.nahodne.odklad.filter(|&t| teraz < t) {
+            return Err(BrzdaZberu::Cakaj(t - teraz));
+        }
+        let od_prikazu = self
+            .posledny_prikaz
+            .into_iter()
+            .chain(self.nahodne.prikaz_hotovy)
+            .max()
+            .map(|t| teraz.saturating_duration_since(t));
+        let pokoj = match (od_prikazu, (self.pokoj_klaves)()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        match pokoj {
+            Some(p) if p < self.nahodne.pokoj => Err(BrzdaZberu::Cakaj(self.nahodne.pokoj - p)),
+            _ => Ok(()),
+        }
+    }
+
+    /// **H181 D1:** o koľko zobudiť čakajúce vlákno na krok zberu (`None` = nebudiť – čaká sa na príkaz).
+    fn budenie_zberu(&self) -> Option<Duration> {
+        const NAJMENEJ: Duration = Duration::from_millis(50);
+        match self.podmienky_zberu() {
+            Ok(()) => Some(NAJMENEJ),
+            Err(BrzdaZberu::Nic) => None,
+            Err(BrzdaZberu::Teplo) => Some(crate::s3_nahodny::TEPLO_ZNOVA),
+            Err(BrzdaZberu::Cakaj(d)) => Some(d.max(NAJMENEJ)),
+        }
+    }
+
+    /// **H172:** jeden krok zberu na pozadí (vlákno nemá iný príkaz): **najnovší** nedokončený zásobník (H181 D2),
+    /// menšia strana ([`crate::s3_nahodny::STRANA_NA_POZADI`]), len keď to dovolia [`Self::podmienky_zberu`] (H181
+    /// D1 – film, teplo, pokoj, odklad); `true` = krok bol (slučka hneď pozrie príkazy). Inak zapíše čakajúcu pamäť
+    /// videných.
     fn zber_na_pozadi(&mut self) -> bool {
-        use crate::s3_nahodny::{ODKLAD_ZBERU, PLATNOST_ZASOBNIKA};
-        if self.film.is_some() || self.nahodne.odklad.is_some_and(|t| Instant::now() < t) {
-            return false;
+        use crate::s3_nahodny::{PLATNOST_ZASOBNIKA, STRANA_NA_POZADI};
+        match self.podmienky_zberu() {
+            Ok(()) => self.nahodne.v_teple = false,
+            Err(b) => {
+                if b == BrzdaZberu::Teplo && !self.nahodne.v_teple {
+                    self.nahodne.v_teple = true;
+                    (self.posli)(SpravaS3::Zaznam(
+                        "S3: náhodný výber – zber na pozadí čaká, krabička je teplá".into(),
+                    ));
+                }
+                self.uloz_videne_nahodneho(false);
+                return false;
+            }
         }
         let Some(i) = self
             .nahodne
             .zasobniky
             .iter()
-            .position(|z| !z.zber.hotovo() && z.od.elapsed() < PLATNOST_ZASOBNIKA)
+            .rposition(|z| !z.zber.hotovo() && z.od.elapsed() < PLATNOST_ZASOBNIKA)
         else {
             self.uloz_videne_nahodneho(false);
             return false;
         };
         let mut z = self.nahodne.zasobniky.remove(i);
+        let od = Instant::now();
         let vysledok = match self.klient() {
-            Some(k) => k.zber_krok(&mut z.zber).map(|_| ()),
+            Some(k) => k.zber_krok_strana(&mut z.zber, STRANA_NA_POZADI).map(|_| ()),
             None => Err(lyra_s3::Chyba::Nesparovane),
         };
         if let Err(e) = vysledok {
-            self.nahodne.odklad = Some(Instant::now() + e.opakovat_po().unwrap_or(ODKLAD_ZBERU));
+            let po = self.nahodne.chyba_zberu(&e);
             (self.posli)(SpravaS3::Zaznam(format!(
-                "S3: náhodný výber – zber na pozadí: chyba ({}), odklad",
-                druh_chyby(&e)
+                "S3: náhodný výber – zber na pozadí: chyba ({}), odklad {} s",
+                druh_chyby(&e),
+                po.as_secs()
             )));
-        } else if z.zber.hotovo() {
-            (self.posli)(SpravaS3::Zaznam(format!(
-                "S3: náhodný výber – zásobník hotový: kandidátov {}, strán {}, vyradených kombinácií {}",
-                z.zber.kandidati().len(),
-                z.zber.stran(),
-                z.zber.vyradenych()
-            )));
+        } else {
+            self.nahodne.chyb_za_sebou = 0;
+            if z.zber.hotovo() {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: náhodný výber – zásobník hotový: kandidátov {}, strán {}, vyradených kombinácií {} \
+                     (posledná strana za {} ms)",
+                    z.zber.kandidati().len(),
+                    z.zber.stran(),
+                    z.zber.vyradenych(),
+                    od.elapsed().as_millis()
+                )));
+            }
         }
         self.nahodne.zasobniky.insert(i, z);
         true
@@ -4736,6 +4867,10 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             } else {
                 v.prikaz(p);
             }
+            // H181 D1: pokoj pre zber na pozadí sa počíta od konca príkazu relácie (párovanie, plán trvajú)
+            if !z_fronty {
+                v.nahodne.prikaz_hotovy = Some(Instant::now());
+            }
             v.zaznam_tokenu();
         }
     })?;
@@ -4819,8 +4954,12 @@ struct VlaknoS3<M> {
     adresa_klienta: Option<String>,
     priecinok_s3: Option<PathBuf>,
     generacia_adresy: u64,
-    /// H71: krabička je teplá (predohrev nejde na server; H154 – ani detail vopred)
+    /// H71: krabička je teplá (predohrev nejde na server; H154 – ani detail vopred; H181 – ani zber na pozadí)
     teplo: fn() -> bool,
+    /// **H181 D1:** hrá film – akýkoľvek (S3, IPTV, LÝRA): Domov nemá obrazovku ([`crate::tv_obrazovka::hra_film`])
+    hra_film: fn() -> bool,
+    /// **H181 D1:** pokoj od posledného klávesu ovládača ([`crate::plagaty::pokoj`]; `None` = nevedno)
+    pokoj_klaves: fn() -> Option<Duration>,
     /// **H154:** detail vopred sa v teple vynechal – riadok do záznamu raz, kým krabička nevychladne
     detail_vopred_v_teple: bool,
     /// H71: posledný predohrev bez domova v pamäti a bez klienta (S3 nenastavené) – karta sa potom skúša najviac
@@ -4933,6 +5072,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             profil_overeny: None,
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
+            hra_film: if cfg!(test) { || false } else { crate::tv_obrazovka::hra_film },
+            pokoj_klaves: if cfg!(test) { || None } else { crate::plagaty::pokoj },
             detail_vopred_v_teple: false,
             hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
             poradie,
@@ -5642,10 +5783,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let token = budenie_tokenu(do_obnovy, self.obnova_tokenu_neskor, teraz);
             // odložené hlásenia priebehu (sieť) – na ich termín
             let priebeh = self.odlozene_priebehy.najblizsi(teraz);
-            let cakaj = match (token, priebeh) {
-                (Some(a), Some(b)) => a.min(b),
-                (Some(a), None) | (None, Some(a)) => a,
-                (None, None) => return rx.recv().ok(),
+            // H181 D1: krok zberu Náhodného výberu na pozadí – po pokoji, odklade alebo vychladnutí
+            let zber = self.budenie_zberu();
+            let cakaj = match [token, priebeh, zber].into_iter().flatten().min() {
+                Some(d) => d,
+                None => return rx.recv().ok(),
             };
             match rx.recv_timeout(cakaj) {
                 Ok(p) => return Some(p),
@@ -5655,6 +5797,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                         self.odlozene_priebehy_znova();
                     }
                     if token.is_none_or(|d| d > cakaj) {
+                        // slučka vlákna: bez príkazu → krok zberu (`Zije` sa nepočíta ako príkaz relácie)
+                        if zber.is_some_and(|d| d <= cakaj) {
+                            return Some(PrikazS3::Zije);
+                        }
                         continue;
                     }
                     // H163 (nález H159 D1): adresa zmenená počas spánku (telefón, PC) – klient starého servera preč,
@@ -5839,6 +5985,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         {
             self.klient = None;
             self.overenie_od = None;
+            // H181 d15: nové párovanie – zásobníky Náhodného výberu patria starému
+            self.nahodne.zabudni_zasobniky();
         }
         // bez klienta (domov v pamäti z karty – predohrev): adresa domova nie je známa – pamäť sa načíta znova
         if zmenena
@@ -5856,6 +6004,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             self.pamat_zoznamov.clear();
             self.verzie_zoznamov.clear();
             self.zoznamy_v_pamati = None;
+            // H181 d15: id titulov a kurzory zásobníkov patria starému serveru
+            self.nahodne.zabudni_zasobniky();
+            self.oblubene_servera = None;
             (self.posli)(SpravaS3::Zaznam(format!(
                 "S3: adresa servera zmenená mimo S3 (telefón, PC alebo Nastavenia){} – pamäť domova S3 zahodená, \
                  pripojenie nanovo",
@@ -5911,12 +6062,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         self.nahlady_znova |= self.nahlady_od.is_some_and(|t| t.elapsed() >= NAHLADY_ZNOVA_PO);
         // H95: nastavenie knižníc relácii (po stave – domov naň nečaká); z karty len prvýkrát
         let t = self.nastavenie_kniznice().to_string();
+        let nahodny = orchidea_tv::s3::FiltreNahodneho::z_nastavenia(
+            nastavenie_zalozky(&t, KLUC_NAHODNEHO).unwrap_or_default(),
+        );
         if !t.is_empty() {
             (self.posli)(SpravaS3::NastavenieKniznice(t));
         }
         // H99: strany knižnice z karty (raz za beh) – otvorenie Filmov potom z pamäte aj bez predohrevu
         if sparovane {
             self.kniznice_z_karty();
+            // H181 D4 (návrh H172 3.4): zásobník uložených filtrov Náhodného výberu vopred – strany až v pokoji,
+            // chlade a bez filmu (zber na pozadí); prvé návrhy potom z viacerých strán, nie z prvých 200 titulov
+            self.nahodne_vopred(&nahodny);
         }
     }
 
@@ -6375,6 +6532,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
                 // H71: domov odhláseného používateľa preč (RAM aj karta)
                 self.zabudni_domov(true);
+                // H181 d15: zásobníky Náhodného výberu patria odhlásenému (nové párovanie môže byť iný používateľ)
+                self.nahodne.zabudni_zasobniky();
+                self.oblubene_servera = None;
                 (self.posli)(SpravaS3::Zaznam("S3: odhlásené – adresa servera ostáva".into()));
                 self.stav();
             }
@@ -6574,6 +6734,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 self.adresa_klienta = None;
                 // H71: domov v RAM preč (kartu zmaže `zabudni`)
                 self.zabudni_domov(false);
+                // H181 d15: zásobníky Náhodného výberu patria zabudnutému serveru
+                self.nahodne.zabudni_zasobniky();
+                self.oblubene_servera = None;
                 if zabudni(&self.m).is_err() {
                     self.chyba("zabudni", "karta");
                 }
@@ -8109,7 +8272,8 @@ impl RelaciaS3 {
         {
             return;
         }
-        // H172: zásobník nových filtrov hneď na pozadí – kým sa panel zavrie, návrhy sú spravidla pripravené
+        // H172: zásobník nových filtrov vopred – strany až v pokoji 2 s (H181 D1); nedokončené medzistavy
+        // zaškrtávania vlákno zahodí, zbiera sa len najnovší filter (H181 D2)
         if let Some(f) = k.filtre_nahodneho_vyberu() {
             v.prikazy.push(PrikazS3::NahodneVopred(Box::new(f.clone())));
         }
@@ -9481,6 +9645,8 @@ impl RelaciaS3 {
             // H172: návrhy náhodného výberu – relácia ich drží (návrat na obrazovku); na obrazovke len pre tie isté
             // filtre (staršia odpoveď po zmene filtra sa zahodí)
             SpravaS3::NahodneNavrhy { kluc, tituly, z_kolkych, opakuju_sa } => {
+                // H181 d14 (H117): OK na návrhu otvorí detail hneď zo súhrnu ako vo Filmoch
+                crate::s3_detail::zamkni(&self.detail_hned.pamat).suhrny.vloz_vsetky(&tituly);
                 self.posledne_navrhy = Some((kluc.clone(), tituly.clone(), z_kolkych, opakuju_sa));
                 if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
                     && kn.je_nahodny()
@@ -17164,6 +17330,9 @@ mod skusky {
         let vs = tok(&mut r, v);
         let ObrazovkaS3::Kniznica(k) = &r.obrazovka else { panic!("Náhodný výber") };
         assert!(k.je_nahodny() && k.pocet() == 1, "{:?}", k.stav_nahodneho());
+        // H181 d14 (H117): súhrn návrhu v pamäti detailu – OK na karte otvorí detail hneď
+        let id = k.id_poloziek()[0].clone();
+        assert!(crate::s3_detail::zamkni(&r.detail_hned.pamat).suhrny.najdi(&id).is_some());
         assert!(vs.iter().flat_map(|v| &v.zaznam).any(|z| z.starts_with("S3: náhodný výber – druh=vsetko")));
         assert!(
             log.lock().unwrap().iter().any(|x| x.1.starts_with("/api/v1/items?")
@@ -19192,5 +19361,332 @@ mod skusky {
     fn h166_zabudni_priamo_so_zamkom() {
         let (vzkriesene, cakal) = h166_beh(false);
         assert!(!vzkriesene && cakal >= Duration::from_millis(500), "{cakal:?}");
+    }
+
+    // ------------------------------------------------- H181: zber Náhodného výberu na pozadí (nálezy D1–D4, d3, d15)
+
+    /// Záznam požiadaviek skúšobného servera H181 (čas, cesta s dotazom).
+    type ZaznamH181 = std::sync::Arc<std::sync::Mutex<Vec<(Instant, String)>>>;
+
+    /// Skúšobný server knižnice: `titulov` titulov (párne filmy, nepárne seriály), strana podľa `limit` a kurzora
+    /// (posun), oneskorenie strany; `chyba` 1 = chyba siete pri `/items`.
+    #[derive(Clone)]
+    struct ServerH181 {
+        log: ZaznamH181,
+        titulov: usize,
+        oneskorenie_ms: u64,
+        chyba: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl lyra_s3::Prenos for ServerH181 {
+        fn posli(
+            &mut self,
+            _: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            _: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            self.log.lock().unwrap().push((Instant::now(), url.cesta.clone()));
+            let ok = |telo: String| {
+                Ok(lyra_s3::Odpoved {
+                    hlavicka: orchidea_siet::http::Hlavicka {
+                        stav: 200,
+                        dovod: "OK".into(),
+                        polia: vec![("content-type".into(), "application/json".into())],
+                    },
+                    telo: Box::new(io::Cursor::new(telo.into_bytes())),
+                })
+            };
+            if url.cesta == "/api/v1/genres" {
+                return ok(r#"[{"name":"Akcia"}]"#.into());
+            }
+            let Some(q) = url.cesta.strip_prefix("/api/v1/items?") else { return ok("{}".into()) };
+            std::thread::sleep(Duration::from_millis(self.oneskorenie_ms));
+            if self.chyba.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                return Err(lyra_s3::Chyba::Siet {
+                    chyba: orchidea_siet::http::Chyba::Spojenie(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "skúška",
+                    )),
+                    odoslane: true,
+                });
+            }
+            let par =
+                |k: &str| q.split('&').find_map(|p| p.strip_prefix(&format!("{k}=")).map(str::to_string));
+            let od: usize = par("cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
+            let limit: usize = par("limit").and_then(|c| c.parse().ok()).unwrap_or(50);
+            let vsetky: Vec<usize> = (0..self.titulov)
+                .filter(|i| match par("kind").as_deref() {
+                    Some("movie") => i % 2 == 0,
+                    Some("series") => i % 2 == 1,
+                    _ => true,
+                })
+                .collect();
+            let strana: Vec<String> = vsetky
+                .iter()
+                .skip(od)
+                .take(limit)
+                .map(|i| {
+                    let k = if i % 2 == 0 { "movie" } else { "series" };
+                    format!(r#"{{"id":"t{i}","kind":"{k}","title":"Titul {i}","available":true}}"#)
+                })
+                .collect();
+            let dalsi =
+                if od + limit < vsetky.len() { format!(r#""{}""#, od + limit) } else { "null".into() };
+            ok(format!(r#"{{"items":[{}],"next_cursor":{dalsi}}}"#, strana.join(",")))
+        }
+    }
+
+    type SpravyH181 = std::sync::Arc<std::sync::Mutex<Vec<SpravaS3>>>;
+
+    fn sparuj_h181(meno: &str) -> (Priecinok, PathBuf) {
+        let d = docasny(meno);
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("z".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+                generacia: 0,
+            })
+            .unwrap();
+        (m, d)
+    }
+
+    fn vytvor_h181(
+        log: &ZaznamH181,
+        titulov: usize,
+        oneskorenie_ms: u64,
+        chyba: &std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) -> VytvorKlienta {
+        let (l, c) = (log.clone(), chyba.clone());
+        Box::new(move |a, _, ulozenie| {
+            let server = ServerH181 { log: l.clone(), titulov, oneskorenie_ms, chyba: c.clone() };
+            lyra_s3::Klient::novy(a, Box::new(server), ulozenie)
+        })
+    }
+
+    /// Vlákno S3 bez slučky (metódy priamo) nad skúšobným serverom H181.
+    fn vlakno_h181(
+        meno: &str,
+        titulov: usize,
+    ) -> (VlaknoS3<Priecinok>, ZaznamH181, SpravyH181, std::sync::Arc<std::sync::atomic::AtomicU32>, PathBuf)
+    {
+        let (m, d) = sparuj_h181(meno);
+        let log: ZaznamH181 = Default::default();
+        let chyba = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let spravy: SpravyH181 = Default::default();
+        let s2 = spravy.clone();
+        let v = VlaknoS3::novy(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor_h181(&log, titulov, 0, &chyba),
+            Box::new(move |s| s2.lock().unwrap().push(s)),
+            std::sync::Arc::new(|_: &str, _| {}),
+            std::sync::Arc::new(|_| {}),
+            Box::new(|| None),
+            PamatDomovaS3::default(),
+            PORADIE_JAZYKOV,
+            crate::s3_pamat::PamatKniznicS3::default(),
+        );
+        (v, log, spravy, chyba, d)
+    }
+
+    fn items_h181(l: &ZaznamH181) -> Vec<String> {
+        l.lock().unwrap().iter().filter(|x| x.1.starts_with("/api/v1/items?")).map(|x| x.1.clone()).collect()
+    }
+
+    fn zaznamy_h181(s: &SpravyH181) -> Vec<String> {
+        s.lock()
+            .unwrap()
+            .iter()
+            .filter_map(|x| if let SpravaS3::Zaznam(z) = x { Some(z.clone()) } else { None })
+            .collect()
+    }
+
+    /// **H181 D1:** zber na pozadí nejde v teple, počas filmu (aj IPTV či LÝRA – Domov bez obrazovky) ani bez pokoja
+    /// 2 s po príkaze relácie či klávese; potom menšia strana (100).
+    #[test]
+    fn h181_d1_zber_len_v_chlade_bez_filmu_a_v_pokoji() {
+        let (mut v, log, spravy, _, d) = vlakno_h181("h181-d1", 1000);
+        v.nahodne_vopred(&orchidea_tv::s3::FiltreNahodneho::default());
+        // teplo: nič na server, riadok do záznamu raz; budenie o minútu
+        v.teplo = || true;
+        assert!(!v.zber_na_pozadi() && !v.zber_na_pozadi());
+        assert_eq!(v.budenie_zberu(), Some(crate::s3_nahodny::TEPLO_ZNOVA));
+        let teplo: Vec<String> = zaznamy_h181(&spravy).into_iter().filter(|z| z.contains("teplá")).collect();
+        assert_eq!(teplo.len(), 1, "{teplo:?}");
+        // film (Domov bez obrazovky): nič a bez budenia (čaká sa na príkaz)
+        v.teplo = || false;
+        v.hra_film = || true;
+        assert!(!v.zber_na_pozadi());
+        assert_eq!(v.budenie_zberu(), None);
+        // pokoj: príkaz relácie práve teraz → čaká ~2 s; kláves pred 0,5 s → ~1,5 s
+        v.hra_film = || false;
+        v.posledny_prikaz = Some(Instant::now());
+        assert!(!v.zber_na_pozadi());
+        let b = v.budenie_zberu().unwrap();
+        assert!(b > Duration::from_millis(1500) && b <= Duration::from_secs(2), "{b:?}");
+        v.posledny_prikaz = Instant::now().checked_sub(Duration::from_secs(5));
+        v.pokoj_klaves = || Some(Duration::from_millis(500));
+        let b = v.budenie_zberu().unwrap();
+        assert!(b > Duration::from_millis(1000) && b <= Duration::from_millis(1500), "{b:?}");
+        assert!(items_h181(&log).is_empty(), "teplo, film ani pohyb – žiadna strana");
+        // pokoj ≥ 2 s: krok zberu, strana 100 titulov
+        v.pokoj_klaves = || Some(Duration::from_secs(3));
+        assert!(v.zber_na_pozadi());
+        let i = items_h181(&log);
+        assert_eq!(i.len(), 1);
+        assert!(i[0].contains("limit=100"), "{i:?}");
+        assert!(!i[0].contains("sort=title") && !i[0].contains("sort=year"), "D4: zoradenie, ktoré nevidno");
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H181 D1:** vlákno so slučkou – príkaz používateľa hneď po návrhoch nečaká na stranu zberu (zber začne až
+    /// po pokoji 2 s, vlákno sa naň samo zobudí).
+    #[test]
+    fn h181_d1_prikaz_po_navrhoch_bez_zdrzania() {
+        let (m, d) = sparuj_h181("h181-d1-vlakno");
+        let log: ZaznamH181 = Default::default();
+        let chyba = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor_h181(&log, 3000, 600, &chyba),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let cakaj = |co: &dyn Fn(&SpravaS3) -> bool| loop {
+            let s = srx.recv_timeout(Duration::from_secs(30)).expect("správa vlákna");
+            if co(&s) {
+                return;
+            }
+        };
+        let f = orchidea_tv::s3::FiltreNahodneho::default();
+        tx.send(PrikazS3::NahodneNavrhy { filtre: Box::new(f.clone()), vynechat: Vec::new() }).unwrap();
+        cakaj(&|s| matches!(s, SpravaS3::NahodneNavrhy { .. }));
+        assert_eq!(items_h181(&log).len(), 1, "prvá strana pri OK");
+        // vlastník hneď stlačí – iný príkaz aj ďalšie návrhy (zásobník v RAM) bez čakania na server
+        std::thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        tx.send(PrikazS3::Zanre).unwrap();
+        cakaj(&|s| matches!(s, SpravaS3::Zanre(_) | SpravaS3::ZanreChyba));
+        tx.send(PrikazS3::NahodneNavrhy { filtre: Box::new(f), vynechat: Vec::new() }).unwrap();
+        cakaj(&|s| matches!(s, SpravaS3::NahodneNavrhy { .. }));
+        assert!(t.elapsed() < Duration::from_millis(400), "príkazy čakali {:?}", t.elapsed());
+        assert_eq!(items_h181(&log).len(), 1, "počas pohybu žiadna strana zberu");
+        // pokoj 2 s → vlákno sa zobudí samo a zber pokračuje menšími stranami
+        std::thread::sleep(Duration::from_millis(3200));
+        let i = items_h181(&log);
+        assert!(i.len() >= 2, "{i:?}");
+        let pokoj = {
+            let l = log.lock().unwrap();
+            let zanre = l.iter().find(|x| x.1 == "/api/v1/genres").unwrap().0;
+            l.iter().filter(|x| x.1.starts_with("/api/v1/items?")).nth(1).unwrap().0 - zanre
+        };
+        assert!(pokoj >= Duration::from_millis(1900), "zber pred pokojom: {pokoj:?}");
+        assert!(i[1..].iter().all(|x| x.contains("limit=100")), "{i:?}");
+        drop(tx);
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H181 D2:** pri zaškrtávaní sa zbiera len najnovší filter – medzistavy (nedokončené) preč, zásobník návrhov
+    /// na obrazovke ostáva; zber na pozadí berie najnovší.
+    #[test]
+    fn h181_d2_vopred_len_najnovsi() {
+        let (mut v, log, _, _, d) = vlakno_h181("h181-d2", 3000);
+        let f = orchidea_tv::s3::FiltreNahodneho::z_nastavenia;
+        // návrhy na obrazovke: Drama
+        v.nahodne_navrhy(&f("v2;g=Drama"), &[]);
+        assert_eq!(items_h181(&log).len(), 1);
+        // zaškrtávanie (každé = vopred), medzi stlačeniami nie je pokoj → žiadna strana
+        for t in ["v2;g=Akcia", "v2;g=Akcia,Horor", "v2;g=Akcia,Horor,Sci-fi"] {
+            v.nahodne_vopred(&f(t));
+            v.posledny_prikaz = Some(Instant::now());
+            assert!(!v.zber_na_pozadi());
+        }
+        assert_eq!(items_h181(&log).len(), 1, "medzistavy bez strán");
+        let kluce: Vec<String> = v.nahodne.zasobniky.iter().map(|z| z.kluc.clone()).collect();
+        assert_eq!(kluce, [f("v2;g=Drama").kluc_zasobnika(), f("v2;g=Akcia,Horor,Sci-fi").kluc_zasobnika()]);
+        // pokoj → najnovší filter (3 kombinácie – prvé strany všetkých)
+        v.posledny_prikaz = None;
+        for _ in 0..3 {
+            assert!(v.zber_na_pozadi());
+        }
+        let i = items_h181(&log);
+        let zanre: Vec<&str> =
+            i[1..].iter().map(|x| x.split("genre=").nth(1).unwrap().split('&').next().unwrap()).collect();
+        let mut z = zanre.clone();
+        z.sort_unstable();
+        assert_eq!(z, ["Akcia", "Horor", "Sci-fi"], "{i:?}");
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H181 D4:** otvorenie S3 (stav) pripraví zásobník uložených filtrov Náhodného výberu – bez strany (tá až
+    /// v pokoji na pozadí).
+    #[test]
+    fn h181_d4_zasobnik_pri_otvoreni_s3() {
+        let (mut v, log, _, _, d) = vlakno_h181("h181-d4", 1000);
+        uloz_nastavenie_kniznice(&v.m, "nahodny v2;d=film;g=Akcia\n").unwrap();
+        v.stav();
+        let kluce: Vec<String> = v.nahodne.zasobniky.iter().map(|z| z.kluc.clone()).collect();
+        assert_eq!(
+            kluce,
+            [orchidea_tv::s3::FiltreNahodneho::z_nastavenia("v2;d=film;g=Akcia").kluc_zasobnika()]
+        );
+        assert!(items_h181(&log).is_empty(), "pri otvorení nič zo servera");
+        assert!(v.zber_na_pozadi());
+        assert_eq!(items_h181(&log).len(), 1);
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H181 d3:** chyba siete – odklad aj pri odpovedi (bez `Retry-After`), po 3 chybách za sebou rastie; úspech ho
+    /// vynuluje.
+    #[test]
+    fn h181_d3_chyba_siete_odklad_rastie() {
+        let (mut v, log, spravy, chyba, d) = vlakno_h181("h181-d3", 1000);
+        chyba.store(1, std::sync::atomic::Ordering::SeqCst);
+        let f = orchidea_tv::s3::FiltreNahodneho::default();
+        v.nahodne_navrhy(&f, &[]);
+        assert!(v.nahodne.odklad.is_some(), "odklad aj bez Retry-After");
+        assert!(!v.zber_na_pozadi(), "počas odkladu nič");
+        let mut odklady = Vec::new();
+        for _ in 0..5 {
+            v.nahodne.odklad = None;
+            assert!(v.zber_na_pozadi());
+            let o = v.nahodne.odklad.unwrap().saturating_duration_since(Instant::now());
+            odklady.push((o.as_millis() as u64 + 500) / 1000);
+        }
+        assert_eq!(odklady, [5, 5, 10, 20, 40], "chyba pri OK + 5 na pozadí");
+        assert_eq!(items_h181(&log).len(), 6);
+        assert!(zaznamy_h181(&spravy).iter().any(|z| z.contains("odklad 40 s")));
+        chyba.store(0, std::sync::atomic::Ordering::SeqCst);
+        v.nahodne.odklad = None;
+        assert!(v.zber_na_pozadi());
+        assert_eq!(v.nahodne.chyb_za_sebou, 0);
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H181 d15:** nová adresa servera aj odhlásenie zahodia zásobníky (id a kurzory starého servera).
+    #[test]
+    fn h181_d15_iny_server_bez_starych_zasobnikov() {
+        let (mut v, _, _, _, d) = vlakno_h181("h181-d15", 1000);
+        let f = orchidea_tv::s3::FiltreNahodneho::default();
+        v.nahodne_navrhy(&f, &[]);
+        assert_eq!(v.nahodne.zasobniky.len(), 1);
+        uloz_adresu_servera(&v.m, "http://10.0.0.6:8096").unwrap();
+        v.over_zmenu_adresy();
+        assert!(v.nahodne.zasobniky.is_empty() && v.nahodne.na_obrazovke.is_none());
+        v.nahodne_vopred(&f);
+        v.prikaz(PrikazS3::Odhlas);
+        assert!(v.nahodne.zasobniky.is_empty(), "odhlásenie");
+        let _ = fs::remove_dir_all(d);
     }
 }

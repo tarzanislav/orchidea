@@ -1,6 +1,7 @@
 //! **H172 – Náhodný výber v KLÍČi** (vlastník 9. 12. 2026, body 3e, 3g): zásobník kandidátov podľa filtra
 //! (`lyra_s3::ZberKandidatov` – id a súhrny titulov, RAM 30 min), odpoveď po prvej strane prvej kombinácie, ďalšie
-//! strany na pozadí (keď vlákno S3 nemá iný príkaz a nehrá film – chladný systém) a **pamäť videných návrhov**
+//! strany na pozadí (H181: menšie strany, len keď vlákno S3 nemá iný príkaz, nehrá žiadny film, krabička nie je
+//! teplá a ovládač aj relácia mlčia [`POKOJ_ZBERU`] – chladný systém) a **pamäť videných návrhov**
 //! na karte: titul, ktorý sa už navrhol, sa **7 dní** neponúkne znova (keď nevidených nie je dosť, prídu najdávnejšie
 //! videné). Táto časť je čistá (bez siete a karty) – vlákno ju volá z `s3.rs`.
 //!
@@ -29,6 +30,24 @@ pub const NAJVIAC_BAJTOV_VIDENYCH: usize = 256 * 1024;
 pub const NAJVIAC_KROKOV_PRED_ODPOVEDOU: usize = 16;
 /// Po dočasnej chybe servera (bez `Retry-After`) sa zber na pozadí odloží.
 pub const ODKLAD_ZBERU: Duration = Duration::from_secs(5);
+/// **Nález H181 d3:** najdlhší odklad zberu po chybách siete za sebou ([`odklad_po_chybe`]).
+pub const NAJDLHSI_ODKLAD_ZBERU: Duration = Duration::from_secs(5 * 60);
+/// **H181 d3:** toľko chýb za sebou s odkladom [`ODKLAD_ZBERU`], potom sa odklad zdvojuje.
+pub const CHYB_BEZ_ZDVOJENIA: u32 = 3;
+/// **Nález H181 D1:** zber na pozadí len po tomto pokoji – od posledného príkazu relácie aj klávesu ovládača (strana
+/// sa nedá prerušiť; kým vlastník vyberá kartu alebo filtre, vlákno S3 je voľné).
+pub const POKOJ_ZBERU: Duration = Duration::from_secs(2);
+/// **H181 D1:** strana zberu na pozadí (titulov) – menšia ako strana na odpoveď (200), kratšia požiadavka.
+pub const STRANA_NA_POZADI: u32 = 100;
+/// **H181 D1:** teplá krabička – zber na pozadí čaká, teplota sa pozrie znova po tomto čase.
+pub const TEPLO_ZNOVA: Duration = Duration::from_secs(60);
+
+/// **H181 d3:** odklad zberu po `n`-tej chybe za sebou (od 1): 3× [`ODKLAD_ZBERU`], potom zdvojovanie
+/// (10, 20, 40 … s) do [`NAJDLHSI_ODKLAD_ZBERU`].
+pub fn odklad_po_chybe(n: u32) -> Duration {
+    let navyse = n.saturating_sub(CHYB_BEZ_ZDVOJENIA).min(16);
+    ODKLAD_ZBERU.saturating_mul(1 << navyse).min(NAJDLHSI_ODKLAD_ZBERU)
+}
 
 /// Pamäť videných návrhov: id titulu → kedy bol naposledy navrhnutý (sekundy od 1970).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -111,6 +130,14 @@ pub fn popis_filtra(f: &orchidea_tv::s3::FiltreNahodneho) -> String {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn h181_odklad_po_chybach_siete_rastie() {
+        let s: Vec<u64> = (1..=10).map(|n| odklad_po_chybe(n).as_secs()).collect();
+        assert_eq!(s, [5, 5, 5, 10, 20, 40, 80, 160, 300, 300]);
+        assert_eq!(odklad_po_chybe(0), ODKLAD_ZBERU);
+        assert_eq!(odklad_po_chybe(u32::MAX), NAJDLHSI_ODKLAD_ZBERU);
+    }
 
     #[test]
     fn pamat_videnych_okno_strop_a_zapis() {

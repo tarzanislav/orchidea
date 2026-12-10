@@ -640,6 +640,28 @@ class NoveRiadky9dec(unittest.TestCase):
                           "odpoveď na obnovu tokenu sa stratila alebo je neistá",
                           "server odmietol obnovovací token (bez_kódu)"])
 
+    def test_nahodny_vyber_h181_d2(self):
+        """H181 d2: riadky Náhodného výberu (H172) – čas návrhov podľa zásobníka, zber na pozadí."""
+        r = rs.Rozbor()
+        for i, x in enumerate((
+            "S3: náhodný výber – druh=vsetko žánrov=0 krajín=0 zvuk=0 titulky=0 počet=10 · kombinácií 1 · zásobník "
+            "server · kandidátov 200 (nevidených 200) · návrhov 10 · za 606 ms (strán 1)",
+            "S3: náhodný výber – druh=film žánrov=2 krajín=0 zvuk=1 titulky=0 počet=10 · kombinácií 2 · zásobník RAM "
+            "· kandidátov 380 (nevidených 370) · návrhov 10 · za 0 ms (strán 3, hotovo) · chyba (sieť)",
+            "S3: náhodný výber – zásobník hotový: kandidátov 1000, strán 9, vyradených kombinácií 0 (posledná "
+            "strana za 310 ms)",
+            "S3: náhodný výber – zber na pozadí: chyba (sieť), odklad 10 s",
+            "S3: náhodný výber – zber na pozadí čaká, krabička je teplá",
+        )):
+            r.riadok(f"2026-12-10 10:00:0{i}", x)
+        self.assertEqual([(d, ms) for _, d, ms in r.s3_casy], [
+            ("náhodný výber – zásobník server", 606),
+            ("náhodný výber – zásobník RAM", 0),
+            ("náhodný výber – zásobník hotový (posledná strana na pozadí)", 310),
+            ("náhodný výber – zber na pozadí: chyba", None),
+            ("náhodný výber – zber na pozadí: teplo", None),
+        ])
+
     def test_titulky_h154(self):
         t = self.text
         self.assertIn("- titulky S3 (H154): 7 riadkov, stôp 3: stiahnuté 2×, už sa sťahujú (bez druhého) 1×, čaká na "
