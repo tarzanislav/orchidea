@@ -1042,8 +1042,10 @@ impl Kreslic {
                 false
             };
             let (vl, vp) = plny_usek(px0, px1, &mut okraj);
-            for (px, b) in (vl..vp).zip(&mut ciel[vl..vp]) {
-                *b = vzorka(px);
+            // vnútro priamo (vložené – cez uzáver ho prekladač nevložil)
+            let rovnake = r1 == r2;
+            for (b, &s) in ciel[vl..vp].iter_mut().zip(&stlpce[vl - px0..vp - px0]) {
+                *b = priemer_vzoriek(riadok1, riadok2, rovnake, s);
             }
         }
     }
