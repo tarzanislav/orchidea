@@ -803,3 +803,73 @@ fn eac3_71_chanmap_zadne() {
     assert!(bez[4] == 0.0 && bez[5] == 0.0, "zadné bez závislého podtoku: {bez:?}");
     assert!(s[0] > 0.0 && s[6] > 0.0 && bez[6] > 0.0, "predné a bočné z podtoku 0: {s:?} {bez:?}");
 }
+
+/// **H229 – celá cesta prehrávača s dekodérom H228:** surový tok E-AC-3 5.1 so závislým podtokom (ako z `.ec3`,
+/// MPEG-TS) → jadro prehrávania (`Prehravanie`, rovnaké ako v KLÍČi pre súbor, S3 aj IPTV) → náš dekodér AC-3
+/// (`dekoder_zvuku`: `Kodek::Eac3` → `Ac3Dekoder`) → HDMI: stereo TV (zmiešanie pred IMDCT, H124 – len podtok 0),
+/// TV s 6 kanálmi LPCM (5.1 bez zmiešania) a priechod IEC 61937 (192 kHz, procesor nedekóduje). Každá cesta
+/// odovzdá všetkých 12 × 1536 rámcov bez chybného paketu.
+#[test]
+fn h229_eac3_cela_cesta_prehravaca() {
+    use orchidea_media::ac3_subor::SuborAc3;
+    use orchidea_media::hdmi::CestaZvuku;
+    use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
+    use orchidea_media::r5::{FormatVzoriekHdmi, SchopnostiHdmi};
+    use orchidea_media::{Kodek, Kontajner, Limity, PametovyZdroj};
+    assert!(orchidea_media::ac3::podporuje_eac3() && orchidea_media::zvuk::dekoduje_vlastny(&Kodek::Eac3));
+    let mut n = nahoda(229);
+    let mut ramec = |strmtyp, acmod, lfeon| loop {
+        let r = ramec_eac3(
+            &mut n,
+            Volby {
+                ticho: true,
+                strmtyp,
+                acmod: Some(acmod),
+                lfeon: Some(lfeon),
+                blokov6: true,
+                chanmap: None,
+            },
+        );
+        let h = Hlavicka::z_bajtov(&r).expect("hlavička");
+        if h.frekvencia == 48_000 && DekoderAc3::novy().dekoduj_ramec(&r).is_ok() {
+            return r;
+        }
+    };
+    let mut d = Vec::new();
+    for _ in 0..12 {
+        d.extend(ramec(0, 7, 1));
+        d.extend(ramec(1, 2, 0));
+    }
+    let tv = |kanalov: u8, priechod: bool| SchopnostiHdmi {
+        formaty: vec![FormatVzoriekHdmi::S32Le, FormatVzoriekHdmi::S16Le],
+        max_kanalov: kanalov,
+        frekvencie: vec![32_000, 44_100, 48_000],
+        max_bitov: 24,
+        priechod_ac3: priechod,
+        priechod_eac3: priechod,
+        oneskorenie_tv_ns: None,
+    };
+    for (schopnosti, cesta, kanalov, dekoder) in [
+        (tv(2, false), CestaZvuku::ZmiesanieNaStereo, 2, "vlastny"),
+        (tv(6, false), CestaZvuku::Pcm, 6, "vlastny"),
+        (tv(2, true), CestaZvuku::Priechod(orchidea_media::r5::DruhPriechodu::Eac3), 2, "priechod"),
+    ] {
+        let s = SuborAc3::otvor(PametovyZdroj::novy(d.clone()), Limity::default()).expect("súbor E-AC-3");
+        assert_eq!(s.stopy()[0].kodek, Kodek::Eac3);
+        let mut p =
+            Prehravanie::otvor(Box::new(s), &schopnosti, &VolbyPrehravania::default()).expect("otvorenie");
+        let z = p.info().zvuk.clone().unwrap_or_else(|| panic!("bez zvuku: {:?}", p.info().chyba_zvuku));
+        assert_eq!((z.cesta, z.nastavenie.kanalov, z.dekoder()), (cesta, kanalov, dekoder));
+        if cesta == CestaZvuku::ZmiesanieNaStereo {
+            assert!(z.zmiesane_v_dekoderi, "stereo pred IMDCT (H124)");
+        }
+        let mut ramcov = 0usize;
+        while let Some(b) = p.dalsi_zvuk().expect("zvuk") {
+            ramcov += b.ramcov;
+        }
+        // priechod: dávky po 6144 rámcov pri 192 kHz = 1536 vzoriek pri 48 kHz
+        let vzoriek = if dekoder == "priechod" { ramcov / 4 } else { ramcov };
+        assert_eq!(vzoriek, 12 * 1536, "{cesta:?}");
+        assert_eq!(p.stav(0).chybnych_paketov_zvuku, 0, "{cesta:?}");
+    }
+}
