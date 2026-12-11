@@ -3591,10 +3591,22 @@ impl RelaciaIptv {
         j: orchidea_tv::texty::Jazyk,
         teraz: std::time::Instant,
     ) -> VysledokIptv {
+        // H202 (vlastník 10. 12. 20:03 – stanica vysiela len niekedy, server odpovie HTTP 400): „Stanica teraz nevysiela“
+        self.hlasenie_o_stanici(i, "iptv.stanica.nevysiela", j, teraz)
+    }
+
+    /// **H205 D1:** hlásenie o stanici `i` v paneli čísla („<meno> – <text>“, kľúč textu `kluc`) na
+    /// [`HLASENIE_STANICE`]; v jazyku `j`. Vráti krok (prekresliť).
+    pub fn hlasenie_o_stanici(
+        &mut self,
+        i: usize,
+        kluc: &str,
+        j: orchidea_tv::texty::Jazyk,
+        teraz: std::time::Instant,
+    ) -> VysledokIptv {
         let mut v = VysledokIptv::nic();
         let (Some(&n), Some(meno)) = (self.cisla.get(i), self.mena.get(i)) else { return v };
-        // H202 (vlastník 10. 12. 20:03 – stanica vysiela len niekedy, server odpovie HTTP 400): „Stanica teraz nevysiela“
-        let text = format!("{meno} – {}", orchidea_tv::texty::text(j, "iptv.stanica.nevysiela"));
+        let text = format!("{meno} – {}", orchidea_tv::texty::text(j, kluc));
         self.cislo = None;
         self.cislo_hlasenie = None;
         self.hlasenie_stanice = Some(teraz + HLASENIE_STANICE);
@@ -3619,9 +3631,9 @@ impl RelaciaIptv {
         let text = format!("{meno} – {}", orchidea_tv::texty::text(j, "iptv.stanica.spusta"));
         self.cislo = None;
         self.cislo_hlasenie = None;
-        // kým sa stanica otvára (najviac `OTVORENIE` a rezerva) – skryje ho prehrávač, chyba alebo koniec
-        self.hlasenie_stanice =
-            Some(teraz + crate::prehravac_prud::OTVORENIE + std::time::Duration::from_secs(5));
+        // kým sa stanica otvára – skryje ho prehrávač (obrazovka, rádio), chyba alebo koniec; H205 d11: termín až za
+        // najdlhším otváraním a čakaním na obrazovku (hlásenie nezmizne, kým OK ešte nič nerobí)
+        self.hlasenie_stanice = Some(teraz + 2 * crate::prehravac_prud::OTVORENIE);
         self.pas_menu = None;
         self.navrat = None;
         let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka else { return None };
@@ -3758,8 +3770,22 @@ impl RelaciaIptv {
         if s.is_empty() {
             return None;
         }
-        let i = self.prehravana.and_then(|p| s.iter().position(|&x| x == p)).unwrap_or(0) as isize;
-        Some(s[(i + krok).rem_euclid(s.len() as isize) as usize])
+        let n = s.len() as isize;
+        let i = match self.prehravana {
+            Some(p) => match s.iter().position(|&x| x == p) {
+                Some(i) => i as isize,
+                // H205 d8: prehrávaná stanica v zozname nie je (☰ ju odobral z Obľúbených) – susedná podľa čísla:
+                // ďalšia = prvá s vyšším číslom, predošlá = posledná s nižším
+                None => {
+                    let cislo = |x: usize| self.cisla.get(x).copied().unwrap_or(0);
+                    let za = s.iter().position(|&x| cislo(x) > cislo(p)).unwrap_or(s.len()) as isize;
+                    let j = if krok > 0 { za + krok - 1 } else { za + krok };
+                    return Some(s[j.rem_euclid(n) as usize]);
+                }
+            },
+            None => 0,
+        };
+        Some(s[(i + krok).rem_euclid(n) as usize])
     }
 
     /// Správa z vlákna IPTV.
@@ -4514,6 +4540,20 @@ mod testy {
         let ObrazovkaIptv::Stanice(z) = &r.obrazovka else { panic!("Živá TV") };
         assert!(z.kategorie().contains(&orchidea_tv::iptv::KategoriaStanic::Oblubene));
         assert!(!r.prepni_oblubenu_prehravanej().unwrap().1);
+    }
+
+    /// **H205 d8:** ☰ počas vysielania odoberie prehrávanú stanicu z Obľúbených – CH± potom ide na susednú podľa čísla
+    /// (nie na začiatok zoznamu).
+    #[test]
+    fn h205_ch_po_odobrati_z_oblubenych() {
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        r.sprava(SpravaIptv::Stanice(Box::new(UdajeStanic { oblubene: vec![1, 3, 5, 7], ..udaje(12) })));
+        r.prehravana = Some(5);
+        assert_eq!((r.susedna(1), r.susedna(-1)), (Some(7), Some(3)));
+        assert!(!r.prepni_oblubenu_prehravanej().unwrap().1, "odobratá");
+        assert_eq!((r.susedna(1), r.susedna(-1)), (Some(7), Some(3)), "susedné podľa čísla");
+        r.prehravana = Some(8);
+        assert_eq!((r.susedna(1), r.susedna(-1)), (Some(1), Some(7)), "za poslednou dookola");
     }
 
     /// **H202:** ☰ v detaile filmu – ★ podľa obľúbených Živej TV, zmena aj do Živej TV pod detailom a vláknu.

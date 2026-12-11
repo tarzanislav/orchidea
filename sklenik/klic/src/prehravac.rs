@@ -619,17 +619,27 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
                 let _ = tx_zvuk.send(k);
                 continue;
             }
-            // H202: hostiteľ pustil obrazovku (odpoveď na `PRUD_OBRAZOVKA`)
-            if r == crate::prehravac_prud::RIADOK_OBRAZOVKA_VOLNA {
-                let _ = tx_obrazovky.send(());
+            // H202: hostiteľ pustil obrazovku (odpoveď na `PRUD_OBRAZOVKA`); H205 d2: alebo ju nepustí (Stop)
+            if let Some(o) = crate::prehravac_prud::odpoved_obrazovky(&r) {
+                let _ = tx_obrazovky.send(o);
                 continue;
             }
             // H202: panel stanice – hlavička a telo s dĺžkou (meno, relácia, logo)
             if r.starts_with(crate::prehravac_prud::RIADOK_STANICE) {
+                // H205 d3: nečitateľná hlavička = dĺžka tela neznáma – zvyšok vstupu by sa čítal ako príkazy
                 let Some((cislo, dlzka)) = crate::prehravac_prud::hlavicka_panela(&r) else {
-                    println!("FILM_UPOZORNENIE prúd: zlý riadok PRUD_STANICA"); // H51b: stanica hrá ďalej
-                    continue;
+                    println!("FILM_CHYBA prúd: zlý riadok PRUD_STANICA");
+                    break;
                 };
+                // H205 d3: príliš dlhé telo prečítať a zahodiť (nie čítať ako príkazy)
+                if !crate::prehravac_prud::telo_panela_v_limite(dlzka) {
+                    println!("FILM_UPOZORNENIE prúd: panel stanice príliš dlhý ({dlzka} B) – zahodený");
+                    let n = dlzka as u64;
+                    if std::io::copy(&mut (&mut vstup).take(n), &mut std::io::sink()).ok() != Some(n) {
+                        break;
+                    }
+                    continue;
+                }
                 let mut telo = vec![0u8; dlzka];
                 if vstup.read_exact(&mut telo).is_err() {
                     break;
@@ -1034,8 +1044,9 @@ fn prehraj_vnutro(
     // obrazovka môže ostať otvorená z predošlej stanice (I2 fáza 2)
     let zaciatok_karty = Instant::now();
     let karta = if obrazovka.is_none() {
-        // H202: zoznam staníc IPTV drží obrazovku, kým stanica nie je otvorená – teraz si ju vypýtať
-        crate::prehravac_prud::vypytaj_obrazovku(hlas);
+        // H202: zoznam staníc IPTV drží obrazovku, kým stanica nie je otvorená – teraz si ju vypýtať; H205 D1:
+        // Stop a ďalšia stanica čakanie prerušia, bez odpovede sa karta naslepo neotvára
+        crate::prehravac_prud::vypytaj_obrazovku(hlas, &mut || matches!(prikazy(), Some(Prikaz::Stop)))?;
         *obrazovka = Some(Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?);
         Some(zaciatok_karty.elapsed())
     } else {

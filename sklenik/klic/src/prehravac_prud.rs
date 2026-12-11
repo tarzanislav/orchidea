@@ -304,17 +304,26 @@ pub const PREMENNA_OBRAZOVKY: &str = "KLIC_OBRAZOVKU_DRZI_HOSTITEL";
 pub const RIADOK_ZIADOST_OBRAZOVKY: &str = "PRUD_OBRAZOVKA";
 /// H202: hostiteľ obrazovku pustil.
 pub const RIADOK_OBRAZOVKA_VOLNA: &str = "PRUD_OBRAZOVKA_VOLNA";
-/// H202: najdlhšie čakanie na odpoveď hostiteľa (potom prehrávač skúsi obrazovku otvoriť aj tak).
-const CAKANIE_NA_OBRAZOVKU: Duration = Duration::from_secs(2);
+/// **H205 d2:** hostiteľ obrazovku nepustí (Stop, Späť alebo Domov počas otvárania) – prehrávač skončí bez karty.
+pub const RIADOK_OBRAZOVKA_NIE: &str = "PRUD_OBRAZOVKA_NIE";
+/// **H205 D1:** text chyby, keď hostiteľ obrazovku nepustil ani po [`CAKANIE_NA_OBRAZOVKU`] – hostiteľ podľa neho
+/// ukáže hlásenie (kartu prehrávač naslepo neotvára: pri držanej karte by jadro režim nedovolilo).
+pub const CHYBA_OBRAZOVKY: &str = "obrazovku nepustil zoznam staníc";
+/// H202, **H205 D1:** najdlhšie čakanie na odpoveď hostiteľa; potom stanica skončí chybou [`CHYBA_OBRAZOVKY`].
+const CAKANIE_NA_OBRAZOVKU: Duration = Duration::from_secs(10);
+/// **H205 D1:** žiadosť sa zopakuje, kým hostiteľ neodpovie (riadok sa mohol stratiť za kreslením zoznamu).
+const OPAKOVANIE_ZIADOSTI: Duration = Duration::from_secs(1);
+/// H205 D1: ako často sa pri čakaní pozrie Stop a ďalšia stanica.
+const KOLO_CAKANIA: Duration = Duration::from_millis(100);
 /// H202: po odpovedi hostiteľa krátka rezerva pred otvorením karty (2–3 snímky pri 50/60 Hz).
 const PO_ODOVZDANI_OBRAZOVKY: Duration = Duration::from_millis(50);
 
-/// H202: odpovede hostiteľa na žiadosť o obrazovku (len pri [`PREMENNA_OBRAZOVKY`]).
-static OBRAZOVKA_HOSTITELA: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Receiver<()>>> =
+/// H202: odpovede hostiteľa na žiadosť o obrazovku (len pri [`PREMENNA_OBRAZOVKY`]): `true` = pustil, `false` = nie.
+static OBRAZOVKA_HOSTITELA: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Receiver<bool>>> =
     std::sync::OnceLock::new();
 
 /// H202: hostiteľ drží obrazovku (prehrávač si ju vypýta) – kanál odpovedí z čítania vstupu.
-pub fn obrazovka_hostitela(odpovede: std::sync::mpsc::Receiver<()>) {
+pub fn obrazovka_hostitela(odpovede: std::sync::mpsc::Receiver<bool>) {
     let _ = OBRAZOVKA_HOSTITELA.set(std::sync::Mutex::new(odpovede));
 }
 
@@ -323,25 +332,67 @@ pub fn obrazovku_drzi_hostitel() -> bool {
     OBRAZOVKA_HOSTITELA.get().is_some()
 }
 
-/// **H202:** pred prvým otvorením KMS – ak obrazovku drží hostiteľ, vypýtať si ju a počkať na odpoveď (najviac
-/// [`CAKANIE_NA_OBRAZOVKU`]); inak nič.
-pub fn vypytaj_obrazovku(hlas: &dyn Fn(&str)) {
-    let Some(rx) = OBRAZOVKA_HOSTITELA.get() else { return };
+/// H202: odpoveď hostiteľa z riadku vstupu (`Some(true)` = pustil, `Some(false)` = nie, `None` = iný riadok).
+pub fn odpoved_obrazovky(r: &str) -> Option<bool> {
+    match r {
+        RIADOK_OBRAZOVKA_VOLNA => Some(true),
+        RIADOK_OBRAZOVKA_NIE => Some(false),
+        _ => None,
+    }
+}
+
+/// **H202:** pred prvým otvorením KMS – ak obrazovku drží hostiteľ, vypýtať si ju a počkať na odpoveď; inak nič.
+/// **H205 D1:** `prerusit` (Stop, ďalšia stanica) sa pozerá počas čakania; bez odpovede sa kartu neotvára naslepo
+/// – chyba [`CHYBA_OBRAZOVKY`].
+pub fn vypytaj_obrazovku(hlas: &dyn Fn(&str), prerusit: &mut dyn FnMut() -> bool) -> Result<(), String> {
+    let Some(rx) = OBRAZOVKA_HOSTITELA.get() else { return Ok(()) };
     let rx = rx.lock().unwrap_or_else(|e| e.into_inner());
+    vypytaj_obrazovku_z(&rx, hlas, prerusit, CAKANIE_NA_OBRAZOVKU, OPAKOVANIE_ZIADOSTI)
+}
+
+/// **H205 d1:** ako [`vypytaj_obrazovku`] s kanálom odpovedí a časmi (skúšky bez globálneho stavu). Stará odpoveď
+/// sa zahodí; žiadosť sa zopakuje po `opakovat`; `Disconnected` (hostiteľ preč) = hneď ďalej.
+pub fn vypytaj_obrazovku_z(
+    rx: &std::sync::mpsc::Receiver<bool>,
+    hlas: &dyn Fn(&str),
+    prerusit: &mut dyn FnMut() -> bool,
+    najviac: Duration,
+    opakovat: Duration,
+) -> Result<(), String> {
+    use std::sync::mpsc::RecvTimeoutError;
     while rx.try_recv().is_ok() {}
     let od = Instant::now();
+    let mut ziadost = od;
     hlas(RIADOK_ZIADOST_OBRAZOVKY);
-    let ok = rx.recv_timeout(CAKANIE_NA_OBRAZOVKU).is_ok();
-    // [H] posledná zmena obrazu hostiteľa (čierna pri zatvorení karty) môže v jadre ešte čakať na zatemňovací interval
-    // – rezerva dvoch až troch snímok televízora, kým prehrávač nastaví svoj režim
-    if ok {
-        std::thread::sleep(PO_ODOVZDANI_OBRAZOVKY);
+    let vysledok = loop {
+        match rx.recv_timeout(KOLO_CAKANIA.min(najviac)) {
+            Ok(true) => {
+                // [H] posledná zmena obrazu hostiteľa môže v jadre ešte čakať na zatemňovací interval
+                std::thread::sleep(PO_ODOVZDANI_OBRAZOVKY);
+                break Ok("");
+            }
+            Ok(false) => break Err(PRERUSENE.to_string()),
+            Err(RecvTimeoutError::Disconnected) => break Ok(" (hostiteľ neodpovedal)"),
+            Err(RecvTimeoutError::Timeout) => {
+                if prerusit() {
+                    break Err(PRERUSENE.to_string());
+                }
+                if od.elapsed() >= najviac {
+                    break Err(format!("{CHYBA_OBRAZOVKY} ani po {} s", najviac.as_secs()));
+                }
+                if ziadost.elapsed() >= opakovat {
+                    ziadost = Instant::now();
+                    hlas(RIADOK_ZIADOST_OBRAZOVKY);
+                }
+            }
+        }
+    };
+    let ms = od.elapsed().as_millis();
+    match &vysledok {
+        Ok(pozn) => hlas(&format!("IPTV: obrazovka od zoznamu staníc po {ms} ms{pozn}")),
+        Err(e) => hlas(&format!("IPTV: obrazovka od zoznamu staníc nie (po {ms} ms) – {e}")),
     }
-    hlas(&format!(
-        "IPTV: obrazovka od zoznamu staníc po {} ms{}",
-        od.elapsed().as_millis(),
-        if ok { "" } else { " (hostiteľ neodpovedal)" }
-    ));
+    vysledok.map(|_| ())
 }
 
 /// H202: začiatok riadku s panelom stanice.
@@ -379,11 +430,18 @@ pub fn zapis_panel_stanice(w: &mut dyn std::io::Write, p: &PanelStanice) -> std:
 }
 
 /// **H202:** hlavička panela stanice: (číslo, dĺžka tela); `None` = iný alebo chybný riadok.
+/// **H205 d3:** dĺžka tela sa vráti aj nad [`NAJVIAC_TELA_STANICE`] – čítanie vstupu také telo prečíta a zahodí
+/// ([`telo_panela_v_limite`]), aby sa jeho bajty nečítali ako príkazy.
 pub fn hlavicka_panela(r: &str) -> Option<(u32, usize)> {
     let mut c = r.strip_prefix(RIADOK_STANICE)?.split_whitespace();
     let cislo = c.next()?.parse().ok()?;
     let dlzka: usize = c.next()?.parse().ok()?;
-    (c.next().is_none() && dlzka <= NAJVIAC_TELA_STANICE).then_some((cislo, dlzka))
+    c.next().is_none().then_some((cislo, dlzka))
+}
+
+/// H205 d3: telo panela s touto dĺžkou sa smie načítať do pamäte (inak sa prečíta a zahodí).
+pub fn telo_panela_v_limite(dlzka: usize) -> bool {
+    dlzka <= NAJVIAC_TELA_STANICE
 }
 
 /// **H202:** panel stanice z tela (opak [`zapis_panel_stanice`]); chybné logo = panel bez loga.
@@ -968,6 +1026,71 @@ mod skusky {
         }
     }
 
+    /// **H205 d1:** protokol odovzdania obrazovky (prehrávač): odpoveď, stará odpoveď sa zahodí, opakovaná žiadosť,
+    /// Stop počas čakania, hostiteľ obrazovku nepustí, hostiteľ preč (hneď ďalej), bez odpovede chyba – karta sa
+    /// naslepo neotvára.
+    #[test]
+    fn h205_vypytanie_obrazovky() {
+        use std::sync::mpsc::channel;
+        let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+        let r2 = Arc::clone(&riadky);
+        let hlas = move |r: &str| r2.lock().unwrap().push(r.to_string());
+        let ziadosti = |r: &Arc<Mutex<Vec<String>>>| {
+            r.lock().unwrap().iter().filter(|x| *x == RIADOK_ZIADOST_OBRAZOVKY).count()
+        };
+        let ms = Duration::from_millis;
+        // odpoveď po 100 ms; stará odpoveď v kanáli sa zahodí
+        let (tx, rx) = channel();
+        tx.send(true).unwrap();
+        let t = tx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(ms(100));
+            t.send(true).unwrap();
+        });
+        let od = Instant::now();
+        assert_eq!(vypytaj_obrazovku_z(&rx, &hlas, &mut || false, ms(3000), ms(1000)), Ok(()));
+        assert!(od.elapsed() >= ms(140) && od.elapsed() < ms(1000), "{:?}", od.elapsed());
+        // bez odpovede: žiadosť sa opakuje, po limite chyba (karta naslepo nie)
+        riadky.lock().unwrap().clear();
+        let e = vypytaj_obrazovku_z(&rx, &hlas, &mut || false, ms(700), ms(200)).unwrap_err();
+        assert!(e.contains(CHYBA_OBRAZOVKY), "{e}");
+        assert!(ziadosti(&riadky) >= 3, "opakovaná žiadosť: {:?}", riadky.lock().unwrap());
+        // Stop počas čakania
+        let mut kolo = 0;
+        let od = Instant::now();
+        let e = vypytaj_obrazovku_z(
+            &rx,
+            &hlas,
+            &mut || {
+                kolo += 1;
+                kolo >= 3
+            },
+            ms(5000),
+            ms(1000),
+        );
+        assert_eq!(e, Err(PRERUSENE.to_string()));
+        assert!(od.elapsed() < ms(1000));
+        // hostiteľ obrazovku nepustí (Stop u hostiteľa)
+        tx.send(false).unwrap();
+        let t = tx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(ms(50));
+            t.send(false).unwrap();
+        });
+        assert_eq!(
+            vypytaj_obrazovku_z(&rx, &hlas, &mut || false, ms(3000), ms(1000)),
+            Err(PRERUSENE.to_string())
+        );
+        // hostiteľ preč – hneď ďalej
+        drop(tx);
+        let od = Instant::now();
+        assert_eq!(vypytaj_obrazovku_z(&rx, &hlas, &mut || false, ms(3000), ms(1000)), Ok(()));
+        assert!(od.elapsed() < ms(300));
+        assert_eq!(odpoved_obrazovky(RIADOK_OBRAZOVKA_VOLNA), Some(true));
+        assert_eq!(odpoved_obrazovky(RIADOK_OBRAZOVKA_NIE), Some(false));
+        assert_eq!(odpoved_obrazovky(RIADOK_ZIADOST_OBRAZOVKY), None);
+    }
+
     fn panel(logo: bool) -> PanelStanice {
         PanelStanice {
             cislo: 61,
@@ -998,7 +1121,9 @@ mod skusky {
             assert!(dlzka < NAJVIAC_TELA_STANICE);
         }
         assert_eq!(hlavicka_panela("PRUD_STANICA 1"), None);
-        assert_eq!(hlavicka_panela("PRUD_STANICA 1 99999999"), None, "telo nad 64 kB");
+        // H205 d3: dlhé telo – hlavička platí (telo sa prečíta a zahodí), do pamäte nie
+        assert_eq!(hlavicka_panela("PRUD_STANICA 1 99999999"), Some((1, 99_999_999)));
+        assert!(!telo_panela_v_limite(99_999_999) && telo_panela_v_limite(NAJVIAC_TELA_STANICE));
         assert_eq!(hlavicka_panela("PRUD_CISLO 1 2"), None);
         let p = panel_z_tela(5, b"Meno\n\n3 3\nkratke").unwrap();
         assert_eq!((p.relacia, p.logo), (None, None));

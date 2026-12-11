@@ -480,8 +480,8 @@ impl ZivaTv {
     fn obnov_filter(&mut self) {
         self.filter = match self.aktivna {
             KategoriaStanic::Vysledky => self.vysledky.clone().unwrap_or_default(),
-            // H202 (vlastník 10. 12.: „v poradí pridania alebo podľa čísla“): podľa čísla stanice – ako na
-            // ovládači, CH± v Obľúbených ide po číslach
+            // H202 (zadanie A podľa skúšky 10. 12.: „v poradí pridania alebo podľa čísla – vyber rozumne“): podľa
+            // čísla stanice – ako na ovládači, CH± v Obľúbených ide po číslach
             KategoriaStanic::Oblubene => {
                 let mut v = self.oblubene.clone();
                 v.sort_by_key(|&i| (self.u.stanice[i].cislo, i));
@@ -1049,11 +1049,16 @@ impl ZivaTv {
             }
             Kluc::Ponuka => {
                 let s = self.filter[i];
+                let v_oblubenych = self.aktivna == KategoriaStanic::Oblubene;
                 let pridat = self.prepni_oblubenu(s).unwrap_or(false);
-                return OdozvaStanic {
-                    prikaz: Some(PrikazStanic::Oblubena(s, pridat)),
-                    prekresli: self.cela(),
-                };
+                let prikaz = Some(PrikazStanic::Oblubena(s, pridat));
+                if !v_oblubenych {
+                    // H205 d10: ★ na karte a počet Obľúbených v stĺpci – nie celá Živá TV
+                    let (karta, stlpec) = (self.rozsah_karty(i), self.stlpec.oblast());
+                    self.casti = vec![karta, stlpec];
+                    return OdozvaStanic { prikaz, prekresli: Some(karta.spoj(&stlpec)) };
+                }
+                return OdozvaStanic { prikaz, prekresli: self.cela() };
             }
             Kluc::Spat => return OdozvaStanic { prikaz: Some(PrikazStanic::Zavriet), prekresli: None },
             k if crate::zoznam::je_skok(k) => {

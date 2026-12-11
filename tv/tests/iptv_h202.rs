@@ -175,6 +175,18 @@ fn oblubene_stanice_zvlast_podla_cisla() {
     let od = k(&mut o, Kluc::Ponuka);
     assert_eq!(od.prikaz, Some(PrikazStanic::Oblubena(2, true)));
     assert!(od.prekresli.is_some(), "★ hneď");
+    assert_eq!(o.casti_prekreslenia().len(), 2, "H205 d10: len karta a stĺpec kategórií");
+    // výrezy bod po bode ako celé kreslenie
+    let v = vzhlad();
+    let cela = o.kresli(&v, 1.0).p;
+    for (c, p) in o.kresli_casti(&v, 1.0, o.casti_prekreslenia(), true) {
+        let (x0, y0) = (c.x.round() as usize, c.y.round() as usize);
+        for y in 0..p.vyska {
+            for x in 0..p.sirka {
+                assert_eq!(p.body[y * p.sirka + x], cela.body[(y0 + y) * cela.sirka + x0 + x], "bod {x},{y}");
+            }
+        }
+    }
     do_menu_na(&mut o, CastIptv::Oblubene);
     k(&mut o, Kluc::Ok);
     assert_eq!(o.stanice(), [20, 5, 2, 1], "98 medzi 95 a 99");

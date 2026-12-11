@@ -1233,6 +1233,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     // H202: zoznam ostáva, kým sa stanica otvára (prehrávač si obrazovku vypýta až s obrazom)
     ("iptv.stanica.spusta", "Spouští se…", "Spúšťa sa…", "Starting…"),
+    // H205 D1: prehrávač nedostal obrazovku (stanica sa nespustila)
+    (
+        "iptv.stanica.nespustila",
+        "Stanice se nespustila – zkuste znovu",
+        "Stanica sa nespustila – skúste znova",
+        "Channel did not start – try again",
+    ),
     // H202: ☰ počas vysielania – prehrávaná stanica do Obľúbených staníc alebo z nich (panel stanice)
     (
         "iptv.stanica.pridana",

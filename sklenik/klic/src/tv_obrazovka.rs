@@ -2479,6 +2479,10 @@ fn citaj_vystup_prehravaca(
     let o = std::sync::Arc::clone(&opusteny);
     std::thread::Builder::new().name(meno.into()).spawn(move || {
         for r in std::io::BufReader::new(vystup).lines().map_while(Result::ok) {
+            // H205 D1: prehrávač stanice žiada obrazovku – zoznam staníc sa už nekreslí (riadok ide prednostne)
+            if r.trim() == crate::prehravac_prud::RIADOK_ZIADOST_OBRAZOVKY {
+                ZIADOST_OBRAZOVKY.store(true, Ordering::Relaxed);
+            }
             if o.load(Ordering::Relaxed) || tx.send(Vstup::Prehravac(r)).is_err() {
                 return;
             }
@@ -3343,6 +3347,164 @@ impl Drop for BlokovanieIptv {
     }
 }
 
+/// **H205 D1:** prehrávač stanice si vypýtal obrazovku (riadok `PRUD_OBRAZOVKA` prečítaný z jeho výstupu) – zoznam
+/// staníc sa vtedy už nekreslí, riadok ide prednostne (nastaví čítanie výstupu, zruší relácia pri vybavení).
+static ZIADOST_OBRAZOVKY: AtomicBool = AtomicBool::new(false);
+
+/// **H205 D2:** najväčšia správa, ktorú rúra zapíše naraz celú alebo vôbec (`PIPE_BUF` v Linuxe).
+const ATOMICKY_ZAPIS: usize = 4096;
+
+/// **H205 D2:** vstup prehrávača stanice. Správa (riadok, úloha, panel stanice) ide **celá alebo vôbec** a hostiteľ
+/// nikdy nečaká: rúra je bez čakania (`O_NONBLOCK`); správa väčšia ako [`ATOMICKY_ZAPIS`] sa pošle, len keď sa do
+/// rúry zmestí celá, inak sa zahodí (prehrávač nečíta – napr. zaseknutý v jadre, H195). Po Stop sa už nič
+/// neposiela okrem odpovede na žiadosť o obrazovku. `Write` len zbiera bajty – pošle ich [`RuraPrehravaca::odosli`].
+struct RuraPrehravaca<W: std::io::Write + std::os::fd::AsRawFd> {
+    w: W,
+    buf: Vec<u8>,
+    zastavena: bool,
+}
+
+impl<W: std::io::Write + std::os::fd::AsRawFd> RuraPrehravaca<W> {
+    fn nova(w: W) -> RuraPrehravaca<W> {
+        if let Err(e) = sys::bez_cakania(w.as_raw_fd()) {
+            println!("TV IPTV: vstup prehrávača bez čakania sa nenastavil: {e}");
+        }
+        RuraPrehravaca { w, buf: Vec::new(), zastavena: false }
+    }
+
+    /// Pošle nazbierané bajty ako jednu správu (`co` – do záznamu, keď sa zahodí); `false` = zahodená.
+    fn odosli(&mut self, co: &str) -> bool {
+        self.odosli_s(co, false)
+    }
+
+    fn odosli_s(&mut self, co: &str, aj_po_stope: bool) -> bool {
+        let data = std::mem::take(&mut self.buf);
+        if data.is_empty() {
+            return true;
+        }
+        if self.zastavena && !aj_po_stope {
+            println!("TV IPTV: prehrávač sa zastavuje – {co} sa mu neposiela");
+            return false;
+        }
+        let zmesti = data.len() <= ATOMICKY_ZAPIS
+            || sys::volne_v_rure(self.w.as_raw_fd()).is_ok_and(|v| v >= data.len());
+        if !zmesti {
+            println!("TV IPTV: prehrávač nečíta (rúra plná) – {co} zahodené ({} B)", data.len());
+            return false;
+        }
+        match self.w.write_all(&data) {
+            Ok(()) => true,
+            Err(e) => {
+                println!("TV IPTV: {co} sa prehrávaču nezapísal: {e}");
+                false
+            }
+        }
+    }
+
+    /// Riadok ako jedna správa.
+    fn riadok(&mut self, r: &str) -> bool {
+        self.buf.clear();
+        self.buf.extend_from_slice(r.as_bytes());
+        self.buf.push(b'\n');
+        let co = r.split_whitespace().next().unwrap_or("riadok").to_string();
+        self.odosli(&co)
+    }
+
+    /// Stop – posledná správa (potom len odpoveď na žiadosť o obrazovku).
+    fn stop(&mut self) {
+        self.buf.clear();
+        self.buf.extend_from_slice(ovladac::riadok(ovladac::Prikaz::Stop).as_bytes());
+        self.buf.push(b'\n');
+        self.odosli_s("Stop", true);
+        self.zastavena = true;
+    }
+
+    /// H205 d2: odpoveď na žiadosť o obrazovku – aj po Stop (krátky riadok, bez čakania).
+    fn odpoved(&mut self, r: &str) -> bool {
+        self.buf.clear();
+        self.buf.extend_from_slice(r.as_bytes());
+        self.buf.push(b'\n');
+        self.odosli_s(r, true)
+    }
+}
+
+impl<W: std::io::Write + std::os::fd::AsRawFd> std::io::Write for RuraPrehravaca<W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(b);
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// **H205 D1:** kreslenie zoznamu staníc na obrazovke relácie (otváranie stanice, rádio) odložené, kým v kanáli
+/// nič nečaká – logá a program počas otvárania sa nakreslia spolu a len zmenené časti.
+#[derive(Debug, Default)]
+struct OdlozeneKreslenie {
+    cele: bool,
+    casti: Vec<orchidea_tv::navigacia::Obdlznik>,
+}
+
+impl OdlozeneKreslenie {
+    fn pridaj(&mut self, k: &crate::iptv::KrokIptv) {
+        match k {
+            crate::iptv::KrokIptv::Kresli | crate::iptv::KrokIptv::KresliMenu => self.cele = true,
+            crate::iptv::KrokIptv::KresliOblast(c) => self.casti.extend(c.iter().copied()),
+            _ => {}
+        }
+    }
+
+    fn je(&self) -> bool {
+        self.cele || !self.casti.is_empty()
+    }
+
+    /// Nakreslí na obrazovku relácie: časti výrezmi, inak celý zoznam.
+    fn nakresli(self, o: &mut Obrazovka, r: &mut crate::iptv::RelaciaIptv, v: &Vzhlad) {
+        if !self.cele
+            && !self.casti.is_empty()
+            && let Some(casti) = r.kresli_casti(v, &self.casti)
+        {
+            for (c, pl) in &casti {
+                let x0 = (c.x * o.mierka).round().max(0.0) as usize;
+                let y0 = (c.y * o.mierka).round().max(0.0) as usize;
+                o.prenes_body(pl, x0, y0);
+            }
+            return;
+        }
+        if self.je()
+            && let Some(k) = r.kresli(v)
+        {
+            o.prenes(&k);
+            r.vrat_kreslic(k);
+        }
+    }
+}
+
+/// H205 D1: čo urobiť pred čakaním na ďalšiu správu, keď je kreslenie odložené.
+enum PredPrijatim {
+    /// v kanáli čaká správa – vybaviť ju (kreslí sa až potom)
+    Sprava(Vstup),
+    /// kanál je prázdny – nakresliť
+    Kreslit,
+    /// nič nekresliť (nie je čo, alebo prehrávač žiada obrazovku) – čakať na správu
+    Cakat,
+}
+
+/// H205 D1: najprv správy, ktoré už čakajú (aj žiadosť o obrazovku), potom kreslenie; keď prehrávač obrazovku
+/// žiada (`ziadost`), nekreslí sa.
+fn pred_prijatim(vstup: &mpsc::Receiver<Vstup>, odlozene: &OdlozeneKreslenie, ziadost: bool) -> PredPrijatim {
+    if !odlozene.je() {
+        return PredPrijatim::Cakat;
+    }
+    match vstup.try_recv() {
+        Ok(x) => PredPrijatim::Sprava(x),
+        Err(mpsc::TryRecvError::Empty) if !ziadost => PredPrijatim::Kreslit,
+        Err(_) => PredPrijatim::Cakat,
+    }
+}
+
 /// **H202:** na obrazovke relácie (zoznam staníc, kým si ju prehrávač nevypýta) „<meno> – Spúšťa sa…“ v paneli čísla –
 /// prekreslí sa len panel.
 fn ukaz_otvaranie(obraz: &mut Option<Obrazovka>, r: &mut crate::iptv::RelaciaIptv, v: &Vzhlad) {
@@ -3358,13 +3520,13 @@ fn ukaz_otvaranie(obraz: &mut Option<Obrazovka>, r: &mut crate::iptv::RelaciaIpt
 
 /// **H202 (vlastník 10. 12. 19:59):** panel prehrávanej stanice (číslo, meno, logo, relácia) prehrávaču – ukáže ho
 /// na ~3 s po prvej snímke (`prehravac_prud::STANICA_OSD`). Chyba zápisu len do záznamu (stanica hrá ďalej).
-fn posli_panel_stanice(w: &mut std::process::ChildStdin, r: &crate::iptv::RelaciaIptv) {
+fn posli_panel_stanice(w: &mut RuraPrehravaca<std::process::ChildStdin>, r: &crate::iptv::RelaciaIptv) {
     posli_panel_stanice_s(w, r, None);
 }
 
 /// H202: ako [`posli_panel_stanice`], s textom `oznam` namiesto relácie (☰ – pridaná do Obľúbených staníc).
 fn posli_panel_stanice_s(
-    w: &mut std::process::ChildStdin,
+    w: &mut RuraPrehravaca<std::process::ChildStdin>,
     r: &crate::iptv::RelaciaIptv,
     oznam: Option<&str>,
 ) {
@@ -3375,13 +3537,13 @@ fn posli_panel_stanice_s(
         p.relacia = Some(t.to_string());
     }
     let logo = p.logo.as_ref().map_or_else(|| "bez loga".to_string(), |l| format!("logo {}×{}", l.w, l.h));
-    match crate::prehravac_prud::zapis_panel_stanice(w, &p) {
-        Ok(()) => println!(
+    // H205 D2: celý panel naraz alebo vôbec (zápis nečaká)
+    if crate::prehravac_prud::zapis_panel_stanice(w, &p).is_ok() && w.odosli("panel stanice") {
+        println!(
             "TV IPTV: panel stanice {} ({logo}, relácia {})",
             p.cislo,
             if p.relacia.is_some() { "áno" } else { "nie" }
-        ),
-        Err(e) => println!("TV IPTV: panel stanice sa nezapísal: {e}"),
+        );
     }
 }
 
@@ -3404,7 +3566,6 @@ fn prehraj_prud(
 ) -> (bool, Option<Obrazovka>) {
     // obrazovka relácie (zoznam staníc) – H202: drží ju, kým si ju prehrávač nevypýta; pri rádiu ostáva
     let mut obraz_radia: Option<Obrazovka> = Some(obraz);
-    use std::io::Write;
     use std::process::{Command, Stdio};
     let mut dieta = match Command::new("/proc/self/exe")
         .args(["--prehraj", "--prud"])
@@ -3423,11 +3584,14 @@ fn prehraj_prud(
             return (false, obraz_radia);
         }
     };
-    let (Some(mut vstup_prehravaca), Some(vystup)) = (dieta.stdin.take(), dieta.stdout.take()) else {
+    let (Some(vstup_prehravaca), Some(vystup)) = (dieta.stdin.take(), dieta.stdout.take()) else {
         let _ = dieta.kill();
         let _ = dieta.wait();
         return (false, obraz_radia);
     };
+    // H205 D2: vstup prehrávača bez čakania – správa celá alebo vôbec, Domov sa na plnej rúre nezasekne
+    let mut vstup_prehravaca = RuraPrehravaca::nova(vstup_prehravaca);
+    ZIADOST_OBRAZOVKY.store(false, Ordering::Relaxed);
     // H83: poradie jazykov zvuku z nastavení Domova (zapamätaný jazyk stanice má v prehrávači prednosť)
     let s_poradim = |u: &lyra_prud::UlohaPrudu| lyra_prud::UlohaPrudu {
         poradie_jazykov: crate::nastavenia_krabicky::poradie_jazykov_domova().zvuk,
@@ -3435,6 +3599,11 @@ fn prehraj_prud(
     };
     if let Err(e) = s_poradim(uloha).zapis(&mut vstup_prehravaca) {
         println!("TV IPTV: úloha pre prehrávač sa nezapísala: {e}");
+        let _ = dieta.kill();
+        let _ = dieta.wait();
+        return (false, obraz_radia);
+    }
+    if !vstup_prehravaca.odosli("úloha") {
         let _ = dieta.kill();
         let _ = dieta.wait();
         return (false, obraz_radia);
@@ -3453,9 +3622,6 @@ fn prehraj_prud(
     // H202: kým sa stanica otvára, zoznam ostáva – v paneli čísla „<meno> – Spúšťa sa…“; OK vtedy nič nezastaví
     let mut otvara = true;
     ukaz_otvaranie(&mut obraz_radia, r, v);
-    let stop = |w: &mut std::process::ChildStdin| {
-        let _ = writeln!(w, "{}", ovladac::riadok(ovladac::Prikaz::Stop));
-    };
     let mut koniec_vstupu = false;
     // poistka: od Stop/Späť/Domov alebo chyby prehrávača
     // H171: posledná stanica sa neotvorila – server ju odmietol (kód HTTP 4xx) → hlásenie v zozname
@@ -3463,6 +3629,10 @@ fn prehraj_prud(
     // poistka: Stop, chyba → po 3 s SIGKILL; H195: po ďalších 3 s opustiť (stav D); H196 D2: odpočet sa nepredlžuje
     let mut poistka_prehravaca = PoistkaPrehravaca::default();
     let mut opusteny = false;
+    // H205 D1: kreslenie zoznamu na obrazovke relácie odložené, kým v kanáli nič nečaká
+    let mut odlozene = OdlozeneKreslenie::default();
+    // H205 D1: prehrávač nedostal obrazovku do svojho limitu – hlásenie v zozname
+    let mut bez_obrazovky = false;
     loop {
         match poistka_prehravaca.krok(std::time::Instant::now()) {
             KrokPoistky::Zabi => {
@@ -3477,44 +3647,52 @@ fn prehraj_prud(
             }
             KrokPoistky::Nic => {}
         }
+        // H205 D1: najprv správy, ktoré už čakajú (žiadosť o obrazovku prednostne), kreslí sa až pri prázdnom kanáli
+        let mut predom = None;
+        match pred_prijatim(vstup, &odlozene, ZIADOST_OBRAZOVKY.load(Ordering::Relaxed)) {
+            PredPrijatim::Sprava(x) => predom = Some(x),
+            PredPrijatim::Kreslit => {
+                let k = std::mem::take(&mut odlozene);
+                if let Some(o) = &mut obraz_radia {
+                    k.nakresli(o, r, v);
+                }
+                continue;
+            }
+            PredPrijatim::Cakat => {}
+        }
         // číslo stanice: čaká sa najviac do termínu výberu; poistka: najviac do jej termínu (kontrola hore)
         let poistka = poistka_prehravaca.termin();
-        let prijate = match r.termin() {
-            Some(t) if poistka.is_none_or(|p| t <= p) => {
-                match prijmi_do(vstup, t.saturating_duration_since(std::time::Instant::now())) {
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let k = r.cas_vyprsal(std::time::Instant::now());
-                        // panel čísla nad obrazom skryť (D 80b046d); H120: číslo, ktoré nie je v zozname, ostane
-                        // chvíľu s hlásením „nie je v zozname“
-                        let _ =
-                            writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(r.rozpisane_cislo()));
-                        for z in k.zaznam {
-                            println!("TV {z}");
+        let prijate = match (predom, r.termin()) {
+            (Some(x), _) => Ok(x),
+            (None, termin) => match termin {
+                Some(t) if poistka.is_none_or(|p| t <= p) => {
+                    match prijmi_do(vstup, t.saturating_duration_since(std::time::Instant::now())) {
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let k = r.cas_vyprsal(std::time::Instant::now());
+                            // panel čísla nad obrazom skryť (D 80b046d); H120: číslo, ktoré nie je v zozname, ostane
+                            // chvíľu s hlásením „nie je v zozname“
+                            let _ = vstup_prehravaca.riadok(&lyra_prud::riadok_cisla(r.rozpisane_cislo()));
+                            for z in k.zaznam {
+                                println!("TV {z}");
+                            }
+                            for p in k.prikazy {
+                                let _ = vlakno.send(p);
+                            }
+                            // H205 D1: zoznam na obrazovke relácie – kreslenie odložené (spolu s ďalšími správami)
+                            if obraz_radia.is_some() {
+                                odlozene.pridaj(&k.krok);
+                            }
+                            continue;
                         }
-                        for p in k.prikazy {
-                            let _ = vlakno.send(p);
-                        }
-                        if let (
-                            Some(o),
-                            crate::iptv::KrokIptv::Kresli
-                            | crate::iptv::KrokIptv::KresliMenu
-                            | crate::iptv::KrokIptv::KresliOblast(_),
-                        ) = (&mut obraz_radia, &k.krok)
-                            && let Some(kr) = r.kresli(v)
-                        {
-                            o.prenes(&kr);
-                            r.vrat_kreslic(kr);
-                        }
-                        continue;
+                        Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
+                        Ok(x) => Ok(x),
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
-                    Ok(x) => Ok(x),
                 }
-            }
-            _ => match prijmi_s_poistkou(vstup, poistka_prehravaca.od()) {
-                Err(true) => continue,
-                Err(false) => Err(mpsc::RecvError),
-                Ok(x) => Ok(x),
+                _ => match prijmi_s_poistkou(vstup, poistka_prehravaca.od()) {
+                    Err(true) => continue,
+                    Err(false) => Err(mpsc::RecvError),
+                    Ok(x) => Ok(x),
+                },
             },
         };
         let z_klavesu = matches!(prijate, Ok(Vstup::Klaves(_)));
@@ -3530,10 +3708,17 @@ fn prehraj_prud(
                 }
                 // H202: stanica je otvorená a má obraz – prehrávač potrebuje obrazovku (zoznam staníc ju pustí)
                 if riadok.trim() == crate::prehravac_prud::RIADOK_ZIADOST_OBRAZOVKY {
+                    ZIADOST_OBRAZOVKY.store(false, Ordering::Relaxed);
+                    // H205 d2: po Stop (Späť, Domov, chyba) si zoznam obrazovku nechá – prehrávač skončí bez karty
+                    if vstup_prehravaca.zastavena {
+                        let _ = vstup_prehravaca.odpoved(crate::prehravac_prud::RIADOK_OBRAZOVKA_NIE);
+                        continue;
+                    }
                     otvara = false;
                     let _ = r.skry_hlasenie();
                     obraz_radia = None;
-                    let _ = writeln!(vstup_prehravaca, "{}", crate::prehravac_prud::RIADOK_OBRAZOVKA_VOLNA);
+                    odlozene = OdlozeneKreslenie::default();
+                    let _ = vstup_prehravaca.odpoved(crate::prehravac_prud::RIADOK_OBRAZOVKA_VOLNA);
                     continue;
                 }
                 // H80: vlastník prepol jazyk zvuku – zapamätať pre stanicu (nastavenia IPTV na karte)
@@ -3543,7 +3728,9 @@ fn prehraj_prud(
                 // chyba prehrávača: zastaviť a vrátiť zoznam staníc (poistka, ak neskončí sám)
                 if chyba_prehravaca(&riadok) {
                     odmietnuta = stanica_odmietnuta(&riadok);
-                    stop(&mut vstup_prehravaca);
+                    // H205 D1: prehrávač obrazovku nedostal (zoznam ju nepustil včas) – hlásenie v zozname
+                    bez_obrazovky |= riadok.contains(crate::prehravac_prud::CHYBA_OBRAZOVKY);
+                    vstup_prehravaca.stop();
                     poistka_prehravaca.zastav(std::time::Instant::now());
                 }
                 // rádio: obrazovku má relácia – zoznam staníc. H202: obrazovku relácia často ešte drží (stanica
@@ -3578,7 +3765,7 @@ fn prehraj_prud(
             Ok(Vstup::PrehravacKoniec) | Err(_) => break,
             Ok(Vstup::Koniec) => {
                 koniec_vstupu = true;
-                stop(&mut vstup_prehravaca);
+                vstup_prehravaca.stop();
                 poistka_prehravaca.zastav(std::time::Instant::now());
                 continue;
             }
@@ -3588,6 +3775,7 @@ fn prehraj_prud(
                 if let Err(e) = s_poradim(&u).zapis(&mut vstup_prehravaca) {
                     println!("TV IPTV: úloha prepnutia sa nezapísala: {e}");
                 }
+                vstup_prehravaca.odosli("úloha prepnutia");
                 // H202: panel stanice po prepnutí (CH±, číslo); zoznam na obrazovke (rádio) – „Spúšťa sa…“
                 posli_panel_stanice(&mut vstup_prehravaca, r);
                 if obraz_radia.is_some() {
@@ -3605,16 +3793,10 @@ fn prehraj_prud(
                 for p in k.prikazy {
                     let _ = vlakno.send(p);
                 }
-                if let (
-                    Some(o),
-                    crate::iptv::KrokIptv::Kresli
-                    | crate::iptv::KrokIptv::KresliMenu
-                    | crate::iptv::KrokIptv::KresliOblast(_),
-                ) = (&mut obraz_radia, &k.krok)
-                    && let Some(kr) = r.kresli(v)
-                {
-                    o.prenes(&kr);
-                    r.vrat_kreslic(kr);
+                // H205 D1: logo, program, stanice – na obrazovke relácie kreslenie odložené (len zmenené časti,
+                // spolu s ďalšími správami; žiadosť o obrazovku má prednosť)
+                if obraz_radia.is_some() {
+                    odlozene.pridaj(&k.krok);
                 }
                 continue;
             }
@@ -3632,7 +3814,7 @@ fn prehraj_prud(
         let krok = match krok_zivej(tlacidlo) {
             KrokZivej::Zoznam if tlacidlo == Tlacidlo::Ok && r.pise_cislo() => {
                 let k = r.potvrd_cislo();
-                let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(r.rozpisane_cislo()));
+                let _ = vstup_prehravaca.riadok(&lyra_prud::riadok_cisla(r.rozpisane_cislo()));
                 for z in k.zaznam {
                     println!("TV {z}");
                 }
@@ -3650,24 +3832,16 @@ fn prehraj_prud(
                 }
                 let k = r.cislica(c, std::time::Instant::now());
                 // rozpísané číslo a meno stanice nad obrazom (panel C v rovine OSD prehrávača, D 80b046d)
-                let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(r.rozpisane_cislo()));
+                let _ = vstup_prehravaca.riadok(&lyra_prud::riadok_cisla(r.rozpisane_cislo()));
                 for z in k.zaznam {
                     println!("TV {z}");
                 }
                 for p in k.prikazy {
                     let _ = vlakno.send(p);
                 }
-                // pri rádiu je rozpísané číslo v hlavičke zoznamu
-                if let (
-                    Some(o),
-                    crate::iptv::KrokIptv::Kresli
-                    | crate::iptv::KrokIptv::KresliMenu
-                    | crate::iptv::KrokIptv::KresliOblast(_),
-                ) = (&mut obraz_radia, &k.krok)
-                    && let Some(kr) = r.kresli(v)
-                {
-                    o.prenes(&kr);
-                    r.vrat_kreslic(kr);
+                // pri rádiu je rozpísané číslo v hlavičke zoznamu (H205 D1: kreslí sa pri prázdnom kanáli)
+                if obraz_radia.is_some() {
+                    odlozene.pridaj(&k.krok);
                 }
                 continue;
             }
@@ -3685,12 +3859,12 @@ fn prehraj_prud(
                 if tlacidlo == Tlacidlo::Ok {
                     println!("TV IPTV: OK počas vysielania – zoznam staníc (H70)");
                 }
-                stop(&mut vstup_prehravaca);
+                vstup_prehravaca.stop();
                 poistka_prehravaca.zastav(std::time::Instant::now());
                 continue;
             }
             KrokZivej::Prehravacu(p) => {
-                let _ = writeln!(vstup_prehravaca, "{}", ovladac::riadok(p));
+                let _ = vstup_prehravaca.riadok(&ovladac::riadok(p));
                 continue;
             }
             KrokZivej::Zvuk(k) => {
@@ -3700,7 +3874,7 @@ fn prehraj_prud(
                     if k > 0 { "ďalší" } else { "predošlý" },
                     if z_klavesu { "ovládač IR / klávesnica" } else { "ovládač TV (CEC)" }
                 );
-                let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::volba_zvuku::riadok_ziadosti(k));
+                let _ = vstup_prehravaca.riadok(&lyra_prud::volba_zvuku::riadok_ziadosti(k));
                 continue;
             }
             KrokZivej::Oblubena => {
@@ -3717,12 +3891,9 @@ fn prehraj_prud(
                         if ano { "iptv.stanica.pridana" } else { "iptv.stanica.odobrata" },
                     );
                     posli_panel_stanice_s(&mut vstup_prehravaca, r, Some(text));
-                    // rádio (zoznam na obrazovke relácie): ★ v zozname hneď
-                    if let Some(o) = &mut obraz_radia
-                        && let Some(kr) = r.kresli(v)
-                    {
-                        o.prenes(&kr);
-                        r.vrat_kreslic(kr);
+                    // rádio (zoznam na obrazovke relácie): ★ v zozname hneď (H205 D1: pri prázdnom kanáli)
+                    if obraz_radia.is_some() {
+                        odlozene.pridaj(&crate::iptv::KrokIptv::Kresli);
                     }
                 }
                 continue;
@@ -3757,6 +3928,10 @@ fn prehraj_prud(
             if obraz_radia.is_some() { " (zoznam ostal na obrazovke)" } else { "" }
         );
         let _ = r.stanica_nedostupna(i, v.jazyk, std::time::Instant::now());
+    } else if let (true, Some(i)) = (bez_obrazovky, r.prehravana) {
+        // H205 D1: prehrávač obrazovku nedostal (stanica sa nespustila) – hlásenie, nie ticho
+        println!("TV IPTV: stanica sa nespustila – prehrávač nedostal obrazovku, hlásenie v zozname");
+        let _ = r.hlasenie_o_stanici(i, "iptv.stanica.nespustila", v.jazyk, std::time::Instant::now());
     }
     (koniec_vstupu, obraz_radia)
 }
@@ -10770,5 +10945,93 @@ mod skusky_h174 {
             assert_eq!(d.den_v_tyzdni, k.den_v_tyzdni(), "{t}");
             t += 37 * 60;
         }
+    }
+}
+
+/// **H205** (kontrola H202): vstup prehrávača stanice bez čakania a zoznam staníc počas otvárania stanice.
+#[cfg(test)]
+mod skusky_h205 {
+    use super::*;
+
+    /// D2: prehrávač nečíta (zaseknutý v jadre) – tri panely stanice (~33 kB) a riadky: zápis nikdy nečaká, väčšia
+    /// správa sa pošle celá alebo vôbec; po Stop sa neposiela nič okrem odpovede na žiadosť o obrazovku.
+    #[test]
+    fn d2_zapis_bez_cakania_ked_prehravac_necita() {
+        let mut dieta = std::process::Command::new("sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("sleep");
+        let mut w = RuraPrehravaca::nova(dieta.stdin.take().unwrap());
+        let panel = orchidea_tv::iptv::PanelStanice {
+            cislo: 61,
+            meno: "Lúka jedna".into(),
+            relacia: None,
+            logo: Some(orchidea_tv::s3::Plagat { body: vec![0xFF00_FF00; 128 * 64], w: 128, h: 64 }),
+        };
+        let od = std::time::Instant::now();
+        let mut poslane = Vec::new();
+        for _ in 0..3 {
+            crate::prehravac_prud::zapis_panel_stanice(&mut w, &panel).unwrap();
+            poslane.push(w.odosli("panel stanice"));
+        }
+        // malé riadky, kým sa rúra nenaplní – potom zahodené, nie čakanie
+        let mut riadkov = 0;
+        while w.riadok(&"PRUD_CISLO 1 1 -".repeat(100)) {
+            riadkov += 1;
+            assert!(riadkov < 100, "rúra sa nenaplnila");
+        }
+        let cas = od.elapsed();
+        let _ = dieta.kill();
+        let _ = dieta.wait();
+        assert_eq!(poslane, [true, false, false], "druhý panel sa do 64 kB nezmestí celý");
+        assert!(cas < std::time::Duration::from_millis(500), "zápis čakal {cas:?}");
+        w.stop();
+        assert!(!w.riadok("PRUD_CISLO -"), "po Stop sa nič neposiela");
+    }
+
+    /// D1: počas otvárania stanice (zoznam na obrazovke relácie) sa kreslí až pri prázdnom kanáli – desať log
+    /// a žiadosť o obrazovku: žiadosť sa vybaví bez jediného kreslenia; keď prehrávač žiada obrazovku, nekreslí sa.
+    #[test]
+    fn d1_ziadost_o_obrazovku_pred_kreslenim() {
+        let (tx, rx) = mpsc::channel();
+        for i in 0..10 {
+            let logo = orchidea_tv::s3::Plagat { body: vec![0; 4], w: 2, h: 2 };
+            tx.send(Vstup::Iptv(crate::iptv::SpravaIptv::Logo(i, logo))).unwrap();
+        }
+        tx.send(Vstup::Prehravac(crate::prehravac_prud::RIADOK_ZIADOST_OBRAZOVKY.into())).unwrap();
+        let mut odlozene = OdlozeneKreslenie::default();
+        let mut kresleni = 0;
+        let od = std::time::Instant::now();
+        let mut vybavena = None;
+        // ako slučka `prehraj_prud`: kreslenie (na 02 ~200 ms) len pri prázdnom kanáli
+        while vybavena.is_none() {
+            let x = match pred_prijatim(&rx, &odlozene, false) {
+                PredPrijatim::Sprava(x) => x,
+                PredPrijatim::Kreslit => {
+                    kresleni += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    odlozene = OdlozeneKreslenie::default();
+                    continue;
+                }
+                PredPrijatim::Cakat => rx.recv().unwrap(),
+            };
+            match x {
+                Vstup::Iptv(_) => odlozene.pridaj(&crate::iptv::KrokIptv::KresliOblast(vec![
+                    orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, 10.0, 10.0),
+                ])),
+                Vstup::Prehravac(r) if r == crate::prehravac_prud::RIADOK_ZIADOST_OBRAZOVKY => {
+                    vybavena = Some(od.elapsed())
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(kresleni, 0, "pred žiadosťou o obrazovku sa nekreslilo");
+        assert!(vybavena.unwrap() < std::time::Duration::from_millis(200), "{vybavena:?}");
+        assert!(odlozene.je(), "kreslenie čaká");
+        // prehrávač žiada obrazovku (príznak z čítania výstupu) – pri prázdnom kanáli sa nekreslí, čaká sa
+        assert!(matches!(pred_prijatim(&rx, &odlozene, true), PredPrijatim::Cakat));
+        assert!(matches!(pred_prijatim(&rx, &odlozene, false), PredPrijatim::Kreslit));
+        assert!(matches!(pred_prijatim(&rx, &OdlozeneKreslenie::default(), false), PredPrijatim::Cakat));
     }
 }

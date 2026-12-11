@@ -862,8 +862,9 @@ fn main() {
         k.p.body.copy_from_slice(&snimka.body);
         c.kresli_do(&mut k, &v);
         uloz(&k.p, &var, &format!("iptv_cislo_nad_obrazom{pripona}.png"));
-        // H202 (vlastník 10. 12. 19:59): panel stanice po prepnutí – logo, číslo a meno, práve vysielaná relácia;
-        // v bežnom aj vianočnom vzhľade (vymyslené meno, vlastné logo)
+        // H202 (vlastník 10. 12. 19:59): panel stanice po prepnutí – logo, číslo a meno, práve vysielaná relácia
+        // (vymyslené meno, vlastné logo); H205 d4: vianočné témy majú plochy panela rovnaké – kontrast v nich overuje
+        // skúška `iptv_h202::panel_stanice_po_prepnuti`, obrázok len jeden
         let logo = orchidea_tv::s3::Plagat {
             body: (0..120 * 60)
                 .map(|p| if (p / 120 / 10 + p % 120 / 10) % 2 == 0 { 0xFFE0_4040 } else { 0xFFF0_F0F0 })
@@ -871,10 +872,7 @@ fn main() {
             w: 120,
             h: 60,
         };
-        for (tema, kde) in
-            [(&orchidea_vzhlad::tema::NOC, ""), (&orchidea_vzhlad::tema::NOC_VIANOCE, "_vianoce")]
         {
-            let v = orchidea_tv::kreslenie::Vzhlad { tema, ..v };
             let mut c = orchidea_tv::iptv::CisloStanice::nove(st);
             c.nastav_stanicu(Some(orchidea_tv::iptv::PanelStanice {
                 cislo: 61,
@@ -885,7 +883,7 @@ fn main() {
             let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, 0);
             k.p.body.copy_from_slice(&snimka.body);
             c.kresli_do(&mut k, &v);
-            uloz(&k.p, &var, &format!("iptv_panel_stanice{kde}{pripona}.png"));
+            uloz(&k.p, &var, &format!("iptv_panel_stanice{pripona}.png"));
         }
     }
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
