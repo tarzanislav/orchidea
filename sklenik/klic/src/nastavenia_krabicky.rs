@@ -1259,12 +1259,12 @@ fn sekcia_vzhladu(
                 nazov: t3(j, "Okraje TV", "Okraje TV", "TV edges"),
                 popis: t3(
                     j,
-                    "Kolik televizor ořízne z obrazu (body; vodorovně,svisle – např. 36,16) nebo auto (podle televizoru). \
-                 Přesně: Nastavení → Obraz → Přizpůsobit okraje TV.",
-                    "Koľko televízor oreže z obrazu (body; vodorovne,zvisle – napr. 36,16) alebo auto (podľa \
-                 televízora). Presne: Nastavenia → Obraz → Prispôsobiť okraje TV.",
-                    "How much the TV crops from the picture (points; horizontal,vertical – e.g. 36,16) or auto (from \
-                 the TV). Precisely: Settings → Picture → Adjust TV edges.",
+                    "Kolik televizor ořízne z obrazu (body; vodorovně,svisle – např. 36,16; 0,0 = bez okrajů) nebo \
+                     auto či 0 (podle televizoru). Přesně: Nastavení → Obraz → Přizpůsobit okraje TV.",
+                    "Koľko televízor oreže z obrazu (body; vodorovne,zvisle – napr. 36,16; 0,0 = bez okrajov) alebo \
+                     auto či 0 (podľa televízora). Presne: Nastavenia → Obraz → Prispôsobiť okraje TV.",
+                    "How much the TV crops from the picture (points; horizontal,vertical – e.g. 36,16; 0,0 = no \
+                     edges) or auto or 0 (from the TV). Precisely: Settings → Picture → Adjust TV edges.",
                 ),
                 druh: DruhPola::Text,
                 zadane: okraje.is_some(),

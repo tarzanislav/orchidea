@@ -10,7 +10,9 @@ use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X_BEZ_OREZANIA, TV_OKRAJ_Y_BEZ_OREZANIA, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -154,10 +156,10 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         {
                             chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", x.co, x.najmensi));
                         }
-                        let v_ploche = x.x >= TV_OKRAJ_X - 0.5
-                            && x.x + x.w <= 1920.0 - TV_OKRAJ_X + 0.5
-                            && x.y >= TV_OKRAJ_Y - 0.5
-                            && x.y + x.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
+                        let v_ploche = x.x >= TV_OKRAJ_X_BEZ_OREZANIA - 0.5
+                            && x.x + x.w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 0.5
+                            && x.y >= TV_OKRAJ_Y_BEZ_OREZANIA - 0.5
+                            && x.y + x.h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 0.5;
                         if !v_ploche {
                             chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", x.co));
                         }

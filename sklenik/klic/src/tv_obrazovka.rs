@@ -880,13 +880,14 @@ fn krok_obrazu(obraz: StavObrazu, setric: bool, x: &Vstup) -> KrokObrazu {
 }
 
 /// **H208:** do riadku denníka: čo televízor hlási o orezaní (EDID, Video Capability Data Block) a okraje, ktoré
-/// platia (kalibrácia vlastníka alebo podľa EDID) – v bodoch plochy.
-fn popis_okrajov(edid: &[u8], plocha: f32) -> String {
-    let hlasi = orchidea_vzhlad::miery::orezanie_edid(edid).popis();
+/// platia (kalibrácia vlastníka alebo podľa EDID) – v bodoch plochy; `odporucany` = režim je odporúčaný formát
+/// televízora (CTA-861-G 7.5.6: S_PT).
+fn popis_okrajov(edid: &[u8], plocha: f32, odporucany: bool) -> String {
+    let hlasi = orchidea_vzhlad::miery::orezanie_edid(edid, odporucany).popis();
     match nt::okraje_ulozene() {
         Some(o) => format!("orezanie EDID {hlasi} · okraje TV {}×{} (vlastné)", o.x, o.y),
         None => {
-            let o = OkrajeTv::z_edid(edid, plocha);
+            let o = OkrajeTv::z_edid(edid, plocha, odporucany);
             format!("orezanie EDID {hlasi} · okraje TV {}×{} (automaticky)", o.x, o.y)
         }
     }
@@ -1109,7 +1110,7 @@ impl Obrazovka {
             r.popis(),
             popis_rozmeru_edid(&edid),
             rozhranie.popis(&r),
-            popis_okrajov(&edid, plocha_okrajov)
+            popis_okrajov(&edid, plocha_okrajov, r.preferovany)
         );
         // H83: iný televízor (EDID) alebo režim – profil schopností S3 sa overí znova
         if crate::s3::oznam_hdmi(&edid, &r.popis()) && crate::s3::generacia_hdmi() > 1 {
@@ -1170,7 +1171,8 @@ impl Obrazovka {
     /// **H208:** orezanie obrazu televízorom – z kalibrácie vlastníka (Nastavenia, telefón alebo PC, Zapisovač), inak
     /// podľa EDID (Video Capability Data Block: „vždy orezáva“ → bezpečná plocha ako do H208, inak žiadne).
     fn okraje(&self) -> OkrajeTv {
-        nt::okraje_ulozene().unwrap_or_else(|| OkrajeTv::z_edid(&self.edid, self.plocha))
+        let odporucany = self.rezimy.get(self.rezim).is_some_and(|r| r.preferovany);
+        nt::okraje_ulozene().unwrap_or_else(|| OkrajeTv::z_edid(&self.edid, self.plocha, odporucany))
     }
 
     /// H26: nový režim obrazu (poradie v `rezimy`) – snímka podľa rozhrania (H49: pri 4K podľa ostrosti); pri chybe
@@ -4863,8 +4865,10 @@ fn relacia_nastaveni(
                         != (stupne(u.teplota_c), &u.pripojenie, &u.adresa_ip)
                     {
                         u = nove;
-                        n.udalost(UdalostSystemu::Udaje(Box::new(u.clone())));
-                        o.kresli_nastavenia(n, v);
+                        // H208 (d6 kontroly H211): pri kalibrácii okrajov obrazovka nič nové neukazuje
+                        if n.udalost(UdalostSystemu::Udaje(Box::new(u.clone()))).prekresli.is_some() {
+                            o.kresli_nastavenia(n, v);
+                        }
                     }
                 }
                 continue;
@@ -6485,7 +6489,8 @@ fn beh(
                 // potom nakreslí celý
                 let nova_tema =
                     (s3.is_none() && okno.is_none()).then(|| prepni_temu(&mut v, volby.vzhlad())).flatten();
-                // H208: okraje TV zmenené z telefónu alebo PC (`/api/nastavenia`) – nová stupnica, Domov celý
+                // H208: nová stupnica (okraje TV z telefónu alebo PC – `/api/nastavenia`; d11 kontroly H211: len nad
+                // Domovom, zmena počas S3 alebo IPTV platí po návrate na Domov) – Domov celý
                 let nove_okraje = (s3.is_none() && okno.is_none())
                     .then(|| o.stupnica(volby.velkost()))
                     .filter(|nova| *nova != st)
@@ -6493,7 +6498,7 @@ fn beh(
                         st = nova;
                         d.udalost(Udalost::Obrazovka(st));
                         format!(
-                            "TV okraje: nové okraje TV {}×{} bodov (z telefónu alebo PC)",
+                            "TV obrazovka: nová stupnica pri minúte – okraje TV {}×{} bodov",
                             st.okraje.x, st.okraje.y
                         )
                     });
@@ -8253,6 +8258,19 @@ fn spusti_tv(po_hybride: bool, po_merani: bool) -> std::io::Result<Tv> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H208 (d7 kontroly H211):** prehrávač spustený z Domova dostane okraje TV, ktoré platili pre Domov
+    /// (`KLIC_OKRAJE_TV` – OSD, titulky a číslo stanice v tej istej ploche).
+    #[test]
+    fn h208_prostredie_prehravaca_s_okrajmi() {
+        let o = OkrajeTv { x: 44, y: 20 };
+        *OKRAJE_OBRAZU.lock().unwrap_or_else(|e| e.into_inner()) = o;
+        let p = prostredie_prehravaca();
+        let v = p.iter().find(|(k, _)| *k == nt::PREMENNA_OKRAJE).map(|(_, v)| v.as_str());
+        assert_eq!(v, Some("44,20"));
+        assert_eq!(nt::stupnica_z_premennej(v).okraje, o);
+        *OKRAJE_OBRAZU.lock().unwrap_or_else(|e| e.into_inner()) = OkrajeTv::ZIADNE;
+    }
 
     /// **H168 (kontrola H178 d4):** režim obrazovky predošlého prehrávača smie ostať len pri tom istom filme (zmena
     /// stopy) – ďalší diel seriálu (iný podnázov) nie.

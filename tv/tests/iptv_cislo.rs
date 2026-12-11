@@ -6,7 +6,9 @@ use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X_BEZ_OREZANIA, TV_OKRAJ_Y_BEZ_OREZANIA, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 
@@ -38,11 +40,13 @@ fn panel_citatelny_v_bezpecnej_ploche() {
                     for m in &merania {
                         let meno = format!("{} {} „{}“", vp.text(), j.kod(), m.co);
                         assert!(
-                            m.x >= TV_OKRAJ_X - 0.5 && m.x + m.w <= 1920.0 - TV_OKRAJ_X + 0.5,
+                            m.x >= TV_OKRAJ_X_BEZ_OREZANIA - 0.5
+                                && m.x + m.w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 0.5,
                             "{meno} x"
                         );
                         assert!(
-                            m.y >= TV_OKRAJ_Y - 0.5 && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+                            m.y >= TV_OKRAJ_Y_BEZ_OREZANIA - 0.5
+                                && m.y + m.h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 0.5,
                             "{meno} y"
                         );
                         assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno} malé");

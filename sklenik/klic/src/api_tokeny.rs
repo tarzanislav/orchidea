@@ -203,8 +203,8 @@ pub fn vzor_suboru() -> String {
      # Vzhľad podľa ročného obdobia (Zimná, Vianočná, Jarná, Letná, Jesenná orchidea, sviatky): automaticky, zima,\r\n\
      # jar, leto, jesen, vianoce, valentin, mdz, velka_noc alebo bezny (bez ozdôb)\r\n\
      vzhlad_obdobia=\r\n\
-     # Okraje TV – koľko televízor oreže z obrazu v bodoch (vodorovne,zvisle – napr. 36,16) alebo auto (podľa\r\n\
-     # televízora); presne: Nastavenia → Obraz → Prispôsobiť okraje TV\r\n\
+     # Okraje TV – koľko televízor oreže z obrazu v bodoch (vodorovne,zvisle – napr. 36,16; 0,0 = bez okrajov)\r\n\
+     # alebo auto či 0 (podľa televízora); presne: Nastavenia → Obraz → Prispôsobiť okraje TV\r\n\
      okraje_tv=\r\n"
         .to_string()
 }

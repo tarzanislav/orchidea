@@ -15,8 +15,8 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{
-    MeraniaObrazovky, OkrajeTv, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANIE_HRUBKA,
-    TV_ZAMERANIE_ODSTUP, VelkostPisma,
+    MeraniaObrazovky, OkrajeTv, StupnicaTv, TV_AKCIA_X_BEZ_OREZANIA, TV_OKRAJ_X_BEZ_OREZANIA,
+    TV_OKRAJ_Y_BEZ_OREZANIA, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP, VelkostPisma,
 };
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
@@ -428,10 +428,10 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         // H170: texty v bezpečnej ploche grafiky (5 % – D2 kontroly H179; podložky riadkov
                         // na 3,5 %); písmo hustej stupnice obrazovky (o 1/3 menšie), nie menšie ako jej popis ani
                         // ako rok pod plagátom (najmenší rez TV)
-                        let v_ploche = x.x >= TV_OKRAJ_X - 0.5
-                            && x.x + x.w <= 1920.0 - TV_OKRAJ_X + 0.5
-                            && x.y >= TV_OKRAJ_Y - 0.5
-                            && x.y + x.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
+                        let v_ploche = x.x >= TV_OKRAJ_X_BEZ_OREZANIA - 0.5
+                            && x.x + x.w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 0.5
+                            && x.y >= TV_OKRAJ_Y_BEZ_OREZANIA - 0.5
+                            && x.y + x.h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 0.5;
                         if !v_ploche {
                             chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", x.co));
                         }
@@ -634,8 +634,8 @@ fn h170_husta_stupnica_a_dva_stlpce() {
             (Some(0), Some(n.stlpcov() - 1)),
             "{vp:?}"
         );
-        assert!((a.x - TV_AKCIA_X).abs() < 0.5, "{vp:?}: vľavo od okraja akcie {a:?}");
-        let vpravo = 1920.0 - TV_AKCIA_X - (b.x + b.w);
+        assert!((a.x - TV_AKCIA_X_BEZ_OREZANIA).abs() < 0.5, "{vp:?}: vľavo od okraja akcie {a:?}");
+        let vpravo = 1920.0 - TV_AKCIA_X_BEZ_OREZANIA - (b.x + b.w);
         assert!(vpravo <= h.rozmer(32.0) + 1.0, "{vp:?}: vpravo ostáva {vpravo} (posuvník)");
     }
     // bežné písmo na 43″ ako na 02 (šetrič Nočná orchidea, televízor bez 4K): všetky riadky na jednej obrazovke
@@ -770,4 +770,59 @@ fn h173_cierna_obrazovka_zapnut_po_a_vyskusat() {
     assert_eq!(n.zameranie(), Some(R::SetricUkazka));
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::SetricUkazka));
     assert_eq!(n.okno(), OknoSystemu::Ziadne);
+}
+
+/// **H208 (d3, d6, d7 kontroly H211):** kalibrácia okrajov TV – OK na riadku otvorí rámik na okrajoch, ktoré
+/// platia; šípky o 4 body v hraniciach 0 … 192 × 108 (pri hranici nič – ani prekreslenie); OK uloží, Späť nič,
+/// 0 aj Ponuka = automaticky; počas kalibrácie sa kreslí len ona (Nastavenia pod ňou nie) a nové údaje (teplota)
+/// obraz neprekreslia.
+#[test]
+fn h208_kalibracia_okrajov_klavesy() {
+    use RiadokSystemu as R;
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let u = UdajeSystemu { okraje_tv: OkrajeTv { x: 8, y: 4 }, okraje_vlastne: true, ..udaje(true) };
+    let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u.clone());
+    na(&mut n, R::OkrajeTv);
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoSystemu::OkrajeTv(OkrajeTv { x: 8, y: 4 }));
+    // šípka vpravo širší (menší okraj), hore vyšší; pri 0 nič
+    for _ in 0..2 {
+        k(&mut n, Kluc::Vpravo);
+        k(&mut n, Kluc::Hore);
+    }
+    assert_eq!(n.okno(), OknoSystemu::OkrajeTv(OkrajeTv::ZIADNE));
+    let o = n.udalost(UdalostSystemu::Kluc(Kluc::Vpravo));
+    assert_eq!((o.prikaz, o.prekresli), (None, None), "pri hranici 0 nič");
+    // vľavo užší, dole nižší – zastanú na 192 × 108
+    for _ in 0..60 {
+        k(&mut n, Kluc::Vlavo);
+        k(&mut n, Kluc::Dole);
+    }
+    assert_eq!(n.okno(), OknoSystemu::OkrajeTv(OkrajeTv::NAJVIAC));
+    let o = n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    assert_eq!((o.prikaz, o.prekresli), (None, None), "pri hranici 108 nič");
+    // počas kalibrácie: len rámik a návod (žiadny riadok Nastavení), nové údaje obraz neprekreslia
+    merat_kontrast(true);
+    let mut kr = n.kresli(&v, 1.0);
+    merat_kontrast(false);
+    let texty: Vec<String> = kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+    assert!(texty.iter().any(|t| t == "Okraje obrazu TV"), "{texty:?}");
+    assert!(!texty.iter().any(|t| t == "Jazyk" || t == "Nastavenia systému"), "{texty:?}");
+    assert!(texty.iter().any(|t| t.contains("Ponuka")), "návod uvádza 0 aj Ponuku: {texty:?}");
+    assert_eq!(n.udalost(UdalostSystemu::Udaje(Box::new(u.clone()))).prekresli, None);
+    k(&mut n, Kluc::Hore);
+    k(&mut n, Kluc::Vpravo);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::OkrajeTv(Some(OkrajeTv { x: 188, y: 104 }))));
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    // Späť nič neuloží
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    k(&mut n, Kluc::Vlavo);
+    assert_eq!(k(&mut n, Kluc::Spat), None);
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    // 0 aj Ponuka = automaticky podľa televízora
+    for kl in [Kluc::Cislica(0), Kluc::Ponuka] {
+        assert_eq!(k(&mut n, Kluc::Ok), None);
+        assert_eq!(k(&mut n, kl), Some(PrikazSystemu::OkrajeTv(None)), "{kl:?}");
+        assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    }
 }

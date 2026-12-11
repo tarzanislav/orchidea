@@ -19,7 +19,7 @@
 
 use crate::kontrast::{farba_so_svietivostou, pomer, svietivost};
 use crate::kreslic::Kreslic;
-use crate::miery::{OkrajeTv, TV_AKCIA_X, TV_AKCIA_Y};
+use crate::miery::{OkrajeTv, TV_AKCIA_X_BEZ_OREZANIA, TV_AKCIA_Y_BEZ_OREZANIA};
 use crate::tema::{Tema, Vyzdoba};
 use orchidea_pismo::{Farba, zmiesaj};
 
@@ -235,7 +235,7 @@ pub const ODSTUP_RAMU: (f32, f32) = (16.0, 8.0);
 impl PasyRamu {
     pub fn pre(w: f32, h: f32, okraje: OkrajeTv) -> PasyRamu {
         let (ox, oy) = (okraje.x as f32, okraje.y as f32);
-        let (ax, ay) = (TV_AKCIA_X + ox, TV_AKCIA_Y + oy);
+        let (ax, ay) = (TV_AKCIA_X_BEZ_OREZANIA + ox, TV_AKCIA_Y_BEZ_OREZANIA + oy);
         let (dx, dy) = ODSTUP_RAMU;
         // dole bez odstupu: závej, tráva, more a lístie sú najviac 22 bodov vysoké (pod plochou akcie 24 bodov)
         PasyRamu { vlavo: ax - dx, vpravo: w - ax + dx, hore: ay - dy, dole: h - ay, orez_x: ox, orez_y: oy }

@@ -11,7 +11,9 @@ use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X_BEZ_OREZANIA, TV_OKRAJ_Y_BEZ_OREZANIA, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 
@@ -134,10 +136,10 @@ fn obrazovky_pri_720p_1080p_4k_a_kazdej_velkosti_pisma() {
                     }
                     let merania: Vec<Meranie> = k.merania.take().unwrap_or_default();
                     for x in merania.iter().filter(|x| !x.ikona && !x.co.trim().is_empty()) {
-                        let v_ploche = x.x >= TV_OKRAJ_X - 0.5
-                            && x.x + x.w <= 1920.0 - TV_OKRAJ_X + 0.5
-                            && x.y >= TV_OKRAJ_Y - 0.5
-                            && x.y + x.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
+                        let v_ploche = x.x >= TV_OKRAJ_X_BEZ_OREZANIA - 0.5
+                            && x.x + x.w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 0.5
+                            && x.y >= TV_OKRAJ_Y_BEZ_OREZANIA - 0.5
+                            && x.y + x.h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 0.5;
                         if !v_ploche {
                             chyby.push(format!("{n}: „{}“ mimo bezpečnej plochy", x.co));
                         }

@@ -599,7 +599,8 @@ fn obdlznik_mriezky(st: &StupnicaTv, x0: f32, hore: f32) -> Obdlznik {
     Obdlznik::novy(x0, hore, pravy(st) - x0 - st.rozmer(prvky_tv::SIRKA_POSUVNIKA + 16.0), dole - hore)
 }
 
-/// H116: pravý okraj obsahu – bezpečná plocha akcie (3,5 %, [`TV_AKCIA_X`]); H130: na šírke plochy (21 : 9).
+/// H116: pravý okraj obsahu – plocha akcie (H208: `StupnicaTv::akcia_x` – vnútorný okraj + orezanie televízora);
+/// H130: na šírke plochy (21 : 9).
 pub(crate) fn pravy(st: &StupnicaTv) -> f32 {
     st.sirka_plochy - st.akcia_x()
 }

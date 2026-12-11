@@ -27,7 +27,9 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Domov, PrvokDomova};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X_BEZ_OREZANIA, TV_OKRAJ_Y_BEZ_OREZANIA, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -218,8 +220,8 @@ fn okno_pocasia_a_setric_pri_kazdej_velkosti_pisma() {
                 let (k, merania) = zmeraj(|| kreslenie::prve_spustenie_pocasia(&bez, &v, 1.0, o));
                 // merajú sa len texty okna (Domov pod tmavou clonou nie je na čítanie)
                 let okno_textov: Vec<&Meranie> = merania.iter().filter(|m| !m.ikona).collect();
-                let w = st.rozmer(1120.0).min(1920.0 - 2.0 * TV_OKRAJ_X);
-                let h = st.rozmer(900.0).min(1080.0 - 2.0 * TV_OKRAJ_Y);
+                let w = st.rozmer(1120.0).min(1920.0 - 2.0 * TV_OKRAJ_X_BEZ_OREZANIA);
+                let h = st.rozmer(900.0).min(1080.0 - 2.0 * TV_OKRAJ_Y_BEZ_OREZANIA);
                 let (x, y) = ((1920.0 - w) / 2.0, (1080.0 - h) / 2.0);
                 let vnutri = |m: &Meranie| m.x >= x && m.x + m.w <= x + w && m.y >= y && m.y + m.h <= y + h;
                 assert!(okno_textov.iter().all(|m| vnutri(m)), "{meno}: text mimo okna");
@@ -258,10 +260,10 @@ fn okno_pocasia_a_setric_pri_kazdej_velkosti_pisma() {
             let (_, merania) = zmeraj(|| kreslenie::setric(&d, &v, 1.0));
             for m in merania.iter().filter(|m| !m.ikona) {
                 assert!(
-                    m.x >= TV_OKRAJ_X - 8.5
-                        && m.x + m.w <= 1920.0 - TV_OKRAJ_X + 8.5
-                        && m.y >= TV_OKRAJ_Y - 8.5
-                        && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 8.5,
+                    m.x >= TV_OKRAJ_X_BEZ_OREZANIA - 8.5
+                        && m.x + m.w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 8.5
+                        && m.y >= TV_OKRAJ_Y_BEZ_OREZANIA - 8.5
+                        && m.y + m.h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 8.5,
                     "šetrič {} {}: „{}“ mimo bezpečnej plochy",
                     vp.text(),
                     j.kod(),
@@ -324,10 +326,10 @@ fn h164_nocna_orchidea_posun_v_bezpecnej_ploche() {
                     assert!(merania.iter().any(|m| !m.ikona), "šetrič bez textu");
                     for m in merania.iter().filter(|m| !m.ikona) {
                         assert!(
-                            m.x >= TV_OKRAJ_X
-                                && m.x + m.w <= 1920.0 - TV_OKRAJ_X
-                                && m.y >= TV_OKRAJ_Y
-                                && m.y + m.h <= 1080.0 - TV_OKRAJ_Y,
+                            m.x >= TV_OKRAJ_X_BEZ_OREZANIA
+                                && m.x + m.w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA
+                                && m.y >= TV_OKRAJ_Y_BEZ_OREZANIA
+                                && m.y + m.h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA,
                             "šetrič {} {} {}. {}. min {minuta}: „{}“ mimo bezpečnej plochy ({:.0}, {:.0}, {:.0} × {:.0})",
                             vp.text(),
                             j.kod(),
@@ -389,7 +391,7 @@ fn pri_zamerani_kazdeho_prvku_je_prave_jeden_ramik() {
             // zameraný prvok je celý v bezpečnej ploche (obrazovka sa posunula)
             let o = d.prvky().iter().find(|(q, _)| *q == p).unwrap().1;
             assert!(
-                o.y >= TV_OKRAJ_Y && o.y + o.h <= 1080.0 - TV_OKRAJ_Y,
+                o.y >= TV_OKRAJ_Y_BEZ_OREZANIA && o.y + o.h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA,
                 "{p:?} {o:?} mimo bezpečnej plochy"
             );
             let k = kreslenie::domov(&d, &vzhlad(t, PozadieDomova::Farebne, Jazyk::Cs), 1.0);
@@ -618,7 +620,9 @@ fn pocasie_caka_a_okno_vypnutia_pri_kazdej_velkosti_pisma() {
                         if t.velkost + 1e-3 < st.popis.velkost {
                             chyby.push(format!("{meno}: čakanie menšie ako popis"));
                         }
-                        if t.x < TV_OKRAJ_X - 0.5 || t.x + t.w > 1920.0 - TV_OKRAJ_X + 0.5 {
+                        if t.x < TV_OKRAJ_X_BEZ_OREZANIA - 0.5
+                            || t.x + t.w > 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 0.5
+                        {
                             chyby.push(format!("{meno}: čakanie mimo bezpečnej plochy"));
                         }
                     }
@@ -647,10 +651,10 @@ fn pocasie_caka_a_okno_vypnutia_pri_kazdej_velkosti_pisma() {
                     chyby.push(format!("{meno}: málo textov okna ({})", okno.len()));
                 }
                 for t in &okno {
-                    let v_ploche = t.x >= TV_OKRAJ_X - 0.5
-                        && t.x + t.w <= 1920.0 - TV_OKRAJ_X + 0.5
-                        && t.y >= TV_OKRAJ_Y - 0.5
-                        && t.y + t.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
+                    let v_ploche = t.x >= TV_OKRAJ_X_BEZ_OREZANIA - 0.5
+                        && t.x + t.w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 0.5
+                        && t.y >= TV_OKRAJ_Y_BEZ_OREZANIA - 0.5
+                        && t.y + t.h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 0.5;
                     if !v_ploche {
                         chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", t.co));
                     }
@@ -701,12 +705,13 @@ fn po_radoch_obrazovka_bez_prazdneho_pozadia() {
                 d.udalost(orchidea_tv::Udalost::Kluc(k));
                 let o = d.prvky().iter().find(|(p, _)| *p == d.zamerany()).unwrap().1;
                 assert!(
-                    o.y >= TV_OKRAJ_Y - 0.5 && o.y + o.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+                    o.y >= TV_OKRAJ_Y_BEZ_OREZANIA - 0.5
+                        && o.y + o.h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 0.5,
                     "{meno} krok {i}: zameraný {:?} {o:?} nie je celý viditeľný",
                     d.zamerany()
                 );
                 assert!(
-                    d.posun() == 0.0 || koniec - d.posun() >= 1080.0 - TV_OKRAJ_Y - 0.5,
+                    d.posun() == 0.0 || koniec - d.posun() >= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA - 0.5,
                     "{meno} krok {i}: pod obsahom prázdne pozadie (posun {}, koniec {koniec})",
                     d.posun()
                 );
@@ -1267,5 +1272,73 @@ fn h170_logo_priehladnej_ikony_ma_kontrast() {
             }
         }
     }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// **H208 (D1 kontroly H211):** Domov pri každom orezaní televízora – zvisle 0 … 108 a vodorovne 0 … 192 bodov
+/// (krok 4) a každej veľkosti písma (43″): žiadny text mimo plochy akcie stupnice; v Mozaike je každý prvok vo svojom
+/// paneli a panely vo viditeľnom obraze. Nad zvislým orezaním `OREZANIE_MOZAIKY` (32) je Domov po radoch – Mozaika
+/// má pevné výšky panelov (od 48 bodov by karty Pokračovať vypadli z panela). Kreslí sa v mierke 1/4 (texty sa
+/// merajú v bodoch).
+#[test]
+fn h208_kazde_orezanie_a_pismo() {
+    use orchidea_tv::domov::OREZANIE_MOZAIKY;
+    use orchidea_vzhlad::miery::OkrajeTv;
+    let v = vzhlad(&NOC, PozadieDomova::Farebne, Jazyk::Sk);
+    let vnutri = |o: &Obdlznik, p: &Obdlznik| {
+        o.x >= p.x - 0.5 && o.y >= p.y - 0.5 && o.x + o.w <= p.x + p.w + 0.5 && o.y + o.h <= p.y + p.h + 0.5
+    };
+    let mut chyby = Vec::new();
+    let mut kresieb = 0;
+    for vp in VelkostPisma::VSETKY {
+        for y in (0..=OkrajeTv::NAJVIAC.y).step_by(4) {
+            for x in (0..=OkrajeTv::NAJVIAC.x).step_by(4) {
+                let okraje = OkrajeTv { x, y };
+                let st = stupnica(vp).s_okrajmi(okraje);
+                let d = Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, true, 1.0), st);
+                let meno = format!("{} okraje {x}×{y}", vp.text());
+                let mozaika = d.usporiadanie() == Usporiadanie::Mozaika;
+                if mozaika != (st.mierka <= orchidea_tv::domov::MIERKA_RIADKOV && y <= OREZANIE_MOZAIKY) {
+                    chyby.push(format!("{meno}: usporiadanie {:?}", d.usporiadanie()));
+                }
+                if mozaika {
+                    let viditelny =
+                        Obdlznik::novy(x as f32, y as f32, 1920.0 - 2.0 * x as f32, 1080.0 - 2.0 * y as f32);
+                    let p = panely(&st);
+                    for q in &p {
+                        if !vnutri(q, &viditelny) {
+                            chyby.push(format!("{meno}: panel {q:?} mimo obrazu"));
+                        }
+                    }
+                    for (prvok, o) in d.prvky() {
+                        if !p.iter().any(|q| vnutri(o, q)) {
+                            chyby.push(format!("{meno}: {prvok:?} {o:?} mimo panelov"));
+                        }
+                    }
+                }
+                // texty: celá mriežka pri bežnom písme, inak každý druhý krok (rovnaké rozloženie, menej času)
+                if vp != VelkostPisma::Bezne && (x % 8 != 0 || y % 8 != 0) {
+                    continue;
+                }
+                kresieb += 1;
+                let (_, merania) = zmeraj(|| kreslenie::domov(&d, &v, 0.25));
+                let (ax, ay) = (st.akcia_x(), st.akcia_y());
+                for m in merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()) {
+                    if m.x < ax - 0.5
+                        || m.x + m.w > 1920.0 - ax + 0.5
+                        || m.y < ay - 0.5
+                        || m.y + m.h > 1080.0 - ay + 0.5
+                    {
+                        chyby.push(format!(
+                            "{meno}: „{}“ mimo plochy akcie ({}, {}, {} × {})",
+                            m.co, m.x, m.y, m.w, m.h
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("H208 Domov: {kresieb} kreslení, {} chýb", chyby.len());
+    chyby.truncate(40);
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }

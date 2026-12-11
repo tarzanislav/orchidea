@@ -19,10 +19,10 @@ use orchidea_vzhlad::znak::{self, Znak};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
-const XL: f32 = TV_OKRAJ_X;
-const XP: f32 = W - TV_OKRAJ_X;
-const YH: f32 = TV_OKRAJ_Y;
-const YD: f32 = H - TV_OKRAJ_Y;
+const XL: f32 = TV_OKRAJ_X_BEZ_OREZANIA;
+const XP: f32 = W - TV_OKRAJ_X_BEZ_OREZANIA;
+const YH: f32 = TV_OKRAJ_Y_BEZ_OREZANIA;
+const YD: f32 = H - TV_OKRAJ_Y_BEZ_OREZANIA;
 
 /// Ukážkové údaje (vymyslené – skutočné dodá systém: čas zo siete, meniny z tabuľky v systéme, počasie).
 const CAS: &str = "20:45";

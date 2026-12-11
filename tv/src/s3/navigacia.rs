@@ -263,7 +263,7 @@ impl NavigaciaS3 {
             .map(|t| k.sirka(t, st.text))
             .fold(0.0, f32::max);
         let h = self.vyska_polozky();
-        // položka od TV_OKRAJ_X − 16 po šírku − 24 + 16; vnútri 16 + ikona + 16 + text + 16
+        // položka od okraja grafiky (`StupnicaTv::okraj_x`) − 16 po šírku − 24 + 16; vnútri 16 + ikona + 16 + text + 16
         let obsah = r(16.0) + h * 0.5 + r(16.0) + najdlhsi + r(16.0);
         (st.okraj_x() + obsah + r(24.0) - r(16.0) + 2.0).min(W * 0.5)
     }

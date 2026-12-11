@@ -10,7 +10,9 @@ use orchidea_tv::s3::{ObrazovkaParovania, UdalostParovania};
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X_BEZ_OREZANIA, TV_OKRAJ_Y_BEZ_OREZANIA, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -45,7 +47,12 @@ fn parovanie_citatelne_v_kazdom_stave_jazyku_a_velkosti() {
     for vp in velkosti {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
         let pn = rozlozenie(&st).panel;
-        assert!(pn.x >= TV_OKRAJ_X && pn.y >= TV_OKRAJ_Y && pn.x + pn.w <= 1920.0 - TV_OKRAJ_X, "{pn:?}");
+        assert!(
+            pn.x >= TV_OKRAJ_X_BEZ_OREZANIA
+                && pn.y >= TV_OKRAJ_Y_BEZ_OREZANIA
+                && pn.x + pn.w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA,
+            "{pn:?}"
+        );
         // všetky jazyky pri bežnom a najväčšom písme, témy len pri bežnom (chladný systém aj pri skúškach)
         let jazyky = if matches!(vp, VelkostPisma::Bezne | VelkostPisma::Najvacsie) {
             Jazyk::VSETKY.to_vec()

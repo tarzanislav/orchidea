@@ -47,13 +47,17 @@ pub const TV_ZAMERANE_ZVACSENIE: f32 = 1.05;
 /// **Plocha akcie** (sklenené podložky, plagáty, ľavé menu, panely) pri televízore bez orezania: vnútorný okraj
 /// dizajnu 32 × 24 bodov (aj zväčšený prvok s rámikom zamerania ostane celý na obrazovke); s orezaním
 /// [`StupnicaTv::akcia_x`] a [`StupnicaTv::akcia_y`] (o orezanie viac).
-pub const TV_AKCIA_X: f32 = 32.0;
-pub const TV_AKCIA_Y: f32 = 24.0;
+///
+/// **H208 (d9 kontroly H211):** do H208 sa konštanty volali `TV_AKCIA_X/Y` a `TV_OKRAJ_X/Y` (68, 40, 96, 56) –
+/// staré mená sú zrušené, aby sa kód, ktorý ich použije, nepreložil a neobišiel tak kalibráciu a EDID. Obrazovky
+/// berú okraje vždy zo stupnice; tieto hodnoty platia len pri okraji 0 (skúšky so stupnicou bez orezania).
+pub const TV_AKCIA_X_BEZ_OREZANIA: f32 = 32.0;
+pub const TV_AKCIA_Y_BEZ_OREZANIA: f32 = 24.0;
 /// **Plocha grafiky** (texty bez podložky, nadpisy obrazoviek) pri televízore bez orezania: plocha akcie + vnútorný
 /// okraj textu v podložke (28 × 16 bodov – rovnaký rozdiel ako do H208 medzi 5 % a 3,5 %); s orezaním
 /// [`StupnicaTv::okraj_x`] a [`StupnicaTv::okraj_y`].
-pub const TV_OKRAJ_X: f32 = TV_AKCIA_X + 28.0;
-pub const TV_OKRAJ_Y: f32 = TV_AKCIA_Y + 16.0;
+pub const TV_OKRAJ_X_BEZ_OREZANIA: f32 = TV_AKCIA_X_BEZ_OREZANIA + 28.0;
+pub const TV_OKRAJ_Y_BEZ_OREZANIA: f32 = TV_AKCIA_Y_BEZ_OREZANIA + 16.0;
 /// Podiel plochy akcie pri televízore, ktorý obraz orezáva (ITU-R BT.1848-1, EBU R 95: 3,5 % šírky a výšky) –
 /// [`OkrajeTv::standardne`]. Odporúčanie uvádza, že spotrebiče dnes obraz väčšinou neorezávajú; pri orezaní
 /// predpokladá spolu 7 ± 1 % a najviac 4 % na jednom okraji.
@@ -69,7 +73,7 @@ pub fn okraj_akcie(sirka: f32, vyska: f32) -> (f32, f32) {
 
 /// **H208: orezanie obrazu televízorom** (overscan) v bodoch plochy (výška plochy je vždy 1080 bodov): `x` skryje
 /// televízor vľavo aj vpravo, `y` hore aj dole. Obrazovky TV k nemu pridajú vnútorný okraj dizajnu
-/// ([`TV_AKCIA_X`], [`TV_OKRAJ_X`] …). Zdroj: voľba vlastníka v Nastaveniach („Prispôsobiť okraje TV“, slot
+/// ([`TV_AKCIA_X_BEZ_OREZANIA`], [`TV_OKRAJ_X_BEZ_OREZANIA`] …). Zdroj: voľba vlastníka v Nastaveniach („Prispôsobiť okraje TV“, slot
 /// `nastavenia` – `okraje_tv=x,y`, `/api/nastavenia`, Zapisovač), inak EDID ([`OkrajeTv::z_edid`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct OkrajeTv {
@@ -90,13 +94,16 @@ impl OkrajeTv {
     /// ([`okraj_akcie`] – 1920 → 36 × 16 bodov, teda akcia 68 × 40 a grafika 96 × 56; 2560 → 60 × 16).
     pub fn standardne(sirka_plochy: f32) -> OkrajeTv {
         let (ax, ay) = okraj_akcie(sirka_plochy.max(TV_PLOCHA_16_9.0), TV_PLOCHA_16_9.1);
-        OkrajeTv { x: (ax - TV_AKCIA_X).max(0.0) as u16, y: (ay - TV_AKCIA_Y).max(0.0) as u16 }
+        OkrajeTv {
+            x: (ax - TV_AKCIA_X_BEZ_OREZANIA).max(0.0) as u16,
+            y: (ay - TV_AKCIA_Y_BEZ_OREZANIA).max(0.0) as u16,
+        }
     }
 
-    /// Orezanie podľa EDID ([`orezanie_edid`]): **vždy orezáva** → [`Self::standardne`], inak (neorezáva, volí sa
-    /// v televízore, nehlási) žiadne.
-    pub fn z_edid(edid: &[u8], sirka_plochy: f32) -> OkrajeTv {
-        match orezanie_edid(edid) {
+    /// Orezanie podľa EDID ([`orezanie_edid`]; `odporucany` = režim je odporúčaný formát televízora): **vždy
+    /// orezáva** → [`Self::standardne`], inak (neorezáva, volí sa v televízore, nehlási) žiadne.
+    pub fn z_edid(edid: &[u8], sirka_plochy: f32, odporucany: bool) -> OkrajeTv {
+        match orezanie_edid(edid, odporucany) {
             OrezanieEdid::Vzdy => Self::standardne(sirka_plochy),
             _ => Self::ZIADNE,
         }
@@ -157,9 +164,11 @@ impl OrezanieEdid {
 }
 
 /// **H208:** orezanie z EDID – prvý Video Capability Data Block (rozšírený tag 0) v rozšíreniach CTA (tag 0x02,
-/// revízia ≥ 3): pre formáty CE (Domov ide v 1080p alebo 720p) bity S_CE (1–0); keď S_CE nehlási (00), bity S_PT
-/// (5–4) odporúčaného časovača. Zlý alebo krátky EDID = nehlási.
-pub fn orezanie_edid(edid: &[u8]) -> OrezanieEdid {
+/// revízia ≥ 3, platný súčet bloku). CTA-861-G odd. 7.5.6: bity **S_PT** (5–4) platia pre **odporúčaný formát**
+/// (prvý podrobný časovač) – pri `odporucany` majú prednosť (00 = nehlási → S_CE); pre ostatné formáty CE (Domov
+/// v 1080p alebo 720p) platia bity **S_CE** (1–0); keď S_CE nehlási (00), S_PT. Bity S_IT (formáty IT) sa
+/// nečítajú. Zlý alebo krátky EDID, blok so zlým súčtom = nehlási.
+pub fn orezanie_edid(edid: &[u8], odporucany: bool) -> OrezanieEdid {
     if !platny_edid(edid) {
         return OrezanieEdid::Nehlasi;
     }
@@ -170,7 +179,8 @@ pub fn orezanie_edid(edid: &[u8]) -> OrezanieEdid {
         _ => OrezanieEdid::Nehlasi,
     };
     for blok in edid[128..].chunks_exact(128) {
-        if blok[0] != 0x02 || blok[1] < 3 {
+        let sucet = blok.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        if blok[0] != 0x02 || blok[1] < 3 || sucet != 0 {
             continue;
         }
         // dátové bloky od bajtu 4 po začiatok podrobných časovačov (bajt 2; 0 = žiadne dátové bloky)
@@ -183,9 +193,11 @@ pub fn orezanie_edid(edid: &[u8]) -> OrezanieEdid {
             }
             if tag == 7 && dlzka >= 2 && blok[i + 1] == 0 {
                 let b = blok[i + 2];
-                return match bity(b) {
-                    OrezanieEdid::Nehlasi => bity(b >> 4),
-                    o => o,
+                let (pt, ce) = (bity(b >> 4), bity(b));
+                return match (odporucany, pt, ce) {
+                    (true, pt, _) if pt != OrezanieEdid::Nehlasi => pt,
+                    (_, pt, OrezanieEdid::Nehlasi) => pt,
+                    (_, _, ce) => ce,
                 };
             }
             i += 1 + dlzka;
@@ -536,25 +548,25 @@ impl StupnicaTv {
         StupnicaTv { okraje: okraje.obmedz(), ..self }
     }
 
-    /// Vodorovný okraj plochy akcie (podložky, plagáty, ľavé menu): H208 – vnútorný okraj dizajnu [`TV_AKCIA_X`]
+    /// Vodorovný okraj plochy akcie (podložky, plagáty, ľavé menu): H208 – vnútorný okraj dizajnu [`TV_AKCIA_X_BEZ_OREZANIA`]
     /// + orezanie televízora (do H208 3,5 % šírky plochy – 1920: 68, 2560: 92).
     pub fn akcia_x(&self) -> f32 {
-        TV_AKCIA_X + self.okraje.x as f32
+        TV_AKCIA_X_BEZ_OREZANIA + self.okraje.x as f32
     }
 
-    /// H208: zvislý okraj plochy akcie ([`TV_AKCIA_Y`] + orezanie; do H208 40).
+    /// H208: zvislý okraj plochy akcie ([`TV_AKCIA_Y_BEZ_OREZANIA`] + orezanie; do H208 40).
     pub fn akcia_y(&self) -> f32 {
-        TV_AKCIA_Y + self.okraje.y as f32
+        TV_AKCIA_Y_BEZ_OREZANIA + self.okraje.y as f32
     }
 
-    /// H208: vodorovný okraj plochy grafiky – texty bez podložky ([`TV_OKRAJ_X`] + orezanie; do H208 96).
+    /// H208: vodorovný okraj plochy grafiky – texty bez podložky ([`TV_OKRAJ_X_BEZ_OREZANIA`] + orezanie; do H208 96).
     pub fn okraj_x(&self) -> f32 {
-        TV_OKRAJ_X + self.okraje.x as f32
+        TV_OKRAJ_X_BEZ_OREZANIA + self.okraje.x as f32
     }
 
-    /// H208: zvislý okraj plochy grafiky ([`TV_OKRAJ_Y`] + orezanie; do H208 56).
+    /// H208: zvislý okraj plochy grafiky ([`TV_OKRAJ_Y_BEZ_OREZANIA`] + orezanie; do H208 56).
     pub fn okraj_y(&self) -> f32 {
-        TV_OKRAJ_Y + self.okraje.y as f32
+        TV_OKRAJ_Y_BEZ_OREZANIA + self.okraje.y as f32
     }
 
     /// H116: pomer výšky obrazu referenčného televízora k výške obrazu `vyska_m` – pri menšom televízore s vplyvom
@@ -710,8 +722,16 @@ mod skusky {
         let st = StupnicaTv::REFERENCNA.s_okrajmi(OkrajeTv::standardne(1920.0));
         assert!(st.okraj_x() >= 0.05 * 1920.0 && st.okraj_y() >= 0.05 * 1080.0);
         assert_eq!((st.akcia_x(), st.akcia_y(), st.okraj_x(), st.okraj_y()), (68.0, 40.0, 96.0, 56.0));
-        assert!(na_mriezke(TV_OKRAJ_X) && na_mriezke(TV_OKRAJ_Y) && na_mriezke(TV_TLACIDLO));
-        assert!(na_mriezke(TV_AKCIA_X) && na_mriezke(TV_AKCIA_Y) && TV_AKCIA_X < TV_OKRAJ_X);
+        assert!(
+            na_mriezke(TV_OKRAJ_X_BEZ_OREZANIA)
+                && na_mriezke(TV_OKRAJ_Y_BEZ_OREZANIA)
+                && na_mriezke(TV_TLACIDLO)
+        );
+        assert!(
+            na_mriezke(TV_AKCIA_X_BEZ_OREZANIA)
+                && na_mriezke(TV_AKCIA_Y_BEZ_OREZANIA)
+                && TV_AKCIA_X_BEZ_OREZANIA < TV_OKRAJ_X_BEZ_OREZANIA
+        );
     }
 
     #[test]
@@ -953,13 +973,13 @@ mod skusky {
         // Úsporná pri 3440 × 1440 a 3840 × 1600: snímka 2580 × 1080 a 2592 × 1080 (mierka 1)
         assert_eq!((sirka_plochy(2580, 1080), sirka_plochy(2592, 1080)), (2580.0, 2592.0));
         let st = StupnicaTv::REFERENCNA;
-        assert_eq!(st.akcia_x(), TV_AKCIA_X);
+        assert_eq!(st.akcia_x(), TV_AKCIA_X_BEZ_OREZANIA);
         assert_eq!(st.na_plochu(sirka_plochy(1920, 1080)), st);
         assert_eq!(
             StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne)).sirka_plochy,
             1920.0
         );
-        assert_eq!(st.na_plochu(2560.0).akcia_x(), TV_AKCIA_X);
+        assert_eq!(st.na_plochu(2560.0).akcia_x(), TV_AKCIA_X_BEZ_OREZANIA);
         assert_eq!(st.na_plochu(2560.0).s_okrajmi(OkrajeTv::standardne(2560.0)).akcia_x(), 92.0);
         assert_eq!(st.na_plochu(1500.0).sirka_plochy, 1920.0);
     }
@@ -986,34 +1006,47 @@ mod skusky {
             i += b.len();
         }
         (e[128], e[129], e[130]) = (0x02, 3, i as u8 - 128);
+        let s = e[128..255].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        e[255] = 0u8.wrapping_sub(s);
         e
     }
 
     #[test]
     fn h208_orezanie_z_edid() {
+        use OrezanieEdid::*;
         // zvukový blok (tag 1) pred VCDB, potom VCDB: tag 7, dĺžka 2, rozšírený tag 0, bajt schopností
         let zvuk: &[u8] = &[0x23, 0x09, 0x07, 0x07];
         let vcdb = |b: u8| [0xE2, 0x00, b];
-        assert_eq!(orezanie_edid(&edid_cta(&[zvuk])), OrezanieEdid::Nehlasi);
-        // S_CE = 01 vždy, 10 nikdy, 11 voliteľné; S_CE = 00 → S_PT (bity 5–4)
-        assert_eq!(orezanie_edid(&edid_cta(&[zvuk, &vcdb(0b0000_0001)])), OrezanieEdid::Vzdy);
-        assert_eq!(orezanie_edid(&edid_cta(&[&vcdb(0b0010_0010)])), OrezanieEdid::Nikdy);
-        assert_eq!(orezanie_edid(&edid_cta(&[&vcdb(0b1100_0011)])), OrezanieEdid::Volitelne);
-        assert_eq!(orezanie_edid(&edid_cta(&[&vcdb(0b0001_0000)])), OrezanieEdid::Vzdy);
-        assert_eq!(orezanie_edid(&edid_cta(&[&vcdb(0b0011_0010)])), OrezanieEdid::Nikdy);
-        // len základný blok, zlý EDID, blok presahujúci koniec dátových blokov
-        assert_eq!(orezanie_edid(&edid_cta(&[&vcdb(1)])[..128]), OrezanieEdid::Nehlasi);
-        assert_eq!(orezanie_edid(&[0xFF; 256]), OrezanieEdid::Nehlasi);
+        let o = |e: &[u8], odp: bool| orezanie_edid(e, odp);
+        assert_eq!(o(&edid_cta(&[zvuk]), false), Nehlasi);
+        // iný ako odporúčaný formát: S_CE (bity 1–0) – 01 vždy, 10 nikdy, 11 voliteľné; S_CE = 00 → S_PT (5–4)
+        assert_eq!(o(&edid_cta(&[zvuk, &vcdb(0b0000_0001)]), false), Vzdy);
+        assert_eq!(o(&edid_cta(&[&vcdb(0b0010_0010)]), false), Nikdy);
+        assert_eq!(o(&edid_cta(&[&vcdb(0b1100_0011)]), false), Volitelne);
+        assert_eq!(o(&edid_cta(&[&vcdb(0b0001_0000)]), false), Vzdy);
+        // d1 kontroly H211 (CTA-861-G 7.5.6): odporúčaný formát – S_PT má prednosť; iný formát – S_CE
+        assert_eq!(o(&edid_cta(&[&vcdb(0b0010_0001)]), true), Nikdy);
+        assert_eq!(o(&edid_cta(&[&vcdb(0b0010_0001)]), false), Vzdy);
+        assert_eq!(o(&edid_cta(&[&vcdb(0b0000_0001)]), true), Vzdy);
+        assert_eq!(o(&edid_cta(&[&vcdb(0b0011_0010)]), true), Volitelne);
+        // len základný blok, zlý EDID, blok presahujúci koniec dátových blokov, zlý súčet rozšírenia
+        assert_eq!(o(&edid_cta(&[&vcdb(1)])[..128], false), Nehlasi);
+        assert_eq!(o(&[0xFF; 256], false), Nehlasi);
         let mut e = edid_cta(&[&vcdb(1)]);
-        e[130] = 6;
-        assert_eq!(orezanie_edid(&e), OrezanieEdid::Nehlasi);
+        // koniec dátových blokov skôr, než VCDB skončí (súčet ostane platný)
+        let d = e[130];
+        (e[130], e[255]) = (6, e[255].wrapping_add(d.wrapping_sub(6)));
+        assert_eq!(o(&e, false), Nehlasi);
+        let mut e = edid_cta(&[&vcdb(1)]);
+        e[255] ^= 1;
+        assert_eq!(o(&e, false), Nehlasi);
         // orezanie: vždy → bezpečná plocha ako do H208, inak žiadne
-        assert_eq!(OkrajeTv::z_edid(&edid_cta(&[&vcdb(1)]), 1920.0), OkrajeTv { x: 36, y: 16 });
-        assert_eq!(OkrajeTv::z_edid(&edid_cta(&[&vcdb(1)]), 2560.0), OkrajeTv { x: 60, y: 16 });
+        assert_eq!(OkrajeTv::z_edid(&edid_cta(&[&vcdb(1)]), 1920.0, false), OkrajeTv { x: 36, y: 16 });
+        assert_eq!(OkrajeTv::z_edid(&edid_cta(&[&vcdb(1)]), 2560.0, false), OkrajeTv { x: 60, y: 16 });
         for b in [0u8, 2, 3] {
-            assert_eq!(OkrajeTv::z_edid(&edid_cta(&[&vcdb(b)]), 1920.0), OkrajeTv::ZIADNE);
+            assert_eq!(OkrajeTv::z_edid(&edid_cta(&[&vcdb(b)]), 1920.0, false), OkrajeTv::ZIADNE);
         }
-        assert_eq!(OkrajeTv::z_edid(&[], 1920.0), OkrajeTv::ZIADNE);
+        assert_eq!(OkrajeTv::z_edid(&[], 1920.0, true), OkrajeTv::ZIADNE);
     }
 
     #[test]

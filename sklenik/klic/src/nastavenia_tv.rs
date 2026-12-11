@@ -489,11 +489,13 @@ pub fn uloz_okraje<M: MiestoS3>(m: &M, o: Option<OkrajeTv>) -> io::Result<()> {
     Ok(())
 }
 
-/// **H208:** voľba okrajov z textu (telefón, PC, súbor): `auto`, `automaticky`, `automatic`, prázdne → `Some(None)`
-/// (podľa EDID); `x,y` (aj `x y`, `x×y`, jedno číslo) → `Some(Some(o))`; inak `None` (zlý tvar).
+/// **H208:** voľba okrajov z textu (telefón, PC, súbor): `auto`, `automaticky`, `automatic`, **`0`** (ako kláves 0
+/// v kalibrácii – d4 kontroly H211), prázdne → `Some(None)` (podľa EDID); `x,y` (aj `x y`, `x×y`, jedno číslo
+/// okrem 0; **`0,0` = bez okrajov**) → `Some(Some(o))`; inak `None` (zlý tvar).
 pub fn okraje_z_textu(t: &str) -> Option<Option<OkrajeTv>> {
     let b = bez_diakritiky(t);
-    if b.is_empty() || ["auto", "automaticky", "automaticke", "automatic", "edid"].contains(&b.as_str()) {
+    if b.is_empty() || ["auto", "automaticky", "automaticke", "automatic", "edid", "0"].contains(&b.as_str())
+    {
         return Some(None);
     }
     OkrajeTv::z_kodu(&b).map(Some)
@@ -502,8 +504,12 @@ pub fn okraje_z_textu(t: &str) -> Option<Option<OkrajeTv>> {
 /// **H208:** stupnica OSD a titulkov v procese prehrávača – referenčná s orezaním, ktoré poslal proces TV
 /// ([`PREMENNA_OKRAJE`]); bez premennej žiadne.
 pub fn stupnica_prehravaca() -> StupnicaTv {
-    let o =
-        std::env::var(PREMENNA_OKRAJE).ok().and_then(|t| OkrajeTv::z_kodu(&t)).unwrap_or(OkrajeTv::ZIADNE);
+    stupnica_z_premennej(std::env::var(PREMENNA_OKRAJE).ok().as_deref())
+}
+
+/// H208: stupnica prehrávača z hodnoty premennej [`PREMENNA_OKRAJE`] (`x,y`); bez nej alebo zlá = žiadne okraje.
+pub fn stupnica_z_premennej(hodnota: Option<&str>) -> StupnicaTv {
+    let o = hodnota.and_then(OkrajeTv::z_kodu).unwrap_or(OkrajeTv::ZIADNE);
     StupnicaTv::REFERENCNA.s_okrajmi(o)
 }
 
@@ -945,16 +951,32 @@ mod skusky {
         assert_eq!(z("okraje_tv=auto\n"), None);
         assert_eq!(z("okraje_tv=500,10\njazyk=cs\n"), None);
         assert_eq!(UlozeneNastavenia::z_textu("okraje_tv=500,10\njazyk=cs\n").jazyk, Some(Jazyk::Cs));
-        for t in ["auto", "Automaticky", "automatic", "", " EDID "] {
+        for t in ["auto", "Automaticky", "automatic", "", " EDID ", "0"] {
             assert_eq!(okraje_z_textu(t), Some(None), "{t}");
         }
         assert_eq!(okraje_z_textu("36,16"), Some(Some(OkrajeTv { x: 36, y: 16 })));
-        assert_eq!(okraje_z_textu("0"), Some(Some(OkrajeTv::ZIADNE)));
+        // d4 kontroly H211: 0 = automaticky (ako kláves 0 v kalibrácii), 0,0 = bez okrajov
+        assert_eq!(okraje_z_textu("0"), Some(None));
+        assert_eq!(okraje_z_textu("0,0"), Some(Some(OkrajeTv::ZIADNE)));
+        assert_eq!(okraje_z_textu("40"), Some(Some(OkrajeTv { x: 40, y: 40 })));
         for t in ["niekedy", "36,16,1", "-4,0", "200,0"] {
             assert_eq!(okraje_z_textu(t), None, "{t}");
         }
         // nič uložené = kľúč sa nezapíše (automaticky)
         assert!(!UlozeneNastavenia::default().text().contains("okraje_tv"));
+    }
+
+    /// **H208 (d7 kontroly H211):** prehrávač – stupnica OSD a titulkov z premennej `KLIC_OKRAJE_TV`.
+    #[test]
+    fn h208_stupnica_prehravaca_z_premennej() {
+        assert_eq!(stupnica_z_premennej(None), StupnicaTv::REFERENCNA);
+        assert_eq!(stupnica_z_premennej(Some("40,24")).okraje, OkrajeTv { x: 40, y: 24 });
+        assert_eq!(stupnica_z_premennej(Some("40,24")).akcia_y(), StupnicaTv::REFERENCNA.akcia_y() + 24.0);
+        assert_eq!(stupnica_z_premennej(Some("veľa")).okraje, OkrajeTv::ZIADNE);
+        assert_eq!(
+            stupnica_z_premennej(Some(&OkrajeTv { x: 36, y: 16 }.kod())).okraje,
+            OkrajeTv { x: 36, y: 16 }
+        );
     }
 
     /// H201: stará voľba H174 (`vianocny_vzhlad=`) sa prevedie – vždy = Vianoce, nikdy = Bežný, automaticky ostane;

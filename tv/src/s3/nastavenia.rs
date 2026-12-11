@@ -1018,11 +1018,11 @@ mod skusky {
     /// malým písmom) pridá len svoju výšku; pri dvoch službách a bežnom písme sa zoznam zmestí bez posunu.
     #[test]
     fn h193_popis_inteligentneho_vyberu_na_jednej_obrazovke() {
-        let dole = H - orchidea_vzhlad::miery::TV_OKRAJ_Y - 8.0;
         for (meno, st) in [
             ("referenčná", StupnicaTv::REFERENCNA),
             ("95 × 54 cm, bežné", StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne))),
         ] {
+            let dole = H - st.okraj_y() - 8.0;
             for sluzieb in 0..=2 {
                 let (bez, s) = (spodok(st, sluzieb, false), spodok(st, sluzieb, true));
                 println!(

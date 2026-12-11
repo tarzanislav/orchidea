@@ -1086,7 +1086,10 @@ impl NastaveniaSystemu {
                 let predtym = self.zameranie();
                 self.udaje = *u;
                 self.zostav(predtym);
-                OdozvaSystemu { prikaz: None, prekresli: Self::cela() }
+                // H208 (d6 kontroly H211): pri kalibrácii okrajov sa obraz nemení (teplota a sieť každé 3 s)
+                let prekresli =
+                    if matches!(self.okno, OknoSystemu::OkrajeTv(_)) { None } else { Self::cela() };
+                OdozvaSystemu { prikaz: None, prekresli }
             }
             UdalostSystemu::Stupnica(st) => {
                 let predtym = self.zameranie();
@@ -1395,6 +1398,12 @@ impl NastaveniaSystemu {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
+        // H208 (d6 kontroly H211): kalibrácia okrajov prekryje celú obrazovku – Nastavenia pod ňou sa nekreslia
+        // (každá šípka = len plocha, rámik a návod)
+        if let OknoSystemu::OkrajeTv(o) = self.okno {
+            self.kresli_okraje(&mut k, v, o);
+            return k;
+        }
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         // H170 (D2): texty v bezpečnej ploche grafiky 5 %
         k.text(

@@ -149,9 +149,19 @@ pub enum Usporiadanie {
 /// Nad touto mierkou stupnice sa Domov usporiada po radoch.
 pub const MIERKA_RIADKOV: f32 = 1.2;
 
+/// **H208 (D1 kontroly H211):** najväčšie zvislé orezanie televízora (body), pri ktorom sa Mozaika ešte zmestí –
+/// panely majú pevné výšky (Aplikácie 528, Dnes 248, karty Pokračovať 300); pri väčšom (od 48 bodov) by karty
+/// a položky vypadli z panelov, preto sa Domov usporiada po radoch (posúvajú sa – zmestia sa vždy). 32 bodov je
+/// rovnaká rezerva ako do H208 (panely na 56 bodoch).
+pub const OREZANIE_MOZAIKY: u16 = 32;
+
 impl Usporiadanie {
     pub fn pre(st: &StupnicaTv) -> Usporiadanie {
-        if st.mierka > MIERKA_RIADKOV { Usporiadanie::Riadky } else { Usporiadanie::Mozaika }
+        if st.mierka > MIERKA_RIADKOV || st.okraje.y > OREZANIE_MOZAIKY {
+            Usporiadanie::Riadky
+        } else {
+            Usporiadanie::Mozaika
+        }
     }
 }
 

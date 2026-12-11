@@ -17,7 +17,7 @@ use orchidea_tv::s3::{
 };
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X_BEZ_OREZANIA, TV_OKRAJ_Y_BEZ_OREZANIA};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 
@@ -448,12 +448,12 @@ fn h87_meranie_x86() {
     // pohyb v zozname: doteraz celý stĺpec zoznamu (oblasť pravého stĺpca cez celú výšku)
     s.kluce(&[Kluc::Ok]);
     s.prekresli(&mut r, cela);
-    let sz = StupnicaTv::REFERENCNA.rozmer(720.0).min(1920.0 - 2.0 * TV_OKRAJ_X);
+    let sz = StupnicaTv::REFERENCNA.rozmer(720.0).min(1920.0 - 2.0 * TV_OKRAJ_X_BEZ_OREZANIA);
     let stlpec = r.vyrez(Obdlznik::novy(
-        1920.0 - TV_OKRAJ_X - sz - 8.0,
-        TV_OKRAJ_Y - 8.0,
+        1920.0 - TV_OKRAJ_X_BEZ_OREZANIA - sz - 8.0,
+        TV_OKRAJ_Y_BEZ_OREZANIA - 8.0,
         sz + 16.0,
-        1080.0 - 2.0 * TV_OKRAJ_Y + 16.0,
+        1080.0 - 2.0 * TV_OKRAJ_Y_BEZ_OREZANIA + 16.0,
     ));
     let mut i = 0;
     let pohyb_pred = najmenej(&mut || {

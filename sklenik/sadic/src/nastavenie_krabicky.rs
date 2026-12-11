@@ -377,9 +377,9 @@ pub const POLIA: [Pole; 24] = [
         na_kartu: true,
         nazov: ["Okraje TV", "Okraje TV", "TV edges"],
         napoveda: [
-            "auto (podle televizoru) nebo vodorovně,svisle v bodech – např. 36,16",
-            "auto (podľa televízora) alebo vodorovne,zvisle v bodoch – napr. 36,16",
-            "auto (from the TV) or horizontal,vertical in points – e.g. 36,16",
+            "auto nebo 0 (podle televizoru), vodorovně,svisle v bodech – např. 36,16; 0,0 = bez okrajů",
+            "auto alebo 0 (podľa televízora), vodorovne,zvisle v bodoch – napr. 36,16; 0,0 = bez okrajov",
+            "auto or 0 (from the TV), horizontal,vertical in points – e.g. 36,16; 0,0 = no edges",
         ],
     },
 ];

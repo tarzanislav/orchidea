@@ -13,7 +13,8 @@ mod ukazka;
 use orchidea_tv::s3::{DomovS3, KniznicaS3, PolozkaNavigacie, UdalostKniznice, Zalozka, menu_s3};
 use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::{
-    MeraniaObrazovky, OkrajeTv, Rez, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, VelkostPisma, sirka_plochy,
+    MeraniaObrazovky, OkrajeTv, Rez, StupnicaTv, TV_AKCIA_X_BEZ_OREZANIA, TV_AKCIA_Y_BEZ_OREZANIA,
+    VelkostPisma, sirka_plochy,
 };
 
 /// Typické televízory: meno, šírka a výška obrazu v cm (EDID, 16 : 9).
@@ -100,8 +101,8 @@ fn tabulka_rozlozenia() {
                 m.plagat.1,
                 m.stlpec,
                 znakov(&k, m.stlpec, n),
-                TV_AKCIA_X,
-                TV_AKCIA_X / 19.2,
+                TV_AKCIA_X_BEZ_OREZANIA,
+                TV_AKCIA_X_BEZ_OREZANIA / 19.2,
                 m.vpravo,
                 m.vpravo / 19.2,
             );
@@ -601,7 +602,7 @@ fn tabulka_iptv() {
             let st = stupnica(sw, sh, vp);
             let o = ziva(st, true, false);
             let menu = o.menu();
-            let ramcek = menu.sirka() - TV_AKCIA_X - st.rozmer(20.0);
+            let ramcek = menu.sirka() - TV_AKCIA_X_BEZ_OREZANIA - st.rozmer(20.0);
             let (s, r) = o.rozmer_mriezky();
             let karta = o.zamerana_karta().map(|o| o.w).unwrap_or(0.0);
             let n = st.nazov_karty();
@@ -800,11 +801,11 @@ fn h130_vacsia_obrazovka_viac_stlpcov() {
     assert!(s21 > s43 && z21 >= z43, "21 : 9: S3 {s21} (16 : 9 {s43}), Živá TV {z21} ({z43})");
     // H208: bez orezania televízora okraj akcie = vnútorný okraj dizajnu; pri EDID „vždy orezáva“ 3,5 % šírky
     // plochy (92 bodov) ako do H208
-    assert_eq!(st.akcia_x(), TV_AKCIA_X);
+    assert_eq!(st.akcia_x(), TV_AKCIA_X_BEZ_OREZANIA);
     let ax = st.akcia_x();
     assert!(vpravo >= ax && vpravo <= ax + st.rozmer(24.0) + s21 as f32 + 0.5, "vpravo {vpravo}");
     assert_eq!(st.s_okrajmi(OkrajeTv::standardne(2560.0)).akcia_x(), 92.0);
-    const { assert!(TV_AKCIA_Y == 24.0) };
+    const { assert!(TV_AKCIA_Y_BEZ_OREZANIA == 24.0) };
     // knižnica: hlavička na hranici plochy akcie zhora (bez orezania aj s orezaním)
     for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0), OkrajeTv { x: 48, y: 32 }] {
         let st = stupnica(95, 54, VelkostPisma::Bezne).s_okrajmi(okraje);
@@ -982,14 +983,22 @@ fn pas_hore(k: &Kreslic, okraje: OkrajeTv) -> usize {
 
 /// **H208:** každá obrazovka ([`obrazovky_h170`] – knižnica a domov S3, Živá TV, VOD, Doplnky, Domov, Nastavenia
 /// systému, Moje zoznamy, nastavenia a detail S3) na 43″ (02) pri **každej veľkosti písma** a pri **okraji 0**
-/// (televízor neoreže), **kalibrovanom** (40 × 24 bodov) a **podľa EDID „vždy orezáva“** (36 × 16 – bezpečná plocha
-/// ako do H208): všetky texty v ploche akcie stupnice – nič v orezanej časti obrazu. Pri okraji 0 a bežnom písme
+/// (televízor neoreže), **kalibrovanom** (40 × 24 bodov), **podľa EDID „vždy orezáva“** (36 × 16 – bezpečná plocha
+/// ako do H208), pri 96 × 56 (orezanie 5 %) a najväčšom (192 × 108): všetky texty v ploche akcie stupnice – nič
+/// v orezanej časti obrazu. Pri okraji 0 a bežnom písme
 /// obsah siaha k okrajom: pás vľavo, vpravo a hore najviac plocha grafiky (60 × 40 bodov) – do H208 68 až 96.
 /// Tabuľka: `cargo test -p orchidea-tv --test rozlozenie_obrazovky h208 -- --nocapture`.
 #[test]
 fn h208_okraje_tv_kazda_obrazovka_a_pismo() {
     let mut chyby = Vec::new();
-    let okraje = [OkrajeTv::ZIADNE, OkrajeTv { x: 40, y: 24 }, OkrajeTv::standardne(1920.0)];
+    // D1 kontroly H211: aj bežné orezanie 5 % (96 × 56) a najväčšie (192 × 108)
+    let okraje = [
+        OkrajeTv::ZIADNE,
+        OkrajeTv { x: 40, y: 24 },
+        OkrajeTv::standardne(1920.0),
+        OkrajeTv { x: 96, y: 56 },
+        OkrajeTv::NAJVIAC,
+    ];
     for o in okraje {
         for vp in VelkostPisma::VSETKY {
             let st = stupnica(95, 54, vp).s_okrajmi(o);

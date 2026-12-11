@@ -690,9 +690,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "nastavenia.okraje.klavesy",
-        "OK – uložit · Zpět – zrušit · 0 – automaticky podle TV",
-        "OK – uložiť · Späť – zrušiť · 0 – automaticky podľa TV",
-        "OK – save · Back – cancel · 0 – automatic from the TV",
+        "OK – uložit · Zpět – zrušit · 0 nebo Menu – automaticky podle TV",
+        "OK – uložiť · Späť – zrušiť · 0 alebo Ponuka – automaticky podľa TV",
+        "OK – save · Back – cancel · 0 or Menu – automatic from the TV",
     ),
     (
         "nastavenia.vzhlad.automaticky",

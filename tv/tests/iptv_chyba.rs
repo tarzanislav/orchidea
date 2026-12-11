@@ -7,7 +7,9 @@ use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X_BEZ_OREZANIA, TV_OKRAJ_Y_BEZ_OREZANIA, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -45,10 +47,10 @@ fn tlacidla_a_prikazy() {
 }
 
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x >= TV_OKRAJ_X - 0.5
-        && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
-        && y >= TV_OKRAJ_Y - 0.5
-        && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
+    x >= TV_OKRAJ_X_BEZ_OREZANIA - 0.5
+        && x + w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 0.5
+        && y >= TV_OKRAJ_Y_BEZ_OREZANIA - 0.5
+        && y + h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 0.5
 }
 
 fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
