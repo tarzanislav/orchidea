@@ -1162,7 +1162,12 @@ impl Prehravanie {
         self.koniec_suboru = false;
         self.stav.koniec_videa = self.video.is_none();
         self.stav.koniec_zvuku = self.zvuk.is_none();
-        self.ciel_ns = (sposob == Posun::Presny).then_some(ciel_ns);
+        // H195: pretáčanie – od kľúča, najskôr 1 s pred cieľom (H196 D4: vedúce snímky otvoreného GOP nie)
+        self.ciel_ns = match sposob {
+            Posun::Presny => Some(ciel_ns),
+            Posun::KlucBlizko => Some(crate::kontajner::prah_kluca_blizko(ciel_ns, cas)),
+            Posun::KlucovyPred => None,
+        };
         self.sync.prerusenie();
         self.zaloha = None;
         self.caka_na_obraz = self.video.is_some();
@@ -1906,6 +1911,30 @@ mod skusky {
         s.bez(0.5, Some(0.0));
         assert_eq!(s.p.stav(s.t).cas_ns.unwrap(), t1);
         assert!(s.p.stav(s.t).pauza);
+    }
+
+    /// **H195:** pretáčanie `KlucBlizko` – čítačka (tu bez indexu) začne kľúčom 120 (5,005 s) pred cieľom 6 s; jadro
+    /// zobrazí všetko od kľúča (najskôr 1 s pred cieľom), teda hneď kľúč 120 (nie až 144 po 24 nezobrazených snímkach
+    /// ako `Presny`).
+    #[test]
+    fn h195_kluc_blizko_od_sekundy_pred_cielom() {
+        let p = Prehravanie::otvor(Box::new(Umely::novy(true, true)), &hdmi(), &VolbyPrehravania::default())
+            .unwrap();
+        let mut s = Simulacia::nova(p);
+        s.bez(2.0, None);
+        let r = s.p.posun(6_000_000_000, Posun::KlucBlizko).unwrap();
+        assert_eq!(r.cas_ns, ns_snimky(120));
+        s.drzane -= r.uvolni.len();
+        s.v_dekoderi.clear();
+        s.odovzdanych = 0;
+        s.zahranych = 0.0;
+        s.prvy_ramec_zvuku.clear();
+        s.koniec_zvuku = false;
+        let pred = s.zobrazene.len();
+        s.bez(2.0, None);
+        let po: Vec<u32> = s.zobrazene[pred..].iter().map(|id| s.obsah[id]).collect();
+        assert_eq!(po[0], 120, "{po:?}");
+        assert!(po.windows(2).all(|w| w[1] == w[0] + 1), "{po:?}");
     }
 
     /// **H118:** posun počas pauzy – hodiny z prvého bloku zvuku po posune stoja až do pokračovania (prehrávač berie

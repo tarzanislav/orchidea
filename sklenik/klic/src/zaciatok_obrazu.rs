@@ -19,7 +19,7 @@
 //! Riadok (raz za film/stanicu, po [`CASY_MS`] poslednej vzorke alebo na konci, ak film skončil skôr):
 //! ```text
 //! FILM_ZACIATOK_OBRAZU hlavna=<vypnuta|priehladna|pod_videom|ostava|-> roviny=<video:…/hlavna:…> farba=<z>/<p>/<m>/<obm|plny|?> vzorky=<ms>:<y5>/<y50>/<y95>/<s>[o],… hore=<jas>,…
-//! FILM_CISTY_ZACIATOK skrytych=<n> ms=<n> dovod=cista|lehota|chyba|bez_drzania|koniec citanie_us=<max>/<súčet>/<počet>   (H171, H176)
+//! FILM_CISTY_ZACIATOK skrytych=<n> ms=<n> dovod=cista|lehota|chyba|bez_drzania|koniec citanie_us=<max>/<súčet>/<počet> prva_ms=<n|-> vzorky=<y5/y50/y95/s,…|->   (H171, H176, H195)
 //! ```
 //! - `hore` (H171, bod 36 – „tenký biely pásik úplne hore“): medián jasu prvých dvoch riadkov snímky pri každej
 //!   vzorke; pásik v snímke dekodéra ≈ 235, inak je pásik nad videom (rovina OSD, televízor);
@@ -78,6 +78,38 @@ pub fn siva_dekodera(v: &Vzorka) -> bool {
     v.sytost == 0 && (24..=220).contains(&v.y50) && (v.y95 - v.y50 <= 1 || v.y50 - v.y5 <= 1)
 }
 
+/// **H195 – po posune** (postreh vlastníka 10. 12. 18:09: „1× dopredu → zamrzne, posunie, často štvorčeky,
+/// zosivenie, potom nabehne“): snímka dekodéra po reštarte (posun = `STREAMOFF`), ktorá je **z veľkej časti sivá** –
+/// aspoň ~45 % vzoriek jasu má tú istú strednú hodnotu (±1) ako pri [`siva_dekodera`], ale farba len skoro žiadna
+/// (`sytost` ≤ 2: časť snímky už dekódovaná, zvyšok sivé plátno – S3 9. 12. `85/114/114/0` [F]). Platí len po posune
+/// a len kým je na rovine kópia poslednej snímky – omyl (plochá sivá scéna) znamená najviac
+/// [`NAJDLHSIE_SIVE_PO_POSUNE`] dlhšie stojaci obraz, nie chybu.
+pub fn siva_po_posune(v: &Vzorka) -> bool {
+    v.sytost <= 2 && (24..=220).contains(&v.y50) && (v.y95 - v.y50 <= 1 || v.y50 - v.y5 <= 1)
+}
+
+/// **H195 (doplnok vlastníka 10. 12. 19:59 – IPTV „~2 s sivá, miestami kocky, zakaždým ~1 s sivšia“):** snímka
+/// dekodéra **nedokončená** – zdvihnutá čierna a nízky kontrast pri skoro žiadnej farbe (`y5` ≥ 40, `y95 − y5` ≤ 110,
+/// sýtosť ≤ 12, stred 24–220). Denník 10. 12. 19:44–19:57 [F]: po prepnutí stanice prvých ~1–2 s vzorky
+/// `124/138/165/8`, `102/138/195/9`, `127/171/217/11`, `96/116/144/7`, `78/96/123/9`, `42/56/114/8` (pri 0, 0,5 a 1 s
+/// skoro rovnaké – obraz stojí), od 2 s `16/31/70/8`, `16/44/112/9` …; aj začiatok filmu S3 `72/103/137/10` → `29/60/78`.
+/// [H] prvý obraz IDR dekodér nedokončil (sivé plátno) a snímky P z neho dedia sivú do ďalšieho IDR. Omyl (svetlá
+/// scéna s nízkym kontrastom) znamená len kratšie dlhšie držaný predošlý obraz – lehota [`NAJDLHSIE_NEDOKONCENE`].
+pub fn nedokoncena_dekodera(v: &Vzorka) -> bool {
+    v.y5 >= 40 && v.y95.saturating_sub(v.y5) <= 110 && v.sytost <= 12 && (24..=220).contains(&v.y50)
+}
+
+/// **H195 (doplnok 19:59):** na začiatku stanice najdlhšie skrývanie nedokončených snímok – od prvej snímky dekodéra
+/// (sivé podľa [`siva_dekodera`] ostávajú pod lehotou [`NAJDLHSIE_SIVE`] od začiatku stanice).
+pub const NAJDLHSIE_NEDOKONCENE: std::time::Duration = std::time::Duration::from_millis(2000);
+
+/// **H195:** po posune najdlhšie skrývanie sivých snímok – od prvej snímky dekodéra po posune (čakanie na údaje
+/// a dekódovanie po cieľ do lehoty nepatria; 10. 12. prvá nová snímka 0,6–2 s po posune [F]).
+pub const NAJDLHSIE_SIVE_PO_POSUNE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// **H195:** najviac vzoriek posúdených snímok v riadku `FILM_POSUN_CISTY` (meranie – ako vyzerá obraz po posune).
+const VZORIEK_PO_POSUNE: usize = 6;
+
 /// **H171:** najdlhšie skrývanie sivých snímok dekodéra – **od začiatku stanice** (H176 D2: od žiadosti o stanicu,
 /// nie od prvej snímky; inak by obraz predošlej stanice so zvukom novej stál až 3 s + 5 s). 9. 12. prvá snímka
 /// 1,0–3,8 s po štarte, sivá fáza 1–2 s [F] – potom sa ukáže, čo je (aj sivé).
@@ -106,6 +138,10 @@ pub struct CistyZaciatok {
     citanie_spolu_us: u128,
     citani: u32,
     vypisany: bool,
+    /// **H195:** brána po posune (nie začiatok stanice) – prvá posúdená snímka (od nej lehota) a vzorky do denníka
+    posun: bool,
+    prva: Option<Instant>,
+    vzorky: Vec<Vzorka>,
 }
 
 impl CistyZaciatok {
@@ -122,7 +158,17 @@ impl CistyZaciatok {
             citanie_spolu_us: 0,
             citani: 0,
             vypisany: false,
+            posun: false,
+            prva: None,
+            vzorky: Vec::new(),
         }
+    }
+
+    /// **H195 – čistý obraz po posune:** kým je na rovine kópia poslednej snímky (posun počas hrania), každá snímka
+    /// určená na obrazovku sa posúdi ([`siva_po_posune`]); sivá sa nezobrazí – kópia ostáva, najviac
+    /// [`NAJDLHSIE_SIVE_PO_POSUNE`] od prvej snímky po posune. `start` – posun. Riadok `FILM_POSUN_CISTY`.
+    pub fn po_posune(start: Instant) -> CistyZaciatok {
+        CistyZaciatok { posun: true, ..CistyZaciatok::novy(true, start) }
     }
 
     /// Treba posúdiť snímku pred zobrazením?
@@ -155,12 +201,30 @@ impl CistyZaciatok {
         self.citanie_spolu_us += us;
         self.citani += 1;
         let t = teraz.saturating_duration_since(self.start);
+        // H195: vzorky posúdených snímok do riadku (meranie) a prvá snímka (lehoty od nej)
+        if let Ok(v) = vzorka
+            && self.vzorky.len() < VZORIEK_PO_POSUNE
+        {
+            self.vzorky.push(*v);
+        }
+        let od_prvej = teraz.saturating_duration_since(*self.prva.get_or_insert(teraz));
+        // H195: po posune lehota od prvej snímky a mierne prísnejšia sivá (časť už dekódovaná); doplnok 19:59: aj
+        // nedokončená (zdvihnutá čierna, nízky kontrast) – po posune aj na začiatku stanice
+        let posun = self.posun;
+        let skryt = |v: &Vzorka| {
+            if posun {
+                (siva_po_posune(v) || nedokoncena_dekodera(v)) && od_prvej < NAJDLHSIE_SIVE_PO_POSUNE
+            } else {
+                (siva_dekodera(v) && t < NAJDLHSIE_SIVE)
+                    || (nedokoncena_dekodera(v) && t < NAJDLHSIE_SIVE && od_prvej < NAJDLHSIE_NEDOKONCENE)
+            }
+        };
         let dovod = match vzorka {
-            Ok(v) if siva_dekodera(v) && t < NAJDLHSIE_SIVE => {
+            Ok(v) if skryt(v) => {
                 self.skrytych += 1;
                 return false;
             }
-            Ok(v) if siva_dekodera(v) => "lehota",
+            Ok(v) if siva_dekodera(v) || siva_po_posune(v) || nedokoncena_dekodera(v) => "lehota",
             Ok(_) => "cista",
             Err(_) => "chyba",
         };
@@ -175,7 +239,9 @@ impl CistyZaciatok {
 
     /// Riadok denníka po otvorení brány (raz; IPTV vždy, keď sa niečo čítalo alebo skrylo – H176 d3 čas čítania):
     /// `FILM_CISTY_ZACIATOK skrytych=<n> ms=<od začiatku stanice> dovod=cista|lehota|chyba|bez_drzania|koniec
-    /// citanie_us=<najviac>/<súčet>/<počet>`. `koniec` = `true` – stanica skončila skôr, ako bránu otvorila (H176 d2).
+    /// citanie_us=<najviac>/<súčet>/<počet> prva_ms=<prvá snímka od začiatku stanice> vzorky=<posúdené snímky>`
+    /// (H195 – čas do čistého obrazu je `ms`, z toho skrývanie `ms − prva_ms`). `koniec` = `true` – stanica skončila
+    /// skôr, ako bránu otvorila (H176 d2).
     pub fn riadok(&mut self, teraz: Instant, koniec: bool) -> Option<String> {
         if self.vypisany || !self.zapnuty {
             return None;
@@ -190,9 +256,37 @@ impl CistyZaciatok {
             return None;
         }
         self.vypisany = true;
+        if self.posun {
+            // H195: po posune vždy aj vzorky posúdených snímok (y5/y50/y95/sýtosť) – ako vyzerá obraz po reštarte
+            let vzorky: Vec<String> =
+                self.vzorky.iter().map(|v| format!("{}/{}/{}/{}", v.y5, v.y50, v.y95, v.sytost)).collect();
+            return Some(format!(
+                "FILM_POSUN_CISTY skrytych={} ms={} dovod={} citanie_us={}/{}/{} vzorky={}",
+                self.skrytych,
+                self.ms,
+                self.dovod,
+                self.citanie_najviac_us,
+                self.citanie_spolu_us,
+                self.citani,
+                if vzorky.is_empty() { "-".to_string() } else { vzorky.join(",") }
+            ));
+        }
+        // H195 (doplnok 19:59): prvá snímka dekodéra od začiatku stanice a vzorky – čas do čistého obrazu = `ms`,
+        // z toho skrývanie `ms − prva_ms`
+        let prva_ms = self
+            .prva
+            .map_or("-".to_string(), |p| p.saturating_duration_since(self.start).as_millis().to_string());
+        let vzorky: Vec<String> =
+            self.vzorky.iter().map(|v| format!("{}/{}/{}/{}", v.y5, v.y50, v.y95, v.sytost)).collect();
         Some(format!(
-            "FILM_CISTY_ZACIATOK skrytych={} ms={} dovod={} citanie_us={}/{}/{}",
-            self.skrytych, self.ms, self.dovod, self.citanie_najviac_us, self.citanie_spolu_us, self.citani
+            "FILM_CISTY_ZACIATOK skrytych={} ms={} dovod={} citanie_us={}/{}/{} prva_ms={prva_ms} vzorky={}",
+            self.skrytych,
+            self.ms,
+            self.dovod,
+            self.citanie_najviac_us,
+            self.citanie_spolu_us,
+            self.citani,
+            if vzorky.is_empty() { "-".to_string() } else { vzorky.join(",") }
         ))
     }
 }
@@ -516,7 +610,10 @@ mod skusky {
         assert_eq!(c.skrytych(), 25);
         assert_eq!(
             c.riadok(prva, false).as_deref(),
-            Some("FILM_CISTY_ZACIATOK skrytych=25 ms=2518 dovod=cista citanie_us=1200/23700/26")
+            Some(
+                "FILM_CISTY_ZACIATOK skrytych=25 ms=2518 dovod=cista citanie_us=1200/23700/26 prva_ms=1500 \
+                 vzorky=84/84/84/0,84/84/84/0,84/84/84/0,84/84/84/0,84/84/84/0,84/84/84/0"
+            )
         );
         assert!(c.riadok(prva, true).is_none(), "raz");
         // D2: lehota od začiatku stanice – prvá snímka o 2,9 s, sivá ukázaná o 5 s (nie o 7,9 s)
@@ -526,14 +623,19 @@ mod skusky {
         assert!(c.posud(t0 + NAJDLHSIE_SIVE, &siva, us(800)));
         assert_eq!(
             c.riadok(t0, false).as_deref(),
-            Some("FILM_CISTY_ZACIATOK skrytych=2 ms=5000 dovod=lehota citanie_us=800/2400/3")
+            Some(
+                "FILM_CISTY_ZACIATOK skrytych=2 ms=5000 dovod=lehota citanie_us=800/2400/3 prva_ms=2900 \
+                 vzorky=84/84/84/0,84/84/84/0,84/84/84/0"
+            )
         );
         // čistá hneď – riadok s časom čítania (d3)
         let mut c = CistyZaciatok::novy(true, t0);
         assert!(c.posud(prva, &dobra, us(700)));
         assert_eq!(
             c.riadok(prva, false).as_deref(),
-            Some("FILM_CISTY_ZACIATOK skrytych=0 ms=1500 dovod=cista citanie_us=700/700/1")
+            Some(
+                "FILM_CISTY_ZACIATOK skrytych=0 ms=1500 dovod=cista citanie_us=700/700/1 prva_ms=1500 vzorky=16/16/32/1"
+            )
         );
         // chyba čítania – brána sa otvorí
         let mut c = CistyZaciatok::novy(true, t0);
@@ -552,13 +654,126 @@ mod skusky {
         assert!(c.riadok(prva, false).is_none());
         assert_eq!(
             c.riadok(t0 + Duration::from_millis(3000), true).as_deref(),
-            Some("FILM_CISTY_ZACIATOK skrytych=2 ms=3000 dovod=koniec citanie_us=950/1850/2")
+            Some(
+                "FILM_CISTY_ZACIATOK skrytych=2 ms=3000 dovod=koniec citanie_us=950/1850/2 prva_ms=1500 \
+                 vzorky=84/84/84/0,84/84/84/0"
+            )
         );
         // stanica bez jedinej snímky – nič
         assert!(CistyZaciatok::novy(true, t0).riadok(prva, true).is_none());
         // S3 / súbor – vypnutý
         let mut c = CistyZaciatok::novy(false, t0);
         assert!(!c.treba() && c.riadok(prva, true).is_none());
+    }
+
+    /// **H195:** po posune – sivá aj s trochou farby (časť snímky dekódovaná, `sytost` ≤ 2) sa skryje, lehota
+    /// [`NAJDLHSIE_SIVE_PO_POSUNE`] od **prvej snímky po posune** (nie od posunu – čakanie na údaje do nej nepatrí),
+    /// riadok `FILM_POSUN_CISTY` so vzorkami posúdených snímok; bez kópie na rovine (`bez_drzania`) nič.
+    #[test]
+    fn h195_cisty_obraz_po_posune() {
+        let v = |y5, y50, y95, sytost| Vzorka { y5, y50, y95, sytost, hore: y50 };
+        let ciastocne_siva = Ok(v(60, 114, 114, 2));
+        let dobra = Ok(v(16, 70, 180, 9));
+        let us = |n| Duration::from_micros(n);
+        let t0 = Instant::now();
+        // prvá snímka 1,2 s po posune (údaje zo siete) – skrývanie od nej
+        let prva = t0 + Duration::from_millis(1200);
+        let mut c = CistyZaciatok::po_posune(t0);
+        assert!(c.treba());
+        assert!(!c.posud(prva, &ciastocne_siva, us(800)));
+        assert!(!c.posud(prva + Duration::from_millis(42), &Ok(v(85, 114, 114, 0)), us(900)));
+        assert!(c.riadok(prva, false).is_none(), "ešte nie je otvorená");
+        assert!(c.posud(prva + Duration::from_millis(84), &dobra, us(700)));
+        assert!(!c.treba());
+        assert_eq!(
+            c.riadok(prva, false).as_deref(),
+            Some(
+                "FILM_POSUN_CISTY skrytych=2 ms=1284 dovod=cista citanie_us=900/2400/3 \
+                 vzorky=60/114/114/2,85/114/114/0,16/70/180/9"
+            )
+        );
+        assert!(c.riadok(prva, true).is_none(), "raz");
+        // lehota od prvej snímky: 1,5 s sivej → ukáže sa (kópia nestojí naveky)
+        let mut c = CistyZaciatok::po_posune(t0);
+        assert!(!c.posud(prva, &ciastocne_siva, us(800)));
+        assert!(!c.posud(
+            prva + NAJDLHSIE_SIVE_PO_POSUNE - Duration::from_millis(1),
+            &ciastocne_siva,
+            us(800)
+        ));
+        assert!(c.posud(prva + NAJDLHSIE_SIVE_PO_POSUNE, &ciastocne_siva, us(800)));
+        assert!(
+            c.riadok(prva, false).is_some_and(|r| r.contains("skrytych=2 ") && r.contains("dovod=lehota"))
+        );
+        // čistá hneď – riadok aj tak (meranie)
+        let mut c = CistyZaciatok::po_posune(t0);
+        assert!(c.posud(prva, &dobra, us(600)));
+        assert!(c.riadok(prva, false).is_some_and(|r| r.contains("skrytych=0 ms=1200 dovod=cista")));
+        // kópia na rovine nie je – nič sa neskrýva ani nepíše
+        let mut c = CistyZaciatok::po_posune(t0);
+        c.bez_drzania(prva);
+        assert!(!c.treba() && c.riadok(prva, true).is_none());
+        // farebná plocha so stredným jasom nie je sivá ani po posune; začiatok stanice ostáva prísny (sýtosť 0)
+        assert!(!siva_po_posune(&v(100, 114, 114, 3)));
+        assert!(siva_po_posune(&v(60, 114, 114, 2)) && !siva_dekodera(&v(60, 114, 114, 2)));
+        assert!(!siva_po_posune(&v(16, 16, 16, 0)), "čierna nie je sivá");
+    }
+
+    /// **H195 (doplnok vlastníka 10. 12. 19:59):** nedokončené snímky po prepnutí stanice (vzorky z denníka 10. 12.)
+    /// sa skryjú, najviac 2 s od prvej snímky; normálne prvé snímky staníc (tiež z denníka) nie. Riadok ukáže prvú
+    /// snímku a čas do čistého obrazu.
+    #[test]
+    fn h195_nedokoncene_na_zaciatku_stanice() {
+        let v = |y5, y50, y95, sytost| Vzorka { y5, y50, y95, sytost, hore: y50 };
+        for s in [
+            v(124, 138, 165, 8),
+            v(102, 138, 195, 9),
+            v(127, 171, 217, 11),
+            v(96, 116, 144, 7),
+            v(78, 96, 123, 9),
+        ] {
+            assert!(nedokoncena_dekodera(&s), "{s:?}");
+        }
+        for s in [
+            v(16, 31, 70, 8),
+            v(22, 65, 117, 33),
+            v(0, 44, 104, 11),
+            v(38, 73, 138, 20),
+            v(16, 40, 199, 0),
+            v(16, 91, 159, 7),
+            v(2, 58, 134, 18),
+            v(16, 18, 60, 0),
+            v(106, 133, 169, 36),
+            v(46, 63, 141, 18),
+            v(250, 252, 254, 0),
+        ] {
+            assert!(!nedokoncena_dekodera(&s), "{s:?}");
+        }
+        let us = |n| Duration::from_micros(n);
+        let t0 = Instant::now();
+        let prva = t0 + Duration::from_millis(1400);
+        let ms = |n| Duration::from_millis(n);
+        let mut c = CistyZaciatok::novy(true, t0);
+        assert!(!c.posud(prva, &Ok(v(124, 138, 165, 8)), us(800)));
+        assert!(!c.posud(prva + ms(500), &Ok(v(124, 138, 165, 7)), us(800)));
+        assert!(c.posud(prva + ms(1100), &Ok(v(16, 31, 70, 8)), us(800)));
+        assert_eq!(
+            c.riadok(prva, false).as_deref(),
+            Some(
+                "FILM_CISTY_ZACIATOK skrytych=2 ms=2500 dovod=cista citanie_us=800/2400/3 prva_ms=1400 \
+                 vzorky=124/138/165/8,124/138/165/7,16/31/70/8"
+            )
+        );
+        // svetlá scéna s nízkym kontrastom – najviac 2 s od prvej snímky, potom sa ukáže
+        let mut c = CistyZaciatok::novy(true, t0);
+        assert!(!c.posud(prva, &Ok(v(76, 110, 180, 9)), us(800)));
+        assert!(!c.posud(prva + NAJDLHSIE_NEDOKONCENE - ms(1), &Ok(v(76, 110, 180, 9)), us(800)));
+        assert!(c.posud(prva + NAJDLHSIE_NEDOKONCENE, &Ok(v(76, 110, 180, 9)), us(800)));
+        assert!(c.riadok(prva, false).is_some_and(|r| r.contains("skrytych=2 ms=3400 dovod=lehota")));
+        // po posune tiež (začiatok filmu S3 10. 12. 72/103/137/10)
+        let mut c = CistyZaciatok::po_posune(t0);
+        assert!(!c.posud(prva, &Ok(v(72, 103, 137, 10)), us(800)));
+        assert!(c.posud(prva + ms(80), &Ok(v(29, 60, 78, 10)), us(800)));
     }
 
     /// **H171 (bod 36):** biely pásik v prvých riadkoch snímky – `hore` ≈ 235, inak jas hornej časti obrazu.

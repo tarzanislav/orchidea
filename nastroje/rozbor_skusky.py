@@ -553,6 +553,10 @@ class Rozbor:
             return
         if "aktualizácia" in t and "pripravená" in t:
             return  # ten istý reštart ohlási „reštart do verzie“
+        if "riadený reštart" in t:
+            # H196 D3: Domov požiadal o riadený reštart (opustený prehrávač v stave D) – dôvod do reštartov
+            self.restarty.append((ts, bezpecny_text(t)))
+            return
         if "bez ohláseného reštartu" in t:
             # „spustila sa bez ohláseného reštartu, predošlá správa pred N min“ / „znova sa spustila N s po predošlej
             # správe bez ohláseného reštartu“ (A3b) – pád, strážny časovač alebo napájanie
@@ -666,7 +670,7 @@ class Rozbor:
             druh = t.split(" ")[1] if " " in t else "?"
             self.drzanie.append((ts, cf, bezpecne_slovo(druh), p))
         elif tag in ("FILM_POSUN", "FILM_POSUN_UDAJE", "FILM_POSUN_ZLYHAL", "FILM_PRETACANIE", "FILM_POSUN_OBRAZ",
-                     "FILM_POSUN_KOPIA"):
+                     "FILM_POSUN_KOPIA", "FILM_POSUN_CISTY", "FILM_ZASEKNUTIE"):
             self.posuny.append((ts, cf, tag, p))
         elif tag == "FILM_BRANA":
             if f:
@@ -1251,6 +1255,15 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
             d += f", stlačení {p.get('stlaceni', '?')}"
             if p.get("kopia_ms") not in (None, "-"):
                 d += f", kópia snímky {p.get('kopia_ms')} ms"
+            # H195: pretáčanie na blízku kľúčovú snímku (do 1 s od cieľa) alebo presný posun
+            if p.get("sposob") == "kluc" and p.get("blizko") not in ("ano", "nie"):
+                # H196 D5: vlákno siete posun ešte nedokončilo – čas kľúča neznámy
+                d += ", na kľúč (čas kľúča neznámy – vlákno siete ešte posúvalo)"
+            elif p.get("sposob") == "kluc":
+                d += (f", na kľúč {p.get('kluc_ms', '?')} ms"
+                      f" ({'do 1 s od cieľa' if p.get('blizko') == 'ano' else 'ďalej ako 1 s – od 1 s pred cieľom'})")
+            elif p.get("sposob") == "presny":
+                d += ", presný"
         elif tag == "FILM_BRANA":
             d = (f"čakanie na IDR {p.get('cakanie_na_idr_ms', '?')} ms, "
                  f"reštart dekodéra {p.get('restart_dekodera', '?')}")
@@ -1269,6 +1282,15 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
             d = f"nová snímka po {p.get('po_ms', '?')} ms (dovtedy kópia poslednej, nie čierna – H148)"
         elif tag == "FILM_POSUN_KOPIA":
             d = f"kópia snímky pri posune zlyhala ({bezpecne_slovo(p.get('chyba', '?'))}) – čierna"
+        elif tag == "FILM_POSUN_CISTY":
+            # H195: sivé snímky po reštarte dekodéra skryté (na obrazovke ostala kópia poslednej snímky)
+            d = (f"čistý obraz po posune: skrytých sivých {p.get('skrytych', '?')}, otvorené po {p.get('ms', '?')} ms "
+                 f"({bezpecne_slovo(p.get('dovod', '?'))}), vzorky y5/y50/y95/sýtosť "
+                 f"{re.sub(r'[^0-9/,]', '', p.get('vzorky', ''))[:120] or '-'}")
+        elif tag == "FILM_ZASEKNUTIE":
+            # H195: strážca slučky prehrávača – kolo stálo (stoji / pokracuje / ukoncene)
+            d = (f"ZASEKNUTIE slučky – časť {bezpecne_slovo(p.get('etapa', '?'))}, bez pokroku "
+                 f"{p.get('bez_pokroku_ms', '?')} ms, stav {bezpecne_slovo(p.get('stav', '?'))}")
         elif tag == "FILM_POSUN_ZLYHAL":
             d = (f"ZLYHAL – čakanie {p.get('cakanie_ms', '?')} ms, pokus {p.get('pokus', '?')}, riešenie "
                  f"{bezpecne_slovo(p.get('riesenie', '?'))}")
@@ -1809,6 +1831,12 @@ def vypis_startu(r):
             spolu, pocet = sum(c[1] for c in citanie), sum(c[2] for c in citanie)
             t += (f"; čítanie dmabuf najviac {max(c[0] for c in citanie)} µs, priemer {spolu // pocet} µs "
                   f"({pocet} čítaní)")
+        # H195 (doplnok 19:59): čas do čistého obrazu – prvá snímka (prva_ms) a z toho skrývanie (ms − prva_ms)
+        prve = [(cele(p.get("prva_ms")), cele(p.get("ms"))) for _, _, p in r.cisty_zaciatok]
+        prve = [(a, b) for a, b in prve if a is not None and b is not None]
+        if prve:
+            t += (f"; prvá snímka p50/max {p50([a for a, _ in prve])}/{max(a for a, _ in prve)} ms, čistý obraz "
+                  f"o p50/max {p50([b - a for a, b in prve])}/{max(b - a for a, b in prve)} ms neskôr")
         o.append(t)
         lehota = [(ts, cf) for ts, cf, p in r.cisty_zaciatok if p.get("dovod") == "lehota"]
         if lehota:

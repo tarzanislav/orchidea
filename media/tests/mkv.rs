@@ -459,6 +459,83 @@ fn h148_posun_ku_klucu_pred_cielom_cues_aj_bez() {
     }
 }
 
+/// **H195 (pretáčanie, vlákno A 10. 12.: „cieľ na kľúčovú snímku z indexu, do 1 s“):** kľúčové snímky ako v H148
+/// (0,48 s, 2,48 s, … – každé 2 s, zhluk = 1 s). S Cues `Posun::KlucBlizko` vyberie bod najbližší cieľu do 1 s (pred
+/// ním aj za ním; rovnaká vzdialenosť – pred), čítanie od zhluku s ním a vráti čas kľúča; kľúč ďalej ako 1 s → ako
+/// `Presny`. Bez Cues vždy ako `Presny`.
+#[test]
+fn h195_posun_na_blizky_kluc_cues() {
+    use orchidea_media::kontajner::je_blizky_kluc;
+    let avcc = vec![1u8, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 4, 0x67, 0x64, 0, 0x28, 1, 0, 3, 0x68, 0xEE, 0x3C];
+    let hlavicka = spoj(&[
+        info(1_000_000, 10_000.0),
+        stopy(&[stopa(
+            1,
+            1,
+            "V_MPEG4/ISO/AVC",
+            &[uint(0x23E383, 40_000_000), prvok(0x63A2, &avcc), video(320, 240)],
+        )]),
+    ]);
+    let kluc = |z: u64, k: i64| z.is_multiple_of(2) && k == 12;
+    let zhluky: Vec<Vec<u8>> = (0..10u64)
+        .map(|z| {
+            let bloky: Vec<Vec<u8>> = (0..25i64)
+                .map(|k| simple(1, (k * 40) as i16, kluc(z, k), &[(z * 25 + k as u64) as u8; 12]))
+                .collect();
+            zhluk(z * 1000, &bloky)
+        })
+        .collect();
+    for s_cues in [true, false] {
+        // Cues pred zhlukmi (čítačka ich prečíta s hlavičkou); polohy zhlukov závisia od dĺžky Cues – ustáli sa
+        let mut c = Vec::new();
+        for _ in 0..3 {
+            if !s_cues {
+                break;
+            }
+            let mut poloha = (hlavicka.len() + c.len()) as u64;
+            let mut body = Vec::new();
+            for (z, zh) in zhluky.iter().enumerate() {
+                if z % 2 == 0 {
+                    body.push((z as u64 * 1000 + 480, 1, poloha));
+                }
+                poloha += zh.len() as u64;
+            }
+            c = cues(&body);
+        }
+        let obsah = spoj(&[hlavicka.clone(), c, spoj(&zhluky)]);
+        let mut m = otvor(spoj(&[ebml("matroska"), segment(&obsah)]));
+        // (cieľ ms, kľúč ms, zhluk ms) – s Cues
+        for (ciel, kluc_ms, zhluk_ms) in [
+            (2300i64, 2480i64, 2000i64),
+            (3300, 2480, 2000),
+            (3600, 4480, 4000),
+            (3480, 2480, 2000),
+            (1500, 2480, 2000),
+            (1480, 480, 0),
+            (480, 480, 0),
+        ] {
+            let t = m.posun(ciel * 1_000_000, Posun::KlucBlizko).unwrap();
+            let p = vsetky(&mut m);
+            if s_cues {
+                assert_eq!(t, kluc_ms * 1_000_000, "cieľ {ciel}");
+                assert!(je_blizky_kluc(ciel * 1_000_000, t), "cieľ {ciel}");
+                assert_eq!(p[0].pts, Some(zhluk_ms), "cieľ {ciel}: čítanie od zhluku s kľúčom");
+                let prvy_kluc = p.iter().find(|p| p.klucovy).and_then(|p| p.pts);
+                assert_eq!(prvy_kluc, Some(kluc_ms), "cieľ {ciel}");
+            } else {
+                let presny = m.posun(ciel * 1_000_000, Posun::Presny).unwrap();
+                assert_eq!(t, presny, "bez Cues, cieľ {ciel}");
+            }
+        }
+        if s_cues {
+            // najbližší kľúč 8,48 s je od 9,99 s ďalej ako 1 s – presný posun (kľúč pred cieľom, čas nie je blízky)
+            let t = m.posun(9_990_000_000, Posun::KlucBlizko).unwrap();
+            assert_eq!(t, 8_480_000_000);
+            assert!(!je_blizky_kluc(9_990_000_000, t));
+        }
+    }
+}
+
 /// **H152 (nález H150 D2):** Matroska bez Cues – posun s krokmi späť ku kľúču číta len hlavičky blokov malou dávkou
 /// a pri kroku späť nedelí celý súbor znova. 300 zhlukov × 1 s (25 snímok po 4 kB, ≈ 30 MB), cieľ 251,5 s.
 /// Po H148 (skúška H150): kľúč každý zhluk 24 čítaní / 5,7 MB, GOP 4 s **100 / 35,4 MB**, každých 16 zhlukov
