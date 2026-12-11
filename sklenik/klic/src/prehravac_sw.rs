@@ -1197,6 +1197,7 @@ fn slucka<O: ObrazovkaSw>(
                     cakajuci = None;
                 }
             }
+            stat.budeni += zapisane as u64;
             if (zapisane || posledne_meranie.elapsed() >= Duration::from_millis(250))
                 && let Some(m) = z.meranie()
             {

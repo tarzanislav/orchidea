@@ -1152,6 +1152,11 @@ impl Obrazovka {
             popis_okrajov(&edid, plocha_okrajov, r.preferovany),
             if dovod.is_empty() { String::new() } else { format!(" · {dovod}") }
         );
+        // H229: zvuk televízora z EDID (CTA-861) – pri štarte Domova a pri inom televízore (hotplug H225), po filme
+        // s tým istým televízorom nie
+        if let Some(riadok) = novy_riadok_zvuku_edid(&edid) {
+            println!("{riadok}");
+        }
         // H83: iný televízor (EDID) alebo režim – profil schopností S3 sa overí znova
         if crate::s3::oznam_hdmi(&edid, &r.popis()) && crate::s3::generacia_hdmi() > 1 {
             println!("TV obrazovka: iný výstup HDMI (EDID alebo režim) – profil S3 sa overí znova (H83)");
@@ -4630,6 +4635,50 @@ pub(crate) fn vytah_verejnych_zapnuty() -> bool {
 }
 
 /// Nastavenie zariadenia z karty (SKLENIK.TXT); karta nedostupná = predvolené nastavenie.
+/// **H229:** priechod zvuku AC-3 a E-AC-3 do televízora (`zvuk_priechod=ano` v SKLENIK.TXT – predvolene nie, kým ho
+/// neoverí skutočný televízor; bez riadku v Nastaveniach TV). Číta ho aj proces prehrávača (`prehravac.rs`).
+pub(crate) fn zvuk_priechod_zapnuty() -> bool {
+    nastavenie_karty().zvuk_priechod == Some(true)
+}
+
+/// **H229:** EDID, pre ktorý tento proces naposledy zapísal riadok `TV zvuk EDID`.
+static ZVUK_EDID: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+/// **H229:** riadok `TV zvuk EDID`, ak je EDID iný ako pri poslednom riadku (štart Domova, iný televízor po hotplug
+/// H225); po filme s tým istým televízorom `None` – karta sa vtedy ani nečíta.
+fn novy_riadok_zvuku_edid(edid: &[u8]) -> Option<String> {
+    let mut posledny = ZVUK_EDID.lock().unwrap_or_else(|e| e.into_inner());
+    if posledny.as_deref() == Some(edid) {
+        return None;
+    }
+    *posledny = Some(edid.to_vec());
+    Some(riadok_zvuku_edid(edid, zvuk_priechod_zapnuty()))
+}
+
+/// **H229 – zvukové schopnosti televízora z EDID** (CTA-861, Audio Data Block – krátke popisy zvuku: formát, kanály,
+/// frekvencie, pri LPCM bity; rozbor `samomeranie::rozloz_zvuk_edid` – ten istý EDID ako stupnica a orezanie H208)
+/// a čo s tým urobí prehrávač: priechod AC-3 / E-AC-3 (IEC 61937) len s voľbou `priechod` (`zvuk_priechod=ano`)
+/// a formátom v EDID (`prehravac::priechod_do_tv` ešte overí 192 kHz ovládača), inak dekóduje LÝRA. Napr.
+/// `TV zvuk EDID: LPCM 2 k. 32/44,1/48 kHz 16/20/24 b · AC-3 6 k. 48 kHz do 640 kb/s · E-AC-3 8 k. 48 kHz · priechod
+/// nie (zvuk_priechod=nie)`.
+pub(crate) fn riadok_zvuku_edid(edid: &[u8], priechod: bool) -> String {
+    let popis = crate::samomeranie::rozloz_zvuk_edid(edid)
+        .map_or_else(|| "bez zvuku (EDID bez rozšírenia CTA-861)".to_string(), |z| z.popis());
+    let tv = crate::zvuk::film::zvuk_z_edid(edid);
+    let formaty: Vec<&str> =
+        [(tv.as_ref().is_some_and(|t| t.ac3), "AC-3"), (tv.as_ref().is_some_and(|t| t.eac3), "E-AC-3")]
+            .into_iter()
+            .filter(|x| x.0)
+            .map(|x| x.1)
+            .collect();
+    let priechod = match (priechod, formaty.is_empty()) {
+        (false, _) => "priechod nie (zvuk_priechod=nie)".to_string(),
+        (true, true) => "priechod nie (televízor AC-3 ani E-AC-3 nehlási)".to_string(),
+        (true, false) => format!("priechod {} (zvuk_priechod=ano)", formaty.join(", ")),
+    };
+    format!("TV zvuk EDID: {popis} · {priechod}")
+}
+
 fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
     crate::s3::disk_karty()
         .and_then(|d| std::fs::File::open(format!("/dev/{d}")).ok())
@@ -11273,6 +11322,54 @@ mod skusky {
     /// reštart): riadok správcu systému `HDMI hotplug` → vstup; odpojený výstup – nič (čaká sa na pripojenie); iný
     /// EDID – obrazovka znova; ten istý – nič. Stupnica z EDID umelého monitora (79 × 0 cm, rozmer z DTD 34 × 20 cm)
     /// a televízora (95 × 54 cm) je iná – Domov ju po udalosti prepočíta (simulovaná zmena EDID).
+    #[test]
+    fn h229_zvuk_edid_riadok() {
+        // EDID: základný blok + CTA-861 s krátkymi popismi zvuku – LPCM 2 k. 32/44,1/48 kHz 16/20/24 b, AC-3 6 k.
+        // 48 kHz do 640 kb/s, E-AC-3 8 k. 48 kHz (bajt 3 – profil 0), DTS 6 k. 48 kHz
+        let mut d = vec![0u8; 256];
+        d[..8].copy_from_slice(&[0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]);
+        let mut c = vec![0x02, 0x03, 0, 0x40];
+        c.extend([
+            (1 << 5) | 12,
+            (1 << 3) | 1,
+            0b111,
+            0b111,
+            (2 << 3) | 5,
+            0b100,
+            80,
+            (10 << 3) | 7,
+            0b100,
+            0,
+        ]);
+        c.extend([(7 << 3) | 5, 0b100, 192]);
+        c[2] = c.len() as u8;
+        c.resize(127, 0);
+        let sucet = c.iter().fold(0u8, |a, &x| a.wrapping_add(x));
+        c.push(0u8.wrapping_sub(sucet));
+        d[128..].copy_from_slice(&c);
+        let zaklad = "TV zvuk EDID: LPCM 2 k. 32/44,1/48 kHz 16/20/24 b · AC-3 6 k. 48 kHz do 640 kb/s · E-AC-3 8 k. \
+                      48 kHz · DTS 6 k. 48 kHz do 1536 kb/s · bez bloku HDMI (DVI?)";
+        assert_eq!(riadok_zvuku_edid(&d, false), format!("{zaklad} · priechod nie (zvuk_priechod=nie)"));
+        assert_eq!(
+            riadok_zvuku_edid(&d, true),
+            format!("{zaklad} · priechod AC-3, E-AC-3 (zvuk_priechod=ano)")
+        );
+        // monitor bez rozšírenia CTA (len základný blok) – bez zvuku, priechod nie
+        assert_eq!(
+            riadok_zvuku_edid(&d[..128], true),
+            "TV zvuk EDID: bez zvuku (EDID bez rozšírenia CTA-861) · priechod nie (televízor AC-3 ani E-AC-3 nehlási)"
+        );
+        // ten istý EDID druhýkrát (návrat z filmu) – bez riadku; iný (hotplug) – riadok
+        let mut iny = d.clone();
+        iny[0x80 + 4 + 1] = (1 << 3) | 5; // LPCM 6 k.
+        let s = iny[128..255].iter().fold(0u8, |a, &x| a.wrapping_add(x));
+        iny[255] = 0u8.wrapping_sub(s);
+        *ZVUK_EDID.lock().unwrap() = Some(d.clone());
+        assert_eq!(novy_riadok_zvuku_edid(&d), None);
+        assert!(novy_riadok_zvuku_edid(&iny).is_some_and(|r| r.starts_with("TV zvuk EDID: LPCM 6 k.")));
+        assert_eq!(novy_riadok_zvuku_edid(&iny), None);
+    }
+
     #[test]
     fn h225_hdmi_hotplug_novy_edid() {
         assert!(matches!(vstup_z_riadku(RIADOK_HDMI), Some(Vstup::Hdmi)));

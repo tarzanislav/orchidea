@@ -501,6 +501,22 @@
       "ucel": "H214: verejný tematický zoznam S3 Jarné prázdniny – jeden rozsah pre Slovensko aj Česko bez okresu a kraja",
       "posudenie_charty": "školský kalendár bez vojenského účelu; žiadny cudzí kód",
       "verzia": "školský rok 2026/2027 – turnusy 1. 2. – 14. 3. 2027 podľa vlákna A (zo zdrojov ministerstiev) a zhodného verejného prehľadu šiestich turnusov; samotný dokument MŠMT H214 neotváral (11. 12. 2026)"
+    },
+    {
+      "meno": "CTA-861 (CTA-861-G) – A DTV Profile for Uncompressed High Speed Digital Interfaces: rozšírenie EDID, Audio Data Block (krátke popisy zvuku – kód formátu, kanály, frekvencie, bity LPCM), Video Capability Data Block, InfoFrame zvuku (pridelenie reproduktorov CA)",
+      "trieda": "B",
+      "licencia": "norma CTA – v repozitári len čísla polí a kódov (napr. kód formátu 2 = AC-3, 10 = E-AC-3), žiadny text normy",
+      "kde": "sklenik/klic/src/samomeranie.rs (rozloz_zvuk_edid), sklenik/klic/src/zvuk.rs (zvuk_z_edid), sklenik/klic/src/tv_obrazovka.rs (riadok „TV zvuk EDID“ – H229), vzhlad/src/miery.rs (orezanie_edid – H208), media/src/hdmi.rs (poradie LPCM CTA-861)",
+      "ucel": "zvukové a obrazové schopnosti televízora z EDID – výber výstupu zvuku (LPCM, zmiešanie, priechod AC-3/E-AC-3) a orezanie obrazu",
+      "posudenie_charty": "verejná norma rozhrania HDMI bez vojenského účelu; len čísla polí, žiadny cudzí kód"
+    },
+    {
+      "meno": "IEC 61937-1 a IEC 61937-3 (nelineárne PCM toky – dávky s preambulami Pa, Pb, Pc, Pd; AC-3 a E-AC-3, perióda opakovania 1536 a 4 × 1536) a IEC 60958-3 (stav kanála spotrebiteľského formátu – bit „nie PCM“, kód frekvencie, dĺžka slova)",
+      "trieda": "B",
+      "licencia": "normy IEC – v repozitári len hodnoty preambúl a bitov stavu kanála, žiadny text normy",
+      "kde": "media/src/hdmi.rs (PrevodnikZvuku::priechod, stav_kanala – L5), sklenik/klic/src/zvuk.rs (podrámce IEC 60958 pre vc4-hdmi – R226); H229 len zapojenie a skúšky (text normy sa pri H229 nečítal)",
+      "ucel": "priechod AC-3 a E-AC-3 do televízora bez dekódovania (chladný systém), predvolene vypnutý (zvuk_priechod=nie)",
+      "posudenie_charty": "verejná norma prenosu zvuku bez vojenského účelu; len čísla polí, žiadny cudzí kód"
     }
   ],
   "triedy": {

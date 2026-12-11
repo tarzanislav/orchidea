@@ -165,6 +165,8 @@ pub struct InfoZvuku {
     /// H146: pri [`CestaZvuku::ZmiesanieNaStereo`] zmiešava dekodér pred bankou filtrov (AC-3 H124, AAC H146 na X96),
     /// inak prevodník HDMI po dekódovaní všetkých kanálov.
     pub zmiesane_v_dekoderi: bool,
+    /// **H229:** dekóduje náš dekodér (`zvuk::vlastny_dekoder`); `false` pri priechode a pri vonkajšom dekodéri.
+    pub vlastny_dekoder: bool,
 }
 
 impl InfoZvuku {
@@ -175,6 +177,16 @@ impl InfoZvuku {
             (CestaZvuku::ZmiesanieNaStereo, true) => "pred_bankou",
             (CestaZvuku::ZmiesanieNaStereo, false) => "po_banke",
             _ => "-",
+        }
+    }
+
+    /// **H229:** kto zvuk dekóduje – `priechod` (IEC 61937 do televízora, procesor nič), `vlastny` (náš dekodér,
+    /// napr. E-AC-3 dekodérom AC-3 – H228), `vonkajsi` (dekodér z volieb) – pole `dekoder_zvuku=` riadku `FILM`.
+    pub fn dekoder(&self) -> &'static str {
+        match (self.cesta, self.vlastny_dekoder) {
+            (CestaZvuku::Priechod(_), _) => "priechod",
+            (_, true) => "vlastny",
+            (_, false) => "vonkajsi",
         }
     }
 }
@@ -535,6 +547,7 @@ impl Prehravanie {
                         cesta: prevodnik.cesta(),
                         nastavenie: prevodnik.nastavenie().clone(),
                         zmiesane_v_dekoderi: prevodnik.zmiesava_dekoder(),
+                        vlastny_dekoder: dekoder.is_some() && crate::zvuk::dekoduje_vlastny(&s.kodek),
                     });
                     info.chyba_zvuku = None;
                     zvuk = Some(Zvuk {
@@ -2190,6 +2203,7 @@ mod skusky {
         let p = Prehravanie::otvor(Box::new(u), &hdmi(), &volby).unwrap();
         crate::zvuk::nastav_eac3_v_skuske(None);
         assert_eq!(p.info().zvuk.as_ref().map(|z| (z.stopa, z.kodek.clone())), Some((1, Kodek::Eac3)));
+        assert_eq!(p.info().zvuk.as_ref().map(|z| z.dekoder()), Some("vonkajsi"), "falošný = vonkajší");
         let mut s = Simulacia::nova(p);
         s.bez(11.0, None);
         assert_eq!(s.poradove(), (0..SNIMOK as u32).collect::<Vec<_>>(), "každá snímka raz, v poradí");
@@ -2199,6 +2213,17 @@ mod skusky {
         let najviac = s.av.iter().filter(|(t, _)| *t > 2_000_000_000).map(|(_, d)| d.abs()).max().unwrap();
         assert!(najviac < 40_000_000, "obraz od zvuku {najviac} ns");
         assert!(s.budeni <= 11 * 5, "zvuk po dávkach – budení {}", s.budeni);
+        // pole `dekoder_zvuku=` riadku FILM: vlastný dekodér (PCM) a priechod E-AC-3 do televízora (procesor nič)
+        let p = Prehravanie::otvor(Box::new(Umely::novy(true, true)), &hdmi(), &VolbyPrehravania::default());
+        assert_eq!(p.unwrap().info().zvuk.as_ref().map(|z| z.dekoder()), Some("vlastny"));
+        let mut u = Umely::novy(true, true);
+        u.stopy[1].kodek = Kodek::Eac3;
+        let tv = SchopnostiHdmi { priechod_eac3: true, ..hdmi() };
+        let p = Prehravanie::otvor(Box::new(u), &tv, &VolbyPrehravania::default()).unwrap();
+        assert_eq!(
+            p.info().zvuk.as_ref().map(|z| (z.dekoder(), z.nastavenie.frekvencia)),
+            Some(("priechod", 192_000))
+        );
     }
 
     /// HE-AAC v ADTS (jadro 24 kHz, SBR 48 kHz, mono s PS → stereo): výstup HDMI podľa dekodéra, nie podľa
