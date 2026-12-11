@@ -3717,6 +3717,13 @@ fn prehraj_prud(
                         if ano { "iptv.stanica.pridana" } else { "iptv.stanica.odobrata" },
                     );
                     posli_panel_stanice_s(&mut vstup_prehravaca, r, Some(text));
+                    // rádio (zoznam na obrazovke relácie): ★ v zozname hneď
+                    if let Some(o) = &mut obraz_radia
+                        && let Some(kr) = r.kresli(v)
+                    {
+                        o.prenes(&kr);
+                        r.vrat_kreslic(kr);
+                    }
                 }
                 continue;
             }
