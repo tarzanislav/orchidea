@@ -18,8 +18,8 @@
 //!
 //! **H215 (vlastník 10. 12. 18:59, 11. 12. 09:10 – „nie až príliš komplikované“):** tri riadky, každý predvolene
 //! inteligentný a s jedným riadkom popisu: **Verzia filmu** (OK alebo ◀ ▶ prepína Inteligentná → FHD → HD → 4K, bez
-//! podokna), **Seriály** (Inteligentne = ďalší diel sám po 10 s a pamäť zvuku a titulkov seriálu; Vypnuté = nič
-//! z toho) a **Domov S3** (jediné podokno – riadky Domova zapnúť či vypnúť a zoradiť). Pri najväčšom písme sa
+//! podokna), **Seriály** (Inteligentne = ďalší diel sám po 10 s a pamäť zvuku a titulkov seriálu, H222: po 5 dieloch
+//! bez klávesu otázka „Pozeráš ešte?“; Bez prestávky = to isté bez otázky; Vypnuté = nič z toho) a **Domov S3** (jediné podokno – riadky Domova zapnúť či vypnúť a zoradiť). Pri najväčšom písme sa
 //! najprv vynechajú ich popisy (02 bez posúvania).
 //!
 //! Pohyb: hore a dole po riadkoch (obrazovka sa posúva, aby bol zameraný riadok celý viditeľný), OK otvorí výber
@@ -162,23 +162,33 @@ pub fn volba_verzie() -> VolbaVerzie {
 
 /// **H215 (body 3 a 5 – jedna voľba):** Seriály – Inteligentne (predvolené: ďalší diel sám po odpočte 10 s na konci
 /// dielu a zvuk a titulky, ktoré používateľ v diele zmenil, aj pre ďalšie diely toho seriálu) alebo Vypnuté.
+///
+/// **H222 (vlastník 11. 12. 14:41):** Inteligentne sa po [`DIELOV_DO_OTAZKY`] dieloch za sebou bez stlačenia
+/// klávesu namiesto odpočtu opýta „Pozeráš ešte?“ ([`PocitadloDielov`]); **Bez prestávky** = ďalší diel sám bez
+/// otázky (aj celú noc), pamäť zvuku a titulkov ako Inteligentne.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VolbaSerialov {
     #[default]
     Inteligentne,
+    BezPrestavky,
     Vypnute,
 }
 
 impl VolbaSerialov {
+    /// H222: poradie prepínania v Nastaveniach S3 (OK a ▶ dopredu, ◀ späť).
+    pub const VSETKY: [VolbaSerialov; 3] =
+        [VolbaSerialov::Inteligentne, VolbaSerialov::BezPrestavky, VolbaSerialov::Vypnute];
+
     /// Kód na karte, v `/api/nastavenia` a v Zapisovači (`s3_serialy=`).
     pub fn kod(self) -> &'static str {
         match self {
             VolbaSerialov::Inteligentne => "inteligentne",
+            VolbaSerialov::BezPrestavky => "bez_prestavky",
             VolbaSerialov::Vypnute => "vypnute",
         }
     }
 
-    /// Voľba z textu (aj „áno“/„nie“, „zapnuté“/„vypnuté“, „smart“/„off“); inak `None`.
+    /// Voľba z textu (aj „áno“/„nie“, „zapnuté“/„vypnuté“, „smart“/„off“, „bez prestávky“/„nonstop“); inak `None`.
     pub fn z_kodu(t: &str) -> Option<VolbaSerialov> {
         let t: String = t
             .trim()
@@ -189,19 +199,78 @@ impl VolbaSerialov {
                 'é' => 'e',
                 'ú' => 'u',
                 'ě' => 'e',
+                'ř' => 'r',
+                ' ' | '-' => '_',
                 c => c,
             })
             .collect();
         Some(match t.as_str() {
             "inteligentne" | "inteligentni" | "inteligentny" | "smart" | "zapnute" | "zapnuto" | "ano"
             | "yes" | "on" | "1" => VolbaSerialov::Inteligentne,
+            "bez_prestavky" | "bezprestavky" | "nonstop" | "non_stop" => VolbaSerialov::BezPrestavky,
             "vypnute" | "vypnuto" | "nie" | "ne" | "no" | "off" | "0" => VolbaSerialov::Vypnute,
             _ => return None,
         })
     }
 
+    /// Ďalší diel sám a pamäť zvuku a titulkov seriálu (Inteligentne aj Bez prestávky).
     pub fn zapnute(self) -> bool {
+        self != VolbaSerialov::Vypnute
+    }
+
+    /// **H222:** po [`DIELOV_DO_OTAZKY`] dieloch bez klávesu otázka „Pozeráš ešte?“ (len Inteligentne).
+    pub fn otazka(self) -> bool {
         self == VolbaSerialov::Inteligentne
+    }
+
+    /// H222: ďalšia (◀ predošlá) v kruhu Inteligentne → Bez prestávky → Vypnuté.
+    fn dalsia(self, dopredu: bool) -> VolbaSerialov {
+        let i = Self::VSETKY.iter().position(|v| *v == self).unwrap_or(0);
+        let n = Self::VSETKY.len();
+        Self::VSETKY[if dopredu { (i + 1) % n } else { (i + n - 1) % n }]
+    }
+
+    fn kluc(self) -> &'static str {
+        match self {
+            VolbaSerialov::Inteligentne => "s3.nastavenia.serialy_inteligentne",
+            VolbaSerialov::BezPrestavky => "s3.nastavenia.serialy_bez_prestavky",
+            VolbaSerialov::Vypnute => "s3.nastavenia.serialy_vypnute",
+        }
+    }
+}
+
+/// **H222:** po koľkých dieloch za sebou bez stlačenia klávesu sa Inteligentne opýta „Pozeráš ešte?“.
+pub const DIELOV_DO_OTAZKY: u32 = 5;
+
+/// **H222 (vlastník 11. 12.: „defaultne nech to po 5 epizódach sa opýta, ale akonáhle je nejaký pohyb, tak nové
+/// odpočítavanie“):** počítadlo dielov seriálu, ktoré dobehli a pokračovali ďalším dielom bez stlačenia klávesu. Žije
+/// len v RAM procesu Domova, kým ide jeden reťazec dielov (nový film či seriál z detailu = nové počítadlo, reštart
+/// ho neprenesie).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PocitadloDielov {
+    dielov: u32,
+}
+
+impl PocitadloDielov {
+    /// Dielov za sebou bez klávesu.
+    pub fn dielov(self) -> u32 {
+        self.dielov
+    }
+
+    /// Má sa na konci dielu, ktorý sa práve spúšťa, namiesto odpočtu ukázať otázka „Pozeráš ešte?“ – Inteligentne
+    /// a tento diel by bol [`DIELOV_DO_OTAZKY`]. za sebou bez klávesu.
+    pub fn otazka(self, volba: VolbaSerialov) -> bool {
+        volba.otazka() && self.dielov + 1 >= DIELOV_DO_OTAZKY
+    }
+
+    /// Prehrávač skončil a ide ďalší: `novy_diel` = iný diel (nie nový prehrávač toho istého dielu – zmena stopy,
+    /// nová relácia), `klaves` = počas neho používateľ stlačil kláves (ovládač, hlasitosť) – počíta sa odznova.
+    pub fn po_prehravaci(&mut self, novy_diel: bool, klaves: bool) {
+        if klaves {
+            self.dielov = 0;
+        } else if novy_diel {
+            self.dielov = self.dielov.saturating_add(1);
+        }
     }
 }
 
@@ -519,6 +588,7 @@ impl NastaveniaS3 {
     fn popis_serialov(&self) -> &'static str {
         match self.udaje.serialy {
             VolbaSerialov::Inteligentne => "s3.nastavenia.serialy_popis",
+            VolbaSerialov::BezPrestavky => "s3.nastavenia.serialy_popis_bez_prestavky",
             VolbaSerialov::Vypnute => "s3.nastavenia.serialy_popis_vypnute",
         }
     }
@@ -665,16 +735,7 @@ impl NastaveniaS3 {
                 })
             }
             RiadokNastaveni::VerziaFilmu => Some(texty::text(j, self.udaje.verzia.kluc()).to_string()),
-            RiadokNastaveni::Serialy => Some(
-                texty::text(
-                    j,
-                    match self.udaje.serialy {
-                        VolbaSerialov::Inteligentne => "s3.nastavenia.serialy_inteligentne",
-                        VolbaSerialov::Vypnute => "s3.nastavenia.serialy_vypnute",
-                    },
-                )
-                .to_string(),
-            ),
+            RiadokNastaveni::Serialy => Some(texty::text(j, self.udaje.serialy.kluc()).to_string()),
             RiadokNastaveni::DomovS3 => {
                 let d = self.udaje.domov.as_ref()?;
                 let zap = d.iter().filter(|r| r.zapnuty).count();
@@ -857,10 +918,8 @@ impl NastaveniaS3 {
                             self.udaje.verzia = self.udaje.verzia.dalsia(k != Kluc::Vlavo);
                             PrikazNastaveni::VerziaFilmu(self.udaje.verzia)
                         } else {
-                            self.udaje.serialy = match self.udaje.serialy {
-                                VolbaSerialov::Inteligentne => VolbaSerialov::Vypnute,
-                                VolbaSerialov::Vypnute => VolbaSerialov::Inteligentne,
-                            };
+                            // H222: Inteligentne → Bez prestávky → Vypnuté (◀ späť)
+                            self.udaje.serialy = self.udaje.serialy.dalsia(k != Kluc::Vlavo);
                             PrikazNastaveni::Serialy(self.udaje.serialy)
                         };
                         // popis pod riadkom sa mení s hodnotou

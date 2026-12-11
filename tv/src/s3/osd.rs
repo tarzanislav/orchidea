@@ -48,6 +48,9 @@ pub enum OdpocetOsd {
     Zruseny,
     /// dobehol (príkaz Ďalší diel odišiel)
     Hotovy,
+    /// **H222:** namiesto odpočtu otázka „Pozeráš ešte?“ (OK = Pokračovať, Späť = Skončiť); bez odpovede ostane do
+    /// konca dielu a ďalší diel sám nepôjde
+    Otazka,
 }
 /// Krytie panelu nad videom v tmavej téme (235 z 255): film presvitá len jemne a text má kontrast nad bielym aj
 /// čiernym obrazom. Svetlé témy majú panel plný – sivý text by nad tmavým filmom kontrast stratil.
@@ -162,6 +165,8 @@ pub struct UdajeOsd {
     pub dalsi_diel: bool,
     /// **H215:** ďalší diel sám po odpočte 10 s na konci dielu (Seriály: Inteligentne)
     pub dalsi_automaticky: bool,
+    /// **H222:** namiesto odpočtu otázka „Pozeráš ešte?“ (5. diel za sebou bez klávesu); kláves počas dielu ju zruší
+    pub pozeras_este: bool,
     pub zvuk: Vec<StopaZvukuOsd>,
     /// index v `zvuk`
     pub zvuk_vybrany: Option<usize>,
@@ -198,6 +203,7 @@ impl UdajeOsd {
             useky: plan.useky.clone(),
             dalsi_diel: plan.dalsia_polozka.is_some(),
             dalsi_automaticky: false,
+            pozeras_este: false,
             zvuk,
             zvuk_vybrany,
             titulky: plan
@@ -270,6 +276,8 @@ pub struct OsdS3 {
     dalsi: bool,
     /// **H215:** odpočet ďalšieho dielu – `None` = vypnutý (Seriály: Vypnuté alebo bez ďalšieho dielu)
     odpocet: Option<OdpocetOsd>,
+    /// **H222:** na začiatku odpočtu otázka „Pozeráš ešte?“ namiesto neho ([`OsdS3::klaves_pouzivatela`] ju zruší)
+    otazka: bool,
     poloha_ms: u64,
     dlzka_ms: u64,
     pauza: bool,
@@ -385,6 +393,7 @@ impl OsdS3 {
             },
             dalsi: u.dalsi_diel,
             odpocet: (u.dalsi_diel && u.dalsi_automaticky).then_some(OdpocetOsd::Caka),
+            otazka: u.pozeras_este,
             poloha_ms: u.poloha_ms,
             dlzka_ms: u.dlzka_ms,
             pauza: false,
@@ -412,10 +421,22 @@ impl OsdS3 {
     }
 
     /// **H215:** zruší bežiaci (alebo čakajúci) odpočet – Stop či Domov počas dielu; ďalší diel potom sám nepôjde.
+    /// H222: aj otázku „Pozeráš ešte?“.
     pub fn zrus_odpocet(&mut self) {
-        if matches!(self.odpocet, Some(OdpocetOsd::Caka | OdpocetOsd::Bezi)) {
+        if matches!(self.odpocet, Some(OdpocetOsd::Caka | OdpocetOsd::Bezi | OdpocetOsd::Otazka)) {
             self.odpocet = Some(OdpocetOsd::Zruseny);
         }
+    }
+
+    /// **H222:** používateľ stlačil kláves (ovládač, hlasitosť, tlačidlá prehrávania) – je pri televízore: na konci
+    /// dielu odpočet ako inak, nie otázka. Už ukázanú otázku nezmení (odpovedá sa OK alebo Späť).
+    pub fn klaves_pouzivatela(&mut self) {
+        self.otazka = false;
+    }
+
+    /// **H222:** ukáže sa na konci dielu otázka „Pozeráš ešte?“ (ešte nebol kláves)?
+    pub fn caka_otazka(&self) -> bool {
+        self.otazka && matches!(self.odpocet, Some(OdpocetOsd::Caka | OdpocetOsd::Bezi))
     }
 
     /// **H215:** poloha (ms), od ktorej beží odpočet: začiatok záverečných titulkov (úsek plánu), najneskôr 10 s pred
@@ -451,6 +472,16 @@ impl OsdS3 {
         let stav = self.odpocet?;
         let zaciatok = self.zaciatok_odpoctu()?;
         match stav {
+            // H222: 5. diel za sebou bez klávesu – namiesto odpočtu otázka (OSD sa ukáže a ostane)
+            OdpocetOsd::Caka
+                if self.otazka && self.poloha_ms >= zaciatok && self.poloha_ms < zaciatok + ODPOCET_MS =>
+            {
+                self.odpocet = Some(OdpocetOsd::Otazka);
+                self.zobraz(ZonaOsd::Tlacidla);
+                self.zona = ZonaOsd::Tlacidla;
+                self.ciel_ms = None;
+                Some(OdozvaOsd { prikaz: None, prekresli: Self::cela() })
+            }
             OdpocetOsd::Caka if self.poloha_ms >= zaciatok && self.poloha_ms < zaciatok + ODPOCET_MS => {
                 self.odpocet = Some(OdpocetOsd::Bezi);
                 // skryté OSD sa ukáže (oblasť pozadia); už viditeľné (aj so zoznamom stôp) – celá rovina
@@ -467,6 +498,11 @@ impl OsdS3 {
             OdpocetOsd::Bezi if self.poloha_ms >= zaciatok + ODPOCET_MS => {
                 self.odpocet = Some(OdpocetOsd::Hotovy);
                 Some(OdozvaOsd { prikaz: Some(PrikazOsd::DalsiDiel), prekresli: Some(self.oblast_panelu()) })
+            }
+            // H222: posun späť pred záver – otázka preč (pri ďalšom príchode podľa klávesov odpočet či otázka)
+            OdpocetOsd::Otazka if self.poloha_ms < zaciatok => {
+                self.odpocet = Some(OdpocetOsd::Caka);
+                Some(OdozvaOsd { prikaz: None, prekresli: Self::cela() })
             }
             _ => None,
         }
@@ -857,7 +893,7 @@ impl OsdS3 {
                 let caka = self.pauza
                     || self.ciel_ms.is_some()
                     || self.je_zoznam()
-                    || self.odpocet == Some(OdpocetOsd::Bezi);
+                    || matches!(self.odpocet, Some(OdpocetOsd::Bezi | OdpocetOsd::Otazka));
                 if self.viditelne && !caka && t.saturating_sub(self.aktivita_ms) >= SKRYTIE_MS {
                     return OdozvaOsd { prikaz: None, prekresli: self.skry() };
                 }
@@ -877,7 +913,8 @@ impl OsdS3 {
                 if let Some(o) = self.krok_odpoctu() {
                     return o;
                 }
-                if !self.viditelne {
+                // H222: otázka stojí – obraz OSD sa nemení (bez riadku času, chladný systém)
+                if !self.viditelne || self.odpocet == Some(OdpocetOsd::Otazka) {
                     return OdozvaOsd::default();
                 }
                 // H215: iná sekunda odpočtu – tlačidlo Ďalší diel (text) v paneli
@@ -919,6 +956,23 @@ impl OsdS3 {
 
     fn kluc(&mut self, k: Kluc) -> OdozvaOsd {
         let panel = Some(self.oblast_panelu());
+        // H222: otázka „Pozeráš ešte?“ – OK = Pokračovať (ďalší diel hneď), Späť = Skončiť (film končí); ostatné
+        // šípky nič (Stop, Domov, pauza a pretáčanie idú prehrávaču ako inak – ovládač nie je zablokovaný)
+        if self.odpocet == Some(OdpocetOsd::Otazka) {
+            self.aktivita_ms = self.cas_ms;
+            return match k {
+                Kluc::Ok => {
+                    self.odpocet = Some(OdpocetOsd::Hotovy);
+                    OdozvaOsd { prikaz: Some(PrikazOsd::DalsiDiel), prekresli: Self::cela() }
+                }
+                Kluc::Spat => {
+                    self.odpocet = Some(OdpocetOsd::Zruseny);
+                    self.skry();
+                    OdozvaOsd { prikaz: Some(PrikazOsd::Koniec), prekresli: Self::cela() }
+                }
+                _ => OdozvaOsd::default(),
+            };
+        }
         // H215: Späť počas odpočtu ho zruší (OSD sa potom skryje ako inak); OK na Ďalší diel = hneď
         if k == Kluc::Spat && self.odpocet == Some(OdpocetOsd::Bezi) {
             self.odpocet = Some(OdpocetOsd::Zruseny);
@@ -1186,6 +1240,10 @@ impl OsdS3 {
         let ro = &self.roz;
         let pn = ro.panel;
         let (x0, x1) = (pn.x + ro.p, pn.x + pn.w - ro.p);
+        if self.odpocet == Some(OdpocetOsd::Otazka) {
+            self.kresli_otazku(k, v, x0, x1);
+            return;
+        }
         // názov (pri posune na osi ho nahradí bublina s časom)
         if self.ciel_ms.is_none() {
             k.text(&skrat(k, &self.nazov, x1 - x0, st.text), x0, ro.nazov, st.text, t.text);
@@ -1195,6 +1253,49 @@ impl OsdS3 {
         }
         self.kresli_os(k, v, x0, x1);
         self.kresli_tlacidla(k, v, x0, x1);
+    }
+
+    /// **H222:** otázka „Pozeráš ešte?“ v paneli OSD – otázka namiesto názvu, pod ňou názov a diel, v rade tlačidiel
+    /// dve voľby: Pokračovať (OK, zamerané) a Skončiť (Späť). Bez riadku času – obraz OSD stojí, kým nepríde
+    /// odpoveď alebo koniec dielu.
+    fn kresli_otazku(&self, k: &mut Kreslic, v: &Vzhlad, x0: f32, x1: f32) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let ro = &self.roz;
+        let otazka = texty::text(j, "s3.osd.pozeras_este");
+        k.text(&skrat(k, otazka, x1 - x0, st.text), x0, ro.nazov, st.text, t.text);
+        if let (Some(z), Some(pod)) = (ro.podnazov, &self.podnazov) {
+            let diel =
+                if self.nazov.trim().is_empty() { pod.clone() } else { format!("{} · {pod}", self.nazov) };
+            k.text(&skrat(k, &diel, x1 - x0, st.popis), x0, z, st.popis, t.text_druhy);
+        }
+        let h = ro.tlacidla_h;
+        let s_ikony = h * 0.45;
+        let mut x = x0;
+        for (kluc, ikona, zamerane) in
+            [("s3.osd.pokracovat", Some(Ikona::Dalsia), true), ("s3.osd.skoncit", None, false)]
+        {
+            let p = texty::text(j, kluc);
+            let tx = if ikona.is_some() { x + r(24.0) + s_ikony + r(12.0) } else { x + r(28.0) };
+            let plna = tx - x + k.sirka(p, st.text) + r(28.0);
+            let w = plna.min(x1 - x);
+            if w <= h {
+                break;
+            }
+            // skráti sa, len keď by tlačidlo presiahlo panel
+            let text = if w < plna { skrat(k, p, w - (tx - x) - r(28.0), st.text) } else { p.to_string() };
+            let y = ro.rad_a_y;
+            let fill = if zamerane { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+            k.obdlznik(x, y, w, h, h / 2.0, fill);
+            if let Some(i) = ikona {
+                k.ikona(i, x + r(24.0), y + (h - s_ikony) / 2.0, s_ikony, t.text);
+            }
+            k.text(&text, tx, zakladna_v_strede(y, h, st.text), st.text, t.text);
+            if zamerane {
+                prvky_tv::zameranie(k, t, x, y, w, h, h / 2.0);
+            }
+            x += w + r(20.0);
+        }
     }
 
     fn kresli_os(&self, k: &mut Kreslic, v: &Vzhlad, x0: f32, x1: f32) {

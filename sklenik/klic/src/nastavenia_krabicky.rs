@@ -845,9 +845,12 @@ impl DalsieNastavenia {
                             t3(j, "Seriály", "Seriály", "Series"),
                             t3(
                                 j,
-                                "inteligentne (výchozí: další díl sám po 10 s, zvuk a titulky jako minule) nebo vypnute.",
-                                "inteligentne (predvolené: ďalší diel sám po 10 s, zvuk a titulky ako minule) alebo vypnute.",
-                                "inteligentne (default: next episode after 10 s, audio and subtitles as last time) or vypnute.",
+                                "inteligentne (výchozí: další díl sám po 10 s, zvuk a titulky jako minule, po 5 dílech \
+                                 otázka), bez_prestavky (i celou noc) nebo vypnute.",
+                                "inteligentne (predvolené: ďalší diel sám po 10 s, zvuk a titulky ako minule, po 5 \
+                                 dieloch otázka), bez_prestavky (aj celú noc) alebo vypnute.",
+                                "inteligentne (default: next episode after 10 s, audio and subtitles as last time, asks \
+                                 after 5 episodes), bez_prestavky (all night long) or vypnute.",
                             ),
                             DruhPola::Text,
                             volby_s3.serialy.is_some(),
@@ -1996,6 +1999,53 @@ pub(crate) mod skusky {
         r.unwrap();
         assert_eq!((v.verzia, v.serialy), (Some(VolbaVerzie::Uhd), Some(VolbaSerialov::Vypnute)));
         assert_eq!(volby_s3(&m), v);
+        zabudni_volby_s3();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H222 (vlastník 11. 12. 14:41):** Seriály – nová hodnota `bez_prestavky` v slote, `/api/nastavenia`
+    /// a API-TOKENY.TXT; starý kľúč (`inteligentne`, `zapnute` z H215) aj neznáma hodnota na karte = Inteligentne
+    /// (po 5 dieloch bez klávesu otázka), Bez prestávky otázku nemá.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h222_serialy_bez_prestavky() {
+        use orchidea_tv::s3::{PocitadloDielov, VolbaSerialov};
+        let serialy = |t: &str| VolbyS3::z_textu(t).serialy();
+        assert_eq!(serialy("s3_serialy=bez_prestavky\n"), VolbaSerialov::BezPrestavky);
+        assert_eq!(serialy("s3_serialy=Bez prestávky\n"), VolbaSerialov::BezPrestavky);
+        assert_eq!(serialy("s3_serialy=inteligentne\n"), VolbaSerialov::Inteligentne, "starý kľúč");
+        assert_eq!(serialy("s3_serialy=zapnute\n"), VolbaSerialov::Inteligentne);
+        assert_eq!(serialy("s3_serialy=neviem\n"), VolbaSerialov::Inteligentne, "neznáma hodnota");
+        assert_eq!(serialy(""), VolbaSerialov::Inteligentne, "bez kľúča");
+        let q = VolbyS3 { serialy: Some(VolbaSerialov::BezPrestavky), ..Default::default() };
+        assert!(q.text().contains("s3_serialy=bez_prestavky\n"));
+        assert_eq!(VolbyS3::z_textu(&q.text()), q);
+        // správanie: starý kľúč ako Inteligentne – 5. diel bez klávesu s otázkou; Bez prestávky nikdy; ďalší diel
+        // sám a pamäť seriálu pri oboch
+        let mut p = PocitadloDielov::default();
+        for _ in 0..4 {
+            p.po_prehravaci(true, false);
+        }
+        assert!(p.otazka(serialy("s3_serialy=inteligentne\n")));
+        assert!(p.otazka(serialy("s3_serialy=neviem\n")));
+        assert!(!p.otazka(VolbaSerialov::BezPrestavky));
+        assert!(VolbaSerialov::BezPrestavky.zapnute() && !VolbaSerialov::Vypnute.zapnute());
+        // API: maska, uloženie novej hodnoty, zlá hodnota = zlý tvar
+        let d = docasny("h222serialy");
+        let mut n = dalsie(&d, Arc::new(Mutex::new(Vec::new())));
+        let e = n.uloz(&ziadost(&[("s3_serialy", "celu noc")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("s3_serialy", StavPola::ZlyTvar)]);
+        n.uloz(&ziadost(&[("s3_serialy", "bez_prestavky")], &[])).unwrap();
+        let m = crate::s3::Priecinok(d.join("DOMOV"));
+        assert_eq!(volby_s3(&m).serialy, Some(VolbaSerialov::BezPrestavky));
+        let polia: Vec<PoleApi> = n.sekcie(Jazyk::Sk).into_iter().flat_map(|s| s.polia).collect();
+        let pole = polia.iter().find(|p| p.id == "s3_serialy").unwrap();
+        assert_eq!(pole.maska.as_deref(), Some("bez_prestavky"));
+        assert!(pole.popis.contains("bez_prestavky"), "{}", pole.popis);
+        // API-TOKENY.TXT: vzor pozná novú hodnotu, súbor ju prenesie
+        assert!(crate::api_tokeny::vzor_suboru().contains("bez_prestavky"));
+        let z = crate::api_tokeny::dalsie_zo_suboru("s3_serialy=bez_prestavky\r\n");
+        assert_eq!(z.hodnoty, [("s3_serialy".to_string(), "bez_prestavky".to_string())]);
         zabudni_volby_s3();
         let _ = std::fs::remove_dir_all(&d);
     }

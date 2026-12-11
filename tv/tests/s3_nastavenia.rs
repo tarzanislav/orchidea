@@ -442,6 +442,8 @@ fn h215_verzia_serialy_a_domov_s3() {
     );
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(RiadokNastaveni::Serialy), "popis sa preskočí");
+    // H222: tri hodnoty – Inteligentne → Bez prestávky → Vypnuté
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::Serialy(VolbaSerialov::BezPrestavky)));
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::Serialy(VolbaSerialov::Vypnute)));
     assert!(texty(&n).iter().any(|x| x == "Vypnuté"));
     assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::Serialy(VolbaSerialov::Inteligentne)));
@@ -560,6 +562,88 @@ fn h215_na_02_bez_posuvania() {
                         t.iter().any(|x| x.starts_with("Ďalší diel")),
                         t.iter().any(|x| x.starts_with("Riadky Domova"))
                     );
+                }
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// **H222 (vlastník 11. 12. 14:41):** Seriály – ten istý jeden riadok, OK a ▶ prepínajú Inteligentne → Bez prestávky
+/// → Vypnuté → Inteligentne, ◀ späť; popis jeden riadok podľa hodnoty. Na 02 bez posúvania pri každej hodnote,
+/// písme, jazyku a 0–2 službách (ako H215): riadky aj Odhlásiť celé, pri bežnom písme aj celý popis seriálov.
+#[test]
+fn h222_serialy_tri_hodnoty_na_02() {
+    let mut n = NastaveniaS3::nove(StupnicaTv::REFERENCNA, s_domovom(udaje(1)));
+    while n.zameranie() != Some(RiadokNastaveni::Serialy) {
+        k(&mut n, Kluc::Dole);
+    }
+    let texty = |n: &NastaveniaS3| {
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+        merat_kontrast(true);
+        let mut kr = n.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>()
+    };
+    assert!(texty(&n).iter().any(|x| x == "Ďalší diel sám po 10 s, po 5 dieloch otázka"), "{:?}", texty(&n));
+    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::Serialy(VolbaSerialov::BezPrestavky)));
+    let t = texty(&n);
+    assert!(t.iter().any(|x| x == "Bez prestávky"), "{t:?}");
+    assert!(t.iter().any(|x| x == "Ďalší diel sám po 10 s aj celú noc"), "{t:?}");
+    assert_eq!(n.zameranie(), Some(RiadokNastaveni::Serialy), "zameranie ostáva");
+    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::Serialy(VolbaSerialov::Vypnute)));
+    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::Serialy(VolbaSerialov::Inteligentne)));
+    assert_eq!(k(&mut n, Kluc::Vlavo), Some(PrikazNastaveni::Serialy(VolbaSerialov::Vypnute)));
+    assert_eq!(k(&mut n, Kluc::Vlavo), Some(PrikazNastaveni::Serialy(VolbaSerialov::BezPrestavky)));
+    // 02 bez posúvania
+    let hodnota = |v: VolbaSerialov| match v {
+        VolbaSerialov::Inteligentne => ("s3.nastavenia.serialy_inteligentne", "s3.nastavenia.serialy_popis"),
+        VolbaSerialov::BezPrestavky => {
+            ("s3.nastavenia.serialy_bez_prestavky", "s3.nastavenia.serialy_popis_bez_prestavky")
+        }
+        VolbaSerialov::Vypnute => ("s3.nastavenia.serialy_vypnute", "s3.nastavenia.serialy_popis_vypnute"),
+    };
+    let mut chyby = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+        for sluzieb in 0..=2 {
+            for hod in VolbaSerialov::VSETKY {
+                let u = UdajeNastaveni {
+                    inteligentny_zvuk: true,
+                    inteligentne_titulky: true,
+                    tematicke: Some(Default::default()),
+                    serialy: hod,
+                    ..s_domovom(udaje(sluzieb))
+                };
+                let n = NastaveniaS3::nove(st, u);
+                for j in Jazyk::VSETKY {
+                    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    merat_kontrast(true);
+                    let mut kr = n.kresli(&v, 1.0);
+                    merat_kontrast(false);
+                    let t: Vec<String> =
+                        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+                    let (kh, kp) = hodnota(hod);
+                    let mut kluce = vec![
+                        "s3.nastavenia.verzia",
+                        "s3.nastavenia.serialy",
+                        kh,
+                        "s3.nastavenia.domov",
+                        "s3.tematicke.nadpis",
+                        "s3.nastavenia.odhlasit",
+                    ];
+                    if vp == VelkostPisma::Bezne {
+                        kluce.push(kp);
+                    }
+                    for kl in kluce {
+                        let s = orchidea_tv::texty::text(j, kl);
+                        if !t.iter().any(|x| x == s) {
+                            chyby.push(format!(
+                                "{} služieb {sluzieb} {hod:?} {j:?}: „{s}“ nie je celý",
+                                vp.text()
+                            ));
+                        }
+                    }
                 }
             }
         }

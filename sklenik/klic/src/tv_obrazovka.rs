@@ -3236,7 +3236,7 @@ fn relacia_iptv(
                     let (riadky_tx, riadky_rx) = mpsc::channel();
                     let mut ine_vod = Vec::new();
                     let mut titulky = Vec::new();
-                    let (koniec, odlozene, _) =
+                    let (koniec, odlozene, _, _) =
                         prehraj_s3(&u, vstup, odosli, Some(&riadky_tx), &mut ine_vod, &mut titulky, false);
                     println!("PREHRAVANIE 0");
                     zaciatok = std::time::Instant::now();
@@ -4311,7 +4311,8 @@ const CAKANIE_DALSIEHO_DIELU: Duration = Duration::from_secs(20);
 /// `S3_PRIEBEH` a `S3_NOVA_ADRESA` → vlákno S3, nová adresa prúdu → `S3_ADRESA` na vstup, `FILM…` do záznamu.
 /// Vráti, či správca systému medzitým zavrel vstup (Domov potom skončí), správy S3 odložené počas filmu a úlohu
 /// ďalšieho dielu (R439 – po `S3_DALSI` vlákno pošle novú úlohu, tento prehrávač sa zastaví a volajúci spustí nový);
-/// počasie a stav obrazu (A8, A14) odloží do `ine` – po filme ich slučka dostane znova.
+/// počasie a stav obrazu (A8, A14) odloží do `ine` – po filme ich slučka dostane znova. **H222:** posledné – či
+/// používateľ počas filmu (alebo čakania na ďalší diel) stlačil kláves (počítadlo dielov bez klávesu).
 fn prehraj_s3(
     uloha: &lyra_prud::UlohaS3,
     vstup: &mpsc::Receiver<Vstup>,
@@ -4322,7 +4323,7 @@ fn prehraj_s3(
     titulky: &mut Vec<crate::s3::SuborTitulkov>,
     // H168 (kontrola H178 d4): nová úloha toho istého filmu (zmena stopy) – režim obrazovky smie ostať
     ten_isty_film: bool,
-) -> (bool, Vec<crate::s3::SpravaS3>, Option<lyra_prud::UlohaS3>) {
+) -> (bool, Vec<crate::s3::SpravaS3>, Option<lyra_prud::UlohaS3>, bool) {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut odlozene = Vec::new();
@@ -4344,14 +4345,14 @@ fn prehraj_s3(
         Err(e) => {
             println!("TV S3: prehrávač sa nespustil: {e}");
             koniec_filmu(vlakno);
-            return (false, odlozene, None);
+            return (false, odlozene, None, false);
         }
     };
     let (Some(mut vstup_prehravaca), Some(vystup)) = (dieta.stdin.take(), dieta.stdout.take()) else {
         let _ = dieta.kill();
         let _ = dieta.wait();
         koniec_filmu(vlakno);
-        return (false, odlozene, None);
+        return (false, odlozene, None, false);
     };
     // úloha ako prvá – pred akýmkoľvek príkazom ovládača (D)
     if let Err(e) = uloha.zapis(&mut vstup_prehravaca) {
@@ -4359,7 +4360,7 @@ fn prehraj_s3(
         let _ = dieta.kill();
         let _ = dieta.wait();
         koniec_filmu(vlakno);
-        return (false, odlozene, None);
+        return (false, odlozene, None, false);
     }
     println!("TV S3: film – prehrávač spustený ({uloha:?})");
     // H51b (A 7476299056): ďalší diel, zmena stopy pri HLS – nový prehrávač otvára cez sieť; poistka KLÍČA po konci
@@ -4377,7 +4378,7 @@ fn prehraj_s3(
         let _ = dieta.kill();
         let _ = dieta.wait();
         koniec_filmu(vlakno);
-        return (false, odlozene, None);
+        return (false, odlozene, None, false);
     };
     let mut koniec_vstupu = false;
     let mut dalsia: Option<lyra_prud::UlohaS3> = None;
@@ -4386,6 +4387,8 @@ fn prehraj_s3(
     // H221: používateľ film zastavil (Stop, Domov) – na úlohu ďalšieho dielu sa potom nečaká (`S3_DALSI` mohol
     // odísť v tej istej chvíli – odpočet dobehol, OK na Ďalší diel a hneď Stop)
     let mut zastavil = false;
+    // H222: používateľ stlačil počas dielu kláves (ovládač, hlasitosť) – počítadlo dielov bez klávesu odznova
+    let mut klaves = false;
     let posli = |w: &mut std::process::ChildStdin, p: ovladac::Prikaz| {
         let _ = writeln!(w, "{}", ovladac::riadok(p));
     };
@@ -4434,6 +4437,7 @@ fn prehraj_s3(
             Ok(Vstup::PrehravacKoniec) | Err(_) => break,
             // R443: surové klávesy – prehrávač ich rozdelí medzi OSD a príkazy (bez roviny OSD len príkazy)
             Ok(Vstup::Tlacidlo(t)) => {
+                klaves = true;
                 let _ = writeln!(vstup_prehravaca, "{}", riadok_tlacidla_pre_prehravac(t));
                 // Domov a Stop film vždy zastavia – keď prehrávač neodpovedá, poistka
                 if matches!(t, Tlacidlo::Domov | Tlacidlo::Stop) {
@@ -4447,12 +4451,14 @@ fn prehraj_s3(
             }
             // H70: kláves Domov (Windows, Home Page, domček ovládača IR) ako tlačidlo Domov – film zastaví
             Ok(Vstup::Klaves(k)) if ovladac::z_klavesu(k) == Some(Tlacidlo::Domov) => {
+                klaves = true;
                 let _ = writeln!(vstup_prehravaca, "{}", riadok_tlacidla_pre_prehravac(Tlacidlo::Domov));
                 poistka.zastav(std::time::Instant::now());
                 DOMOV_POCAS_FILMU.store(true, Ordering::Relaxed);
                 zastavil = true;
             }
             Ok(Vstup::Klaves(k)) => {
+                klaves = true;
                 let _ = writeln!(vstup_prehravaca, "KLAVES {k}");
             }
             Ok(Vstup::S3(crate::s3::SpravaS3::AdresaPrehravaca(a))) => {
@@ -4540,7 +4546,9 @@ fn prehraj_s3(
                     DOMOV_POCAS_FILMU.store(true, Ordering::Relaxed);
                     break;
                 }
-                Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_) | Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
+                // H222: kláves počas čakania – používateľ je pri televízore
+                Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_)) => klaves = true,
+                Ok(Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
                 Ok(x) => ine.push(x),
                 Err(_) => {
                     println!("TV S3: ďalší diel – úloha neprišla do {} s", CAKANIE_DALSIEHO_DIELU.as_secs());
@@ -4553,7 +4561,7 @@ fn prehraj_s3(
     if dalsia.is_none() {
         koniec_filmu(vlakno);
     }
-    (koniec_vstupu, odlozene, dalsia)
+    (koniec_vstupu, odlozene, dalsia, klaves)
 }
 
 /// **H212:** krabička robí výťah verejných tematických zoznamov (`vytah_verejnych_zoznamov=ano` v SKLENIK.TXT –
@@ -5734,7 +5742,7 @@ fn relacia_doplnkov(
                     let (riadky_tx, riadky_rx) = mpsc::channel();
                     let mut ine_prud = Vec::new();
                     let mut titulky = Vec::new();
-                    let (koniec, s3, _) =
+                    let (koniec, s3, _, _) =
                         prehraj_s3(&u, vstup, odosli, Some(&riadky_tx), &mut ine_prud, &mut titulky, false);
                     println!("PREHRAVANIE 0");
                     if let Some(p) = pozrete {
@@ -7269,8 +7277,20 @@ fn beh(
                         let mut odlozene = Vec::new();
                         let mut titulky = Vec::new();
                         let mut ten_isty = false;
+                        // H222: diely za sebou bez klávesu (Seriály: Inteligentne – po 5 otázka „Pozeráš ešte?“);
+                        // len v RAM – nový film či seriál z detailu začína od nuly
+                        let mut pocitadlo = orchidea_tv::s3::PocitadloDielov::default();
                         let koniec_vstupu = loop {
-                            let (k, mut odl, dalsia) = prehraj_s3(
+                            uloha.pozeras_este = uloha.dalsi_diel
+                                && uloha.dalsi_automaticky
+                                && pocitadlo.otazka(crate::s3::volby_s3_procesu().serialy());
+                            if uloha.pozeras_este {
+                                println!(
+                                    "TV S3: {}. diel za sebou bez klávesu – na konci otázka „Pozeráš ešte?“",
+                                    pocitadlo.dielov() + 1
+                                );
+                            }
+                            let (k, mut odl, dalsia, klaves) = prehraj_s3(
                                 &uloha,
                                 vstup,
                                 odosli,
@@ -7285,6 +7305,7 @@ fn beh(
                                 Some(u) if !k && !DOMOV_POCAS_FILMU.load(Ordering::Relaxed) => {
                                     // H168: aj zmena stopy (HLS, iný kodek zvuku) a nový plán strážcu posunu
                                     ten_isty = ten_isty_film(&uloha, &u);
+                                    pocitadlo.po_prehravaci(!ten_isty, klaves);
                                     println!(
                                         "TV S3: nová úloha ({}) – nový prehrávač",
                                         if ten_isty {

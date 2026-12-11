@@ -15236,6 +15236,7 @@ mod skusky {
             velkost_titulkov: 1,
             inteligentne_titulky: true,
             dalsi_automaticky: true,
+            pozeras_este: false,
         };
         assert_eq!(r.sprava(SpravaS3::Film(u.clone())).krok, KrokS3::Prehraj(u.clone()));
         let v = r.po_filme();

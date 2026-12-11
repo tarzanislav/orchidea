@@ -13,7 +13,9 @@
 //!   `KLAVES <kód>` od hostiteľa) idú do OSD – šípky, OK a Späť; tlačidlá prehrávania (Prehrať, Pauza, Stop,
 //!   pretáčanie) idú rovno do prehrávača. Zmena zvuku alebo titulkov → `S3_ZMENA poloha_ms=… zvuk=… titulky=…`,
 //!   ďalší diel → `S3_DALSI` a koniec. **H215 (Seriály: Inteligentne):** na konci dielu odpočet 10 s v OSD (Späť,
-//!   Stop zruší, OK = hneď), prúd skončený v závere dielu bez zastavenia → `S3_DALSI` po konci. Keď karta rovinu OSD nemá, klávesy ostanú príkazmi bez OSD. Rovina sa
+//!   Stop zruší, OK = hneď), prúd skončený v závere dielu bez zastavenia → `S3_DALSI` po konci. **H222:** úloha
+//!   s `S3_OTAZKA 1` (5. diel za sebou bez klávesu) – namiesto odpočtu otázka „Pozeráš ešte?“ (OK = ďalší diel,
+//!   Späť = koniec, bez odpovede ďalší diel sám nie); ktorýkoľvek kláves počas dielu ju zruší. Keď karta rovinu OSD nemá, klávesy ostanú príkazmi bez OSD. Rovina sa
 //!   vypne hneď, keď OSD zmizne a nie sú titulky (chladný systém).
 //! - **Kreslenie roviny (H84, `RovinaArgb`):** trvalá pamäť roviny, prekreslí sa len zmenený výrez (riadok času,
 //!   panel, titulky) a pozadie OSD (clona a panel) sa len kopíruje; do KMS ide len ten výrez. Bez novej pamäte
@@ -582,6 +584,9 @@ pub struct FilmS3 {
     volba_zvuku: Option<Arc<VolbaZvuku>>,
     /// **H215:** film zastavil používateľ (Stop, Domov, Späť) alebo Ďalší diel – po konci prúdu ďalší diel sám nie
     zastavene: Cell<bool>,
+    /// **H222:** na konci dielu otázka „Pozeráš ešte?“ namiesto odpočtu (úloha `S3_OTAZKA 1`, 5. diel bez klávesu) –
+    /// kým platí, ďalší diel sám nepôjde; ktorýkoľvek kláves počas dielu ju zruší
+    otazka: Cell<bool>,
 }
 
 impl FilmS3 {
@@ -620,7 +625,6 @@ impl FilmS3 {
             kapitoly: RefCell::new(Vec::new()),
             overenie: overenie(&uloha.adresa)?,
             hlasenie: RefCell::new(HlasenieS3::z_ulohy(&uloha)),
-            uloha,
             ovladanie: RefCell::new(None),
             adresy,
             posunov: Cell::new(0),
@@ -629,6 +633,8 @@ impl FilmS3 {
             ohlasena_adresa: Cell::new(false),
             volba_zvuku: (!uloha_hls).then(|| VolbaZvuku::nova(None)),
             zastavene: Cell::new(false),
+            otazka: Cell::new(uloha.pozeras_este),
+            uloha,
         })
     }
 
@@ -717,8 +723,12 @@ impl FilmS3 {
         if !self.uloha.dalsi_diel || !self.uloha.dalsi_automaticky || self.zastavene.get() {
             return false;
         }
+        // H222: otázka „Pozeráš ešte?“ čaká alebo je na obrazovke bez odpovede – ďalší diel sám nie
+        if self.otazka.get() {
+            return false;
+        }
         let odpocet = self.osd.borrow().as_ref().and_then(|s| s.osd.odpocet());
-        if matches!(odpocet, Some(OdpocetOsd::Zruseny | OdpocetOsd::Hotovy)) {
+        if matches!(odpocet, Some(OdpocetOsd::Zruseny | OdpocetOsd::Hotovy | OdpocetOsd::Otazka)) {
             return false;
         }
         self.cas.get().is_some_and(|c| self.hlasenie.borrow().dalsi_diel(c).is_some())
@@ -838,6 +848,10 @@ impl FilmS3 {
     /// Tlačidlá bez OSD → príkazy filmu; H119: pretáčanie (◀ ▶ ⏪ ⏩ …) do zberača tohto filmu – posun po pokoji
     /// s cieľom, ktorý pozná aj strážca posunu (nový plán HLS od cieľa, nie od starej polohy).
     fn prikazy_bez_osd(&self, p: &Prehravanie, tlacidla: Vec<Tlacidlo>) {
+        // H222: kláves = používateľ je pri televízore – otázka „Pozeráš ešte?“ nebude
+        if !tlacidla.is_empty() {
+            self.otazka.set(false);
+        }
         let os = CasovaOs::z_info(p.info());
         for tl in tlacidla {
             match crate::ovladac::prikaz_filmu(tl) {
@@ -894,6 +908,10 @@ impl FilmS3 {
     /// OSD: klávesy, stav prehrávania, prekreslenie zmeneného obdĺžnika na rovine nad videom.
     fn kolo_osd(&self, p: &mut Prehravanie, posunov: u64, kms: &mut Kms) {
         let tlacidla: Vec<Tlacidlo> = self.tlacidla.try_iter().collect();
+        // H222: ktorýkoľvek kláves (šípky, OK, pauza, pretáčanie, hlasitosť) – na konci dielu odpočet, nie otázka
+        if !tlacidla.is_empty() {
+            self.otazka.set(false);
+        }
         let mut stav = self.osd.borrow_mut();
         if stav.is_none() && !self.bez_osd.get() && kms.osd_mozne() {
             let tema = orchidea_vzhlad::tema::TEMY[0];
@@ -903,6 +921,8 @@ impl FilmS3 {
                 jazyk: crate::tv_obrazovka::jazyk_karty(),
             };
             let mut udaje = udaje_osd(&self.uloha);
+            // H222: kláves už pred prvým OSD
+            udaje.pozeras_este &= self.otazka.get();
             // kapitoly zo súboru (MKV), ak plán servera nedal svoje (F)
             if udaje.kapitoly.is_empty() {
                 let h = self.hlasenie.borrow();
@@ -975,7 +995,15 @@ impl FilmS3 {
             self.prikazy_bez_osd(p, tlacidla);
             return;
         };
+        if !self.otazka.get() {
+            s.osd.klaves_pouzivatela();
+        }
+        let otazka_pred = s.osd.odpocet() == Some(OdpocetOsd::Otazka);
         let (zmena, pauza) = self.klavesy_osd(p, posunov, s, tlacidla, Instant::now());
+        // H222: otázka na obrazovke (do denníka) – ďalší diel sám nepôjde, kým nepríde OK; Späť = Skončiť
+        if !otazka_pred && s.osd.odpocet() == Some(OdpocetOsd::Otazka) {
+            println!("FILM_OSD otazka=pozeras_este dielov_bez_klavesu={}", orchidea_tv::s3::DIELOV_DO_OTAZKY);
+        }
         if Self::kresli_a_posli(s, pauza, zmena, kms) {
             *stav = None;
             self.bez_osd.set(true);
@@ -1662,6 +1690,8 @@ pub fn udaje_osd(u: &UlohaS3) -> orchidea_tv::s3::UdajeOsd {
         dalsi_diel: u.dalsi_diel,
         // H215: odpočet ďalšieho dielu (Seriály: Inteligentne)
         dalsi_automaticky: u.dalsi_automaticky,
+        // H222: otázka „Pozeráš ešte?“ namiesto odpočtu (5. diel za sebou bez klávesu)
+        pozeras_este: u.pozeras_este,
         zvuk,
         zvuk_vybrany: p.zvuk.iter().position(|s| s.vybrana),
         titulky,
