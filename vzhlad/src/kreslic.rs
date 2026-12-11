@@ -540,14 +540,33 @@ impl Kreslic {
             // riadok nad alebo pod rovnou časťou (qy > 0): v rovných stĺpcoch je vzdialenosť qy − r a posunutá
             // vzdialenosť qy' − r alebo ≤ 0 (v = 1) – krytie je v celom úseku to isté; zmieša sa naraz
             let nad_pod = (by - cy).abs() - (hy - r) > 0.0;
+            if !nad_pod {
+                // riadok pri boku tvaru: vnútro (kríž `vnutri`) je v riadku jeden súvislý úsek bez tieňa – nájde
+                // sa z oboch strán a preskočí; krytie sa počíta len vľavo a vpravo od neho
+                let mut vl = xa;
+                while vl < xb && !vnutri(vl as f32 + 0.5, by) {
+                    vl += 1;
+                }
+                let mut vp = xb;
+                while vp > vl && !vnutri((vp - 1) as f32 + 0.5, by) {
+                    vp -= 1;
+                }
+                for px in (xa..vl).chain(vp..xb) {
+                    if let Some(a) = krytie(px as f32 + 0.5, by) {
+                        let i = px as usize;
+                        riadok[i] = zmiesaj(riadok[i], 0x000000, a);
+                    }
+                }
+                continue;
+            }
             for px in xa..xb {
-                if nad_pod && px == rl {
+                if px == rl {
                     if let Some(a) = krytie(rl as f32 + 0.5, by) {
                         zmiesaj_usek(&mut riadok[rl as usize..rp as usize], 0x000000, a);
                     }
                     continue;
                 }
-                if nad_pod && px > rl && px < rp {
+                if px > rl && px < rp {
                     continue;
                 }
                 if let Some(a) = krytie(px as f32 + 0.5, by) {
@@ -659,7 +678,130 @@ impl Kreslic {
     }
 
     /// Vyplnený mnohouholník (body v obrazových bodoch) s vyhladeným okrajom.
+    ///
+    /// Bod po bode rovnaký ako [`Kreslic::mnohouholnik_po_bodoch`], ale po riadkoch: priesečníky riadku s hranami
+    /// (párnosť – vnútri / mimo) sa spočítajú raz za riadok tým istým vzorcom a vzdialenosť sa počíta len pri bodoch
+    /// bližších ako 1 bod k niektorej hrane blízko riadku – len tie môžu mať krytie medzi 0 a 1 (ostatné hrany sú
+    /// ďalej ako 1 bod, ich vzdialenosť minimum pod 0,5 nezmení). Ostatné body sú celé mimo, alebo celé vnútri
+    /// (vyplnia sa po úsekoch naraz). Ozdoby ročných období a znak ORCHIDEA (H201) – chladný systém.
     fn mnohouholnik_px(&mut self, body: &[(f32, f32)], f: Farba) {
+        let x0 = body.iter().map(|b| b.0).fold(f32::MAX, f32::min);
+        let x1 = body.iter().map(|b| b.0).fold(f32::MIN, f32::max);
+        let y0 = body.iter().map(|b| b.1).fold(f32::MAX, f32::min);
+        let y1 = body.iter().map(|b| b.1).fold(f32::MIN, f32::max);
+        let (ox0, oy0, ox1, oy1) = self.hranice();
+        let (xa, xb) = ((x0.floor() as i32 - 1).max(ox0), ((x1.ceil() as i32) + 1).min(ox1));
+        if xa >= xb {
+            return;
+        }
+        // hrany v tom istom poradí ako pri výpočte po bodoch: (a, b, v, |v|² obmedzené, y min, y max, x min, x max)
+        struct Hrana {
+            a: (f32, f32),
+            b: (f32, f32),
+            v: (f32, f32),
+            dlzka2: f32,
+            y: (f32, f32),
+            x: (f32, f32),
+        }
+        let mut hrany = Vec::with_capacity(body.len());
+        let mut j = body.len() - 1;
+        for i in 0..body.len() {
+            let (a, b) = (body[j], body[i]);
+            let v = (b.0 - a.0, b.1 - a.1);
+            hrany.push(Hrana {
+                a,
+                b,
+                v,
+                dlzka2: (v.0 * v.0 + v.1 * v.1).max(1e-6),
+                y: (a.1.min(b.1), a.1.max(b.1)),
+                x: (a.0.min(b.0), a.0.max(b.0)),
+            });
+            j = i;
+        }
+        let sirka = self.p.sirka;
+        let mut blizke: Vec<usize> = Vec::new();
+        let mut okna: Vec<(i32, i32)> = Vec::new();
+        let mut priesecniky: Vec<f32> = Vec::new();
+        for y in (y0.floor() as i32 - 1).max(oy0)..((y1.ceil() as i32) + 1).min(oy1) {
+            let by = y as f32 + 0.5;
+            blizke.clear();
+            okna.clear();
+            priesecniky.clear();
+            for (i, h) in hrany.iter().enumerate() {
+                let (a, b) = (h.a, h.b);
+                if (b.1 > by) != (a.1 > by) {
+                    // NaN by po bodoch nikdy neprepol párnosť (x < NaN neplatí) – vynechá sa
+                    let xc = (a.0 - b.0) * (by - b.1) / (a.1 - b.1) + b.0;
+                    if !xc.is_nan() {
+                        priesecniky.push(xc);
+                    }
+                }
+                // hrana ďalej ako 1 bod od riadku: vzdialenosť každého bodu riadku k nej je viac ako 1
+                if h.y.0 - 1.0 <= by && by <= h.y.1 + 1.0 {
+                    blizke.push(i);
+                    // body, ktorých stred je do 1 bodu od rozsahu hrany v x (s rezervou jedného bodu)
+                    okna.push(((h.x.0 - 1.0).floor() as i32 - 1, (h.x.1 + 1.0).ceil() as i32 + 1));
+                }
+            }
+            priesecniky.sort_unstable_by(f32::total_cmp);
+            okna.sort_unstable();
+            let riadok = &mut self.p.body[y as usize * sirka..(y as usize + 1) * sirka];
+            // p = počet priesečníkov ≤ stred bodu; bod je vnútri, keď je počet priesečníkov vpravo od neho nepárny
+            let mut p = 0;
+            let mut w = 0;
+            let mut x = xa;
+            while x < xb {
+                while w < okna.len() && okna[w].1 <= x {
+                    w += 1;
+                }
+                // úsek bez okna: [x, koniec) – vnútri alebo mimo celý (priesečníky ležia v oknách svojich hrán)
+                let koniec = if w < okna.len() { okna[w].0.max(x).min(xb) } else { xb };
+                if koniec > x {
+                    let bx = x as f32 + 0.5;
+                    while p < priesecniky.len() && priesecniky[p] <= bx {
+                        p += 1;
+                    }
+                    if (priesecniky.len() - p) % 2 == 1 {
+                        zmiesaj_usek(&mut riadok[x as usize..koniec as usize], f, 255);
+                    }
+                    x = koniec;
+                    continue;
+                }
+                // body v okne (okná sa môžu prekrývať – koniec spojeného okna)
+                let mut koniec = okna[w].1.min(xb);
+                let mut k = w + 1;
+                while k < okna.len() && okna[k].0 <= koniec {
+                    koniec = koniec.max(okna[k].1.min(xb));
+                    k += 1;
+                }
+                while x < koniec {
+                    let bx = x as f32 + 0.5;
+                    while p < priesecniky.len() && priesecniky[p] <= bx {
+                        p += 1;
+                    }
+                    let vnutri = (priesecniky.len() - p) % 2 == 1;
+                    let mut d = f32::MAX;
+                    for &i in &blizke {
+                        let h = &hrany[i];
+                        let (a, (vx, vy)) = (h.a, h.v);
+                        let t = (((bx - a.0) * vx + (by - a.1) * vy) / h.dlzka2).clamp(0.0, 1.0);
+                        d = d.min((bx - a.0 - vx * t).hypot(by - a.1 - vy * t));
+                    }
+                    let d = if vnutri { -d } else { d };
+                    let kryt = (0.5 - d).clamp(0.0, 1.0);
+                    if kryt > 0.0 {
+                        let i = x as usize;
+                        riadok[i] = zmiesaj(riadok[i], f, bajt(kryt * 255.0));
+                    }
+                    x += 1;
+                }
+            }
+        }
+    }
+
+    /// Pôvodný výpočet mnohouholníka bod po bode (vzor pre skúšku).
+    #[cfg(test)]
+    fn mnohouholnik_po_bodoch(&mut self, body: &[(f32, f32)], f: Farba) {
         let x0 = body.iter().map(|b| b.0).fold(f32::MAX, f32::min);
         let x1 = body.iter().map(|b| b.0).fold(f32::MIN, f32::max);
         let y0 = body.iter().map(|b| b.1).fold(f32::MAX, f32::min);
@@ -2184,6 +2326,66 @@ mod skusky {
                 a.obraz(&obr, ow, oh, x, y, w, h, r);
                 povodny(&mut b, &obr, ow, oh, x, y, w, h, r);
                 assert!(a.p.body == b.p.body, "mierka {m}, obdĺžnik {x} {y} {w} {h} {r}");
+            }
+        }
+    }
+
+    /// Mnohouholník po riadkoch je bod po bode rovnaký ako pôvodný výpočet bod po bode – vypuklé, vydutné,
+    /// samopretínajúce sa, s opakovanými bodmi, vodorovnými a zvislými hranami, drobné aj väčšie ako plátno,
+    /// s orezaním a v mierkach 1, 2/3, 1,5.
+    #[test]
+    fn mnohouholnik_po_riadkoch_ako_po_bodoch() {
+        let mut stav = 29u64;
+        let mut c = |n: f32| {
+            stav = stav.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (stav >> 40) as f32 / (1u64 << 24) as f32 * n
+        };
+        let orezy = [None, Some((13, 7, 150, 111)), Some((60, 40, 61, 140)), Some((0, 0, 0, 0))];
+        for &m in &[1.0f32, 2.0 / 3.0, 1.5] {
+            for i in 0..1200 {
+                let n = [3usize, 4, 5, 7, 12, 40, 2, 1][i % 8];
+                let (cx, cy, s) = (c(260.0) - 30.0, c(200.0) - 25.0, 0.3 + c(90.0));
+                let body: Vec<(f32, f32)> = match i % 5 {
+                    // hviezdica / vydutý tvar okolo stredu
+                    0 => (0..n)
+                        .map(|k| {
+                            let u = k as f32 / n as f32 * std::f32::consts::TAU + c(0.3);
+                            let r = s * if k % 2 == 0 { 1.0 } else { 0.35 + c(0.5) };
+                            (cx + r * u.cos(), cy + r * u.sin())
+                        })
+                        .collect(),
+                    // náhodné body (samopretínanie)
+                    1 => (0..n).map(|_| (cx + c(2.0 * s) - s, cy + c(2.0 * s) - s)).collect(),
+                    // body na mriežke (vodorovné a zvislé hrany, celé a polovičné súradnice, opakované body)
+                    2 => (0..n)
+                        .map(|_| (((cx + c(s)) * 2.0).round() / 2.0, ((cy + c(s)) * 2.0).round() / 2.0))
+                        .collect(),
+                    // vypuklý mnohouholník (kruh z úsečiek)
+                    3 => (0..n.max(3))
+                        .map(|k| {
+                            let u = k as f32 / n.max(3) as f32 * std::f32::consts::TAU;
+                            (cx + s * u.cos(), cy + s * 0.6 * u.sin())
+                        })
+                        .collect(),
+                    // väčší ako plátno
+                    _ => vec![(-500.0 + c(10.0), -300.0), (900.0, -200.0 + c(10.0)), (cx, 700.0), (cx, cy)],
+                };
+                let pozadie = |k: &mut Kreslic| {
+                    for (j, b) in k.p.body.iter_mut().enumerate() {
+                        *b = (j as u32).wrapping_mul(40_503) & 0xFF_FFFF;
+                    }
+                };
+                let mut nove = Kreslic::novy(200.0, 150.0, m, 0);
+                let mut stare = Kreslic::novy(200.0, 150.0, m, 0);
+                let orez = orezy[i % orezy.len()];
+                nove.nastav_orez(orez);
+                stare.nastav_orez(orez);
+                pozadie(&mut nove);
+                pozadie(&mut stare);
+                let px: Vec<(f32, f32)> = body.iter().map(|b| (b.0 * m, b.1 * m)).collect();
+                nove.mnohouholnik(&body, 0x3366CC);
+                stare.mnohouholnik_po_bodoch(&px, 0x3366CC);
+                assert!(nove.p.body == stare.p.body, "mierka {m}, pokus {i}, body {body:?}, orez {orez:?}");
             }
         }
     }
