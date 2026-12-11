@@ -516,7 +516,7 @@
       "trieda": "B",
       "licencia": "FFmpeg LGPL-2.1-or-later / GPL-2.0-or-later (podľa zostavenia Ubuntu); súbory FATE – verejná skúšobná sada projektu FFmpeg (len údaje, sťahujú sa pri behu)",
       "kde": "len CI (.github/workflows/media.yml, media/nastroje/over_eac3.py); nie sú v repozitári, v artefaktoch ani v programe",
-      "ucel": "nezávislé overenie dekodéra E-AC-3: toky kodéra eac3 (mono až 5.1, 48/44,1/32 kHz, väzba, rematrix, LFE, metaúdaje) bez ditheru a s krátkymi blokmi (bity vložené nástrojom media_ac3 --uprav) v presnosti ISO/IEC 11172-4, dither, zmiešanie na stereo pred IMDCT; súbory FATE so skutočnými kodérmi (SPX, AHT, závislé podtoky 7.1) – SPX štatisticky (pásmo pod 3 kHz presne, energia tretinooktáv ±1,5 dB)",
+      "ucel": "nezávislé overenie dekodéra E-AC-3: toky kodéra eac3 (mono až 5.1, 48/44,1/32 kHz, väzba, rematrix, LFE, metaúdaje) bez ditheru a s krátkymi blokmi (bity vložené nástrojom media_ac3 --uprav) v presnosti ISO/IEC 11172-4, dither, zmiešanie na stereo pred IMDCT; súbory FATE so skutočnými kodérmi (SPX, AHT, závislé podtoky 7.1) – SPX štatisticky (pásmo pod fs/16 presne, energia tretinooktáv nad ním ±1,5 dB)",
       "posudenie_charty": "slobodné nástroje a verejné skúšobné dáta použité len ako rozhodcovia správnosti; žiadny ich kód nie je v ORCHIDEI a zdrojový kód cudzích dekodérov sa nečíta"
     },
     {

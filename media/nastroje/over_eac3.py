@@ -14,8 +14,9 @@ Postup ako pri AC-3 (`over_ac3.py`), toky z kodéra `eac3` FFmpeg (ATSC A/52:201
    a proti rozhodcovi zmiešanému tými istými koeficientmi.
 5. **Súbory FATE** (voliteľne, adresár so súbormi `*.eac3`, `*.ec3` – len údaje, skutočné kodéry: SPX, AHT,
    závislé podtoky 7.1): tok sa upraví bez ditheru. Bez SPX presnosť ako v bode 1. **SPX** (§3.6.4.2: šum
-   ľubovoľného generátora) bit po bite porovnať nejde: pásmo pod 3 kHz (pod najnižším začiatkom SPX, 4,6 kHz)
-   s presnosťou bodu 1 (dolná priepust FFT na celom súbore) a energia v tretinooktávových pásmach nad ním ±1,5 dB.
+   ľubovoľného generátora) bit po bite porovnať nejde: pásmo pod fs/16 (3 kHz pri 48 kHz – pod najnižším začiatkom
+   SPX, kôš 49 = 0,096·fs, s odstupom 17 košov proti presakovaniu okna) s presnosťou bodu 1 (dolná priepust FFT na
+   celom súbore) a energia v tretinooktávových pásmach nad ním ±1,5 dB.
    Rámce s ECPL (§3.5 – FFmpeg ho tiež nevie) náš dekodér odmieta – počíta sa ako „odmietnuté“.
 
 Čo kodér FFmpeg nevytvára (AHT, SPX, ECPL, závislé podtoky, 1–3 bloky, polovičné vzorkovania) a súbory FATE
@@ -231,7 +232,7 @@ def fate():
         print("\n⏭ skúšobné súbory FATE E-AC-3 nie sú k dispozícii")
         return
     print("\n| súbor FATE (bez ditheru) | rámcov | kanálov | SPX / AHT / závislé / ECPL | celé (RMS / max) | "
-          "pod 3 kHz (RMS / max) | pásma nad 3 kHz (najväčší rozdiel dB) | výsledok |")
+          "pod fs/16 (RMS / max) | pásma nad fs/16 (najväčší rozdiel dB) | výsledok |")
     print("|---|---|---|---|---|---|---|---|")
     for s in subory:
         cesta = os.path.join(FATE, s)
@@ -257,8 +258,9 @@ def fate():
         dlzka_ok = len(nas) == len(ref) or (len(ref) - len(nas)) in (256, 512, 768, 1536)
         rms, mx = presnost(nas[:n], ref[:n])
         if stat.get("eac3_spx", 0) > 0:
-            rms_d, mx_d = presnost(dolna_priepust(nas[:n], fs, 3000), dolna_priepust(ref[:n], fs, 3000))
-            p_nas, p_ref = energia_pasiem(nas[:n], fs, 3000), energia_pasiem(ref[:n], fs, 3000)
+            hranica = fs / 16
+            rms_d, mx_d = presnost(dolna_priepust(nas[:n], fs, hranica), dolna_priepust(ref[:n], fs, hranica))
+            p_nas, p_ref = energia_pasiem(nas[:n], fs, hranica), energia_pasiem(ref[:n], fs, hranica)
             rozdiel = max((abs(a[1] - b[1]) for a, b in zip(p_nas, p_ref) if b[1] > -60), default=0.0)
             dobre = ok and dlzka_ok and rms_d < HRANICA_RMS and mx_d <= 4 * HRANICA_MAX and rozdiel <= 1.5
             dolne, pasma = stlpec(rms_d, mx_d), f"{rozdiel:.2f}"
@@ -266,7 +268,7 @@ def fate():
             dobre = ok and dlzka_ok and rms < HRANICA_RMS and mx <= HRANICA_MAX
             dolne, pasma = "–", "–"
         if not dobre:
-            CHYBY.append(f"FATE {s}: celé {stlpec(rms, mx)}, pod 3 kHz {dolne}, pásma {pasma} dB, "
+            CHYBY.append(f"FATE {s}: celé {stlpec(rms, mx)}, pod fs/16 {dolne}, pásma {pasma} dB, "
                          f"{len(nas)} / {len(ref)} vzoriek {chyba}")
         print(f"| {s} | {stat.get('eac3_ramcov', 0)} | {k} | {nastroje} | {stlpec(rms, mx)} | {dolne} | {pasma} | "
               f"{'✅' if dobre else '❌'} |")
