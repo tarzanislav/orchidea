@@ -169,10 +169,11 @@ fn pakety_eac3(d: &[u8]) -> Vec<(usize, usize, Hlavicka)> {
             if program0 {
                 v.push((z, h.dlzka, h));
             }
-        } else if program0 && let Some(p) = v.last_mut() {
-            if p.0 + p.1 == z {
-                p.1 += h.dlzka;
-            }
+        } else if program0
+            && let Some(p) = v.last_mut()
+            && p.0 + p.1 == z
+        {
+            p.1 += h.dlzka;
         }
     }
     v

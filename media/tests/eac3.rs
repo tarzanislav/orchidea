@@ -4,6 +4,8 @@
 //! ani nekonečné hodnoty; „tiché“ rámce (všetky SNR posuny 0 – bap 0, bez bitov mantís) musia byť celé platné.
 //! Pamäť rozdelenia bitov (H128) dáva bit po bite to isté ako výpočet v každom bloku.
 //! Semienko je pevné; dlhý beh cez ORCHIDEA_FUZZER a ORCHIDEA_FUZZER_SEMIENKO (ako `fuzzer.rs`).
+// generátor píše polia v poradí syntaxe normy (indexy kanálov a blokov ako v tabuľkách E1.3, E1.4)
+#![allow(clippy::needless_range_loop)]
 
 use orchidea_jadro::nahoda::Nahoda;
 use orchidea_media::Paket;

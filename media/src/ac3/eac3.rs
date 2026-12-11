@@ -659,7 +659,7 @@ impl DekoderAc3 {
         &mut self,
         ramec: &[u8],
         stereo: bool,
-    ) -> Vysledok<(Hlavicka, Vec<(Vec<[f32; 256]>, [bool; 5])>)> {
+    ) -> Vysledok<(Hlavicka, Vec<BlokKoeficientov>)> {
         let h = Hlavicka::z_bajtov(ramec).ok_or_else(|| chyba("hlavička"))?;
         let e = h.eac3.ok_or_else(|| chyba("nie je E-AC-3"))?;
         if ramec.len() < h.dlzka {

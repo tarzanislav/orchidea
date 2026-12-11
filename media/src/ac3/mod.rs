@@ -19,6 +19,13 @@
 //! - floortab[7] = 0xf800 je 16-bitové −2048 (§7.2.1: doplnkový kód);
 //! - dither (§7.3.4): ľubovoľná „dostatočne náhodná“ postupnosť, rovnomerne ±0,707 – vlastný generátor (xorshift),
 //!   pri väzbe sa generuje pre každý kanál zvlášť a násobí koordinátom väzby kanála.
+//!
+//! **H228 – E-AC-3** (príloha E) je nadstavba v module [`eac3`]: [`Hlavicka::z_bajtov`] rozpozná aj bsid 11–16,
+//! [`DekoderAc3::dekoduj_ramec`] a [`DekoderAc3::dekoduj_ramec_stereo`] dekódujú rámec ktoréhokoľvek druhu (E-AC-3:
+//! 256 · 1, 2, 3 alebo 6 vzoriek), [`dekoder::Ac3Dekoder`] skladá pakety s podtokmi. Spoločné časti: čítanie bitov,
+//! exponenty, rozdelenie bitov (s hebaptab pre AHT a pamäťou H128), mantisy, koordináty väzby, delta, rematrix,
+//! dynrng, IMDCT (tichý blok bez transformácie) a zmiešanie na stereo pred IMDCT (H124 – len kanály s rovnakým
+//! blksw spolu, rôzne druhy transformácie sa sčítajú až po IMDCT).
 
 #![allow(clippy::needless_range_loop)]
 
@@ -288,6 +295,9 @@ pub struct StatistikaAc3 {
     pub ecpl: u64,
 }
 
+/// Koeficienty jedného bloku: kanály v poradí toku (kanály plnej šírky, potom LFE) a blksw.
+type BlokKoeficientov = (Vec<[f32; 256]>, [bool; 5]);
+
 /// Stav kanála plnej šírky (index 0–4), väzbového kanála (5) a LFE (6) v rámci rámca.
 const VAZBOVY: usize = 5;
 const LFE: usize = 6;
@@ -532,7 +542,7 @@ impl DekoderAc3 {
         &mut self,
         ramec: &[u8],
         stereo: bool,
-    ) -> Vysledok<(Hlavicka, Vec<(Vec<[f32; 256]>, [bool; 5])>)> {
+    ) -> Vysledok<(Hlavicka, Vec<BlokKoeficientov>)> {
         if ramec.len() > 5 && (11..=16).contains(&(ramec[5] >> 3)) {
             return self.koeficienty_eac3(ramec, stereo);
         }
@@ -584,7 +594,7 @@ impl DekoderAc3 {
             kratke[..nfchans].copy_from_slice(&blksw[..nfchans]);
             let (lavy, pravy) = von.split_at_mut(vzoriek);
             self.imdct.stereo_blok(
-                &koef,
+                koef,
                 &k[..h.kanalov()],
                 &kratke[..h.kanalov()],
                 &mut self.oneskorenie_stereo,
