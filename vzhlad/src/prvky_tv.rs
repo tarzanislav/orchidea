@@ -3,7 +3,7 @@
 //! TV (Domov) a panel ako jemné sklo. Texty prichádzajú zvonka (lokalizácia) – tu nie je žiadny text pre používateľa.
 
 use crate::ikony_aplikacii::{self, Aplikacia};
-use crate::kreslic::{Kreslic, bajt, zakladna_v_strede};
+use crate::kreslic::{Kreslic, bajt, zakladna_v_strede, zmiesaj_usek};
 use crate::miery::*;
 use crate::tema::{CLONA_OBRAZU, TEXT_NA_OBRAZE, Tema};
 use orchidea_pismo::{Farba, Platno, zmiesaj};
@@ -539,22 +539,100 @@ fn pozadie_farebne(k: &mut Kreslic, t: &Tema, okraje: OkrajeTv) {
     let stlpce: Vec<f32> = (0..pw).map(|px| px as f32 / m - cx).collect();
     for py in 0..k.p.vyska {
         let dy = py as f32 / m - cy;
-        let riadok = &mut k.p.body[py * pw..(py + 1) * pw];
-        for (b, &dx) in riadok.iter_mut().zip(&stlpce) {
-            let d = (dx.hypot(dy) / rr).min(1.0);
-            // za stredom vzdialenosť len rastie – od prvého bodu mimo kruhu je krytie 0 až do konca riadka
-            if d >= 1.0 && dx > 0.0 {
-                break;
-            }
-            let a = bajt(sila * (1.0 - d) * (1.0 - d));
-            if a > 0 {
-                *b = zmiesaj(*b, ziara, a);
-            }
-        }
+        ziara_riadka(&mut k.p.body[py * pw..(py + 1) * pw], &stlpce, dy, rr, sila, ziara);
     }
     // vlastník 12:43: celé pozadie „iba trošíčku tmavšie“ – o 8 %
     k.clona(0.0, 0.0, w, h, 0x000000, 20);
     ozdoby_pozadia(k, t, okraje);
+}
+
+/// Krytie žiary v bode: d = vzdialenosť od stredu / polomer (najviac 1), krytie sila · (1 − d)².
+#[inline]
+fn krytie_ziary(dx: f32, dy: f32, rr: f32, sila: f32) -> u8 {
+    let d = (dx.hypot(dy) / rr).min(1.0);
+    bajt(sila * (1.0 - d) * (1.0 - d))
+}
+
+/// Jeden riadok žiary – bod po bode rovnaký ako [`ziara_riadka_po_bodoch`]: stĺpce rastú, preto vľavo od stredu
+/// (dx ≤ 0) krytie neklesá a vpravo nerastie (každý krok výpočtu je monotónny) – body s rovnakým krytím tvoria
+/// súvislé úseky, zmiešajú sa naraz; koniec úseku sa hľadá pri dĺžke predošlého úseku, inak delením intervalu.
+/// Pri krytí 0 sa bod nemení (vpravo od prvého bodu mimo kruhu už všetky).
+fn ziara_riadka(riadok: &mut [Farba], stlpce: &[f32], dy: f32, rr: f32, sila: f32, ziara: Farba) {
+    if stlpce.iter().any(|v| v.is_nan()) || stlpce.windows(2).any(|d| d[0] > d[1]) {
+        ziara_riadka_po_bodoch(riadok, stlpce, dy, rr, sila, ziara);
+        return;
+    }
+    let n = riadok.len().min(stlpce.len());
+    let stred = stlpce[..n].partition_point(|&dx| dx <= 0.0);
+    let a = |i: usize| krytie_ziary(stlpce[i], dy, rr, sila);
+    for (zac, kon) in [(0, stred), (stred, n)] {
+        let mut i = zac;
+        let mut dlzka = 1usize;
+        while i < kon {
+            let a0 = a(i);
+            // a(lo) = a0; hi = kon alebo a(hi) ≠ a0
+            let (mut lo, mut hi) = (i, kon);
+            let g = i + dlzka;
+            if g < kon {
+                if a(g) != a0 {
+                    hi = g;
+                    if g - 1 > lo {
+                        if a(g - 1) == a0 {
+                            lo = g - 1;
+                        } else {
+                            hi = g - 1;
+                        }
+                    }
+                } else {
+                    lo = g;
+                    let mut krok = 1;
+                    loop {
+                        let q = lo + krok;
+                        if q >= kon {
+                            break;
+                        }
+                        if a(q) != a0 {
+                            hi = q;
+                            break;
+                        }
+                        lo = q;
+                        krok = (krok * 2).min(dlzka * 4);
+                    }
+                }
+            }
+            while hi - lo > 1 {
+                let s = lo + (hi - lo) / 2;
+                if a(s) == a0 {
+                    lo = s;
+                } else {
+                    hi = s;
+                }
+            }
+            if a0 > 0 {
+                zmiesaj_usek(&mut riadok[i..hi], ziara, a0);
+            } else if i >= stred {
+                // vpravo od stredu krytie nerastie – zvyšok riadka ostáva
+                break;
+            }
+            dlzka = hi - i;
+            i = hi;
+        }
+    }
+}
+
+/// Pôvodný riadok žiary bod po bode (aj vzor pre skúšku).
+fn ziara_riadka_po_bodoch(riadok: &mut [Farba], stlpce: &[f32], dy: f32, rr: f32, sila: f32, ziara: Farba) {
+    for (b, &dx) in riadok.iter_mut().zip(stlpce) {
+        let d = (dx.hypot(dy) / rr).min(1.0);
+        // za stredom vzdialenosť len rastie – od prvého bodu mimo kruhu je krytie 0 až do konca riadka
+        if d >= 1.0 && dx > 0.0 {
+            break;
+        }
+        let a = bajt(sila * (1.0 - d) * (1.0 - d));
+        if a > 0 {
+            *b = zmiesaj(*b, ziara, a);
+        }
+    }
 }
 
 /// Panel ako jemné sklo (nie sivá plocha): mierne svetlejšia výplň s nádychom pozadia, svetlý lem hore a mäkký tieň
@@ -923,6 +1001,34 @@ pub fn banner(
 mod skusky {
     use super::*;
     use crate::tema::TEMY;
+
+    /// Riadok žiary po úsekoch je bod po bode rovnaký ako po bodoch – mierky obrazovky 2/3 až 2, rôzne riadky
+    /// (aj pod a nad kruhom), sila pre tmavé, polnočné a svetlé témy aj väčšia, ľubovoľné pozadie.
+    #[test]
+    fn ziara_po_usekoch_ako_po_bodoch() {
+        let mut st = 3u64;
+        let mut c = |n: f32| {
+            st = st.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (st >> 40) as f32 / (1u64 << 24) as f32 * n
+        };
+        for &(m, pw) in &[(2.0 / 3.0, 1280usize), (1.0, 1920), (1.5, 2880), (2.0, 3840), (1.0, 7)] {
+            let (cx, cy, rr) = (1920.0 * 0.18, 1080.0 * 0.05, 1920.0 * 0.55);
+            let stlpce: Vec<f32> = (0..pw).map(|px| px as f32 / m - cx).collect();
+            for i in 0..400 {
+                let py = if i % 7 == 0 { (c(3000.0)) as usize } else { (c(1080.0 * m)) as usize };
+                let dy = py as f32 / m - cy;
+                let sila = [26.0, 46.0, 120.0, 255.0, 1.0 + c(254.0)][i % 5];
+                let ziara = (c(16_777_215.0) as u32) & 0xFF_FFFF;
+                let mut nove: Vec<Farba> =
+                    (0..pw as u32).map(|j| j.wrapping_mul(2_654_435_761) & 0xFF_FFFF).collect();
+                let mut stare = nove.clone();
+                let r = if i % 9 == 0 { 40.0 + c(100.0) } else { rr };
+                ziara_riadka(&mut nove, &stlpce, dy, r, sila, ziara);
+                ziara_riadka_po_bodoch(&mut stare, &stlpce, dy, r, sila, ziara);
+                assert!(nove == stare, "mierka {m}, riadok {py}, sila {sila}, polomer {r}");
+            }
+        }
+    }
 
     /// H27: skopírované pozadie je bod po bode rovnaké ako nakreslené znova a nezávisí od toho, čo bolo na plátne.
     #[test]

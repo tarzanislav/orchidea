@@ -470,6 +470,10 @@ impl Kreslic {
         // v každom bode (`zmiesaj(f1, f2, bajt(t · 255))`, t z podielu stĺpca a riadka)
         let farby: Vec<Farba> = (0..=255u8).map(|a| zmiesaj(f1, f2, a)).collect();
         let stlpce: Vec<f32> = (xa..xb).map(|px| (px as f32 + 0.5 - x) / w).collect();
+        // po úsekoch len pri širokom prechode (pozadie obrazovky): priemerný úsek rovnakej farby má ≈ w / 128 bodov –
+        // pri úzkom (dlaždice, ikony) by hľadanie koncov úsekov stálo viac ako výpočet každého bodu
+        let rastuce = w >= 1024.0 && stlpce.windows(2).all(|d| d[0] <= d[1]);
+        let mut dlzka = 1i32;
         for py in (y.floor() as i32 - 1).max(oy0)..((y + h).ceil() as i32 + 1).min(sh) {
             let by = py as f32 + 0.5;
             let riadok = &mut self.p.body[py as usize * sirka..(py as usize + 1) * sirka];
@@ -493,8 +497,60 @@ impl Kreslic {
                 false
             };
             let (vl, vp) = plny_usek(xa, xb, &mut okraj);
-            for px in vl..vp {
-                riadok[px as usize] = farba(px);
+            if !rastuce {
+                for px in vl..vp {
+                    riadok[px as usize] = farba(px);
+                }
+                continue;
+            }
+            // podiely stĺpcov rastú → index farby v riadku neklesá (všetky kroky výpočtu sú monotónne) – vnútro po
+            // úsekoch rovnakej farby; koniec úseku sa hľadá pri dĺžke predošlého úseku, inak delením intervalu
+            let index =
+                |px: i32| bajt(((stlpce[(px - xa) as usize] + podiel_riadka) / 2.0).clamp(0.0, 1.0) * 255.0);
+            let mut px = vl;
+            while px < vp {
+                let i0 = index(px);
+                // index(lo) = i0; hi = vp alebo index(hi) ≠ i0
+                let (mut lo, mut hi) = (px, vp);
+                let g = px + dlzka;
+                if g < vp {
+                    if index(g) != i0 {
+                        hi = g;
+                        if g - 1 > lo {
+                            if index(g - 1) == i0 {
+                                lo = g - 1;
+                            } else {
+                                hi = g - 1;
+                            }
+                        }
+                    } else {
+                        lo = g;
+                        let mut krok = 1;
+                        loop {
+                            let q = lo + krok;
+                            if q >= vp {
+                                break;
+                            }
+                            if index(q) != i0 {
+                                hi = q;
+                                break;
+                            }
+                            lo = q;
+                            krok = (krok * 2).min(dlzka.max(1) * 4);
+                        }
+                    }
+                }
+                while hi - lo > 1 {
+                    let stred = lo + (hi - lo) / 2;
+                    if index(stred) == i0 {
+                        lo = stred;
+                    } else {
+                        hi = stred;
+                    }
+                }
+                riadok[px as usize..hi as usize].fill(farby[i0 as usize]);
+                dlzka = hi - px;
+                px = hi;
             }
         }
     }
@@ -655,7 +711,57 @@ impl Kreslic {
         self.ciara_px((a.0 * m, a.1 * m), (b.0 * m, b.1 * m), hrubka * m, f);
     }
 
+    ///
+    /// Bod po bode rovnaká ako [`Kreslic::ciara_po_bodoch`], ale v každom riadku len v úseku, kde môže byť bod bližšie
+    /// ako r + 0,5 k úsečke (s rezervou 1 bodu): časť úsečky do vzdialenosti r + 1,5 zvislo od riadku, rozšírená o tú
+    /// istú vzdialenosť do strán. Ostatné body ohraničujúceho obdĺžnika majú krytie 0 (šikmé ihličie vetvičky).
     fn ciara_px(&mut self, a: (f32, f32), b: (f32, f32), hrubka: f32, f: Farba) {
+        let r = hrubka / 2.0;
+        let (x0, x1) = (a.0.min(b.0) - r, a.0.max(b.0) + r);
+        let (y0, y1) = (a.1.min(b.1) - r, a.1.max(b.1) + r);
+        let (ox0, oy0, ox1, oy1) = self.hranice();
+        let (xa, xb) = ((x0.floor() as i32 - 1).max(ox0), ((x1.ceil() as i32) + 1).min(ox1));
+        if xa >= xb {
+            return;
+        }
+        let (vx, vy) = (b.0 - a.0, b.1 - a.1);
+        let dlzka2 = (vx * vx + vy * vy).max(1e-6);
+        let dosah = r + 1.5;
+        let sirka = self.p.sirka;
+        for y in (y0.floor() as i32 - 1).max(oy0)..((y1.ceil() as i32) + 1).min(oy1) {
+            let by = y as f32 + 0.5;
+            // parameter t časti úsečky, ktorá je zvislo do `dosah` od riadku
+            let (ta, tb) = if vy.abs() > 1e-6 {
+                let (t1, t2) = ((by - dosah - a.1) / vy, (by + dosah - a.1) / vy);
+                (t1.min(t2).max(0.0), t1.max(t2).min(1.0))
+            } else {
+                (0.0, 1.0)
+            };
+            // aj NaN – po bodoch by krytie NaN nič nenakreslilo
+            if ta > tb || ta.is_nan() || tb.is_nan() {
+                continue;
+            }
+            let (sx0, sx1) = (a.0 + vx * ta, a.0 + vx * tb);
+            let (lo, hi) = (sx0.min(sx1) - dosah, sx0.max(sx1) + dosah);
+            let xl = ((lo - 0.5).floor() as i32 - 1).max(xa);
+            let xr = ((hi - 0.5).ceil() as i32 + 2).min(xb);
+            let riadok = &mut self.p.body[y as usize * sirka..(y as usize + 1) * sirka];
+            for x in xl..xr {
+                let bx = x as f32 + 0.5;
+                let t = (((bx - a.0) * vx + (by - a.1) * vy) / dlzka2).clamp(0.0, 1.0);
+                let d = (bx - a.0 - vx * t).hypot(by - a.1 - vy * t) - r;
+                let k = (0.5 - d).clamp(0.0, 1.0);
+                if k > 0.0 {
+                    let i = x as usize;
+                    riadok[i] = zmiesaj(riadok[i], f, bajt(k * 255.0));
+                }
+            }
+        }
+    }
+
+    /// Pôvodná úsečka po bodoch celého ohraničujúceho obdĺžnika (vzor pre skúšku).
+    #[cfg(test)]
+    fn ciara_po_bodoch(&mut self, a: (f32, f32), b: (f32, f32), hrubka: f32, f: Farba) {
         let r = hrubka / 2.0;
         let (x0, x1) = (a.0.min(b.0) - r, a.0.max(b.0) + r);
         let (y0, y1) = (a.1.min(b.1) - r, a.1.max(b.1) + r);
@@ -1446,7 +1552,7 @@ pub(crate) fn bajt(v: f32) -> u8 {
 /// Zmieša úsek bodov s farbou `f` v pomere `a` – bod po bode ako [`zmiesaj`] (farba a pomer sú v celom úseku tie
 /// isté, preto sa súčin farby a `+ 127` počíta raz a úsek ide vektorovo).
 #[inline]
-fn zmiesaj_usek(usek: &mut [Farba], f: Farba, a: u8) {
+pub(crate) fn zmiesaj_usek(usek: &mut [Farba], f: Farba, a: u8) {
     if a == 255 {
         usek.fill(f);
         return;
@@ -2382,6 +2488,91 @@ mod skusky {
                 nove.mnohouholnik(&body, 0x3366CC);
                 stare.mnohouholnik_po_bodoch(&px, 0x3366CC);
                 assert!(nove.p.body == stare.p.body, "mierka {m}, pokus {i}, body {body:?}, orez {orez:?}");
+            }
+        }
+    }
+
+    /// Úsečka po úsekoch riadkov je bod po bode rovnaká ako po bodoch celého obdĺžnika – šikmé, vodorovné, zvislé,
+    /// takmer vodorovné, bod (a = b), tenké aj hrubé, s orezaním a v mierkach.
+    #[test]
+    fn ciara_po_usekoch_ako_po_bodoch() {
+        let mut stav = 71u64;
+        let mut c = |n: f32| {
+            stav = stav.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (stav >> 40) as f32 / (1u64 << 24) as f32 * n
+        };
+        let orezy = [None, Some((13, 7, 150, 111)), Some((60, 40, 61, 140))];
+        for &m in &[1.0f32, 2.0 / 3.0, 1.5] {
+            for i in 0..3000 {
+                let a = (c(260.0) - 30.0, c(200.0) - 25.0);
+                let b = match i % 6 {
+                    0 => (a.0 + c(40.0) - 20.0, a.1),
+                    1 => (a.0, a.1 + c(40.0) - 20.0),
+                    2 => (a.0 + c(80.0) - 40.0, a.1 + c(0.002) - 0.001),
+                    3 => a,
+                    _ => (c(260.0) - 30.0, c(200.0) - 25.0),
+                };
+                let h = [0.3, 1.0, 1.5, 2.6, 7.0, 21.0][i % 6] * (0.5 + c(1.0));
+                let mut nove = Kreslic::novy(200.0, 150.0, m, 0);
+                let mut stare = Kreslic::novy(200.0, 150.0, m, 0);
+                let orez = orezy[i % orezy.len()];
+                nove.nastav_orez(orez);
+                stare.nastav_orez(orez);
+                for k in [&mut nove, &mut stare] {
+                    for (j, p) in k.p.body.iter_mut().enumerate() {
+                        *p = (j as u32).wrapping_mul(40_503) & 0xFF_FFFF;
+                    }
+                }
+                nove.ciara(a, b, h, 0xE0C020);
+                stare.ciara_po_bodoch((a.0 * m, a.1 * m), (b.0 * m, b.1 * m), h * m, 0xE0C020);
+                assert!(nove.p.body == stare.p.body, "mierka {m}, pokus {i}, {a:?} {b:?} {h}, orez {orez:?}");
+            }
+        }
+    }
+
+    /// Vnútro obdĺžnika s prechodom po úsekoch rovnakej farby je bod po bode rovnaké ako pôvodný výpočet –
+    /// široké (dlhé úseky), úzke, záporná a nulová šírka či výška, s orezaním a v mierkach.
+    #[test]
+    fn prechod_po_usekoch_ako_po_bodoch() {
+        let mut stav = 5u64;
+        let mut c = |n: f32| {
+            stav = stav.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (stav >> 40) as f32 / (1u64 << 24) as f32 * n
+        };
+        let orezy = [None, Some((13, 7, 900, 51)), Some((300, 0, 301, 80))];
+        for &m in &[1.0f32, 2.0 / 3.0, 1.5] {
+            for i in 0..600 {
+                let w = match i % 6 {
+                    0 => 3000.0 * c(1.0),
+                    1 => 40.0 * c(1.0),
+                    2 => -30.0 * c(1.0),
+                    3 => 0.0,
+                    _ => 200.0 + c(900.0),
+                };
+                let h = if i % 11 == 0 { 0.0 } else { 1.0 + c(80.0) };
+                let (x, y) = (c(500.0) - 200.0, c(60.0) - 20.0);
+                let r = [0.0, 6.0, h / 2.0][i % 3];
+                let (f1, f2) = match i % 3 {
+                    0 => (0x101828, 0x4A2A70),
+                    1 => (0x000000, 0xFFFFFF),
+                    _ => (0x7F7F7F, 0x808081),
+                };
+                let mut nove = Kreslic::novy(1000.0, 60.0, m, 0);
+                let mut stare = Kreslic::novy(1000.0, 60.0, m, 0);
+                let orez = orezy[i % orezy.len()];
+                nove.nastav_orez(orez);
+                stare.nastav_orez(orez);
+                for k in [&mut nove, &mut stare] {
+                    for (j, p) in k.p.body.iter_mut().enumerate() {
+                        *p = (j as u32).wrapping_mul(40_503) & 0xFF_FFFF;
+                    }
+                }
+                nove.obdlznik_s_prechodom(x, y, w, h, r, f1, f2);
+                prechod_povodny(&mut stare, x, y, w, h, r, f1, f2);
+                assert!(
+                    nove.p.body == stare.p.body,
+                    "mierka {m}, pokus {i}, {x} {y} {w} {h} {r}, orez {orez:?}"
+                );
             }
         }
     }
