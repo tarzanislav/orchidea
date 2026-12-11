@@ -4374,6 +4374,9 @@ fn prehraj_s3(
     let mut dalsia: Option<lyra_prud::UlohaS3> = None;
     // H215: prehrávač poslal `S3_DALSI` (odpočet, koniec prúdu v závere dielu, tlačidlo) – vlákno žiada plán dielu
     let mut cakam_dalsi = false;
+    // H221: používateľ film zastavil (Stop, Domov) – na úlohu ďalšieho dielu sa potom nečaká (`S3_DALSI` mohol
+    // odísť v tej istej chvíli – odpočet dobehol, OK na Ďalší diel a hneď Stop)
+    let mut zastavil = false;
     let posli = |w: &mut std::process::ChildStdin, p: ovladac::Prikaz| {
         let _ = writeln!(w, "{}", ovladac::riadok(p));
     };
@@ -4426,6 +4429,7 @@ fn prehraj_s3(
                 // Domov a Stop film vždy zastavia – keď prehrávač neodpovedá, poistka
                 if matches!(t, Tlacidlo::Domov | Tlacidlo::Stop) {
                     poistka.zastav(std::time::Instant::now());
+                    zastavil = true;
                 }
                 // H70: Domov – po filme na Domov (nie späť na detail)
                 if t == Tlacidlo::Domov {
@@ -4437,6 +4441,7 @@ fn prehraj_s3(
                 let _ = writeln!(vstup_prehravaca, "{}", riadok_tlacidla_pre_prehravac(Tlacidlo::Domov));
                 poistka.zastav(std::time::Instant::now());
                 DOMOV_POCAS_FILMU.store(true, Ordering::Relaxed);
+                zastavil = true;
             }
             Ok(Vstup::Klaves(k)) => {
                 let _ = writeln!(vstup_prehravaca, "KLAVES {k}");
@@ -4490,7 +4495,10 @@ fn prehraj_s3(
     // H215: prehrávač skončil hneď po `S3_DALSI` (odpočet ďalšieho dielu, koniec prúdu v závere dielu) a úloha
     // ďalšieho dielu ešte neprišla – počkať na ňu (vlákno žiada plán); „koniec filmu“ by vláknu zrušil nový diel
     // (HLS) a obrazovka by na chvíľu skočila do detailu. Stop, Domov či Späť čakanie skončia.
-    if cakam_dalsi && dalsia.is_none() && !koniec_vstupu {
+    if cakam_dalsi && zastavil && dalsia.is_none() {
+        println!("TV S3: ďalší diel – film zastavený tlačidlom, nečakám");
+    }
+    if cakam_dalsi && dalsia.is_none() && !koniec_vstupu && !zastavil {
         let do_kedy = std::time::Instant::now() + CAKANIE_DALSIEHO_DIELU;
         loop {
             match prijmi_do(vstup, do_kedy.saturating_duration_since(std::time::Instant::now())) {
@@ -4509,8 +4517,18 @@ fn prehraj_s3(
                     koniec_vstupu = true;
                     break;
                 }
-                Ok(Vstup::Tlacidlo(Tlacidlo::Domov | Tlacidlo::Stop | Tlacidlo::Spat)) => {
+                Ok(Vstup::Tlacidlo(t @ (Tlacidlo::Domov | Tlacidlo::Stop | Tlacidlo::Spat))) => {
                     println!("TV S3: ďalší diel – čakanie zrušené tlačidlom");
+                    // H221: Domov ako počas filmu (H70) – na Domov, nie na detail
+                    if t == Tlacidlo::Domov {
+                        DOMOV_POCAS_FILMU.store(true, Ordering::Relaxed);
+                    }
+                    break;
+                }
+                // H221: kláves Domov (IR, klávesnica) ako tlačidlo Domov
+                Ok(Vstup::Klaves(k)) if ovladac::z_klavesu(k) == Some(Tlacidlo::Domov) => {
+                    println!("TV S3: ďalší diel – čakanie zrušené tlačidlom");
+                    DOMOV_POCAS_FILMU.store(true, Ordering::Relaxed);
                     break;
                 }
                 Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_) | Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
