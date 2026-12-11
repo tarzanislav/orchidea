@@ -163,6 +163,32 @@ fn main() {
             f3.udalost(UdalostDetailuS3::Kluc(k));
         }
         uloz(&f3.kresli(&v, 1.0).p, &var, &format!("s3_detail_verzia{pripona}.png"));
+        // H207: Pridať do zoznamu – Obľúbené, Chcem vidieť a vlastné zoznamy (vymyslené mená), ✓ kde titul je
+        let mut f4 = f.clone();
+        for k in
+            [Kluc::Vpravo, Kluc::Vpravo, Kluc::Vpravo, Kluc::Vpravo, Kluc::Vpravo, Kluc::Vpravo, Kluc::Ok]
+        {
+            f4.udalost(UdalostDetailuS3::Kluc(k));
+        }
+        use orchidea_tv::s3::{DruhZoznamu, ZoznamOkna};
+        let mut zoznamy = vec![
+            ZoznamOkna { id: "f".into(), meno: "Obľúbené".into(), druh: DruhZoznamu::Oblubene },
+            ZoznamOkna { id: "w".into(), meno: "Chcem vidieť".into(), druh: DruhZoznamu::ChcemVidiet },
+        ];
+        for (i, m) in ["Na víkend", "Severské krimi", "Zimné večery", "Pre deti"].iter().enumerate() {
+            zoznamy.push(ZoznamOkna { id: format!("z{i}"), meno: m.to_string(), druh: DruhZoznamu::Vlastny });
+        }
+        f4.udalost(UdalostDetailuS3::Zoznamy { titul: "m2".into(), zoznamy: Some(zoznamy) });
+        f4.udalost(UdalostDetailuS3::VZozname {
+            titul: "m2".into(),
+            zoznam: "z1".into(),
+            pridane: true,
+            ok: true,
+        });
+        f4.udalost(UdalostDetailuS3::Kluc(Kluc::Dole));
+        f4.udalost(UdalostDetailuS3::Kluc(Kluc::Dole));
+        f4.udalost(UdalostDetailuS3::Kluc(Kluc::Ok));
+        uloz(&f4.kresli(&v, 1.0).p, &var, &format!("s3_detail_pridat_do_zoznamu{pripona}.png"));
         let mut s = DetailS3::novy(ukazka::detail_serialu_s3(), st);
         obsluz(&mut s);
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_detail_serial{pripona}.png"));
@@ -223,6 +249,20 @@ fn main() {
         let mut k = kn.kresli(&v, 1.0);
         menu.kresli_na(&mut k, &v);
         uloz(&k.p, &var, &format!("s3_nahodny_zanre{pripona}.png"));
+        // H207: Krajina pôvodu – najčastejšie pozerané (štatistika krabičky), pevné, potom abeceda; viac krajín
+        let mut kr = kn.clone();
+        kr.udalost(UdalostKniznice::Kluc(Kluc::Spat));
+        kr.udalost(UdalostKniznice::KrajinyPozerane(vec!["FR".into(), "KR".into()]));
+        for kl in [Kluc::Dole, Kluc::Ok, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Ok, Kluc::Dole, Kluc::Ok] {
+            kr.udalost(UdalostKniznice::Kluc(kl));
+        }
+        let mut k = kr.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_nahodny_krajina{pripona}.png"));
+        kr.udalost(UdalostKniznice::Kluc(Kluc::Znak('t')));
+        let mut k = kr.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_nahodny_krajina_t{pripona}.png"));
         // H172b: Moje filtre ▾ – šablóny, pod čiarou Uložiť súčasné filtre a Upraviť šablóny
         kn.udalost(UdalostKniznice::Kluc(Kluc::Spat));
         kn.udalost(UdalostKniznice::Kluc(Kluc::Spat));
@@ -996,7 +1036,15 @@ fn main() {
         s.udalost(UdalostKniznice::Kluc(Kluc::Vpravo));
         s_obrazkami(&mut s);
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_zoznam_tituly{pripona}.png"));
+        // H207: Hľadať – pole v hlavičke a tlačidlo Hľadať; klávesnica po vstupe do poľa, po vyhľadaní zmizne
+        use orchidea_tv::s3::{PolozkaNavigacie, menu_s3};
+        let menu = menu_s3(st, PolozkaNavigacie::Hladat, false);
         let mut s = KniznicaS3::nova(st, Zalozka::Hladat);
+        s.nastav_lavy_okraj(menu.sirka());
+        let mut k = s.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_hladanie_pole{pripona}.png"));
+        s.udalost(UdalostKniznice::Kluc(Kluc::Ok));
         for c in "hory".chars() {
             s.udalost(UdalostKniznice::Kluc(Kluc::Znak(c)));
         }
@@ -1006,7 +1054,19 @@ fn main() {
             s.udalost(UdalostKniznice::Kluc(k));
         }
         s_obrazkami(&mut s);
-        uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_hladanie{pripona}.png"));
+        let mut k = s.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_hladanie{pripona}.png"));
+        // kláves Hľadať (dolný rad) – výsledky cez celú šírku, ostane pole s textom
+        for kl in
+            [Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Vpravo, Kluc::Vpravo, Kluc::Ok]
+        {
+            s.udalost(UdalostKniznice::Kluc(kl));
+        }
+        s_obrazkami(&mut s);
+        let mut k = s.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_hladanie_vysledky{pripona}.png"));
     }
     // prepojenie účtu služby kódom a kódom QR (vymyslená adresa)
     use lyra_s3::typy::KodPrepojenia;

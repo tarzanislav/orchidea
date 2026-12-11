@@ -165,7 +165,16 @@ impl FiltreNahodneho {
                     }
                 }
                 "g" => f.zanre = zoznam,
-                "k" => f.krajiny = zoznam,
+                // H207: krajiny ako kódy ISO 3166-1 (staré uložené mená sa prevedú, neznáme ostanú)
+                "k" => {
+                    let mut v: Vec<String> = Vec::new();
+                    for h in zoznam.iter().map(|h| super::kniznica::kod_krajiny(h)) {
+                        if !v.contains(&h) {
+                            v.push(h);
+                        }
+                    }
+                    f.krajiny = v;
+                }
                 "zv" => f.jazyky_zvuku = zoznam.into_iter().filter(|x| jazyk(x)).collect(),
                 "ti" => f.jazyky_titulkov = zoznam.into_iter().filter(|x| jazyk(x)).collect(),
                 "n" => f.pocet = h.parse::<u8>().unwrap_or(PREDVOLENE_NAVRHOV).clamp(1, NAJVIAC_NAVRHOV),
@@ -261,6 +270,8 @@ impl FiltreNahodneho {
     pub fn meno_hodnoty(j: Jazyk, r: RiadokNahodneho, h: &str) -> String {
         match r {
             RiadokNahodneho::JazykZvuku | RiadokNahodneho::JazykTitulkov => super::meno_jazyka(j, h),
+            // H207: krajina menom v jazyku rozhrania (ISO 3166-1)
+            RiadokNahodneho::Krajina => super::kniznica::meno_krajiny(j, h),
             _ => h.to_string(),
         }
     }

@@ -6,7 +6,7 @@ use crate::ikony_aplikacii::{self, Aplikacia};
 use crate::kreslic::{Kreslic, bajt, zakladna_v_strede};
 use crate::miery::*;
 use crate::tema::{CLONA_OBRAZU, TEXT_NA_OBRAZE, Tema};
-use orchidea_pismo::{Farba, zmiesaj};
+use orchidea_pismo::{Farba, Platno, zmiesaj};
 
 /// Rozstup riadkov textu s rezom `rez` (od účaria k účariu): diakritika nad veľkým písmenom (1,3 výšky
 /// veľkého písmena) a dolný ťah (0,32) susedných riadkov sa nedotknú pri žiadnej veľkosti písma.
@@ -419,16 +419,33 @@ pub fn pozadie_domova(k: &mut Kreslic, t: &Tema, p: PozadieDomova, obraz: Option
         sirka: k.p.sirka,
         vyska: k.p.vyska,
     };
+    // H207: pri orezaní (prekreslenie len časti – kláves, karta) sa kopíruje len orezaný obdĺžnik (body mimo ostanú,
+    // ako sľubuje `Kreslic::nastav_orez`); do pamäte sa pozadie kreslí vždy celé (bez orezania)
+    let orez = k.orez();
+    let (w, h) = (k.p.sirka, k.p.vyska);
+    let kopiruj = |k: &mut Kreslic, body: &[u32]| match orez {
+        None => k.p.body.copy_from_slice(body),
+        Some((x0, y0, x1, y1)) => {
+            let (x0, x1) = (x0.min(w), x1.clamp(x0.min(w), w));
+            for y in y0.min(h)..y1.min(h) {
+                let r = y * w;
+                k.p.body[r + x0..r + x1].copy_from_slice(&body[r + x0..r + x1]);
+            }
+        }
+    };
     let hotove = POZADIE.with(|c| match &*c.borrow() {
         Some((kl, body)) if *kl == kluc => {
-            k.p.body.copy_from_slice(body);
+            kopiruj(k, body);
             true
         }
         _ => false,
     });
     if !hotove {
-        pozadie_farebne(k, t);
-        POZADIE.with(|c| *c.borrow_mut() = Some((kluc, k.p.body.clone())));
+        let mut cele = Kreslic::novy(w as f32 / k.mierka, h as f32 / k.mierka, k.mierka, t.okolie);
+        cele.p = Platno::nove(w, h, t.okolie);
+        pozadie_farebne(&mut cele, t);
+        kopiruj(k, &cele.p.body);
+        POZADIE.with(|c| *c.borrow_mut() = Some((kluc, cele.p.body)));
     }
 }
 
