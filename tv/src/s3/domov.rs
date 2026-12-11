@@ -356,6 +356,11 @@ impl DomovS3 {
         zmena
     }
 
+    /// **H224:** zameranie je v obsahu ([`Self::nastav_aktivny`]) – verziu obrazu nemení.
+    pub fn je_aktivny(&self) -> bool {
+        self.aktivny
+    }
+
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
         // rovnaký okraj: obraz aj verzia ostanú (hostiteľ ho volá po každej zmene obrazovky – F 7490904498)

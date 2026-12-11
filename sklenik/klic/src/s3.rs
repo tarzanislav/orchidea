@@ -9699,6 +9699,9 @@ impl RelaciaS3 {
         odlozeny: Option<OdlozenyDomovS3>,
     ) -> (RelaciaS3, VysledokS3) {
         let (mut r, prikazy) = RelaciaS3::nova(stupnica, mierka);
+        // H224 (vlastník 11. 12.): pri vstupe do S3 (z Domova, aj bez pamäte – domov príde po stave či spárovaní) je
+        // zameranie v ľavom menu na aktuálnej položke, nie na obrazovke vedľa; do obsahu až ▶ alebo OK
+        r.menu.zameraj(true);
         let mut v = VysledokS3 { krok: KrokS3::Nic, prikazy, zaznam: Vec::new() };
         let odlozeny = odlozeny.filter(|o| o.stupnica == stupnica && o.mierka == mierka);
         let (domov, obraz, mut opis) = match (odlozeny, pamat) {
@@ -9724,7 +9727,9 @@ impl RelaciaS3 {
         // H215: riadky Domova z Nastavení S3 – zmena od minulého otvorenia = obraz neplatí
         let mut domov = domov;
         let zmena_riadkov = domov.nastav_riadky(r.riadky_domova.clone());
-        let obraz = obraz.filter(|_| !zmena_riadkov);
+        // H224: zamerané menu – obsah bez rámika zamerania (obraz s rámikom v obsahu neplatí)
+        let zmena_zamerania = domov.je_aktivny() && domov.nastav_aktivny(false);
+        let obraz = obraz.filter(|_| !zmena_riadkov && !zmena_zamerania);
         r.obrazovka = ObrazovkaS3::Domov(domov);
         r.okraj_obrazovky();
         if let (Some(u), Some(ver)) = (obraz, r.verzia_obrazovky())
@@ -9807,12 +9812,14 @@ impl RelaciaS3 {
     /// domov na TV, zodpovedá jeho verzii a zameraný je obsah; domov zo zásobníka s obrazom zo zásobníka (H62).
     fn odloz_domov(&mut self) -> Option<OdlozenyDomovS3> {
         let verzia = self.verzia_obrazovky();
-        let v_menu = self.menu.v_menu();
-        let na_tv = matches!(self.obrazovka, ObrazovkaS3::Domov(_));
+        // H224: ďalšie otvorenie má zamerané ľavé menu na Domove – obraz platí, len keď bol taký aj pri zatvorení
+        let menu_na_domove = self.menu.v_menu()
+            && self.menu.zamerana() == Some(orchidea_tv::s3::PolozkaNavigacie::Domov)
+            && self.menu.aktivna() == orchidea_tv::s3::PolozkaNavigacie::Domov;
         let (mut domov, mut obraz) = match std::mem::replace(&mut self.obrazovka, ObrazovkaS3::Ziadna) {
             ObrazovkaS3::Domov(d) => {
                 let obraz = match (self.obraz.take(), self.obraz_meta.take()) {
-                    (Some(k), Some((ver, vzhlad, menu_sirka))) if !v_menu && verzia == Some(ver) => {
+                    (Some(k), Some((ver, vzhlad, menu_sirka))) if menu_na_domove && verzia == Some(ver) => {
                         Some(UlozenyObraz {
                             verzia: ver,
                             vzhlad,
@@ -9834,14 +9841,13 @@ impl RelaciaS3 {
             && let Some(i) = self.spat.iter().position(|o| matches!(o, ObrazovkaS3::Domov(_)))
             && let ObrazovkaS3::Domov(d) = self.spat.remove(i)
         {
-            let ver = d.verzia_obrazu();
-            obraz = self.obrazy.iter().position(|u| u.verzia == ver).map(|j| self.obrazy.remove(j));
+            // H224: obraz domova zo zásobníka má zameranie inde (obsah, iná položka menu) – kreslí sa znova
             domov = Some(d);
         }
         let mut d = domov?;
-        // ďalšie otvorenie: zameraný obsah (nie ľavé menu) – zmena obrazu
-        if v_menu && na_tv {
-            d.nastav_aktivny(true);
+        // H224: ďalšie otvorenie – zamerané ľavé menu (obsah bez rámika zamerania); predtým zameraný obsah
+        if d.je_aktivny() {
+            d.nastav_aktivny(false);
             obraz = None;
         }
         let tematicke = self.tematicke.nadpisy();
@@ -17804,8 +17810,10 @@ mod skusky {
 
         // (0) PRED H71: relácia bez pamäte – obraz domova až po stave, profile a domove zo servera
         let t = Instant::now();
-        let (mut r, p) = RelaciaS3::nova(st, 1.0);
-        let (kroky, _) = h71_hostitel(&mut r, nic(p), &tx, &srx, |x| x == "domov", Duration::from_secs(20));
+        // H224: ako v prevádzke (otvorenie z Domova) – zameranie v ľavom menu na Domove
+        let (mut r, v0) = RelaciaS3::nova_z_pamate(st, 1.0, None, None);
+        let (kroky, _) =
+            h71_hostitel(&mut r, nic(v0.prikazy), &tx, &srx, |x| x == "domov", Duration::from_secs(20));
         let pred = t.elapsed();
         assert_eq!(kroky.last().map(|x| (x.0.as_str(), &x.1)), Some(("domov", &KrokS3::Kresli)), "{kroky:?}");
         assert!(pred >= Duration::from_millis(3000), "{pred:?}");
@@ -17956,6 +17964,61 @@ mod skusky {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// **H224 (vlastník 11. 12.):** pri vstupe do S3 je zameranie v ľavom menu na aktuálnej položke (Domov) – domov
+    /// z pamäte, z minulého otvorenia aj bez pamäte (domov príde od servera, napr. po spárovaní); obsah je bez
+    /// rámika zamerania. ▶ do obsahu; návrat z detailu ostane v obsahu; ďalšie otvorenie znova v menu, s obrazom
+    /// z pamäte, keď bolo menu zamerané na Domove aj pri zatvorení.
+    #[test]
+    fn h224_vstup_do_s3_zameranie_v_menu() {
+        use orchidea_tv::Kluc;
+        let d = lyra_s3::typy::rozober_domov(domov_vlastnika("x", "Prvý film").as_bytes()).unwrap();
+        let u = UlozenyDomov { domov: d.clone(), obsah: 0, od: Instant::now(), zdroj: ZdrojDomova::Karta };
+        let vz = vzhlad();
+        let aktivny = |r: &RelaciaS3| match &r.obrazovka {
+            ObrazovkaS3::Domov(d) => Some(d.je_aktivny()),
+            _ => None,
+        };
+        let (mut r, v) = RelaciaS3::nova_z_pamate(stupnica(), 1.0, Some(u), None);
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(r.menu.v_menu() && r.menu.zamerana() == Some(orchidea_tv::s3::PolozkaNavigacie::Domov));
+        assert_eq!(aktivny(&r), Some(false), "obsah bez rámika");
+        let k = r.kresli(&vz).expect("obraz");
+        r.vrat_kreslic(k);
+        // obnova zo servera (rovnaký obsah) – súhrny kariet pre detail hneď po OK
+        let _ = r.sprava(SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(d.clone()))));
+        assert!(r.menu.v_menu() && aktivny(&r) == Some(false), "obnova zameranie nemení");
+        // ▶ do obsahu, OK otvorí detail, Späť späť do obsahu (nie do menu)
+        let v = r.kluc(Kluc::Vpravo);
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(!r.menu.v_menu() && aktivny(&r) == Some(true));
+        let k = r.kresli(&vz).expect("obraz");
+        r.vrat_kreslic(k);
+        let _ = r.kluc(Kluc::Ok);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)));
+        let _ = r.kluc(Kluc::Spat);
+        assert!(!r.menu.v_menu() && aktivny(&r) == Some(true), "návrat z detailu – ostane v obsahu");
+        // zatvoriť zo zameraného obsahu → ďalšie otvorenie v menu (obraz s rámikom v obsahu neplatí)
+        assert_eq!(r.kluc(Kluc::Domov).krok, KrokS3::Zavriet);
+        let odlozeny = r.odloz();
+        assert!(odlozeny.as_ref().is_some_and(|o| o.obraz.is_none()), "{odlozeny:?}");
+        let (mut r, v) = RelaciaS3::nova_z_pamate(stupnica(), 1.0, None, odlozeny);
+        assert!(r.menu.v_menu() && aktivny(&r) == Some(false), "{:?}", v.zaznam);
+        let k = r.kresli(&vz).expect("obraz");
+        r.vrat_kreslic(k);
+        // zatvoriť so zameraným menu na Domove → obraz pre ďalšie otvorenie platí
+        assert_eq!(r.kluc(Kluc::Domov).krok, KrokS3::Zavriet);
+        let odlozeny = r.odloz();
+        assert!(odlozeny.as_ref().is_some_and(|o| o.obraz.is_some()), "{odlozeny:?}");
+        let (r, v) = RelaciaS3::nova_z_pamate(stupnica(), 1.0, None, odlozeny);
+        assert!(v.zaznam[0].contains("obraz z pamäte"), "{:?}", v.zaznam);
+        assert!(r.menu.v_menu() && aktivny(&r) == Some(false));
+        // bez pamäte: domov príde od servera (aj po spárovaní) – zameranie ostane v menu
+        let (mut r, _) = RelaciaS3::nova_z_pamate(stupnica(), 1.0, None, None);
+        assert!(r.menu.v_menu() && matches!(r.obrazovka, ObrazovkaS3::Ziadna));
+        let _ = r.sprava(SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(d))));
+        assert!(r.menu.v_menu() && aktivny(&r) == Some(false));
+    }
+
     /// H71 (pohyby v S3): posun radov domova kreslí rovno celú obrazovku (nie výrez celej obrazovky, ktorý by sa
     /// pri inom obsahu pod pásom menu zahodil a kreslil znova) a dôvod ide hostiteľovi do merania odozvy; pohyb
     /// v rade bez posunu ostáva výrez.
@@ -17968,6 +18031,11 @@ mod skusky {
         assert_eq!(v.krok, KrokS3::Kresli);
         let k = r.kresli(&vz).expect("obraz");
         r.vrat_kreslic(k);
+        // H224: otvorenie má zameranie v ľavom menu – ▶ do obsahu
+        assert_eq!(r.kluc(orchidea_tv::Kluc::Vpravo).krok, KrokS3::Kresli);
+        let k = r.kresli(&vz).expect("obraz");
+        r.vrat_kreslic(k);
+        let _ = r.vezmi_dovod_celeho();
         let v = r.kluc(orchidea_tv::Kluc::Vpravo);
         assert!(matches!(v.krok, KrokS3::KresliOblast { .. }), "{:?}", v.krok);
         assert_eq!(r.vezmi_dovod_celeho(), None, "pohyb v rade bez posunu – výrez");
