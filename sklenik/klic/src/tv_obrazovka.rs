@@ -1536,8 +1536,8 @@ impl Obrazovka {
     }
 
     /// **H225:** `plne` – šetrič Filmy v plnom rozlíšení obrazovky (`setric_rovina::poradie_rovin_plnych`: buffer
-    /// rozmeru režimu RGB565, inak buffer Domova); Nočná orchidea a Album na menšej rovine ako doteraz. Iný buffer
-    /// z predošlého šetriča (striedanie) sa najprv vráti.
+    /// rozmeru režimu RGB565, najviac 1920 × 1080 – pri 4K zväčšený obvodom obrazu; inak buffer Domova); Nočná
+    /// orchidea a Album na menšej rovine ako doteraz. Iný buffer z predošlého šetriča (striedanie) sa najprv vráti.
     fn zacni_setric_s(&mut self, plne: bool) {
         use crate::setric_rovina as sr;
         self.setric = true;

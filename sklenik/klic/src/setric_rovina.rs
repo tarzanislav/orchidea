@@ -59,10 +59,14 @@ pub fn poradie_rovin(
     if v.is_empty() { Err("bez_formatu") } else { Ok(v) }
 }
 
+/// **Rozhodnutie A (H227):** najväčší buffer šetriča Filmy – aj pri 4K (chladný systém).
+pub const NAJVIAC_PLNEJ: (u32, u32) = (1920, 1080);
+
 /// **H225 – šetrič Filmy v plnom rozlíšení obrazovky** (skúška vlastníka 11. 12. na 02: „prvý obrázok absolútne
 /// strašne nekvalitný … ako keby sa zväčšil z miniminimini obrázka“ – pozadie 960 × 540 RGB565 zväčšené obvodom
-/// obrazu 2×): buffer šetriča **rozmeru režimu** (1080p 1920 × 1080, 4K 3840 × 2160), potom rozmeru buffra Domova
-/// (4K Úsporná – 1920 × 1080 zväčšený 2×); vždy RGB565 s rozptýlením 4 × 4 – z pamäte DDR číta polovicu toho, čo
+/// obrazu 2×): buffer šetriča **rozmeru režimu**, potom rozmeru buffra Domova – **najviac [`NAJVIAC_PLNEJ`]**
+/// (rozhodnutie A, H227: pri 4K 1920 × 1080 zväčšený obvodom obrazu 2× ako Domov 4K Úsporná – 3840 × 2160 RGB565
+/// by čítal ~830 MB/s); vždy RGB565 s rozptýlením 4 × 4 – z pamäte DDR číta polovicu toho, čo
 /// XRGB8888 (1080p pri 50 Hz 207 MB/s namiesto 415 MB/s – chladnejšie), obrázok sa mení raz za interval. Nič
 /// prijaté = šetrič v buffri Domova (XRGB8888 v plnom rozlíšení rozhrania). Nočná orchidea a Album ostávajú na
 /// [`poradie_rovin`].
@@ -73,8 +77,15 @@ pub fn poradie_rovin_plnych(
     rezim: (u32, u32),
 ) -> Result<Vec<Kreslenie>, &'static str> {
     let Some(o) = ovladac.filter(|o| ZNAME_OVLADACE.contains(o)) else { return Err("ovladac_neznamy") };
+    // väčší rozmer na polovicu (celočíselné zväčšenie obvodom obrazu), kým sa nezmestí do NAJVIAC_PLNEJ
+    let najviac = |(mut w, mut h): (u32, u32)| {
+        while w > NAJVIAC_PLNEJ.0 || h > NAJVIAC_PLNEJ.1 {
+            (w, h) = (w / 2, h / 2);
+        }
+        (w, h)
+    };
     let mut v: Vec<Kreslenie> = Vec::new();
-    for (sirka, vyska) in [rezim, hlavna] {
+    for (sirka, vyska) in [najviac(rezim), najviac(hlavna)] {
         let k = Kreslenie { sirka, vyska, bitov: 16 };
         if sirka > 0
             && formaty.contains(&k.format())
@@ -493,8 +504,8 @@ mod skusky {
     }
 
     /// **H225:** šetrič Filmy v plnom rozlíšení – 1080p 1920 × 1080 RGB565 (207 MB/s pri 50 Hz, polovica XRGB8888),
-    /// mierka plátna 1 (pozadie bodom na bod); 4K Úsporná (Domov 1920 × 1080 na 3840 × 2160) najprv 3840 × 2160
-    /// (mierka 2), potom 1920 × 1080; neznámy ovládač – buffer Domova; bez RGB565 – buffer Domova.
+    /// mierka plátna 1 (pozadie bodom na bod); 4K (Úsporná aj Ostrá) – rozhodnutie A (H227): najviac 1920 × 1080
+    /// (mierka plátna 1); neznámy ovládač – buffer Domova; bez RGB565 – buffer Domova.
     #[test]
     fn h225_rovina_filmov_v_plnom_rozliseni() {
         let fhd = (1920, 1080);
@@ -504,14 +515,14 @@ mod skusky {
         assert_eq!(mierka(1.0, 1080, p[0]), 1.0);
         assert_eq!(k(1920, 1080, 16).citanie_mb_s(50.0).round(), 207.0);
         assert_eq!(k(1920, 1080, 32).citanie_mb_s(50.0).round(), 415.0);
+        // rozhodnutie A (H227): pri 4K najviac 1920 × 1080 (zväčšený 2× ako Domov 4K Úsporná), mierka plátna 1
         let p = poradie_rovin_plnych(Some("meson-drm"), &FORMATY_MESON, fhd, uhd).unwrap();
-        assert_eq!(p, vec![k(3840, 2160, 16), k(1920, 1080, 16)]);
-        assert_eq!(mierka(1.0, 1080, p[0]), 2.0);
-        // 4K Ostrá (Domov 3840 × 2160) – len 3840 × 2160
-        assert_eq!(
-            poradie_rovin_plnych(Some("vc4-drm"), &FORMATY_MESON, uhd, uhd).unwrap(),
-            vec![k(3840, 2160, 16)]
-        );
+        assert_eq!(p, vec![k(1920, 1080, 16)]);
+        assert_eq!(mierka(1.0, 1080, p[0]), 1.0);
+        // 4K Ostrá (Domov 3840 × 2160, mierka 2) – tiež 1920 × 1080, plátno v mierke 1
+        let p = poradie_rovin_plnych(Some("vc4-drm"), &FORMATY_MESON, uhd, uhd).unwrap();
+        assert_eq!(p, vec![k(1920, 1080, 16)]);
+        assert_eq!(mierka(2.0, 2160, p[0]), 1.0);
         assert_eq!(poradie_rovin_plnych(Some("iny"), &FORMATY_MESON, fhd, fhd), Err("ovladac_neznamy"));
         assert_eq!(poradie_rovin_plnych(Some("meson-drm"), &[XRGB8888], fhd, fhd), Err("bez_formatu"));
     }

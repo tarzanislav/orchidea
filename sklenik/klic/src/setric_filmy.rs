@@ -20,7 +20,8 @@
 //! … ako keby sa zväčšil z miniminimini obrázka … na 4K si ani neviem predstaviť“). [F, kód] Pozadie na karte je
 //! náhľad servera (H147: `?w=` ~1280, najviac 1920 – detail ho viac nepotrebuje) a šetrič ho ukazoval na rovine
 //! 960 × 540 RGB565 zväčšenej obvodom obrazu 2×. Teraz:
-//! - šetrič Filmy na rovine **v plnom rozlíšení obrazovky** (`setric_rovina::poradie_rovin_plnych`) a menší obrázok
+//! - šetrič Filmy na rovine **v plnom rozlíšení obrazovky, najviac 1920 × 1080** (aj pri 4K – rozhodnutie A, H227;
+//!   `setric_rovina::poradie_rovin_plnych`) a menší obrázok
 //!   sa na plátno zväčší raz (`setric_album::zvacsi_na`);
 //! - **v pokoji** (Domov na obrazovke, bez šetriča a filmu, 2 min bez klávesu, pod stropom strážcu – X96 je
 //!   v Domove stále nad cieľom 55 °C) sa po jednom (najviac raz za minútu) stiahne **originál pozadia** kandidátov
