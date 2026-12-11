@@ -19,7 +19,7 @@
 
 use crate::kontrast::{farba_so_svietivostou, pomer, svietivost};
 use crate::kreslic::Kreslic;
-use crate::miery::okraj_akcie;
+use crate::miery::{OkrajeTv, TV_AKCIA_X, TV_AKCIA_Y};
 use crate::tema::{Tema, Vyzdoba};
 use orchidea_pismo::{Farba, zmiesaj};
 
@@ -212,34 +212,47 @@ fn nahodna_vlocka(n: &mut Nahoda, najviac: f32) -> (DruhVlocky, f32) {
 }
 
 /// Pásy snehového rámu na ploche `w` × `h` bodov: vločky vľavo do `vlavo`, vpravo od `vpravo`, hore do `hore`;
-/// závej od `dole` po spodok. Všetko mimo bezpečnej plochy akcie (`miery::okraj_akcie`) s odstupom 24 bodov
-/// vodorovne a 16 zvislo – obsah na hranici plochy akcie (plagáty S3) aj s rámikom a zväčšením pri zameraní tam
-/// nezasiahne.
+/// závej od `dole` po spodok. Všetko mimo plochy akcie s odstupom [`ODSTUP_RAMU`] – obsah na hranici plochy akcie
+/// (plagáty S3) tam nezasiahne. **H208:** plocha akcie podľa orezania televízora (`miery::OkrajeTv` – tá istá
+/// kalibrácia ako obrazovky; nález H203 d12) – pásy ležia medzi okrajom viditeľného obrazu (`orez_x`, `orez_y`)
+/// a plochou akcie; pri televízore bez orezania sú úzke (obsah ide skoro po okraj – vlastník 10. 12.).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PasyRamu {
     pub vlavo: f32,
     pub vpravo: f32,
     pub hore: f32,
     pub dole: f32,
+    /// H208: okraj viditeľného obrazu (orezanie televízora) vľavo a vpravo, hore a dole
+    pub orez_x: f32,
+    pub orez_y: f32,
 }
 
+/// **H208:** odstup ozdôb rámu od plochy akcie (vodorovne, zvislo) – do H208 24 × 16 bodov pri ploche akcie
+/// 68 × 40; s vnútorným okrajom dizajnu 32 × 24 menší, aby pásy ostali (rámik zamerania horného radu môže
+/// ozdobu horného pásu prekryť – ozdoby sú v pozadí).
+pub const ODSTUP_RAMU: (f32, f32) = (16.0, 8.0);
+
 impl PasyRamu {
-    pub fn pre(w: f32, h: f32) -> PasyRamu {
-        let (ax, ay) = okraj_akcie(w, h);
-        PasyRamu { vlavo: ax - 24.0, vpravo: w - ax + 24.0, hore: ay - 16.0, dole: h - ay + 16.0 }
+    pub fn pre(w: f32, h: f32, okraje: OkrajeTv) -> PasyRamu {
+        let (ox, oy) = (okraje.x as f32, okraje.y as f32);
+        let (ax, ay) = (TV_AKCIA_X + ox, TV_AKCIA_Y + oy);
+        let (dx, dy) = ODSTUP_RAMU;
+        // dole bez odstupu: závej, tráva, more a lístie sú najviac 22 bodov vysoké (pod plochou akcie 24 bodov)
+        PasyRamu { vlavo: ax - dx, vpravo: w - ax + dx, hore: ay - dy, dole: h - ay, orez_x: ox, orez_y: oy }
     }
 }
 
 /// Vločky snehového rámu: (druh, stred x, stred y, priemer, krytie 0–1) – pevné rozmiestnenie v bunkách pásov
 /// (stratifikované – nezhlukujú sa), asi 60 % buniek má vločku.
-pub fn vlocky_ramu(w: f32, h: f32) -> Vec<(DruhVlocky, f32, f32, f32, f32)> {
-    miesta_ramu(w, h, 0x0C1D_2026)
+pub fn vlocky_ramu(w: f32, h: f32, okraje: OkrajeTv) -> Vec<(DruhVlocky, f32, f32, f32, f32)> {
+    miesta_ramu(w, h, okraje, 0x0C1D_2026)
 }
 
 /// **H201:** miesta ozdôb rámu so semienkom `seme` – rovnaké bunky ako [`vlocky_ramu`] (druh = veľkosť: malá,
 /// stredná, veľká ozdoba).
-pub fn miesta_ramu(w: f32, h: f32, seme: u32) -> Vec<(DruhVlocky, f32, f32, f32, f32)> {
-    let p = PasyRamu::pre(w, h);
+pub fn miesta_ramu(w: f32, h: f32, okraje: OkrajeTv, seme: u32) -> Vec<(DruhVlocky, f32, f32, f32, f32)> {
+    let p = PasyRamu::pre(w, h, okraje);
+    let (ox, oy) = (p.orez_x, p.orez_y);
     let mut n = Nahoda(seme);
     let mut v = Vec::new();
     let mut bunka = |n: &mut Nahoda, x0: f32, x1: f32, y0: f32, y1: f32| {
@@ -255,8 +268,8 @@ pub fn miesta_ramu(w: f32, h: f32, seme: u32) -> Vec<(DruhVlocky, f32, f32, f32,
         v.push((d, x, y, s, n.medzi(0.6, 1.0)));
     };
     // bočné pásy: bunky 40 bodov na výšku (nad závejom)
-    for (x0, x1) in [(4.0, p.vlavo - 2.0), (p.vpravo + 2.0, w - 4.0)] {
-        let mut y = 4.0;
+    for (x0, x1) in [(ox + 4.0, p.vlavo - 2.0), (p.vpravo + 2.0, w - ox - 4.0)] {
+        let mut y = oy + 4.0;
         while y + 40.0 <= p.dole - 4.0 {
             bunka(&mut n, x0, x1, y, y + 40.0);
             y += 40.0;
@@ -265,7 +278,7 @@ pub fn miesta_ramu(w: f32, h: f32, seme: u32) -> Vec<(DruhVlocky, f32, f32, f32,
     // horný pás medzi bočnými: bunky 48 bodov na šírku
     let mut x = p.vlavo;
     while x + 48.0 <= p.vpravo {
-        bunka(&mut n, x, x + 48.0, 3.0, p.hore - 2.0);
+        bunka(&mut n, x, x + 48.0, oy + 3.0, p.hore - 2.0);
         x += 48.0;
     }
     v
@@ -279,14 +292,16 @@ pub fn vyska_zaveja(x: f32) -> f32 {
 
 /// **Snehový rám** na celom plátne `k` (plocha obrazovky): vločky v pásoch [`PasyRamu`] a závej dole (prechod
 /// krytia snehu od vrcholu nadol a svetlý lem vrcholu). Farba vločky = bod pozadia v jej strede zmiešaný so snehom.
-pub fn ram_so_snehom(k: &mut Kreslic, t: &Tema) {
+/// H208: závej pri spodnom okraji viditeľného obrazu (orezanie `okraje`).
+pub fn ram_so_snehom(k: &mut Kreslic, t: &Tema, okraje: OkrajeTv) {
     let o = Ozdoby::pre(t);
     let m = k.mierka;
     let (w, h) = (k.p.sirka as f32 / m, k.p.vyska as f32 / m);
-    for (d, x, y, s, a) in vlocky_ramu(w, h) {
+    for (d, x, y, s, a) in vlocky_ramu(w, h, okraje) {
         let f = zmiesaj(bod(k, x, y), o.sneh, (o.krytie_snehu as f32 * a).round() as u8);
         vlocka(k, d, x, y, s, f);
     }
+    let h = h - okraje.y as f32;
     // závej: po stĺpcoch obrazových bodov, vrchol s vyhladením (podiel bodu pod vrcholom)
     let (pw, ph) = (k.p.sirka, k.p.vyska);
     let krytie = o.krytie_snehu as f32;
@@ -697,14 +712,17 @@ fn je_polnoc(t: &Tema) -> bool {
 /// v pásoch [`PasyRamu`] a pás pri spodnom okraji pod hranicou `PasyRamu::dole` (sneh, tráva s kvetmi,
 /// tulipánmi alebo kraslicami, more, lístie, girlanda srdiečok). Farba ozdoby = bod pozadia pod ňou zmiešaný
 /// s farbou ozdoby (mäkko zapadne do pozadia; žiadna ozdoba nemá presne farbu rámika ani akcentu).
-pub fn ram(k: &mut Kreslic, t: &Tema) {
+/// **H208:** všetko pri okraji viditeľného obrazu – orezanie televízora `okraje` (tá istá kalibrácia ako
+/// obrazovky).
+pub fn ram(k: &mut Kreslic, t: &Tema, okraje: OkrajeTv) {
     let v = t.vyzdoba;
+    let oy = okraje.y as f32;
     match v {
         Vyzdoba::Ziadna => return,
-        Vyzdoba::Vianoce => return ram_so_snehom(k, t),
+        Vyzdoba::Vianoce => return ram_so_snehom(k, t, okraje),
         Vyzdoba::Zima => {
-            cencule(k, t);
-            return ram_so_snehom(k, t);
+            cencule(k, t, oy);
+            return ram_so_snehom(k, t, okraje);
         }
         _ => {}
     }
@@ -714,12 +732,12 @@ pub fn ram(k: &mut Kreslic, t: &Tema) {
     let kr = if je_polnoc(t) { 0.7 } else { 1.0 };
     if v == Vyzdoba::Leto {
         // polovica slnka nad horným okrajom vpravo (lúče končia nad hranicou horného pásu)
-        let (sx, pz) = (w * 0.86, bod(k, w * 0.86, 6.0));
+        let (sx, pz) = (w * 0.86, bod(k, w * 0.86, oy + 6.0));
         let zm = |f: Farba, a: f32| zmiesaj(pz, f, (a * kr) as u8);
-        slnko(k, sx, 1.0, 11.0, 12, zm(o.zlta, 230.0), zm(o.oranzova, 200.0));
+        slnko(k, sx, oy + 1.0, 11.0, 12, zm(o.zlta, 230.0), zm(o.oranzova, 200.0));
     }
     let mut n = Nahoda(seme_ramu(v) ^ 0x9E37_79B9);
-    for (i, (d, x, y, sz, a)) in miesta_ramu(w, h, seme_ramu(v)).into_iter().enumerate() {
+    for (i, (d, x, y, sz, a)) in miesta_ramu(w, h, okraje, seme_ramu(v)).into_iter().enumerate() {
         let pz = bod(k, x, y);
         let zm = |f: Farba, sila: f32| zmiesaj(pz, f, (235.0 * sila * a * kr).round().min(255.0) as u8);
         let c = trieda(d);
@@ -799,25 +817,27 @@ pub fn ram(k: &mut Kreslic, t: &Tema) {
         }
     }
     match v {
-        Vyzdoba::Jar | Vyzdoba::Mdz | Vyzdoba::VelkaNoc => trava(k, t, &o),
-        Vyzdoba::Leto => more(k, t, &o),
-        Vyzdoba::Jesen => kopa_listia(k, t, &o),
-        Vyzdoba::Valentin => girlanda(k, t, &o),
+        Vyzdoba::Jar | Vyzdoba::Mdz | Vyzdoba::VelkaNoc => trava(k, t, &o, oy),
+        Vyzdoba::Leto => more(k, t, &o, oy),
+        Vyzdoba::Jesen => kopa_listia(k, t, &o, oy),
+        Vyzdoba::Valentin => girlanda(k, t, &o, oy),
         Vyzdoba::Ziadna | Vyzdoba::Zima | Vyzdoba::Vianoce => {}
     }
 }
 
 /// **Cencúle a mráz** pri hornom okraji (Zimná orchidea): inovať 2 body a cencúle dĺžky 5–18 bodov – všetko nad
 /// hranicou horného pásu.
-fn cencule(k: &mut Kreslic, t: &Tema) {
+fn cencule(k: &mut Kreslic, t: &Tema, oy: f32) {
     let o = Ozdoby::pre(t);
     let m = k.mierka;
     let w = k.p.sirka as f32 / m;
     let a = o.krytie_snehu as f32;
-    // inovať: 2 body pri hornom okraji
-    let (pw, riadkov) = (k.p.sirka, ((2.0 * m).ceil() as usize).min(k.p.vyska));
+    // inovať: 2 body pri hornom okraji viditeľného obrazu (H208: pod orezaním televízora)
+    let od = ((oy * m).round() as usize).min(k.p.vyska);
+    let (pw, riadkov) = (k.p.sirka, ((2.0 * m).ceil() as usize).min(k.p.vyska - od));
     for py in 0..riadkov {
         let sila = (a * (1.0 - py as f32 / riadkov as f32 * 0.5)) as u8;
+        let py = py + od;
         for px in 0..pw {
             let i = py * pw + px;
             k.p.body[i] = zmiesaj(k.p.body[i], o.sneh, sila);
@@ -827,19 +847,19 @@ fn cencule(k: &mut Kreslic, t: &Tema) {
     let mut x = 6.0 + n.medzi(0.0, 20.0);
     while x < w - 6.0 {
         let (l, sirka) = (n.medzi(5.0, 18.0), n.medzi(3.0, 6.0));
-        let pz = bod(k, x, 8.0);
+        let pz = bod(k, x, oy + 8.0);
         let f = zmiesaj(pz, o.sneh, (a * n.medzi(0.9, 1.3)).min(230.0) as u8);
         let lem = zmiesaj(pz, if t.tmava { 0xFFFFFF } else { o.sneh }, (a * 1.4).min(240.0) as u8);
-        cencul(k, x, 0.0, l, sirka, f, lem);
+        cencul(k, x, oy, l, sirka, f, lem);
         x += n.medzi(18.0, 46.0);
     }
 }
 
 /// **Tráva** pri spodnom okraji (jar, MDŽ, Veľká noc): steblá 5–20 bodov (pod hranicou spodného pásu) a v nej
 /// kvietky (jar), tulipány (MDŽ) alebo kraslice (Veľká noc).
-fn trava(k: &mut Kreslic, t: &Tema, o: &Ozdoby) {
+fn trava(k: &mut Kreslic, t: &Tema, o: &Ozdoby, oy: f32) {
     let m = k.mierka;
-    let (w, h) = (k.p.sirka as f32 / m, k.p.vyska as f32 / m);
+    let (w, h) = (k.p.sirka as f32 / m, k.p.vyska as f32 / m - oy);
     let kr = if je_polnoc(t) { 0.7 } else { 1.0 };
     let mut n = Nahoda(0x7EA_2026 ^ t.vyzdoba as u32);
     let zelene = [o.zelena, o.ihlicie, zmiesaj(o.zelena, o.zlta, 50)];
@@ -890,10 +910,10 @@ fn trava(k: &mut Kreslic, t: &Tema, o: &Ozdoby) {
 
 /// **More** pri spodnom okraji (leto): zadná vlna (modrá) a predná (tyrkysová) so svetlou penou – po stĺpcoch
 /// obrazových bodov s vyhladeným vrcholom; najvyššia vlna 21 bodov nad spodkom.
-fn more(k: &mut Kreslic, t: &Tema, o: &Ozdoby) {
+fn more(k: &mut Kreslic, t: &Tema, o: &Ozdoby, oy: f32) {
     use std::f32::consts::TAU;
     let m = k.mierka;
-    let h = k.p.vyska as f32 / m;
+    let h = k.p.vyska as f32 / m - oy;
     let (pw, ph) = (k.p.sirka, k.p.vyska);
     let kr = if je_polnoc(t) { 0.7 } else { 1.0 };
     let pena = if t.tmava { 0xFFFFFF } else { o.sneh };
@@ -929,10 +949,10 @@ fn more(k: &mut Kreslic, t: &Tema, o: &Ozdoby) {
 
 /// **Kopa lístia** pri spodnom okraji (jeseň): mäkký val 4–16 bodov a na ňom lístky (vrch najviac 22 bodov nad
 /// spodkom).
-fn kopa_listia(k: &mut Kreslic, t: &Tema, o: &Ozdoby) {
+fn kopa_listia(k: &mut Kreslic, t: &Tema, o: &Ozdoby, oy: f32) {
     use std::f32::consts::TAU;
     let m = k.mierka;
-    let (w, h) = (k.p.sirka as f32 / m, k.p.vyska as f32 / m);
+    let (w, h) = (k.p.sirka as f32 / m, k.p.vyska as f32 / m - oy);
     let (pw, ph) = (k.p.sirka, k.p.vyska);
     let kr = if je_polnoc(t) { 0.7 } else { 1.0 };
     let val = |x: f32| 10.0 + 4.0 * (TAU * x / 430.0 + 0.4).sin() + 2.0 * (TAU * x / 150.0 + 1.7).sin();
@@ -965,9 +985,9 @@ fn kopa_listia(k: &mut Kreslic, t: &Tema, o: &Ozdoby) {
 
 /// **Girlanda srdiečok** pri spodnom okraji (Valentín): šnúra prevesená medzi kolíkmi (každých 160 bodov) a na nej
 /// srdiečka.
-fn girlanda(k: &mut Kreslic, t: &Tema, o: &Ozdoby) {
+fn girlanda(k: &mut Kreslic, t: &Tema, o: &Ozdoby, oy: f32) {
     let m = k.mierka;
-    let (w, h) = (k.p.sirka as f32 / m, k.p.vyska as f32 / m);
+    let (w, h) = (k.p.sirka as f32 / m, k.p.vyska as f32 / m - oy);
     let kr = if je_polnoc(t) { 0.7 } else { 1.0 };
     let snura = |x: f32| {
         let u = (x / 160.0).fract();
@@ -1317,21 +1337,29 @@ mod skusky {
     #[test]
     fn rozmiestnenie_je_pevne_a_v_pasoch() {
         let (w, h) = (1920.0, 1080.0);
-        let a = vlocky_ramu(w, h);
-        assert_eq!(a, vlocky_ramu(w, h));
-        assert!(a.len() > 40, "vločiek {}", a.len());
-        let p = PasyRamu::pre(w, h);
-        assert_eq!((p.vlavo, p.hore, p.dole), (44.0, 24.0, 1056.0));
-        for (_, x, y, s, _) in &a {
-            let r = s / 2.0 + 1.0;
-            let v_pase = x + r <= p.vlavo || x - r >= p.vpravo || y + r <= p.hore;
-            assert!(
-                v_pase && *x - r >= 0.0 && *x + r <= w && *y - r >= 0.0 && *y + r <= p.dole,
-                "({x}, {y}) {s}"
-            );
-        }
-        for x in 0..1920 {
-            assert!(h - vyska_zaveja(x as f32) >= p.dole, "závej v {x}");
+        // H208: bez orezania televízora, s orezaním ako do H208 (EDID „vždy“) a s kalibrovaným orezaním
+        for (okraje, pasy) in [
+            (OkrajeTv::ZIADNE, (16.0, 16.0, 1056.0)),
+            (OkrajeTv::standardne(w), (52.0, 32.0, 1040.0)),
+            (OkrajeTv { x: 48, y: 28 }, (64.0, 44.0, 1028.0)),
+        ] {
+            let a = vlocky_ramu(w, h, okraje);
+            assert_eq!(a, vlocky_ramu(w, h, okraje));
+            assert!(a.len() > 30, "vločiek {} pri {okraje:?}", a.len());
+            let p = PasyRamu::pre(w, h, okraje);
+            assert_eq!((p.vlavo, p.hore, p.dole), pasy);
+            let (ox, oy) = (okraje.x as f32, okraje.y as f32);
+            for (_, x, y, s, _) in &a {
+                let r = s / 2.0 + 1.0;
+                let v_pase = x + r <= p.vlavo || x - r >= p.vpravo || y + r <= p.hore;
+                assert!(
+                    v_pase && *x - r >= ox && *x + r <= w - ox && *y - r >= oy && *y + r <= p.dole,
+                    "({x}, {y}) {s} pri {okraje:?}"
+                );
+            }
+            for x in 0..1920 {
+                assert!(h - oy - vyska_zaveja(x as f32) >= p.dole, "závej v {x} pri {okraje:?}");
+            }
         }
     }
 

@@ -28,7 +28,7 @@ use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, Zadani
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_AKCIA_Y, tucny};
+use orchidea_vzhlad::miery::{Rez, StupnicaTv, tucny};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -508,9 +508,9 @@ impl ZivaTv {
         let w = pravy(&self.stupnica) - x - r(prvky_tv::SIRKA_POSUVNIKA + 16.0);
         // H116: nadpis ako nadpis stĺpca kategórií (rovnaká účarie), meno a relácie rezom názvu karty
         let (nv, mv) = (rez_nadpisu(st).velkost, rez_mena(st).velkost);
-        let nadpis_z = TV_AKCIA_Y + r(18.0) + HORE * nv - nv * 0.3;
+        let nadpis_z = st.akcia_y() + r(18.0) + HORE * nv - nv * 0.3;
         let y = nadpis_z - DOLE * nv + r(16.0) + 12.0;
-        let dalej_z = H - TV_AKCIA_Y + DOLE * mv;
+        let dalej_z = H - st.akcia_y() + DOLE * mv;
         let dole = dalej_z - HORE * mv - r(10.0);
         // H202 (vlastník 10. 12. 19:14: „stanice v 2 stĺpcoch; pri súčasnom písme vojde aj názov práve
         // vysielaného programu“): Mriežka = karty v dvoch stĺpcoch – logo 2 : 1, číslo a meno, pod nimi názov práve
@@ -1657,7 +1657,7 @@ fn podklad(
     // H120: podklad do pamäte vždy celý (pri čiastočnom kreslení s orezaním by inak ostal nedokreslený)
     let orez = k.orez();
     k.nastav_orez(None);
-    prvky_tv::pozadie_domova(k, v.tema, PozadieDomova::Farebne, None);
+    prvky_tv::pozadie_domova(k, v.tema, PozadieDomova::Farebne, None, s.kluc_podlozky().0.okraje);
     s.kresli_podlozku(k, v);
     if let Some(m) = menu {
         m.kresli_podlozky(k, v);
@@ -1805,7 +1805,7 @@ impl ZivaTv {
     /// Obdĺžnik mriežky plagátov – od mriežky staníc po spodný okraj bezpečnej plochy.
     fn obdlznik_vod(&self) -> Obdlznik {
         let m = self.mriezka();
-        Obdlznik::novy(m.x, m.y, m.w, (H - TV_AKCIA_Y - m.y).max(1.0))
+        Obdlznik::novy(m.x, m.y, m.w, (H - self.stupnica.akcia_y() - m.y).max(1.0))
     }
 
     /// Položky stĺpca kategórií v jazyku `j` (stanice alebo VOD).

@@ -19,7 +19,7 @@ use crate::udalosti::{Kluc, Mys};
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_AKCIA_Y, TV_OKRAJ_X, TV_ZAMERANE_ZVACSENIE};
+use orchidea_vzhlad::miery::{StupnicaTv, TV_ZAMERANE_ZVACSENIE};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const H: f32 = 1080.0;
@@ -199,8 +199,8 @@ impl ZoznamyS3 {
             zameranie: ZameranieZoznamov::Novy,
             prvy_rad: 0,
             tahanie: false,
-            roz: Self::rozloz(&st, TV_OKRAJ_X),
-            lavy: TV_OKRAJ_X,
+            roz: Self::rozloz(&st, st.okraj_x()),
+            lavy: st.okraj_x(),
             aktivny: true,
             casti: Vec::new(),
         }
@@ -232,7 +232,7 @@ impl ZoznamyS3 {
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
         // rovnaký okraj: obraz aj verzia ostanú (hostiteľ ho volá po každej zmene obrazovky – F 7490904498)
-        let x = x.max(TV_OKRAJ_X);
+        let x = x.max(self.stupnica.okraj_x());
         if x == self.lavy {
             return;
         }
@@ -244,7 +244,7 @@ impl ZoznamyS3 {
 
     fn rozloz(st: &StupnicaTv, lavy: f32) -> Rozlozenie {
         let r = |b: f32| st.rozmer(b);
-        let nadpis_y = TV_AKCIA_Y;
+        let nadpis_y = st.akcia_y();
         let nadpis_h = st.nadpis.velkost * (HORE - DOLE);
         let popis_h = rozstup_riadkov(st.text);
         // tlačidlo vpravo hore, na výšku nadpisu
@@ -270,7 +270,7 @@ impl ZoznamyS3 {
                 + rozstup_riadkov(st.rok_karty())
                 + 2.0 * r(OKRAJ_KARTY),
         );
-        let mriezka = Obdlznik::novy(lavy, y0, sirka, H - TV_AKCIA_Y - y0);
+        let mriezka = Obdlznik::novy(lavy, y0, sirka, H - st.akcia_y() - y0);
         let posuvnik = Obdlznik::novy(crate::s3::kniznica::pravy(st) - pw, y0, pw, mriezka.h);
         Rozlozenie { mriezka, stlpcov, karta_w, karta_h, g, tlacidlo, posuvnik }
     }
@@ -613,7 +613,7 @@ impl ZoznamyS3 {
     fn kresli_s_do(&self, k: &mut Kreslic, v: &Vzhlad, oblast: Option<&[Obdlznik]>) {
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let t = v.tema;
-        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None, self.stupnica.okraje);
         if dnu(self.oblast_hlavicky()) {
             self.kresli_hlavicku(k, v);
         }
@@ -628,8 +628,8 @@ impl ZoznamyS3 {
         let tl = self.tlacidlo(k, j);
         let sirka_nadpisu = tl.x - r(32.0) - self.lavy;
         let nadpis = skrat(k, texty::text(j, "s3.zoznamy.nadpis"), sirka_nadpisu, st.nadpis);
-        k.text(&nadpis, self.lavy, TV_AKCIA_Y + HORE * st.nadpis.velkost, st.nadpis, t.text);
-        let zp = TV_AKCIA_Y + st.nadpis.velkost * (HORE - DOLE) + r(12.0) + HORE * st.text.velkost;
+        k.text(&nadpis, self.lavy, st.akcia_y() + HORE * st.nadpis.velkost, st.nadpis, t.text);
+        let zp = st.akcia_y() + st.nadpis.velkost * (HORE - DOLE) + r(12.0) + HORE * st.text.velkost;
         let popis = skrat(
             k,
             texty::text(j, "s3.zoznamy.popis"),

@@ -17,7 +17,7 @@ use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_AKCIA_Y};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova, rozstup_riadkov};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -156,10 +156,10 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     let dva_stlpce = st.mierka <= MIERKA_RIADKOV;
     // H116 (vlastník 8. 12.: „nevyužité pásy vľavo a vpravo“): po bezpečnú plochu akcie (3,5 %) ako knižnica S3
     let (x0, x1) = (st.akcia_x(), st.sirka_plochy - st.akcia_x());
-    let zalozky_y = TV_AKCIA_Y;
+    let zalozky_y = st.akcia_y();
     let zalozky_h = r(64.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(16.0));
     let hore = zalozky_y + zalozky_h + r(28.0);
-    let dole = H - TV_AKCIA_Y;
+    let dole = H - st.akcia_y();
     // H116: stĺpec kategórií o 1/3 užší a s písmom o 1/3 menším (ako stĺpec kategórií Živej TV)
     let sirka_kat = if dva_stlpce { r(254.0) } else { x1 - x0 };
     let kategorie = Obdlznik::novy(x0, hore, sirka_kat, dole - hore);
@@ -926,7 +926,7 @@ impl KniznicaVod {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
-        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None, st.okraje);
         // záložky: vybraná s pásikom pod textom, zameraná s akcentovou výplňou a rámikom
         let zal = self.zalozky(k, j);
         let v_zalozkach = self.oblast_zaloziek().is_some_and(dnu);
@@ -972,9 +972,9 @@ impl KniznicaVod {
             && self.aktivna_kategoria() != PolozkaKategorii::Hladat
             && dnu(Obdlznik::novy(
                 0.0,
-                H - TV_AKCIA_Y - 2.0 * st.text.velkost,
+                H - st.akcia_y() - 2.0 * st.text.velkost,
                 self.stupnica.sirka_plochy,
-                2.0 * st.text.velkost + TV_AKCIA_Y,
+                2.0 * st.text.velkost + st.akcia_y(),
             ))
         {
             // jeden stĺpec: hlásenie pod kategóriami
@@ -982,7 +982,7 @@ impl KniznicaVod {
             k.text(
                 &h,
                 self.stupnica.akcia_x(),
-                H - TV_AKCIA_Y + DOLE * st.text.velkost,
+                H - st.akcia_y() + DOLE * st.text.velkost,
                 st.text,
                 t.text_druhy,
             );
@@ -1044,7 +1044,7 @@ impl KniznicaVod {
         for i in self.viditelne_indexy() {
             let o = self.karta(i);
             let cely = i / n < self.prvy_rad + vidno;
-            if !cely && o.y > H - TV_AKCIA_Y {
+            if !cely && o.y > H - st.akcia_y() {
                 continue;
             }
             if !dnu(self.kresba_karty(i, cely && self.zona == ZonaVod::Mriezka && i == self.polozka_i)) {

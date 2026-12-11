@@ -9,7 +9,7 @@ use crate::navigacia::{self, Obdlznik, Smer};
 use crate::udalosti::{Akcia, DruhZdroja, Kluc, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{self, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{self, StupnicaTv};
 use orchidea_vzhlad::prvky_tv::rez_hodin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -34,9 +34,10 @@ pub enum PrvokDomova {
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
-/// Panely Mozaiky: Aplikácie, Dnes, Počasie, Pokračovať, Zdroje, Systém (`vzhlad::miery::panely_mozaiky`).
-pub fn panely() -> [Obdlznik; 6] {
-    miery::panely_mozaiky().map(|(x, y, w, h)| Obdlznik::novy(x, y, w, h))
+/// Panely Mozaiky: Aplikácie, Dnes, Počasie, Pokračovať, Zdroje, Systém (`vzhlad::miery::panely_mozaiky`) –
+/// H208: na hranici plochy akcie stupnice `st` (orezanie televízora).
+pub fn panely(st: &StupnicaTv) -> [Obdlznik; 6] {
+    miery::panely_mozaiky(st).map(|(x, y, w, h)| Obdlznik::novy(x, y, w, h))
 }
 
 /// Veľkosť ikony aplikácie na Domove (body).
@@ -45,8 +46,8 @@ pub const IKONA_APLIKACIE: f32 = 128.0;
 /// Ikona aplikácie č. `i` (0–7, dva rady po štyroch) v paneli Aplikácie a šírka jej bunky (pre popis). Rozostup
 /// radov 100 bodov (pôvodne 88): pod menom sa zmestí podnázov „IPTV“ Živej TV aj na TV 43″ pri bežnom písme
 /// (vlastník 9. 12., H161) bez dotyku rámika zameranej dlaždice pod ňou.
-pub fn bunka_aplikacie(i: usize) -> (Obdlznik, f32) {
-    let ap = panely()[0];
+pub fn bunka_aplikacie(st: &StupnicaTv, i: usize) -> (Obdlznik, f32) {
+    let ap = panely(st)[0];
     let bunka = (ap.w - 64.0) / 4.0;
     let (r, c) = (i / 4, i % 4);
     let x = ap.x + 32.0 + c as f32 * bunka + (bunka - IKONA_APLIKACIE) / 2.0;
@@ -55,8 +56,8 @@ pub fn bunka_aplikacie(i: usize) -> (Obdlznik, f32) {
 }
 
 /// Karty Pokračovať: veľká a dve menšie.
-pub fn karty_pokracovania() -> [Obdlznik; 3] {
-    let pk = panely()[3];
+pub fn karty_pokracovania(st: &StupnicaTv) -> [Obdlznik; 3] {
+    let pk = panely(st)[3];
     let (vw, vh) = (532.0, 300.0);
     let vy = pk.y + 92.0;
     let (mw, mh) = (pk.w - 64.0 - vw - 32.0, (vh - 24.0) / 2.0);
@@ -80,8 +81,8 @@ pub const SIRKA_POLOZKY_VEDLA: f32 = 340.0;
 
 /// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje (USB kľúč, Karta / Stiahnuté). Druhý stĺpec je ďalej
 /// vpravo, aby sa rámik zameranej položky nedotkol susednej ikony (vlastník 6. 12. na 02).
-pub fn polozka_zdroja(i: usize) -> Obdlznik {
-    polozka_v_paneli(panely()[4], i, 340.0)
+pub fn polozka_zdroja(st: &StupnicaTv, i: usize) -> Obdlznik {
+    polozka_v_paneli(panely(st)[4], i, 340.0)
 }
 
 /// Položky Systému: Nastavenia, Stav krabičky, Aktualizácie.
@@ -89,18 +90,18 @@ pub const POLOZKY_SYSTEMU: [Aplikacia; 3] =
     [Aplikacia::Nastavenia, Aplikacia::StavKrabicky, Aplikacia::Aktualizacie];
 
 /// Položka Systému č. `i`.
-pub fn polozka_systemu(i: usize) -> Obdlznik {
-    polozka_v_paneli(panely()[5], i, 292.0)
+pub fn polozka_systemu(st: &StupnicaTv, i: usize) -> Obdlznik {
+    polozka_v_paneli(panely(st)[5], i, 292.0)
 }
 
 /// Vypnúť – samostatne vpravo hore v paneli Systém (ďaleko od Aktualizácií); obsah sa zarovná vpravo.
-pub fn tlacidlo_vypnut() -> Obdlznik {
-    let sy = panely()[5];
+pub fn tlacidlo_vypnut(st: &StupnicaTv) -> Obdlznik {
+    let sy = panely(st)[5];
     Obdlznik::novy(sy.x + sy.w - 32.0 - 200.0, sy.y + 26.0, 200.0, 40.0)
 }
 
-/// Prvky Domova a ich polohy pre údaje `u` (bežná veľkosť písma).
-pub fn rozlozenie(u: &UdajeDomova) -> Vec<(PrvokDomova, Obdlznik)> {
+/// Prvky Domova a ich polohy pre údaje `u` (bežná veľkosť písma) a stupnicu `st` (H208: orezanie televízora).
+pub fn rozlozenie(u: &UdajeDomova, st: &StupnicaTv) -> Vec<(PrvokDomova, Obdlznik)> {
     let mut v = Vec::new();
     // Aplikácie: 2 rady po 4 bunkách – najviac 6 aplikácií, potom „Všetky“ a „Pridať modul“
     let mut bunky: Vec<PrvokDomova> =
@@ -108,22 +109,22 @@ pub fn rozlozenie(u: &UdajeDomova) -> Vec<(PrvokDomova, Obdlznik)> {
     bunky.push(PrvokDomova::Aplikacia(Aplikacia::VsetkyAplikacie));
     bunky.push(PrvokDomova::PridatModul);
     for (i, p) in bunky.into_iter().enumerate() {
-        v.push((p, bunka_aplikacie(i).0));
+        v.push((p, bunka_aplikacie(st, i).0));
     }
-    v.push((PrvokDomova::Pocasie, panely()[2]));
-    for (i, k) in karty_pokracovania().iter().enumerate().take(u.pokracovanie.len()) {
+    v.push((PrvokDomova::Pocasie, panely(st)[2]));
+    for (i, k) in karty_pokracovania(st).iter().enumerate().take(u.pokracovanie.len()) {
         v.push((PrvokDomova::Pokracovat(i), *k));
     }
     // Zdroje 2 + 1 (len pripojené sa dajú otvoriť – nepripojené sú tlmené a preskočia sa)
     for (i, d) in DruhZdroja::VSETKY.iter().enumerate() {
         if u.zdroje.iter().any(|(z, pripojeny)| z == d && *pripojeny) {
-            v.push((PrvokDomova::Zdroj(*d), polozka_zdroja(i)));
+            v.push((PrvokDomova::Zdroj(*d), polozka_zdroja(st, i)));
         }
     }
     for (i, a) in POLOZKY_SYSTEMU.iter().enumerate() {
-        v.push((PrvokDomova::System(*a), polozka_systemu(i)));
+        v.push((PrvokDomova::System(*a), polozka_systemu(st, i)));
     }
-    v.push((PrvokDomova::System(Aplikacia::Vypnut), tlacidlo_vypnut()));
+    v.push((PrvokDomova::System(Aplikacia::Vypnut), tlacidlo_vypnut(st)));
     v
 }
 
@@ -218,7 +219,7 @@ impl Stavba {
 /// Rozloženie po radoch pre údaje `u` a stupnicu `st`.
 pub fn rozlozenie_riadkov(u: &UdajeDomova, st: &StupnicaTv) -> RozlozenieRiadkov {
     let r = |b: f32| st.rozmer(b);
-    let (xl, xp, yh) = (TV_OKRAJ_X, W - TV_OKRAJ_X, TV_OKRAJ_Y);
+    let (xl, xp, yh) = (st.okraj_x(), W - st.okraj_x(), st.okraj_y());
     let hodiny = rez_hodin(st, 1.5);
     let zaklad_hodin = yh + r(8.0) + hodiny.velkost;
     let sirka_hodin = Kreslic::novy(1.0, 1.0, 1.0, 0).sirka_cisel("00:00", hodiny);
@@ -385,7 +386,7 @@ impl Domov {
         let polozky: Vec<(PrvokDomova, Obdlznik, usize)> = match Usporiadanie::pre(&self.stupnica) {
             Usporiadanie::Mozaika => {
                 self.riadky = None;
-                rozlozenie(&self.udaje).into_iter().map(|(p, o)| (p, o, 0)).collect()
+                rozlozenie(&self.udaje, &self.stupnica).into_iter().map(|(p, o)| (p, o, 0)).collect()
             }
             Usporiadanie::Riadky => {
                 let r = rozlozenie_riadkov(&self.udaje, &self.stupnica);
@@ -462,13 +463,13 @@ impl Domov {
         let Some(r) = &self.riadky else { return 0.0 };
         let (horny, dolny) = r.riadky[self.strana[i].1];
         let koniec = r.riadky.last().map_or(0.0, |x| x.1);
-        let najviac = (koniec - (H - TV_OKRAJ_Y)).max(0.0);
+        let najviac = (koniec - (H - self.stupnica.okraj_y())).max(0.0);
         let mut p = self.posun;
-        if dolny - p > H - TV_OKRAJ_Y {
-            p = dolny - (H - TV_OKRAJ_Y);
+        if dolny - p > H - self.stupnica.okraj_y() {
+            p = dolny - (H - self.stupnica.okraj_y());
         }
-        if horny - p < TV_OKRAJ_Y {
-            p = horny - TV_OKRAJ_Y;
+        if horny - p < self.stupnica.okraj_y() {
+            p = horny - self.stupnica.okraj_y();
         }
         p.clamp(0.0, najviac)
     }
@@ -546,7 +547,7 @@ impl Domov {
             // po radoch má každá ikona popis pod sebou
             (_, Some(r)) => rozsah_ikony(o, r.bunka, popis),
             (PrvokDomova::Aplikacia(_) | PrvokDomova::PridatModul, None) => {
-                rozsah_ikony(o, bunka_aplikacie(0).1, popis)
+                rozsah_ikony(o, bunka_aplikacie(&self.stupnica, 0).1, popis)
             }
             // Vypnúť – obsah zarovnaný vpravo, dlhší preklad siaha doľava
             (PrvokDomova::System(Aplikacia::Vypnut), None) => {
@@ -595,7 +596,7 @@ impl Domov {
                 self.udaje.cas = cas;
                 self.udaje.datum = datum;
                 match &self.riadky {
-                    None => Akcia::Prekresli(panely()[1]),
+                    None => Akcia::Prekresli(panely(&self.stupnica)[1]),
                     // po radoch: hlavička, len keď je na obrazovke
                     Some(r) if self.posun == 0.0 => {
                         Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, r.riadky[0].1))
@@ -772,7 +773,7 @@ mod skusky {
         assert_eq!(d.usporiadanie(), Usporiadanie::Riadky);
         // zameranie na prvej karte Pokračovať – jej rad je celý na obrazovke
         let o = d.prvky()[d.zameranie].1;
-        assert!(o.y >= TV_OKRAJ_Y && o.y + o.h <= H - TV_OKRAJ_Y, "{o:?}");
+        assert!(o.y >= st.okraj_y() && o.y + o.h <= H - st.okraj_y(), "{o:?}");
         d.zamer(PrvokDomova::Pocasie);
         assert_eq!(d.posun(), 0.0);
         // šípkou nadol sa dá prejsť až na Vypnúť; obrazovka sa cestou posunie a zameraný prvok je vždy celý viditeľný
@@ -780,7 +781,7 @@ mod skusky {
         for _ in 0..40 {
             let a = stlac(&mut d, Kluc::Dole);
             let o = d.prvky()[d.zameranie].1;
-            assert!(o.y >= TV_OKRAJ_Y && o.y + o.h <= H - TV_OKRAJ_Y, "{:?} {o:?}", d.zamerany());
+            assert!(o.y >= st.okraj_y() && o.y + o.h <= H - st.okraj_y(), "{:?} {o:?}", d.zamerany());
             if a == Akcia::Nic {
                 break;
             }

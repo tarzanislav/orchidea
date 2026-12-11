@@ -666,6 +666,34 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.skupina.setric", "Spořič obrazovky", "Šetrič obrazovky", "Screen saver"),
     // H174, H201: vzhľad podľa ročného obdobia a sviatku (tradičný pojem, tvorivé meno v zátvorke)
     ("nastavenia.vzhlad", "Vzhled", "Vzhľad", "Look"),
+    // H208: okraje obrazu TV (orezanie – overscan) a ich kalibrácia
+    ("nastavenia.okraje_tv", "Přizpůsobit okraje TV", "Prispôsobiť okraje TV", "Adjust TV edges"),
+    ("nastavenia.okraje.automaticky", "Automaticky", "Automaticky", "Automatic"),
+    ("nastavenia.okraje.nadpis", "Okraje obrazu TV", "Okraje obrazu TV", "TV picture edges"),
+    (
+        "nastavenia.okraje.navod",
+        "Posuňte šipkami rámeček přesně na okraj obrazu: musí být vidět celý a mezi ním a okrajem nesmí zůstat mezera.",
+        "Posuňte šípkami rámik presne na okraj obrazu: musí byť vidieť celý a medzi ním a okrajom nesmie ostať medzera.",
+        "Use the arrows to move the frame exactly to the edge of the picture: it must be fully visible, with no gap to the edge.",
+    ),
+    (
+        "nastavenia.okraje.sipky",
+        "Šipka vpravo – širší, vlevo – užší, nahoru – vyšší, dolů – nižší.",
+        "Šípka vpravo – širší, vľavo – užší, hore – vyšší, dole – nižší.",
+        "Right arrow – wider, left – narrower, up – taller, down – shorter.",
+    ),
+    (
+        "nastavenia.okraje.hodnoty",
+        "Okraj: vodorovně {x}, svisle {y} bodů",
+        "Okraj: vodorovne {x}, zvisle {y} bodov",
+        "Edge: horizontal {x}, vertical {y} points",
+    ),
+    (
+        "nastavenia.okraje.klavesy",
+        "OK – uložit · Zpět – zrušit · 0 – automaticky podle TV",
+        "OK – uložiť · Späť – zrušiť · 0 – automaticky podľa TV",
+        "OK – save · Back – cancel · 0 – automatic from the TV",
+    ),
     (
         "nastavenia.vzhlad.automaticky",
         "Automaticky (podle období)",

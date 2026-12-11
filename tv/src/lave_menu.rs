@@ -37,7 +37,7 @@ use crate::udalosti::{Kluc, Mys};
 use orchidea_pismo::{DOLE, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TUCNE_MENU, TV_AKCIA_Y, tucny};
+use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TUCNE_MENU, tucny};
 use orchidea_vzhlad::prvky_tv;
 
 const H: f32 = 1080.0;
@@ -216,7 +216,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         let skupin = self.pocet_skupin() as f32;
         let n = self.polozky.len() as f32 + 1.0;
         let pevne = 2.0 * r(10.0) + (skupin - 1.0) * (r(28.0) + 2.0 * r(10.0)) + (n - 2.0).max(0.0) * r(4.0);
-        (H - 2.0 * TV_AKCIA_Y - pevne) / n
+        (H - 2.0 * self.stupnica.akcia_y() - pevne) / n
     }
 
     /// **H170:** písmo textov menu ([`PismoMenu`]) – šírka pásu a výška položiek sa prepočítajú.
@@ -362,7 +362,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         let n = self.polozky.len() as f32 + 1.0;
         let medzier =
             self.pocet_skupin() as f32 * r(28.0) + n * r(4.0) + 2.0 * r(10.0) * self.pocet_skupin() as f32;
-        let miesto = H - 2.0 * TV_AKCIA_Y - medzier;
+        let miesto = H - 2.0 * self.stupnica.akcia_y() - medzier;
         (text + r(28.0)).min(miesto / n).max(text + r(6.0))
     }
 
@@ -501,7 +501,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         let dolne_od = self.polozky.iter().position(|p| p.dole).unwrap_or(self.polozky.len());
         if i < dolne_od {
             // horné skupiny zhora (H121: podpoložka má vlastnú výšku)
-            let mut y = TV_AKCIA_Y + okraj;
+            let mut y = self.stupnica.akcia_y() + okraj;
             for j in 0..i {
                 y += self.vyska(j) + medzera;
                 if self.polozky[j + 1].skupina != self.polozky[j].skupina {
@@ -511,7 +511,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             Obdlznik::novy(self.x(), y, w, self.vyska(i))
         } else {
             // dolná skupina a prepínač zdola
-            let mut y = H - TV_AKCIA_Y - okraj - h;
+            let mut y = H - self.stupnica.akcia_y() - okraj - h;
             for j in i..self.polozky.len() {
                 y -= self.vyska(j) + medzera;
             }
@@ -795,7 +795,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             let bh = rez.velkost * (1.0 - 2.0 * DOLE) + r(20.0);
             let bw = k.sirka(txt, rez) + 2.0 * r(18.0);
             let bx = o.x + o.w + r(10.0) + r(18.0);
-            let by = (o.y + (o.h - bh) / 2.0).clamp(TV_AKCIA_Y, H - TV_AKCIA_Y - bh);
+            let by = (o.y + (o.h - bh) / 2.0).clamp(st.akcia_y(), H - st.akcia_y() - bh);
             k.tien(bx, by, bw, bh, bh / 2.0, 16.0, t.tien.max(4));
             k.obdlznik(bx, by, bw, bh, bh / 2.0, t.plocha_vyssia);
             k.lem_svetla(bx, by, bw, bh, bh / 2.0, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });

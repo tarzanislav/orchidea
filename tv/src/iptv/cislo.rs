@@ -18,7 +18,7 @@ use crate::s3::Plagat;
 use crate::texty;
 use orchidea_pismo::{DOLE, HORE};
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, tucny};
+use orchidea_vzhlad::miery::{StupnicaTv, tucny};
 
 const W: f32 = 1920.0;
 
@@ -57,14 +57,14 @@ fn rozloz(st: &StupnicaTv, k: &Kreslic, c: &RozpisaneCislo, j: texty::Jazyk) -> 
     let r = |b: f32| st.rozmer(b);
     let meno = c.meno.clone().unwrap_or_else(|| texty::text(j, "iptv.cislo.nie_je").to_string());
     // šírka: najviac polovica bezpečnej plochy; číslo vždy celé, meno sa skráti
-    let max = (W - 2.0 * TV_OKRAJ_X) / 2.0;
+    let max = (W - 2.0 * st.okraj_x()) / 2.0;
     let cislo_w = k.sirka(&"8".repeat(NAJVIAC_CISLIC as usize + 1), st.titul);
     let meno = crate::s3::detail::skrat(k, &meno, max - 2.0 * r(28.0), st.text);
     let w = (cislo_w.max(k.sirka(&meno, st.text)) + 2.0 * r(28.0)).min(max);
-    let zakladna_cisla = TV_OKRAJ_Y + r(16.0) + HORE * st.titul.velkost;
+    let zakladna_cisla = st.okraj_y() + r(16.0) + HORE * st.titul.velkost;
     let zakladna_mena = zakladna_cisla - DOLE * st.titul.velkost + r(12.0) + HORE * st.text.velkost;
-    let h = zakladna_mena - DOLE * st.text.velkost + r(18.0) - TV_OKRAJ_Y;
-    (Obdlznik::novy(W - TV_OKRAJ_X - w, TV_OKRAJ_Y, w, h), zakladna_cisla, zakladna_mena, meno)
+    let h = zakladna_mena - DOLE * st.text.velkost + r(18.0) - st.okraj_y();
+    (Obdlznik::novy(W - st.okraj_x() - w, st.okraj_y(), w, h), zakladna_cisla, zakladna_mena, meno)
 }
 
 /// Oblasť panela (s rezervou na tieň); `None` = nič.
@@ -125,14 +125,14 @@ fn rozloz_stanicu(
     let (rh, rr) = (tucny(st.text), st.popis);
     let pad = r(16.0);
     // výška textu: hlavný riadok a (ak je) relácia pod ním
-    let z1 = TV_OKRAJ_Y + pad + HORE * rh.velkost;
+    let z1 = st.okraj_y() + pad + HORE * rh.velkost;
     let z2 = z1 - DOLE * rh.velkost + r(6.0) + HORE * rr.velkost;
     let spodok = if p.relacia.is_some() { z2 - DOLE * rr.velkost } else { z1 - DOLE * rh.velkost };
-    let vyska_textu = spodok - (TV_OKRAJ_Y + pad);
+    let vyska_textu = spodok - (st.okraj_y() + pad);
     // logo 2 : 1 vo výške textu (najviac `LOGO_PANELA`)
     let lh = vyska_textu.min(LOGO_PANELA.1 as f32).max(r(32.0));
     let lw = lh * 2.0;
-    let max = (W - 2.0 * TV_OKRAJ_X) / 2.0;
+    let max = (W - 2.0 * st.okraj_x()) / 2.0;
     let logo_w = if p.logo.is_some() { lw + r(16.0) } else { 0.0 };
     let volne = max - 2.0 * pad - logo_w;
     let hlavny = crate::s3::detail::skrat(k, &p.text(), volne, rh);
@@ -140,13 +140,13 @@ fn rozloz_stanicu(
     let text_w = k.sirka(&hlavny, rh).max(relacia.as_ref().map_or(0.0, |t| k.sirka(t, rr)));
     let w = (2.0 * pad + logo_w + text_w).min(max);
     let h = 2.0 * pad + vyska_textu.max(lh);
-    let o = Obdlznik::novy(W - TV_OKRAJ_X - w, TV_OKRAJ_Y, w, h);
+    let o = Obdlznik::novy(W - st.okraj_x() - w, st.okraj_y(), w, h);
     // text zvislo v strede panela, keď je logo vyššie ako text
     let posun = ((lh - vyska_textu) / 2.0).max(0.0);
     let logo = p
         .logo
         .as_ref()
-        .map(|_| Obdlznik::novy(o.x + pad, TV_OKRAJ_Y + pad + ((vyska_textu - lh) / 2.0).max(0.0), lw, lh));
+        .map(|_| Obdlznik::novy(o.x + pad, st.okraj_y() + pad + ((vyska_textu - lh) / 2.0).max(0.0), lw, lh));
     (o, logo, z1 + posun, z2 + posun, hlavny, relacia)
 }
 

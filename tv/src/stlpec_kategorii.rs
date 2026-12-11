@@ -15,7 +15,7 @@ use crate::s3::detail::skrat;
 use crate::udalosti::{Kluc, Mys};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_AKCIA_Y, tucny};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, tucny};
 use orchidea_vzhlad::prvky_tv;
 
 const H: f32 = 1080.0;
@@ -179,7 +179,7 @@ impl StlpecKategorii {
     /// Účarie nadpisu.
     fn nadpis_z(&self) -> f32 {
         let v = self.stupnica.kategoria().velkost;
-        TV_AKCIA_Y + self.stupnica.rozmer(18.0) + HORE * v - v * 0.3
+        self.stupnica.akcia_y() + self.stupnica.rozmer(18.0) + HORE * v - v * 0.3
     }
 
     /// Horný okraj zoznamu.
@@ -189,7 +189,7 @@ impl StlpecKategorii {
 
     /// Počet riadkov, ktoré sa zmestia.
     pub fn viditelnych(&self) -> usize {
-        let miesto = H - TV_AKCIA_Y - self.stupnica.rozmer(12.0) - self.zoznam_y();
+        let miesto = H - self.stupnica.akcia_y() - self.stupnica.rozmer(12.0) - self.zoznam_y();
         ((miesto + self.stupnica.rozmer(4.0)) / self.krok()).floor().max(1.0) as usize
     }
 
@@ -335,7 +335,7 @@ impl StlpecKategorii {
     pub fn kresli_podlozku(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (t, st) = (v.tema, &self.stupnica);
         let r = |b: f32| st.rozmer(b);
-        let (y0, y1) = (TV_AKCIA_Y, H - TV_AKCIA_Y);
+        let (y0, y1) = (st.akcia_y(), H - st.akcia_y());
         let rk = R_VELKE + r(6.0);
         k.tien(self.x, y0, self.w, y1 - y0, rk, 18.0, t.tien.max(3));
         k.obdlznik(self.x, y0, self.w, y1 - y0, rk, zmiesaj(t.okolie, t.plocha, 210));

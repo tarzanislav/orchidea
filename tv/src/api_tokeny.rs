@@ -17,7 +17,7 @@ use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 use std::fmt;
 
@@ -111,7 +111,7 @@ struct RozlozenieSp {
 
 fn rozloz_sp(st: &StupnicaTv) -> RozlozenieSp {
     let r = |b: f32| st.rozmer(b);
-    let w = r(1200.0).min(W - 2.0 * TV_OKRAJ_X);
+    let w = r(1200.0).min(W - 2.0 * st.okraj_x());
     let p = r(48.0).min(56.0);
     let tlacidlo_h = r(72.0).max((HORE - DOLE) * st.text.velkost + r(16.0));
     let nadpis_h = (HORE - DOLE) * st.nadpis.velkost;
@@ -132,12 +132,12 @@ fn rozloz_sp(st: &StupnicaTv) -> RozlozenieSp {
             + r(24.0)
             + tlacidlo_h
     };
-    let dostupne = H - 2.0 * TV_OKRAJ_Y;
+    let dostupne = H - 2.0 * st.okraj_y();
     // dlaždice kódu 168 bodov pri referencii; keď sa nezmestia aspoň 120, kroky sú krátke (jeden riadok popisu)
     let kratke = pevne(false) + r(120.0) > dostupne;
     let kod_h = r(168.0).min(dostupne - pevne(kratke)).max(st.text.velkost * 2.0);
     let h = (pevne(kratke) + kod_h).min(dostupne);
-    let panel = Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(TV_OKRAJ_Y), w, h);
+    let panel = Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(st.okraj_y()), w, h);
     let x = panel.x + p;
     let vnutri = w - 2.0 * p;
     let nadpis = panel.y + p + HORE * st.nadpis.velkost;
@@ -264,7 +264,7 @@ impl ObrazovkaSparovania {
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         let pn = ro.panel;
         prvky_tv::panel(&mut k, t, pn.x, pn.y, pn.w, pn.h, None, st.text);
         let x = pn.x + ro.p;
@@ -580,8 +580,8 @@ impl ZadanieApi {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
-        let w = r(960.0).min(W - 2.0 * TV_OKRAJ_X);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
+        let w = r(960.0).min(W - 2.0 * st.okraj_x());
         let p = r(40.0).min(56.0);
         let h = 2.0 * p + (HORE - DOLE) * st.nadpis.velkost + r(32.0) + 2.0 * rozstup_riadkov(st.text);
         let (x, y) = ((W - w) / 2.0, (H - h) / 2.0);

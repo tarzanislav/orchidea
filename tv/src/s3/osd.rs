@@ -25,9 +25,7 @@ use lyra_s3::typy::{DruhUseku, Hratelnost, Plan, Usek};
 use orchidea_pismo::zmiesaj;
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, SmerPrechodu, zakladna_v_strede};
-use orchidea_vzhlad::miery::{
-    R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP,
-};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP};
 use orchidea_vzhlad::prvky_tv;
 
 const W: f32 = 1920.0;
@@ -493,7 +491,7 @@ impl OsdS3 {
         let sirka = |text: &dyn Fn(TlacidloOsd) -> bool| -> f32 {
             vsetky.iter().map(|&t| self.sirka_tlacidla(t, text(t)) + r(20.0)).sum::<f32>() - r(20.0)
         };
-        let miesto = W - 2.0 * TV_OKRAJ_X - 2.0 * p;
+        let miesto = W - 2.0 * st.okraj_x() - 2.0 * p;
         let vlavo = |t: TlacidloOsd| matches!(t, TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel);
         let (text_len_vlavo, dva_rady) = if sirka(&|_| true) <= miesto {
             (false, false)
@@ -505,9 +503,9 @@ impl OsdS3 {
         let rad_a_y = os_y + os_h + r(28.0);
         let tlacidla_y = if dva_rady { rad_a_y + tlacidla_h + r(20.0) } else { rad_a_y };
         let h = tlacidla_y + tlacidla_h + p;
-        let y0 = H - TV_OKRAJ_Y - h;
+        let y0 = H - st.okraj_y() - h;
         self.roz = Rozlozenie {
-            panel: Obdlznik::novy(TV_OKRAJ_X, y0, W - 2.0 * TV_OKRAJ_X, h),
+            panel: Obdlznik::novy(st.okraj_x(), y0, W - 2.0 * st.okraj_x(), h),
             p,
             nazov: y0 + nazov,
             podnazov: podnazov.map(|z| y0 + z),
@@ -642,14 +640,19 @@ impl OsdS3 {
         let n = self.pocet_v_zozname();
         let hlavicka = p + (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost + r(24.0);
         let vyska_riadku = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(28.0);
-        let h = (hlavicka + n as f32 * vyska_riadku + p).min(H - 2.0 * TV_OKRAJ_Y);
-        Obdlznik::novy(o.x + 8.0, H - TV_OKRAJ_Y - h, o.w - 16.0, h)
+        let h = (hlavicka + n as f32 * vyska_riadku + p).min(H - 2.0 * st.okraj_y());
+        Obdlznik::novy(o.x + 8.0, H - st.okraj_y() - h, o.w - 16.0, h)
     }
 
     fn oblast_zoznamu(&self) -> Obdlznik {
         let st = &self.stupnica;
-        let w = st.rozmer(720.0).min(W - 2.0 * TV_OKRAJ_X);
-        Obdlznik::novy(W - TV_OKRAJ_X - w - 8.0, TV_OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * TV_OKRAJ_Y + 16.0)
+        let w = st.rozmer(720.0).min(W - 2.0 * st.okraj_x());
+        Obdlznik::novy(
+            W - st.okraj_x() - w - 8.0,
+            st.okraj_y() - 8.0,
+            w + 16.0,
+            H - 2.0 * st.okraj_y() + 16.0,
+        )
     }
 
     /// H87: oblasť panela zoznamu stôp s okrajom (vyhladený okraj tvaru) – pri otvorení a zatvorení zoznamu sa

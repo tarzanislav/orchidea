@@ -273,7 +273,7 @@ pub fn obrazovka(t: &Tema, c: char, m: f32, st: &StupnicaTv, foto: &Obr) -> Kres
     let mut k = Kreslic::novy(W, H, m, t.okolie);
     match c {
         '2' => {
-            prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+            prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, OkrajeTv::ZIADNE);
             koncept_panorama(&mut k, t, st);
         }
         '3' => koncept_scena(&mut k, t, st, foto),

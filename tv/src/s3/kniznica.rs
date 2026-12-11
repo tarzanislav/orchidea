@@ -44,7 +44,7 @@ use lyra_s3::ziadosti::FilterPoloziek;
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_AKCIA_Y, TV_OKRAJ_X, tucny};
+use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, tucny};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -589,13 +589,13 @@ fn riadky_zhrnutia(k: &Kreslic, text: &str, w: f32, rez: Rez) -> Vec<String> {
 /// Hlavička knižnice (záložky, triedenie): `(y, výška)` – spoločné pre rozloženie a [`mriezka_kniznice`].
 fn hlavicka(st: &StupnicaTv) -> (f32, f32) {
     let r = |b: f32| st.rozmer(b);
-    (TV_AKCIA_Y, r(64.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(16.0)))
+    (st.akcia_y(), r(64.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(16.0)))
 }
 
 /// Mriežka plagátov knižnice bez klávesnice (Filmy, Seriály, tituly Mojich zoznamov) od ľavého okraja `x0`
 /// a hornej hrany `hore`; vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.).
 fn obdlznik_mriezky(st: &StupnicaTv, x0: f32, hore: f32) -> Obdlznik {
-    let dole = H - TV_AKCIA_Y;
+    let dole = H - st.akcia_y();
     Obdlznik::novy(x0, hore, pravy(st) - x0 - st.rozmer(prvky_tv::SIRKA_POSUVNIKA + 16.0), dole - hore)
 }
 
@@ -670,7 +670,7 @@ impl KniznicaS3 {
             verzia: crate::domov::nova_verzia(),
             stupnica: st,
             zalozka,
-            lavy: TV_OKRAJ_X,
+            lavy: st.okraj_x(),
             aktivny: true,
             casti: Vec::new(),
             triedenie: Triedenie::Pridane,
@@ -877,7 +877,7 @@ impl KniznicaS3 {
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
         // rovnaký okraj: obraz aj verzia ostanú (hostiteľ ho volá po každej zmene obrazovky – F 7490904498)
-        let x = x.max(TV_OKRAJ_X);
+        let x = x.max(self.stupnica.okraj_x());
         if x == self.lavy {
             return;
         }
@@ -1342,7 +1342,7 @@ impl KniznicaS3 {
             0.0
         };
         let hore = hlavicka_y + hlavicka_h + zhrnutie_h + r(32.0);
-        let dole = H - TV_AKCIA_Y;
+        let dole = H - st.akcia_y();
         let nic = Obdlznik::novy(0.0, 0.0, 0.0, 0.0);
         let (pole, tlacidlo, klav, klaves, klaves_mg, klaves_odstup, x0) = if self.zalozka == Zalozka::Hladat
         {
@@ -1504,7 +1504,7 @@ impl KniznicaS3 {
         // H181 D3: pod riadkami zhrnutia filtrov (Náhodný výber) – zhrnutie sa pri zaškrtávaní mení nad panelom
         let y = ro.hlavicka_y + ro.hlavicka_h + ro.zhrnutie_h + r(16.0);
         let rh = (HORE - DOLE) * st.text.velkost + r(28.0);
-        (Obdlznik::novy(pravy(&self.stupnica) - w, y, w, H - TV_AKCIA_Y - y), rh, r(24.0))
+        (Obdlznik::novy(pravy(&self.stupnica) - w, y, w, H - st.akcia_y() - y), rh, r(24.0))
     }
 
     /// Výška nadpisu panela.
@@ -2608,7 +2608,7 @@ impl KniznicaS3 {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
-        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None, st.okraje);
         if dnu(self.pas_hlavicky()) {
             self.kresli_hlavicku(k, v);
         }
@@ -2654,7 +2654,7 @@ impl KniznicaS3 {
                 stitky: [st_.first().map(|s| s.as_str()), st_.get(1).map(|s| s.as_str())],
                 tlmena: !p.dostupne,
             };
-            if !cely && o.y > H - TV_AKCIA_Y {
+            if !cely && o.y > H - st.akcia_y() {
                 continue;
             }
             let texty = texty_karty(st, stlpec.x, stlpec.w);

@@ -8,7 +8,7 @@ use crate::texty;
 use crate::udalosti::Kluc;
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{Rez, StupnicaTv};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const W: f32 = 1920.0;
@@ -66,7 +66,7 @@ const RIADKOV: usize = 4;
 fn rozloz(st: &StupnicaTv, sirka_tlacidla: f32) -> Rozlozenie {
     let r = |b: f32| st.rozmer(b);
     let p = r(40.0).min(56.0);
-    let w = r(1100.0).min(W - 2.0 * TV_OKRAJ_X);
+    let w = r(1100.0).min(W - 2.0 * st.okraj_x());
     let vnutri = w - 2.0 * p;
     let th = st.text.velkost + r(40.0);
     let g = r(20.0);
@@ -75,12 +75,12 @@ fn rozloz(st: &StupnicaTv, sirka_tlacidla: f32) -> Rozlozenie {
     let tl_h = if vedla { th } else { 3.0 * th + 2.0 * g };
     let pevne = p + st.nadpis.velkost - DOLE * st.nadpis.velkost + r(24.0) + r(16.0) + tl_h + p;
     // hlásenie: najviac RIADKOV, pri veľkom písme toľko, koľko sa zmestí do bezpečnej plochy
-    let volne = H - 2.0 * TV_OKRAJ_Y - pevne;
+    let volne = H - 2.0 * st.okraj_y() - pevne;
     let riadkov = ((volne + DOLE * st.text.velkost) / rozstup_riadkov(st.text))
         .floor()
         .clamp(1.0, RIADKOV as f32) as usize;
     let h = pevne + riadkov as f32 * rozstup_riadkov(st.text);
-    let panel = Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(TV_OKRAJ_Y), w, h);
+    let panel = Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(st.okraj_y()), w, h);
     let x = panel.x + p;
     let nadpis = panel.y + p + st.nadpis.velkost;
     let text = nadpis - DOLE * st.nadpis.velkost + r(24.0) + HORE * st.text.velkost;
@@ -162,7 +162,7 @@ impl ChybaIptv {
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
         let ro = self.rozlozenie(&k);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         let pn = ro.panel;
         prvky_tv::panel(&mut k, t, pn.x, pn.y, pn.w, pn.h, None, st.text);
         let x = pn.x + ro.p;
