@@ -79,6 +79,18 @@ pub const POLE_NOVEHO_ZOZNAMU: crate::zadanie::Pole = crate::zadanie::Pole {
     spat: "s3.spat_zrusit",
 };
 
+/// **H172b:** pole mena šablóny filtrov (Moje filtre) – spoločné zadanie textu ako pri novom zozname.
+pub const POLE_SABLONY: crate::zadanie::Pole = crate::zadanie::Pole {
+    nadpis: "s3.sablony.meno_nadpis",
+    navod: Some("s3.sablony.navod"),
+    napoveda: Some("s3.sablony.meno"),
+    klavesnica: crate::zadanie::DruhKlavesnice::Text,
+    skryte: false,
+    povinne: true,
+    potvrdit: "s3.sablony.ulozit",
+    spat: "s3.spat_zrusit",
+};
+
 /// Príkaz pre hostiteľa.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrikazZoznamov {

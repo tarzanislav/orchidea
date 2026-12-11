@@ -399,7 +399,7 @@ fn nahodny_vyber_obrazovka_h172() {
         "starý riadok v1 prevedený"
     );
     assert_eq!(s.stav_nahodneho(), StavNahodneho::Prazdny);
-    // hlavička: Ďalšie návrhy (0) → akcia s filtrami, „Hľadám…“
+    // hlavička: Ďalšie návrhy (1; H172b: vľavo Moje filtre) → akcia s filtrami, „Hľadám…“
     let AkciaS3::NahodneNavrhy { filtre, dalsie } = k(&mut s, Kluc::Ok) else { panic!("ďalšie návrhy") };
     assert!(dalsie && *filtre == f0);
     assert_eq!(s.stav_nahodneho(), StavNahodneho::Hladam);
@@ -589,6 +589,166 @@ fn h190_hviezda_oblubenych_kontrast() {
         .filter(|&(x, y)| bez.body[y * bez.sirka + x] != s_hviezdou.body[y * s_hviezdou.sirka + x])
         .count();
     assert!(rozdiel > 50, "★ v rohu karty ({rozdiel} bodov)");
+}
+
+/// **H172b (vlastník 10. 12. 19:05–19:09):** Moje filtre (šablóny) a Vymazať filtre v hlavičke Náhodného výberu.
+#[test]
+fn h172b_moje_filtre_a_vymazat_filtre() {
+    use orchidea_tv::s3::{FiltreNahodneho, SablonaFiltrov, StavNahodneho};
+    let f0 = FiltreNahodneho::z_nastavenia("v2;d=film;g=Horor;n=7");
+    let mut s = KniznicaS3::nahodneho(StupnicaTv::REFERENCNA, f0.clone());
+    s.udalost(UdalostKniznice::Navrhy { tituly: navrhy(5), z_kolkych: 50, opakuju_sa: false });
+    let sablona =
+        |m: &str, t: &str| SablonaFiltrov { meno: m.into(), filtre: FiltreNahodneho::z_nastavenia(t) };
+    let sablony = vec![
+        sablona("Horory", "v2;d=film;g=Horor;n=7"),
+        sablona("Kórejské thrillery", "v2;g=Thriller;zv=ko"),
+    ];
+    assert!(matches!(s.udalost(UdalostKniznice::Sablony(sablony.clone())), AkciaS3::Prekresli(_)));
+    assert_eq!(s.udalost(UdalostKniznice::Sablony(sablony.clone())), AkciaS3::Nic, "rovnaké – nič");
+    assert_eq!(s.zvolena_sablona().map(|x| x.meno.as_str()), Some("Horory"), "filtre = šablóna");
+    assert!(!format!("{:?}", sablony[1]).contains("Kórejské"), "Debug bez mena");
+    // poradie hlavičky: Moje filtre (0), Ďalšie návrhy (1 – zameranie), Filtre (2), Vymazať filtre (3)
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(1));
+    // Moje filtre → druhá šablóna = hneď návrhy s jej filtrami (Ďalšie návrhy potom podľa nej)
+    k(&mut s, Kluc::Vlavo);
+    assert!(matches!(k(&mut s, Kluc::Ok), AkciaS3::Prekresli(_)));
+    assert!(s.panel_otvoreny());
+    k(&mut s, Kluc::Dole);
+    let AkciaS3::NahodneNavrhy { filtre, dalsie } = k(&mut s, Kluc::Ok) else { panic!("šablóna") };
+    assert!(!dalsie && *filtre == sablony[1].filtre && !s.panel_otvoreny());
+    assert_eq!(s.zvolena_sablona().map(|x| x.meno.as_str()), Some("Kórejské thrillery"));
+    assert_eq!(s.stav_nahodneho(), StavNahodneho::Hladam);
+    // + Uložiť súčasné filtre (pod čiarou) → hostiteľ sa spýta na meno
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Dole);
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::UlozSablonu);
+    // Upraviť šablóny → druhá → Premenovať / Zmazať
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Koniec);
+    assert!(matches!(k(&mut s, Kluc::Ok), AkciaS3::Prekresli(_)), "Upraviť šablóny");
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::PremenujSablonu(1));
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Koniec);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Dole);
+    // H200 (H204 d4): Zmazať až po potvrdení – zameranie na Zrušiť
+    assert!(matches!(k(&mut s, Kluc::Ok), AkciaS3::Prekresli(_)));
+    let (riadky, z) = s.riadky_panela(Jazyk::Sk).unwrap();
+    assert_eq!((riadky.as_slice(), z), (&["Naozaj zmazať".to_string(), "Zrušiť".to_string()][..], 1));
+    k(&mut s, Kluc::Hore);
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::ZmazSablonu(0));
+    // hostiteľ pošle šablóny bez zmazanej – panel ostane v rozsahu
+    s.udalost(UdalostKniznice::Sablony(sablony[1..].to_vec()));
+    assert!(s.panel_otvoreny());
+    k(&mut s, Kluc::Spat);
+    k(&mut s, Kluc::Spat);
+    assert!(!s.panel_otvoreny());
+    // Vymazať filtre (3): filtre preč (počet ostáva), obrazovka prázdna – žiadny film, nič sa nehľadá
+    s.udalost(UdalostKniznice::Navrhy { tituly: navrhy(5), z_kolkych: 50, opakuju_sa: false });
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Hore);
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(1), "▲ z mriežky na Ďalšie návrhy");
+    k(&mut s, Kluc::Vpravo);
+    k(&mut s, Kluc::Vpravo);
+    assert!(matches!(k(&mut s, Kluc::Ok), AkciaS3::Prekresli(_)));
+    assert_eq!(s.pocet(), 0);
+    assert_eq!(s.stav_nahodneho(), StavNahodneho::Vymazane);
+    assert_eq!(s.nastavenie_nahodneho().as_deref(), Some("v2;d=vsetko;n=10"));
+    assert!(s.zvolena_sablona().is_none());
+    // obraz: dlhé meno šablóny a všetky prvky v bezpečnej ploche aj pri najväčšom písme (kreslenie bez paniky)
+    for st in [StupnicaTv::REFERENCNA, stupnica(VelkostPisma::Najvacsie)] {
+        let mut s = KniznicaS3::nahodneho(st, sablony[1].filtre.clone());
+        s.udalost(UdalostKniznice::Sablony(vec![sablona(
+            &"Veľmi dlhé meno šablóny ".repeat(3),
+            "v2;g=Thriller;zv=ko",
+        )]));
+        let _ = s.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
+    }
+}
+
+/// **H200:** Upraviť šablóny – pod čiarou Uložiť do súboru MOJE-FILTRE.TXT (keď sú šablóny) a Načítať zo súboru (aj
+/// bez šablón – nová krabička; nález H204 D3: riadok „Upraviť šablóny…“ viditeľný); hlásenie hostiteľa do ďalšieho
+/// klávesu, pri veľkom písme pod hlavičkou. Každý krok overí zameraný riadok (bez slepého pohybu).
+#[test]
+fn h200_moje_filtre_subor() {
+    use orchidea_tv::s3::{FiltreNahodneho, SablonaFiltrov};
+    let zamerany = |s: &KniznicaS3| {
+        let (r, z) = s.riadky_panela(Jazyk::Sk).expect("panel");
+        r[z].clone()
+    };
+    let f = FiltreNahodneho::z_nastavenia("v2;g=Horor");
+    let mut s = KniznicaS3::nahodneho(StupnicaTv::REFERENCNA, f.clone());
+    s.udalost(UdalostKniznice::Navrhy { tituly: navrhy(5), z_kolkych: 50, opakuju_sa: false });
+    // bez šablón: Moje filtre = + Uložiť súčasné filtre, Upraviť šablóny… (oba nakreslené)
+    k(&mut s, Kluc::Vlavo);
+    k(&mut s, Kluc::Ok);
+    let (riadky, z) = s.riadky_panela(Jazyk::Sk).unwrap();
+    assert_eq!(riadky, ["+ Uložiť súčasné filtre", "Upraviť šablóny…"]);
+    assert_eq!(z, 0);
+    k(&mut s, Kluc::Dole);
+    assert_eq!(zamerany(&s), "Upraviť šablóny…");
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.riadky_panela(Jazyk::Sk).unwrap().0, ["Načítať z MOJE-FILTRE.TXT"]);
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::NacitajSablonyZoSuboru);
+    assert!(!s.panel_otvoreny());
+    // so šablónou: Uložiť do súboru, Načítať zo súboru
+    s.udalost(UdalostKniznice::Sablony(vec![SablonaFiltrov { meno: "Horory".into(), filtre: f }]));
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Koniec);
+    assert_eq!(zamerany(&s), "Upraviť šablóny…");
+    k(&mut s, Kluc::Ok);
+    let (riadky, _) = s.riadky_panela(Jazyk::Sk).unwrap();
+    assert_eq!(riadky, ["Horory", "Uložiť do MOJE-FILTRE.TXT", "Načítať z MOJE-FILTRE.TXT"]);
+    k(&mut s, Kluc::Dole);
+    assert_eq!(zamerany(&s), "Uložiť do MOJE-FILTRE.TXT");
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::UlozSablonyDoSuboru);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Koniec);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Koniec);
+    assert_eq!(zamerany(&s), "Načítať z MOJE-FILTRE.TXT");
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::NacitajSablonyZoSuboru);
+    // hlásenie hostiteľa do ďalšieho klávesu
+    assert!(matches!(
+        s.udalost(UdalostKniznice::Hlasenie("s3.sablony.subor_ulozeny")),
+        AkciaS3::Prekresli(_)
+    ));
+    assert_eq!(s.hlasenie(), Some("s3.sablony.subor_ulozeny"));
+    k(&mut s, Kluc::Vpravo);
+    assert_eq!(s.hlasenie(), None);
+    // obraz: hlásenie vedľa tlačidiel alebo (najväčšie písmo, dlhé meno šablóny) v riadku pod hlavičkou
+    for st in [StupnicaTv::REFERENCNA, stupnica(VelkostPisma::Najvacsie)] {
+        let f = FiltreNahodneho::z_nastavenia("v2;g=Thriller");
+        let mut s = KniznicaS3::nahodneho(st, f.clone());
+        s.udalost(UdalostKniznice::Sablony(vec![SablonaFiltrov {
+            meno: "Veľmi dlhé meno šablóny".into(),
+            filtre: f,
+        }]));
+        s.udalost(UdalostKniznice::Hlasenie("s3.sablony.subor_nacitany"));
+        let _ = s.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
+    }
+}
+
+/// **H200 (nález H204 d3):** Vymazať filtre počas „Hľadám…“ – neskoršia odpoveď obrazovku nenaplní; Ďalšie návrhy
+/// potom áno.
+#[test]
+fn h200_vymazat_pocas_hladania() {
+    use orchidea_tv::s3::StavNahodneho;
+    let mut s = KniznicaS3::nahodneho(StupnicaTv::REFERENCNA, Default::default());
+    s.udalost(UdalostKniznice::StavNahodneho(StavNahodneho::Hladam));
+    s.vymaz_filtre();
+    s.udalost(UdalostKniznice::Navrhy { tituly: navrhy(3), z_kolkych: 50, opakuju_sa: false });
+    assert_eq!((s.pocet(), s.stav_nahodneho()), (0, StavNahodneho::Vymazane));
+    assert!(
+        matches!(s.udalost(UdalostKniznice::Kluc(Kluc::Ok)), AkciaS3::NahodneNavrhy { .. }),
+        "Ďalšie návrhy"
+    );
+    s.udalost(UdalostKniznice::Navrhy { tituly: navrhy(3), z_kolkych: 50, opakuju_sa: false });
+    assert_eq!(s.pocet(), 3);
 }
 
 #[test]
@@ -1237,7 +1397,8 @@ fn h194_vpravo_z_menu_na_titul() {
     assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
     let mut s = KniznicaS3::nahodneho(st, Default::default());
     s.udalost(UdalostKniznice::Navrhy { tituly: navrhy(10), z_kolkych: 50, opakuju_sa: false });
-    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
+    // H172b: Ďalšie návrhy sú druhé (vľavo od nich Moje filtre)
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(1));
     assert!(s.vstup_z_menu());
     assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
     // Obľúbené / tituly zoznamu: z mena zoznamu na prvý titul

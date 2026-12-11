@@ -365,6 +365,44 @@ pub enum StavNahodneho {
     PrilisVela,
     /// server neodpovedá
     Chyba,
+    /// **H172b (vlastník 10. 12. 19:05):** filtre vymazané – obrazovka prázdna, kým vlastník nezvolí filter,
+    /// šablónu (Moje filtre) alebo Ďalšie návrhy
+    Vymazane,
+}
+
+/// **H172b:** najviac šablón filtrov (Moje filtre) na konto.
+pub const NAJVIAC_SABLON: usize = 30;
+/// **H172b:** najdlhšie meno šablóny (znakov).
+pub const NAJDLHSIE_MENO_SABLONY: usize = 40;
+
+/// **H172b (vlastník 10. 12. 19:05–19:09) – šablóna filtrov („Moje filtre“):** meno a celá kombinácia filtrov
+/// Náhodného výberu. **Súkromie:** `Debug` bez mena (mená šablón nikdy do denníka).
+#[derive(Clone, PartialEq, Eq)]
+pub struct SablonaFiltrov {
+    pub meno: String,
+    pub filtre: FiltreNahodneho,
+}
+
+impl std::fmt::Debug for SablonaFiltrov {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SablonaFiltrov(meno {} znakov, {})",
+            self.meno.chars().count(),
+            self.filtre.pocet_hodnot_spolu()
+        )
+    }
+}
+
+impl FiltreNahodneho {
+    /// Počet zvolených hodnôt všetkých filtrov (Druh iný ako Všetko sa ráta ako jedna) – do `Debug` šablóny.
+    pub fn pocet_hodnot_spolu(&self) -> usize {
+        usize::from(self.druh != DruhNahodneho::Vsetko)
+            + self.zanre.len()
+            + self.krajiny.len()
+            + self.jazyky_zvuku.len()
+            + self.jazyky_titulkov.len()
+    }
 }
 
 #[cfg(test)]
