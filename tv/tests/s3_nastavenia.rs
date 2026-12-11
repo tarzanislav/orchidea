@@ -31,6 +31,7 @@ fn udaje(sluzieb: usize) -> UdajeNastaveni {
                 prepojena: [Some(true), None, Some(false)].get(i % 3).copied().flatten(),
             })
             .collect(),
+        tematicke: None,
     }
 }
 

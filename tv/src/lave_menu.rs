@@ -24,6 +24,11 @@
 //! **H170** (vlastník 9. 12. na 02, body 5 a 29): písmo menu podľa aplikácie ([`PismoMenu`], [`LaveMenu::s_pismom`])
 //! – S3 o 1/3 menšie a bežným (nie tučným) ťahom, IPTV o 1/3 menšie a tučne; Doplnky ako doteraz (text tučne).
 //! Menšie písmo = nižšie riadky, menšie ikony a užší pás – obsahu ostane viac plochy.
+//!
+//! **H206** (vlastník 10. 12. 19:34 – tematické zoznamy S3): položka s **vlastným názvom** ([`LaveMenu::s_vlastnymi_nazvami`]
+//! – text z údajov, nie z katalógu; meno zoznamu vlastníka) a **tučná** položka ([`LaveMenu::s_tucnymi`]). Vlastné
+//! názvy nemenia šírku pásu (dlhší sa skráti „…“ – obsah sa po načítaní zoznamov neposunie), bublina pri ikonách
+//! ich ukáže celé.
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -134,6 +139,9 @@ pub struct LaveMenu<T> {
     akcie: Vec<T>,
     /// H170: písmo textov menu
     pismo: PismoMenu,
+    /// **H206:** vlastné názvy položiek (namiesto textu z katalógu) a tučné položky
+    nazvy: Vec<(T, String)>,
+    tucne: Vec<T>,
 }
 
 impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
@@ -155,6 +163,8 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             podpolozky: Vec::new(),
             akcie: Vec::new(),
             pismo: PismoMenu::Tucne,
+            nazvy: Vec::new(),
+            tucne: Vec::new(),
         };
         m.prepocitaj();
         m
@@ -162,9 +172,42 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
 
     /// Šírky z textov (všetky jazyky) – po zmene položiek či rezu.
     fn prepocitaj(&mut self) {
-        self.najdlhsi_nazov = self.zmeraj_najdlhsi_nazov(&Self::texty_prepinaca());
-        self.najdlhsi_s_nazvami = self.zmeraj_najdlhsi_nazov(&["menu.zbalit"]);
+        self.najdlhsi_nazov = self.zmeraj_najdlhsi_nazov(&Self::texty_prepinaca(), true);
+        self.najdlhsi_s_nazvami = self.zmeraj_najdlhsi_nazov(&["menu.zbalit"], false);
         self.sirka_mien = self.zmeraj_sirku_mien();
+    }
+
+    /// **H206:** vlastné názvy položiek (text z údajov – napr. nadpis tematického zoznamu); kľúč položky sa potom
+    /// nepoužije. Šírku pásu nemenia (skrátia sa), bublina s menom pri ikonách ich ukáže celé.
+    pub fn s_vlastnymi_nazvami(mut self, nazvy: Vec<(T, String)>) -> LaveMenu<T> {
+        self.nazvy = nazvy;
+        self.prepocitaj();
+        self
+    }
+
+    /// **H206:** položky `tucne` sa kreslia tučne (nadpisy tematických zoznamov – vlastník 10. 12. 19:34).
+    pub fn s_tucnymi(mut self, tucne: &[T]) -> LaveMenu<T> {
+        self.tucne = tucne.to_vec();
+        self.prepocitaj();
+        self
+    }
+
+    fn je_tucna(&self, i: usize) -> bool {
+        self.polozky.get(i).is_some_and(|p| self.tucne.contains(&p.id))
+    }
+
+    /// Vlastný názov položky `p` ([`Self::s_vlastnymi_nazvami`]).
+    fn vlastny_nazov(&self, p: &PolozkaMenu<T>) -> Option<&str> {
+        self.nazvy.iter().find(|(id, _)| *id == p.id).map(|(_, t)| t.as_str())
+    }
+
+    /// **H206:** rez textu položky `i` – tučná položka hrubším ťahom ([`TUCNE_MENU`], ak menu už nie je tučné).
+    fn rez_polozky(&self, i: usize, rez: Rez) -> Rez {
+        if self.je_tucna(i) && self.pismo == PismoMenu::MensieBezne {
+            Rez { hrubka: rez.hrubka * TUCNE_MENU, ..rez }
+        } else {
+            rez
+        }
     }
 
     /// **H121:** miesto na jeden riadok pri rozložení [`Self::polozka`] – bezpečná plocha bez okrajov podložiek,
@@ -274,18 +317,26 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     }
 
     /// Najdlhší text položiek a textov prepínača `prepinac` (kľúče) zo všetkých jazykov v reze menu.
-    fn zmeraj_najdlhsi_nazov(&self, prepinac: &[&'static str]) -> f32 {
+    /// H206: `s_vlastnymi` – aj vlastné názvy ([`Self::s_vlastnymi_nazvami`], tučné tučným rezom); šírka pásu ich nemeria.
+    fn zmeraj_najdlhsi_nazov(&self, prepinac: &[&'static str], s_vlastnymi: bool) -> f32 {
         let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
-        Jazyk::VSETKY
+        let katalog = Jazyk::VSETKY
             .iter()
             .flat_map(|&j| {
                 self.polozky
                     .iter()
+                    .filter(|p| self.vlastny_nazov(p).is_none())
                     .map(move |p| texty::text(j, p.kluc))
                     .chain(prepinac.iter().map(move |kl| texty::text(j, kl)))
             })
             .map(|t| k.sirka(t, self.rez()))
-            .fold(0.0, f32::max)
+            .fold(0.0, f32::max);
+        let vlastne = (0..self.polozky.len())
+            .filter(|_| s_vlastnymi)
+            .filter_map(|i| Some((i, self.vlastny_nazov(&self.polozky[i])?)))
+            .map(|(i, t)| k.sirka(t, self.rez_polozky(i, self.rez())))
+            .fold(0.0, f32::max);
+        katalog.max(vlastne)
     }
 
     /// H116: vodorovné okraje položky s názvom – (pred ikonou, medzi ikonou a textom, za textom) a veľkosť ikony
@@ -386,6 +437,11 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     /// Zameraná položka (`None` = prepínač).
     pub fn zamerana(&self) -> Option<T> {
         self.polozky.get(self.zamerana).map(|p| p.id)
+    }
+
+    /// **H206:** identifikátor položky `i` (`None` = prepínač).
+    pub fn id(&self, i: usize) -> Option<T> {
+        self.polozky.get(i).map(|p| p.id)
     }
 
     /// Počet položiek s prepínačom.
@@ -497,9 +553,9 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         })
     }
 
-    fn text(&self, j: Jazyk, i: usize) -> &'static str {
+    fn text(&self, j: Jazyk, i: usize) -> &str {
         match self.polozky.get(i) {
-            Some(p) => texty::text(j, p.kluc),
+            Some(p) => self.vlastny_nazov(p).unwrap_or_else(|| texty::text(j, p.kluc)),
             None => texty::text(j, if self.rozbalene { "menu.zbalit" } else { "menu.rozbalit" }),
         }
     }
@@ -719,7 +775,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
                 let ix = o.x + l;
                 k.ikona(self.ikona(i), ix, o.y + (o.h - is) / 2.0, is, farba);
                 let tx = ix + is + m;
-                let rez = self.rez();
+                let rez = self.rez_polozky(i, self.rez());
                 let text = skrat(k, self.text(j, i), o.x + o.w - p - tx + 0.5, rez);
                 k.text(&text, tx, zakladna_v_strede(o.y, o.h, rez), rez, farba);
             } else {
@@ -736,7 +792,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         {
             let o = self.polozka(i);
             let txt = self.text(j, i);
-            let rez = self.rez();
+            let rez = self.rez_polozky(i, self.rez());
             let bh = rez.velkost * (1.0 - 2.0 * DOLE) + r(20.0);
             let bw = k.sirka(txt, rez) + 2.0 * r(18.0);
             let bx = o.x + o.w + r(10.0) + r(18.0);

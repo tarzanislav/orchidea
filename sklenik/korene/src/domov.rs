@@ -27,8 +27,13 @@
 //! - **Pamäť na karte krabičky** ([`zapis_pamat`], [`citaj_pamat`] – KLÍČ aj Zapisovač): v priečinku nastavení Domova
 //!   ([`PAMAT_NA_KARTE`] na 2. oddiele FAT32, bez neho [`PAMAT_NA_KARTE_ZALOZNA`] na 1. oddiele) dva sloty
 //!   `zberac-1`, `zberac-2` s poradím a odtlačkom BLAKE3 – výpadok napájania počas zápisu nechá predošlý balík celý.
+//! - **H206 – tematické zoznamy S3:** `_domov\TEMATICKE-ZOZNAMY.TXT` ([`SUBOR_TEMATICKYCH`], najviac
+//!   [`NAJVIAC_TEMATICKYCH`], UTF-8) ide v tom istom balíku ako časť `Z` za S2 a S3 – pravidlá vlastníka (meno
+//!   zoznamu → nadpis → obdobie, `orchidea_tv::s3::tematicke`). Bez súboru je zápis balíka rovnaký ako doteraz
+//!   (rovnaký odtlačok – staré krabičky nič nové nedostanú); krabička staršia ako H206 balík so súborom odmietne
+//!   („neznáma aplikácia v balíku“) a ponechá si predošlý, kým sa neaktualizuje.
 //! - **Súkromie:** `Debug` typov nevypíše obsah, [`Balik::popis`] len „S3 meno áno, ikona 256×256“ a odtlačok
-//!   8 znakov – meno ani ikona nikdy do denníka ani záznamu.
+//!   8 znakov – meno ani ikona nikdy do denníka ani záznamu (tematické zoznamy len „áno, N B“).
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -44,8 +49,12 @@ pub const SUBORY_IKONY: [&str; 3] = ["IKONA.PNG", "IKONA.JPG", "IKONA.JPEG"];
 pub const NAJVIAC_TEXT: usize = 4 << 10;
 /// Najväčšia ikona.
 pub const NAJVIAC_IKONA: usize = 1 << 20;
-/// Najväčší zápis balíka (dve aplikácie, text aj ikona, hlavičky).
-pub const NAJVIAC_BALIK: usize = 2 * (NAJVIAC_TEXT + NAJVIAC_IKONA) + 64;
+/// **H206:** súbor pravidiel tematických zoznamov S3 v koreni `_domov` (meno bez ohľadu na veľkosť písmen).
+pub const SUBOR_TEMATICKYCH: &str = "TEMATICKE-ZOZNAMY.TXT";
+/// **H206:** najväčší súbor pravidiel tematických zoznamov.
+pub const NAJVIAC_TEMATICKYCH: usize = 16 << 10;
+/// Najväčší zápis balíka (dve aplikácie, text aj ikona, tematické zoznamy, hlavičky).
+pub const NAJVIAC_BALIK: usize = 2 * (NAJVIAC_TEXT + NAJVIAC_IKONA) + NAJVIAC_TEMATICKYCH + 64;
 /// Najdlhšie meno dlaždice v znakoch (ako meno z karty `S3/APLIKACIA.TXT`).
 pub const NAJDLHSIE_MENO: usize = 120;
 /// Pamäť balíka na karte krabičky – priečinok nastavení Domova na 2. oddiele FAT32 (H76, KLÍČ `nastavenia_oddiel`).
@@ -151,18 +160,23 @@ impl Polozka {
     }
 }
 
-/// Balík `_domov` – S2 a S3. `Debug` bez obsahu.
+/// Balík `_domov` – S2 a S3 a (H206) pravidlá tematických zoznamov S3. `Debug` bez obsahu.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct Balik {
     pub s2: Polozka,
     pub s3: Polozka,
+    /// **H206:** text `TEMATICKE-ZOZNAMY.TXT` (UTF-8); `None` = súbor v `_domov` nie je
+    pub tematicke: Option<String>,
 }
 
 impl std::fmt::Debug for Balik {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Balik(S2 {:?}, S3 {:?})", self.s2, self.s3)
+        write!(f, "Balik(S2 {:?}, S3 {:?}, tematické {})", self.s2, self.s3, self.tematicke.is_some())
     }
 }
+
+/// **H206:** značka časti tematických zoznamov v zápise (za S2 a S3).
+const ZNAK_TEMATICKYCH: u8 = b'Z';
 
 impl Balik {
     pub fn polozka(&self, a: Aplikacia) -> &Polozka {
@@ -181,7 +195,7 @@ impl Balik {
 
     /// Balík „nič“ (`_domov` chýba alebo je prázdny).
     pub fn prazdny(&self) -> bool {
-        self.s2.prazdna() && self.s3.prazdna()
+        self.s2.prazdna() && self.s3.prazdna() && self.tematicke.is_none()
     }
 
     /// Kanonický zápis: značka, potom pre S2 a S3 text a ikona (ak sú): aplikácia (1 B), druh (`T`, `P`, `J`),
@@ -203,6 +217,12 @@ impl Balik {
                 pridaj(d.znak(), b);
             }
         }
+        // H206: tematické zoznamy za S2 a S3 (bez súboru nič – zápis ako pred H206)
+        if let Some(t) = &self.tematicke {
+            v.extend_from_slice(&[ZNAK_TEMATICKYCH, b'T']);
+            v.extend_from_slice(&(t.len() as u32).to_le_bytes());
+            v.extend_from_slice(t.as_bytes());
+        }
         v
     }
 
@@ -219,14 +239,29 @@ impl Balik {
             if z.len() < 6 {
                 return Err("balík je neúplný");
             }
+            let druh = z[1];
+            let dlzka = u32::from_le_bytes([z[2], z[3], z[4], z[5]]) as usize;
+            let obsah = z.get(6..6 + dlzka).ok_or("balík je neúplný")?;
+            // H206: tematické zoznamy – posledná časť, najviac raz, len text
+            if z[0] == ZNAK_TEMATICKYCH {
+                if b.tematicke.is_some() {
+                    return Err("balík nie je v kanonickom poradí");
+                }
+                if druh != b'T' {
+                    return Err("neznámy druh časti balíka");
+                }
+                b.tematicke = Some(over_tematicke(obsah)?);
+                z = &z[6 + dlzka..];
+                continue;
+            }
+            if b.tematicke.is_some() {
+                return Err("balík nie je v kanonickom poradí");
+            }
             let a = match z[0] {
                 b'2' => Aplikacia::S2,
                 b'3' => Aplikacia::S3,
                 _ => return Err("neznáma aplikácia v balíku"),
             };
-            let druh = z[1];
-            let dlzka = u32::from_le_bytes([z[2], z[3], z[4], z[5]]) as usize;
-            let obsah = z.get(6..6 + dlzka).ok_or("balík je neúplný")?;
             z = &z[6 + dlzka..];
             // kanonické poradie: S2 pred S3, text pred ikonou, každé najviac raz
             let trieda = if druh == b'T' { 0 } else { 1 };
@@ -256,18 +291,23 @@ impl Balik {
     }
 
     /// Riadok bez mena a ikony: „S3 meno áno, ikona 256×256 · S2 nič“; prázdny balík „nič (karta a balík .deb)“.
+    /// H206: s tematickými zoznamami aj „tematické zoznamy 812 B“ (bez obsahu).
     pub fn popis(&self) -> String {
         if self.prazdny() {
             return "nič (platí karta a balík .deb)".into();
         }
-        Aplikacia::VSETKY
+        let mut t = Aplikacia::VSETKY
             .iter()
             .map(|&a| {
                 let p = self.polozka(a);
                 if p.prazdna() { format!("{} nič", a.meno()) } else { format!("{} {}", a.meno(), p.popis()) }
             })
             .collect::<Vec<_>>()
-            .join(" · ")
+            .join(" · ");
+        if let Some(z) = &self.tematicke {
+            t += &format!(" · tematické zoznamy {} B", z.len());
+        }
+        t
     }
 }
 
@@ -286,6 +326,14 @@ fn over_text(d: &[u8]) -> Result<String, &'static str> {
         return Err("text > 4 KiB");
     }
     String::from_utf8(d.to_vec()).map_err(|_| "text nie je UTF-8")
+}
+
+/// **H206:** text tematických zoznamov – najviac [`NAJVIAC_TEMATICKYCH`], UTF-8.
+fn over_tematicke(d: &[u8]) -> Result<String, &'static str> {
+    if d.len() > NAJVIAC_TEMATICKYCH {
+        return Err("tematické zoznamy > 16 KiB");
+    }
+    String::from_utf8(d.to_vec()).map_err(|_| "tematické zoznamy nie sú UTF-8")
 }
 
 fn over_ikonu(d: &[u8]) -> Result<DruhIkony, &'static str> {
@@ -519,6 +567,16 @@ pub fn zo_priecinka(koren: &Path) -> ZPriecinka {
         }
         *z.balik.polozka_mut(a) = p;
     }
+    // H206: pravidlá tematických zoznamov S3 v koreni `_domov`
+    if let Some(c) = najdi(&domov, SUBOR_TEMATICKYCH, false) {
+        match citaj_najviac(&c, NAJVIAC_TEMATICKYCH)
+            .map_err(|_| "tematické zoznamy sa nedajú prečítať")
+            .and_then(|b| over_tematicke(&b))
+        {
+            Ok(t) => z.balik.tematicke = Some(t),
+            Err(e) => z.odmietnute.push(format!("{e} – odmietnuté")),
+        }
+    }
     z
 }
 
@@ -538,6 +596,16 @@ pub fn podpis(koren: &Path) -> Vec<(String, u64, u128)> {
             let cas = cas.duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_nanos());
             v.push((c.to_string_lossy().to_string(), dlzka, cas));
         }
+    }
+    // H206: súbor tematických zoznamov v koreni `_domov`
+    if let Some(c) = najdi(&domov, SUBOR_TEMATICKYCH, false) {
+        let md = fs::metadata(&c).ok();
+        let dlzka = md.as_ref().map_or(0, |m| m.len());
+        let cas = md
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |t| t.as_nanos());
+        v.push((c.to_string_lossy().to_string(), dlzka, cas));
     }
     v
 }
@@ -777,6 +845,62 @@ mod skusky {
         zly_druh.extend_from_slice(&(j.len() as u32).to_le_bytes());
         zly_druh.extend_from_slice(&j);
         assert_eq!(Balik::z_bajtov(&zly_druh), Err("druh ikony nesedí s podpisom"));
+    }
+
+    /// **H206:** pravidlá tematických zoznamov S3 v balíku – časť `Z` za S2 a S3; bez súboru zápis ako pred H206
+    /// (rovnaký odtlačok); súbor v koreni `_domov` (meno bez ohľadu na veľkosť písmen), limit, UTF-8, podpis.
+    #[test]
+    fn h206_tematicke_zoznamy_v_baliku() {
+        let mut b = Balik::default();
+        b.s3.text = Some("meno=Kino\r\n".into());
+        let bez = b.do_bajtov();
+        // bez súboru: presne zápis pred H206 (ZNACKA, S3 text)
+        let mut stary = ZNACKA.to_vec();
+        stary.extend_from_slice(&[b'3', b'T', 11, 0, 0, 0]);
+        stary.extend_from_slice(b"meno=Kino\r\n");
+        assert_eq!(bez, stary, "bez tematických zoznamov zápis ako doteraz");
+        b.tematicke = Some("VIANOCE | Vianoce | advent–8.1.\r\n".into());
+        let z = b.do_bajtov();
+        let spat = Balik::z_bajtov(&z).unwrap();
+        assert_eq!(spat, b);
+        assert_ne!(spat.odtlacok(), Balik::z_bajtov(&bez).unwrap().odtlacok());
+        assert!(b.popis().ends_with(" · tematické zoznamy 35 B"), "{}", b.popis());
+        assert!(!format!("{b:?}").contains("VIANOCE") && !b.popis().contains("VIANOCE"), "bez obsahu");
+        // len tematické zoznamy = nie prázdny balík
+        let len_z = Balik { tematicke: Some("x".into()), ..Default::default() };
+        assert!(!len_z.prazdny());
+        assert_eq!(Balik::z_bajtov(&len_z.do_bajtov()).unwrap(), len_z);
+        // časť Z pred S3, dvakrát, iný druh, priveľká, nie UTF-8 → odmietnuté
+        let cast = |a: u8, d: u8, obsah: &[u8]| {
+            let mut v = vec![a, d];
+            v.extend_from_slice(&(obsah.len() as u32).to_le_bytes());
+            v.extend_from_slice(obsah);
+            v
+        };
+        let zapis = |casti: &[Vec<u8>]| ZNACKA.iter().copied().chain(casti.concat()).collect::<Vec<u8>>();
+        assert!(Balik::z_bajtov(&zapis(&[cast(b'Z', b'T', b"a"), cast(b'3', b'T', b"b")])).is_err());
+        assert!(Balik::z_bajtov(&zapis(&[cast(b'Z', b'T', b"a"), cast(b'Z', b'T', b"b")])).is_err());
+        assert!(Balik::z_bajtov(&zapis(&[cast(b'Z', b'P', &png(2, 2))])).is_err());
+        assert!(Balik::z_bajtov(&zapis(&[cast(b'Z', b'T', &[0xff, 0xfe])])).is_err());
+        let velky = vec![b'a'; NAJVIAC_TEMATICKYCH + 1];
+        assert_eq!(Balik::z_bajtov(&zapis(&[cast(b'Z', b'T', &velky)])), Err("tematické zoznamy > 16 KiB"));
+        // z priečinka: koreň `_domov`, meno bez ohľadu na veľkosť písmen; podpis sa zmení so súborom
+        let k = docasny("tematicke");
+        let d = k.join("_domov");
+        fs::create_dir_all(d.join("S3")).unwrap();
+        fs::write(d.join("S3").join("APLIKACIA.TXT"), "meno=Kino\r\n").unwrap();
+        let p0 = podpis(&k);
+        assert_eq!(zo_priecinka(&k).balik.tematicke, None);
+        fs::write(d.join("Tematicke-Zoznamy.txt"), "ZIMA | Zima | 1.12.–jar-1\r\n").unwrap();
+        let z = zo_priecinka(&k);
+        assert_eq!(z.balik.tematicke.as_deref(), Some("ZIMA | Zima | 1.12.–jar-1\r\n"));
+        assert_eq!(z.balik.s3.meno().as_deref(), Some("Kino"));
+        assert_ne!(podpis(&k), p0);
+        fs::write(d.join("Tematicke-Zoznamy.txt"), vec![b'a'; NAJVIAC_TEMATICKYCH + 1]).unwrap();
+        let z = zo_priecinka(&k);
+        assert_eq!(z.balik.tematicke, None);
+        assert_eq!(z.odmietnute, vec!["tematické zoznamy > 16 KiB – odmietnuté"]);
+        let _ = fs::remove_dir_all(&k);
     }
 
     #[test]

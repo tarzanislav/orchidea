@@ -37,6 +37,9 @@ pub enum PolozkaNavigacie {
     /// H121: panel filtrov náhodného výberu (podpoložka menším písmom pod Náhodným výberom – len ľavé menu)
     FiltreNahodneho,
     Hladat,
+    /// **H206 (vlastník 10. 12. 19:34):** tematický zoznam – index v práve platných tematických zoznamoch relácie
+    /// (nadpis z pravidla, tučne; len ľavé menu – blok pod Hľadať)
+    Tematicky(u8),
     Nastavenia,
     Odhlasit,
 }
@@ -63,6 +66,7 @@ impl PolozkaNavigacie {
             PolozkaNavigacie::NahodnyVyber => "s3.kniznica.nahodne",
             PolozkaNavigacie::FiltreNahodneho => "s3.kniznica.filtre",
             PolozkaNavigacie::Hladat => "s3.kniznica.hladat",
+            PolozkaNavigacie::Tematicky(_) => "s3.tematicke.nadpis",
             PolozkaNavigacie::Nastavenia => "s3.nastavenia.nadpis",
             PolozkaNavigacie::Odhlasit => "s3.nav.odhlasit",
         }
@@ -78,6 +82,7 @@ impl PolozkaNavigacie {
             PolozkaNavigacie::NahodnyVyber => Ikona::Nahodne,
             PolozkaNavigacie::FiltreNahodneho => Ikona::Upravy,
             PolozkaNavigacie::Hladat => Ikona::Hladat,
+            PolozkaNavigacie::Tematicky(_) => Ikona::Zoznam,
             PolozkaNavigacie::Nastavenia => Ikona::Nastavenia,
             PolozkaNavigacie::Odhlasit => Ikona::Dozadu,
         }
@@ -108,11 +113,61 @@ pub fn menu_s3(
     aktivna: PolozkaNavigacie,
     rozbalene: bool,
 ) -> crate::lave_menu::LaveMenu<PolozkaNavigacie> {
+    menu_s3_s_tematickymi(st, aktivna, rozbalene, &[])
+}
+
+/// **H206 – ľavé menu S3 s blokom tematických zoznamov** (vlastník 10. 12. 19:34): pod blokom Hľadať samostatný
+/// orámovaný blok s nadpismi `tematicke` (práve platné tematické zoznamy – `super::tematicke::aktivne`, najviac
+/// [`super::tematicke::NAJVIAC_V_MENU`]) **tučne**; položka `PolozkaNavigacie::Tematicky(i)`. Bez nadpisov je menu
+/// rovnaké ako [`menu_s3`].
+pub fn menu_s3_s_tematickymi(
+    st: StupnicaTv,
+    aktivna: PolozkaNavigacie,
+    rozbalene: bool,
+    tematicke: &[String],
+) -> crate::lave_menu::LaveMenu<PolozkaNavigacie> {
+    let mut n = tematicke.len().min(super::tematicke::NAJVIAC_V_MENU);
+    loop {
+        let m = menu_s3_n(st, aktivna, rozbalene, &tematicke[..n]);
+        // H206: blok len toľko zoznamov, koľko sa zmestí nad Nastavenia (najväčšie písmo na malom TV) – inak by sa
+        // skupiny prekrývali; ostatné sa neukážu
+        if n == 0 || horne_nad_dolnymi(&m, &st) {
+            return m;
+        }
+        n -= 1;
+    }
+}
+
+/// **H206:** horné skupiny (posledná položka nad Nastaveniami) sa nestretnú s dolnou skupinou – medzi podložkami
+/// ostane medzera.
+fn horne_nad_dolnymi(m: &crate::lave_menu::LaveMenu<PolozkaNavigacie>, st: &StupnicaTv) -> bool {
+    let Some(d) = (0..m.pocet()).find(|&i| m.id(i) == Some(PolozkaNavigacie::Nastavenia)) else {
+        return true;
+    };
+    let (a, b) = (m.polozka(d - 1), m.polozka(d));
+    a.y + a.h + 2.0 * st.rozmer(10.0) + st.rozmer(4.0) <= b.y
+}
+
+fn menu_s3_n(
+    st: StupnicaTv,
+    aktivna: PolozkaNavigacie,
+    rozbalene: bool,
+    tematicke: &[String],
+) -> crate::lave_menu::LaveMenu<PolozkaNavigacie> {
     use crate::lave_menu::{LaveMenu, PolozkaMenu};
     use PolozkaNavigacie as P;
-    let polozky = POLOZKY_MENU
-        .iter()
-        .map(|&p| PolozkaMenu {
+    let idy: Vec<P> = (0..tematicke.len()).map(|i| P::Tematicky(i as u8)).collect();
+    let mut poradie: Vec<P> = Vec::with_capacity(POLOZKY_MENU.len() + idy.len());
+    for p in POLOZKY_MENU {
+        // H206: blok tematických zoznamov za Hľadať (pred dolnou skupinou Nastavenia, Odhlásiť)
+        if p == P::Nastavenia {
+            poradie.extend(idy.iter().copied());
+        }
+        poradie.push(p);
+    }
+    let polozky = poradie
+        .into_iter()
+        .map(|p| PolozkaMenu {
             id: p,
             ikona: p.ikona(),
             kluc: p.kluc(),
@@ -120,19 +175,35 @@ pub fn menu_s3(
             skupina: match p {
                 P::NahodnyVyber | P::FiltreNahodneho => 1,
                 P::Hladat => 2,
+                P::Tematicky(_) => 3,
                 _ => 0,
             },
             dole: matches!(p, P::Nastavenia | P::Odhlasit),
         })
         .collect();
+    let aktivna = match aktivna {
+        P::Tematicky(i) if usize::from(i) >= tematicke.len() => P::Domov,
+        a => a,
+    };
+    let nazvy: Vec<(P, String)> = idy.iter().copied().zip(tematicke.iter().cloned()).collect();
     // H170 (vlastník 9. 12., bod 5): písmo menu o 1/3 menšie a nie tučné
     let mut m = LaveMenu::nove(st, polozky, aktivna, rozbalene)
+        // H206: nadpisy tematických zoznamov z pravidiel, tučne
+        .s_vlastnymi_nazvami(nazvy)
+        .s_tucnymi(&idy)
         // H172 (vlastník 9. 12., bod 3a): Náhodný výber je obrazovka (náhľad po pokoji, OK = ďalšie návrhy),
         // Filtre ostávajú akcia (len OK)
         .s_podpolozkami(&[P::FiltreNahodneho], &[P::FiltreNahodneho])
         .s_pismom(crate::lave_menu::PismoMenu::MensieBezne);
     // hlavička knižnice (záložky a triedenie) a karty potrebujú aspoň takúto šírku – inak názvy len pri zameraní
-    m.nastav_uzke(crate::s3::kniznica::pravy(&st) - m.sirka_s_nazvami() < st.rozmer(1150.0));
+    // H206: podľa menu bez bloku tematických zoznamov – nižšie riadky s blokom nesmú prepnúť režim (obsah by sa
+    // po načítaní zoznamov posunul o celý pás názvov)
+    let s_nazvami = if tematicke.is_empty() {
+        m.sirka_s_nazvami()
+    } else {
+        menu_s3(st, P::Domov, rozbalene).sirka_s_nazvami().max(m.sirka_s_nazvami())
+    };
+    m.nastav_uzke(crate::s3::kniznica::pravy(&st) - s_nazvami < st.rozmer(1150.0));
     m
 }
 
