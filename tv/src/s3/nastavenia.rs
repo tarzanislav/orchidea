@@ -12,7 +12,7 @@
 //!
 //! **H206 (vlastník 10. 12. 19:34–19:42):** riadok **Tematické zoznamy** v skupine Server médií (zapnuté / vypnuté,
 //! koľko je práve v menu) s krátkym popisom; OK otvorí vpravo panel so zaškrtávacími políčkami: celý blok v ľavom menu
-//! a jednotlivé zoznamy (stav: v menu, mimo obdobia, nie je v Moje zoznamy, bez termínov). Obrazovka na 02 ostáva
+//! a jednotlivé zoznamy (stav: v menu, mimo obdobia, nie je v Mojich zoznamoch, bez termínov). Obrazovka na 02 ostáva
 //! bez posúvania (jeden riadok a popis, bez nadpisu skupiny).
 //!
 //! Pohyb: hore a dole po riadkoch (obrazovka sa posúva, aby bol zameraný riadok celý viditeľný), OK otvorí výber
@@ -25,12 +25,15 @@ use crate::navigacia::Obdlznik;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
-use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{
-    R_VELKE, Rez, StupnicaTv, TUCNE_MENU, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP,
+    R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP,
 };
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova};
+
+// H206: panel tematických zoznamov – fajka v políčku a tučné nadpisy
+use orchidea_vzhlad::ikony::Ikona;
+use orchidea_vzhlad::miery::{Rez, TUCNE_MENU};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
@@ -296,10 +299,20 @@ impl NastaveniaS3 {
         p.push(Prvok::Riadok(RiadokNastaveni::Adresa));
         p.push(Prvok::Riadok(RiadokNastaveni::Odhlasit));
         self.prvky = p;
-        // H206: popis tematických zoznamov len keď sa zoznam zmestí na obrazovku (najväčšie písmo – bez posúvania)
-        let koniec = self.prvok(self.prvky.len() - 1);
-        if koniec.y + koniec.h > H - TV_OKRAJ_Y - 8.0 {
-            self.prvky.retain(|x| *x != Prvok::Popis("s3.tematicke.popis"));
+        // H206 (kontrola H210 D3): 02 bez posúvania aj pri najväčšom písme – keď sa zoznam nezmestí, postupne bez popisu
+        // tematických zoznamov, bez riadka „ďalšie služby na webe“ a bez nadpisu skupiny Server médií
+        for zbytocny in [
+            Prvok::Popis("s3.tematicke.popis"),
+            Prvok::Nadpis("s3.nastavenia.dalsie_na_webe"),
+            Prvok::Nadpis("s3.domov.nadpis"),
+        ] {
+            // spodok zoznamu ako pri posune (okraj obrazovky − 8 bodov) – z plochy výberu, ktorá má ten istý okraj
+            let o = self.oblast_vyberu();
+            let koniec = self.prvok(self.prvky.len() - 1);
+            if koniec.y + koniec.h <= o.y + o.h - 16.0 {
+                break;
+            }
+            self.prvky.retain(|x| *x != zbytocny);
         }
         self.zamerany = predtym
             .and_then(|r| self.prvky.iter().position(|x| *x == Prvok::Riadok(r)))

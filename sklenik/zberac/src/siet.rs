@@ -47,6 +47,8 @@ pub struct Zberac {
     pub sledovanie: Option<std::path::PathBuf>,
     /// H162: balík `_domov` (meno a ikona dlaždíc S2 a S3 na Domove) – PC z priečinka, server posledný od PC
     pub domov: crate::domov::Domov,
+    /// H206: pravidlá tematických zoznamov S3 – PC zo súboru v `_domov`, server posledné od PC (samostatne od balíka)
+    pub tematicke: crate::tematicke::Tematicke,
 }
 
 impl std::fmt::Debug for Zberac {
@@ -226,6 +228,8 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     | sklenik_korene::sledovanie::ZIADOST_NASTAV
                     | sklenik_korene::domov::ZIADOST_ODTLACOK
                     | sklenik_korene::domov::ZIADOST_NASTAV
+                    | sklenik_korene::tematicke::ZIADOST_ODTLACOK
+                    | sklenik_korene::tematicke::ZIADOST_NASTAV
             )
         ) {
             // R272: zberač sa nevymení, kým krabičky posielajú
@@ -316,6 +320,48 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                         ulozene.map(|a| {
                             format!(
                                 "domov: balík _domov od PC prijatý ({}, odtlačok {})",
+                                a.popis,
+                                sklenik_korene::domov::kratky(&a.odtlacok)
+                            )
+                        }),
+                    ),
+                    Err(e) => {
+                        (zber::odpoved(&kluc, &nonce, &format!("chyba {e}")), Some(format!("{od}: {e}")))
+                    }
+                }
+            }
+            // H206: krabička sa pýta na pravidlá tematických zoznamov S3 so svojím odtlačkom – rovnaký = prázdna
+            // odpoveď, inak celé pravidlá; do okna raz na krabičku a odtlačok, len veľkosť
+            Some(sklenik_korene::tematicke::ZIADOST) => {
+                let (d, poslane) = z.tematicke.odpoved_krabicke(&z.sklad.koren, z.server, &sprava);
+                let kto = z.sklad.kto(&sprava);
+                let popis = poslane
+                    .filter(|a| z.ponuky.prvy_raz(&kto, &format!("tematicke {}", a.odtlacok)))
+                    .map(|a| {
+                        format!(
+                            "{kto}: tematické zoznamy – pravidlá odovzdané ({}, odtlačok {})",
+                            a.popis,
+                            sklenik_korene::domov::kratky(&a.odtlacok)
+                        )
+                    });
+                (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), popis)
+            }
+            // H206: PC sa pýta na odtlačok pravidiel servera a posiela iné (len server ich prijme)
+            Some(sklenik_korene::tematicke::ZIADOST_ODTLACOK) if z.server => (
+                zber::odpoved(
+                    &kluc,
+                    &nonce,
+                    &format!("ok odtlacok={}", z.tematicke.odtlacok_servera(&z.sklad.koren)),
+                ),
+                None,
+            ),
+            Some(sklenik_korene::tematicke::ZIADOST_NASTAV) if z.server => {
+                match z.tematicke.prijmi_od_pc(&z.sklad.koren, &sprava.obsah) {
+                    Ok((o, ulozene)) => (
+                        zber::odpoved(&kluc, &nonce, &format!("ok odtlacok={o}")),
+                        ulozene.map(|a| {
+                            format!(
+                                "tematické zoznamy: pravidlá od PC prijaté ({}, odtlačok {})",
                                 a.popis,
                                 sklenik_korene::domov::kratky(&a.odtlacok)
                             )

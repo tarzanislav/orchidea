@@ -648,6 +648,8 @@ fn je_aplikacia_hybridu() -> bool {
 /// ukazuje; zámok prevzatia – štart a riadok `DOMOV_ZBERAC` nezapisujú na kartu naraz.
 static DLAZDICE_ZBERACA: Mutex<Option<crate::domov_zberaca::DlazdiceZberaca>> = Mutex::new(None);
 static ODTLACOK_ZBERACA: Mutex<String> = Mutex::new(String::new());
+/// **H206:** odtlačok pravidiel tematických zoznamov S3, ktoré relácia S3 má (samostatne od balíka `_domov`).
+static ODTLACOK_TEMATICKYCH: Mutex<String> = Mutex::new(String::new());
 static PREVZATIE_ZBERACA: Mutex<()> = Mutex::new(());
 /// **H162:** vlastné meno a ikona servera médií z karty (`S3/APLIKACIA.TXT`, `S3/IKONA.*`) – nižšia prednosť než
 /// zberač.
@@ -662,6 +664,24 @@ fn domov_zberaca_vo_vlakne(pri_starte: bool, odosli: mpsc::Sender<Vstup>) {
         let _ = sys::nizka_priorita();
         let _zamok = PREVZATIE_ZBERACA.lock().unwrap_or_else(|e| e.into_inner());
         let karta = pd::karta();
+        // H206: pravidlá tematických zoznamov S3 – samostatne od balíka (vlastné sloty na karte, `/run`); relácia S3 ich
+        // vezme pri otvorení či otvorení ľavého menu; do denníka len veľkosť, odtlačok a čísla chybných riadkov
+        let prijate_t = Path::new(dz::PRIJATE_TEMATICKE);
+        let t = if pri_starte {
+            dz::tematicke_pri_starte(karta.as_ref(), prijate_t)
+        } else {
+            let posledny = ODTLACOK_TEMATICKYCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            dz::prevezmi_tematicke(karta.as_ref(), prijate_t, &posledny)
+        };
+        if let Some(t) = t {
+            for r in &t.riadky {
+                println!("TV {r}");
+            }
+            *ODTLACOK_TEMATICKYCH.lock().unwrap_or_else(|e| e.into_inner()) = t.odtlacok;
+            if let Some(r) = crate::s3_tematicke::nastav_zo_zberaca(t.text) {
+                println!("TV {r}");
+            }
+        }
         let prijate = Path::new(dz::PRIJATE);
         let n = if pri_starte {
             Some(dz::pri_starte(karta.as_ref(), prijate))
@@ -671,11 +691,6 @@ fn domov_zberaca_vo_vlakne(pri_starte: bool, odosli: mpsc::Sender<Vstup>) {
         };
         let Some(n) = n else { return };
         for r in &n.riadky {
-            println!("TV {r}");
-        }
-        // H206: pravidlá tematických zoznamov S3 (`_domov\TEMATICKE-ZOZNAMY.TXT`) – relácia S3 ich vezme pri
-        // otvorení či otvorení ľavého menu; do denníka len počty a čísla chybných riadkov
-        if let Some(r) = crate::s3_tematicke::nastav_zo_zberaca(n.tematicke.as_ref().map(|t| t.0.clone())) {
             println!("TV {r}");
         }
         if n.odtlacok.is_empty() {

@@ -2,9 +2,10 @@
 //! [`orchidea_tv::s3::tematicke`]): blok v ľavom menu S3 pod Hľadať so zoznamami z Moje zoznamy podľa ročného
 //! obdobia a sviatku.
 //!
-//! - **Pravidlá:** súbor `TEMATICKE-ZOZNAMY.TXT` vlastníka z priečinka `_domov` na PC – prichádza v balíku zberača
-//!   spolu s menami dlaždíc S2/S3 (H162: PC → server zberača → proces 1 → `/run` → Domov → karta `DOMOV/zberac-*`);
-//!   Domov ho pri prevzatí balíka odovzdá sem ([`nastav_zo_zberaca`]). Bez súboru zabudované pravidlá.
+//! - **Pravidlá:** súbor `TEMATICKE-ZOZNAMY.TXT` vlastníka z priečinka `_domov` na PC – prichádza **samostatnou
+//!   cestou** vedľa balíka `_domov` (kontrola H210 D1: PC → server zberača `tematicke-odtlacok`/`tematicke-nastav` →
+//!   proces 1 `ziadost=tematicke` → `/run/sklenik/tematicke` → Domov → karta `DOMOV/tematicke-1|2`,
+//!   `sklenik_korene::tematicke`); Domov ho odovzdá sem ([`nastav_zo_zberaca`]). Bez súboru zabudované pravidlá.
 //! - **Voľby** (blok zapnutý, vypnuté zoznamy): slot [`SLOT`] v priečinku S3 na karte (číta a zapisuje vlákno S3),
 //!   v pamäti procesu po prvom čítaní.
 //! - **Zoznamy** (mená z Moje zoznamy): z odpovede na `PrikazS3::Zoznamy` (relácia ich pri otvorení S3 vypýta, keď
@@ -20,8 +21,8 @@ use std::sync::Mutex;
 use orchidea_lokalizacia::kalendar::Den;
 use orchidea_tv::s3::tematicke as tz;
 
-/// Slot volieb v priečinku S3 na karte (`NASTAVENIA/S3/tematicke-1|2`).
-pub const SLOT: &str = "tematicke";
+/// Slot volieb v priečinku S3 na karte (`NASTAVENIA/S3/tematicke-volby-1|2`).
+pub const SLOT: &str = "tematicke-volby";
 /// Najväčší text volieb na karte.
 const NAJVIAC_VOLIEB: usize = 4096;
 
@@ -37,8 +38,8 @@ fn zamkni<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// **Domov:** text súboru pravidiel z balíka zberača (`None` = v `_domov` nie je). Vráti riadok do denníka (bez
-/// obsahu), keď sa zmenil.
+/// **Domov:** text súboru pravidiel zo zberača (`None` = v `_domov` nie je). Vráti riadok do denníka (bez obsahu),
+/// keď sa zmenil.
 pub fn nastav_zo_zberaca(text: Option<String>) -> Option<String> {
     let mut z = zamkni(&ZBERAC);
     if z.0 > 0 && z.1 == text {

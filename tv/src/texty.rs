@@ -1013,7 +1013,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.tematicke.blok", "Zobrazit v levém menu", "Zobraziť v ľavom menu", "Show in the left menu"),
     ("s3.tematicke.teraz", "v menu", "v menu", "in menu"),
     ("s3.tematicke.mimo", "mimo období", "mimo obdobia", "out of season"),
-    ("s3.tematicke.bez_zoznamu", "není v Mých seznamech", "nie je v Moje zoznamy", "not in My lists"),
+    ("s3.tematicke.bez_zoznamu", "není v Mých seznamech", "nie je v Mojich zoznamoch", "not in My lists"),
     ("s3.tematicke.bez_terminov", "bez termínů", "bez termínov", "no dates"),
     (
         "s3.tematicke.subor",

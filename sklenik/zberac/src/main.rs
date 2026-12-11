@@ -51,6 +51,8 @@ mod sledovanie;
 mod spojenia;
 mod stahovanie;
 mod synchronizacia;
+// H206: pravidlá tematických zoznamov S3 (`_domov\TEMATICKE-ZOZNAMY.TXT`) – samostatná cesta PC → server → krabička
+mod tematicke;
 mod zoznam;
 
 use std::io::{BufRead, Write};
@@ -470,6 +472,7 @@ fn main() {
         // /run/orchidea-zberac v pamäti), nikdy priečinok MERANIA
         sledovanie: sledovanie::subor(),
         domov: Default::default(),
+        tematicke: Default::default(),
     });
     // A3 (2. 12.): server sleduje od štartu aj krabičky známe zo skladu (priečinok „NN …“), posledný čas z denníka
     if z.server {
@@ -571,6 +574,7 @@ fn main() {
             let mut chyba_prevzatia = String::new();
             let mut chyba_sledovania = String::new();
             let mut chyba_domova = String::new();
+            let mut chyba_tematickych = String::new();
             // ohlásený stav (None = po štarte ešte nič) – riadok do denníka len pri zmene
             let mut ohlasene: Option<bool> = None;
             loop {
@@ -630,6 +634,27 @@ fn main() {
                                 Err(e) if e != chyba_domova => {
                                     hlas(&format!("domov: {e}"));
                                     chyba_domova = e;
+                                }
+                                Err(_) => {}
+                            }
+                            // H206: pravidlá tematických zoznamov S3 – samostatne od balíka `_domov` (do denníka len
+                            // veľkosť a odtlačok; starý server: raz a ďalší pokus o hodinu); odmietnutý súbor raz
+                            if let Some(r) = z.tematicke.nove_odmietnutie(&z.sklad.koren) {
+                                hlas(&r);
+                            }
+                            match z.tematicke.posli_serveru(&mut sv, &z.sklad.koren) {
+                                Ok(Some(a)) => {
+                                    chyba_tematickych.clear();
+                                    hlas(&format!(
+                                        "tematické zoznamy: pravidlá odovzdané serveru ({}, odtlačok {})",
+                                        a.popis,
+                                        sklenik_korene::domov::kratky(&a.odtlacok)
+                                    ))
+                                }
+                                Ok(None) => {}
+                                Err(e) if e != chyba_tematickych => {
+                                    hlas(&format!("tematické zoznamy: {e}"));
+                                    chyba_tematickych = e;
                                 }
                                 Err(_) => {}
                             }
@@ -870,6 +895,7 @@ mod skusky {
                 spojenia: Default::default(),
                 sledovanie: None,
                 domov: Default::default(),
+                tematicke: Default::default(),
             })
         };
         let Some((a, _, p)) = na_slucke(novy_zberac(&ds, true)) else {
@@ -934,6 +960,59 @@ mod skusky {
         assert_eq!(kd::odtlacok(&d), odovzdany.odtlacok);
     }
 
+    /// **H206:** pravidlá tematických zoznamov cez sieť – PC → server (`tematicke-odtlacok`, `tematicke-nastav`),
+    /// krabička (`ziadost=tematicke`) dostane celé pravidlá len pri inom odtlačku; balík `_domov` sa nemení; stará
+    /// krabička (žiadosť `domov`) dostane ten istý balík ako bez súboru pravidiel.
+    #[test]
+    fn h206_tematicke_pc_server_krabicka_cez_slucku() {
+        use sklenik_korene::domov as kd;
+        use sklenik_korene::tematicke as kt;
+        let (ds, dp) = (docasny("h206-server"), docasny("h206-pc"));
+        let kluc = [5u8; 32];
+        let z = Arc::new(siet::Zberac {
+            sklad: sklad::Sklad::novy(&ds).unwrap(),
+            ponuky: aktualizacia::Ponuky::novy(&ds),
+            kluc: Box::new(move || Some(kluc)),
+            cas: || (2026, 12, 11, 9, 0, 0),
+            hlas: Box::new(|_| {}),
+            server: true,
+            server_nazive: Default::default(),
+            spojenia: Default::default(),
+            sledovanie: None,
+            domov: Default::default(),
+            tematicke: Default::default(),
+        });
+        let Some((a, _, p)) = na_slucke(z) else {
+            eprintln!("slučka nie je dostupná – skúška vynechaná");
+            return;
+        };
+        let adresa = SocketAddr::from((a, p));
+        let s3 = dp.join("_domov").join("S3");
+        std::fs::create_dir_all(&s3).unwrap();
+        std::fs::write(s3.join("APLIKACIA.TXT"), "meno=Kino\r\n").unwrap();
+        let mut sv = synchronizacia::SietovyServer { adresa, kluc, nonce: synchronizacia::Nonce::default() };
+        let balik = domov::Domov::default().posli_serveru(&mut sv, &dp).unwrap().expect("balík _domov");
+        std::fs::write(dp.join("_domov").join(kt::SUBOR), "ZIMA | Zima | 1.12.–jar-1\r\n").unwrap();
+        let t = tematicke::Tematicke::default();
+        let odovzdane = t.posli_serveru(&mut sv, &dp).unwrap().expect("pravidlá odovzdané");
+        assert!(t.posli_serveru(&mut sv, &dp).unwrap().is_none(), "bez zmeny nič");
+        // balík _domov sa súborom pravidiel nezmenil – server ho od PC nedostane znova
+        assert!(domov::Domov::default().posli_serveru(&mut sv, &dp).unwrap().is_none());
+        let krabicka = |s: Sprava| {
+            let s = s.s("zariadenie", "Amlogic X96").s("meno", "x96").s("mac", "02:00:00:00:00:02");
+            zber::poziadaj(adresa, &kluc, &[3; 12], &s, Duration::from_secs(3)).unwrap()
+        };
+        let d = krabicka(Sprava::nova().s("ziadost", kt::ZIADOST).s(kt::POLE_ODTLACKU, ""));
+        let kt::Odpoved::Nove(pr, zapis) = kt::rozober_odpoved(&d).unwrap() else { panic!("bez pravidiel") };
+        assert_eq!(pr.text.as_deref(), Some("ZIMA | Zima | 1.12.–jar-1\r\n"));
+        assert_eq!(kd::odtlacok(&zapis), odovzdane.odtlacok);
+        let d = krabicka(Sprava::nova().s("ziadost", kt::ZIADOST).s(kt::POLE_ODTLACKU, &odovzdane.odtlacok));
+        assert!(d.is_empty(), "rovnaký odtlačok – bez zmeny");
+        // stará krabička: balík _domov s odtlačkom ako bez súboru pravidiel → bez zmeny
+        let d = krabicka(Sprava::nova().s("ziadost", kd::ZIADOST).s(kd::POLE_ODTLACKU, &balik.odtlacok));
+        assert!(d.is_empty(), "stará krabička nič nové nedostane");
+    }
+
     /// Všetky súbory pod `d` (relatívne cesty).
     fn walk(d: &std::path::Path) -> Vec<String> {
         fn prejdi(d: &std::path::Path, k: &std::path::Path, v: &mut Vec<String>) {
@@ -968,6 +1047,7 @@ mod skusky {
             spojenia: Default::default(),
             sledovanie: None,
             domov: Default::default(),
+            tematicke: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1042,6 +1122,7 @@ mod skusky {
             spojenia: Default::default(),
             sledovanie: None,
             domov: Default::default(),
+            tematicke: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1097,6 +1178,7 @@ mod skusky {
             spojenia: Default::default(),
             sledovanie: None,
             domov: Default::default(),
+            tematicke: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z.clone()) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1170,6 +1252,7 @@ mod skusky {
             spojenia: Default::default(),
             sledovanie: None,
             domov: Default::default(),
+            tematicke: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1275,6 +1358,7 @@ mod skusky {
             spojenia: Default::default(),
             sledovanie: None,
             domov: Default::default(),
+            tematicke: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1388,6 +1472,7 @@ mod skusky {
             spojenia: Default::default(),
             sledovanie: None,
             domov: Default::default(),
+            tematicke: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1449,6 +1534,7 @@ mod skusky {
                 spojenia: Default::default(),
                 sledovanie: Some(subor.to_path_buf()),
                 domov: Default::default(),
+                tematicke: Default::default(),
             })
         };
         let Some((a, _, p)) = na_slucke(zberac(&ds, true, &subor_servera)) else {

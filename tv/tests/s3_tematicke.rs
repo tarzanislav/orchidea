@@ -300,8 +300,8 @@ fn h206_nastavenia_riadok_a_panel() {
     assert_eq!(bez.zameranie(), Some(RiadokNastaveni::Adresa));
 }
 
-/// Nastavenia S3 na 02 bez posúvania aj s riadkom Tematické zoznamy (pri každom písme okrem najväčšieho s dvomi
-/// službami prepojiteľnými z TV); panel: texty v ňom, bez prekrytia, kontrast.
+/// Nastavenia S3 na 02 bez posúvania aj s riadkom Tematické zoznamy pri každom písme a 0–2 službách (H210 D3 – pri
+/// najväčšom písme bez popisu a nadpisu skupiny); panel: texty v ňom, bez prekrytia, kontrast.
 #[test]
 fn h206_nastavenia_na_02_bez_posuvania_a_panel_citatelny() {
     let mut chyby = Vec::new();
@@ -340,10 +340,7 @@ fn h206_nastavenia_na_02_bez_posuvania_a_panel_citatelny() {
                 for kl in kluce {
                     let s = texty::text(j, kl);
                     let celé = t.iter().any(|x| x.co == s);
-                    // najväčšie písmo s 2 službami prepojiteľnými z TV: posledný riadok až po posunutí (známe,
-                    // v správe H206); inak bez posúvania
-                    let vynimka = vp == VelkostPisma::Najvacsie && sluzieb >= 2;
-                    if !celé && predtym && !vynimka {
+                    if !celé && predtym {
                         chyby.push(format!(
                             "{} služieb {sluzieb} {j:?}: „{s}“ nie je celý na obrazovke",
                             vp.text()

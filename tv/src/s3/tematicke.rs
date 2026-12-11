@@ -3,9 +3,10 @@
 //! sviatku (Vianoce, Zima, Valentín …); nadpisy tučne, výber → vpravo tituly zoznamu (rovnaká mriežka ako zoznamy).
 //!
 //! - **Pravidlá** ([`PravidloZoznamu`]): meno zoznamu v Moje zoznamy (aj viac mien) → nadpis v menu → obdobie.
-//!   Vlastník ich upravuje sám na PC v súbore [`SUBOR`] v priečinku meraní `_domov\` (cesta na krabičku ako mená
-//!   dlaždíc S2/S3 – H162: PC → server zberača → krabička). Bez súboru platia **zabudované** pravidlá
-//!   ([`predvolene`] – tabuľka vlastníka). Súbor bez jediného platného riadka = zabudované (preklep nezmaže blok).
+//!   Vlastník ich upravuje sám na PC v súbore [`SUBOR`] v priečinku meraní `_domov\` (na krabičku samostatnou
+//!   cestou vedľa balíka `_domov` – `sklenik_korene::tematicke`, kontrola H210 D1). Bez súboru platia
+//!   **zabudované** pravidlá ([`predvolene`] – tabuľka vlastníka). Súbor bez jediného platného riadka = zabudované
+//!   (preklep nezmaže blok).
 //! - **Zápis súboru** (UTF-8, aj s BOM a CRLF; `#` = poznámka): jeden zoznam na riadok
 //!   `MENO ZOZNAMU[, ĎALŠIE MENO] | Nadpis v menu | obdobie`, obdobie ako v kalendári
 //!   ([`orchidea_lokalizacia::kalendar::Rozsah::z_textu`]): `11.2.–16.2.` (aj `11.2.-16.2.`, `11.2. - 16.2.`),
@@ -121,10 +122,26 @@ impl PravidloZoznamu {
         self.mena.first().map_or("", String::as_str)
     }
 
-    /// Patrí zoznam s menom `meno` (z Moje zoznamy) k pravidlu?
+    /// Patrí zoznam s menom `meno` (z Moje zoznamy) k pravidlu? Celé meno, alebo **viac mien toho istého pravidla
+    /// za sebou** (kontrola H210 d1 – vlastník píše „JAR/SPRING“, „AUTUMN/JESEN“): „jar spring“ = Jar, ale
+    /// „vianoce cz sk“ ≠ Vianoce (CZ a SK nie sú mená pravidla Vianoce).
     pub fn zodpoveda(&self, meno: &str) -> bool {
         let k = kluc_mena(meno);
-        !k.is_empty() && self.mena.contains(&k)
+        if k.is_empty() {
+            return false;
+        }
+        if self.mena.contains(&k) {
+            return true;
+        }
+        let slova: Vec<&str> = k.split(' ').collect();
+        let mena: Vec<Vec<&str>> = self.mena.iter().map(|m| m.split(' ').collect()).collect();
+        // rozdelenie slov na mená pravidla (dynamicky: `da_sa[i]` – slová od `i` sa dajú rozdeliť)
+        let mut da_sa = vec![false; slova.len() + 1];
+        da_sa[slova.len()] = true;
+        for i in (0..slova.len()).rev() {
+            da_sa[i] = mena.iter().any(|m| slova[i..].starts_with(m) && da_sa[i + m.len()]);
+        }
+        da_sa[0]
     }
 }
 
@@ -305,14 +322,15 @@ impl std::fmt::Debug for VolbyTematickych {
 }
 
 impl VolbyTematickych {
-    /// Zapnutý zoznam pravidla `p`?
+    /// Zapnutý zoznam pravidla `p`? Vypnutý je, keď sa hocktoré meno pravidla zhoduje s vypnutým kľúčom (kontrola
+    /// H210 d4 – zmena poradia mien v súbore vypnutie nezruší).
     pub fn zapnuty(&self, p: &PravidloZoznamu) -> bool {
-        !self.vypnute.iter().any(|k| k == p.kluc())
+        !self.vypnute.iter().any(|k| p.mena.contains(k))
     }
 
-    /// Zapne či vypne zoznam pravidla `p`.
+    /// Zapne či vypne zoznam pravidla `p` (kľúč = prvé meno; zapnutie zruší vypnutie pod hocktorým menom).
     pub fn nastav(&mut self, p: &PravidloZoznamu, zapnut: bool) {
-        self.vypnute.retain(|k| k != p.kluc());
+        self.vypnute.retain(|k| !p.mena.contains(k));
         if !zapnut {
             self.vypnute.push(p.kluc().to_string());
         }
@@ -398,7 +416,14 @@ pub fn stav_pravidla(
     den: Option<Den>,
     kraj: Option<&str>,
 ) -> StavPravidla {
-    if p.obdobie == ObdobieZoznamu::JarnePrazdniny && kraj.is_none_or(|k| jarne_prazdniny(k).is_empty()) {
+    // kontrola H210 d5: termíny kraja, ktoré skončili pred viac ako 300 dňami, sú zo starého školského roka – nové
+    // ešte nie sú (A ich doplní po pokynoch ministerstva)
+    if p.obdobie == ObdobieZoznamu::JarnePrazdniny
+        && kraj.is_none_or(|k| {
+            let t = jarne_prazdniny(k);
+            t.is_empty() || den.is_some_and(|d| t.iter().all(|&(_, po)| d.dni() - po.dni() > 300))
+        })
+    {
         return StavPravidla::BezTerminov;
     }
     if zoznam_pravidla(p, zoznamy).is_none() {
@@ -648,6 +673,28 @@ mod skusky {
         assert!(!d.contains("valentin") && !d.contains("VIANOCE") && !d.contains("Valent"), "{d}");
     }
 
+    /// Kontrola H210 d1: mená vlastníka s „/“ – viac mien toho istého pravidla za sebou.
+    #[test]
+    fn h210_mena_s_lomkou() {
+        let p = predvolene();
+        let pr = |n: &str| p.iter().find(|x| x.nadpis == n).unwrap();
+        for (meno, nadpis) in [
+            ("JAR/SPRING", "Jar"),
+            ("Spring-Jar", "Jar"),
+            ("LETO/SUMMER", "Leto"),
+            ("AUTUMN/JESEN", "Jeseň"),
+            ("Jeseň / Autumn", "Jeseň"),
+            ("ZIMA-WINTER", "Zima"),
+            ("EASTER / VEĽKÁ NOC", "Veľká noc"),
+        ] {
+            assert!(pr(nadpis).zodpoveda(meno), "{meno} → {nadpis}");
+        }
+        assert!(!pr("Vianoce").zodpoveda("VIANOCE CZ-SK"), "CZ, SK nie sú mená pravidla Vianoce");
+        assert!(pr("Vianoce CZ/SK").zodpoveda("VIANOCE CZ-SK"));
+        assert!(!pr("Jar").zodpoveda("JARNE PRAZDNINY") && !pr("Jar").zodpoveda("jar 2027"));
+        assert!(!pr("Leto").zodpoveda(""));
+    }
+
     #[test]
     fn volby_na_kartu_a_spat() {
         let p = predvolene();
@@ -661,6 +708,13 @@ mod skusky {
         assert_eq!(VolbyTematickych::z_textu(&t), v);
         assert_eq!(VolbyTematickych::z_textu("nezmysel\r\n"), VolbyTematickych::default());
         assert!(!v.zapnuty(&p[0]) && v.zapnuty(&p[1]));
+        // H210 d4: vypnutie platí aj po zmene poradia mien v súbore
+        let z = z_textu("SPRING, JAR | Jar | jar–leto-1\n").0.remove(0);
+        let mut v = VolbyTematickych::default();
+        v.nastav(&p.iter().find(|x| x.nadpis == "Jar").unwrap().clone(), false);
+        assert!(!v.zapnuty(&z), "kľúč „jar“ je medzi menami pravidla");
+        v.nastav(&z, true);
+        assert!(v.vypnute.is_empty());
     }
 
     /// Jarné prázdniny SK 2026/2027 (MŠVVaM SR) podľa kraja z počasia; Česko bez termínov.
@@ -688,6 +742,8 @@ mod skusky {
         );
         assert_eq!(stav_pravidla(jp, &z, den(2027, 2, 16), None), StavPravidla::BezTerminov);
         assert_eq!(stav_pravidla(jp, &z, den(2027, 2, 16), Some("Žilinský kraj")), StavPravidla::Teraz);
+        // H210 d5: o rok neskôr (termíny 2026/2027 dávno skončili, nové nie sú) – bez termínov
+        assert_eq!(stav_pravidla(jp, &z, den(2028, 2, 16), Some("Žilinský kraj")), StavPravidla::BezTerminov);
         assert_eq!(stav_pravidla(jp, &z, den(2027, 4, 16), Some("Žilinský kraj")), StavPravidla::MimoObdobia);
         assert_eq!(stav_pravidla(jp, &[], den(2027, 2, 16), Some("Žilinský kraj")), StavPravidla::BezZoznamu);
         // v menu (Zima je tiež, ale zoznam ZIMA nie je)
