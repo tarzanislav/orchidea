@@ -17,7 +17,10 @@ Postup ako pri AC-3 (`over_ac3.py`), toky z kodéra `eac3` FFmpeg (ATSC A/52:201
    ľubovoľného generátora) bit po bite porovnať nejde: pásmo pod fs/16 (3 kHz pri 48 kHz – pod najnižším začiatkom
    SPX, kôš 49 = 0,096·fs, s odstupom 17 košov proti presakovaniu okna) s presnosťou bodu 1 (dolná priepust FFT na
    celom súbore) a energia v tretinooktávových pásmach nad ním ±1,5 dB.
-   Rámce s ECPL (§3.5 – FFmpeg ho tiež nevie) náš dekodér odmieta – počíta sa ako „odmietnuté“.
+   Rámce s ECPL (§3.5 – FFmpeg ho tiež nevie) náš dekodér odmieta – počíta sa ako „odmietnuté“. Súbory so
+   závislými podtokmi (7.1) sa porovnajú bez dynrng na oboch stranách (`--bez-dynrng`, `-drc_scale 0`): náš dekodér
+   pri úplnom zmiešaní použije dynrng posledného závislého podtoku pre všetky kanály (§3.8.5), rozhodca to môže robiť
+   inak – dynrng samotný overujú toky AC-3 (rovnaký kód).
 
 Čo kodér FFmpeg nevytvára (AHT, SPX, ECPL, závislé podtoky, 1–3 bloky, polovičné vzorkovania) a súbory FATE
 nemajú, overujú skúšky jednotiek podľa tabuliek a vzorcov normy (`media/src/ac3/eac3.rs`) a fuzzer.
@@ -244,11 +247,16 @@ def fate():
             print(f"| {s} | – | – | – | – | – | – | ❌ {str(e)[:80]} |")
             continue
         ref = ffmpeg_dekoduj(bez, bez + ".ff.f32")
+        _, _, predbezne, _ = nas_dekoduj(bez, bez + ".nas.f32", 0, "--kanalov", str(ref.shape[1]))
+        bez_dynrng = predbezne.get("eac3_zavisle", 0) > 0
+        if bez_dynrng:
+            ref = ffmpeg_dekoduj(bez, bez + ".ff0.f32", volby=["-drc_scale", "0"])
         fs = int(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
                                  "stream=sample_rate", "-of", "default=nk=1:nw=1", bez], capture_output=True,
                                 text=True, check=True).stdout.split()[0])
         k = ref.shape[1]
-        ok, nas, stat, chyba = nas_dekoduj(bez, bez + ".nas.f32", k, "--kanalov", str(k))
+        ok, nas, stat, chyba = nas_dekoduj(bez, bez + ".nas.f32", k, "--kanalov", str(k),
+                                           *(["--bez-dynrng"] if bez_dynrng else []))
         nastroje = (f"{stat.get('eac3_spx', 0)} / {stat.get('eac3_aht', 0)} / {stat.get('eac3_zavisle', 0)} / "
                     f"{stat.get('eac3_ecpl', 0)}")
         if stat.get("eac3_ecpl", 0) > 0:

@@ -18,6 +18,8 @@
 //! programy (nezávislé podtoky substreamid > 0) sa preskočia (§3.8.3). **Závislé podtoky** sa dekódujú len pri
 //! výstupe s viac ako 6 kanálmi (§3.8.2: pri 5.1 a menej len podtok 0 – obsahuje zmiešanie 5.1): kanály podtoku
 //! (`chanmap`, inak acmod a lfeon) nahradia rovnaké umiestnenia podtoku 0 a pridajú nové (7.1: Lrs/Rrs → zadné).
+//! Dynamický rozsah úplného zmiešania (§3.8.5): dynrng podtoku 0 sa ignoruje, všetky podtoky použijú kódy
+//! posledného závislého podtoku (ten sa preto dekóduje prvý).
 //! Zmiešanie na stereo pred IMDCT a do rozloženia výstupu je to isté ako pri AC-3.
 
 use super::eac3::umiestnenia_kanalov;
@@ -167,12 +169,11 @@ impl Ac3Dekoder {
             for (i, zavisle) in &skupiny {
                 let (q, h) = ramce[*i];
                 let n = h.vzoriek();
-                let mut kanaly: Vec<(u32, Vec<f32>)> = umiestnenia_kanalov(h.acmod, h.lfeon, None)
-                    .into_iter()
-                    .zip(self.dekoder.dekoduj_ramec_toku(&d[q..q + h.dlzka])?)
-                    .collect();
+                // závislé podtoky (len pri výstupe nad 5.1) – posledný prvý: jeho dynrng platí pre všetky (§3.8.5)
+                let mut kanaly_zavislych: Vec<(u32, Vec<f32>)> = Vec::new();
+                let mut prepis = None;
                 if viac_ako_51 {
-                    for &j in zavisle {
+                    for &j in zavisle.iter().rev() {
                         let (qz, hz) = ramce[j];
                         let id = hz.eac3.map_or(0, |e| e.substreamid as usize);
                         while self.zavisle.len() <= id {
@@ -182,7 +183,11 @@ impl Ac3Dekoder {
                             self.zavisle.push(z);
                         }
                         let dz = &mut self.zavisle[id];
+                        dz.dynrng_prepis = prepis;
                         let k = dz.dekoduj_ramec_toku(&d[qz..qz + hz.dlzka])?;
+                        if prepis.is_none() {
+                            prepis = Some(dz.dynrng_ramca());
+                        }
                         if k.first().is_some_and(|x| x.len() != n) {
                             return Err(Chyba::PoskodeneData(
                                 "E-AC-3: závislý podtok má iný počet blokov".into(),
@@ -191,14 +196,22 @@ impl Ac3Dekoder {
                         for (miesto, kanal) in
                             umiestnenia_kanalov(hz.acmod, hz.lfeon, dz.chanmap()).into_iter().zip(k)
                         {
-                            if miesto == 0 {
-                                continue;
-                            }
-                            match kanaly.iter_mut().find(|(m, _)| *m == miesto) {
-                                Some(x) => x.1 = kanal,
-                                None => kanaly.push((miesto, kanal)),
+                            // skorší (nižší) závislý podtok neprepíše kanál neskoršieho
+                            if miesto != 0 && !kanaly_zavislych.iter().any(|(m, _)| *m == miesto) {
+                                kanaly_zavislych.push((miesto, kanal));
                             }
                         }
+                    }
+                }
+                self.dekoder.dynrng_prepis = prepis;
+                let vysledok = self.dekoder.dekoduj_ramec_toku(&d[q..q + h.dlzka]);
+                self.dekoder.dynrng_prepis = None;
+                let mut kanaly: Vec<(u32, Vec<f32>)> =
+                    umiestnenia_kanalov(h.acmod, h.lfeon, None).into_iter().zip(vysledok?).collect();
+                for (miesto, kanal) in kanaly_zavislych {
+                    match kanaly.iter_mut().find(|(m, _)| *m == miesto) {
+                        Some(x) => x.1 = kanal,
+                        None => kanaly.push((miesto, kanal)),
                     }
                 }
                 kanaly.retain(|(m, _)| *m != 0);

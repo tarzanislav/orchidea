@@ -427,6 +427,11 @@ pub struct DekoderAc3 {
     chanmap: Option<u16>,
     /// H228: pri zázname bitové polohy príznakov E-AC-3 (nástroj rozhodcu `media_ac3 --uprav`).
     polohy_eac3: Option<eac3::PolohyEac3>,
+    /// H228: kódy dynrng (dynrng, dynrng2) každého bloku posledného rámca E-AC-3.
+    dynrng_ramca: [[u8; 2]; 6],
+    /// H228 (príloha E §3.8.5): pri úplnom zmiešaní 7.1 sa dynrng podtoku 0 ignoruje – použijú sa kódy posledného
+    /// závislého podtoku (po blokoch); `None` = vlastné kódy rámca.
+    pub(crate) dynrng_prepis: Option<[[u8; 2]; 6]>,
 }
 
 impl Default for DekoderAc3 {
@@ -457,7 +462,14 @@ impl DekoderAc3 {
             idct6: eac3::tabulka_idct6(),
             chanmap: None,
             polohy_eac3: None,
+            dynrng_ramca: [[0; 2]; 6],
+            dynrng_prepis: None,
         }
+    }
+
+    /// H228: kódy dynrng (dynrng, dynrng2) každého bloku posledného rámca E-AC-3.
+    pub fn dynrng_ramca(&self) -> [[u8; 2]; 6] {
+        self.dynrng_ramca
     }
 
     /// H228: chanmap posledného dekódovaného rámca E-AC-3 (len závislý podtok s vlastnou mapou kanálov).
@@ -696,9 +708,10 @@ impl DekoderAc3 {
     }
 
     /// Dynamický rozsah (§7.7.1): Ch2 v režime 1+1 má dynrng2, inak všetky kanály (aj LFE) dynrng.
-    fn dynrng_kanalov(&self, s: &StavRamca, h: &Hlavicka, koef: &mut [[f32; 256]]) {
+    fn dynrng_kanalov(&self, s: &StavRamca, h: &Hlavicka, koef: &mut [[f32; 256]], blk: usize) {
+        let kody = self.dynrng_prepis.map_or(s.dynrng, |p| p[blk.min(5)]);
         for (ch, k) in koef.iter_mut().enumerate() {
-            let kod = s.dynrng[if h.acmod == 0 && ch == 1 { 1 } else { 0 }];
+            let kod = kody[if h.acmod == 0 && ch == 1 { 1 } else { 0 }];
             if kod != 0 && self.dynrng {
                 let zisk = dynrng_zisk(kod);
                 for v in k.iter_mut() {
@@ -996,7 +1009,7 @@ impl DekoderAc3 {
                 s.delta.iter().filter(|d| d.is_some()).count()
             ));
         }
-        self.dynrng_kanalov(s, h, &mut koef);
+        self.dynrng_kanalov(s, h, &mut koef, blk);
         Ok(koef)
     }
 

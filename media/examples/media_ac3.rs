@@ -122,13 +122,13 @@ fn main() {
             }
         }
     }
-    vypis(&mut dek);
+    vypis(&mut dek, None);
     println!("ZVUK kanalov={kanalov} frekvencia={frekvencia} vzoriek={vzoriek}");
     println!("VYSLEDOK ramcov={ramcov} chyb={chyb}");
 }
 
 /// Záznam blokov a riadok `AC3 …` (pokrytie nástrojov).
-fn vypis(dek: &mut DekoderAc3) {
+fn vypis(dek: &mut DekoderAc3, zavislych: Option<u64>) {
     for (i, r) in dek.zaznam.take().unwrap_or_default().iter().enumerate() {
         println!("BLOK {i} {r}");
     }
@@ -154,7 +154,8 @@ fn vypis(dek: &mut DekoderAc3) {
         s.nulove_rozdelenie,
         s.chyby_crc
     );
-    println!("EAC3 ramcov={} zavisle={} spx={} aht={} ecpl={}", s.eac3, s.zavisle, s.spx, s.aht, s.ecpl);
+    let zavisle = zavislych.unwrap_or(s.zavisle);
+    println!("EAC3 ramcov={} zavisle={zavisle} spx={} aht={} ecpl={}", s.eac3, s.spx, s.aht, s.ecpl);
 }
 
 /// H228: pakety E-AC-3 – (začiatok, dĺžka) nezávislého rámca podtoku 0 so závislými podtokmi; iné programy sa
@@ -249,7 +250,18 @@ fn eac3(
             }
         }
     }
-    vypis(dek.dekoder_ac3());
+    // závislé podtoky programu 0 v súbore (dekódujú sa len pri výstupe nad 5.1 – vlastnými dekodérmi)
+    let mut program0 = false;
+    let mut zavislych = 0u64;
+    for (_, h) in ramce(d) {
+        let e = h.eac3.expect("E-AC-3");
+        if !e.zavisly() {
+            program0 = e.substreamid == 0;
+        } else if program0 {
+            zavislych += 1;
+        }
+    }
+    vypis(dek.dekoder_ac3(), Some(zavislych));
     println!("ZVUK kanalov={kanalov} frekvencia={} vzoriek={vzoriek}", h0.frekvencia);
     println!("VYSLEDOK ramcov={ramcov} chyb={chyb}");
 }

@@ -1152,7 +1152,8 @@ impl DekoderAc3 {
                 ahtinu
             ));
         }
-        self.dynrng_kanalov(s, h, &mut koef);
+        self.dynrng_ramca[blk.min(5)] = s.dynrng;
+        self.dynrng_kanalov(s, h, &mut koef, blk);
         Ok(koef)
     }
 

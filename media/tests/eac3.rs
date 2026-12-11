@@ -751,9 +751,9 @@ fn eac3_surovy_subor_a_dekoder() {
     }
     let mut s = SuborAc3::otvor(PametovyZdroj::novy(d), Limity::default()).expect("súbor E-AC-3");
     let stopa = s.stopy()[0].clone();
-    let p = stopa.zvuk.clone().expect("zvuk");
+    let p = stopa.zvuk.expect("zvuk");
     assert_eq!((p.kanalov, p.frekvencia), (6, 48_000));
-    let mut dek = Ac3Dekoder::novy(p.clone()).expect("dekodér");
+    let mut dek = Ac3Dekoder::novy(p).expect("dekodér");
     let mut blok = BlokZvuku::f32(48_000, p.rozlozenie);
     let (mut paketov, mut vzoriek) = (0, 0);
     while let Some(paket) = s.dalsi_paket().expect("paket") {
