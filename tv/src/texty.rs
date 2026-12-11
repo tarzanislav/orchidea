@@ -125,6 +125,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Code valid for less than a minute",
     ),
     ("s3.parovanie.caka", "Čekám na potvrzení…", "Čakám na potvrdenie…", "Waiting for confirmation…"),
+    // H193: titulky súborom od servera ešte neprišli (voľba ostáva zapnutá)
+    ("s3.titulky.pripravuju", "Titulky se připravují…", "Titulky sa pripravujú…", "Preparing subtitles…"),
     ("s3.parovanie.ziadam_kod", "Žádám server o kód…", "Žiadam server o kód…", "Requesting a code…"),
     (
         "s3.parovanie.chyba",
@@ -952,9 +954,24 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.nastavenia.stredne", "Střední", "Stredné", "Medium"),
     ("s3.nastavenia.velke", "Velké", "Veľké", "Large"),
     ("s3.nastavenia.povodny", "Původní", "Pôvodný", "Original"),
+    // H193 (vlastník 10. 12. 18:51): predvolená voľba jazyka zvuku a titulkov
+    ("s3.nastavenia.inteligentny", "Inteligentní výběr", "Inteligentný výber", "Smart choice"),
+    (
+        "s3.nastavenia.inteligentny_popis",
+        "Zvuk CZ, SK, EN; k cizímu zvuku titulky CZ/SK",
+        "Zvuk CZ, SK, EN; k cudziemu zvuku titulky CZ/SK",
+        "Audio CZ, SK, EN; CZ/SK subtitles for foreign audio",
+    ),
     ("s3.nastavenia.prepojena", "Propojeno", "Prepojené", "Linked"),
     ("s3.nastavenia.neprepojena", "Nepropojeno", "Neprepojené", "Not linked"),
     ("s3.nastavenia.na_webe", "Na webu serveru", "Na webe servera", "On the server's website"),
+    // H194: ostatné rozšírenia servera (bez prepojenia kódom) sa v TV neukazujú
+    (
+        "s3.nastavenia.dalsie_na_webe",
+        "Další služby serveru nastavíte na webu serveru",
+        "Ďalšie služby servera nastavíte na webe servera",
+        "Set up other server services on the server's website",
+    ),
     ("s3.nastavenia.adresa", "Adresa serveru", "Adresa servera", "Server address"),
     ("s3.nastavenia.odhlasit", "Odhlásit televizor", "Odhlásiť televízor", "Sign out this TV"),
     ("s3.nastavenia.zrusit", "Zrušit", "Zrušiť", "Cancel"),
@@ -982,6 +999,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.nahodny.zobrazit", "Zobrazit návrhy", "Zobraziť návrhy", "Show suggestions"),
     ("s3.oblubene.pridane", "Přidáno do Oblíbených", "Pridané do Obľúbených", "Added to Favourites"),
     ("s3.oblubene.odobrate", "Odebráno z Oblíbených", "Odobraté z Obľúbených", "Removed from Favourites"),
+    // H194: označenie ukázané hneď server odmietol – stav späť
+    (
+        "s3.oznacenie.chyba",
+        "Nepodařilo se – zkuste znovu",
+        "Nepodarilo sa – skúste znova",
+        "Failed – try again",
+    ),
     ("s3.nahodny.dalsie", "Další návrhy", "Ďalšie návrhy", "More suggestions"),
     ("s3.nahodny.druh", "Druh", "Druh", "Type"),
     ("s3.nahodny.vsetko", "Vše", "Všetko", "All"),

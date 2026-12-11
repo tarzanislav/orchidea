@@ -2094,6 +2094,9 @@ pub enum PrikazS3 {
     Nastavenia,
     /// R441: predvolený jazyk zvuku (`true`) alebo titulkov (`false`); `None` = pôvodný / vypnuté
     Jazyk { zvuk: bool, jazyk: Option<String> },
+    /// **H193:** „Inteligentný výber“ zvuku (`true`) alebo titulkov v nastaveniach S3 – na kartu (slot jazykov
+    /// Domova); voľba jazyka ([`PrikazS3::Jazyk`]) ho vypne
+    Inteligentny { zvuk: bool },
     /// R441: odhlásiť televízor zo servera – adresa ostáva, tokeny preč → párovanie
     Odhlas,
     /// R444: prepojenie účtu služby (skupiny) kódom – kód a otázky na stav → `SpravaS3::Prepojenie`
@@ -2486,9 +2489,19 @@ impl PredvolbyStop {
 
 /// **H168:** titulky, ktoré prehrávač naozaj dostane bez ďalšieho: súbor od hostiteľa (externé, textové so súborom
 /// servera – [`externe_titulky`]) alebo pri HLS vložená stopa v prúde (server ju vpáli – nový plán).
+/// **H193:** pri priamom prúde aj každá vložená stopa – prehrávač ju číta z prehrávaného súboru (aj PGS), stopu bez
+/// dekodéra si vypýta od servera súborom.
 fn dorucitelne_titulky(plan: &lyra_s3::Plan, t: &lyra_s3::TitulkyPlanu) -> bool {
-    externe_titulky(plan, Some(&t.id)).is_some()
-        || plan.je_hls() && t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene
+    externe_titulky(plan, Some(&t.id)).is_some() || t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene
+}
+
+/// **H193 (vlastník 10. 12. 17:57: „prehrávač musí vedieť prehrávať akýkoľvek typ titulkov priamo zo súboru … nič
+/// neextrahovať“):** vložená stopa priameho prúdu – číta ju prehrávač z kontajnera, hostiteľ ju od servera
+/// nesťahuje (predtým server stopu vyťahoval: 02, 17:55 – 20 s bez odpovede, potom 13,8 s). Pri HLS (server
+/// prekladá, súbor prehrávač nemá) ako doteraz – súbor servera alebo vpálenie.
+fn vlozene_zo_suboru(plan: &lyra_s3::Plan, id: &str) -> bool {
+    !plan.je_hls()
+        && plan.titulky.iter().any(|t| t.id == id && t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene)
 }
 
 /// **H83, H117, H168:** zvuk a titulky filmu podľa poradia jazykov, keď ich vlastník v detaile nezvolil. Poradie:
@@ -2504,6 +2517,11 @@ fn dorucitelne_titulky(plan: &lyra_s3::Plan, t: &lyra_s3::TitulkyPlanu) -> bool 
 ///   ([`dorucitelne_titulky`]). Predtým (H117): pri anglickom zvuku EN titulky nikdy a „originál“ nebol.
 ///   Režim servera `subtitle_mode`: žiadne / vždy (aj pri domácom zvuku) / len vynútené.
 /// - Jazyk zvuku nevedno (server ho nedal) → voľba servera ostáva.
+/// - **H193 (vlastník 10. 12. 18:51, rozhodnutie A):** uvedené pravidlá sú „Inteligentný výber“ (predvolený, aj
+///   neuložený) – **predvoľby servera (jazyky, `subtitle_mode`) ho neprebíjajú**. Výber „podľa nastavení S3“
+///   (výslovná voľba na krabičke – [`crate::nastavenia_krabicky::PoradieJazykov::inteligentny`]): zvuk len podľa
+///   predvolieb servera, inak zvuk servera (pôvodný); titulky podľa režimu servera, inak jazyky servera (vždy),
+///   bez nich vypnuté.
 fn stopy_podla_poradia(
     plan: &lyra_s3::Plan,
     p: &crate::nastavenia_krabicky::PoradieJazykov,
@@ -2516,7 +2534,16 @@ fn stopy_podla_poradia(
     let jazyk_servera = plan.zvuk.as_ref().and_then(|z| jazyk(&z.jazyk));
     // poradie zvuku (kontrola H178 D3): predvoľby servera, **potom** poradie Domova (CZ → SK → EN → pôvodný), bez
     // opakovania – predvoľby poradie nenahradia (server `["cs"]` a film so SK zvukom = SK, nie pôvodný)
-    let poradie_zvuku = zluc_poradie(pred.map_or(&[][..], |x| x.zvuk.as_slice()), &p.zvuk);
+    // H193 (rozhodnutie A 10. 12.: „všetko nechať na inteligentnom výbere“): Inteligentný výber (predvolený) – len
+    // poradie Domova CZ → SK → EN → pôvodný, predvoľby servera nie; podľa nastavení S3 (výslovná voľba na
+    // krabičke) – len predvoľby servera, inak zvuk servera (pôvodný)
+    let (inteligentny_zvuk, inteligentne_titulky) = p.inteligentny();
+    let povodny = [POVODNY.to_string()];
+    let poradie_zvuku = if inteligentny_zvuk {
+        zluc_poradie(&[], &p.zvuk)
+    } else {
+        zluc_poradie(pred.map_or(&[][..], |x| x.zvuk.as_slice()), &povodny)
+    };
     let mut zvuk = None;
     let mut jazyk_zvuku = jazyk_servera.clone();
     for j in poradie_zvuku {
@@ -2538,7 +2565,18 @@ fn stopy_podla_poradia(
     let Some(jazyk_zvuku) = jazyk_zvuku else {
         return (zvuk, TitulkyPoradia::Servera);
     };
-    let rezim = pred.and_then(|x| x.rezim).unwrap_or_default();
+    // H193: Inteligentný výber – pravidlo vlastníka (režim servera `subtitle_mode` ho neprebíja); podľa nastavení
+    // S3 – režim servera, inak s jazykmi titulkov servera vždy, bez nich vypnuté
+    let jazyky_servera = pred.is_some_and(|x| !x.titulky.is_empty());
+    let rezim = if inteligentne_titulky {
+        RezimTitulkov::Automaticky
+    } else {
+        pred.and_then(|x| x.rezim).unwrap_or(if jazyky_servera {
+            RezimTitulkov::Vzdy
+        } else {
+            RezimTitulkov::Ziadne
+        })
+    };
     let vybrane_servera = plan.titulky.iter().find(|t| t.vybrane);
     let vysledok = |id: Option<&lyra_s3::TitulkyPlanu>| vysledok_titulkov(vybrane_servera, id);
     // vynútené (preklad cudzojazyčných častí) patria k zvuku: v jazyku zvuku, inak bez jazyka
@@ -2559,8 +2597,14 @@ fn stopy_podla_poradia(
     }
     // poradie titulkov: predvoľby servera, potom Domova (D3); `povodny` = jazyk zvuku (na konci, ak v poradí nie je)
     let mut poradie: Vec<String> = Vec::new();
-    let zdroj = zluc_poradie(pred.map_or(&[][..], |x| x.titulky.as_slice()), &p.titulky);
-    for j in zdroj.iter().chain([POVODNY.to_string()].iter()) {
+    // H193: Inteligentný – poradie Domova; podľa S3 – jazyky servera (bez nich pri režime „vždy“ poradie Domova)
+    let zdroj = if inteligentne_titulky || !jazyky_servera {
+        zluc_poradie(&[], &p.titulky)
+    } else {
+        zluc_poradie(pred.map_or(&[][..], |x| x.titulky.as_slice()), &[])
+    };
+    let navyse: &[String] = if inteligentne_titulky { &povodny } else { &[] };
+    for j in zdroj.iter().chain(navyse.iter()) {
         let j = if j == POVODNY { jazyk_zvuku.clone() } else { zakladny_jazyk(j) };
         if !j.is_empty() && !poradie.contains(&j) {
             poradie.push(j);
@@ -2651,13 +2695,10 @@ fn uplatni_ucinne_titulky(
     plan: &lyra_s3::Plan,
     volby: &VolbyFilmu,
 ) {
+    // H193: vložené aj pri priamom prúde (prehrávač ich číta zo súboru)
     let ucinne = vybrane_titulky(plan, volby.titulky.as_deref(), volby.titulky_zvolene).filter(|id| {
         externe_titulky(plan, Some(*id)).is_some()
-            || plan.je_hls()
-                && plan
-                    .titulky
-                    .iter()
-                    .any(|t| t.id == *id && t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene)
+            || plan.titulky.iter().any(|t| t.id == *id && t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene)
     });
     for t in titulky {
         t.vybrana = ucinne == Some(t.id.as_str());
@@ -2738,6 +2779,20 @@ fn zvuk_v_prehravaci(r: &str) -> bool {
     r.starts_with("S3_ZMENA ") && r.split_whitespace().any(|c| c == "prehravac=1")
 }
 
+/// **H193:** riadok `S3_ZMENA … titulky_zdroj=<subor|server>` – `Some(true)`: vloženú stopu prehrávač z kontajnera
+/// nečíta (bez dekodéra) a žiada súbor servera; `Some(false)`: číta ju z prehrávaného súboru (nič nesťahovať);
+/// `None`: bez údaja (ako doteraz).
+fn titulky_od_servera(r: &str) -> Option<bool> {
+    if !r.starts_with("S3_ZMENA ") {
+        return None;
+    }
+    r.split_whitespace().find_map(|c| match c {
+        "titulky_zdroj=server" => Some(true),
+        "titulky_zdroj=subor" => Some(false),
+        _ => None,
+    })
+}
+
 /// R439: výber stôp pre plán (`PlanZiadost::zvukovy_prud`, `titulky`).
 #[derive(Debug, Clone, Default, PartialEq)]
 struct VolbyFilmu {
@@ -2770,6 +2825,8 @@ fn zmena_z_riadku(r: &str) -> Option<(u64, VolbyFilmu)> {
             }
             // H168: zvuk prepol prehrávač ([`zvuk_v_prehravaci`])
             ("prehravac", "1") => {}
+            // H193: odkiaľ prehrávač titulky berie ([`titulky_od_servera`])
+            ("titulky_zdroj", "subor" | "server") => {}
             _ => return None,
         }
     }
@@ -4739,6 +4796,21 @@ pub fn spusti_vlakno_s_pamatou<M: MiestoS3 + Clone + Send + 'static>(
     )
 }
 
+/// **H194 (vlastník 10. 12. 18:20 na 02):** strana Filmov či Seriálov zo servera mladšia ako 60 s sa pri prepnutí
+/// panela ukáže z pamäte **bez overenia** so serverom (predtým overenie pri každom prepnutí, aj po 4 s – sieť
+/// a rozbor JSON v ceste ďalšieho klávesu); staršia sa overí na pozadí ako doteraz (H99) a overenie vek obnoví.
+const CERSTVA_KNIZNICA: Duration = Duration::from_secs(60);
+
+/// **H194:** jazyky dabingu pre „Verzia: automaticky“ – CZ a SK v poradí jazykov zvuku krabičky (vlastník ich môže
+/// prehodiť či jeden vynechať); bez poradia alebo bez oboch predvolené cs → sk (`orchidea_tv::s3::JAZYKY_DABINGU`).
+fn jazyky_dabingu(p: Option<&crate::nastavenia_krabicky::PoradieJazykov>) -> Vec<String> {
+    let predvolene = orchidea_tv::s3::JAZYKY_DABINGU;
+    let z_poradia: Vec<String> = p
+        .map(|p| p.zvuk.iter().filter(|j| predvolene.contains(&j.as_str())).cloned().collect())
+        .unwrap_or_default();
+    if z_poradia.is_empty() { predvolene.iter().map(|j| j.to_string()).collect() } else { z_poradia }
+}
+
 /// H83: poradie jazykov pre zvuk a titulky filmu – v prevádzke Domova (karta), v skúškach žiadne (voľba servera).
 const PORADIE_JAZYKOV: fn() -> Option<crate::nastavenia_krabicky::PoradieJazykov> =
     if cfg!(test) { || None } else { || Some(crate::nastavenia_krabicky::poradie_jazykov_domova()) };
@@ -6577,8 +6649,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             PrikazS3::Jazyk { zvuk, jazyk } => {
                 // H168: predvoľby stôp sa zmenili – pred ďalším filmom znova zo servera
                 self.predvolby_stop = None;
-                self.jazyk(zvuk, jazyk)
+                self.jazyk(zvuk, jazyk);
+                // H193: konkrétna voľba (pôvodný, vypnuté, jazyk) vypne Inteligentný výber
+                self.vyber_jazyka(zvuk, false);
             }
+            PrikazS3::Inteligentny { zvuk } => self.vyber_jazyka(zvuk, true),
             PrikazS3::Odhlas => {
                 if let Some(k) = self.klient.as_mut() {
                     let _ = k.odhlas();
@@ -6830,14 +6905,20 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// R447: externé titulky plánu filmu → `SpravaS3::Titulky`; do záznamu id a veľkosť, adresa nie.
     fn titulky_filmu(&mut self) {
-        self.titulky_filmu_po(Duration::ZERO)
+        self.titulky_filmu_po(Duration::ZERO, false)
     }
 
     /// H169: ako [`Self::titulky_filmu`], sťahovanie začne po `odklad` (štart filmu – prednosť má film).
-    fn titulky_filmu_po(&mut self, odklad: Duration) {
+    /// **H193 (vlastník 10. 12.: „nič neextrahovať“):** vložené titulky priameho prúdu číta prehrávač z prehrávaného
+    /// súboru – server ich vyťahuje len na žiadosť prehrávača (`zo_servera`: `S3_ZMENA … titulky_zdroj=server`, stopa
+    /// bez dekodéra v prehrávači, napr. VobSub).
+    fn titulky_filmu_po(&mut self, odklad: Duration, zo_servera: bool) {
         let posli_titulkov = self.posli_titulkov.clone();
         let Some((polozka, id, odkaz)) = self.film.as_ref().and_then(|f| {
             let id = vybrane_titulky(&f.plan, f.volby.titulky.as_deref(), f.volby.titulky_zvolene)?;
+            if !zo_servera && vlozene_zo_suboru(&f.plan, id) {
+                return None;
+            }
             externe_titulky(&f.plan, Some(id)).map(|(id, odkaz)| (f.polozka.clone(), id, odkaz))
         }) else {
             // H154: bez titulkov súborom (vypnuté, z kontajnera) – čakajúca voľba preč, bežiace sa neopakuje
@@ -6880,6 +6961,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
+    /// **H193:** Inteligentný výber (zvuk, titulky) z poradia jazykov Domova; bez poradia (skúšky) zapnutý.
+    fn inteligentny_vyber(&self) -> (bool, bool) {
+        (self.poradie)().map_or((true, true), |p| p.inteligentny())
+    }
+
     /// R446: veľkosť titulkov pre úlohu prehrávača – index vo `VelkostTitulkov::VSETKY` (karta nedostupná → stredné).
     fn velkost_titulkov_ulohy(&self) -> u8 {
         let v = self.m.otvor().map(|o| velkost_titulkov(o.priecinok())).unwrap_or_default();
@@ -6892,6 +6978,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if let Ok(o) = self.m.otvor() {
             u.velkost_titulkov = velkost_titulkov(o.priecinok());
         }
+        // H193: Inteligentný výber (neuložený = predvolený zapnutý)
+        (u.inteligentny_zvuk, u.inteligentne_titulky) = self.inteligentny_vyber();
         let Some(k) = self.klient() else { return self.chyba("nastavenia", "bez servera") };
         let mut zaznam = Vec::new();
         match k.preferencie_stop() {
@@ -6923,6 +7011,24 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             (self.posli)(SpravaS3::Zaznam(z));
         }
         (self.posli)(SpravaS3::Nastavenia(Box::new(u)));
+    }
+
+    /// **H193:** „Inteligentný výber“ zvuku alebo titulkov na kartu (slot jazykov Domova) – bez karty len záznam.
+    fn vyber_jazyka(&mut self, zvuk: bool, inteligentny: bool) {
+        let co = if zvuk { "zvuku" } else { "titulkov" };
+        let r = match crate::pocasie_domova::karta() {
+            Some(k) => {
+                crate::nastavenia_krabicky::uloz_vyber_jazyka(&k, zvuk, inteligentny).map_err(|_| "karta")
+            }
+            None => Err("karta nedostupná"),
+        };
+        (self.posli)(SpravaS3::Zaznam(match r {
+            Ok(()) => format!(
+                "S3: nastavenia – výber {co}: {}",
+                if inteligentny { "inteligentný" } else { "podľa nastavení S3" }
+            ),
+            Err(d) => format!("S3: nastavenia – výber {co} – chyba ({d})"),
+        }));
     }
 
     /// R441: predvolený jazyk – zapíše sa len do kľúča, ktorý server v predvoľbách už má (tolerantne, A e073c4b).
@@ -7025,13 +7131,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // R442: detail položky (názov pre OSD); H168 (vlastník 9. 12., bod 14): bez zvolenej verzie pri viacerých
         // verziách „automaticky“ = FHD, ak nie je, HD, potom nižšia – 4K len zvolená (aj diel seriálu, Prehrať z Domova);
         // kontrola H178 D2: najprv verzie, ktoré krabička prehrá (10-bitová FHD za HD 8 b), pri `unsupported` ďalšia
+        // H194 (rozhodnutie vlastníka 10. 12. 17:35): najprv verzia s dabingom CZ, potom SK – v poradí jazykov
+        // zvuku krabičky (bez nastavenia cs → sk); ručne zvolená verzia (`volby.subor`) platí
         let detail = self.klient().and_then(|k| k.polozka(&polozka).ok());
         let mut volby = volby;
         let mut dalsie_verzie: Vec<usize> = Vec::new();
+        let dabing = jazyky_dabingu((self.poradie)().as_ref());
+        let dabing: Vec<&str> = dabing.iter().map(String::as_str).collect();
         if volby.subor.is_none()
             && let Some(d) = &detail
             && d.verzie.len() >= 2
-            && let Some((&i, zvysok)) = orchidea_tv::s3::poradie_verzii(d, Some(&schopnosti)).split_first()
+            && let Some((&i, zvysok)) =
+                orchidea_tv::s3::poradie_verzii_jazykov(d, Some(&schopnosti), &dabing).split_first()
         {
             (self.posli)(SpravaS3::Zaznam(format!(
                 "S3: prehrať – verzia automaticky {}",
@@ -7196,6 +7307,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     (u.popis.nazov, u.popis.podnazov) = nazov_pre_osd(&d.suhrn);
                 }
                 u.velkost_titulkov = self.velkost_titulkov_ulohy();
+                u.inteligentne_titulky = self.inteligentny_vyber().1;
                 let nazov = (u.popis.nazov.clone(), u.popis.podnazov.clone());
                 (self.posli)(SpravaS3::Zaznam(format!(
                     "S3: prehrať – plán {}{}{}",
@@ -7206,7 +7318,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 self.film = Some(FilmVlakna { polozka, plan, volby, nazov, zvuk_prehravaca });
                 self.meranie_filmu = MeranieFilmu::default();
                 (self.posli)(SpravaS3::Film(u));
-                self.titulky_filmu_po(ODKLAD_TITULKOV_PRI_STARTE);
+                self.titulky_filmu_po(ODKLAD_TITULKOV_PRI_STARTE, false);
             }
             Err(e) => {
                 (self.posli)(SpravaS3::Zaznam(bez_adresy(&format!("S3: prehrať – {e}"), &url)));
@@ -7352,10 +7464,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let nove = VolbyFilmu { zvuk: film.volby.zvuk, ..volby };
                 // R448: len titulky (priamy prúd, alebo HLS bez vloženej stopy) – bez nového plánu
                 if !zmena_ziada_plan(&film.plan, &film.volby, &nove) {
-                    (self.posli)(SpravaS3::Zaznam("S3: zmena titulkov – bez nového plánu".into()));
+                    let zdroj = titulky_od_servera(r);
+                    (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: zmena titulkov – bez nového plánu{}",
+                        match zdroj {
+                            Some(false) => ", titulky zo súboru v prehrávači",
+                            Some(true) => ", titulky súborom servera (prehrávač ich zo súboru nečíta)",
+                            None => "",
+                        }
+                    )));
                     film.volby = nove;
                     self.film = Some(film);
-                    self.titulky_filmu();
+                    // H193: vložené zo súboru – nič nesťahovať (`titulky_filmu_po` ich bez žiadosti vynechá)
+                    self.titulky_filmu_po(Duration::ZERO, zdroj == Some(true));
                     return;
                 }
                 return self.nova_adresa(film, poloha, nove, "zmena titulkov");
@@ -7575,6 +7696,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         u.pokracovat_ms = Some(poloha);
         (u.popis.nazov, u.popis.podnazov) = f.nazov.clone();
         u.velkost_titulkov = self.velkost_titulkov_ulohy();
+        u.inteligentne_titulky = self.inteligentny_vyber().1;
         if !f.plan.je_hls() {
             uplatni_zvuk(&mut u.popis.zvuk, f.zvuk_prehravaca);
         }
@@ -7864,8 +7986,20 @@ pub struct RelaciaS3 {
     /// **H190 D1:** jeden zdroj pravdy o Obľúbených v relácii – zmeny potvrdené serverom (id → stav). Uplatnia sa na
     /// všetky obrazovky (aj v zásobníku Späť), pamäte detailov, súhrnov a strán a na údaje, ktoré prídu neskôr.
     oblubene: std::collections::HashMap<String, bool>,
+    /// **H194 (vlastník 10. 12. 18:26):** Obľúbené alebo Chcem vidieť sa zmenili – tituly zoznamov servera na
+    /// obrazovke Späť (zásobník) sa pri návrate načítajú znova (film pridaný do Chcem vidieť sa ukáže hneď)
+    zoznamy_zastarale: bool,
+    /// **H194 (vlastník 10. 12. 18:21 – ★ až po 10–15 s):** označenia ukázané hneď, ktoré server ešte nepotvrdil
+    /// (titul, čo, nový stav) – pri chybe sa vrátia späť
+    cakajuce_oznacenia: Vec<(String, orchidea_tv::s3::Oznacenie, bool)>,
+    /// **H199 (kontrola H197 D2 – rýchle opakované ★):** stav na serveri pre titul a druh, ktoré majú čakajúce
+    /// označenia – pred prvým stlačením, potom po každom potvrdení; chyba posledného čakajúceho vráti stav naň
+    zaklad_oznaceni: Vec<(String, orchidea_tv::s3::Oznacenie, bool)>,
     /// **H95:** uložené nastavenie knižníc z vlákna (riadky `<záložka> <text C>` – [`SpravaS3::NastavenieKniznice`])
     nastavenie_kniznic: String,
+    /// **H194:** strana knižnice zo servera mladšia ako toto sa pri prepnutí panela neoveruje ([`CERSTVA_KNIZNICA`];
+    /// skúšky H99 dajú nulu – overenie vždy)
+    cerstva_kniznica: Duration,
     /// **H95:** zmenené zoradenie či filter knižnice (záložka, text C) – uloží sa po zatvorení panela (alebo pri
     /// odchode z knižnice), nie pri každej voľbe v paneli
     nastavenie_na_ulozenie: Option<(orchidea_tv::s3::Zalozka, String)>,
@@ -8025,7 +8159,11 @@ impl RelaciaS3 {
                 zanre_chyba: None,
                 posledne_navrhy: None,
                 oblubene: std::collections::HashMap::new(),
+                cakajuce_oznacenia: Vec::new(),
+                zaklad_oznaceni: Vec::new(),
+                zoznamy_zastarale: false,
                 nastavenie_kniznic: String::new(),
+                cerstva_kniznica: CERSTVA_KNIZNICA,
                 nastavenie_na_ulozenie: None,
                 ulozene_v_relacii: String::new(),
                 hladanie: None,
@@ -8716,6 +8854,7 @@ impl RelaciaS3 {
                     {
                         v.prikazy.push(PrikazS3::Domov);
                     }
+                    self.obnov_zoznam_servera(v);
                 }
                 _ => {
                     self.zavri(v);
@@ -8806,11 +8945,22 @@ impl RelaciaS3 {
             // C 0e92a76: Pozreté – server; Obľúbené a Chcem vidieť čakajú na klienta (D)
             A::Oznac { id, co: orchidea_tv::s3::Oznacenie::Pozrete, zapnut } => {
                 self.novy_detail = false;
+                // H194: nový stav detailu (prepnutý hneď) aj na obrazovke hneď – nie až s novým detailom zo servera
+                v.krok = KrokS3::Kresli;
                 v.prikazy.push(PrikazS3::Pozrete { polozka: id, pozrete: zapnut });
             }
-            // H172 (bod 4): Obľúbené a Chcem vidieť na serveri S3 (detail – okrúhle tlačidlá)
+            // H172 (bod 4): Obľúbené a Chcem vidieť na serveri S3 (detail – okrúhle tlačidlá). **H194** (vlastník
+            // 10. 12. 18:21 na 02: ★ až po 10–15 s, „musí to byť veľmi rýchle“): detail tlačidlo prepol hneď – kreslí
+            // sa hneď (predtým až s novým detailom zo servera), Obľúbené hneď v celej relácii; server na pozadí,
+            // pri chybe späť ([`SpravaS3::Oznacene`])
             A::Oznac { id, co, zapnut } => {
                 self.novy_detail = false;
+                v.krok = KrokS3::Kresli;
+                self.zoznamy_zmenene();
+                if co == orchidea_tv::s3::Oznacenie::Oblubene {
+                    self.zmen_oblubene(&id, zapnut, v);
+                }
+                self.cakaj_na_oznacenie(&id, co, zapnut);
                 v.prikazy.push(PrikazS3::Oznac { polozka: id, co, zapnut, detail: true });
             }
             A::DoZoznamu(_) => v.zaznam.push("S3: do zoznamu – zatiaľ nezapojené".into()),
@@ -8840,6 +8990,7 @@ impl RelaciaS3 {
         match p {
             P::JazykZvuku(j) => v.prikazy.push(PrikazS3::Jazyk { zvuk: true, jazyk: j }),
             P::JazykTitulkov(j) => v.prikazy.push(PrikazS3::Jazyk { zvuk: false, jazyk: j }),
+            P::Inteligentny { zvuk } => v.prikazy.push(PrikazS3::Inteligentny { zvuk }),
             P::VelkostTitulkov(t) => v.prikazy.push(PrikazS3::VelkostTitulkov(t)),
             // R444: obrazovka prepojenia nad nastaveniami; meno služby z údajov nastavení (inak skupina)
             P::Prepoj(skupina) => {
@@ -9001,11 +9152,18 @@ impl RelaciaS3 {
                         let ulozena = crate::s3_pamat::kluc(&f)
                             .filter(|_| z_pamate)
                             .and_then(|kl| self.pamat_kniznic.najdi(&kl));
+                        // H194 (vlastník 10. 12. 18:20 na 02 – „ťažko sa preklikáva medzi Filmy a Seriály“, denník:
+                        // pri každom prepnutí overenie zo servera aj po 4 s): strana zo servera mladšia ako
+                        // `cerstva_kniznica` sa neoveruje – žiadna sieť v ceste klávesu (obraz z pamäte hneď ostáva)
+                        let cerstva = ulozena.as_ref().is_some_and(|u| {
+                            u.zdroj == ZdrojDomova::Server && u.od.elapsed() < self.cerstva_kniznica
+                        });
                         if let Some(u) = ulozena {
                             v.zaznam.push(format!(
-                                "S3: knižnica {} z pamäte (vek {} s)",
+                                "S3: knižnica {} z pamäte (vek {} s){}",
                                 crate::s3_pamat::zalozka(&f),
-                                u.od.elapsed().as_secs()
+                                u.od.elapsed().as_secs(),
+                                if cerstva { " – čerstvá, bez overenia" } else { "" }
                             ));
                             // H117: súhrny a poradie kariet (detail hneď, vopred)
                             crate::s3_detail::zamkni(&self.detail_hned.pamat)
@@ -9017,12 +9175,16 @@ impl RelaciaS3 {
                                 Box::new(u.strana.clone()),
                             ));
                             self.overenie_kniznic.retain(|(x, _)| *x != f);
-                            self.overenie_kniznic.push((f, u.strana));
+                            if !cerstva {
+                                self.overenie_kniznic.push((f, u.strana));
+                            }
                             self.nahrada_kurzora = None;
                             // plagáty predošlej knižnice z pamäte tejto nepatria
                             self.plagaty_overenia.clear();
                         }
-                        v.prikazy.push(PrikazS3::Polozky(Box::new(poslat)));
+                        if !cerstva {
+                            v.prikazy.push(PrikazS3::Polozky(Box::new(poslat)));
+                        }
                     }
                 }
                 k.potrebne_obrazky()
@@ -9121,9 +9283,12 @@ impl RelaciaS3 {
                     self.menu.zameraj(false);
                     self.obsah_aktivny(true);
                     self.otvor_z_panela(p, &mut v);
+                    self.obsah_z_menu();
                 }
+                // H194 (vlastník 10. 12. 18:16): ▶ z menu = obsah – titul mriežky, nie Filtre či + Nový zoznam
                 Some(PrikazMenu::DoObsahu) => {
                     self.obsah_aktivny(true);
+                    self.obsah_z_menu();
                     v.krok = KrokS3::Kresli;
                 }
                 Some(PrikazMenu::Spat) => {
@@ -9159,6 +9324,8 @@ impl RelaciaS3 {
         if let Some((id, oblubene)) = titul {
             let zapnut = !oblubene;
             v.zaznam.push(format!("S3: Ponuka na karte – Obľúbené = {zapnut}"));
+            // H194: ★ a hlásenie hneď, server na pozadí (pri chybe späť – `SpravaS3::Oznacene`)
+            self.oznac_oblubene_hned(&id, zapnut, &mut v);
             v.prikazy.push(PrikazS3::Oznac {
                 polozka: id,
                 co: orchidea_tv::s3::Oznacenie::Oblubene,
@@ -9326,6 +9493,94 @@ impl RelaciaS3 {
     /// **H190 D1:** server potvrdil zmenu Obľúbených titulu `id` – zapamätať a uplatniť všade: obrazovka (knižnicu na
     /// obrazovke rieši jej hlásenie `Oznacene`), obrazovky v zásobníku Späť, posledné návrhy, pamäť detailov
     /// a súhrnov (H117 – detail z pamäte ukáže nový stav) a strany knižníc a titulov zoznamov (H99).
+    /// **H194 (vlastník 10. 12. 18:21):** Obľúbené z Ponuky na karte hneď – stav v relácii (všetky obrazovky,
+    /// pamäte), ★ a hlásenie na obrazovke; server potvrdí na pozadí ([`SpravaS3::Oznacene`], chyba = späť).
+    fn oznac_oblubene_hned(&mut self, id: &str, zapnut: bool, v: &mut VysledokS3) {
+        self.zoznamy_zmenene();
+        self.zmen_oblubene(id, zapnut, v);
+        self.cakaj_na_oznacenie(id, orchidea_tv::s3::Oznacenie::Oblubene, zapnut);
+        let hlasenie = if zapnut { "s3.oblubene.pridane" } else { "s3.oblubene.odobrate" };
+        let a = match &mut self.obrazovka {
+            ObrazovkaS3::Kniznica(kn) => kn.udalost(orchidea_tv::s3::UdalostKniznice::Oznacene {
+                id: id.to_string(),
+                oblubene: zapnut,
+                ok: true,
+            }),
+            ObrazovkaS3::Domov(d) => d.ukaz_hlasenie(hlasenie),
+            _ => orchidea_tv::s3::AkciaS3::Nic,
+        };
+        self.akcia(a, v);
+    }
+
+    /// **H194:** označenie ukázané hneď čaká na potvrdenie servera. **H199 (kontrola H197 D2):** prvé čakajúce pre
+    /// titul a druh si zapamätá stav na serveri pred stlačením (`!zapnut`) – k nemu sa vráti chyba posledného.
+    fn cakaj_na_oznacenie(&mut self, id: &str, co: orchidea_tv::s3::Oznacenie, zapnut: bool) {
+        if !self.cakajuce_oznacenia.iter().any(|x| x.0 == id && x.1 == co) {
+            self.zaklad_oznaceni.retain(|x| !(x.0 == id && x.1 == co));
+            self.zaklad_oznaceni.push((id.to_string(), co, !zapnut));
+        }
+        self.cakajuce_oznacenia.push((id.to_string(), co, zapnut));
+    }
+
+    /// **H194 (vlastník 10. 12. 18:26):** Obľúbené či Chcem vidieť sa zmenili – Moje zoznamy (počty) a tituly
+    /// zoznamov v pamäti preč (ďalšie otvorenie zo servera), zoznam servera v zásobníku Späť sa pri návrate načíta
+    /// znova ([`RelaciaS3::obnov_zoznam_servera`]).
+    fn zoznamy_zmenene(&mut self) {
+        self.pamat_kniznic.zabudni_zoznamy();
+        self.pamat_kniznic.zabudni_tituly();
+        self.zoznamy_zastarale = true;
+    }
+
+    /// **H194:** po návrate (Späť) na tituly zoznamu servera (Obľúbené, Chcem vidieť …) po zmene označenia – zoznam
+    /// znova zo servera (pridaný film či seriál hneď v ňom, odobratý preč); zameranie na prvom titule.
+    fn obnov_zoznam_servera(&mut self, v: &mut VysledokS3) {
+        let ObrazovkaS3::Kniznica(k) = &self.obrazovka else { return };
+        let Some(id) = k.zoznam().filter(|z| z.starts_with(PREDPONA_ZOZNAMU_SERVERA)).map(str::to_string)
+        else {
+            return;
+        };
+        if !std::mem::take(&mut self.zoznamy_zastarale) {
+            return;
+        }
+        let mut n =
+            orchidea_tv::s3::KniznicaS3::zoznamu(self.stupnica, &id, k.meno_zoznamu().unwrap_or_default());
+        if k.je_zoznam_oblubenych() {
+            n.nastav_zoznam_oblubenych();
+        }
+        v.zaznam.push("S3: zoznam servera po zmene označenia – znova zo servera".into());
+        self.obrazovka = ObrazovkaS3::Kniznica(Box::new(n));
+        self.okraj_obrazovky();
+        self.ziadosti(v, false);
+    }
+
+    /// **H194:** server označenie odmietol (chyba, bez spojenia) – stav ukázaný hneď späť na `z` (Obľúbené v celej
+    /// relácii, Chcem vidieť v detaile) a krátke hlásenie „Nepodarilo sa – skúste znova“ (knižnica, Domov).
+    fn vrat_oznacenie(&mut self, id: &str, co: orchidea_tv::s3::Oznacenie, z: bool, v: &mut VysledokS3) {
+        v.zaznam.push(format!("S3: označiť {co:?} – server odmietol, stav späť ({z})"));
+        v.krok = KrokS3::Kresli;
+        if co == orchidea_tv::s3::Oznacenie::Oblubene {
+            self.zmen_oblubene(id, z, v);
+            if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka {
+                let _ = kn.nastav_oblubene(id, z);
+            }
+        }
+        for o in std::iter::once(&mut self.obrazovka).chain(self.spat.iter_mut()) {
+            if let ObrazovkaS3::Detail(d) = o {
+                d.nastav_oznacenie(id, co, z);
+            }
+        }
+        let a = match &mut self.obrazovka {
+            ObrazovkaS3::Kniznica(kn) => kn.udalost(orchidea_tv::s3::UdalostKniznice::Oznacene {
+                id: id.to_string(),
+                oblubene: z,
+                ok: false,
+            }),
+            ObrazovkaS3::Domov(d) => d.ukaz_hlasenie("s3.oznacenie.chyba"),
+            _ => orchidea_tv::s3::AkciaS3::Nic,
+        };
+        self.akcia(a, v);
+    }
+
     fn zmen_oblubene(&mut self, id: &str, z: bool, v: &mut VysledokS3) {
         self.oblubene.insert(id.to_string(), z);
         for (i, o) in std::iter::once(&mut self.obrazovka).chain(self.spat.iter_mut()).enumerate() {
@@ -9452,6 +9707,20 @@ impl RelaciaS3 {
 
     /// C 1235af3 (H53): obsah so zameraním (`true`) alebo bez neho (zamerané ľavé menu). Vracia, či sa stav
     /// zmenil – relácia potom kreslí celú obrazovku (krok `Kresli`).
+    /// **H194:** zameranie prišlo z ľavého menu (▶, OK na časti) – knižnica (Filmy, Seriály, Náhodný výber,
+    /// Obľúbené, tituly zoznamu) na titul mriežky, Moje zoznamy na zoznam (nie hlavička ani + Nový zoznam).
+    fn obsah_z_menu(&mut self) {
+        match &mut self.obrazovka {
+            ObrazovkaS3::Kniznica(k) => {
+                k.vstup_z_menu();
+            }
+            ObrazovkaS3::Zoznamy(z) => {
+                z.vstup_z_menu();
+            }
+            _ => {}
+        }
+    }
+
     fn obsah_aktivny(&mut self, aktivny: bool) -> bool {
         match &mut self.obrazovka {
             ObrazovkaS3::Domov(d) => d.nastav_aktivny(aktivny),
@@ -9888,6 +10157,37 @@ impl RelaciaS3 {
                 }
             }
             // H172 (bod 4), H190 D1: stav Obľúbených všade (obrazovka, zásobník Späť, pamäte) a hlásenie na obrazovke
+            SpravaS3::Oznacene { polozka, co, zapnute, ok }
+                if self.cakajuce_oznacenia.iter().any(|x| x.0 == polozka && x.1 == co && x.2 == zapnute) =>
+            {
+                // H194: označenie ukázané hneď – potvrdenie nič nekreslí; chyba vráti stav a ohlási sa
+                if let Some(i) =
+                    self.cakajuce_oznacenia.iter().position(|x| x.0 == polozka && x.1 == co && x.2 == zapnute)
+                {
+                    self.cakajuce_oznacenia.remove(i);
+                }
+                // tituly zoznamov servera a Moje zoznamy (počty) znova aj po potvrdení (otvorené medzitým ukázali
+                // stav pred zmenou)
+                self.zoznamy_zmenene();
+                // H199 (kontrola H197 D2): rýchle opakované stlačenia – vlákno S3 vybavuje žiadosti po poradí;
+                // potvrdenie posunie stav na serveri, chyba ho nechá. Kým čaká novšie stlačenie pre ten istý titul
+                // a druh, platí posledná voľba používateľa (rozhodne jej odpoveď); chyba posledného vráti stav
+                // na serveri (nie len opak poslednej voľby – predošlá žiadosť mohla tiež zlyhať).
+                let rovnake = |x: &(String, orchidea_tv::s3::Oznacenie, bool)| x.0 == polozka && x.1 == co;
+                if ok && let Some(z) = self.zaklad_oznaceni.iter_mut().find(|x| rovnake(x)) {
+                    z.2 = zapnute;
+                }
+                if !self.cakajuce_oznacenia.iter().any(rovnake) {
+                    let zaklad = self
+                        .zaklad_oznaceni
+                        .iter()
+                        .position(rovnake)
+                        .map(|i| self.zaklad_oznaceni.remove(i).2);
+                    if !ok {
+                        self.vrat_oznacenie(&polozka, co, zaklad.unwrap_or(!zapnute), &mut v);
+                    }
+                }
+            }
             SpravaS3::Oznacene { polozka, co, zapnute, ok } => {
                 if co == orchidea_tv::s3::Oznacenie::Oblubene {
                     if ok {
@@ -11953,6 +12253,19 @@ mod skusky {
                           {"id":"emb_f_9","delivery":"embedded","format":"subrip","language":"fre"}]}"#
                         .to_vec(),
                 ),
+                // H193: priamy prúd s vloženými titulkami, ktoré server vie vytiahnuť (adresa) – vybrané
+                "/api/v1/playback/plan" if t.contains("\"h193\"") => (
+                    "application/json",
+                    br#"{"method":"direct","url":"/api/v1/stream/h?sig=a","container":"mkv","duration_ms":9000000,
+                        "audio":{"source_stream":1,"language":"eng"},
+                        "audio_options":[{"stream":1,"language":"eng","playable":"direct","codec":"ac3"}],
+                        "subtitles":[{"id":"emb_f_4","delivery":"embedded","format":"subrip","language":"cze",
+                          "url":"/api/v1/subtitles/e4.srt?sig=t","selected":true}]}"#
+                        .to_vec(),
+                ),
+                c if c.starts_with("/api/v1/subtitles/e4.srt") => {
+                    ("text/plain", b"1\n00:00:01,000 --> 00:00:02,000\nAhoj\n".to_vec())
+                }
                 "/api/v1/playback/plan" if t.contains("\"zly\"") => (
                     "application/json",
                     br#"{"method":"unsupported","url":null,"reasons":["video_codec"]}"#.to_vec(),
@@ -13087,6 +13400,7 @@ mod skusky {
             dalsi_diel: false,
             popis: Default::default(),
             velkost_titulkov: 1,
+            inteligentne_titulky: true,
         };
         assert_eq!(r.sprava(SpravaS3::Film(u.clone())).krok, KrokS3::Prehraj(u.clone()));
         let v = r.po_filme();
@@ -14339,6 +14653,9 @@ mod skusky {
         r.prikaz_nastaveni(PrikazNastaveni::JazykTitulkov(None), &mut v);
         r.prikaz_nastaveni(PrikazNastaveni::Odhlasit, &mut v);
         r.prikaz_nastaveni(PrikazNastaveni::VelkostTitulkov(orchidea_tv::s3::VelkostTitulkov::Velke), &mut v);
+        // H193: Inteligentný výber
+        r.prikaz_nastaveni(PrikazNastaveni::Inteligentny { zvuk: false }, &mut v);
+        assert_eq!(v.prikazy.pop(), Some(PrikazS3::Inteligentny { zvuk: false }));
         assert_eq!(
             v.prikazy,
             vec![
@@ -14461,6 +14778,8 @@ mod skusky {
         }
         tx.send(PrikazS3::Jazyk { zvuk: true, jazyk: Some("sk".into()) }).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("jazyk zvuku uložený")));
+        // H193: konkrétny jazyk vypne Inteligentný výber (na kartu – v skúške karta nie je)
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("výber zvuku")));
         // R444: prepojenie služby – kód, potom stav po intervale; kód ani účet nie v zázname
         tx.send(PrikazS3::Prepoj("sl1".into())).unwrap();
         match dalsia() {
@@ -16868,6 +17187,144 @@ mod skusky {
         assert_eq!(stopy_podla_poradia(&plan("ces", cs, vynutene), &p), (None, TitulkyPoradia::Servera));
     }
 
+    /// **H193 (vlastník 10. 12.: „nič neextrahovať“; 02, 17:55 – server vyťahoval vložené titulky 20 s a 13,8 s):**
+    /// priamy prúd – vložené titulky vybrané v úlohe hostiteľ od servera nesťahuje (číta ich prehrávač zo súboru),
+    /// ani pri `S3_ZMENA … titulky_zdroj=subor`; súbor servera len na žiadosť prehrávača (`titulky_zdroj=server` –
+    /// stopa bez dekodéra). Rozbor riadku a pravidlo [`vlozene_zo_suboru`].
+    #[test]
+    fn h193_vlozene_priameho_prudu_bez_vytahovania() {
+        let r = "S3_ZMENA poloha_ms=5 zvuk=1 titulky=emb_f_4 titulky_zdroj=subor";
+        assert_eq!(zmena_z_riadku(r).map(|x| x.1.titulky), Some(Some("emb_f_4".into())));
+        assert_eq!(titulky_od_servera(r), Some(false));
+        assert_eq!(
+            titulky_od_servera("S3_ZMENA poloha_ms=5 zvuk=1 titulky=x titulky_zdroj=server"),
+            Some(true)
+        );
+        assert_eq!(titulky_od_servera("S3_ZMENA poloha_ms=5 zvuk=1 titulky=x"), None);
+        assert_eq!(zmena_z_riadku("S3_ZMENA poloha_ms=5 titulky=x titulky_zdroj=ine"), None);
+        let plan = |t: &str| lyra_s3::typy::rozober_plan(t.as_bytes()).unwrap();
+        let tit = r#""subtitles":[{"id":"emb_1","delivery":"embedded","format":"subrip","url":"/e1"},
+                     {"id":"ext_2","delivery":"external","url":"/b.vtt"}]"#;
+        let priamy = plan(&format!(r#"{{"method":"direct","url":"/s",{tit}}}"#));
+        let hls = plan(&format!(r#"{{"method":"hls","url":"/h.m3u8",{tit}}}"#));
+        assert!(vlozene_zo_suboru(&priamy, "emb_1"));
+        assert!(!vlozene_zo_suboru(&priamy, "ext_2"), "externé súborom");
+        assert!(!vlozene_zo_suboru(&hls, "emb_1"), "HLS – súbor prehrávač nemá, ako doteraz");
+
+        let d = docasny("h193vloz");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("zar-7".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+                generacia: 0,
+            })
+            .unwrap();
+        let log: Ziadosti = Default::default();
+        let l = log.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            lyra_s3::Klient::novy(adresa, Box::new(ServerVlakna { otazok, log: l.clone() }), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        let titulkov =
+            || log.lock().unwrap().iter().filter(|x| x.1.starts_with("/api/v1/subtitles/")).count();
+        // do stavu: žiadne titulky súborom
+        let po_stav = || {
+            tx.send(PrikazS3::Stav).unwrap();
+            let mut z = Vec::new();
+            loop {
+                match dalsia() {
+                    SpravaS3::Stav { .. } => break z,
+                    SpravaS3::Titulky(t) => panic!("vložené sa nesťahujú: {t:?}"),
+                    SpravaS3::Zaznam(x) => z.push(x),
+                    _ => {}
+                }
+            }
+        };
+        tx.send(PrikazS3::Plan { polozka: "h193".into(), od_zaciatku: true }).unwrap();
+        loop {
+            match dalsia() {
+                SpravaS3::Film(u) => {
+                    let v: Vec<&str> =
+                        u.popis.titulky.iter().filter(|t| t.vybrana).map(|t| t.id.as_str()).collect();
+                    assert_eq!(v, ["emb_f_4"], "vybrané vložené – prehrávač ich číta zo súboru");
+                    break;
+                }
+                SpravaS3::Titulky(t) => panic!("{t:?}"),
+                _ => {}
+            }
+        }
+        // štart: odklad titulkov uplynie – nič sa nesťahuje
+        std::thread::sleep(ODKLAD_TITULKOV_PRI_STARTE + Duration::from_millis(300));
+        po_stav();
+        tx.send(PrikazS3::Prehravac(r.replace("poloha_ms=5", "poloha_ms=1000"))).unwrap();
+        let z = po_stav();
+        assert!(z.iter().any(|x| x.ends_with("titulky zo súboru v prehrávači")), "{z:?}");
+        assert_eq!(titulkov(), 0, "server titulky nevyťahuje");
+        // prehrávač stopu nedekóduje → súbor servera
+        tx.send(PrikazS3::Prehravac(
+            "S3_ZMENA poloha_ms=2000 zvuk=1 titulky=emb_f_4 titulky_zdroj=server".into(),
+        ))
+        .unwrap();
+        let od = std::time::Instant::now();
+        loop {
+            match dalsia() {
+                SpravaS3::Titulky(t) => {
+                    assert_eq!(t.id, "emb_f_4");
+                    break;
+                }
+                _ => assert!(od.elapsed() < Duration::from_secs(10)),
+            }
+        }
+        assert_eq!(titulkov(), 1);
+        tx.send(PrikazS3::KoniecFilmu).unwrap();
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **H193 (vlastník 10. 12. 18:51):** „Inteligentný výber“ (predvolený, aj neuložený) = pravidlá poradia;
+    /// „podľa nastavení S3“ – zvuk servera ostáva (pôvodný), titulky bez jazykov servera vypnuté, s nimi vždy.
+    #[test]
+    fn h193_inteligentny_vyber_alebo_podla_s3() {
+        use crate::nastavenia_krabicky::PoradieJazykov;
+        let plan = lyra_s3::typy::rozober_plan(
+            br#"{"method":"direct","url":"/s","audio":{"source_stream":1,"language":"eng"},
+               "audio_options":[{"stream":1,"language":"eng","playable":"direct"},
+                 {"stream":2,"language":"cze","playable":"direct"}],
+               "subtitles":[{"id":"emb_f_3","delivery":"embedded","format":"subrip","language":"cze"},
+                 {"id":"emb_f_4","delivery":"embedded","format":"subrip","language":"slk","selected":true}]}"#,
+        )
+        .unwrap();
+        let z = |id: &str| TitulkyPoradia::Zapnute(id.into());
+        // predvolené (neuložené) = inteligentný: zvuk CZ, k domácemu zvuku len vynútené (žiadne) → vypnuté
+        let p = PoradieJazykov::default();
+        assert_eq!(stopy_podla_poradia(&plan, &p, None), (Some(2), TitulkyPoradia::Vypnute));
+        // zvuk podľa S3 (pôvodný EN), titulky inteligentné → plné CZ
+        let p = PoradieJazykov { inteligentny_zvuk: Some(false), ..PoradieJazykov::default() };
+        assert_eq!(stopy_podla_poradia(&plan, &p, None), (None, z("emb_f_3")));
+        // oboje podľa S3 bez predvolieb: zvuk servera, titulky vypnuté
+        let p = PoradieJazykov { inteligentne_titulky: Some(false), ..p };
+        assert_eq!(stopy_podla_poradia(&plan, &p, None), (None, TitulkyPoradia::Vypnute));
+        // podľa S3 s jazykom titulkov servera sk → SK vždy
+        let pred = PredvolbyStop { titulky: vec!["sk".into()], ..PredvolbyStop::default() };
+        assert_eq!(stopy_podla_poradia(&plan, &p, Some(&pred)), (None, TitulkyPoradia::Servera));
+    }
+
     /// **H168 (vlastník 9. 12., bod 17 – film v hindčine, vnútorné titulky bez príznaku „predvolené“ sa nezapli):**
     /// zvuk nie je CZ/SK → titulky CZ → SK → EN → originál (aj nepredvolené), napokon stopa bez jazyka; predvoľby
     /// stôp servera S3 (`audio_languages`, `subtitle_languages`, `subtitle_mode`) majú prednosť.
@@ -16897,32 +17354,47 @@ mod skusky {
         // len originál
         let len_hin = r#"{"id":"emb_f_4","language":"hin"}"#;
         assert_eq!(stopy_podla_poradia(&plan("hin", hin, len_hin), &p, None), (None, z("emb_f_4")));
-        // vložené textové bez súboru prehrávač nedostane – nezapnú sa (OSD by ukázalo vybrané, ale nebežali)
+        // H193: vložené textové bez súboru servera číta prehrávač z prehrávaného súboru – zapnú sa (predtým H168:
+        // nedoručiteľné, ostal výber servera)
         let bez_suboru = lyra_s3::typy::rozober_plan(
             br#"{"method":"direct","url":"/s","audio":{"source_stream":1,"language":"hin"},
                "subtitles":[{"id":"emb_f_3","delivery":"embedded","format":"subrip","language":"eng"}]}"#,
         )
         .unwrap();
-        assert_eq!(stopy_podla_poradia(&bez_suboru, &p, None), (None, TitulkyPoradia::Servera));
-        // predvoľby servera: titulky fr pred poradím Domova
+        assert_eq!(stopy_podla_poradia(&bez_suboru, &p, None), (None, z("emb_f_3")));
+        // H193 (rozhodnutie A): predvoľby servera platia len pri výslovnej voľbe „podľa nastavení S3“ na krabičke;
+        // Inteligentný výber (predvolený) ich neberie
+        let s3 = PoradieJazykov {
+            inteligentny_zvuk: Some(false),
+            inteligentne_titulky: Some(false),
+            ..PoradieJazykov::default()
+        };
+        let s3_zvuk = PoradieJazykov { inteligentny_zvuk: Some(false), ..PoradieJazykov::default() };
+        // predvoľby servera: titulky fr (podľa S3); inteligentný – EN pred originálom
         let fr_en = r#"{"id":"ext_1","language":"eng"},{"id":"ext_2","language":"fre"}"#;
         let pred = PredvolbyStop::z_json(
             &orchidea_media::json::rozober(br#"{"audio_languages":[],"subtitle_languages":["fra"]}"#)
                 .unwrap(),
         );
         assert_eq!(pred.titulky, ["fr"]);
-        assert_eq!(stopy_podla_poradia(&plan("hin", hin, fr_en), &p, Some(&pred)), (None, z("ext_2")));
-        // režim „žiadne“ – nič (server nevybral nič → voľba servera)
+        assert_eq!(stopy_podla_poradia(&plan("hin", hin, fr_en), &s3, Some(&pred)), (None, z("ext_2")));
+        assert_eq!(stopy_podla_poradia(&plan("hin", hin, fr_en), &p, Some(&pred)), (None, z("ext_1")));
+        // režim „žiadne“ – podľa S3 nič (server nevybral nič → voľba servera); inteligentný ho neprebíja
         let ziadne = PredvolbyStop { rezim: Some(RezimTitulkov::Ziadne), ..PredvolbyStop::default() };
         assert_eq!(
-            stopy_podla_poradia(&plan("hin", hin, fr_en), &p, Some(&ziadne)),
+            stopy_podla_poradia(&plan("hin", hin, fr_en), &s3, Some(&ziadne)),
             (None, TitulkyPoradia::Servera)
         );
-        // režim „vždy“ – aj pri českom zvuku české titulky
+        assert_eq!(stopy_podla_poradia(&plan("hin", hin, fr_en), &p, Some(&ziadne)), (None, z("ext_1")));
+        // režim „vždy“ – podľa S3 aj pri českom zvuku české titulky; inteligentný: k českému zvuku len vynútené
         let cs = r#"{"stream":1,"language":"ces","playable":"direct"},{"stream":2,"language":"eng","playable":"direct"}"#;
         let cs_tit = r#"{"id":"ext_5","language":"cze"}"#;
         let vzdy = PredvolbyStop { rezim: Some(RezimTitulkov::Vzdy), ..PredvolbyStop::default() };
-        assert_eq!(stopy_podla_poradia(&plan("ces", cs, cs_tit), &p, Some(&vzdy)), (None, z("ext_5")));
+        assert_eq!(stopy_podla_poradia(&plan("ces", cs, cs_tit), &s3, Some(&vzdy)), (None, z("ext_5")));
+        assert_eq!(
+            stopy_podla_poradia(&plan("ces", cs, cs_tit), &p, Some(&vzdy)),
+            (None, TitulkyPoradia::Servera)
+        );
         assert_eq!(stopy_podla_poradia(&plan("ces", cs, cs_tit), &p, None), (None, TitulkyPoradia::Servera));
         // zvuk z predvolieb servera (en pred cs) – a titulky k nemu podľa pravidla (cs)
         let en_pred = PredvolbyStop::z_json(
@@ -16939,10 +17411,17 @@ mod skusky {
                 Some(RezimTitulkov::LenVynutene)
             )
         );
-        let auto = PredvolbyStop { rezim: None, ..en_pred };
-        assert_eq!(stopy_podla_poradia(&plan("ces", cs, cs_tit), &p, Some(&auto)), (Some(2), z("ext_5")));
-        // kontrola H178 D3: predvoľby servera poradie Domova nenahradia – server `cs`, film so SK zvukom → SK (nie
-        // pôvodný), titulky server `cs`, film v hindčine so SK titulkami → SK (nie hindské)
+        let auto = PredvolbyStop { rezim: None, ..en_pred.clone() };
+        assert_eq!(
+            stopy_podla_poradia(&plan("ces", cs, cs_tit), &s3_zvuk, Some(&auto)),
+            (Some(2), z("ext_5"))
+        );
+        // inteligentný: predvoľby zvuku servera (en) ani `OnlyForced` neprebíjajú – český zvuk ostáva
+        assert_eq!(
+            stopy_podla_poradia(&plan("ces", cs, cs_tit), &p, Some(&en_pred)),
+            (None, TitulkyPoradia::Servera)
+        );
+        // inteligentný: server `cs`, film so SK zvukom → SK (nie pôvodný), film v hindčine so SK titulkami → SK
         let len_cs = PredvolbyStop { zvuk: vec!["cs".into()], titulky: vec!["cs".into()], rezim: None };
         let hin_sk_en = r#"{"stream":1,"language":"hin","playable":"direct"},{"stream":2,"language":"slk","playable":"direct"},
                           {"stream":3,"language":"eng","playable":"direct"}"#;
@@ -16990,11 +17469,15 @@ mod skusky {
         let ext = VolbyFilmu { titulky: Some("ext_7".into()), titulky_zvolene: true, ..Default::default() };
         uplatni_ucinne_titulky(&mut u.popis.titulky, &priamo, &ext);
         assert_eq!(vybrane(&u), ["ext_7"]);
-        // priamy prúd: vložené textové bez súboru servera prehrávač nedostane – nie vybrané
+        // H193: priamy prúd – vložené textové bez súboru servera číta prehrávač z prehrávaného súboru – vybrané
         let vlozene =
             VolbyFilmu { titulky: Some("emb_f_6".into()), titulky_zvolene: true, ..Default::default() };
         uplatni_ucinne_titulky(&mut u.popis.titulky, &priamo, &vlozene);
-        assert!(vybrane(&u).is_empty());
+        assert_eq!(vybrane(&u), ["emb_f_6"]);
+        // H193: priamy prúd – vložené PGS ostávajú v úlohe (prehrávač ich číta zo súboru)
+        let pgs = VolbyFilmu { titulky: Some("emb_f_4".into()), titulky_zvolene: true, ..Default::default() };
+        uplatni_ucinne_titulky(&mut u.popis.titulky, &priamo, &pgs);
+        assert_eq!(vybrane(&u), ["emb_f_4"]);
         // HLS: vložené bez súboru vpáli server (nový plán) – vybrané
         let hls = plan("remux", tit);
         let mut u = lyra_prud::UlohaS3::z_planu(&hls, "http://x/s.m3u8").unwrap();
@@ -17426,7 +17909,9 @@ mod skusky {
             [PrikazS3::Oznac { polozka: "m1".into(), co: Oznacenie::Oblubene, zapnut: false, detail: false }]
         );
         assert!(!r.menu.v_menu(), "ľavé menu sa neotvorilo");
-        // odobraté: hlásenie a titul zmizne hneď, bez nového načítania (H190 D4)
+        // odobraté: hlásenie a titul zmizne hneď, bez nového načítania (H190 D4); H194: hneď po klávese, nie až
+        // po potvrdení servera
+        assert_ne!(v.krok, KrokS3::Nic);
         let v = r.sprava(SpravaS3::Oznacene {
             polozka: "m1".into(),
             co: Oznacenie::Oblubene,
@@ -17434,7 +17919,7 @@ mod skusky {
             ok: true,
         });
         assert!(v.prikazy.is_empty(), "{:?}", v.prikazy);
-        assert_ne!(v.krok, KrokS3::Nic);
+        assert_eq!(v.krok, KrokS3::Nic, "potvrdenie servera už nič nekreslí");
         let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("Obľúbené") };
         assert!(kn.polozky().is_empty() && kn.je_zoznam_oblubenych());
         // bod 7: Nový zoznam pri zoznamoch servera – meno (USB klávesnica alebo klávesnica na obrazovke) → príkaz
@@ -18205,6 +18690,8 @@ mod skusky {
     fn relacia_h99(pamat: &PamatDomovaS3) -> RelaciaS3 {
         let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
         r.pouzi_pamat_kniznic(pamat.kniznice());
+        // H194: skúška H99 overuje každé otvorenie (čerstvosť skúša `h194_cerstva_kniznica_bez_overenia`)
+        r.cerstva_kniznica = Duration::ZERO;
         r
     }
 
@@ -18236,6 +18723,57 @@ mod skusky {
                 Err(_) => return riadky,
             }
         }
+    }
+
+    /// **H194 (vlastník 10. 12. 18:20 na 02 – prepínanie Filmy ↔ Seriály v ľavom menu pomalé):** strana zo servera
+    /// mladšia ako [`CERSTVA_KNIZNICA`] sa pri ďalšom otvorení ukáže z pamäte **bez žiadosti na server** (žiadne
+    /// overenie v ceste klávesu); staršia (tu vek 0 povolený) sa overí ako v H99.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá vlákna ani dočasný priečinok")]
+    fn h194_cerstva_kniznica_bez_overenia() {
+        use orchidea_tv::s3::PolozkaNavigacie as P;
+        use std::sync::{Arc, Mutex};
+        let (d, m) = h99_karta("h194-cerstva");
+        let strana = Arc::new(Mutex::new(strana_h99("f", "Film", "PODPIS-TAJNY-1", 30, "\"c2\"")));
+        let log: Ziadosti = Default::default();
+        let ziadosti_items =
+            || log.lock().unwrap().iter().filter(|x| x.1.starts_with("/api/v1/items?")).count();
+        let pamat = PamatDomovaS3::default();
+        let vl = h99_vlakno(&m, &strana, &log, pamat.clone());
+        let relacia = || {
+            let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+            r.pouzi_pamat_kniznic(pamat.kniznice());
+            r
+        };
+        // prvé otvorenie: zo servera, strana do pamäte
+        let mut r = relacia();
+        let v = otvor_h99(&mut r, P::Filmy);
+        let _ = h99_hostitel(&mut r, v, &vl);
+        assert_eq!((kniznica_h99(&r).pocet(), ziadosti_items()), (30, 1));
+        // prepnutie späť na Filmy o chvíľu: z pamäte, bez žiadosti a bez overenia
+        let mut r = relacia();
+        let v = otvor_h99(&mut r, P::Filmy);
+        assert_eq!(kniznica_h99(&r).pocet(), 30, "strana z pamäte hneď");
+        assert!(
+            v.zaznam
+                .iter()
+                .any(|x| x.starts_with("S3: knižnica Filmy z pamäte (vek ") && x.ends_with("bez overenia")),
+            "{:?}",
+            v.zaznam
+        );
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::Polozky(_))), "žiadne overenie zo servera");
+        // ďalšia strana (kurzor z pamäte) sa normálne pýta
+        assert_eq!(ziadosti_items(), 1);
+        // staršia ako hranica (tu 0 s): overenie na pozadí ako H99
+        let mut r = relacia();
+        r.cerstva_kniznica = Duration::ZERO;
+        let v = otvor_h99(&mut r, P::Filmy);
+        assert!(v.prikazy.iter().any(|p| matches!(p, PrikazS3::Polozky(_))), "overenie po hranici");
+        let (_, z, _) = h99_hostitel(&mut r, v, &vl);
+        assert!(z.iter().any(|x| x == "S3: knižnica Filmy obnovená zo servera (zmena nie)"), "{z:?}");
+        assert_eq!(ziadosti_items(), 2);
+        drop(vl);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -20004,6 +20542,160 @@ mod skusky {
 
     /// **H190 D1:** Ponuka na karte (Obľúbené) → jeden stav všade: pamäť detailu a súhrnu, detail otvorený z pamäte,
     /// knižnica pod detailom po zmene v detaile; ďalšia Ponuka pošle opačný stav. D2: Ponuka aj na Domove S3.
+    /// **H194 (vlastník 10. 12. 18:21 na 02 – „Pridať do Obľúbených“ ★ až po 10–15 s, „musí to byť veľmi
+    /// rýchle“):** Ponuka na karte aj tlačidlo detailu zmenia stav **hneď** (★, hlásenie, kreslenie), server
+    /// potvrdí na pozadí (potvrdenie nič nekreslí); keď server odmietne (aj po 10 s), stav sa vráti a ohlási sa
+    /// „Nepodarilo sa – skúste znova“. Chcem vidieť v detaile rovnako.
+    #[test]
+    fn h194_oznacenie_hned_a_chyba_spat() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{AkciaS3 as A, Oznacenie, PolozkaNavigacie as P, UdalostKniznice};
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::Filmy, &mut v);
+        let f = v
+            .prikazy
+            .iter()
+            .find_map(|p| match p {
+                PrikazS3::Polozky(f) => Some(f.clone()),
+                _ => None,
+            })
+            .expect("strana Filmov");
+        let strana = lyra_s3::typy::rozober_stranu(
+            br#"{"items":[{"id":"k1","kind":"movie","title":"K","user_data":{"favorite":false}}],"next_cursor":null}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(f, Box::new(strana))));
+        r.kluc(Kluc::Dole);
+        // Ponuka: ★ hneď (server ešte neodpovedal)
+        let v = r.kluc(Kluc::Ponuka);
+        assert_ne!(v.krok, KrokS3::Nic);
+        let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("knižnica") };
+        assert_eq!(kn.zamerany_titul().map(|t| t.pouzivatel.oblubene), Some(true), "★ hneď");
+        // server po čase odmietol: späť a hlásenie
+        let v = r.sprava(SpravaS3::Oznacene {
+            polozka: "k1".into(),
+            co: Oznacenie::Oblubene,
+            zapnute: true,
+            ok: false,
+        });
+        assert_ne!(v.krok, KrokS3::Nic);
+        assert!(v.zaznam.iter().any(|z| z.contains("server odmietol, stav späť")), "{:?}", v.zaznam);
+        let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("knižnica") };
+        assert_eq!(kn.zamerany_titul().map(|t| t.pouzivatel.oblubene), Some(false), "stav späť");
+        assert_eq!(kn.hlasenie(), Some("s3.oznacenie.chyba"));
+        assert_eq!(r.oblubene.get("k1"), Some(&false), "jeden zdroj pravdy späť");
+        // detail: tlačidlo prepne stav hneď (C), relácia hneď kreslí a čaká na server
+        let d = lyra_s3::typy::rozober_detail(
+            br#"{"id":"k1","kind":"movie","title":"K","user_data":{"favorite":false,"watchlist":false}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::DetailVopred(Box::new(d)));
+        r.kluc(Kluc::Ok);
+        for co in [Oznacenie::Oblubene, Oznacenie::ChcemVidiet] {
+            let ObrazovkaS3::Detail(det) = &mut r.obrazovka else { panic!("detail") };
+            det.nastav_oznacenie("k1", co, true);
+            let mut v = VysledokS3::nic();
+            r.akcia(A::Oznac { id: "k1".into(), co, zapnut: true }, &mut v);
+            assert_eq!(v.krok, KrokS3::Kresli, "{co:?}: kreslí sa hneď");
+            assert!(v.prikazy.contains(&PrikazS3::Oznac {
+                polozka: "k1".into(),
+                co,
+                zapnut: true,
+                detail: true
+            }));
+            let v = r.sprava(SpravaS3::Oznacene { polozka: "k1".into(), co, zapnute: true, ok: false });
+            assert_ne!(v.krok, KrokS3::Nic);
+            let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
+            let stav = if co == Oznacenie::Oblubene { det.oblubene() } else { det.chcem_vidiet() };
+            assert!(!stav, "{co:?}: späť po chybe servera");
+        }
+        // potvrdenie servera (aj po 10 s): stav ostáva, nič sa nekreslí
+        let ObrazovkaS3::Detail(det) = &mut r.obrazovka else { panic!("detail") };
+        det.nastav_oznacenie("k1", Oznacenie::Oblubene, true);
+        let mut v = VysledokS3::nic();
+        r.akcia(A::Oznac { id: "k1".into(), co: Oznacenie::Oblubene, zapnut: true }, &mut v);
+        assert_eq!(r.oblubene.get("k1"), Some(&true), "Obľúbené v relácii hneď");
+        let v = r.sprava(SpravaS3::Oznacene {
+            polozka: "k1".into(),
+            co: Oznacenie::Oblubene,
+            zapnute: true,
+            ok: true,
+        });
+        assert_eq!(v.krok, KrokS3::Nic);
+        let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
+        assert!(det.oblubene());
+    }
+
+    /// **H199 (kontrola H197 D2):** rýchle opakované ★ (Ponuka 3× – zap, vyp, zap): chyba staršej žiadosti
+    /// neprepíše novšiu voľbu; chyba poslednej vráti stav na serveri (po poslednom potvrdení, inak pred stlačením).
+    #[test]
+    fn h199_oblubene_rychle_opakovane_stlacenia() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{Oznacenie, PolozkaNavigacie as P, UdalostKniznice};
+        let nova = || {
+            let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+            let mut v = VysledokS3::nic();
+            r.otvor_z_panela(P::Filmy, &mut v);
+            let f = v
+                .prikazy
+                .iter()
+                .find_map(|p| match p {
+                    PrikazS3::Polozky(f) => Some(f.clone()),
+                    _ => None,
+                })
+                .expect("strana Filmov");
+            let strana = lyra_s3::typy::rozober_stranu(
+                br#"{"items":[{"id":"k1","kind":"movie","title":"K","user_data":{"favorite":false}}],"next_cursor":null}"#,
+            )
+            .unwrap();
+            r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(f, Box::new(strana))));
+            r.kluc(Kluc::Dole);
+            r
+        };
+        let odpoved = |r: &mut RelaciaS3, zapnute: bool, ok: bool| {
+            r.sprava(SpravaS3::Oznacene { polozka: "k1".into(), co: Oznacenie::Oblubene, zapnute, ok })
+        };
+        let stav = |r: &RelaciaS3| {
+            let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("knižnica") };
+            (kn.zamerany_titul().map(|t| t.pouzivatel.oblubene), r.oblubene.get("k1").copied())
+        };
+        // zap (server odmietne), vyp, zap (prijme) → ★ zapnutá ako na serveri
+        let mut r = nova();
+        for ocak in [true, false, true] {
+            r.kluc(Kluc::Ponuka);
+            assert_eq!(stav(&r), (Some(ocak), Some(ocak)), "★ hneď");
+        }
+        let v = odpoved(&mut r, true, false);
+        assert!(!v.zaznam.iter().any(|z| z.contains("stav späť")), "čaká novšie stlačenie: {:?}", v.zaznam);
+        assert_eq!(stav(&r), (Some(true), Some(true)), "posledná voľba platí");
+        odpoved(&mut r, false, true);
+        odpoved(&mut r, true, true);
+        assert_eq!(stav(&r), (Some(true), Some(true)), "ako na serveri");
+        assert!(r.cakajuce_oznacenia.is_empty() && r.zaklad_oznaceni.is_empty());
+        // zap (prijme), vyp (odmietne) → späť na stav po prvom (zapnutá)
+        let mut r = nova();
+        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Ponuka);
+        assert_eq!(stav(&r), (Some(false), Some(false)));
+        odpoved(&mut r, true, true);
+        assert_eq!(stav(&r), (Some(false), Some(false)), "čaká vyp");
+        let v = odpoved(&mut r, false, false);
+        assert!(v.zaznam.iter().any(|z| z.contains("stav späť (true)")), "{:?}", v.zaznam);
+        assert_eq!(stav(&r), (Some(true), Some(true)), "späť na stav servera");
+        // zap aj vyp odmietnuté → stav pred stlačeniami (vypnutá), hlásenie chyby
+        let mut r = nova();
+        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Ponuka);
+        odpoved(&mut r, true, false);
+        let v = odpoved(&mut r, false, false);
+        assert!(v.zaznam.iter().any(|z| z.contains("stav späť (false)")), "{:?}", v.zaznam);
+        assert_eq!(stav(&r), (Some(false), Some(false)));
+        let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("knižnica") };
+        assert_eq!(kn.hlasenie(), Some("s3.oznacenie.chyba"));
+        assert!(r.zaklad_oznaceni.is_empty());
+    }
+
     #[test]
     fn h190_oblubene_vsade() {
         use orchidea_tv::Kluc;
@@ -20066,7 +20758,6 @@ mod skusky {
         r.kluc(Kluc::Spat);
         let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("knižnica") };
         assert_eq!(kn.zamerany_titul().map(|t| t.pouzivatel.oblubene), Some(false));
-        assert_eq!(oznac(&r.kluc(Kluc::Ponuka)), Some(("k1".to_string(), true)));
         // údaje, ktoré prídu neskôr (stará odpoveď), dostanú potvrdený stav
         let mut s = SpravaS3::DetailVopred(Box::new(
             lyra_s3::typy::rozober_detail(
@@ -20077,6 +20768,9 @@ mod skusky {
         r.uplatni_oblubene(&mut s);
         let SpravaS3::DetailVopred(d) = s else { unreachable!() };
         assert!(!d.suhrn.pouzivatel.oblubene);
+        // H194: Ponuka pošle opačný (pridať) a stav je v relácii hneď (aj pre údaje, ktoré prídu neskôr)
+        assert_eq!(oznac(&r.kluc(Kluc::Ponuka)), Some(("k1".to_string(), true)));
+        assert_eq!(r.oblubene.get("k1"), Some(&true));
         // Domov S3: Ponuka na karte = Obľúbené (ľavé menu ◀), hlásenie a ★
         let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
         let domov = lyra_s3::typy::rozober_domov(
@@ -20085,15 +20779,17 @@ mod skusky {
         )
         .unwrap();
         r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
-        assert_eq!(oznac(&r.kluc(Kluc::Ponuka)), Some(("m1".to_string(), true)));
+        let v = r.kluc(Kluc::Ponuka);
+        assert_eq!(oznac(&v), Some(("m1".to_string(), true)));
         assert!(!r.menu.v_menu(), "ľavé menu sa neotvorilo");
-        let v = r.sprava(SpravaS3::Oznacene {
+        // H194: ★ a hlásenie hneď po klávese
+        assert_ne!(v.krok, KrokS3::Nic);
+        r.sprava(SpravaS3::Oznacene {
             polozka: "m1".into(),
             co: Oznacenie::Oblubene,
             zapnute: true,
             ok: true,
         });
-        assert_ne!(v.krok, KrokS3::Nic);
         let ObrazovkaS3::Domov(d) = &r.obrazovka else { panic!("domov") };
         assert_eq!(d.hlasenie(), Some("s3.oblubene.pridane"));
         assert_eq!(d.zamerany_titul().map(|t| t.pouzivatel.oblubene), Some(true));

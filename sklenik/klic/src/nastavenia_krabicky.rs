@@ -18,6 +18,9 @@
 //! - **Poradie jazykov** (predvolené cs → sk → en → pôvodný – [`poradie_jazykov`]) – H83: Domov ho drží v pamäti
 //!   ([`poradie_jazykov_domova`]) a dáva ho úlohe IPTV (výber zvuku živej stanice – zapamätaný jazyk stanice má
 //!   prednosť) a plánu filmu S3 (zvuk a titulky – [`crate::s3`] `stopy_podla_poradia`).
+//! - **H193 – Inteligentný výber** jazyka zvuku a titulkov (`vyber_zvuku`, `vyber_titulkov`: `inteligentny` alebo
+//!   `server`, v tom istom slote ako poradie): predvolený; `server` = voľba v nastaveniach S3 (pôvodný, vypnuté,
+//!   konkrétny jazyk – predvoľby stôp servera). Nastavenia S3 na TV ho menia tiež ([`uloz_vyber_jazyka`]).
 //! - **Skryté skupiny IPTV** (slot `IPTV/skryte`) – H83: vlákno IPTV ich vynechá zo zoznamu kategórií pre
 //!   obrazovku ([`crate::iptv::skry_skupiny`]); stanice ostávajú (indexy staníc obrazovky C sú pozície v zozname).
 //! - **Wi-Fi** platí od ďalšieho štartu (KLÍČ číta `SKLENIK.TXT` pri štarte); odpoveď upozorní, že spojenie sa
@@ -62,7 +65,7 @@ const NAJDLHSIA_SKUPINA: usize = 100;
 const NAJVIAC_NASTAVENIE: u64 = 64 << 10;
 
 /// Ids polí, ktoré patria týmto sekciám (nie API tokenom).
-pub const POLIA: [&str; 18] = [
+pub const POLIA: [&str; 20] = [
     "s3_adresa",
     "iptv_adresa",
     "iptv_meno",
@@ -73,6 +76,8 @@ pub const POLIA: [&str; 18] = [
     "doplnok_adresa",
     "jazyky_zvuku",
     "jazyky_titulkov",
+    "vyber_zvuku",
+    "vyber_titulkov",
     "wifi",
     "wifi_heslo",
     "setric_druh",
@@ -320,22 +325,62 @@ pub struct PoradieJazykov {
     pub titulky: Vec<String>,
     /// uložené vlastníkom (nie predvolené)
     pub ulozene: bool,
+    /// **H193 (vlastník 10. 12. 18:51):** „Inteligentný výber“ zvuku (`None` = neuložené → predvolený zapnutý;
+    /// `Some(false)` = podľa nastavení S3: pôvodný alebo konkrétny jazyk)
+    pub inteligentny_zvuk: Option<bool>,
+    /// **H193:** „Inteligentný výber“ titulkov (`None` = predvolený zapnutý; `Some(false)` = podľa nastavení S3)
+    pub inteligentne_titulky: Option<bool>,
 }
 
 impl Default for PoradieJazykov {
     fn default() -> Self {
         let p: Vec<String> = PREDVOLENE_JAZYKY.iter().map(|s| s.to_string()).collect();
-        PoradieJazykov { zvuk: p.clone(), titulky: p, ulozene: false }
+        PoradieJazykov {
+            zvuk: p.clone(),
+            titulky: p,
+            ulozene: false,
+            inteligentny_zvuk: None,
+            inteligentne_titulky: None,
+        }
+    }
+}
+
+/// **H193:** hodnota voľby výberu jazyka na karte a v API.
+fn text_vyberu(inteligentny: bool) -> &'static str {
+    if inteligentny { "inteligentny" } else { "server" }
+}
+
+/// **H193:** voľba výberu jazyka z textu (API, Zapisovač): `inteligentny` (aj „inteligentní“, „smart“, „áno“) =
+/// Inteligentný výber; `server` (aj „S3“, „nie“) = podľa nastavení S3 na serveri. Inak `None`.
+pub fn rozober_vyber(t: &str) -> Option<bool> {
+    match zjednot(t).trim() {
+        "inteligentny" | "inteligentni" | "inteligentny vyber" | "inteligentni vyber" | "smart"
+        | "smart choice" | "ano" | "yes" | "1" => Some(true),
+        "server" | "s3" | "podla servera" | "podle serveru" | "nie" | "ne" | "no" | "0" => Some(false),
+        _ => None,
     }
 }
 
 impl PoradieJazykov {
+    /// **H193:** Inteligentný výber zvuku a titulkov (neuložený = zapnutý, predvolený).
+    pub fn inteligentny(&self) -> (bool, bool) {
+        (self.inteligentny_zvuk.unwrap_or(true), self.inteligentne_titulky.unwrap_or(true))
+    }
+
     fn text(&self) -> String {
-        format!(
+        let mut t = format!(
             "# ORCHIDEA – poradie jazykov zvuku a titulkov (H79)\nzvuk={}\ntitulky={}\n",
             self.zvuk.join(","),
             self.titulky.join(",")
-        )
+        );
+        // H193: len uložená voľba (neuložená = predvolený Inteligentný výber)
+        for (k, v) in [("vyber_zvuku", self.inteligentny_zvuk), ("vyber_titulkov", self.inteligentne_titulky)]
+        {
+            if let Some(v) = v {
+                t.push_str(&format!("{k}={}\n", text_vyberu(v)));
+            }
+        }
+        t
     }
 
     fn z_textu(t: &str) -> PoradieJazykov {
@@ -344,10 +389,57 @@ impl PoradieJazykov {
             match r.split_once('=') {
                 Some(("zvuk", v)) => p.zvuk = rozober_jazyky(v).unwrap_or(p.zvuk),
                 Some(("titulky", v)) => p.titulky = rozober_jazyky(v).unwrap_or(p.titulky),
+                Some(("vyber_zvuku", v)) => p.inteligentny_zvuk = rozober_vyber(v),
+                Some(("vyber_titulkov", v)) => p.inteligentne_titulky = rozober_vyber(v),
                 _ => {}
             }
         }
         p
+    }
+}
+
+/// **H193:** uloží voľbu „Inteligentný výber“ zvuku (`zvuk`) alebo titulkov z nastavení S3 na TV do slotu jazykov
+/// Domova (poradie ostáva) a zahodí poradie z pamäte procesu – ďalší film ho prečíta znova.
+pub fn uloz_vyber_jazyka<M: MiestoS3>(m: &M, zvuk: bool, inteligentny: bool) -> io::Result<()> {
+    let o = m.otvor()?;
+    let mut p = citaj_slot(o.priecinok(), SLOT_JAZYKY)?
+        .map(|b| PoradieJazykov::z_textu(&String::from_utf8_lossy(&b)))
+        .unwrap_or_default();
+    if zvuk {
+        p.inteligentny_zvuk = Some(inteligentny);
+    } else {
+        p.inteligentne_titulky = Some(inteligentny);
+    }
+    let r = zapis_slot(o.priecinok(), SLOT_JAZYKY, p.text().as_bytes()).map(|_| ());
+    zabudni_poradie_jazykov();
+    r
+}
+
+/// **H193:** voľba výberu jazyka na stránku.
+fn vyber_na_obrazovku(j: Jazyk, inteligentny: bool) -> String {
+    if inteligentny {
+        t3(j, "inteligentní výběr", "inteligentný výber", "smart choice")
+    } else {
+        t3(j, "podle nastavení S3", "podľa nastavení S3", "per S3 settings")
+    }
+}
+
+/// **H193:** popis poľa voľby výberu (jeden riadok).
+fn popis_vyberu(j: Jazyk, zvuk: bool) -> String {
+    if zvuk {
+        t3(
+            j,
+            "inteligentny (výchozí: CZ → SK → EN → původní) nebo server (nastavení S3).",
+            "inteligentny (predvolené: CZ → SK → EN → pôvodný) alebo server (nastavenia S3).",
+            "inteligentny (default: CZ → SK → EN → original) or server (S3 settings).",
+        )
+    } else {
+        t3(
+            j,
+            "inteligentny (výchozí: k cizímu zvuku CZ/SK, k domácímu jen vynucené) nebo server.",
+            "inteligentny (predvolené: k cudziemu zvuku CZ/SK, k domácemu len vynútené) alebo server.",
+            "inteligentny (default: CZ/SK for foreign audio, forced only for home audio) or server.",
+        )
     }
 }
 
@@ -725,6 +817,27 @@ impl DalsieNastavenia {
                             jazyky.ulozene,
                         )
                     },
+                    // H193: Inteligentný výber (predvolený) alebo podľa nastavení S3
+                    PoleApi {
+                        maska: Some(vyber_na_obrazovku(j, jazyky.inteligentny().0)),
+                        ..pole(
+                            "vyber_zvuku",
+                            t3(j, "Výběr zvuku", "Výber zvuku", "Audio choice"),
+                            popis_vyberu(j, true),
+                            DruhPola::Text,
+                            jazyky.inteligentny_zvuk.is_some(),
+                        )
+                    },
+                    PoleApi {
+                        maska: Some(vyber_na_obrazovku(j, jazyky.inteligentny().1)),
+                        ..pole(
+                            "vyber_titulkov",
+                            t3(j, "Výběr titulků", "Výber titulkov", "Subtitle choice"),
+                            popis_vyberu(j, false),
+                            DruhPola::Text,
+                            jazyky.inteligentne_titulky.is_some(),
+                        )
+                    },
                 ],
             },
             SekciaApi {
@@ -814,12 +927,26 @@ impl DalsieNastavenia {
         // jazyky
         if z.odobrat("jazyky") {
             p.jazyky = Some(None);
-        } else if z.hodnota("jazyky_zvuku").is_some() || z.hodnota("jazyky_titulkov").is_some() {
+        } else if ["jazyky_zvuku", "jazyky_titulkov", "vyber_zvuku", "vyber_titulkov"]
+            .iter()
+            .any(|id| z.hodnota(id).is_some())
+        {
             let mut j = poradie_jazykov(&m.domov);
             for (id, ciel) in [("jazyky_zvuku", &mut j.zvuk), ("jazyky_titulkov", &mut j.titulky)] {
                 if let Some(t) = z.hodnota(id) {
                     match rozober_jazyky(t) {
                         Some(v) => *ciel = v,
+                        None => e.push(chyba(id, StavPola::ZlyTvar)),
+                    }
+                }
+            }
+            // H193: Inteligentný výber alebo podľa nastavení S3
+            for (id, ciel) in
+                [("vyber_zvuku", &mut j.inteligentny_zvuk), ("vyber_titulkov", &mut j.inteligentne_titulky)]
+            {
+                if let Some(t) = z.hodnota(id) {
+                    match rozober_vyber(t) {
+                        Some(v) => *ciel = Some(v),
                         None => e.push(chyba(id, StavPola::ZlyTvar)),
                     }
                 }
@@ -1467,6 +1594,34 @@ pub(crate) mod skusky {
 
     /// **GET ponúkne polia** (id ako Zapisovač H69), heslá len maskou; **POST uloží** S3, IPTV, počasie, doplnok,
     /// jazyky, Wi-Fi; zlý tvar a odmietnutie = nič sa neuloží.
+    /// **H193:** voľba „Inteligentný výber“ – rozbor textu, slot (neuložená = predvolená zapnutá; poradie ostáva)
+    /// a uloženie z nastavení S3 na TV.
+    #[test]
+    fn h193_inteligentny_vyber_v_slote() {
+        assert_eq!(rozober_vyber("Inteligentní výběr"), Some(true));
+        assert_eq!(rozober_vyber(" smart "), Some(true));
+        assert_eq!(rozober_vyber("Server"), Some(false));
+        assert_eq!(rozober_vyber("cs"), None);
+        let p = PoradieJazykov::default();
+        assert_eq!(p.inteligentny(), (true, true), "predvolený");
+        assert!(!p.text().contains("vyber_"), "neuložená voľba sa nepíše");
+        let t = "zvuk=sk,cs\ntitulky=cs\nvyber_zvuku=server\n";
+        let q = PoradieJazykov::z_textu(t);
+        assert_eq!(
+            (q.inteligentny_zvuk, q.inteligentne_titulky, q.inteligentny()),
+            (Some(false), None, (false, true))
+        );
+        assert_eq!(PoradieJazykov::z_textu(&q.text()), q);
+        let d = docasny("h193vyber");
+        let m = crate::s3::Priecinok(d.clone());
+        uloz_vyber_jazyka(&m, false, false).unwrap();
+        uloz_vyber_jazyka(&m, true, true).unwrap();
+        let r = poradie_jazykov(&m);
+        assert_eq!((r.inteligentny_zvuk, r.inteligentne_titulky), (Some(true), Some(false)));
+        assert_eq!(r.zvuk, PoradieJazykov::default().zvuk, "poradie ostáva");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     #[cfg_attr(target_family = "wasm", ignore)]
     fn h79_sekcie_overenie_a_ulozenie() {
@@ -1519,6 +1674,8 @@ pub(crate) mod skusky {
                     ("pocasie_obec", "zilina"),
                     ("doplnok_adresa", "https://doplnok.example/tajny-token-123/manifest.json"),
                     ("jazyky_zvuku", "sk, cs, en, pôvodný"),
+                    ("vyber_zvuku", "Inteligentný"),
+                    ("vyber_titulkov", "server"),
                     ("wifi", "Domov"),
                     ("wifi_heslo", HESLO_WIFI),
                 ],
@@ -1552,6 +1709,8 @@ pub(crate) mod skusky {
             (j.zvuk.join(","), j.titulky.join(","), j.ulozene),
             ("sk,cs,en,povodny".into(), "cs,sk,en,povodny".into(), true)
         );
+        // H193: výber zvuku inteligentný, titulky podľa nastavení S3
+        assert_eq!((j.inteligentny_zvuk, j.inteligentne_titulky), (Some(true), Some(false)));
         let t = std::fs::read_to_string(d.join("koren").join(SUBOR_NASTAVENIA)).unwrap();
         assert!(
             t.contains("meno=obyvacka\n") && t.contains("wifi=Domov\n") && !t.contains(HESLO_WIFI),
@@ -1572,6 +1731,8 @@ pub(crate) mod skusky {
         assert_eq!(pole("wifi_heslo").maska, None);
         assert_eq!(pole("pocasie_obec").maska.as_deref(), Some("Žilina"));
         assert_eq!(pole("jazyky_zvuku").maska.as_deref(), Some("sk → cs → en → pôvodný"));
+        assert_eq!(pole("vyber_zvuku").maska.as_deref(), Some("inteligentný výber"));
+        assert_eq!(pole("vyber_titulkov").maska.as_deref(), Some("podľa nastavení S3"));
         let vsetko = format!("{s:?}");
         assert!(
             !vsetko.contains(HESLO) && !vsetko.contains("tajny-token") && !vsetko.contains("iptv.example")

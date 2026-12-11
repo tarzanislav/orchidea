@@ -789,8 +789,16 @@ fn main() {
             o.kresli_do(&mut k, &v);
             k.p
         };
+        // H194: rozlíšenie hrajúceho videa naľavo od tlačidiel prehrávania
         let novy = || {
-            OsdS3::nove(st, "Hory nad mestom".into(), Some("S2 · D3 · Prvý sneh".into()), &ukazka::plan_s3())
+            let mut o = OsdS3::nove(
+                st,
+                "Hory nad mestom".into(),
+                Some("S2 · D3 · Prvý sneh".into()),
+                &ukazka::plan_s3(),
+            );
+            o.nastav_obraz(Some((1920, 1080)));
+            o
         };
         let mut o = novy();
         o.udalost(UdalostOsd::Stav { poloha_ms: 75_000, dlzka_ms: 2_820_000, pauza: true });
@@ -915,6 +923,9 @@ fn main() {
     let udaje = UdajeNastaveni {
         jazyk_zvuku: None,
         jazyk_titulkov: Some("sk".into()),
+        // H193: predvolený inteligentný výber (popis pod riadkami)
+        inteligentny_zvuk: true,
+        inteligentne_titulky: true,
         velkost_titulkov: VelkostTitulkov::Stredne,
         sluzby: vec![SluzbaNastaveni {
             id: "s1".into(),

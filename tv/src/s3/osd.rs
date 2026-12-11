@@ -262,6 +262,33 @@ pub struct OsdS3 {
     riadok: usize,
     cas_ms: u64,
     aktivita_ms: u64,
+    /// **H194:** rozlíšenie hrajúceho videa („1080p“) – malým písmom naľavo od tlačidiel prehrávania
+    obraz: Option<String>,
+    /// H194: rozmer, z ktorého je `obraz` (hostiteľ volá v každom kole – bez novej pamäte, kým sa nezmení)
+    obraz_rozmer: Option<(u32, u32)>,
+}
+
+/// **H194 (vlastník 10. 12. 17:35, 17:50 na 02):** rozlíšenie videa ako sa píše v rozhraní – trieda podľa šírky
+/// alebo výšky obrazu s rezervou 10 % (film 1920 × 1072 alebo širokouhlý 1920 × 800 je „1080p“, 3840 × 1600
+/// „2160p“), menšie podľa počtu riadkov („576p“). `None` = rozmer nie je známy.
+pub fn text_rozlisenia(sirka: u32, vyska: u32) -> Option<String> {
+    if sirka == 0 || vyska == 0 {
+        return None;
+    }
+    const TRIEDY: [(u64, u64, &str); 5] = [
+        (7680, 4320, "4320p"),
+        (3840, 2160, "2160p"),
+        (2560, 1440, "1440p"),
+        (1920, 1080, "1080p"),
+        (1280, 720, "720p"),
+    ];
+    let (w, h) = (u64::from(sirka) * 10, u64::from(vyska) * 10);
+    Some(
+        TRIEDY
+            .iter()
+            .find(|(tw, th, _)| w >= tw * 9 || h >= th * 9)
+            .map_or_else(|| format!("{vyska}p"), |t| t.2.to_string()),
+    )
 }
 
 /// Čas „h:mm:ss“ (pri dlhom filme) alebo „m:ss“.
@@ -349,6 +376,8 @@ impl OsdS3 {
             riadok: 0,
             cas_ms: 0,
             aktivita_ms: 0,
+            obraz: None,
+            obraz_rozmer: None,
         };
         o.rozloz();
         o
@@ -358,6 +387,18 @@ impl OsdS3 {
         self.viditelne
     }
 
+    /// **H193:** stopy titulkov v ponuke (automatika titulkov po zmene zvuku v prehrávači).
+    pub fn stopy_titulkov(&self) -> &[StopaTitulkovOsd] {
+        &self.titulky
+    }
+
+    /// **H193:** titulky vybrané prehrávačom (automatika po zmene zvuku) – len značka vybranej stopy v zozname
+    /// (zoznam je pri zmene zvuku zatvorený – nič sa neprekresľuje); `None` alebo neznáme id = vypnuté.
+    pub fn nastav_titulky(&mut self, id: Option<&str>) {
+        self.titulky_vybrane =
+            id.and_then(|id| self.titulky.iter().position(|t| t.id == id)).map_or(0, |i| i + 1);
+    }
+
     pub fn zameranie(&self) -> (ZonaOsd, TlacidloOsd) {
         (self.zona, self.tlacidlo)
     }
@@ -365,6 +406,27 @@ impl OsdS3 {
     /// Cieľ posunu na časovej osi (počas výberu šípkami).
     pub fn ciel_ms(&self) -> Option<u64> {
         self.ciel_ms
+    }
+
+    /// **H194:** rozmer hrajúceho videa (body; `None` = neznámy) – OSD ukáže rozlíšenie („1080p“) malým písmom
+    /// naľavo od tlačidiel prehrávania. Hostiteľ volá v každom kole; oblasť na prekreslenie len pri zmene textu
+    /// a viditeľnom dolnom paneli (chladný systém).
+    pub fn nastav_obraz(&mut self, rozmer: Option<(u32, u32)>) -> Option<Obdlznik> {
+        if rozmer == self.obraz_rozmer {
+            return None;
+        }
+        self.obraz_rozmer = rozmer;
+        let novy = rozmer.and_then(|(w, h)| text_rozlisenia(w, h));
+        if novy == self.obraz {
+            return None;
+        }
+        self.obraz = novy;
+        (self.viditelne && !self.je_zoznam()).then(|| self.oblast_panelu())
+    }
+
+    /// Rozlíšenie hrajúceho videa v OSD („1080p“), ak je známe.
+    pub fn rozlisenie(&self) -> Option<&str> {
+        self.obraz.as_deref()
     }
 
     /// **H119 – pretáčanie hostiteľa** (◀ ▶ pri skrytom OSD alebo na časovej osi a ⏪ ⏩: zberač prehrávača so
@@ -889,26 +951,26 @@ impl OsdS3 {
 
     // ------------------------------------------------------------------------------------- kreslenie
 
-    /// Text zvukovej stopy: meno (alebo jazyk), kodek a kanály, komentár.
+    /// Text zvukovej stopy: meno (alebo jazyk) a komentár; druh zvuku (kodek a kanály) zvlášť –
+    /// [`OsdS3::druh_zvuku`].
     fn text_zvuku(&self, j: Jazyk, i: usize) -> String {
         let z = &self.zvuk[i];
         // H168: meno jazyka v jazyku obrazovky, názov stopy len ako doplnok (bod 12)
         let mut t = meno_stopy(j, z.jazyk.as_deref(), z.nazov.as_deref())
             .unwrap_or_else(|| texty::text_s(j, "s3.osd.stopa", &[("n", &(i + 1).to_string())]));
-        let mut technika = Vec::new();
-        if let Some(k) = &z.kodek {
-            technika.push(meno_kodeku(k));
-        }
-        if let Some(n) = z.kanaly {
-            technika.push(kanaly_text(n));
-        }
-        if !technika.is_empty() {
-            t = format!("{t} · {}", technika.join(" "));
-        }
         if z.komentar {
             t = format!("{t} · {}", texty::text(j, "s3.osd.komentar"));
         }
         t
+    }
+
+    /// **H194 (vlastník 10. 12. 17:50 na 02):** druh zvuku stopy `i` – kodek a kanály („AAC 2.0“, „E-AC-3 5.1“,
+    /// „DTS 5.1“); v zozname zvuku malým písmom za menom stopy. `None` = server ich neuviedol.
+    pub fn druh_zvuku(&self, i: usize) -> Option<String> {
+        let z = self.zvuk.get(i)?;
+        let technika: Vec<String> =
+            z.kodek.iter().map(|k| meno_kodeku(k)).chain(z.kanaly.map(kanaly_text)).collect();
+        (!technika.is_empty()).then(|| technika.join(" "))
     }
 
     /// Text titulkov (0 = vypnuté).
@@ -1136,12 +1198,41 @@ impl OsdS3 {
             .collect()
     }
 
+    /// **H194:** rozlíšenie videa malým písmom naľavo od tlačidiel prehrávania (O 10 s späť, Prehrať/Pozastaviť,
+    /// O 10 s dopredu) v ich rade, zvisle v strede tlačidla: (x, účarie, text). `None` = rozmer neznámy alebo by
+    /// zasiahlo do ľavej skupiny (Preskočiť, Ďalší diel) či za okraj panelu.
+    fn poloha_rozlisenia(
+        &self,
+        k: &Kreslic,
+        polohy: &[(TlacidloOsd, Obdlznik, Option<String>)],
+        x0: f32,
+    ) -> Option<(f32, f32, String)> {
+        let st = &self.stupnica;
+        let text = self.obraz.clone()?;
+        let prvy = polohy.iter().find(|(tl, _, _)| *tl == TlacidloOsd::Spat10)?.1;
+        let medzera = st.rozmer(20.0);
+        let vlavo = polohy
+            .iter()
+            .filter(|(tl, o, _)| {
+                matches!(tl, TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel) && (o.y - prvy.y).abs() < 0.5
+            })
+            .map(|(_, o, _)| o.x + o.w)
+            .fold(x0, f32::max);
+        let x = prvy.x - medzera - k.sirka(&text, st.popis);
+        let hranica = if vlavo > x0 { vlavo + medzera } else { x0 };
+        (x >= hranica).then(|| (x, zakladna_v_strede(prvy.y, prvy.h, st.popis), text))
+    }
+
     fn kresli_tlacidla(&self, k: &mut Kreslic, v: &Vzhlad, x0: f32, x1: f32) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let h = self.roz.tlacidla_h;
         let s_ikony = h * 0.45;
-        for (tl, o, popis) in self.polohy_tlacidiel(k, j, x0, x1) {
+        let polohy = self.polohy_tlacidiel(k, j, x0, x1);
+        if let Some((x, z, text)) = self.poloha_rozlisenia(k, &polohy, x0) {
+            k.text(&text, x, z, st.popis, t.text_druhy);
+        }
+        for (tl, o, popis) in polohy {
             let (x, y, w) = (o.x, o.y, o.w);
             let zamerane = self.zona == ZonaOsd::Tlacidla && self.tlacidlo == tl;
             let fill = if zamerane { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
@@ -1230,8 +1321,19 @@ impl OsdS3 {
                 );
             }
             let tx = cx + rk + r(16.0);
-            let skrateny = skrat(k, text, rx + rw - p / 2.0 - tx, st.text);
-            k.text(&skrateny, tx, zakladna_v_strede(ry, rh, st.text), st.text, t.text);
+            let zt = zakladna_v_strede(ry, rh, st.text);
+            let koniec = rx + rw - p / 2.0;
+            // H194: druh zvuku („AAC 2.0“) malým písmom za menom stopy – meno sa skráti skôr ako on
+            let druh = (self.zona == ZonaOsd::Zvuk).then(|| self.druh_zvuku(i)).flatten();
+            let wd = druh.as_ref().map_or(0.0, |d| r(16.0) + k.sirka(d, st.popis));
+            let skrateny = skrat(k, text, (koniec - tx - wd).max(0.0), st.text);
+            k.text(&skrateny, tx, zt, st.text, t.text);
+            if let Some(d) = druh {
+                let x = tx + k.sirka(&skrateny, st.text) + r(16.0);
+                if x + k.sirka(&d, st.popis) <= koniec + 0.5 {
+                    k.text(&d, x, zt, st.popis, if zamerany { t.text } else { t.text_druhy });
+                }
+            }
             if zamerany {
                 prvky_tv::zameranie(k, t, rx, ry, rw, rh, r(12.0));
             }

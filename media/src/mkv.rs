@@ -49,6 +49,9 @@ mod id {
     pub const TRACK_NUMBER: u32 = 0xD7;
     pub const TRACK_TYPE: u32 = 0x83;
     pub const FLAG_DEFAULT: u32 = 0x88;
+    /// H199: RFC 9559 – `FlagForced`, `FlagHearingImpaired` (TrackEntry)
+    pub const FLAG_FORCED: u32 = 0x55AA;
+    pub const FLAG_HEARING_IMPAIRED: u32 = 0x55AB;
     pub const DEFAULT_DURATION: u32 = 0x23E383;
     pub const NAME: u32 = 0x536E;
     pub const LANGUAGE: u32 = 0x22B59C;
@@ -269,7 +272,8 @@ fn kodek(codec_id: &str, bitov: Option<u8>) -> Kodek {
         "V_VP8" => Kodek::Vp8,
         "V_MPEG1" | "V_MPEG2" => Kodek::Mpeg2Video,
         "V_MPEG4/ISO/SP" | "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/AP" => Kodek::Mpeg4Cast2,
-        "S_TEXT/UTF8" => Kodek::TextUtf8,
+        // H193: WebVTT v Matroske/WebM (Matroska Codec Specifications) – text značky WebVTT ako textová stopa
+        "S_TEXT/UTF8" | "S_TEXT/WEBVTT" | "D_WEBVTT/SUBTITLES" => Kodek::TextUtf8,
         "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA" => Kodek::Ass,
         "S_HDMV/PGS" => Kodek::Pgs,
         "S_VOBSUB" => Kodek::VobSub,
@@ -785,6 +789,7 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
         let (mut cislo, mut typ, mut codec_id, mut privat) = (0u64, 0u64, String::new(), Vec::new());
         let (mut meno, mut jazyk, mut jazyk_bcp, mut predvolena) = (None, None, None, true);
         let (mut trvanie_ns, mut oneskorenie, mut predbeh) = (None, 0u64, 0u64);
+        let (mut vynutena, mut pre_nepocujucich) = (false, false);
         let mut video: Option<ParametreVidea> = None;
         let (mut frekvencia, mut vystupna, mut kanalov, mut bitov) = (8000.0f64, None, 1u64, None);
         let mut je_zvuk = false;
@@ -796,6 +801,8 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
                 id::TRACK_NUMBER => cislo = uint(d)?,
                 id::TRACK_TYPE => typ = uint(d)?,
                 id::FLAG_DEFAULT => predvolena = uint(d)? != 0,
+                id::FLAG_FORCED => vynutena = uint(d)? != 0,
+                id::FLAG_HEARING_IMPAIRED => pre_nepocujucich = uint(d)? != 0,
                 id::DEFAULT_DURATION => trvanie_ns = Some(uint(d)?).filter(|&t| t > 0),
                 id::NAME => meno = Some(text(d)),
                 id::LANGUAGE => jazyk = Some(text(d)),
@@ -852,6 +859,8 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
         stopa.meno = meno;
         stopa.jazyk = jazyk_bcp.or(jazyk).or_else(|| Some("eng".into()));
         stopa.predvolena = predvolena;
+        stopa.vynutena = vynutena;
+        stopa.pre_nepocujucich = pre_nepocujucich;
         stopa.oneskorenie_kodeku_ns = i64::try_from(oneskorenie).unwrap_or(0);
         stopa.predbeh_posunu_ns = i64::try_from(predbeh).unwrap_or(0);
         if let Some(mut v) = video {
@@ -1378,7 +1387,9 @@ impl<Z: ZdrojBajtov> Kontajner for Mkv<Z> {
     fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64> {
         let predbeh = match sposob {
             Posun::KlucovyPred => 0,
-            Posun::Presny => self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0),
+            Posun::Presny | Posun::KlucBlizko => {
+                self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0)
+            }
         };
         let ciel = z_ns(ciel_ns.saturating_sub(predbeh).max(0), self.zakladna).unwrap_or(0);
         // stopa, podľa ktorej sa posúva: prvé video, inak prvá stopa s bodmi posunu
@@ -1397,7 +1408,18 @@ impl<Z: ZdrojBajtov> Kontajner for Mkv<Z> {
         let (pozicia, cas) = match cislo {
             Some(c) => {
                 let body: Vec<_> = self.body.iter().filter(|b| b.stopa == c).collect();
-                let i = body.partition_point(|b| b.cas <= ciel).saturating_sub(1);
+                let mut i = body.partition_point(|b| b.cas <= ciel).saturating_sub(1);
+                // H195: pretáčanie – bod posunu (kľúč z `Cues`) najbližší cieľu do 1 s, pred ním aj za ním
+                if sposob == Posun::KlucBlizko {
+                    let z = z_ns(ciel_ns.max(0), self.zakladna).unwrap_or(0);
+                    let j = body.partition_point(|b| b.cas <= z);
+                    let ns = |k: usize| body.get(k).and_then(|b| na_ns(b.cas, self.zakladna));
+                    match crate::kontajner::blizky_kluc(j.checked_sub(1).and_then(ns), ns(j), ciel_ns) {
+                        Some(false) => i = j - 1,
+                        Some(true) => i = j,
+                        None => {}
+                    }
+                }
                 (body[i].pozicia, body[i].cas)
             }
             None => self.posun_delenim_ku_klucu(ciel)?,

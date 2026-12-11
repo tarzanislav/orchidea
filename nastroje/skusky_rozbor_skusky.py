@@ -120,13 +120,20 @@ SYNTETICKY = [
     r("10:12:23", TV + "FILM_BRANA dovod=posun druh=idr cakanie_na_idr_ms=181 zahodenych=0 vlozene_sady=nie "
                        "restart_dekodera=ano restartov=0"),
     r("10:12:30", TV + "FILM_PRETACANIE stlaceni=11 ciel_ms=660000 poloha_filmu_ms=600000"),
-    r("10:12:31", TV + "FILM_POSUN ciel_ms=660000 od_ms=600000 stlaceni=11 snimok_znova=12"),
+    r("10:12:31", TV + "FILM_POSUN ciel_ms=660000 od_ms=600000 stlaceni=11 snimok_znova=12 sposob=kluc "
+                       "kluc_ms=660480 blizko=ano"),
     r("10:12:33", TV + "FILM_POSUN_UDAJE ciel_ms=660000 pokus=0 cakanie_ms=1800"),
     # H148: posun s kópiou snímky, brána s čakaním na údaje a druhom/zdrojom bodu prístupu
     r("10:12:35", TV + "FILM_POSUN ciel_ms=680000 od_ms=670000 stlaceni=1 snimok_znova=12 kopia_ms=14"),
     r("10:12:36", TV + "FILM_BRANA dovod=posun druh=idr cakanie_na_idr_ms=1210 zahodenych=0 vlozene_sady=nie "
                        "restart_dekodera=ano restartov=0 zdroj=segment cakanie_na_udaje_ms=1200 kluc_po_ms=0"),
     r("10:12:36", TV + "FILM_POSUN_OBRAZ po_ms=1650"),
+    # H195: čistý obraz po posune (sivé skryté pod kópiou) a strážca slučky prehrávača
+    r("10:12:37", TV + "FILM_POSUN_CISTY skrytych=2 ms=1284 dovod=cista citanie_us=900/2400/3 "
+                       "vzorky=60/114/114/2,85/114/114/0,16/70/180/9"),
+    r("10:12:38", TV + "FILM_ZASEKNUTIE etapa=dekoder_odznova bez_pokroku_ms=3004 stav=stoji"),
+    r("10:12:39", TV + "FILM_POSUN ciel_ms=690000 od_ms=680000 stlaceni=1 snimok_znova=12 kopia_ms=15 sposob=kluc "
+                       "kluc_ms=- blizko=-"),
     r("10:12:40", TV + "FILM_POSUN_ZLYHAL ciel_ms=700000 pokus=0 cakanie_ms=6000 riesenie=novy_plan"),
     r("10:12:41", TV + "FILM_SPANOK uspany=nie dovod=kopia_na_rovinu"),
     r("10:12:45", TV + "FILM_ZVUK_HLADUJE ms=512 cas_ms=663017 diera=nie"),
@@ -373,7 +380,8 @@ SYNTETICKY_10DEC = [
     r("21:00:00", TV + "IPTV: stanica 23 (HLS)"),
     r("21:00:01", TV + FILM_PRUD + " zmiesanie=-"),
     r("21:00:01", "strážca: chladné prehrávanie – strop 1000 MHz, jadrá 2 (začiatok filmu, meson-vdec, úroveň 0/3)"),
-    r("21:00:04", TV + "FILM_CISTY_ZACIATOK skrytych=25 ms=2518 dovod=cista citanie_us=1200/23700/26"),
+    r("21:00:04", TV + "FILM_CISTY_ZACIATOK skrytych=25 ms=2518 dovod=cista citanie_us=1200/23700/26 prva_ms=1500 "
+                       "vzorky=84/84/84/0"),
     r("21:00:04", TV + "FILM_START otvorene_ms=850 dekoder_ms=900 zdroj_ms=1400 dekodovana_ms=1500 obraz_ms=2600 "
                        "sive=25"),
     r("21:00:13", TV + "FILM_ZACIATOK_OBRAZU hlavna=vypnuta roviny=- farba=1/1/1/obm "
@@ -472,6 +480,12 @@ class SynteticketRiadky(unittest.TestCase):
         self.assertIn("z 670 s na 680 s (skok 10 s), stlačení 1, kópia snímky 14 ms", t)
         self.assertIn("z toho na údaje 1200 ms, kľúč po 0 ms média, druh idr, zdroj segment", t)
         self.assertIn("nová snímka po 1650 ms (dovtedy kópia poslednej, nie čierna – H148)", t)
+        # H195
+        self.assertIn("z 600 s na 660 s (skok 60 s), stlačení 11, na kľúč 660480 ms (do 1 s od cieľa)", t)
+        self.assertIn("čistý obraz po posune: skrytých sivých 2, otvorené po 1284 ms (cista), vzorky y5/y50/y95/sýtosť "
+                      "60/114/114/2,85/114/114/0,16/70/180/9", t)
+        self.assertIn("ZASEKNUTIE slučky – časť dekoder_odznova, bez pokroku 3004 ms, stav stoji", t)
+        self.assertIn("z 680 s na 690 s (skok 10 s), stlačení 1, kópia snímky 15 ms, na kľúč (čas kľúča neznámy", t)
 
     def test_zvuk(self):
         t = self.text
@@ -775,7 +789,8 @@ class NoveRiadky10dec(unittest.TestCase):
                       "1400/1400, prvá dekódovaná 1200/1500, prvý obraz 2600/5000; sivé skryté spolu 27 (najviac 25)",
                       t)
         self.assertIn("- FILM_CISTY_ZACIATOK 2×: dôvod cista 1×, lehota 1×; skrytých sivých spolu 27 (najviac 25); "
-                      "skrývanie p50/max 2518/5000 ms; čítanie dmabuf najviac 1200 µs, priemer 900 µs (29 čítaní)", t)
+                      "skrývanie p50/max 2518/5000 ms; čítanie dmabuf najviac 1200 µs, priemer 900 µs (29 čítaní); "
+                      "prvá snímka p50/max 1500/1500 ms, čistý obraz o p50/max 1018/1018 ms neskôr", t)
         self.assertIn("  - lehota (sivé ukázané po 5 s od začiatku stanice): 1× – 21:03:06 film 2", t)
 
     def test_hore_pasik(self):

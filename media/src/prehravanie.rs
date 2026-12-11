@@ -368,6 +368,12 @@ struct Titulky {
 /// Najviac odložených paketov titulkov (staršie sa zahodia – prehrávač ich má odoberať v každom kole).
 const MAX_PAKETOV_TITULKOV: usize = 512;
 
+/// **H193:** posledné pakety všetkých stôp titulkov (aj nezvolených) – pri zapnutí stopy sa hneď použijú, titulok
+/// sa ukáže od ďalšieho kola, nie až po pakete, ktorý jadro prečíta po voľbe. Ohraničené počtom aj bajtmi
+/// (obrazové PGS majú desiatky kB na obrazovku).
+const ZASOBA_TITULKOV: usize = 96;
+const ZASOBA_TITULKOV_BAJTOV: usize = 4 << 20;
+
 /// Dekodér HEVC/H.264 drží len niekoľko snímok; viac odoslaných `id` netreba pamätať.
 const MAX_ODOSLANYCH: usize = 512;
 /// Najviac čakajúcich dekódovaných snímok (dekodér ich viac nemá – CAPTURE buffery).
@@ -384,6 +390,9 @@ pub struct Prehravanie {
     zvuk: Option<Zvuk>,
     /// zvolená stopa titulkov (pakety pre prehrávač)
     titulky: Option<Titulky>,
+    /// H193: posledné pakety ostatných stôp titulkov (index stopy, paket) a ich bajty – [`ZASOBA_TITULKOV`]
+    zasoba_titulkov: VecDeque<(usize, PaketTitulkov)>,
+    zasoba_titulkov_bajtov: usize,
     max_fronta: usize,
     koniec_suboru: bool,
     hodiny: Option<HodinyPrehravania>,
@@ -560,6 +569,8 @@ impl Prehravanie {
             video,
             zvuk,
             titulky: None,
+            zasoba_titulkov: VecDeque::new(),
+            zasoba_titulkov_bajtov: 0,
             max_fronta: volby.max_fronta_bajtov.max(1 << 20),
             koniec_suboru: false,
             hodiny: None,
@@ -642,6 +653,18 @@ impl Prehravanie {
                 let pts_ns = p.pts.and_then(|x| crate::cas::na_ns(x, t.zakladna));
                 let trvanie_ns = p.trvanie.and_then(|x| crate::cas::na_ns(x, t.zakladna));
                 t.fronta.push_back(PaketTitulkov { pts_ns, trvanie_ns, data: p.data });
+            } else if let Some(s) = self.k.stopy().get(p.stopa).filter(|s| s.druh == DruhStopy::Titulky) {
+                // H193: nezvolená stopa titulkov – do malej zásoby (zapnutie stopy ju hneď použije)
+                let pts_ns = p.pts.and_then(|x| crate::cas::na_ns(x, s.zakladna));
+                let trvanie_ns = p.trvanie.and_then(|x| crate::cas::na_ns(x, s.zakladna));
+                self.zasoba_titulkov_bajtov += p.data.len();
+                self.zasoba_titulkov.push_back((p.stopa, PaketTitulkov { pts_ns, trvanie_ns, data: p.data }));
+                while self.zasoba_titulkov.len() > ZASOBA_TITULKOV
+                    || self.zasoba_titulkov_bajtov > ZASOBA_TITULKOV_BAJTOV
+                {
+                    let Some((_, z)) = self.zasoba_titulkov.pop_front() else { break };
+                    self.zasoba_titulkov_bajtov -= z.data.len();
+                }
             }
         }
     }
@@ -653,12 +676,37 @@ impl Prehravanie {
 
     /// Zvolí stopu titulkov, ktorej pakety sa budú odkladať pre prehrávač (`None` = žiadna). Vráti `false`, ak
     /// index nie je stopa titulkov. Odložené pakety predošlej stopy sa zahodia.
+    ///
+    /// **H193:** pakety novej stopy, ktoré kontajner prečítal pred voľbou (zásoba posledných paketov všetkých stôp
+    /// titulkov), idú hneď do fronty – titulok, ktorý práve beží alebo príde o chvíľu, sa ukáže hneď. Pakety
+    /// predošlej stopy idú späť do zásoby (prepnutie späť je tiež hneď).
     pub fn vyber_titulky(&mut self, index: Option<usize>) -> bool {
-        self.titulky = None;
+        if let Some(t) = self.titulky.take() {
+            for p in t.fronta {
+                self.zasoba_titulkov_bajtov += p.data.len();
+                self.zasoba_titulkov.push_back((t.index, p));
+            }
+        }
         let Some(i) = index else { return true };
         let Some(s) = self.k.stopy().get(i).filter(|s| s.druh == DruhStopy::Titulky) else { return false };
-        self.titulky = Some(Titulky { index: i, zakladna: s.zakladna, fronta: VecDeque::new() });
+        let mut fronta = VecDeque::new();
+        let mut zvysok = VecDeque::new();
+        for (j, p) in self.zasoba_titulkov.drain(..) {
+            if j == i {
+                self.zasoba_titulkov_bajtov -= p.data.len();
+                fronta.push_back(p);
+            } else {
+                zvysok.push_back((j, p));
+            }
+        }
+        self.zasoba_titulkov = zvysok;
+        self.titulky = Some(Titulky { index: i, zakladna: s.zakladna, fronta });
         true
+    }
+
+    /// **H193:** index zvolenej stopy titulkov ([`Prehravanie::vyber_titulky`]).
+    pub fn titulky_zvolene(&self) -> Option<usize> {
+        self.titulky.as_ref().map(|t| t.index)
     }
 
     /// Odloží pakety zvolenej stopy titulkov, ktoré kontajner doteraz prečítal (číta ich video a zvuk dopredu).
@@ -1114,7 +1162,12 @@ impl Prehravanie {
         self.koniec_suboru = false;
         self.stav.koniec_videa = self.video.is_none();
         self.stav.koniec_zvuku = self.zvuk.is_none();
-        self.ciel_ns = (sposob == Posun::Presny).then_some(ciel_ns);
+        // H195: pretáčanie – od kľúča, najskôr 1 s pred cieľom (H196 D4: vedúce snímky otvoreného GOP nie)
+        self.ciel_ns = match sposob {
+            Posun::Presny => Some(ciel_ns),
+            Posun::KlucBlizko => Some(crate::kontajner::prah_kluca_blizko(ciel_ns, cas)),
+            Posun::KlucovyPred => None,
+        };
         self.sync.prerusenie();
         self.zaloha = None;
         self.caka_na_obraz = self.video.is_some();
@@ -1139,6 +1192,8 @@ impl Prehravanie {
         if let Some(t) = self.titulky.as_mut() {
             t.fronta.clear();
         }
+        self.zasoba_titulkov.clear();
+        self.zasoba_titulkov_bajtov = 0;
         if let Some(z) = self.zvuk.as_mut() {
             z.fronta.clear();
             z.bajtov = 0;
@@ -1782,6 +1837,20 @@ mod skusky {
         p.posun(5_000_000_000, Posun::KlucovyPred).unwrap();
         assert!(p.pakety_titulkov().is_empty(), "posun zahodí odložené");
         assert!(p.vyber_titulky(None) && p.pakety_titulkov().is_empty());
+        // H193: nezvolená stopa – pakety čakajú v zásobe, zapnutie ich vydá hneď (nie až po ďalšom čítaní)
+        for _ in 0..30 {
+            let _ = p.dalsi_paket_videa().unwrap();
+            let _ = p.dalsi_zvuk().unwrap();
+        }
+        assert!(p.vyber_titulky(Some(2)));
+        let z = p.pakety_titulkov();
+        assert!(!z.is_empty(), "zásoba vydaná hneď");
+        assert!(z.iter().all(|x| x.pts_ns.is_some_and(|t| t >= 4_000_000_000)), "len po posune: {z:?}");
+        // vypnutie vráti nevydané do zásoby, opätovné zapnutie ich vydá
+        let _ = p.dalsi_paket_videa().unwrap();
+        assert!(p.vyber_titulky(None));
+        assert!(p.vyber_titulky(Some(2)));
+        assert!(p.pakety_titulkov().len() <= 2);
     }
 
     #[test]
@@ -1842,6 +1911,30 @@ mod skusky {
         s.bez(0.5, Some(0.0));
         assert_eq!(s.p.stav(s.t).cas_ns.unwrap(), t1);
         assert!(s.p.stav(s.t).pauza);
+    }
+
+    /// **H195:** pretáčanie `KlucBlizko` – čítačka (tu bez indexu) začne kľúčom 120 (5,005 s) pred cieľom 6 s; jadro
+    /// zobrazí všetko od kľúča (najskôr 1 s pred cieľom), teda hneď kľúč 120 (nie až 144 po 24 nezobrazených snímkach
+    /// ako `Presny`).
+    #[test]
+    fn h195_kluc_blizko_od_sekundy_pred_cielom() {
+        let p = Prehravanie::otvor(Box::new(Umely::novy(true, true)), &hdmi(), &VolbyPrehravania::default())
+            .unwrap();
+        let mut s = Simulacia::nova(p);
+        s.bez(2.0, None);
+        let r = s.p.posun(6_000_000_000, Posun::KlucBlizko).unwrap();
+        assert_eq!(r.cas_ns, ns_snimky(120));
+        s.drzane -= r.uvolni.len();
+        s.v_dekoderi.clear();
+        s.odovzdanych = 0;
+        s.zahranych = 0.0;
+        s.prvy_ramec_zvuku.clear();
+        s.koniec_zvuku = false;
+        let pred = s.zobrazene.len();
+        s.bez(2.0, None);
+        let po: Vec<u32> = s.zobrazene[pred..].iter().map(|id| s.obsah[id]).collect();
+        assert_eq!(po[0], 120, "{po:?}");
+        assert!(po.windows(2).all(|w| w[1] == w[0] + 1), "{po:?}");
     }
 
     /// **H118:** posun počas pauzy – hodiny z prvého bloku zvuku po posune stoja až do pokračovania (prehrávač berie

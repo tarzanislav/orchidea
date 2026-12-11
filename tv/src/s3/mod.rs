@@ -26,8 +26,8 @@ pub mod zoznamy;
 
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
 pub use detail::{
-    DetailS3, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu, poradie_verzii, verzia_automaticky,
-    verzia_hratelna,
+    DetailS3, JAZYKY_DABINGU, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu, poradie_verzii,
+    poradie_verzii_jazykov, verzia_automaticky, verzia_hratelna,
 };
 pub use domov::{DomovS3, UdalostDomovaS3};
 pub use kniznica::{
@@ -44,7 +44,7 @@ pub use navigacia::{
 };
 pub use osd::{
     CastRoviny, KapitolaOsd, OdozvaOsd, OsdS3, PozadieRoviny, PrikazOsd, RovinaArgb, StopaTitulkovOsd,
-    StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd, ZonaOsd, argb_roviny,
+    StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd, ZonaOsd, argb_roviny, text_rozlisenia,
 };
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
 pub use plagat::{Plagat, ma_priehladnost, na_podklad, na_rozmer, plagat_z_bajtov, rozmaz};

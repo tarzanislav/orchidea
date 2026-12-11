@@ -393,10 +393,43 @@ pub fn verzia_hratelna(v: &Verzia, s: &lyra_s3::Schopnosti) -> bool {
         && (!hdr_verzie || !x.hdr.is_empty())
 }
 
+/// **H194:** predvolené jazyky dabingu pre „Verzia: automaticky“ – čeština, potom slovenčina (poradie jazykov
+/// zvuku krabičky cs → sk → en → pôvodný).
+pub const JAZYKY_DABINGU: [&str; 2] = ["cs", "sk"];
+
 /// **H168:** verzie v poriadku v poradí „Verzia: automaticky“ (bod 14 – FHD, HD, nižšia, 4K), so schopnosťami
 /// krabičky `s` (KLÍČ) najprv tie, ktoré sa dajú prehrať ([`verzia_hratelna`]; D2 – 10-bitová FHD až za HD 8 b).
-/// KLÍČ pri plánie `unsupported` skúsi ďalšiu v poradí.
+/// KLÍČ pri plánie `unsupported` skúsi ďalšiu v poradí. **H194:** medzi hrateľnými najprv dabing CZ, potom SK
+/// ([`JAZYKY_DABINGU`], [`poradie_verzii_jazykov`]).
 pub fn poradie_verzii(d: &DetailPolozky, s: Option<&lyra_s3::Schopnosti>) -> Vec<usize> {
+    poradie_verzii_jazykov(d, s, &JAZYKY_DABINGU)
+}
+
+/// **H194 (rozhodnutie vlastníka 10. 12. 17:35 na 02):** „Verzia: automaticky“ najprv hľadá **zvuk v jazyku
+/// dabingu** – `jazyky` v poradí jazykov zvuku krabičky (predvolene CZ, potom SK; kód ISO 639-1); medzi verziami
+/// s rovnakým najlepším jazykom ostáva poradie H168: hrateľné na krabičke (pred všetkým), FHD → HD → nižšia → 4K,
+/// bez HDR, 8 b, preferovaná servera, poradie servera. Jazyk verzie: zvukové prúdy bez komentárov (kód, inak meno
+/// jazyka v názve stopy) a súhrn servera `audio_languages`. Ručne zvolená verzia sa sem nedostane (KLÍČ ju pošle
+/// v pláne tak, ako je).
+pub fn poradie_verzii_jazykov(
+    d: &DetailPolozky,
+    s: Option<&lyra_s3::Schopnosti>,
+    jazyky: &[&str],
+) -> Vec<usize> {
+    let jazyk_dabingu = |v: &Verzia| -> usize {
+        let prudy = v.prudy.iter().filter(|p| p.druh == DruhPrudu::Zvuk && !p.komentar).filter_map(|p| {
+            p.jazyk
+                .as_deref()
+                .and_then(super::jazyky::kod_639_1)
+                .or_else(|| super::jazyky::jazyk_z_nazvu(p.nazov.as_deref()))
+        });
+        let suhrn = v.jazyky_zvuku.iter().filter_map(|k| super::jazyky::kod_639_1(k));
+        prudy
+            .chain(suhrn)
+            .filter_map(|k| jazyky.iter().position(|j| j.eq_ignore_ascii_case(k)))
+            .min()
+            .unwrap_or(jazyky.len())
+    };
     // 0 = FHD, 1 = HD, 2 = nižšia (menšie číslo = bližšie k HD), 3 = 4K a vyššie, 4 = nevedno
     let trieda = |v: &Verzia| -> (u8, u32) {
         let z_textu = v.trieda_rozlisenia.as_deref().map(|t| t.trim().to_ascii_lowercase()).and_then(|t| {
@@ -439,7 +472,7 @@ pub fn poradie_verzii(d: &DetailPolozky, s: Option<&lyra_s3::Schopnosti>) -> Vec
         (0..d.verzie.len()).filter(|&i| d.verzie[i].stav == StavVerzie::VPoriadku).collect();
     v.sort_by_key(|&i| {
         let x = &d.verzie[i];
-        (nehratelna(x), trieda(x), hdr(x), hlbka(x), preferovana(x), i)
+        (nehratelna(x), jazyk_dabingu(x), trieda(x), hdr(x), hlbka(x), preferovana(x), i)
     });
     v
 }
@@ -824,7 +857,15 @@ impl DetailS3 {
                     Ikona::HviezdaPrazdna
                 }
             }
-            DruhTlacidla::ChcemVidiet => Ikona::Zalozka,
+            // H194 (vlastník 10. 12. 18:26 na 02 – Chcem vidieť nemal viditeľný stav): v zozname vyplnená záložka
+            // (ako plná hviezda pri Obľúbených)
+            DruhTlacidla::ChcemVidiet => {
+                if u.na_neskor {
+                    Ikona::ZalozkaPlna
+                } else {
+                    Ikona::Zalozka
+                }
+            }
             DruhTlacidla::DoZoznamu => Ikona::Plus,
         }
     }
@@ -1435,6 +1476,28 @@ impl DetailS3 {
         u.oblubene = oblubene;
         self.verzia = crate::domov::nova_verzia();
         true
+    }
+
+    /// **H194:** stav okrúhleho tlačidla (Obľúbené, Chcem vidieť) titulu `id` nastavený zvonka – server označenie
+    /// odmietol a stav ukázaný hneď sa vracia. Pozreté nie (mení aj tlačidlá). Vráti, či sa zmenil.
+    pub fn nastav_oznacenie(&mut self, id: &str, co: Oznacenie, z: bool) -> bool {
+        let u = &mut self.detail.suhrn.pouzivatel;
+        let pole = match co {
+            Oznacenie::Oblubene => &mut u.oblubene,
+            Oznacenie::ChcemVidiet => &mut u.na_neskor,
+            Oznacenie::Pozrete => return false,
+        };
+        if self.detail.suhrn.id != id || *pole == z {
+            return false;
+        }
+        *pole = z;
+        self.verzia = crate::domov::nova_verzia();
+        true
+    }
+
+    /// **H194:** titul je v Chcem vidieť (skúšky).
+    pub fn chcem_vidiet(&self) -> bool {
+        self.detail.suhrn.pouzivatel.na_neskor
     }
 
     pub fn udalost(&mut self, u: UdalostDetailuS3) -> AkciaS3 {

@@ -1005,11 +1005,186 @@ pub fn restartuj_ak_mozno() {
     });
 }
 
+/// **H196 D3:** súbor dôvodov riadeného reštartu v priečinku `MERANIA` na 1. oddiele spúšťacieho disku (prečíta sa
+/// aj po vytiahnutí napájania) – riadok `<sekundy od 1. 1. 1970> <dôvod>`.
+const SUBOR_RESTARTOV: &str = "RESTARTY.TXT";
+/// **H198 (rozhodnutie A):** časy riadených reštartov, ktorých dôvod už po štarte išiel zberaču (raz).
+const SUBOR_ODOSLANYCH: &str = "RESTARTY_ODOSLANE.TXT";
+/// **H196 D3:** najdlhšie čakanie riadeného reštartu na koniec sťahovania a zápisu aktualizácie.
+const CAKANIE_NA_AKTUALIZACIU: Duration = Duration::from_secs(600);
+/// **H198 (rozhodnutie A, d4):** najviac toľko riadených reštartov za hodinu – potom len hlásenie zberaču.
+const NAJVIAC_RESTARTOV_ZA_HODINU: usize = 3;
+/// **H198 (rozhodnutie A):** bežný reštart, ktorý sa do tohto času nevykoná (zaseknutý ovládač pri vypínaní
+/// zariadení), nahradí núdzový cez `/proc/sysrq-trigger` (`s` – zápis, `b` – reštart bez vypínania zariadení).
+const NUDZOVY_RESTART_PO: Duration = Duration::from_secs(20);
+/// Hodiny pred týmto časom (sekundy od 1. 1. 1970 – 1. 12. 2025) nie sú platné (bez SNTP) – počet sa neráta.
+const PLATNE_HODINY_OD: u64 = 1_764_547_200;
+
+/// **H196 D3, H198 d1:** práve sa sťahuje alebo zapisuje aktualizácia (práca s kartou v tomto module) – reštart
+/// počká; otrávený zámok (panika pod ním) nie je „beží“.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+fn zapis_aktualizacie_bezi() -> bool {
+    STAHUJE.load(Ordering::Relaxed)
+        || matches!(KARTA_ZAMOK.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+}
+
+/// Čas riadku súboru reštartov (prvé slovo – sekundy od 1. 1. 1970).
+fn cas_riadku(r: &str) -> Option<u64> {
+    r.split_whitespace().next()?.parse().ok()
+}
+
+/// **H198 d4:** koľko riadených reštartov zo súboru `RESTARTY.TXT` bolo za poslednú hodinu (`teraz_s`); bez platných
+/// hodín 0 (nedá sa zistiť – reštart smie).
+fn restartov_za_hodinu(obsah: &str, teraz_s: u64) -> usize {
+    if teraz_s < PLATNE_HODINY_OD {
+        return 0;
+    }
+    obsah.lines().filter_map(cas_riadku).filter(|&t| t <= teraz_s && teraz_s - t < 3600).count()
+}
+
+/// **H198 (rozhodnutie A):** riadky reštartov, ktorých dôvod ešte nešiel zberaču (novšie ako posledný odoslaný čas),
+/// najviac 3 najnovšie.
+fn neodoslane_restarty<'a>(restarty: &'a str, odoslane: &str) -> Vec<&'a str> {
+    let posledny = odoslane.lines().filter_map(cas_riadku).max();
+    let mut v: Vec<&str> = restarty
+        .lines()
+        .map(str::trim)
+        .filter(|r| cas_riadku(r).is_some_and(|t| posledny.is_none_or(|p| t > p)))
+        .collect();
+    let od = v.len().saturating_sub(3);
+    v.drain(..od);
+    v
+}
+
+fn teraz_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// **H196 D3 (rozhodnutie A 10. 12. 2026):** riadený reštart krabičky – opustený prehrávač ostal po SIGKILL v stave D
+/// (zaseknuté volanie jadra) a drží kartu obrazu, dekodér aj zvuk, takže Domov obrazovku nedostane (10. 12. 17:39 na
+/// 02: vlastník musel vytiahnuť napájanie). Rozhoduje správca (H198 N1).
+/// - Nie počas sťahovania a zápisu aktualizácie (počká najviac [`CAKANIE_NA_AKTUALIZACIU`]); **H198 N2:** zámok
+///   aktualizácie aj zámok zápisu na kartu (`kontrola_karty::ZAPIS`) drží až do reštartu – nič nezačne zapisovať.
+/// - **H198 d4:** najviac [`NAJVIAC_RESTARTOV_ZA_HODINU`] za hodinu (podľa `MERANIA/RESTARTY.TXT`), potom len hlásenie.
+/// - Dôvod do denníka, zberaču aj na kartu; médiá sa dopíšu, zápis pamätí, reštart; **H198:** keď sa reštart do
+///   [`NUDZOVY_RESTART_PO`] nevykoná, núdzový cez `/proc/sysrq-trigger`.
+/// - Druhá žiadosť počas prebiehajúceho reštartu – len riadok.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn riadeny_restart(dovod: &str) {
+    if RESTART.swap(true, Ordering::SeqCst) {
+        hlas(&format!(
+            "riadený reštart (H196): už prebieha iný reštart – žiadosť ({dovod}) sa nevykoná teraz"
+        ));
+        return;
+    }
+    let dovod = dovod.to_string();
+    let _ = std::thread::Builder::new().name("riadeny-restart".into()).spawn(move || {
+        let od = Instant::now();
+        if zapis_aktualizacie_bezi() {
+            hlas("riadený reštart (H196): čaká na koniec sťahovania a zápisu aktualizácie");
+            while zapis_aktualizacie_bezi() && od.elapsed() < CAKANIE_NA_AKTUALIZACIU {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        // H198 N2: od teraz po reštart žiadny zápis aktualizácie ani práca s kartou v správcovi
+        let zamok_aktualizacie = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
+        let zamok_karty = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let t = format!("riadený reštart krabičky (H196): {dovod}");
+        let spustaci = SPUSTACI.lock().ok().and_then(|s| s.clone());
+        let nosic = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next();
+        let teraz = teraz_s();
+        let doteraz = nosic.as_ref().and_then(|n| zaznam::subor_merani(n, SUBOR_RESTARTOV, None).ok().flatten());
+        let za_hodinu = restartov_za_hodinu(doteraz.as_deref().unwrap_or(""), teraz);
+        if za_hodinu >= NAJVIAC_RESTARTOV_ZA_HODINU {
+            let r = format!(
+                "riadený reštart (H198): NEVYKONANÝ – za poslednú hodinu už {za_hodinu} (najviac                  {NAJVIAC_RESTARTOV_ZA_HODINU}); dôvod: {dovod}"
+            );
+            hlas(&r);
+            crate::zber::hlasenie(&r);
+            drop(zamok_karty);
+            drop(zamok_aktualizacie);
+            RESTART.store(false, Ordering::SeqCst);
+            return;
+        }
+        hlas(&t);
+        crate::zber::hlasenie(&t);
+        if let Some(n) = &nosic
+            && let Err(e) = zaznam::subor_merani(n, SUBOR_RESTARTOV, Some(&format!("{teraz} {t}")))
+        {
+            hlas(&format!("riadený reštart (H196): dôvod sa na kartu nezapísal ({e})"));
+        }
+        // A18: médium, ktoré sa práve zapisuje na 2. oddiel, sa dopíše a oddiel odpojí (najviac 10 s; iný zámok)
+        crate::media::pred_restartom();
+        // hlásenie odíde pred reštartom (najviac 3 s – bez zberača sa nečaká dlhšie)
+        let od = Instant::now();
+        while !crate::zber::rad_prazdny() && od.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        // H198: núdzový reštart, ak bežný (vypnutie zariadení) uviazne v zaseknutom ovládači
+        let _ = std::thread::Builder::new().name("nudzovy-restart".into()).spawn(|| {
+            std::thread::sleep(NUDZOVY_RESTART_PO);
+            hlas("riadený reštart (H198): bežný reštart sa nevykonal – núdzový cez sysrq (s, b)");
+            let _ = fs::write("/proc/sysrq-trigger", b"s");
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = fs::write("/proc/sysrq-trigger", b"b");
+        });
+        let e = sys::vypni(true);
+        hlas(&format!("riadený reštart (H196): reštart sa nepodaril ({e}) – núdzový o {} s", NUDZOVY_RESTART_PO.as_secs()));
+        // zámky ostanú do núdzového reštartu; keď ani ten nepríde, pustia sa
+        std::thread::sleep(NUDZOVY_RESTART_PO + Duration::from_secs(10));
+        drop(zamok_karty);
+        drop(zamok_aktualizacie);
+        RESTART.store(false, Ordering::SeqCst);
+    });
+}
+
+/// **H198 (rozhodnutie A):** po štarte dôvod riadeného reštartu z karty (`MERANIA/RESTARTY.TXT`) zberaču – raz (časy
+/// odoslaných v `RESTARTY_ODOSLANE.TXT`); keď 17:39 cesta k zberaču stála, zberač sa dôvod dozvie po štarte. Vo
+/// vlastnom vlákne, so zámkami karty.
+pub fn dovod_restartu_po_starte() {
+    let _ = std::thread::Builder::new().name("dovod-restartu".into()).spawn(|| {
+        let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
+        let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let spustaci = SPUSTACI.lock().ok().and_then(|s| s.clone());
+        let Some(n) = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next() else { return };
+        let Ok(Some(restarty)) = zaznam::subor_merani(&n, SUBOR_RESTARTOV, None) else { return };
+        let odoslane = zaznam::subor_merani(&n, SUBOR_ODOSLANYCH, None).ok().flatten().unwrap_or_default();
+        let nove = neodoslane_restarty(&restarty, &odoslane);
+        let Some(posledny) = nove.iter().filter_map(|r| cas_riadku(r)).max() else { return };
+        for r in &nove {
+            crate::zber::hlasenie(&format!("pred štartom (z karty, H198): {r}"));
+        }
+        let _ = zaznam::subor_merani(&n, SUBOR_ODOSLANYCH, Some(&posledny.to_string()));
+    });
+}
+
 /// H51: prečo reštart do pripravenej verzie prišiel práve teraz (riadok zberaču).
 const DOVOD_RESTARTU: &str = "krabička nečinná (meranie dobehlo, nebeží hybrid, film ani človek pri Domove)";
 
 #[cfg(test)]
 mod skusky {
+    /// **H198 (rozhodnutie A):** najviac 3 riadené reštarty za hodinu (bez platných hodín sa neráta); po štarte ide
+    /// zberaču dôvod raz – len novšie ako posledný odoslaný, najviac 3.
+    #[test]
+    fn h198_strop_restartov_a_dovod_po_starte() {
+        let t = 1_765_400_000u64;
+        let obsah = format!("{} a\r\n{} b\r\n{} c\r\nzlý riadok\r\n", t - 4000, t - 3000, t - 10);
+        assert_eq!(super::restartov_za_hodinu(&obsah, t), 2);
+        let tri = format!("{obsah}{} d\r\n", t - 1);
+        assert_eq!(super::restartov_za_hodinu(&tri, t), 3);
+        assert_eq!(super::restartov_za_hodinu(&tri, 1000), 0, "hodiny bez SNTP – neráta sa");
+        assert_eq!(super::restartov_za_hodinu("", t), 0);
+        let r = format!("{} a\r\n{} b\r\n{} c\r\n", t - 30, t - 20, t - 10);
+        assert_eq!(super::neodoslane_restarty(&r, "").len(), 3);
+        let ods = format!("{}\r\n", t - 20);
+        assert_eq!(super::neodoslane_restarty(&r, &ods), vec![format!("{} c", t - 10)]);
+        let ods = format!("{}\r\n", t - 10);
+        assert!(super::neodoslane_restarty(&r, &ods).is_empty(), "raz");
+        let mnoho: String = (0..6).map(|k| format!("{} r{k}\r\n", t - 60 + k)).collect();
+        assert_eq!(super::neodoslane_restarty(&mnoho, "").first().map(|s| s.ends_with("r3")), Some(true));
+    }
+
     /// A (6. 12. 2026): reštart do novej verzie počká, kým človek používa Domov.
     #[test]
     fn pouzivatel_pri_domove_odklada_restart() {

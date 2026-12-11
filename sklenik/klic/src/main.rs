@@ -213,6 +213,10 @@ mod spanok_dekodera;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;
+// H195 (A, 10. 12. 2026): strážny časovač slučky prehrávača – kolo, ktoré stojí 3 s, do denníka; po 8 s koniec
+// prehrávača (zaseknutie po posune 10. 12. 17:39 na 02)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod strazca_slucky;
 // A8: domovská obrazovka TV (Domov) s ovládačom – samostatný proces `klic --tv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod tv_obrazovka;

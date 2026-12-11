@@ -1420,7 +1420,9 @@ impl<Z: ZdrojBajtov> Kontajner for Mp4<Z> {
         }
         let predbeh = match sposob {
             Posun::KlucovyPred => 0,
-            Posun::Presny => self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0),
+            Posun::Presny | Posun::KlucBlizko => {
+                self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0)
+            }
         };
         let ciel = ciel_ns.saturating_sub(predbeh);
         let ref_ix = self.stopy.iter().position(|s| s.druh == DruhStopy::Video).unwrap_or(0);
@@ -1448,12 +1450,34 @@ impl<Z: ZdrojBajtov> Kontajner for Mp4<Z> {
         let z = self.stopy[ref_ix].zakladna;
         let t = z_ns(ciel, z).unwrap_or(0).saturating_sub(s.posun_uprav).max(0) as u64;
         let mut i = s.t.vzorka_pred(t).min(s.pocet.saturating_sub(1));
+        // čas zobrazenia vzorky x (ns, os od úprav)
+        let cas_vzorky = |x: u32| {
+            let dts = (s.t.dts(x).0.min(i64::MAX as u64) as i64).saturating_add(s.posun_uprav);
+            na_ns(dts.saturating_add(s.t.cts_posun(x)), z)
+        };
         if let Some(k) = &s.t.kluce {
             let j = k.partition_point(|&x| x <= i);
             i = if j > 0 { k[j - 1] } else { k.first().copied().unwrap_or(0) };
+            // H195: pretáčanie – synchronizačná vzorka (`stss`) najbližšia cieľu do 1 s, pred ním aj za ním
+            if sposob == Posun::KlucBlizko {
+                let t = z_ns(ciel_ns, z).unwrap_or(0).saturating_sub(s.posun_uprav).max(0) as u64;
+                let v = s.t.vzorka_pred(t).min(s.pocet.saturating_sub(1));
+                let j = k.partition_point(|&x| x <= v);
+                let pred = j.checked_sub(1).and_then(|j| k.get(j)).copied();
+                let po = k.get(j).copied().filter(|&x| x < s.pocet);
+                match crate::kontajner::blizky_kluc(
+                    pred.and_then(cas_vzorky),
+                    po.and_then(cas_vzorky),
+                    ciel_ns,
+                ) {
+                    Some(false) => i = pred.unwrap_or(i),
+                    Some(true) => i = po.unwrap_or(i),
+                    None => {}
+                }
+            }
         }
         let dts_i = (s.t.dts(i).0.min(i64::MAX as u64) as i64).saturating_add(s.posun_uprav);
-        let cas_ns = na_ns(dts_i.saturating_add(s.t.cts_posun(i)), z).unwrap_or(0);
+        let cas_ns = cas_vzorky(i).unwrap_or(0);
         let cas_dts_ns = na_ns(dts_i, z).unwrap_or(0);
         for (ix, s) in self.stav.iter_mut().enumerate() {
             s.prerusenie = true;

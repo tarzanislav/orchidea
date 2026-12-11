@@ -654,3 +654,24 @@ fn h170_rady_neprekryvaju_lave_menu() {
         assert!(vpravo.filter(|&i| k.p.body[i] != pozadie.p.body[i]).count() > 10_000, "rady sa kreslia");
     }
 }
+
+/// **H194** (vlastník 10. 12. 17:33 na 02 – „DV P8“, „AAC 2.0“, „EAC3 5.1“ na plagátoch filmov a na všetkých
+/// epizódach v rade Ďalšia epizóda: „všetko odstrániť, na plagátoch nič“): žiadna karta ani banner domova S3
+/// nekreslí odznak kvality servera (zvuk, HDR / DV, rozlíšenie) – v žiadnom rade, zameranom ani nezameranom.
+#[test]
+fn h194_karty_bez_stitkov_kvality() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut d = s_obrazkami(StupnicaTv::REFERENCNA);
+    let mut texty: Vec<String> = Vec::new();
+    for krok in 0..8 {
+        merat_kontrast(true);
+        let mut kr = d.kresli(&v, 1.0);
+        merat_kontrast(false);
+        texty.extend(kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co));
+        d.udalost(UdalostDomovaS3::Kluc(if krok % 2 == 0 { Kluc::Dole } else { Kluc::Vpravo }));
+    }
+    assert!(texty.iter().any(|t| t.contains("Horská stanica")), "rad dielov nakreslený: {texty:?}");
+    for o in ["4K", "HDR", "DV P8", "AAC 2.0", "EAC3 5.1", "Atmos", "1080p"] {
+        assert!(!texty.iter().any(|t| t.contains(o)), "{o} na karte: {texty:?}");
+    }
+}

@@ -311,9 +311,11 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                                 m.w,
                                 m.h
                             );
+                            // H194 (vlastník 10. 12. 18:18): písmo kariet o polovicu – najmenší je rez roku karty
+                            // (ako pod plagátom v knižnici)
                             assert!(
-                                m.velkost + 1e-3 >= st.popis.velkost,
-                                "{meno}: „{}“ menší ako popis",
+                                m.velkost + 1e-3 >= st.rok_karty().velkost,
+                                "{meno}: „{}“ menší ako rok karty",
                                 m.co
                             );
                         }
@@ -471,4 +473,36 @@ fn kresli_casti_ako_kusy_celeho() {
             pred = cele.p;
         }
     }
+}
+
+/// **H194 (vlastník 10. 12. 18:16):** ▶ z ľavého menu na Mojich zoznamoch ide na zoznam (nie na + Nový zoznam);
+/// na karte ostáva; bez zoznamov + Nový zoznam.
+#[test]
+fn h194_vpravo_z_menu_na_zoznam() {
+    let mut o = s_udajmi(StupnicaTv::REFERENCNA, 7);
+    k(&mut o, Kluc::Hore);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie(), ZameranieZoznamov::Novy);
+    assert!(o.vstup_z_menu());
+    assert_eq!(o.zameranie(), ZameranieZoznamov::Karta(0));
+    k(&mut o, Kluc::Vpravo);
+    assert!(!o.vstup_z_menu());
+    assert_eq!(o.zameranie(), ZameranieZoznamov::Karta(1));
+    let mut prazdne = ZoznamyS3::nova(StupnicaTv::REFERENCNA);
+    assert!(!prazdne.vstup_z_menu());
+    assert_eq!(prazdne.zameranie(), ZameranieZoznamov::Novy);
+}
+
+/// **H194 (vlastník 10. 12. 18:18 – „písmo na kartách o polovicu, zoznamov vidieť viac“):** pri bežnom písme na
+/// 43″ (02) tri stĺpce kariet a viac radov ako predtým (dva stĺpce, karta s textom TV); pri najväčšom písme menej
+/// stĺpcov.
+#[test]
+fn h194_viac_zoznamov_na_obrazovke() {
+    let o = s_udajmi(stupnica(VelkostPisma::Bezne), 30);
+    let (a, b, c) = (o.karta(0), o.karta(1), o.karta(2));
+    assert!(a.y == b.y && b.y == c.y, "tri stĺpce: {a:?} {b:?} {c:?}");
+    let na_obrazovke = (0..30).filter(|&i| o.karta(i).y + o.karta(i).h <= 1080.0 - 54.0).count();
+    assert!(na_obrazovke >= 15, "zoznamov na obrazovke {na_obrazovke}");
+    let v = s_udajmi(stupnica(VelkostPisma::Najvacsie), 30);
+    assert!(v.karta(2).y > v.karta(0).y, "najväčšie písmo – menej stĺpcov");
 }

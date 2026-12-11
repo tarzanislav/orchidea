@@ -420,6 +420,8 @@ pub struct KniznicaS3 {
     /// H172: obrazovka „Náhodný výber“ (bod 3a) – návrhy od hostiteľa, nie strany servera
     rezim_nahodny: bool,
     stav_nahodneho: StavNahodneho,
+    /// **H194:** ▶ z ľavého menu prišla, keď ešte neboli tituly – prvý titul sa zameria, keď prídu
+    do_mriezky: bool,
     /// **H190 D1, D2, D4:** tituly zoznamu Obľúbených (z ľavého menu aj z Mojich zoznamov) – odobratý titul zmizne
     /// hneď (bez nového načítania), prázdny zoznam s radou, ako pridať
     zoznam_oblubenych: bool,
@@ -629,6 +631,7 @@ impl KniznicaS3 {
             rezim_nahodny: false,
             zoznam_oblubenych: false,
             stav_nahodneho: StavNahodneho::Prazdny,
+            do_mriezky: false,
         };
         k.zona = if zalozka == Zalozka::Hladat {
             ZonaKniznice::Klavesnica(0, 0)
@@ -728,6 +731,43 @@ impl KniznicaS3 {
         let zmena = self.aktivny != aktivny;
         self.aktivny = aktivny;
         zmena
+    }
+
+    /// **H194 (vlastník 10. 12. 18:16 na 02 – „čo najmenej klikania“):** zameranie prišlo z ľavého menu (▶, OK na
+    /// časti menu) – ide **do obsahu**: z hlavičky (Filtre, Ďalšie návrhy, meno zoznamu) na titul mriežky – prvý
+    /// v zobrazenom rade (pri prvom otvorení prvý titul); v mriežke ostáva naposledy zameraný titul. Kým tituly
+    /// nie sú (načítavajú sa), prvý sa zameria, keď prídu. Filtre sú ▲ z prvého radu. Hľadať: klávesnica ako doteraz.
+    /// Vracia, či sa zameranie zmenilo.
+    pub fn vstup_z_menu(&mut self) -> bool {
+        if self.zalozka == Zalozka::Hladat || self.panel.is_some() {
+            return false;
+        }
+        if !matches!(self.zona, ZonaKniznice::Hlavicka(_)) {
+            return false;
+        }
+        if self.polozky.is_empty() {
+            self.do_mriezky = true;
+            return false;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        let i = (self.prvy_rad * self.roz.stlpcov).min(self.polozky.len() - 1);
+        self.zameraj_kartu(i);
+        true
+    }
+
+    /// **H194:** krátke hlásenie v hlavičke (kľúč textu – „Pridané do Obľúbených“, „Nepodarilo sa …“), skúšky.
+    pub fn hlasenie(&self) -> Option<&'static str> {
+        self.hlasenie
+    }
+
+    /// H194: po ▶ z menu bez titulov – prvý titul, keď prišli (zameranie je ešte v hlavičke).
+    fn zameraj_po_vstupe(&mut self) {
+        if self.do_mriezky && matches!(self.zona, ZonaKniznice::Hlavicka(_)) && !self.polozky.is_empty() {
+            self.zameraj_kartu(0);
+        }
+        if !self.polozky.is_empty() {
+            self.do_mriezky = false;
+        }
     }
 
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
@@ -870,6 +910,11 @@ impl KniznicaS3 {
     /// Identifikátor zoznamu (len pri titulov zoznamu).
     pub fn zoznam(&self) -> Option<&str> {
         self.zoznam.as_ref().map(|z| z.0.as_str())
+    }
+
+    /// **H194:** meno zoznamu v hlavičke (tituly zoznamu) – hostiteľ ho načíta znova s tým istým menom.
+    pub fn meno_zoznamu(&self) -> Option<&str> {
+        self.zoznam.as_ref().map(|z| z.1.as_str())
     }
 
     /// Mriežka plagátov: (stĺpcov, celých radov na obrazovke) – skúšky hustoty.
@@ -1340,6 +1385,7 @@ impl KniznicaS3 {
                 {
                     self.zameraj_kartu(0);
                 }
+                self.zameraj_po_vstupe();
                 if prva { self.cela() } else { AkciaS3::Prekresli(self.roz.mriezka) }
             }
             UdalostKniznice::Chyba(f) => {
@@ -1422,12 +1468,14 @@ impl KniznicaS3 {
                         ZonaKniznice::Mriezka(0)
                     };
                 }
+                self.zameraj_po_vstupe();
                 self.cela()
             }
             UdalostKniznice::Oznacene { id, oblubene, ok } => {
                 let a = if ok { self.nastav_oblubene(&id, oblubene) } else { AkciaS3::Nic };
                 self.hlasenie = Some(match (ok, oblubene) {
-                    (false, _) => "s3.kniznica.chyba",
+                    // H194: označenie ukázané hneď server odmietol (stav sa vrátil)
+                    (false, _) => "s3.oznacenie.chyba",
                     (true, true) => "s3.oblubene.pridane",
                     (true, false) => "s3.oblubene.odobrate",
                 });
@@ -1802,6 +1850,8 @@ impl KniznicaS3 {
     }
 
     fn kluc(&mut self, k: Kluc) -> AkciaS3 {
+        // H194: kláves v obsahu – čakanie na tituly po ▶ z menu sa ruší (zameranie si človek zvolil sám)
+        self.do_mriezky = false;
         if let Some(p) = self.panel {
             return self.kluc_panela(p, k);
         }

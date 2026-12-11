@@ -205,6 +205,10 @@ pub struct Stopa {
     pub meno: Option<String>,
     /// Predvolená stopa pre prehrávanie.
     pub predvolena: bool,
+    /// **H199 (kontrola H197 d3):** vynútené titulky – len preklad cudzej reči a nápisov (Matroska `FlagForced`).
+    pub vynutena: bool,
+    /// **H199:** stopa pre nepočujúcich – titulky s popisom zvukov (Matroska `FlagHearingImpaired`).
+    pub pre_nepocujucich: bool,
     pub zvuk: Option<ParametreZvuku>,
     pub video: Option<ParametreVidea>,
     /// Oneskorenie kodeku – koľko ns zo začiatku dekódovaného zvuku zahodiť (Matroska `CodecDelay`, Opus pre-skip).
@@ -225,6 +229,8 @@ impl Stopa {
             jazyk: None,
             meno: None,
             predvolena: false,
+            vynutena: false,
+            pre_nepocujucich: false,
             zvuk: None,
             video: None,
             oneskorenie_kodeku_ns: 0,

@@ -78,6 +78,7 @@ use crate::kms::{self, Kms, SnimkaKms};
 use crate::ovladac::Prikaz;
 use crate::pretacanie::{CasovaOs, PauzaBezZvuku, Pretacanie};
 use crate::spanok_dekodera::{self, Prebudenie};
+use crate::strazca_slucky::{Etapa, StrazcaSlucky};
 use crate::sys;
 use crate::v4l2::{self, PrudDekodera, UdalostDekodera};
 use crate::zaciatok_obrazu::{self, ZaciatokObrazu};
@@ -100,6 +101,12 @@ const POLLIN: i16 = 1;
 const POLLPRI: i16 = 2;
 const POLLOUT: i16 = 4;
 const POLLERR: i16 = 8;
+
+/// **H195:** najviac chybných paketov obrazu za jedno kolo slučky – zdroj, ktorý vracia len chyby, kolo nezasekne
+/// (predtým `while` bez konca: žiadny výstup, žiadny príkaz, 100 % jadra).
+const CHYB_V_KOLE: u32 = 64;
+/// **H195:** chybné pakety obrazu po sebe bez jediného dobrého → film skončí chybou (hostiteľ vráti obrazovku).
+const CHYB_PO_SEBE: u32 = 4096;
 
 /// Výsledok prehrávania (do riadku `FILM_VYSLEDOK`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1527,7 +1534,18 @@ fn slucka(
     let mut prebudenie_od: Option<Instant> = None;
     // H148: od kedy je na rovine kópia snímky z posunu počas hrania (riadok FILM_POSUN_OBRAZ, nie FILM_SPANOK)
     let mut kopia_posunu: Option<Instant> = None;
+    // H195: po posune s kópiou na rovine sa sivé snímky dekodéra nezobrazia (ostáva kópia) – `FILM_POSUN_CISTY`
+    let mut cisty_posun: Option<zaciatok_obrazu::CistyZaciatok> = None;
+    // H195: strážny časovač slučky – kolo, ktoré stojí 3 s, do denníka s časťou kola; po 8 s koniec prehrávača
+    // (10. 12. 17:39 na 02 slučka po posune stála do reštartu napájaním)
+    // H196 D6: film zo súboru – čítanie kontajnera v slučke (USB disk po spánku) má dlhšiu lehotu
+    let straz_slucky = StrazcaSlucky::spusti(!siet);
+    // H195: chybné pakety obrazu po sebe – kolo ich prečíta najviac `CHYB_V_KOLE` (inak nekonečné kolo bez výstupu)
+    let mut chyb_po_sebe: u32 = 0;
     loop {
+        if let Some(r) = straz_slucky.pokrok() {
+            println!("{r}");
+        }
         // H81: čas kola mimo čakania a riadok `FILM_TEPLO` každých 30 s (vzorka taktu raz za sekundu)
         let kolo_od = Instant::now();
         if let Some(r) = meranie.kolo(kolo_od, p.praca(), || pocty_filmu(p, v)) {
@@ -1552,6 +1570,7 @@ fn slucka(
         // H126 (nález H125 bod 2): Pokračovať z tejto dávky – zariadenie zvuku sa pustí až po posune tohto kola
         // (`PrudZvuku::po_prikazoch`: najprv vyprázdniť), inak zahrá zvuk spred cieľa; H131: Pauza po ňom nie
         let mut pustit_zvuk = PustenieZvuku::default();
+        straz_slucky.etapa(Etapa::Prikazy);
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
             let st = p.stav(t);
@@ -1632,7 +1651,11 @@ fn slucka(
         let posunute = posun_na.is_some();
         if let Some((ciel_ns, stlaceni)) = posun_na {
             let od = p.stav(sys::monotonny_ns()).cas_ns;
-            let r = match p.posun(ciel_ns, Posun::Presny) {
+            straz_slucky.etapa(Etapa::Posun);
+            // H195: pretáčanie v súbore s indexom – na kľúčovú snímku do 1 s od cieľa (bez dekódovania naprázdno)
+            let presne = prebudenie.is_some() || p.stav(sys::monotonny_ns()).pauza;
+            let sposob = sposob_posunu(zdroj_posunu, presne, od, ciel_ns);
+            let r = match p.posun(ciel_ns, sposob) {
                 Ok(r) => r,
                 // H136: posun po spánku zlyhal – obraz odznova od ďalšieho bodu prístupu (ako strážca obrazu)
                 Err(e) if prebudenie.is_some() => {
@@ -1656,6 +1679,7 @@ fn slucka(
                 kopia_na_rovine(snimky.kopia.as_ref().map(|k| k.fb()), obrazovka.zobrazena_snimka());
             // H148: meson-vdec vypína pri posune rovinu videa (čierna, kým nepríde nová snímka – zo siete aj
             // sekundy) – posledná zobrazená snímka sa skopíruje a ostane na obrazovke; chyba = čierna ako doteraz
+            straz_slucky.etapa(Etapa::Kopia);
             let kopia = if !na_rovine && poradie {
                 match kopia_zobrazenej(d, obrazovka, snimky, zdroj, true) {
                     Ok(t) => t,
@@ -1672,15 +1696,24 @@ fn slucka(
                     kopia_na_rovine(snimky.kopia.as_ref().map(|k| k.fb()), obrazovka.zobrazena_snimka());
                 kopia_posunu.get_or_insert_with(Instant::now);
             }
+            // H195: kópia na rovine – sivé snímky po reštarte dekodéra sa skryjú (riadok predošlého posunu, ak
+            // ešte nebol, ide teraz)
+            if let Some(r) = cisty_posun.as_mut().and_then(|c| c.riadok(Instant::now(), true)) {
+                println!("{r}");
+            }
+            cisty_posun =
+                (na_rovine && poradie).then(|| zaciatok_obrazu::CistyZaciatok::po_posune(Instant::now()));
+            straz_slucky.etapa(Etapa::DekoderOdznova);
             let zaradenych =
                 dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, r.uvolni, poradie, na_rovine)?;
             straz.zatvorena("posun", zdroj_posunu, true, brana, Instant::now());
             brana.novy_dekoder();
             println!(
-                "FILM_POSUN ciel_ms={} od_ms={} stlaceni={stlaceni} snimok_znova={zaradenych} kopia_ms={}",
+                "FILM_POSUN ciel_ms={} od_ms={} stlaceni={stlaceni} snimok_znova={zaradenych} kopia_ms={} {}",
                 ciel_ns / 1_000_000,
                 od.map_or("-".into(), |c| (c / 1_000_000).to_string()),
                 kopia.map_or("-".into(), |t| t.as_millis().to_string()),
+                pole_sposobu(sposob, ciel_ns, r.cas_ns),
             );
             v_dekoderi.clear();
             cas_paketu.clear();
@@ -1705,6 +1738,7 @@ fn slucka(
             let uvolni = p.znova_obraz();
             let na_rovine =
                 kopia_na_rovine(snimky.kopia.as_ref().map(|k| k.fb()), obrazovka.zobrazena_snimka());
+            straz_slucky.etapa(Etapa::DekoderOdznova);
             dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, uvolni, poradie, na_rovine)?;
             // H152 (nález H150 D4): reštart po otvorení na obraze I po lehote – do konca prúdu len skutočný kľúč
             if brana.zlyhanie_dekodera(true) {
@@ -1730,13 +1764,17 @@ fn slucka(
             posledna_snimka = Instant::now();
         }
         // H136: spiaci dekodér (fronta toku zastavená) nedostáva nič – prvý paket by ho znova zapol
+        straz_slucky.etapa(Etapa::Pakety);
+        let mut chyb_v_kole = 0u32;
         while spanok.is_none()
+            && chyb_v_kole < CHYB_V_KOLE
             && !koniec_toku
             && v_dekoderi.len() < najviac_v_dekoderi
             && let Some((i, pamat)) = d.volny_vstup()
         {
             match p.dalsi_paket_videa() {
                 Ok(Some(mut pv)) => {
+                    chyb_po_sebe = 0;
                     // H74: brána – do dekodéra až od bodu prístupu (po štarte, posune, nespojitosti)
                     let otvorena = brana.otvorena();
                     if otvorena && pv.prerusenie {
@@ -1774,14 +1812,23 @@ fn slucka(
                     koniec_toku = p.stav(sys::monotonny_ns()).koniec_videa;
                     break;
                 }
-                // chybný paket (poškodený súbor) – preskočí sa, jadro prehrávania ho započíta
-                Err(_) => v.chybnych += 1,
+                // chybný paket (poškodený súbor) – preskočí sa, jadro prehrávania ho započíta; H195: zdroj, ktorý
+                // vracia len chyby, kolo nezasekne (najviac `CHYB_V_KOLE` za kolo) a po `CHYB_PO_SEBE` film skončí
+                Err(e) => {
+                    v.chybnych += 1;
+                    chyb_v_kole += 1;
+                    chyb_po_sebe += 1;
+                    if chyb_po_sebe >= CHYB_PO_SEBE {
+                        return Err(format!("zdroj obrazu: {chyb_po_sebe} chybných paketov po sebe ({e})"));
+                    }
+                }
             }
         }
         if koniec_toku && spanok.is_none() {
             d.koniec_toku();
         }
         // 2. dekodér (H136: spiaci nie)
+        straz_slucky.etapa(Etapa::Dekoder);
         let hlasenia =
             if spanok.is_none() { d.spracuj().map_err(|e| format!("dekodér: {e}"))? } else { Vec::new() };
         for u in hlasenia {
@@ -1889,6 +1936,7 @@ fn slucka(
         }
         ticho = ticho_ted;
         // 3. obnovenie displeja – ktorá snímka ďalej (jadro prehrávania, L6)
+        straz_slucky.etapa(Etapa::Obrazovka);
         let mut udalosti = Vec::new();
         if sys::cakaj_na_viac(&[(obrazovka.fd_udalosti(), POLLIN)], 0).is_ok_and(|r| r[0] & POLLIN != 0) {
             udalosti = obrazovka.udalosti().map_err(|e| format!("udalosti obrazovky: {e}"))?;
@@ -1959,6 +2007,32 @@ fn slucka(
                     }
                     skryt
                 }
+                // H195: po posune – kým rovina ukazuje kópiu poslednej snímky, sivá snímka dekodéra sa nezobrazí
+                (Some(z), Some(_)) => match cisty_posun.as_mut().filter(|c| c.treba()) {
+                    Some(c) => {
+                        let teraz = Instant::now();
+                        let skryt = if kopia_na_rovine(
+                            snimky.kopia.as_ref().map(|k| k.fb()),
+                            obrazovka.zobrazena_snimka(),
+                        ) {
+                            let roviny = drzane.get(&z).and_then(|&i| d.snimky()?.roviny_kms(i as usize));
+                            let vzorka = match roviny {
+                                Some(r) => zaciatok_obrazu::citaj_snimku(r, zdroj.0, zdroj.1)
+                                    .map_err(|e| e.to_string()),
+                                None => Err("snímka bez dmabuf".into()),
+                            };
+                            !c.posud(teraz, &vzorka, teraz.elapsed())
+                        } else {
+                            c.bez_drzania(teraz);
+                            false
+                        };
+                        if let Some(r) = c.riadok(teraz, false) {
+                            println!("{r}");
+                        }
+                        skryt
+                    }
+                    None => false,
+                },
                 _ => false,
             };
             if skryt {
@@ -2019,6 +2093,7 @@ fn slucka(
             obrazovka.cakaj_na_obnovu().map_err(|e| format!("obrazovka neodpovedá: {e}"))?;
         }
         // 4. zvuk (A7): dopĺňať, kým sa zmestí; meranie oneskorenia po zápise a aspoň 4× za sekundu (R5c)
+        straz_slucky.etapa(Etapa::Zvuk);
         if let Some(z) = zvuk.as_mut() {
             let mut zapisane = false;
             for _ in 0..64 {
@@ -2063,6 +2138,11 @@ fn slucka(
             if let Some(z) = zvuk.as_ref() {
                 let t = Instant::now();
                 while z.oneskorenie().is_some_and(|d| d > 0) && t.elapsed() < Duration::from_secs(3) {
+                    // H195: dohrávanie je pokrok (najviac 3 s = lehota hlásenia strážcu); H196 d2: riadok po státí
+                    if let Some(r) = straz_slucky.pokrok() {
+                        println!("{r}");
+                    }
+                    straz_slucky.etapa(Etapa::Koniec);
                     std::thread::sleep(Duration::from_millis(20));
                 }
             }
@@ -2072,6 +2152,7 @@ fn slucka(
         // kópia snímky na rovinu videa, potom STREAMOFF toku (ovládač vypne napájanie a takt obvodu); pri chybe
         // dekodér beží ako doteraz
         if spanok.is_none() && ticho {
+            straz_slucky.etapa(Etapa::Spanok);
             let miesto = p.stav(sys::monotonny_ns()).cas_ns.or(miesto_pauzy);
             let podmienky = spanok_dekodera::Podmienky {
                 ticho,
@@ -2116,7 +2197,12 @@ fn slucka(
         // 6. čakanie na dekodér, obrazovku alebo miesto vo zvuku (najviac 100 ms – kontrola času); zvuk len keď
         // čaká blok (inak by zariadenie s voľným miestom budilo naprázdno)
         // voľný buffer toku budí len vtedy, keď je čo poslať (inak by poll vracal hneď – zbytočné teplo)
-        let tok = if koniec_toku || v_dekoderi.len() >= najviac_v_dekoderi { 0 } else { POLLOUT };
+        // H195: kolo skončilo pre chybné pakety – na voľný buffer toku nečakať (inak by poll vracal hneď)
+        let tok = if koniec_toku || v_dekoderi.len() >= najviac_v_dekoderi || chyb_v_kole >= CHYB_V_KOLE {
+            0
+        } else {
+            POLLOUT
+        };
         // H136: spiaci dekodér sa nesleduje (deskriptor -1 – jadro ho preskočí; zastavená fronta toku by hlásila
         // POLLERR a čakanie by sa vracalo hneď)
         let fd_dekodera = if spanok.is_some() { -1 } else { d.fd() };
@@ -2131,6 +2217,7 @@ fn slucka(
             fds.push((b, POLLIN));
         }
         meranie.kolo_slucky(kolo_od.elapsed());
+        straz_slucky.etapa(Etapa::Cakanie);
         let cakanie_ms = if ticho { spanok_dekodera::BUDENIE_V_TICHU_MS } else { 100 };
         let r = sys::cakaj_na_viac(&fds, cakanie_ms).map_err(|e| format!("čakanie: {e}"))?;
         if budik.is_some() && r.last().is_some_and(|&b| b & POLLIN != 0) {
@@ -2164,6 +2251,43 @@ fn vzorka_zaciatku(
     zaciatok.pridaj(teraz, vzorka, obrazovka.osd_zapnute());
     if let Some(r) = zaciatok.riadok_hotovy() {
         println!("{r}");
+    }
+}
+
+/// **H195:** od akého skoku sa pretáčanie posúva na blízku kľúčovú snímku (menší posun – zmena zvukovej stopy na
+/// tom istom mieste, návrat po pauze – ostáva presný).
+const SKOK_NA_KLUC_NS: i64 = 2_000_000_000;
+
+/// **H195 (vlákno A 10. 12.: „posun cieliť na kľúčovú snímku z indexu, cieľ do 1 s“):** spôsob posunu – pretáčanie
+/// (skok aspoň [`SKOK_NA_KLUC_NS`] od polohy `od`) v súbore s indexom (`zdroj` = [`ZDROJ_INDEX`]: Matroska `Cues`,
+/// MP4 `stss`) ide na kľúčovú snímku najbližšiu cieľu do 1 s ([`Posun::KlucBlizko`]) – prvá snímka po posune je
+/// kľúčová a zobrazí sa hneď, dekodér nedekóduje sekundy snímok, ktoré sa nezobrazia. `presne` (prebudenie po
+/// pauze, posun počas pauzy), malý skok, HLS a neznáma poloha – [`Posun::Presny`] ako doteraz. **H196 d4:** aj
+/// `PosunNa` z OSD (kapitola, „Preskočiť“) so skokom ≥ 2 s ide na blízky kľúč – pretáčanie S3 posiela tiež
+/// `PosunNa`, rozlíšiť sa nedajú; kapitoly bývajú na kľúči, inak najviac 1 s od cieľa (H105 „presne“ tu do 1 s).
+fn sposob_posunu(zdroj: &str, presne: bool, od: Option<i64>, ciel_ns: i64) -> Posun {
+    if zdroj == ZDROJ_INDEX
+        && !presne
+        && od.is_some_and(|o| o.abs_diff(ciel_ns) >= SKOK_NA_KLUC_NS.unsigned_abs())
+    {
+        Posun::KlucBlizko
+    } else {
+        Posun::Presny
+    }
+}
+
+/// **H195:** pole riadku `FILM_POSUN`: `sposob=presny` alebo `sposob=kluc kluc_ms=<čas kľúča> blizko=ano|nie`
+/// (`nie` = kľúč ďalej ako 1 s – zobrazí sa od 1 s pred cieľom). **H196 D5:** vlákno siete (S3), ktoré posun do
+/// 50 ms nedokončí, vráti cieľ – čas kľúča nie je známy: `kluc_ms=- blizko=-` (nie cieľ vydávaný za kľúč).
+fn pole_sposobu(sposob: Posun, ciel_ns: i64, cas_ns: i64) -> String {
+    match sposob {
+        Posun::KlucBlizko if cas_ns == ciel_ns => "sposob=kluc kluc_ms=- blizko=-".into(),
+        Posun::KlucBlizko => format!(
+            "sposob=kluc kluc_ms={} blizko={}",
+            cas_ns / 1_000_000,
+            if orchidea_media::kontajner::je_blizky_kluc(ciel_ns, cas_ns) { "ano" } else { "nie" }
+        ),
+        _ => "sposob=presny".into(),
     }
 }
 
@@ -2596,6 +2720,42 @@ mod skusky {
         assert!(!rezim_pre_neznamu_frekvenciu(&r(1280, 720, 50.0, false), &ciel), "iné rozmery");
         assert!(!rezim_pre_neznamu_frekvenciu(&r(1920, 1080, 25.0, true), &ciel), "prekladaný");
         assert!(!rezim_pre_neznamu_frekvenciu(&r(1920, 1080, 120.0, false), &ciel), "nie video režim");
+    }
+
+    /// **H195:** pretáčanie (skok ≥ 2 s) v súbore s indexom ide na blízky kľúč; po pauze, malý skok (zmena zvuku na
+    /// tom istom mieste), HLS po segmentoch, živý prúd a neznáma poloha presne. Pole riadku `FILM_POSUN`.
+    #[test]
+    fn h195_sposob_posunu_a_riadok() {
+        let s = 1_000_000_000i64;
+        assert_eq!(sposob_posunu(ZDROJ_INDEX, false, Some(290 * s), 279 * s), Posun::KlucBlizko);
+        assert_eq!(sposob_posunu(ZDROJ_INDEX, false, Some(226 * s), 235 * s), Posun::KlucBlizko);
+        assert_eq!(
+            sposob_posunu(ZDROJ_INDEX, true, Some(290 * s), 279 * s),
+            Posun::Presny,
+            "pauza / prebudenie"
+        );
+        assert_eq!(sposob_posunu(ZDROJ_INDEX, false, Some(566_053_000_000), 566_040_000_000), Posun::Presny);
+        assert_eq!(sposob_posunu(ZDROJ_SEGMENT, false, Some(100 * s), 400 * s), Posun::Presny, "HLS");
+        assert_eq!(sposob_posunu(ZDROJ_PRUD, false, Some(100 * s), 400 * s), Posun::Presny);
+        assert_eq!(
+            sposob_posunu(ZDROJ_INDEX, false, None, 400 * s),
+            Posun::Presny,
+            "hodiny po posune ešte nebežia"
+        );
+        assert_eq!(pole_sposobu(Posun::Presny, 279 * s, 270 * s), "sposob=presny");
+        assert_eq!(
+            pole_sposobu(Posun::KlucBlizko, 279_410_000_000, 279_000_000_000),
+            "sposob=kluc kluc_ms=279000 blizko=ano"
+        );
+        assert_eq!(
+            pole_sposobu(Posun::KlucBlizko, 279_410_000_000, 275_000_000_000),
+            "sposob=kluc kluc_ms=275000 blizko=nie"
+        );
+        // H196 D5: vlákno siete posun nedokončilo – vrátilo cieľ, čas kľúča neznámy
+        assert_eq!(
+            pole_sposobu(Posun::KlucBlizko, 279_410_000_000, 279_410_000_000),
+            "sposob=kluc kluc_ms=- blizko=-"
+        );
     }
 
     /// H141 (nález H140 d2): kópia z pauzy je na rovine len vtedy, keď ju rovina naozaj ukazuje.

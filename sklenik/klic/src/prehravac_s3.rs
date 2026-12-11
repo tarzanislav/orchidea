@@ -23,6 +23,18 @@
 //! - **Titulky (C, `TitulkyS3`) na tej istej rovine** (R446): súbor vybranej stopy pošle hostiteľ na vstup
 //!   (`S3_TITULKY_SUBOR`, adresa ostáva u neho); prehrávač ho ukáže, len kým je stopa vybraná, veľkosť z úlohy
 //!   (`S3_VELKOST_TITULKOV`). Čas titulkom ide len pri ich ďalšej zmene alebo po posune (bez časovača).
+//! - **H193 – titulky priamo zo súboru** (vlastník 10. 12. 17:57: „prehrávač musí vedieť prehrávať akýkoľvek typ
+//!   titulkov priamo zo súboru … nič neextrahovať“; 02, 17:55: vložené titulky ťahal server – 20 s bez odpovede,
+//!   potom 13,8 s): pri priamom prúde vloženú stopu servera `emb_<súbor>_<index>` číta prehrávač z prehrávaného
+//!   kontajnera (Matroska/WebM, MP4, MPEG-TS) – text SubRip, WebVTT, ASS/SSA, MP4 `tx3g`/`wvtt` (udalosti
+//!   z paketov, `orchidea_media::titulky::pakety`) aj PGS; zapnutie a prepnutie hneď (zásoba posledných paketov
+//!   všetkých stôp v jadre), po posune sa obnovia. Hostiteľ sa to dozvie z `S3_ZMENA … titulky_zdroj=subor` (nič
+//!   nesťahuje); stopu bez dekodéra (VobSub, DVB) prehrávač vypýta súborom servera (`titulky_zdroj=server`). HLS
+//!   (server prekladá, súbor prehrávač nemá) ako doteraz. Externé titulky súborom od hostiteľa – kým neprídu,
+//!   „Titulky sa pripravujú…“ (najviac 45 s, voľba ostáva). Po zmene zvuku automatika ([`titulky_k_zvuku`]):
+//!   cudzí zvuk → plné CZ → SK → EN → jazyk zvuku, zvuk CZ/SK → len vynútené; ručná voľba platí do ďalšej zmeny
+//!   zvuku. Denník: `FILM_TITULKY_VOLBA udalost=start|volba|auto zdroj=subor|server …` a `udalost=prvy_titulok
+//!   po_ms=…` (čas do prvého titulku na obrazovke).
 //! - **H119 – pretáčanie počas hrania** (vlastník 8. 12. 20:35 na 02: „počas posúvania sa prehrávanie zastaví a
 //!   stojí“, „držanie berie ako jedno stlačenie“, „OK – čierna obrazovka“): ◀ ▶ pri skrytom OSD alebo so zameraním
 //!   na časovej osi a ⏪ ⏩ ⏮ ⏭ vždy idú do **zberača pretáčania** ([`Pretacanie`]) – film hrá ďalej (obraz aj zvuk),
@@ -54,7 +66,7 @@ use std::time::{Duration, Instant};
 
 use lyra_prud::s3::{
     HlasenieS3, RIADOK_DALSI, UlohaS3, otvor_ulohu_so_zvukom, riadok_novej_adresy, riadok_priebehu,
-    riadok_zmeny, riadok_zmeny_v,
+    riadok_zmeny_v,
 };
 use lyra_prud::{
     FrontaZvuku, OtvaracHttp, Ovladanie, VolbaZvuku, VolbyHls, VolbyVlakna, ZasahFronty, predvoleny_rozpocet,
@@ -126,6 +138,8 @@ struct StavOsd {
     /// a odkedy čaká
     dlh: Option<(u32, u32, u32, u32)>,
     dlh_od: Option<Instant>,
+    /// **H194:** kedy sa skryté OSD ukázalo klávesom – do riadku `FILM_OSD zobrazene po_ms=` pri odoslaní do KMS
+    zobrazenie_od: Option<Instant>,
 }
 
 /// H87: najviac toľko obrazových riadkov roviny v jednom páse kreslenia (1/17 výšky 1080p). x86 (`h87_meranie_x86`,
@@ -254,23 +268,159 @@ fn pridaj_pakety_pgs(
     }
 }
 
-/// Vnútorné stopy PGS kontajnera ako stopy titulkov OSD (`kontajner:<index>`, názov s „PGS“), ktoré plán ešte nemá.
-fn stopy_pgs_kontajnera(
+/// **H193:** kodeky titulkov, ktoré prehrávač číta z kontajnera sám: text UTF-8 (SubRip, WebVTT, MP4 `tx3g` a
+/// `wvtt`), ASS/SSA a obrazové PGS. VobSub a DVB dekodér nemajú – tie dodá server súborom.
+fn citatelne_z_kontajnera(k: &orchidea_media::Kodek) -> bool {
+    use orchidea_media::Kodek;
+    matches!(k, Kodek::TextUtf8 | Kodek::Ass | Kodek::Pgs)
+}
+
+/// **H193:** index prúdu servera z id vloženej stopy `emb_<súbor>_<index>` (index = poradie stopy v súbore).
+fn index_prudu_vlozenych(id: &str) -> Option<usize> {
+    id.strip_prefix("emb_")?.rsplit_once('_')?.1.parse().ok()
+}
+
+/// **H193:** index stopy kontajnera `n` pre jadro (`Prehravanie::stopy`): obal voľby zvuku (`JedenZvuk`, H168)
+/// zlúči zvukové stopy do jednej na mieste prvej – `zvukove` = ich indexy v kontajneri (vzostupne; prázdne =
+/// kontajner nie je obalený). Zvuková stopa = `None`.
+fn index_jadra(n: usize, zvukove: &[usize]) -> Option<usize> {
+    if zvukove.is_empty() {
+        return Some(n);
+    }
+    if zvukove.contains(&n) {
+        return None;
+    }
+    let pred = zvukove.iter().filter(|&&a| a < n).count();
+    Some(n - pred + usize::from(pred > 0))
+}
+
+/// Základný jazyk stopy (`ces` → `cs`); neurčený (`und`, `mul`, `zxx`, prázdny) = `None`.
+fn jazyk_stopy(j: Option<&str>) -> Option<String> {
+    j.map(lyra_prud::volba_zvuku::zakladny_jazyk)
+        .filter(|j| !j.is_empty() && !matches!(j.as_str(), "und" | "mul" | "zxx"))
+}
+
+/// Vnútorné stopy titulkov kontajnera, ktoré plán nemá (`pokryte` = indexy jadra stôp plánu), ako stopy titulkov
+/// OSD (`kontajner:<index>`, názov s kodekom). **H193:** aj textové (predtým len PGS); vynútené a SDH podľa mena.
+/// **H199:** vynútené a SDH najprv podľa príznakov kontajnera (Matroska `FlagForced`, `FlagHearingImpaired`).
+fn stopy_kontajnera_navyse(
     stopy: &[orchidea_media::Stopa],
+    pokryte: &[usize],
     titulky: &mut Vec<orchidea_tv::s3::StopaTitulkovOsd>,
 ) {
     for (i, st) in stopy.iter().enumerate() {
         let id = format!("{KONTAJNER}{i}");
-        if st.kodek != orchidea_media::Kodek::Pgs || titulky.iter().any(|t| t.id == id) {
+        if st.druh != orchidea_media::DruhStopy::Titulky
+            || !citatelne_z_kontajnera(&st.kodek)
+            || pokryte.contains(&i)
+            || titulky.iter().any(|t| t.id == id)
+        {
             continue;
         }
+        let kodek = match st.kodek {
+            orchidea_media::Kodek::Pgs => "PGS",
+            orchidea_media::Kodek::Ass => "ASS",
+            _ => "text",
+        };
+        let meno = st.meno.as_deref().unwrap_or("").to_lowercase();
         titulky.push(orchidea_tv::s3::StopaTitulkovOsd {
             id,
-            nazov: Some(st.meno.as_deref().map_or_else(|| "PGS".to_string(), |m| format!("{m} (PGS)"))),
+            nazov: Some(st.meno.as_deref().map_or_else(|| kodek.to_string(), |m| format!("{m} ({kodek})"))),
             jazyk: st.jazyk.clone(),
-            sdh: false,
-            vynutene: false,
+            // H199 (kontrola H197 d3): najprv príznaky kontajnera (Matroska `FlagHearingImpaired`, `FlagForced`),
+            // meno len ako záloha
+            sdh: st.pre_nepocujucich
+                || meno.contains("sdh")
+                || meno.contains("neslyš")
+                || meno.contains("nepočuj"),
+            vynutene: st.vynutena
+                || meno.contains("forced")
+                || meno.contains("vynúten")
+                || meno.contains("vynucen"),
         });
+    }
+}
+
+/// **H193 (vlastník 10. 12. 17:57–18:03):** titulky po zmene zvuku – „pri zmene jazyka na iný ako CZ/SK sa hneď
+/// zapnú plné titulky CZ alebo SK (v tomto poradí)“, „keď sa znovu prepne do CZ – vypnú sa CZ titulky a zapnú sa
+/// iba CZ vynútené (alebo SK, ak CZ nie sú)“:
+/// - zvuk nie je CZ ani SK → plné (nie vynútené, radšej bez SDH) **CZ → SK → EN → jazyk zvuku**, potom stopa bez
+///   jazyka (\[H\] H168), inak vynútené v jazyku zvuku, inak vypnuté;
+/// - zvuk CZ alebo SK → len vynútené v jazyku zvuku → CZ → SK, potom vynútené bez jazyka, inak vypnuté.
+///
+/// `Some(nové)` (`None` vnútri = vypnúť); `None` = jazyk zvuku nevedno – titulky ostávajú.
+fn titulky_k_zvuku(
+    jazyk_zvuku: Option<&str>,
+    stopy: &[orchidea_tv::s3::StopaTitulkovOsd],
+) -> Option<Option<String>> {
+    let zvuk = jazyk_stopy(jazyk_zvuku)?;
+    let najdi = |j: &str, vynutene: bool| {
+        [false, true].into_iter().find_map(|sdh| {
+            stopy.iter().find(|t| {
+                t.vynutene == vynutene
+                    && t.sdh == sdh
+                    && jazyk_stopy(t.jazyk.as_deref()).as_deref() == Some(j)
+            })
+        })
+    };
+    let bez_jazyka = |vynutene: bool| {
+        stopy.iter().find(|t| t.vynutene == vynutene && jazyk_stopy(t.jazyk.as_deref()).is_none())
+    };
+    let t = if zvuk == "cs" || zvuk == "sk" {
+        [zvuk.as_str(), "cs", "sk"].into_iter().find_map(|j| najdi(j, true)).or_else(|| bez_jazyka(true))
+    } else {
+        ["cs", "sk", "en", zvuk.as_str()]
+            .into_iter()
+            .find_map(|j| najdi(j, false))
+            .or_else(|| bez_jazyka(false))
+            .or_else(|| najdi(&zvuk, true))
+    };
+    Some(t.map(|t| t.id.clone()))
+}
+
+/// **H193:** ako dlho najviac ukazovať „Titulky sa pripravujú…“ (voľba ostáva zapnutá aj potom – súbor sa ukáže,
+/// keď príde).
+const HLASENIE_TITULKOV: Duration = Duration::from_secs(45);
+/// **H193:** udalosti textovej stopy kontajnera, ktoré skončili skôr ako toľko pred polohou, sa zahodia.
+const PAMAT_TEXTU_MS: u64 = 30_000;
+
+/// **H193:** hlásenie „Titulky sa pripravujú…“ ako udalosť titulkov od `poloha_ms` na `trvanie` (kreslí ho
+/// `TitulkyS3` – žiadne kreslenie navyše).
+fn hlasenie_titulkov(
+    jazyk: orchidea_tv::texty::Jazyk,
+    poloha_ms: u64,
+    trvanie: Duration,
+) -> orchidea_media::titulky::Titulky {
+    use orchidea_media::titulky::{Format, FormatTitulkov, Poloha, Titulky, Titulok, Usek};
+    let mut t = Titulky::prazdne(FormatTitulkov::Srt, None);
+    let od_ns = poloha_ms as i64 * 1_000_000;
+    t.vloz(Titulok {
+        od_ns,
+        do_ns: od_ns + trvanie.as_nanos().min(i64::MAX as u128) as i64,
+        riadky: vec![vec![Usek {
+            text: orchidea_tv::texty::text(jazyk, "s3.titulky.pripravuju").into(),
+            format: Format { kurziva: true, ..Format::default() },
+        }]],
+        poloha: Poloha::Predvolena,
+        id: None,
+    });
+    t
+}
+
+/// **H193:** riadok `S3_ZMENA` s pôvodom titulkov pre hostiteľa: `titulky_zdroj=subor` (prehrávač ich číta
+/// z kontajnera – nič nesťahovať), `server` (súbor od hostiteľa).
+fn riadok_zmeny_titulkov(
+    poloha_ms: u64,
+    zvuk: Option<u32>,
+    titulky: Option<&str>,
+    v_prehravaci: bool,
+    zdroj: Option<&str>,
+) -> String {
+    let titulky = titulky_pre_hostitela(titulky);
+    let r = riadok_zmeny_v(poloha_ms, zvuk, titulky, v_prehravaci);
+    match (titulky, zdroj) {
+        (Some(_), Some(z)) => format!("{r} titulky_zdroj={z}"),
+        _ => r,
     }
 }
 
@@ -297,6 +447,18 @@ fn zjednot_px(zmena: &mut Option<(u32, u32, u32, u32)>, novy: (u32, u32, u32, u3
             (ax, by, ax2 - ax, by2 - by)
         }
     });
+}
+
+/// **H194:** zameranie OSD do riadku denníka `FILM_OSD`: `skryte`, `os`, `tlacidla:<tlačidlo>`, `zvuk:<riadok>` …
+fn popis_zamerania(osd: &OsdS3) -> String {
+    if !osd.viditelne() {
+        return "skryte".into();
+    }
+    match osd.zameranie() {
+        (ZonaOsd::Os, _) => "os".into(),
+        (ZonaOsd::Tlacidla, t) => format!("tlacidla:{}", format!("{t:?}").to_lowercase()),
+        (z, _) => format!("{z:?}").to_lowercase(),
+    }
 }
 
 /// Kláves ovládača → kláves OSD (navigácia); tlačidlá prehrávania idú rovno do prehrávača.
@@ -392,9 +554,14 @@ pub struct FilmS3 {
     /// súbory titulkov od hostiteľa a posledný prijatý
     subory_titulkov: Receiver<SuborTitulkov>,
     subor_titulkov: RefCell<Option<SuborTitulkov>>,
-    /// vnútorná stopa PGS kontajnera (`kontajner:<index>`): segmenty z paketov a počet posunov pri poslednom kole
+    /// vnútorná stopa titulkov kontajnera (`kontajner:<index>`, H193 aj `emb_…` priameho prúdu): udalosti textu
+    /// alebo segmenty PGS z paketov a počet posunov pri poslednom kole
     vnutorne_titulky: RefCell<Option<SuborTitulkov>>,
     posunov_titulkov: Cell<u64>,
+    /// **H193:** odkedy sa čaká na súbor titulkov od hostiteľa (hlásenie „Titulky sa pripravujú…“)
+    cakanie_suboru: Cell<Option<Instant>>,
+    /// **H193:** voľba titulkov čaká na prvý titulok na obrazovke: (odkedy, zdroj) – denník
+    prvy_titulok: Cell<Option<(Instant, &'static str)>>,
     /// H119: zberač pretáčania (◀ ▶ a ⏪ ⏩ ⏮ ⏭) – film hrá ďalej, posun až po pokoji
     pret: RefCell<Pretacanie>,
     /// H119: strážca posunu – bez údajov z prúdu do 3 s (H126: HLS 6 s) → nový plán od cieľa (HLS) alebo posun znova
@@ -428,6 +595,8 @@ impl FilmS3 {
             subor_titulkov: RefCell::new(None),
             vnutorne_titulky: RefCell::new(None),
             posunov_titulkov: Cell::new(0),
+            cakanie_suboru: Cell::new(None),
+            prvy_titulok: Cell::new(None),
             pret: RefCell::new(Pretacanie::default()),
             // H126: HLS S3 – server prekladá od cieľa, dlhšia lehota pred novým plánom
             straz_posunu: RefCell::new(StrazPosunu::s_lehotou(if uloha.hls {
@@ -716,10 +885,12 @@ impl FilmS3 {
                     })
                     .collect();
             }
-            stopy_pgs_kontajnera(p.stopy(), &mut udaje.titulky);
+            // H193: stopy plánu, ktoré prehrávač číta z kontajnera, sa v zozname neopakujú
+            let pokryte: Vec<usize> =
+                udaje.titulky.iter().filter_map(|t| self.stopa_titulkov(p, Some(&t.id))).collect();
+            stopy_kontajnera_navyse(p.stopy(), &pokryte, &mut udaje.titulky);
             let zvuk = udaje.zvuk_vybrany.and_then(|i| udaje.zvuk.get(i)).and_then(|z| z.prud);
             let titulky = udaje.titulky_vybrane.and_then(|i| udaje.titulky.get(i)).map(|t| t.id.clone());
-            self.vyber_vnutorne(p, titulky.as_deref());
             let osd = OsdS3::z_udajov(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA, udaje);
             let mut tit = TitulkyS3::nove(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA);
             let velkost = VelkostTitulkov::VSETKY[usize::from(self.uloha.velkost_titulkov.min(2))];
@@ -741,15 +912,31 @@ impl FilmS3 {
                 neodoslane: None,
                 dlh: None,
                 dlh_od: None,
+                zobrazenie_od: None,
             });
-        }
-        // súbory titulkov: drží sa posledný (hostiteľ posiela len vybranú stopu)
-        if let Some(n) = self.subory_titulkov.try_iter().last() {
-            *self.subor_titulkov.borrow_mut() = Some(n);
+            // H193: titulky úlohy hneď od začiatku – vložené zo súboru; vloženú stopu bez dekodéra priameho prúdu
+            // vypýta od servera (HLS: hostiteľ ich rieši ako doteraz – súbor servera alebo vpálenie v pláne)
             if let Some(s) = stav.as_mut() {
-                s.tit_nacitane = false;
+                let id = s.titulky.clone();
+                let zdroj = self.zvol_titulky(p, s, id, "start");
+                if !self.uloha.hls
+                    && zdroj == Some("server")
+                    && s.titulky.as_deref().is_some_and(|t| t.starts_with("emb_"))
+                {
+                    println!(
+                        "{}",
+                        riadok_zmeny_titulkov(
+                            self.uloha.pokracovat_ms.unwrap_or(0),
+                            s.zvuk,
+                            s.titulky.as_deref(),
+                            false,
+                            zdroj
+                        )
+                    );
+                }
             }
         }
+        self.prijmi_subory_titulkov(stav.as_mut());
         let Some(s) = stav.as_mut() else {
             // bez OSD: tlačidlá → príkazy filmu
             self.prikazy_bez_osd(p, tlacidla);
@@ -760,6 +947,24 @@ impl FilmS3 {
             *stav = None;
             self.bez_osd.set(true);
         }
+    }
+
+    /// Súbory titulkov od hostiteľa: drží sa posledný (hostiteľ posiela len vybranú stopu). **H193:** súbor čakanej
+    /// stopy prišiel – hlásenie „pripravujú sa“ preč, do denníka čas od voľby.
+    fn prijmi_subory_titulkov(&self, stav: Option<&mut StavOsd>) {
+        let Some(n) = self.subory_titulkov.try_iter().last() else { return };
+        if let Some(s) = stav {
+            s.tit_nacitane = false;
+            if s.titulky.as_deref() == Some(n.id.as_str())
+                && let Some(t0) = self.cakanie_suboru.take()
+            {
+                println!(
+                    "FILM_TITULKY_VOLBA udalost=subor_od_servera zdroj=server po_ms={}",
+                    t0.elapsed().as_millis()
+                );
+            }
+        }
+        *self.subor_titulkov.borrow_mut() = Some(n);
     }
 
     /// Klávesy a stav prehrávania pre OSD a titulky (bez kreslenia) v čase `teraz` – vráti zmenený výrez roviny a či
@@ -778,21 +983,8 @@ impl FilmS3 {
         // H119: po posune, kým hodiny nebežia, je poloha cieľ posunu (nie stará poloha pred ním)
         let cas_ns = self.ciel_posunu.get().or(st.cas_ns).or(self.cas.get());
         let poloha_ms = cas_ns.map_or(0, |c| h.poloha_ms(c));
-        // vnútorná stopa PGS: pakety prečítané kontajnerom → segmenty; po posune od nových paketov
-        if let Some(ObsahTitulkov::Pgs(seg)) =
-            self.vnutorne_titulky.borrow_mut().as_mut().map(|v| &mut v.obsah)
-        {
-            if self.posunov_titulkov.replace(posunov) != posunov {
-                seg.clear();
-                s.pgs_index = None;
-            }
-            pridaj_pakety_pgs(seg, p.pakety_titulkov(), |ns| h.poloha_ms(ns));
-            // pamäť: segmenty staršie ako 2 min pred polohou preč
-            if seg.len() > 4000 {
-                seg.retain(|x| x.pts_ms + 120_000 >= poloha_ms);
-                s.pgs_index = None;
-            }
-        }
+        // vnútorná stopa: pakety prečítané kontajnerom → segmenty PGS alebo udalosti textu (H193)
+        self.pakety_vnutornych(p, posunov, s, poloha_ms, &h);
         // dĺžka z úlohy; bez nej (VOD bez servera S3, F) z kontajnera – pri HLS bez posunu prúdu
         let dlzka_ms = self.uloha.dlzka_ms.or_else(|| {
             p.info()
@@ -802,6 +994,12 @@ impl FilmS3 {
         });
         let dlzka_ms = dlzka_ms.unwrap_or(0);
         let mut zmena: Option<(u32, u32, u32, u32)> = None;
+        // H194 (vlastník 10. 12. 17:35, 17:50): rozlíšenie hrajúceho videa v OSD („1080p“) – podľa rozmeru zo
+        // skutočného prúdu (kontajner, SPS); prekreslí sa len pri zmene
+        let rozmer = p.info().video.as_ref().and_then(|v| v.parametre.as_ref()).map(|v| (v.sirka, v.vyska));
+        if let Some(r) = s.osd.nastav_obraz(rozmer) {
+            zjednot(&mut zmena, r);
+        }
         let mut udalosti = vec![
             UdalostOsd::Stav { poloha_ms, dlzka_ms, pauza: st.pauza },
             UdalostOsd::Cas((t / 1_000_000).max(0) as u64),
@@ -880,6 +1078,37 @@ impl FilmS3 {
         }
     }
 
+    /// Zvuk zvolený v OSD. H168: priamy prúd – stopu prepne prehrávač sám (hostiteľ nový plán nežiada), inak
+    /// hostiteľ. H193: titulky k novému zvuku hneď (ručná voľba titulkov platí len do ďalšej zmeny zvuku) – pri
+    /// inteligentnom výbere titulkov v nastaveniach (predvolený).
+    /// **H199 (kontrola H197 D3):** len keď sa zvuk naozaj zmenil – OSD pošle `PrikazOsd::Zvuk` pri každom OK
+    /// v zozname zvuku; OK na tej istej stope (napr. pozrieť druh zvuku) nemení titulky zvolené ručne, prehrávač
+    /// stopu neprepína a hostiteľ nový plán nežiada. `Some(riadok S3_ZMENA)`, `None` = zvuk bez zmeny.
+    fn zmena_zvuku(
+        &self,
+        p: &mut Prehravanie,
+        s: &mut StavOsd,
+        z: Option<u32>,
+        h: &HlasenieS3,
+        poloha_ms: u64,
+    ) -> Option<String> {
+        if z == s.zvuk {
+            return None;
+        }
+        let v_prehravaci = z.is_some_and(|z| self.prepni_zvuk(z, h, poloha_ms));
+        s.zvuk = z;
+        if self.uloha.inteligentne_titulky {
+            self.titulky_po_zmene_zvuku(p, s);
+        }
+        Some(riadok_zmeny_titulkov(
+            poloha_ms,
+            s.zvuk,
+            s.titulky.as_deref(),
+            v_prehravaci,
+            self.zdroj_titulkov(s),
+        ))
+    }
+
     /// Udalosť pre OSD a jej odozva: prekreslenie a príkaz prehrávaču.
     fn odozva_osd(
         &self,
@@ -890,9 +1119,25 @@ impl FilmS3 {
         poloha_ms: u64,
         zmena: &mut Option<(u32, u32, u32, u32)>,
     ) {
+        // H194 (vlastník 10. 12. 17:52 na 02: „spodná časť sa ukáže až po 2× šípka dole“): každý kláves OSD do
+        // denníka – zameranie pred ním a po ňom (`FILM_OSD kluc=dole pred=skryte po=tlacidla:prehratpauza`)
+        let kluc = match &u {
+            UdalostOsd::Kluc(k) => Some((*k, popis_zamerania(&s.osd))),
+            _ => None,
+        };
         let o = s.osd.udalost(u);
         if let Some(r) = o.prekresli {
             zjednot(zmena, r);
+        }
+        if let Some((k, pred)) = kluc {
+            println!(
+                "FILM_OSD kluc={} pred={pred} po={}",
+                format!("{k:?}").to_lowercase(),
+                popis_zamerania(&s.osd)
+            );
+            if pred == "skryte" && s.osd.viditelne() {
+                s.zobrazenie_od = Some(Instant::now());
+            }
         }
         {
             match o.prikaz {
@@ -907,39 +1152,16 @@ impl FilmS3 {
                     }
                 }
                 Some(PrikazOsd::Zvuk(z)) => {
-                    // H168: priamy prúd – stopu prepne prehrávač sám (hostiteľ nový plán nežiada); inak hostiteľ
-                    let v_prehravaci = z.is_some_and(|z| self.prepni_zvuk(z, h, poloha_ms));
-                    s.zvuk = z;
-                    println!(
-                        "{}",
-                        riadok_zmeny_v(
-                            poloha_ms,
-                            s.zvuk,
-                            titulky_pre_hostitela(s.titulky.as_deref()),
-                            v_prehravaci
-                        )
-                    );
+                    if let Some(r) = self.zmena_zvuku(p, s, z, h, poloha_ms) {
+                        println!("{r}");
+                    }
                 }
                 Some(PrikazOsd::Titulky(id)) => {
-                    s.titulky = id;
-                    // staré titulky preč hneď; nové ukáže súbor od hostiteľa alebo vnútorná stopa kontajnera
-                    s.tit_nacitane = false;
-                    s.pgs_index = None;
-                    self.vyber_vnutorne(p, s.titulky.as_deref());
-                    // H168 (bod 13: titulky FR sa nezapli, `S3_ZMENA titulky=-`): do denníka aj vnútorná stopa
-                    // kontajnera (hostiteľovi ide ako „-“) a či ju jadro odkladá
-                    println!(
-                        "FILM_TITULKY_VOLBA titulky={} vnutorne={}",
-                        match s.titulky.as_deref() {
-                            None => "vypnute",
-                            Some(i) if i.starts_with(KONTAJNER) => i,
-                            Some(_) => "servera",
-                        },
-                        if self.vnutorne_titulky.borrow().is_some() { "ano" } else { "nie" }
-                    );
+                    // staré titulky preč hneď; nové ukáže vnútorná stopa kontajnera alebo súbor od hostiteľa
+                    let zdroj = self.zvol_titulky(p, s, id, "volba");
                     println!(
                         "{}",
-                        riadok_zmeny(poloha_ms, s.zvuk, titulky_pre_hostitela(s.titulky.as_deref()))
+                        riadok_zmeny_titulkov(poloha_ms, s.zvuk, s.titulky.as_deref(), false, zdroj)
                     );
                 }
                 Some(PrikazOsd::DalsiDiel) => {
@@ -993,7 +1215,13 @@ impl FilmS3 {
         };
         if let Some(rovina) = s.rovina.as_ref() {
             match kms.zobraz_osd(rovina.bajty(), OSD_W, OSD_H, z) {
-                Ok(()) => s.zapnute = true,
+                Ok(()) => {
+                    s.zapnute = true;
+                    // H194: od klávesu po odoslanie celého panela do KMS (pásy H87 a dĺžka kola slučky)
+                    if let Some(t) = s.zobrazenie_od.take() {
+                        println!("FILM_OSD zobrazene po_ms={}", t.elapsed().as_millis());
+                    }
+                }
                 Err(e) => {
                     // karta rovinu nad videom nemá: ďalej bez OSD
                     println!("FILM_UPOZORNENIE OSD: {e}"); // H51b: film hrá ďalej
@@ -1004,28 +1232,222 @@ impl FilmS3 {
         false
     }
 
-    /// Vnútorná stopa titulkov kontajnera: pri id `kontajner:<index>` stopy PGS odkladá `Prehravanie` jej pakety
-    /// a segmenty sa zbierajú od prázdneho zoznamu; inak sa odkladanie vypne.
-    fn vyber_vnutorne(&self, p: &mut Prehravanie, id: Option<&str>) {
-        let index = index_kontajnera(id)
-            .filter(|&i| p.stopy().get(i).is_some_and(|s| s.kodek == orchidea_media::Kodek::Pgs));
+    /// **H193:** index stopy titulkov pre jadro (`Prehravanie::stopy`) zo zvoleného id, ak ju prehrávač číta
+    /// z kontajnera sám: `kontajner:<index jadra>` (stopa navyše) alebo pri priamom prúde vložená stopa servera
+    /// `emb_<súbor>_<index>` – index prúdu servera je poradie stopy v súbore (ako zvuk, H168) a jazyk stopy súboru
+    /// musí sedieť s jazykom plánu (ak ho majú oba); inak jediná čitateľná stopa v jazyku plánu. HLS (server
+    /// prekladá, súbor prehrávač nemá) = `None` – titulky dodá server ako doteraz.
+    fn stopa_titulkov(&self, p: &Prehravanie, id: Option<&str>) -> Option<usize> {
+        let id = id?;
+        let stopy = p.stopy();
+        let citatelna = |i: usize| {
+            stopy.get(i).is_some_and(|s| {
+                s.druh == orchidea_media::DruhStopy::Titulky && citatelne_z_kontajnera(&s.kodek)
+            })
+        };
+        if let Some(i) = index_kontajnera(Some(id)) {
+            return citatelna(i).then_some(i);
+        }
+        if self.uloha.hls {
+            return None;
+        }
+        let n = index_prudu_vlozenych(id)?;
+        let zvukove: Vec<usize> = self
+            .volba_zvuku
+            .as_ref()
+            .map(|v| v.stopy_kontajnera().into_iter().map(|(i, _)| i).collect())
+            .unwrap_or_default();
+        let planu = jazyk_stopy(
+            self.uloha.popis.titulky.iter().find(|t| t.id == id).and_then(|t| t.jazyk.as_deref()),
+        );
+        let jazyk = |i: usize| jazyk_stopy(stopy[i].jazyk.as_deref());
+        let sedi = |i: usize| match (&planu, jazyk(i)) {
+            (Some(a), Some(b)) => *a == b,
+            _ => true,
+        };
+        if let Some(i) = index_jadra(n, &zvukove).filter(|&i| i < stopy.len() && sedi(i)) {
+            if citatelna(i) {
+                return Some(i);
+            }
+            // H199 (kontrola H197 D1): index sedí na stopu titulkov v jazyku plánu, ktorú prehrávač nevie dekódovať
+            // (VobSub, DVB) – titulky od servera (`titulky_zdroj=server`), nie potichu iná textová stopa v tom istom
+            // jazyku (vynútené VobSub by sa ukázali ako plné SubRip); náhrada podľa jazyka len pri nesúlade indexov
+            if stopy.get(i).is_some_and(|s| s.druh == orchidea_media::DruhStopy::Titulky) {
+                return None;
+            }
+        }
+        let planu = planu?;
+        let mut rovnake = (0..stopy.len()).filter(|&i| citatelna(i) && jazyk(i).as_ref() == Some(&planu));
+        let prva = rovnake.next()?;
+        rovnake.next().is_none().then_some(prva)
+    }
+
+    /// Vnútorná stopa titulkov kontajnera ([`FilmS3::stopa_titulkov`]): `Prehravanie` odkladá jej pakety (H193:
+    /// aj tie, ktoré kontajner prečítal pred voľbou – titulok sa ukáže hneď) a udalosti textu či segmenty PGS sa
+    /// zbierajú od prázdneho zoznamu; inak sa odkladanie vypne. `true` = titulky idú zo súboru.
+    fn vyber_vnutorne(&self, p: &mut Prehravanie, id: Option<&str>) -> bool {
+        use orchidea_media::titulky::{FormatTitulkov, Titulky, ass};
+        let index = self.stopa_titulkov(p, id);
         let mut v = self.vnutorne_titulky.borrow_mut();
         match (index, id) {
             (Some(i), Some(id)) if p.vyber_titulky(Some(i)) => {
-                *v = Some(SuborTitulkov { id: id.to_string(), obsah: ObsahTitulkov::Pgs(Vec::new()) });
+                let st = &p.stopy()[i];
+                let obsah = match st.kodek {
+                    orchidea_media::Kodek::Pgs => ObsahTitulkov::Pgs(Vec::new()),
+                    orchidea_media::Kodek::Ass => {
+                        // hlavička ASS (štýly) z `CodecPrivate` (Matroska `S_TEXT/ASS`)
+                        let h = ass::rozober_hlavicku(&String::from_utf8_lossy(&st.konfiguracia));
+                        ObsahTitulkov::Text(Box::new(Titulky::prazdne(FormatTitulkov::Ass, Some(h))))
+                    }
+                    _ => ObsahTitulkov::Text(Box::new(Titulky::prazdne(FormatTitulkov::Srt, None))),
+                };
+                *v = Some(SuborTitulkov { id: id.to_string(), obsah });
+                true
             }
             _ => {
                 p.vyber_titulky(None);
                 *v = None;
+                false
             }
         }
+    }
+
+    /// **H193:** pakety vnútornej stopy z jadra → segmenty PGS (po posune od nových paketov) alebo udalosti textu
+    /// (zoradené, bez dvojitých po posune; staršie ako [`PAMAT_TEXTU_MS`] pred polohou preč). Nové udalosti textu =
+    /// titulky na rovine sa obnovia (len zmenený výrez – kreslenie len pri zmene).
+    fn pakety_vnutornych(
+        &self,
+        p: &mut Prehravanie,
+        posunov: u64,
+        s: &mut StavOsd,
+        poloha_ms: u64,
+        h: &HlasenieS3,
+    ) {
+        use orchidea_media::titulky::pakety::{koniec_udalosti, udalost_paketu};
+        let mut v = self.vnutorne_titulky.borrow_mut();
+        let posun = self.posunov_titulkov.replace(posunov) != posunov;
+        match v.as_mut().map(|v| &mut v.obsah) {
+            Some(ObsahTitulkov::Pgs(seg)) => {
+                if posun {
+                    seg.clear();
+                    s.pgs_index = None;
+                }
+                pridaj_pakety_pgs(seg, p.pakety_titulkov(), |ns| h.poloha_ms(ns));
+                // pamäť: segmenty staršie ako 2 min pred polohou preč
+                if seg.len() > 4000 {
+                    seg.retain(|x| x.pts_ms + 120_000 >= poloha_ms);
+                    s.pgs_index = None;
+                }
+            }
+            Some(ObsahTitulkov::Text(t)) => {
+                let mut nove = false;
+                for pk in p.pakety_titulkov() {
+                    let Some(pts) = pk.pts_ns else { continue };
+                    // čas filmu (ms osi S3) – ako poloha, ktorú dostávajú titulky
+                    let od_ns = (h.poloha_ms(pts) as i64).saturating_mul(1_000_000);
+                    let do_ns = koniec_udalosti(od_ns, pk.trvanie_ns);
+                    if let Some(u) = udalost_paketu(t.ass.as_ref(), &pk.data, od_ns, do_ns) {
+                        nove |= t.vloz(u);
+                    }
+                }
+                if nove {
+                    t.zahod_skoncene(
+                        (poloha_ms.saturating_sub(PAMAT_TEXTU_MS) as i64).saturating_mul(1_000_000),
+                    );
+                    s.tit_nacitane = false;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// **H193:** odkiaľ idú zvolené titulky: `subor` (kontajner), `server` (súbor od hostiteľa), `None` = vypnuté.
+    fn zdroj_titulkov(&self, s: &StavOsd) -> Option<&'static str> {
+        let id = s.titulky.as_deref()?;
+        Some(if self.vnutorne_titulky.borrow().as_ref().is_some_and(|v| v.id == id) {
+            "subor"
+        } else {
+            "server"
+        })
+    }
+
+    /// **H193:** zvolí titulky `id` (OSD, automatika, štart): vnútorná stopa kontajnera, inak súbor od hostiteľa
+    /// (čaká sa s hlásením „Titulky sa pripravujú…“, voľba ostáva). Riadok `FILM_TITULKY_VOLBA udalost=…
+    /// zdroj=subor|server`; čas do prvého titulku ohlási `udalost=prvy_titulok`. Vráti zdroj pre hostiteľa.
+    fn zvol_titulky(
+        &self,
+        p: &mut Prehravanie,
+        s: &mut StavOsd,
+        id: Option<String>,
+        udalost: &str,
+    ) -> Option<&'static str> {
+        s.titulky = id;
+        // staré titulky preč hneď
+        s.tit_nacitane = false;
+        s.pgs_index = None;
+        self.vyber_vnutorne(p, s.titulky.as_deref());
+        let zdroj = self.zdroj_titulkov(s);
+        let mame_subor = self
+            .subor_titulkov
+            .borrow()
+            .as_ref()
+            .is_some_and(|n| s.titulky.as_deref() == Some(n.id.as_str()));
+        self.cakanie_suboru.set((zdroj == Some("server") && !mame_subor).then(Instant::now));
+        self.prvy_titulok.set(zdroj.map(|z| (Instant::now(), z)));
+        // do denníka druh stopy, kodek a jazyk (bez id servera a mien)
+        let stopa = self
+            .vnutorne_titulky
+            .borrow()
+            .as_ref()
+            .and_then(|_| p.titulky_zvolene())
+            .and_then(|i| p.stopy().get(i).map(|st| (i, st.clone())));
+        let jazyk = stopa
+            .as_ref()
+            .and_then(|(_, st)| st.jazyk.clone())
+            .or_else(|| {
+                let id = s.titulky.as_deref()?;
+                s.osd.stopy_titulkov().iter().find(|t| t.id == id)?.jazyk.clone()
+            })
+            .map(|j| lyra_prud::volba_zvuku::zakladny_jazyk(&j))
+            .filter(|j| !j.is_empty())
+            .unwrap_or_else(|| "-".into());
+        println!(
+            "FILM_TITULKY_VOLBA udalost={udalost} titulky={} zdroj={} stopa={} kodek={} jazyk={jazyk}",
+            match s.titulky.as_deref() {
+                None => "vypnute",
+                Some(i) if i.starts_with(KONTAJNER) => "kontajner",
+                Some(i) if i.starts_with("emb_") => "vlozene",
+                Some(_) => "externe",
+            },
+            zdroj.unwrap_or("-"),
+            stopa.as_ref().map_or_else(|| "-".into(), |(i, _)| format!("{}/{}", i + 1, p.stopy().len())),
+            stopa.as_ref().map_or_else(
+                || "-".into(),
+                |(_, st)| st.kodek.meno().split_whitespace().collect::<Vec<_>>().join("_")
+            ),
+        );
+        zdroj
+    }
+
+    /// **H193:** automatika titulkov po zmene zvuku ([`titulky_k_zvuku`]) – zvolí ich hneď a označí v zozname OSD.
+    fn titulky_po_zmene_zvuku(&self, p: &mut Prehravanie, s: &mut StavOsd) {
+        let jazyk = s
+            .zvuk
+            .and_then(|z| self.uloha.popis.zvuk.iter().find(|x| x.id == z.to_string()))
+            .and_then(|x| x.jazyk.clone());
+        let Some(nove) = titulky_k_zvuku(jazyk.as_deref(), s.osd.stopy_titulkov()) else { return };
+        if nove == s.titulky {
+            return;
+        }
+        s.osd.nastav_titulky(nove.as_deref());
+        self.zvol_titulky(p, s, nove, "auto");
     }
 
     /// Titulky: súbor vybranej stopy, poloha nad OSD a čas – len pri ďalšej zmene alebo po posune.
     fn kolo_titulkov(&self, s: &mut StavOsd, poloha_ms: u64, zmena: &mut Option<(u32, u32, u32, u32)>) {
         let mut udalosti = Vec::new();
-        // súbor od hostiteľa, alebo vnútorná stopa kontajnera (`kontajner:<index>`)
-        let zdroj = if index_kontajnera(s.titulky.as_deref()).is_some() {
+        // vnútorná stopa kontajnera (`kontajner:<index>`, H193 aj vložená `emb_…`), alebo súbor od hostiteľa
+        let zdroj = if self.zdroj_titulkov(s) == Some("subor") {
             &self.vnutorne_titulky
         } else {
             &self.subor_titulkov
@@ -1048,7 +1470,12 @@ impl FilmS3 {
                     udalosti.push(UdalostTitulkov::ObrazoveTitulky(true));
                 }
                 None => {
-                    udalosti.push(UdalostTitulkov::Nove(None));
+                    // H193: súbor od hostiteľa ešte neprišiel – „Titulky sa pripravujú…“ (najviac 45 s)
+                    let caka = s.titulky.as_ref().and(self.cakanie_suboru.get()).map(|t| t.elapsed());
+                    let hlasenie = caka.filter(|c| *c < HLASENIE_TITULKOV).map(|c| {
+                        Box::new(hlasenie_titulkov(s.vzhlad.jazyk, poloha_ms, HLASENIE_TITULKOV - c))
+                    });
+                    udalosti.push(UdalostTitulkov::Nove(hlasenie));
                     udalosti.push(UdalostTitulkov::ObrazoveTitulky(false));
                 }
             }
@@ -1092,6 +1519,16 @@ impl FilmS3 {
         if zmenene {
             s.tit_viditelne = !s.tit.text_na_obrazovke().is_empty()
                 || s.tit.pgs().is_some_and(|p| !p.zobrazene().is_empty());
+            // H193: čas od voľby po prvý titulok na obrazovke (nie hlásenie „pripravujú sa“)
+            if s.tit_viditelne
+                && self.cakanie_suboru.get().is_none()
+                && let Some((t0, z)) = self.prvy_titulok.take()
+            {
+                println!(
+                    "FILM_TITULKY_VOLBA udalost=prvy_titulok zdroj={z} po_ms={}",
+                    t0.elapsed().as_millis()
+                );
+            }
         }
         // posledná poloha: skok späť alebo o viac ako 2 s dopredu medzi kolami = posun
         s.tit_cas = Some(poloha_ms);
@@ -1144,11 +1581,13 @@ impl FilmS3 {
     }
 }
 
-/// Vlastný zapisovač MPEG-TS pre skúšky (H107 – prúdy s časovou osou od 10 h).
+/// Vlastné zapisovače pre skúšky: Matroska a MP4 (H193 – titulky v syntetických súboroch), MPEG-TS (H107 – prúdy
+/// s časovou osou od 10 h).
 #[cfg(test)]
-#[allow(dead_code, clippy::too_many_arguments)]
-#[path = "../../../media/tests/spolocne/ts.rs"]
-mod ts_skusobny;
+#[path = "../../../media/tests/spolocne/mod.rs"]
+mod mkv_skusobny;
+#[cfg(test)]
+use mkv_skusobny::ts as ts_skusobny;
 
 /// Údaje OSD (C, `UdajeOsd`) z úlohy – samostatný proces prehrávača plán servera nemá, len úlohu na vstupe.
 pub fn udaje_osd(u: &UlohaS3) -> orchidea_tv::s3::UdajeOsd {
@@ -1415,7 +1854,7 @@ mod skusky {
         assert_eq!(riadok_priebehu(&b), "S3_PRIEBEH udalost=seek poloha_ms=3608000");
         // zmena stopy a koniec: hostiteľ dostane čas filmu (nový plán od tejto polohy, pokračovanie servera)
         assert_eq!(
-            riadok_zmeny(h.poloha_ms(t2), Some(2), None),
+            lyra_prud::s3::riadok_zmeny(h.poloha_ms(t2), Some(2), None),
             "S3_ZMENA poloha_ms=3608000 zvuk=2 titulky=-"
         );
         assert_eq!(
@@ -1502,6 +1941,7 @@ mod skusky {
             neodoslane: None,
             dlh: None,
             dlh_od: None,
+            zobrazenie_od: None,
         };
         tx.send(subor("ext_1")).unwrap();
         *film.subor_titulkov.borrow_mut() = film.subory_titulkov.try_iter().last();
@@ -1550,8 +1990,8 @@ mod skusky {
             sdh: false,
             vynutene: false,
         }];
-        stopy_pgs_kontajnera(&stopy, &mut titulky);
-        stopy_pgs_kontajnera(&stopy, &mut titulky);
+        stopy_kontajnera_navyse(&stopy, &[], &mut titulky);
+        stopy_kontajnera_navyse(&stopy, &[], &mut titulky);
         assert_eq!(titulky.len(), 2);
         assert_eq!((titulky[1].id.as_str(), titulky[1].nazov.as_deref()), ("kontajner:1", Some("PGS")));
         assert_eq!(titulky[1].jazyk.as_deref(), Some("ces"));
@@ -1614,6 +2054,7 @@ mod skusky {
             neodoslane: None,
             dlh: None,
             dlh_od: None,
+            zobrazenie_od: None,
         };
         tx.send(SuborTitulkov { id: "pgs_1".into(), obsah }).unwrap();
         *film.subor_titulkov.borrow_mut() = film.subory_titulkov.try_iter().last();
@@ -1661,6 +2102,7 @@ mod skusky {
             neodoslane: None,
             dlh: None,
             dlh_od: None,
+            zobrazenie_od: None,
         };
         let porovnaj = |s: &StavOsd| {
             let cela = orchidea_tv::s3::argb_roviny(1.0, |k| {
@@ -1873,6 +2315,7 @@ mod skusky {
             neodoslane: None,
             dlh: None,
             dlh_od: None,
+            zobrazenie_od: None,
         };
         (film, p, s)
     }
@@ -2287,5 +2730,559 @@ mod skusky {
             paketov += 1;
         }
         assert!(paketov == 200 && zvukovych > 0, "po posune ide obraz aj zvuk ({paketov}, {zvukovych})");
+    }
+
+    // ------------------------------------------------------------------------------------------------ H193
+
+    /// Snímka H.264 v tvare AVCC (4 B dĺžka + jednotka NAL: IDR alebo iný rez) – obsah rezu je výplň.
+    fn nal_avcc(idr: bool, x: u8) -> Vec<u8> {
+        let mut v = vec![0, 0, 0, 8, if idr { 0x65 } else { 0x41 }];
+        v.extend_from_slice(&[0x88, x, x, x, x, x, x]);
+        v
+    }
+
+    /// Blok s trvaním (Matroska `BlockGroup`: `Block` + `BlockDuration`, ms) – textové titulky.
+    fn blok_s_trvanim(stopa: u64, rel: i16, trvanie: u64, data: &[u8]) -> Vec<u8> {
+        use mkv_skusobny::{prvok, spoj, telo_bloku, uint};
+        prvok(0xA0, &spoj(&[prvok(0xA1, &telo_bloku(stopa, rel, 0, &[data])), uint(0x9B, trvanie)]))
+    }
+
+    /// Blok PGS (Matroska `S_HDMV/PGS`): segmenty PCS a END bez obrázka (stačí na podanie segmentov).
+    fn blok_pgs(a: u8) -> Vec<u8> {
+        let mut pcs = vec![0x07, 0x80, 0x04, 0x38, 0x10, 0, a, 0x80, 0, 0, 0];
+        pcs.truncate(11);
+        let mut b = vec![0x16];
+        b.extend_from_slice(&(pcs.len() as u16).to_be_bytes());
+        b.extend_from_slice(&pcs);
+        b.extend_from_slice(&[0x80, 0, 0]);
+        b
+    }
+
+    /// **H193:** syntetický film MKV (6 s): obraz H.264, zvuky FLAC česky a anglicky, titulky SubRip česky
+    /// (1,0–2,5 s „Ahoj svet“ kurzívou, 4,0–5,0 s „Druhý titulok“), ASS slovensky (1,2–2,2 s „Dobrý deň“) a PGS
+    /// anglicky (2,0 s a 4,5 s). Index prúdu servera = poradie stopy (obraz 0, zvuky 1 a 2, titulky 3, 4, 5).
+    fn mkv_s_titulkami() -> Vec<u8> {
+        use mkv_skusobny::*;
+        let avcc = vec![1u8, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 4, 0x67, 0x64, 0, 0x28, 1, 0, 3, 0x68, 0xEE, 0x3C];
+        let ass_hlavicka = "[Script Info]\nScriptType: v4.00+\nPlayResY: 720\n\n[V4+ Styles]\n\
+                            Format: Name, Fontname, Fontsize, Bold, Italic\nStyle: Default,Arial,40,0,0\n\n\
+                            [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+        let hlavicka = spoj(&[
+            info(1_000_000, 6000.0),
+            stopy(&[
+                stopa(1, 1, "V_MPEG4/ISO/AVC", &[prvok(0x63A2, &avcc), video(320, 240)]),
+                stopa(2, 2, "A_FLAC", &[zvuk(48000.0, 2), text(0x22B59C, "cze")]),
+                stopa(3, 2, "A_FLAC", &[zvuk(48000.0, 2), text(0x22B59C, "eng")]),
+                stopa(4, 0x11, "S_TEXT/UTF8", &[text(0x22B59C, "cze")]),
+                stopa(
+                    5,
+                    0x11,
+                    "S_TEXT/ASS",
+                    &[text(0x22B59C, "slo"), prvok(0x63A2, ass_hlavicka.as_bytes())],
+                ),
+                stopa(6, 0x11, "S_HDMV/PGS", &[text(0x22B59C, "eng")]),
+            ]),
+        ]);
+        let mut zhluky = Vec::new();
+        let mut polohy = Vec::new();
+        let mut poloha = hlavicka.len() as u64;
+        for z in 0..6u64 {
+            let mut bloky = Vec::new();
+            for k in 0..25i64 {
+                let t = (k * 40) as i16;
+                bloky.push(simple(1, t, k == 0, &nal_avcc(k == 0, (z * 25 + k as u64) as u8)));
+                bloky.push(simple(2, t, true, &[0xC5, k as u8]));
+                bloky.push(simple(3, t, true, &[0xE5, k as u8]));
+                let ms = z as i64 * 1000 + k * 40;
+                match ms {
+                    1000 => bloky.push(blok_s_trvanim(4, t, 1500, "<i>Ahoj</i> svet".as_bytes())),
+                    1200 => {
+                        bloky.push(blok_s_trvanim(5, t, 1000, "1,0,Default,,0,0,0,,Dobrý deň".as_bytes()))
+                    }
+                    2000 => bloky.push(simple(6, t, true, &blok_pgs(1))),
+                    4000 => bloky.push(blok_s_trvanim(4, t, 1000, "Druhý titulok".as_bytes())),
+                    4480 => bloky.push(simple(6, t, true, &blok_pgs(2))),
+                    _ => {}
+                }
+            }
+            let zh = zhluk(z * 1000, &bloky);
+            polohy.push(poloha);
+            poloha += zh.len() as u64;
+            zhluky.push(zh);
+        }
+        let mut obsah = hlavicka;
+        obsah.extend(spoj(&zhluky));
+        let body: Vec<_> = polohy.iter().enumerate().map(|(i, &p)| (i as u64 * 1000, 1, p)).collect();
+        obsah.extend(cues(&body));
+        spoj(&[ebml("matroska"), segment(&obsah)])
+    }
+
+    /// Stav OSD pre skúšky titulkov (ako v `kolo_osd`): stopy úlohy a stopy kontajnera navyše.
+    fn stav_osd_titulkov(film: &FilmS3, p: &Prehravanie) -> StavOsd {
+        let st = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA;
+        let mut udaje = udaje_osd(&film.uloha);
+        let pokryte: Vec<usize> =
+            udaje.titulky.iter().filter_map(|t| film.stopa_titulkov(p, Some(&t.id))).collect();
+        stopy_kontajnera_navyse(p.stopy(), &pokryte, &mut udaje.titulky);
+        StavOsd {
+            zvuk: udaje.zvuk_vybrany.and_then(|i| udaje.zvuk.get(i)).and_then(|z| z.prud),
+            osd: OsdS3::z_udajov(st, udaje),
+            vzhlad: Vzhlad {
+                tema: orchidea_vzhlad::tema::TEMY[0],
+                pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+                jazyk: orchidea_tv::texty::Jazyk::Sk,
+            },
+            zapnute: false,
+            titulky: None,
+            tit: TitulkyS3::nove(st),
+            tit_viditelne: false,
+            tit_nacitane: false,
+            tit_cas: None,
+            tit_zmena: None,
+            pgs_index: None,
+            rovina: None,
+            neodoslane: None,
+            dlh: None,
+            dlh_od: None,
+            zobrazenie_od: None,
+        }
+    }
+
+    /// Jadro prečíta kontajner (zo siete) až po čas `do_ms` obrazu – titulky po ceste sa odložia.
+    fn citaj_po(p: &mut Prehravanie, do_ms: i64) {
+        let od = Instant::now();
+        loop {
+            assert!(od.elapsed() < Duration::from_secs(20), "kontajner sa nečíta");
+            match p.dalsi_paket_videa() {
+                Ok(Some(pk)) => {
+                    let t = pk.pts_ns.unwrap_or(0) / 1_000_000;
+                    if t >= do_ms {
+                        return;
+                    }
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    /// Kolo titulkov v čase `ms` (pakety vnútornej stopy + titulky na rovine) – text na obrazovke.
+    fn titulky_v(film: &FilmS3, p: &mut Prehravanie, s: &mut StavOsd, posunov: u64, ms: u64) -> Vec<String> {
+        let h = film.hlasenie.borrow();
+        film.pakety_vnutornych(p, posunov, s, ms, &h);
+        drop(h);
+        let mut zmena = None;
+        film.kolo_titulkov(s, ms, &mut zmena);
+        s.tit.text_na_obrazovke()
+    }
+
+    /// **H193 (vlastník 10. 12.: „prehrávač musí vedieť prehrávať akýkoľvek typ titulkov priamo zo súboru – nič
+    /// neextrahovať“; 02, 17:55: server neodpovedal 20 s):** film MKV priamo (Range) – vložené titulky SubRip, ASS
+    /// a PGS idú z prehrávaného súboru bez servera (žiadny súbor od hostiteľa, `titulky_zdroj=subor`); stopa servera
+    /// `emb_…_<index>` = stopa súboru aj s obalom voľby zvuku (dve zvukové stopy zlúčené); prepnutie stopy hneď
+    /// (pakety prečítané pred voľbou zo zásoby); po posune sa titulky obnovia.
+    #[test]
+    fn h193_vlozene_titulky_mkv_zo_suboru_bez_servera() {
+        let port = server(mkv_s_titulkami());
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=0 dlzka_ms=6000 pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
+             S3_ZVUK index=1 jazyk=cze nazov=- kodek=flac kanaly=2 znaky=v\n\
+             S3_ZVUK index=2 jazyk=eng nazov=- kodek=flac kanaly=2 znaky=-\n\
+             S3_TITULKY id=emb_f_3 jazyk=cze nazov=- znaky=-\n\
+             S3_TITULKY id=emb_f_4 jazyk=slo nazov=- znaky=-\n\
+             S3_TITULKY id=emb_f_5 jazyk=eng nazov=- znaky=-\n\
+             S3_ADRESA http://127.0.0.1:{port}/api/v1/stream/1?uid=1&exp=9&sig=podpis\nS3_KONIEC\n"
+        );
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
+        // hostiteľ nič nepošle (server neodpovedá) – kanál súborov titulkov ostane prázdny
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let film = FilmS3::novy(u, std::sync::mpsc::channel().1, std::sync::mpsc::channel().1, rx).unwrap();
+        let k = film.otvor().unwrap();
+        let bez_zvuku = orchidea_media::r5::SchopnostiHdmi::default();
+        let mut p =
+            Prehravanie::otvor(k, &bez_zvuku, &orchidea_media::prehravanie::VolbyPrehravania::default())
+                .unwrap();
+        // obal voľby zvuku: [obraz, zvuk, titulky 3, 4, 5] → jadro 2, 3, 4
+        assert_eq!(p.stopy().len(), 5, "dve zvukové stopy zlúčené");
+        assert_eq!(film.stopa_titulkov(&p, Some("emb_f_3")), Some(2));
+        assert_eq!(film.stopa_titulkov(&p, Some("emb_f_4")), Some(3));
+        assert_eq!(film.stopa_titulkov(&p, Some("emb_f_5")), Some(4));
+        assert_eq!(film.stopa_titulkov(&p, Some("emb_f_1")), None, "zvuková stopa nie");
+        assert_eq!(film.stopa_titulkov(&p, Some("ext_9")), None, "externé idú od hostiteľa");
+        let mut s = stav_osd_titulkov(&film, &p);
+        assert_eq!(s.osd.stopy_titulkov().len(), 3, "stopy servera pokryté – žiadne „kontajner:“ navyše");
+        // zapnutie SubRip česky pri 0,5 s – zo súboru
+        citaj_po(&mut p, 400);
+        let zdroj = film.zvol_titulky(&mut p, &mut s, Some("emb_f_3".into()), "volba");
+        assert_eq!(zdroj, Some("subor"));
+        assert!(film.cakanie_suboru.get().is_none(), "nečaká sa na server");
+        assert_eq!(
+            riadok_zmeny_titulkov(500, s.zvuk, s.titulky.as_deref(), false, zdroj),
+            "S3_ZMENA poloha_ms=500 zvuk=1 titulky=emb_f_3 titulky_zdroj=subor"
+        );
+        assert!(titulky_v(&film, &mut p, &mut s, 0, 500).is_empty());
+        citaj_po(&mut p, 1300);
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 1300), ["Ahoj svet"], "titulok bez servera");
+        assert!(film.subor_titulkov.borrow().is_none(), "nič od hostiteľa");
+        assert!(film.prvy_titulok.get().is_none(), "čas do prvého titulku ohlásený");
+        // prepnutie na ASS slovensky pri 1,4 s – paket z 1,2 s už prečítaný (zásoba) → hneď
+        film.zvol_titulky(&mut p, &mut s, Some("emb_f_4".into()), "volba");
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 1400), ["Dobrý deň"], "ASS hneď po prepnutí");
+        assert!(titulky_v(&film, &mut p, &mut s, 0, 2300).is_empty(), "po konci udalosti nič");
+        // PGS anglicky – obrazové titulky zapnuté, segmenty zo súboru
+        citaj_po(&mut p, 1900);
+        film.zvol_titulky(&mut p, &mut s, Some("emb_f_5".into()), "volba");
+        citaj_po(&mut p, 2600);
+        titulky_v(&film, &mut p, &mut s, 0, 2100);
+        assert!(s.tit.pgs().is_some(), "PGS zo súboru");
+        assert!(
+            matches!(&film.vnutorne_titulky.borrow().as_ref().unwrap().obsah, ObsahTitulkov::Pgs(v) if v.len() == 2)
+        );
+        // späť SubRip a posun na 3,5 s: titulky sa obnovia z paketov po posune
+        film.zvol_titulky(&mut p, &mut s, Some("emb_f_3".into()), "volba");
+        p.posun(3_500_000_000, Posun::KlucovyPred).unwrap();
+        citaj_po(&mut p, 4300);
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 1, 4200), ["Druhý titulok"], "po posune");
+        // vypnuté
+        assert_eq!(film.zvol_titulky(&mut p, &mut s, None, "volba"), None);
+        assert!(titulky_v(&film, &mut p, &mut s, 1, 4300).is_empty());
+    }
+
+    /// **H193:** MP4 (`tx3g`, ISO/IEC 14496-17) z pamäte – textová stopa kontajnera so vzorkami s trvaním (prázdna
+    /// vzorka = medzera), id servera `emb_…_1`.
+    #[test]
+    fn h193_vlozene_titulky_mp4_tx3g() {
+        use mkv_skusobny::mp4::{StopaMp4, avc1, subor};
+        let tx3g = |t: &str| {
+            let mut v = (t.len() as u16).to_be_bytes().to_vec();
+            v.extend_from_slice(t.as_bytes());
+            v
+        };
+        let obraz: Vec<_> =
+            (0..75u32).map(|k| (nal_avcc(k % 25 == 0, k as u8), 40, 0, k % 25 == 0)).collect();
+        let text =
+            vec![(tx3g(""), 1000, 0, true), (tx3g("Titulok MP4"), 1500, 0, true), (tx3g(""), 500, 0, true)];
+        let mut d = subor(
+            &[
+                StopaMp4 {
+                    id: 1,
+                    video: true,
+                    mierka: 1000,
+                    vzorky: obraz,
+                    vzoriek_v_kusku: 5,
+                    uprava: None,
+                    zaznam: avc1(),
+                },
+                StopaMp4 {
+                    id: 2,
+                    video: false,
+                    mierka: 1000,
+                    vzorky: text,
+                    vzoriek_v_kusku: 1,
+                    uprava: None,
+                    zaznam: (*b"tx3g", vec![0u8; 46]),
+                },
+            ],
+            false,
+            false,
+            false,
+        );
+        // zapisovač pozná len obraz a zvuk – obsluha stopy textu (`hdlr` „sbtl“)
+        let i = d.windows(4).position(|w| w == b"soun").unwrap();
+        d[i..i + 4].copy_from_slice(b"sbtl");
+        let k = orchidea_media::kontajner::otvor(
+            orchidea_media::zdroj::PametovyZdroj::novy(d),
+            orchidea_media::limity::Limity::default(),
+        )
+        .unwrap();
+        assert_eq!(k.stopy()[1].kodek, orchidea_media::Kodek::TextUtf8);
+        let uloha = "S3_ULOHA verzia=1 hls=0 dlzka_ms=3000 pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
+                     S3_TITULKY id=emb_f_1 jazyk=cze nazov=- znaky=-\n\
+                     S3_ADRESA http://127.0.0.1:9/x\nS3_KONIEC\n";
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.as_bytes().to_vec())).unwrap();
+        let film = FilmS3::novy(
+            u,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+        )
+        .unwrap();
+        let bez_zvuku = orchidea_media::r5::SchopnostiHdmi::default();
+        let mut p =
+            Prehravanie::otvor(k, &bez_zvuku, &orchidea_media::prehravanie::VolbyPrehravania::default())
+                .unwrap();
+        let mut s = stav_osd_titulkov(&film, &p);
+        assert_eq!(film.zvol_titulky(&mut p, &mut s, Some("emb_f_1".into()), "start"), Some("subor"));
+        citaj_po(&mut p, 2000);
+        assert!(titulky_v(&film, &mut p, &mut s, 0, 900).is_empty());
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 1200), ["Titulok MP4"]);
+        assert!(titulky_v(&film, &mut p, &mut s, 0, 2600).is_empty(), "po trvaní vzorky nič");
+    }
+
+    fn stopa_tit(
+        id: &str,
+        jazyk: Option<&str>,
+        sdh: bool,
+        vynutene: bool,
+    ) -> orchidea_tv::s3::StopaTitulkovOsd {
+        orchidea_tv::s3::StopaTitulkovOsd {
+            id: id.into(),
+            nazov: None,
+            jazyk: jazyk.map(Into::into),
+            sdh,
+            vynutene,
+        }
+    }
+
+    /// **H193 (vlastník 10. 12. 17:57–18:03):** zvuk nie CZ/SK → plné CZ, inak SK, inak EN → jazyk zvuku (radšej
+    /// bez SDH); zvuk CZ/SK → len vynútené CZ, inak SK, inak nič; jazyk zvuku nevedno → nič sa nemení.
+    #[test]
+    fn h193_automatika_titulkov_k_zvuku() {
+        let stopy = [
+            stopa_tit("cz_sdh", Some("cze"), true, false),
+            stopa_tit("cz", Some("ces"), false, false),
+            stopa_tit("cz_n", Some("cze"), false, true),
+            stopa_tit("sk", Some("slk"), false, false),
+            stopa_tit("sk_n", Some("slo"), false, true),
+            stopa_tit("en", Some("eng"), false, false),
+            stopa_tit("fr", Some("fre"), false, false),
+        ];
+        let id = |j: Option<&str>, st: &[orchidea_tv::s3::StopaTitulkovOsd]| titulky_k_zvuku(j, st);
+        assert_eq!(id(Some("eng"), &stopy), Some(Some("cz".into())), "cudzí zvuk → plné CZ bez SDH");
+        assert_eq!(id(Some("fre"), &stopy[3..]), Some(Some("sk".into())), "bez CZ → SK");
+        assert_eq!(id(Some("fre"), &stopy[5..]), Some(Some("en".into())), "bez CZ/SK → EN");
+        assert_eq!(id(Some("fre"), &stopy[6..]), Some(Some("fr".into())), "potom jazyk zvuku");
+        assert_eq!(id(Some("cze"), &stopy), Some(Some("cz_n".into())), "CZ zvuk → len vynútené CZ");
+        assert_eq!(id(Some("slk"), &stopy), Some(Some("sk_n".into())), "SK zvuk → vynútené SK");
+        assert_eq!(id(Some("cs"), &stopy[3..]), Some(Some("sk_n".into())), "CZ zvuk bez vynútených CZ → SK");
+        assert_eq!(id(Some("cs"), &stopy[..2]), Some(None), "bez vynútených → vypnuté");
+        assert_eq!(id(Some("ger"), &stopy[..1]), Some(Some("cz_sdh".into())), "SDH, keď iné CZ nie sú");
+        assert_eq!(id(None, &stopy), None, "jazyk zvuku nevedno");
+        assert_eq!(id(Some("und"), &stopy), None);
+    }
+
+    /// **H193:** zmena zvuku počas filmu: anglický → hneď plné CZ (zo súboru) a značka v OSD; český → len vynútené
+    /// CZ (externé – súbor od hostiteľa: „Titulky sa pripravujú…“, voľba ostáva, kým súbor nepríde); ručná voľba
+    /// platí do ďalšej zmeny zvuku.
+    #[test]
+    fn h193_automatika_pri_zmene_zvuku_a_externe_so_zdrzanim() {
+        let port = server(mkv_s_titulkami());
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=0 dlzka_ms=6000 pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
+             S3_ZVUK index=1 jazyk=cze nazov=- kodek=flac kanaly=2 znaky=v\n\
+             S3_ZVUK index=2 jazyk=eng nazov=- kodek=flac kanaly=2 znaky=-\n\
+             S3_TITULKY id=emb_f_3 jazyk=cze nazov=- znaky=-\n\
+             S3_TITULKY id=ext_9 jazyk=cze nazov=- znaky=n\n\
+             S3_TITULKY id=emb_f_5 jazyk=eng nazov=- znaky=-\n\
+             S3_ADRESA http://127.0.0.1:{port}/api/v1/stream/1?uid=1&exp=9&sig=podpis\nS3_KONIEC\n"
+        );
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let film = FilmS3::novy(u, std::sync::mpsc::channel().1, std::sync::mpsc::channel().1, rx).unwrap();
+        let k = film.otvor().unwrap();
+        let bez_zvuku = orchidea_media::r5::SchopnostiHdmi::default();
+        let mut p =
+            Prehravanie::otvor(k, &bez_zvuku, &orchidea_media::prehravanie::VolbyPrehravania::default())
+                .unwrap();
+        let mut s = stav_osd_titulkov(&film, &p);
+        // ASS slovensky (stopa súboru navyše, `kontajner:3`) ponúknutá v OSD
+        assert!(s.osd.stopy_titulkov().iter().any(|t| t.id == "kontajner:3"));
+        citaj_po(&mut p, 1300);
+        // zvuk → anglický: hneď plné CZ zo súboru
+        s.zvuk = Some(2);
+        film.titulky_po_zmene_zvuku(&mut p, &mut s);
+        assert_eq!(s.titulky.as_deref(), Some("emb_f_3"));
+        assert_eq!(film.zdroj_titulkov(&s), Some("subor"));
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 1300), ["Ahoj svet"]);
+        // ručná voľba (ASS) ostáva, kým sa zvuk nezmení
+        film.zvol_titulky(&mut p, &mut s, Some("kontajner:3".into()), "volba");
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 1400), ["Dobrý deň"]);
+        // zvuk → český: len vynútené CZ (externé) – čaká sa na súbor s hlásením
+        s.zvuk = Some(1);
+        film.titulky_po_zmene_zvuku(&mut p, &mut s);
+        assert_eq!(s.titulky.as_deref(), Some("ext_9"));
+        assert_eq!(film.zdroj_titulkov(&s), Some("server"));
+        assert!(film.cakanie_suboru.get().is_some());
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 1500), ["Titulky sa pripravujú…"]);
+        assert_eq!(s.titulky.as_deref(), Some("ext_9"), "voľba ostáva zapnutá");
+        // súbor prišiel neskôr (server meškal) – hlásenie preč, titulky zo súboru
+        let srt = b"1\n00:00:01,000 --> 00:00:03,000\nVynutene\n";
+        tx.send(SuborTitulkov { id: "ext_9".into(), obsah: obsah_suboru(srt).unwrap() }).unwrap();
+        film.prijmi_subory_titulkov(Some(&mut s));
+        assert!(film.cakanie_suboru.get().is_none());
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 1600), ["Vynutene"]);
+        // hlásenie najviac 45 s – potom zmizne, voľba ostáva
+        film.zvol_titulky(&mut p, &mut s, Some("ext_8".into()), "volba");
+        film.cakanie_suboru.set(Instant::now().checked_sub(HLASENIE_TITULKOV));
+        assert!(titulky_v(&film, &mut p, &mut s, 0, 1700).is_empty());
+        assert_eq!(s.titulky.as_deref(), Some("ext_8"));
+    }
+
+    /// **H193:** index stopy pre jadro pri obale voľby zvuku (zvukové stopy zlúčené do jednej na mieste prvej) a id
+    /// vloženej stopy servera.
+    #[test]
+    fn h193_index_jadra_a_id_vlozenej() {
+        assert_eq!(index_jadra(3, &[]), Some(3));
+        assert_eq!(index_jadra(3, &[1, 2]), Some(2));
+        assert_eq!(index_jadra(0, &[1, 2]), Some(0));
+        assert_eq!(index_jadra(5, &[1, 3]), Some(4));
+        assert_eq!(index_jadra(2, &[1, 3]), Some(2));
+        assert_eq!(index_jadra(1, &[1, 3]), None);
+        assert_eq!(index_prudu_vlozenych("emb_01a2_3"), Some(3));
+        assert_eq!(index_prudu_vlozenych("emb_3"), None);
+        assert_eq!(index_prudu_vlozenych("ext_3"), None);
+        assert_eq!(
+            riadok_zmeny_titulkov(5, Some(1), Some("kontajner:2"), true, Some("subor")),
+            "S3_ZMENA poloha_ms=5 zvuk=1 titulky=- prehravac=1"
+        );
+        assert_eq!(
+            riadok_zmeny_titulkov(5, None, Some("emb_a_4"), false, Some("server")),
+            "S3_ZMENA poloha_ms=5 zvuk=- titulky=emb_a_4 titulky_zdroj=server"
+        );
+    }
+
+    /// **H199 (kontrola H197 D1):** MKV [H264, FLAC cze, VobSub cze, SubRip cze] – VobSub prehrávač nevie dekódovať.
+    fn mkv_vobsub_a_srt() -> Vec<u8> {
+        use mkv_skusobny::*;
+        let avcc = vec![1u8, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 4, 0x67, 0x64, 0, 0x28, 1, 0, 3, 0x68, 0xEE, 0x3C];
+        let hlavicka = spoj(&[
+            info(1_000_000, 2000.0),
+            stopy(&[
+                stopa(1, 1, "V_MPEG4/ISO/AVC", &[prvok(0x63A2, &avcc), video(320, 240)]),
+                stopa(2, 2, "A_FLAC", &[zvuk(48000.0, 2), text(0x22B59C, "cze")]),
+                stopa(3, 0x11, "S_VOBSUB", &[text(0x22B59C, "cze")]),
+                stopa(4, 0x11, "S_TEXT/UTF8", &[text(0x22B59C, "cze")]),
+            ]),
+        ]);
+        let mut zhluky = Vec::new();
+        let mut polohy = Vec::new();
+        let mut poloha = hlavicka.len() as u64;
+        for z in 0..2u64 {
+            let mut bloky = Vec::new();
+            for k in 0..25i64 {
+                let t = (k * 40) as i16;
+                bloky.push(simple(1, t, k == 0, &nal_avcc(k == 0, (z * 25 + k as u64) as u8)));
+                bloky.push(simple(2, t, true, &[0xC5, k as u8]));
+                if z == 0 && k == 10 {
+                    bloky.push(blok_s_trvanim(4, t, 1500, "Plné titulky".as_bytes()));
+                }
+            }
+            let zh = zhluk(z * 1000, &bloky);
+            polohy.push(poloha);
+            poloha += zh.len() as u64;
+            zhluky.push(zh);
+        }
+        let mut obsah = hlavicka;
+        obsah.extend(spoj(&zhluky));
+        let body: Vec<_> = polohy.iter().enumerate().map(|(i, &p)| (i as u64 * 1000, 1, p)).collect();
+        obsah.extend(cues(&body));
+        spoj(&[ebml("matroska"), segment(&obsah)])
+    }
+
+    /// **H199 (kontrola H197 D1):** stopa servera `emb_…_<n>` sedí na VobSub v jazyku plánu, ktorú prehrávač nevie
+    /// dekódovať → titulky od servera (`titulky_zdroj=server`), nie potichu SubRip v tom istom jazyku (vynútené
+    /// VobSub by sa ukázali ako plné SubRip). Index mimo stôp ani zvuková stopa nič nerozbijú.
+    #[test]
+    fn h199_vobsub_a_srt_rovnaky_jazyk() {
+        let port = server(mkv_vobsub_a_srt());
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=0 dlzka_ms=2000 pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
+             S3_ZVUK index=1 jazyk=cze nazov=- kodek=flac kanaly=2 znaky=v\n\
+             S3_TITULKY id=emb_f_2 jazyk=cze nazov=- znaky=n\n\
+             S3_TITULKY id=emb_f_3 jazyk=cze nazov=- znaky=-\n\
+             S3_ADRESA http://127.0.0.1:{port}/api/v1/stream/1?uid=1&exp=9&sig=podpis\nS3_KONIEC\n"
+        );
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let film = FilmS3::novy(u, std::sync::mpsc::channel().1, std::sync::mpsc::channel().1, rx).unwrap();
+        let k = film.otvor().unwrap();
+        let bez_zvuku = orchidea_media::r5::SchopnostiHdmi::default();
+        let mut p =
+            Prehravanie::otvor(k, &bez_zvuku, &orchidea_media::prehravanie::VolbyPrehravania::default())
+                .unwrap();
+        assert_eq!(p.stopy().len(), 4);
+        assert_eq!(p.stopy()[2].kodek, orchidea_media::Kodek::VobSub);
+        assert_eq!(film.stopa_titulkov(&p, Some("emb_f_2")), None, "VobSub bez dekodéra – od servera");
+        assert_eq!(film.stopa_titulkov(&p, Some("emb_f_3")), Some(3), "SubRip zo súboru");
+        assert_eq!(film.stopa_titulkov(&p, Some("emb_f_1")), None, "zvuková stopa nie");
+        assert_eq!(
+            film.stopa_titulkov(&p, Some("emb_f_9")),
+            None,
+            "index mimo stôp (jediná CZ by bola SubRip, ale tá má vlastnú stopu servera)"
+        );
+        let mut s = stav_osd_titulkov(&film, &p);
+        citaj_po(&mut p, 300);
+        assert_eq!(film.zvol_titulky(&mut p, &mut s, Some("emb_f_2".into()), "volba"), Some("server"));
+        assert!(film.vnutorne_titulky.borrow().is_none(), "nič zo súboru");
+        assert!(film.cakanie_suboru.get().is_some(), "čaká sa na súbor servera");
+        assert_eq!(film.zvol_titulky(&mut p, &mut s, Some("emb_f_3".into()), "volba"), Some("subor"));
+        citaj_po(&mut p, 600);
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 600), ["Plné titulky"]);
+    }
+
+    /// **H199 (kontrola H197 D3):** OK v zozname zvuku na tej istej stope nič nemení – titulky zvolené ručne
+    /// ostávajú, žiadny riadok `S3_ZMENA` (hostiteľ nový plán nežiada); zmena zvuku automatiku spustí.
+    #[test]
+    fn h199_ok_na_tom_istom_zvuku_nemeni_titulky() {
+        let port = server(mkv_s_titulkami());
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=0 dlzka_ms=6000 pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
+             S3_ZVUK index=1 jazyk=cze nazov=- kodek=flac kanaly=2 znaky=v\n\
+             S3_ZVUK index=2 jazyk=eng nazov=- kodek=flac kanaly=2 znaky=-\n\
+             S3_TITULKY id=emb_f_3 jazyk=cze nazov=- znaky=-\n\
+             S3_TITULKY id=emb_f_5 jazyk=eng nazov=- znaky=-\n\
+             S3_ADRESA http://127.0.0.1:{port}/api/v1/stream/1?uid=1&exp=9&sig=podpis\nS3_KONIEC\n"
+        );
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
+        let h = HlasenieS3::z_ulohy(&u);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let film = FilmS3::novy(u, std::sync::mpsc::channel().1, std::sync::mpsc::channel().1, rx).unwrap();
+        let k = film.otvor().unwrap();
+        let bez_zvuku = orchidea_media::r5::SchopnostiHdmi::default();
+        let mut p =
+            Prehravanie::otvor(k, &bez_zvuku, &orchidea_media::prehravanie::VolbyPrehravania::default())
+                .unwrap();
+        let mut s = stav_osd_titulkov(&film, &p);
+        citaj_po(&mut p, 1300);
+        assert_eq!(s.zvuk, Some(1));
+        // český zvuk, vlastník ručne zapne plné CZ titulky
+        film.zvol_titulky(&mut p, &mut s, Some("emb_f_3".into()), "volba");
+        // OK na tej istej českej stope (pozrieť druh zvuku): nič sa nemení
+        assert_eq!(film.zmena_zvuku(&mut p, &mut s, Some(1), &h, 1300), None);
+        assert_eq!(s.titulky.as_deref(), Some("emb_f_3"), "ručná voľba ostáva");
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 1300), ["Ahoj svet"]);
+        // zmena na anglický zvuk: automatika (plné CZ) a riadok pre hostiteľa
+        let r = film.zmena_zvuku(&mut p, &mut s, Some(2), &h, 1300).expect("zmena zvuku");
+        assert!(r.starts_with("S3_ZMENA poloha_ms=1300 zvuk=2 titulky=emb_f_3"), "{r}");
+        assert_eq!(s.zvuk, Some(2));
+        // späť na český: len vynútené CZ – žiadne nie sú → vypnuté
+        let r = film.zmena_zvuku(&mut p, &mut s, Some(1), &h, 1300).expect("zmena zvuku");
+        assert!(r.starts_with("S3_ZMENA poloha_ms=1300 zvuk=1 titulky=-"), "{r}");
+        assert_eq!(s.titulky, None);
+    }
+
+    /// **H199 (kontrola H197 d3):** stopy kontajnera navyše – vynútené a SDH najprv podľa príznakov kontajnera
+    /// (Matroska `FlagForced`, `FlagHearingImpaired`), meno len ako záloha.
+    #[test]
+    fn h199_vynutene_a_sdh_podla_priznakov_kontajnera() {
+        use orchidea_media::{Kodek, Stopa};
+        let zl = orchidea_media::cas::zakladna_90k();
+        let titulky = |vynutena: bool, nepocujuci: bool, meno: Option<&str>| {
+            let mut t = Stopa::nova(2, Kodek::TextUtf8, zl);
+            t.druh = orchidea_media::DruhStopy::Titulky;
+            (t.vynutena, t.pre_nepocujucich, t.meno) = (vynutena, nepocujuci, meno.map(str::to_string));
+            t
+        };
+        let stopy = vec![
+            Stopa::nova(1, Kodek::Hevc, zl),
+            titulky(true, false, None),
+            titulky(false, true, Some("Čeština")),
+            titulky(false, false, Some("Forced")),
+            titulky(false, false, None),
+        ];
+        let mut t = Vec::new();
+        stopy_kontajnera_navyse(&stopy, &[], &mut t);
+        let v: Vec<(bool, bool)> = t.iter().map(|x| (x.vynutene, x.sdh)).collect();
+        assert_eq!(v, [(true, false), (false, true), (true, false), (false, false)]);
     }
 }
