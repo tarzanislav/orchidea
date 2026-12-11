@@ -29,6 +29,10 @@
 //! - **Rozpísané číslo stanice nad obrazom** (I4, návrh F): riadky `PRUD_CISLO` od hostiteľa ([`lyra_prud::cislo_z_riadku`])
 //!   → panel C `tv::iptv::CisloStanice` v rovine OSD ([`OsdCisla`]); prekreslí sa len pri zmene, skrytie rovinu
 //!   vypne. Bez obrazovky (rádio) kreslí zoznam staníc hostiteľ.
+//! - **H202 – panel stanice po prepnutí** (vlastník 10. 12. 19:59: „na chvíľu číslo a názov stanice, zladiť s logom“):
+//!   hostiteľ po každom spustení a prepnutí stanice pošle `PRUD_STANICA <číslo> <dĺžka>` a za ním telo (meno,
+//!   relácia, logo – [`zapis_panel_stanice`]); prehrávač ukáže panel `tv::iptv::PanelStanice` na mieste čísla
+//!   a skryje ho [`STANICA_OSD`] po prvej snímke stanice (len výrez panela, žiadne celé prekreslenie).
 //! - **H85 – kreslenie roviny OSD (`RovinaArgb`, ako S3 od H84):** trvalá pamäť roviny od prvého kola s obrazovkou
 //!   (aj medzi stanicami), prekreslí sa len zmenený výrez (panel čísla stanice, panel zvuku) a do KMS ide len ten
 //!   výrez – v slučke žiadna nová pamäť. Čas kola hostiteľa (OSD, ICY, zvuk) je v `FILM_TEPLO … osd_ms=` (H81).
@@ -43,7 +47,7 @@ use lyra_prud::{
 };
 use orchidea_media::kontajner::Kontajner;
 use orchidea_media::prehravanie::Prehravanie;
-use orchidea_tv::iptv::{CisloStanice, RozpisaneCislo};
+use orchidea_tv::iptv::{CisloStanice, PanelStanice, RozpisaneCislo};
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::navigacia::Obdlznik;
 use orchidea_tv::s3::RovinaArgb;
@@ -273,10 +277,190 @@ pub struct OsdCisla {
     rovina: Option<RovinaArgb>,
     /// H85: výrez nakreslený do roviny, ktorý ešte nešiel do KMS (rovina bola vypnutá) – pošle sa pri zapnutí
     neodoslane: Option<(u32, u32, u32, u32)>,
+    /// **H202:** nový panel stanice čakajúci na kolo; kedy prišiel na obrazovku a od kedy stanica ukazuje obraz
+    stanica_nova: Option<PanelStanice>,
+    stanica_prisla: Option<Instant>,
+    stanica_obraz: Option<Instant>,
 }
 
 /// H80: ako dlho je správa o zvuku nad obrazom.
 pub const ZVUK_OSD: Duration = Duration::from_secs(3);
+
+/// **H202:** ako dlho je panel stanice nad obrazom – od prvej zobrazenej snímky stanice (vlastník: „na chvíľu“,
+/// ~3 s ako v iných programoch IPTV).
+pub const STANICA_OSD: Duration = Duration::from_secs(3);
+
+/// **H202:** panel stanice zmizne najneskôr takto dlho po príchode, aj keď stanica obraz neukázala (rádio, chyba).
+pub const STANICA_OSD_NAJDLHSIE: Duration = Duration::from_secs(12);
+
+/// **H202 (vlastník 10. 12. 20:03, stanica 23 vysiela len niekedy – server odpovie HTTP 400): obrazovku drží
+/// hostiteľ, kým stanica nie je otvorená.** Hostiteľ (zoznam staníc IPTV) spustí prehrávač s touto premennou
+/// prostredia a obrazovku (zoznam staníc) si nechá. Prehrávač si ju vypýta riadkom [`RIADOK_ZIADOST_OBRAZOVKY`] až
+/// pred prvým otvorením KMS (stanica otvorená, má obraz); hostiteľ ju pustí a odpovie [`RIADOK_OBRAZOVKA_VOLNA`].
+/// Stanica, ktorá sa neotvorí (nevysiela, server odmietol), tak obrazovku vôbec nezoberie – zoznam ostane a ukáže
+/// hlásenie, bez čiernej a bez nového nastavenia režimu televízora.
+pub const PREMENNA_OBRAZOVKY: &str = "KLIC_OBRAZOVKU_DRZI_HOSTITEL";
+/// H202: prehrávač žiada obrazovku (pred prvým otvorením KMS).
+pub const RIADOK_ZIADOST_OBRAZOVKY: &str = "PRUD_OBRAZOVKA";
+/// H202: hostiteľ obrazovku pustil.
+pub const RIADOK_OBRAZOVKA_VOLNA: &str = "PRUD_OBRAZOVKA_VOLNA";
+/// **H205 d2:** hostiteľ obrazovku nepustí (Stop, Späť alebo Domov počas otvárania) – prehrávač skončí bez karty.
+pub const RIADOK_OBRAZOVKA_NIE: &str = "PRUD_OBRAZOVKA_NIE";
+/// **H205 D1:** text chyby, keď hostiteľ obrazovku nepustil ani po [`CAKANIE_NA_OBRAZOVKU`] – hostiteľ podľa neho
+/// ukáže hlásenie (kartu prehrávač naslepo neotvára: pri držanej karte by jadro režim nedovolilo).
+pub const CHYBA_OBRAZOVKY: &str = "obrazovku nepustil zoznam staníc";
+/// H202, **H205 D1:** najdlhšie čakanie na odpoveď hostiteľa; potom stanica skončí chybou [`CHYBA_OBRAZOVKY`].
+const CAKANIE_NA_OBRAZOVKU: Duration = Duration::from_secs(10);
+/// **H205 D1:** žiadosť sa zopakuje, kým hostiteľ neodpovie (riadok sa mohol stratiť za kreslením zoznamu).
+const OPAKOVANIE_ZIADOSTI: Duration = Duration::from_secs(1);
+/// H205 D1: ako často sa pri čakaní pozrie Stop a ďalšia stanica.
+const KOLO_CAKANIA: Duration = Duration::from_millis(100);
+/// H202: po odpovedi hostiteľa krátka rezerva pred otvorením karty (2–3 snímky pri 50/60 Hz).
+const PO_ODOVZDANI_OBRAZOVKY: Duration = Duration::from_millis(50);
+
+/// H202: odpovede hostiteľa na žiadosť o obrazovku (len pri [`PREMENNA_OBRAZOVKY`]): `true` = pustil, `false` = nie.
+static OBRAZOVKA_HOSTITELA: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Receiver<bool>>> =
+    std::sync::OnceLock::new();
+
+/// H202: hostiteľ drží obrazovku (prehrávač si ju vypýta) – kanál odpovedí z čítania vstupu.
+pub fn obrazovka_hostitela(odpovede: std::sync::mpsc::Receiver<bool>) {
+    let _ = OBRAZOVKA_HOSTITELA.set(std::sync::Mutex::new(odpovede));
+}
+
+/// H202: drží obrazovku hostiteľ (kým si ju prehrávač nevypýta)?
+pub fn obrazovku_drzi_hostitel() -> bool {
+    OBRAZOVKA_HOSTITELA.get().is_some()
+}
+
+/// H202: odpoveď hostiteľa z riadku vstupu (`Some(true)` = pustil, `Some(false)` = nie, `None` = iný riadok).
+pub fn odpoved_obrazovky(r: &str) -> Option<bool> {
+    match r {
+        RIADOK_OBRAZOVKA_VOLNA => Some(true),
+        RIADOK_OBRAZOVKA_NIE => Some(false),
+        _ => None,
+    }
+}
+
+/// **H202:** pred prvým otvorením KMS – ak obrazovku drží hostiteľ, vypýtať si ju a počkať na odpoveď; inak nič.
+/// **H205 D1:** `prerusit` (Stop, ďalšia stanica) sa pozerá počas čakania; bez odpovede sa kartu neotvára naslepo
+/// – chyba [`CHYBA_OBRAZOVKY`].
+pub fn vypytaj_obrazovku(hlas: &dyn Fn(&str), prerusit: &mut dyn FnMut() -> bool) -> Result<(), String> {
+    let Some(rx) = OBRAZOVKA_HOSTITELA.get() else { return Ok(()) };
+    let rx = rx.lock().unwrap_or_else(|e| e.into_inner());
+    vypytaj_obrazovku_z(&rx, hlas, prerusit, CAKANIE_NA_OBRAZOVKU, OPAKOVANIE_ZIADOSTI)
+}
+
+/// **H205 d1:** ako [`vypytaj_obrazovku`] s kanálom odpovedí a časmi (skúšky bez globálneho stavu). Stará odpoveď
+/// sa zahodí; žiadosť sa zopakuje po `opakovat`; `Disconnected` (hostiteľ preč) = hneď ďalej.
+pub fn vypytaj_obrazovku_z(
+    rx: &std::sync::mpsc::Receiver<bool>,
+    hlas: &dyn Fn(&str),
+    prerusit: &mut dyn FnMut() -> bool,
+    najviac: Duration,
+    opakovat: Duration,
+) -> Result<(), String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    while rx.try_recv().is_ok() {}
+    let od = Instant::now();
+    let mut ziadost = od;
+    hlas(RIADOK_ZIADOST_OBRAZOVKY);
+    let vysledok = loop {
+        match rx.recv_timeout(KOLO_CAKANIA.min(najviac)) {
+            Ok(true) => {
+                // [H] posledná zmena obrazu hostiteľa môže v jadre ešte čakať na zatemňovací interval
+                std::thread::sleep(PO_ODOVZDANI_OBRAZOVKY);
+                break Ok("");
+            }
+            Ok(false) => break Err(PRERUSENE.to_string()),
+            Err(RecvTimeoutError::Disconnected) => break Ok(" (hostiteľ neodpovedal)"),
+            Err(RecvTimeoutError::Timeout) => {
+                if prerusit() {
+                    break Err(PRERUSENE.to_string());
+                }
+                if od.elapsed() >= najviac {
+                    break Err(format!("{CHYBA_OBRAZOVKY} ani po {} s", najviac.as_secs()));
+                }
+                if ziadost.elapsed() >= opakovat {
+                    ziadost = Instant::now();
+                    hlas(RIADOK_ZIADOST_OBRAZOVKY);
+                }
+            }
+        }
+    };
+    let ms = od.elapsed().as_millis();
+    match &vysledok {
+        Ok(pozn) => hlas(&format!("IPTV: obrazovka od zoznamu staníc po {ms} ms{pozn}")),
+        Err(e) => hlas(&format!("IPTV: obrazovka od zoznamu staníc nie (po {ms} ms) – {e}")),
+    }
+    vysledok.map(|_| ())
+}
+
+/// H202: začiatok riadku s panelom stanice.
+pub const RIADOK_STANICE: &str = "PRUD_STANICA";
+
+/// H202: najdlhšie telo panela stanice (meno, relácia a logo najviac `LOGO_PANELA` – ~33 kB).
+const NAJVIAC_TELA_STANICE: usize = 1 << 16;
+
+/// H202: text do riadku tela – bez riadiacich znakov (koniec riadku by rozdelil telo).
+fn cisty_text(t: &str) -> String {
+    t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string()
+}
+
+/// **H202:** panel stanice pre prehrávač: riadok `PRUD_STANICA <číslo> <dĺžka tela>` a telo – meno, relácia
+/// (prázdny riadok = nie je), `<šírka> <výška>` loga (0 0 = bez loga) a body loga ARGB (u32 little-endian).
+pub fn zapis_panel_stanice(w: &mut dyn std::io::Write, p: &PanelStanice) -> std::io::Result<()> {
+    let mut telo = Vec::new();
+    telo.extend_from_slice(cisty_text(&p.meno).as_bytes());
+    telo.push(b'\n');
+    telo.extend_from_slice(p.relacia.as_deref().map(cisty_text).unwrap_or_default().as_bytes());
+    telo.push(b'\n');
+    let logo = p.logo.as_ref().filter(|l| l.w > 0 && l.h > 0 && l.body.len() == l.w * l.h);
+    match logo {
+        Some(l) if 16 + l.body.len() * 4 + telo.len() <= NAJVIAC_TELA_STANICE => {
+            telo.extend_from_slice(format!("{} {}\n", l.w, l.h).as_bytes());
+            for b in &l.body {
+                telo.extend_from_slice(&b.to_le_bytes());
+            }
+        }
+        _ => telo.extend_from_slice(b"0 0\n"),
+    }
+    writeln!(w, "{RIADOK_STANICE} {} {}", p.cislo, telo.len())?;
+    w.write_all(&telo)?;
+    w.flush()
+}
+
+/// **H202:** hlavička panela stanice: (číslo, dĺžka tela); `None` = iný alebo chybný riadok.
+/// **H205 d3:** dĺžka tela sa vráti aj nad [`NAJVIAC_TELA_STANICE`] – čítanie vstupu také telo prečíta a zahodí
+/// ([`telo_panela_v_limite`]), aby sa jeho bajty nečítali ako príkazy.
+pub fn hlavicka_panela(r: &str) -> Option<(u32, usize)> {
+    let mut c = r.strip_prefix(RIADOK_STANICE)?.split_whitespace();
+    let cislo = c.next()?.parse().ok()?;
+    let dlzka: usize = c.next()?.parse().ok()?;
+    c.next().is_none().then_some((cislo, dlzka))
+}
+
+/// H205 d3: telo panela s touto dĺžkou sa smie načítať do pamäte (inak sa prečíta a zahodí).
+pub fn telo_panela_v_limite(dlzka: usize) -> bool {
+    dlzka <= NAJVIAC_TELA_STANICE
+}
+
+/// **H202:** panel stanice z tela (opak [`zapis_panel_stanice`]); chybné logo = panel bez loga.
+pub fn panel_z_tela(cislo: u32, telo: &[u8]) -> Option<PanelStanice> {
+    let mut casti = telo.splitn(4, |&b| b == b'\n');
+    let meno = cisty_text(&String::from_utf8_lossy(casti.next()?));
+    let relacia = cisty_text(&String::from_utf8_lossy(casti.next()?));
+    let rozmer = String::from_utf8_lossy(casti.next()?).to_string();
+    let body = casti.next().unwrap_or_default();
+    let mut r = rozmer.split_whitespace().map(|x| x.parse::<usize>().ok());
+    let logo = match (r.next().flatten(), r.next().flatten()) {
+        (Some(w), Some(h)) if w > 0 && h > 0 && w <= 1024 && h <= 1024 && body.len() == w * h * 4 => {
+            let body = body.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            Some(orchidea_tv::s3::Plagat { body, w, h })
+        }
+        _ => None,
+    };
+    Some(PanelStanice { cislo, meno, relacia: (!relacia.is_empty()).then_some(relacia), logo })
+}
 
 /// H80: meno jazyka v ňom samom (rovnaké v každom jazyku obrazovky), inak meno vydania, inak kód.
 pub fn meno_jazyka(v: &lyra_prud::ZvukoveVydanie) -> String {
@@ -372,6 +556,31 @@ impl OsdCisla {
             zvuk_novy: None,
             rovina: None,
             neodoslane: None,
+            stanica_nova: None,
+            stanica_prisla: None,
+            stanica_obraz: None,
+        }
+    }
+
+    /// **H202:** panel stanice po prepnutí (nakreslí ho najbližšie kolo; zmizne [`STANICA_OSD`] po prvej snímke).
+    pub fn stanica(&mut self, p: PanelStanice) {
+        self.stanica_nova = Some(p);
+    }
+
+    /// **H202:** začína ďalšia stanica – čas panela sa ráta od jej prvej snímky (nie od predošlej).
+    pub fn nova_stanica(&mut self) {
+        self.stanica_obraz = None;
+    }
+
+    /// **H202:** čaká panel stanice na prvú snímku (hostiteľ potom zavolá [`OsdCisla::obraz_bezi`])?
+    pub fn caka_na_obraz(&self) -> bool {
+        self.stanica_obraz.is_none() && (self.stanica_nova.is_some() || self.cislo.stanica().is_some())
+    }
+
+    /// **H202:** stanica ukazuje obraz – od teraz beží čas panela stanice.
+    pub fn obraz_bezi(&mut self, teraz: Instant) {
+        if self.stanica_obraz.is_none() {
+            self.stanica_obraz = Some(teraz);
         }
     }
 
@@ -402,13 +611,39 @@ impl OsdCisla {
         if let Some(o) = nove.and_then(|c| self.cislo.nastav(c.map(rozpisane))) {
             zjednot(&mut zmena, o);
         }
+        // H202: panel stanice – nový, alebo preč po `STANICA_OSD` od prvej snímky (najneskôr po
+        // `STANICA_OSD_NAJDLHSIE` od príchodu)
+        if let Some(p) = self.stanica_nova.take() {
+            self.stanica_prisla = Some(teraz);
+            // stanica už ukazuje obraz (☰ – obľúbená): čas panela od teraz; pri prepnutí ho ďalšia stanica spustí
+            // znova od svojej prvej snímky (`nova_stanica`)
+            if self.stanica_obraz.is_some() {
+                self.stanica_obraz = Some(teraz);
+            }
+            if let Some(o) = self.cislo.nastav_stanicu(Some(p)) {
+                zjednot(&mut zmena, o);
+            }
+        } else if self.cislo.stanica().is_some() {
+            let po_obraze =
+                self.stanica_obraz.is_some_and(|od| teraz.saturating_duration_since(od) >= STANICA_OSD);
+            let najdlhsie = self
+                .stanica_prisla
+                .is_none_or(|od| teraz.saturating_duration_since(od) >= STANICA_OSD_NAJDLHSIE);
+            if po_obraze || najdlhsie {
+                // pod rozpísaným číslom sa nekreslí (`None`) – oblasť zmení až číslo
+                if let Some(o) = self.cislo.nastav_stanicu(None) {
+                    zjednot(&mut zmena, o);
+                }
+                self.stanica_prisla = None;
+            }
+        }
         zmena
     }
 
     /// H85: oblasť všetkého, čo je práve nad obrazom (panel čísla a panel zvuku), v bodoch návrhu.
     fn oblast_panelov(&self) -> Option<Obdlznik> {
-        let st = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA;
-        let mut o = orchidea_tv::iptv::cislo::oblast(&st, self.cislo.cislo());
+        // H202: rozpísané číslo alebo panel stanice
+        let mut o = self.cislo.oblast();
         if let Some((t, _)) = &self.zvuk {
             zjednot(&mut o, oblast_zvuku(t));
         }
@@ -443,6 +678,9 @@ impl OsdCisla {
             self.zapnute = false;
             self.zvuk = None;
             self.zvuk_novy = None;
+            // H202: panel stanice bez obrazovky nie (rádio – zoznam staníc kreslí hostiteľ)
+            self.stanica_nova = None;
+            self.cislo.nastav_stanicu(None);
             // H85: bez obrazovky ani pamäť roviny; s obrazovkou vznikne nová a nakreslí sa do nej, čo práve je
             self.rovina = None;
             self.neodoslane = None;
@@ -478,7 +716,8 @@ impl OsdCisla {
         if !kms.osd_mozne() {
             return;
         }
-        if self.cislo.cislo().is_none() && self.zvuk.is_none() {
+        // H202: nič nad obrazom (ani panel stanice) – rovina preč
+        if self.cislo.oblast().is_none() && self.zvuk.is_none() {
             if self.zapnute {
                 if let Err(e) = kms.skry_osd() {
                     println!("FILM_UPOZORNENIE OSD: {e}"); // H51b: stanica hrá ďalej bez čísla nad obrazom
@@ -785,5 +1024,158 @@ mod skusky {
             osd.prekresli(&mut nova, o).expect("výrez");
             porovnaj(&osd, &nova, "nová rovina");
         }
+    }
+
+    /// **H205 d1:** protokol odovzdania obrazovky (prehrávač): odpoveď, stará odpoveď sa zahodí, opakovaná žiadosť,
+    /// Stop počas čakania, hostiteľ obrazovku nepustí, hostiteľ preč (hneď ďalej), bez odpovede chyba – karta sa
+    /// naslepo neotvára.
+    #[test]
+    fn h205_vypytanie_obrazovky() {
+        use std::sync::mpsc::channel;
+        let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+        let r2 = Arc::clone(&riadky);
+        let hlas = move |r: &str| r2.lock().unwrap().push(r.to_string());
+        let ziadosti = |r: &Arc<Mutex<Vec<String>>>| {
+            r.lock().unwrap().iter().filter(|x| *x == RIADOK_ZIADOST_OBRAZOVKY).count()
+        };
+        let ms = Duration::from_millis;
+        // odpoveď po 100 ms; stará odpoveď v kanáli sa zahodí
+        let (tx, rx) = channel();
+        tx.send(true).unwrap();
+        let t = tx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(ms(100));
+            t.send(true).unwrap();
+        });
+        let od = Instant::now();
+        assert_eq!(vypytaj_obrazovku_z(&rx, &hlas, &mut || false, ms(3000), ms(1000)), Ok(()));
+        assert!(od.elapsed() >= ms(140) && od.elapsed() < ms(1000), "{:?}", od.elapsed());
+        // bez odpovede: žiadosť sa opakuje, po limite chyba (karta naslepo nie)
+        riadky.lock().unwrap().clear();
+        let e = vypytaj_obrazovku_z(&rx, &hlas, &mut || false, ms(700), ms(200)).unwrap_err();
+        assert!(e.contains(CHYBA_OBRAZOVKY), "{e}");
+        assert!(ziadosti(&riadky) >= 3, "opakovaná žiadosť: {:?}", riadky.lock().unwrap());
+        // Stop počas čakania
+        let mut kolo = 0;
+        let od = Instant::now();
+        let e = vypytaj_obrazovku_z(
+            &rx,
+            &hlas,
+            &mut || {
+                kolo += 1;
+                kolo >= 3
+            },
+            ms(5000),
+            ms(1000),
+        );
+        assert_eq!(e, Err(PRERUSENE.to_string()));
+        assert!(od.elapsed() < ms(1000));
+        // hostiteľ obrazovku nepustí (Stop u hostiteľa)
+        tx.send(false).unwrap();
+        let t = tx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(ms(50));
+            t.send(false).unwrap();
+        });
+        assert_eq!(
+            vypytaj_obrazovku_z(&rx, &hlas, &mut || false, ms(3000), ms(1000)),
+            Err(PRERUSENE.to_string())
+        );
+        // hostiteľ preč – hneď ďalej
+        drop(tx);
+        let od = Instant::now();
+        assert_eq!(vypytaj_obrazovku_z(&rx, &hlas, &mut || false, ms(3000), ms(1000)), Ok(()));
+        assert!(od.elapsed() < ms(300));
+        assert_eq!(odpoved_obrazovky(RIADOK_OBRAZOVKA_VOLNA), Some(true));
+        assert_eq!(odpoved_obrazovky(RIADOK_OBRAZOVKA_NIE), Some(false));
+        assert_eq!(odpoved_obrazovky(RIADOK_ZIADOST_OBRAZOVKY), None);
+    }
+
+    fn panel(logo: bool) -> PanelStanice {
+        PanelStanice {
+            cislo: 61,
+            meno: "Lúka jedna\nHD".into(),
+            relacia: Some("Správy\ta počasie".into()),
+            logo: logo.then(|| orchidea_tv::s3::Plagat {
+                body: (0..128 * 64).map(|i| 0xFF00_0000 | i as u32).collect(),
+                w: 128,
+                h: 64,
+            }),
+        }
+    }
+
+    /// **H202:** panel stanice hostiteľ → prehrávač: hlavička a telo tam a späť (riadiace znaky v mene sú medzery,
+    /// logo bod po bode); zlé hlavičky nič; chybné logo = panel bez loga.
+    #[test]
+    fn h202_panel_stanice_tam_a_spat() {
+        for logo in [true, false] {
+            let mut v = Vec::new();
+            zapis_panel_stanice(&mut v, &panel(logo)).unwrap();
+            let koniec = v.iter().position(|&b| b == b'\n').unwrap();
+            let (cislo, dlzka) = hlavicka_panela(std::str::from_utf8(&v[..koniec]).unwrap()).unwrap();
+            assert_eq!((cislo, dlzka), (61, v.len() - koniec - 1));
+            let p = panel_z_tela(cislo, &v[koniec + 1..]).unwrap();
+            assert_eq!(p.meno, "Lúka jedna HD");
+            assert_eq!(p.relacia.as_deref(), Some("Správy a počasie"));
+            assert_eq!(p.logo, panel(logo).logo);
+            assert!(dlzka < NAJVIAC_TELA_STANICE);
+        }
+        assert_eq!(hlavicka_panela("PRUD_STANICA 1"), None);
+        // H205 d3: dlhé telo – hlavička platí (telo sa prečíta a zahodí), do pamäte nie
+        assert_eq!(hlavicka_panela("PRUD_STANICA 1 99999999"), Some((1, 99_999_999)));
+        assert!(!telo_panela_v_limite(99_999_999) && telo_panela_v_limite(NAJVIAC_TELA_STANICE));
+        assert_eq!(hlavicka_panela("PRUD_CISLO 1 2"), None);
+        let p = panel_z_tela(5, b"Meno\n\n3 3\nkratke").unwrap();
+        assert_eq!((p.relacia, p.logo), (None, None));
+    }
+
+    /// **H202:** panel stanice v rovine OSD – hneď po príchode, čas beží od prvej snímky stanice ([`STANICA_OSD`]),
+    /// ďalšia stanica čas znova spustí; bez obrazu zmizne najneskôr po [`STANICA_OSD_NAJDLHSIE`]. Rozpísané číslo
+    /// má prednosť. Prekreslený výrez je bod po bode ako celá rovina.
+    #[test]
+    fn h202_panel_stanice_v_osd() {
+        let mut osd = OsdCisla::nove();
+        osd.vzhlad.jazyk = orchidea_tv::texty::Jazyk::Sk;
+        let mut r = RovinaArgb::nova(1.0);
+        let t0 = Instant::now();
+        osd.stanica(panel(true));
+        let o = osd.zmeny(None, t0).expect("panel hneď");
+        osd.prekresli(&mut r, o).expect("výrez");
+        let cela = orchidea_tv::s3::argb_roviny(1.0, |k| osd.kresli(k));
+        let (w, h) = r.rozmer();
+        assert_eq!((0..w * h).filter(|&i| r.bod(i % w, i / w) != cela[i]).count(), 0);
+        assert!(osd.caka_na_obraz());
+        assert!(osd.zmeny(None, t0 + Duration::from_secs(5)).is_none(), "bez obrazu ešte ostáva");
+        osd.obraz_bezi(t0 + Duration::from_secs(5));
+        assert!(!osd.caka_na_obraz());
+        assert!(osd.zmeny(None, t0 + Duration::from_secs(7)).is_none());
+        // ďalšia stanica: čas znova od jej prvej snímky
+        osd.nova_stanica();
+        assert!(osd.caka_na_obraz());
+        osd.obraz_bezi(t0 + Duration::from_secs(9));
+        assert!(osd.zmeny(None, t0 + Duration::from_secs(11)).is_none());
+        let o = osd.zmeny(None, t0 + Duration::from_secs(9) + STANICA_OSD).expect("preč po čase");
+        assert!(o.w < 1000.0 && o.h < 300.0, "len výrez panela: {o:?}");
+        assert!(osd.oblast_panelov().is_none());
+        // ☰ počas vysielania (stanica už ukazuje obraz): nový panel – čas od jeho príchodu
+        osd.stanica(panel(false));
+        assert!(osd.zmeny(None, t0 + Duration::from_secs(20)).is_some());
+        assert!(!osd.caka_na_obraz());
+        assert!(osd.zmeny(None, t0 + Duration::from_secs(22)).is_none(), "ešte ostáva");
+        assert!(osd.zmeny(None, t0 + Duration::from_secs(20) + STANICA_OSD).is_some(), "preč po čase");
+        osd.nova_stanica();
+        // bez obrazu (rádio, chyba): najneskôr po STANICA_OSD_NAJDLHSIE
+        osd.stanica(panel(false));
+        assert!(osd.zmeny(None, t0).is_some());
+        assert!(osd.zmeny(None, t0 + STANICA_OSD_NAJDLHSIE).is_some());
+        assert!(osd.oblast_panelov().is_none());
+        // písané číslo má prednosť – panel pod ním nič nekreslí, po čísle sa vráti
+        osd.stanica(panel(true));
+        osd.zmeny(None, t0);
+        let c = CisloPrudu { cislo: 6, cislic: 1, meno: None };
+        assert!(osd.zmeny(Some(Some(c)), t0).is_some());
+        let s_cislom = osd.oblast_panelov().unwrap();
+        assert!(osd.zmeny(Some(None), t0).is_some());
+        assert_ne!(osd.oblast_panelov(), Some(s_cislom), "zasa panel stanice");
     }
 }

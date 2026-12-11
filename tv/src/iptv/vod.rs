@@ -68,6 +68,11 @@ pub struct PolozkaVod {
     pub plagat: bool,
 }
 
+/// **H202 (vlastník 10. 12. 19:59: obľúbené živé stanice a filmy či seriály zvlášť):** kategória žiadosti
+/// [`ZiadostVod`] so zoznamom obľúbených titulov – hostiteľ vráti tituly druhu, ktoré má vlastník v Obľúbených
+/// (identifikátor kategórie Xtream je číslo, tento text sa s ním nezmieša).
+pub const KATEGORIA_OBLUBENYCH: &str = "*oblubene";
+
 /// Žiadosť o položky: druh a kategória (`None` = všetky).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ZiadostVod {
@@ -97,6 +102,9 @@ pub enum PrikazVod {
     Otvor(DruhVod, u64),
     /// hľadať text v menách → [`UdalostVod::Vysledky`]
     Hladaj(DruhVod, String),
+    /// **H202:** pridať (`true`) alebo odobrať titul z Obľúbených filmov a seriálov (☰ na plagáte) – obrazovka ★
+    /// ukáže hneď, hostiteľ zmenu uloží na kartu
+    Oblubeny(DruhVod, u64, bool),
     Zavriet,
 }
 
@@ -114,6 +122,8 @@ pub enum PolozkaKategorii {
     Vysledky,
     Vsetky,
     Kategoria(usize),
+    /// **H202:** Obľúbené filmy alebo seriály (len v zobrazení Obľúbené filmy a seriály – [`KniznicaVod::len_oblubene`])
+    Oblubene(DruhVod),
 }
 
 /// Časť so zameraním.
@@ -178,6 +188,11 @@ const ZALOZKY: [(Option<DruhVod>, &str); 3] = [
     (Some(DruhVod::Serialy), "iptv.vod.serialy"),
 ];
 
+/// H202: žiadosť o obľúbené tituly druhu `d` ([`KATEGORIA_OBLUBENYCH`]).
+pub fn ziadost_oblubenych(d: DruhVod) -> ZiadostVod {
+    ZiadostVod { druh: d, kategoria: Some(KATEGORIA_OBLUBENYCH.to_string()) }
+}
+
 /// Položky kategórie: načítané, alebo chyba.
 type Nacitane = Result<Vec<PolozkaVod>, ()>;
 
@@ -212,6 +227,10 @@ pub struct KniznicaVod {
     casti: Vec<Obdlznik>,
     /// H120: vložená do Živej TV ([`KniznicaVod::vlozena`]) – bez záložiek a vlastného zoznamu kategórií
     vlozena: bool,
+    /// **H202:** obľúbené tituly (id filmov a id seriálov, v poradí pridania) – ★ na plagáte
+    oblubene: [Vec<u64>; 2],
+    /// **H202:** zobrazenie Obľúbené filmy a seriály – v stĺpci len Obľúbené filmy a Obľúbené seriály
+    len_oblubene: bool,
 }
 
 impl KniznicaVod {
@@ -245,6 +264,8 @@ impl KniznicaVod {
             hladanie: None,
             casti: Vec::new(),
             vlozena: false,
+            oblubene: [Vec::new(), Vec::new()],
+            len_oblubene: false,
         }
     }
 
@@ -261,11 +282,22 @@ impl KniznicaVod {
     }
 
     pub fn aktivna_kategoria(&self) -> PolozkaKategorii {
+        // H202: v zobrazení Obľúbené filmy a seriály vždy obľúbené aktuálneho druhu (voľba kategórie vo Filmoch
+        // a Seriáloch ostáva)
+        if self.len_oblubene {
+            return PolozkaKategorii::Oblubene(self.druh);
+        }
         self.aktivna[self.druh.index()]
     }
 
     /// Zoznam kategórií aktuálneho druhu.
     pub fn polozky_kategorii(&self) -> Vec<PolozkaKategorii> {
+        if self.len_oblubene {
+            return vec![
+                PolozkaKategorii::Oblubene(DruhVod::Filmy),
+                PolozkaKategorii::Oblubene(DruhVod::Serialy),
+            ];
+        }
         let mut v = vec![PolozkaKategorii::Hladat];
         if self.vysledky[self.druh.index()].is_some() {
             v.push(PolozkaKategorii::Vysledky);
@@ -315,6 +347,7 @@ impl KniznicaVod {
             PolozkaKategorii::Kategoria(i) => {
                 Some(ZiadostVod { druh: self.druh, kategoria: Some(self.kategorie().get(i)?.id.clone()) })
             }
+            PolozkaKategorii::Oblubene(d) => Some(ziadost_oblubenych(d)),
             _ => None,
         }
     }
@@ -528,7 +561,15 @@ impl KniznicaVod {
             self.nacitane.remove(&z);
             self.ziadane.remove(&z);
         }
-        if p != self.aktivna_kategoria() {
+        if let PolozkaKategorii::Oblubene(d) = p {
+            // H202: Obľúbené filmy · Obľúbené seriály – iný druh (kategórie Filmov a Seriálov ostávajú)
+            if d != self.druh {
+                self.druh = d;
+                self.zalozka_i = d.index() + 1;
+                self.polozka_i = 0;
+                self.prvy_rad = 0;
+            }
+        } else if p != self.aktivna_kategoria() {
             self.aktivna[self.druh.index()] = p;
             self.polozka_i = 0;
             self.prvy_rad = 0;
@@ -758,6 +799,8 @@ impl KniznicaVod {
                         prikaz: Some(PrikazVod::Otvor(self.druh, self.polozky().expect("položky")[i].id)),
                         prekresli: None,
                     },
+                    // H202 (vlastník 10. 12. 19:59): ☰ (Ponuka) pridá titul do Obľúbených alebo ho z nich odoberie
+                    Kluc::Ponuka if pocet > 0 => self.prepni_oblubeny(i),
                     // napísané písmeno (alebo číslica ako na telefóne) skočí na ďalší titul, ktorý ním začína
                     // (vlastník 6. 12., `tv::zoznam`)
                     k if pocet > 0 && crate::zoznam::je_skok(k) => {
@@ -791,6 +834,10 @@ impl KniznicaVod {
             },
             PolozkaKategorii::Vsetky => texty::text(j, "iptv.stanice.vsetky").to_string(),
             PolozkaKategorii::Kategoria(i) => self.kategorie()[i].meno.clone(),
+            // H202: v stĺpci (pod menu Obľúbené filmy a seriály) krátko – Filmy · Seriály; nadpis celý
+            // ([`KniznicaVod::nadpis_kategorie`])
+            PolozkaKategorii::Oblubene(DruhVod::Filmy) => texty::text(j, "iptv.vod.filmy").to_string(),
+            PolozkaKategorii::Oblubene(DruhVod::Serialy) => texty::text(j, "iptv.vod.serialy").to_string(),
         }
     }
 
@@ -801,6 +848,8 @@ impl KniznicaVod {
                 Some(Some(_)) => "iptv.stanice.nic",
                 _ => "iptv.stanice.hladam",
             },
+            // H202: prázdne Obľúbené – ako ich pridať
+            PolozkaKategorii::Oblubene(_) if matches!(self.polozky(), Some([])) => "iptv.vod.ziadne_oblubene",
             p => match self.ziadost(p).and_then(|z| self.nacitane.get(&z)) {
                 Some(Ok(_)) => "iptv.stanice.nic",
                 Some(Err(())) => "iptv.vod.chyba",
@@ -901,7 +950,7 @@ impl KniznicaVod {
         let x1 = self.stupnica.sirka_plochy - self.stupnica.akcia_x();
         let posledna = zal.last().map_or(self.stupnica.akcia_x(), |(_, o)| o.x + o.w);
         let volne = x1 - posledna - r(48.0);
-        let kat = self.text_kategorie(j, self.aktivna_kategoria());
+        let kat = self.nadpis_kategorie(j);
         let vpravo = [format!("{} · {kat}", self.u.zdroj), kat, self.u.zdroj.clone()]
             .into_iter()
             .find(|s| !s.is_empty() && k.sirka(s, st.text) <= volne);
@@ -1024,6 +1073,10 @@ impl KniznicaVod {
                 zamerana,
                 !cely,
             );
+            // H202: ★ obľúbeného titulu (ako v knižnici S3 – H190 D2)
+            if self.oblubene[self.druh.index()].contains(&p.id) {
+                crate::s3::plagat::hviezda_oblubenych(k, t, st, (o.x, o.y, o.w, o.h), zamerana);
+            }
         }
         let w = st.rozmer(prvky_tv::SIRKA_POSUVNIKA);
         let vyska = (vidno as f32 * ro.rad_h).min(ro.mriezka.h);
@@ -1166,10 +1219,30 @@ impl KniznicaVod {
         self.text_kategorie(j, p)
     }
 
+    /// Nadpis aktívnej kategórie (hlavička Živej TV) – **H202:** pri obľúbených „Obľúbené filmy“ / „Obľúbené
+    /// seriály“, inak ako v stĺpci.
+    pub fn nadpis_kategorie(&self, j: texty::Jazyk) -> String {
+        match self.aktivna_kategoria() {
+            PolozkaKategorii::Oblubene(DruhVod::Filmy) => {
+                texty::text(j, "iptv.vod.oblubene_filmy").to_string()
+            }
+            PolozkaKategorii::Oblubene(DruhVod::Serialy) => {
+                texty::text(j, "iptv.vod.oblubene_serialy").to_string()
+            }
+            p => self.text_kategorie(j, p),
+        }
+    }
+
     /// Počet titulov kategórie, ak je načítaná (Hľadať nemá).
     pub fn pocet_polozky(&self, p: PolozkaKategorii) -> Option<u32> {
         let n = match p {
             PolozkaKategorii::Hladat => return None,
+            // H202: počet obľúbených je známy hneď (aj pred načítaním titulov)
+            PolozkaKategorii::Oblubene(d) => self
+                .nacitane
+                .get(&ziadost_oblubenych(d))
+                .and_then(|x| x.as_ref().ok())
+                .map_or(self.oblubene[d.index()].len(), Vec::len),
             PolozkaKategorii::Vysledky => self.vysledky[self.druh.index()].as_ref()?.as_ref()?.len(),
             p => self.nacitane.get(&self.ziadost(p)?)?.as_ref().ok()?.len(),
         };
@@ -1184,6 +1257,91 @@ impl KniznicaVod {
     /// Meno zdroja (hlavička Živej TV).
     pub fn zdroj(&self) -> &str {
         &self.u.zdroj
+    }
+
+    /// **H202:** obľúbené tituly od hostiteľa (druh, id v poradí pridania; z karty). Načítané zoznamy obľúbených sa
+    /// pri zmene vypýtajú znova.
+    pub fn nastav_oblubene(&mut self, v: &[(DruhVod, u64)]) {
+        let mut nove: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
+        for &(d, id) in v {
+            if !nove[d.index()].contains(&id) {
+                nove[d.index()].push(id);
+            }
+        }
+        if nove == self.oblubene {
+            return;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        for d in [DruhVod::Filmy, DruhVod::Serialy] {
+            if nove[d.index()] != self.oblubene[d.index()] {
+                let z = ziadost_oblubenych(d);
+                self.nacitane.remove(&z);
+                self.ziadane.remove(&z);
+            }
+        }
+        self.oblubene = nove;
+    }
+
+    /// H202: je titul v Obľúbených?
+    pub fn je_oblubeny(&self, d: DruhVod, id: u64) -> bool {
+        self.oblubene[d.index()].contains(&id)
+    }
+
+    /// H202: počet obľúbených titulov druhu `d`.
+    pub fn pocet_oblubenych(&self, d: DruhVod) -> usize {
+        self.oblubene[d.index()].len()
+    }
+
+    /// H202: zobrazenie Obľúbené filmy a seriály (ľavé menu IPTV)?
+    pub fn len_oblubene(&self) -> bool {
+        self.len_oblubene
+    }
+
+    /// H202: zobrazenie Obľúbené filmy a seriály (`true`) alebo Filmy či Seriály s kategóriami zdroja; prvá karta.
+    pub fn nastav_len_oblubene(&mut self, ano: bool) {
+        if ano == self.len_oblubene {
+            return;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.len_oblubene = ano;
+        self.hladanie = None;
+        self.polozka_i = 0;
+        self.prvy_rad = 0;
+        self.prva_kat = 0;
+        self.zamer_aktivnu();
+        self.posun_do_pohladu();
+    }
+
+    /// H202: ☰ na plagáte `i` – titul do Obľúbených alebo preč. V zobrazení obľúbených odobratý titul hneď zmizne;
+    /// pridaný sa v ňom ukáže pri ďalšom otvorení (zoznam sa vypýta znova). Inak sa prekreslí len karta (★).
+    fn prepni_oblubeny(&mut self, i: usize) -> OdozvaVod {
+        let Some(id) = self.polozky().and_then(|p| p.get(i)).map(|p| p.id) else {
+            return OdozvaVod::default();
+        };
+        let d = self.druh;
+        let v = &mut self.oblubene[d.index()];
+        let pridat = !v.contains(&id);
+        if pridat {
+            v.push(id);
+        } else {
+            v.retain(|&x| x != id);
+        }
+        let z = ziadost_oblubenych(d);
+        let prikaz = Some(PrikazVod::Oblubeny(d, id, pridat));
+        if pridat {
+            self.nacitane.remove(&z);
+            self.ziadane.remove(&z);
+            return OdozvaVod { prikaz, prekresli: Some(self.kresba_karty(i, true)) };
+        }
+        if let Some(Ok(p)) = self.nacitane.get_mut(&z) {
+            p.retain(|x| x.id != id);
+        }
+        if self.aktivna_kategoria() != PolozkaKategorii::Oblubene(d) {
+            return OdozvaVod { prikaz, prekresli: Some(self.kresba_karty(i, true)) };
+        }
+        self.polozka_i = self.polozka_i.min(self.pocet().saturating_sub(1));
+        self.posun_do_pohladu();
+        OdozvaVod { prikaz, prekresli: self.cela() }
     }
 
     /// Oblasť mriežky s rámikom a zväčšením zameranej karty (prekreslenie obsahu).

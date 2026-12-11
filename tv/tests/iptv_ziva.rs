@@ -49,6 +49,7 @@ fn udaje() -> UdajeStanic {
         vod: true,
         menu_rozbalene: false,
         historia: Vec::new(),
+        oblubene_vod: Vec::new(),
     }
 }
 
@@ -163,9 +164,11 @@ fn prikazy_menu_a_prepinac() {
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Vod(DruhVod::Serialy)));
     k(&mut o, Kluc::Vlavo);
     assert_eq!(o.menu().zamerana(), Some(CastIptv::Serialy));
-    k(&mut o, Kluc::Dole);
-    k(&mut o, Kluc::Dole);
-    k(&mut o, Kluc::Dole);
+    // H202: Hľadať · Obľúbené stanice · Obľúbené filmy a seriály · História
+    for _ in 0..4 {
+        k(&mut o, Kluc::Dole);
+    }
+    assert_eq!(o.menu().zamerana(), Some(CastIptv::Historia));
     // História = kategória obrazovky (prázdna: hlásenie, zameranie ostane v menu)
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, None);
     assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Historia);
@@ -509,6 +512,8 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
 /// okolo 5 pri 1080p podľa veľkosti písma) a širší stĺpec kategórií. [F] TV pri 05 (95 × 54 cm), Bežné: 5 × 4 pri menu
 /// s ikonami, 4 × 4 s názvami; pri každej veľkosti písma a televízore aspoň 3 × 2. H116 (8. 12.: pásy, užšie menu
 /// a stĺpec kategórií): karta ~228 bodov ako 7. 12., o stĺpec viac – 5 × 4 s názvami (skúška rozlozenie_obrazovky).
+/// **H202 (10. 12. 19:14):** Mriežka v dvoch stĺpcoch s názvom relácie – pri Bežnom písme 2 × aspoň 8; pri každej
+/// veľkosti písma a televízore aspoň 1 × 3.
 #[test]
 fn husta_mriezka_pri_beznom_pisme() {
     let stanice: Vec<StanicaZoznamu> = (0..100)
@@ -522,14 +527,15 @@ fn husta_mriezka_pri_beznom_pisme() {
         .collect();
     let o = ZivaTv::nova(stupnica(VelkostPisma::Bezne), UdajeStanic { stanice: stanice.clone(), ..udaje() });
     let (s, r) = o.rozmer_mriezky();
-    assert!((5..=6).contains(&s) && r >= 4, "Bežné písmo: {s} × {r}");
+    // H202 (vlastník 10. 12. 19:14): dva stĺpce s reláciou (18 staníc naraz; predtým 6 × 4 logá bez relácie)
+    assert!(s == 2 && r >= 8, "Bežné písmo: {s} × {r}");
     for vp in VelkostPisma::VSETKY {
         for (sw, sh) in [(95, 54), (71, 40), (121, 68)] {
             let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
             for menu_rozbalene in [false, true] {
                 let o = ZivaTv::nova(st, UdajeStanic { stanice: stanice.clone(), menu_rozbalene, ..udaje() });
                 let (s, r) = o.rozmer_mriezky();
-                assert!(s >= 3 && r >= 2, "TV {sw}×{sh} {} (názvy {menu_rozbalene}): {s} × {r}", vp.text());
+                assert!(s >= 1 && r >= 3, "TV {sw}×{sh} {} (názvy {menu_rozbalene}): {s} × {r}", vp.text());
             }
         }
     }
@@ -742,6 +748,9 @@ fn menu_bez_ok_v_zivej_tv() {
     assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Historia);
     assert_eq!(o.zameranie().0, ZonaZivej::Menu, "zameranie ostáva v menu");
     assert_eq!(o.potrebny_pokoj(), None);
+    k(&mut o, Kluc::Hore);
+    // H202: nad Históriou Obľúbené filmy a seriály, nad nimi Obľúbené stanice
+    assert_eq!(o.menu().zamerana(), Some(CastIptv::OblubeneVod));
     k(&mut o, Kluc::Hore);
     assert_eq!(o.menu().zamerana(), Some(CastIptv::Oblubene));
     o.udalost(UdalostStanic::Pokoj);

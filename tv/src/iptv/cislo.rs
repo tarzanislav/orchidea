@@ -5,13 +5,20 @@
 //! **Vzhľad:** panel vpravo hore v bezpečnej ploche – veľké číslo s podčiarkovníkom za poslednou číslicou (kým sa dá
 //! písať ďalšia), pod ním meno stanice. Panel je plný (vyššia vrstva témy), čitateľný nad každým obrazom.
 //! **Chladný systém:** bez časovača – zmenu aj skrytie pošle hostiteľ, prekreslí sa len oblasť panela.
+//!
+//! **H202 (vlastník 10. 12. 19:59: „po prepnutí stanice na chvíľu číslo a názov stanice, zladiť s logom – ako
+//! v iných IPTV programoch“):** [`PanelStanice`] – po prepnutí (aj po prvom spustení) na tom istom mieste malý panel:
+//! vľavo logo stanice (ak ho hostiteľ má), vedľa „61 · Meno stanice“ tučne a pod tým tlmene práve vysielaná relácia
+//! (EPG). Plná vyššia plocha témy s rámom a tieňom – čitateľná nad každým obrazom a v každej téme (aj vianočnej).
+//! Kým sa píše číslo, má prednosť rozpísané číslo. Skrytie po ~3 s rieši hostiteľ (prehrávač – len výrez panela).
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
+use crate::s3::Plagat;
 use crate::texty;
 use orchidea_pismo::{DOLE, HORE};
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, tucny};
 
 const W: f32 = 1920.0;
 
@@ -86,21 +93,136 @@ pub fn kresli(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, c: &RozpisaneCislo) 
     k.text_v_strede(&meno, o.x, o.w, zm, st.text, f);
 }
 
+/// **H202:** najväčšie logo v paneli stanice (body pri referenčnej mierke – rovina OSD 1920 × 1080): plocha 2 : 1.
+/// Hostiteľ logo zmenší najviac na tento rozmer, kým ho pošle prehrávaču.
+pub const LOGO_PANELA: (usize, usize) = (128, 64);
+
+/// **H202:** panel stanice po prepnutí – číslo, meno, práve vysielaná relácia a logo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelStanice {
+    pub cislo: u32,
+    pub meno: String,
+    /// názov práve vysielanej relácie (EPG), ak ho hostiteľ má
+    pub relacia: Option<String>,
+    /// logo stanice (zmenšené najviac na [`LOGO_PANELA`]), ak ho hostiteľ má
+    pub logo: Option<Plagat>,
+}
+
+impl PanelStanice {
+    /// Hlavný riadok: „61 · Meno stanice“.
+    pub fn text(&self) -> String {
+        format!("{} · {}", self.cislo, self.meno)
+    }
+}
+
+/// Rozmery panela stanice: (panel, plocha loga, účarie hlavného riadku, účarie relácie, hlavný riadok, relácia).
+fn rozloz_stanicu(
+    st: &StupnicaTv,
+    k: &Kreslic,
+    p: &PanelStanice,
+) -> (Obdlznik, Option<Obdlznik>, f32, f32, String, Option<String>) {
+    let r = |b: f32| st.rozmer(b);
+    let (rh, rr) = (tucny(st.text), st.popis);
+    let pad = r(16.0);
+    // výška textu: hlavný riadok a (ak je) relácia pod ním
+    let z1 = TV_OKRAJ_Y + pad + HORE * rh.velkost;
+    let z2 = z1 - DOLE * rh.velkost + r(6.0) + HORE * rr.velkost;
+    let spodok = if p.relacia.is_some() { z2 - DOLE * rr.velkost } else { z1 - DOLE * rh.velkost };
+    let vyska_textu = spodok - (TV_OKRAJ_Y + pad);
+    // logo 2 : 1 vo výške textu (najviac `LOGO_PANELA`)
+    let lh = vyska_textu.min(LOGO_PANELA.1 as f32).max(r(32.0));
+    let lw = lh * 2.0;
+    let max = (W - 2.0 * TV_OKRAJ_X) / 2.0;
+    let logo_w = if p.logo.is_some() { lw + r(16.0) } else { 0.0 };
+    let volne = max - 2.0 * pad - logo_w;
+    let hlavny = crate::s3::detail::skrat(k, &p.text(), volne, rh);
+    let relacia = p.relacia.as_ref().map(|t| crate::s3::detail::skrat(k, t, volne, rr));
+    let text_w = k.sirka(&hlavny, rh).max(relacia.as_ref().map_or(0.0, |t| k.sirka(t, rr)));
+    let w = (2.0 * pad + logo_w + text_w).min(max);
+    let h = 2.0 * pad + vyska_textu.max(lh);
+    let o = Obdlznik::novy(W - TV_OKRAJ_X - w, TV_OKRAJ_Y, w, h);
+    // text zvislo v strede panela, keď je logo vyššie ako text
+    let posun = ((lh - vyska_textu) / 2.0).max(0.0);
+    let logo = p
+        .logo
+        .as_ref()
+        .map(|_| Obdlznik::novy(o.x + pad, TV_OKRAJ_Y + pad + ((vyska_textu - lh) / 2.0).max(0.0), lw, lh));
+    (o, logo, z1 + posun, z2 + posun, hlavny, relacia)
+}
+
+/// **H202:** oblasť panela stanice (s rezervou na tieň); `None` = nič.
+pub fn oblast_stanice(st: &StupnicaTv, p: Option<&PanelStanice>) -> Option<Obdlznik> {
+    let p = p?;
+    let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
+    let o = rozloz_stanicu(st, &k, p).0;
+    let d = st.rozmer(18.0) * 2.0 + 4.0;
+    Some(Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, o.h + 2.0 * d))
+}
+
+/// **H202:** nakreslí panel stanice (ako panel čísla: tieň, plná vyššia plocha témy, rám; logo na tlmenej ploche).
+pub fn kresli_stanicu(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, p: &PanelStanice) {
+    let t = v.tema;
+    let r = |b: f32| st.rozmer(b);
+    let (o, logo, z1, z2, hlavny, relacia) = rozloz_stanicu(st, k, p);
+    k.tien(o.x, o.y, o.w, o.h, r(16.0), r(18.0), t.tien.max(4));
+    k.obdlznik(o.x, o.y, o.w, o.h, r(16.0), t.plocha_vyssia);
+    k.ram_dnu(o.x, o.y, o.w, o.h, r(16.0), 1.0, if t.vysoky_kontrast { t.okraj_silny } else { t.okraj });
+    let mut tx = o.x + r(16.0);
+    if let (Some(l), Some(obr)) = (logo, &p.logo) {
+        // logo na tlmenej ploche (biele aj tmavé logá čitateľné), vpísané do plochy 2 : 1
+        k.obdlznik(l.x, l.y, l.w, l.h, r(8.0), orchidea_pismo::zmiesaj(t.plocha_vyssia, t.okolie, 60));
+        if obr.w > 0 && obr.h > 0 {
+            let pad = r(4.0);
+            let m = ((l.w - 2.0 * pad) / obr.w as f32).min((l.h - 2.0 * pad) / obr.h as f32);
+            let (w, h) = (obr.w as f32 * m, obr.h as f32 * m);
+            k.obraz(&obr.body, obr.w, obr.h, l.x + (l.w - w) / 2.0, l.y + (l.h - h) / 2.0, w, h, 0.0);
+        }
+        tx = l.x + l.w + r(16.0);
+    }
+    k.text(&hlavny, tx, z1, tucny(st.text), t.text);
+    if let Some(rel) = &relacia {
+        k.text(rel, tx, z2, st.popis, t.text_druhy);
+    }
+}
+
 /// Rozpísané číslo nad obrazom pri prehrávaní – hostiteľ ho nakreslí do roviny nad videom (napr. spolu s OSD
-/// cez [`crate::s3::argb_roviny`]).
+/// cez [`crate::s3::argb_roviny`]). **H202:** aj panel stanice po prepnutí ([`PanelStanice`]) – rozpísané číslo
+/// má prednosť (to isté miesto).
 #[derive(Debug, Clone)]
 pub struct CisloStanice {
     stupnica: StupnicaTv,
     cislo: Option<RozpisaneCislo>,
+    stanica: Option<PanelStanice>,
 }
 
 impl CisloStanice {
     pub fn nove(st: StupnicaTv) -> CisloStanice {
-        CisloStanice { stupnica: st, cislo: None }
+        CisloStanice { stupnica: st, cislo: None, stanica: None }
     }
 
     pub fn cislo(&self) -> Option<&RozpisaneCislo> {
         self.cislo.as_ref()
+    }
+
+    /// H202: panel stanice po prepnutí (aj keď ho práve zakrýva rozpísané číslo).
+    pub fn stanica(&self) -> Option<&PanelStanice> {
+        self.stanica.as_ref()
+    }
+
+    /// Oblasť toho, čo je nakreslené (rozpísané číslo, inak panel stanice), s rezervou na tieň.
+    pub fn oblast(&self) -> Option<Obdlznik> {
+        match &self.cislo {
+            Some(c) => oblast(&self.stupnica, Some(c)),
+            None => oblast_stanice(&self.stupnica, self.stanica.as_ref()),
+        }
+    }
+
+    /// Spojenie oblasti pred zmenou a po nej.
+    fn zmena(pred: Option<Obdlznik>, po: Option<Obdlznik>) -> Option<Obdlznik> {
+        match (pred, po) {
+            (Some(a), Some(b)) => Some(a.spoj(&b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Nové rozpísané číslo (`None` = skryť); vráti oblasť na prekreslenie.
@@ -108,18 +230,31 @@ impl CisloStanice {
         if c == self.cislo {
             return None;
         }
-        let pred = oblast(&self.stupnica, self.cislo.as_ref());
+        let pred = self.oblast();
         self.cislo = c;
-        match (pred, oblast(&self.stupnica, self.cislo.as_ref())) {
-            (Some(a), Some(b)) => Some(a.spoj(&b)),
-            (a, b) => a.or(b),
-        }
+        Self::zmena(pred, self.oblast())
     }
 
-    /// Nakreslí panel do kresliča roviny (nič, keď sa nepíše).
+    /// **H202:** nový panel stanice (`None` = skryť); vráti oblasť na prekreslenie (`None` = nič sa nezmenilo na
+    /// obrazovke – napr. panel pod rozpísaným číslom).
+    pub fn nastav_stanicu(&mut self, p: Option<PanelStanice>) -> Option<Obdlznik> {
+        if p == self.stanica {
+            return None;
+        }
+        let pred = self.oblast();
+        self.stanica = p;
+        if self.cislo.is_some() {
+            return None;
+        }
+        Self::zmena(pred, self.oblast())
+    }
+
+    /// Nakreslí panel do kresliča roviny (nič, keď sa nepíše a panel stanice nie je).
     pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad) {
         if let Some(c) = &self.cislo {
             kresli(k, v, &self.stupnica, c);
+        } else if let Some(p) = &self.stanica {
+            kresli_stanicu(k, v, &self.stupnica, p);
         }
     }
 }

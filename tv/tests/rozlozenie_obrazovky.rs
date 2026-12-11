@@ -234,6 +234,7 @@ fn udaje_stanic(menu_rozbalene: bool) -> UdajeStanic {
         vod: true,
         menu_rozbalene,
         historia: Vec::new(),
+        oblubene_vod: Vec::new(),
     }
 }
 
@@ -538,8 +539,8 @@ fn kazdy_televizor_rezim_pismo_a_jazyk() {
     );
 }
 
-/// H116 IPTV: väčší televízor ⇒ aspoň toľko stĺpcov staníc; na 43″ pri Bežnom písme bežné meno stanice (do 14 znakov)
-/// v jednom riadku karty, dlhšie celé v dvoch; stĺpec kategórií o 1/3 užší (268 bodov × mierka) a písmo
+/// H116 IPTV: väčší televízor ⇒ aspoň toľko stĺpcov staníc (H202: najviac dva – karta s reláciou); na 43″ pri
+/// Bežnom písme bežné meno stanice (do 14 znakov) v jednom riadku karty, dlhšie celé v dvoch; stĺpec kategórií o 1/3 užší (268 bodov × mierka) a písmo
 /// v ňom o 1/3 menšie ako TV text; ľavé menu s názvami: najdlhší názov celý vnútri položky.
 #[test]
 fn iptv_stlpce_mena_a_kategorie() {
@@ -550,7 +551,8 @@ fn iptv_stlpce_mena_a_kategorie() {
             for (i, rozbalene) in [false, true].into_iter().enumerate() {
                 let o = ziva(st, rozbalene, false);
                 let (s, r) = o.rozmer_mriezky();
-                assert!(s >= 3 && r >= 2, "{tv} {} menu {rozbalene}: {s} × {r}", vp.text());
+                // H202 (vlastník 10. 12. 19:14): Mriežka v dvoch stĺpcoch s reláciou (pri veľkom písme jeden)
+                assert!((1..=2).contains(&s) && r >= 3, "{tv} {} menu {rozbalene}: {s} × {r}", vp.text());
                 assert!(s >= predtym[i], "{tv} {}: {s} stĺpcov, menší televízor {}", vp.text(), predtym[i]);
                 predtym[i] = s;
             }
@@ -793,7 +795,8 @@ fn h130_vacsia_obrazovka_viac_stlpcov() {
     assert!(z75 >= z65 && z85 >= z75, "Živá TV: 65″ {z65}, 75″ {z75}, 85″ {z85}");
     let (s43, z43, ..) = stlpce(95, 54, (1920, 1080));
     let (s21, z21, vpravo, st) = stlpce(128, 54, (2560, 1080));
-    assert!(s21 > s43 && z21 > z43, "21 : 9: S3 {s21} (16 : 9 {s43}), Živá TV {z21} ({z43})");
+    // H202: Živá TV najviac dva stĺpce (karta s reláciou) – na 21 : 9 aspoň toľko ako na 16 : 9
+    assert!(s21 > s43 && z21 >= z43, "21 : 9: S3 {s21} (16 : 9 {s43}), Živá TV {z21} ({z43})");
     assert_eq!(st.akcia_x(), 92.0);
     assert!(vpravo >= 92.0 && vpravo <= 92.0 + st.rozmer(24.0) + s21 as f32 + 0.5, "vpravo {vpravo}");
     const { assert!(TV_AKCIA_Y == 40.0 && TV_AKCIA_Y >= 0.035 * 1080.0 && TV_AKCIA_Y < 0.04 * 1080.0) };

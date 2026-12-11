@@ -170,10 +170,12 @@ impl DetailDoplnku {
         };
         let o = self.d.udalost(u);
         OdozvaDetailuDoplnku {
-            prikaz: o.prikaz.map(|p| match p {
-                PrikazDetailuVod::Prehraj => PrikazDetailuDoplnku::Prudy,
-                PrikazDetailuVod::PrehrajDiel(id) => PrikazDetailuDoplnku::PrudyDielu(id),
-                PrikazDetailuVod::Zavriet => PrikazDetailuDoplnku::Zavriet,
+            prikaz: o.prikaz.and_then(|p| match p {
+                PrikazDetailuVod::Prehraj => Some(PrikazDetailuDoplnku::Prudy),
+                PrikazDetailuVod::PrehrajDiel(id) => Some(PrikazDetailuDoplnku::PrudyDielu(id)),
+                PrikazDetailuVod::Zavriet => Some(PrikazDetailuDoplnku::Zavriet),
+                // H202: detail doplnku obľúbené IPTV nevedie (`nastav_oblubeny` sa nevolá)
+                PrikazDetailuVod::Oblubeny(_) => None,
             }),
             prekresli: o.prekresli,
         }

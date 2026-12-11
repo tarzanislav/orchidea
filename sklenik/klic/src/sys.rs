@@ -486,6 +486,35 @@ pub fn dedi_pri_exec(fd: c_int, dedi: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// **H205 D2:** zápis do rúry bez čakania (`O_NONBLOCK`) – plná rúra vráti `WouldBlock` namiesto zablokovania.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn bez_cakania(fd: c_int) -> io::Result<()> {
+    const F_GETFL: c_int = 3;
+    const F_SETFL: c_int = 4;
+    const O_NONBLOCK: c_int = 0o4000;
+    // SAFETY: fcntl s číselným argumentom, deskriptor kontroluje jadro (neplatný → EBADF).
+    let priznaky = unsafe { fcntl(fd, F_GETFL) };
+    if priznaky < 0 || unsafe { fcntl(fd, F_SETFL, priznaky | O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// **H205 D2:** voľné miesto v rúre (bajty): kapacita (`F_GETPIPE_SZ`) mínus to, čo v nej čaká (`FIONREAD`).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn volne_v_rure(fd: c_int) -> io::Result<usize> {
+    const F_GETPIPE_SZ: c_int = 1032;
+    const FIONREAD: c_ulong = 0x541B;
+    // SAFETY: fcntl s číselným argumentom, deskriptor kontroluje jadro.
+    let kapacita = unsafe { fcntl(fd, F_GETPIPE_SZ) };
+    if kapacita < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut v: c_int = 0;
+    ioctl_struct(fd, FIONREAD, &mut v)?;
+    Ok((kapacita as usize).saturating_sub(v.max(0) as usize))
+}
+
 /// R264: súbor zdedený cez exec podľa čísla deskriptora (`None`, ak taký deskriptor nie je otvorený).
 pub fn zdedeny_subor(fd: c_int) -> Option<std::fs::File> {
     use std::os::fd::FromRawFd;

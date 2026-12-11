@@ -42,6 +42,7 @@ fn udaje(n: usize) -> UdajeStanic {
         vod: true,
         menu_rozbalene: false,
         historia: vec![2, 5],
+        oblubene_vod: Vec::new(),
     }
 }
 

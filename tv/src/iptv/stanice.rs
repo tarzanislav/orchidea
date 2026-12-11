@@ -67,6 +67,8 @@ pub struct UdajeStanic {
     pub menu_rozbalene: bool,
     /// naposledy pozerané stanice (indexy v `stanice`, najnovšia prvá) – kategória História v Živej TV
     pub historia: Vec<usize>,
+    /// **H202:** obľúbené filmy a seriály zdroja (druh, id v poradí pridania) – Obľúbené filmy a seriály v Živej TV
+    pub oblubene_vod: Vec<(DruhVod, u64)>,
 }
 
 /// Relácia z programu (XMLTV alebo krátky program Xtream).
@@ -121,6 +123,8 @@ pub enum PrikazStanic {
     VodDetail(DruhVod, u64),
     /// H120: hľadať text v menách filmov alebo seriálov → `UdalostVod::Vysledky` (`ZivaTv::vod_udalost`)
     VodHladaj(DruhVod, String),
+    /// **H202:** titul pridaný (`true`) do Obľúbených filmov a seriálov alebo odobratý – hostiteľ ho uloží na kartu
+    VodOblubeny(DruhVod, u64, bool),
     /// Živá TV – ľavé menu: história pozerania. **Od 6. 12. sa neposiela** – História je kategória
     /// obrazovky z [`UdajeStanic::historia`]; variant ostáva kvôli hostiteľovi.
     Historia,
@@ -320,7 +324,12 @@ impl ZoznamStanic {
         self.filter = match self.aktivna {
             PolozkaSkupin::Hladat => Vec::new(),
             PolozkaSkupin::Vysledky => self.vysledky.clone().unwrap_or_default(),
-            PolozkaSkupin::Oblubene => self.oblubene.clone(),
+            // H202: obľúbené stanice podľa čísla (ako Živá TV)
+            PolozkaSkupin::Oblubene => {
+                let mut v = self.oblubene.clone();
+                v.sort_by_key(|&i| (self.u.stanice[i].cislo, i));
+                v
+            }
             PolozkaSkupin::Vsetky => (0..self.u.stanice.len()).collect(),
             PolozkaSkupin::Skupina(s) => {
                 let meno = &self.u.skupiny[s].meno;

@@ -11,7 +11,7 @@ pub mod zdroj;
 pub mod ziva;
 
 pub use chyba::{ChybaIptv, DruhChybyIptv, OdozvaChybyIptv, PrikazChybyIptv};
-pub use cislo::{CisloStanice, RozpisaneCislo};
+pub use cislo::{CisloStanice, LOGO_PANELA, PanelStanice, RozpisaneCislo};
 pub use detail::{
     DetailVod, DielVod, OdozvaDetailuVod, PrikazDetailuVod, UdajeDetailuVod, UdalostDetailuVod,
     ZonaDetailuVod,
@@ -25,8 +25,8 @@ pub use stanice::{
     UdalostStanic, ZonaStanic, ZoznamStanic,
 };
 pub use vod::{
-    DruhVod, KategoriaVod, KniznicaVod, OdozvaVod, PolozkaKategorii, PolozkaVod, PrikazVod, UdajeVod,
-    UdalostVod, ZiadostVod, ZonaVod,
+    DruhVod, KATEGORIA_OBLUBENYCH, KategoriaVod, KniznicaVod, OdozvaVod, PolozkaKategorii, PolozkaVod,
+    PrikazVod, UdajeVod, UdalostVod, ZiadostVod, ZonaVod, ziadost_oblubenych,
 };
 pub use zdroj::{
     ChybaZdroja, DruhZdroja, OdozvaZdroja, PoleZdroja, PridanieZdroja, PrikazZdroja, StavZdroja,
