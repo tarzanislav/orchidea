@@ -419,13 +419,20 @@ impl OsdS3 {
     }
 
     /// **H215:** poloha (ms), od ktorej beží odpočet: začiatok záverečných titulkov (úsek plánu), najneskôr 10 s pred
-    /// koncom; bez dĺžky `None`.
+    /// koncom; bez dĺžky `None`. Nález H221 N2: úsek záverečných titulkov v prvých dvoch tretinách dielu (zle označený
+    /// na serveri) sa neberie – inak by odpočet začal uprostred dielu.
     fn zaciatok_odpoctu(&self) -> Option<u64> {
         if self.dlzka_ms == 0 {
             return None;
         }
         let koniec = self.dlzka_ms.saturating_sub(ODPOCET_MS);
-        let zaver = self.useky.iter().filter(|u| u.druh == DruhUseku::Zaver).map(|u| u.od_ms).min();
+        let najskor = self.dlzka_ms / 3 * 2;
+        let zaver = self
+            .useky
+            .iter()
+            .filter(|u| u.druh == DruhUseku::Zaver && u.od_ms >= najskor)
+            .map(|u| u.od_ms)
+            .min();
         Some(zaver.map_or(koniec, |z| z.min(koniec)))
     }
 

@@ -3,7 +3,7 @@
 //! ploche, nie menší ako popis, bez prekrytia, s kontrastom nad bielym aj čiernym filmom; jeden rámik; rovina
 //! ARGB s predvynásobenou priehľadnosťou zložená nad obrazom dá to isté ako kreslenie priamo nad ním.
 
-use lyra_s3::typy::{Plan, rozober_plan};
+use lyra_s3::typy::{DruhUseku, Plan, Usek, rozober_plan};
 use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::{
@@ -428,6 +428,13 @@ fn h215_odpocet_dalsieho_dielu() {
     assert_eq!(bez.odpocet(), Some(OdpocetOsd::Caka));
     stav(&mut bez, 2_810_000, false);
     assert_eq!(bez.odpocet(), Some(OdpocetOsd::Bezi));
+    // nález H221 N2: záverečné titulky zle označené uprostred dielu sa neberú – odpočet až 10 s pred koncom
+    let zle = vec![Usek { druh: DruhUseku::Zaver, od_ms: 600_000, do_ms: Some(700_000) }];
+    let mut zly = OsdS3::z_udajov(st, UdajeOsd { dalsi_automaticky: true, useky: zle, ..udaje_bez_planu() });
+    stav(&mut zly, 600_500, false);
+    assert_eq!(zly.odpocet(), Some(OdpocetOsd::Caka));
+    stav(&mut zly, 2_810_000, false);
+    assert_eq!(zly.odpocet(), Some(OdpocetOsd::Bezi));
     // Stop (hostiteľ) zruší
     bez.zrus_odpocet();
     assert_eq!(bez.odpocet(), Some(OdpocetOsd::Zruseny));
