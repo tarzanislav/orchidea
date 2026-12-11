@@ -43,7 +43,7 @@ use crate::navigacia::Obdlznik;
 use crate::s3::detail::skrat;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
-use crate::vianoce::VolbaVianoc;
+use crate::vzhlad_obdobia::VolbaVzhladu;
 use orchidea_lokalizacia::{KalendarMien, cislo, datum_cislami};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
@@ -211,8 +211,8 @@ pub struct UdajeSystemu {
     pub meno_sledovania: Option<String>,
     /// šetrič obrazovky (vlastník 7. 12. – rodinný album)
     pub setric: NastaveniaSetrica,
-    /// H174: vianočný vzhľad (Automaticky / Vždy / Nikdy)
-    pub vianoce: VolbaVianoc,
+    /// H174, H201: vzhľad podľa ročného obdobia (Automaticky / pevne zvolený / Bežný)
+    pub vzhlad_obdobia: VolbaVzhladu,
 }
 
 impl Default for UdajeSystemu {
@@ -236,7 +236,7 @@ impl Default for UdajeSystemu {
             api_sledovanie: None,
             meno_sledovania: None,
             setric: NastaveniaSetrica::default(),
-            vianoce: VolbaVianoc::default(),
+            vzhlad_obdobia: VolbaVzhladu::default(),
         }
     }
 }
@@ -273,8 +273,8 @@ pub enum PrikazSystemu {
     Setric(NastaveniaSetrica),
     /// **H173:** šetrič hneď (riadok „Vyskúšať šetrič“) – kláves ho ukončí a vráti Nastavenia
     SetricUkazka,
-    /// H174: vianočný vzhľad – hostiteľ uloží voľbu a hneď vymení tému (zlatý rámik, ozdoby)
-    Vianoce(VolbaVianoc),
+    /// H174, H201: vzhľad podľa obdobia – hostiteľ uloží voľbu a hneď vymení tému (rámik, ozdoby)
+    VzhladObdobia(VolbaVzhladu),
     Zavriet,
 }
 
@@ -322,8 +322,8 @@ pub enum RiadokSystemu {
     ApiTmdb,
     /// H68: služba sledovania
     ApiSledovanie,
-    /// H174: vianočný vzhľad (v skupine Obraz)
-    Vianoce,
+    /// H174, H201: vzhľad podľa ročného obdobia a sviatku (v skupine Obraz)
+    VzhladObdobia,
     /// šetrič obrazovky: druh, po koľkých minútach, interval fotiek, prelínanie, hodiny
     SetricDruh,
     SetricPo,
@@ -355,7 +355,7 @@ impl RiadokSystemu {
             RiadokSystemu::ApiTelefon => "nastavenia.api.telefon",
             RiadokSystemu::ApiTmdb => "nastavenia.api.tmdb",
             RiadokSystemu::ApiSledovanie => "nastavenia.api.sledovanie",
-            RiadokSystemu::Vianoce => "nastavenia.vianoce",
+            RiadokSystemu::VzhladObdobia => "nastavenia.vzhlad",
             RiadokSystemu::SetricDruh => "nastavenia.setric.druh",
             RiadokSystemu::SetricPo => "nastavenia.setric.po",
             RiadokSystemu::SetricInterval => "nastavenia.setric.interval",
@@ -537,9 +537,9 @@ impl NastaveniaSystemu {
         if u.televizor.is_some() {
             p.push(Prvok::Riadok(R::Televizor));
         }
-        // H174: vianočný vzhľad (Automaticky / Vždy / Nikdy) – v skupine Obraz, bez vlastného nadpisu: všetky
-        // nastavenia ostanú na jednej obrazovke (H170, 02 pri bežnom písme)
-        p.push(Prvok::Riadok(R::Vianoce));
+        // H174, H201: vzhľad podľa obdobia (Automaticky / pevne zvolený / Bežný) – v skupine Obraz, bez vlastného
+        // nadpisu: všetky nastavenia ostanú na jednej obrazovke (H170, 02 pri bežnom písme)
+        p.push(Prvok::Riadok(R::VzhladObdobia));
         if !u.vystupy_zvuku.is_empty() {
             p.push(Prvok::Nadpis("nastavenia.skupina.zvuk"));
             p.push(Prvok::Riadok(R::VystupZvuku));
@@ -865,9 +865,9 @@ impl NastaveniaSystemu {
                 u.vystupy_zvuku.iter().map(|v| text_vystupu(j, v)).collect(),
                 u.vystup_zvuku.min(u.vystupy_zvuku.len() - 1),
             ),
-            RiadokSystemu::Vianoce => (
-                VolbaVianoc::VSETKY.iter().map(|v| texty::text(j, v.kluc_textu()).to_string()).collect(),
-                VolbaVianoc::VSETKY.iter().position(|v| *v == u.vianoce).unwrap_or(0),
+            RiadokSystemu::VzhladObdobia => (
+                VolbaVzhladu::VSETKY.iter().map(|v| texty::text(j, v.kluc_textu()).to_string()).collect(),
+                VolbaVzhladu::VSETKY.iter().position(|v| *v == u.vzhlad_obdobia).unwrap_or(0),
             ),
             RiadokSystemu::SetricDruh => (
                 DruhSetrica::VSETKY.iter().map(|d| texty::text(j, d.kluc()).to_string()).collect(),
@@ -933,9 +933,13 @@ impl NastaveniaSystemu {
             // v riadku bez „odporúčané“ (to je vo výbere) – hodnota sa zmestí aj pri väčšom písme
             return u.rezimy.get(u.rezim).map(|x| text_rezimu(j, &RezimObrazu { odporucany: false, ..*x }));
         }
-        // H174: v riadku krátko (obdobie je v ponuke výberu) – meno riadka s tvorivým názvom je dlhé
-        if r == RiadokSystemu::Vianoce && u.vianoce == VolbaVianoc::Automaticky {
-            return Some(texty::text(j, "nastavenia.vianoce.automaticky_kratko").to_string());
+        // H174, H201: v riadku krátko (opis je v ponuke výberu)
+        if r == RiadokSystemu::VzhladObdobia {
+            let kluc = match u.vzhlad_obdobia {
+                VolbaVzhladu::Automaticky => "nastavenia.vzhlad.automaticky_kratko",
+                v => v.kluc_kratko(),
+            };
+            return Some(texty::text(j, kluc).to_string());
         }
         let (m, i) = self.moznosti(j, r);
         if let Some(h) = m.into_iter().nth(i) {
@@ -1135,9 +1139,9 @@ impl NastaveniaSystemu {
                 u.ostrost_4k = Some(o);
                 PrikazSystemu::Ostrost4k(o)
             }
-            RiadokSystemu::Vianoce => {
-                u.vianoce = VolbaVianoc::VSETKY[i.min(VolbaVianoc::VSETKY.len() - 1)];
-                PrikazSystemu::Vianoce(u.vianoce)
+            RiadokSystemu::VzhladObdobia => {
+                u.vzhlad_obdobia = VolbaVzhladu::VSETKY[i.min(VolbaVzhladu::VSETKY.len() - 1)];
+                PrikazSystemu::VzhladObdobia(u.vzhlad_obdobia)
             }
             RiadokSystemu::SetricDruh
             | RiadokSystemu::SetricPo

@@ -358,15 +358,15 @@ pub const POLIA: [Pole; 23] = [
         napoveda: ["ano nebo nie", "ano alebo nie", "ano (yes) or nie (no)"],
     },
     Pole {
-        id: "vianocny_vzhlad",
+        id: "vzhlad_obdobia",
         sekcia: 8,
         tajne: false,
         na_kartu: true,
-        nazov: ["Vánoční vzhled", "Vianočný vzhľad", "Christmas look"],
+        nazov: ["Vzhled podle období", "Vzhľad podľa obdobia", "Seasonal look"],
         napoveda: [
-            "automaticky, vzdy nebo nikdy",
-            "automaticky, vzdy alebo nikdy",
-            "automaticky (automatic), vzdy (always) or nikdy (never)",
+            "automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc nebo bezny",
+            "automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc alebo bezny",
+            "automaticky (automatic), zima … jesen (seasons), vianoce, valentin, mdz, velka_noc or bezny (plain)",
         ],
     },
 ];
@@ -1216,17 +1216,17 @@ mod skusky {
         assert_eq!(popis_karty(Jazyk::Sk, &h), vec!["Šetrič obrazovky"]);
     }
 
-    /// H174: vianočný vzhľad – sekcia Vzhľad s jedným poľom s id krabičky, na kartu aj cez sieť.
+    /// H174, H201: vzhľad podľa obdobia – sekcia Vzhľad s jedným poľom s id krabičky, na kartu aj cez sieť.
     #[test]
     fn h174_vianocny_vzhlad_v_setupe() {
         let s = SEKCIE.iter().position(|x| x.id == "vzhlad").expect("sekcia Vzhľad");
         let ids: Vec<&str> = polia_sekcie(s).into_iter().map(|i| POLIA[i].id).collect();
-        assert_eq!(ids, ["vianocny_vzhlad"]);
+        assert_eq!(ids, ["vzhlad_obdobia"]);
         assert!(polia_sekcie(s).into_iter().all(|i| POLIA[i].na_kartu && !POLIA[i].tajne));
         let mut h = Hodnoty::default();
-        h.nastav("vianocny_vzhlad", "vzdy");
+        h.nastav("vzhlad_obdobia", "jar");
         let t = text_tokenov(&h).unwrap().unwrap();
-        assert!(t.contains("vianocny_vzhlad=vzdy\r\n"), "{t}");
+        assert!(t.contains("vzhlad_obdobia=jar\r\n"), "{t}");
         assert_eq!(popis_karty(Jazyk::Sk, &h), vec!["Vzhľad"]);
     }
 

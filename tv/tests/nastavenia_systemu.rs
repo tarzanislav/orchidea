@@ -74,8 +74,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         } else {
             Default::default()
         },
-        // H174: vianočný vzhľad – predvolene Automaticky
-        vianoce: Default::default(),
+        // H174, H201: vzhľad podľa obdobia – predvolene Automaticky
+        vzhlad_obdobia: Default::default(),
     }
 }
 
@@ -134,9 +134,9 @@ fn skok_na_pismeno() {
     let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
     k(&mut n, Kluc::Znak('v'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::VelkostPisma));
-    // H174: Vianočný vzhľad (skupina Obraz) je medzi Veľkosťou písma a Výstupom zvuku
+    // H174, H201: Vzhľad (skupina Obraz) je medzi Veľkosťou písma a Výstupom zvuku
     k(&mut n, Kluc::Znak('V'));
-    assert_eq!(n.zameranie(), Some(RiadokSystemu::Vianoce));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::VzhladObdobia));
     k(&mut n, Kluc::Znak('v'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::VystupZvuku));
     // H173: „Vyskúšať šetrič“
@@ -170,7 +170,7 @@ fn pohyb_vyber_a_prikazy() {
             R::Ostrost4k,
             R::VelkostPisma,
             R::Televizor,
-            R::Vianoce,
+            R::VzhladObdobia,
             R::VystupZvuku,
             R::SetricDruh,
             R::SetricPo,

@@ -21,7 +21,7 @@ use orchidea_vzhlad::ikony_aplikacii::{self, Aplikacia};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{R, R_VELKE, Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, Obrazok, PozadieDomova, StavPocasia, rez_hodin, zameranie};
-use orchidea_vzhlad::tema::{CLONA_OBRAZU, Sviatok, Tema};
+use orchidea_vzhlad::tema::{CLONA_OBRAZU, Tema, Vyzdoba};
 use orchidea_vzhlad::znak::{self, Znak};
 
 const W: f32 = 1920.0;
@@ -498,10 +498,11 @@ fn mozaika_podklad(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     for (p, n) in panely().iter().zip(nadpisy) {
         prvky_tv::panel(k, t, p.x, p.y, p.w, p.h, n.map(|n| texty::text(j, n)), st.text);
     }
-    // H174: vianočná vetvička cez pravý horný roh panela Aplikácie (v podklade – kreslí sa raz)
-    if t.sviatok == Sviatok::Vianoce {
+    // H174, H201: ozdoba výzdoby (vianočná vetvička, kvitnúca halúzka, slnko …) cez pravý horný roh panela
+    // Aplikácie (v podklade – kreslí sa raz)
+    if t.vyzdoba != Vyzdoba::Ziadna {
         let ap = panely()[0];
-        orchidea_vzhlad::ozdoby::vetvicka(k, t, ap.x + ap.w, ap.y);
+        orchidea_vzhlad::ozdoby::ozdoba_domova(k, t, ap.x + ap.w, ap.y);
     }
 }
 
@@ -1096,12 +1097,12 @@ pub fn setric_s_casom(d: &Domov, v: &Vzhlad, mierka: f32, cas_znamy: bool) -> Kr
             k.p.body[py * k.p.sirka + ox..py * k.p.sirka + ox + n].copy_from_slice(&riadok[..n]);
         }
     });
-    let vianoce = t.sviatok == Sviatok::Vianoce;
+    let ozdoby = t.vyzdoba != Vyzdoba::Ziadna;
     let minuta = crate::vianoce::minuta(u.datum, u.cas);
     if !cas_znamy {
-        // H174: sneh aj bez hodín (posun s minútou)
-        if vianoce {
-            orchidea_vzhlad::ozdoby::sneh_setrica(&mut k, minuta, &[]);
+        // H174, H201: sneh (lupene, lístie …) aj bez hodín (posun s minútou)
+        if ozdoby {
+            orchidea_vzhlad::ozdoby::castice_setrica(&mut k, t.vyzdoba, minuta, &[]);
         }
         return k;
     }
@@ -1109,20 +1110,22 @@ pub fn setric_s_casom(d: &Domov, v: &Vzhlad, mierka: f32, cas_znamy: bool) -> Kr
     // tlmené sivé na čiernej (≥ 4,5 : 1); v téme s vysokým kontrastom farby témy (7 : 1)
     let (tlmena, tlmena2) = if t.vysoky_kontrast { (t.text, t.text_druhy) } else { (0x9A9EA6, 0x8A8E96) };
     // H174: pozdrav v tlmenom zlate (5,4 : 1 na čiernej), v téme s vysokým kontrastom farba hviezdy témy
-    let zlata = if t.vysoky_kontrast { t.hviezda } else { zmiesaj(t.hviezda, 0x000000, 90) };
+    // H201: šetrič je vždy na čiernej – vo svetlej téme (tmavé zlato hviezdy) zlato Noci
+    let hviezda = if t.tmava { t.hviezda } else { orchidea_vzhlad::tema::NOC.hviezda };
+    let zlata = if t.vysoky_kontrast { t.hviezda } else { zmiesaj(hviezda, 0x000000, 90) };
     let (x, y) = (220.0 + dx, 520.0 + dy);
     let cas_text = cas(u.cas);
     let datum = texty::datum(j, u.datum);
     let riadok = riadok_pozdravu_a_menin(&k, j, t, u.datum, &u.meniny, W - TV_OKRAJ_X - x - 4.0, st.popis);
     let zm = y + 80.0 + st.text.velkost + st.popis.velkost;
-    if vianoce {
-        // H174: sneh mimo bloku textu (text ostane na čiernej – kontrast sa nemení)
+    if ozdoby {
+        // H174, H201: častice mimo bloku textu (text ostane na čiernej – kontrast sa nemení)
         let sirka_menin = riadok.0.map_or(0.0, |p| k.sirka(p, st.popis))
             + riadok.1.as_deref().map_or(0.0, |m| k.sirka(m, st.popis));
         let w = k.sirka_cisel(&cas_text, hodiny).max(k.sirka(&datum, st.text) + 4.0).max(sirka_menin + 4.0);
         let (hore, dole) = (y - hodiny.velkost, zm - DOLE * st.popis.velkost);
         let blok = (x - 24.0, hore - 24.0, w + 48.0, dole - hore + 48.0);
-        orchidea_vzhlad::ozdoby::sneh_setrica(&mut k, minuta, &[blok]);
+        orchidea_vzhlad::ozdoby::castice_setrica(&mut k, t.vyzdoba, minuta, &[blok]);
     }
     k.cisla(&cas_text, x, y, hodiny, tlmena);
     k.text(&datum, x + 4.0, y + 40.0 + st.text.velkost, st.text, tlmena);
