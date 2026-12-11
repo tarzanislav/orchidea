@@ -31,12 +31,6 @@ use crate::zvuk::RozlozenieKanalov;
 use orchidea_jadro::{Chyba, Vysledok};
 use tabulky::*;
 
-/// **DOČASNÉ (H229 – A tento commit pri zlúčení s H228 odstráni):** vie dekodér AC-3 aj E-AC-3 (nadstavba, H228)?
-/// Kým H228 nie je zlúčený, `false` – E-AC-3 ide priechodom do televízora alebo ho server prekóduje.
-pub fn podporuje_eac3() -> bool {
-    false
-}
-
 fn chyba(sprava: &str) -> Chyba {
     Chyba::PoskodeneData(format!("AC-3: {sprava}"))
 }
