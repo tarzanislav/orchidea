@@ -458,6 +458,15 @@
       "ucel": "hlavička segmentu, polia PCS, WDS, PDS, ODS, END a vzory RLE obrazových titulkov Blu-ray; čo opis neuvádza (matica farieb, pokračovanie ODS), je v module označené ako predpoklad a overí ho FFmpeg ako nezávislý rozhodca v CI",
       "posudenie_charty": "verejný technický opis formátu titulkov bez vojenského účelu; slúži na prístupnosť filmov (titulky)",
       "verzia": "článok z 15. 7. 2017, prečítaný 5. 12. 2026"
+    },
+    {
+      "meno": "J. Meeus, Astronomical Algorithms (2. vyd., Willmann-Bell 1998), kap. 8 a 27; F. Espenak a J. Meeus, Polynomial Expressions for Delta T (NASA 2006)",
+      "trieda": "B",
+      "licencia": "publikované vzorce a koeficienty (vedecká publikácia, fakty) – kód je vlastný, nič sa neprevzalo",
+      "kde": "lokalizacia/src/kalendar.rs (H201 – stredný okamih tab. 27.B, 24 periodických členov tab. 27.C, ΔT, Veľká noc kap. 8) vlastnými slovami; skúška: riešený príklad 27.a z knihy a vnútorná kontrola 1990–2200 (cudzie tabuľky okamihov sa v repozitári nepoužívajú)",
+      "ucel": "deň rovnodennosti a slnovratu (prvý jarný, letný a jesenný deň) a Veľkej noci pre automatický vzhľad podľa ročného obdobia, tematické zoznamy a šetrič",
+      "posudenie_charty": "astronomický kalendár bez vojenského účelu",
+      "verzia": "kniha 2. vyd. 1998; NASA 2006"
     }
   ],
   "triedy": {
