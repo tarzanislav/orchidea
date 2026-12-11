@@ -487,12 +487,30 @@ fn synchronizuj_s<S: Server>(sv: &mut S, koren: &Path, bez_domova: bool) -> Resu
         {
             continue;
         }
+        // nález H218 N2: chyba jedného prepisovaného súboru (Windows – súbor otvorený inou aplikáciou, server ho
+        // medzitým zmenil) nezastaví synchronizáciu meraní; stiahnutý celok sa pred nahradením overí odtlačkom
         let docasny = format!("{c}.cast");
-        let _ = fs::remove_file(cesta_v(koren, &docasny));
-        pripoj(koren, &docasny, 0, &[]).map_err(|e| e.to_string())?;
-        v.stiahnute_b += stiahni(sv, koren, c, &docasny, 0, *dv)?;
-        fs::rename(cesta_v(koren, &docasny), cesta_v(koren, c)).map_err(|e| format!("{c}: {e}"))?;
-        v.suborov += 1;
+        let mut jeden = || -> Result<u64, String> {
+            let _ = fs::remove_file(cesta_v(koren, &docasny));
+            pripoj(koren, &docasny, 0, &[]).map_err(|e| e.to_string())?;
+            let b = stiahni(sv, koren, c, &docasny, 0, *dv)?;
+            let d = fs::read(cesta_v(koren, &docasny)).map_err(|e| format!("{c}: {e}"))?;
+            if d.len() as u64 != *dv || hex(&sklenik_korene::aktualizacia::odtlacok(&d)) != *ov {
+                return Err(format!("{c}: odtlačok stiahnutého súboru nesedí (server ho medzitým zmenil)"));
+            }
+            fs::rename(cesta_v(koren, &docasny), cesta_v(koren, c)).map_err(|e| format!("{c}: {e}"))?;
+            Ok(b)
+        };
+        match jeden() {
+            Ok(b) => {
+                v.stiahnute_b += b;
+                v.suborov += 1;
+            }
+            Err(e) => {
+                let _ = fs::remove_file(cesta_v(koren, &docasny));
+                v.konflikty.push(format!("{e} – preskočené"));
+            }
+        }
     }
     // PC → server (merania prijaté, kým server nebežal)
     let mut na_server: Vec<(&String, u64)> = miestne
@@ -988,6 +1006,46 @@ mod skusky {
         let r =
             nahraj(&srv, &sv.zoznam, &ziadost("nahraj").s("cesta", c).s("od", "0").s_obsahom(b"x".to_vec()));
         assert!(r.is_err(), "{r:?}");
+        let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
+    }
+
+    /// Server, ktorý prepisovaný súbor pošle pokazený (iný obsah než odtlačok v zozname).
+    struct PokazenyPrepisovany(Miestny);
+    impl Server for PokazenyPrepisovany {
+        fn bajty(&mut self, s: &Sprava) -> Result<Vec<u8>, String> {
+            let mut d = self.0.bajty(s)?;
+            if s.pole("ziadost") == Some("subor")
+                && s.pole("cesta").is_some_and(prepisovany)
+                && let Some(b) = d.first_mut()
+            {
+                *b ^= 1;
+            }
+            Ok(d)
+        }
+        fn text(&mut self, s: &Sprava) -> Result<String, String> {
+            self.0.text(s)
+        }
+    }
+
+    /// **Nález H218 N2:** pokazený prepisovaný súbor sa preskočí (riadok v konfliktoch), miestny ostane, `.cast`
+    /// nezostane a synchronizácia meraní pokračuje (meranie z PC sa nahrá na server).
+    #[test]
+    fn h218_pokazeny_prepisovany_subor_nezastavi_synchronizaciu() {
+        use sklenik_korene::verejne as kv;
+        let (pc, srv) = (docasny("pc-pokazeny"), docasny("srv-pokazeny"));
+        let text = "# Zima – odporúčania ORCHIDEA (výťah 11. 12. 2026, titulov 0, bez id 0)\r\n".to_string();
+        let balik = kv::Balik { subory: vec![kv::Subor { meno: "ZIMA".into(), text }] }.do_bajtov();
+        crate::verejne::prijmi(&srv, &balik).unwrap();
+        let c = "_verejne-zoznamy/ZIMA.TXT";
+        zapis(&pc, c, "# starší na PC\r\n");
+        zapis(&pc, "02 X96 (a)/m.txt", "meranie z PC\n");
+        let zoznam_srv = crate::zoznam::Zoznam::otvor(&srv).unwrap();
+        let mut sv = PokazenyPrepisovany(Miestny { koren: srv.clone(), zoznam: zoznam_srv });
+        let v = synchronizuj(&mut sv, &pc).unwrap();
+        assert!(v.konflikty.iter().any(|k| k.contains(c) && k.ends_with("preskočené")), "{v:?}");
+        assert_eq!(fs::read_to_string(pc.join(c)).unwrap(), "# starší na PC\r\n", "miestny ostal");
+        assert!(obsah_stromu(&pc).iter().all(|(c, _)| !c.ends_with(".cast")));
+        assert_eq!(fs::read_to_string(srv.join("02 X96 (a)/m.txt")).unwrap(), "meranie z PC\n");
         let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
     }
 
