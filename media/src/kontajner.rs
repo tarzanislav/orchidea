@@ -202,6 +202,32 @@ pub trait Kontajner: std::fmt::Debug {
     fn kapitoly(&self) -> &[Kapitola] {
         &[]
     }
+
+    /// **H223:** polohy paketov stopy `stopa` z indexu súboru (Matroska `Cues` s `CueRelativePosition`, MP4
+    /// tabuľky vzoriek), zoradené podľa času – čítanie jednej stopy (titulky) bez prechodu celým súborom. `None` =
+    /// index stopu nepokrýva celú (Matroska bez polohy bloku v zhluku, fragmentované MP4, iné kontajnery).
+    fn polohy_stopy(&self, _stopa: usize) -> Option<Vec<PolohaPaketu>> {
+        None
+    }
+
+    /// **H223:** paket stopy `stopa` z polohy [`Kontajner::polohy_stopy`] – prečíta len jeho bajty malou dávkou;
+    /// stav čítania [`Kontajner::dalsi_paket`] sa nemení. `Ok(None)` = na polohe nie je (koniec súboru).
+    fn paket_na(&mut self, _stopa: usize, _poloha: &PolohaPaketu) -> Vysledok<Option<Paket>> {
+        Err(Chyba::Chybajuce("kontajner nečíta pakety podľa indexu".into()))
+    }
+}
+
+/// **H223:** poloha jedného paketu stopy v súbore podľa indexu kontajnera ([`Kontajner::polohy_stopy`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PolohaPaketu {
+    /// čas zobrazenia (ns, os kontajnera)
+    pub cas_ns: i64,
+    /// Matroska: poloha zhluku (`CueClusterPosition` od začiatku súboru); MP4: poloha vzorky
+    pub pozicia: u64,
+    /// Matroska: poloha bloku od začiatku údajov zhluku (`CueRelativePosition`); MP4: poradie vzorky v stope
+    pub vnutri: u64,
+    /// MP4: veľkosť vzorky (B); Matroska `None` (veľkosť dá hlavička bloku)
+    pub velkost: Option<u64>,
 }
 
 /// Kapitola filmu – značka na časovej osi (ponuka Kapitoly v OSD).

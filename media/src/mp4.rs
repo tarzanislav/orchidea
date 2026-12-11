@@ -23,7 +23,7 @@
 //!   prečítané sa uvoľní. `moov` musí prísť pred vzorkami (súbor s `moov` na konci živo nejde).
 
 use crate::cas::{na_ns, z_ns, zakladna_z_frekvencie};
-use crate::kontajner::{FormatKontajnera, Kontajner, Posun};
+use crate::kontajner::{FormatKontajnera, Kontajner, PolohaPaketu, Posun};
 use crate::limity::Limity;
 use crate::paket::Paket;
 use crate::stopa::{
@@ -1314,6 +1314,53 @@ impl<Z: ZdrojBajtov> Kontajner for Mp4<Z> {
 
     fn zaciatok_ns(&self) -> Option<i64> {
         self.zaciatok_ns
+    }
+
+    /// **H223:** vzorky stopy z tabuliek (`stco`/`co64`, `stsz`, `stts`, `ctts`, zoznam úprav) – poloha, veľkosť
+    /// a čas zobrazenia; fragmentovaný či živý súbor `None` (vzorky sú vo fragmentoch).
+    fn polohy_stopy(&self, stopa: usize) -> Option<Vec<PolohaPaketu>> {
+        if self.fragmentovane || self.zivy {
+            return None;
+        }
+        let s = self.stav.get(stopa)?;
+        let zakladna = self.stopy.get(stopa)?.zakladna;
+        let mut v = Vec::with_capacity(s.pocet.min(1 << 16) as usize);
+        for i in 0..s.pocet {
+            let (dts, _) = s.t.dts(i);
+            let pts = (dts.min(i64::MAX as u64) as i64)
+                .saturating_add(s.posun_uprav)
+                .saturating_add(s.t.cts_posun(i));
+            v.push(PolohaPaketu {
+                cas_ns: na_ns(pts, zakladna)?,
+                pozicia: s.t.poloha(i)?,
+                vnutri: u64::from(i),
+                velkost: Some(u64::from(s.t.velkost(i))),
+            });
+        }
+        if v.is_empty() {
+            return None;
+        }
+        v.sort();
+        Some(v)
+    }
+
+    fn paket_na(&mut self, stopa: usize, poloha: &PolohaPaketu) -> Vysledok<Option<Paket>> {
+        let Some(s) = self.stav.get(stopa) else { return Err(chyba("stopa nie je v súbore")) };
+        let i = u32::try_from(poloha.vnutri).map_err(|_| chyba("vzorka mimo tabuliek"))?;
+        if i >= s.pocet || self.fragmentovane {
+            return Ok(None);
+        }
+        let (dalsia, prerusenie, pcm) = (s.dalsia, s.prerusenie, s.pcm_ramec);
+        let davka = self.c.davka();
+        // malá dávka: len bajty vzorky (na sieti jedna malá požiadavka, nie okno 4 MiB)
+        self.c.nastav_davku((poloha.velkost.unwrap_or(0) as usize).clamp(4096, 64 << 10));
+        self.stav[stopa].dalsia = i;
+        self.stav[stopa].pcm_ramec = None;
+        let r = self.paket_z_tabuliek(stopa);
+        let s = &mut self.stav[stopa];
+        (s.dalsia, s.prerusenie, s.pcm_ramec) = (dalsia, prerusenie, pcm);
+        self.c.nastav_davku(davka);
+        r
     }
 
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {

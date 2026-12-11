@@ -23,6 +23,8 @@
 //! - [`volba_zvuku`] – **H80: jazyk zvuku živej stanice za behu** (HLS vydania aj MPEG-TS s viacerými PID).
 //! - [`zvuk_vlakno`] – **H106: samostatný zvuk živého HLS vo vlastnom vlákne** (visiace spojenie zvuku nezastaví
 //!   obraz).
+//! - [`titulky_suboru`] – **H223: titulky priamo z pôvodného súboru pri prúde HLS** (rozsahy HTTP, index
+//!   kontajnera, len pakety titulkovej stopy po dávkach).
 //! - [`rozpocet`] – veľkosť vyrovnávacej pamäte podľa pamäte krabičky (RPi 3 B+ 64 MiB, nie stovky MiB).
 //!
 //! Súkromie: adresa servera ani podpísaná adresa sa nikde nevypíše (`Debug` ukazuje len dĺžky a počty).
@@ -33,6 +35,7 @@ pub mod http;
 pub mod rozpocet;
 pub mod rozsah;
 pub mod s3;
+pub mod titulky_suboru;
 pub mod uloha;
 pub mod vlakno;
 pub mod volba_zvuku;
@@ -53,6 +56,7 @@ pub use s3::{
     HlasenieS3, OtvorenyPlan, PopisUlohy, RIADOK_DALSI, StopaUlohy, UlohaS3, otvor_plan, otvor_ulohu,
     riadok_zmeny,
 };
+pub use titulky_suboru::{CitanieTitulkov, SpravaTitulkov, VolbyTitulkovSuboru};
 pub use uloha::{CisloPrudu, cislo_z_riadku, riadok_cisla};
 pub use uloha::{CitacUloh, OtvorenyPrud, RiadokUlohy, UlohaPrudu, otvor_prud};
 pub use vlakno::{FrontaZvuku, KontajnerVoVlakne, Otvaranie, StavFronty, VolbyVlakna, ZasahFronty};

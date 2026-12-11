@@ -16,7 +16,7 @@
 //!   od polohy sa nečítajú zbytočne 4 MiB od prvého zhluku.
 
 use crate::cas::{na_ns, z_ns, zakladna_z_ns};
-use crate::kontajner::{FormatKontajnera, Kapitola, Kontajner, Posun};
+use crate::kontajner::{FormatKontajnera, Kapitola, Kontajner, PolohaPaketu, Posun};
 use crate::limity::Limity;
 use crate::paket::Paket;
 use crate::stopa::{
@@ -105,6 +105,7 @@ mod id {
     pub const CUE_TRACK_POSITIONS: u32 = 0xB7;
     pub const CUE_TRACK: u32 = 0xF7;
     pub const CUE_CLUSTER_POSITION: u32 = 0xF1;
+    pub const CUE_RELATIVE_POSITION: u32 = 0xF0;
     pub const CHAPTERS: u32 = 0x1043_A770;
     pub const TAGS: u32 = 0x1254_C367;
     pub const TAG: u32 = 0x7373;
@@ -304,7 +305,13 @@ struct BodPosunu {
     cas: i64,
     stopa: u64,
     pozicia: u64,
+    /// **H223:** `CueRelativePosition` – poloha bloku od začiatku údajov zhluku (čítanie jednej stopy)
+    relativna: Option<u64>,
 }
+
+/// **H223:** dávka čítania jedného paketu podľa indexu ([`Kontajner::paket_na`]) – hlavička zhluku a blok titulkov
+/// (na sieti jedna malá požiadavka s rozsahom, nie okno 4 MiB).
+const DAVKA_PAKETU: usize = 4 << 10;
 
 /// **H148:** najviac zhlukov späť pri posune bez Cues (hľadanie kľúčovej snímky pred cieľom).
 const ZHLUKOV_SPAT: usize = 16;
@@ -895,28 +902,29 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
                 match i {
                     id::CUE_TIME => cas = Some(uint(d)?),
                     id::CUE_TRACK_POSITIONS => {
-                        let (mut stopa, mut poz) = (0, None);
+                        let (mut stopa, mut poz, mut rel) = (0, None, None);
                         for prvok in prvky(d) {
                             let (i, d) = prvok?;
                             match i {
                                 id::CUE_TRACK => stopa = uint(d)?,
                                 id::CUE_CLUSTER_POSITION => poz = Some(uint(d)?),
+                                id::CUE_RELATIVE_POSITION => rel = Some(uint(d)?),
                                 _ => {}
                             }
                         }
                         if let Some(p) = poz {
-                            pozicie.push((stopa, p));
+                            pozicie.push((stopa, p, rel));
                         }
                     }
                     _ => {}
                 }
             }
             let Some(cas) = cas.and_then(|c| i64::try_from(c).ok()) else { continue };
-            for (stopa, p) in pozicie {
+            for (stopa, p, relativna) in pozicie {
                 let pozicia = self.segment.saturating_add(p);
                 if pozicia < self.koniec {
-                    self.limity.over_index(body.len() as u64 * 24, 24)?;
-                    body.push(BodPosunu { cas, stopa, pozicia });
+                    self.limity.over_index(body.len() as u64 * 32, 32)?;
+                    body.push(BodPosunu { cas, stopa, pozicia, relativna });
                 }
             }
         }
@@ -1285,6 +1293,48 @@ impl<Z: ZdrojBajtov> Kontajner for Mkv<Z> {
         &self.kapitoly
     }
 
+    /// **H223:** body `Cues` stopy s polohou bloku v zhluku (`CueRelativePosition` – mkvmerge ich píše pre každý
+    /// blok titulkov). Bod bez nej = `None` (index stopu celú nepokrýva).
+    fn polohy_stopy(&self, stopa: usize) -> Option<Vec<PolohaPaketu>> {
+        let cislo = self.stav.get(stopa)?.cislo;
+        let body: Vec<&BodPosunu> = self.body.iter().filter(|b| b.stopa == cislo).collect();
+        if body.is_empty() {
+            return None;
+        }
+        let mut v = body
+            .iter()
+            .map(|b| {
+                Some(PolohaPaketu {
+                    cas_ns: na_ns(b.cas, self.zakladna)?,
+                    pozicia: b.pozicia,
+                    vnutri: b.relativna?,
+                    velkost: None,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        v.sort();
+        v.dedup();
+        Some(v)
+    }
+
+    fn paket_na(&mut self, stopa: usize, poloha: &PolohaPaketu) -> Vysledok<Option<Paket>> {
+        if stopa >= self.stav.len() {
+            return Err(Chyba::Chybajuce("stopa nie je v súbore".into()));
+        }
+        let davka = self.c.davka();
+        self.c.nastav_davku(DAVKA_PAKETU);
+        let zhluk = self.zhluk.take();
+        let fronta = std::mem::take(&mut self.fronta);
+        let prerusenie = self.stav[stopa].prerusenie;
+        let r = self.blok_na(poloha);
+        let nove = std::mem::replace(&mut self.fronta, fronta);
+        self.zhluk = zhluk;
+        self.stav[stopa].prerusenie = prerusenie;
+        self.c.nastav_davku(davka);
+        r?;
+        Ok(nove.into_iter().find(|p| p.stopa == stopa))
+    }
+
     fn format(&self) -> FormatKontajnera {
         self.format
     }
@@ -1435,6 +1485,45 @@ impl<Z: ZdrojBajtov> Kontajner for Mkv<Z> {
 }
 
 impl<Z: ZdrojBajtov> Mkv<Z> {
+    /// **H223:** blok z polohy indexu do fronty: hlavička zhluku a jeho `Timestamp` (prvé prvky zhluku – pred
+    /// blokmi, RFC 9559 §5.1.3), potom blok na `CueRelativePosition` od začiatku údajov zhluku.
+    fn blok_na(&mut self, poloha: &PolohaPaketu) -> Vysledok<()> {
+        let Prvok::Hlavicka(h) = self.hlavicka_na(poloha.pozicia)? else { return Ok(()) };
+        if h.id != id::CLUSTER {
+            return Err(Chyba::PoskodeneData("index neukazuje na zhluk".into()));
+        }
+        let udaje = poloha.pozicia + h.dlzka as u64;
+        let koniec = h.velkost.map(|v| udaje.saturating_add(v).min(self.koniec));
+        let mut cas = None;
+        let mut p = udaje;
+        // pred `Timestamp` môže byť `CRC-32` či `Void`
+        for _ in 0..4 {
+            let Prvok::Hlavicka(x) = self.hlavicka_na(p)? else { break };
+            if x.id == id::TIMESTAMP {
+                cas = i64::try_from(uint(&self.obsah(p, x, 8)?)?).ok();
+                break;
+            }
+            match x.velkost {
+                Some(v) if !matches!(x.id, id::SIMPLE_BLOCK | id::BLOCK_GROUP) => {
+                    p = p.saturating_add(x.dlzka as u64).saturating_add(v)
+                }
+                _ => break,
+            }
+        }
+        let q = udaje.saturating_add(poloha.vnutri);
+        if koniec.is_some_and(|k| q >= k) {
+            return Err(Chyba::PoskodeneData("poloha bloku je za koncom zhluku".into()));
+        }
+        let Prvok::Hlavicka(b) = self.hlavicka_na(q)? else { return Ok(()) };
+        if !matches!(b.id, id::SIMPLE_BLOCK | id::BLOCK_GROUP) {
+            return Err(Chyba::PoskodeneData("index neukazuje na blok".into()));
+        }
+        let d = self.obsah(q, b, self.limity.paket)?;
+        self.zhluk = Some(Zhluk { cas, koniec });
+        let telo = q + b.dlzka as u64;
+        if b.id == id::SIMPLE_BLOCK { self.blok(&d, telo, None) } else { self.skupina(&d, telo) }
+    }
+
     fn skupina(&mut self, d: &[u8], pozicia: u64) -> Vysledok<()> {
         let mut s = Skupina::default();
         let mut blok = None;

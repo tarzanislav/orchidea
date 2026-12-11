@@ -38,6 +38,16 @@
 //!   cudzí zvuk → plné CZ → SK → EN → jazyk zvuku, zvuk CZ/SK → len vynútené; ručná voľba platí do ďalšej zmeny
 //!   zvuku. Denník: `FILM_TITULKY_VOLBA udalost=start|volba|auto zdroj=subor|server …` a `udalost=prvy_titulok
 //!   po_ms=…` (čas do prvého titulku na obrazovke).
+//! - **H223 – titulky zo súboru aj pri HLS** (vlastník 11. 12. na 02: „Titulky sa musia prehrávať priamo zo súboru
+//!   … neextrahovať ich mimo súbora“; denník 20:08–20:18: plán `audio_transcode` kvôli E-AC-3, vložené titulky ťahal
+//!   server – „Titulky sa pripravujú…“ 2,9 s, raz 39 s): úloha HLS má adresu pôvodného súboru (`S3_SUBOR`) a vložená
+//!   textová stopa, ktorú server dá aj súborom (znak `u`), sa číta z pôvodného súboru po rozsahoch – vlákno
+//!   „lyra-titulky“ ([`lyra_prud::CitanieTitulkov`]: index kontajnera, len pakety titulkovej stopy po dávkach, posun
+//!   z pamäte). Bez hlásenia „pripravujú sa“ – titulok sa ukáže, keď je načítaný. Čas = čas filmu (čas súboru − začiatok
+//!   jeho osi), ako poloha prúdu HLS (`stream_offset_ms` + čas prúdu). Zlyhanie (kodek bez dekodéra, index stopu
+//!   nepokrýva, sieť) → `FILM_TITULKY_VOLBA udalost=zlyhanie zdroj=subor dovod=…` a záloha: súbor od servera
+//!   (`S3_ZMENA … titulky_zdroj=server`). Denník: `FILM_TITULKY_SUBOR udalost=otvorene …` (čas otvorenia, počet
+//!   paketov), `FILM_TITULKY_VOLBA … zdroj=subor` a `udalost=prvy_titulok zdroj=subor po_ms=…`.
 //! - **H119 – pretáčanie počas hrania** (vlastník 8. 12. 20:35 na 02: „počas posúvania sa prehrávanie zastaví a
 //!   stojí“, „držanie berie ako jedno stlačenie“, „OK – čierna obrazovka“): ◀ ▶ pri skrytom OSD alebo so zameraním
 //!   na časovej osi a ⏪ ⏩ ⏮ ⏭ vždy idú do **zberača pretáčania** ([`Pretacanie`]) – film hrá ďalej (obraz aj zvuk),
@@ -72,7 +82,8 @@ use lyra_prud::s3::{
     riadok_zmeny_v,
 };
 use lyra_prud::{
-    FrontaZvuku, OtvaracHttp, Ovladanie, VolbaZvuku, VolbyHls, VolbyVlakna, ZasahFronty, predvoleny_rozpocet,
+    CitanieTitulkov, FrontaZvuku, OtvaracHttp, Ovladanie, SpravaTitulkov, VolbaZvuku, VolbyHls,
+    VolbyTitulkovSuboru, VolbyVlakna, ZasahFronty, predvoleny_rozpocet,
 };
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::Prehravanie;
@@ -277,6 +288,42 @@ fn pridaj_pakety_pgs(
 fn citatelne_z_kontajnera(k: &orchidea_media::Kodek) -> bool {
     use orchidea_media::Kodek;
     matches!(k, Kodek::TextUtf8 | Kodek::Ass | Kodek::Pgs)
+}
+
+/// **H193, H223:** prázdny obsah vnútornej stopy podľa kodeku: PGS segmenty, ASS s hlavičkou (štýly z
+/// `CodecPrivate`), inak text (SubRip, WebVTT, MP4 `tx3g`/`wvtt`).
+fn obsah_podla_kodeku(kodek: &orchidea_media::Kodek, konfiguracia: &[u8]) -> ObsahTitulkov {
+    use orchidea_media::titulky::{FormatTitulkov, Titulky, ass};
+    match kodek {
+        orchidea_media::Kodek::Pgs => ObsahTitulkov::Pgs(Vec::new()),
+        orchidea_media::Kodek::Ass => {
+            let h = ass::rozober_hlavicku(&String::from_utf8_lossy(konfiguracia));
+            ObsahTitulkov::Text(Box::new(Titulky::prazdne(FormatTitulkov::Ass, Some(h))))
+        }
+        _ => ObsahTitulkov::Text(Box::new(Titulky::prazdne(FormatTitulkov::Srt, None))),
+    }
+}
+
+/// **H223:** dôvod do riadku denníka (kľúč=hodnota) – medzery na `_`, najviac 120 znakov. A (súkromie): chyba siete
+/// môže niesť adresu súboru S3 s podpisom alebo kľúčom (`neplatná adresa „…“`) – text sa utne pred adresou.
+fn dovod_do_riadku(d: &str) -> String {
+    let rez = ["„", "://", "http", "?"].iter().filter_map(|z| d.find(z)).min();
+    let d = match rez {
+        Some(i) => format!("{}…", d[..i].trim_end()),
+        None => d.to_string(),
+    };
+    d.split_whitespace().collect::<Vec<_>>().join("_").chars().take(120).collect()
+}
+
+#[cfg(test)]
+mod skusky_dovodu {
+    /// A: adresa súboru S3 (podpis, kľúč) sa do denníka nedostane
+    #[test]
+    fn dovod_bez_adresy() {
+        let d = super::dovod_do_riadku("sieť (neplatná adresa „https://server/a?api_key=tajne“)");
+        assert!(!d.contains("tajne") && !d.contains("server"), "{d}");
+        assert_eq!(super::dovod_do_riadku("stopa nie je v súbore"), "stopa_nie_je_v_súbore");
+    }
 }
 
 /// **H193:** index prúdu servera z id vloženej stopy `emb_<súbor>_<index>` (index = poradie stopy v súbore).
@@ -564,6 +611,13 @@ pub struct FilmS3 {
     posunov_titulkov: Cell<u64>,
     /// **H193:** odkedy sa čaká na súbor titulkov od hostiteľa (hlásenie „Titulky sa pripravujú…“)
     cakanie_suboru: Cell<Option<Instant>>,
+    /// **H223:** HLS – čítanie vloženej textovej stopy z pôvodného súboru (vlákno „lyra-titulky“); ostáva aj po
+    /// vypnutí titulkov (opätovné zapnutie bez nového sťahovania), nahradí ho len iná stopa súboru
+    citanie_suboru: RefCell<Option<CitanieTitulkov>>,
+    /// **H223:** kodek a konfigurácia stopy pôvodného súboru (index prúdu servera) po jej otvorení
+    kodek_suboru: RefCell<Option<(usize, orchidea_media::Kodek, Vec<u8>)>>,
+    /// **H223:** stopy pôvodného súboru, ktorých čítanie zlyhalo – ďalej súbor od servera (záloha)
+    zlyhane_subory: RefCell<Vec<usize>>,
     /// **H193:** voľba titulkov čaká na prvý titulok na obrazovke: (odkedy, zdroj) – denník
     prvy_titulok: Cell<Option<(Instant, &'static str)>>,
     /// H119: zberač pretáčania (◀ ▶ a ⏪ ⏩ ⏮ ⏭) – film hrá ďalej, posun až po pokoji
@@ -605,6 +659,9 @@ impl FilmS3 {
             vnutorne_titulky: RefCell::new(None),
             posunov_titulkov: Cell::new(0),
             cakanie_suboru: Cell::new(None),
+            citanie_suboru: RefCell::new(None),
+            kodek_suboru: RefCell::new(None),
+            zlyhane_subory: RefCell::new(Vec::new()),
             prvy_titulok: Cell::new(None),
             pret: RefCell::new(Pretacanie::default()),
             // H126: HLS S3 – server prekladá od cieľa, dlhšia lehota pred novým plánom
@@ -972,7 +1029,11 @@ impl FilmS3 {
             if let Some(s) = stav.as_mut() {
                 let id = s.titulky.clone();
                 let zdroj = self.zvol_titulky(p, s, id, "start");
-                if !self.uloha.hls
+                // H223: HLS – vložená textová stopa so súborom servera: hostiteľ ju sťahuje len na žiadosť (záloha,
+                // keď ju prehrávač zo súboru čítať nemôže)
+                let u =
+                    s.titulky.as_deref().and_then(|t| self.uloha.popis.titulky.iter().find(|x| x.id == t));
+                if (!self.uloha.hls || u.is_some_and(|u| u.subor_servera))
                     && zdroj == Some("server")
                     && s.titulky.as_deref().is_some_and(|t| t.starts_with("emb_"))
                 {
@@ -1351,30 +1412,183 @@ impl FilmS3 {
     /// aj tie, ktoré kontajner prečítal pred voľbou – titulok sa ukáže hneď) a udalosti textu či segmenty PGS sa
     /// zbierajú od prázdneho zoznamu; inak sa odkladanie vypne. `true` = titulky idú zo súboru.
     fn vyber_vnutorne(&self, p: &mut Prehravanie, id: Option<&str>) -> bool {
-        use orchidea_media::titulky::{FormatTitulkov, Titulky, ass};
         let index = self.stopa_titulkov(p, id);
         let mut v = self.vnutorne_titulky.borrow_mut();
         match (index, id) {
             (Some(i), Some(id)) if p.vyber_titulky(Some(i)) => {
                 let st = &p.stopy()[i];
-                let obsah = match st.kodek {
-                    orchidea_media::Kodek::Pgs => ObsahTitulkov::Pgs(Vec::new()),
-                    orchidea_media::Kodek::Ass => {
-                        // hlavička ASS (štýly) z `CodecPrivate` (Matroska `S_TEXT/ASS`)
-                        let h = ass::rozober_hlavicku(&String::from_utf8_lossy(&st.konfiguracia));
-                        ObsahTitulkov::Text(Box::new(Titulky::prazdne(FormatTitulkov::Ass, Some(h))))
-                    }
-                    _ => ObsahTitulkov::Text(Box::new(Titulky::prazdne(FormatTitulkov::Srt, None))),
-                };
+                // hlavička ASS (štýly) z `CodecPrivate` (Matroska `S_TEXT/ASS`)
+                let obsah = obsah_podla_kodeku(&st.kodek, &st.konfiguracia);
                 *v = Some(SuborTitulkov { id: id.to_string(), obsah });
                 true
             }
             _ => {
                 p.vyber_titulky(None);
-                *v = None;
+                // H223: HLS – vložená textová stopa z pôvodného súboru (vlákno „lyra-titulky“)
+                match (self.stopa_suboru(id), id) {
+                    (Some(n), Some(id)) if self.spusti_citanie(n) => {
+                        let obsah = match self.kodek_suboru.borrow().as_ref() {
+                            Some((k, kodek, konf)) if *k == n => obsah_podla_kodeku(kodek, konf),
+                            _ => obsah_podla_kodeku(&orchidea_media::Kodek::TextUtf8, &[]),
+                        };
+                        *v = Some(SuborTitulkov { id: id.to_string(), obsah });
+                        true
+                    }
+                    _ => {
+                        *v = None;
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    /// **H223:** stopa pôvodného súboru (index prúdu servera) pre titulky `id`: len HLS s adresou súboru
+    /// (`S3_SUBOR`), vložená textová stopa, ktorú server dá aj súborom (znak `u` – nevpaľuje ju, záloha je
+    /// možná), a jej čítanie ešte nezlyhalo.
+    fn stopa_suboru(&self, id: Option<&str>) -> Option<usize> {
+        let id = id?;
+        if !self.uloha.hls || self.uloha.adresa_suboru.is_none() {
+            return None;
+        }
+        let t = self.uloha.popis.titulky.iter().find(|t| t.id == id)?;
+        let n = index_prudu_vlozenych(id).filter(|_| t.subor_servera)?;
+        (!self.zlyhane_subory.borrow().contains(&n)).then_some(n)
+    }
+
+    /// **H223:** poloha filmu (ms) pre čítanie titulkov zo súboru: hrajúci čas, inak pokračovanie úlohy.
+    fn poloha_filmu_ms(&self) -> u64 {
+        match self.cas.get() {
+            Some(c) => self.hlasenie.borrow().poloha_ms(c),
+            None => self.uloha.pokracovat_ms.or(self.uloha.posun_prudu_ms).unwrap_or(0),
+        }
+    }
+
+    /// **H223:** spustí čítanie stopy `n` pôvodného súboru (tá istá stopa: len posun – načítané pakety okolo
+    /// polohy znova, bez siete). `false` = adresa sa nedá otvoriť (záloha od servera).
+    fn spusti_citanie(&self, n: usize) -> bool {
+        let poloha = self.poloha_filmu_ms();
+        let mut c = self.citanie_suboru.borrow_mut();
+        if let Some(c) = c.as_ref().filter(|c| c.stopa() == n) {
+            c.posun(poloha);
+            return true;
+        }
+        let Some(a) = self.uloha.adresa_suboru.as_deref() else { return false };
+        match OtvaracHttp::novy(a, self.overenie.clone()) {
+            Ok(o) => {
+                *c = Some(CitanieTitulkov::spusti(Arc::new(o), n, poloha, VolbyTitulkovSuboru::default()));
+                true
+            }
+            // A: chyba rozboru adresy nesie celú adresu (aj podpis alebo kľúč servera) – do denníka len druh chyby
+            Err(_) => {
+                println!(
+                    "FILM_TITULKY_VOLBA udalost=zlyhanie zdroj=subor stopa={} dovod=adresa_neplatna zaloha=server",
+                    n + 1
+                );
+                self.zlyhane_subory.borrow_mut().push(n);
                 false
             }
         }
+    }
+
+    /// **H223:** správy vlákna „lyra-titulky“ (kolo titulkov): otvorenie (kodek → obsah stopy), pakety → udalosti
+    /// textu či segmenty PGS v čase filmu, chyba → záloha od servera. Vláknu poloha a posun.
+    fn titulky_zo_suboru(&self, s: &mut StavOsd, poloha_ms: u64, posun: bool) {
+        let (n, spravy) = {
+            let c = self.citanie_suboru.borrow();
+            let Some(c) = c.as_ref() else { return };
+            (c.stopa(), c.spravy())
+        };
+        let zvolena = |s: &StavOsd| {
+            s.titulky.as_deref().and_then(index_prudu_vlozenych) == Some(n)
+                && self
+                    .vnutorne_titulky
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|v| Some(v.id.as_str()) == s.titulky.as_deref())
+        };
+        let mut zvolena_teraz = zvolena(s);
+        for m in spravy {
+            match m {
+                SpravaTitulkov::Stopa { kodek, konfiguracia, paketov, po_ms, bajtov } => {
+                    println!(
+                        "FILM_TITULKY_SUBOR udalost=otvorene stopa={} kodek={} paketov={paketov} po_ms={po_ms} kB={}",
+                        n + 1,
+                        kodek.meno().split_whitespace().collect::<Vec<_>>().join("_"),
+                        bajtov.div_ceil(1024)
+                    );
+                    // obrazové PGS pri HLS server vpaľuje – zo súboru len text (VobSub, DVB bez dekodéra)
+                    if !citatelne_z_kontajnera(&kodek) || kodek == orchidea_media::Kodek::Pgs {
+                        return self.zlyhanie_suboru(s, n, "kodek bez dekodéra", poloha_ms, zvolena_teraz);
+                    }
+                    if zvolena_teraz && let Some(v) = self.vnutorne_titulky.borrow_mut().as_mut() {
+                        v.obsah = obsah_podla_kodeku(&kodek, &konfiguracia);
+                        s.tit_nacitane = false;
+                    }
+                    *self.kodek_suboru.borrow_mut() = Some((n, kodek, konfiguracia));
+                }
+                SpravaTitulkov::Pakety(pk) if zvolena_teraz => {
+                    use orchidea_media::titulky::pakety::{koniec_udalosti, udalost_paketu};
+                    let mut v = self.vnutorne_titulky.borrow_mut();
+                    match v.as_mut().map(|v| &mut v.obsah) {
+                        Some(ObsahTitulkov::Pgs(seg)) => {
+                            pridaj_pakety_pgs(seg, pk, |ns| (ns.max(0) / 1_000_000) as u64);
+                            s.pgs_index = None;
+                        }
+                        Some(ObsahTitulkov::Text(t)) => {
+                            let mut nove = false;
+                            for p in pk {
+                                let Some(od_ns) = p.pts_ns else { continue };
+                                let do_ns = koniec_udalosti(od_ns, p.trvanie_ns);
+                                if let Some(u) = udalost_paketu(t.ass.as_ref(), &p.data, od_ns, do_ns) {
+                                    nove |= t.vloz(u);
+                                }
+                            }
+                            if nove {
+                                t.zahod_skoncene(
+                                    (poloha_ms.saturating_sub(PAMAT_TEXTU_MS) as i64)
+                                        .saturating_mul(1_000_000),
+                                );
+                                s.tit_nacitane = false;
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                // nezvolená stopa: pakety sa pošlú znova pri opätovnej voľbe (posun)
+                SpravaTitulkov::Pakety(_) => {}
+                SpravaTitulkov::Chyba(d) => return self.zlyhanie_suboru(s, n, &d, poloha_ms, zvolena_teraz),
+            }
+            zvolena_teraz = zvolena(s);
+        }
+        if zvolena_teraz && let Some(c) = self.citanie_suboru.borrow().as_ref() {
+            if posun { c.posun(poloha_ms) } else { c.poloha(poloha_ms) }
+        }
+    }
+
+    /// **H223:** čítanie stopy `n` pôvodného súboru zlyhalo – do denníka prečo; zvolená stopa → súbor od servera
+    /// (`S3_ZMENA … titulky_zdroj=server`, hostiteľ ho stiahne), ďalšie voľby tej stopy rovno od servera.
+    fn zlyhanie_suboru(&self, s: &mut StavOsd, n: usize, dovod: &str, poloha_ms: u64, zvolena: bool) {
+        println!(
+            "FILM_TITULKY_VOLBA udalost=zlyhanie zdroj=subor stopa={} dovod={} zaloha=server",
+            n + 1,
+            dovod_do_riadku(dovod)
+        );
+        *self.citanie_suboru.borrow_mut() = None;
+        self.zlyhane_subory.borrow_mut().push(n);
+        if !zvolena {
+            return;
+        }
+        *self.vnutorne_titulky.borrow_mut() = None;
+        s.tit_nacitane = false;
+        let mame = self
+            .subor_titulkov
+            .borrow()
+            .as_ref()
+            .is_some_and(|x| s.titulky.as_deref() == Some(x.id.as_str()));
+        self.cakanie_suboru.set((!mame).then(Instant::now));
+        self.prvy_titulok.set(Some((Instant::now(), "server")));
+        println!("{}", riadok_zmeny_titulkov(poloha_ms, s.zvuk, s.titulky.as_deref(), false, Some("server")));
     }
 
     /// **H193:** pakety vnútornej stopy z jadra → segmenty PGS (po posune od nových paketov) alebo udalosti textu
@@ -1389,8 +1603,10 @@ impl FilmS3 {
         h: &HlasenieS3,
     ) {
         use orchidea_media::titulky::pakety::{koniec_udalosti, udalost_paketu};
-        let mut v = self.vnutorne_titulky.borrow_mut();
         let posun = self.posunov_titulkov.replace(posunov) != posunov;
+        // H223: HLS – pakety z pôvodného súboru (vlákno „lyra-titulky“), čas filmu
+        self.titulky_zo_suboru(s, poloha_ms, posun);
+        let mut v = self.vnutorne_titulky.borrow_mut();
         match v.as_mut().map(|v| &mut v.obsah) {
             Some(ObsahTitulkov::Pgs(seg)) => {
                 if posun {
@@ -1476,6 +1692,19 @@ impl FilmS3 {
             .map(|j| lyra_prud::volba_zvuku::zakladny_jazyk(&j))
             .filter(|j| !j.is_empty())
             .unwrap_or_else(|| "-".into());
+        // H223: stopa pôvodného súboru (HLS) – poradie v súbore a formát servera
+        let subor = (zdroj == Some("subor") && stopa.is_none())
+            .then(|| s.titulky.as_deref().and_then(index_prudu_vlozenych))
+            .flatten()
+            .map(|n| {
+                let kodek = s
+                    .titulky
+                    .as_deref()
+                    .and_then(|t| self.uloha.popis.titulky.iter().find(|x| x.id == t))
+                    .and_then(|x| x.kodek.clone())
+                    .unwrap_or_else(|| "-".into());
+                (format!("{}/subor", n + 1), dovod_do_riadku(&kodek))
+            });
         println!(
             "FILM_TITULKY_VOLBA udalost={udalost} titulky={} zdroj={} stopa={} kodek={} jazyk={jazyk}",
             match s.titulky.as_deref() {
@@ -1485,9 +1714,12 @@ impl FilmS3 {
                 Some(_) => "externe",
             },
             zdroj.unwrap_or("-"),
-            stopa.as_ref().map_or_else(|| "-".into(), |(i, _)| format!("{}/{}", i + 1, p.stopy().len())),
             stopa.as_ref().map_or_else(
-                || "-".into(),
+                || subor.as_ref().map_or_else(|| "-".into(), |x| x.0.clone()),
+                |(i, _)| format!("{}/{}", i + 1, p.stopy().len())
+            ),
+            stopa.as_ref().map_or_else(
+                || subor.as_ref().map_or_else(|| "-".into(), |x| x.1.clone()),
                 |(_, st)| st.kodek.meno().split_whitespace().collect::<Vec<_>>().join("_")
             ),
         );
@@ -3015,6 +3247,290 @@ mod skusky {
         // vypnuté
         assert_eq!(film.zvol_titulky(&mut p, &mut s, None, "volba"), None);
         assert!(titulky_v(&film, &mut p, &mut s, 1, 4300).is_empty());
+    }
+
+    // ------------------------------------------------------------------------------------------------ H223
+
+    /// **H223:** pôvodný súbor MKV filmu `sekund` s pre HLS: obraz, titulky SubRip česky (stopa 1: „S<n>“ od
+    /// n × 5 s + 0,5 s na 2 s) a ASS slovensky (stopa 2: „A<n>“ od n × 5 s + 1 s na 1,5 s); `SeekHead` a `Cues` aj
+    /// pre titulky s `CueRelativePosition` (ako mkvmerge).
+    fn povodny_mkv(sekund: u64) -> Vec<u8> {
+        use mkv_skusobny::*;
+        let ass_hlavicka = "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\n\
+                            Style: Default,Arial,40\n\n[Events]\n";
+        let hlavicka = spoj(&[
+            info(1_000_000, sekund as f64 * 1000.0),
+            stopy(&[
+                stopa(1, 1, "V_MPEG4/ISO/AVC", &[video(320, 240)]),
+                stopa(2, 0x11, "S_TEXT/UTF8", &[text(0x22B59C, "cze")]),
+                stopa(
+                    3,
+                    0x11,
+                    "S_TEXT/ASS",
+                    &[text(0x22B59C, "slo"), prvok(0x63A2, ass_hlavicka.as_bytes())],
+                ),
+            ]),
+        ]);
+        let mut dlzka_sh = seek_head(&[(0x1C53BB6B, 0)]).len();
+        loop {
+            let mut obsah = hlavicka.clone();
+            let mut body: Vec<(u64, u64, u64, Option<u64>)> = Vec::new();
+            for z in 0..sekund {
+                let p = (dlzka_sh + obsah.len()) as u64;
+                let mut c = vec![uint(0xE7, z * 1000), simple(1, 0, true, &vec![z as u8; 16 << 10])];
+                body.push((z * 1000, 1, p, None));
+                if z % 5 == 0 {
+                    let n = z / 5;
+                    let rel = c.iter().map(Vec::len).sum::<usize>() as u64;
+                    c.push(blok_s_trvanim(2, 500, 2000, format!("S{n}").as_bytes()));
+                    body.push((z * 1000 + 500, 2, p, Some(rel)));
+                    let rel = c.iter().map(Vec::len).sum::<usize>() as u64;
+                    let a = format!("{n},0,Default,,0,0,0,,A{n}");
+                    c.push(blok_s_trvanim(3, 1000, 1500, a.as_bytes()));
+                    body.push((z * 1000 + 1000, 3, p, Some(rel)));
+                }
+                obsah.extend(prvok(0x1F43B675, &spoj(&c)));
+            }
+            let sh = seek_head(&[(0x1C53BB6B, (dlzka_sh + obsah.len()) as u64)]);
+            if sh.len() != dlzka_sh {
+                dlzka_sh = sh.len();
+                continue;
+            }
+            let b: Vec<Vec<u8>> = body
+                .iter()
+                .map(|&(c, st, p, r)| {
+                    let mut poz = vec![uint(0xF7, st), uint(0xF1, p)];
+                    poz.extend(r.map(|r| uint(0xF0, r)));
+                    prvok(0xBB, &spoj(&[uint(0xB3, c), prvok(0xB7, &spoj(&poz))]))
+                })
+                .collect();
+            obsah.extend(prvok(0x1C53BB6B, &spoj(&b)));
+            let mut d = sh;
+            d.extend(obsah);
+            return spoj(&[ebml("matroska"), segment(&d)]);
+        }
+    }
+
+    /// **H223:** skúšobný server pôvodného súboru s rozsahmi (`bytes=od-` aj `bytes=od-po`, RFC 9110 §14); počíta
+    /// požiadavky; `chyba` = každá požiadavka 404.
+    fn server_rozsahov(
+        data: Vec<u8>,
+    ) -> (u16, Arc<std::sync::atomic::AtomicUsize>, Arc<std::sync::atomic::AtomicBool>) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (data, poziadavky, chyba) =
+            (Arc::new(data), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let (p2, c2) = (poziadavky.clone(), chyba.clone());
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let (d, p, c) = (data.clone(), p2.clone(), c2.clone());
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let mut s = s;
+                    loop {
+                        let (mut od, mut po) = (0usize, d.len() - 1);
+                        let mut riadok = String::new();
+                        if r.read_line(&mut riadok).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        loop {
+                            let mut h = String::new();
+                            if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                                break;
+                            }
+                            if let Some(v) = h.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                                let (a, b) = v.trim().split_once('-').unwrap_or(("0", ""));
+                                od = a.parse().unwrap_or(0);
+                                po = b.parse().unwrap_or(d.len() - 1).min(d.len() - 1);
+                            }
+                        }
+                        p.fetch_add(1, Ordering::Relaxed);
+                        if c.load(Ordering::Relaxed) {
+                            let _ = write!(s, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                            continue;
+                        }
+                        let _ = write!(
+                            s,
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {od}-{po}/{}\r\n\
+                             Content-Length: {}\r\n\r\n",
+                            d.len(),
+                            po + 1 - od
+                        );
+                        if s.write_all(&d[od..=po]).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, poziadavky, chyba)
+    }
+
+    /// Úloha HLS s adresou pôvodného súboru: titulky SubRip (`emb_f_1`, vybrané) a ASS (`emb_f_2`) so súborom
+    /// servera (`u`), pokračovanie od 20 s.
+    fn uloha_hls_so_suborom(port: u16) -> UlohaS3 {
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=1 dlzka_ms=600000 pokracovat_ms=20000 posun_prudu_ms=20000 dalsi=0\n\
+             S3_TITULKY id=emb_f_1 jazyk=cze nazov=- kodek=subrip znaky=vu\n\
+             S3_TITULKY id=emb_f_2 jazyk=slo nazov=- kodek=ass znaky=u\n\
+             S3_ADRESA http://127.0.0.1:9/hls/master.m3u8\n\
+             S3_SUBOR http://127.0.0.1:{port}/api/v1/stream/1?dl=1&sig=podpis\nS3_KONIEC\n"
+        );
+        UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap()
+    }
+
+    /// Prúd HLS v skúške: kontajner bez titulkov z pamäte (titulky idú len z pôvodného súboru).
+    fn prud_bez_titulkov() -> Prehravanie {
+        let (d, _) = mkv_skusobny::typicky(3, true);
+        let k = orchidea_media::kontajner::otvor(
+            orchidea_media::zdroj::PametovyZdroj::novy(d),
+            orchidea_media::limity::Limity::default(),
+        )
+        .unwrap();
+        let bez_zvuku = orchidea_media::r5::SchopnostiHdmi::default();
+        Prehravanie::otvor(k, &bez_zvuku, &orchidea_media::prehravanie::VolbyPrehravania::default()).unwrap()
+    }
+
+    /// Kolá titulkov v čase `ms` (po `posunov` posunoch), kým text nie je `cakany` (najviac 10 s).
+    fn cakaj_titulok(
+        film: &FilmS3,
+        p: &mut Prehravanie,
+        s: &mut StavOsd,
+        posunov: u64,
+        ms: u64,
+        cakany: &[&str],
+    ) {
+        let od = Instant::now();
+        loop {
+            let t = titulky_v(film, p, s, posunov, ms);
+            if t == cakany {
+                return;
+            }
+            assert!(od.elapsed() < Duration::from_secs(10), "pri {ms} ms čakané {cakany:?}, je {t:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// **H223 (vlastník 11. 12. na 02: „Titulky sa musia prehrávať priamo zo súboru … neextrahovať ich mimo
+    /// súbora“; denník 20:08–20:18: HLS kvôli E-AC-3, vložené titulky od servera, „Titulky sa pripravujú“ 2,9–39 s):**
+    /// plán HLS s adresou pôvodného súboru – vložené SubRip a ASS z pôvodného MKV po rozsahoch (vlákno
+    /// „lyra-titulky“), bez hlásenia „pripravujú sa“ a bez súboru od hostiteľa; pokračovanie od 20 s (čas filmu),
+    /// pretáčanie v načítanom okne (5 min) bez nového sťahovania, za okno dočíta; prepnutie na ASS. Film 10 min
+    /// (~10 MiB) – mimo prvého okna čítačky (4 MiB).
+    #[test]
+    fn h223_hls_titulky_z_povodneho_suboru() {
+        let (port, poziadavky, _) = server_rozsahov(povodny_mkv(600));
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let film = FilmS3::novy(
+            uloha_hls_so_suborom(port),
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+            rx,
+        )
+        .unwrap();
+        let mut p = prud_bez_titulkov();
+        let mut s = stav_osd_titulkov(&film, &p);
+        assert_eq!(film.stopa_titulkov(&p, Some("emb_f_1")), None, "prúd HLS stopu nemá");
+        assert_eq!(film.stopa_suboru(Some("emb_f_1")), Some(1));
+        let zdroj = film.zvol_titulky(&mut p, &mut s, Some("emb_f_1".into()), "start");
+        assert_eq!(zdroj, Some("subor"), "zo súboru, nie od servera");
+        assert!(film.cakanie_suboru.get().is_none(), "bez „Titulky sa pripravujú…“");
+        assert_eq!(
+            riadok_zmeny_titulkov(20_000, s.zvuk, s.titulky.as_deref(), false, zdroj),
+            "S3_ZMENA poloha_ms=20000 zvuk=- titulky=emb_f_1 titulky_zdroj=subor",
+            "hostiteľ nič nesťahuje"
+        );
+        assert!(titulky_v(&film, &mut p, &mut s, 0, 20_000).is_empty(), "žiadne hlásenie");
+        cakaj_titulok(&film, &mut p, &mut s, 0, 20_600, &["S4"]);
+        assert!(film.prvy_titulok.get().is_none(), "čas do prvého titulku ohlásený (zdroj=subor)");
+        assert!(film.subor_titulkov.borrow().is_none(), "nič od hostiteľa");
+        assert!(titulky_v(&film, &mut p, &mut s, 0, 22_600).is_empty(), "po trvaní (BlockDuration) nič");
+        // pretáčanie späť na 15,6 s: okno [5,6 s; 315,6 s] je načítané (od 20 s: 10 s – 320 s, dávky po 24 paketov
+        // s pokojom; počká sa, kým vlákno nespí) – načítané idú z pamäte vlákna, zo siete najviac okraj okna
+        // (nové čítanie celej stopy by bolo 2 požiadavky × 62 paketov)
+        let od = Instant::now();
+        loop {
+            let a = poziadavky.load(std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(700));
+            if poziadavky.load(std::sync::atomic::Ordering::Relaxed) == a {
+                break;
+            }
+            assert!(od.elapsed() < Duration::from_secs(15), "okno sa nenačítalo");
+        }
+        let pred = poziadavky.load(std::sync::atomic::Ordering::Relaxed);
+        cakaj_titulok(&film, &mut p, &mut s, 1, 15_600, &["S3"]);
+        std::thread::sleep(Duration::from_millis(300));
+        let c = film.citanie_suboru.borrow().as_ref().unwrap().statistika();
+        let po = poziadavky.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(po <= pred + 4, "bez opakovaného sťahovania: {pred} → {po} ({c:?})");
+        // za okno na 400,6 s – dočíta sa zo siete
+        cakaj_titulok(&film, &mut p, &mut s, 2, 400_600, &["S80"]);
+        assert!(poziadavky.load(std::sync::atomic::Ordering::Relaxed) > pred);
+        // späť na 20,6 s – z pamäte vlákna
+        cakaj_titulok(&film, &mut p, &mut s, 3, 20_600, &["S4"]);
+        // ASS slovensky (iná stopa súboru) – hlavička z CodecPrivate, čas
+        let zdroj = film.zvol_titulky(&mut p, &mut s, Some("emb_f_2".into()), "volba");
+        assert_eq!(zdroj, Some("subor"));
+        cakaj_titulok(&film, &mut p, &mut s, 3, 1_100, &["A0"]);
+        cakaj_titulok(&film, &mut p, &mut s, 3, 6_100, &["A1"]);
+        // vypnuté a znova SubRip: nové vlákno pre stopu 1
+        assert_eq!(film.zvol_titulky(&mut p, &mut s, None, "volba"), None);
+        assert!(titulky_v(&film, &mut p, &mut s, 3, 6_200).is_empty());
+        film.zvol_titulky(&mut p, &mut s, Some("emb_f_1".into()), "volba");
+        cakaj_titulok(&film, &mut p, &mut s, 3, 10_600, &["S2"]);
+    }
+
+    /// **H223:** čítanie pôvodného súboru zlyhá (server 404) → denník prečo a záloha: súbor od servera
+    /// (`titulky_zdroj=server`, „Titulky sa pripravujú…“ ako doteraz), ďalšia voľba tej stopy rovno od servera;
+    /// súbor od hostiteľa sa ukáže. Bez adresy súboru (priamy plán, starý hostiteľ) – ako doteraz.
+    #[test]
+    fn h223_zlyhanie_suboru_zaloha_od_servera() {
+        let (port, _, chyba) = server_rozsahov(povodny_mkv(20));
+        chyba.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let film = FilmS3::novy(
+            uloha_hls_so_suborom(port),
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+            rx,
+        )
+        .unwrap();
+        let mut p = prud_bez_titulkov();
+        let mut s = stav_osd_titulkov(&film, &p);
+        assert_eq!(film.zvol_titulky(&mut p, &mut s, Some("emb_f_1".into()), "start"), Some("subor"));
+        let od = Instant::now();
+        while film.zlyhane_subory.borrow().is_empty() {
+            assert!(od.elapsed() < Duration::from_secs(10), "chyba neprišla");
+            titulky_v(&film, &mut p, &mut s, 0, 20_000);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*film.zlyhane_subory.borrow(), [1]);
+        assert_eq!(film.zdroj_titulkov(&s), Some("server"), "záloha od servera");
+        assert!(film.cakanie_suboru.get().is_some());
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 20_100), ["Titulky sa pripravujú…"]);
+        assert_eq!(film.stopa_suboru(Some("emb_f_1")), None, "ďalšia voľba rovno od servera");
+        // hostiteľ pošle súbor servera
+        tx.send(SuborTitulkov {
+            id: "emb_f_1".into(),
+            obsah: obsah_suboru(b"1\n00:00:20,500 --> 00:00:22,500\nZo servera\n").unwrap(),
+        })
+        .unwrap();
+        film.prijmi_subory_titulkov(Some(&mut s));
+        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 20_600), ["Zo servera"]);
+        // bez S3_SUBOR (starý hostiteľ): HLS ako doteraz – súbor od servera
+        let mut u = uloha_hls_so_suborom(port);
+        u.adresa_suboru = None;
+        let film = FilmS3::novy(
+            u,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+            std::sync::mpsc::channel().1,
+        )
+        .unwrap();
+        let mut s = stav_osd_titulkov(&film, &p);
+        assert_eq!(film.zvol_titulky(&mut p, &mut s, Some("emb_f_1".into()), "start"), Some("server"));
+        assert!(film.citanie_suboru.borrow().is_none());
     }
 
     /// **H193:** MP4 (`tx3g`, ISO/IEC 14496-17) z pamäte – textová stopa kontajnera so vzorkami s trvaním (prázdna
