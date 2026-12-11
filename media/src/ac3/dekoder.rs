@@ -57,6 +57,21 @@ pub struct Ac3Dekoder {
 }
 
 impl Ac3Dekoder {
+    /// H228: dekodér podtoku 0 (štatistika, voľby rozhodcu).
+    pub fn dekoder_ac3(&mut self) -> &mut DekoderAc3 {
+        &mut self.dekoder
+    }
+
+    /// H228: voľby rozhodcu pre všetky podtoky – bez ditheru, dynamický rozsah.
+    pub fn volby(&mut self, bez_ditheru: bool, dynrng: bool) {
+        for d in std::iter::once(&mut self.dekoder).chain(self.zavisle.iter_mut()) {
+            d.bez_ditheru = bez_ditheru;
+            d.dynrng = dynrng;
+        }
+    }
+}
+
+impl Ac3Dekoder {
     pub fn novy(parametre: ParametreZvuku) -> Vysledok<Ac3Dekoder> {
         // H228: E-AC-3 aj polovičné vzorkovania (tabuľka E2.3) a 7.1 (závislé podtoky)
         if ![16_000, 22_050, 24_000, 32_000, 44_100, 48_000].contains(&parametre.frekvencia)
@@ -161,7 +176,10 @@ impl Ac3Dekoder {
                         let (qz, hz) = ramce[j];
                         let id = hz.eac3.map_or(0, |e| e.substreamid as usize);
                         while self.zavisle.len() <= id {
-                            self.zavisle.push(DekoderAc3::novy());
+                            let mut z = DekoderAc3::novy();
+                            z.bez_ditheru = self.dekoder.bez_ditheru;
+                            z.dynrng = self.dekoder.dynrng;
+                            self.zavisle.push(z);
                         }
                         let dz = &mut self.zavisle[id];
                         let k = dz.dekoduj_ramec_toku(&d[qz..qz + hz.dlzka])?;

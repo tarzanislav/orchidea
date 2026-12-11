@@ -238,6 +238,8 @@ pub struct PolohyEac3 {
     pub dithflage: usize,
     pub bloky: Vec<usize>,
     pub kanalov: usize,
+    /// Koniec posledného bloku (za ním auxdata a errorcheck).
+    pub koniec: usize,
 }
 
 /// bsi (tabuľka E1.2) od strmtyp po addbsi; vráti `chanmap`.
@@ -703,8 +705,9 @@ impl DekoderAc3 {
                 }
             }
         }
-        if polohy.is_some() {
-            self.polohy_eac3 = polohy;
+        if let Some(mut p) = polohy {
+            p.koniec = b.poloha;
+            self.polohy_eac3 = Some(p);
         }
         vysledok.map(|_| (h, bloky))
     }
