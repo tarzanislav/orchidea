@@ -315,15 +315,22 @@ impl Kreslic {
             })
             .collect();
         let plne_a = bajt(sila);
-        // n-krát zmiešanie s čiernou pri pokrytí 1 – pre každú hodnotu kanála
-        let mut tabulka = [0u8; 256];
-        for (c, t) in tabulka.iter_mut().enumerate() {
+        // k-krát zmiešanie s čiernou pri pokrytí 1 (k = 1 … n) – pre každú hodnotu kanála (kanály sú nezávislé)
+        let mut tabulky = vec![[0u8; 256]; n];
+        for c in 0..256usize {
             let mut v = c as Farba;
-            for _ in 0..n {
+            for t in tabulky.iter_mut() {
                 v = zmiesaj(v, 0x000000, plne_a) & 0xFF;
+                t[c] = v as u8;
             }
-            *t = v as u8;
         }
+        let tabulka = tabulky[n - 1];
+        let podla_tabulky = |b: &mut Farba, t: &[u8; 256]| {
+            let p = *b;
+            *b = (t[(p >> 16 & 0xFF) as usize] as Farba) << 16
+                | (t[(p >> 8 & 0xFF) as usize] as Farba) << 8
+                | t[(p & 0xFF) as usize] as Farba;
+        };
         let ya = vrstvy.iter().map(|v| v.ya).min().unwrap_or(0);
         let yb = vrstvy.iter().map(|v| v.yb).max().unwrap_or(0);
         let sirka = self.p.sirka;
@@ -332,6 +339,10 @@ impl Kreslic {
         let mut usek = vec![(false, 0i32, 0i32); n];
         let mut lave: Vec<Vec<u16>> = vec![Vec::new(); n];
         let mut prave: Vec<Vec<u16>> = vec![Vec::new(); n];
+        // riadok pri rovnom boku vrstvy (|dy| ≤ hy − r, polomer aspoň 0,5): krytie bodu závisí len od stĺpca –
+        // `zaobleny` je tam qx − r (qx > 0) alebo ≤ −r (krytie 1) – okraje a plný úsek sú v celom rovnom pásme tie
+        // isté; spočítajú sa v jeho prvom riadku (rovné riadky idú za sebou)
+        let mut rovne_platne = vec![false; n];
         for py in ya..yb {
             let by = py as f32 + 0.5;
             let mut vsetky = true;
@@ -342,6 +353,11 @@ impl Kreslic {
                     vsetky = false;
                     continue;
                 }
+                let rovny = v.r >= 0.5 && (by - v.cy).abs() - (v.hy - v.r) <= 0.0;
+                if rovny && rovne_platne[i] {
+                    continue;
+                }
+                rovne_platne[i] = rovny;
                 let krytie = |px: i32| -> Option<u16> {
                     let k =
                         (0.5 - zaobleny(px as f32 + 0.5 - v.cx, by - v.cy, v.hx, v.hy, v.r)).clamp(0.0, 1.0);
@@ -356,7 +372,20 @@ impl Kreslic {
                 let (l, p) = (&mut lave[i], &mut prave[i]);
                 l.clear();
                 p.clear();
-                let mut vl = v.xa;
+                // body ďalej ako r + 1,5 od rohu (alebo od rovného boku) majú vzdialenosť od tvaru aspoň 1,5 – krytie
+                // 0 bez výpočtu (rezerva 1 bodu na zaokrúhlenie); v riadkoch rohu ich býva veľa
+                let qy = (by - v.cy).abs() - (v.hy - v.r);
+                let t =
+                    if qy > 0.0 { ((v.r + 1.5) * (v.r + 1.5) - qy * qy).max(0.0).sqrt() } else { v.r + 1.5 };
+                let (mimo_l, mimo_p) =
+                    (v.cx - 0.5 - (v.hx - v.r) - t - 1.0, v.cx - 0.5 + (v.hx - v.r) + t + 1.0);
+                let (zac, kon) = if mimo_l.is_finite() && mimo_p.is_finite() {
+                    ((mimo_l.floor() as i32 + 1).clamp(v.xa, v.xb), (mimo_p.ceil() as i32).clamp(v.xa, v.xb))
+                } else {
+                    (v.xa, v.xb)
+                };
+                l.resize((zac - v.xa) as usize, 0);
+                let mut vl = zac;
                 while vl < v.xb {
                     match krytie(vl) {
                         Some(a) => l.push(a),
@@ -365,6 +394,10 @@ impl Kreslic {
                     vl += 1;
                 }
                 let mut vp = v.xb;
+                if kon > vl {
+                    p.resize((v.xb - kon) as usize, 0);
+                    vp = kon;
+                }
                 while vp > vl {
                     match krytie(vp - 1) {
                         Some(a) => p.push(a),
@@ -388,6 +421,36 @@ impl Kreslic {
                     *b = zmiesaj(*b, 0x000000, (a - 1) as u8);
                 }
             };
+            // vrstvy sú sústredné (väčšia pod menšou): keď v riadku plné úseky vrstiev v poradí kreslenia len zužujú
+            // (vl neklesá, vp nerastie), bod v páse plných úsekov je plný v prvých k vrstvách a v ďalších nanajvýš
+            // na okraji – k zmiešaní naraz tabuľkou, potom okraje vrstiev v poradí (pre každý bod to isté poradie
+            // operácií ako vrstva po vrstve)
+            let zuzuje = spolocny && usek.windows(2).all(|d| d[0].1 <= d[1].1 && d[0].2 >= d[1].2);
+            if zuzuje {
+                for j in 0..n {
+                    let (l0, l1) = (usek[j].1, if j + 1 < n { usek[j + 1].1 } else { cl });
+                    for b in &mut riadok[l0 as usize..l1 as usize] {
+                        podla_tabulky(b, &tabulky[j]);
+                    }
+                    let (p0, p1) = (if j + 1 < n { usek[j + 1].2 } else { cp }, usek[j].2);
+                    for b in &mut riadok[p0 as usize..p1 as usize] {
+                        podla_tabulky(b, &tabulky[j]);
+                    }
+                }
+                for b in &mut riadok[cl as usize..cp as usize] {
+                    podla_tabulky(b, &tabulka);
+                }
+                for (i, v) in vrstvy.iter().enumerate() {
+                    let (_, vl, vp) = usek[i];
+                    for (b, &a) in riadok[v.xa as usize..vl as usize].iter_mut().zip(&lave[i]) {
+                        zmiesaj_kryt(b, a);
+                    }
+                    for (b, &a) in riadok[vp as usize..v.xb as usize].iter_mut().rev().zip(&prave[i]) {
+                        zmiesaj_kryt(b, a);
+                    }
+                }
+                continue;
+            }
             for (i, v) in vrstvy.iter().enumerate() {
                 let (kresli, vl, vp) = usek[i];
                 if !kresli {
@@ -1265,14 +1328,31 @@ impl Kreslic {
             }
             return;
         }
+        if px0 >= px1 {
+            return;
+        }
         let stlpce: Vec<(usize, usize)> = (px0..px1).map(|px| (sx(px, 0.25), sx(px, 0.75))).collect();
+        // priemer 2 × 2 vzoriek bodu (najprv vodorovne, potom zvisle; `polovica` = `zmiesaj(·, ·, 128)` bez
+        // delenia; pri rovnakých riadkoch len vodorovný) po častiach: vodorovný priemer riadka obrazu raz pre riadok obrazu (susedné
+        // riadky cieľa často čítajú ten istý), zvislý priemer v súvislom poli – bod po bode tie isté výpočty
+        let n = px1 - px0;
+        let mut kluce = [usize::MAX; 2];
+        let mut vodorovne = [vec![0 as Farba; n], vec![0 as Farba; n]];
+        let mut zvisle = vec![0 as Farba; n];
         for py in py0..py1 {
             let (r1, r2) = (sy(py, 0.25) * ow, sy(py, 0.75) * ow);
             let by = py as f32 + 0.5;
+            let i1 = vodorovny_priemer(o, ow, &stlpce, r1, r2, &mut kluce, &mut vodorovne);
+            let i2 = vodorovny_priemer(o, ow, &stlpce, r2, r1, &mut kluce, &mut vodorovne);
+            let vystup: &[Farba] = if r1 == r2 {
+                &vodorovne[i1]
+            } else {
+                for ((z, &a), &b) in zvisle.iter_mut().zip(&vodorovne[i1]).zip(&vodorovne[i2]) {
+                    *z = polovica(a, b);
+                }
+                &zvisle
+            };
             let ciel = &mut self.p.body[py * sirka..(py + 1) * sirka];
-            // priemer 2 × 2 vzoriek bodu (`polovica` = `zmiesaj(·, ·, 128)` bez delenia); riadky obrazu raz
-            let (riadok1, riadok2) = (&o[r1..r1 + ow], &o[r2..r2 + ow]);
-            let vzorka = |px: usize| priemer_vzoriek(riadok1, riadok2, r1 == r2, stlpce[px - px0]);
             // ako `Kreslic::tvar_v`: body mimo plného úseku z oboch strán (krytie < 1), vnútro bez vzdialenosti;
             // plný bod (krytie 1, H120 bez zaokrúhľovania – 255) je `zmiesaj(b, v, 255)` = v
             let mut okraj = |px: usize| -> bool {
@@ -1281,15 +1361,13 @@ impl Kreslic {
                     return true;
                 }
                 if k > 0.0 {
-                    ciel[px] = zmiesaj(ciel[px], vzorka(px), bajt(k * 255.0));
+                    ciel[px] = zmiesaj(ciel[px], vystup[px - px0], bajt(k * 255.0));
                 }
                 false
             };
             let (vl, vp) = plny_usek(px0, px1, &mut okraj);
-            // vnútro priamo (vložené – cez uzáver ho prekladač nevložil)
-            let rovnake = r1 == r2;
-            for (b, &s) in ciel[vl..vp].iter_mut().zip(&stlpce[vl - px0..vp - px0]) {
-                *b = priemer_vzoriek(riadok1, riadok2, rovnake, s);
+            if vl < vp {
+                ciel[vl..vp].copy_from_slice(&vystup[vl - px0..vp - px0]);
             }
         }
     }
@@ -1586,13 +1664,29 @@ fn polovica(p: Farba, f: Farba) -> Farba {
     rb | g << 8
 }
 
-/// Priemer 2 × 2 vzoriek – stĺpce `s1`, `s2` v riadkoch `r1`, `r2` (najprv vodorovne, potom zvisle). Pri zväčšení
-/// (pozadie z obrázka filmu) býva stĺpec alebo riadok ten istý: `polovica(a, a)` = `a` bez horného bajtu
+/// Vodorovný priemer riadka obrazu, ktorý začína na `r` (stĺpce `s1`, `s2` každého bodu cieľa) – v jednej z dvoch
+/// pamätí: ak tam už je, len vráti jej index, inak ho spočíta do tej, ktorá nedrží riadok `chran` (druhý riadok
+/// toho istého bodu). Pri zväčšení býva stĺpec ten istý: `polovica(a, a)` = `a` bez horného bajtu
 /// ((255 · x + 127) / 255 = x) – zmes sa vtedy vynechá, výsledok je ten istý.
-#[inline(always)]
-fn priemer_vzoriek(r1: &[Farba], r2: &[Farba], rovnake_riadky: bool, (s1, s2): (usize, usize)) -> Farba {
-    let vodorovne = |r: &[Farba]| if s1 == s2 { r[s1] & 0x00FF_FFFF } else { polovica(r[s1], r[s2]) };
-    if rovnake_riadky { vodorovne(r1) } else { polovica(vodorovne(r1), vodorovne(r2)) }
+fn vodorovny_priemer(
+    o: &[Farba],
+    ow: usize,
+    stlpce: &[(usize, usize)],
+    r: usize,
+    chran: usize,
+    kluce: &mut [usize; 2],
+    pamat: &mut [Vec<Farba>; 2],
+) -> usize {
+    if let Some(i) = kluce.iter().position(|&k| k == r) {
+        return i;
+    }
+    let i = usize::from(kluce[0] == chran);
+    let riadok = &o[r..r + ow];
+    for (v, &(s1, s2)) in pamat[i].iter_mut().zip(stlpce) {
+        *v = if s1 == s2 { riadok[s1] & 0x00FF_FFFF } else { polovica(riadok[s1], riadok[s2]) };
+    }
+    kluce[i] = r;
+    i
 }
 
 fn zaobleny(dx: f32, dy: f32, hx: f32, hy: f32, r: f32) -> f32 {
@@ -2569,6 +2663,46 @@ mod skusky {
                 }
                 nove.obdlznik_s_prechodom(x, y, w, h, r, f1, f2);
                 prechod_povodny(&mut stare, x, y, w, h, r, f1, f2);
+                assert!(
+                    nove.p.body == stare.p.body,
+                    "mierka {m}, pokus {i}, {x} {y} {w} {h} {r}, orez {orez:?}"
+                );
+            }
+        }
+    }
+
+    /// Zmenšený a zväčšený obraz s vodorovným priemerom raz pre riadok obrazu je bod po bode rovnaký ako pôvodný
+    /// výpočet – zmenšenie 0,2 až 1, zväčšenie 1 až 5, rôzne pomery strán, zaoblenie, orezanie a mierky.
+    #[test]
+    fn obraz_s_pamatou_riadkov_ako_po_bodoch() {
+        let mut stav = 13u64;
+        let mut c = |n: f32| {
+            stav = stav.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (stav >> 40) as f32 / (1u64 << 24) as f32 * n
+        };
+        let (ow, oh) = (158usize, 91usize);
+        let obr: Vec<Farba> =
+            (0..ow * oh).map(|j| (j as u32).wrapping_mul(2_654_435_761) & 0xFF_FFFF).collect();
+        let orezy = [None, Some((13, 7, 290, 200)), Some((100, 0, 101, 240))];
+        for &m in &[1.0f32, 2.0 / 3.0, 1.5] {
+            for i in 0..300 {
+                let f = [0.2, 0.5, 0.9, 1.0, 1.7, 3.0, 5.0][i % 7] * (0.9 + c(0.2));
+                let g = f * (0.6 + c(0.8));
+                let (w, h) = (ow as f32 * f / m, oh as f32 * g / m);
+                let (x, y) = (c(300.0) - 100.0, c(240.0) - 80.0);
+                let r = [0.0, 6.0, 40.0][i % 3];
+                let mut nove = Kreslic::novy(320.0, 240.0, m, 0);
+                let mut stare = Kreslic::novy(320.0, 240.0, m, 0);
+                let orez = orezy[i % orezy.len()];
+                nove.nastav_orez(orez);
+                stare.nastav_orez(orez);
+                for k in [&mut nove, &mut stare] {
+                    for (j, p) in k.p.body.iter_mut().enumerate() {
+                        *p = (j as u32).wrapping_mul(40_503) & 0xFF_FFFF;
+                    }
+                }
+                nove.obraz(&obr, ow, oh, x, y, w, h, r);
+                obraz_povodny(&mut stare, &obr, ow, oh, x, y, w, h, r);
                 assert!(
                     nove.p.body == stare.p.body,
                     "mierka {m}, pokus {i}, {x} {y} {w} {h} {r}, orez {orez:?}"
