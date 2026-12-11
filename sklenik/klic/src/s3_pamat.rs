@@ -247,6 +247,11 @@ impl PamatKniznicS3 {
         self.vnutro().zoznamy.zabudni_zoznamy();
     }
 
+    /// **H194:** zabudne tituly všetkých zoznamov (zmena Obľúbených či Chcem vidieť – ďalšie otvorenie zo servera).
+    pub fn zabudni_tituly(&self) {
+        self.vnutro().zoznamy.tituly.clear();
+    }
+
     /// Tituly zoznamu `id`, kým platia – kópia a vek.
     pub fn tituly(&self, id: &str) -> Option<(Duration, lyra_s3::StranaPoloziek)> {
         self.vnutro().zoznamy.tituly(id).map(|(vek, s)| (vek, s.clone()))

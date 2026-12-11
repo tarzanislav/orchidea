@@ -92,6 +92,12 @@ pub(crate) fn meno_jazyka(j: Jazyk, kod: &str) -> String {
     }
 }
 
+/// **H194:** kód ISO 639-1 („cs“, „sk“ …) pre kód stopy v ktoromkoľvek tvare tabuľky („cze“, „ces“, „cs-CZ“);
+/// neznámy `None`.
+pub(crate) fn kod_639_1(kod: &str) -> Option<&'static str> {
+    zaznam(kod).map(|z| z.0)
+}
+
 /// Slová názvu stopy (písmená a číslice; ostatné znaky delia), malými písmenami.
 fn slova(nazov: &str) -> Vec<String> {
     nazov.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).map(str::to_lowercase).collect()

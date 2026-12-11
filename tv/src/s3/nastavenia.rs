@@ -21,7 +21,9 @@ use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{
+    R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP,
+};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova};
 
 const W: f32 = 1920.0;
@@ -174,10 +176,13 @@ impl NastaveniaS3 {
         self.verzia
     }
 
+    /// **H194 (vlastník 10. 12. 18:53 na 02 – „menšie písmo, tak ako inde“):** obrazovka sa kreslí v hustej
+    /// stupnici ako Nastavenia systému (H170 – [`StupnicaTv::husta`]: písmo a rozloženie × 2/3) s rytmom riadkov
+    /// H174 (riadok 64 bodov, okraj textu 12).
     pub fn nove(st: StupnicaTv, u: UdajeNastaveni) -> NastaveniaS3 {
         let mut n = NastaveniaS3 {
             verzia: crate::domov::nova_verzia(),
-            stupnica: st,
+            stupnica: st.husta(),
             udaje: u,
             prvky: Vec::new(),
             zamerany: 0,
@@ -210,9 +215,18 @@ impl NastaveniaS3 {
             p.push(Prvok::Popis("s3.nastavenia.inteligentny_popis"));
         }
         p.push(Prvok::Riadok(RiadokNastaveni::VelkostTitulkov));
-        if !self.udaje.sluzby.is_empty() {
+        // H194 (vlastník 10. 12. 18:55): len služby, ktoré sa dajú prepojiť z televízora (prepojenie účtu kódom –
+        // `account_link`) so stavom; ostatné rozšírenia servera sa nastavujú na webe servera – namiesto nich jeden
+        // malý riadok
+        let kodom: Vec<usize> =
+            (0..self.udaje.sluzby.len()).filter(|&i| self.udaje.sluzby[i].prepojenie_kodom).collect();
+        let na_webe = self.udaje.sluzby.iter().any(|s| !s.prepojenie_kodom);
+        if !kodom.is_empty() || na_webe {
             p.push(Prvok::Nadpis("s3.nastavenia.sluzby"));
-            p.extend((0..self.udaje.sluzby.len()).map(|i| Prvok::Riadok(RiadokNastaveni::Sluzba(i))));
+            p.extend(kodom.into_iter().map(|i| Prvok::Riadok(RiadokNastaveni::Sluzba(i))));
+            if na_webe {
+                p.push(Prvok::Nadpis("s3.nastavenia.dalsie_na_webe"));
+            }
         }
         p.push(Prvok::Nadpis("s3.domov.nadpis"));
         p.push(Prvok::Riadok(RiadokNastaveni::Adresa));
@@ -227,14 +241,31 @@ impl NastaveniaS3 {
 
     // ------------------------------------------------------------------------------------------ rozloženie
 
-    fn vyska_riadku(&self) -> f32 {
-        let st = &self.stupnica;
-        st.rozmer(80.0).max((HORE - DOLE) * st.text.velkost + st.rozmer(24.0))
+    /// H194: stupnica, v ktorej sa obrazovka kreslí (hustá – ako Nastavenia systému).
+    pub fn stupnica(&self) -> &StupnicaTv {
+        &self.stupnica
     }
 
+    /// H194: rytmus riadkov ako Nastavenia systému (H174) – riadok 64 bodov, okraj okolo textu 12.
+    fn vyska_riadku(&self) -> f32 {
+        let st = &self.stupnica;
+        st.rozmer(64.0).max((HORE - DOLE) * st.text.velkost + st.rozmer(12.0))
+    }
+
+    /// H194: nadpis skupiny – nad textom 14 bodov, pod ním aspoň rámik zamerania riadka pod ním (ako systém).
     fn vyska_nadpisu(&self) -> f32 {
         let st = &self.stupnica;
-        (HORE - DOLE) * st.popis.velkost + st.rozmer(40.0)
+        (HORE - DOLE) * st.popis.velkost + st.rozmer(14.0) + self.pod_nadpisom()
+    }
+
+    /// H194: medzera pod textom nadpisu skupiny (text sa kreslí 12 bodov nad spodkom) – aspoň rámik zamerania.
+    fn pod_nadpisom(&self) -> f32 {
+        self.stupnica.rozmer(12.0).max(TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA + 4.0)
+    }
+
+    /// H194: medzera pod riadkom – rámik zamerania (nemení sa so stupnicou) a 4 body.
+    fn medzera_riadkov(&self) -> f32 {
+        self.stupnica.rozmer(8.0).max(TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA + 4.0)
     }
 
     /// H193: výška popisu voľby (jeden riadok malým písmom).
@@ -266,7 +297,8 @@ impl NastaveniaS3 {
                 return Obdlznik::novy(TV_OKRAJ_X, y, self.sirka(), h);
             }
             y += h + match p {
-                Prvok::Riadok(_) | Prvok::Popis(_) => self.stupnica.rozmer(8.0),
+                Prvok::Riadok(_) => self.medzera_riadkov(),
+                Prvok::Popis(_) => self.stupnica.rozmer(8.0),
                 Prvok::Nadpis(_) => 0.0,
             };
         }
@@ -555,7 +587,7 @@ impl NastaveniaS3 {
                     if dalsi.y + dalsi.h > H - TV_OKRAJ_Y + 0.5 {
                         continue;
                     }
-                    let z = o.y + o.h - r(12.0) + DOLE * st.popis.velkost;
+                    let z = o.y + o.h - self.pod_nadpisom() + DOLE * st.popis.velkost;
                     k.text(&skrat(&k, texty::text(j, kl), sirka, st.popis), o.x, z, st.popis, t.text_druhy);
                 }
                 Prvok::Popis(kl) => {
@@ -768,13 +800,15 @@ mod skusky {
                 assert!(s <= dole, "{meno}, služieb {sluzieb}: {s} > {dole}");
             }
             // popis sa zmestí celý (bez skrátenia) do šírky zoznamu v každom jazyku
+            // (H199: Nastavenia S3 sa po H194 kreslia v hustej stupnici – meria sa jej písmom)
             let n = NastaveniaS3::nove(st, UdajeNastaveni::default());
+            let sn = *n.stupnica();
             let k = Kreslic::novy(W, H, 1.0, 0);
             for j in [Jazyk::Cs, Jazyk::Sk, Jazyk::En] {
                 let t = texty::text(j, "s3.nastavenia.inteligentny_popis");
-                let w = k.sirka(t, st.popis);
-                println!("H193 popis {meno} {j:?}: {w:.0} z {:.0}", n.sirka() - st.rozmer(28.0));
-                assert!(w <= n.sirka() - st.rozmer(28.0), "{meno} {j:?}: popis {w} je širší ako zoznam");
+                let w = k.sirka(t, sn.popis);
+                println!("H193 popis {meno} {j:?}: {w:.0} z {:.0}", n.sirka() - sn.rozmer(28.0));
+                assert!(w <= n.sirka() - sn.rozmer(28.0), "{meno} {j:?}: popis {w} je širší ako zoznam");
             }
         }
     }

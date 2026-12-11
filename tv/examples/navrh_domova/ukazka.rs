@@ -104,9 +104,9 @@ pub fn domov_s3() -> lyra_s3::typy::Domov {
     ];
     for (i, n) in nazvy.iter().enumerate() {
         let odznaky = if i == 1 {
-            r#"["4K","HDR"]"#
+            r#"["4K","HDR","DV P8","EAC3 5.1"]"#
         } else if i == 5 {
-            r#"["Atmos"]"#
+            r#"["Atmos","AAC 2.0"]"#
         } else {
             "[]"
         };
@@ -124,9 +124,11 @@ pub fn domov_s3() -> lyra_s3::typy::Domov {
         ));
     }
     let diely = r#""e1":{"id":"e1","kind":"episode","title":"Prvý sneh","series_title":"Horská stanica",
-               "season_number":2,"episode_number":3,"images":{"still":"/s/e1"},"user_data":{"progress":0.4}},
+               "season_number":2,"episode_number":3,"images":{"still":"/s/e1"},"user_data":{"progress":0.4},
+               "badges":["DV P8","AAC 2.0"]},
              "e2":{"id":"e2","kind":"episode","title":"Most","series_title":"Rieka","season_number":1,
-               "episode_number":5,"episode_number_end":6,"images":{"still":"/s/e2"},"user_data":{"progress":0.15}},
+               "episode_number":5,"episode_number_end":6,"images":{"still":"/s/e2"},"user_data":{"progress":0.15},
+               "badges":["EAC3 5.1","1080p"]},
              "e3":{"id":"e3","kind":"episode","title":"Návrat","series_title":"Horská stanica","season_number":2,
                "episode_number":4,"available":false,"images":{"still":"/s/e3"}},"#;
     let serialy = r#""s1":{"id":"s1","kind":"series","title":"Horská stanica","year":2023,"images":{"poster":"/p/s1"}},
@@ -290,7 +292,7 @@ pub fn strana_s3(seria: &str, od: usize, n: usize, dalsi: Option<&str>) -> lyra_
     let mut polozky = Vec::new();
     for i in od..od + n {
         let nazov = format!("{} {}", SLOVA[i % SLOVA.len()], DRUHE[(i / SLOVA.len()) % DRUHE.len()]);
-        let odznaky = if i % 9 == 1 { r#"["4K","HDR"]"# } else { "[]" };
+        let odznaky = if i % 9 == 1 { r#"["4K","HDR","DV P8","AAC 2.0"]"# } else { "[]" };
         polozky.push(format!(
             r#"{{"id":"{seria}{i}","kind":"movie","title":"{}","year":{},"badges":{odznaky},"locked":{},
                "images":{{"poster":"/p/{seria}{i}"}},"user_data":{{"progress":{}}}}}"#,

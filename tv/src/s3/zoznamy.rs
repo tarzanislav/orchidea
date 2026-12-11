@@ -23,10 +23,14 @@ use orchidea_vzhlad::miery::{StupnicaTv, TV_AKCIA_Y, TV_OKRAJ_X, TV_ZAMERANE_ZVA
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const H: f32 = 1080.0;
-/// Najmenšia šírka karty zoznamu (bodov × mierka) – užšia by stratila odznaky prevzatý / zdieľaný.
-const KARTA_ZOZNAMU: f32 = 520.0;
-/// Dlaždica s ikonou druhu zoznamu (bodov × mierka; predtým 88).
-const DLAZDICA: f32 = 72.0;
+/// Najmenšia šírka karty zoznamu (bodov × mierka) – užšia by stratila odznaky prevzatý / zdieľaný. **H194**
+/// (vlastník 10. 12. 18:18: písmo kariet o polovicu, zoznamov vidieť viac): 520 → 400 – pri bežnom písme na 43″
+/// tri stĺpce, pri najväčšom menej.
+const KARTA_ZOZNAMU: f32 = 400.0;
+/// Dlaždica s ikonou druhu zoznamu (bodov × mierka; predtým 88, do H194 72).
+const DLAZDICA: f32 = 48.0;
+/// **H194:** vnútorný okraj karty zoznamu (bodov × mierka; do H194 20).
+const OKRAJ_KARTY: f32 = 14.0;
 
 /// Druh zoznamu (ikona na karte).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -200,6 +204,19 @@ impl ZoznamyS3 {
         zmena
     }
 
+    /// **H194 (vlastník 10. 12. 18:16):** zameranie prišlo z ľavého menu (▶) – do obsahu: z tlačidla + Nový zoznam
+    /// na zoznam (prvý v zobrazenom rade); na karte ostáva. Bez zoznamov + Nový zoznam. Vracia, či sa zmenilo.
+    pub fn vstup_z_menu(&mut self) -> bool {
+        let (n, s) = (self.pocet(), self.roz.stlpcov);
+        if self.zameranie != ZameranieZoznamov::Novy || n == 0 {
+            return false;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.zameranie = ZameranieZoznamov::Karta((self.prvy_rad * s).min(n - 1));
+        self.posun();
+        true
+    }
+
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
         // rovnaký okraj: obraz aj verzia ostanú (hostiteľ ho volá po každej zmene obrazovky – F 7490904498)
@@ -233,8 +250,14 @@ impl ZoznamyS3 {
         let g = r(18.0);
         let stlpcov = (((sirka + g) / (r(KARTA_ZOZNAMU) + g)).floor() as usize).clamp(1, 5);
         let karta_w = ((sirka - (stlpcov - 1) as f32 * g) / stlpcov as f32).floor();
-        let karta_h = (r(DLAZDICA) + 2.0 * r(20.0))
-            .max(st.text.velkost * (HORE - DOLE) + rozstup_riadkov(st.popis) + 2.0 * r(20.0));
+        // H194: meno rezom názvu karty a počet rezom roku karty (ako pod plagátom v knižnici – o polovicu menšie
+        // ako text a popis do H194)
+        let karta_h = (r(DLAZDICA) + 2.0 * r(OKRAJ_KARTY)).max(
+            st.nazov_karty().velkost * (HORE - DOLE)
+                + r(6.0)
+                + rozstup_riadkov(st.rok_karty())
+                + 2.0 * r(OKRAJ_KARTY),
+        );
         let mriezka = Obdlznik::novy(lavy, y0, sirka, H - TV_AKCIA_Y - y0);
         let posuvnik = Obdlznik::novy(crate::s3::kniznica::pravy(st) - pw, y0, pw, mriezka.h);
         Rozlozenie { mriezka, stlpcov, karta_w, karta_h, g, tlacidlo, posuvnik }
@@ -685,8 +708,10 @@ impl ZoznamyS3 {
         let q = if zamerana { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
         let (w, h) = (o.w * q, o.h * q);
         let (x, y) = (o.x - (w - o.w) / 2.0, o.y - (h - o.h) / 2.0);
+        // H194: písmo kariet o polovicu – meno rezom názvu karty, počet a štítok rezom roku karty
+        let (rez_mena, rez_poctu) = (st.nazov_karty(), st.rok_karty());
         // sklenený panel s tieňom pod sebou (hĺbka ako na Domove); zameraný vyššie, s akcentom
-        let rk = r(20.0);
+        let rk = r(16.0);
         k.tien_mimo(
             x,
             y,
@@ -701,7 +726,7 @@ impl ZoznamyS3 {
         k.obdlznik(x, y, w, h, rk, vypln);
         k.lem_svetla(x, y, w, h, rk, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });
         // dlaždica s ikonou druhu
-        let p = r(20.0) * q;
+        let p = r(OKRAJ_KARTY) * q;
         let s = h - 2.0 * p;
         let ikona = match z.druh {
             DruhZoznamu::Oblubene => Ikona::Hviezda,
@@ -720,14 +745,16 @@ impl ZoznamyS3 {
         k.lem_svetla(x + p, y + p, s, s, s * 0.24, 1.0, 0xFFFFFF, 90);
         k.ikona(ikona, x + p + s * 0.2, y + p + s * 0.2, s * 0.6, 0xFFFFFF);
         // meno v prvom riadku cez celú šírku; v druhom počet titulov a vpravo štítok (prevzatý / zdieľaný)
-        let tx = x + p + s + r(20.0);
+        let tx = x + p + s + r(16.0);
         let vpravo = x + w - p;
-        let z1 = y + p + HORE * st.text.velkost;
-        let meno = skrat(k, &z.meno, vpravo - tx, st.text);
-        k.text(&meno, tx, z1, st.text, t.text);
-        let z2 = z1 - DOLE * st.text.velkost + r(8.0) + HORE * st.popis.velkost;
+        // meno a počet zvisle v strede karty
+        let vyska_textu = rez_mena.velkost * (HORE - DOLE) + r(6.0) + rez_poctu.velkost * (HORE - DOLE);
+        let z1 = y + (h - vyska_textu) / 2.0 + HORE * rez_mena.velkost;
+        let meno = skrat(k, &z.meno, vpravo - tx, rez_mena);
+        k.text(&meno, tx, z1, rez_mena, t.text);
+        let z2 = z1 - DOLE * rez_mena.velkost + r(6.0) + HORE * rez_poctu.velkost;
         let pocet = z.pocet.map(|n| text_poctu(j, n));
-        let w_poctu = pocet.as_ref().map_or(0.0, |p| k.sirka(p, st.popis));
+        let w_poctu = pocet.as_ref().map_or(0.0, |p| k.sirka(p, rez_poctu));
         let stitok = if z.prevzaty {
             Some(texty::text(j, "s3.zoznamy.prevzaty"))
         } else if z.zdielany {
@@ -737,22 +764,22 @@ impl ZoznamyS3 {
         };
         let mut koniec_poctu = vpravo;
         if let Some(sk) = stitok {
-            let sw = k.sirka(sk, st.popis) + r(20.0);
-            let sh = st.popis.velkost * (1.0 - 2.0 * DOLE) + r(10.0);
-            if sw + w_poctu + r(16.0) <= vpravo - tx {
+            let sw = k.sirka(sk, rez_poctu) + r(16.0);
+            let sh = rez_poctu.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
+            if sw + w_poctu + r(12.0) <= vpravo - tx {
                 let sx = vpravo - sw;
                 // štítok na výšku veľkých písmen počtu (stred na strede)
-                let sy = z2 - st.popis.velkost - (sh - st.popis.velkost) / 2.0;
+                let sy = z2 - rez_poctu.velkost - (sh - rez_poctu.velkost) / 2.0;
                 let podklad =
                     if zamerana { t.plocha_vyssia } else { zmiesaj(t.plocha, t.plocha_vyssia, 160) };
                 k.obdlznik(sx, sy, sw, sh, sh / 2.0, podklad);
-                k.text_v_strede(sk, sx, sw, zakladna_v_strede(sy, sh, st.popis), st.popis, t.text);
-                koniec_poctu = sx - r(16.0);
+                k.text_v_strede(sk, sx, sw, zakladna_v_strede(sy, sh, rez_poctu), rez_poctu, t.text);
+                koniec_poctu = sx - r(12.0);
             }
         }
         if let Some(pc) = pocet {
-            let pc = skrat(k, &pc, koniec_poctu - tx, st.popis);
-            k.text(&pc, tx, z2, st.popis, if zamerana { t.text } else { t.text_druhy });
+            let pc = skrat(k, &pc, koniec_poctu - tx, rez_poctu);
+            k.text(&pc, tx, z2, rez_poctu, if zamerana { t.text } else { t.text_druhy });
         }
         if zamerana {
             prvky_tv::zameranie(k, t, x, y, w, h, rk);

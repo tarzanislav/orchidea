@@ -63,13 +63,14 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Ok);
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::VelkostTitulkov(VelkostTitulkov::Velke)));
-    // služby: nadpis skupiny sa preskočí; služba bez prepojenia kódom sa nevyberá
+    // služby: nadpis skupiny sa preskočí; H194: služba bez prepojenia kódom (nastavuje sa na webe servera) nie je
+    // v zozname – namiesto nej malý riadok
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(RiadokNastaveni::Sluzba(0)));
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::Prepoj("s0".into())));
     k(&mut n, Kluc::Dole);
-    assert_eq!(k(&mut n, Kluc::Ok), None, "nastavuje sa na webe servera");
-    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(RiadokNastaveni::Sluzba(2)), "služba 1 len na webe – nie je");
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::Prepoj("s2".into())));
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(RiadokNastaveni::Adresa));
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::Adresa));
@@ -173,7 +174,8 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         if !v_ploche {
                             chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", x.co));
                         }
-                        if x.velkost + 1e-3 < st.popis.velkost {
+                        // H194: obrazovka v hustej stupnici (ako Nastavenia systému) – popis tej stupnice
+                        if x.velkost + 1e-3 < s.stupnica().popis.velkost {
                             chyby.push(format!("{meno}: „{}“ menší ako popis", x.co));
                         }
                     }
@@ -312,4 +314,54 @@ fn h193_inteligentny_vyber() {
     merat_kontrast(false);
     let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
     assert!(m.iter().any(|x| x.co.starts_with("Zvuk CZ, SK, EN; k cudziemu")), "popis voľby");
+}
+
+/// **H194 (vlastník 10. 12. 18:53 na 02 – „menšie písmo, tak ako inde“):** Nastavenia S3 v hustej stupnici ako
+/// Nastavenia systému (písmo × 2/3) – texty riadkov rezom textu hustej stupnice, menším ako text TV.
+#[test]
+fn h194_mensie_pismo_ako_nastavenia_systemu() {
+    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+    let n = NastaveniaS3::nove(st, udaje(2));
+    assert_eq!(*n.stupnica(), st.husta());
+    assert!(n.stupnica().text.velkost < st.text.velkost);
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    merat_kontrast(true);
+    let mut kr = n.kresli(&v, 1.0);
+    merat_kontrast(false);
+    let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+    assert!(m.iter().filter(|x| !x.ikona).all(|x| x.velkost <= st.husta().nadpis.velkost + 1e-3), "{m:?}");
+    assert!(m.iter().any(|x| x.velkost == st.husta().text.velkost));
+}
+
+/// **H194 (vlastník 10. 12. 18:55):** v Prepojených službách len služby prepojiteľné z televízora (kódom) so stavom
+/// (Prepojené / Neprepojené); ostatné rozšírenia servera nie – namiesto nich jeden malý riadok „Ďalšie služby
+/// servera nastavíte na webe servera“; len webové = skupina len s týmto riadkom; bez služieb nič.
+#[test]
+fn h194_len_sluzby_prepojitelne_z_tv() {
+    let st = StupnicaTv::REFERENCNA;
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let texty = |n: &NastaveniaS3| {
+        merat_kontrast(true);
+        let mut kr = n.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>()
+    };
+    let poznamka = "Ďalšie služby servera nastavíte na webe servera";
+    let t = texty(&NastaveniaS3::nove(st, udaje(3)));
+    assert!(t.iter().any(|x| x.contains("č. 1")) && t.iter().any(|x| x.contains("č. 3")), "{t:?}");
+    assert!(!t.iter().any(|x| x.contains("č. 2")), "webová služba nie: {t:?}");
+    assert!(t.iter().any(|x| x == "Prepojené") && t.iter().any(|x| x == "Neprepojené"), "{t:?}");
+    assert!(t.iter().any(|x| x == poznamka) && !t.iter().any(|x| x == "Na webe servera"), "{t:?}");
+    // len webové služby
+    let mut u = udaje(3);
+    for s in &mut u.sluzby {
+        s.prepojenie_kodom = false;
+    }
+    let t = texty(&NastaveniaS3::nove(st, u));
+    assert!(t.iter().any(|x| x == poznamka) && !t.iter().any(|x| x.contains("Služba")), "{t:?}");
+    // len prepojiteľné: bez poznámky; bez služieb: bez skupiny
+    let mut u = udaje(3);
+    u.sluzby.remove(1);
+    assert!(!texty(&NastaveniaS3::nove(st, u)).iter().any(|x| x == poznamka));
+    assert!(!texty(&NastaveniaS3::nove(st, udaje(0))).iter().any(|x| x == "Prepojené služby"));
 }

@@ -3516,12 +3516,22 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
                 return Some(Praca::Uloha(u));
             }
             if teplo {
-                // chladný systém: v teple sa nepredčítava (obrazovka pošle nový zoznam pri ďalšom pohybe); H72: počet
-                // do riadku dávky (na 02 je 52–53 °C bežných – predčítanie potom nebeží vôbec)
-                zahodene += s.predcitanie.len();
-                s.stat.predcitanie_teplo += s.predcitanie.len();
-                s.predcitanie.clear();
-            } else if let Some(u) = s.predcitanie.pop_front() {
+                // chladný systém: v teple sa zo siete nepredčítava (obrazovka pošle nový zoznam pri ďalšom pohybe);
+                // H72: počet do riadku dávky. **H194** (vlastník 10. 12. 18:20 na 02 pri 65 °C – prepínanie Filmy ↔
+                // Seriály pomalé, „predčítanie zahodené v teple 12“ a potom plagáty zo siete po 1,2 s): predčítanie,
+                // ktoré je na karte, ostáva – čítanie karty je lacné a dekódovanie ide v teple bránou CPU po jednom
+                // (H72) za viditeľnými; zahodí sa len sieťové
+                let pred = std::mem::take(&mut s.predcitanie);
+                let karta = s.karta.index.as_ref().filter(|_| v.karta.is_some() && !s.karta.vypnuta);
+                let (z_karty, zo_siete): (VecDeque<Uloha>, VecDeque<Uloha>) =
+                    pred.into_iter().partition(|x| {
+                        s.ram.ma(&x.pamat) || karta.is_some_and(|ix| na_karte(x, ix, &s.karta).is_some())
+                    });
+                zahodene += zo_siete.len();
+                s.stat.predcitanie_teplo += zo_siete.len();
+                s.predcitanie = z_karty;
+            }
+            if let Some(u) = s.predcitanie.pop_front() {
                 s.pracuje += 1;
                 s.vybera += 1;
                 return Some(Praca::Uloha(u));
@@ -8465,7 +8475,8 @@ mod skusky {
         assert!((0..20).all(|i| v_ram(&pl, i)));
         assert_eq!(s.ziadosti.lock().unwrap().len(), n);
         pl.skonci();
-        // v teple (pod cieľom strážcu menej ako 3 °C): ani H58, ani vopred – nič z karty, nič zo siete
+        // v teple (pod cieľom strážcu menej ako 3 °C): vopred nie, nič zo siete; H194: predčítanie H58 z karty áno
+        // (lacné – vlastník 10. 12. 18:20 na 02), predtým ani to
         let teplo = Teplo { citaj: Box::new(|| Some(53.0)), ciel: 55.0 };
         let (pl, riadky) = sluzba_h65(&s, karta_skusky(&dir), lim, teplo, Duration::ZERO);
         let (d, rx) = kanal();
@@ -8474,7 +8485,8 @@ mod skusky {
         cakaj_riadok(&riadky, "plagáty: 1 ks");
         pl.predcitaj("a", Druh::Plagat, (1..20).map(z).collect());
         cakaj_vopred(&pl);
-        assert!((1..20).all(|i| !v_ram(&pl, i)));
+        let v_ram_n = (1..20).filter(|&i| v_ram(&pl, i)).count();
+        assert!((1..=12).contains(&v_ram_n), "predčítanie z karty, vopred nie: {v_ram_n}");
         pl.nastav("a", d, vec![z(1)]);
         prijmi(&rx, 1);
         let r = cakaj_riadok(&riadky, "vopred zahodené v teple 7");
@@ -9123,6 +9135,36 @@ mod skusky {
         assert!(!r.contains("z karty do RAM 0 "), "{r}");
         cakaj_vopred(&pl);
         assert_eq!(riadky.lock().unwrap().iter().filter(|r| r.contains("odložené")).count(), 1);
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **H194 (vlastník 10. 12. 18:20 na 02 pri 65 °C):** v teple sa predčítanie **z karty** nezahodí (lacné,
+    /// dekódovanie bránou CPU po jednom), zahodí sa len predčítanie **zo siete** – do riadku dávky len to.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn h194_predcitanie_z_karty_aj_v_teple() {
+        let dir = priecinok("h194-teplo");
+        let s = server(8, 0);
+        na_kartu(&s, &dir, "a", true, (0..4).map(z).collect());
+        let pred = s.ziadosti.lock().unwrap().len();
+        let teplo = Teplo { citaj: Box::new(|| Some(53.0)), ciel: 55.0 };
+        let lim = limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG);
+        let (pl, riadky) = sluzba_h65(&s, karta_skusky(&dir), lim, teplo, Duration::ZERO);
+        let (d, rx) = kanal();
+        pl.nastav("a", d, vec![z(0)]);
+        // na karte 1–3, zo siete 6 a 7
+        pl.predcitaj("a", Druh::Plagat, [1, 2, 3, 6, 7].into_iter().map(z).collect());
+        prijmi(&rx, 1);
+        cakaj_riadok(&riadky, "predčítanie zahodené v teple 2");
+        assert_eq!(s.ziadosti.lock().unwrap().len(), pred, "v teple zo siete nič");
+        // predčítané z karty sú v RAM
+        let od = Instant::now();
+        while !(1..4).all(|i| v_ram(&pl, i)) {
+            assert!(od.elapsed() < Duration::from_secs(20), "predčítanie z karty aj v teple");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!v_ram(&pl, 6) && !v_ram(&pl, 7), "zo siete nie");
         pl.skonci();
         let _ = fs::remove_dir_all(&dir);
     }
