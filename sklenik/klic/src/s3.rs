@@ -258,13 +258,15 @@ pub(crate) fn zapis_subor_karty(d: &Path, meno: &str, udaje: &[u8]) -> io::Resul
     if fs::symlink_metadata(&docasny).is_ok_and(|m| m.file_type().is_file()) {
         fs::remove_file(&docasny)?;
     }
-    {
-        // create_new: odkaz s menom dočasného súboru sa nenasleduje (chyba)
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&docasny)?;
-        f.write_all(udaje)?;
-        f.sync_all()?;
+    // create_new: odkaz s menom dočasného súboru sa nenasleduje (chyba)
+    let mut f = OpenOptions::new().write(true).create_new(true).open(&docasny)?;
+    let r = f.write_all(udaje).and_then(|()| f.sync_all()).and_then(|()| fs::rename(&docasny, &ciel));
+    drop(f);
+    if let Err(e) = r {
+        // H200 (nález H204 d9): plný oddiel – polovičný dočasný súbor preč
+        let _ = fs::remove_file(&docasny);
+        return Err(e);
     }
-    fs::rename(&docasny, &ciel)?;
     if let Ok(p) = File::open(d) {
         let _ = p.sync_all();
     }
@@ -413,6 +415,12 @@ pub trait MiestoS3 {
     fn otvor_koren(&self) -> io::Result<Otvorene> {
         self.otvor()
     }
+
+    /// **H200 (nález H204 d8):** koreň [`MiestoS3::otvor_koren`] je na USB kľúči (krabička spúšťa z USB – 02), nie na
+    /// karte – hlásenia o súbore `MOJE-FILTRE.TXT` podľa skutočného nosiča.
+    fn koren_na_usb(&self) -> bool {
+        false
+    }
 }
 
 /// **H153:** zámok obnovy tokenov S3 krabičky – tmpfs (`/run` je v RAM: nič na kartu ani do vnútornej pamäte),
@@ -524,6 +532,11 @@ impl MiestoS3 for OddielKarty {
             io::Error::new(io::ErrorKind::NotFound, "prvý oddiel FAT spúšťacieho disku nie je")
         })?;
         OddielKarty { oddiely: vec![prvy] }.otvor_priecinok(".")
+    }
+
+    /// **H200:** disk SCSI (`sda1` …) = USB kľúč, `mmcblk…` = karta.
+    fn koren_na_usb(&self) -> bool {
+        self.oddiely.last().is_some_and(|o| o.trim_start_matches("/dev/").starts_with("sd"))
     }
 }
 
@@ -2193,8 +2206,9 @@ pub enum PrikazS3 {
     NovyZoznam(String),
     /// **H172b:** šablóny filtrov (Moje filtre) konta z karty → [`SpravaS3::Sablony`]
     Sablony,
-    /// **H172b:** uložiť šablóny filtrov konta (meno, filtre v2) na kartu – nahradia jeho staré
-    UlozSablony(Vec<(String, String)>),
+    /// **H172b, H200 (nález H204 D1):** zmena šablón konta (pridať, premenovať, zmazať) na šablónach z karty →
+    /// [`SpravaS3::Sablony`]; nepodarí sa → aj [`SpravaS3::HlasenieSablon`]
+    ZmenSablony(crate::s3_nahodny::ZmenaSablon),
     /// **H200:** šablóny konta do súboru `MOJE-FILTRE.TXT` na 1. oddiele karty → [`SpravaS3::HlasenieSablon`]
     UlozSablonyDoSuboru,
     /// **H200:** šablóny zo súboru `MOJE-FILTRE.TXT` k šablónam konta → [`SpravaS3::Sablony`] (keď pribudli alebo sa
@@ -2932,6 +2946,9 @@ pub enum SpravaS3 {
     Sablony(Vec<(String, String)>),
     /// **H200:** výsledok práce so súborom `MOJE-FILTRE.TXT` – kľúč textu hlásenia
     HlasenieSablon(&'static str),
+    /// **H200 (nález H204 D1):** šablóny sa nedajú načítať (konto nezistené – server neodpovedá, karta) – nie je to
+    /// „žiadne šablóny“; relácia ich zabudne (zmeny nepovolí, spýta sa znova) a ukáže hlásenie (kľúč textu)
+    SablonyChyba(&'static str),
     /// **H172 (bod 4):** výsledok označenia (`ok = false` – server neodpovedal, stav bez zmeny)
     Oznacene {
         polozka: String,
@@ -4105,8 +4122,9 @@ struct NahodneVlakna {
     v_teple: bool,
     /// **H181 D1:** koniec posledného príkazu relácie (pokoj sa počíta od neho aj od jeho začiatku)
     prikaz_hotovy: Option<Instant>,
-    /// **H172b:** konto šablón filtrov ([`crate::s3_nahodny::konto_sablon`]) – raz za klienta (`GET /me`)
-    konto: Option<String>,
+    /// **H172b:** konto šablón filtrov ([`crate::s3_nahodny::konto_sablon`]) – raz za adresu klienta (`GET /me`):
+    /// (adresa, konto)
+    konto: Option<(String, String)>,
 }
 
 impl Default for NahodneVlakna {
@@ -5685,16 +5703,25 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// **H172 (bod 7):** zoznamy servera S3 (`GET /me/lists`); `None` = server ich nedal (chyba, starší server).
     /// Zapamätá id obľúbených (ľavé menu Obľúbené). Do záznamu len počty.
     /// **H172b:** konto šablón filtrov – odtlačok adresy servera a id používateľa (`GET /me` raz za klienta).
+    /// **H200 (nález H204 D2):** konto platí len pre adresu klienta, pre ktorú sa zistilo (iná adresa = znova `/me`);
+    /// nová adresa, odhlásenie a párovanie ho zabudnú ([`NahodneVlakna::zabudni_zasobniky`]).
     fn konto_sablon(&mut self) -> Option<String> {
-        if let Some(k) = &self.nahodne.konto {
+        // klient najprv – zistí aj zmenu adresy mimo vlákna (telefón, PC)
+        let klient = self.klient().is_some();
+        if let (Some((a, k)), Some(ak)) = (&self.nahodne.konto, &self.adresa_klienta)
+            && a == ak
+        {
             return Some(k.clone());
+        }
+        if !klient {
+            return None;
         }
         let ja = self.klient()?.ja();
         let adresa = self.adresa_klienta.clone()?;
         match ja {
             Ok(u) => {
                 let k = crate::s3_nahodny::konto_sablon(&adresa, &u.id);
-                self.nahodne.konto = Some(k.clone());
+                self.nahodne.konto = Some((adresa, k.clone()));
                 Some(k)
             }
             Err(e) => {
@@ -5742,7 +5769,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     "S3: Moje filtre – súbor {SUBOR_SABLON} zapísaný, šablón {}",
                     s.len()
                 )));
-                "s3.sablony.subor_ulozeny"
+                if self.m.koren_na_usb() {
+                    "s3.sablony.subor_ulozeny_usb"
+                } else {
+                    "s3.sablony.subor_ulozeny"
+                }
             }
             Err(e) => {
                 (self.posli)(SpravaS3::Zaznam(format!(
@@ -5769,7 +5800,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             Ok(Some(t)) => t,
             Ok(None) => {
                 (self.posli)(SpravaS3::Zaznam(format!("S3: Moje filtre – súbor {SUBOR_SABLON} nie je")));
-                return "s3.sablony.subor_nie_je";
+                return if self.m.koren_na_usb() {
+                    "s3.sablony.subor_nie_je_usb"
+                } else {
+                    "s3.sablony.subor_nie_je"
+                };
             }
             Err(e) => {
                 (self.posli)(SpravaS3::Zaznam(format!(
@@ -6265,6 +6300,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if doterajsia.as_deref() != Some(adresa.as_str()) {
             // H71: iný server – domov v RAM preč (kartu zmaže `zabudni`)
             self.zabudni_domov(false);
+            // H200 (nález H204 D2): zásobníky a konto šablón patria starému serveru
+            self.nahodne.zabudni_zasobniky();
             if zabudni(&self.m).is_err() {
                 return self.chyba("adresa", "karta");
             }
@@ -6614,6 +6651,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 // H71: server zariadenie odhlásil – pamäť preč, relácia dostane stav (párovanie)
                 if matches!(e, lyra_s3::Chyba::Odhlasene(_) | lyra_s3::Chyba::Nesparovane) {
                     self.zabudni_domov(true);
+                    // H200 (nález H204 D2): nové párovanie môže byť iný používateľ – konto šablón znova
+                    self.nahodne.zabudni_zasobniky();
                     if !predohrev {
                         self.chyba("domov", druh);
                     }
@@ -6954,33 +6993,54 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             PrikazS3::NahodneNavrhy { filtre, vynechat } => self.nahodne_navrhy(&filtre, &vynechat),
             PrikazS3::NahodneVopred(filtre) => self.nahodne_vopred(&filtre),
             // H172 (bod 7): nový zoznam na serveri (nie je idempotentný – po chybe sa neopakuje); Moje zoznamy znova
-            PrikazS3::Sablony => {
-                let s = self.sablony_konta().map(|(t, k)| crate::s3_nahodny::sablony_z_textu(&t, &k));
-                let s = s.unwrap_or_default();
-                (self.posli)(SpravaS3::Zaznam(format!("S3: Moje filtre – šablón {}", s.len())));
-                (self.posli)(SpravaS3::Sablony(s));
-            }
-            PrikazS3::UlozSablony(nove) => {
+            // H200 (nález H204 D1): nenačítané (konto nezistené, karta nečitateľná) ≠ žiadne šablóny
+            PrikazS3::Sablony => match self.sablony_konta() {
+                Some((t, k)) => {
+                    let s = crate::s3_nahodny::sablony_z_textu(&t, &k);
+                    (self.posli)(SpravaS3::Zaznam(format!("S3: Moje filtre – šablón {}", s.len())));
+                    (self.posli)(SpravaS3::Sablony(s));
+                }
+                None => (self.posli)(SpravaS3::SablonyChyba("s3.sablony.nenacitane")),
+            },
+            // H200 (nález H204 D1): zmena na šablónach prečítaných z karty – nič iné sa nestratí
+            PrikazS3::ZmenSablony(z) => {
                 use crate::s3_nahodny::{
-                    NAJVIAC_BAJTOV_SABLON, SLOT_SABLON, sablony_na_text, sablony_z_textu,
+                    NAJVIAC_BAJTOV_SABLON, SLOT_SABLON, sablony_na_text, sablony_z_textu, zmen_sablony,
                 };
-                // zápis len po prečítaní karty (inak by sa stratili šablóny iných kont)
                 let Some((stary, k)) = self.sablony_konta() else {
-                    return (self.posli)(SpravaS3::Zaznam(
-                        "S3: Moje filtre – neuložené (konto alebo karta)".into(),
-                    ));
+                    (self.posli)(SpravaS3::Zaznam("S3: Moje filtre – neuložené (konto alebo karta)".into()));
+                    return (self.posli)(SpravaS3::SablonyChyba("s3.sablony.neulozene"));
                 };
-                let t = sablony_na_text(&stary, &k, &nove);
-                let r = self.m.otvor().and_then(|o| {
-                    zapis_slot_najviac(o.priecinok(), SLOT_SABLON, t.as_bytes(), NAJVIAC_BAJTOV_SABLON)
-                        .map(|_| ())
+                let pred = sablony_z_textu(&stary, &k);
+                let mut s = pred.clone();
+                let r = zmen_sablony(&mut s, &z).map_err(|h| (h, None)).and_then(|()| {
+                    let t = sablony_na_text(&stary, &k, &s);
+                    self.m
+                        .otvor()
+                        .and_then(|o| {
+                            zapis_slot_najviac(
+                                o.priecinok(),
+                                SLOT_SABLON,
+                                t.as_bytes(),
+                                NAJVIAC_BAJTOV_SABLON,
+                            )
+                        })
+                        .map_err(|e| ("s3.sablony.neulozene", Some(e.kind())))
                 });
-                let s = sablony_z_textu(&t, &k);
-                (self.posli)(SpravaS3::Zaznam(match &r {
-                    Ok(()) => format!("S3: Moje filtre – uložené na kartu, šablón {}", s.len()),
-                    Err(e) => format!("S3: Moje filtre – neuložené ({:?})", e.kind()),
-                }));
-                (self.posli)(SpravaS3::Sablony(if r.is_ok() { s } else { sablony_z_textu(&stary, &k) }));
+                match r {
+                    Ok(_) => {
+                        (self.posli)(SpravaS3::Zaznam(format!(
+                            "S3: Moje filtre – uložené na kartu, šablón {}",
+                            s.len()
+                        )));
+                        (self.posli)(SpravaS3::Sablony(s));
+                    }
+                    Err((h, e)) => {
+                        (self.posli)(SpravaS3::Zaznam(format!("S3: Moje filtre – neuložené ({h}, {e:?})")));
+                        (self.posli)(SpravaS3::HlasenieSablon(h));
+                        (self.posli)(SpravaS3::Sablony(pred));
+                    }
+                }
             }
             // H200: súbor MOJE-FILTRE.TXT na 1. oddiele karty (USB kľúča)
             PrikazS3::UlozSablonyDoSuboru => {
@@ -8004,6 +8064,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     ) {
         use orchidea_tv::s3::UdalostParovania as U;
         let posli = |s: &Self, u: U| (s.posli)(SpravaS3::Parovanie(u));
+        // H200 (nález H204 D2): nové párovanie môže byť iný používateľ – konto šablón sa zistí znova
+        self.nahodne.konto = None;
         if self.klient().is_none() {
             return posli(self, U::Chyba);
         }
@@ -8809,20 +8871,50 @@ impl RelaciaS3 {
     }
 
     /// **H172b:** šablóny sa zmenili – na kartu (vlákno) a na obrazovku Náhodný výber (aj v zásobníku Späť).
-    fn zmen_sablony(&mut self, nove: Vec<(String, String)>, v: &mut VysledokS3) {
-        v.zaznam.push(format!("S3: Moje filtre – šablón {}", nove.len()));
-        v.prikazy.push(PrikazS3::UlozSablony(nove.clone()));
-        self.sablony = Some(nove);
+    /// **H200 (nález H204 D1):** zmena hneď na obrazovke a vláknu len ako zmena – vlákno ju použije na šablóny z karty
+    /// a pošle výsledok ([`SpravaS3::Sablony`]). Volá sa len s načítanými šablónami.
+    fn zmen_sablony(&mut self, z: crate::s3_nahodny::ZmenaSablon, v: &mut VysledokS3) {
+        let Some(s) = self.sablony.as_mut() else { return self.sablony_nenacitane(v) };
+        let _ = crate::s3_nahodny::zmen_sablony(s, &z);
+        v.zaznam.push(format!("S3: Moje filtre – zmena, šablón {}", s.len()));
+        v.prikazy.push(PrikazS3::ZmenSablony(z));
+        self.sablony_obrazovkam(v);
+    }
+
+    /// **H172b, H200 (nález H204 d2):** šablóny relácie na všetky obrazovky Náhodný výber – aj v zásobníku Späť.
+    fn sablony_obrazovkam(&mut self, v: &mut VysledokS3) {
         let c = self.sablony_c();
+        let mut hore = orchidea_tv::s3::AkciaS3::Nic;
         for (i, o) in std::iter::once(&mut self.obrazovka).chain(self.spat.iter_mut()).enumerate() {
             if let ObrazovkaS3::Kniznica(kn) = o
                 && kn.je_nahodny()
             {
                 let a = kn.udalost(orchidea_tv::s3::UdalostKniznice::Sablony(c.clone()));
-                if i == 0 && a != orchidea_tv::s3::AkciaS3::Nic {
-                    v.krok = KrokS3::Kresli;
+                if i == 0 {
+                    hore = a;
                 }
             }
+        }
+        if hore != orchidea_tv::s3::AkciaS3::Nic {
+            self.akcia(hore, v);
+        }
+    }
+
+    /// **H200 (nález H204 D1):** šablóny ešte nie sú načítané (alebo sa nedali načítať) – zmena sa nepovolí, hlásenie
+    /// a nová otázka vláknu.
+    fn sablony_nenacitane(&mut self, v: &mut VysledokS3) {
+        v.zaznam.push("S3: Moje filtre – šablóny nenačítané, zmena nepovolená".into());
+        v.prikazy.push(PrikazS3::Sablony);
+        self.hlasenie_sablon("s3.sablony.nacitavam", v);
+    }
+
+    /// **H200:** hlásenie na Náhodnom výbere (na inej obrazovke nič).
+    fn hlasenie_sablon(&mut self, h: &'static str, v: &mut VysledokS3) {
+        if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
+            && kn.je_nahodny()
+        {
+            let a = kn.udalost(orchidea_tv::s3::UdalostKniznice::Hlasenie(h));
+            self.akcia(a, v);
         }
     }
 
@@ -9253,6 +9345,10 @@ impl RelaciaS3 {
             }
             A::DoZoznamu(_) => v.zaznam.push("S3: do zoznamu – zatiaľ nezapojené".into()),
             // H172b: Moje filtre – meno novej šablóny (súčasné filtre), premenovanie, zmazanie
+            // H200 (nález H204 D1): kým šablóny nie sú načítané, nič sa nemení
+            A::UlozSablonu | A::PremenujSablonu(_) | A::ZmazSablonu(_) if self.sablony.is_none() => {
+                self.sablony_nenacitane(v);
+            }
             A::UlozSablonu => {
                 let filtre = match &self.obrazovka {
                     ObrazovkaS3::Kniznica(kn) => kn.filtre_nahodneho_vyberu().cloned(),
@@ -9280,10 +9376,9 @@ impl RelaciaS3 {
                 }
             }
             A::ZmazSablonu(i) => {
-                let mut s = self.sablony.clone().unwrap_or_default();
-                if i < s.len() {
-                    s.remove(i);
-                    self.zmen_sablony(s, v);
+                if let Some((meno, _)) = self.sablony.as_ref().and_then(|s| s.get(i)) {
+                    let z = crate::s3_nahodny::ZmenaSablon::Zmaz { meno: meno.clone() };
+                    self.zmen_sablony(z, v);
                     v.krok = KrokS3::Kresli;
                 }
             }
@@ -9702,34 +9797,21 @@ impl RelaciaS3 {
                     O::Prekresli(_) => v.krok = KrokS3::Kresli,
                     O::Spat => self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, &mut v),
                     O::Hotovo(meno) => {
+                        use crate::s3_nahodny::ZmenaSablon;
                         let meno = meno.split_whitespace().collect::<Vec<_>>().join(" ");
-                        let mut s = self.sablony.clone().unwrap_or_default();
-                        let chyba = match ucel {
-                            UcelSablony::Nova(f) => {
-                                let f = f.nastavenie();
-                                let plne = s.len() >= orchidea_tv::s3::NAJVIAC_SABLON;
-                                match s.iter_mut().find(|x| x.0 == meno) {
-                                    Some(x) => {
-                                        x.1 = f;
-                                        None
-                                    }
-                                    None if plne => Some("s3.sablony.plne"),
-                                    None => {
-                                        s.push((meno, f));
-                                        None
-                                    }
-                                }
-                            }
-                            UcelSablony::Premenuj(i) => {
-                                if s.iter().enumerate().any(|(j, x)| j != *i && x.0 == meno) {
-                                    Some("s3.sablony.meno_existuje")
-                                } else {
-                                    if let Some(x) = s.get_mut(*i) {
-                                        x.0 = meno;
-                                    }
-                                    None
-                                }
-                            }
+                        // H200 (nález H204 D1): vláknu len zmena; overí sa na šablónach relácie (načítané)
+                        let zmena = match ucel {
+                            UcelSablony::Nova(f) => Some(ZmenaSablon::Uloz { meno, filtre: f.nastavenie() }),
+                            UcelSablony::Premenuj(i) => self
+                                .sablony
+                                .as_ref()
+                                .and_then(|s| s.get(*i))
+                                .map(|x| ZmenaSablon::Premenuj { stare: x.0.clone(), nove: meno }),
+                        };
+                        let chyba = match (&self.sablony, &zmena) {
+                            (None, _) => Some("s3.sablony.nacitavam"),
+                            (Some(s), Some(zm)) => crate::s3_nahodny::zmen_sablony(&mut s.clone(), zm).err(),
+                            (Some(_), None) => None,
                         };
                         match chyba {
                             Some(kl) => {
@@ -9738,7 +9820,9 @@ impl RelaciaS3 {
                             }
                             None => {
                                 self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, &mut v);
-                                self.zmen_sablony(s, &mut v);
+                                if let Some(zm) = zmena {
+                                    self.zmen_sablony(zm, &mut v);
+                                }
                                 v.krok = KrokS3::Kresli;
                             }
                         }
@@ -10272,6 +10356,8 @@ impl RelaciaS3 {
         match s {
             SpravaS3::Stav { server: false, .. } => {
                 self.obnova_domova = false;
+                // H200 (nález H204 D2): šablóny patria kontu – bez servera znova
+                self.sablony = None;
                 // R436: bez adresy → zadanie adresy (server vlastníka používa HTTPS – predvyplnené)
                 if !matches!(self.obrazovka, ObrazovkaS3::Adresa(_)) {
                     v.zaznam.push("S3: server nie je zadaný – zadanie adresy".into());
@@ -10292,6 +10378,8 @@ impl RelaciaS3 {
             }
             SpravaS3::Stav { server: true, sparovane: false } => {
                 self.obnova_domova = false;
+                // H200 (nález H204 D2): nové párovanie môže byť iný používateľ – šablóny znova
+                self.sablony = None;
                 if !matches!(self.obrazovka, ObrazovkaS3::Parovanie(_)) {
                     let (o, a) = orchidea_tv::s3::ObrazovkaParovania::nova(self.stupnica);
                     self.spat.clear();
@@ -10608,17 +10696,18 @@ impl RelaciaS3 {
                 }
             }
             // H172b: šablóny filtrov konta z karty
+            // H200 (nález H204 d2): aj Náhodný výber v zásobníku Späť
             SpravaS3::Sablony(s) => {
                 if self.sablony.as_ref() != Some(&s) {
                     self.sablony = Some(s);
-                    let c = self.sablony_c();
-                    if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
-                        && kn.je_nahodny()
-                    {
-                        let a = kn.udalost(orchidea_tv::s3::UdalostKniznice::Sablony(c));
-                        self.akcia(a, &mut v);
-                    }
+                    self.sablony_obrazovkam(&mut v);
                 }
+            }
+            // H200 (nález H204 D1): nenačítané – relácia ostane bez šablón (zmeny nepovolí), hlásenie
+            SpravaS3::SablonyChyba(h) => {
+                v.zaznam.push(format!("S3: Moje filtre – šablóny nenačítané ({h})"));
+                self.sablony = None;
+                self.hlasenie_sablon(h, &mut v);
             }
             // H190 D3: nový zoznam – vytvorený = späť na Moje zoznamy (prídu znova zo servera); chyba v poli mena
             SpravaS3::NovyZoznam(chyba) => {
@@ -20648,8 +20737,17 @@ mod skusky {
                     telo: Box::new(io::Cursor::new(telo.into_bytes())),
                 })
             };
-            // H172b: konto šablón filtrov
+            // H172b: konto šablón filtrov; H200 (H204 D1): chyba 2 = `/me` neodpovedá
             if url.cesta == "/api/v1/me" {
+                if self.chyba.load(std::sync::atomic::Ordering::SeqCst) == 2 {
+                    return Err(lyra_s3::Chyba::Siet {
+                        chyba: orchidea_siet::http::Chyba::Spojenie(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "skúška",
+                        )),
+                        odoslane: true,
+                    });
+                }
                 return ok(r#"{"id":"u1","display_name":"Obyvacka"}"#.into());
             }
             if url.cesta == "/api/v1/genres" {
@@ -21222,7 +21320,10 @@ mod skusky {
         v.prikaz(PrikazS3::Sablony);
         assert_eq!(posledne(&spravy), Some(Vec::new()), "zatiaľ žiadne");
         let nove = vec![("Tajne meno".to_string(), "v2;d=film;g=Horor;n=5".to_string())];
-        v.prikaz(PrikazS3::UlozSablony(nove.clone()));
+        v.prikaz(PrikazS3::ZmenSablony(crate::s3_nahodny::ZmenaSablon::Uloz {
+            meno: nove[0].0.clone(),
+            filtre: nove[0].1.clone(),
+        }));
         assert_eq!(posledne(&spravy), Some(nove.clone()));
         v.prikaz(PrikazS3::Sablony);
         assert_eq!(posledne(&spravy), Some(nove.clone()), "z karty");
@@ -21239,6 +21340,9 @@ mod skusky {
         v.over_zmenu_adresy();
         v.prikaz(PrikazS3::Sablony);
         assert_eq!(posledne(&spravy), Some(Vec::new()));
+        // H200 (H204 D2): nový server = konto znova (`/me` druhý raz)
+        let me = log.lock().unwrap().iter().filter(|x| x.1 == "/api/v1/me").count();
+        assert_eq!(me, 2, "konto znova pri inom serveri");
         let z = zaznamy_h181(&spravy);
         assert!(z.iter().any(|z| z.starts_with("S3: Moje filtre – uložené na kartu, šablón 1")), "{z:?}");
         assert!(z.iter().all(|z| !z.contains("Tajne")), "{z:?}");
@@ -21260,11 +21364,12 @@ mod skusky {
     /// Premenovať (iné meno, rovnaké meno inej šablóny = chyba v poli), Zmazať; mená nie sú v denníku.
     #[test]
     fn h172b_moje_filtre_v_relacii() {
+        use crate::s3_nahodny::ZmenaSablon as Z;
         use orchidea_tv::Kluc;
         use orchidea_tv::s3::{AkciaS3 as A, PolozkaNavigacie as P};
-        let ulozene = |v: &VysledokS3| {
+        let zmena = |v: &VysledokS3| {
             v.prikazy.iter().find_map(|p| match p {
-                PrikazS3::UlozSablony(s) => Some(s.clone()),
+                PrikazS3::ZmenSablony(z) => Some(z.clone()),
                 _ => None,
             })
         };
@@ -21280,7 +21385,8 @@ mod skusky {
         r.kluc(Kluc::Znak('K'));
         r.kluc(Kluc::Znak('o'));
         let v = r.kluc(Kluc::Ok);
-        let s = ulozene(&v).expect("uložiť");
+        assert!(matches!(zmena(&v), Some(Z::Uloz { meno, .. }) if meno == "Ko"), "vláknu len zmena");
+        let s = r.sablony.clone().unwrap();
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].0, "Ko");
         assert!(v.zaznam.iter().all(|z| !z.contains("Ko")), "{:?}", v.zaznam);
@@ -21298,20 +21404,21 @@ mod skusky {
         r.kluc(Kluc::Znak('K'));
         r.kluc(Kluc::Znak('o'));
         let v = r.kluc(Kluc::Ok);
-        assert!(ulozene(&v).is_none());
+        assert!(zmena(&v).is_none());
         assert!(matches!(&r.obrazovka, ObrazovkaS3::ZadanieSablony(z, _) if z.ukazuje_chybu()));
         r.kluc(Kluc::Zmaz);
         r.kluc(Kluc::Zmaz);
         r.kluc(Kluc::Znak('D'));
         r.kluc(Kluc::Znak('x'));
         let v = r.kluc(Kluc::Ok);
-        let s = ulozene(&v).expect("premenované");
+        assert_eq!(zmena(&v), Some(Z::Premenuj { stare: "Druha".into(), nove: "Dx".into() }));
+        let s = r.sablony.clone().unwrap();
         assert_eq!(s.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["Ko", "Dx"]);
         assert_eq!(s[1].1, "v2;d=serial;n=4", "filtre ostali");
         // Zmazať prvú
         let mut v = VysledokS3::nic();
         r.akcia(A::ZmazSablonu(0), &mut v);
-        assert_eq!(ulozene(&v).map(|s| s.len()), Some(1));
+        assert_eq!(zmena(&v), Some(Z::Zmaz { meno: "Ko".into() }));
         let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("Náhodný výber") };
         assert_eq!(kn.sablony().len(), 1);
     }
@@ -21335,8 +21442,10 @@ mod skusky {
         };
         v.prikaz(PrikazS3::NacitajSablonyZoSuboru);
         assert_eq!(hlasenie(&spravy), Some("s3.sablony.subor_nie_je"));
-        let nove = vec![("Tajne meno".to_string(), "v2;d=film;g=Horor;n=5".to_string())];
-        v.prikaz(PrikazS3::UlozSablony(nove));
+        v.prikaz(PrikazS3::ZmenSablony(crate::s3_nahodny::ZmenaSablon::Uloz {
+            meno: "Tajne meno".into(),
+            filtre: "v2;d=film;g=Horor;n=5".into(),
+        }));
         v.prikaz(PrikazS3::UlozSablonyDoSuboru);
         assert_eq!(hlasenie(&spravy), Some("s3.sablony.subor_ulozeny"));
         let p = d.join(crate::s3_nahodny::SUBOR_SABLON);
@@ -21394,5 +21503,79 @@ mod skusky {
         assert_ne!(v.krok, KrokS3::Nic, "hlásenie sa nakreslí");
         let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("Náhodný výber") };
         assert_eq!(kn.hlasenie(), Some("s3.sablony.subor_ulozeny"));
+    }
+
+    /// **H200 (nález H204 D1):** na karte A, B; nový proces a `GET /me` zlyhá → „nenačítané“ (nie prázdne), zmena sa
+    /// neuloží a nič nezmaže; server odpovie → + C = na karte A, B, C.
+    #[test]
+    fn h200_d1_sablony_bez_straty_pri_chybe_konta() {
+        use crate::s3_nahodny::ZmenaSablon as Z;
+        let (mut v, _, spravy, chyba, d) = vlakno_h181("h200-d1", 10);
+        let posledna = |s: &SpravyH181| s.lock().unwrap().last().cloned();
+        let mena = |s: &SpravyH181| {
+            s.lock().unwrap().iter().rev().find_map(|x| match x {
+                SpravaS3::Sablony(t) => Some(t.iter().map(|x| x.0.clone()).collect::<Vec<_>>()),
+                _ => None,
+            })
+        };
+        for m in ["A", "B"] {
+            v.prikaz(PrikazS3::ZmenSablony(Z::Uloz { meno: m.into(), filtre: "v2;n=3".into() }));
+        }
+        assert_eq!(mena(&spravy), Some(vec!["A".to_string(), "B".to_string()]));
+        // nový proces: konto nezistené, `/me` zlyhá
+        v.nahodne.konto = None;
+        chyba.store(2, std::sync::atomic::Ordering::SeqCst);
+        v.prikaz(PrikazS3::Sablony);
+        assert!(matches!(posledna(&spravy), Some(SpravaS3::SablonyChyba("s3.sablony.nenacitane"))));
+        v.prikaz(PrikazS3::ZmenSablony(Z::Uloz { meno: "C".into(), filtre: "v2;n=4".into() }));
+        assert!(matches!(posledna(&spravy), Some(SpravaS3::SablonyChyba("s3.sablony.neulozene"))));
+        // server odpovedá: + C k šablónam z karty
+        chyba.store(0, std::sync::atomic::Ordering::SeqCst);
+        v.prikaz(PrikazS3::ZmenSablony(Z::Uloz { meno: "C".into(), filtre: "v2;n=4".into() }));
+        let abc = Some(vec!["A".to_string(), "B".to_string(), "C".to_string()]);
+        assert_eq!(mena(&spravy), abc);
+        v.prikaz(PrikazS3::Sablony);
+        assert_eq!(mena(&spravy), abc, "na karte A, B, C");
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H200 (nález H204 D1, D2):** relácia – kým šablóny nie sú načítané (aj po chybe), Uložiť / Premenovať / Zmazať
+    /// sa nepovolí (hlásenie, nová otázka); po načítaní ide vláknu len zmena; nový server / párovanie šablóny zabudne.
+    #[test]
+    fn h200_d1_relacia_bez_nacitanych_sablon() {
+        use crate::s3_nahodny::ZmenaSablon as Z;
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{AkciaS3 as A, PolozkaNavigacie as P};
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::NahodnyVyber, &mut v);
+        for a in [A::UlozSablonu, A::PremenujSablonu(0), A::ZmazSablonu(0)] {
+            let mut v = VysledokS3::nic();
+            r.akcia(a, &mut v);
+            assert!(matches!(r.obrazovka, ObrazovkaS3::Kniznica(_)), "bez zadania mena");
+            assert!(v.prikazy.contains(&PrikazS3::Sablony), "{:?}", v.prikazy);
+            assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::ZmenSablony(_))));
+            let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!() };
+            assert_eq!(kn.hlasenie(), Some("s3.sablony.nacitavam"));
+        }
+        r.sprava(SpravaS3::SablonyChyba("s3.sablony.nenacitane"));
+        assert!(r.sablony.is_none());
+        let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!() };
+        assert_eq!(kn.hlasenie(), Some("s3.sablony.nenacitane"));
+        r.sprava(SpravaS3::Sablony(vec![("A".into(), "v2;n=3".into()), ("B".into(), "v2;n=3".into())]));
+        let mut v = VysledokS3::nic();
+        r.akcia(A::UlozSablonu, &mut v);
+        r.kluc(Kluc::Znak('C'));
+        let v = r.kluc(Kluc::Ok);
+        let zmeny: Vec<_> = v
+            .prikazy
+            .iter()
+            .filter_map(|p| if let PrikazS3::ZmenSablony(z) = p { Some(z.clone()) } else { None })
+            .collect();
+        assert!(matches!(zmeny.as_slice(), [Z::Uloz { meno, .. }] if meno == "C"), "{zmeny:?}");
+        assert_eq!(r.sablony.as_ref().map(Vec::len), Some(3));
+        // nové párovanie (iný používateľ) – šablóny relácie preč
+        r.sprava(SpravaS3::Stav { server: true, sparovane: false });
+        assert!(r.sablony.is_none());
     }
 }

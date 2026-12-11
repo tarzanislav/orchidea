@@ -157,6 +157,50 @@ fn odkoduj_meno(m: &str) -> Option<String> {
     Some(v)
 }
 
+/// **H200 (nález H204 D1):** zmena šablón konta, ktorú relácia pošle vláknu – vlákno ju použije na šablóny prečítané
+/// z karty (nikdy celý zoznam relácie – ten môže byť nenačítaný alebo starší ako karta). `Debug` bez mien.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ZmenaSablon {
+    /// nová šablóna; rovnaké meno dostane tieto filtre
+    Uloz { meno: String, filtre: String },
+    /// premenovanie šablóny `stare` na `nove`
+    Premenuj { stare: String, nove: String },
+    /// zmazanie šablóny s týmto menom
+    Zmaz { meno: String },
+}
+
+impl std::fmt::Debug for ZmenaSablon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ZmenaSablon::Uloz { meno, .. } => write!(f, "Uloz(meno {} znakov)", meno.chars().count()),
+            ZmenaSablon::Premenuj { nove, .. } => write!(f, "Premenuj(nové {} znakov)", nove.chars().count()),
+            ZmenaSablon::Zmaz { .. } => write!(f, "Zmaz"),
+        }
+    }
+}
+
+/// **H200 (nález H204 D1):** zmena na šablónach konta; chyba = kľúč textu hlásenia (plno, meno už je). Premenovanie
+/// alebo zmazanie šablóny, ktorá už nie je, nič nezmení.
+pub fn zmen_sablony(s: &mut Vec<(String, String)>, z: &ZmenaSablon) -> Result<(), &'static str> {
+    match z {
+        ZmenaSablon::Uloz { meno, filtre } => match s.iter().position(|x| &x.0 == meno) {
+            Some(i) => s[i].1 = filtre.clone(),
+            None if s.len() >= orchidea_tv::s3::NAJVIAC_SABLON => return Err("s3.sablony.plne"),
+            None => s.push((meno.clone(), filtre.clone())),
+        },
+        ZmenaSablon::Premenuj { stare, nove } => {
+            if stare != nove && s.iter().any(|x| &x.0 == nove) {
+                return Err("s3.sablony.meno_existuje");
+            }
+            if let Some(x) = s.iter_mut().find(|x| &x.0 == stare) {
+                x.0 = nove.clone();
+            }
+        }
+        ZmenaSablon::Zmaz { meno } => s.retain(|x| &x.0 != meno),
+    }
+    Ok(())
+}
+
 /// **H172b:** šablóny konta `konto` zo zápisu na karte (meno, filtre v2) v poradí zápisu; poškodené riadky,
 /// prázdne mená a opakované mená sa vynechajú, najviac [`orchidea_tv::s3::NAJVIAC_SABLON`].
 pub fn sablony_z_textu(t: &str, konto: &str) -> Vec<(String, String)> {
@@ -304,6 +348,36 @@ pub fn popis_filtra(f: &orchidea_tv::s3::FiltreNahodneho) -> String {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H200 (H204 D1):** zmeny šablón – na zoznam z karty, nič iné sa nestratí; `Debug` bez mien.
+    #[test]
+    fn h200_zmeny_sablon() {
+        let mut s = vec![("A".to_string(), "v2;n=1".to_string()), ("B".to_string(), "v2;n=2".to_string())];
+        let c = ZmenaSablon::Uloz { meno: "C".into(), filtre: "v2;n=3".into() };
+        assert_eq!(zmen_sablony(&mut s, &c), Ok(()));
+        assert_eq!(s.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["A", "B", "C"]);
+        assert_eq!(
+            zmen_sablony(&mut s, &ZmenaSablon::Uloz { meno: "A".into(), filtre: "v2;n=9".into() }),
+            Ok(())
+        );
+        assert_eq!((s.len(), s[0].1.as_str()), (3, "v2;n=9"), "rovnaké meno = nové filtre");
+        let p = ZmenaSablon::Premenuj { stare: "B".into(), nove: "A".into() };
+        assert_eq!(zmen_sablony(&mut s, &p), Err("s3.sablony.meno_existuje"));
+        assert_eq!(
+            zmen_sablony(&mut s, &ZmenaSablon::Premenuj { stare: "B".into(), nove: "D".into() }),
+            Ok(())
+        );
+        assert_eq!(zmen_sablony(&mut s, &ZmenaSablon::Zmaz { meno: "A".into() }), Ok(()));
+        assert_eq!(s.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["D", "C"]);
+        assert_eq!(zmen_sablony(&mut s, &ZmenaSablon::Zmaz { meno: "X".into() }), Ok(()), "už nie je – nič");
+        let mut plno: Vec<(String, String)> =
+            (0..orchidea_tv::s3::NAJVIAC_SABLON).map(|i| (format!("S{i}"), "v2".to_string())).collect();
+        assert_eq!(zmen_sablony(&mut plno, &c), Err("s3.sablony.plne"));
+        assert!(
+            !format!("{:?}", ZmenaSablon::Uloz { meno: "Tajne".into(), filtre: "v2".into() })
+                .contains("Tajne")
+        );
+    }
 
     /// **H200:** súbor MOJE-FILTRE.TXT tam a späť, zlé riadky, ručne písaný súbor (Windows) a zlúčenie.
     #[test]

@@ -244,6 +244,18 @@ fn main() {
         let mut k = kn.kresli(&v, 1.0);
         menu.kresli_na(&mut k, &v);
         uloz(&k.p, &var, &format!("s3_nahodny_vymazane{pripona}.png"));
+        // H200 (nález H204 D3): Moje filtre bez šablón (nová krabička) – Upraviť šablóny… aj tak (Načítať z súboru)
+        let mut kn = KniznicaS3::nahodneho(st, FiltreNahodneho::default());
+        kn.nastav_lavy_okraj(menu.sirka());
+        kn.udalost(UdalostKniznice::Navrhy {
+            tituly: ukazka::strana_s3("navrh", 0, 10, None).polozky,
+            z_kolkych: 236,
+            opakuju_sa: false,
+        });
+        kn.otvor_moje_filtre();
+        let mut k = kn.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_nahodny_moje_filtre_bez_sablon{pripona}.png"));
     }
     // IPTV (I3) – zoznam staníc: vymyslené stanice a vlastné jednoduché logá (žiadne skutočné značky)
     {

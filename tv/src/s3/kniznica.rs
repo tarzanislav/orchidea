@@ -286,6 +286,8 @@ enum Panel {
     UpravaSablon(usize),
     /// **H172b:** jedna šablóna (index) – Premenovať, Zmazať
     Sablona(usize, usize),
+    /// **H200 (nález H204 d4):** potvrdenie zmazania šablóny (index) – Naozaj zmazať, Zrušiť (zameranie na Zrušiť)
+    PotvrdZmazanie(usize, usize),
 }
 
 /// Časť obrazovky so zameraním.
@@ -1526,7 +1528,9 @@ impl KniznicaS3 {
                 AkciaS3::Prekresli(self.pas_hlavicky())
             }
             UdalostKniznice::Navrhy { tituly, z_kolkych, opakuju_sa } => {
-                if !self.rezim_nahodny {
+                // H200 (nález H204 d3): po Vymazať filtre neskoršia odpoveď obrazovku nenaplní (prázdna, kým vlastník
+                // nezvolí filter, šablónu alebo Ďalšie návrhy – tie dajú „Hľadám…“)
+                if !self.rezim_nahodny || self.stav_nahodneho == StavNahodneho::Vymazane {
                     return AkciaS3::Nic;
                 }
                 self.polozky = tituly;
@@ -1560,7 +1564,7 @@ impl KniznicaS3 {
                     self.panel = Some(match p {
                         Panel::MojeFiltre(z) => Panel::MojeFiltre(z.min(n.saturating_sub(1))),
                         Panel::UpravaSablon(z) => Panel::UpravaSablon(z.min(n.saturating_sub(1))),
-                        Panel::Sablona(i, _) if i >= self.sablony.len() => {
+                        Panel::Sablona(i, _) | Panel::PotvrdZmazanie(i, _) if i >= self.sablony.len() => {
                             Panel::UpravaSablon(self.sablony.len().saturating_sub(1))
                         }
                         p => p,
@@ -1663,7 +1667,7 @@ impl KniznicaS3 {
             Panel::MojeFiltre(_) => self.sablony.len() + 2,
             // H200: šablóny, Uložiť do súboru (len keď sú šablóny), Načítať zo súboru
             Panel::UpravaSablon(_) => self.sablony.len() + usize::from(!self.sablony.is_empty()) + 1,
-            Panel::Sablona(..) => 2,
+            Panel::Sablona(..) | Panel::PotvrdZmazanie(..) => 2,
         }
     }
 
@@ -1679,7 +1683,8 @@ impl KniznicaS3 {
             | Panel::MoznostiNahodne(_, z)
             | Panel::MojeFiltre(z)
             | Panel::UpravaSablon(z)
-            | Panel::Sablona(_, z) => z,
+            | Panel::Sablona(_, z)
+            | Panel::PotvrdZmazanie(_, z) => z,
         };
         let s_indexom = |p: Panel, i: usize| match p {
             Panel::Volby(_) => Panel::Volby(i),
@@ -1689,6 +1694,7 @@ impl KniznicaS3 {
             Panel::MojeFiltre(_) => Panel::MojeFiltre(i),
             Panel::UpravaSablon(_) => Panel::UpravaSablon(i),
             Panel::Sablona(s, _) => Panel::Sablona(s, i),
+            Panel::PotvrdZmazanie(s, _) => Panel::PotvrdZmazanie(s, i),
         };
         let novy = match k {
             Kluc::Hore if zam > 0 => Some(zam - 1),
@@ -1833,10 +1839,19 @@ impl KniznicaS3 {
                 self.panel = None;
                 AkciaS3::PremenujSablonu(s)
             }
+            // H200 (nález H204 d4): Zmazať až po potvrdení (zameranie na Zrušiť)
             (Panel::Sablona(s, _), Kluc::Ok) => {
+                self.panel = Some(Panel::PotvrdZmazanie(s, 1));
+                self.cela()
+            }
+            (Panel::PotvrdZmazanie(s, 0), Kluc::Ok) => {
                 // zmazaná zmizne, keď hostiteľ pošle nové šablóny; zameranie na susednej
                 self.panel = Some(Panel::UpravaSablon(s.min(self.sablony.len().saturating_sub(2))));
                 AkciaS3::ZmazSablonu(s)
+            }
+            (Panel::PotvrdZmazanie(s, _), Kluc::Ok | Kluc::Spat | Kluc::Vlavo) => {
+                self.panel = Some(Panel::Sablona(s, 1));
+                self.cela()
             }
             (Panel::Sablona(s, _), Kluc::Spat | Kluc::Vlavo) => {
                 self.panel = Some(Panel::UpravaSablon(s));
@@ -2353,12 +2368,9 @@ impl KniznicaS3 {
 
     /// Panel zoradenia, filtrov alebo možností filtra: nadpis, riadky (zvolená možnosť plným krúžkom, pri filtroch
     /// hodnota vpravo), zameraný riadok s akcentovou plochou a rámikom, posuvník pri dlhom zozname.
-    fn kresli_panel(&self, k: &mut Kreslic, v: &Vzhlad, p: Panel) {
-        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
-        let r = |b: f32| st.rozmer(b);
-        let (o, rh, pd) = self.rozmer_panela();
-        k.obdlznik(o.x, o.y, o.w, o.h, R_VELKE, t.plocha);
-        k.ram_dnu(o.x, o.y, o.w, o.h, R_VELKE, 2.0, t.okraj_silny);
+    /// **H200 (nález H204 D3):** nadpis, riadky a zameraný riadok panela – to isté pre kreslenie aj skúšky (počet
+    /// riadkov sa musí zhodovať s [`Self::riadkov_panela`]).
+    fn obsah_panela(&self, j: texty::Jazyk, p: Panel) -> (String, Vec<RiadokPanela>, usize) {
         let nahodne = self.nahodne.clone().unwrap_or_default();
         // riadok filtra: meno a zvolená hodnota vpravo
         let riadok_filtra = |f: Filter, fi: &FiltreKniznice| -> RiadokPanela {
@@ -2374,7 +2386,7 @@ impl KniznicaS3 {
             }
             v
         };
-        let (nadpis, riadky, zam): (String, Vec<RiadokPanela>, usize) = match p {
+        match p {
             Panel::Volby(z) => (
                 texty::text(j, "s3.kniznica.filtre").into(),
                 self.volby()
@@ -2411,9 +2423,8 @@ impl KniznicaS3 {
                     .map(|s| (s.meno.clone(), None, Some(zvolena.as_ref() == Some(&s.meno)), false))
                     .collect();
                 v.push((texty::text(j, "s3.sablony.ulozit_sucasne").into(), None, None, false));
-                if !self.sablony.is_empty() {
-                    v.push((texty::text(j, "s3.sablony.upravit").into(), None, None, false));
-                }
+                // H200 (nález H204 D3): vždy – bez šablón cesta k Načítať z MOJE-FILTRE.TXT
+                v.push((texty::text(j, "s3.sablony.upravit").into(), None, None, false));
                 (texty::text(j, "s3.sablony.nadpis").into(), v, z)
             }
             Panel::UpravaSablon(z) => {
@@ -2426,6 +2437,14 @@ impl KniznicaS3 {
                 v.push((texty::text(j, "s3.sablony.zo_suboru").into(), None, None, false));
                 (texty::text(j, "s3.sablony.upravit_nadpis").into(), v, z)
             }
+            Panel::PotvrdZmazanie(i, z) => (
+                self.sablony.get(i).map_or_else(String::new, |s| s.meno.clone()),
+                vec![
+                    (texty::text(j, "s3.sablony.naozaj_zmazat").into(), None, None, false),
+                    (texty::text(j, "s3.sablony.zrusit").into(), None, None, false),
+                ],
+                z,
+            ),
             Panel::Sablona(i, z) => (
                 self.sablony.get(i).map_or_else(String::new, |s| s.meno.clone()),
                 vec![
@@ -2445,7 +2464,23 @@ impl KniznicaS3 {
                 }
                 (texty::text(j, r.kluc()).into(), v, z)
             }
-        };
+        }
+    }
+
+    /// **H200 (nález H204 D3):** texty riadkov otvoreného panela a zameraný riadok (skúšky – bez slepého pohybu).
+    pub fn riadky_panela(&self, j: texty::Jazyk) -> Option<(Vec<String>, usize)> {
+        let p = self.panel?;
+        let (_, riadky, z) = self.obsah_panela(j, p);
+        Some((riadky.into_iter().map(|r| r.0).collect(), z))
+    }
+
+    fn kresli_panel(&self, k: &mut Kreslic, v: &Vzhlad, p: Panel) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let (o, rh, pd) = self.rozmer_panela();
+        k.obdlznik(o.x, o.y, o.w, o.h, R_VELKE, t.plocha);
+        k.ram_dnu(o.x, o.y, o.w, o.h, R_VELKE, 2.0, t.okraj_silny);
+        let (nadpis, riadky, zam) = self.obsah_panela(j, p);
         let x = o.x + pd;
         let w = o.w - 2.0 * pd;
         let nadpis = skrat(k, &nadpis, w, st.text);

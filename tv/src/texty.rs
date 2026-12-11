@@ -1048,6 +1048,39 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Viac šablón sa nezmestí – niektorú zmažte.",
         "No room for more templates – delete one.",
     ),
+    // H200 (nálezy H204): potvrdenie zmazania, nenačítané šablóny, neuložená zmena, súbor na USB kľúči
+    ("s3.sablony.naozaj_zmazat", "Opravdu smazat", "Naozaj zmazať", "Really delete"),
+    ("s3.sablony.zrusit", "Zrušit", "Zrušiť", "Cancel"),
+    (
+        "s3.sablony.nacitavam",
+        "Šablony se načítají – zkuste to za chvíli",
+        "Šablóny sa načítavajú – skúste o chvíľu",
+        "Templates are loading – try again shortly",
+    ),
+    (
+        "s3.sablony.nenacitane",
+        "Šablony se nepodařilo načíst – zkuste znovu",
+        "Šablóny sa nepodarilo načítať – skúste znova",
+        "Could not load templates – try again",
+    ),
+    (
+        "s3.sablony.neulozene",
+        "Změna šablon se neuložila",
+        "Zmena šablón sa neuložila",
+        "Template change not saved",
+    ),
+    (
+        "s3.sablony.subor_ulozeny_usb",
+        "Šablony jsou v souboru MOJE-FILTRE.TXT na USB klíči",
+        "Šablóny sú v súbore MOJE-FILTRE.TXT na USB kľúči",
+        "Templates saved to MOJE-FILTRE.TXT on the USB stick",
+    ),
+    (
+        "s3.sablony.subor_nie_je_usb",
+        "Soubor MOJE-FILTRE.TXT na USB klíči není",
+        "Súbor MOJE-FILTRE.TXT na USB kľúči nie je",
+        "MOJE-FILTRE.TXT is not on the USB stick",
+    ),
     // H200: súbor MOJE-FILTRE.TXT na 1. oddiele karty (USB kľúča) – export a import šablón filtrov
     (
         "s3.sablony.do_suboru",
