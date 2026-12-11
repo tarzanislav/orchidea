@@ -1689,6 +1689,17 @@ impl DetailS3 {
         self.hlasenie_okna
     }
 
+    /// **H207:** hostiteľ ukáže hlásenie v otvorenom okne Pridať do zoznamu (server odmietol Obľúbené či Chcem
+    /// vidieť prepnuté v okne) – do ďalšieho klávesu. Vráti, či je okno otvorené (prekresliť).
+    pub fn ukaz_hlasenie_okna(&mut self, kluc: &'static str) -> bool {
+        if !matches!(self.okno, OknoDetailu::Zoznamy(_)) {
+            return false;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.hlasenie_okna = Some(kluc);
+        true
+    }
+
     fn obrazok(&mut self, id: String, p: Plagat) -> AkciaS3 {
         let s = &self.detail.suhrn;
         let zamknute = s.zamknute;

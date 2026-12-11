@@ -10248,9 +10248,13 @@ impl RelaciaS3 {
                 let _ = kn.nastav_oblubene(id, z);
             }
         }
-        for o in std::iter::once(&mut self.obrazovka).chain(self.spat.iter_mut()) {
+        for (i, o) in std::iter::once(&mut self.obrazovka).chain(self.spat.iter_mut()).enumerate() {
             if let ObrazovkaS3::Detail(d) = o {
                 d.nastav_oznacenie(id, co, z);
+                // H207: prepnuté v okne Pridať do zoznamu – hlásenie v okne
+                if i == 0 && d.id() == id {
+                    d.ukaz_hlasenie_okna("s3.oznacenie.chyba");
+                }
             }
         }
         let a = match &mut self.obrazovka {
@@ -21574,6 +21578,25 @@ mod skusky {
         assert!(v.zaznam.iter().any(|z| z.contains("odmietol")), "{:?}", v.zaznam);
         let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
         assert!(det.v_zozname("z2") && det.hlasenie_okna().is_some());
+        // Obľúbené prepnuté v okne – server odmietol: stav späť a hlásenie v okne
+        r.kluc(Kluc::Zaciatok);
+        let v = r.kluc(Kluc::Ok);
+        assert!(
+            v.prikazy.iter().any(|p| matches!(
+                p,
+                PrikazS3::Oznac { co: orchidea_tv::s3::Oznacenie::Oblubene, zapnut: true, .. }
+            )),
+            "{:?}",
+            v.prikazy
+        );
+        r.sprava(SpravaS3::Oznacene {
+            polozka: "k1".into(),
+            co: orchidea_tv::s3::Oznacenie::Oblubene,
+            zapnute: true,
+            ok: false,
+        });
+        let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
+        assert!(!det.oblubene() && det.hlasenie_okna() == Some("s3.oznacenie.chyba"));
         // „+ Nový zoznam“ → meno → vlákno s titulom; meno nie je v denníku
         r.kluc(Kluc::Koniec);
         let v = r.kluc(Kluc::Ok);
