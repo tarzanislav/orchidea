@@ -34,7 +34,10 @@ pub use kniznica::{
     Filter, FiltreKniznice, KniznicaS3, Triedenie, UdalostKniznice, VOLBY, VolbaKniznice, Zalozka,
     ZonaKniznice,
 };
-pub use nahodny::{DruhNahodneho, FiltreNahodneho, RiadokNahodneho, StavNahodneho};
+pub use nahodny::{
+    DruhNahodneho, FiltreNahodneho, NAJDLHSIE_MENO_SABLONY, NAJVIAC_SABLON, RiadokNahodneho, SablonaFiltrov,
+    StavNahodneho,
+};
 pub use nastavenia::{
     NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokNastaveni, SluzbaNastaveni,
     UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
@@ -52,8 +55,8 @@ pub use prepojenie::{ObrazovkaPrepojenia, StavObrazovkyPrepojenia, UdalostPrepoj
 pub use titulky::{TitulkyS3, UdalostTitulkov};
 pub use titulky_pgs::TitulkyPgs;
 pub use zoznamy::{
-    CielZoznamov, DruhZoznamu, OdozvaZoznamov, POLE_NOVEHO_ZOZNAMU, PrikazZoznamov, UdalostZoznamov,
-    ZameranieZoznamov, ZoznamTitulov, ZoznamyS3,
+    CielZoznamov, DruhZoznamu, OdozvaZoznamov, POLE_NOVEHO_ZOZNAMU, POLE_SABLONY, PrikazZoznamov,
+    UdalostZoznamov, ZameranieZoznamov, ZoznamTitulov, ZoznamyS3,
 };
 
 use crate::navigacia::Obdlznik;
@@ -103,6 +106,13 @@ pub enum AkciaS3 {
     /// `dalsie` = iné ako tie na obrazovke (tlačidlo Ďalšie návrhy, OK na Náhodnom výbere v menu, Zobraziť návrhy).
     /// Obrazovka už ukazuje „Hľadám…“ – hostiteľ ju prekreslí.
     NahodneNavrhy { filtre: Box<FiltreNahodneho>, dalsie: bool },
+    /// **H172b:** Moje filtre → „+ Uložiť súčasné filtre“ – hostiteľ sa spýta na meno (zadanie textu) a uloží
+    /// šablónu s filtrami na obrazovke
+    UlozSablonu,
+    /// **H172b:** Upraviť šablóny → Premenovať šablónu s týmto indexom (hostiteľ sa spýta na nové meno)
+    PremenujSablonu(usize),
+    /// **H172b:** Upraviť šablóny → Zmazať šablónu s týmto indexom
+    ZmazSablonu(usize),
 }
 
 /// Čo sa na položke označuje (detail – okrúhle tlačidlá).

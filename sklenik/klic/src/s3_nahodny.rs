@@ -110,6 +110,89 @@ impl PamatVidenych {
     }
 }
 
+// ------------------------------------------------------------------ H172b: šablóny filtrov (Moje filtre)
+
+/// **H172b:** slot šablón filtrov v nastaveniach S3 na karte (`ORCHIDEA/NASTAVENIA/S3/`, dva sloty s CRC) – prežije
+/// vypnutie. Riadok na šablónu: `konto<TAB>meno<TAB>filtre` (filtre ako nastavenie v2, meno s `%XX` pre `%`,
+/// tabulátor a koniec riadku). Konto = odtlačok adresy servera a id používateľa ([`konto_sablon`]) – iné konto
+/// má iné šablóny, mená sa nikam inam nedostanú.
+pub const SLOT_SABLON: &str = "SABLONY";
+/// Najväčší zápis šablón (všetky kontá).
+pub const NAJVIAC_BAJTOV_SABLON: usize = 64 * 1024;
+
+/// **H172b:** konto šablón – odtlačok FNV-1a (64 b) adresy servera a id používateľa (`GET /me`), 16 číslic.
+/// Na karte nie je ani adresa, ani id.
+pub fn konto_sablon(adresa: &str, id_pouzivatela: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in adresa.trim_end_matches('/').bytes().chain(*b"\n").chain(id_pouzivatela.bytes()) {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+fn zakoduj_meno(m: &str) -> String {
+    let mut v = String::new();
+    for c in m.chars() {
+        match c {
+            '%' | '\t' | '\n' | '\r' => v.push_str(&format!("%{:02X}", c as u32)),
+            c if c.is_control() => {}
+            c => v.push(c),
+        }
+    }
+    v
+}
+
+fn odkoduj_meno(m: &str) -> Option<String> {
+    let mut v = String::new();
+    let mut it = m.chars();
+    while let Some(c) = it.next() {
+        if c == '%' {
+            let h: String = it.by_ref().take(2).collect();
+            v.push(char::from(u8::from_str_radix(&h, 16).ok()?));
+        } else {
+            v.push(c);
+        }
+    }
+    Some(v)
+}
+
+/// **H172b:** šablóny konta `konto` zo zápisu na karte (meno, filtre v2) v poradí zápisu; poškodené riadky,
+/// prázdne mená a opakované mená sa vynechajú, najviac [`orchidea_tv::s3::NAJVIAC_SABLON`].
+pub fn sablony_z_textu(t: &str, konto: &str) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = Vec::new();
+    for r in t.lines() {
+        let mut casti = r.splitn(3, '\t');
+        let (Some(k), Some(m), Some(f)) = (casti.next(), casti.next(), casti.next()) else { continue };
+        let Some(m) = odkoduj_meno(m) else { continue };
+        let m = m.trim().to_string();
+        if k != konto || m.is_empty() || v.iter().any(|x| x.0 == m) {
+            continue;
+        }
+        v.push((m, f.trim().to_string()));
+        if v.len() >= orchidea_tv::s3::NAJVIAC_SABLON {
+            break;
+        }
+    }
+    v
+}
+
+/// **H172b:** nový zápis na kartu – šablóny konta `konto` nahradia jeho staré, šablóny iných kont ostanú.
+pub fn sablony_na_text(stary: &str, konto: &str, nove: &[(String, String)]) -> String {
+    let mut v = String::new();
+    for r in stary.lines() {
+        if r.split('\t').next().is_some_and(|k| k != konto) && r.split('\t').count() >= 3 {
+            v.push_str(r);
+            v.push('\n');
+        }
+    }
+    for (m, f) in nove.iter().take(orchidea_tv::s3::NAJVIAC_SABLON) {
+        let f: String = f.chars().filter(|c| !c.is_control()).collect();
+        v.push_str(&format!("{konto}\t{}\t{f}\n", zakoduj_meno(m.trim())));
+    }
+    v
+}
+
 /// Riadok záznamu o filtri – len počty (žiadne mená žánrov ani titulov).
 pub fn popis_filtra(f: &orchidea_tv::s3::FiltreNahodneho) -> String {
     use orchidea_tv::s3::DruhNahodneho;
@@ -131,6 +214,32 @@ pub fn popis_filtra(f: &orchidea_tv::s3::FiltreNahodneho) -> String {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn h172b_sablony_na_karte_podla_konta() {
+        let a = konto_sablon("http://10.0.0.5:8096/", "u1");
+        assert_eq!(a, konto_sablon("http://10.0.0.5:8096", "u1"), "lomka na konci nemení konto");
+        let b = konto_sablon("http://10.0.0.5:8096", "u2");
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 16);
+        assert!(!a.contains("10.0.0.5") && !a.contains("u1"));
+        let mine = vec![
+            ("Kórejské thrillery".to_string(), "v2;d=film;g=Thriller;zv=ko;n=10".to_string()),
+            ("Tab\tа % nový\nriadok".to_string(), "v2;n=5".to_string()),
+        ];
+        let t = sablony_na_text("", &a, &mine);
+        let t = sablony_na_text(&t, &b, &[("Iné konto".into(), "v2;n=3".into())]);
+        assert_eq!(t.lines().count(), 3);
+        assert_eq!(sablony_z_textu(&t, &a), mine, "tam a späť (aj tabulátor, %, koniec riadku)");
+        assert_eq!(sablony_z_textu(&t, &b), [("Iné konto".to_string(), "v2;n=3".to_string())]);
+        // nové šablóny konta a nahradia staré, konto b ostane
+        let t2 = sablony_na_text(&t, &a, &mine[..1]);
+        assert_eq!(sablony_z_textu(&t2, &a).len(), 1);
+        assert_eq!(sablony_z_textu(&t2, &b).len(), 1);
+        // poškodené riadky, prázdne a opakované mená preč
+        let zle = format!("{a}\tbez filtra\n{a}\t \tv2\n{a}\tX\tv2;n=1\n{a}\tX\tv2;n=2\n{a}\t%ZZ\tv2\n");
+        assert_eq!(sablony_z_textu(&zle, &a), [("X".to_string(), "v2;n=1".to_string())]);
+    }
 
     #[test]
     fn h181_odklad_po_chybach_siete_rastie() {

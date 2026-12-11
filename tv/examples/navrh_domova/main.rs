@@ -190,7 +190,15 @@ fn main() {
         let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
         let menu = menu_s3(st, PolozkaNavigacie::NahodnyVyber, true);
         let filtre = FiltreNahodneho::z_nastavenia("v2;d=film;g=Horor,Thriller;zv=cs;n=10");
-        let mut kn = KniznicaS3::nahodneho(st, filtre);
+        let mut kn = KniznicaS3::nahodneho(st, filtre.clone());
+        // H172b: Moje filtre – zvolená šablóna (vymyslené meno) a ďalšia
+        kn.udalost(UdalostKniznice::Sablony(vec![
+            orchidea_tv::s3::SablonaFiltrov { meno: "Večerné horory".into(), filtre },
+            orchidea_tv::s3::SablonaFiltrov {
+                meno: "Rodinné komédie".into(),
+                filtre: FiltreNahodneho::z_nastavenia("v2;g=Komédia,Rodinný;zv=sk"),
+            },
+        ]));
         kn.nastav_lavy_okraj(menu.sirka());
         // H190 D2: druhý návrh je v Obľúbených – ★ v rohu karty
         let mut tituly = ukazka::strana_s3("navrh", 0, 10, None).polozky;
@@ -215,6 +223,20 @@ fn main() {
         let mut k = kn.kresli(&v, 1.0);
         menu.kresli_na(&mut k, &v);
         uloz(&k.p, &var, &format!("s3_nahodny_zanre{pripona}.png"));
+        // H172b: Moje filtre ▾ – šablóny, pod čiarou Uložiť súčasné filtre a Upraviť šablóny
+        kn.udalost(UdalostKniznice::Kluc(Kluc::Spat));
+        kn.udalost(UdalostKniznice::Kluc(Kluc::Spat));
+        kn.otvor_moje_filtre();
+        let mut k = kn.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_nahodny_moje_filtre{pripona}.png"));
+        // H200: Vymazať filtre – obrazovka prázdna (žiadny film), kým vlastník nezvolí filter, šablónu alebo
+        // Ďalšie návrhy
+        kn.udalost(UdalostKniznice::Kluc(Kluc::Spat));
+        kn.vymaz_filtre();
+        let mut k = kn.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_nahodny_vymazane{pripona}.png"));
     }
     // IPTV (I3) – zoznam staníc: vymyslené stanice a vlastné jednoduché logá (žiadne skutočné značky)
     {
