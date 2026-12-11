@@ -111,6 +111,7 @@ use orchidea_tv::nastavenia::{
     UdalostSystemu,
 };
 use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Meniny, Pocasie};
+use orchidea_tv::vzhlad_obdobia::VolbaVzhladu;
 use orchidea_tv::{Akcia, Domov, Kluc, PocasieDomova, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma, sirka_plochy};
@@ -4254,8 +4255,8 @@ impl VolbyTv {
         };
         // H89: šetrič obrazovky platí v celom procese (Domov pri nečinnosti, `/api/nastavenia`)
         nt::nastav_setric(ulozene.setric);
-        // H174: vianočný vzhľad tiež (Domov pri minúte, `/api/nastavenia`)
-        nt::nastav_vianoce(ulozene.vianoce);
+        // H174, H201: vzhľad podľa obdobia tiež (Domov pri minúte, `/api/nastavenia`)
+        nt::nastav_vzhlad(ulozene.vzhlad);
         VolbyTv {
             ulozene,
             karta,
@@ -4283,9 +4284,10 @@ impl VolbyTv {
         self.ulozene.velkost_pisma.unwrap_or(VelkostPisma::Bezne)
     }
 
-    /// H174: voľba vianočného vzhľadu (nič uložené = Automaticky) – z procesu (aj zmena z telefónu alebo PC).
-    fn vianoce(&self) -> orchidea_tv::vianoce::VolbaVianoc {
-        nt::vianoce_ulozene().or(self.ulozene.vianoce).unwrap_or_default()
+    /// H174, H201: voľba vzhľadu podľa obdobia (nič uložené = Automaticky) – z procesu (aj zmena z telefónu
+    /// alebo PC).
+    fn vzhlad(&self) -> VolbaVzhladu {
+        nt::vzhlad_ulozeny().or(self.ulozene.vzhlad).unwrap_or_default()
     }
 
     /// Voľby pre tento proces a pre prehrávač: kalendár Domova, režim pre `Obrazovka::otvor`, karta zvuku, jazyk OSD.
@@ -4307,9 +4309,9 @@ impl VolbyTv {
         if let Some(s) = nt::setric_ulozeny() {
             self.ulozene.setric = Some(s);
         }
-        // H174: vianočný vzhľad tiež
-        if let Some(x) = nt::vianoce_ulozene() {
-            self.ulozene.vianoce = Some(x);
+        // H174, H201: vzhľad podľa obdobia tiež
+        if let Some(x) = nt::vzhlad_ulozeny() {
+            self.ulozene.vzhlad = Some(x);
         }
         match &self.karta {
             Some(k) => match nt::uloz(k, &self.ulozene) {
@@ -4364,7 +4366,7 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         verzia: crate::VERZIA.to_string(),
         krabicka: nt::krabicka(&model),
         setric: nt::setric(),
-        vianoce: volby.vianoce(),
+        vzhlad_obdobia: volby.vzhlad(),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -4410,7 +4412,7 @@ fn relacia_nastaveni(
     use std::time::Instant;
     // H174 (D1 kontroly H183): téma podľa dátumu a voľby aj tu – zmena z telefónu alebo PC (párovanie sa vracia
     // sem), polnoc hranice obdobia
-    if let Some(r) = prepni_temu(v, volby.vianoce()) {
+    if let Some(r) = prepni_temu(v, volby.vzhlad()) {
         println!("{r}");
     }
     let (mut u, mut mapa, mut karty) = udaje_systemu(volby, o);
@@ -4695,10 +4697,10 @@ fn relacia_nastaveni(
                     KoniecSetrica::KoniecVstupu => return KoniecNastaveni::KoniecVstupu,
                 }
             }
-            // H174: vianočný vzhľad – uloží sa a platí hneď (nová téma – zlatý rámik, ozdoby; Nastavenia celé)
-            PrikazSystemu::Vianoce(volba) => {
-                volby.ulozene.vianoce = Some(volba);
-                nt::nastav_vianoce(Some(volba));
+            // H174, H201: vzhľad podľa obdobia – uloží sa a platí hneď (nová téma – rámik, ozdoby; Nastavenia celé)
+            PrikazSystemu::VzhladObdobia(volba) => {
+                volby.ulozene.vzhlad = Some(volba);
+                nt::nastav_vzhlad(Some(volba));
                 volby.uloz();
                 if let Some(r) = prepni_temu(v, volba) {
                     println!("{r}");
@@ -4710,74 +4712,54 @@ fn relacia_nastaveni(
     }
 }
 
-/// **H174:** téma prostredia TV pre voľbu vianočného vzhľadu: vianočná varianta témy `zaklad` (bežnej aj vianočnej
-/// – d1 kontroly H183: nie vždy Noc) od 1. adventnej nedele do 7. januára, len s časom zo siete ([`cas_setrica`],
-/// pred SNTP by bol 1. 1. 1970); pri voľbe Vždy vždy, pri Nikdy nikdy. Čas `unix_ms` a čas zostavenia KLÍČA
-/// `zostavene_s` ako parametre (skúšky hraníc).
+/// **H174, H201:** téma prostredia TV pre voľbu vzhľadu: varianta témy `zaklad` (bežnej aj s výzdobou – d1
+/// kontroly H183: nie vždy Noc) s výzdobou podľa ročného obdobia a sviatku (`orchidea_lokalizacia::kalendar`), len
+/// s časom zo siete ([`cas_setrica`], pred SNTP by bol 1. 1. 1970); pevná voľba vždy. Čas `unix_ms` a čas
+/// zostavenia KLÍČA `zostavene_s` ako parametre (skúšky hraníc).
 fn tema_prostredia(
     zaklad: &orchidea_vzhlad::Tema,
-    volba: orchidea_tv::vianoce::VolbaVianoc,
+    volba: VolbaVzhladu,
     unix_ms: i64,
     zostavene_s: i64,
 ) -> &'static orchidea_vzhlad::Tema {
     let datum = cas_setrica(unix_ms, zostavene_s).map(|(d, _)| d);
-    orchidea_tv::vianoce::tema(zaklad, volba, datum)
+    orchidea_tv::vzhlad_obdobia::tema(zaklad, volba, datum)
 }
 
-/// **H174 (D1 kontroly H183):** voľba vianočného vzhľadu v procese TV – karta pri štarte, voľba na TV,
-/// `/api/nastavenia`, `API-TOKENY.TXT` ([`nt::vianoce_ulozene`]; nič uložené = Automaticky).
-fn volba_vianoc() -> orchidea_tv::vianoce::VolbaVianoc {
-    nt::vianoce_ulozene().unwrap_or_default()
+/// **H174, H201 (D1 kontroly H183):** voľba vzhľadu v procese TV – karta pri štarte, voľba na TV,
+/// `/api/nastavenia`, `API-TOKENY.TXT` ([`nt::vzhlad_ulozeny`]; nič uložené = Automaticky).
+fn volba_vzhladu() -> VolbaVzhladu {
+    nt::vzhlad_ulozeny().unwrap_or_default()
 }
 
-/// **H174:** riadok denníka o vianočnom vzhľade (téma `t`, voľba, dátum – `None` = čas zo siete ešte nie je).
-fn riadok_vianoc(
-    t: &orchidea_vzhlad::Tema,
-    volba: orchidea_tv::vianoce::VolbaVianoc,
-    datum: Option<Datum>,
-) -> String {
-    use orchidea_tv::vianoce::{VolbaVianoc, prva_adventna_nedela};
-    let stav = if t.sviatok == orchidea_vzhlad::tema::Sviatok::Vianoce { "zapnutý" } else { "vypnutý" };
-    let preco = match (volba, datum) {
-        (VolbaVianoc::Automaticky, None) => "automaticky; čas zo siete ešte nie je".to_string(),
-        (VolbaVianoc::Automaticky, Some(d)) => {
-            // sezóna, do ktorej dátum patrí alebo ktorá príde: od 1. adventnej nedele do 7. 1.
-            let rok = if d.mesiac == 1 && d.den <= 7 { i32::from(d.rok) - 1 } else { i32::from(d.rok) };
-            let (m, den) = prva_adventna_nedela(rok);
-            format!("automaticky; {den}. {m}. {rok} – 7. 1. {}", rok + 1)
-        }
-        (v, _) => v.kod().replace("vzdy", "vždy"),
-    };
-    format!("TV vianočný vzhľad: {stav} ({preco})")
+/// **H174, H201:** riadok denníka o vzhľade (téma `t`, voľba, dátum – `None` = čas zo siete ešte nie je):
+/// „TV vzhľad: Jarná orchidea (automaticky; od 21. 3. 2027 Veľká noc)“.
+fn riadok_vzhladu(t: &orchidea_vzhlad::Tema, volba: VolbaVzhladu, datum: Option<Datum>) -> String {
+    orchidea_tv::vzhlad_obdobia::riadok_dennika(t, volba, datum)
 }
 
 /// **H174:** vymení tému vo `v` podľa voľby a dátumu; pri zmene vráti riadok denníka (všetky pamäte kreslenia majú
 /// tému v kľúči – ďalšie kreslenie je celé). D1 kontroly H183: volá sa pri minúte nad Domovom, pred prebudením,
 /// na začiatku Nastavení (aj po zadaní z telefónu alebo PC), pred kreslením Domova po návrate z relácie a pri
 /// voľbe v Nastaveniach; šetrič si tému vezme sám pri každej minúte ([`krok_nocnej`]).
-fn prepni_temu(v: &mut Vzhlad, volba: orchidea_tv::vianoce::VolbaVianoc) -> Option<String> {
+fn prepni_temu(v: &mut Vzhlad, volba: VolbaVzhladu) -> Option<String> {
     prepni_temu_v(v, volba, teraz_unix_ms(), zostavene_s())
 }
 
 /// **H174:** [`prepni_temu`] s časom ako parametrom (skúšky).
-fn prepni_temu_v(
-    v: &mut Vzhlad,
-    volba: orchidea_tv::vianoce::VolbaVianoc,
-    unix_ms: i64,
-    zostavene_s: i64,
-) -> Option<String> {
+fn prepni_temu_v(v: &mut Vzhlad, volba: VolbaVzhladu, unix_ms: i64, zostavene_s: i64) -> Option<String> {
     let t = tema_prostredia(v.tema, volba, unix_ms, zostavene_s);
     if t.meno == v.tema.meno {
         return None;
     }
     v.tema = t;
-    Some(riadok_vianoc(t, volba, cas_setrica(unix_ms, zostavene_s).map(|(d, _)| d)))
+    Some(riadok_vzhladu(t, volba, cas_setrica(unix_ms, zostavene_s).map(|(d, _)| d)))
 }
 
 /// **H174 (D1 kontroly H183):** Domov celý s témou podľa dátumu a voľby – návrat z relácie (S3, IPTV, Doplnky,
 /// Nastavenia, film), ktorá mohla trvať cez polnoc hranice obdobia.
 fn kresli_domov_s_temou(o: &mut Obrazovka, d: &Domov, v: &mut Vzhlad) {
-    if let Some(r) = prepni_temu(v, volba_vianoc()) {
+    if let Some(r) = prepni_temu(v, volba_vzhladu()) {
         println!("{r}");
     }
     o.kresli(d, v);
@@ -5691,8 +5673,9 @@ fn krok_nocnej(
     let t = std::time::Instant::now();
     // H164: pred časom zo siete bez hodín, dátumu a menín (len kvet s posunom proti vypáleniu)
     let znamy = cas_setrica(teraz_unix_ms(), zostavene_s()).is_some();
-    // H174 (D1 kontroly H183): téma podľa dátumu a voľby pri každej minúte šetriča (8. 1. 0:00 bez snehu)
-    let tema = tema_prostredia(v.tema, volba_vianoc(), teraz_unix_ms(), zostavene_s());
+    // H174, H201 (D1 kontroly H183): téma podľa dátumu a voľby pri každej minúte šetriča (o polnoci hranice
+    // obdobia iné častice – 8. 1. 0:00 namiesto vianočného snehu zimný)
+    let tema = tema_prostredia(v.tema, volba_vzhladu(), teraz_unix_ms(), zostavene_s());
     let v = &Vzhlad { tema, ..*v };
     let k = kreslenie::setric_s_casom(d, v, o.mierka_setrica(), znamy);
     o.prenes_setric(&k);
@@ -5930,10 +5913,10 @@ fn beh(
     let mut volby = VolbyTv::nacitaj(&nastavenie, karta_domova.clone());
     volby.uplatni();
     let jazyk = volby.jazyk();
-    // H174: vianočný vzhľad podľa voľby a dátumu (pred časom zo siete bežný – prepne sa pri minúte)
+    // H174, H201: vzhľad podľa voľby a dátumu (pred časom zo siete bežný – prepne sa pri minúte)
     let (teraz, zostavene) = (teraz_unix_ms(), zostavene_s());
-    let tema = tema_prostredia(orchidea_vzhlad::tema::TEMY[0], volby.vianoce(), teraz, zostavene);
-    println!("{}", riadok_vianoc(tema, volby.vianoce(), cas_setrica(teraz, zostavene).map(|(d, _)| d)));
+    let tema = tema_prostredia(orchidea_vzhlad::tema::TEMY[0], volby.vzhlad(), teraz, zostavene);
+    println!("{}", riadok_vzhladu(tema, volby.vzhlad(), cas_setrica(teraz, zostavene).map(|(d, _)| d)));
     let mut v = Vzhlad { tema, pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne, jazyk };
     // A16 (R9): kalendár mien (H26: aj po zmene v Nastaveniach); neznámy kód zo `SKLENIK.TXT` do záznamu
     let (_, neznamy) = kalendar_z_nastavenia(nastavenie.kalendar_mien.as_deref(), jazyk);
@@ -6132,10 +6115,11 @@ fn beh(
             let (datum, cas) = miestny_cas(teraz_unix_ms().div_euclid(1000));
             if cas != minuta {
                 minuta = cas;
-                // H174: o polnoci (1. adventná nedeľa, 8. 1.) a po čase zo siete iná téma – len nad Domovom (S3
-                // a okno Počasia ju dostanú po návrate); Domov sa potom nakreslí celý
+                // H174, H201: o polnoci hranice obdobia (1. adventná nedeľa, 8. 1., rovnodennosti, sviatky) a po
+                // čase zo siete iná téma – len nad Domovom (S3 a okno Počasia ju dostanú po návrate); Domov sa
+                // potom nakreslí celý
                 let nova_tema =
-                    (s3.is_none() && okno.is_none()).then(|| prepni_temu(&mut v, volby.vianoce())).flatten();
+                    (s3.is_none() && okno.is_none()).then(|| prepni_temu(&mut v, volby.vzhlad())).flatten();
                 let zmena = d.udalost(Udalost::Minuta(cas, datum));
                 let zmena = match nova_tema {
                     Some(r) => {
@@ -6222,8 +6206,9 @@ fn beh(
                     &mut o,
                     if klaves { "kláves – nevykonal sa" } else { "obraz zapnutý správcom systému" },
                 );
-                // H174 (D1 kontroly H183): po šetriči alebo zhasnutí (napr. cez polnoc 7./8. 1.) najprv téma
-                if let Some(r) = prepni_temu(&mut v, volby.vianoce()) {
+                // H174, H201 (D1 kontroly H183): po šetriči alebo zhasnutí (napr. cez polnoc hranice obdobia)
+                // najprv téma
+                if let Some(r) = prepni_temu(&mut v, volby.vzhlad()) {
                     println!("{r}");
                 }
                 minuta = prebud(
@@ -10553,12 +10538,14 @@ mod skusky {
     }
 }
 
-/// **H174 (D1 kontroly H183):** výmena témy na hraniciach obdobia a po voľbe – s pevným časom.
+/// **H174, H201 (D1 kontroly H183):** výmena témy na hraniciach obdobia a po voľbe – s pevným časom (miestna
+/// polnoc SEČ = 23:00 UTC, SELČ = 22:00 UTC).
 #[cfg(test)]
 mod skusky_h174 {
     use super::*;
-    use orchidea_tv::vianoce::VolbaVianoc as V;
-    use orchidea_vzhlad::tema::{NOC, NOC_VIANOCE, POLNOC, POLNOC_VIANOCE};
+    use VolbaVzhladu as V;
+    use orchidea_lokalizacia::kalendar::Den;
+    use orchidea_vzhlad::tema::{NOC, NOC_VIANOCE, POLNOC, POLNOC_VIANOCE, Vyzdoba, s_vyzdobou};
 
     fn vzhlad(t: &'static orchidea_vzhlad::Tema) -> Vzhlad<'static> {
         Vzhlad {
@@ -10568,20 +10555,28 @@ mod skusky_h174 {
         }
     }
 
-    /// Hranica 8. januára 0:00 SEČ (7. 1. 23:00 UTC): o sekundu skôr ešte vianočná, potom bežná (aj keď krabička
-    /// spala v šetriči – `prebud` volá `prepni_temu`); 1. adventná nedeľa 29. 11. 2026 0:00 SEČ naopak.
+    /// Čas Unix v ms miestnej polnoci dňa (`letny` = SELČ).
+    fn polnoc(rok: i32, mesiac: u8, den: u8, letny: bool) -> i64 {
+        (Den::novy(rok, mesiac, den).dni() * 86_400 - if letny { 7200 } else { 3600 }) * 1000
+    }
+
+    /// Hranica 8. januára 0:00 SEČ (7. 1. 23:00 UTC): o sekundu skôr ešte vianočná, potom zimná (aj keď krabička
+    /// spala v šetriči – `prebud` volá `prepni_temu`); 1. adventná nedeľa 29. 11. 2026 0:00 SEČ: z jesennej
+    /// vianočná.
     #[test]
     fn h174_hranice_obdobia() {
         let s = |unix_s: i64| unix_s * 1000;
+        let zima = s_vyzdobou(&NOC, Vyzdoba::Zima);
         let mut v = vzhlad(&NOC_VIANOCE);
         assert_eq!(prepni_temu_v(&mut v, V::Automaticky, s(1_799_362_799), 0), None, "7. 1. 23:59:59 SEČ");
         assert_eq!(v.tema, &NOC_VIANOCE);
         let r = prepni_temu_v(&mut v, V::Automaticky, s(1_799_362_800), 0).expect("8. 1. 0:00 SEČ");
-        assert!(r.contains("vypnutý") && r.contains("28. 11. 2027 – 7. 1. 2028"), "{r}");
-        assert_eq!(v.tema, &NOC);
+        assert!(r.contains("Zimná orchidea (automaticky; od 11. 2. 2027 Valentín)"), "{r}");
+        assert_eq!(v.tema, zima);
+        let mut v = vzhlad(s_vyzdobou(&NOC, Vyzdoba::Jesen));
         assert_eq!(prepni_temu_v(&mut v, V::Automaticky, s(1_795_906_799), 0), None, "28. 11. 23:59:59 SEČ");
         let r = prepni_temu_v(&mut v, V::Automaticky, s(1_795_906_800), 0).expect("29. 11. 0:00 SEČ");
-        assert!(r.contains("zapnutý") && r.contains("29. 11. 2026 – 7. 1. 2027"), "{r}");
+        assert!(r.contains("Vianočná orchidea (automaticky; od 8. 1. 2027 Zimná orchidea)"), "{r}");
         assert_eq!(v.tema, &NOC_VIANOCE);
         // čas pred časom zo siete (pred zostavením KLÍČA) – bežná téma
         let r = prepni_temu_v(&mut v, V::Automaticky, s(1_798_113_600), 1_800_000_000).expect("čas neznámy");
@@ -10589,20 +10584,73 @@ mod skusky_h174 {
         assert_eq!(v.tema, &NOC);
     }
 
-    /// „Nikdy“ (aj z telefónu alebo PC – statická voľba procesu, ktorú Nastavenia prečítajú pri otvorení) vymení
-    /// tému hneď: rámik zamerania je fialový; „Vždy“ naopak. Základ je terajšia téma, nie vždy Noc (d1).
+    /// **H201:** všetky hranice 2027 o miestnej polnoci (zima → Valentín → zima → MDŽ → zima → jar → Veľká noc →
+    /// jar → leto → jeseň → Vianoce): sekundu pred polnocou stará výzdoba, o polnoci nová – aj po šetriči
+    /// (`prepni_temu` pri prebudení) a pri minúte nad Domovom.
+    #[test]
+    fn h201_hranice_vsetkych_obdobi_2027() {
+        let mut v = vzhlad(s_vyzdobou(&POLNOC, Vyzdoba::Zima));
+        for (m, d, letny, nova) in [
+            (2, 11, false, Vyzdoba::Valentin),
+            (2, 17, false, Vyzdoba::Zima),
+            (3, 6, false, Vyzdoba::Mdz),
+            (3, 10, false, Vyzdoba::Zima),
+            (3, 20, false, Vyzdoba::Jar),
+            (3, 21, false, Vyzdoba::VelkaNoc),
+            (3, 30, true, Vyzdoba::Jar),
+            (6, 21, true, Vyzdoba::Leto),
+            (9, 23, true, Vyzdoba::Jesen),
+            (11, 28, false, Vyzdoba::Vianoce),
+        ] {
+            let t = polnoc(2027, m, d, letny);
+            let stara = v.tema;
+            assert_eq!(prepni_temu_v(&mut v, V::Automaticky, t - 1000, 0), None, "{d}. {m}. pred polnocou");
+            assert_eq!(v.tema, stara);
+            let r =
+                prepni_temu_v(&mut v, V::Automaticky, t, 0).unwrap_or_else(|| panic!("{d}. {m}. o polnoci"));
+            assert_eq!(v.tema.vyzdoba, nova, "{d}. {m}.: {r}");
+            assert_eq!(v.tema.okolie, POLNOC.okolie, "{d}. {m}.: základ Polnoc ostáva");
+            assert!(r.starts_with("TV vzhľad: ") && r.contains("automaticky; od "), "{r}");
+        }
+        // šetrič a Domov po prebudení: tá istá téma pri tom istom čase (žiadne preblikávanie)
+        let t = polnoc(2027, 6, 21, true) + 3_600_000;
+        assert_eq!(tema_prostredia(v.tema, V::Automaticky, t, 0).vyzdoba, Vyzdoba::Leto);
+    }
+
+    /// Voľba Bežný (bývalé „Nikdy“, aj z telefónu alebo PC – statická voľba procesu, ktorú Nastavenia prečítajú pri
+    /// otvorení) vymení tému hneď: rámik zamerania je fialový; pevná voľba (Vianoce = bývalé „Vždy“, Leto) platí aj
+    /// bez času. Základ je terajšia téma, nie vždy Noc (d1).
     #[test]
     fn h174_nikdy_a_vzdy_hned_a_zaklad_temy() {
         let vianoce = 1_798_113_600_000; // 24. 12. 2026
         let mut v = vzhlad(&NOC_VIANOCE);
-        let r = prepni_temu_v(&mut v, V::Nikdy, vianoce, 0).expect("Nikdy");
-        assert!(r.contains("vypnutý (nikdy)"), "{r}");
+        let r = prepni_temu_v(&mut v, V::Bezny, vianoce, 0).expect("Bežný");
+        assert_eq!(r, "TV vzhľad: Bežný (pevne bezny)");
         assert_eq!(v.tema.zameranie, NOC.zameranie, "fialový rámik");
-        let r = prepni_temu_v(&mut v, V::Vzdy, 0, 0).expect("Vždy aj bez času");
-        assert!(r.contains("zapnutý (vždy)"), "{r}");
+        let r = prepni_temu_v(&mut v, V::Vianoce, 0, 0).expect("Vianoce aj bez času");
+        assert!(r.contains("Vianočná orchidea (pevne vianoce)"), "{r}");
+        let r = prepni_temu_v(&mut v, V::Leto, 0, 0).expect("Leto aj bez času");
+        assert!(r.contains("Letná orchidea (pevne leto)"), "{r}");
         let mut p = vzhlad(&POLNOC_VIANOCE);
-        prepni_temu_v(&mut p, V::Nikdy, vianoce, 0);
+        prepni_temu_v(&mut p, V::Bezny, vianoce, 0);
         assert_eq!(p.tema, &POLNOC, "z vianočnej Polnoci bežná Polnoc, nie Noc");
         assert_eq!(tema_prostredia(&POLNOC, V::Automaticky, vianoce, 0), &POLNOC_VIANOCE);
+    }
+
+    /// **H201:** miestny čas KLÍČA a spoločného kalendára sa zhodujú (SEČ, SELČ, prechody letného času).
+    #[test]
+    fn h201_miestny_cas_ako_kalendar() {
+        let mut t = 1_767_225_600; // 1. 1. 2026 0:00 UTC
+        while t < 1_830_297_600 {
+            let (d, c) = miestny_cas(t);
+            let (k, h, m) = orchidea_lokalizacia::kalendar::miestny_cas(t);
+            assert_eq!(
+                (i32::from(d.rok), d.mesiac, d.den, c.hodina, c.minuta),
+                (k.rok, k.mesiac, k.den, h, m),
+                "{t}"
+            );
+            assert_eq!(d.den_v_tyzdni, k.den_v_tyzdni(), "{t}");
+            t += 37 * 60;
+        }
     }
 }

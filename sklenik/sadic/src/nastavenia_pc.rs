@@ -49,18 +49,39 @@ pub fn text_ulozenia(h: &Hodnoty) -> Result<String, &'static str> {
     Ok(t)
 }
 
-/// Hodnoty z rozšifrovaného textu (neznáme a prázdne riadky sa vynechajú).
+/// Hodnoty z rozšifrovaného textu (neznáme a prázdne riadky sa vynechajú). **H201:** staré pole H174
+/// `vianocny_vzhlad=` (automaticky, vzdy, nikdy) sa prevedie na `vzhlad_obdobia=` (vždy = vianoce, nikdy = bezny),
+/// keď nové pole nie je – zapamätaná voľba sa ticho nestratí.
 pub fn z_textu(t: &str) -> Hodnoty {
     let mut h = Hodnoty::default();
+    let mut stara_vianoc = None;
     for r in t.lines().map(str::trim).filter(|r| !r.is_empty() && !r.starts_with('#')) {
-        if let Some((k, v)) = r.split_once('=')
-            && let Some(p) = POLIA.iter().find(|p| p.id == k.trim())
-            && !v.trim().is_empty()
+        let Some((k, v)) = r.split_once('=') else { continue };
+        let (k, v) = (k.trim(), v.trim());
+        if k == "vianocny_vzhlad" {
+            stara_vianoc = prevod_starej_volby_vzhladu(v);
+        } else if let Some(p) = POLIA.iter().find(|p| p.id == k)
+            && !v.is_empty()
         {
-            h.nastav(p.id, v.trim());
+            h.nastav(p.id, v);
         }
     }
+    if let Some(v) = stara_vianoc
+        && h.hodnota("vzhlad_obdobia").is_none()
+    {
+        h.nastav("vzhlad_obdobia", v);
+    }
     h
+}
+
+/// **H201:** kód novej voľby vzhľadu zo starej voľby H174 (`automaticky`, `vzdy`/`vždy`, `nikdy`; aj anglicky).
+fn prevod_starej_volby_vzhladu(v: &str) -> Option<&'static str> {
+    match v.trim().to_lowercase().replace('ž', "z").as_str() {
+        "automaticky" | "auto" | "automatic" => Some("automaticky"),
+        "vzdy" | "always" => Some("vianoce"),
+        "nikdy" | "never" => Some("bezny"),
+        _ => None,
+    }
 }
 
 /// Súbor = hlavička + šifrovaný blok.
@@ -208,6 +229,23 @@ mod skusky {
         for v in ["192.0.2", "SKUSOBNY", "SkusobnaSiet", "skusobneheslo"] {
             assert!(!d.contains(v), "{d}");
         }
+    }
+
+    /// H201 (kontrola H203, d4): zapamätané staré `vianocny_vzhlad=` sa prevedie na `vzhlad_obdobia=`; nové pole
+    /// má prednosť; neznáma stará hodnota sa vynechá.
+    #[test]
+    fn h201_stara_volba_vianoc_sa_prevedie() {
+        let z = |t: &str| z_textu(t).hodnota("vzhlad_obdobia").map(str::to_string);
+        assert_eq!(z("vianocny_vzhlad=vzdy\r\n").as_deref(), Some("vianoce"));
+        assert_eq!(z("vianocny_vzhlad=Vždy\r\n").as_deref(), Some("vianoce"));
+        assert_eq!(z("vianocny_vzhlad=nikdy\r\n").as_deref(), Some("bezny"));
+        assert_eq!(z("vianocny_vzhlad=automaticky\r\n").as_deref(), Some("automaticky"));
+        assert_eq!(z("vzhlad_obdobia=jar\r\nvianocny_vzhlad=vzdy\r\n").as_deref(), Some("jar"));
+        assert_eq!(z("vianocny_vzhlad=vzdy\r\nvzhlad_obdobia=leto\r\n").as_deref(), Some("leto"));
+        assert_eq!(z("vianocny_vzhlad=niekedy\r\n"), None);
+        // na kartu ide už len nové pole
+        let t = text_ulozenia(&z_textu("vianocny_vzhlad=nikdy\r\n")).unwrap();
+        assert_eq!(t, "vzhlad_obdobia=bezny\r\n");
     }
 
     #[test]

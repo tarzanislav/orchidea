@@ -42,7 +42,7 @@ use orchidea_tv::nastavenia::{
     SETRIC_INTERVAL_S, SETRIC_PO_MIN, VystupZvuku,
 };
 use orchidea_tv::texty::Jazyk;
-use orchidea_tv::vianoce::VolbaVianoc;
+use orchidea_tv::vzhlad_obdobia::VolbaVzhladu;
 use orchidea_vzhlad::miery::VelkostPisma;
 use std::io;
 use std::path::Path;
@@ -110,8 +110,10 @@ pub struct UlozeneNastavenia {
     /// **H89:** šetrič obrazovky (druh – Nočná orchidea alebo rodinný album, zapnúť po, interval fotiek, prelínanie,
     /// hodiny); `setric_…=` – rovnaké kódy ako `/api/nastavenia` a `API-TOKENY.TXT`
     pub setric: Option<NastaveniaSetrica>,
-    /// **H174:** vianočný vzhľad (`vianocny_vzhlad=automaticky|vzdy|nikdy`); `None` = automaticky
-    pub vianoce: Option<VolbaVianoc>,
+    /// **H174, H201:** vzhľad podľa ročného obdobia (`vzhlad_obdobia=automaticky|zima|jar|leto|jesen|vianoce|
+    /// valentin|mdz|velka_noc|bezny`); staré `vianocny_vzhlad=` (H174) sa prevedie (vždy = vianoce, nikdy = bezny);
+    /// `None` = automaticky
+    pub vzhlad: Option<VolbaVzhladu>,
 }
 
 /// H49: kód ostrosti rozhrania na karte (`ostrost_4k=usporna|ostra`).
@@ -176,8 +178,8 @@ impl UlozeneNastavenia {
                 kod_ano_nie(s.hodiny)
             );
         }
-        if let Some(v) = self.vianoce {
-            t += &format!("vianocny_vzhlad={}\n", v.kod());
+        if let Some(v) = self.vzhlad {
+            t += &format!("vzhlad_obdobia={}\n", v.kod());
         }
         t
     }
@@ -186,6 +188,8 @@ impl UlozeneNastavenia {
     /// ostatné voľby ostanú).
     pub fn z_textu(t: &str) -> UlozeneNastavenia {
         let mut n = UlozeneNastavenia::default();
+        // H201: stará voľba H174 platí, len keď nová nie je
+        let mut stara_vianoc = None;
         for r in t.lines().map(str::trim).filter(|r| !r.is_empty() && !r.starts_with('#')) {
             let Some((k, h)) = r.split_once('=') else { continue };
             let h = h.trim();
@@ -196,7 +200,8 @@ impl UlozeneNastavenia {
                 "rezim" => n.rezim = UlozenyRezim::z_textu(h),
                 "vystup_zvuku" => n.vystup_zvuku = Some(h.to_string()).filter(|h| platne_meno_karty(h)),
                 "ostrost_4k" => n.ostrost_4k = ostrost_z_kodu(h),
-                "vianocny_vzhlad" => n.vianoce = VolbaVianoc::z_kodu(h),
+                "vzhlad_obdobia" => n.vzhlad = VolbaVzhladu::z_kodu(h),
+                "vianocny_vzhlad" => stara_vianoc = VolbaVzhladu::zo_starej_volby(h),
                 k if k.starts_with("setric_") => {
                     // H89: neplatná hodnota platí ako neuložená – ostatné voľby šetriča ostanú
                     let mut s = n.setric.unwrap_or_default();
@@ -207,6 +212,7 @@ impl UlozeneNastavenia {
                 _ => {}
             }
         }
+        n.vzhlad = n.vzhlad.or(stara_vianoc);
         n
     }
 
@@ -234,8 +240,8 @@ impl UlozeneNastavenia {
         if let Some(s) = self.setric {
             v.push(popis_setrica(&s));
         }
-        if let Some(x) = self.vianoce {
-            v.push(format!("vianočný vzhľad {}", x.kod()));
+        if let Some(x) = self.vzhlad {
+            v.push(format!("vzhľad {}", x.kod()));
         }
         if v.is_empty() { "nič uložené (predvolené)".into() } else { v.join(", ") }
     }
@@ -411,30 +417,31 @@ pub fn uloz_setric<M: MiestoS3>(m: &M, s: NastaveniaSetrica) -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// H174: vianočný vzhľad – voľba v procese TV (karta pri štarte, voľba na TV, `/api/nastavenia`, `API-TOKENY.TXT`)
+// H174, H201: vzhľad podľa obdobia – voľba v procese TV (karta pri štarte, voľba na TV, `/api/nastavenia`,
+// `API-TOKENY.TXT`)
 // ---------------------------------------------------------------------------------------------------------------
 
-/// **H174:** posledná známa voľba vianočného vzhľadu v procese TV; `None` = nič uložené (Automaticky). Domov ju
-/// číta pri každej minúte – zmena z telefónu alebo PC platí najneskôr o minútu.
-static VIANOCE: std::sync::Mutex<Option<VolbaVianoc>> = std::sync::Mutex::new(None);
+/// **H174, H201:** posledná známa voľba vzhľadu v procese TV; `None` = nič uložené (Automaticky). Domov ju číta pri
+/// každej minúte – zmena z telefónu alebo PC platí najneskôr o minútu.
+static VZHLAD: std::sync::Mutex<Option<VolbaVzhladu>> = std::sync::Mutex::new(None);
 
-/// H174: uložená voľba vianočného vzhľadu (`None` = nič uložené).
-pub fn vianoce_ulozene() -> Option<VolbaVianoc> {
-    *VIANOCE.lock().unwrap_or_else(|e| e.into_inner())
+/// Uložená voľba vzhľadu (`None` = nič uložené).
+pub fn vzhlad_ulozeny() -> Option<VolbaVzhladu> {
+    *VZHLAD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// H174: nová voľba vianočného vzhľadu pre tento proces (po načítaní z karty alebo uložení).
-pub fn nastav_vianoce(v: Option<VolbaVianoc>) {
-    *VIANOCE.lock().unwrap_or_else(|e| e.into_inner()) = v;
+/// Nová voľba vzhľadu pre tento proces (po načítaní z karty alebo uložení).
+pub fn nastav_vzhlad(v: Option<VolbaVzhladu>) {
+    *VZHLAD.lock().unwrap_or_else(|e| e.into_inner()) = v;
 }
 
-/// **H174:** uloží len vianočný vzhľad – prečíta slot `nastavenia`, zmení voľbu a zapíše (ostatné voľby ostanú);
-/// platí hneď aj v tomto procese. Pre `/api/nastavenia` a `API-TOKENY.TXT`.
-pub fn uloz_vianoce<M: MiestoS3>(m: &M, v: VolbaVianoc) -> io::Result<()> {
+/// **H174, H201:** uloží len voľbu vzhľadu – prečíta slot `nastavenia`, zmení voľbu a zapíše (ostatné voľby
+/// ostanú); platí hneď aj v tomto procese. Pre `/api/nastavenia` a `API-TOKENY.TXT`.
+pub fn uloz_vzhlad<M: MiestoS3>(m: &M, v: VolbaVzhladu) -> io::Result<()> {
     let mut n = citaj(m)?;
-    n.vianoce = Some(v);
+    n.vzhlad = Some(v);
     uloz(m, &n)?;
-    nastav_vianoce(Some(v));
+    nastav_vzhlad(Some(v));
     Ok(())
 }
 
@@ -843,11 +850,12 @@ mod skusky {
                 prelinanie: true,
                 hodiny: false,
             }),
-            vianoce: Some(VolbaVianoc::Vzdy),
+            vzhlad: Some(VolbaVzhladu::VelkaNoc),
         };
         let t = n.text();
-        // H174: vianočný vzhľad
-        assert!(t.contains("vianocny_vzhlad=vzdy\n") && n.popis().contains("vianočný vzhľad vzdy"), "{t}");
+        // H174, H201: vzhľad podľa obdobia
+        assert!(t.contains("vzhlad_obdobia=velka_noc\n") && n.popis().contains("vzhľad velka_noc"), "{t}");
+        assert!(!t.contains("vianocny_vzhlad"), "{t}");
         assert!(t.contains("setric_druh=album\n") && t.contains("setric_interval_s=300\n"), "{t}");
         assert!(t.contains("setric_prelinanie=ano\n") && t.contains("setric_hodiny=nie\n"), "{t}");
         assert!(t.contains("rezim=1920x1080@59940\n") && t.contains("velkost_pisma=najvacsie\n"), "{t}");
@@ -862,11 +870,30 @@ mod skusky {
         assert!(n.popis().contains("režim 1920x1080@59940") && !n.popis().contains("192.168"));
     }
 
+    /// H201: stará voľba H174 (`vianocny_vzhlad=`) sa prevedie – vždy = Vianoce, nikdy = Bežný, automaticky ostane;
+    /// nová (`vzhlad_obdobia=`) má prednosť v ľubovoľnom poradí; zápis už len nová.
+    #[test]
+    fn h201_stara_volba_vianoc_sa_prevedie() {
+        let z = |t: &str| UlozeneNastavenia::z_textu(t).vzhlad;
+        assert_eq!(z("vianocny_vzhlad=vzdy\n"), Some(VolbaVzhladu::Vianoce));
+        assert_eq!(z("vianocny_vzhlad=nikdy\n"), Some(VolbaVzhladu::Bezny));
+        assert_eq!(z("vianocny_vzhlad=automaticky\n"), Some(VolbaVzhladu::Automaticky));
+        assert_eq!(z("vzhlad_obdobia=jar\nvianocny_vzhlad=vzdy\n"), Some(VolbaVzhladu::Jar));
+        assert_eq!(z("vianocny_vzhlad=vzdy\nvzhlad_obdobia=leto\n"), Some(VolbaVzhladu::Leto));
+        assert_eq!(z("vianocny_vzhlad=niekedy\n"), None);
+        let n = UlozeneNastavenia::z_textu("jazyk=sk\nvianocny_vzhlad=nikdy\n");
+        assert!(
+            n.text().contains("vzhlad_obdobia=bezny\n") && !n.text().contains("vianocny"),
+            "{}",
+            n.text()
+        );
+    }
+
     #[test]
     fn zla_hodnota_neplati_ostatne_ostanu() {
         let n = UlozeneNastavenia::z_textu(
             "# x\njazyk=de\nkalendar_mien=sk\nvelkost_pisma=obrovske\nrezim=1920x@50\nvystup_zvuku=a b\nostrost_4k=rozmazana\n\
-             vianocny_vzhlad=niekedy\nneznamy=1\nbez rovnitka\n",
+             vianocny_vzhlad=niekedy\nvzhlad_obdobia=niekedy\nneznamy=1\nbez rovnitka\n",
         );
         assert_eq!(
             n,

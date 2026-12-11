@@ -218,8 +218,8 @@ mod skusky {
 
     #[test]
     fn kazda_tema_splna_kontrast() {
-        // H174: aj vianočné varianty (zlatý rámik zamerania)
-        for t in TEMY.iter().chain(crate::tema::VIANOCNE.iter()) {
+        // H174, H201: aj varianty s výzdobou (rámik zamerania podľa obdobia)
+        for t in TEMY.iter().copied().chain(crate::tema::vsetky_s_vyzdobou()) {
             for p in kontrola(t) {
                 assert!(
                     p.splna(),

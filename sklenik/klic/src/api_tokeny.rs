@@ -146,7 +146,10 @@ pub fn dalsie_zo_suboru(t: &str) -> ZiadostApi {
         let r = r.trim().trim_start_matches('\u{feff}').trim();
         let Some((k, h)) = r.split_once('=').filter(|_| !r.starts_with('#')) else { continue };
         let k = k.trim().to_lowercase();
-        let Some(id) = crate::nastavenia_krabicky::POLIA.iter().find(|p| **p == k) else { continue };
+        let stare = [crate::nastavenia_krabicky::STARE_POLE_VZHLADU];
+        let Some(id) = crate::nastavenia_krabicky::POLIA.iter().chain(&stare).find(|p| **p == k) else {
+            continue;
+        };
         let h = h.trim();
         match (*id, je_odobrat(h)) {
             (_, _) if h.is_empty() => {}
@@ -197,8 +200,9 @@ pub fn vzor_suboru() -> String {
      setric_interval_s=\r\n\
      setric_prelinanie=\r\n\
      setric_hodiny=\r\n\
-     # Vianočný vzhľad (Zimná orchidea): automaticky (od 1. adventnej nedele do 7. 1.), vzdy alebo nikdy\r\n\
-     vianocny_vzhlad=\r\n"
+     # Vzhľad podľa ročného obdobia (Zimná, Vianočná, Jarná, Letná, Jesenná orchidea, sviatky): automaticky, zima,\r\n\
+     # jar, leto, jesen, vianoce, valentin, mdz, velka_noc alebo bezny (bez ozdôb)\r\n\
+     vzhlad_obdobia=\r\n"
         .to_string()
 }
 
@@ -2049,7 +2053,7 @@ mod skusky {
         let mut nove =
             || Some(DalsieNastavenia { zo_suboru: true, ..dalsie(&d, Arc::new(Mutex::new(Vec::new()))) });
         let vzor = vzor_suboru();
-        for id in crate::nastavenia_krabicky::POLIA_SETRICA.iter().chain(&["vianocny_vzhlad"]) {
+        for id in crate::nastavenia_krabicky::POLIA_SETRICA.iter().chain(&["vzhlad_obdobia"]) {
             assert!(vzor.contains(&format!("\r\n{id}=\r\n")), "vzor: {id}");
         }
         let s =

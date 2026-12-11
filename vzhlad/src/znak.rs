@@ -81,12 +81,12 @@ fn spicaty_list(bx: f32, by: f32, uhol: f32, l: f32, w: f32) -> Vec<(f32, f32)> 
 }
 
 /// Nakreslí znak `z` veľkosti `s` bodov s ľavým horným rohom v (x, y). **H174:** vo vianočnej variante témy
-/// (`Tema::sviatok`) má namiesto stĺpika zlatú päťcípu hviezdu a vpravo dole vetvičku cezmíny (dva listy a tri
+/// (`Tema::vyzdoba`) má namiesto stĺpika zlatú päťcípu hviezdu a vpravo dole vetvičku cezmíny (dva listy a tri
 /// bobule) – stále v mriežke 20 × 20.
 pub fn kresli(k: &mut Kreslic, z: Znak, t: &Tema, x: f32, y: f32, s: f32) {
     let q = s / 20.0;
     let (listky, pysk, stlpik) = farby(t);
-    let vianoce = t.sviatok == crate::tema::Sviatok::Vianoce;
+    let vianoce = t.vyzdoba == crate::tema::Vyzdoba::Vianoce;
     let mut tvar = |body: Vec<(f32, f32)>, f: Farba| {
         let b: Vec<(f32, f32)> = body.into_iter().map(|(bx, by)| (x + bx * q, y + by * q)).collect();
         k.mnohouholnik(&b, f);

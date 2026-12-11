@@ -29,8 +29,10 @@ pub mod skladanie;
 pub mod stlpec_kategorii;
 pub mod texty;
 pub mod udalosti;
-/// H174: vianočný vzhľad celého prostredia – obdobie, voľba, pozdrav.
+/// H174: vianočné obdobie a pozdravy (od H201 súčasť vzhľadu podľa obdobia).
 pub mod vianoce;
+/// H201: automatický vzhľad podľa ročného obdobia a sviatku – voľba, výzdoba, téma.
+pub mod vzhlad_obdobia;
 pub mod zadanie;
 pub mod zoznam;
 

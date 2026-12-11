@@ -1,123 +1,55 @@
-//! **H174 – vianočný vzhľad celého prostredia TV** (vlastník 9. 12. 22:31–22:33, bod 48: „teraz je prostredie
-//! prekrásne, ale dajú sa tam dodať pekné vianočné doplnky … skin sa automaticky vráti k terajšiemu“ – **späť 8. 1.**,
-//! do 7. 1. vrátane; krabička musí ostať chladná).
+//! **H174 – vianočný vzhľad celého prostredia TV** (vlastník 9. 12. 22:31–22:33, bod 48) – od H201 súčasť
+//! automatického vzhľadu podľa ročného obdobia ([`crate::vzhlad_obdobia`]; Vianočná orchidea – zima s vianočnými ozdobami od
+//! 1. adventnej nedele do 7. 1.). Tu ostáva:
 //!
-//! - **Obdobie** ([`je_obdobie`]): od **1. adventnej nedele** (nedeľa medzi 27. 11. a 3. 12. = 4. nedeľa pred
-//!   25. 12. – Veľká noc netreba) do 31. 12. a **1.–7. 1.**; 8. 1. 0:00 späť. Miestny čas SEČ (od novembra do
-//!   januára vždy +1 h – letný čas do toho nezasahuje).
-//! - **Voľba** ([`VolbaVianoc`]): Automaticky (podľa obdobia) / Vždy / Nikdy – Nastavenia → Obraz, slot
-//!   `nastavenia` (`vianocny_vzhlad=`).
-//! - **Čas neznámy** (krabička bez hodín s batériou pred časom zo siete – SNTP; hostiteľ dá `None`, pravidlo H164):
-//!   automatika vypnutá – inak by 1. 1. 1970 zapol Vianoce v lete.
-//! - **Téma** ([`tema`]): vianočná varianta (`orchidea_vzhlad::tema::VIANOCNE` – zlatý rámik, snehový rám,
-//!   vetvička, znak s hviezdou, sneh šetriča) alebo bežná. Všetky pamäte kreslenia majú tému (meno) v kľúči –
-//!   prepnutie ich zneplatní samo.
+//! - **Obdobie** ([`je_obdobie`], [`prva_adventna_nedela`]) – z `orchidea_lokalizacia::kalendar`;
 //! - **Pozdrav** ([`pozdrav`]) v riadku menín: 24.–26. 12. Veselé Vianoce, 31. 12.–1. 1. Šťastný nový rok,
-//!   6. 1. Traja králi.
+//!   6. 1. Traja králi; **H201** aj 14. 2. Valentín, 8. 3. Deň žien, Veľkonočná nedeľa a pondelok – len vo
+//!   výzdobe, ktorej patrí ([`pozdrav_v_teme`]);
+//! - **Minúta** ([`minuta`]) – poloha častíc šetriča.
 
 use crate::udalosti::{Cas, Datum};
-use orchidea_vzhlad::tema::{self, Tema};
+use orchidea_lokalizacia::kalendar::{self, Den};
+use orchidea_vzhlad::tema::{Tema, Vyzdoba};
 
-/// Voľba vianočného vzhľadu (Nastavenia → Obraz).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum VolbaVianoc {
-    /// podľa obdobia – od 1. adventnej nedele do 7. 1. (len so známym časom)
-    #[default]
-    Automaticky,
-    Vzdy,
-    Nikdy,
-}
-
-impl VolbaVianoc {
-    /// Voľby v ponuke Nastavení.
-    pub const VSETKY: [VolbaVianoc; 3] = [VolbaVianoc::Automaticky, VolbaVianoc::Vzdy, VolbaVianoc::Nikdy];
-
-    /// Kód na karte (`vianocny_vzhlad=`) a v API.
-    pub fn kod(self) -> &'static str {
-        match self {
-            VolbaVianoc::Automaticky => "automaticky",
-            VolbaVianoc::Vzdy => "vzdy",
-            VolbaVianoc::Nikdy => "nikdy",
-        }
-    }
-
-    /// Voľba z kódu – bez ohľadu na veľké písmená a diakritiku („vždy“), aj anglicky; neznámy = `None`.
-    pub fn z_kodu(t: &str) -> Option<VolbaVianoc> {
-        let t: String = t
-            .trim()
-            .to_lowercase()
-            .chars()
-            .map(|c| match c {
-                'ž' => 'z',
-                c => c,
-            })
-            .collect();
-        match t.as_str() {
-            "automaticky" | "auto" | "automatic" => Some(VolbaVianoc::Automaticky),
-            "vzdy" | "always" => Some(VolbaVianoc::Vzdy),
-            "nikdy" | "never" => Some(VolbaVianoc::Nikdy),
-            _ => None,
-        }
-    }
-
-    /// Kľúč textu voľby v katalógu (`nastavenia.vianoce.…`).
-    pub fn kluc_textu(self) -> &'static str {
-        match self {
-            VolbaVianoc::Automaticky => "nastavenia.vianoce.automaticky",
-            VolbaVianoc::Vzdy => "nastavenia.vianoce.vzdy",
-            VolbaVianoc::Nikdy => "nastavenia.vianoce.nikdy",
-        }
-    }
-}
-
-/// **1. adventná nedeľa** roku `rok` – (mesiac, deň): nedeľa medzi 27. 11. a 3. 12. Deň v týždni 25. 12. je `k`
-/// (1 = pondelok … 7 = nedeľa); 4. adventná nedeľa je `25 − k` (pri nedeli o týždeň skôr), 1. o 21 dní skôr –
-/// `4 − k`. 12., ak je to aspoň 1., inak `30 + 4 − k`. 11.
+/// **1. adventná nedeľa** roku `rok` – (mesiac, deň): nedeľa medzi 27. 11. a 3. 12. (4. nedeľa pred 25. 12.).
 pub fn prva_adventna_nedela(rok: i32) -> (u8, u8) {
-    let k = orchidea_lokalizacia::datum::den_v_tyzdni(rok, 12, 25) as i32;
-    let d = 4 - k;
-    if d >= 1 { (12, d as u8) } else { (11, (30 + d) as u8) }
+    let d = kalendar::prva_adventna_nedela(rok);
+    (d.mesiac, d.den)
 }
 
 /// Patrí dátum do vianočného obdobia (od 1. adventnej nedele do 7. 1. vrátane)?
 pub fn je_obdobie(d: Datum) -> bool {
-    match d.mesiac {
-        1 => d.den <= 7,
-        11 | 12 => {
-            let (m, den) = prva_adventna_nedela(i32::from(d.rok));
-            (d.mesiac, d.den) >= (m, den)
-        }
-        _ => false,
-    }
+    kalendar::Sviatok::Vianoce.rozsah().obsahuje(Den::novy(i32::from(d.rok), d.mesiac, d.den))
 }
 
-/// Platí vianočný vzhľad pri voľbe `volba` a dátume `datum` (`None` = čas zo siete ešte nie je)?
-pub fn plati(volba: VolbaVianoc, datum: Option<Datum>) -> bool {
-    match volba {
-        VolbaVianoc::Vzdy => true,
-        VolbaVianoc::Nikdy => false,
-        VolbaVianoc::Automaticky => datum.is_some_and(je_obdobie),
-    }
-}
-
-/// Téma prostredia: vianočná varianta témy `zaklad` (bežnej aj vianočnej), keď vianočný vzhľad platí, inak bežná.
-pub fn tema(zaklad: &Tema, volba: VolbaVianoc, datum: Option<Datum>) -> &'static Tema {
-    if plati(volba, datum) { tema::vianocna(zaklad) } else { tema::bezna(zaklad) }
-}
-
-/// Kľúč textu pozdravu v deň `d` (24.–26. 12., 31. 12.–1. 1., 6. 1.), inak `None`.
+/// Kľúč textu pozdravu v deň `d` (24.–26. 12., 31. 12.–1. 1., 6. 1., 14. 2., 8. 3., Veľkonočná nedeľa
+/// a pondelok), inak `None`.
 pub fn pozdrav(d: Datum) -> Option<&'static str> {
     match (d.mesiac, d.den) {
-        (12, 24..=26) => Some("sviatok.vianoce"),
-        (12, 31) | (1, 1) => Some("sviatok.novy_rok"),
-        (1, 6) => Some("sviatok.traja_krali"),
-        _ => None,
+        (12, 24..=26) => return Some("sviatok.vianoce"),
+        (12, 31) | (1, 1) => return Some("sviatok.novy_rok"),
+        (1, 6) => return Some("sviatok.traja_krali"),
+        (2, 14) => return Some("sviatok.valentin"),
+        (3, 8) => return Some("sviatok.mdz"),
+        _ => {}
     }
+    let v = kalendar::velka_noc(i32::from(d.rok));
+    let den = Den::novy(i32::from(d.rok), d.mesiac, d.den);
+    (den == v || den == v.posun(1)).then_some("sviatok.velka_noc")
 }
 
-/// Pozdrav v deň `d` pri téme `t` – len vo vianočnej variante (voľba Nikdy a čas neznámy = bez pozdravu).
+/// Pozdrav v deň `d` pri téme `t` – len vo výzdobe, ktorej patrí (Vianoce, Valentín, MDŽ, Veľká noc; voľba
+/// Bežný a čas neznámy = bez pozdravu).
 pub fn pozdrav_v_teme(t: &Tema, d: Datum) -> Option<&'static str> {
-    (t.sviatok == tema::Sviatok::Vianoce).then(|| pozdrav(d)).flatten()
+    let p = pozdrav(d)?;
+    let vyzdoba = match p {
+        "sviatok.valentin" => Vyzdoba::Valentin,
+        "sviatok.mdz" => Vyzdoba::Mdz,
+        "sviatok.velka_noc" => Vyzdoba::VelkaNoc,
+        _ => Vyzdoba::Vianoce,
+    };
+    (t.vyzdoba == vyzdoba).then_some(p)
 }
 
 /// Minúty od 1. 1. 1970 miestneho času (dátum a čas Domova) – poloha snehu šetriča (posun raz za minútu).
@@ -176,41 +108,18 @@ mod skusky {
 
     #[test]
     fn obdobie_a_prechody() {
-        let a = VolbaVianoc::Automaticky;
         // 2026: od 29. 11., do 7. 1. 2027 vrátane
-        assert!(!plati(a, Some(d(2026, 11, 28))));
-        assert!(plati(a, Some(d(2026, 11, 29))));
-        assert!(plati(a, Some(d(2026, 11, 30))));
-        assert!(plati(a, Some(d(2026, 12, 24))));
-        assert!(plati(a, Some(d(2026, 12, 31))));
-        assert!(plati(a, Some(d(2027, 1, 1))));
-        assert!(plati(a, Some(d(2027, 1, 7))));
-        assert!(!plati(a, Some(d(2027, 1, 8))));
-        assert!(!plati(a, Some(d(2027, 2, 1))));
+        assert!(!je_obdobie(d(2026, 11, 28)));
+        assert!(je_obdobie(d(2026, 11, 29)));
+        assert!(je_obdobie(d(2026, 12, 31)));
+        assert!(je_obdobie(d(2027, 1, 7)));
+        assert!(!je_obdobie(d(2027, 1, 8)));
         // 2028 (priestupný): od 3. 12.; 29. 2. nie
-        assert!(!plati(a, Some(d(2028, 12, 2))));
-        assert!(plati(a, Some(d(2028, 12, 3))));
-        assert!(!plati(a, Some(d(2028, 2, 29))));
-        assert!(!plati(a, Some(d(2028, 11, 30))));
-        assert!(plati(a, Some(d(2029, 1, 7))));
-        // čas neznámy (pred SNTP by bol 1. 1. 1970 – v období!) – automatika nie
+        assert!(!je_obdobie(d(2028, 12, 2)));
+        assert!(je_obdobie(d(2028, 12, 3)));
+        assert!(!je_obdobie(d(2028, 2, 29)));
+        // pred SNTP by bol 1. 1. 1970 – v období (hostiteľ preto dá `None`, `vzhlad_obdobia`)
         assert!(je_obdobie(d(1970, 1, 1)));
-        assert!(!plati(a, None));
-        // Vždy a Nikdy
-        assert!(plati(VolbaVianoc::Vzdy, Some(d(2026, 7, 15))));
-        assert!(plati(VolbaVianoc::Vzdy, None));
-        assert!(!plati(VolbaVianoc::Nikdy, Some(d(2026, 12, 24))));
-    }
-
-    #[test]
-    fn tema_podla_volby() {
-        use orchidea_vzhlad::tema::{NOC, NOC_VIANOCE, POLNOC, POLNOC_VIANOCE};
-        let a = VolbaVianoc::Automaticky;
-        assert_eq!(tema(&NOC, a, Some(d(2026, 12, 10))), &NOC_VIANOCE);
-        assert_eq!(tema(&NOC_VIANOCE, a, Some(d(2027, 1, 8))), &NOC);
-        assert_eq!(tema(&NOC_VIANOCE, a, None), &NOC);
-        assert_eq!(tema(&POLNOC, VolbaVianoc::Vzdy, None), &POLNOC_VIANOCE);
-        assert_eq!(tema(&NOC_VIANOCE, VolbaVianoc::Nikdy, Some(d(2026, 12, 24))), &NOC);
     }
 
     #[test]
@@ -225,21 +134,23 @@ mod skusky {
         assert_eq!(pozdrav(d(2027, 1, 2)), None);
         assert_eq!(pozdrav(d(2027, 1, 6)), Some("sviatok.traja_krali"));
         assert_eq!(pozdrav_v_teme(&orchidea_vzhlad::tema::NOC, d(2026, 12, 24)), None);
+        // H201: Valentín, MDŽ, Veľká noc 2027 (28. 3.) – len vo svojej výzdobe
+        use orchidea_vzhlad::tema::{NOC, s_vyzdobou};
+        assert_eq!(pozdrav(d(2027, 2, 14)), Some("sviatok.valentin"));
+        assert_eq!(pozdrav(d(2027, 3, 8)), Some("sviatok.mdz"));
+        assert_eq!(pozdrav(d(2027, 3, 27)), None);
+        assert_eq!(pozdrav(d(2027, 3, 28)), Some("sviatok.velka_noc"));
+        assert_eq!(pozdrav(d(2027, 3, 29)), Some("sviatok.velka_noc"));
+        assert_eq!(pozdrav(d(2027, 3, 30)), None);
+        let v = |x| s_vyzdobou(&NOC, x);
+        assert_eq!(pozdrav_v_teme(v(Vyzdoba::Valentin), d(2027, 2, 14)), Some("sviatok.valentin"));
+        assert_eq!(pozdrav_v_teme(v(Vyzdoba::Zima), d(2027, 2, 14)), None);
+        assert_eq!(pozdrav_v_teme(v(Vyzdoba::VelkaNoc), d(2027, 3, 29)), Some("sviatok.velka_noc"));
+        assert_eq!(pozdrav_v_teme(v(Vyzdoba::Valentin), d(2026, 12, 24)), None);
         assert_eq!(
             pozdrav_v_teme(&orchidea_vzhlad::tema::NOC_VIANOCE, d(2026, 12, 24)),
             Some("sviatok.vianoce")
         );
-    }
-
-    #[test]
-    fn kody_volby() {
-        for v in VolbaVianoc::VSETKY {
-            assert_eq!(VolbaVianoc::z_kodu(v.kod()), Some(v));
-        }
-        assert_eq!(VolbaVianoc::z_kodu(" Vždy "), Some(VolbaVianoc::Vzdy));
-        assert_eq!(VolbaVianoc::z_kodu("NEVER"), Some(VolbaVianoc::Nikdy));
-        assert_eq!(VolbaVianoc::z_kodu("ano"), None);
-        assert_eq!(VolbaVianoc::default(), VolbaVianoc::Automaticky);
     }
 
     #[test]

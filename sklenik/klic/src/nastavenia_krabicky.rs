@@ -12,7 +12,7 @@
 //! | Jazyky | `jazyky_zvuku`, `jazyky_titulkov` | slot `jazyky` v nastaveniach Domova | tvar |
 //! | Wi-Fi | `wifi`, `wifi_heslo` | `SKLENIK.TXT` (1. oddiel) – `wifi=`, `wifi_psk=` (heslo nie, len kľúč WPA) | tvar |
 //! | Šetrič (H89) | `setric_druh`, `setric_po_min`, `setric_interval_s`, `setric_prelinanie`, `setric_hodiny` | slot `nastavenia` Domova ([`crate::nastavenia_tv::uloz_setric`]) | voľby obrazovky |
-//! | Vzhľad (H174) | `vianocny_vzhlad` (automaticky, vzdy, nikdy) | slot `nastavenia` Domova ([`crate::nastavenia_tv::uloz_vianoce`]) | voľby obrazovky |
+//! | Vzhľad (H174, H201) | `vzhlad_obdobia` (automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc, bezny; staré `vianocny_vzhlad` = automaticky, vzdy, nikdy) | slot `nastavenia` Domova ([`crate::nastavenia_tv::uloz_vzhlad`]) | voľby obrazovky |
 //!
 //! - **Párovanie S3 ostáva na TV** – adresa ho len predvyplní (S3 potom rovno ukáže kód párovania).
 //! - **Poradie jazykov** (predvolené cs → sk → en → pôvodný – [`poradie_jazykov`]) – H83: Domov ho drží v pamäti
@@ -85,8 +85,11 @@ pub const POLIA: [&str; 20] = [
     "setric_interval_s",
     "setric_prelinanie",
     "setric_hodiny",
-    "vianocny_vzhlad",
+    "vzhlad_obdobia",
 ];
+/// **H201:** staré pole H174 (`vianocny_vzhlad` = automaticky, vzdy, nikdy) – prijme sa a prevedie na
+/// `vzhlad_obdobia` (vždy = vianoce, nikdy = bezny).
+pub const STARE_POLE_VZHLADU: &str = "vianocny_vzhlad";
 /// **H89:** polia šetriča obrazovky (rodinný album) – kódy ako na karte (`nastavenia_tv::zmen_setric`).
 pub const POLIA_SETRICA: [&str; 5] =
     ["setric_druh", "setric_po_min", "setric_interval_s", "setric_prelinanie", "setric_hodiny"];
@@ -585,8 +588,8 @@ pub(crate) struct Plan {
     wifi: Option<(String, [u8; 32])>,
     /// H89: nové nastavenia šetriča (celé – uložené doplnené zadanými poliami)
     setric: Option<orchidea_tv::nastavenia::NastaveniaSetrica>,
-    /// H174: vianočný vzhľad
-    vianoce: Option<orchidea_tv::vianoce::VolbaVianoc>,
+    /// H174, H201: vzhľad podľa obdobia
+    vzhlad: Option<orchidea_tv::vzhlad_obdobia::VolbaVzhladu>,
 }
 
 fn chyba(id: &'static str, stav: StavPola) -> VysledokPola {
@@ -596,7 +599,8 @@ fn chyba(id: &'static str, stav: StavPola) -> VysledokPola {
 impl DalsieNastavenia {
     /// Žiadosť niečo mení v týchto sekciách?
     pub fn tyka_sa(z: &ZiadostApi) -> bool {
-        POLIA.iter().any(|id| z.hodnota(id).is_some()) || ODOBRAT.iter().any(|id| z.odobrat(id))
+        POLIA.iter().chain(&[STARE_POLE_VZHLADU]).any(|id| z.hodnota(id).is_some())
+            || ODOBRAT.iter().any(|id| z.odobrat(id))
     }
 
     /// **Sekcie** so stavom (nikdy heslo ani celá tajná hodnota).
@@ -635,8 +639,8 @@ impl DalsieNastavenia {
         // H89: šetrič obrazovky (uložený, inak predvolený)
         let ulozene_tv = crate::nastavenia_tv::citaj(&m.domov).ok();
         let setric = ulozene_tv.as_ref().and_then(|n| n.setric);
-        // H174: vianočný vzhľad (uložený, inak Automaticky)
-        let vianoce = ulozene_tv.as_ref().and_then(|n| n.vianoce);
+        // H174, H201: vzhľad podľa obdobia (uložený, inak Automaticky)
+        let vzhlad = ulozene_tv.as_ref().and_then(|n| n.vzhlad);
         vec![
             SekciaApi {
                 id: "s3",
@@ -870,7 +874,7 @@ impl DalsieNastavenia {
                 ],
             },
             sekcia_setrica(j, setric),
-            sekcia_vzhladu(j, vianoce),
+            sekcia_vzhladu(j, vzhlad),
         ]
     }
 
@@ -983,11 +987,17 @@ impl DalsieNastavenia {
             }
             p.setric = Some(s);
         }
-        // H174: vianočný vzhľad – automaticky, vzdy, nikdy (aj „vždy“, anglicky)
-        if let Some(h) = z.hodnota("vianocny_vzhlad") {
-            match orchidea_tv::vianoce::VolbaVianoc::z_kodu(h) {
-                Some(v) => p.vianoce = Some(v),
-                None => e.push(chyba("vianocny_vzhlad", StavPola::ZlyTvar)),
+        // H174, H201: vzhľad podľa obdobia (aj s diakritikou, anglicky); staré pole H174 (vzdy, nikdy) sa prevedie
+        use orchidea_tv::vzhlad_obdobia::VolbaVzhladu;
+        if let Some(h) = z.hodnota("vzhlad_obdobia") {
+            match VolbaVzhladu::z_kodu(h) {
+                Some(v) => p.vzhlad = Some(v),
+                None => e.push(chyba("vzhlad_obdobia", StavPola::ZlyTvar)),
+            }
+        } else if let Some(h) = z.hodnota(STARE_POLE_VZHLADU) {
+            match VolbaVzhladu::zo_starej_volby(h) {
+                Some(v) => p.vzhlad = Some(v),
+                None => e.push(chyba(STARE_POLE_VZHLADU, StavPola::ZlyTvar)),
             }
         }
         if e.is_empty() { Ok(p) } else { Err(e) }
@@ -1107,12 +1117,12 @@ impl DalsieNastavenia {
             }
             v.push(chyba("setric", vysledok(r, StavPola::UlozeneBezOverenia)));
         }
-        if let Some(x) = p.vianoce {
-            let r = crate::nastavenia_tv::uloz_vianoce(&m.domov, x);
+        if let Some(x) = p.vzhlad {
+            let r = crate::nastavenia_tv::uloz_vzhlad(&m.domov, x);
             if r.is_ok() {
-                println!("TV nastavenia: vianočný vzhľad {} (z telefónu alebo PC)", x.kod());
+                println!("TV nastavenia: vzhľad {} (z telefónu alebo PC)", x.kod());
             }
-            v.push(chyba("vianocny_vzhlad", vysledok(r, StavPola::UlozeneBezOverenia)));
+            v.push(chyba("vzhlad_obdobia", vysledok(r, StavPola::UlozeneBezOverenia)));
         }
         v
     }
@@ -1190,25 +1200,29 @@ fn sekcia_setrica(j: Jazyk, ulozene: Option<orchidea_tv::nastavenia::NastaveniaS
     }
 }
 
-/// **H174:** sekcia Vzhľad – vianočný vzhľad (Automaticky / Vždy / Nikdy); maska = terajšia voľba.
-fn sekcia_vzhladu(j: Jazyk, ulozene: Option<orchidea_tv::vianoce::VolbaVianoc>) -> SekciaApi {
+/// **H174, H201:** sekcia Vzhľad – vzhľad podľa ročného obdobia a sviatku; maska = terajšia voľba.
+fn sekcia_vzhladu(j: Jazyk, ulozene: Option<orchidea_tv::vzhlad_obdobia::VolbaVzhladu>) -> SekciaApi {
     SekciaApi {
         id: "vzhlad",
         nazov: t3(j, "Vzhled", "Vzhľad", "Appearance"),
         popis: t3(
             j,
-            "Vánoční vzhled (Zimní orchidej): automaticky od 1. adventní neděle do 7. 1., vždy nebo nikdy. Prázdné = ponechat.",
-            "Vianočný vzhľad (Zimná orchidea): automaticky od 1. adventnej nedele do 7. 1., vždy alebo nikdy. Prázdne = ponechať.",
-            "Christmas look (Winter orchid): automatic from the 1st Sunday of Advent to 7 Jan, always or never. Empty = keep.",
+            "Vzhled podle ročního období a svátku (Zimní, Vánoční, Jarní, Letní, Podzimní orchidej; Valentýn, MDŽ, \
+             Velikonoce) – automaticky, pevně zvolený nebo běžný bez ozdob. Prázdné = ponechat.",
+            "Vzhľad podľa ročného obdobia a sviatku (Zimná, Vianočná, Jarná, Letná, Jesenná orchidea; Valentín, MDŽ, \
+             Veľká noc) – automaticky, pevne zvolený alebo bežný bez ozdôb. Prázdne = ponechať.",
+            "Look by season and holiday (Winter, Christmas, Spring, Summer, Autumn orchid; Valentine's, Women's Day, \
+             Easter) – automatic, fixed or plain without decorations. Empty = keep.",
         ),
         polia: vec![PoleApi {
-            id: "vianocny_vzhlad",
-            nazov: t3(j, "Vánoční vzhled", "Vianočný vzhľad", "Christmas look"),
+            id: "vzhlad_obdobia",
+            nazov: t3(j, "Vzhled podle období", "Vzhľad podľa obdobia", "Seasonal look"),
             popis: t3(
                 j,
-                "automaticky, vzdy nebo nikdy",
-                "automaticky, vzdy alebo nikdy",
-                "automaticky (automatic), vzdy (always) or nikdy (never)",
+                "automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc nebo bezny",
+                "automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc alebo bezny",
+                "automaticky (automatic), zima, jar, leto, jesen (winter … autumn), vianoce, valentin, mdz, \
+                 velka_noc (holidays) or bezny (plain)",
             ),
             druh: DruhPola::Text,
             zadane: ulozene.is_some(),
@@ -1324,7 +1338,9 @@ pub fn nazov_pola(j: Jazyk, id: &str) -> Option<String> {
         "setric_hodiny" => {
             t3(j, "Spořič – hodiny a datum", "Šetrič – hodiny a dátum", "Screen saver – clock and date")
         }
-        "vzhlad" | "vianocny_vzhlad" => t3(j, "Vánoční vzhled", "Vianočný vzhľad", "Christmas look"),
+        "vzhlad" | "vzhlad_obdobia" | "vianocny_vzhlad" => {
+            t3(j, "Vzhled podle období", "Vzhľad podľa obdobia", "Seasonal look")
+        }
         _ => return None,
     })
 }
@@ -1509,12 +1525,13 @@ pub(crate) mod skusky {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// **H174:** vianočný vzhľad z telefónu alebo PC – sekcia Vzhľad (maska = voľba, predvolene automaticky),
-    /// neplatný kód = nič sa neuloží, platný sa uloží do slotu `nastavenia` (ostatné voľby ostanú).
+    /// **H174, H201:** vzhľad z telefónu alebo PC – sekcia Vzhľad (maska = voľba, predvolene automaticky),
+    /// neplatný kód = nič sa neuloží, platný sa uloží do slotu `nastavenia` (ostatné voľby ostanú); staré pole
+    /// H174 (`vianocny_vzhlad=vzdy`) sa prevedie na Vianoce.
     #[test]
     #[cfg_attr(target_family = "wasm", ignore)]
     fn h174_vianocny_vzhlad_v_api() {
-        use orchidea_tv::vianoce::VolbaVianoc;
+        use orchidea_tv::vzhlad_obdobia::VolbaVzhladu;
         let d = docasny("vianoce");
         let mut n = dalsie(&d, Arc::new(Mutex::new(Vec::new())));
         let s = n.sekcie(Jazyk::Sk);
@@ -1524,18 +1541,21 @@ pub(crate) mod skusky {
         assert_eq!(sekcia.polia[0].maska.as_deref(), Some("automaticky"));
         let tv = crate::nastavenia_tv::UlozeneNastavenia { jazyk: Some(Jazyk::Cs), ..Default::default() };
         crate::nastavenia_tv::uloz(&n.miesta.domov, &tv).unwrap();
-        let e = n.uloz(&ziadost(&[("vianocny_vzhlad", "niekedy")], &[])).unwrap_err();
-        assert_eq!(stavy(&e), [("vianocny_vzhlad", StavPola::ZlyTvar)]);
-        assert_eq!(crate::nastavenia_tv::citaj(&n.miesta.domov).unwrap().vianoce, None);
+        let e = n.uloz(&ziadost(&[("vzhlad_obdobia", "niekedy")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("vzhlad_obdobia", StavPola::ZlyTvar)]);
+        assert_eq!(crate::nastavenia_tv::citaj(&n.miesta.domov).unwrap().vzhlad, None);
+        assert!(DalsieNastavenia::tyka_sa(&ziadost(&[("vzhlad_obdobia", "jar")], &[])));
         assert!(DalsieNastavenia::tyka_sa(&ziadost(&[("vianocny_vzhlad", "vzdy")], &[])));
         let v = n.uloz(&ziadost(&[("vianocny_vzhlad", "Vždy")], &[])).unwrap();
-        assert_eq!(stavy(&v), [("vianocny_vzhlad", StavPola::UlozeneBezOverenia)]);
+        assert_eq!(stavy(&v), [("vzhlad_obdobia", StavPola::UlozeneBezOverenia)]);
         let ulozene = crate::nastavenia_tv::citaj(&n.miesta.domov).unwrap();
-        assert_eq!((ulozene.jazyk, ulozene.vianoce), (Some(Jazyk::Cs), Some(VolbaVianoc::Vzdy)));
+        assert_eq!((ulozene.jazyk, ulozene.vzhlad), (Some(Jazyk::Cs), Some(VolbaVzhladu::Vianoce)));
+        let v = n.uloz(&ziadost(&[("vzhlad_obdobia", "Veľká noc")], &[])).unwrap();
+        assert_eq!(stavy(&v), [("vzhlad_obdobia", StavPola::UlozeneBezOverenia)]);
         let sekcia = n.sekcie(Jazyk::En).into_iter().find(|x| x.id == "vzhlad").unwrap();
         assert!(sekcia.polia[0].zadane);
-        assert_eq!(sekcia.polia[0].maska.as_deref(), Some("vzdy"));
-        assert_eq!(nazov_pola(Jazyk::Sk, "vianocny_vzhlad").as_deref(), Some("Vianočný vzhľad"));
+        assert_eq!(sekcia.polia[0].maska.as_deref(), Some("velka_noc"));
+        assert_eq!(nazov_pola(Jazyk::Sk, "vzhlad_obdobia").as_deref(), Some("Vzhľad podľa obdobia"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1723,7 +1743,7 @@ pub(crate) mod skusky {
         assert!(
             POLIA
                 .iter()
-                .filter(|id| **id != "iptv_xmltv" && !id.starts_with("setric_") && **id != "vianocny_vzhlad")
+                .filter(|id| **id != "iptv_xmltv" && !id.starts_with("setric_") && **id != "vzhlad_obdobia")
                 .all(|id| pole(id).zadane),
             "všetko zadané"
         );

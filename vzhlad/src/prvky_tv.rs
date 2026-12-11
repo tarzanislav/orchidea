@@ -414,7 +414,7 @@ pub fn pozadie_domova(k: &mut Kreslic, t: &Tema, p: PozadieDomova, obraz: Option
         akcent: t.akcent,
         tmava: t.tmava,
         vysoky_kontrast: t.vysoky_kontrast,
-        sviatok: t.sviatok,
+        vyzdoba: t.vyzdoba,
         mierka: k.mierka.to_bits(),
         sirka: k.p.sirka,
         vyska: k.p.vyska,
@@ -439,8 +439,8 @@ struct KlucPozadia {
     akcent: Farba,
     tmava: bool,
     vysoky_kontrast: bool,
-    /// H174: vianočná varianta má v pozadí snehový rám
-    sviatok: crate::tema::Sviatok,
+    /// H174, H201: výzdoba má v pozadí ozdoby rámu
+    vyzdoba: crate::tema::Vyzdoba,
     mierka: u32,
     sirka: usize,
     vyska: usize,
@@ -475,12 +475,10 @@ fn pozadie_z_obrazu(k: &mut Kreslic, t: &Tema, o: Obrazok) {
     ozdoby_pozadia(k, t);
 }
 
-/// **H174:** vianočná varianta témy – snehový rám (vločky mimo plochy akcie a závej) do pozadia; kreslí sa s ním,
-/// teda raz (farebné pozadie je v pamäti `POZADIE`).
+/// **H174, H201:** výzdoba témy – ozdoby rámu (mimo plochy akcie, pri spodnom okraji) do pozadia; kreslia sa
+/// s ním, teda raz (farebné pozadie je v pamäti `POZADIE`).
 fn ozdoby_pozadia(k: &mut Kreslic, t: &Tema) {
-    if t.sviatok == crate::tema::Sviatok::Vianoce {
-        crate::ozdoby::ram_so_snehom(k, t);
-    }
+    crate::ozdoby::ram(k, t);
 }
 
 /// Farebné pozadie: prechod, mäkká žiara akcentu zľava hore a jemné stmavenie.
@@ -911,7 +909,7 @@ mod skusky {
         }
     }
 
-    /// H174: vianočné pozadie je v pamäti samostatne (kľúč `sviatok`) – po vianočnom bežné bod po bode ako čerstvé,
+    /// H174: vianočné pozadie je v pamäti samostatne (kľúč `vyzdoba`) – po vianočnom bežné bod po bode ako čerstvé,
     /// vianočné sa líši len v páse rámu (mimo plochy akcie s odstupom).
     #[test]
     fn h174_vianocne_pozadie_v_pamati() {

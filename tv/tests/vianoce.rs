@@ -24,7 +24,8 @@ use orchidea_tv::nastavenia::{
 use orchidea_tv::navigacia::Obdlznik;
 use orchidea_tv::texty::Jazyk;
 use orchidea_tv::udalosti::{Cas, Datum, Meniny, UdajeDomova};
-use orchidea_tv::vianoce::{self, VolbaVianoc};
+use orchidea_tv::vianoce;
+use orchidea_tv::vzhlad_obdobia::VolbaVzhladu;
 use orchidea_tv::{Domov, Kluc, PrvokDomova, Udalost};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
@@ -399,33 +400,39 @@ fn pozdrav_v_riadku_menin() {
     }
 }
 
+/// H201: riadok Vzhľad v skupine Obraz – výber Automaticky (predvolené), ročné obdobia, sviatky a Bežný; voľba
+/// Vianoce (bývalé „Vždy“) dá príkaz; meno riadka aj krátka hodnota sa zmestia celé v každom jazyku.
 #[test]
 fn nastavenia_vzhlad_vianocny() {
     let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, UdajeSystemu::default());
-    assert!(n.riadky().contains(&RiadokSystemu::Vianoce));
+    assert!(n.riadky().contains(&RiadokSystemu::VzhladObdobia));
     for _ in 0..40 {
-        if n.zameranie() == Some(RiadokSystemu::Vianoce) {
+        if n.zameranie() == Some(RiadokSystemu::VzhladObdobia) {
             break;
         }
         n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
     }
-    assert_eq!(n.zameranie(), Some(RiadokSystemu::Vianoce));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::VzhladObdobia));
     n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
-    assert_eq!(n.okno(), OknoSystemu::Vyber(RiadokSystemu::Vianoce, 0), "predvolene Automaticky");
-    n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    assert_eq!(n.okno(), OknoSystemu::Vyber(RiadokSystemu::VzhladObdobia, 0), "predvolene Automaticky");
+    let vianoce = VolbaVzhladu::VSETKY.iter().position(|v| *v == VolbaVzhladu::Vianoce).unwrap();
+    for _ in 0..vianoce {
+        n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    }
     let o = n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
-    assert_eq!(o.prikaz, Some(PrikazSystemu::Vianoce(VolbaVianoc::Vzdy)));
-    assert_eq!(n.udaje().vianoce, VolbaVianoc::Vzdy);
+    assert_eq!(o.prikaz, Some(PrikazSystemu::VzhladObdobia(VolbaVzhladu::Vianoce)));
+    assert_eq!(n.udaje().vzhlad_obdobia, VolbaVzhladu::Vianoce);
     for j in Jazyk::VSETKY {
-        for v in VolbaVianoc::VSETKY {
+        for v in VolbaVzhladu::VSETKY {
             assert_ne!(orchidea_tv::texty::text(j, v.kluc_textu()), "?");
+            assert_ne!(orchidea_tv::texty::text(j, v.kluc_kratko()), "?");
         }
         // meno riadka aj hodnota sa zmestia celé (bez „…“) – predvolene krátko „Automaticky“
         let n =
             NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, UdajeSystemu { jazyk: j, ..Default::default() });
         let (_, m) = zmeraj(|| n.kresli(&vzhlad(&NOC_VIANOCE, j), 1.0));
-        let nazov = orchidea_tv::texty::text(j, "nastavenia.vianoce");
-        let hodnota = orchidea_tv::texty::text(j, "nastavenia.vianoce.automaticky_kratko");
+        let nazov = orchidea_tv::texty::text(j, "nastavenia.vzhlad");
+        let hodnota = orchidea_tv::texty::text(j, "nastavenia.vzhlad.automaticky_kratko");
         assert!(m.iter().any(|m| m.co == nazov), "{}: „{nazov}“ celé", j.kod());
         assert!(m.iter().any(|m| m.co == hodnota), "{}: „{hodnota}“", j.kod());
     }

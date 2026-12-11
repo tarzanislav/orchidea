@@ -36,6 +36,10 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("sviatok.vianoce", "Veselé Vánoce", "Veselé Vianoce", "Merry Christmas"),
     ("sviatok.novy_rok", "Šťastný nový rok", "Šťastný nový rok", "Happy New Year"),
     ("sviatok.traja_krali", "Tři králové", "Traja králi", "Epiphany"),
+    // H201: pozdravy sviatkov (riadok menín, len vo výzdobe sviatku)
+    ("sviatok.valentin", "Šťastného Valentýna", "Šťastného Valentína", "Valentine's Day"),
+    ("sviatok.mdz", "Den žen", "Deň žien", "Women's Day"),
+    ("sviatok.velka_noc", "Veselé Velikonoce", "Veselú Veľkú noc", "Happy Easter"),
     // dátum na Domove (bez roka)
     // mesiac v druhom páde (po čísle dňa)
     // aplikácie a položky Domova
@@ -658,22 +662,44 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // H68 (A): API tokeny – kľúč TMDB a služba sledovania zadané v krabičke (telefón alebo PC, ovládač, súbor na karte)
     // šetrič obrazovky – rodinný album (vlastník 7. 12.)
     ("nastavenia.skupina.setric", "Spořič obrazovky", "Šetrič obrazovky", "Screen saver"),
-    // H174: vianočný vzhľad (tradičný pojem, tvorivé meno v zátvorke)
+    // H174, H201: vzhľad podľa ročného obdobia a sviatku (tradičný pojem, tvorivé meno v zátvorke)
+    ("nastavenia.vzhlad", "Vzhled", "Vzhľad", "Look"),
     (
-        "nastavenia.vianoce",
-        "Vánoční vzhled (Zimní orchidej)",
-        "Vianočný vzhľad (Zimná orchidea)",
-        "Christmas look (Winter orchid)",
+        "nastavenia.vzhlad.automaticky",
+        "Automaticky (podle období)",
+        "Automaticky (podľa obdobia)",
+        "Automatic (by season)",
     ),
+    ("nastavenia.vzhlad.automaticky_kratko", "Automaticky", "Automaticky", "Automatic"),
+    ("nastavenia.vzhlad.zima", "Zima (Zimní orchidej)", "Zima (Zimná orchidea)", "Winter (Winter orchid)"),
+    ("nastavenia.vzhlad.zima_kratko", "Zima", "Zima", "Winter"),
+    ("nastavenia.vzhlad.jar", "Jaro (Jarní orchidej)", "Jar (Jarná orchidea)", "Spring (Spring orchid)"),
+    ("nastavenia.vzhlad.jar_kratko", "Jaro", "Jar", "Spring"),
+    ("nastavenia.vzhlad.leto", "Léto (Letní orchidej)", "Leto (Letná orchidea)", "Summer (Summer orchid)"),
+    ("nastavenia.vzhlad.leto_kratko", "Léto", "Leto", "Summer"),
     (
-        "nastavenia.vianoce.automaticky",
-        "Automaticky (1. adventní neděle – 7. 1.)",
-        "Automaticky (1. adventná nedeľa – 7. 1.)",
-        "Automatic (1st Sunday of Advent – 7 Jan)",
+        "nastavenia.vzhlad.jesen",
+        "Podzim (Podzimní orchidej)",
+        "Jeseň (Jesenná orchidea)",
+        "Autumn (Autumn orchid)",
     ),
-    ("nastavenia.vianoce.automaticky_kratko", "Automaticky", "Automaticky", "Automatic"),
-    ("nastavenia.vianoce.vzdy", "Vždy", "Vždy", "Always"),
-    ("nastavenia.vianoce.nikdy", "Nikdy", "Nikdy", "Never"),
+    ("nastavenia.vzhlad.jesen_kratko", "Podzim", "Jeseň", "Autumn"),
+    (
+        "nastavenia.vzhlad.vianoce",
+        "Vánoce (Vánoční orchidej)",
+        "Vianoce (Vianočná orchidea)",
+        "Christmas (Christmas orchid)",
+    ),
+    ("nastavenia.vzhlad.vianoce_kratko", "Vánoce", "Vianoce", "Christmas"),
+    // H201 (A, d2): sviatky bez tvorivého mena – Valentín, MDŽ, Veľká noc
+    ("nastavenia.vzhlad.valentin", "Valentýn", "Valentín", "Valentine's Day"),
+    ("nastavenia.vzhlad.valentin_kratko", "Valentýn", "Valentín", "Valentine's Day"),
+    ("nastavenia.vzhlad.mdz", "MDŽ", "MDŽ", "Women's Day"),
+    ("nastavenia.vzhlad.mdz_kratko", "MDŽ", "MDŽ", "Women's Day"),
+    ("nastavenia.vzhlad.velka_noc", "Velikonoce", "Veľká noc", "Easter"),
+    ("nastavenia.vzhlad.velka_noc_kratko", "Velikonoce", "Veľká noc", "Easter"),
+    ("nastavenia.vzhlad.bezny", "Běžný (bez ozdob)", "Bežný (bez ozdôb)", "Plain (no decorations)"),
+    ("nastavenia.vzhlad.bezny_kratko", "Běžný", "Bežný", "Plain"),
     ("nastavenia.setric.druh", "Spořič", "Šetrič", "Screen saver"),
     ("nastavenia.setric.nocna", "Noční orchidej", "Nočná orchidea", "Night orchid"),
     ("nastavenia.setric.album", "Rodinné album", "Rodinný album", "Family album"),
