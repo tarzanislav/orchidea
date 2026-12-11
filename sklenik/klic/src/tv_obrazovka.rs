@@ -164,6 +164,8 @@ enum Vstup {
     /// **H162:** meno a ikona dlaždíc S2 a S3 zo zberača (`_domov` na PC) – po štarte z karty, počas behu po riadku
     /// `DOMOV_ZBERAC` od správcu systému
     DomovZberaca(crate::domov_zberaca::Nacitane),
+    /// **H225:** zmena výstupu obrazu (riadok `HDMI hotplug` od správcu systému – udalosť jadra DRM)
+    Hdmi,
 }
 
 /// H68: správa pre obrazovky API tokenov.
@@ -409,9 +411,13 @@ fn krok_zivej(t: Tlacidlo) -> KrokZivej {
     }
 }
 
+/// **H225:** riadok správcu systému – zmena výstupu obrazu (kábel HDMI, iný televízor).
+pub const RIADOK_HDMI: &str = "HDMI hotplug";
+
 /// R436: riadok od správcu systému → vstup slučky (kláves ostáva kódom – pri písaní je z neho znak).
 fn vstup_z_riadku(r: &str) -> Option<Vstup> {
     match r.trim().split_once(' ')? {
+        ("HDMI", "hotplug") => Some(Vstup::Hdmi),
         ("KLAVES", kod) => Some(Vstup::Klaves(kod.parse().ok()?)),
         ("OBRAZ", s) if s.trim() == SLOVO_SETRIC => Some(Vstup::Setric),
         ("OBRAZ", s) => Some(Vstup::Obraz(obraz_zo_slova(s)?)),
@@ -922,6 +928,25 @@ fn popis_rozmeru_edid(edid: &[u8]) -> String {
     }
 }
 
+/// **H225:** čo urobiť po udalosti HDMI (hotplug): výstup odpojený – nič (príde ďalšia udalosť pri pripojení);
+/// pripojený s iným EDID (iný televízor, umelý monitor → TV) – obrazovka znova (režim, stupnica, okraje); ten istý
+/// EDID – nič (bez zbytočnej práce).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KrokHdmi {
+    Odpojeny,
+    TenIsty,
+    Znova,
+}
+
+fn krok_hdmi(stary: &[u8], pripojeny: bool, novy: Option<&[u8]>) -> KrokHdmi {
+    match (pripojeny, novy) {
+        (false, _) => KrokHdmi::Odpojeny,
+        (true, Some(e)) if e != stary => KrokHdmi::Znova,
+        (true, None) if !stary.is_empty() => KrokHdmi::Znova,
+        (true, _) => KrokHdmi::TenIsty,
+    }
+}
+
 /// H66: časť riadku merania o otvorení obrazovky – otvorenie karty (zisťovanie výstupov, EDID) a nastavenie obrazu.
 fn popis_otvorenia(karta: std::time::Duration, nastavenie: Option<crate::kms::NastavenieObrazu>) -> String {
     let nastavenie = nastavenie.map_or_else(|| "bez nastavenia".to_string(), |n| n.popis());
@@ -1057,6 +1082,11 @@ impl Obrazovka {
     /// nastaví len rovinu – bez zmeny režimu; riadok `TV obrazovka …` hlási `karta N ms · modeset áno (dôvod)|nie ·
     /// commit M ms`.
     fn otvor() -> Result<Obrazovka, String> {
+        Self::otvor_pre("")
+    }
+
+    /// **H225:** [`Obrazovka::otvor`] s dôvodom do riadku `TV obrazovka …` (` · hotplug`).
+    fn otvor_pre(dovod: &str) -> Result<Obrazovka, String> {
         let zaciatok = std::time::Instant::now();
         let mut kms = Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?;
         let karta = zaciatok.elapsed();
@@ -1115,11 +1145,12 @@ impl Obrazovka {
         let (b21, b22) = (edid.get(21).copied().unwrap_or(0), edid.get(22).copied().unwrap_or(0));
         let plocha_okrajov = sirka_plochy(rozhranie.kreslenie.sirka, rozhranie.kreslenie.vyska);
         println!(
-            "TV obrazovka {}{odkial} · EDID {b21}×{b22} cm{} · {} · {otvorenie} · {}",
+            "TV obrazovka {}{odkial} · EDID {b21}×{b22} cm{} · {} · {otvorenie} · {}{}",
             r.popis(),
             popis_rozmeru_edid(&edid),
             rozhranie.popis(&r),
-            popis_okrajov(&edid, plocha_okrajov, r.preferovany)
+            popis_okrajov(&edid, plocha_okrajov, r.preferovany),
+            if dovod.is_empty() { String::new() } else { format!(" · {dovod}") }
         );
         // H83: iný televízor (EDID) alebo režim – profil schopností S3 sa overí znova
         if crate::s3::oznam_hdmi(&edid, &r.popis()) && crate::s3::generacia_hdmi() > 1 {
@@ -1161,6 +1192,12 @@ impl Obrazovka {
             println!("{ODPOVED_ZIJEM}");
         }
         Ok(o)
+    }
+
+    /// **H225:** po udalosti HDMI – zistí monitor znova ([`krok_hdmi`]).
+    fn krok_hdmi(&self) -> KrokHdmi {
+        let (pripojeny, novy) = self.kms.zisti_vystup();
+        krok_hdmi(&self.edid, pripojeny, novy.as_deref())
     }
 
     /// R8: stupnica písma podľa veľkosti televízora z EDID (bajty 21, 22 základného bloku) a veľkosti písma
@@ -1495,10 +1532,23 @@ impl Obrazovka {
     /// `Kms::priprav_setric`); na obrazovku ide s prvým obrazom šetriča (album čaká na fotku, dovtedy ostáva Domov).
     /// Ovládač bez zväčšenia roviny alebo RGB565 (alebo nič prijaté) – šetrič ako doteraz v buffri Domova.
     fn zacni_setric(&mut self) {
+        self.zacni_setric_s(false);
+    }
+
+    /// **H225:** `plne` – šetrič Filmy v plnom rozlíšení obrazovky (`setric_rovina::poradie_rovin_plnych`: buffer
+    /// rozmeru režimu RGB565, najviac 1920 × 1080 – pri 4K zväčšený obvodom obrazu; inak buffer Domova); Nočná
+    /// orchidea a Album na menšej rovine ako doteraz. Iný buffer z predošlého šetriča (striedanie) sa najprv vráti.
+    fn zacni_setric_s(&mut self, plne: bool) {
         use crate::setric_rovina as sr;
         self.setric = true;
-        if self.setric_rovina.is_some() {
-            return;
+        if let Some(r) = self.setric_rovina.as_ref() {
+            if r.plne == plne {
+                return;
+            }
+            // striedanie Filmy ↔ iný šetrič počas šetriča: rovina späť na Domov, potom nový buffer
+            self.setric = false;
+            self.koniec_roviny_setrica();
+            self.setric = true;
         }
         let Some((_, _, w, h, f)) = self.kms.pamat() else { return };
         let hlavna = crate::kms::Kreslenie {
@@ -1509,15 +1559,20 @@ impl Obrazovka {
         let r = self.rezimy[self.rezim];
         let rezim = (u32::from(r.sirka), u32::from(r.vyska));
         let ovladac = self.kms.ovladac();
-        let kandidati = sr::poradie_rovin(ovladac.as_deref(), &self.kms.formaty, (w, h), rezim);
+        let kandidati = if plne {
+            sr::poradie_rovin_plnych(ovladac.as_deref(), &self.kms.formaty, (w, h), rezim)
+        } else {
+            sr::poradie_rovin(ovladac.as_deref(), &self.kms.formaty, (w, h), rezim)
+        };
         let kms = &mut self.kms;
         let (mensia, dovod, odmietnute) =
             sr::vyber(kandidati, |k| kms.priprav_setric(k).map_err(|e| e.to_string()));
         for (k, e) in &odmietnute {
             println!("TV šetrič: rovina {} nanečisto odmietnutá ({e})", sr::rozmer_formatu(*k));
         }
-        self.setric_rovina =
-            Some(sr::RovinaSetrica::nova(mensia, hlavna, rezim, r.obnova, self.mierka, dovod));
+        let mut rs = sr::RovinaSetrica::nova(mensia, hlavna, rezim, r.obnova, self.mierka, dovod);
+        rs.plne = plne;
+        self.setric_rovina = Some(rs);
     }
 
     /// **H145:** mierka kreslenia šetriča – na menšej rovine menšia (Domov 1 → 0,5: plátno 960 × 540), inak Domova.
@@ -4494,7 +4549,8 @@ fn prehraj_s3(
                 | Vstup::AplikaciaHybridu(_)
                 | Vstup::Api(_)
                 | Vstup::Album(_)
-                | Vstup::DomovZberaca(_)),
+                | Vstup::DomovZberaca(_)
+                | Vstup::Hdmi),
             ) => ine.push(x),
             // správca systému zavrel vstup – film sa zastaví, Domov potom skončí
             Ok(Vstup::Koniec) => {
@@ -5953,6 +6009,41 @@ fn spusti_album(odosli: &mpsc::Sender<Vstup>) -> Option<crate::setric_album::Slu
     }
 }
 
+/// **H225:** pokoj na stiahnutie originálu pozadia: šetrič Filmy zvolený (aj v striedaní), film nehrá, aspoň
+/// [`POKOJ_ORIGINALOV`] bez klávesu a krabička pod stropom strážcu (cieľ + 10 °C – X96 je v Domove stále nad cieľom
+/// 55 °C: 61–70 °C 11. 12.; pod cieľom by sa nestiahlo nikdy).
+fn pokoj_pre_originaly(
+    n: &NastaveniaSetrica,
+    pokoj: Option<Duration>,
+    film: bool,
+    teplota: Option<f64>,
+    ciel: f64,
+) -> bool {
+    let filmy = n.druh == DruhSetrica::FilmyS3
+        || (n.druh == DruhSetrica::Striedat && n.striedat.obsahuje(DruhSetrica::FilmyS3));
+    filmy
+        && !film
+        && pokoj.is_some_and(|p| p >= POKOJ_ORIGINALOV)
+        && teplota.is_some_and(|t| t < ciel + crate::setric_album::STROP_NAD_CIELOM)
+}
+
+/// **H225:** koľko bez klávesu pred stiahnutím originálu pozadia.
+const POKOJ_ORIGINALOV: Duration = Duration::from_secs(120);
+
+/// **H225:** minúta v Domove (obraz svieti, šetrič nie) – v pokoji jedna žiadosť o originál pozadia.
+fn originaly_v_pokoji(sluzba: &mut Option<crate::setric_filmy::SluzbaOriginalov>) {
+    let t = crate::plagaty::Teplo::krabicky();
+    if !pokoj_pre_originaly(&nt::setric(), crate::plagaty::pokoj(), hra_film(), (t.citaj)(), t.ciel) {
+        return;
+    }
+    if sluzba.is_none() {
+        *sluzba = crate::setric_filmy::SluzbaOriginalov::spusti(katalog_filmov);
+    }
+    if let Some(s) = sluzba {
+        s.dopln();
+    }
+}
+
 /// **H216:** katalóg šetriča Filmy – domov S3 a strany knižnice v pamäti procesu (bez siete), adresy voči základu
 /// posledného klienta S3.
 fn katalog_filmov() -> Vec<crate::setric_filmy::Kandidat> {
@@ -6431,8 +6522,9 @@ fn spusti_druh(
     let je = sluzby.sluzba(druh).is_some();
     match spustenie_setrica(druh, je) {
         SpustenieSetrica::Obrazky(druh) => {
-            // H145: buffer šetriča (menšia rovina) najprv – obrázky sa zmenšia na jeho plátno
-            o.zacni_setric();
+            // H145: buffer šetriča (menšia rovina) najprv – obrázky sa zmenšia na jeho plátno; H225: Filmy v plnom
+            // rozlíšení obrazovky (pozadie filmu bodom na bod, nie 960 × 540 zväčšené obvodom obrazu)
+            o.zacni_setric_s(druh == DruhSetrica::FilmyS3);
             let (w, h) = o.rozmer_setrica();
             let obdobie = obdobie_obrazka(&n, teraz_unix_ms());
             if let Some(sl) = sluzby.sluzba(druh) {
@@ -6907,6 +6999,8 @@ fn beh(
     let mut sluzby_setrica = SluzbySetrica::default();
     // H94: šetrič „Nočná orchidea“ (C `kreslenie::setric`)
     let mut nocna: Option<NocnaOrchideaDomova> = None;
+    // H225: originály pozadí pre šetrič Filmy (vlákno sa spustí pri prvej žiadosti v pokoji)
+    let mut originaly: Option<crate::setric_filmy::SluzbaOriginalov> = None;
     loop {
         // H89, H94: správca systému zhasína podľa šetriča (album aj Nočná orchidea po „Zapnúť po“, inak `zhasni=`
         // alebo predvolené – `setric_po_min`) – riadok pri štarte a pri zmene; H173: na každej obrazovke (aj nad S3
@@ -6951,6 +7045,8 @@ fn beh(
                     (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
                     (a, b) => a.or(b),
                 };
+                // H225: v pokoji jeden originál pozadia pre šetrič Filmy (najviac raz za minútu)
+                originaly_v_pokoji(&mut originaly);
                 let zmena = d.udalost(Udalost::Minuta(cas, datum));
                 let zmena = match nova_tema {
                     Some(r) => {
@@ -7192,6 +7288,45 @@ fn beh(
                 let _ = nastav_dlazdicu_s3(&mut d);
                 if s3.is_none() && okno.is_none() {
                     kresli_domov_s_temou(&mut o, &d, &mut v);
+                }
+            }
+            // H225 (skúška 11. 12. na 02: kábel HDMI z umelého monitora na TV počas behu – obrovské ikony, pomohol
+            // až reštart): iný televízor – obrazovka znova (EDID, režim, stupnica a okraje H208), Domov alebo S3
+            // a okno Počasia prekreslené; šetrič končí; bez reštartu a bez časovača (len udalosť jadra)
+            Ok(Vstup::Hdmi) => {
+                let krok = o.krok_hdmi();
+                if krok == KrokHdmi::Znova {
+                    skonci_setric(&mut album, &mut nocna, &mut sluzby_setrica, &mut o, "zmena HDMI");
+                    pokoj_s3.zrus();
+                    drop(o);
+                    o = Obrazovka::otvor_pre("hotplug")?;
+                }
+                // aj ten istý televízor, ak stupnica Domova nesedí (obrazovka otvorená znova po filme s iným TV)
+                let nova = o.stupnica(volby.velkost());
+                if krok == KrokHdmi::Znova || (krok == KrokHdmi::TenIsty && nova != st) {
+                    skonci_setric(&mut album, &mut nocna, &mut sluzby_setrica, &mut o, "zmena HDMI");
+                    st = nova;
+                    d.udalost(Udalost::Obrazovka(st));
+                    o.podklad_pocasia = None;
+                    minuta = prebud(
+                        &mut o,
+                        &mut d,
+                        &v,
+                        okno.as_ref(),
+                        &mut s3,
+                        s3_vlakno.as_ref(),
+                        &pocasie,
+                        false,
+                        false,
+                    );
+                    println!(
+                        "TV obrazovka: HDMI – nová stupnica (okraje TV {}×{} bodov) bez reštartu",
+                        st.okraje.x, st.okraje.y
+                    );
+                } else if krok == KrokHdmi::Odpojeny {
+                    println!("TV obrazovka: HDMI – výstup odpojený (čaká sa na pripojenie)");
+                } else {
+                    println!("TV obrazovka: HDMI – ten istý televízor (EDID bez zmeny)");
                 }
             }
             // H162: meno a ikona dlaždíc S2 a S3 zo zberača – pri zmene počas behu sa dlaždice prekreslia bez reštartu
@@ -7764,7 +7899,8 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
                 | Vstup::AplikaciaHybridu(_)
                 | Vstup::Api(_)
                 | Vstup::Album(_)
-                | Vstup::DomovZberaca(_)),
+                | Vstup::DomovZberaca(_)
+                | Vstup::Hdmi),
             ) => ine.push(x),
             // ako predtým: film dobehne, Domov potom skončí
             Ok(Vstup::Koniec) => koniec.set(true),
@@ -8583,6 +8719,12 @@ impl RiadenieTv {
     /// žiadny časovač); Domov, ktorý nebeží, si balík prečíta pri štarte.
     pub fn domov_zo_zberaca(&mut self) {
         self.posli(crate::domov_zberaca::RIADOK_DOMOVU);
+    }
+
+    /// **H225:** zmena výstupu obrazu (udalosť jadra DRM `HOTPLUG=1`) – bežiacemu Domovu riadok [`RIADOK_HDMI`]
+    /// (existujúca rúra); Domov znova zistí televízor (EDID), režim a stupnicu.
+    pub fn hdmi_hotplug(&mut self) {
+        self.posli(RIADOK_HDMI);
     }
 
     /// A8 (4. 12. 2026): Domov poslal `VYPNUT` od posledného volania.
@@ -11121,6 +11263,59 @@ mod skusky {
         };
         assert_eq!(volajuci("spusti_setric("), ["beh", "setric_nad_relaciou"]);
         assert_eq!(volajuci("spusti_druh("), ["prestriedaj", "sprava_albumu", "spusti_setric"]);
+    }
+
+    /// **H225 – prepnutie HDMI počas behu** (skúška 11. 12. na 02: umelý monitor → TV, obrovské ikony, pomohol až
+    /// reštart): riadok správcu systému `HDMI hotplug` → vstup; odpojený výstup – nič (čaká sa na pripojenie); iný
+    /// EDID – obrazovka znova; ten istý – nič. Stupnica z EDID umelého monitora (79 × 0 cm, rozmer z DTD 34 × 20 cm)
+    /// a televízora (95 × 54 cm) je iná – Domov ju po udalosti prepočíta (simulovaná zmena EDID).
+    #[test]
+    fn h225_hdmi_hotplug_novy_edid() {
+        assert!(matches!(vstup_z_riadku(RIADOK_HDMI), Some(Vstup::Hdmi)));
+        assert!(vstup_z_riadku("HDMI iné").is_none());
+        let edid = |b21: u8, b22: u8| {
+            let mut e = vec![0u8; 128];
+            e[..8].copy_from_slice(&[0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]);
+            e[18] = 1;
+            e[19] = 4;
+            e[21] = b21;
+            e[22] = b22;
+            let sucet = e[..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+            e[127] = 0u8.wrapping_sub(sucet);
+            e
+        };
+        let (umely, tv) = (edid(79, 0), edid(95, 54));
+        assert_eq!(krok_hdmi(&umely, false, None), KrokHdmi::Odpojeny);
+        assert_eq!(krok_hdmi(&umely, true, Some(&tv)), KrokHdmi::Znova);
+        assert_eq!(krok_hdmi(&tv, true, Some(&tv)), KrokHdmi::TenIsty);
+        assert_eq!(krok_hdmi(&tv, true, None), KrokHdmi::Znova, "monitor bez EDID");
+        assert_eq!(krok_hdmi(&[], true, None), KrokHdmi::TenIsty);
+        let st = |e: &[u8]| StupnicaTv::pre(&MeraniaObrazovky::z_edid_bloku(e, VelkostPisma::Bezne));
+        assert_ne!(st(&umely), st(&tv), "umelý monitor a televízor – iná stupnica");
+    }
+
+    /// **H225:** originál pozadia pre šetrič Filmy len v pokoji: Filmy zvolené (aj v striedaní), film nehrá, 2 min
+    /// bez klávesu, pod stropom strážcu (X96: cieľ 55 °C, strop 65 °C – v Domove 61–70 °C).
+    #[test]
+    fn h225_pokoj_pre_originaly() {
+        use orchidea_tv::nastavenia::SadaSetricov;
+        let filmy = NastaveniaSetrica { druh: DruhSetrica::FilmyS3, ..NastaveniaSetrica::default() };
+        let dve = Some(Duration::from_secs(120));
+        assert!(pokoj_pre_originaly(&filmy, dve, false, Some(62.0), 55.0));
+        assert!(!pokoj_pre_originaly(&filmy, dve, false, Some(65.0), 55.0), "nad stropom");
+        assert!(!pokoj_pre_originaly(&filmy, dve, true, Some(50.0), 55.0), "film");
+        assert!(
+            !pokoj_pre_originaly(&filmy, Some(Duration::from_secs(60)), false, Some(50.0), 55.0),
+            "kláves"
+        );
+        assert!(!pokoj_pre_originaly(&filmy, dve, false, None, 55.0), "teplota neznáma");
+        let nocna = NastaveniaSetrica::default();
+        assert!(!pokoj_pre_originaly(&nocna, dve, false, Some(50.0), 55.0), "Filmy nie sú zvolené");
+        let striedat = NastaveniaSetrica { druh: DruhSetrica::Striedat, ..NastaveniaSetrica::default() };
+        assert!(pokoj_pre_originaly(&striedat, dve, false, Some(50.0), 55.0), "striedanie so sadou všetkých");
+        let sada = SadaSetricov::z_druhov(&[DruhSetrica::NocnaOrchidea, DruhSetrica::Album]);
+        let bez = NastaveniaSetrica { striedat: sada, ..striedat };
+        assert!(!pokoj_pre_originaly(&bez, dve, false, Some(50.0), 55.0), "striedanie bez Filmov");
     }
 
     /// **H216 (vlastník 9. 12., bod 41c, d):** obdobia dlhého intervalu v miestnom čase (2/6/12 h od polnoci, deň od

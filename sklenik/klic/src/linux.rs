@@ -5320,7 +5320,13 @@ pub fn spusti() {
                     if hybrid.bezi() { &mut [] } else { vstupy.zariadenia() },
                     &ine,
                 );
-                let sys::DavkaVstupu { cinnost: vstup, stlacene, klavesy, cakanie, zlucene } = davka;
+                let sys::DavkaVstupu { cinnost: vstup, stlacene, klavesy, cakanie, zlucene, hdmi } = davka;
+                // H225 (skúška 11. 12. na 02 – kábel HDMI prepnutý z umelého monitora na televízor počas behu): zmena
+                // výstupu obrazu – bežiaci Domov znova prečíta EDID a prepočíta stupnicu (bez reštartu)
+                if hdmi && tv_domov.bezi() {
+                    tv_domov.hdmi_hotplug();
+                    hlas("TV (A8): HDMI – zmena výstupu obrazu (udalosť jadra) → Domov");
+                }
                 // H70: stlačenie, ktoré jadro (rc-core, NEC) zlúčilo s držaním – ide ďalej ako stlačenie (je
                 // v `klavesy`); opakovanie toho klávesu pri držaní chvíľu nie (krok by bol dvakrát)
                 for k in &zlucene {
@@ -5509,6 +5515,7 @@ impl BezFilmu {
     }
     // A8: Domov (stav obrazu) je len na 64-bitových doskách (H101: aj šetrič)
     fn obraz(&mut self, _stav: StavObrazu, _setric: bool) {}
+    fn hdmi_hotplug(&mut self) {}
     // H43: poistka Domova – len na 64-bitových doskách
     fn tlacidlo_poistky(&mut self, _t: Option<crate::ovladac::Tlacidlo>, _opakovanie: bool) {}
     // H73: softvérová hlasitosť je v prehrávači Domova – na 32-bitových doskách len CEC

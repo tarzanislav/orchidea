@@ -721,6 +721,10 @@ impl ZivaTv {
                 if self.potrebny_pokoj().is_none() {
                     return nic;
                 }
+                // H225: kategória Filmov a Seriálov zameraná šípkou – obsah hneď (bez OK)
+                if let Some(p) = self.kategoria_vod_na_nahlad() {
+                    return self.nahlad_kategorie_vod(p);
+                }
                 let o = self.menu.udalost(UdalostMenu::Pokoj);
                 match o.prikaz {
                     Some(p) => self.prikaz_menu(p, o.prekresli),
@@ -920,11 +924,36 @@ impl ZivaTv {
     /// Menu bez OK: `Some(ms)` – hostiteľ po `ms` bez ďalšieho klávesu pošle [`UdalostStanic::Pokoj`]
     /// ([`LaveMenu::potrebny_pokoj`]).
     pub fn potrebny_pokoj(&self) -> Option<u32> {
+        // H225 (skúška 11. 12.: „keď zájdem šípkou nižšie na inú kategóriu, musím kliknúť OK – zobraziť ihneď“)
+        if self.kategoria_vod_na_nahlad().is_some() {
+            return Some(POKOJ_KATEGORIE_VOD_MS);
+        }
         if self.zona != ZonaZivej::Menu || self.hladanie.is_some() {
             return None;
         }
         // H120 (bod 20 – „pôsobí pomaly“): časti sú v pamäti (stanice, kategórie VOD) – kratší pokoj
         self.menu.potrebny_pokoj().map(|ms| ms.min(POKOJ_NAHLADU_MS))
+    }
+
+    /// **H225:** kategória Filmov a Seriálov, na ktorej stojí zameranie v stĺpci a ktorej obsah ešte nie je ukázaný
+    /// (nie Hľadať – to otvára klávesnicu, len OK).
+    fn kategoria_vod_na_nahlad(&self) -> Option<PolozkaKategorii> {
+        if self.zona != ZonaZivej::Kategorie || self.hladanie.is_some() {
+            return None;
+        }
+        let kn = self.vod.as_ref().filter(|kn| kn.hladanie().is_none())?;
+        let p = *self.vod_kategorie.get(self.stlpec.zamerana()?)?;
+        (p != PolozkaKategorii::Hladat && p != kn.aktivna_kategoria()).then_some(p)
+    }
+
+    /// **H225:** obsah kategórie VOD po pokoji v stĺpci – zameranie ostáva v stĺpci; položky z pamäte knižnice,
+    /// inak ich hostiteľ vypýta (`KniznicaVod::potrebne_polozky`).
+    fn nahlad_kategorie_vod(&mut self, p: PolozkaKategorii) -> OdozvaStanic {
+        let Some(kn) = self.vod.as_mut() else { return OdozvaStanic::default() };
+        kn.vyber_kategoriu(p);
+        kn.zameraj_mriezku(false);
+        self.obnov_kategorie();
+        OdozvaStanic { prikaz: None, prekresli: self.cela() }
     }
 
     /// Príkaz stĺpca kategórií.
@@ -1670,6 +1699,9 @@ fn podklad(
 /// kategórie VOD sú v pamäti, kreslenie ~180–210 ms (02 X96) – 300 ms pokoja ([`crate::lave_menu::POKOJ_MENU_MS`])
 /// sa skracuje; pri držanej šípke (opakovanie ≤ 125 ms) náhľad stále nepríde.
 pub const POKOJ_NAHLADU_MS: u32 = 200;
+/// **H225:** pokoj po pohybe v stĺpci kategórií Filmov a Seriálov, kým sa ukáže obsah zameranej kategórie (rýchle
+/// prechádzanie šípkou nežiada každú kategóriu).
+pub const POKOJ_KATEGORIE_VOD_MS: u32 = 300;
 
 /// **H120 (vlastník 8. 12., bod 20): Filmy a Seriály bez OK a bez prechodu do inej obrazovky.** Náhľad (alebo OK)
 /// Filmov či Seriálov v ľavom menu nechá tú istú obrazovku: stĺpec kategórií sa hneď zmení na kategórie VOD (z

@@ -396,3 +396,70 @@ fn h120_cas_kroku_v_zozname_400_stanic() {
         assert!(male >= 3, "pohyb bez posunu len malou plochou ({male}×)");
     }
 }
+
+/// **H225** (skúška vlastníka 11. 12. na 02: „Všetky sa načítajú automaticky, ale keď zájdem šípkou nižšie na inú
+/// kategóriu, musím kliknúť OK – zobraziť ihneď“): v stĺpci kategórií Filmov a Seriálov sa po krátkom pokoji
+/// (300 ms – rýchle prechádzanie nežiada každú kategóriu) ukáže obsah zameranej kategórie bez OK; zameranie ostáva
+/// v stĺpci; načítané kategórie sa pamätajú (návrat bez novej žiadosti); Hľadať len OK (klávesnica).
+#[test]
+fn h225_kategoria_vod_bez_ok() {
+    let mut o = ZivaTv::nova(stupnica(), udaje(60));
+    o.nastav_vod_udaje(udaje_vod());
+    do_menu_na(&mut o, CastIptv::Filmy);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.zameranie().0, ZonaZivej::Kategorie);
+    let vsetky = o.vod_mut().unwrap().potrebne_polozky().expect("Všetky");
+    o.vod_udalost(UdalostVod::Polozky { ziadost: vsetky, polozky: polozky(40) });
+    assert_eq!(o.potrebny_pokoj(), None, "zameraná je ukázaná kategória");
+    // ▼ na prvú kategóriu filmov – po pokoji jej obsah, zameranie ostáva v stĺpci
+    k(&mut o, Kluc::Dole);
+    assert_eq!(o.potrebny_pokoj(), Some(300));
+    let r = o.udalost(UdalostStanic::Pokoj);
+    assert_eq!(r.prikaz, None);
+    assert!(r.prekresli.is_some());
+    assert_eq!(o.zameranie().0, ZonaZivej::Kategorie, "zameranie ostáva v stĺpci");
+    assert_eq!(o.vod().unwrap().aktivna_kategoria(), PolozkaKategorii::Kategoria(0));
+    assert_eq!(
+        o.vod_mut().unwrap().potrebne_polozky(),
+        Some(ZiadostVod { druh: DruhVod::Filmy, kategoria: Some("F0".into()) })
+    );
+    o.vod_udalost(UdalostVod::Polozky {
+        ziadost: ZiadostVod { druh: DruhVod::Filmy, kategoria: Some("F0".into()) },
+        polozky: polozky(7),
+    });
+    assert_eq!(o.potrebny_pokoj(), None, "po náhľade nič ďalšie");
+    // rýchlo ▼▼ – jedna žiadosť (len posledná zameraná), F1 sa nepýta
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Dole);
+    assert!(o.potrebny_pokoj().is_some());
+    o.udalost(UdalostStanic::Pokoj);
+    assert_eq!(o.vod().unwrap().aktivna_kategoria(), PolozkaKategorii::Kategoria(2));
+    assert_eq!(
+        o.vod_mut().unwrap().potrebne_polozky(),
+        Some(ZiadostVod { druh: DruhVod::Filmy, kategoria: Some("F2".into()) })
+    );
+    // späť na F0 – z pamäte, bez žiadosti
+    k(&mut o, Kluc::Hore);
+    k(&mut o, Kluc::Hore);
+    o.udalost(UdalostStanic::Pokoj);
+    assert_eq!(o.vod().unwrap().aktivna_kategoria(), PolozkaKategorii::Kategoria(0));
+    assert_eq!(o.vod_mut().unwrap().potrebne_polozky(), None, "načítaná kategória ostáva v pamäti");
+    assert_eq!(o.vod().unwrap().polozky().map(<[PolozkaVod]>::len), Some(7));
+    // Všetky z pamäte; Hľadať po pokoji nič (klávesnica len na OK)
+    k(&mut o, Kluc::Hore);
+    o.udalost(UdalostStanic::Pokoj);
+    assert_eq!(o.vod().unwrap().aktivna_kategoria(), PolozkaKategorii::Vsetky);
+    assert_eq!(o.vod_mut().unwrap().potrebne_polozky(), None);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.vod_kategorie()[0], PolozkaKategorii::Hladat);
+    assert_eq!(o.potrebny_pokoj(), None, "Hľadať len OK");
+    assert!(o.vod().unwrap().hladanie().is_none());
+    // OK a ▶ ako doteraz: OK vyberie kategóriu (zameranie v stĺpci), ▶ do mriežky
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.vod().unwrap().aktivna_kategoria(), PolozkaKategorii::Kategoria(0));
+    assert_eq!(o.potrebny_pokoj(), None);
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(o.zameranie().0, ZonaZivej::Mriezka);
+}

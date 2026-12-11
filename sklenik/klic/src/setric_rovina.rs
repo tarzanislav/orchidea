@@ -59,6 +59,45 @@ pub fn poradie_rovin(
     if v.is_empty() { Err("bez_formatu") } else { Ok(v) }
 }
 
+/// **Rozhodnutie A (H227):** najväčší buffer šetriča Filmy – aj pri 4K (chladný systém).
+pub const NAJVIAC_PLNEJ: (u32, u32) = (1920, 1080);
+
+/// **H225 – šetrič Filmy v plnom rozlíšení obrazovky** (skúška vlastníka 11. 12. na 02: „prvý obrázok absolútne
+/// strašne nekvalitný … ako keby sa zväčšil z miniminimini obrázka“ – pozadie 960 × 540 RGB565 zväčšené obvodom
+/// obrazu 2×): buffer šetriča **rozmeru režimu**, potom rozmeru buffra Domova – **najviac [`NAJVIAC_PLNEJ`]**
+/// (rozhodnutie A, H227: pri 4K 1920 × 1080 zväčšený obvodom obrazu 2× ako Domov 4K Úsporná – 3840 × 2160 RGB565
+/// by čítal ~830 MB/s); vždy RGB565 s rozptýlením 4 × 4 – z pamäte DDR číta polovicu toho, čo
+/// XRGB8888 (1080p pri 50 Hz 207 MB/s namiesto 415 MB/s – chladnejšie), obrázok sa mení raz za interval. Nič
+/// prijaté = šetrič v buffri Domova (XRGB8888 v plnom rozlíšení rozhrania). Nočná orchidea a Album ostávajú na
+/// [`poradie_rovin`].
+pub fn poradie_rovin_plnych(
+    ovladac: Option<&str>,
+    formaty: &[u32],
+    hlavna: (u32, u32),
+    rezim: (u32, u32),
+) -> Result<Vec<Kreslenie>, &'static str> {
+    let Some(o) = ovladac.filter(|o| ZNAME_OVLADACE.contains(o)) else { return Err("ovladac_neznamy") };
+    // väčší rozmer na polovicu (celočíselné zväčšenie obvodom obrazu), kým sa nezmestí do NAJVIAC_PLNEJ
+    let najviac = |(mut w, mut h): (u32, u32)| {
+        while w > NAJVIAC_PLNEJ.0 || h > NAJVIAC_PLNEJ.1 {
+            (w, h) = (w / 2, h / 2);
+        }
+        (w, h)
+    };
+    let mut v: Vec<Kreslenie> = Vec::new();
+    for (sirka, vyska) in [najviac(rezim), najviac(hlavna)] {
+        let k = Kreslenie { sirka, vyska, bitov: 16 };
+        if sirka > 0
+            && formaty.contains(&k.format())
+            && zvacsenie_roviny(o, (sirka, vyska), rezim) == Some(true)
+            && !v.contains(&k)
+        {
+            v.push(k);
+        }
+    }
+    if v.is_empty() { Err("bez_formatu") } else { Ok(v) }
+}
+
 /// **H145:** prvý kandidát, ktorý ovládač prijme nanečisto (`skus` – `Kms::priprav_setric`). Vráti vybraný buffer
 /// (`None` = šetrič ako doteraz na buffri Domova), dôvod zálohy pre riadok (`-` = prvá voľba; inak odmietnuté
 /// kandidáty `960x540:RG16_odmietnuta,…` alebo dôvod z [`poradie_rovin`]) a chyby jadra po kandidátoch (do
@@ -300,6 +339,8 @@ pub struct RovinaSetrica {
     /// riadok začiatku je už v denníku (zapíše sa pri prvom obraze šetriča – album čaká na fotku)
     pub ohlaseny: bool,
     pub od: std::time::Instant,
+    /// **H225:** buffer v plnom rozlíšení obrazovky (šetrič Filmy – [`poradie_rovin_plnych`])
+    pub plne: bool,
 }
 
 impl RovinaSetrica {
@@ -324,6 +365,7 @@ impl RovinaSetrica {
             dovod,
             ohlaseny: false,
             od: std::time::Instant::now(),
+            plne: false,
         }
     }
 
@@ -459,6 +501,51 @@ mod skusky {
             Ok(())
         });
         assert_eq!((v, d.as_str(), skusane), (None, "ovladac_neznamy", 0), "bez kandidátov sa jadro nepýta");
+    }
+
+    /// **H225:** šetrič Filmy v plnom rozlíšení – 1080p 1920 × 1080 RGB565 (207 MB/s pri 50 Hz, polovica XRGB8888),
+    /// mierka plátna 1 (pozadie bodom na bod); 4K (Úsporná aj Ostrá) – rozhodnutie A (H227): najviac 1920 × 1080
+    /// (mierka plátna 1); neznámy ovládač – buffer Domova; bez RGB565 – buffer Domova.
+    #[test]
+    fn h225_rovina_filmov_v_plnom_rozliseni() {
+        let fhd = (1920, 1080);
+        let uhd = (3840, 2160);
+        let p = poradie_rovin_plnych(Some("meson-drm"), &FORMATY_MESON, fhd, fhd).unwrap();
+        assert_eq!(p, vec![k(1920, 1080, 16)]);
+        assert_eq!(mierka(1.0, 1080, p[0]), 1.0);
+        assert_eq!(k(1920, 1080, 16).citanie_mb_s(50.0).round(), 207.0);
+        assert_eq!(k(1920, 1080, 32).citanie_mb_s(50.0).round(), 415.0);
+        // rozhodnutie A (H227): pri 4K najviac 1920 × 1080 (zväčšený 2× ako Domov 4K Úsporná), mierka plátna 1
+        let p = poradie_rovin_plnych(Some("meson-drm"), &FORMATY_MESON, fhd, uhd).unwrap();
+        assert_eq!(p, vec![k(1920, 1080, 16)]);
+        assert_eq!(mierka(1.0, 1080, p[0]), 1.0);
+        // 4K Ostrá (Domov 3840 × 2160, mierka 2) – tiež 1920 × 1080, plátno v mierke 1
+        let p = poradie_rovin_plnych(Some("vc4-drm"), &FORMATY_MESON, uhd, uhd).unwrap();
+        assert_eq!(p, vec![k(1920, 1080, 16)]);
+        assert_eq!(mierka(2.0, 2160, p[0]), 1.0);
+        assert_eq!(poradie_rovin_plnych(Some("iny"), &FORMATY_MESON, fhd, fhd), Err("ovladac_neznamy"));
+        assert_eq!(poradie_rovin_plnych(Some("meson-drm"), &[XRGB8888], fhd, fhd), Err("bez_formatu"));
+    }
+
+    /// **H225 – meranie (PC):** čas prenosu plátna šetriča do buffra – pred (960 × 540 RGB565) a po (1920 × 1080
+    /// RGB565, pre porovnanie XRGB8888); spúšťa sa ručne (`--ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn h225_meranie_prenosu() {
+        let skus = |w: usize, h: usize, format: u32| {
+            let body: Vec<u32> =
+                (0..w * h).map(|i| (i as u32).wrapping_mul(2_654_435_761) & 0xFF_FFFF).collect();
+            let b = if format == RGB565 { 2 } else { 4 };
+            let mut pamat = vec![0u8; w * h * b];
+            let t = std::time::Instant::now();
+            for _ in 0..10 {
+                prenes(&body, w, h, &mut pamat, w * b, w, h, format);
+            }
+            t.elapsed().as_secs_f64() * 100.0
+        };
+        println!("H225 prenos 960x540 RG16 {:.2} ms", skus(960, 540, RGB565));
+        println!("H225 prenos 1920x1080 RG16 {:.2} ms", skus(1920, 1080, RGB565));
+        println!("H225 prenos 1920x1080 XR24 {:.2} ms", skus(1920, 1080, XRGB8888));
     }
 
     /// Mierka a rozmer plátna šetriča: Domov 1080p (mierka 1) → 0,5 = 960 × 540; 4K Ostrá (mierka 2) → 1.

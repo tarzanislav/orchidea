@@ -3722,8 +3722,14 @@ impl RelaciaIptv {
         }
         let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka else { return v };
         let cast = z.menu().zamerana();
+        // H225: pokoj v stĺpci kategórií Filmov a Seriálov – obsah zameranej kategórie (bez OK)
+        let stlpec = z.zameranie().0 == orchidea_tv::iptv::ZonaZivej::Kategorie;
         let o = z.udalost(orchidea_tv::iptv::UdalostStanic::Pokoj);
-        v.zaznam.push(format!("IPTV: náhľad menu – {}", cast.map_or("?".into(), |c| format!("{c:?}"))));
+        v.zaznam.push(if stlpec {
+            "IPTV: náhľad kategórie VOD (bez OK)".to_string()
+        } else {
+            format!("IPTV: náhľad menu – {}", cast.map_or("?".into(), |c| format!("{c:?}")))
+        });
         if o.prekresli.is_some() {
             self.navrat = None;
             self.pas_menu = None;

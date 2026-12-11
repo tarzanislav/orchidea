@@ -630,13 +630,20 @@ impl Udalosti {
         let ine_pripravene = p[self.fds.len() + vstupy.len()..].iter().any(|x| x.vratene != 0);
         let mut buf = [0u8; 8192];
         let mut bolo = false;
+        let mut hdmi = false;
         for fd in &self.fds {
-            // SAFETY: buf je platná vyrovnávacia pamäť; MSG_DONTWAIT – nečaká sa.
-            while unsafe { recv(*fd, buf.as_mut_ptr() as *mut c_void, buf.len(), MSG_DONTWAIT) } > 0 {
+            loop {
+                // SAFETY: buf je platná vyrovnávacia pamäť; MSG_DONTWAIT – nečaká sa.
+                let n = unsafe { recv(*fd, buf.as_mut_ptr() as *mut c_void, buf.len(), MSG_DONTWAIT) };
+                if n <= 0 {
+                    break;
+                }
                 bolo = true;
+                // H225: zmena výstupu obrazu (len text uevent – správy rtnetlink ju neobsahujú)
+                hdmi |= je_hotplug_drm(&buf[..(n as usize).min(buf.len())]);
             }
         }
-        let mut d = DavkaVstupu::default();
+        let mut d = DavkaVstupu { hdmi, ..DavkaVstupu::default() };
         // čas udalostí vstupu je CLOCK_REALTIME (predvolený v evdev)
         let teraz = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         for (i, v) in vstupy.iter_mut().enumerate() {
@@ -727,6 +734,21 @@ pub struct DavkaVstupu {
     /// H70: stlačenia z prijímača IR, ktoré jadro zlúčilo s držaním (sú aj v `klavesy` ako stlačenia) – volajúci
     /// po nich chvíľu nepustí opakovanie pri držaní toho klávesu (inak by bol krok dvakrát)
     pub zlucene: Vec<u16>,
+    /// **H225:** udalosť jadra – zmena výstupu obrazu (DRM `HOTPLUG=1`: kábel HDMI, iný televízor) – [`je_hotplug_drm`]
+    pub hdmi: bool,
+}
+
+/// **H225:** správa uevent (polia oddelené nulou: `change@/devices/…/drm/card0`, `ACTION=change`, `SUBSYSTEM=drm`,
+/// `HOTPLUG=1` …) je zmena výstupu obrazu – jadro ju posiela pri zmene stavu konektora (`drm_kms_helper_hotplug_event`,
+/// drivers/gpu/drm/drm_probe_helper.c), aj pri inom EDID (epoch konektora).
+pub fn je_hotplug_drm(sprava: &[u8]) -> bool {
+    let mut drm = false;
+    let mut hotplug = false;
+    for pole in sprava.split(|&b| b == 0) {
+        drm |= pole == b"SUBSYSTEM=drm";
+        hotplug |= pole == b"HOTPLUG=1";
+    }
+    drm && hotplug
 }
 
 impl DavkaVstupu {
@@ -1751,8 +1773,13 @@ mod skusky {
                 klavesy: vec![(108, false), (108, true), (108, true)],
                 cakanie: Some(0),
                 zlucene: Vec::new(),
+                hdmi: false,
             }
         );
+        // H225: uevent zmeny výstupu obrazu (kábel HDMI) – iné udalosti nie
+        assert!(je_hotplug_drm(b"change@/devices/platform/soc/d0000000.apb/drm/card0\0ACTION=change\0DEVPATH=/x\0SUBSYSTEM=drm\0HOTPLUG=1\0DEVNAME=dri/card0\0SEQNUM=2041\0"));
+        assert!(!je_hotplug_drm(b"add@/devices/usb1\0ACTION=add\0SUBSYSTEM=usb\0HOTPLUG=1\0"));
+        assert!(!je_hotplug_drm(b"change@/x\0ACTION=change\0SUBSYSTEM=drm\0"));
         // opakovanie a pustenie v jednej dávke – opakovanie zanikne, iný kláves ostane
         let mut buf = Vec::new();
         for (typ, kod, h) in [(1, 103, 2), (1, 108, 2), (1, 108, 0), (0, 0, 0)] {

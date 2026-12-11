@@ -411,6 +411,46 @@ pub fn rozmer_pokryt(w: usize, h: usize, sw: usize, sh: usize) -> (usize, usize)
     }
 }
 
+/// **H225:** obrázok zväčšený na presne `sw × sh` dvojlineárnou interpoláciou (stredy bodov zarovnané – ako
+/// zväčšovač obvodu obrazu; pevná čiarka 16.16, kanály 0xRRGGBB). Raz na obrázok šetriča (nie pri každom snímku).
+pub fn zvacsi_na(p: &Plagat, sw: usize, sh: usize) -> Plagat {
+    let (sw, sh) = (sw.max(1), sh.max(1));
+    if p.w == 0 || p.h == 0 || p.body.len() < p.w * p.h {
+        return Plagat { body: vec![0; sw * sh], w: sw, h: sh };
+    }
+    // poloha stredu cieľového bodu v zdroji: (x + ½) · w / sw − ½ (16.16), orezaná na okraj
+    let os = |n: usize, z: usize| -> Vec<(usize, usize, u32)> {
+        (0..n)
+            .map(|i| {
+                let f = (((2 * i + 1) as i64 * z as i64 * 65_536) / (2 * n) as i64 - 32_768).max(0);
+                let a = ((f >> 16) as usize).min(z - 1);
+                let b = (a + 1).min(z - 1);
+                (a, b, if a == b { 0 } else { (f & 0xFFFF) as u32 })
+            })
+            .collect()
+    };
+    let (xs, ys) = (os(sw, p.w), os(sh, p.h));
+    let zmiesaj = |c0: u32, c1: u32, t: u32| -> u32 {
+        let mut v = 0u32;
+        for posun in [16u32, 8, 0] {
+            let (a, b) = ((c0 >> posun) & 0xFF, (c1 >> posun) & 0xFF);
+            let k = (a * (65_536 - t) + b * t + 32_768) >> 16;
+            v |= k.min(255) << posun;
+        }
+        v
+    };
+    let mut body = Vec::with_capacity(sw * sh);
+    for &(y0, y1, ty) in &ys {
+        let (r0, r1) = (&p.body[y0 * p.w..(y0 + 1) * p.w], &p.body[y1 * p.w..(y1 + 1) * p.w]);
+        for &(x0, x1, tx) in &xs {
+            let hore = zmiesaj(r0[x0], r0[x1], tx);
+            let dole = zmiesaj(r1[x0], r1[x1], tx);
+            body.push(zmiesaj(hore, dole, ty));
+        }
+    }
+    Plagat { body, w: sw, h: sh }
+}
+
 /// **H216:** stred obrázka orezaný na pomer strán `sw : sh` (celá obrazovka bez pásov); rovnaký pomer = bez zmeny.
 pub fn orez_na_pomer(p: &Plagat, sw: usize, sh: usize) -> Plagat {
     let (w, h, sw, sh) = (p.w as u64, p.h as u64, sw.max(1) as u64, sh.max(1) as u64);
@@ -459,7 +499,13 @@ fn dekoduj_fotku(
     let dekodovanie = t.elapsed();
     let t = Instant::now();
     let p = if vyplnit { orez_na_pomer(&p, sw, sh) } else { p };
-    let p = zmensi_na_obrazovku(&p, sw, sh);
+    // H225: na celú obrazovku aj menší obrázok (pozadie S3 z náhľadu servera) – zväčší sa na plátno raz tu, nie
+    // obvodom obrazu z polovičného buffra
+    let p = if vyplnit && (p.w < sw || p.h < sh) {
+        zvacsi_na(&p, sw, sh)
+    } else {
+        zmensi_na_obrazovku(&p, sw, sh)
+    };
     // H191: popis dá zdroj ([`ZdrojAlbumu::popis`]) – súbor sám nie (album: súkromné fotky bez popisu)
     Some((FotkaAlbumu { obraz: p, datum, popis: Vec::new() }, dekodovanie, t.elapsed()))
 }
@@ -513,6 +559,8 @@ struct Statistika {
     /// H101: priveľké na pamäť (preskočené)
     velkych: usize,
     v_teple: usize,
+    /// **H225:** rozmer posledného zdrojového obrázka (pred zmenšením či zväčšením) – do riadku denníka
+    zdroj: (usize, usize),
 }
 
 /// Vlákno albumu.
@@ -537,12 +585,22 @@ struct Vlakno {
     jedina: Option<FotkaAlbumu>,
     /// **H216:** obdobie dlhého intervalu (≥ 2 h) – obrázok určený obdobím, nič vopred
     obdobie: Option<i64>,
+    /// **H225:** intervalov za sebou bez nového obrázka pre teplo nad stropom strážcu (najviac jeden)
+    odlozene_za_sebou: usize,
 }
 
+/// **H225:** strop strážcu nad jeho cieľom (`strazca::Profil` – vždy cieľ + 10 °C: TV krabička 55/65, RPi 4/5 65/75).
+pub const STROP_NAD_CIELOM: f64 = 10.0;
+
 impl Vlakno {
-    /// Krabička na cieli strážcu (tepelná brána ako plagáty H72).
+    /// Krabička na cieli strážcu (tepelná brána ako plagáty H72) – nič vopred.
     fn teplo(&self) -> bool {
         (self.teplo.citaj)().is_some_and(|t| t >= self.teplo.ciel)
+    }
+
+    /// **H225:** krabička nad stropom strážcu (cieľ + [`STROP_NAD_CIELOM`]) – nový obrázok najviac každý druhý interval.
+    fn nad_stropom(&self) -> bool {
+        (self.teplo.citaj)().is_some_and(|t| t >= self.teplo.ciel + STROP_NAD_CIELOM)
     }
 
     /// Pripraví ďalšiu fotku podľa poradia (chybný súbor = ďalší, najviac [`POKUSOV`]); len počty, nikdy mená.
@@ -570,9 +628,12 @@ impl Vlakno {
                 self.stat.chybnych += 1;
                 continue;
             };
+            // H225: rozmer zdroja do denníka (pozadia S3 z náhľadu servera bývajú menšie ako obrazovka)
+            let zdroj = orchidea_formaty::citaj_popis(&d, &limity()).map_or((0, 0), |p| (p.sirka, p.vyska));
             match priprav_obrazok(&d, self.rozmer.0, self.rozmer.1, (self.volna)(), self.zdroj.vyplnit()) {
                 Ok((mut f, dekodovanie, zmensenie)) => {
                     self.posledna = Some(i);
+                    self.stat.zdroj = zdroj;
                     // H191: popis od zdroja (album nič)
                     f.popis = self.zdroj.popis(&self.zoznam.fotky[i]);
                     return Some((f, Casy { citanie, dekodovanie, zmensenie }));
@@ -615,6 +676,7 @@ impl Vlakno {
         self.rozmer = (sirka.max(1), vyska.max(1));
         self.obdobie = obdobie;
         self.pripravena = None;
+        self.odlozene_za_sebou = 0;
         // H164: nový šetrič – karta sa mohla zmeniť, jediná fotka sa prečíta znova
         self.jedina = None;
         self.stat = Statistika::default();
@@ -652,13 +714,15 @@ impl Vlakno {
         match self.priprav_v(obdobie) {
             Some((f, c)) => {
                 r += &format!(
-                    ", fotka {} ms (čítanie {}, dekódovanie {}, zmenšenie {} ms) {}×{}",
+                    ", fotka {} ms (čítanie {}, dekódovanie {}, zmenšenie {} ms) {}×{} (zdroj {}×{})",
                     c.spolu().as_millis(),
                     c.citanie.as_millis(),
                     c.dekodovanie.as_millis(),
                     c.zmensenie.as_millis(),
                     f.obraz.w,
-                    f.obraz.h
+                    f.obraz.h,
+                    self.stat.zdroj.0,
+                    self.stat.zdroj.1
                 );
                 (self.zaznam)(r);
                 self.odovzdaj(f, c);
@@ -687,16 +751,20 @@ impl Vlakno {
             (self.posli)(SpravaAlbumu::Fotka(Box::new(f.clone())));
             return;
         }
+        // H225 (skúška 11. 12. na 02: „po 30 s … ten prvý stojí“ – 20:24 `odložené v teple 6`, krabička 63–70 °C pri
+        // cieli 55 °C): v teple sa obrázok pripraví až teraz (nič vopred), ale **zmení sa**; len nad stropom strážcu
+        // najviac jeden interval za sebou ostane terajší (predtým v teple nikdy – na X96 v Domove stále nad cieľom)
         let f = match self.pripravena.take() {
             Some(x) => Some(x),
-            None if self.teplo() => {
-                // v teple: terajšia fotka ostane o interval dlhšie
+            None if self.nad_stropom() && self.odlozene_za_sebou == 0 => {
                 self.stat.v_teple += 1;
+                self.odlozene_za_sebou += 1;
                 None
             }
             None => self.priprav(),
         };
         if let Some((f, c)) = f {
+            self.odlozene_za_sebou = 0;
             self.odovzdaj(f, c);
         }
         self.vopred();
@@ -717,7 +785,8 @@ impl Vlakno {
             (self.posli)(SpravaAlbumu::Fotka(Box::new(f.clone())));
             return;
         }
-        if self.teplo() {
+        // H225: nad stropom strážcu (nie už nad cieľom – X96 je v Domove stále nad ním)
+        if self.nad_stropom() {
             self.stat.v_teple += 1;
             return;
         }
@@ -785,6 +854,7 @@ impl SluzbaAlbumu {
                 volna: volna_pamat,
                 jedina: None,
                 obdobie: None,
+                odlozene_za_sebou: 0,
             };
             while let Ok(p) = rx.recv() {
                 match p {
@@ -1070,11 +1140,36 @@ mod skusky {
         s.posli(PrikazAlbumu::Zacni { sirka: 1920, vyska: 1080, obdobie: None });
         assert!(fotka(&rx).is_some());
         s.posli(PrikazAlbumu::Dalsia);
-        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "v teple žiadna ďalšia");
+        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "nad stropom ďalšia o interval neskôr");
+        // H225: najviac jeden interval za sebou – potom nový obrázok aj nad stropom
+        s.posli(PrikazAlbumu::Dalsia);
+        assert!(fotka(&rx).is_some(), "druhý interval nad stropom – nový obrázok");
+        s.posli(PrikazAlbumu::Dalsia);
+        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "znova jeden interval odložený");
         s.posli(PrikazAlbumu::Koniec);
         drop(s);
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(denn.lock().unwrap().iter().any(|r| r.contains("odložené v teple 1")));
+        let koniec = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < koniec && !denn.lock().unwrap().iter().any(|r| r.contains("koniec"))
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            denn.lock().unwrap().iter().any(|r| r.contains("odložené v teple 2")),
+            "{:?}",
+            denn.lock().unwrap()
+        );
+        // H225 (skúška 11. 12. na 02 – 63–70 °C pri cieli 55 °C): nad cieľom, pod stropom – obrázok sa mení po
+        // každom intervale (pripraví sa až na žiadosť, nič vopred)
+        let (s, rx, _) = spusti(62.0);
+        s.posli(PrikazAlbumu::Zacni { sirka: 1920, vyska: 1080, obdobie: None });
+        let mut predosla = fotka(&rx).map(|f| (f.obraz.w, f.obraz.h));
+        for _ in 0..3 {
+            s.posli(PrikazAlbumu::Dalsia);
+            let f = fotka(&rx).map(|f| (f.obraz.w, f.obraz.h));
+            assert!(f.is_some() && f != predosla, "v teple pod stropom nový obrázok po intervale");
+            predosla = f;
+        }
+        s.posli(PrikazAlbumu::Koniec);
         // prázdny album – `Ziadna` (Domov ukáže Nočnú orchideu, H94)
         let prazdny = docasny("prazdny");
         let (tx, rx) = mpsc::channel();
