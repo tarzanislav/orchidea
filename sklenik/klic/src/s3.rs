@@ -6062,6 +6062,9 @@ struct VlaknoS3<M> {
     /// **H224:** súhrny seriálov dielov domova (obrázok seriálu ako záloha karty dielu) – id → (kedy, súhrn);
     /// platia [`PLATNOST_SERIALU_DOMOVA`] (podpísané adresy obrázkov)
     serialy_domova: std::collections::HashMap<String, (Instant, lyra_s3::SuhrnPolozky)>,
+    /// nález H226 N1: seriály, ktorých detail server odmietol (404, iný druh) – znova až po
+    /// [`PLATNOST_SERIALU_DOMOVA`], aby jeden chybný neblokoval obrázky ostatných
+    serialy_domova_chybne: std::collections::HashMap<String, Instant>,
     krajiny_zapnute: bool,
     /// H117: obnova tokenu vopred zlyhala – ďalší pokus najskôr vtedy
     obnova_tokenu_neskor: Option<Instant>,
@@ -6210,6 +6213,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             krajiny: Default::default(),
             krajiny_priecinok: crate::s3_krajiny::priecinok_run(),
             serialy_domova: std::collections::HashMap::new(),
+            serialy_domova_chybne: std::collections::HashMap::new(),
             krajiny_zapnute: !cfg!(test),
             obnova_tokenu_neskor: None,
             odlozene_priebehy: OdlozenePriebehy::default(),
@@ -7735,14 +7739,21 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             return;
         }
         self.serialy_domova.retain(|_, (t, _)| t.elapsed() < PLATNOST_SERIALU_DOMOVA);
+        self.serialy_domova_chybne.retain(|_, t| t.elapsed() < PLATNOST_SERIALU_DOMOVA);
         let (mut z_pamate, mut zo_servera, mut chyb, mut odlozene) = (0usize, 0usize, 0usize, 0usize);
+        let (mut siet, mut chybne_z_pamate) = (false, 0usize);
         for id in chybajuce {
             if let Some((_, s)) = self.serialy_domova.get(&id) {
                 d.polozky.insert(id, s.clone());
                 z_pamate += 1;
                 continue;
             }
-            if zo_servera + chyb >= NAJVIAC_SERIALOV_DOMOVA || chyb > 0 {
+            if self.serialy_domova_chybne.contains_key(&id) {
+                chybne_z_pamate += 1;
+                continue;
+            }
+            // nález H226 N1: chyba jedného seriálu (404, iný druh) neblokuje ostatné; len chyba siete zastaví
+            if zo_servera + chyb >= NAJVIAC_SERIALOV_DOMOVA || siet {
                 odlozene += 1;
                 continue;
             }
@@ -7753,13 +7764,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     d.polozky.insert(id, det.suhrn);
                     zo_servera += 1;
                 }
-                Ok(_) => chyb += 1,
-                Err(_) => chyb += 1,
+                Ok(_) | Err(lyra_s3::Chyba::Server(_) | lyra_s3::Chyba::Odpoved(_)) => {
+                    self.serialy_domova_chybne.insert(id, Instant::now());
+                    chyb += 1;
+                }
+                Err(_) => {
+                    siet = true;
+                    chyb += 1;
+                }
             }
         }
         (self.posli)(SpravaS3::Zaznam(format!(
             "S3: domov – seriály dielov (obrázok seriálu ako záloha): z pamäte {z_pamate}, zo servera {zo_servera}, \
-             chyby {chyb}, odložené {odlozene}"
+             chyby {chyb} (+{chybne_z_pamate} známych), odložené {odlozene}"
         )));
     }
 
