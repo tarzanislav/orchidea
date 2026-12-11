@@ -689,3 +689,51 @@ fn h194_karty_bez_stitkov_kvality() {
         assert!(!texty.iter().any(|t| t.contains(o)), "{o} na karte: {texty:?}");
     }
 }
+
+/// **H215 (vlastník 10. 12. 18:59, bod 6):** riadky Domova S3 z Nastavení S3 – poradie a vypnuté riadky: najprv
+/// uvedené vo voľbe (vypnuté preč), potom nové bloky servera v jeho poradí; zoznam pre Nastavenia obsahuje aj
+/// vypnuté (nadpis servera alebo prázdny pre rady KLÍČA). Zmena = nové rozloženie, zameraná položka ostáva.
+#[test]
+fn h215_riadky_domova_poradie_a_vypnute() {
+    use orchidea_tv::s3::{poradie_blokov, riadky_domova};
+    let mut d = ukazka::domov_s3();
+    d.bloky.retain(|b| b.druh == lyra_s3::typy::DruhBloku::Riadok);
+    assert!(d.bloky.len() >= 3, "ukážka má aspoň tri rady");
+    d.bloky[0].id = "orchidea:pokracovat".into();
+    d.bloky[0].nazov = None;
+    let ids: Vec<String> = d.bloky.iter().map(|b| b.id.clone()).collect();
+    assert_eq!(poradie_blokov(&d.bloky, &[]), (0..ids.len()).collect::<Vec<_>>(), "bez voľby ako server");
+    let volba = vec![(ids[2].clone(), true), (ids[0].clone(), false), ("zmazany".to_string(), true)];
+    let p = poradie_blokov(&d.bloky, &volba);
+    assert_eq!(p[0], 2, "tretí rad prvý");
+    assert!(!p.contains(&0), "vypnutý nie je");
+    assert_eq!(
+        p[1..],
+        (1..ids.len()).filter(|&i| i != 2).collect::<Vec<_>>()[..],
+        "ostatné v poradí servera"
+    );
+    let r = riadky_domova(&d, &volba);
+    assert_eq!(r.len(), ids.len(), "aj vypnutý, bez neznámeho id");
+    assert_eq!((r[0].id.as_str(), r[0].zapnuty), (ids[2].as_str(), true));
+    assert_eq!((r[1].id.as_str(), r[1].zapnuty, r[1].nadpis.as_str()), (ids[0].as_str(), false, ""));
+    // obrazovka: vypnutý rad zmizne, nadpis tretieho radu je hore
+    let st = stupnica(VelkostPisma::Bezne);
+    let mut s = DomovS3::novy(d.clone(), st);
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let texty = |s: &DomovS3| {
+        merat_kontrast(true);
+        let mut kr = s.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default()
+    };
+    assert!(texty(&s).iter().any(|m| m.co == "Pokračovať v sledovaní"));
+    let verzia = s.verzia_obrazu();
+    assert!(s.nastav_riadky(volba.clone()));
+    assert_ne!(s.verzia_obrazu(), verzia, "nový obraz");
+    assert!(!s.nastav_riadky(volba), "rovnaká voľba – nič");
+    let m = texty(&s);
+    assert!(!m.iter().any(|m| m.co == "Pokračovať v sledovaní"), "vypnutý rad nie je");
+    let prvy = d.bloky[2].nazov.clone().unwrap_or_default();
+    assert!(m.iter().any(|x| x.co == prvy), "tretí rad hore: {prvy}");
+    assert_eq!(s.riadky_nastaveni().len(), ids.len());
+}

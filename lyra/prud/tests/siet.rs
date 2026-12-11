@@ -484,6 +484,7 @@ fn h169_opis_otvarania_s3() {
         popis: lyra_prud::PopisUlohy::default(),
         velkost_titulkov: 1,
         inteligentne_titulky: true,
+        dalsi_automaticky: true,
     };
     let mut o =
         lyra_prud::otvor_ulohu(&u, None, VolbyVlakna::default(), lyra_prud::VolbyHls::default()).unwrap();

@@ -3,12 +3,12 @@
 //! ploche, nie menší ako popis, bez prekrytia, s kontrastom nad bielym aj čiernym filmom; jeden rámik; rovina
 //! ARGB s predvynásobenou priehľadnosťou zložená nad obrazom dá to isté ako kreslenie priamo nad ním.
 
-use lyra_s3::typy::{Plan, rozober_plan};
+use lyra_s3::typy::{DruhUseku, Plan, Usek, rozober_plan};
 use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::{
-    KapitolaOsd, OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd,
-    ZonaOsd,
+    KapitolaOsd, OdpocetOsd, OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd,
+    UdalostOsd, ZonaOsd,
 };
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
@@ -346,7 +346,103 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, OsdS3)> {
         k(&mut kapitoly, Kluc::Vpravo);
     }
     k(&mut kapitoly, Kluc::Ok);
-    vec![("panel", panel), ("os", os), ("zvuk", zvuk), ("titulky", titulky), ("kapitoly", kapitoly)]
+    // H215: odpočet ďalšieho dielu (tlačidlo „Ďalší diel o 7 s“ zamerané)
+    let mut odpocet = s_odpoctom(st);
+    stav(&mut odpocet, 2_703_000, false);
+    vec![
+        ("panel", panel),
+        ("os", os),
+        ("zvuk", zvuk),
+        ("titulky", titulky),
+        ("kapitoly", kapitoly),
+        ("odpočet", odpocet),
+    ]
+}
+
+/// **H215:** OSD dielu s automatickým ďalším dielom (Seriály: Inteligentne) – záverečné titulky od 2 700 s.
+fn s_odpoctom(st: StupnicaTv) -> OsdS3 {
+    OsdS3::z_udajov(st, UdajeOsd { dalsi_automaticky: true, ..udaje_bez_planu() })
+}
+
+/// **H215 (vlastník 10. 12. 18:59, 11. 12. 09:10 – pevne 10 s):** odpočet ďalšieho dielu začne v záverečných
+/// titulkoch (najneskôr 10 s pred koncom) – OSD sa ukáže so zameraním na „Ďalší diel o 10 s“, samo sa neskryje,
+/// po 10 s (čas filmu – pauza ho zastaví) príkaz Ďalší diel. Späť odpočet zruší, OK = hneď, posun pred titulky ho
+/// vráti do čakania. Bez voľby (Seriály: Vypnuté) nič.
+#[test]
+fn h215_odpocet_dalsieho_dielu() {
+    let st = StupnicaTv::REFERENCNA;
+    let mut o = s_odpoctom(st);
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Caka));
+    assert!(stav(&mut o, 2_600_000, false).prekresli.is_none() && !o.viditelne());
+    let z = stav(&mut o, 2_700_500, false);
+    assert!(z.prekresli.is_some() && o.viditelne(), "OSD sa ukáže");
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Bezi));
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::DalsiDiel));
+    assert_eq!(o.odpocet_s(), Some(10));
+    // text tlačidla s odpočtom
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    merat_kontrast(true);
+    let mut kr = o.kresli(&v, 1.0, 0);
+    merat_kontrast(false);
+    let t: Vec<String> = kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+    assert!(t.iter().any(|x| x == "Ďalší diel o 10 s"), "{t:?}");
+    // nová sekunda – prekreslí sa panel s tlačidlom (nie len riadok času); samo sa neskryje ani po 60 s bez klávesu
+    let cas = {
+        let mut x = osd(st);
+        k(&mut x, Kluc::Hore);
+        stav(&mut x, 1_000_000, false);
+        stav(&mut x, 1_001_000, false).prekresli.expect("riadok času")
+    };
+    let panel = stav(&mut o, 2_704_100, false).prekresli.expect("panel");
+    assert!(panel.h > cas.h + 1.0, "panel {panel:?}, riadok času {cas:?}");
+    assert_eq!(o.odpocet_s(), Some(6));
+    o.udalost(UdalostOsd::Cas(120_000));
+    assert!(o.viditelne(), "počas odpočtu sa OSD neskryje");
+    // pauza – čas filmu stojí, odpočet tiež
+    stav(&mut o, 2_704_100, true);
+    assert_eq!(o.odpocet_s(), Some(6));
+    // dobehne – príkaz Ďalší diel raz
+    assert_eq!(stav(&mut o, 2_710_000, false).prikaz, Some(PrikazOsd::DalsiDiel));
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Hotovy));
+    assert_eq!(stav(&mut o, 2_711_000, false).prikaz, None);
+    // Späť zruší – do konca dielu už nič
+    let mut o = s_odpoctom(st);
+    stav(&mut o, 2_705_000, false);
+    assert_eq!(k(&mut o, Kluc::Spat), None);
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Zruseny));
+    assert!(!o.viditelne());
+    assert_eq!(stav(&mut o, 2_716_000, false).prikaz, None);
+    // OK = hneď
+    let mut o = s_odpoctom(st);
+    stav(&mut o, 2_701_000, false);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::DalsiDiel));
+    assert_eq!(stav(&mut o, 2_712_000, false).prikaz, None, "druhýkrát nie");
+    // posun späť pred titulky – čaká znova; bez záverečných titulkov 10 s pred koncom
+    let mut o = s_odpoctom(st);
+    stav(&mut o, 2_703_000, false);
+    stav(&mut o, 1_000_000, false);
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Caka));
+    let mut bez =
+        OsdS3::z_udajov(st, UdajeOsd { dalsi_automaticky: true, useky: Vec::new(), ..udaje_bez_planu() });
+    stav(&mut bez, 2_805_000, false);
+    assert_eq!(bez.odpocet(), Some(OdpocetOsd::Caka));
+    stav(&mut bez, 2_810_000, false);
+    assert_eq!(bez.odpocet(), Some(OdpocetOsd::Bezi));
+    // nález H221 N2: záverečné titulky zle označené uprostred dielu sa neberú – odpočet až 10 s pred koncom
+    let zle = vec![Usek { druh: DruhUseku::Zaver, od_ms: 600_000, do_ms: Some(700_000) }];
+    let mut zly = OsdS3::z_udajov(st, UdajeOsd { dalsi_automaticky: true, useky: zle, ..udaje_bez_planu() });
+    stav(&mut zly, 600_500, false);
+    assert_eq!(zly.odpocet(), Some(OdpocetOsd::Caka));
+    stav(&mut zly, 2_810_000, false);
+    assert_eq!(zly.odpocet(), Some(OdpocetOsd::Bezi));
+    // Stop (hostiteľ) zruší
+    bez.zrus_odpocet();
+    assert_eq!(bez.odpocet(), Some(OdpocetOsd::Zruseny));
+    // Seriály: Vypnuté – odpočet nie je
+    let mut vyp = OsdS3::z_udajov(st, udaje_bez_planu());
+    assert_eq!(vyp.odpocet(), None);
+    assert_eq!(stav(&mut vyp, 2_715_000, false).prikaz, None);
+    assert!(!vyp.viditelne());
 }
 
 #[test]
@@ -620,6 +716,7 @@ fn udaje_bez_planu() -> UdajeOsd {
         poloha_ms: 0,
         useky: plan().useky,
         dalsi_diel: true,
+        dalsi_automaticky: false,
         zvuk: vec![
             StopaZvukuOsd { nazov: Some(String::new()), ..stopa(1, "eac3", 6, "eng") },
             stopa(2, "ac3", 2, "ces"),

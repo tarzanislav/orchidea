@@ -176,6 +176,11 @@ pub fn vzor_suboru() -> String {
      sledovanie_token=\r\n\
      # Domáci server S3: adresa (napr. 192.168.1.10:8096) – spárovanie kódom potom na TV\r\n\
      s3_adresa=\r\n\
+     # S3 – verzia filmu: inteligentna (predvolené), fhd, hd, 4k; seriály: inteligentne (ďalší diel sám po 10 s,\r\n\
+     # zvuk a titulky ako minule) alebo vypnute; riadky Domova S3: id v poradí čiarkou, ! = vypnutý\r\n\
+     s3_verzia=\r\n\
+     s3_serialy=\r\n\
+     s3_domov_riadky=\r\n\
      # IPTV – Xtream: server, používateľ a heslo; M3U: len adresa zoznamu (a program XMLTV)\r\n\
      iptv_adresa=\r\n\
      iptv_meno=\r\n\
@@ -2060,7 +2065,13 @@ mod skusky {
         let mut nove =
             || Some(DalsieNastavenia { zo_suboru: true, ..dalsie(&d, Arc::new(Mutex::new(Vec::new()))) });
         let vzor = vzor_suboru();
-        for id in crate::nastavenia_krabicky::POLIA_SETRICA.iter().chain(&["vzhlad_obdobia", "okraje_tv"]) {
+        for id in crate::nastavenia_krabicky::POLIA_SETRICA.iter().chain(&[
+            "vzhlad_obdobia",
+            "okraje_tv",
+            "s3_verzia",
+            "s3_serialy",
+            "s3_domov_riadky",
+        ]) {
             assert!(vzor.contains(&format!("\r\n{id}=\r\n")), "vzor: {id}");
         }
         let s =

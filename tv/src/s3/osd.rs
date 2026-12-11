@@ -34,6 +34,21 @@ const H: f32 = 1080.0;
 pub const SKRYTIE_MS: u64 = 5_000;
 /// Krok posunu šípkou.
 pub const KROK_MS: u64 = 10_000;
+/// **H215 (vlastník 10. 12. 18:59, 11. 12. 09:10):** odpočet ďalšieho dielu – pevne 10 s.
+pub const ODPOCET_MS: u64 = 10_000;
+
+/// **H215:** odpočet ďalšieho dielu (Seriály: Inteligentne).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OdpocetOsd {
+    /// ešte nezačal (pred záverečnými titulkami či posledných 10 s)
+    Caka,
+    /// beží – OSD ukazuje „Ďalší diel o N s“
+    Bezi,
+    /// zrušený tlačidlom Späť (alebo Stop) – do konca dielu už nie
+    Zruseny,
+    /// dobehol (príkaz Ďalší diel odišiel)
+    Hotovy,
+}
 /// Krytie panelu nad videom v tmavej téme (235 z 255): film presvitá len jemne a text má kontrast nad bielym aj
 /// čiernym obrazom. Svetlé témy majú panel plný – sivý text by nad tmavým filmom kontrast stratil.
 fn krytie_panelu(t: &orchidea_vzhlad::tema::Tema) -> f32 {
@@ -145,6 +160,8 @@ pub struct UdajeOsd {
     /// úseky plánu (úvod, zhrnutie …) – Preskočiť
     pub useky: Vec<Usek>,
     pub dalsi_diel: bool,
+    /// **H215:** ďalší diel sám po odpočte 10 s na konci dielu (Seriály: Inteligentne)
+    pub dalsi_automaticky: bool,
     pub zvuk: Vec<StopaZvukuOsd>,
     /// index v `zvuk`
     pub zvuk_vybrany: Option<usize>,
@@ -180,6 +197,7 @@ impl UdajeOsd {
             poloha_ms: plan.pokracovat_ms.unwrap_or(0),
             useky: plan.useky.clone(),
             dalsi_diel: plan.dalsia_polozka.is_some(),
+            dalsi_automaticky: false,
             zvuk,
             zvuk_vybrany,
             titulky: plan
@@ -250,6 +268,8 @@ pub struct OsdS3 {
     useky: Vec<Usek>,
     kapitoly: Vec<KapitolaOsd>,
     dalsi: bool,
+    /// **H215:** odpočet ďalšieho dielu – `None` = vypnutý (Seriály: Vypnuté alebo bez ďalšieho dielu)
+    odpocet: Option<OdpocetOsd>,
     poloha_ms: u64,
     dlzka_ms: u64,
     pauza: bool,
@@ -364,6 +384,7 @@ impl OsdS3 {
                 k
             },
             dalsi: u.dalsi_diel,
+            odpocet: (u.dalsi_diel && u.dalsi_automaticky).then_some(OdpocetOsd::Caka),
             poloha_ms: u.poloha_ms,
             dlzka_ms: u.dlzka_ms,
             pauza: false,
@@ -383,6 +404,72 @@ impl OsdS3 {
 
     pub fn viditelne(&self) -> bool {
         self.viditelne
+    }
+
+    /// **H215:** stav odpočtu ďalšieho dielu (`None` = vypnutý).
+    pub fn odpocet(&self) -> Option<OdpocetOsd> {
+        self.odpocet
+    }
+
+    /// **H215:** zruší bežiaci (alebo čakajúci) odpočet – Stop či Domov počas dielu; ďalší diel potom sám nepôjde.
+    pub fn zrus_odpocet(&mut self) {
+        if matches!(self.odpocet, Some(OdpocetOsd::Caka | OdpocetOsd::Bezi)) {
+            self.odpocet = Some(OdpocetOsd::Zruseny);
+        }
+    }
+
+    /// **H215:** poloha (ms), od ktorej beží odpočet: začiatok záverečných titulkov (úsek plánu), najneskôr 10 s pred
+    /// koncom; bez dĺžky `None`. Nález H221 N2: úsek záverečných titulkov v prvých dvoch tretinách dielu (zle označený
+    /// na serveri) sa neberie – inak by odpočet začal uprostred dielu.
+    fn zaciatok_odpoctu(&self) -> Option<u64> {
+        if self.dlzka_ms == 0 {
+            return None;
+        }
+        let koniec = self.dlzka_ms.saturating_sub(ODPOCET_MS);
+        let najskor = self.dlzka_ms / 3 * 2;
+        let zaver = self
+            .useky
+            .iter()
+            .filter(|u| u.druh == DruhUseku::Zaver && u.od_ms >= najskor)
+            .map(|u| u.od_ms)
+            .min();
+        Some(zaver.map_or(koniec, |z| z.min(koniec)))
+    }
+
+    /// **H215:** zostávajúce sekundy odpočtu (zaokrúhlené nahor), kým beží.
+    pub fn odpocet_s(&self) -> Option<u64> {
+        if self.odpocet != Some(OdpocetOsd::Bezi) {
+            return None;
+        }
+        let ciel = self.zaciatok_odpoctu()? + ODPOCET_MS;
+        Some(ciel.saturating_sub(self.poloha_ms).div_ceil(1000))
+    }
+
+    /// **H215:** odpočet podľa polohy: začne (OSD sa ukáže so zameraním na Ďalší diel), dobehne (príkaz Ďalší diel),
+    /// po posune pred začiatok čaká znova. `None` = nič sa nemení.
+    fn krok_odpoctu(&mut self) -> Option<OdozvaOsd> {
+        let stav = self.odpocet?;
+        let zaciatok = self.zaciatok_odpoctu()?;
+        match stav {
+            OdpocetOsd::Caka if self.poloha_ms >= zaciatok && self.poloha_ms < zaciatok + ODPOCET_MS => {
+                self.odpocet = Some(OdpocetOsd::Bezi);
+                // skryté OSD sa ukáže (oblasť pozadia); už viditeľné (aj so zoznamom stôp) – celá rovina
+                let o = self.zobraz(ZonaOsd::Tlacidla).or_else(Self::cela);
+                self.zona = ZonaOsd::Tlacidla;
+                self.tlacidlo = TlacidloOsd::DalsiDiel;
+                self.ciel_ms = None;
+                Some(OdozvaOsd { prikaz: None, prekresli: o })
+            }
+            OdpocetOsd::Bezi if self.poloha_ms < zaciatok => {
+                self.odpocet = Some(OdpocetOsd::Caka);
+                Some(OdozvaOsd { prikaz: None, prekresli: Some(self.oblast_panelu()) })
+            }
+            OdpocetOsd::Bezi if self.poloha_ms >= zaciatok + ODPOCET_MS => {
+                self.odpocet = Some(OdpocetOsd::Hotovy);
+                Some(OdozvaOsd { prikaz: Some(PrikazOsd::DalsiDiel), prekresli: Some(self.oblast_panelu()) })
+            }
+            _ => None,
+        }
     }
 
     /// **H193:** stopy titulkov v ponuke (automatika titulkov po zmene zvuku v prehrávači).
@@ -566,10 +653,17 @@ impl OsdS3 {
             return h;
         }
         let m = Kreslic::novy(1.0, 1.0, 1.0, 0);
-        let text = kluce
+        let mut text = kluce
             .iter()
             .flat_map(|kl| Jazyk::VSETKY.map(|j| m.sirka(texty::text(j, kl), st.text)))
             .fold(0.0, f32::max);
+        // H215: tlačidlo s odpočtom („Ďalší diel o 10 s“)
+        if tl == TlacidloOsd::DalsiDiel && self.odpocet.is_some() {
+            text = Jazyk::VSETKY
+                .map(|j| m.sirka(&texty::text_s(j, "s3.osd.dalsi_diel_o", &[("s", "10")]), st.text))
+                .into_iter()
+                .fold(text, f32::max);
+        }
         st.rozmer(24.0) + h * 0.45 + st.rozmer(12.0) + text + st.rozmer(28.0)
     }
 
@@ -760,7 +854,10 @@ impl OsdS3 {
         match u {
             UdalostOsd::Cas(t) => {
                 self.cas_ms = t;
-                let caka = self.pauza || self.ciel_ms.is_some() || self.je_zoznam();
+                let caka = self.pauza
+                    || self.ciel_ms.is_some()
+                    || self.je_zoznam()
+                    || self.odpocet == Some(OdpocetOsd::Bezi);
                 if self.viditelne && !caka && t.saturating_sub(self.aktivita_ms) >= SKRYTIE_MS {
                     return OdozvaOsd { prikaz: None, prekresli: self.skry() };
                 }
@@ -771,11 +868,21 @@ impl OsdS3 {
                 let sekunda_pred = (self.poloha_ms / 1000, self.dlzka_ms / 1000);
                 let pauza_pred = self.pauza;
                 let kapitoly_pred = (self.aktualna_kapitola(), self.dlzka_ms >= 3_600_000);
+                // H215: sekunda odpočtu pred zmenou polohy (tlačidlo Ďalší diel sa prekreslí pri každej novej)
+                let odpocet_pred = self.odpocet_s();
                 self.poloha_ms = poloha_ms;
                 self.dlzka_ms = dlzka_ms;
                 self.pauza = pauza;
+                // H215: odpočet ďalšieho dielu (začiatok, koniec, posun späť)
+                if let Some(o) = self.krok_odpoctu() {
+                    return o;
+                }
                 if !self.viditelne {
                     return OdozvaOsd::default();
+                }
+                // H215: iná sekunda odpočtu – tlačidlo Ďalší diel (text) v paneli
+                if self.odpocet_s() != odpocet_pred && !self.je_zoznam() {
+                    return OdozvaOsd { prikaz: None, prekresli: Some(self.oblast_panelu()) };
                 }
                 if self.je_zoznam() {
                     // H87: v otvorenom zozname kapitol ide plný kruh s polohou filmu a zápis času s dĺžkou – len
@@ -812,6 +919,10 @@ impl OsdS3 {
 
     fn kluc(&mut self, k: Kluc) -> OdozvaOsd {
         let panel = Some(self.oblast_panelu());
+        // H215: Späť počas odpočtu ho zruší (OSD sa potom skryje ako inak); OK na Ďalší diel = hneď
+        if k == Kluc::Spat && self.odpocet == Some(OdpocetOsd::Bezi) {
+            self.odpocet = Some(OdpocetOsd::Zruseny);
+        }
         if !self.viditelne {
             return match k {
                 Kluc::Spat => OdozvaOsd { prikaz: Some(PrikazOsd::Koniec), prekresli: None },
@@ -918,7 +1029,12 @@ impl OsdS3 {
                             TlacidloOsd::Preskocit => {
                                 self.usek_na_preskocenie().and_then(|u| u.do_ms).map(PrikazOsd::Posun)
                             }
-                            TlacidloOsd::DalsiDiel => Some(PrikazOsd::DalsiDiel),
+                            TlacidloOsd::DalsiDiel => {
+                                if self.odpocet.is_some() {
+                                    self.odpocet = Some(OdpocetOsd::Hotovy);
+                                }
+                                Some(PrikazOsd::DalsiDiel)
+                            }
                             TlacidloOsd::Spat10 => Some(PrikazOsd::Posun(self.posun_o(false))),
                             TlacidloOsd::Dopredu10 => Some(PrikazOsd::Posun(self.posun_o(true))),
                             TlacidloOsd::PrehratPauza => Some(PrikazOsd::PauzaPrepni),
@@ -1164,7 +1280,11 @@ impl OsdS3 {
                 };
                 match kluc.filter(|_| !ro.text_len_vlavo || vlavo(tl)) {
                     Some(kl) => {
-                        let p = texty::text(j, kl).to_string();
+                        // H215: počas odpočtu „Ďalší diel o N s“
+                        let p = match self.odpocet_s().filter(|_| tl == TlacidloOsd::DalsiDiel) {
+                            Some(n) => texty::text_s(j, "s3.osd.dalsi_diel_o", &[("s", &n.to_string())]),
+                            None => texty::text(j, kl).to_string(),
+                        };
                         (tl, r(24.0) + s_ikony + r(12.0) + k.sirka(&p, st.text) + r(28.0), Some(p))
                     }
                     None => (tl, h, None),

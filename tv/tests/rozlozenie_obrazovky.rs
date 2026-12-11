@@ -882,6 +882,7 @@ fn obrazovky_h170(st: StupnicaTv) -> Vec<(&'static str, Kreslenie)> {
                 prepojena: Some(true),
             }],
             tematicke: None,
+            ..Default::default()
         },
     );
     v.push(("nastavenia S3", Box::new(move |m, j| ns.kresli(&vz(j), m))));

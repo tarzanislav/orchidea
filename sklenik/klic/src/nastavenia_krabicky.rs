@@ -21,6 +21,10 @@
 //! - **H193 – Inteligentný výber** jazyka zvuku a titulkov (`vyber_zvuku`, `vyber_titulkov`: `inteligentny` alebo
 //!   `server`, v tom istom slote ako poradie): predvolený; `server` = voľba v nastaveniach S3 (pôvodný, vypnuté,
 //!   konkrétny jazyk – predvoľby stôp servera). Nastavenia S3 na TV ho menia tiež ([`uloz_vyber_jazyka`]).
+//! - **H215 – voľby S3** (`s3_verzia`, `s3_serialy`, `s3_domov_riadky` v slote `DOMOV/s3volby`): verzia filmu
+//!   (Inteligentná, FHD, HD, 4K), seriály (Inteligentne – ďalší diel sám a pamäť zvuku a titulkov seriálu, alebo
+//!   Vypnuté) a riadky Domova S3 (poradie, `!` = vypnutý). Neuložené = Inteligentné, Domov ako server. Nastavenia S3
+//!   na TV ich menia ([`uloz_volby_s3`]); proces Domova ich drží v pamäti ([`volby_s3_domova`]).
 //! - **Skryté skupiny IPTV** (slot `IPTV/skryte`) – H83: vlákno IPTV ich vynechá zo zoznamu kategórií pre
 //!   obrazovku ([`crate::iptv::skry_skupiny`]); stanice ostávajú (indexy staníc obrazovky C sú pozície v zozname).
 //! - **Wi-Fi** platí od ďalšieho štartu (KLÍČ číta `SKLENIK.TXT` pri štarte); odpoveď upozorní, že spojenie sa
@@ -52,6 +56,11 @@ pub const SUBOR_NASTAVENIA: &str = "SKLENIK.TXT";
 const SLOT_SKRYTE: &str = "skryte";
 /// Slot poradia jazykov v nastaveniach Domova (`DOMOV/jazyky-1`, `-2`).
 const SLOT_JAZYKY: &str = "jazyky";
+/// **H215:** slot volieb S3 v nastaveniach Domova (`DOMOV/s3volby-1`, `-2`).
+const SLOT_VOLBY_S3: &str = "s3volby";
+/// **H215:** najviac riadkov Domova S3 vo voľbe a najdlhšie id bloku (znaky).
+const NAJVIAC_RIADKOV_DOMOVA: usize = 32;
+const NAJDLHSIE_ID_RIADKU: usize = 120;
 /// Predvolené poradie jazykov zvuku aj titulkov (vlastník 7. 12. 2026): cs → sk → en → pôvodný.
 pub const PREDVOLENE_JAZYKY: [&str; 4] = ["cs", "sk", "en", POVODNY];
 /// Kód „pôvodný jazyk“ v poradí.
@@ -65,8 +74,11 @@ const NAJDLHSIA_SKUPINA: usize = 100;
 const NAJVIAC_NASTAVENIE: u64 = 64 << 10;
 
 /// Ids polí, ktoré patria týmto sekciám (nie API tokenom).
-pub const POLIA: [&str; 22] = [
+pub const POLIA: [&str; 25] = [
     "s3_adresa",
+    "s3_verzia",
+    "s3_serialy",
+    "s3_domov_riadky",
     "iptv_adresa",
     "iptv_meno",
     "iptv_heslo",
@@ -488,6 +500,133 @@ pub fn zabudni_poradie_jazykov() {
     *PORADIE_DOMOVA.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// **H215 (vlastník 10. 12. 18:59, 11. 12. 09:10):** voľby S3 – verzia filmu, seriály a riadky Domova S3; `None` =
+/// neuložené (predvolené inteligentné, Domov v poradí servera).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VolbyS3 {
+    pub verzia: Option<orchidea_tv::s3::VolbaVerzie>,
+    pub serialy: Option<orchidea_tv::s3::VolbaSerialov>,
+    /// poradie riadkov Domova S3 (id bloku, zapnutý)
+    pub domov_riadky: Option<Vec<(String, bool)>>,
+}
+
+impl VolbyS3 {
+    /// Verzia filmu (neuložená = Inteligentná).
+    pub fn verzia(&self) -> orchidea_tv::s3::VolbaVerzie {
+        self.verzia.unwrap_or_default()
+    }
+
+    /// Seriály (neuložené = Inteligentne).
+    pub fn serialy(&self) -> orchidea_tv::s3::VolbaSerialov {
+        self.serialy.unwrap_or_default()
+    }
+
+    /// Riadky Domova S3 (neuložené = prázdne – poradie servera).
+    pub fn riadky(&self) -> Vec<(String, bool)> {
+        self.domov_riadky.clone().unwrap_or_default()
+    }
+
+    fn text(&self) -> String {
+        let mut t = String::from("# ORCHIDEA – voľby S3 (H215)\n");
+        if let Some(v) = self.verzia {
+            t += &format!("s3_verzia={}\n", v.kod());
+        }
+        if let Some(v) = self.serialy {
+            t += &format!("s3_serialy={}\n", v.kod());
+        }
+        if let Some(r) = &self.domov_riadky {
+            t += &format!("s3_domov_riadky={}\n", text_riadkov_domova(r));
+        }
+        t
+    }
+
+    fn z_textu(t: &str) -> VolbyS3 {
+        let mut v = VolbyS3::default();
+        for r in t.lines().map(str::trim).filter(|r| !r.starts_with('#')) {
+            match r.split_once('=') {
+                Some(("s3_verzia", x)) => v.verzia = orchidea_tv::s3::VolbaVerzie::z_kodu(x),
+                Some(("s3_serialy", x)) => v.serialy = orchidea_tv::s3::VolbaSerialov::z_kodu(x),
+                Some(("s3_domov_riadky", x)) => v.domov_riadky = rozober_riadky_domova(x),
+                _ => {}
+            }
+        }
+        v
+    }
+}
+
+/// **H215:** riadky Domova S3 ako text: id oddelené čiarkou, vypnutý s `!` na začiatku.
+pub fn text_riadkov_domova(r: &[(String, bool)]) -> String {
+    r.iter().map(|(id, zap)| if *zap { id.clone() } else { format!("!{id}") }).collect::<Vec<_>>().join(",")
+}
+
+/// **H215:** riadky Domova S3 z textu (`pokracovat,!novinky` – čiarky, bodkočiarky alebo riadky); id bez medzier
+/// a riadiacich znakov, bez opakovania; zlý tvar = `None`. Prázdny text = prázdny zoznam (poradie servera).
+pub fn rozober_riadky_domova(t: &str) -> Option<Vec<(String, bool)>> {
+    let mut v: Vec<(String, bool)> = Vec::new();
+    for c in t.split([',', ';', '\n', '\r']).map(str::trim).filter(|c| !c.is_empty()) {
+        let (id, zap) = match c.strip_prefix('!') {
+            Some(id) => (id.trim(), false),
+            None => (c, true),
+        };
+        if id.is_empty()
+            || id.chars().count() > NAJDLHSIE_ID_RIADKU
+            || id.chars().any(|z| z.is_whitespace() || z.is_control())
+        {
+            return None;
+        }
+        if !v.iter().any(|(x, _)| x == id) {
+            v.push((id.to_string(), zap));
+        }
+    }
+    (v.len() <= NAJVIAC_RIADKOV_DOMOVA).then_some(v)
+}
+
+/// **H215:** voľby S3 z nastavení Domova (`DOMOV/s3volby`); karta nedostupná alebo nič uložené = predvolené.
+pub fn volby_s3<M: MiestoS3>(m: &M) -> VolbyS3 {
+    m.otvor()
+        .and_then(|o| citaj_slot(o.priecinok(), SLOT_VOLBY_S3))
+        .ok()
+        .flatten()
+        .map(|b| VolbyS3::z_textu(&String::from_utf8_lossy(&b)))
+        .unwrap_or_default()
+}
+
+/// **H215:** voľby S3 procesu Domova – prečítajú sa raz a držia v pamäti, kým ich [`zabudni_volby_s3`] nezahodí
+/// (uloženie z TV, telefónu alebo PC). Bez karty predvolené.
+pub fn volby_s3_domova() -> VolbyS3 {
+    let mut v = VOLBY_S3.lock().unwrap_or_else(|e| e.into_inner());
+    v.get_or_insert_with(|| crate::pocasie_domova::karta().map(|k| volby_s3(&k)).unwrap_or_default()).clone()
+}
+
+/// H215: voľby S3 v pamäti procesu ([`volby_s3_domova`]).
+static VOLBY_S3: std::sync::Mutex<Option<VolbyS3>> = std::sync::Mutex::new(None);
+
+/// **H215:** zahodí voľby S3 z pamäte – ďalšie použitie ich prečíta z karty.
+pub fn zabudni_volby_s3() {
+    *VOLBY_S3.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// **H215:** zmení voľby S3 na karte (`zmena` dostane uložené) a nové dá do pamäte procesu (aj keď karta zlyhá –
+/// platí aspoň do reštartu). Vráti nové voľby.
+pub fn uloz_volby_s3<M: MiestoS3>(
+    m: Option<&M>,
+    zmena: impl FnOnce(&mut VolbyS3),
+) -> (VolbyS3, io::Result<()>) {
+    let mut v = match m {
+        Some(m) => volby_s3(m),
+        None => volby_s3_domova(),
+    };
+    zmena(&mut v);
+    let r = match m {
+        Some(m) => {
+            m.otvor().and_then(|o| zapis_slot(o.priecinok(), SLOT_VOLBY_S3, v.text().as_bytes())).map(|_| ())
+        }
+        None => Err(io::Error::other("karta nedostupná")),
+    };
+    *VOLBY_S3.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
+    (v, r)
+}
+
 /// Skryté skupiny IPTV z textu („Šport, Deti“ alebo po riadkoch).
 pub fn rozober_skupiny(t: &str) -> Option<Vec<String>> {
     let mut v: Vec<String> = Vec::new();
@@ -594,6 +733,8 @@ pub(crate) struct Plan {
     zbierka: Option<(Option<Zbierka>, StavPola)>,
     /// `Some(None)` = predvolené (odobrať)
     jazyky: Option<Option<PoradieJazykov>>,
+    /// **H215:** nové voľby S3 (celé – uložené doplnené zadanými poliami)
+    volby_s3: Option<VolbyS3>,
     wifi: Option<(String, [u8; 32])>,
     /// H89: nové nastavenia šetriča (celé – uložené doplnené zadanými poliami)
     setric: Option<orchidea_tv::nastavenia::NastaveniaSetrica>,
@@ -643,6 +784,8 @@ impl DalsieNastavenia {
             .map(|z| z.len())
             .unwrap_or(0);
         let jazyky = poradie_jazykov(&m.domov);
+        // H215: voľby S3 (verzia filmu, seriály, riadky Domova)
+        let volby_s3 = volby_s3(&m.domov);
         let nastavenie = citaj_nastavenie(&m.koren)
             .map(|t| sklenik_karta::NastavenieZariadenia::z_textu(&t).0)
             .unwrap_or_default();
@@ -663,21 +806,69 @@ impl DalsieNastavenia {
                     "Adresa domáceho servera S3. Spárovanie kódom prebehne potom na televízore (S3 ukáže kód).",
                     "Address of the home S3 server. Pairing with a code then happens on the TV (S3 shows the code).",
                 ),
-                polia: vec![pole(
-                    "s3_adresa",
-                    t3(j, "Adresa serveru", "Adresa servera", "Server address"),
-                    format!(
-                        "{} {prazdne}",
-                        t3(
-                            j,
-                            "Např. 192.168.1.10:8096 (http:// netřeba). Jiný server = nové spárování.",
-                            "Napr. 192.168.1.10:8096 (http:// netreba). Iný server = nové spárovanie.",
-                            "E.g. 192.168.1.10:8096 (http:// optional). Another server = new pairing.",
-                        )
+                polia: vec![
+                    pole(
+                        "s3_adresa",
+                        t3(j, "Adresa serveru", "Adresa servera", "Server address"),
+                        format!(
+                            "{} {prazdne}",
+                            t3(
+                                j,
+                                "Např. 192.168.1.10:8096 (http:// netřeba). Jiný server = nové spárování.",
+                                "Napr. 192.168.1.10:8096 (http:// netreba). Iný server = nové spárovanie.",
+                                "E.g. 192.168.1.10:8096 (http:// optional). Another server = new pairing.",
+                            )
+                        ),
+                        DruhPola::Adresa,
+                        s3.is_some(),
                     ),
-                    DruhPola::Adresa,
-                    s3.is_some(),
-                )],
+                    // H215: verzia filmu, seriály, riadky Domova S3 (predvolene inteligentne)
+                    PoleApi {
+                        maska: Some(volby_s3.verzia().kod().to_string()),
+                        ..pole(
+                            "s3_verzia",
+                            t3(j, "Verze filmu", "Verzia filmu", "Film version"),
+                            t3(
+                                j,
+                                "inteligentna (výchozí: dabing CZ, SK, pak FHD, HD, nižší, 4K), fhd, hd nebo 4k.",
+                                "inteligentna (predvolené: dabing CZ, SK, potom FHD, HD, nižšia, 4K), fhd, hd alebo 4k.",
+                                "inteligentna (default: CZ, SK dub, then FHD, HD, lower, 4K), fhd, hd or 4k.",
+                            ),
+                            DruhPola::Text,
+                            volby_s3.verzia.is_some(),
+                        )
+                    },
+                    PoleApi {
+                        maska: Some(volby_s3.serialy().kod().to_string()),
+                        ..pole(
+                            "s3_serialy",
+                            t3(j, "Seriály", "Seriály", "Series"),
+                            t3(
+                                j,
+                                "inteligentne (výchozí: další díl sám po 10 s, zvuk a titulky jako minule) nebo vypnute.",
+                                "inteligentne (predvolené: ďalší diel sám po 10 s, zvuk a titulky ako minule) alebo vypnute.",
+                                "inteligentne (default: next episode after 10 s, audio and subtitles as last time) or vypnute.",
+                            ),
+                            DruhPola::Text,
+                            volby_s3.serialy.is_some(),
+                        )
+                    },
+                    PoleApi {
+                        maska: volby_s3.domov_riadky.as_deref().map(text_riadkov_domova),
+                        ..pole(
+                            "s3_domov_riadky",
+                            t3(j, "Řádky Domova S3", "Riadky Domova S3", "S3 Home rows"),
+                            t3(
+                                j,
+                                "Id řádků v pořadí, čárkou; ! = vypnutý (např. continue,!recent). Prázdné = jako server.",
+                                "Id riadkov v poradí, čiarkou; ! = vypnutý (napr. continue,!recent). Prázdne = ako server.",
+                                "Row ids in order, comma separated; ! = off (e.g. continue,!recent). Empty = as server.",
+                            ),
+                            DruhPola::Text,
+                            volby_s3.domov_riadky.is_some(),
+                        )
+                    },
+                ],
             },
             SekciaApi {
                 id: "iptv",
@@ -970,6 +1161,29 @@ impl DalsieNastavenia {
             j.ulozene = true;
             p.jazyky = Some(Some(j));
         }
+        // H215: voľby S3 – verzia filmu, seriály, riadky Domova S3
+        if ["s3_verzia", "s3_serialy", "s3_domov_riadky"].iter().any(|id| z.hodnota(id).is_some()) {
+            let mut v = volby_s3(&m.domov);
+            if let Some(t) = z.hodnota("s3_verzia") {
+                match orchidea_tv::s3::VolbaVerzie::z_kodu(t) {
+                    Some(x) => v.verzia = Some(x),
+                    None => e.push(chyba("s3_verzia", StavPola::ZlyTvar)),
+                }
+            }
+            if let Some(t) = z.hodnota("s3_serialy") {
+                match orchidea_tv::s3::VolbaSerialov::z_kodu(t) {
+                    Some(x) => v.serialy = Some(x),
+                    None => e.push(chyba("s3_serialy", StavPola::ZlyTvar)),
+                }
+            }
+            if let Some(t) = z.hodnota("s3_domov_riadky") {
+                match rozober_riadky_domova(t) {
+                    Some(x) => v.domov_riadky = Some(x),
+                    None => e.push(chyba("s3_domov_riadky", StavPola::ZlyTvar)),
+                }
+            }
+            p.volby_s3 = Some(v);
+        }
         // Wi-Fi: názov siete a heslo → kľúč WPA (heslo sa nikam neukladá)
         if z.hodnota("wifi").is_some() || z.hodnota("wifi_heslo").is_some() {
             let ulozena = citaj_nastavenie(&m.koren)
@@ -1117,6 +1331,21 @@ impl DalsieNastavenia {
             });
             let ok = if j.is_some() { StavPola::UlozeneBezOverenia } else { StavPola::Odobrate };
             v.push(chyba("jazyky", vysledok(r, ok)));
+        }
+        // H215: voľby S3 na kartu; proces Domova ich prečíta znova
+        if let Some(x) = p.volby_s3 {
+            let r =
+                m.domov.otvor().and_then(|o| zapis_slot(o.priecinok(), SLOT_VOLBY_S3, x.text().as_bytes()));
+            if r.is_ok() {
+                zabudni_volby_s3();
+                println!(
+                    "TV nastavenia: S3 verzia {}, seriály {}, riadky Domova {} (z telefónu alebo PC)",
+                    x.verzia().kod(),
+                    x.serialy().kod(),
+                    x.domov_riadky.as_ref().map_or(0, Vec::len)
+                );
+            }
+            v.push(chyba("s3_volby", vysledok(r.map(|_| ()), StavPola::UlozeneBezOverenia)));
         }
         if let Some((s, psk)) = p.wifi {
             let r = citaj_nastavenie(&m.koren).and_then(|t| {
@@ -1708,6 +1937,69 @@ pub(crate) mod skusky {
 
     /// **GET ponúkne polia** (id ako Zapisovač H69), heslá len maskou; **POST uloží** S3, IPTV, počasie, doplnok,
     /// jazyky, Wi-Fi; zlý tvar a odmietnutie = nič sa neuloží.
+    /// **H215 (vlastník 11. 12. 09:10 – tri kľúče):** voľby S3 v slote Domova (`s3_verzia`, `s3_serialy`,
+    /// `s3_domov_riadky`) – neuložené = inteligentné; rozbor riadkov Domova (`!` = vypnutý, zlé id = zlý tvar);
+    /// `/api/nastavenia` ich ukáže v sekcii S3 a uloží; uloženie z TV zmení len svoju voľbu.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h215_volby_s3_v_slote_a_api() {
+        use orchidea_tv::s3::{VolbaSerialov, VolbaVerzie};
+        let v = VolbyS3::default();
+        assert_eq!(
+            (v.verzia(), v.serialy(), v.riadky()),
+            (VolbaVerzie::Inteligentna, VolbaSerialov::Inteligentne, vec![])
+        );
+        assert!(!v.text().contains("s3_"), "neuložené sa nepíše");
+        assert_eq!(
+            rozober_riadky_domova(" pokracovat, !novinky;orchidea:dalsi-diel,pokracovat "),
+            Some(vec![
+                ("pokracovat".into(), true),
+                ("novinky".into(), false),
+                ("orchidea:dalsi-diel".into(), true)
+            ])
+        );
+        assert_eq!(rozober_riadky_domova(""), Some(vec![]));
+        assert_eq!(rozober_riadky_domova("dva slova"), None);
+        assert_eq!(rozober_riadky_domova("!"), None);
+        let t = "s3_verzia=FHD\ns3_serialy=vypnute\ns3_domov_riadky=a,!b\n";
+        let q = VolbyS3::z_textu(t);
+        assert_eq!(
+            (q.verzia, q.serialy, q.domov_riadky.clone()),
+            (
+                Some(VolbaVerzie::Fhd),
+                Some(VolbaSerialov::Vypnute),
+                Some(vec![("a".into(), true), ("b".into(), false)])
+            )
+        );
+        assert_eq!(VolbyS3::z_textu(&q.text()), q);
+        // API: polia v sekcii S3, maska = terajšia voľba; uloženie
+        let d = docasny("h215volby");
+        let mut n = dalsie(&d, Arc::new(Mutex::new(Vec::new())));
+        let polia: Vec<PoleApi> = n.sekcie(Jazyk::Sk).into_iter().flat_map(|s| s.polia).collect();
+        let pole = |id: &str| polia.iter().find(|p| p.id == id).cloned().unwrap();
+        assert_eq!(pole("s3_verzia").maska.as_deref(), Some("inteligentna"));
+        assert_eq!(pole("s3_serialy").maska.as_deref(), Some("inteligentne"));
+        assert_eq!(pole("s3_domov_riadky").maska, None);
+        let e = n.uloz(&ziadost(&[("s3_verzia", "8k"), ("s3_domov_riadky", "a b")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("s3_verzia", StavPola::ZlyTvar), ("s3_domov_riadky", StavPola::ZlyTvar)]);
+        n.uloz(&ziadost(&[("s3_verzia", "4k"), ("s3_domov_riadky", "x,!y")], &[])).unwrap();
+        let ulozene = volby_s3(&crate::s3::Priecinok(d.join("DOMOV")));
+        assert_eq!(ulozene.verzia, Some(VolbaVerzie::Uhd));
+        assert_eq!(ulozene.serialy, None, "nezadané ostáva");
+        assert_eq!(ulozene.riadky(), vec![("x".to_string(), true), ("y".to_string(), false)]);
+        let polia: Vec<PoleApi> = n.sekcie(Jazyk::Sk).into_iter().flat_map(|s| s.polia).collect();
+        let maska = |id: &str| polia.iter().find(|p| p.id == id).and_then(|p| p.maska.clone());
+        assert_eq!(maska("s3_domov_riadky").as_deref(), Some("x,!y"));
+        // uloženie z TV: len svoja voľba, ostatné ostávajú
+        let m = crate::s3::Priecinok(d.join("DOMOV"));
+        let (v, r) = uloz_volby_s3(Some(&m), |v| v.serialy = Some(VolbaSerialov::Vypnute));
+        r.unwrap();
+        assert_eq!((v.verzia, v.serialy), (Some(VolbaVerzie::Uhd), Some(VolbaSerialov::Vypnute)));
+        assert_eq!(volby_s3(&m), v);
+        zabudni_volby_s3();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// **H193:** voľba „Inteligentný výber“ – rozbor textu, slot (neuložená = predvolená zapnutá; poradie ostáva)
     /// a uloženie z nastavení S3 na TV.
     #[test]
@@ -1842,6 +2134,8 @@ pub(crate) mod skusky {
                         && !id.starts_with("setric_")
                         && **id != "vzhlad_obdobia"
                         && **id != "okraje_tv"
+                        // H215: voľby S3 sa tu nezadávajú (h215_volby_s3_v_slote_a_api)
+                        && (!id.starts_with("s3_") || **id == "s3_adresa")
                 })
                 .all(|id| pole(id).zadane),
             "všetko zadané"

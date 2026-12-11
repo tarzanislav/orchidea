@@ -172,6 +172,10 @@ const SIET: &str = "siet";
 const PROFIL: &str = "profil";
 /// R445: veľkosť titulkov (voľba televízora)
 const TITULKY: &str = "titulky";
+/// **H215:** pamäť zvuku a titulkov seriálov (jazyky podľa id seriálu – [`PamatSerialu`])
+const SERIALY: &str = "serialy";
+/// H215: najviac seriálov v pamäti (najstarší vypadne)
+const NAJVIAC_SERIALOV: usize = 64;
 /// Posledná zadaná adresa, s ktorou sa spojenie nepodarilo (A 3. 12. 2026) – po štarte Domova sa skúsi znova
 /// ([`skuska_spojenia`]); vlastník ju nemusí písať znova.
 const NEOVERENA: &str = "server-neovereny";
@@ -1352,6 +1356,130 @@ fn uloz_velkost_titulkov(priecinok: &Path, v: orchidea_tv::s3::VelkostTitulkov) 
     zapis_slot(priecinok, TITULKY, format!("v1 {i}").as_bytes()).map(|_| ())
 }
 
+/// **H215:** zmena volieb S3 z Nastavení S3 na TV.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ZmenaVolbyS3 {
+    Verzia(orchidea_tv::s3::VolbaVerzie),
+    Serialy(orchidea_tv::s3::VolbaSerialov),
+    RiadkyDomova(Vec<(String, bool)>),
+}
+
+/// **H215:** voľby S3 procesu Domova (karta, pamäť procesu); v skúškach predvolené (inteligentné) – skúšky sa
+/// navzájom neovplyvnia.
+pub(crate) fn volby_s3_procesu() -> crate::nastavenia_krabicky::VolbyS3 {
+    if cfg!(test) { Default::default() } else { crate::nastavenia_krabicky::volby_s3_domova() }
+}
+
+/// **H215 (vlastník 10. 12. 18:59, bod 5):** zvuk a titulky, ktoré používateľ v diele seriálu zmenil – len jazyky
+/// (bez mien a id stôp), na karte podľa id seriálu (slot [`SERIALY`]); platia pre ďalšie diely toho seriálu, kým je
+/// v Nastaveniach S3 „Seriály: Inteligentne“.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PamatSerialu {
+    /// jazyk zvuku (ISO 639-1); `None` = nezmenený
+    zvuk: Option<String>,
+    /// titulky: `None` = nezmenené, `Some(None)` = vypnuté, `Some(Some((jazyk, vynútené)))`
+    titulky: Option<Option<(String, bool)>>,
+}
+
+impl PamatSerialu {
+    fn riadok(&self, id: &str) -> String {
+        let t = match &self.titulky {
+            None => "-".to_string(),
+            Some(None) => "0".to_string(),
+            Some(Some((j, v))) => format!("{j}{}", if *v { "!" } else { "" }),
+        };
+        format!("v1 {id} {} {t}", self.zvuk.as_deref().unwrap_or("-"))
+    }
+
+    fn z_riadku(r: &str) -> Option<(String, PamatSerialu)> {
+        let [v, id, z, t] = r.split_whitespace().collect::<Vec<_>>()[..] else { return None };
+        if v != "v1" {
+            return None;
+        }
+        let jazyk =
+            |x: &str| (x.len() <= 8 && x.chars().all(|c| c.is_ascii_alphabetic())).then(|| x.to_string());
+        let zvuk = if z == "-" { None } else { Some(jazyk(z)?) };
+        let titulky = match t {
+            "-" => None,
+            "0" => Some(None),
+            t => {
+                let (j, v) = t.strip_suffix('!').map_or((t, false), |j| (j, true));
+                Some(Some((jazyk(j)?, v)))
+            }
+        };
+        Some((id.to_string(), PamatSerialu { zvuk, titulky }))
+    }
+}
+
+/// H215: pamäť seriálov z karty (riadky v poradí, najnovší na konci).
+fn pamat_serialov(priecinok: &Path) -> Vec<(String, PamatSerialu)> {
+    let Ok(Some(b)) = citaj_slot(priecinok, SERIALY) else { return Vec::new() };
+    String::from_utf8_lossy(&b).lines().filter_map(PamatSerialu::z_riadku).collect()
+}
+
+/// H215: zapamätá zmenu zvuku či titulkov dielu seriálu `id` (doplní predošlú pamäť seriálu); id bez medzier, najviac
+/// [`NAJVIAC_SERIALOV`] seriálov.
+fn uloz_pamat_serialu(priecinok: &Path, id: &str, zmena: &PamatSerialu) -> io::Result<()> {
+    if id.is_empty() || id.len() > 200 || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "id seriálu"));
+    }
+    let mut v = pamat_serialov(priecinok);
+    let mut p = v.iter().position(|(x, _)| x == id).map(|i| v.remove(i).1).unwrap_or_default();
+    if zmena.zvuk.is_some() {
+        p.zvuk.clone_from(&zmena.zvuk);
+    }
+    if zmena.titulky.is_some() {
+        p.titulky.clone_from(&zmena.titulky);
+    }
+    v.push((id.to_string(), p));
+    let n = v.len().saturating_sub(NAJVIAC_SERIALOV);
+    v.drain(..n);
+    let text: String = v.iter().map(|(id, p)| p.riadok(id) + "\n").collect();
+    zapis_slot(priecinok, SERIALY, text.as_bytes()).map(|_| ())
+}
+
+/// **H215:** stopy plánu podľa pamäte seriálu: zvuk v zapamätanom jazyku (hrateľný, nie komentár), titulky
+/// vypnuté alebo v zapamätanom jazyku (vynútené podľa pamäte, inak ktorékoľvek doručiteľné); čo plán nemá, ostáva
+/// zo `zaklad` (Inteligentný výber H193 alebo voľba servera).
+fn stopy_podla_pamate(
+    plan: &lyra_s3::Plan,
+    p: &PamatSerialu,
+    zaklad: (Option<u32>, TitulkyPoradia),
+) -> (Option<u32>, TitulkyPoradia) {
+    use lyra_prud::volba_zvuku::zakladny_jazyk;
+    let jazyk = |j: &Option<String>| j.as_deref().map(zakladny_jazyk);
+    let zvuk_servera = plan.zvuk.as_ref().and_then(|z| z.zdrojovy_prud);
+    let (mut zvuk, mut titulky) = zaklad;
+    if let Some(j) = &p.zvuk
+        && let Some(m) = plan.moznosti_zvuku.iter().find(|m| {
+            !m.komentar
+                && m.hratelnost != lyra_s3::Hratelnost::Nie
+                && m.prud.is_some()
+                && jazyk(&m.jazyk).as_deref() == Some(j.as_str())
+        })
+    {
+        zvuk = m.prud.filter(|&x| Some(x) != zvuk_servera);
+    }
+    let vybrane_servera = plan.titulky.iter().find(|t| t.vybrane);
+    match &p.titulky {
+        Some(None) => titulky = TitulkyPoradia::Vypnute,
+        Some(Some((j, vynutene))) => {
+            let kandidati: Vec<&lyra_s3::TitulkyPlanu> = plan
+                .titulky
+                .iter()
+                .filter(|t| jazyk(&t.jazyk).as_deref() == Some(j.as_str()) && dorucitelne_titulky(plan, t))
+                .collect();
+            if let Some(t) =
+                kandidati.iter().find(|t| t.vynutene == *vynutene).or_else(|| kandidati.first()).copied()
+            {
+                titulky = vysledok_titulkov(vybrane_servera, Some(t));
+            }
+        }
+        None => {}
+    }
+    (zvuk, titulky)
+}
+
 /// `max_bitrate` pre profil z merania na karte; karta nedostupná alebo bez merania → `strop`.
 pub fn max_bitrate(m: &impl MiestoS3, strop: Option<u64>) -> Option<u64> {
     max_bitrate_z(&merania(m).unwrap_or_default(), strop)
@@ -2179,6 +2307,9 @@ pub enum PrikazS3 {
     /// **H193:** „Inteligentný výber“ zvuku (`true`) alebo titulkov v nastaveniach S3 – na kartu (slot jazykov
     /// Domova); voľba jazyka ([`PrikazS3::Jazyk`]) ho vypne
     Inteligentny { zvuk: bool },
+    /// **H215:** voľba S3 z Nastavení S3 na TV (verzia filmu, seriály, riadky Domova) – na kartu (slot `s3volby`
+    /// Domova)
+    VolbaS3(ZmenaVolbyS3),
     /// R441: odhlásiť televízor zo servera – adresa ostáva, tokeny preč → párovanie
     Odhlas,
     /// R444: prepojenie účtu služby (skupiny) kódom – kód a otázky na stav → `SpravaS3::Prepojenie`
@@ -2856,6 +2987,8 @@ struct FilmVlakna {
     /// **H168:** zvukový prúd, ktorý pri priamom prúde vybral prehrávač sám (stopa v kontajneri, bez nového plánu);
     /// server o ňom nevie (`volby.zvuk` ostáva – inak by plán prešiel na prekladanie HLS); `None` = podľa plánu
     zvuk_prehravaca: Option<u32>,
+    /// **H215:** id seriálu (diel) – pamäť zvuku a titulkov seriálu
+    serial: Option<String>,
 }
 
 impl FilmVlakna {
@@ -7607,6 +7740,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 self.vyber_jazyka(zvuk, false);
             }
             PrikazS3::Inteligentny { zvuk } => self.vyber_jazyka(zvuk, true),
+            PrikazS3::VolbaS3(z) => self.volba_s3(z),
             PrikazS3::Odhlas => {
                 if let Some(k) = self.klient.as_mut() {
                     let _ = k.odhlas();
@@ -8082,6 +8216,85 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         (self.poradie)().map_or((true, true), |p| p.inteligentny())
     }
 
+    /// **H215:** voľba S3 z Nastavení S3 na TV na kartu (slot `s3volby` Domova) a do pamäte procesu; v skúškach len
+    /// záznam (pamäť procesu sa nemení – skúšky sa navzájom neovplyvnia).
+    fn volba_s3(&mut self, z: ZmenaVolbyS3) {
+        let co = match &z {
+            ZmenaVolbyS3::Verzia(v) => format!("verzia filmu {}", v.kod()),
+            ZmenaVolbyS3::Serialy(v) => format!("seriály {}", v.kod()),
+            ZmenaVolbyS3::RiadkyDomova(r) => {
+                format!("riadky Domova {} z {}", r.iter().filter(|x| x.1).count(), r.len())
+            }
+        };
+        let r = if cfg!(test) {
+            Err("skúška")
+        } else {
+            let karta = crate::pocasie_domova::karta();
+            crate::nastavenia_krabicky::uloz_volby_s3(karta.as_ref(), |v| match z {
+                ZmenaVolbyS3::Verzia(x) => v.verzia = Some(x),
+                ZmenaVolbyS3::Serialy(x) => v.serialy = Some(x),
+                ZmenaVolbyS3::RiadkyDomova(x) => v.domov_riadky = Some(x),
+            })
+            .1
+            .map_err(|_| "karta")
+        };
+        (self.posli)(SpravaS3::Zaznam(match r {
+            Ok(()) => format!("S3: nastavenia – {co} uložené"),
+            Err(d) => format!("S3: nastavenia – {co} – na kartu nie ({d})"),
+        }));
+    }
+
+    /// **H215 (bod 5):** zmena zvuku či titulkov v diele seriálu (riadok `S3_ZMENA` – voľba v OSD) – jazyky na kartu
+    /// podľa id seriálu; ďalší diel toho seriálu ich dostane ([`stopy_podla_pamate`]). Titulky len keď sa zmenili
+    /// (riadok so zvukom nesie aj terajšie titulky). Bez mien – do záznamu len jazyky.
+    fn zapamataj_serial(&mut self, film: &FilmVlakna, volby: &VolbyFilmu, zmena_zvuku: bool) {
+        let Some(id) = film.serial.as_deref() else { return };
+        if !volby_s3_procesu().serialy().zapnute() {
+            return;
+        }
+        use lyra_prud::volba_zvuku::zakladny_jazyk;
+        let jazyk =
+            |j: &Option<String>| j.as_deref().map(zakladny_jazyk).filter(|j| !j.is_empty() && j != "und");
+        let mut p = PamatSerialu::default();
+        if zmena_zvuku {
+            p.zvuk = volby
+                .zvuk
+                .and_then(|z| film.plan.moznosti_zvuku.iter().find(|m| m.prud == Some(z)))
+                .and_then(|m| jazyk(&m.jazyk));
+        }
+        // titulky, ktoré práve platia: zvolené (OSD, poradie jazykov), inak vybrané serverom v pláne
+        let ucinne = if film.volby.titulky_zvolene {
+            film.volby.titulky.clone()
+        } else {
+            film.plan.titulky.iter().find(|t| t.vybrane).map(|t| t.id.clone())
+        };
+        if volby.titulky_zvolene && volby.titulky != ucinne {
+            p.titulky = match &volby.titulky {
+                None => Some(None),
+                Some(t) => film
+                    .plan
+                    .titulky
+                    .iter()
+                    .find(|x| &x.id == t)
+                    .and_then(|x| Some(Some((jazyk(&x.jazyk)?, x.vynutene)))),
+            };
+        }
+        if p == PamatSerialu::default() {
+            return;
+        }
+        let r = self.m.otvor().and_then(|o| uloz_pamat_serialu(o.priecinok(), id, &p));
+        (self.posli)(SpravaS3::Zaznam(format!(
+            "S3: seriál – zvuk {}, titulky {} {}",
+            p.zvuk.as_deref().unwrap_or("-"),
+            match &p.titulky {
+                None => "-".to_string(),
+                Some(None) => "vypnuté".to_string(),
+                Some(Some((j, v))) => format!("{j}{}", if *v { " vynútené" } else { "" }),
+            },
+            if r.is_ok() { "zapamätané pre ďalšie diely" } else { "– karta nie" }
+        )));
+    }
+
     /// R446: veľkosť titulkov pre úlohu prehrávača – index vo `VelkostTitulkov::VSETKY` (karta nedostupná → stredné).
     fn velkost_titulkov_ulohy(&self) -> u8 {
         let v = self.m.otvor().map(|o| velkost_titulkov(o.priecinok())).unwrap_or_default();
@@ -8096,6 +8309,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         // H193: Inteligentný výber (neuložený = predvolený zapnutý)
         (u.inteligentny_zvuk, u.inteligentne_titulky) = self.inteligentny_vyber();
+        // H215: verzia filmu a seriály (riadky Domova doplní relácia z obrazovky domova)
+        let volby = volby_s3_procesu();
+        (u.verzia, u.serialy) = (volby.verzia(), volby.serialy());
         let Some(k) = self.klient() else { return self.chyba("nastavenia", "bez servera") };
         let mut zaznam = Vec::new();
         match k.preferencie_stop() {
@@ -8254,16 +8470,21 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let mut dalsie_verzie: Vec<usize> = Vec::new();
         let dabing = jazyky_dabingu((self.poradie)().as_ref());
         let dabing: Vec<&str> = dabing.iter().map(String::as_str).collect();
+        // H215 (bod 2): verzia filmu z Nastavení S3 – Inteligentná (doterajšie poradie) alebo FHD, HD, 4K
+        let volby_s3 = volby_s3_procesu();
         if volby.subor.is_none()
             && let Some(d) = &detail
             && d.verzie.len() >= 2
             && let Some((&i, zvysok)) =
-                orchidea_tv::s3::poradie_verzii_jazykov(d, Some(&schopnosti), &dabing).split_first()
+                orchidea_tv::s3::poradie_verzii_volby(d, Some(&schopnosti), &dabing, volby_s3.verzia())
+                    .split_first()
         {
-            (self.posli)(SpravaS3::Zaznam(format!(
-                "S3: prehrať – verzia automaticky {}",
-                popis_verzie(d, i)
-            )));
+            (self.posli)(SpravaS3::Zaznam(match volby_s3.verzia() {
+                orchidea_tv::s3::VolbaVerzie::Inteligentna => {
+                    format!("S3: prehrať – verzia automaticky {}", popis_verzie(d, i))
+                }
+                v => format!("S3: prehrať – verzia {} {}", v.kod(), popis_verzie(d, i)),
+            }));
             volby.subor = Some(d.verzie[i].id.clone());
             dalsie_verzie = zvysok.iter().copied().take(NAJVIAC_DALSICH_VERZII).collect();
         }
@@ -8303,7 +8524,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // servera = druhý plán (prvá relácia HLS sa ukončí); chyba druhého plánu = ostáva plán servera
         // H117: riadok o voľbe vždy (aj keď ostáva voľba servera) – na krabičke sa overí, čo sa uplatnilo
         // H168: predvoľby stôp servera S3 (nastavené majú prednosť) – len keď sa poradie uplatní
-        let poradie = if volby.zvuk.is_none() && !volby.titulky_zvolene {
+        let mut poradie = if volby.zvuk.is_none() && !volby.titulky_zvolene {
             (self.poradie)().map(|p| {
                 let pred = self.predvolby_stop();
                 stopy_podla_poradia(&plan, &p, pred.as_ref())
@@ -8311,6 +8532,35 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         } else {
             None
         };
+        // H215 (bod 5): diel seriálu – zvuk a titulky, ktoré používateľ zmenil v predošlom diele (Seriály: Inteligentne)
+        let serial = detail
+            .as_ref()
+            .filter(|d| d.suhrn.druh == lyra_s3::DruhPolozky::Diel)
+            .and_then(|d| d.suhrn.serial_id.clone());
+        if volby.zvuk.is_none()
+            && !volby.titulky_zvolene
+            && volby_s3.serialy().zapnute()
+            && let Some(id) = &serial
+            && let Some(pam) = self
+                .m
+                .otvor()
+                .ok()
+                .and_then(|o| pamat_serialov(o.priecinok()).into_iter().find(|(x, _)| x == id))
+                .map(|x| x.1)
+        {
+            let zaklad = poradie.take().unwrap_or((None, TitulkyPoradia::Servera));
+            let p = stopy_podla_pamate(&plan, &pam, zaklad);
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: prehrať – zvuk a titulky ako v predošlom diele seriálu (zvuk {}, titulky {})",
+                pam.zvuk.as_deref().unwrap_or("-"),
+                match &pam.titulky {
+                    None => "-".to_string(),
+                    Some(None) => "vypnuté".to_string(),
+                    Some(Some((j, v))) => format!("{j}{}", if *v { " vynútené" } else { "" }),
+                }
+            )));
+            poradie = Some(p);
+        }
         // H168: zvuk podľa poradia v priamom prúde, ktorý prehrávač dekóduje (`playable=direct`) – stopu vyberie
         // prehrávač v súbore, server sa nepýta (inak plán `audio_transcode` HLS – 21:28 epizóda: 7 dekódovaných,
         // 0 zobrazených, čierna obrazovka)
@@ -8424,6 +8674,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
                 u.velkost_titulkov = self.velkost_titulkov_ulohy();
                 u.inteligentne_titulky = self.inteligentny_vyber().1;
+                // H215 (bod 3): ďalší diel sám po odpočte 10 s (Seriály: Inteligentne)
+                u.dalsi_automaticky = volby_s3.serialy().zapnute();
                 let nazov = (u.popis.nazov.clone(), u.popis.podnazov.clone());
                 (self.posli)(SpravaS3::Zaznam(format!(
                     "S3: prehrať – plán {}{}{}",
@@ -8431,7 +8683,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     if u.hls { " (HLS)" } else { " (priamo)" },
                     u.pokracovat_ms.map_or(String::new(), |p| format!(", pokračovať od {} s", p / 1000))
                 )));
-                self.film = Some(FilmVlakna { polozka, plan, volby, nazov, zvuk_prehravaca });
+                self.film = Some(FilmVlakna { polozka, plan, volby, nazov, zvuk_prehravaca, serial });
                 self.meranie_filmu = MeranieFilmu::default();
                 (self.posli)(SpravaS3::Film(u));
                 self.titulky_filmu_po(ODKLAD_TITULKOV_PRI_STARTE, false);
@@ -8560,6 +8812,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             // H168: prehrávač posiela vždy zvuk, ktorý má v OSD – zmena zvuku je len iný ako hrajúci (predtým
             // `volby.zvuk` (None) ≠ zvuk OSD → nový plán aj pri zmene len titulkov)
             let zmena_zvuku = volby.zvuk.is_some() && volby.zvuk != film.hrajuci_zvuk();
+            // H215 (bod 5): ručná zmena v diele seriálu – jazyky do pamäte seriálu (Seriály: Inteligentne)
+            self.zapamataj_serial(&film, &volby, zmena_zvuku);
             // R439: iná zvuková stopa alebo titulky – nový plán od polohy, výber ostáva
             (self.posli)(SpravaS3::Zaznam(format!(
                 "S3: zmena stopy – zvuk {}{}, titulky {}",
@@ -8725,6 +8979,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     volby,
                     nazov: film.nazov,
                     zvuk_prehravaca,
+                    serial: film.serial,
                 });
                 (self.posli)(SpravaS3::AdresaPrehravaca(AdresaPrudu(url)));
                 self.titulky_filmu();
@@ -8778,6 +9033,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             volby,
             nazov: film.nazov.clone(),
             zvuk_prehravaca,
+            serial: film.serial.clone(),
         };
         match self.uloha_filmu_od_polohy(&novy, &url, poloha) {
             Ok(u) => {
@@ -8813,6 +9069,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         (u.popis.nazov, u.popis.podnazov) = f.nazov.clone();
         u.velkost_titulkov = self.velkost_titulkov_ulohy();
         u.inteligentne_titulky = self.inteligentny_vyber().1;
+        // H215: ďalší diel sám aj v novom prehrávači toho istého dielu (zmena stopy, nová relácia HLS)
+        u.dalsi_automaticky = volby_s3_procesu().serialy().zapnute();
         if !f.plan.je_hls() {
             uplatni_zvuk(&mut u.popis.zvuk, f.zvuk_prehravaca);
         }
@@ -9148,6 +9406,8 @@ pub struct RelaciaS3 {
     mierka: f32,
     /// R444: skupina → meno služby z posledných údajov nastavení (pre obrazovku prepojenia)
     mena_sluzieb: Vec<(String, String)>,
+    /// **H215 (bod 6):** riadky Domova S3 z Nastavení S3 (poradie, vypnuté) – pre každú obrazovku domova
+    riadky_domova: Vec<(String, bool)>,
     /// H42: posledný zoznam obrázkov poslaný vláknu (nový sa pošle len pri zmene)
     poslane_obrazky: Vec<orchidea_tv::s3::ZiadostObrazka>,
     /// H58: posledný zoznam predčítania poslaný vláknu
@@ -9289,6 +9549,9 @@ impl RelaciaS3 {
         DETAIL_NA_OBRAZOVKE.store(false, std::sync::atomic::Ordering::Relaxed);
         // H206: tematické zoznamy z pamäte procesu (pravidlá zo zberača, voľby, posledné Moje zoznamy, dnešný deň)
         let tematicke = crate::s3_tematicke::TematickeS3::novy();
+        // H215: voľby S3 z karty – verzia filmu pre detail (pamäť procesu TV), riadky Domova S3
+        let volby_s3 = volby_s3_procesu();
+        orchidea_tv::s3::nastav_volbu_verzie(volby_s3.verzia());
         (
             RelaciaS3 {
                 obrazovka: ObrazovkaS3::Ziadna,
@@ -9312,6 +9575,7 @@ impl RelaciaS3 {
                 hladanie: None,
                 domov_zastaraly: false,
                 mena_sluzieb: Vec::new(),
+                riadky_domova: volby_s3.riadky(),
                 poslane_obrazky: Vec::new(),
                 poslane_predcitanie: Vec::new(),
                 na_nastavenia: false,
@@ -9388,6 +9652,10 @@ impl RelaciaS3 {
             ),
             (None, None) => return (r, v),
         };
+        // H215: riadky Domova z Nastavení S3 – zmena od minulého otvorenia = obraz neplatí
+        let mut domov = domov;
+        let zmena_riadkov = domov.nastav_riadky(r.riadky_domova.clone());
+        let obraz = obraz.filter(|_| !zmena_riadkov);
         r.obrazovka = ObrazovkaS3::Domov(domov);
         r.okraj_obrazovky();
         if let (Some(u), Some(ver)) = (obraz, r.verzia_obrazovky())
@@ -9403,6 +9671,35 @@ impl RelaciaS3 {
         v.krok = KrokS3::Kresli;
         r.ziadosti(&mut v, false);
         (r, v)
+    }
+
+    /// **H215:** riadky Domova S3 pre Nastavenia z obrazovky domova (aktuálna, v zásobníku alebo odložená); bez
+    /// domova `None` (riadok Domov S3 sa neukáže).
+    fn riadky_nastaveni(&self) -> Option<Vec<orchidea_tv::s3::RiadokDomova>> {
+        let z_obrazovky = |o: &ObrazovkaS3| match o {
+            ObrazovkaS3::Domov(d) => Some(d.riadky_nastaveni()),
+            _ => None,
+        };
+        z_obrazovky(&self.obrazovka)
+            .or_else(|| self.spat.iter().find_map(z_obrazovky))
+            .or_else(|| self.odlozeny.as_ref().map(|o| o.domov.riadky_nastaveni()))
+            .filter(|r| !r.is_empty())
+    }
+
+    /// **H215:** riadky Domova S3 každej obrazovke domova relácie (aktuálna, zásobník, odložená); zmenená stratí
+    /// uložený obraz (verzia obrazu je nová).
+    fn uplatni_riadky_domova(&mut self) {
+        let r = self.riadky_domova.clone();
+        for o in std::iter::once(&mut self.obrazovka).chain(self.spat.iter_mut()) {
+            if let ObrazovkaS3::Domov(d) = o {
+                d.nastav_riadky(r.clone());
+            }
+        }
+        if let Some(o) = self.odlozeny.as_mut()
+            && o.domov.nastav_riadky(r)
+        {
+            o.obraz = None;
+        }
     }
 
     /// **H99:** pamäť strán knižnice spoločná s vláknom S3 ([`PamatDomovaS3::kniznice`]) – Filmy a Seriály sa potom
@@ -10302,6 +10599,18 @@ impl RelaciaS3 {
             P::JazykTitulkov(j) => v.prikazy.push(PrikazS3::Jazyk { zvuk: false, jazyk: j }),
             P::Inteligentny { zvuk } => v.prikazy.push(PrikazS3::Inteligentny { zvuk }),
             P::VelkostTitulkov(t) => v.prikazy.push(PrikazS3::VelkostTitulkov(t)),
+            // H215: verzia filmu (detail ju ukáže hneď), seriály – na kartu
+            P::VerziaFilmu(x) => {
+                orchidea_tv::s3::nastav_volbu_verzie(x);
+                v.prikazy.push(PrikazS3::VolbaS3(ZmenaVolbyS3::Verzia(x)));
+            }
+            P::Serialy(x) => v.prikazy.push(PrikazS3::VolbaS3(ZmenaVolbyS3::Serialy(x))),
+            // H215: riadky Domova S3 – každej obrazovke domova hneď (obraz domova sa nakreslí znova), na kartu
+            P::RiadkyDomova(r) => {
+                self.riadky_domova = r.clone();
+                self.uplatni_riadky_domova();
+                v.prikazy.push(PrikazS3::VolbaS3(ZmenaVolbyS3::RiadkyDomova(r)));
+            }
             // H206: tematické zoznamy – voľby na kartu, menu podľa nich
             P::TematickyBlok(zapnut) => {
                 let volby = self.tematicke.zmen_blok(zapnut);
@@ -11438,8 +11747,10 @@ impl RelaciaS3 {
                     _ => {
                         v.zaznam.push(format!("S3: domov servera – položiek {}", d.polozky.len()));
                         self.spat.clear();
-                        self.obrazovka =
-                            ObrazovkaS3::Domov(Box::new(orchidea_tv::s3::DomovS3::novy(*d, self.stupnica)));
+                        let mut dm = Box::new(orchidea_tv::s3::DomovS3::novy(*d, self.stupnica));
+                        // H215: riadky Domova z Nastavení S3
+                        dm.nastav_riadky(self.riadky_domova.clone());
+                        self.obrazovka = ObrazovkaS3::Domov(dm);
                         self.okraj_obrazovky();
                         // H96: náhľad Domova z menu (domov nebol v zásobníku) – zameranie ostáva v menu
                         if self.menu.v_menu() {
@@ -11794,6 +12105,8 @@ impl RelaciaS3 {
                     self.prestav_menu(&mut v);
                 }
                 u.tematicke = self.tematicke.do_nastaveni();
+                // H215: riadky Domova S3 z obrazovky domova (aktuálna, v zásobníku či odložená)
+                u.domov = self.riadky_nastaveni();
                 self.mena_sluzieb = u.sluzby.iter().map(|x| (x.id.clone(), x.nazov.clone())).collect();
                 match &mut self.obrazovka {
                     ObrazovkaS3::Nastavenia(n) => {
@@ -14922,6 +15235,7 @@ mod skusky {
             popis: Default::default(),
             velkost_titulkov: 1,
             inteligentne_titulky: true,
+            dalsi_automaticky: true,
         };
         assert_eq!(r.sprava(SpravaS3::Film(u.clone())).krok, KrokS3::Prehraj(u.clone()));
         let v = r.po_filme();
@@ -16178,6 +16492,20 @@ mod skusky {
         // H193: Inteligentný výber
         r.prikaz_nastaveni(PrikazNastaveni::Inteligentny { zvuk: false }, &mut v);
         assert_eq!(v.prikazy.pop(), Some(PrikazS3::Inteligentny { zvuk: false }));
+        // H215: verzia filmu, seriály, riadky Domova → vláknu na kartu (verzia Inteligentná – pamäť procesu TV
+        // ostáva predvolená pre ostatné skúšky)
+        r.prikaz_nastaveni(PrikazNastaveni::VerziaFilmu(orchidea_tv::s3::VolbaVerzie::Inteligentna), &mut v);
+        r.prikaz_nastaveni(PrikazNastaveni::Serialy(orchidea_tv::s3::VolbaSerialov::Vypnute), &mut v);
+        r.prikaz_nastaveni(PrikazNastaveni::RiadkyDomova(vec![("a".into(), false)]), &mut v);
+        assert_eq!(
+            v.prikazy.split_off(v.prikazy.len() - 3),
+            vec![
+                PrikazS3::VolbaS3(ZmenaVolbyS3::Verzia(orchidea_tv::s3::VolbaVerzie::Inteligentna)),
+                PrikazS3::VolbaS3(ZmenaVolbyS3::Serialy(orchidea_tv::s3::VolbaSerialov::Vypnute)),
+                PrikazS3::VolbaS3(ZmenaVolbyS3::RiadkyDomova(vec![("a".into(), false)])),
+            ]
+        );
+        assert_eq!(r.riadky_domova, vec![("a".to_string(), false)]);
         assert_eq!(
             v.prikazy,
             vec![
@@ -18817,6 +19145,65 @@ mod skusky {
         assert_eq!(titulkov(), 1);
         tx.send(PrikazS3::KoniecFilmu).unwrap();
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **H215 (vlastník 10. 12. 18:59, bod 5):** pamäť zvuku a titulkov seriálu na karte – len jazyky podľa id
+    /// seriálu, zmena doplní predošlú, najviac [`NAJVIAC_SERIALOV`]; ďalší diel: zvuk v zapamätanom jazyku, titulky
+    /// vypnuté alebo v jazyku (vynútené podľa pamäte); čo plán nemá, ostáva z Inteligentného výberu.
+    #[test]
+    fn h215_pamat_serialu() {
+        let d = docasny("h215serialy");
+        std::fs::create_dir_all(&d).unwrap();
+        let z = |zvuk: Option<&str>, t: Option<Option<(&str, bool)>>| PamatSerialu {
+            zvuk: zvuk.map(str::to_string),
+            titulky: t.map(|x| x.map(|(j, v)| (j.to_string(), v))),
+        };
+        uloz_pamat_serialu(&d, "ser1", &z(Some("en"), None)).unwrap();
+        uloz_pamat_serialu(&d, "ser1", &z(None, Some(Some(("cs", false))))).unwrap();
+        uloz_pamat_serialu(&d, "ser2", &z(None, Some(None))).unwrap();
+        assert!(uloz_pamat_serialu(&d, "zlé id", &z(Some("en"), None)).is_err());
+        let p = pamat_serialov(&d);
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0], ("ser1".to_string(), z(Some("en"), Some(Some(("cs", false))))));
+        assert_eq!(p[1], ("ser2".to_string(), z(None, Some(None))));
+        for i in 0..NAJVIAC_SERIALOV + 3 {
+            uloz_pamat_serialu(&d, &format!("s{i}"), &z(Some("sk"), Some(Some(("sk", true))))).unwrap();
+        }
+        let p = pamat_serialov(&d);
+        assert_eq!(p.len(), NAJVIAC_SERIALOV);
+        assert!(!p.iter().any(|(id, _)| id == "ser1"), "najstarší vypadne");
+        assert_eq!(p.last().unwrap().1, z(Some("sk"), Some(Some(("sk", true)))));
+        let _ = std::fs::remove_dir_all(&d);
+        // ďalší diel: zvuk servera EN, CZ v pláne; titulky CZ plné a SK vynútené
+        let plan = lyra_s3::typy::rozober_plan(
+            br#"{"method":"direct","url":"/s","audio":{"source_stream":1,"language":"eng"},
+               "audio_options":[{"stream":1,"language":"eng","playable":"direct"},
+                 {"stream":2,"language":"cze","playable":"direct"}],
+               "subtitles":[{"id":"emb_f_3","delivery":"embedded","format":"subrip","language":"cze"},
+                 {"id":"emb_f_4","delivery":"embedded","format":"subrip","language":"slk","forced":true}]}"#,
+        )
+        .unwrap();
+        let zaklad = (Some(2), TitulkyPoradia::Vypnute);
+        // pamäť: zvuk EN (zvuk servera – bez zmeny), titulky CZ
+        assert_eq!(
+            stopy_podla_pamate(&plan, &z(Some("en"), Some(Some(("cs", false)))), zaklad.clone()),
+            (None, TitulkyPoradia::Zapnute("emb_f_3".into()))
+        );
+        // pamäť: titulky SK vynútené, zvuk nezmenený → zvuk zo základu
+        assert_eq!(
+            stopy_podla_pamate(&plan, &z(None, Some(Some(("sk", true)))), zaklad.clone()),
+            (Some(2), TitulkyPoradia::Zapnute("emb_f_4".into()))
+        );
+        // jazyk, ktorý plán nemá – základ ostáva; vypnuté titulky
+        assert_eq!(
+            stopy_podla_pamate(&plan, &z(Some("de"), Some(None)), zaklad.clone()),
+            (Some(2), TitulkyPoradia::Vypnute)
+        );
+        assert_eq!(stopy_podla_pamate(&plan, &z(None, Some(Some(("hu", false)))), zaklad.clone()), zaklad);
+        // riadok na karte – len jazyky
+        assert_eq!(z(Some("en"), Some(Some(("sk", true)))).riadok("ser9"), "v1 ser9 en sk!");
+        assert_eq!(PamatSerialu::z_riadku("v1 ser9 - 0"), Some(("ser9".into(), z(None, Some(None)))));
+        assert_eq!(PamatSerialu::z_riadku("v1 ser9 e1n -"), None);
     }
 
     /// **H193 (vlastník 10. 12. 18:51):** „Inteligentný výber“ (predvolený, aj neuložený) = pravidlá poradia;

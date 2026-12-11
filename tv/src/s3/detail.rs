@@ -427,11 +427,66 @@ fn rozlisenie(v: &Verzia) -> Option<String> {
 /// Len verzie v poriadku; jedna verzia (alebo žiadna v poriadku) = `None` (rozhodne server ako doteraz).
 /// Trieda: `resolution_class` servera, inak rozmer videa – šírka rozhoduje (1920 × 800 je FHD), inak výška.
 /// Bez schopností krabičky (obrazovka detailu) – [`poradie_verzii`] s `None`.
+/// **H215:** podľa voľby verzie v Nastaveniach S3 ([`super::volba_verzie`] – Inteligentná, FHD, HD, 4K).
 pub fn verzia_automaticky(d: &DetailPolozky) -> Option<usize> {
     if d.verzie.len() < 2 {
         return None;
     }
-    poradie_verzii(d, None).first().copied()
+    poradie_verzii_volby(d, None, &JAZYKY_DABINGU, super::nastavenia::volba_verzie()).first().copied()
+}
+
+/// **H215:** rad rozlíšenia verzie: 3 = 4K a vyššie, 2 = FHD, 1 = HD, 0 = nižšie; `None` = nevedno. Trieda
+/// servera (`resolution_class`), inak rozmer videa – šírka rozhoduje (1920 × 800 je FHD), inak výška.
+fn rad_rozlisenia(v: &Verzia) -> Option<u8> {
+    if let Some(t) = v.trieda_rozlisenia.as_deref().map(|t| t.trim().to_ascii_lowercase()) {
+        match t.as_str() {
+            "4k" | "2160p" | "uhd" | "8k" | "4320p" => return Some(3),
+            "1080p" | "1080i" | "fhd" | "fullhd" | "1440p" | "2k" => return Some(2),
+            "720p" | "hd" => return Some(1),
+            "sd" | "576p" | "576i" | "480p" | "480i" => return Some(0),
+            _ => {}
+        }
+    }
+    let video = v.prudy.iter().find(|p| p.druh == DruhPrudu::Video)?;
+    Some(match (video.sirka, video.vyska) {
+        (Some(w), _) if w >= 3000 => 3,
+        (Some(w), _) if w >= 1700 => 2,
+        (Some(w), _) if w >= 1200 => 1,
+        (Some(_), _) => 0,
+        (None, Some(h)) if h >= 2000 => 3,
+        (None, Some(h)) if h >= 1000 => 2,
+        (None, Some(h)) if h >= 700 => 1,
+        (None, Some(_)) => 0,
+        (None, None) => return None,
+    })
+}
+
+/// **H215 (vlastník 10. 12. 18:59 – bod 2 „Verzia filmu“):** poradie verzií podľa voľby. Inteligentná =
+/// [`poradie_verzii_jazykov`] (dabing CZ → SK, FHD → HD → nižšia → 4K, hrateľné na krabičke). FHD, HD, 4K = pevná
+/// prednosť rozlíšenia: najprv hrateľné, potom najbližšie zvolenému rozlíšeniu (pri rovnakej vzdialenosti pred 4K
+/// nižšie – chladná krabička, inak vyššie), medzi rovnakými poradie Inteligentnej (dabing, bez HDR, 8 b …).
+pub fn poradie_verzii_volby(
+    d: &DetailPolozky,
+    s: Option<&lyra_s3::Schopnosti>,
+    jazyky: &[&str],
+    volba: super::VolbaVerzie,
+) -> Vec<usize> {
+    use super::VolbaVerzie as V;
+    let mut v = poradie_verzii_jazykov(d, s, jazyky);
+    let ciel: u8 = match volba {
+        V::Inteligentna => return v,
+        V::Fhd => 2,
+        V::Hd => 1,
+        V::Uhd => 3,
+    };
+    let nehratelna = |i: usize| s.is_some_and(|s| !verzia_hratelna(&d.verzie[i], s));
+    // stabilné zoradenie – pri zhode ostáva poradie Inteligentnej
+    v.sort_by_key(|&i| {
+        let r = rad_rozlisenia(&d.verzie[i]);
+        let vzdialenost = r.map_or(9, |r| r.abs_diff(ciel));
+        (nehratelna(i), vzdialenost, r == Some(3), std::cmp::Reverse(r))
+    });
+    v
 }
 
 /// **H168 (kontrola H178 D2 – 10-bitový obraz):** verzia sa dá na krabičke prehrať podľa jej schopností (profil

@@ -699,9 +699,22 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
     let vysledok = match uloha {
         Some(u) => match crate::prehravac_s3::FilmS3::novy(u, rx_adresy, rx_tlacidla, rx_titulky) {
             Ok(film) => {
-                let mut prikazy = || film.prikaz().or_else(|| rx.try_recv().ok());
+                let mut prikazy = || {
+                    film.prikaz().or_else(|| {
+                        let p = rx.try_recv().ok();
+                        // H215: Stop od hostiteľa (Domov, nová úloha) – ďalší diel sám nie
+                        if p == Some(crate::ovladac::Prikaz::Stop) {
+                            film.oznac_zastavenie();
+                        }
+                        p
+                    })
+                };
                 let r = prehraj_s3(&film, najviac, &|riadok| println!("{riadok}"), &mut prikazy);
                 film.koniec();
+                // H215: prúd dielu skončil sám v závere (odpočet nezrušený) – ďalší diel
+                if r.1.is_ok() && film.dalsi_po_konci() {
+                    println!("{}", lyra_prud::s3::RIADOK_DALSI);
+                }
                 r
             }
             Err(e) => (Vysledok::default(), Err(e)),

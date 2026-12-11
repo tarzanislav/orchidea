@@ -6,8 +6,8 @@
 use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::{
-    NastaveniaS3, OknoNastaveni, PrikazNastaveni, RiadokNastaveni, SluzbaNastaveni, TitulkyS3,
-    UdajeNastaveni, UdalostNastaveni, UdalostTitulkov, VelkostTitulkov,
+    NastaveniaS3, OknoNastaveni, PrikazNastaveni, RiadokDomova, RiadokNastaveni, SluzbaNastaveni, TitulkyS3,
+    UdajeNastaveni, UdalostNastaveni, UdalostTitulkov, VelkostTitulkov, VolbaSerialov, VolbaVerzie,
 };
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
@@ -34,6 +34,7 @@ fn udaje(sluzieb: usize) -> UdajeNastaveni {
             })
             .collect(),
         tematicke: None,
+        ..Default::default()
     }
 }
 
@@ -66,6 +67,11 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Ok);
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::VelkostTitulkov(VelkostTitulkov::Velke)));
+    // H215: verzia filmu a seriály (prepínajú sa priamo)
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(RiadokNastaveni::VerziaFilmu));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(RiadokNastaveni::Serialy));
     // služby: nadpis skupiny sa preskočí; H194: služba bez prepojenia kódom (nastavuje sa na webe servera) nie je
     // v zozname – namiesto nej malý riadok
     k(&mut n, Kluc::Dole);
@@ -155,6 +161,22 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
         // H193: popis inteligentného výberu (jeden riadok malým písmom)
         let u = UdajeNastaveni { inteligentny_zvuk: true, inteligentne_titulky: true, ..udaje(2) };
         stavy.push(("inteligentný výber", NastaveniaS3::nove(st, u)));
+        // H215: podokno Domov S3 (zameraný riadok a presúvaný riadok), seriály vypnuté a pevná verzia
+        let mut d = NastaveniaS3::nove(st, s_domovom(udaje(1)));
+        while d.zameranie() != Some(RiadokNastaveni::DomovS3) {
+            k(&mut d, Kluc::Dole);
+        }
+        k(&mut d, Kluc::Ok);
+        k(&mut d, Kluc::Dole);
+        stavy.push(("domov S3", d.clone()));
+        k(&mut d, Kluc::Vpravo);
+        stavy.push(("domov S3 presun", d));
+        let u = UdajeNastaveni {
+            verzia: VolbaVerzie::Uhd,
+            serialy: VolbaSerialov::Vypnute,
+            ..s_domovom(udaje(2))
+        };
+        stavy.push(("verzia 4K, seriály vypnuté", NastaveniaS3::nove(st, u)));
         for j in Jazyk::VSETKY {
             for t in &temy {
                 let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
@@ -367,4 +389,180 @@ fn h194_len_sluzby_prepojitelne_z_tv() {
     u.sluzby.remove(1);
     assert!(!texty(&NastaveniaS3::nove(st, u)).iter().any(|x| x == poznamka));
     assert!(!texty(&NastaveniaS3::nove(st, udaje(0))).iter().any(|x| x == "Prepojené služby"));
+}
+
+/// **H215:** riadky Domova S3 ako ich pošle relácia (prvé dva bez nadpisu servera – z katalógu textov).
+fn s_domovom(u: UdajeNastaveni) -> UdajeNastaveni {
+    let r = |id: &str, nadpis: &str, zapnuty| RiadokDomova { id: id.into(), nadpis: nadpis.into(), zapnuty };
+    UdajeNastaveni {
+        domov: Some(vec![
+            r("orchidea:pokracovat", "", true),
+            r("orchidea:dalsi-diel", "", true),
+            r("recent", "Novo pridané", true),
+            r("favorites", "Obľúbené", false),
+            r("watchlist", "Chcem vidieť", true),
+        ]),
+        ..u
+    }
+}
+
+/// **H215 (vlastník 10. 12. 18:59, 11. 12. 09:10):** tri nové riadky – Verzia filmu (OK, ▶ ďalej, ◀ späť v kruhu
+/// Inteligentná → FHD → HD → 4K, bez podokna), Seriály (OK prepína Inteligentne ↔ Vypnuté) a Domov S3 (jediné
+/// podokno: OK zapne či vypne, posledný zapnutý ostáva, ▶ vezme riadok, ▲ ▼ ho presúvajú, OK pustí – celé poradie
+/// hostiteľovi). Popis pod riadkom sa mení s hodnotou.
+#[test]
+fn h215_verzia_serialy_a_domov_s3() {
+    let mut n = NastaveniaS3::nove(StupnicaTv::REFERENCNA, s_domovom(udaje(1)));
+    let texty = |n: &NastaveniaS3| {
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+        merat_kontrast(true);
+        let mut kr = n.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>()
+    };
+    let t = texty(&n);
+    for s in ["Verzia filmu", "Inteligentná", "Seriály", "Inteligentne", "Domov S3", "4 z 5"] {
+        assert!(t.iter().any(|x| x == s), "{s}: {t:?}");
+    }
+    assert!(t.iter().any(|x| x.starts_with("Dabing CZ, SK")), "popis verzie: {t:?}");
+    assert!(t.iter().any(|x| x.starts_with("Ďalší diel sám po 10 s")), "popis seriálov: {t:?}");
+    for _ in 0..3 {
+        k(&mut n, Kluc::Dole);
+    }
+    assert_eq!(n.zameranie(), Some(RiadokNastaveni::VerziaFilmu));
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::VerziaFilmu(VolbaVerzie::Fhd)));
+    assert_eq!(n.okno(), OknoNastaveni::Ziadne, "bez podokna");
+    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::VerziaFilmu(VolbaVerzie::Hd)));
+    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::VerziaFilmu(VolbaVerzie::Uhd)));
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::VerziaFilmu(VolbaVerzie::Inteligentna)));
+    assert_eq!(k(&mut n, Kluc::Vlavo), Some(PrikazNastaveni::VerziaFilmu(VolbaVerzie::Uhd)));
+    assert_eq!(n.zameranie(), Some(RiadokNastaveni::VerziaFilmu), "zameranie ostáva");
+    assert!(
+        texty(&n).iter().any(|x| x == "4K") && texty(&n).iter().any(|x| x.starts_with("Zvolené rozlíšenie"))
+    );
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(RiadokNastaveni::Serialy), "popis sa preskočí");
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::Serialy(VolbaSerialov::Vypnute)));
+    assert!(texty(&n).iter().any(|x| x == "Vypnuté"));
+    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::Serialy(VolbaSerialov::Inteligentne)));
+    // služba, potom Domov S3 (skupina Server médií)
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(RiadokNastaveni::DomovS3));
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoNastaveni::Domov { zam: 0, presun: false });
+    let poradie = |v: &[(&str, bool)]| {
+        Some(PrikazNastaveni::RiadkyDomova(v.iter().map(|(i, z)| (i.to_string(), *z)).collect()))
+    };
+    // Obľúbené zapnúť
+    for _ in 0..3 {
+        k(&mut n, Kluc::Dole);
+    }
+    assert_eq!(
+        k(&mut n, Kluc::Ok),
+        poradie(&[
+            ("orchidea:pokracovat", true),
+            ("orchidea:dalsi-diel", true),
+            ("recent", true),
+            ("favorites", true),
+            ("watchlist", true)
+        ])
+    );
+    // Obľúbené vziať a presunúť na začiatok – poradie ide až po pustení
+    assert_eq!(k(&mut n, Kluc::Vpravo), None);
+    assert_eq!(n.okno(), OknoNastaveni::Domov { zam: 3, presun: true });
+    for _ in 0..5 {
+        assert_eq!(k(&mut n, Kluc::Hore), None);
+    }
+    assert_eq!(n.okno(), OknoNastaveni::Domov { zam: 0, presun: true });
+    assert_eq!(
+        k(&mut n, Kluc::Ok),
+        poradie(&[
+            ("favorites", true),
+            ("orchidea:pokracovat", true),
+            ("orchidea:dalsi-diel", true),
+            ("recent", true),
+            ("watchlist", true)
+        ])
+    );
+    assert_eq!(n.okno(), OknoNastaveni::Domov { zam: 0, presun: false });
+    // nadpis z katalógu textov (rad KLÍČA bez nadpisu servera) v podokne
+    assert!(texty(&n).iter().any(|x| x == "Pokračovať v sledovaní"), "{:?}", texty(&n));
+    // vypnúť všetky okrem jedného – posledný zapnutý ostáva
+    for i in 0..5 {
+        if i > 0 {
+            k(&mut n, Kluc::Dole);
+        }
+        k(&mut n, Kluc::Ok);
+    }
+    let OknoNastaveni::Domov { .. } = n.okno() else { panic!("podokno") };
+    assert_eq!(k(&mut n, Kluc::Ok), None, "posledný zapnutý ostáva");
+    assert!(texty(&n).iter().any(|x| x == "1 z 5"), "{:?}", texty(&n));
+    // Späť zavrie podokno, zameranie na riadku
+    assert_eq!(k(&mut n, Kluc::Spat), None);
+    assert_eq!(n.okno(), OknoNastaveni::Ziadne);
+    assert_eq!(n.zameranie(), Some(RiadokNastaveni::DomovS3));
+    // ▶ otvorí podokno ako OK; bez domova riadok nie je
+    k(&mut n, Kluc::Vpravo);
+    assert!(matches!(n.okno(), OknoNastaveni::Domov { .. }));
+    let mut videne = Vec::new();
+    let mut bez = NastaveniaS3::nove(StupnicaTv::REFERENCNA, udaje(1));
+    for _ in 0..12 {
+        videne.push(bez.zameranie());
+        k(&mut bez, Kluc::Dole);
+    }
+    assert!(!videne.contains(&Some(RiadokNastaveni::DomovS3)), "bez domova riadok Domov S3 nie je");
+}
+
+/// **H215 (vlastník 11. 12. 09:10, bod 4):** Nastavenia S3 na 02 bez posúvania aj s tromi novými riadkami pri
+/// každom písme a 0–2 službách – Odhlásiť aj nové riadky celé na obrazovke; pri bežnom písme aj popisy nových riadkov.
+#[test]
+fn h215_na_02_bez_posuvania() {
+    let mut chyby = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+        for sluzieb in 0..=2 {
+            let u = UdajeNastaveni {
+                inteligentny_zvuk: true,
+                inteligentne_titulky: true,
+                tematicke: Some(Default::default()),
+                ..s_domovom(udaje(sluzieb))
+            };
+            let n = NastaveniaS3::nove(st, u);
+            for j in Jazyk::VSETKY {
+                let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+                merat_kontrast(true);
+                let mut kr = n.kresli(&v, 1.0);
+                merat_kontrast(false);
+                let t: Vec<String> =
+                    kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+                let mut kluce = vec![
+                    "s3.nastavenia.verzia",
+                    "s3.nastavenia.serialy",
+                    "s3.nastavenia.domov",
+                    "s3.tematicke.nadpis",
+                    "s3.nastavenia.odhlasit",
+                ];
+                if vp == VelkostPisma::Bezne {
+                    kluce.extend(["s3.nastavenia.verzia_popis", "s3.nastavenia.serialy_popis"]);
+                }
+                for kl in kluce {
+                    let s = orchidea_tv::texty::text(j, kl);
+                    if !t.iter().any(|x| x == s) {
+                        chyby.push(format!("{} služieb {sluzieb} {j:?}: „{s}“ nie je celý", vp.text()));
+                    }
+                }
+                if j == Jazyk::Sk {
+                    println!(
+                        "H215 nastavenia {} služieb {sluzieb}: popisy verzia {}, seriály {}, domov {}",
+                        vp.text(),
+                        t.iter().any(|x| x.starts_with("Dabing")),
+                        t.iter().any(|x| x.starts_with("Ďalší diel")),
+                        t.iter().any(|x| x.starts_with("Riadky Domova"))
+                    );
+                }
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }

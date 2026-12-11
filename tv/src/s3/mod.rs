@@ -28,9 +28,9 @@ pub mod zoznamy;
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
 pub use detail::{
     DetailS3, JAZYKY_DABINGU, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu, ZoznamOkna, poradie_verzii,
-    poradie_verzii_jazykov, verzia_automaticky, verzia_hratelna,
+    poradie_verzii_jazykov, poradie_verzii_volby, verzia_automaticky, verzia_hratelna,
 };
-pub use domov::{DomovS3, UdalostDomovaS3};
+pub use domov::{DomovS3, UdalostDomovaS3, kluc_radu_domova, poradie_blokov, riadky_domova};
 pub use kniznica::{
     Filter, FiltreKniznice, KniznicaS3, NAJVIAC_POZERANYCH_KRAJIN, PEVNE_KRAJINY, Triedenie, UdalostKniznice,
     VOLBY, VolbaKniznice, Zalozka, ZonaKniznice, kod_krajiny, meno_krajiny,
@@ -40,16 +40,18 @@ pub use nahodny::{
     StavNahodneho,
 };
 pub use nastavenia::{
-    NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokNastaveni, SluzbaNastaveni,
-    TematickeNastavenia, TematickyRiadok, UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
+    NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokDomova, RiadokNastaveni,
+    SluzbaNastaveni, TematickeNastavenia, TematickyRiadok, UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
+    VolbaSerialov, VolbaVerzie, nastav_volbu_verzie, volba_verzie,
 };
 pub use navigacia::{
     NavigaciaS3, OdozvaNavigacie, POLOZKY_MENU, PolozkaNavigacie, PrikazNavigacie, UdalostNavigacie, menu_s3,
     menu_s3_s_tematickymi,
 };
 pub use osd::{
-    CastRoviny, KapitolaOsd, OdozvaOsd, OsdS3, PozadieRoviny, PrikazOsd, RovinaArgb, StopaTitulkovOsd,
-    StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd, ZonaOsd, argb_roviny, text_rozlisenia,
+    CastRoviny, KapitolaOsd, ODPOCET_MS, OdozvaOsd, OdpocetOsd, OsdS3, PozadieRoviny, PrikazOsd, RovinaArgb,
+    StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd, ZonaOsd, argb_roviny,
+    text_rozlisenia,
 };
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
 pub use plagat::{Plagat, ma_priehladnost, na_podklad, na_rozmer, plagat_z_bajtov, rozmaz};
