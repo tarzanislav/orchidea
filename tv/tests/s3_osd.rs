@@ -349,6 +349,9 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, OsdS3)> {
     // H215: odpočet ďalšieho dielu (tlačidlo „Ďalší diel o 7 s“ zamerané)
     let mut odpocet = s_odpoctom(st);
     stav(&mut odpocet, 2_703_000, false);
+    // H222: otázka „Pozeráš ešte?“ namiesto odpočtu (5. diel bez klávesu)
+    let mut otazka = s_otazkou(st);
+    stav(&mut otazka, 2_703_000, false);
     vec![
         ("panel", panel),
         ("os", os),
@@ -356,12 +359,115 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, OsdS3)> {
         ("titulky", titulky),
         ("kapitoly", kapitoly),
         ("odpočet", odpocet),
+        ("otázka", otazka),
     ]
 }
 
 /// **H215:** OSD dielu s automatickým ďalším dielom (Seriály: Inteligentne) – záverečné titulky od 2 700 s.
 fn s_odpoctom(st: StupnicaTv) -> OsdS3 {
     OsdS3::z_udajov(st, UdajeOsd { dalsi_automaticky: true, ..udaje_bez_planu() })
+}
+
+/// **H222:** OSD 5. dielu za sebou bez klávesu (Seriály: Inteligentne) – namiesto odpočtu otázka.
+fn s_otazkou(st: StupnicaTv) -> OsdS3 {
+    OsdS3::z_udajov(st, UdajeOsd { dalsi_automaticky: true, pozeras_este: true, ..udaje_bez_planu() })
+}
+
+/// **H222 (vlastník 11. 12.):** po 5 dieloch bez klávesu sa namiesto odpočtu ukáže „Pozeráš ešte?“ – OK =
+/// Pokračovať (ďalší diel hneď), Späť = Skončiť (film končí); bez odpovede ostane (neskryje sa) a ďalší diel sám
+/// nepôjde; šípky nič. Kláves počas dielu otázku zruší – na konci odpočet ako inak. Stop otázku zruší, posun späť
+/// pred záver ju vráti do čakania. Počítadlo dielov: 5. diel bez klávesu, kláves odznova, nový prehrávač toho istého
+/// dielu ho nemení; Bez prestávky a Vypnuté nikdy.
+#[test]
+fn h222_pozeras_este_po_5_dieloch() {
+    use orchidea_tv::s3::{DIELOV_DO_OTAZKY, PocitadloDielov, VolbaSerialov};
+    let st = StupnicaTv::REFERENCNA;
+    let mut o = s_otazkou(st);
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Caka));
+    let z = stav(&mut o, 2_700_500, false);
+    assert!(z.prekresli.is_some() && z.prikaz.is_none() && o.viditelne(), "otázka sa ukáže");
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Otazka));
+    assert_eq!(o.odpocet_s(), None, "odpočet nebeží");
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    merat_kontrast(true);
+    let mut kr = o.kresli(&v, 1.0, 0);
+    merat_kontrast(false);
+    let t: Vec<String> = kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+    for x in ["Pozeráš ešte?", "Pokračovať (OK)", "Skončiť (Späť)"] {
+        assert!(t.iter().any(|y| y == x), "{x}: {t:?}");
+    }
+    assert!(!t.iter().any(|y| y.starts_with("Ďalší diel o")), "{t:?}");
+    // bez odpovede: ostane do konca dielu, ďalší diel sám nie, obraz OSD sa nemení (bez riadku času)
+    for p in [2_711_000, 2_760_000, 2_819_000] {
+        let z = stav(&mut o, p, false);
+        assert_eq!((z.prikaz, z.prekresli), (None, None), "{p}");
+    }
+    o.udalost(UdalostOsd::Cas(600_000));
+    assert!(o.viditelne() && o.odpocet() == Some(OdpocetOsd::Otazka), "neskryje sa");
+    // šípky a Ponuka nič – otázka ostáva
+    for kl in [Kluc::Vlavo, Kluc::Vpravo, Kluc::Hore, Kluc::Dole, Kluc::Ponuka] {
+        assert_eq!(k(&mut o, kl), None);
+    }
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Otazka));
+    // kláves (napr. pauza) pri ukázanej otázke ju nezmení – odpovedá sa OK či Späť
+    o.klaves_pouzivatela();
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Otazka));
+    // OK = Pokračovať: ďalší diel hneď, raz
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::DalsiDiel));
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Hotovy));
+    assert_eq!(stav(&mut o, 2_819_500, false).prikaz, None);
+    // Späť = Skončiť: film končí, OSD preč
+    let mut o = s_otazkou(st);
+    stav(&mut o, 2_701_000, false);
+    assert_eq!(k(&mut o, Kluc::Spat), Some(PrikazOsd::Koniec));
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Zruseny));
+    assert!(!o.viditelne());
+    // Stop (hostiteľ) zruší otázku; posun späť pred záver – čaká znova
+    let mut o = s_otazkou(st);
+    stav(&mut o, 2_701_000, false);
+    o.zrus_odpocet();
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Zruseny));
+    let mut o = s_otazkou(st);
+    stav(&mut o, 2_701_000, false);
+    stav(&mut o, 1_000_000, false);
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Caka));
+    assert!(o.caka_otazka());
+    // kláves počas dielu – na konci odpočet, nie otázka
+    let mut o = s_otazkou(st);
+    stav(&mut o, 1_500_000, false);
+    assert!(o.caka_otazka());
+    o.klaves_pouzivatela();
+    assert!(!o.caka_otazka());
+    stav(&mut o, 2_700_500, false);
+    assert_eq!(o.odpocet(), Some(OdpocetOsd::Bezi));
+    assert_eq!(stav(&mut o, 2_710_500, false).prikaz, Some(PrikazOsd::DalsiDiel));
+    // počítadlo dielov (proces Domova): 5 dielov bez klávesu → otázka na konci 5.
+    let mut p = PocitadloDielov::default();
+    let mut otazky = Vec::new();
+    for _ in 0..6 {
+        otazky.push(p.otazka(VolbaSerialov::Inteligentne));
+        p.po_prehravaci(true, false);
+    }
+    assert_eq!(DIELOV_DO_OTAZKY, 5);
+    assert_eq!(otazky, [false, false, false, false, true, true], "5. diel s otázkou");
+    // kláves vynuluje – počíta sa odznova
+    p.po_prehravaci(true, true);
+    assert_eq!(p.dielov(), 0);
+    assert!(!p.otazka(VolbaSerialov::Inteligentne));
+    // nový prehrávač toho istého dielu (zmena stopy, nová relácia) bez klávesu – počet ostáva
+    for _ in 0..4 {
+        p.po_prehravaci(true, false);
+    }
+    p.po_prehravaci(false, false);
+    assert_eq!(p.dielov(), 4);
+    assert!(p.otazka(VolbaSerialov::Inteligentne));
+    // Bez prestávky (aj celú noc) a Vypnuté – otázka nikdy
+    assert!(!p.otazka(VolbaSerialov::BezPrestavky) && !p.otazka(VolbaSerialov::Vypnute));
+    let mut noc = PocitadloDielov::default();
+    for _ in 0..40 {
+        assert!(!noc.otazka(VolbaSerialov::BezPrestavky));
+        noc.po_prehravaci(true, false);
+    }
 }
 
 /// **H215 (vlastník 10. 12. 18:59, 11. 12. 09:10 – pevne 10 s):** odpočet ďalšieho dielu začne v záverečných
@@ -481,6 +587,7 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                             "os" => 3,       // dva časy a cieľ posunu
                             "zvuk" => 4,     // nadpis a tri stopy
                             "kapitoly" => 5, // nadpis a štyri kapitoly
+                            "otázka" => 4,   // H222: otázka, diel, Pokračovať a Skončiť
                             _ => 5,          // nadpis, Vypnuté a troje titulky
                         };
                         if texty.len() < najmenej {
@@ -717,6 +824,7 @@ fn udaje_bez_planu() -> UdajeOsd {
         useky: plan().useky,
         dalsi_diel: true,
         dalsi_automaticky: false,
+        pozeras_este: false,
         zvuk: vec![
             StopaZvukuOsd { nazov: Some(String::new()), ..stopa(1, "eac3", 6, "eng") },
             stopa(2, "ac3", 2, "ces"),

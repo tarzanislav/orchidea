@@ -122,16 +122,53 @@ pub fn kluc_radu_domova(id: &str) -> Option<&'static str> {
     }
 }
 
-/// **H215 (bod 6):** indexy blokov domova v poradí z Nastavení S3: najprv uvedené v `volba` (vypnuté preč), potom
-/// bloky, ktoré voľba nepozná (nové riadky servera), v poradí servera. Prázdna voľba = poradie servera.
+/// **H222 (nález H221 N1):** blok, ktorý spravuje podokno Domov S3 v Nastaveniach (rad kariet, banner); ostatné
+/// (oznam servera) podokno nevidí.
+fn spravovany_blok(b: &Blok) -> bool {
+    matches!(b.druh, DruhBloku::Riadok | DruhBloku::Banner)
+}
+
+/// **H215 (bod 6):** indexy blokov domova v poradí z Nastavení S3. Rady a bannery: najprv uvedené v `volba`
+/// (vypnuté preč), potom tie, ktoré voľba nepozná (nové riadky servera), v poradí servera. Prázdna voľba = poradie
+/// servera.
+///
+/// **H222 (nález H221 N1):** bloky, ktoré podokno nespravuje (oznam servera), ostanú **na svojom mieste od
+/// začiatku** (to isté poradové číslo ako u servera) – oznam hore ostane hore aj po prvej zmene v podokne, ktoré
+/// posiela len rady a bannery. Miesta radov a bannerov sa plnia v poradí voľby; oznam vypnutý vo voľbe
+/// (`!id` cez API) sa vynechá.
 pub fn poradie_blokov(bloky: &[Blok], volba: &[(String, bool)]) -> Vec<usize> {
-    let mut v: Vec<usize> = volba
+    let mut rady: Vec<usize> = volba
         .iter()
         .filter(|(_, zapnuty)| *zapnuty)
-        .filter_map(|(id, _)| bloky.iter().position(|b| &b.id == id))
+        .filter_map(|(id, _)| bloky.iter().position(|b| &b.id == id && spravovany_blok(b)))
         .collect();
-    v.dedup();
-    v.extend((0..bloky.len()).filter(|&i| !volba.iter().any(|(id, _)| *id == bloky[i].id)));
+    rady.dedup();
+    rady.extend(
+        (0..bloky.len())
+            .filter(|&i| spravovany_blok(&bloky[i]) && !volba.iter().any(|(id, _)| *id == bloky[i].id)),
+    );
+    let vypnuty = |b: &Blok| volba.iter().any(|(id, zapnuty)| !zapnuty && *id == b.id);
+    let mut rady = rady.into_iter();
+    let mut v = Vec::with_capacity(bloky.len());
+    // miest radov pred terajším blokom u servera a radov už vložených
+    let (mut miest, mut vlozenych) = (0, 0);
+    for (i, b) in bloky.iter().enumerate() {
+        if spravovany_blok(b) {
+            miest += 1;
+            continue;
+        }
+        // oznam na svojom mieste: pred ním toľko radov, koľko ich bolo pred ním u servera (keď ich je dosť – vypnuté
+        // rady miesto uvoľnia)
+        while vlozenych < miest {
+            let Some(r) = rady.next() else { break };
+            v.push(r);
+            vlozenych += 1;
+        }
+        if !vypnuty(b) {
+            v.push(i);
+        }
+    }
+    v.extend(rady);
     v
 }
 

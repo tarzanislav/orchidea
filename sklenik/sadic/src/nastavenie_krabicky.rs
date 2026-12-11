@@ -227,7 +227,12 @@ pub const POLIA: [Pole; 28] = [
         tajne: false,
         na_kartu: true,
         nazov: ["Seriály", "Seriály", "Series"],
-        napoveda: ["inteligentne nebo vypnute", "inteligentne alebo vypnute", "inteligentne or vypnute"],
+        // H222: aj bez_prestavky (ďalší diel sám bez otázky „Pozeráš ešte?“)
+        napoveda: [
+            "inteligentne, bez_prestavky nebo vypnute",
+            "inteligentne, bez_prestavky alebo vypnute",
+            "inteligentne, bez_prestavky or vypnute",
+        ],
     },
     Pole {
         id: "s3_domov_riadky",

@@ -1991,6 +1991,7 @@ impl VlaknoIptv {
             velkost_titulkov: 1,
             inteligentne_titulky: true,
             dalsi_automaticky: true,
+            pozeras_este: false,
         };
         Some((u, titul))
     }

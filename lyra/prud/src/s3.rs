@@ -243,6 +243,9 @@ pub struct UlohaS3 {
     /// **H215 (Seriály: Inteligentne – predvolené):** ďalší diel sám po odpočte 10 s na konci dielu (OSD) alebo pri
     /// konci prúdu v odpočte; `false` = len tlačidlom Ďalší diel
     pub dalsi_automaticky: bool,
+    /// **H222 (Seriály: Inteligentne):** namiesto odpočtu otázka „Pozeráš ešte?“ – 5. diel za sebou bez klávesu
+    /// (počítadlo drží hostiteľ); kláves počas dielu ju zruší. Riadok `S3_OTAZKA 1` len pri `true`.
+    pub pozeras_este: bool,
 }
 
 /// Najviac stôp zvuku a titulkov v úlohe; dĺžka textu (znakov).
@@ -655,6 +658,7 @@ impl UlohaS3 {
             velkost_titulkov: 1,
             inteligentne_titulky: true,
             dalsi_automaticky: true,
+            pozeras_este: false,
         })
     }
 
@@ -677,6 +681,10 @@ impl UlohaS3 {
         // H215: len vypnutý automatický ďalší diel (chýbajúci riadok = zapnutý, predvolené)
         if !self.dalsi_automaticky {
             writeln!(w, "S3_DALSI_AUTO 0")?;
+        }
+        // H222: len otázka po 5 dieloch (chýbajúci riadok = bez otázky; starý prehrávač riadok preskočí)
+        if self.pozeras_este {
+            writeln!(w, "S3_OTAZKA 1")?;
         }
         for u in &self.useky {
             let druh: String = u.druh.text().chars().filter(|c| c.is_ascii_graphic()).take(32).collect();
@@ -703,6 +711,7 @@ impl UlohaS3 {
             velkost_titulkov: 1,
             inteligentne_titulky: true,
             dalsi_automaticky: true,
+            pozeras_este: false,
         };
         let mut hlavicka = false;
         for _ in 0..NAJVIAC_RIADKOV {
@@ -755,6 +764,9 @@ impl UlohaS3 {
                 }
                 "S3_DALSI_AUTO" => {
                     u.dalsi_automaticky = riadok.split_ascii_whitespace().nth(1) != Some("0");
+                }
+                "S3_OTAZKA" => {
+                    u.pozeras_este = riadok.split_ascii_whitespace().nth(1) == Some("1");
                 }
                 "S3_ADRESA" => u.adresa = adresa_z_riadku(riadok).unwrap_or_default().to_string(),
                 s if u.popis.citaj_riadok(s, &p)? => {}
@@ -1305,6 +1317,14 @@ mod skusky {
         bez.zapis(&mut v).unwrap();
         assert!(String::from_utf8_lossy(&v).contains("S3_DALSI_AUTO 0\n"));
         assert!(!UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap().dalsi_automaticky);
+        // H222: otázka „Pozeráš ešte?“ – predvolene nie, riadok S3_OTAZKA 1
+        assert!(!precitana.pozeras_este && !t.contains("S3_OTAZKA"));
+        let mut s_otazkou = u.clone();
+        s_otazkou.pozeras_este = true;
+        let mut v = Vec::new();
+        s_otazkou.zapis(&mut v).unwrap();
+        assert!(String::from_utf8_lossy(&v).contains("S3_OTAZKA 1\n"));
+        assert!(UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap().pozeras_este);
         assert!(precitana.popis.titulky[1].vybrana && precitana.popis.titulky[1].sdh);
         assert!(!format!("{precitana:?}").contains("Film"), "výpis bez názvu");
         // zmena stopy a ďalší diel – riadky, ktoré číta hostiteľ (R439)

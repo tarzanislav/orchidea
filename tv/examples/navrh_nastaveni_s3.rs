@@ -1,7 +1,8 @@
 //! **H215 – obrázky návrhu Nastavení S3** (vlastník 10. 12. 18:59, 11. 12. 09:10 – „nie až príliš komplikované“) z
 //! programu obrazovky (ten istý kód, ktorý pobeží na krabičke): Nastavenia S3 s tromi novými riadkami (Verzia filmu,
 //! Seriály, Domov S3 – každý predvolene inteligentný s jedným riadkom popisu) na 02 (95 × 54 cm) pri bežnom
-//! a najväčšom písme, podokno Domov S3 (zapnúť či vypnúť riadky, presun) a OSD dielu s odpočtom ďalšieho dielu.
+//! a najväčšom písme, podokno Domov S3 (zapnúť či vypnúť riadky, presun) a OSD dielu s odpočtom ďalšieho dielu;
+//! H222: otázka „Pozeráš ešte?“ po 5 dieloch bez klávesu.
 //!
 //! `cargo run -p orchidea-tv --example navrh_nastaveni_s3 [priečinok]` (predvolený `vzhlad/navrh/varianty`).
 
@@ -92,5 +93,23 @@ fn main() {
         );
         o.udalost(UdalostOsd::Stav { poloha_ms: 2_703_200, dlzka_ms: 2_820_000, pauza: false });
         uloz(&o.kresli(&v, 1.0, 0x1A2030).p, var, &format!("s3_osd_odpocet{pripona}.png"));
+        // H222: 5. diel za sebou bez klávesu (Seriály: Inteligentne) – namiesto odpočtu otázka „Pozeráš ešte?“
+        if pripona.is_empty() {
+            let mut o = OsdS3::z_udajov(
+                st,
+                UdajeOsd {
+                    nazov: "Horská stanica".into(),
+                    podnazov: Some("S2 · D7 · Lavína".into()),
+                    dlzka_ms: 2_820_000,
+                    useky: vec![Usek { druh: DruhUseku::Zaver, od_ms: 2_700_000, do_ms: None }],
+                    dalsi_diel: true,
+                    dalsi_automaticky: true,
+                    pozeras_este: true,
+                    ..Default::default()
+                },
+            );
+            o.udalost(UdalostOsd::Stav { poloha_ms: 2_703_200, dlzka_ms: 2_820_000, pauza: false });
+            uloz(&o.kresli(&v, 1.0, 0x1A2030).p, var, "s3_osd_pozeras_este.png");
+        }
     }
 }

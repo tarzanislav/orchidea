@@ -39,6 +39,7 @@ pub use nahodny::{
     DruhNahodneho, FiltreNahodneho, NAJDLHSIE_MENO_SABLONY, NAJVIAC_SABLON, RiadokNahodneho, SablonaFiltrov,
     StavNahodneho,
 };
+pub use nastavenia::{DIELOV_DO_OTAZKY, PocitadloDielov};
 pub use nastavenia::{
     NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokDomova, RiadokNastaveni,
     SluzbaNastaveni, TematickeNastavenia, TematickyRiadok, UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,

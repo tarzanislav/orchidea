@@ -177,7 +177,8 @@ pub fn vzor_suboru() -> String {
      # Domáci server S3: adresa (napr. 192.168.1.10:8096) – spárovanie kódom potom na TV\r\n\
      s3_adresa=\r\n\
      # S3 – verzia filmu: inteligentna (predvolené), fhd, hd, 4k; seriály: inteligentne (ďalší diel sám po 10 s,\r\n\
-     # zvuk a titulky ako minule) alebo vypnute; riadky Domova S3: id v poradí čiarkou, ! = vypnutý\r\n\
+     # zvuk a titulky ako minule, po 5 dieloch otázka), bez_prestavky (aj celú noc) alebo vypnute;\r\n\
+     # riadky Domova S3: id v poradí čiarkou, ! = vypnutý\r\n\
      s3_verzia=\r\n\
      s3_serialy=\r\n\
      s3_domov_riadky=\r\n\
