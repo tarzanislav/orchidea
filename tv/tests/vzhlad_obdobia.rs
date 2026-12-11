@@ -292,11 +292,12 @@ fn ozdoby_kazdej_vyzdoby_su_mimo_obsahu() {
                 assert!(x1 > x0, "{meno}: ozdoba Domova nie je");
                 let ozdoba = (x0 - 0.5, y0 - 0.5, x1 - x0 + 1.0, y1 - y0 + 1.0);
                 let ap = panely(d.stupnica())[0];
+                let roh = orchidea_tv::domov::roh_ozdoby(d.stupnica());
                 assert!(
                     ozdoba.0 >= ap.x + ap.w - 400.0
                         && ozdoba.0 + ozdoba.2 <= ap.x + ap.w + 14.0
-                        && ozdoba.1 >= ap.y - 40.0
-                        && ozdoba.1 + ozdoba.3 <= ap.y + 58.0,
+                        && ozdoba.1 >= roh.1 - 40.0
+                        && ozdoba.1 + ozdoba.3 <= roh.1 + 58.0,
                     "{meno}: ozdoba {ozdoba:?}"
                 );
                 for i in 0..d.prvky().len() {

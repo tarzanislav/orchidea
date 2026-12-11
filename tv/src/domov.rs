@@ -40,6 +40,15 @@ pub fn panely(st: &StupnicaTv) -> [Obdlznik; 6] {
     miery::panely_mozaiky(st).map(|(x, y, w, h)| Obdlznik::novy(x, y, w, h))
 }
 
+/// **H208:** roh ozdoby Domova (výzdoba témy – `vzhlad::ozdoby::ozdoba_domova`): pravý horný roh panela
+/// Aplikácie; ozdoby siahajú najviac 20 bodov nad roh (rozsah kreslenia 40) – pri malom okraji (televízor bez
+/// orezania) je roh o 4 body nižšie, aby bola ozdoba celá v obraze s odstupom 8 bodov od okraja viditeľného obrazu
+/// (nižšie nie – zasiahla by do ikony Živej TV pod ňou).
+pub fn roh_ozdoby(st: &StupnicaTv) -> (f32, f32) {
+    let ap = panely(st)[0];
+    (ap.x + ap.w, ap.y.max(st.okraje.y as f32 + 28.0))
+}
+
 /// Veľkosť ikony aplikácie na Domove (body).
 pub const IKONA_APLIKACIE: f32 = 128.0;
 

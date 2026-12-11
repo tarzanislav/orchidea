@@ -253,11 +253,12 @@ fn ozdoby_su_mimo_obsahu() {
             assert!(x1 > x0, "{meno}: vetvička nie je");
             let vetvicka = (x0 - 0.5, y0 - 0.5, x1 - x0 + 1.0, y1 - y0 + 1.0);
             let ap = panely(d.stupnica())[0];
+            let roh = orchidea_tv::domov::roh_ozdoby(d.stupnica());
             assert!(
                 vetvicka.0 >= ap.x + ap.w - 400.0
                     && vetvicka.0 + vetvicka.2 <= ap.x + ap.w + 14.0
-                    && vetvicka.1 >= ap.y - 40.0
-                    && vetvicka.1 + vetvicka.3 <= ap.y + 58.0,
+                    && vetvicka.1 >= roh.1 - 40.0
+                    && vetvicka.1 + vetvicka.3 <= roh.1 + 58.0,
                 "{meno}: vetvička {vetvicka:?}"
             );
             for i in 0..d.prvky().len() {

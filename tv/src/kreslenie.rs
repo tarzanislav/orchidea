@@ -505,8 +505,8 @@ fn mozaika_podklad(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     // H174, H201: ozdoba výzdoby (vianočná vetvička, kvitnúca halúzka, slnko …) cez pravý horný roh panela
     // Aplikácie (v podklade – kreslí sa raz)
     if t.vyzdoba != Vyzdoba::Ziadna {
-        let ap = panely(d.stupnica())[0];
-        orchidea_vzhlad::ozdoby::ozdoba_domova(k, t, ap.x + ap.w, ap.y);
+        let (pravy, horny) = crate::domov::roh_ozdoby(d.stupnica());
+        orchidea_vzhlad::ozdoby::ozdoba_domova(k, t, pravy, horny);
     }
 }
 
