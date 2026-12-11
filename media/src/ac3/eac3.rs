@@ -1315,6 +1315,50 @@ mod skusky {
         assert!(blizko(v, -0.25), "{v}");
     }
 
+    /// AHT (§3.4.2–3.4.4) celou cestou citaj_aht: gaqmod 3 so ziskami v trojici (grpgain 5 = 1, 2, 4), VQ hebap 1,
+    /// GAQ hebap 8 so ziskom 1, 2 (malé a značka + veľká) a 4, hebap 18 bez zisku (≥ endbap) a hebap 0.
+    #[test]
+    fn eac3_aht_cela_cesta() {
+        let mut bity: Vec<(u32, u32)> = vec![(3, 2), (5, 5), (2, 2)]; // gaqmod, grpgain, index VQ1
+        bity.extend([(0b011, 3); 6]); // kôš 1: zisk 1, m = 3 → 6/7
+        bity.extend([(0b01, 2); 5]); // kôš 2: zisk 2 – malé 0,25 …
+        bity.extend([(0b10, 2), (0b00, 2)]); // … značka a veľká 0 → 0,5
+        bity.extend([(0, 1); 5]); // kôš 3: zisk 4 – malé 0 …
+        bity.extend([(1, 1), (0b011, 3)]); // … značka a veľká 0,75 → 0,75·(1 − 1/7) + 1/4
+        bity.extend([(0x1000, 14); 6]); // kôš 4: hebap 18, m = 14 → 0,5 · (1 + 2/32768)
+        let mut d = Vec::new();
+        let mut n = 0usize;
+        for &(v, k) in &bity {
+            for i in (0..k).rev() {
+                if n.is_multiple_of(8) {
+                    d.push(0u8);
+                }
+                if (v >> i) & 1 != 0 {
+                    *d.last_mut().expect("bajt") |= 0x80 >> (n & 7);
+                }
+                n += 1;
+            }
+        }
+        d.extend([0u8; 8]);
+        let mut hebap = [0u8; 256];
+        hebap[..6].copy_from_slice(&[1, 8, 8, 8, 18, 0]);
+        let mut von = [[9f32; 6]; 256];
+        let mut b = Bity { data: &d, poloha: 0 };
+        citaj_aht(&mut b, &hebap, 0, 6, &mut von).expect("AHT");
+        assert_eq!(b.poloha, n, "spotrebované bity");
+        assert_eq!(von[0], VQ1[2].map(|x| x as f32 / 32768.0));
+        let blizko = |a: f32, b: f32| (a - b).abs() < 2e-4;
+        assert!(von[1].iter().all(|&v| blizko(v, 6.0 / 7.0)), "{:?}", von[1]);
+        assert!(von[2][..5].iter().all(|&v| v == 0.25) && von[2][5] == 0.5, "{:?}", von[2]);
+        assert!(
+            von[3][..5].iter().all(|&v| v == 0.0) && blizko(von[3][5], 0.75 * 6.0 / 7.0 + 0.25),
+            "{:?}",
+            von[3]
+        );
+        assert!(von[4].iter().all(|&v| v == 0.5 + 0.5 * 2.0 / 32768.0), "{:?}", von[4]);
+        assert_eq!(von[5], [0.0; 6]);
+    }
+
     /// Umiestnenia kanálov závislého podtoku: príklady z §2.3.1.8 (chanmap bity 0, 3, 4 pri acmod 3 → L, Ls, Rs;
     /// bity 3, 4, 6 pri acmod 6 → Ls, Rs, Lrs, Rrs) a bez chanmap podľa acmod.
     #[test]

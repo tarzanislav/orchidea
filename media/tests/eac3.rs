@@ -69,6 +69,8 @@ struct Volby {
     acmod: Option<u32>,
     lfeon: Option<u32>,
     blokov6: bool,
+    /// Závislý podtok: pevná chanmap (tabuľka E2.5); `None` = náhodne s ňou alebo bez nej.
+    chanmap: Option<u16>,
 }
 
 /// Syntakticky platný rámec E-AC-3 (tabuľky E1.1–E1.6) s náhodnými nástrojmi. Pri `ticho` sú SNR posuny nulové
@@ -103,10 +105,15 @@ fn ramec_eac3(n: &mut Nahoda, v: Volby) -> Vec<u8> {
         w.zapis(0, 1);
     }
     if v.strmtyp == 1 {
-        let chanmape = b(2);
-        w.zapis(chanmape, 1);
-        if chanmape == 1 {
-            w.zapis(b(65536), 16);
+        match v.chanmap {
+            Some(m) => w.zapis(0x1_0000 | m as u32, 17),
+            None => {
+                let chanmape = b(2);
+                w.zapis(chanmape, 1);
+                if chanmape == 1 {
+                    w.zapis(b(65536), 16);
+                }
+            }
         }
     }
     // mixmdate s mixdef 3 (mixdeflen) – pole sa má preskočiť celé
@@ -588,7 +595,14 @@ fn eac3_ramce_fuzzer() {
         let ticho = i % 2 == 0;
         let zaklad = ramec_eac3(
             &mut n,
-            Volby { ticho, strmtyp: (i % 5 == 4) as u32, acmod: None, lfeon: None, blokov6: false },
+            Volby {
+                ticho,
+                strmtyp: (i % 5 == 4) as u32,
+                acmod: None,
+                lfeon: None,
+                blokov6: false,
+                chanmap: None,
+            },
         );
         let h = Hlavicka::z_bajtov(&zaklad).expect("hlavička E-AC-3");
         assert!(h.eac3.is_some());
@@ -625,7 +639,14 @@ fn eac3_zavisle_podtoky_a_pakety() {
         loop {
             let r = ramec_eac3(
                 n,
-                Volby { ticho: true, strmtyp, acmod: Some(acmod), lfeon: Some(lfeon), blokov6 },
+                Volby {
+                    ticho: true,
+                    strmtyp,
+                    acmod: Some(acmod),
+                    lfeon: Some(lfeon),
+                    blokov6,
+                    chanmap: None,
+                },
             );
             // len platný rámec (dekodér ho prijme) so 48 kHz
             let h = Hlavicka::z_bajtov(&r).expect("hlavička");
@@ -676,7 +697,7 @@ fn eac3_zavisle_podtoky_a_pakety() {
     for i in 0..400 {
         let r = ramec_eac3(
             &mut n,
-            Volby { ticho: true, strmtyp: 0, acmod: Some(2), lfeon: Some(0), blokov6: false },
+            Volby { ticho: true, strmtyp: 0, acmod: Some(2), lfeon: Some(0), blokov6: false, chanmap: None },
         );
         let h = Hlavicka::z_bajtov(&r).expect("hlavička");
         if h.frekvencia != 48_000 {
@@ -697,4 +718,88 @@ fn eac3_zavisle_podtoky_a_pakety() {
         }
     }
     assert!(platnych > 50, "platných paketov {platnych}");
+}
+
+/// Surový súbor E-AC-3 cez čítačku `ac3_subor` (paket = nezávislý rámec a jeho závislý podtok) a `Ac3Dekoder` –
+/// ako v prehrávači: počet vzoriek = rámce · 1536, rozloženie stopy 5.1 (závislý podtok sa pri 5.1 nedekóduje).
+#[test]
+fn eac3_surovy_subor_a_dekoder() {
+    use orchidea_media::ac3_subor::SuborAc3;
+    use orchidea_media::{Kontajner, Limity, PametovyZdroj};
+    let mut n = nahoda(230);
+    let mut ramec = |strmtyp, acmod, lfeon| loop {
+        let r = ramec_eac3(
+            &mut n,
+            Volby {
+                ticho: true,
+                strmtyp,
+                acmod: Some(acmod),
+                lfeon: Some(lfeon),
+                blokov6: true,
+                chanmap: None,
+            },
+        );
+        let h = Hlavicka::z_bajtov(&r).expect("hlavička");
+        if h.frekvencia == 48_000 && DekoderAc3::novy().dekoduj_ramec(&r).is_ok() {
+            return r;
+        }
+    };
+    let mut d = Vec::new();
+    for _ in 0..12 {
+        d.extend(ramec(0, 7, 1));
+        d.extend(ramec(1, 2, 0));
+    }
+    let mut s = SuborAc3::otvor(PametovyZdroj::novy(d), Limity::default()).expect("súbor E-AC-3");
+    let stopa = s.stopy()[0].clone();
+    let p = stopa.zvuk.clone().expect("zvuk");
+    assert_eq!((p.kanalov, p.frekvencia), (6, 48_000));
+    let mut dek = Ac3Dekoder::novy(p.clone()).expect("dekodér");
+    let mut blok = BlokZvuku::f32(48_000, p.rozlozenie);
+    let (mut paketov, mut vzoriek) = (0, 0);
+    while let Some(paket) = s.dalsi_paket().expect("paket") {
+        dek.dekoduj(&paket, &mut blok).expect("dekódovanie paketu");
+        paketov += 1;
+        vzoriek += blok.ramcov;
+        assert_eq!(blok.kanalov(), 6);
+    }
+    assert_eq!((paketov, vzoriek), (12, 12 * 1536));
+}
+
+/// 7.1 (§3.8.2, tabuľka E2.5): závislý podtok s chanmap Lrs/Rrs (2/0) pridá zadné kanály – pri výstupe 7.1 majú
+/// signál (dither tichých rámcov), bez závislého podtoku sú ticho; predné kanály podtoku 0 ostávajú.
+#[test]
+fn eac3_71_chanmap_zadne() {
+    let mut n = nahoda(231);
+    let mut ramec = |strmtyp, acmod, lfeon, chanmap| loop {
+        let r = ramec_eac3(
+            &mut n,
+            Volby { ticho: true, strmtyp, acmod: Some(acmod), lfeon: Some(lfeon), blokov6: true, chanmap },
+        );
+        let h = Hlavicka::z_bajtov(&r).expect("hlavička");
+        if h.frekvencia == 48_000 && DekoderAc3::novy().dekoduj_ramec(&r).is_ok() {
+            return r;
+        }
+    };
+    let zadne = 0x8000u16 >> 6; // bit 6 – Lrs/Rrs
+    let nezavisly = ramec(0, 7, 1, None);
+    let zavisly = ramec(1, 2, 0, Some(zadne));
+    let energia = |data: &[u8]| {
+        let mut d = Ac3Dekoder::novy(ParametreZvuku {
+            frekvencia: 48_000,
+            kanalov: 8,
+            rozlozenie: RozlozenieKanalov::S7_1,
+            bitov: None,
+        })
+        .expect("dekodér");
+        let mut blok = BlokZvuku::f32(48_000, RozlozenieKanalov::S7_1);
+        d.dekoduj(&Paket { data: data.to_vec(), ..Default::default() }, &mut blok).expect("paket");
+        let VzorkyZvuku::F32(v) = &blok.vzorky else { panic!("f32") };
+        (0..8).map(|c| v[c * 1536..(c + 1) * 1536].iter().map(|x| x * x).sum::<f32>()).collect::<Vec<f32>>()
+    };
+    // S7_1 v spoločnom poradí: FL FR FC LFE BL BR SL SR
+    let s = energia(&[nezavisly.clone(), zavisly].concat());
+    let bez = energia(&nezavisly);
+    assert!(s[4] > 0.0 && s[5] > 0.0, "zadné so závislým podtokom: {s:?}");
+    assert!(bez[4] == 0.0 && bez[5] == 0.0, "zadné bez závislého podtoku: {bez:?}");
+    assert!(s[0] > 0.0 && s[6] > 0.0 && bez[6] > 0.0, "predné a bočné z podtoku 0: {s:?} {bez:?}");
 }
