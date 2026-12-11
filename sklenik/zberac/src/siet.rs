@@ -230,6 +230,8 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     | sklenik_korene::domov::ZIADOST_NASTAV
                     | sklenik_korene::tematicke::ZIADOST_ODTLACOK
                     | sklenik_korene::tematicke::ZIADOST_NASTAV
+                    | crate::krajiny::ZIADOST_ODTLACOK
+                    | crate::krajiny::ZIADOST_NASTAV
             )
         ) {
             // R272: zberač sa nevymení, kým krabičky posielajú
@@ -387,6 +389,44 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     ),
                 }
             }
+            // H217: krabička sa pýta na krajiny pôvodu svojich titulov (len čísla IMDb a TMDB) – odpoveď z pamäte
+            // `_krajiny`; neznáme server hľadá na pozadí. Do okna len počty, raz na krabičku a počty
+            Some(sklenik_korene::krajiny::ZIADOST) => {
+                let kto = z.sklad.kto(&sprava);
+                match crate::krajiny::odpoved_krabicke(
+                    &z.sklad.koren,
+                    &sprava.obsah,
+                    z.server,
+                    z.sledovanie.as_deref(),
+                ) {
+                    Ok((d, p)) => {
+                        let popis = Some(format!("{kto}: krajiny pôvodu – {}", p.popis()))
+                            .filter(|t| z.ponuky.prvy_raz(&kto, t));
+                        (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), popis)
+                    }
+                    Err(e) => (
+                        zber::odpoved_bajty(&kluc, &nonce, Err(&e)),
+                        Some(format!("{kto}: krajiny pôvodu – žiadosť odmietnutá ({e})")),
+                    ),
+                }
+            }
+            // H217: PC sa pýta na odtlačok nastavenia krajín servera a posiela iné (len server ho prijme); token sa
+            // nikde nevypíše
+            Some(crate::krajiny::ZIADOST_ODTLACOK) if z.server => (
+                zber::odpoved(&kluc, &nonce, &format!("ok odtlacok={}", crate::krajiny::odtlacok_servera())),
+                None,
+            ),
+            Some(crate::krajiny::ZIADOST_NASTAV) if z.server => {
+                match crate::krajiny::prijmi_od_pc(&sprava.obsah) {
+                    Ok((o, popis)) => (
+                        zber::odpoved(&kluc, &nonce, &format!("ok odtlacok={o}")),
+                        Some(format!("krajiny pôvodu: nastavenie od PC prijaté ({popis})")),
+                    ),
+                    Err(e) => {
+                        (zber::odpoved(&kluc, &nonce, &format!("chyba {e}")), Some(format!("{od}: {e}")))
+                    }
+                }
+            }
             // A11: záložný zberač (zrkadlo) na PC sa synchronizuje so serverom
             Some("zoznam" | "subor" | "odtlacok") if z.server => {
                 let r = crate::synchronizacia::odpoved_bajty(&z.sklad.koren, &sprava);
@@ -452,11 +492,17 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                         z.sklad.zapis_do_prehladu(&format!("{} · {t}", crate::sklad::cas_text((z.cas)())));
                     (z.hlas)(&t);
                 }
+                // H217: krabička prehráva (riadky FILM_…) – hľadanie krajín počká na pokoj
+                if text.contains("FILM_") {
+                    crate::krajiny::cinnost_krabicky();
+                }
                 (zber::odpoved(&kluc, &nonce, "ok"), Some(format!("{kto}: {text}")))
             }
             Some(x) => (zber::odpoved(&kluc, &nonce, &format!("chyba neznáma žiadosť {x}")), None),
             None => match z.sklad.prijmi(&sprava, (z.cas)()) {
                 Ok((_, popis)) => {
+                    // H217: krabička meria – hľadanie krajín počká na pokoj
+                    crate::krajiny::cinnost_krabicky();
                     (zber::odpoved(&kluc, &nonce, &format!("ok{}", ponuka(z, &sprava))), Some(popis))
                 }
                 Err(e) => (
