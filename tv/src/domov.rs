@@ -710,7 +710,6 @@ impl Domov {
 mod skusky {
     use super::*;
     use crate::udalosti::{Cas, Datum, Meniny, Pokracovanie};
-    use orchidea_vzhlad::miery::{TV_OKRAJ_X, TV_OKRAJ_Y};
 
     fn udaje() -> UdajeDomova {
         let p = |n: &str| Pokracovanie { nazov: n.into(), postup: 0.5, zostava_s: 2400, nahlad: None };
@@ -866,7 +865,7 @@ mod skusky {
         assert_eq!(d.udalost(Udalost::Minuta(c, dt)), Akcia::Nic);
         assert_eq!(
             d.udalost(Udalost::Minuta(Cas { hodina: 20, minuta: 46 }, dt)),
-            Akcia::Prekresli(panely()[1])
+            Akcia::Prekresli(panely(d.stupnica())[1])
         );
         // pohyb zamerania prekreslí len okolie starého a nového prvku (z veľkej karty na malú ≈ 20 % plochy)
         match stlac(&mut d, Kluc::Vpravo) {
@@ -944,9 +943,11 @@ mod skusky {
         assert!(!d.prvky().iter().any(|(p, _)| *p == PrvokDomova::Zdroj(DruhZdroja::Karta)));
         assert!(d.prvky().iter().any(|(p, _)| *p == PrvokDomova::Aplikacia(Aplikacia::VsetkyAplikacie)));
         // prvky sú v panely a v bezpečnej ploche
+        // H208: v Mozaike na ploche akcie stupnice (bez orezania televízora 32 × 24 bodov)
+        let (ax, ay) = (d.stupnica().akcia_x(), d.stupnica().akcia_y());
         for (p, o) in d.prvky() {
-            assert!(o.x >= TV_OKRAJ_X && o.x + o.w <= W - TV_OKRAJ_X, "{p:?} {o:?}");
-            assert!(o.y >= TV_OKRAJ_Y && o.y + o.h <= H - TV_OKRAJ_Y, "{p:?} {o:?}");
+            assert!(o.x >= ax && o.x + o.w <= W - ax, "{p:?} {o:?}");
+            assert!(o.y >= ay && o.y + o.h <= H - ay, "{p:?} {o:?}");
         }
     }
 }

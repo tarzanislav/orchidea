@@ -202,7 +202,10 @@ pub fn vzor_suboru() -> String {
      setric_hodiny=\r\n\
      # Vzhľad podľa ročného obdobia (Zimná, Vianočná, Jarná, Letná, Jesenná orchidea, sviatky): automaticky, zima,\r\n\
      # jar, leto, jesen, vianoce, valentin, mdz, velka_noc alebo bezny (bez ozdôb)\r\n\
-     vzhlad_obdobia=\r\n"
+     vzhlad_obdobia=\r\n\
+     # Okraje TV – koľko televízor oreže z obrazu v bodoch (vodorovne,zvisle – napr. 36,16) alebo auto (podľa\r\n\
+     # televízora); presne: Nastavenia → Obraz → Prispôsobiť okraje TV\r\n\
+     okraje_tv=\r\n"
         .to_string()
 }
 
@@ -2053,7 +2056,7 @@ mod skusky {
         let mut nove =
             || Some(DalsieNastavenia { zo_suboru: true, ..dalsie(&d, Arc::new(Mutex::new(Vec::new()))) });
         let vzor = vzor_suboru();
-        for id in crate::nastavenia_krabicky::POLIA_SETRICA.iter().chain(&["vzhlad_obdobia"]) {
+        for id in crate::nastavenia_krabicky::POLIA_SETRICA.iter().chain(&["vzhlad_obdobia", "okraje_tv"]) {
             assert!(vzor.contains(&format!("\r\n{id}=\r\n")), "vzor: {id}");
         }
         let s =

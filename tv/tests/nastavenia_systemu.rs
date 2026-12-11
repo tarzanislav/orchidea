@@ -15,7 +15,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{
-    MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANIE_HRUBKA,
+    MeraniaObrazovky, OkrajeTv, StupnicaTv, TV_AKCIA_X, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANIE_HRUBKA,
     TV_ZAMERANIE_ODSTUP, VelkostPisma,
 };
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
@@ -76,6 +76,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         },
         // H174, H201: vzhľad podľa obdobia – predvolene Automaticky
         vzhlad_obdobia: Default::default(),
+        okraje_tv: Default::default(),
+        okraje_vlastne: false,
     }
 }
 
@@ -169,6 +171,7 @@ fn pohyb_vyber_a_prikazy() {
             R::Rezim,
             R::Ostrost4k,
             R::VelkostPisma,
+            R::OkrajeTv,
             R::Televizor,
             R::VzhladObdobia,
             R::VystupZvuku,
@@ -571,31 +574,39 @@ fn h164_poznamka_albumu_kam_dat_fotky() {
 #[test]
 fn h174_vsetky_riadky_nad_spodkom_na_02() {
     use orchidea_tv::nastavenia::DruhSetrica;
-    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
     let mut zle = Vec::new();
-    for druh in [DruhSetrica::NocnaOrchidea, DruhSetrica::Album] {
-        for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
-            let mut u = udaje(true);
-            u.setric.druh = druh;
-            u.ostrost_4k = ostrost;
-            let mut n = NastaveniaSystemu::nove(st, u);
-            let mut najnizsi: f32 = 0.0;
-            for r in n.riadky() {
-                let o = n.obdlznik_riadku(r).unwrap();
-                najnizsi = najnizsi.max(o.y + o.h);
-                if o.y + o.h > 1080.0 - TV_OKRAJ_Y + 0.01 {
-                    zle.push(format!("{druh:?} ostrosť {ostrost:?}: {r:?} {o:?}"));
+    // H208: televízor bez orezania (02) aj s orezaním podľa EDID „vždy“ (bezpečná plocha ako do H208)
+    for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0)] {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne)).s_okrajmi(okraje);
+        for druh in [DruhSetrica::NocnaOrchidea, DruhSetrica::Album] {
+            for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
+                let mut u = udaje(true);
+                u.setric.druh = druh;
+                u.ostrost_4k = ostrost;
+                let mut n = NastaveniaSystemu::nove(st, u);
+                let mut najnizsi: f32 = 0.0;
+                for r in n.riadky() {
+                    let o = n.obdlznik_riadku(r).unwrap();
+                    najnizsi = najnizsi.max(o.y + o.h);
+                    if o.y + o.h > 1080.0 - st.okraj_y() + 0.01 {
+                        zle.push(format!(
+                            "okraje {} {druh:?} ostrosť {ostrost:?}: {r:?} {o:?}",
+                            okraje.kod()
+                        ));
+                    }
                 }
+                // ani prechod na posledný riadok (Koniec) obrazovku neposunie
+                let jazyk = n.obdlznik_riadku(RiadokSystemu::Jazyk);
+                k(&mut n, Kluc::Koniec);
+                if n.obdlznik_riadku(RiadokSystemu::Jazyk) != jazyk {
+                    zle.push(format!("{druh:?} ostrosť {ostrost:?}: Koniec posunie obrazovku"));
+                }
+                eprintln!(
+                    "H174 okraje {} {druh:?} ostrosť {ostrost:?}: najnižší riadok končí na {najnizsi:.1} (spodok {})",
+                    okraje.kod(),
+                    1080.0 - st.okraj_y()
+                );
             }
-            // ani prechod na posledný riadok (Koniec) obrazovku neposunie
-            let jazyk = n.obdlznik_riadku(RiadokSystemu::Jazyk);
-            k(&mut n, Kluc::Koniec);
-            if n.obdlznik_riadku(RiadokSystemu::Jazyk) != jazyk {
-                zle.push(format!("{druh:?} ostrosť {ostrost:?}: Koniec posunie obrazovku"));
-            }
-            eprintln!(
-                "H174 {druh:?} ostrosť {ostrost:?}: najnižší riadok končí na {najnizsi:.1} (spodok 1024)"
-            );
         }
     }
     assert!(zle.is_empty(), "riadky pod spodkom plochy na 02:\n{}", zle.join("\n"));

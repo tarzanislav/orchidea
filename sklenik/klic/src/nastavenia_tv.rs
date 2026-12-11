@@ -6,7 +6,7 @@
 //!   kľúč, vnútorná pamäť nikdy), pripojený len na čas čítania alebo zápisu, **dva sloty** `nastavenia-1`
 //!   a `nastavenia-2` s poradovým číslom a CRC-32 ([`crate::s3::zapis_slot`]) – výpadok počas zápisu nechá
 //!   predošlé nastavenia celé. Obsah je krátky text s kľúčmi `jazyk=`, `kalendar_mien=`, `velkost_pisma=`,
-//!   `rezim=`, `vystup_zvuku=`, `ostrost_4k=`, H89 `setric_…=` ([`UlozeneNastavenia::text`]). Uložené sú len voľby, ktoré vlastník na TV naozaj
+//!   `rezim=`, `vystup_zvuku=`, `ostrost_4k=`, H89 `setric_…=`, H208 `okraje_tv=` ([`UlozeneNastavenia::text`]). Uložené sú len voľby, ktoré vlastník na TV naozaj
 //!   urobil – ostatné platia zo `SKLENIK.TXT` (jazyk, kalendár mien), inak predvolené.
 //! - **Režim obrazu** (rozlíšenie a obnovovanie) len z toho, čo televízor ponúka (KMS, EDID): progresívne, 720 až
 //!   1080 riadkov, 16 : 9, 49 – 61 Hz ([`vhodny_rezim`]); 24 – 30 Hz nie (Domov sa ovláda ovládačom, pri 24 Hz je
@@ -43,7 +43,7 @@ use orchidea_tv::nastavenia::{
 };
 use orchidea_tv::texty::Jazyk;
 use orchidea_tv::vzhlad_obdobia::VolbaVzhladu;
-use orchidea_vzhlad::miery::VelkostPisma;
+use orchidea_vzhlad::miery::{OkrajeTv, StupnicaTv, VelkostPisma};
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -58,6 +58,9 @@ pub const OBNOVA_ZIVYCH: Duration = Duration::from_secs(3);
 pub const PREMENNA_JAZYK: &str = "KLIC_JAZYK";
 /// Premenná prostredia pre proces prehrávača: prednostná karta zvuku (meno karty ALSA).
 pub const PREMENNA_VYSTUP: &str = "KLIC_VYSTUP_ZVUKU";
+/// **H208:** premenná prostredia pre proces prehrávača: orezanie obrazu televízorom, ktoré platí (`x,y` v bodoch –
+/// `OkrajeTv::kod`) – OSD a titulky ležia v tej istej ploche ako Domov.
+pub const PREMENNA_OKRAJE: &str = "KLIC_OKRAJE_TV";
 
 const HLAVICKA: &str = "# ORCHIDEA OS – nastavenia systému na TV (Domov → Nastavenia); zapisuje KLÍČ";
 
@@ -114,6 +117,9 @@ pub struct UlozeneNastavenia {
     /// valentin|mdz|velka_noc|bezny`); staré `vianocny_vzhlad=` (H174) sa prevedie (vždy = vianoce, nikdy = bezny);
     /// `None` = automaticky
     pub vzhlad: Option<VolbaVzhladu>,
+    /// **H208:** okraje TV z kalibrácie (`okraje_tv=x,y` – orezanie obrazu televízorom v bodoch); `None` =
+    /// automaticky podľa EDID (`okraje_tv=auto` alebo nič)
+    pub okraje_tv: Option<OkrajeTv>,
 }
 
 /// H49: kód ostrosti rozhrania na karte (`ostrost_4k=usporna|ostra`).
@@ -181,6 +187,9 @@ impl UlozeneNastavenia {
         if let Some(v) = self.vzhlad {
             t += &format!("vzhlad_obdobia={}\n", v.kod());
         }
+        if let Some(o) = self.okraje_tv {
+            t += &format!("okraje_tv={}\n", o.kod());
+        }
         t
     }
 
@@ -202,6 +211,7 @@ impl UlozeneNastavenia {
                 "ostrost_4k" => n.ostrost_4k = ostrost_z_kodu(h),
                 "vzhlad_obdobia" => n.vzhlad = VolbaVzhladu::z_kodu(h),
                 "vianocny_vzhlad" => stara_vianoc = VolbaVzhladu::zo_starej_volby(h),
+                "okraje_tv" => n.okraje_tv = OkrajeTv::z_kodu(h),
                 k if k.starts_with("setric_") => {
                     // H89: neplatná hodnota platí ako neuložená – ostatné voľby šetriča ostanú
                     let mut s = n.setric.unwrap_or_default();
@@ -242,6 +252,9 @@ impl UlozeneNastavenia {
         }
         if let Some(x) = self.vzhlad {
             v.push(format!("vzhľad {}", x.kod()));
+        }
+        if let Some(o) = self.okraje_tv {
+            v.push(format!("okraje TV {}", o.kod()));
         }
         if v.is_empty() { "nič uložené (predvolené)".into() } else { v.join(", ") }
     }
@@ -443,6 +456,55 @@ pub fn uloz_vzhlad<M: MiestoS3>(m: &M, v: VolbaVzhladu) -> io::Result<()> {
     uloz(m, &n)?;
     nastav_vzhlad(Some(v));
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H208: okraje TV (orezanie obrazu televízorom) – voľba v procese TV (karta pri štarte, kalibrácia na TV,
+// `/api/nastavenia`, `API-TOKENY.TXT`, Zapisovač)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H208:** voľba okrajov TV v procese TV: `Some(o)` = z kalibrácie (karta, TV, telefón alebo PC), `None` =
+/// automaticky podľa EDID. Jediný zdroj pravdy procesu – Domov ju porovná pri každej minúte (zmena z telefónu alebo
+/// PC platí najneskôr o minútu).
+static OKRAJE: std::sync::Mutex<Option<OkrajeTv>> = std::sync::Mutex::new(None);
+
+/// Okraje TV z kalibrácie (`None` = automaticky podľa EDID).
+pub fn okraje_ulozene() -> Option<OkrajeTv> {
+    *OKRAJE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Nová voľba okrajov pre tento proces (po načítaní z karty alebo uložení).
+pub fn nastav_okraje(o: Option<OkrajeTv>) {
+    *OKRAJE.lock().unwrap_or_else(|e| e.into_inner()) = o.map(OkrajeTv::obmedz);
+}
+
+/// **H208:** uloží len okraje TV – prečíta slot `nastavenia`, zmení `okraje_tv=` (`None` = automaticky – kľúč sa
+/// vynechá) a zapíše (ostatné voľby ostanú); platí hneď aj v tomto procese. Pre `/api/nastavenia`
+/// a `API-TOKENY.TXT`.
+pub fn uloz_okraje<M: MiestoS3>(m: &M, o: Option<OkrajeTv>) -> io::Result<()> {
+    let mut n = citaj(m)?;
+    n.okraje_tv = o.map(OkrajeTv::obmedz);
+    uloz(m, &n)?;
+    nastav_okraje(n.okraje_tv);
+    Ok(())
+}
+
+/// **H208:** voľba okrajov z textu (telefón, PC, súbor): `auto`, `automaticky`, `automatic`, prázdne → `Some(None)`
+/// (podľa EDID); `x,y` (aj `x y`, `x×y`, jedno číslo) → `Some(Some(o))`; inak `None` (zlý tvar).
+pub fn okraje_z_textu(t: &str) -> Option<Option<OkrajeTv>> {
+    let b = bez_diakritiky(t);
+    if b.is_empty() || ["auto", "automaticky", "automaticke", "automatic", "edid"].contains(&b.as_str()) {
+        return Some(None);
+    }
+    OkrajeTv::z_kodu(&b).map(Some)
+}
+
+/// **H208:** stupnica OSD a titulkov v procese prehrávača – referenčná s orezaním, ktoré poslal proces TV
+/// ([`PREMENNA_OKRAJE`]); bez premennej žiadne.
+pub fn stupnica_prehravaca() -> StupnicaTv {
+    let o =
+        std::env::var(PREMENNA_OKRAJE).ok().and_then(|t| OkrajeTv::z_kodu(&t)).unwrap_or(OkrajeTv::ZIADNE);
+    StupnicaTv::REFERENCNA.s_okrajmi(o)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -851,8 +913,11 @@ mod skusky {
                 hodiny: false,
             }),
             vzhlad: Some(VolbaVzhladu::VelkaNoc),
+            okraje_tv: Some(OkrajeTv { x: 36, y: 16 }),
         };
         let t = n.text();
+        // H208: okraje TV
+        assert!(t.contains("okraje_tv=36,16\n") && n.popis().contains("okraje TV 36,16"), "{t}");
         // H174, H201: vzhľad podľa obdobia
         assert!(t.contains("vzhlad_obdobia=velka_noc\n") && n.popis().contains("vzhľad velka_noc"), "{t}");
         assert!(!t.contains("vianocny_vzhlad"), "{t}");
@@ -868,6 +933,28 @@ mod skusky {
             UlozeneNastavenia::default()
         );
         assert!(n.popis().contains("režim 1920x1080@59940") && !n.popis().contains("192.168"));
+    }
+
+    /// **H208:** okraje TV na karte a z textu (telefón, PC, súbor): `auto` = podľa EDID, `x,y`, zlá hodnota
+    /// ostane neuložená (ostatné voľby áno).
+    #[test]
+    fn h208_okraje_tv_na_karte_a_z_textu() {
+        let z = |t: &str| UlozeneNastavenia::z_textu(t).okraje_tv;
+        assert_eq!(z("okraje_tv=40,24\n"), Some(OkrajeTv { x: 40, y: 24 }));
+        assert_eq!(z("okraje_tv= 41 x 25 \n"), Some(OkrajeTv { x: 40, y: 24 }));
+        assert_eq!(z("okraje_tv=auto\n"), None);
+        assert_eq!(z("okraje_tv=500,10\njazyk=cs\n"), None);
+        assert_eq!(UlozeneNastavenia::z_textu("okraje_tv=500,10\njazyk=cs\n").jazyk, Some(Jazyk::Cs));
+        for t in ["auto", "Automaticky", "automatic", "", " EDID "] {
+            assert_eq!(okraje_z_textu(t), Some(None), "{t}");
+        }
+        assert_eq!(okraje_z_textu("36,16"), Some(Some(OkrajeTv { x: 36, y: 16 })));
+        assert_eq!(okraje_z_textu("0"), Some(Some(OkrajeTv::ZIADNE)));
+        for t in ["niekedy", "36,16,1", "-4,0", "200,0"] {
+            assert_eq!(okraje_z_textu(t), None, "{t}");
+        }
+        // nič uložené = kľúč sa nezapíše (automaticky)
+        assert!(!UlozeneNastavenia::default().text().contains("okraje_tv"));
     }
 
     /// H201: stará voľba H174 (`vianocny_vzhlad=`) sa prevedie – vždy = Vianoce, nikdy = Bežný, automaticky ostane;

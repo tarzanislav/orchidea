@@ -13,7 +13,7 @@ use orchidea_tv::kreslenie::{self, Vzhlad};
 use orchidea_tv::pocasie::OknoPocasia;
 use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Domov, Kluc, Udalost};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, OkrajeTv, StupnicaTv, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 use std::path::Path;
@@ -39,6 +39,14 @@ fn main() {
     let sk = Jazyk::Sk;
     let d = Domov::novy(ukazka::udaje(sk, true, 1.0));
     uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Atmosfera, sk), 1.0).p, &var, "domov_2_atmosfera.png");
+    // H208: televízor, ktorý obraz oreže – okraje z kalibrácie (36 × 16 bodov = bezpečná plocha ako do H208)
+    let orez = StupnicaTv::REFERENCNA.s_okrajmi(OkrajeTv::standardne(1920.0));
+    let d_orez = Domov::so_stupnicou(ukazka::udaje(sk, true, 1.0), orez);
+    uloz(
+        &kreslenie::domov(&d_orez, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p,
+        &var,
+        "domov_2_okraje_tv.png",
+    );
     // zameranie na aplikácii LÝRA (o rad vyššie) – ukážka pohybu ovládačom
     let mut d2 = Domov::novy(ukazka::udaje(sk, true, 1.0));
     d2.udalost(Udalost::Kluc(Kluc::Hore));
@@ -1159,6 +1167,20 @@ fn main() {
             n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
         }
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_o_systeme{pripona}.png"));
+        // H208: kalibrácia okrajov TV – rámik na orezaní 36 × 16 bodov (televízor, ktorý obraz oreže)
+        let mut n = NastaveniaSystemu::nove(st, system.clone());
+        while n.zameranie() != Some(RiadokSystemu::OkrajeTv) {
+            n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+        }
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_okraje{pripona}.png"));
+        n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        for _ in 0..9 {
+            n.udalost(UdalostSystemu::Kluc(Kluc::Vlavo));
+        }
+        for _ in 0..4 {
+            n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+        }
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_okraje_kalibracia{pripona}.png"));
         // šetrič obrazovky – rodinný album (vlastník 7. 12.): skupina v Nastaveniach a šetrič s vymyslenou fotkou
         use orchidea_tv::album::{FotkaAlbumu, SetricAlbum, UdalostAlbumu};
         use orchidea_tv::nastavenia::{DruhSetrica, NastaveniaSetrica};
@@ -1208,7 +1230,13 @@ fn main() {
                 ukazka::kategorie_iptv(),
             );
             let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, NOC.okolie);
-            orchidea_vzhlad::prvky_tv::pozadie_domova(&mut k, &NOC, PozadieDomova::Farebne, None);
+            orchidea_vzhlad::prvky_tv::pozadie_domova(
+                &mut k,
+                &NOC,
+                PozadieDomova::Farebne,
+                None,
+                OkrajeTv::ZIADNE,
+            );
             if rozbalene {
                 s.zameraj(true);
                 s.udalost(orchidea_tv::stlpec_kategorii::UdalostStlpca::Kluc(Kluc::Dole));

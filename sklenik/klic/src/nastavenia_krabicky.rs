@@ -65,7 +65,7 @@ const NAJDLHSIA_SKUPINA: usize = 100;
 const NAJVIAC_NASTAVENIE: u64 = 64 << 10;
 
 /// Ids polí, ktoré patria týmto sekciám (nie API tokenom).
-pub const POLIA: [&str; 20] = [
+pub const POLIA: [&str; 21] = [
     "s3_adresa",
     "iptv_adresa",
     "iptv_meno",
@@ -86,6 +86,7 @@ pub const POLIA: [&str; 20] = [
     "setric_prelinanie",
     "setric_hodiny",
     "vzhlad_obdobia",
+    "okraje_tv",
 ];
 /// **H201:** staré pole H174 (`vianocny_vzhlad` = automaticky, vzdy, nikdy) – prijme sa a prevedie na
 /// `vzhlad_obdobia` (vždy = vianoce, nikdy = bezny).
@@ -590,6 +591,8 @@ pub(crate) struct Plan {
     setric: Option<orchidea_tv::nastavenia::NastaveniaSetrica>,
     /// H174, H201: vzhľad podľa obdobia
     vzhlad: Option<orchidea_tv::vzhlad_obdobia::VolbaVzhladu>,
+    /// **H208:** okraje TV – `Some(None)` = automaticky podľa EDID, `Some(Some(o))` = orezanie v bodoch
+    okraje: Option<Option<orchidea_vzhlad::miery::OkrajeTv>>,
 }
 
 fn chyba(id: &'static str, stav: StavPola) -> VysledokPola {
@@ -641,6 +644,7 @@ impl DalsieNastavenia {
         let setric = ulozene_tv.as_ref().and_then(|n| n.setric);
         // H174, H201: vzhľad podľa obdobia (uložený, inak Automaticky)
         let vzhlad = ulozene_tv.as_ref().and_then(|n| n.vzhlad);
+        let okraje = ulozene_tv.as_ref().and_then(|n| n.okraje_tv);
         vec![
             SekciaApi {
                 id: "s3",
@@ -874,7 +878,7 @@ impl DalsieNastavenia {
                 ],
             },
             sekcia_setrica(j, setric),
-            sekcia_vzhladu(j, vzhlad),
+            sekcia_vzhladu(j, vzhlad, okraje),
         ]
     }
 
@@ -998,6 +1002,13 @@ impl DalsieNastavenia {
             match VolbaVzhladu::zo_starej_volby(h) {
                 Some(v) => p.vzhlad = Some(v),
                 None => e.push(chyba(STARE_POLE_VZHLADU, StavPola::ZlyTvar)),
+            }
+        }
+        // H208: okraje TV (`auto` alebo `x,y` v bodoch)
+        if let Some(h) = z.hodnota("okraje_tv") {
+            match crate::nastavenia_tv::okraje_z_textu(h) {
+                Some(o) => p.okraje = Some(o),
+                None => e.push(chyba("okraje_tv", StavPola::ZlyTvar)),
             }
         }
         if e.is_empty() { Ok(p) } else { Err(e) }
@@ -1124,6 +1135,14 @@ impl DalsieNastavenia {
             }
             v.push(chyba("vzhlad_obdobia", vysledok(r, StavPola::UlozeneBezOverenia)));
         }
+        if let Some(o) = p.okraje {
+            let r = crate::nastavenia_tv::uloz_okraje(&m.domov, o);
+            if r.is_ok() {
+                let kod = o.map_or("automaticky".to_string(), |x| x.kod());
+                println!("TV nastavenia: okraje TV {kod} (z telefónu alebo PC)");
+            }
+            v.push(chyba("okraje_tv", vysledok(r, StavPola::UlozeneBezOverenia)));
+        }
         v
     }
 
@@ -1200,8 +1219,13 @@ fn sekcia_setrica(j: Jazyk, ulozene: Option<orchidea_tv::nastavenia::NastaveniaS
     }
 }
 
-/// **H174, H201:** sekcia Vzhľad – vzhľad podľa ročného obdobia a sviatku; maska = terajšia voľba.
-fn sekcia_vzhladu(j: Jazyk, ulozene: Option<orchidea_tv::vzhlad_obdobia::VolbaVzhladu>) -> SekciaApi {
+/// **H174, H201:** sekcia Vzhľad – vzhľad podľa ročného obdobia a sviatku; maska = terajšia voľba. **H208:** aj
+/// okraje TV (orezanie obrazu televízorom).
+fn sekcia_vzhladu(
+    j: Jazyk,
+    ulozene: Option<orchidea_tv::vzhlad_obdobia::VolbaVzhladu>,
+    okraje: Option<orchidea_vzhlad::miery::OkrajeTv>,
+) -> SekciaApi {
     SekciaApi {
         id: "vzhlad",
         nazov: t3(j, "Vzhled", "Vzhľad", "Appearance"),
@@ -1214,21 +1238,40 @@ fn sekcia_vzhladu(j: Jazyk, ulozene: Option<orchidea_tv::vzhlad_obdobia::VolbaVz
             "Look by season and holiday (Winter, Christmas, Spring, Summer, Autumn orchid; Valentine's, Women's Day, \
              Easter) – automatic, fixed or plain without decorations. Empty = keep.",
         ),
-        polia: vec![PoleApi {
-            id: "vzhlad_obdobia",
-            nazov: t3(j, "Vzhled podle období", "Vzhľad podľa obdobia", "Seasonal look"),
-            popis: t3(
-                j,
-                "automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc nebo bezny",
-                "automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc alebo bezny",
-                "automaticky (automatic), zima, jar, leto, jesen (winter … autumn), vianoce, valentin, mdz, \
+        polia: vec![
+            PoleApi {
+                id: "vzhlad_obdobia",
+                nazov: t3(j, "Vzhled podle období", "Vzhľad podľa obdobia", "Seasonal look"),
+                popis: t3(
+                    j,
+                    "automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc nebo bezny",
+                    "automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc alebo bezny",
+                    "automaticky (automatic), zima, jar, leto, jesen (winter … autumn), vianoce, valentin, mdz, \
                  velka_noc (holidays) or bezny (plain)",
-            ),
-            druh: DruhPola::Text,
-            zadane: ulozene.is_some(),
-            maska: Some(ulozene.unwrap_or_default().kod().to_string()),
-            odobrat: None,
-        }],
+                ),
+                druh: DruhPola::Text,
+                zadane: ulozene.is_some(),
+                maska: Some(ulozene.unwrap_or_default().kod().to_string()),
+                odobrat: None,
+            },
+            PoleApi {
+                id: "okraje_tv",
+                nazov: t3(j, "Okraje TV", "Okraje TV", "TV edges"),
+                popis: t3(
+                    j,
+                    "Kolik televizor ořízne z obrazu (body; vodorovně,svisle – např. 36,16) nebo auto (podle televizoru). \
+                 Přesně: Nastavení → Obraz → Přizpůsobit okraje TV.",
+                    "Koľko televízor oreže z obrazu (body; vodorovne,zvisle – napr. 36,16) alebo auto (podľa \
+                 televízora). Presne: Nastavenia → Obraz → Prispôsobiť okraje TV.",
+                    "How much the TV crops from the picture (points; horizontal,vertical – e.g. 36,16) or auto (from \
+                 the TV). Precisely: Settings → Picture → Adjust TV edges.",
+                ),
+                druh: DruhPola::Text,
+                zadane: okraje.is_some(),
+                maska: Some(okraje.map_or("auto".to_string(), |o| o.kod())),
+                odobrat: None,
+            },
+        ],
     }
 }
 
@@ -1341,6 +1384,7 @@ pub fn nazov_pola(j: Jazyk, id: &str) -> Option<String> {
         "vzhlad" | "vzhlad_obdobia" | "vianocny_vzhlad" => {
             t3(j, "Vzhled podle období", "Vzhľad podľa obdobia", "Seasonal look")
         }
+        "okraje_tv" => t3(j, "Okraje TV", "Okraje TV", "TV edges"),
         _ => return None,
     })
 }
@@ -1559,6 +1603,32 @@ pub(crate) mod skusky {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// **H208:** okraje TV z telefónu alebo PC – `x,y` sa uloží do slotu `nastavenia`, `auto` ho odoberie (podľa
+    /// EDID), zlý tvar nič neuloží; GET ukáže voľbu.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h208_okraje_tv_v_api() {
+        use orchidea_vzhlad::miery::OkrajeTv;
+        let d = docasny("h208-okraje");
+        let mut n = dalsie(&d, Arc::new(Mutex::new(Vec::new())));
+        let e = n.uloz(&ziadost(&[("okraje_tv", "veľa")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("okraje_tv", StavPola::ZlyTvar)]);
+        assert!(DalsieNastavenia::tyka_sa(&ziadost(&[("okraje_tv", "auto")], &[])));
+        let v = n.uloz(&ziadost(&[("okraje_tv", "40,24")], &[])).unwrap();
+        assert_eq!(stavy(&v), [("okraje_tv", StavPola::UlozeneBezOverenia)]);
+        let okraje = |n: &DalsieNastavenia| crate::nastavenia_tv::citaj(&n.miesta.domov).unwrap().okraje_tv;
+        assert_eq!(okraje(&n), Some(OkrajeTv { x: 40, y: 24 }));
+        let pole = |n: &DalsieNastavenia| {
+            n.sekcie(Jazyk::Sk).into_iter().flat_map(|x| x.polia).find(|p| p.id == "okraje_tv").unwrap()
+        };
+        assert_eq!((pole(&n).zadane, pole(&n).maska.as_deref()), (true, Some("40,24")));
+        let v = n.uloz(&ziadost(&[("okraje_tv", "automaticky")], &[])).unwrap();
+        assert_eq!(stavy(&v), [("okraje_tv", StavPola::UlozeneBezOverenia)]);
+        assert_eq!(okraje(&n), None);
+        assert_eq!((pole(&n).zadane, pole(&n).maska.as_deref()), (false, Some("auto")));
+        assert_eq!(nazov_pola(Jazyk::Sk, "okraje_tv").as_deref(), Some("Okraje TV"));
+    }
+
     #[test]
     fn h79_tvar_hodnot() {
         assert_eq!(rozober_jazyky("cs → sk → en → pôvodný").unwrap(), ["cs", "sk", "en", "povodny"]);
@@ -1743,7 +1813,12 @@ pub(crate) mod skusky {
         assert!(
             POLIA
                 .iter()
-                .filter(|id| **id != "iptv_xmltv" && !id.starts_with("setric_") && **id != "vzhlad_obdobia")
+                .filter(|id| {
+                    **id != "iptv_xmltv"
+                        && !id.starts_with("setric_")
+                        && **id != "vzhlad_obdobia"
+                        && **id != "okraje_tv"
+                })
                 .all(|id| pole(id).zadane),
             "všetko zadané"
         );

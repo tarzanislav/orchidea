@@ -12,7 +12,9 @@ mod ukazka;
 
 use orchidea_tv::s3::{DomovS3, KniznicaS3, PolozkaNavigacie, UdalostKniznice, Zalozka, menu_s3};
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{MeraniaObrazovky, Rez, StupnicaTv, TV_AKCIA_X, VelkostPisma, sirka_plochy};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, OkrajeTv, Rez, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, VelkostPisma, sirka_plochy,
+};
 
 /// Typické televízory: meno, šírka a výška obrazu v cm (EDID, 16 : 9).
 const TELEVIZORY: [(&str, u8, u8); 6] = [
@@ -170,7 +172,6 @@ use orchidea_tv::lave_menu::UdalostMenu;
 use orchidea_tv::stlpec_kategorii::StlpecKategorii;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::TV_AKCIA_Y;
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 
@@ -439,13 +440,13 @@ fn texty(kresli: &Kreslenie, sirka: f32, m: f32, j: Jazyk) -> Vec<Meranie> {
     k.merania.take().unwrap_or_default().into_iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect()
 }
 
-/// Bezpečná plocha akcie vodorovne (3,5 % šírky plochy – H116, H130 aj 21 : 9) a zvislo (3,5 % – H130, do H130 5 %).
+/// Plocha akcie stupnice vodorovne a zvislo (H208: vnútorný okraj dizajnu + orezanie televízora; do H208 3,5 %).
 fn v_ploche(st: &StupnicaTv, m: &Meranie) -> bool {
-    let x = st.akcia_x();
+    let (x, y) = (st.akcia_x(), st.akcia_y());
     m.x >= x - 0.5
         && m.x + m.w <= st.sirka_plochy - x + 0.5
-        && m.y >= TV_AKCIA_Y - 0.5
-        && m.y + m.h <= 1080.0 - TV_AKCIA_Y + 0.5
+        && m.y >= y - 0.5
+        && m.y + m.h <= 1080.0 - y + 0.5
 }
 
 /// H116: každý televízor (32″–85″, 21 : 9) × veľkosť písma × jazyk (cs, sk, en) – knižnica a domov S3 s menu,
@@ -744,7 +745,7 @@ fn h130_tabulka() {
                 znakov(&k, m.stlpec, n),
                 m.vpravo,
                 hore,
-                TV_AKCIA_Y,
+                st.akcia_y(),
                 st.sirka_plochy,
             );
         }
@@ -797,18 +798,25 @@ fn h130_vacsia_obrazovka_viac_stlpcov() {
     let (s21, z21, vpravo, st) = stlpce(128, 54, (2560, 1080));
     // H202: Živá TV najviac dva stĺpce (karta s reláciou) – na 21 : 9 aspoň toľko ako na 16 : 9
     assert!(s21 > s43 && z21 >= z43, "21 : 9: S3 {s21} (16 : 9 {s43}), Živá TV {z21} ({z43})");
-    assert_eq!(st.akcia_x(), 92.0);
-    assert!(vpravo >= 92.0 && vpravo <= 92.0 + st.rozmer(24.0) + s21 as f32 + 0.5, "vpravo {vpravo}");
-    const { assert!(TV_AKCIA_Y == 40.0 && TV_AKCIA_Y >= 0.035 * 1080.0 && TV_AKCIA_Y < 0.04 * 1080.0) };
-    // knižnica: hlavička na hranici 3,5 % zhora
-    let st = stupnica(95, 54, VelkostPisma::Bezne);
-    let menu = menu_s3(st, PolozkaNavigacie::Filmy, true);
-    let kn = kniznica(st, menu.sirka());
-    merat_kontrast(true);
-    let mut kr = kn.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
-    merat_kontrast(false);
-    let hore = kr.merania.take().unwrap_or_default().iter().map(|m| m.y).fold(f32::MAX, f32::min);
-    assert!((TV_AKCIA_Y..TV_AKCIA_Y + 40.0).contains(&hore), "najvyšší text {hore}");
+    // H208: bez orezania televízora okraj akcie = vnútorný okraj dizajnu; pri EDID „vždy orezáva“ 3,5 % šírky
+    // plochy (92 bodov) ako do H208
+    assert_eq!(st.akcia_x(), TV_AKCIA_X);
+    let ax = st.akcia_x();
+    assert!(vpravo >= ax && vpravo <= ax + st.rozmer(24.0) + s21 as f32 + 0.5, "vpravo {vpravo}");
+    assert_eq!(st.s_okrajmi(OkrajeTv::standardne(2560.0)).akcia_x(), 92.0);
+    const { assert!(TV_AKCIA_Y == 24.0) };
+    // knižnica: hlavička na hranici plochy akcie zhora (bez orezania aj s orezaním)
+    for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0), OkrajeTv { x: 48, y: 32 }] {
+        let st = stupnica(95, 54, VelkostPisma::Bezne).s_okrajmi(okraje);
+        let menu = menu_s3(st, PolozkaNavigacie::Filmy, true);
+        let kn = kniznica(st, menu.sirka());
+        merat_kontrast(true);
+        let mut kr =
+            kn.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
+        merat_kontrast(false);
+        let hore = kr.merania.take().unwrap_or_default().iter().map(|m| m.y).fold(f32::MAX, f32::min);
+        assert!((st.akcia_y()..st.akcia_y() + 40.0).contains(&hore), "najvyšší text {hore} pri {okraje:?}");
+    }
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -890,7 +898,7 @@ fn obrazovky_h170(st: StupnicaTv) -> Vec<(&'static str, Kreslenie)> {
 fn pasy(k: &Kreslic) -> (usize, usize) {
     let (w, h) = (k.p.sirka, k.p.vyska);
     let mut b = Kreslic::novy(w as f32, h as f32, 1.0, NOC.okolie);
-    orchidea_vzhlad::prvky_tv::pozadie_domova(&mut b, &NOC, PozadieDomova::Farebne, None);
+    orchidea_vzhlad::prvky_tv::pozadie_domova(&mut b, &NOC, PozadieDomova::Farebne, None, OkrajeTv::ZIADNE);
     let rozdiel =
         |a: u32, c: u32| (0..3).map(|i| ((a >> (8 * i)) & 0xFF).abs_diff((c >> (8 * i)) & 0xFF)).sum::<u32>();
     let obsah = |x: usize| (0..h).any(|y| rozdiel(k.p.body[y * w + x], b.p.body[y * w + x]) > 48);
@@ -957,4 +965,66 @@ fn h170_tabulka_vyuzitia_plochy() {
             );
         }
     }
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// H208 – okraje TV (vlastník 9. a 10. 12. na 02: „prázdne pruhy naľavo, hore a napravo“)
+
+/// H208: pás hore (body) – prvý riadok, v ktorom sa obraz `k` líši od samotného pozadia (ako [`pasy`]).
+fn pas_hore(k: &Kreslic, okraje: OkrajeTv) -> usize {
+    let (w, h) = (k.p.sirka, k.p.vyska);
+    let mut b = Kreslic::novy(w as f32, h as f32, 1.0, NOC.okolie);
+    orchidea_vzhlad::prvky_tv::pozadie_domova(&mut b, &NOC, PozadieDomova::Farebne, None, okraje);
+    let rozdiel =
+        |a: u32, c: u32| (0..3).map(|i| ((a >> (8 * i)) & 0xFF).abs_diff((c >> (8 * i)) & 0xFF)).sum::<u32>();
+    (0..h).find(|&y| (0..w).any(|x| rozdiel(k.p.body[y * w + x], b.p.body[y * w + x]) > 48)).unwrap_or(h)
+}
+
+/// **H208:** každá obrazovka ([`obrazovky_h170`] – knižnica a domov S3, Živá TV, VOD, Doplnky, Domov, Nastavenia
+/// systému, Moje zoznamy, nastavenia a detail S3) na 43″ (02) pri **každej veľkosti písma** a pri **okraji 0**
+/// (televízor neoreže), **kalibrovanom** (40 × 24 bodov) a **podľa EDID „vždy orezáva“** (36 × 16 – bezpečná plocha
+/// ako do H208): všetky texty v ploche akcie stupnice – nič v orezanej časti obrazu. Pri okraji 0 a bežnom písme
+/// obsah siaha k okrajom: pás vľavo, vpravo a hore najviac plocha grafiky (60 × 40 bodov) – do H208 68 až 96.
+/// Tabuľka: `cargo test -p orchidea-tv --test rozlozenie_obrazovky h208 -- --nocapture`.
+#[test]
+fn h208_okraje_tv_kazda_obrazovka_a_pismo() {
+    let mut chyby = Vec::new();
+    let okraje = [OkrajeTv::ZIADNE, OkrajeTv { x: 40, y: 24 }, OkrajeTv::standardne(1920.0)];
+    for o in okraje {
+        for vp in VelkostPisma::VSETKY {
+            let st = stupnica(95, 54, vp).s_okrajmi(o);
+            for (meno, kresli) in obrazovky_h170(st) {
+                for m in texty(&kresli, st.sirka_plochy, 1.0, Jazyk::Sk) {
+                    if !v_ploche(&st, &m) {
+                        chyby.push(format!(
+                            "{meno} {} okraje {}: „{}“ mimo plochy akcie ({:.0}, {:.0}, {:.0} × {:.0})",
+                            vp.text(),
+                            o.kod(),
+                            m.co,
+                            m.x,
+                            m.y,
+                            m.w,
+                            m.h
+                        ));
+                    }
+                }
+                if vp != VelkostPisma::Bezne {
+                    continue;
+                }
+                let k = kresli(1.0, Jazyk::Sk);
+                let ((l, p), hore) = (pasy(&k), pas_hore(&k, o));
+                println!("H208|okraje {}|{meno}|vľavo {l}|vpravo {p}|hore {hore}", o.kod());
+                // pri okraji 0 obsah po plochu grafiky (hore + 8 bodov: nadpis má nad písmenami voľné miesto);
+                // nastavenia S3 sú úzky zoznam vľavo (výber hodnoty sa otvára vpravo) – pás vpravo nemeria
+                let (gx, gy) = (st.okraj_x() as usize, st.okraj_y() as usize + 8);
+                let p = if meno == "nastavenia S3" { 0 } else { p };
+                if o == OkrajeTv::ZIADNE && (l > gx || p > gx || hore > gy) {
+                    chyby.push(format!(
+                        "{meno}: pás vľavo {l}, vpravo {p}, hore {hore} (najviac {gx} a {gy})"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{} chýb:\n{}", chyby.len(), chyby.join("\n"));
 }

@@ -17,7 +17,9 @@ use crate::udalosti::Kluc;
 use lyra_s3::typy::{Blok, Domov, DruhBloku, DruhPolozky, SuhrnPolozky};
 use orchidea_pismo::Platno;
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{Rez, StupnicaTv};
+use orchidea_vzhlad::miery::{
+    Rez, StupnicaTv, TV_ZAMERANE_ZVACSENIE, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP,
+};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -332,6 +334,13 @@ impl DomovS3 {
                     rady.push(rad_kariet(nadpis_radu(b), kluc_radu(b), Some(b.id.clone()), polozky, &mut y));
                 }
                 DruhBloku::Banner if !polozky.is_empty() => {
+                    // H208: zväčšený banner (zameranie) aj s rámikom ostane na obrazovke – pri malom okraji akcie
+                    // (televízor bez orezania) je o rezervu užší z oboch strán
+                    let w = pravy(&st) - lavy;
+                    let ram = TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA;
+                    let volne = st.akcia_x() - st.okraje.x as f32;
+                    let d =
+                        ((w * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + ram - volne).max(0.0) / 4.0).ceil() * 4.0;
                     let kh = r(300.0).min(H - 2.0 * st.akcia_y() - r(120.0));
                     let karty_y = y + 12.0 + kh * 0.025;
                     y = karty_y + kh + 12.0 + kh * 0.025;
@@ -344,9 +353,9 @@ impl DomovS3 {
                         hore,
                         dole: y,
                         karty_y,
-                        karta_w: pravy(&st) - lavy,
+                        karta_w: w - 2.0 * d,
                         karta_h: kh,
-                        stlpec_w: pravy(&st) - lavy,
+                        stlpec_w: w,
                         posun_x: 0.0,
                     });
                 }

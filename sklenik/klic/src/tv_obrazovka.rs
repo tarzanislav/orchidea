@@ -114,7 +114,7 @@ use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Meniny, Pocasie};
 use orchidea_tv::vzhlad_obdobia::VolbaVzhladu;
 use orchidea_tv::{Akcia, Domov, Kluc, PocasieDomova, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma, sirka_plochy};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, OkrajeTv, StupnicaTv, VelkostPisma, sirka_plochy};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
@@ -595,8 +595,14 @@ fn doska_4k() -> bool {
 /// H26: prostredie pre proces prehrávača spustený z Domova – jazyk OSD a karta zvuku z Nastavení.
 static PROSTREDIE_PREHRAVACA: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
 
+/// **H208:** orezanie obrazu televízorom, ktoré naposledy platilo pre Domov (kalibrácia alebo EDID) – prehrávač ho
+/// dostane v premennej `KLIC_OKRAJE_TV` (OSD a titulky v tej istej ploche).
+static OKRAJE_OBRAZU: Mutex<OkrajeTv> = Mutex::new(OkrajeTv::ZIADNE);
+
 fn prostredie_prehravaca() -> Vec<(&'static str, String)> {
-    PROSTREDIE_PREHRAVACA.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    let mut p = PROSTREDIE_PREHRAVACA.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    p.push((nt::PREMENNA_OKRAJE, OKRAJE_OBRAZU.lock().unwrap_or_else(|e| e.into_inner()).kod()));
+    p
 }
 
 /// H37 (A, 6. 12. 2026): dlaždica aplikácie hybridného obrazu (S2) – meno a ikona z balíka na karte
@@ -873,6 +879,19 @@ fn krok_obrazu(obraz: StavObrazu, setric: bool, x: &Vstup) -> KrokObrazu {
     }
 }
 
+/// **H208:** do riadku denníka: čo televízor hlási o orezaní (EDID, Video Capability Data Block) a okraje, ktoré
+/// platia (kalibrácia vlastníka alebo podľa EDID) – v bodoch plochy.
+fn popis_okrajov(edid: &[u8], plocha: f32) -> String {
+    let hlasi = orchidea_vzhlad::miery::orezanie_edid(edid).popis();
+    match nt::okraje_ulozene() {
+        Some(o) => format!("orezanie EDID {hlasi} · okraje TV {}×{} (vlastné)", o.x, o.y),
+        None => {
+            let o = OkrajeTv::z_edid(edid, plocha);
+            format!("orezanie EDID {hlasi} · okraje TV {}×{} (automaticky)", o.x, o.y)
+        }
+    }
+}
+
 /// H170: doplnok riadku `TV obrazovka … · EDID a×b cm`, keď bajty 21 a 22 rozmer nedajú (02, 9. 12.: „79×0 cm“ =
 /// pomer 16 : 9 v EDID 1.4) – ` (pomer 1,78 · rozmer z DTD 95×54 cm)`, ` (rozmer z DTD …)` pri 0×0, inak ` (… rozmer
 /// neznámy – stupnica 50″)`; D3 kontroly H179: neplatný blok (hlavička, súčet) ` (neplatný EDID – stupnica 50″)`.
@@ -1084,11 +1103,13 @@ impl Obrazovka {
         let otvorenie = popis_otvorenia(karta, kms.posledne_nastavenie());
         let edid = kms.edid().unwrap_or_default();
         let (b21, b22) = (edid.get(21).copied().unwrap_or(0), edid.get(22).copied().unwrap_or(0));
+        let plocha_okrajov = sirka_plochy(rozhranie.kreslenie.sirka, rozhranie.kreslenie.vyska);
         println!(
-            "TV obrazovka {}{odkial} · EDID {b21}×{b22} cm{} · {} · {otvorenie}",
+            "TV obrazovka {}{odkial} · EDID {b21}×{b22} cm{} · {} · {otvorenie} · {}",
             r.popis(),
             popis_rozmeru_edid(&edid),
-            rozhranie.popis(&r)
+            rozhranie.popis(&r),
+            popis_okrajov(&edid, plocha_okrajov)
         );
         // H83: iný televízor (EDID) alebo režim – profil schopností S3 sa overí znova
         if crate::s3::oznam_hdmi(&edid, &r.popis()) && crate::s3::generacia_hdmi() > 1 {
@@ -1137,8 +1158,19 @@ impl Obrazovka {
     /// H130: s plochou podľa pomeru strán rozhrania (21 : 9 širšia – obrazovky s menu sa rozložia do celej šírky).
     /// H170: EDID 1.4 s pomerom strán namiesto rozmeru („79 × 0 cm“ – 02 pri vypnutom televízore) – rozmer
     /// z podrobného časovača, keď je hodnoverný (`MeraniaObrazovky::z_edid_bloku`).
+    /// **H208:** s okrajmi podľa orezania televízora ([`Self::okraje`]).
     fn stupnica(&self, velkost: VelkostPisma) -> StupnicaTv {
-        StupnicaTv::pre(&MeraniaObrazovky::z_edid_bloku(&self.edid, velkost)).na_plochu(self.plocha)
+        let o = self.okraje();
+        *OKRAJE_OBRAZU.lock().unwrap_or_else(|e| e.into_inner()) = o;
+        StupnicaTv::pre(&MeraniaObrazovky::z_edid_bloku(&self.edid, velkost))
+            .na_plochu(self.plocha)
+            .s_okrajmi(o)
+    }
+
+    /// **H208:** orezanie obrazu televízorom – z kalibrácie vlastníka (Nastavenia, telefón alebo PC, Zapisovač), inak
+    /// podľa EDID (Video Capability Data Block: „vždy orezáva“ → bezpečná plocha ako do H208, inak žiadne).
+    fn okraje(&self) -> OkrajeTv {
+        nt::okraje_ulozene().unwrap_or_else(|| OkrajeTv::z_edid(&self.edid, self.plocha))
     }
 
     /// H26: nový režim obrazu (poradie v `rezimy`) – snímka podľa rozhrania (H49: pri 4K podľa ostrosti); pri chybe
@@ -1774,7 +1806,7 @@ fn oblast_zmeny(stary: &StavDomova, d: &Domov) -> Vec<orchidea_tv::navigacia::Ob
     let mut oblasti = Vec::new();
     if (novy.cas, novy.datum) != (stary.cas, stary.datum) {
         match d.rozlozenie_riadkov() {
-            None => oblasti.push(orchidea_tv::domov::panely()[1]),
+            None => oblasti.push(orchidea_tv::domov::panely(d.stupnica())[1]),
             Some(_) => oblasti.extend(hlavicka(d)),
         }
     }
@@ -4570,6 +4602,8 @@ impl VolbyTv {
         nt::nastav_setric(ulozene.setric);
         // H174, H201: vzhľad podľa obdobia tiež (Domov pri minúte, `/api/nastavenia`)
         nt::nastav_vzhlad(ulozene.vzhlad);
+        // H208: okraje TV tiež (stupnica obrazoviek, `/api/nastavenia`)
+        nt::nastav_okraje(ulozene.okraje_tv);
         VolbyTv {
             ulozene,
             karta,
@@ -4626,6 +4660,8 @@ impl VolbyTv {
         if let Some(x) = nt::vzhlad_ulozeny() {
             self.ulozene.vzhlad = Some(x);
         }
+        // H208: okraje TV – voľba procesu je jediný zdroj (aj návrat na automatické z telefónu alebo PC)
+        self.ulozene.okraje_tv = nt::okraje_ulozene();
         match &self.karta {
             Some(k) => match nt::uloz(k, &self.ulozene) {
                 Ok(()) => println!("TV nastavenia: uložené ({})", self.ulozene.popis()),
@@ -4680,6 +4716,8 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         krabicka: nt::krabicka(&model),
         setric: nt::setric(),
         vzhlad_obdobia: volby.vzhlad(),
+        okraje_tv: o.okraje(),
+        okraje_vlastne: nt::okraje_ulozene().is_some(),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -5018,6 +5056,20 @@ fn relacia_nastaveni(
                 if let Some(r) = prepni_temu(v, volba) {
                     println!("{r}");
                 }
+                obnov_udaje!();
+            }
+            // H208: okraje TV z kalibrácie (alebo automaticky podľa EDID) – uloží sa a platí hneď (nová stupnica)
+            PrikazSystemu::OkrajeTv(okraje) => {
+                nt::nastav_okraje(okraje);
+                volby.uloz();
+                let platne = o.okraje();
+                println!(
+                    "TV nastavenia: okraje TV {} → {}×{} bodov",
+                    okraje.map_or("automaticky".to_string(), |x| x.kod()),
+                    platne.x,
+                    platne.y
+                );
+                // nová stupnica (aj pre Nastavenia – hustá) a nové údaje
                 obnov_udaje!();
             }
             PrikazSystemu::Zavriet => return KoniecNastaveni::Domov,
@@ -6433,6 +6485,22 @@ fn beh(
                 // potom nakreslí celý
                 let nova_tema =
                     (s3.is_none() && okno.is_none()).then(|| prepni_temu(&mut v, volby.vzhlad())).flatten();
+                // H208: okraje TV zmenené z telefónu alebo PC (`/api/nastavenia`) – nová stupnica, Domov celý
+                let nove_okraje = (s3.is_none() && okno.is_none())
+                    .then(|| o.stupnica(volby.velkost()))
+                    .filter(|nova| *nova != st)
+                    .map(|nova| {
+                        st = nova;
+                        d.udalost(Udalost::Obrazovka(st));
+                        format!(
+                            "TV okraje: nové okraje TV {}×{} bodov (z telefónu alebo PC)",
+                            st.okraje.x, st.okraje.y
+                        )
+                    });
+                let nova_tema = match (nova_tema, nove_okraje) {
+                    (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+                    (a, b) => a.or(b),
+                };
                 let zmena = d.udalost(Udalost::Minuta(cas, datum));
                 let zmena = match nova_tema {
                     Some(r) => {

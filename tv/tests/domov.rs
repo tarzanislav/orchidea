@@ -131,18 +131,21 @@ fn text_je_citatelny_v_bezpecnej_ploche_a_nic_nepresahuje() {
             let meno = format!("{} {} posun {}", vp.text(), j.kod(), d.posun());
             let texty: Vec<&Meranie> = merania.iter().filter(|m| !m.ikona).collect();
             assert!(texty.len() > if mozaika { 20 } else { 4 }, "{meno}: málo textov ({})", texty.len());
+            // H208: v Mozaike texty v paneloch (podložky na ploche akcie, vnútorný okraj nižšie), po radoch v ploche
+            // grafiky
+            let (ox, oy) = if mozaika { (st.akcia_x(), st.akcia_y()) } else { (st.okraj_x(), st.okraj_y()) };
             for m in &texty {
                 let r = (m.x, m.y, m.w, m.h);
                 assert!(
-                    m.x >= TV_OKRAJ_X - 0.5
-                        && m.x + m.w <= 1920.0 - TV_OKRAJ_X + 0.5
-                        && m.y >= TV_OKRAJ_Y - 0.5
-                        && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+                    m.x >= ox - 0.5
+                        && m.x + m.w <= 1920.0 - ox + 0.5
+                        && m.y >= oy - 0.5
+                        && m.y + m.h <= 1080.0 - oy + 0.5,
                     "{meno}: „{}“ mimo bezpečnej plochy {r:?}",
                     m.co
                 );
                 assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
-                for p in panely().into_iter().filter(|_| mozaika) {
+                for p in panely(d.stupnica()).into_iter().filter(|_| mozaika) {
                     if prekryva(r, &p) {
                         let o = 12.0;
                         assert!(
@@ -850,12 +853,16 @@ fn vlastna_dlazdica_meno_a_ikona() {
         let texty: Vec<&Meranie> = m.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
         assert!(texty.iter().any(|t| t.co.starts_with("Moje")), "{meno}: vlastné meno chýba");
         assert!(texty.iter().any(|t| t.co == "Doplnok X"), "{meno}: meno doplnku chýba");
+        // H208: v Mozaike plocha akcie (texty v paneloch), po radoch plocha grafiky
+        let st = *d.stupnica();
+        let mozaika = d.usporiadanie() == Usporiadanie::Mozaika;
+        let (ox, oy) = if mozaika { (st.akcia_x(), st.akcia_y()) } else { (st.okraj_x(), st.okraj_y()) };
         for t in &texty {
             assert!(
-                t.x >= TV_OKRAJ_X - 0.5
-                    && t.x + t.w <= 1920.0 - TV_OKRAJ_X + 0.5
-                    && t.y >= TV_OKRAJ_Y - 0.5
-                    && t.y + t.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+                t.x >= ox - 0.5
+                    && t.x + t.w <= 1920.0 - ox + 0.5
+                    && t.y >= oy - 0.5
+                    && t.y + t.h <= 1080.0 - oy + 0.5,
                 "{meno}: „{}“ mimo bezpečnej plochy",
                 t.co
             );
@@ -919,7 +926,7 @@ fn ramik_zdroja_nezasahuje_do_suseda() {
                 }
                 let (kr, m) = zmeraj(|| kreslenie::domov(&d, &v, 1.0));
                 for (n, _) in DruhZdroja::VSETKY.iter().enumerate().filter(|(n, _)| *n != i) {
-                    let o = polozka_zdroja(n);
+                    let o = polozka_zdroja(d.stupnica(), n);
                     // ikona suseda a jeho popis (meranie textu vpravo od ikony v tom istom riadku)
                     let mut oblasti = vec![(o.x, o.y, o.h, o.h)];
                     oblasti.extend(
@@ -1108,19 +1115,26 @@ fn over_podnazov(meno: &str, d: &Domov, j: Jazyk, m: f32, i: usize, st: &Stupnic
         t.velkost
     );
     assert_eq!(t.farba, NOC.text_druhy, "{meno}: podnázov nie je v tlmenej farbe");
+    // H208: v Mozaike plocha akcie (podnázov v paneli Aplikácie), po radoch plocha grafiky
+    let (ox, oy) = if usp == Usporiadanie::Mozaika {
+        (st.akcia_x(), st.akcia_y())
+    } else {
+        (st.okraj_x(), st.okraj_y())
+    };
     assert!(
-        t.x >= TV_OKRAJ_X - 0.5
-            && t.x + t.w <= 1920.0 - TV_OKRAJ_X + 0.5
-            && t.y >= TV_OKRAJ_Y - 0.5
-            && t.y + t.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+        t.x >= ox - 0.5
+            && t.x + t.w <= 1920.0 - ox + 0.5
+            && t.y >= oy - 0.5
+            && t.y + t.h <= 1080.0 - oy + 0.5,
         "{meno}: podnázov mimo bezpečnej plochy {r:?}"
     );
-    let bunka = d.rozlozenie_riadkov().map_or(orchidea_tv::domov::bunka_aplikacie(0).1, |rr| rr.bunka);
+    let bunka =
+        d.rozlozenie_riadkov().map_or(orchidea_tv::domov::bunka_aplikacie(d.stupnica(), 0).1, |rr| rr.bunka);
     assert!(t.w <= bunka - 8.0 + 0.5, "{meno}: podnázov širší ako bunka");
     assert!(((t.x + t.w / 2.0) - (o.x + o.w / 2.0)).abs() < 1.0, "{meno}: podnázov nie je pod stredom ikony");
     assert!(t.y > o.y + o.h, "{meno}: podnázov nie je pod ikonou");
     if usp == Usporiadanie::Mozaika {
-        let p = panely()[0];
+        let p = panely(d.stupnica())[0];
         assert!(
             t.x >= p.x + 12.0
                 && t.x + t.w <= p.x + p.w - 12.0

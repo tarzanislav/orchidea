@@ -32,7 +32,9 @@ fn tlacidla_a_prikazy() {
     assert_eq!(o.kluc(Kluc::Spat).prikaz, Some(PrikazChybyIptv::Spat));
     // najväčšie písmo pri hornej hranici mierky (H116: 43″ pri Najväčšom už pod ňou – 32″): pod sebou, šípky hore
     // a dole
-    let najvacsia = StupnicaTv::pre(&MeraniaObrazovky::z_edid(71, 40, VelkostPisma::Najvacsie));
+    // H208: s orezaním televízora (bezpečná plocha ako do H208) – bez orezania sa tlačidlá zmestia vedľa seba
+    let najvacsia = StupnicaTv::pre(&MeraniaObrazovky::z_edid(71, 40, VelkostPisma::Najvacsie))
+        .s_okrajmi(orchidea_vzhlad::miery::OkrajeTv::standardne(1920.0));
     assert_eq!(najvacsia.mierka, StupnicaTv::NAJVACSIA_MIERKA);
     let mut o = ChybaIptv::nova(najvacsia, DruhChybyIptv::Zoznam, "");
     assert!(o.pod_sebou());

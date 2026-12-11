@@ -1511,8 +1511,8 @@ impl NastaveniaSystemu {
 
     /// **H208: kalibrácia okrajov TV** (Nastavenia → Obraz → „Prispôsobiť okraje TV“) – celá obrazovka: rámik,
     /// ktorého vonkajšia hrana leží na hranici orezania `o` (pri správnom nastavení presne na okraji obrazu, ktorý
-    /// televízor ukáže), šípky pri stredoch strán (smerom von) a uprostred návod s hodnotami. Kreslí sa len po
-    /// stlačení klávesu (chladný systém).
+    /// televízor ukáže), zvýraznené rohy a uprostred návod s hodnotami. Kreslí sa len po stlačení klávesu
+    /// (chladný systém).
     fn kresli_okraje(&self, k: &mut Kreslic, v: &Vzhlad, o: OkrajeTv) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
@@ -1521,16 +1521,21 @@ impl NastaveniaSystemu {
         let (ox, oy) = (o.x as f32, o.y as f32);
         let (w, h) = (W - 2.0 * ox, H - 2.0 * oy);
         k.ram_dnu(ox, oy, w, h, 0.0, HRUBKA_RAMIKA_OKRAJOV, t.akcent);
-        // šípky smerom von pri stredoch strán
-        let (a, d) = (28.0, HRUBKA_RAMIKA_OKRAJOV + 12.0);
-        let (cx, cy) = (W / 2.0, H / 2.0);
-        for sipka in [
-            [(cx, oy + d), (cx - a, oy + d + a), (cx + a, oy + d + a)],
-            [(cx, H - oy - d), (cx - a, H - oy - d - a), (cx + a, H - oy - d - a)],
-            [(ox + d, cy), (ox + d + a, cy - a), (ox + d + a, cy + a)],
-            [(W - ox - d, cy), (W - ox - d - a, cy - a), (W - ox - d - a, cy + a)],
+        // rohy rámika zvýraznené (z gauča hneď vidno, či je roh na okraji obrazu)
+        let (a, d) = (64.0, HRUBKA_RAMIKA_OKRAJOV + 12.0);
+        let hr = 2.0 * HRUBKA_RAMIKA_OKRAJOV;
+        for (x0, y0, sx, sy) in [
+            (ox, oy, 1.0, 1.0),
+            (W - ox, oy, -1.0, 1.0),
+            (ox, H - oy, 1.0, -1.0),
+            (W - ox, H - oy, -1.0, -1.0),
         ] {
-            k.mnohouholnik(&sipka, t.akcent);
+            let x = if sx > 0.0 { x0 } else { x0 - a };
+            let y = if sy > 0.0 { y0 } else { y0 - hr };
+            k.obdlznik(x, y, a, hr, 0.0, t.akcent);
+            let x = if sx > 0.0 { x0 } else { x0 - hr };
+            let y = if sy > 0.0 { y0 } else { y0 - a };
+            k.obdlznik(x, y, hr, a, 0.0, t.akcent);
         }
         // panel s návodom v strede (nepriehľadný – text nad rámikom by inak splýval)
         let p = r(40.0);
@@ -1551,7 +1556,7 @@ impl NastaveniaSystemu {
         for x in prvky_tv::zalom(k, texty::text(j, "nastavenia.okraje.klavesy"), pw - 2.0 * p, st.popis) {
             riadky.push((x, st.popis, t.text_druhy));
         }
-        let ph = 2.0 * p + riadky.iter().map(|(_, rez, _)| rozstup_riadkov(*rez)).sum::<f32>() + r(16.0);
+        let ph = 2.0 * p + riadky.iter().map(|(_, rez, _)| rozstup_riadkov(*rez)).sum::<f32>() + r(32.0);
         let (x, y) = ((W - pw) / 2.0, ((H - ph) / 2.0).max(oy + d + a + 8.0));
         k.obdlznik(x, y, pw, ph, R_VELKE, t.plocha);
         k.ram_dnu(x, y, pw, ph, R_VELKE, 2.0, t.okraj_silny);

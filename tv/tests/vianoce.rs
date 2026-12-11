@@ -228,8 +228,8 @@ fn ozdoby_su_mimo_obsahu() {
             assert_eq!(d.usporiadanie(), Usporiadanie::Mozaika);
             let (bezny, _) = zmeraj(|| kreslenie::domov(&d, &vzhlad(&NOC, j), 1.0));
             let (vianocny, merania) = zmeraj(|| kreslenie::domov(&d, &vzhlad(&NOC_VIANOCE, j), 1.0));
-            let pasy = PasyRamu::pre(1920.0, 1080.0);
-            let dnes = panely()[1];
+            let pasy = PasyRamu::pre(1920.0, 1080.0, d.stupnica().okraje);
+            let dnes = panely(d.stupnica())[1];
             let i_zam = d.prvky().iter().position(|(p, _)| *p == d.zamerany()).unwrap();
             let zam = d.rozsah(i_zam);
             let w = bezny.p.sirka;
@@ -252,7 +252,7 @@ fn ozdoby_su_mimo_obsahu() {
             let meno = format!("{} {}", vp.text(), j.kod());
             assert!(x1 > x0, "{meno}: vetvička nie je");
             let vetvicka = (x0 - 0.5, y0 - 0.5, x1 - x0 + 1.0, y1 - y0 + 1.0);
-            let ap = panely()[0];
+            let ap = panely(d.stupnica())[0];
             assert!(
                 vetvicka.0 >= ap.x + ap.w - 400.0
                     && vetvicka.0 + vetvicka.2 <= ap.x + ap.w + 14.0
@@ -284,7 +284,7 @@ fn po_radoch_len_ram() {
     assert_eq!(d.usporiadanie(), Usporiadanie::Riadky);
     let a = kreslenie::domov(&d, &vzhlad(&NOC, Jazyk::Sk), 1.0);
     let b = kreslenie::domov(&d, &vzhlad(&NOC_VIANOCE, Jazyk::Sk), 1.0);
-    let pasy = PasyRamu::pre(1920.0, 1080.0);
+    let pasy = PasyRamu::pre(1920.0, 1080.0, d.stupnica().okraje);
     let i_zam = d.prvky().iter().position(|(p, _)| *p == d.zamerany()).unwrap();
     let zam = d.rozsah(i_zam);
     let w = a.p.sirka;

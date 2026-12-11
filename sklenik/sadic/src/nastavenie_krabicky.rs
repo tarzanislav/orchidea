@@ -157,7 +157,7 @@ pub const SEKCIE: [Sekcia; 9] = [
 ];
 
 /// Všetky polia karty Setup v poradí.
-pub const POLIA: [Pole; 23] = [
+pub const POLIA: [Pole; 24] = [
     Pole {
         id: "tmdb",
         sekcia: 0,
@@ -367,6 +367,19 @@ pub const POLIA: [Pole; 23] = [
             "automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc nebo bezny",
             "automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc alebo bezny",
             "automaticky (automatic), zima … jesen (seasons), vianoce, valentin, mdz, velka_noc or bezny (plain)",
+        ],
+    },
+    // H208: okraje TV – orezanie obrazu televízorom (overscan) v bodoch alebo automaticky podľa EDID
+    Pole {
+        id: "okraje_tv",
+        sekcia: 8,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Okraje TV", "Okraje TV", "TV edges"],
+        napoveda: [
+            "auto (podle televizoru) nebo vodorovně,svisle v bodech – např. 36,16",
+            "auto (podľa televízora) alebo vodorovne,zvisle v bodoch – napr. 36,16",
+            "auto (from the TV) or horizontal,vertical in points – e.g. 36,16",
         ],
     },
 ];
@@ -1221,13 +1234,17 @@ mod skusky {
     fn h174_vianocny_vzhlad_v_setupe() {
         let s = SEKCIE.iter().position(|x| x.id == "vzhlad").expect("sekcia Vzhľad");
         let ids: Vec<&str> = polia_sekcie(s).into_iter().map(|i| POLIA[i].id).collect();
-        assert_eq!(ids, ["vzhlad_obdobia"]);
+        assert_eq!(ids, ["vzhlad_obdobia", "okraje_tv"]);
         assert!(polia_sekcie(s).into_iter().all(|i| POLIA[i].na_kartu && !POLIA[i].tajne));
         let mut h = Hodnoty::default();
         h.nastav("vzhlad_obdobia", "jar");
         let t = text_tokenov(&h).unwrap().unwrap();
         assert!(t.contains("vzhlad_obdobia=jar\r\n"), "{t}");
         assert_eq!(popis_karty(Jazyk::Sk, &h), vec!["Vzhľad"]);
+        // H208: okraje TV v tej istej sekcii
+        h.nastav("okraje_tv", "36,16");
+        let t = text_tokenov(&h).unwrap().unwrap();
+        assert!(t.contains("okraje_tv=36,16\r\n"), "{t}");
     }
 
     #[test]
