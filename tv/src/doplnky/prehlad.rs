@@ -16,7 +16,7 @@ use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_AKCIA_Y, TV_OKRAJ_X};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova, rozstup_riadkov};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -299,7 +299,7 @@ impl PrehladDoplnkov {
             plagaty: BTreeMap::new(),
             ziadane_plagaty: BTreeSet::new(),
             hladanie: None,
-            lavy: TV_OKRAJ_X,
+            lavy: st.okraj_x(),
             sirka_vzoru: crate::s3::kniznica::sirka_vzoru(&st),
             aktivny: true,
             tlacidla_hlavicky: true,
@@ -363,7 +363,7 @@ impl PrehladDoplnkov {
     }
 
     fn hore(&self) -> f32 {
-        TV_AKCIA_Y + self.hlavicka_h() + self.stupnica.rozmer(28.0)
+        self.stupnica.akcia_y() + self.hlavicka_h() + self.stupnica.rozmer(28.0)
     }
 
     /// Rozmery karty riadku (šírka, výška) a výška celého riadku s nadpisom a textami pod kartami (H116: dva
@@ -395,7 +395,7 @@ impl PrehladDoplnkov {
         let mut y = self.hore();
         for i in self.prvy_riadok..self.riadky().len() {
             let (_, _, rh) = self.rozmery_riadku(self.riadky()[i].r.tvar);
-            if y + rh > H - TV_AKCIA_Y + 0.5 && !v.is_empty() {
+            if y + rh > H - self.stupnica.akcia_y() + 0.5 && !v.is_empty() {
                 break;
             }
             v.push((i, y));
@@ -412,7 +412,7 @@ impl PrehladDoplnkov {
         let (_, _, rh) = self.rozmery_riadku(self.riadky()[i].r.tvar);
         let st = &self.stupnica;
         // najviac o medzeru za riadkom (bez textov) vyššie, aby sa nadpis zmestil do bezpečnej plochy
-        let y = (y + rh).min(H - TV_AKCIA_Y - HORE * st.text.velkost).max(y + rh - st.rozmer(12.0) - 12.0);
+        let y = (y + rh).min(H - st.akcia_y() - HORE * st.text.velkost).max(y + rh - st.rozmer(12.0) - 12.0);
         let n = i + 1;
         (n < self.riadky().len() && y + rozstup_riadkov(st.text) + st.rozmer(8.0) < H).then_some((n, y))
     }
@@ -957,7 +957,7 @@ impl PrehladDoplnkov {
             .into_iter()
             .map(|t| {
                 let w = k.sirka(&t, st.text) + 2.0 * r(28.0);
-                let o = Obdlznik::novy(x, TV_AKCIA_Y, w, self.hlavicka_h());
+                let o = Obdlznik::novy(x, st.akcia_y(), w, self.hlavicka_h());
                 x += w + r(16.0);
                 (o, t)
             })
@@ -1003,12 +1003,16 @@ impl PrehladDoplnkov {
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
-        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None, st.okraje);
         let x1 = pravy(&self.stupnica);
         // hlavička: tlačidlá, vpravo „Doplnky“ alebo „Výsledky: text“
         let tl = self.tlacidla(k, j);
-        let v_hlavicke =
-            dnu(Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, TV_AKCIA_Y + self.hlavicka_h() + 24.0));
+        let v_hlavicke = dnu(Obdlznik::novy(
+            0.0,
+            0.0,
+            self.stupnica.sirka_plochy,
+            st.akcia_y() + self.hlavicka_h() + 24.0,
+        ));
         for (i, (o, txt)) in tl.iter().enumerate().filter(|_| v_hlavicke) {
             let zam = self.aktivny && self.zona == Zona::Hlavicka(i);
             k.obdlznik(
@@ -1034,7 +1038,7 @@ impl PrehladDoplnkov {
             k.text_vpravo(
                 &vpravo,
                 x1,
-                zakladna_v_strede(TV_AKCIA_Y, self.hlavicka_h(), st.text),
+                zakladna_v_strede(st.akcia_y(), self.hlavicka_h(), st.text),
                 st.text,
                 t.text_druhy,
             );
@@ -1070,7 +1074,7 @@ impl PrehladDoplnkov {
             }
             let pas =
                 Obdlznik::novy(0.0, y - 8.0, self.stupnica.sirka_plochy, rozstup_riadkov(st.text) + 16.0);
-            if (!naznak || y + HORE * st.text.velkost <= H - TV_AKCIA_Y) && dnu(pas) {
+            if (!naznak || y + HORE * st.text.velkost <= H - st.akcia_y()) && dnu(pas) {
                 let nadpis = skrat(k, &nadpis, x1 - self.lavy, st.text);
                 k.text(&nadpis, self.lavy, y + HORE * st.text.velkost, st.text, t.text);
                 // H116 (vlastník 8. 12.: „netreba ho tam písať, názov je na posteri“): názov zameranej karty už nie
@@ -1158,10 +1162,10 @@ impl PrehladDoplnkov {
         let rh = st.text.velkost * (HORE - DOLE) + r(20.0);
         let nadpis_h = rozstup_riadkov(st.text) + r(8.0);
         let w = r(560.0).min(self.stupnica.sirka_plochy - 2.0 * self.stupnica.akcia_x());
-        let max_h = H - 2.0 * TV_AKCIA_Y;
+        let max_h = H - 2.0 * st.akcia_y();
         let vidno = (((max_h - 2.0 * p - nadpis_h) / rh).floor() as usize).max(1).min(polozky.len());
         let h = 2.0 * p + nadpis_h + vidno as f32 * rh;
-        let (x, y) = (pravy(&self.stupnica) - w, ((H - h) / 2.0).max(TV_AKCIA_Y));
+        let (x, y) = (pravy(&self.stupnica) - w, ((H - h) / 2.0).max(st.akcia_y()));
         prvky_tv::panel(k, t, x, y, w, h, None, st.text);
         let nadpis = skrat(k, texty::text(j, "doplnky.zaner"), w - 2.0 * p, st.text);
         k.text(&nadpis, x + p, y + p + HORE * st.text.velkost, st.text, t.text_druhy);

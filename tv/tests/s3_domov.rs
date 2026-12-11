@@ -16,7 +16,9 @@ use orchidea_tv::s3::{AkciaS3, DomovS3, UdalostDomovaS3};
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, OkrajeTv, StupnicaTv, TV_AKCIA_BEZ_OREZANIA_X, TV_AKCIA_BEZ_OREZANIA_Y, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 use std::collections::BTreeSet;
@@ -39,10 +41,10 @@ fn s_obrazkami(st: StupnicaTv) -> DomovS3 {
 
 /// H116: vodorovne bezpečná plocha akcie (3,5 %), zvislo 5 %.
 fn v_bezpecnej_ploche(o: (f32, f32, f32, f32)) -> bool {
-    o.0 >= TV_AKCIA_X - 0.5
-        && o.0 + o.2 <= 1920.0 - TV_AKCIA_X + 0.5
-        && o.1 >= TV_AKCIA_Y - 0.5
-        && o.1 + o.3 <= 1080.0 - TV_AKCIA_Y + 0.5
+    o.0 >= TV_AKCIA_BEZ_OREZANIA_X - 0.5
+        && o.0 + o.2 <= 1920.0 - TV_AKCIA_BEZ_OREZANIA_X + 0.5
+        && o.1 >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5
+        && o.1 + o.3 <= 1080.0 - TV_AKCIA_BEZ_OREZANIA_Y + 0.5
 }
 
 #[test]
@@ -590,7 +592,10 @@ fn stranka_stoji_kym_je_rad_viditelny() {
             let pred = hore(&s);
             let a = s.udalost(UdalostDomovaS3::Kluc(Kluc::Dole));
             let z = s.zamerana_karta().unwrap();
-            assert!(z.y >= TV_AKCIA_Y - 0.5 && z.y + z.h <= 1080.0 - TV_AKCIA_Y + 0.5, "{vp:?}: karta {z:?}");
+            assert!(
+                z.y >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5 && z.y + z.h <= 1080.0 - TV_AKCIA_BEZ_OREZANIA_Y + 0.5,
+                "{vp:?}: karta {z:?}"
+            );
             if hore(&s) == pred {
                 assert!(!cela(&a), "{vp:?}: bez posunu stránky sa kreslia len časti");
                 if matches!(a, AkciaS3::Prekresli(_)) {
@@ -615,7 +620,10 @@ fn stranka_stoji_kym_je_rad_viditelny() {
                 hore_bez_posunu += 1;
             }
             let z = s.zamerana_karta().unwrap();
-            assert!(z.y >= TV_AKCIA_Y - 0.5 && z.y + z.h <= 1080.0 - TV_AKCIA_Y + 0.5, "{vp:?}: hore {z:?}");
+            assert!(
+                z.y >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5 && z.y + z.h <= 1080.0 - TV_AKCIA_BEZ_OREZANIA_Y + 0.5,
+                "{vp:?}: hore {z:?}"
+            );
         }
         if vp != VelkostPisma::Najvacsie {
             assert!(hore_bez_posunu >= 1, "{vp:?}: nahor k viditeľnému radu stránka stojí");
@@ -644,7 +652,13 @@ fn h170_rady_neprekryvaju_lave_menu() {
         }
         let k = s.kresli(&v, 1.0);
         let mut pozadie = orchidea_vzhlad::kreslic::Kreslic::novy(st.sirka_plochy, 1080.0, 1.0, NOC.okolie);
-        orchidea_vzhlad::prvky_tv::pozadie_domova(&mut pozadie, &NOC, PozadieDomova::Farebne, None);
+        orchidea_vzhlad::prvky_tv::pozadie_domova(
+            &mut pozadie,
+            &NOC,
+            PozadieDomova::Farebne,
+            None,
+            OkrajeTv::ZIADNE,
+        );
         let x0 = (menu.sirka() - st.rozmer(20.0)).floor() as usize;
         let w = k.p.sirka;
         let pod_menu = (0..k.p.vyska).flat_map(|y| (0..x0).map(move |x| y * w + x));

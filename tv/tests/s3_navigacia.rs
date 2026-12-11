@@ -11,7 +11,9 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Kluc, Mys};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_BEZ_OREZANIA_X, TV_OKRAJ_BEZ_OREZANIA_Y, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -55,17 +57,19 @@ fn ovladac_a_mys() {
     for i in 0..PolozkaNavigacie::VSETKY.len() {
         let o = n.polozka(i);
         assert!(
-            o.x + o.w <= n.sirka() + 0.5 && o.y >= TV_OKRAJ_Y - 0.5 && o.y + o.h <= 1080.0 - TV_OKRAJ_Y + 0.5
+            o.x + o.w <= n.sirka() + 0.5
+                && o.y >= TV_OKRAJ_BEZ_OREZANIA_Y - 0.5
+                && o.y + o.h <= 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y + 0.5
         );
     }
     assert!(n.polozka(6).y > n.polozka(5).y + n.polozka(5).h);
 }
 
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x >= TV_OKRAJ_X - 0.5
-        && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
-        && y >= TV_OKRAJ_Y - 0.5
-        && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
+    x >= TV_OKRAJ_BEZ_OREZANIA_X - 0.5
+        && x + w <= 1920.0 - TV_OKRAJ_BEZ_OREZANIA_X + 0.5
+        && y >= TV_OKRAJ_BEZ_OREZANIA_Y - 0.5
+        && y + h <= 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y + 0.5
 }
 
 fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {

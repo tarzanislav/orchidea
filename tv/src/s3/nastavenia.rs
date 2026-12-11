@@ -26,9 +26,7 @@ use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{
-    R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP,
-};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova};
 
 // H206: panel tematických zoznamov – fajka v políčku a tučné nadpisy
@@ -358,12 +356,12 @@ impl NastaveniaS3 {
 
     /// Horný okraj zoznamu (pod nadpisom obrazovky).
     fn hore(&self) -> f32 {
-        TV_OKRAJ_Y + (HORE - DOLE) * self.stupnica.nadpis.velkost + self.stupnica.rozmer(24.0)
+        self.stupnica.okraj_y() + (HORE - DOLE) * self.stupnica.nadpis.velkost + self.stupnica.rozmer(24.0)
     }
 
     /// Šírka zoznamu (vľavo; vpravo ostane miesto pre výber).
     fn sirka(&self) -> f32 {
-        self.stupnica.rozmer(1000.0).min(W - 2.0 * TV_OKRAJ_X)
+        self.stupnica.rozmer(1000.0).min(W - 2.0 * self.stupnica.okraj_x())
     }
 
     /// Prvok `i` na stránke (pred posunom).
@@ -376,7 +374,7 @@ impl NastaveniaS3 {
                 Prvok::Popis(_) => self.vyska_popisu(),
             };
             if j == i {
-                return Obdlznik::novy(TV_OKRAJ_X, y, self.sirka(), h);
+                return Obdlznik::novy(self.stupnica.okraj_x(), y, self.sirka(), h);
             }
             y += h + match p {
                 Prvok::Riadok(_) => self.medzera_riadkov(),
@@ -384,7 +382,7 @@ impl NastaveniaS3 {
                 Prvok::Nadpis(_) => 0.0,
             };
         }
-        Obdlznik::novy(TV_OKRAJ_X, y, self.sirka(), 0.0)
+        Obdlznik::novy(self.stupnica.okraj_x(), y, self.sirka(), 0.0)
     }
 
     fn na_obrazovke(&self, i: usize) -> Obdlznik {
@@ -400,7 +398,7 @@ impl NastaveniaS3 {
         } else {
             o.y
         };
-        let dole = H - TV_OKRAJ_Y - 8.0;
+        let dole = H - self.stupnica.okraj_y() - 8.0;
         if hore - self.posun_y < self.hore() {
             self.posun_y = (hore - self.hore()).max(0.0);
         } else if o.y + o.h - self.posun_y > dole {
@@ -481,10 +479,15 @@ impl NastaveniaS3 {
     }
 
     fn oblast_vyberu(&self) -> Obdlznik {
-        let x = TV_OKRAJ_X + self.sirka() + self.stupnica.rozmer(32.0);
-        let w = (W - TV_OKRAJ_X - x).max(self.stupnica.rozmer(400.0));
-        let x = (W - TV_OKRAJ_X - w).min(x);
-        Obdlznik::novy(x - 8.0, TV_OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * TV_OKRAJ_Y + 16.0)
+        let x = self.stupnica.okraj_x() + self.sirka() + self.stupnica.rozmer(32.0);
+        let w = (W - self.stupnica.okraj_x() - x).max(self.stupnica.rozmer(400.0));
+        let x = (W - self.stupnica.okraj_x() - w).min(x);
+        Obdlznik::novy(
+            x - 8.0,
+            self.stupnica.okraj_y() - 8.0,
+            w + 16.0,
+            H - 2.0 * self.stupnica.okraj_y() + 16.0,
+        )
     }
 
     fn cela() -> Option<Obdlznik> {
@@ -666,11 +669,11 @@ impl NastaveniaS3 {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         k.text(
             texty::text(j, "s3.nastavenia.nadpis"),
-            TV_OKRAJ_X,
-            TV_OKRAJ_Y + HORE * st.nadpis.velkost,
+            st.okraj_x(),
+            st.okraj_y() + HORE * st.nadpis.velkost,
             st.nadpis,
             t.text,
         );
@@ -680,14 +683,14 @@ impl NastaveniaS3 {
         for (i, prvok) in self.prvky.iter().enumerate() {
             let o = self.na_obrazovke(i);
             // len celé prvky v bezpečnej ploche pod nadpisom
-            if o.y < hore - 0.5 || o.y + o.h > H - TV_OKRAJ_Y + 0.5 {
+            if o.y < hore - 0.5 || o.y + o.h > H - st.okraj_y() + 0.5 {
                 continue;
             }
             match prvok {
                 Prvok::Nadpis(kl) => {
                     // nadpis skupiny len s jej prvým riadkom (nie osamotený dole)
                     let dalsi = self.na_obrazovke(i + 1);
-                    if dalsi.y + dalsi.h > H - TV_OKRAJ_Y + 0.5 {
+                    if dalsi.y + dalsi.h > H - st.okraj_y() + 0.5 {
                         continue;
                     }
                     let z = o.y + o.h - self.pod_nadpisom() + DOLE * st.popis.velkost;
@@ -750,7 +753,7 @@ impl NastaveniaS3 {
             }
         }
         // posuvník vpravo od zoznamu – zoznam pokračuje (vlastník 5. 12.)
-        let dole = H - TV_OKRAJ_Y - 8.0;
+        let dole = H - st.okraj_y() - 8.0;
         let koniec = self.prvky.len().checked_sub(1).map_or(hore, |i| {
             let o = self.prvok(i);
             o.y + o.h
@@ -758,7 +761,7 @@ impl NastaveniaS3 {
         prvky_tv::posuvnik(
             &mut k,
             t,
-            TV_OKRAJ_X + self.sirka() + r(16.0),
+            st.okraj_x() + self.sirka() + r(16.0),
             hore,
             r(prvky_tv::SIRKA_POSUVNIKA),
             dole - hore,
@@ -954,13 +957,13 @@ impl NastaveniaS3 {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         k.obdlznik_a(0.0, 0.0, W, H, 0.0, 0x000000, 140.0);
-        let w = r(1000.0).min(W - 2.0 * TV_OKRAJ_X);
+        let w = r(1000.0).min(W - 2.0 * st.okraj_x());
         let p = r(48.0);
         let riadky =
             prvky_tv::zalom(k, texty::text(j, "s3.nastavenia.odhlasit_otazka"), w - 2.0 * p, st.text);
         let rh = prvky_tv::rozstup_riadkov(st.text);
         let th = r(72.0).max((HORE - DOLE) * st.text.velkost + r(16.0));
-        let h = (2.0 * p + riadky.len() as f32 * rh + r(32.0) + th).min(H - 2.0 * TV_OKRAJ_Y);
+        let h = (2.0 * p + riadky.len() as f32 * rh + r(32.0) + th).min(H - 2.0 * st.okraj_y());
         let (x, y) = ((W - w) / 2.0, (H - h) / 2.0);
         // nepriehľadný panel – sklo nad stmaveným obrazom by text stlmilo
         k.obdlznik(x, y, w, h, R_VELKE, t.plocha);
@@ -1015,11 +1018,11 @@ mod skusky {
     /// malým písmom) pridá len svoju výšku; pri dvoch službách a bežnom písme sa zoznam zmestí bez posunu.
     #[test]
     fn h193_popis_inteligentneho_vyberu_na_jednej_obrazovke() {
-        let dole = H - TV_OKRAJ_Y - 8.0;
         for (meno, st) in [
             ("referenčná", StupnicaTv::REFERENCNA),
             ("95 × 54 cm, bežné", StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne))),
         ] {
+            let dole = H - st.okraj_y() - 8.0;
             for sluzieb in 0..=2 {
                 let (bez, s) = (spodok(st, sluzieb, false), spodok(st, sluzieb, true));
                 println!(

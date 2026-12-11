@@ -17,7 +17,7 @@ use crate::udalosti::Kluc;
 use lyra_s3::typy::{KodPrepojenia, PrepojenieUctu, StavPrepojenia};
 use orchidea_formaty::qr::{KodQr, Uroven, zakoduj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova};
 
 const W: f32 = 1920.0;
@@ -77,8 +77,8 @@ fn okraj(st: &StupnicaTv) -> f32 {
 /// Rozloženie pre stupnicu `st`: kód a texty vľavo, kód QR vpravo (pri veľkom písme menší).
 pub fn rozlozenie(st: &StupnicaTv) -> RozlozeniePrepojenia {
     let r = |b: f32| st.rozmer(b);
-    let w = r(1480.0).min(W - 2.0 * TV_OKRAJ_X);
-    let h = r(780.0).min(H - 2.0 * TV_OKRAJ_Y);
+    let w = r(1480.0).min(W - 2.0 * st.okraj_x());
+    let h = r(780.0).min(H - 2.0 * st.okraj_y());
     let panel = Obdlznik::novy((W - w) / 2.0, (H - h) / 2.0, w, h);
     let p = okraj(st);
     let hore = panel.y + p + 1.32 * st.nadpis.velkost + r(16.0) + 1.32 * st.text.velkost + r(32.0);
@@ -194,7 +194,7 @@ impl ObrazovkaPrepojenia {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         let roz = rozlozenie(st);
         let pn = roz.panel;
         let p = okraj(st);

@@ -16,7 +16,9 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Kluc, Mys};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_AKCIA_BEZ_OREZANIA_X, TV_AKCIA_BEZ_OREZANIA_Y, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 use std::collections::BTreeSet;
@@ -864,7 +866,11 @@ fn kazda_karta_a_klaves_dosiahnutelne() {
             if let ZonaKniznice::Mriezka(i) = x.zameranie() {
                 let karta = x.karty_na_obrazovke().into_iter().find(|(id, _)| *id == format!("movie{i}"));
                 let (_, o) = karta.unwrap_or_else(|| panic!("zameraná karta {i} nie je na obrazovke"));
-                assert!(o.y >= TV_AKCIA_Y - 0.5 && o.y + o.h <= 1080.0 - TV_AKCIA_Y + 0.5, "karta {i} celá");
+                assert!(
+                    o.y >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5
+                        && o.y + o.h <= 1080.0 - TV_AKCIA_BEZ_OREZANIA_Y + 0.5,
+                    "karta {i} celá"
+                );
             }
             for kl in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
                 let mut y = x.clone();
@@ -1126,8 +1132,10 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         let mut kr = s.kresli(&v, 1.0);
                         merat_kontrast(false);
                         let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
-                        let na_obrazovke =
-                            |m: &Meranie| m.y >= TV_AKCIA_Y - 0.5 && m.y + m.h <= 1080.0 - TV_AKCIA_Y + 0.5;
+                        let na_obrazovke = |m: &Meranie| {
+                            m.y >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5
+                                && m.y + m.h <= 1080.0 - TV_AKCIA_BEZ_OREZANIA_Y + 0.5
+                        };
                         for m in &merania {
                             if !na_obrazovke(m) {
                                 chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy (zvisle)", m.co));
@@ -1138,7 +1146,9 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                                 chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
                             }
                             // H116: vodorovne bezpečná plocha akcie (3,5 %)
-                            if m.x < TV_AKCIA_X - 0.5 || m.x + m.w > 1920.0 - TV_AKCIA_X + 0.5 {
+                            if m.x < TV_AKCIA_BEZ_OREZANIA_X - 0.5
+                                || m.x + m.w > 1920.0 - TV_AKCIA_BEZ_OREZANIA_X + 0.5
+                            {
                                 chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", m.co));
                             }
                             // H116: pod plagátom názov (2/3 popisu) a rok – najmenší rez obrazovky
@@ -1324,7 +1334,7 @@ fn nazov_zameranej_karty_len_pod_plagatom() {
     assert!(nazov.velkost == st.nazov_karty().velkost && rok.velkost < nazov.velkost, "{nazov:?} {rok:?}");
     let a = k(&mut s, Kluc::Vpravo);
     let AkciaS3::Prekresli(o) = a else { panic!("{a:?}") };
-    assert!(o.y > TV_AKCIA_Y + 32.0, "pri pohybe v mriežke bez pásu hlavičky: {o:?}");
+    assert!(o.y > TV_AKCIA_BEZ_OREZANIA_Y + 32.0, "pri pohybe v mriežke bez pásu hlavičky: {o:?}");
     assert!(t.iter().any(|m| m.co.starts_with("Mesto")));
 }
 
@@ -1560,8 +1570,11 @@ fn h207_pole_tlacidlo_mys_a_enter() {
         s.nastav_lavy_okraj(300.0);
         let (pole, tl) = (s.pole_hladania(), s.tlacidlo_hladania());
         assert!(pole.x > 300.0 + 100.0, "{}: pole napravo od nadpisu {pole:?}", vp.text());
-        assert!(pole.x + pole.w < tl.x && tl.x + tl.w <= 1920.0 - TV_AKCIA_X + 0.5, "{pole:?} {tl:?}");
-        assert!((pole.y - tl.y).abs() < 0.5 && pole.y >= TV_AKCIA_Y - 0.5);
+        assert!(
+            pole.x + pole.w < tl.x && tl.x + tl.w <= 1920.0 - TV_AKCIA_BEZ_OREZANIA_X + 0.5,
+            "{pole:?} {tl:?}"
+        );
+        assert!((pole.y - tl.y).abs() < 0.5 && pole.y >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5);
         // myš: klik na pole – klávesnica; klik na kláves – písmeno
         let stred = |o: orchidea_tv::navigacia::Obdlznik| (o.x + o.w / 2.0, o.y + o.h / 2.0);
         let (x, y) = stred(pole);
@@ -1722,7 +1735,7 @@ fn h209_usb_enter_a_poznamka_krajiny() {
         let poznamka: Vec<&Meranie> = m.iter().filter(|x| x.co.to_lowercase().contains("server")).collect();
         assert!(!poznamka.is_empty(), "{j:?}");
         for x in &poznamka {
-            assert!(x.x + x.w <= 1920.0 - TV_AKCIA_X + 0.5, "{j:?}: {} v ploche", x.co);
+            assert!(x.x + x.w <= 1920.0 - TV_AKCIA_BEZ_OREZANIA_X + 0.5, "{j:?}: {} v ploche", x.co);
         }
     }
     kn.udalost(UdalostKniznice::Krajiny(vec!["CZ".into()]));

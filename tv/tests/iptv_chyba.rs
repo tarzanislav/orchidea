@@ -7,7 +7,9 @@ use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_BEZ_OREZANIA_X, TV_OKRAJ_BEZ_OREZANIA_Y, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -32,7 +34,9 @@ fn tlacidla_a_prikazy() {
     assert_eq!(o.kluc(Kluc::Spat).prikaz, Some(PrikazChybyIptv::Spat));
     // najväčšie písmo pri hornej hranici mierky (H116: 43″ pri Najväčšom už pod ňou – 32″): pod sebou, šípky hore
     // a dole
-    let najvacsia = StupnicaTv::pre(&MeraniaObrazovky::z_edid(71, 40, VelkostPisma::Najvacsie));
+    // H208: s orezaním televízora (bezpečná plocha ako do H208) – bez orezania sa tlačidlá zmestia vedľa seba
+    let najvacsia = StupnicaTv::pre(&MeraniaObrazovky::z_edid(71, 40, VelkostPisma::Najvacsie))
+        .s_okrajmi(orchidea_vzhlad::miery::OkrajeTv::standardne(1920.0));
     assert_eq!(najvacsia.mierka, StupnicaTv::NAJVACSIA_MIERKA);
     let mut o = ChybaIptv::nova(najvacsia, DruhChybyIptv::Zoznam, "");
     assert!(o.pod_sebou());
@@ -43,10 +47,10 @@ fn tlacidla_a_prikazy() {
 }
 
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x >= TV_OKRAJ_X - 0.5
-        && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
-        && y >= TV_OKRAJ_Y - 0.5
-        && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
+    x >= TV_OKRAJ_BEZ_OREZANIA_X - 0.5
+        && x + w <= 1920.0 - TV_OKRAJ_BEZ_OREZANIA_X + 0.5
+        && y >= TV_OKRAJ_BEZ_OREZANIA_Y - 0.5
+        && y + h <= 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y + 0.5
 }
 
 fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {

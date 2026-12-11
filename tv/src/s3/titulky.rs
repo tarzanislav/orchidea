@@ -22,7 +22,7 @@ use orchidea_media::titulky::{Format, Poloha, Titulky};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kontrast::pomer;
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{Rez, StupnicaTv};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
@@ -300,7 +300,7 @@ impl TitulkyS3 {
 
     /// Spodný okraj pre titulky (nad OSD, inak dole v bezpečnej ploche).
     fn spodok(&self) -> f32 {
-        let dole = H - TV_OKRAJ_Y;
+        let dole = H - self.stupnica.okraj_y();
         match self.osd {
             Some(y) => (y - self.stupnica.rozmer(16.0)).min(dole),
             None => dole,
@@ -396,8 +396,8 @@ impl TitulkyS3 {
         let st = &self.stupnica;
         let lh = self.vyska_riadku();
         let px = st.rozmer(16.0);
-        let (bx0, bx1) = (TV_OKRAJ_X, W - TV_OKRAJ_X);
-        let (hore, spodok) = (TV_OKRAJ_Y, self.spodok());
+        let (bx0, bx1) = (st.okraj_x(), W - st.okraj_x());
+        let (hore, spodok) = (st.okraj_y(), self.spodok());
         let mut obsadene: Vec<(f32, f32)> = Vec::new();
         for &i in &self.zobrazene {
             let u = &t.udalosti[i];

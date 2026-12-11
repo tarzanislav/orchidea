@@ -15,7 +15,9 @@ use orchidea_tv::s3::Plagat;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_BEZ_OREZANIA_X, TV_OKRAJ_BEZ_OREZANIA_Y, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, VIANOCNE};
 
@@ -292,7 +294,7 @@ fn panel_stanice_po_prepnuti() {
             let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
             let hlavny = m.iter().find(|x| x.co == "61 · Lúka jedna HD").expect("číslo a meno");
             assert!(
-                hlavny.x >= TV_OKRAJ_X && hlavny.y >= TV_OKRAJ_Y - 1.0,
+                hlavny.x >= TV_OKRAJ_BEZ_OREZANIA_X && hlavny.y >= TV_OKRAJ_BEZ_OREZANIA_Y - 1.0,
                 "{}: v bezpečnej ploche",
                 tema.meno
             );

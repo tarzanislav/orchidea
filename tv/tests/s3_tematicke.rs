@@ -24,9 +24,7 @@ use orchidea_tv::s3::{
 use orchidea_tv::texty::{self, Jazyk};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{
-    MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, TV_OKRAJ_Y, VelkostPisma,
-};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema, Vyzdoba, s_vyzdobou};
 
@@ -80,10 +78,10 @@ fn h206_blok_tematickych_zoznamov_v_menu() {
                 let o: Vec<_> = (0..m.pocet()).map(|i| m.polozka(i)).collect();
                 for (i, a) in o.iter().enumerate() {
                     assert!(
-                        a.y >= TV_AKCIA_Y - 0.5 && a.y + a.h <= 1080.0 - TV_AKCIA_Y + 0.5,
+                        a.y >= st.akcia_y() - 0.5 && a.y + a.h <= 1080.0 - st.akcia_y() + 0.5,
                         "{co}: položka {i} mimo bezpečnej plochy"
                     );
-                    assert!(a.x >= TV_AKCIA_X - 0.5, "{co}: položka {i} vľavo");
+                    assert!(a.x >= st.akcia_x() - 0.5, "{co}: položka {i} vľavo");
                     if let Some(b) = o.get(i + 1) {
                         assert!(a.y + a.h <= b.y + 0.5, "{co}: položka {i} cez {}", i + 1);
                     }
@@ -377,7 +375,9 @@ fn h206_nastavenia_na_02_bez_posuvania_a_panel_citatelny() {
             );
             for x in &t {
                 assert!(
-                    x.y >= TV_OKRAJ_Y - 0.5 && x.y + x.h <= 1080.0 - TV_OKRAJ_Y + 0.5 && x.x + x.w <= 1920.0,
+                    x.y >= st.okraj_y() - 0.5
+                        && x.y + x.h <= 1080.0 - st.okraj_y() + 0.5
+                        && x.x + x.w <= 1920.0,
                     "{co}: „{}“ mimo",
                     x.co
                 );

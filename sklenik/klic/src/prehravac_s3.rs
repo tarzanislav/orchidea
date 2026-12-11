@@ -891,8 +891,10 @@ impl FilmS3 {
             stopy_kontajnera_navyse(p.stopy(), &pokryte, &mut udaje.titulky);
             let zvuk = udaje.zvuk_vybrany.and_then(|i| udaje.zvuk.get(i)).and_then(|z| z.prud);
             let titulky = udaje.titulky_vybrane.and_then(|i| udaje.titulky.get(i)).map(|t| t.id.clone());
-            let osd = OsdS3::z_udajov(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA, udaje);
-            let mut tit = TitulkyS3::nove(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA);
+            // H208: OSD a titulky v ploche s okrajmi TV, ktoré platia v Domove (premenná od procesu TV)
+            let st = crate::nastavenia_tv::stupnica_prehravaca();
+            let osd = OsdS3::z_udajov(st, udaje);
+            let mut tit = TitulkyS3::nove(st);
             let velkost = VelkostTitulkov::VSETKY[usize::from(self.uloha.velkost_titulkov.min(2))];
             tit.udalost(UdalostTitulkov::Velkost(velkost));
             *stav = Some(StavOsd {

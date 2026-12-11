@@ -14,7 +14,7 @@ use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova};
 
 const W: f32 = 1920.0;
@@ -117,16 +117,16 @@ impl SpravaZdrojov {
     }
 
     fn hore(&self) -> f32 {
-        TV_OKRAJ_Y + (HORE - DOLE) * self.stupnica.nadpis.velkost + self.stupnica.rozmer(32.0)
+        self.stupnica.okraj_y() + (HORE - DOLE) * self.stupnica.nadpis.velkost + self.stupnica.rozmer(32.0)
     }
 
     /// Spodný okraj zoznamu – pod ním je riadok nápovedy (Ponuka – odobrať).
     fn dole(&self) -> f32 {
-        H - TV_OKRAJ_Y - (HORE - DOLE) * self.stupnica.popis.velkost - self.stupnica.rozmer(24.0)
+        H - self.stupnica.okraj_y() - (HORE - DOLE) * self.stupnica.popis.velkost - self.stupnica.rozmer(24.0)
     }
 
     fn sirka(&self) -> f32 {
-        self.stupnica.rozmer(1100.0).min(W - 2.0 * TV_OKRAJ_X)
+        self.stupnica.rozmer(1100.0).min(W - 2.0 * self.stupnica.okraj_x())
     }
 
     /// Riadok `i` (pred posunom); `n` = Pridať zdroj (oddelený medzerou).
@@ -137,7 +137,7 @@ impl SpravaZdrojov {
         if i == self.zdroje.len() && i > 0 {
             y += self.stupnica.rozmer(24.0);
         }
-        Obdlznik::novy(TV_OKRAJ_X, y, self.sirka(), h)
+        Obdlznik::novy(self.stupnica.okraj_x(), y, self.sirka(), h)
     }
 
     fn na_obrazovke(&self, i: usize) -> Obdlznik {
@@ -262,11 +262,11 @@ impl SpravaZdrojov {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         k.text(
             texty::text(j, "iptv.sprava.nadpis"),
-            TV_OKRAJ_X,
-            TV_OKRAJ_Y + HORE * st.nadpis.velkost,
+            st.okraj_x(),
+            st.okraj_y() + HORE * st.nadpis.velkost,
             st.nadpis,
             t.text,
         );
@@ -335,7 +335,7 @@ impl SpravaZdrojov {
                 if z - DOLE * st.text.velkost > self.dole() {
                     break;
                 }
-                k.text(&riadok, TV_OKRAJ_X, z, st.text, t.text);
+                k.text(&riadok, st.okraj_x(), z, st.text, t.text);
                 z += prvky_tv::rozstup_riadkov(st.text);
             }
         }
@@ -347,7 +347,7 @@ impl SpravaZdrojov {
         prvky_tv::posuvnik(
             &mut k,
             t,
-            TV_OKRAJ_X + self.sirka() + r(16.0),
+            st.okraj_x() + self.sirka() + r(16.0),
             self.hore(),
             r(prvky_tv::SIRKA_POSUVNIKA),
             self.dole() - self.hore(),
@@ -357,9 +357,9 @@ impl SpravaZdrojov {
         );
         // nápoveda: Ponuka odoberie zameraný zdroj
         if self.zameranie().is_some() && self.okno == OknoSpravyZdrojov::Ziadne {
-            let z = H - TV_OKRAJ_Y + DOLE * st.popis.velkost;
-            let n = skrat(&k, texty::text(j, "iptv.sprava.napoveda"), W - 2.0 * TV_OKRAJ_X, st.popis);
-            k.text(&n, TV_OKRAJ_X, z, st.popis, t.text);
+            let z = H - st.okraj_y() + DOLE * st.popis.velkost;
+            let n = skrat(&k, texty::text(j, "iptv.sprava.napoveda"), W - 2.0 * st.okraj_x(), st.popis);
+            k.text(&n, st.okraj_x(), z, st.popis, t.text);
         }
         if let OknoSpravyZdrojov::Odobratie(i, odobrat) = self.okno {
             self.kresli_odobratie(&mut k, v, i, odobrat);
@@ -371,7 +371,7 @@ impl SpravaZdrojov {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         k.obdlznik_a(0.0, 0.0, W, H, 0.0, 0x000000, 140.0);
-        let w = r(1000.0).min(W - 2.0 * TV_OKRAJ_X);
+        let w = r(1000.0).min(W - 2.0 * st.okraj_x());
         let p = r(48.0);
         let menovka = self.zdroje.get(i).map_or("", |z| z.menovka.as_str());
         let otazka = texty::text_s(j, "iptv.sprava.odobrat_otazka", &[("meno", menovka)]);
@@ -381,7 +381,7 @@ impl SpravaZdrojov {
         let rh = prvky_tv::rozstup_riadkov(st.text);
         let th = r(72.0).max((HORE - DOLE) * st.text.velkost + r(16.0));
         let h = (2.0 * p + (riadky.len() + popis.len()) as f32 * rh + r(16.0) + r(32.0) + th)
-            .min(H - 2.0 * TV_OKRAJ_Y);
+            .min(H - 2.0 * st.okraj_y());
         let (x, y) = ((W - w) / 2.0, (H - h) / 2.0);
         // nepriehľadný panel – sklo nad stmaveným obrazom by text stlmilo
         k.obdlznik(x, y, w, h, R_VELKE, t.plocha);
