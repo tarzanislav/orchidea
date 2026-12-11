@@ -259,12 +259,21 @@ pub fn karta(
             body = (0..ow * oh).map(|i| zmiesaj(0x1A1C22, 0x2A2D36, ((i / ow) * 255 / oh) as u8)).collect();
         }
     }
-    k.obraz(&body, ow, oh, zx, zy, zw, zh, r);
     let zakladna = zy + zh - 30.0;
     let min = if t.vysoky_kontrast { 7.0 } else { 4.5 };
     let nazvy = dva_riadky(k, nazov, zw - 32.0, rez);
     let vyska_textu = nazvy.len() as f32 * (rez.velkost + 12.0) - 12.0;
     let tw = nazvy.iter().map(|r| k.sirka(r, rez)).fold(0.0, f32::max).min(zw - 32.0);
+    // prvé kreslenie slúži len na meranie clony pod textom a na okraj karty (zaoblené rohy sa pri druhom kreslení
+    // miešajú s ním); vnútro druhé kreslenie celé prepíše – kreslí sa preto len pás textu a okraj
+    obraz_na_meranie(
+        k,
+        &body,
+        ow,
+        oh,
+        (zx, zy, zw, zh, r),
+        (zx + 16.0, zakladna - vyska_textu, tw, vyska_textu),
+    );
     let a = k.potrebna_clona(
         zx + 16.0,
         zakladna - vyska_textu,
@@ -299,6 +308,55 @@ pub fn karta(
     if zamerana {
         zameranie(k, t, zx, zy, zw, zh, r);
     }
+}
+
+/// Prvé kreslenie náhľadu karty (pred clonou) len tam, kde na ňom záleží: okraj karty (body s krytím pod 1 sa pri
+/// druhom kreslení miešajú s týmto) a pás textu `text` (meria sa v ňom clona). Kreslí sa v nepretínajúcich sa
+/// obdĺžnikoch (pás hore a dole cez celú šírku po koniec rohov, boky medzi nimi, pás textu vnútri) – každý bod
+/// najviac raz a bod po bode ako celé kreslenie (obraz bodu nezávisí od orezania). Vnútro mimo pásu textu druhé
+/// kreslenie prepíše celé. Pri malej karte (pásy by sa prekrývali) celé kreslenie.
+fn obraz_na_meranie(
+    k: &mut Kreslic,
+    body: &[u32],
+    ow: usize,
+    oh: usize,
+    (x, y, w, h, r): (f32, f32, f32, f32, f32),
+    (tx, ty, tw, th): (f32, f32, f32, f32),
+) {
+    let m = k.mierka;
+    let povodny = k.orez();
+    let (cx0, cy0, cx1, cy1) = povodny.unwrap_or((0, 0, k.p.sirka, k.p.vyska));
+    let bod = |v: f32| v.floor() as i64;
+    let (l0, l1) = (bod(x * m) - 2, bod(x * m) + 3);
+    let (p0, p1) = (bod((x + w) * m) - 2, bod((x + w) * m) + 3);
+    let (h0, h1) = (bod(y * m) - 2, bod((y + r.min(h / 2.0).min(w / 2.0)) * m) + 3);
+    let (d0, d1) = (bod((y + h - r.min(h / 2.0).min(w / 2.0)) * m) - 2, bod((y + h) * m) + 3);
+    let rozumne = [x, y, w, h, r, tx, ty, tw, th].iter().all(|v| v.is_finite()) && m > 0.0;
+    if !rozumne || l1 >= p0 || h1 >= d0 {
+        k.obraz(body, ow, oh, x, y, w, h, r);
+        return;
+    }
+    // pás textu ako v `Kreslic::potrebna_clona`
+    let (t0, t1) = (bod(tx * m).max(0), ((tx + tw) * m).ceil() as i64);
+    let (u0, u1) = (bod(ty * m).max(0), ((ty + th) * m).ceil() as i64);
+    let obdlzniky = [
+        (i64::MIN, h0.min(h1), i64::MAX, h1),
+        (i64::MIN, d0, i64::MAX, d1),
+        (l0, h1, l1, d0),
+        (p0, h1, p1, d0),
+        (t0.max(l1), u0.max(h1), t1.min(p0), u1.min(d0)),
+    ];
+    for (a0, b0, a1, b1) in obdlzniky {
+        let ox0 = a0.max(cx0 as i64);
+        let oy0 = b0.max(cy0 as i64);
+        let ox1 = a1.min(cx1 as i64);
+        let oy1 = b1.min(cy1 as i64);
+        if ox0 < ox1 && oy0 < oy1 {
+            k.nastav_orez(Some((ox0 as usize, oy0 as usize, ox1 as usize, oy1 as usize)));
+            k.obraz(body, ow, oh, x, y, w, h, r);
+        }
+    }
+    k.nastav_orez(povodny);
 }
 
 /// Stav počasia (zjednodušený z kódu služby).
@@ -1001,6 +1059,133 @@ pub fn banner(
 mod skusky {
     use super::*;
     use crate::tema::TEMY;
+
+    /// Pôvodná karta (prvé kreslenie celé) – vzor pre skúšku.
+    /// Karta „Pokračovať“ – snímka z videa (alebo tlmená plocha, keď náhľad ešte nie je), názov na tmavej clone
+    /// dopočítanej z obrázka, priebeh pozerania `postup` 0–1.
+    #[allow(clippy::too_many_arguments)]
+    fn karta_povodna(
+        k: &mut Kreslic,
+        t: &Tema,
+        obraz: Option<Obrazok>,
+        nazov: &str,
+        postup: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        rez: Rez,
+        zamerana: bool,
+    ) {
+        let q = if zamerana { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
+        let (zw, zh) = (w * q, h * q);
+        let (zx, zy) = (x - (zw - w) / 2.0, y - (zh - h) / 2.0);
+        let r = R_VELKE;
+        if zamerana {
+            k.tien(zx, zy, zw, zh, r, 24.0, t.tien.max(4));
+        }
+        let mut body: Vec<u32>;
+        let (ow, oh);
+        match obraz {
+            Some(o) => {
+                body = o.body.to_vec();
+                (ow, oh) = (o.w, o.h);
+            }
+            None => {
+                // náhľad ešte nie je – tmavá plocha s jemným prechodom (text je aj tak biely na clone)
+                (ow, oh) = (((zw * k.mierka) as usize).max(1), ((zh * k.mierka) as usize).max(1));
+                body =
+                    (0..ow * oh).map(|i| zmiesaj(0x1A1C22, 0x2A2D36, ((i / ow) * 255 / oh) as u8)).collect();
+            }
+        }
+        k.obraz(&body, ow, oh, zx, zy, zw, zh, r);
+        let zakladna = zy + zh - 30.0;
+        let min = if t.vysoky_kontrast { 7.0 } else { 4.5 };
+        let nazvy = dva_riadky(k, nazov, zw - 32.0, rez);
+        let vyska_textu = nazvy.len() as f32 * (rez.velkost + 12.0) - 12.0;
+        let tw = nazvy.iter().map(|r| k.sirka(r, rez)).fold(0.0, f32::max).min(zw - 32.0);
+        let a = k.potrebna_clona(
+            zx + 16.0,
+            zakladna - vyska_textu,
+            tw,
+            vyska_textu,
+            TEXT_NA_OBRAZE,
+            CLONA_OBRAZU,
+            min,
+        );
+        // clona nad celou šírkou od textu nadol, hore mäkký prechod (48 bodov)
+        let my = zh / oh as f32;
+        let od = ((zakladna - vyska_textu - 8.0 - zy) / my).max(0.0);
+        for py in 0..oh {
+            let v = ((od - py as f32) / (48.0 / my)).clamp(0.0, 1.0);
+            let kryt = (a as f32 * (1.0 - v * v * (3.0 - 2.0 * v))).round() as u8;
+            if kryt > 0 {
+                for b in &mut body[py * ow..(py + 1) * ow] {
+                    *b = zmiesaj(*b, CLONA_OBRAZU, kryt);
+                }
+            }
+        }
+        k.obraz(&body, ow, oh, zx, zy, zw, zh, r);
+        let mut z = zakladna - vyska_textu + rez.velkost;
+        for r in &nazvy {
+            if k.sirka(r, rez) <= zw - 32.0 {
+                k.text(r, zx + 16.0, z, rez, TEXT_NA_OBRAZE);
+            }
+            z += rez.velkost + 12.0;
+        }
+        k.obdlznik(zx + 16.0, zy + zh - 14.0, zw - 32.0, 6.0, 3.0, zmiesaj(0x000000, 0xFFFFFF, 90));
+        k.obdlznik(zx + 16.0, zy + zh - 14.0, (zw - 32.0) * postup.clamp(0.0, 1.0), 6.0, 3.0, t.akcent);
+        if zamerana {
+            zameranie(k, t, zx, zy, zw, zh, r);
+        }
+    }
+
+    /// Karta s prvým kreslením len v páse textu a na okraji je bod po bode rovnaká ako s celým prvým kreslením –
+    /// zameraná aj nie, s náhľadom aj bez, rôzne veľkosti, orezania a mierky.
+    #[test]
+    fn karta_s_meranim_v_pase_ako_povodna() {
+        let (ow, oh) = (558usize, 315usize);
+        let obr: Vec<u32> =
+            (0..ow * oh).map(|j| (j as u32).wrapping_mul(2_654_435_761) & 0xFF_FFFF).collect();
+        let t = &TEMY[0];
+        let rez = Rez { meno: "skúška", velkost: 22.0, hrubka: 1.2 };
+        let orezy = [None, Some((0, 0, 700, 330)), Some((120, 60, 400, 200)), Some((300, 0, 301, 400))];
+        for &m in &[1.0f32, 2.0 / 3.0, 1.5] {
+            for (i, &(x, y, w, h)) in [
+                (40.0, 30.0, 400.0, 224.0),
+                (12.5, 7.25, 532.0, 300.0),
+                (60.0, 40.0, 90.0, 60.0),
+                (5.0, 5.0, 30.0, 20.0),
+            ]
+            .iter()
+            .enumerate()
+            {
+                for zam in [false, true] {
+                    for (o, orez) in orezy.iter().enumerate() {
+                        for nahlad in [true, false] {
+                            let mut nove = Kreslic::novy(720.0, 420.0, m, 0x101418);
+                            let mut stare = Kreslic::novy(720.0, 420.0, m, 0x101418);
+                            nove.nastav_orez(*orez);
+                            stare.nastav_orez(*orez);
+                            let ob = nahlad.then_some(Obrazok { body: &obr, w: ow, h: oh });
+                            let nazov = if i % 2 == 0 {
+                                "Svetlo nad jazerom"
+                            } else {
+                                "Mestá v daždi a dlhý názov filmu"
+                            };
+                            karta(&mut nove, t, ob, nazov, 0.4, x, y, w, h, rez, zam);
+                            karta_povodna(&mut stare, t, ob, nazov, 0.4, x, y, w, h, rez, zam);
+                            assert!(
+                                nove.p.body == stare.p.body,
+                                "mierka {m}, karta {i}, zameraná {zam}, orez {o}, náhľad {nahlad}"
+                            );
+                            assert_eq!(nove.orez(), *orez);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// Riadok žiary po úsekoch je bod po bode rovnaký ako po bodoch – mierky obrazovky 2/3 až 2, rôzne riadky
     /// (aj pod a nad kruhom), sila pre tmavé, polnočné a svetlé témy aj väčšia, ľubovoľné pozadie.
