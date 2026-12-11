@@ -1000,15 +1000,16 @@ fn najdi_imdb(t: &str) -> Option<String> {
     None
 }
 
-/// Zdroj podľa mena (`tmdb`, `Tmdb`, `tmdb_id`, `themoviedb`, `imdb` …): `Some(true)` = TMDB, `Some(false)` = IMDb.
+/// Zdroj podľa mena (`tmdb`, `Tmdb`, `tmdb_id`, `TheMovieDb`, `imdb` …): `Some(true)` = TMDB, `Some(false)` = IMDb.
+/// TMDB len presné meno (H218: `TmdbCollection`, `tmdb_rating`, `tmdb_votes` nesú iné číslo – nie číslo titulu);
+/// IMDb aj s predponou (hodnota musí mať tvar `tt` a číslice).
 fn zdroj_oznacenia(meno: &str) -> Option<bool> {
-    let m = meno.trim().to_ascii_lowercase();
-    if m.starts_with("tmdb") || m.contains("themoviedb") {
-        Some(true)
-    } else if m.starts_with("imdb") {
-        Some(false)
-    } else {
-        None
+    let m: String =
+        meno.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    match m.as_str() {
+        "tmdb" | "tmdbid" | "themoviedb" | "themoviedbid" | "themoviedborg" => Some(true),
+        _ if m.starts_with("imdb") => Some(false),
+        _ => None,
     }
 }
 
@@ -2899,6 +2900,7 @@ mod skusky {
             r#"{"tmdb_id":"abc","imdb_id":"xtt0099785"}"#,
             r#"{"tmdb_id":null,"imdb_id":null,"external_ids":null}"#,
             r#"{"external_ids":[{"source":"tvdb","id":"5"}],"imdb":"tt00997851234"}"#,
+            r#"{"provider_ids":{"TmdbCollection":"1234"},"external_ids":{"tmdb_rating":7,"tmdb_votes":812}}"#,
         ] {
             assert!(o(zle).ziadne(), "{zle}");
         }
