@@ -314,8 +314,8 @@ fn subory(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
 /// **H225 – originál pozadia v pokoji:** jeden kandidát (podľa poradia mien), ktorý v `dir` ešte nemá originál ani
 /// značku „nejde“ – stiahne sa `stiahni` (adresa servera bez `?w=`) a uloží **bez prekódovania** (JPEG; iné
 /// formáty a priveľké = značka, neskúša sa znova); potom limity ([`NAJVIAC_POZADI`], [`NAJVIAC_BAJTOV_POZADI` ] –
-/// najstaršie preč, `ZBER_MERANI` ani nič iné mimo `dir` nikdy). `None` = všetko hotové (nič na práci). Riadok do
-/// denníka – len počty a rozmery.
+/// najstaršie preč, `ZBER_MERANI` ani nič iné mimo `dir` nikdy). `None` = všetko hotové alebo priečinok plný (nič na
+/// práci). Riadok do denníka – len počty a rozmery.
 pub fn dopln_jedno(
     otvor: &mut dyn FnMut() -> Option<Box<dyn Priecinok>>,
     kandidati: &[Kandidat],
@@ -325,7 +325,14 @@ pub fn dopln_jedno(
     let mut v: Vec<&Kandidat> = kandidati.iter().collect();
     v.sort_by_key(|k| meno(k));
     // karta len na zoznam – počas sťahovania sa nedrží (plagáty a album ju medzitým majú)
-    let mena: std::collections::HashSet<String> = subory(otvor()?.cesta()).into_iter().map(|s| s.0).collect();
+    let s = subory(otvor()?.cesta());
+    // H227: plný priečinok = nič na práci (kandidátov až 600, miesta 300 – ďalší by zmazal najstarší a ten by sa
+    // sťahoval znova dookola); miesto aj na najväčší originál, takže zápis limity neprekročí
+    let bajtov = s.iter().map(|x| x.1).sum::<u64>() + NAJVIAC_BAJTOV_ORIGINALU as u64;
+    if s.len() >= NAJVIAC_POZADI || bajtov > NAJVIAC_BAJTOV_POZADI {
+        return None;
+    }
+    let mena: std::collections::HashSet<String> = s.into_iter().map(|s| s.0).collect();
     let chyba = v.iter().filter(|k| {
         let m = meno_originalu(k);
         !mena.contains(&m) && !mena.contains(&meno_znacky(k)) && !preskocit.contains(&m)
@@ -706,6 +713,17 @@ mod skusky {
         }
         assert_eq!(originalov, 2, "originál pred náhľadom");
         let _ = std::fs::remove_dir_all(&dir);
+        // H227: plný priečinok (300 súborov) – nič na práci, nič sa nesťahuje ani nemaže
+        let plny = priecinok("plny");
+        for i in 0..NAJVIAC_POZADI {
+            std::fs::write(plny.join(format!("{i:016x}.nie")), b"").unwrap();
+        }
+        let p2 = plny.clone();
+        let mut otvor = move || Some(Box::new(p2.clone()) as Box<dyn Priecinok>);
+        let mut stiahni = |_: &str| -> Result<Vec<u8>, String> { Err("nesťahuje sa".into()) };
+        assert!(dopln_jedno(&mut otvor, &k, &mut stiahni, &mut preskocit).is_none());
+        assert_eq!(subory(&plny).len(), NAJVIAC_POZADI);
+        let _ = std::fs::remove_dir_all(&plny);
     }
 
     /// **H225 – meranie (PC) pred a po:** príprava pozadia (dekódovanie + zmenšenie/zväčšenie), kreslenie plátna
