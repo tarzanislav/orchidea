@@ -666,6 +666,28 @@ pub fn subory_novej_pamate(b: &Balik) -> Vec<(String, Vec<u8>)> {
     vec![(format!("{SLOT_PAMATE}-1"), zakoduj_slot(1, &b.do_bajtov()))]
 }
 
+/// **H206:** zápis z najnovšieho platného slotu `meno-1|2` v priečinku `d` bez rozboru obsahu – pre iné zápisy
+/// zberača s vlastným menom slotu (pravidlá tematických zoznamov S3, [`crate::tematicke`]); balík `_domov` sa
+/// tým nemení.
+pub(crate) fn citaj_slot_zapisu(d: &Path, meno: &str) -> Option<Vec<u8>> {
+    sloty(d, meno).into_iter().max_by_key(|s| s.1).map(|s| s.2)
+}
+
+/// **H206:** uloží zápis do slotu `meno-1|2` ([`uloz_slot_s`]) – pre iné zápisy zberača s vlastným menom slotu.
+pub(crate) fn uloz_slot_zapisu(d: &Path, meno: &str, zapis: &[u8]) -> io::Result<()> {
+    uloz_slot_s(d, meno, zapis)
+}
+
+/// **H206:** položka priečinka bez ohľadu na veľkosť písmen (súbor) – [`najdi`].
+pub(crate) fn najdi_subor(d: &Path, meno: &str) -> Option<PathBuf> {
+    najdi(d, meno, false)
+}
+
+/// **H206:** prečíta najviac `najviac + 1` bajtov – [`citaj_najviac`].
+pub(crate) fn citaj_subor_najviac(p: &Path, najviac: usize) -> io::Result<Vec<u8>> {
+    citaj_najviac(p, najviac)
+}
+
 /// Uloží zápis balíka do staršieho (alebo neplatného) slotu `meno-1|2` s poradím o 1 vyšším, `fsync` súboru aj
 /// priečinka – výpadok napájania uprostred nechá predošlý balík celý.
 fn uloz_slot_s(d: &Path, meno: &str, zapis: &[u8]) -> io::Result<()> {

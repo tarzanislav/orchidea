@@ -20,6 +20,7 @@ pub mod osd;
 pub mod parovanie;
 pub mod plagat;
 pub mod prepojenie;
+pub mod tematicke;
 pub mod titulky;
 pub mod titulky_pgs;
 pub mod zoznamy;
@@ -40,10 +41,11 @@ pub use nahodny::{
 };
 pub use nastavenia::{
     NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokNastaveni, SluzbaNastaveni,
-    UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
+    TematickeNastavenia, TematickyRiadok, UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
 };
 pub use navigacia::{
     NavigaciaS3, OdozvaNavigacie, POLOZKY_MENU, PolozkaNavigacie, PrikazNavigacie, UdalostNavigacie, menu_s3,
+    menu_s3_s_tematickymi,
 };
 pub use osd::{
     CastRoviny, KapitolaOsd, OdozvaOsd, OsdS3, PozadieRoviny, PrikazOsd, RovinaArgb, StopaTitulkovOsd,

@@ -1009,6 +1009,27 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Odhlásiť televízor zo servera médií? Na ďalšie prehrávanie ho bude treba znova spárovať kódom.",
         "Sign this TV out of the media server? You will need to pair it again with a code to play.",
     ),
+    // H206 (vlastník 10. 12. 19:34–19:42): tematické zoznamy – blok v ľavom menu S3 a Nastavenia S3
+    ("s3.tematicke.nadpis", "Tematické seznamy", "Tematické zoznamy", "Themed lists"),
+    (
+        "s3.tematicke.popis",
+        "Moje seznamy podle období a svátku v menu",
+        "Moje zoznamy podľa obdobia a sviatku v menu",
+        "My lists by season and holiday in the menu",
+    ),
+    ("s3.tematicke.zapnute", "Zapnuto · v menu {pocet}", "Zapnuté · v menu {pocet}", "On · {pocet} in menu"),
+    ("s3.tematicke.vypnute", "Vypnuto", "Vypnuté", "Off"),
+    ("s3.tematicke.blok", "Zobrazit v levém menu", "Zobraziť v ľavom menu", "Show in the left menu"),
+    ("s3.tematicke.teraz", "v menu", "v menu", "in menu"),
+    ("s3.tematicke.mimo", "mimo období", "mimo obdobia", "out of season"),
+    ("s3.tematicke.bez_zoznamu", "není v Mých seznamech", "nie je v Mojich zoznamoch", "not in My lists"),
+    ("s3.tematicke.bez_terminov", "bez termínů", "bez termínov", "no dates"),
+    (
+        "s3.tematicke.subor",
+        "Názvy, nadpisy a období: soubor TEMATICKE-ZOZNAMY.TXT ve složce _domov na PC",
+        "Mená, nadpisy a obdobia: súbor TEMATICKE-ZOZNAMY.TXT v priečinku _domov na PC",
+        "Names, titles and seasons: file TEMATICKE-ZOZNAMY.TXT in the _domov folder on the PC",
+    ),
     // server médií S3 – knižnica a hľadanie
     // knižnica – zoradenie, filtre, náhodný výber (postreh vlastníka 7. 12.; H121 – „Filtre:“, pomlčka)
     ("s3.kniznica.t.pridane_nove", "Přidané – nejnovější", "Pridané – najnovšie", "Added – newest"),

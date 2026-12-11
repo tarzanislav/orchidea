@@ -30,6 +30,12 @@
 //!   256×256 · S2 nič · odtlačok 1a2b3c4d“, „odmietnuté – ikona > 1 MiB“; `Debug` typov bez obsahu.
 //! - **Chladný systém:** jedna krátka správa najviac raz za 2 min pri spojení, ktoré už beží; ikona sa dekóduje raz
 //!   pri zmene (`Domov::nastav_dlazdicu`), Domov nemá časovač navyše.
+//! - **H206 – pravidlá tematických zoznamov S3** (`_domov\TEMATICKE-ZOZNAMY.TXT`) idú **samostatnou cestou** vedľa
+//!   balíka (rozhodnutie A po kontrole H210 D1 – balík `_domov` ostáva bajt po bajte ako pred H206): proces 1 sa
+//!   v tom istom vlákne a rovnakom rytme pýta aj na ne ([`opytaj_sa_na_tematicke`], `ziadost=tematicke`, vlastný
+//!   odtlačok), prijaté dá do [`PRIJATE_TEMATICKE`]; Domov ich uloží na kartu do vlastných slotov `DOMOV/tematicke-1|2`
+//!   ([`tematicke_pri_starte`], [`prevezmi_tematicke`]) a odovzdá relácii S3. Starý zberač žiadosť nepozná → ďalšia
+//!   otázka o 10 min, zabudované pravidlá. Do záznamu len veľkosť a odtlačok.
 
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -39,6 +45,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sklenik_korene::domov as kd;
+use sklenik_korene::tematicke as kt;
 use sklenik_korene::zber::Sprava;
 
 use crate::s3::MiestoS3;
@@ -187,6 +194,9 @@ pub fn opytaj_sa_zberaca(
 /// Čas ďalšej otázky procesu 1, či otázka práve beží, nový balík pre Domov a posledný riadok záznamu (rovnaký
 /// riadok – napr. odmietnutý balík – sa neopakuje).
 static DALSIA_OTAZKA: Mutex<Option<Instant>> = Mutex::new(None);
+/// H206: čas ďalšej otázky na pravidlá tematických zoznamov a posledný riadok záznamu.
+static DALSIA_TEMATICKYCH: Mutex<Option<Instant>> = Mutex::new(None);
+static POSLEDNY_RIADOK_TEMATICKYCH: Mutex<String> = Mutex::new(String::new());
 static OTAZKA_BEZI: AtomicBool = AtomicBool::new(false);
 static NOVY_BALIK: AtomicBool = AtomicBool::new(false);
 static POSLEDNY_RIADOK: Mutex<String> = Mutex::new(String::new());
@@ -194,28 +204,45 @@ static POSLEDNY_RIADOK: Mutex<String> = Mutex::new(String::new());
 /// Proces 1: zberač odpovedal „ok“ (volá vlákno zberača) – ak je čas, spýta sa na balík vo vlastnom vlákne
 /// s najnižšou prioritou (sieť je práve zobudená, nič navyše sa nebudí).
 pub fn po_odpovedi_zberaca() {
-    if DALSIA_OTAZKA.lock().is_ok_and(|d| d.is_some_and(|t| Instant::now() < t))
-        || OTAZKA_BEZI.swap(true, Ordering::SeqCst)
-    {
+    let teraz = Instant::now();
+    let je_cas = |m: &Mutex<Option<Instant>>| !m.lock().is_ok_and(|d| d.is_some_and(|t| teraz < t));
+    // H206: pravidlá tematických zoznamov vlastným rytmom (starý zberač – o 10 min), ten istý vlákno a spojenie
+    let (domov, tematicke) = (je_cas(&DALSIA_OTAZKA), je_cas(&DALSIA_TEMATICKYCH));
+    if !(domov || tematicke) || OTAZKA_BEZI.swap(true, Ordering::SeqCst) {
         return;
     }
-    let vlakno = std::thread::Builder::new().name("domov-zberac".into()).spawn(|| {
+    let vlakno = std::thread::Builder::new().name("domov-zberac".into()).spawn(move || {
         let _ = crate::sys::nizka_priorita();
-        let o =
-            opytaj_sa_zberaca(&mut crate::zber::poziadaj, crate::zber::identita_spravy(), Path::new(PRIJATE));
-        if let Ok(mut d) = DALSIA_OTAZKA.lock() {
-            *d = Some(Instant::now() + o.dalej);
-        }
-        if o.novy {
-            NOVY_BALIK.store(true, Ordering::SeqCst);
-        }
-        if let Some(t) = o.riadok {
-            let opakuje =
-                POSLEDNY_RIADOK.lock().is_ok_and(|mut p| std::mem::replace(&mut *p, t.clone()) == t);
-            if o.novy || !opakuje {
-                crate::linux::hlas(&t);
-                crate::zber::hlasenie(&t);
+        let vybav = |o: Otazka, dalsia: &Mutex<Option<Instant>>, posledny: &Mutex<String>| {
+            if let Ok(mut d) = dalsia.lock() {
+                *d = Some(Instant::now() + o.dalej);
             }
+            if o.novy {
+                NOVY_BALIK.store(true, Ordering::SeqCst);
+            }
+            if let Some(t) = o.riadok {
+                let opakuje = posledny.lock().is_ok_and(|mut p| std::mem::replace(&mut *p, t.clone()) == t);
+                if o.novy || !opakuje {
+                    crate::linux::hlas(&t);
+                    crate::zber::hlasenie(&t);
+                }
+            }
+        };
+        if domov {
+            let o = opytaj_sa_zberaca(
+                &mut crate::zber::poziadaj,
+                crate::zber::identita_spravy(),
+                Path::new(PRIJATE),
+            );
+            vybav(o, &DALSIA_OTAZKA, &POSLEDNY_RIADOK);
+        }
+        if tematicke {
+            let o = opytaj_sa_na_tematicke(
+                &mut crate::zber::poziadaj,
+                crate::zber::identita_spravy(),
+                Path::new(PRIJATE_TEMATICKE),
+            );
+            vybav(o, &DALSIA_TEMATICKYCH, &POSLEDNY_RIADOK_TEMATICKYCH);
         }
         OTAZKA_BEZI.store(false, Ordering::SeqCst);
     });
@@ -324,6 +351,142 @@ pub fn prevezmi(karta: Option<&impl MiestoS3>, prijate: &Path, posledny: &str) -
     let mut n = Nacitane::default();
     uloz_a_pouzi(&mut n, karta, b, &z);
     Some(n)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H206: pravidlá tematických zoznamov S3 – samostatne od balíka `_domov`
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Pravidlá prijaté od zberača – proces 1 ich zapíše (`balik`, `odtlacok`), Domov prečíta (v pamäti, len root).
+pub const PRIJATE_TEMATICKE: &str = "/run/sklenik/tematicke";
+
+/// **Proces 1:** jedna otázka zberača na pravidlá tematických zoznamov (vlastný odtlačok); nové pravidlá do
+/// `prijate`. Starý zberač (odpoveď bez značky) → ďalšia otázka o [`OTAZKA_STARY_ZBERAC`], bez riadku.
+pub fn opytaj_sa_na_tematicke(
+    poziadaj: &mut dyn FnMut(Sprava) -> Result<Vec<u8>, String>,
+    identita: Sprava,
+    prijate: &Path,
+) -> Otazka {
+    let ma = mam(prijate);
+    let r = poziadaj(identita.s("ziadost", kt::ZIADOST).s(kt::POLE_ODTLACKU, &ma));
+    let (dalej, riadok, novy) = match r {
+        Ok(b) => match kt::rozober_odpoved(&b) {
+            Ok(kt::Odpoved::BezZmeny) => (OTAZKA_KAZDYCH, None, false),
+            Ok(kt::Odpoved::Nove(p, zapis)) => {
+                let o = kd::odtlacok(&zapis);
+                if o == ma {
+                    (OTAZKA_KAZDYCH, None, false)
+                } else {
+                    match zapis_prijate(prijate, &zapis) {
+                        Ok(()) => (
+                            OTAZKA_KAZDYCH,
+                            Some(format!(
+                                "tematické zoznamy zo zberača: {} · odtlačok {}",
+                                p.popis(),
+                                kd::kratky(&o)
+                            )),
+                            true,
+                        ),
+                        Err(e) => (
+                            OTAZKA_PO_CHYBE,
+                            Some(format!(
+                                "tematické zoznamy zo zberača: nedajú sa odovzdať ({:?})",
+                                e.kind()
+                            )),
+                            false,
+                        ),
+                    }
+                }
+            }
+            Err(e) => {
+                (OTAZKA_PO_CHYBE, Some(format!("tematické zoznamy zo zberača: odmietnuté – {e}")), false)
+            }
+        },
+        Err(e) if e.contains(sklenik_korene::zber::BEZ_ZNACKY) => (OTAZKA_STARY_ZBERAC, None, false),
+        Err(_) => (OTAZKA_PO_CHYBE, None, false),
+    };
+    Otazka { dalej, riadok, novy }
+}
+
+/// **H206:** pravidlá pre reláciu S3: text súboru (`None` = súbor nie je – zabudované), odtlačok a riadky záznamu.
+/// `Debug` bez obsahu.
+#[derive(Default, PartialEq, Eq)]
+pub struct NacitaneTematicke {
+    pub text: Option<String>,
+    pub odtlacok: String,
+    pub riadky: Vec<String>,
+}
+
+impl std::fmt::Debug for NacitaneTematicke {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "NacitaneTematicke(text {:?} B, {:?})", self.text.as_ref().map(String::len), self.riadky)
+    }
+}
+
+fn tematicke_z_pamate(prijate: &Path) -> Option<(kt::Pravidla, Vec<u8>)> {
+    let mut d = Vec::new();
+    use std::io::Read;
+    std::fs::File::open(prijate.join(SUBOR_BALIKA))
+        .ok()?
+        .take(kt::NAJVIAC as u64 + 16)
+        .read_to_end(&mut d)
+        .ok()?;
+    kt::Pravidla::z_bajtov(&d).ok().map(|p| (p, d))
+}
+
+fn tematicke_uloz_a_pouzi(karta: Option<&impl MiestoS3>, p: kt::Pravidla, zapis: &[u8]) -> NacitaneTematicke {
+    let odtlacok = kd::odtlacok(zapis);
+    let kde = match karta.map(|k| k.otvor().and_then(|o| kt::uloz_slot(o.priecinok(), &p))) {
+        Some(Ok(())) => "uložené na kartu".to_string(),
+        Some(Err(e)) => format!("karta sa nedá zapísať ({:?}) – len do vypnutia", e.kind()),
+        None => "karta nie je – len do vypnutia".into(),
+    };
+    let riadky = vec![format!(
+        "tematické zoznamy zo zberača: {} · odtlačok {} · {kde}",
+        p.popis(),
+        kd::kratky(&odtlacok)
+    )];
+    NacitaneTematicke { text: p.text, odtlacok, riadky }
+}
+
+/// **Štart Domova:** pravidlá z karty (`DOMOV/tematicke-1|2`); novšie v `/run` sa uložia na kartu a platia. Keď v `/run`
+/// nič nie je, odtlačok karty ide do `/run` (proces 1 sa pýta s ním). Nič nikde → `None` (zabudované pravidlá).
+pub fn tematicke_pri_starte(karta: Option<&impl MiestoS3>, prijate: &Path) -> Option<NacitaneTematicke> {
+    let na_karte = karta.and_then(|k| k.otvor().ok()).and_then(|o| kt::citaj_slot(o.priecinok()));
+    let odtlacok_karty = na_karte.as_ref().map(|(_, z)| kd::odtlacok(z));
+    if let Some((p, z)) = tematicke_z_pamate(prijate).filter(|(_, z)| Some(kd::odtlacok(z)) != odtlacok_karty)
+    {
+        return Some(tematicke_uloz_a_pouzi(karta, p, &z));
+    }
+    let (p, z) = na_karte?;
+    let odtlacok = kd::odtlacok(&z);
+    if mam(prijate).is_empty() {
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(prijate)
+            .and_then(|_| zapis_atomicky(&prijate.join(SUBOR_ODTLACKU), odtlacok.as_bytes()));
+    }
+    let riadky = vec![format!(
+        "tematické zoznamy zo zberača (karta): {} · odtlačok {}",
+        p.popis(),
+        kd::kratky(&odtlacok)
+    )];
+    Some(NacitaneTematicke { text: p.text, odtlacok, riadky })
+}
+
+/// **Počas behu Domova** (riadok [`RIADOK_DOMOVU`]): pravidlá z `/run`, ak sa líšia od `posledny`, sa uložia na kartu
+/// a vrátia; inak `None`.
+pub fn prevezmi_tematicke(
+    karta: Option<&impl MiestoS3>,
+    prijate: &Path,
+    posledny: &str,
+) -> Option<NacitaneTematicke> {
+    let (p, z) = tematicke_z_pamate(prijate)?;
+    if kd::odtlacok(&z) == posledny {
+        return None;
+    }
+    Some(tematicke_uloz_a_pouzi(karta, p, &z))
 }
 
 #[cfg(test)]
@@ -438,6 +601,68 @@ mod skusky {
         let n = pri_starte(Some(&karta), &run);
         assert!(n.dlazdice.is_none());
         assert!(n.riadky[0].contains("nič"), "{:?}", n.riadky);
+        let _ = std::fs::remove_dir_all(&k);
+        let _ = std::fs::remove_dir_all(&run);
+    }
+
+    /// **H206:** otázka na pravidlá tematických zoznamov (samostatne od balíka): nové do `/run`, rovnaké bez zmeny,
+    /// starý zberač o 10 min bez riadku, poškodené odmietnuté; riadky bez obsahu; žiadosť `tematicke`.
+    #[test]
+    fn h206_otazka_na_tematicke() {
+        let run = docasny("run-tem");
+        let p = kt::Pravidla { text: Some("ZIMA | Zima | 1.12.–jar-1\r\n".into()) };
+        let zapis = p.do_bajtov();
+        let mut posledna = Sprava::nova();
+        let mut zberac = |s: Sprava| {
+            let ma = s.pole(kt::POLE_ODTLACKU).unwrap_or("").to_string();
+            posledna = s;
+            Ok(if ma == kd::odtlacok(&zapis) { Vec::new() } else { zapis.clone() })
+        };
+        let o = opytaj_sa_na_tematicke(&mut zberac, Sprava::nova().s("meno", "x96"), &run);
+        assert!(o.novy && o.dalej == OTAZKA_KAZDYCH);
+        let r = o.riadok.unwrap();
+        assert!(r.starts_with("tematické zoznamy zo zberača: súbor 29 B · odtlačok "), "{r}");
+        assert!(!r.contains("ZIMA"));
+        assert_eq!(mam(&run), p.odtlacok());
+        let o = opytaj_sa_na_tematicke(&mut zberac, Sprava::nova(), &run);
+        assert_eq!(o, Otazka { dalej: OTAZKA_KAZDYCH, riadok: None, novy: false });
+        assert_eq!(posledna.pole("ziadost"), Some(kt::ZIADOST));
+        let mut stary = |_: Sprava| -> Result<Vec<u8>, String> {
+            Err(format!("zberač: {}", sklenik_korene::zber::BEZ_ZNACKY))
+        };
+        let o = opytaj_sa_na_tematicke(&mut stary, Sprava::nova(), &run);
+        assert_eq!(o, Otazka { dalej: OTAZKA_STARY_ZBERAC, riadok: None, novy: false });
+        let o = opytaj_sa_na_tematicke(&mut |_| Ok(b"OTZ1\x01\xff".to_vec()), Sprava::nova(), &run);
+        assert!(o.riadok.unwrap().contains("odmietnuté") && !o.novy);
+        assert_eq!(mam(&run), p.odtlacok(), "/run ostáva");
+        // balík _domov v /run sa nedotkol (iný priečinok)
+        assert!(!run.join("..").join("domov-nic").exists());
+        let _ = std::fs::remove_dir_all(&run);
+    }
+
+    /// **H206:** Domov – pravidlá z `/run` na kartu do `tematicke-1|2` (sloty balíka `zberac-1|2` nevzniknú), ďalší štart
+    /// z karty, „súbor nie je“ = zabudované; `Debug` bez obsahu.
+    #[test]
+    fn h206_tematicke_karta_a_run() {
+        let (k, run) = (docasny("karta-tem"), docasny("run-tem2"));
+        let karta = Priecinok(k.clone());
+        assert_eq!(tematicke_pri_starte(Some(&karta), &run), None, "nič nikde");
+        let p = kt::Pravidla { text: Some("ZIMA | Zima | 1.12.–jar-1\r\n".into()) };
+        zapis_prijate(&run, &p.do_bajtov()).unwrap();
+        let n = prevezmi_tematicke(Some(&karta), &run, "").unwrap();
+        assert_eq!(n.text, p.text);
+        assert!(n.riadky[0].ends_with("uložené na kartu"), "{:?}", n.riadky);
+        assert!(!format!("{n:?}").contains("ZIMA"));
+        assert!(prevezmi_tematicke(Some(&karta), &run, &n.odtlacok).is_none(), "bez zmeny");
+        assert!(k.join("tematicke-1").exists() && !k.join("zberac-1").exists());
+        assert_eq!(kd::citaj_pamat(&k), None, "balík _domov na karte nevznikol");
+        let _ = std::fs::remove_dir_all(&run);
+        let n = tematicke_pri_starte(Some(&karta), &run).unwrap();
+        assert_eq!(n.text, p.text);
+        assert_eq!(mam(&run), p.odtlacok(), "odtlačok karty pre proces 1");
+        zapis_prijate(&run, &kt::Pravidla::default().do_bajtov()).unwrap();
+        let n = tematicke_pri_starte(Some(&karta), &run).unwrap();
+        assert_eq!(n.text, None);
         let _ = std::fs::remove_dir_all(&k);
         let _ = std::fs::remove_dir_all(&run);
     }

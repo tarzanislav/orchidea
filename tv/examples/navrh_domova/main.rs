@@ -1098,6 +1098,7 @@ fn main() {
             prepojenie_kodom: true,
             prepojena: Some(false),
         }],
+        tematicke: None,
     };
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
