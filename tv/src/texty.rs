@@ -576,13 +576,6 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.stanice.nadpis", "Živá TV", "Živá TV", "Live TV"),
     ("iptv.stanice.zive", "Živě", "Živé", "Live"),
     ("iptv.cislo.nie_je", "Není v seznamu", "Nie je v zozname", "Not in the list"),
-    // H171 (A): stanica sa neotvorila – server žiadosť odmietol (HTTP 4xx)
-    (
-        "iptv.stanica.odmietol",
-        "Nedostupná (server odmítl)",
-        "Nedostupná (server odmietol)",
-        "Unavailable (server refused)",
-    ),
     // správa zdrojov IPTV
     ("iptv.sprava.nadpis", "Zdroje IPTV", "Zdroje IPTV", "IPTV sources"),
     ("iptv.sprava.m3u", "Seznam stanic M3U", "Zoznam staníc M3U", "M3U station list"),
@@ -895,9 +888,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.stanice.vsetky", "Všechny", "Všetky", "All"),
     (
         "iptv.stanice.ziadne_oblubene",
-        "Zatím žádné oblíbené – přidáte je tlačítkem Nabídka.",
-        "Zatiaľ žiadne obľúbené – pridáte ich tlačidlom Ponuka.",
-        "No favourites yet – add them with the Menu button.",
+        "Zatím žádné oblíbené stanice – přidáte je tlačítkem Nabídka (tři čárky) na stanici.",
+        "Zatiaľ žiadne obľúbené stanice – pridáte ich tlačidlom Ponuka (tri čiarky) na stanici.",
+        "No favourite channels yet – add them with the Menu button (three lines) on a channel.",
     ),
     (
         "iptv.stanice.ziadna_historia",
@@ -1206,6 +1199,39 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Server médií neodpovídá. Zkuste to znovu.",
         "Server médií neodpovedá. Skúste to znova.",
         "The media server is not responding. Try again.",
+    ),
+    // H202 (vlastník 10. 12. 19:59): obľúbené živé stanice a obľúbené filmy a seriály zvlášť
+    ("menu.oblubene_stanice", "Oblíbené stanice", "Obľúbené stanice", "Favourite channels"),
+    ("menu.oblubene_vod", "Oblíbené filmy a seriály", "Obľúbené filmy a seriály", "Favourite movies & shows"),
+    ("iptv.vod.oblubene_filmy", "Oblíbené filmy", "Obľúbené filmy", "Favourite movies"),
+    ("iptv.vod.oblubene_serialy", "Oblíbené seriály", "Obľúbené seriály", "Favourite shows"),
+    (
+        "iptv.vod.ziadne_oblubene",
+        "Zatím žádné oblíbené – přidáte je tlačítkem Nabídka (tři čárky) na plakátu.",
+        "Zatiaľ žiadne obľúbené – pridáte ich tlačidlom Ponuka (tri čiarky) na plagáte.",
+        "No favourites yet – add them with the Menu button (three lines) on a poster.",
+    ),
+    // H202 (vlastník 10. 12. 20:03): stanica, ktorá vysiela len niekedy – server žiadosť odmietol
+    (
+        "iptv.stanica.nevysiela",
+        "Stanice teď nevysílá",
+        "Stanica teraz nevysiela",
+        "Channel is not broadcasting now",
+    ),
+    // H202: zoznam ostáva, kým sa stanica otvára (prehrávač si obrazovku vypýta až s obrazom)
+    ("iptv.stanica.spusta", "Spouští se…", "Spúšťa sa…", "Starting…"),
+    // H202: ☰ počas vysielania – prehrávaná stanica do Obľúbených staníc alebo z nich (panel stanice)
+    (
+        "iptv.stanica.pridana",
+        "Přidána do Oblíbených stanic",
+        "Pridaná do Obľúbených staníc",
+        "Added to favourite channels",
+    ),
+    (
+        "iptv.stanica.odobrata",
+        "Odebrána z Oblíbených stanic",
+        "Odobratá z Obľúbených staníc",
+        "Removed from favourite channels",
     ),
 ];
 

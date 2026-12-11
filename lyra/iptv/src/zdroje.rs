@@ -436,6 +436,8 @@ pub enum Zaznam {
     JazykyZvuku,
     /// H79/H83: skryté skupiny (mená po riadkoch – zadanie z telefónu alebo PC); zoznam kategórií ich neukáže
     SkryteSkupiny,
+    /// H202: obľúbené filmy a seriály (VOD) – KLÍČ, zvlášť od obľúbených staníc
+    OblubeneVod,
 }
 
 impl Zaznam {
@@ -447,6 +449,7 @@ impl Zaznam {
             Zaznam::Historia => "historia",
             Zaznam::JazykyZvuku => "jazyky_zvuku",
             Zaznam::SkryteSkupiny => "skryte",
+            Zaznam::OblubeneVod => "oblubene_vod",
         }
     }
 }

@@ -559,6 +559,13 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
     let (tx_cisla, rx_cisla) = std::sync::mpsc::channel();
     // H80: prepnutie jazyka zvuku živej stanice (riadok `PRUD_ZVUK dalsi|predosly` od hostiteľa)
     let (tx_zvuk, rx_zvuk) = std::sync::mpsc::channel();
+    // H202: panel stanice po prepnutí (riadok `PRUD_STANICA` a telo od hostiteľa)
+    let (tx_stanice, rx_stanice) = std::sync::mpsc::channel();
+    // H202: hostiteľ (zoznam staníc IPTV) drží obrazovku, kým si ju prehrávač nevypýta
+    let (tx_obrazovky, rx_obrazovky) = std::sync::mpsc::channel();
+    if subor == "--prud" && std::env::var_os(crate::prehravac_prud::PREMENNA_OBRAZOVKY).is_some() {
+        crate::prehravac_prud::obrazovka_hostitela(rx_obrazovky);
+    }
     let _ = std::thread::Builder::new().name("prikazy".into()).spawn(move || {
         use std::io::{BufRead, Read};
         let mut citac = lyra_prud::CitacUloh::default();
@@ -612,6 +619,26 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
                 let _ = tx_zvuk.send(k);
                 continue;
             }
+            // H202: hostiteľ pustil obrazovku (odpoveď na `PRUD_OBRAZOVKA`)
+            if r == crate::prehravac_prud::RIADOK_OBRAZOVKA_VOLNA {
+                let _ = tx_obrazovky.send(());
+                continue;
+            }
+            // H202: panel stanice – hlavička a telo s dĺžkou (meno, relácia, logo)
+            if r.starts_with(crate::prehravac_prud::RIADOK_STANICE) {
+                let Some((cislo, dlzka)) = crate::prehravac_prud::hlavicka_panela(&r) else {
+                    println!("FILM_UPOZORNENIE prúd: zlý riadok PRUD_STANICA"); // H51b: stanica hrá ďalej
+                    continue;
+                };
+                let mut telo = vec![0u8; dlzka];
+                if vstup.read_exact(&mut telo).is_err() {
+                    break;
+                }
+                if let Some(p) = crate::prehravac_prud::panel_z_tela(cislo, &telo) {
+                    let _ = tx_stanice.send(p);
+                }
+                continue;
+            }
             if r.starts_with("PRUD_CISLO") {
                 match lyra_prud::cislo_z_riadku(&r) {
                     Some(c) => {
@@ -652,7 +679,7 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
         }
     });
     if let Some(u) = uloha_prudu {
-        return prehraj_stanice(u, &rx_ulohy, &rx, &rx_cisla, &rx_zvuk, najviac, &|riadok| {
+        return prehraj_stanice(u, &rx_ulohy, &rx, &rx_cisla, &rx_stanice, &rx_zvuk, najviac, &|riadok| {
             println!("{riadok}")
         });
     }
@@ -725,11 +752,13 @@ fn riadok_siete(od: &orchidea_siet::odolnost::StavSiete) -> String {
 /// zabila ho poistka Domova); po konci prúdu (16:39:30, `stav=ok`) Domov nečaká nič a ostal bez obrazovky, kým ho
 /// po 20 s neobnovila poistka KLÍČA. Teraz proces skončí hneď a hostiteľ vráti zoznam staníc. `STOP` aj ďalšia úloha
 /// prerušia aj otváranie stanice (DNS, prvé bajty – inak až 30 s, [`crate::prehravac_prud::PRERUSENE`]).
+#[allow(clippy::too_many_arguments)]
 fn prehraj_stanice(
     prva: lyra_prud::UlohaPrudu,
     ulohy: &std::sync::mpsc::Receiver<lyra_prud::UlohaPrudu>,
     prikazy: &std::sync::mpsc::Receiver<Prikaz>,
     cisla: &std::sync::mpsc::Receiver<Option<lyra_prud::CisloPrudu>>,
+    stanice_osd: &std::sync::mpsc::Receiver<orchidea_tv::iptv::PanelStanice>,
     zvuky: &std::sync::mpsc::Receiver<isize>,
     najviac: Option<Duration>,
     vypis: &dyn Fn(&str),
@@ -746,6 +775,8 @@ fn prehraj_stanice(
         let odlozeny: Cell<Option<Prikaz>> = Cell::new(None);
         // H51b: znamenie pre poistku KLÍČA – otváranie stanice smie trvať až 30 s (pri prepnutí po FILM_VYSLEDOK)
         vypis(&crate::prehravac_prud::riadok_otvarania());
+        // H202: čas panela stanice od prvej snímky tejto stanice
+        osd_cisla.nova_stanica();
         let pokyn = || {
             let bez_dalsej = dalsia.borrow().is_none();
             if bez_dalsej && let Ok(n) = ulohy.try_recv() {
@@ -800,6 +831,15 @@ fn prehraj_stanice(
                         // H122: prvá snímka po prepnutí stanice nahradila držanú snímku predošlej
                         if let Some(d) = kms.as_deref_mut().and_then(Kms::drzana_nahradena) {
                             vypis(&crate::prehravac_prud::riadok_prepnutia(d));
+                        }
+                        // H202: panel stanice od hostiteľa; jeho čas beží od prvej zobrazenej snímky
+                        for p in stanice_osd.try_iter() {
+                            osd_cisla.stanica(p);
+                        }
+                        if osd_cisla.caka_na_obraz()
+                            && pr.stav(sys::monotonny_ns()).synchronizacia.zobrazenych > 0
+                        {
+                            osd_cisla.obraz_bezi(Instant::now());
                         }
                         osd_cisla.kolo(cisla.try_iter().last(), kms);
                     },
@@ -958,7 +998,9 @@ fn prehraj_vnutro(
     {
         // H131 (nález H129 D3): nový proces len so zvukom po filme s obrazom (`PONECHAJ_OBRAZ`) – snímku
         // predošlého prehrávača by nikto nenahradil (zamrznutý obraz so zvukom celý film) → rovina videa preč
+        // H202: obrazovku drží hostiteľ (zoznam staníc) – cudzia snímka nie je a KMS sa neotvára
         if obrazovka.is_none()
+            && !crate::prehravac_prud::obrazovku_drzi_hostitel()
             && let Ok(mut kms) = Kms::otvor()
             && kms.vypni_cudziu_snimku()
         {
@@ -992,6 +1034,8 @@ fn prehraj_vnutro(
     // obrazovka môže ostať otvorená z predošlej stanice (I2 fáza 2)
     let zaciatok_karty = Instant::now();
     let karta = if obrazovka.is_none() {
+        // H202: zoznam staníc IPTV drží obrazovku, kým stanica nie je otvorená – teraz si ju vypýtať
+        crate::prehravac_prud::vypytaj_obrazovku(hlas);
         *obrazovka = Some(Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?);
         Some(zaciatok_karty.elapsed())
     } else {
@@ -3268,7 +3312,8 @@ mod skusky {
         std::thread::spawn(move || {
             let riadky = std::cell::RefCell::new(Vec::new());
             let (_tz, rz) = channel();
-            let kod = prehraj_stanice(prva, &ru, &rp, &rc, &rz, None, &|r| {
+            let (_ts, rs) = channel();
+            let kod = prehraj_stanice(prva, &ru, &rp, &rc, &rs, &rz, None, &|r| {
                 // H52: súhrn siete (`FILM_SIET`) skúšky H51 nepočítajú – overuje ho `riadok_siete_len_pocty`
                 if !r.starts_with("FILM_SIET ") {
                     riadky.borrow_mut().push(r.to_string())

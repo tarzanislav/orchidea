@@ -312,6 +312,7 @@ fn main() {
             vod: true,
             menu_rozbalene: false,
             historia: vec![3, 0, 7],
+            oblubene_vod: Vec::new(),
         };
         let logo = |i: usize| {
             // kruh farby skupiny na tmavom štvorci 16 : 9 a pásik – vlastný jednoduchý znak
@@ -427,6 +428,43 @@ fn main() {
             }
             o.udalost(UdalostStanic::Kluc(Kluc::Dole));
             uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_ziva_riadky{pripona}.png"));
+            // H202 (vlastník 10. 12. 19:59): Obľúbené filmy a seriály zvlášť od staníc – v stĺpci Obľúbené filmy
+            // · Obľúbené seriály, plagáty s ★ (vymyslené tituly, vlastné obrázky)
+            use orchidea_tv::iptv::{CastIptv, DruhVod, PolozkaVod, UdajeVod, UdalostVod};
+            let mut o = ziva(st, true);
+            o.nastav_vod_udaje(UdajeVod { zdroj: "Domáca IPTV".into(), ..UdajeVod::default() });
+            o.nastav_oblubene_vod(
+                (1..=5).map(|i| (DruhVod::Filmy, i)).chain([(DruhVod::Serialy, 9)]).collect(),
+            );
+            for _ in 0..10 {
+                if o.zameranie().0 == orchidea_tv::iptv::ZonaZivej::Menu {
+                    break;
+                }
+                o.udalost(UdalostStanic::Kluc(Kluc::Vlavo));
+            }
+            o.udalost(UdalostStanic::Kluc(Kluc::Zaciatok));
+            while o.menu().zamerana() != Some(CastIptv::OblubeneVod) {
+                o.udalost(UdalostStanic::Kluc(Kluc::Dole));
+            }
+            o.udalost(UdalostStanic::Kluc(Kluc::Ok));
+            let tituly = ["Prvý sneh", "Noc v prístave", "Cesta domov", "Tichý les", "Starý mlyn"];
+            while let Some(z) = o.vod_mut().and_then(|kn| kn.potrebne_polozky()) {
+                let polozky = (1..=5u64)
+                    .map(|i| PolozkaVod {
+                        id: i,
+                        meno: tituly[i as usize - 1].into(),
+                        rok: Some(2010 + i as u32),
+                        plagat: true,
+                    })
+                    .collect();
+                o.vod_udalost(UdalostVod::Polozky { ziadost: z, polozky });
+            }
+            o.udalost(UdalostStanic::Kluc(Kluc::Vpravo));
+            let plagaty = o.vod_mut().map(|kn| kn.potrebne_plagaty()).unwrap_or_default();
+            for (d, id) in plagaty {
+                o.vod_udalost(UdalostVod::Plagat(d, id, ukazka::obrazok_s3(id as usize, 200, 300)));
+            }
+            uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_oblubene_vod{pripona}.png"));
         }
     }
     // IPTV – knižnica filmov a seriálov (vymyslené tituly, vlastné obrázky)
@@ -821,6 +859,31 @@ fn main() {
         k.p.body.copy_from_slice(&snimka.body);
         c.kresli_do(&mut k, &v);
         uloz(&k.p, &var, &format!("iptv_cislo_nad_obrazom{pripona}.png"));
+        // H202 (vlastník 10. 12. 19:59): panel stanice po prepnutí – logo, číslo a meno, práve vysielaná relácia;
+        // v bežnom aj vianočnom vzhľade (vymyslené meno, vlastné logo)
+        let logo = orchidea_tv::s3::Plagat {
+            body: (0..120 * 60)
+                .map(|p| if (p / 120 / 10 + p % 120 / 10) % 2 == 0 { 0xFFE0_4040 } else { 0xFFF0_F0F0 })
+                .collect(),
+            w: 120,
+            h: 60,
+        };
+        for (tema, kde) in
+            [(&orchidea_vzhlad::tema::NOC, ""), (&orchidea_vzhlad::tema::NOC_VIANOCE, "_vianoce")]
+        {
+            let v = orchidea_tv::kreslenie::Vzhlad { tema, ..v };
+            let mut c = orchidea_tv::iptv::CisloStanice::nove(st);
+            c.nastav_stanicu(Some(orchidea_tv::iptv::PanelStanice {
+                cislo: 61,
+                meno: "Šport Plus HD".into(),
+                relacia: Some("Večerné správy a počasie".into()),
+                logo: Some(logo.clone()),
+            }));
+            let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, 0);
+            k.p.body.copy_from_slice(&snimka.body);
+            c.kresli_do(&mut k, &v);
+            uloz(&k.p, &var, &format!("iptv_panel_stanice{kde}{pripona}.png"));
+        }
     }
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);

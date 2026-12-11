@@ -1,9 +1,10 @@
 //! **Živá TV v novom rozložení** (vlastník 6. 12. 14:08–14:09, A 7457931621): vľavo spoločné **ľavé menu**
 //! (Hľadať · Obľúbené · História | Živá TV · Filmy · Seriály | Zdroje, prepínač ikony / názvy), vedľa **stĺpec
-//! kategórií** s počtami (Obľúbené, Všetky, skupiny zdroja, pri hľadaní Výsledky) a vpravo **mriežka staníc**:
-//! tmavá zaoblená karta, **logo v strede**, ikona **archívu** vľavo hore, **hviezda** obľúbenej vpravo hore, dole
-//! **meno** a tenký priebeh práve bežiacej relácie (hustá mriežka – postreh 16:35; relácia a ďalšia relácia
-//! zameranej stanice sú v riadku pod mriežkou). Hore nadpis kategórie s počtom, vpravo meno zdroja.
+//! kategórií** s počtami (Obľúbené, Všetky, skupiny zdroja, pri hľadaní Výsledky) a vpravo **mriežka staníc**.
+//! **H202 (vlastník 10. 12. 19:14):** Mriežka má **dva stĺpce** kariet – číslo, logo 2 : 1, meno s ikonami archívu
+//! a obľúbenej, pod ním **názov práve vysielanej relácie** (EPG) a tenký priebeh; Riadky jeden stĺpec aj s časom
+//! a ďalšou reláciou (relácia a ďalšia relácia zameranej stanice sú aj v riadku pod mriežkou). Hore nadpis kategórie
+//! s počtom, vpravo meno zdroja. V ľavom menu **Obľúbené stanice** a **Obľúbené filmy a seriály** zvlášť (H202).
 //!
 //! Rozhranie je rovnaké ako pri [`super::stanice::ZoznamStanic`] – údaje [`UdajeStanic`], udalosti
 //! [`UdalostStanic`], príkazy [`PrikazStanic`]; hostiteľ obrazovku len vymení. Navyše príkazy menu
@@ -27,7 +28,7 @@ use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, Zadani
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_AKCIA_Y, TV_ZAMERANE_ZVACSENIE, tucny};
+use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_AKCIA_Y, tucny};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,7 +54,10 @@ fn rez_mena(st: &StupnicaTv) -> Rez {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CastIptv {
     Hladat,
+    /// Obľúbené stanice (živé TV)
     Oblubene,
+    /// **H202:** Obľúbené filmy a seriály (VOD) – zvlášť od staníc
+    OblubeneVod,
     Historia,
     ZivaTv,
     Filmy,
@@ -62,7 +66,9 @@ pub enum CastIptv {
 }
 
 /// Položky ľavého menu IPTV. **H170** (vlastník 9. 12. na 02): blok Živá TV · Filmy · Seriály hore, pod ním
-/// Hľadať · Obľúbené · História (bod 30), dole Zdroje; písmo o 1/3 menšie, tučné ostáva (bod 29).
+/// Hľadať · Obľúbené · História (bod 30), dole Zdroje; písmo o 1/3 menšie, tučné ostáva (bod 29). **H202** (10. 12.
+/// 19:59: „živé stanice zvlášť, filmy a seriály zvlášť – nemiešať“): v strednom bloku Obľúbené stanice a Obľúbené
+/// filmy a seriály.
 pub fn menu_iptv(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool) -> LaveMenu<CastIptv> {
     let p = |id, ikona, kluc, skupina, dole| PolozkaMenu { id, ikona, kluc, skupina, dole };
     LaveMenu::nove(
@@ -72,7 +78,8 @@ pub fn menu_iptv(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool) -> LaveMenu
             p(CastIptv::Filmy, Ikona::Film, "menu.filmy", 0, false),
             p(CastIptv::Serialy, Ikona::Serial, "menu.serialy", 0, false),
             p(CastIptv::Hladat, Ikona::Hladat, "menu.hladat", 1, false),
-            p(CastIptv::Oblubene, Ikona::Hviezda, "menu.oblubene", 1, false),
+            p(CastIptv::Oblubene, Ikona::Hviezda, "menu.oblubene_stanice", 1, false),
+            p(CastIptv::OblubeneVod, Ikona::ZalozkaPlna, "menu.oblubene_vod", 1, false),
             p(CastIptv::Historia, Ikona::Historia, "menu.historia", 1, false),
             p(CastIptv::Zdroje, Ikona::Nastavenia, "menu.zdroje", 2, true),
         ],
@@ -118,14 +125,12 @@ const POLE_HLADANIA: Pole = Pole {
 };
 
 /// Najmenšia šírka karty stanice v bodoch × mierka. 6. 12. 16:35 chcel vlastník hustejšiu mriežku (140 – 8 stĺpcov),
-/// 7. 12. 21:15 menej stĺpcov (okolo 5 pri 1080p a Bežnom písme) – väčšie logá (186). H116 (8. 12.: „nevyužité pásy
-/// – rovnako ako v S3“, plagáty sa nezväčšujú): karta na 43″ ostáva približne rovnako široká ako 7. 12. (~224 bodov),
-/// plocha z užšieho menu, užšieho stĺpca kategórií a bezpečnej plochy akcie dá stĺpec navyše (5 → 6).
-const KARTA_MIN: f32 = 215.0;
-/// Medzera medzi kartami (bodov × mierka).
+/// 7. 12. 21:15 menej stĺpcov, H116 (8. 12.) šesť stĺpcov kariet s logom. **H202 (10. 12. 19:14):** Mriežka v dvoch
+/// stĺpcoch s názvom práve vysielanej relácie – karta (číslo, logo 2 : 1, meno a relácia) aspoň takto široká, inak
+/// jeden stĺpec.
+const KARTA_MIN: f32 = 400.0;
+/// Medzera medzi kartami (bodov × mierka); medzi stĺpcami Mriežky dvojnásobná.
 const MEDZERA_KARIET: f32 = 10.0;
-/// Výška plochy loga voči šírke karty (logá staníc sú široké; 2 : 1 namiesto 16 : 9 – o rad viac).
-const POMER_LOGA: f32 = 0.5;
 
 /// Rozloženie obsahu (za menu a stĺpcom kategórií).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,7 +144,9 @@ struct Mriezka {
     karta_w: f32,
     karta_h: f32,
     logo_h: f32,
+    /// medzera medzi radmi a (H202) medzi stĺpcami
     medzera: f32,
+    medzera_x: f32,
     dalej_z: f32,
 }
 
@@ -182,6 +189,8 @@ pub struct ZivaTv {
     vod_odlozena: Option<Box<KniznicaVod>>,
     /// H120: položky stĺpca kategórií pri VOD
     vod_kategorie: Vec<PolozkaKategorii>,
+    /// **H202:** obľúbené filmy a seriály (druh, id) – pre knižnicu VOD, aj keď ešte nie je
+    oblubene_vod: Vec<(DruhVod, u64)>,
 }
 
 impl ZivaTv {
@@ -202,6 +211,7 @@ impl ZivaTv {
             }
         }
         let aktivna = if oblubene.is_empty() { KategoriaStanic::Vsetky } else { KategoriaStanic::Oblubene };
+        let oblubene_vod = u.oblubene_vod.clone();
         let mut menu = menu_iptv(st, CastIptv::ZivaTv, u.menu_rozbalene);
         menu.nastav_uzke(Self::malo_miesta(&st, &menu));
         let stlpec =
@@ -235,6 +245,7 @@ impl ZivaTv {
             vod: None,
             vod_odlozena: None,
             vod_kategorie: Vec::new(),
+            oblubene_vod,
         };
         z.obnov_kategorie();
         z.obnov_filter();
@@ -279,10 +290,14 @@ impl ZivaTv {
         let mut z = ZivaTv::nova(self.stupnica, u);
         z.riadky = self.riadky;
         z.menu = self.menu.clone();
-        // H120: Filmy a Seriály (vložená knižnica) ostanú
+        // H120: Filmy a Seriály (vložená knižnica) ostanú; H202: obľúbené tituly z nových údajov
         z.vod_udaje = self.vod_udaje.take();
         z.vod = self.vod.take();
         z.vod_odlozena = self.vod_odlozena.take();
+        let oblubene_vod = z.oblubene_vod.clone();
+        for kn in [z.vod.as_mut(), z.vod_odlozena.as_mut()].into_iter().flatten() {
+            kn.nastav_oblubene(&oblubene_vod);
+        }
         z.teraz = self.teraz;
         z.posun_s = self.posun_s;
         z.loga = loga;
@@ -365,6 +380,45 @@ impl ZivaTv {
         self.cislo.as_ref()
     }
 
+    /// Stanica `s` (index v zozname hostiteľa) do Obľúbených staníc alebo z nich (☰ na karte; **H202** aj ☰ počas
+    /// vysielania – hostiteľ); vráti nový stav (`true` = obľúbená), `None` = stanica nie je. Hostiteľ zmenu uloží.
+    pub fn prepni_oblubenu(&mut self, s: usize) -> Option<bool> {
+        if s >= self.u.stanice.len() {
+            return None;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        let pridat = !self.oblubene.contains(&s);
+        if pridat {
+            self.oblubene.push(s);
+        } else {
+            self.oblubene.retain(|&x| x != s);
+        }
+        let k = self.aktivna;
+        self.obnov_kategorie();
+        if k == KategoriaStanic::Oblubene {
+            self.obnov_filter();
+            self.posun_do_pohladu();
+            // posledná obľúbená odobratá: zameranie do kategórií
+            if self.filter.is_empty() && self.zona == ZonaZivej::Mriezka {
+                self.do_zony(ZonaZivej::Kategorie);
+            }
+        }
+        Some(pridat)
+    }
+
+    /// **H202:** logo stanice `i` (index v zozname hostiteľa), ak je načítané – panel stanice po prepnutí.
+    pub fn logo_stanice(&self, i: usize) -> Option<&Plagat> {
+        self.loga.get(&i)
+    }
+
+    /// **H202:** relácia stanice `i`, ktorá beží v čase `teraz` (sekundy od 1970, UTC) – z programu, ktorý obrazovka
+    /// má (práve beží, alebo už ďalšia); `None` = program nie je.
+    pub fn relacia_v_case(&self, i: usize, teraz: i64) -> Option<&RelaciaZoznamu> {
+        let (t, d) = self.program.get(&i)?;
+        let bezi = |r: &&RelaciaZoznamu| r.od <= teraz && r.koniec.is_none_or(|k| k > teraz);
+        t.as_ref().filter(bezi).or_else(|| d.as_ref().filter(bezi))
+    }
+
     fn text_kategorie(&self, j: texty::Jazyk, k: KategoriaStanic) -> String {
         match k {
             KategoriaStanic::Vysledky => texty::text(j, "iptv.stanice.vysledky").to_string(),
@@ -426,7 +480,13 @@ impl ZivaTv {
     fn obnov_filter(&mut self) {
         self.filter = match self.aktivna {
             KategoriaStanic::Vysledky => self.vysledky.clone().unwrap_or_default(),
-            KategoriaStanic::Oblubene => self.oblubene.clone(),
+            // H202 (vlastník 10. 12.: „v poradí pridania alebo podľa čísla“): podľa čísla stanice – ako na
+            // ovládači, CH± v Obľúbených ide po číslach
+            KategoriaStanic::Oblubene => {
+                let mut v = self.oblubene.clone();
+                v.sort_by_key(|&i| (self.u.stanice[i].cislo, i));
+                v
+            }
             KategoriaStanic::Historia => self.historia.clone(),
             KategoriaStanic::Vsetky => (0..self.u.stanice.len()).collect(),
             KategoriaStanic::Skupina(s) => {
@@ -450,37 +510,33 @@ impl ZivaTv {
         let (nv, mv) = (rez_nadpisu(st).velkost, rez_mena(st).velkost);
         let nadpis_z = TV_AKCIA_Y + r(18.0) + HORE * nv - nv * 0.3;
         let y = nadpis_z - DOLE * nv + r(16.0) + 12.0;
-        let medzera = r(MEDZERA_KARIET);
         let dalej_z = H - TV_AKCIA_Y + DOLE * mv;
         let dole = dalej_z - HORE * mv - r(10.0);
-        if self.riadky {
-            // riadok: meno (tučne) a relácie s časom, pod nimi tenký priebeh; logo 2 : 1 vo výške riadku
-            let karta_h = r(10.0) + (HORE - DOLE) * mv + r(6.0) + (HORE - DOLE) * mv + r(14.0);
-            let medzera = r(8.0);
-            let radov = (((dole - y + medzera) / (karta_h + medzera)).floor() as usize).max(1);
-            return Mriezka {
-                x,
-                w,
-                nadpis_z,
-                y,
-                stlpcov: 1,
-                radov,
-                karta_w: w,
-                karta_h,
-                logo_h: karta_h - 2.0 * r(10.0),
-                medzera,
-                dalej_z,
-            };
-        }
-        let stlpcov = (((w + medzera) / (r(KARTA_MIN) + medzera)).floor() as usize).max(1);
-        let karta_w = (w - (stlpcov as f32 - 1.0) * medzera) / stlpcov as f32;
-        let logo_h = karta_w * POMER_LOGA;
-        // pod logom meno (H116: o 1/3 menšie, dva riadky – dlhé meno celé); tenký priebeh relácie leží v spodnom
-        // okraji plochy loga; relácia zameranej stanice je v riadku pod mriežkou
-        let n = rez_mena(st);
-        let karta_h = logo_h + r(4.0) + (HORE - DOLE) * n.velkost + rozstup_riadkov(n) + r(4.0);
+        // H202 (vlastník 10. 12. 19:14: „stanice v 2 stĺpcoch; pri súčasnom písme vojde aj názov práve
+        // vysielaného programu“): Mriežka = karty v dvoch stĺpcoch – logo 2 : 1, číslo a meno, pod nimi názov práve
+        // vysielanej relácie (EPG) a tenký priebeh; Riadky = jeden stĺpec aj s časom a ďalšou reláciou. Karta má
+        // výšku riadka (dva riadky textu rezom názvu karty), logo 2 : 1 vo výške karty.
+        let karta_h = r(10.0) + (HORE - DOLE) * mv + r(6.0) + (HORE - DOLE) * mv + r(14.0);
+        let medzera = r(8.0);
+        let medzera_x = r(MEDZERA_KARIET * 2.0);
         let radov = (((dole - y + medzera) / (karta_h + medzera)).floor() as usize).max(1);
-        Mriezka { x, w, nadpis_z, y, stlpcov, radov, karta_w, karta_h, logo_h, medzera, dalej_z }
+        // pri veľkom písme a úzkej ploche (karta užšia ako `KARTA_MIN`) jeden stĺpec
+        let stlpcov = if !self.riadky && w >= 2.0 * r(KARTA_MIN) + medzera_x { 2 } else { 1 };
+        let karta_w = (w - (stlpcov as f32 - 1.0) * medzera_x) / stlpcov as f32;
+        Mriezka {
+            x,
+            w,
+            nadpis_z,
+            y,
+            stlpcov,
+            radov,
+            karta_w,
+            karta_h,
+            logo_h: karta_h - 2.0 * r(10.0),
+            medzera,
+            medzera_x,
+            dalej_z,
+        }
     }
 
     /// Karta stanice č. `i` (poradie vo filtri) na obrazovke.
@@ -488,7 +544,7 @@ impl ZivaTv {
         let m = self.mriezka();
         let (rad, s) = (i / m.stlpcov, i % m.stlpcov);
         let y = m.y + (rad as f32 - self.prvy_rad as f32) * (m.karta_h + m.medzera);
-        Obdlznik::novy(m.x + s as f32 * (m.karta_w + m.medzera), y, m.karta_w, m.karta_h)
+        Obdlznik::novy(m.x + s as f32 * (m.karta_w + m.medzera_x), y, m.karta_w, m.karta_h)
     }
 
     /// Mriežka staníc: (stĺpcov, celých radov) – koľko staníc vidno naraz (skúšky hustoty).
@@ -579,10 +635,10 @@ impl ZivaTv {
         pod.chain(nad).copied().filter(|&i| self.u.stanice[i].logo && !self.loga.contains_key(&i)).collect()
     }
 
-    /// H45 (A): obdĺžnik loga na karte mriežky (body 1920 × 1080: šírka, výška) – plocha 2 : 1 cez šírku karty.
+    /// H45 (A): obdĺžnik loga na karte mriežky (body 1920 × 1080: šírka, výška) – plocha 2 : 1 vo výške karty (H202).
     pub fn rozmer_loga(&self) -> (f32, f32) {
         let m = self.mriezka();
-        (m.karta_w, m.logo_h)
+        (m.logo_h * 2.0, m.logo_h)
     }
 
     fn cela(&self) -> Option<Obdlznik> {
@@ -633,12 +689,12 @@ impl ZivaTv {
         self.stlpec.zameraj(z == ZonaZivej::Kategorie);
     }
 
-    /// Menu s názvami by mriežke nechalo menej ako tri stĺpce – názvy len pri zameranom menu.
+    /// Menu s názvami by mriežke nechalo menej ako dva stĺpce (H202; predtým tri) – názvy len pri zameranom menu.
     fn malo_miesta(st: &StupnicaTv, menu: &LaveMenu<CastIptv>) -> bool {
         let r = |b: f32| st.rozmer(b);
         let x = menu.sirka_s_nazvami() + StlpecKategorii::odporucana_sirka(st) + r(28.0);
         let w = pravy(st) - x - r(prvky_tv::SIRKA_POSUVNIKA + 16.0);
-        w < 3.0 * r(KARTA_MIN) + 2.0 * r(MEDZERA_KARIET)
+        w < 2.0 * r(KARTA_MIN) + 2.0 * r(MEDZERA_KARIET)
     }
 
     /// Po prepnutí menu (ikony / názvy) sa stĺpec a mriežka posunú.
@@ -820,6 +876,8 @@ impl ZivaTv {
                     }
                     // H120: Filmy a Seriály v tej istej obrazovke – zameranie do stĺpca kategórií VOD
                     CastIptv::Filmy | CastIptv::Serialy => return self.otvor_vod(Self::druh_casti(c), true),
+                    // H202: Obľúbené filmy a seriály – tá istá knižnica, v stĺpci len obľúbené
+                    CastIptv::OblubeneVod => return self.otvor_oblubene_vod(true),
                     CastIptv::Zdroje => PrikazStanic::Zdroje,
                 };
                 self.menu.nastav_aktivnu(self.cast_obsahu());
@@ -839,6 +897,10 @@ impl ZivaTv {
             PrikazMenu::Nahlad(c) => match c {
                 CastIptv::Filmy | CastIptv::Serialy => {
                     let o = self.otvor_vod(Self::druh_casti(c), false);
+                    OdozvaStanic { prikaz: o.prikaz, prekresli: Self::spoj(o.prekresli, prekresli) }
+                }
+                CastIptv::OblubeneVod => {
+                    let o = self.otvor_oblubene_vod(false);
                     OdozvaStanic { prikaz: o.prikaz, prekresli: Self::spoj(o.prekresli, prekresli) }
                 }
                 CastIptv::Hladat | CastIptv::Zdroje => {
@@ -987,22 +1049,7 @@ impl ZivaTv {
             }
             Kluc::Ponuka => {
                 let s = self.filter[i];
-                let pridat = !self.oblubene.contains(&s);
-                if pridat {
-                    self.oblubene.push(s);
-                } else {
-                    self.oblubene.retain(|&x| x != s);
-                }
-                let k = self.aktivna;
-                self.obnov_kategorie();
-                if k == KategoriaStanic::Oblubene {
-                    self.obnov_filter();
-                    self.posun_do_pohladu();
-                    // posledná obľúbená odobratá: zameranie do kategórií
-                    if self.filter.is_empty() {
-                        self.do_zony(ZonaZivej::Kategorie);
-                    }
-                }
+                let pridat = self.prepni_oblubenu(s).unwrap_or(false);
                 return OdozvaStanic {
                     prikaz: Some(PrikazStanic::Oblubena(s, pridat)),
                     prekresli: self.cela(),
@@ -1288,11 +1335,7 @@ impl ZivaTv {
         let zam = (self.zona == ZonaZivej::Mriezka).then_some(self.stanica_i);
         for i in od..po {
             if dnu(self.kresba_karty(i, zam == Some(i))) {
-                if self.riadky {
-                    self.riadok_stanice(k, v, &m, i, zam == Some(i));
-                } else {
-                    self.karta_stanice(k, v, &m, i, zam == Some(i));
-                }
+                self.riadok_stanice(k, v, &m, i, zam == Some(i));
             }
         }
         // posuvník
@@ -1417,10 +1460,10 @@ impl ZivaTv {
         }
     }
 
-    /// Karta stanice: plocha s lemom, logo v strede plochy 2 : 1, archív vľavo hore, hviezda vpravo hore, meno
-    /// pod logom, tenký priebeh relácie dole; zameraná o 5 % väčšia s tieňom a rámikom.
     /// Riadok stanice (zobrazenie Riadky): číslo, logo 2 : 1, meno s ikonami archívu a obľúbenej, práve beží
     /// s časom od–do a tenký priebeh; zameraný má akcentovú plochu a rámik (bez zväčšenia – zoznam).
+    /// **H202:** to isté je karta Mriežky v dvoch stĺpcoch – pod menom len názov práve vysielanej relácie (EPG; čas
+    /// ukazuje priebeh, ďalšia relácia je v riadku pod mriežkou).
     fn riadok_stanice(&self, k: &mut Kreslic, v: &Vzhlad, m: &Mriezka, i: usize, zamerana: bool) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
@@ -1434,15 +1477,21 @@ impl ZivaTv {
         let farba2 = if zamerana { t.text } else { t.text_druhy };
         // H116: meno tučne a relácie rezom názvu karty (nadpisy riadkov boli „strašne veľké“ – TV text)
         let (rm, rr) = (tucny(rez_mena(st)), rez_mena(st));
-        // číslo vpravo zarovnané v stĺpci na štyri číslice
-        let cw = k.sirka_cisel("0000", rm);
+        // číslo vpravo zarovnané v stĺpci na štyri číslice; H202: v Mriežke (dva stĺpce) pred menom – na meno
+        // a reláciu ostane viac miesta
         let c = s.cislo.to_string();
         let zz = y + r(10.0) + HORE * rm.velkost;
         let x0 = x + r(16.0);
-        k.cisla(&c, x0 + cw - k.sirka_cisel(&c, rm), zz, rm, farba2);
+        let lx = if self.riadky {
+            let cw = k.sirka_cisel("0000", rm);
+            k.cisla(&c, x0 + cw - k.sirka_cisel(&c, rm), zz, rm, farba2);
+            x0 + cw + r(16.0)
+        } else {
+            x0 - r(6.0)
+        };
         // logo 2 : 1 vo výške riadku
         let lh = m.logo_h;
-        let (lx, ly, lw) = (x0 + cw + r(16.0), y + r(10.0), m.logo_h * 2.0);
+        let (ly, lw) = (y + r(10.0), m.logo_h * 2.0);
         k.obdlznik(lx, ly, lw, lh, r(8.0), zmiesaj(fill, t.okolie, 90));
         if let Some(p) = self.loga.get(&s_i) {
             let pad = r(4.0);
@@ -1465,8 +1514,13 @@ impl ZivaTv {
             k.ikona(Ikona::Historia, ikony_x, zz - si * 0.85, si, farba2);
             ikony_x -= r(10.0);
         }
-        let meno = skrat(k, &s.meno, ikony_x - tx - r(8.0), rm);
-        k.text(&meno, tx, zz, rm, t.text);
+        let mut nx = tx;
+        if !self.riadky {
+            k.cisla(&c, tx, zz, rm, farba2);
+            nx += k.sirka_cisel(&c, rm) + r(10.0);
+        }
+        let meno = skrat(k, &s.meno, ikony_x - nx - r(8.0), rm);
+        k.text(&meno, nx, zz, rm, t.text);
         let z2 = zz - DOLE * rm.velkost + r(6.0) + HORE * rr.velkost;
         let tw = koniec - tx;
         match self.program.get(&s_i) {
@@ -1475,14 +1529,23 @@ impl ZivaTv {
                     Some(kn) => format!("{}–{}", self.cas(rel.od), self.cas(kn)),
                     None => self.cas(rel.od),
                 };
-                // H116: celý názov relácie; ďalšia relácia za ňou, keď sa zmestí celá (EPG v riadku)
-                let teraz = format!("{cas} · {}", rel.nazov);
-                let dalej = dalej.as_ref().map(|d| {
-                    texty::text_s(j, "iptv.stanice.dalej", &[("cas", &self.cas(d.od)), ("nazov", &d.nazov)])
-                });
-                let txt = match dalej {
-                    Some(d) if k.sirka(&format!("{teraz} · {d}"), rr) <= tw => format!("{teraz} · {d}"),
-                    _ => skrat(k, &teraz, tw, rr),
+                // H116: celý názov relácie; ďalšia relácia za ňou, keď sa zmestí celá (EPG v riadku). H202: v Mriežke
+                // (dva stĺpce) len názov relácie – čas ukazuje priebeh
+                let txt = if self.riadky {
+                    let teraz = format!("{cas} · {}", rel.nazov);
+                    let dalej = dalej.as_ref().map(|d| {
+                        texty::text_s(
+                            j,
+                            "iptv.stanice.dalej",
+                            &[("cas", &self.cas(d.od)), ("nazov", &d.nazov)],
+                        )
+                    });
+                    match dalej {
+                        Some(d) if k.sirka(&format!("{teraz} · {d}"), rr) <= tw => format!("{teraz} · {d}"),
+                        _ => skrat(k, &teraz, tw, rr),
+                    }
+                } else {
+                    skrat(k, &rel.nazov, tw, rr)
                 };
                 k.text(&txt, tx, z2, rr, farba2);
                 if let Some(kn) = rel.koniec.filter(|&kn| kn > rel.od) {
@@ -1512,88 +1575,6 @@ impl ZivaTv {
             .map(|kl| k.sirka(texty::text(j, kl), rez_mena(st)) + r(28.0));
         let spolu = w[0] + w[1];
         (Obdlznik::novy(x1 - spolu, py, spolu, ph), w)
-    }
-
-    fn karta_stanice(&self, k: &mut Kreslic, v: &Vzhlad, m: &Mriezka, i: usize, zamerana: bool) {
-        let (t, st) = (v.tema, &self.stupnica);
-        let r = |b: f32| st.rozmer(b);
-        let o = self.karta(i);
-        let s_i = self.filter[i];
-        let s = &self.u.stanice[s_i];
-        let q = if zamerana { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
-        let (w, h) = (o.w * q, o.h * q);
-        let (x, y) = (o.x - (w - o.w) / 2.0, o.y - (h - o.h) / 2.0);
-        if zamerana {
-            k.tien(x, y, w, h, R_VELKE, 24.0, t.tien.max(4));
-        }
-        let fill = if zamerana { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha };
-        k.obdlznik(x, y, w, h, R_VELKE, fill);
-        k.lem_svetla(x, y, w, h, R_VELKE, 1.0, 0xFFFFFF, if t.tmava { 45 } else { 130 });
-        // logo v strede plochy loga (bez loga číslo stanice veľkým písmom)
-        let lh = m.logo_h * q;
-        let pad = r(10.0) * q;
-        let (lx, ly, lw, lhh) = (x + pad, y + pad, w - 2.0 * pad, lh - 2.0 * pad);
-        match self.loga.get(&s_i) {
-            Some(p) => {
-                let mm = (lw / p.w as f32).min(lhh / p.h as f32);
-                let (pw, phh) = (p.w as f32 * mm, p.h as f32 * mm);
-                k.obraz(&p.body, p.w, p.h, lx + (lw - pw) / 2.0, ly + (lhh - phh) / 2.0, pw, phh, 0.0);
-            }
-            None => {
-                let c = s.cislo.to_string();
-                let cw = k.sirka_cisel(&c, st.nadpis);
-                k.cisla(
-                    &c,
-                    x + (w - cw) / 2.0,
-                    ly + lhh / 2.0 + st.nadpis.velkost * 0.35,
-                    st.nadpis,
-                    // na zameranej karte (akcentová plocha) plnou farbou – druhá má pri menšom písme málo
-                    // kontrastu (3,84 : 1, skúška rezimy_obrazovky pri Menšom písme)
-                    if zamerana { t.text } else { t.text_druhy },
-                );
-            }
-        }
-        // archív a obľúbená: ikony na tmavej clone (ležia nad logom – kontrast nezávisí od loga)
-        let si = st.nazov_karty().velkost * 1.2;
-        let d = si + r(10.0);
-        if s.archiv {
-            k.obdlznik_a(x + r(8.0), y + r(8.0), d, d, d / 2.0, orchidea_vzhlad::tema::CLONA_OBRAZU, 200.0);
-            k.ikona(
-                Ikona::Historia,
-                x + r(8.0) + r(5.0),
-                y + r(8.0) + r(5.0),
-                si,
-                orchidea_vzhlad::tema::TEXT_NA_OBRAZE,
-            );
-        }
-        if self.oblubene.contains(&s_i) {
-            let hx = x + w - r(8.0) - d;
-            k.obdlznik_a(hx, y + r(8.0), d, d, d / 2.0, orchidea_vzhlad::tema::CLONA_OBRAZU, 200.0);
-            k.ikona(Ikona::Hviezda, hx + r(5.0), y + r(8.0) + r(5.0), si, t.hviezda);
-        }
-        // meno a tenký priebeh relácie (názov relácie zameranej stanice je v riadku pod mriežkou); H116: meno
-        // o 1/3 menšie, celé – dlhé v dvoch riadkoch (vlastník 8. 12.)
-        let tx = x + r(10.0);
-        let tw = w - 2.0 * r(10.0);
-        let n = rez_mena(st);
-        let mut z1 = y + lh + r(4.0) + HORE * n.velkost;
-        for riadok in prvky_tv::dva_riadky_v_sirke(k, &s.meno, tw, n) {
-            k.text_v_strede(&riadok, tx, tw, z1, n, t.text);
-            z1 += rozstup_riadkov(n);
-        }
-        if let Some((Some(rel), _)) = self.program.get(&s_i)
-            && let Some(kn) = rel.koniec.filter(|&kn| kn > rel.od)
-        {
-            let minuta = self.teraz - (self.teraz + i64::from(self.posun_s)).rem_euclid(60);
-            let podiel = ((minuta - rel.od) as f32 / (kn - rel.od) as f32).clamp(0.0, 1.0);
-            // v spodnom okraji plochy loga (logo končí `pad` nad ním)
-            let by = y + lh - r(7.0) * q;
-            k.obdlznik(tx, by, tw, r(4.0), r(2.0), zmiesaj(fill, t.text, 30));
-            k.obdlznik(tx, by, tw * podiel, r(4.0), r(2.0), t.akcent);
-        }
-        if zamerana {
-            prvky_tv::zameranie(k, t, x, y, w, h, R_VELKE);
-        }
     }
 }
 
@@ -1794,6 +1775,7 @@ impl ZivaTv {
     /// Časť menu, ktorú obsah ukazuje.
     fn cast_obsahu(&self) -> CastIptv {
         match (&self.vod, self.aktivna) {
+            (Some(kn), _) if kn.len_oblubene() => CastIptv::OblubeneVod,
             (Some(kn), _) if kn.druh() == DruhVod::Filmy => CastIptv::Filmy,
             (Some(_), _) => CastIptv::Serialy,
             (None, KategoriaStanic::Oblubene) => CastIptv::Oblubene,
@@ -1840,6 +1822,40 @@ impl ZivaTv {
     /// Filmy alebo Seriály na obrazovke (náhľad – zameranie ostáva v menu; OK – do stĺpca kategórií). Bez kategórií
     /// v pamäti ich hostiteľ načíta ([`PrikazStanic::Vod`]); stĺpec dovtedy ukáže Hľadať a Všetky.
     fn otvor_vod(&mut self, druh: DruhVod, do_stlpca: bool) -> OdozvaStanic {
+        self.otvor_vod_s(druh, do_stlpca, false)
+    }
+
+    /// **H202:** Obľúbené filmy a seriály – vložená knižnica so stĺpcom Obľúbené filmy · Obľúbené seriály (najprv
+    /// filmy; seriály, keď obľúbené filmy nie sú a seriály áno).
+    fn otvor_oblubene_vod(&mut self, do_stlpca: bool) -> OdozvaStanic {
+        let ma = |d: DruhVod| self.oblubene_vod.iter().any(|&(x, _)| x == d);
+        let druh =
+            if !ma(DruhVod::Filmy) && ma(DruhVod::Serialy) { DruhVod::Serialy } else { DruhVod::Filmy };
+        self.otvor_vod_s(druh, do_stlpca, true)
+    }
+
+    /// **H202:** obľúbené filmy a seriály od hostiteľa (z karty) – ★ na plagátoch a zobrazenie obľúbených. Vráti
+    /// oblasť na prekreslenie, keď sú filmy alebo seriály na obrazovke.
+    pub fn nastav_oblubene_vod(&mut self, v: Vec<(DruhVod, u64)>) -> Option<Obdlznik> {
+        if v == self.oblubene_vod {
+            return None;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        for kn in [self.vod.as_mut(), self.vod_odlozena.as_mut()].into_iter().flatten() {
+            kn.nastav_oblubene(&v);
+        }
+        self.oblubene_vod = v;
+        self.vod.as_ref()?;
+        self.obnov_kategorie();
+        self.cela()
+    }
+
+    /// H202: obľúbené filmy a seriály (druh, id v poradí pridania).
+    pub fn oblubene_vod(&self) -> &[(DruhVod, u64)] {
+        &self.oblubene_vod
+    }
+
+    fn otvor_vod_s(&mut self, druh: DruhVod, do_stlpca: bool, oblubene: bool) -> OdozvaStanic {
         let ramec = self.obdlznik_vod();
         self.hladanie = None;
         let kn = match self.vod.take().or_else(|| self.vod_odlozena.take()) {
@@ -1857,6 +1873,9 @@ impl ZivaTv {
         };
         self.vod = Some(kn);
         let kn = self.vod.as_mut().expect("knižnica VOD");
+        // H202: obľúbené tituly a zobrazenie obľúbených (alebo Filmy či Seriály s kategóriami)
+        kn.nastav_oblubene(&self.oblubene_vod);
+        kn.nastav_len_oblubene(oblubene);
         kn.nastav_druh(druh);
         kn.zameraj_mriezku(false);
         self.obnov_kategorie();
@@ -1944,10 +1963,43 @@ impl ZivaTv {
         let prikaz = match o.prikaz {
             Some(PrikazVod::Otvor(d, id)) => Some(PrikazStanic::VodDetail(d, id)),
             Some(PrikazVod::Hladaj(d, t)) => Some(PrikazStanic::VodHladaj(d, t)),
+            Some(PrikazVod::Oblubeny(d, id, pridat)) => {
+                return self.po_zmene_oblubeneho(d, id, pridat, o.prekresli);
+            }
             Some(PrikazVod::Zavriet) => return self.spat_z_vod(),
             None => None,
         };
         OdozvaStanic { prikaz, prekresli: o.prekresli }
+    }
+
+    /// **H202:** titul pridaný do Obľúbených alebo odobratý (☰ na plagáte) – ★ hneď (karta), v zobrazení obľúbených
+    /// počty v stĺpci a mriežka; prázdne obľúbené = zameranie do stĺpca. Hostiteľ zmenu uloží na kartu.
+    fn po_zmene_oblubeneho(
+        &mut self,
+        d: DruhVod,
+        id: u64,
+        pridat: bool,
+        prekresli: Option<Obdlznik>,
+    ) -> OdozvaStanic {
+        if pridat {
+            if !self.oblubene_vod.contains(&(d, id)) {
+                self.oblubene_vod.push((d, id));
+            }
+        } else {
+            self.oblubene_vod.retain(|&x| x != (d, id));
+        }
+        let prikaz = Some(PrikazStanic::VodOblubeny(d, id, pridat));
+        let Some(kn) = self.vod.as_mut() else { return OdozvaStanic { prikaz, prekresli } };
+        if !kn.len_oblubene() {
+            return OdozvaStanic { prikaz, prekresli };
+        }
+        if kn.pocet_titulov() == Some(0) {
+            kn.zameraj_mriezku(false);
+            self.do_zony(ZonaZivej::Kategorie);
+        }
+        self.obnov_kategorie();
+        self.casti.clear();
+        OdozvaStanic { prikaz, prekresli: self.cela() }
     }
 
     /// Klávesnica hľadania titulov (knižnica): po zatvorení (hotovo, Späť, ◀ na okraji) zameranie do stĺpca.

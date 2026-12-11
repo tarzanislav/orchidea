@@ -370,6 +370,8 @@ enum KrokZivej {
     Prehravacu(ovladac::Prikaz),
     /// H80: ďalší (+1) alebo predošlý (−1) jazyk zvuku
     Zvuk(isize),
+    /// **H202:** ☰ – prehrávaná stanica do Obľúbených staníc alebo z nich (panel stanice to povie)
+    Oblubena,
     Nic,
 }
 
@@ -390,6 +392,7 @@ fn krok_zivej(t: Tlacidlo) -> KrokZivej {
         Tlacidlo::Predosly | Tlacidlo::Dole | Tlacidlo::StranaDole => KrokZivej::Stanica(-1),
         Tlacidlo::Ok | Tlacidlo::Spat | Tlacidlo::Stop => KrokZivej::Zoznam,
         Tlacidlo::Domov => KrokZivej::Domov,
+        Tlacidlo::Ponuka => KrokZivej::Oblubena,
         t => match ovladac::prikaz_filmu(t) {
             Some(ovladac::Prikaz::Posun(_)) | None => KrokZivej::Nic,
             Some(p) => KrokZivej::Prehravacu(p),
@@ -3126,19 +3129,22 @@ fn relacia_iptv(
                 KrokIptv::KresliOblast(c) => oblast.get_or_insert_with(Vec::new).extend(c),
                 KrokIptv::Zavriet => return Ok((o, KoniecRelacie::Zatvorena)),
                 KrokIptv::Prehraj(u) => {
-                    drop(o);
                     // A8: prehrávanie = činnosť pre správcu systému (nezhasína obraz ani televízor)
                     println!("PREHRAVANIE 1");
-                    let koniec = prehraj_prud(&u, vstup, odosli, vlakno, &mut r, v, ine);
+                    // H202: obrazovku (zoznam staníc) si prehrávač vypýta až s otvorenou stanicou
+                    let (koniec, ostala) = prehraj_prud(&u, o, vstup, odosli, vlakno, &mut r, v, ine);
                     println!("PREHRAVANIE 0");
                     // H82: prehrávanie nie je blokovaný vstup
                     zaciatok = std::time::Instant::now();
+                    // H202: stanica sa neotvorila (nevysiela) alebo rádio – obrazovka ostala, bez nového režimu
+                    let o2 = match ostala {
+                        Some(x) => x,
+                        None => Obrazovka::otvor()?,
+                    };
                     if koniec {
                         let _ = vlakno.send(crate::iptv::PrikazIptv::Odchod);
-                        let o2 = Obrazovka::otvor()?;
                         return Ok((o2, KoniecRelacie::KoniecVstupu));
                     }
-                    let o2 = Obrazovka::otvor()?;
                     o = o2;
                     // H70: Domov počas vysielania – po ňom na Domov (nie späť na zoznam staníc)
                     if domov_po_filme() {
@@ -3337,29 +3343,75 @@ impl Drop for BlokovanieIptv {
     }
 }
 
+/// **H202:** na obrazovke relácie (zoznam staníc, kým si ju prehrávač nevypýta) „<meno> – Spúšťa sa…“ v paneli čísla –
+/// prekreslí sa len panel.
+fn ukaz_otvaranie(obraz: &mut Option<Obrazovka>, r: &mut crate::iptv::RelaciaIptv, v: &Vzhlad) {
+    let (Some(o), Some(i)) = (obraz.as_mut(), r.prehravana) else { return };
+    let Some(p) = r.stanica_sa_otvara(i, v.jazyk, std::time::Instant::now()) else { return };
+    let Some(casti) = r.kresli_casti(v, &[p]) else { return };
+    for (c, pl) in &casti {
+        let x0 = (c.x * o.mierka).round().max(0.0) as usize;
+        let y0 = (c.y * o.mierka).round().max(0.0) as usize;
+        o.prenes_body(pl, x0, y0);
+    }
+}
+
+/// **H202 (vlastník 10. 12. 19:59):** panel prehrávanej stanice (číslo, meno, logo, relácia) prehrávaču – ukáže ho
+/// na ~3 s po prvej snímke (`prehravac_prud::STANICA_OSD`). Chyba zápisu len do záznamu (stanica hrá ďalej).
+fn posli_panel_stanice(w: &mut std::process::ChildStdin, r: &crate::iptv::RelaciaIptv) {
+    posli_panel_stanice_s(w, r, None);
+}
+
+/// H202: ako [`posli_panel_stanice`], s textom `oznam` namiesto relácie (☰ – pridaná do Obľúbených staníc).
+fn posli_panel_stanice_s(
+    w: &mut std::process::ChildStdin,
+    r: &crate::iptv::RelaciaIptv,
+    oznam: Option<&str>,
+) {
+    let teraz =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let Some(mut p) = r.prehravana.and_then(|i| r.panel_stanice(i, teraz)) else { return };
+    if let Some(t) = oznam {
+        p.relacia = Some(t.to_string());
+    }
+    let logo = p.logo.as_ref().map_or_else(|| "bez loga".to_string(), |l| format!("logo {}×{}", l.w, l.h));
+    match crate::prehravac_prud::zapis_panel_stanice(w, &p) {
+        Ok(()) => println!(
+            "TV IPTV: panel stanice {} ({logo}, relácia {})",
+            p.cislo,
+            if p.relacia.is_some() { "áno" } else { "nie" }
+        ),
+        Err(e) => println!("TV IPTV: panel stanice sa nezapísal: {e}"),
+    }
+}
+
 /// I4: živá stanica v `klic --prehraj --prud` (D, I2). Úloha (adresa len na vstupe) ako prvá; CH+/CH− (aj
 /// ▲/▼) pošle vláknu ďalšiu stanicu a jej úlohu tomu istému prehrávaču (prepnutie v procese, D). Späť, Stop
 /// a Domov prehrávač zastavia. Rádio (D ffd7b36, riadok `PRUD_LEN_ZVUK`): prehrávač obrazovku neotvorí – relácia
-/// ukáže zoznam staníc; pred prepnutím stanice ju zasa uvoľní (stanica s obrazom ju potrebuje). Vráti `true`,
-/// ak správca systému zavrel vstup.
+/// ukáže zoznam staníc. **H202:** obrazovku `obraz` (zoznam staníc) relácia drží, kým si ju prehrávač nevypýta
+/// (`PRUD_OBRAZOVKA` – stanica je otvorená a má obraz); stanica, ktorá sa neotvorí (nevysiela), obrazovku nezoberie.
+/// Vráti `true`, ak správca systému zavrel vstup, a obrazovku, ak ju relácia ešte drží.
 #[allow(clippy::too_many_arguments)]
 fn prehraj_prud(
     uloha: &lyra_prud::UlohaPrudu,
+    obraz: Obrazovka,
     vstup: &mpsc::Receiver<Vstup>,
     odosli: &mpsc::Sender<Vstup>,
     vlakno: &mpsc::Sender<crate::iptv::PrikazIptv>,
     r: &mut crate::iptv::RelaciaIptv,
     v: &Vzhlad,
     ine: &mut Vec<Vstup>,
-) -> bool {
-    // obrazovka relácie pri rádiu (inak ju drží prehrávač)
-    let mut obraz_radia: Option<Obrazovka> = None;
+) -> (bool, Option<Obrazovka>) {
+    // obrazovka relácie (zoznam staníc) – H202: drží ju, kým si ju prehrávač nevypýta; pri rádiu ostáva
+    let mut obraz_radia: Option<Obrazovka> = Some(obraz);
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut dieta = match Command::new("/proc/self/exe")
         .args(["--prehraj", "--prud"])
         // H26: jazyk OSD a karta zvuku z Nastavení na TV
         .envs(prostredie_prehravaca())
+        // H202: obrazovku drží zoznam staníc, kým si ju prehrávač nevypýta
+        .env(crate::prehravac_prud::PREMENNA_OBRAZOVKY, "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -3368,13 +3420,13 @@ fn prehraj_prud(
         Ok(d) => d,
         Err(e) => {
             println!("TV IPTV: prehrávač sa nespustil: {e}");
-            return false;
+            return (false, obraz_radia);
         }
     };
     let (Some(mut vstup_prehravaca), Some(vystup)) = (dieta.stdin.take(), dieta.stdout.take()) else {
         let _ = dieta.kill();
         let _ = dieta.wait();
-        return false;
+        return (false, obraz_radia);
     };
     // H83: poradie jazykov zvuku z nastavení Domova (zapamätaný jazyk stanice má v prehrávači prednosť)
     let s_poradim = |u: &lyra_prud::UlohaPrudu| lyra_prud::UlohaPrudu {
@@ -3385,17 +3437,22 @@ fn prehraj_prud(
         println!("TV IPTV: úloha pre prehrávač sa nezapísala: {e}");
         let _ = dieta.kill();
         let _ = dieta.wait();
-        return false;
+        return (false, obraz_radia);
     }
     println!("TV IPTV: prehrávač spustený ({uloha:?})");
+    // H202: číslo, meno, logo a relácia stanice na chvíľu nad obrazom
+    posli_panel_stanice(&mut vstup_prehravaca, r);
     // H196 D1: čítanie s príznakom opustenia – oneskorený koniec opusteného prehrávača neukončí ďalšiu stanicu
     let Ok(citanie_opustene) = citaj_vystup_prehravaca(vystup, odosli.clone(), "prehravac-prud") else {
         let _ = dieta.kill();
         let _ = dieta.wait();
-        return false;
+        return (false, obraz_radia);
     };
     // H120: stanica hrá – číslo hrajúcej stanice ju nespúšťa znova
     r.hra = true;
+    // H202: kým sa stanica otvára, zoznam ostáva – v paneli čísla „<meno> – Spúšťa sa…“; OK vtedy nič nezastaví
+    let mut otvara = true;
+    ukaz_otvaranie(&mut obraz_radia, r, v);
     let stop = |w: &mut std::process::ChildStdin| {
         let _ = writeln!(w, "{}", ovladac::riadok(ovladac::Prikaz::Stop));
     };
@@ -3471,6 +3528,14 @@ fn prehraj_prud(
                 if riadok_do_dennika_karty(&riadok) {
                     do_dennika_karty(format!("TV IPTV {riadok}"));
                 }
+                // H202: stanica je otvorená a má obraz – prehrávač potrebuje obrazovku (zoznam staníc ju pustí)
+                if riadok.trim() == crate::prehravac_prud::RIADOK_ZIADOST_OBRAZOVKY {
+                    otvara = false;
+                    let _ = r.skry_hlasenie();
+                    obraz_radia = None;
+                    let _ = writeln!(vstup_prehravaca, "{}", crate::prehravac_prud::RIADOK_OBRAZOVKA_VOLNA);
+                    continue;
+                }
                 // H80: vlastník prepol jazyk zvuku – zapamätať pre stanicu (nastavenia IPTV na karte)
                 if let (Some(j), Some(i)) = (lyra_prud::volba_zvuku::volba_z_riadku(&riadok), r.prehravana) {
                     let _ = vlakno.send(crate::iptv::PrikazIptv::JazykZvuku(i, j));
@@ -3481,18 +3546,31 @@ fn prehraj_prud(
                     stop(&mut vstup_prehravaca);
                     poistka_prehravaca.zastav(std::time::Instant::now());
                 }
-                // rádio: obrazovku má relácia – zoznam staníc
-                if riadok.trim() == "PRUD_LEN_ZVUK" && obraz_radia.is_none() {
-                    match Obrazovka::otvor() {
-                        Ok(mut o) => {
-                            o.meno = "IPTV";
-                            if let Some(k) = r.kresli(v) {
+                // rádio: obrazovku má relácia – zoznam staníc. H202: obrazovku relácia často ešte drží (stanica
+                // sa otvárala bez nej) – len „Spúšťa sa…“ preč
+                if riadok.trim() == "PRUD_LEN_ZVUK" {
+                    otvara = false;
+                    let hlasenie = r.skry_hlasenie();
+                    match &mut obraz_radia {
+                        Some(o) => {
+                            if hlasenie.is_some()
+                                && let Some(k) = r.kresli(v)
+                            {
                                 o.prenes(&k);
                                 r.vrat_kreslic(k);
                             }
-                            obraz_radia = Some(o);
                         }
-                        Err(e) => println!("TV IPTV: rádio – obrazovka sa neotvorila: {e}"),
+                        None => match Obrazovka::otvor() {
+                            Ok(mut o) => {
+                                o.meno = "IPTV";
+                                if let Some(k) = r.kresli(v) {
+                                    o.prenes(&k);
+                                    r.vrat_kreslic(k);
+                                }
+                                obraz_radia = Some(o);
+                            }
+                            Err(e) => println!("TV IPTV: rádio – obrazovka sa neotvorila: {e}"),
+                        },
                     }
                 }
                 continue;
@@ -3504,11 +3582,17 @@ fn prehraj_prud(
                 poistka_prehravaca.zastav(std::time::Instant::now());
                 continue;
             }
-            // prepnutie stanice: úloha ďalšej stanice tomu istému prehrávaču (obrazovku rádia uvoľniť)
+            // prepnutie stanice: úloha ďalšej stanice tomu istému prehrávaču. H202: obrazovku (rádio, zoznam staníc)
+            // si prehrávač vypýta sám, keď ďalšia stanica bude mať obraz – dovtedy ostane zoznam
             Ok(Vstup::Iptv(crate::iptv::SpravaIptv::Uloha(u))) => {
-                obraz_radia = None;
                 if let Err(e) = s_poradim(&u).zapis(&mut vstup_prehravaca) {
                     println!("TV IPTV: úloha prepnutia sa nezapísala: {e}");
+                }
+                // H202: panel stanice po prepnutí (CH±, číslo); zoznam na obrazovke (rádio) – „Spúšťa sa…“
+                posli_panel_stanice(&mut vstup_prehravaca, r);
+                if obraz_radia.is_some() {
+                    otvara = true;
+                    ukaz_otvaranie(&mut obraz_radia, r, v);
                 }
                 continue;
             }
@@ -3588,6 +3672,11 @@ fn prehraj_prud(
                 continue;
             }
             KrokZivej::Stanica(krok) => krok,
+            // H202: OK počas otvárania stanice – zoznam už je na obrazovke, stanicu nezastaviť
+            KrokZivej::Zoznam if tlacidlo == Tlacidlo::Ok && otvara => {
+                println!("TV IPTV: OK počas otvárania stanice – nič (zoznam je na obrazovke)");
+                continue;
+            }
             KrokZivej::Zoznam | KrokZivej::Domov => {
                 // H70: Domov – po vysielaní na Domov (relácia IPTV sa zavrie); OK (vlastník 7. 12.) – zoznam staníc
                 if tlacidlo == Tlacidlo::Domov {
@@ -3614,6 +3703,23 @@ fn prehraj_prud(
                 let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::volba_zvuku::riadok_ziadosti(k));
                 continue;
             }
+            KrokZivej::Oblubena => {
+                // H202: ☰ počas vysielania – stanica do Obľúbených staníc (alebo preč); panel stanice to povie
+                if let Some((_, ano, k)) = r.prepni_oblubenu_prehravanej() {
+                    for z in k.zaznam {
+                        println!("TV {z}");
+                    }
+                    for p in k.prikazy {
+                        let _ = vlakno.send(p);
+                    }
+                    let text = orchidea_tv::texty::text(
+                        v.jazyk,
+                        if ano { "iptv.stanica.pridana" } else { "iptv.stanica.odobrata" },
+                    );
+                    posli_panel_stanice_s(&mut vstup_prehravaca, r, Some(text));
+                }
+                continue;
+            }
             KrokZivej::Nic => continue,
         };
         // H70: prepnutie do záznamu – odkiaľ prišlo (kláves IR/klávesnice alebo tlačidlo TV cez CEC); pri ďalšej skúške
@@ -3631,16 +3737,21 @@ fn prehraj_prud(
             None => println!("TV IPTV: prepnutie stanice – zoznam staníc nie je (H70)"),
         }
     }
-    drop(obraz_radia);
     drop(vstup_prehravaca);
     pozbieraj_prehravac(dieta, opusteny);
     r.hra = false;
-    // H171: stanica nedostupná – server žiadosť odmietol; zoznam to povie (nie len návrat bez slova)
+    // H202: „Spúšťa sa…“ preč (stanica skončila, kým si vypýtala obrazovku); nevysielajúca dostane hlásenie nižšie
+    let _ = r.skry_hlasenie();
+    // H171: stanica nedostupná – server žiadosť odmietol; zoznam to povie (nie len návrat bez slova). H202: „Stanica
+    // teraz nevysiela“ – a keď si prehrávač obrazovku nevypýtal, zoznam ostal na obrazovke (bez čiernej)
     if let (Some(kod), Some(i)) = (odmietnuta, r.prehravana) {
-        println!("TV IPTV: stanica nedostupná – server odmietol (HTTP {kod}), hlásenie v zozname");
+        println!(
+            "TV IPTV: stanica nevysiela – server odmietol (HTTP {kod}), hlásenie v zozname{}",
+            if obraz_radia.is_some() { " (zoznam ostal na obrazovke)" } else { "" }
+        );
         let _ = r.stanica_nedostupna(i, v.jazyk, std::time::Instant::now());
     }
-    koniec_vstupu
+    (koniec_vstupu, obraz_radia)
 }
 
 /// Server médií S3 (R434): vlákno siete (raz za beh procesu) a nová relácia – z dlaždice Domova (domov servera) alebo
