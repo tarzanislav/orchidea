@@ -79,18 +79,20 @@ pub fn z_cec(kod: u8) -> Option<Tlacidlo> {
 pub fn z_klavesu(kod: u16) -> Option<Tlacidlo> {
     use Tlacidlo::*;
     Some(match kod {
-        103 => Hore,                                 // KEY_UP
-        108 => Dole,                                 // KEY_DOWN
-        105 => Vlavo,                                // KEY_LEFT
-        106 => Vpravo,                               // KEY_RIGHT
-        28 | 96 | 0x160 | 0x161 => Ok,               // KEY_ENTER, KEY_KPENTER, KEY_OK, KEY_SELECT
-        1 | 14 | 158 | 174 => Spat,                  // KEY_ESC, KEY_BACKSPACE, KEY_BACK, KEY_EXIT
-        125 | 126 | 172 => Domov,                    // KEY_LEFTMETA, KEY_RIGHTMETA (Windows), KEY_HOMEPAGE
-        104 | 0x192 => StranaHore,                   // KEY_PAGEUP, KEY_CHANNELUP
-        109 | 0x193 => StranaDole,                   // KEY_PAGEDOWN, KEY_CHANNELDOWN
-        102 => Zaciatok,                             // KEY_HOME
-        107 => Koniec,                               // KEY_END
-        139 | 0x16D => Ponuka,                       // KEY_MENU, KEY_CONTEXT_MENU
+        103 => Hore,                   // KEY_UP
+        108 => Dole,                   // KEY_DOWN
+        105 => Vlavo,                  // KEY_LEFT
+        106 => Vpravo,                 // KEY_RIGHT
+        28 | 96 | 0x160 | 0x161 => Ok, // KEY_ENTER, KEY_KPENTER, KEY_OK, KEY_SELECT
+        1 | 14 | 158 | 174 => Spat,    // KEY_ESC, KEY_BACKSPACE, KEY_BACK, KEY_EXIT
+        125 | 126 | 172 => Domov,      // KEY_LEFTMETA, KEY_RIGHTMETA (Windows), KEY_HOMEPAGE
+        104 | 0x192 => StranaHore,     // KEY_PAGEUP, KEY_CHANNELUP
+        109 | 0x193 => StranaDole,     // KEY_PAGEDOWN, KEY_CHANNELDOWN
+        102 => Zaciatok,               // KEY_HOME
+        107 => Koniec,                 // KEY_END
+        // KEY_MENU, KEY_COMPOSE, KEY_OPTION, KEY_EPG, KEY_CONTEXT_MENU – ☰ ovládača X96 nerobil nič (vlastník 10. 12.
+        // 17:38): 0x16D je KEY_EPG, nie KEY_CONTEXT_MENU (0x1B6)
+        139 | 127 | 0x165 | 0x16D | 0x1B6 => Ponuka,
         207 | 200 => Prehraj,                        // KEY_PLAY, KEY_PLAYCD
         119 | 201 => Pauza,                          // KEY_PAUSE, KEY_PAUSECD
         164 | 57 => PrehrajPauza,                    // KEY_PLAYPAUSE, KEY_SPACE
@@ -316,6 +318,16 @@ impl MeranieVstupu {
 
 #[cfg(test)]
 mod skusky {
+    /// Vlastník 10. 12. 17:38: ☰ na ovládači X96 nerobil nič – Ponuka (Obľúbené na karte S3) z KEY_CONTEXT_MENU aj
+    /// ďalších klávesov ponuky; Domov ostáva na KEY_HOMEPAGE.
+    #[test]
+    fn ponuka_z_klavesov_ponuky_ovladacov() {
+        for kod in [139u16, 127, 0x165, 0x16D, 0x1B6] {
+            assert_eq!(z_klavesu(kod), Some(Tlacidlo::Ponuka), "kód {kod:#x}");
+        }
+        assert_eq!(z_klavesu(172), Some(Tlacidlo::Domov));
+    }
+
     use super::*;
 
     #[test]
