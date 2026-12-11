@@ -40,6 +40,12 @@ struct ZmiesanieStereo {
 /// H158: člen zmiešania do rozloženia výstupu – (kanál rámca, kanál výstupu, koeficient).
 type ClenZmiesania = (usize, usize, f32);
 
+/// H232 (R211): najviac rámcov v pakete E-AC-3 – 6 nezávislých rámcov po 1 bloku × 8 programov × (1 + 8 závislých
+/// podtokov) = 432; viac je poškodený paket (8 B rámec by inak vyhradil 1536 vzoriek na kanál).
+const NAJVIAC_RAMCOV_EAC3: usize = 512;
+/// H232 (R211): najviac vzoriek programu 0 v pakete E-AC-3 (bežne 1536 – rezerva 8×).
+const NAJVIAC_VZORIEK_EAC3: usize = 8 * 1536;
+
 #[derive(Debug)]
 pub struct Ac3Dekoder {
     dekoder: DekoderAc3,
@@ -105,6 +111,9 @@ impl Ac3Dekoder {
         let mut ramce = Vec::new();
         let mut p = 0;
         while p < d.len() {
+            if ramce.len() >= NAJVIAC_RAMCOV_EAC3 {
+                return Err(Chyba::Limit("E-AC-3: priveľa rámcov v pakete".into()));
+            }
             let h =
                 Hlavicka::z_bajtov(&d[p..]).ok_or_else(|| Chyba::PoskodeneData("E-AC-3: hlavička".into()))?;
             if p + h.dlzka > d.len() {
@@ -134,6 +143,9 @@ impl Ac3Dekoder {
         let ramcov: usize = skupiny.iter().map(|(i, _)| ramce[*i].1.vzoriek()).sum();
         if ramcov == 0 {
             return Err(Chyba::PoskodeneData("E-AC-3: paket bez programu 0".into()));
+        }
+        if ramcov > NAJVIAC_VZORIEK_EAC3 {
+            return Err(Chyba::Limit(format!("E-AC-3: {ramcov} vzoriek v pakete")));
         }
         let mut data = match std::mem::replace(&mut vystup.vzorky, VzorkyZvuku::F32(Vec::new())) {
             VzorkyZvuku::F32(d) => d,

@@ -803,3 +803,17 @@ fn eac3_71_chanmap_zadne() {
     assert!(bez[4] == 0.0 && bez[5] == 0.0, "zadné bez závislého podtoku: {bez:?}");
     assert!(s[0] > 0.0 && s[6] > 0.0 && bez[6] > 0.0, "predné a bočné z podtoku 0: {s:?} {bez:?}");
 }
+
+/// H232 (R211): paket z mnohých 8-bajtových rámcov (každý hlási 1536 vzoriek) sa odmietne skôr, ako si dekodér
+/// vyhradí pamäť na výstup (predtým 8192 rámcov = 64 KB → ~390 MB).
+#[test]
+fn eac3_paket_z_mnohych_ramcov_odmietnuty() {
+    // syncword, strmtyp 0, frmsiz 3 (8 B), 48 kHz, 6 blokov, acmod 7, LFE, bsid 16
+    let data = [0x0B, 0x77, 0x00, 0x03, 0x3F, 0x80, 0x00, 0x00].repeat(8192);
+    let rozlozenie = RozlozenieKanalov::S7_1;
+    let p = ParametreZvuku { frekvencia: 48_000, kanalov: 8, rozlozenie, bitov: None };
+    let mut d = Ac3Dekoder::novy(p).expect("dekodér");
+    let mut blok = BlokZvuku::f32(48_000, rozlozenie);
+    let v = d.dekoduj(&Paket { data, ..Default::default() }, &mut blok);
+    assert!(matches!(v, Err(orchidea_jadro::Chyba::Limit(_))), "{v:?}");
+}
