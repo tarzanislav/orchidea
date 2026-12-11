@@ -6558,14 +6558,14 @@ fn setric_nad_relaciou(
     let (mut album, mut nocna) = spusti_setric(n, o, st, &mut d, v, &pocasie, &mut sluzby, &preco);
     let mut odlozene: std::collections::VecDeque<Vstup> = std::collections::VecDeque::new();
     let koniec = loop {
+        // H216: striedanie pri dlhom intervale – nové obdobie (H219: pred krokom šetriča – ako v slučke Domova)
+        prestriedaj(&mut album, &mut nocna, &mut sluzby, o, st, &mut d, v, &pocasie);
         if let Some(a) = album.as_mut() {
             a.krok(o, v, sluzby.beziaca());
         }
         if let Some(x) = nocna.as_mut() {
             krok_nocnej(x, o, &mut d, v, &pocasie);
         }
-        // H216: striedanie pri dlhom intervale – nové obdobie
-        prestriedaj(&mut album, &mut nocna, &mut sluzby, o, st, &mut d, v, &pocasie);
         // Čierna obrazovka (vyskúšanie) – nič sa nekreslí, budí len vstup
         let cakaj = cakanie_setrica(album.as_ref(), nocna.is_some()).unwrap_or(Duration::from_secs(3600));
         let prijate = prijmi_do(vstup, cakaj);
@@ -6837,6 +6837,9 @@ fn beh(
         // alebo predvolené – `setric_po_min`) – riadok pri štarte a pri zmene; H173: na každej obrazovke (aj nad S3
         // a oknom Počasia – predtým `SETRIC 0`)
         let setric_po = ohlas_setric();
+        // H216: striedanie pri dlhom intervale – nové obdobie; H219: pred krokom šetriča (inak starý šetrič na
+        // hranici ešte pýta obrázok nového obdobia – dekódovanie naprázdno a jeho fotka v novom šetriči)
+        prestriedaj(&mut album, &mut nocna, &mut sluzby_setrica, &mut o, st, &mut d, &v, &pocasie);
         // H89: šetrič album – ďalšia fotka, snímok prelínania, hodiny
         if let Some(a) = album.as_mut() {
             a.krok(&mut o, &v, sluzby_setrica.beziaca());
@@ -6845,8 +6848,6 @@ fn beh(
         if let Some(n) = nocna.as_mut() {
             krok_nocnej(n, &mut o, &mut d, &v, &pocasie);
         }
-        // H216: striedanie pri dlhom intervale – nové obdobie
-        prestriedaj(&mut album, &mut nocna, &mut sluzby_setrica, &mut o, st, &mut d, &v, &pocasie);
         // hodiny raz za minútu (Domov nemá vlastný časovač – chladný systém); pri zhasnutom obraze nič – po
         // prebudení sa prekreslí celý Domov s čerstvými hodinami
         if o.obraz() == StavObrazu::Zapnuty {
