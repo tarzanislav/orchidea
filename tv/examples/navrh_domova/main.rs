@@ -1186,15 +1186,57 @@ fn main() {
         use orchidea_tv::nastavenia::{DruhSetrica, NastaveniaSetrica};
         let album = NastaveniaSetrica { druh: DruhSetrica::Album, ..NastaveniaSetrica::default() };
         let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { setric: album, ..system.clone() });
-        while n.zameranie() != Some(RiadokSystemu::SetricInterval) {
+        while n.zameranie() != Some(RiadokSystemu::SetricNaObrazku) {
             n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
         }
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_setric{pripona}.png"));
         let mut s = SetricAlbum::novy(st, album);
         let obraz = ukazka::obrazok_s3(5, 1440, 1080);
-        s.udalost(UdalostAlbumu::Fotka(Box::new(FotkaAlbumu { obraz, datum: Some((2025, 12, 24)) })));
+        s.udalost(UdalostAlbumu::Fotka(Box::new(FotkaAlbumu {
+            obraz: obraz.clone(),
+            datum: Some((2025, 12, 24)),
+            popis: Vec::new(),
+        })));
         s.udalost(UdalostAlbumu::Cas { hodina: 21, minuta: 5 });
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("setric_album{pripona}.png"));
+        // H191 (krok 1 návrhu H185): popis obrázka vpravo dole – príprava na tematické obrázky a filmy (vymyslený
+        // popis; rodinný album popis nemá)
+        let mut s = SetricAlbum::novy(st, album);
+        s.udalost(UdalostAlbumu::Fotka(Box::new(FotkaAlbumu {
+            obraz,
+            datum: None,
+            popis: vec![
+                "Hrad na skale nad riekou".into(),
+                "Foto: Autor ukážky · CC BY-SA 4.0 · Wikimedia Commons".into(),
+            ],
+        })));
+        s.udalost(UdalostAlbumu::Cas { hodina: 21, minuta: 5 });
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("setric_popis{pripona}.png"));
+        // H216: šetrič Filmy zo servera médií (pozadie na celú plochu – KLÍČ ho oreže na pomer obrazovky, vymyslený
+        // názov) a Nastavenia pri Filmoch a pri striedaní šetričov
+        let filmy = NastaveniaSetrica { druh: DruhSetrica::FilmyS3, ..NastaveniaSetrica::default() };
+        let mut s = SetricAlbum::novy(st, filmy);
+        s.udalost(UdalostAlbumu::Fotka(Box::new(FotkaAlbumu {
+            obraz: ukazka::obrazok_s3(7, 1920, 1080),
+            datum: None,
+            popis: vec!["Vymyslený film (2024)".into()],
+        })));
+        s.udalost(UdalostAlbumu::Cas { hodina: 21, minuta: 5 });
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("setric_filmy{pripona}.png"));
+        for (druh, meno, riadok) in [
+            (DruhSetrica::FilmyS3, "filmy", RiadokSystemu::SetricInterval),
+            (DruhSetrica::Striedat, "striedat", RiadokSystemu::SetricStriedat),
+        ] {
+            let ns = NastaveniaSetrica { druh, interval_s: 7_200, ..NastaveniaSetrica::default() };
+            let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { setric: ns, ..system.clone() });
+            while n.zameranie() != Some(riadok) {
+                n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+            }
+            uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_setric_{meno}{pripona}.png"));
+            // výber hodnoty (interval 2 h – 1 týždeň, sada šetričov)
+            n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+            uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_setric_{meno}_vyber{pripona}.png"));
+        }
     }
     // správa zdrojov IPTV: zoznam (otvorený zdroj vyznačený), potvrdenie odobratia, prázdny zoznam
     use orchidea_tv::iptv::{DruhZdroja, SpravaZdrojov, UdalostSpravyZdrojov, ZdrojZoznamu};

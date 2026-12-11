@@ -39,7 +39,7 @@ use crate::s3::MiestoS3;
 use orchidea_lokalizacia::KalendarMien;
 use orchidea_tv::nastavenia::{
     DruhSetrica, DruhVystupu, NastaveniaSetrica, OstrostRozhrania, Pripojenie, RezimObrazu,
-    SETRIC_INTERVAL_S, SETRIC_PO_MIN, VystupZvuku,
+    SETRIC_INTERVAL_OBDOBIE, SETRIC_INTERVAL_S, SETRIC_PO_MIN, SETRIC_STRIEDAT, SadaSetricov, VystupZvuku,
 };
 use orchidea_tv::texty::Jazyk;
 use orchidea_tv::vzhlad_obdobia::VolbaVzhladu;
@@ -176,12 +176,14 @@ impl UlozeneNastavenia {
         }
         if let Some(s) = self.setric {
             t += &format!(
-                "setric_druh={}\nsetric_po_min={}\nsetric_interval_s={}\nsetric_prelinanie={}\nsetric_hodiny={}\n",
+                "setric_druh={}\nsetric_po_min={}\nsetric_interval_s={}\nsetric_prelinanie={}\nsetric_hodiny={}\n\
+                 setric_striedat={}\n",
                 kod_druhu_setrica(s.druh),
                 s.po_min,
-                s.interval_s,
+                kod_intervalu(s.interval_s),
                 kod_ano_nie(s.prelinanie),
-                kod_ano_nie(s.hodiny)
+                kod_ano_nie(s.hodiny),
+                kod_sady_setricov(s.striedat)
             );
         }
         if let Some(v) = self.vzhlad {
@@ -277,13 +279,42 @@ pub fn uloz<M: MiestoS3>(m: &M, n: &UlozeneNastavenia) -> io::Result<()> {
 // H89: šetrič obrazovky – rodinný album (vlastník 7. 12.; obrazovka C `orchidea_tv::album`, 36d6c93)
 // ---------------------------------------------------------------------------------------------------------------
 
-/// H89: kód druhu šetriča (`setric_druh=nocna|album`; H173 aj `cierna`).
+/// H89: kód druhu šetriča (`setric_druh=nocna|album`; H173 aj `cierna`; H216 `s3` – filmy zo servera médií,
+/// `striedat`). Staršia verzia nový kód neprijme – ten kľúč platí ako neuložený (Nočná orchidea).
 pub fn kod_druhu_setrica(d: DruhSetrica) -> &'static str {
     match d {
         DruhSetrica::NocnaOrchidea => "nocna",
         DruhSetrica::Album => "album",
         DruhSetrica::Cierna => "cierna",
+        DruhSetrica::FilmyS3 => "s3",
+        DruhSetrica::Striedat => "striedat",
     }
+}
+
+/// **H216:** kód intervalu na karte a v API – sekundy, „Automaticky podľa obdobia“ = `obdobie`.
+pub fn kod_intervalu(s: u32) -> String {
+    if s == SETRIC_INTERVAL_OBDOBIE { "obdobie".into() } else { s.to_string() }
+}
+
+/// **H216:** kód sady striedaných šetričov (`setric_striedat=nocna,album,s3`) – kódy druhov v poradí striedania.
+pub fn kod_sady_setricov(s: SadaSetricov) -> String {
+    s.druhy().into_iter().map(kod_druhu_setrica).collect::<Vec<_>>().join(",")
+}
+
+/// **H216:** sada striedaných šetričov z textu (`nocna,album,s3`, `Orchidea · Filmy`, `album; s3` … – oddeľovač
+/// čiarka, bodkočiarka, bodka v strede, `+`, `/`; medzera nie – „Nočná orchidea“ je jeden druh) – aspoň dva rôzne
+/// striedateľné druhy ([`SETRIC_STRIEDAT`]); inak `None`.
+pub fn sada_setricov_z_textu(t: &str) -> Option<SadaSetricov> {
+    let mut druhy = Vec::new();
+    for c in t.split([',', ';', '·', '+', '/']).map(str::trim).filter(|c| !c.is_empty()) {
+        let d = druh_setrica_z_textu(c)?;
+        if !DruhSetrica::STRIEDATELNE.contains(&d) {
+            return None;
+        }
+        druhy.push(d);
+    }
+    let s = SadaSetricov::z_druhov(&druhy);
+    SETRIC_STRIEDAT.contains(&s).then_some(s)
 }
 
 /// H89: `ano` / `nie` na karte a v API.
@@ -320,7 +351,12 @@ fn bez_diakritiky(t: &str) -> String {
 /// H173 `cierna`, `čierna obrazovka`, `černá`, `black`).
 pub fn druh_setrica_z_textu(t: &str) -> Option<DruhSetrica> {
     let t = bez_diakritiky(t);
-    if t.contains("album") {
+    // H216: striedanie najprv („Striedať: Orchidea · Album“), potom filmy zo servera médií (`s3`)
+    if ["striedat", "stridat", "rotat", "alternat"].iter().any(|z| t.contains(z)) {
+        Some(DruhSetrica::Striedat)
+    } else if t == "s3" || ["film", "movie", "server med", "media server"].iter().any(|z| t.contains(z)) {
+        Some(DruhSetrica::FilmyS3)
+    } else if t.contains("album") {
         Some(DruhSetrica::Album)
     } else if ["nocn", "orchid", "night"].iter().any(|z| t.contains(z)) {
         Some(DruhSetrica::NocnaOrchidea)
@@ -359,15 +395,26 @@ pub fn po_min_z_textu(t: &str) -> Option<u16> {
     SETRIC_PO_MIN.into_iter().find(|&x| u32::from(x) == m)
 }
 
-/// H89: „Fotka každých“ v sekundách – len voľby obrazovky ([`SETRIC_INTERVAL_S`]); `5 min` = 300 s.
-pub fn interval_z_textu(t: &str) -> Option<u16> {
+/// H89: „Fotka každých“ v sekundách – len voľby obrazovky ([`SETRIC_INTERVAL_S`]); `5 min` = 300 s. H216: aj
+/// hodiny, dni a týždeň (`2 h`, `1 deň`, `1 týždeň`, `7200`).
+pub fn interval_z_textu(t: &str) -> Option<u32> {
+    // H216: „Automaticky podľa obdobia“ (spolu so vzhľadom)
+    let b = bez_diakritiky(t);
+    if ["obdob", "season", "automat"].iter().any(|z| b.contains(z)) {
+        return Some(SETRIC_INTERVAL_OBDOBIE);
+    }
     let (n, j) = cislo_s_jednotkou(t)?;
     let s = match j.as_str() {
         "" | "s" | "sek" | "sekund" | "sekundy" | "sec" | "seconds" => n,
         "m" | "min" | "minut" | "minuty" | "minutes" => n.checked_mul(60)?,
+        "h" | "hod" | "hodin" | "hodiny" | "hodina" | "hour" | "hours" => n.checked_mul(3600)?,
+        "d" | "den" | "dni" | "dny" | "day" | "days" => n.checked_mul(86_400)?,
+        "t" | "tyzden" | "tyzdne" | "tyzdnov" | "tyden" | "tydny" | "w" | "week" | "weeks" => {
+            n.checked_mul(604_800)?
+        }
         _ => return None,
     };
-    SETRIC_INTERVAL_S.into_iter().find(|&x| u32::from(x) == s)
+    SETRIC_INTERVAL_S.into_iter().find(|&x| x == s)
 }
 
 /// H89: jedna voľba šetriča podľa kľúča (`setric_druh`, `setric_po_min`, `setric_interval_s`, `setric_prelinanie`,
@@ -379,6 +426,7 @@ pub fn zmen_setric(s: &mut NastaveniaSetrica, kluc: &str, hodnota: &str) -> bool
         "setric_interval_s" => interval_z_textu(hodnota).map(|i| s.interval_s = i),
         "setric_prelinanie" => ano_nie_z_textu(hodnota).map(|b| s.prelinanie = b),
         "setric_hodiny" => ano_nie_z_textu(hodnota).map(|b| s.hodiny = b),
+        "setric_striedat" => sada_setricov_z_textu(hodnota).map(|x| s.striedat = x),
         _ => None,
     }
     .is_some()
@@ -392,7 +440,22 @@ pub fn popis_setrica(s: &NastaveniaSetrica) -> String {
         DruhSetrica::Album => format!(
             "šetrič album po {} min, fotka každých {} s, prelínanie {}, hodiny {}",
             s.po_min,
-            s.interval_s,
+            kod_intervalu(s.interval_s),
+            kod_ano_nie(s.prelinanie),
+            kod_ano_nie(s.hodiny)
+        ),
+        DruhSetrica::FilmyS3 => format!(
+            "šetrič filmy S3 po {} min, obrázok každých {} s, prelínanie {}, hodiny {}",
+            s.po_min,
+            kod_intervalu(s.interval_s),
+            kod_ano_nie(s.prelinanie),
+            kod_ano_nie(s.hodiny)
+        ),
+        DruhSetrica::Striedat => format!(
+            "šetrič striedať {} po {} min, obrázok každých {} s, prelínanie {}, hodiny {}",
+            kod_sady_setricov(s.striedat),
+            s.po_min,
+            kod_intervalu(s.interval_s),
             kod_ano_nie(s.prelinanie),
             kod_ano_nie(s.hodiny)
         ),
@@ -917,6 +980,8 @@ mod skusky {
                 interval_s: 300,
                 prelinanie: true,
                 hodiny: false,
+                // H216: sada striedaných šetričov sa uloží a prečíta tiež
+                striedat: orchidea_tv::nastavenia::SadaSetricov(5),
             }),
             vzhlad: Some(VolbaVzhladu::VelkaNoc),
             okraje_tv: Some(OkrajeTv { x: 36, y: 16 }),
@@ -1052,6 +1117,107 @@ mod skusky {
         assert_eq!(UlozeneNastavenia::z_textu("setric_po_min=7\n").setric, None, "nič platné = neuložené");
     }
 
+    /// **H191 (krok 1 návrhu H185):** riadok „Na obrázku“ na TV (hodiny a prelínanie v jednom riadku) **bez
+    /// prevodu**: slot napísaný staršou verziou (dva kľúče `setric_prelinanie`, `setric_hodiny`) sa prečíta ako jedna
+    /// zo štyroch volieb a nová verzia píše tie isté dva kľúče (žiadny nový) – staršia verzia po návrate späť, telefón,
+    /// PC aj `API-TOKENY.TXT` si rozumejú v oboch smeroch.
+    #[test]
+    fn h191_na_obrazku_bez_prevodu_kluce_ostavaju() {
+        use orchidea_tv::nastavenia::SETRIC_NA_OBRAZKU;
+        for (i, &(hodiny, prelinanie)) in SETRIC_NA_OBRAZKU.iter().enumerate() {
+            // presne tak, ako slot zapísala verzia pred H191
+            let stary = format!(
+                "# ORCHIDEA nastavenia TV\nsetric_druh=album\nsetric_po_min=10\nsetric_interval_s=30\n\
+                 setric_prelinanie={}\nsetric_hodiny={}\n",
+                kod_ano_nie(prelinanie),
+                kod_ano_nie(hodiny)
+            );
+            let n = UlozeneNastavenia::z_textu(&stary);
+            let s = n.setric.expect("šetrič");
+            assert_eq!((s.hodiny, s.prelinanie, s.na_obrazku()), (hodiny, prelinanie, i));
+            let t = n.text();
+            let kluce: Vec<&str> =
+                t.lines().filter(|r| r.starts_with("setric_")).filter_map(|r| r.split('=').next()).collect();
+            // H216: navyše len sada striedaných šetričov (`setric_striedat`)
+            assert_eq!(
+                kluce,
+                [
+                    "setric_druh",
+                    "setric_po_min",
+                    "setric_interval_s",
+                    "setric_prelinanie",
+                    "setric_hodiny",
+                    "setric_striedat"
+                ]
+            );
+            assert_eq!(UlozeneNastavenia::z_textu(&t), n);
+            // z telefónu, PC a súboru tie isté kľúče
+            let mut z = NastaveniaSetrica::default();
+            assert!(zmen_setric(&mut z, "setric_hodiny", kod_ano_nie(hodiny)));
+            assert!(zmen_setric(&mut z, "setric_prelinanie", if prelinanie { "áno" } else { "vypnuté" }));
+            assert_eq!(z.na_obrazku(), i);
+        }
+    }
+
+    /// **H216:** nové druhy (`s3`, `striedat`), dlhé intervaly a sada striedaných šetričov – z karty, telefónu, PC
+    /// aj `API-TOKENY.TXT` (po slovensky, česky, anglicky, s jednotkami); neplatné (jeden druh, Čierna v sade,
+    /// interval mimo volieb) sa neprijme – ostatné voľby ostanú. Zápis a čítanie späť sú totožné.
+    #[test]
+    fn h216_filmy_striedanie_intervaly_z_textu() {
+        use orchidea_tv::nastavenia::{SETRIC_INTERVAL_S, SETRIC_STRIEDAT, SadaSetricov};
+        for (t, d) in [
+            ("s3", DruhSetrica::FilmyS3),
+            ("Filmy zo servera médií", DruhSetrica::FilmyS3),
+            ("films", DruhSetrica::FilmyS3),
+            ("striedat", DruhSetrica::Striedat),
+            ("Střídat spořiče", DruhSetrica::Striedat),
+            ("rotate", DruhSetrica::Striedat),
+            ("album", DruhSetrica::Album),
+            ("cierna", DruhSetrica::Cierna),
+        ] {
+            assert_eq!(druh_setrica_z_textu(t), Some(d), "{t}");
+        }
+        for d in orchidea_tv::nastavenia::DruhSetrica::VSETKY {
+            assert_eq!(druh_setrica_z_textu(kod_druhu_setrica(d)), Some(d));
+        }
+        for (t, s) in
+            [("2 h", 7_200), ("6h", 21_600), ("12 hodín", 43_200), ("1 deň", 86_400), ("1 týždeň", 604_800)]
+        {
+            assert_eq!(interval_z_textu(t), Some(s), "{t}");
+        }
+        assert_eq!(interval_z_textu("1 týden"), Some(604_800));
+        assert_eq!(interval_z_textu("Automaticky podľa obdobia"), Some(SETRIC_INTERVAL_OBDOBIE));
+        assert_eq!(interval_z_textu(&kod_intervalu(SETRIC_INTERVAL_OBDOBIE)), Some(SETRIC_INTERVAL_OBDOBIE));
+        assert_eq!(interval_z_textu("3 h"), None, "len voľby obrazovky");
+        for i in SETRIC_INTERVAL_S {
+            assert_eq!(interval_z_textu(&kod_intervalu(i)), Some(i));
+        }
+        for s in SETRIC_STRIEDAT {
+            assert_eq!(sada_setricov_z_textu(&kod_sady_setricov(s)), Some(s));
+        }
+        assert_eq!(kod_sady_setricov(SadaSetricov::VSETKY), "nocna,album,s3");
+        assert_eq!(sada_setricov_z_textu("Orchidea · Filmy"), Some(SadaSetricov(5)));
+        assert_eq!(sada_setricov_z_textu("album, s3"), Some(SadaSetricov(6)));
+        for zle in ["album", "album,cierna", "nocna,striedat", "", "nocna,nieco"] {
+            assert_eq!(sada_setricov_z_textu(zle), None, "{zle}");
+        }
+        let n = UlozeneNastavenia::z_textu(
+            "setric_druh=striedat\nsetric_interval_s=1 týždeň\nsetric_striedat=album,s3\nsetric_po_min=3\n",
+        );
+        let s = n.setric.expect("šetrič");
+        assert_eq!(
+            (s.druh, s.interval_s, s.striedat, s.po_min),
+            (DruhSetrica::Striedat, 604_800, SadaSetricov(6), 3)
+        );
+        assert_eq!(UlozeneNastavenia::z_textu(&n.text()), n);
+        // neplatná sada – len ten kľúč neplatí
+        let n = UlozeneNastavenia::z_textu("setric_druh=s3\nsetric_striedat=album\n");
+        assert_eq!(
+            n.setric.map(|s| (s.druh, s.striedat)),
+            Some((DruhSetrica::FilmyS3, SadaSetricov::VSETKY))
+        );
+    }
+
     /// H89: šetrič sa uloží do slotu nastavení Domova (ostatné voľby ostanú) a platí hneď v procese.
     #[test]
     fn h89_setric_ulozenie_a_nacitanie() {
@@ -1065,6 +1231,7 @@ mod skusky {
             interval_s: 60,
             prelinanie: true,
             hodiny: true,
+            ..NastaveniaSetrica::default()
         };
         uloz_setric(&k, s).unwrap();
         let n = citaj(&k).unwrap();
