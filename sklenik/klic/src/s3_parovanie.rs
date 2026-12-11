@@ -423,7 +423,12 @@ impl Parovanie {
                             self.faza = Faza::Doplnenie(j + 1);
                             Ok(())
                         }
-                        Err(e) => Err(e),
+                        // H226: chyba (odklad, po NAJVIAC_CHYB za sebou koniec dňa) – položku preskočiť (zajtra
+                        // znova), inak by jedna stále chybná položka zastavila doplnenie každý deň na tom istom mieste
+                        Err(e) => {
+                            self.faza = Faza::Doplnenie(j + 1);
+                            Err(e)
+                        }
                     }
                 }
                 ostava => {
