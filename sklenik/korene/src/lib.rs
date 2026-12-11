@@ -31,6 +31,8 @@ mod pole;
 pub mod sledovanie;
 /// H206: pravidlá tematických zoznamov S3 (`_domov\TEMATICKE-ZOZNAMY.TXT`) – samostatná cesta PC → server → krabička
 pub mod tematicke;
+/// H212: verejné tematické zoznamy – výťah z krabičky vlastníka (balík krabička → zberač, `_verejne-zoznamy`)
+pub mod verejne;
 pub mod zber;
 
 pub use pole::x25519;

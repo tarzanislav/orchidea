@@ -4488,6 +4488,12 @@ fn prehraj_s3(
     (koniec_vstupu, odlozene, dalsia)
 }
 
+/// **H212:** krabička robí výťah verejných tematických zoznamov (`vytah_verejnych_zoznamov=ano` v SKLENIK.TXT –
+/// len krabička vlastníka; predvolene nie). Číta sa raz pri štarte vlákna S3.
+pub(crate) fn vytah_verejnych_zapnuty() -> bool {
+    nastavenie_karty().vytah_verejnych == Some(true)
+}
+
 /// Nastavenie zariadenia z karty (SKLENIK.TXT); karta nedostupná = predvolené nastavenie.
 fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
     crate::s3::disk_karty()

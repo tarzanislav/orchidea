@@ -48,11 +48,11 @@ pub use tokeny::{PametTokenov, SuborTokenov, UlozenieTokenov, ZamokTokenov};
 pub use typy::{
     Blok, BlokRozlozenia, DetailPolozky, Domov, DorucenieTitulkov, DruhBloku, DruhPolozky, DruhPrudu,
     DruhUseku, DruhZoznamuServera, ExternaStopa, Hratelnost, KodPrepojenia, KontrolaSluzby,
-    MetodaPrehravania, MoznostZvuku, NastavenieServera, Obrazky, Osoba, OverenieSluzby, Parovanie, Plan,
-    Pouzivatel, PrepojenieUctu, Prihlasenie, Problem, PrudSuboru, RezimZvuku, SkupinaSluzby, StavParovania,
-    StavPrepojenia, StavServera, StavVerzie, StranaPoloziek, SuhrnPolozky, TitulkyPlanu, TitulyZoznamu,
-    Tokeny, UdajePouzivatela, Usek, Verzia, VideoPlanu, ViditelnostZoznamu, ZanerKniznice, ZoznamServera,
-    ZvukPlanu,
+    MetodaPrehravania, MoznostZvuku, NastavenieServera, Obrazky, Osoba, OverenieSluzby, Oznacenia, Parovanie,
+    Plan, PoliaOznaceni, Pouzivatel, PrepojenieUctu, Prihlasenie, Problem, PrudSuboru, RezimZvuku,
+    SkupinaSluzby, StavParovania, StavPrepojenia, StavServera, StavVerzie, StranaPoloziek, SuhrnPolozky,
+    TitulkyPlanu, TitulyZoznamu, Tokeny, UdajePouzivatela, Usek, Verzia, VideoPlanu, ViditelnostZoznamu,
+    ZanerKniznice, ZoznamServera, ZvukPlanu,
 };
 pub use udalosti::{CitacUdalosti, Udalost};
 pub use ziadosti::{FilterPoloziek, INTERVAL_PRIEBEHU, PlanZiadost, Priebeh, UdalostPriebehu};

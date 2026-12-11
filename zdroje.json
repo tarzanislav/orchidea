@@ -469,13 +469,22 @@
       "verzia": "kniha 2. vyd. 1998; NASA 2006"
     },
     {
-      "meno": "MŠVVaM SR – Organizačné pokyny na školský rok 2025/2026, príloha 1 (termíny jarných prázdnin v školskom roku 2026/2027 podľa krajov)",
+      "meno": "MŠVVaM SR – Pedagogicko-organizačné pokyny na školský rok 2025/2026, príloha 1 – termíny školských prázdnin (jarné prázdniny v školskom roku 2026/2027 podľa krajov)",
       "trieda": "B",
-      "licencia": "úradný dokument ministerstva (minedu.sk) – prevzaté len fakty: 3 termíny prázdnin a kraje, zapísané vlastnou tabuľkou",
-      "kde": "tv/src/s3/tematicke.rs (H206 – JARNE_PRAZDNINY_SK): tematický zoznam Jarné prázdniny platí od soboty pred prázdninami do nedele po nich v kraji z počasia krabičky; ďalší školský rok doplní vlákno A po vydaní pokynov",
-      "ucel": "H206: tematický zoznam S3 Jarné prázdniny podľa kraja (vlastník 10. 12. 2026 19:34); české termíny sú podľa okresov (MŠMT ČR) a počasie krabičky okres nemá – bez termínov",
+      "licencia": "úradný dokument ministerstva (minedu.sk) – prevzaté len fakty: dátumy jarných prázdnin 2027 (15.–19. 2., 22.–26. 2., 1.–5. 3. 2027), zapísané vlastnou tabuľkou",
+      "kde": "tv/src/s3/tematicke.rs (H214 – JARNE_PRAZDNINY_TERMINY): spoločný rozsah jarných prázdnin SK a CZ pre verejný tematický zoznam Jarné prázdniny; slovenské týždne ležia v českom rozsahu 1. 2. – 14. 3. 2027",
+      "ucel": "H206/H214: tematický zoznam S3 Jarné prázdniny – jeden rozsah pre Slovensko aj Česko (vlastník 11. 12. 2026: kraj ani okres netreba); ďalší školský rok doplní vlákno A po vydaní pokynov",
       "posudenie_charty": "školský kalendár bez vojenského účelu; žiadny cudzí kód",
       "verzia": "minedu.sk, overené 11. 12. 2026"
+    },
+    {
+      "meno": "MŠMT ČR – Organizace školního roku 2026/2027 (jarní prázdniny podle okresů, šest týdenních turnusů)",
+      "trieda": "B",
+      "licencia": "úradný dokument ministerstva (msmt.gov.cz) – prevzaté len fakty: prvý a posledný deň turnusov jarných prázdnin 2027 (1. 2. – 14. 3. 2027), zapísané vlastnou tabuľkou",
+      "kde": "tv/src/s3/tematicke.rs (H214 – JARNE_PRAZDNINY_TERMINY): začiatok prvého a koniec posledného týždňa českých jarných prázdnin = spoločný rozsah SK a CZ",
+      "ucel": "H214: verejný tematický zoznam S3 Jarné prázdniny – jeden rozsah pre Slovensko aj Česko bez okresu a kraja",
+      "posudenie_charty": "školský kalendár bez vojenského účelu; žiadny cudzí kód",
+      "verzia": "školský rok 2026/2027 – turnusy 1. 2. – 14. 3. 2027 podľa vlákna A (zo zdrojov ministerstiev) a zhodného verejného prehľadu šiestich turnusov; samotný dokument MŠMT H214 neotváral (11. 12. 2026)"
     }
   ],
   "triedy": {

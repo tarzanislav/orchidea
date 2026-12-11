@@ -545,6 +545,9 @@ pub struct NastavenieZariadenia {
     /// `nie`) bdie – 9. 12. 2026 sa kľúč 02 X96 po uspaní nespamätal (H184). Ostatné USB úložiská spia vždy (R159).
     /// Samostatný prepínač s predvolením `nie` (novinky z [`NOVINKY`] sú predvolene zapnuté).
     pub usb_kluc_spi: Option<bool>,
+    /// **H212** – krabička vlastníka robí raz za deň výťah verejných tematických zoznamov zo servera S3 pre zberač
+    /// (`vytah_verejnych_zoznamov=ano`); predvolené (chýba) aj `nie` = nie.
+    pub vytah_verejnych: Option<bool>,
 }
 
 /// R183 – blok prepínačov do SKLENIK.TXT (píše ho SADIČ a doplní ho aj KLÍČ, ak chýba): všetko zapnuté,
@@ -568,7 +571,9 @@ pub fn blok_prepinacov() -> String {
          # domovská obrazovka TV (Domov) s ovládačom namiesto stavovej obrazovky – skúšobne (A8)\n\
          domov=nie\n\
          # spúšťací USB kľúč spí medzi zápismi: nie = bdie (H187), ano = spí ako predtým (R159)\n\
-         usb_kluc_spi=nie\n",
+         usb_kluc_spi=nie\n\
+         # výťah verejných tematických zoznamov zo servera S3 pre zberač raz za deň (len krabička vlastníka – H212)\n\
+         vytah_verejnych_zoznamov=nie\n",
     );
     for (k, popis) in NOVINKY {
         t += &format!("# {popis}\n{k}=ano\n");
@@ -715,6 +720,11 @@ impl NastavenieZariadenia {
                 "usb_kluc_spi" => match ano_nie(v) {
                     Some(m) => n.usb_kluc_spi = Some(m),
                     None => upozornenia.push(format!("riadok {}: usb_kluc_spi má byť ano alebo nie", i + 1)),
+                },
+                "vytah_verejnych_zoznamov" => match ano_nie(v) {
+                    Some(m) => n.vytah_verejnych = Some(m),
+                    None => upozornenia
+                        .push(format!("riadok {}: vytah_verejnych_zoznamov má byť ano alebo nie", i + 1)),
                 },
                 k if NOVINKY.iter().any(|(kluc, _)| *kluc == k) => match ano_nie(v) {
                     Some(true) => n.vypnute.retain(|x| x != k),
@@ -1238,6 +1248,13 @@ mod skusky {
         assert_eq!((z.usb_kluc_spi, u.len()), (Some(true), 0));
         let (z, u) = NastavenieZariadenia::z_textu("usb_kluc_spi=mozno\n");
         assert_eq!((z.usb_kluc_spi, u.len()), (None, 1));
+        // H212: výťah verejných zoznamov predvolene nie, zapína sa len na krabičke vlastníka
+        assert_eq!(NastavenieZariadenia::z_textu(&blok_prepinacov()).0.vytah_verejnych, Some(false));
+        assert_eq!(NastavenieZariadenia::z_textu("meno=x\n").0.vytah_verejnych, None);
+        let (z, u) = NastavenieZariadenia::z_textu("vytah_verejnych_zoznamov=ano\n");
+        assert_eq!((z.vytah_verejnych, u.len()), (Some(true), 0));
+        let (z, u) = NastavenieZariadenia::z_textu("vytah_verejnych_zoznamov=x\n");
+        assert_eq!((z.vytah_verejnych, u.len()), (None, 1));
         assert!(NOVINKY.iter().all(|(k, _)| z.novinka(k)));
         let (z, u) = NastavenieZariadenia::z_textu("novinky=ano\ntakt_obrazu=nie\nsiet=nie\n");
         assert!(u.is_empty() && !z.novinka("takt_obrazu") && !z.novinka("siet") && z.novinka("dekoder"));

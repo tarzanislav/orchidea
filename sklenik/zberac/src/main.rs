@@ -23,6 +23,9 @@
 //!
 //! H162: meno a ikona dlaždíc S2 a S3 na Domove pre všetky krabičky z podpriečinka `_domov` (pozri [`domov`]) – PC
 //! ho len číta, serveru ho posiela ako balík pri synchronizácii, krabičkám ho dáva server (alebo PC bez servera).
+//!
+//! H212: verejné tematické zoznamy – krabička vlastníka posiela výťah, zberač ho zapíše do `_verejne-zoznamy`
+//! (pozri [`verejne`]); PC si zmenené súbory stiahne celé (synchronizácia).
 
 // Windows: program s oknom – pri spustení dvojklikom bez čierneho okna konzoly (skúšky ostávajú v konzole)
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
@@ -53,6 +56,8 @@ mod stahovanie;
 mod synchronizacia;
 // H206: pravidlá tematických zoznamov S3 (`_domov\TEMATICKE-ZOZNAMY.TXT`) – samostatná cesta PC → server → krabička
 mod tematicke;
+// H212: verejné tematické zoznamy – výťah z krabičky vlastníka do `_verejne-zoznamy` (krabička → zberač)
+mod verejne;
 mod zoznam;
 
 use std::io::{BufRead, Write};

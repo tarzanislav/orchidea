@@ -161,6 +161,12 @@ mod s3_nahodny;
 // H206: tematické zoznamy S3 – pravidlá zo zberača (`_domov`), voľby na karte, blok v ľavom menu
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_tematicke;
+// H212 (A, 11. 12. 2026): verejné tematické zoznamy – výťah z krabičky vlastníka (TMDB, IMDb) pre zberač
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod s3_verejne;
+// H214 (A, 11. 12. 2026): verejné tematické zoznamy v ľavom menu S3 – párovanie s knižnicou tejto krabičky
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod s3_parovanie;
 // I4 (vlákno F): IPTV v procese `klic --tv` – zdroje a stav na karte, vlákno klienta `lyra-iptv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod iptv;

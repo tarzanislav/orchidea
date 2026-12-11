@@ -12,8 +12,9 @@
 //!
 //! **H206 (vlastník 10. 12. 19:34–19:42):** riadok **Tematické zoznamy** v skupine Server médií (zapnuté / vypnuté,
 //! koľko je práve v menu) s krátkym popisom; OK otvorí vpravo panel so zaškrtávacími políčkami: celý blok v ľavom menu
-//! a jednotlivé zoznamy (stav: v menu, mimo obdobia, nie je v Mojich zoznamoch, bez termínov). Obrazovka na 02 ostáva
-//! bez posúvania (jeden riadok a popis, bez nadpisu skupiny).
+//! a jednotlivé zoznamy (stav: v menu, mimo obdobia, nie je v knižnici, bez termínov, hľadá sa – H214: verejné
+//! zoznamy ORCHIDEA spárované s knižnicou krabičky). Obrazovka na 02 ostáva bez posúvania (jeden riadok a popis, bez
+//! nadpisu skupiny).
 //!
 //! Pohyb: hore a dole po riadkoch (obrazovka sa posúva, aby bol zameraný riadok celý viditeľný), OK otvorí výber
 //! vpravo (šípky, OK vyberie, Späť zavrie) alebo vykoná akciu; Späť zavrie nastavenia.
@@ -926,6 +927,7 @@ impl NastaveniaS3 {
                         StavPravidla::MimoObdobia => "s3.tematicke.mimo",
                         StavPravidla::BezZoznamu => "s3.tematicke.bez_zoznamu",
                         StavPravidla::BezTerminov => "s3.tematicke.bez_terminov",
+                        StavPravidla::Hlada => "s3.tematicke.hlada",
                     },
                 )
             });

@@ -3,6 +3,9 @@
 //! vianočnej výzdobe, 02 – 95 × 54 cm, bežné písmo; ďalej len ikony a najväčšie písmo v polovičnej veľkosti),
 //! Nastavenia S3 s riadkom Tematické zoznamy a otvorený panel zoznamov. Mená zoznamov z tabuľky vlastníka.
 //!
+//! **H214:** v menu verejné tematické zoznamy ORCHIDEA (id `verejny:<MENO>`) – len tie v období s aspoň jedným
+//! titulom v knižnici krabičky; v paneli stav „hľadá sa v knižnici“ (párovanie nedobehlo) a „nie je v knižnici“.
+//!
 //! `cargo run --release -p orchidea-tv --example navrh_tematickych [priečinok]` (predvolený `vzhlad/navrh/varianty`).
 
 #[path = "../../vzhlad/examples/navrh/obrazky.rs"]
@@ -34,10 +37,10 @@ fn uloz(p: &Platno, priecinok: &Path, meno: &str) {
 /// Tituly tematického zoznamu s ľavým menu (zameraný prvý tematický zoznam v menu).
 fn menu_s_titulmi(st: StupnicaTv, t: &'static Tema, rozbalene: bool, mierka: f32) -> Platno {
     let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
-    let nadpisy: Vec<String> = ["Vianoce CZ/SK", "Vianoce", "Zima"].iter().map(|s| s.to_string()).collect();
+    let nadpisy: Vec<String> = ["Vianoce CZ/SK", "Zima"].iter().map(|s| s.to_string()).collect();
     let mut menu = menu_s3_s_tematickymi(st, P::Tematicky(0), rozbalene, &nadpisy);
     menu.zameraj(true);
-    let mut kn = KniznicaS3::zoznamu(st, "s3-zoznam:1", "Vianoce CZ/SK");
+    let mut kn = KniznicaS3::zoznamu(st, "verejny:VIANOCE-CZ-SK", "Vianoce CZ/SK");
     kn.nastav_lavy_okraj(menu.sirka());
     let f = kn.potrebna_strana().expect("strana");
     kn.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("vianoce", 0, 18, None))));
@@ -57,16 +60,16 @@ fn tematicke() -> TematickeNastavenia {
         blok: true,
         zoznamy: vec![
             r("Vianoce CZ/SK", true, StavPravidla::Teraz),
-            r("Vianoce", true, StavPravidla::Teraz),
+            r("Vianoce", true, StavPravidla::Hlada),
             r("Valentín", true, StavPravidla::MimoObdobia),
-            r("Jarné prázdniny", true, StavPravidla::BezZoznamu),
-            r("MDŽ", true, StavPravidla::BezZoznamu),
+            r("Jarné prázdniny", true, StavPravidla::MimoObdobia),
+            r("MDŽ", true, StavPravidla::MimoObdobia),
             r("Veľká noc", true, StavPravidla::MimoObdobia),
             r("SNP", false, StavPravidla::MimoObdobia),
             r("Zima", true, StavPravidla::Teraz),
             r("Jar", true, StavPravidla::MimoObdobia),
             r("Leto", true, StavPravidla::MimoObdobia),
-            r("Jeseň", true, StavPravidla::BezZoznamu),
+            r("Jeseň", true, StavPravidla::MimoObdobia),
         ],
     }
 }

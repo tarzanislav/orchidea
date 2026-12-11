@@ -632,6 +632,23 @@ pub fn rozober_stranu(telo: &[u8]) -> Result<StranaPoloziek, Chyba> {
     })
 }
 
+/// **H214:** ako [`rozober_stranu`] a ku každej položke (v rovnakom poradí) jej externé označenia zo súhrnu
+/// ([`rozober_oznacenia`]) a polia s označeniami, ktoré server poslal – párovanie verejných zoznamov s knižnicou.
+pub fn rozober_stranu_s_oznaceniami(
+    telo: &[u8],
+) -> Result<(StranaPoloziek, Vec<Oznacenia>, PoliaOznaceni), Chyba> {
+    let j = rozober_json(telo)?;
+    let (mut polozky, mut oznacenia, mut polia) = (Vec::new(), Vec::new(), PoliaOznaceni::default());
+    for x in pole(&j, "items") {
+        let Some(p) = rozober_suhrn(x) else { continue };
+        let o = rozober_oznacenia(x);
+        polia.pridaj(x, &o);
+        oznacenia.push(o);
+        polozky.push(p);
+    }
+    Ok((StranaPoloziek { polozky, dalsi_kurzor: text(&j, "next_cursor") }, oznacenia, polia))
+}
+
 /// Rozloží `GET /items/{id}/children` (sezóny seriálu, diely sezóny vrátane chýbajúcich) – holé pole súhrnov.
 pub fn rozober_deti(telo: &[u8]) -> Result<Vec<SuhrnPolozky>, Chyba> {
     match rozober_json(telo)? {
@@ -833,22 +850,318 @@ impl std::fmt::Debug for TitulyZoznamu {
 /// **H172:** rozloží `GET /lists/{id}`; bez objektu `list` s `id` → chyba odpovede. Opakované tituly vynechá, najviac
 /// [`NAJVIAC_TITULOV_ZOZNAMU`].
 pub fn rozober_tituly_zoznamu(telo: &[u8]) -> Result<TitulyZoznamu, Chyba> {
+    tituly_zoznamu(telo, false).map(|(t, _, _)| t)
+}
+
+/// **H212:** ako [`rozober_tituly_zoznamu`] a ku každému titulu (v rovnakom poradí) jeho externé označenia
+/// ([`rozober_oznacenia`]) a polia s označeniami, ktoré server v súhrnoch titulov poslal ([`PoliaOznaceni`]).
+pub fn rozober_tituly_zoznamu_s_oznaceniami(
+    telo: &[u8],
+) -> Result<(TitulyZoznamu, Vec<Oznacenia>, PoliaOznaceni), Chyba> {
+    tituly_zoznamu(telo, true)
+}
+
+fn tituly_zoznamu(
+    telo: &[u8],
+    s_oznaceniami: bool,
+) -> Result<(TitulyZoznamu, Vec<Oznacenia>, PoliaOznaceni), Chyba> {
     let j = rozober_json(telo)?;
     let zoznam = j
         .kluc("list")
         .and_then(rozober_zoznam)
         .ok_or_else(|| Chyba::Odpoved("zoznam bez „list“ s id".into()))?;
     let mut polozky: Vec<SuhrnPolozky> = Vec::new();
+    let mut oznacenia = Vec::new();
+    let mut polia = PoliaOznaceni::default();
     let mut zname = std::collections::HashSet::new();
-    for p in pole(&j, "items").iter().filter_map(rozober_suhrn) {
+    for x in pole(&j, "items") {
+        let Some(p) = rozober_suhrn(x) else { continue };
         if polozky.len() >= NAJVIAC_TITULOV_ZOZNAMU {
             break;
         }
         if zname.insert(p.id.clone()) {
+            if s_oznaceniami {
+                let o = rozober_oznacenia(x);
+                polia.pridaj(x, &o);
+                oznacenia.push(o);
+            }
             polozky.push(p);
         }
     }
-    Ok(TitulyZoznamu { zoznam, polozky })
+    Ok((TitulyZoznamu { zoznam, polozky }, oznacenia, polia))
+}
+
+// ------------------------------------------------------------------------------ H212: externé označenia titulu
+
+/// **H212 – externé označenia titulu** (TMDB a IMDb) pre verejné zoznamy odporúčaní ORCHIDEA.
+/// **\[F denník 02, 9. a 10. 12. 2026\]** detail položky (`GET /items/{id}`) ich posiela ako `tmdb_id` (číslo),
+/// `imdb_id` (text) a `external_ids` (pole s 5 prvkami – tvar prvkov ešte nie je známy **\[H\]**). Či ich má aj súhrn
+/// titulu v zozname (`GET /lists/{id}`), nevedno **\[H\]** – rozbor preto skúša priame polia ([`POLIA_TMDB`],
+/// [`POLIA_IMDB`]) aj vnorené ([`POLIA_VNORENE`] – objekt `{"tmdb": 771}`, pole objektov
+/// `[{"source": "tmdb", "id": "771"}]` aj textov `["tmdb:771"]`) a [`PoliaOznaceni::popis`] povie, čo server naozaj
+/// poslal. TMDB je kladné číslo (aj text s číslicami, aj adresa `…/movie/771-…`), IMDb `tt` a 7 až 10 číslic.
+/// `Debug` bez hodnôt (číslo titulu prezradí titul).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Oznacenia {
+    /// TMDB – číslo filmu (`/movie/{id}`) alebo seriálu (`/tv/{id}`) podľa druhu položky
+    pub tmdb: Option<u64>,
+    /// IMDb (`tt0099785`)
+    pub imdb: Option<String>,
+}
+
+impl std::fmt::Debug for Oznacenia {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let a = |b: bool| if b { "áno" } else { "nie" };
+        write!(f, "Oznacenia(tmdb {}, imdb {})", a(self.tmdb.is_some()), a(self.imdb.is_some()))
+    }
+}
+
+impl Oznacenia {
+    /// Ani TMDB, ani IMDb.
+    pub fn ziadne(&self) -> bool {
+        self.tmdb.is_none() && self.imdb.is_none()
+    }
+
+    /// Doplní chýbajúce označenia z `ine` (napr. súhrn zo zoznamu a detail).
+    pub fn doplni(&mut self, ine: Oznacenia) {
+        self.tmdb = self.tmdb.or(ine.tmdb);
+        self.imdb = self.imdb.take().or(ine.imdb);
+    }
+}
+
+/// **H212:** priame polia s číslom TMDB (v tomto poradí; prvé platné platí).
+pub const POLIA_TMDB: [&str; 4] = ["tmdb_id", "tmdb", "tmdbId", "TmdbId"];
+/// **H212:** priame polia s označením IMDb.
+pub const POLIA_IMDB: [&str; 4] = ["imdb_id", "imdb", "imdbId", "ImdbId"];
+/// **H212:** vnorené polia s označeniami (objekt alebo pole).
+pub const POLIA_VNORENE: [&str; 6] =
+    ["external_ids", "externalIds", "provider_ids", "ProviderIds", "providerIds", "ids"];
+/// Mená poľa so zdrojom v prvku poľa externých označení (`{"source": "tmdb", "id": …}`).
+const POLIA_ZDROJA: [&str; 7] = ["source", "provider", "type", "name", "site", "kind", "key"];
+/// Mená poľa s hodnotou v prvku poľa externých označení.
+const POLIA_HODNOTY: [&str; 5] = ["id", "value", "external_id", "externalId", "url"];
+/// Najviac prvkov vnoreného poľa, ktoré sa pozrú (obrana proti obrovskej odpovedi).
+const NAJVIAC_PRVKOV_OZNACENI: usize = 32;
+
+/// **H212:** externé označenia položky (súhrn aj detail) – zhovievavo, nič nenájdené = prázdne.
+pub fn rozober_oznacenia(j: &Json) -> Oznacenia {
+    let mut o = Oznacenia::default();
+    for k in POLIA_TMDB {
+        if o.tmdb.is_none() {
+            o.tmdb = j.kluc(k).and_then(tmdb_z);
+        }
+    }
+    for k in POLIA_IMDB {
+        if o.imdb.is_none() {
+            o.imdb = j.kluc(k).and_then(imdb_z);
+        }
+    }
+    for k in POLIA_VNORENE {
+        if let Some(v) = j.kluc(k) {
+            vnorene_oznacenia(v, &mut o);
+        }
+    }
+    o
+}
+
+/// Číslo TMDB: kladné celé číslo (aj text), alebo adresa s číslom na konci cesty (`…/movie/771-meno`).
+fn tmdb_z(j: &Json) -> Option<u64> {
+    if let Some(n) = j.cele() {
+        return (n > 0).then_some(n);
+    }
+    let t = j.neprazdny_text()?;
+    if !t.contains('/') {
+        return None;
+    }
+    let posledny = t.trim_end_matches('/').rsplit('/').next()?;
+    let cislice: String = posledny.chars().take_while(char::is_ascii_digit).collect();
+    cislice.parse().ok().filter(|&n| n > 0)
+}
+
+/// Označenie IMDb z hodnoty (text, aj adresa).
+fn imdb_z(j: &Json) -> Option<String> {
+    j.text().and_then(|t| najdi_imdb(&t))
+}
+
+/// Prvé označenie IMDb v texte: `tt` a 7 až 10 číslic, pred ním ani za ním písmeno či číslica.
+fn najdi_imdb(t: &str) -> Option<String> {
+    let b = t.as_bytes();
+    let mut od = 0;
+    while let Some(p) = t.get(od..)?.find("tt") {
+        let z = od + p;
+        let cislic = b[z + 2..].iter().take_while(|c| c.is_ascii_digit()).count();
+        let pred = z == 0 || !b[z - 1].is_ascii_alphanumeric();
+        let za = b.get(z + 2 + cislic).is_none_or(|c| !c.is_ascii_alphanumeric());
+        if pred && za && (7..=10).contains(&cislic) {
+            return Some(t[z..z + 2 + cislic].to_string());
+        }
+        od = z + 2;
+    }
+    None
+}
+
+/// Zdroj podľa mena (`tmdb`, `Tmdb`, `tmdb_id`, `TheMovieDb`, `imdb` …): `Some(true)` = TMDB, `Some(false)` = IMDb.
+/// TMDB len presné meno (H218: `TmdbCollection`, `tmdb_rating`, `tmdb_votes` nesú iné číslo – nie číslo titulu);
+/// IMDb aj s predponou (hodnota musí mať tvar `tt` a číslice).
+fn zdroj_oznacenia(meno: &str) -> Option<bool> {
+    let m: String =
+        meno.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    match m.as_str() {
+        "tmdb" | "tmdbid" | "themoviedb" | "themoviedbid" | "themoviedborg" => Some(true),
+        _ if m.starts_with("imdb") => Some(false),
+        _ => None,
+    }
+}
+
+fn prirad_oznacenie(zdroj: &str, h: &Json, o: &mut Oznacenia) {
+    match zdroj_oznacenia(zdroj) {
+        Some(true) if o.tmdb.is_none() => o.tmdb = tmdb_z(h),
+        Some(false) if o.imdb.is_none() => o.imdb = imdb_z(h),
+        _ => {}
+    }
+}
+
+fn vnorene_oznacenia(v: &Json, o: &mut Oznacenia) {
+    match v {
+        Json::Objekt(m) => {
+            for (k, h) in m {
+                prirad_oznacenie(k, h, o);
+            }
+        }
+        Json::Pole(p) => {
+            for x in p.iter().take(NAJVIAC_PRVKOV_OZNACENI) {
+                match x {
+                    Json::Objekt(m) => {
+                        let zdroj = POLIA_ZDROJA
+                            .iter()
+                            .find_map(|k| text(x, k).filter(|t| zdroj_oznacenia(t).is_some()));
+                        match zdroj {
+                            Some(z) => {
+                                if let Some(h) = POLIA_HODNOTY.iter().find_map(|k| x.kluc(k)) {
+                                    prirad_oznacenie(&z, h, o);
+                                }
+                            }
+                            None => {
+                                for (k, h) in m {
+                                    prirad_oznacenie(k, h, o);
+                                }
+                            }
+                        }
+                    }
+                    Json::Text(t) => match t.split_once(':').filter(|(z, _)| zdroj_oznacenia(z).is_some()) {
+                        Some((z, h)) => {
+                            let h = Json::Text(h.trim().trim_start_matches('/').to_string());
+                            prirad_oznacenie(z, &h, o);
+                        }
+                        None if t.contains("themoviedb") => prirad_oznacenie("tmdb", x, o),
+                        None if o.imdb.is_none() => o.imdb = najdi_imdb(t),
+                        None => {}
+                    },
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Najviac rôznych mien kľúčov v [`PoliaOznaceni`] (riadok denníka ostane krátky).
+const NAJVIAC_KLUCOV_OZNACENI: usize = 24;
+
+/// Kľúč objektu položky, ktorý môže niesť externé označenia (podľa mena).
+fn kluc_oznaceni(k: &str) -> bool {
+    let m = k.to_ascii_lowercase();
+    m == "ids" || ["tmdb", "imdb", "tvdb", "external", "provider", "guid"].iter().any(|x| m.contains(x))
+}
+
+/// **H212:** ktoré polia s označeniami server poslal – **len mená kľúčov a počty položiek, nikdy hodnoty** (riadok
+/// denníka 02 – overenie hypotézy, či súhrn v zozname a detail nesú TMDB a IMDb).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PoliaOznaceni {
+    /// položiek spolu
+    pub poloziek: u32,
+    /// meno kľúča → v koľkých položkách bol (nie `null`); vnorené `external_ids.tmdb`, prvky poľa objektov
+    /// `external_ids[].source`, prvky poľa iných hodnôt `external_ids[]:t`
+    pub kluce: BTreeMap<String, u32>,
+    /// položiek s rozpoznaným TMDB a IMDb
+    pub s_tmdb: u32,
+    pub s_imdb: u32,
+}
+
+impl PoliaOznaceni {
+    /// Pridá jednu položku (objekt JSON) a jej rozpoznané označenia.
+    pub fn pridaj(&mut self, j: &Json, o: &Oznacenia) {
+        self.poloziek += 1;
+        self.s_tmdb += u32::from(o.tmdb.is_some());
+        self.s_imdb += u32::from(o.imdb.is_some());
+        let mut mena = std::collections::BTreeSet::new();
+        if let Json::Objekt(m) = j {
+            for (k, v) in m.iter().filter(|(k, v)| kluc_oznaceni(k) && !matches!(v, Json::Null)) {
+                let k = meno_pola(k);
+                mena.insert(k.to_string());
+                match v {
+                    Json::Objekt(vn) => {
+                        for (kk, _) in vn.iter().filter(|(_, vv)| !matches!(vv, Json::Null)).take(16) {
+                            mena.insert(format!("{k}.{}", meno_pola(kk)));
+                        }
+                    }
+                    Json::Pole(p) => {
+                        for x in p.iter().take(16) {
+                            match x {
+                                Json::Objekt(vn) => {
+                                    for (kk, _) in vn.iter().take(8) {
+                                        mena.insert(format!("{k}[].{}", meno_pola(kk)));
+                                    }
+                                }
+                                ine => {
+                                    mena.insert(format!("{k}[]:{}", tvar_json(ine, 0)));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for m in mena {
+            if self.kluce.len() < NAJVIAC_KLUCOV_OZNACENI || self.kluce.contains_key(&m) {
+                *self.kluce.entry(m).or_insert(0) += 1;
+            }
+        }
+    }
+
+    /// Pripočíta iné počty (viac zoznamov, detaily).
+    pub fn zluc(&mut self, ine: &PoliaOznaceni) {
+        self.poloziek += ine.poloziek;
+        self.s_tmdb += ine.s_tmdb;
+        self.s_imdb += ine.s_imdb;
+        for (k, n) in &ine.kluce {
+            if self.kluce.len() < NAJVIAC_KLUCOV_OZNACENI || self.kluce.contains_key(k) {
+                *self.kluce.entry(k.clone()).or_insert(0) += n;
+            }
+        }
+    }
+
+    /// Riadok bez hodnôt: „položiek 120: tmdb_id 118, imdb_id 115, external_ids[].source 118 · rozpoznané TMDB 118,
+    /// IMDb 115“; bez polí „položiek 120: žiadne polia s označeniami“.
+    pub fn popis(&self) -> String {
+        let kluce = if self.kluce.is_empty() {
+            "žiadne polia s označeniami".to_string()
+        } else {
+            self.kluce.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
+        };
+        format!("položiek {}: {kluce} · rozpoznané TMDB {}, IMDb {}", self.poloziek, self.s_tmdb, self.s_imdb)
+    }
+}
+
+/// **H212:** detail položky (`GET /items/{id}`) len na externé označenia: súhrn, označenia a polia s označeniami.
+pub fn rozober_oznacenia_detailu(telo: &[u8]) -> Result<(SuhrnPolozky, Oznacenia, PoliaOznaceni), Chyba> {
+    let j = rozober_json(telo)?;
+    let s = rozober_suhrn(&j).ok_or_else(|| Chyba::Odpoved("detail položky bez id".into()))?;
+    let o = rozober_oznacenia(&j);
+    let mut p = PoliaOznaceni::default();
+    p.pridaj(&j, &o);
+    Ok((s, o, p))
 }
 
 /// **H172:** rozloží odpoveď na nový zoznam (`POST /me/lists` → 201 `ListDto`).
@@ -2558,5 +2871,106 @@ mod skusky {
         .unwrap();
         let v: Vec<(&str, Option<u32>)> = z.iter().map(|x| (x.meno.as_str(), x.pocet)).collect();
         assert_eq!(v, [("Dráma", Some(120)), ("Horor", Some(84)), ("Komédia", None)]);
+    }
+
+    /// **H212:** externé označenia – tvar detailu z denníka 02 (`tmdb_id` číslo, `imdb_id` text), vnorené objekty,
+    /// polia objektov a textov, adresy; neplatné hodnoty vynechané; `Debug` a riadok denníka bez hodnôt.
+    #[test]
+    fn h212_externe_oznacenia_tolerantne() {
+        let o = |t: &str| rozober_oznacenia(&rozober_json(t.as_bytes()).unwrap());
+        // tvar detailu 02 (hodnoty sú verejne známy príklad)
+        let d = o(
+            r#"{"id":"a","tmdb_id":771,"imdb_id":"tt0099785","external_ids":[{"source":"tmdb","id":"9"}]}"#,
+        );
+        assert_eq!((d.tmdb, d.imdb.as_deref()), (Some(771), Some("tt0099785")), "priame polia majú prednosť");
+        let v = o(
+            r#"{"id":"a","external_ids":[{"source":"imdb","id":"tt0944947"},{"provider":"Tmdb","value":"1399"}]}"#,
+        );
+        assert_eq!((v.tmdb, v.imdb.as_deref()), (Some(1399), Some("tt0944947")));
+        let m = o(r#"{"id":"a","provider_ids":{"Tmdb":"771","Imdb":"tt0099785","Tvdb":"5"}}"#);
+        assert_eq!((m.tmdb, m.imdb.as_deref()), (Some(771), Some("tt0099785")));
+        let t = o(r#"{"id":"a","external_ids":["tmdb://771","https://www.imdb.com/title/tt0099785/"]}"#);
+        assert_eq!((t.tmdb, t.imdb.as_deref()), (Some(771), Some("tt0099785")));
+        let u = o(
+            r#"{"id":"a","ids":[{"name":"TMDB","url":"https://www.themoviedb.org/movie/771-home-alone"}]}"#,
+        );
+        assert_eq!(u.tmdb, Some(771));
+        for zle in [
+            r#"{"tmdb_id":0,"imdb_id":"tt12"}"#,
+            r#"{"tmdb_id":"abc","imdb_id":"xtt0099785"}"#,
+            r#"{"tmdb_id":null,"imdb_id":null,"external_ids":null}"#,
+            r#"{"external_ids":[{"source":"tvdb","id":"5"}],"imdb":"tt00997851234"}"#,
+            r#"{"provider_ids":{"TmdbCollection":"1234"},"external_ids":{"tmdb_rating":7,"tmdb_votes":812}}"#,
+        ] {
+            assert!(o(zle).ziadne(), "{zle}");
+        }
+        assert_eq!(format!("{d:?}"), "Oznacenia(tmdb áno, imdb áno)");
+        let mut a = Oznacenia { tmdb: None, imdb: Some("tt0099785".into()) };
+        a.doplni(Oznacenia { tmdb: Some(771), imdb: Some("tt1".into()) });
+        assert_eq!((a.tmdb, a.imdb.as_deref()), (Some(771), Some("tt0099785")));
+        // polia s označeniami: len mená kľúčov a počty
+        let mut p = PoliaOznaceni::default();
+        for t in [
+            r#"{"id":"a","title":"Sám doma","tmdb_id":771,"imdb_id":"tt0099785","external_ids":[{"source":"tmdb","id":"771"}]}"#,
+            r#"{"id":"b","title":"X","tmdb_id":null,"external_ids":["tmdb:1"]}"#,
+            r#"{"id":"c","title":"Y"}"#,
+        ] {
+            let j = rozober_json(t.as_bytes()).unwrap();
+            p.pridaj(&j, &rozober_oznacenia(&j));
+        }
+        let r = p.popis();
+        assert_eq!(
+            r,
+            "položiek 3: external_ids 2, external_ids[].id 1, external_ids[].source 1, external_ids[]:t 1, \
+             imdb_id 1, tmdb_id 1 · rozpoznané TMDB 2, IMDb 1"
+        );
+        assert!(!r.contains("771") && !r.contains("Sám"), "{r}");
+        let mut z = PoliaOznaceni::default();
+        z.zluc(&p);
+        z.zluc(&p);
+        assert_eq!((z.poloziek, z.s_tmdb, z.kluce["tmdb_id"]), (6, 4, 2));
+        assert_eq!(
+            PoliaOznaceni::default().popis(),
+            "položiek 0: žiadne polia s označeniami · rozpoznané TMDB 0, IMDb 0"
+        );
+    }
+
+    /// **H212:** zoznam s označeniami – rovnaké tituly ako bez nich (opakovaný titul raz), označenia v poradí titulov;
+    /// detail len na označenia.
+    #[test]
+    fn h212_zoznam_a_detail_s_oznaceniami() {
+        let t = br#"{"list":{"id":"z1","kind":"custom","name":"VIANOCE"},"items":[
+            {"id":"m1","kind":"movie","title":"Film","year":1990,"tmdb_id":771},
+            {"id":"s1","kind":"series","title":"Serial","year":2011},
+            {"id":"m1","kind":"movie","title":"Film"},{"kind":"movie"}]}"#;
+        let (z, o, p) = rozober_tituly_zoznamu_s_oznaceniami(t).unwrap();
+        assert_eq!(z, rozober_tituly_zoznamu(t).unwrap());
+        assert_eq!(z.polozky.len(), 2);
+        assert_eq!((o.len(), o[0].tmdb, o[1].ziadne()), (2, Some(771), true));
+        assert_eq!((p.poloziek, p.s_tmdb), (2, 1));
+        let (s, o, p) = rozober_oznacenia_detailu(
+            br#"{"id":"s1","kind":"series","title":"Serial","year":2011,"tmdb_id":1399,"imdb_id":"tt0944947","external_ids":[]}"#,
+        )
+        .unwrap();
+        assert_eq!((s.id.as_str(), s.druh.clone(), o.tmdb), ("s1", DruhPolozky::Serial, Some(1399)));
+        assert!(p.popis().starts_with("položiek 1: external_ids 1, imdb_id 1, tmdb_id 1"), "{}", p.popis());
+        assert!(rozober_oznacenia_detailu(br#"{"title":"bez id"}"#).is_err());
+    }
+
+    /// **H214:** strana knižnice s označeniami – rovnaká strana ako bez nich, označenia v poradí položiek.
+    #[test]
+    fn h214_strana_s_oznaceniami() {
+        let t = br#"{"items":[
+            {"id":"m1","kind":"movie","title":"Film","year":1990,"tmdb_id":771,"imdb_id":"tt0099785"},
+            {"kind":"movie"},
+            {"id":"s1","kind":"series","title":"Serial","year":2011}],"next_cursor":"c2"}"#;
+        let (s, o, p) = rozober_stranu_s_oznaceniami(t).unwrap();
+        assert_eq!(s, rozober_stranu(t).unwrap());
+        assert_eq!((s.polozky.len(), s.dalsi_kurzor.as_deref()), (2, Some("c2")));
+        assert_eq!(
+            (o.len(), o[0].tmdb, o[0].imdb.as_deref(), o[1].ziadne()),
+            (2, Some(771), Some("tt0099785"), true)
+        );
+        assert_eq!((p.poloziek, p.s_tmdb, p.s_imdb), (2, 1, 1));
     }
 }

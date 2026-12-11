@@ -1,0 +1,2 @@
+# Jeseň – odporúčania ORCHIDEA
+# druh (film|serial) | tmdb:<id> | imdb:<id> | názov | rok

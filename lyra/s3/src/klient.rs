@@ -1344,6 +1344,16 @@ impl Klient {
         Ok(s)
     }
 
+    /// **H214:** strana knižnice a ku každej položke jej externé označenia zo súhrnu (TMDB, IMDb – ak ich server
+    /// v zozname dáva) a polia s označeniami (len mená kľúčov a počty) – párovanie verejných zoznamov.
+    pub fn polozky_s_oznaceniami(
+        &mut self,
+        f: &FilterPoloziek,
+    ) -> Result<(StranaPoloziek, Vec<crate::typy::Oznacenia>, crate::typy::PoliaOznaceni), Chyba> {
+        let b = self.telo(&ziadosti::polozky(f))?;
+        crate::typy::rozober_stranu_s_oznaceniami(&b)
+    }
+
     /// Detail položky (verzie súboru, prúdy, obsadenie).
     pub fn polozka(&mut self, id: &str) -> Result<DetailPolozky, Chyba> {
         neprazdne(id)?;
@@ -1416,6 +1426,27 @@ impl Klient {
         neprazdne(id)?;
         let b = self.telo(&ziadosti::zoznam(id))?;
         crate::typy::rozober_tituly_zoznamu(&b)
+    }
+
+    /// **H212:** zoznam s titulmi a ku každému titulu jeho externé označenia (TMDB, IMDb) zo súhrnu a polia
+    /// s označeniami, ktoré server poslal (len mená kľúčov a počty) – verejné zoznamy odporúčaní.
+    pub fn zoznam_s_oznaceniami(
+        &mut self,
+        id: &str,
+    ) -> Result<(TitulyZoznamu, Vec<crate::typy::Oznacenia>, crate::typy::PoliaOznaceni), Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::zoznam(id))?;
+        crate::typy::rozober_tituly_zoznamu_s_oznaceniami(&b)
+    }
+
+    /// **H212:** externé označenia položky z detailu (`GET /items/{id}`): súhrn, označenia a polia s označeniami.
+    pub fn oznacenia_polozky(
+        &mut self,
+        id: &str,
+    ) -> Result<(SuhrnPolozky, crate::typy::Oznacenia, crate::typy::PoliaOznaceni), Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::polozka(id))?;
+        crate::typy::rozober_oznacenia_detailu(&b)
     }
 
     /// **H172:** nový vlastný zoznam (`POST /me/lists` → 201); prázdne meno sa neposiela. Neopakuje sa po chybe siete

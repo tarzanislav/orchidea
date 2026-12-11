@@ -1041,22 +1041,24 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.tematicke.nadpis", "Tematické seznamy", "Tematické zoznamy", "Themed lists"),
     (
         "s3.tematicke.popis",
-        "Moje seznamy podle období a svátku v menu",
-        "Moje zoznamy podľa obdobia a sviatku v menu",
-        "My lists by season and holiday in the menu",
+        "Doporučení podle období a svátku v menu",
+        "Odporúčania podľa obdobia a sviatku v menu",
+        "Picks by season and holiday in the menu",
     ),
     ("s3.tematicke.zapnute", "Zapnuto · v menu {pocet}", "Zapnuté · v menu {pocet}", "On · {pocet} in menu"),
     ("s3.tematicke.vypnute", "Vypnuto", "Vypnuté", "Off"),
     ("s3.tematicke.blok", "Zobrazit v levém menu", "Zobraziť v ľavom menu", "Show in the left menu"),
     ("s3.tematicke.teraz", "v menu", "v menu", "in menu"),
     ("s3.tematicke.mimo", "mimo období", "mimo obdobia", "out of season"),
-    ("s3.tematicke.bez_zoznamu", "není v Mých seznamech", "nie je v Mojich zoznamoch", "not in My lists"),
+    ("s3.tematicke.bez_zoznamu", "není v knihovně", "nie je v knižnici", "not in library"),
     ("s3.tematicke.bez_terminov", "bez termínů", "bez termínov", "no dates"),
+    // H214: verejný zoznam v období – krabička jeho tituly v knižnici ešte hľadá
+    ("s3.tematicke.hlada", "hledá se v knihovně", "hľadá sa v knižnici", "searching library"),
     (
         "s3.tematicke.subor",
-        "Názvy, nadpisy a období: soubor TEMATICKE-ZOZNAMY.TXT ve složce _domov na PC",
-        "Mená, nadpisy a obdobia: súbor TEMATICKE-ZOZNAMY.TXT v priečinku _domov na PC",
-        "Names, titles and seasons: file TEMATICKE-ZOZNAMY.TXT in the _domov folder on the PC",
+        "Seznamy přicházejí s aktualizací systému; ukážou se jen tituly z vaší knihovny",
+        "Zoznamy prichádzajú s aktualizáciou systému; ukážu sa len tituly z vašej knižnice",
+        "Lists come with system updates; only titles from your library are shown",
     ),
     // server médií S3 – knižnica a hľadanie
     // knižnica – zoradenie, filtre, náhodný výber (postreh vlastníka 7. 12.; H121 – „Filtre:“, pomlčka)

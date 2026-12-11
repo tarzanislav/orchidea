@@ -1,32 +1,39 @@
-//! **H206 – Tematické zoznamy** servera médií S3 (vlastník 10. 12. 19:34–19:44): v ľavom menu S3 pod blokom Hľadať
-//! samostatný orámovaný blok so zoznamami z **Moje zoznamy**, ktoré patria k práve platnému ročnému obdobiu alebo
-//! sviatku (Vianoce, Zima, Valentín …); nadpisy tučne, výber → vpravo tituly zoznamu (rovnaká mriežka ako zoznamy).
+//! **Tematické zoznamy** servera médií S3 – blok v ľavom menu S3 pod Hľadať (H206, vlastník 10. 12. 19:34–19:44):
+//! samostatný orámovaný blok s nadpismi tučne, výber → vpravo tituly (rovnaká mriežka ako zoznamy).
 //!
-//! - **Pravidlá** ([`PravidloZoznamu`]): meno zoznamu v Moje zoznamy (aj viac mien) → nadpis v menu → obdobie.
-//!   Vlastník ich upravuje sám na PC v súbore [`SUBOR`] v priečinku meraní `_domov\` (na krabičku samostatnou
-//!   cestou vedľa balíka `_domov` – `sklenik_korene::tematicke`, kontrola H210 D1). Bez súboru platia
-//!   **zabudované** pravidlá ([`predvolene`] – tabuľka vlastníka). Súbor bez jediného platného riadka = zabudované
-//!   (preklep nezmaže blok).
-//! - **Zápis súboru** (UTF-8, aj s BOM a CRLF; `#` = poznámka): jeden zoznam na riadok
-//!   `MENO ZOZNAMU[, ĎALŠIE MENO] | Nadpis v menu | obdobie`, obdobie ako v kalendári
-//!   ([`orchidea_lokalizacia::kalendar::Rozsah::z_textu`]): `11.2.–16.2.` (aj `11.2.-16.2.`, `11.2. - 16.2.`),
-//!   `advent–8.1.`, `1.12.–jar-1`, `velka_noc-7–velka_noc+1`, `jesen–30.11.`, alebo `jarne_prazdniny` (podľa kraja
-//!   z počasia krabičky – [`jarne_prazdniny`]). Chybný riadok sa vynechá a hlási sa **číslom riadka** (H203 d5);
-//!   obdobie dlhšie ako [`NAJDLHSIE_OBDOBIE_DNI`] dní (napr. obrátené pravidlo „velka_noc+1–velka_noc-7“ cez celý
-//!   rok) sa odmietne (H203 d6).
-//! - **Zhoda mena** ([`kluc_mena`]): bez ohľadu na veľkosť písmen, diakritiku a oddeľovače „-“, „/“, „_“ –
-//!   „VIANOCE CZ-SK“ = „Vianoce CZ/SK“ = „vianoce cz sk“.
-//! - **Voľby** ([`VolbyTematickych`]): celý blok zapnutý / vypnutý (predvolene zapnutý) a jednotlivé zoznamy
-//!   vypnuté (Nastavenia S3 → Tematické zoznamy); hostiteľ ich uloží na kartu.
+//! **H214 (vlastník 11. 12. 09:03): v ľavom menu len VEREJNÉ tematické zoznamy ORCHIDEA** – „v hlavnom ľavom menu chcem
+//! iba verejné tematické zoznamy. V Mojich zoznamoch budú individuálne, tie má každý iné a vytiahnu sa zo servera
+//! S3.“ Blok už nehľadá zoznamy v Moje zoznamy podľa mena:
 //!
-//! **Súkromie:** mená zoznamov vlastníka nikdy do denníka – `Debug` pravidiel aj zoznamov len počty; chyby súboru
-//! len číslo riadka a dôvod. **Chladný systém:** čistý výpočet bez stavu a časovača – hostiteľ sa pýta pri otvorení
-//! servera médií, ľavého menu a pri zmene zoznamov či volieb.
+//! - **Verejné zoznamy** ([`VerejnyZoznam`]) – odporúčania ORCHIDEA zabudované v systéme (`lyra/s3/verejne/` v
+//!   repozitári, do KLÍČa `include_str!` – prichádzajú s aktualizáciou systému aj mimo domácej siete): súbor
+//!   [`SUBOR_ZOZNAMOV`] (`meno | nadpis | obdobie | skryty`) a súbor `<MENO>.TXT` na zoznam v tvare výťahu H212 bez
+//!   dátumu (`druh | tmdb:<id> | imdb:<id> | názov | rok`, druh `film` alebo `serial` – len celé seriály). Rozbor
+//!   [`verejne_z_textov`]; zoznam označený ako skrytý zmizne.
+//! - **Párovanie s knižnicou** robí hostiteľ (KLÍČ – `s3_parovanie`): každá krabička spojí tituly so **svojou**
+//!   knižnicou servera S3 (TMDB podľa druhu – film a seriál majú oddelené číslovanie, záloha IMDb, posledná záloha
+//!   názov a rok). V menu ([`aktivne`]) sú zapnuté zoznamy, ktorých obdobie práve platí, nie sú skryté a majú
+//!   v knižnici **aspoň jeden titul**.
+//! - **Pravidlá vlastníka** ([`PravidloZoznamu`], súbor [`SUBOR`] v `_domov\` na PC, inak zabudované [`PREDVOLENE`])
+//!   ostávajú len pre **výťah** verejných zoznamov z krabičky vlastníka (H212 – ktoré Moje zoznamy sú tematické).
+//! - **Voľby** ([`VolbyTematickych`]): celý blok zapnutý / vypnutý (predvolene zapnutý) a jednotlivé zoznamy vypnuté
+//!   (Nastavenia S3 → Tematické zoznamy); kľúč = [`kluc_mena`] mena zoznamu (`VIANOCE-CZ-SK` → „vianoce cz sk“ – ten
+//!   istý ako prvé meno zabudovaného pravidla H206, staré voľby na karte platia ďalej).
+//! - **Jarné prázdniny** ([`JARNE_PRAZDNINY`]): jeden spoločný rozsah pre Slovensko aj Česko – od začiatku prvého
+//!   týždňa prázdnin do konca posledného (kraj ani okres netreba – vlastník 11. 12.).
+//!
+//! **Súkromie:** názvy titulov nikdy do denníka – `Debug` titulov a zoznamov len počty; chyby súborov len číslo riadka
+//! a dôvod. **Chladný systém:** čistý výpočet bez stavu a časovača – hostiteľ sa pýta pri otvorení servera médií,
+//! ľavého menu a pri zmene párovania či volieb.
 
 use orchidea_lokalizacia::kalendar::{Den, Rozsah};
 
-/// Súbor pravidiel v priečinku `_domov` na PC (meno bez ohľadu na veľkosť písmen).
+/// Súbor pravidiel vlastníka v priečinku `_domov` na PC (meno bez ohľadu na veľkosť písmen) – len pre výťah H212.
 pub const SUBOR: &str = "TEMATICKE-ZOZNAMY.TXT";
+/// **H214:** súbor verejných zoznamov (`lyra/s3/verejne/ZOZNAMY.TXT`).
+pub const SUBOR_ZOZNAMOV: &str = "ZOZNAMY.TXT";
+/// **H214:** predpona id verejného zoznamu na obrazovke (`verejny:ZIMA`).
+pub const PREDPONA_ID: &str = "verejny:";
 /// Najviac tematických zoznamov naraz v ľavom menu (ostatné sa neukážu – menu musí ostať čitateľné).
 pub const NAJVIAC_V_MENU: usize = 5;
 /// Najdlhšie obdobie pravidla v dňoch – dlhšie je takmer isto obrátené (H203 d6).
@@ -35,6 +42,11 @@ pub const NAJDLHSIE_OBDOBIE_DNI: i64 = 200;
 pub const NAJDLHSI_NADPIS: usize = 40;
 /// Najviac pravidiel zo súboru.
 pub const NAJVIAC_PRAVIDIEL: usize = 40;
+/// **H214:** najviac verejných zoznamov a titulov v jednom zozname.
+pub const NAJVIAC_ZOZNAMOV: usize = 64;
+pub const NAJVIAC_TITULOV: usize = 2000;
+/// Najdlhšie meno súboru verejného zoznamu (bez prípony).
+pub const NAJDLHSIE_MENO: usize = 60;
 /// Kľúčové slovo obdobia jarných prázdnin.
 pub const JARNE_PRAZDNINY: &str = "jarne_prazdniny";
 
@@ -43,19 +55,26 @@ pub const JARNE_PRAZDNINY: &str = "jarne_prazdniny";
 pub enum ObdobieZoznamu {
     /// pevné pravidlo kalendára (deň, Veľká noc, advent, rovnodennosť či slnovrat s posunom)
     Rozsah(Rozsah),
-    /// jarné prázdniny podľa kraja z počasia krabičky ([`jarne_prazdniny`])
+    /// jarné prázdniny – spoločný rozsah SK a CZ ([`JARNE_PRAZDNINY_TERMINY`])
     JarnePrazdniny,
 }
 
 impl ObdobieZoznamu {
-    /// Platí obdobie v deň `d`? `kraj` = kraj z počasia krabičky (len jarné prázdniny).
-    pub fn plati(self, d: Den, kraj: Option<&str>) -> bool {
+    /// Platí obdobie v deň `d`?
+    pub fn plati(self, d: Den) -> bool {
         match self {
             ObdobieZoznamu::Rozsah(r) => r.obsahuje(d),
             ObdobieZoznamu::JarnePrazdniny => {
-                kraj.is_some_and(|k| jarne_prazdniny(k).iter().any(|&(od, po)| od <= d && d <= po))
+                JARNE_PRAZDNINY_TERMINY.iter().any(|&(od, po)| od <= d && d <= po)
             }
         }
+    }
+
+    /// Jarné prázdniny bez termínov pre deň `den` – posledné známe skončili pred viac ako 300 dňami (zo starého
+    /// školského roka; nové doplní A po pokynoch ministerstiev – kontrola H210 d5).
+    pub fn bez_terminov(self, den: Option<Den>) -> bool {
+        self == ObdobieZoznamu::JarnePrazdniny
+            && den.is_some_and(|d| JARNE_PRAZDNINY_TERMINY.iter().all(|&(_, po)| d.dni() - po.dni() > 300))
     }
 
     /// Text obdobia v zápise súboru („advent–8.1.“, „jarne_prazdniny“).
@@ -301,7 +320,7 @@ impl Pravidla {
     }
 }
 
-/// Voľby tematických zoznamov (Nastavenia S3): celý blok a vypnuté zoznamy (kľúče [`PravidloZoznamu::kluc`]).
+/// Voľby tematických zoznamov (Nastavenia S3): celý blok a vypnuté zoznamy (kľúče [`kluc_mena`] mena zoznamu).
 #[derive(Clone, PartialEq, Eq)]
 pub struct VolbyTematickych {
     /// blok v ľavom menu (predvolene zapnutý)
@@ -322,17 +341,16 @@ impl std::fmt::Debug for VolbyTematickych {
 }
 
 impl VolbyTematickych {
-    /// Zapnutý zoznam pravidla `p`? Vypnutý je, keď sa hocktoré meno pravidla zhoduje s vypnutým kľúčom (kontrola
-    /// H210 d4 – zmena poradia mien v súbore vypnutie nezruší).
-    pub fn zapnuty(&self, p: &PravidloZoznamu) -> bool {
-        !self.vypnute.iter().any(|k| p.mena.contains(k))
+    /// Zapnutý zoznam s kľúčom `kluc` ([`VerejnyZoznam::kluc`])?
+    pub fn zapnuty(&self, kluc: &str) -> bool {
+        !self.vypnute.iter().any(|k| k == kluc)
     }
 
-    /// Zapne či vypne zoznam pravidla `p` (kľúč = prvé meno; zapnutie zruší vypnutie pod hocktorým menom).
-    pub fn nastav(&mut self, p: &PravidloZoznamu, zapnut: bool) {
-        self.vypnute.retain(|k| !p.mena.contains(k));
+    /// Zapne či vypne zoznam s kľúčom `kluc`.
+    pub fn nastav(&mut self, kluc: &str, zapnut: bool) {
+        self.vypnute.retain(|k| k != kluc);
         if !zapnut {
-            self.vypnute.push(p.kluc().to_string());
+            self.vypnute.push(kluc.to_string());
         }
     }
 
@@ -364,100 +382,330 @@ impl VolbyTematickych {
     }
 }
 
-/// Zoznam z Moje zoznamy (id na obrazovke a meno). `Debug` bez mena.
-#[derive(Clone, PartialEq, Eq)]
-pub struct ZoznamNaVyber {
-    pub id: String,
-    pub meno: String,
+// ---------------------------------------------------------------------------------------------------------------
+// H214: verejné tematické zoznamy ORCHIDEA
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Druh titulu verejného zoznamu – TMDB čísluje filmy a seriály oddelene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DruhTitulu {
+    Film,
+    Serial,
 }
 
-impl std::fmt::Debug for ZoznamNaVyber {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ZoznamNaVyber(meno {} znakov)", self.meno.chars().count())
+impl DruhTitulu {
+    pub fn text(self) -> &'static str {
+        match self {
+            DruhTitulu::Film => "film",
+            DruhTitulu::Serial => "serial",
+        }
     }
 }
 
-/// Tematický zoznam v ľavom menu: index pravidla, id zoznamu a nadpis. `Debug` bez nadpisu.
+/// Titul verejného zoznamu: druh, TMDB, IMDb (`tt…`), názov a rok. `Debug` bez názvu a bez čísel.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TitulVerejny {
+    pub druh: DruhTitulu,
+    pub tmdb: Option<u64>,
+    pub imdb: Option<String>,
+    pub nazov: String,
+    pub rok: Option<u32>,
+}
+
+impl std::fmt::Debug for TitulVerejny {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let a = |b: bool| if b { "áno" } else { "nie" };
+        write!(
+            f,
+            "TitulVerejny({:?}, tmdb {}, imdb {})",
+            self.druh,
+            a(self.tmdb.is_some()),
+            a(self.imdb.is_some())
+        )
+    }
+}
+
+/// Platné označenie IMDb: `tt` a 1 až 10 číslic.
+fn imdb_z(t: &str) -> Option<String> {
+    let c = t.strip_prefix("tt")?;
+    (!c.is_empty() && c.len() <= 10 && c.bytes().all(|b| b.is_ascii_digit())).then(|| t.to_string())
+}
+
+/// Riadok titulu `film | tmdb:771 | imdb:tt0099785 | Sám doma | 1990` (tvar výťahu H212; `tmdb:-`, `imdb:-`, rok
+/// `-` = neznáme). `Ok(None)` = prázdny riadok alebo poznámka `#`.
+pub fn titul_z_riadku(t: &str) -> Result<Option<TitulVerejny>, &'static str> {
+    let t = t.trim().trim_start_matches('\u{feff}').trim();
+    if t.is_empty() || t.starts_with('#') {
+        return Ok(None);
+    }
+    let casti: Vec<&str> = t.split('|').map(str::trim).collect();
+    let [druh, tmdb, imdb, nazov, rok] = casti[..] else {
+        return Err("riadok nemá päť častí „druh | tmdb: | imdb: | názov | rok“");
+    };
+    let druh = match druh.to_ascii_lowercase().as_str() {
+        "film" => DruhTitulu::Film,
+        "serial" | "seriál" => DruhTitulu::Serial,
+        _ => return Err("druh nie je film ani serial"),
+    };
+    let tmdb = match tmdb.strip_prefix("tmdb:").map(str::trim) {
+        Some("-") => None,
+        Some(c) => Some(c.parse::<u64>().ok().filter(|&n| n > 0).ok_or("neplatné tmdb")?),
+        None => return Err("chýba „tmdb:“"),
+    };
+    let imdb = match imdb.strip_prefix("imdb:").map(str::trim) {
+        Some("-") => None,
+        Some(c) => Some(imdb_z(c).ok_or("neplatné imdb")?),
+        None => return Err("chýba „imdb:“"),
+    };
+    let rok = match rok {
+        "-" | "" => None,
+        r => Some(r.parse::<u32>().ok().filter(|r| (1870..=2200).contains(r)).ok_or("neplatný rok")?),
+    };
+    let nazov = if nazov == "-" { String::new() } else { nazov.to_string() };
+    if tmdb.is_none() && imdb.is_none() && nazov.is_empty() {
+        return Err("titul bez označení aj bez názvu");
+    }
+    Ok(Some(TitulVerejny { druh, tmdb, imdb, nazov, rok }))
+}
+
+/// Tituly zo súboru zoznamu (najviac [`NAJVIAC_TITULOV`]) a chyby riadkov.
+pub fn tituly_z_textu(t: &str) -> (Vec<TitulVerejny>, Vec<ChybaRiadku>) {
+    let (mut v, mut chyby) = (Vec::new(), Vec::new());
+    for (i, r) in t.lines().enumerate() {
+        match titul_z_riadku(r) {
+            Ok(Some(_)) if v.len() >= NAJVIAC_TITULOV => {
+                chyby.push(ChybaRiadku { riadok: i + 1, dovod: "priveľa titulov (najviac 2000)" })
+            }
+            Ok(Some(x)) => v.push(x),
+            Ok(None) => {}
+            Err(dovod) => chyby.push(ChybaRiadku { riadok: i + 1, dovod }),
+        }
+    }
+    (v, chyby)
+}
+
+/// Platné meno súboru verejného zoznamu bez prípony: 1 až [`NAJDLHSIE_MENO`] znakov `A–Z`, `0–9`, `-`, pomlčka nie
+/// na začiatku ani na konci (rovnaké ako mená súborov výťahu H212).
+pub fn platne_meno(m: &str) -> bool {
+    !m.is_empty()
+        && m.len() <= NAJDLHSIE_MENO
+        && !m.starts_with('-')
+        && !m.ends_with('-')
+        && m.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// **Verejný tematický zoznam** ORCHIDEA. `Debug` bez nadpisu a titulov (len meno súboru a počty).
+#[derive(Clone, PartialEq, Eq)]
+pub struct VerejnyZoznam {
+    /// meno súboru bez prípony (`VIANOCE-CZ-SK`)
+    pub meno: String,
+    /// nadpis v ľavom menu a v Nastaveniach (tučne)
+    pub nadpis: String,
+    pub obdobie: ObdobieZoznamu,
+    /// skrytý zoznam sa nikde neukáže
+    pub skryty: bool,
+    pub tituly: Vec<TitulVerejny>,
+}
+
+impl std::fmt::Debug for VerejnyZoznam {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "VerejnyZoznam({}, titulov {}, {}{})",
+            self.meno,
+            self.tituly.len(),
+            self.obdobie.text(),
+            if self.skryty { ", skrytý" } else { "" }
+        )
+    }
+}
+
+impl VerejnyZoznam {
+    /// Kľúč volieb (zapnutie v Nastaveniach) – [`kluc_mena`] mena (`VIANOCE-CZ-SK` → „vianoce cz sk“).
+    pub fn kluc(&self) -> String {
+        kluc_mena(&self.meno)
+    }
+
+    /// Id na obrazovke (`verejny:ZIMA`).
+    pub fn id(&self) -> String {
+        format!("{PREDPONA_ID}{}", self.meno)
+    }
+}
+
+/// Verejné zoznamy a chyby súborov (meno súboru, číslo riadka a dôvod – do denníka; obsah nikdy).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VerejneZoznamy {
+    pub zoznamy: Vec<VerejnyZoznam>,
+    pub chyby: Vec<(String, ChybaRiadku)>,
+}
+
+impl VerejneZoznamy {
+    /// Zoznamy, ktoré nie sú skryté (v poradí súboru).
+    pub fn viditelne(&self) -> Vec<VerejnyZoznam> {
+        self.zoznamy.iter().filter(|z| !z.skryty).cloned().collect()
+    }
+
+    /// Riadok do denníka: „zoznamov 11 (skrytých 0), titulov 0“ a prvé chyby.
+    pub fn popis(&self) -> String {
+        let mut t = format!(
+            "zoznamov {} (skrytých {}), titulov {}",
+            self.zoznamy.len(),
+            self.zoznamy.iter().filter(|z| z.skryty).count(),
+            self.zoznamy.iter().map(|z| z.tituly.len()).sum::<usize>()
+        );
+        if !self.chyby.is_empty() {
+            let c: Vec<String> = self
+                .chyby
+                .iter()
+                .take(5)
+                .map(|(s, c)| format!("{s} riadok {} – {}", c.riadok, c.dovod))
+                .collect();
+            t += &format!(", chyby {}: {}", self.chyby.len(), c.join("; "));
+        }
+        t
+    }
+}
+
+/// Riadok súboru [`SUBOR_ZOZNAMOV`]: `meno | nadpis | obdobie | skryty` (bez štvrtej časti = nie skrytý).
+fn riadok_zoznamu(t: &str) -> Result<Option<(String, String, ObdobieZoznamu, bool)>, &'static str> {
+    let t = t.trim().trim_start_matches('\u{feff}').trim();
+    if t.is_empty() || t.starts_with('#') {
+        return Ok(None);
+    }
+    let casti: Vec<&str> = t.split('|').map(str::trim).collect();
+    let (meno, nadpis, obdobie, skryty) = match casti[..] {
+        [m, n, o] => (m, n, o, "nie"),
+        [m, n, o, s] => (m, n, o, s),
+        _ => return Err("riadok nemá časti „meno | nadpis | obdobie | skryty“"),
+    };
+    if !platne_meno(meno) {
+        return Err("neplatné meno súboru (A–Z, 0–9, „-“)");
+    }
+    if nadpis.is_empty() {
+        return Err("chýba nadpis");
+    }
+    if nadpis.chars().count() > NAJDLHSI_NADPIS {
+        return Err("nadpis je dlhší ako 40 znakov");
+    }
+    let obdobie = ObdobieZoznamu::z_textu(obdobie)?;
+    let skryty = match kluc_mena(skryty).as_str() {
+        "ano" | "a" | "1" => true,
+        "nie" | "ne" | "n" | "0" | "" => false,
+        _ => return Err("skryty nie je ano ani nie"),
+    };
+    Ok(Some((meno.to_string(), nadpis.to_string(), obdobie, skryty)))
+}
+
+/// **Verejné zoznamy z textov:** súbor [`SUBOR_ZOZNAMOV`] a texty súborov zoznamov (`subor(meno)` – `None` = súbor
+/// nie je: zoznam bez titulov a chyba). Chybný riadok sa vynechá a hlási sa menom súboru a číslom riadka; meno dvakrát
+/// = druhý riadok chybný.
+pub fn verejne_z_textov<'a>(zoznamy: &str, subor: impl Fn(&str) -> Option<&'a str>) -> VerejneZoznamy {
+    let mut v = VerejneZoznamy::default();
+    for (i, r) in zoznamy.lines().enumerate() {
+        let chyba = |dovod| (SUBOR_ZOZNAMOV.to_string(), ChybaRiadku { riadok: i + 1, dovod });
+        let (meno, nadpis, obdobie, skryty) = match riadok_zoznamu(r) {
+            Ok(Some(z)) => z,
+            Ok(None) => continue,
+            Err(d) => {
+                v.chyby.push(chyba(d));
+                continue;
+            }
+        };
+        if v.zoznamy.iter().any(|z| z.meno == meno) {
+            v.chyby.push(chyba("meno zoznamu dvakrát"));
+            continue;
+        }
+        if v.zoznamy.len() >= NAJVIAC_ZOZNAMOV {
+            v.chyby.push(chyba("priveľa zoznamov (najviac 64)"));
+            continue;
+        }
+        let tituly = match subor(&meno) {
+            Some(t) => {
+                let (t, chyby) = tituly_z_textu(t);
+                v.chyby.extend(chyby.into_iter().map(|c| (format!("{meno}.TXT"), c)));
+                t
+            }
+            None => {
+                v.chyby.push(chyba("súbor zoznamu nie je"));
+                Vec::new()
+            }
+        };
+        v.zoznamy.push(VerejnyZoznam { meno, nadpis, obdobie, skryty, tituly });
+    }
+    v
+}
+
+/// Tematický zoznam v ľavom menu: index zoznamu (v zozname, ktorý dostal [`aktivne`]), id na obrazovke a nadpis.
+/// `Debug` bez nadpisu.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AktivnyZoznam {
-    pub pravidlo: usize,
+    pub zoznam: usize,
     pub id: String,
     pub nadpis: String,
 }
 
 impl std::fmt::Debug for AktivnyZoznam {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AktivnyZoznam(pravidlo {})", self.pravidlo)
+        write!(f, "AktivnyZoznam(zoznam {})", self.zoznam)
     }
 }
 
-/// Stav pravidla v deň `d` (Nastavenia S3).
+/// Stav zoznamu v deň `d` (Nastavenia S3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StavPravidla {
-    /// zoznam je v Moje zoznamy a obdobie práve platí – je v menu
+    /// obdobie platí a v knižnici je aspoň jeden titul – je v menu
     Teraz,
-    /// zoznam je, obdobie neplatí
+    /// obdobie neplatí
     MimoObdobia,
-    /// v Moje zoznamy taký zoznam nie je
+    /// obdobie platí, ale v knižnici krabičky nie je žiadny titul zoznamu
     BezZoznamu,
-    /// jarné prázdniny bez termínov pre polohu krabičky (kraj v počasí nie je, alebo termíny nie sú)
+    /// jarné prázdniny bez termínov (nové doplní A)
     BezTerminov,
+    /// **H214:** obdobie platí, krabička tituly v knižnici ešte hľadá (párovanie nedobehlo)
+    Hlada,
 }
 
-/// Prvý zoznam z `zoznamy`, ktorý zodpovedá pravidlu `p`.
-pub fn zoznam_pravidla<'a>(p: &PravidloZoznamu, zoznamy: &'a [ZoznamNaVyber]) -> Option<&'a ZoznamNaVyber> {
-    zoznamy.iter().find(|z| p.zodpoveda(&z.meno))
+/// Zoznam patrí do menu v deň `den` (bez ohľadu na knižnicu): nie je skrytý, má tituly, je zapnutý a obdobie platí.
+/// Len takým zoznamom hostiteľ hľadá tituly v knižnici (chladný systém – mimo obdobia nič).
+pub fn v_obdobi(z: &VerejnyZoznam, den: Option<Den>, volby: &VolbyTematickych) -> bool {
+    volby.blok
+        && !z.skryty
+        && !z.tituly.is_empty()
+        && volby.zapnuty(&z.kluc())
+        && den.is_some_and(|d| z.obdobie.plati(d))
 }
 
-/// Stav pravidla `p` v deň `den` (`None` = čas ešte nie je známy – obdobie neplatí).
-pub fn stav_pravidla(
-    p: &PravidloZoznamu,
-    zoznamy: &[ZoznamNaVyber],
-    den: Option<Den>,
-    kraj: Option<&str>,
-) -> StavPravidla {
-    // kontrola H210 d5: termíny kraja, ktoré skončili pred viac ako 300 dňami, sú zo starého školského roka – nové
-    // ešte nie sú (A ich doplní po pokynoch ministerstva)
-    if p.obdobie == ObdobieZoznamu::JarnePrazdniny
-        && kraj.is_none_or(|k| {
-            let t = jarne_prazdniny(k);
-            t.is_empty() || den.is_some_and(|d| t.iter().all(|&(_, po)| d.dni() - po.dni() > 300))
-        })
-    {
+/// Stav zoznamu `z` v deň `den`; `v_kniznici` = počet titulov v knižnici (`None` = ešte nevedno).
+pub fn stav_zoznamu(z: &VerejnyZoznam, v_kniznici: Option<usize>, den: Option<Den>) -> StavPravidla {
+    if z.obdobie.bez_terminov(den) {
         return StavPravidla::BezTerminov;
     }
-    if zoznam_pravidla(p, zoznamy).is_none() {
-        return StavPravidla::BezZoznamu;
+    if !den.is_some_and(|d| z.obdobie.plati(d)) {
+        return StavPravidla::MimoObdobia;
     }
-    if den.is_some_and(|d| p.obdobie.plati(d, kraj)) {
-        StavPravidla::Teraz
-    } else {
-        StavPravidla::MimoObdobia
+    match v_kniznici {
+        None if !z.tituly.is_empty() => StavPravidla::Hlada,
+        Some(n) if n > 0 => StavPravidla::Teraz,
+        _ => StavPravidla::BezZoznamu,
     }
 }
 
-/// **Tematické zoznamy v menu** v deň `den`: zapnuté pravidlá (v ich poradí), ktorých obdobie platí a ktorých zoznam
-/// je v Moje zoznamy; každý zoznam najviac raz, najviac [`NAJVIAC_V_MENU`]. Vypnutý blok alebo neznámy čas = nič.
+/// **Tematické zoznamy v menu** v deň `den`: zapnuté zoznamy (v poradí súboru), ktoré nie sú skryté, ich obdobie
+/// platí a v knižnici je aspoň jeden ich titul (`v_kniznici(i)` – počet pre zoznam s indexom `i`); najviac
+/// [`NAJVIAC_V_MENU`]. Vypnutý blok alebo neznámy čas = nič.
 pub fn aktivne(
-    pravidla: &[PravidloZoznamu],
-    zoznamy: &[ZoznamNaVyber],
+    zoznamy: &[VerejnyZoznam],
+    v_kniznici: impl Fn(usize) -> Option<usize>,
     den: Option<Den>,
-    kraj: Option<&str>,
     volby: &VolbyTematickych,
 ) -> Vec<AktivnyZoznam> {
-    let Some(d) = den.filter(|_| volby.blok) else { return Vec::new() };
     let mut v: Vec<AktivnyZoznam> = Vec::new();
-    for (i, p) in pravidla.iter().enumerate() {
+    for (i, z) in zoznamy.iter().enumerate() {
         if v.len() >= NAJVIAC_V_MENU {
             break;
         }
-        if !volby.zapnuty(p) || !p.obdobie.plati(d, kraj) {
-            continue;
-        }
-        if let Some(z) = zoznam_pravidla(p, zoznamy)
-            && !v.iter().any(|a| a.id == z.id)
-        {
-            v.push(AktivnyZoznam { pravidlo: i, id: z.id.clone(), nadpis: p.nadpis.clone() });
+        if v_obdobi(z, den, volby) && v_kniznici(i).is_some_and(|n| n > 0) {
+            v.push(AktivnyZoznam { zoznam: i, id: z.id(), nadpis: z.nadpis.clone() });
         }
     }
     v
@@ -467,40 +715,16 @@ pub fn aktivne(
 // Jarné prázdniny
 // ---------------------------------------------------------------------------------------------------------------
 
-/// **Jarné prázdniny na Slovensku podľa krajov** – MŠVVaM SR, Organizačné pokyny na školský rok 2025/2026, príloha 1
-/// (termíny jarných prázdnin 2026/2027; minedu.sk, overené 11. 12. 2026): (kraje, prvý a posledný deň prázdnin).
-/// Tematický zoznam platí od soboty pred prvým dňom do nedele po poslednom (voľné víkendy okolo prázdnin).
-/// Ďalší školský rok doplní A po vydaní pokynov ministerstva.
+/// **Jarné prázdniny – jeden spoločný rozsah pre Slovensko aj Česko** (H214, vlastník 11. 12.: kraj ani okres
+/// netreba): od začiatku prvého týždňa prázdnin do konca posledného (prvý a posledný deň vrátane).
 ///
-/// **Česko:** jarné prázdniny sú podľa **okresov** (MŠMT ČR, „Organizace školního roku“) – počasie krabičky má len
-/// kraj a obec, okres nie, preto pravidlo je pripravené, ale bez termínov (stav [`StavPravidla::BezTerminov`]).
-pub const JARNE_PRAZDNINY_SK: [(&[&str], Den, Den); 3] = [
-    (
-        &["banskobystricky kraj", "zilinsky kraj", "trenciansky kraj"],
-        Den::novy(2027, 2, 15),
-        Den::novy(2027, 2, 19),
-    ),
-    (&["kosicky kraj", "presovsky kraj"], Den::novy(2027, 2, 22), Den::novy(2027, 2, 26)),
-    (
-        &["bratislavsky kraj", "nitriansky kraj", "trnavsky kraj"],
-        Den::novy(2027, 3, 1),
-        Den::novy(2027, 3, 5),
-    ),
-];
-
-/// Obdobia tematického zoznamu jarných prázdnin pre kraj `kraj` (meno kraja z počasia, aj bez slova „kraj“):
-/// (sobota pred prázdninami, nedeľa po nich); neznámy kraj = žiadne.
-pub fn jarne_prazdniny(kraj: &str) -> Vec<(Den, Den)> {
-    let mut k = kluc_mena(kraj);
-    if !k.ends_with(" kraj") {
-        k += " kraj";
-    }
-    JARNE_PRAZDNINY_SK
-        .iter()
-        .filter(|(kraje, _, _)| kraje.contains(&k.as_str()))
-        .map(|&(_, od, po)| (od.posun(-2), po.posun(2)))
-        .collect()
-}
+/// - **2027:** Česko – MŠMT ČR, organizácia školského roka 2026/2027: šesť týždňových turnusov podľa okresov
+///   od 1. 2. do 14. 3. 2027; Slovensko – MŠVVaM SR, Pedagogicko-organizačné pokyny na školský rok 2025/2026,
+///   príloha 1: 15.–19. 2. (Banskobystrický, Žilinský, Trenčiansky kraj), 22.–26. 2. (Košický, Prešovský),
+///   1.–5. 3. 2027 (Bratislavský, Nitriansky, Trnavský) – slovenské týždne sú v českom rozsahu.
+///
+/// Ďalší školský rok doplní A po vydaní pokynov ministerstiev (zdroje v `zdroje.json`).
+pub const JARNE_PRAZDNINY_TERMINY: [(Den, Den); 1] = [(Den::novy(2027, 2, 1), Den::novy(2027, 3, 14))];
 
 #[cfg(test)]
 mod skusky {
@@ -508,13 +732,6 @@ mod skusky {
 
     fn den(r: i32, m: u8, d: u8) -> Option<Den> {
         Some(Den::novy(r, m, d))
-    }
-
-    fn zoznamy(mena: &[&str]) -> Vec<ZoznamNaVyber> {
-        mena.iter()
-            .enumerate()
-            .map(|(i, m)| ZoznamNaVyber { id: format!("s3-zoznam:{i}"), meno: m.to_string() })
-            .collect()
     }
 
     fn nadpisy(a: &[AktivnyZoznam]) -> Vec<&str> {
@@ -561,7 +778,7 @@ mod skusky {
     fn terminy_vlastnika() {
         let p = predvolene();
         let o = |nadpis: &str| p.iter().find(|p| p.nadpis == nadpis).unwrap().obdobie;
-        let plati = |nadpis: &str, r: i32, m: u8, d: u8| o(nadpis).plati(Den::novy(r, m, d), None);
+        let plati = |nadpis: &str, r: i32, m: u8, d: u8| o(nadpis).plati(Den::novy(r, m, d));
         // Vianoce od 1. adventnej nedele (2026: 29. 11.) do 8. 1. (2 dni po Troch kráľoch)
         for n in ["Vianoce", "Vianoce CZ/SK"] {
             assert!(!plati(n, 2026, 11, 28) && plati(n, 2026, 11, 29), "{n} začiatok");
@@ -587,50 +804,9 @@ mod skusky {
         // Veľká noc 2027: nedeľa 28. 3. → Kvetná nedeľa 21. 3. – Veľkonočný pondelok 29. 3.
         assert!(!plati("Veľká noc", 2027, 3, 20) && plati("Veľká noc", 2027, 3, 21));
         assert!(plati("Veľká noc", 2027, 3, 29) && !plati("Veľká noc", 2027, 3, 30));
-        // jarné prázdniny bez kraja nikdy
-        assert!(!plati("Jarné prázdniny", 2027, 2, 16));
-    }
-
-    #[test]
-    fn v_menu_len_zoznamy_ktore_su_a_ktorych_obdobie_plati() {
-        let p = predvolene();
-        let z = zoznamy(&["Akčné", "VIANOCE CZ-SK", "ZIMA", "VIANOCE", "VALENTINE", "SPRING", "jeseň"]);
-        let v = VolbyTematickych::default();
-        // 11. 12. 2026: Vianoce CZ/SK, Vianoce, Zima (v poradí pravidiel, nie zoznamov)
-        let a = aktivne(&p, &z, den(2026, 12, 11), None, &v);
-        assert_eq!(nadpisy(&a), ["Vianoce CZ/SK", "Vianoce", "Zima"]);
-        assert_eq!(a[0].id, "s3-zoznam:1");
-        // 9. 1. 2027 len Zima; 14. 2. Valentín a Zima; 1. 4. Jar; 1. 10. Jeseň (meno s diakritikou)
-        assert_eq!(nadpisy(&aktivne(&p, &z, den(2027, 1, 9), None, &v)), ["Zima"]);
-        assert_eq!(nadpisy(&aktivne(&p, &z, den(2027, 2, 14), None, &v)), ["Valentín", "Zima"]);
-        assert_eq!(nadpisy(&aktivne(&p, &z, den(2027, 4, 1), None, &v)), ["Jar"]);
-        assert_eq!(nadpisy(&aktivne(&p, &z, den(2027, 10, 1), None, &v)), ["Jeseň"]);
-        // leto: zoznam LETO nie je → nič
-        assert!(aktivne(&p, &z, den(2027, 7, 1), None, &v).is_empty());
-        // neznámy čas → nič
-        assert!(aktivne(&p, &z, None, None, &v).is_empty());
-        // vypnutý blok → nič; vypnutý jeden zoznam → bez neho
-        let vyp = VolbyTematickych { blok: false, ..Default::default() };
-        assert!(aktivne(&p, &z, den(2026, 12, 11), None, &vyp).is_empty());
-        let mut jeden = VolbyTematickych::default();
-        jeden.nastav(&p[1], false);
-        assert_eq!(nadpisy(&aktivne(&p, &z, den(2026, 12, 11), None, &jeden)), ["Vianoce CZ/SK", "Zima"]);
-        jeden.nastav(&p[1], true);
-        assert_eq!(jeden, VolbyTematickych::default());
-    }
-
-    #[test]
-    fn najviac_pat_v_menu_a_zoznam_len_raz() {
-        let t = (0..8).map(|i| format!("ZOZNAM {i} | Nadpis {i} | 1.12.–31.12.\n")).collect::<String>()
-            + "ZOZNAM 0 | Ten istý zoznam | 1.12.–31.12.\n";
-        let (p, chyby) = z_textu(&t);
-        assert!(chyby.is_empty());
-        let z =
-            zoznamy(&["zoznam 0", "zoznam 1", "zoznam 2", "zoznam 3", "zoznam 4", "zoznam 5", "zoznam 6"]);
-        let a = aktivne(&p, &z, den(2026, 12, 11), None, &VolbyTematickych::default());
-        assert_eq!(a.len(), NAJVIAC_V_MENU);
-        let p2 = z_textu("ZOZNAM 0 | A | 1.12.–31.12.\nzoznam-0 | B | 1.12.–31.12.\n").0;
-        assert_eq!(nadpisy(&aktivne(&p2, &z, den(2026, 12, 11), None, &VolbyTematickych::default())), ["A"]);
+        // H214: jarné prázdniny – spoločný rozsah SK a CZ 1. 2. – 14. 3. 2027 (bez kraja)
+        assert!(!plati("Jarné prázdniny", 2027, 1, 31) && plati("Jarné prázdniny", 2027, 2, 1));
+        assert!(plati("Jarné prázdniny", 2027, 3, 14) && !plati("Jarné prázdniny", 2027, 3, 15));
     }
 
     /// H203 d5, d6: chyba s číslom riadka; spojovník bez medzier; obrátené pravidlo odmietnuté.
@@ -650,7 +826,7 @@ mod skusky {
         let (p, chyby) = z_textu(t);
         assert_eq!(p.len(), 4);
         assert_eq!(p[0].mena, ["valentine", "valentin"]);
-        assert!(p[0].obdobie.plati(Den::novy(2027, 2, 16), None));
+        assert!(p[0].obdobie.plati(Den::novy(2027, 2, 16)));
         assert_eq!(p[1].nadpis, "SNP");
         assert_eq!(p[2].obdobie.text(), "jesen–30.11.");
         assert_eq!(p[3].obdobie, ObdobieZoznamu::JarnePrazdniny);
@@ -669,11 +845,11 @@ mod skusky {
         );
         assert_eq!(Pravidla::z_suboru(None).zdroj, ZdrojPravidiel::Zabudovane);
         // Debug bez mien a nadpisov
-        let d = format!("{:?} {:?}", pr, zoznamy(&["VIANOCE"]));
-        assert!(!d.contains("valentin") && !d.contains("VIANOCE") && !d.contains("Valent"), "{d}");
+        let d = format!("{pr:?}");
+        assert!(!d.contains("valentin") && !d.contains("Valent"), "{d}");
     }
 
-    /// Kontrola H210 d1: mená vlastníka s „/“ – viac mien toho istého pravidla za sebou.
+    /// Kontrola H210 d1: mená vlastníka s „/“ – viac mien toho istého pravidla za sebou (výťah H212).
     #[test]
     fn h210_mena_s_lomkou() {
         let p = predvolene();
@@ -697,57 +873,160 @@ mod skusky {
 
     #[test]
     fn volby_na_kartu_a_spat() {
-        let p = predvolene();
         let mut v = VolbyTematickych::default();
         assert_eq!(VolbyTematickych::z_textu(&v.text()), v);
         v.blok = false;
-        v.nastav(&p[0], false);
-        v.nastav(&p[7], false);
+        v.nastav("vianoce cz sk", false);
+        v.nastav("zima", false);
         let t = v.text();
         assert_eq!(t, "v1\nblok=0\nvypnute=vianoce cz sk\nvypnute=zima\n");
         assert_eq!(VolbyTematickych::z_textu(&t), v);
         assert_eq!(VolbyTematickych::z_textu("nezmysel\r\n"), VolbyTematickych::default());
-        assert!(!v.zapnuty(&p[0]) && v.zapnuty(&p[1]));
-        // H210 d4: vypnutie platí aj po zmene poradia mien v súbore
-        let z = z_textu("SPRING, JAR | Jar | jar–leto-1\n").0.remove(0);
-        let mut v = VolbyTematickych::default();
-        v.nastav(&p.iter().find(|x| x.nadpis == "Jar").unwrap().clone(), false);
-        assert!(!v.zapnuty(&z), "kľúč „jar“ je medzi menami pravidla");
-        v.nastav(&z, true);
-        assert!(v.vypnute.is_empty());
+        assert!(!v.zapnuty("vianoce cz sk") && v.zapnuty("vianoce"));
+        v.nastav("zima", true);
+        assert_eq!(v.vypnute, ["vianoce cz sk"]);
     }
 
-    /// Jarné prázdniny SK 2026/2027 (MŠVVaM SR) podľa kraja z počasia; Česko bez termínov.
+    /// Verejné zoznamy z vymyslených skúšobných súborov (verejne známe tituly): rozbor, skrytý zoznam, chyby
+    /// s menom súboru a číslom riadka, `Debug` bez nadpisov a názvov.
+    fn skusobne() -> VerejneZoznamy {
+        let zoznamy = "# skúška\n\
+                       VIANOCE | Vianoce | advent–8.1. | nie\n\
+                       ZIMA | Zima | 1.12.–jar-1\n\
+                       SKRYTY | Skrytý | 1.12.–31.12. | ano\n\
+                       JARNE-PRAZDNINY | Jarné prázdniny | jarne_prazdniny | nie\n\
+                       LETO | Leto | leto–jesen-1 | nie\n\
+                       zle meno | X | 1.1.–2.1. | nie\n\
+                       ZIMA | Znova | 1.1.–2.1. | nie\n\
+                       BEZ-SUBORU | Bez súboru | 1.12.–31.12. | nie\n";
+        verejne_z_textov(zoznamy, |m| match m {
+            "VIANOCE" => Some(
+                "# Vianoce – odporúčania ORCHIDEA\r\n\
+                 film | tmdb:771 | imdb:tt0099785 | Sám doma | 1990\r\n\
+                 serial | tmdb:- | imdb:tt0944947 | Vymyslený seriál | 2011\r\n\
+                 film | tmdb:x | imdb:- | Zlý | 2000\r\n",
+            ),
+            "ZIMA" => Some("film | tmdb:- | imdb:- | Ľadové kráľovstvo | 2013\n"),
+            "SKRYTY" => Some("film | tmdb:1 | imdb:- | A | 2000\n"),
+            "JARNE-PRAZDNINY" => Some("film | tmdb:2 | imdb:- | B | 2001\n"),
+            "LETO" => Some(""),
+            _ => None,
+        })
+    }
+
     #[test]
-    fn jarne_prazdniny_podla_kraja() {
-        let p = predvolene();
-        let jp = p.iter().find(|p| p.obdobie == ObdobieZoznamu::JarnePrazdniny).unwrap();
-        let z = zoznamy(&["Jarné prázdniny"]);
-        let plati = |kraj: &str, m: u8, d: u8| jp.obdobie.plati(Den::novy(2027, m, d), Some(kraj));
-        // Žilinský: 15.–19. 2. → so 13. 2. – ne 21. 2.
-        assert!(!plati("Žilinský kraj", 2, 12) && plati("Žilinský kraj", 2, 13) && plati("Žilinský", 2, 21));
-        assert!(!plati("Žilinský kraj", 2, 22));
-        assert!(
-            plati("Košický kraj", 2, 22) && !plati("Košický kraj", 2, 19) && plati("Prešovský kraj", 2, 28)
-        );
-        assert!(
-            plati("Bratislavský kraj", 3, 1)
-                && plati("Trnavský kraj", 3, 7)
-                && !plati("Nitriansky kraj", 3, 8)
-        );
-        // Česko (kraj bez termínov) a bez polohy: bez termínov
+    fn h214_verejne_zoznamy_rozbor() {
+        let v = skusobne();
+        let mena: Vec<&str> = v.zoznamy.iter().map(|z| z.meno.as_str()).collect();
+        assert_eq!(mena, ["VIANOCE", "ZIMA", "SKRYTY", "JARNE-PRAZDNINY", "LETO", "BEZ-SUBORU"]);
+        let vi = &v.zoznamy[0];
+        assert_eq!((vi.nadpis.as_str(), vi.skryty, vi.tituly.len()), ("Vianoce", false, 2));
         assert_eq!(
-            stav_pravidla(jp, &z, den(2027, 2, 16), Some("Jihomoravský kraj")),
-            StavPravidla::BezTerminov
+            vi.tituly[0],
+            TitulVerejny {
+                druh: DruhTitulu::Film,
+                tmdb: Some(771),
+                imdb: Some("tt0099785".into()),
+                nazov: "Sám doma".into(),
+                rok: Some(1990)
+            }
         );
-        assert_eq!(stav_pravidla(jp, &z, den(2027, 2, 16), None), StavPravidla::BezTerminov);
-        assert_eq!(stav_pravidla(jp, &z, den(2027, 2, 16), Some("Žilinský kraj")), StavPravidla::Teraz);
-        // H210 d5: o rok neskôr (termíny 2026/2027 dávno skončili, nové nie sú) – bez termínov
-        assert_eq!(stav_pravidla(jp, &z, den(2028, 2, 16), Some("Žilinský kraj")), StavPravidla::BezTerminov);
-        assert_eq!(stav_pravidla(jp, &z, den(2027, 4, 16), Some("Žilinský kraj")), StavPravidla::MimoObdobia);
-        assert_eq!(stav_pravidla(jp, &[], den(2027, 2, 16), Some("Žilinský kraj")), StavPravidla::BezZoznamu);
-        // v menu (Zima je tiež, ale zoznam ZIMA nie je)
-        let a = aktivne(&p, &z, den(2027, 2, 16), Some("Žilinský kraj"), &VolbyTematickych::default());
-        assert_eq!(nadpisy(&a), ["Jarné prázdniny"]);
+        assert_eq!((vi.tituly[1].druh, vi.tituly[1].tmdb), (DruhTitulu::Serial, None));
+        assert_eq!((vi.kluc(), vi.id()), ("vianoce".to_string(), "verejny:VIANOCE".to_string()));
+        assert!(v.zoznamy[2].skryty && !v.zoznamy[1].skryty, "bez štvrtej časti nie skrytý");
+        let viditelne: Vec<String> = v.viditelne().into_iter().map(|z| z.meno).collect();
+        assert!(!viditelne.contains(&"SKRYTY".to_string()) && viditelne.len() == 5);
+        let chyby: Vec<(String, usize)> = v.chyby.iter().map(|(s, c)| (s.clone(), c.riadok)).collect();
+        assert_eq!(
+            chyby,
+            [
+                ("VIANOCE.TXT".to_string(), 4),
+                ("ZOZNAMY.TXT".to_string(), 7),
+                ("ZOZNAMY.TXT".to_string(), 8),
+                ("ZOZNAMY.TXT".to_string(), 9)
+            ]
+        );
+        let popis = v.popis();
+        assert!(popis.starts_with("zoznamov 6 (skrytých 1), titulov 5, chyby 4"), "{popis}");
+        let d = format!("{v:?}");
+        for zakazane in ["Sám", "Vymyslený", "Ľadové", "Vianoce", "771", "tt0"] {
+            assert!(!d.contains(zakazane) && !popis.contains(zakazane), "{zakazane} v {d}");
+        }
+    }
+
+    #[test]
+    fn h214_riadok_titulu() {
+        let t = |r: &str| titul_z_riadku(r);
+        assert_eq!(t("  # poznámka").unwrap(), None);
+        assert_eq!(t("").unwrap(), None);
+        let s = t("Serial | tmdb:1399 | imdb:- | A | -").unwrap().unwrap();
+        assert_eq!((s.druh, s.tmdb, s.imdb.as_deref(), s.rok), (DruhTitulu::Serial, Some(1399), None, None));
+        assert_eq!(t("film | tmdb:- | imdb:- | - | 2000"), Err("titul bez označení aj bez názvu"));
+        assert_eq!(t("sezona | tmdb:1 | imdb:- | A | 2000"), Err("druh nie je film ani serial"));
+        assert_eq!(t("film | tmdb:0 | imdb:- | A | 2000"), Err("neplatné tmdb"));
+        assert_eq!(t("film | tmdb:1 | imdb:tt | A | 2000"), Err("neplatné imdb"));
+        assert_eq!(t("film | 1 | imdb:- | A | 2000"), Err("chýba „tmdb:“"));
+        assert_eq!(t("film | tmdb:1 | imdb:- | A | 20"), Err("neplatný rok"));
+        assert!(t("film | tmdb:1 | A | 2000").is_err());
+        assert_eq!(format!("{s:?}"), "TitulVerejny(Serial, tmdb áno, imdb nie)");
+    }
+
+    /// V menu len zapnuté, neskryté zoznamy v období s aspoň jedným titulom v knižnici; stav pre Nastavenia.
+    #[test]
+    fn h214_v_menu_len_v_obdobi_a_s_titulom_v_kniznici() {
+        let z = skusobne().viditelne();
+        let v = VolbyTematickych::default();
+        let vsetky = |_: usize| Some(3);
+        // 11. 12. 2026: Vianoce, Zima (BEZ-SUBORU nemá tituly)
+        assert_eq!(nadpisy(&aktivne(&z, vsetky, den(2026, 12, 11), &v)), ["Vianoce", "Zima"]);
+        let a = aktivne(&z, vsetky, den(2026, 12, 11), &v);
+        assert_eq!((a[1].zoznam, a[1].id.as_str()), (1, "verejny:ZIMA"));
+        // Vianoce v knižnici nič, Zima ešte nevedno → nič; potom len Zima
+        assert!(aktivne(&z, |i| if i == 0 { Some(0) } else { None }, den(2026, 12, 11), &v).is_empty());
+        assert_eq!(nadpisy(&aktivne(&z, Some, den(2026, 12, 11), &v)), ["Zima"]);
+        // jarné prázdniny 16. 2. 2027 (aj zima); leto bez titulov nikdy
+        assert_eq!(nadpisy(&aktivne(&z, vsetky, den(2027, 2, 16), &v)), ["Zima", "Jarné prázdniny"]);
+        assert!(aktivne(&z, vsetky, den(2027, 7, 1), &v).is_empty());
+        // neznámy čas, vypnutý blok, vypnutý zoznam
+        assert!(aktivne(&z, vsetky, None, &v).is_empty());
+        let vyp = VolbyTematickych { blok: false, ..Default::default() };
+        assert!(aktivne(&z, vsetky, den(2026, 12, 11), &vyp).is_empty());
+        let mut jeden = VolbyTematickych::default();
+        jeden.nastav(&z[0].kluc(), false);
+        assert_eq!(nadpisy(&aktivne(&z, vsetky, den(2026, 12, 11), &jeden)), ["Zima"]);
+        assert!(!v_obdobi(&z[0], den(2026, 12, 11), &jeden) && v_obdobi(&z[1], den(2026, 12, 11), &jeden));
+        // stav
+        let d = den(2026, 12, 11);
+        assert_eq!(stav_zoznamu(&z[0], Some(2), d), StavPravidla::Teraz);
+        assert_eq!(stav_zoznamu(&z[0], Some(0), d), StavPravidla::BezZoznamu);
+        assert_eq!(stav_zoznamu(&z[0], None, d), StavPravidla::Hlada);
+        assert_eq!(stav_zoznamu(&z[2], None, d), StavPravidla::MimoObdobia);
+        assert_eq!(stav_zoznamu(&z[2], None, den(2027, 2, 1)), StavPravidla::Hlada);
+        assert_eq!(stav_zoznamu(&z[3], None, den(2027, 1, 1)), StavPravidla::MimoObdobia);
+        assert_eq!(stav_zoznamu(&z[3], None, den(2027, 7, 1)), StavPravidla::BezZoznamu, "leto bez titulov");
+        assert_eq!(stav_zoznamu(&z[4], None, d), StavPravidla::BezZoznamu, "bez titulov");
+        // H210 d5: o rok neskôr – jarné prázdniny bez termínov
+        assert_eq!(stav_zoznamu(&z[2], Some(1), den(2028, 2, 16)), StavPravidla::BezTerminov);
+        assert!(!ObdobieZoznamu::JarnePrazdniny.bez_terminov(den(2027, 4, 1)));
+        // najviac päť
+        let mnoho: Vec<VerejnyZoznam> = (0..8)
+            .map(|i| VerejnyZoznam { meno: format!("Z{i}"), nadpis: format!("N{i}"), ..z[1].clone() })
+            .collect();
+        assert_eq!(aktivne(&mnoho, vsetky, den(2026, 12, 11), &v).len(), NAJVIAC_V_MENU);
+    }
+
+    /// Súbory v repozitári (`lyra/s3/verejne/`): ZOZNAMY.TXT bez chyby, každý zoznam má súbor, zabudované nadpisy
+    /// a obdobia ako pravidlá vlastníka H206, kľúče volieb rovnaké ako prvé mená pravidiel (staré voľby platia).
+    #[test]
+    fn h214_subory_v_repozitari() {
+        let t = include_str!("../../../lyra/s3/verejne/ZOZNAMY.TXT");
+        let v = verejne_z_textov(t, |_| Some(""));
+        assert!(v.chyby.is_empty(), "{:?}", v.chyby);
+        let p = predvolene();
+        assert_eq!(v.zoznamy.len(), p.len());
+        for (z, p) in v.zoznamy.iter().zip(&p) {
+            assert_eq!((z.nadpis.as_str(), z.obdobie, z.skryty), (p.nadpis.as_str(), p.obdobie, false));
+            assert_eq!(z.kluc(), p.kluc(), "kľúč volieb {}", z.meno);
+        }
     }
 }

@@ -2231,7 +2231,8 @@ pub enum PrikazS3 {
     UlozKniznicu(String),
     /// tituly zoznamu služby sledovania ako strana knižnice (žiadosť obrazovky = žeton) → `SpravaS3::TitulyZoznamu`
     PolozkyZoznamu { zoznam: String, filter: Box<lyra_s3::FilterPoloziek> },
-    /// **H206:** voľby tematických zoznamov z karty a kraj z počasia → [`SpravaS3::TematickeVolby`]
+    /// **H206:** voľby tematických zoznamov z karty → [`SpravaS3::TematickeVolby`]; **H214:** aj posledné párovanie
+    /// verejných zoznamov z karty → [`SpravaS3::VerejneSparovane`]
     TematickeVolby,
     /// **H206:** uložiť voľby tematických zoznamov na kartu (Nastavenia S3)
     UlozTematicke(orchidea_tv::s3::tematicke::VolbyTematickych),
@@ -2954,11 +2955,12 @@ pub enum SpravaS3 {
     },
     /// **H190 D3:** nový zoznam: `None` = vytvorený, inak kľúč textu chyby (hlásenie v poli mena)
     NovyZoznam(Option<&'static str>),
-    /// **H206:** voľby tematických zoznamov z karty a kraj z počasia (kraj nikdy do denníka – `Debug` ho skryje)
+    /// **H206:** voľby tematických zoznamov z karty
     TematickeVolby {
         volby: orchidea_tv::s3::tematicke::VolbyTematickych,
-        kraj: crate::s3_tematicke::Kraj,
     },
+    /// **H214:** výsledok párovania verejných tematických zoznamov s knižnicou (z karty alebo nový)
+    VerejneSparovane(crate::s3_parovanie::Sparovane),
     /// **H172b:** šablóny filtrov (Moje filtre) konta – (meno, filtre v2); mená nikdy do denníka
     Sablony(Vec<(String, String)>),
     /// **H200:** výsledok práce so súborom `MOJE-FILTRE.TXT` – kľúč textu hlásenia
@@ -4617,6 +4619,384 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     }
 }
 
+// --------------------------------------------------------------- H212: výťah verejných tematických zoznamov
+
+/// **H212:** server S3 pre výťah verejných zoznamov – klient vlákna; chyba = druh (s kódom HTTP), 404 = „nenájdené“.
+impl crate::s3_verejne::ZdrojS3 for lyra_s3::Klient {
+    fn zoznamy(&mut self) -> Result<Vec<lyra_s3::ZoznamServera>, crate::s3_verejne::ChybaZdroja> {
+        lyra_s3::Klient::zoznamy(self).map_err(|e| chyba_vytahu(&e))
+    }
+    fn zoznam(
+        &mut self,
+        id: &str,
+    ) -> Result<
+        (lyra_s3::TitulyZoznamu, Vec<lyra_s3::Oznacenia>, lyra_s3::PoliaOznaceni),
+        crate::s3_verejne::ChybaZdroja,
+    > {
+        self.zoznam_s_oznaceniami(id).map_err(|e| chyba_vytahu(&e))
+    }
+    fn detail(
+        &mut self,
+        id: &str,
+    ) -> Result<
+        (lyra_s3::SuhrnPolozky, lyra_s3::Oznacenia, lyra_s3::PoliaOznaceni),
+        crate::s3_verejne::ChybaZdroja,
+    > {
+        self.oznacenia_polozky(id).map_err(|e| chyba_vytahu(&e))
+    }
+}
+
+fn chyba_vytahu(e: &lyra_s3::Chyba) -> crate::s3_verejne::ChybaZdroja {
+    crate::s3_verejne::ChybaZdroja {
+        druh: if e.stav() == Some(404) { "nenájdené".into() } else { popis_chyby(e) },
+        opakovat_po: e.opakovat_po(),
+    }
+}
+
+/// **H212:** čas do najbližšej miestnej polnoci (+ 1 min); bez času zo siete 10 min.
+fn do_polnoci() -> Duration {
+    let s =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    if cas_pre_overenie(s, crate::aktualizacia::cas() as i64).is_none() {
+        return crate::s3_verejne::BEZ_CASU_ZNOVA;
+    }
+    let (_, h, m) = orchidea_lokalizacia::kalendar::miestny_cas(s);
+    let uplynulo = u64::from(h) * 3600 + u64::from(m) * 60;
+    Duration::from_secs(86_400u64.saturating_sub(uplynulo) + 60)
+}
+
+impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
+    /// **H212:** smie teraz krok výťahu verejných zoznamov? Prepínač zapnutý, čas zo siete, dnes ešte nebol (alebo
+    /// beží), nehrá film, krabička nie je teplá, uplynulo tempo či odklad, detail nie je otvorený a od posledného
+    /// príkazu relácie aj klávesu ubehol pokoj [`crate::s3_verejne::POKOJ`]. `Err(None)` = nebudiť, `Err(Some(d))` =
+    /// znova o `d` (`teplo` = čaká pre teplo).
+    fn podmienky_vytahu(&self) -> Result<orchidea_lokalizacia::kalendar::Den, (Option<Duration>, bool)> {
+        use crate::s3_verejne as sv;
+        if !self.verejne_zapnute {
+            return Err((None, false));
+        }
+        let Some(dnes) = (self.verejne_dnes)() else { return Err((Some(sv::BEZ_CASU_ZNOVA), false)) };
+        if self.verejne.nacitane && !self.verejne.treba(dnes) {
+            return Err((Some(if cfg!(test) { sv::BEZ_CASU_ZNOVA } else { do_polnoci() }), false));
+        }
+        if self.film.is_some() || (self.hra_film)() {
+            return Err((Some(sv::ZNOVA_O), false));
+        }
+        if (self.teplo)() {
+            return Err((Some(sv::ZNOVA_O), true));
+        }
+        let teraz = Instant::now();
+        if let Some(t) = self.verejne_dalsi.filter(|&t| teraz < t) {
+            return Err((Some(t - teraz), false));
+        }
+        if (self.detail_otvoreny)() {
+            return Err((Some(sv::POKOJ), false));
+        }
+        let od_prikazu = self
+            .posledny_prikaz
+            .into_iter()
+            .chain(self.nahodne.prikaz_hotovy)
+            .max()
+            .map(|t| teraz.saturating_duration_since(t));
+        let pokoj = match (od_prikazu, (self.pokoj_klaves)()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        match pokoj {
+            Some(p) if p < sv::POKOJ => Err((Some(sv::POKOJ - p), false)),
+            _ => Ok(dnes),
+        }
+    }
+
+    /// **H212:** o koľko zobudiť čakajúce vlákno na krok výťahu (`None` = nebudiť).
+    fn budenie_vytahu(&self) -> Option<Duration> {
+        match self.podmienky_vytahu() {
+            Ok(_) => Some(Duration::from_millis(50)),
+            Err((d, _)) => d,
+        }
+    }
+
+    /// **H212:** jeden krok výťahu verejných zoznamov (najviac jedna žiadosť na server), len keď to dovolia
+    /// [`Self::podmienky_vytahu`]; `true` = krok bol. Pamäť z karty pri prvom kroku; po konci balík do `/run` pre
+    /// proces 1 a pamäť označení na kartu. Do záznamu len počty.
+    fn vytah_na_pozadi(&mut self) -> bool {
+        use crate::s3_verejne as sv;
+        let dnes = match self.podmienky_vytahu() {
+            Ok(d) => {
+                self.verejne_v_teple = false;
+                d
+            }
+            Err((_, teplo)) => {
+                if teplo && !self.verejne_v_teple {
+                    self.verejne_v_teple = true;
+                    (self.posli)(SpravaS3::Zaznam(
+                        "S3: verejné zoznamy – výťah čaká, krabička je teplá".into(),
+                    ));
+                }
+                return false;
+            }
+        };
+        if !self.verejne.nacitane {
+            let b = self
+                .m
+                .otvor_pamat()
+                .and_then(|o| citaj_slot_najviac(o.priecinok(), sv::SLOT, sv::NAJVIAC_BAJTOV_SLOTU));
+            let t = b.ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
+            self.verejne.nacitaj(t.as_deref());
+            if !self.verejne.treba(dnes) {
+                return false;
+            }
+        }
+        let pravidla = (self.verejne_pravidla)();
+        if self.klient().is_none() {
+            // S3 nenastavené alebo klient nejde – znova o 10 min (bez riadku)
+            self.verejne_dalsi = Some(Instant::now() + sv::BEZ_CASU_ZNOVA);
+            return false;
+        }
+        let Some(k) = self.klient.as_mut() else { return false };
+        let po = self.verejne.krok(k, &pravidla.pravidla, dnes);
+        self.verejne_dalsi = Some(Instant::now() + self.verejne.odklad.unwrap_or(sv::TEMPO));
+        for r in po.riadky {
+            (self.posli)(SpravaS3::Zaznam(r));
+        }
+        if let Some(b) = po.balik {
+            let r = sv::zapis_balik(&self.verejne_priecinok, &b);
+            (self.posli)(SpravaS3::Zaznam(match r {
+                Ok(()) => format!("S3: verejné zoznamy – balík pre zberač pripravený ({})", b.popis()),
+                Err(e) => format!("S3: verejné zoznamy – balík sa nedá odovzdať procesu 1 ({:?})", e.kind()),
+            }));
+        }
+        if let Some(t) = po.pamat {
+            let r = self.m.otvor_pamat().and_then(|o| {
+                zapis_slot_najviac(o.priecinok(), sv::SLOT, t.as_bytes(), sv::NAJVIAC_BAJTOV_SLOTU)
+            });
+            if let Err(e) = r {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: verejné zoznamy – pamäť označení sa neuložila ({:?})",
+                    e.kind()
+                )));
+            }
+        }
+        true
+    }
+}
+
+// --------------------------------------------------------------- H214: párovanie verejných zoznamov s knižnicou
+
+/// **H214:** server S3 pre párovanie verejných zoznamov – klient vlákna; chyba = druh, 404 = „nenájdené“.
+impl crate::s3_parovanie::ZdrojKniznice for lyra_s3::Klient {
+    fn strana(
+        &mut self,
+        f: &lyra_s3::FilterPoloziek,
+    ) -> Result<(lyra_s3::StranaPoloziek, Vec<lyra_s3::Oznacenia>), crate::s3_verejne::ChybaZdroja> {
+        self.polozky_s_oznaceniami(f).map(|(s, o, _)| (s, o)).map_err(|e| chyba_vytahu(&e))
+    }
+    fn detail(
+        &mut self,
+        id: &str,
+    ) -> Result<(lyra_s3::SuhrnPolozky, lyra_s3::Oznacenia), crate::s3_verejne::ChybaZdroja> {
+        self.oznacenia_polozky(id).map(|(s, o, _)| (s, o)).map_err(|e| chyba_vytahu(&e))
+    }
+}
+
+/// **H214:** najviac titulov verejného zoznamu, ktorých súhrn sa na žiadosť obrazovky dopýta (po reštarte procesu
+/// je z karty len id).
+const NAJVIAC_DOPLNENYCH_SUHRNOV: usize = 120;
+
+impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
+    /// **H214:** pamäť párovania z karty (raz za proces).
+    fn nacitaj_parovanie(&mut self) {
+        use crate::s3_parovanie as sp;
+        if self.parovanie.nacitane {
+            return;
+        }
+        let b = self
+            .m
+            .otvor_pamat()
+            .and_then(|o| citaj_slot_najviac(o.priecinok(), sp::SLOT, sp::NAJVIAC_BAJTOV_SLOTU));
+        let t = b.ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
+        self.parovanie.nacitaj(t.as_deref());
+    }
+
+    /// **H214:** zoznamy na spárovanie dnes (voľby z karty, inak predvolené).
+    fn ciele_parovania(
+        &self,
+        dnes: Option<orchidea_lokalizacia::kalendar::Den>,
+    ) -> Vec<orchidea_tv::s3::tematicke::VerejnyZoznam> {
+        (self.parovanie_ciele)(dnes, &self.parovanie_volby.clone().unwrap_or_default())
+    }
+
+    /// **H214:** smie teraz krok párovania? Zapnuté, čas zo siete, zoznamy v období s titulmi, dnes ešte nebolo (alebo
+    /// beží), nehrá film, krabička nie je teplá, uplynulo tempo či odklad, a pokoj od posledného príkazu relácie aj
+    /// klávesu – strany knižnice [`crate::s3_parovanie::POKOJ_KNIZNICE`], detaily [`crate::s3_verejne::POKOJ`] (a nie
+    /// je otvorený detail). `Err(None)` = nebudiť, `Err(Some(d))` = znova o `d` (`teplo` = čaká pre teplo).
+    #[allow(clippy::type_complexity)]
+    fn podmienky_parovania(
+        &self,
+    ) -> Result<
+        (orchidea_lokalizacia::kalendar::Den, Vec<orchidea_tv::s3::tematicke::VerejnyZoznam>),
+        (Option<Duration>, bool),
+    > {
+        use crate::s3_parovanie as sp;
+        use crate::s3_verejne as sv;
+        if !self.parovanie_zapnute {
+            return Err((None, false));
+        }
+        let Some(dnes) = (self.verejne_dnes)() else { return Err((Some(sv::BEZ_CASU_ZNOVA), false)) };
+        let ciele = self.ciele_parovania(Some(dnes));
+        if ciele.is_empty() && !self.parovanie.bezi() {
+            // nič v období (alebo blok vypnutý) – zobudí sa o polnoci (nový deň, nové obdobie)
+            return Err((Some(if cfg!(test) { sv::BEZ_CASU_ZNOVA } else { do_polnoci() }), false));
+        }
+        if self.parovanie.nacitane && !self.parovanie.treba(dnes, sp::kluc_cielov(&ciele)) {
+            return Err((Some(if cfg!(test) { sv::BEZ_CASU_ZNOVA } else { do_polnoci() }), false));
+        }
+        if self.film.is_some() || (self.hra_film)() {
+            return Err((Some(sv::ZNOVA_O), false));
+        }
+        if (self.teplo)() {
+            return Err((Some(sv::ZNOVA_O), true));
+        }
+        let teraz = Instant::now();
+        if let Some(t) = self.parovanie_dalsi.filter(|&t| teraz < t) {
+            return Err((Some(t - teraz), false));
+        }
+        let detaily = self.parovanie.pri_detailoch();
+        if detaily && (self.detail_otvoreny)() {
+            return Err((Some(sv::POKOJ), false));
+        }
+        let od_prikazu = self
+            .posledny_prikaz
+            .into_iter()
+            .chain(self.nahodne.prikaz_hotovy)
+            .max()
+            .map(|t| teraz.saturating_duration_since(t));
+        let pokoj = match (od_prikazu, (self.pokoj_klaves)()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let treba = if detaily { sv::POKOJ } else { sp::POKOJ_KNIZNICE };
+        match pokoj {
+            Some(p) if p < treba => Err((Some(treba - p), false)),
+            _ => Ok((dnes, ciele)),
+        }
+    }
+
+    /// **H214:** o koľko zobudiť čakajúce vlákno na krok párovania (`None` = nebudiť).
+    fn budenie_parovania(&self) -> Option<Duration> {
+        match self.podmienky_parovania() {
+            Ok(_) => Some(Duration::from_millis(50)),
+            Err((d, _)) => d,
+        }
+    }
+
+    /// **H214:** jeden krok párovania verejných zoznamov s knižnicou (najviac jedna žiadosť na server), len keď to
+    /// dovolia [`Self::podmienky_parovania`]; `true` = krok bol. Pamäť z karty pri prvom kroku; po konci výsledok
+    /// relácii a pamäť na kartu. Do záznamu len počty.
+    fn parovanie_na_pozadi(&mut self) -> bool {
+        use crate::s3_parovanie as sp;
+        let (dnes, ciele) = match self.podmienky_parovania() {
+            Ok(d) => {
+                self.parovanie_v_teple = false;
+                d
+            }
+            Err((_, teplo)) => {
+                if teplo && !self.parovanie_v_teple {
+                    self.parovanie_v_teple = true;
+                    (self.posli)(SpravaS3::Zaznam(
+                        "S3: verejné zoznamy – párovanie s knižnicou čaká, krabička je teplá".into(),
+                    ));
+                }
+                return false;
+            }
+        };
+        if !self.parovanie.nacitane {
+            self.nacitaj_parovanie();
+            if !self.parovanie.treba(dnes, sp::kluc_cielov(&ciele)) {
+                if let Some(s) = self.parovanie.vysledok().cloned() {
+                    (self.posli)(SpravaS3::VerejneSparovane(s));
+                }
+                return false;
+            }
+        }
+        if self.klient().is_none() {
+            // S3 nenastavené alebo klient nejde – znova o 10 min (bez riadku)
+            self.parovanie_dalsi = Some(Instant::now() + crate::s3_verejne::BEZ_CASU_ZNOVA);
+            return false;
+        }
+        let Some(k) = self.klient.as_mut() else { return false };
+        let po = self.parovanie.krok(k, &ciele, dnes);
+        self.parovanie_dalsi = Some(Instant::now() + self.parovanie.odklad.unwrap_or(sp::TEMPO));
+        for r in po.riadky {
+            (self.posli)(SpravaS3::Zaznam(r));
+        }
+        if let Some(v) = po.vysledok {
+            (self.posli)(SpravaS3::VerejneSparovane(v));
+        }
+        if let Some(t) = po.pamat {
+            let r = self.m.otvor_pamat().and_then(|o| {
+                zapis_slot_najviac(o.priecinok(), sp::SLOT, t.as_bytes(), sp::NAJVIAC_BAJTOV_SLOTU)
+            });
+            if let Err(e) = r {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: verejné zoznamy – pamäť párovania sa neuložila ({:?})",
+                    e.kind()
+                )));
+            }
+        }
+        true
+    }
+
+    /// **H214:** tituly verejného zoznamu `meno` z knižnice tejto krabičky (výsledok párovania, v poradí zoznamu):
+    /// súhrny z dnešného párovania; chýbajúce (po reštarte procesu je z karty len id) z detailu – najviac
+    /// [`NAJVIAC_DOPLNENYCH_SUHRNOV`]. Do záznamu len počty.
+    fn tituly_verejneho(&mut self, zoznam: &str, meno: &str, f: Box<lyra_s3::FilterPoloziek>) {
+        self.nacitaj_parovanie();
+        let ids: Vec<String> = self
+            .parovanie
+            .vysledok()
+            .and_then(|v| v.polozky(meno))
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
+        let mut polozky = Vec::new();
+        let (mut doplnenych, mut chyb, mut vzdane) = (0, 0, false);
+        for id in &ids {
+            if let Some(p) = self.parovanie.suhrn(id) {
+                polozky.push(p.clone());
+                continue;
+            }
+            if vzdane || doplnenych + chyb >= NAJVIAC_DOPLNENYCH_SUHRNOV {
+                continue;
+            }
+            match self.klient().map(|k| k.oznacenia_polozky(id)) {
+                Some(Ok((p, _, _))) => {
+                    doplnenych += 1;
+                    self.parovanie.pridaj_suhrn(p.clone());
+                    polozky.push(p);
+                }
+                // položka zo servera zmizla – ďalšia
+                Some(Err(e)) if e.stav() == Some(404) => chyb += 1,
+                // H218: sieť, server či klient – ďalšie sa nepýtajú (pri nedostupnom serveri by vlákno S3 čakalo
+                // na každú zvlášť – až 120 × čakanie na spojenie)
+                _ => {
+                    chyb += 1;
+                    vzdane = true;
+                }
+            }
+        }
+        (self.posli)(SpravaS3::Zaznam(format!(
+            "S3: verejný zoznam – v knižnici {}, na obrazovke {} (doplnené z detailu {doplnenych}, chyby {chyb})",
+            ids.len(),
+            polozky.len()
+        )));
+        let u = orchidea_tv::s3::UdalostKniznice::Strana(
+            f,
+            Box::new(lyra_s3::StranaPoloziek { polozky, dalsi_kurzor: None }),
+        );
+        (self.posli)(SpravaS3::TitulyZoznamu { zoznam: zoznam.to_string(), udalost: u });
+    }
+}
+
 /// Uloží nastavenie knižnice (text obrazovky C – zoradenie a filtre) do priečinka S3 na karte (od H76
 /// `ORCHIDEA/NASTAVENIA/S3/`) slot `KNIZNICA` (dva sloty + CRC ako ostatné nastavenia).
 pub fn uloz_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M, t: &str) -> io::Result<()> {
@@ -4691,7 +5071,7 @@ fn druh_chyby_sledovania(e: &lyra_pozrete::Chyba) -> String {
 }
 
 /// Kľúč názvu na spárovanie: malé písmená bez diakritiky, len písmená a číslice oddelené jednou medzerou.
-fn kluc_nazvu(t: &str) -> String {
+pub(crate) fn kluc_nazvu(t: &str) -> String {
     let t = lyra_iptv::bez_diakritiky(t);
     let mut v = String::with_capacity(t.len());
     for slovo in t.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()) {
@@ -5132,6 +5512,10 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                         Some(p) => (p, true),
                         // H172: zásobník Náhodného výberu na pozadí – po strane, keď nič iné nečaká a nehrá film
                         None if v.zber_na_pozadi() => continue,
+                        // H212: výťah verejných tematických zoznamov – krok v pokoji, raz za deň
+                        None if v.vytah_na_pozadi() => continue,
+                        // H214: párovanie verejných tematických zoznamov s knižnicou – krok v pokoji, raz za deň
+                        None if v.parovanie_na_pozadi() => continue,
                         // H117: kým je S3 činné, vlákno sa zobudí pri 80 % platnosti tokenu a obnoví ho vopred
                         None => match v.cakaj_na_prikaz(&rx) {
                             Some(p) => (p, false),
@@ -5299,6 +5683,30 @@ struct VlaknoS3<M> {
     predohrev_naprazdno: Option<Instant>,
     /// **H117:** posledný príkaz relácie (okno, v ktorom vlákno budí obnovu tokenu – [`AKTIVITA_TOKENU`])
     posledny_prikaz: Option<Instant>,
+    /// **H212:** výťah verejných tematických zoznamov (krabička vlastníka – [`crate::s3_verejne`]): prepínač
+    /// `vytah_verejnych_zoznamov` (raz pri štarte vlákna; v skúškach vypnutý), stav, ďalší krok najskôr vtedy
+    /// (tempo, odklad po chybe), miestny deň (v skúškach pevný), priečinok balíka pre proces 1
+    verejne_zapnute: bool,
+    verejne: crate::s3_verejne::VytahVerejnych,
+    verejne_dalsi: Option<Instant>,
+    verejne_dnes: fn() -> Option<orchidea_lokalizacia::kalendar::Den>,
+    /// H212: pravidlá tematických zoznamov (v prevádzke zo zberača, v skúškach zabudované)
+    verejne_pravidla: fn() -> orchidea_tv::s3::tematicke::Pravidla,
+    verejne_priecinok: PathBuf,
+    /// H212: výťah čaká pre teplo – riadok do záznamu raz, kým krabička nevychladne
+    verejne_v_teple: bool,
+    /// **H214:** párovanie verejných tematických zoznamov s knižnicou ([`crate::s3_parovanie`]): zapnuté (v skúškach
+    /// nie), stav, ďalší krok najskôr vtedy (tempo, odklad po chybe), voľby tematických zoznamov (z karty),
+    /// zoznamy v období (v skúškach iné), čaká pre teplo
+    parovanie_zapnute: bool,
+    parovanie: crate::s3_parovanie::Parovanie,
+    parovanie_dalsi: Option<Instant>,
+    parovanie_volby: Option<orchidea_tv::s3::tematicke::VolbyTematickych>,
+    parovanie_ciele: fn(
+        Option<orchidea_lokalizacia::kalendar::Den>,
+        &orchidea_tv::s3::tematicke::VolbyTematickych,
+    ) -> Vec<orchidea_tv::s3::tematicke::VerejnyZoznam>,
+    parovanie_v_teple: bool,
     /// H117: obnova tokenu vopred zlyhala – ďalší pokus najskôr vtedy
     obnova_tokenu_neskor: Option<Instant>,
     /// **H117:** hlásenia priebehu, ktoré neprešli pre sieť – znova po odstupe ([`OdlozenePriebehy`])
@@ -5426,6 +5834,23 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             generacia_adresy: 0,
             predohrev_naprazdno: None,
             posledny_prikaz: None,
+            verejne_zapnute: !cfg!(test) && crate::tv_obrazovka::vytah_verejnych_zapnuty(),
+            verejne: Default::default(),
+            verejne_dalsi: None,
+            verejne_dnes: crate::s3_tematicke::dnes,
+            verejne_pravidla: if cfg!(test) {
+                || orchidea_tv::s3::tematicke::Pravidla::z_suboru(None)
+            } else {
+                crate::s3_tematicke::pravidla_pre_vytah
+            },
+            verejne_priecinok: PathBuf::from(crate::s3_verejne::PRIECINOK_BALIKA),
+            verejne_v_teple: false,
+            parovanie_zapnute: !cfg!(test),
+            parovanie: Default::default(),
+            parovanie_dalsi: None,
+            parovanie_volby: None,
+            parovanie_ciele: crate::s3_tematicke::ciele,
+            parovanie_v_teple: false,
             obnova_tokenu_neskor: None,
             odlozene_priebehy: OdlozenePriebehy::default(),
             nastavenie_kniznice: None,
@@ -6071,6 +6496,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if zoznam.starts_with(PREDPONA_ZOZNAMU_SERVERA) {
             return self.tituly_zoznamu_servera(zoznam, f);
         }
+        // H214: verejný tematický zoznam – tituly z knižnice tejto krabičky (párovanie)
+        if let Some(meno) = zoznam.strip_prefix(orchidea_tv::s3::tematicke::PREDPONA_ID) {
+            return self.tituly_verejneho(zoznam, meno, f);
+        }
         let verzia = self.verzie_zoznamov.get(zoznam).cloned();
         let v_pamati = self
             .pamat_zoznamov
@@ -6288,8 +6717,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let token = budenie_tokenu(do_obnovy, self.obnova_tokenu_neskor, teraz);
             // odložené hlásenia priebehu (sieť) – na ich termín
             let priebeh = self.odlozene_priebehy.najblizsi(teraz);
-            // H181 D1: krok zberu Náhodného výberu na pozadí – po pokoji, odklade alebo vychladnutí
-            let zber = self.budenie_zberu();
+            // H181 D1: krok zberu Náhodného výberu na pozadí – po pokoji, odklade alebo vychladnutí; H212: aj krok
+            // výťahu verejných zoznamov (najviac jedno budenie za deň, keď je hotový)
+            // H214: aj krok párovania verejných zoznamov s knižnicou
+            let zber = [self.budenie_zberu(), self.budenie_vytahu(), self.budenie_parovania()]
+                .into_iter()
+                .flatten()
+                .min();
             let cakaj = match [token, priebeh, zber].into_iter().flatten().min() {
                 Some(d) => d,
                 None => return rx.recv().ok(),
@@ -6438,6 +6872,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             self.zabudni_domov(false);
             // H200 (nález H204 D2): zásobníky a konto šablón patria starému serveru
             self.nahodne.zabudni_zasobniky();
+            self.verejne.zabudni();
+            self.parovanie.zabudni();
             if zabudni(&self.m).is_err() {
                 return self.chyba("adresa", "karta");
             }
@@ -6494,6 +6930,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             self.overenie_od = None;
             // H181 d15: nové párovanie – zásobníky Náhodného výberu patria starému
             self.nahodne.zabudni_zasobniky();
+            self.verejne.zabudni();
+            self.parovanie.zabudni();
         }
         // bez klienta (domov v pamäti z karty – predohrev): adresa domova nie je známa – pamäť sa načíta znova
         if zmenena
@@ -6513,6 +6951,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             self.zoznamy_v_pamati = None;
             // H181 d15: id titulov a kurzory zásobníkov patria starému serveru
             self.nahodne.zabudni_zasobniky();
+            self.verejne.zabudni();
+            self.parovanie.zabudni();
             self.oblubene_servera = None;
             (self.posli)(SpravaS3::Zaznam(format!(
                 "S3: adresa servera zmenená mimo S3 (telefón, PC alebo Nastavenia){} – pamäť domova S3 zahodená, \
@@ -6789,6 +7229,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     self.zabudni_domov(true);
                     // H200 (nález H204 D2): nové párovanie môže byť iný používateľ – konto šablón znova
                     self.nahodne.zabudni_zasobniky();
+                    self.verejne.zabudni();
+                    self.parovanie.zabudni();
                     if !predohrev {
                         self.chyba("domov", druh);
                     }
@@ -7046,6 +7488,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 self.zabudni_domov(true);
                 // H181 d15: zásobníky Náhodného výberu patria odhlásenému (nové párovanie môže byť iný používateľ)
                 self.nahodne.zabudni_zasobniky();
+                self.verejne.zabudni();
+                self.parovanie.zabudni();
                 self.oblubene_servera = None;
                 (self.posli)(SpravaS3::Zaznam("S3: odhlásené – adresa servera ostáva".into()));
                 self.stav();
@@ -7130,7 +7574,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             PrikazS3::NahodneVopred(filtre) => self.nahodne_vopred(&filtre),
             // H172 (bod 7): nový zoznam na serveri (nie je idempotentný – po chybe sa neopakuje); Moje zoznamy znova
             // H200 (nález H204 D1): nenačítané (konto nezistené, karta nečitateľná) ≠ žiadne šablóny
-            // H206: voľby tematických zoznamov (karta) a kraj z počasia – raz po štarte procesu
+            // H206: voľby tematických zoznamov (karta) – raz po štarte procesu; H214: aj párovanie z karty
             PrikazS3::TematickeVolby => {
                 let volby = match self.m.otvor().and_then(|o| crate::s3_tematicke::citaj_volby(o.priecinok()))
                 {
@@ -7143,10 +7587,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                         Default::default()
                     }
                 };
-                let kraj = crate::s3_tematicke::Kraj(crate::s3_tematicke::kraj_z_pocasia());
-                (self.posli)(SpravaS3::TematickeVolby { volby, kraj });
+                self.parovanie_volby = Some(volby.clone());
+                (self.posli)(SpravaS3::TematickeVolby { volby });
+                self.nacitaj_parovanie();
+                if let Some(s) = self.parovanie.vysledok().cloned() {
+                    (self.posli)(SpravaS3::VerejneSparovane(s));
+                }
             }
             PrikazS3::UlozTematicke(v) => {
+                self.parovanie_volby = Some(v.clone());
                 let r = self.m.otvor().and_then(|o| crate::s3_tematicke::zapis_volby(o.priecinok(), &v));
                 (self.posli)(SpravaS3::Zaznam(match r {
                     Ok(()) => format!("S3: tematické zoznamy – voľby uložené ({v:?})"),
@@ -7422,6 +7871,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 self.zabudni_domov(false);
                 // H181 d15: zásobníky Náhodného výberu patria zabudnutému serveru
                 self.nahodne.zabudni_zasobniky();
+                self.verejne.zabudni();
+                self.parovanie.zabudni();
                 self.oblubene_servera = None;
                 if zabudni(&self.m).is_err() {
                     self.chyba("zabudni", "karta");
@@ -10444,7 +10895,7 @@ impl RelaciaS3 {
     /// Položka panela pre otvorenú obrazovku.
     fn aktivna_polozka(&self) -> orchidea_tv::s3::PolozkaNavigacie {
         use orchidea_tv::s3::{PolozkaNavigacie as P, Zalozka};
-        // H206: tituly tematického zoznamu (z menu alebo z Moje zoznamy – ten istý zoznam)
+        // H206: tituly tematického zoznamu (H214: verejný zoznam `verejny:<MENO>`)
         if let ObrazovkaS3::Kniznica(k) = &self.obrazovka
             && let Some(i) = k.zoznam().and_then(|z| self.tematicke.index(z))
         {
@@ -10491,30 +10942,11 @@ impl RelaciaS3 {
         self.menu.nastav_aktivnu(a);
     }
 
-    /// **H206:** pri otvorení S3 – voľby tematických zoznamov z karty (raz po štarte procesu) a Moje zoznamy, keď ich
-    /// pamäť neplatí (platné sa použijú hneď).
+    /// **H206:** pri otvorení S3 – voľby tematických zoznamov z karty (raz po štarte procesu; vlákno pošle aj
+    /// párovanie verejných zoznamov z karty – H214). Moje zoznamy sa už nepýtajú (blok má len verejné zoznamy).
     fn ziadaj_tematicke(&mut self, v: &mut VysledokS3) {
         if self.tematicke.treba_volby() {
             v.prikazy.push(PrikazS3::TematickeVolby);
-        }
-        if !self.tematicke.obnovuje_zoznamy() {
-            return;
-        }
-        match self.pamat_kniznic.zoznamy() {
-            Some((_, z)) => self.tematicke_zo_zoznamov(&z, v),
-            None if !v.prikazy.contains(&PrikazS3::Zoznamy) => v.prikazy.push(PrikazS3::Zoznamy),
-            None => {}
-        }
-    }
-
-    /// **H206:** mená Moje zoznamy → tematické zoznamy (zmena bloku = nové menu).
-    fn tematicke_zo_zoznamov(&mut self, z: &[orchidea_tv::s3::ZoznamTitulov], v: &mut VysledokS3) {
-        let z = z
-            .iter()
-            .map(|x| orchidea_tv::s3::tematicke::ZoznamNaVyber { id: x.id.clone(), meno: x.meno.clone() })
-            .collect();
-        if self.tematicke.nastav_zoznamy(z) {
-            self.prestav_menu(v);
         }
     }
 
@@ -10545,7 +10977,7 @@ impl RelaciaS3 {
 
     fn otvor_panel(&mut self, v: &mut VysledokS3) {
         v.zaznam.push("S3: ľavé menu".into());
-        // H206: nový deň či nové pravidlá zo zberača – blok tematických zoznamov (bez časovača: pri otvorení menu)
+        // H206: nový deň – blok tematických zoznamov (bez časovača: pri otvorení menu)
         if self.tematicke.prepocitaj() {
             self.prestav_menu(v);
         }
@@ -10625,7 +11057,8 @@ impl RelaciaS3 {
             // H172 (vlastník 9. 12., body 3a–c): Náhodný výber je obrazovka (nie akcia ani panel nad Filmami) –
             // posledné návrhy tých istých filtrov, inak nové; druh je filter (Všetko / Film / Seriál), nie obrazovka
             P::NahodnyVyber => self.otvor_nahodny(v),
-            // H206: tematický zoznam – tituly zoznamu z Moje zoznamy (rovnaká mriežka ako tituly zoznamu)
+            // H206: tematický zoznam – H214: tituly verejného zoznamu z knižnice tejto krabičky (vlákno, rovnaká
+            // mriežka ako tituly zoznamu)
             P::Tematicky(i) => {
                 let Some(a) = self.tematicke.aktivne().get(usize::from(i)).cloned() else { return };
                 self.hladanie = None;
@@ -10993,10 +11426,6 @@ impl RelaciaS3 {
                     orchidea_tv::s3::UdalostZoznamov::Chyba => self.pamat_kniznic.zabudni_zoznamy(),
                     _ => {}
                 }
-                // H206: tematické zoznamy podľa mien v Moje zoznamy
-                if let orchidea_tv::s3::UdalostZoznamov::Zoznamy(z) = &u {
-                    self.tematicke_zo_zoznamov(z, &mut v);
-                }
                 if let ObrazovkaS3::Zoznamy(z) = &mut self.obrazovka {
                     let o = z.udalost(u);
                     self.odozva_zoznamov(o, &mut v);
@@ -11203,14 +11632,20 @@ impl RelaciaS3 {
                     self.akcia(a, &mut v);
                 }
             }
-            // H206: voľby tematických zoznamov z karty a kraj z počasia
-            SpravaS3::TematickeVolby { volby, kraj } => {
-                if self.tematicke.nastav_volby(volby, kraj.0) {
+            // H206: voľby tematických zoznamov z karty
+            SpravaS3::TematickeVolby { volby } => {
+                if self.tematicke.nastav_volby(volby) {
+                    self.prestav_menu(&mut v);
+                }
+            }
+            // H214: párovanie verejných tematických zoznamov s knižnicou – blok v menu podľa neho
+            SpravaS3::VerejneSparovane(s) => {
+                if self.tematicke.nastav_sparovane(s) {
                     self.prestav_menu(&mut v);
                 }
             }
             SpravaS3::Nastavenia(mut u) => {
-                // H206: tematické zoznamy (pravidlá, voľby, Moje zoznamy) dopĺňa relácia; nový deň či pravidlá = aj
+                // H206: tematické zoznamy (H214: verejné zoznamy, párovanie, voľby) dopĺňa relácia; nový deň = aj
                 // nové menu (položky Tematicky(i) musia sedieť s blokom)
                 if self.tematicke.prepocitaj() {
                     self.prestav_menu(&mut v);
@@ -21401,6 +21836,297 @@ mod skusky {
         })
     }
 
+    /// Skúšobný server S3 pre výťah verejných zoznamov (H212): Moje zoznamy, tituly zoznamu „Zima“ (súhrn bez
+    /// označení pri jednom titule), detail s `tmdb_id` a `imdb_id` ako na 02. Mená vymyslené alebo verejne známe.
+    #[derive(Clone)]
+    struct ServerH212 {
+        log: ZaznamH181,
+    }
+
+    impl lyra_s3::Prenos for ServerH212 {
+        fn posli(
+            &mut self,
+            _: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            _: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            self.log.lock().unwrap().push((Instant::now(), url.cesta.clone()));
+            let telo = match url.cesta.as_str() {
+                "/api/v1/me/lists" => {
+                    r#"[{"id":"f1","kind":"favorites","own":true},{"id":"z1","kind":"custom","name":"Zima","own":true},
+                        {"id":"a1","kind":"custom","name":"Akčné","own":true}]"#
+                }
+                "/api/v1/lists/z1" => {
+                    r#"{"list":{"id":"z1","kind":"custom","name":"Zima","own":true},"items":[
+                        {"id":"m1","kind":"movie","title":"Sám doma","year":1990,"tmdb_id":771,"imdb_id":"tt0099785"},
+                        {"id":"s1","kind":"series","title":"Vymyslený seriál","year":2011},
+                        {"id":"e1","kind":"episode","title":"Diel"}]}"#
+                }
+                "/api/v1/items/s1" => {
+                    r#"{"id":"s1","kind":"series","title":"Vymyslený seriál","year":2011,"tmdb_id":1399,
+                        "imdb_id":"tt0944947","external_ids":[{"source":"tmdb","id":"1399"}]}"#
+                }
+                _ => "{}",
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav: 200,
+                    dovod: "OK".into(),
+                    polia: vec![("content-type".into(), "application/json".into())],
+                },
+                telo: Box::new(io::Cursor::new(telo.as_bytes().to_vec())),
+            })
+        }
+    }
+
+    fn vlakno_h212(m: Priecinok, log: &ZaznamH181, spravy: &SpravyH181) -> VlaknoS3<Priecinok> {
+        let (l, s2) = (log.clone(), spravy.clone());
+        let vytvor: VytvorKlienta = Box::new(move |a, _, ulozenie| {
+            lyra_s3::Klient::novy(a, Box::new(ServerH212 { log: l.clone() }), ulozenie)
+        });
+        VlaknoS3::novy(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            Box::new(move |s| s2.lock().unwrap().push(s)),
+            std::sync::Arc::new(|_: &str, _| {}),
+            std::sync::Arc::new(|_| {}),
+            Box::new(|| None),
+            PamatDomovaS3::default(),
+            PORADIE_JAZYKOV,
+            crate::s3_pamat::PamatKniznicS3::default(),
+        )
+    }
+
+    /// **H212:** výťah verejných zoznamov vo vlákne – vypnutý (predvolené) nič a nebudí; v teple čaká (riadok raz),
+    /// bez pokoja čaká; potom zoznamy → tituly → detail chýbajúceho, balík v `/run` (formát súboru), riadky bez mien
+    /// (aj riadok s poliami označení); pamäť na karte – nové vlákno v ten istý deň nič nepýta.
+    #[test]
+    fn h212_vytah_verejnych_vo_vlakne() {
+        let (m, d) = sparuj_h181("h212-vytah");
+        let (log, spravy): (ZaznamH181, SpravyH181) = Default::default();
+        let mut v = vlakno_h212(m.clone(), &log, &spravy);
+        assert!(!v.vytah_na_pozadi());
+        assert_eq!(v.budenie_vytahu(), None, "vypnutý – nebudí");
+        v.verejne_zapnute = true;
+        v.verejne_dnes = || Some(orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 11));
+        v.verejne_priecinok = d.join("run");
+        v.teplo = || true;
+        assert!(!v.vytah_na_pozadi() && !v.vytah_na_pozadi());
+        assert_eq!(zaznamy_h181(&spravy).iter().filter(|z| z.contains("teplá")).count(), 1);
+        v.teplo = || false;
+        v.posledny_prikaz = Some(Instant::now());
+        assert!(!v.vytah_na_pozadi());
+        assert!(v.budenie_vytahu().unwrap() > Duration::from_secs(100), "pokoj 2 min");
+        v.posledny_prikaz = None;
+        let mut krokov = 0;
+        while krokov < 20 {
+            // tempo 2 s – v skúške hneď
+            v.verejne_dalsi = None;
+            if !v.vytah_na_pozadi() {
+                break;
+            }
+            krokov += 1;
+        }
+        let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| x.1.clone()).collect();
+        assert_eq!(cesty, ["/api/v1/me/lists", "/api/v1/lists/z1", "/api/v1/items/s1"], "{krokov}");
+        let b = sklenik_korene::verejne::Balik::z_bajtov(&fs::read(d.join("run").join("balik")).unwrap())
+            .unwrap();
+        assert_eq!(b.subory.len(), 1);
+        assert_eq!(b.subory[0].meno, "ZIMA");
+        assert_eq!(
+            b.subory[0].text,
+            "# Zima – odporúčania ORCHIDEA (výťah 11. 12. 2026, titulov 2, bez id 0)\r\n\
+             film | tmdb:771 | imdb:tt0099785 | Sám doma | 1990\r\n\
+             serial | tmdb:1399 | imdb:tt0944947 | Vymyslený seriál | 2011\r\n"
+        );
+        let z: Vec<String> = zaznamy_h181(&spravy).into_iter().filter(|z| z.contains("verejné")).collect();
+        assert!(z.iter().any(|r| r.contains("označenia zo servera: súhrn v zozname položiek 3: imdb_id 1, tmdb_id 1")), "{z:?}");
+        assert!(
+            z.iter().any(|r| r.contains("balík pre zberač pripravený (súborov 1, titulov 2, bez id 0)")),
+            "{z:?}"
+        );
+        for r in &z {
+            for zakazane in ["Zima", "ZIMA", "Sám", "Vymyslený", "771", "tt0"] {
+                assert!(!r.contains(zakazane), "{zakazane} v {r}");
+            }
+        }
+        // ten istý deň nič; nové vlákno (nový proces) – pamäť z karty, nič sa nepýta
+        assert!(!v.vytah_na_pozadi());
+        let mut v2 = vlakno_h212(m, &log, &spravy);
+        v2.verejne_zapnute = true;
+        v2.verejne_dnes = || Some(orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 11));
+        v2.verejne_priecinok = d.join("run");
+        assert!(!v2.vytah_na_pozadi());
+        assert_eq!(log.lock().unwrap().len(), 3, "nič navyše");
+        assert!(v2.budenie_vytahu().is_some(), "budí sa až o deň (v skúške o 10 min)");
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// Skúšobný server S3 pre párovanie verejných zoznamov (H214): knižnica filmov (súhrn bez označení, film pod
+    /// iným názvom), seriály prázdne, detail s `tmdb_id`. Tituly verejne známe.
+    #[derive(Clone)]
+    struct ServerH214 {
+        log: ZaznamH181,
+    }
+
+    impl lyra_s3::Prenos for ServerH214 {
+        fn posli(
+            &mut self,
+            _: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            _: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            self.log.lock().unwrap().push((Instant::now(), url.cesta.clone()));
+            let telo = match url.cesta.as_str() {
+                c if c.starts_with("/api/v1/items?") && c.contains("kind=movie") => {
+                    r#"{"items":[{"id":"m1","kind":"movie","title":"Home Alone","year":1990},
+                        {"id":"m2","kind":"movie","title":"Iný","year":1990}]}"#
+                }
+                c if c.starts_with("/api/v1/items?") => r#"{"items":[]}"#,
+                "/api/v1/items/m1" => {
+                    r#"{"id":"m1","kind":"movie","title":"Home Alone","year":1990,"tmdb_id":771}"#
+                }
+                "/api/v1/items/m2" => r#"{"id":"m2","kind":"movie","title":"Iný","year":1990,"tmdb_id":5}"#,
+                _ => "{}",
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav: 200,
+                    dovod: "OK".into(),
+                    polia: vec![("content-type".into(), "application/json".into())],
+                },
+                telo: Box::new(io::Cursor::new(telo.as_bytes().to_vec())),
+            })
+        }
+    }
+
+    /// Skúšobné verejné zoznamy vlákna: Zima s jedným filmom (TMDB 771, názov v inom jazyku ako na serveri).
+    fn ciele_h214(
+        den: Option<orchidea_lokalizacia::kalendar::Den>,
+        v: &orchidea_tv::s3::tematicke::VolbyTematickych,
+    ) -> Vec<orchidea_tv::s3::tematicke::VerejnyZoznam> {
+        orchidea_tv::s3::tematicke::verejne_z_textov("ZIMA | Zima | 1.12.–jar-1\n", |_| {
+            Some("film | tmdb:771 | imdb:- | Sám doma | 1990\n")
+        })
+        .zoznamy
+        .into_iter()
+        .filter(|z| orchidea_tv::s3::tematicke::v_obdobi(z, den, v))
+        .collect()
+    }
+
+    /// **H214:** párovanie verejných zoznamov vo vlákne – vypnuté nič a nebudí; bez zoznamov v období nič; v teple
+    /// čaká (riadok raz), bez pokoja čaká; potom strany knižnice → detaily (najprv… rok ±1) → výsledok relácii
+    /// (`VerejneSparovane`) a pamäť na kartu; tituly verejného zoznamu z pamäte (bez žiadosti); nové vlákno – výsledok
+    /// z karty pri voľbách, nič sa nepýta.
+    #[test]
+    fn h214_parovanie_verejnych_vo_vlakne() {
+        let (m, d) = sparuj_h181("h214-parovanie");
+        let (log, spravy): (ZaznamH181, SpravyH181) = Default::default();
+        let vlakno = |m: Priecinok| {
+            let (l, s2) = (log.clone(), spravy.clone());
+            let vytvor: VytvorKlienta = Box::new(move |a, _, ulozenie| {
+                lyra_s3::Klient::novy(a, Box::new(ServerH214 { log: l.clone() }), ulozenie)
+            });
+            let mut v = VlaknoS3::novy(
+                m,
+                Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+                vytvor,
+                Box::new(move |s| s2.lock().unwrap().push(s)),
+                std::sync::Arc::new(|_: &str, _| {}),
+                std::sync::Arc::new(|_| {}),
+                Box::new(|| None),
+                PamatDomovaS3::default(),
+                PORADIE_JAZYKOV,
+                crate::s3_pamat::PamatKniznicS3::default(),
+            );
+            v.verejne_dnes = || Some(orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 11));
+            v.parovanie_ciele = ciele_h214;
+            v
+        };
+        let mut v = vlakno(m.clone());
+        assert!(!v.parovanie_na_pozadi());
+        assert_eq!(v.budenie_parovania(), None, "vypnuté – nebudí");
+        v.parovanie_zapnute = true;
+        // blok vypnutý – nič na spárovanie, budí sa až o deň (v skúške o 10 min), žiadna žiadosť
+        v.parovanie_volby =
+            Some(orchidea_tv::s3::tematicke::VolbyTematickych { blok: false, vypnute: Vec::new() });
+        assert!(!v.parovanie_na_pozadi());
+        assert_eq!(v.budenie_parovania(), Some(crate::s3_verejne::BEZ_CASU_ZNOVA));
+        v.parovanie_volby = None;
+        v.teplo = || true;
+        assert!(!v.parovanie_na_pozadi() && !v.parovanie_na_pozadi());
+        assert_eq!(
+            zaznamy_h181(&spravy).iter().filter(|z| z.contains("párovanie s knižnicou čaká")).count(),
+            1
+        );
+        v.teplo = || false;
+        v.posledny_prikaz = Some(Instant::now());
+        assert!(!v.parovanie_na_pozadi());
+        assert!(v.budenie_parovania().unwrap() > Duration::from_secs(10), "pokoj 15 s");
+        v.posledny_prikaz = None;
+        let mut krokov = 0;
+        while krokov < 20 {
+            // tempo 1 s – v skúške hneď
+            v.parovanie_dalsi = None;
+            if !v.parovanie_na_pozadi() {
+                break;
+            }
+            krokov += 1;
+        }
+        let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| x.1.clone()).collect();
+        assert_eq!(cesty.len(), 4, "{cesty:?}");
+        assert!(cesty[0].contains("kind=movie") && cesty[1].contains("kind=series"), "{cesty:?}");
+        assert_eq!(
+            cesty[2..],
+            ["/api/v1/items/m1", "/api/v1/items/m2"],
+            "rok 1990 – obe položky bez označení"
+        );
+        let sprava = spravy.lock().unwrap().iter().rev().find_map(|s| match s {
+            SpravaS3::VerejneSparovane(x) => Some(x.clone()),
+            _ => None,
+        });
+        let sparovane = sprava.expect("výsledok relácii");
+        assert_eq!(sparovane.polozky("ZIMA").unwrap(), ["m1"], "TMDB z detailu, nie názov");
+        let z: Vec<String> = zaznamy_h181(&spravy).into_iter().filter(|z| z.contains("verejné")).collect();
+        assert!(
+            z.iter().any(|r| r.contains("párovanie hotové: zoznamov 1, titulov 1, v knižnici 1")),
+            "{z:?}"
+        );
+        for r in &z {
+            for zakazane in ["Sám", "Home", "m1", "771", "ZIMA"] {
+                assert!(!r.contains(zakazane), "{zakazane} v {r}");
+            }
+        }
+        // tituly verejného zoznamu – súhrny z pamäte párovania, bez žiadosti
+        v.polozky_zoznamu("verejny:ZIMA", Box::default());
+        assert_eq!(log.lock().unwrap().len(), 4, "bez žiadosti");
+        assert!(spravy.lock().unwrap().iter().any(|s| matches!(s,
+            SpravaS3::TitulyZoznamu { zoznam, udalost: orchidea_tv::s3::UdalostKniznice::Strana(_, st) }
+                if zoznam == "verejny:ZIMA" && st.polozky.len() == 1 && st.polozky[0].id == "m1")));
+        // ten istý deň nič; nové vlákno (nový proces) – výsledok z karty pri voľbách, nič sa nepýta
+        assert!(!v.parovanie_na_pozadi());
+        let mut v2 = vlakno(m);
+        v2.parovanie_zapnute = true;
+        spravy.lock().unwrap().clear();
+        v2.prikaz(PrikazS3::TematickeVolby);
+        assert!(
+            spravy
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| matches!(s, SpravaS3::VerejneSparovane(x) if *x == sparovane))
+        );
+        assert!(!v2.parovanie_na_pozadi());
+        // tituly po reštarte: súhrn z detailu (z karty je len id)
+        v2.polozky_zoznamu("verejny:ZIMA", Box::default());
+        let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| x.1.clone()).collect();
+        assert_eq!(cesty[4..], ["/api/v1/items/m1"], "len doplnenie súhrnu");
+        let _ = fs::remove_dir_all(d);
+    }
+
     /// Vlákno S3 bez slučky (metódy priamo) nad skúšobným serverom H181.
     fn vlakno_h181(
         meno: &str,
@@ -22337,12 +23063,14 @@ mod skusky {
         assert!(r.sablony.is_none());
     }
 
-    /// **H206 (vlastník 10. 12. 19:34–19:44):** tematické zoznamy v relácii – blok v ľavom menu pod Hľadať podľa
-    /// mien v Moje zoznamy a dňa; náhľad a OK → tituly zoznamu (rovnaká knižnica ako tituly zoznamu, žiadosť
-    /// `PolozkyZoznamu`), ▶ na prvý titul; voľby z karty; Nastavenia S3 → blok a zoznam vypnúť (voľby na kartu,
-    /// menu bez nich); obrazy v pamäti so starým menu preč; do záznamu len počty.
+    /// **H206 + H214 (vlastník 11. 12. 09:03):** tematické zoznamy v relácii – blok v ľavom menu pod Hľadať len
+    /// z **verejných zoznamov** ORCHIDEA v období s titulom v knižnici (párovanie z vlákna); Moje zoznamy blok
+    /// nemenia ani sa preň nepýtajú; náhľad a OK → tituly verejného zoznamu (`PolozkyZoznamu` s `verejny:<MENO>`),
+    /// voľby z karty; Nastavenia S3 → blok a zoznam vypnúť (voľby na kartu, menu bez nich); obrazy v pamäti so starým
+    /// menu preč; do záznamu len počty.
     #[test]
     fn h206_tematicke_zoznamy_v_relacii() {
+        use crate::s3_parovanie::Sparovane;
         use orchidea_lokalizacia::kalendar::Den;
         use orchidea_tv::Kluc;
         use orchidea_tv::s3::tematicke::VolbyTematickych;
@@ -22352,8 +23080,11 @@ mod skusky {
         let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
         // pokojná relácia skúšok: bez bloku
         assert!(!(0..r.menu.pocet()).any(|i| matches!(r.menu.id(i), Some(P::Tematicky(_)))));
-        // 11. 12. 2026, voľby ešte nie sú (prvé otvorenie po štarte) – relácia ich vypýta pri stave
-        r.tematicke = crate::s3_tematicke::TematickeS3::na_skusku(None, None, Some(Den::novy(2026, 12, 11)));
+        // 11. 12. 2026, voľby ešte nie sú (prvé otvorenie po štarte) – relácia ich vypýta pri stave; vymyslené
+        // skúšobné verejné zoznamy (Vianoce, Zima, skrytý, Jar)
+        let den = Den::novy(2026, 12, 11);
+        let verejne = crate::s3_tematicke::skusky::skusobne();
+        r.tematicke = crate::s3_tematicke::TematickeS3::na_skusku(None, verejne, None, Some(den));
         let domov = lyra_s3::typy::rozober_domov(
             br#"{"blocks":[{"id":"b1","type":"row","item_ids":["m1"]}],
                 "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
@@ -22362,7 +23093,12 @@ mod skusky {
         r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
         let v = r.sprava(SpravaS3::Stav { server: true, sparovane: true });
         assert!(v.prikazy.contains(&PrikazS3::TematickeVolby), "{:?}", v.prikazy);
-        // Moje zoznamy zo servera (mená ako na serveri vlastníka – v skúške z tabuľky)
+        assert!(
+            !v.prikazy.contains(&PrikazS3::Zoznamy),
+            "Moje zoznamy sa pre blok nepýtajú: {:?}",
+            v.prikazy
+        );
+        // Moje zoznamy s menami tematických zoznamov blok nemenia (H214)
         let karta = |id: &str, meno: &str| ZoznamTitulov {
             id: id.into(),
             meno: meno.into(),
@@ -22370,35 +23106,31 @@ mod skusky {
             druh: DruhZoznamu::Vlastny,
             ..Default::default()
         };
-        let zoznamy = vec![
-            karta("s3-zoznam:o", "Obľúbené"),
-            karta("s3-zoznam:1", "ZIMA"),
-            karta("s3-zoznam:2", "Vianoce CZ/SK"),
-            karta("s3-zoznam:3", "LETO"),
-        ];
-        let v = r.sprava(SpravaS3::Zoznamy(orchidea_tv::s3::UdalostZoznamov::Zoznamy(zoznamy.clone())));
-        assert_eq!(v.krok, KrokS3::Nic, "bez volieb blok ešte nie je");
-        let sprava = SpravaS3::TematickeVolby {
-            volby: VolbyTematickych::default(),
-            kraj: crate::s3_tematicke::Kraj(Some("Žilinský kraj".into())),
+        let zoznamy = vec![karta("s3-zoznam:1", "ZIMA"), karta("s3-zoznam:2", "VIANOCE")];
+        let v = r.sprava(SpravaS3::Zoznamy(orchidea_tv::s3::UdalostZoznamov::Zoznamy(zoznamy)));
+        assert_eq!(v.krok, KrokS3::Nic, "Moje zoznamy blok nemenia");
+        let v = r.sprava(SpravaS3::TematickeVolby { volby: VolbyTematickych::default() });
+        assert_eq!(v.krok, KrokS3::Nic, "bez párovania blok ešte nie je");
+        // párovanie z vlákna: Vianoce 0 titulov v knižnici, Zima 2 → v menu len Zima; potom aj Vianoce
+        let sparovane = |vianoce: usize| Sparovane {
+            den: den.dni(),
+            kluc: 7,
+            zoznamy: vec![
+                ("VIANOCE".into(), (0..vianoce).map(|i| format!("v{i}")).collect()),
+                ("ZIMA".into(), vec!["m1".into(), "m2".into()]),
+            ],
         };
-        assert!(!format!("{sprava:?}").contains("Žilinsk"), "kraj nikdy do Debug");
-        let v = r.sprava(sprava);
+        let v = r.sprava(SpravaS3::VerejneSparovane(sparovane(0)));
         assert_eq!(v.krok, KrokS3::Kresli, "blok sa objavil – celé kreslenie");
+        assert_eq!(r.tematicke.nadpisy(), ["Zima"]);
+        let v = r.sprava(SpravaS3::VerejneSparovane(sparovane(1)));
         let riadok = v.zaznam.iter().find(|z| z.starts_with("S3: tematické zoznamy")).unwrap();
-        assert!(
-            riadok.contains("v menu 2") && !riadok.contains("Vianoce") && !riadok.contains("ZIMA"),
-            "{riadok}"
-        );
-        let tematicke: Vec<_> = (0..r.menu.pocet()).filter_map(|i| r.menu.id(i)).collect();
-        let i_hladat = tematicke.iter().position(|p| *p == P::Hladat).unwrap();
-        assert_eq!(tematicke[i_hladat + 1..i_hladat + 3], [P::Tematicky(0), P::Tematicky(1)]);
-        assert_eq!(
-            r.tematicke.nadpisy(),
-            ["Vianoce CZ/SK", "Zima"],
-            "poradie pravidiel, nadpisy z pravidiel"
-        );
-        // menu: z Hľadať dole → Vianoce CZ/SK; náhľad po pokoji = tituly zoznamu
+        assert!(riadok.contains("v menu 2") && !riadok.contains("Sám") && !riadok.contains("m1"), "{riadok}");
+        let polozky: Vec<_> = (0..r.menu.pocet()).filter_map(|i| r.menu.id(i)).collect();
+        let i_hladat = polozky.iter().position(|p| *p == P::Hladat).unwrap();
+        assert_eq!(polozky[i_hladat + 1..i_hladat + 3], [P::Tematicky(0), P::Tematicky(1)]);
+        assert_eq!(r.tematicke.nadpisy(), ["Vianoce", "Zima"], "poradie súboru ZOZNAMY.TXT");
+        // menu: z Hľadať dole → Vianoce; náhľad po pokoji = tituly verejného zoznamu
         r.kluc(Kluc::Vlavo);
         while r.menu.zamerana() != Some(P::Hladat) {
             r.kluc(Kluc::Dole);
@@ -22410,12 +23142,12 @@ mod skusky {
         assert!(
             v.prikazy
                 .iter()
-                .any(|p| matches!(p, PrikazS3::PolozkyZoznamu { zoznam, .. } if zoznam == "s3-zoznam:2")),
+                .any(|p| matches!(p, PrikazS3::PolozkyZoznamu { zoznam, .. } if zoznam == "verejny:VIANOCE")),
             "{:?}",
             v.prikazy
         );
         assert!(v.zaznam.iter().any(|z| z == "S3: náhľad menu – Tematicky(0)"), "{:?}", v.zaznam);
-        assert!(matches!(&r.obrazovka, ObrazovkaS3::Kniznica(k) if k.zoznam() == Some("s3-zoznam:2")));
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Kniznica(k) if k.zoznam() == Some("verejny:VIANOCE")));
         assert_eq!(r.aktivna_polozka(), P::Tematicky(0));
         assert!(r.menu.v_menu(), "náhľad – zameranie ostáva v menu");
         // ▼ Zima → OK: tituly Zimy, zameranie do obsahu
@@ -22424,13 +23156,13 @@ mod skusky {
         assert!(
             v.prikazy
                 .iter()
-                .any(|p| matches!(p, PrikazS3::PolozkyZoznamu { zoznam, .. } if zoznam == "s3-zoznam:1")),
+                .any(|p| matches!(p, PrikazS3::PolozkyZoznamu { zoznam, .. } if zoznam == "verejny:ZIMA")),
             "{:?}",
             v.prikazy
         );
         assert!(!r.menu.v_menu() && r.aktivna_polozka() == P::Tematicky(1));
         assert!(r.kresli(&vzhlad()).is_some());
-        // Nastavenia S3: skupina tematických zoznamov – stav pravidiel
+        // Nastavenia S3: skupina tematických zoznamov – stav zoznamov (skrytý nie je)
         let mut v = VysledokS3::nic();
         r.otvor_z_panela(P::Nastavenia, &mut v);
         let v = r.sprava(SpravaS3::Nastavenia(Box::default()));
@@ -22438,14 +23170,11 @@ mod skusky {
         let ObrazovkaS3::Nastavenia(n) = &r.obrazovka else { panic!("nastavenia") };
         assert!(n.kresli(&vzhlad(), 1.0).p.sirka > 0);
         let t = r.tematicke.nastavenia();
-        assert!(t.blok && t.zoznamy.len() == 11);
+        assert!(t.blok && t.zoznamy.len() == 3);
         use orchidea_tv::s3::nastavenia::StavPravidla as S;
-        let stav = |nadpis: &str| t.zoznamy.iter().find(|z| z.nadpis == nadpis).unwrap().stav;
-        assert_eq!(stav("Vianoce CZ/SK"), S::Teraz);
-        assert_eq!(stav("Leto"), S::MimoObdobia);
-        assert_eq!(stav("Valentín"), S::BezZoznamu);
-        assert_eq!(stav("Jarné prázdniny"), S::BezZoznamu, "Žilinský kraj má termíny, zoznam nie je");
-        // Zima (pravidlo 7) vypnúť → voľby na kartu, menu bez nej
+        let stavy: Vec<S> = t.zoznamy.iter().map(|z| z.stav).collect();
+        assert_eq!(stavy, [S::Teraz, S::Teraz, S::MimoObdobia]);
+        // Zima (riadok 1) vypnúť → voľby na kartu, menu bez nej
         r.obrazy.push(UlozenyObraz {
             verzia: 1,
             vzhlad: String::new(),
@@ -22454,11 +23183,11 @@ mod skusky {
             obsah_pod_menu: None,
         });
         let mut v = VysledokS3::nic();
-        r.prikaz_nastaveni(PrikazNastaveni::TematickyZoznam { index: 7, zapnut: false }, &mut v);
+        r.prikaz_nastaveni(PrikazNastaveni::TematickyZoznam { index: 1, zapnut: false }, &mut v);
         let mut ocakavane = VolbyTematickych::default();
         ocakavane.vypnute.push("zima".into());
         assert_eq!(v.prikazy, vec![PrikazS3::UlozTematicke(ocakavane)]);
-        assert_eq!(r.tematicke.nadpisy(), ["Vianoce CZ/SK"]);
+        assert_eq!(r.tematicke.nadpisy(), ["Vianoce"]);
         assert!(r.obrazy.is_empty(), "obrazy so starým menu preč");
         // celý blok vypnúť → v menu nič
         let mut v = VysledokS3::nic();
@@ -22468,7 +23197,7 @@ mod skusky {
         // zapnúť späť; ďalší deň (9. 1. 2027) – pri otvorení menu len Zima (vypnutá) → nič; Vianoce skončili
         let mut v = VysledokS3::nic();
         r.prikaz_nastaveni(PrikazNastaveni::TematickyBlok(true), &mut v);
-        assert_eq!(r.tematicke.nadpisy(), ["Vianoce CZ/SK"]);
+        assert_eq!(r.tematicke.nadpisy(), ["Vianoce"]);
         r.tematicke.pevny_den = Some(Some(Den::novy(2027, 1, 9)));
         r.prikaz_nastaveni(PrikazNastaveni::Zavriet, &mut v);
         let mut v = VysledokS3::nic();

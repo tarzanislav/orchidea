@@ -372,6 +372,21 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     }
                 }
             }
+            // H212: krabička vlastníka posiela výťah verejných zoznamov – zberač, ktorý krabičkám odpovedá (server, PC
+            // bez servera), zapíše súbory do `_verejne-zoznamy`; do okna len počty (nikdy mená zoznamov ani titulov)
+            Some(sklenik_korene::verejne::ZIADOST) => {
+                let kto = z.sklad.kto(&sprava);
+                match crate::verejne::prijmi(&z.sklad.koren, &sprava.obsah) {
+                    Ok(p) => (
+                        zber::odpoved_bajty(&kluc, &nonce, Ok(p.odpoved().as_bytes())),
+                        Some(format!("{kto}: verejné zoznamy prijaté – {}", p.popis())),
+                    ),
+                    Err(e) => (
+                        zber::odpoved_bajty(&kluc, &nonce, Err(&e)),
+                        Some(format!("{kto}: verejné zoznamy odmietnuté – {e}")),
+                    ),
+                }
+            }
             // A11: záložný zberač (zrkadlo) na PC sa synchronizuje so serverom
             Some("zoznam" | "subor" | "odtlacok") if z.server => {
                 let r = crate::synchronizacia::odpoved_bajty(&z.sklad.koren, &sprava);

@@ -1,45 +1,86 @@
-//! **H206 – tematické zoznamy S3 v KLÍČI** (vlastník 10. 12. 19:34–19:44; model a pravidlá
-//! [`orchidea_tv::s3::tematicke`]): blok v ľavom menu S3 pod Hľadať so zoznamami z Moje zoznamy podľa ročného
-//! obdobia a sviatku.
+//! **Tematické zoznamy S3 v KLÍČI** (H206, vlastník 10. 12. 19:34–19:44; model [`orchidea_tv::s3::tematicke`]): blok
+//! v ľavom menu S3 pod Hľadať.
 //!
-//! - **Pravidlá:** súbor `TEMATICKE-ZOZNAMY.TXT` vlastníka z priečinka `_domov` na PC – prichádza **samostatnou
-//!   cestou** vedľa balíka `_domov` (kontrola H210 D1: PC → server zberača `tematicke-odtlacok`/`tematicke-nastav` →
-//!   proces 1 `ziadost=tematicke` → `/run/sklenik/tematicke` → Domov → karta `DOMOV/tematicke-1|2`,
-//!   `sklenik_korene::tematicke`); Domov ho odovzdá sem ([`nastav_zo_zberaca`]). Bez súboru zabudované pravidlá.
+//! **H214 (vlastník 11. 12. 09:03): v ľavom menu len VEREJNÉ tematické zoznamy ORCHIDEA** – blok už nehľadá zoznamy
+//! v Moje zoznamy podľa mena:
+//!
+//! - **Verejné zoznamy** sú zabudované v systéme ([`VEREJNE_ZOZNAMY`], [`VEREJNE_SUBORY`] – `include_str!` z
+//!   `lyra/s3/verejne/` v repozitári): prichádzajú s aktualizáciou systému aj mimo domácej siete. Nový zoznam =
+//!   riadok v `ZOZNAMY.TXT`, súbor `<MENO>.TXT` a riadok v [`VEREJNE_SUBORY`] (skúška to stráži).
+//! - **Párovanie s knižnicou** tejto krabičky robí vlákno S3 ([`crate::s3_parovanie`]) – výsledok (počty a id titulov
+//!   v knižnici) príde relácii ([`TematickeS3::nastav_sparovane`]) a ostáva v pamäti procesu aj na karte. V menu sú
+//!   zapnuté zoznamy v období s aspoň jedným titulom v knižnici.
 //! - **Voľby** (blok zapnutý, vypnuté zoznamy): slot [`SLOT`] v priečinku S3 na karte (číta a zapisuje vlákno S3),
 //!   v pamäti procesu po prvom čítaní.
-//! - **Zoznamy** (mená z Moje zoznamy): z odpovede na `PrikazS3::Zoznamy` (relácia ich pri otvorení S3 vypýta, keď
-//!   pamäť Moje zoznamy neplatí), posledné známe v pamäti procesu – ďalšie otvorenie S3 ukáže blok hneď.
 //! - **Deň:** miestny deň (SEČ/SELČ – `kalendar::miestny_cas`), len keď je čas zo siete (inak blok nie je).
+//! - **Pravidlá vlastníka** (súbor `TEMATICKE-ZOZNAMY.TXT` z `_domov` – samostatnou cestou zo zberača, kontrola H210
+//!   D1, `sklenik_korene::tematicke`) ostávajú len pre **výťah** verejných zoznamov na krabičke vlastníka (H212 –
+//!   [`pravidla_pre_vytah`]).
 //!
-//! **Súkromie:** do denníka len počty a čísla riadkov súboru – nikdy mená zoznamov ani nadpisy. **Chladný systém:**
-//! žiadny časovač; prepočet pri otvorení S3, otvorení ľavého menu, nových zoznamoch a zmene volieb.
+//! **Súkromie:** do denníka len počty a čísla riadkov súborov – nikdy názvy titulov ani id. **Chladný systém:** žiadny
+//! časovač; prepočet pri otvorení S3, otvorení ľavého menu, novom párovaní a zmene volieb.
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use orchidea_lokalizacia::kalendar::Den;
 use orchidea_tv::s3::tematicke as tz;
+
+use crate::s3_parovanie::Sparovane;
 
 /// Slot volieb v priečinku S3 na karte (`NASTAVENIA/S3/tematicke-volby-1|2`).
 pub const SLOT: &str = "tematicke-volby";
 /// Najväčší text volieb na karte.
 const NAJVIAC_VOLIEB: usize = 4096;
 
+/// **H214:** verejné tematické zoznamy ORCHIDEA (`lyra/s3/verejne/ZOZNAMY.TXT`).
+pub const VEREJNE_ZOZNAMY: &str = include_str!("../../../lyra/s3/verejne/ZOZNAMY.TXT");
+/// **H214:** súbory verejných zoznamov (meno, text) – každé meno z [`VEREJNE_ZOZNAMY`] tu musí byť.
+pub const VEREJNE_SUBORY: [(&str, &str); 11] = [
+    ("VIANOCE-CZ-SK", include_str!("../../../lyra/s3/verejne/VIANOCE-CZ-SK.TXT")),
+    ("VIANOCE", include_str!("../../../lyra/s3/verejne/VIANOCE.TXT")),
+    ("VALENTINE", include_str!("../../../lyra/s3/verejne/VALENTINE.TXT")),
+    ("JARNE-PRAZDNINY", include_str!("../../../lyra/s3/verejne/JARNE-PRAZDNINY.TXT")),
+    ("MDZ", include_str!("../../../lyra/s3/verejne/MDZ.TXT")),
+    ("EASTER", include_str!("../../../lyra/s3/verejne/EASTER.TXT")),
+    ("SNP", include_str!("../../../lyra/s3/verejne/SNP.TXT")),
+    ("ZIMA", include_str!("../../../lyra/s3/verejne/ZIMA.TXT")),
+    ("JAR", include_str!("../../../lyra/s3/verejne/JAR.TXT")),
+    ("LETO", include_str!("../../../lyra/s3/verejne/LETO.TXT")),
+    ("JESEN", include_str!("../../../lyra/s3/verejne/JESEN.TXT")),
+];
+
 /// Text súboru pravidiel zo zberača a jeho generácia (`None` = súbor nie je; generácia 0 = ešte neprišiel).
 static ZBERAC: Mutex<(u64, Option<String>)> = Mutex::new((0, None));
 /// Voľby z karty (po prvom čítaní vláknom S3).
 static VOLBY: Mutex<Option<tz::VolbyTematickych>> = Mutex::new(None);
-/// Posledné známe zoznamy Moje zoznamy a kraj z počasia (pamäť procesu).
-static ZOZNAMY: Mutex<Option<Vec<tz::ZoznamNaVyber>>> = Mutex::new(None);
-static KRAJ: Mutex<Option<String>> = Mutex::new(None);
+/// **H214:** posledný výsledok párovania s knižnicou (pamäť procesu – ďalšie otvorenie S3 ukáže blok hneď).
+static SPAROVANE: Mutex<Option<Sparovane>> = Mutex::new(None);
+/// **H214:** verejné zoznamy rozobraté raz.
+static VEREJNE: OnceLock<tz::VerejneZoznamy> = OnceLock::new();
 
 fn zamkni<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// **Domov:** text súboru pravidiel zo zberača (`None` = v `_domov` nie je). Vráti riadok do denníka (bez obsahu),
-/// keď sa zmenil.
+/// **H214:** verejné zoznamy zabudované v systéme (rozobraté pri prvom použití).
+pub fn verejne() -> &'static tz::VerejneZoznamy {
+    VEREJNE.get_or_init(|| {
+        tz::verejne_z_textov(VEREJNE_ZOZNAMY, |m| {
+            VEREJNE_SUBORY.iter().find(|(n, _)| *n == m).map(|(_, t)| *t)
+        })
+    })
+}
+
+/// **H214:** zoznamy na spárovanie s knižnicou v deň `den` – viditeľné, s titulmi a v období, keď je blok zapnutý
+/// (aj jednotlivo vypnuté – Nastavenia ukážu ich počet a zapnutie nemusí čakať na nové párovanie).
+pub fn ciele(den: Option<Den>, volby: &tz::VolbyTematickych) -> Vec<tz::VerejnyZoznam> {
+    let vsetky = tz::VolbyTematickych { blok: volby.blok, vypnute: Vec::new() };
+    verejne().zoznamy.iter().filter(|z| tz::v_obdobi(z, den, &vsetky)).cloned().collect()
+}
+
+/// **Domov:** text súboru pravidiel zo zberača (`None` = v `_domov` nie je) – len pre výťah H212. Vráti riadok do
+/// denníka (bez obsahu), keď sa zmenil.
 pub fn nastav_zo_zberaca(text: Option<String>) -> Option<String> {
     let mut z = zamkni(&ZBERAC);
     if z.0 > 0 && z.1 == text {
@@ -47,17 +88,12 @@ pub fn nastav_zo_zberaca(text: Option<String>) -> Option<String> {
     }
     z.0 += 1;
     z.1 = text;
-    Some(format!("tematické zoznamy S3: {}", tz::Pravidla::z_suboru(z.1.as_deref()).popis()))
+    Some(format!("tematické zoznamy S3 (výťah): {}", tz::Pravidla::z_suboru(z.1.as_deref()).popis()))
 }
 
-/// Pravidlá podľa súboru zo zberača a ich generácia (0 = zberač ešte nič nedal – zabudované).
-fn pravidla_zberaca() -> (u64, tz::Pravidla) {
-    let z = zamkni(&ZBERAC);
-    (z.0, tz::Pravidla::z_suboru(z.1.as_deref()))
-}
-
-fn generacia_zberaca() -> u64 {
-    zamkni(&ZBERAC).0
+/// **H212:** pravidlá tematických zoznamov pre výťah verejných zoznamov (súbor zo zberača, inak zabudované).
+pub fn pravidla_pre_vytah() -> tz::Pravidla {
+    tz::Pravidla::z_suboru(zamkni(&ZBERAC).1.as_deref())
 }
 
 /// Dnešný miestny deň, keď je čas zo siete (inak `None` – blok sa neukáže).
@@ -68,7 +104,7 @@ pub fn dnes() -> Option<Den> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Vlákno S3: voľby na karte, kraj z počasia
+// Vlákno S3: voľby na karte
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Voľby z karty (priečinok S3): chýba = predvolené; chyba čítania = `Err`.
@@ -92,31 +128,21 @@ pub fn uloz_volby_do_pamate(v: &tz::VolbyTematickych) {
     *zamkni(&VOLBY) = Some(v.clone());
 }
 
-/// Kraj z počasia krabičky (`DOMOV/` na karte) – len pre jarné prázdniny; nikdy do denníka.
-pub fn kraj_z_pocasia() -> Option<String> {
-    let k = crate::pocasie_domova::karta()?;
-    match crate::pocasie_domova::citaj(&k).ok()?? {
-        crate::pocasie_domova::VolbaPocasia::Miesto(m) => Some(m.kraj),
-        _ => None,
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Relácia S3: stav bloku
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Stav tematických zoznamov v relácii S3. `Debug` len počty.
 pub struct TematickeS3 {
-    pravidla: tz::Pravidla,
-    generacia: u64,
+    /// viditeľné verejné zoznamy (poradie = riadky v Nastaveniach)
+    zoznamy: Vec<tz::VerejnyZoznam>,
     /// voľby (`None` = z karty ešte neprišli – blok sa neukáže)
     volby: Option<tz::VolbyTematickych>,
-    /// zoznamy Moje zoznamy (`None` = ešte nie sú známe)
-    zoznamy: Option<Vec<tz::ZoznamNaVyber>>,
-    kraj: Option<String>,
+    /// výsledok párovania s knižnicou (`None` = ešte nie je)
+    sparovane: Option<Sparovane>,
     /// tematické zoznamy v menu
     aktivne: Vec<tz::AktivnyZoznam>,
-    /// pamäť procesu (pravidlá zo zberača, voľby, zoznamy) – v skúškach nie (súbežné skúšky by sa ovplyvnili)
+    /// pamäť procesu (voľby, párovanie) – v skúškach nie (súbežné skúšky by sa ovplyvnili)
     pamat_procesu: bool,
     /// skúšky: pevný deň namiesto hodín
     pub(crate) pevny_den: Option<Option<Den>>,
@@ -128,30 +154,26 @@ impl std::fmt::Debug for TematickeS3 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "TematickeS3(pravidiel {}, zoznamov {:?}, v menu {})",
-            self.pravidla.pravidla.len(),
-            self.zoznamy.as_ref().map(Vec::len),
+            "TematickeS3(zoznamov {}, spárované {:?}, v menu {})",
+            self.zoznamy.len(),
+            self.sparovane.as_ref().map(Sparovane::popis),
             self.aktivne.len()
         )
     }
 }
 
 impl TematickeS3 {
-    /// Stav novej relácie: v prevádzke z pamäte procesu, v skúškach pokojný (zabudované pravidlá, voľby predvolené,
-    /// žiadne zoznamy – menu ako bez bloku, relácia nič nevypýta).
+    /// Stav novej relácie: v prevádzke z pamäte procesu, v skúškach pokojný (žiadne zoznamy – menu ako bez bloku).
     pub fn novy() -> TematickeS3 {
         if cfg!(test) {
-            let mut t = TematickeS3::na_skusku(Some(tz::VolbyTematickych::default()), Some(Vec::new()), None);
+            let mut t = TematickeS3::na_skusku(Some(tz::VolbyTematickych::default()), Vec::new(), None, None);
             t.v_nastaveniach = false;
             return t;
         }
-        let (generacia, pravidla) = pravidla_zberaca();
         let mut t = TematickeS3 {
-            pravidla,
-            generacia,
+            zoznamy: verejne().viditelne(),
             volby: volby_v_pamati(),
-            zoznamy: zamkni(&ZOZNAMY).clone(),
-            kraj: zamkni(&KRAJ).clone(),
+            sparovane: zamkni(&SPAROVANE).clone(),
             aktivne: Vec::new(),
             pamat_procesu: true,
             pevny_den: None,
@@ -161,18 +183,17 @@ impl TematickeS3 {
         t
     }
 
-    /// Stav pre skúšky: zabudované pravidlá, dané voľby, zoznamy a deň; bez pamäte procesu.
+    /// Stav pre skúšky: dané voľby, zoznamy, párovanie a deň; bez pamäte procesu.
     pub(crate) fn na_skusku(
         volby: Option<tz::VolbyTematickych>,
-        zoznamy: Option<Vec<tz::ZoznamNaVyber>>,
+        zoznamy: Vec<tz::VerejnyZoznam>,
+        sparovane: Option<Sparovane>,
         den: Option<Den>,
     ) -> TematickeS3 {
         let mut t = TematickeS3 {
-            pravidla: tz::Pravidla::z_suboru(None),
-            generacia: 0,
-            volby,
             zoznamy,
-            kraj: None,
+            volby,
+            sparovane,
             aktivne: Vec::new(),
             pamat_procesu: false,
             pevny_den: Some(den),
@@ -182,24 +203,18 @@ impl TematickeS3 {
         t
     }
 
-    /// Skúšky: pravidlá zo súboru.
-    #[cfg(test)]
-    pub(crate) fn s_pravidlami(mut self, text: &str) -> TematickeS3 {
-        self.pravidla = tz::Pravidla::z_suboru(Some(text));
-        self.aktivne = self.vypocitaj();
-        self
-    }
-
     fn den(&self) -> Option<Den> {
         self.pevny_den.unwrap_or_else(dnes)
     }
 
+    fn pocet(&self, i: usize) -> Option<usize> {
+        self.sparovane.as_ref().and_then(|s| s.pocet(&self.zoznamy.get(i)?.meno))
+    }
+
     fn vypocitaj(&self) -> Vec<tz::AktivnyZoznam> {
-        match (&self.volby, &self.zoznamy) {
-            (Some(v), Some(z)) => {
-                tz::aktivne(&self.pravidla.pravidla, z, self.den(), self.kraj.as_deref(), v)
-            }
-            _ => Vec::new(),
+        match &self.volby {
+            Some(v) => tz::aktivne(&self.zoznamy, |i| self.pocet(i), self.den(), v),
+            None => Vec::new(),
         }
     }
 
@@ -213,7 +228,7 @@ impl TematickeS3 {
         self.aktivne.iter().map(|a| a.nadpis.clone()).collect()
     }
 
-    /// Index tematického zoznamu s id `zoznam` v menu.
+    /// Index tematického zoznamu s id `zoznam` (`verejny:<MENO>`) v menu.
     pub fn index(&self, zoznam: &str) -> Option<usize> {
         self.aktivne.iter().position(|a| a.id == zoznam)
     }
@@ -223,18 +238,8 @@ impl TematickeS3 {
         self.volby.is_none()
     }
 
-    /// Má relácia pri otvorení vypýtať Moje zoznamy, keď ich pamäť neplatí? (v skúškach nie)
-    pub fn obnovuje_zoznamy(&self) -> bool {
-        self.pamat_procesu
-    }
-
-    /// **Prepočet** (pravidlá zo zberača, deň): `true` = blok v menu sa zmenil (nadpisy alebo zoznamy).
+    /// **Prepočet** (deň, párovanie, voľby): `true` = blok v menu sa zmenil.
     pub fn prepocitaj(&mut self) -> bool {
-        if self.pamat_procesu && generacia_zberaca() != self.generacia {
-            let (g, p) = pravidla_zberaca();
-            self.generacia = g;
-            self.pravidla = p;
-        }
         let nove = self.vypocitaj();
         if nove == self.aktivne {
             return false;
@@ -243,23 +248,21 @@ impl TematickeS3 {
         true
     }
 
-    /// Nové zoznamy Moje zoznamy (id a meno) – do pamäte procesu; `true` = blok sa zmenil.
-    pub fn nastav_zoznamy(&mut self, z: Vec<tz::ZoznamNaVyber>) -> bool {
+    /// **H214:** nový výsledok párovania s knižnicou (vlákno) – do pamäte procesu; `true` = blok sa zmenil.
+    pub fn nastav_sparovane(&mut self, s: Sparovane) -> bool {
         if self.pamat_procesu {
-            *zamkni(&ZOZNAMY) = Some(z.clone());
+            *zamkni(&SPAROVANE) = Some(s.clone());
         }
-        self.zoznamy = Some(z);
+        self.sparovane = Some(s);
         self.prepocitaj()
     }
 
-    /// Voľby z karty a kraj z počasia (odpoveď vlákna) – `true` = blok sa zmenil.
-    pub fn nastav_volby(&mut self, v: tz::VolbyTematickych, kraj: Option<String>) -> bool {
+    /// Voľby z karty (odpoveď vlákna) – `true` = blok sa zmenil.
+    pub fn nastav_volby(&mut self, v: tz::VolbyTematickych) -> bool {
         if self.pamat_procesu {
             uloz_volby_do_pamate(&v);
-            *zamkni(&KRAJ) = kraj.clone();
         }
         self.volby = Some(v);
-        self.kraj = kraj;
         self.prepocitaj()
     }
 
@@ -268,61 +271,60 @@ impl TematickeS3 {
         self.volby.clone().unwrap_or_default()
     }
 
+    fn uloz_volby(&mut self, v: &tz::VolbyTematickych) {
+        self.volby = Some(v.clone());
+        if self.pamat_procesu {
+            uloz_volby_do_pamate(v);
+        }
+    }
+
     /// **Nastavenia S3:** blok zapnúť či vypnúť → nové voľby (hostiteľ ich uloží na kartu).
     pub fn zmen_blok(&mut self, zapnut: bool) -> tz::VolbyTematickych {
         let mut v = self.volby();
         v.blok = zapnut;
-        self.volby = Some(v.clone());
-        if self.pamat_procesu {
-            uloz_volby_do_pamate(&v);
-        }
+        self.uloz_volby(&v);
         v
     }
 
-    /// **Nastavenia S3:** zoznam pravidla `index` zapnúť či vypnúť → nové voľby.
+    /// **Nastavenia S3:** zoznam `index` (riadok v Nastaveniach) zapnúť či vypnúť → nové voľby.
     pub fn zmen_zoznam(&mut self, index: usize, zapnut: bool) -> Option<tz::VolbyTematickych> {
-        let p = self.pravidla.pravidla.get(index)?;
+        let k = self.zoznamy.get(index)?.kluc();
         let mut v = self.volby();
-        v.nastav(p, zapnut);
-        self.volby = Some(v.clone());
-        if self.pamat_procesu {
-            uloz_volby_do_pamate(&v);
-        }
+        v.nastav(&k, zapnut);
+        self.uloz_volby(&v);
         Some(v)
     }
 
-    /// Údaje pre Nastavenia S3: blok, každé pravidlo s nadpisom, zapnutím a stavom (`None` = skupina sa neukáže –
-    /// pokojné skúšky relácie).
+    /// Údaje pre Nastavenia S3 (`None` = skupina sa neukáže – pokojné skúšky relácie).
     pub fn do_nastaveni(&self) -> Option<orchidea_tv::s3::nastavenia::TematickeNastavenia> {
         self.v_nastaveniach.then(|| self.nastavenia())
     }
 
-    /// Údaje pre Nastavenia S3: blok, každé pravidlo s nadpisom, zapnutím a stavom.
+    /// Údaje pre Nastavenia S3: blok, každý verejný zoznam s nadpisom, zapnutím a stavom.
     pub fn nastavenia(&self) -> orchidea_tv::s3::nastavenia::TematickeNastavenia {
         let v = self.volby();
-        let z = self.zoznamy.as_deref().unwrap_or_default();
         let d = self.den();
         orchidea_tv::s3::nastavenia::TematickeNastavenia {
             blok: v.blok,
             zoznamy: self
-                .pravidla
-                .pravidla
+                .zoznamy
                 .iter()
-                .map(|p| orchidea_tv::s3::nastavenia::TematickyRiadok {
-                    nadpis: p.nadpis.clone(),
-                    zapnuty: v.zapnuty(p),
-                    stav: tz::stav_pravidla(p, z, d, self.kraj.as_deref()),
+                .enumerate()
+                .map(|(i, z)| orchidea_tv::s3::nastavenia::TematickyRiadok {
+                    nadpis: z.nadpis.clone(),
+                    zapnuty: v.zapnuty(&z.kluc()),
+                    stav: tz::stav_zoznamu(z, self.pocet(i), d),
                 })
                 .collect(),
         }
     }
 
-    /// Riadok do denníka bez mien: pravidlá, zoznamy, v menu.
+    /// Riadok do denníka bez názvov titulov: zoznamy, párovanie, v menu.
     pub fn popis(&self) -> String {
         format!(
-            "{} · zoznamov {} · v menu {}{}",
-            self.pravidla.popis(),
-            self.zoznamy.as_ref().map_or("?".into(), |z| z.len().to_string()),
+            "verejných zoznamov {} · párovanie {} · v menu {}{}",
+            self.zoznamy.len(),
+            self.sparovane.as_ref().map_or("ešte nie".into(), Sparovane::popis),
             self.aktivne.len(),
             match &self.volby {
                 Some(v) if !v.blok => " (blok vypnutý)".to_string(),
@@ -334,61 +336,100 @@ impl TematickeS3 {
     }
 }
 
-/// Kraj z počasia krabičky v správe vlákna – `Debug` ho nevypíše (poloha nikdy do denníka).
-#[derive(Clone, PartialEq, Eq, Default)]
-pub struct Kraj(pub Option<String>);
-
-impl std::fmt::Debug for Kraj {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Kraj({})", if self.0.is_some() { "áno" } else { "nie" })
-    }
-}
-
 #[cfg(test)]
-mod skusky {
+pub(crate) mod skusky {
     use super::*;
 
-    fn zoznamy(mena: &[&str]) -> Vec<tz::ZoznamNaVyber> {
-        mena.iter()
-            .enumerate()
-            .map(|(i, m)| tz::ZoznamNaVyber { id: format!("z{i}"), meno: m.to_string() })
-            .collect()
+    /// Vymyslené skúšobné verejné zoznamy (verejne známe tituly).
+    pub(crate) fn skusobne() -> Vec<tz::VerejnyZoznam> {
+        tz::verejne_z_textov(
+            "VIANOCE | Vianoce | advent–8.1.\nZIMA | Zima | 1.12.–jar-1\nSKRYTY | Skrytý | 1.12.–31.12. | ano\n\
+             JAR | Jar | jar–leto-1\n",
+            |m| match m {
+                "VIANOCE" => Some("film | tmdb:771 | imdb:tt0099785 | Sám doma | 1990\n"),
+                "ZIMA" => Some("film | tmdb:109445 | imdb:- | Ľadové kráľovstvo | 2013\n"),
+                "SKRYTY" | "JAR" => Some("film | tmdb:1 | imdb:- | A | 2000\n"),
+                _ => None,
+            },
+        )
+        .viditelne()
     }
 
-    /// Pravidlá zo súboru vlastníka nahradia zabudované; chybný riadok sa hlási číslom; zmena volieb, zoznamov
-    /// a dňa sa prejaví v bloku; `Debug` a riadok denníka bez mien.
+    fn sparovane(den: Den, p: &[(&str, usize)]) -> Sparovane {
+        Sparovane {
+            den: den.dni(),
+            kluc: 1,
+            zoznamy: p
+                .iter()
+                .map(|(m, n)| (m.to_string(), (0..*n).map(|i| format!("{m}-{i}")).collect()))
+                .collect(),
+        }
+    }
+
+    /// Súbory v repozitári zabudované v KLÍČI: ZOZNAMY.TXT bez chyby, každé meno má súbor v [`VEREJNE_SUBORY`] a každý
+    /// súbor má riadok; obsah súborov bez chyby (zatiaľ prázdne – obsah zverejní A so súhlasom vlastníka).
     #[test]
-    fn h206_pravidla_zo_suboru_volby_a_den() {
-        let den = Some(Den::novy(2026, 12, 20));
-        let t = TematickeS3::na_skusku(Some(Default::default()), Some(zoznamy(&["Rozprávky", "ZIMA"])), den)
-            .s_pravidlami("# vlastník\nROZPRAVKY | Vianočné rozprávky | 20.12.–26.12.\nZLE | x\n");
-        assert_eq!(t.nadpisy(), ["Vianočné rozprávky"], "zo súboru, Zima zabudovaná už neplatí");
-        let p = t.popis();
-        assert!(p.contains("pravidiel 1 (zo súboru), chyby 1: riadok 3"), "{p}");
-        assert!(!p.contains("Rozpr") && !format!("{t:?}").contains("Rozpr"), "{p}");
-        let mut t = TematickeS3::na_skusku(Some(Default::default()), None, den);
-        assert!(t.nadpisy().is_empty(), "zoznamy ešte nie sú");
-        assert!(t.nastav_zoznamy(zoznamy(&["vianoce", "Zima"])));
+    fn h214_zabudovane_verejne_zoznamy() {
+        let v = verejne();
+        assert!(v.chyby.is_empty(), "{}", v.popis());
+        let mena: Vec<&str> = v.zoznamy.iter().map(|z| z.meno.as_str()).collect();
+        let subory: Vec<&str> = VEREJNE_SUBORY.iter().map(|(m, _)| *m).collect();
+        assert_eq!(mena, subory, "ZOZNAMY.TXT a VEREJNE_SUBORY v tom istom poradí");
+        assert_eq!(v.zoznamy.len(), 11);
+        assert!(v.zoznamy.iter().all(|z| !z.skryty));
+        // v decembri 2026 v období Vianoce CZ/SK, Vianoce a Zima – bez titulov nič na spárovanie
+        let d = Den::novy(2026, 12, 11);
+        let c: Vec<String> =
+            verejne().zoznamy.iter().filter(|z| z.obdobie.plati(d)).map(|z| z.meno.clone()).collect();
+        assert_eq!(c, ["VIANOCE-CZ-SK", "VIANOCE", "ZIMA"]);
+        assert_eq!(
+            ciele(Some(d), &Default::default()).len(),
+            v.zoznamy.iter().filter(|z| !z.tituly.is_empty() && z.obdobie.plati(d)).count()
+        );
+    }
+
+    /// Blok v menu z verejných zoznamov: bez párovania nič; po párovaní len zoznamy v období s titulom v knižnici;
+    /// voľby, deň a skrytý zoznam; Nastavenia so stavmi; denník a `Debug` bez názvov.
+    #[test]
+    fn h214_blok_z_verejnych_zoznamov() {
+        let den = Den::novy(2026, 12, 20);
+        let mut t = TematickeS3::na_skusku(Some(Default::default()), skusobne(), None, Some(den));
+        assert!(t.nadpisy().is_empty(), "párovanie ešte nie je");
+        let n = t.nastavenia();
+        let stavy: Vec<tz::StavPravidla> = n.zoznamy.iter().map(|r| r.stav).collect();
+        use tz::StavPravidla as S;
+        assert_eq!(stavy, [S::Hlada, S::Hlada, S::MimoObdobia], "skrytý zoznam v Nastaveniach nie je");
+        assert!(t.nastav_sparovane(sparovane(den, &[("VIANOCE", 0), ("ZIMA", 3)])));
+        assert_eq!(t.nadpisy(), ["Zima"]);
+        assert_eq!(t.index("verejny:ZIMA"), Some(0));
+        let stavy: Vec<tz::StavPravidla> = t.nastavenia().zoznamy.iter().map(|r| r.stav).collect();
+        assert_eq!(stavy, [S::BezZoznamu, S::Teraz, S::MimoObdobia]);
+        assert!(!t.nastav_sparovane(sparovane(den, &[("VIANOCE", 0), ("ZIMA", 2)])), "rovnaký blok");
+        assert!(t.nastav_sparovane(sparovane(den, &[("VIANOCE", 1), ("ZIMA", 2)])));
         assert_eq!(t.nadpisy(), ["Vianoce", "Zima"]);
-        assert!(!t.nastav_zoznamy(zoznamy(&["vianoce", "Zima"])), "rovnaké zoznamy – bez zmeny");
-        assert_eq!(t.index("z1"), Some(1));
+        let p = t.popis();
+        assert!(p.contains("verejných zoznamov 3 · párovanie zoznamov 2, v knižnici 3 · v menu 2"), "{p}");
+        assert!(!p.contains("Sám") && !format!("{t:?}").contains("Sám"), "{p}");
+        // voľby: celý blok, jeden zoznam (index riadka v Nastaveniach)
         let v = t.zmen_blok(false);
         assert!(!v.blok && t.prepocitaj() && t.nadpisy().is_empty());
         t.zmen_blok(true);
-        t.zmen_zoznam(1, false);
+        let v = t.zmen_zoznam(0, false).unwrap();
+        assert_eq!(v.vypnute, ["vianoce"]);
         assert!(t.prepocitaj());
         assert_eq!(t.nadpisy(), ["Zima"]);
+        assert!(!t.nastavenia().zoznamy[0].zapnuty && t.zmen_zoznam(9, false).is_none());
+        // jar – zoznam JAR ešte nespárovaný (iný deň) → nič; neznámy čas → nič
         t.pevny_den = Some(Some(Den::novy(2027, 4, 1)));
-        assert!(t.prepocitaj() && t.nadpisy().is_empty(), "jar – zoznam nie je");
+        assert!(t.prepocitaj() && t.nadpisy().is_empty());
         t.pevny_den = Some(None);
-        assert!(!t.prepocitaj(), "neznámy čas – nič");
-        assert!(!t.treba_volby() && !t.obnovuje_zoznamy());
-        assert!(TematickeS3::na_skusku(None, None, den).treba_volby());
-    }
-
-    #[test]
-    fn h206_kraj_bez_obsahu_v_debug() {
-        assert_eq!(format!("{:?}", Kraj(Some("Žilinský kraj".into()))), "Kraj(áno)");
-        assert_eq!(format!("{:?}", Kraj(None)), "Kraj(nie)");
+        assert!(!t.prepocitaj());
+        assert!(!t.treba_volby());
+        assert!(TematickeS3::na_skusku(None, skusobne(), None, Some(den)).treba_volby());
+        // voľby z karty prídu neskôr → blok
+        let mut t = TematickeS3::na_skusku(None, skusobne(), Some(sparovane(den, &[("ZIMA", 1)])), Some(den));
+        assert!(t.nadpisy().is_empty());
+        assert!(t.nastav_volby(Default::default()));
+        assert_eq!(t.nadpisy(), ["Zima"]);
     }
 }
