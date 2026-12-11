@@ -368,7 +368,7 @@ pub enum PrikazIptv {
     VodPolozky(orchidea_tv::iptv::ZiadostVod),
     /// VOD: hľadanie v menách celého druhu
     VodHladaj(orchidea_tv::iptv::DruhVod, String),
-    /// **H202:** titul pridaný (`true`) do Obľúbených filmov a seriálov alebo odobratý – na kartu pri odchode
+    /// **H202:** titul pridaný (`true`) do Obľúbených filmov a seriálov alebo odobratý – hneď na kartu
     VodOblubeny(orchidea_tv::iptv::DruhVod, u64, bool),
     /// VOD: plagáty položiek, šírka výstupu v pixeloch; H58: `predcitanie` – ďalšie rady (C
     /// `predcitanie_plagatov`) s nižšou prioritou, len do pamäte služby plagátov
