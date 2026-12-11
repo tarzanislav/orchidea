@@ -867,6 +867,52 @@ impl DomovS3 {
         casti.iter().map(|&o| crate::kreslenie::vyrez(&k, o)).collect()
     }
 
+    /// **H224 (vlastník 11. 12.: diel bez obrázka – „nech tam dá obrázok celého seriálu“):** adresy obrázka karty
+    /// položky `p` v poradí skúšania. Vlastný obrázok podľa radu (banner: pozadie, plagát; diely na šírku: záber,
+    /// pozadie; inak plagát); **diel** potom obrázky svojho seriálu (súhrn seriálu v údajoch domova – hostiteľ ho
+    /// doplní): na šírku najprv pozadie seriálu (obdĺžnik naležato), potom plagát; karta na výšku najprv plagát
+    /// seriálu (obraz sa do karty natiahne – plagát sedí tvarom). Nič z toho → náhradná karta.
+    fn odkazy_obrazka(&self, druh: &DruhRadu, p: &SuhrnPolozky) -> Vec<String> {
+        let o = &p.obrazky;
+        let mut v: Vec<Option<&String>> = match druh {
+            DruhRadu::Banner => vec![o.pozadie.as_ref(), o.plagat.as_ref()],
+            DruhRadu::Karty { na_sirku: true } => vec![o.zaber.as_ref(), o.pozadie.as_ref()],
+            _ => vec![o.plagat.as_ref()],
+        };
+        if p.druh == DruhPolozky::Diel
+            && let Some(s) =
+                p.serial_id.as_deref().filter(|s| *s != p.id).and_then(|s| self.domov.polozky.get(s))
+        {
+            let so = &s.obrazky;
+            if matches!(druh, DruhRadu::Karty { na_sirku: false }) {
+                v.extend([so.plagat.as_ref(), so.pozadie.as_ref()]);
+            } else {
+                v.extend([so.pozadie.as_ref(), so.plagat.as_ref()]);
+            }
+        }
+        let mut odkazy: Vec<String> = Vec::new();
+        for a in v.into_iter().flatten() {
+            if !a.trim().is_empty() && !odkazy.contains(a) {
+                odkazy.push(a.clone());
+            }
+        }
+        odkazy
+    }
+
+    /// **H224:** žiadosť o obrázok karty `id` v rade `rad` – prvá adresa a zálohy ([`Self::odkazy_obrazka`]);
+    /// položka bez súhrnu alebo bez obrázka → `None` (náhradná karta).
+    fn ziadost_obrazka(&self, rad: &Rad, id: &str) -> Option<ZiadostObrazka> {
+        let p = self.domov.polozky.get(id)?;
+        let mut odkazy = self.odkazy_obrazka(&rad.druh, p).into_iter();
+        let odkaz = odkazy.next()?;
+        Some(ZiadostObrazka {
+            id: id.to_string(),
+            odkaz,
+            zalohy: odkazy.collect(),
+            sirka: rad.karta_w.ceil() as u32,
+        })
+    }
+
     /// Obrázky, ktoré ešte chýbajú: karty na obrazovke a dve za okrajom riadku; každý sa pýta raz. `sirka` je
     /// v bodoch – hostiteľ ju vynásobí mierkou obrazovky.
     pub fn potrebne_obrazky(&mut self) -> Vec<ZiadostObrazka> {
@@ -885,15 +931,8 @@ impl DomovS3 {
                 if self.obrazky.contains_key(id) || self.ziadane.contains(id) {
                     continue;
                 }
-                let Some(p) = self.domov.polozky.get(id) else { continue };
-                let o = &p.obrazky;
-                let odkaz = match rad.druh {
-                    DruhRadu::Banner => o.pozadie.clone().or_else(|| o.plagat.clone()),
-                    DruhRadu::Karty { na_sirku: true } => o.zaber.clone().or_else(|| o.pozadie.clone()),
-                    _ => o.plagat.clone(),
-                };
-                if let Some(odkaz) = odkaz {
-                    v.push(ZiadostObrazka { id: id.clone(), odkaz, sirka: rad.karta_w.ceil() as u32 });
+                if let Some(z) = self.ziadost_obrazka(rad, id) {
+                    v.push(z);
                 }
             }
         }
@@ -956,15 +995,8 @@ impl DomovS3 {
                 if self.obrazky.contains_key(id) || self.ziadane.contains(id) {
                     continue;
                 }
-                let Some(p) = self.domov.polozky.get(id) else { continue };
-                let o = &p.obrazky;
-                let odkaz = match rad.druh {
-                    DruhRadu::Banner => o.pozadie.clone().or_else(|| o.plagat.clone()),
-                    DruhRadu::Karty { na_sirku: true } => o.zaber.clone().or_else(|| o.pozadie.clone()),
-                    _ => o.plagat.clone(),
-                };
-                if let Some(odkaz) = odkaz {
-                    v.push(ZiadostObrazka { id: id.clone(), odkaz, sirka: rad.karta_w.ceil() as u32 });
+                if let Some(z) = self.ziadost_obrazka(rad, id) {
+                    v.push(z);
                 }
             }
         }

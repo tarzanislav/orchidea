@@ -1625,7 +1625,12 @@ impl KniznicaS3 {
                 continue;
             }
             if let Some(odkaz) = p.obrazky.plagat.clone() {
-                v.push(ZiadostObrazka { id: p.id.clone(), odkaz, sirka: self.roz.karta_w.ceil() as u32 });
+                v.push(ZiadostObrazka {
+                    id: p.id.clone(),
+                    odkaz,
+                    zalohy: Vec::new(),
+                    sirka: self.roz.karta_w.ceil() as u32,
+                });
             }
         }
         for z in &v {
@@ -1660,7 +1665,12 @@ impl KniznicaS3 {
             .filter(|p| !obrazky.contains_key(&p.id) && !self.ziadane.contains(&p.id))
             .filter_map(|p| {
                 let odkaz = p.obrazky.plagat.clone()?;
-                Some(ZiadostObrazka { id: p.id.clone(), odkaz, sirka: self.roz.karta_w.ceil() as u32 })
+                Some(ZiadostObrazka {
+                    id: p.id.clone(),
+                    odkaz,
+                    zalohy: Vec::new(),
+                    sirka: self.roz.karta_w.ceil() as u32,
+                })
             })
             .collect()
     }

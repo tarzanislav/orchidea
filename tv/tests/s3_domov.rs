@@ -795,3 +795,40 @@ fn h222_oznam_servera_ostane_na_mieste() {
     let yr = m.iter().find(|x| x.co == nadpis).map(|x| x.y);
     assert!(yo.is_some() && yr.is_some() && yo < yr, "oznam {yo:?} nad prvým radom {nadpis} {yr:?}");
 }
+
+/// **H224 (vlastník 11. 12.: diel bez obrázka na Domove S3):** karta dielu bez vlastného obrázka pýta obrázok
+/// seriálu – na šírku najprv pozadie seriálu, potom plagát; na výšku najprv plagát seriálu. Diel s vlastným
+/// záberom ho pýta prvý, obrázky seriálu sú zálohy (záber sa nedá načítať). Seriál len v `items{}` (nie v bloku)
+/// kartu nemá.
+#[test]
+fn h224_diel_bez_obrazka_obrazok_serialu() {
+    let d = lyra_s3::typy::rozober_domov(
+        br#"{"blocks":[
+            {"id":"r1","type":"row","heading":"Dalsia epizoda","entries":["e1","e2","e4"]},
+            {"id":"r2","type":"row","heading":"Pokracovat","entries":["m1","e3"]}],
+          "items":{
+            "e1":{"id":"e1","kind":"episode","title":"Diel 1","series_id":"s1"},
+            "e2":{"id":"e2","kind":"episode","title":"Diel 2","series_id":"s1","images":{"still":"/z/e2"}},
+            "e4":{"id":"e4","kind":"episode","title":"Diel 4","series_id":"s9"},
+            "e3":{"id":"e3","kind":"episode","title":"Diel 3","series_id":"s1"},
+            "m1":{"id":"m1","kind":"movie","title":"Film","images":{"poster":"/p/m1"}},
+            "s1":{"id":"s1","kind":"series","title":"Serial","images":{"poster":"/p/s1","backdrop":"/b/s1"}}}}"#,
+    )
+    .unwrap();
+    let mut s = DomovS3::novy(d, StupnicaTv::REFERENCNA);
+    let z = s.potrebne_obrazky();
+    let najdi = |id: &str| z.iter().find(|x| x.id == id).cloned();
+    let e1 = najdi("e1").expect("diel bez obrázka pýta obrázok seriálu");
+    assert_eq!((e1.odkaz.as_str(), e1.zalohy.clone()), ("/b/s1", vec!["/p/s1".to_string()]), "na šírku");
+    let e2 = najdi("e2").unwrap();
+    assert_eq!((e2.odkaz.as_str(), e2.zalohy.clone()), ("/z/e2", vec!["/b/s1".into(), "/p/s1".into()]));
+    assert_eq!(najdi("e4"), None, "seriál nie je v údajoch – náhradná karta");
+    let e3 = najdi("e3").unwrap();
+    assert_eq!((e3.odkaz.as_str(), e3.zalohy.clone()), ("/p/s1", vec!["/b/s1".to_string()]), "na výšku");
+    let m1 = najdi("m1").unwrap();
+    assert_eq!((m1.odkaz.as_str(), m1.zalohy.len()), ("/p/m1", 0), "film bez záloh");
+    assert!(!s.karty_na_obrazovke().iter().any(|(id, _)| id == "s1"), "seriál len v items{{}} – bez karty");
+    // obrázok seriálu prišiel pod id dielu – karta dielu sa prekreslí
+    let p = orchidea_tv::s3::Plagat { body: vec![0x336699; 32 * 18], w: 32, h: 18 };
+    assert!(matches!(s.udalost(UdalostDomovaS3::Obrazok("e1".into(), p)), AkciaS3::Prekresli(_)));
+}

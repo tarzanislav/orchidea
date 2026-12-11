@@ -1989,6 +1989,10 @@ fn profil_plati(overeny: &Option<(Instant, String, u64)>, zariadenie: Option<&st
 
 /// H71: predohrev sa zo servera pýta najviac raz za tento čas (inak len karta → RAM).
 pub const PREDOHREV_PO: Duration = Duration::from_secs(5 * 60);
+/// **H224:** súhrn seriálu dielu domova (obrázok seriálu ako záloha) platí v pamäti vlákna (podpísané adresy).
+pub const PLATNOST_SERIALU_DOMOVA: Duration = Duration::from_secs(3600);
+/// **H224:** najviac nových súhrnov seriálov zo servera za jednu obnovu domova (ďalšie pri ďalšej obnove).
+pub const NAJVIAC_SERIALOV_DOMOVA: usize = 8;
 /// H71: predohrev zo servera len pod cieľom strážcu o toľko °C (ako predčítanie plagátov – H58).
 const PREDOHREV_POD_CIELOM: f64 = 3.0;
 
@@ -5961,6 +5965,9 @@ struct VlaknoS3<M> {
     /// žiadosti a odpovede pre proces 1 (v skúškach dočasný), zapnuté (v skúškach len výslovne)
     krajiny: crate::s3_krajiny::Zdielane,
     krajiny_priecinok: PathBuf,
+    /// **H224:** súhrny seriálov dielov domova (obrázok seriálu ako záloha karty dielu) – id → (kedy, súhrn);
+    /// platia [`PLATNOST_SERIALU_DOMOVA`] (podpísané adresy obrázkov)
+    serialy_domova: std::collections::HashMap<String, (Instant, lyra_s3::SuhrnPolozky)>,
     krajiny_zapnute: bool,
     /// H117: obnova tokenu vopred zlyhala – ďalší pokus najskôr vtedy
     obnova_tokenu_neskor: Option<Instant>,
@@ -6108,6 +6115,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             parovanie_v_teple: false,
             krajiny: Default::default(),
             krajiny_priecinok: crate::s3_krajiny::priecinok_run(),
+            serialy_domova: std::collections::HashMap::new(),
             krajiny_zapnute: !cfg!(test),
             obnova_tokenu_neskor: None,
             odlozene_priebehy: OdlozenePriebehy::default(),
@@ -6221,6 +6229,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     adresy.push(u.to_string());
                 }
                 adresy.push(original);
+                // H224: záložné obrázky (diel bez záberu → obrázok seriálu) – služba skúša adresy v poradí, kým sa
+                // niektorá nestiahne aj nedekóduje
+                for odkaz in &z.zalohy {
+                    if adresa_tmdb(odkaz, sirka).is_some() {
+                        continue;
+                    }
+                    if !len_originaly && let Some(u) = w.and_then(|w| k.adresa_obrazka(odkaz, Some(w)).ok()) {
+                        adresy.push(u.to_string());
+                    }
+                    if let Ok(u) = k.adresa_obrazka(odkaz, None) {
+                        adresy.push(u.to_string());
+                    }
+                }
                 // H60: plagát položky, ktorú register titulov pozná (spárovaná v Mojich zoznamoch) – spoločný kľúč
                 // titulu; pozadie, záber ani fotka herca nie (kľúč len pre spárovaný obrázok plagátu)
                 let titul = crate::register_titulov::kluc_plagatu_s3(&z.id, &z.odkaz);
@@ -7597,7 +7618,55 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 d.bloky.len() - pred
             )));
         }
+        // H224: súhrny seriálov dielov (obrázok seriálu, keď diel vlastný nemá) – až po radoch KLÍČa (tie berú
+        // všetky položky domova)
+        self.dopln_serialy_domova(&mut d);
         d
+    }
+
+    /// **H224 (vlastník 11. 12.: diel bez obrázka na Domove S3):** do položiek domova (`items{}`) súhrny seriálov
+    /// dielov, ktoré domov nemá – obrazovka z nich vezme obrázok seriálu ako zálohu karty dielu
+    /// ([`orchidea_tv::s3::ZiadostObrazka::zalohy`]). Z pamäte vlákna ([`PLATNOST_SERIALU_DOMOVA`]), inak detail
+    /// zo servera (`GET /items/{id}`) – najviac [`NAJVIAC_SERIALOV_DOMOVA`] za obnovu (chladne); súhrn seriálu nie
+    /// je v žiadnom bloku (karta z neho nevznikne). Do denníka len počty.
+    fn dopln_serialy_domova(&mut self, d: &mut lyra_s3::Domov) {
+        let chybajuce: std::collections::BTreeSet<String> = d
+            .polozky
+            .values()
+            .filter(|p| p.druh == lyra_s3::DruhPolozky::Diel)
+            .filter_map(|p| p.serial_id.clone())
+            .filter(|s| !s.trim().is_empty() && !d.polozky.contains_key(s))
+            .collect();
+        if chybajuce.is_empty() {
+            return;
+        }
+        self.serialy_domova.retain(|_, (t, _)| t.elapsed() < PLATNOST_SERIALU_DOMOVA);
+        let (mut z_pamate, mut zo_servera, mut chyb, mut odlozene) = (0usize, 0usize, 0usize, 0usize);
+        for id in chybajuce {
+            if let Some((_, s)) = self.serialy_domova.get(&id) {
+                d.polozky.insert(id, s.clone());
+                z_pamate += 1;
+                continue;
+            }
+            if zo_servera + chyb >= NAJVIAC_SERIALOV_DOMOVA || chyb > 0 {
+                odlozene += 1;
+                continue;
+            }
+            let Some(k) = self.klient() else { break };
+            match k.polozka(&id) {
+                Ok(det) if det.suhrn.id == id && det.suhrn.druh == lyra_s3::DruhPolozky::Serial => {
+                    self.serialy_domova.insert(id.clone(), (Instant::now(), det.suhrn.clone()));
+                    d.polozky.insert(id, det.suhrn);
+                    zo_servera += 1;
+                }
+                Ok(_) => chyb += 1,
+                Err(_) => chyb += 1,
+            }
+        }
+        (self.posli)(SpravaS3::Zaznam(format!(
+            "S3: domov – seriály dielov (obrázok seriálu ako záloha): z pamäte {z_pamate}, zo servera {zo_servera}, \
+             chyby {chyb}, odložené {odlozene}"
+        )));
     }
 
     /// **H71:** predohrev – domov S3 do pamäte pred kliknutím: karta → RAM (bez siete), keď RAM nemá nič; potom
@@ -13909,6 +13978,7 @@ mod skusky {
         let z = orchidea_tv::s3::ZiadostObrazka {
             id: "x1".into(),
             odkaz: "/api/v1/images/p1".into(),
+            zalohy: Vec::new(),
             sirka: 200,
         };
         let p = plagat_pre_ziadost(&mut k, &z, 1280.0 / 1920.0, false).unwrap();
@@ -15107,6 +15177,7 @@ mod skusky {
         let z = orchidea_tv::s3::ZiadostObrazka {
             id: "m1".into(),
             odkaz: "/api/v1/images/p1?sig=x".into(),
+            zalohy: Vec::new(),
             sirka: 20,
         };
         tx.send(PrikazS3::Obrazok { ziadost: z, mierka: 1.0 }).unwrap();
@@ -20416,6 +20487,7 @@ mod skusky {
         orchidea_tv::s3::ZiadostObrazka {
             id: id.into(),
             odkaz: format!("/api/v1/images/{id}?uid=u&sig=s"),
+            zalohy: Vec::new(),
             sirka,
         }
     }

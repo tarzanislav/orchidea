@@ -159,6 +159,9 @@ pub struct ZiadostObrazka {
     pub id: String,
     /// podpísaná relatívna adresa obrázka zo servera
     pub odkaz: String,
+    /// **H224:** záložné obrázky v poradí skúšania, keď `odkaz` nejde stiahnuť ani dekódovať (diel bez záberu →
+    /// obrázok seriálu); prázdne = len `odkaz`
+    pub zalohy: Vec<String>,
     /// šírka karty v bodoch
     pub sirka: u32,
 }
