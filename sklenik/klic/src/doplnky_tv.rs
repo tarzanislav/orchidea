@@ -1200,6 +1200,7 @@ impl VlaknoDoplnkov {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            adresa_suboru: None,
         };
         self.zaznam(format!("doplnky: prúd {} ({})", index + 1, if hls { "HLS" } else { "priamo" }));
         let pozrete = self.pozrete.clone();
@@ -2666,6 +2667,7 @@ mod skusky {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            adresa_suboru: None,
         };
         let v = r.sprava(SpravaVlakna::Uloha { poradie, uloha: Box::new(u.clone()), pozrete: None });
         assert!(matches!(v.krok, KrokDoplnkov::Prehraj(_, None)));

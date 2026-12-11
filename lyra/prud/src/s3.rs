@@ -211,8 +211,9 @@ const NAJVIAC_RIADKOV: usize = 256;
 /// S3_USEK druh=<intro|recap|credits|preview|commercial|…> od_ms=<n> do_ms=<n|->      (0 až 64-krát)
 /// S3_NAZOV nazov=<text> podnazov=<text|->                                         (nepovinné, pre OSD)
 /// S3_ZVUK index=<n> jazyk=<text|-> nazov=<text|-> kodek=<text|-> kanaly=<n|-> znaky=<…|->   (0 až 32-krát)
-/// S3_TITULKY id=<id> jazyk=<text|-> nazov=<text|-> znaky=<…|->                    (0 až 32-krát)
+/// S3_TITULKY id=<id> jazyk=<text|-> nazov=<text|-> kodek=<text|-> znaky=<…|->       (0 až 32-krát)
 /// S3_ADRESA <úplná podpísaná adresa>
+/// S3_SUBOR <podpísaná adresa pôvodného súboru>                     (nepovinné, H223 – len HLS)
 /// S3_KONIEC
 /// ```
 /// Za úlohou ide na ten istý vstup bežné ovládanie (`PAUZA`, `POSUN <s>`, `STOP` …), pri obnove adresy
@@ -220,7 +221,8 @@ const NAJVIAC_RIADKOV: usize = 256;
 /// [`riadok_novej_adresy`], [`riadok_zmeny`] (iná stopa zvuku alebo titulkov) a [`RIADOK_DALSI`].
 ///
 /// Texty (`<text>`) sú zakódované ako v odkaze (RFC 3986 §2.1, [`orchidea_media::odkaz::zakoduj`]); `-` = nie je.
-/// `znaky`: `v` vybraná, `k` komentár, `s` titulky pre nepočujúcich (SDH), `n` vynútené.
+/// `znaky`: `v` vybraná, `k` komentár, `s` titulky pre nepočujúcich (SDH), `n` vynútené, `u` (H223) vložené textové
+/// titulky, ktoré server dá aj súborom.
 #[derive(Clone, PartialEq)]
 pub struct UlohaS3 {
     /// úplná podpísaná adresa (priamy prúd alebo hlavný zoznam HLS) – nikdy do výpisu
@@ -246,6 +248,10 @@ pub struct UlohaS3 {
     /// **H222 (Seriály: Inteligentne):** namiesto odpočtu otázka „Pozeráš ešte?“ – 5. diel za sebou bez klávesu
     /// (počítadlo drží hostiteľ); kláves počas dielu ju zruší. Riadok `S3_OTAZKA 1` len pri `true`.
     pub pozeras_este: bool,
+    /// **H223:** plán HLS – podpísaná adresa **pôvodného súboru** (`download_url` plánu, čítanie po rozsahoch):
+    /// vložené titulky z neho číta prehrávač sám ([`crate::titulky_suboru`]), nie server. Riadok `S3_SUBOR`; ako
+    /// `adresa` nikdy do výpisu.
+    pub adresa_suboru: Option<String>,
 }
 
 /// Najviac stôp zvuku a titulkov v úlohe; dĺžka textu (znakov).
@@ -278,17 +284,37 @@ pub struct StopaUlohy {
     pub sdh: bool,
     /// titulky: vynútené
     pub vynutene: bool,
+    /// **H223:** titulky: vložená textová stopa, ktorú server dá aj súborom (adresa v pláne) – pri HLS ju prehrávač
+    /// číta z pôvodného súboru ([`UlohaS3::adresa_suboru`]), súbor servera je záloha (znak `u`)
+    pub subor_servera: bool,
 }
 
 impl StopaUlohy {
     fn znaky(&self) -> String {
-        let z: String = [(self.vybrana, 'v'), (self.komentar, 'k'), (self.sdh, 's'), (self.vynutene, 'n')]
-            .iter()
-            .filter(|(a, _)| *a)
-            .map(|(_, c)| *c)
-            .collect();
+        let z: String = [
+            (self.vybrana, 'v'),
+            (self.komentar, 'k'),
+            (self.sdh, 's'),
+            (self.vynutene, 'n'),
+            (self.subor_servera, 'u'),
+        ]
+        .iter()
+        .filter(|(a, _)| *a)
+        .map(|(_, c)| *c)
+        .collect();
         if z.is_empty() { "-".into() } else { z }
     }
+}
+
+/// **H223:** textový formát titulkov servera (SubRip, ASS/SSA, WebVTT, MP4 `mov_text`) – taký prehrávač číta
+/// z pôvodného súboru sám; obrazové (PGS, VobSub, DVB) a neznáme nie (server ich pri HLS vpáli).
+pub fn textovy_format(f: Option<&str>) -> bool {
+    f.is_some_and(|f| {
+        matches!(
+            f.to_ascii_lowercase().as_str(),
+            "srt" | "subrip" | "webvtt" | "vtt" | "ass" | "ssa" | "text" | "mov_text" | "tx3g"
+        )
+    })
 }
 
 /// Id stopy, ktoré prejde riadkom `S3_ZMENA` (hostiteľ: bez medzier, najviac 120 B, nie adresa).
@@ -379,9 +405,14 @@ impl PopisUlohy {
                     id: t.id.clone(),
                     jazyk: text(&t.jazyk),
                     nazov: text(&t.nazov),
+                    // H223: formát titulkov servera (`subrip`, `ass`, `webvtt`, `mov_text`, `pgs` …)
+                    kodek: text(&t.format),
                     vybrana: t.vybrane,
                     sdh: t.sdh,
                     vynutene: t.vynutene,
+                    subor_servera: t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene
+                        && t.url.is_some()
+                        && textovy_format(t.format.as_deref()),
                     ..StopaUlohy::default()
                 })
                 .take(NAJVIAC_STOP)
@@ -413,10 +444,11 @@ impl PopisUlohy {
         for s in self.titulky.iter().filter(|s| platne_id(&s.id)).take(NAJVIAC_STOP) {
             writeln!(
                 w,
-                "S3_TITULKY id={} jazyk={} nazov={} znaky={}",
+                "S3_TITULKY id={} jazyk={} nazov={} kodek={} znaky={}",
                 s.id,
                 text_do_riadku(&s.jazyk),
                 text_do_riadku(&s.nazov),
+                text_do_riadku(&s.kodek),
                 s.znaky()
             )?;
         }
@@ -439,6 +471,7 @@ impl PopisUlohy {
                 komentar: znaky.contains('k'),
                 sdh: znaky.contains('s'),
                 vynutene: znaky.contains('n'),
+                subor_servera: znaky.contains('u'),
             })
         };
         match slovo {
@@ -593,7 +626,7 @@ impl std::fmt::Debug for UlohaS3 {
         write!(
             f,
             "UlohaS3({}, dĺžka {:?} ms, pokračovať {:?} ms, posun prúdu {:?} ms, {} úsekov, ďalší diel {}, \
-             {} stôp zvuku, {} titulkov)",
+             {} stôp zvuku, {} titulkov{})",
             if self.hls { "HLS" } else { "priamo" },
             self.dlzka_ms,
             self.pokracovat_ms,
@@ -601,7 +634,8 @@ impl std::fmt::Debug for UlohaS3 {
             self.useky.len(),
             self.dalsi_diel,
             self.popis.zvuk.len(),
-            self.popis.titulky.len()
+            self.popis.titulky.len(),
+            if self.adresa_suboru.is_some() { ", pôvodný súbor" } else { "" }
         )
     }
 }
@@ -659,6 +693,7 @@ impl UlohaS3 {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            adresa_suboru: None,
         })
     }
 
@@ -692,6 +727,10 @@ impl UlohaS3 {
         }
         self.popis.zapis(w)?;
         writeln!(w, "{}", riadok_adresy(&self.adresa))?;
+        // H223: adresa pôvodného súboru len pri HLS (priamy prúd je súbor sám); starý prehrávač riadok preskočí
+        if let Some(a) = self.adresa_suboru.as_deref().filter(|a| self.hls && !a.trim().is_empty()) {
+            writeln!(w, "S3_SUBOR {}", a.trim().replace(['\n', '\r'], ""))?;
+        }
         writeln!(w, "S3_KONIEC")?;
         w.flush()
     }
@@ -712,6 +751,7 @@ impl UlohaS3 {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            adresa_suboru: None,
         };
         let mut hlavicka = false;
         for _ in 0..NAJVIAC_RIADKOV {
@@ -769,6 +809,13 @@ impl UlohaS3 {
                     u.pozeras_este = riadok.split_ascii_whitespace().nth(1) == Some("1");
                 }
                 "S3_ADRESA" => u.adresa = adresa_z_riadku(riadok).unwrap_or_default().to_string(),
+                "S3_SUBOR" => {
+                    u.adresa_suboru = riadok
+                        .strip_prefix("S3_SUBOR ")
+                        .map(str::trim)
+                        .filter(|a| !a.is_empty())
+                        .map(str::to_string);
+                }
                 s if u.popis.citaj_riadok(s, &p)? => {}
                 "S3_KONIEC" => {
                     if !hlavicka || u.adresa.is_empty() {
@@ -1296,7 +1343,7 @@ mod skusky {
             ),
             "{t}"
         );
-        assert!(t.contains("S3_TITULKY id=emb_f1_3 jazyk=ces nazov=- znaky=vs\n"), "{t}");
+        assert!(t.contains("S3_TITULKY id=emb_f1_3 jazyk=ces nazov=- kodek=- znaky=vs\n"), "{t}");
         assert_eq!(t.matches("tajne").count(), 1, "adresa titulkov nejde do úlohy, len S3_ADRESA: {t}");
         let precitana = UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap();
         assert_eq!(precitana.popis.titulky[0].nazov.as_deref(), Some("ČeštinaSDH"), "riadiace znaky preč");
@@ -1377,5 +1424,62 @@ mod skusky {
         let e = otvor_plan(&p, "http://127.0.0.1:1/x", None, VolbyVlakna::default(), VolbyHls::default())
             .unwrap_err();
         assert!(e.to_string().contains("video_codec"), "{e}");
+    }
+
+    /// **H223:** vložené textové titulky so súborom servera = znak `u` a formát v úlohe (prehrávač ich pri HLS číta
+    /// z pôvodného súboru); obrazové PGS pri HLS preč, VobSub bez `u`.
+    #[test]
+    fn h223_textove_vlozene_v_ulohe() {
+        let p = lyra_s3::typy::rozober_plan(
+            br#"{"method":"audio_transcode","url":"/m.m3u8","session_id":"r","download_url":"/s?dl=1",
+                "subtitles":[{"id":"emb_a_3","delivery":"embedded","format":"subrip","url":"/e3.vtt"},
+                {"id":"emb_a_4","delivery":"embedded","format":"ass","url":"/e4.ass"},
+                {"id":"emb_a_5","delivery":"embedded","format":"pgs"},
+                {"id":"emb_a_6","delivery":"embedded","format":"dvd_subtitle"},
+                {"id":"emb_a_7","delivery":"embedded","format":"subrip"},
+                {"id":"ext_1","delivery":"external","format":"subrip","url":"/x.srt"}]}"#,
+        )
+        .unwrap();
+        let u = UlohaS3::z_planu(&p, "http://a/m.m3u8").unwrap();
+        let znaky: Vec<(&str, bool, Option<&str>)> =
+            u.popis.titulky.iter().map(|t| (t.id.as_str(), t.subor_servera, t.kodek.as_deref())).collect();
+        assert_eq!(
+            znaky,
+            [
+                ("emb_a_3", true, Some("subrip")),
+                ("emb_a_4", true, Some("ass")),
+                ("emb_a_6", false, Some("dvd_subtitle")),
+                ("emb_a_7", false, Some("subrip")),
+                ("ext_1", false, Some("subrip")),
+            ]
+        );
+        let mut v = Vec::new();
+        u.zapis(&mut v).unwrap();
+        let t = String::from_utf8(v.clone()).unwrap();
+        assert!(t.contains("S3_TITULKY id=emb_a_3 jazyk=- nazov=- kodek=subrip znaky=u\n"), "{t}");
+        assert_eq!(UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap().popis, u.popis);
+    }
+
+    /// **H223:** adresa pôvodného súboru (`S3_SUBOR`) len pri HLS, späť z riadku; `Debug` ju neukáže.
+    #[test]
+    fn h223_adresa_suboru_v_ulohe() {
+        let mut u = UlohaS3::citaj(&mut std::io::Cursor::new(
+            b"S3_ULOHA verzia=1 hls=1 dlzka_ms=- pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
+              S3_ADRESA http://x/m.m3u8?sig=tajne\nS3_SUBOR http://x/stream/1?dl=1&sig=tajne2\nS3_KONIEC\n"
+                .to_vec(),
+        ))
+        .unwrap();
+        assert_eq!(u.adresa_suboru.as_deref(), Some("http://x/stream/1?dl=1&sig=tajne2"));
+        assert!(!format!("{u:?}").contains("tajne"), "adresa nikdy do výpisu");
+        let mut v = Vec::new();
+        u.zapis(&mut v).unwrap();
+        let t = String::from_utf8(v.clone()).unwrap();
+        assert!(t.contains("S3_SUBOR http://x/stream/1?dl=1&sig=tajne2\nS3_KONIEC\n"), "{t}");
+        assert_eq!(UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap(), u);
+        // priamy prúd: súbor je prúd sám – riadok nejde
+        u.hls = false;
+        let mut v = Vec::new();
+        u.zapis(&mut v).unwrap();
+        assert!(!String::from_utf8(v).unwrap().contains("S3_SUBOR"));
     }
 }
