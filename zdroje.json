@@ -467,6 +467,15 @@
       "ucel": "deň rovnodennosti a slnovratu (prvý jarný, letný a jesenný deň) a Veľkej noci pre automatický vzhľad podľa ročného obdobia, tematické zoznamy a šetrič",
       "posudenie_charty": "astronomický kalendár bez vojenského účelu",
       "verzia": "kniha 2. vyd. 1998; NASA 2006"
+    },
+    {
+      "meno": "MŠVVaM SR – Organizačné pokyny na školský rok 2025/2026, príloha 1 (termíny jarných prázdnin v školskom roku 2026/2027 podľa krajov)",
+      "trieda": "B",
+      "licencia": "úradný dokument ministerstva (minedu.sk) – prevzaté len fakty: 3 termíny prázdnin a kraje, zapísané vlastnou tabuľkou",
+      "kde": "tv/src/s3/tematicke.rs (H206 – JARNE_PRAZDNINY_SK): tematický zoznam Jarné prázdniny platí od soboty pred prázdninami do nedele po nich v kraji z počasia krabičky; ďalší školský rok doplní vlákno A po vydaní pokynov",
+      "ucel": "H206: tematický zoznam S3 Jarné prázdniny podľa kraja (vlastník 10. 12. 2026 19:34); české termíny sú podľa okresov (MŠMT ČR) a počasie krabičky okres nemá – bez termínov",
+      "posudenie_charty": "školský kalendár bez vojenského účelu; žiadny cudzí kód",
+      "verzia": "minedu.sk, overené 11. 12. 2026"
     }
   ],
   "triedy": {

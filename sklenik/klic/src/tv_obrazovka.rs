@@ -673,6 +673,11 @@ fn domov_zberaca_vo_vlakne(pri_starte: bool, odosli: mpsc::Sender<Vstup>) {
         for r in &n.riadky {
             println!("TV {r}");
         }
+        // H206: pravidlá tematických zoznamov S3 (`_domov\TEMATICKE-ZOZNAMY.TXT`) – relácia S3 ich vezme pri
+        // otvorení či otvorení ľavého menu; do denníka len počty a čísla chybných riadkov
+        if let Some(r) = crate::s3_tematicke::nastav_zo_zberaca(n.tematicke.as_ref().map(|t| t.0.clone())) {
+            println!("TV {r}");
+        }
         if n.odtlacok.is_empty() {
             return;
         }

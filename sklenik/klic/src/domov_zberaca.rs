@@ -259,10 +259,22 @@ pub fn na_kartu(m: &impl MiestoS3, b: &kd::Balik) -> io::Result<()> {
     kd::zapis_pamat(o.priecinok(), b)
 }
 
+/// **H206:** text pravidiel tematických zoznamov S3 zo zberača – `Debug` bez obsahu (mená zoznamov vlastníka).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct TextTematickych(pub String);
+
+impl std::fmt::Debug for TextTematickych {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TextTematickych({} B)", self.0.len())
+    }
+}
+
 /// Čo Domov ukáže: dlaždice zo zberača (`None` = nič, platí karta a balík .deb), odtlačok a riadky záznamu.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Nacitane {
     pub dlazdice: Option<DlazdiceZberaca>,
+    /// **H206:** pravidlá tematických zoznamov S3 (`_domov\TEMATICKE-ZOZNAMY.TXT`); `None` = súbor nie je
+    pub tematicke: Option<TextTematickych>,
     pub odtlacok: String,
     pub riadky: Vec<String>,
 }
@@ -299,6 +311,7 @@ pub fn pri_starte(karta: Option<&impl MiestoS3>, prijate: &Path) -> Nacitane {
             kd::kratky(&n.odtlacok)
         ));
         n.dlazdice = (!b.prazdny()).then(|| DlazdiceZberaca::z_baliku(&b));
+        n.tematicke = b.tematicke.map(TextTematickych);
     }
     n
 }
@@ -312,6 +325,7 @@ fn uloz_a_pouzi(n: &mut Nacitane, karta: Option<&impl MiestoS3>, b: kd::Balik, z
     };
     n.riadky.push(format!("domov zo zberača: {} · odtlačok {} · {kde}", b.popis(), kd::kratky(&n.odtlacok)));
     n.dlazdice = (!b.prazdny()).then(|| DlazdiceZberaca::z_baliku(&b));
+    n.tematicke = b.tematicke.map(TextTematickych);
 }
 
 /// **Počas behu Domova** (riadok [`RIADOK_DOMOVU`]): balík z `/run`, ak sa líši od `posledny` (odtlačok, ktorý Domov

@@ -2204,6 +2204,10 @@ pub enum PrikazS3 {
     NahodneVopred(Box<orchidea_tv::s3::FiltreNahodneho>),
     /// **H172 (bod 7):** nový vlastný zoznam na serveri S3 s týmto menom; potom Moje zoznamy znova
     NovyZoznam(String),
+    /// **H206:** voľby tematických zoznamov z karty a kraj z počasia → [`SpravaS3::TematickeVolby`]
+    TematickeVolby,
+    /// **H206:** uložiť voľby tematických zoznamov na kartu (Nastavenia S3)
+    UlozTematicke(orchidea_tv::s3::tematicke::VolbyTematickych),
     /// **H172b:** šablóny filtrov (Moje filtre) konta z karty → [`SpravaS3::Sablony`]
     Sablony,
     /// **H172b, H200 (nález H204 D1):** zmena šablón konta (pridať, premenovať, zmazať) na šablónach z karty →
@@ -2942,6 +2946,11 @@ pub enum SpravaS3 {
     },
     /// **H190 D3:** nový zoznam: `None` = vytvorený, inak kľúč textu chyby (hlásenie v poli mena)
     NovyZoznam(Option<&'static str>),
+    /// **H206:** voľby tematických zoznamov z karty a kraj z počasia (kraj nikdy do denníka – `Debug` ho skryje)
+    TematickeVolby {
+        volby: orchidea_tv::s3::tematicke::VolbyTematickych,
+        kraj: crate::s3_tematicke::Kraj,
+    },
     /// **H172b:** šablóny filtrov (Moje filtre) konta – (meno, filtre v2); mená nikdy do denníka
     Sablony(Vec<(String, String)>),
     /// **H200:** výsledok práce so súborom `MOJE-FILTRE.TXT` – kľúč textu hlásenia
@@ -6994,6 +7003,29 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             PrikazS3::NahodneVopred(filtre) => self.nahodne_vopred(&filtre),
             // H172 (bod 7): nový zoznam na serveri (nie je idempotentný – po chybe sa neopakuje); Moje zoznamy znova
             // H200 (nález H204 D1): nenačítané (konto nezistené, karta nečitateľná) ≠ žiadne šablóny
+            // H206: voľby tematických zoznamov (karta) a kraj z počasia – raz po štarte procesu
+            PrikazS3::TematickeVolby => {
+                let volby = match self.m.otvor().and_then(|o| crate::s3_tematicke::citaj_volby(o.priecinok()))
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        (self.posli)(SpravaS3::Zaznam(format!(
+                            "S3: tematické zoznamy – voľby sa nedajú prečítať ({:?}), predvolené",
+                            e.kind()
+                        )));
+                        Default::default()
+                    }
+                };
+                let kraj = crate::s3_tematicke::Kraj(crate::s3_tematicke::kraj_z_pocasia());
+                (self.posli)(SpravaS3::TematickeVolby { volby, kraj });
+            }
+            PrikazS3::UlozTematicke(v) => {
+                let r = self.m.otvor().and_then(|o| crate::s3_tematicke::zapis_volby(o.priecinok(), &v));
+                (self.posli)(SpravaS3::Zaznam(match r {
+                    Ok(()) => format!("S3: tematické zoznamy – voľby uložené ({v:?})"),
+                    Err(e) => format!("S3: tematické zoznamy – voľby sa neuložili ({:?})", e.kind()),
+                }));
+            }
             PrikazS3::Sablony => match self.sablony_konta() {
                 Some((t, k)) => {
                     let s = crate::s3_nahodny::sablony_z_textu(&t, &k);
@@ -8332,6 +8364,8 @@ pub struct RelaciaS3 {
     na_nastavenia: bool,
     /// ľavé menu S3 (C 35cf3f7) pri domove a knižnici – Ponuka alebo ◀ na ľavom okraji ho zameria
     menu: orchidea_tv::lave_menu::LaveMenu<orchidea_tv::s3::PolozkaNavigacie>,
+    /// **H206:** tematické zoznamy – blok v ľavom menu pod Hľadať ([`crate::s3_tematicke`])
+    tematicke: crate::s3_tematicke::TematickeS3,
     /// nastavenia S3 vyžiadané z panela – otvoriť ich nad hocijakou obrazovkou, keď vlákno pošle údaje
     cakaju_nastavenia: bool,
     /// H57: obsah pod pásom ľavého menu a podložky menu – len kým je menu zamerané (`crate::pas_menu`)
@@ -8406,6 +8440,8 @@ fn na_obrazovke(
 pub struct OdlozenyDomovS3 {
     domov: Box<orchidea_tv::s3::DomovS3>,
     obraz: Option<UlozenyObraz>,
+    /// **H206:** nadpisy tematických zoznamov v menu obrazu (iný blok = obraz neplatí)
+    tematicke: Vec<String>,
     stupnica: orchidea_vzhlad::miery::StupnicaTv,
     mierka: f32,
 }
@@ -8459,6 +8495,8 @@ impl RelaciaS3 {
     pub fn nova(stupnica: orchidea_vzhlad::miery::StupnicaTv, mierka: f32) -> (RelaciaS3, Vec<PrikazS3>) {
         // H190 D6: nová relácia – detail ešte nie je (stará mohla skončiť v detaile)
         DETAIL_NA_OBRAZOVKE.store(false, std::sync::atomic::Ordering::Relaxed);
+        // H206: tematické zoznamy z pamäte procesu (pravidlá zo zberača, voľby, posledné Moje zoznamy, dnešný deň)
+        let tematicke = crate::s3_tematicke::TematickeS3::novy();
         (
             RelaciaS3 {
                 obrazovka: ObrazovkaS3::Ziadna,
@@ -8484,11 +8522,13 @@ impl RelaciaS3 {
                 poslane_obrazky: Vec::new(),
                 poslane_predcitanie: Vec::new(),
                 na_nastavenia: false,
-                menu: orchidea_tv::s3::menu_s3(
+                menu: orchidea_tv::s3::menu_s3_s_tematickymi(
                     stupnica,
                     orchidea_tv::s3::PolozkaNavigacie::Domov,
                     lave_menu_rozbalene(),
+                    &tematicke.nadpisy(),
                 ),
+                tematicke,
                 cakaju_nastavenia: false,
                 pas_menu: None,
                 obsah_pod_menu: None,
@@ -8538,7 +8578,8 @@ impl RelaciaS3 {
         let (domov, obraz, mut opis) = match (odlozeny, pamat) {
             (Some(o), pamat) => {
                 let mut dm = o.domov;
-                let mut obraz = o.obraz;
+                // H206: obraz s iným blokom tematických zoznamov v menu (iný deň, zoznamy, voľby) neplatí
+                let mut obraz = o.obraz.filter(|_| o.tematicke == r.tematicke.nadpisy());
                 // novší domov v pamäti (predohrev, obnova po zatvorení) – zmena = obraz neplatí
                 if let Some(u) = pamat
                     && dm.obnov_udaje(u.domov) != orchidea_tv::s3::AkciaS3::Nic
@@ -8644,7 +8685,8 @@ impl RelaciaS3 {
             d.nastav_aktivny(true);
             obraz = None;
         }
-        Some(OdlozenyDomovS3 { domov: d, obraz, stupnica: self.stupnica, mierka: self.mierka })
+        let tematicke = self.tematicke.nadpisy();
+        Some(OdlozenyDomovS3 { domov: d, obraz, tematicke, stupnica: self.stupnica, mierka: self.mierka })
     }
 
     /// Vlastník 6. 12.: Nastavenia → Server médií – adresa, odhlásenie, jazyky. Bez adresy zadanie adresy, bez
@@ -9419,6 +9461,22 @@ impl RelaciaS3 {
             P::JazykTitulkov(j) => v.prikazy.push(PrikazS3::Jazyk { zvuk: false, jazyk: j }),
             P::Inteligentny { zvuk } => v.prikazy.push(PrikazS3::Inteligentny { zvuk }),
             P::VelkostTitulkov(t) => v.prikazy.push(PrikazS3::VelkostTitulkov(t)),
+            // H206: tematické zoznamy – voľby na kartu, menu podľa nich
+            P::TematickyBlok(zapnut) => {
+                let volby = self.tematicke.zmen_blok(zapnut);
+                v.prikazy.push(PrikazS3::UlozTematicke(volby));
+                if self.tematicke.prepocitaj() {
+                    self.prestav_menu(v);
+                }
+            }
+            P::TematickyZoznam { index, zapnut } => {
+                if let Some(volby) = self.tematicke.zmen_zoznam(index, zapnut) {
+                    v.prikazy.push(PrikazS3::UlozTematicke(volby));
+                }
+                if self.tematicke.prepocitaj() {
+                    self.prestav_menu(v);
+                }
+            }
             // R444: obrazovka prepojenia nad nastaveniami; meno služby z údajov nastavení (inak skupina)
             P::Prepoj(skupina) => {
                 let meno = self
@@ -10121,6 +10179,12 @@ impl RelaciaS3 {
     /// Položka panela pre otvorenú obrazovku.
     fn aktivna_polozka(&self) -> orchidea_tv::s3::PolozkaNavigacie {
         use orchidea_tv::s3::{PolozkaNavigacie as P, Zalozka};
+        // H206: tituly tematického zoznamu (z menu alebo z Moje zoznamy – ten istý zoznam)
+        if let ObrazovkaS3::Kniznica(k) = &self.obrazovka
+            && let Some(i) = k.zoznam().and_then(|z| self.tematicke.index(z))
+        {
+            return P::Tematicky(i as u8);
+        }
         match &self.obrazovka {
             ObrazovkaS3::Kniznica(k) if k.je_nahodny() => P::NahodnyVyber,
             ObrazovkaS3::Kniznica(k) if k.zoznam() == Some(ID_OBLUBENE_SERVERA) => P::Oblubene,
@@ -10162,8 +10226,64 @@ impl RelaciaS3 {
         self.menu.nastav_aktivnu(a);
     }
 
+    /// **H206:** pri otvorení S3 – voľby tematických zoznamov z karty (raz po štarte procesu) a Moje zoznamy, keď ich
+    /// pamäť neplatí (platné sa použijú hneď).
+    fn ziadaj_tematicke(&mut self, v: &mut VysledokS3) {
+        if self.tematicke.treba_volby() {
+            v.prikazy.push(PrikazS3::TematickeVolby);
+        }
+        if !self.tematicke.obnovuje_zoznamy() {
+            return;
+        }
+        match self.pamat_kniznic.zoznamy() {
+            Some((_, z)) => self.tematicke_zo_zoznamov(&z, v),
+            None if !v.prikazy.contains(&PrikazS3::Zoznamy) => v.prikazy.push(PrikazS3::Zoznamy),
+            None => {}
+        }
+    }
+
+    /// **H206:** mená Moje zoznamy → tematické zoznamy (zmena bloku = nové menu).
+    fn tematicke_zo_zoznamov(&mut self, z: &[orchidea_tv::s3::ZoznamTitulov], v: &mut VysledokS3) {
+        let z = z
+            .iter()
+            .map(|x| orchidea_tv::s3::tematicke::ZoznamNaVyber { id: x.id.clone(), meno: x.meno.clone() })
+            .collect();
+        if self.tematicke.nastav_zoznamy(z) {
+            self.prestav_menu(v);
+        }
+    }
+
+    /// **H206:** ľavé menu znova s novým blokom tematických zoznamov – aktívna časť a voľba názvov ostávajú
+    /// (zamerané menu ostane zamerané, na otvorenej časti); obrazy v pamäti (H62, H57) majú staré menu – preč.
+    fn prestav_menu(&mut self, v: &mut VysledokS3) {
+        v.zaznam.push(format!("S3: tematické zoznamy – {}", self.tematicke.popis()));
+        let v_menu = self.menu.v_menu();
+        let aktivna = self.aktivna_polozka();
+        self.menu = orchidea_tv::s3::menu_s3_s_tematickymi(
+            self.stupnica,
+            aktivna,
+            self.menu.rozbalene(),
+            &self.tematicke.nadpisy(),
+        );
+        if v_menu {
+            self.menu.zameraj(true);
+        }
+        self.obrazy.clear();
+        self.navrat = None;
+        self.pas_menu = None;
+        self.obsah_pod_menu = None;
+        self.okraj_obrazovky();
+        if self.s_menu() {
+            v.krok = KrokS3::Kresli;
+        }
+    }
+
     fn otvor_panel(&mut self, v: &mut VysledokS3) {
         v.zaznam.push("S3: ľavé menu".into());
+        // H206: nový deň či nové pravidlá zo zberača – blok tematických zoznamov (bez časovača: pri otvorení menu)
+        if self.tematicke.prepocitaj() {
+            self.prestav_menu(v);
+        }
         let a = self.aktivna_polozka();
         self.menu.nastav_aktivnu(a);
         self.menu.zameraj(true);
@@ -10240,6 +10360,14 @@ impl RelaciaS3 {
             // H172 (vlastník 9. 12., body 3a–c): Náhodný výber je obrazovka (nie akcia ani panel nad Filmami) –
             // posledné návrhy tých istých filtrov, inak nové; druh je filter (Všetko / Film / Seriál), nie obrazovka
             P::NahodnyVyber => self.otvor_nahodny(v),
+            // H206: tematický zoznam – tituly zoznamu z Moje zoznamy (rovnaká mriežka ako tituly zoznamu)
+            P::Tematicky(i) => {
+                let Some(a) = self.tematicke.aktivne().get(usize::from(i)).cloned() else { return };
+                self.hladanie = None;
+                let k = orchidea_tv::s3::KniznicaS3::zoznamu(self.stupnica, &a.id, &a.nadpis);
+                self.otvor(ObrazovkaS3::Kniznica(Box::new(k)), v);
+                self.ziadosti(v, false);
+            }
             // H172 (bod 4): Obľúbené – zoznam obľúbených servera S3 (pozreté skryté), vždy čerstvý
             P::Oblubene => {
                 self.hladanie = None;
@@ -10413,6 +10541,7 @@ impl RelaciaS3 {
                     // H71: domov z pamäte je na TV – obnova zo servera na pozadí
                     v.prikazy.extend([PrikazS3::Profil, PrikazS3::Domov]);
                 }
+                self.ziadaj_tematicke(&mut v);
             }
             SpravaS3::Parovanie(u) => {
                 if let ObrazovkaS3::Parovanie(o) = &mut self.obrazovka {
@@ -10569,6 +10698,10 @@ impl RelaciaS3 {
                     }
                     orchidea_tv::s3::UdalostZoznamov::Chyba => self.pamat_kniznic.zabudni_zoznamy(),
                     _ => {}
+                }
+                // H206: tematické zoznamy podľa mien v Moje zoznamy
+                if let orchidea_tv::s3::UdalostZoznamov::Zoznamy(z) = &u {
+                    self.tematicke_zo_zoznamov(z, &mut v);
                 }
                 if let ObrazovkaS3::Zoznamy(z) = &mut self.obrazovka {
                     let o = z.udalost(u);
@@ -10776,7 +10909,16 @@ impl RelaciaS3 {
                     self.akcia(a, &mut v);
                 }
             }
-            SpravaS3::Nastavenia(u) => {
+            // H206: voľby tematických zoznamov z karty a kraj z počasia
+            SpravaS3::TematickeVolby { volby, kraj } => {
+                if self.tematicke.nastav_volby(volby, kraj.0) {
+                    self.prestav_menu(&mut v);
+                }
+            }
+            SpravaS3::Nastavenia(mut u) => {
+                // H206: tematické zoznamy (pravidlá, voľby, Moje zoznamy) dopĺňa relácia
+                self.tematicke.prepocitaj();
+                u.tematicke = self.tematicke.do_nastaveni();
                 self.mena_sluzieb = u.sluzby.iter().map(|x| (x.id.clone(), x.nazov.clone())).collect();
                 match &mut self.obrazovka {
                     ObrazovkaS3::Nastavenia(n) => {
@@ -11095,7 +11237,16 @@ impl RelaciaS3 {
         let o = self.menu.udalost(UdalostMenu::Pokoj);
         let Some(PrikazMenu::Nahlad(p)) = o.prikaz else { return v };
         v.zaznam.push(format!("S3: náhľad menu – {p:?}"));
-        if !matches!(p, P::Domov | P::Filmy | P::Serialy | P::MojeZoznamy | P::Oblubene | P::NahodnyVyber) {
+        if !matches!(
+            p,
+            P::Domov
+                | P::Filmy
+                | P::Serialy
+                | P::MojeZoznamy
+                | P::Oblubene
+                | P::NahodnyVyber
+                | P::Tematicky(_)
+        ) {
             // (iné časti potrebny_pokoj nedá) – menu späť na otvorenú časť
             let a = self.aktivna_polozka();
             self.menu.nastav_aktivnu(a);
@@ -21577,5 +21728,158 @@ mod skusky {
         // nové párovanie (iný používateľ) – šablóny relácie preč
         r.sprava(SpravaS3::Stav { server: true, sparovane: false });
         assert!(r.sablony.is_none());
+    }
+
+    /// **H206 (vlastník 10. 12. 19:34–19:44):** tematické zoznamy v relácii – blok v ľavom menu pod Hľadať podľa
+    /// mien v Moje zoznamy a dňa; náhľad a OK → tituly zoznamu (rovnaká knižnica ako tituly zoznamu, žiadosť
+    /// `PolozkyZoznamu`), ▶ na prvý titul; voľby z karty; Nastavenia S3 → blok a zoznam vypnúť (voľby na kartu,
+    /// menu bez nich); obrazy v pamäti so starým menu preč; do záznamu len počty.
+    #[test]
+    fn h206_tematicke_zoznamy_v_relacii() {
+        use orchidea_lokalizacia::kalendar::Den;
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::tematicke::VolbyTematickych;
+        use orchidea_tv::s3::{
+            DruhZoznamu, PolozkaNavigacie as P, PrikazNastaveni, UdalostDomovaS3, ZoznamTitulov,
+        };
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        // pokojná relácia skúšok: bez bloku
+        assert!(!(0..r.menu.pocet()).any(|i| matches!(r.menu.id(i), Some(P::Tematicky(_)))));
+        // 11. 12. 2026, voľby ešte nie sú (prvé otvorenie po štarte) – relácia ich vypýta pri stave
+        r.tematicke = crate::s3_tematicke::TematickeS3::na_skusku(None, None, Some(Den::novy(2026, 12, 11)));
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","item_ids":["m1"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+        let v = r.sprava(SpravaS3::Stav { server: true, sparovane: true });
+        assert!(v.prikazy.contains(&PrikazS3::TematickeVolby), "{:?}", v.prikazy);
+        // Moje zoznamy zo servera (mená ako na serveri vlastníka – v skúške z tabuľky)
+        let karta = |id: &str, meno: &str| ZoznamTitulov {
+            id: id.into(),
+            meno: meno.into(),
+            pocet: Some(3),
+            druh: DruhZoznamu::Vlastny,
+            ..Default::default()
+        };
+        let zoznamy = vec![
+            karta("s3-zoznam:o", "Obľúbené"),
+            karta("s3-zoznam:1", "ZIMA"),
+            karta("s3-zoznam:2", "Vianoce CZ/SK"),
+            karta("s3-zoznam:3", "LETO"),
+        ];
+        let v = r.sprava(SpravaS3::Zoznamy(orchidea_tv::s3::UdalostZoznamov::Zoznamy(zoznamy.clone())));
+        assert_eq!(v.krok, KrokS3::Nic, "bez volieb blok ešte nie je");
+        let sprava = SpravaS3::TematickeVolby {
+            volby: VolbyTematickych::default(),
+            kraj: crate::s3_tematicke::Kraj(Some("Žilinský kraj".into())),
+        };
+        assert!(!format!("{sprava:?}").contains("Žilinsk"), "kraj nikdy do Debug");
+        let v = r.sprava(sprava);
+        assert_eq!(v.krok, KrokS3::Kresli, "blok sa objavil – celé kreslenie");
+        let riadok = v.zaznam.iter().find(|z| z.starts_with("S3: tematické zoznamy")).unwrap();
+        assert!(
+            riadok.contains("v menu 2") && !riadok.contains("Vianoce") && !riadok.contains("ZIMA"),
+            "{riadok}"
+        );
+        let tematicke: Vec<_> = (0..r.menu.pocet()).filter_map(|i| r.menu.id(i)).collect();
+        let i_hladat = tematicke.iter().position(|p| *p == P::Hladat).unwrap();
+        assert_eq!(tematicke[i_hladat + 1..i_hladat + 3], [P::Tematicky(0), P::Tematicky(1)]);
+        assert_eq!(
+            r.tematicke.nadpisy(),
+            ["Vianoce CZ/SK", "Zima"],
+            "poradie pravidiel, nadpisy z pravidiel"
+        );
+        // menu: z Hľadať dole → Vianoce CZ/SK; náhľad po pokoji = tituly zoznamu
+        r.kluc(Kluc::Vlavo);
+        while r.menu.zamerana() != Some(P::Hladat) {
+            r.kluc(Kluc::Dole);
+        }
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.menu.zamerana(), Some(P::Tematicky(0)));
+        assert!(r.potrebny_pokoj().is_some());
+        let v = r.pokoj();
+        assert!(
+            v.prikazy
+                .iter()
+                .any(|p| matches!(p, PrikazS3::PolozkyZoznamu { zoznam, .. } if zoznam == "s3-zoznam:2")),
+            "{:?}",
+            v.prikazy
+        );
+        assert!(v.zaznam.iter().any(|z| z == "S3: náhľad menu – Tematicky(0)"), "{:?}", v.zaznam);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Kniznica(k) if k.zoznam() == Some("s3-zoznam:2")));
+        assert_eq!(r.aktivna_polozka(), P::Tematicky(0));
+        assert!(r.menu.v_menu(), "náhľad – zameranie ostáva v menu");
+        // ▼ Zima → OK: tituly Zimy, zameranie do obsahu
+        r.kluc(Kluc::Dole);
+        let v = r.kluc(Kluc::Ok);
+        assert!(
+            v.prikazy
+                .iter()
+                .any(|p| matches!(p, PrikazS3::PolozkyZoznamu { zoznam, .. } if zoznam == "s3-zoznam:1")),
+            "{:?}",
+            v.prikazy
+        );
+        assert!(!r.menu.v_menu() && r.aktivna_polozka() == P::Tematicky(1));
+        assert!(r.kresli(&vzhlad()).is_some());
+        // Nastavenia S3: skupina tematických zoznamov – stav pravidiel
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::Nastavenia, &mut v);
+        let v = r.sprava(SpravaS3::Nastavenia(Box::default()));
+        assert_eq!(v.krok, KrokS3::Kresli);
+        let ObrazovkaS3::Nastavenia(n) = &r.obrazovka else { panic!("nastavenia") };
+        assert!(n.kresli(&vzhlad(), 1.0).p.sirka > 0);
+        let t = r.tematicke.nastavenia();
+        assert!(t.blok && t.zoznamy.len() == 11);
+        use orchidea_tv::s3::nastavenia::StavPravidla as S;
+        let stav = |nadpis: &str| t.zoznamy.iter().find(|z| z.nadpis == nadpis).unwrap().stav;
+        assert_eq!(stav("Vianoce CZ/SK"), S::Teraz);
+        assert_eq!(stav("Leto"), S::MimoObdobia);
+        assert_eq!(stav("Valentín"), S::BezZoznamu);
+        assert_eq!(stav("Jarné prázdniny"), S::BezZoznamu, "Žilinský kraj má termíny, zoznam nie je");
+        // Zima (pravidlo 7) vypnúť → voľby na kartu, menu bez nej
+        r.obrazy.push(UlozenyObraz {
+            verzia: 1,
+            vzhlad: String::new(),
+            menu_sirka: r.menu.sirka(),
+            k: orchidea_vzhlad::kreslic::Kreslic::novy(4.0, 4.0, 1.0, 0),
+            obsah_pod_menu: None,
+        });
+        let mut v = VysledokS3::nic();
+        r.prikaz_nastaveni(PrikazNastaveni::TematickyZoznam { index: 7, zapnut: false }, &mut v);
+        let mut ocakavane = VolbyTematickych::default();
+        ocakavane.vypnute.push("zima".into());
+        assert_eq!(v.prikazy, vec![PrikazS3::UlozTematicke(ocakavane)]);
+        assert_eq!(r.tematicke.nadpisy(), ["Vianoce CZ/SK"]);
+        assert!(r.obrazy.is_empty(), "obrazy so starým menu preč");
+        // celý blok vypnúť → v menu nič
+        let mut v = VysledokS3::nic();
+        r.prikaz_nastaveni(PrikazNastaveni::TematickyBlok(false), &mut v);
+        assert!(matches!(v.prikazy.as_slice(), [PrikazS3::UlozTematicke(x)] if !x.blok));
+        assert!(!(0..r.menu.pocet()).any(|i| matches!(r.menu.id(i), Some(P::Tematicky(_)))));
+        // zapnúť späť; ďalší deň (9. 1. 2027) – pri otvorení menu len Zima (vypnutá) → nič; Vianoce skončili
+        let mut v = VysledokS3::nic();
+        r.prikaz_nastaveni(PrikazNastaveni::TematickyBlok(true), &mut v);
+        assert_eq!(r.tematicke.nadpisy(), ["Vianoce CZ/SK"]);
+        r.tematicke.pevny_den = Some(Some(Den::novy(2027, 1, 9)));
+        r.prikaz_nastaveni(PrikazNastaveni::Zavriet, &mut v);
+        let mut v = VysledokS3::nic();
+        r.otvor_panel(&mut v);
+        assert!(r.tematicke.nadpisy().is_empty(), "{:?}", r.tematicke);
+        assert!(v.zaznam.iter().any(|z| z.contains("v menu 0")), "{:?}", v.zaznam);
+    }
+
+    /// **H206:** worker – voľby tematických zoznamov na kartu a späť (slot `tematicke` v priečinku S3).
+    #[test]
+    fn h206_volby_tematickych_na_karte() {
+        use orchidea_tv::s3::tematicke::VolbyTematickych;
+        let d = docasny("tematicke");
+        fs::create_dir_all(&d).unwrap();
+        assert_eq!(crate::s3_tematicke::citaj_volby(&d).unwrap(), VolbyTematickych::default());
+        let v = VolbyTematickych { blok: false, vypnute: vec!["zima".into(), "vianoce cz sk".into()] };
+        crate::s3_tematicke::zapis_volby(&d, &v).unwrap();
+        assert_eq!(crate::s3_tematicke::citaj_volby(&d).unwrap(), v);
+        let _ = fs::remove_dir_all(&d);
     }
 }
