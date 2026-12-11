@@ -273,6 +273,15 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Remove from watchlist",
     ),
     ("s3.detail.do_zoznamu", "Přidat do seznamu", "Pridať do zoznamu", "Add to list"),
+    // H207: okno Pridať do zoznamu v detaile
+    ("s3.detail.zoznamy_navod", "OK přidá nebo odebere.", "OK pridá alebo odoberie.", "OK adds or removes."),
+    ("s3.detail.zoznamy_znova", "Zkusit znovu", "Skúsiť znova", "Try again"),
+    (
+        "s3.detail.zoznamy_chyba",
+        "Server médií neodpovídá.",
+        "Server médií neodpovedá.",
+        "The media server is not responding.",
+    ),
     ("s3.detail.verzia_auto", "Verze: automaticky", "Verzia: automaticky", "Version: automatic"),
     ("s3.detail.verzia_n", "Verze {n}", "Verzia {n}", "Version {n}"),
     ("s3.detail.zvolena", "zvolená", "zvolená", "selected"),
@@ -1158,6 +1167,20 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.nahodny.ziadny_filter", "žádný filtr", "žiadny filter", "no filter"),
     ("s3.nahodny.vsetky_zrusit", "Vše (zrušit výběr)", "Všetky (zrušiť výber)", "All (clear selection)"),
     ("s3.nahodny.hladam", "Hledám…", "Hľadám…", "Searching…"),
+    // H209 D2: poznámka v zozname Krajina pôvodu, kým tituly krajinu nemajú
+    (
+        "s3.nahodny.krajina_poznamka",
+        "Server médií zemi původu zatím neposílá.",
+        "Server médií krajinu pôvodu zatiaľ neposiela.",
+        "The media server does not send the country of origin yet.",
+    ),
+    // H207: filter Krajina pôvodu, ale titulom krajinu server neposiela
+    (
+        "s3.nahodny.krajina_bez_udajov",
+        "Server médií zatím neposílá zemi původu – filtr země nic nenajde.",
+        "Server médií zatiaľ neposiela krajinu pôvodu – filter krajiny nič nenájde.",
+        "The media server does not send the country of origin yet – the country filter finds nothing.",
+    ),
     (
         "s3.nahodny.nic",
         "Pro tyto filtry se nic nenašlo. Upravte filtry.",
@@ -1193,6 +1216,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Napíšte názov – výsledky sa ukážu tu.",
         "Type a title – results appear here.",
     ),
+    // H207: tlačidlo Hľadať (hlavička a kláves na klávesnici hľadania)
+    ("s3.kniznica.hladat_tlacidlo", "Hledat", "Hľadať", "Search"),
     ("s3.kniznica.nic", "Nic se nenašlo.", "Nič sa nenašlo.", "Nothing found."),
     (
         "s3.kniznica.chyba",

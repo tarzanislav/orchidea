@@ -26,13 +26,13 @@ pub mod zoznamy;
 
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
 pub use detail::{
-    DetailS3, JAZYKY_DABINGU, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu, poradie_verzii,
+    DetailS3, JAZYKY_DABINGU, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu, ZoznamOkna, poradie_verzii,
     poradie_verzii_jazykov, verzia_automaticky, verzia_hratelna,
 };
 pub use domov::{DomovS3, UdalostDomovaS3};
 pub use kniznica::{
-    Filter, FiltreKniznice, KniznicaS3, Triedenie, UdalostKniznice, VOLBY, VolbaKniznice, Zalozka,
-    ZonaKniznice,
+    Filter, FiltreKniznice, KniznicaS3, NAJVIAC_POZERANYCH_KRAJIN, PEVNE_KRAJINY, Triedenie, UdalostKniznice,
+    VOLBY, VolbaKniznice, Zalozka, ZonaKniznice, kod_krajiny, meno_krajiny,
 };
 pub use nahodny::{
     DruhNahodneho, FiltreNahodneho, NAJDLHSIE_MENO_SABLONY, NAJVIAC_SABLON, RiadokNahodneho, SablonaFiltrov,
@@ -96,8 +96,15 @@ pub enum AkciaS3 {
     /// označiť položku (detail – okrúhle tlačidlá): `zapnut` = nový stav; obrazovka ho ukáže hneď, server ho
     /// potvrdí novými údajmi detailu
     Oznac { id: String, co: Oznacenie, zapnut: bool },
-    /// pridať položku do zoznamu (detail – Do zoznamu): hostiteľ otvorí výber zoznamu (Moje zoznamy)
+    /// pridať položku do zoznamu (detail – Pridať do zoznamu): **H207** – detail otvoril okno so zoznamami, hostiteľ
+    /// mu pošle zoznamy používateľa ([`UdalostDetailuS3::Zoznamy`])
     DoZoznamu(String),
+    /// **H207:** okno Pridať do zoznamu – titul `id` do vlastného zoznamu `zoznam` (`pridat`) alebo z neho; obrazovka
+    /// ✓ prepla hneď, hostiteľ pošle zmenu serveru a výsledok ([`UdalostDetailuS3::VZozname`])
+    ZoznamPolozka { zoznam: String, id: String, pridat: bool },
+    /// **H207:** okno Pridať do zoznamu → „+ Nový zoznam“: hostiteľ sa spýta na meno, vytvorí zoznam a titul `id`
+    /// doň hneď pridá
+    NovyZoznamPreTitul(String),
     /// náhodný výber (H121: panel filtrov náhodného výberu v knižnici – „Vybrať náhodný titul“): hostiteľ vyberie
     /// náhodný titul podľa filtra (druh a filtre – bez zoradenia a strany) a otvorí jeho detail; nič →
     /// [`UdalostKniznice::NahodnyNic`]

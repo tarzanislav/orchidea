@@ -15,6 +15,13 @@
 //! v SMS (`Kluc::Znak`, prevod robí KLÍČ). Žiadosť sa pripraví po každej zmene textu – hostiteľ ju pošle, keď sa
 //! písanie na chvíľu zastaví (napr. 0,6 s), a tak sa server nezaťaží pri každom písmene.
 //!
+//! **H207 (vlastník 10. 12. 18:47):** textové pole je **v hlavičke napravo od nadpisu „Hľadať“**, za ním tlačidlo
+//! **Hľadať** (aj myšou); klávesnica na obrazovke sa ukáže až po **vstupe do poľa** (OK na poli, ▶ z ľavého menu)
+//! a po vyhľadaní (tlačidlo Hľadať, kláves Hľadať na klávesnici, Enter po písaní z USB klávesnice) **zmizne** –
+//! výsledky idú cez celú šírku, ostane len pole s textom (OK na ňom = nové hľadanie). Pohyb po klávesoch prekreslí
+//! **len dva klávesy** (starý a nový) – denník 02 10. 12. 18:42: kláves → obraz 28–91 ms pri prekreslení celej
+//! klávesnice s poľom.
+//!
 //! Pohyb ovládačom: šípky v mriežke (obrazovka sa posúva po radoch), hore z prvého radu na záložky; OK na karte
 //! otvorí detail ([`AkciaS3::Otvor`]); Späť z mriežky na záložky, zo záložiek zavrie knižnicu.
 //!
@@ -140,6 +147,10 @@ enum PrvokHlavicky {
     MojeFiltre,
     /// **H172b:** Náhodný výber – Vymazať filtre (obrazovka prázdna)
     Vymazat,
+    /// **H207:** Hľadať – textové pole v hlavičke
+    Pole,
+    /// **H207:** Hľadať – tlačidlo Hľadať v hlavičke
+    Hladaj,
 }
 
 /// Filter knižnice a náhodného výberu (H121: len tieto, v tomto poradí). Žáner a jazyky filtruje server, krajinu
@@ -340,6 +351,27 @@ pub enum UdalostKniznice {
     /// **H200:** krátke hlásenie hostiteľa (kľúč textu – súbor `MOJE-FILTRE.TXT` uložený, načítaný, chýba …) do
     /// ďalšieho klávesu
     Hlasenie(&'static str),
+    /// **H207 (vlastník 10. 12. 18:40):** najčastejšie pozerané krajiny pôvodu na krabičke (kódy ISO 3166-1, od
+    /// najčastejšej; štatistika dopozeraných titulov na karte) – úplne hore v zozname Krajina pôvodu
+    KrajinyPozerane(Vec<String>),
+}
+
+/// **H207 (vlastník 10. 12. 18:40):** krajiny vždy hore v zozname Krajina pôvodu (za najčastejšie pozeranými): Česko,
+/// Slovensko, Francúzsko, Španielsko, Taliansko, Nemecko, Spojené kráľovstvo, USA, severské (Švédsko, Dánsko,
+/// Nórsko, Fínsko, Island) a východné (Kórea, Japonsko, Čína, India); potom všetky ostatné podľa abecedy.
+pub const PEVNE_KRAJINY: [&str; 17] =
+    ["CZ", "SK", "FR", "ES", "IT", "DE", "GB", "US", "SE", "DK", "NO", "FI", "IS", "KR", "JP", "CN", "IN"];
+/// **H207:** najviac najčastejšie pozeraných krajín úplne hore.
+pub const NAJVIAC_POZERANYCH_KRAJIN: usize = 5;
+
+/// **H207:** kód krajiny (ISO 3166-1) pre hodnotu filtra či titulu – meno alebo kód; neznáma ostane, ako je.
+pub fn kod_krajiny(h: &str) -> String {
+    orchidea_lokalizacia::krajiny::kod(h).map_or_else(|| h.trim().to_string(), str::to_string)
+}
+
+/// **H207:** meno krajiny na obrazovke – kód z tabuľky ISO 3166-1 v jazyku `j`, inak hodnota, ako je.
+pub fn meno_krajiny(j: texty::Jazyk, h: &str) -> String {
+    orchidea_lokalizacia::krajiny::meno(h, j).map_or_else(|| h.trim().to_string(), str::to_string)
 }
 
 /// Kláves klávesnice hľadania.
@@ -348,18 +380,33 @@ enum Klavesa {
     Znak(char),
     Medzera,
     Zmaz,
+    /// **H207:** vyhľadať – klávesnica zmizne, výsledky cez celú šírku
+    Hladaj,
 }
 
-/// Rady klávesnice: písmená a číslice po šiestich, dole Medzera a Zmazať (každý cez tri stĺpce).
+/// Rady klávesnice: písmená a číslice po šiestich, dole Medzera, Zmazať a **H207** Hľadať (každý cez dva stĺpce –
+/// stĺpec 0, 2, 4).
 const RADY_ZNAKOV: [&str; 6] = ["abcdef", "ghijkl", "mnopqr", "stuvwx", "yz1234", "567890"];
 const STLPCOV_KLAVESNICE: usize = 6;
+/// **H207:** stĺpcov jedného klávesu v dolnom rade.
+const SIRKA_DOLNEHO: usize = 2;
 
 fn klavesa(rad: usize, s: usize) -> Option<Klavesa> {
     match RADY_ZNAKOV.get(rad) {
         Some(r) => r.chars().nth(s).map(Klavesa::Znak),
-        None if rad == RADY_ZNAKOV.len() => Some(if s < 3 { Klavesa::Medzera } else { Klavesa::Zmaz }),
+        None if rad == RADY_ZNAKOV.len() => match s / SIRKA_DOLNEHO {
+            0 => Some(Klavesa::Medzera),
+            1 => Some(Klavesa::Zmaz),
+            2 => Some(Klavesa::Hladaj),
+            _ => None,
+        },
         None => None,
     }
+}
+
+/// **H207:** stĺpec klávesu dolného radu, na ktorom je zameranie (prvý z jeho stĺpcov).
+fn dolny(s: usize) -> usize {
+    s.min(STLPCOV_KLAVESNICE - 1) / SIRKA_DOLNEHO * SIRKA_DOLNEHO
 }
 
 /// Rozloženie obrazovky (body).
@@ -370,8 +417,11 @@ struct Rozlozenie {
     hlavicka_h: f32,
     /// **H181 D3:** riadky zhrnutia filtrov pod hlavičkou (Náhodný výber – najviac 2 riadky malým písmom; inak 0)
     zhrnutie_h: f32,
-    /// pole hľadania a kláves (len pri hľadaní)
+    /// pole hľadania (H207: v hlavičke napravo od nadpisu) a kláves (len pri hľadaní)
     pole: Obdlznik,
+    /// **H207:** tlačidlo Hľadať v hlavičke a ľavý horný roh klávesnice (pod hlavičkou)
+    tlacidlo: Obdlznik,
+    klav: (f32, f32),
     klaves: (f32, f32),
     /// medzera medzi klávesmi a odstup klávesnice od poľa
     klaves_mg: f32,
@@ -447,6 +497,17 @@ pub struct KniznicaS3 {
     zoznam_oblubenych: bool,
     /// **H172b:** šablóny filtrov (Moje filtre) – od hostiteľa
     sablony: Vec<SablonaFiltrov>,
+    /// **H207:** jazyk rozhrania od hostiteľa – poradie krajín podľa abecedy (a skok na písmeno) v ňom
+    jazyk: texty::Jazyk,
+    /// **H207:** najčastejšie pozerané krajiny (kódy) od hostiteľa
+    krajiny_pozerane: Vec<String>,
+    /// **H207:** klávesnica hľadania na obrazovke (po vstupe do poľa; po vyhľadaní zmizne)
+    klavesnica: bool,
+    /// **H207:** text sa zmenil od posledného vyhľadania (Enter na poli po písaní z USB klávesnice = vyhľadať)
+    upravene: bool,
+    /// **H207 (nález H209 D3):** posledný znak prišiel z klávesnice (USB, SMS z ovládača) – Enter (OK) vyhľadá aj pri
+    /// klávesnici na obrazovke; OK na klávese obrazovky či šípka ho zrušia
+    z_klavesnice: bool,
 }
 
 /// H116: rozmer mriežky plagátov – stĺpce, plagát, stĺpec (plagát v jeho strede, názov v celej šírke) a rad.
@@ -629,6 +690,8 @@ impl KniznicaS3 {
                 hlavicka_h: 0.0,
                 zhrnutie_h: 0.0,
                 pole: Obdlznik::novy(0.0, 0.0, 0.0, 0.0),
+                tlacidlo: Obdlznik::novy(0.0, 0.0, 0.0, 0.0),
+                klav: (0.0, 0.0),
                 klaves: (0.0, 0.0),
                 klaves_mg: 0.0,
                 klaves_odstup: 0.0,
@@ -655,12 +718,14 @@ impl KniznicaS3 {
             sablony: Vec::new(),
             stav_nahodneho: StavNahodneho::Prazdny,
             do_mriezky: false,
+            klavesnica: false,
+            upravene: false,
+            z_klavesnice: false,
+            jazyk: texty::Jazyk::Sk,
+            krajiny_pozerane: Vec::new(),
         };
-        k.zona = if zalozka == Zalozka::Hladat {
-            ZonaKniznice::Klavesnica(0, 0)
-        } else {
-            ZonaKniznice::Hlavicka(0)
-        };
+        // H207: Hľadať – zameranie na poli v hlavičke, klávesnica až po vstupe do poľa
+        k.zona = ZonaKniznice::Hlavicka(0);
         k.rozloz();
         k.nova_ziadost();
         k
@@ -763,6 +828,21 @@ impl KniznicaS3 {
     /// nie sú (načítavajú sa), prvý sa zameria, keď prídu. Filtre sú ▲ z prvého radu. Hľadať: klávesnica ako doteraz.
     /// Vracia, či sa zameranie zmenilo.
     pub fn vstup_z_menu(&mut self) -> bool {
+        // H207: Hľadať – s výsledkami (klávesnica skrytá) na prvý výsledok, inak do poľa s klávesnicou
+        if self.zalozka == Zalozka::Hladat && self.panel.is_none() {
+            if !self.klavesnica && !self.polozky.is_empty() && matches!(self.zona, ZonaKniznice::Hlavicka(_))
+            {
+                self.verzia = crate::domov::nova_verzia();
+                self.zameraj_kartu(self.prvy_rad * self.roz.stlpcov);
+                return true;
+            }
+            if self.klavesnica || !matches!(self.zona, ZonaKniznice::Hlavicka(_)) {
+                return false;
+            }
+            self.verzia = crate::domov::nova_verzia();
+            self.ukaz_klavesnicu();
+            return true;
+        }
         if self.zalozka == Zalozka::Hladat || self.panel.is_some() {
             return false;
         }
@@ -976,10 +1056,104 @@ impl KniznicaS3 {
                 PrvokHlavicky::Vymazat,
             ];
         }
-        if self.zoznam.is_some() || self.zalozka == Zalozka::Hladat {
+        if self.zoznam.is_some() {
             return Vec::new();
         }
+        // H207: Hľadať – pole a tlačidlo Hľadať
+        if self.zalozka == Zalozka::Hladat {
+            return vec![PrvokHlavicky::Pole, PrvokHlavicky::Hladaj];
+        }
         vec![PrvokHlavicky::Filtre]
+    }
+
+    /// **H207:** jazyk rozhrania (hostiteľ) – zoznam Krajina pôvodu je podľa abecedy v ňom.
+    pub fn nastav_jazyk(&mut self, j: texty::Jazyk) {
+        if self.jazyk != j {
+            self.verzia = crate::domov::nova_verzia();
+            self.jazyk = j;
+        }
+    }
+
+    /// **H207 (vlastník 10. 12. 18:40–18:41):** poradie zoznamu Krajina pôvodu – úplne hore najčastejšie pozerané
+    /// (štatistika krabičky), potom pevné ([`PEVNE_KRAJINY`]), potom všetky ostatné z tabuľky ISO 3166-1 podľa abecedy
+    /// v jazyku rozhrania a nakoniec krajiny zo servera či zvolené, ktoré tabuľka nepozná. Vráti hodnoty (kódy)
+    /// a počet pozeraných a pevných (čiary v zozname, skok na písmeno len v abecednej časti).
+    fn poradie_krajin(&self) -> (Vec<String>, usize, usize) {
+        let mut v: Vec<String> = Vec::new();
+        let pridaj = |v: &mut Vec<String>, h: String| {
+            if !h.is_empty() && !v.iter().any(|x| x.eq_ignore_ascii_case(&h)) {
+                v.push(h);
+            }
+        };
+        for k in self.krajiny_pozerane.iter().take(NAJVIAC_POZERANYCH_KRAJIN) {
+            pridaj(&mut v, kod_krajiny(k));
+        }
+        let pozerane = v.len();
+        for k in PEVNE_KRAJINY {
+            pridaj(&mut v, k.to_string());
+        }
+        let pevne = v.len() - pozerane;
+        let kluc = |m: &str| (m.chars().map(crate::zoznam::zaklad).collect::<String>(), m.to_string());
+        let mut ostatne: Vec<(String, String)> = orchidea_lokalizacia::krajiny::KRAJINY
+            .iter()
+            .filter(|k| !v.iter().any(|x| x == k.kod))
+            .map(|k| (k.kod.to_string(), k.meno(self.jazyk).to_string()))
+            .collect();
+        ostatne.sort_by_key(|(_, m)| kluc(m));
+        for (k, _) in ostatne {
+            v.push(k);
+        }
+        let zvolene = self.nahodne.as_ref().map(|f| f.krajiny.clone()).unwrap_or_default();
+        let mut nezname: Vec<String> = self
+            .krajiny_pozname()
+            .into_iter()
+            .chain(zvolene)
+            .map(|h| kod_krajiny(&h))
+            .filter(|h| orchidea_lokalizacia::krajiny::krajina(h).is_none())
+            .collect();
+        nezname.sort_by_key(|m| kluc(m));
+        for h in nezname {
+            pridaj(&mut v, h);
+        }
+        (v, pozerane, pevne)
+    }
+
+    /// **H207:** zoznam Krajina pôvodu (skúšky): mená v jazyku `j` v poradí na obrazovke (bez „Všetky“).
+    pub fn zoznam_krajin(&self, j: texty::Jazyk) -> Vec<String> {
+        self.poradie_krajin().0.iter().map(|k| meno_krajiny(j, k)).collect()
+    }
+
+    /// **H207:** klávesnica hľadania je na obrazovke (skúšky).
+    pub fn klavesnica_vidno(&self) -> bool {
+        self.klavesnica
+    }
+
+    /// **H207:** vstup do poľa hľadania – klávesnica sa ukáže, zameranie na prvom klávese.
+    fn ukaz_klavesnicu(&mut self) {
+        self.klavesnica = true;
+        self.rozloz();
+        self.zona = ZonaKniznice::Klavesnica(0, 0);
+        self.prvy_rad = 0;
+    }
+
+    /// **H207 (vlastník 10. 12. 18:47):** vyhľadať – klávesnica zmizne, výsledky cez celú šírku, zameranie na prvý
+    /// výsledok (keď ešte nie sú, prvý po príchode); prázdny text = vstup do poľa (klávesnica).
+    fn vyhladaj(&mut self) -> AkciaS3 {
+        if self.hladaj.trim().is_empty() {
+            self.ukaz_klavesnicu();
+            return self.cela();
+        }
+        self.klavesnica = false;
+        self.upravene = false;
+        self.rozloz();
+        if self.polozky.is_empty() {
+            self.zona = ZonaKniznice::Hlavicka(0);
+            self.do_mriezky = true;
+        } else {
+            self.prvy_rad = 0;
+            self.zameraj_kartu(0);
+        }
+        self.cela()
     }
 
     /// **H121:** riadky zoznamu Filtre ([`VOLBY`]) – Krajina pôvodu len keď sú krajiny známe alebo je zvolená.
@@ -994,8 +1168,8 @@ impl KniznicaS3 {
     /// **H172:** riadky panela náhodného výberu – Druh, Žáner, Krajina pôvodu (len keď sú krajiny známe alebo
     /// zvolené), Jazyk zvuku, Jazyk titulkov, Počet návrhov; za nimi riadok „Zobraziť návrhy“.
     fn riadky_nahodneho(&self) -> Vec<RiadokNahodneho> {
-        let krajina = self.nahodne.as_ref().is_some_and(|f| !f.krajiny.is_empty())
-            || !self.krajiny_pozname().is_empty();
+        // H207: Krajina pôvodu vždy (vlastná tabuľka ISO 3166-1 – nečaká na krajiny zo servera)
+        let krajina = true;
         [
             RiadokNahodneho::Druh,
             RiadokNahodneho::Zaner,
@@ -1022,10 +1196,14 @@ impl KniznicaS3 {
                 (1..=NAJVIAC_NAVRHOV).map(|n| (None, n.to_string(), n == f.pocet)).collect()
             }
             r => {
-                let zvolene = f.hodnoty_riadku(r).cloned().unwrap_or_default();
+                let mut zvolene = f.hodnoty_riadku(r).cloned().unwrap_or_default();
+                if r == RiadokNahodneho::Krajina {
+                    // H207: krajiny ako kódy ISO 3166-1 (staré uložené mená sa prevedú)
+                    zvolene = zvolene.iter().map(|h| kod_krajiny(h)).collect();
+                }
                 let mut hodnoty: Vec<String> = match r {
                     RiadokNahodneho::Zaner => self.zanre.clone().unwrap_or_default(),
-                    RiadokNahodneho::Krajina => self.krajiny_pozname(),
+                    RiadokNahodneho::Krajina => self.poradie_krajin().0,
                     _ => super::nastavenia::JAZYKY.iter().map(|x| x.to_string()).collect(),
                 };
                 for z in &zvolene {
@@ -1148,6 +1326,7 @@ impl KniznicaS3 {
     fn meno_hodnoty(j: texty::Jazyk, f: Filter, h: &str) -> String {
         match f {
             Filter::JazykZvuku | Filter::JazykTitulkov => super::meno_jazyka(j, h),
+            Filter::Krajina => meno_krajiny(j, h),
             _ => h.to_string(),
         }
     }
@@ -1162,31 +1341,42 @@ impl KniznicaS3 {
         } else {
             0.0
         };
-        let mut hore = hlavicka_y + hlavicka_h + zhrnutie_h + r(32.0);
+        let hore = hlavicka_y + hlavicka_h + zhrnutie_h + r(32.0);
         let dole = H - TV_AKCIA_Y;
-        let (pole, klaves, klaves_mg, klaves_odstup, x0) = if self.zalozka == Zalozka::Hladat {
-            let pole_h = r(72.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(24.0));
+        let nic = Obdlznik::novy(0.0, 0.0, 0.0, 0.0);
+        let (pole, tlacidlo, klav, klaves, klaves_mg, klaves_odstup, x0) = if self.zalozka == Zalozka::Hladat
+        {
+            // H207: v hlavičke nadpis, pole a tlačidlo Hľadať – šírky podľa najširšieho jazyka (prepnutie jazyka nič
+            // neposunie)
+            let km = Kreslic::novy(1.0, 1.0, 1.0, 0);
+            let najsirsi = |kl: &str, rez: Rez| {
+                texty::Jazyk::VSETKY.iter().map(|j| km.sirka(texty::text(*j, kl), rez)).fold(0.0, f32::max)
+            };
+            let nadpis_w = najsirsi("s3.kniznica.hladat", st.nadpis).ceil();
+            let tl_w = (najsirsi("s3.kniznica.hladat_tlacidlo", st.text) + 2.0 * r(28.0)).ceil();
+            let tlacidlo = Obdlznik::novy(pravy(&st) - tl_w, hlavicka_y, tl_w, hlavicka_h);
+            let px = self.lavy + nadpis_w + r(28.0);
+            let pole = Obdlznik::novy(px, hlavicka_y, (tlacidlo.x - r(16.0) - px).max(r(160.0)), hlavicka_h);
             let rady = RADY_ZNAKOV.len() + 1;
             // kláves: štvorec r(64), pri veľkom písme menší, ale aspoň na popis s dolným ťahom; keď sa ani tak
             // nezmestí, užšie medzery
             let najmenej = st.popis.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
             let mut vysledok = None;
-            for (g_hore, g_pole, mg) in [(r(32.0), r(24.0), r(8.0)), (r(16.0), r(12.0), r(4.0))] {
+            for (g_hore, mg) in [(r(32.0), r(8.0)), (r(16.0), r(4.0))] {
                 let h0 = hlavicka_y + hlavicka_h + g_hore;
-                let najviac_h = (dole - (h0 + pole_h + g_pole) - (rady - 1) as f32 * mg) / rady as f32;
-                vysledok = Some((h0, g_pole, mg, r(64.0).min(najviac_h).max(najmenej)));
+                let najviac_h = (dole - h0 - (rady - 1) as f32 * mg) / rady as f32;
+                vysledok = Some((h0, mg, r(64.0).min(najviac_h).max(najmenej)));
                 if najviac_h >= najmenej {
                     break;
                 }
             }
-            let (h0, g_pole, mg, kh) = vysledok.expect("aspoň jedna možnosť");
-            hore = h0;
+            let (h0, mg, kh) = vysledok.expect("aspoň jedna možnosť");
             let kw = r(64.0).max(kh);
             let w = STLPCOV_KLAVESNICE as f32 * kw + (STLPCOV_KLAVESNICE - 1) as f32 * mg;
-            let pole = Obdlznik::novy(self.lavy, hore, w, pole_h);
-            (pole, (kw, kh), mg, g_pole, self.lavy + w + r(48.0))
+            let x0 = if self.klavesnica { self.lavy + w + r(48.0) } else { self.lavy };
+            (pole, tlacidlo, (self.lavy, h0), (kw, kh), mg, 0.0, x0)
         } else {
-            (Obdlznik::novy(0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0, 0.0, self.lavy)
+            (nic, nic, (0.0, 0.0), (0.0, 0.0), 0.0, 0.0, self.lavy)
         };
         let mriezka = obdlznik_mriezky(&st, x0, hore);
         let MriezkaPlagatov { stlpcov, karta_w, karta_h, stlpec_w, rad_h } = mriezka_plagatov(&st, mriezka);
@@ -1195,6 +1385,8 @@ impl KniznicaS3 {
             hlavicka_h,
             zhrnutie_h,
             pole,
+            tlacidlo,
+            klav,
             klaves,
             klaves_mg,
             klaves_odstup,
@@ -1248,15 +1440,33 @@ impl KniznicaS3 {
         let ro = &self.roz;
         let (kw, kh) = ro.klaves;
         let mg = ro.klaves_mg;
-        let y = ro.pole.y + ro.pole.h + ro.klaves_odstup + rad as f32 * (kh + mg);
+        let (x0, y0) = ro.klav;
+        let y = y0 + ro.klaves_odstup + rad as f32 * (kh + mg);
         Some(match k {
-            Klavesa::Znak(_) => Obdlznik::novy(ro.pole.x + s as f32 * (kw + mg), y, kw, kh),
+            Klavesa::Znak(_) => Obdlznik::novy(x0 + s as f32 * (kw + mg), y, kw, kh),
             _ => {
-                let w = 3.0 * kw + 2.0 * mg;
-                let x = ro.pole.x + if s < 3 { 0.0 } else { w + mg };
-                Obdlznik::novy(x, y, w, kh)
+                // H207: dolný rad – Medzera, Zmazať, Hľadať po dvoch stĺpcoch
+                let n = SIRKA_DOLNEHO as f32;
+                let w = n * kw + (n - 1.0) * mg;
+                Obdlznik::novy(x0 + (s / SIRKA_DOLNEHO) as f32 * (w + mg), y, w, kh)
             }
         })
+    }
+
+    /// **H207:** pole hľadania v hlavičke (skúšky, myš).
+    pub fn pole_hladania(&self) -> Obdlznik {
+        self.roz.pole
+    }
+
+    /// **H207:** tlačidlo Hľadať v hlavičke (skúšky, myš).
+    pub fn tlacidlo_hladania(&self) -> Obdlznik {
+        self.roz.tlacidlo
+    }
+
+    /// **H207:** kláves s rámikom zamerania (prekreslenie pri pohybe len dvoch klávesov).
+    fn rozsah_klavesu(&self, rad: usize, s: usize) -> Obdlznik {
+        let o = self.klaves(rad, s).unwrap_or(self.oblast_klavesnice());
+        Obdlznik::novy(o.x - 12.0, o.y - 12.0, o.w + 24.0, o.h + 24.0)
     }
 
     fn pas_hlavicky(&self) -> Obdlznik {
@@ -1268,14 +1478,14 @@ impl KniznicaS3 {
         )
     }
 
+    /// H207: klávesnica pod hlavičkou (pole je v hlavičke).
     fn oblast_klavesnice(&self) -> Obdlznik {
         let ro = &self.roz;
-        Obdlznik::novy(
-            ro.pole.x - 16.0,
-            ro.pole.y - 16.0,
-            ro.pole.w + 32.0,
-            ro.mriezka.y + ro.mriezka.h - ro.pole.y + 32.0,
-        )
+        let (kw, kh) = ro.klaves;
+        let w = STLPCOV_KLAVESNICE as f32 * kw + (STLPCOV_KLAVESNICE - 1) as f32 * ro.klaves_mg;
+        let rady = (RADY_ZNAKOV.len() + 1) as f32;
+        let h = rady * kh + (rady - 1.0) * ro.klaves_mg;
+        Obdlznik::novy(ro.klav.0 - 16.0, ro.klav.1 - 16.0, w + 32.0, h + 32.0)
     }
 
     fn cela(&self) -> AkciaS3 {
@@ -1298,9 +1508,31 @@ impl KniznicaS3 {
     }
 
     /// Výška nadpisu panela.
+    /// **H207 (nález H209 D2):** poznámka pod nadpisom zoznamu Krajina pôvodu, kým žiadny titul krajinu nemá (server
+    /// S3 ju neposiela) – hneď pri výbere, nie až po hľadaní; zmizne, keď zdroj krajiny dodá
+    /// ([`UdalostKniznice::Krajiny`], krajiny v tituloch).
+    fn poznamka_panela(&self) -> Option<&'static str> {
+        match self.panel {
+            Some(Panel::MoznostiNahodne(RiadokNahodneho::Krajina, _))
+                if self.krajiny_pozname().is_empty() =>
+            {
+                Some("s3.nahodny.krajina_poznamka")
+            }
+            _ => None,
+        }
+    }
+
+    /// **H207:** poznámka panela (skúšky).
+    pub fn poznamka_zoznamu(&self) -> Option<&'static str> {
+        self.poznamka_panela()
+    }
+
     fn nadpis_panela(&self) -> f32 {
         let st = &self.stupnica;
-        (HORE - DOLE) * st.text.velkost + st.rozmer(32.0)
+        // H209 D2: pod nadpisom poznámka (najviac dva riadky popisu)
+        let poznamka =
+            if self.poznamka_panela().is_some() { 2.0 * prvky_tv::rozstup_riadkov(st.popis) } else { 0.0 };
+        (HORE - DOLE) * st.text.velkost + st.rozmer(32.0) + poznamka
     }
 
     /// Riadkov panela na obrazovke.
@@ -1523,6 +1755,16 @@ impl KniznicaS3 {
                     _ => AkciaS3::Nic,
                 }
             }
+            UdalostKniznice::KrajinyPozerane(k) => {
+                if k == self.krajiny_pozerane {
+                    return AkciaS3::Nic;
+                }
+                self.krajiny_pozerane = k;
+                match self.panel {
+                    Some(Panel::MoznostiNahodne(RiadokNahodneho::Krajina, _)) => self.cela(),
+                    _ => AkciaS3::Nic,
+                }
+            }
             UdalostKniznice::NahodnyNic => {
                 self.nahodne_nic = true;
                 AkciaS3::Prekresli(self.pas_hlavicky())
@@ -1705,6 +1947,15 @@ impl KniznicaS3 {
             k if crate::zoznam::je_skok(k) => {
                 let texty_: Vec<String> = match p {
                     Panel::Moznosti(f, _) => self.moznosti_filtra(texty::Jazyk::Sk, f, &self.filtre).0,
+                    // H207: Krajina pôvodu – skok len v abecednej časti (za pozeranými a pevnými), v jazyku rozhrania
+                    Panel::MoznostiNahodne(RiadokNahodneho::Krajina, _) => {
+                        let (_, pozerane, pevne) = self.poradie_krajin();
+                        self.moznosti_nahodneho(self.jazyk, RiadokNahodneho::Krajina)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, x)| if i <= pozerane + pevne { String::new() } else { x.1 })
+                            .collect()
+                    }
                     Panel::MoznostiNahodne(r, _) => {
                         self.moznosti_nahodneho(texty::Jazyk::Sk, r).into_iter().map(|x| x.1).collect()
                     }
@@ -1873,9 +2124,55 @@ impl KniznicaS3 {
     }
 
     /// Myš: kurzor nad kartou ju zameria, klik ju otvorí, koliesko posunie mriežku (zameranie ostane viditeľné).
+    /// **H207:** prvok hľadania pod bodom – pole, tlačidlo Hľadať, kláves.
+    fn prvok_hladania_na(&self, x: f32, y: f32) -> Option<ZonaKniznice> {
+        let v = |o: Obdlznik| x >= o.x && x < o.x + o.w && y >= o.y && y < o.y + o.h;
+        if v(self.roz.pole) {
+            return Some(ZonaKniznice::Hlavicka(0));
+        }
+        if v(self.roz.tlacidlo) {
+            return Some(ZonaKniznice::Hlavicka(1));
+        }
+        if !self.klavesnica {
+            return None;
+        }
+        (0..=RADY_ZNAKOV.len())
+            .flat_map(|r| (0..STLPCOV_KLAVESNICE).map(move |s| (r, s)))
+            .find(|&(r, s)| {
+                (r < RADY_ZNAKOV.len() || s % SIRKA_DOLNEHO == 0) && self.klaves(r, s).is_some_and(v)
+            })
+            .map(|(r, s)| ZonaKniznice::Klavesnica(r, s))
+    }
+
     fn mys(&mut self, m: crate::udalosti::Mys) -> AkciaS3 {
         use crate::udalosti::Mys;
         let (stara, prvy) = (self.zona, self.prvy_rad);
+        // H207: Hľadať – pole, tlačidlo Hľadať a klávesy aj myšou (kurzor = zameranie, klik = OK)
+        if self.zalozka == Zalozka::Hladat && self.panel.is_none() {
+            match m {
+                Mys::Pohyb { x, y } => {
+                    if let Some(z) = self.prvok_hladania_na(x, y) {
+                        if z == self.zona {
+                            return AkciaS3::Nic;
+                        }
+                        self.zona = z;
+                        return self.presun(stara, prvy);
+                    }
+                }
+                Mys::Stlacenie { x, y } => {
+                    if let Some(z) = self.prvok_hladania_na(x, y) {
+                        self.zona = z;
+                        // klik na kláves píše (nie Enter po USB klávesnici)
+                        self.z_klavesnice = false;
+                        return match self.kluc(Kluc::Ok) {
+                            AkciaS3::Nic => self.cela(),
+                            a => a,
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
         let na_bode = |s: &Self, x: f32, y: f32| {
             let n = s.roz.stlpcov;
             let od = s.prvy_rad * n;
@@ -1916,6 +2213,14 @@ impl KniznicaS3 {
 
     /// Prekreslenie po presune zameranie z `stara` (posun mriežky = celá obrazovka).
     fn presun(&mut self, stara: ZonaKniznice, prvy_rad: usize) -> AkciaS3 {
+        // H207: pohyb po klávesnici – len starý a nový kláves (s rámikom zamerania)
+        if let (ZonaKniznice::Klavesnica(r0, s0), ZonaKniznice::Klavesnica(r1, s1), true) =
+            (stara, self.zona, prvy_rad == self.prvy_rad)
+        {
+            let (a, b) = (self.rozsah_klavesu(r0, s0), self.rozsah_klavesu(r1, s1));
+            self.casti = vec![a, b];
+            return AkciaS3::Prekresli(a.spoj(&b));
+        }
         if prvy_rad != self.prvy_rad {
             // posun mriežky: len mriežka a jej posuvník (hlavička a klávesnica ostanú – A 7444298962); pri prechode
             // z hlavičky alebo klávesnice aj ich oblasť (H116: názov zameranej karty už v hlavičke nie je)
@@ -1930,15 +2235,15 @@ impl KniznicaS3 {
         // zameraní v nej
         let oblast = |z: ZonaKniznice| match z {
             ZonaKniznice::Hlavicka(_) => self.pas_hlavicky(),
-            ZonaKniznice::Klavesnica(..) => self.oblast_klavesnice(),
+            ZonaKniznice::Klavesnica(r, s) => self.rozsah_klavesu(r, s),
             ZonaKniznice::Mriezka(i) => self.rozsah_karty(i),
         };
-        // H57: časti – karty (s rezervou), pás hlavičky, klávesnica (nie spoločný obdĺžnik cez celú mriežku)
+        // H57: časti – karty (s rezervou), pás hlavičky, kláves (nie spoločný obdĺžnik cez celú mriežku)
         let mut casti: Vec<Obdlznik> = Vec::new();
         for z in [stara, self.zona] {
             let c = match z {
                 ZonaKniznice::Hlavicka(_) => vec![self.pas_hlavicky()],
-                ZonaKniznice::Klavesnica(..) => vec![self.oblast_klavesnice()],
+                ZonaKniznice::Klavesnica(r, s) => vec![self.rozsah_klavesu(r, s)],
                 ZonaKniznice::Mriezka(i) => vec![self.rozsah_karty(i)],
             };
             for o in c {
@@ -1967,8 +2272,8 @@ impl KniznicaS3 {
 
     /// H57: nakreslí naraz len časti `casti` a vráti výrez každej (ako [`Self::kresli_oblast`]).
     pub fn kresli_casti(&self, v: &Vzhlad, mierka: f32, casti: &[Obdlznik]) -> Vec<(Obdlznik, Platno)> {
-        let k = self.kresli_s(v, mierka, Some(casti));
-        casti.iter().map(|&o| crate::kreslenie::vyrez(&k, o)).collect()
+        let mut k = Kreslic::novy(self.stupnica.sirka_plochy, H, mierka, v.tema.okolie);
+        self.kresli_casti_do(&mut k, v, casti)
     }
 
     /// Zameria kartu `i` a posunie mriežku, aby bol jej rad celý na obrazovke.
@@ -1994,6 +2299,7 @@ impl KniznicaS3 {
             return AkciaS3::Nic;
         }
         self.hladaj.push(c);
+        self.upravene = true;
         self.nova_ziadost();
         self.cela()
     }
@@ -2002,6 +2308,7 @@ impl KniznicaS3 {
         if self.zalozka != Zalozka::Hladat || self.hladaj.pop().is_none() {
             return AkciaS3::Nic;
         }
+        self.upravene = true;
         self.nova_ziadost();
         self.cela()
     }
@@ -2023,9 +2330,10 @@ impl KniznicaS3 {
             return self.cela();
         }
         self.zalozka = z;
+        // H207: Hľadať – zameranie na poli, klávesnica až po vstupe do poľa
+        self.klavesnica = false;
         self.rozloz();
-        self.zona =
-            if z == Zalozka::Hladat { ZonaKniznice::Klavesnica(0, 0) } else { ZonaKniznice::Hlavicka(0) };
+        self.zona = ZonaKniznice::Hlavicka(0);
         self.nova_ziadost();
         self.cela()
     }
@@ -2070,15 +2378,33 @@ impl KniznicaS3 {
                     _ => return AkciaS3::Nic,
                 }
             }
-            (_, Kluc::Znak(c)) => return self.pis(c.to_lowercase().next().unwrap_or(c)),
-            (_, Kluc::Zmaz) => return self.zmaz(),
+            (_, Kluc::Znak(c)) => {
+                let a = self.pis(c.to_lowercase().next().unwrap_or(c));
+                self.z_klavesnice = self.zalozka == Zalozka::Hladat;
+                return a;
+            }
+            (_, Kluc::Zmaz) => {
+                let a = self.zmaz();
+                self.z_klavesnice = self.zalozka == Zalozka::Hladat;
+                return a;
+            }
+            // H209 D3: Enter po písaní z USB klávesnice vyhľadá aj pri klávesnici na obrazovke (nestlačí kláves)
+            (ZonaKniznice::Klavesnica(..), Kluc::Ok) if self.z_klavesnice => {
+                self.z_klavesnice = false;
+                return self.vyhladaj();
+            }
             (ZonaKniznice::Hlavicka(i), k) => {
                 let prvky = self.prvky_hlavicky();
                 match k {
                     Kluc::Vlavo if i > 0 => self.zona = ZonaKniznice::Hlavicka(i - 1),
                     Kluc::Vpravo if i + 1 < prvky.len() => self.zona = ZonaKniznice::Hlavicka(i + 1),
-                    Kluc::Dole if self.zalozka == Zalozka::Hladat => {
-                        self.zona = ZonaKniznice::Klavesnica(0, 0)
+                    // H207: Hľadať – z poľa a tlačidla dole na klávesnicu (keď je), inak na výsledky
+                    Kluc::Dole if self.zalozka == Zalozka::Hladat && self.klavesnica => {
+                        self.zona =
+                            ZonaKniznice::Klavesnica(0, if i == 0 { 0 } else { STLPCOV_KLAVESNICE - 1 })
+                    }
+                    Kluc::Dole if self.zalozka == Zalozka::Hladat && self.polozky.is_empty() => {
+                        return AkciaS3::Nic;
                     }
                     Kluc::Dole if !self.polozky.is_empty() => self.zameraj_kartu(self.prvy_rad * n),
                     // po chybe servera OK na hlavičke aj skúsi znova (a urobí, čo prvok robí)
@@ -2087,6 +2413,16 @@ impl KniznicaS3 {
                         return self.kluc(Kluc::Ok);
                     }
                     Kluc::Ok => match prvky.get(i) {
+                        // H207: pole – po písaní z USB klávesnice Enter vyhľadá, inak vstup do poľa (klávesnica);
+                        // tlačidlo Hľadať vyhľadá
+                        Some(PrvokHlavicky::Pole) if self.upravene && !self.hladaj.trim().is_empty() => {
+                            return self.vyhladaj();
+                        }
+                        Some(PrvokHlavicky::Pole) => {
+                            self.ukaz_klavesnicu();
+                            return self.cela();
+                        }
+                        Some(PrvokHlavicky::Hladaj) => return self.vyhladaj(),
                         // H172: Náhodný výber – ďalšie návrhy, panel filtrov náhodného výberu
                         Some(PrvokHlavicky::Dalsie) => return self.navrhy(true),
                         Some(PrvokHlavicky::MojeFiltre) => return self.otvor_moje_filtre(),
@@ -2111,13 +2447,19 @@ impl KniznicaS3 {
                 }
             }
             (ZonaKniznice::Klavesnica(rad, s), k) => {
+                // H209 D3: kláves obrazovky (šípky, OK) – ďalší Enter už nie je z USB klávesnice
+                self.z_klavesnice = false;
                 let posledny_rad = RADY_ZNAKOV.len();
                 match k {
-                    Kluc::Vlavo if s > 0 => {
-                        self.zona = ZonaKniznice::Klavesnica(rad, if rad == posledny_rad { 0 } else { s - 1 })
+                    // H207: dolný rad – Medzera, Zmazať, Hľadať (po dvoch stĺpcoch)
+                    Kluc::Vlavo if rad == posledny_rad && dolny(s) > 0 => {
+                        self.zona = ZonaKniznice::Klavesnica(rad, dolny(s) - SIRKA_DOLNEHO)
                     }
-                    Kluc::Vpravo if rad == posledny_rad && s < 3 => {
-                        self.zona = ZonaKniznice::Klavesnica(rad, 3)
+                    Kluc::Vlavo if rad < posledny_rad && s > 0 => {
+                        self.zona = ZonaKniznice::Klavesnica(rad, s - 1)
+                    }
+                    Kluc::Vpravo if rad == posledny_rad && dolny(s) + SIRKA_DOLNEHO < STLPCOV_KLAVESNICE => {
+                        self.zona = ZonaKniznice::Klavesnica(rad, dolny(s) + SIRKA_DOLNEHO)
                     }
                     Kluc::Vpravo if rad < posledny_rad && s + 1 < STLPCOV_KLAVESNICE => {
                         self.zona = ZonaKniznice::Klavesnica(rad, s + 1)
@@ -2131,14 +2473,14 @@ impl KniznicaS3 {
                         self.zameraj_kartu(i / n * n);
                     }
                     Kluc::Hore if rad > 0 => {
-                        self.zona =
-                            ZonaKniznice::Klavesnica(rad - 1, if rad == posledny_rad { s.min(5) } else { s })
+                        self.zona = ZonaKniznice::Klavesnica(rad - 1, s.min(STLPCOV_KLAVESNICE - 1))
                     }
-                    Kluc::Hore => return AkciaS3::Nic,
+                    // H207: z prvého radu hore do poľa (v hlavičke)
+                    Kluc::Hore => self.zona = ZonaKniznice::Hlavicka(0),
                     Kluc::Dole if rad < posledny_rad => {
                         self.zona = ZonaKniznice::Klavesnica(
                             rad + 1,
-                            if rad + 1 == posledny_rad { if s < 3 { 0 } else { 3 } } else { s },
+                            if rad + 1 == posledny_rad { dolny(s) } else { s },
                         )
                     }
                     Kluc::Ok => {
@@ -2146,10 +2488,18 @@ impl KniznicaS3 {
                             Some(Klavesa::Znak(c)) => self.pis(c),
                             Some(Klavesa::Medzera) => self.pis(' '),
                             Some(Klavesa::Zmaz) => self.zmaz(),
+                            Some(Klavesa::Hladaj) => self.vyhladaj(),
                             None => AkciaS3::Nic,
                         };
                     }
-                    Kluc::Spat => return AkciaS3::Zavriet,
+                    // H207: Späť z klávesnice – klávesnica zmizne, zameranie na poli (ďalšie Späť zavrie)
+                    Kluc::Spat => {
+                        self.klavesnica = false;
+                        self.rozloz();
+                        self.zona = ZonaKniznice::Hlavicka(0);
+                        self.prvy_rad = 0;
+                        return self.cela();
+                    }
                     _ => return AkciaS3::Nic,
                 }
             }
@@ -2157,7 +2507,7 @@ impl KniznicaS3 {
                 let pocet = self.polozky.len();
                 match k {
                     Kluc::Vlavo if i % n > 0 => self.zameraj_kartu(i - 1),
-                    Kluc::Vlavo if self.zalozka == Zalozka::Hladat => {
+                    Kluc::Vlavo if self.zalozka == Zalozka::Hladat && self.klavesnica => {
                         // späť na klávesnicu: rad klávesu vo výške karty
                         let ky = self.karta(i).y + self.roz.karta_h / 2.0;
                         let rad = (0..=RADY_ZNAKOV.len())
@@ -2167,7 +2517,11 @@ impl KniznicaS3 {
                             .unwrap_or(0);
                         self.zona = ZonaKniznice::Klavesnica(
                             rad,
-                            if rad == RADY_ZNAKOV.len() { 3 } else { STLPCOV_KLAVESNICE - 1 },
+                            if rad == RADY_ZNAKOV.len() {
+                                dolny(STLPCOV_KLAVESNICE - 1)
+                            } else {
+                                STLPCOV_KLAVESNICE - 1
+                            },
                         );
                     }
                     Kluc::Vpravo if i % n + 1 < n && i + 1 < pocet => self.zameraj_kartu(i + 1),
@@ -2182,7 +2536,8 @@ impl KniznicaS3 {
                     Kluc::Dole if i / n < (pocet - 1) / n => self.zameraj_kartu(pocet - 1),
                     Kluc::Ok => return AkciaS3::Otvor(self.polozky[i].id.clone()),
                     Kluc::Spat => {
-                        self.zona = if self.zalozka == Zalozka::Hladat {
+                        // H207: Hľadať – z výsledkov na pole (s klávesnicou na prvý kláves)
+                        self.zona = if self.zalozka == Zalozka::Hladat && self.klavesnica {
                             ZonaKniznice::Klavesnica(0, 0)
                         } else {
                             self.hlavne_v_hlavicke()
@@ -2227,8 +2582,23 @@ impl KniznicaS3 {
         casti: &[Obdlznik],
     ) -> Vec<(Obdlznik, Platno)> {
         k.priprav(self.stupnica.sirka_plochy, H, v.tema.okolie);
-        self.kresli_s_do(k, v, Some(casti));
-        casti.iter().map(|&o| crate::kreslenie::vyrez(k, o)).collect()
+        // H207: každá časť zvlášť s orezaním (ako IPTV – H120): pozadie sa kopíruje a tvary kreslia len v časti
+        // (pri pohybe po klávesnici dva klávesy namiesto celej obrazovky pozadia)
+        let (pw, ph, m) = (k.p.sirka, k.p.vyska, k.mierka);
+        let vysledok = casti
+            .iter()
+            .map(|&o| {
+                let x0 = ((o.x * m).floor().max(0.0) as usize).min(pw);
+                let y0 = ((o.y * m).floor().max(0.0) as usize).min(ph);
+                let x1 = (((o.x + o.w) * m).ceil().max(0.0) as usize).min(pw).max(x0);
+                let y1 = (((o.y + o.h) * m).ceil().max(0.0) as usize).min(ph).max(y0);
+                k.nastav_orez(Some((x0, y0, x1, y1)));
+                self.kresli_s_do(k, v, Some(&[o]));
+                crate::kreslenie::vyrez(k, o)
+            })
+            .collect();
+        k.nastav_orez(None);
+        vysledok
     }
 
     /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
@@ -2242,8 +2612,8 @@ impl KniznicaS3 {
         if dnu(self.pas_hlavicky()) {
             self.kresli_hlavicku(k, v);
         }
-        if self.zalozka == Zalozka::Hladat && dnu(self.oblast_klavesnice()) {
-            self.kresli_klavesnicu(k, v);
+        if self.zalozka == Zalozka::Hladat && self.klavesnica && dnu(self.oblast_klavesnice()) {
+            self.kresli_klavesnicu(k, v, &dnu);
         }
         // mriežka; pri otvorenom paneli len karty vľavo od neho (panel je nepriehľadný – texty pod ním by sa
         // prekrývali s jeho textami)
@@ -2325,6 +2695,13 @@ impl KniznicaS3 {
             let kluc = if self.rezim_nahodny {
                 match self.stav_nahodneho {
                     StavNahodneho::Chyba => "s3.kniznica.chyba",
+                    // H207: filter krajiny, ale žiadny titul krajinu nemá (server S3 ju neposiela)
+                    StavNahodneho::Nic
+                        if self.nahodne.as_ref().is_some_and(|f| !f.krajiny.is_empty())
+                            && self.krajiny_pozname().is_empty() =>
+                    {
+                        "s3.nahodny.krajina_bez_udajov"
+                    }
                     StavNahodneho::Nic | StavNahodneho::Navrhy { .. } => "s3.nahodny.nic",
                     StavNahodneho::PrilisVela => "s3.nahodny.prilis_vela",
                     StavNahodneho::Prazdny | StavNahodneho::Hladam => "s3.nahodny.hladam",
@@ -2485,6 +2862,14 @@ impl KniznicaS3 {
         let w = o.w - 2.0 * pd;
         let nadpis = skrat(k, &nadpis, w, st.text);
         k.text(&nadpis, x, o.y + pd + HORE * st.text.velkost, st.text, t.text);
+        if let Some(kl) = self.poznamka_panela() {
+            let z0 = o.y + pd + (HORE - DOLE) * st.text.velkost + r(12.0) + HORE * st.popis.velkost;
+            for (i, riadok) in prvky_tv::zalom(k, texty::text(j, kl), w, st.popis).iter().take(2).enumerate()
+            {
+                let z = z0 + i as f32 * prvky_tv::rozstup_riadkov(st.popis);
+                k.text(riadok, x, z, st.popis, t.text_druhy);
+            }
+        }
         let y0 = o.y + pd + self.nadpis_panela();
         let vidno = self.riadkov_na_panel();
         let n = riadky.len();
@@ -2494,17 +2879,26 @@ impl KniznicaS3 {
         let sirka_posuvnika = if posuvnik { r(prvky_tv::SIRKA_POSUVNIKA + 16.0) } else { 0.0 };
         let vyber = zmiesaj(t.plocha_vyssia, t.akcent, 70);
         let s_prepinacmi = riadky.iter().any(|r| r.2.is_some());
-        // H172b: Moje filtre – čiara medzi šablónami a „+ Uložiť súčasné filtre“
-        let ciara_pred = match p {
+        // H172b: Moje filtre – čiara medzi šablónami a „+ Uložiť súčasné filtre“; H207: Krajina pôvodu – čiara za
+        // najčastejšie pozeranými a za pevnými (pred abecednou časťou)
+        let ciara_pred: Vec<usize> = match p {
             Panel::MojeFiltre(_) | Panel::UpravaSablon(_) if !self.sablony.is_empty() => {
-                Some(self.sablony.len())
+                vec![self.sablony.len()]
             }
-            _ => None,
+            Panel::MoznostiNahodne(RiadokNahodneho::Krajina, _) => {
+                let (_, pozerane, pevne) = self.poradie_krajin();
+                let mut c = vec![1 + pozerane + pevne];
+                if pozerane > 0 {
+                    c.insert(0, 1 + pozerane);
+                }
+                c
+            }
+            _ => Vec::new(),
         };
         for (i, (text, hodnota, prepinac, stvorec)) in riadky.iter().enumerate().skip(od).take(pocet) {
             let ry = y0 + (i - od) as f32 * rh;
             let (rx, rw, rv) = (x, w - sirka_posuvnika, rh - r(6.0));
-            if ciara_pred == Some(i) {
+            if ciara_pred.contains(&i) {
                 k.obdlznik(rx + r(8.0), ry - r(4.0), rw - r(16.0), r(2.0).max(1.0), 0.0, t.okraj_silny);
             }
             let zamerany = i == zam && self.aktivny;
@@ -2603,6 +2997,10 @@ impl KniznicaS3 {
         }
         if self.rezim_nahodny {
             self.kresli_hlavicku_nahodneho(k, v);
+            return;
+        }
+        if self.zalozka == Zalozka::Hladat {
+            self.kresli_hlavicku_hladania(k, v);
             return;
         }
         // nadpis (Filmy, Seriály, Hľadať – prepína ľavé menu), vpravo „Filtre:“ so zoradením a filtrami
@@ -2832,39 +3230,76 @@ impl KniznicaS3 {
         }
     }
 
-    fn kresli_klavesnicu(&self, k: &mut Kreslic, v: &Vzhlad) {
+    /// **H207 (vlastník 10. 12. 18:47):** hlavička Hľadať – nadpis, napravo od neho textové pole (text alebo nápoveda,
+    /// kurzor pri písaní) a tlačidlo **Hľadať**; hlásenie (Pridané do Obľúbených …) je do ďalšieho klávesu v poli.
+    fn kresli_hlavicku_hladania(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
-        let po = self.roz.pole;
-        let rp = r(12.0);
-        k.obdlznik(po.x, po.y, po.w, po.h, rp, t.okraj_silny);
+        let ro = &self.roz;
+        let (y, h) = (ro.hlavicka_y, ro.hlavicka_h);
+        let nadpis = texty::text(j, "s3.kniznica.hladat");
+        k.text(nadpis, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
+        let zamerany =
+            |i: usize| self.aktivny && self.panel.is_none() && self.zona == ZonaKniznice::Hlavicka(i);
+        // pole
+        let po = ro.pole;
+        let rp = h / 2.0;
+        k.obdlznik(po.x, po.y, po.w, po.h, rp, if zamerany(0) { t.akcent } else { t.okraj_silny });
         k.obdlznik(po.x + 2.0, po.y + 2.0, po.w - 4.0, po.h - 4.0, rp - 2.0, t.plocha);
         let z = zakladna_v_strede(po.y, po.h, st.text);
-        let tx = po.x + r(20.0);
-        let vnutri = po.w - 2.0 * r(20.0) - r(8.0);
-        let w = if self.hladaj.is_empty() {
-            k.text(
-                &skrat(k, texty::text(j, "s3.kniznica.nazov"), vnutri, st.text),
-                tx + r(10.0),
-                z,
-                st.text,
-                t.text_druhy,
-            );
-            0.0
+        let tx = po.x + r(24.0);
+        let vnutri = po.w - 2.0 * r(24.0) - r(8.0);
+        let pisem = zamerany(0) || (self.klavesnica && self.aktivny);
+        if let Some(hl) = self.hlasenie {
+            k.text(&skrat(k, texty::text(j, hl), vnutri, st.text), tx, z, st.text, t.text);
         } else {
-            // dlhý text: koniec s výpustkou na začiatku
-            let mut zobraz = self.hladaj.clone();
-            while k.sirka(&zobraz, st.text) > vnutri && !zobraz.is_empty() {
-                zobraz = std::iter::once('…').chain(zobraz.chars().skip(2)).collect();
+            let w = if self.hladaj.is_empty() {
+                let napoveda = skrat(k, texty::text(j, "s3.kniznica.nazov"), vnutri - r(10.0), st.text);
+                k.text(&napoveda, tx + r(10.0), z, st.text, t.text_druhy);
+                0.0
+            } else {
+                // dlhý text: koniec s výpustkou na začiatku
+                let mut zobraz = self.hladaj.clone();
+                while k.sirka(&zobraz, st.text) > vnutri && !zobraz.is_empty() {
+                    zobraz = std::iter::once('…').chain(zobraz.chars().skip(2)).collect();
+                }
+                k.text(&zobraz, tx, z, st.text, t.text);
+                k.sirka(&zobraz, st.text) + r(4.0)
+            };
+            if pisem {
+                k.obdlznik(tx + w, z - st.text.velkost * 1.1, 3.0, st.text.velkost * 1.3, 0.0, t.akcent);
             }
-            k.text(&zobraz, tx, z, st.text, t.text);
-            k.sirka(&zobraz, st.text) + r(4.0)
+        }
+        if zamerany(0) {
+            prvky_tv::zameranie(k, t, po.x, po.y, po.w, po.h, rp);
+        }
+        // tlačidlo Hľadať
+        let tl = ro.tlacidlo;
+        let fill = if zamerany(1) {
+            zmiesaj(t.plocha_vyssia, t.akcent, 70)
+        } else {
+            zmiesaj(t.plocha_vyssia, t.okolie, 128)
         };
-        k.obdlznik(tx + w, z - st.text.velkost * 1.1, 3.0, st.text.velkost * 1.3, 0.0, t.akcent);
+        k.obdlznik(tl.x, tl.y, tl.w, tl.h, tl.h / 2.0, fill);
+        let txt = texty::text(j, "s3.kniznica.hladat_tlacidlo");
+        k.text_v_strede(&skrat(k, txt, tl.w - r(16.0), st.text), tl.x, tl.w, z, st.text, t.text);
+        if zamerany(1) {
+            prvky_tv::zameranie(k, t, tl.x, tl.y, tl.w, tl.h, tl.h / 2.0);
+        }
+    }
+
+    /// Klávesnica hľadania pod hlavičkou (H207: pole je v hlavičke); kreslia sa len klávesy, ktoré zasahujú do
+    /// prekresľovanej oblasti (`dnu`).
+    fn kresli_klavesnicu(&self, k: &mut Kreslic, v: &Vzhlad, dnu: &dyn Fn(Obdlznik) -> bool) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
         for rad in 0..=RADY_ZNAKOV.len() {
             for s in 0..STLPCOV_KLAVESNICE {
                 let (Some(kl), Some(o)) = (klavesa(rad, s), self.klaves(rad, s)) else { continue };
-                if rad == RADY_ZNAKOV.len() && s % 3 != 0 {
+                if rad == RADY_ZNAKOV.len() && s % SIRKA_DOLNEHO != 0 {
+                    continue;
+                }
+                if !dnu(self.rozsah_klavesu(rad, s)) {
                     continue;
                 }
                 let zamerany = self.aktivny && self.zona == ZonaKniznice::Klavesnica(rad, s);
@@ -2875,6 +3310,7 @@ impl KniznicaS3 {
                     Klavesa::Znak(c) => c.to_string(),
                     Klavesa::Medzera => texty::text(j, "s3.kniznica.medzera").to_string(),
                     Klavesa::Zmaz => texty::text(j, "s3.adresa.zmazat").to_string(),
+                    Klavesa::Hladaj => texty::text(j, "s3.kniznica.hladat_tlacidlo").to_string(),
                 };
                 let vyska_ok = |rz: Rez| rz.velkost * (1.0 - 2.0 * DOLE) <= o.h - r(8.0);
                 let rez = if k.sirka(&popis, st.text) <= o.w - r(16.0) && vyska_ok(st.text) {

@@ -73,6 +73,24 @@ impl PamatDetailov {
         }
     }
 
+    /// **H207:** titul `id` pridaný do vlastného zoznamu `zoznam` (`v`) či z neho odobratý – detail v pamäti ostáva
+    /// platný s novým stavom (okno Pridať do zoznamu ukáže ✓ správne aj z pamäte).
+    pub fn nastav_zoznam(&mut self, id: &str, zoznam: &str, v: bool) {
+        for (_, d) in self.v.iter_mut().filter(|(_, d)| d.suhrn.id == id) {
+            let z = &mut d.suhrn.pouzivatel.zoznamy;
+            z.retain(|x| x != zoznam);
+            if v {
+                z.push(zoznam.to_string());
+            }
+        }
+    }
+
+    /// **H207 (nález H209 D1):** detail titulu `id` preč z pamäte (zmena zoznamu zlyhala – stav potvrdený serverom
+    /// sa pri ďalšom otvorení načíta znova, nie odhadne).
+    pub fn zabudni_titul(&mut self, id: &str) {
+        self.v.retain(|(_, d)| d.suhrn.id != id);
+    }
+
     /// Vek detailu v pamäti (bez zmeny poradia).
     pub fn vek(&self, id: &str) -> Option<Duration> {
         self.v.iter().find(|(_, d)| d.suhrn.id == id).map(|(t, _)| t.elapsed())

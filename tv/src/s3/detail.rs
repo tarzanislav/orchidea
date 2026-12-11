@@ -56,6 +56,49 @@ pub enum UdalostDetailuS3 {
     Kluc(Kluc),
     /// myš (H39): pohyb zameria prvok pod kurzorom, stlačenie = OK, koliesko = iná časť stránky
     Mys(Mys),
+    /// **H207:** zoznamy pre okno **Pridať do zoznamu** titulu `titul` (odpoveď na [`AkciaS3::DoZoznamu`]);
+    /// `None` = server neodpovedal (v okne hlásenie a Skúsiť znova)
+    Zoznamy {
+        titul: String,
+        zoznamy: Option<Vec<ZoznamOkna>>,
+    },
+    /// **H207:** výsledok pridania (`pridane`) či odobratia titulu `titul` v zozname `zoznam` – `ok = false` =
+    /// server odmietol: ✓ späť a hlásenie v okne; `ok = true` aj pre titul pridaný do práve vytvoreného zoznamu
+    VZozname {
+        titul: String,
+        zoznam: String,
+        pridane: bool,
+        ok: bool,
+    },
+}
+
+/// **H207 (vlastník 10. 12. 18:27):** zoznam v okne **Pridať do zoznamu** – Obľúbené, Chcem vidieť a vlastné
+/// zoznamy používateľa, ktoré smie meniť (od hostiteľa). Zdieľané od iných a prevzaté zo služby sledovania sú len na
+/// čítanie – v okne nie sú. **Súkromie:** `Debug` bez mena (mená zoznamov nikdy do denníka).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ZoznamOkna {
+    /// id zoznamu na serveri (ako v `user_data.lists` titulu)
+    pub id: String,
+    /// meno na obrazovke (Obľúbené a Chcem vidieť v jazyku rozhrania – dá hostiteľ)
+    pub meno: String,
+    pub druh: super::zoznamy::DruhZoznamu,
+}
+
+impl std::fmt::Debug for ZoznamOkna {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ZoznamOkna({}, {:?}, meno {} znakov)", self.id, self.druh, self.meno.chars().count())
+    }
+}
+
+/// **H207:** riadok okna Pridať do zoznamu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RiadokOkna {
+    /// zoznam (index v zoznamoch okna)
+    Zoznam(usize),
+    /// „+ Nový zoznam“ (na konci)
+    Novy,
+    /// server neodpovedal – „Skúsiť znova“
+    Znova,
 }
 
 /// Časť obrazovky so zameraním.
@@ -109,6 +152,8 @@ pub enum OknoDetailu {
         stlpec: usize,
         kurzor: usize,
     },
+    /// **H207:** Pridať do zoznamu – kurzor (riadok)
+    Zoznamy(usize),
 }
 
 /// Stĺpec tvorcov: meno úlohy (kľúč textu alebo text zo servera) a mená.
@@ -214,6 +259,19 @@ pub struct DetailS3 {
     ziadane: BTreeSet<String>,
     ziadane_deti: BTreeSet<String>,
     zlozene: RefCell<Option<(KlucPozadia, Vec<u32>)>>,
+    /// **H207:** zoznamy okna Pridať do zoznamu (`None` = ešte neprišli) a či server neodpovedal
+    zoznamy_okna: Option<Vec<ZoznamOkna>>,
+    zoznamy_chyba: bool,
+    /// **H207:** prvý riadok okna na obrazovke (dlhý zoznam sa posúva)
+    prvy_v_okne: usize,
+    /// **H207:** hlásenie v okne do ďalšieho klávesu (kľúč textu – server zmenu odmietol)
+    hlasenie_okna: Option<&'static str>,
+    /// **H207:** zmeny vlastných zoznamov ukázané hneď, ešte nepotvrdené (id zoznamu, titul v ňom) – nové údaje
+    /// detailu zo servera ich neprepíšu
+    cakajuce_zoznamy: Vec<(String, bool)>,
+    /// **H207 (nález H209 D1):** stav zoznamu potvrdený serverom pred prvou čakajúcou zmenou (id zoznamu, titul
+    /// v ňom) – chyba poslednej čakajúcej zmeny vráti tento stav (rýchle OK, OK – ako ★ v H199 D2)
+    potvrdene_zoznamy: Vec<(String, bool)>,
 }
 
 fn hladko(v: f32) -> f32 {
@@ -629,6 +687,12 @@ impl DetailS3 {
             ziadane: BTreeSet::new(),
             ziadane_deti: BTreeSet::new(),
             zlozene: RefCell::new(None),
+            zoznamy_okna: None,
+            zoznamy_chyba: false,
+            prvy_v_okne: 0,
+            hlasenie_okna: None,
+            cakajuce_zoznamy: Vec::new(),
+            potvrdene_zoznamy: Vec::new(),
         };
         d.rozloz();
         d
@@ -1512,6 +1576,10 @@ impl DetailS3 {
                 } else {
                     let zamerany = self.druhy.get(self.tlacidlo).copied();
                     self.detail = d;
+                    // H207: zmeny zoznamov ukázané hneď platia, kým ich hostiteľ nepotvrdí
+                    for (z, v) in self.cakajuce_zoznamy.clone() {
+                        self.nastav_v_zozname(&z, v);
+                    }
                     self.rozloz();
                     // zameranie ostane na tom istom tlačidle (Pozreté po prehratí a pod.)
                     if let Some(i) = zamerany.and_then(|z| self.druhy.iter().position(|d| *d == z)) {
@@ -1528,10 +1596,147 @@ impl DetailS3 {
                 if self.okno != OknoDetailu::Ziadne {
                     return self.kluc_okna(k);
                 }
-                self.kluc(k)
+                // H209 d3: hlásenie pod tlačidlami (zmena zoznamu zlyhala po zatvorení okna) do ďalšieho klávesu
+                let hlasenie = self.hlasenie_okna.take().is_some();
+                match self.kluc(k) {
+                    AkciaS3::Nic if hlasenie => AkciaS3::Prekresli(self.pas(Zona::Tlacidla)),
+                    a => a,
+                }
             }
             UdalostDetailuS3::Mys(m) => self.mys(m),
+            UdalostDetailuS3::Zoznamy { titul, zoznamy } => {
+                if titul != self.detail.suhrn.id {
+                    return AkciaS3::Nic;
+                }
+                // H209 d8: kurzor ostane na tom istom zozname (podľa id), aj keď zoznam pribudol či zmizol
+                let pred = match (self.okno, &self.zoznamy_okna) {
+                    (OknoDetailu::Zoznamy(c), Some(z)) => match self.riadky_okna().get(c) {
+                        Some(RiadokOkna::Zoznam(i)) => z.get(*i).map(|x| (x.druh, x.id.clone())),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                // chyba pri obnove už ukázaných zoznamov: zoznamy ostanú (stav ✓ je z detailu titulu)
+                match zoznamy {
+                    Some(z) => {
+                        self.zoznamy_okna = Some(z);
+                        self.zoznamy_chyba = false;
+                    }
+                    None => self.zoznamy_chyba = self.zoznamy_okna.is_none(),
+                }
+                if let OknoDetailu::Zoznamy(c) = self.okno {
+                    let n = self.riadky_okna().len();
+                    let c = pred
+                        .and_then(|(d, id)| {
+                            self.zoznamy_okna.as_ref()?.iter().position(|x| x.druh == d && x.id == id)
+                        })
+                        .unwrap_or(c);
+                    self.okno = OknoDetailu::Zoznamy(c.min(n.saturating_sub(1)));
+                    self.uprav_posun_okna();
+                    return Self::cela();
+                }
+                AkciaS3::Nic
+            }
+            UdalostDetailuS3::VZozname { titul, zoznam, pridane, ok } => {
+                if titul != self.detail.suhrn.id {
+                    return AkciaS3::Nic;
+                }
+                // prvé čakajúce pre zoznam je vybavené (poradie príkazov = poradie odpovedí)
+                if let Some(i) = self.cakajuce_zoznamy.iter().position(|(z, v)| *z == zoznam && *v == pridane)
+                {
+                    self.cakajuce_zoznamy.remove(i);
+                }
+                // H209 D1: stav potvrdený serverom – úspech ho prepíše, chyba ho nechá (nie `!pridane`)
+                let potvrdeny = match self.potvrdene_zoznamy.iter_mut().find(|(z, _)| *z == zoznam) {
+                    Some(x) => {
+                        if ok {
+                            x.1 = pridane;
+                        }
+                        x.1
+                    }
+                    None => {
+                        let v = if ok { pridane } else { !pridane };
+                        self.potvrdene_zoznamy.push((zoznam.clone(), v));
+                        v
+                    }
+                };
+                // ďalšia čakajúca zmena toho istého zoznamu (rýchle OK, OK) má prednosť
+                let novy =
+                    self.cakajuce_zoznamy.iter().rev().find(|(z, _)| *z == zoznam).map_or(potvrdeny, |x| x.1);
+                if !self.cakajuce_zoznamy.iter().any(|(z, _)| *z == zoznam) {
+                    self.potvrdene_zoznamy.retain(|(z, _)| *z != zoznam);
+                }
+                self.nastav_v_zozname(&zoznam, novy);
+                if !ok {
+                    // H209 d3: aj po zatvorení okna – pod tlačidlami do ďalšieho klávesu
+                    self.hlasenie_okna = Some("s3.oznacenie.chyba");
+                }
+                if self.okno == OknoDetailu::Ziadne && ok {
+                    return AkciaS3::Nic;
+                }
+                Self::cela()
+            }
         }
+    }
+
+    /// **H207:** titul je v zozname `zoznam` (vlastný zoznam – `user_data.lists`).
+    pub fn v_zozname(&self, zoznam: &str) -> bool {
+        self.detail.suhrn.pouzivatel.zoznamy.iter().any(|z| z == zoznam)
+    }
+
+    /// **H207:** nastaví, či je titul vo vlastnom zozname `zoznam` (len stav na obrazovke).
+    fn nastav_v_zozname(&mut self, zoznam: &str, v: bool) {
+        let z = &mut self.detail.suhrn.pouzivatel.zoznamy;
+        match (z.iter().position(|x| x == zoznam), v) {
+            (None, true) => z.push(zoznam.to_string()),
+            (Some(i), false) => {
+                z.remove(i);
+            }
+            _ => {}
+        }
+    }
+
+    /// **H207:** je titul v zozname okna (Obľúbené a Chcem vidieť podľa ich tlačidiel).
+    fn v_zozname_okna(&self, z: &ZoznamOkna) -> bool {
+        let u = &self.detail.suhrn.pouzivatel;
+        match z.druh {
+            super::zoznamy::DruhZoznamu::Oblubene => u.oblubene,
+            super::zoznamy::DruhZoznamu::ChcemVidiet => u.na_neskor,
+            super::zoznamy::DruhZoznamu::Vlastny => self.v_zozname(&z.id),
+        }
+    }
+
+    /// **H207:** riadky okna Pridať do zoznamu: zoznamy a „+ Nový zoznam“; kým neprišli, nič; chyba = Skúsiť znova.
+    fn riadky_okna(&self) -> Vec<RiadokOkna> {
+        if self.zoznamy_chyba {
+            return vec![RiadokOkna::Znova];
+        }
+        match &self.zoznamy_okna {
+            None => Vec::new(),
+            Some(z) => (0..z.len()).map(RiadokOkna::Zoznam).chain([RiadokOkna::Novy]).collect(),
+        }
+    }
+
+    /// **H207:** zoznamy okna Pridať do zoznamu (skúšky): (meno, titul v ňom).
+    pub fn zoznamy_okna(&self) -> Option<Vec<(String, bool)>> {
+        let z = self.zoznamy_okna.as_ref()?;
+        Some(z.iter().map(|x| (x.meno.clone(), self.v_zozname_okna(x))).collect())
+    }
+
+    /// **H207:** hlásenie v okne Pridať do zoznamu (skúšky).
+    pub fn hlasenie_okna(&self) -> Option<&'static str> {
+        self.hlasenie_okna
+    }
+
+    /// **H207:** hostiteľ ukáže hlásenie v otvorenom okne Pridať do zoznamu (server odmietol Obľúbené či Chcem
+    /// vidieť prepnuté v okne) – do ďalšieho klávesu. Vráti, či je okno otvorené (prekresliť).
+    pub fn ukaz_hlasenie_okna(&mut self, kluc: &'static str) -> bool {
+        if !matches!(self.okno, OknoDetailu::Zoznamy(_)) {
+            return false;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.hlasenie_okna = Some(kluc);
+        true
     }
 
     fn obrazok(&mut self, id: String, p: Plagat) -> AkciaS3 {
@@ -1807,8 +2012,103 @@ impl DetailS3 {
                 }
                 AkciaS3::Oznac { id: s.id, co, zapnut }
             }
-            DruhTlacidla::DoZoznamu => AkciaS3::DoZoznamu(s.id),
+            // H207: okno so zoznamami používateľa – zoznamy (aj obnovu) dá hostiteľ; doterajšie ostanú do odpovede
+            DruhTlacidla::DoZoznamu => {
+                self.okno = OknoDetailu::Zoznamy(0);
+                self.prvy_v_okne = 0;
+                self.hlasenie_okna = None;
+                self.zoznamy_chyba = false;
+                AkciaS3::DoZoznamu(s.id)
+            }
         }
+    }
+
+    /// **H207:** OK na riadku `c` okna Pridať do zoznamu – ✓ prepne hneď, server na pozadí (ako ★ – H194).
+    fn ok_v_okne(&mut self, c: usize) -> AkciaS3 {
+        let id = self.detail.suhrn.id.clone();
+        match self.riadky_okna().get(c).copied() {
+            None => AkciaS3::Nic,
+            Some(RiadokOkna::Znova) => {
+                self.zoznamy_chyba = false;
+                self.zoznamy_okna = None;
+                AkciaS3::DoZoznamu(id)
+            }
+            Some(RiadokOkna::Novy) => AkciaS3::NovyZoznamPreTitul(id),
+            Some(RiadokOkna::Zoznam(i)) => {
+                let Some(z) = self.zoznamy_okna.as_ref().and_then(|z| z.get(i)).cloned() else {
+                    return AkciaS3::Nic;
+                };
+                let zapnut = !self.v_zozname_okna(&z);
+                let u = &mut self.detail.suhrn.pouzivatel;
+                match z.druh {
+                    super::zoznamy::DruhZoznamu::Oblubene => {
+                        u.oblubene = zapnut;
+                        AkciaS3::Oznac { id, co: Oznacenie::Oblubene, zapnut }
+                    }
+                    super::zoznamy::DruhZoznamu::ChcemVidiet => {
+                        u.na_neskor = zapnut;
+                        AkciaS3::Oznac { id, co: Oznacenie::ChcemVidiet, zapnut }
+                    }
+                    super::zoznamy::DruhZoznamu::Vlastny => {
+                        // H209 D1: stav pred prvou čakajúcou zmenou je potvrdený serverom
+                        if !self.cakajuce_zoznamy.iter().any(|(x, _)| *x == z.id)
+                            && !self.potvrdene_zoznamy.iter().any(|(x, _)| *x == z.id)
+                        {
+                            self.potvrdene_zoznamy.push((z.id.clone(), !zapnut));
+                        }
+                        self.nastav_v_zozname(&z.id, zapnut);
+                        self.cakajuce_zoznamy.push((z.id.clone(), zapnut));
+                        AkciaS3::ZoznamPolozka { zoznam: z.id, id, pridat: zapnut }
+                    }
+                }
+            }
+        }
+    }
+
+    /// **H207:** prvý riadok okna Pridať do zoznamu tak, aby bol kurzor na obrazovke.
+    fn uprav_posun_okna(&mut self) {
+        let OknoDetailu::Zoznamy(c) = self.okno else { return };
+        let vidno = self.geometria_okna().3.max(1);
+        if c < self.prvy_v_okne {
+            self.prvy_v_okne = c;
+        } else if c >= self.prvy_v_okne + vidno {
+            self.prvy_v_okne = c + 1 - vidno;
+        }
+        let n = self.riadky_okna().len();
+        self.prvy_v_okne = self.prvy_v_okne.min(n.saturating_sub(vidno));
+    }
+
+    /// **H207:** okno Pridať do zoznamu: (okno, horný okraj prvého riadku, výška riadku s medzerou, riadkov na
+    /// obrazovke). Šírka pevná, výška podľa počtu riadkov (najviac po okraje obrazovky).
+    fn geometria_okna(&self) -> (Obdlznik, f32, f32, usize) {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let p = r(32.0);
+        let w = r(760.0).min(W - 2.0 * TV_OKRAJ_X);
+        // nadpis a návod (hlásenie či chyba servera namiesto návodu – okno neskáče)
+        let hlavicka = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost
+            + r(12.0)
+            + (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.popis.velkost
+            + r(24.0);
+        let rh = self.vyska_volby(false) + r(6.0);
+        let najviac = ((H - 2.0 * TV_OKRAJ_Y - 2.0 * p - hlavicka + r(6.0)) / rh).floor().max(1.0) as usize;
+        let n = self.riadky_okna().len().max(1);
+        let vidno = n.min(najviac);
+        let h = 2.0 * p + hlavicka + vidno as f32 * rh - r(6.0);
+        let o = Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(TV_OKRAJ_Y), w, h);
+        (o, o.y + p + hlavicka, rh, vidno)
+    }
+
+    /// **H207:** riadok okna pod bodom (myš).
+    fn riadok_okna_na(&self, x: f32, y: f32) -> Option<usize> {
+        let (o, y0, rh, vidno) = self.geometria_okna();
+        let p = self.stupnica.rozmer(32.0);
+        if x < o.x + p || x >= o.x + o.w - p || y < y0 {
+            return None;
+        }
+        let i = ((y - y0) / rh).floor() as usize;
+        let c = self.prvy_v_okne + i;
+        (i < vidno && c < self.riadky_okna().len()).then_some(c)
     }
 
     /// Verzia pre Prehrať v hlavnej časti: zvolená, alebo preferovaná so zvolenými stopami.
@@ -1908,6 +2208,46 @@ impl DetailS3 {
                 }
                 Self::cela()
             }
+            // H207: Pridať do zoznamu – šípky, strana a kraj (CH±, Home/End), písmeno skočí na zoznam, OK prepne ✓
+            OknoDetailu::Zoznamy(c) => {
+                let riadky = self.riadky_okna();
+                let n = riadky.len();
+                let predtym = self.hlasenie_okna.take();
+                let novy = match k {
+                    Kluc::Spat => {
+                        self.okno = OknoDetailu::Ziadne;
+                        return Self::cela();
+                    }
+                    Kluc::Ok => return self.ok_v_okne(c),
+                    Kluc::Hore => c.checked_sub(1),
+                    Kluc::Dole => Some(c + 1).filter(|&x| x < n),
+                    k if crate::zoznam::je_presun(k) => {
+                        crate::zoznam::presun(k, c, n, self.geometria_okna().3)
+                    }
+                    k if crate::zoznam::je_skok(k) => {
+                        let mena: Vec<String> = riadky
+                            .iter()
+                            .map(|r| match r {
+                                RiadokOkna::Zoznam(i) => {
+                                    self.zoznamy_okna.as_ref().map(|z| z[*i].meno.clone()).unwrap_or_default()
+                                }
+                                _ => String::new(),
+                            })
+                            .collect();
+                        crate::zoznam::skok(mena.iter().map(String::as_str), c, k)
+                    }
+                    _ => None,
+                };
+                match novy.filter(|&x| x != c) {
+                    Some(x) => {
+                        self.okno = OknoDetailu::Zoznamy(x);
+                        self.uprav_posun_okna();
+                        Self::cela()
+                    }
+                    None if predtym.is_some() => Self::cela(),
+                    None => AkciaS3::Nic,
+                }
+            }
         }
     }
 
@@ -1950,6 +2290,32 @@ impl DetailS3 {
     }
 
     fn mys(&mut self, m: Mys) -> AkciaS3 {
+        // H207: Pridať do zoznamu – kurzor nad riadkom = zameranie, klik = OK
+        if let OknoDetailu::Zoznamy(c) = self.okno {
+            return match m {
+                Mys::Pohyb { x, y } => match self.riadok_okna_na(x, y) {
+                    Some(i) if i != c => {
+                        self.okno = OknoDetailu::Zoznamy(i);
+                        Self::cela()
+                    }
+                    _ => AkciaS3::Nic,
+                },
+                Mys::Stlacenie { x, y } => match self.riadok_okna_na(x, y) {
+                    Some(i) => {
+                        self.okno = OknoDetailu::Zoznamy(i);
+                        match self.ok_v_okne(i) {
+                            AkciaS3::Nic => Self::cela(),
+                            a => a,
+                        }
+                    }
+                    None => AkciaS3::Nic,
+                },
+                Mys::Koliesko { riadky } if riadky != 0 => {
+                    self.kluc_okna(if riadky > 0 { Kluc::Dole } else { Kluc::Hore })
+                }
+                _ => AkciaS3::Nic,
+            };
+        }
         if self.okno != OknoDetailu::Ziadne {
             return match m {
                 Mys::Koliesko { riadky } if riadky != 0 => {
@@ -2220,8 +2586,77 @@ impl DetailS3 {
             OknoDetailu::Stopy { verzia, stlpec, kurzor } => {
                 self.okno_stop(&mut k, v, verzia, stlpec, kurzor)
             }
+            OknoDetailu::Zoznamy(c) => self.okno_zoznamov(&mut k, v, c),
         }
         k
+    }
+
+    /// **H207:** okno Pridať do zoznamu – nadpis, návod (alebo hlásenie), riadky s ✓ pri zoznamoch, v ktorých titul
+    /// je, a na konci „+ Nový zoznam“; kým zoznamy neprišli „Načítavam…“.
+    fn okno_zoznamov(&self, k: &mut Kreslic, v: &Vzhlad, c: usize) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let (o, y0, rh, vidno) = self.geometria_okna();
+        let p = r(32.0);
+        k.clona(0.0, 0.0, W, H, 0x000000, 130);
+        k.tien(o.x, o.y, o.w, o.h, R_VELKE, 28.0, t.tien.max(6));
+        k.obdlznik(o.x, o.y, o.w, o.h, R_VELKE, t.plocha_vyssia);
+        k.lem_svetla(o.x, o.y, o.w, o.h, R_VELKE, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });
+        let tw = o.w - 2.0 * p;
+        let z = prvy_pod(o.y, p, st.nadpis) - (orchidea_pismo::HORE - 1.0) * st.nadpis.velkost;
+        let nadpis = texty::text(j, "s3.detail.do_zoznamu");
+        k.text(&skrat(k, nadpis, tw, st.nadpis), o.x + p, z, st.nadpis, t.text);
+        let zn = pod(z, st.nadpis, r(12.0), st.popis);
+        let (navod, farba) = match (self.hlasenie_okna, self.zoznamy_chyba) {
+            (Some(h), _) => (texty::text(j, h), t.text),
+            (None, true) => (texty::text(j, "s3.detail.zoznamy_chyba"), t.text),
+            (None, false) => (texty::text(j, "s3.detail.zoznamy_navod"), t.text_druhy),
+        };
+        k.text(&skrat(k, navod, tw, st.popis), o.x + p, zn, st.popis, farba);
+        let riadky = self.riadky_okna();
+        if riadky.is_empty() {
+            let txt = texty::text(j, "s3.detail.nacitavam");
+            k.text(txt, o.x + p, zakladna_v_strede(y0, rh - r(6.0), st.text), st.text, t.text_druhy);
+            return;
+        }
+        let si = st.text.velkost * 1.1;
+        let zaobl = (st.text.velkost + r(32.0)) / 2.0;
+        for (n, riadok) in riadky.iter().enumerate().skip(self.prvy_v_okne).take(vidno) {
+            let yy = y0 + (n - self.prvy_v_okne) as f32 * rh;
+            let h = rh - r(6.0);
+            let zam = n == c;
+            if zam {
+                k.obdlznik(o.x + p, yy, tw, h, zaobl, zmiesaj(t.plocha_vyssia, t.akcent, 70));
+            }
+            let (txt, fajka) = match riadok {
+                RiadokOkna::Zoznam(i) => {
+                    let z = &self.zoznamy_okna.as_ref().expect("riadok zoznamu")[*i];
+                    (z.meno.clone(), self.v_zozname_okna(z))
+                }
+                RiadokOkna::Novy => (format!("+ {}", texty::text(j, "s3.zoznamy.novy")), false),
+                RiadokOkna::Znova => (texty::text(j, "s3.detail.zoznamy_znova").to_string(), false),
+            };
+            if fajka {
+                k.ikona(Ikona::Fajka, o.x + p + r(20.0), yy + (h - si) / 2.0, si, t.text);
+            }
+            let tx = o.x + p + r(20.0) + si + r(14.0);
+            let txw = o.x + o.w - p - r(20.0) - tx;
+            k.text(&skrat(k, &txt, txw, st.text), tx, zakladna_v_strede(yy, h, st.text), st.text, t.text);
+            if zam {
+                prvky_tv::zameranie(k, t, o.x + p, yy, tw, h, zaobl);
+            }
+        }
+        // posuvník – dlhý zoznam (viac riadkov ako na obrazovke)
+        if riadky.len() > vidno {
+            let vy = y0;
+            let vh = vidno as f32 * rh - r(6.0);
+            let pw = r(4.0);
+            let px = o.x + o.w - p / 2.0 - pw / 2.0;
+            k.obdlznik(px, vy, pw, vh, pw / 2.0, zmiesaj(t.plocha_vyssia, t.text_druhy, 40));
+            let cast = vidno as f32 / riadky.len() as f32;
+            let od = self.prvy_v_okne as f32 / riadky.len() as f32;
+            k.obdlznik(px, vy + od * vh, pw, (cast * vh).max(r(16.0)), pw / 2.0, t.text_druhy);
+        }
     }
 
     /// Nadpis časti (Tvorcovia, Herci, Verzie) s účarím `z` na stránke.
@@ -2293,7 +2728,11 @@ impl DetailS3 {
         {
             let z = z - self.posun_y;
             if z - st.popis.velkost >= yh && spodok(z, st.popis) <= yd {
-                let txt = self.text_tlacidla(j, self.druhy[i]);
+                // H209 d3: hlásenie (zmena zoznamu zlyhala po zatvorení okna) namiesto mena tlačidla
+                let txt = match (self.okno, self.hlasenie_okna) {
+                    (OknoDetailu::Ziadne, Some(h)) => texty::text(j, h).to_string(),
+                    _ => self.text_tlacidla(j, self.druhy[i]),
+                };
                 let o = self.tlacidlo_obd(i);
                 let tw = k.sirka(&txt, st.popis);
                 let x = (o.x + o.w / 2.0 - tw / 2.0)

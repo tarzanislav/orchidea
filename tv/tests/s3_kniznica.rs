@@ -445,8 +445,8 @@ fn nahodny_vyber_obrazovka_h172() {
     k(&mut s, Kluc::Dole);
     k(&mut s, Kluc::Ok);
     k(&mut s, Kluc::Spat);
-    // Počet návrhov (bez krajín: Druh, Žáner, Jazyk zvuku, Jazyk titulkov, Počet) → 3
-    for _ in 0..3 {
+    // Počet návrhov (H207: Druh, Žáner, Krajina pôvodu – vždy, Jazyk zvuku, Jazyk titulkov, Počet) → 3
+    for _ in 0..4 {
         k(&mut s, Kluc::Dole);
     }
     k(&mut s, Kluc::Ok);
@@ -767,6 +767,11 @@ fn kniznica_s_triedenim_od_prvej_ziadosti() {
 fn hladanie() {
     let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
     assert_eq!(s.potrebna_strana(), None, "prázdny text – nič sa nepýta");
+    // H207: zameranie na poli v hlavičke, klávesnica až po vstupe do poľa (OK)
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
+    assert!(!s.klavesnica_vidno());
+    k(&mut s, Kluc::Ok);
+    assert!(s.klavesnica_vidno());
     assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(0, 0));
     // USB klávesnica / SMS: veľké písmená sa zmenšia, medzera nie na začiatku ani dvakrát
     k(&mut s, Kluc::Znak(' '));
@@ -780,17 +785,24 @@ fn hladanie() {
         (f.hladaj.as_deref(), f.druh.as_deref(), f.triedenie.as_deref()),
         (Some("hory n"), None, None)
     );
-    // klávesnica na obrazovke: OK na „a“ (rad 0, stĺpec 0), Medzera, Zmazať
+    // klávesnica na obrazovke: OK na „a“ (rad 0, stĺpec 0), Medzera, Zmazať – H209 D3: po šípke (Enter hneď po
+    // písaní z USB klávesnice by vyhľadal)
+    k(&mut s, Kluc::Vpravo);
+    k(&mut s, Kluc::Vlavo);
     k(&mut s, Kluc::Ok);
     assert_eq!(s.hladany_text(), "hory na");
     for _ in 0..6 {
         k(&mut s, Kluc::Dole);
     }
     assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(6, 0));
+    // H207: dolný rad Medzera, Zmazať, Hľadať
     k(&mut s, Kluc::Vpravo);
-    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(6, 3));
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(6, 2));
     k(&mut s, Kluc::Ok);
     assert_eq!(s.hladany_text(), "hory n");
+    k(&mut s, Kluc::Vpravo);
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(6, 4));
+    k(&mut s, Kluc::Vlavo);
     // novšia žiadosť nahradí staršiu; výsledky vpravo od klávesnice
     let f = s.potrebna_strana().unwrap();
     assert_eq!(f.hladaj.as_deref(), Some("hory n"));
@@ -811,15 +823,27 @@ fn hladanie() {
         k(&mut s, Kluc::Vlavo);
     }
     assert!(
-        matches!(s.zameranie(), ZonaKniznice::Klavesnica(_, 5) | ZonaKniznice::Klavesnica(6, 3)),
+        matches!(s.zameranie(), ZonaKniznice::Klavesnica(_, 5) | ZonaKniznice::Klavesnica(6, 4)),
         "{:?}",
         s.zameranie()
     );
     for _ in 0..8 {
         k(&mut s, Kluc::Hore);
     }
-    assert!(matches!(s.zameranie(), ZonaKniznice::Klavesnica(0, _)));
-    assert_eq!(k(&mut s, Kluc::Hore), AkciaS3::Nic, "Hľadať nemá prvky hlavičky");
+    // H207: z prvého radu klávesnice hore do poľa, vpravo tlačidlo Hľadať
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
+    k(&mut s, Kluc::Vpravo);
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(1));
+    let pred = s.karty_na_obrazovke()[0].1;
+    k(&mut s, Kluc::Ok);
+    // vyhľadané: klávesnica preč, výsledky cez celú šírku, zameranie na prvý výsledok
+    assert!(!s.klavesnica_vidno());
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+    assert!(s.karty_na_obrazovke()[0].1.x < pred.x - 300.0, "výsledky od ľavého okraja");
+    assert_eq!(s.hladany_text(), "hory n", "pole s textom ostáva");
+    // Späť z výsledkov na pole, Späť z poľa zavrie
+    k(&mut s, Kluc::Spat);
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
     assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::Zavriet);
 }
 
@@ -859,8 +883,11 @@ fn kazda_karta_a_klaves_dosiahnutelne() {
         assert!(videne.contains("Hlavicka(0)") && !videne.contains("Hlavicka(1)"));
     }
     let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
-    let mut videne = BTreeSet::from([format!("{:?}", s.zameranie())]);
-    let mut cesta = vec![s.clone()];
+    // H207: klávesnica po vstupe do poľa
+    let mut s2 = s.clone();
+    s2.udalost(UdalostKniznice::Kluc(Kluc::Ok));
+    let mut videne = BTreeSet::from([format!("{:?}", s2.zameranie())]);
+    let mut cesta = vec![s2];
     while let Some(x) = cesta.pop() {
         for kl in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
             let mut y = x.clone();
@@ -875,7 +902,9 @@ fn kazda_karta_a_klaves_dosiahnutelne() {
             assert!(videne.contains(&format!("Klavesnica({r}, {c})")), "kláves {r},{c}");
         }
     }
-    assert!(videne.contains("Klavesnica(6, 0)") && videne.contains("Klavesnica(6, 3)"));
+    for kl in ["Klavesnica(6, 0)", "Klavesnica(6, 2)", "Klavesnica(6, 4)", "Hlavicka(0)", "Hlavicka(1)"] {
+        assert!(videne.contains(kl), "{kl}");
+    }
     assert_eq!(
         k(&mut s, Kluc::Ok),
         AkciaS3::Prekresli(orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0))
@@ -928,6 +957,8 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
     }
     let hlavicka = s_filmami(st);
     let mut hladanie = KniznicaS3::nova(st, Zalozka::Hladat);
+    // H207: vstup do poľa (klávesnica), písanie, výsledky vpravo od klávesnice
+    k(&mut hladanie, Kluc::Ok);
     for c in "polárna noc".chars() {
         k(&mut hladanie, Kluc::Znak(c));
     }
@@ -936,7 +967,22 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
         hladanie.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(3, 210, 315)));
     }
     k(&mut hladanie, Kluc::Dole);
+    // H207: kláves Hľadať – klávesnica zmizne, výsledky cez celú šírku
+    let mut vyhladane = hladanie.clone();
+    for kl in
+        [Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Vpravo, Kluc::Vpravo, Kluc::Ok]
+    {
+        k(&mut vyhladane, kl);
+    }
+    assert!(!vyhladane.klavesnica_vidno());
+    for z in vyhladane.potrebne_obrazky() {
+        vyhladane.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(3, 210, 315)));
+    }
+    let mut vyhladane_pole = vyhladane.clone();
+    k(&mut vyhladane_pole, Kluc::Spat);
     let prazdne = KniznicaS3::nova(st, Zalozka::Hladat);
+    let mut prazdne_klavesnica = KniznicaS3::nova(st, Zalozka::Hladat);
+    k(&mut prazdne_klavesnica, Kluc::Ok);
     let mut nic = KniznicaS3::nova(st, Zalozka::Serialy);
     odpovedz(&mut nic, 0, None);
     let mut zoznam =
@@ -990,6 +1036,14 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
     let mut nahodny_moznosti = nahodny.clone();
     k(&mut nahodny_moznosti, Kluc::Dole);
     k(&mut nahodny_moznosti, Kluc::Ok);
+    // H207: Krajina pôvodu – pozerané, pevné a abecedná časť s čiarami; posun na koniec zoznamu
+    let mut nahodny_krajiny = nahodny.clone();
+    nahodny_krajiny.udalost(UdalostKniznice::KrajinyPozerane(vec!["JP".into(), "XX".into()]));
+    for kl in [Kluc::Dole, Kluc::Dole, Kluc::Ok] {
+        k(&mut nahodny_krajiny, kl);
+    }
+    let mut nahodny_krajiny_koniec = nahodny_krajiny.clone();
+    k(&mut nahodny_krajiny_koniec, Kluc::Koniec);
     let mut nahodne = KniznicaS3::nahodneho(st, Default::default());
     nahodne.udalost(UdalostKniznice::StavNahodneho(orchidea_tv::s3::StavNahodneho::Nic));
     let mut hladam = KniznicaS3::nahodneho(st, Default::default());
@@ -1004,10 +1058,15 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
         ("návrhy náhodného výberu", navrhy_n),
         ("filtre náhodného výberu", nahodny),
         ("žánre náhodného výberu", nahodny_moznosti),
+        ("krajiny náhodného výberu", nahodny_krajiny),
+        ("krajiny náhodného výberu – koniec", nahodny_krajiny_koniec),
         ("náhodne nič", nahodne),
         ("náhodne hľadám", hladam),
         ("hľadanie", hladanie),
+        ("vyhľadané", vyhladane),
+        ("vyhľadané – pole", vyhladane_pole),
         ("prázdne", prazdne),
+        ("prázdne s klávesnicou", prazdne_klavesnica),
         ("nič", nic),
         ("tituly zoznamu", zoznam),
     ]
@@ -1120,6 +1179,7 @@ fn prekreslenie_len_zmien() {
             s_filmami(StupnicaTv::REFERENCNA)
         } else {
             let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
+            k(&mut s, Kluc::Ok);
             k(&mut s, Kluc::Znak('a'));
             odpovedz(&mut s, 20, None);
             s
@@ -1386,10 +1446,11 @@ fn h194_vpravo_z_menu_na_titul() {
     k(&mut s, Kluc::Vlavo);
     odpovedz(&mut s, 30, None);
     assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
-    // Hľadať: klávesnica
+    // Hľadať: H207 – vstup do poľa, klávesnica sa ukáže
     let mut s = KniznicaS3::nova(st, Zalozka::Hladat);
-    assert!(!s.vstup_z_menu());
+    assert!(s.vstup_z_menu());
     assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(0, 0));
+    assert!(s.klavesnica_vidno());
     // Náhodný výber: z Ďalších návrhov na prvý návrh (aj keď návrhy prídu neskôr)
     let mut s = KniznicaS3::nahodneho(st, Default::default());
     s.vstup_z_menu();
@@ -1406,4 +1467,264 @@ fn h194_vpravo_z_menu_na_titul() {
     s.vstup_z_menu();
     odpovedz(&mut s, 5, None);
     assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+}
+
+/// **H207 (vlastník 10. 12. 18:47 – „pohyb po písmenách trochu pomalý“):** pohyb po klávesnici prekreslí len starý
+/// a nový kláves – časti prekreslenia sú dva malé obdĺžniky, zmenené body ležia len v nich a výrezy `kresli_casti`
+/// sú bod po bode ako tie isté kusy celého kreslenia. Čas kreslenia častí vs. celej klávesnice (ako pred H207) sa
+/// vypíše (meranie na tomto počítači – na krabičke ho dá denník „kláves → obraz“).
+#[test]
+fn h207_klavesnica_prekresli_len_dva_klavesy() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Znak('m'));
+    odpovedz(&mut s, 12, None);
+    let mut pred = s.kresli(&v, 1.0).p;
+    let mut cas_casti = std::time::Duration::ZERO;
+    let mut krokov = 0;
+    for kl in [
+        Kluc::Vpravo,
+        Kluc::Vpravo,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Vlavo,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Vpravo,
+        Kluc::Vpravo,
+        Kluc::Vlavo,
+        Kluc::Hore,
+        Kluc::Hore,
+    ] {
+        let a = k(&mut s, kl);
+        let AkciaS3::Prekresli(o) = a else { panic!("{kl:?}: {a:?}") };
+        let casti = s.casti_prekreslenia().to_vec();
+        assert_eq!(casti.len(), 2, "{kl:?}: dva klávesy");
+        for c in &casti {
+            assert!(c.w < 400.0 && c.h < 120.0, "{kl:?}: malý kus {c:?}");
+        }
+        assert!(o.w * o.h < 300_000.0, "{kl:?}: oblasť {o:?}");
+        let po = s.kresli(&v, 1.0).p;
+        for (i, (x, y)) in pred.body.iter().zip(&po.body).enumerate() {
+            if x != y {
+                let (bx, by) = ((i % 1920) as f32 + 0.5, (i / 1920) as f32 + 0.5);
+                assert!(
+                    casti.iter().any(|c| bx >= c.x && bx <= c.x + c.w && by >= c.y && by <= c.y + c.h),
+                    "{kl:?}: bod {bx},{by} mimo častí {casti:?}"
+                );
+            }
+        }
+        let t = std::time::Instant::now();
+        let vyrezy = s.kresli_casti(&v, 1.0, &casti);
+        cas_casti += t.elapsed();
+        krokov += 1;
+        for (o, p) in &vyrezy {
+            let (x0, y0) = (o.x as usize, o.y as usize);
+            for yy in 0..p.vyska {
+                for xx in 0..p.sirka {
+                    assert_eq!(
+                        p.body[yy * p.sirka + xx],
+                        po.body[(y0 + yy) * 1920 + x0 + xx],
+                        "{kl:?} výrez"
+                    );
+                }
+            }
+        }
+        pred = po;
+    }
+    // pred H207: celá klávesnica s poľom (aj pod klávesnicou až po spodok mriežky)
+    let stara = orchidea_tv::navigacia::Obdlznik::novy(0.0, 120.0, 700.0, 940.0);
+    let t = std::time::Instant::now();
+    for _ in 0..krokov {
+        let _ = s.kresli_oblast(&v, 1.0, stara);
+    }
+    let cas_stary = t.elapsed();
+    eprintln!(
+        "H207 kláves → obraz (tento počítač): dva klávesy {:.1} ms, celá klávesnica {:.1} ms na krok",
+        cas_casti.as_secs_f64() * 1000.0 / krokov as f64,
+        cas_stary.as_secs_f64() * 1000.0 / krokov as f64
+    );
+}
+
+/// **H207:** Hľadať – pole a tlačidlo v hlavičke napravo od nadpisu (v bezpečnej ploche, nad mriežkou), myš (klik
+/// na pole = klávesnica, na kláves = písmeno, na tlačidlo = vyhľadať), Enter po písaní z USB klávesnice vyhľadá,
+/// ▶ z ľavého menu s výsledkami na prvý výsledok.
+#[test]
+fn h207_pole_tlacidlo_mys_a_enter() {
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let st = stupnica(vp);
+        let mut s = KniznicaS3::nova(st, Zalozka::Hladat);
+        s.nastav_lavy_okraj(300.0);
+        let (pole, tl) = (s.pole_hladania(), s.tlacidlo_hladania());
+        assert!(pole.x > 300.0 + 100.0, "{}: pole napravo od nadpisu {pole:?}", vp.text());
+        assert!(pole.x + pole.w < tl.x && tl.x + tl.w <= 1920.0 - TV_AKCIA_X + 0.5, "{pole:?} {tl:?}");
+        assert!((pole.y - tl.y).abs() < 0.5 && pole.y >= TV_AKCIA_Y - 0.5);
+        // myš: klik na pole – klávesnica; klik na kláves – písmeno
+        let stred = |o: orchidea_tv::navigacia::Obdlznik| (o.x + o.w / 2.0, o.y + o.h / 2.0);
+        let (x, y) = stred(pole);
+        s.udalost(UdalostKniznice::Mys(Mys::Stlacenie { x, y }));
+        assert!(s.klavesnica_vidno());
+        let (x, y) = stred(s.klaves(1, 2).unwrap());
+        s.udalost(UdalostKniznice::Mys(Mys::Pohyb { x, y }));
+        assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(1, 2));
+        s.udalost(UdalostKniznice::Mys(Mys::Stlacenie { x, y }));
+        assert_eq!(s.hladany_text(), "i");
+        odpovedz(&mut s, 10, None);
+        // klik na tlačidlo Hľadať – klávesnica preč, výsledky
+        let (x, y) = stred(s.tlacidlo_hladania());
+        s.udalost(UdalostKniznice::Mys(Mys::Stlacenie { x, y }));
+        assert!(!s.klavesnica_vidno());
+        assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+        // USB klávesnica v poli (bez klávesnice na obrazovke): písanie a Enter = vyhľadať
+        let mut u = KniznicaS3::nova(st, Zalozka::Hladat);
+        for c in "noc".chars() {
+            k(&mut u, Kluc::Znak(c));
+        }
+        assert!(!u.klavesnica_vidno());
+        k(&mut u, Kluc::Ok);
+        assert!(!u.klavesnica_vidno(), "Enter po písaní vyhľadá");
+        assert_eq!(u.zameranie(), ZonaKniznice::Hlavicka(0), "výsledky ešte nie sú");
+        odpovedz(&mut u, 5, None);
+        assert_eq!(u.zameranie(), ZonaKniznice::Mriezka(0), "prvý výsledok, keď prišli");
+        // OK na poli po vyhľadaní = nové hľadanie (klávesnica)
+        k(&mut u, Kluc::Spat);
+        k(&mut u, Kluc::Ok);
+        assert!(u.klavesnica_vidno() && u.zameranie() == ZonaKniznice::Klavesnica(0, 0));
+        // Späť z klávesnice – klávesnica zmizne, pole
+        k(&mut u, Kluc::Spat);
+        assert!(!u.klavesnica_vidno() && u.zameranie() == ZonaKniznice::Hlavicka(0));
+        // ľavé menu: s výsledkami ▶ na prvý výsledok
+        assert!(u.vstup_z_menu());
+        assert_eq!(u.zameranie(), ZonaKniznice::Mriezka(0));
+        // prázdny text: tlačidlo Hľadať = vstup do poľa
+        let mut p = KniznicaS3::nova(st, Zalozka::Hladat);
+        k(&mut p, Kluc::Vpravo);
+        k(&mut p, Kluc::Ok);
+        assert!(p.klavesnica_vidno());
+    }
+}
+
+/// **H207 (vlastník 10. 12. 18:40–18:41):** filter Krajina pôvodu v Náhodnom výbere – riadok vždy (vlastná tabuľka
+/// ISO 3166-1), viac krajín naraz, poradie: najčastejšie pozerané, pevné (ČR, SR, FR, ES, IT, DE, GB, US, severské,
+/// východné), potom všetky ostatné podľa abecedy v jazyku rozhrania; skok na písmeno v abecednej časti; mená
+/// v češtine, slovenčine aj angličtine; staré uložené mená sa prevedú na kódy.
+#[test]
+fn h207_krajina_povodu() {
+    use orchidea_tv::s3::{FiltreNahodneho, RiadokNahodneho};
+    let st = StupnicaTv::REFERENCNA;
+    let mut kn = KniznicaS3::nahodneho(st, FiltreNahodneho::z_nastavenia("v2;k=Česko;n=10"));
+    assert_eq!(kn.filtre_nahodneho_vyberu().unwrap().krajiny, ["CZ"], "staré meno → kód");
+    kn.nastav_jazyk(Jazyk::Sk);
+    kn.udalost(UdalostKniznice::KrajinyPozerane(vec!["JP".into(), "FR".into()]));
+    let z = kn.zoznam_krajin(Jazyk::Sk);
+    assert_eq!(z.len(), orchidea_lokalizacia::krajiny::KRAJINY.len());
+    assert_eq!(&z[..4], ["Japonsko", "Francúzsko", "Česko", "Slovensko"]);
+    // pevné bez tých, čo sú medzi pozeranými (FR, JP): 15, posledná India; potom abeceda
+    assert_eq!(z[16], "India");
+    assert_eq!(z[17], "Afganistan");
+    let zaklad = |m: &str| m.chars().map(orchidea_tv::zoznam::zaklad).collect::<String>();
+    for w in z[17..].windows(2) {
+        assert!(zaklad(&w[0]) <= zaklad(&w[1]), "abeceda: {} {}", w[0], w[1]);
+    }
+    // anglicky: rovnaké kódy, mená po anglicky
+    assert_eq!(&kn.zoznam_krajin(Jazyk::En)[..3], ["Japan", "France", "Czechia"]);
+    // panel: Druh, Žáner, Krajina pôvodu (vždy, aj bez krajín zo servera)
+    kn.otvor_filtre_nahodneho();
+    for kl in [Kluc::Dole, Kluc::Dole, Kluc::Ok] {
+        k(&mut kn, kl);
+    }
+    let (riadky, zam) = kn.riadky_panela(Jazyk::Sk).expect("možnosti krajiny");
+    assert_eq!(riadky.len(), 1 + z.len(), "Všetky a krajiny");
+    assert_eq!(riadky[zam], "Česko", "zameraná zvolená krajina");
+    // písmeno T skočí do abecednej časti (Taliansko je medzi pevnými)
+    k(&mut kn, Kluc::Znak('t'));
+    let (riadky, zam) = kn.riadky_panela(Jazyk::Sk).unwrap();
+    assert_eq!(riadky[zam], "Tadžikistan");
+    k(&mut kn, Kluc::Znak('t'));
+    assert_eq!(kn.riadky_panela(Jazyk::Sk).unwrap().0[kn.riadky_panela(Jazyk::Sk).unwrap().1], "Taiwan");
+    // viac krajín naraz: OK pridá, panel ostáva
+    k(&mut kn, Kluc::Ok);
+    assert!(kn.panel_otvoreny());
+    let f = kn.filtre_nahodneho_vyberu().unwrap().clone();
+    assert_eq!(f.krajiny, ["CZ", "TW"]);
+    assert!(f.zhrnutie(Jazyk::Sk).contains("Krajina pôvodu – Česko, Taiwan"), "{}", f.zhrnutie(Jazyk::Sk));
+    assert!(f.zhrnutie(Jazyk::Cs).contains("Česko, Tchaj-wan"), "{}", f.zhrnutie(Jazyk::Cs));
+    assert_eq!(FiltreNahodneho::meno_hodnoty(Jazyk::En, RiadokNahodneho::Krajina, "TW"), "Taiwan");
+    // uložené ako kódy
+    assert!(f.nastavenie().contains("k=CZ,TW"), "{}", f.nastavenie());
+    // CH+ / Koniec v zozname
+    k(&mut kn, Kluc::Koniec);
+    assert_eq!(kn.riadky_panela(Jazyk::Sk).unwrap().1, z.len());
+    // nič sa nenašlo a server krajiny neposiela → vysvetlenie
+    let mut n = KniznicaS3::nahodneho(st, FiltreNahodneho::z_nastavenia("v2;k=FR;n=10"));
+    n.udalost(UdalostKniznice::StavNahodneho(orchidea_tv::s3::StavNahodneho::Nic));
+    merat_kontrast(true);
+    let mut kr = n.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
+    merat_kontrast(false);
+    let texty: Vec<String> = kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+    assert!(texty.iter().any(|t| t.starts_with("Server médií zatiaľ neposiela krajinu")), "{texty:?}");
+}
+
+/// **H207:** každé meno krajiny (cs, sk, en) sa dá nakresliť písmom krabičky (žiadny „?“).
+#[test]
+fn h207_mena_krajin_v_pisme() {
+    let p = orchidea_pismo::Pismo::stonka();
+    let mut chyby = Vec::new();
+    for kr in orchidea_lokalizacia::krajiny::KRAJINY {
+        for m in [kr.cs, kr.sk, kr.en] {
+            for c in m.chars().filter(|c| !c.is_whitespace() && !p.ma(*c)) {
+                chyby.push(format!("{}: „{c}“ v {m}", kr.kod));
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// **H209 D3:** Enter z USB klávesnice v poli Hľadať vyhľadá aj pri klávesnici na obrazovke (nestlačí zameraný
+/// kláves); OK na klávese obrazovky po šípke píše. **D2:** v zozname Krajina pôvodu hneď poznámka, kým tituly
+/// krajinu nemajú; zmizne, keď zdroj krajiny dodá.
+#[test]
+fn h209_usb_enter_a_poznamka_krajiny() {
+    let st = StupnicaTv::REFERENCNA;
+    let mut s = KniznicaS3::nova(st, Zalozka::Hladat);
+    k(&mut s, Kluc::Ok);
+    assert!(s.klavesnica_vidno());
+    for c in "hory".chars() {
+        k(&mut s, Kluc::Znak(c));
+    }
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.hladany_text(), "hory");
+    assert!(!s.klavesnica_vidno(), "Enter vyhľadal");
+    // po šípke OK na klávese obrazovky píše
+    let mut s = KniznicaS3::nova(st, Zalozka::Hladat);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Znak('x'));
+    k(&mut s, Kluc::Vpravo);
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.hladany_text(), "xb");
+    assert!(s.klavesnica_vidno());
+    // D2: poznámka v zozname krajín
+    use orchidea_tv::s3::FiltreNahodneho;
+    let mut kn = KniznicaS3::nahodneho(st, FiltreNahodneho::default());
+    kn.otvor_filtre_nahodneho();
+    for kl in [Kluc::Dole, Kluc::Dole, Kluc::Ok] {
+        k(&mut kn, kl);
+    }
+    assert_eq!(kn.poznamka_zoznamu(), Some("s3.nahodny.krajina_poznamka"));
+    for j in Jazyk::VSETKY {
+        merat_kontrast(true);
+        let mut kr = kn.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
+        merat_kontrast(false);
+        let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+        let poznamka: Vec<&Meranie> = m.iter().filter(|x| x.co.to_lowercase().contains("server")).collect();
+        assert!(!poznamka.is_empty(), "{j:?}");
+        for x in &poznamka {
+            assert!(x.x + x.w <= 1920.0 - TV_AKCIA_X + 0.5, "{j:?}: {} v ploche", x.co);
+        }
+    }
+    kn.udalost(UdalostKniznice::Krajiny(vec!["CZ".into()]));
+    assert_eq!(kn.poznamka_zoznamu(), None, "zdroj krajiny dodal");
 }

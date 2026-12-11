@@ -9,6 +9,7 @@
 //!   „sobota 28. novembra 2026“);
 //! - **kalendár ročných období a sviatkov** ([`kalendar`], H201): zima, jar, leto, jeseň podľa rovnodenností
 //!   a slnovratov, Vianoce, Valentín, MDŽ, Veľká noc – pre vzhľad prostredia, tematické zoznamy a šetrič;
+//! - **krajiny** ([`krajiny`], H207): kódy ISO 3166-1 a mená v troch jazykoch (filter Krajina pôvodu);
 //! - **kalendár mien** ([`meniny`]): voľba nezávislá od jazyka – [`KalendarMien`] (české prednostne, slovenské
 //!   prednostne, žiadny); predvolený podľa jazyka, zmenu používateľa zmena jazyka neprepíše. Mená sa neprekladajú
 //!   – aj v angličtine sú v pôvodnom tvare kalendára (vlastník 5. 12. 2026). Mená ostávajú v krabičke – nič sa
@@ -27,6 +28,8 @@ pub mod datum;
 pub mod jazyk;
 /// H201: kalendár ročných období a sviatkov (rovnodennosti, Veľká noc, advent, miestny čas SEČ/SELČ).
 pub mod kalendar;
+/// H207: krajiny podľa ISO 3166-1 – kód a meno v češtine, slovenčine a angličtine (filter Krajina pôvodu).
+pub mod krajiny;
 pub mod meniny;
 
 pub use cislo::{cele_cislo, cislo};

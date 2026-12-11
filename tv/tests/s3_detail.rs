@@ -12,7 +12,8 @@ mod ukazka;
 
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::{
-    AkciaS3, DetailS3, OknoDetailu, Oznacenie, StopaTitulkov, UdalostDetailuS3, ZonaDetailu,
+    AkciaS3, DetailS3, DruhZoznamu, OknoDetailu, Oznacenie, StopaTitulkov, UdalostDetailuS3, ZonaDetailu,
+    ZoznamOkna,
 };
 use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Kluc, Mys};
@@ -112,6 +113,10 @@ fn film_tlacidla_a_akcie() {
     );
     na_tlacidlo(&mut d, 6);
     assert_eq!(kluc(&mut d, Kluc::Ok), AkciaS3::DoZoznamu("m2".into()));
+    // H207: okno Pridať do zoznamu – Späť ho zavrie
+    assert_eq!(d.okno(), OknoDetailu::Zoznamy(0));
+    kluc(&mut d, Kluc::Spat);
+    assert_eq!(d.okno(), OknoDetailu::Ziadne);
     // výber verzie: okno, druhá verzia → Prehrať s verziou
     na_tlacidlo(&mut d, 2);
     kluc(&mut d, Kluc::Ok);
@@ -703,4 +708,249 @@ fn h194_chcem_vidiet_vyplnena_zalozka() {
     // server odmietol – hostiteľ vráti stav
     assert!(d.nastav_oznacenie("m2", Oznacenie::ChcemVidiet, false));
     assert!(!d.chcem_vidiet() && ikony(&d).iter().any(|m| m == obrys));
+}
+
+/// H207: zoznamy okna Pridať do zoznamu (vymyslené mená).
+fn zoznamy_okna(vlastnych: usize) -> Vec<ZoznamOkna> {
+    let mut v = vec![
+        ZoznamOkna { id: "f".into(), meno: "Obľúbené".into(), druh: DruhZoznamu::Oblubene },
+        ZoznamOkna { id: "w".into(), meno: "Chcem vidieť".into(), druh: DruhZoznamu::ChcemVidiet },
+    ];
+    let mena = ["Na víkend", "Pre deti", "Severské krimi", "Klasika", "Zimné večery"];
+    for i in 0..vlastnych {
+        let meno = format!("{} {}", mena[i % mena.len()], i / mena.len() + 1);
+        v.push(ZoznamOkna { id: format!("z{i}"), meno, druh: DruhZoznamu::Vlastny });
+    }
+    v
+}
+
+/// **H207 (vlastník 10. 12. 18:27):** Pridať do zoznamu – okno so zoznamami, ✓ pri tých, kde titul je, OK pridá či
+/// odoberie hneď (server na pozadí, pri chybe späť a hlásenie), na konci „+ Nový zoznam“; Obľúbené a Chcem vidieť
+/// ako ich tlačidlá; myš; dlhý zoznam sa posúva; nové údaje detailu nepotvrdenú zmenu neprepíšu.
+#[test]
+fn h207_pridat_do_zoznamu() {
+    let mut f = ukazka::detail_filmu_s3();
+    f.suhrn.pouzivatel.zoznamy = vec!["z1".into()];
+    let mut d = DetailS3::novy(f.clone(), StupnicaTv::REFERENCNA);
+    obsluz(&mut d);
+    na_tlacidlo(&mut d, 6);
+    assert_eq!(kluc(&mut d, Kluc::Ok), AkciaS3::DoZoznamu("m2".into()));
+    assert_eq!(d.okno(), OknoDetailu::Zoznamy(0));
+    assert_eq!(d.zoznamy_okna(), None, "kým neprídu – Načítavam…");
+    assert_eq!(kluc(&mut d, Kluc::Ok), AkciaS3::Nic);
+    // zoznamy iného titulu sa nevezmú
+    let iny = UdalostDetailuS3::Zoznamy { titul: "x".into(), zoznamy: Some(zoznamy_okna(3)) };
+    assert_eq!(d.udalost(iny), AkciaS3::Nic);
+    let u = UdalostDetailuS3::Zoznamy { titul: "m2".into(), zoznamy: Some(zoznamy_okna(3)) };
+    assert!(matches!(d.udalost(u), AkciaS3::Prekresli(_)));
+    let stav = |d: &DetailS3| d.zoznamy_okna().unwrap().iter().map(|x| x.1).collect::<Vec<_>>();
+    assert_eq!(stav(&d), [false, false, false, true, false]);
+    // Obľúbené ako tlačidlo
+    assert_eq!(
+        kluc(&mut d, Kluc::Ok),
+        AkciaS3::Oznac { id: "m2".into(), co: Oznacenie::Oblubene, zapnut: true }
+    );
+    assert!(d.oblubene());
+    // vlastný zoznam: ✓ hneď, príkaz hostiteľovi
+    kluc(&mut d, Kluc::Dole);
+    kluc(&mut d, Kluc::Dole);
+    assert_eq!(
+        kluc(&mut d, Kluc::Ok),
+        AkciaS3::ZoznamPolozka { zoznam: "z0".into(), id: "m2".into(), pridat: true }
+    );
+    assert!(d.v_zozname("z0"));
+    // nové údaje detailu zo servera (ešte bez zmeny) nepotvrdenú zmenu neprepíšu
+    d.udalost(UdalostDetailuS3::Udaje(Box::new(f.clone())));
+    assert!(d.v_zozname("z0") && d.okno() == OknoDetailu::Zoznamy(2));
+    // potvrdené
+    d.udalost(UdalostDetailuS3::VZozname {
+        titul: "m2".into(),
+        zoznam: "z0".into(),
+        pridane: true,
+        ok: true,
+    });
+    assert!(d.v_zozname("z0") && d.hlasenie_okna().is_none());
+    // odobratie, server odmietol → ✓ späť a hlásenie do ďalšieho klávesu
+    kluc(&mut d, Kluc::Dole);
+    assert_eq!(
+        kluc(&mut d, Kluc::Ok),
+        AkciaS3::ZoznamPolozka { zoznam: "z1".into(), id: "m2".into(), pridat: false }
+    );
+    assert!(!d.v_zozname("z1"));
+    d.udalost(UdalostDetailuS3::VZozname {
+        titul: "m2".into(),
+        zoznam: "z1".into(),
+        pridane: false,
+        ok: false,
+    });
+    assert!(d.v_zozname("z1"));
+    assert_eq!(d.hlasenie_okna(), Some("s3.oznacenie.chyba"));
+    assert!(matches!(kluc(&mut d, Kluc::Hore), AkciaS3::Prekresli(_)));
+    assert_eq!(d.hlasenie_okna(), None);
+    // na konci „+ Nový zoznam“ (Koniec) – hostiteľ sa spýta na meno
+    kluc(&mut d, Kluc::Koniec);
+    assert_eq!(d.okno(), OknoDetailu::Zoznamy(5));
+    assert_eq!(kluc(&mut d, Kluc::Ok), AkciaS3::NovyZoznamPreTitul("m2".into()));
+    // nový zoznam vytvorený: prídu zoznamy aj výsledok pridania
+    let mut z = zoznamy_okna(3);
+    z.push(ZoznamOkna { id: "n".into(), meno: "Nový".into(), druh: DruhZoznamu::Vlastny });
+    d.udalost(UdalostDetailuS3::Zoznamy { titul: "m2".into(), zoznamy: Some(z) });
+    d.udalost(UdalostDetailuS3::VZozname { titul: "m2".into(), zoznam: "n".into(), pridane: true, ok: true });
+    // Obľúbené prepísali staré údaje detailu vyššie (stav Obľúbených v celej relácii drží hostiteľ – H190)
+    assert_eq!(stav(&d), [false, false, true, true, false, true]);
+    // písmeno skočí na zoznam (S → Severské krimi)
+    kluc(&mut d, Kluc::Znak('s'));
+    assert_eq!(d.okno(), OknoDetailu::Zoznamy(4));
+    // server neodpovedá – Skúsiť znova (nové otvorenie bez zoznamov)
+    let mut e = film(StupnicaTv::REFERENCNA);
+    na_tlacidlo(&mut e, 6);
+    kluc(&mut e, Kluc::Ok);
+    e.udalost(UdalostDetailuS3::Zoznamy { titul: "m2".into(), zoznamy: None });
+    assert_eq!(kluc(&mut e, Kluc::Ok), AkciaS3::DoZoznamu("m2".into()));
+    // Späť zavrie okno, ✓ ostane
+    kluc(&mut d, Kluc::Spat);
+    assert_eq!(d.okno(), OknoDetailu::Ziadne);
+    assert!(d.v_zozname("n"));
+}
+
+/// H207: myš v okne a dlhý zoznam – posun s kurzorom, všetko v bezpečnej ploche, čitateľné, jeden rámik.
+#[test]
+fn h207_okno_zoznamov_mys_posun_a_obraz() {
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let st = stupnica(vp);
+        let mut d = film(st);
+        na_tlacidlo(&mut d, 6);
+        kluc(&mut d, Kluc::Ok);
+        d.udalost(UdalostDetailuS3::Zoznamy { titul: "m2".into(), zoznamy: Some(zoznamy_okna(30)) });
+        for j in Jazyk::VSETKY {
+            for koniec in [false, true] {
+                let mut d = d.clone();
+                if koniec {
+                    kluc(&mut d, Kluc::Koniec);
+                    assert_eq!(d.okno(), OknoDetailu::Zoznamy(32));
+                }
+                let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+                merat_kontrast(true);
+                let mut k = d.kresli(&v, 1.0);
+                merat_kontrast(false);
+                let merania: Vec<Meranie> = k.merania.take().unwrap_or_default();
+                let texty: Vec<&Meranie> =
+                    merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                let meno = format!("{} {} koniec {koniec}", vp.text(), j.kod());
+                assert!(texty.len() >= 5, "{meno}: {}", texty.len());
+                // posledný riadok („+ Nový zoznam“) na obrazovke po Koniec, prvý (Obľúbené) na začiatku
+                let hladany = if koniec { "+ " } else { "Obľúbené" };
+                assert!(texty.iter().any(|m| m.co.starts_with(hladany)), "{meno}: {hladany} chýba");
+                for m in &merania {
+                    assert!(v_bezpecnej_ploche(m.x, m.y, m.w, m.h), "{meno}: „{}“ mimo plochy", m.co);
+                    if let Some(min) = pozadovany_kontrast(&NOC, m, true) {
+                        assert!(m.najmensi + 1e-6 >= min, "{meno}: „{}“ kontrast {:.2}", m.co, m.najmensi);
+                    }
+                }
+                for m in &texty {
+                    assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
+                }
+                for (i, a) in texty.iter().enumerate() {
+                    for b in &texty[i + 1..] {
+                        let prekryv =
+                            a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                        assert!(!prekryv, "{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co);
+                    }
+                }
+            }
+        }
+        // myš: kurzor nad riadkom zameria, klik = OK (druhý riadok – Chcem vidieť)
+        let x = 960.0;
+        let mut y = None;
+        for yy in (300..800).step_by(4) {
+            let mut e = d.clone();
+            e.udalost(UdalostDetailuS3::Mys(Mys::Pohyb { x, y: yy as f32 }));
+            if e.okno() == OknoDetailu::Zoznamy(1) {
+                y = Some(yy as f32);
+                break;
+            }
+        }
+        let y = y.expect("riadok Chcem vidieť pod myšou");
+        assert_eq!(
+            d.udalost(UdalostDetailuS3::Mys(Mys::Stlacenie { x, y })),
+            AkciaS3::Oznac { id: "m2".into(), co: Oznacenie::ChcemVidiet, zapnut: true }
+        );
+        assert_eq!(d.okno(), OknoDetailu::Zoznamy(1));
+        // koliesko posunie kurzor
+        d.udalost(UdalostDetailuS3::Mys(Mys::Koliesko { riadky: 1 }));
+        assert_eq!(d.okno(), OknoDetailu::Zoznamy(2));
+    }
+}
+
+/// **H209 D1:** rýchle OK, OK v okne zoznamov a obe odpovede servera chybou – ✓ ako pred prvým OK (stav
+/// potvrdený serverom), nie opak poslednej zmeny; aj iné poradia. **d3:** chyba po zatvorení okna – hlásenie pod
+/// tlačidlami do ďalšieho klávesu. **d8:** obnovené zoznamy – kurzor na tom istom zozname.
+#[test]
+fn h209_rychle_ok_ok_a_hlasenie() {
+    let vz = |d: &mut DetailS3, z: &str, pridane: bool, ok: bool| {
+        d.udalost(UdalostDetailuS3::VZozname { titul: "m2".into(), zoznam: z.into(), pridane, ok });
+    };
+    let otvor = |pred: bool| {
+        let mut f = ukazka::detail_filmu_s3();
+        if pred {
+            f.suhrn.pouzivatel.zoznamy = vec!["z0".into()];
+        }
+        let mut d = DetailS3::novy(f, StupnicaTv::REFERENCNA);
+        obsluz(&mut d);
+        na_tlacidlo(&mut d, 6);
+        kluc(&mut d, Kluc::Ok);
+        d.udalost(UdalostDetailuS3::Zoznamy { titul: "m2".into(), zoznamy: Some(zoznamy_okna(3)) });
+        kluc(&mut d, Kluc::Dole);
+        kluc(&mut d, Kluc::Dole);
+        d
+    };
+    for pred in [false, true] {
+        // OK, OK – obe chyby → stav pred prvým OK
+        let mut d = otvor(pred);
+        kluc(&mut d, Kluc::Ok);
+        kluc(&mut d, Kluc::Ok);
+        assert_eq!(d.v_zozname("z0"), pred);
+        vz(&mut d, "z0", !pred, false);
+        assert_eq!(d.v_zozname("z0"), pred, "druhá zmena ešte čaká");
+        vz(&mut d, "z0", pred, false);
+        assert_eq!(d.v_zozname("z0"), pred, "obe chyby – potvrdený stav ({pred})");
+        // OK, OK – prvá prešla, druhá chyba → stav po prvej
+        let mut d = otvor(pred);
+        kluc(&mut d, Kluc::Ok);
+        kluc(&mut d, Kluc::Ok);
+        vz(&mut d, "z0", !pred, true);
+        vz(&mut d, "z0", pred, false);
+        assert_eq!(d.v_zozname("z0"), !pred, "potvrdená prvá zmena");
+        // OK – chyba po zatvorení okna: hlásenie pod tlačidlami do ďalšieho klávesu
+        let mut d = otvor(pred);
+        kluc(&mut d, Kluc::Ok);
+        kluc(&mut d, Kluc::Spat);
+        assert_eq!(d.okno(), OknoDetailu::Ziadne);
+        assert!(matches!(
+            d.udalost(UdalostDetailuS3::VZozname {
+                titul: "m2".into(),
+                zoznam: "z0".into(),
+                pridane: !pred,
+                ok: false
+            }),
+            AkciaS3::Prekresli(_)
+        ));
+        assert_eq!(d.v_zozname("z0"), pred);
+        assert_eq!(d.hlasenie_okna(), Some("s3.oznacenie.chyba"));
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+        merat_kontrast(true);
+        let mut k = d.kresli(&v, 1.0);
+        merat_kontrast(false);
+        let texty: Vec<String> = k.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+        assert!(texty.iter().any(|t| t.starts_with("Nepodarilo sa")), "{texty:?}");
+        assert!(matches!(kluc(&mut d, Kluc::Vlavo), AkciaS3::Prekresli(_)));
+        assert_eq!(d.hlasenie_okna(), None);
+    }
+    // d8: zoznam pribudol pred zameraným – kurzor ostane na ňom
+    let mut d = otvor(false);
+    assert_eq!(d.okno(), OknoDetailu::Zoznamy(2));
+    let mut z = zoznamy_okna(3);
+    z.insert(2, ZoznamOkna { id: "nove".into(), meno: "Nový".into(), druh: DruhZoznamu::Vlastny });
+    d.udalost(UdalostDetailuS3::Zoznamy { titul: "m2".into(), zoznamy: Some(z) });
+    assert_eq!(d.okno(), OknoDetailu::Zoznamy(3), "ten istý zoznam z0");
 }

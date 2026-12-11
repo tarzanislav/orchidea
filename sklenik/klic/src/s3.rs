@@ -2204,6 +2204,14 @@ pub enum PrikazS3 {
     NahodneVopred(Box<orchidea_tv::s3::FiltreNahodneho>),
     /// **H172 (bod 7):** nový vlastný zoznam na serveri S3 s týmto menom; potom Moje zoznamy znova
     NovyZoznam(String),
+    /// **H207:** zoznamy pre okno Pridať do zoznamu v detaile titulu → `SpravaS3::Detail(UdalostDetailuS3::Zoznamy)`
+    ZoznamyOkna(String),
+    /// **H207:** titul `polozka` do vlastného zoznamu `zoznam` (`PUT`) alebo z neho (`DELETE /lists/{id}/items/…`) →
+    /// `SpravaS3::Detail(UdalostDetailuS3::VZozname)`
+    ZoznamPolozka { zoznam: String, polozka: String, pridat: bool },
+    /// **H207:** nový zoznam z okna Pridať do zoznamu – vytvoriť a titul `titul` doň hneď pridať → `SpravaS3::NovyZoznam`,
+    /// potom zoznamy okna a `VZozname`
+    NovyZoznamSTitulom { meno: String, titul: String },
     /// **H172b:** šablóny filtrov (Moje filtre) konta z karty → [`SpravaS3::Sablony`]
     Sablony,
     /// **H172b, H200 (nález H204 D1):** zmena šablón konta (pridať, premenovať, zmazať) na šablónach z karty →
@@ -3907,6 +3915,38 @@ fn karty_zoznamov_servera(
     k
 }
 
+/// **H207 (vlastník 10. 12. 18:27):** zoznamy okna **Pridať do zoznamu** v detaile – Obľúbené, Chcem vidieť (vždy,
+/// server ich vytvorí pri prvom použití) a zoznamy, ktoré používateľ smie meniť (`can_edit`); ostatné zdieľané
+/// a prevzaté zo služby sledovania sú len na čítanie – v okne nie sú. Id bez predpony relácie (ako `user_data.lists`
+/// titulu).
+fn zoznamy_okna(
+    j: orchidea_tv::texty::Jazyk,
+    z: &[lyra_s3::ZoznamServera],
+) -> Vec<orchidea_tv::s3::ZoznamOkna> {
+    use lyra_s3::DruhZoznamuServera as D;
+    use orchidea_tv::s3::{DruhZoznamu, ZoznamOkna};
+    let t = |kl| orchidea_tv::texty::text(j, kl).to_string();
+    let mut v = vec![
+        ZoznamOkna { id: String::new(), meno: t("menu.oblubene"), druh: DruhZoznamu::Oblubene },
+        ZoznamOkna { id: String::new(), meno: t("s3.domov.chcem_vidiet"), druh: DruhZoznamu::ChcemVidiet },
+    ];
+    for x in z {
+        match x.druh {
+            D::Oblubene => v[0].id = x.id.clone(),
+            D::ChcemVidiet => v[1].id = x.id.clone(),
+            // H209 d1: zoznamy, ktoré používateľ smie meniť (`can_edit` – vlastné aj zdieľané na úpravy); prevzaté
+            // zo služby sledovania len na čítanie
+            _ if x.smie_upravit && !x.prevzaty() => v.push(ZoznamOkna {
+                id: x.id.clone(),
+                meno: x.meno.clone().unwrap_or_else(|| x.id.clone()),
+                druh: DruhZoznamu::Vlastny,
+            }),
+            _ => {}
+        }
+    }
+    v
+}
+
 /// Moje zoznamy: Obľúbené a Chcem vidieť zo služby sledovania (zbierky `/favorites`, `/watchlist` – len čítanie).
 const ID_OBLUBENE: &str = "orchidea:oblubene";
 const ID_CHCEM_VIDIET: &str = "orchidea:chcem-vidiet";
@@ -3972,6 +4012,68 @@ fn zamiesaj(x: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^ (z >> 31)
+}
+
+/// **H207:** má titul krajinu pôvodu `k` – porovnanie kódov ISO 3166-1 (titul aj filter môžu mať meno alebo kód,
+/// neznáme meno sa porovná bez ohľadu na veľkosť písmen).
+pub fn krajina_titulu(p: &lyra_s3::SuhrnPolozky, k: &str) -> bool {
+    let k = orchidea_tv::s3::kod_krajiny(k);
+    p.krajiny.iter().any(|x| orchidea_tv::s3::kod_krajiny(x).to_lowercase() == k.to_lowercase())
+}
+
+/// **H207:** riadok štatistiky dopozeraných titulov podľa krajiny pôvodu v slote `KNIZNICA` (`krajiny CZ=12,FR=3`).
+const KLUC_KRAJIN: &str = "krajiny";
+/// **H207:** najviac krajín v štatistike (obrana proti dlhému riadku).
+const NAJVIAC_KRAJIN_STATISTIKY: usize = 64;
+
+/// **H207:** štatistika krajín z textu slotu `KNIZNICA` – (kód, počet) od najčastejšej (pri rovnosti podľa kódu).
+fn statistika_krajin(nastavenie: &str) -> Vec<(String, u32)> {
+    let mut v: Vec<(String, u32)> = nastavenie_zalozky(nastavenie, KLUC_KRAJIN)
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|c| {
+            let (k, n) = c.split_once('=')?;
+            let k = k.trim();
+            let ok = k.len() == 2 && k.bytes().all(|b| b.is_ascii_uppercase());
+            ok.then(|| Some((k.to_string(), n.trim().parse::<u32>().ok()?))).flatten()
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    // poškodený riadok s opakovaným kódom: platí prvý
+    let mut videne: Vec<String> = Vec::new();
+    v.retain(|(k, _)| {
+        let novy = !videne.contains(k);
+        videne.push(k.clone());
+        novy
+    });
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(NAJVIAC_KRAJIN_STATISTIKY);
+    v
+}
+
+/// **H207:** riadok štatistiky po dopozeraní titulu s krajinami `krajiny` (známe kódy, každá krajina titulu raz).
+fn pripocitaj_krajiny(nastavenie: &str, krajiny: &[String]) -> Option<String> {
+    let mut v = statistika_krajin(nastavenie);
+    let mut zmena = false;
+    let mut videne = Vec::new();
+    for k in krajiny.iter().filter_map(|k| orchidea_lokalizacia::krajiny::kod(k)) {
+        if videne.contains(&k) {
+            continue;
+        }
+        videne.push(k);
+        zmena = true;
+        match v.iter_mut().find(|x| x.0 == k) {
+            Some(x) => x.1 = x.1.saturating_add(1),
+            None => v.push((k.to_string(), 1)),
+        }
+    }
+    if !zmena {
+        return None;
+    }
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(NAJVIAC_KRAJIN_STATISTIKY);
+    let t: Vec<String> = v.iter().map(|(k, n)| format!("{k}={n}")).collect();
+    Some(format!("{KLUC_KRAJIN} {}", t.join(",")))
 }
 
 /// Jednoduchý náhodný výber = filter len s druhom a krajinou pôvodu (H121 – krajinu filtruje krabička, index ju
@@ -4226,15 +4328,23 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         Ok(ZasobnikNahodneho { kluc, zber, od: Instant::now(), filtre: f.clone() })
     }
 
-    /// **H172:** kandidáti zásobníka po filtri krajiny (server ho nevie – krajiny zo súhrnov, keď sú).
+    /// **H207 (nález H209 D2):** filter má krajinu pôvodu, ale v zozbieraných tituloch ju nemá ani jeden (server S3
+    /// ju neposiela) – zber sa po prvej strane zastaví a nezbiera ani na pozadí (filter by aj tak nič nenašiel).
+    /// Zdroj krajín je [`lyra_s3::SuhrnPolozky::krajiny`]; doplnok (napr. TMDB cez server zberača) ich doplní do
+    /// súhrnov a filter potom funguje bez zmeny obrazovky.
+    fn krajina_bez_udajov(z: &ZasobnikNahodneho) -> bool {
+        !z.filtre.krajiny.is_empty()
+            && z.zber.stran() > 0
+            && z.zber.kandidati().iter().all(|p| p.krajiny.is_empty())
+    }
+
+    /// **H172:** kandidáti zásobníka po filtri krajiny (server ho nevie – krajiny zo súhrnov, keď sú). **H207:**
+    /// porovnávajú sa kódy ISO 3166-1 (filter má kódy, titul kód alebo meno – „Czech Republic“ = `CZ`).
     fn kandidati_nahodneho(z: &ZasobnikNahodneho) -> Vec<&lyra_s3::SuhrnPolozky> {
         z.zber
             .kandidati()
             .iter()
-            .filter(|p| {
-                z.filtre.krajiny.is_empty()
-                    || z.filtre.krajiny.iter().any(|k| lyra_s3::ziadosti::ma_krajinu(p, k))
-            })
+            .filter(|p| z.filtre.krajiny.is_empty() || z.filtre.krajiny.iter().any(|k| krajina_titulu(p, k)))
             .collect()
     }
 
@@ -4255,7 +4365,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let stran_pred = z.zber.stran();
         let mut chyba = None;
         for _ in 0..NAJVIAC_KROKOV_PRED_ODPOVEDOU {
-            if z.zber.hotovo() || (z.zber.stran() > 0 && !Self::kandidati_nahodneho(&z).is_empty()) {
+            if z.zber.hotovo()
+                || (z.zber.stran() > 0 && !Self::kandidati_nahodneho(&z).is_empty())
+                || Self::krajina_bez_udajov(&z)
+            {
                 break;
             }
             let Some(k) = self.klient() else {
@@ -4273,6 +4386,16 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
         }
         let zdroj = if stran_pred > 0 { "RAM" } else { "server" };
+        if Self::krajina_bez_udajov(&z) {
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: náhodný výber – {popis} · krajina pôvodu: tituly ju nemajú (server ju neposiela) – zber zastavený po {} \
+                 strane, za {} ms",
+                z.zber.stran(),
+                od.elapsed().as_millis()
+            )));
+            self.nahodne.zasobniky.push(z);
+            return (self.posli)(SpravaS3::NahodneStav { kluc, stav: orchidea_tv::s3::StavNahodneho::Nic });
+        }
         let teraz = teraz_s();
         if self.nahodne.videne.is_none() {
             self.nahodne.videne = Some(nacitaj_videne(&self.m));
@@ -4381,7 +4504,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if self.film.is_some() || (self.hra_film)() {
             return Err(BrzdaZberu::Nic);
         }
-        if !self.nahodne.zasobniky.iter().any(|z| !z.zber.hotovo() && z.od.elapsed() < PLATNOST_ZASOBNIKA) {
+        // H209 D2: zásobník s krajinou, ktorú tituly nemajú, nebudí vlákno (nič by nenašiel)
+        if !self
+            .nahodne
+            .zasobniky
+            .iter()
+            .any(|z| !z.zber.hotovo() && z.od.elapsed() < PLATNOST_ZASOBNIKA && !Self::krajina_bez_udajov(z))
+        {
             return Err(BrzdaZberu::Nic);
         }
         if (self.teplo)() {
@@ -4441,12 +4570,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 return false;
             }
         }
-        let Some(i) = self
-            .nahodne
-            .zasobniky
-            .iter()
-            .rposition(|z| !z.zber.hotovo() && z.od.elapsed() < PLATNOST_ZASOBNIKA)
-        else {
+        // H209 D2: zásobník s krajinou, ktorú tituly nemajú, sa nezbiera (nič by nenašiel)
+        let Some(i) = self.nahodne.zasobniky.iter().rposition(|z| {
+            !z.zber.hotovo() && z.od.elapsed() < PLATNOST_ZASOBNIKA && !Self::krajina_bez_udajov(z)
+        }) else {
             self.uloz_videne_nahodneho(false);
             return false;
         };
@@ -7070,6 +7197,79 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     self.zoznamy();
                 }
             }
+            // H207: okno Pridať do zoznamu v detaile
+            PrikazS3::ZoznamyOkna(titul) => {
+                let j = crate::tv_obrazovka::jazyk_karty();
+                // H209 d2: server bez zoznamov (404/405) – len Obľúbené a Chcem vidieť; „neodpovedá“ len pri chybe
+                let zoznamy = if self.klient().is_none() {
+                    None
+                } else {
+                    match self.zoznamy_servera() {
+                        Some(Ok(z)) => Some(zoznamy_okna(j, &z)),
+                        None => Some(zoznamy_okna(j, &[])),
+                        Some(Err(_)) => None,
+                    }
+                };
+                let u = orchidea_tv::s3::UdalostDetailuS3::Zoznamy { titul, zoznamy };
+                (self.posli)(SpravaS3::Detail(u));
+            }
+            PrikazS3::ZoznamPolozka { zoznam, polozka, pridat } => {
+                let r = match self.klient() {
+                    Some(k) => k.zoznam_polozka(&zoznam, &polozka, pridat),
+                    None => Err(lyra_s3::Chyba::Nesparovane),
+                };
+                // meno zoznamu ani titulu do denníka nie – len smer a výsledok
+                (self.posli)(SpravaS3::Zaznam(match &r {
+                    Ok(()) => format!("S3: zoznam – titul {}", if pridat { "pridaný" } else { "odobratý" }),
+                    Err(e) => format!(
+                        "S3: zoznam – {} titulu: chyba ({})",
+                        if pridat { "pridanie" } else { "odobratie" },
+                        druh_chyby(e)
+                    ),
+                }));
+                let u = orchidea_tv::s3::UdalostDetailuS3::VZozname {
+                    titul: polozka,
+                    zoznam,
+                    pridane: pridat,
+                    ok: r.is_ok(),
+                };
+                (self.posli)(SpravaS3::Detail(u));
+            }
+            PrikazS3::NovyZoznamSTitulom { meno, titul } => {
+                let r = match self.klient() {
+                    Some(k) => k.zoznam_novy(&meno, None, None),
+                    None => Err(lyra_s3::Chyba::Nesparovane),
+                };
+                (self.posli)(SpravaS3::Zaznam(match &r {
+                    Ok(_) => "S3: nový zoznam vytvorený na serveri (z detailu titulu)".to_string(),
+                    Err(e) => format!("S3: nový zoznam – chyba ({})", druh_chyby(e)),
+                }));
+                (self.posli)(SpravaS3::NovyZoznam(match &r {
+                    Ok(_) => None,
+                    Err(e) if e.stav() == Some(422) => Some("s3.zoznamy.meno_neplatne"),
+                    Err(_) => Some("s3.zoznamy.nevytvoreny"),
+                }));
+                if let Ok(z) = r {
+                    let p = match self.klient() {
+                        Some(k) => k.zoznam_polozka(&z.id, &titul, true),
+                        None => Err(lyra_s3::Chyba::Nesparovane),
+                    };
+                    if let Err(e) = &p {
+                        (self.posli)(SpravaS3::Zaznam(format!(
+                            "S3: zoznam – pridanie titulu do nového zoznamu: chyba ({})",
+                            druh_chyby(e)
+                        )));
+                    }
+                    self.prikaz(PrikazS3::ZoznamyOkna(titul.clone()));
+                    let u = orchidea_tv::s3::UdalostDetailuS3::VZozname {
+                        titul,
+                        zoznam: z.id,
+                        pridane: true,
+                        ok: p.is_ok(),
+                    };
+                    (self.posli)(SpravaS3::Detail(u));
+                }
+            }
             PrikazS3::Oznac { polozka, co, zapnut, detail } => {
                 use orchidea_tv::s3::Oznacenie as O;
                 let r = match self.klient() {
@@ -8211,8 +8411,9 @@ enum ObrazovkaS3 {
     Prepojenie(Box<orchidea_tv::s3::ObrazovkaPrepojenia>, String),
     /// Moje zoznamy (C `ZoznamyS3`) – zoznamy zo služby sledovania
     Zoznamy(Box<orchidea_tv::s3::ZoznamyS3>),
-    /// **H172 (bod 7):** meno nového zoznamu na serveri S3 (spoločné zadanie textu)
-    NovyZoznam(Box<orchidea_tv::zadanie::ZadanieTextu>),
+    /// **H172 (bod 7):** meno nového zoznamu na serveri S3 (spoločné zadanie textu); **H207:** `Some(titul)` = z okna
+    /// Pridať do zoznamu v detaile – titul sa do nového zoznamu hneď pridá
+    NovyZoznam(Box<orchidea_tv::zadanie::ZadanieTextu>, Option<String>),
     /// **H172b:** meno šablóny filtrov (Moje filtre) – nová so súčasnými filtrami alebo premenovanie
     ZadanieSablony(Box<orchidea_tv::zadanie::ZadanieTextu>, UcelSablony),
 }
@@ -8292,6 +8493,9 @@ pub struct RelaciaS3 {
     /// **H172:** posledné návrhy náhodného výberu (kľúč filtrov, tituly, z koľkých, opakujú sa) – ostávajú, kým sa
     /// filter nezmení (bod 3g)
     posledne_navrhy: Option<(String, Vec<lyra_s3::SuhrnPolozky>, usize, bool)>,
+    /// **H207:** titul po filme (id, bol pozretý pred filmom) – keď ho nový detail ukáže dopozeraný, jeho krajiny
+    /// pôvodu sa pripočítajú do štatistiky (Náhodný výber – najčastejšie pozerané krajiny hore)
+    po_filme_titul: Option<(String, bool)>,
     /// **H190 D1:** jeden zdroj pravdy o Obľúbených v relácii – zmeny potvrdené serverom (id → stav). Uplatnia sa na
     /// všetky obrazovky (aj v zásobníku Späť), pamäte detailov, súhrnov a strán a na údaje, ktoré prídu neskôr.
     oblubene: std::collections::HashMap<String, bool>,
@@ -8469,6 +8673,7 @@ impl RelaciaS3 {
                 zanre_vyziadane: false,
                 zanre_chyba: None,
                 posledne_navrhy: None,
+                po_filme_titul: None,
                 oblubene: std::collections::HashMap::new(),
                 cakajuce_oznacenia: Vec::new(),
                 zaklad_oznaceni: Vec::new(),
@@ -8832,6 +9037,14 @@ impl RelaciaS3 {
         let filtre = orchidea_tv::s3::FiltreNahodneho::z_nastavenia(&self.nastavenie_nahodneho());
         let kluc = filtre.kluc_zasobnika();
         let mut kn = orchidea_tv::s3::KniznicaS3::nahodneho(self.stupnica, filtre.clone());
+        // H207: zoznam Krajina pôvodu – abeceda v jazyku rozhrania, hore najčastejšie pozerané krajiny krabičky
+        kn.nastav_jazyk(crate::tv_obrazovka::jazyk_karty());
+        let pozerane: Vec<String> = statistika_krajin(&self.nastavenie_kniznic)
+            .into_iter()
+            .take(orchidea_tv::s3::NAJVIAC_POZERANYCH_KRAJIN)
+            .map(|x| x.0)
+            .collect();
+        let _ = kn.udalost(orchidea_tv::s3::UdalostKniznice::KrajinyPozerane(pozerane));
         match self.posledne_navrhy.as_ref().filter(|n| n.0 == kluc) {
             Some((_, tituly, z_kolkych, opakuju_sa)) => {
                 let _ = kn.udalost(orchidea_tv::s3::UdalostKniznice::Navrhy {
@@ -8856,6 +9069,16 @@ impl RelaciaS3 {
         }
         self.otvor(ObrazovkaS3::Kniznica(Box::new(kn)), v);
         self.ziadosti(v, false);
+    }
+
+    /// **H207:** dopozeraný titul s krajinami pôvodu `krajiny` – štatistika krajín v slote `KNIZNICA` (riadok
+    /// `krajiny …`) v relácii aj na karte. Bez známych krajín nič (server S3 ich dnes neposiela).
+    fn zapocitaj_krajiny(&mut self, krajiny: &[String], v: &mut VysledokS3) {
+        let Some(riadok) = pripocitaj_krajiny(&self.nastavenie_kniznic, krajiny) else { return };
+        self.nastavenie_kniznic = zluc_nastavenie_kniznice(&self.nastavenie_kniznic, &riadok);
+        self.ulozene_v_relacii = zluc_nastavenie_kniznice(&self.ulozene_v_relacii, &riadok);
+        v.zaznam.push(format!("S3: dopozerané – krajiny pôvodu do štatistiky ({})", krajiny.len()));
+        v.prikazy.push(PrikazS3::UlozKniznicu(riadok));
     }
 
     /// **H172b:** šablóny filtrov pre obrazovku (C).
@@ -9126,7 +9349,7 @@ impl RelaciaS3 {
             ObrazovkaS3::Nastavenia(n) => Some(n.kresli(v, self.mierka)),
             ObrazovkaS3::Prepojenie(o, _) => Some(o.kresli(v, self.mierka)),
             ObrazovkaS3::Zoznamy(z) => Some(z.kresli(v, self.mierka)),
-            ObrazovkaS3::NovyZoznam(z) => Some(z.kresli(v, self.mierka)),
+            ObrazovkaS3::NovyZoznam(z, _) => Some(z.kresli(v, self.mierka)),
             ObrazovkaS3::ZadanieSablony(z, _) => Some(z.kresli(v, self.mierka)),
         }
     }
@@ -9135,7 +9358,7 @@ impl RelaciaS3 {
     /// v SMS a USB klávesnica.
     pub fn pise_text(&self) -> bool {
         match &self.obrazovka {
-            ObrazovkaS3::Adresa(_) | ObrazovkaS3::NovyZoznam(_) | ObrazovkaS3::ZadanieSablony(..) => true,
+            ObrazovkaS3::Adresa(_) | ObrazovkaS3::NovyZoznam(..) | ObrazovkaS3::ZadanieSablony(..) => true,
             ObrazovkaS3::Kniznica(k) => k.zalozka() == orchidea_tv::s3::Zalozka::Hladat,
             _ => false,
         }
@@ -9343,7 +9566,31 @@ impl RelaciaS3 {
                 self.cakaj_na_oznacenie(&id, co, zapnut);
                 v.prikazy.push(PrikazS3::Oznac { polozka: id, co, zapnut, detail: true });
             }
-            A::DoZoznamu(_) => v.zaznam.push("S3: do zoznamu – zatiaľ nezapojené".into()),
+            // H207 (vlastník 10. 12. 18:27): okno Pridať do zoznamu – detail ho otvoril, zoznamy dá vlákno
+            A::DoZoznamu(id) => {
+                v.zaznam.push("S3: Pridať do zoznamu – zoznamy používateľa".into());
+                v.krok = KrokS3::Kresli;
+                v.prikazy.push(PrikazS3::ZoznamyOkna(id));
+            }
+            // H207: ✓ prepnutý hneď (detail), server na pozadí; Moje zoznamy (počty) a tituly zoznamov v pamäti preč
+            A::ZoznamPolozka { zoznam, id, pridat } => {
+                self.novy_detail = false;
+                v.krok = KrokS3::Kresli;
+                self.zoznamy_zmenene();
+                crate::s3_detail::zamkni(&self.detail_hned.pamat).detaily.nastav_zoznam(&id, &zoznam, pridat);
+                v.prikazy.push(PrikazS3::ZoznamPolozka { zoznam, polozka: id, pridat });
+            }
+            // H207: „+ Nový zoznam“ v okne – meno (spoločné zadanie textu), potom vlákno zoznam vytvorí a titul doň pridá
+            A::NovyZoznamPreTitul(id) => {
+                let z = orchidea_tv::zadanie::ZadanieTextu::nove(
+                    self.stupnica,
+                    orchidea_tv::s3::POLE_NOVEHO_ZOZNAMU,
+                    None,
+                )
+                .s_najdlhsou(NAJDLHSIE_MENO_ZOZNAMU);
+                v.zaznam.push("S3: Pridať do zoznamu – nový zoznam: meno".into());
+                self.otvor(ObrazovkaS3::NovyZoznam(Box::new(z), Some(id)), v);
+            }
             // H172b: Moje filtre – meno novej šablóny (súčasné filtre), premenovanie, zmazanie
             // H200 (nález H204 D1): kým šablóny nie sú načítané, nič sa nemení
             A::UlozSablonu | A::PremenujSablonu(_) | A::ZmazSablonu(_) if self.sablony.is_none() => {
@@ -9613,6 +9860,13 @@ impl RelaciaS3 {
                             v.prikazy.push(PrikazS3::Polozky(Box::new(poslat)));
                         }
                     }
+                } else if !pauza
+                    && k.zalozka() == orchidea_tv::s3::Zalozka::Hladat
+                    && !k.klavesnica_vidno()
+                    && let Some((f, _)) = self.hladanie.take()
+                {
+                    // H209 d10: vyhľadané (tlačidlo Hľadať, Enter) – čakajúca žiadosť hneď, nie až po pauze písania
+                    v.prikazy.push(PrikazS3::Polozky(Box::new(f)));
                 }
                 k.potrebne_obrazky()
             }
@@ -9771,7 +10025,7 @@ impl RelaciaS3 {
             ObrazovkaS3::Ziadna if k == Kluc::Spat => orchidea_tv::s3::AkciaS3::Zavriet,
             ObrazovkaS3::Ziadna => return v,
             ObrazovkaS3::Adresa(o) => o.udalost(orchidea_tv::s3::UdalostAdresy::Kluc(k)),
-            ObrazovkaS3::NovyZoznam(z) => {
+            ObrazovkaS3::NovyZoznam(z, titul) => {
                 use orchidea_tv::zadanie::{OdozvaZadania as O, UdalostZadania};
                 match z.udalost(UdalostZadania::Kluc(k)) {
                     O::Nic => {}
@@ -9783,7 +10037,14 @@ impl RelaciaS3 {
                             "S3: Moje zoznamy – nový zoznam (meno {} znakov)",
                             meno.chars().count()
                         ));
-                        v.prikazy.push(PrikazS3::NovyZoznam(meno));
+                        // H207: z okna Pridať do zoznamu – titul hneď do nového zoznamu
+                        match titul.clone() {
+                            Some(titul) => {
+                                self.zoznamy_zmenene();
+                                v.prikazy.push(PrikazS3::NovyZoznamSTitulom { meno, titul });
+                            }
+                            None => v.prikazy.push(PrikazS3::NovyZoznam(meno)),
+                        }
                         self.pamat_kniznic.zabudni_zoznamy();
                         // H190 D3: zadanie ostane do odpovede servera (chyba sa ukáže v poli mena)
                     }
@@ -9941,7 +10202,7 @@ impl RelaciaS3 {
                 )
                 .s_najdlhsou(NAJDLHSIE_MENO_ZOZNAMU);
                 v.zaznam.push("S3: Moje zoznamy – nový zoznam: meno".into());
-                self.otvor(ObrazovkaS3::NovyZoznam(Box::new(z)), v);
+                self.otvor(ObrazovkaS3::NovyZoznam(Box::new(z), None), v);
             }
             Some(P::Novy) => v.zaznam.push(
                 "S3: Moje zoznamy – nový zoznam sa nevytvára (služba sledovania len na čítanie)".into(),
@@ -10031,9 +10292,13 @@ impl RelaciaS3 {
                 let _ = kn.nastav_oblubene(id, z);
             }
         }
-        for o in std::iter::once(&mut self.obrazovka).chain(self.spat.iter_mut()) {
+        for (i, o) in std::iter::once(&mut self.obrazovka).chain(self.spat.iter_mut()).enumerate() {
             if let ObrazovkaS3::Detail(d) = o {
                 d.nastav_oznacenie(id, co, z);
+                // H207: prepnuté v okne Pridať do zoznamu – hlásenie v okne
+                if i == 0 && d.id() == id {
+                    d.ukaz_hlasenie_okna("s3.oznacenie.chyba");
+                }
             }
         }
         let a = match &mut self.obrazovka {
@@ -10293,6 +10558,12 @@ impl RelaciaS3 {
             && matches!(self.obrazovka, ObrazovkaS3::Detail(_))
         {
             self.novy_detail = false;
+            // H207: stav pred filmom (detail v pamäti) – dopozeraný titul pripočíta krajiny do štatistiky
+            let pred = crate::s3_detail::zamkni(&self.detail_hned.pamat)
+                .detaily
+                .najdi(&id)
+                .is_some_and(|(_, d)| d.suhrn.pozrety());
+            self.po_filme_titul = Some((id.clone(), pred));
             v.prikazy.push(PrikazS3::Polozka(id));
         }
         self.domov_zastaraly = true;
@@ -10481,6 +10752,15 @@ impl RelaciaS3 {
                 }
             }
             SpravaS3::Detail(u) => {
+                // H207: titul dopozeraný práve teraz (po filme) – krajiny pôvodu do štatistiky
+                if let orchidea_tv::s3::UdalostDetailuS3::Udaje(d) = &u
+                    && self.po_filme_titul.as_ref().is_some_and(|(id, _)| *id == d.suhrn.id)
+                {
+                    let pred = self.po_filme_titul.take().is_some_and(|x| x.1);
+                    if !pred && d.suhrn.pozrety() {
+                        self.zapocitaj_krajiny(&d.suhrn.krajiny, &mut v);
+                    }
+                }
                 // H117: údaje do pamäte; detail otvorený z pamäte ich dostane ako doplnenie (nový sa neotvára)
                 let u = match u {
                     orchidea_tv::s3::UdalostDetailuS3::Udaje(d) => match self.doplnenie_detailu(d, &mut v) {
@@ -10511,9 +10791,23 @@ impl RelaciaS3 {
                         self.otvor(ObrazovkaS3::Detail(detail), &mut v);
                     }
                     u => {
+                        // H207: server zmenu zoznamu odmietol – detail v pamäti späť
+                        // H209 D1: stav potvrdený serverom pozná detail – pamäť ho neodhaduje (`!pridane`
+                        // pri rýchlom OK, OK nesedí), titul sa pri ďalšom otvorení načíta zo servera
+                        if let orchidea_tv::s3::UdalostDetailuS3::VZozname { titul, ok: false, .. } = &u {
+                            v.zaznam.push("S3: zoznam – server zmenu odmietol, ✓ späť".into());
+                            crate::s3_detail::zamkni(&self.detail_hned.pamat).detaily.zabudni_titul(titul);
+                        }
                         if let ObrazovkaS3::Detail(detail) = &mut self.obrazovka {
                             let a = detail.udalost(u);
                             self.akcia(a, &mut v);
+                        } else if matches!(u, orchidea_tv::s3::UdalostDetailuS3::VZozname { .. }) {
+                            // H207: detail v zásobníku Späť (okno už zatvorené) dostane výsledok tiež
+                            for o in self.spat.iter_mut() {
+                                if let ObrazovkaS3::Detail(d) = o {
+                                    let _ = d.udalost(u.clone());
+                                }
+                            }
                         }
                     }
                 }
@@ -10711,7 +11005,7 @@ impl RelaciaS3 {
             }
             // H190 D3: nový zoznam – vytvorený = späť na Moje zoznamy (prídu znova zo servera); chyba v poli mena
             SpravaS3::NovyZoznam(chyba) => {
-                if let ObrazovkaS3::NovyZoznam(z) = &mut self.obrazovka {
+                if let ObrazovkaS3::NovyZoznam(z, _) = &mut self.obrazovka {
                     match chyba {
                         None => self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, &mut v),
                         Some(kl) => {
@@ -18430,17 +18724,17 @@ mod skusky {
             },
             &mut v,
         );
-        assert!(matches!(r.obrazovka, ObrazovkaS3::NovyZoznam(_)) && r.pise_text());
+        assert!(matches!(r.obrazovka, ObrazovkaS3::NovyZoznam(..)) && r.pise_text());
         r.kluc(Kluc::Znak('K'));
         r.kluc(Kluc::Znak('i'));
         let v = r.kluc(Kluc::Ok);
         assert_eq!(v.prikazy, [PrikazS3::NovyZoznam("Ki".into())]);
         assert!(v.zaznam.iter().all(|z| !z.contains("Ki")), "{:?}", v.zaznam);
         // H190 D3: zadanie ostane do odpovede; chyba servera v poli mena, vytvorený → Moje zoznamy
-        assert!(matches!(r.obrazovka, ObrazovkaS3::NovyZoznam(_)));
+        assert!(matches!(r.obrazovka, ObrazovkaS3::NovyZoznam(..)));
         let v = r.sprava(SpravaS3::NovyZoznam(Some("s3.zoznamy.meno_neplatne")));
         assert_eq!(v.krok, KrokS3::Kresli);
-        assert!(matches!(&r.obrazovka, ObrazovkaS3::NovyZoznam(z) if z.ukazuje_chybu()));
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::NovyZoznam(z, _) if z.ukazuje_chybu()));
         r.sprava(SpravaS3::NovyZoznam(None));
         assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)));
         // Späť zruší bez príkazu
@@ -18454,6 +18748,112 @@ mod skusky {
         );
         let v = r.kluc(Kluc::Spat);
         assert!(v.prikazy.is_empty() && matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)));
+    }
+
+    /// **H207:** vlákno – zoznamy okna Pridať do zoznamu (len tie, ktoré používateľ smie meniť), titul do zoznamu
+    /// a nový zoznam s titulom; mená nie sú v denníku.
+    #[test]
+    fn h207_pridat_do_zoznamu_vo_vlakne() {
+        use orchidea_tv::s3::{DruhZoznamu, UdalostDetailuS3 as UD};
+        let (mut v, log, spravy, chyba, d) = vlakno_h181("h207-zoznamy", 10);
+        chyba.store(3, std::sync::atomic::Ordering::SeqCst);
+        v.prikaz(PrikazS3::ZoznamyOkna("t1".into()));
+        let okno = |s: &SpravyH181| {
+            s.lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find_map(|x| match x {
+                    SpravaS3::Detail(UD::Zoznamy { titul, zoznamy }) => {
+                        Some((titul.clone(), zoznamy.clone()))
+                    }
+                    _ => None,
+                })
+                .expect("zoznamy okna")
+        };
+        let (titul, z) = okno(&spravy);
+        let z = z.expect("zoznamy");
+        assert_eq!(titul, "t1");
+        // Obľúbené (id zo servera), Chcem vidieť (ešte bez id), vlastný z1 a zdieľaný na úpravy c8 (H209 d1 –
+        // `can_edit`); cudzí len na čítanie c9 a prevzatý s5 nie
+        let druhy: Vec<(String, DruhZoznamu)> = z.iter().map(|x| (x.id.clone(), x.druh)).collect();
+        assert_eq!(
+            druhy,
+            [
+                ("f1".to_string(), DruhZoznamu::Oblubene),
+                (String::new(), DruhZoznamu::ChcemVidiet),
+                ("z1".to_string(), DruhZoznamu::Vlastny),
+                ("c8".to_string(), DruhZoznamu::Vlastny)
+            ]
+        );
+        v.prikaz(PrikazS3::ZoznamPolozka { zoznam: "z1".into(), polozka: "t1".into(), pridat: true });
+        assert!(log.lock().unwrap().iter().any(|x| x.1 == "/api/v1/lists/z1/items/t1"));
+        assert!(spravy.lock().unwrap().contains(&SpravaS3::Detail(UD::VZozname {
+            titul: "t1".into(),
+            zoznam: "z1".into(),
+            pridane: true,
+            ok: true
+        })));
+        v.prikaz(PrikazS3::NovyZoznamSTitulom { meno: "Tajne meno".into(), titul: "t1".into() });
+        assert!(log.lock().unwrap().iter().any(|x| x.1 == "/api/v1/lists/n1/items/t1"));
+        let s = spravy.lock().unwrap();
+        let i = s.iter().position(|x| *x == SpravaS3::NovyZoznam(None)).expect("vytvorený");
+        let j = s
+            .iter()
+            .position(|x| {
+                *x == SpravaS3::Detail(UD::VZozname {
+                    titul: "t1".into(),
+                    zoznam: "n1".into(),
+                    pridane: true,
+                    ok: true,
+                })
+            })
+            .expect("titul v novom zozname");
+        assert!(i < j, "najprv sa zavrie zadanie mena, potom ✓");
+        drop(s);
+        let z = zaznamy_h181(&spravy);
+        assert!(z.iter().all(|z| !z.contains("Tajne") && !z.contains("t1")), "{z:?}");
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H209 D2:** filter Krajina pôvodu, keď server krajinu neposiela – jedna strana, hneď „nič“ (obrazovka povie
+    /// prečo), žiadny zber celej knižnice ani na pozadí; bez krajiny zber ako doteraz. **H209 d2:** server bez
+    /// zoznamov (404) – okno Pridať do zoznamu len s Obľúbenými a Chcem vidieť, nie „neodpovedá“.
+    #[test]
+    fn h209_krajina_bez_udajov_jedna_strana() {
+        let (mut v, log, spravy, chyba, d) = vlakno_h181("h209-krajina", 3000);
+        let f = orchidea_tv::s3::FiltreNahodneho::z_nastavenia("v2;k=CZ;n=10");
+        v.nahodne_navrhy(&f, &[]);
+        assert_eq!(items_h181(&log).len(), 1, "jedna strana");
+        assert!(
+            spravy.lock().unwrap().iter().any(|s| matches!(
+                s,
+                SpravaS3::NahodneStav { stav: orchidea_tv::s3::StavNahodneho::Nic, .. }
+            ))
+        );
+        assert!(zaznamy_h181(&spravy).iter().any(|z| z.contains("zber zastavený")));
+        // na pozadí nič (ani budenie)
+        v.teplo = || false;
+        v.hra_film = || false;
+        v.detail_otvoreny = || false;
+        v.pokoj_klaves = || Some(Duration::from_secs(60));
+        v.posledny_prikaz = Instant::now().checked_sub(Duration::from_secs(60));
+        v.nahodne_vopred(&f);
+        assert!(!v.zber_na_pozadi());
+        assert_eq!(v.budenie_zberu(), None);
+        assert_eq!(items_h181(&log).len(), 1, "žiadny zber na pozadí");
+        // server bez zoznamov: 404 → len Obľúbené a Chcem vidieť
+        chyba.store(4, std::sync::atomic::Ordering::SeqCst);
+        v.prikaz(PrikazS3::ZoznamyOkna("t1".into()));
+        let z = spravy.lock().unwrap().iter().rev().find_map(|x| match x {
+            SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Zoznamy { zoznamy, .. }) => {
+                Some(zoznamy.clone())
+            }
+            _ => None,
+        });
+        let z = z.expect("zoznamy okna");
+        let _ = fs::remove_dir_all(d);
+        assert_eq!(z.map(|z| z.len()), Some(2), "Obľúbené a Chcem vidieť, nie chyba");
     }
 
     /// **H172 (bod 7):** vlákno – nový zoznam na server (`POST /me/lists`), potom Moje zoznamy znova; meno nie je
@@ -20721,7 +21121,7 @@ mod skusky {
     impl lyra_s3::Prenos for ServerH181 {
         fn posli(
             &mut self,
-            _: orchidea_siet::http::Metoda,
+            metoda: orchidea_siet::http::Metoda,
             url: &orchidea_siet::http::Url,
             _: &[(&str, &str)],
             _: Option<&[u8]>,
@@ -20752,6 +21152,30 @@ mod skusky {
             }
             if url.cesta == "/api/v1/genres" {
                 return ok(r#"[{"name":"Akcia"}]"#.into());
+            }
+            // H209 d2: chyba 4 = starší server bez zoznamov (404)
+            if url.cesta == "/api/v1/me/lists" && self.chyba.load(std::sync::atomic::Ordering::SeqCst) == 4 {
+                return Ok(lyra_s3::Odpoved {
+                    hlavicka: orchidea_siet::http::Hlavicka {
+                        stav: 404,
+                        dovod: "Not Found".into(),
+                        polia: vec![("content-type".into(), "application/json".into())],
+                    },
+                    telo: Box::new(io::Cursor::new(b"{}".to_vec())),
+                });
+            }
+            // H207: chyba 3 = server vie nový zoznam (`POST /me/lists`) – vráti ho; zoznamy (GET) dva
+            if url.cesta == "/api/v1/me/lists" && self.chyba.load(std::sync::atomic::Ordering::SeqCst) == 3 {
+                return ok(if metoda == orchidea_siet::http::Metoda::Post {
+                    r#"{"id":"n1","kind":"custom","name":"N","own":true,"can_edit":true}"#.into()
+                } else {
+                    r#"[{"id":"f1","kind":"favorites","own":true},
+                        {"id":"z1","kind":"custom","name":"Z","own":true,"can_edit":true},
+                        {"id":"c8","kind":"custom","name":"E","own":false,"visibility":"shared_edit","can_edit":true},
+                        {"id":"c9","kind":"custom","name":"C","own":false},
+                        {"id":"s5","kind":"custom","name":"S","own":true,"can_edit":true,"source":"sluzba"}]"#
+                        .into()
+                });
             }
             let Some(q) = url.cesta.strip_prefix("/api/v1/items?") else { return ok("{}".into()) };
             std::thread::sleep(Duration::from_millis(self.oneskorenie_ms));
@@ -21133,6 +21557,186 @@ mod skusky {
         assert_eq!(v.krok, KrokS3::Nic);
         let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
         assert!(det.oblubene());
+    }
+
+    /// **H209 d10:** Hľadať – Enter (OK na poli) po písaní z USB klávesnice pošle čakajúcu žiadosť hneď, nie až po
+    /// pauze písania.
+    #[test]
+    fn h209_hladat_enter_posle_hned() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::Zalozka;
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        r.otvor(
+            ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(stupnica(), Zalozka::Hladat))),
+            &mut VysledokS3::nic(),
+        );
+        for c in ['m', 'a', 't'] {
+            let v = r.kluc(Kluc::Znak(c));
+            assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::Polozky(_))));
+        }
+        assert!(r.najblizsi_termin().is_some(), "čaká na pauzu");
+        let v = r.kluc(Kluc::Ok);
+        let f = v.prikazy.iter().find_map(|p| match p {
+            PrikazS3::Polozky(f) => Some(f.hladaj.clone()),
+            _ => None,
+        });
+        assert_eq!(f, Some(Some("mat".to_string())), "{:?}", v.prikazy);
+        assert!(r.najblizsi_termin().is_none());
+    }
+
+    /// **H207 (vlastník 10. 12. 18:40):** krajina pôvodu – porovnanie kódov ISO 3166-1 (meno aj kód), štatistika
+    /// dopozeraných titulov v slote `KNIZNICA` (riadok `krajiny …`) a najčastejšie pozerané hore v Náhodnom výbere.
+    #[test]
+    fn h207_krajiny_statistika_a_filter() {
+        let mut p = suhrn_s3("m1", "movie", "A", None);
+        p.krajiny = vec!["Czech Republic".into(), "fr".into()];
+        assert!(krajina_titulu(&p, "CZ") && krajina_titulu(&p, "FR") && krajina_titulu(&p, "Francúzsko"));
+        assert!(!krajina_titulu(&p, "SK"));
+        // štatistika: prvé pozretie, potom ďalšie; každá krajina titulu raz; neznáme preč
+        let r =
+            pripocitaj_krajiny("filmy v1;t=title\n", &["CZ".into(), "Česko".into(), "Nikde".into()]).unwrap();
+        assert_eq!(r, "krajiny CZ=1");
+        let n = zluc_nastavenie_kniznice("filmy v1;t=title\n", &r);
+        let r = pripocitaj_krajiny(&n, &["US".into(), "FR".into()]).unwrap();
+        let n = zluc_nastavenie_kniznice(&n, &r);
+        let r = pripocitaj_krajiny(&n, &["France".into()]).unwrap();
+        let n = zluc_nastavenie_kniznice(&n, &r);
+        assert_eq!(nastavenie_zalozky(&n, "krajiny"), Some("FR=2,CZ=1,US=1"));
+        assert_eq!(pripocitaj_krajiny(&n, &["Nikde".into()]), None, "bez známej krajiny nič");
+        assert_eq!(
+            statistika_krajin("krajiny FR=2,xx=9,CZ=a,SK=0,FR=7,US=1\n"),
+            [("FR".to_string(), 2), ("US".to_string(), 1)],
+            "poškodené časti preč, opakovaný kód – platí prvý"
+        );
+        // relácia: Náhodný výber dostane najčastejšie pozerané; dopozeraný film po prehratí pripočíta krajiny
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        r.nastavenie_kniznic = n.clone();
+        let mut v = VysledokS3::nic();
+        r.otvor_nahodny(&mut v);
+        let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("náhodný výber") };
+        assert_eq!(
+            &kn.zoznam_krajin(orchidea_tv::texty::Jazyk::En)[..3],
+            ["France", "Czechia", "United States"]
+        );
+        let d = lyra_s3::typy::rozober_detail(
+            br#"{"id":"k1","kind":"movie","title":"K","countries":["SK"],"user_data":{"watched":false}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Udaje(Box::new(d))));
+        r.film = Some("k1".into());
+        let v = r.po_filme();
+        assert_eq!(v.prikazy, [PrikazS3::Polozka("k1".into())]);
+        let d = lyra_s3::typy::rozober_detail(
+            br#"{"id":"k1","kind":"movie","title":"K","countries":["SK"],"user_data":{"watched":true}}"#,
+        )
+        .unwrap();
+        let v = r.sprava(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Udaje(Box::new(d.clone()))));
+        assert!(
+            v.prikazy.contains(&PrikazS3::UlozKniznicu("krajiny FR=2,CZ=1,SK=1,US=1".into())),
+            "{:?}",
+            v.prikazy
+        );
+        // ďalší detail toho istého titulu už nič nepripočíta
+        let v = r.sprava(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Udaje(Box::new(d))));
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::UlozKniznicu(_))));
+    }
+
+    /// **H207 (vlastník 10. 12. 18:27):** relácia – Pridať do zoznamu v detaile: zoznamy od vlákna, ✓ hneď a príkaz
+    /// vláknu, chyba servera = ✓ späť; „+ Nový zoznam“ → meno → vlákno vytvorí zoznam s titulom, späť na detail.
+    #[test]
+    fn h207_pridat_do_zoznamu_v_relacii() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{AkciaS3 as A, DruhZoznamu, OknoDetailu, UdalostDetailuS3 as UD, ZoznamOkna};
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        // detail nad obrazovkou s menu (Náhodný výber)
+        r.otvor_nahodny(&mut VysledokS3::nic());
+        let d = lyra_s3::typy::rozober_detail(
+            br#"{"id":"k1","kind":"movie","title":"K","user_data":{"lists":["z2"]}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Detail(UD::Udaje(Box::new(d))));
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)));
+        let mut v = VysledokS3::nic();
+        r.akcia(A::DoZoznamu("k1".into()), &mut v);
+        assert_eq!(v.prikazy, [PrikazS3::ZoznamyOkna("k1".into())]);
+        assert_eq!(v.krok, KrokS3::Kresli);
+        // detail okno otvoril sám (tlačidlo); tu ho otvorí kláves ako na krabičke
+        let ObrazovkaS3::Detail(det) = &mut r.obrazovka else { panic!("detail") };
+        while det.zameranie().is_some_and(|z| z.1 < 10) && det.okno() == OknoDetailu::Ziadne {
+            if det.udalost(UD::Kluc(Kluc::Vpravo)) == A::Nic {
+                break;
+            }
+        }
+        assert_eq!(det.udalost(UD::Kluc(Kluc::Ok)), A::DoZoznamu("k1".into()));
+        let z = vec![
+            ZoznamOkna { id: "f".into(), meno: "O".into(), druh: DruhZoznamu::Oblubene },
+            ZoznamOkna { id: "w".into(), meno: "C".into(), druh: DruhZoznamu::ChcemVidiet },
+            ZoznamOkna { id: "z2".into(), meno: "Z".into(), druh: DruhZoznamu::Vlastny },
+        ];
+        let v = r.sprava(SpravaS3::Detail(UD::Zoznamy { titul: "k1".into(), zoznamy: Some(z) }));
+        assert_eq!(v.krok, KrokS3::Kresli);
+        // OK na vlastnom zozname (titul v ňom je) → odobrať: ✓ preč hneď, príkaz vláknu
+        r.kluc(Kluc::Dole);
+        r.kluc(Kluc::Dole);
+        let v = r.kluc(Kluc::Ok);
+        assert_eq!(
+            v.prikazy,
+            [PrikazS3::ZoznamPolozka { zoznam: "z2".into(), polozka: "k1".into(), pridat: false }]
+        );
+        assert_eq!(v.krok, KrokS3::Kresli);
+        let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
+        assert!(!det.v_zozname("z2"));
+        // server odmietol → ✓ späť, hlásenie v okne, riadok do denníka
+        let v = r.sprava(SpravaS3::Detail(UD::VZozname {
+            titul: "k1".into(),
+            zoznam: "z2".into(),
+            pridane: false,
+            ok: false,
+        }));
+        assert!(v.zaznam.iter().any(|z| z.contains("odmietol")), "{:?}", v.zaznam);
+        let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
+        assert!(det.v_zozname("z2") && det.hlasenie_okna().is_some());
+        // Obľúbené prepnuté v okne – server odmietol: stav späť a hlásenie v okne
+        r.kluc(Kluc::Zaciatok);
+        let v = r.kluc(Kluc::Ok);
+        assert!(
+            v.prikazy.iter().any(|p| matches!(
+                p,
+                PrikazS3::Oznac { co: orchidea_tv::s3::Oznacenie::Oblubene, zapnut: true, .. }
+            )),
+            "{:?}",
+            v.prikazy
+        );
+        r.sprava(SpravaS3::Oznacene {
+            polozka: "k1".into(),
+            co: orchidea_tv::s3::Oznacenie::Oblubene,
+            zapnute: true,
+            ok: false,
+        });
+        let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
+        assert!(!det.oblubene() && det.hlasenie_okna() == Some("s3.oznacenie.chyba"));
+        // „+ Nový zoznam“ → meno → vlákno s titulom; meno nie je v denníku
+        r.kluc(Kluc::Koniec);
+        let v = r.kluc(Kluc::Ok);
+        assert!(v.prikazy.is_empty());
+        assert!(matches!(r.obrazovka, ObrazovkaS3::NovyZoznam(_, Some(ref t)) if t == "k1"));
+        r.kluc(Kluc::Znak('K'));
+        r.kluc(Kluc::Znak('i'));
+        let v = r.kluc(Kluc::Ok);
+        assert_eq!(v.prikazy, [PrikazS3::NovyZoznamSTitulom { meno: "Ki".into(), titul: "k1".into() }]);
+        assert!(v.zaznam.iter().all(|z| !z.contains("Ki")), "{:?}", v.zaznam);
+        r.sprava(SpravaS3::NovyZoznam(None));
+        assert!(
+            matches!(&r.obrazovka, ObrazovkaS3::Detail(d) if matches!(d.okno(), OknoDetailu::Zoznamy(_)))
+        );
+        r.sprava(SpravaS3::Detail(UD::VZozname {
+            titul: "k1".into(),
+            zoznam: "n1".into(),
+            pridane: true,
+            ok: true,
+        }));
+        let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
+        assert!(det.v_zozname("n1"));
     }
 
     /// **H199 (kontrola H197 D2):** rýchle opakované ★ (Ponuka 3× – zap, vyp, zap): chyba staršej žiadosti
