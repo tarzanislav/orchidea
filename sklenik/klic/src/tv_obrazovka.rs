@@ -1495,10 +1495,23 @@ impl Obrazovka {
     /// `Kms::priprav_setric`); na obrazovku ide s prvým obrazom šetriča (album čaká na fotku, dovtedy ostáva Domov).
     /// Ovládač bez zväčšenia roviny alebo RGB565 (alebo nič prijaté) – šetrič ako doteraz v buffri Domova.
     fn zacni_setric(&mut self) {
+        self.zacni_setric_s(false);
+    }
+
+    /// **H225:** `plne` – šetrič Filmy v plnom rozlíšení obrazovky (`setric_rovina::poradie_rovin_plnych`: buffer
+    /// rozmeru režimu RGB565, inak buffer Domova); Nočná orchidea a Album na menšej rovine ako doteraz. Iný buffer
+    /// z predošlého šetriča (striedanie) sa najprv vráti.
+    fn zacni_setric_s(&mut self, plne: bool) {
         use crate::setric_rovina as sr;
         self.setric = true;
-        if self.setric_rovina.is_some() {
-            return;
+        if let Some(r) = self.setric_rovina.as_ref() {
+            if r.plne == plne {
+                return;
+            }
+            // striedanie Filmy ↔ iný šetrič počas šetriča: rovina späť na Domov, potom nový buffer
+            self.setric = false;
+            self.koniec_roviny_setrica();
+            self.setric = true;
         }
         let Some((_, _, w, h, f)) = self.kms.pamat() else { return };
         let hlavna = crate::kms::Kreslenie {
@@ -1509,15 +1522,20 @@ impl Obrazovka {
         let r = self.rezimy[self.rezim];
         let rezim = (u32::from(r.sirka), u32::from(r.vyska));
         let ovladac = self.kms.ovladac();
-        let kandidati = sr::poradie_rovin(ovladac.as_deref(), &self.kms.formaty, (w, h), rezim);
+        let kandidati = if plne {
+            sr::poradie_rovin_plnych(ovladac.as_deref(), &self.kms.formaty, (w, h), rezim)
+        } else {
+            sr::poradie_rovin(ovladac.as_deref(), &self.kms.formaty, (w, h), rezim)
+        };
         let kms = &mut self.kms;
         let (mensia, dovod, odmietnute) =
             sr::vyber(kandidati, |k| kms.priprav_setric(k).map_err(|e| e.to_string()));
         for (k, e) in &odmietnute {
             println!("TV šetrič: rovina {} nanečisto odmietnutá ({e})", sr::rozmer_formatu(*k));
         }
-        self.setric_rovina =
-            Some(sr::RovinaSetrica::nova(mensia, hlavna, rezim, r.obnova, self.mierka, dovod));
+        let mut rs = sr::RovinaSetrica::nova(mensia, hlavna, rezim, r.obnova, self.mierka, dovod);
+        rs.plne = plne;
+        self.setric_rovina = Some(rs);
     }
 
     /// **H145:** mierka kreslenia šetriča – na menšej rovine menšia (Domov 1 → 0,5: plátno 960 × 540), inak Domova.
@@ -5953,6 +5971,41 @@ fn spusti_album(odosli: &mpsc::Sender<Vstup>) -> Option<crate::setric_album::Slu
     }
 }
 
+/// **H225:** pokoj na stiahnutie originálu pozadia: šetrič Filmy zvolený (aj v striedaní), film nehrá, aspoň
+/// [`POKOJ_ORIGINALOV`] bez klávesu a krabička pod stropom strážcu (cieľ + 10 °C – X96 je v Domove stále nad cieľom
+/// 55 °C: 61–70 °C 11. 12.; pod cieľom by sa nestiahlo nikdy).
+fn pokoj_pre_originaly(
+    n: &NastaveniaSetrica,
+    pokoj: Option<Duration>,
+    film: bool,
+    teplota: Option<f64>,
+    ciel: f64,
+) -> bool {
+    let filmy = n.druh == DruhSetrica::FilmyS3
+        || (n.druh == DruhSetrica::Striedat && n.striedat.obsahuje(DruhSetrica::FilmyS3));
+    filmy
+        && !film
+        && pokoj.is_some_and(|p| p >= POKOJ_ORIGINALOV)
+        && teplota.is_some_and(|t| t < ciel + crate::setric_album::STROP_NAD_CIELOM)
+}
+
+/// **H225:** koľko bez klávesu pred stiahnutím originálu pozadia.
+const POKOJ_ORIGINALOV: Duration = Duration::from_secs(120);
+
+/// **H225:** minúta v Domove (obraz svieti, šetrič nie) – v pokoji jedna žiadosť o originál pozadia.
+fn originaly_v_pokoji(sluzba: &mut Option<crate::setric_filmy::SluzbaOriginalov>) {
+    let t = crate::plagaty::Teplo::krabicky();
+    if !pokoj_pre_originaly(&nt::setric(), crate::plagaty::pokoj(), hra_film(), (t.citaj)(), t.ciel) {
+        return;
+    }
+    if sluzba.is_none() {
+        *sluzba = crate::setric_filmy::SluzbaOriginalov::spusti(katalog_filmov);
+    }
+    if let Some(s) = sluzba {
+        s.dopln();
+    }
+}
+
 /// **H216:** katalóg šetriča Filmy – domov S3 a strany knižnice v pamäti procesu (bez siete), adresy voči základu
 /// posledného klienta S3.
 fn katalog_filmov() -> Vec<crate::setric_filmy::Kandidat> {
@@ -6431,8 +6484,9 @@ fn spusti_druh(
     let je = sluzby.sluzba(druh).is_some();
     match spustenie_setrica(druh, je) {
         SpustenieSetrica::Obrazky(druh) => {
-            // H145: buffer šetriča (menšia rovina) najprv – obrázky sa zmenšia na jeho plátno
-            o.zacni_setric();
+            // H145: buffer šetriča (menšia rovina) najprv – obrázky sa zmenšia na jeho plátno; H225: Filmy v plnom
+            // rozlíšení obrazovky (pozadie filmu bodom na bod, nie 960 × 540 zväčšené obvodom obrazu)
+            o.zacni_setric_s(druh == DruhSetrica::FilmyS3);
             let (w, h) = o.rozmer_setrica();
             let obdobie = obdobie_obrazka(&n, teraz_unix_ms());
             if let Some(sl) = sluzby.sluzba(druh) {
@@ -6907,6 +6961,8 @@ fn beh(
     let mut sluzby_setrica = SluzbySetrica::default();
     // H94: šetrič „Nočná orchidea“ (C `kreslenie::setric`)
     let mut nocna: Option<NocnaOrchideaDomova> = None;
+    // H225: originály pozadí pre šetrič Filmy (vlákno sa spustí pri prvej žiadosti v pokoji)
+    let mut originaly: Option<crate::setric_filmy::SluzbaOriginalov> = None;
     loop {
         // H89, H94: správca systému zhasína podľa šetriča (album aj Nočná orchidea po „Zapnúť po“, inak `zhasni=`
         // alebo predvolené – `setric_po_min`) – riadok pri štarte a pri zmene; H173: na každej obrazovke (aj nad S3
@@ -6951,6 +7007,8 @@ fn beh(
                     (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
                     (a, b) => a.or(b),
                 };
+                // H225: v pokoji jeden originál pozadia pre šetrič Filmy (najviac raz za minútu)
+                originaly_v_pokoji(&mut originaly);
                 let zmena = d.udalost(Udalost::Minuta(cas, datum));
                 let zmena = match nova_tema {
                     Some(r) => {
