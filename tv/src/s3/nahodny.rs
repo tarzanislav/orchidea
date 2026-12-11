@@ -372,6 +372,9 @@ pub enum StavNahodneho {
     Navrhy { z_kolkych: usize, opakuju_sa: bool },
     /// pre filtre sa nič nenašlo (aj filter bez platnej hodnoty)
     Nic,
+    /// **H224:** filter Krajina pôvodu zatiaľ nič nenašiel, krajiny titulov sa ešte dopĺňajú – `s_krajinou` z `titulov`
+    /// zozbieraných titulov ju už má
+    KrajinyDoplnaju { s_krajinou: usize, titulov: usize },
     /// priveľa kombinácií filtrov – zúžiť
     PrilisVela,
     /// server neodpovedá

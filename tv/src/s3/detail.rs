@@ -2436,7 +2436,7 @@ impl DetailS3 {
                 _ => o.pozadie.clone(),
             };
             if let Some(odkaz) = odkaz.or_else(|| o.plagat.clone()) {
-                v.push(ZiadostObrazka { id: s.id.clone(), odkaz, sirka: W as u32 });
+                v.push(ZiadostObrazka { id: s.id.clone(), odkaz, zalohy: Vec::new(), sirka: W as u32 });
             }
         }
         let id_plagatu = format!("{}#plagat", s.id);
@@ -2444,7 +2444,12 @@ impl DetailS3 {
             let odkaz =
                 o.plagat.clone().or_else(|| if s.druh == DruhPolozky::Diel { o.zaber.clone() } else { None });
             if let Some(odkaz) = odkaz {
-                v.push(ZiadostObrazka { id: id_plagatu, odkaz, sirka: self.roz.plagat.w.ceil() as u32 });
+                v.push(ZiadostObrazka {
+                    id: id_plagatu,
+                    odkaz,
+                    zalohy: Vec::new(),
+                    sirka: self.roz.plagat.w.ceil() as u32,
+                });
             }
         }
         let krok = self.krok_dielov();
@@ -2456,7 +2461,12 @@ impl DetailS3 {
                     continue;
                 }
                 if let Some(odkaz) = d.obrazky.zaber.clone().or_else(|| d.obrazky.pozadie.clone()) {
-                    v.push(ZiadostObrazka { id: d.id.clone(), odkaz, sirka: self.roz.karta_w.ceil() as u32 });
+                    v.push(ZiadostObrazka {
+                        id: d.id.clone(),
+                        odkaz,
+                        zalohy: Vec::new(),
+                        sirka: self.roz.karta_w.ceil() as u32,
+                    });
                 }
             }
         }
@@ -2470,7 +2480,12 @@ impl DetailS3 {
                     continue;
                 }
                 if let Some(odkaz) = h.obrazok.clone() {
-                    v.push(ZiadostObrazka { id, odkaz, sirka: self.roz.herec_w.ceil() as u32 });
+                    v.push(ZiadostObrazka {
+                        id,
+                        odkaz,
+                        zalohy: Vec::new(),
+                        sirka: self.roz.herec_w.ceil() as u32,
+                    });
                 }
             }
         }

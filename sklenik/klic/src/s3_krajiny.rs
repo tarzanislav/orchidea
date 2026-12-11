@@ -10,6 +10,9 @@
 //!   sa nepýta znova. Nenájdené sa pýta znova najskôr o 30 dní, „zatiaľ nezistené“ o [`ZNOVA_NEZISTENE`].
 //! - **Titul bez údaja = „Krajina neznáma“** (kód `ZZ` vlastnej tabuľky, [`orchidea_lokalizacia::krajiny::NEZNAMA`]).
 //! - Do záznamu len počty; `Debug` bez čísel titulov.
+//! - **H224:** súhrny zo zoznamu knižnice S3 čísla TMDB ani IMDb nemajú – vlákno S3 ich doplní z pamäte označení
+//!   párovania (H214, detaily celej knižnice v pokoji) podľa id položky ([`Stav::pridaj_oznacenia`]); filter Krajina
+//!   berie kódy z pamäte krajín podľa toho ([`Stav::krajiny_titulu`]), nie len zo súhrnu.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -33,6 +36,11 @@ pub const ZNOVA_NEZISTENE: Duration = Duration::from_secs(10 * 60);
 pub const CAKAT_NA_ODPOVED: Duration = Duration::from_secs(10 * 60);
 /// Budenie vlákna, kým čaká na odpoveď.
 pub const BUDIT_PRI_CAKANI: Duration = Duration::from_secs(15);
+
+/// **H224:** najviac titulov v rade na opýtanie (žiadosti po [`kk::NAJVIAC_V_ZIADOSTI`]).
+pub const NAJVIAC_CHYBAJUCICH: usize = kk::NAJVIAC_V_ZIADOSTI * 20;
+/// **H224:** najviac označení položiek v pamäti (ako pamäť párovania H214).
+pub const NAJVIAC_OZNACENI: usize = 20_000;
 
 /// Druh titulu S3 pre zberač: film a seriál (diely a sezóny nie).
 pub fn druh(d: &lyra_s3::DruhPolozky) -> Option<Druh> {
@@ -62,46 +70,123 @@ pub struct Stav {
     pub opytane: HashMap<Titul, Instant>,
     /// žiadosť zapísaná pre proces 1 – kedy (odpoveď ešte neprišla)
     pub cakam_od: Option<Instant>,
+    /// **H224:** označenia položiek S3 z párovania (id → druh, ak je známy, a čísla TMDB a IMDb)
+    pub oznacenia: HashMap<String, (Option<Druh>, lyra_s3::Oznacenia)>,
 }
 
 impl std::fmt::Debug for Stav {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Stav krajín ({:?}, chýba {}, opýtané {})",
+            "Stav krajín ({:?}, chýba {}, opýtané {}, označení {})",
             self.pamat,
             self.chybajuce.len(),
-            self.opytane.len()
+            self.opytane.len(),
+            self.oznacenia.len()
         )
     }
 }
 
 impl Stav {
     /// **Doplní krajiny** súhrnu bez krajiny podľa pamäte; neznámy titul (nie nedávno opýtaný) na opýtanie.
+    /// **H224:** súhrn bez čísel TMDB a IMDb – čísla z pamäte označení párovania podľa id.
     pub fn dopln(&mut self, p: &mut lyra_s3::SuhrnPolozky, dnes: u32, teraz: Instant) {
         if !p.krajiny.is_empty() {
             return;
         }
-        let Some(t) = titul(p) else { return };
+        let Some(t) = self.titul_polozky(p) else { return };
         match self.pamat.vysledok(&t, dnes) {
             Some(Vysledok::Kody(k)) => p.krajiny = k,
             Some(_) => {}
-            None => {
-                let nedavno = self
-                    .opytane
-                    .get(&t)
-                    .is_some_and(|&o| teraz.saturating_duration_since(o) < ZNOVA_NEZISTENE);
-                if !nedavno && self.chybajuce.len() < kk::NAJVIAC_V_ZIADOSTI * 20 {
-                    self.chybajuce.insert(t);
-                }
-            }
+            None => self.na_opytanie(t, teraz),
         }
+    }
+
+    /// Titul na opýtanie, ak nebol nedávno opýtaný a rad nie je plný.
+    fn na_opytanie(&mut self, t: Titul, teraz: Instant) {
+        let nedavno =
+            self.opytane.get(&t).is_some_and(|&o| teraz.saturating_duration_since(o) < ZNOVA_NEZISTENE);
+        if !nedavno && self.chybajuce.len() < NAJVIAC_CHYBAJUCICH {
+            self.chybajuce.insert(t);
+        }
+    }
+
+    /// **H224:** titul pre zberač – čísla zo súhrnu, inak z pamäte označení párovania podľa id (druh zo súhrnu).
+    pub fn titul_polozky(&self, p: &lyra_s3::SuhrnPolozky) -> Option<Titul> {
+        titul(p).or_else(|| {
+            let (_, o) = self.oznacenia.get(&p.id)?;
+            Titul::novy(druh(&p.druh)?, o.imdb.as_deref(), o.tmdb)
+        })
+    }
+
+    /// **H224:** krajiny pôvodu titulu – zo súhrnu, inak z pamäte krajín (čísla zo súhrnu alebo z párovania);
+    /// nevedno → prázdne.
+    pub fn krajiny_titulu(&self, p: &lyra_s3::SuhrnPolozky, dnes: u32) -> Vec<String> {
+        if !p.krajiny.is_empty() {
+            return p.krajiny.clone();
+        }
+        match self.titul_polozky(p).and_then(|t| self.pamat.vysledok(&t, dnes)) {
+            Some(Vysledok::Kody(k)) => k,
+            _ => Vec::new(),
+        }
+    }
+
+    /// **H224:** označenia položky `id` z párovania (detail S3) – do pamäte označení; titul bez krajiny (známy druh)
+    /// na opýtanie zberača. `druh` `None` = zápis z karty bez druhu (druh doplní súhrn alebo ďalšie párovanie).
+    pub fn pridaj_oznacenia(
+        &mut self,
+        id: &str,
+        druh: Option<Druh>,
+        o: lyra_s3::Oznacenia,
+        dnes: u32,
+        teraz: Instant,
+    ) {
+        if o.ziadne() || id.is_empty() {
+            return;
+        }
+        if self.oznacenia.len() >= NAJVIAC_OZNACENI && !self.oznacenia.contains_key(id) {
+            return;
+        }
+        let druh = druh.or_else(|| self.oznacenia.get(id).and_then(|x| x.0));
+        if let Some(t) = druh.and_then(|d| Titul::novy(d, o.imdb.as_deref(), o.tmdb))
+            && self.pamat.vysledok(&t, dnes).is_none()
+        {
+            self.na_opytanie(t, teraz);
+        }
+        self.oznacenia.insert(id.to_string(), (druh, o));
+    }
+
+    /// **H224:** rad na opýtanie z pamäte označení (tituly so známym druhom, bez údaja v pamäti krajín, nie nedávno
+    /// opýtané) – po odpovedi zberača, aby žiadosti išli ďalej aj nad rámec radu.
+    fn dopln_rad(&mut self, dnes: u32, teraz: Instant) {
+        let tituly: Vec<Titul> = self
+            .oznacenia
+            .values()
+            .filter_map(|(d, o)| Titul::novy((*d)?, o.imdb.as_deref(), o.tmdb))
+            .filter(|t| self.pamat.vysledok(t, dnes).is_none() && !self.chybajuce.contains(t))
+            .collect();
+        for t in tituly {
+            if self.chybajuce.len() >= NAJVIAC_CHYBAJUCICH {
+                break;
+            }
+            self.na_opytanie(t, teraz);
+        }
+    }
+
+    /// **H224:** krajiny sa ešte dopĺňajú – tituly čakajú na opýtanie alebo žiadosť čaká na odpoveď.
+    pub fn doplna(&self, teraz: Instant) -> bool {
+        !self.chybajuce.is_empty()
+            || self.cakam_od.is_some_and(|o| teraz.saturating_duration_since(o) < CAKAT_NA_ODPOVED)
     }
 
     /// Pamäť z textu slotu karty.
     pub fn nacitaj(&mut self, t: Option<&str>) {
         self.pamat = Pamat::z_textu(t.unwrap_or_default());
         self.nacitane = true;
+        // H224: tituly pridané na opýtanie pred načítaním (označenia z párovania) – známe z karty preč
+        let dnes = kk::dnes();
+        let pamat = &self.pamat;
+        self.chybajuce.retain(|t| pamat.vysledok(t, dnes).is_none());
     }
 
     /// **Žiadosť pre zberač:** najviac [`kk::NAJVIAC_V_ZIADOSTI`] chýbajúcich titulov (označia sa ako opýtané);
@@ -150,6 +235,10 @@ impl Stav {
                     self.opytane.insert(t, teraz);
                 }
             }
+        }
+        // H224: ďalšie tituly z pamäte označení (celá knižnica) na ďalšiu žiadosť
+        if self.chybajuce.is_empty() {
+            self.dopln_rad(dnes, teraz);
         }
         n
     }
@@ -286,6 +375,48 @@ mod skusky {
         assert_eq!(b2.krajiny, ["US", "GB"]);
         assert_eq!(s2.pamat.vsetky_kody(), ["GB", "US"]);
         assert!(!format!("{s:?}").contains("0944947"));
+    }
+
+    /// **H224:** súhrn zo zoznamu knižnice bez čísel – čísla z párovania podľa id: žiadosť zberaču, krajiny do
+    /// súhrnu aj pre filter (pamäť krajín, nie súhrn); zápis z karty bez druhu sa nepýta, kým druh nedodá párovanie;
+    /// po odpovedi ďalšie tituly z pamäte označení (nad rámec radu).
+    #[test]
+    fn h224_oznacenia_z_parovania() {
+        let d = kk::den_z_datumu("2026-12-11").unwrap();
+        let t0 = Instant::now();
+        let mut s = Stav::default();
+        s.nacitaj(Some("tt0099785|771-film|US|2026-12-11|zberac\n"));
+        let oz =
+            |tmdb: Option<u64>, imdb: Option<&str>| lyra_s3::Oznacenia { tmdb, imdb: imdb.map(String::from) };
+        // z karty bez druhu: v pamäti, ale na opýtanie nie
+        s.pridaj_oznacenia("a", None, oz(Some(771), None), d, t0);
+        s.pridaj_oznacenia("b", None, oz(Some(1399), None), d, t0);
+        assert!(s.chybajuce.is_empty());
+        let a = suhrn("a", "movie", "");
+        assert_eq!(s.krajiny_titulu(&a, d), ["US"], "z pamäte krajín podľa čísla z párovania");
+        assert!(a.krajiny.is_empty(), "súhrn servera krajinu nemá");
+        let mut a2 = a.clone();
+        s.dopln(&mut a2, d, t0);
+        assert_eq!(a2.krajiny, ["US"]);
+        // druh zo súhrnu stačí – súhrn seriálu b ide na opýtanie
+        let mut b = suhrn("b", "series", "");
+        s.dopln(&mut b, d, t0);
+        assert!(b.krajiny.is_empty() && s.chybajuce.len() == 1);
+        // párovanie dodá druh: na opýtanie aj bez súhrnu
+        s.pridaj_oznacenia("c", Some(Druh::Film), oz(None, Some("tt0167331")), d, t0);
+        s.pridaj_oznacenia("x", Some(Druh::Film), oz(None, None), d, t0);
+        assert_eq!(s.chybajuce.len(), 2, "bez čísel nič");
+        assert!(s.doplna(t0));
+        let z = s.ziadost(t0).unwrap();
+        assert_eq!(z, b"film|tt0167331|-\nserial|-|1399\n");
+        // rad plný → ďalšie po odpovedi z pamäte označení
+        s.pridaj_oznacenia("e", Some(Druh::Film), oz(Some(5), None), d, t0);
+        s.chybajuce.clear();
+        s.prijmi(b"film|tt0167331|-|NZ\nserial|-|1399|US,GB\n", d, t0 + Duration::from_secs(30));
+        assert_eq!(s.krajiny_titulu(&suhrn("c", "movie", ""), d), ["NZ"]);
+        assert_eq!(s.krajiny_titulu(&b, d), ["US", "GB"]);
+        assert_eq!(s.chybajuce.len(), 1, "e z pamäte označení");
+        assert!(!format!("{s:?}").contains("1399"));
     }
 
     #[test]

@@ -1341,6 +1341,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Krajina pôvodu titulov sa zatiaľ zisťuje – filter krajiny zatiaľ nič nenájde.",
         "The country of origin is still being looked up – the country filter finds nothing yet.",
     ),
+    // H224: filter Krajina pôvodu – krajiny titulov sa ešte dopĺňajú (zberač), koľko ich už má
+    (
+        "s3.nahodny.krajiny_doplnaju",
+        "Země původu titulů se ještě doplňují – zatím ji má {n} z {z} titulů. Zkuste to za chvíli.",
+        "Krajiny pôvodu titulov sa ešte dopĺňajú – zatiaľ ju má {n} z {z} titulov. Skúste o chvíľu.",
+        "Countries of origin are still being filled in – {n} of {z} titles have one so far. Try again shortly.",
+    ),
     (
         "s3.nahodny.nic",
         "Pro tyto filtry se nic nenašlo. Upravte filtry.",
