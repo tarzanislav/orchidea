@@ -1344,7 +1344,7 @@ mod skusky {
         f.spxstrtf = 0; // kopíruje od 25
         f.spx_zac = 2; // vkladá od 49
         f.spx_kon = 17; // po 229
-        // pásma podľa tabuľky E2.11: podpásma 3–7 samostatne, 8+9, 10+11, … – (12) × 5, 24 × 4, (12+12) …
+        // pásma podľa tabuľky E2.11 od podpásma 2: 2, 3, 4, 5, 6 samostatne, potom 7+8, 9+10, 11+12, 13+14, 15+16
         f.nspxbnds = 1;
         f.spxbndsz = [0; 17];
         f.spxbndsz[0] = 12;
@@ -1356,7 +1356,8 @@ mod skusky {
                 f.nspxbnds += 1;
             }
         }
-        assert_eq!(&f.spxbndsz[..f.nspxbnds], &[12, 12, 12, 12, 12, 12, 24, 24, 24, 24, 24, 24]);
+        assert_eq!(&f.spxbndsz[..f.nspxbnds], &[12, 12, 12, 12, 12, 24, 24, 24, 24, 24]);
+        assert_eq!(f.spxbndsz.iter().sum::<usize>(), spx_kos(17) - spx_kos(2));
         f.spxco[0] = [1.0 / 32.0; 17];
         f.nblend[0] = [0.6; 17];
         f.sblend[0] = [0.8; 17];

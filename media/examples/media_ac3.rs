@@ -254,7 +254,14 @@ fn eac3(
 }
 
 /// H228: `--uprav` pre E-AC-3 – vloží (alebo prepíše) dithflag a blksw a prepočíta frmsiz a CRC.
-fn uprav_eac3(d: &[u8], dither: Option<bool>, blksw_kazdy: usize, spolu: bool) -> Vec<u8> {
+fn uprav_eac3(
+    d: &[u8],
+    dither: Option<bool>,
+    blksw_kazdy: usize,
+    spolu: bool,
+    zoznam: &[(usize, usize)],
+    pridaj: bool,
+) -> Vec<u8> {
     let mut von = Vec::with_capacity(d.len() + d.len() / 8);
     let mut dek = DekoderAc3::novy();
     dek.kontrola_crc = false;
@@ -271,7 +278,7 @@ fn uprav_eac3(d: &[u8], dither: Option<bool>, blksw_kazdy: usize, spolu: bool) -
         let bit = |i: usize| ramec[i >> 3] & (0x80 >> (i & 7)) != 0;
         let blkswe = bit(p.blkswe);
         let dithflage = bit(p.dithflage);
-        let nove_blkswe = blkswe || blksw_kazdy > 0;
+        let nove_blkswe = blkswe || blksw_kazdy > 0 || !zoznam.is_empty();
         let nove_dithflage = dithflage || dither.is_some();
         let mut bity: Vec<bool> = Vec::with_capacity(h.dlzka * 8 + 64);
         let koniec_blokov = p.koniec;
@@ -291,7 +298,9 @@ fn uprav_eac3(d: &[u8], dither: Option<bool>, blksw_kazdy: usize, spolu: bool) -
             let blok_celkom = zaklad + blk;
             for ch in 0..p.kanalov {
                 let povodny = blkswe && bit(i + ch);
-                let kratky = if blksw_kazdy > 0 {
+                let kratky = if !zoznam.is_empty() {
+                    zoznam.contains(&(blok_celkom, ch)) || (pridaj && povodny)
+                } else if blksw_kazdy > 0 {
                     if spolu {
                         (blok_celkom + 2).is_multiple_of(blksw_kazdy)
                     } else {
@@ -387,8 +396,7 @@ fn uprav(a: &[String]) {
         i += 2;
     }
     if ramce(&d).first().is_some_and(|(_, h)| h.eac3.is_some()) {
-        assert!(zoznam.is_empty(), "E-AC-3: --blksw-zoznam a --blksw-pridaj nie sú");
-        std::fs::write(&a[1], uprav_eac3(&d, dither, blksw_kazdy, spolu)).expect("výstup");
+        std::fs::write(&a[1], uprav_eac3(&d, dither, blksw_kazdy, spolu, &zoznam, pridaj)).expect("výstup");
         return;
     }
     let mut dek = DekoderAc3::novy();
