@@ -450,10 +450,10 @@ pub fn zhodny_zvuk_suboru(a: &Stopa, b: &Stopa) -> bool {
 }
 
 /// **H168 (kontrola H178 d5):** zvuk, ktorý prehrávač filmu dekóduje vlastným dekodérom (profil S3: AAC aj HE-AAC,
-/// AC-3, FLAC, MP3, MP2, Opus, PCM); E-AC-3, DTS, TrueHD a Vorbis nie.
+/// AC-3, FLAC, MP3, MP2, Opus, PCM); DTS, TrueHD a Vorbis nie. **H229:** E-AC-3 áno, keď ho vie dekodér AC-3
+/// (H228) – jedno miesto s prehrávačom: `orchidea_media::zvuk::vlastny_dekoder`.
 pub fn dekodovatelny_zvuk(k: &orchidea_media::Kodek) -> bool {
-    use orchidea_media::Kodek as K;
-    matches!(k, K::Pcm(_) | K::Flac | K::Opus | K::MpegAudio { .. } | K::Ac3 | K::Aac | K::AacLatm)
+    orchidea_media::zvuk::dekoduje_vlastny(k)
 }
 
 /// Text vydania do záznamu: `cs (2/3)`.

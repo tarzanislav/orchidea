@@ -2082,6 +2082,125 @@ mod skusky {
         assert!(s.p.stav(s.t).cas_ns.unwrap() > 700_000_000);
     }
 
+    /// **H229:** rámec E-AC-3 (48 kHz, 2/0, bsid 16) s `n` bajtmi; `kod_blokov` = numblkscod (0–3 → 1, 2, 3, 6
+    /// blokov), `zavisly` = závislý podtok (strmtyp 1).
+    fn ramec_eac3(kod_blokov: u8, zavisly: bool, n: usize) -> Vec<u8> {
+        let frmsiz = n / 2 - 1;
+        let mut r = vec![
+            0x0B,
+            0x77,
+            if zavisly { 0x40 } else { 0 } | (frmsiz >> 8) as u8,
+            frmsiz as u8,
+            (kod_blokov << 4) | (2 << 1),
+            16 << 3,
+            0,
+            0,
+        ];
+        r.resize(n, 0x5A);
+        r
+    }
+
+    /// **H229:** dočasný falošný dekodér E-AC-3 (namiesto dekodéra H228): pre každý nezávislý rámec paketu vráti
+    /// 256 × bloky rámcov ticha; počíta závislé podtoky, ktoré prišli v tom istom pakete.
+    #[derive(Debug)]
+    struct FalosnyEac3 {
+        parametre: ParametreZvuku,
+        zavislych: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl DekoderZvuku for FalosnyEac3 {
+        fn parametre(&self) -> &ParametreZvuku {
+            &self.parametre
+        }
+        fn dekoduj(&mut self, paket: &Paket, vystup: &mut BlokZvuku) -> Vysledok<()> {
+            let (mut o, mut ramcov) = (0, 0usize);
+            while o < paket.data.len() {
+                let h = crate::ramce::ac3(&paket.data[o..])
+                    .ok_or_else(|| Chyba::PoskodeneData("falošný E-AC-3: rámec".into()))?;
+                if h.zavisly {
+                    self.zavislych.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                } else {
+                    ramcov += h.vzoriek as usize;
+                }
+                o += h.dlzka;
+            }
+            vystup.frekvencia = 48_000;
+            vystup.rozlozenie = RozlozenieKanalov::STEREO;
+            vystup.ramcov = ramcov;
+            vystup.vzorky = crate::zvuk::VzorkyZvuku::F32(vec![0.0; 2 * ramcov]);
+            Ok(())
+        }
+        fn predbeh_ns(&self) -> i64 {
+            0
+        }
+        fn reset(&mut self) {}
+    }
+
+    /// **H229 – hodiny zo zvuku (R305) pri E-AC-3 s 1, 2, 3 a 6 blokmi na rámec:** pakety ako z kontajnerov – jeden
+    /// rámec po 1, 2, 3 blokoch (Matroska, MPEG-TS), rámec so závislým podtokom (7.1) a vzorka MP4 s dvoma rámcami
+    /// po 3 blokoch. Dekodér (tu falošný namiesto H228) dostane celý paket so závislými podtokmi; každá snímka sa
+    /// zobrazí raz v poradí, obraz od zvuku najviac 40 ms, všetky rámce zvuku odovzdané a zvuk sa dopĺňa po dávkach
+    /// (R306 – najviac ~4 budenia za sekundu, nie po každom rámci 5–32 ms).
+    #[test]
+    fn h229_eac3_hodiny_zo_zvuku_1_2_3_bloky() {
+        // paket: (rámce (kód blokov, závislý), vzoriek)
+        let vzor: [(&[(u8, bool)], i64); 5] = [
+            (&[(0, false)], 256),
+            (&[(1, false)], 512),
+            (&[(2, false)], 768),
+            (&[(3, false), (3, true)], 1536),
+            (&[(2, false), (2, false)], 1536),
+        ];
+        let mut u = Umely::novy(true, true);
+        u.stopy[1].kodek = Kodek::Eac3;
+        u.stopy[1].zvuk = Some(ParametreZvuku {
+            frekvencia: 48_000,
+            kanalov: 2,
+            rozlozenie: RozlozenieKanalov::STEREO,
+            bitov: None,
+        });
+        let koniec = ns_snimky(SNIMOK) * 48_000 / 1_000_000_000;
+        let (mut zvuk, mut t, mut i, mut zavislych) = (Vec::new(), 0i64, 0usize, 0usize);
+        while t < koniec {
+            let (ramce, n) = vzor[i % vzor.len()];
+            let data: Vec<u8> = ramce.iter().flat_map(|&(k, z)| ramec_eac3(k, z, 64)).collect();
+            zavislych += ramce.iter().filter(|r| r.1).count();
+            zvuk.push(paket(1, data, t, true));
+            t += n;
+            i += 1;
+        }
+        let vzoriek = t as u64;
+        let mut pakety: Vec<Paket> = u.pakety.drain(..).filter(|p| p.stopa == 0).chain(zvuk).collect();
+        pakety.sort_by_key(|p| u.ns_paketu(p));
+        u.pakety = pakety;
+        let dostal = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let d = dostal.clone();
+        let vyroba = move |s: &Stopa| -> Option<Vysledok<Box<dyn DekoderZvuku>>> {
+            (s.kodek == Kodek::Eac3).then(|| {
+                Ok(Box::new(FalosnyEac3 { parametre: s.zvuk.unwrap(), zavislych: d.clone() })
+                    as Box<dyn DekoderZvuku>)
+            })
+        };
+        let volby = VolbyPrehravania {
+            vonkajsi_dekoder_zvuku: Some(VonkajsiDekoderZvuku(std::sync::Arc::new(vyroba))),
+            ..VolbyPrehravania::default()
+        };
+        // vlastný dekodér E-AC-3 v tejto skúške nie (falošný ho zastúpi aj po zlúčení s H228)
+        crate::zvuk::nastav_eac3_v_skuske(Some(false));
+        let p = Prehravanie::otvor(Box::new(u), &hdmi(), &volby).unwrap();
+        crate::zvuk::nastav_eac3_v_skuske(None);
+        assert_eq!(p.info().zvuk.as_ref().map(|z| (z.stopa, z.kodek.clone())), Some((1, Kodek::Eac3)));
+        let mut s = Simulacia::nova(p);
+        s.bez(11.0, None);
+        assert_eq!(s.poradove(), (0..SNIMOK as u32).collect::<Vec<_>>(), "každá snímka raz, v poradí");
+        assert_eq!(s.odovzdanych, vzoriek, "všetky rámce zvuku (256 × bloky)");
+        assert_eq!(dostal.load(std::sync::atomic::Ordering::Relaxed), zavislych, "závislé podtoky s paketom");
+        assert_eq!(s.p.stav(s.t).chybnych_paketov_zvuku, 0);
+        let najviac = s.av.iter().filter(|(t, _)| *t > 2_000_000_000).map(|(_, d)| d.abs()).max().unwrap();
+        assert!(najviac < 40_000_000, "obraz od zvuku {najviac} ns");
+        assert!(s.budeni <= 11 * 5, "zvuk po dávkach – budení {}", s.budeni);
+    }
+
     /// HE-AAC v ADTS (jadro 24 kHz, SBR 48 kHz, mono s PS → stereo): výstup HDMI podľa dekodéra, nie podľa
     /// kontajnera – televízor 24 kHz neprijme, 48 kHz áno; zvuk beží.
     #[test]

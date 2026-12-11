@@ -200,24 +200,94 @@ pub fn orez(blok: &mut BlokZvuku, zaciatok: usize, koniec: usize) {
     }
 }
 
-/// Dekodér pre zvukovú stopu: PCM a FLAC (L2), Opus (L7); ďalšie kodeky pribudnú v etapách L8–L9.
-pub fn dekoder_zvuku(stopa: &crate::stopa::Stopa) -> Vysledok<Box<dyn DekoderZvuku>> {
+/// **H229:** náš dekodér pre kodek zvuku – jedno miesto pre prehrávač ([`dekoder_zvuku`]), voľbu stopy (LÝRA,
+/// `lyra-prud`) aj profil krabičky pre server S3 (KLÍČ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VlastnyDekoder {
+    Pcm(crate::stopa::PopisPcm),
+    Flac,
+    Opus,
+    /// MPEG audio vrstvy I–III
+    Mpa,
+    /// AC-3 a E-AC-3 (nadstavba AC-3, H228) – ten istý dekodér `ac3::dekoder::Ac3Dekoder`
+    Ac3,
+    Aac,
+    AacLatm,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// H229: skúška smerovania – `Some(x)` nahradí [`crate::ac3::podporuje_eac3`] v tomto vlákne (pred zlúčením
+    /// s dekodérom H228 aj po ňom rovnaké skúšky).
+    static EAC3_V_SKUSKE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// H229: skúška nastaví, či dekodér AC-3 dekóduje aj E-AC-3 (len v tomto vlákne; `None` = podľa dekodéra).
+#[cfg(test)]
+pub(crate) fn nastav_eac3_v_skuske(eac3: Option<bool>) {
+    EAC3_V_SKUSKE.with(|e| e.set(eac3));
+}
+
+/// H229: dekóduje náš dekodér AC-3 aj E-AC-3? ([`crate::ac3::podporuje_eac3`] – rozhranie s dekodérom H228.)
+pub fn dekoduje_eac3() -> bool {
+    #[cfg(test)]
+    if let Some(e) = EAC3_V_SKUSKE.with(|e| e.get()) {
+        return e;
+    }
+    crate::ac3::podporuje_eac3()
+}
+
+/// **H229:** ktorý náš dekodér dekóduje `kodek`; `eac3` = dekodér AC-3 vie aj E-AC-3 ([`dekoduje_eac3`]).
+/// **E-AC-3** ide do **toho istého dekodéra ako AC-3** (H228 – nadstavba): paket kontajnera je celý prístupový
+/// celok – nezávislý rámec a za ním jeho závislé podtoky (MPEG-TS ich skladá v `ts::vyrez_ramce`, Matroska a MP4
+/// ich majú v jednom bloku či vzorke; vzorka MP4 môže mať aj viac nezávislých rámcov po 1, 2 alebo 3 blokoch
+/// – ETSI TS 102 366 príloha F). Dekodér vráti 256 × počet blokov vzoriek na každý nezávislý rámec – hodiny zo
+/// zvuku (R305) idú podľa vrátených rámcov, nie podľa 1536. `None` = vlastný dekodér nie je (vonkajší, ak je).
+pub fn vlastny_dekoder(kodek: &crate::stopa::Kodek, eac3: bool) -> Option<VlastnyDekoder> {
     use crate::stopa::Kodek;
+    Some(match kodek {
+        Kodek::Pcm(p) => VlastnyDekoder::Pcm(*p),
+        Kodek::Flac => VlastnyDekoder::Flac,
+        Kodek::Opus => VlastnyDekoder::Opus,
+        Kodek::MpegAudio { .. } => VlastnyDekoder::Mpa,
+        Kodek::Ac3 => VlastnyDekoder::Ac3,
+        Kodek::Eac3 if eac3 => VlastnyDekoder::Ac3,
+        Kodek::Aac => VlastnyDekoder::Aac,
+        Kodek::AacLatm => VlastnyDekoder::AacLatm,
+        _ => return None,
+    })
+}
+
+/// H229: dekóduje `kodek` náš dekodér (teraz, vrátane E-AC-3 podľa [`dekoduje_eac3`])?
+pub fn dekoduje_vlastny(kodek: &crate::stopa::Kodek) -> bool {
+    vlastny_dekoder(kodek, dekoduje_eac3()).is_some()
+}
+
+/// Dekodér pre zvukovú stopu: PCM a FLAC (L2), Opus (L7), MPEG audio, AC-3 (L9), AAC (D4); **H229:** E-AC-3 tým
+/// istým dekodérom ako AC-3, keď ho vie ([`vlastny_dekoder`]).
+pub fn dekoder_zvuku(stopa: &crate::stopa::Stopa) -> Vysledok<Box<dyn DekoderZvuku>> {
     let parametre = stopa.zvuk.ok_or_else(|| Chyba::Chybajuce("stopa nemá parametre zvuku".into()))?;
-    match &stopa.kodek {
-        Kodek::Pcm(p) => Ok(Box::new(crate::pcm::PcmDekoder::novy(*p, parametre)?)),
-        Kodek::Flac => Ok(Box::new(crate::flac::FlacDekoder::novy(&stopa.konfiguracia, Some(parametre))?)),
-        Kodek::Opus => {
+    let Some(d) = vlastny_dekoder(&stopa.kodek, dekoduje_eac3()) else {
+        return Err(Chyba::MimoRozsahu(format!("dekodér zvuku {} ešte nie je", stopa.kodek.meno())));
+    };
+    match d {
+        VlastnyDekoder::Pcm(p) => Ok(Box::new(crate::pcm::PcmDekoder::novy(p, parametre)?)),
+        VlastnyDekoder::Flac => {
+            Ok(Box::new(crate::flac::FlacDekoder::novy(&stopa.konfiguracia, Some(parametre))?))
+        }
+        VlastnyDekoder::Opus => {
             Ok(Box::new(crate::opus::dekoder::OpusDekoder::novy(&stopa.konfiguracia, Some(parametre))?))
         }
         // vrstvy I a II (MPEG-1 aj MPEG-2 LSF), vrstva III MPEG-1 (LSF a 2.5 vrstvy III neskôr – dekodér vráti
         // chybu pri prvom rámci)
-        Kodek::MpegAudio { .. } => Ok(Box::new(crate::mpa::dekoder::MpaDekoder::novy(parametre)?)),
-        Kodek::Ac3 => Ok(Box::new(crate::ac3::dekoder::Ac3Dekoder::novy(parametre)?)),
+        VlastnyDekoder::Mpa => Ok(Box::new(crate::mpa::dekoder::MpaDekoder::novy(parametre)?)),
+        // H229: AC-3 aj E-AC-3 (H228) – ten istý dekodér
+        VlastnyDekoder::Ac3 => Ok(Box::new(crate::ac3::dekoder::Ac3Dekoder::novy(parametre)?)),
         // vlastný AAC (D4); kým syntax nie je, `MimoRozsahu` → vonkajší dekodér (A5)
-        Kodek::Aac => Ok(Box::new(crate::aac::AacDekoder::novy(&stopa.konfiguracia, parametre)?)),
-        Kodek::AacLatm => Ok(Box::new(crate::aac::AacDekoder::novy_latm(&stopa.konfiguracia, parametre)?)),
-        k => Err(Chyba::MimoRozsahu(format!("dekodér zvuku {} ešte nie je", k.meno()))),
+        VlastnyDekoder::Aac => Ok(Box::new(crate::aac::AacDekoder::novy(&stopa.konfiguracia, parametre)?)),
+        VlastnyDekoder::AacLatm => {
+            Ok(Box::new(crate::aac::AacDekoder::novy_latm(&stopa.konfiguracia, parametre)?))
+        }
     }
 }
 
@@ -238,6 +308,42 @@ mod skusky {
         assert_eq!(RozlozenieKanalov::S5_1.0, 0x60F);
         assert_eq!(RozlozenieKanalov::S5_1_ZADNE.0, 0x3F);
         assert_eq!(RozlozenieKanalov::S7_1.0, 0x63F);
+    }
+
+    /// **H229:** E-AC-3 ide do toho istého dekodéra ako AC-3, keď ho dekodér vie (H228); inak nie je vlastný
+    /// dekodér (vonkajší, priechod, alebo server prekóduje).
+    #[test]
+    fn h229_smerovanie_eac3_do_dekodera_ac3() {
+        use crate::cas::zakladna_z_frekvencie;
+        use crate::stopa::{Kodek, Stopa};
+        let stopa = |kodek: Kodek| {
+            let mut s = Stopa::nova(1, kodek, zakladna_z_frekvencie(48_000).unwrap());
+            s.zvuk = Some(ParametreZvuku {
+                frekvencia: 48_000,
+                kanalov: 6,
+                rozlozenie: RozlozenieKanalov::S5_1_ZADNE,
+                bitov: None,
+            });
+            s
+        };
+        assert_eq!(vlastny_dekoder(&Kodek::Ac3, false), Some(VlastnyDekoder::Ac3));
+        assert_eq!(vlastny_dekoder(&Kodek::Eac3, true), Some(VlastnyDekoder::Ac3));
+        assert_eq!(vlastny_dekoder(&Kodek::Eac3, false), None);
+        for k in [Kodek::Dts, Kodek::TrueHd, Kodek::Vorbis] {
+            assert_eq!(vlastny_dekoder(&k, true), None, "{k:?}");
+        }
+        // dekodér vie E-AC-3 → dekodér AC-3 s parametrami stopy (5.1)
+        nastav_eac3_v_skuske(Some(true));
+        assert!(dekoduje_vlastny(&Kodek::Eac3));
+        let d = dekoder_zvuku(&stopa(Kodek::Eac3)).unwrap();
+        assert_eq!((d.parametre().frekvencia, d.parametre().kanalov), (48_000, 6));
+        // ešte nevie → `MimoRozsahu` (prehrávač skúsi vonkajší dekodér, inak priechod alebo bez zvuku)
+        nastav_eac3_v_skuske(Some(false));
+        assert!(!dekoduje_vlastny(&Kodek::Eac3));
+        assert!(matches!(dekoder_zvuku(&stopa(Kodek::Eac3)), Err(Chyba::MimoRozsahu(_))));
+        assert!(dekoder_zvuku(&stopa(Kodek::Ac3)).is_ok());
+        nastav_eac3_v_skuske(None);
+        assert_eq!(dekoduje_eac3(), crate::ac3::podporuje_eac3());
     }
 
     #[test]
