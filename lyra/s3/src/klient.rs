@@ -1418,6 +1418,27 @@ impl Klient {
         crate::typy::rozober_tituly_zoznamu(&b)
     }
 
+    /// **H212:** zoznam s titulmi a ku každému titulu jeho externé označenia (TMDB, IMDb) zo súhrnu a polia
+    /// s označeniami, ktoré server poslal (len mená kľúčov a počty) – verejné zoznamy odporúčaní.
+    pub fn zoznam_s_oznaceniami(
+        &mut self,
+        id: &str,
+    ) -> Result<(TitulyZoznamu, Vec<crate::typy::Oznacenia>, crate::typy::PoliaOznaceni), Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::zoznam(id))?;
+        crate::typy::rozober_tituly_zoznamu_s_oznaceniami(&b)
+    }
+
+    /// **H212:** externé označenia položky z detailu (`GET /items/{id}`): súhrn, označenia a polia s označeniami.
+    pub fn oznacenia_polozky(
+        &mut self,
+        id: &str,
+    ) -> Result<(SuhrnPolozky, crate::typy::Oznacenia, crate::typy::PoliaOznaceni), Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::polozka(id))?;
+        crate::typy::rozober_oznacenia_detailu(&b)
+    }
+
     /// **H172:** nový vlastný zoznam (`POST /me/lists` → 201); prázdne meno sa neposiela. Neopakuje sa po chybe siete
     /// (nie je idempotentný – opakovanie by mohlo vytvoriť dva zoznamy).
     pub fn zoznam_novy(
