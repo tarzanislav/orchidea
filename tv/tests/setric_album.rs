@@ -9,7 +9,7 @@ use orchidea_tv::s3::Plagat;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{
-    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X_BEZ_OREZANIA, TV_OKRAJ_Y_BEZ_OREZANIA, VelkostPisma,
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_BEZ_OREZANIA_X, TV_OKRAJ_BEZ_OREZANIA_Y, VelkostPisma,
 };
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
@@ -91,10 +91,10 @@ fn hodiny_a_datum_citatelne_nad_kazdou_fotkou() {
                     if m.najmensi + 1e-6 < 4.5 {
                         chyby.push(format!("{meno} {:.2} : 1", m.najmensi));
                     }
-                    if m.x < TV_OKRAJ_X_BEZ_OREZANIA - 0.5
-                        || m.x + m.w > 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 0.5
-                        || m.y < TV_OKRAJ_Y_BEZ_OREZANIA - 0.5
-                        || m.y + m.h > 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 0.5
+                    if m.x < TV_OKRAJ_BEZ_OREZANIA_X - 0.5
+                        || m.x + m.w > 1920.0 - TV_OKRAJ_BEZ_OREZANIA_X + 0.5
+                        || m.y < TV_OKRAJ_BEZ_OREZANIA_Y - 0.5
+                        || m.y + m.h > 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y + 0.5
                     {
                         chyby.push(format!("{meno} mimo bezpečnej plochy"));
                     }
@@ -157,10 +157,10 @@ fn h164_hodiny_albumu_v_bezpecnej_ploche_pri_kazdom_posune() {
                 assert!(merania.len() >= 2, "hodiny aj dátum");
                 for m in &merania {
                     assert!(
-                        m.x >= TV_OKRAJ_X_BEZ_OREZANIA
-                            && m.x + m.w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA
-                            && m.y >= TV_OKRAJ_Y_BEZ_OREZANIA
-                            && m.y + m.h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA,
+                        m.x >= TV_OKRAJ_BEZ_OREZANIA_X
+                            && m.x + m.w <= 1920.0 - TV_OKRAJ_BEZ_OREZANIA_X
+                            && m.y >= TV_OKRAJ_BEZ_OREZANIA_Y
+                            && m.y + m.h <= 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y,
                         "{} {} fotka {poradie}: „{}“ mimo bezpečnej plochy ({:.0}, {:.0}, {:.0} × {:.0})",
                         vp.text(),
                         j.kod(),

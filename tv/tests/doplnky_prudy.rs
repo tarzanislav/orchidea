@@ -10,7 +10,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{
-    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X_BEZ_OREZANIA, TV_OKRAJ_Y_BEZ_OREZANIA, VelkostPisma,
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_BEZ_OREZANIA_X, TV_OKRAJ_BEZ_OREZANIA_Y, VelkostPisma,
 };
 use orchidea_vzhlad::prvky_tv::{PozadieDomova, SIRKA_POSUVNIKA};
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
@@ -99,10 +99,10 @@ fn preskakuje_nepodporovane() {
 }
 
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x >= TV_OKRAJ_X_BEZ_OREZANIA - 0.5
-        && x + w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 0.5
-        && y >= TV_OKRAJ_Y_BEZ_OREZANIA - 0.5
-        && y + h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 0.5
+    x >= TV_OKRAJ_BEZ_OREZANIA_X - 0.5
+        && x + w <= 1920.0 - TV_OKRAJ_BEZ_OREZANIA_X + 0.5
+        && y >= TV_OKRAJ_BEZ_OREZANIA_Y - 0.5
+        && y + h <= 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y + 0.5
 }
 
 fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
@@ -146,7 +146,7 @@ fn posuvnik_len_pri_dlhom_zozname() {
             ));
             o.udalost(UdalostPrudov::Hotovo);
             let kr = o.kresli(&v, 1.0);
-            let x = (1920.0 - TV_OKRAJ_X_BEZ_OREZANIA - st.rozmer(SIRKA_POSUVNIKA) / 2.0) as usize;
+            let x = (1920.0 - TV_OKRAJ_BEZ_OREZANIA_X - st.rozmer(SIRKA_POSUVNIKA) / 2.0) as usize;
             (0..kr.p.vyska).any(|y| kr.p.body[y * kr.p.sirka + x] == NOC.text_druhy)
         };
         assert!(!posuvnik(2), "{}: krátky zoznam bez posuvníka", vp.text());

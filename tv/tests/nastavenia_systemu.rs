@@ -15,8 +15,8 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{
-    MeraniaObrazovky, OkrajeTv, StupnicaTv, TV_AKCIA_X_BEZ_OREZANIA, TV_OKRAJ_X_BEZ_OREZANIA,
-    TV_OKRAJ_Y_BEZ_OREZANIA, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP, VelkostPisma,
+    MeraniaObrazovky, OkrajeTv, StupnicaTv, TV_AKCIA_BEZ_OREZANIA_X, TV_OKRAJ_BEZ_OREZANIA_X,
+    TV_OKRAJ_BEZ_OREZANIA_Y, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP, VelkostPisma,
 };
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
@@ -428,10 +428,10 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         // H170: texty v bezpečnej ploche grafiky (5 % – D2 kontroly H179; podložky riadkov
                         // na 3,5 %); písmo hustej stupnice obrazovky (o 1/3 menšie), nie menšie ako jej popis ani
                         // ako rok pod plagátom (najmenší rez TV)
-                        let v_ploche = x.x >= TV_OKRAJ_X_BEZ_OREZANIA - 0.5
-                            && x.x + x.w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 0.5
-                            && x.y >= TV_OKRAJ_Y_BEZ_OREZANIA - 0.5
-                            && x.y + x.h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 0.5;
+                        let v_ploche = x.x >= TV_OKRAJ_BEZ_OREZANIA_X - 0.5
+                            && x.x + x.w <= 1920.0 - TV_OKRAJ_BEZ_OREZANIA_X + 0.5
+                            && x.y >= TV_OKRAJ_BEZ_OREZANIA_Y - 0.5
+                            && x.y + x.h <= 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y + 0.5;
                         if !v_ploche {
                             chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", x.co));
                         }
@@ -634,8 +634,8 @@ fn h170_husta_stupnica_a_dva_stlpce() {
             (Some(0), Some(n.stlpcov() - 1)),
             "{vp:?}"
         );
-        assert!((a.x - TV_AKCIA_X_BEZ_OREZANIA).abs() < 0.5, "{vp:?}: vľavo od okraja akcie {a:?}");
-        let vpravo = 1920.0 - TV_AKCIA_X_BEZ_OREZANIA - (b.x + b.w);
+        assert!((a.x - TV_AKCIA_BEZ_OREZANIA_X).abs() < 0.5, "{vp:?}: vľavo od okraja akcie {a:?}");
+        let vpravo = 1920.0 - TV_AKCIA_BEZ_OREZANIA_X - (b.x + b.w);
         assert!(vpravo <= h.rozmer(32.0) + 1.0, "{vp:?}: vpravo ostáva {vpravo} (posuvník)");
     }
     // bežné písmo na 43″ ako na 02 (šetrič Nočná orchidea, televízor bez 4K): všetky riadky na jednej obrazovke

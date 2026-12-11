@@ -13,7 +13,7 @@ mod ukazka;
 use orchidea_tv::s3::{DomovS3, KniznicaS3, PolozkaNavigacie, UdalostKniznice, Zalozka, menu_s3};
 use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::{
-    MeraniaObrazovky, OkrajeTv, Rez, StupnicaTv, TV_AKCIA_X_BEZ_OREZANIA, TV_AKCIA_Y_BEZ_OREZANIA,
+    MeraniaObrazovky, OkrajeTv, Rez, StupnicaTv, TV_AKCIA_BEZ_OREZANIA_X, TV_AKCIA_BEZ_OREZANIA_Y,
     VelkostPisma, sirka_plochy,
 };
 
@@ -101,8 +101,8 @@ fn tabulka_rozlozenia() {
                 m.plagat.1,
                 m.stlpec,
                 znakov(&k, m.stlpec, n),
-                TV_AKCIA_X_BEZ_OREZANIA,
-                TV_AKCIA_X_BEZ_OREZANIA / 19.2,
+                TV_AKCIA_BEZ_OREZANIA_X,
+                TV_AKCIA_BEZ_OREZANIA_X / 19.2,
                 m.vpravo,
                 m.vpravo / 19.2,
             );
@@ -602,7 +602,7 @@ fn tabulka_iptv() {
             let st = stupnica(sw, sh, vp);
             let o = ziva(st, true, false);
             let menu = o.menu();
-            let ramcek = menu.sirka() - TV_AKCIA_X_BEZ_OREZANIA - st.rozmer(20.0);
+            let ramcek = menu.sirka() - TV_AKCIA_BEZ_OREZANIA_X - st.rozmer(20.0);
             let (s, r) = o.rozmer_mriezky();
             let karta = o.zamerana_karta().map(|o| o.w).unwrap_or(0.0);
             let n = st.nazov_karty();
@@ -801,11 +801,11 @@ fn h130_vacsia_obrazovka_viac_stlpcov() {
     assert!(s21 > s43 && z21 >= z43, "21 : 9: S3 {s21} (16 : 9 {s43}), Živá TV {z21} ({z43})");
     // H208: bez orezania televízora okraj akcie = vnútorný okraj dizajnu; pri EDID „vždy orezáva“ 3,5 % šírky
     // plochy (92 bodov) ako do H208
-    assert_eq!(st.akcia_x(), TV_AKCIA_X_BEZ_OREZANIA);
+    assert_eq!(st.akcia_x(), TV_AKCIA_BEZ_OREZANIA_X);
     let ax = st.akcia_x();
     assert!(vpravo >= ax && vpravo <= ax + st.rozmer(24.0) + s21 as f32 + 0.5, "vpravo {vpravo}");
     assert_eq!(st.s_okrajmi(OkrajeTv::standardne(2560.0)).akcia_x(), 92.0);
-    const { assert!(TV_AKCIA_Y_BEZ_OREZANIA == 24.0) };
+    const { assert!(TV_AKCIA_BEZ_OREZANIA_Y == 24.0) };
     // knižnica: hlavička na hranici plochy akcie zhora (bez orezania aj s orezaním)
     for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0), OkrajeTv { x: 48, y: 32 }] {
         let st = stupnica(95, 54, VelkostPisma::Bezne).s_okrajmi(okraje);
@@ -891,6 +891,36 @@ fn obrazovky_h170(st: StupnicaTv) -> Vec<(&'static str, Kreslenie)> {
         f.udalost(UdalostDetailuS3::Obrazok(z.id, ukazka::obrazok_s3(i + 3, w, w * 9 / 16)));
     }
     v.push(("detail filmu S3", Box::new(move |m, j| f.kresli(&vz(j), m))));
+    // H208 (D2 kontroly H211): obrazovky H207 – Hľadať S3 (pole a klávesnica) a okno Pridať do zoznamu v detaile
+    let mut h = KniznicaS3::nova(st, Zalozka::Hladat);
+    h.nastav_lavy_okraj(menu_s3(st, PolozkaNavigacie::Hladat, true).sirka());
+    for kl in [
+        orchidea_tv::Kluc::Ok,
+        orchidea_tv::Kluc::Znak('n'),
+        orchidea_tv::Kluc::Znak('o'),
+        orchidea_tv::Kluc::Znak('c'),
+    ] {
+        h.udalost(UdalostKniznice::Kluc(kl));
+    }
+    v.push(("Hľadať S3", Box::new(move |m, j| h.kresli(&vz(j), m))));
+    let mut f = DetailS3::novy(ukazka::detail_filmu_s3(), st);
+    // zameranie na tlačidlo Pridať do zoznamu (7. v rade tlačidiel) a OK, potom zoznamy od servera
+    while f.zameranie().is_some_and(|z| z.0 == orchidea_tv::s3::ZonaDetailu::Tlacidla && z.1 > 0) {
+        f.udalost(UdalostDetailuS3::Kluc(orchidea_tv::Kluc::Vlavo));
+    }
+    for _ in 0..6 {
+        f.udalost(UdalostDetailuS3::Kluc(orchidea_tv::Kluc::Vpravo));
+    }
+    f.udalost(UdalostDetailuS3::Kluc(orchidea_tv::Kluc::Ok));
+    let zoznamy = (0..12)
+        .map(|i| orchidea_tv::s3::ZoznamOkna {
+            id: format!("z{i}"),
+            meno: format!("Zoznam {i}"),
+            druh: orchidea_tv::s3::DruhZoznamu::Vlastny,
+        })
+        .collect();
+    f.udalost(UdalostDetailuS3::Zoznamy { titul: "m2".into(), zoznamy: Some(zoznamy) });
+    v.push(("okno Pridať do zoznamu", Box::new(move |m, j| f.kresli(&vz(j), m))));
     v
 }
 
@@ -1027,7 +1057,10 @@ fn h208_okraje_tv_kazda_obrazovka_a_pismo() {
                 // nastavenia S3 sú úzky zoznam vľavo (výber hodnoty sa otvára vpravo) – pás vpravo nemeria
                 let (gx, gy) = (st.okraj_x() as usize, st.okraj_y() as usize + 8);
                 let p = if meno == "nastavenia S3" { 0 } else { p };
-                if o == OkrajeTv::ZIADNE && (l > gx || p > gx || hore > gy) {
+                // H207: Hľadať sa tu kreslí bez ľavého menu a okno Pridať do zoznamu leží v strede nad stmaveným
+                // detailom – pásy sa nemerajú (texty áno)
+                let bez_pasov = ["Hľadať S3", "okno Pridať do zoznamu"].contains(&meno);
+                if o == OkrajeTv::ZIADNE && !bez_pasov && (l > gx || p > gx || hore > gy) {
                     chyby.push(format!(
                         "{meno}: pás vľavo {l}, vpravo {p}, hore {hore} (najviac {gx} a {gy})"
                     ));

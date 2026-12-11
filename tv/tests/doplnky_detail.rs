@@ -14,7 +14,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{
-    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X_BEZ_OREZANIA, TV_OKRAJ_Y_BEZ_OREZANIA, VelkostPisma,
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_BEZ_OREZANIA_X, TV_OKRAJ_BEZ_OREZANIA_Y, VelkostPisma,
 };
 use orchidea_vzhlad::prvky_tv::{PozadieDomova, SIRKA_POSUVNIKA};
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
@@ -118,7 +118,7 @@ fn posuvnik_dielov() {
             let diely = (1..=n).map(|e| diel(&format!("{e}"), Some(1), Some(e), "Diel")).collect();
             let o = DetailDoplnku::novy(st, UdajeDetailuDoplnku { diely, ..film() });
             let kr = o.kresli(&v, 1.0);
-            let x = (1920.0 - TV_OKRAJ_X_BEZ_OREZANIA - st.rozmer(SIRKA_POSUVNIKA) / 2.0) as usize;
+            let x = (1920.0 - TV_OKRAJ_BEZ_OREZANIA_X - st.rozmer(SIRKA_POSUVNIKA) / 2.0) as usize;
             (kr.p.vyska / 2..kr.p.vyska).any(|y| kr.p.body[y * kr.p.sirka + x] == NOC.text_druhy)
         };
         assert!(!posuvnik(1), "{}: jeden diel bez posuvníka", vp.text());
@@ -151,10 +151,10 @@ fn udaje_textom_od_doplnku() {
 }
 
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x >= TV_OKRAJ_X_BEZ_OREZANIA - 0.5
-        && x + w <= 1920.0 - TV_OKRAJ_X_BEZ_OREZANIA + 0.5
-        && y >= TV_OKRAJ_Y_BEZ_OREZANIA - 0.5
-        && y + h <= 1080.0 - TV_OKRAJ_Y_BEZ_OREZANIA + 0.5
+    x >= TV_OKRAJ_BEZ_OREZANIA_X - 0.5
+        && x + w <= 1920.0 - TV_OKRAJ_BEZ_OREZANIA_X + 0.5
+        && y >= TV_OKRAJ_BEZ_OREZANIA_Y - 0.5
+        && y + h <= 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y + 0.5
 }
 
 fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {

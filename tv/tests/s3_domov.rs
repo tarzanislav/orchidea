@@ -17,7 +17,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{
-    MeraniaObrazovky, OkrajeTv, StupnicaTv, TV_AKCIA_X_BEZ_OREZANIA, TV_AKCIA_Y_BEZ_OREZANIA, VelkostPisma,
+    MeraniaObrazovky, OkrajeTv, StupnicaTv, TV_AKCIA_BEZ_OREZANIA_X, TV_AKCIA_BEZ_OREZANIA_Y, VelkostPisma,
 };
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
@@ -41,10 +41,10 @@ fn s_obrazkami(st: StupnicaTv) -> DomovS3 {
 
 /// H116: vodorovne bezpečná plocha akcie (3,5 %), zvislo 5 %.
 fn v_bezpecnej_ploche(o: (f32, f32, f32, f32)) -> bool {
-    o.0 >= TV_AKCIA_X_BEZ_OREZANIA - 0.5
-        && o.0 + o.2 <= 1920.0 - TV_AKCIA_X_BEZ_OREZANIA + 0.5
-        && o.1 >= TV_AKCIA_Y_BEZ_OREZANIA - 0.5
-        && o.1 + o.3 <= 1080.0 - TV_AKCIA_Y_BEZ_OREZANIA + 0.5
+    o.0 >= TV_AKCIA_BEZ_OREZANIA_X - 0.5
+        && o.0 + o.2 <= 1920.0 - TV_AKCIA_BEZ_OREZANIA_X + 0.5
+        && o.1 >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5
+        && o.1 + o.3 <= 1080.0 - TV_AKCIA_BEZ_OREZANIA_Y + 0.5
 }
 
 #[test]
@@ -593,7 +593,7 @@ fn stranka_stoji_kym_je_rad_viditelny() {
             let a = s.udalost(UdalostDomovaS3::Kluc(Kluc::Dole));
             let z = s.zamerana_karta().unwrap();
             assert!(
-                z.y >= TV_AKCIA_Y_BEZ_OREZANIA - 0.5 && z.y + z.h <= 1080.0 - TV_AKCIA_Y_BEZ_OREZANIA + 0.5,
+                z.y >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5 && z.y + z.h <= 1080.0 - TV_AKCIA_BEZ_OREZANIA_Y + 0.5,
                 "{vp:?}: karta {z:?}"
             );
             if hore(&s) == pred {
@@ -621,7 +621,7 @@ fn stranka_stoji_kym_je_rad_viditelny() {
             }
             let z = s.zamerana_karta().unwrap();
             assert!(
-                z.y >= TV_AKCIA_Y_BEZ_OREZANIA - 0.5 && z.y + z.h <= 1080.0 - TV_AKCIA_Y_BEZ_OREZANIA + 0.5,
+                z.y >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5 && z.y + z.h <= 1080.0 - TV_AKCIA_BEZ_OREZANIA_Y + 0.5,
                 "{vp:?}: hore {z:?}"
             );
         }

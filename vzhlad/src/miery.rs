@@ -48,16 +48,16 @@ pub const TV_ZAMERANE_ZVACSENIE: f32 = 1.05;
 /// dizajnu 32 × 24 bodov (aj zväčšený prvok s rámikom zamerania ostane celý na obrazovke); s orezaním
 /// [`StupnicaTv::akcia_x`] a [`StupnicaTv::akcia_y`] (o orezanie viac).
 ///
-/// **H208 (d9 kontroly H211):** do H208 sa konštanty volali `TV_AKCIA_X/Y` a `TV_OKRAJ_X/Y` (68, 40, 96, 56) –
+/// **H208 (d9 kontroly H211):** do H208 mali tieto konštanty kratšie mená (akcia a okraj s X a Y: 68, 40, 96, 56) –
 /// staré mená sú zrušené, aby sa kód, ktorý ich použije, nepreložil a neobišiel tak kalibráciu a EDID. Obrazovky
 /// berú okraje vždy zo stupnice; tieto hodnoty platia len pri okraji 0 (skúšky so stupnicou bez orezania).
-pub const TV_AKCIA_X_BEZ_OREZANIA: f32 = 32.0;
-pub const TV_AKCIA_Y_BEZ_OREZANIA: f32 = 24.0;
+pub const TV_AKCIA_BEZ_OREZANIA_X: f32 = 32.0;
+pub const TV_AKCIA_BEZ_OREZANIA_Y: f32 = 24.0;
 /// **Plocha grafiky** (texty bez podložky, nadpisy obrazoviek) pri televízore bez orezania: plocha akcie + vnútorný
 /// okraj textu v podložke (28 × 16 bodov – rovnaký rozdiel ako do H208 medzi 5 % a 3,5 %); s orezaním
 /// [`StupnicaTv::okraj_x`] a [`StupnicaTv::okraj_y`].
-pub const TV_OKRAJ_X_BEZ_OREZANIA: f32 = TV_AKCIA_X_BEZ_OREZANIA + 28.0;
-pub const TV_OKRAJ_Y_BEZ_OREZANIA: f32 = TV_AKCIA_Y_BEZ_OREZANIA + 16.0;
+pub const TV_OKRAJ_BEZ_OREZANIA_X: f32 = TV_AKCIA_BEZ_OREZANIA_X + 28.0;
+pub const TV_OKRAJ_BEZ_OREZANIA_Y: f32 = TV_AKCIA_BEZ_OREZANIA_Y + 16.0;
 /// Podiel plochy akcie pri televízore, ktorý obraz orezáva (ITU-R BT.1848-1, EBU R 95: 3,5 % šírky a výšky) –
 /// [`OkrajeTv::standardne`]. Odporúčanie uvádza, že spotrebiče dnes obraz väčšinou neorezávajú; pri orezaní
 /// predpokladá spolu 7 ± 1 % a najviac 4 % na jednom okraji.
@@ -73,7 +73,7 @@ pub fn okraj_akcie(sirka: f32, vyska: f32) -> (f32, f32) {
 
 /// **H208: orezanie obrazu televízorom** (overscan) v bodoch plochy (výška plochy je vždy 1080 bodov): `x` skryje
 /// televízor vľavo aj vpravo, `y` hore aj dole. Obrazovky TV k nemu pridajú vnútorný okraj dizajnu
-/// ([`TV_AKCIA_X_BEZ_OREZANIA`], [`TV_OKRAJ_X_BEZ_OREZANIA`] …). Zdroj: voľba vlastníka v Nastaveniach („Prispôsobiť okraje TV“, slot
+/// ([`TV_AKCIA_BEZ_OREZANIA_X`], [`TV_OKRAJ_BEZ_OREZANIA_X`] …). Zdroj: voľba vlastníka v Nastaveniach („Prispôsobiť okraje TV“, slot
 /// `nastavenia` – `okraje_tv=x,y`, `/api/nastavenia`, Zapisovač), inak EDID ([`OkrajeTv::z_edid`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct OkrajeTv {
@@ -95,8 +95,8 @@ impl OkrajeTv {
     pub fn standardne(sirka_plochy: f32) -> OkrajeTv {
         let (ax, ay) = okraj_akcie(sirka_plochy.max(TV_PLOCHA_16_9.0), TV_PLOCHA_16_9.1);
         OkrajeTv {
-            x: (ax - TV_AKCIA_X_BEZ_OREZANIA).max(0.0) as u16,
-            y: (ay - TV_AKCIA_Y_BEZ_OREZANIA).max(0.0) as u16,
+            x: (ax - TV_AKCIA_BEZ_OREZANIA_X).max(0.0) as u16,
+            y: (ay - TV_AKCIA_BEZ_OREZANIA_Y).max(0.0) as u16,
         }
     }
 
@@ -548,25 +548,25 @@ impl StupnicaTv {
         StupnicaTv { okraje: okraje.obmedz(), ..self }
     }
 
-    /// Vodorovný okraj plochy akcie (podložky, plagáty, ľavé menu): H208 – vnútorný okraj dizajnu [`TV_AKCIA_X_BEZ_OREZANIA`]
+    /// Vodorovný okraj plochy akcie (podložky, plagáty, ľavé menu): H208 – vnútorný okraj dizajnu [`TV_AKCIA_BEZ_OREZANIA_X`]
     /// + orezanie televízora (do H208 3,5 % šírky plochy – 1920: 68, 2560: 92).
     pub fn akcia_x(&self) -> f32 {
-        TV_AKCIA_X_BEZ_OREZANIA + self.okraje.x as f32
+        TV_AKCIA_BEZ_OREZANIA_X + self.okraje.x as f32
     }
 
-    /// H208: zvislý okraj plochy akcie ([`TV_AKCIA_Y_BEZ_OREZANIA`] + orezanie; do H208 40).
+    /// H208: zvislý okraj plochy akcie ([`TV_AKCIA_BEZ_OREZANIA_Y`] + orezanie; do H208 40).
     pub fn akcia_y(&self) -> f32 {
-        TV_AKCIA_Y_BEZ_OREZANIA + self.okraje.y as f32
+        TV_AKCIA_BEZ_OREZANIA_Y + self.okraje.y as f32
     }
 
-    /// H208: vodorovný okraj plochy grafiky – texty bez podložky ([`TV_OKRAJ_X_BEZ_OREZANIA`] + orezanie; do H208 96).
+    /// H208: vodorovný okraj plochy grafiky – texty bez podložky ([`TV_OKRAJ_BEZ_OREZANIA_X`] + orezanie; do H208 96).
     pub fn okraj_x(&self) -> f32 {
-        TV_OKRAJ_X_BEZ_OREZANIA + self.okraje.x as f32
+        TV_OKRAJ_BEZ_OREZANIA_X + self.okraje.x as f32
     }
 
-    /// H208: zvislý okraj plochy grafiky ([`TV_OKRAJ_Y_BEZ_OREZANIA`] + orezanie; do H208 56).
+    /// H208: zvislý okraj plochy grafiky ([`TV_OKRAJ_BEZ_OREZANIA_Y`] + orezanie; do H208 56).
     pub fn okraj_y(&self) -> f32 {
-        TV_OKRAJ_Y_BEZ_OREZANIA + self.okraje.y as f32
+        TV_OKRAJ_BEZ_OREZANIA_Y + self.okraje.y as f32
     }
 
     /// H116: pomer výšky obrazu referenčného televízora k výške obrazu `vyska_m` – pri menšom televízore s vplyvom
@@ -723,14 +723,14 @@ mod skusky {
         assert!(st.okraj_x() >= 0.05 * 1920.0 && st.okraj_y() >= 0.05 * 1080.0);
         assert_eq!((st.akcia_x(), st.akcia_y(), st.okraj_x(), st.okraj_y()), (68.0, 40.0, 96.0, 56.0));
         assert!(
-            na_mriezke(TV_OKRAJ_X_BEZ_OREZANIA)
-                && na_mriezke(TV_OKRAJ_Y_BEZ_OREZANIA)
+            na_mriezke(TV_OKRAJ_BEZ_OREZANIA_X)
+                && na_mriezke(TV_OKRAJ_BEZ_OREZANIA_Y)
                 && na_mriezke(TV_TLACIDLO)
         );
         assert!(
-            na_mriezke(TV_AKCIA_X_BEZ_OREZANIA)
-                && na_mriezke(TV_AKCIA_Y_BEZ_OREZANIA)
-                && TV_AKCIA_X_BEZ_OREZANIA < TV_OKRAJ_X_BEZ_OREZANIA
+            na_mriezke(TV_AKCIA_BEZ_OREZANIA_X)
+                && na_mriezke(TV_AKCIA_BEZ_OREZANIA_Y)
+                && TV_AKCIA_BEZ_OREZANIA_X < TV_OKRAJ_BEZ_OREZANIA_X
         );
     }
 
@@ -973,13 +973,13 @@ mod skusky {
         // Úsporná pri 3440 × 1440 a 3840 × 1600: snímka 2580 × 1080 a 2592 × 1080 (mierka 1)
         assert_eq!((sirka_plochy(2580, 1080), sirka_plochy(2592, 1080)), (2580.0, 2592.0));
         let st = StupnicaTv::REFERENCNA;
-        assert_eq!(st.akcia_x(), TV_AKCIA_X_BEZ_OREZANIA);
+        assert_eq!(st.akcia_x(), TV_AKCIA_BEZ_OREZANIA_X);
         assert_eq!(st.na_plochu(sirka_plochy(1920, 1080)), st);
         assert_eq!(
             StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne)).sirka_plochy,
             1920.0
         );
-        assert_eq!(st.na_plochu(2560.0).akcia_x(), TV_AKCIA_X_BEZ_OREZANIA);
+        assert_eq!(st.na_plochu(2560.0).akcia_x(), TV_AKCIA_BEZ_OREZANIA_X);
         assert_eq!(st.na_plochu(2560.0).s_okrajmi(OkrajeTv::standardne(2560.0)).akcia_x(), 92.0);
         assert_eq!(st.na_plochu(1500.0).sirka_plochy, 1920.0);
     }

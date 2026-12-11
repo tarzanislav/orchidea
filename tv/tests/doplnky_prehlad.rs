@@ -12,7 +12,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{
-    MeraniaObrazovky, StupnicaTv, TV_AKCIA_X_BEZ_OREZANIA, TV_AKCIA_Y_BEZ_OREZANIA, VelkostPisma,
+    MeraniaObrazovky, StupnicaTv, TV_AKCIA_BEZ_OREZANIA_X, TV_AKCIA_BEZ_OREZANIA_Y, VelkostPisma,
 };
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
@@ -304,10 +304,10 @@ fn dalsi_riadok_vykuka_pri_kazdej_velkosti() {
 
 /// H116: vodorovne bezpečná plocha akcie (3,5 %) – prehľad Doplnkov ju s ľavým menu využije, zvislo 5 %.
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x >= TV_AKCIA_X_BEZ_OREZANIA - 0.5
-        && x + w <= 1920.0 - TV_AKCIA_X_BEZ_OREZANIA + 0.5
-        && y >= TV_AKCIA_Y_BEZ_OREZANIA - 0.5
-        && y + h <= 1080.0 - TV_AKCIA_Y_BEZ_OREZANIA + 0.5
+    x >= TV_AKCIA_BEZ_OREZANIA_X - 0.5
+        && x + w <= 1920.0 - TV_AKCIA_BEZ_OREZANIA_X + 0.5
+        && y >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5
+        && y + h <= 1080.0 - TV_AKCIA_BEZ_OREZANIA_Y + 0.5
 }
 
 fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
@@ -475,9 +475,9 @@ fn s_lavym_menu() {
                 for t in &texty {
                     assert!(t.x >= m.sirka() - 0.5, "{meno}: „{}“ pod menu", t.co);
                     assert!(
-                        t.x + t.w <= 1920.0 - TV_AKCIA_X_BEZ_OREZANIA + 0.5
-                            && t.y >= TV_AKCIA_Y_BEZ_OREZANIA - 0.5
-                            && t.y + t.h <= 1080.0 - TV_AKCIA_Y_BEZ_OREZANIA + 0.5,
+                        t.x + t.w <= 1920.0 - TV_AKCIA_BEZ_OREZANIA_X + 0.5
+                            && t.y >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5
+                            && t.y + t.h <= 1080.0 - TV_AKCIA_BEZ_OREZANIA_Y + 0.5,
                         "{meno}: „{}“ mimo",
                         t.co
                     );

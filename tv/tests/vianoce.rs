@@ -390,8 +390,8 @@ fn pozdrav_v_riadku_menin() {
             assert!(p.is_some(), "{} {}.{}.: pozdrav po radoch", j.kod(), den.den, den.mesiac);
             for m in m.iter().filter(|m| !m.ikona) {
                 assert!(
-                    m.x >= orchidea_vzhlad::miery::TV_OKRAJ_X_BEZ_OREZANIA - 0.5
-                        && m.x + m.w <= 1920.0 - orchidea_vzhlad::miery::TV_OKRAJ_X_BEZ_OREZANIA + 0.5,
+                    m.x >= orchidea_vzhlad::miery::TV_OKRAJ_BEZ_OREZANIA_X - 0.5
+                        && m.x + m.w <= 1920.0 - orchidea_vzhlad::miery::TV_OKRAJ_BEZ_OREZANIA_X + 0.5,
                     "{}: „{}“ mimo bezpečnej plochy",
                     j.kod(),
                     m.co
