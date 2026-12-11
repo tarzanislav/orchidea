@@ -661,6 +661,14 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Tento produkt používa rozhranie TMDB, ale TMDB ho neschvaľuje ani necertifikuje. (This product uses the TMDB API but is not endorsed or certified by TMDB.)",
         "This product uses the TMDB API but is not endorsed or certified by TMDB.",
     ),
+    // H217: uvedenie zdrojov krajiny pôvodu – Wikidata (CC0) a TMDB (veta podmienok TMDB je v poznámke nad tým –
+    // jedna poznámka, aby Nastavenia na 02 ostali v dvoch stĺpcoch)
+    (
+        "nastavenia.zdroj_krajin",
+        "Země původu: Wikidata (CC0) – www.wikidata.org · TMDB – www.themoviedb.org",
+        "Krajina pôvodu: Wikidata (CC0) – www.wikidata.org · TMDB – www.themoviedb.org",
+        "Country of origin: Wikidata (CC0) – www.wikidata.org · TMDB – www.themoviedb.org",
+    ),
     // H68 (A): API tokeny – kľúč TMDB a služba sledovania zadané v krabičke (telefón alebo PC, ovládač, súbor na karte)
     // šetrič obrazovky – rodinný album (vlastník 7. 12.)
     ("nastavenia.skupina.setric", "Spořič obrazovky", "Šetrič obrazovky", "Screen saver"),
@@ -1191,16 +1199,16 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // H209 D2: poznámka v zozname Krajina pôvodu, kým tituly krajinu nemajú
     (
         "s3.nahodny.krajina_poznamka",
-        "Server médií zemi původu zatím neposílá.",
-        "Server médií krajinu pôvodu zatiaľ neposiela.",
-        "The media server does not send the country of origin yet.",
+        "Země původu se zatím zjišťuje – zkuste to za chvíli.",
+        "Krajina pôvodu sa zatiaľ zisťuje – skúste o chvíľu.",
+        "The country of origin is still being looked up – try again shortly.",
     ),
     // H207: filter Krajina pôvodu, ale titulom krajinu server neposiela
     (
         "s3.nahodny.krajina_bez_udajov",
-        "Server médií zatím neposílá zemi původu – filtr země nic nenajde.",
-        "Server médií zatiaľ neposiela krajinu pôvodu – filter krajiny nič nenájde.",
-        "The media server does not send the country of origin yet – the country filter finds nothing.",
+        "Země původu titulů se zatím zjišťuje – filtr země zatím nic nenajde.",
+        "Krajina pôvodu titulov sa zatiaľ zisťuje – filter krajiny zatiaľ nič nenájde.",
+        "The country of origin is still being looked up – the country filter finds nothing yet.",
     ),
     (
         "s3.nahodny.nic",

@@ -1092,6 +1092,8 @@ impl KniznicaS3 {
         for k in PEVNE_KRAJINY {
             pridaj(&mut v, k.to_string());
         }
+        // H217: „Krajina neznáma“ (tituly bez údaja o krajine) hneď za pevnými – nie v abecede
+        pridaj(&mut v, orchidea_lokalizacia::krajiny::NEZNAMA.to_string());
         let pevne = v.len() - pozerane;
         let kluc = |m: &str| (m.chars().map(crate::zoznam::zaklad).collect::<String>(), m.to_string());
         let mut ostatne: Vec<(String, String)> = orchidea_lokalizacia::krajiny::KRAJINY

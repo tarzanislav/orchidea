@@ -1622,11 +1622,12 @@ fn h207_krajina_povodu() {
     let z = kn.zoznam_krajin(Jazyk::Sk);
     assert_eq!(z.len(), orchidea_lokalizacia::krajiny::KRAJINY.len());
     assert_eq!(&z[..4], ["Japonsko", "Francúzsko", "Česko", "Slovensko"]);
-    // pevné bez tých, čo sú medzi pozeranými (FR, JP): 15, posledná India; potom abeceda
+    // pevné bez tých, čo sú medzi pozeranými (FR, JP): 15, posledná India; H217: potom Krajina neznáma; potom abeceda
     assert_eq!(z[16], "India");
-    assert_eq!(z[17], "Afganistan");
+    assert_eq!(z[17], "Krajina neznáma");
+    assert_eq!(z[18], "Afganistan");
     let zaklad = |m: &str| m.chars().map(orchidea_tv::zoznam::zaklad).collect::<String>();
-    for w in z[17..].windows(2) {
+    for w in z[18..].windows(2) {
         assert!(zaklad(&w[0]) <= zaklad(&w[1]), "abeceda: {} {}", w[0], w[1]);
     }
     // anglicky: rovnaké kódy, mená po anglicky
@@ -1665,7 +1666,7 @@ fn h207_krajina_povodu() {
     let mut kr = n.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
     merat_kontrast(false);
     let texty: Vec<String> = kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
-    assert!(texty.iter().any(|t| t.starts_with("Server médií zatiaľ neposiela krajinu")), "{texty:?}");
+    assert!(texty.iter().any(|t| t.starts_with("Krajina pôvodu titulov sa zatiaľ zisťuje")), "{texty:?}");
 }
 
 /// **H207:** každé meno krajiny (cs, sk, en) sa dá nakresliť písmom krabičky (žiadny „?“).
@@ -1719,7 +1720,11 @@ fn h209_usb_enter_a_poznamka_krajiny() {
         let mut kr = kn.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
         merat_kontrast(false);
         let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
-        let poznamka: Vec<&Meranie> = m.iter().filter(|x| x.co.to_lowercase().contains("server")).collect();
+        // H217: poznámka „krajina pôvodu sa zatiaľ zisťuje“ (zdroj je zberač, nie server médií)
+        let poznamka: Vec<&Meranie> = m
+            .iter()
+            .filter(|x| ["zjišťuje", "zisťuje", "looked up"].iter().any(|t| x.co.to_lowercase().contains(t)))
+            .collect();
         assert!(!poznamka.is_empty(), "{j:?}");
         for x in &poznamka {
             assert!(x.x + x.w <= 1920.0 - TV_AKCIA_X + 0.5, "{j:?}: {} v ploche", x.co);

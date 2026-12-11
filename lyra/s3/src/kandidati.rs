@@ -542,6 +542,7 @@ mod skusky {
             dostupne,
             odznaky: Vec::new(),
             krajiny: Vec::new(),
+            oznacenia: Default::default(),
             zamknute: false,
             serial_id: None,
             serial_nazov: None,
