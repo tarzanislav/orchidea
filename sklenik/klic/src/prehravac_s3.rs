@@ -1462,11 +1462,11 @@ impl FilmS3 {
                 *c = Some(CitanieTitulkov::spusti(Arc::new(o), n, poloha, VolbyTitulkovSuboru::default()));
                 true
             }
-            Err(e) => {
+            // A: chyba rozboru adresy nesie celú adresu (aj podpis alebo kľúč servera) – do denníka len druh chyby
+            Err(_) => {
                 println!(
-                    "FILM_TITULKY_VOLBA udalost=zlyhanie zdroj=subor stopa={} dovod={} zaloha=server",
-                    n + 1,
-                    dovod_do_riadku(&format!("adresa ({e})"))
+                    "FILM_TITULKY_VOLBA udalost=zlyhanie zdroj=subor stopa={} dovod=adresa_neplatna zaloha=server",
+                    n + 1
                 );
                 self.zlyhane_subory.borrow_mut().push(n);
                 false
