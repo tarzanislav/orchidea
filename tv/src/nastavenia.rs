@@ -761,6 +761,8 @@ impl NastaveniaSystemu {
         }
         // H64 (A 7488953200): podmienky TMDB – veta o použití rozhrania (plagáty a údaje o filmoch)
         p.push(Prvok::Poznamka("nastavenia.tmdb"));
+        // H217: zdroje krajiny pôvodu (Náhodný výber – filter Krajina): Wikidata (CC0) a TMDB
+        p.push(Prvok::Poznamka("nastavenia.zdroj_krajin"));
         self.prvky = p;
         self.rozloz();
         self.zamerany = predtym

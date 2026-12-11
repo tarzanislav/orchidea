@@ -200,6 +200,9 @@ static POSLEDNY_RIADOK_TEMATICKYCH: Mutex<String> = Mutex::new(String::new());
 /// H212: čas ďalšieho odoslania balíka verejných zoznamov a posledný riadok záznamu.
 static DALSIE_VEREJNE: Mutex<Option<Instant>> = Mutex::new(None);
 static POSLEDNY_RIADOK_VEREJNYCH: Mutex<String> = Mutex::new(String::new());
+/// H217: čas ďalšej žiadosti o krajiny pôvodu a posledný riadok záznamu.
+static DALSIE_KRAJINY: Mutex<Option<Instant>> = Mutex::new(None);
+static POSLEDNY_RIADOK_KRAJIN: Mutex<String> = Mutex::new(String::new());
 static OTAZKA_BEZI: AtomicBool = AtomicBool::new(false);
 static NOVY_BALIK: AtomicBool = AtomicBool::new(false);
 static POSLEDNY_RIADOK: Mutex<String> = Mutex::new(String::new());
@@ -214,7 +217,10 @@ pub fn po_odpovedi_zberaca() {
     // H212: balík verejných zoznamov od Domova (len krabička vlastníka) – jeden `stat` v pamäti
     let verejne = je_cas(&DALSIE_VEREJNE)
         && Path::new(crate::s3_verejne::PRIECINOK_BALIKA).join(crate::s3_verejne::SUBOR_BALIKA).exists();
-    if !(domov || tematicke || verejne) || OTAZKA_BEZI.swap(true, Ordering::SeqCst) {
+    // H217: žiadosť o krajiny pôvodu od vlákna S3 (len čísla titulov) – jeden `stat` v pamäti
+    let krajiny = je_cas(&DALSIE_KRAJINY)
+        && Path::new(crate::s3_krajiny::PRIECINOK_RUN).join(crate::s3_krajiny::SUBOR_ZIADOSTI).exists();
+    if !(domov || tematicke || verejne || krajiny) || OTAZKA_BEZI.swap(true, Ordering::SeqCst) {
         return;
     }
     let vlakno = std::thread::Builder::new().name("domov-zberac".into()).spawn(move || {
@@ -257,6 +263,14 @@ pub fn po_odpovedi_zberaca() {
                 Path::new(crate::s3_verejne::PRIECINOK_BALIKA),
             );
             vybav(o, &DALSIE_VEREJNE, &POSLEDNY_RIADOK_VEREJNYCH);
+        }
+        if krajiny {
+            let o = posli_krajiny(
+                &mut crate::zber::poziadaj,
+                crate::zber::identita_spravy(),
+                Path::new(crate::s3_krajiny::PRIECINOK_RUN),
+            );
+            vybav(o, &DALSIE_KRAJINY, &POSLEDNY_RIADOK_KRAJIN);
         }
         OTAZKA_BEZI.store(false, Ordering::SeqCst);
     });
@@ -471,6 +485,85 @@ pub fn posli_verejne(
         Err(e) => {
             let e: String = e.chars().take(80).collect();
             otazka(OTAZKA_PO_CHYBE, Some(format!("verejné zoznamy: zberaču sa neodovzdali ({e})")))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H217: krajina pôvodu titulov – žiadosť vlákna S3 zberaču, odpoveď späť
+// ---------------------------------------------------------------------------------------------------------------
+
+/// H217: ďalšia žiadosť o krajiny najskôr o (server medzitým hľadá; vlákno S3 pošle ďalšiu dávku po odpovedi).
+pub const KRAJINY_KAZDYCH: Duration = Duration::from_secs(30);
+/// H217: starý zberač žiadosť `krajiny` nepozná – ďalší pokus o hodinu, riadok raz (H167 K1).
+pub const KRAJINY_STARY_ZBERAC: Duration = Duration::from_secs(3600);
+
+/// **Proces 1 (H217):** žiadosť o krajiny pôvodu z `priecinok/ziadost` (zapísalo ju vlákno S3 – [`crate::s3_krajiny`])
+/// pošle zberaču (`ziadost=krajiny`, len druh a čísla IMDb a TMDB) a odpoveď zapíše do `priecinok/odpoved`. Prijatá
+/// → žiadosť preč (ak ju vlákno S3 medzitým neprepísalo); neplatná → preč s riadkom; starý zberač → riadok a pokus
+/// o hodinu; iná chyba → o 5 min. Do záznamu len počty.
+pub fn posli_krajiny(
+    poziadaj: &mut dyn FnMut(Sprava) -> Result<Vec<u8>, String>,
+    identita: Sprava,
+    priecinok: &Path,
+) -> Otazka {
+    use sklenik_korene::krajiny as kk;
+    let subor = priecinok.join(crate::s3_krajiny::SUBOR_ZIADOSTI);
+    let citaj = || {
+        let mut d = Vec::new();
+        use std::io::Read;
+        std::fs::File::open(&subor)?.take(kk::NAJVIAC_BAJTOV as u64 + 1).read_to_end(&mut d)?;
+        io::Result::Ok(d)
+    };
+    let otazka = |dalej, riadok: Option<String>| Otazka { dalej, riadok, novy: false };
+    let Ok(d) = citaj() else { return otazka(KRAJINY_KAZDYCH, None) };
+    let tituly = match kk::ziadost_z_bajtov(&d) {
+        Ok(t) if !t.is_empty() => t,
+        Ok(_) => {
+            let _ = std::fs::remove_file(&subor);
+            return otazka(KRAJINY_KAZDYCH, None);
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&subor);
+            return otazka(
+                KRAJINY_KAZDYCH,
+                Some(format!("krajiny pôvodu: žiadosť vlákna S3 odmietnutá – {e}")),
+            );
+        }
+    };
+    // H220: zberaču len overené riadky titulov (druh, IMDb, TMDB) zostavené znova – nie surový súbor, v ktorom by
+    // neplatné riadky (vynechané pri rozbore) išli ďalej
+    match poziadaj(identita.s("ziadost", kk::ZIADOST).s_obsahom(kk::ziadost_do_bajtov(&tituly))) {
+        Ok(b) => {
+            if let Err(e) = crate::s3_krajiny::zapis_run(priecinok, crate::s3_krajiny::SUBOR_ODPOVEDE, &b) {
+                return otazka(
+                    OTAZKA_PO_CHYBE,
+                    Some(format!("krajiny pôvodu: odpoveď sa nedá odovzdať vláknu S3 ({:?})", e.kind())),
+                );
+            }
+            if citaj().is_ok_and(|x| x == d) {
+                let _ = std::fs::remove_file(&subor);
+            }
+            let v = kk::odpoved_z_bajtov(&b);
+            let pocet = |f: fn(&kk::Vysledok) -> bool| v.iter().filter(|(_, r)| f(r)).count();
+            otazka(
+                KRAJINY_KAZDYCH,
+                Some(format!(
+                    "krajiny pôvodu od zberača: titulov {}, s krajinou {}, nenájdených {}, zatiaľ nezistených {}",
+                    v.len(),
+                    pocet(|r| matches!(r, kk::Vysledok::Kody(_))),
+                    pocet(|r| *r == kk::Vysledok::Nenajdene),
+                    pocet(|r| *r == kk::Vysledok::Nezistene)
+                )),
+            )
+        }
+        Err(e) if e.contains(sklenik_korene::zber::BEZ_ZNACKY) || e.contains("neznáma žiadosť") => otazka(
+            KRAJINY_STARY_ZBERAC,
+            Some("krajiny pôvodu: zberač žiadosť nepozná (starší zberač) – ďalší pokus o hodinu".into()),
+        ),
+        Err(e) => {
+            let e: String = e.chars().take(80).collect();
+            otazka(OTAZKA_PO_CHYBE, Some(format!("krajiny pôvodu: zberač neodpovedal ({e})")))
         }
     }
 }
@@ -752,6 +845,58 @@ mod skusky {
         std::fs::write(&subor, b"XXXX").unwrap();
         let o = posli_verejne(&mut |_| panic!("neplatný sa neposiela"), Sprava::nova(), &run);
         assert!(o.riadok.unwrap().contains("odmietnutý") && !subor.exists());
+        let _ = std::fs::remove_dir_all(&run);
+    }
+
+    /// **H217:** proces 1 pošle žiadosť o krajiny zberaču (len druh a čísla) a odpoveď odovzdá vláknu S3; starý
+    /// zberač → pokus o hodinu (žiadosť ostáva); chyba → o 5 min; neplatná žiadosť preč; bez žiadosti nič.
+    #[test]
+    fn h217_posli_krajiny_zberacu() {
+        use sklenik_korene::krajiny as kk;
+        let run = docasny("run-krajiny");
+        let bez = posli_krajiny(&mut |_| panic!("bez žiadosti sa nič neposiela"), Sprava::nova(), &run);
+        assert_eq!(bez, Otazka { dalej: KRAJINY_KAZDYCH, riadok: None, novy: false });
+        let z = b"film|tt0099785|771\nserial|-|1399\n".to_vec();
+        crate::s3_krajiny::zapis_run(&run, crate::s3_krajiny::SUBOR_ZIADOSTI, &z).unwrap();
+        let subor = run.join(crate::s3_krajiny::SUBOR_ZIADOSTI);
+        let mut stary = |_: Sprava| -> Result<Vec<u8>, String> {
+            Err(format!("zberač: {}", sklenik_korene::zber::BEZ_ZNACKY))
+        };
+        let o = posli_krajiny(&mut stary, Sprava::nova(), &run);
+        assert_eq!(o.dalej, KRAJINY_STARY_ZBERAC);
+        assert!(subor.exists());
+        let o = posli_krajiny(&mut |_| Err("spojenie: odmietnuté".into()), Sprava::nova(), &run);
+        assert_eq!(o.dalej, OTAZKA_PO_CHYBE);
+        let mut poslane = Sprava::nova();
+        let mut zberac = |s: Sprava| {
+            poslane = s;
+            Ok(b"film|tt0099785|771|US\nserial|-|1399|?\n".to_vec())
+        };
+        let o = posli_krajiny(&mut zberac, Sprava::nova().s("meno", "x96"), &run);
+        assert_eq!(
+            o.riadok.unwrap(),
+            "krajiny pôvodu od zberača: titulov 2, s krajinou 1, nenájdených 0, zatiaľ nezistených 1"
+        );
+        assert_eq!((poslane.pole("ziadost"), poslane.pole("meno")), (Some(kk::ZIADOST), Some("x96")));
+        assert_eq!(poslane.obsah, z);
+        assert!(!subor.exists());
+        assert_eq!(
+            crate::s3_krajiny::vezmi_odpoved(&run).unwrap(),
+            b"film|tt0099785|771|US\nserial|-|1399|?\n"
+        );
+        // H220: neplatné riadky (napr. meno titulu a cesta) zberaču nejdú – len overené riadky titulov
+        std::fs::write(&subor, "film|tt0099785|771\nTitul X|/media/titul x.mkv\n").unwrap();
+        let mut obsah = Vec::new();
+        let mut zberac = |s: Sprava| -> Result<Vec<u8>, String> {
+            obsah = s.obsah;
+            Ok(Vec::new())
+        };
+        let _ = posli_krajiny(&mut zberac, Sprava::nova(), &run);
+        assert_eq!(obsah, b"film|tt0099785|771\n");
+        let _ = crate::s3_krajiny::vezmi_odpoved(&run);
+        std::fs::write(&subor, [0xff, 0xfe]).unwrap();
+        let o = posli_krajiny(&mut |_| panic!("neplatná sa neposiela"), Sprava::nova(), &run);
+        assert!(o.riadok.unwrap().contains("odmietnutá") && !subor.exists());
         let _ = std::fs::remove_dir_all(&run);
     }
 

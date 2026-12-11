@@ -472,6 +472,9 @@ pub struct SuhrnPolozky {
     /// (overené čítaním jeho kódu 9. 12. 2026 – ani pole, ani filter) → pri S3 vždy prázdne; krajinu dodá iný
     /// zdroj (register titulov KLÍČa)
     pub krajiny: Vec<String>,
+    /// **H217:** externé označenia titulu (TMDB, IMDb), ak ich súhrn nesie ([`rozober_oznacenia`]) – hostiteľ podľa
+    /// nich doplní krajiny pôvodu zo zberača (server S3 krajinu neposiela)
+    pub oznacenia: Oznacenia,
     /// `locked` – rodičovský zámok (plagát rozmazať)
     pub zamknute: bool,
     pub serial_id: Option<String>,
@@ -576,6 +579,7 @@ fn suhrn(j: &Json, predvolene_id: Option<&str>) -> Option<SuhrnPolozky> {
         dostupne: logicka(j, "available").unwrap_or(true),
         odznaky: texty(j, "badges"),
         krajiny: krajiny(j),
+        oznacenia: rozober_oznacenia(j),
         zamknute: logicka(j, "locked").unwrap_or(false),
         serial_id: text(j, "series_id"),
         serial_nazov: text(j, "series_title"),
@@ -1822,6 +1826,13 @@ fn suhrn_na_ulozenie(s: &SuhrnPolozky, odkaz: &dyn Fn(&str) -> Option<String>) -
     if !s.krajiny.is_empty() {
         o.push((POLIA_KRAJINY[0].into(), Json::Pole(s.krajiny.iter().map(|x| x.as_str().into()).collect())));
     }
+    // H217: externé označenia v prvých priamych poliach (rozbor ich vráti rovnako)
+    if let Some(t) = s.oznacenia.tmdb {
+        o.push((POLIA_TMDB[0].into(), t.into()));
+    }
+    if let Some(i) = &s.oznacenia.imdb {
+        o.push((POLIA_IMDB[0].into(), i.as_str().into()));
+    }
     if s.zamknute {
         o.push(("locked".into(), true.into()));
     }
@@ -2367,6 +2378,17 @@ mod skusky {
         let p = rozober_suhrn(&rozober_json(br#"{"id":"a","countries":["DE","AT"]}"#).unwrap()).unwrap();
         let j = suhrn_na_ulozenie(&p, &|o| Some(o.to_string()));
         assert_eq!(rozober_suhrn(&j).unwrap().krajiny, ["DE", "AT"]);
+        // H217: externé označenia v súhrne – rozbor a uloženie späť (doplnok krajín v krabičke podľa nich)
+        let p = rozober_suhrn(
+            &rozober_json(br#"{"id":"a","kind":"movie","tmdb_id":771,"imdb_id":"tt0099785"}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!((p.oznacenia.tmdb, p.oznacenia.imdb.as_deref()), (Some(771), Some("tt0099785")));
+        let j = suhrn_na_ulozenie(&p, &|o| Some(o.to_string()));
+        assert_eq!(rozober_suhrn(&j).unwrap(), p);
+        // „Krajina neznáma“ (ZZ) = titul bez krajiny
+        assert!(crate::ziadosti::ma_krajinu(&p, "zz") && !crate::ziadosti::ma_krajinu(&p, "US"));
+        assert!(rozober_suhrn(&rozober_json(br#"{"id":"b"}"#).unwrap()).unwrap().oznacenia.ziadne());
         // mená polí detailu aj pri viac ako 12 poliach, bez hodnôt
         let mut t = String::from("{");
         for i in 0..14 {

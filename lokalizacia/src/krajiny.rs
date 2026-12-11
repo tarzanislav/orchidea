@@ -317,7 +317,12 @@ pub const KRAJINY: &[KrajinaIso] = &[
     k("ZA", "Jihoafrická republika", "Južná Afrika", "South Africa"),
     k("ZM", "Zambie", "Zambia", "Zambia"),
     k("ZW", "Zimbabwe", "Zimbabwe", "Zimbabwe"),
+    // H217: titul bez údaja o krajine pôvodu – kód ZZ (ISO 3166-1 ho necháva na vlastné použitie, „neznáme“)
+    k("ZZ", "Země neznámá", "Krajina neznáma", "Unknown country"),
 ];
+
+/// **H217:** „Krajina neznáma“ – titul bez údaja o krajine pôvodu (kód na vlastné použitie podľa ISO 3166-1).
+pub const NEZNAMA: &str = "ZZ";
 
 /// Bývalé a nepridelené kódy z ISO 3166-3 a knižníc filmov.
 pub const BYVALE: [&str; 5] = ["CS", "DD", "SU", "XK", "YU"];
@@ -406,7 +411,9 @@ mod skusky {
     #[test]
     fn tabulka_uplna_a_bez_opakovania() {
         // 249 pridelených kódov ISO 3166-1 a 5 bývalých či knižníc filmov
-        assert_eq!(KRAJINY.len(), 249 + BYVALE.len());
+        // H217: a „Krajina neznáma“ (ZZ)
+        assert_eq!(KRAJINY.len(), 249 + BYVALE.len() + 1);
+        assert_eq!(meno(NEZNAMA, Jazyk::Sk), Some("Krajina neznáma"));
         for w in KRAJINY.windows(2) {
             assert!(w[0].kod < w[1].kod, "poradie podľa kódu: {} {}", w[0].kod, w[1].kod);
         }

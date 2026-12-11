@@ -393,6 +393,22 @@
       "posudenie_charty": "verejná meteorologická služba bez vojenského účelu; žiadny cudzí kód – len dotaz HTTPS a vlastný rozbor JSON"
     },
     {
+      "meno": "Wikidata – krajina pôvodu titulov (Wikidata Query Service, SPARQL): IMDb ID (P345), TMDB movie ID (P4947), TMDB TV series ID (P4983), country of origin (P495), ISO 3166-1 alpha-2 code (P297), ISO 3166-3 (P773)",
+      "trieda": "B",
+      "licencia": "CC0 1.0 (voľné dielo) – dáta",
+      "kde": "sklenik/zberac/src/krajiny.rs (dotaz SPARQL GET https://query.wikidata.org/sparql, najviac 50 čísel vo VALUES, 1 dotaz za 5 s, jedno spojenie, User-Agent s odkazom na repozitár, Retry-After pri 429 a 5xx), pamäť MERANIA/_krajiny/KRAJINY.TXT (len pridávanie riadkov), sklenik/korene/src/krajiny.rs (protokol krabička → zberač); uvedenie zdroja na TV: Nastavenia → O systéme („Krajina pôvodu: Wikidata (CC0) – www.wikidata.org“, https://www.wikidata.org); v skúškach ani v CI sa služba nevolá",
+      "ucel": "H217: filter Krajina pôvodu v Náhodnom výbere S3 (H207) – server médií S3 krajinu neposiela. Súhlas vlastníka 11. 12. 2026 09:13: Wikidata áno, zdroj sa uverejní; von idú len čísla titulov IMDb a TMDB a len zo servera zberača (krabička č. 7), nič o vlastníkovi ani jeho knižnici. Čísla vlastností overené 11. 12. 2026 podľa názvov stránok vlastností Wikidata vo vyhľadávaní (TMDB TV series ID = Property:P4983, TMDB movie ID = Property:P4947, IMDb ID (P345), Property talk:P495) a podľa dotazu s wdt:P297 pre kódy ISO 3166-1; P773 podľa zrkadla vlastností Wikidata – priamy prístup na wikidata.org z prostredia vlákien nie je",
+      "posudenie_charty": "verejné dáta bez vojenského účelu; žiadny cudzí kód – dotaz, vlastné HTTPS (orchidea-siet) a rozbor JSON vlastným kódom"
+    },
+    {
+      "meno": "TMDB (The Movie Database) – API v3: GET /3/movie/{id} (origin_country, production_countries[].iso_3166_1) a GET /3/tv/{id} (origin_country) – krajina pôvodu titulov, ktoré Wikidata nemá",
+      "trieda": "B",
+      "licencia": "podmienky používania API TMDB (bezplatný kľúč vlastníka, uvedenie zdroja „This product uses the TMDB API but is not endorsed or certified by TMDB.“; logo TMDB sa zatiaľ nepoužíva)",
+      "kde": "sklenik/zberac/src/krajiny.rs – len server zberača, len pre tituly, ktoré Wikidata nenašla, len s tokenom vlastníka (API Read Access Token v poli Authorization: Bearer, nikdy v adrese, denníku ani skúškach; súbor %APPDATA%\\ORCHIDEA\\KLUCE-ZBERACA.TXT na PC, mimo priečinka meraní → server šifrovaným kanálom zberača); 1 dotaz za 2 s, jedno spojenie, Retry-After pri 429; výsledok do tej istej pamäte MERANIA/_krajiny/KRAJINY.TXT (zdroj=tmdb); uvedenie zdroja na TV: Nastavenia → O systéme (https://www.themoviedb.org); v skúškach ani v CI sa služba nevolá",
+      "ucel": "H217: krajina pôvodu titulov bez IMDb (zmena vlastníka 11. 12. 2026 09:15 – veľa jeho filmov a seriálov nemá číslo IMDb). Polia podľa dokumentácie developer.themoviedb.org (Movie Details, TV Series Details; autentifikácia Authorization: Bearer – overené 11. 12. 2026; tvar polí origin_country a production_countries[].iso_3166_1 sa overí pri prvej skúške na serveri zberača)",
+      "posudenie_charty": "verejná databáza filmov bez vojenského účelu; žiadny cudzí kód – dotaz HTTPS a rozbor JSON vlastným kódom"
+    },
+    {
       "meno": "rozhranie libmpv: verejné hlavičky mpv (client.h, render.h, render_gl.h, stream_cb.h) a knižnica libmpv2 Ubuntu – rozhodca a cieľ preposielania v skúškach CI",
       "trieda": "B",
       "licencia": "hlavičky rozhrania ISC (the mpv developers); libmpv2 LGPL-2.1-or-later / GPL-2.0-or-later (podľa zostavenia Ubuntu)",

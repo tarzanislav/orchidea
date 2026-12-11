@@ -307,6 +307,7 @@ version = "0.1.0"
 dependencies = [
  "lyra-pozrete",
  "orchidea-formaty",
+ "orchidea-media",
  "orchidea-pismo",
  "orchidea-siet",
  "orchidea-vzhlad",

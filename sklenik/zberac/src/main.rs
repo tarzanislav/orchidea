@@ -24,6 +24,9 @@
 //! H162: meno a ikona dlaždíc S2 a S3 na Domove pre všetky krabičky z podpriečinka `_domov` (pozri [`domov`]) – PC
 //! ho len číta, serveru ho posiela ako balík pri synchronizácii, krabičkám ho dáva server (alebo PC bez servera).
 //!
+//! H217: krajina pôvodu titulov – krabičky sa pýtajú číslami IMDb a TMDB, zberač odpovedá z `_krajiny\KRAJINY.TXT`
+//! (len pridávanie riadkov); server zberača neznáme hľadá vo Wikidata a TMDB (pozri [`krajiny`]).
+//!
 //! H212: verejné tematické zoznamy – krabička vlastníka posiela výťah, zberač ho zapíše do `_verejne-zoznamy`
 //! (pozri [`verejne`]); PC si zmenené súbory stiahne celé (synchronizácia).
 
@@ -56,6 +59,8 @@ mod stahovanie;
 mod synchronizacia;
 // H206: pravidlá tematických zoznamov S3 (`_domov\TEMATICKE-ZOZNAMY.TXT`) – samostatná cesta PC → server → krabička
 mod tematicke;
+// H217: krajina pôvodu titulov – pamäť `_krajiny`, hľadanie vo Wikidata a TMDB (len server zberača)
+mod krajiny;
 // H212: verejné tematické zoznamy – výťah z krabičky vlastníka do `_verejne-zoznamy` (krabička → zberač)
 mod verejne;
 mod zoznam;
@@ -580,6 +585,7 @@ fn main() {
             let mut chyba_sledovania = String::new();
             let mut chyba_domova = String::new();
             let mut chyba_tematickych = String::new();
+            let mut chyba_krajin = String::new();
             // ohlásený stav (None = po štarte ešte nič) – riadok do denníka len pri zmene
             let mut ohlasene: Option<bool> = None;
             loop {
@@ -662,6 +668,25 @@ fn main() {
                                     chyba_tematickych = e;
                                 }
                                 Err(_) => {}
+                            }
+                            // H217: nastavenie krajín pôvodu (%APPDATA%\ORCHIDEA\KLUCE-ZBERACA.TXT, mimo priečinka meraní – token TMDB,
+                            // krajiny_wikidata) – serveru len pri inom odtlačku; do denníka nikdy token
+                            if let Some(p) = krajiny::subor_pc() {
+                                match krajiny::posli_serveru(&mut sv, &p) {
+                                    Ok(Some(popis)) => {
+                                        chyba_krajin.clear();
+                                        hlas(&format!(
+                                            "krajiny pôvodu: nastavenie {} odovzdané serveru ({popis})",
+                                            krajiny::SUBOR_NASTAVENIA
+                                        ))
+                                    }
+                                    Ok(None) => chyba_krajin.clear(),
+                                    Err(e) if e != chyba_krajin => {
+                                        hlas(&format!("krajiny pôvodu: {e}"));
+                                        chyba_krajin = e;
+                                    }
+                                    Err(_) => {}
+                                }
                             }
                             // R272: novú verziu zberača pre Windows si PC prevezme zo servera (inštalácia sama – H25,
                             // kliknutím v okne alebo pri ďalšom spustení)
@@ -788,6 +813,11 @@ fn main() {
         // synchronizáciou
         if !cfg!(windows) {
             pocasie::spusti(priecinok.clone(), hlas_sieti.clone());
+        }
+        // H217: krajina pôvodu titulov – hľadá len server zberača (Wikidata, TMDB s tokenom vlastníka), len čísla
+        // titulov; zberač na PC von nič neposiela
+        if server && !cfg!(windows) {
+            krajiny::spusti(priecinok.clone(), z.sledovanie.clone(), hlas_sieti.clone());
         }
     }
     match aktualizacia::vlastny_cas() {

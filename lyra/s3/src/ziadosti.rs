@@ -353,6 +353,10 @@ pub struct FilterPoloziek {
 /// nevie ([`FilterPoloziek::krajina`]).
 pub fn ma_krajinu(p: &crate::SuhrnPolozky, k: &str) -> bool {
     let k = k.trim();
+    // H217: „Krajina neznáma“ (kód ZZ vlastnej tabuľky krajín) = titul bez krajiny pôvodu
+    if k.eq_ignore_ascii_case("ZZ") {
+        return p.krajiny.is_empty();
+    }
     p.krajiny.iter().any(|x| x.trim().eq_ignore_ascii_case(k) || x.trim().to_lowercase() == k.to_lowercase())
 }
 

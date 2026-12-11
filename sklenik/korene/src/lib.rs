@@ -18,6 +18,8 @@ pub mod cas;
 pub mod domov;
 /// Kontrola súborového systému FAT len čítaním (fatgen103) – karty krabičiek pri štarte (1. 12. 2026).
 pub mod kontrola_fat;
+/// H217: krajina pôvodu titulov – krabička → zberač (čísla IMDb a TMDB), pamäť `_krajiny` len pridávaním riadkov
+pub mod krajiny;
 /// A18: skúšobné médiá mimo balíka aktualizácie – zoznam, sklad podľa odtlačku, sťahovanie od zberača (4. 12. 2026).
 pub mod media;
 /// R271/R274: druhý oddiel karty ORCHIDEA (MBR, FAT32) – Zapisovač aj server zberača.

@@ -1,0 +1,301 @@
+//! **H217 (A, 11. 12. 2026) – krajina pôvodu titulov S3 zo zberača** (protokol [`sklenik_korene::krajiny`]).
+//! Server S3 krajinu pôvodu neposiela; filter Krajina v Náhodnom výbere (H207) ju dostane takto:
+//!
+//! - **Doplnok súhrnov** ([`doplnok`]): klient S3 zavolá pre každý súhrn strany ([`lyra_s3::Klient::nastav_doplnok`])
+//!   – titul bez krajiny s číslom IMDb či TMDB dostane kódy z pamäte krabičky; neznámy sa zapamätá na opýtanie.
+//! - **Krabička von nič neposiela** – žiadosť (len druh a čísla titulov, bez mien) ide zberaču doma: vlákno S3 ju
+//!   v pokoji (nehrá film) zapíše do `/run/sklenik/krajiny/ziadost`, proces 1 ju pošle zberaču rytmom otázok
+//!   (H162/H206/H212) a odpoveď zapíše do `/run/sklenik/krajiny/odpoved` ([`crate::domov_zberaca::posli_krajiny`]).
+//! - **Pamäť na karte:** slot [`SLOT`] v priečinku S3 (riadky `imdb|tmdb-druh|kódy|dátum|zberac`) – po reštarte
+//!   sa nepýta znova. Nenájdené sa pýta znova najskôr o 30 dní, „zatiaľ nezistené“ o [`ZNOVA_NEZISTENE`].
+//! - **Titul bez údaja = „Krajina neznáma“** (kód `ZZ` vlastnej tabuľky, [`orchidea_lokalizacia::krajiny::NEZNAMA`]).
+//! - Do záznamu len počty; `Debug` bez čísel titulov.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use sklenik_korene::krajiny::{self as kk, Druh, Pamat, Titul, Vysledok, Zaznam};
+
+/// Priečinok žiadosti a odpovede pre proces 1 (v pamäti RAM).
+pub const PRIECINOK_RUN: &str = "/run/sklenik/krajiny";
+/// Žiadosť vlákna S3 (riadky titulov).
+pub const SUBOR_ZIADOSTI: &str = "ziadost";
+/// Odpoveď zberača od procesu 1.
+pub const SUBOR_ODPOVEDE: &str = "odpoved";
+/// Slot v pamäti S3 na karte.
+pub const SLOT: &str = "krajiny";
+pub const NAJVIAC_BAJTOV_SLOTU: usize = 1 << 20;
+/// „Zatiaľ nezistené“ (server ešte hľadá) – znova najskôr o.
+pub const ZNOVA_NEZISTENE: Duration = Duration::from_secs(10 * 60);
+/// Bez odpovede na žiadosť (zberač nebeží, starý zberač) – vlákno sa prestane budiť po.
+pub const CAKAT_NA_ODPOVED: Duration = Duration::from_secs(10 * 60);
+/// Budenie vlákna, kým čaká na odpoveď.
+pub const BUDIT_PRI_CAKANI: Duration = Duration::from_secs(15);
+
+/// Druh titulu S3 pre zberač: film a seriál (diely a sezóny nie).
+pub fn druh(d: &lyra_s3::DruhPolozky) -> Option<Druh> {
+    match d {
+        lyra_s3::DruhPolozky::Film => Some(Druh::Film),
+        lyra_s3::DruhPolozky::Serial => Some(Druh::Serial),
+        _ => None,
+    }
+}
+
+/// Titul pre zberač zo súhrnu S3 (druh a čísla IMDb, TMDB); bez nich `None`.
+pub fn titul(p: &lyra_s3::SuhrnPolozky) -> Option<Titul> {
+    Titul::novy(druh(&p.druh)?, p.oznacenia.imdb.as_deref(), p.oznacenia.tmdb)
+}
+
+/// Stav krajín vlákna S3 (pamäť, tituly na opýtanie). `Debug` len počty.
+#[derive(Default)]
+pub struct Stav {
+    pub pamat: Pamat,
+    /// pamäť z karty už prečítaná
+    pub nacitane: bool,
+    /// pamäť zmenená – zapísať na kartu
+    pub zmenene: bool,
+    /// tituly bez údaja na opýtanie zberača
+    pub chybajuce: BTreeSet<Titul>,
+    /// opýtané („?“ alebo žiadosť na ceste) – znova najskôr po [`ZNOVA_NEZISTENE`]
+    pub opytane: HashMap<Titul, Instant>,
+    /// žiadosť zapísaná pre proces 1 – kedy (odpoveď ešte neprišla)
+    pub cakam_od: Option<Instant>,
+}
+
+impl std::fmt::Debug for Stav {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Stav krajín ({:?}, chýba {}, opýtané {})",
+            self.pamat,
+            self.chybajuce.len(),
+            self.opytane.len()
+        )
+    }
+}
+
+impl Stav {
+    /// **Doplní krajiny** súhrnu bez krajiny podľa pamäte; neznámy titul (nie nedávno opýtaný) na opýtanie.
+    pub fn dopln(&mut self, p: &mut lyra_s3::SuhrnPolozky, dnes: u32, teraz: Instant) {
+        if !p.krajiny.is_empty() {
+            return;
+        }
+        let Some(t) = titul(p) else { return };
+        match self.pamat.vysledok(&t, dnes) {
+            Some(Vysledok::Kody(k)) => p.krajiny = k,
+            Some(_) => {}
+            None => {
+                let nedavno = self
+                    .opytane
+                    .get(&t)
+                    .is_some_and(|&o| teraz.saturating_duration_since(o) < ZNOVA_NEZISTENE);
+                if !nedavno && self.chybajuce.len() < kk::NAJVIAC_V_ZIADOSTI * 20 {
+                    self.chybajuce.insert(t);
+                }
+            }
+        }
+    }
+
+    /// Pamäť z textu slotu karty.
+    pub fn nacitaj(&mut self, t: Option<&str>) {
+        self.pamat = Pamat::z_textu(t.unwrap_or_default());
+        self.nacitane = true;
+    }
+
+    /// **Žiadosť pre zberač:** najviac [`kk::NAJVIAC_V_ZIADOSTI`] chýbajúcich titulov (označia sa ako opýtané);
+    /// nič na opýtanie alebo žiadosť už čaká → `None`.
+    pub fn ziadost(&mut self, teraz: Instant) -> Option<Vec<u8>> {
+        if self.cakam_od.is_some() || self.chybajuce.is_empty() {
+            return None;
+        }
+        let v: Vec<Titul> =
+            std::mem::take(&mut self.chybajuce).into_iter().take(kk::NAJVIAC_V_ZIADOSTI).collect();
+        for t in &v {
+            self.opytane.insert(t.clone(), teraz);
+        }
+        // opýtané staršie ako dvojnásobok čakania preč (pamäť nerastie)
+        self.opytane.retain(|_, o| teraz.saturating_duration_since(*o) < ZNOVA_NEZISTENE * 2);
+        self.cakam_od = Some(teraz);
+        Some(kk::ziadost_do_bajtov(&v))
+    }
+
+    /// **Odpoveď zberača** → pamäť (kódy a nenájdené s dnešným dňom; „?“ = opýtať sa neskôr). Vráti počty
+    /// (s kódmi, nenájdené, nezistené).
+    pub fn prijmi(&mut self, d: &[u8], dnes: u32, teraz: Instant) -> (usize, usize, usize) {
+        self.cakam_od = None;
+        let mut n = (0, 0, 0);
+        for (t, r) in kk::odpoved_z_bajtov(d) {
+            match r {
+                Vysledok::Kody(kody) => {
+                    n.0 += 1;
+                    self.opytane.remove(&t);
+                    self.pamat.pridaj(Zaznam { titul: t, kody, den: dnes, zdroj: "zberac".into() });
+                    self.zmenene = true;
+                }
+                Vysledok::Nenajdene => {
+                    n.1 += 1;
+                    self.opytane.remove(&t);
+                    self.pamat.pridaj(Zaznam {
+                        titul: t,
+                        kody: Vec::new(),
+                        den: dnes,
+                        zdroj: "zberac".into(),
+                    });
+                    self.zmenene = true;
+                }
+                Vysledok::Nezistene => {
+                    n.2 += 1;
+                    self.opytane.insert(t, teraz);
+                }
+            }
+        }
+        n
+    }
+
+    /// O koľko zobudiť vlákno S3 (`None` = nebudiť): odpoveď sa čaká → každých [`BUDIT_PRI_CAKANI`] (najviac
+    /// [`CAKAT_NA_ODPOVED`]); tituly na opýtanie a nehrá film → hneď.
+    pub fn budenie(&self, teraz: Instant, hra_film: bool) -> Option<Duration> {
+        match self.cakam_od {
+            Some(o) if teraz.saturating_duration_since(o) < CAKAT_NA_ODPOVED => Some(BUDIT_PRI_CAKANI),
+            Some(_) => None,
+            None if !self.chybajuce.is_empty() && !hra_film => Some(Duration::from_millis(500)),
+            None => None,
+        }
+    }
+}
+
+/// Kódy krajín, ktoré pamäť krabičky pozná – pre reláciu S3 (zoznam Krajina pôvodu v Náhodnom výbere).
+static ZNAME_KODY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Vlákno S3: kódy z pamäte (po načítaní z karty a po odpovedi zberača).
+pub fn nastav_zname_kody(k: Vec<String>) {
+    if let Ok(mut g) = ZNAME_KODY.lock() {
+        *g = k;
+    }
+}
+
+/// Relácia S3: kódy, ktoré pamäť krabičky pozná.
+pub fn zname_kody() -> Vec<String> {
+    ZNAME_KODY.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// Spoločný stav vlákna S3 a doplnku klienta.
+pub type Zdielane = Arc<Mutex<Stav>>;
+
+/// **Doplnok klienta S3** – krajiny súhrnov z pamäte krabičky ([`Stav::dopln`]).
+pub fn doplnok(s: Zdielane) -> lyra_s3::Doplnok {
+    Arc::new(move |p: &mut lyra_s3::SuhrnPolozky| {
+        if let Ok(mut g) = s.lock() {
+            g.dopln(p, kk::dnes(), Instant::now());
+        }
+    })
+}
+
+/// Zapíše súbor do `priecinok` atomicky (priečinok 0700, súbor 0600; dočasný súbor a premenovanie).
+pub fn zapis_run(priecinok: &Path, meno: &str, d: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(priecinok)?;
+    let novy = priecinok.join(format!("{meno}.novy"));
+    let _ = std::fs::remove_file(&novy);
+    let r =
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&novy).and_then(|mut f| {
+            f.write_all(d)?;
+            f.sync_all()
+        });
+    if let Err(e) = r.and_then(|_| std::fs::rename(&novy, priecinok.join(meno))) {
+        let _ = std::fs::remove_file(&novy);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Odpoveď od procesu 1 – prečíta a zmaže (najviac [`kk::NAJVIAC_BAJTOV`]); nie je → `None`.
+pub fn vezmi_odpoved(priecinok: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let p = priecinok.join(SUBOR_ODPOVEDE);
+    let mut d = Vec::new();
+    std::fs::File::open(&p).ok()?.take(kk::NAJVIAC_BAJTOV as u64).read_to_end(&mut d).ok()?;
+    let _ = std::fs::remove_file(&p);
+    Some(d)
+}
+
+/// Priečinok pre proces 1 v prevádzke.
+pub fn priecinok_run() -> PathBuf {
+    PathBuf::from(PRIECINOK_RUN)
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    fn suhrn(id: &str, kind: &str, ozn: &str) -> lyra_s3::SuhrnPolozky {
+        let t = format!(r#"{{"id":"{id}","kind":"{kind}","title":"T"{ozn}}}"#);
+        lyra_s3::typy::rozober_suhrn(&orchidea_media::json::rozober(t.as_bytes()).unwrap()).unwrap()
+    }
+
+    /// Doplnenie z pamäte, opýtanie neznámych (bez mien), odpoveď do pamäte a na kartu, „?“ znova o 10 min,
+    /// budenie len pri čakaní.
+    #[test]
+    fn h217_krajiny_doplnenie_ziadost_odpoved() {
+        let d = kk::den_z_datumu("2026-12-11").unwrap();
+        let t0 = Instant::now();
+        let mut s = Stav::default();
+        s.nacitaj(Some("tt0099785|771-film|US|2026-12-11|zberac\n"));
+        let mut a = suhrn("a", "movie", r#","tmdb_id":771"#);
+        s.dopln(&mut a, d, t0);
+        assert_eq!(a.krajiny, ["US"], "podľa TMDB filmu");
+        let mut b = suhrn("b", "series", r#","tmdb_id":1399,"imdb_id":"tt0944947""#);
+        let mut c = suhrn("c", "movie", r#","imdb_id":"tt0167331""#);
+        let mut bez = suhrn("x", "movie", "");
+        let mut diel = suhrn("e", "episode", r#","tmdb_id":5"#);
+        for p in [&mut b, &mut c, &mut bez, &mut diel] {
+            s.dopln(p, d, t0);
+        }
+        assert!(b.krajiny.is_empty() && bez.krajiny.is_empty());
+        assert_eq!(s.chybajuce.len(), 2, "bez čísel a diely sa nepýtajú");
+        assert_eq!(s.budenie(t0, true), None, "počas filmu nič");
+        assert_eq!(s.budenie(t0, false), Some(Duration::from_millis(500)));
+        let z = s.ziadost(t0).unwrap();
+        assert_eq!(z, b"film|tt0167331|-\nserial|tt0944947|1399\n");
+        assert!(!String::from_utf8_lossy(&z).contains('T'), "bez názvov");
+        assert_eq!(s.ziadost(t0), None, "druhá žiadosť až po odpovedi");
+        assert_eq!(s.budenie(t0, false), Some(BUDIT_PRI_CAKANI));
+        assert_eq!(s.budenie(t0 + CAKAT_NA_ODPOVED, false), None);
+        // opýtaný titul sa hneď znova nepýta
+        s.dopln(&mut c, d, t0 + Duration::from_secs(5));
+        assert!(s.chybajuce.is_empty());
+        let n =
+            s.prijmi(b"serial|tt0944947|1399|US,GB\nfilm|tt0167331|-|?\n", d, t0 + Duration::from_secs(60));
+        assert_eq!(n, (1, 0, 1));
+        assert!(s.zmenene && s.cakam_od.is_none());
+        s.dopln(&mut b, d, t0);
+        assert_eq!(b.krajiny, ["US", "GB"]);
+        // „?“ znova až o 10 min
+        s.dopln(&mut c, d, t0 + Duration::from_secs(120));
+        assert!(s.chybajuce.is_empty());
+        s.dopln(&mut c, d, t0 + Duration::from_secs(60) + ZNOVA_NEZISTENE);
+        assert_eq!(s.chybajuce.len(), 1);
+        // pamäť na kartu a späť
+        let mut s2 = Stav::default();
+        s2.nacitaj(Some(&s.pamat.riadky()));
+        let mut b2 = suhrn("b", "series", r#","tmdb_id":1399"#);
+        s2.dopln(&mut b2, d, t0);
+        assert_eq!(b2.krajiny, ["US", "GB"]);
+        assert_eq!(s2.pamat.vsetky_kody(), ["GB", "US"]);
+        assert!(!format!("{s:?}").contains("0944947"));
+    }
+
+    #[test]
+    fn h217_subory_run() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("orchidea-h217-run-{n}"));
+        assert_eq!(vezmi_odpoved(&d), None);
+        zapis_run(&d, SUBOR_ODPOVEDE, b"film|tt0099785|771|US\n").unwrap();
+        assert_eq!(vezmi_odpoved(&d).unwrap(), b"film|tt0099785|771|US\n");
+        assert_eq!(vezmi_odpoved(&d), None, "prečítaná odpoveď preč");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

@@ -553,7 +553,13 @@ pub struct Klient {
     /// H163 (nález H159 d4): ako dlho trvala posledná obnova zo servera pod zámkom (pre záznam volajúceho,
     /// [`Klient::trvanie_obnovy`])
     trvanie: Option<Duration>,
+    /// **H217:** doplnok súhrnov strany ([`Klient::nastav_doplnok`]) – napr. krajiny pôvodu zo zberača
+    doplnok: Option<Doplnok>,
 }
+
+/// **H217:** doplnok hostiteľa pre každý súhrn strany položiek (pred filtrom krajiny) – server S3 krajinu pôvodu
+/// neposiela, hostiteľ ju doplní podľa externých označení ([`SuhrnPolozky::oznacenia`]).
+pub type Doplnok = std::sync::Arc<dyn Fn(&mut SuhrnPolozky) + Send + Sync>;
 
 impl std::fmt::Debug for Klient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -597,7 +603,14 @@ impl Klient {
             generacia: 0,
             dovod: None,
             trvanie: None,
+            doplnok: None,
         })
+    }
+
+    /// **H217:** doplnok súhrnov ([`Doplnok`]) – volá sa pre každý súhrn strany položiek ([`Klient::polozky`]) pred
+    /// filtrom krajiny; `None` = bez doplnku.
+    pub fn nastav_doplnok(&mut self, d: Option<Doplnok>) {
+        self.doplnok = d;
     }
 
     /// H93: hodiny pre platnosť tokenu z úložiska (na krabičke čas zo siete – hodiny po štarte nemusia sedieť).
@@ -1337,6 +1350,10 @@ impl Klient {
     pub fn polozky(&mut self, f: &FilterPoloziek) -> Result<StranaPoloziek, Chyba> {
         let b = self.telo(&ziadosti::polozky(f))?;
         let mut s = rozober_stranu(&b)?;
+        // H217: krajiny pôvodu od hostiteľa (zberač) pred filtrom krajiny
+        if let Some(d) = &self.doplnok {
+            s.polozky.iter_mut().for_each(|p| d(p));
+        }
         // H121: krajinu pôvodu server filtrovať nevie – strana sa prefiltruje tu (kurzor ostáva serverov)
         if let Some(k) = f.krajina.as_deref() {
             s.polozky.retain(|p| ziadosti::ma_krajinu(p, k));
@@ -1358,7 +1375,15 @@ impl Klient {
     pub fn polozka(&mut self, id: &str) -> Result<DetailPolozky, Chyba> {
         neprazdne(id)?;
         let b = self.telo(&ziadosti::polozka(id))?;
-        rozober_detail(&b)
+        Ok(self.doplnene(rozober_detail(&b)?))
+    }
+
+    /// **H217:** detail s doplnkom hostiteľa v súhrne (krajiny pôvodu – štatistika dopozeraných krajín).
+    fn doplnene(&self, mut d: DetailPolozky) -> DetailPolozky {
+        if let Some(f) = &self.doplnok {
+            f(&mut d.suhrn);
+        }
+        d
     }
 
     /// Detail a jeho tvar pre denník **bez hodnôt** ([`crate::typy::mena_poli`] – H121: mená všetkých polí
@@ -1368,7 +1393,7 @@ impl Klient {
         neprazdne(id)?;
         let b = self.telo(&ziadosti::polozka(id))?;
         let tvar = crate::typy::rozober_json(&b).map(|j| crate::typy::mena_poli(&j)).unwrap_or_default();
-        Ok((rozober_detail(&b)?, tvar))
+        Ok((self.doplnene(rozober_detail(&b)?), tvar))
     }
 
     /// Sezóny seriálu alebo diely sezóny (aj chýbajúce – [`SuhrnPolozky::dostupne`]).

@@ -25,6 +25,8 @@ orchidea-vzhlad.workspace = true
 orchidea-pismo.workspace = true
 # H17: služba sledovania pozretého – overenie osobného tokenu z okna (`sledovanie.rs`, GET /auth/me)
 lyra-pozrete.workspace = true
+# H217: čítač JSON (odpovede Wikidata SPARQL a API TMDB – krajina pôvodu titulov)
+orchidea-media.workspace = true
 
 [lints]
 workspace = true
