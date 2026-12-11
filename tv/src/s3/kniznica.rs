@@ -2716,6 +2716,8 @@ impl KniznicaS3 {
                         "s3.nahodny.krajina_bez_udajov"
                     }
                     StavNahodneho::Nic | StavNahodneho::Navrhy { .. } => "s3.nahodny.nic",
+                    // H224: krajiny sa dopĺňajú – text s počtami nižšie
+                    StavNahodneho::KrajinyDoplnaju { .. } => "s3.nahodny.krajiny_doplnaju",
                     StavNahodneho::PrilisVela => "s3.nahodny.prilis_vela",
                     StavNahodneho::Prazdny | StavNahodneho::Hladam => "s3.nahodny.hladam",
                     StavNahodneho::Vymazane => "s3.nahodny.vymazane",
@@ -2732,9 +2734,14 @@ impl KniznicaS3 {
             } else {
                 "s3.kniznica.nic"
             };
-            let text = texty::text(j, kluc);
+            let text = match self.stav_nahodneho {
+                StavNahodneho::KrajinyDoplnaju { s_krajinou, titulov } if self.rezim_nahodny => {
+                    texty::text_s(j, kluc, &[("n", &s_krajinou.to_string()), ("z", &titulov.to_string())])
+                }
+                _ => texty::text(j, kluc).to_string(),
+            };
             let sirka = ro.mriezka.w.min(hranica - ro.mriezka.x);
-            for riadok in prvky_tv::zalom(k, text, sirka, st.text).iter().take(3).enumerate() {
+            for riadok in prvky_tv::zalom(k, &text, sirka, st.text).iter().take(3).enumerate() {
                 k.text(
                     riadok.1,
                     ro.mriezka.x,

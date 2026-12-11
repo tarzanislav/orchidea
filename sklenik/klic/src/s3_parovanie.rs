@@ -19,6 +19,12 @@
 //!   po [`POKOJ_KNIZNICE`] od posledného príkazu a klávesu, detaily po [`crate::s3_verejne::POKOJ`] (ako výťah H212).
 //!   Hotové párovanie → ďalšie najskôr o polnoci (jedno za deň) alebo pri iných zoznamoch v období.
 //! - **Súkromie:** do denníka len počty – nikdy názvy titulov ani id; `Debug` bez obsahu.
+//! - **H224 – označenia celej knižnice** (filter Krajina pôvodu v Náhodnom výbere – server S3 v zozname TMDB ani IMDb
+//!   neposiela, krajinu zo zberača tak dostali len tituly s otvoreným detailom): po párovaní (aj bez zoznamov
+//!   v období) sa tým istým tempom, v pokoji a mimo tepla a filmu krabička pýta na detail **všetkých** filmov
+//!   a seriálov knižnice bez známych označení – spolu s párovaním najviac [`NAJVIAC_DETAILOV_ZA_DEN`] za deň; pamäť
+//!   je tá istá (slot [`SLOT`]), deň dokončenia riadok `dopln=`. Označenia (aj zapamätané) idú vláknu
+//!   ([`PoKroku::oznacenia`]) – žiadosť krajín pôvodu zberaču (H217, `s3_krajiny`).
 //!
 //! Táto časť je čistá (bez siete, karty a hodín) – vlákno S3 ju volá z `s3.rs` cez [`ZdrojKniznice`].
 
@@ -49,6 +55,8 @@ pub const SLOT: &str = "verejne-parovanie";
 pub const NAJVIAC_BAJTOV_SLOTU: usize = 1 << 20;
 /// Najviac položiek v pamäti označení.
 pub const NAJVIAC_V_PAMATI: usize = 20_000;
+/// **H224:** pri doplnení označení celej knižnice sa pamäť zapíše na kartu po každých toľkých detailoch.
+pub const ZAPIS_DOPLNENIA_PO: usize = 100;
 
 /// Server S3 pre párovanie (v prevádzke `lyra_s3::Klient`; chyba = krátky druh bez adresy a odklad servera).
 pub trait ZdrojKniznice {
@@ -146,6 +154,8 @@ enum Faza {
     Kniznica(bool, Option<String>),
     /// ďalší krok: detail položky `rad[i]`
     Detaily(usize),
+    /// **H224:** ďalší krok: detail položky `rad_doplnenia[i]` (označenia celej knižnice)
+    Doplnenie(usize),
 }
 
 /// Čo vlákno urobí po kroku.
@@ -157,6 +167,8 @@ pub struct PoKroku {
     pub vysledok: Option<Sparovane>,
     /// pamäť na kartu (text slotu)
     pub pamat: Option<String>,
+    /// **H224:** známe označenia položiek knižnice (id, seriál?, označenia) – pre krajiny pôvodu zo zberača
+    pub oznacenia: Vec<(String, bool, Oznacenia)>,
 }
 
 /// **Stav párovania** vo vlákne S3 (pamäť procesu). `Debug` len počty.
@@ -168,6 +180,10 @@ pub struct Parovanie {
     kniznica: Vec<Polozka>,
     /// položky knižnice na otázku o detail (indexy do `kniznica`)
     rad: Vec<usize>,
+    /// **H224:** položky knižnice bez známych označení na doplnenie (indexy do `kniznica`)
+    rad_doplnenia: Vec<usize>,
+    /// **H224:** deň (dni od 1970), keď sa dokončilo doplnenie označení celej knižnice (alebo minul denný limit)
+    doplnene_den: Option<i64>,
     pamat: HashMap<String, Zapamatane>,
     /// pamäť z karty už načítaná
     pub(crate) nacitane: bool,
@@ -204,6 +220,8 @@ impl Default for Parovanie {
             kluc: 0,
             kniznica: Vec::new(),
             rad: Vec::new(),
+            rad_doplnenia: Vec::new(),
+            doplnene_den: None,
             pamat: HashMap::new(),
             nacitane: false,
             vysledok: None,
@@ -245,6 +263,9 @@ impl Parovanie {
                 self.vysledok = v;
             }
             self.pamat = p;
+            if self.doplnene_den.is_none() {
+                self.doplnene_den = den_doplnenia(t);
+            }
         }
         self.nacitane = true;
     }
@@ -269,15 +290,32 @@ impl Parovanie {
         self.faza != Faza::Necinny
     }
 
-    /// Fáza detailov (vlákno čaká na dlhší pokoj)?
+    /// Fáza detailov (vlákno čaká na dlhší pokoj)? **H224:** aj doplnenie označení celej knižnice.
     pub fn pri_detailoch(&self) -> bool {
-        matches!(self.faza, Faza::Detaily(_))
+        matches!(self.faza, Faza::Detaily(_) | Faza::Doplnenie(_))
     }
 
     /// Treba dnes (`dnes`) párovať zoznamy s kľúčom `kluc`? Bežiace párovanie, alebo dnešné s týmito zoznamami
-    /// ešte nebolo.
+    /// ešte nebolo. **H224:** alebo dnes ešte nebolo doplnenie označení celej knižnice.
     pub fn treba(&self, dnes: Den, kluc: u64) -> bool {
-        self.bezi() || self.vysledok.as_ref().is_none_or(|v| v.den != dnes.dni() || v.kluc != kluc)
+        self.bezi()
+            || self.treba_doplnit(dnes)
+            || self.vysledok.as_ref().is_none_or(|v| v.den != dnes.dni() || v.kluc != kluc)
+    }
+
+    /// **H224:** dnes ešte nebolo doplnenie označení celej knižnice.
+    pub fn treba_doplnit(&self, dnes: Den) -> bool {
+        self.doplnene_den != Some(dnes.dni())
+    }
+
+    /// **H224:** beží doplnenie označení celej knižnice (strany knižnice alebo detaily)?
+    pub fn doplna(&self) -> bool {
+        self.bezi()
+    }
+
+    /// **H224:** zapamätané označenia všetkých položiek (id → označenia) – pre krajiny pôvodu.
+    pub fn zapamatane(&self) -> impl Iterator<Item = (&String, &Oznacenia)> {
+        self.pamat.iter().map(|(id, z)| (id, &z.oznacenia))
     }
 
     /// Iný server alebo odhlásenie – výsledok aj pamäť označení preč (id patria starému serveru).
@@ -323,6 +361,13 @@ impl Parovanie {
                         _ if !serial => Faza::Kniznica(true, None),
                         _ => {
                             self.rad = self.rad_detailov();
+                            // H224: známe označenia knižnice (zo súhrnu aj zapamätané) – krajiny pôvodu zo zberača
+                            po.oznacenia = self
+                                .kniznica
+                                .iter()
+                                .filter_map(|p| Some((p.suhrn.id.clone(), p.serial, self.zname(p)?)))
+                                .filter(|(_, _, o)| !o.ziadne())
+                                .collect();
                             po.riadky.push(format!(
                                 "S3: verejné zoznamy – knižnica: položiek {}, s označeniami v súhrne {}, detailov \
                                  na otázku {}",
@@ -341,9 +386,7 @@ impl Parovanie {
                     match zdroj.detail(&id) {
                         Ok((_, o)) => {
                             self.detailov += 1;
-                            if self.pamat.len() < NAJVIAC_V_PAMATI || self.pamat.contains_key(&id) {
-                                self.pamat.insert(id, Zapamatane { oznacenia: o, den: dnes.dni() });
-                            }
+                            self.zapamataj(i, id, o, dnes, &mut po);
                             self.faza = Faza::Detaily(j + 1);
                             Ok(())
                         }
@@ -358,6 +401,34 @@ impl Parovanie {
                 ostava => {
                     let zvysok = if ostava.is_some() { self.rad.len() - j } else { 0 };
                     self.dokonci(dnes, zvysok, &mut po);
+                    Ok(())
+                }
+            },
+            // H224: označenia celej knižnice – detail ďalšej položky bez nich
+            Faza::Doplnenie(j) => match self.rad_doplnenia.get(j).copied() {
+                Some(i) if self.detailov < NAJVIAC_DETAILOV_ZA_DEN => {
+                    let id = self.kniznica[i].suhrn.id.clone();
+                    match zdroj.detail(&id) {
+                        Ok((_, o)) => {
+                            self.detailov += 1;
+                            self.zapamataj(i, id, o, dnes, &mut po);
+                            self.faza = Faza::Doplnenie(j + 1);
+                            // priebežne na kartu (reštart uprostred neprepíše, čo sa už zistilo)
+                            if (j + 1) % ZAPIS_DOPLNENIA_PO == 0 {
+                                po.pamat = Some(self.pamat_na_text());
+                            }
+                            Ok(())
+                        }
+                        Err(e) if e.druh == "nenájdené" => {
+                            self.faza = Faza::Doplnenie(j + 1);
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                ostava => {
+                    let zvysok = if ostava.is_some() { self.rad_doplnenia.len() - j } else { 0 };
+                    self.dokonci_doplnenie(dnes, zvysok, &mut po);
                     Ok(())
                 }
             },
@@ -376,10 +447,13 @@ impl Parovanie {
                     v.den = dnes.dni();
                     v.kluc = self.kluc;
                     self.vysledok = Some(v);
+                    // H224: ani doplnenie označení dnes už nie
+                    self.doplnene_den = Some(dnes.dni());
                     self.faza = Faza::Necinny;
                     self.chyb = 0;
                     self.kniznica.clear();
                     self.rad.clear();
+                    self.rad_doplnenia.clear();
                     po.pamat = Some(self.pamat_na_text());
                 } else {
                     let d = e.opakovat_po.unwrap_or(ODKLAD_PO_CHYBE * (1 << (self.chyb - 1)));
@@ -401,6 +475,7 @@ impl Parovanie {
         self.kluc = kluc;
         self.kniznica.clear();
         self.rad.clear();
+        self.rad_doplnenia.clear();
         self.detailov = 0;
         self.s_oznaceniami = 0;
         self.chyb = 0;
@@ -554,8 +629,56 @@ impl Parovanie {
         self.vysledok = Some(v.clone());
         po.vysledok = Some(v);
         self.faza = Faza::Necinny;
-        self.kniznica.clear();
         self.rad.clear();
+        // H224: potom označenia celej knižnice (položky bez nich), ak dnes ešte neboli
+        if self.treba_doplnit(dnes) {
+            self.rad_doplnenia =
+                (0..self.kniznica.len()).filter(|&i| self.zname(&self.kniznica[i]).is_none()).collect();
+            po.riadky.push(format!(
+                "S3: knižnica – označenia TMDB a IMDb: známe {}, na doplnenie {} (najviac {} detailov za deň, v pokoji)",
+                self.kniznica.len() - self.rad_doplnenia.len(),
+                self.rad_doplnenia.len(),
+                NAJVIAC_DETAILOV_ZA_DEN
+            ));
+            if !self.rad_doplnenia.is_empty() && self.detailov < NAJVIAC_DETAILOV_ZA_DEN {
+                self.faza = Faza::Doplnenie(0);
+                po.pamat = Some(self.pamat_na_text());
+                return;
+            }
+            let zvysok = self.rad_doplnenia.len();
+            return self.dokonci_doplnenie(dnes, zvysok, po);
+        }
+        self.kniznica.clear();
+        po.pamat = Some(self.pamat_na_text());
+    }
+
+    /// **H224:** zapamätá označenia z detailu položky `kniznica[i]` (id `id`) a dá ich vláknu (krajiny pôvodu).
+    fn zapamataj(&mut self, i: usize, id: String, o: Oznacenia, dnes: Den, po: &mut PoKroku) {
+        if !o.ziadne() {
+            po.oznacenia.push((id.clone(), self.kniznica[i].serial, o.clone()));
+        }
+        if self.pamat.len() < NAJVIAC_V_PAMATI || self.pamat.contains_key(&id) {
+            self.pamat.insert(id, Zapamatane { oznacenia: o, den: dnes.dni() });
+        }
+    }
+
+    /// **H224:** koniec doplnenia označení celej knižnice (aj pri dennom limite – `zvysok` položiek zajtra).
+    fn dokonci_doplnenie(&mut self, dnes: Den, zvysok: usize, po: &mut PoKroku) {
+        let so = self.kniznica.iter().filter(|p| self.zname(p).is_some_and(|o| !o.ziadne())).count();
+        po.riadky.push(format!(
+            "S3: knižnica – označenia TMDB a IMDb doplnené: s označeniami {so} z {}, detailov dnes {}{}",
+            self.kniznica.len(),
+            self.detailov,
+            if zvysok > 0 {
+                format!(" (ďalších {zvysok} zajtra – limit za deň)")
+            } else {
+                String::new()
+            }
+        ));
+        self.doplnene_den = Some(dnes.dni());
+        self.faza = Faza::Necinny;
+        self.kniznica.clear();
+        self.rad_doplnenia.clear();
         po.pamat = Some(self.pamat_na_text());
     }
 
@@ -563,6 +686,10 @@ impl Parovanie {
     /// (`o=<id>`, TMDB, IMDb, deň).
     fn pamat_na_text(&self) -> String {
         let mut s = String::from("v1\n");
+        // H224: deň dokončenia doplnenia označení celej knižnice (staršia verzia riadok preskočí)
+        if let Some(d) = self.doplnene_den {
+            s += &format!("dopln={d}\n");
+        }
         if let Some(v) = &self.vysledok {
             s += &format!("den={}\nkluc={:016x}\n", v.den, v.kluc);
             for (m, ids) in &v.zoznamy {
@@ -585,6 +712,15 @@ impl Parovanie {
         }
         s
     }
+}
+
+/// **H224:** deň dokončenia doplnenia označení z textu slotu (riadok `dopln=`); iná verzia alebo nič → `None`.
+fn den_doplnenia(t: &str) -> Option<i64> {
+    let mut riadky = t.lines();
+    if riadky.next() != Some("v1") {
+        return None;
+    }
+    riadky.find_map(|r| r.strip_prefix("dopln=")).and_then(|d| d.trim().parse::<i64>().ok())
 }
 
 /// Platné id na karte: neprázdne, bez riadiacich znakov.
@@ -727,6 +863,90 @@ mod skusky {
         s
     }
 
+    /// **H224:** kroky, kým párovanie aj doplnenie označení celej knižnice nie sú hotové.
+    fn do_konca(p: &mut Parovanie, s: &mut Server, ciele: &[tz::VerejnyZoznam], den: Den) -> Vec<PoKroku> {
+        let mut kroky = Vec::new();
+        for _ in 0..200 {
+            kroky.push(p.krok(s, ciele, den));
+            if !p.bezi() {
+                break;
+            }
+        }
+        kroky
+    }
+
+    /// **H224:** označenia celej knižnice aj bez zoznamov v období: detaily len položiek bez označení (súhrn ani
+    /// pamäť), označenia vláknu (aj zo súhrnu – druh a čísla), deň dokončenia na karte (ďalší proces v ten istý deň
+    /// nič), denník bez názvov a id; nový deň len strany a nové položky.
+    #[test]
+    fn h224_oznacenia_celej_kniznice() {
+        let den = Den::novy(2026, 12, 11);
+        let mut s = Server {
+            filmy: vec![
+                polozka("m1", "movie", "Sám doma", 1990, r#","tmdb_id":771"#),
+                polozka("m2", "movie", "Frozen", 2013, ""),
+                polozka("m5", "movie", "Iný film", 1980, ""),
+            ],
+            serialy: vec![polozka("s1", "series", "Game of Thrones", 2011, "")],
+            ..Default::default()
+        };
+        s.detaily
+            .insert("m2".into(), r#"{"id":"m2","kind":"movie","title":"Frozen","tmdb_id":109445}"#.into());
+        s.detaily.insert(
+            "s1".into(),
+            r#"{"id":"s1","kind":"series","title":"Game","imdb_id":"tt0944947"}"#.into(),
+        );
+        let mut p = Parovanie::default();
+        p.nacitaj(None);
+        assert!(p.treba(den, kluc_cielov(&[])) && p.treba_doplnit(den));
+        let kroky = do_konca(&mut p, &mut s, &[], den);
+        assert_eq!(
+            s.ziadosti,
+            ["strana movie -", "strana movie 2", "strana series -", "detail m2", "detail m5", "detail s1"],
+            "{kroky:?}"
+        );
+        let mut ozn: Vec<(String, bool, Option<u64>, Option<String>)> = kroky
+            .iter()
+            .flat_map(|k| k.oznacenia.iter())
+            .map(|(id, serial, o)| (id.clone(), *serial, o.tmdb, o.imdb.clone()))
+            .collect();
+        ozn.sort();
+        assert_eq!(
+            ozn,
+            [
+                ("m1".to_string(), false, Some(771), None),
+                ("m2".to_string(), false, Some(109_445), None),
+                ("s1".to_string(), true, None, Some("tt0944947".to_string()))
+            ]
+        );
+        let riadky: Vec<&String> = kroky.iter().flat_map(|k| &k.riadky).collect();
+        assert!(
+            riadky
+                .iter()
+                .any(|r| r.contains("označenia TMDB a IMDb doplnené: s označeniami 3 z 4, detailov dnes 2")),
+            "{riadky:?}"
+        );
+        for r in &riadky {
+            for zakazane in ["Frozen", "m2", "771", "tt0944947"] {
+                assert!(!r.contains(zakazane), "{zakazane} v {r}");
+            }
+        }
+        assert!(!p.treba(den, kluc_cielov(&[])) && !p.bezi());
+        let pamat = kroky.iter().rev().find_map(|k| k.pamat.clone()).unwrap();
+        assert!(pamat.contains(&format!("dopln={}\n", den.dni())), "{pamat}");
+        // nový proces v ten istý deň – nič; zapamätané označenia pre krajiny
+        let mut p2 = Parovanie::default();
+        p2.nacitaj(Some(&pamat));
+        assert!(!p2.treba(den, kluc_cielov(&[])));
+        assert_eq!(p2.zapamatane().filter(|(_, o)| !o.ziadne()).count(), 2, "z detailov m2 a s1");
+        // nový deň: strany, detail len položky, ktorú server nepoznal (m5), a novej (m6)
+        s.filmy.push(polozka("m6", "movie", "Nový", 2026, ""));
+        s.ziadosti.clear();
+        let _ = do_konca(&mut p2, &mut s, &[], den.posun(1));
+        let detaily: Vec<&String> = s.ziadosti.iter().filter(|z| z.starts_with("detail")).collect();
+        assert_eq!(detaily, ["detail m5", "detail m6"]);
+    }
+
     fn cele(p: &mut Parovanie, s: &mut Server, ciele: &[tz::VerejnyZoznam], den: Den) -> Vec<PoKroku> {
         let mut kroky = Vec::new();
         for _ in 0..60 {
@@ -786,13 +1006,18 @@ mod skusky {
             }
         }
         assert!(!format!("{p:?} {v:?}").contains("m1"));
+        // H224: potom označenia celej knižnice – položky bez nich (m4 párovanie nepotrebovalo, m5 server nepozná)
+        s.ziadosti.clear();
+        let dopln = do_konca(&mut p, &mut s, &c, den);
+        assert_eq!(s.ziadosti, ["detail m4", "detail m5"], "{dopln:?}");
+        let kroky = dopln;
         // ten istý deň a tie isté zoznamy – nič
         s.ziadosti.clear();
         assert_eq!(p.krok(&mut s, &c, den), PoKroku::default());
         assert!(s.ziadosti.is_empty() && !p.treba(den, kluc_cielov(&c)));
         // pamäť na karte → nový proces: výsledok hneď, ďalší deň len strany (detaily z pamäte)
         let pamat = kroky.last().unwrap().pamat.clone().unwrap();
-        assert!(!pamat.contains("Sám") && pamat.starts_with("v1\nden="), "{pamat}");
+        assert!(!pamat.contains("Sám") && pamat.starts_with("v1\ndopln="), "{pamat}");
         let mut p2 = Parovanie::default();
         p2.nacitaj(Some(&pamat));
         assert_eq!(p2.vysledok(), Some(&v));
