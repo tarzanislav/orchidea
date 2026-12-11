@@ -64,6 +64,34 @@ fn vynechat(cesta: &str) -> bool {
         || cesta.split_once('/').is_some_and(|(prvy, _)| !prvy.starts_with('_') && !prvy.contains('('))
 }
 
+/// **H212 – prepisované súbory** (`_verejne-zoznamy/…` – výťah verejných zoznamov z krabičky vlastníka,
+/// [`crate::verejne`]): zberač ich prepisuje, nielen predlžuje. Server ich v zozname súborov dá len zberaču na PC, ktorý
+/// pošle [`POLE_PREPISOVANE`] (riadok `veľkosť<TAB>cesta<TAB>odtlačok BLAKE3 celého súboru`); PC si zmenený súbor
+/// stiahne celý a nahradí ním svoj, **nikdy ho nenahráva** (server ich nahratím neprijme). Starý PC ich nevidí –
+/// inak by pri každej zmene vznikla kópia `.zo-servera` a riadok konfliktu pri každej synchronizácii (H167 K1).
+pub fn prepisovany(cesta: &str) -> bool {
+    cesta.split('/').next().is_some_and(|p| p.eq_ignore_ascii_case(sklenik_korene::verejne::PRIECINOK))
+}
+
+/// H212: pole žiadosti `zoznam` – zberač na PC vie prepisované súbory ([`prepisovany`]).
+pub const POLE_PREPISOVANE: &str = "prepisovane";
+
+/// H212: prepisované súbory priečinka MERANIA: (cesta, veľkosť, odtlačok BLAKE3 celého súboru šestnástkovo).
+pub fn zoznam_prepisovanych(koren: &Path) -> Vec<(String, u64, String)> {
+    zoznam_vsetkych(koren)
+        .into_iter()
+        .filter(|(c, _)| prepisovany(c))
+        .filter_map(|(c, _)| {
+            let d = fs::read(cesta_v(koren, &c)).ok()?;
+            Some((c, d.len() as u64, hex(&sklenik_korene::aktualizacia::odtlacok(&d))))
+        })
+        .collect()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 /// **H162/H167 – `_domov` len na PC (zrkadlo):** meno a ikonu dlaždíc S2 a S3 vlastník mení na PC – súbory sa
 /// prepisujú, nielen rastú; synchronizácia by na PC priniesla kópie `.zo-servera`. Nový PC preto `_domov` v **oboch
 /// smeroch** ignoruje (nič nenahrá, nič nestiahne, žiadny riadok) a balík posiela serveru len cez `domov-odtlacok`
@@ -74,8 +102,16 @@ pub fn len_na_pc(cesta: &str) -> bool {
     cesta.split('/').next().is_some_and(|p| p.eq_ignore_ascii_case(sklenik_korene::domov::PRIECINOK))
 }
 
-/// Všetky súbory priečinka MERANIA: cesta (oddeľovač `/`) → veľkosť.
+/// Všetky súbory priečinka MERANIA: cesta (oddeľovač `/`) → veľkosť. H212: bez prepisovaných ([`prepisovany`]) –
+/// tie idú zvlášť ([`zoznam_prepisovanych`]).
 pub fn zoznam(koren: &Path) -> BTreeMap<String, u64> {
+    let mut v = zoznam_vsetkych(koren);
+    v.retain(|c, _| !prepisovany(c));
+    v
+}
+
+/// Všetky súbory priečinka MERANIA vrátane prepisovaných.
+fn zoznam_vsetkych(koren: &Path) -> BTreeMap<String, u64> {
     fn prejdi(d: &Path, pred: &str, hlbka: usize, v: &mut BTreeMap<String, u64>) {
         let Ok(it) = fs::read_dir(d) else { return };
         for e in it.flatten() {
@@ -140,7 +176,14 @@ pub fn odpoved_bajty(koren: &Path, s: &Sprava) -> Result<Vec<u8>, String> {
     let cislo = |k: &str| s.pole(k).and_then(|x| x.parse::<u64>().ok()).ok_or(format!("chýba {k}"));
     match s.pole("ziadost") {
         Some("zoznam") => {
-            Ok(zoznam(koren).iter().map(|(c, v)| format!("{v}\t{c}\n")).collect::<String>().into_bytes())
+            let mut t = zoznam(koren).iter().map(|(c, v)| format!("{v}\t{c}\n")).collect::<String>();
+            // H212: prepisované súbory s odtlačkom – len zberaču na PC, ktorý ich vie
+            if s.pole(POLE_PREPISOVANE) == Some("1") {
+                for (c, v, o) in zoznam_prepisovanych(koren) {
+                    t += &format!("{v}\t{c}\t{o}\n");
+                }
+            }
+            Ok(t.into_bytes())
         }
         Some("subor") if bezpecna(c) && !vynechat(c) => {
             kus(koren, c, cislo("od")?, cislo("kolko")? as usize).map_err(|e| e.to_string())
@@ -162,7 +205,12 @@ pub fn nahraj(koren: &Path, zoznam_zariadeni: &crate::zoznam::Zoznam, s: &Sprava
         crate::sklad::premenuj(koren, &zoznam_zariadeni.polozky());
         return Ok(format!("ok zlucenych={n}"));
     }
-    if !bezpecna(c) || vynechat(c) || [DENNIK, PREHLAD, DENNIK_SERVERA, PREHLAD_SERVERA].contains(&c) {
+    // H212: prepisované súbory idú len zo servera na PC
+    if !bezpecna(c)
+        || vynechat(c)
+        || prepisovany(c)
+        || [DENNIK, PREHLAD, DENNIK_SERVERA, PREHLAD_SERVERA].contains(&c)
+    {
         return Err(format!("cesta {c} sa nenahráva"));
     }
     // zdvojený priečinok krabičky (iné číslo alebo názov než v zozname) sa neprenáša – starší zberač na PC by ho inak
@@ -346,12 +394,23 @@ fn synchronizuj_s<S: Server>(sv: &mut S, koren: &Path, bez_domova: bool) -> Resu
     let preskoc = |c: &str| bez_domova && len_na_pc(c);
     let mut v = Vysledok::default();
     let mut konflikt = std::collections::BTreeSet::new();
-    let text = String::from_utf8(sv.bajty(&ziadost("zoznam"))?).map_err(|_| "zoznam nie je text")?;
+    let text = String::from_utf8(sv.bajty(&ziadost("zoznam").s(POLE_PREPISOVANE, "1"))?)
+        .map_err(|_| "zoznam nie je text")?;
+    // H212: prepisované súbory (tri polia – s odtlačkom) zvlášť; dvojpoľové riadky ako doteraz
+    let prepisovane: BTreeMap<String, (u64, String)> = text
+        .lines()
+        .filter_map(|r| {
+            let mut p = r.split('\t');
+            let (d, c, o) = (p.next()?, p.next()?, p.next()?);
+            Some((c.to_string(), (d.parse().ok()?, o.to_string())))
+        })
+        .filter(|(c, _)| bezpecna(c) && prepisovany(c) && !vynechat(c))
+        .collect();
     let vzdialene: BTreeMap<String, u64> = text
         .lines()
         .filter_map(|r| r.split_once('\t'))
         .filter_map(|(d, c)| Some((c.to_string(), d.parse().ok()?)))
-        .filter(|(c, _)| bezpecna(c) && !preskoc(c))
+        .filter(|(c, _)| bezpecna(c) && !preskoc(c) && !prepisovany(c))
         .collect();
     // zoznam zariadení: zlúčiť oboma smermi (čísla krabičiek ostanú rovnaké)
     if let Some(&d) = vzdialene.get(crate::zoznam::SUBOR) {
@@ -418,6 +477,22 @@ fn synchronizuj_s<S: Server>(sv: &mut S, koren: &Path, bez_domova: bool) -> Resu
                 konflikt.insert(c.clone());
             }
         }
+    }
+    // H212: prepisované súbory – zmenený (iná veľkosť alebo odtlačok) sa stiahne celý vedľa a nahradí miestny
+    for (c, (dv, ov)) in &prepisovane {
+        let miestny = fs::read(cesta_v(koren, c)).ok();
+        if miestny
+            .as_ref()
+            .is_some_and(|d| d.len() as u64 == *dv && hex(&sklenik_korene::aktualizacia::odtlacok(d)) == *ov)
+        {
+            continue;
+        }
+        let docasny = format!("{c}.cast");
+        let _ = fs::remove_file(cesta_v(koren, &docasny));
+        pripoj(koren, &docasny, 0, &[]).map_err(|e| e.to_string())?;
+        v.stiahnute_b += stiahni(sv, koren, c, &docasny, 0, *dv)?;
+        fs::rename(cesta_v(koren, &docasny), cesta_v(koren, c)).map_err(|e| format!("{c}: {e}"))?;
+        v.suborov += 1;
     }
     // PC → server (merania prijaté, kým server nebežal)
     let mut na_server: Vec<(&String, u64)> = miestne
@@ -849,6 +924,70 @@ mod skusky {
         let pred = obsah_stromu(&pc);
         assert_eq!(synchronizuj(&mut sv, &pc).unwrap(), Vysledok::default());
         assert_eq!(obsah_stromu(&pc), pred);
+        let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
+    }
+
+    /// Server bez poľa `prepisovane` v žiadosti o zoznam – ako ho vidí starý zberač na PC (pred H212).
+    struct StaryPc(Miestny);
+    impl Server for StaryPc {
+        fn bajty(&mut self, s: &Sprava) -> Result<Vec<u8>, String> {
+            let mut s = s.clone();
+            s.polia.retain(|(k, _)| k != POLE_PREPISOVANE);
+            self.0.bajty(&s)
+        }
+        fn text(&mut self, s: &Sprava) -> Result<String, String> {
+            self.0.text(s)
+        }
+    }
+
+    /// **H212 – prepisované súbory `_verejne-zoznamy`:** nový PC si ich stiahne, zmenený (aj s rovnakou dĺžkou)
+    /// nahradí celý, bez zmeny nič; PC ich nikdy nenahrá (ani vlastné), server ich nahratím neprijme; starý PC ich
+    /// nevidí (žiadne `.zo-servera`, riadok ani prenos každú minútu).
+    #[test]
+    fn h212_verejne_zoznamy_len_zo_servera_na_pc() {
+        use sklenik_korene::verejne as kv;
+        let (pc, srv) = (docasny("pc-verejne"), docasny("srv-verejne"));
+        let balik = |riadok: &str| {
+            let text = format!(
+                "# Zima – odporúčania ORCHIDEA (výťah 11. 12. 2026, titulov 1, bez id 0)\r\n{riadok}\r\n"
+            );
+            kv::Balik { subory: vec![kv::Subor { meno: "ZIMA".into(), text }] }.do_bajtov()
+        };
+        crate::verejne::prijmi(&srv, &balik("film | tmdb:771 | imdb:tt0099785 | Sám doma | 1990")).unwrap();
+        zapis(&srv, "02 X96 (a)/m.txt", "meranie\n");
+        let c = "_verejne-zoznamy/ZIMA.TXT";
+        assert!(prepisovany(c) && prepisovany("_VEREJNE-ZOZNAMY/x") && !prepisovany("_verejne/x"));
+        assert!(!zoznam(&srv).contains_key(c), "bežný zoznam bez prepisovaných");
+        let zoznam_srv = crate::zoznam::Zoznam::otvor(&srv).unwrap();
+        // starý PC: nevidí ich, každú synchronizáciu nič navyše
+        let mut stary = StaryPc(Miestny { koren: srv.clone(), zoznam: zoznam_srv });
+        let v = synchronizuj(&mut stary, &pc).unwrap();
+        assert!(v.konflikty.is_empty() && !pc.join(c).exists(), "{v:?}");
+        assert_eq!(synchronizuj(&mut stary, &pc).unwrap(), Vysledok::default());
+        let mut sv = stary.0;
+        // nový PC: stiahne
+        let v = synchronizuj(&mut sv, &pc).unwrap();
+        assert_eq!((v.suborov, v.konflikty.len()), (1, 0), "{v:?}");
+        assert_eq!(fs::read(pc.join(c)).unwrap(), fs::read(srv.join(c)).unwrap());
+        assert_eq!(synchronizuj(&mut sv, &pc).unwrap(), Vysledok::default(), "bez zmeny nič");
+        // zmena s rovnakou dĺžkou – PC nahradí celý
+        crate::verejne::prijmi(&srv, &balik("film | tmdb:772 | imdb:tt0099785 | Sám doma | 1990")).unwrap();
+        assert_eq!(fs::metadata(srv.join(c)).unwrap().len(), fs::metadata(pc.join(c)).unwrap().len());
+        let v = synchronizuj(&mut sv, &pc).unwrap();
+        assert_eq!((v.suborov, v.konflikty.len()), (1, 0), "{v:?}");
+        assert_eq!(fs::read(pc.join(c)).unwrap(), fs::read(srv.join(c)).unwrap());
+        // PC zmení svoj (alebo ho zapísal ako zberač bez servera) – nenahrá sa; server ho prepíše svojím
+        zapis(&pc, c, "# iný obsah na PC\r\n");
+        zapis(&pc, "_verejne-zoznamy/LETO.TXT", "# len na PC\r\n");
+        let v = synchronizuj(&mut sv, &pc).unwrap();
+        assert_eq!((v.nahrate_b, v.suborov), (0, 1), "{v:?}");
+        assert!(!srv.join("_verejne-zoznamy/LETO.TXT").exists());
+        assert_eq!(fs::read(pc.join(c)).unwrap(), fs::read(srv.join(c)).unwrap());
+        assert!(pc.join("_verejne-zoznamy/LETO.TXT").exists(), "nič sa nemaže");
+        assert!(obsah_stromu(&pc).iter().all(|(c, _)| !c.ends_with(".cast") && !c.contains(".zo-servera")));
+        let r =
+            nahraj(&srv, &sv.zoznam, &ziadost("nahraj").s("cesta", c).s("od", "0").s_obsahom(b"x".to_vec()));
+        assert!(r.is_err(), "{r:?}");
         let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
     }
 
