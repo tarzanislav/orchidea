@@ -84,9 +84,9 @@ pub const SEKCIE: [Sekcia; 9] = [
         id: "s3",
         nazov: ["Domácí server S3", "Domáci server S3", "Home server S3"],
         popis: [
-            "Adresa domácího serveru S3. Spárování kódem proběhne potom na televizoru.",
-            "Adresa domáceho servera S3. Spárovanie kódom prebehne potom na televízore.",
-            "Address of the home S3 server. Pairing with a code then happens on the TV.",
+            "Adresa domácího serveru S3 (spárování kódem potom na televizoru); verze filmu, seriály a řádky Domova S3.",
+            "Adresa domáceho servera S3 (spárovanie kódom potom na televízore); verzia filmu, seriály a riadky Domova S3.",
+            "Address of the home S3 server (pairing with a code then on the TV); film version, series and S3 Home rows.",
         ],
     },
     Sekcia {
@@ -157,7 +157,7 @@ pub const SEKCIE: [Sekcia; 9] = [
 ];
 
 /// Všetky polia karty Setup v poradí.
-pub const POLIA: [Pole; 24] = [
+pub const POLIA: [Pole; 27] = [
     Pole {
         id: "tmdb",
         sekcia: 0,
@@ -197,6 +197,39 @@ pub const POLIA: [Pole; 24] = [
         na_kartu: true,
         nazov: ["Adresa serveru", "Adresa servera", "Server address"],
         napoveda: ["např. 192.168.1.10:8096", "napr. 192.168.1.10:8096", "e.g. 192.168.1.10:8096"],
+    },
+    // H215 (vlastník 11. 12. 09:10): verzia filmu, seriály, riadky Domova S3 – predvolene inteligentne
+    Pole {
+        id: "s3_verzia",
+        sekcia: 1,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Verze filmu", "Verzia filmu", "Film version"],
+        napoveda: [
+            "inteligentna, fhd, hd nebo 4k",
+            "inteligentna, fhd, hd alebo 4k",
+            "inteligentna, fhd, hd or 4k",
+        ],
+    },
+    Pole {
+        id: "s3_serialy",
+        sekcia: 1,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Seriály", "Seriály", "Series"],
+        napoveda: ["inteligentne nebo vypnute", "inteligentne alebo vypnute", "inteligentne or vypnute"],
+    },
+    Pole {
+        id: "s3_domov_riadky",
+        sekcia: 1,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Řádky Domova S3", "Riadky Domova S3", "S3 Home rows"],
+        napoveda: [
+            "id řádků čárkou, ! = vypnutý",
+            "id riadkov čiarkou, ! = vypnutý",
+            "row ids, comma; ! = off",
+        ],
     },
     Pole {
         id: "iptv_adresa",

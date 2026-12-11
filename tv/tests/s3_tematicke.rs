@@ -259,8 +259,8 @@ fn kl(n: &mut NastaveniaS3, k: Kluc) -> Option<PrikazNastaveni> {
 #[test]
 fn h206_nastavenia_riadok_a_panel() {
     let mut n = NastaveniaS3::nove(StupnicaTv::REFERENCNA, udaje(1));
-    // jazyk zvuku, titulkov, veľkosť titulkov, služba, tematické zoznamy (skupina Server médií)
-    for _ in 0..4 {
+    // jazyk zvuku, titulkov, veľkosť titulkov, verzia filmu, seriály (H215), služba, tematické zoznamy
+    for _ in 0..6 {
         kl(&mut n, Kluc::Dole);
     }
     assert_eq!(n.zameranie(), Some(RiadokNastaveni::Tematicke));
@@ -292,7 +292,7 @@ fn h206_nastavenia_riadok_a_panel() {
     assert_eq!(n.okno(), OknoNastaveni::Ziadne);
     // bez tematických zoznamov (starší hostiteľ) skupina nie je
     let mut bez = NastaveniaS3::nove(StupnicaTv::REFERENCNA, UdajeNastaveni { tematicke: None, ..udaje(1) });
-    for _ in 0..4 {
+    for _ in 0..6 {
         kl(&mut bez, Kluc::Dole);
     }
     assert_eq!(bez.zameranie(), Some(RiadokNastaveni::Adresa));
@@ -349,7 +349,7 @@ fn h206_nastavenia_na_02_bez_posuvania_a_panel_citatelny() {
         }
         // panel otvorený: zameraný posledný zoznam
         let mut n = NastaveniaS3::nove(st, udaje(1));
-        for _ in 0..4 {
+        for _ in 0..6 {
             kl(&mut n, Kluc::Dole);
         }
         assert_eq!(n.zameranie(), Some(RiadokNastaveni::Tematicke));

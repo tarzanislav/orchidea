@@ -1107,6 +1107,7 @@ fn main() {
             prepojena: Some(false),
         }],
         tematicke: None,
+        ..Default::default()
     };
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);

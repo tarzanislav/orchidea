@@ -102,7 +102,8 @@ fn main() {
         ..Default::default()
     };
     let mut n = NastaveniaS3::nove(st02, udaje);
-    for _ in 0..4 {
+    // H215: za veľkosťou titulkov verzia filmu a seriály
+    for _ in 0..6 {
         n.udalost(UdalostNastaveni::Kluc(Kluc::Dole));
     }
     uloz(&n.kresli(&v, 1.0).p, &var, "s3_tematicke_nastavenia.png");

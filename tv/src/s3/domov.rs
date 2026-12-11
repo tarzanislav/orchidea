@@ -106,6 +106,54 @@ pub struct DomovS3 {
     zmien: usize,
     /// **H190 D2:** krátke hlásenie vpravo hore (Pridané do Obľúbených …) do ďalšieho klávesu
     hlasenie: Option<&'static str>,
+    /// **H215 (bod 6):** riadky Domova z Nastavení S3 – poradie (id bloku, zapnutý); prázdne = poradie servera
+    riadky: Vec<(String, bool)>,
+}
+
+/// **H215:** nadpis z katalógu textov pre rady, ktoré zostaví KLÍČ (`orchidea:…`).
+pub fn kluc_radu_domova(id: &str) -> Option<&'static str> {
+    match id {
+        "orchidea:pokracovat" => Some("s3.domov.pokracovat"),
+        "orchidea:dalsi-diel" => Some("s3.domov.dalsi_diel"),
+        "orchidea:chcem-vidiet" => Some("s3.domov.chcem_vidiet"),
+        "orchidea:novo-filmy" => Some("s3.domov.novo_filmy"),
+        "orchidea:novo-serialy" => Some("s3.domov.novo_serialy"),
+        _ => None,
+    }
+}
+
+/// **H215 (bod 6):** indexy blokov domova v poradí z Nastavení S3: najprv uvedené v `volba` (vypnuté preč), potom
+/// bloky, ktoré voľba nepozná (nové riadky servera), v poradí servera. Prázdna voľba = poradie servera.
+pub fn poradie_blokov(bloky: &[Blok], volba: &[(String, bool)]) -> Vec<usize> {
+    let mut v: Vec<usize> = volba
+        .iter()
+        .filter(|(_, zapnuty)| *zapnuty)
+        .filter_map(|(id, _)| bloky.iter().position(|b| &b.id == id))
+        .collect();
+    v.dedup();
+    v.extend((0..bloky.len()).filter(|&i| !volba.iter().any(|(id, _)| *id == bloky[i].id)));
+    v
+}
+
+/// **H215:** riadky Domova S3 pre Nastavenia – rady kariet a bannery domova (`d`) v poradí voľby (aj vypnuté),
+/// nové bloky na konci zapnuté. Nadpis zo servera; prázdny = obrazovka Nastavení ho vezme z katalógu textov
+/// ([`kluc_radu_domova`]), inak id.
+pub fn riadky_domova(d: &Domov, volba: &[(String, bool)]) -> Vec<super::RiadokDomova> {
+    let riadok = |b: &Blok| matches!(b.druh, DruhBloku::Riadok | DruhBloku::Banner);
+    let nadpis = |b: &Blok| b.nazov.clone().filter(|n| !n.trim().is_empty()).unwrap_or_default();
+    let mut v: Vec<super::RiadokDomova> = volba
+        .iter()
+        .filter_map(|(id, zapnuty)| {
+            let b = d.bloky.iter().find(|b| &b.id == id && riadok(b))?;
+            Some(super::RiadokDomova { id: id.clone(), nadpis: nadpis(b), zapnuty: *zapnuty })
+        })
+        .collect();
+    for b in d.bloky.iter().filter(|b| riadok(b)) {
+        if !v.iter().any(|r| r.id == b.id) {
+            v.push(super::RiadokDomova { id: b.id.clone(), nadpis: nadpis(b), zapnuty: true });
+        }
+    }
+    v
 }
 
 /// H57: najviac toľko pripravených obrázkov bannerov (napr. 2 bannery × bez zamerania a zväčšený).
@@ -168,6 +216,7 @@ impl DomovS3 {
             casti: Vec::new(),
             zmien: 0,
             hlasenie: None,
+            riadky: Vec::new(),
         };
         d.rozloz(None);
         d
@@ -228,6 +277,25 @@ impl DomovS3 {
         AkciaS3::Prekresli(self.oblast_hlasenia())
     }
 
+    /// **H215 (bod 6):** riadky Domova z Nastavení S3 (poradie, vypnuté) – pri zmene nové rozloženie, zameranie ostane
+    /// na tej istej položke, ak je. Vracia, či sa obraz zmenil (vtedy prekresliť celý obsah).
+    pub fn nastav_riadky(&mut self, riadky: Vec<(String, bool)>) -> bool {
+        if riadky == self.riadky {
+            return false;
+        }
+        self.riadky = riadky;
+        self.verzia = crate::domov::nova_verzia();
+        self.casti.clear();
+        let predtym = self.zamerana().map(String::from);
+        self.rozloz(predtym);
+        true
+    }
+
+    /// **H215:** riadky tohto domova pre Nastavenia S3 (poradie a vypnuté podľa terajšej voľby).
+    pub fn riadky_nastaveni(&self) -> Vec<super::RiadokDomova> {
+        riadky_domova(&self.domov, &self.riadky)
+    }
+
     /// **H190 D2:** hlásenie na obrazovke (skúšky).
     pub fn hlasenie(&self) -> Option<&'static str> {
         self.hlasenie
@@ -277,14 +345,7 @@ impl DomovS3 {
         let nadpis_radu = |b: &Blok| b.nazov.clone().filter(|n| !n.trim().is_empty());
         // rady, ktoré zostaví KLÍČ, keď sa bloky servera nespárujú (id `orchidea:…` – F 7456956623): nadpis
         // z katalógu textov
-        let kluc_radu = |b: &Blok| match b.id.as_str() {
-            "orchidea:pokracovat" => Some("s3.domov.pokracovat"),
-            "orchidea:dalsi-diel" => Some("s3.domov.dalsi_diel"),
-            "orchidea:chcem-vidiet" => Some("s3.domov.chcem_vidiet"),
-            "orchidea:novo-filmy" => Some("s3.domov.novo_filmy"),
-            "orchidea:novo-serialy" => Some("s3.domov.novo_serialy"),
-            _ => None,
-        };
+        let kluc_radu = |b: &Blok| kluc_radu_domova(&b.id);
         // rad kariet s nadpisom (od servera alebo z katalógu textov)
         let rad_kariet = |nazov: Option<String>,
                           kluc_nazvu: Option<&'static str>,
@@ -326,7 +387,9 @@ impl DomovS3 {
                 posun_x: 0.0,
             }
         };
-        for b in &self.domov.bloky {
+        // H215: riadky v poradí z Nastavení S3, vypnuté preč
+        let poradie = poradie_blokov(&self.domov.bloky, &self.riadky);
+        for b in poradie.iter().map(|&i| &self.domov.bloky[i]) {
             let polozky: Vec<String> = self.domov.polozky_bloku(b).map(|p| p.id.clone()).collect();
             let hore = y;
             match &b.druh {

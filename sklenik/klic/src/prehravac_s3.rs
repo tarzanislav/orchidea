@@ -12,7 +12,8 @@
 //! - **OSD (C, `OsdS3`) na rovine nad videom (A20, `Kms::zobraz_osd`):** klávesy ovládača (`CEC <kód>`,
 //!   `KLAVES <kód>` od hostiteľa) idú do OSD – šípky, OK a Späť; tlačidlá prehrávania (Prehrať, Pauza, Stop,
 //!   pretáčanie) idú rovno do prehrávača. Zmena zvuku alebo titulkov → `S3_ZMENA poloha_ms=… zvuk=… titulky=…`,
-//!   ďalší diel → `S3_DALSI` a koniec. Keď karta rovinu OSD nemá, klávesy ostanú príkazmi bez OSD. Rovina sa
+//!   ďalší diel → `S3_DALSI` a koniec. **H215 (Seriály: Inteligentne):** na konci dielu odpočet 10 s v OSD (Späť,
+//!   Stop zruší, OK = hneď), prúd skončený v závere dielu bez zastavenia → `S3_DALSI` po konci. Keď karta rovinu OSD nemá, klávesy ostanú príkazmi bez OSD. Rovina sa
 //!   vypne hneď, keď OSD zmizne a nie sú titulky (chladný systém).
 //! - **Kreslenie roviny (H84, `RovinaArgb`):** trvalá pamäť roviny, prekreslí sa len zmenený výrez (riadok času,
 //!   panel, titulky) a pozadie OSD (clona a panel) sa len kopíruje; do KMS ide len ten výrez. Bez novej pamäte
@@ -77,7 +78,8 @@ use orchidea_siet::tls::Overovac;
 use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::{
-    OsdS3, PrikazOsd, RovinaArgb, TitulkyS3, UdalostOsd, UdalostTitulkov, VelkostTitulkov, ZonaOsd,
+    OdpocetOsd, OsdS3, PrikazOsd, RovinaArgb, TitulkyS3, UdalostOsd, UdalostTitulkov, VelkostTitulkov,
+    ZonaOsd,
 };
 
 use orchidea_vzhlad::kreslic::Kreslic;
@@ -578,6 +580,8 @@ pub struct FilmS3 {
     /// **H168:** voľba zvukovej stopy priameho prúdu (kontajner vo vlákne obalený `JedenZvuk`) – zmena zvuku v OSD
     /// prepne stopu v prehrávači; HLS: `None` (zvuk dáva plán servera)
     volba_zvuku: Option<Arc<VolbaZvuku>>,
+    /// **H215:** film zastavil používateľ (Stop, Domov, Späť) alebo Ďalší diel – po konci prúdu ďalší diel sám nie
+    zastavene: Cell<bool>,
 }
 
 impl FilmS3 {
@@ -624,6 +628,7 @@ impl FilmS3 {
             kolo: Cell::new(None),
             ohlasena_adresa: Cell::new(false),
             volba_zvuku: (!uloha_hls).then(|| VolbaZvuku::nova(None)),
+            zastavene: Cell::new(false),
         })
     }
 
@@ -690,7 +695,33 @@ impl FilmS3 {
 
     /// Ďalší príkaz pre slučku prehrávača (z OSD alebo kláves bez OSD).
     pub fn prikaz(&self) -> Option<Prikaz> {
-        self.prikazy.borrow_mut().pop_front()
+        let p = self.prikazy.borrow_mut().pop_front();
+        if p == Some(Prikaz::Stop) {
+            self.oznac_zastavenie();
+        }
+        p
+    }
+
+    /// **H215:** film zastavil hostiteľ alebo používateľ (Stop zo vstupu) – po konci ďalší diel sám nie.
+    pub fn oznac_zastavenie(&self) {
+        self.zastavene.set(true);
+        if let Some(s) = self.osd.borrow_mut().as_mut() {
+            s.osd.zrus_odpocet();
+        }
+    }
+
+    /// **H215 (Seriály: Inteligentne):** prúd dielu skončil sám (nikto ho nezastavil, odpočet nezrušený ani hotový)
+    /// v závere dielu – záverečné titulky alebo posledných 30 s ([`HlasenieS3::dalsi_diel`]) – ďalší diel sám
+    /// (riadok `S3_DALSI`). Aj bez OSD (karta bez roviny nad videom).
+    pub fn dalsi_po_konci(&self) -> bool {
+        if !self.uloha.dalsi_diel || !self.uloha.dalsi_automaticky || self.zastavene.get() {
+            return false;
+        }
+        let odpocet = self.osd.borrow().as_ref().and_then(|s| s.osd.odpocet());
+        if matches!(odpocet, Some(OdpocetOsd::Zruseny | OdpocetOsd::Hotovy)) {
+            return false;
+        }
+        self.cas.get().is_some_and(|c| self.hlasenie.borrow().dalsi_diel(c).is_some())
     }
 
     /// Volá slučka prehrávača v každom kole (s počtom posunov): klávesy a OSD hneď, hlásenie najviac 4× za
@@ -1054,6 +1085,10 @@ impl FilmS3 {
                     }
                 }
                 continue;
+            }
+            // H215: Stop a Domov zrušia odpočet ďalšieho dielu (film končí)
+            if matches!(tl, Tlacidlo::Stop | Tlacidlo::Domov) {
+                s.osd.zrus_odpocet();
             }
             match kluc_osd(tl) {
                 Some(k) => udalosti.push(UdalostOsd::Kluc(k)),
@@ -1625,6 +1660,8 @@ pub fn udaje_osd(u: &UlohaS3) -> orchidea_tv::s3::UdajeOsd {
         poloha_ms: u.pokracovat_ms.unwrap_or(0),
         useky: u.useky.clone(),
         dalsi_diel: u.dalsi_diel,
+        // H215: odpočet ďalšieho dielu (Seriály: Inteligentne)
+        dalsi_automaticky: u.dalsi_automaticky,
         zvuk,
         zvuk_vybrany: p.zvuk.iter().position(|s| s.vybrana),
         titulky,

@@ -956,3 +956,45 @@ fn h209_rychle_ok_ok_a_hlasenie() {
     d.udalost(UdalostDetailuS3::Zoznamy { titul: "m2".into(), zoznamy: Some(z) });
     assert_eq!(d.okno(), OknoDetailu::Zoznamy(3), "ten istý zoznam z0");
 }
+
+/// **H215 (vlastník 10. 12. 18:59 – Verzia filmu):** Inteligentná = doterajšie poradie (H168, H194); FHD, HD, 4K =
+/// najprv hrateľné, potom najbližšie zvolenému rozlíšeniu (pri rovnakej vzdialenosti pred 4K nižšie, inak vyššie),
+/// medzi rovnako veľkými poradie Inteligentnej (dabing CZ, SK).
+#[test]
+fn h215_verzia_podla_volby() {
+    use orchidea_tv::s3::{JAZYKY_DABINGU, VolbaVerzie as V, poradie_verzii_volby};
+    let d = lyra_s3::typy::rozober_detail(
+        br#"{"id":"vol1","kind":"movie","title":"Verzie","versions":[
+          {"id":"v4k","resolution_class":"4k","streams":[{"index":0,"kind":"video","codec":"h264",
+            "width":3840,"height":2160}]},
+          {"id":"vfhd","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"h264",
+            "width":1920,"height":1080}]},
+          {"id":"vhd_cz","resolution_class":"720p","streams":[{"index":0,"kind":"video","codec":"h264",
+            "width":1280,"height":720},{"index":1,"kind":"audio","codec":"ac3","channels":6,"language":"cze"}]},
+          {"id":"vsd","resolution_class":"sd","streams":[{"index":0,"kind":"video","codec":"h264",
+            "width":720,"height":576}]}]}"#,
+    )
+    .unwrap();
+    let id = |p: Vec<usize>| p.iter().map(|&i| d.verzie[i].id.clone()).collect::<Vec<_>>();
+    let p = |v: V, s: Option<&lyra_s3::Schopnosti>| id(poradie_verzii_volby(&d, s, &JAZYKY_DABINGU, v));
+    assert_eq!(p(V::Inteligentna, None), id(orchidea_tv::s3::poradie_verzii(&d, None)), "ako doteraz");
+    assert_eq!(p(V::Inteligentna, None)[0], "vhd_cz", "dabing CZ");
+    assert_eq!(p(V::Fhd, None), ["vfhd", "vhd_cz", "v4k", "vsd"], "FHD, potom HD pred 4K");
+    assert_eq!(p(V::Hd, None), ["vhd_cz", "vfhd", "vsd", "v4k"], "HD, potom FHD (vyššie) pred SD");
+    assert_eq!(p(V::Uhd, None), ["v4k", "vfhd", "vhd_cz", "vsd"]);
+    // 4K, ktoré krabička neprehrá – najbližšia hrateľná
+    let h264 = lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8);
+    assert_eq!(p(V::Uhd, Some(&h264))[0], "vfhd");
+    // kódy pre kartu, /api/nastavenia a Zapisovač
+    for v in V::VSETKY {
+        assert_eq!(V::z_kodu(v.kod()), Some(v));
+    }
+    assert_eq!(V::z_kodu(" Inteligentná "), Some(V::Inteligentna));
+    assert_eq!(V::z_kodu("1080p"), Some(V::Fhd));
+    assert_eq!(V::z_kodu("UHD"), Some(V::Uhd));
+    assert_eq!(V::z_kodu("8k"), None);
+    use orchidea_tv::s3::VolbaSerialov as S;
+    assert_eq!(S::z_kodu("Vypnuté"), Some(S::Vypnute));
+    assert_eq!(S::z_kodu("inteligentne"), Some(S::Inteligentne));
+    assert_eq!(S::z_kodu("možno"), None);
+}

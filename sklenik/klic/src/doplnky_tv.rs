@@ -1198,6 +1198,7 @@ impl VlaknoDoplnkov {
             },
             velkost_titulkov: 1,
             inteligentne_titulky: true,
+            dalsi_automaticky: true,
         };
         self.zaznam(format!("doplnky: prúd {} ({})", index + 1, if hls { "HLS" } else { "priamo" }));
         let pozrete = self.pozrete.clone();
@@ -2662,6 +2663,7 @@ mod skusky {
             popis: Default::default(),
             velkost_titulkov: 1,
             inteligentne_titulky: true,
+            dalsi_automaticky: true,
         };
         let v = r.sprava(SpravaVlakna::Uloha { poradie, uloha: Box::new(u.clone()), pozrete: None });
         assert!(matches!(v.krok, KrokDoplnkov::Prehraj(_, None)));
@@ -2946,6 +2948,7 @@ mod skusky {
             popis: Default::default(),
             velkost_titulkov: 1,
             inteligentne_titulky: true,
+            dalsi_automaticky: true,
         };
         let pz = PozreteDoplnku {
             titul: crate::pozrete::Titul::Ciel(Ciel::Film(Identifikatory::imdb("tt0133093"))),

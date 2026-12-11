@@ -206,6 +206,8 @@ const NAJVIAC_RIADKOV: usize = 256;
 /// ```text
 /// S3_ULOHA verzia=1 hls=<0|1> dlzka_ms=<n|-> pokracovat_ms=<n|-> posun_prudu_ms=<n|-> dalsi=<0|1>
 /// S3_VELKOST_TITULKOV <0|1|2>                                                     (nepovinné, predvolené 1)
+/// S3_INTELIGENTNE_TITULKY 0                                       (nepovinné, H193 – bez neho zapnuté)
+/// S3_DALSI_AUTO 0                                                 (nepovinné, H215 – bez neho ďalší diel sám)
 /// S3_USEK druh=<intro|recap|credits|preview|commercial|…> od_ms=<n> do_ms=<n|->      (0 až 64-krát)
 /// S3_NAZOV nazov=<text> podnazov=<text|->                                         (nepovinné, pre OSD)
 /// S3_ZVUK index=<n> jazyk=<text|-> nazov=<text|-> kodek=<text|-> kanaly=<n|-> znaky=<…|->   (0 až 32-krát)
@@ -238,6 +240,9 @@ pub struct UlohaS3 {
     /// **H193:** inteligentný výber titulkov (nastavenia, predvolený) – prehrávač po zmene zvuku hneď prepne titulky
     /// (cudzí zvuk → plné CZ/SK, domáci → len vynútené); `false` = titulky ostávajú, ako ich vlastník zvolil
     pub inteligentne_titulky: bool,
+    /// **H215 (Seriály: Inteligentne – predvolené):** ďalší diel sám po odpočte 10 s na konci dielu (OSD) alebo pri
+    /// konci prúdu v odpočte; `false` = len tlačidlom Ďalší diel
+    pub dalsi_automaticky: bool,
 }
 
 /// Najviac stôp zvuku a titulkov v úlohe; dĺžka textu (znakov).
@@ -649,6 +654,7 @@ impl UlohaS3 {
             popis: PopisUlohy::z_planu(plan),
             velkost_titulkov: 1,
             inteligentne_titulky: true,
+            dalsi_automaticky: true,
         })
     }
 
@@ -667,6 +673,10 @@ impl UlohaS3 {
         // H193: len vypnutý inteligentný výber (chýbajúci riadok = zapnutý, predvolené)
         if !self.inteligentne_titulky {
             writeln!(w, "S3_INTELIGENTNE_TITULKY 0")?;
+        }
+        // H215: len vypnutý automatický ďalší diel (chýbajúci riadok = zapnutý, predvolené)
+        if !self.dalsi_automaticky {
+            writeln!(w, "S3_DALSI_AUTO 0")?;
         }
         for u in &self.useky {
             let druh: String = u.druh.text().chars().filter(|c| c.is_ascii_graphic()).take(32).collect();
@@ -692,6 +702,7 @@ impl UlohaS3 {
             popis: PopisUlohy::default(),
             velkost_titulkov: 1,
             inteligentne_titulky: true,
+            dalsi_automaticky: true,
         };
         let mut hlavicka = false;
         for _ in 0..NAJVIAC_RIADKOV {
@@ -741,6 +752,9 @@ impl UlohaS3 {
                 }
                 "S3_INTELIGENTNE_TITULKY" => {
                     u.inteligentne_titulky = riadok.split_ascii_whitespace().nth(1) != Some("0");
+                }
+                "S3_DALSI_AUTO" => {
+                    u.dalsi_automaticky = riadok.split_ascii_whitespace().nth(1) != Some("0");
                 }
                 "S3_ADRESA" => u.adresa = adresa_z_riadku(riadok).unwrap_or_default().to_string(),
                 s if u.popis.citaj_riadok(s, &p)? => {}
@@ -1283,6 +1297,14 @@ mod skusky {
         let mut v = Vec::new();
         bez.zapis(&mut v).unwrap();
         assert!(!UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap().inteligentne_titulky);
+        // H215: automatický ďalší diel – predvolene zapnutý, vypnutý riadkom S3_DALSI_AUTO 0
+        assert!(precitana.dalsi_automaticky);
+        let mut bez = u.clone();
+        bez.dalsi_automaticky = false;
+        let mut v = Vec::new();
+        bez.zapis(&mut v).unwrap();
+        assert!(String::from_utf8_lossy(&v).contains("S3_DALSI_AUTO 0\n"));
+        assert!(!UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap().dalsi_automaticky);
         assert!(precitana.popis.titulky[1].vybrana && precitana.popis.titulky[1].sdh);
         assert!(!format!("{precitana:?}").contains("Film"), "výpis bez názvu");
         // zmena stopy a ďalší diel – riadky, ktoré číta hostiteľ (R439)

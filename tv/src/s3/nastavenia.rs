@@ -15,6 +15,12 @@
 //! a jednotlivé zoznamy (stav: v menu, mimo obdobia, nie je v Mojich zoznamoch, bez termínov). Obrazovka na 02 ostáva
 //! bez posúvania (jeden riadok a popis, bez nadpisu skupiny).
 //!
+//! **H215 (vlastník 10. 12. 18:59, 11. 12. 09:10 – „nie až príliš komplikované“):** tri riadky, každý predvolene
+//! inteligentný a s jedným riadkom popisu: **Verzia filmu** (OK alebo ◀ ▶ prepína Inteligentná → FHD → HD → 4K, bez
+//! podokna), **Seriály** (Inteligentne = ďalší diel sám po 10 s a pamäť zvuku a titulkov seriálu; Vypnuté = nič
+//! z toho) a **Domov S3** (jediné podokno – riadky Domova zapnúť či vypnúť a zoradiť). Pri najväčšom písme sa
+//! najprv vynechajú ich popisy (02 bez posúvania).
+//!
 //! Pohyb: hore a dole po riadkoch (obrazovka sa posúva, aby bol zameraný riadok celý viditeľný), OK otvorí výber
 //! vpravo (šípky, OK vyberie, Späť zavrie) alebo vykoná akciu; Späť zavrie nastavenia.
 
@@ -68,6 +74,143 @@ impl VelkostTitulkov {
             VelkostTitulkov::Velke => "s3.nastavenia.velke",
         }
     }
+}
+
+/// **H215 (bod 2):** voľba verzie filmu – Inteligentná (predvolená: dabing CZ → SK, potom FHD → HD → nižšia → 4K,
+/// čo krabička prehrá) alebo pevná prednosť rozlíšenia (inak najbližšie).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VolbaVerzie {
+    #[default]
+    Inteligentna,
+    Fhd,
+    Hd,
+    Uhd,
+}
+
+impl VolbaVerzie {
+    pub const VSETKY: [VolbaVerzie; 4] =
+        [VolbaVerzie::Inteligentna, VolbaVerzie::Fhd, VolbaVerzie::Hd, VolbaVerzie::Uhd];
+
+    /// Kód na karte, v `/api/nastavenia` a v Zapisovači (`s3_verzia=`).
+    pub fn kod(self) -> &'static str {
+        match self {
+            VolbaVerzie::Inteligentna => "inteligentna",
+            VolbaVerzie::Fhd => "fhd",
+            VolbaVerzie::Hd => "hd",
+            VolbaVerzie::Uhd => "4k",
+        }
+    }
+
+    /// Voľba z textu (aj bez diakritiky, veľkými písmenami, „1080p“, „UHD“, „smart“); inak `None`.
+    pub fn z_kodu(t: &str) -> Option<VolbaVerzie> {
+        let t: String = t
+            .trim()
+            .to_lowercase()
+            .chars()
+            .map(|c| match c {
+                'á' => 'a',
+                'í' => 'i',
+                'ý' => 'y',
+                c => c,
+            })
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .collect();
+        Some(match t.as_str() {
+            "inteligentna" | "inteligentni" | "inteligentny" | "smart" | "auto" | "automaticky" => {
+                VolbaVerzie::Inteligentna
+            }
+            "fhd" | "fullhd" | "1080" | "1080p" => VolbaVerzie::Fhd,
+            "hd" | "720" | "720p" => VolbaVerzie::Hd,
+            "4k" | "uhd" | "2160" | "2160p" => VolbaVerzie::Uhd,
+            _ => return None,
+        })
+    }
+
+    fn kluc(self) -> &'static str {
+        match self {
+            VolbaVerzie::Inteligentna => "s3.nastavenia.verzia_inteligentna",
+            VolbaVerzie::Fhd => "s3.nastavenia.verzia_fhd",
+            VolbaVerzie::Hd => "s3.nastavenia.verzia_hd",
+            VolbaVerzie::Uhd => "s3.nastavenia.verzia_4k",
+        }
+    }
+
+    /// Ďalšia (◀ predošlá) v kruhu Inteligentná → FHD → HD → 4K.
+    fn dalsia(self, dopredu: bool) -> VolbaVerzie {
+        let i = Self::VSETKY.iter().position(|v| *v == self).unwrap_or(0);
+        let n = Self::VSETKY.len();
+        Self::VSETKY[if dopredu { (i + 1) % n } else { (i + n - 1) % n }]
+    }
+}
+
+/// **H215:** voľba verzie v pamäti procesu TV (detail S3 ukazuje a prehrá verziu podľa nej) – nastaví hostiteľ
+/// pri štarte a po zmene ([`nastav_volbu_verzie`]); bez nastavenia Inteligentná.
+static VOLBA_VERZIE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// **H215:** voľba verzie filmu pre detail S3 (pamäť procesu).
+pub fn nastav_volbu_verzie(v: VolbaVerzie) {
+    let i = VolbaVerzie::VSETKY.iter().position(|x| *x == v).unwrap_or(0) as u8;
+    VOLBA_VERZIE.store(i, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// **H215:** voľba verzie filmu z pamäte procesu (predvolene Inteligentná).
+pub fn volba_verzie() -> VolbaVerzie {
+    let i = usize::from(VOLBA_VERZIE.load(std::sync::atomic::Ordering::Relaxed));
+    VolbaVerzie::VSETKY.get(i).copied().unwrap_or_default()
+}
+
+/// **H215 (body 3 a 5 – jedna voľba):** Seriály – Inteligentne (predvolené: ďalší diel sám po odpočte 10 s na konci
+/// dielu a zvuk a titulky, ktoré používateľ v diele zmenil, aj pre ďalšie diely toho seriálu) alebo Vypnuté.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VolbaSerialov {
+    #[default]
+    Inteligentne,
+    Vypnute,
+}
+
+impl VolbaSerialov {
+    /// Kód na karte, v `/api/nastavenia` a v Zapisovači (`s3_serialy=`).
+    pub fn kod(self) -> &'static str {
+        match self {
+            VolbaSerialov::Inteligentne => "inteligentne",
+            VolbaSerialov::Vypnute => "vypnute",
+        }
+    }
+
+    /// Voľba z textu (aj „áno“/„nie“, „zapnuté“/„vypnuté“, „smart“/„off“); inak `None`.
+    pub fn z_kodu(t: &str) -> Option<VolbaSerialov> {
+        let t: String = t
+            .trim()
+            .to_lowercase()
+            .chars()
+            .map(|c| match c {
+                'á' => 'a',
+                'é' => 'e',
+                'ú' => 'u',
+                'ě' => 'e',
+                c => c,
+            })
+            .collect();
+        Some(match t.as_str() {
+            "inteligentne" | "inteligentni" | "inteligentny" | "smart" | "zapnute" | "zapnuto" | "ano"
+            | "yes" | "on" | "1" => VolbaSerialov::Inteligentne,
+            "vypnute" | "vypnuto" | "nie" | "ne" | "no" | "off" | "0" => VolbaSerialov::Vypnute,
+            _ => return None,
+        })
+    }
+
+    pub fn zapnute(self) -> bool {
+        self == VolbaSerialov::Inteligentne
+    }
+}
+
+/// **H215 (bod 6):** riadok Domova S3 v Nastaveniach – id bloku servera (alebo `orchidea:…`), nadpis a či sa
+/// ukazuje. Poradie vo vektore je poradie na Domove.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RiadokDomova {
+    pub id: String,
+    pub nadpis: String,
+    pub zapnuty: bool,
 }
 
 /// Služba zo servera (`GET /me/integrations`).
@@ -138,6 +281,12 @@ pub struct UdajeNastaveni {
     pub sluzby: Vec<SluzbaNastaveni>,
     /// **H206:** tematické zoznamy (doplní relácia – pravidlá, voľby a Moje zoznamy); `None` = skupina sa neukáže
     pub tematicke: Option<TematickeNastavenia>,
+    /// **H215:** verzia filmu (predvolená Inteligentná)
+    pub verzia: VolbaVerzie,
+    /// **H215:** seriály – ďalší diel sám a pamäť zvuku a titulkov (predvolené Inteligentne)
+    pub serialy: VolbaSerialov,
+    /// **H215:** riadky Domova S3 v poradí; `None` = riadok Domov S3 sa neukáže (domov servera ešte nie je)
+    pub domov: Option<Vec<RiadokDomova>>,
 }
 
 /// Príkaz pre hostiteľa.
@@ -157,6 +306,12 @@ pub enum PrikazNastaveni {
         index: usize,
         zapnut: bool,
     },
+    /// **H215:** verzia filmu
+    VerziaFilmu(VolbaVerzie),
+    /// **H215:** seriály – Inteligentne alebo Vypnuté
+    Serialy(VolbaSerialov),
+    /// **H215:** riadky Domova S3 – celé poradie (id, zapnutý)
+    RiadkyDomova(Vec<(String, bool)>),
     /// otvoriť prepojenie služby `id` kódom
     Prepoj(String),
     /// otvoriť zadanie adresy servera
@@ -188,6 +343,12 @@ pub enum RiadokNastaveni {
     VelkostTitulkov,
     /// **H206:** tematické zoznamy (OK = panel volieb)
     Tematicke,
+    /// **H215:** verzia filmu (OK, ◀ ▶ prepína)
+    VerziaFilmu,
+    /// **H215:** seriály (OK, ◀ ▶ prepína)
+    Serialy,
+    /// **H215:** riadky Domova S3 (OK = podokno)
+    DomovS3,
     Sluzba(usize),
     Adresa,
     Odhlasit,
@@ -212,6 +373,11 @@ pub enum OknoNastaveni {
     Odhlasenie(bool),
     /// **H206:** panel tematických zoznamov; zameraná položka (0 = blok v menu, 1 … = zoznamy)
     Tematicke(usize),
+    /// **H215:** podokno riadkov Domova S3: zameraný riadok a či sa práve presúva (▲ ▼ ho posúvajú)
+    Domov {
+        zam: usize,
+        presun: bool,
+    },
 }
 
 /// Obrazovka nastavení.
@@ -274,6 +440,11 @@ impl NastaveniaS3 {
             p.push(Prvok::Popis("s3.nastavenia.inteligentny_popis"));
         }
         p.push(Prvok::Riadok(RiadokNastaveni::VelkostTitulkov));
+        // H215: verzia filmu a seriály – riadok s jedným riadkom popisu (podľa hodnoty)
+        p.push(Prvok::Riadok(RiadokNastaveni::VerziaFilmu));
+        p.push(Prvok::Popis(self.popis_verzie()));
+        p.push(Prvok::Riadok(RiadokNastaveni::Serialy));
+        p.push(Prvok::Popis(self.popis_serialov()));
         // H194 (vlastník 10. 12. 18:55): len služby, ktoré sa dajú prepojiť z televízora (prepojenie účtu kódom –
         // `account_link`) so stavom; ostatné rozšírenia servera sa nastavujú na webe servera – namiesto nich jeden
         // malý riadok
@@ -288,6 +459,11 @@ impl NastaveniaS3 {
             }
         }
         p.push(Prvok::Nadpis("s3.domov.nadpis"));
+        // H215: riadky Domova S3 (podokno) – keď relácia pozná domov servera
+        if self.udaje.domov.is_some() {
+            p.push(Prvok::Riadok(RiadokNastaveni::DomovS3));
+            p.push(Prvok::Popis("s3.nastavenia.domov_popis"));
+        }
         // H206: tematické zoznamy – jeden riadok s popisom v skupine Server médií (bez vlastného nadpisu – 02 bez
         // posúvania aj pri najväčšom písme); voľby v paneli vpravo
         if self.udaje.tematicke.is_some() {
@@ -298,11 +474,22 @@ impl NastaveniaS3 {
         p.push(Prvok::Riadok(RiadokNastaveni::Odhlasit));
         self.prvky = p;
         // H206 (kontrola H210 D3): 02 bez posúvania aj pri najväčšom písme – keď sa zoznam nezmestí, postupne bez popisu
-        // tematických zoznamov, bez riadka „ďalšie služby na webe“ a bez nadpisu skupiny Server médií
+        // tematických zoznamov, bez riadka „ďalšie služby na webe“ a bez nadpisu skupiny Server médií (H215: najprv bez
+        // popisov nových riadkov, nakoniec bez popisu inteligentného výberu a nadpisov skupín)
+        // H215: najprv popisy nových riadkov (Domov S3, Seriály, Verzia filmu)
         for zbytocny in [
-            Prvok::Popis("s3.tematicke.popis"),
+            Prvok::Popis("s3.nastavenia.domov_popis"),
+            Prvok::Popis(self.popis_serialov()),
+            Prvok::Popis(self.popis_verzie()),
+            // H215: s novými riadkami pri väčšom písme skôr poznámka o službách na webe a nadpis Server médií ako popis
+            // tematických zoznamov (skúška H206 – popis tematických zoznamov ostáva okrem najväčšieho písma)
             Prvok::Nadpis("s3.nastavenia.dalsie_na_webe"),
             Prvok::Nadpis("s3.domov.nadpis"),
+            Prvok::Popis("s3.tematicke.popis"),
+            // H215: pri najväčšom písme s tromi novými riadkami ešte popis inteligentného výberu a nadpisy skupín
+            Prvok::Popis("s3.nastavenia.inteligentny_popis"),
+            Prvok::Nadpis("s3.nastavenia.sluzby"),
+            Prvok::Nadpis("s3.nastavenia.prehravanie"),
         ] {
             // spodok zoznamu ako pri posune (okraj obrazovky − 8 bodov) – z plochy výberu, ktorá má ten istý okraj
             let o = self.oblast_vyberu();
@@ -317,6 +504,28 @@ impl NastaveniaS3 {
             .or_else(|| self.prvky.iter().position(|x| matches!(x, Prvok::Riadok(_))))
             .unwrap_or(0);
         self.posun();
+    }
+
+    /// **H215:** popis verzie filmu podľa voľby (jeden riadok malým písmom).
+    fn popis_verzie(&self) -> &'static str {
+        match self.udaje.verzia {
+            VolbaVerzie::Inteligentna => "s3.nastavenia.verzia_popis",
+            _ => "s3.nastavenia.verzia_popis_pevna",
+        }
+    }
+
+    /// **H215:** popis seriálov podľa voľby.
+    fn popis_serialov(&self) -> &'static str {
+        match self.udaje.serialy {
+            VolbaSerialov::Inteligentne => "s3.nastavenia.serialy_popis",
+            VolbaSerialov::Vypnute => "s3.nastavenia.serialy_popis_vypnute",
+        }
+    }
+
+    /// **H215:** riadky Domova S3 ako príkaz (celé poradie).
+    fn prikaz_domova(&self) -> Option<PrikazNastaveni> {
+        let d = self.udaje.domov.as_ref()?;
+        Some(PrikazNastaveni::RiadkyDomova(d.iter().map(|r| (r.id.clone(), r.zapnuty)).collect()))
     }
 
     // ------------------------------------------------------------------------------------------ rozloženie
@@ -454,6 +663,26 @@ impl NastaveniaS3 {
                     texty::text(j, "s3.tematicke.vypnute").to_string()
                 })
             }
+            RiadokNastaveni::VerziaFilmu => Some(texty::text(j, self.udaje.verzia.kluc()).to_string()),
+            RiadokNastaveni::Serialy => Some(
+                texty::text(
+                    j,
+                    match self.udaje.serialy {
+                        VolbaSerialov::Inteligentne => "s3.nastavenia.serialy_inteligentne",
+                        VolbaSerialov::Vypnute => "s3.nastavenia.serialy_vypnute",
+                    },
+                )
+                .to_string(),
+            ),
+            RiadokNastaveni::DomovS3 => {
+                let d = self.udaje.domov.as_ref()?;
+                let zap = d.iter().filter(|r| r.zapnuty).count();
+                Some(texty::text_s(
+                    j,
+                    "s3.nastavenia.domov_hodnota",
+                    &[("zap", &zap.to_string()), ("vsetky", &d.len().to_string())],
+                ))
+            }
             RiadokNastaveni::Sluzba(i) => {
                 let s = &self.udaje.sluzby[i];
                 Some(
@@ -515,6 +744,15 @@ impl NastaveniaS3 {
                         None => OknoNastaveni::Ziadne,
                     };
                 }
+                // H215: podokno Domova S3 ostane, kým sú riadky (zameranie v rozsahu)
+                if let OknoNastaveni::Domov { zam, presun } = self.okno {
+                    self.okno = match &self.udaje.domov {
+                        Some(d) if !d.is_empty() => {
+                            OknoNastaveni::Domov { zam: zam.min(d.len() - 1), presun }
+                        }
+                        _ => OknoNastaveni::Ziadne,
+                    };
+                }
                 self.zostav(predtym);
                 OdozvaNastaveni { prikaz: None, prekresli: Self::cela() }
             }
@@ -526,6 +764,7 @@ impl NastaveniaS3 {
         let nic = OdozvaNastaveni::default();
         match self.okno {
             OknoNastaveni::Tematicke(i) => self.kluc_tematickych(k, i),
+            OknoNastaveni::Domov { zam, presun } => self.kluc_domova(k, zam, presun),
             OknoNastaveni::Vyber(r, i) => {
                 let n = self.moznosti(Jazyk::Sk, r).0.len();
                 match k {
@@ -605,6 +844,31 @@ impl NastaveniaS3 {
                         }
                         self.posun();
                     }
+                    // H215: verzia filmu a seriály – OK a ◀ ▶ prepínajú hodnotu priamo (bez podokna); ▶ na Domov S3
+                    // otvorí podokno ako OK
+                    Kluc::Ok | Kluc::Vlavo | Kluc::Vpravo
+                        if matches!(
+                            self.zameranie(),
+                            Some(RiadokNastaveni::VerziaFilmu | RiadokNastaveni::Serialy)
+                        ) =>
+                    {
+                        let prikaz = if self.zameranie() == Some(RiadokNastaveni::VerziaFilmu) {
+                            self.udaje.verzia = self.udaje.verzia.dalsia(k != Kluc::Vlavo);
+                            PrikazNastaveni::VerziaFilmu(self.udaje.verzia)
+                        } else {
+                            self.udaje.serialy = match self.udaje.serialy {
+                                VolbaSerialov::Inteligentne => VolbaSerialov::Vypnute,
+                                VolbaSerialov::Vypnute => VolbaSerialov::Inteligentne,
+                            };
+                            PrikazNastaveni::Serialy(self.udaje.serialy)
+                        };
+                        // popis pod riadkom sa mení s hodnotou
+                        self.zostav(self.zameranie());
+                        return OdozvaNastaveni { prikaz: Some(prikaz), prekresli: Self::cela() };
+                    }
+                    Kluc::Vpravo if self.zameranie() == Some(RiadokNastaveni::DomovS3) => {
+                        return self.kluc(Kluc::Ok);
+                    }
                     Kluc::Ok => {
                         let Some(r) = self.zameranie() else { return nic };
                         if !self.aktivny(r) {
@@ -625,6 +889,14 @@ impl NastaveniaS3 {
                             // H206: panel tematických zoznamov vpravo (prvá položka – blok v menu)
                             RiadokNastaveni::Tematicke => {
                                 self.okno = OknoNastaveni::Tematicke(0);
+                                OdozvaNastaveni { prikaz: None, prekresli: Self::cela() }
+                            }
+                            // H215: podokno riadkov Domova S3 (prvý riadok)
+                            RiadokNastaveni::DomovS3 => {
+                                if self.udaje.domov.as_ref().is_none_or(Vec::is_empty) {
+                                    return nic;
+                                }
+                                self.okno = OknoNastaveni::Domov { zam: 0, presun: false };
                                 OdozvaNastaveni { prikaz: None, prekresli: Self::cela() }
                             }
                             _ => {
@@ -711,7 +983,9 @@ impl NastaveniaS3 {
                     let zamerany = i == self.zamerany && self.okno == OknoNastaveni::Ziadne;
                     let vybrany = matches!(self.okno, OknoNastaveni::Vyber(x, _) if x == *rd)
                         || (*rd == RiadokNastaveni::Tematicke
-                            && matches!(self.okno, OknoNastaveni::Tematicke(_)));
+                            && matches!(self.okno, OknoNastaveni::Tematicke(_)))
+                        || (*rd == RiadokNastaveni::DomovS3
+                            && matches!(self.okno, OknoNastaveni::Domov { .. }));
                     let fill = if zamerany {
                         zmiesaj(t.plocha_vyssia, t.akcent, 70)
                     } else if vybrany {
@@ -732,6 +1006,9 @@ impl NastaveniaS3 {
                         }
                         RiadokNastaveni::Sluzba(s) => self.udaje.sluzby[*s].nazov.clone(),
                         RiadokNastaveni::Tematicke => texty::text(j, "s3.tematicke.nadpis").to_string(),
+                        RiadokNastaveni::VerziaFilmu => texty::text(j, "s3.nastavenia.verzia").to_string(),
+                        RiadokNastaveni::Serialy => texty::text(j, "s3.nastavenia.serialy").to_string(),
+                        RiadokNastaveni::DomovS3 => texty::text(j, "s3.nastavenia.domov").to_string(),
                         RiadokNastaveni::Adresa => texty::text(j, "s3.nastavenia.adresa").to_string(),
                         RiadokNastaveni::Odhlasit => texty::text(j, "s3.nastavenia.odhlasit").to_string(),
                     };
@@ -773,6 +1050,7 @@ impl NastaveniaS3 {
             OknoNastaveni::Vyber(rd, zam) => self.kresli_vyber(&mut k, v, rd, zam),
             OknoNastaveni::Odhlasenie(ano) => self.kresli_odhlasenie(&mut k, v, ano),
             OknoNastaveni::Tematicke(zam) => self.kresli_tematicke(&mut k, v, zam),
+            OknoNastaveni::Domov { zam, presun } => self.kresli_domov(&mut k, v, zam, presun),
             OknoNastaveni::Ziadne => {}
         }
         k
@@ -943,6 +1221,128 @@ impl NastaveniaS3 {
                 k.text_vpravo(s, rx + rw - p / 2.0, zaklad, st.popis, f);
             }
             if i == zam {
+                prvky_tv::zameranie(k, t, rx, ry, rw, rv, r(12.0));
+            }
+        }
+        let mut z = y + p + pocet as f32 * rh + r(12.0) + HORE * st.popis.velkost;
+        for riadok in pomoc {
+            k.text(riadok, x + p, z, st.popis, t.text_druhy);
+            z += prvky_tv::rozstup_riadkov(st.popis);
+        }
+    }
+
+    /// **H215:** klávesy v podokne riadkov Domova S3: ▲ ▼ po riadkoch, OK zapne či vypne (posledný zapnutý ostáva),
+    /// ▶ riadok vezme – ▲ ▼ ho presúvajú, OK (◀ ▶, Späť) pustí; Späť alebo ◀ podokno zavrie. Zmena = celé poradie
+    /// hostiteľovi (pri presune až po pustení).
+    fn kluc_domova(&mut self, k: Kluc, zam: usize, presun: bool) -> OdozvaNastaveni {
+        let Some(d) = self.udaje.domov.as_mut().filter(|d| !d.is_empty()) else {
+            self.okno = OknoNastaveni::Ziadne;
+            return OdozvaNastaveni { prikaz: None, prekresli: Self::cela() };
+        };
+        let n = d.len();
+        let zam = zam.min(n - 1);
+        let mut prikaz = None;
+        match (k, presun) {
+            (Kluc::Hore, _) if zam > 0 => {
+                if presun {
+                    d.swap(zam, zam - 1);
+                }
+                self.okno = OknoNastaveni::Domov { zam: zam - 1, presun };
+            }
+            (Kluc::Dole, _) if zam + 1 < n => {
+                if presun {
+                    d.swap(zam, zam + 1);
+                }
+                self.okno = OknoNastaveni::Domov { zam: zam + 1, presun };
+            }
+            (Kluc::Ok | Kluc::Vlavo | Kluc::Vpravo | Kluc::Spat, true) => {
+                self.okno = OknoNastaveni::Domov { zam, presun: false };
+                prikaz = self.prikaz_domova();
+            }
+            (Kluc::Ok, false) => {
+                // aspoň jeden riadok ostáva zapnutý (Domov S3 nebude prázdny)
+                if d[zam].zapnuty && d.iter().filter(|r| r.zapnuty).count() <= 1 {
+                    return OdozvaNastaveni::default();
+                }
+                d[zam].zapnuty = !d[zam].zapnuty;
+                prikaz = self.prikaz_domova();
+            }
+            (Kluc::Vpravo, false) if n > 1 => self.okno = OknoNastaveni::Domov { zam, presun: true },
+            (Kluc::Spat | Kluc::Vlavo, false) => self.okno = OknoNastaveni::Ziadne,
+            _ => return OdozvaNastaveni::default(),
+        }
+        // riadok vľavo (počet zapnutých) aj podokno – celá obrazovka
+        OdozvaNastaveni { prikaz, prekresli: Self::cela() }
+    }
+
+    /// **H215:** podokno riadkov Domova S3 vpravo: zaškrtávacie políčka v poradí Domova, presúvaný riadok so
+    /// značkou presunu, dole nápoveda (OK, ▶).
+    fn kresli_domov(&self, k: &mut Kreslic, v: &Vzhlad, zam: usize, presun: bool) {
+        let Some(d) = &self.udaje.domov else { return };
+        if d.is_empty() {
+            return;
+        }
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let o = self.oblast_vyberu();
+        let (x, y0, w, h) = (o.x + 8.0, o.y + 8.0, o.w - 16.0, o.h - 16.0);
+        let p = r(24.0);
+        let rh = (HORE - DOLE) * st.text.velkost + r(24.0);
+        let pomoc = prvky_tv::zalom(k, texty::text(j, "s3.nastavenia.domov_napoveda"), w - 2.0 * p, st.popis);
+        let pomoc = &pomoc[..pomoc.len().min(2)];
+        let vyska_pomoci = pomoc.len() as f32 * prvky_tv::rozstup_riadkov(st.popis) + r(12.0);
+        let n = d.len();
+        let vidno = (((h - 2.0 * p - vyska_pomoci) / rh).floor() as usize).max(1);
+        let pocet = n.min(vidno);
+        let od = zam.saturating_sub(pocet - 1).min(n - pocet);
+        let vyska = pocet as f32 * rh + 2.0 * p + vyska_pomoci;
+        let y = y0 + (h - vyska).max(0.0) / 2.0;
+        k.obdlznik(x, y, w, vyska, R_VELKE, t.okolie);
+        k.ram_dnu(x, y, w, vyska, R_VELKE, 2.0, t.okraj_silny);
+        for (i, riadok) in d.iter().enumerate().skip(od).take(pocet) {
+            let ry = y + p + (i - od) as f32 * rh;
+            let (rx, rw, rv) = (x + p / 2.0, w - p, rh - r(6.0));
+            let zamerany = i == zam;
+            if zamerany {
+                // presúvaný riadok plným akcentom
+                let f = if presun { t.akcent } else { zmiesaj(t.plocha_vyssia, t.akcent, 70) };
+                k.obdlznik(rx, ry, rw, rv, r(12.0), f);
+            }
+            let farba = if zamerany && presun { t.plocha } else { t.text };
+            let rk = (st.text.velkost * 0.5).round();
+            let (x0, yk) = (rx + p / 2.0, ry + rv / 2.0 - rk);
+            if riadok.zapnuty {
+                k.obdlznik(x0, yk, 2.0 * rk, 2.0 * rk, r(6.0), farba);
+                let pod = if zamerany && presun { t.akcent } else { t.plocha };
+                // fajka aspoň vo veľkosti popisu (hustá stupnica – menšiu by nebolo vidno)
+                let f = (rk * 1.5).max(st.popis.velkost).min(2.0 * rk);
+                k.ikona(Ikona::Fajka, x0 + rk - f / 2.0, yk + rk - f / 2.0, f, pod);
+            } else {
+                let hr = r(4.0).max(3.0);
+                k.ram(x0 + hr / 2.0, yk + hr / 2.0, 2.0 * rk - hr, 2.0 * rk - hr, r(6.0), hr, farba);
+            }
+            let tx = x0 + 2.0 * rk + r(16.0);
+            // značka presunu vpravo (zoznam – „chytený“ riadok)
+            let w_znacky = if zamerany && presun { 2.0 * rk + r(16.0) } else { 0.0 };
+            if w_znacky > 0.0 {
+                k.ikona(Ikona::Zoznam, rx + rw - p / 2.0 - 2.0 * rk, yk, 2.0 * rk, farba);
+            }
+            let zaklad = zakladna_v_strede(ry, rv, st.text);
+            // nadpis zo servera, inak z katalógu textov (rady KLÍČA), inak id
+            let nadpis = if riadok.nadpis.trim().is_empty() {
+                super::domov::kluc_radu_domova(&riadok.id)
+                    .map_or_else(|| riadok.id.clone(), |kl| texty::text(j, kl).to_string())
+            } else {
+                riadok.nadpis.clone()
+            };
+            k.text(
+                &skrat(k, &nadpis, rx + rw - p / 2.0 - w_znacky - tx, st.text),
+                tx,
+                zaklad,
+                st.text,
+                farba,
+            );
+            if zamerany {
                 prvky_tv::zameranie(k, t, rx, ry, rw, rv, r(12.0));
             }
         }
