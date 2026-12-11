@@ -2204,10 +2204,6 @@ pub enum PrikazS3 {
     NahodneVopred(Box<orchidea_tv::s3::FiltreNahodneho>),
     /// **H172 (bod 7):** nový vlastný zoznam na serveri S3 s týmto menom; potom Moje zoznamy znova
     NovyZoznam(String),
-    /// **H206:** voľby tematických zoznamov z karty a kraj z počasia → [`SpravaS3::TematickeVolby`]
-    TematickeVolby,
-    /// **H206:** uložiť voľby tematických zoznamov na kartu (Nastavenia S3)
-    UlozTematicke(orchidea_tv::s3::tematicke::VolbyTematickych),
     /// **H172b:** šablóny filtrov (Moje filtre) konta z karty → [`SpravaS3::Sablony`]
     Sablony,
     /// **H172b, H200 (nález H204 D1):** zmena šablón konta (pridať, premenovať, zmazať) na šablónach z karty →
@@ -2227,6 +2223,10 @@ pub enum PrikazS3 {
     UlozKniznicu(String),
     /// tituly zoznamu služby sledovania ako strana knižnice (žiadosť obrazovky = žeton) → `SpravaS3::TitulyZoznamu`
     PolozkyZoznamu { zoznam: String, filter: Box<lyra_s3::FilterPoloziek> },
+    /// **H206:** voľby tematických zoznamov z karty a kraj z počasia → [`SpravaS3::TematickeVolby`]
+    TematickeVolby,
+    /// **H206:** uložiť voľby tematických zoznamov na kartu (Nastavenia S3)
+    UlozTematicke(orchidea_tv::s3::tematicke::VolbyTematickych),
     /// R437: riadok výstupu prehrávača (`S3_PRIEBEH`, `S3_NOVA_ADRESA`) – len čísla
     Prehravac(String),
     /// R437: prehrávač skončil (koniec relácie HLS)
