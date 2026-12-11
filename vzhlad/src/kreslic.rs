@@ -559,16 +559,12 @@ impl Kreslic {
                 }
                 continue;
             }
-            for px in xa..xb {
-                if px == rl {
-                    if let Some(a) = krytie(rl as f32 + 0.5, by) {
-                        zmiesaj_usek(&mut riadok[rl as usize..rp as usize], 0x000000, a);
-                    }
-                    continue;
-                }
-                if px > rl && px < rp {
-                    continue;
-                }
+            if rl < rp
+                && let Some(a) = krytie(rl as f32 + 0.5, by)
+            {
+                zmiesaj_usek(&mut riadok[rl as usize..rp as usize], 0x000000, a);
+            }
+            for px in (xa..rl).chain(rp..xb) {
                 if let Some(a) = krytie(px as f32 + 0.5, by) {
                     let i = px as usize;
                     riadok[i] = zmiesaj(riadok[i], 0x000000, a);
