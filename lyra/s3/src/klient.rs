@@ -1344,6 +1344,16 @@ impl Klient {
         Ok(s)
     }
 
+    /// **H214:** strana knižnice a ku každej položke jej externé označenia zo súhrnu (TMDB, IMDb – ak ich server
+    /// v zozname dáva) a polia s označeniami (len mená kľúčov a počty) – párovanie verejných zoznamov.
+    pub fn polozky_s_oznaceniami(
+        &mut self,
+        f: &FilterPoloziek,
+    ) -> Result<(StranaPoloziek, Vec<crate::typy::Oznacenia>, crate::typy::PoliaOznaceni), Chyba> {
+        let b = self.telo(&ziadosti::polozky(f))?;
+        crate::typy::rozober_stranu_s_oznaceniami(&b)
+    }
+
     /// Detail položky (verzie súboru, prúdy, obsadenie).
     pub fn polozka(&mut self, id: &str) -> Result<DetailPolozky, Chyba> {
         neprazdne(id)?;

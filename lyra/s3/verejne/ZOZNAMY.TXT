@@ -1,0 +1,23 @@
+# Verejné tematické zoznamy ORCHIDEA – odporúčania pre všetky krabičky (H214, vlastník 11. 12. 2026).
+# Prichádzajú s aktualizáciou systému; každá krabička ich spojí so svojou knižnicou servera S3 (TMDB, IMDb,
+# nakoniec názov a rok) a v ľavom menu S3 ukáže len zoznamy, ktorých obdobie práve platí a ktoré majú aspoň
+# jeden titul v jej knižnici. Obsah zverejňuje vlákno A so súhlasom vlastníka (z výťahu 02 – H212).
+#
+# Riadok: meno | nadpis | obdobie | skryty
+#   meno    = meno súboru <MENO>.TXT v tomto priečinku (A–Z, 0–9, „-“); súbor treba zabudovať aj do KLÍČa
+#             (sklenik/klic/src/s3_tematicke.rs – VEREJNE_SUBORY)
+#   nadpis  = nadpis v ľavom menu S3 (tučne), najviac 40 znakov
+#   obdobie = ako v kalendári: 11.2.–16.2., advent–8.1., 1.12.–jar-1, velka_noc-7–velka_noc+1, jesen–30.11.,
+#             jarne_prazdniny (spoločný rozsah SK a CZ – tv/src/s3/tematicke.rs JARNE_PRAZDNINY)
+#   skryty  = ano (zoznam zmizne zo všetkých krabičiek) alebo nie
+VIANOCE-CZ-SK | Vianoce CZ/SK | advent–8.1. | nie
+VIANOCE | Vianoce | advent–8.1. | nie
+VALENTINE | Valentín | 11.2.–16.2. | nie
+JARNE-PRAZDNINY | Jarné prázdniny | jarne_prazdniny | nie
+MDZ | MDŽ | 6.3.–9.3. | nie
+EASTER | Veľká noc | velka_noc-7–velka_noc+1 | nie
+SNP | SNP | 27.8.–30.8. | nie
+ZIMA | Zima | 1.12.–jar-1 | nie
+JAR | Jar | jar–leto-1 | nie
+LETO | Leto | leto–jesen-1 | nie
+JESEN | Jeseň | jesen–30.11. | nie

@@ -225,7 +225,7 @@ fn tematicke() -> TematickeNastavenia {
             r("Valentín", true, StavPravidla::BezZoznamu),
             r("Jarné prázdniny", true, StavPravidla::BezTerminov),
             r("MDŽ", false, StavPravidla::BezZoznamu),
-            r("Veľká noc", true, StavPravidla::BezZoznamu),
+            r("Veľká noc", true, StavPravidla::Hlada),
             r("SNP", true, StavPravidla::BezZoznamu),
             r("Zima", true, StavPravidla::Teraz),
             r("Jar", true, StavPravidla::MimoObdobia),

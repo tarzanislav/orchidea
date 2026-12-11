@@ -632,6 +632,23 @@ pub fn rozober_stranu(telo: &[u8]) -> Result<StranaPoloziek, Chyba> {
     })
 }
 
+/// **H214:** ako [`rozober_stranu`] a ku každej položke (v rovnakom poradí) jej externé označenia zo súhrnu
+/// ([`rozober_oznacenia`]) a polia s označeniami, ktoré server poslal – párovanie verejných zoznamov s knižnicou.
+pub fn rozober_stranu_s_oznaceniami(
+    telo: &[u8],
+) -> Result<(StranaPoloziek, Vec<Oznacenia>, PoliaOznaceni), Chyba> {
+    let j = rozober_json(telo)?;
+    let (mut polozky, mut oznacenia, mut polia) = (Vec::new(), Vec::new(), PoliaOznaceni::default());
+    for x in pole(&j, "items") {
+        let Some(p) = rozober_suhrn(x) else { continue };
+        let o = rozober_oznacenia(x);
+        polia.pridaj(x, &o);
+        oznacenia.push(o);
+        polozky.push(p);
+    }
+    Ok((StranaPoloziek { polozky, dalsi_kurzor: text(&j, "next_cursor") }, oznacenia, polia))
+}
+
 /// Rozloží `GET /items/{id}/children` (sezóny seriálu, diely sezóny vrátane chýbajúcich) – holé pole súhrnov.
 pub fn rozober_deti(telo: &[u8]) -> Result<Vec<SuhrnPolozky>, Chyba> {
     match rozober_json(telo)? {
@@ -2936,5 +2953,22 @@ mod skusky {
         assert_eq!((s.id.as_str(), s.druh.clone(), o.tmdb), ("s1", DruhPolozky::Serial, Some(1399)));
         assert!(p.popis().starts_with("položiek 1: external_ids 1, imdb_id 1, tmdb_id 1"), "{}", p.popis());
         assert!(rozober_oznacenia_detailu(br#"{"title":"bez id"}"#).is_err());
+    }
+
+    /// **H214:** strana knižnice s označeniami – rovnaká strana ako bez nich, označenia v poradí položiek.
+    #[test]
+    fn h214_strana_s_oznaceniami() {
+        let t = br#"{"items":[
+            {"id":"m1","kind":"movie","title":"Film","year":1990,"tmdb_id":771,"imdb_id":"tt0099785"},
+            {"kind":"movie"},
+            {"id":"s1","kind":"series","title":"Serial","year":2011}],"next_cursor":"c2"}"#;
+        let (s, o, p) = rozober_stranu_s_oznaceniami(t).unwrap();
+        assert_eq!(s, rozober_stranu(t).unwrap());
+        assert_eq!((s.polozky.len(), s.dalsi_kurzor.as_deref()), (2, Some("c2")));
+        assert_eq!(
+            (o.len(), o[0].tmdb, o[0].imdb.as_deref(), o[1].ziadne()),
+            (2, Some(771), Some("tt0099785"), true)
+        );
+        assert_eq!((p.poloziek, p.s_tmdb, p.s_imdb), (2, 1, 1));
     }
 }
