@@ -56,6 +56,11 @@ fn pravidla_zberaca() -> (u64, tz::Pravidla) {
     (z.0, tz::Pravidla::z_suboru(z.1.as_deref()))
 }
 
+/// **H212:** pravidlá tematických zoznamov pre výťah verejných zoznamov (súbor zo zberača, inak zabudované).
+pub fn pravidla_pre_vytah() -> tz::Pravidla {
+    pravidla_zberaca().1
+}
+
 fn generacia_zberaca() -> u64 {
     zamkni(&ZBERAC).0
 }

@@ -197,6 +197,9 @@ static DALSIA_OTAZKA: Mutex<Option<Instant>> = Mutex::new(None);
 /// H206: čas ďalšej otázky na pravidlá tematických zoznamov a posledný riadok záznamu.
 static DALSIA_TEMATICKYCH: Mutex<Option<Instant>> = Mutex::new(None);
 static POSLEDNY_RIADOK_TEMATICKYCH: Mutex<String> = Mutex::new(String::new());
+/// H212: čas ďalšieho odoslania balíka verejných zoznamov a posledný riadok záznamu.
+static DALSIE_VEREJNE: Mutex<Option<Instant>> = Mutex::new(None);
+static POSLEDNY_RIADOK_VEREJNYCH: Mutex<String> = Mutex::new(String::new());
 static OTAZKA_BEZI: AtomicBool = AtomicBool::new(false);
 static NOVY_BALIK: AtomicBool = AtomicBool::new(false);
 static POSLEDNY_RIADOK: Mutex<String> = Mutex::new(String::new());
@@ -208,7 +211,10 @@ pub fn po_odpovedi_zberaca() {
     let je_cas = |m: &Mutex<Option<Instant>>| !m.lock().is_ok_and(|d| d.is_some_and(|t| teraz < t));
     // H206: pravidlá tematických zoznamov vlastným rytmom (starý zberač – o 10 min), ten istý vlákno a spojenie
     let (domov, tematicke) = (je_cas(&DALSIA_OTAZKA), je_cas(&DALSIA_TEMATICKYCH));
-    if !(domov || tematicke) || OTAZKA_BEZI.swap(true, Ordering::SeqCst) {
+    // H212: balík verejných zoznamov od Domova (len krabička vlastníka) – jeden `stat` v pamäti
+    let verejne = je_cas(&DALSIE_VEREJNE)
+        && Path::new(crate::s3_verejne::PRIECINOK_BALIKA).join(crate::s3_verejne::SUBOR_BALIKA).exists();
+    if !(domov || tematicke || verejne) || OTAZKA_BEZI.swap(true, Ordering::SeqCst) {
         return;
     }
     let vlakno = std::thread::Builder::new().name("domov-zberac".into()).spawn(move || {
@@ -243,6 +249,14 @@ pub fn po_odpovedi_zberaca() {
                 Path::new(PRIJATE_TEMATICKE),
             );
             vybav(o, &DALSIA_TEMATICKYCH, &POSLEDNY_RIADOK_TEMATICKYCH);
+        }
+        if verejne {
+            let o = posli_verejne(
+                &mut crate::zber::poziadaj,
+                crate::zber::identita_spravy(),
+                Path::new(crate::s3_verejne::PRIECINOK_BALIKA),
+            );
+            vybav(o, &DALSIE_VEREJNE, &POSLEDNY_RIADOK_VEREJNYCH);
         }
         OTAZKA_BEZI.store(false, Ordering::SeqCst);
     });
@@ -406,6 +420,59 @@ pub fn opytaj_sa_na_tematicke(
         Err(_) => (OTAZKA_PO_CHYBE, None, false),
     };
     Otazka { dalej, riadok, novy }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H212: výťah verejných tematických zoznamov – balík od Domova zberaču
+// ---------------------------------------------------------------------------------------------------------------
+
+/// H212: starý zberač žiadosť `verejne-zoznamy` nepozná – ďalší pokus až o hodinu, riadok raz (H167 K1).
+pub const VEREJNE_STARY_ZBERAC: Duration = Duration::from_secs(3600);
+
+/// **Proces 1 (H212):** balík verejných zoznamov z `priecinok/balik` (zapísal ho Domov – [`crate::s3_verejne`])
+/// pošle zberaču (`ziadost=verejne-zoznamy`). Prijatý → súbor preč (ak ho Domov medzitým neprepísal novším);
+/// neplatný → preč s riadkom; starý zberač (odpoveď bez značky) → riadok a ďalší pokus o hodinu; iná chyba → o 5 min.
+/// Do záznamu len počty.
+pub fn posli_verejne(
+    poziadaj: &mut dyn FnMut(Sprava) -> Result<Vec<u8>, String>,
+    identita: Sprava,
+    priecinok: &Path,
+) -> Otazka {
+    use sklenik_korene::verejne as kv;
+    let subor = priecinok.join(crate::s3_verejne::SUBOR_BALIKA);
+    let citaj = || {
+        let mut d = Vec::new();
+        use std::io::Read;
+        std::fs::File::open(&subor)?.take(kv::NAJVIAC_BALIK as u64 + 1).read_to_end(&mut d)?;
+        io::Result::Ok(d)
+    };
+    let otazka = |dalej, riadok: Option<String>| Otazka { dalej, riadok, novy: false };
+    let Ok(d) = citaj() else { return otazka(OTAZKA_KAZDYCH, None) };
+    if let Err(e) = kv::Balik::z_bajtov(&d) {
+        let _ = std::fs::remove_file(&subor);
+        return otazka(OTAZKA_KAZDYCH, Some(format!("verejné zoznamy: balík od Domova odmietnutý – {e}")));
+    }
+    match poziadaj(identita.s("ziadost", kv::ZIADOST).s_obsahom(d.clone())) {
+        Ok(b) => {
+            if citaj().is_ok_and(|x| x == d) {
+                let _ = std::fs::remove_file(&subor);
+            }
+            let t: String = String::from_utf8_lossy(&b)
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || " =_".contains(*c))
+                .take(120)
+                .collect();
+            otazka(OTAZKA_KAZDYCH, Some(format!("verejné zoznamy odovzdané zberaču: {}", t.trim())))
+        }
+        Err(e) if e.contains(sklenik_korene::zber::BEZ_ZNACKY) => otazka(
+            VEREJNE_STARY_ZBERAC,
+            Some("verejné zoznamy: zberač žiadosť nepozná (starší zberač) – ďalší pokus o hodinu".into()),
+        ),
+        Err(e) => {
+            let e: String = e.chars().take(80).collect();
+            otazka(OTAZKA_PO_CHYBE, Some(format!("verejné zoznamy: zberaču sa neodovzdali ({e})")))
+        }
+    }
 }
 
 /// **H206:** pravidlá pre reláciu S3: text súboru (`None` = súbor nie je – zabudované), odtlačok a riadky záznamu.
@@ -637,6 +704,54 @@ mod skusky {
         assert_eq!(mam(&run), p.odtlacok(), "/run ostáva");
         // balík _domov v /run sa nedotkol (iný priečinok)
         assert!(!run.join("..").join("domov-nic").exists());
+        let _ = std::fs::remove_dir_all(&run);
+    }
+
+    /// **H212:** proces 1 pošle balík verejných zoznamov z `/run` zberaču: prijatý → súbor preč a riadok s počtami;
+    /// starý zberač → riadok a pokus o hodinu (balík ostáva); chyba → o 5 min; neplatný balík preč; bez balíka nič.
+    #[test]
+    fn h212_posli_verejne_zberacu() {
+        use sklenik_korene::verejne as kv;
+        let run = docasny("run-verejne");
+        let b = kv::Balik {
+            subory: vec![kv::Subor {
+                meno: "ZIMA".into(),
+                text: "# Zima – odporúčania ORCHIDEA (výťah 11. 12. 2026, titulov 1, bez id 0)\r\n\
+                       film | tmdb:771 | imdb:tt0099785 | Sám doma | 1990\r\n"
+                    .into(),
+            }],
+        };
+        let bez = posli_verejne(&mut |_| panic!("bez balíka sa nič neposiela"), Sprava::nova(), &run);
+        assert_eq!(bez, Otazka { dalej: OTAZKA_KAZDYCH, riadok: None, novy: false });
+        crate::s3_verejne::zapis_balik(&run, &b).unwrap();
+        let subor = run.join(crate::s3_verejne::SUBOR_BALIKA);
+        // starý zberač
+        let mut stary = |_: Sprava| -> Result<Vec<u8>, String> {
+            Err(format!("zberač: {}", sklenik_korene::zber::BEZ_ZNACKY))
+        };
+        let o = posli_verejne(&mut stary, Sprava::nova(), &run);
+        assert_eq!(o.dalej, VEREJNE_STARY_ZBERAC);
+        assert!(o.riadok.unwrap().contains("nepozná") && subor.exists());
+        // chyba siete
+        let o = posli_verejne(&mut |_| Err("spojenie: odmietnuté".into()), Sprava::nova(), &run);
+        assert_eq!(o.dalej, OTAZKA_PO_CHYBE);
+        assert!(subor.exists());
+        // prijatý
+        let mut poslane = Sprava::nova();
+        let mut zberac = |s: Sprava| {
+            poslane = s;
+            Ok(b"ok suborov=1 zmenenych=1 titulov=1 bez_id=0".to_vec())
+        };
+        let o = posli_verejne(&mut zberac, Sprava::nova().s("meno", "x96"), &run);
+        let r = o.riadok.unwrap();
+        assert_eq!(r, "verejné zoznamy odovzdané zberaču: ok suborov=1 zmenenych=1 titulov=1 bez_id=0");
+        assert_eq!((poslane.pole("ziadost"), poslane.pole("meno")), (Some(kv::ZIADOST), Some("x96")));
+        assert_eq!(kv::Balik::z_bajtov(&poslane.obsah), Ok(b));
+        assert!(!subor.exists() && !r.contains("ZIMA"));
+        // neplatný balík
+        std::fs::write(&subor, b"XXXX").unwrap();
+        let o = posli_verejne(&mut |_| panic!("neplatný sa neposiela"), Sprava::nova(), &run);
+        assert!(o.riadok.unwrap().contains("odmietnutý") && !subor.exists());
         let _ = std::fs::remove_dir_all(&run);
     }
 
