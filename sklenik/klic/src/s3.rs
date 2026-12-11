@@ -1631,6 +1631,22 @@ const SW_H264_RPI5: &str =
 /// (aj HE-AAC – v profile je to ten istý kodek `aac`, HE-AAC je jeho profil) vlastným dekodérom D (`aac-dekoder`).
 const ZVUK: [(&str, u32); 6] = [("aac", 8), ("ac3", 6), ("flac", 8), ("mp3", 2), ("mp2", 2), ("opus", 8)];
 
+/// **H229 (vlastník 11. 12. 23:36: „nezávislé riešenie, nie iba pre moju TV“):** E-AC-3 (Dolby Digital Plus) do
+/// 8 kanálov (7.1 so závislým podtokom) – dekóduje ho náš dekodér AC-3 (nadstavba H228) a LÝRA zmieša na toľko
+/// kanálov, koľko výstup prijme. Server S3 potom posiela súbor priamo (bez `audio_transcode` – skúška 02 X96 11. 12.:
+/// „TV S3: zmena zvuku – stopa 2 (transcode, eac3)“). Na **všetkých krabičkách** (je to softvér) – len keď dekodér
+/// E-AC-3 vie (`orchidea_media::ac3::podporuje_eac3`).
+const ZVUK_EAC3: (&str, u32) = ("eac3", 8);
+
+/// H229: zvuk profilu – [`ZVUK`] a E-AC-3 ([`ZVUK_EAC3`]), keď ho dekodér vie (`eac3`).
+fn zvuk_profilu(eac3: bool) -> Vec<(&'static str, u32)> {
+    let mut v = ZVUK.to_vec();
+    if eac3 {
+        v.insert(2, ZVUK_EAC3);
+    }
+    v
+}
+
 /// Text pre záznam, keď profil nemá žiadne video.
 pub const BEZ_VIDEA: &str =
     "táto krabička zatiaľ nevie prehrávať video (prehrávač nenašiel hardvérový dekodér V4L2)";
@@ -1688,10 +1704,11 @@ fn profil_s(
     } else if !riadky.iter().any(|(k, _)| k.kodek == "hevc") {
         suhrn.push("hevc nie (dekodér V4L2 ho neponúka, softvérový HEVC prehrávač zatiaľ nemá)".into());
     }
-    for (kodek, kanalov) in ZVUK {
+    let zvuky = zvuk_profilu(orchidea_media::zvuk::dekoduje_eac3());
+    for &(kodek, kanalov) in &zvuky {
         s = s.zvuk(kodek, kanalov);
     }
-    let zvuk: Vec<String> = ZVUK.iter().map(|(k, n)| format!("{k} {n}")).collect();
+    let zvuk: Vec<String> = zvuky.iter().map(|(k, n)| format!("{k} {n}")).collect();
     let tok = max_bitrate.map_or("bez obmedzenia".into(), |b| format!("{:.1} Mb/s", b as f64 / 1e6));
     let text = format!(
         "S3 profil ({t:?}): video {} · zvuk {} (AAC aj HE-AAC vlastným dekodérom) · tok {tok}",
@@ -13517,10 +13534,32 @@ mod skusky {
             assert!(s.priechod_zvuku.is_empty());
             assert_eq!(s.zvuk.iter().find(|z| z.kodek == "ac3").map(|z| z.max_kanalov), Some(6));
             assert!(s.priamo && s.hls);
+            // H229: E-AC-3 na každej doske, keď ho dekodér vie (H228)
+            let eac3 = s.zvuk.iter().find(|z| z.kodek == "eac3").map(|z| z.max_kanalov);
+            assert_eq!(eac3, orchidea_media::ac3::podporuje_eac3().then_some(8), "{tr:?}");
+            assert_eq!(t.contains("eac3 8"), eac3.is_some(), "{t}");
         }
         // jedno miesto s prehrávačom: čo dekodér neponúka, prehrávač ani profil nehlási
         assert_eq!(crate::prehravac::hardverove_kodeky(Some(&rpi)), [sklenik_v4l2::H264]);
         assert_eq!(crate::prehravac::hardverove_kodeky(None), Vec::<u32>::new());
+    }
+
+    /// **H229:** profil S3 s E-AC-3 – keď dekodér AC-3 vie aj E-AC-3 (H228), krabička (každá doska) hlási `eac3`
+    /// do 8 kanálov a server pošle film priamo, nie plán `audio_transcode`; bez neho zoznam ako doteraz.
+    #[test]
+    fn h229_profil_s3_eac3() {
+        let s = zvuk_profilu(true);
+        assert_eq!(s.len(), ZVUK.len() + 1);
+        assert_eq!(s.iter().find(|z| z.0 == "eac3"), Some(&("eac3", 8)));
+        assert_eq!(&s[..2], &ZVUK[..2]);
+        assert_eq!(zvuk_profilu(false), ZVUK.to_vec());
+        let mut p = lyra_s3::Schopnosti::nove();
+        for (k, n) in zvuk_profilu(true) {
+            p = p.zvuk(k, n);
+        }
+        let j = p.json().zapis();
+        assert!(j.contains(r#"{"codec":"ac3","max_channels":6},{"codec":"eac3","max_channels":8}"#), "{j}");
+        assert!(j.contains(r#""audio_passthrough":[]"#), "{j}");
     }
 
     /// Adresa servera ako ju dá obrazovka C (typ bez verejného konštruktora – text sa nedá vypísať).
