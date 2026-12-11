@@ -618,3 +618,26 @@ fn h152_bez_cues_block_group_kluc_z_hlaviciek() {
     let p = vsetky(&mut m);
     assert_eq!((t, p[0].pts, p[0].klucovy), (8_000_000_000, Some(8000), true));
 }
+
+/// **H199 (kontrola H197 d3):** príznaky stopy `FlagForced` (0x55AA) a `FlagHearingImpaired` (0x55AB) – RFC 9559,
+/// TrackEntry; bez príznakov obe `false`.
+#[test]
+fn h199_priznaky_vynutene_a_pre_nepocujucich() {
+    let hlavicka = spoj(&[
+        info(1_000_000, 1000.0),
+        stopy(&[
+            stopa(1, 0x11, "S_TEXT/UTF8", &[text(0x22B59C, "cze"), uint(0x55AA, 1)]),
+            stopa(2, 0x11, "S_TEXT/UTF8", &[text(0x22B59C, "cze"), uint(0x55AB, 1)]),
+            stopa(3, 0x11, "S_TEXT/UTF8", &[text(0x22B59C, "cze"), uint(0x55AA, 0)]),
+        ]),
+    ]);
+    let mut obsah = hlavicka;
+    obsah.extend(zhluk(0, &[simple(1, 0, true, b"Text")]));
+    let m = otvor(spoj(&[ebml("matroska"), segment(&obsah)]));
+    let s = m.stopy();
+    assert_eq!(s.len(), 3);
+    assert!(s.iter().all(|s| s.druh == DruhStopy::Titulky));
+    assert_eq!((s[0].vynutena, s[0].pre_nepocujucich), (true, false));
+    assert_eq!((s[1].vynutena, s[1].pre_nepocujucich), (false, true));
+    assert_eq!((s[2].vynutena, s[2].pre_nepocujucich), (false, false));
+}

@@ -7992,6 +7992,9 @@ pub struct RelaciaS3 {
     /// **H194 (vlastník 10. 12. 18:21 – ★ až po 10–15 s):** označenia ukázané hneď, ktoré server ešte nepotvrdil
     /// (titul, čo, nový stav) – pri chybe sa vrátia späť
     cakajuce_oznacenia: Vec<(String, orchidea_tv::s3::Oznacenie, bool)>,
+    /// **H199 (kontrola H197 D2 – rýchle opakované ★):** stav na serveri pre titul a druh, ktoré majú čakajúce
+    /// označenia – pred prvým stlačením, potom po každom potvrdení; chyba posledného čakajúceho vráti stav naň
+    zaklad_oznaceni: Vec<(String, orchidea_tv::s3::Oznacenie, bool)>,
     /// **H95:** uložené nastavenie knižníc z vlákna (riadky `<záložka> <text C>` – [`SpravaS3::NastavenieKniznice`])
     nastavenie_kniznic: String,
     /// **H194:** strana knižnice zo servera mladšia ako toto sa pri prepnutí panela neoveruje ([`CERSTVA_KNIZNICA`];
@@ -8157,6 +8160,7 @@ impl RelaciaS3 {
                 posledne_navrhy: None,
                 oblubene: std::collections::HashMap::new(),
                 cakajuce_oznacenia: Vec::new(),
+                zaklad_oznaceni: Vec::new(),
                 zoznamy_zastarale: false,
                 nastavenie_kniznic: String::new(),
                 cerstva_kniznica: CERSTVA_KNIZNICA,
@@ -8956,7 +8960,7 @@ impl RelaciaS3 {
                 if co == orchidea_tv::s3::Oznacenie::Oblubene {
                     self.zmen_oblubene(&id, zapnut, v);
                 }
-                self.cakajuce_oznacenia.push((id.clone(), co, zapnut));
+                self.cakaj_na_oznacenie(&id, co, zapnut);
                 v.prikazy.push(PrikazS3::Oznac { polozka: id, co, zapnut, detail: true });
             }
             A::DoZoznamu(_) => v.zaznam.push("S3: do zoznamu – zatiaľ nezapojené".into()),
@@ -9494,7 +9498,7 @@ impl RelaciaS3 {
     fn oznac_oblubene_hned(&mut self, id: &str, zapnut: bool, v: &mut VysledokS3) {
         self.zoznamy_zmenene();
         self.zmen_oblubene(id, zapnut, v);
-        self.cakajuce_oznacenia.push((id.to_string(), orchidea_tv::s3::Oznacenie::Oblubene, zapnut));
+        self.cakaj_na_oznacenie(id, orchidea_tv::s3::Oznacenie::Oblubene, zapnut);
         let hlasenie = if zapnut { "s3.oblubene.pridane" } else { "s3.oblubene.odobrate" };
         let a = match &mut self.obrazovka {
             ObrazovkaS3::Kniznica(kn) => kn.udalost(orchidea_tv::s3::UdalostKniznice::Oznacene {
@@ -9506,6 +9510,16 @@ impl RelaciaS3 {
             _ => orchidea_tv::s3::AkciaS3::Nic,
         };
         self.akcia(a, v);
+    }
+
+    /// **H194:** označenie ukázané hneď čaká na potvrdenie servera. **H199 (kontrola H197 D2):** prvé čakajúce pre
+    /// titul a druh si zapamätá stav na serveri pred stlačením (`!zapnut`) – k nemu sa vráti chyba posledného.
+    fn cakaj_na_oznacenie(&mut self, id: &str, co: orchidea_tv::s3::Oznacenie, zapnut: bool) {
+        if !self.cakajuce_oznacenia.iter().any(|x| x.0 == id && x.1 == co) {
+            self.zaklad_oznaceni.retain(|x| !(x.0 == id && x.1 == co));
+            self.zaklad_oznaceni.push((id.to_string(), co, !zapnut));
+        }
+        self.cakajuce_oznacenia.push((id.to_string(), co, zapnut));
     }
 
     /// **H194 (vlastník 10. 12. 18:26):** Obľúbené či Chcem vidieť sa zmenili – Moje zoznamy (počty) a tituly
@@ -10155,8 +10169,23 @@ impl RelaciaS3 {
                 // tituly zoznamov servera a Moje zoznamy (počty) znova aj po potvrdení (otvorené medzitým ukázali
                 // stav pred zmenou)
                 self.zoznamy_zmenene();
-                if !ok {
-                    self.vrat_oznacenie(&polozka, co, !zapnute, &mut v);
+                // H199 (kontrola H197 D2): rýchle opakované stlačenia – vlákno S3 vybavuje žiadosti po poradí;
+                // potvrdenie posunie stav na serveri, chyba ho nechá. Kým čaká novšie stlačenie pre ten istý titul
+                // a druh, platí posledná voľba používateľa (rozhodne jej odpoveď); chyba posledného vráti stav
+                // na serveri (nie len opak poslednej voľby – predošlá žiadosť mohla tiež zlyhať).
+                let rovnake = |x: &(String, orchidea_tv::s3::Oznacenie, bool)| x.0 == polozka && x.1 == co;
+                if ok && let Some(z) = self.zaklad_oznaceni.iter_mut().find(|x| rovnake(x)) {
+                    z.2 = zapnute;
+                }
+                if !self.cakajuce_oznacenia.iter().any(rovnake) {
+                    let zaklad = self
+                        .zaklad_oznaceni
+                        .iter()
+                        .position(rovnake)
+                        .map(|i| self.zaklad_oznaceni.remove(i).2);
+                    if !ok {
+                        self.vrat_oznacenie(&polozka, co, zaklad.unwrap_or(!zapnute), &mut v);
+                    }
                 }
             }
             SpravaS3::Oznacene { polozka, co, zapnute, ok } => {
@@ -20596,6 +20625,75 @@ mod skusky {
         assert_eq!(v.krok, KrokS3::Nic);
         let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
         assert!(det.oblubene());
+    }
+
+    /// **H199 (kontrola H197 D2):** rýchle opakované ★ (Ponuka 3× – zap, vyp, zap): chyba staršej žiadosti
+    /// neprepíše novšiu voľbu; chyba poslednej vráti stav na serveri (po poslednom potvrdení, inak pred stlačením).
+    #[test]
+    fn h199_oblubene_rychle_opakovane_stlacenia() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{Oznacenie, PolozkaNavigacie as P, UdalostKniznice};
+        let nova = || {
+            let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+            let mut v = VysledokS3::nic();
+            r.otvor_z_panela(P::Filmy, &mut v);
+            let f = v
+                .prikazy
+                .iter()
+                .find_map(|p| match p {
+                    PrikazS3::Polozky(f) => Some(f.clone()),
+                    _ => None,
+                })
+                .expect("strana Filmov");
+            let strana = lyra_s3::typy::rozober_stranu(
+                br#"{"items":[{"id":"k1","kind":"movie","title":"K","user_data":{"favorite":false}}],"next_cursor":null}"#,
+            )
+            .unwrap();
+            r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(f, Box::new(strana))));
+            r.kluc(Kluc::Dole);
+            r
+        };
+        let odpoved = |r: &mut RelaciaS3, zapnute: bool, ok: bool| {
+            r.sprava(SpravaS3::Oznacene { polozka: "k1".into(), co: Oznacenie::Oblubene, zapnute, ok })
+        };
+        let stav = |r: &RelaciaS3| {
+            let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("knižnica") };
+            (kn.zamerany_titul().map(|t| t.pouzivatel.oblubene), r.oblubene.get("k1").copied())
+        };
+        // zap (server odmietne), vyp, zap (prijme) → ★ zapnutá ako na serveri
+        let mut r = nova();
+        for ocak in [true, false, true] {
+            r.kluc(Kluc::Ponuka);
+            assert_eq!(stav(&r), (Some(ocak), Some(ocak)), "★ hneď");
+        }
+        let v = odpoved(&mut r, true, false);
+        assert!(!v.zaznam.iter().any(|z| z.contains("stav späť")), "čaká novšie stlačenie: {:?}", v.zaznam);
+        assert_eq!(stav(&r), (Some(true), Some(true)), "posledná voľba platí");
+        odpoved(&mut r, false, true);
+        odpoved(&mut r, true, true);
+        assert_eq!(stav(&r), (Some(true), Some(true)), "ako na serveri");
+        assert!(r.cakajuce_oznacenia.is_empty() && r.zaklad_oznaceni.is_empty());
+        // zap (prijme), vyp (odmietne) → späť na stav po prvom (zapnutá)
+        let mut r = nova();
+        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Ponuka);
+        assert_eq!(stav(&r), (Some(false), Some(false)));
+        odpoved(&mut r, true, true);
+        assert_eq!(stav(&r), (Some(false), Some(false)), "čaká vyp");
+        let v = odpoved(&mut r, false, false);
+        assert!(v.zaznam.iter().any(|z| z.contains("stav späť (true)")), "{:?}", v.zaznam);
+        assert_eq!(stav(&r), (Some(true), Some(true)), "späť na stav servera");
+        // zap aj vyp odmietnuté → stav pred stlačeniami (vypnutá), hlásenie chyby
+        let mut r = nova();
+        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Ponuka);
+        odpoved(&mut r, true, false);
+        let v = odpoved(&mut r, false, false);
+        assert!(v.zaznam.iter().any(|z| z.contains("stav späť (false)")), "{:?}", v.zaznam);
+        assert_eq!(stav(&r), (Some(false), Some(false)));
+        let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("knižnica") };
+        assert_eq!(kn.hlasenie(), Some("s3.oznacenie.chyba"));
+        assert!(r.zaklad_oznaceni.is_empty());
     }
 
     #[test]

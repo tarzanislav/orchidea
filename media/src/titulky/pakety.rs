@@ -18,6 +18,27 @@ use super::ass::HlavickaAss;
 /// Trvanie textovej udalosti, keď ho kontajner neudáva.
 pub const PREDVOLENE_TRVANIE_NS: i64 = 4_000_000_000;
 
+/// **H199 (kontrola H197 d2):** strop textu jedného paketu titulkov. Bežná udalosť má desiatky bajtov, ASS
+/// s kreslením (typesetting) jednotky KiB; obrovský alebo poškodený paket (limit paketu kontajnera je 64 MB) sa
+/// oreže – text sa nerozkladá a nezalamuje celý pri každom obnovení titulkov.
+pub const STROP_TEXTU_PAKETU: usize = 64 * 1024;
+
+/// Bajty paketu najviac po [`STROP_TEXTU_PAKETU`] (rozseknutý znak UTF-8 nahradí `from_utf8_lossy`).
+fn orezane(d: &[u8]) -> &[u8] {
+    &d[..d.len().min(STROP_TEXTU_PAKETU)]
+}
+
+/// Text najviac po [`STROP_TEXTU_PAKETU`] bajtov (na hranici znaku).
+fn orez_text(t: &mut String) {
+    if t.len() > STROP_TEXTU_PAKETU {
+        let mut n = STROP_TEXTU_PAKETU;
+        while !t.is_char_boundary(n) {
+            n -= 1;
+        }
+        t.truncate(n);
+    }
+}
+
 /// Text paketu textovej stopy: MP4 `tx3g` (2 B dĺžka + text, ISO/IEC 14496-17), `wvtt` (rámčeky `vttc` → `payl`,
 /// ISO/IEC 14496-30), inak UTF-8 priamo (Matroska `S_TEXT/UTF8`, `S_TEXT/WEBVTT`).
 pub fn text_paketu(d: &[u8]) -> String {
@@ -49,6 +70,7 @@ pub fn text_paketu(d: &[u8]) -> String {
             }
             i += n;
         }
+        orez_text(&mut text);
         return text;
     }
     // tx3g: dĺžka textu (16 b) – prvý bajt čistého textu je tlačiteľný znak, nie riadiaci
@@ -58,7 +80,7 @@ pub fn text_paketu(d: &[u8]) -> String {
             return text_tx3g(&d[2..2 + n]);
         }
     }
-    String::from_utf8_lossy(d).into_owned()
+    String::from_utf8_lossy(orezane(d)).into_owned()
 }
 
 /// Text vzorky `tx3g`: UTF-8, alebo UTF-16 s BOM (3GPP TS 26.245 §5.16).
@@ -78,10 +100,11 @@ fn text_tx3g(t: &[u8]) -> String {
 }
 
 /// Udalosť z paketu textovej stopy (`ass` = hlavička z `CodecPrivate` pri `S_TEXT/ASS`); `None` = prázdny text
-/// (MP4 `tx3g` dĺžky 0 a `vtte` ukončujú predošlú udalosť – nič sa nezobrazí).
+/// (MP4 `tx3g` dĺžky 0 a `vtte` ukončujú predošlú udalosť – nič sa nezobrazí). Text najviac
+/// [`STROP_TEXTU_PAKETU`] bajtov.
 pub fn udalost_paketu(ass: Option<&HlavickaAss>, data: &[u8], od_ns: i64, do_ns: i64) -> Option<Titulok> {
     let t = match ass {
-        Some(h) => h.udalost_matroska(&String::from_utf8_lossy(data), od_ns, do_ns),
+        Some(h) => h.udalost_matroska(&String::from_utf8_lossy(orezane(data)), od_ns, do_ns),
         None => {
             let (riadky, zarovnanie) = super::srt::text_na_riadky(&text_paketu(data));
             Titulok { od_ns, do_ns, riadky, poloha: super::srt::poloha(zarovnanie), id: None }
@@ -128,5 +151,32 @@ mod skusky {
         assert_eq!(t.text(), "Ahoj svet");
         assert_eq!(koniec_udalosti(10, None), 10 + PREDVOLENE_TRVANIE_NS);
         assert_eq!(koniec_udalosti(10, Some(5)), 15);
+    }
+
+    /// **H199 (kontrola H197 d2):** obrovský alebo poškodený paket – text najviac [`STROP_TEXTU_PAKETU`] bajtov
+    /// (UTF-8, ASS aj wvtt), rozseknutý viacbajtový znak nerozbije text.
+    #[test]
+    fn h199_strop_textu_paketu() {
+        let velky = "žltý kôň\n".repeat(200_000).into_bytes();
+        assert!(velky.len() > 16 * STROP_TEXTU_PAKETU);
+        assert!(text_paketu(&velky).len() <= STROP_TEXTU_PAKETU + 3);
+        let t = udalost_paketu(None, &velky, 0, 1_000).expect("udalosť");
+        assert!(t.text().len() <= STROP_TEXTU_PAKETU + 3, "{}", t.text().len());
+        assert!(t.text().starts_with("žltý kôň"));
+        // ASS
+        let h = super::super::ass::rozober_hlavicku("[Script Info]\nPlayResY: 720\n");
+        let mut a = b"1,0,Default,,0,0,0,,".to_vec();
+        a.extend(std::iter::repeat_n(b'x', 1 << 20));
+        let t = udalost_paketu(Some(&h), &a, 0, 5).expect("udalosť ASS");
+        assert!(t.text().len() <= STROP_TEXTU_PAKETU, "{}", t.text().len());
+        // wvtt: vttc { payl } nad strop
+        let n = 1 << 20;
+        let mut w = Vec::new();
+        w.extend_from_slice(&((n + 16) as u32).to_be_bytes());
+        w.extend_from_slice(b"vttc");
+        w.extend_from_slice(&((n + 8) as u32).to_be_bytes());
+        w.extend_from_slice(b"payl");
+        w.extend(std::iter::repeat_n(b'y', n));
+        assert_eq!(text_paketu(&w).len(), STROP_TEXTU_PAKETU);
     }
 }
