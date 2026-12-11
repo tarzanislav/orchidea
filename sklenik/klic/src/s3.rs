@@ -7674,7 +7674,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 .and_then(|z| film.plan.moznosti_zvuku.iter().find(|m| m.prud == Some(z)))
                 .and_then(|m| jazyk(&m.jazyk));
         }
-        if volby.titulky_zvolene && volby.titulky != film.volby.titulky {
+        // titulky, ktoré práve platia: zvolené (OSD, poradie jazykov), inak vybrané serverom v pláne
+        let ucinne = if film.volby.titulky_zvolene {
+            film.volby.titulky.clone()
+        } else {
+            film.plan.titulky.iter().find(|t| t.vybrane).map(|t| t.id.clone())
+        };
+        if volby.titulky_zvolene && volby.titulky != ucinne {
             p.titulky = match &volby.titulky {
                 None => Some(None),
                 Some(t) => film

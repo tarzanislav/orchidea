@@ -386,8 +386,15 @@ fn h215_odpocet_dalsieho_dielu() {
     merat_kontrast(false);
     let t: Vec<String> = kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
     assert!(t.iter().any(|x| x == "Ďalší diel o 10 s"), "{t:?}");
-    // nová sekunda – prekreslí sa panel; samo sa neskryje ani po 60 s bez klávesu
-    assert!(stav(&mut o, 2_704_100, false).prekresli.is_some());
+    // nová sekunda – prekreslí sa panel s tlačidlom (nie len riadok času); samo sa neskryje ani po 60 s bez klávesu
+    let cas = {
+        let mut x = osd(st);
+        k(&mut x, Kluc::Hore);
+        stav(&mut x, 1_000_000, false);
+        stav(&mut x, 1_001_000, false).prekresli.expect("riadok času")
+    };
+    let panel = stav(&mut o, 2_704_100, false).prekresli.expect("panel");
+    assert!(panel.h > cas.h + 1.0, "panel {panel:?}, riadok času {cas:?}");
     assert_eq!(o.odpocet_s(), Some(6));
     o.udalost(UdalostOsd::Cas(120_000));
     assert!(o.viditelne(), "počas odpočtu sa OSD neskryje");

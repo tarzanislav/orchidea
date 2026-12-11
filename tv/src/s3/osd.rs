@@ -861,10 +861,11 @@ impl OsdS3 {
                 let sekunda_pred = (self.poloha_ms / 1000, self.dlzka_ms / 1000);
                 let pauza_pred = self.pauza;
                 let kapitoly_pred = (self.aktualna_kapitola(), self.dlzka_ms >= 3_600_000);
+                // H215: sekunda odpočtu pred zmenou polohy (tlačidlo Ďalší diel sa prekreslí pri každej novej)
+                let odpocet_pred = self.odpocet_s();
                 self.poloha_ms = poloha_ms;
                 self.dlzka_ms = dlzka_ms;
                 self.pauza = pauza;
-                let odpocet_pred = self.odpocet_s();
                 // H215: odpočet ďalšieho dielu (začiatok, koniec, posun späť)
                 if let Some(o) = self.krok_odpoctu() {
                     return o;
