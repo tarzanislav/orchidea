@@ -26,9 +26,8 @@
 //! Menšie písmo = nižšie riadky, menšie ikony a užší pás – obsahu ostane viac plochy.
 //!
 //! **H206** (vlastník 10. 12. 19:34 – tematické zoznamy S3): položka s **vlastným názvom** ([`LaveMenu::s_vlastnymi_nazvami`]
-//! – text z údajov, nie z katalógu; meno zoznamu vlastníka) a **tučná** položka ([`LaveMenu::s_tucnymi`]). Vlastné
-//! názvy nemenia šírku pásu (dlhší sa skráti „…“ – obsah sa po načítaní zoznamov neposunie), bublina pri ikonách
-//! ich ukáže celé.
+//! – text z údajov, nie z katalógu; meno zoznamu vlastníka) a **tučná** položka ([`LaveMenu::s_tucnymi`]). Šírka pásu
+//! ráta aj s vlastnými názvami (tučným rezom) – nadpis sa nekráti; strop šírky pásu ostáva (30 % obrazovky).
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -173,12 +172,12 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     /// Šírky z textov (všetky jazyky) – po zmene položiek či rezu.
     fn prepocitaj(&mut self) {
         self.najdlhsi_nazov = self.zmeraj_najdlhsi_nazov(&Self::texty_prepinaca(), true);
-        self.najdlhsi_s_nazvami = self.zmeraj_najdlhsi_nazov(&["menu.zbalit"], false);
+        self.najdlhsi_s_nazvami = self.zmeraj_najdlhsi_nazov(&["menu.zbalit"], true);
         self.sirka_mien = self.zmeraj_sirku_mien();
     }
 
     /// **H206:** vlastné názvy položiek (text z údajov – napr. nadpis tematického zoznamu); kľúč položky sa potom
-    /// nepoužije. Šírku pásu nemenia (skrátia sa), bublina s menom pri ikonách ich ukáže celé.
+    /// nepoužije. Šírka pásu s nimi ráta (najviac strop pásu – dlhší sa skráti „…“).
     pub fn s_vlastnymi_nazvami(mut self, nazvy: Vec<(T, String)>) -> LaveMenu<T> {
         self.nazvy = nazvy;
         self.prepocitaj();
@@ -317,7 +316,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     }
 
     /// Najdlhší text položiek a textov prepínača `prepinac` (kľúče) zo všetkých jazykov v reze menu.
-    /// H206: `s_vlastnymi` – aj vlastné názvy ([`Self::s_vlastnymi_nazvami`], tučné tučným rezom); šírka pásu ich nemeria.
+    /// H206: `s_vlastnymi` – aj vlastné názvy ([`Self::s_vlastnymi_nazvami`], tučné tučným rezom).
     fn zmeraj_najdlhsi_nazov(&self, prepinac: &[&'static str], s_vlastnymi: bool) -> f32 {
         let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
         let katalog = Jazyk::VSETKY

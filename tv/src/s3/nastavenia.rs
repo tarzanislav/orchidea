@@ -888,8 +888,9 @@ impl NastaveniaS3 {
                     (z.zapnuty, z.nadpis.clone(), Some(z.stav), tucne)
                 }
             };
-            // políčko: zvolené plné s fajkou, ostatné obrys (stav tvarom – ako filtre knižnice)
-            let rk = (st.text.velkost * 0.42).round();
+            // políčko: zvolené plné s fajkou, ostatné obrys (stav tvarom – ako filtre knižnice); vo výške veľkého
+            // písmena (hustá stupnica – menšie by fajku nebolo vidno)
+            let rk = (st.text.velkost * 0.5).round();
             let (x0, yk) = (rx + p / 2.0, ry + rv / 2.0 - rk);
             // vypnutý blok: zoznamy stlmené (voľby ostávajú)
             let farba = if i > 0 && !tm.blok && i != zam { t.text_druhy } else { t.text };

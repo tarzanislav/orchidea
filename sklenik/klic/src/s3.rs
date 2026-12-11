@@ -10916,8 +10916,11 @@ impl RelaciaS3 {
                 }
             }
             SpravaS3::Nastavenia(mut u) => {
-                // H206: tematické zoznamy (pravidlá, voľby, Moje zoznamy) dopĺňa relácia
-                self.tematicke.prepocitaj();
+                // H206: tematické zoznamy (pravidlá, voľby, Moje zoznamy) dopĺňa relácia; nový deň či pravidlá = aj
+                // nové menu (položky Tematicky(i) musia sedieť s blokom)
+                if self.tematicke.prepocitaj() {
+                    self.prestav_menu(&mut v);
+                }
                 u.tematicke = self.tematicke.do_nastaveni();
                 self.mena_sluzieb = u.sluzby.iter().map(|x| (x.id.clone(), x.nazov.clone())).collect();
                 match &mut self.obrazovka {

@@ -4,7 +4,7 @@
 //!
 //! Skúšky: na 02 (95 × 54 cm) pri každej veľkosti písma × 3 jazyky, menu s názvami aj len ikony, s 3 aj 5 nadpismi
 //! – položky v bezpečnej ploche, bez prekrytia, blok samostatný, texty v páse menu, nadpisy hrubším ťahom, kontrast
-//! v téme Noc aj v sezónnych výzdobách; šírka menu sa blokom zmení najviac o pár bodov; pohyb a náhľad.
+//! v téme Noc aj v sezónnych výzdobách; nadpisy celé (šírka pásu s nimi ráta), režim menu sa nemení; pohyb.
 
 #![allow(dead_code)]
 
@@ -61,18 +61,13 @@ fn h206_blok_tematickych_zoznamov_v_menu() {
                 let co = format!("{} nadpisov {n} názvy {rozbalene}", vp.text());
                 let bez = menu_s3(st, P::Filmy, rozbalene);
                 let mut m = menu_s3_s_tematickymi(st, P::Filmy, rozbalene, &nadpisy(n));
-                // šírka pásu sa blokom takmer nemení (nižšie riadky = o málo menšia ikona) – obsah sa posunie
-                // najviac o pár bodov
-                let posun = (m.sirka() - bez.sirka()).abs();
-                assert!(
-                    posun <= st.rozmer(24.0),
-                    "{co}: šírka menu {} (bez bloku {})",
-                    m.sirka(),
-                    bez.sirka()
-                );
+                // šírka pásu ráta s nadpismi (tučne) – nadpis sa nekráti; menu s názvami ostáva s názvami
                 if vp == VelkostPisma::Bezne {
                     println!("H206 {co}: šírka menu {:.1} → {:.1}", bez.sirka(), m.sirka());
                 }
+                // režim málo miesta (pás len s ikonami, názvy nad obsahom) sa blokom nemení
+                let uzke = |x: &orchidea_tv::lave_menu::LaveMenu<P>| x.sirka() + 1.0 < x.sirka_s_nazvami();
+                assert_eq!(uzke(&m), uzke(&bez), "{co}: režim menu sa nemení");
                 // H206: najväčšie písmo na 02 – len toľko zoznamov, koľko sa zmestí nad Nastavenia
                 let n_max = n;
                 let n = (0..m.pocet()).filter(|&i| matches!(m.id(i), Some(P::Tematicky(_)))).count();
@@ -134,13 +129,11 @@ fn h206_blok_tematickych_zoznamov_v_menu() {
                     }
                     // nadpisy sú v menu (celé alebo skrátené „…“) a v páse menu
                     for (i, nd) in nadpisy(n).iter().enumerate() {
+                        // celý nadpis (nekráti sa)
                         let x = t
                             .iter()
-                            .find(|x| {
-                                x.co == *nd
-                                    || (x.co.ends_with('…') && nd.starts_with(x.co.trim_end_matches('…')))
-                            })
-                            .unwrap_or_else(|| panic!("{co} {j:?}: nadpis {i}"));
+                            .find(|x| x.co == *nd)
+                            .unwrap_or_else(|| panic!("{co} {j:?}: nadpis {i} celý"));
                         assert!(x.x + x.w <= m.sirka_s_nazvami() + 0.5, "{co} {j:?}: „{}“ v páse", x.co);
                         let p = m.polozka(8 + i);
                         assert!(x.y >= p.y - 0.5 && x.y + x.h <= p.y + p.h + 0.5, "{co} {j:?}: v riadku {i}");

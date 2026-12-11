@@ -196,12 +196,12 @@ fn menu_s3_n(
         .s_podpolozkami(&[P::FiltreNahodneho], &[P::FiltreNahodneho])
         .s_pismom(crate::lave_menu::PismoMenu::MensieBezne);
     // hlavička knižnice (záložky a triedenie) a karty potrebujú aspoň takúto šírku – inak názvy len pri zameraní
-    // H206: podľa menu bez bloku tematických zoznamov – nižšie riadky s blokom nesmú prepnúť režim (obsah by sa
-    // po načítaní zoznamov posunul o celý pás názvov)
+    // H206: podľa menu bez bloku tematických zoznamov – nižšie riadky ani dlhší nadpis nesmú prepnúť režim (obsah by
+    // sa po načítaní zoznamov posunul o celý pás názvov alebo by menu ostalo len s ikonami)
     let s_nazvami = if tematicke.is_empty() {
         m.sirka_s_nazvami()
     } else {
-        menu_s3(st, P::Domov, rozbalene).sirka_s_nazvami().max(m.sirka_s_nazvami())
+        menu_s3(st, P::Domov, rozbalene).sirka_s_nazvami()
     };
     m.nastav_uzke(crate::s3::kniznica::pravy(&st) - s_nazvami < st.rozmer(1150.0));
     m

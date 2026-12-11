@@ -124,7 +124,7 @@ impl PravidloZoznamu {
     /// Patrí zoznam s menom `meno` (z Moje zoznamy) k pravidlu?
     pub fn zodpoveda(&self, meno: &str) -> bool {
         let k = kluc_mena(meno);
-        !k.is_empty() && self.mena.iter().any(|m| *m == k)
+        !k.is_empty() && self.mena.contains(&k)
     }
 }
 
