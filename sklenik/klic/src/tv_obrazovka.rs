@@ -1537,7 +1537,7 @@ impl Obrazovka {
 
     /// **H225:** `plne` – šetrič Filmy v plnom rozlíšení obrazovky (`setric_rovina::poradie_rovin_plnych`: buffer
     /// rozmeru režimu RGB565, najviac 1920 × 1080 – pri 4K zväčšený obvodom obrazu; inak buffer Domova); Nočná
-    /// orchidea a Album na menšej rovine ako doteraz. Iný buffer z predošlého šetriča (striedanie) sa najprv vráti.
+    /// orchidea na menšej rovine ako doteraz (A 11. 12.: Album tiež v plnom rozlíšení). Iný buffer z predošlého šetriča (striedanie) sa najprv vráti.
     fn zacni_setric_s(&mut self, plne: bool) {
         use crate::setric_rovina as sr;
         self.setric = true;
@@ -6523,8 +6523,9 @@ fn spusti_druh(
     match spustenie_setrica(druh, je) {
         SpustenieSetrica::Obrazky(druh) => {
             // H145: buffer šetriča (menšia rovina) najprv – obrázky sa zmenšia na jeho plátno; H225: Filmy v plnom
-            // rozlíšení obrazovky (pozadie filmu bodom na bod, nie 960 × 540 zväčšené obvodom obrazu)
-            o.zacni_setric_s(druh == DruhSetrica::FilmyS3);
+            // rozlíšení obrazovky (pozadie filmu bodom na bod, nie 960 × 540 zväčšené obvodom obrazu); A 11. 12.
+            // (vlastník: „aby sme sa nehanbili pred používateľmi“): aj Album – fotka sa dekóduje raz za interval
+            o.zacni_setric_s(matches!(druh, DruhSetrica::FilmyS3 | DruhSetrica::Album));
             let (w, h) = o.rozmer_setrica();
             let obdobie = obdobie_obrazka(&n, teraz_unix_ms());
             if let Some(sl) = sluzby.sluzba(druh) {
