@@ -401,10 +401,12 @@ pub enum PozadieDomova {
     Atmosfera,
 }
 
-/// Nakreslí pozadie Domova na celé plátno 1920 × 1080; pri `Atmosfera` bez obrázka ostane farebné.
-pub fn pozadie_domova(k: &mut Kreslic, t: &Tema, p: PozadieDomova, obraz: Option<Obrazok>) {
+/// Nakreslí pozadie Domova na celé plátno 1920 × 1080; pri `Atmosfera` bez obrázka ostane farebné. **H208:**
+/// ozdoby rámu (výzdoba témy) pri okraji viditeľného obrazu – orezanie televízora `okraje`
+/// (`StupnicaTv::okraje`).
+pub fn pozadie_domova(k: &mut Kreslic, t: &Tema, p: PozadieDomova, obraz: Option<Obrazok>, okraje: OkrajeTv) {
     if let (PozadieDomova::Atmosfera, Some(o)) = (p, obraz) {
-        pozadie_z_obrazu(k, t, o);
+        pozadie_z_obrazu(k, t, o, okraje);
         return;
     }
     // H27: farebné pozadie (prechod, žiara, clona – na RPi 400 ~0,5 s) nezávisí od toho, čo je na plátne (prechod
@@ -415,6 +417,7 @@ pub fn pozadie_domova(k: &mut Kreslic, t: &Tema, p: PozadieDomova, obraz: Option
         tmava: t.tmava,
         vysoky_kontrast: t.vysoky_kontrast,
         vyzdoba: t.vyzdoba,
+        okraje,
         mierka: k.mierka.to_bits(),
         sirka: k.p.sirka,
         vyska: k.p.vyska,
@@ -444,14 +447,14 @@ pub fn pozadie_domova(k: &mut Kreslic, t: &Tema, p: PozadieDomova, obraz: Option
         match orez {
             // bez orezania priamo do plátna (ako pred H207)
             None => {
-                pozadie_farebne(k, t);
+                pozadie_farebne(k, t, okraje);
                 POZADIE.with(|c| *c.borrow_mut() = Some((kluc, k.p.body.clone())));
             }
             // H209 d5: s orezaním do jedného plátna navyše (kreslič s malým plátnom, potom celé)
             Some(_) => {
                 let mut cele = Kreslic::novy(1.0, 1.0, k.mierka, t.okolie);
                 cele.p = Platno::nove(w, h, t.okolie);
-                pozadie_farebne(&mut cele, t);
+                pozadie_farebne(&mut cele, t, okraje);
                 kopiruj(k, &cele.p.body);
                 POZADIE.with(|c| *c.borrow_mut() = Some((kluc, cele.p.body)));
             }
@@ -468,6 +471,8 @@ struct KlucPozadia {
     vysoky_kontrast: bool,
     /// H174, H201: výzdoba má v pozadí ozdoby rámu
     vyzdoba: crate::tema::Vyzdoba,
+    /// H208: ozdoby rámu ležia pri okraji viditeľného obrazu
+    okraje: OkrajeTv,
     mierka: u32,
     sirka: usize,
     vyska: usize,
@@ -479,7 +484,7 @@ thread_local! {
 }
 
 /// Pozadie 2 (atmosféra) z obrázka – mení sa s filmom, nekopíruje sa.
-fn pozadie_z_obrazu(k: &mut Kreslic, t: &Tema, o: Obrazok) {
+fn pozadie_z_obrazu(k: &mut Kreslic, t: &Tema, o: Obrazok, okraje: OkrajeTv) {
     let (w, h) = (1920.0, 1080.0);
     let zaklad = if t.tmava {
         zmiesaj(t.okolie, t.akcent, if t.okolie == 0x000000 && !t.vysoky_kontrast { 10 } else { 34 })
@@ -499,17 +504,17 @@ fn pozadie_z_obrazu(k: &mut Kreslic, t: &Tema, o: Obrazok) {
     k.clona(0.0, 0.0, w, h, zaklad, a.max(150));
     // vlastník 12:43: celé pozadie „iba trošíčku tmavšie“ – o 8 %
     k.clona(0.0, 0.0, w, h, 0x000000, 20);
-    ozdoby_pozadia(k, t);
+    ozdoby_pozadia(k, t, okraje);
 }
 
 /// **H174, H201:** výzdoba témy – ozdoby rámu (mimo plochy akcie, pri spodnom okraji) do pozadia; kreslia sa
 /// s ním, teda raz (farebné pozadie je v pamäti `POZADIE`).
-fn ozdoby_pozadia(k: &mut Kreslic, t: &Tema) {
-    crate::ozdoby::ram(k, t);
+fn ozdoby_pozadia(k: &mut Kreslic, t: &Tema, okraje: OkrajeTv) {
+    crate::ozdoby::ram(k, t, okraje);
 }
 
 /// Farebné pozadie: prechod, mäkká žiara akcentu zľava hore a jemné stmavenie.
-fn pozadie_farebne(k: &mut Kreslic, t: &Tema) {
+fn pozadie_farebne(k: &mut Kreslic, t: &Tema, okraje: OkrajeTv) {
     let (w, h) = (1920.0, 1080.0);
     let polnoc = t.okolie == 0x000000 && !t.vysoky_kontrast;
     let zaklad = if t.tmava {
@@ -549,7 +554,7 @@ fn pozadie_farebne(k: &mut Kreslic, t: &Tema) {
     }
     // vlastník 12:43: celé pozadie „iba trošíčku tmavšie“ – o 8 %
     k.clona(0.0, 0.0, w, h, 0x000000, 20);
-    ozdoby_pozadia(k, t);
+    ozdoby_pozadia(k, t, okraje);
 }
 
 /// Panel ako jemné sklo (nie sivá plocha): mierne svetlejšia výplň s nádychom pozadia, svetlý lem hore a mäkký tieň
@@ -926,11 +931,11 @@ mod skusky {
             for mierka in [0.25, 0.5] {
                 POZADIE.with(|c| *c.borrow_mut() = None);
                 let mut a = Kreslic::novy(1920.0, 1080.0, mierka, 0x123456);
-                pozadie_domova(&mut a, t, PozadieDomova::Farebne, None);
+                pozadie_domova(&mut a, t, PozadieDomova::Farebne, None, OkrajeTv::ZIADNE);
                 let mut b = Kreslic::novy(1920.0, 1080.0, mierka, 0xABCDEF);
-                pozadie_domova(&mut b, t, PozadieDomova::Atmosfera, None);
+                pozadie_domova(&mut b, t, PozadieDomova::Atmosfera, None, OkrajeTv::ZIADNE);
                 let mut c = Kreslic::novy(1920.0, 1080.0, mierka, 0);
-                pozadie_farebne(&mut c, t);
+                pozadie_farebne(&mut c, t, OkrajeTv::ZIADNE);
                 assert!(a.p.body == b.p.body && b.p.body == c.p.body, "{} {mierka}", t.meno);
             }
         }
@@ -944,13 +949,13 @@ mod skusky {
         let mierka = 0.5;
         POZADIE.with(|c| *c.borrow_mut() = None);
         let mut cerstve = Kreslic::novy(1920.0, 1080.0, mierka, 0);
-        pozadie_farebne(&mut cerstve, &NOC);
+        pozadie_farebne(&mut cerstve, &NOC, OkrajeTv::ZIADNE);
         let mut v = Kreslic::novy(1920.0, 1080.0, mierka, 0);
-        pozadie_domova(&mut v, &NOC_VIANOCE, PozadieDomova::Farebne, None);
+        pozadie_domova(&mut v, &NOC_VIANOCE, PozadieDomova::Farebne, None, OkrajeTv::ZIADNE);
         let mut b = Kreslic::novy(1920.0, 1080.0, mierka, 0);
-        pozadie_domova(&mut b, &NOC, PozadieDomova::Farebne, None);
+        pozadie_domova(&mut b, &NOC, PozadieDomova::Farebne, None, OkrajeTv::ZIADNE);
         assert!(b.p.body == cerstve.p.body, "bežné po vianočnom");
-        let p = crate::ozdoby::PasyRamu::pre(1920.0, 1080.0);
+        let p = crate::ozdoby::PasyRamu::pre(1920.0, 1080.0, OkrajeTv::ZIADNE);
         let w = v.p.sirka;
         let mut ine = 0;
         for (i, (x, y)) in v.p.body.iter().zip(&b.p.body).enumerate() {

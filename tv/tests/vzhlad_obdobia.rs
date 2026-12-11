@@ -261,8 +261,8 @@ fn ozdoby_kazdej_vyzdoby_su_mimo_obsahu() {
                 assert_eq!(d.usporiadanie(), Usporiadanie::Mozaika);
                 let (bezny, _) = zmeraj(|| kreslenie::domov(&d, &vzhlad(zaklad, j), 1.0));
                 let (ozdobeny, merania) = zmeraj(|| kreslenie::domov(&d, &vzhlad(t, j), 1.0));
-                let pasy = PasyRamu::pre(1920.0, 1080.0);
-                let dnes = panely()[1];
+                let pasy = PasyRamu::pre(1920.0, 1080.0, d.stupnica().okraje);
+                let dnes = panely(d.stupnica())[1];
                 let i_zam = d.prvky().iter().position(|(p, _)| *p == d.zamerany()).unwrap();
                 let zam = d.rozsah(i_zam);
                 let w = bezny.p.sirka;
@@ -291,12 +291,13 @@ fn ozdoby_kazdej_vyzdoby_su_mimo_obsahu() {
                 assert!(v_rame > 2000, "{meno}: rám má len {v_rame} bodov");
                 assert!(x1 > x0, "{meno}: ozdoba Domova nie je");
                 let ozdoba = (x0 - 0.5, y0 - 0.5, x1 - x0 + 1.0, y1 - y0 + 1.0);
-                let ap = panely()[0];
+                let ap = panely(d.stupnica())[0];
+                let roh = orchidea_tv::domov::roh_ozdoby(d.stupnica());
                 assert!(
                     ozdoba.0 >= ap.x + ap.w - 400.0
                         && ozdoba.0 + ozdoba.2 <= ap.x + ap.w + 14.0
-                        && ozdoba.1 >= ap.y - 40.0
-                        && ozdoba.1 + ozdoba.3 <= ap.y + 58.0,
+                        && ozdoba.1 >= roh.1 - 40.0
+                        && ozdoba.1 + ozdoba.3 <= roh.1 + 58.0,
                     "{meno}: ozdoba {ozdoba:?}"
                 );
                 for i in 0..d.prvky().len() {
@@ -324,7 +325,7 @@ fn po_radoch_len_ram() {
     let d = Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, true, 1.0), stupnica(VelkostPisma::Najvacsie));
     assert_eq!(d.usporiadanie(), Usporiadanie::Riadky);
     let a = kreslenie::domov(&d, &vzhlad(&NOC, Jazyk::Sk), 1.0);
-    let pasy = PasyRamu::pre(1920.0, 1080.0);
+    let pasy = PasyRamu::pre(1920.0, 1080.0, d.stupnica().okraje);
     let i_zam = d.prvky().iter().position(|(p, _)| *p == d.zamerany()).unwrap();
     let zam = d.rozsah(i_zam);
     for v in Vyzdoba::S_OZDOBAMI {

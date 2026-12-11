@@ -17,7 +17,7 @@ use crate::udalosti::{Kluc, Mys};
 use orchidea_pismo::{DOLE, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::prvky_tv;
 
 const W: f32 = 1920.0;
@@ -263,9 +263,9 @@ impl NavigaciaS3 {
             .map(|t| k.sirka(t, st.text))
             .fold(0.0, f32::max);
         let h = self.vyska_polozky();
-        // položka od TV_OKRAJ_X − 16 po šírku − 24 + 16; vnútri 16 + ikona + 16 + text + 16
+        // položka od okraja grafiky (`StupnicaTv::okraj_x`) − 16 po šírku − 24 + 16; vnútri 16 + ikona + 16 + text + 16
         let obsah = r(16.0) + h * 0.5 + r(16.0) + najdlhsi + r(16.0);
-        (TV_OKRAJ_X + obsah + r(24.0) - r(16.0) + 2.0).min(W * 0.5)
+        (st.okraj_x() + obsah + r(24.0) - r(16.0) + 2.0).min(W * 0.5)
     }
 
     pub fn aktivna(&self) -> PolozkaNavigacie {
@@ -287,7 +287,7 @@ impl NavigaciaS3 {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let text = st.text.velkost * (1.0 - 2.0 * DOLE);
-        let miesto = H - 2.0 * TV_OKRAJ_Y - r(8.0) - r(36.0) - 6.0 * r(6.0);
+        let miesto = H - 2.0 * st.okraj_y() - r(8.0) - r(36.0) - 6.0 * r(6.0);
         (text + r(28.0)).min(miesto / 7.0).max(text + r(8.0))
     }
 
@@ -296,14 +296,14 @@ impl NavigaciaS3 {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let h = self.vyska_polozky();
-        let (x, w) = (TV_OKRAJ_X - r(16.0), self.sirka() - TV_OKRAJ_X - r(24.0) + r(16.0));
+        let (x, w) = (st.okraj_x() - r(16.0), self.sirka() - st.okraj_x() - r(24.0) + r(16.0));
         let medzera = r(6.0);
         let y = match i {
             // Odhlásiť dole
-            6 => H - TV_OKRAJ_Y - h,
+            6 => H - st.okraj_y() - h,
             // Nastavenia za oddeľovačom
-            5 => TV_OKRAJ_Y + r(8.0) + 5.0 * (h + medzera) + r(36.0),
-            i => TV_OKRAJ_Y + r(8.0) + i as f32 * (h + medzera),
+            5 => st.okraj_y() + r(8.0) + 5.0 * (h + medzera) + r(36.0),
+            i => st.okraj_y() + r(8.0) + i as f32 * (h + medzera),
         };
         Obdlznik::novy(x, y, w, h)
     }

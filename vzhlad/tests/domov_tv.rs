@@ -22,14 +22,14 @@ fn over_text(meno: &str, t: &Tema, c: char, st: &StupnicaTv, foto: &obrazky::Obr
     assert!(merania.iter().filter(|m| !m.ikona).count() >= 3, "{meno}: málo textov");
     for m in merania.iter().filter(|m| !m.ikona) {
         assert!(
-            m.x >= TV_OKRAJ_X - 0.5 && m.x + m.w <= 1920.0 - TV_OKRAJ_X + 0.5,
+            m.x >= TV_OKRAJ_BEZ_OREZANIA_X - 0.5 && m.x + m.w <= 1920.0 - TV_OKRAJ_BEZ_OREZANIA_X + 0.5,
             "{meno}: „{}“ vodorovne mimo bezpečnej plochy ({:.0} až {:.0})",
             m.co,
             m.x,
             m.x + m.w
         );
         assert!(
-            m.y >= TV_OKRAJ_Y - 0.5 && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+            m.y >= TV_OKRAJ_BEZ_OREZANIA_Y - 0.5 && m.y + m.h <= 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y + 0.5,
             "{meno}: „{}“ zvislo mimo bezpečnej plochy ({:.0} až {:.0})",
             m.co,
             m.y,

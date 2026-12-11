@@ -14,7 +14,7 @@ use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_AKCIA_Y, TV_OKRAJ_X};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const H: f32 = 1080.0;
@@ -210,7 +210,7 @@ impl SpravaDoplnkov {
             riadok,
             prvy: 0,
             hlasenie: None,
-            lavy: TV_OKRAJ_X,
+            lavy: st.okraj_x(),
             aktivny: true,
         }
     }
@@ -285,9 +285,9 @@ impl SpravaDoplnkov {
     fn zoznam_y(&self) -> (f32, f32, Option<f32>) {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
-        let nadpis = TV_AKCIA_Y + HORE * st.nadpis.velkost;
+        let nadpis = st.akcia_y() + HORE * st.nadpis.velkost;
         let pod_nadpisom = nadpis - DOLE * st.nadpis.velkost;
-        let dole = H - TV_AKCIA_Y - rozstup_riadkov(st.text) - r(12.0);
+        let dole = H - st.akcia_y() - rozstup_riadkov(st.text) - r(12.0);
         // návod jeden riadok, keď ostane aspoň 3 riadky zoznamu
         let s_navodom = pod_nadpisom + r(16.0) + rozstup_riadkov(st.text) + r(20.0);
         if (dole - s_navodom) / (self.riadok_h() + r(8.0)) >= 3.0 {
@@ -523,7 +523,7 @@ impl SpravaDoplnkov {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(self.stupnica.sirka_plochy, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         let (x0, x1) = (self.lavy, crate::s3::kniznica::pravy(&self.stupnica));
         let sirka = x1 - x0;
         // okno (akcie, potvrdenie, pridávam, poškodený zoznam) stojí samo – zoznam ani nadpis sa pod ním nekreslia
@@ -533,7 +533,7 @@ impl SpravaDoplnkov {
             k.text(
                 texty::text(j, "doplnky.nadpis"),
                 x0,
-                TV_AKCIA_Y + HORE * st.nadpis.velkost,
+                st.akcia_y() + HORE * st.nadpis.velkost,
                 st.nadpis,
                 t.text,
             );
@@ -614,7 +614,7 @@ impl SpravaDoplnkov {
         // hlásenie (chyba) dole
         if let Some(ch) = self.hlasenie.filter(|_| !okno) {
             let h = skrat(&k, texty::text(j, ch.kluc()), sirka, st.text);
-            k.text(&h, x0, H - TV_AKCIA_Y + DOLE * st.text.velkost, st.text, t.chyba);
+            k.text(&h, x0, H - st.akcia_y() + DOLE * st.text.velkost, st.text, t.chyba);
         }
         // okná
         match &self.stav {
@@ -643,7 +643,7 @@ impl SpravaDoplnkov {
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
         // rovnaký okraj: obraz aj verzia ostanú (hostiteľ ho volá po každej zmene obrazovky – F 7490904498)
-        let x = x.max(TV_OKRAJ_X);
+        let x = x.max(self.stupnica.okraj_x());
         if x == self.lavy {
             return;
         }
@@ -655,7 +655,7 @@ impl SpravaDoplnkov {
     fn okno(&self, k: &Kreslic, text: &str, tlacidiel: usize) -> (Obdlznik, Vec<String>, f32, f32) {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
-        let w = r(900.0).min(self.stupnica.sirka_plochy - 2.0 * TV_OKRAJ_X);
+        let w = r(900.0).min(self.stupnica.sirka_plochy - 2.0 * st.okraj_x());
         let p = r(40.0).min(56.0);
         let riadky = prvky_tv::zalom(k, text, w - 2.0 * p, st.text);
         let th = st.text.velkost + r(36.0);
@@ -663,9 +663,9 @@ impl SpravaDoplnkov {
         let text_h = riadky.len().min(3) as f32 * rozstup_riadkov(st.text);
         let h =
             (p + text_h + if tlacidiel > 0 { r(16.0) + tlacidiel as f32 * (th + g) - g } else { 0.0 } + p)
-                .min(H - 2.0 * TV_AKCIA_Y);
+                .min(H - 2.0 * st.akcia_y());
         (
-            Obdlznik::novy((self.stupnica.sirka_plochy - w) / 2.0, ((H - h) / 2.0).max(TV_AKCIA_Y), w, h),
+            Obdlznik::novy((self.stupnica.sirka_plochy - w) / 2.0, ((H - h) / 2.0).max(st.akcia_y()), w, h),
             riadky,
             th,
             g,

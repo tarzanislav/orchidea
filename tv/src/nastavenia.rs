@@ -47,18 +47,11 @@ use crate::vzhlad_obdobia::VolbaVzhladu;
 use orchidea_lokalizacia::{KalendarMien, cislo, datum_cislami};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{
-    R_VELKE, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma,
-};
+use orchidea_vzhlad::miery::{OkrajeTv, R_VELKE, StupnicaTv, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
-/// H170: okraje podložiek (riadky, výber) – bezpečná plocha akcie (3,5 %, ITU-R BT.1848-1); **texty** (nadpis
-/// obrazovky, nadpisy skupín, poznámky, mená a hodnoty riadkov) ležia v bezpečnej ploche grafiky 5 %
-/// ([`TV_OKRAJ_X`], [`TV_OKRAJ_Y`]) – vnútorný okraj podľa H116 (D2 kontroly H179).
-const OKRAJ_X: f32 = TV_AKCIA_X;
-const OKRAJ_Y: f32 = TV_AKCIA_Y;
 
 /// Režim obrazu, ktorý televízor ponúka (z EDID; zoznam zostaví hostiteľ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +206,10 @@ pub struct UdajeSystemu {
     pub setric: NastaveniaSetrica,
     /// H174, H201: vzhľad podľa ročného obdobia (Automaticky / pevne zvolený / Bežný)
     pub vzhlad_obdobia: VolbaVzhladu,
+    /// **H208:** orezanie obrazu televízorom, ktoré platí (`miery::OkrajeTv` – kalibrácia alebo EDID)
+    pub okraje_tv: OkrajeTv,
+    /// H208: `true` = okraje nastavil vlastník (kalibrácia, telefón alebo PC), `false` = automaticky podľa EDID
+    pub okraje_vlastne: bool,
 }
 
 impl Default for UdajeSystemu {
@@ -237,6 +234,8 @@ impl Default for UdajeSystemu {
             meno_sledovania: None,
             setric: NastaveniaSetrica::default(),
             vzhlad_obdobia: VolbaVzhladu::default(),
+            okraje_tv: OkrajeTv::ZIADNE,
+            okraje_vlastne: false,
         }
     }
 }
@@ -275,6 +274,9 @@ pub enum PrikazSystemu {
     SetricUkazka,
     /// H174, H201: vzhľad podľa obdobia – hostiteľ uloží voľbu a hneď vymení tému (rámik, ozdoby)
     VzhladObdobia(VolbaVzhladu),
+    /// **H208:** okraje TV z kalibrácie (`Some`) alebo automaticky podľa EDID (`None`) – hostiteľ uloží voľbu
+    /// (`okraje_tv=`), pošle novú stupnicu ([`UdalostSystemu::Stupnica`]) a nové údaje
+    OkrajeTv(Option<OkrajeTv>),
     Zavriet,
 }
 
@@ -324,6 +326,8 @@ pub enum RiadokSystemu {
     ApiSledovanie,
     /// H174, H201: vzhľad podľa ročného obdobia a sviatku (v skupine Obraz)
     VzhladObdobia,
+    /// **H208:** „Prispôsobiť okraje TV“ – kalibrácia orezania obrazu (v skupine Obraz)
+    OkrajeTv,
     /// šetrič obrazovky: druh, po koľkých minútach, interval fotiek, prelínanie, hodiny
     SetricDruh,
     SetricPo,
@@ -356,6 +360,7 @@ impl RiadokSystemu {
             RiadokSystemu::ApiTmdb => "nastavenia.api.tmdb",
             RiadokSystemu::ApiSledovanie => "nastavenia.api.sledovanie",
             RiadokSystemu::VzhladObdobia => "nastavenia.vzhlad",
+            RiadokSystemu::OkrajeTv => "nastavenia.okraje_tv",
             RiadokSystemu::SetricDruh => "nastavenia.setric.druh",
             RiadokSystemu::SetricPo => "nastavenia.setric.po",
             RiadokSystemu::SetricInterval => "nastavenia.setric.interval",
@@ -369,6 +374,19 @@ impl RiadokSystemu {
 /// H170: rámik zamerania presahuje prvok o odstup a hrúbku (body – nemení sa so stupnicou).
 const ZAMERANIE_OKOLO: f32 =
     orchidea_vzhlad::miery::TV_ZAMERANIE_ODSTUP + orchidea_vzhlad::miery::TV_ZAMERANIE_HRUBKA;
+
+/// H208: hrúbka rámika kalibrácie okrajov (body) – z gauča zreteľná čiara na okraji obrazu.
+const HRUBKA_RAMIKA_OKRAJOV: f32 = 6.0;
+
+/// **H208:** hodnota riadka „Prispôsobiť okraje TV“: Automaticky (podľa televízora – EDID) alebo orezanie v bodoch
+/// (vodorovne × zvisle).
+pub fn text_okrajov(j: Jazyk, o: OkrajeTv, vlastne: bool) -> String {
+    if vlastne {
+        format!("{} × {}", o.x, o.y)
+    } else {
+        texty::text(j, "nastavenia.okraje.automaticky").to_string()
+    }
+}
 
 /// Najviac riadkov poznámky pod skupinou.
 const RIADKOV_POZNAMKY: usize = 4;
@@ -390,6 +408,8 @@ pub enum OknoSystemu {
     Vyber(RiadokSystemu, usize),
     /// potvrdenie rozlíšenia: sekundy do návratu, `true` = zamerané Ponechať
     PotvrdenieRezimu(u32, bool),
+    /// **H208:** kalibrácia okrajov TV – rámik na okraji orezania, ktoré sa práve nastavuje
+    OkrajeTv(OkrajeTv),
 }
 
 /// Obrazovka Nastavenia systému.
@@ -534,6 +554,8 @@ impl NastaveniaSystemu {
             p.push(Prvok::Riadok(R::Ostrost4k));
         }
         p.push(Prvok::Riadok(R::VelkostPisma));
+        // H208: kalibrácia okrajov obrazu (televízor, ktorý obraz oreže alebo neoreže)
+        p.push(Prvok::Riadok(R::OkrajeTv));
         if u.televizor.is_some() {
             p.push(Prvok::Riadok(R::Televizor));
         }
@@ -614,7 +636,7 @@ impl NastaveniaSystemu {
 
     /// H170 (D2 kontroly H179): vnútorný okraj textov v stĺpci – texty od 5 % šírky (podložky od 3,5 %).
     fn vnutri(&self) -> f32 {
-        self.stupnica.rozmer(28.0).max(TV_OKRAJ_X - OKRAJ_X)
+        self.stupnica.rozmer(28.0).max(self.stupnica.okraj_x() - self.stupnica.akcia_x())
     }
 
     /// Výška nadpisu skupiny – pod textom miesto na rámik zameraného riadka pod ním (H170: aspoň rámik).
@@ -651,7 +673,7 @@ impl NastaveniaSystemu {
 
     /// Dolný okraj zoznamu.
     fn dole(&self) -> f32 {
-        H - TV_OKRAJ_Y
+        H - self.stupnica.okraj_y()
     }
 
     /// H170: šírka textov nadpisov skupín a poznámok (stĺpec bez vnútorných okrajov).
@@ -668,7 +690,7 @@ impl NastaveniaSystemu {
 
     /// Horný okraj zoznamu (pod nadpisom obrazovky).
     fn hore(&self) -> f32 {
-        TV_OKRAJ_Y + (HORE - DOLE) * self.stupnica.nadpis.velkost + self.stupnica.rozmer(16.0)
+        self.stupnica.okraj_y() + (HORE - DOLE) * self.stupnica.nadpis.velkost + self.stupnica.rozmer(16.0)
     }
 
     /// H170: medzera medzi stĺpcami a miesto na posuvník vpravo (medzera a dráha).
@@ -688,7 +710,9 @@ impl NastaveniaSystemu {
     /// H174 (D2 kontroly H183): šírka stĺpca pri `n` stĺpcoch (celá bezpečná plocha akcie bez medzier a posuvníka).
     fn sirka_pri(&self, n: usize) -> f32 {
         let n = n.max(1) as f32;
-        ((W - 2.0 * OKRAJ_X - (n - 1.0) * self.medzera_stlpcov() - self.miesto_posuvnika()) / n).floor()
+        ((W - 2.0 * self.stupnica.akcia_x() - (n - 1.0) * self.medzera_stlpcov() - self.miesto_posuvnika())
+            / n)
+            .floor()
     }
 
     /// H174 (D2 kontroly H183): najviac stĺpcov – toľko, koľko ich má šírku na riadok (meno a hodnota, 760 bodov
@@ -709,13 +733,13 @@ impl NastaveniaSystemu {
         if self.stlpcov_n >= 2 {
             self.sirka_pri(self.stlpcov_n)
         } else {
-            self.stupnica.rozmer(900.0).min(W - 2.0 * OKRAJ_X - self.miesto_posuvnika())
+            self.stupnica.rozmer(900.0).min(W - 2.0 * self.stupnica.akcia_x() - self.miesto_posuvnika())
         }
     }
 
     /// H170: ľavý okraj stĺpca `c`.
     fn x_stlpca(&self, c: usize) -> f32 {
-        OKRAJ_X + c as f32 * (self.sirka() + self.medzera_stlpcov())
+        self.stupnica.akcia_x() + c as f32 * (self.sirka() + self.medzera_stlpcov())
     }
 
     /// H170: stĺpec prvku `i`.
@@ -790,7 +814,7 @@ impl NastaveniaSystemu {
             Some(o) => *o,
             None => {
                 let y = self.poloha.iter().map(|o| o.y + o.h).fold(self.hore(), f32::max);
-                Obdlznik::novy(OKRAJ_X, y, self.sirka(), 0.0)
+                Obdlznik::novy(self.stupnica.akcia_x(), y, self.sirka(), 0.0)
             }
         }
     }
@@ -941,6 +965,10 @@ impl NastaveniaSystemu {
             };
             return Some(texty::text(j, kluc).to_string());
         }
+        // H208: okraje automaticky podľa televízora, inak orezanie v bodoch
+        if r == RiadokSystemu::OkrajeTv {
+            return Some(text_okrajov(j, u.okraje_tv, u.okraje_vlastne));
+        }
         let (m, i) = self.moznosti(j, r);
         if let Some(h) = m.into_iter().nth(i) {
             return Some(h);
@@ -1016,12 +1044,22 @@ impl NastaveniaSystemu {
         if self.stlpcov() >= 2 {
             let x = self.x_stlpca(self.stlpec_vyberu());
             let w = self.sirka();
-            return Obdlznik::novy(x - 8.0, TV_OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * TV_OKRAJ_Y + 16.0);
+            return Obdlznik::novy(
+                x - 8.0,
+                self.stupnica.okraj_y() - 8.0,
+                w + 16.0,
+                H - 2.0 * self.stupnica.okraj_y() + 16.0,
+            );
         }
-        let x = OKRAJ_X + self.sirka() + self.miesto_posuvnika() + self.stupnica.rozmer(16.0);
-        let w = (W - OKRAJ_X - x).max(self.stupnica.rozmer(400.0));
-        let x = (W - OKRAJ_X - w).min(x);
-        Obdlznik::novy(x - 8.0, TV_OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * TV_OKRAJ_Y + 16.0)
+        let x = self.stupnica.akcia_x() + self.sirka() + self.miesto_posuvnika() + self.stupnica.rozmer(16.0);
+        let w = (W - self.stupnica.akcia_x() - x).max(self.stupnica.rozmer(400.0));
+        let x = (W - self.stupnica.akcia_x() - w).min(x);
+        Obdlznik::novy(
+            x - 8.0,
+            self.stupnica.okraj_y() - 8.0,
+            w + 16.0,
+            H - 2.0 * self.stupnica.okraj_y() + 16.0,
+        )
     }
 
     /// H170 (d2 kontroly H179): výber hodnoty leží vľavo od riadka (riadok v pravom stĺpci) – zatvára ho ▶ (späť
@@ -1048,7 +1086,10 @@ impl NastaveniaSystemu {
                 let predtym = self.zameranie();
                 self.udaje = *u;
                 self.zostav(predtym);
-                OdozvaSystemu { prikaz: None, prekresli: Self::cela() }
+                // H208 (d6 kontroly H211): pri kalibrácii okrajov sa obraz nemení (teplota a sieť každé 3 s)
+                let prekresli =
+                    if matches!(self.okno, OknoSystemu::OkrajeTv(_)) { None } else { Self::cela() };
+                OdozvaSystemu { prikaz: None, prekresli }
             }
             UdalostSystemu::Stupnica(st) => {
                 let predtym = self.zameranie();
@@ -1087,7 +1128,7 @@ impl NastaveniaSystemu {
     fn rozmer_potvrdenia(&self, k: &Kreslic, j: Jazyk, s: u32) -> (f32, f32, Vec<String>) {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
-        let w = r(1000.0).min(W - 2.0 * OKRAJ_X);
+        let w = r(1000.0).min(W - 2.0 * self.stupnica.akcia_x());
         let p = r(48.0);
         let mut riadky =
             prvky_tv::zalom(k, texty::text(j, "nastavenia.potvrdenie.otazka"), w - 2.0 * p, st.nadpis);
@@ -1101,7 +1142,7 @@ impl NastaveniaSystemu {
             + r(16.0)
             + r(32.0)
             + th;
-        (w, h.min(H - 2.0 * OKRAJ_Y), riadky)
+        (w, h.min(H - 2.0 * self.stupnica.akcia_y()), riadky)
     }
 
     /// Oblasť okna potvrdenia (s rezervou na rámik zamerania) – pri odpočte sa prekreslí len ona. Výška sa počíta
@@ -1109,7 +1150,7 @@ impl NastaveniaSystemu {
     fn oblast_potvrdenia(&self) -> Obdlznik {
         let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
         let h = Jazyk::VSETKY.iter().map(|j| self.rozmer_potvrdenia(&k, *j, 88).1).fold(0.0, f32::max);
-        let w = self.stupnica.rozmer(1000.0).min(W - 2.0 * OKRAJ_X);
+        let w = self.stupnica.rozmer(1000.0).min(W - 2.0 * self.stupnica.akcia_x());
         let d = 16.0;
         Obdlznik::novy((W - w) / 2.0 - d, (H - h) / 2.0 - d, w + 2.0 * d, h + 2.0 * d)
     }
@@ -1181,6 +1222,9 @@ impl NastaveniaSystemu {
 
     fn kluc(&mut self, k: Kluc) -> OdozvaSystemu {
         let nic = OdozvaSystemu::default();
+        if let OknoSystemu::OkrajeTv(o) = self.okno {
+            return self.kluc_okrajov(o, k);
+        }
         if let OknoSystemu::PotvrdenieRezimu(s, ponechat) = self.okno {
             return match k {
                 Kluc::Vlavo | Kluc::Vpravo => {
@@ -1263,6 +1307,11 @@ impl NastaveniaSystemu {
                     }
                     RiadokSystemu::SetricUkazka => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::SetricUkazka), prekresli: None }
+                    }
+                    // H208: kalibrácia okrajov – od orezania, ktoré platí
+                    RiadokSystemu::OkrajeTv => {
+                        self.okno = OknoSystemu::OkrajeTv(self.udaje.okraje_tv);
+                        OdozvaSystemu { prikaz: None, prekresli: Self::cela() }
                     }
                     r if self.ma_vyber(r) => {
                         let (m, i) = self.moznosti(Jazyk::Sk, r);
@@ -1349,12 +1398,18 @@ impl NastaveniaSystemu {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        // H208 (d6 kontroly H211): kalibrácia okrajov prekryje celú obrazovku – Nastavenia pod ňou sa nekreslia
+        // (každá šípka = len plocha, rámik a návod)
+        if let OknoSystemu::OkrajeTv(o) = self.okno {
+            self.kresli_okraje(&mut k, v, o);
+            return k;
+        }
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         // H170 (D2): texty v bezpečnej ploche grafiky 5 %
         k.text(
             texty::text(j, "nastavenia.nadpis"),
-            TV_OKRAJ_X,
-            TV_OKRAJ_Y + HORE * st.nadpis.velkost,
+            st.okraj_x(),
+            st.okraj_y() + HORE * st.nadpis.velkost,
             st.nadpis,
             t.text,
         );
@@ -1457,9 +1512,110 @@ impl NastaveniaSystemu {
         match self.okno {
             OknoSystemu::Vyber(rd, zam) => self.kresli_vyber(&mut k, v, rd, zam),
             OknoSystemu::PotvrdenieRezimu(s, ponechat) => self.kresli_potvrdenie(&mut k, v, s, ponechat),
+            OknoSystemu::OkrajeTv(o) => self.kresli_okraje(&mut k, v, o),
             OknoSystemu::Ziadne => {}
         }
         k
+    }
+
+    /// **H208: kalibrácia okrajov TV** (Nastavenia → Obraz → „Prispôsobiť okraje TV“) – celá obrazovka: rámik,
+    /// ktorého vonkajšia hrana leží na hranici orezania `o` (pri správnom nastavení presne na okraji obrazu, ktorý
+    /// televízor ukáže), zvýraznené rohy a uprostred návod s hodnotami. Kreslí sa len po stlačení klávesu
+    /// (chladný systém).
+    fn kresli_okraje(&self, k: &mut Kreslic, v: &Vzhlad, o: OkrajeTv) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        // nepriehľadná plocha – zoznam pod ňou by rámik rušil
+        k.obdlznik(0.0, 0.0, W, H, 0.0, t.okolie);
+        let (ox, oy) = (o.x as f32, o.y as f32);
+        let (w, h) = (W - 2.0 * ox, H - 2.0 * oy);
+        k.ram_dnu(ox, oy, w, h, 0.0, HRUBKA_RAMIKA_OKRAJOV, t.akcent);
+        // rohy rámika zvýraznené (z gauča hneď vidno, či je roh na okraji obrazu)
+        let (a, d) = (64.0, HRUBKA_RAMIKA_OKRAJOV + 12.0);
+        let hr = 2.0 * HRUBKA_RAMIKA_OKRAJOV;
+        for (x0, y0, sx, sy) in [
+            (ox, oy, 1.0, 1.0),
+            (W - ox, oy, -1.0, 1.0),
+            (ox, H - oy, 1.0, -1.0),
+            (W - ox, H - oy, -1.0, -1.0),
+        ] {
+            let x = if sx > 0.0 { x0 } else { x0 - a };
+            let y = if sy > 0.0 { y0 } else { y0 - hr };
+            k.obdlznik(x, y, a, hr, 0.0, t.akcent);
+            let x = if sx > 0.0 { x0 } else { x0 - hr };
+            let y = if sy > 0.0 { y0 } else { y0 - a };
+            k.obdlznik(x, y, hr, a, 0.0, t.akcent);
+        }
+        // panel s návodom v strede (nepriehľadný – text nad rámikom by inak splýval)
+        let p = r(40.0);
+        let pw = r(1000.0).min(w - 2.0 * (d + a + 24.0));
+        let mut riadky: Vec<(String, orchidea_vzhlad::miery::Rez, u32)> =
+            vec![(texty::text(j, "nastavenia.okraje.nadpis").to_string(), st.nadpis, t.text)];
+        for kl in ["nastavenia.okraje.navod", "nastavenia.okraje.sipky"] {
+            for x in prvky_tv::zalom(k, texty::text(j, kl), pw - 2.0 * p, st.text) {
+                riadky.push((x, st.text, t.text));
+            }
+        }
+        let hodnoty = texty::text_s(
+            j,
+            "nastavenia.okraje.hodnoty",
+            &[("x", &o.x.to_string()), ("y", &o.y.to_string())],
+        );
+        riadky.push((hodnoty, st.text, t.text));
+        for x in prvky_tv::zalom(k, texty::text(j, "nastavenia.okraje.klavesy"), pw - 2.0 * p, st.popis) {
+            riadky.push((x, st.popis, t.text_druhy));
+        }
+        let ph = 2.0 * p + riadky.iter().map(|(_, rez, _)| rozstup_riadkov(*rez)).sum::<f32>() + r(32.0);
+        let (x, y) = ((W - pw) / 2.0, ((H - ph) / 2.0).max(oy + d + a + 8.0));
+        k.obdlznik(x, y, pw, ph, R_VELKE, t.plocha);
+        k.ram_dnu(x, y, pw, ph, R_VELKE, 2.0, t.okraj_silny);
+        let mut z = y + p;
+        for (i, (riadok, rez, farba)) in riadky.iter().enumerate() {
+            k.text(riadok, x + p, z + HORE * rez.velkost, *rez, *farba);
+            z += rozstup_riadkov(*rez);
+            if i == 0 {
+                z += r(16.0);
+            }
+        }
+    }
+
+    /// **H208:** klávesy kalibrácie okrajov – ▶ ◀ rámik širší / užší, ▲ ▼ vyšší / nižší (o [`OkrajeTv::KROK`]
+    /// bodov), OK uloží, **0** alebo Ponuka vráti automatické okraje (podľa EDID), Späť zruší.
+    fn kluc_okrajov(&mut self, o: OkrajeTv, k: Kluc) -> OdozvaSystemu {
+        let krok = OkrajeTv::KROK;
+        let nove = match k {
+            Kluc::Vpravo => OkrajeTv { x: o.x.saturating_sub(krok), ..o },
+            Kluc::Vlavo => OkrajeTv { x: o.x + krok, ..o }.obmedz(),
+            Kluc::Hore => OkrajeTv { y: o.y.saturating_sub(krok), ..o },
+            Kluc::Dole => OkrajeTv { y: o.y + krok, ..o }.obmedz(),
+            Kluc::Ok => {
+                self.okno = OknoSystemu::Ziadne;
+                self.udaje.okraje_tv = o;
+                self.udaje.okraje_vlastne = true;
+                return OdozvaSystemu {
+                    prikaz: Some(PrikazSystemu::OkrajeTv(Some(o))),
+                    prekresli: Self::cela(),
+                };
+            }
+            Kluc::Cislica(0) | Kluc::Ponuka => {
+                self.okno = OknoSystemu::Ziadne;
+                self.udaje.okraje_vlastne = false;
+                return OdozvaSystemu {
+                    prikaz: Some(PrikazSystemu::OkrajeTv(None)),
+                    prekresli: Self::cela(),
+                };
+            }
+            Kluc::Spat => {
+                self.okno = OknoSystemu::Ziadne;
+                return OdozvaSystemu { prikaz: None, prekresli: Self::cela() };
+            }
+            _ => return OdozvaSystemu::default(),
+        };
+        if nove == o {
+            return OdozvaSystemu::default();
+        }
+        self.okno = OknoSystemu::OkrajeTv(nove);
+        OdozvaSystemu { prikaz: None, prekresli: Self::cela() }
     }
 
     fn kresli_potvrdenie(&self, k: &mut Kreslic, v: &Vzhlad, s: u32, ponechat: bool) {

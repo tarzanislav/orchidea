@@ -23,7 +23,7 @@ use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, Zadani
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -185,8 +185,8 @@ struct Rozlozenie {
 fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     let r = |b: f32| st.rozmer(b);
     let dva_stlpce = st.mierka <= MIERKA_RIADKOV;
-    let (x0, x1) = (TV_OKRAJ_X, W - TV_OKRAJ_X);
-    let (y0, y1) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y);
+    let (x0, x1) = (st.okraj_x(), W - st.okraj_x());
+    let (y0, y1) = (st.okraj_y(), H - st.okraj_y());
     let nadpis = y0 + HORE * st.nadpis.velkost;
     let hore = nadpis - DOLE * st.nadpis.velkost + r(24.0);
     let napoveda = y1 + DOLE * st.popis.velkost;
@@ -402,8 +402,8 @@ impl ZoznamStanic {
     fn zalozky(&self, k: &Kreslic, j: texty::Jazyk) -> [Obdlznik; 3] {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
-        let (y, h) = (TV_OKRAJ_Y - r(4.0), (HORE - DOLE) * st.nadpis.velkost + r(8.0));
-        let mut x = TV_OKRAJ_X;
+        let (y, h) = (st.okraj_y() - r(4.0), (HORE - DOLE) * st.nadpis.velkost + r(8.0));
+        let mut x = st.okraj_x();
         ZALOZKY.map(|(_, kl)| {
             let w = k.sirka(texty::text(j, kl), st.text) + 2.0 * r(24.0);
             let o = Obdlznik::novy(x, y, w, h);
@@ -415,7 +415,7 @@ impl ZoznamStanic {
     fn oblast_zaloziek(&self) -> Option<Obdlznik> {
         let st = &self.stupnica;
         let h = (HORE - DOLE) * st.nadpis.velkost + st.rozmer(8.0);
-        Some(Obdlznik::novy(0.0, TV_OKRAJ_Y - st.rozmer(4.0) - 24.0, W, h + 48.0))
+        Some(Obdlznik::novy(0.0, st.okraj_y() - st.rozmer(4.0) - 24.0, W, h + 48.0))
     }
 
     fn pocet_riadkov_stanic(&self) -> usize {
@@ -532,7 +532,7 @@ impl ZoznamStanic {
     fn posuvnik_stanic(&self) -> Obdlznik {
         let o = self.roz.stanice;
         let w = self.stupnica.rozmer(prvky_tv::SIRKA_POSUVNIKA);
-        Obdlznik::novy(W - TV_OKRAJ_X - w, o.y, w, o.h)
+        Obdlznik::novy(W - self.stupnica.okraj_x() - w, o.y, w, o.h)
     }
 
     fn oblast_skupin(&self) -> Option<Obdlznik> {
@@ -898,8 +898,8 @@ impl ZoznamStanic {
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
-        let (x0, x1) = (TV_OKRAJ_X, W - TV_OKRAJ_X);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
+        let (x0, x1) = (st.okraj_x(), W - st.okraj_x());
         // hlavička: Živá TV (pri VOD záložky Živé · Filmy · Seriály) · vpravo zdroj a aktívna skupina (čo sa zmestí)
         let koniec_hlavicky = if self.u.vod {
             let zal = self.zalozky(&k, j);
@@ -927,7 +927,7 @@ impl ZoznamStanic {
         let volne = x1 - koniec_hlavicky - r(48.0);
         let z = if self.u.vod {
             let h = (HORE - DOLE) * st.nadpis.velkost + r(8.0);
-            zakladna_v_strede(TV_OKRAJ_Y - r(4.0), h, st.text)
+            zakladna_v_strede(st.okraj_y() - r(4.0), h, st.text)
         } else {
             ro.nadpis
         };

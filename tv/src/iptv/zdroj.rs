@@ -11,7 +11,7 @@ use crate::texty;
 use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 use std::fmt;
 
@@ -174,7 +174,7 @@ struct Rozlozenie {
 fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     let r = |b: f32| st.rozmer(b);
     let p = r(40.0).min(56.0);
-    let w = r(960.0).min(W - 2.0 * TV_OKRAJ_X);
+    let w = r(960.0).min(W - 2.0 * st.okraj_x());
     let vnutri = w - 2.0 * p;
     // voľba: nadpis voľby a popis pod ním
     let volba_h = r(28.0) + st.text.velkost + rozstup_riadkov(st.text)
@@ -192,13 +192,13 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
             + p
     };
     // pri veľkom písme sa najprv vynechá návod, potom riadok „Späť“
-    let dostupne = H - 2.0 * TV_OKRAJ_Y;
+    let dostupne = H - 2.0 * st.okraj_y();
     let (navod, spat) = [(true, true), (false, true), (false, false)]
         .into_iter()
         .find(|&(n, s)| vyska(n, s) <= dostupne)
         .unwrap_or((false, false));
     let h = vyska(navod, spat);
-    let panel = Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(TV_OKRAJ_Y), w, h);
+    let panel = Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(st.okraj_y()), w, h);
     let x = panel.x + p;
     let nadpis = panel.y + p + st.nadpis.velkost;
     let pod_nadpisom = nadpis - orchidea_pismo::DOLE * st.nadpis.velkost;
@@ -406,7 +406,7 @@ impl PridanieZdroja {
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         let pn = ro.panel;
         prvky_tv::panel(&mut k, t, pn.x, pn.y, pn.w, pn.h, None, st.text);
         let x = pn.x + ro.p;

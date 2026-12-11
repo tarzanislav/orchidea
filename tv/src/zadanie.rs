@@ -14,7 +14,7 @@ use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use orchidea_pismo::zmiesaj;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{Rez, StupnicaTv};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 use std::fmt;
 
@@ -175,7 +175,7 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     let (u, g) = (r(76.0), r(12.0));
     let sirka = 10.0 * u + 9.0 * g;
     let p = r(40.0).min(56.0);
-    let dostupne = H - 2.0 * TV_OKRAJ_Y;
+    let dostupne = H - 2.0 * st.okraj_y();
     let navod_h = st.text.velkost + rozstup_riadkov(st.text) - orchidea_pismo::DOLE * st.text.velkost;
     let pole_h = st.text.velkost + r(40.0);
     let chyba_h = rozstup_riadkov(st.text);
@@ -204,7 +204,7 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     kh = kh.min((volne - 4.0 * g) / 5.0).max(st.text.velkost + r(12.0));
     let h = pevne(navod, spat) + klavesnica(kh);
     let w = sirka + 2.0 * p;
-    let panel = Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(TV_OKRAJ_Y), w, h);
+    let panel = Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(st.okraj_y()), w, h);
     let x = panel.x + p;
     let nadpis = panel.y + p + st.nadpis.velkost;
     let mut y = nadpis;
@@ -528,7 +528,7 @@ impl ZadanieTextu {
         let ro = &self.roz;
         let pd = &self.pole_def;
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         let pn = ro.panel;
         prvky_tv::panel(&mut k, t, pn.x, pn.y, pn.w, pn.h, None, st.text);
         let x = pn.x + ro.p;

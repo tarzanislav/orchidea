@@ -494,13 +494,12 @@ pub fn text_zvuku(v: &[lyra_prud::ZvukoveVydanie], i: usize, j: orchidea_tv::tex
 
 /// H80: panel správy o zvuku vľavo hore v bezpečnej ploche: (x, y, šírka, výška, účarie).
 fn panel_zvuku(k: &orchidea_vzhlad::kreslic::Kreslic, text: &str) -> (f32, f32, f32, f32, f32) {
-    use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
-    let st = StupnicaTv::REFERENCNA;
+    let st = crate::nastavenia_tv::stupnica_prehravaca();
     let r = |b: f32| st.rozmer(b);
     let w = (k.sirka(text, st.text) + 2.0 * r(28.0)).min(OSD_W as f32 / 2.0);
-    let zakladna = TV_OKRAJ_Y + r(16.0) + orchidea_pismo::HORE * st.text.velkost;
-    let h = zakladna - orchidea_pismo::DOLE * st.text.velkost + r(16.0) - TV_OKRAJ_Y;
-    (TV_OKRAJ_X, TV_OKRAJ_Y, w, h, zakladna)
+    let zakladna = st.okraj_y() + r(16.0) + orchidea_pismo::HORE * st.text.velkost;
+    let h = zakladna - orchidea_pismo::DOLE * st.text.velkost + r(16.0) - st.okraj_y();
+    (st.okraj_x(), st.okraj_y(), w, h, zakladna)
 }
 
 /// H80: oblasť panela zvuku v bodoch návrhu (s rezervou na tieň). H85: body roviny dá [`RovinaArgb::vyrez`].
@@ -518,7 +517,7 @@ fn zjednot(z: &mut Option<Obdlznik>, o: Obdlznik) {
 
 /// H80: nakreslí panel správy o zvuku (ako panel čísla stanice: plná vyššia plocha témy, tieň, rám).
 fn kresli_zvuk(k: &mut orchidea_vzhlad::kreslic::Kreslic, v: &Vzhlad, text: &str) {
-    let st = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA;
+    let st = crate::nastavenia_tv::stupnica_prehravaca();
     let t = v.tema;
     let r = |b: f32| st.rozmer(b);
     let (x, y, w, h, zakladna) = panel_zvuku(k, text);
@@ -544,7 +543,8 @@ impl Default for OsdCisla {
 impl OsdCisla {
     pub fn nove() -> OsdCisla {
         OsdCisla {
-            cislo: CisloStanice::nove(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA),
+            // H208: panel čísla stanice v ploche s okrajmi TV (premenná od procesu TV)
+            cislo: CisloStanice::nove(crate::nastavenia_tv::stupnica_prehravaca()),
             vzhlad: Vzhlad {
                 tema: orchidea_vzhlad::tema::TEMY[0],
                 pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,

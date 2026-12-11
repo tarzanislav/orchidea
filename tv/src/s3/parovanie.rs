@@ -13,7 +13,7 @@ use crate::texty;
 use crate::udalosti::Kluc;
 use lyra_s3::typy::{Parovanie, StavParovania};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova};
 
 const W: f32 = 1920.0;
@@ -70,8 +70,8 @@ fn okraj(st: &StupnicaTv) -> f32 {
 /// Rozloženie pre stupnicu `st`.
 pub fn rozlozenie(st: &StupnicaTv) -> RozlozenieParovania {
     let r = |b: f32| st.rozmer(b);
-    let w = r(1200.0).min(W - 2.0 * TV_OKRAJ_X);
-    let h = r(760.0).min(H - 2.0 * TV_OKRAJ_Y);
+    let w = r(1200.0).min(W - 2.0 * st.okraj_x());
+    let h = r(760.0).min(H - 2.0 * st.okraj_y());
     let panel = Obdlznik::novy((W - w) / 2.0, (H - h) / 2.0, w, h);
     let p = okraj(st);
     let kod_y = panel.y + p + st.nadpis.velkost + r(40.0);
@@ -174,7 +174,7 @@ impl ObrazovkaParovania {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         let roz = rozlozenie(st);
         let pn = roz.panel;
         let p = okraj(st);

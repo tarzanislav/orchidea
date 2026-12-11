@@ -15,7 +15,7 @@ use crate::udalosti::Kluc;
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{Rez, StupnicaTv};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const W: f32 = 1920.0;
@@ -101,10 +101,10 @@ struct Rozlozenie {
 
 fn rozloz(st: &StupnicaTv, serial: bool) -> Rozlozenie {
     let r = |b: f32| st.rozmer(b);
-    let (x0, x1) = (TV_OKRAJ_X, W - TV_OKRAJ_X);
+    let (x0, x1) = (st.okraj_x(), W - st.okraj_x());
     let plagat = (st.mierka <= MIERKA_RIADKOV).then(|| {
         let w = r(340.0);
-        Obdlznik::novy(x1 - w, TV_OKRAJ_Y, w, w * 1.5)
+        Obdlznik::novy(x1 - w, st.okraj_y(), w, w * 1.5)
     });
     let sirka = plagat.map_or(x1 - x0, |p| p.x - r(48.0) - x0);
     let riadok_dielu = st.text.velkost * (HORE - DOLE) + r(24.0);
@@ -115,7 +115,7 @@ fn rozloz(st: &StupnicaTv, serial: bool) -> Rozlozenie {
     } else {
         st.text.velkost + r(40.0)
     };
-    let dole_y = H - TV_OKRAJ_Y - dole_h;
+    let dole_y = H - st.okraj_y() - dole_h;
     let popis = if serial { 2 } else { 4 };
     Rozlozenie { plagat, sirka, popis, dole_y, riadok_dielu }
 }
@@ -235,13 +235,13 @@ impl DetailVod {
 
     fn dielov_na_obrazovke(&self) -> usize {
         let y = self.diely_y();
-        (((H - TV_OKRAJ_Y - y) / self.roz.riadok_dielu).floor() as usize).max(1)
+        (((H - self.stupnica.okraj_y() - y) / self.roz.riadok_dielu).floor() as usize).max(1)
     }
 
     fn sezony_obdlznik(&self) -> Obdlznik {
         let st = &self.stupnica;
         let h = st.text.velkost * (1.0 - 2.0 * DOLE) + st.rozmer(20.0);
-        Obdlznik::novy(TV_OKRAJ_X, self.roz.dole_y, W - 2.0 * TV_OKRAJ_X, h)
+        Obdlznik::novy(st.okraj_x(), self.roz.dole_y, W - 2.0 * st.okraj_x(), h)
     }
 
     fn diely_y(&self) -> f32 {
@@ -379,8 +379,8 @@ impl DetailVod {
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
-        let x = TV_OKRAJ_X;
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
+        let x = st.okraj_x();
         // plagát vpravo
         if let Some(o) = ro.plagat {
             match &self.plagat {
@@ -400,7 +400,7 @@ impl DetailVod {
             }
         }
         // texty vľavo zhora: názov (najviac dva riadky nadpisu), údaje, popis, réžia, herci
-        let mut y = TV_OKRAJ_Y + HORE * st.nadpis.velkost;
+        let mut y = st.okraj_y() + HORE * st.nadpis.velkost;
         let mut riadky_nazvu = prvky_tv::zalom(&k, &self.u.nazov, ro.sirka, st.nadpis);
         if riadky_nazvu.len() > 2 {
             riadky_nazvu.truncate(2);

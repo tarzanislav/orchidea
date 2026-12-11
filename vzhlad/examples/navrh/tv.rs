@@ -61,9 +61,9 @@ fn stitok_tv(k: &mut Kreslic, t: &Tema, x: f32, y: f32, s: &str) -> f32 {
 
 /// Horné záložky a hodiny.
 fn zalozky(k: &mut Kreslic, t: &Tema, vybrana: usize) {
-    let z = TV_OKRAJ_Y + 24.0 + TV_TEXT.velkost / 2.0;
-    logo_v(k, t, TV_OKRAJ_X, z - TV_TEXT.velkost / 2.0 - 20.0, 40.0);
-    let mut x = TV_OKRAJ_X + 72.0;
+    let z = TV_OKRAJ_BEZ_OREZANIA_Y + 24.0 + TV_TEXT.velkost / 2.0;
+    logo_v(k, t, TV_OKRAJ_BEZ_OREZANIA_X, z - TV_TEXT.velkost / 2.0 - 20.0, 40.0);
+    let mut x = TV_OKRAJ_BEZ_OREZANIA_X + 72.0;
     for (i, s) in ["Domov", "Filmy", "Hudba", "Fotky"].iter().enumerate() {
         let w = k.sirka(s, TV_TEXT);
         k.text(s, x, z, TV_TEXT, if i == vybrana { t.text } else { t.text_druhy });
@@ -73,10 +73,10 @@ fn zalozky(k: &mut Kreslic, t: &Tema, vybrana: usize) {
         }
         x += w + 56.0;
     }
-    k.cisla_vpravo("20:45", W - TV_OKRAJ_X, z, TV_TEXT, t.text);
+    k.cisla_vpravo("20:45", W - TV_OKRAJ_BEZ_OREZANIA_X, z, TV_TEXT, t.text);
     k.ikona(
         Ikona::Nastavenia,
-        W - TV_OKRAJ_X - k.sirka_cisel("20:45", TV_TEXT) - 40.0 - 36.0,
+        W - TV_OKRAJ_BEZ_OREZANIA_X - k.sirka_cisel("20:45", TV_TEXT) - 40.0 - 36.0,
         z - TV_TEXT.velkost / 2.0 - 18.0,
         36.0,
         t.text_druhy,
@@ -96,12 +96,12 @@ fn napoveda(k: &mut Kreslic, t: &Tema) {
             k.p.body[i] = zmiesaj(k.p.body[i], t.okolie, a);
         }
     }
-    let y = H - TV_OKRAJ_Y - 40.0;
+    let y = H - TV_OKRAJ_BEZ_OREZANIA_Y - 40.0;
     // nad plagátmi nemusí prechod stačiť – zvyšok clony sa dopočíta z obrázka pod nápovedou
     let min = if t.vysoky_kontrast { 7.0 } else { 4.5 };
     let a = k.potrebna_clona(0.0, y, W, 40.0, t.text_druhy, t.okolie, min);
     k.clona_s_prechodom(0.0, y - 8.0, W, H - y + 8.0, t.okolie, a, 96.0, SmerPrechodu::Nahor);
-    let mut x = W - TV_OKRAJ_X;
+    let mut x = W - TV_OKRAJ_BEZ_OREZANIA_X;
     for (kl, s) in [("Späť", "Domov"), ("šípky", "Pohyb"), ("OK", "Prehrať")] {
         let sw = k.sirka(s, TV_POPIS);
         x -= sw;
@@ -146,7 +146,7 @@ fn karta(
     // náhľad v plnom rozlíšení zobrazenia (v systéme sa dekóduje rovno vo veľkosti zobrazenia a uloží). Karta
     // „Pokračovať“ je snímka z videa bez názvu – názov kreslí rozhranie na tmavej clone dopočítanej z obrázka.
     // Karta, ktorá siaha za bezpečnú plochu, len naznačí ďalší obsah – bez názvu, ktorý by TV s orezaním odrezal.
-    let naznacena = x + w > W - TV_OKRAJ_X;
+    let naznacena = x + w > W - TV_OKRAJ_BEZ_OREZANIA_X;
     let mut o = plagat(i, (w * k.mierka) as usize, (h * k.mierka) as usize, "");
     k.obraz(&o.body, o.w, o.h, x, y, w, h, R_VELKE);
     if !naznacena {
@@ -191,7 +191,7 @@ fn karta(
 /// s vysokým kontrastom 7 : 1) voči každému bodu pod sebou – pri každom plagáte, aj vo svetlých témach.
 fn clony_pod_textom(k: &mut Kreslic, t: &Tema, stlpec_x: f32, stlpec_w: f32, stlpec_y: f32, stlpec_h: f32) {
     let min = if t.vysoky_kontrast { 7.0 } else { 4.5 };
-    let lista = TV_OKRAJ_Y + 24.0 + TV_TEXT.velkost + 32.0;
+    let lista = TV_OKRAJ_BEZ_OREZANIA_Y + 24.0 + TV_TEXT.velkost + 32.0;
     let a = k.potrebna_clona(0.0, 0.0, W, lista, t.text_druhy, t.okolie, min);
     k.clona_s_prechodom(0.0, 0.0, W, lista, t.okolie, a, 120.0, SmerPrechodu::Nadol);
     let a = k.potrebna_clona(stlpec_x, stlpec_y, stlpec_w, stlpec_h, t.text_druhy, t.okolie, min);
@@ -209,7 +209,7 @@ fn clony_pod_textom(k: &mut Kreslic, t: &Tema, stlpec_x: f32, stlpec_w: f32, stl
 
 fn variant_a(k: &mut Kreslic, t: &Tema, foto: &Obr, zameranie: usize) {
     pozadie_s_nahladom(k, t, foto);
-    let x = TV_OKRAJ_X;
+    let x = TV_OKRAJ_BEZ_OREZANIA_X;
     let titul = "Svetlo nad jazerom";
     let popis =
         ["Dvaja bratia sa po rokoch vrátia k horskému jazeru,", "kde ich otec postavil prvý most v doline."];
@@ -254,7 +254,7 @@ fn variant_a(k: &mut Kreslic, t: &Tema, foto: &Obr, zameranie: usize) {
 
 fn variant_b(k: &mut Kreslic, t: &Tema) {
     zalozky(k, t, 1);
-    let (x, lw) = (TV_OKRAJ_X, 760.0);
+    let (x, lw) = (TV_OKRAJ_BEZ_OREZANIA_X, 760.0);
     let mut y = 184.0;
     for (i, (n, m)) in FILMY.iter().enumerate().take(6) {
         let rh = 112.0;
@@ -270,7 +270,7 @@ fn variant_b(k: &mut Kreslic, t: &Tema) {
         y += rh + 16.0;
     }
     // podrobnosti vpravo
-    let (dx, dw) = (x + lw + 64.0, W - TV_OKRAJ_X - (x + lw + 64.0));
+    let (dx, dw) = (x + lw + 64.0, W - TV_OKRAJ_BEZ_OREZANIA_X - (x + lw + 64.0));
     let dh = (dw * 9.0 / 16.0).round().min(470.0);
     let o = plagat(1, (dw * k.mierka) as usize, (dh * k.mierka) as usize, "");
     k.tien(dx, 184.0, dw, dh, R_VELKE, 24.0, t.tien.max(3));
@@ -291,7 +291,7 @@ fn variant_b(k: &mut Kreslic, t: &Tema) {
 
 fn variant_c(k: &mut Kreslic, t: &Tema) {
     zalozky(k, t, 1);
-    let x = TV_OKRAJ_X;
+    let x = TV_OKRAJ_BEZ_OREZANIA_X;
     k.text("Filmy", x, 228.0, TV_NADPIS, t.text);
     k.cisla(
         "48 filmov · podľa pridania",
@@ -305,7 +305,7 @@ fn variant_c(k: &mut Kreslic, t: &Tema) {
     // 6 celých plagátov v bezpečnej ploche (EBU R 95) a 7. len naznačený – bez názvu (TV s orezaním by ho odrezal)
     for i in 0..7 {
         let px = x + i as f32 * (pw + medzera);
-        let naznaceny = px + pw > W - TV_OKRAJ_X;
+        let naznaceny = px + pw > W - TV_OKRAJ_BEZ_OREZANIA_X;
         let zamerany = i == 2;
         let (zx, zy, zw, zh) =
             if zamerany { (px - 12.0, y0 - 18.0, pw + 24.0, ph + 36.0) } else { (px, y0, pw, ph) };

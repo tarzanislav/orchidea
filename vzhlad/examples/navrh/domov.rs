@@ -19,10 +19,10 @@ use orchidea_vzhlad::znak::{self, Znak};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
-const XL: f32 = TV_OKRAJ_X;
-const XP: f32 = W - TV_OKRAJ_X;
-const YH: f32 = TV_OKRAJ_Y;
-const YD: f32 = H - TV_OKRAJ_Y;
+const XL: f32 = TV_OKRAJ_BEZ_OREZANIA_X;
+const XP: f32 = W - TV_OKRAJ_BEZ_OREZANIA_X;
+const YH: f32 = TV_OKRAJ_BEZ_OREZANIA_Y;
+const YD: f32 = H - TV_OKRAJ_BEZ_OREZANIA_Y;
 
 /// Ukážkové údaje (vymyslené – skutočné dodá systém: čas zo siete, meniny z tabuľky v systéme, počasie).
 const CAS: &str = "20:45";
@@ -273,7 +273,7 @@ pub fn obrazovka(t: &Tema, c: char, m: f32, st: &StupnicaTv, foto: &Obr) -> Kres
     let mut k = Kreslic::novy(W, H, m, t.okolie);
     match c {
         '2' => {
-            prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+            prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, OkrajeTv::ZIADNE);
             koncept_panorama(&mut k, t, st);
         }
         '3' => koncept_scena(&mut k, t, st, foto),

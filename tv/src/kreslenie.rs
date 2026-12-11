@@ -19,7 +19,7 @@ use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::ikony_aplikacii::{self, Aplikacia};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R, R_VELKE, Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{R, R_VELKE, Rez, StupnicaTv};
 use orchidea_vzhlad::prvky_tv::{self, Obrazok, PozadieDomova, StavPocasia, rez_hodin, zameranie};
 use orchidea_vzhlad::tema::{CLONA_OBRAZU, Tema, Vyzdoba};
 use orchidea_vzhlad::znak::{self, Znak};
@@ -69,7 +69,7 @@ pub fn podnazov_dlazdice(k: &Kreslic, d: &Domov, j: Jazyk, i: usize) -> Option<(
         Some(r) => r.bunka,
         None => {
             let n = d.prvky()[..i].iter().filter(|(p, _)| matches!(p, PrvokDomova::Aplikacia(_))).count();
-            bunka_aplikacie(n).1
+            bunka_aplikacie(d.stupnica(), n).1
         }
     };
     let w = k.sirka(text, rez);
@@ -83,10 +83,10 @@ pub fn podnazov_dlazdice(k: &Kreslic, d: &Domov, j: Jazyk, i: usize) -> Option<(
     let (hore, dole, vlavo, vpravo) = match d.rozlozenie_riadkov() {
         Some(r) => {
             let (h, dn) = r.riadky[r.prvky[i].2];
-            (h - d.posun(), dn - d.posun(), TV_OKRAJ_X, W - TV_OKRAJ_X)
+            (h - d.posun(), dn - d.posun(), d.stupnica().okraj_x(), W - d.stupnica().okraj_x())
         }
         None => {
-            let p = panely()[0];
+            let p = panely(d.stupnica())[0];
             (p.y + 12.0, p.y + p.h - 12.0, p.x + 12.0, p.x + p.w - 12.0)
         }
     };
@@ -94,10 +94,11 @@ pub fn podnazov_dlazdice(k: &Kreslic, d: &Domov, j: Jazyk, i: usize) -> Option<(
     for z in [false, true] {
         let zakladna = prvky_tv::zakladna_popisu(o.y, o.w, rez, z, 1);
         let (y0, y1) = (zakladna - rez.velkost, zakladna);
-        let vnutri = x >= vlavo.max(TV_OKRAJ_X).max(rozsah.x)
-            && x + w <= vpravo.min(W - TV_OKRAJ_X).min(rozsah.x + rozsah.w)
-            && y0 >= hore.max(TV_OKRAJ_Y).max(rozsah.y)
-            && y1 <= dole.min(H - TV_OKRAJ_Y).min(rozsah.y + rozsah.h);
+        let (ox, oy) = (d.stupnica().okraj_x(), d.stupnica().okraj_y());
+        let vnutri = x >= vlavo.max(ox).max(rozsah.x)
+            && x + w <= vpravo.min(W - ox).min(rozsah.x + rozsah.w)
+            && y0 >= hore.max(oy).max(rozsah.y)
+            && y1 <= dole.min(H - oy).min(rozsah.y + rozsah.h);
         if !vnutri {
             return None;
         }
@@ -163,6 +164,8 @@ struct KlucPodkladu {
     jazyk: Jazyk,
     mierka: f32,
     stupnica: f32,
+    /// H208: okraje obrazoviek a ozdoby rámu podľa orezania televízora
+    okraje: orchidea_vzhlad::miery::OkrajeTv,
     riadky: bool,
 }
 
@@ -183,6 +186,7 @@ fn kluc_podkladu(d: &Domov, v: &Vzhlad, mierka: f32) -> KlucPodkladu {
         jazyk: v.jazyk,
         mierka,
         stupnica: d.stupnica().mierka,
+        okraje: d.stupnica().okraje,
         riadky: d.usporiadanie() == Usporiadanie::Riadky,
     }
 }
@@ -190,7 +194,7 @@ fn kluc_podkladu(d: &Domov, v: &Vzhlad, mierka: f32) -> KlucPodkladu {
 /// Nakreslí statický podklad Domova v mierke `mierka` (1 = 1920 × 1080, 2 = 4K).
 pub fn podklad(d: &Domov, v: &Vzhlad, mierka: f32) -> Podklad {
     let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
-    prvky_tv::pozadie_domova(&mut k, v.tema, v.pozadie, nahlad(d, film(d)));
+    prvky_tv::pozadie_domova(&mut k, v.tema, v.pozadie, nahlad(d, film(d)), d.stupnica().okraje);
     if d.usporiadanie() == Usporiadanie::Mozaika {
         mozaika_podklad(&mut k, d, v);
     }
@@ -341,7 +345,7 @@ fn kusy(d: &Domov) -> Vec<(Kus, Obdlznik)> {
     let zamerany = d.zamerany();
     let index = |p: PrvokDomova| d.prvky().iter().position(|(q, _)| *q == p);
     if d.usporiadanie() == Usporiadanie::Mozaika {
-        let [_, dn, _, _, _, _] = panely();
+        let [_, dn, _, _, _, _] = panely(d.stupnica());
         let prvok = |v: &mut Vec<(Kus, Obdlznik)>, i: usize| {
             v.push((Kus::Prvok { i, z: d.prvky()[i].0 == zamerany }, d.rozsah(i)))
         };
@@ -363,7 +367,7 @@ fn kusy(d: &Domov) -> Vec<(Kus, Obdlznik)> {
             }
         }
         for (i, dz) in DruhZdroja::VSETKY.iter().enumerate() {
-            let o = polozka_zdroja(i);
+            let o = polozka_zdroja(d.stupnica(), i);
             let z = zamerany == PrvokDomova::Zdroj(*dz);
             v.push((
                 Kus::Zdroj { i, z },
@@ -379,7 +383,7 @@ fn kusy(d: &Domov) -> Vec<(Kus, Obdlznik)> {
     }
     let Some(r) = d.rozlozenie_riadkov() else { return v };
     let (u, posun) = (d.udaje(), d.posun());
-    let (yh, yd) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y);
+    let (yh, yd) = (d.stupnica().okraj_y(), H - d.stupnica().okraj_y());
     let cely = |rad: usize| {
         let (h, dn) = r.riadky[rad];
         h - posun >= yh - 0.5 && dn - posun <= yd + 0.5
@@ -447,14 +451,14 @@ fn potvrdenie_vypnutia(k: &mut Kreslic, d: &Domov, v: &Vzhlad, ano: bool) {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
     let r = |b: f32| st.rozmer(b);
     k.obdlznik_a(0.0, 0.0, W, H, 0.0, 0x000000, 150.0);
-    let w = r(960.0).min(W - 2.0 * TV_OKRAJ_X);
+    let w = r(960.0).min(W - 2.0 * st.okraj_x());
     let p = r(48.0);
     let otazka = prvky_tv::zalom(k, texty::text(j, "domov.vypnut_otazka"), w - 2.0 * p, st.nadpis);
     let popis = prvky_tv::zalom(k, texty::text(j, "domov.vypnut_popis"), w - 2.0 * p, st.text);
     let (rn, rt) = (prvky_tv::rozstup_riadkov(st.nadpis), prvky_tv::rozstup_riadkov(st.text));
     let th = r(72.0).max((orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(16.0));
     let h = 2.0 * p + otazka.len() as f32 * rn + r(16.0) + popis.len() as f32 * rt + r(32.0) + th;
-    let (x, y) = ((W - w) / 2.0, ((H - h) / 2.0).max(TV_OKRAJ_Y));
+    let (x, y) = ((W - w) / 2.0, ((H - h) / 2.0).max(st.okraj_y()));
     // nepriehľadný panel – sklo nad stmaveným obrazom by text stlmilo
     k.obdlznik(x, y, w, h, R_VELKE, t.plocha);
     k.ram_dnu(x, y, w, h, R_VELKE, 2.0, t.okraj_silny);
@@ -495,14 +499,14 @@ fn mozaika_podklad(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
         Some("domov.zdroje"),
         Some("domov.system"),
     ];
-    for (p, n) in panely().iter().zip(nadpisy) {
+    for (p, n) in panely(d.stupnica()).iter().zip(nadpisy) {
         prvky_tv::panel(k, t, p.x, p.y, p.w, p.h, n.map(|n| texty::text(j, n)), st.text);
     }
     // H174, H201: ozdoba výzdoby (vianočná vetvička, kvitnúca halúzka, slnko …) cez pravý horný roh panela
     // Aplikácie (v podklade – kreslí sa raz)
     if t.vyzdoba != Vyzdoba::Ziadna {
-        let ap = panely()[0];
-        orchidea_vzhlad::ozdoby::ozdoba_domova(k, t, ap.x + ap.w, ap.y);
+        let (pravy, horny) = crate::domov::roh_ozdoby(d.stupnica());
+        orchidea_vzhlad::ozdoby::ozdoba_domova(k, t, pravy, horny);
     }
 }
 
@@ -518,7 +522,7 @@ fn kresli_kus(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
 fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
     let u = d.udaje();
-    let [_, dn, po, _, _, _] = panely();
+    let [_, dn, po, _, _, _] = panely(d.stupnica());
     match kus {
         Kus::Prvok { i, z } => {
             let (p, o) = d.prvky()[i];
@@ -527,7 +531,7 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                     // bunka podľa poradia medzi aplikáciami
                     let n =
                         d.prvky()[..i].iter().filter(|(p, _)| matches!(p, PrvokDomova::Aplikacia(_))).count();
-                    let (_, bunka) = bunka_aplikacie(n);
+                    let (_, bunka) = bunka_aplikacie(d.stupnica(), n);
                     // vlastné meno a ikona z karty vlastníka (`Domov::nastav_dlazdicu`), inak naše
                     let popis = popis_aplikacie(k, d, j, a, bunka, st.popis);
                     let ikona = d.ikona_aplikacie(a);
@@ -536,7 +540,9 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                     );
                     podnazov(k, d, t, j, i, z);
                 }
-                PrvokDomova::PridatModul => pridat_modul(k, t, st, j, o, bunka_aplikacie(7).1, z),
+                PrvokDomova::PridatModul => {
+                    pridat_modul(k, t, st, j, o, bunka_aplikacie(d.stupnica(), 7).1, z)
+                }
                 PrvokDomova::Pocasie => {
                     pocasie(k, t, st, j, &u.pocasie, po);
                     if z {
@@ -550,14 +556,14 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                 }
                 // Vypnúť vpravo hore, obsah zarovnaný vpravo
                 PrvokDomova::System(Aplikacia::Vypnut) => {
-                    let o = tlacidlo_vypnut();
+                    let o = tlacidlo_vypnut(d.stupnica());
                     let popis = texty::aplikacia(j, Aplikacia::Vypnut);
                     let x = o.x + o.w - (o.h + 14.0 + k.sirka(popis, st.popis));
                     prvky_tv::polozka_vedla(k, t, Aplikacia::Vypnut, popis, x, o.y, o.h, st.popis, z, false);
                 }
                 PrvokDomova::System(a) => {
                     let n = POLOZKY_SYSTEMU.iter().position(|b| *b == a).unwrap_or(0);
-                    let o = polozka_systemu(n);
+                    let o = polozka_systemu(d.stupnica(), n);
                     prvky_tv::polozka_vedla(
                         k,
                         t,
@@ -600,7 +606,7 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
         // Zdroje – nepripojené tlmene (nedajú sa zamerať)
         Kus::Zdroj { i, z } => {
             let dz = DruhZdroja::VSETKY[i];
-            let o = polozka_zdroja(i);
+            let o = polozka_zdroja(d.stupnica(), i);
             let pripojeny = u.zdroje.iter().any(|(q, p)| *q == dz && *p);
             let popis = texty::aplikacia(j, dz.ikona());
             prvky_tv::polozka_vedla(k, t, dz.ikona(), popis, o.x, o.y, o.h, st.popis, z, !pripojeny);
@@ -617,30 +623,30 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
     let (u, posun) = (d.udaje(), d.posun());
     match kus {
         Kus::Hlavicka { z } => {
-            k.cisla(&cas(u.cas), TV_OKRAJ_X, r.zaklad_hodin - posun, rez_hodin(st, 1.5), t.text);
+            k.cisla(&cas(u.cas), st.okraj_x(), r.zaklad_hodin - posun, rez_hodin(st, 1.5), t.text);
             let po = r.pocasie;
             pocasie_v_hlavicke(k, t, st, j, &u.pocasie, Obdlznik::novy(po.x, po.y - posun, po.w, po.h));
             if z {
                 zameranie(k, t, po.x - 12.0, po.y - posun - 8.0, po.w + 12.0, po.h + 8.0, R_VELKE);
             }
-            k.text(&texty::datum(j, u.datum), TV_OKRAJ_X, r.zaklad_datumu - posun, st.text, t.text);
+            k.text(&texty::datum(j, u.datum), st.okraj_x(), r.zaklad_datumu - posun, st.text, t.text);
             // H174: s pozdravom celá šírka bezpečnej plochy (riadok menín je vždy pod blokom počasia), inak ako doteraz
             let sirka = if crate::vianoce::pozdrav_v_teme(t, u.datum).is_some() {
-                W - 2.0 * TV_OKRAJ_X
+                W - 2.0 * st.okraj_x()
             } else {
-                r.pocasie.x - 24.0 - TV_OKRAJ_X
+                r.pocasie.x - 24.0 - st.okraj_x()
             };
             let riadok = riadok_pozdravu_a_menin(k, j, t, u.datum, &u.meniny, sirka, st.popis);
             let z = r.zaklad_menin - posun;
-            kresli_pozdrav_a_meniny(k, &riadok, TV_OKRAJ_X, z, st.popis, farba_pozdravu(t), t.text_druhy);
+            kresli_pozdrav_a_meniny(k, &riadok, st.okraj_x(), z, st.popis, farba_pozdravu(t), t.text_druhy);
             if let Some(p) = u.pocasie.udaje() {
                 let zdroj = format!("{} · {}", p.obec, texty::text(j, "pocasie.zdroj_kratko"));
-                k.text(&zdroj, TV_OKRAJ_X, r.zaklad_zdroja - posun, st.popis, t.text_druhy);
+                k.text(&zdroj, st.okraj_x(), r.zaklad_zdroja - posun, st.popis, t.text_druhy);
             }
         }
         Kus::Nadpis(i) => {
             let (tx, z, _) = r.nadpisy[i];
-            k.text(texty::text(j, tx), TV_OKRAJ_X, z - posun, st.text, t.text);
+            k.text(texty::text(j, tx), st.okraj_x(), z - posun, st.text, t.text);
         }
         // nepripojené zdroje – tlmene, nedajú sa zamerať
         Kus::TlmenyZdroj(i) => {
@@ -876,7 +882,7 @@ pub fn prve_spustenie_pocasia(d: &Domov, v: &Vzhlad, mierka: f32, okno: &OknoPoc
 /// Rozmery okna Počasia (body): x, y, šírka, výška.
 fn okno_pocasia(st: &StupnicaTv) -> (f32, f32, f32, f32) {
     let r = |b: f32| st.rozmer(b);
-    let (w, h) = (r(1120.0).min(W - 2.0 * TV_OKRAJ_X), r(900.0).min(H - 2.0 * TV_OKRAJ_Y));
+    let (w, h) = (r(1120.0).min(W - 2.0 * st.okraj_x()), r(900.0).min(H - 2.0 * st.okraj_y()));
     ((W - w) / 2.0, (H - h) / 2.0, w, h)
 }
 
@@ -896,7 +902,7 @@ pub fn oblast_okna_pocasia(d: &Domov) -> Obdlznik {
 pub fn podklad_pocasia(d: &Domov, v: &Vzhlad, mierka: f32) -> Kreslic {
     let t = v.tema;
     let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-    prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+    prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, d.stupnica().okraje);
     kresli_obsah(&mut k, &bez_pocasia(d), v);
     podklad_pocasia_na(k, d, v)
 }
@@ -1116,7 +1122,7 @@ pub fn setric_s_casom(d: &Domov, v: &Vzhlad, mierka: f32, cas_znamy: bool) -> Kr
     let (x, y) = (220.0 + dx, 520.0 + dy);
     let cas_text = cas(u.cas);
     let datum = texty::datum(j, u.datum);
-    let riadok = riadok_pozdravu_a_menin(&k, j, t, u.datum, &u.meniny, W - TV_OKRAJ_X - x - 4.0, st.popis);
+    let riadok = riadok_pozdravu_a_menin(&k, j, t, u.datum, &u.meniny, W - st.okraj_x() - x - 4.0, st.popis);
     let zm = y + 80.0 + st.text.velkost + st.popis.velkost;
     if ozdoby {
         // H174, H201: častice mimo bloku textu (text ostane na čiernej – kontrast sa nemení)

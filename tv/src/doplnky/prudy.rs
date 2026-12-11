@@ -11,7 +11,7 @@ use crate::texty;
 use crate::udalosti::Kluc;
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const W: f32 = 1920.0;
@@ -154,12 +154,12 @@ impl ZoznamPrudov {
 
     fn hore(&self) -> f32 {
         let st = &self.stupnica;
-        TV_OKRAJ_Y + HORE * st.nadpis.velkost - DOLE * st.nadpis.velkost + st.rozmer(24.0)
+        st.okraj_y() + HORE * st.nadpis.velkost - DOLE * st.nadpis.velkost + st.rozmer(24.0)
     }
 
     fn riadkov(&self) -> usize {
         let g = self.stupnica.rozmer(8.0);
-        let dole = H - TV_OKRAJ_Y - rozstup_riadkov(self.stupnica.popis);
+        let dole = H - self.stupnica.okraj_y() - rozstup_riadkov(self.stupnica.popis);
         (((dole - self.hore() + g) / (self.riadok_h() + g)).floor() as usize).max(1)
     }
 
@@ -238,11 +238,11 @@ impl ZoznamPrudov {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
-        let (x0, x1) = (TV_OKRAJ_X, W - TV_OKRAJ_X);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
+        let (x0, x1) = (st.okraj_x(), W - st.okraj_x());
         let sirka = x1 - x0;
         let nadpis = skrat(&k, &self.nadpis, sirka, st.nadpis);
-        k.text(&nadpis, x0, TV_OKRAJ_Y + HORE * st.nadpis.velkost, st.nadpis, t.text);
+        k.text(&nadpis, x0, st.okraj_y() + HORE * st.nadpis.velkost, st.nadpis, t.text);
         let hore = self.hore();
         let (rh, g) = (self.riadok_h(), r(8.0));
         let n = self.riadkov();
@@ -301,7 +301,7 @@ impl ZoznamPrudov {
         prvky_tv::posuvnik(
             &mut k,
             t,
-            W - TV_OKRAJ_X - pw,
+            W - st.okraj_x() - pw,
             hore,
             pw,
             n as f32 * (rh + g) - g,
@@ -321,7 +321,7 @@ impl ZoznamPrudov {
         };
         if let Some(kl) = stav {
             let h = skrat(&k, texty::text(j, kl), sirka, st.popis);
-            k.text(&h, x0, H - TV_OKRAJ_Y + DOLE * st.popis.velkost, st.popis, t.text_druhy);
+            k.text(&h, x0, H - st.okraj_y() + DOLE * st.popis.velkost, st.popis, t.text_druhy);
         }
         k
     }

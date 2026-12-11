@@ -17,7 +17,9 @@ use crate::udalosti::Kluc;
 use lyra_s3::typy::{Blok, Domov, DruhBloku, DruhPolozky, SuhrnPolozky};
 use orchidea_pismo::Platno;
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_AKCIA_Y, TV_OKRAJ_X};
+use orchidea_vzhlad::miery::{
+    Rez, StupnicaTv, TV_ZAMERANE_ZVACSENIE, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP,
+};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -161,7 +163,7 @@ impl DomovS3 {
             pripravene: RefCell::new(BTreeMap::new()),
             pripravene_bannery: RefCell::new(Vec::new()),
             ziadane: BTreeSet::new(),
-            lavy: TV_OKRAJ_X,
+            lavy: st.okraj_x(),
             aktivny: true,
             casti: Vec::new(),
             zmien: 0,
@@ -236,7 +238,7 @@ impl DomovS3 {
         let st = &self.stupnica;
         let h = st.rozmer(64.0).max(st.text.velkost * 1.6);
         let x0 = self.lavy.max(pravy(st) - st.rozmer(900.0));
-        Obdlznik::novy(x0 - 16.0, TV_AKCIA_Y - 16.0, pravy(st) - x0 + 32.0, h + 32.0)
+        Obdlznik::novy(x0 - 16.0, st.akcia_y() - 16.0, pravy(st) - x0 + 32.0, h + 32.0)
     }
 
     /// Zameranie je v obsahu. Hostiteľ dá `false`, keď je zamerané ľavé menu – obsah sa potom kreslí bez rámika
@@ -252,7 +254,7 @@ impl DomovS3 {
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
         // rovnaký okraj: obraz aj verzia ostanú (hostiteľ ho volá po každej zmene obrazovky – F 7490904498)
-        let x = x.max(TV_OKRAJ_X);
+        let x = x.max(self.stupnica.okraj_x());
         if x == self.lavy {
             return;
         }
@@ -268,7 +270,7 @@ impl DomovS3 {
         let st = self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let text = st.text.velkost;
-        let mut y = TV_AKCIA_Y + st.nadpis.velkost + r(40.0);
+        let mut y = st.akcia_y() + st.nadpis.velkost + r(40.0);
         let mut rady = Vec::new();
         // H116: plagát aj stĺpec ako v knižnici pri tom istom ľavom okraji (plagát 1 : 1, názov v celom stĺpci)
         let mriezka = crate::s3::kniznica::mriezka_kniznice(&st, lavy);
@@ -332,7 +334,14 @@ impl DomovS3 {
                     rady.push(rad_kariet(nadpis_radu(b), kluc_radu(b), Some(b.id.clone()), polozky, &mut y));
                 }
                 DruhBloku::Banner if !polozky.is_empty() => {
-                    let kh = r(300.0).min(H - 2.0 * TV_AKCIA_Y - r(120.0));
+                    // H208: zväčšený banner (zameranie) aj s rámikom ostane na obrazovke – pri malom okraji akcie
+                    // (televízor bez orezania) je o rezervu užší z oboch strán
+                    let w = pravy(&st) - lavy;
+                    let ram = TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA;
+                    let volne = st.akcia_x() - st.okraje.x as f32;
+                    let d =
+                        ((w * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + ram - volne).max(0.0) / 4.0).ceil() * 4.0;
+                    let kh = r(300.0).min(H - 2.0 * st.akcia_y() - r(120.0));
                     let karty_y = y + 12.0 + kh * 0.025;
                     y = karty_y + kh + 12.0 + kh * 0.025;
                     rady.push(Rad {
@@ -344,9 +353,9 @@ impl DomovS3 {
                         hore,
                         dole: y,
                         karty_y,
-                        karta_w: pravy(&st) - lavy,
+                        karta_w: w - 2.0 * d,
                         karta_h: kh,
-                        stlpec_w: pravy(&st) - lavy,
+                        stlpec_w: w,
                         posun_x: 0.0,
                     });
                 }
@@ -434,7 +443,7 @@ impl DomovS3 {
     /// pod ňou sa stránka posunie o najmenej celých radov, aby bol celý viditeľný (horný rad je vždy celý).
     fn posun_y_pre(&self, rad: Option<usize>) -> f32 {
         let Some(r) = rad.and_then(|r| self.rady.get(r)) else { return 0.0 };
-        let (yh, yd, p) = (TV_AKCIA_Y, H - TV_AKCIA_Y, self.posun_y);
+        let (yh, yd, p) = (self.stupnica.akcia_y(), H - self.stupnica.akcia_y(), self.posun_y);
         if r.hore - p >= yh - 0.5 && r.dole - p <= yd + 0.5 {
             return p;
         }
@@ -917,8 +926,8 @@ impl DomovS3 {
     fn kresli_s_do(&self, k: &mut Kreslic, v: &Vzhlad, oblast: Option<&[Obdlznik]>) {
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
-        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None);
-        let (yh, yd) = (TV_AKCIA_Y, H - TV_AKCIA_Y);
+        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None, st.okraje);
+        let (yh, yd) = (st.akcia_y(), H - st.akcia_y());
         if self.posun_y == 0.0
             && dnu(Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, yh + st.nadpis.velkost * 1.6))
         {

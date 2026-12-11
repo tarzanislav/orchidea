@@ -28,7 +28,7 @@ use lyra_s3::typy::{DetailPolozky, DruhPolozky, DruhPrudu, Osoba, StavVerzie, Su
 use orchidea_pismo::zmiesaj;
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, Obrazok, PozadieDomova, rozstup_riadkov};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -222,6 +222,8 @@ struct KlucPozadia {
     mierka: f32,
     verzia: u32,
     yb: f32,
+    /// H208: ozdoby rámu pri okraji viditeľného obrazu
+    okraje: orchidea_vzhlad::miery::OkrajeTv,
 }
 
 /// Detail položky servera S3 – stav a rozloženie.
@@ -1171,11 +1173,11 @@ impl DetailS3 {
         self.tvorcovia = self.zostav_tvorcov();
         let r = |b: f32| self.stupnica.rozmer(b);
         let pw = Self::sirka_plagatu(&self.stupnica);
-        let s_plagatom = W - 2.0 * TV_OKRAJ_X - pw - r(48.0) >= r(900.0);
+        let s_plagatom = W - 2.0 * self.stupnica.okraj_x() - pw - r(48.0) >= r(900.0);
         let mut riadkov = if self.je_serial() { RIADKOV_POPISU_SERIALU } else { RIADKOV_POPISU };
         let plny = riadkov;
         let mut ro = self.rozloz_s(s_plagatom, riadkov, false);
-        let dno = H - TV_OKRAJ_Y;
+        let dno = H - self.stupnica.okraj_y();
         while riadkov > 0 && ro.napoveda.map_or(ro.tlacidla_dole, |n| spodok(n, self.stupnica.popis)) > dno {
             riadkov -= 1;
             ro = self.rozloz_s(s_plagatom, riadkov, false);
@@ -1197,7 +1199,7 @@ impl DetailS3 {
 
     /// Šírka plagátu (2 : 3): najviac 62 % výšky bezpečnej plochy a štvrtina šírky.
     fn sirka_plagatu(st: &StupnicaTv) -> f32 {
-        st.rozmer(300.0).min((H - 2.0 * TV_OKRAJ_Y) * 0.62 / 1.5).min(W * 0.24)
+        st.rozmer(300.0).min((H - 2.0 * st.okraj_y()) * 0.62 / 1.5).min(W * 0.24)
     }
 
     fn rozloz_s(&self, s_plagatom: bool, riadkov: usize, dej_pod: bool) -> Rozlozenie {
@@ -1207,12 +1209,12 @@ impl DetailS3 {
         let s = self.detail.suhrn.clone();
         let mut ro = Rozlozenie::default();
         let pw = if s_plagatom { Self::sirka_plagatu(&st) } else { 0.0 };
-        ro.plagat = Obdlznik::novy(TV_OKRAJ_X, TV_OKRAJ_Y + r(8.0), pw, pw * 1.5);
-        ro.stlpec_x = if s_plagatom { TV_OKRAJ_X + pw + r(48.0) } else { TV_OKRAJ_X };
-        ro.stlpec_w = (W - TV_OKRAJ_X - ro.stlpec_x).min(r(1180.0));
+        ro.plagat = Obdlznik::novy(st.okraj_x(), st.okraj_y() + r(8.0), pw, pw * 1.5);
+        ro.stlpec_x = if s_plagatom { st.okraj_x() + pw + r(48.0) } else { st.okraj_x() };
+        ro.stlpec_w = (W - st.okraj_x() - ro.stlpec_x).min(r(1180.0));
         let sw = ro.stlpec_w;
         // štítok druhu
-        ro.druh_y = TV_OKRAJ_Y + r(8.0);
+        ro.druh_y = st.okraj_y() + r(8.0);
         ro.druh_h = st.popis.velkost + r(14.0);
         let mut dole = ro.druh_y + ro.druh_h;
         let mut z;
@@ -1300,7 +1302,7 @@ impl DetailS3 {
         ro.hero_dole = dole.max(ro.plagat.y + ro.plagat.h) + r(24.0);
         let mut dole = ro.hero_dole;
         if dej_pod && let Some(p) = s.popis.as_deref() {
-            let sirka = W - 2.0 * TV_OKRAJ_X;
+            let sirka = W - 2.0 * st.okraj_x();
             let mut riadky = prvky_tv::zalom(&m, p, sirka, st.text);
             if riadky.len() > 6 {
                 riadky.truncate(6);
@@ -1333,7 +1335,7 @@ impl DetailS3 {
             ro.tvorcovia_y = spodok(ro.tvorcovia_nadpis, st.text) + r(20.0);
             let n = self.tvorcovia.len() as f32;
             ro.tvorca_w =
-                ((W - 2.0 * TV_OKRAJ_X - (n - 1.0) * r(24.0)) / STLPCOV_TVORCOV as f32).max(r(200.0));
+                ((W - 2.0 * st.okraj_x() - (n - 1.0) * r(24.0)) / STLPCOV_TVORCOV as f32).max(r(200.0));
             // úloha + dve mená
             ro.tvorcovia_h = r(16.0) + orchidea_pismo::HORE * st.popis.velkost
                 - orchidea_pismo::DOLE * st.popis.velkost
@@ -1378,7 +1380,7 @@ impl DetailS3 {
     /// Posun stránky, aby zóna `z` bola celá viditeľná (posledná zóna ukáže aj koniec stránky); horný okraj
     /// zóny nikdy nezmizne nad obrazovkou.
     fn posun_y_pre(&self, z: Zona) -> f32 {
-        let dno = H - TV_OKRAJ_Y;
+        let dno = H - self.stupnica.okraj_y();
         let ro = &self.roz;
         let nad = self.stupnica.text.velkost * orchidea_pismo::HORE + 8.0;
         let (hore, dole) = match z {
@@ -1398,7 +1400,7 @@ impl DetailS3 {
         };
         let posledna = PORADIE_ZON.iter().rev().find(|&&q| self.pocet(q) > 0) == Some(&z);
         let dole = if posledna { dole.max(ro.dole - 12.0) } else { dole };
-        (dole - dno).max(0.0).min((hore - TV_OKRAJ_Y).max(0.0))
+        (dole - dno).max(0.0).min((hore - self.stupnica.okraj_y()).max(0.0))
     }
 
     // ------------------------------------------------------------------------------------- polohy
@@ -1432,28 +1434,28 @@ impl DetailS3 {
     /// Záložka sezóny `i` na obrazovke.
     fn tab(&self, i: usize) -> Obdlznik {
         let g = self.stupnica.rozmer(16.0);
-        let x = TV_OKRAJ_X + i as f32 * (self.sirka_tabu() + g) - self.posun_tabov;
+        let x = self.stupnica.okraj_x() + i as f32 * (self.sirka_tabu() + g) - self.posun_tabov;
         Obdlznik::novy(x, self.roz.sezony_y - self.posun_y, self.sirka_tabu(), self.roz.sezony_h)
     }
 
     /// Karta dielu `c` na obrazovke.
     fn karta(&self, c: usize) -> Obdlznik {
         let ro = &self.roz;
-        let x = TV_OKRAJ_X + c as f32 * self.krok_dielov() - self.posun_dielov;
+        let x = self.stupnica.okraj_x() + c as f32 * self.krok_dielov() - self.posun_dielov;
         Obdlznik::novy(x, ro.karty_y - self.posun_y, ro.karta_w, ro.karta_h)
     }
 
     /// Stĺpec tvorcu `i` na obrazovke.
     fn tvorca_obd(&self, i: usize) -> Obdlznik {
         let ro = &self.roz;
-        let x = TV_OKRAJ_X + i as f32 * (ro.tvorca_w + self.medzera());
+        let x = self.stupnica.okraj_x() + i as f32 * (ro.tvorca_w + self.medzera());
         Obdlznik::novy(x, ro.tvorcovia_y - self.posun_y, ro.tvorca_w, ro.tvorcovia_h)
     }
 
     /// Fotka herca `i` na obrazovke.
     fn herec_obd(&self, i: usize) -> Obdlznik {
         let ro = &self.roz;
-        let x = TV_OKRAJ_X + i as f32 * self.krok_hercov() - self.posun_hercov;
+        let x = self.stupnica.okraj_x() + i as f32 * self.krok_hercov() - self.posun_hercov;
         Obdlznik::novy(x, ro.herci_y - self.posun_y, ro.herec_w, ro.herec_h)
     }
 
@@ -1461,7 +1463,7 @@ impl DetailS3 {
     fn panel_verzie(&self, i: usize) -> Obdlznik {
         let ro = &self.roz;
         let y = ro.verzie_y + i as f32 * (ro.verzia_h + self.stupnica.rozmer(16.0)) - self.posun_y;
-        Obdlznik::novy(TV_OKRAJ_X, y, W - 2.0 * TV_OKRAJ_X, ro.verzia_h)
+        Obdlznik::novy(self.stupnica.okraj_x(), y, W - 2.0 * self.stupnica.okraj_x(), ro.verzia_h)
     }
 
     /// Tlačidlo `b` (0 = Prehrať, 1 = Stopy) v paneli verzie `i`.
@@ -1489,8 +1491,8 @@ impl DetailS3 {
     }
 
     /// Posun radu, aby bol prvok `i` (šírky `w`, krok `krok`) celý v bezpečnej ploche.
-    fn posun_radu(posun: f32, i: usize, w: f32, krok: f32) -> f32 {
-        let sirka = W - 2.0 * TV_OKRAJ_X;
+    fn posun_radu(&self, posun: f32, i: usize, w: f32, krok: f32) -> f32 {
+        let sirka = W - 2.0 * self.stupnica.okraj_x();
         let x = i as f32 * krok;
         if x < posun {
             x
@@ -1790,7 +1792,7 @@ impl DetailS3 {
                 .or_else(|| deti.iter().position(|s| s.pouzivatel.nepozretych.is_some_and(|n| n > 0)))
                 .unwrap_or(0);
             self.sezony = Some(std::mem::take(deti));
-            self.posun_tabov = Self::posun_radu(0.0, self.sezona, self.sirka_tabu(), self.krok_tabov());
+            self.posun_tabov = self.posun_radu(0.0, self.sezona, self.sirka_tabu(), self.krok_tabov());
             return Self::cela();
         }
         let je_sezona = self.sezony.as_ref().is_some_and(|s| s.iter().any(|s| s.id == rodic));
@@ -1872,15 +1874,14 @@ impl DetailS3 {
                 self.sezona = x;
                 self.diel = 0;
                 self.posun_dielov = 0.0;
-                self.posun_tabov =
-                    Self::posun_radu(self.posun_tabov, x, self.sirka_tabu(), self.krok_tabov());
+                self.posun_tabov = self.posun_radu(self.posun_tabov, x, self.sirka_tabu(), self.krok_tabov());
                 AkciaS3::Prekresli(self.pas(Zona::Sezony))
             }
             (Zona::Diely, Kluc::Vlavo | Kluc::Vpravo) => {
                 let Some(x) = vodorovne(i, self.pocet(Zona::Diely), k) else { return AkciaS3::Nic };
                 self.diel = x;
                 self.posun_dielov =
-                    Self::posun_radu(self.posun_dielov, x, self.roz.karta_w, self.krok_dielov());
+                    self.posun_radu(self.posun_dielov, x, self.roz.karta_w, self.krok_dielov());
                 AkciaS3::Prekresli(self.pas(Zona::Diely))
             }
             // H41: v rade dielov o stranu (CH±, Page Up / Page Down – karty na obrazovke) a prvý / posledný diel
@@ -1888,24 +1889,24 @@ impl DetailS3 {
             (Zona::Diely, k) if crate::zoznam::je_presun(k) => {
                 let n = self.diely_sezony().len();
                 let (w, krok) = (self.roz.karta_w, self.krok_dielov());
-                let vidno = ((W - 2.0 * TV_OKRAJ_X + krok - w) / krok).floor().max(1.0) as usize;
+                let vidno = ((W - 2.0 * self.stupnica.okraj_x() + krok - w) / krok).floor().max(1.0) as usize;
                 let Some(x) = crate::zoznam::presun(k, i, n, vidno).filter(|&x| x != i) else {
                     return AkciaS3::Nic;
                 };
                 self.diel = x;
-                self.posun_dielov = Self::posun_radu(self.posun_dielov, x, w, krok);
+                self.posun_dielov = self.posun_radu(self.posun_dielov, x, w, krok);
                 AkciaS3::Prekresli(self.pas(Zona::Diely))
             }
             // H41 aj v rade hercov
             (Zona::Herci, k) if crate::zoznam::je_presun(k) => {
                 let n = self.pocet(Zona::Herci);
                 let (w, krok) = (self.roz.herec_w, self.krok_hercov());
-                let vidno = ((W - 2.0 * TV_OKRAJ_X + krok - w) / krok).floor().max(1.0) as usize;
+                let vidno = ((W - 2.0 * self.stupnica.okraj_x() + krok - w) / krok).floor().max(1.0) as usize;
                 let Some(x) = crate::zoznam::presun(k, i, n, vidno).filter(|&x| x != i) else {
                     return AkciaS3::Nic;
                 };
                 self.herec = x;
-                self.posun_hercov = Self::posun_radu(self.posun_hercov, x, w, krok);
+                self.posun_hercov = self.posun_radu(self.posun_hercov, x, w, krok);
                 AkciaS3::Prekresli(self.pas(Zona::Herci))
             }
             (Zona::Diely, Kluc::Ok) => {
@@ -1925,7 +1926,7 @@ impl DetailS3 {
                 let Some(x) = vodorovne(i, self.pocet(Zona::Herci), k) else { return AkciaS3::Nic };
                 self.herec = x;
                 self.posun_hercov =
-                    Self::posun_radu(self.posun_hercov, x, self.roz.herec_w, self.krok_hercov());
+                    self.posun_radu(self.posun_hercov, x, self.roz.herec_w, self.krok_hercov());
                 AkciaS3::Prekresli(self.pas(Zona::Herci))
             }
             (Zona::Verzie, Kluc::Vlavo | Kluc::Vpravo) => {
@@ -2084,18 +2085,18 @@ impl DetailS3 {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let p = r(32.0);
-        let w = r(760.0).min(W - 2.0 * TV_OKRAJ_X);
+        let w = r(760.0).min(W - 2.0 * st.okraj_x());
         // nadpis a návod (hlásenie či chyba servera namiesto návodu – okno neskáče)
         let hlavicka = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost
             + r(12.0)
             + (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.popis.velkost
             + r(24.0);
         let rh = self.vyska_volby(false) + r(6.0);
-        let najviac = ((H - 2.0 * TV_OKRAJ_Y - 2.0 * p - hlavicka + r(6.0)) / rh).floor().max(1.0) as usize;
+        let najviac = ((H - 2.0 * st.okraj_y() - 2.0 * p - hlavicka + r(6.0)) / rh).floor().max(1.0) as usize;
         let n = self.riadky_okna().len().max(1);
         let vidno = n.min(najviac);
         let h = 2.0 * p + hlavicka + vidno as f32 * rh - r(6.0);
-        let o = Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(TV_OKRAJ_Y), w, h);
+        let o = Obdlznik::novy((W - w) / 2.0, ((H - h) / 2.0).max(st.okraj_y()), w, h);
         (o, o.y + p + hlavicka, rh, vidno)
     }
 
@@ -2264,7 +2265,10 @@ impl DetailS3 {
                     Zona::Herci => self.herec_obd(i),
                     Zona::Verzie => self.tlacidlo_verzie(i / 2, i % 2),
                 };
-                if v(o) && o.x >= TV_OKRAJ_X - 1.0 && o.x + o.w <= W - TV_OKRAJ_X + 1.0 {
+                if v(o)
+                    && o.x >= self.stupnica.okraj_x() - 1.0
+                    && o.x + o.w <= W - self.stupnica.okraj_x() + 1.0
+                {
                     return Some((z, i));
                 }
             }
@@ -2391,7 +2395,7 @@ impl DetailS3 {
         let krok = self.krok_dielov();
         if krok > 0.0 {
             let od = (self.posun_dielov / krok).floor() as usize;
-            let kariet = ((W - 2.0 * TV_OKRAJ_X) / krok).ceil() as usize + 2;
+            let kariet = ((W - 2.0 * self.stupnica.okraj_x()) / krok).ceil() as usize + 2;
             for d in self.diely_sezony().iter().skip(od).take(kariet) {
                 if self.obrazky.contains_key(&d.id) || self.ziadane.contains(&d.id) {
                     continue;
@@ -2404,7 +2408,7 @@ impl DetailS3 {
         let krok = self.krok_hercov();
         if krok > 0.0 && !self.detail.herci.is_empty() {
             let od = (self.posun_hercov / krok).floor() as usize;
-            let kariet = ((W - 2.0 * TV_OKRAJ_X) / krok).ceil() as usize + 2;
+            let kariet = ((W - 2.0 * self.stupnica.okraj_x()) / krok).ceil() as usize + 2;
             for (i, h) in self.detail.herci.iter().enumerate().skip(od).take(kariet) {
                 let id = format!("{}#herec#{i}", s.id);
                 if self.obrazky.contains_key(&id) || self.ziadane.contains(&id) {
@@ -2442,8 +2446,14 @@ impl DetailS3 {
     /// Pozadie stránky s obrázkom cez celú šírku (stmavené, nadol zaniká) – zložené raz a zapamätané.
     fn podklad(&self, k: &mut Kreslic, v: &Vzhlad, mierka: f32) {
         let yb = self.roz.hero_dole - self.posun_y;
-        let kluc =
-            KlucPozadia { tema: v.tema.meno, pozadie: v.pozadie, mierka, verzia: self.verzia_pozadia, yb };
+        let kluc = KlucPozadia {
+            tema: v.tema.meno,
+            pozadie: v.pozadie,
+            mierka,
+            verzia: self.verzia_pozadia,
+            yb,
+            okraje: self.stupnica.okraje,
+        };
         if let Some((kl, body)) = self.zlozene.borrow().as_ref()
             && *kl == kluc
             && body.len() == k.p.body.len()
@@ -2451,7 +2461,7 @@ impl DetailS3 {
             k.p.body.copy_from_slice(body);
             return;
         }
-        prvky_tv::pozadie_domova(k, v.tema, v.pozadie, None);
+        prvky_tv::pozadie_domova(k, v.tema, v.pozadie, None, self.stupnica.okraje);
         if let Some(p) = &self.pozadie {
             let x0 = self.roz.stlpec_x + self.roz.stlpec_w * 0.4;
             pozadie_s_maskou(k, p.obrazok(), x0, W, yb, self.stupnica.rozmer(320.0));
@@ -2467,7 +2477,7 @@ impl DetailS3 {
         self.podklad(&mut k, v, mierka);
         let ro = &self.roz;
         let py = self.posun_y;
-        let (yh, yd) = (TV_OKRAJ_Y - 0.5, H - TV_OKRAJ_Y + 0.5);
+        let (yh, yd) = (st.okraj_y() - 0.5, H - st.okraj_y() + 0.5);
         let vidno = |z: f32, rez: Rez| {
             z - rez.velkost - py >= yh
                 && z - rez.velkost * orchidea_pismo::DOLE.abs() - py <= yd
@@ -2564,7 +2574,7 @@ impl DetailS3 {
         }
         for (txt, z) in &ro.dej {
             if vidno(*z, st.text) {
-                k.text(txt, TV_OKRAJ_X, z - py, st.text, t.text);
+                k.text(txt, st.okraj_x(), z - py, st.text, t.text);
             }
         }
         self.tlacidla(&mut k, v);
@@ -2663,8 +2673,8 @@ impl DetailS3 {
     fn nadpis_casti(&self, k: &mut Kreslic, v: &Vzhlad, kluc: &str, z: f32) {
         let st = &self.stupnica;
         let z = z - self.posun_y;
-        if z - st.text.velkost >= TV_OKRAJ_Y - 0.5 && spodok(z, st.text) <= H - TV_OKRAJ_Y + 0.5 {
-            k.text(texty::text(v.jazyk, kluc), TV_OKRAJ_X, z, st.text, v.tema.text);
+        if z - st.text.velkost >= st.okraj_y() - 0.5 && spodok(z, st.text) <= H - st.okraj_y() + 0.5 {
+            k.text(texty::text(v.jazyk, kluc), st.okraj_x(), z, st.text, v.tema.text);
         }
     }
 
@@ -2672,7 +2682,7 @@ impl DetailS3 {
     fn tlacidla(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
-        let (yh, yd) = (TV_OKRAJ_Y - 0.5, H - TV_OKRAJ_Y + 0.5);
+        let (yh, yd) = (st.okraj_y() - 0.5, H - st.okraj_y() + 0.5);
         let s_ikony = st.text.velkost * 1.25;
         let zam = self.zameranie();
         for (i, d) in self.druhy.iter().enumerate() {
@@ -2815,8 +2825,8 @@ impl DetailS3 {
     fn sezony_a_diely(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let ro = &self.roz;
-        let (yh, yd) = (TV_OKRAJ_Y - 0.5, H - TV_OKRAJ_Y + 0.5);
-        let (xl, xp) = (TV_OKRAJ_X - 0.5, W - TV_OKRAJ_X + 0.5);
+        let (yh, yd) = (st.okraj_y() - 0.5, H - st.okraj_y() + 0.5);
+        let (xl, xp) = (st.okraj_x() - 0.5, W - st.okraj_x() + 0.5);
         let zam = self.zameranie();
         let Some(sezony) = &self.sezony else {
             self.stav_dielov(k, v, "s3.detail.nacitavam");
@@ -2898,8 +2908,8 @@ impl DetailS3 {
     fn stav_dielov(&self, k: &mut Kreslic, v: &Vzhlad, kluc: &str) {
         let (t, st) = (v.tema, &self.stupnica);
         let z = self.roz.karty_y - self.posun_y + self.roz.karta_h / 2.0 + st.text.velkost / 2.0;
-        if z - st.text.velkost >= TV_OKRAJ_Y && spodok(z, st.text) <= H - TV_OKRAJ_Y {
-            k.text(texty::text(v.jazyk, kluc), TV_OKRAJ_X, z, st.text, t.text_druhy);
+        if z - st.text.velkost >= st.okraj_y() && spodok(z, st.text) <= H - st.okraj_y() {
+            k.text(texty::text(v.jazyk, kluc), st.okraj_x(), z, st.text, t.text_druhy);
         }
     }
 
@@ -2915,10 +2925,10 @@ impl DetailS3 {
         for (i, tv) in self.tvorcovia.iter().enumerate() {
             let o = self.tvorca_obd(i);
             // pod okrajom len naznačené (bez textu) – vidno, že stránka pokračuje
-            if o.y < TV_OKRAJ_Y - 0.5 || o.y > H - TV_OKRAJ_Y - st.rozmer(24.0) {
+            if o.y < st.okraj_y() - 0.5 || o.y > H - st.okraj_y() - st.rozmer(24.0) {
                 continue;
             }
-            let cely = o.y + o.h <= H - TV_OKRAJ_Y + 0.5;
+            let cely = o.y + o.h <= H - st.okraj_y() + 0.5;
             let zamerany = cely && zam == Some((Zona::Tvorcovia, i));
             k.obdlznik(
                 o.x,
@@ -2930,7 +2940,7 @@ impl DetailS3 {
             );
             k.lem_svetla(o.x, o.y, o.w, o.h, R_VELKE, 1.0, 0xFFFFFF, if t.tmava { 40 } else { 120 });
             // riadky, ktoré sú celé v bezpečnej ploche (stĺpec pod okrajom je len naznačený)
-            let dno = H - TV_OKRAJ_Y + 0.5;
+            let dno = H - st.okraj_y() + 0.5;
             let p = r(16.0);
             let uloha =
                 tv.kluc.map_or_else(|| tv.uloha.clone(), |kl| texty::text(j, kl).to_string()).to_uppercase();
@@ -2959,8 +2969,8 @@ impl DetailS3 {
         let (t, st) = (v.tema, &self.stupnica);
         let ro = &self.roz;
         self.nadpis_casti(k, v, "s3.detail.herci", ro.herci_nadpis);
-        let (yh, yd) = (TV_OKRAJ_Y - 0.5, H - TV_OKRAJ_Y + 0.5);
-        let (xl, xp) = (TV_OKRAJ_X - 0.5, W - TV_OKRAJ_X + 0.5);
+        let (yh, yd) = (st.okraj_y() - 0.5, H - st.okraj_y() + 0.5);
+        let (xl, xp) = (st.okraj_x() - 0.5, W - st.okraj_x() + 0.5);
         let (dh, dd) = (ro.herci_y - self.posun_y, ro.herci_dole - self.posun_y);
         let cely_rad = dh - ro.herec_h * 0.025 - 12.0 >= yh && dd <= yd;
         if !cely_rad && (dh < yh || dh + ro.herec_h > yd) {
@@ -3010,7 +3020,7 @@ impl DetailS3 {
         let s_ikony = st.text.velkost * 1.25;
         for (i, ver) in self.detail.verzie.iter().enumerate() {
             let p = self.panel_verzie(i);
-            if p.y < TV_OKRAJ_Y - 0.5 || p.y + p.h > H - TV_OKRAJ_Y + 0.5 {
+            if p.y < st.okraj_y() - 0.5 || p.y + p.h > H - st.okraj_y() + 0.5 {
                 continue;
             }
             let ok = ver.stav == StavVerzie::VPoriadku;
@@ -3113,7 +3123,7 @@ impl DetailS3 {
         let mut yy = y;
         for (i, (p, popis)) in polozky.iter().enumerate() {
             let rh = self.vyska_volby(popis.is_some());
-            if yy + rh > H - TV_OKRAJ_Y {
+            if yy + rh > H - st.okraj_y() {
                 break;
             }
             let zam = kurzor == Some(i);
@@ -3165,16 +3175,16 @@ impl DetailS3 {
             + si
             + r(74.0)
             + 2.0 * r(24.0);
-        let w = w.min(W - 2.0 * TV_OKRAJ_X);
+        let w = w.min(W - 2.0 * st.okraj_x());
         let h = polozky.iter().map(|(_, d)| self.vyska_volby(d.is_some()) + r(6.0)).sum::<f32>() - r(6.0)
             + 2.0 * r(24.0);
         let i = self.druhy.iter().position(|d| *d == DruhTlacidla::Verzia).unwrap_or(0);
         let o = self.tlacidlo_obd(i);
-        let x = o.x.min(W - TV_OKRAJ_X - w).max(TV_OKRAJ_X);
-        let y = if o.y + o.h + r(12.0) + h <= H - TV_OKRAJ_Y {
+        let x = o.x.min(W - st.okraj_x() - w).max(st.okraj_x());
+        let y = if o.y + o.h + r(12.0) + h <= H - st.okraj_y() {
             o.y + o.h + r(12.0)
         } else {
-            (o.y - r(12.0) - h).max(TV_OKRAJ_Y)
+            (o.y - r(12.0) - h).max(st.okraj_y())
         };
         k.clona(0.0, 0.0, W, H, 0x000000, 110);
         k.tien(x, y, w, h, R_VELKE, 28.0, t.tien.max(6));
@@ -3191,9 +3201,9 @@ impl DetailS3 {
         let (zv, ti) = self.stopy.get(&verzia).copied().unwrap_or((None, None));
         // predvolené: predvolený zvuk zo súboru, titulky vypnuté (rozhodne server)
         let zvolene = [zv.or(Some(0)).filter(|_| !stopy[0].is_empty()), ti.or(Some(0))];
-        let x = TV_OKRAJ_X + r(80.0);
+        let x = st.okraj_x() + r(80.0);
         let w = W - 2.0 * x;
-        let y = TV_OKRAJ_Y + r(40.0);
+        let y = st.okraj_y() + r(40.0);
         let h = H - 2.0 * y;
         k.clona(0.0, 0.0, W, H, 0x000000, 150);
         k.tien(x, y, w, h, R_VELKE, 32.0, t.tien.max(6));

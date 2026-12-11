@@ -8,7 +8,9 @@ use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::{OsdS3, TitulkyS3, UdajeOsd, UdalostOsd, UdalostTitulkov, argb_roviny};
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, StupnicaTv, TV_OKRAJ_BEZ_OREZANIA_X, TV_OKRAJ_BEZ_OREZANIA_Y, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 
@@ -88,10 +90,10 @@ fn vyber_podla_casu_a_posunu() {
 }
 
 fn v_bezpecnej_ploche(m: &Meranie) -> bool {
-    m.x >= TV_OKRAJ_X - 0.5
-        && m.x + m.w <= 1920.0 - TV_OKRAJ_X + 0.5
-        && m.y >= TV_OKRAJ_Y - 0.5
-        && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5
+    m.x >= TV_OKRAJ_BEZ_OREZANIA_X - 0.5
+        && m.x + m.w <= 1920.0 - TV_OKRAJ_BEZ_OREZANIA_X + 0.5
+        && m.y >= TV_OKRAJ_BEZ_OREZANIA_Y - 0.5
+        && m.y + m.h <= 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y + 0.5
 }
 
 #[test]
@@ -102,7 +104,7 @@ fn poloha_dole_nad_osd_a_podla_webvtt() {
     assert_eq!(m.len(), 1);
     let dole = m[0].y + m[0].h;
     assert!(
-        dole > 1080.0 - TV_OKRAJ_Y - 60.0 && dole <= 1080.0 - TV_OKRAJ_Y,
+        dole > 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y - 60.0 && dole <= 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y,
         "dole v bezpečnej ploche: {dole}"
     );
     assert!((m[0].x + m[0].w / 2.0 - 960.0).abs() < 2.0, "v strede");
@@ -121,7 +123,7 @@ fn poloha_dole_nad_osd_a_podla_webvtt() {
     t.udalost(UdalostTitulkov::Osd(None));
     cas(&mut t, 5000);
     let m = merania(&t, 0);
-    assert!(m[0].y < TV_OKRAJ_Y + 40.0 && m[0].y >= TV_OKRAJ_Y, "hore: {}", m[0].y);
+    assert!(m[0].y < TV_OKRAJ_BEZ_OREZANIA_Y + 40.0 && m[0].y >= TV_OKRAJ_BEZ_OREZANIA_Y, "hore: {}", m[0].y);
     // line:-1 position:10% align:start size:40% – vľavo dole, zalomené do 40 % šírky
     cas(&mut t, 7000);
     let m = merania(&t, 0);
@@ -132,7 +134,10 @@ fn poloha_dole_nad_osd_a_podla_webvtt() {
         assert!(r.x + r.w <= 192.0 + 0.4 * 1920.0, "v 40 %: {}", r.x + r.w);
         assert!(v_bezpecnej_ploche(r));
     }
-    assert!(m.iter().map(|r| r.y + r.h).fold(0.0, f32::max) > 1080.0 - TV_OKRAJ_Y - 60.0, "dole");
+    assert!(
+        m.iter().map(|r| r.y + r.h).fold(0.0, f32::max) > 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y - 60.0,
+        "dole"
+    );
 }
 
 #[test]

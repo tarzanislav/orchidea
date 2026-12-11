@@ -17,7 +17,7 @@ use crate::nastavenia::NastaveniaSetrica;
 use crate::s3::Plagat;
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::prvky_tv::rez_hodin;
 
 const W: f32 = 1920.0;
@@ -173,7 +173,7 @@ impl SetricAlbum {
             h += r(12.0) + (HORE - DOLE) * st.text.velkost;
         }
         let p = r(24.0);
-        let (x, y) = (TV_OKRAJ_X + dx, H - TV_OKRAJ_Y - h - 2.0 * p + dy);
+        let (x, y) = (st.okraj_x() + dx, H - st.okraj_y() - h - 2.0 * p + dy);
         let biela = orchidea_vzhlad::tema::TEXT_NA_OBRAZE;
         let a = k.potrebna_clona(x, y, w + 2.0 * p, h + 2.0 * p, biela, 0x000000, 4.5);
         k.obdlznik_a(x, y, w + 2.0 * p, h + 2.0 * p, r(16.0), 0x000000, f32::from(a));

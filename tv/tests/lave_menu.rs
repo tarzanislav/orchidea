@@ -16,7 +16,9 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Kluc, Mys};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_AKCIA_X, TV_AKCIA_Y, VelkostPisma};
+use orchidea_vzhlad::miery::{
+    MeraniaObrazovky, OkrajeTv, StupnicaTv, TV_AKCIA_BEZ_OREZANIA_X, TV_AKCIA_BEZ_OREZANIA_Y, VelkostPisma,
+};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova};
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
@@ -28,10 +30,10 @@ fn stupnica(v: VelkostPisma) -> StupnicaTv {
 
 /// H116: vodorovne bezpečná plocha akcie (3,5 % – menu pri ľavom okraji), zvislo 5 %.
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x >= TV_AKCIA_X - 0.5
-        && x + w <= 1920.0 - TV_AKCIA_X + 0.5
-        && y >= TV_AKCIA_Y - 0.5
-        && y + h <= 1080.0 - TV_AKCIA_Y + 0.5
+    x >= TV_AKCIA_BEZ_OREZANIA_X - 0.5
+        && x + w <= 1920.0 - TV_AKCIA_BEZ_OREZANIA_X + 0.5
+        && y >= TV_AKCIA_BEZ_OREZANIA_Y - 0.5
+        && y + h <= 1080.0 - TV_AKCIA_BEZ_OREZANIA_Y + 0.5
 }
 
 fn stlpec(st: StupnicaTv, x: f32) -> StlpecKategorii {
@@ -228,7 +230,7 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                     }
                     let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
                     let mut k = Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
-                    prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+                    prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, OkrajeTv::ZIADNE);
                     merat_kontrast(true);
                     let mut k2 = Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
                     k2.p.body.copy_from_slice(&k.p.body);
@@ -299,9 +301,9 @@ fn podlozky_a_polozky_zvlast_a_uzsia_oblast() {
             assert_eq!(m.kluc_podloziek(), kluc, "pohyb v menu podložky nemení");
             for mierka in [2.0 / 3.0, 1.0] {
                 let mut a = Kreslic::novy(1920.0, 1080.0, mierka, NOC.okolie);
-                prvky_tv::pozadie_domova(&mut a, &NOC, PozadieDomova::Farebne, None);
+                prvky_tv::pozadie_domova(&mut a, &NOC, PozadieDomova::Farebne, None, OkrajeTv::ZIADNE);
                 let mut b = Kreslic::novy(1920.0, 1080.0, mierka, NOC.okolie);
-                prvky_tv::pozadie_domova(&mut b, &NOC, PozadieDomova::Farebne, None);
+                prvky_tv::pozadie_domova(&mut b, &NOC, PozadieDomova::Farebne, None, OkrajeTv::ZIADNE);
                 m.kresli_na(&mut a, &v);
                 m.kresli_podlozky(&mut b, &v);
                 m.kresli_polozky(&mut b, &v);
@@ -326,7 +328,7 @@ fn pas_menu_pokryje_zmenu_pri_pohybe() {
             m.zameraj(true);
             let kresli = |m: &orchidea_tv::lave_menu::LaveMenu<u8>| {
                 let mut k = Kreslic::novy(1920.0, 1080.0, 1.0, NOC.okolie);
-                prvky_tv::pozadie_domova(&mut k, &NOC, PozadieDomova::Farebne, None);
+                prvky_tv::pozadie_domova(&mut k, &NOC, PozadieDomova::Farebne, None, OkrajeTv::ZIADNE);
                 m.kresli_na(&mut k, &v);
                 k.p
             };
