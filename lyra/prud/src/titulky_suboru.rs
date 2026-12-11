@@ -305,7 +305,6 @@ fn citaj(
 /// Vlastné zapisovače Matroska a MP4 pre skúšky (syntetické súbory s titulkami).
 #[cfg(test)]
 #[path = "../../../media/tests/spolocne/mod.rs"]
-#[allow(dead_code)]
 mod mkv_skusobny;
 
 #[cfg(test)]

@@ -3546,6 +3546,9 @@ impl OdlozeneKreslenie {
 }
 
 /// H205 D1: čo urobiť pred čakaním na ďalšiu správu, keď je kreslenie odložené.
+/// H223: správa nesie úlohu prehrávača S3 (`UlohaS3` – aj adresa pôvodného súboru) priamo – hodnota žije len
+/// medzi prijatím a vybavením správy (jedna na zásobníku), krabica by pridala alokáciu ku každej správe.
+#[allow(clippy::large_enum_variant)]
 enum PredPrijatim {
     /// v kanáli čaká správa – vybaviť ju (kreslí sa až potom)
     Sprava(Vstup),
