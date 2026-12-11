@@ -113,6 +113,22 @@ jobs:
         run: |
           echo "### Médiá – AC-3 (ATSC A/52:2018) proti rozhodcovi" >> "$GITHUB_STEP_SUMMARY"
           python3 media/nastroje/over_ac3.py target/release/examples/media_ac3 target/release/examples/media_mpa "$RUNNER_TEMP/ac3" "$RUNNER_TEMP/ac3-fate" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Skúšobné súbory FATE pre E-AC-3 (len údaje, bez kódu)
+        shell: bash
+        run: |
+          d="$RUNNER_TEMP/eac3-fate"; mkdir -p "$d"
+          rsync -a --include='*.eac3' --include='*.ec3' --exclude='*' rsync://fate-suite.ffmpeg.org/fate-suite/eac3/ "$d/" || {
+            u=https://fate-suite.ffmpeg.org/eac3/
+            for f in $(curl -fsSL "$u" | grep -oE 'href="[^"/]*\.(eac3|ec3)"' | sed 's/^href="//;s/"$//'); do
+              curl -fsSL "$u$f" -o "$d/$f"
+            done
+          } || true
+          ls -l "$d"
+      - name: E-AC-3 (H228) – presnosť proti FFmpeg bez ditheru, krátke bloky, dither, stereo pred IMDCT, súbory FATE (SPX, AHT, 7.1)
+        shell: bash
+        run: |
+          echo "### Médiá – E-AC-3 (ATSC A/52:2018 príloha E) proti rozhodcovi" >> "$GITHUB_STEP_SUMMARY"
+          python3 media/nastroje/over_eac3.py target/release/examples/media_ac3 "$RUNNER_TEMP/eac3" "$RUNNER_TEMP/eac3-fate" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Zvuk pre HDMI (R5b) – priechod IEC 61937 a PCM v poradí CTA-861
         shell: bash
         run: |

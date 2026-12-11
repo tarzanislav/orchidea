@@ -51,12 +51,12 @@ fn rozdelenie_bitov_nulova_maska() {
     s.fgaincod[0] = 4;
     let h = Hlavicka::z_bajtov(&[0x0B, 0x77, 0, 0, 0x14, 0x40, 0x40, 0x00]).expect("hlavička");
     let mut bap = [0u8; 256];
-    rozdel_bity(&s, &h, 0, 0, 253, &mut bap).expect("rozdelenie");
+    rozdel_bity(&s, &h, 0, 0, 253, &BAPTAB, &mut bap).expect("rozdelenie");
     assert!(bap[..253].iter().all(|&b| b > 0));
     // exponent 24 (ticho) dostane menej bitov ako exponent 0
     s.exp[0] = [24; 256];
     let mut bap2 = [0u8; 256];
-    rozdel_bity(&s, &h, 0, 0, 253, &mut bap2).expect("rozdelenie");
+    rozdel_bity(&s, &h, 0, 0, 253, &BAPTAB, &mut bap2).expect("rozdelenie");
     assert!(bap2[..253].iter().zip(&bap[..253]).all(|(a, b)| a <= b));
 }
 

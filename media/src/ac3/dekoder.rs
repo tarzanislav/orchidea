@@ -12,7 +12,17 @@
 //! zmieša kanály stopy koeficientmi prevodníka už pred IMDCT ([`super::DekoderAc3::dekoduj_ramec_stereo`]) a vracia
 //! bloky stereo – výsledok je ten istý ako zmiešanie dekódovaných kanálov (rovnaké priradenie kanálov rámca ku
 //! kanálom stopy), až na zaokrúhlenie; obmedzovač a zaokrúhlenie robí ďalej prevodník.
+//!
+//! **H228 – E-AC-3** (ATSC A/52 príloha E): paket = nezávislé rámce programu 0 (substreamid 0) a ich závislé podtoky
+//! (ako ich skladá `ac3_subor` a vyrezávanie z MPEG-TS; pri 1–3 blokoch v rámci aj viac rámcov za sebou). Iné
+//! programy (nezávislé podtoky substreamid > 0) sa preskočia (§3.8.3). **Závislé podtoky** sa dekódujú len pri
+//! výstupe s viac ako 6 kanálmi (§3.8.2: pri 5.1 a menej len podtok 0 – obsahuje zmiešanie 5.1): kanály podtoku
+//! (`chanmap`, inak acmod a lfeon) nahradia rovnaké umiestnenia podtoku 0 a pridajú nové (7.1: Lrs/Rrs → zadné).
+//! Dynamický rozsah úplného zmiešania (§3.8.5): dynrng podtoku 0 sa ignoruje, všetky podtoky použijú kódy
+//! posledného závislého podtoku (ten sa preto dekóduje prvý).
+//! Zmiešanie na stereo pred IMDCT a do rozloženia výstupu je to isté ako pri AC-3.
 
+use super::eac3::umiestnenia_kanalov;
 use super::{DekoderAc3, Hlavicka};
 use crate::paket::Paket;
 use crate::stopa::ParametreZvuku;
@@ -44,11 +54,30 @@ pub struct Ac3Dekoder {
     stereo: Option<ZmiesanieStereo>,
     /// H124: zmiešaný rámec (2 × 1536) – pamäť sa používa znova.
     zmiesane: Vec<f32>,
+    /// H228: dekodéry závislých podtokov E-AC-3 (substreamid 0–7) – vlastné prekrytie kanálov.
+    zavisle: Vec<DekoderAc3>,
+}
+
+impl Ac3Dekoder {
+    /// H228: dekodér podtoku 0 (štatistika, voľby rozhodcu).
+    pub fn dekoder_ac3(&mut self) -> &mut DekoderAc3 {
+        &mut self.dekoder
+    }
+
+    /// H228: voľby rozhodcu pre všetky podtoky – bez ditheru, dynamický rozsah.
+    pub fn volby(&mut self, bez_ditheru: bool, dynrng: bool) {
+        for d in std::iter::once(&mut self.dekoder).chain(self.zavisle.iter_mut()) {
+            d.bez_ditheru = bez_ditheru;
+            d.dynrng = dynrng;
+        }
+    }
 }
 
 impl Ac3Dekoder {
     pub fn novy(parametre: ParametreZvuku) -> Vysledok<Ac3Dekoder> {
-        if ![32_000, 44_100, 48_000].contains(&parametre.frekvencia) || !(1..=6).contains(&parametre.kanalov)
+        // H228: E-AC-3 aj polovičné vzorkovania (tabuľka E2.3) a 7.1 (závislé podtoky)
+        if ![16_000, 22_050, 24_000, 32_000, 44_100, 48_000].contains(&parametre.frekvencia)
+            || !(1..=8).contains(&parametre.kanalov)
         {
             return Err(Chyba::PoskodeneData("AC-3: parametre stopy".into()));
         }
@@ -65,7 +94,153 @@ impl Ac3Dekoder {
             premapovanie: None,
             stereo: None,
             zmiesane: Vec::new(),
+            zavisle: Vec::new(),
         })
+    }
+
+    /// **H228:** paket E-AC-3 – rámce nezávislého podtoku 0 za sebou (každý so svojimi závislými podtokmi).
+    fn dekoduj_eac3(&mut self, paket: &Paket, vystup: &mut BlokZvuku) -> Vysledok<()> {
+        let d = &paket.data;
+        // rámce paketu: (poloha, hlavička)
+        let mut ramce = Vec::new();
+        let mut p = 0;
+        while p < d.len() {
+            let h =
+                Hlavicka::z_bajtov(&d[p..]).ok_or_else(|| Chyba::PoskodeneData("E-AC-3: hlavička".into()))?;
+            if p + h.dlzka > d.len() {
+                return Err(Chyba::PoskodeneData("E-AC-3: neúplný rámec v pakete".into()));
+            }
+            ramce.push((p, h));
+            p += h.dlzka;
+        }
+        // nezávislé rámce programu 0 a ich závislé podtoky (iné programy sa preskočia – §3.8.3)
+        let mut program0 = false;
+        let mut skupiny: Vec<(usize, Vec<usize>)> = Vec::new(); // (index rámca, závislé)
+        for (i, (_, h)) in ramce.iter().enumerate() {
+            let e =
+                h.eac3.ok_or_else(|| Chyba::PoskodeneData("E-AC-3: AC-3 rámec v pakete E-AC-3".into()))?;
+            if e.frekvencia != self.parametre.frekvencia {
+                return Err(Chyba::PoskodeneData("E-AC-3: frekvencia rámca nesedí so stopou".into()));
+            }
+            if !e.zavisly() {
+                program0 = e.substreamid == 0;
+                if program0 {
+                    skupiny.push((i, Vec::new()));
+                }
+            } else if program0 && let Some(g) = skupiny.last_mut() {
+                g.1.push(i);
+            }
+        }
+        let ramcov: usize = skupiny.iter().map(|(i, _)| ramce[*i].1.vzoriek()).sum();
+        if ramcov == 0 {
+            return Err(Chyba::PoskodeneData("E-AC-3: paket bez programu 0".into()));
+        }
+        let mut data = match std::mem::replace(&mut vystup.vzorky, VzorkyZvuku::F32(Vec::new())) {
+            VzorkyZvuku::F32(d) => d,
+            VzorkyZvuku::Cele { .. } => Vec::new(),
+        };
+        data.clear();
+        let rozlozenie_vystupu;
+        let mut poloha = 0;
+        if let Some(z) = &mut self.stereo {
+            // stereo: len podtok 0 (§3.8.2), zmiešanie pred IMDCT ako AC-3
+            data.resize(2 * ramcov, 0.0);
+            for (i, _) in &skupiny {
+                let (q, h) = ramce[*i];
+                let r = h.rozlozenie();
+                if r != z.rozlozenie {
+                    z.koeficienty =
+                        crate::hdmi::zmiesanie_stereo(r).iter().map(|k| [k[0] as f32, k[1] as f32]).collect();
+                    z.rozlozenie = r;
+                }
+                let n = h.vzoriek();
+                self.zmiesane.resize(2 * n, 0.0);
+                self.dekoder.dekoduj_ramec_stereo(&d[q..q + h.dlzka], &z.koeficienty, &mut self.zmiesane)?;
+                data[poloha..poloha + n].copy_from_slice(&self.zmiesane[..n]);
+                data[ramcov + poloha..ramcov + poloha + n].copy_from_slice(&self.zmiesane[n..]);
+                poloha += n;
+            }
+            rozlozenie_vystupu = RozlozenieKanalov::STEREO;
+        } else {
+            let ciel = self.parametre.rozlozenie;
+            let kanalov = self.kanalov;
+            let viac_ako_51 = kanalov > 6;
+            data.resize(kanalov * ramcov, 0.0);
+            for (i, zavisle) in &skupiny {
+                let (q, h) = ramce[*i];
+                let n = h.vzoriek();
+                // závislé podtoky (len pri výstupe nad 5.1) – posledný prvý: jeho dynrng platí pre všetky (§3.8.5)
+                let mut kanaly_zavislych: Vec<(u32, Vec<f32>)> = Vec::new();
+                let mut prepis = None;
+                if viac_ako_51 {
+                    for &j in zavisle.iter().rev() {
+                        let (qz, hz) = ramce[j];
+                        let id = hz.eac3.map_or(0, |e| e.substreamid as usize);
+                        while self.zavisle.len() <= id {
+                            let mut z = DekoderAc3::novy();
+                            z.bez_ditheru = self.dekoder.bez_ditheru;
+                            z.dynrng = self.dekoder.dynrng;
+                            self.zavisle.push(z);
+                        }
+                        let dz = &mut self.zavisle[id];
+                        dz.dynrng_prepis = prepis;
+                        let k = dz.dekoduj_ramec_toku(&d[qz..qz + hz.dlzka])?;
+                        if prepis.is_none() {
+                            prepis = Some(dz.dynrng_ramca());
+                        }
+                        if k.first().is_some_and(|x| x.len() != n) {
+                            return Err(Chyba::PoskodeneData(
+                                "E-AC-3: závislý podtok má iný počet blokov".into(),
+                            ));
+                        }
+                        for (miesto, kanal) in
+                            umiestnenia_kanalov(hz.acmod, hz.lfeon, dz.chanmap()).into_iter().zip(k)
+                        {
+                            // skorší (nižší) závislý podtok neprepíše kanál neskoršieho
+                            if miesto != 0 && !kanaly_zavislych.iter().any(|(m, _)| *m == miesto) {
+                                kanaly_zavislych.push((miesto, kanal));
+                            }
+                        }
+                    }
+                }
+                self.dekoder.dynrng_prepis = prepis;
+                let vysledok = self.dekoder.dekoduj_ramec_toku(&d[q..q + h.dlzka]);
+                self.dekoder.dynrng_prepis = None;
+                let mut kanaly: Vec<(u32, Vec<f32>)> =
+                    umiestnenia_kanalov(h.acmod, h.lfeon, None).into_iter().zip(vysledok?).collect();
+                for (miesto, kanal) in kanaly_zavislych {
+                    match kanaly.iter_mut().find(|(m, _)| *m == miesto) {
+                        Some(x) => x.1 = kanal,
+                        None => kanaly.push((miesto, kanal)),
+                    }
+                }
+                kanaly.retain(|(m, _)| *m != 0);
+                kanaly.sort_by_key(|(m, _)| *m);
+                let zdroj = RozlozenieKanalov(kanaly.iter().fold(0, |a, (m, _)| a | m));
+                if self.premapovanie.as_ref().is_none_or(|(r, _)| *r != zdroj) {
+                    self.premapovanie = Some((zdroj, zmiesanie_na(zdroj, ciel)));
+                }
+                let clenov = self.premapovanie.as_ref().map_or(&[][..], |(_, c)| c.as_slice());
+                for &(z, c, k) in clenov {
+                    let (Some((_, vstup)), Some(von)) =
+                        (kanaly.get(z), data.get_mut(c * ramcov + poloha..c * ramcov + poloha + n))
+                    else {
+                        continue;
+                    };
+                    for (v, x) in von.iter_mut().zip(vstup) {
+                        *v += k * x;
+                    }
+                }
+                poloha += n;
+            }
+            rozlozenie_vystupu = ciel;
+        }
+        vystup.frekvencia = self.parametre.frekvencia;
+        vystup.rozlozenie = rozlozenie_vystupu;
+        vystup.ramcov = ramcov;
+        vystup.vzorky = VzorkyZvuku::F32(data);
+        orez(vystup, paket.orezat_zaciatok as usize, paket.orezat_koniec as usize);
+        Ok(())
     }
 }
 
@@ -77,6 +252,9 @@ impl DekoderZvuku for Ac3Dekoder {
     fn dekoduj(&mut self, paket: &Paket, vystup: &mut BlokZvuku) -> Vysledok<()> {
         let h =
             Hlavicka::z_bajtov(&paket.data).ok_or_else(|| Chyba::PoskodeneData("AC-3: hlavička".into()))?;
+        if h.eac3.is_some() {
+            return self.dekoduj_eac3(paket, vystup);
+        }
         if h.frekvencia != self.parametre.frekvencia {
             return Err(Chyba::PoskodeneData("AC-3: frekvencia rámca nesedí so stopou".into()));
         }
@@ -149,6 +327,7 @@ impl DekoderZvuku for Ac3Dekoder {
 
     fn reset(&mut self) {
         self.dekoder.reset();
+        self.zavisle.iter_mut().for_each(DekoderAc3::reset);
     }
 
     /// H124: zmiešanie na stereo pred IMDCT – koeficienty pre kanály rozloženia stopy (ako ich dostal prevodník

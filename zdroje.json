@@ -515,8 +515,33 @@
       "trieda": "B",
       "licencia": "normy IEC – v repozitári len hodnoty preambúl a bitov stavu kanála, žiadny text normy",
       "kde": "media/src/hdmi.rs (PrevodnikZvuku::priechod, stav_kanala – L5), sklenik/klic/src/zvuk.rs (podrámce IEC 60958 pre vc4-hdmi – R226); H229 len zapojenie a skúšky (text normy sa pri H229 nečítal)",
-      "ucel": "priechod AC-3 a E-AC-3 do televízora bez dekódovania (chladný systém), predvolene vypnutý (zvuk_priechod=nie)",
+      "ucel": "priechod AC-3 a E-AC-3 do televízora bez dekódovania (chladný systém), v automatike zvuk_vystup za poistkou PRIECHOD_OVERENY (H229)",
       "posudenie_charty": "verejná norma prenosu zvuku bez vojenského účelu; len čísla polí, žiadny cudzí kód"
+    },
+    {
+      "meno": "ATSC A/52:2018 (Digital Audio Compression Standard) – príloha E: Enhanced AC-3 (E-AC-3) a patenty na formát (R303)",
+      "trieda": "B",
+      "licencia": "text normy voľne dostupný na stiahnutie (atsc.org); v repozitári sú len čísla tabuliek s odkazom na číslo tabuľky a oddielu, žiadny text normy. Patenty: základný patent AHT US 7 516 064 je podľa patents.google.com „Expired – Lifetime“ od 30. 1. 2026 (rešerš H230, podľa správy Phoronix asi posledný patent E-AC-3 – nie právny posudok); posúdenie vlastníka podľa R303 ako pri AC-3",
+      "kde": "media/src/ac3/eac3.rs (syntax tabuliek E1.1–E1.6, postupy §E.3.2–E.3.8), media/src/ac3/tabulky_eac3.rs – tabuľky E2.10, E2.11, E2.12, E3.1, E3.2, E3.6, E3.14, E4.1–E4.7 (vygenerované z PDF mimo repozitára skriptom media/nastroje/eac3_tabulky.py s kontrolami podľa vzorcov textu)",
+      "ucel": "H228: vlastný dekodér E-AC-3 (nadstavba dekodéra AC-3): bsi so substreamid, frmsiz, fscod2 a numblkscod, audfrm, SPX (§E.3.6), AHT – VQ, GAQ a inverzná DCT-II (§E.3.4), závislé podtoky a chanmap (§E.3.8, tabuľka E2.5); ECPL (§E.3.5) a TPNP (§E.3.7) sa nespracúvajú (rámec s ECPL sa odmietne); objekty Dolby Atmos (JOC, ETSI TS 103 420) sa nedekódujú",
+      "posudenie_charty": "mierový účel (prehrávanie zvuku filmov); len čísla z verejnej normy, žiadny cudzí kód; zdrojový kód cudzích dekodérov AC-3 a E-AC-3 sa nečíta. Patenty, ktoré koordinátor A zistil rešeršou a ktoré sa v H228 NEČÍTALI a nič z nich nebolo použité: Dolby „efficient downmixing“ US 8 214 223, US 8 868 433, US 9 311 921 (priorita 2010) a dekódovanie AHT v poradí blokov US 8 891 776, US 9 620 132, EP 2 706 529 (priorita 2009) – zmiešanie na stereo je obyčajné lineárne zmiešanie koeficientov podľa A/52 §7.8 (H124), AHT podľa vzorca §E.3.4.5 po prečítaní celého rámca",
+      "verzia": "ATSC A/52:2018, 25. 1. 2018 (PDF SHA-256 4580b631…0ffa1, záznam v ORCHIDEA/lyra-media.md)"
+    },
+    {
+      "meno": "rozhodcovia E-AC-3 v CI (H228): kodér a dekodér eac3 FFmpeg a skúšobné súbory FATE (eac3/, len dáta)",
+      "trieda": "B",
+      "licencia": "FFmpeg LGPL-2.1-or-later / GPL-2.0-or-later (podľa zostavenia Ubuntu); súbory FATE – verejná skúšobná sada projektu FFmpeg (len údaje, sťahujú sa pri behu)",
+      "kde": "len CI (.github/workflows/media.yml, media/nastroje/over_eac3.py); nie sú v repozitári, v artefaktoch ani v programe",
+      "ucel": "nezávislé overenie dekodéra E-AC-3: toky kodéra eac3 (mono až 5.1, 48/44,1/32 kHz, väzba, rematrix, LFE, metaúdaje) bez ditheru a s krátkymi blokmi (bity vložené nástrojom media_ac3 --uprav) v presnosti ISO/IEC 11172-4, dither, zmiešanie na stereo pred IMDCT; súbory FATE so skutočnými kodérmi (SPX, AHT, závislé podtoky 7.1) – SPX štatisticky (pásmo pod fs/16 presne, energia tretinooktáv nad ním ±1,5 dB)",
+      "posudenie_charty": "slobodné nástroje a verejné skúšobné dáta použité len ako rozhodcovia správnosti; žiadny ich kód nie je v ORCHIDEI a zdrojový kód cudzích dekodérov sa nečíta"
+    },
+    {
+      "meno": "patent US 6 721 708 (Hitachi America, priorita 22. 12. 1999) – „Power saving apparatus and method for AC-3 codec by reducing operations“ – NEČÍTANÝ",
+      "trieda": "B",
+      "licencia": "patent vypršaný (patents.google.com 12. 12. 2026 (H228): „Expired – Fee Related“, zánik 13. 4. 2016 pre nezaplatené poplatky; najneskôr 22. 12. 2019) – voľne použiteľný",
+      "kde": "nikde – text ani nároky patentu sa nečítali; media/src/ac3/imdct.rs (Imdct::blok) má vlastnú triviálnu kontrolu tichého bloku",
+      "ucel": "H228: preskočenie IMDCT a okna pri bloku so všetkými koeficientmi nulovými (zostane len prekrytie 2·oneskorenie) – vlastný návrh podľa linearity transformácie; patent zapísaný len preto, že podobnú myšlienku opisuje (rešerš koordinátora A)",
+      "posudenie_charty": "nič z patentu sa neprevzalo; patent je vypršaný"
     }
   ],
   "triedy": {
