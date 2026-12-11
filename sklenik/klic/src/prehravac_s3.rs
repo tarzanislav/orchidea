@@ -304,9 +304,26 @@ fn obsah_podla_kodeku(kodek: &orchidea_media::Kodek, konfiguracia: &[u8]) -> Obs
     }
 }
 
-/// **H223:** dôvod do riadku denníka (kľúč=hodnota) – medzery na `_`, najviac 120 znakov.
+/// **H223:** dôvod do riadku denníka (kľúč=hodnota) – medzery na `_`, najviac 120 znakov. A (súkromie): chyba siete
+/// môže niesť adresu súboru S3 s podpisom alebo kľúčom (`neplatná adresa „…“`) – text sa utne pred adresou.
 fn dovod_do_riadku(d: &str) -> String {
+    let rez = ["„", "://", "http", "?"].iter().filter_map(|z| d.find(z)).min();
+    let d = match rez {
+        Some(i) => format!("{}…", d[..i].trim_end()),
+        None => d.to_string(),
+    };
     d.split_whitespace().collect::<Vec<_>>().join("_").chars().take(120).collect()
+}
+
+#[cfg(test)]
+mod skusky_dovodu {
+    /// A: adresa súboru S3 (podpis, kľúč) sa do denníka nedostane
+    #[test]
+    fn dovod_bez_adresy() {
+        let d = super::dovod_do_riadku("sieť (neplatná adresa „https://server/a?api_key=tajne“)");
+        assert!(!d.contains("tajne") && !d.contains("server"), "{d}");
+        assert_eq!(super::dovod_do_riadku("stopa nie je v súbore"), "stopa_nie_je_v_súbore");
+    }
 }
 
 /// **H193:** index prúdu servera z id vloženej stopy `emb_<súbor>_<index>` (index = poradie stopy v súbore).
