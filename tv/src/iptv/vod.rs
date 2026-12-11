@@ -834,12 +834,10 @@ impl KniznicaVod {
             },
             PolozkaKategorii::Vsetky => texty::text(j, "iptv.stanice.vsetky").to_string(),
             PolozkaKategorii::Kategoria(i) => self.kategorie()[i].meno.clone(),
-            PolozkaKategorii::Oblubene(DruhVod::Filmy) => {
-                texty::text(j, "iptv.vod.oblubene_filmy").to_string()
-            }
-            PolozkaKategorii::Oblubene(DruhVod::Serialy) => {
-                texty::text(j, "iptv.vod.oblubene_serialy").to_string()
-            }
+            // H202: v stĺpci (pod menu Obľúbené filmy a seriály) krátko – Filmy · Seriály; nadpis celý
+            // ([`KniznicaVod::nadpis_kategorie`])
+            PolozkaKategorii::Oblubene(DruhVod::Filmy) => texty::text(j, "iptv.vod.filmy").to_string(),
+            PolozkaKategorii::Oblubene(DruhVod::Serialy) => texty::text(j, "iptv.vod.serialy").to_string(),
         }
     }
 
@@ -952,7 +950,7 @@ impl KniznicaVod {
         let x1 = self.stupnica.sirka_plochy - self.stupnica.akcia_x();
         let posledna = zal.last().map_or(self.stupnica.akcia_x(), |(_, o)| o.x + o.w);
         let volne = x1 - posledna - r(48.0);
-        let kat = self.text_kategorie(j, self.aktivna_kategoria());
+        let kat = self.nadpis_kategorie(j);
         let vpravo = [format!("{} · {kat}", self.u.zdroj), kat, self.u.zdroj.clone()]
             .into_iter()
             .find(|s| !s.is_empty() && k.sirka(s, st.text) <= volne);
@@ -1219,6 +1217,20 @@ impl KniznicaVod {
     /// Text položky stĺpca kategórií v jazyku `j`.
     pub fn text_polozky(&self, j: texty::Jazyk, p: PolozkaKategorii) -> String {
         self.text_kategorie(j, p)
+    }
+
+    /// Nadpis aktívnej kategórie (hlavička Živej TV) – **H202:** pri obľúbených „Obľúbené filmy“ / „Obľúbené
+    /// seriály“, inak ako v stĺpci.
+    pub fn nadpis_kategorie(&self, j: texty::Jazyk) -> String {
+        match self.aktivna_kategoria() {
+            PolozkaKategorii::Oblubene(DruhVod::Filmy) => {
+                texty::text(j, "iptv.vod.oblubene_filmy").to_string()
+            }
+            PolozkaKategorii::Oblubene(DruhVod::Serialy) => {
+                texty::text(j, "iptv.vod.oblubene_serialy").to_string()
+            }
+            p => self.text_kategorie(j, p),
+        }
     }
 
     /// Počet titulov kategórie, ak je načítaná (Hľadať nemá).

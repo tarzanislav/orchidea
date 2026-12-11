@@ -5,10 +5,10 @@
 
 use orchidea_tv::Kluc;
 use orchidea_tv::iptv::{
-    CastIptv, CisloStanice, DruhVod, KATEGORIA_OBLUBENYCH, KategoriaStanic, KategoriaVod, OdozvaStanic,
-    PanelStanice, PolozkaKategorii, PolozkaVod, PrikazStanic, RelaciaZoznamu, RozpisaneCislo, SkupinaZoznamu,
-    StanicaZoznamu, UdajeStanic, UdajeVod, UdalostStanic, UdalostVod, ZiadostVod, ZivaTv, ZonaZivej,
-    ziadost_oblubenych,
+    CastIptv, CisloStanice, DetailVod, DruhVod, KATEGORIA_OBLUBENYCH, KategoriaStanic, KategoriaVod,
+    OdozvaStanic, PanelStanice, PolozkaKategorii, PolozkaVod, PrikazDetailuVod, PrikazStanic, RelaciaZoznamu,
+    RozpisaneCislo, SkupinaZoznamu, StanicaZoznamu, UdajeDetailuVod, UdajeStanic, UdajeVod,
+    UdalostDetailuVod, UdalostStanic, UdalostVod, ZiadostVod, ZivaTv, ZonaZivej, ziadost_oblubenych,
 };
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::Plagat;
@@ -292,4 +292,31 @@ fn panel_stanice_po_prepnuti() {
             }
         }
     }
+}
+
+/// Detail filmu: ☰ pridá do Obľúbených filmov a seriálov a odoberie (★ pred riadkom údajov, nápoveda pri Prehrať);
+/// bez údaja od hostiteľa (detail doplnku) ☰ nič nerobí.
+#[test]
+fn oblubeny_v_detaile() {
+    let u = UdajeDetailuVod { nazov: "Prvý sneh".into(), rok: Some(2020), ..UdajeDetailuVod::default() };
+    let mut d = DetailVod::novy(StupnicaTv::REFERENCNA, u);
+    let ponuka = |d: &mut DetailVod| d.udalost(UdalostDetailuVod::Kluc(Kluc::Ponuka));
+    assert_eq!(ponuka(&mut d).prikaz, None, "hostiteľ obľúbené nevedie");
+    d.nastav_oblubeny(Some(false));
+    let o = ponuka(&mut d);
+    assert_eq!(o.prikaz, Some(PrikazDetailuVod::Oblubeny(true)));
+    assert!(o.prekresli.is_some(), "★ hneď");
+    assert_eq!(d.oblubeny(), Some(true));
+    merat_kontrast(true);
+    let mut kr = d.kresli(&vzhlad(), 1.0);
+    merat_kontrast(false);
+    let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+    assert!(m.iter().any(|x| x.ikona), "★ pri obľúbenom");
+    for x in &m {
+        if let Some(min) = pozadovany_kontrast(&NOC, x, true) {
+            assert!(x.najmensi + 1e-6 >= min, "„{}“ kontrast {:.2}", x.co, x.najmensi);
+        }
+    }
+    assert!(m.iter().any(|x| x.co == "V Obľúbených – Ponuka (tri čiarky) odoberie"), "nápoveda");
+    assert_eq!(ponuka(&mut d).prikaz, Some(PrikazDetailuVod::Oblubeny(false)));
 }

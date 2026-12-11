@@ -2027,7 +2027,7 @@ impl ZivaTv {
         let m = self.mriezka();
         if dnu(Obdlznik::novy(m.x - REZERVA, 0.0, self.stupnica.sirka_plochy - m.x + REZERVA, m.y)) {
             let (rn, rp) = (rez_nadpisu(st), rez_mena(st));
-            let nadpis = kn.text_polozky(j, kn.aktivna_kategoria());
+            let nadpis = kn.nadpis_kategorie(j);
             let pocet = kn.pocet_titulov().map(|n| n.to_string());
             let ph = rp.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
             let py = m.nadpis_z - rn.velkost * 0.5 - ph / 2.0 + rn.velkost * 0.1;

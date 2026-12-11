@@ -13,6 +13,7 @@ use crate::s3::detail::skrat;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
@@ -64,6 +65,8 @@ pub enum PrikazDetailuVod {
     Prehraj,
     /// prehrať diel seriálu (id)
     PrehrajDiel(String),
+    /// **H202:** ☰ (Ponuka) – titul pridaný do Obľúbených filmov a seriálov (`true`) alebo odobratý
+    Oblubeny(bool),
     Zavriet,
 }
 
@@ -142,6 +145,8 @@ pub struct DetailVod {
     sezona_i: usize,
     diel_i: usize,
     prvy_diel: usize,
+    /// **H202:** titul v Obľúbených filmoch a seriáloch (`None` = hostiteľ obľúbené nevedie – detail doplnku)
+    oblubeny: Option<bool>,
 }
 
 impl DetailVod {
@@ -167,7 +172,21 @@ impl DetailVod {
             sezona_i: 0,
             diel_i: 0,
             prvy_diel: 0,
+            oblubeny: None,
         }
+    }
+
+    /// **H202:** je titul v Obľúbených (hostiteľ to vie z karty)? `None` = ☰ nič nerobí a ★ sa nekreslí.
+    pub fn nastav_oblubeny(&mut self, ano: Option<bool>) {
+        if ano != self.oblubeny {
+            self.verzia = crate::domov::nova_verzia();
+            self.oblubeny = ano;
+        }
+    }
+
+    /// H202: titul v Obľúbených?
+    pub fn oblubeny(&self) -> Option<bool> {
+        self.oblubeny
     }
 
     /// Riadok údajov a záložka dielov pre detail doplnku (`tv::doplnky::DetailDoplnku`).
@@ -262,6 +281,15 @@ impl DetailVod {
             UdalostDetailuVod::Kluc(k) => match (self.zona, k) {
                 (_, Kluc::Spat) => {
                     OdozvaDetailuVod { prikaz: Some(PrikazDetailuVod::Zavriet), prekresli: None }
+                }
+                // H202 (vlastník 10. 12. 19:59): ☰ – titul do Obľúbených filmov a seriálov alebo z nich, ★ hneď
+                (_, Kluc::Ponuka) if self.oblubeny.is_some() => {
+                    let ano = self.oblubeny != Some(true);
+                    self.oblubeny = Some(ano);
+                    OdozvaDetailuVod {
+                        prikaz: Some(PrikazDetailuVod::Oblubeny(ano)),
+                        prekresli: Some(Obdlznik::novy(0.0, 0.0, W, H)),
+                    }
                 }
                 (ZonaDetailuVod::Prehrat, Kluc::Ok) => {
                     OdozvaDetailuVod { prikaz: Some(PrikazDetailuVod::Prehraj), prekresli: None }
@@ -428,7 +456,15 @@ impl DetailVod {
             }
             *y += r(8.0);
         };
-        if !udaje.is_empty() {
+        if self.oblubeny == Some(true) {
+            // H202: ★ obľúbeného titulu pred riadkom údajov
+            let si = (st.text.velkost * 1.1).round();
+            k.ikona(Ikona::Hviezda, x, y - si * 0.85, si, t.hviezda);
+            let tx = x + si + r(12.0);
+            let txt = skrat(&k, &udaje.join(" · "), ro.sirka - (tx - x), st.text);
+            k.text(&txt, tx, y, st.text, t.text_druhy);
+            y += rozstup_riadkov(st.text) + r(8.0);
+        } else if !udaje.is_empty() {
             pis(&mut k, &mut y, &udaje.join(" · "), st.text, t.text_druhy, 1);
         }
         if let Some(p) = self.u.popis.as_deref().filter(|p| !p.trim().is_empty()) {
@@ -452,6 +488,13 @@ impl DetailVod {
             k.obdlznik(x, by, w, bh, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
             k.text_v_strede(popis, x, w, zakladna_v_strede(by, bh, st.text), st.text, t.text);
             prvky_tv::zameranie(&mut k, t, x, by, w, bh, r(12.0));
+            // H202: nápoveda – ☰ pridá do Obľúbených (alebo odoberie)
+            if let Some(ano) = self.oblubeny {
+                let kl = if ano { "iptv.detail.ponuka_odobrat" } else { "iptv.detail.ponuka_pridat" };
+                let nx = x + w + r(32.0);
+                let txt = skrat(&k, texty::text(j, kl), ro.sirka - (nx - x), st.popis);
+                k.text(&txt, nx, zakladna_v_strede(by, bh, st.popis), st.popis, t.text_druhy);
+            }
         }
         k
     }

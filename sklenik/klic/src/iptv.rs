@@ -2718,6 +2718,8 @@ pub struct RelaciaIptv {
     cas: Option<(i64, i32)>,
     /// index prehrávanej stanice (pre CH+/CH−)
     pub prehravana: Option<usize>,
+    /// **H202:** titul posledného vypýtaného detailu VOD (druh, id) – ☰ v detaile (Obľúbené filmy a seriály)
+    detail_vod: Option<(orchidea_tv::iptv::DruhVod, u64)>,
     /// H120: stanica práve hrá (hostiteľ – `prehraj_prud`); číslo hrajúcej stanice ju nespúšťa znova
     pub hra: bool,
     /// čísla a mená staníc (index → číslo, meno) pre voľbu číslom z ovládača
@@ -2786,6 +2788,7 @@ impl RelaciaIptv {
             mierka,
             cas: None,
             prehravana: None,
+            detail_vod: None,
             hra: false,
             cisla: Vec::new(),
             mena: Vec::new(),
@@ -3092,6 +3095,13 @@ impl RelaciaIptv {
                         v.prikazy.push(PrikazIptv::VodPrehraj(Some(id)))
                     }
                     Some(orchidea_tv::iptv::PrikazDetailuVod::Zavriet) => self.spat_vod(&mut v),
+                    // H202: ☰ v detaile – titul do Obľúbených filmov a seriálov (Živá TV pod detailom aj karta)
+                    Some(orchidea_tv::iptv::PrikazDetailuVod::Oblubeny(ano)) => {
+                        if let Some((druh, id)) = self.detail_vod {
+                            self.oblubeny_vod(druh, id, ano);
+                            v.prikazy.push(PrikazIptv::VodOblubeny(druh, id, ano));
+                        }
+                    }
                     None => {}
                 }
             }
@@ -3222,6 +3232,8 @@ impl RelaciaIptv {
                     // H120: Filmy a Seriály v Živej TV bez kategórií VOD – z pamäte relácie, inak od vlákna
                     Some(PrikazStanic::Vod(druh)) => self.kategorie_vod(druh, &mut v),
                     Some(PrikazStanic::VodDetail(druh, id)) => {
+                        // H202: ktorý titul je v detaile (☰ – Obľúbené)
+                        self.detail_vod = Some((druh, id));
                         v.prikazy.push(PrikazIptv::VodDetail(druh, id))
                     }
                     Some(PrikazStanic::VodHladaj(druh, t)) => v.prikazy.push(PrikazIptv::VodHladaj(druh, t)),
@@ -3475,6 +3487,22 @@ impl RelaciaIptv {
         {
             v.krok = KrokIptv::Kresli;
         }
+    }
+
+    /// **H202:** titul do Obľúbených filmov a seriálov Živej TV (pod detailom) alebo z nich – ★ na plagáte hneď.
+    fn oblubeny_vod(&mut self, druh: orchidea_tv::iptv::DruhVod, id: u64, ano: bool) {
+        for o in std::iter::once(&mut self.obrazovka).chain(self.spat.iter_mut()) {
+            if let ObrazovkaIptv::Stanice(z) = o {
+                let mut v = z.oblubene_vod().to_vec();
+                v.retain(|&x| x != (druh, id));
+                if ano {
+                    v.push((druh, id));
+                }
+                z.nastav_oblubene_vod(v);
+            }
+        }
+        self.pas_menu = None;
+        self.navrat = None;
     }
 
     /// **H202:** ☰ počas vysielania – prehrávaná stanica do Obľúbených staníc alebo z nich (Živá TV hneď, vlákno ju
@@ -3960,6 +3988,11 @@ impl RelaciaIptv {
                         });
                     }
                     let mut d = orchidea_tv::iptv::DetailVod::novy(self.stupnica, *u);
+                    // H202: ★ a ☰ v detaile podľa obľúbených Živej TV
+                    if let (Some((druh, id)), ObrazovkaIptv::Stanice(z)) = (self.detail_vod, &self.obrazovka)
+                    {
+                        d.nastav_oblubeny(Some(z.oblubene_vod().contains(&(druh, id))));
+                    }
                     // C 4cb644a: šírka plagátu detailu × mierka; pri veľkom písme sa plagát nekreslí – nesťahovať
                     if d.potrebny_plagat()
                         && let Some(w) = d.sirka_plagatu()
@@ -4481,6 +4514,31 @@ mod testy {
         let ObrazovkaIptv::Stanice(z) = &r.obrazovka else { panic!("Živá TV") };
         assert!(z.kategorie().contains(&orchidea_tv::iptv::KategoriaStanic::Oblubene));
         assert!(!r.prepni_oblubenu_prehravanej().unwrap().1);
+    }
+
+    /// **H202:** ☰ v detaile filmu – ★ podľa obľúbených Živej TV, zmena aj do Živej TV pod detailom a vláknu.
+    #[test]
+    fn h202_oblubeny_v_detaile() {
+        use orchidea_tv::iptv::DruhVod;
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        r.sprava(SpravaIptv::Stanice(Box::new(UdajeStanic {
+            vod: true,
+            oblubene_vod: vec![(DruhVod::Filmy, 101)],
+            ..udaje(4)
+        })));
+        let _ = r.otvor_vod(DruhVod::Filmy);
+        r.detail_vod = Some((DruhVod::Filmy, 101));
+        let u = orchidea_tv::iptv::UdajeDetailuVod { nazov: "Prvý sneh".into(), ..Default::default() };
+        r.sprava(SpravaIptv::VodDetail(Some(Box::new(u))));
+        let ObrazovkaIptv::DetailVod(d) = &r.obrazovka else { panic!("detail") };
+        assert_eq!(d.oblubeny(), Some(true));
+        let v = r.kluc(orchidea_tv::Kluc::Ponuka);
+        assert!(v.prikazy.contains(&PrikazIptv::VodOblubeny(DruhVod::Filmy, 101, false)), "{:?}", v.prikazy);
+        let z = r.spat.iter().find_map(|o| match o {
+            ObrazovkaIptv::Stanice(z) => Some(z),
+            _ => None,
+        });
+        assert_eq!(z.map(|z| z.oblubene_vod().len()), Some(0), "Živá TV pod detailom bez titulu");
     }
 
     /// H80: jazyky zvuku staníc tam a späť cez kartu (H193: len čítanie starého zoznamu, ktorý sa zruší).

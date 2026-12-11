@@ -1218,6 +1218,19 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Stanica teraz nevysiela",
         "Channel is not broadcasting now",
     ),
+    // H202: detail filmu IPTV – ☰ (Ponuka) pridá do Obľúbených filmov a seriálov alebo odoberie
+    (
+        "iptv.detail.ponuka_pridat",
+        "Nabídka (tři čárky): přidat do Oblíbených",
+        "Ponuka (tri čiarky): pridať do Obľúbených",
+        "Menu (three lines): add to favourites",
+    ),
+    (
+        "iptv.detail.ponuka_odobrat",
+        "V Oblíbených – Nabídka (tři čárky) odebere",
+        "V Obľúbených – Ponuka (tri čiarky) odoberie",
+        "In favourites – Menu (three lines) removes",
+    ),
     // H202: zoznam ostáva, kým sa stanica otvára (prehrávač si obrazovku vypýta až s obrazom)
     ("iptv.stanica.spusta", "Spouští se…", "Spúšťa sa…", "Starting…"),
     // H202: ☰ počas vysielania – prehrávaná stanica do Obľúbených staníc alebo z nich (panel stanice)

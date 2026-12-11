@@ -306,6 +306,8 @@ pub const RIADOK_ZIADOST_OBRAZOVKY: &str = "PRUD_OBRAZOVKA";
 pub const RIADOK_OBRAZOVKA_VOLNA: &str = "PRUD_OBRAZOVKA_VOLNA";
 /// H202: najdlhšie čakanie na odpoveď hostiteľa (potom prehrávač skúsi obrazovku otvoriť aj tak).
 const CAKANIE_NA_OBRAZOVKU: Duration = Duration::from_secs(2);
+/// H202: po odpovedi hostiteľa krátka rezerva pred otvorením karty (2–3 snímky pri 50/60 Hz).
+const PO_ODOVZDANI_OBRAZOVKY: Duration = Duration::from_millis(50);
 
 /// H202: odpovede hostiteľa na žiadosť o obrazovku (len pri [`PREMENNA_OBRAZOVKY`]).
 static OBRAZOVKA_HOSTITELA: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Receiver<()>>> =
@@ -330,6 +332,11 @@ pub fn vypytaj_obrazovku(hlas: &dyn Fn(&str)) {
     let od = Instant::now();
     hlas(RIADOK_ZIADOST_OBRAZOVKY);
     let ok = rx.recv_timeout(CAKANIE_NA_OBRAZOVKU).is_ok();
+    // [H] posledná zmena obrazu hostiteľa (čierna pri zatvorení karty) môže v jadre ešte čakať na zatemňovací interval
+    // – rezerva dvoch až troch snímok televízora, kým prehrávač nastaví svoj režim
+    if ok {
+        std::thread::sleep(PO_ODOVZDANI_OBRAZOVKY);
+    }
     hlas(&format!(
         "IPTV: obrazovka od zoznamu staníc po {} ms{}",
         od.elapsed().as_millis(),

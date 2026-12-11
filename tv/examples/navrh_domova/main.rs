@@ -568,6 +568,9 @@ fn main() {
             o.udalost(UdalostDetailuVod::Plagat(ukazka::obrazok_s3(2, 340, 510)));
         }
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_detail_film{pripona}.png"));
+        // H202: film v Obľúbených filmoch a seriáloch – ★ pred údajmi, pri Prehrať nápoveda k ☰ (Ponuka)
+        o.nastav_oblubeny(Some(true));
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_detail_film_oblubeny{pripona}.png"));
         let diely = (1..=8)
             .map(|c| DielVod {
                 id: format!("1-{c}"),
