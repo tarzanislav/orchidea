@@ -960,6 +960,44 @@ mod skusky {
         assert_eq!(detaily, ["detail m5", "detail m6"]);
     }
 
+    /// **H226:** položka so stálou chybou servera doplnenie nezastaví (preskočí sa); denný limit detailov platí aj
+    /// po reštarte procesu (detaily dnes z pamäte na karte); text pamäte celej knižnice sa zmestí do slotu.
+    #[test]
+    fn h226_chybna_polozka_limit_po_restarte_slot() {
+        let den = Den::novy(2026, 12, 11);
+        let mut s = Server {
+            filmy: vec![polozka("m1", "movie", "A", 1990, ""), polozka("m2", "movie", "B", 1991, "")],
+            ..Default::default()
+        };
+        s.detaily.insert("m1".into(), "{zle".into());
+        s.detaily.insert("m2".into(), r#"{"id":"m2","kind":"movie","title":"B","tmdb_id":2}"#.into());
+        let mut p = Parovanie::default();
+        p.nacitaj(None);
+        let _ = do_konca(&mut p, &mut s, &[], den);
+        let detaily: Vec<&String> = s.ziadosti.iter().filter(|z| z.starts_with("detail")).collect();
+        assert_eq!(detaily, ["detail m1", "detail m2"]);
+        // reštart v ten istý deň: na limit detailov sa dnes už pýtal – ďalší detail až zajtra
+        let mut t = String::from("v1\n");
+        for i in 0..NAJVIAC_DETAILOV_ZA_DEN {
+            t += &format!("o=x{i}\t{}\t-\t{}\n", i + 1, den.dni());
+        }
+        let mut p = Parovanie::default();
+        p.nacitaj(Some(&t));
+        s.ziadosti.clear();
+        let _ = do_konca(&mut p, &mut s, &[], den);
+        assert!(!s.ziadosti.iter().any(|z| z.starts_with("detail")), "{:?}", s.ziadosti);
+        assert!(!p.treba(den, kluc_cielov(&[])) && p.treba(den.posun(1), kluc_cielov(&[])));
+        // 20 000 dlhých id – viac ako slot: najstaršie preč, zápis nezlyhá
+        let mut t = String::from("v1\n");
+        for i in 0..NAJVIAC_V_PAMATI {
+            t += &format!("o={i:060}\t{}\ttt{i:07}\t{}\n", i + 1, den.dni() - (i % 50) as i64);
+        }
+        let mut p = Parovanie::default();
+        p.nacitaj(Some(&t));
+        let text = p.pamat_na_text();
+        assert!(text.len() <= NAJVIAC_BAJTOV_SLOTU && text.lines().count() > 10_000, "{}", text.len());
+    }
+
     fn cele(p: &mut Parovanie, s: &mut Server, ciele: &[tz::VerejnyZoznam], den: Den) -> Vec<PoKroku> {
         let mut kroky = Vec::new();
         for _ in 0..60 {
