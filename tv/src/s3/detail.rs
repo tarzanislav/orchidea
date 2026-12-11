@@ -222,6 +222,8 @@ struct KlucPozadia {
     mierka: f32,
     verzia: u32,
     yb: f32,
+    /// H208: ozdoby rámu pri okraji viditeľného obrazu
+    okraje: orchidea_vzhlad::miery::OkrajeTv,
 }
 
 /// Detail položky servera S3 – stav a rozloženie.
@@ -2444,8 +2446,14 @@ impl DetailS3 {
     /// Pozadie stránky s obrázkom cez celú šírku (stmavené, nadol zaniká) – zložené raz a zapamätané.
     fn podklad(&self, k: &mut Kreslic, v: &Vzhlad, mierka: f32) {
         let yb = self.roz.hero_dole - self.posun_y;
-        let kluc =
-            KlucPozadia { tema: v.tema.meno, pozadie: v.pozadie, mierka, verzia: self.verzia_pozadia, yb };
+        let kluc = KlucPozadia {
+            tema: v.tema.meno,
+            pozadie: v.pozadie,
+            mierka,
+            verzia: self.verzia_pozadia,
+            yb,
+            okraje: self.stupnica.okraje,
+        };
         if let Some((kl, body)) = self.zlozene.borrow().as_ref()
             && *kl == kluc
             && body.len() == k.p.body.len()

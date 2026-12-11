@@ -1580,7 +1580,8 @@ pub(crate) mod skusky {
         let mut n = dalsie(&d, Arc::new(Mutex::new(Vec::new())));
         let s = n.sekcie(Jazyk::Sk);
         let sekcia = s.iter().find(|x| x.id == "vzhlad").expect("sekcia Vzhľad");
-        assert_eq!(sekcia.polia.len(), 1);
+        // H208: vzhľad podľa obdobia a okraje TV
+        assert_eq!(sekcia.polia.iter().map(|p| p.id).collect::<Vec<_>>(), ["vzhlad_obdobia", "okraje_tv"]);
         assert!(!sekcia.polia[0].zadane);
         assert_eq!(sekcia.polia[0].maska.as_deref(), Some("automaticky"));
         let tv = crate::nastavenia_tv::UlozeneNastavenia { jazyk: Some(Jazyk::Cs), ..Default::default() };

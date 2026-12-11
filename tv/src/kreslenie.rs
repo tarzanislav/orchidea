@@ -164,6 +164,8 @@ struct KlucPodkladu {
     jazyk: Jazyk,
     mierka: f32,
     stupnica: f32,
+    /// H208: okraje obrazoviek a ozdoby rámu podľa orezania televízora
+    okraje: orchidea_vzhlad::miery::OkrajeTv,
     riadky: bool,
 }
 
@@ -184,6 +186,7 @@ fn kluc_podkladu(d: &Domov, v: &Vzhlad, mierka: f32) -> KlucPodkladu {
         jazyk: v.jazyk,
         mierka,
         stupnica: d.stupnica().mierka,
+        okraje: d.stupnica().okraje,
         riadky: d.usporiadanie() == Usporiadanie::Riadky,
     }
 }
