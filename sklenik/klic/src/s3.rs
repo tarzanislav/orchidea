@@ -4959,13 +4959,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             .map(<[String]>::to_vec)
             .unwrap_or_default();
         let mut polozky = Vec::new();
-        let (mut doplnenych, mut chyb) = (0, 0);
+        let (mut doplnenych, mut chyb, mut vzdane) = (0, 0, false);
         for id in &ids {
             if let Some(p) = self.parovanie.suhrn(id) {
                 polozky.push(p.clone());
                 continue;
             }
-            if doplnenych + chyb >= NAJVIAC_DOPLNENYCH_SUHRNOV {
+            if vzdane || doplnenych + chyb >= NAJVIAC_DOPLNENYCH_SUHRNOV {
                 continue;
             }
             match self.klient().map(|k| k.oznacenia_polozky(id)) {
@@ -4974,7 +4974,14 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     self.parovanie.pridaj_suhrn(p.clone());
                     polozky.push(p);
                 }
-                _ => chyb += 1,
+                // položka zo servera zmizla – ďalšia
+                Some(Err(e)) if e.stav() == Some(404) => chyb += 1,
+                // H218: sieť, server či klient – ďalšie sa nepýtajú (pri nedostupnom serveri by vlákno S3 čakalo
+                // na každú zvlášť – až 120 × čakanie na spojenie)
+                _ => {
+                    chyb += 1;
+                    vzdane = true;
+                }
             }
         }
         (self.posli)(SpravaS3::Zaznam(format!(
