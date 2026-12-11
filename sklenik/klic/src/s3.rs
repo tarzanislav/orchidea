@@ -4834,6 +4834,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
                 Err(_) => ((0, 0, 0), None),
             };
+            // H220: nové kódy – zásobníky Náhodného výberu s filtrom krajiny majú krajiny titulov spred odpovede
+            // (platia 30 min) → preč; ďalší návrh ich zozbiera znova s doplnkom (inak „zisťuje sa“ až 30 min)
+            if n.0 > 0 {
+                self.nahodne.zasobniky.retain(|z| z.filtre.krajiny.is_empty());
+            }
             (self.posli)(SpravaS3::Zaznam(format!(
                 "S3: krajiny pôvodu zo zberača – s krajinou {}, nenájdených {}, zatiaľ nezistených {}",
                 n.0, n.1, n.2
@@ -19358,6 +19363,8 @@ mod skusky {
         };
         assert_eq!(navrhy(&mut v, "CZ"), ["t0", "t1"]);
         assert_eq!(navrhy(&mut v, "FR"), ["t2"]);
+        // H220: zásobník „DE“ spred odpovede (t4 ešte bez krajiny) – po odpovedi sa už nepoužije (platí 30 min)
+        assert!(navrhy(&mut v, "DE").is_empty());
         // neznáme tituly: žiadosť pre proces 1 len s druhom a číslami (bez názvov a id S3)
         assert_eq!(v.budenie_krajin(), Some(Duration::from_millis(500)));
         assert!(!v.krajiny_na_pozadi());

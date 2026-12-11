@@ -517,8 +517,8 @@ pub fn posli_krajiny(
     };
     let otazka = |dalej, riadok: Option<String>| Otazka { dalej, riadok, novy: false };
     let Ok(d) = citaj() else { return otazka(KRAJINY_KAZDYCH, None) };
-    match kk::ziadost_z_bajtov(&d) {
-        Ok(t) if !t.is_empty() => {}
+    let tituly = match kk::ziadost_z_bajtov(&d) {
+        Ok(t) if !t.is_empty() => t,
         Ok(_) => {
             let _ = std::fs::remove_file(&subor);
             return otazka(KRAJINY_KAZDYCH, None);
@@ -530,8 +530,10 @@ pub fn posli_krajiny(
                 Some(format!("krajiny pôvodu: žiadosť vlákna S3 odmietnutá – {e}")),
             );
         }
-    }
-    match poziadaj(identita.s("ziadost", kk::ZIADOST).s_obsahom(d.clone())) {
+    };
+    // H220: zberaču len overené riadky titulov (druh, IMDb, TMDB) zostavené znova – nie surový súbor, v ktorom by
+    // neplatné riadky (vynechané pri rozbore) išli ďalej
+    match poziadaj(identita.s("ziadost", kk::ZIADOST).s_obsahom(kk::ziadost_do_bajtov(&tituly))) {
         Ok(b) => {
             if let Err(e) = crate::s3_krajiny::zapis_run(priecinok, crate::s3_krajiny::SUBOR_ODPOVEDE, &b) {
                 return otazka(
@@ -882,6 +884,16 @@ mod skusky {
             crate::s3_krajiny::vezmi_odpoved(&run).unwrap(),
             b"film|tt0099785|771|US\nserial|-|1399|?\n"
         );
+        // H220: neplatné riadky (napr. meno titulu a cesta) zberaču nejdú – len overené riadky titulov
+        std::fs::write(&subor, "film|tt0099785|771\nTitul X|/media/titul x.mkv\n").unwrap();
+        let mut obsah = Vec::new();
+        let mut zberac = |s: Sprava| -> Result<Vec<u8>, String> {
+            obsah = s.obsah;
+            Ok(Vec::new())
+        };
+        let _ = posli_krajiny(&mut zberac, Sprava::nova(), &run);
+        assert_eq!(obsah, b"film|tt0099785|771\n");
+        let _ = crate::s3_krajiny::vezmi_odpoved(&run);
         std::fs::write(&subor, [0xff, 0xfe]).unwrap();
         let o = posli_krajiny(&mut |_| panic!("neplatná sa neposiela"), Sprava::nova(), &run);
         assert!(o.riadok.unwrap().contains("odmietnutá") && !subor.exists());
