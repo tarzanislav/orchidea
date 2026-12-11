@@ -182,3 +182,27 @@ fn citanie_bitov_naraz_ako_po_bitoch() {
         }
     }
 }
+
+/// H232: tichý blok (skratka bez IMDCT, H228) dáva bit po bite to isté ako celý výpočet krokov 2–6 – aj znamienko
+/// nuly (okno nulového spektra má 128 hodnôt −0, nikdy v dvojici n, n + 256 – zmerané H232); dlhý aj krátky blok,
+/// tichý blok po zvuku aj po tichu.
+#[test]
+fn imdct_tichy_blok_bit_po_bite() {
+    let t = imdct::Imdct::nova();
+    for kratke in [false, true] {
+        let (mut d1, mut d2) = ([0f32; 256], [0f32; 256]);
+        for blk in 0..4 {
+            let mut k = [0f32; 256];
+            if blk == 0 {
+                k[3] = 0.25;
+                k[100] = -0.5;
+            }
+            let (mut p1, mut p2, mut x) = ([0f32; 256], [0f32; 256], [0f32; 512]);
+            t.blok(&k, kratke, &mut d1, &mut p1);
+            t.okno(&k, kratke, &mut x);
+            imdct::Imdct::prekrytie(&x, &mut d2, &mut p2);
+            assert_eq!(p1.map(f32::to_bits), p2.map(f32::to_bits), "blok {blk}, krátky {kratke}");
+            assert_eq!(d1.map(f32::to_bits), d2.map(f32::to_bits), "oneskorenie {blk}, krátky {kratke}");
+        }
+    }
+}
