@@ -2735,9 +2735,15 @@ fn dorucitelne_titulky(plan: &lyra_s3::Plan, t: &lyra_s3::TitulkyPlanu) -> bool 
 /// neextrahovať“):** vložená stopa priameho prúdu – číta ju prehrávač z kontajnera, hostiteľ ju od servera
 /// nesťahuje (predtým server stopu vyťahoval: 02, 17:55 – 20 s bez odpovede, potom 13,8 s). Pri HLS (server
 /// prekladá, súbor prehrávač nemá) ako doteraz – súbor servera alebo vpálenie.
+/// **H223 (vlastník 11. 12.: „titulky sa musia prehrávať priamo zo súboru“):** aj pri HLS vložená textová stopa,
+/// ktorú server dá súborom (nevpaľuje ju), keď plán má adresu pôvodného súboru (`download_url` → `S3_SUBOR`) –
+/// prehrávač ju číta z neho po rozsahoch; súbor servera len na jeho žiadosť (`titulky_zdroj=server` – záloha).
 fn vlozene_zo_suboru(plan: &lyra_s3::Plan, id: &str) -> bool {
-    !plan.je_hls()
-        && plan.titulky.iter().any(|t| t.id == id && t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene)
+    plan.titulky.iter().any(|t| {
+        t.id == id
+            && t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene
+            && (!plan.je_hls() || (plan.url_stiahnutia.is_some() && textove_suborom(t)))
+    })
 }
 
 /// **H83, H117, H168:** zvuk a titulky filmu podľa poradia jazykov, keď ich vlastník v detaile nezvolil. Poradie:
@@ -8211,6 +8217,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
+    /// **H223:** podpísaná adresa pôvodného súboru (`download_url` plánu) pre prehrávač pri HLS – vložené textové
+    /// titulky z nej číta sám po rozsahoch (`S3_SUBOR`, nikdy do záznamu); priamy prúd ju nepotrebuje.
+    fn adresa_suboru(&mut self, plan: &lyra_s3::Plan) -> Option<String> {
+        let d = plan.url_stiahnutia.as_deref().filter(|_| plan.je_hls())?;
+        self.klient()?.adresa(d).ok().map(|u| u.to_string())
+    }
+
     /// **H193:** Inteligentný výber (zvuk, titulky) z poradia jazykov Domova; bez poradia (skúšky) zapnutý.
     fn inteligentny_vyber(&self) -> (bool, bool) {
         (self.poradie)().map_or((true, true), |p| p.inteligentny())
@@ -8661,6 +8674,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         match lyra_prud::UlohaS3::z_planu(&plan, &url) {
             Ok(mut u) => {
+                // H223: HLS – adresa pôvodného súboru (vložené titulky číta prehrávač z neho)
+                u.adresa_suboru = self.adresa_suboru(&plan);
                 // H117, H168: vybraná len stopa titulkov, ktorú prehrávač naozaj dostane; zvuk v súbore
                 uplatni_ucinne_titulky(&mut u.popis.titulky, &plan, &volby);
                 if !plan.je_hls() {
@@ -9059,12 +9074,14 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// predtým nová úloha po zmene stopy niesla výber servera: titulky „vybrané“ v OSD, ale súbor nikto neposlal –
     /// vlastník 9. 12., bod 27).
     fn uloha_filmu_od_polohy(
-        &self,
+        &mut self,
         f: &FilmVlakna,
         url: &str,
         poloha: u64,
     ) -> orchidea_jadro::Vysledok<lyra_prud::UlohaS3> {
         let mut u = lyra_prud::UlohaS3::z_planu(&f.plan, url)?;
+        // H223: HLS od polohy – vložené titulky ďalej z pôvodného súboru
+        u.adresa_suboru = self.adresa_suboru(&f.plan);
         u.pokracovat_ms = Some(poloha);
         (u.popis.nazov, u.popis.podnazov) = f.nazov.clone();
         u.velkost_titulkov = self.velkost_titulkov_ulohy();
@@ -19062,6 +19079,23 @@ mod skusky {
         assert!(vlozene_zo_suboru(&priamy, "emb_1"));
         assert!(!vlozene_zo_suboru(&priamy, "ext_2"), "externé súborom");
         assert!(!vlozene_zo_suboru(&hls, "emb_1"), "HLS – súbor prehrávač nemá, ako doteraz");
+        // H223: HLS s adresou pôvodného súboru – vložené textové so súborom servera číta prehrávač z neho;
+        // obrazové (server ich vpáli) a textové bez súboru servera ako doteraz
+        let tit = r#""subtitles":[{"id":"emb_1","delivery":"embedded","format":"subrip","url":"/e1"},
+                     {"id":"emb_2","delivery":"embedded","format":"dvd_subtitle"},
+                     {"id":"emb_3","delivery":"embedded","format":"subrip"}]"#;
+        let hls_subor = plan(&format!(
+            r#"{{"method":"audio_transcode","url":"/h.m3u8","download_url":"/s?dl=1",{tit}}}"#
+        ));
+        assert!(vlozene_zo_suboru(&hls_subor, "emb_1"), "H223: HLS – textové z pôvodného súboru");
+        assert!(!vlozene_zo_suboru(&hls_subor, "emb_2"), "VobSub – server");
+        assert!(!vlozene_zo_suboru(&hls_subor, "emb_3"), "bez súboru servera – vpálenie ako doteraz");
+        let u = lyra_prud::UlohaS3::z_planu(&hls_subor, "http://x/h.m3u8").unwrap();
+        assert_eq!(
+            u.popis.titulky.iter().map(|t| t.subor_servera).collect::<Vec<_>>(),
+            [true, false, false],
+            "prehrávač číta zo súboru len to, čo hostiteľ nesťahuje"
+        );
 
         let d = docasny("h193vloz");
         let m = Priecinok(d.clone());
