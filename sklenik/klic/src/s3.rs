@@ -4026,6 +4026,10 @@ fn zamiesaj(x: u64) -> u64 {
 /// **H207:** má titul krajinu pôvodu `k` – porovnanie kódov ISO 3166-1 (titul aj filter môžu mať meno alebo kód,
 /// neznáme meno sa porovná bez ohľadu na veľkosť písmen).
 pub fn krajina_titulu(p: &lyra_s3::SuhrnPolozky, k: &str) -> bool {
+    // H217: „Krajina neznáma“ = titul bez krajiny pôvodu
+    if k.trim().eq_ignore_ascii_case(orchidea_lokalizacia::krajiny::NEZNAMA) {
+        return p.krajiny.is_empty();
+    }
     let k = orchidea_tv::s3::kod_krajiny(k);
     p.krajiny.iter().any(|x| orchidea_tv::s3::kod_krajiny(x).to_lowercase() == k.to_lowercase())
 }
@@ -4342,7 +4346,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// Zdroj krajín je [`lyra_s3::SuhrnPolozky::krajiny`]; doplnok (napr. TMDB cez server zberača) ich doplní do
     /// súhrnov a filter potom funguje bez zmeny obrazovky.
     fn krajina_bez_udajov(z: &ZasobnikNahodneho) -> bool {
+        // H217: „Krajina neznáma“ hľadá práve tituly bez krajiny
         !z.filtre.krajiny.is_empty()
+            && !z
+                .filtre
+                .krajiny
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case(orchidea_lokalizacia::krajiny::NEZNAMA))
             && z.zber.stran() > 0
             && z.zber.kandidati().iter().all(|p| p.krajiny.is_empty())
     }
@@ -4779,6 +4789,94 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     }
 }
 
+// --------------------------------------------------------------- H217: krajiny pôvodu zo zberača
+
+impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
+    /// **H217:** o koľko zobudiť vlákno pre krajiny pôvodu (`None` = nebudiť) – [`crate::s3_krajiny::Stav::budenie`].
+    fn budenie_krajin(&self) -> Option<Duration> {
+        if !self.krajiny_zapnute {
+            return None;
+        }
+        let hra = self.film.is_some() || (self.hra_film)();
+        self.krajiny.lock().ok()?.budenie(Instant::now(), hra)
+    }
+
+    /// **H217:** krok krajín bez siete – pamäť z karty (raz), odpoveď zberača od procesu 1 do pamäte a na kartu,
+    /// žiadosť pre proces 1, keď nehrá film. Vždy `false` (slučka potom čaká na príkaz). Do záznamu len počty.
+    fn krajiny_na_pozadi(&mut self) -> bool {
+        use crate::s3_krajiny as sk;
+        if !self.krajiny_zapnute {
+            return false;
+        }
+        let teraz = Instant::now();
+        let dnes = sklenik_korene::krajiny::dnes();
+        let nacitane = self.krajiny.lock().is_ok_and(|s| s.nacitane);
+        if !nacitane {
+            let t = self
+                .m
+                .otvor_pamat()
+                .and_then(|o| citaj_slot_najviac(o.priecinok(), sk::SLOT, sk::NAJVIAC_BAJTOV_SLOTU))
+                .ok()
+                .flatten()
+                .map(|b| String::from_utf8_lossy(&b).into_owned());
+            if let Ok(mut s) = self.krajiny.lock() {
+                s.nacitaj(t.as_deref());
+                sk::nastav_zname_kody(s.pamat.vsetky_kody());
+            }
+        }
+        if let Some(d) = sk::vezmi_odpoved(&self.krajiny_priecinok) {
+            let (n, zapis) = match self.krajiny.lock() {
+                Ok(mut s) => {
+                    let n = s.prijmi(&d, dnes, teraz);
+                    sk::nastav_zname_kody(s.pamat.vsetky_kody());
+                    let zapis = std::mem::take(&mut s.zmenene).then(|| s.pamat.riadky());
+                    (n, zapis)
+                }
+                Err(_) => ((0, 0, 0), None),
+            };
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: krajiny pôvodu zo zberača – s krajinou {}, nenájdených {}, zatiaľ nezistených {}",
+                n.0, n.1, n.2
+            )));
+            if let Some(t) = zapis {
+                let r = self.m.otvor_pamat().and_then(|o| {
+                    zapis_slot_najviac(o.priecinok(), sk::SLOT, t.as_bytes(), sk::NAJVIAC_BAJTOV_SLOTU)
+                });
+                if let Err(e) = r {
+                    (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: krajiny pôvodu – pamäť sa neuložila na kartu ({:?})",
+                        e.kind()
+                    )));
+                }
+            }
+        }
+        // žiadosť len v pokoji (nehrá film) a len jedna naraz
+        if self.film.is_some() || (self.hra_film)() {
+            return false;
+        }
+        let ziadost = self.krajiny.lock().ok().and_then(|mut s| {
+            // bez odpovede po čase čakania – zberač nebeží alebo je starý; žiadosť ostáva procesu 1
+            if s.cakam_od.is_some_and(|o| teraz.saturating_duration_since(o) >= sk::CAKAT_NA_ODPOVED)
+                && !self.krajiny_priecinok.join(sk::SUBOR_ZIADOSTI).exists()
+            {
+                s.cakam_od = None;
+            }
+            s.ziadost(teraz)
+        });
+        if let Some(z) = ziadost {
+            let titulov = z.iter().filter(|&&b| b == b'\n').count();
+            let r = sk::zapis_run(&self.krajiny_priecinok, sk::SUBOR_ZIADOSTI, &z);
+            (self.posli)(SpravaS3::Zaznam(match r {
+                Ok(()) => format!(
+                    "S3: krajiny pôvodu – žiadosť pre zberač ({titulov} titulov, len čísla IMDb a TMDB)"
+                ),
+                Err(e) => format!("S3: krajiny pôvodu – žiadosť sa nedá odovzdať procesu 1 ({:?})", e.kind()),
+            }));
+        }
+        false
+    }
+}
+
 /// Uloží nastavenie knižnice (text obrazovky C – zoradenie a filtre) do priečinka S3 na karte (od H76
 /// `ORCHIDEA/NASTAVENIA/S3/`) slot `KNIZNICA` (dva sloty + CRC ako ostatné nastavenia).
 pub fn uloz_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M, t: &str) -> io::Result<()> {
@@ -5061,6 +5159,7 @@ fn titul_mimo_kniznice(zoznam: &str, i: usize, t: &lyra_pozrete::Polozka) -> lyr
         dostupne: false,
         odznaky: Vec::new(),
         krajiny: Vec::new(),
+        oznacenia: Default::default(),
         zamknute: false,
         serial_id: None,
         serial_nazov: None,
@@ -5296,6 +5395,8 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                         None if v.zber_na_pozadi() => continue,
                         // H212: výťah verejných tematických zoznamov – krok v pokoji, raz za deň
                         None if v.vytah_na_pozadi() => continue,
+                        // H217: krajiny pôvodu – odpoveď zberača do pamäte, žiadosť pre proces 1 (bez siete)
+                        None if v.krajiny_na_pozadi() => continue,
                         // H117: kým je S3 činné, vlákno sa zobudí pri 80 % platnosti tokenu a obnoví ho vopred
                         None => match v.cakaj_na_prikaz(&rx) {
                             Some(p) => (p, false),
@@ -5475,6 +5576,11 @@ struct VlaknoS3<M> {
     verejne_priecinok: PathBuf,
     /// H212: výťah čaká pre teplo – riadok do záznamu raz, kým krabička nevychladne
     verejne_v_teple: bool,
+    /// **H217:** krajiny pôvodu zo zberača ([`crate::s3_krajiny`]) – stav zdieľaný s doplnkom klienta, priečinok
+    /// žiadosti a odpovede pre proces 1 (v skúškach dočasný), zapnuté (v skúškach len výslovne)
+    krajiny: crate::s3_krajiny::Zdielane,
+    krajiny_priecinok: PathBuf,
+    krajiny_zapnute: bool,
     /// H117: obnova tokenu vopred zlyhala – ďalší pokus najskôr vtedy
     obnova_tokenu_neskor: Option<Instant>,
     /// **H117:** hlásenia priebehu, ktoré neprešli pre sieť – znova po odstupe ([`OdlozenePriebehy`])
@@ -5613,6 +5719,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             },
             verejne_priecinok: PathBuf::from(crate::s3_verejne::PRIECINOK_BALIKA),
             verejne_v_teple: false,
+            krajiny: Default::default(),
+            krajiny_priecinok: crate::s3_krajiny::priecinok_run(),
+            krajiny_zapnute: !cfg!(test),
             obnova_tokenu_neskor: None,
             odlozene_priebehy: OdlozenePriebehy::default(),
             nastavenie_kniznice: None,
@@ -6421,7 +6530,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
             };
             match self.novy_klient(&adresa) {
-                Ok((k, https)) => {
+                Ok((mut k, https)) => {
+                    // H217: krajiny pôvodu zo zberača do súhrnov (pred filtrom krajiny)
+                    k.nastav_doplnok(Some(crate::s3_krajiny::doplnok(self.krajiny.clone())));
                     self.klient = Some(k);
                     // H147: nové pripojenie – šírky náhľadov sa pred prvými obrázkami zistia znova (`/setup`)
                     self.nahlady_od = None;
@@ -6477,7 +6588,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let priebeh = self.odlozene_priebehy.najblizsi(teraz);
             // H181 D1: krok zberu Náhodného výberu na pozadí – po pokoji, odklade alebo vychladnutí; H212: aj krok
             // výťahu verejných zoznamov (najviac jedno budenie za deň, keď je hotový)
-            let zber = [self.budenie_zberu(), self.budenie_vytahu()].into_iter().flatten().min();
+            // H217: krajiny pôvodu – žiadosť pre proces 1 a čakanie na odpoveď zberača
+            let zber = [self.budenie_zberu(), self.budenie_vytahu(), self.budenie_krajin()]
+                .into_iter()
+                .flatten()
+                .min();
             let cakaj = match [token, priebeh, zber].into_iter().flatten().min() {
                 Some(d) => d,
                 None => return rx.recv().ok(),
@@ -9281,6 +9396,12 @@ impl RelaciaS3 {
             .map(|x| x.0)
             .collect();
         let _ = kn.udalost(orchidea_tv::s3::UdalostKniznice::KrajinyPozerane(pozerane));
+        // H217: krajiny pôvodu, ktoré krabička pozná zo zberača, a „Krajina neznáma“ (tituly bez údaja)
+        let mut zname = crate::s3_krajiny::zname_kody();
+        if !zname.is_empty() {
+            zname.push(orchidea_lokalizacia::krajiny::NEZNAMA.to_string());
+            let _ = kn.udalost(orchidea_tv::s3::UdalostKniznice::Krajiny(zname));
+        }
         match self.posledne_navrhy.as_ref().filter(|n| n.0 == kluc) {
             Some((_, tituly, z_kolkych, opakuju_sa)) => {
                 let _ = kn.udalost(orchidea_tv::s3::UdalostKniznice::Navrhy {
@@ -15676,6 +15797,7 @@ mod skusky {
             dostupne: true,
             odznaky: Vec::new(),
             krajiny: Vec::new(),
+            oznacenia: Default::default(),
             zamknute: false,
             serial_id: None,
             serial_nazov: None,
@@ -19204,6 +19326,73 @@ mod skusky {
         assert_eq!(z.map(|z| z.len()), Some(2), "Obľúbené a Chcem vidieť, nie chyba");
     }
 
+    /// **H217:** filter Krajina s kódmi zo zberača – doplnok klienta dá súhrnom krajiny z pamäte krabičky (podľa
+    /// TMDB), Náhodný výber s krajinou nájde len tituly s ňou, „Krajina neznáma“ (ZZ) tituly bez údaja; neznáme
+    /// tituly idú v pokoji do žiadosti pre proces 1 (len druh a čísla), odpoveď zberača do pamäte a na kartu.
+    #[test]
+    fn h217_filter_krajina_s_kodmi_zo_zberaca() {
+        let (mut v, _log, spravy, _, d) = vlakno_h181("h217-krajiny", 40);
+        let run = d.join("run-krajiny");
+        v.krajiny_zapnute = true;
+        v.krajiny_priecinok = run.clone();
+        v.hra_film = || false;
+        v.krajiny.lock().unwrap().nacitaj(Some(
+            "-|1000-film|CZ|2026-12-11|zberac\n-|1002-film|FR|2026-12-11|zberac\n-|1001-serial|CZ,SK|2026-12-11|zberac\n",
+        ));
+        let navrhy = |v: &mut VlaknoS3<Priecinok>, k: &str| -> Vec<String> {
+            spravy.lock().unwrap().clear();
+            v.nahodne_navrhy(&orchidea_tv::s3::FiltreNahodneho::z_nastavenia(&format!("v2;k={k};n=10")), &[]);
+            let mut t: Vec<String> = spravy
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|s| match s {
+                    SpravaS3::NahodneNavrhy { tituly, .. } => {
+                        Some(tituly.iter().map(|t| t.id.clone()).collect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            t.sort();
+            t
+        };
+        assert_eq!(navrhy(&mut v, "CZ"), ["t0", "t1"]);
+        assert_eq!(navrhy(&mut v, "FR"), ["t2"]);
+        // neznáme tituly: žiadosť pre proces 1 len s druhom a číslami (bez názvov a id S3)
+        assert_eq!(v.budenie_krajin(), Some(Duration::from_millis(500)));
+        assert!(!v.krajiny_na_pozadi());
+        let z = fs::read_to_string(run.join(crate::s3_krajiny::SUBOR_ZIADOSTI)).unwrap();
+        assert!(z.lines().count() >= 10 && z.contains("film|-|1004\n"), "{z}");
+        assert!(!z.contains("Titul") && !z.contains("t4") && !z.contains("1000"), "{z}");
+        assert_eq!(v.budenie_krajin(), Some(crate::s3_krajiny::BUDIT_PRI_CAKANI));
+        // odpoveď zberača od procesu 1 → pamäť, karta, záznam len s počtami
+        crate::s3_krajiny::zapis_run(
+            &run,
+            crate::s3_krajiny::SUBOR_ODPOVEDE,
+            b"film|-|1004|DE\nfilm|-|1006|-\n",
+        )
+        .unwrap();
+        assert!(!v.krajiny_na_pozadi());
+        assert!(!run.join(crate::s3_krajiny::SUBOR_ODPOVEDE).exists());
+        assert_eq!(v.krajiny.lock().unwrap().pamat.vsetky_kody(), ["CZ", "DE", "FR", "SK"]);
+        let slot =
+            v.m.otvor_pamat()
+                .and_then(|o| citaj_slot_najviac(o.priecinok(), crate::s3_krajiny::SLOT, 1 << 20))
+                .unwrap()
+                .unwrap();
+        assert!(String::from_utf8(slot).unwrap().contains("-|1004-film|DE|"));
+        let z = zaznamy_h181(&spravy);
+        assert!(z.iter().any(
+            |x| x == "S3: krajiny pôvodu zo zberača – s krajinou 1, nenájdených 1, zatiaľ nezistených 0"
+        ));
+        assert_eq!(navrhy(&mut v, "DE"), ["t4"]);
+        let nezname = navrhy(&mut v, "ZZ");
+        assert!(
+            !nezname.is_empty() && !nezname.iter().any(|t| ["t0", "t1", "t2", "t4"].contains(&t.as_str()))
+        );
+        let _ = fs::remove_dir_all(d);
+    }
+
     /// **H172 (bod 7):** vlákno – nový zoznam na server (`POST /me/lists`), potom Moje zoznamy znova; meno nie je
     /// v denníku.
     #[test]
@@ -21553,7 +21742,11 @@ mod skusky {
                 .take(limit)
                 .map(|i| {
                     let k = if i % 2 == 0 { "movie" } else { "series" };
-                    format!(r#"{{"id":"t{i}","kind":"{k}","title":"Titul {i}","available":true}}"#)
+                    // H217: súhrn s číslom TMDB (krajiny pôvodu zo zberača podľa neho)
+                    format!(
+                        r#"{{"id":"t{i}","kind":"{k}","title":"Titul {i}","available":true,"tmdb_id":{}}}"#,
+                        1000 + i
+                    )
                 })
                 .collect();
             let dalsi =

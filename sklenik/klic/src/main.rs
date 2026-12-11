@@ -164,6 +164,9 @@ mod s3_tematicke;
 // H212 (A, 11. 12. 2026): verejné tematické zoznamy – výťah z krabičky vlastníka (TMDB, IMDb) pre zberač
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_verejne;
+// H217 (A, 11. 12. 2026): krajina pôvodu titulov S3 zo zberača (čísla IMDb a TMDB) – filter Krajina (H207)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod s3_krajiny;
 // I4 (vlákno F): IPTV v procese `klic --tv` – zdroje a stav na karte, vlákno klienta `lyra-iptv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod iptv;
