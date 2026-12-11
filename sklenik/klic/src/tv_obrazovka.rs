@@ -5822,18 +5822,20 @@ impl AlbumDomova {
         }
     }
 
-    /// Nová fotka z vlákna albumu.
     /// **H216:** kedy ďalší obrázok – krátky interval od teraz, dlhý (≥ 2 h) na hranici obdobia miestneho času
-    /// (+ 1 s, aby už platilo nové obdobie); bez času zo siete po intervale.
+    /// (+ 1 s, aby už platilo nové obdobie); bez času zo siete po intervale. **H219:** najviac o hodinu – zvyšok je
+    /// v miestnom čase a prechod SEČ → SELČ by hranicu posunul o hodinu neskôr (to isté obdobie služba nedekóduje
+    /// znova – `setric_album` `Vlakno::obdobie`).
     fn do_dalsej(&self) -> Duration {
         if self.interval_s >= orchidea_tv::nastavenia::SETRIC_DLHY_INTERVAL_S
             && let Some(m) = miestne_s(teraz_unix_ms())
         {
-            return Duration::from_secs(obdobie_a_zvysok(m, self.interval_s).1.max(1) as u64 + 1);
+            return Duration::from_secs(obdobie_a_zvysok(m, self.interval_s).1.clamp(1, 3600) as u64 + 1);
         }
         self.interval
     }
 
+    /// Nová fotka z vlákna albumu.
     fn fotka(&mut self, o: &mut Obrazovka, v: &Vzhlad, f: Box<orchidea_tv::album::FotkaAlbumu>) {
         let teraz = std::time::Instant::now();
         if self.dalsia.is_none() {

@@ -301,8 +301,9 @@ pub fn kod_sady_setricov(s: SadaSetricov) -> String {
     s.druhy().into_iter().map(kod_druhu_setrica).collect::<Vec<_>>().join(",")
 }
 
-/// **H216:** sada striedaných šetričov z textu (`nocna,album,s3`, `Orchidea · Filmy`, `album s3` …) – aspoň dva
-/// rôzne striedateľné druhy ([`SETRIC_STRIEDAT`]); inak `None`.
+/// **H216:** sada striedaných šetričov z textu (`nocna,album,s3`, `Orchidea · Filmy`, `album; s3` … – oddeľovač
+/// čiarka, bodkočiarka, bodka v strede, `+`, `/`; medzera nie – „Nočná orchidea“ je jeden druh) – aspoň dva rôzne
+/// striedateľné druhy ([`SETRIC_STRIEDAT`]); inak `None`.
 pub fn sada_setricov_z_textu(t: &str) -> Option<SadaSetricov> {
     let mut druhy = Vec::new();
     for c in t.split([',', ';', '·', '+', '/']).map(str::trim).filter(|c| !c.is_empty()) {

@@ -703,8 +703,12 @@ impl Vlakno {
     }
 
     /// **H216:** obrázok nového obdobia (dlhý interval); jediná fotka – tá istá bez dekódovania; v teple ostane
-    /// terajší (ďalší pokus o ďalšie obdobie).
+    /// terajší (ďalší pokus o ďalšie obdobie). H219: to isté obdobie znova (hodinové budenie hostiteľa, prechod
+    /// SELČ → SEČ) – nič (ten istý obrázok sa nečíta ani nedekóduje znova).
     fn obdobie(&mut self, o: i64) {
+        if self.obdobie == Some(o) {
+            return;
+        }
         self.obdobie = Some(o);
         if self.zoznam.fotky.is_empty() {
             return;
@@ -1138,6 +1142,58 @@ mod skusky {
         s.posli(PrikazAlbumu::Dalsia);
         assert_eq!(fotka(&rx), (320, 240));
         assert_eq!(citani.load(Ordering::SeqCst), 2, "nový šetrič ju prečíta znova");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H219 (kontrola H216):** dlhý interval – nič vopred (karta sa číta len pre ukázaný obrázok), to isté obdobie
+    /// znova nič nečíta ani nedekóduje (hodinové budenie, SELČ → SEČ), nové obdobie nový obrázok; ďalší šetrič
+    /// v tom istom období ukáže ten istý obrázok.
+    #[test]
+    fn h219_dlhy_interval_nic_vopred_obdobie_raz() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Pocitadlo(PriecinokAlbumu, Arc<AtomicUsize>);
+        impl ZdrojAlbumu for Pocitadlo {
+            fn zoznam(&self) -> io::Result<ZoznamFotiek> {
+                self.0.zoznam()
+            }
+            fn citaj(&self, cesta: &Path) -> io::Result<Vec<u8>> {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                self.0.citaj(cesta)
+            }
+        }
+        let d = docasny("obdobie");
+        std::fs::create_dir_all(&d).unwrap();
+        for (i, (w, h)) in [(320, 240), (300, 200), (280, 210)].into_iter().enumerate() {
+            std::fs::write(d.join(format!("{i}.jpg")), jpeg(w, h, None, None)).unwrap();
+        }
+        let citani = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel();
+        let s = SluzbaAlbumu::spusti(
+            Box::new(Pocitadlo(PriecinokAlbumu(d.clone()), citani.clone())),
+            teplo(20.0),
+            Box::new(move |m| {
+                let _ = tx.send(m);
+            }),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        let fotka = |rx: &mpsc::Receiver<SpravaAlbumu>| match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(SpravaAlbumu::Fotka(f)) => (f.obraz.w, f.obraz.h),
+            _ => panic!("fotka"),
+        };
+        s.posli(PrikazAlbumu::Zacni { sirka: 960, vyska: 540, obdobie: Some(7) });
+        let prva = fotka(&rx);
+        s.posli(PrikazAlbumu::Obdobie(7));
+        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "to isté obdobie – nič");
+        assert_eq!(citani.load(Ordering::SeqCst), 1, "nič vopred, to isté obdobie sa nečíta");
+        s.posli(PrikazAlbumu::Obdobie(8));
+        let _ = fotka(&rx);
+        assert_eq!(citani.load(Ordering::SeqCst), 2);
+        s.posli(PrikazAlbumu::Koniec);
+        s.posli(PrikazAlbumu::Zacni { sirka: 960, vyska: 540, obdobie: Some(7) });
+        assert_eq!(fotka(&rx), prva, "to isté obdobie – ten istý obrázok aj v ďalšom šetriči");
         drop(s);
         let _ = std::fs::remove_dir_all(&d);
     }
