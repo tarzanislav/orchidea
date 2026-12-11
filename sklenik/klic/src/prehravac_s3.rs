@@ -3429,8 +3429,9 @@ mod skusky {
         assert!(film.prvy_titulok.get().is_none(), "čas do prvého titulku ohlásený (zdroj=subor)");
         assert!(film.subor_titulkov.borrow().is_none(), "nič od hostiteľa");
         assert!(titulky_v(&film, &mut p, &mut s, 0, 22_600).is_empty(), "po trvaní (BlockDuration) nič");
-        // pretáčanie dopredu na 40,6 s: stopa okolo načítaná (okno 5 min – dávky po 24 paketov s pokojom; počká sa,
-        // kým vlákno nespí) – bez novej požiadavky
+        // pretáčanie späť na 15,6 s: okno [5,6 s; 315,6 s] je načítané (od 20 s: 10 s – 320 s, dávky po 24 paketov
+        // s pokojom; počká sa, kým vlákno nespí) – načítané idú z pamäte vlákna, zo siete najviac okraj okna
+        // (nové čítanie celej stopy by bolo 2 požiadavky × 62 paketov)
         let od = Instant::now();
         loop {
             let a = poziadavky.load(std::sync::atomic::Ordering::Relaxed);
@@ -3441,9 +3442,11 @@ mod skusky {
             assert!(od.elapsed() < Duration::from_secs(15), "okno sa nenačítalo");
         }
         let pred = poziadavky.load(std::sync::atomic::Ordering::Relaxed);
-        cakaj_titulok(&film, &mut p, &mut s, 1, 40_600, &["S8"]);
+        cakaj_titulok(&film, &mut p, &mut s, 1, 15_600, &["S3"]);
+        std::thread::sleep(Duration::from_millis(300));
         let c = film.citanie_suboru.borrow().as_ref().unwrap().statistika();
-        assert_eq!(poziadavky.load(std::sync::atomic::Ordering::Relaxed), pred, "bez sťahovania ({c:?})");
+        let po = poziadavky.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(po <= pred + 4, "bez opakovaného sťahovania: {pred} → {po} ({c:?})");
         // za okno na 400,6 s – dočíta sa zo siete
         cakaj_titulok(&film, &mut p, &mut s, 2, 400_600, &["S80"]);
         assert!(poziadavky.load(std::sync::atomic::Ordering::Relaxed) > pred);
