@@ -176,6 +176,11 @@ impl PamatKniznicS3 {
         Some(s)
     }
 
+    /// **H216:** položky všetkých strán v pamäti (kópia) – katalóg šetriča Filmy (bez siete).
+    pub fn polozky(&self) -> Vec<lyra_s3::typy::SuhrnPolozky> {
+        self.vnutro().strany.iter().flat_map(|s| s.strana.polozky.iter().cloned()).collect()
+    }
+
     /// Počet strán (skúšky).
     #[cfg(test)]
     pub fn pocet(&self) -> usize {

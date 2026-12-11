@@ -10,15 +10,22 @@
 //! - **Prelínanie** (voliteľné, predvolene vypnuté – chladný systém): 10 snímok po 80 ms; hostiteľ pýta snímky len
 //!   počas prelínania ([`SetricAlbum::potrebny_snimok`]), inak sa kreslí len pri novej fotke a raz za minútu (hodiny).
 //!
+//! - **Popis obrázka** (H191, krok 1 návrhu H185 – príprava na tematické obrázky a filmy): najviac
+//!   [`RIADKOV_POPISU`] riadky malým písmom **vpravo dole** na clone dopočítanej z obrázka (≥ 4,5 : 1), s tým istým
+//!   posunom proti vypáleniu ako hodiny, najviac na polovicu bezpečnej plochy (s hodinami vľavo sa nikdy nekryje);
+//!   kreslí sa len s obrázkom (nová fotka, hodiny raz za minútu), nikdy každý snímok navyše. Rodinný album popis
+//!   nemá (súkromné fotky) – prázdny popis = nič.
+//!
 //! Fotky sú súkromné – obrazovka nič nezapisuje ani nikam neposiela.
 
 use crate::kreslenie::Vzhlad;
 use crate::nastavenia::NastaveniaSetrica;
 use crate::s3::Plagat;
+use crate::s3::detail::skrat;
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::StupnicaTv;
-use orchidea_vzhlad::prvky_tv::rez_hodin;
+use orchidea_vzhlad::prvky_tv::{rez_hodin, rozstup_riadkov};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
@@ -32,6 +39,14 @@ const KROKOV_PRELINANIA: u8 = 10;
 const SIRKA_POZADIA: usize = 48;
 const SIRKA_HLADKEHO: usize = 480;
 
+/// **H191:** najviac riadkov popisu obrázka (návrh H185 §6: miesto alebo názov; autor, licencia a zdroj).
+pub const RIADKOV_POPISU: usize = 2;
+/// **H191:** popis zaberie najviac tento diel šírky bezpečnej plochy (s podložkou) – hodiny vľavo dole ostanú voľné.
+pub const DIEL_SIRKY_POPISU: f32 = 0.5;
+
+/// **H191:** obdĺžnik na obrazovke (x, y, šírka, výška) v bodoch 1920 × 1080.
+pub type Obdlznik = (f32, f32, f32, f32);
+
 /// Fotka albumu pripravená hostiteľom.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FotkaAlbumu {
@@ -39,6 +54,10 @@ pub struct FotkaAlbumu {
     pub obraz: Plagat,
     /// dátum snímania z Exif (rok, mesiac, deň); `None` = neznámy (dátum sa nekreslí)
     pub datum: Option<(u16, u8, u8)>,
+    /// **H191 (krok 1 návrhu H185):** popis obrázka od hostiteľa – najviac [`RIADKOV_POPISU`] riadky vpravo dole
+    /// (tematické obrázky: miesto, autor a licencia; filmy: „Názov (rok)“), dlhší riadok sa skráti výpustkou;
+    /// prázdny = nič (rodinný album – súkromné fotky bez popisu)
+    pub popis: Vec<String>,
 }
 
 /// Udalosť od hostiteľa.
@@ -50,6 +69,13 @@ pub enum UdalostAlbumu {
     Cas { hodina: u8, minuta: u8 },
     /// ďalší snímok prelínania ([`SetricAlbum::potrebny_snimok`])
     Snimok,
+}
+
+/// Hodiny a dátum fotky vľavo dole: obdĺžnik podložky (x, y, šírka, výška) a texty.
+struct RozlozenieHodin {
+    obdlznik: Obdlznik,
+    hodiny: Option<String>,
+    datum: Option<String>,
 }
 
 /// Fotka s pripraveným rozmazaným pozadím.
@@ -145,11 +171,66 @@ impl SetricAlbum {
         if self.nastavenia.hodiny {
             self.kresli_hodiny(&mut k, v, f);
         }
+        // H191: popis len novej fotky (pri prelínaní nie dva popisy cez seba)
+        self.kresli_popis(&mut k);
         k
     }
 
-    /// Hodiny a dátum fotky vľavo dole na clone dopočítanej z fotky (biely text ≥ 4,5 : 1).
-    fn kresli_hodiny(&self, k: &mut Kreslic, v: &Vzhlad, f: &Pripravena) {
+    /// **H191:** obdĺžnik popisu (x, y, šírka, výška – s podložkou) a jeho riadky skrátené na najviac
+    /// [`DIEL_SIRKY_POPISU`] bezpečnej plochy; `None` = popis nie je. Vpravo dole v bezpečnej ploche grafiky
+    /// (text od okraja podložky o jej vnútorný okraj) s posunom proti vypáleniu ako hodiny.
+    pub fn obdlznik_popisu(&self, k: &Kreslic) -> Option<(Obdlznik, Vec<String>)> {
+        let f = self.fotka.as_ref()?;
+        let st = &self.stupnica;
+        let rez = st.popis;
+        let p = st.rozmer(24.0);
+        let najviac = DIEL_SIRKY_POPISU * (W - 2.0 * st.okraj_x()) - 2.0 * p;
+        let riadky: Vec<String> = f
+            .fotka
+            .popis
+            .iter()
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|t| !t.is_empty())
+            .take(RIADKOV_POPISU)
+            .map(|t| skrat(k, &t, najviac, rez))
+            .collect();
+        if riadky.is_empty() {
+            return None;
+        }
+        let w = riadky.iter().map(|t| k.sirka(t, rez)).fold(0.0, f32::max);
+        let h = (HORE - DOLE) * rez.velkost + (riadky.len() - 1) as f32 * rozstup_riadkov(rez);
+        let (dx, dy) = posun(f.poradie);
+        let (bw, bh) = (w + 2.0 * p, h + 2.0 * p);
+        Some(((W - st.okraj_x() - bw + dx, H - st.okraj_y() - bh + dy, bw, bh), riadky))
+    }
+
+    /// **H191:** popis vpravo dole na clone dopočítanej z obrázka (biely text ≥ 4,5 : 1) – malé písmo, žiadna
+    /// animácia; počíta sa len pri kreslení obrázka (nová fotka, hodiny raz za minútu).
+    fn kresli_popis(&self, k: &mut Kreslic) {
+        let Some(((x, y, w, h), riadky)) = self.obdlznik_popisu(k) else { return };
+        let st = &self.stupnica;
+        let (rez, p) = (st.popis, st.rozmer(24.0));
+        let biela = orchidea_vzhlad::tema::TEXT_NA_OBRAZE;
+        let a = k.potrebna_clona(x, y, w, h, biela, 0x000000, 4.5);
+        k.obdlznik_a(x, y, w, h, st.rozmer(16.0), 0x000000, f32::from(a));
+        let mut z = y + p + HORE * rez.velkost;
+        for t in &riadky {
+            k.text(t, x + p, z, rez, biela);
+            z += rozstup_riadkov(rez);
+        }
+    }
+
+    /// **H191:** obdĺžnik hodín a dátumu vľavo dole (s podložkou); `None` = hodiny sú vypnuté alebo nie je čo ukázať.
+    pub fn obdlznik_hodin(&self, k: &Kreslic, v: &Vzhlad) -> Option<Obdlznik> {
+        let f = self.fotka.as_ref()?;
+        if !self.nastavenia.hodiny {
+            return None;
+        }
+        self.rozlozenie_hodin(k, v, f).map(|r| r.obdlznik)
+    }
+
+    /// Rozloženie hodín a dátumu fotky vľavo dole; `None` = nie je čo ukázať (čas ešte nie je a fotka nemá dátum).
+    fn rozlozenie_hodin(&self, k: &Kreslic, v: &Vzhlad, f: &Pripravena) -> Option<RozlozenieHodin> {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let rez = rez_hodin(st, 1.4);
@@ -160,7 +241,7 @@ impl SetricAlbum {
             orchidea_lokalizacia::datum_cislami(i32::from(rok), mesiac, den, v.jazyk)
         });
         if hodiny.is_none() && datum.is_none() {
-            return;
+            return None;
         }
         let mut w: f32 = 0.0;
         let mut h = 0.0;
@@ -174,9 +255,22 @@ impl SetricAlbum {
         }
         let p = r(24.0);
         let (x, y) = (st.okraj_x() + dx, H - st.okraj_y() - h - 2.0 * p + dy);
+        Some(RozlozenieHodin { obdlznik: (x, y, w + 2.0 * p, h + 2.0 * p), hodiny, datum })
+    }
+
+    /// Hodiny a dátum fotky vľavo dole na clone dopočítanej z fotky (biely text ≥ 4,5 : 1).
+    fn kresli_hodiny(&self, k: &mut Kreslic, v: &Vzhlad, f: &Pripravena) {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let rez = rez_hodin(st, 1.4);
+        let Some(RozlozenieHodin { obdlznik: (x, y, w, h), hodiny, datum }) = self.rozlozenie_hodin(k, v, f)
+        else {
+            return;
+        };
+        let p = r(24.0);
         let biela = orchidea_vzhlad::tema::TEXT_NA_OBRAZE;
-        let a = k.potrebna_clona(x, y, w + 2.0 * p, h + 2.0 * p, biela, 0x000000, 4.5);
-        k.obdlznik_a(x, y, w + 2.0 * p, h + 2.0 * p, r(16.0), 0x000000, f32::from(a));
+        let a = k.potrebna_clona(x, y, w, h, biela, 0x000000, 4.5);
+        k.obdlznik_a(x, y, w, h, r(16.0), 0x000000, f32::from(a));
         let mut z = y + p;
         if let Some(t) = &hodiny {
             z += HORE * rez.velkost;

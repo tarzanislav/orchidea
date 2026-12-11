@@ -126,21 +126,94 @@ pub enum DruhSetrica {
     Album,
     /// **H173 (vlastník 9. 12., bod 44):** čierna obrazovka – nič sa nekreslí, obraz zhasne po „Zapnúť po“
     Cierna,
+    /// **H216 (vlastník 9. 12., bod 41b):** pozadia filmov zo servera médií na celú obrazovku – len tie, ktoré
+    /// krabička už má v pamäti plagátov (počas šetriča žiadna sieť), s popisom „Názov (rok)“
+    FilmyS3,
+    /// **H216 (bod 41d):** striedanie šetričov zo sady [`NastaveniaSetrica::striedat`] – album len ak sú fotky
+    Striedat,
 }
 
 impl DruhSetrica {
-    /// H173: druhy v poradí výberu na obrazovke.
-    pub const VSETKY: [DruhSetrica; 3] =
-        [DruhSetrica::NocnaOrchidea, DruhSetrica::Album, DruhSetrica::Cierna];
+    /// H173: druhy v poradí výberu na obrazovke (H216: aj Filmy a Striedať – Čierna obrazovka ostáva posledná).
+    pub const VSETKY: [DruhSetrica; 5] = [
+        DruhSetrica::NocnaOrchidea,
+        DruhSetrica::Album,
+        DruhSetrica::FilmyS3,
+        DruhSetrica::Striedat,
+        DruhSetrica::Cierna,
+    ];
+
+    /// **H216:** druhy, ktoré sa dajú striedať (v poradí striedania) – Čierna obrazovka nie (nemá zmysel ju
+    /// striedať), Striedať samo nie.
+    pub const STRIEDATELNE: [DruhSetrica; 3] =
+        [DruhSetrica::NocnaOrchidea, DruhSetrica::Album, DruhSetrica::FilmyS3];
 
     fn kluc(self) -> &'static str {
         match self {
             DruhSetrica::NocnaOrchidea => "nastavenia.setric.nocna",
             DruhSetrica::Album => "nastavenia.setric.album",
             DruhSetrica::Cierna => "nastavenia.setric.cierna",
+            DruhSetrica::FilmyS3 => "nastavenia.setric.filmy",
+            DruhSetrica::Striedat => "nastavenia.setric.striedat",
+        }
+    }
+
+    /// H216: krátke meno v hodnote riadku „Striedajú sa“ (Orchidea · Album · Filmy).
+    fn kluc_kratky(self) -> &'static str {
+        match self {
+            DruhSetrica::Album => "nastavenia.setric.kratko.album",
+            DruhSetrica::FilmyS3 => "nastavenia.setric.kratko.filmy",
+            _ => "nastavenia.setric.kratko.nocna",
+        }
+    }
+
+    /// H216: bit druhu v [`SadaSetricov`] (len [`DruhSetrica::STRIEDATELNE`]).
+    fn bit(self) -> u8 {
+        match self {
+            DruhSetrica::NocnaOrchidea => 1,
+            DruhSetrica::Album => 2,
+            DruhSetrica::FilmyS3 => 4,
+            DruhSetrica::Striedat | DruhSetrica::Cierna => 0,
         }
     }
 }
+
+/// **H216 (vlastník 9. 12., bod 41d – „voľba, ktoré šetriče sa zaradia“):** sada šetričov, ktoré sa striedajú
+/// (bity [`DruhSetrica::STRIEDATELNE`]); na obrazovke jedna z [`SETRIC_STRIEDAT`] (aspoň dva druhy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SadaSetricov(pub u8);
+
+impl SadaSetricov {
+    /// Všetky striedateľné druhy (predvolené).
+    pub const VSETKY: SadaSetricov = SadaSetricov(7);
+
+    /// Sada z druhov (iné ako striedateľné sa nezaradia).
+    pub fn z_druhov(d: &[DruhSetrica]) -> SadaSetricov {
+        SadaSetricov(d.iter().fold(0, |a, d| a | d.bit()))
+    }
+
+    pub fn obsahuje(self, d: DruhSetrica) -> bool {
+        d.bit() != 0 && self.0 & d.bit() != 0
+    }
+
+    /// Druhy sady v poradí striedania.
+    pub fn druhy(self) -> Vec<DruhSetrica> {
+        DruhSetrica::STRIEDATELNE.into_iter().filter(|d| self.obsahuje(*d)).collect()
+    }
+}
+
+impl Default for SadaSetricov {
+    fn default() -> Self {
+        SadaSetricov::VSETKY
+    }
+}
+
+/// **H216:** voľby riadku „Striedajú sa“ – každá dvojica a všetky tri (jeden druh = nie striedanie).
+pub const SETRIC_STRIEDAT: [SadaSetricov; 4] =
+    [SadaSetricov(7), SadaSetricov(3), SadaSetricov(5), SadaSetricov(6)];
+
+/// **H216:** najviac riadkov skupiny Šetrič pri hocijakom druhu (návrh H185 §4.4 – nikdy viac ako pred H191: 6).
+pub const NAJVIAC_RIADKOV_SETRICA: usize = 6;
 
 /// Nastavenia šetriča obrazovky (A uloží na kartu, `/api/nastavenia` a Setup; vlastník 7. 12.).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,12 +221,15 @@ pub struct NastaveniaSetrica {
     pub druh: DruhSetrica,
     /// po koľkých minútach nečinnosti
     pub po_min: u16,
-    /// fotka albumu každých … sekúnd
-    pub interval_s: u16,
+    /// fotka albumu (H216: aj pozadie filmu, druh pri striedaní) každých … sekúnd; H216 aj 2 h – 1 týždeň
+    /// ([`SETRIC_INTERVAL_S`] – vlastník 9. 12., bod 41c)
+    pub interval_s: u32,
     /// krátke prelínanie fotiek (predvolene vypnuté – chladný systém)
     pub prelinanie: bool,
     /// hodiny a dátum fotky na albume
     pub hodiny: bool,
+    /// **H216:** šetriče, ktoré sa striedajú (druh [`DruhSetrica::Striedat`])
+    pub striedat: SadaSetricov,
 }
 
 impl Default for NastaveniaSetrica {
@@ -164,13 +240,80 @@ impl Default for NastaveniaSetrica {
             interval_s: 30,
             prelinanie: false,
             hodiny: true,
+            striedat: SadaSetricov::VSETKY,
         }
     }
 }
 
 /// Voľby „Zapnúť po“ (min) a „Fotka každých“ (s). H173: aj 1 a 3 min (vlastník 9. 12. – šetrič sa dá vyskúšať).
 pub const SETRIC_PO_MIN: [u16; 7] = [1, 3, 5, 10, 15, 30, 60];
-pub const SETRIC_INTERVAL_S: [u16; 5] = [10, 30, 60, 300, 900];
+/// H216 (vlastník 9. 12., bod 41c): aj 2 h, 6 h, 12 h, 1 deň a 1 týždeň – pri nich je obrázok (a pri striedaní aj
+/// šetrič) určený časom (to isté obdobie = ten istý), mení sa na hranici obdobia.
+/// Posledná voľba „Automaticky podľa obdobia“ ([`SETRIC_INTERVAL_OBDOBIE`], vlastník 10. 12.): obrázok sa mení
+/// v tej istej chvíli ako vzhľad (Zimná, Vianočná, Jarná … orchidea – kalendár `lokalizacia::kalendar`, H201).
+pub const SETRIC_INTERVAL_S: [u32; 11] =
+    [10, 30, 60, 300, 900, 7_200, 21_600, 43_200, 86_400, 604_800, SETRIC_INTERVAL_OBDOBIE];
+/// **H216:** „Automaticky podľa obdobia“ – zmena spolu so vzhľadom (na karte a v API kód `obdobie`).
+pub const SETRIC_INTERVAL_OBDOBIE: u32 = u32::MAX;
+/// H216: od tohto intervalu je obrázok určený obdobím (nie poradím od začiatku šetriča).
+pub const SETRIC_DLHY_INTERVAL_S: u32 = 7_200;
+
+/// **H191 (krok 1 návrhu H185 §4.4):** voľby riadku **„Na obrázku“** – (hodiny, prelínanie) v poradí výberu:
+/// Hodiny · Hodiny a prelínanie · Bez hodín · Bez hodín, s prelínaním. Jeden riadok namiesto dvoch (Prelínanie,
+/// Hodiny) – pri ďalších druhoch šetriča sa skupina nepredĺži. Ukladá sa ďalej do `prelinanie` a `hodiny`
+/// (kľúče `setric_prelinanie`, `setric_hodiny` na karte, v API a v Zapisovači ostávajú – staršia aj novšia
+/// verzia si rozumejú bez prevodu).
+pub const SETRIC_NA_OBRAZKU: [(bool, bool); 4] = [(true, false), (true, true), (false, false), (false, true)];
+
+/// **H191:** text voľby „Na obrázku“ pre (hodiny, prelínanie).
+fn kluc_na_obrazku(hodiny: bool, prelinanie: bool) -> &'static str {
+    match (hodiny, prelinanie) {
+        (true, false) => "nastavenia.setric.na_obrazku.hodiny",
+        (true, true) => "nastavenia.setric.na_obrazku.hodiny_prelinanie",
+        (false, false) => "nastavenia.setric.na_obrazku.bez_hodin",
+        (false, true) => "nastavenia.setric.na_obrazku.bez_hodin_prelinanie",
+    }
+}
+
+/// **H216:** text voľby „Obrázok každých“ – sekundy, minúty, hodiny, 1 deň, 1 týždeň.
+pub fn text_intervalu(j: Jazyk, sek: u32) -> String {
+    let n = |k: &str, x: u32| texty::text_s(j, k, &[("n", &x.to_string())]);
+    match sek {
+        SETRIC_INTERVAL_OBDOBIE => texty::text(j, "nastavenia.setric.obdobie").to_string(),
+        604_800 => texty::text(j, "nastavenia.setric.tyzden").to_string(),
+        86_400 => texty::text(j, "nastavenia.setric.den").to_string(),
+        s if s >= 3600 => n("nastavenia.setric.h", s / 3600),
+        s if s >= 60 => n("nastavenia.setric.min", s / 60),
+        s => n("nastavenia.setric.s", s),
+    }
+}
+
+/// **H216:** text sady šetričov („Orchidea · Album · Filmy“).
+pub fn text_sady(j: Jazyk, s: SadaSetricov) -> String {
+    s.druhy().iter().map(|d| texty::text(j, d.kluc_kratky())).collect::<Vec<_>>().join(" · ")
+}
+
+impl RiadokSystemu {
+    /// **H216:** riadok skupiny Šetrič (skúška: najviac [`NAJVIAC_RIADKOV_SETRICA`] pri každom druhu).
+    pub fn je_setric(self) -> bool {
+        matches!(
+            self,
+            RiadokSystemu::SetricDruh
+                | RiadokSystemu::SetricPo
+                | RiadokSystemu::SetricInterval
+                | RiadokSystemu::SetricNaObrazku
+                | RiadokSystemu::SetricUkazka
+                | RiadokSystemu::SetricStriedat
+        )
+    }
+}
+
+impl NastaveniaSetrica {
+    /// **H191:** poradie voľby „Na obrázku“ ([`SETRIC_NA_OBRAZKU`]) pre uložené hodiny a prelínanie.
+    pub fn na_obrazku(&self) -> usize {
+        SETRIC_NA_OBRAZKU.iter().position(|&v| v == (self.hodiny, self.prelinanie)).unwrap_or(0)
+    }
+}
 
 /// Údaje nastavení od hostiteľa.
 #[derive(Debug, Clone, PartialEq)]
@@ -328,14 +471,16 @@ pub enum RiadokSystemu {
     VzhladObdobia,
     /// **H208:** „Prispôsobiť okraje TV“ – kalibrácia orezania obrazu (v skupine Obraz)
     OkrajeTv,
-    /// šetrič obrazovky: druh, po koľkých minútach, interval fotiek, prelínanie, hodiny
+    /// šetrič obrazovky: druh, po koľkých minútach, interval fotiek; H191: hodiny a prelínanie v jednom riadku
+    /// „Na obrázku“ ([`SETRIC_NA_OBRAZKU`])
     SetricDruh,
     SetricPo,
     SetricInterval,
-    SetricPrelinanie,
-    SetricHodiny,
+    SetricNaObrazku,
     /// H173: „Vyskúšať šetrič“ – úkon (šetrič hneď)
     SetricUkazka,
+    /// **H216:** šetriče, ktoré sa striedajú ([`SETRIC_STRIEDAT`]) – len pri druhu Striedať
+    SetricStriedat,
 }
 
 impl RiadokSystemu {
@@ -364,9 +509,9 @@ impl RiadokSystemu {
             RiadokSystemu::SetricDruh => "nastavenia.setric.druh",
             RiadokSystemu::SetricPo => "nastavenia.setric.po",
             RiadokSystemu::SetricInterval => "nastavenia.setric.interval",
-            RiadokSystemu::SetricPrelinanie => "nastavenia.setric.prelinanie",
-            RiadokSystemu::SetricHodiny => "nastavenia.setric.hodiny",
+            RiadokSystemu::SetricNaObrazku => "nastavenia.setric.na_obrazku",
             RiadokSystemu::SetricUkazka => "nastavenia.setric.ukazka",
+            RiadokSystemu::SetricStriedat => "nastavenia.setric.striedaju_sa",
         }
     }
 }
@@ -566,18 +711,30 @@ impl NastaveniaSystemu {
             p.push(Prvok::Nadpis("nastavenia.skupina.zvuk"));
             p.push(Prvok::Riadok(R::VystupZvuku));
         }
-        // šetrič obrazovky (vlastník 7. 12. – rodinný album): pri albume aj interval, prelínanie a hodiny
+        // šetrič obrazovky (vlastník 7. 12. – rodinný album): pri albume aj interval a H191 „Na obrázku“ (hodiny
+        // a prelínanie v jednom riadku – návrh H185 §4.4)
         p.push(Prvok::Nadpis("nastavenia.skupina.setric"));
         p.push(Prvok::Riadok(R::SetricDruh));
         p.push(Prvok::Riadok(R::SetricPo));
-        if u.setric.druh == DruhSetrica::Album {
-            p.extend([
+        // H216: Filmy – interval a Na obrázku (+ poznámka, odkiaľ sú pozadia); Striedať – aj sada šetričov
+        match u.setric.druh {
+            DruhSetrica::Album => p.extend([
                 Prvok::Riadok(R::SetricInterval),
-                Prvok::Riadok(R::SetricPrelinanie),
-                Prvok::Riadok(R::SetricHodiny),
+                Prvok::Riadok(R::SetricNaObrazku),
                 // H164 (A, kontrola šetriča): kam dať fotky – bez nich sa ukáže Nočná orchidea
                 Prvok::Poznamka("nastavenia.setric.album.poznamka"),
-            ]);
+            ]),
+            DruhSetrica::FilmyS3 => p.extend([
+                Prvok::Riadok(R::SetricInterval),
+                Prvok::Riadok(R::SetricNaObrazku),
+                Prvok::Poznamka("nastavenia.setric.filmy.poznamka"),
+            ]),
+            DruhSetrica::Striedat => p.extend([
+                Prvok::Riadok(R::SetricStriedat),
+                Prvok::Riadok(R::SetricInterval),
+                Prvok::Riadok(R::SetricNaObrazku),
+            ]),
+            DruhSetrica::NocnaOrchidea | DruhSetrica::Cierna => {}
         }
         // H173: šetrič hneď – bez čakania na „Zapnúť po“
         p.push(Prvok::Riadok(R::SetricUkazka));
@@ -909,28 +1066,20 @@ impl NastaveniaSystemu {
                     .unwrap_or(0),
             ),
             RiadokSystemu::SetricInterval => (
-                SETRIC_INTERVAL_S
-                    .iter()
-                    .map(|&sek| {
-                        if sek < 60 {
-                            texty::text_s(j, "nastavenia.setric.s", &[("n", &sek.to_string())])
-                        } else {
-                            texty::text_s(j, "nastavenia.setric.min", &[("n", &(sek / 60).to_string())])
-                        }
-                    })
-                    .collect(),
+                SETRIC_INTERVAL_S.iter().map(|&sek| text_intervalu(j, sek)).collect(),
                 SETRIC_INTERVAL_S.iter().position(|&x| x == u.setric.interval_s).unwrap_or(1),
             ),
-            RiadokSystemu::SetricPrelinanie | RiadokSystemu::SetricHodiny => {
-                let zap =
-                    if r == RiadokSystemu::SetricPrelinanie { u.setric.prelinanie } else { u.setric.hodiny };
-                (
-                    ["nastavenia.setric.zapnute", "nastavenia.setric.vypnute"]
-                        .map(|k| texty::text(j, k).to_string())
-                        .to_vec(),
-                    usize::from(!zap),
-                )
-            }
+            RiadokSystemu::SetricStriedat => (
+                SETRIC_STRIEDAT.iter().map(|&s| text_sady(j, s)).collect(),
+                SETRIC_STRIEDAT.iter().position(|&s| s == u.setric.striedat).unwrap_or(0),
+            ),
+            RiadokSystemu::SetricNaObrazku => (
+                SETRIC_NA_OBRAZKU
+                    .iter()
+                    .map(|&(h, p)| texty::text(j, kluc_na_obrazku(h, p)).to_string())
+                    .collect(),
+                u.setric.na_obrazku(),
+            ),
             // H68: úkony (nie voľby) – žiadna vybraná (`usize::MAX`), Odobrať len pri zadanom
             RiadokSystemu::ApiTmdb | RiadokSystemu::ApiSledovanie => {
                 let zadany = if r == RiadokSystemu::ApiTmdb { &u.api_tmdb } else { &u.api_sledovanie };
@@ -1187,8 +1336,8 @@ impl NastaveniaSystemu {
             RiadokSystemu::SetricDruh
             | RiadokSystemu::SetricPo
             | RiadokSystemu::SetricInterval
-            | RiadokSystemu::SetricPrelinanie
-            | RiadokSystemu::SetricHodiny => {
+            | RiadokSystemu::SetricNaObrazku
+            | RiadokSystemu::SetricStriedat => {
                 let n = &mut u.setric;
                 match r {
                     RiadokSystemu::SetricDruh => {
@@ -1198,11 +1347,13 @@ impl NastaveniaSystemu {
                     RiadokSystemu::SetricInterval => {
                         n.interval_s = SETRIC_INTERVAL_S[i.min(SETRIC_INTERVAL_S.len() - 1)]
                     }
-                    RiadokSystemu::SetricPrelinanie => n.prelinanie = i == 0,
-                    _ => n.hodiny = i == 0,
+                    RiadokSystemu::SetricStriedat => {
+                        n.striedat = SETRIC_STRIEDAT[i.min(SETRIC_STRIEDAT.len() - 1)]
+                    }
+                    _ => (n.hodiny, n.prelinanie) = SETRIC_NA_OBRAZKU[i.min(SETRIC_NA_OBRAZKU.len() - 1)],
                 }
                 let nove = *n;
-                // pri albume pribudnú riadky (interval, prelínanie, hodiny)
+                // pri albume pribudnú riadky (interval, Na obrázku)
                 if r == RiadokSystemu::SetricDruh {
                     self.zostav(Some(r));
                 }

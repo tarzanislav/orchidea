@@ -64,7 +64,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         api_tmdb: plne.then(|| "…cdef".to_string()),
         api_sledovanie: None,
         meno_sledovania: plne.then(|| "Moja služba sledovania z karty s dlhým menom".to_string()),
-        // šetrič – rodinný album: pri plných údajoch všetky riadky (interval, prelínanie, hodiny)
+        // šetrič – rodinný album: pri plných údajoch všetky riadky (interval, H191 „Na obrázku“ – hodiny
+        // a prelínanie)
         setric: if plne {
             orchidea_tv::nastavenia::NastaveniaSetrica {
                 druh: orchidea_tv::nastavenia::DruhSetrica::Album,
@@ -178,8 +179,8 @@ fn pohyb_vyber_a_prikazy() {
             R::SetricDruh,
             R::SetricPo,
             R::SetricInterval,
-            R::SetricPrelinanie,
-            R::SetricHodiny,
+            // H191: hodiny a prelínanie v jednom riadku
+            R::SetricNaObrazku,
             // H173: „Vyskúšať šetrič“
             R::SetricUkazka,
             R::Pripojenie,
@@ -255,7 +256,7 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Dole);
     let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
     assert_eq!(s.druh, DruhSetrica::Album);
-    assert!(n.riadky().contains(&R::SetricHodiny));
+    assert!(n.riadky().contains(&R::SetricNaObrazku));
     k(&mut n, Kluc::Dole);
     k(&mut n, Kluc::Ok);
     // H173: voľby „Zapnúť po“ 1, 3, 5, 10 … – 10 min je štvrtá
@@ -263,11 +264,13 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Dole);
     let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
     assert_eq!((s.po_min, s.druh), (15, DruhSetrica::Album));
-    na(&mut n, R::SetricPrelinanie);
+    // H191: „Na obrázku“ – Hodiny a prelínanie (uložené) → Hodiny (prelínanie vypnúť)
+    na(&mut n, R::SetricNaObrazku);
     k(&mut n, Kluc::Ok);
-    k(&mut n, Kluc::Dole);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricNaObrazku, 1));
+    k(&mut n, Kluc::Hore);
     let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
-    assert!(!s.prelinanie && s.hodiny);
+    assert!(!s.prelinanie && s.hodiny && s.po_min == 15);
     // odkazy na zdroje (server médií – F 7456956623)
     na(&mut n, R::ServerMedii);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ServerMedii));
@@ -552,7 +555,7 @@ fn h164_poznamka_albumu_kam_dat_fotky() {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
         for j in Jazyk::VSETKY {
             let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, ..udaje(true) });
-            na(&mut n, RiadokSystemu::SetricHodiny);
+            na(&mut n, RiadokSystemu::SetricNaObrazku);
             let t = texty(&n, j);
             assert!(t.contains("ORCHIDEA/ALBUM"), "{vp:?} {j:?}: poznámka albumu chýba: {t}");
             assert!(t.contains(koniec(j)), "{vp:?} {j:?}: poznámka albumu nie je celá: {t}");
@@ -571,45 +574,133 @@ fn h164_poznamka_albumu_kam_dat_fotky() {
 /// posunu – pri každom druhu šetriča (aj album s ďalšími riadkami), s voľbou ostrosti 4K aj bez nej. Skúška berie
 /// všetky riadky obrazovky, nie zoznam z dnešného dňa (pribudnú ďalšie voľby – musia sa zmestiť alebo zmeniť
 /// rozloženie).
+///
+/// **H191 (krok 1 návrhu H185 §4.4):** pre **každý druh šetriča** ([`DruhSetrica::VSETKY`] – pribudnú ďalšie) a každý
+/// jazyk (poznámka albumu sa zalomí inak); skupina Šetrič má najviac 5 riadkov (album: Šetrič, Zapnúť po, Fotka
+/// každých, Na obrázku, Vyskúšať + poznámka; ostatné 3) – nikdy viac ako pred H191 (6 + poznámka).
 #[test]
 fn h174_vsetky_riadky_nad_spodkom_na_02() {
-    use orchidea_tv::nastavenia::DruhSetrica;
+    use RiadokSystemu as R;
+    use orchidea_tv::nastavenia::{DruhSetrica, NAJVIAC_RIADKOV_SETRICA};
     let mut zle = Vec::new();
     // H208: televízor bez orezania (02) aj s orezaním podľa EDID „vždy“ (bezpečná plocha ako do H208)
     for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0)] {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne)).s_okrajmi(okraje);
-        for druh in [DruhSetrica::NocnaOrchidea, DruhSetrica::Album] {
-            for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
-                let mut u = udaje(true);
-                u.setric.druh = druh;
-                u.ostrost_4k = ostrost;
-                let mut n = NastaveniaSystemu::nove(st, u);
-                let mut najnizsi: f32 = 0.0;
-                for r in n.riadky() {
-                    let o = n.obdlznik_riadku(r).unwrap();
-                    najnizsi = najnizsi.max(o.y + o.h);
-                    if o.y + o.h > 1080.0 - st.okraj_y() + 0.01 {
-                        zle.push(format!(
-                            "okraje {} {druh:?} ostrosť {ostrost:?}: {r:?} {o:?}",
-                            okraje.kod()
-                        ));
+        for druh in DruhSetrica::VSETKY {
+            for jazyk in Jazyk::VSETKY {
+                for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
+                    let mut u = UdajeSystemu { jazyk, ..udaje(true) };
+                    u.setric.druh = druh;
+                    u.ostrost_4k = ostrost;
+                    let mut n = NastaveniaSystemu::nove(st, u);
+                    let mut najnizsi: f32 = 0.0;
+                    for r in n.riadky() {
+                        let o = n.obdlznik_riadku(r).unwrap();
+                        najnizsi = najnizsi.max(o.y + o.h);
+                        if o.y + o.h > 1080.0 - st.okraj_y() + 0.01 {
+                            zle.push(format!(
+                                "okraje {} {druh:?} {jazyk:?} ostrosť {ostrost:?}: {r:?} {o:?}",
+                                okraje.kod()
+                            ));
+                        }
                     }
+                    let setric = n.riadky().into_iter().filter(|r| r.je_setric()).count();
+                    if setric > NAJVIAC_RIADKOV_SETRICA {
+                        zle.push(format!("{druh:?}: skupina Šetrič má {setric} riadkov"));
+                    }
+                    // ani prechod na posledný riadok (Koniec) obrazovku neposunie
+                    let prvy = n.obdlznik_riadku(R::Jazyk);
+                    k(&mut n, Kluc::Koniec);
+                    if n.obdlznik_riadku(R::Jazyk) != prvy {
+                        zle.push(format!("{druh:?} {jazyk:?} ostrosť {ostrost:?}: Koniec posunie obrazovku"));
+                    }
+                    eprintln!(
+                        "H174/H216 okraje {} {druh:?} {jazyk:?} ostrosť {ostrost:?}: najnižší riadok končí na \
+                     {najnizsi:.1} (spodok {})",
+                        okraje.kod(),
+                        1080.0 - st.okraj_y()
+                    );
                 }
-                // ani prechod na posledný riadok (Koniec) obrazovku neposunie
-                let jazyk = n.obdlznik_riadku(RiadokSystemu::Jazyk);
-                k(&mut n, Kluc::Koniec);
-                if n.obdlznik_riadku(RiadokSystemu::Jazyk) != jazyk {
-                    zle.push(format!("{druh:?} ostrosť {ostrost:?}: Koniec posunie obrazovku"));
-                }
-                eprintln!(
-                    "H174 okraje {} {druh:?} ostrosť {ostrost:?}: najnižší riadok končí na {najnizsi:.1} (spodok {})",
-                    okraje.kod(),
-                    1080.0 - st.okraj_y()
-                );
             }
         }
     }
     assert!(zle.is_empty(), "riadky pod spodkom plochy na 02:\n{}", zle.join("\n"));
+}
+
+/// **H191 (krok 1 návrhu H185 §4.4):** riadok **„Na obrázku“** namiesto dvoch (Prelínanie, Hodiny) – spätne
+/// kompatibilne: každá uložená dvojica (hodiny, prelínanie) – aj zo staršej verzie, z telefónu, PC či súboru na karte
+/// (kľúče `setric_hodiny`, `setric_prelinanie` ostávajú) – sa ukáže ako jedna zo štyroch volieb a každá voľba
+/// vráti hostiteľovi obe hodnoty (ostatné voľby šetriča sa nezmenia). Riadok je len pri albume.
+#[test]
+fn h191_na_obrazku_jeden_riadok_spatne_kompatibilne() {
+    use RiadokSystemu as R;
+    use orchidea_tv::nastavenia::{DruhSetrica, NastaveniaSetrica, SETRIC_NA_OBRAZKU};
+    let texty = [
+        (Jazyk::Sk, ["Hodiny", "Hodiny a prelínanie", "Bez hodín", "Bez hodín, s prelínaním"]),
+        (Jazyk::Cs, ["Hodiny", "Hodiny a prolínání", "Bez hodin", "Bez hodin, s prolínáním"]),
+        (Jazyk::En, ["Clock", "Clock and crossfade", "No clock", "No clock, with crossfade"]),
+    ];
+    assert_eq!(SETRIC_NA_OBRAZKU, [(true, false), (true, true), (false, false), (false, true)]);
+    for (jazyk, volby) in texty {
+        for (i, &(hodiny, prelinanie)) in SETRIC_NA_OBRAZKU.iter().enumerate() {
+            let ulozene = NastaveniaSetrica {
+                druh: DruhSetrica::Album,
+                po_min: 3,
+                interval_s: 300,
+                hodiny,
+                prelinanie,
+                ..NastaveniaSetrica::default()
+            };
+            assert_eq!(ulozene.na_obrazku(), i);
+            let mut n = NastaveniaSystemu::nove(
+                StupnicaTv::REFERENCNA,
+                UdajeSystemu { jazyk, setric: ulozene, ..udaje(true) },
+            );
+            na(&mut n, R::SetricNaObrazku);
+            k(&mut n, Kluc::Ok);
+            assert_eq!(
+                n.okno(),
+                OknoSystemu::Vyber(R::SetricNaObrazku, i),
+                "{jazyk:?} {hodiny} {prelinanie}"
+            );
+            let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk };
+            merat_kontrast(true);
+            let mut kr = n.kresli(&v, 1.0);
+            merat_kontrast(false);
+            let na_obrazovke: Vec<String> =
+                kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+            for t in volby {
+                assert!(na_obrazovke.iter().any(|x| x == t), "{jazyk:?}: voľba „{t}“ chýba vo výbere");
+            }
+            // každá voľba → obe hodnoty, ostatné ostanú
+            for (j, &cakane) in SETRIC_NA_OBRAZKU.iter().enumerate() {
+                let mut m = NastaveniaSystemu::nove(
+                    StupnicaTv::REFERENCNA,
+                    UdajeSystemu { jazyk, setric: ulozene, ..udaje(true) },
+                );
+                na(&mut m, R::SetricNaObrazku);
+                k(&mut m, Kluc::Ok);
+                for _ in 0..i {
+                    k(&mut m, Kluc::Hore);
+                }
+                for _ in 0..j {
+                    k(&mut m, Kluc::Dole);
+                }
+                let Some(PrikazSystemu::Setric(s)) = k(&mut m, Kluc::Ok) else {
+                    panic!("šetrič {i} → {j}")
+                };
+                assert_eq!((s.hodiny, s.prelinanie), cakane, "{i} → {j}");
+                assert_eq!(s, NastaveniaSetrica { hodiny: cakane.0, prelinanie: cakane.1, ..ulozene });
+            }
+        }
+    }
+    // Nočná orchidea a Čierna obrazovka – riadok nie je (nič z neho neplatí)
+    for druh in [DruhSetrica::NocnaOrchidea, DruhSetrica::Cierna] {
+        let mut u = udaje(true);
+        u.setric.druh = druh;
+        let n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u);
+        assert!(!n.riadky().contains(&R::SetricNaObrazku), "{druh:?}");
+    }
 }
 
 #[test]
@@ -747,14 +838,18 @@ fn h173_cierna_obrazovka_zapnut_po_a_vyskusat() {
     na(&mut n, R::SetricDruh);
     k(&mut n, Kluc::Ok);
     assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricDruh, 0));
-    k(&mut n, Kluc::Dole);
-    k(&mut n, Kluc::Dole);
+    // H216: Čierna obrazovka ostáva posledná (pred ňou Filmy a Striedať)
+    let cierna = DruhSetrica::VSETKY.iter().position(|d| *d == DruhSetrica::Cierna).unwrap();
+    assert_eq!(cierna, DruhSetrica::VSETKY.len() - 1);
+    for _ in 0..cierna {
+        k(&mut n, Kluc::Dole);
+    }
     let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
     assert_eq!(s.druh, DruhSetrica::Cierna);
     assert!(!n.riadky().contains(&R::SetricInterval) && n.zameranie() == Some(R::SetricDruh));
     // znova otvorený výber ukazuje Čiernu obrazovku ako vybranú
     k(&mut n, Kluc::Ok);
-    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricDruh, 2));
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricDruh, cierna));
     k(&mut n, Kluc::Spat);
     // „Zapnúť po“ 1 min
     k(&mut n, Kluc::Dole);
@@ -824,5 +919,118 @@ fn h208_kalibracia_okrajov_klavesy() {
         assert_eq!(k(&mut n, Kluc::Ok), None);
         assert_eq!(k(&mut n, kl), Some(PrikazSystemu::OkrajeTv(None)), "{kl:?}");
         assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    }
+}
+
+/// **H216 (vlastník 9. 12., bod 41b–d; 10. 12.):** nové druhy šetriča – **Filmy zo servera médií** (Obrázok každých,
+/// Na obrázku a poznámka, odkiaľ sú pozadia) a **Striedať šetriče** (riadok „Striedajú sa“ – každá dvojica alebo všetky
+/// tri: Orchidea, Album, Filmy); „Obrázok každých“ aj **2 h, 6 h, 12 h, 1 deň, 1 týždeň** – každá voľba vráti
+/// hostiteľovi presne svoju hodnotu (ostatné voľby šetriča ostanú); skupina nikdy nad
+/// [`orchidea_tv::nastavenia::NAJVIAC_RIADKOV_SETRICA`] riadkov (rozloženie na 02 – `h174_vsetky_riadky_nad_spodkom_na_02`).
+#[test]
+fn h216_filmy_striedanie_a_dlhe_intervaly() {
+    use RiadokSystemu as R;
+    use orchidea_tv::nastavenia::{
+        DruhSetrica, NastaveniaSetrica, SETRIC_INTERVAL_S, SETRIC_STRIEDAT, SadaSetricov, text_intervalu,
+        text_sady,
+    };
+    // riadky podľa druhu
+    let riadky = |druh| {
+        let mut u = udaje(true);
+        u.setric.druh = druh;
+        NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u)
+            .riadky()
+            .into_iter()
+            .filter(|r| r.je_setric())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        riadky(DruhSetrica::FilmyS3),
+        [R::SetricDruh, R::SetricPo, R::SetricInterval, R::SetricNaObrazku, R::SetricUkazka]
+    );
+    assert_eq!(
+        riadky(DruhSetrica::Striedat),
+        [
+            R::SetricDruh,
+            R::SetricPo,
+            R::SetricStriedat,
+            R::SetricInterval,
+            R::SetricNaObrazku,
+            R::SetricUkazka
+        ]
+    );
+    for d in [DruhSetrica::NocnaOrchidea, DruhSetrica::Cierna] {
+        assert_eq!(riadky(d), [R::SetricDruh, R::SetricPo, R::SetricUkazka], "{d:?}");
+    }
+    // texty intervalov a sád v troch jazykoch
+    let sk: Vec<String> = SETRIC_INTERVAL_S.iter().map(|&s| text_intervalu(Jazyk::Sk, s)).collect();
+    assert_eq!(
+        sk,
+        [
+            "10 s",
+            "30 s",
+            "1 min",
+            "5 min",
+            "15 min",
+            "2 h",
+            "6 h",
+            "12 h",
+            "1 deň",
+            "1 týždeň",
+            "Automaticky podľa obdobia"
+        ]
+    );
+    assert_eq!(text_intervalu(Jazyk::Cs, 604_800), "1 týden");
+    assert_eq!(text_intervalu(Jazyk::En, 86_400), "1 day");
+    assert_eq!(text_sady(Jazyk::Sk, SadaSetricov::VSETKY), "Orchidea · Album · Filmy");
+    assert_eq!(text_sady(Jazyk::Cs, SadaSetricov(5)), "Orchidej · Filmy");
+    assert_eq!(text_sady(Jazyk::En, SadaSetricov(6)), "Album · Films");
+    assert!(SETRIC_STRIEDAT.iter().all(|s| s.druhy().len() >= 2), "striedanie = aspoň dva druhy");
+    assert_eq!(SadaSetricov::default(), SadaSetricov::VSETKY);
+    assert!(
+        !SadaSetricov::VSETKY.obsahuje(DruhSetrica::Cierna)
+            && !SadaSetricov::VSETKY.obsahuje(DruhSetrica::Striedat)
+    );
+    // výber: každý interval a každá sada → presne tá hodnota, ostatné voľby ostanú
+    let ulozene = NastaveniaSetrica { druh: DruhSetrica::Striedat, ..NastaveniaSetrica::default() };
+    for (riadok, pocet) in
+        [(R::SetricInterval, SETRIC_INTERVAL_S.len()), (R::SetricStriedat, SETRIC_STRIEDAT.len())]
+    {
+        for j in 0..pocet {
+            let mut m = NastaveniaSystemu::nove(
+                StupnicaTv::REFERENCNA,
+                UdajeSystemu { setric: ulozene, ..udaje(true) },
+            );
+            na(&mut m, riadok);
+            k(&mut m, Kluc::Ok);
+            let OknoSystemu::Vyber(_, c) = m.okno() else { panic!("výber {riadok:?}") };
+            for _ in 0..c {
+                k(&mut m, Kluc::Hore);
+            }
+            for _ in 0..j {
+                k(&mut m, Kluc::Dole);
+            }
+            let Some(PrikazSystemu::Setric(s)) = k(&mut m, Kluc::Ok) else { panic!("{riadok:?} {j}") };
+            let cakane = match riadok {
+                R::SetricInterval => NastaveniaSetrica { interval_s: SETRIC_INTERVAL_S[j], ..ulozene },
+                _ => NastaveniaSetrica { striedat: SETRIC_STRIEDAT[j], ..ulozene },
+            };
+            assert_eq!(s, cakane, "{riadok:?} {j}");
+        }
+    }
+    // druh Filmy a Striedať sa dá zvoliť z riadku Šetrič (poradie VSETKY)
+    for (i, d) in DruhSetrica::VSETKY.iter().enumerate() {
+        let mut m = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
+        na(&mut m, R::SetricDruh);
+        k(&mut m, Kluc::Ok);
+        let OknoSystemu::Vyber(_, c) = m.okno() else { panic!("výber druhu") };
+        for _ in 0..c {
+            k(&mut m, Kluc::Hore);
+        }
+        for _ in 0..i {
+            k(&mut m, Kluc::Dole);
+        }
+        let Some(PrikazSystemu::Setric(s)) = k(&mut m, Kluc::Ok) else { panic!("{d:?}") };
+        assert_eq!(s.druh, *d);
     }
 }

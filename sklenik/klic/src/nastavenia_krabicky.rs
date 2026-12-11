@@ -65,7 +65,7 @@ const NAJDLHSIA_SKUPINA: usize = 100;
 const NAJVIAC_NASTAVENIE: u64 = 64 << 10;
 
 /// Ids polí, ktoré patria týmto sekciám (nie API tokenom).
-pub const POLIA: [&str; 21] = [
+pub const POLIA: [&str; 22] = [
     "s3_adresa",
     "iptv_adresa",
     "iptv_meno",
@@ -85,6 +85,7 @@ pub const POLIA: [&str; 21] = [
     "setric_interval_s",
     "setric_prelinanie",
     "setric_hodiny",
+    "setric_striedat",
     "vzhlad_obdobia",
     "okraje_tv",
 ];
@@ -92,8 +93,15 @@ pub const POLIA: [&str; 21] = [
 /// `vzhlad_obdobia` (vždy = vianoce, nikdy = bezny).
 pub const STARE_POLE_VZHLADU: &str = "vianocny_vzhlad";
 /// **H89:** polia šetriča obrazovky (rodinný album) – kódy ako na karte (`nastavenia_tv::zmen_setric`).
-pub const POLIA_SETRICA: [&str; 5] =
-    ["setric_druh", "setric_po_min", "setric_interval_s", "setric_prelinanie", "setric_hodiny"];
+/// H216: aj `setric_striedat` (sada striedaných šetričov).
+pub const POLIA_SETRICA: [&str; 6] = [
+    "setric_druh",
+    "setric_po_min",
+    "setric_interval_s",
+    "setric_prelinanie",
+    "setric_hodiny",
+    "setric_striedat",
+];
 /// Ids položiek na odobratie (stránka: zaškrtávacie pole pri skrytých skupinách; súbor: `odobrat` pri skupinách
 /// a jazykoch – poradie jazykov sa vráti na predvolené).
 const ODOBRAT: [&str; 2] = ["iptv_skryte", "jazyky"];
@@ -1185,9 +1193,9 @@ fn sekcia_setrica(j: Jazyk, ulozene: Option<orchidea_tv::nastavenia::NastaveniaS
                 t3(j, "Spořič", "Šetrič", "Screen saver"),
                 t3(
                     j,
-                    "nocna, album nebo cierna",
-                    "nocna, album alebo cierna",
-                    "nocna (night orchid), album or cierna (black)",
+                    "nocna, album, s3 (filmy ze serveru médií), striedat nebo cierna",
+                    "nocna, album, s3 (filmy zo servera médií), striedat alebo cierna",
+                    "nocna (night orchid), album, s3 (media server films), striedat (rotate) or cierna (black)",
                 ),
                 kod_druhu_setrica(s.druh).into(),
             ),
@@ -1199,9 +1207,9 @@ fn sekcia_setrica(j: Jazyk, ulozene: Option<orchidea_tv::nastavenia::NastaveniaS
             ),
             pole(
                 "setric_interval_s",
-                t3(j, "Fotka každých (s)", "Fotka každých (s)", "Photo every (s)"),
-                "10, 30, 60, 300, 900".into(),
-                s.interval_s.to_string(),
+                t3(j, "Obrázek každých (s)", "Obrázok každých (s)", "Picture every (s)"),
+                "10, 30, 60, 300, 900, 7200, 21600, 43200, 86400, 604800, obdobie".into(),
+                crate::nastavenia_tv::kod_intervalu(s.interval_s),
             ),
             pole(
                 "setric_prelinanie",
@@ -1214,6 +1222,18 @@ fn sekcia_setrica(j: Jazyk, ulozene: Option<orchidea_tv::nastavenia::NastaveniaS
                 t3(j, "Hodiny a datum fotky", "Hodiny a dátum fotky", "Clock and photo date"),
                 t3(j, "ano nebo nie", "ano alebo nie", "ano (yes) or nie (no)"),
                 kod_ano_nie(s.hodiny).into(),
+            ),
+            // H216: sada striedaných šetričov (aspoň dva)
+            pole(
+                "setric_striedat",
+                t3(j, "Střídají se", "Striedajú sa", "Rotating"),
+                t3(
+                    j,
+                    "aspoň dva z nocna, album, s3 (čárkou)",
+                    "aspoň dva z nocna, album, s3 (čiarkou)",
+                    "at least two of nocna, album, s3 (comma separated)",
+                ),
+                crate::nastavenia_tv::kod_sady_setricov(s.striedat),
             ),
         ],
     }
@@ -1375,11 +1395,14 @@ pub fn nazov_pola(j: Jazyk, id: &str) -> Option<String> {
         "setric_druh" => t3(j, "Spořič – druh", "Šetrič – druh", "Screen saver – type"),
         "setric_po_min" => t3(j, "Spořič – zapnout po", "Šetrič – zapnúť po", "Screen saver – start after"),
         "setric_interval_s" => {
-            t3(j, "Spořič – fotka každých", "Šetrič – fotka každých", "Screen saver – photo every")
+            t3(j, "Spořič – obrázek každých", "Šetrič – obrázok každých", "Screen saver – picture every")
         }
         "setric_prelinanie" => t3(j, "Spořič – prolínání", "Šetrič – prelínanie", "Screen saver – crossfade"),
         "setric_hodiny" => {
             t3(j, "Spořič – hodiny a datum", "Šetrič – hodiny a dátum", "Screen saver – clock and date")
+        }
+        "setric_striedat" => {
+            t3(j, "Spořič – střídají se", "Šetrič – striedajú sa", "Screen saver – rotating")
         }
         "vzhlad" | "vzhlad_obdobia" | "vianocny_vzhlad" => {
             t3(j, "Vzhled podle období", "Vzhľad podľa obdobia", "Seasonal look")
@@ -1564,7 +1587,7 @@ pub(crate) mod skusky {
         let sekcia = n.sekcie(Jazyk::En).into_iter().find(|x| x.id == "setric").unwrap();
         assert!(sekcia.polia.iter().all(|p| p.zadane));
         let masky: Vec<_> = sekcia.polia.iter().map(|p| p.maska.clone().unwrap_or_default()).collect();
-        assert_eq!(masky, ["album", "10", "300", "ano", "ano"]);
+        assert_eq!(masky, ["album", "10", "300", "ano", "ano", "nocna,album,s3"]);
         assert_eq!(nazov_pola(Jazyk::Sk, "setric").as_deref(), Some("Šetrič obrazovky"));
         let _ = std::fs::remove_dir_all(&d);
     }

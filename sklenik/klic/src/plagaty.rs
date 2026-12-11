@@ -513,6 +513,20 @@ fn odtlacok_druhu(kluc: &str, druh: Druh) -> String {
     format!("{:016x}{:08x}.{pripona}", fnv(0xcbf2_9ce4_8422_2325), fnv(0x84222325_cbf29ce4) as u32)
 }
 
+/// **H216:** úloha šetriča (len na hľadanie súboru na karte – nikdy do fronty).
+fn uloha_setrica(z: Ziadost) -> Uloha {
+    let pamat = z.pamat_druhu(Druh::Plagat);
+    Uloha {
+        skupina: "setric",
+        z,
+        druh: Druh::Plagat,
+        pamat,
+        od: Instant::now(),
+        predcitanie: true,
+        vopred: false,
+    }
+}
+
 /// Súbor na karte je logo (`.png`).
 fn je_logo_na_karte(meno: &str) -> bool {
     meno.ends_with(".png")
@@ -3190,6 +3204,54 @@ impl Plagaty {
         if je {
             self.v.zmena.notify_all();
         }
+    }
+
+    /// **H216 – šetrič „Filmy zo servera médií“:** ktoré žiadosti majú obrázok na karte (tá istá šírka, ten istý
+    /// obrázok v inej šírke, meno spred H60) – podľa indexu karty, bez čítania súborov; index sa pri prvom použití
+    /// načíta (karta sa pripojí raz za proces). Sieť nikdy. Bez karty (vypnutá, nejde) všetko `false`.
+    pub fn na_karte(&self, ziadosti: &[Ziadost]) -> Vec<bool> {
+        let v = &*self.v;
+        let ulohy: Vec<Uloha> = ziadosti.iter().cloned().map(uloha_setrica).collect();
+        let nic = || vec![false; ulohy.len()];
+        if v.karta.is_none() || v.stav().karta.vypnuta {
+            return nic();
+        }
+        if v.stav().karta.index.is_none() {
+            let Ok(o) = OtvorenaKarta::otvor(v) else { return nic() };
+            nacitaj_kartu(v, o.priecinok());
+        }
+        let s = v.stav();
+        let Some(ix) = s.karta.index.as_ref() else { return nic() };
+        ulohy.iter().map(|u| na_karte(u, ix, &s.karta).is_some()).collect()
+    }
+
+    /// **H216:** bajty obrázka (JPEG zmenšený na šírku karty) **len z karty** – sieť nikdy; RAM nie (tam je
+    /// dekódovaný – šetrič si obrázok dekóduje sám rovno na svoje plátno). `None` = na karte nie je alebo karta nejde.
+    pub fn z_karty(&self, z: &Ziadost) -> Option<Vec<u8>> {
+        let v = &*self.v;
+        v.karta.as_ref()?;
+        let u = uloha_setrica(z.clone());
+        let meno = {
+            let s = v.stav();
+            if s.karta.vypnuta {
+                return None;
+            }
+            s.karta.index.as_ref().map(|ix| na_karte(&u, ix, &s.karta))
+        };
+        if meno == Some(None) {
+            return None;
+        }
+        let o = OtvorenaKarta::otvor(v).ok()?;
+        let meno = match meno {
+            Some(m) => m,
+            None => {
+                nacitaj_kartu(v, o.priecinok());
+                let s = v.stav();
+                s.karta.index.as_ref().and_then(|ix| na_karte(&u, ix, &s.karta))
+            }
+        }?;
+        let data = fs::read(cesta(v, o.priecinok(), &meno.0)).ok()?;
+        (!data.is_empty()).then_some(data)
     }
 
     /// **H117:** najširší plagát obrázka (cesta servera alebo kľúč titulu) v RAM v hocijakej šírke ([`plagat_z_ram`]).

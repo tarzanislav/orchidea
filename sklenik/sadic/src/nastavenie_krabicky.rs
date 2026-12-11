@@ -66,7 +66,7 @@ pub struct Pole {
 }
 
 /// Sekcie v poradí karty Setup.
-pub const SEKCIE: [Sekcia; 9] = [
+pub const SEKCIE: [Sekcia; 10] = [
     Sekcia {
         id: "api_tokeny",
         nazov: [
@@ -139,9 +139,9 @@ pub const SEKCIE: [Sekcia; 9] = [
         id: "setric",
         nazov: ["Spořič obrazovky", "Šetrič obrazovky", "Screen saver"],
         popis: [
-            "Rodinné album: fotky (JPEG, PNG) ze složky ORCHIDEA\\ALBUM na 2. oddílu karty místo černé obrazovky.",
-            "Rodinný album: fotky (JPEG, PNG) z priečinka ORCHIDEA\\ALBUM na 2. oddiele karty namiesto čiernej obrazovky.",
-            "Family album: photos (JPEG, PNG) from the folder ORCHIDEA\\ALBUM on the 2nd card partition instead of a black screen.",
+            "Rodinné album: fotky (JPEG, PNG) ze složky ORCHIDEA\\ALBUM na 2. oddílu karty místo černé obrazovky. Filmy: pozadí filmů ze serveru médií, které krabička už má. Střídat: spořiče se střídají.",
+            "Rodinný album: fotky (JPEG, PNG) z priečinka ORCHIDEA\\ALBUM na 2. oddiele karty namiesto čiernej obrazovky. Filmy: pozadia filmov zo servera médií, ktoré krabička už má. Striedať: šetriče sa striedajú.",
+            "Family album: photos (JPEG, PNG) from the folder ORCHIDEA\\ALBUM on the 2nd card partition instead of a black screen. Films: backdrops from the media server the box already keeps. Rotate: screen savers take turns.",
         ],
     },
     // H174: vzhľad – vianočný vzhľad (krabička `nastavenia_krabicky::sekcia_vzhladu`)
@@ -154,10 +154,20 @@ pub const SEKCIE: [Sekcia; 9] = [
             "Christmas look (Winter orchid): automatic from the 1st Sunday of Advent to 7 Jan, always or never.",
         ],
     },
+    // H216: striedanie šetričov (pole `setric_striedat` – sekcia Šetrič má už 5 polí)
+    Sekcia {
+        id: "setric_striedanie",
+        nazov: ["Spořič – střídání", "Šetrič – striedanie", "Screen saver – rotation"],
+        popis: [
+            "Které spořiče se střídají, když je spořič „striedat“ (aspoň dva z nocna, album, s3).",
+            "Ktoré šetriče sa striedajú, keď je šetrič „striedat“ (aspoň dva z nocna, album, s3).",
+            "Which screen savers take turns when the screen saver is “striedat” (at least two of nocna, album, s3).",
+        ],
+    },
 ];
 
 /// Všetky polia karty Setup v poradí.
-pub const POLIA: [Pole; 24] = [
+pub const POLIA: [Pole; 25] = [
     Pole {
         id: "tmdb",
         sekcia: 0,
@@ -314,10 +324,11 @@ pub const POLIA: [Pole; 24] = [
         na_kartu: true,
         nazov: ["Spořič", "Šetrič", "Screen saver"],
         // H173 (S8 kontroly H180): aj „Čierna obrazovka“ (KLÍČ ju prijme)
+        // H216: aj filmy zo servera médií (`s3`) a striedanie
         napoveda: [
-            "nocna, album nebo cierna",
-            "nocna, album alebo cierna",
-            "nocna (night orchid), album or cierna (black)",
+            "nocna, album, s3 (filmy ze serveru médií), striedat nebo cierna",
+            "nocna, album, s3 (filmy zo servera médií), striedat alebo cierna",
+            "nocna (night orchid), album, s3 (media server films), striedat (rotate) or cierna (black)",
         ],
     },
     Pole {
@@ -338,8 +349,13 @@ pub const POLIA: [Pole; 24] = [
         sekcia: 7,
         tajne: false,
         na_kartu: true,
-        nazov: ["Fotka každých (s)", "Fotka každých (s)", "Photo every (s)"],
-        napoveda: ["10, 30, 60, 300 nebo 900", "10, 30, 60, 300 alebo 900", "10, 30, 60, 300 or 900"],
+        nazov: ["Obrázek každých (s)", "Obrázok každých (s)", "Picture every (s)"],
+        // H216: aj 2 h – 1 týždeň (KLÍČ prijme aj „2 h“, „1 deň“, „1 týždeň“)
+        napoveda: [
+            "10, 30, 60, 300, 900, 2 h, 6 h, 12 h, 1 den, 1 týden nebo obdobie (se vzhledem)",
+            "10, 30, 60, 300, 900, 2 h, 6 h, 12 h, 1 deň, 1 týždeň alebo obdobie (so vzhľadom)",
+            "10, 30, 60, 300, 900, 2 h, 6 h, 12 h, 1 day, 1 week or obdobie (with the seasonal look)",
+        ],
     },
     Pole {
         id: "setric_prelinanie",
@@ -380,6 +396,20 @@ pub const POLIA: [Pole; 24] = [
             "auto nebo 0 (podle televizoru), vodorovně,svisle v bodech – např. 36,16; 0,0 = bez okrajů",
             "auto alebo 0 (podľa televízora), vodorovne,zvisle v bodoch – napr. 36,16; 0,0 = bez okrajov",
             "auto or 0 (from the TV), horizontal,vertical in points – e.g. 36,16; 0,0 = no edges",
+        ],
+    },
+    // H216: sada striedaných šetričov (krabička `nastavenia_krabicky::POLIA_SETRICA`) – vlastná sekcia (okno
+    // Zapisovača má najviac 5 riadkov)
+    Pole {
+        id: "setric_striedat",
+        sekcia: 9,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Střídají se", "Striedajú sa", "Rotating"],
+        napoveda: [
+            "aspoň dva z nocna, album, s3 (čárkou)",
+            "aspoň dva z nocna, album, s3 (čiarkou)",
+            "at least two of nocna, album, s3 (comma separated)",
         ],
     },
 ];
@@ -1216,6 +1246,12 @@ mod skusky {
         assert_eq!(
             ids,
             ["setric_druh", "setric_po_min", "setric_interval_s", "setric_prelinanie", "setric_hodiny"]
+        );
+        // H216: striedanie vo vlastnej sekcii
+        let s2 = SEKCIE.iter().position(|x| x.id == "setric_striedanie").expect("sekcia striedania");
+        assert_eq!(
+            polia_sekcie(s2).into_iter().map(|i| POLIA[i].id).collect::<Vec<_>>(),
+            ["setric_striedat"]
         );
         assert!(polia_sekcie(s).into_iter().all(|i| POLIA[i].na_kartu && !POLIA[i].tajne));
         for j in [Jazyk::Cs, Jazyk::Sk, Jazyk::En] {

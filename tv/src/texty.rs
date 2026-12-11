@@ -738,13 +738,54 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.setric.ukazka", "Vyzkoušet spořič", "Vyskúšať šetrič", "Try the screen saver"),
     ("nastavenia.setric.spustit", "Spustit", "Spustiť", "Start"),
     ("nastavenia.setric.po", "Zapnout po", "Zapnúť po", "Start after"),
-    ("nastavenia.setric.interval", "Fotka každých", "Fotka každých", "Photo every"),
-    ("nastavenia.setric.prelinanie", "Prolínání fotek", "Prelínanie fotiek", "Photo crossfade"),
-    ("nastavenia.setric.hodiny", "Hodiny a datum fotky", "Hodiny a dátum fotky", "Clock and photo date"),
+    // H216: aj pozadie filmu a druh pri striedaní – „Obrázok každých“ (aj 2 h – 1 týždeň)
+    ("nastavenia.setric.interval", "Obrázek každých", "Obrázok každých", "Picture every"),
+    ("nastavenia.setric.h", "{n} h", "{n} h", "{n} h"),
+    ("nastavenia.setric.den", "1 den", "1 deň", "1 day"),
+    ("nastavenia.setric.tyzden", "1 týden", "1 týždeň", "1 week"),
+    // H216 (vlastník 10. 12.): obrázok sa mení spolu so vzhľadom podľa ročného obdobia
+    (
+        "nastavenia.setric.obdobie",
+        "Automaticky podle období",
+        "Automaticky podľa obdobia",
+        "Automatically by season",
+    ),
+    // H216 (vlastník 9. 12., bod 41b, d): filmy zo servera médií, striedanie šetričov
+    (
+        "nastavenia.setric.filmy",
+        "Filmy ze serveru médií",
+        "Filmy zo servera médií",
+        "Films from the media server",
+    ),
+    ("nastavenia.setric.striedat", "Střídat spořiče", "Striedať šetriče", "Rotate screen savers"),
+    ("nastavenia.setric.striedaju_sa", "Střídají se", "Striedajú sa", "Rotating"),
+    ("nastavenia.setric.kratko.nocna", "Orchidej", "Orchidea", "Orchid"),
+    ("nastavenia.setric.kratko.album", "Album", "Album", "Album"),
+    ("nastavenia.setric.kratko.filmy", "Filmy", "Filmy", "Films"),
+    (
+        "nastavenia.setric.filmy.poznamka",
+        "Pozadí filmů, které krabička už má v paměti (otevřené v Serveru médií) – spořič nic nestahuje.",
+        "Pozadia filmov, ktoré krabička už má v pamäti (otvorené v Serveri médií) – šetrič nič nesťahuje.",
+        "Backdrops of films the box already keeps (opened in the media server) – nothing is downloaded.",
+    ),
+    // H191 (krok 1 návrhu H185 §4.4): hodiny a prelínanie v jednom riadku „Na obrázku“
+    ("nastavenia.setric.na_obrazku", "Na obrázku", "Na obrázku", "On the picture"),
+    ("nastavenia.setric.na_obrazku.hodiny", "Hodiny", "Hodiny", "Clock"),
+    (
+        "nastavenia.setric.na_obrazku.hodiny_prelinanie",
+        "Hodiny a prolínání",
+        "Hodiny a prelínanie",
+        "Clock and crossfade",
+    ),
+    ("nastavenia.setric.na_obrazku.bez_hodin", "Bez hodin", "Bez hodín", "No clock"),
+    (
+        "nastavenia.setric.na_obrazku.bez_hodin_prelinanie",
+        "Bez hodin, s prolínáním",
+        "Bez hodín, s prelínaním",
+        "No clock, with crossfade",
+    ),
     ("nastavenia.setric.min", "{n} min", "{n} min", "{n} min"),
     ("nastavenia.setric.s", "{n} s", "{n} s", "{n} s"),
-    ("nastavenia.setric.zapnute", "Zapnuto", "Zapnuté", "On"),
-    ("nastavenia.setric.vypnute", "Vypnuto", "Vypnuté", "Off"),
     // H164 (A, kontrola šetriča): poznámka pod riadkami albumu – kam dať fotky
     (
         "nastavenia.setric.album.poznamka",

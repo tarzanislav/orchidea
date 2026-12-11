@@ -181,6 +181,17 @@ const NAJDLHSIA_ADRESA: usize = 200;
 const DOMOV: &str = "domov";
 /// H71: najviac bajtov uloženého domova (278 položiek s popisom deja ≈ 150 kB).
 const NAJVIAC_DOMOVA: usize = 2 << 20;
+/// **H216:** základ adries obrázkov servera S3 (posledný klient procesu) – šetrič „Filmy zo servera médií“ si z neho
+/// a odkazu pozadia (bez podpisu) zloží tú istú adresu ako relácia, teda ten istý kľúč pamäte plagátov (karta), bez
+/// siete a bez klienta. Len v RAM procesu, nikdy do denníka.
+static ZAKLAD_OBRAZKOV: std::sync::Mutex<Option<orchidea_siet::http::Url>> = std::sync::Mutex::new(None);
+
+/// H216: úplná adresa obrázka `odkaz` voči základu posledného klienta S3; `None` = klient ešte nebol.
+pub fn adresa_obrazka_bez_klienta(odkaz: &str) -> Option<String> {
+    let z = ZAKLAD_OBRAZKOV.lock().unwrap_or_else(|e| e.into_inner());
+    z.as_ref()?.spoj(odkaz).ok().map(|u| u.to_string())
+}
+
 /// H71: priečinok pamäte S3 na 2. oddiele karty (vedľa `PAMAT/PLAGATY/` – H60).
 pub const PRIECINOK_PAMATE_S3: &str = "ORCHIDEA/PAMAT/S3";
 
@@ -6235,6 +6246,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             };
             match self.novy_klient(&adresa) {
                 Ok((k, https)) => {
+                    // H216: základ adries obrázkov pre šetrič Filmy (kľúč pamäte plagátov bez siete)
+                    if let Ok(u) = k.adresa_obrazka("", None) {
+                        *ZAKLAD_OBRAZKOV.lock().unwrap_or_else(|e| e.into_inner()) = Some(u);
+                    }
                     self.klient = Some(k);
                     // H147: nové pripojenie – šírky náhľadov sa pred prvými obrázkami zistia znova (`/setup`)
                     self.nahlady_od = None;
