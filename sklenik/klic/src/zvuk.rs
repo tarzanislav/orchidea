@@ -1202,6 +1202,27 @@ pub mod film {
             }
         }
 
+        /// **H229 – poistka priechodu a LPCM nad 2 kanály:** zapíše 100 ms ticha (nuly – pri IEC 61937 prázdne údaje,
+        /// televízor nič neprehrá), `pockaj` (na krabičke 60 ms spánku, raz pri štarte filmu) a overí, že zariadenie
+        /// hrá – rámcov v ňom ubudlo (alebo dohralo všetko). Potom ho vyprázdni ako po posune. `Err` = zvukové
+        /// hodiny sa nehýbu (ovládač nastavenie prijal, ale nehrá) – prehrávač prejde na náš dekodér a stereo.
+        pub fn over_pohyb(&mut self, pockaj: impl FnOnce()) -> Result<(), String> {
+            let ramcov = (self.takt as usize / 10).max(self.perioda as usize);
+            let ticho = vec![0u8; ramcov * self.bajtov_na_ramec()];
+            let zapisane = self.zapis(&ticho).map_err(|e| format!("zápis ticha: {e}"))?;
+            let pred = self.oneskorenie();
+            pockaj();
+            let po = self.oneskorenie();
+            self.zahod();
+            match (zapisane, pred, po) {
+                (0, _, _) => Err("zariadenie neprijalo ani rámec".into()),
+                (_, Some(a), Some(b)) if b >= a && a > 0 => {
+                    Err(format!("zariadenie nehrá (v ňom {a} → {b} rámcov)"))
+                }
+                _ => Ok(()),
+            }
+        }
+
         /// Rámce v zariadení, ktoré ešte nezazneli.
         pub fn oneskorenie(&self) -> Option<i64> {
             self.zariadenie.oneskorenie().ok()
@@ -1724,6 +1745,29 @@ pub mod film {
                 assert!(s.zahrate().len() > 48_000, "po pokračovaní hrá (vie_pauzu={vie})");
                 bez_diery(&s.zahrate());
             }
+        }
+
+        /// **H229 – poistka:** zariadenie, ktoré hrá, prejde; zaseknutá DMA (zvukové hodiny stoja) → `Err`; potom
+        /// je zariadenie prázdne (film začne od nuly).
+        #[test]
+        fn h229_over_pohyb() {
+            let n = NastavenieHdmi {
+                format: FormatVzoriekHdmi::S32Le,
+                frekvencia: 48_000,
+                kanalov: 2,
+                pridelenie_cta: 0,
+                stav_kanala: [0; 24],
+                priechod: None,
+            };
+            let f = Falosne::nove(true);
+            let mut z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, true);
+            assert_eq!(z.over_pohyb(|| f.uplynie(60)), Ok(()));
+            assert!(f.0.borrow().fronta.is_empty() && z.zapisanych == 0, "po skúške prázdne");
+            let f = Falosne::nove(true);
+            f.0.borrow_mut().dma = false;
+            let mut z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, true);
+            let e = z.over_pohyb(|| f.uplynie(60)).unwrap_err();
+            assert!(e.contains("nehrá"), "{e}");
         }
 
         /// **H229 – priechod E-AC-3 na RPi (vc4-hdmi prijíma len `IEC958_SUBFRAME_LE`):** dávka IEC 61937 z prevodníka

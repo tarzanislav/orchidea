@@ -232,6 +232,9 @@ mod strazca_slucky;
 // A8: domovská obrazovka TV (Domov) s ovládačom – samostatný proces `klic --tv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod tv_obrazovka;
+// H229 (A, 12. 12. 2026): automatický výber cesty zvuku filmu podľa EDID – priechod, LPCM s viac kanálmi, stereo
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod cesta_zvuku;
 // A14 (4. 12. 2026): počasie na Domove – voľba miesta na karte (`DOMOV/`), vlákno otázok na Open-Meteo (HTTPS)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pocasie_domova;

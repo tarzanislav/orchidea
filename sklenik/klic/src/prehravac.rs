@@ -353,9 +353,11 @@ fn bez_zvuku() -> SchopnostiHdmi {
     }
 }
 
-/// A7: zvuk televízora (EDID) ∩ výstup ALSA. **H229:** priechod AC-3/E-AC-3 do televízora len s voľbou
-/// `zvuk_priechod=ano` na karte ([`priechod_zo_nastavenia`]) a keď ho televízor hlási ([`priechod_do_tv`]).
-fn schopnosti_zvuku(obrazovka: &Kms) -> (SchopnostiHdmi, Option<VystupZvuku>, String) {
+/// A7: zvuk televízora (EDID) ∩ výstup ALSA. **H229:** cesta podľa EDID a voľby `zvuk_vystup`
+/// ([`crate::cesta_zvuku`] – priechod, LPCM s viac kanálmi, stereo) a podklad pre dôvod v denníku.
+fn schopnosti_zvuku(
+    obrazovka: &Kms,
+) -> (SchopnostiHdmi, Option<VystupZvuku>, String, crate::cesta_zvuku::Podklad) {
     schopnosti_zvuku_z_edid(obrazovka.edid())
 }
 
@@ -377,51 +379,43 @@ fn edid_zo_sysfs() -> Option<Vec<u8>> {
     })
 }
 
-fn schopnosti_zvuku_z_edid(edid: Option<Vec<u8>>) -> (SchopnostiHdmi, Option<VystupZvuku>, String) {
+fn schopnosti_zvuku_z_edid(
+    edid: Option<Vec<u8>>,
+) -> (SchopnostiHdmi, Option<VystupZvuku>, String, crate::cesta_zvuku::Podklad) {
     let tv = edid.as_deref().and_then(crate::zvuk::film::zvuk_z_edid);
     // analógový (iný ako HDMI) výstup zvolený v Nastaveniach na TV (A, H26): EDID televízora sa ho netýka
     let analog = crate::zvuk::film::prednostny_vystup().filter(|m| !m.to_lowercase().contains("hdmi"));
+    // H229: voľba `zvuk_vystup` z karty – raz za proces
+    let volba = crate::cesta_zvuku::volba();
+    let mut podklad = crate::cesta_zvuku::Podklad { tv: tv.clone(), analog: false, volba };
     if tv.is_none() && analog.is_none() {
-        return (bez_zvuku(), None, "nie(televízor nemá zvuk v EDID)".into());
+        return (bez_zvuku(), None, "nie(televízor nemá zvuk v EDID)".into(), podklad);
     }
     match crate::zvuk::film::najdi_vystup() {
-        Ok(vy) => match schopnosti_vystupu(tv.as_ref(), &vy, analog.as_deref(), priechod_zo_nastavenia()) {
-            Some(s) => {
-                let popis = format!("{}({})", vy.zariadenie, vy.meno);
-                (s, Some(vy), popis)
+        Ok(vy) => {
+            podklad.analog = analog.as_deref() == Some(vy.meno.as_str());
+            let povolenia = crate::cesta_zvuku::Povolenia::pre(volba);
+            match schopnosti_vystupu(tv.as_ref(), &vy, analog.as_deref(), povolenia) {
+                Some(s) => {
+                    let popis = format!("{}({})", vy.zariadenie, vy.meno);
+                    (s, Some(vy), popis, podklad)
+                }
+                None => (bez_zvuku(), None, "nie(televízor nemá zvuk v EDID)".into(), podklad),
             }
-            None => (bez_zvuku(), None, "nie(televízor nemá zvuk v EDID)".into()),
-        },
-        Err(e) => (bez_zvuku(), None, format!("nie({e})")),
+        }
+        Err(e) => (bez_zvuku(), None, format!("nie({e})"), podklad),
     }
-}
-
-/// **H229:** voľba `zvuk_priechod=ano` v nastavení karty (SKLENIK.TXT; predvolene nie – kým ho neoverí skutočný
-/// televízor). Prečíta sa raz za proces prehrávača (stanice IPTV sa prepínajú v tom istom procese).
-fn priechod_zo_nastavenia() -> bool {
-    static PRIECHOD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *PRIECHOD.get_or_init(crate::tv_obrazovka::zvuk_priechod_zapnuty)
-}
-
-/// **H229 – priechod do televízora (IEC 61937, procesor nedekóduje – najchladnejšie):** (AC-3, E-AC-3). Len pri
-/// voľbe `zapnuty` **a zároveň** keď televízor formát hlási v EDID (CTA-861 krátky popis zvuku: AC-3 kód 2, E-AC-3
-/// kód 10). AC-3 ide linkou s frekvenciou toku (48 kHz – 2 kanály ako PCM), E-AC-3 linkou 4 × 48 = 192 kHz
-/// (IEC 61937-3, perióda 6144 rámcov) – preto len keď ovládač 192 kHz prijal (`VystupZvuku::frekvencie` – skúška
-/// HW_REFINE; vc4-hdmi ich v kóde jadra má, ovládač Amlogic sa zistí za behu). Ak ovládač nastavenie aj tak
-/// odmietne, prehrávač dekóduje (`prehraj_vnutro`).
-fn priechod_do_tv(tv: &crate::zvuk::film::ZvukEdid, vy: &VystupZvuku, zapnuty: bool) -> (bool, bool) {
-    let linka = |f: u32| vy.frekvencie.contains(&f);
-    (zapnuty && tv.ac3 && linka(48_000), zapnuty && tv.eac3 && linka(192_000))
 }
 
 /// Schopnosti výstupu: zvolená analógová karta (`analog` = jej meno z Nastavení) len podľa karty – stereo,
 /// frekvencie a formáty, ktoré ovládač prijal (16 bitov, pri S32 24); inak HDMI s televízorom z EDID (`None`, ak
-/// televízor zvuk nemá). H229: `priechod` = voľba `zvuk_priechod` ([`priechod_do_tv`]).
+/// televízor zvuk nemá). **H229:** HDMI podľa automatiky ([`crate::cesta_zvuku::schopnosti_hdmi`] – priechod a LPCM
+/// nad 2 kanály len s `povolenia`).
 fn schopnosti_vystupu(
     tv: Option<&crate::zvuk::film::ZvukEdid>,
     vy: &VystupZvuku,
     analog: Option<&str>,
-    priechod: bool,
+    povolenia: crate::cesta_zvuku::Povolenia,
 ) -> Option<SchopnostiHdmi> {
     if analog == Some(vy.meno.as_str()) {
         let s32 = vy.formaty.contains(&orchidea_media::r5::FormatVzoriekHdmi::S32Le);
@@ -435,17 +429,21 @@ fn schopnosti_vystupu(
             oneskorenie_tv_ns: None,
         });
     }
-    let tv = tv?;
-    let (priechod_ac3, priechod_eac3) = priechod_do_tv(tv, vy, priechod);
-    Some(SchopnostiHdmi {
-        formaty: vy.formaty.clone(),
-        max_kanalov: tv.lpcm_kanalov.min(vy.max_kanalov),
-        frekvencie: tv.frekvencie.iter().copied().filter(|f| vy.frekvencie.contains(f)).collect(),
-        max_bitov: tv.max_bitov,
-        priechod_ac3,
-        priechod_eac3,
-        oneskorenie_tv_ns: tv.oneskorenie_ms.map(|ms| ms as i64 * 1_000_000),
-    })
+    Some(crate::cesta_zvuku::schopnosti_hdmi(tv?, vy, povolenia))
+}
+
+/// **H229:** otvorí zariadenie zvuku pre cestu, ktorú zvolilo jadro prehrávania; pri ceste s poistkou (priechod,
+/// LPCM nad 2 kanály) overí, že zariadenie hrá ([`PrudZvuku::over_pohyb`]). `Err((druh, chyba))` – `alsa`
+/// (ovládač nastavenie odmietol: nie PCM, 192 kHz, viac kanálov) alebo `hodiny` (zvukové hodiny stoja).
+fn otvor_zvuk(
+    vy: &VystupZvuku,
+    z: &orchidea_media::prehravanie::InfoZvuku,
+) -> Result<PrudZvuku, (&'static str, String)> {
+    let mut pz = PrudZvuku::otvor(&vy.zariadenie, &z.nastavenie).map_err(|e| ("alsa", e))?;
+    if crate::cesta_zvuku::s_poistkou(z) {
+        pz.over_pohyb(|| std::thread::sleep(Duration::from_millis(60))).map_err(|e| ("hodiny", e))?;
+    }
+    Ok(pz)
 }
 
 /// **H229:** meno kodeku zvuku ako v profile S3 a ffprobe (`aac`, `ac3`, `eac3`, `mp3` …) – pole `zvuk_kodek=`.
@@ -466,6 +464,24 @@ fn meno_kodeku_zvuku(k: &orchidea_media::Kodek) -> String {
         K::Vorbis => "vorbis".into(),
         k => k.meno().to_lowercase().replace(' ', "_"),
     }
+}
+
+/// **H229:** riadok `FILM_ZVUK cesta=priechod|lpcm6|stereo dovod=edid:…|alsa:…|hodiny:… volba=…` pri štarte filmu
+/// ([`crate::cesta_zvuku`]); `poistka` = dôvod, keď poistka prepla na stereo.
+fn riadok_cesty_zvuku(
+    p: &Prehravanie,
+    podklad: &crate::cesta_zvuku::Podklad,
+    vystup: Option<&VystupZvuku>,
+    poistka: Option<&str>,
+) -> Option<String> {
+    let z = p.info().zvuk.as_ref()?;
+    let cesta = crate::cesta_zvuku::cesta(z);
+    let kanaly = p.stopy().get(z.stopa).and_then(|s| s.zvuk).map_or(2, |x| x.kanalov);
+    let dovod = match poistka {
+        Some(d) => d.to_string(),
+        None => crate::cesta_zvuku::dovod(podklad, vystup, &z.kodek, kanaly, &cesta),
+    };
+    Some(crate::cesta_zvuku::riadok(&cesta, &dovod, podklad.volba))
 }
 
 /// **H229 (overenie na 02: server už neprekóduje):** polia riadku `FILM` o zvuku –
@@ -1162,51 +1178,40 @@ fn prehraj_vnutro(
     let ciel = kms::umiestnenie((vw, vh), zobrazene, (rezim.sirka as u32, rezim.vyska as u32));
 
     // A7: zvuk – schopnosti televízora a výstupu, potom jadro prehrávania vyberie cestu
-    let (schopnosti, vystup, mut popis_zvuku) = schopnosti_zvuku(obrazovka);
+    let (schopnosti, vystup, mut popis_zvuku, podklad) = schopnosti_zvuku(obrazovka);
     let volby = volby_prehravania();
     let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| e.to_string())?;
-    // H229: priechod, ktorý ovládač neprijal (formát, 192 kHz) – znova s dekódovaním, nie bez zvuku; prijatý
-    // priechod – zariadenie ostáva otvorené (neotvára sa dvakrát)
-    let mut otvoreny_priechod = None;
-    if let (Some(z), Some(vy)) = (p.info().zvuk.as_ref(), vystup.as_ref())
-        && z.nastavenie.priechod.is_some()
-    {
-        match PrudZvuku::otvor(&vy.zariadenie, &z.nastavenie) {
-            Ok(pz) => otvoreny_priechod = Some(pz),
-            Err(e) => {
-                hlas(&format!(
-                    "FILM_UPOZORNENIE zvuk: priechod do televízora ovládač neprijal ({e}) – dekóduje sa (H229)"
-                ));
-                let bez_priechodu =
-                    SchopnostiHdmi { priechod_ac3: false, priechod_eac3: false, ..schopnosti.clone() };
-                p = Prehravanie::otvor(otvor_kontajner(&|| {})?, &bez_priechodu, &volby)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-    }
-    // H229: priechod cez I2S (Amlogic – S16/S32, nie podrámce IEC 60958 ako vc4): bit „nie PCM“ stavu kanála dáva
-    // ovládač HDMI, nie KLÍČ – na televízore ešte neoverené
-    if otvoreny_priechod.is_some()
-        && p.info()
-            .zvuk
-            .as_ref()
-            .is_some_and(|z| z.nastavenie.format != orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe)
-    {
-        hlas(
-            "FILM_UPOZORNENIE zvuk: priechod cez I2S (S16/S32) – stav kanála „nie PCM“ dáva ovládač HDMI, \
-             neoverené (H229)",
-        );
-    }
     let mut zvuk = None;
+    // H229: dôvod cesty zvuku, keď zasiahla poistka (`alsa:…`, `hodiny:…`)
+    let mut poistka = None;
     match (p.info().zvuk.clone(), vystup.as_ref()) {
         (Some(z), Some(vy)) => {
-            match otvoreny_priechod.take().map_or_else(|| PrudZvuku::otvor(&vy.zariadenie, &z.nastavenie), Ok)
+            let mut pokus = otvor_zvuk(vy, &z);
+            // H229 – poistka: priechod alebo LPCM nad 2 kanály, ktoré ovládač odmietol alebo nehrá → hneď náš
+            // dekodér a stereo (nie bez zvuku)
+            if let Err((druh, e)) = &pokus
+                && crate::cesta_zvuku::s_poistkou(&z)
             {
+                hlas(&format!(
+                    "FILM_UPOZORNENIE zvuk: {} nejde ({druh}: {e}) – náš dekodér a stereo (H229)",
+                    crate::cesta_zvuku::cesta(&z)
+                ));
+                poistka = Some(format!("{druh}:{e}"));
+                let stereo = crate::cesta_zvuku::stereo(&schopnosti);
+                p = Prehravanie::otvor(otvor_kontajner(&|| {})?, &stereo, &volby)
+                    .map_err(|e| e.to_string())?;
+                pokus = match p.info().zvuk.clone() {
+                    Some(z) => otvor_zvuk(vy, &z),
+                    None => Err(("stopa", p.info().chyba_zvuku.clone().unwrap_or_default())),
+                };
+            }
+            match pokus {
                 Ok(pz) => {
-                    popis_zvuku = format!("{popis_zvuku}:{:?}:{}", z.cesta, pz.popis());
+                    let cesta = p.info().zvuk.as_ref().map(|z| z.cesta);
+                    popis_zvuku = format!("{popis_zvuku}:{:?}:{}", cesta.unwrap_or(z.cesta), pz.popis());
                     zvuk = Some(pz);
                 }
-                Err(e) => {
+                Err((_, e)) => {
                     // výstup sa nedal otvoriť – znova bez zvuku (jadro prehrávania by inak čakalo na hodiny zo zvuku)
                     popis_zvuku = format!("nie({e})");
                     p = Prehravanie::otvor(otvor_kontajner(&|| {})?, &bez_zvuku(), &volby)
@@ -1219,6 +1224,25 @@ fn prehraj_vnutro(
                 format!("nie({})", p.info().chyba_zvuku.clone().unwrap_or_else(|| "súbor bez zvuku".into()));
         }
         _ => {}
+    }
+    // H229: cesta zvuku a dôvod (EDID, voľba, poistka) – `FILM_ZVUK cesta=… dovod=… volba=…`
+    if zvuk.is_some()
+        && let Some(r) = riadok_cesty_zvuku(&p, &podklad, vystup.as_ref(), poistka.as_deref())
+    {
+        hlas(&r);
+    }
+    // H229: priechod cez I2S (Amlogic – S16/S32, nie podrámce IEC 60958 ako vc4): bit „nie PCM“ stavu kanála dáva
+    // ovládač HDMI, nie KLÍČ – na televízore ešte neoverené
+    if zvuk.is_some()
+        && p.info().zvuk.as_ref().is_some_and(|z| {
+            z.nastavenie.priechod.is_some()
+                && z.nastavenie.format != orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe
+        })
+    {
+        hlas(
+            "FILM_UPOZORNENIE zvuk: priechod cez I2S (S16/S32) – stav kanála „nie PCM“ dáva ovládač HDMI, \
+             neoverené (H229)",
+        );
     }
     hlas(&format!(
         "FILM verzia=1 subor={} kontajner={} tok={} video={vw}x{vh} fps={} dekoder={} rezim={}x{}@{:.3} \
@@ -1485,15 +1509,19 @@ fn prehraj_len_zvuk(
     v: &mut Vysledok,
 ) -> Result<(), String> {
     hlas("PRUD_LEN_ZVUK");
-    let (schopnosti, vystup, mut popis_zvuku) = schopnosti_zvuku_z_edid(edid_zo_sysfs());
+    let (schopnosti, vystup, mut popis_zvuku, podklad) = schopnosti_zvuku_z_edid(edid_zo_sysfs());
     let vystup = vystup.ok_or_else(|| format!("zvuk: {popis_zvuku}"))?;
     let volby = volby_prehravania();
     let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| e.to_string())?;
     let z = p.info().zvuk.clone().ok_or_else(|| {
         format!("zvuk: {}", p.info().chyba_zvuku.clone().unwrap_or_else(|| "prúd bez zvuku".into()))
     })?;
-    let mut zvuk = PrudZvuku::otvor(&vystup.zariadenie, &z.nastavenie).map_err(|e| format!("zvuk: {e}"))?;
+    // H229: aj tu poistka (priechod, LPCM nad 2 kanály) – prúd sa nedá otvoriť znova, preto len chyba do denníka
+    let mut zvuk = otvor_zvuk(&vystup, &z).map_err(|(druh, e)| format!("zvuk: {druh}: {e}"))?;
     popis_zvuku = format!("{popis_zvuku}:{:?}:{}", z.cesta, zvuk.popis());
+    if let Some(r) = riadok_cesty_zvuku(&p, &podklad, Some(&vystup), None) {
+        hlas(&r);
+    }
     hlas(&format!(
         "FILM verzia=1 subor={} kontajner={} tok=- video=- fps=- dekoder=- rezim=- ciel=- monotonne=- zvuk={} \
          zmiesanie={} {}",
@@ -3082,26 +3110,35 @@ mod skusky {
             max_kanalov: 8,
         };
         let analog = vy("Headphones", vec![FormatVzoriekHdmi::S16Le]);
-        let s = schopnosti_vystupu(None, &analog, Some("Headphones"), true).unwrap();
+        let s = schopnosti_vystupu(None, &analog, Some("Headphones"), vsetko()).unwrap();
         assert_eq!((s.max_kanalov, s.max_bitov, s.frekvencie.clone()), (2, 16, vec![44_100, 48_000]));
         assert!(s.oneskorenie_tv_ns.is_none() && !s.priechod_ac3);
         let s32 = vy("Headphones", vec![FormatVzoriekHdmi::S32Le, FormatVzoriekHdmi::S16Le]);
-        assert_eq!(schopnosti_vystupu(None, &s32, Some("Headphones"), true).unwrap().max_bitov, 24);
+        assert_eq!(schopnosti_vystupu(None, &s32, Some("Headphones"), vsetko()).unwrap().max_bitov, 24);
         // HDMI karta: bez EDID nič, s EDID prienik frekvencií a kanálov
         let hdmi = vy("vc4hdmi0", vec![FormatVzoriekHdmi::S16Le]);
-        assert!(schopnosti_vystupu(None, &hdmi, Some("Headphones"), false).is_none());
+        assert!(schopnosti_vystupu(None, &hdmi, Some("Headphones"), nic()).is_none());
         let tv = crate::zvuk::film::ZvukEdid {
             lpcm_kanalov: 2,
             frekvencie: vec![32_000, 48_000],
             max_bitov: 16,
             ..Default::default()
         };
-        let s = schopnosti_vystupu(Some(&tv), &hdmi, None, false).unwrap();
+        let s = schopnosti_vystupu(Some(&tv), &hdmi, None, nic()).unwrap();
         assert_eq!((s.max_kanalov, s.frekvencie), (2, vec![48_000]));
         assert!(!s.priechod_ac3 && !s.priechod_eac3);
     }
 
-    /// **H229:** priechod AC-3 / E-AC-3 do televízora len s voľbou `zvuk_priechod=ano` **a** formátom v EDID;
+    /// H229: povolenia automatiky v skúškach – všetko (priechod aj LPCM nad 2 kanály) alebo nič (stereo).
+    fn vsetko() -> crate::cesta_zvuku::Povolenia {
+        crate::cesta_zvuku::Povolenia { priechod: true, viac_kanalov: true }
+    }
+
+    fn nic() -> crate::cesta_zvuku::Povolenia {
+        crate::cesta_zvuku::Povolenia { priechod: false, viac_kanalov: false }
+    }
+
+    /// **H229:** priechod AC-3 / E-AC-3 do televízora len s povolením automatiky **a** formátom v EDID;
     /// E-AC-3 len keď ovládač prijme 192 kHz (linka 4 × 48 kHz); analógová karta nikdy.
     #[test]
     fn h229_priechod_podla_edid_a_volby() {
@@ -3123,7 +3160,7 @@ mod skusky {
             oneskorenie_ms: None,
         };
         let p = |t: &crate::zvuk::film::ZvukEdid, v: &VystupZvuku, zap: bool| {
-            let s = schopnosti_vystupu(Some(t), v, None, zap).unwrap();
+            let s = schopnosti_vystupu(Some(t), v, None, if zap { vsetko() } else { nic() }).unwrap();
             (s.priechod_ac3, s.priechod_eac3)
         };
         assert_eq!(p(&tv(true, true), &vsetky, true), (true, true));
@@ -3133,7 +3170,7 @@ mod skusky {
         assert_eq!(p(&tv(true, true), &vy(vec![44_100, 48_000]), true), (true, false), "ovládač bez 192 kHz");
         // analógová karta (Nastavenia na TV) – priechod nikdy
         let analog = VystupZvuku { meno: "Headphones".into(), ..vsetky.clone() };
-        let s = schopnosti_vystupu(Some(&tv(true, true)), &analog, Some("Headphones"), true).unwrap();
+        let s = schopnosti_vystupu(Some(&tv(true, true)), &analog, Some("Headphones"), vsetko()).unwrap();
         assert!(!s.priechod_ac3 && !s.priechod_eac3);
     }
 

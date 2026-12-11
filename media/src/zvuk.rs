@@ -169,6 +169,16 @@ pub trait DekoderZvuku: std::fmt::Debug + Send {
     fn zmiesavaj_na_stereo(&mut self, _koeficienty: &[[f64; 2]]) -> bool {
         false
     }
+
+    /// **H229 – počet výstupných kanálov (rozhranie s dekodérom E-AC-3, H228):** výstup HDMI prijme najviac `kanalov`
+    /// (3–7) kanálov LPCM a stopa ich má viac (E-AC-3 7.1 a televízor 5.1). Dekodér smie vrátiť menej kanálov – pri
+    /// E-AC-3 len nezávislý podtok programu 0 (5.1, A/52 príloha E §3.8.2: závislé podtoky sa nedekódujú). `true` =
+    /// odteraz vracia bloky s najviac `kanalov` kanálmi a [`parametre`](Self::parametre) to už hovoria; `false` =
+    /// nevie (predvolené) – prevodník HDMI potom zmieša na stereo ([`Self::zmiesavaj_na_stereo`]). Stereo výstup
+    /// (2 kanály) ide vždy cez [`Self::zmiesavaj_na_stereo`]. Volá sa pred prvým paketom.
+    fn vystupnych_kanalov(&mut self, _kanalov: u8) -> bool {
+        false
+    }
 }
 
 /// Oreže `zaciatok` rámcov zo začiatku a `koniec` rámcov z konca bloku (bezmedzerové prehrávanie).

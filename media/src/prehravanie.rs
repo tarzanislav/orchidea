@@ -115,6 +115,12 @@ pub fn vystup_zvuku(
         return Ok((p, None));
     }
     let mut d = dekoder_stopy(s, vonkajsi)?;
+    // H229: výstup prijme menej kanálov ako stopa (E-AC-3 7.1 a televízor 5.1) – dekodér smie dekódovať menej
+    // (len podtok programu 0); stereo rieši zmiešanie pred IMDCT nižšie (H124)
+    let max = schopnosti.max_kanalov;
+    if !volby.stereo && (3..8).contains(&max) && d.parametre().kanalov > max {
+        d.vystupnych_kanalov(max);
+    }
     let vystup = Stopa { zvuk: Some(*d.parametre()), ..s.clone() };
     let mut p = PrevodnikZvuku::novy(&vystup, schopnosti, volby)?;
     // H124: zmiešanie na stereo v dekodéri (AC-3 pred IMDCT – 2 transformácie namiesto 6 na blok) tými istými
@@ -2119,6 +2125,72 @@ mod skusky {
     struct FalosnyEac3 {
         parametre: ParametreZvuku,
         zavislych: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    /// **H229:** falošný dekodér E-AC-3 7.1, ktorý vie vydať len 5.1 (podtok programu 0) – skúška rozhrania
+    /// `DekoderZvuku::vystupnych_kanalov`.
+    #[derive(Debug)]
+    struct Falosny71 {
+        parametre: ParametreZvuku,
+    }
+
+    impl DekoderZvuku for Falosny71 {
+        fn parametre(&self) -> &ParametreZvuku {
+            &self.parametre
+        }
+        fn dekoduj(&mut self, _paket: &Paket, vystup: &mut BlokZvuku) -> Vysledok<()> {
+            let k = self.parametre.kanalov as usize;
+            vystup.frekvencia = 48_000;
+            vystup.rozlozenie = self.parametre.rozlozenie;
+            vystup.ramcov = 1536;
+            vystup.vzorky = crate::zvuk::VzorkyZvuku::F32(vec![0.0; k * 1536]);
+            Ok(())
+        }
+        fn predbeh_ns(&self) -> i64 {
+            0
+        }
+        fn reset(&mut self) {}
+        fn vystupnych_kanalov(&mut self, kanalov: u8) -> bool {
+            if kanalov < 6 {
+                return false;
+            }
+            self.parametre.kanalov = 6;
+            self.parametre.rozlozenie = RozlozenieKanalov::S5_1;
+            true
+        }
+    }
+
+    /// **H229 – počet výstupných kanálov:** E-AC-3 7.1 a televízor s 6 kanálmi LPCM → dekodér vydá 5.1 (podtok
+    /// programu 0) a ide sa bez zmiešania na stereo; televízor s 8 kanálmi → 7.1; stereo → zmiešanie (H124).
+    #[test]
+    fn h229_vystupnych_kanalov_eac3_71() {
+        let vyroba = |s: &Stopa| -> Option<Vysledok<Box<dyn DekoderZvuku>>> {
+            (s.kodek == Kodek::Eac3)
+                .then(|| Ok(Box::new(Falosny71 { parametre: s.zvuk.unwrap() }) as Box<dyn DekoderZvuku>))
+        };
+        let volby = VolbyPrehravania {
+            vonkajsi_dekoder_zvuku: Some(VonkajsiDekoderZvuku(std::sync::Arc::new(vyroba))),
+            ..VolbyPrehravania::default()
+        };
+        let kanaly = |max: u8| {
+            let mut u = Umely::novy(true, true);
+            u.stopy[1].kodek = Kodek::Eac3;
+            u.stopy[1].zvuk = Some(ParametreZvuku {
+                frekvencia: 48_000,
+                kanalov: 8,
+                rozlozenie: RozlozenieKanalov::S7_1,
+                bitov: None,
+            });
+            let tv = SchopnostiHdmi { max_kanalov: max, ..hdmi() };
+            crate::zvuk::nastav_eac3_v_skuske(Some(false));
+            let p = Prehravanie::otvor(Box::new(u), &tv, &volby).unwrap();
+            crate::zvuk::nastav_eac3_v_skuske(None);
+            let z = p.info().zvuk.clone().unwrap();
+            (z.nastavenie.kanalov, z.cesta)
+        };
+        assert_eq!(kanaly(6), (6, CestaZvuku::Pcm), "5.1 z podtoku programu 0, nie stereo");
+        assert_eq!(kanaly(8), (8, CestaZvuku::Pcm), "7.1 celé");
+        assert_eq!(kanaly(2).1, CestaZvuku::ZmiesanieNaStereo);
     }
 
     impl DekoderZvuku for FalosnyEac3 {

@@ -4635,10 +4635,10 @@ pub(crate) fn vytah_verejnych_zapnuty() -> bool {
 }
 
 /// Nastavenie zariadenia z karty (SKLENIK.TXT); karta nedostupná = predvolené nastavenie.
-/// **H229:** priechod zvuku AC-3 a E-AC-3 do televízora (`zvuk_priechod=ano` v SKLENIK.TXT – predvolene nie, kým ho
-/// neoverí skutočný televízor; bez riadku v Nastaveniach TV). Číta ho aj proces prehrávača (`prehravac.rs`).
-pub(crate) fn zvuk_priechod_zapnuty() -> bool {
-    nastavenie_karty().zvuk_priechod == Some(true)
+/// **H229:** voľba cesty zvuku `zvuk_vystup=` v SKLENIK.TXT (predvolené `automaticky`; bez riadku v Nastaveniach TV).
+/// Číta ju aj proces prehrávača (`cesta_zvuku::volba`).
+pub(crate) fn volba_zvuku_karty() -> sklenik_karta::ZvukVystup {
+    nastavenie_karty().zvuk_vystup.unwrap_or_default()
 }
 
 /// **H229:** EDID, pre ktorý tento proces naposledy zapísal riadok `TV zvuk EDID`.
@@ -4652,31 +4652,19 @@ fn novy_riadok_zvuku_edid(edid: &[u8]) -> Option<String> {
         return None;
     }
     *posledny = Some(edid.to_vec());
-    Some(riadok_zvuku_edid(edid, zvuk_priechod_zapnuty()))
+    Some(riadok_zvuku_edid(edid, volba_zvuku_karty()))
 }
 
 /// **H229 – zvukové schopnosti televízora z EDID** (CTA-861, Audio Data Block – krátke popisy zvuku: formát, kanály,
 /// frekvencie, pri LPCM bity; rozbor `samomeranie::rozloz_zvuk_edid` – ten istý EDID ako stupnica a orezanie H208)
-/// a čo s tým urobí prehrávač: priechod AC-3 / E-AC-3 (IEC 61937) len s voľbou `priechod` (`zvuk_priechod=ano`)
-/// a formátom v EDID (`prehravac::priechod_do_tv` ešte overí 192 kHz ovládača), inak dekóduje LÝRA. Napr.
-/// `TV zvuk EDID: LPCM 2 k. 32/44,1/48 kHz 16/20/24 b · AC-3 6 k. 48 kHz do 640 kb/s · E-AC-3 8 k. 48 kHz · priechod
-/// nie (zvuk_priechod=nie)`.
-pub(crate) fn riadok_zvuku_edid(edid: &[u8], priechod: bool) -> String {
+/// a čo s tým urobí automatika (`cesta_zvuku::plan_tv` – priechod, LPCM s viac kanálmi, stereo podľa voľby
+/// `zvuk_vystup` a overenia). Napr. `TV zvuk EDID: LPCM 2 k. 32/44,1/48 kHz 16/20/24 b · AC-3 6 k. 48 kHz do 640
+/// kb/s · E-AC-3 8 k. 48 kHz · zvuk_vystup=automaticky → stereo (priechod AC-3, E-AC-3 zatiaľ neoverené)`.
+pub(crate) fn riadok_zvuku_edid(edid: &[u8], volba: sklenik_karta::ZvukVystup) -> String {
     let popis = crate::samomeranie::rozloz_zvuk_edid(edid)
         .map_or_else(|| "bez zvuku (EDID bez rozšírenia CTA-861)".to_string(), |z| z.popis());
     let tv = crate::zvuk::film::zvuk_z_edid(edid);
-    let formaty: Vec<&str> =
-        [(tv.as_ref().is_some_and(|t| t.ac3), "AC-3"), (tv.as_ref().is_some_and(|t| t.eac3), "E-AC-3")]
-            .into_iter()
-            .filter(|x| x.0)
-            .map(|x| x.1)
-            .collect();
-    let priechod = match (priechod, formaty.is_empty()) {
-        (false, _) => "priechod nie (zvuk_priechod=nie)".to_string(),
-        (true, true) => "priechod nie (televízor AC-3 ani E-AC-3 nehlási)".to_string(),
-        (true, false) => format!("priechod {} (zvuk_priechod=ano)", formaty.join(", ")),
-    };
-    format!("TV zvuk EDID: {popis} · {priechod}")
+    format!("TV zvuk EDID: {popis} · {}", crate::cesta_zvuku::plan_tv(tv.as_ref(), volba))
 }
 
 fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
@@ -11349,15 +11337,18 @@ mod skusky {
         d[128..].copy_from_slice(&c);
         let zaklad = "TV zvuk EDID: LPCM 2 k. 32/44,1/48 kHz 16/20/24 b · AC-3 6 k. 48 kHz do 640 kb/s · E-AC-3 8 k. \
                       48 kHz · DTS 6 k. 48 kHz do 1536 kb/s · bez bloku HDMI (DVI?)";
-        assert_eq!(riadok_zvuku_edid(&d, false), format!("{zaklad} · priechod nie (zvuk_priechod=nie)"));
+        use sklenik_karta::ZvukVystup;
+        let a = riadok_zvuku_edid(&d, ZvukVystup::Automaticky);
+        assert!(a.starts_with(&format!("{zaklad} · zvuk_vystup=automaticky → ")), "{a}");
+        assert!(a.contains("AC-3, E-AC-3"), "{a}");
         assert_eq!(
-            riadok_zvuku_edid(&d, true),
-            format!("{zaklad} · priechod AC-3, E-AC-3 (zvuk_priechod=ano)")
+            riadok_zvuku_edid(&d, ZvukVystup::Stereo),
+            format!("{zaklad} · zvuk_vystup=stereo → stereo (priechod AC-3, E-AC-3 vypnuté voľbou)")
         );
-        // monitor bez rozšírenia CTA (len základný blok) – bez zvuku, priechod nie
+        // monitor bez rozšírenia CTA (len základný blok) – bez zvuku, stereo
         assert_eq!(
-            riadok_zvuku_edid(&d[..128], true),
-            "TV zvuk EDID: bez zvuku (EDID bez rozšírenia CTA-861) · priechod nie (televízor AC-3 ani E-AC-3 nehlási)"
+            riadok_zvuku_edid(&d[..128], ZvukVystup::Automaticky),
+            "TV zvuk EDID: bez zvuku (EDID bez rozšírenia CTA-861) · zvuk_vystup=automaticky → stereo"
         );
         // ten istý EDID druhýkrát (návrat z filmu) – bez riadku; iný (hotplug) – riadok
         let mut iny = d.clone();
