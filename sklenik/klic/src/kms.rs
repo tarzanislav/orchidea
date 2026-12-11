@@ -1844,6 +1844,18 @@ pub fn umiestnenie(
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 impl Kms {
     /// EDID pripojeného televízora (vlastnosť konektora) – A7: zvuk televízora (CTA-861).
+    /// **H225:** po udalosti HDMI (hotplug) znova zistí monitor na výstupe – GETCONNECTOR s `count_modes` 0 (jadro
+    /// zistí stav a prečíta EDID cez DDC, `drm_mode_getconnector` → `fill_modes`), potom vlastnosť EDID. Vráti
+    /// (pripojený, EDID); chyba = (false, None).
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn zisti_vystup(&self) -> (bool, Option<Vec<u8>>) {
+        let mut kon = Konektor { connector_id: self.konektor, ..Konektor::default() };
+        if sys::ioctl_struct(self.fd(), GETCONNECTOR, &mut kon).is_err() {
+            return (false, None);
+        }
+        (kon.connection == 1, self.edid())
+    }
+
     pub fn edid(&self) -> Option<Vec<u8>> {
         let id = self.vlastnosti(self.konektor, OBJ_CONNECTOR).ok()?.get("EDID")?.1 as u32;
         if id == 0 {
