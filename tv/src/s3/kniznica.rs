@@ -505,6 +505,9 @@ pub struct KniznicaS3 {
     klavesnica: bool,
     /// **H207:** text sa zmenil od posledného vyhľadania (Enter na poli po písaní z USB klávesnice = vyhľadať)
     upravene: bool,
+    /// **H207 (nález H209 D3):** posledný znak prišiel z klávesnice (USB, SMS z ovládača) – Enter (OK) vyhľadá aj pri
+    /// klávesnici na obrazovke; OK na klávese obrazovky či šípka ho zrušia
+    z_klavesnice: bool,
 }
 
 /// H116: rozmer mriežky plagátov – stĺpce, plagát, stĺpec (plagát v jeho strede, názov v celej šírke) a rad.
@@ -717,6 +720,7 @@ impl KniznicaS3 {
             do_mriezky: false,
             klavesnica: false,
             upravene: false,
+            z_klavesnice: false,
             jazyk: texty::Jazyk::Sk,
             krajiny_pozerane: Vec::new(),
         };
@@ -1504,9 +1508,31 @@ impl KniznicaS3 {
     }
 
     /// Výška nadpisu panela.
+    /// **H207 (nález H209 D2):** poznámka pod nadpisom zoznamu Krajina pôvodu, kým žiadny titul krajinu nemá (server
+    /// S3 ju neposiela) – hneď pri výbere, nie až po hľadaní; zmizne, keď zdroj krajiny dodá
+    /// ([`UdalostKniznice::Krajiny`], krajiny v tituloch).
+    fn poznamka_panela(&self) -> Option<&'static str> {
+        match self.panel {
+            Some(Panel::MoznostiNahodne(RiadokNahodneho::Krajina, _))
+                if self.krajiny_pozname().is_empty() =>
+            {
+                Some("s3.nahodny.krajina_poznamka")
+            }
+            _ => None,
+        }
+    }
+
+    /// **H207:** poznámka panela (skúšky).
+    pub fn poznamka_zoznamu(&self) -> Option<&'static str> {
+        self.poznamka_panela()
+    }
+
     fn nadpis_panela(&self) -> f32 {
         let st = &self.stupnica;
-        (HORE - DOLE) * st.text.velkost + st.rozmer(32.0)
+        // H209 D2: pod nadpisom poznámka (najviac dva riadky popisu)
+        let poznamka =
+            if self.poznamka_panela().is_some() { 2.0 * prvky_tv::rozstup_riadkov(st.popis) } else { 0.0 };
+        (HORE - DOLE) * st.text.velkost + st.rozmer(32.0) + poznamka
     }
 
     /// Riadkov panela na obrazovke.
@@ -2136,6 +2162,8 @@ impl KniznicaS3 {
                 Mys::Stlacenie { x, y } => {
                     if let Some(z) = self.prvok_hladania_na(x, y) {
                         self.zona = z;
+                        // klik na kláves píše (nie Enter po USB klávesnici)
+                        self.z_klavesnice = false;
                         return match self.kluc(Kluc::Ok) {
                             AkciaS3::Nic => self.cela(),
                             a => a,
@@ -2350,8 +2378,21 @@ impl KniznicaS3 {
                     _ => return AkciaS3::Nic,
                 }
             }
-            (_, Kluc::Znak(c)) => return self.pis(c.to_lowercase().next().unwrap_or(c)),
-            (_, Kluc::Zmaz) => return self.zmaz(),
+            (_, Kluc::Znak(c)) => {
+                let a = self.pis(c.to_lowercase().next().unwrap_or(c));
+                self.z_klavesnice = self.zalozka == Zalozka::Hladat;
+                return a;
+            }
+            (_, Kluc::Zmaz) => {
+                let a = self.zmaz();
+                self.z_klavesnice = self.zalozka == Zalozka::Hladat;
+                return a;
+            }
+            // H209 D3: Enter po písaní z USB klávesnice vyhľadá aj pri klávesnici na obrazovke (nestlačí kláves)
+            (ZonaKniznice::Klavesnica(..), Kluc::Ok) if self.z_klavesnice => {
+                self.z_klavesnice = false;
+                return self.vyhladaj();
+            }
             (ZonaKniznice::Hlavicka(i), k) => {
                 let prvky = self.prvky_hlavicky();
                 match k {
@@ -2406,6 +2447,8 @@ impl KniznicaS3 {
                 }
             }
             (ZonaKniznice::Klavesnica(rad, s), k) => {
+                // H209 D3: kláves obrazovky (šípky, OK) – ďalší Enter už nie je z USB klávesnice
+                self.z_klavesnice = false;
                 let posledny_rad = RADY_ZNAKOV.len();
                 match k {
                     // H207: dolný rad – Medzera, Zmazať, Hľadať (po dvoch stĺpcoch)
@@ -2819,6 +2862,14 @@ impl KniznicaS3 {
         let w = o.w - 2.0 * pd;
         let nadpis = skrat(k, &nadpis, w, st.text);
         k.text(&nadpis, x, o.y + pd + HORE * st.text.velkost, st.text, t.text);
+        if let Some(kl) = self.poznamka_panela() {
+            let z0 = o.y + pd + (HORE - DOLE) * st.text.velkost + r(12.0) + HORE * st.popis.velkost;
+            for (i, riadok) in prvky_tv::zalom(k, texty::text(j, kl), w, st.popis).iter().take(2).enumerate()
+            {
+                let z = z0 + i as f32 * prvky_tv::rozstup_riadkov(st.popis);
+                k.text(riadok, x, z, st.popis, t.text_druhy);
+            }
+        }
         let y0 = o.y + pd + self.nadpis_panela();
         let vidno = self.riadkov_na_panel();
         let n = riadky.len();

@@ -785,7 +785,10 @@ fn hladanie() {
         (f.hladaj.as_deref(), f.druh.as_deref(), f.triedenie.as_deref()),
         (Some("hory n"), None, None)
     );
-    // klávesnica na obrazovke: OK na „a“ (rad 0, stĺpec 0), Medzera, Zmazať
+    // klávesnica na obrazovke: OK na „a“ (rad 0, stĺpec 0), Medzera, Zmazať – H209 D3: po šípke (Enter hneď po
+    // písaní z USB klávesnice by vyhľadal)
+    k(&mut s, Kluc::Vpravo);
+    k(&mut s, Kluc::Vlavo);
     k(&mut s, Kluc::Ok);
     assert_eq!(s.hladany_text(), "hory na");
     for _ in 0..6 {
@@ -1678,4 +1681,50 @@ fn h207_mena_krajin_v_pisme() {
         }
     }
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// **H209 D3:** Enter z USB klávesnice v poli Hľadať vyhľadá aj pri klávesnici na obrazovke (nestlačí zameraný
+/// kláves); OK na klávese obrazovky po šípke píše. **D2:** v zozname Krajina pôvodu hneď poznámka, kým tituly
+/// krajinu nemajú; zmizne, keď zdroj krajiny dodá.
+#[test]
+fn h209_usb_enter_a_poznamka_krajiny() {
+    let st = StupnicaTv::REFERENCNA;
+    let mut s = KniznicaS3::nova(st, Zalozka::Hladat);
+    k(&mut s, Kluc::Ok);
+    assert!(s.klavesnica_vidno());
+    for c in "hory".chars() {
+        k(&mut s, Kluc::Znak(c));
+    }
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.hladany_text(), "hory");
+    assert!(!s.klavesnica_vidno(), "Enter vyhľadal");
+    // po šípke OK na klávese obrazovky píše
+    let mut s = KniznicaS3::nova(st, Zalozka::Hladat);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Znak('x'));
+    k(&mut s, Kluc::Vpravo);
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.hladany_text(), "xb");
+    assert!(s.klavesnica_vidno());
+    // D2: poznámka v zozname krajín
+    use orchidea_tv::s3::FiltreNahodneho;
+    let mut kn = KniznicaS3::nahodneho(st, FiltreNahodneho::default());
+    kn.otvor_filtre_nahodneho();
+    for kl in [Kluc::Dole, Kluc::Dole, Kluc::Ok] {
+        k(&mut kn, kl);
+    }
+    assert_eq!(kn.poznamka_zoznamu(), Some("s3.nahodny.krajina_poznamka"));
+    for j in Jazyk::VSETKY {
+        merat_kontrast(true);
+        let mut kr = kn.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
+        merat_kontrast(false);
+        let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+        let poznamka: Vec<&Meranie> = m.iter().filter(|x| x.co.to_lowercase().contains("server")).collect();
+        assert!(!poznamka.is_empty(), "{j:?}");
+        for x in &poznamka {
+            assert!(x.x + x.w <= 1920.0 - TV_AKCIA_X + 0.5, "{j:?}: {} v ploche", x.co);
+        }
+    }
+    kn.udalost(UdalostKniznice::Krajiny(vec!["CZ".into()]));
+    assert_eq!(kn.poznamka_zoznamu(), None, "zdroj krajiny dodal");
 }

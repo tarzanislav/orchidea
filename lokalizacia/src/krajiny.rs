@@ -376,11 +376,23 @@ pub fn kod(meno_alebo_kod: &str) -> Option<&'static str> {
         return Some(k.kod);
     }
     let male = t.to_lowercase();
-    if let Some((_, k)) = INE_MENA.iter().find(|(m, _)| *m == male) {
-        return Some(k);
-    }
-    KRAJINY.iter().find(|k| [k.cs, k.sk, k.en].iter().any(|m| m.to_lowercase() == male)).map(|k| k.kod)
+    // H209 d7: mená malými písmenami raz za beh (nie 762 alokácií pri každom porovnaní)
+    MENA.get_or_init(|| {
+        let mut v: Vec<(String, &'static str)> = INE_MENA.iter().map(|(m, k)| (m.to_string(), *k)).collect();
+        for k in KRAJINY {
+            for m in [k.cs, k.sk, k.en] {
+                v.push((m.to_lowercase(), k.kod));
+            }
+        }
+        v
+    })
+    .iter()
+    .find(|(m, _)| *m == male)
+    .map(|(_, k)| *k)
 }
+
+/// Mená a varianty malými písmenami → kód (pozri [`kod`]).
+static MENA: std::sync::OnceLock<Vec<(String, &'static str)>> = std::sync::OnceLock::new();
 
 /// Meno krajiny s kódom `kod` v jazyku `j`; neznámy kód = `None`.
 pub fn meno(kod: &str, j: Jazyk) -> Option<&'static str> {

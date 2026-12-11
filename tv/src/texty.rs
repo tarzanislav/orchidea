@@ -1167,6 +1167,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.nahodny.ziadny_filter", "žádný filtr", "žiadny filter", "no filter"),
     ("s3.nahodny.vsetky_zrusit", "Vše (zrušit výběr)", "Všetky (zrušiť výber)", "All (clear selection)"),
     ("s3.nahodny.hladam", "Hledám…", "Hľadám…", "Searching…"),
+    // H209 D2: poznámka v zozname Krajina pôvodu, kým tituly krajinu nemajú
+    (
+        "s3.nahodny.krajina_poznamka",
+        "Server médií zemi původu zatím neposílá.",
+        "Server médií krajinu pôvodu zatiaľ neposiela.",
+        "The media server does not send the country of origin yet.",
+    ),
     // H207: filter Krajina pôvodu, ale titulom krajinu server neposiela
     (
         "s3.nahodny.krajina_bez_udajov",

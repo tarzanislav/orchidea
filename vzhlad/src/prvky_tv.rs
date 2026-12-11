@@ -441,11 +441,21 @@ pub fn pozadie_domova(k: &mut Kreslic, t: &Tema, p: PozadieDomova, obraz: Option
         _ => false,
     });
     if !hotove {
-        let mut cele = Kreslic::novy(w as f32 / k.mierka, h as f32 / k.mierka, k.mierka, t.okolie);
-        cele.p = Platno::nove(w, h, t.okolie);
-        pozadie_farebne(&mut cele, t);
-        kopiruj(k, &cele.p.body);
-        POZADIE.with(|c| *c.borrow_mut() = Some((kluc, cele.p.body)));
+        match orez {
+            // bez orezania priamo do plátna (ako pred H207)
+            None => {
+                pozadie_farebne(k, t);
+                POZADIE.with(|c| *c.borrow_mut() = Some((kluc, k.p.body.clone())));
+            }
+            // H209 d5: s orezaním do jedného plátna navyše (kreslič s malým plátnom, potom celé)
+            Some(_) => {
+                let mut cele = Kreslic::novy(1.0, 1.0, k.mierka, t.okolie);
+                cele.p = Platno::nove(w, h, t.okolie);
+                pozadie_farebne(&mut cele, t);
+                kopiruj(k, &cele.p.body);
+                POZADIE.with(|c| *c.borrow_mut() = Some((kluc, cele.p.body)));
+            }
+        }
     }
 }
 

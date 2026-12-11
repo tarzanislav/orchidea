@@ -85,6 +85,12 @@ impl PamatDetailov {
         }
     }
 
+    /// **H207 (nález H209 D1):** detail titulu `id` preč z pamäte (zmena zoznamu zlyhala – stav potvrdený serverom
+    /// sa pri ďalšom otvorení načíta znova, nie odhadne).
+    pub fn zabudni_titul(&mut self, id: &str) {
+        self.v.retain(|(_, d)| d.suhrn.id != id);
+    }
+
     /// Vek detailu v pamäti (bez zmeny poradia).
     pub fn vek(&self, id: &str) -> Option<Duration> {
         self.v.iter().find(|(_, d)| d.suhrn.id == id).map(|(t, _)| t.elapsed())

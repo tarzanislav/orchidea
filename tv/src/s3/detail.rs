@@ -269,6 +269,9 @@ pub struct DetailS3 {
     /// **H207:** zmeny vlastných zoznamov ukázané hneď, ešte nepotvrdené (id zoznamu, titul v ňom) – nové údaje
     /// detailu zo servera ich neprepíšu
     cakajuce_zoznamy: Vec<(String, bool)>,
+    /// **H207 (nález H209 D1):** stav zoznamu potvrdený serverom pred prvou čakajúcou zmenou (id zoznamu, titul
+    /// v ňom) – chyba poslednej čakajúcej zmeny vráti tento stav (rýchle OK, OK – ako ★ v H199 D2)
+    potvrdene_zoznamy: Vec<(String, bool)>,
 }
 
 fn hladko(v: f32) -> f32 {
@@ -689,6 +692,7 @@ impl DetailS3 {
             prvy_v_okne: 0,
             hlasenie_okna: None,
             cakajuce_zoznamy: Vec::new(),
+            potvrdene_zoznamy: Vec::new(),
         };
         d.rozloz();
         d
@@ -1592,13 +1596,26 @@ impl DetailS3 {
                 if self.okno != OknoDetailu::Ziadne {
                     return self.kluc_okna(k);
                 }
-                self.kluc(k)
+                // H209 d3: hlásenie pod tlačidlami (zmena zoznamu zlyhala po zatvorení okna) do ďalšieho klávesu
+                let hlasenie = self.hlasenie_okna.take().is_some();
+                match self.kluc(k) {
+                    AkciaS3::Nic if hlasenie => AkciaS3::Prekresli(self.pas(Zona::Tlacidla)),
+                    a => a,
+                }
             }
             UdalostDetailuS3::Mys(m) => self.mys(m),
             UdalostDetailuS3::Zoznamy { titul, zoznamy } => {
                 if titul != self.detail.suhrn.id {
                     return AkciaS3::Nic;
                 }
+                // H209 d8: kurzor ostane na tom istom zozname (podľa id), aj keď zoznam pribudol či zmizol
+                let pred = match (self.okno, &self.zoznamy_okna) {
+                    (OknoDetailu::Zoznamy(c), Some(z)) => match self.riadky_okna().get(c) {
+                        Some(RiadokOkna::Zoznam(i)) => z.get(*i).map(|x| (x.druh, x.id.clone())),
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 // chyba pri obnove už ukázaných zoznamov: zoznamy ostanú (stav ✓ je z detailu titulu)
                 match zoznamy {
                     Some(z) => {
@@ -1609,6 +1626,11 @@ impl DetailS3 {
                 }
                 if let OknoDetailu::Zoznamy(c) = self.okno {
                     let n = self.riadky_okna().len();
+                    let c = pred
+                        .and_then(|(d, id)| {
+                            self.zoznamy_okna.as_ref()?.iter().position(|x| x.druh == d && x.id == id)
+                        })
+                        .unwrap_or(c);
                     self.okno = OknoDetailu::Zoznamy(c.min(n.saturating_sub(1)));
                     self.uprav_posun_okna();
                     return Self::cela();
@@ -1624,12 +1646,29 @@ impl DetailS3 {
                 {
                     self.cakajuce_zoznamy.remove(i);
                 }
-                let novy = if ok { pridane } else { !pridane };
+                // H209 D1: stav potvrdený serverom – úspech ho prepíše, chyba ho nechá (nie `!pridane`)
+                let potvrdeny = match self.potvrdene_zoznamy.iter_mut().find(|(z, _)| *z == zoznam) {
+                    Some(x) => {
+                        if ok {
+                            x.1 = pridane;
+                        }
+                        x.1
+                    }
+                    None => {
+                        let v = if ok { pridane } else { !pridane };
+                        self.potvrdene_zoznamy.push((zoznam.clone(), v));
+                        v
+                    }
+                };
                 // ďalšia čakajúca zmena toho istého zoznamu (rýchle OK, OK) má prednosť
                 let novy =
-                    self.cakajuce_zoznamy.iter().rev().find(|(z, _)| *z == zoznam).map_or(novy, |x| x.1);
+                    self.cakajuce_zoznamy.iter().rev().find(|(z, _)| *z == zoznam).map_or(potvrdeny, |x| x.1);
+                if !self.cakajuce_zoznamy.iter().any(|(z, _)| *z == zoznam) {
+                    self.potvrdene_zoznamy.retain(|(z, _)| *z != zoznam);
+                }
                 self.nastav_v_zozname(&zoznam, novy);
                 if !ok {
+                    // H209 d3: aj po zatvorení okna – pod tlačidlami do ďalšieho klávesu
                     self.hlasenie_okna = Some("s3.oznacenie.chyba");
                 }
                 if self.okno == OknoDetailu::Ziadne && ok {
@@ -2011,6 +2050,12 @@ impl DetailS3 {
                         AkciaS3::Oznac { id, co: Oznacenie::ChcemVidiet, zapnut }
                     }
                     super::zoznamy::DruhZoznamu::Vlastny => {
+                        // H209 D1: stav pred prvou čakajúcou zmenou je potvrdený serverom
+                        if !self.cakajuce_zoznamy.iter().any(|(x, _)| *x == z.id)
+                            && !self.potvrdene_zoznamy.iter().any(|(x, _)| *x == z.id)
+                        {
+                            self.potvrdene_zoznamy.push((z.id.clone(), !zapnut));
+                        }
                         self.nastav_v_zozname(&z.id, zapnut);
                         self.cakajuce_zoznamy.push((z.id.clone(), zapnut));
                         AkciaS3::ZoznamPolozka { zoznam: z.id, id, pridat: zapnut }
@@ -2683,7 +2728,11 @@ impl DetailS3 {
         {
             let z = z - self.posun_y;
             if z - st.popis.velkost >= yh && spodok(z, st.popis) <= yd {
-                let txt = self.text_tlacidla(j, self.druhy[i]);
+                // H209 d3: hlásenie (zmena zoznamu zlyhala po zatvorení okna) namiesto mena tlačidla
+                let txt = match (self.okno, self.hlasenie_okna) {
+                    (OknoDetailu::Ziadne, Some(h)) => texty::text(j, h).to_string(),
+                    _ => self.text_tlacidla(j, self.druhy[i]),
+                };
                 let o = self.tlacidlo_obd(i);
                 let tw = k.sirka(&txt, st.popis);
                 let x = (o.x + o.w / 2.0 - tw / 2.0)
