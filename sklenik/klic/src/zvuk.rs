@@ -1725,6 +1725,71 @@ pub mod film {
                 bez_diery(&s.zahrate());
             }
         }
+
+        /// **H229 – priechod E-AC-3 na RPi (vc4-hdmi prijíma len `IEC958_SUBFRAME_LE`):** dávka IEC 61937 z prevodníka
+        /// médií ide do podrámcov IEC 60958, ktoré skladá KLÍČ – preambula B na začiatku bloku 192 rámcov, slová
+        /// dávky (Pa 0xF872, Pb 0x4E1F, Pc 0x0015 = E-AC-3) v bitoch 12–27 a **stav kanála z prevodníka** po bite
+        /// v bite 30: bit 1 „nie PCM“, frekvencia 192 kHz (bajt 3 = 0x0E). Softvérová hlasitosť priechod nemení.
+        #[test]
+        fn h229_priechod_eac3_podramce_iec958() {
+            use orchidea_media::hdmi::{PrevodnikZvuku, VolbyZvuku};
+            use orchidea_media::r5::SchopnostiHdmi;
+            use orchidea_media::stopa::{Kodek, ParametreZvuku, Stopa};
+            use orchidea_media::zvuk::RozlozenieKanalov;
+            let zakladna = orchidea_media::cas::zakladna_z_frekvencie(48_000).unwrap();
+            let mut s = Stopa::nova(1, Kodek::Eac3, zakladna);
+            s.zvuk = Some(ParametreZvuku {
+                frekvencia: 48_000,
+                kanalov: 6,
+                rozlozenie: RozlozenieKanalov::S5_1,
+                bitov: None,
+            });
+            let tv = SchopnostiHdmi {
+                formaty: vec![FormatVzoriekHdmi::Iec958PodramecLe],
+                max_kanalov: 2,
+                frekvencie: vec![48_000],
+                max_bitov: 24,
+                priechod_eac3: true,
+                ..SchopnostiHdmi::default()
+            };
+            let mut p = PrevodnikZvuku::novy(&s, &tv, VolbyZvuku::default()).unwrap();
+            let n = p.nastavenie().clone();
+            assert_eq!(
+                (n.format, n.frekvencia, n.kanalov),
+                (FormatVzoriekHdmi::Iec958PodramecLe, 192_000, 2)
+            );
+            // rámec E-AC-3 so 6 blokmi (numblkscod 3), 5.1, 400 bajtov
+            let mut r = vec![0x0B, 0x77, 0, 199, 0x30 | (7 << 1) | 1, 16 << 3, 0, 0];
+            r.resize(400, 0x5A);
+            let z = p
+                .priechod(&orchidea_media::Paket {
+                    data: r,
+                    pts: Some(0),
+                    ..orchidea_media::Paket::default()
+                })
+                .unwrap();
+            assert_eq!(z.ramcov, 6144);
+            let f = Falosne::nove(true);
+            f.0.borrow_mut().buffer = 8192;
+            let mut pz = PrudZvuku::nad(f.clone(), Format::Iec958, 2, 192_000, (8192, 1536), &n, true);
+            assert_eq!(pz.zapis(&z.data).unwrap(), 6144);
+            let lave: Vec<u32> = f.0.borrow().fronta.iter().map(|&x| x as u32).collect();
+            assert_eq!(lave.len(), 6144);
+            // ľavé podrámce (falošné zariadenie si pamätá ľavý kanál): Pa, Pc, prvé slovo rámca 0x0B77 (Pb a Pd vpravo)
+            let lave_slova: Vec<u32> = lave.iter().map(|x| (x >> 12) & 0xFFFF).collect();
+            assert_eq!(&lave_slova[..3], &[0xF872, 0x0015, 0x0B77]);
+            assert_eq!(lave[0] & 0xF, 0x8, "preambula B – začiatok bloku");
+            assert_eq!(lave[1] & 0xF, 0x2, "preambula M");
+            // stav kanála po bite z rámcov 0–191 (bit 30) = bajty z prevodníka
+            let mut stav = [0u8; 24];
+            for (i, x) in lave[..192].iter().enumerate() {
+                stav[i / 8] |= (((x >> 30) & 1) as u8) << (i % 8);
+            }
+            assert_eq!(stav, n.stav_kanala);
+            assert_eq!(stav[0] & 0b10, 0b10, "nie PCM");
+            assert_eq!(stav[3], 0x0E, "192 kHz");
+            assert!(lave.iter().all(|x| (x >> 4).count_ones() % 2 == 0), "parita");
+        }
     }
 }
 

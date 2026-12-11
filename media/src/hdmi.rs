@@ -765,6 +765,9 @@ impl PrevodnikZvuku {
                     Chyba::PoskodeneData(format!("paket {} nie je celý rámec AC-3/E-AC-3", druh_meno(druh)))
                 })?;
             let ramec = &paket.data[o..o + h.dlzka];
+            // H229: závislý podtok alebo nezávislý podtok iného programu E-AC-3 – patrí do dávky programu 0 (bloky
+            // a čas len podľa programu 0)
+            let pokracovanie = druh == DruhPriechodu::Eac3 && ramce::pokracovanie_eac3(&h, ramec);
             let pts = pts_paketu.map(|t| {
                 t.saturating_add((vzoriek_od_zaciatku as i64 * 1_000_000_000) / h.frekvencia.max(1) as i64)
             });
@@ -781,14 +784,14 @@ impl PrevodnikZvuku {
                     );
                 }
                 DruhPriechodu::Eac3 => {
-                    if !h.zavisly && self.davka.blokov >= 6 {
+                    if !pokracovanie && self.davka.blokov >= 6 {
                         let d = std::mem::take(&mut self.davka);
                         self.davka_eac3(d, &mut vystup);
                     }
                     if self.davka.data.is_empty() {
                         self.davka.pts_ns = pts;
                     }
-                    if !h.zavisly {
+                    if !pokracovanie {
                         self.davka.blokov += h.vzoriek / 256;
                     }
                     self.davka.data.extend_from_slice(ramec);
@@ -799,7 +802,7 @@ impl PrevodnikZvuku {
                     }
                 }
             }
-            if !h.zavisly {
+            if !pokracovanie {
                 vzoriek_od_zaciatku += h.vzoriek as u64;
             }
             o += h.dlzka;
@@ -1206,5 +1209,29 @@ mod skusky {
         let slovo =
             |i: usize| (u32::from_le_bytes(z.data[i * 4..i * 4 + 4].try_into().unwrap()) >> 16) as u16;
         assert_eq!([slovo(0), slovo(1), slovo(2), slovo(3), slovo(4)], [0xF872, 0x4E1F, 0x0015, 800, 0x0B77]);
+        // H229: nezávislý podtok programu 1 (substreamid 1) ide do dávky programu 0 – bloky a čas len podľa programu 0
+        let program1 = |v: u8| {
+            let mut x = r(false, v);
+            x[2] |= 1 << 3;
+            x
+        };
+        let z = p
+            .priechod(&Paket {
+                data: [r(false, 5), program1(6)].concat(),
+                pts: Some(1536),
+                ..Paket::default()
+            })
+            .unwrap();
+        assert_eq!(z.ramcov, 0, "3 bloky programu 0 – dávka ešte nie je úplná");
+        let z = p
+            .priechod(&Paket {
+                data: [r(false, 7), program1(8)].concat(),
+                pts: Some(2304),
+                ..Paket::default()
+            })
+            .unwrap();
+        assert_eq!((z.ramcov, z.pts_ns), (6144, Some(32_000_000)));
+        let pd = (u32::from_le_bytes(z.data[12..16].try_into().unwrap()) >> 16) as u16;
+        assert_eq!(pd, 800, "Pd = 4 rámce po 200 B");
     }
 }
