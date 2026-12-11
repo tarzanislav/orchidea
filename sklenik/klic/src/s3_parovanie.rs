@@ -336,6 +336,8 @@ impl Parovanie {
                 return po;
             }
             self.zacni(ciele, kluc);
+            // H226: limit za deň aj po reštarte procesu – detaily, na ktoré sa krabička dnes už pýtala (pamäť z karty)
+            self.detailov = self.pamat.values().filter(|z| z.den == dnes.dni()).count();
             po.riadky.push(format!(
                 "S3: verejné zoznamy – párovanie s knižnicou začína: zoznamov {}, titulov {}, v pamäti označení {}",
                 self.ciele.len(),
