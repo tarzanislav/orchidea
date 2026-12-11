@@ -737,3 +737,61 @@ fn h215_riadky_domova_poradie_a_vypnute() {
     assert!(m.iter().any(|x| x.co == prvy), "tretí rad hore: {prvy}");
     assert_eq!(s.riadky_nastaveni().len(), ids.len());
 }
+
+/// **H222 (nález H221 N1):** oznam servera ostane na svojom mieste od začiatku aj po zmene v podokne Domov S3 (to
+/// posiela len rady a bannery): oznam hore ostane prvý, oznam medzi radmi ostane po toľkých radoch ako u servera;
+/// nový rad servera ide na koniec; oznam vypnutý cez API (`!id`) nie je.
+#[test]
+fn h222_oznam_servera_ostane_na_mieste() {
+    use lyra_s3::typy::DruhBloku;
+    use orchidea_tv::s3::{poradie_blokov, riadky_domova};
+    let mut d = ukazka::domov_s3();
+    let i = d.bloky.iter().position(|b| b.druh == DruhBloku::Oznam).expect("ukážka má oznam");
+    let oznam = d.bloky.remove(i);
+    d.bloky.insert(0, oznam);
+    let ids: Vec<String> = d.bloky.iter().map(|b| b.id.clone()).collect();
+    // podokno: posledný rad prvý, druhý vypnutý (len rady a bannery)
+    let mut volba: Vec<(String, bool)> = riadky_domova(&d, &[]).into_iter().map(|r| (r.id, true)).collect();
+    assert!(volba.len() >= 3 && !volba.iter().any(|(id, _)| *id == ids[0]), "podokno oznam nevidí");
+    volba.rotate_right(1);
+    volba[1].1 = false;
+    let p = poradie_blokov(&d.bloky, &volba);
+    assert_eq!(p[0], 0, "oznam prvý po zmene poradia: {p:?}");
+    assert_eq!(ids[p[1]], volba[0].0, "potom rady v poradí podokna");
+    assert!(!p.iter().any(|&j| ids[j] == volba[1].0), "vypnutý rad nie je");
+    assert_eq!(p.len(), ids.len() - 1);
+    // oznam medzi radmi (ako u servera po dvoch blokoch): po zmene poradia znova po dvoch radoch
+    let mut d2 = d.clone();
+    let oznam = d2.bloky.remove(0);
+    d2.bloky.insert(2, oznam);
+    let mut volba2: Vec<(String, bool)> = riadky_domova(&d2, &[]).into_iter().map(|r| (r.id, true)).collect();
+    volba2.reverse();
+    let p2 = poradie_blokov(&d2.bloky, &volba2);
+    assert_eq!(d2.bloky[p2[2]].druh, DruhBloku::Oznam, "oznam tretí: {p2:?}");
+    // nový rad servera (voľba ho nepozná) ide na koniec, oznam ostane prvý
+    let mut d3 = d.clone();
+    let mut novy = d3.bloky[1].clone();
+    novy.id = "novy-rad".into();
+    d3.bloky.insert(1, novy);
+    let p3 = poradie_blokov(&d3.bloky, &volba);
+    assert_eq!(p3[0], 0);
+    assert_eq!(d3.bloky[*p3.last().unwrap()].id, "novy-rad");
+    // oznam vypnutý cez API
+    let mut volba4 = volba.clone();
+    volba4.push((ids[0].clone(), false));
+    assert!(!poradie_blokov(&d.bloky, &volba4).contains(&0));
+    // obrazovka: text oznamu je nad nadpisom prvého radu
+    let st = stupnica(VelkostPisma::Bezne);
+    let mut s = DomovS3::novy(d.clone(), st);
+    assert!(s.nastav_riadky(volba.clone()));
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    merat_kontrast(true);
+    let mut kr = s.kresli(&v, 1.0);
+    merat_kontrast(false);
+    let m = kr.merania.take().unwrap_or_default();
+    let nadpis =
+        d.bloky.iter().find(|b| b.id == volba[0].0).and_then(|b| b.nazov.clone()).unwrap_or_default();
+    let yo = m.iter().find(|x| x.co.contains("Údržba servera")).map(|x| x.y);
+    let yr = m.iter().find(|x| x.co == nadpis).map(|x| x.y);
+    assert!(yo.is_some() && yr.is_some() && yo < yr, "oznam {yo:?} nad prvým radom {nadpis} {yr:?}");
+}
