@@ -665,6 +665,56 @@ fn h172b_moje_filtre_a_vymazat_filtre() {
     }
 }
 
+/// **H200:** Upraviť šablóny – pod čiarou Uložiť do súboru MOJE-FILTRE.TXT (keď sú šablóny) a Načítať zo súboru (aj
+/// bez šablón – nová krabička); hlásenie hostiteľa do ďalšieho klávesu, pri veľkom písme pod hlavičkou.
+#[test]
+fn h200_moje_filtre_subor() {
+    use orchidea_tv::s3::{FiltreNahodneho, SablonaFiltrov};
+    let f = FiltreNahodneho::z_nastavenia("v2;g=Horor");
+    let mut s = KniznicaS3::nahodneho(StupnicaTv::REFERENCNA, f.clone());
+    s.udalost(UdalostKniznice::Navrhy { tituly: navrhy(5), z_kolkych: 50, opakuju_sa: false });
+    // bez šablón: Moje filtre → Upraviť šablóny… → len Načítať zo súboru
+    k(&mut s, Kluc::Vlavo);
+    k(&mut s, Kluc::Ok);
+    assert!(s.panel_otvoreny());
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Koniec);
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::NacitajSablonyZoSuboru);
+    assert!(!s.panel_otvoreny());
+    // so šablónou: Uložiť do súboru, Načítať zo súboru
+    s.udalost(UdalostKniznice::Sablony(vec![SablonaFiltrov { meno: "Horory".into(), filtre: f }]));
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Koniec);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Dole);
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::UlozSablonyDoSuboru);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Koniec);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Koniec);
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::NacitajSablonyZoSuboru);
+    // hlásenie hostiteľa do ďalšieho klávesu
+    assert!(matches!(
+        s.udalost(UdalostKniznice::Hlasenie("s3.sablony.subor_ulozeny")),
+        AkciaS3::Prekresli(_)
+    ));
+    assert_eq!(s.hlasenie(), Some("s3.sablony.subor_ulozeny"));
+    k(&mut s, Kluc::Vpravo);
+    assert_eq!(s.hlasenie(), None);
+    // obraz: hlásenie vedľa tlačidiel alebo (najväčšie písmo, dlhé meno šablóny) v riadku pod hlavičkou
+    for st in [StupnicaTv::REFERENCNA, stupnica(VelkostPisma::Najvacsie)] {
+        let f = FiltreNahodneho::z_nastavenia("v2;g=Thriller");
+        let mut s = KniznicaS3::nahodneho(st, f.clone());
+        s.udalost(UdalostKniznice::Sablony(vec![SablonaFiltrov {
+            meno: "Veľmi dlhé meno šablóny".into(),
+            filtre: f,
+        }]));
+        s.udalost(UdalostKniznice::Hlasenie("s3.sablony.subor_nacitany"));
+        let _ = s.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
+    }
+}
+
 #[test]
 fn kniznica_s_triedenim_od_prvej_ziadosti() {
     let mut s = KniznicaS3::s_triedenim(StupnicaTv::REFERENCNA, Zalozka::Serialy, Triedenie::Pridane);

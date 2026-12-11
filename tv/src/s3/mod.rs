@@ -113,6 +113,12 @@ pub enum AkciaS3 {
     PremenujSablonu(usize),
     /// **H172b:** Upraviť šablóny → Zmazať šablónu s týmto indexom
     ZmazSablonu(usize),
+    /// **H200:** Upraviť šablóny → Uložiť do súboru `MOJE-FILTRE.TXT` (1. oddiel karty / USB kľúča) – šablóny konta;
+    /// hostiteľ odpovie [`UdalostKniznice::Hlasenie`]
+    UlozSablonyDoSuboru,
+    /// **H200:** Upraviť šablóny → Načítať zo súboru `MOJE-FILTRE.TXT` – pridá a zmení šablóny konta (rovnaké meno
+    /// = nové filtre), nič nezmaže; hostiteľ pošle nové šablóny a hlásenie
+    NacitajSablonyZoSuboru,
 }
 
 /// Čo sa na položke označuje (detail – okrúhle tlačidlá).

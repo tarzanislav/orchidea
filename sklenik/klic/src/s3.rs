@@ -244,6 +244,50 @@ fn sloty(priecinok: &Path, meno: &str, najviac: usize) -> io::Result<Vec<(u8, u6
     Ok(v)
 }
 
+/// **H200:** súbor `meno` v koreni oddielu karty (`MOJE-FILTRE.TXT`) – zápis cez dočasný súbor a premenovanie
+/// (výpadok prúdu nenechá polovičný súbor); odkaz ani priečinok s týmto menom sa neprepíše (ako H92 pri
+/// `API-TOKENY.TXT`).
+pub(crate) fn zapis_subor_karty(d: &Path, meno: &str, udaje: &[u8]) -> io::Result<()> {
+    let ciel = d.join(meno);
+    if let Ok(m) = fs::symlink_metadata(&ciel)
+        && !m.file_type().is_file()
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "nie je obyčajný súbor"));
+    }
+    let docasny = d.join(format!("{meno}.NOVY"));
+    if fs::symlink_metadata(&docasny).is_ok_and(|m| m.file_type().is_file()) {
+        fs::remove_file(&docasny)?;
+    }
+    {
+        // create_new: odkaz s menom dočasného súboru sa nenasleduje (chyba)
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&docasny)?;
+        f.write_all(udaje)?;
+        f.sync_all()?;
+    }
+    fs::rename(&docasny, &ciel)?;
+    if let Ok(p) = File::open(d) {
+        let _ = p.sync_all();
+    }
+    Ok(())
+}
+
+/// **H200:** súbor `meno` v koreni oddielu karty, aj `meno.txt` (Windows so skrytými príponami pridá `.txt`);
+/// `None` = nie je. Len obyčajný súbor, najviac `najviac` bajtov.
+pub(crate) fn citaj_subor_karty(d: &Path, meno: &str, najviac: u64) -> io::Result<Option<String>> {
+    for n in [meno.to_string(), format!("{meno}.txt")] {
+        let p = d.join(n);
+        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        if !m.file_type().is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "nie je obyčajný súbor"));
+        }
+        if m.len() > najviac {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "súbor je priveľký"));
+        }
+        return fs::read(&p).map(|b| Some(String::from_utf8_lossy(&b).into_owned()));
+    }
+    Ok(None)
+}
+
 /// Platný obsah s vyšším poradovým číslom; `None` = nič, prázdne (zmazané) alebo oba sloty poškodené.
 pub fn citaj_slot(priecinok: &Path, meno: &str) -> io::Result<Option<Vec<u8>>> {
     citaj_slot_najviac(priecinok, meno, NAJVIAC_UDAJOV)
@@ -363,6 +407,12 @@ pub trait MiestoS3 {
     fn zamok_tokenov(&self) -> Option<PathBuf> {
         None
     }
+
+    /// **H200:** koreň 1. oddielu karty (USB kľúča) – súbor `MOJE-FILTRE.TXT` vedľa `SKLENIK.TXT`; v skúškach ten
+    /// istý priečinok ako [`MiestoS3::otvor`].
+    fn otvor_koren(&self) -> io::Result<Otvorene> {
+        self.otvor()
+    }
 }
 
 /// **H153:** zámok obnovy tokenov S3 krabičky – tmpfs (`/run` je v RAM: nič na kartu ani do vnútornej pamäte),
@@ -466,6 +516,14 @@ impl MiestoS3 for OddielKarty {
     /// H153: [`ZAMOK_TOKENOV_KARTY`] (tmpfs).
     fn zamok_tokenov(&self) -> Option<PathBuf> {
         Some(PathBuf::from(ZAMOK_TOKENOV_KARTY))
+    }
+
+    /// **H200:** 1. oddiel FAT (posledný v zozname R420, ako `API-TOKENY.TXT`) – koreň.
+    fn otvor_koren(&self) -> io::Result<Otvorene> {
+        let prvy = self.oddiely.last().cloned().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "prvý oddiel FAT spúšťacieho disku nie je")
+        })?;
+        OddielKarty { oddiely: vec![prvy] }.otvor_priecinok(".")
     }
 }
 
@@ -2137,6 +2195,11 @@ pub enum PrikazS3 {
     Sablony,
     /// **H172b:** uložiť šablóny filtrov konta (meno, filtre v2) na kartu – nahradia jeho staré
     UlozSablony(Vec<(String, String)>),
+    /// **H200:** šablóny konta do súboru `MOJE-FILTRE.TXT` na 1. oddiele karty → [`SpravaS3::HlasenieSablon`]
+    UlozSablonyDoSuboru,
+    /// **H200:** šablóny zo súboru `MOJE-FILTRE.TXT` k šablónam konta → [`SpravaS3::Sablony`] (keď pribudli alebo sa
+    /// zmenili) a [`SpravaS3::HlasenieSablon`]
+    NacitajSablonyZoSuboru,
     /// **H172 (bod 4):** obľúbené / chcem vidieť na serveri (`PUT/DELETE /items/{id}/favorite|watchlist`);
     /// `detail` = potom nový detail (server potvrdí stav) → [`SpravaS3::Oznacene`]
     Oznac { polozka: String, co: orchidea_tv::s3::Oznacenie, zapnut: bool, detail: bool },
@@ -2867,6 +2930,8 @@ pub enum SpravaS3 {
     NovyZoznam(Option<&'static str>),
     /// **H172b:** šablóny filtrov (Moje filtre) konta – (meno, filtre v2); mená nikdy do denníka
     Sablony(Vec<(String, String)>),
+    /// **H200:** výsledok práce so súborom `MOJE-FILTRE.TXT` – kľúč textu hlásenia
+    HlasenieSablon(&'static str),
     /// **H172 (bod 4):** výsledok označenia (`ok = false` – server neodpovedal, stav bez zmeny)
     Oznacene {
         polozka: String,
@@ -5659,6 +5724,89 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
+    /// **H200:** šablóny konta do súboru `MOJE-FILTRE.TXT` na 1. oddiele karty (USB kľúča); kľúč hlásenia. Do
+    /// záznamu len počet.
+    fn uloz_sablony_do_suboru(&mut self) -> &'static str {
+        use crate::s3_nahodny::{SUBOR_SABLON, sablony_do_suboru, sablony_z_textu};
+        let Some((t, k)) = self.sablony_konta() else { return "s3.oznacenie.chyba" };
+        let s = sablony_z_textu(&t, &k);
+        let text = sablony_do_suboru(&s);
+        // karta S3 je už odpojená (`sablony_konta`) – koreň 1. oddielu zvlášť (ten istý zámok karty)
+        let r = self
+            .m
+            .otvor_koren()
+            .and_then(|o| zapis_subor_karty(o.priecinok(), SUBOR_SABLON, text.as_bytes()));
+        match r {
+            Ok(()) => {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: Moje filtre – súbor {SUBOR_SABLON} zapísaný, šablón {}",
+                    s.len()
+                )));
+                "s3.sablony.subor_ulozeny"
+            }
+            Err(e) => {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: Moje filtre – súbor {SUBOR_SABLON} nezapísaný ({:?})",
+                    e.kind()
+                )));
+                "s3.sablony.subor_nezapisany"
+            }
+        }
+    }
+
+    /// **H200:** šablóny zo súboru `MOJE-FILTRE.TXT` k šablónam konta (rovnaké meno = nové filtre, nové sa pridá, nič
+    /// sa nezmaže) – na kartu a obrazovke; kľúč hlásenia. Do záznamu len počty.
+    fn nacitaj_sablony_zo_suboru(&mut self) -> &'static str {
+        use crate::s3_nahodny::{
+            NAJVIAC_BAJTOV_SABLON, NAJVIAC_BAJTOV_SUBORU_SABLON, SLOT_SABLON, SUBOR_SABLON, sablony_na_text,
+            sablony_z_textu, sablony_zo_suboru, zluc_sablony,
+        };
+        let r = self
+            .m
+            .otvor_koren()
+            .and_then(|o| citaj_subor_karty(o.priecinok(), SUBOR_SABLON, NAJVIAC_BAJTOV_SUBORU_SABLON));
+        let text = match r {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                (self.posli)(SpravaS3::Zaznam(format!("S3: Moje filtre – súbor {SUBOR_SABLON} nie je")));
+                return "s3.sablony.subor_nie_je";
+            }
+            Err(e) => {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: Moje filtre – súbor {SUBOR_SABLON} nečitateľný ({:?})",
+                    e.kind()
+                )));
+                return "s3.sablony.subor_necitatelny";
+            }
+        };
+        let (nacitane, zle) = sablony_zo_suboru(&text);
+        let Some((stary, k)) = self.sablony_konta() else { return "s3.oznacenie.chyba" };
+        let s = sablony_z_textu(&stary, &k);
+        let (nove, pridane, zmenene, plne) = zluc_sablony(&s, &nacitane);
+        (self.posli)(SpravaS3::Zaznam(format!(
+            "S3: Moje filtre – zo súboru {SUBOR_SABLON}: šablón {}, pridané {pridane}, zmenené {zmenene}, \
+             nezmestilo sa {plne}, zlých riadkov {zle}",
+            nacitane.len()
+        )));
+        if pridane + zmenene == 0 {
+            return "s3.sablony.subor_bez_novych";
+        }
+        let t = sablony_na_text(&stary, &k, &nove);
+        let r = self.m.otvor().and_then(|o| {
+            zapis_slot_najviac(o.priecinok(), SLOT_SABLON, t.as_bytes(), NAJVIAC_BAJTOV_SABLON).map(|_| ())
+        });
+        match r {
+            Ok(()) => {
+                (self.posli)(SpravaS3::Sablony(sablony_z_textu(&t, &k)));
+                "s3.sablony.subor_nacitany"
+            }
+            Err(e) => {
+                (self.posli)(SpravaS3::Zaznam(format!("S3: Moje filtre – neuložené ({:?})", e.kind())));
+                "s3.oznacenie.chyba"
+            }
+        }
+    }
+
     fn zoznamy_servera(&mut self) -> Option<Result<Vec<lyra_s3::ZoznamServera>, String>> {
         let r = self.klient()?.zoznamy();
         match r {
@@ -6833,6 +6981,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     Err(e) => format!("S3: Moje filtre – neuložené ({:?})", e.kind()),
                 }));
                 (self.posli)(SpravaS3::Sablony(if r.is_ok() { s } else { sablony_z_textu(&stary, &k) }));
+            }
+            // H200: súbor MOJE-FILTRE.TXT na 1. oddiele karty (USB kľúča)
+            PrikazS3::UlozSablonyDoSuboru => {
+                let h = self.uloz_sablony_do_suboru();
+                (self.posli)(SpravaS3::HlasenieSablon(h));
+            }
+            PrikazS3::NacitajSablonyZoSuboru => {
+                let h = self.nacitaj_sablony_zo_suboru();
+                (self.posli)(SpravaS3::HlasenieSablon(h));
             }
             PrikazS3::NovyZoznam(meno) => {
                 let r = match self.klient() {
@@ -9130,6 +9287,15 @@ impl RelaciaS3 {
                     v.krok = KrokS3::Kresli;
                 }
             }
+            // H200: súbor MOJE-FILTRE.TXT – vlákno odpovie hlásením (panel je zatvorený)
+            A::UlozSablonyDoSuboru => {
+                v.prikazy.push(PrikazS3::UlozSablonyDoSuboru);
+                v.krok = KrokS3::Kresli;
+            }
+            A::NacitajSablonyZoSuboru => {
+                v.prikazy.push(PrikazS3::NacitajSablonyZoSuboru);
+                v.krok = KrokS3::Kresli;
+            }
             // C (dohoda s F/A 7494692826): náhodný výber v knižnici – H95: filter knižnice serveru bez zmeny, titul
             // potom otvorí `SpravaS3::Nahodny`
             A::Nahodny(f) => {
@@ -10431,7 +10597,16 @@ impl RelaciaS3 {
                     self.pamat_kniznic.zabudni_zoznamy();
                 }
             }
-            // H190 D3: nový zoznam – vytvorený = späť na Moje zoznamy (prídu znova zo servera); chyba v poli mena
+            // H200: hlásenie o súbore MOJE-FILTRE.TXT na Náhodnom výbere (inak nič – vlastník už odišiel)
+            SpravaS3::HlasenieSablon(h) => {
+                v.zaznam.push(format!("S3: Moje filtre – hlásenie {h}"));
+                if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
+                    && kn.je_nahodny()
+                {
+                    let a = kn.udalost(orchidea_tv::s3::UdalostKniznice::Hlasenie(h));
+                    self.akcia(a, &mut v);
+                }
+            }
             // H172b: šablóny filtrov konta z karty
             SpravaS3::Sablony(s) => {
                 if self.sablony.as_ref() != Some(&s) {
@@ -10445,6 +10620,7 @@ impl RelaciaS3 {
                     }
                 }
             }
+            // H190 D3: nový zoznam – vytvorený = späť na Moje zoznamy (prídu znova zo servera); chyba v poli mena
             SpravaS3::NovyZoznam(chyba) => {
                 if let ObrazovkaS3::NovyZoznam(z) = &mut self.obrazovka {
                     match chyba {
@@ -21138,5 +21314,85 @@ mod skusky {
         assert_eq!(ulozene(&v).map(|s| s.len()), Some(1));
         let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("Náhodný výber") };
         assert_eq!(kn.sablony().len(), 1);
+    }
+
+    /// **H200:** súbor MOJE-FILTRE.TXT vo vlákne – chýba, uloženie šablón konta, úprava na PC (zmenená, nová, zlý
+    /// riadok), načítanie (pridá a zmení, nič nezmaže), druhýkrát nič nové; odkaz sa neprepíše; mená nie sú v denníku.
+    #[test]
+    fn h200_subor_moje_filtre_vo_vlakne() {
+        let (mut v, _, spravy, _, d) = vlakno_h181("h200-subor", 10);
+        let hlasenie = |s: &SpravyH181| {
+            s.lock().unwrap().iter().rev().find_map(|x| match x {
+                SpravaS3::HlasenieSablon(h) => Some(*h),
+                _ => None,
+            })
+        };
+        let posledne = |s: &SpravyH181| {
+            s.lock().unwrap().iter().rev().find_map(|x| match x {
+                SpravaS3::Sablony(t) => Some(t.clone()),
+                _ => None,
+            })
+        };
+        v.prikaz(PrikazS3::NacitajSablonyZoSuboru);
+        assert_eq!(hlasenie(&spravy), Some("s3.sablony.subor_nie_je"));
+        let nove = vec![("Tajne meno".to_string(), "v2;d=film;g=Horor;n=5".to_string())];
+        v.prikaz(PrikazS3::UlozSablony(nove));
+        v.prikaz(PrikazS3::UlozSablonyDoSuboru);
+        assert_eq!(hlasenie(&spravy), Some("s3.sablony.subor_ulozeny"));
+        let p = d.join(crate::s3_nahodny::SUBOR_SABLON);
+        let t = fs::read_to_string(&p).unwrap();
+        assert!(t.starts_with("# ORCHIDEA") && t.contains("Tajne meno\tv2;d=film;g=Horor;n=5\r\n"), "{t}");
+        // úprava na PC
+        let t2 = t.replace("Tajne meno\tv2;d=film;g=Horor;n=5", "Tajne meno\tv2;d=film;n=7")
+            + "Druha sablona\tv2;d=serial\r\nzly riadok\r\n";
+        fs::write(&p, t2).unwrap();
+        v.prikaz(PrikazS3::NacitajSablonyZoSuboru);
+        assert_eq!(hlasenie(&spravy), Some("s3.sablony.subor_nacitany"));
+        let cakane = vec![
+            ("Tajne meno".to_string(), "v2;d=film;n=7".to_string()),
+            ("Druha sablona".to_string(), "v2;d=serial;n=10".to_string()),
+        ];
+        assert_eq!(posledne(&spravy), Some(cakane.clone()));
+        v.prikaz(PrikazS3::NacitajSablonyZoSuboru);
+        assert_eq!(hlasenie(&spravy), Some("s3.sablony.subor_bez_novych"));
+        v.prikaz(PrikazS3::Sablony);
+        assert_eq!(posledne(&spravy), Some(cakane), "na karte");
+        let z = zaznamy_h181(&spravy);
+        assert!(z.iter().all(|z| !z.contains("Tajne") && !z.contains("Druha")), "{z:?}");
+        assert!(
+            z.iter().any(|z| z.contains("pridané 1, zmenené 1") && z.contains("zlých riadkov 1")),
+            "{z:?}"
+        );
+        // Windows so skrytými príponami: MOJE-FILTRE.TXT.txt
+        fs::rename(&p, d.join("MOJE-FILTRE.TXT.txt")).unwrap();
+        v.prikaz(PrikazS3::NacitajSablonyZoSuboru);
+        assert_eq!(hlasenie(&spravy), Some("s3.sablony.subor_bez_novych"));
+        // odkaz s menom súboru sa neprepíše ani nečíta
+        std::os::unix::fs::symlink(d.join("iny"), &p).unwrap();
+        v.prikaz(PrikazS3::UlozSablonyDoSuboru);
+        assert_eq!(hlasenie(&spravy), Some("s3.sablony.subor_nezapisany"));
+        v.prikaz(PrikazS3::NacitajSablonyZoSuboru);
+        assert_eq!(hlasenie(&spravy), Some("s3.sablony.subor_necitatelny"));
+        assert!(!d.join("iny").exists());
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H200:** relácia – Uložiť do súboru a Načítať zo súboru idú vláknu, hlásenie vlákna na Náhodnom výbere.
+    #[test]
+    fn h200_subor_moje_filtre_v_relacii() {
+        use orchidea_tv::s3::{AkciaS3 as A, PolozkaNavigacie as P};
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::NahodnyVyber, &mut v);
+        let mut v = VysledokS3::nic();
+        r.akcia(A::UlozSablonyDoSuboru, &mut v);
+        assert!(v.prikazy.contains(&PrikazS3::UlozSablonyDoSuboru), "{:?}", v.prikazy);
+        let mut v = VysledokS3::nic();
+        r.akcia(A::NacitajSablonyZoSuboru, &mut v);
+        assert!(v.prikazy.contains(&PrikazS3::NacitajSablonyZoSuboru), "{:?}", v.prikazy);
+        let v = r.sprava(SpravaS3::HlasenieSablon("s3.sablony.subor_ulozeny"));
+        assert_ne!(v.krok, KrokS3::Nic, "hlásenie sa nakreslí");
+        let ObrazovkaS3::Kniznica(kn) = &r.obrazovka else { panic!("Náhodný výber") };
+        assert_eq!(kn.hlasenie(), Some("s3.sablony.subor_ulozeny"));
     }
 }

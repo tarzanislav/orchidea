@@ -230,6 +230,13 @@ fn main() {
         let mut k = kn.kresli(&v, 1.0);
         menu.kresli_na(&mut k, &v);
         uloz(&k.p, &var, &format!("s3_nahodny_moje_filtre{pripona}.png"));
+        // H200: Upraviť šablóny – pod čiarou súbor MOJE-FILTRE.TXT (Uložiť do súboru, Načítať zo súboru)
+        kn.udalost(UdalostKniznice::Kluc(Kluc::Koniec));
+        kn.udalost(UdalostKniznice::Kluc(Kluc::Ok));
+        let mut k = kn.kresli(&v, 1.0);
+        menu.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_nahodny_upravit_sablony{pripona}.png"));
+        kn.udalost(UdalostKniznice::Kluc(Kluc::Spat));
         // H200: Vymazať filtre – obrazovka prázdna (žiadny film), kým vlastník nezvolí filter, šablónu alebo
         // Ďalšie návrhy
         kn.udalost(UdalostKniznice::Kluc(Kluc::Spat));
