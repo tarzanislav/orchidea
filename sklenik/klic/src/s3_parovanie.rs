@@ -710,12 +710,18 @@ impl Parovanie {
         let mut p: Vec<(&String, &Zapamatane)> = self.pamat.iter().collect();
         p.sort_by(|a, b| b.1.den.cmp(&a.1.den).then(a.0.cmp(b.0)));
         for (id, z) in p.into_iter().take(NAJVIAC_V_PAMATI) {
-            s += &format!(
+            let r = format!(
                 "o={id}\t{}\t{}\t{}\n",
                 z.oznacenia.tmdb.map_or("-".into(), |n| n.to_string()),
                 z.oznacenia.imdb.as_deref().unwrap_or("-"),
                 z.den
             );
+            // H226: pamäť celej knižnice (až 20 000 riadkov) sa do slotu nemusí zmestiť – najstaršie preč, inak by
+            // zápis zlyhal vždy (priveľa údajov pre slot)
+            if s.len() + r.len() > NAJVIAC_BAJTOV_SLOTU {
+                break;
+            }
+            s += &r;
         }
         s
     }
