@@ -274,13 +274,14 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("s3.detail.do_zoznamu", "Přidat do seznamu", "Pridať do zoznamu", "Add to list"),
     // H207: okno Pridať do zoznamu v detaile
-    (
-        "s3.detail.zoznamy_navod",
-        "OK přidá titul do seznamu nebo ho odebere.",
-        "OK pridá titul do zoznamu alebo ho odoberie.",
-        "OK adds the title to a list or removes it.",
-    ),
+    ("s3.detail.zoznamy_navod", "OK přidá nebo odebere.", "OK pridá alebo odoberie.", "OK adds or removes."),
     ("s3.detail.zoznamy_znova", "Zkusit znovu", "Skúsiť znova", "Try again"),
+    (
+        "s3.detail.zoznamy_chyba",
+        "Server médií neodpovídá.",
+        "Server médií neodpovedá.",
+        "The media server is not responding.",
+    ),
     ("s3.detail.verzia_auto", "Verze: automaticky", "Verzia: automaticky", "Version: automatic"),
     ("s3.detail.verzia_n", "Verze {n}", "Verzia {n}", "Version {n}"),
     ("s3.detail.zvolena", "zvolená", "zvolená", "selected"),

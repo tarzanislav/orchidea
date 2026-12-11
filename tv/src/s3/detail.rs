@@ -2029,11 +2029,11 @@ impl DetailS3 {
         let r = |b: f32| st.rozmer(b);
         let p = r(32.0);
         let w = r(760.0).min(W - 2.0 * TV_OKRAJ_X);
-        // nadpis, návod a hlásenie (miesto stále – okno neskáče)
+        // nadpis a návod (hlásenie či chyba servera namiesto návodu – okno neskáče)
         let hlavicka = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost
             + r(12.0)
-            + 2.0 * ((orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.popis.velkost + r(6.0))
-            + r(12.0);
+            + (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.popis.velkost
+            + r(24.0);
         let rh = self.vyska_volby(false) + r(6.0);
         let najviac = ((H - 2.0 * TV_OKRAJ_Y - 2.0 * p - hlavicka + r(6.0)) / rh).floor().max(1.0) as usize;
         let n = self.riadky_okna().len().max(1);
@@ -2551,9 +2551,10 @@ impl DetailS3 {
         let nadpis = texty::text(j, "s3.detail.do_zoznamu");
         k.text(&skrat(k, nadpis, tw, st.nadpis), o.x + p, z, st.nadpis, t.text);
         let zn = pod(z, st.nadpis, r(12.0), st.popis);
-        let (navod, farba) = match self.hlasenie_okna {
-            Some(h) => (texty::text(j, h), t.text),
-            None => (texty::text(j, "s3.detail.zoznamy_navod"), t.text_druhy),
+        let (navod, farba) = match (self.hlasenie_okna, self.zoznamy_chyba) {
+            (Some(h), _) => (texty::text(j, h), t.text),
+            (None, true) => (texty::text(j, "s3.detail.zoznamy_chyba"), t.text),
+            (None, false) => (texty::text(j, "s3.detail.zoznamy_navod"), t.text_druhy),
         };
         k.text(&skrat(k, navod, tw, st.popis), o.x + p, zn, st.popis, farba);
         let riadky = self.riadky_okna();
@@ -2561,11 +2562,6 @@ impl DetailS3 {
             let txt = texty::text(j, "s3.detail.nacitavam");
             k.text(txt, o.x + p, zakladna_v_strede(y0, rh - r(6.0), st.text), st.text, t.text_druhy);
             return;
-        }
-        if self.zoznamy_chyba {
-            let txt = texty::text(j, "s3.kniznica.chyba");
-            let z2 = pod(zn, st.popis, r(6.0), st.popis);
-            k.text(&skrat(k, txt, tw, st.popis), o.x + p, z2, st.popis, t.text);
         }
         let si = st.text.velkost * 1.1;
         let zaobl = (st.text.velkost + r(32.0)) / 2.0;
