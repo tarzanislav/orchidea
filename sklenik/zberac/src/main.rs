@@ -669,7 +669,7 @@ fn main() {
                                 }
                                 Err(_) => {}
                             }
-                            // H217: nastavenie krajín pôvodu (KLUCE-ZBERACA.TXT vedľa programu zberača – token TMDB,
+                            // H217: nastavenie krajín pôvodu (%APPDATA%\ORCHIDEA\KLUCE-ZBERACA.TXT, mimo priečinka meraní – token TMDB,
                             // krajiny_wikidata) – serveru len pri inom odtlačku; do denníka nikdy token
                             if let Some(p) = krajiny::subor_pc() {
                                 match krajiny::posli_serveru(&mut sv, &p) {

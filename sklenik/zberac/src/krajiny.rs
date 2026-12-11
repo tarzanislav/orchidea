@@ -16,8 +16,8 @@
 //!   počká podľa `Retry-After`. Nenájdené sa zapíše a hľadá znova najskôr o 30 dní.
 //! - **Chladný systém:** hľadá len v pokoji – ani jedna krabička neposlala meranie ani riadok prehrávania
 //!   (`FILM_…`) za posledné [`POKOJ`] a procesor servera nie je teplý ([`TEPLO_MC`]).
-//! - **Nastavenie** ([`Nastavenie`], súbor [`SUBOR_NASTAVENIA`]): vlastník ho napíše na PC **vedľa
-//!   `orchidea-zberac.exe`** (`tmdb_token=` – API Read Access Token, `krajiny_wikidata=ano|nie`). PC ho pri
+//! - **Nastavenie** ([`Nastavenie`], súbor [`SUBOR_NASTAVENIA`]): vlastník ho napíše na PC do priečinka
+//!   nastavenia **`%APPDATA%\ORCHIDEA\`** – mimo priečinka meraní (`tmdb_token=` – API Read Access Token, `krajiny_wikidata=ano|nie`). PC ho pri
 //!   synchronizácii pošle serveru šifrovaným kanálom zberača (kľúč domácnosti) – len pri inom odtlačku. Server ho
 //!   drží v pamäti a v priečinku nastavenia (`/run/orchidea-zberac/`, v pamäti RAM – nesynchronizuje sa). Bez
 //!   `tmdb_token` server skúsi token na čítanie z poľa **Kľúč TMDB** v okne zberača (H64), ak má tvar tokenu.
@@ -34,7 +34,7 @@ use orchidea_media::json::Json;
 use sklenik_korene::krajiny::{self as kk, Druh, Pamat, Titul, Vysledok, Zaznam};
 use sklenik_korene::sledovanie::Tajne;
 
-/// Súbor nastavenia krajín (na PC vedľa `orchidea-zberac.exe`, na serveri v priečinku nastavenia).
+/// Súbor nastavenia krajín (na PC v priečinku nastavenia `%APPDATA%\ORCHIDEA\`, na serveri v priečinku nastavenia).
 pub const SUBOR_NASTAVENIA: &str = "KLUCE-ZBERACA.TXT";
 /// PC → server: odtlačok nastavenia, ktoré server má (odpoveď `ok odtlacok=<hex>` alebo `ok odtlacok=-`).
 pub const ZIADOST_ODTLACOK: &str = "krajiny-nastavenie-odtlacok";
@@ -143,9 +143,11 @@ fn token(v: &str) -> Option<Tajne> {
     .flatten()
 }
 
-/// Súbor nastavenia na PC: vedľa programu zberača (`orchidea-zberac.exe`).
+/// Súbor nastavenia na PC: priečinok nastavenia ORCHIDEA (`%APPDATA%\ORCHIDEA\`, vedľa `zberac.txt` a kľúča
+/// domácnosti) – **nie vedľa programu**: `orchidea-zberac.exe` leží v koreni priečinka meraní a tokeny tam podľa
+/// H182 nepatria (nález H220 N2).
 pub fn subor_pc() -> Option<PathBuf> {
-    std::env::current_exe().ok()?.parent().map(|d| d.join(SUBOR_NASTAVENIA))
+    sklenik_korene::zber::priecinok_nastavenia().map(|p| p.join(SUBOR_NASTAVENIA))
 }
 
 /// Súbor nastavenia na serveri: priečinok nastavenia (`/run/orchidea-zberac/` – v pamäti RAM).
@@ -913,7 +915,7 @@ fn s_tokenom_z_okna(mut n: Nastavenie, sledovanie: Option<&Path>) -> Nastavenie 
     n
 }
 
-/// **PC → server** pri synchronizácii: súbor vedľa programu zberača; serveru len pri inom odtlačku. `Ok(Some)` =
+/// **PC → server** pri synchronizácii: súbor v priečinku nastavenia PC; serveru len pri inom odtlačku. `Ok(Some)` =
 /// odovzdané (popis bez tokenu); súbor nie je → nič. Starý server → chyba (pevný text).
 pub fn posli_serveru<S: crate::synchronizacia::Server>(
     sv: &mut S,
