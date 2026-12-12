@@ -5320,11 +5320,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let teraz = Instant::now();
         let k = self.krajiny.lock().ok()?.budenie(teraz, hra);
         // H252: výmena spoločnej pamäte označení (najviac raz za 5 s – súbor pre proces 1 čaká aj 30 s)
-        let z = self
-            .adresa_klienta
-            .as_ref()
-            .and_then(|_| self.parovanie.budenie_zdielania(teraz))
-            .map(|d| d.max(Duration::from_secs(5)));
+        let z = self.adresa_klienta.as_ref().and_then(|_| self.parovanie.budenie_zdielania(teraz)).map(|d| {
+            // H254: žiadosť ešte čaká na proces 1 (zberač neodpovedá, starší zberač, krabička mimo domu – súbor
+            // ostáva) – vlákno sa nebudí každých 5 s, len raz za minútu pozrie odpoveď
+            let caka = self.krajiny_priecinok.join(crate::s3_krajiny::SUBOR_OZNACENI).exists();
+            d.max(if caka { crate::s3_parovanie::ZDIELANIE_PO_NOVYCH } else { Duration::from_secs(5) })
+        });
         [k, z].into_iter().flatten().min()
     }
 
