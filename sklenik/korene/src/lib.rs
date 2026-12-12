@@ -31,6 +31,8 @@ pub mod pocasie;
 mod pole;
 /// H240: šetriče s obrázkami z voľných zdrojov – balíky, zdroje (Commons), sťahovanie, ZOZNAM.TXT, zip a import.
 pub mod setrice;
+/// H241: zdroj „umenie“ šetričov Svetové maliarstvo a Slovenské umenie – The Met, AIC, CMA, Web umenia, Commons.
+pub mod setrice_umenie;
 /// Služba sledovania pozretého – prenos nastavenia PC → server zberača → krabičky (H17, 5. 12. 2026).
 pub mod sledovanie;
 /// H206: pravidlá tematických zoznamov S3 (`_domov\TEMATICKE-ZOZNAMY.TXT`) – samostatná cesta PC → server → krabička

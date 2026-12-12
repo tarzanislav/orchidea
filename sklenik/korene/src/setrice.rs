@@ -575,6 +575,7 @@ pub trait Zdroj: Sync {
 pub fn zdroj(meno: &str) -> Option<&'static dyn Zdroj> {
     match meno {
         "commons" => Some(&Commons),
+        "umenie" => Some(&crate::setrice_umenie::Umenie),
         _ => None,
     }
 }
