@@ -3081,6 +3081,8 @@ fn relacia_iptv(
     let mut kluc_bol = false;
     let mut po_casovaci = false;
     let mut nahlad: Option<(std::time::Instant, u64)> = None;
+    // H237: po náhľade ešte jeden pokoj (položky Filmov a Seriálov v menu), najviac raz po klávese
+    let mut druhy_pokoj = false;
     loop {
         let teraz_s = teraz_unix_ms().div_euclid(1000);
         let mut kroky = Vec::new();
@@ -3093,6 +3095,7 @@ fn relacia_iptv(
         // H96: po klávese termín náhľadu z relácie (ďalší kláves ho posunie alebo zruší); po pokoji náhľad časti
         if std::mem::take(&mut kluc_bol) {
             pokoj.po_klavese(std::time::Instant::now(), r.potrebny_pokoj());
+            druhy_pokoj = true;
         }
         if kroky.is_empty()
             && o.obraz() == StavObrazu::Zapnuty
@@ -3101,6 +3104,10 @@ fn relacia_iptv(
         {
             nahlad = Some((t, o.prenosov));
             kroky.push(r.pokoj());
+            // H237: relácia chce ďalší pokoj (náhľad Filmov či Seriálov je, položky nie) – termín znova, raz
+            if std::mem::take(&mut druhy_pokoj) {
+                pokoj.po_klavese(std::time::Instant::now(), r.potrebny_pokoj());
+            }
         }
         if kroky.is_empty() {
             // čaká do ďalšej minúty, alebo kým sa nevyberie rozpísané číslo stanice
@@ -3650,6 +3657,21 @@ fn posli_panel_stanice(w: &mut RuraPrehravaca<std::process::ChildStdin>, r: &cra
     posli_panel_stanice_s(w, r, None);
 }
 
+/// **H237 (vlastník 12. 12.: „logo stanice zobraz pri každej stanici“):** panel stanice bez loga – logo prehrávanej
+/// stanice si vypýta (vlákno IPTV → služba log, z karty, inak zo siete); vráti stanicu a čas, aby sa po príchode loga
+/// panel poslal znova (do [`LOGO_PANELA_DO`]).
+fn vypytaj_logo_panela(
+    vlakno: &mpsc::Sender<crate::iptv::PrikazIptv>,
+    r: &mut crate::iptv::RelaciaIptv,
+) -> Option<(usize, std::time::Instant)> {
+    let p = r.ziadost_loga_panela()?;
+    let _ = vlakno.send(p);
+    Some((r.prehravana?, std::time::Instant::now()))
+}
+
+/// **H237:** logo, ktoré príde do tohto času od panela stanice, panel doplní (neskôr by ho znova ukázalo).
+const LOGO_PANELA_DO: Duration = Duration::from_millis(2500);
+
 /// H202: ako [`posli_panel_stanice`], s textom `oznam` namiesto relácie (☰ – pridaná do Obľúbených staníc).
 fn posli_panel_stanice_s(
     w: &mut RuraPrehravaca<std::process::ChildStdin>,
@@ -3735,8 +3757,9 @@ fn prehraj_prud(
         return (false, obraz_radia);
     }
     println!("TV IPTV: prehrávač spustený ({uloha:?})");
-    // H202: číslo, meno, logo a relácia stanice na chvíľu nad obrazom
+    // H202: číslo, meno, logo a relácia stanice na chvíľu nad obrazom; H237: logo, ktoré zoznam ešte nemá, sa vypýta
     posli_panel_stanice(&mut vstup_prehravaca, r);
+    let mut logo_panela = vypytaj_logo_panela(vlakno, r);
     // H196 D1: čítanie s príznakom opustenia – oneskorený koniec opusteného prehrávača neukončí ďalšiu stanicu
     let Ok(citanie_opustene) = citaj_vystup_prehravaca(vystup, odosli.clone(), "prehravac-prud") else {
         let _ = dieta.kill();
@@ -3904,6 +3927,8 @@ fn prehraj_prud(
                 vstup_prehravaca.odosli("úloha prepnutia");
                 // H202: panel stanice po prepnutí (CH±, číslo); zoznam na obrazovke (rádio) – „Spúšťa sa…“
                 posli_panel_stanice(&mut vstup_prehravaca, r);
+                // H237: logo stanice mimo viditeľnej časti zoznamu – vypýtať, po príchode panel znova
+                logo_panela = vypytaj_logo_panela(vlakno, r);
                 if obraz_radia.is_some() {
                     otvara = true;
                     ukaz_otvaranie(&mut obraz_radia, r, v);
@@ -3912,7 +3937,20 @@ fn prehraj_prud(
             }
             // program, logá a ostatné správy vlákna – do relácie (zoznam sa prekreslí po prehrávaní)
             Ok(Vstup::Iptv(sprava)) => {
+                let logo = match &sprava {
+                    crate::iptv::SpravaIptv::Logo(i, _) => Some(*i),
+                    _ => None,
+                };
                 let k = r.sprava(sprava);
+                // H237: prišlo logo stanice, ktorej panel ho nemal – panel znova (s logom), kým je na obrazovke
+                if let (Some(i), Some((j, od))) = (logo, logo_panela)
+                    && i == j
+                {
+                    logo_panela = None;
+                    if od.elapsed() <= LOGO_PANELA_DO && r.prehravana == Some(i) {
+                        posli_panel_stanice(&mut vstup_prehravaca, r);
+                    }
+                }
                 for z in k.zaznam {
                     println!("TV {z}");
                 }

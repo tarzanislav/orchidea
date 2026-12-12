@@ -1841,31 +1841,62 @@ impl VlaknoIptv {
         druh: orchidea_tv::iptv::DruhVod,
         kategoria: Option<String>,
     ) -> Option<Vec<orchidea_tv::iptv::PolozkaVod>> {
-        use orchidea_tv::iptv::{DruhVod, PolozkaVod};
-        let p = self.prihlasenie()?;
-        let mut chyba = None;
-        match druh {
-            DruhVod::Filmy if !self.vod.filmy.contains_key(&kategoria) => {
-                match (self.vytvor)().xtream_filmy(&p, kategoria.as_deref()) {
-                    Ok(v) => {
-                        self.vod.filmy.insert(kategoria.clone(), v);
-                    }
-                    Err(e) => chyba = Some(e),
-                }
-            }
-            DruhVod::Serialy if !self.vod.serialy.contains_key(&kategoria) => {
-                match (self.vytvor)().xtream_serialy(&p, kategoria.as_deref()) {
-                    Ok(v) => {
-                        self.vod.serialy.insert(kategoria.clone(), v);
-                    }
-                    Err(e) => chyba = Some(e),
-                }
-            }
-            _ => {}
-        }
-        if let Some(e) = chyba {
-            self.zaznam(format!("IPTV: VOD položky – chyba ({})", druh_chyby(&e)));
+        use orchidea_tv::iptv::{DruhChybyIptv, DruhVod, PolozkaVod};
+        let Some(p) = self.prihlasenie() else {
+            // H237: predtým bez riadku – obrazovka len „chyba“
+            self.zaznam("IPTV: VOD položky – zdroj nie je Xtream (bez prihlásenia)".into());
             return None;
+        };
+        let v_pamati = match druh {
+            DruhVod::Filmy => self.vod.filmy.contains_key(&kategoria),
+            DruhVod::Serialy => self.vod.serialy.contains_key(&kategoria),
+        };
+        if !v_pamati {
+            // H237 (vlastník 12. 12.: „Všetky sa načíta nesmierne dlho“): čas a počet do denníka (Všetky = celý
+            // katalóg poskytovateľa); chyba siete sa skúsi raz znova – staré spojenie (ako kategórie, 8. 12. 21:09)
+            let t0 = std::time::Instant::now();
+            let mut pokus = 0;
+            let r = loop {
+                pokus += 1;
+                let mut k = (self.vytvor)();
+                let r = match druh {
+                    DruhVod::Filmy => k.xtream_filmy(&p, kategoria.as_deref()).map(|v| {
+                        let n = v.len();
+                        self.vod.filmy.insert(kategoria.clone(), v);
+                        n
+                    }),
+                    DruhVod::Serialy => k.xtream_serialy(&p, kategoria.as_deref()).map(|v| {
+                        let n = v.len();
+                        self.vod.serialy.insert(kategoria.clone(), v);
+                        n
+                    }),
+                };
+                match r {
+                    Err(e) if pokus == 1 && druh_chyby_iptv(&e) == DruhChybyIptv::Siet => {
+                        self.zaznam(format!("IPTV: VOD položky – chyba ({}), skúšam znova", druh_chyby(&e)));
+                    }
+                    r => break r,
+                }
+            };
+            let co = format!(
+                "{} {}",
+                if druh == DruhVod::Filmy { "filmy" } else { "seriály" },
+                if kategoria.is_some() { "kategória" } else { "Všetky" }
+            );
+            match r {
+                Ok(n) => self.zaznam(format!(
+                    "IPTV: VOD položky – {co}: {n} titulov zo siete za {} ms",
+                    t0.elapsed().as_millis()
+                )),
+                Err(e) => {
+                    self.zaznam(format!(
+                        "IPTV: VOD položky – {co}: chyba ({}) po {} ms",
+                        druh_chyby(&e),
+                        t0.elapsed().as_millis()
+                    ));
+                    return None;
+                }
+            }
         }
         Some(match druh {
             DruhVod::Filmy => self.vod.filmy[&kategoria]
@@ -3392,8 +3423,12 @@ impl RelaciaIptv {
         let k = match &mut self.obrazovka {
             // H131 (nález H129 D4, bod 20): náhľad Filmov a Seriálov (zameranie v ľavom menu, bez OK) – len
             // kategórie VOD; položky (pri „Všetky“ celý katalóg poskytovateľa) a plagáty až po vstupe do stĺpca
-            // kategórií alebo mriežky (▶, OK) – chladný systém
-            ObrazovkaIptv::Stanice(z) if z.vod().is_some() && z.menu().v_menu() => return,
+            // kategórií alebo mriežky (▶, OK) – chladný systém. H237: alebo po druhom pokoji na nich v menu
+            ObrazovkaIptv::Stanice(z)
+                if z.vod().is_some() && z.menu().v_menu() && !z.polozky_vod_v_menu() =>
+            {
+                return;
+            }
             ObrazovkaIptv::Stanice(z) => match z.vod_mut() {
                 Some(k) => k,
                 None => {
@@ -3547,6 +3582,29 @@ impl RelaciaIptv {
             if (w, h) == (l.w, l.h) { l.clone() } else { orchidea_tv::s3::na_rozmer(l, w, h) }
         });
         Some(orchidea_tv::iptv::PanelStanice { cislo, meno: meno.clone(), relacia, logo })
+    }
+
+    /// **H237 (vlastník 12. 12.: „logo stanice zobraz pri každej stanici“):** logo prehrávanej stanice pre panel po
+    /// prepnutí, keď ho zoznam staníc ešte nemá (CH± na stanicu mimo viditeľnej časti zoznamu – logá sa pýtajú len
+    /// pre viditeľné): žiadosť službe log (z karty, inak zo siete) v rozmere log zoznamu; po príchode
+    /// ([`SpravaIptv::Logo`]) hostiteľ panel pošle znova. `None` = nič nehrá, logo už je, alebo stanica logo nemá.
+    pub fn ziadost_loga_panela(&mut self) -> Option<PrikazIptv> {
+        let i = self.prehravana?;
+        let ObrazovkaIptv::Stanice(z) = &self.obrazovka else { return None };
+        if !z.chyba_logo(i) {
+            return None;
+        }
+        let (w, h) = z.rozmer_loga();
+        let px = |b: f32| (b * self.mierka).round().max(1.0) as usize;
+        let (sirka, vyska) = if self.loga_sluzbou {
+            (px(w), px(h))
+        } else {
+            let s = (SIRKA_LOGA * self.mierka).ceil().max(1.0) as usize;
+            (s, s)
+        };
+        // zoznam staníc po prehrávaní pošle svoje viditeľné logá znova (iný zoznam ako tento)
+        self.poslane_loga = vec![i];
+        Some(PrikazIptv::Loga { stanice: vec![i], sirka, vyska })
     }
 
     /// Rozpísané číslo pre panel nad obrazom (D 80b046d, `PRUD_CISLO`): číslo, počet číslic a meno stanice s týmto
@@ -3725,9 +3783,13 @@ impl RelaciaIptv {
         let cast = z.menu().zamerana();
         // H225: pokoj v stĺpci kategórií Filmov a Seriálov – obsah zameranej kategórie (bez OK)
         let stlpec = z.zameranie().0 == orchidea_tv::iptv::ZonaZivej::Kategorie;
+        let polozky_pred = z.polozky_vod_v_menu();
         let o = z.udalost(orchidea_tv::iptv::UdalostStanic::Pokoj);
         v.zaznam.push(if stlpec {
             "IPTV: náhľad kategórie VOD (bez OK)".to_string()
+        } else if !polozky_pred && z.polozky_vod_v_menu() {
+            // H237: druhý pokoj na Filmoch či Seriáloch v menu – položky aktívnej kategórie (Všetky)
+            format!("IPTV: položky VOD v menu po pokoji – {}", cast.map_or("?".into(), |c| format!("{c:?}")))
         } else {
             format!("IPTV: náhľad menu – {}", cast.map_or("?".into(), |c| format!("{c:?}")))
         });
@@ -4551,6 +4613,35 @@ mod testy {
         assert!(!r.prepni_oblubenu_prehravanej().unwrap().1);
     }
 
+    /// **H237** (vlastník 12. 12.: „logo stanice zobraz pri každej stanici – dnes ho má napr. ČT1“): panel po
+    /// prepnutí na stanicu, ktorej logo zoznam ešte nemá (mimo viditeľnej časti) – žiadosť o logo len tejto stanice
+    /// v rozmere log zoznamu; po príchode loga ho panel má a ďalšia žiadosť nie je; stanica bez loga nič.
+    #[test]
+    fn h237_logo_panela_kazdej_stanice() {
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        r.loga_sluzbou = true;
+        let mut u = udaje(300);
+        u.stanice = u.stanice.into_iter().map(|s| StanicaZoznamu { logo: s.cislo != 7, ..s }).collect();
+        r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        assert_eq!(r.ziadost_loga_panela(), None, "nič nehrá");
+        r.prehravana = Some(250);
+        assert!(r.panel_stanice(250, 0).unwrap().logo.is_none(), "mimo viditeľnej časti logo nie je");
+        let Some(PrikazIptv::Loga { stanice, sirka, vyska }) = r.ziadost_loga_panela() else {
+            panic!("žiadosť o logo")
+        };
+        assert_eq!(stanice, [250]);
+        assert!(sirka == 2 * vyska || sirka.abs_diff(2 * vyska) <= 1, "{sirka}×{vyska} – rozmer log zoznamu");
+        let v = r.sprava(SpravaIptv::Logo(
+            250,
+            orchidea_tv::s3::Plagat { body: vec![0xFF00_FF00; 120 * 60], w: 120, h: 60 },
+        ));
+        assert!(v.prikazy.is_empty(), "{:?}", v.prikazy);
+        assert!(r.panel_stanice(250, 0).unwrap().logo.is_some(), "panel s logom");
+        assert_eq!(r.ziadost_loga_panela(), None, "logo už je");
+        r.prehravana = Some(6);
+        assert_eq!(r.ziadost_loga_panela(), None, "stanica 7 logo nemá");
+    }
+
     /// **H205 d8:** ☰ počas vysielania odoberie prehrávanú stanicu z Obľúbených – CH± potom ide na susednú podľa čísla
     /// (nie na začiatok zoznamu).
     #[test]
@@ -4882,6 +4973,67 @@ mod testy {
             "po vstupe do stĺpca položky: {:?}",
             v.prikazy
         );
+    }
+
+    /// **H237** (vlastník 12. 12.: „Všetky sa načíta nesmierne dlho – kým sa kurzorom nepresuniem na inú položku a
+    /// potom nevrátim, tak ich ani nenačíta“; denník 02: náhľad Seriálov 09:06:08, prvý pohyb až 09:06:54): náhľad
+    /// Filmov v menu položky nepýta (H129 – prechádzanie menu), ďalší pokoj na nich áno – Všetky bez ▶; kláves medzi
+    /// tým druhý pokoj zruší (prechádzanie nič nesťahuje); po vstupe do stĺpca sa nepýtajú druhý raz.
+    #[test]
+    fn h237_vsetky_po_pokoji_v_menu() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::iptv::{CastIptv as C, DruhVod, KategoriaVod, UdajeVod, ZiadostVod};
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        let mut u = udaje(20);
+        u.vod = true;
+        r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        let k = vec![KategoriaVod { id: "10".into(), meno: "Akcne".into() }];
+        r.sprava(SpravaIptv::Vod(Box::new(UdajeVod {
+            zdroj: "Doma".into(),
+            kategorie_filmov: k.clone(),
+            kategorie_serialov: k,
+        })));
+        let menu = |r: &RelaciaIptv| match &r.obrazovka {
+            ObrazovkaIptv::Stanice(z) => (z.menu().zamerana(), z.menu().v_menu()),
+            _ => panic!("Živá TV"),
+        };
+        let mut n = 0;
+        while !menu(&r).1 && n < 10 {
+            r.kluc(Kluc::Vlavo);
+            n += 1;
+        }
+        r.kluc(Kluc::Zaciatok);
+        let mut n = 0;
+        while menu(&r).0 != Some(C::Filmy) && n < 12 {
+            r.kluc(Kluc::Dole);
+            n += 1;
+        }
+        let vsetky = |d| PrikazIptv::VodPolozky(ZiadostVod { druh: d, kategoria: None });
+        let v = r.pokoj();
+        assert!(!v.prikazy.contains(&vsetky(DruhVod::Filmy)), "prvý pokoj – len náhľad: {:?}", v.prikazy);
+        assert_eq!(r.potrebny_pokoj(), Some(orchidea_tv::iptv::ziva::POKOJ_POLOZIEK_V_MENU_MS));
+        let v = r.pokoj();
+        assert!(v.prikazy.contains(&vsetky(DruhVod::Filmy)), "druhý pokoj – Všetky: {:?}", v.prikazy);
+        assert!(
+            v.zaznam.iter().any(|z| z.starts_with("IPTV: položky VOD v menu po pokoji")),
+            "{:?}",
+            v.zaznam
+        );
+        assert!(menu(&r).1, "zameranie ostáva v menu");
+        assert_eq!(r.potrebny_pokoj(), None, "nič ďalšie");
+        // ▶ do stĺpca – Všetky sa už nepýtajú znova
+        let v = r.kluc(Kluc::Vpravo);
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazIptv::VodPolozky(_))), "{:?}", v.prikazy);
+        // Seriály: náhľad, kláves (prechádzanie) – druhý pokoj sa ruší, Všetky seriálov sa nepýtajú
+        r.kluc(Kluc::Vlavo);
+        r.kluc(Kluc::Dole);
+        assert_eq!(menu(&r), (Some(C::Serialy), true));
+        let v = r.pokoj();
+        assert!(!v.prikazy.contains(&vsetky(DruhVod::Serialy)), "{:?}", v.prikazy);
+        assert!(r.potrebny_pokoj().is_some());
+        r.kluc(Kluc::Hore);
+        let v = r.pokoj();
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazIptv::VodPolozky(_))), "{:?}", v.prikazy);
     }
 
     /// H131 (nález H129 d2): pamäť staníc sa neprepíše zoznamom, v ktorom staníc ubudlo pod polovicu.
