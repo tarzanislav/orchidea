@@ -288,6 +288,9 @@ pub fn kod_druhu_setrica(d: DruhSetrica) -> &'static str {
         DruhSetrica::Cierna => "cierna",
         DruhSetrica::FilmyS3 => "s3",
         DruhSetrica::Striedat => "striedat",
+        // H240: fotky z voľných zdrojov (balíky `slovensko`, `zem-z-vesmiru`)
+        DruhSetrica::FotkySlovensko => "slovensko",
+        DruhSetrica::FotkyZem => "zem",
     }
 }
 
@@ -356,6 +359,11 @@ pub fn druh_setrica_z_textu(t: &str) -> Option<DruhSetrica> {
         Some(DruhSetrica::Striedat)
     } else if t == "s3" || ["film", "movie", "server med", "media server"].iter().any(|z| t.contains(z)) {
         Some(DruhSetrica::FilmyS3)
+    } else if ["zem", "earth", "vesmir", "space", "satelit"].iter().any(|z| t.contains(z)) {
+        // H240: „Fotky – Zem z vesmíru“ (pred Slovenskom – „Zem“ nie je v ňom)
+        Some(DruhSetrica::FotkyZem)
+    } else if ["slovensk", "slovak"].iter().any(|z| t.contains(z)) {
+        Some(DruhSetrica::FotkySlovensko)
     } else if t.contains("album") {
         Some(DruhSetrica::Album)
     } else if ["nocn", "orchid", "night"].iter().any(|z| t.contains(z)) {
@@ -454,6 +462,15 @@ pub fn popis_setrica(s: &NastaveniaSetrica) -> String {
         DruhSetrica::Striedat => format!(
             "šetrič striedať {} po {} min, obrázok každých {} s, prelínanie {}, hodiny {}",
             kod_sady_setricov(s.striedat),
+            s.po_min,
+            kod_intervalu(s.interval_s),
+            kod_ano_nie(s.prelinanie),
+            kod_ano_nie(s.hodiny)
+        ),
+        // H240: fotky z voľných zdrojov
+        DruhSetrica::FotkySlovensko | DruhSetrica::FotkyZem => format!(
+            "šetrič fotky {} po {} min, obrázok každých {} s, prelínanie {}, hodiny {}",
+            kod_druhu_setrica(s.druh),
             s.po_min,
             kod_intervalu(s.interval_s),
             kod_ano_nie(s.prelinanie),
@@ -1174,6 +1191,13 @@ mod skusky {
             ("rotate", DruhSetrica::Striedat),
             ("album", DruhSetrica::Album),
             ("cierna", DruhSetrica::Cierna),
+            // H240: fotky z voľných zdrojov
+            ("slovensko", DruhSetrica::FotkySlovensko),
+            ("Fotky – Slovensko", DruhSetrica::FotkySlovensko),
+            ("Photos – Slovakia", DruhSetrica::FotkySlovensko),
+            ("zem", DruhSetrica::FotkyZem),
+            ("Fotky – Země z vesmíru", DruhSetrica::FotkyZem),
+            ("Earth from space", DruhSetrica::FotkyZem),
         ] {
             assert_eq!(druh_setrica_z_textu(t), Some(d), "{t}");
         }
@@ -1195,7 +1219,9 @@ mod skusky {
         for s in SETRIC_STRIEDAT {
             assert_eq!(sada_setricov_z_textu(&kod_sady_setricov(s)), Some(s));
         }
-        assert_eq!(kod_sady_setricov(SadaSetricov::VSETKY), "nocna,album,s3");
+        // H240: predvolená sada aj s fotkami
+        assert_eq!(kod_sady_setricov(SadaSetricov::VSETKY), "nocna,album,s3,slovensko,zem");
+        assert_eq!(sada_setricov_z_textu("slovensko, zem"), Some(SadaSetricov(24)));
         assert_eq!(sada_setricov_z_textu("Orchidea · Filmy"), Some(SadaSetricov(5)));
         assert_eq!(sada_setricov_z_textu("album, s3"), Some(SadaSetricov(6)));
         for zle in ["album", "album,cierna", "nocna,striedat", "", "nocna,nieco"] {

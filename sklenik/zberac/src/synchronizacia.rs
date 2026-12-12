@@ -47,10 +47,16 @@ pub fn bezpecna(c: &str) -> bool {
 /// **Balíky aktualizácie (`_aktualizacia/`) sa medzi PC a serverom neprenášajú** (28. 11. 2026, 22:25): antivírus
 /// na PC vyhodnotil zberač, ktorý po sieti prijímal programy (`init`, `orchidea-zberac` zo servera), ako škodlivý
 /// a zmazal ho. Server si balíky sťahuje z GitHubu sám, PC ich dostáva ako doteraz (E).
-fn vynechat(cesta: &str) -> bool {
+pub(crate) fn vynechat(cesta: &str) -> bool {
     let meno = cesta.rsplit('/').next().unwrap_or("");
     [".exe", ".stary", ".nainstalovane", ".tmp", ".cast"].iter().any(|p| meno.ends_with(p))
         || cesta.starts_with("_aktualizacia/")
+        // H240: balíky zip šetričov si zostaví každý zberač sám zo svojich obrázkov (veľké prepisované súbory)
+        || cesta.starts_with(&format!(
+            "{}/{}/",
+            sklenik_korene::setrice::PRIECINOK_ZBERACA,
+            sklenik_korene::setrice::PRIECINOK_BALICKOV
+        ))
         // spotreba limitu z okna zberača patrí len tomuto PC – na server ani späť (vlastník 29. 11. 2026)
         || cesta == crate::sklad::SPOTREBA_LIMITU
         // H162: balík `_domov` drží server v slotoch `.domov-od-pc/` – na PC sa neprenášajú (meno bez `_` – pravidlo

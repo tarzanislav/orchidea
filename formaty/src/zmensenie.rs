@@ -222,6 +222,15 @@ pub fn vmesti(o: &Obraz, sirka: usize, vyska: usize) -> Vysledok<Obraz> {
     zmensi(o, nw as usize, nh as usize)
 }
 
+/// **H240 – obrázok šetriča:** obrázok (JPEG, PNG, TIFF … – vlastné dekodéry) → JPEG presne `sirka × vyska` na
+/// celú plochu ([`vypln`], `vyplnit`) alebo celý zmenšený do rozmeru bez orezu ([`vmesti`]); kvalita 88, baseline
+/// (krabička dekóduje s malou pamäťou). Krabička aj server zberača volajú tú istú funkciu.
+pub fn jpeg_na_obrazovku(data: &[u8], sirka: usize, vyska: usize, vyplnit: bool) -> Vysledok<Vec<u8>> {
+    let o = crate::citaj(data, &crate::obraz::Limity::default())?;
+    let o = if vyplnit { vypln(&o, sirka, vyska)? } else { vmesti(&o, sirka, vyska)? };
+    crate::jpeg::zapis(&o, &crate::jpeg::NastavenieJpeg { kvalita: 88, ..Default::default() })
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -270,5 +279,20 @@ mod skusky {
         let c = vmesti(&o, 16, 9).unwrap();
         assert_eq!((c.sirka, c.vyska), (13, 9), "celé dielo, pomer strán zachovaný");
         assert_eq!(vmesti(&o, 100, 100).unwrap(), o, "nezväčšuje sa");
+    }
+    /// **H240:** JPEG 3 : 2 → JPEG 1920 × 1080 na celú plochu (orez stredu); celé dielo 3 : 2 → 1620 × 1080.
+    #[test]
+    fn h240_jpeg_na_obrazovku() {
+        let (w, h) = (2400, 1600);
+        let d: Vec<u8> = (0..w * h).flat_map(|i| [(i % w / 10) as u8, (i / w / 7) as u8, 90]).collect();
+        let o = Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(d)).unwrap();
+        let j = crate::jpeg::zapis(&o, &Default::default()).unwrap();
+        let v = jpeg_na_obrazovku(&j, 1920, 1080, true).unwrap();
+        let p = crate::citaj_popis(&v, &Default::default()).unwrap();
+        assert_eq!((p.sirka, p.vyska), (1920, 1080));
+        let c = jpeg_na_obrazovku(&j, 1920, 1080, false).unwrap();
+        let p = crate::citaj_popis(&c, &Default::default()).unwrap();
+        assert_eq!((p.sirka, p.vyska), (1620, 1080));
+        assert!(jpeg_na_obrazovku(b"<html>", 1920, 1080, true).is_err());
     }
 }

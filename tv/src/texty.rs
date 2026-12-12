@@ -776,6 +776,29 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.setric.kratko.nocna", "Orchidej", "Orchidea", "Orchid"),
     ("nastavenia.setric.kratko.album", "Album", "Album", "Album"),
     ("nastavenia.setric.kratko.filmy", "Filmy", "Filmy", "Films"),
+    // H240: šetriče s fotkami z voľných zdrojov (Wikimedia Commons) – balíky zip
+    ("nastavenia.setric.fotky_slovensko", "Fotky – Slovensko", "Fotky – Slovensko", "Photos – Slovakia"),
+    (
+        "nastavenia.setric.fotky_zem",
+        "Fotky – Země z vesmíru",
+        "Fotky – Zem z vesmíru",
+        "Photos – Earth from space",
+    ),
+    ("nastavenia.setric.kratko.slovensko", "Slovensko", "Slovensko", "Slovakia"),
+    ("nastavenia.setric.kratko.zem", "Země", "Zem", "Earth"),
+    ("nastavenia.setric.baliky", "Balíčky spořiče", "Balíky šetriča", "Screen saver packages"),
+    (
+        "nastavenia.setric.baliky.import",
+        "Importovat balíček z USB",
+        "Importovať balík z USB",
+        "Import package from USB",
+    ),
+    (
+        "nastavenia.setric.baliky.export",
+        "Exportovat spořiče na USB",
+        "Exportovať šetriče na USB",
+        "Export screen savers to USB",
+    ),
     (
         "nastavenia.setric.filmy.poznamka",
         "Pozadí filmů, které krabička už má v paměti (otevřené v Serveru médií) – spořič nic nestahuje.",

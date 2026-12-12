@@ -4898,6 +4898,11 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         vzhlad_obdobia: volby.vzhlad(),
         okraje_tv: o.okraje(),
         okraje_vlastne: nt::okraje_ulozene().is_some(),
+        // H240: stav balíkov šetriča s fotkami (len pri fotkách – karta sa inak nepripája)
+        stav_balikov: nt::setric()
+            .druh
+            .balik()
+            .and_then(|_| crate::setric_fotky_commons::stav_alebo_vysledok(volby.jazyk().kod())),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -5229,6 +5234,17 @@ fn relacia_nastaveni(
                     KoniecSetrica::Zhasnuty => {}
                     KoniecSetrica::KoniecVstupu => return KoniecNastaveni::KoniecVstupu,
                 }
+            }
+            // H240: balíky šetriča – import z USB (alebo karty) a export na USB; výsledok v riadku Balíky šetriča
+            PrikazSystemu::SetricImport | PrikazSystemu::SetricExport => {
+                let r = if prikaz == PrikazSystemu::SetricImport {
+                    crate::setric_fotky_commons::importuj_z_usb()
+                } else {
+                    crate::setric_fotky_commons::exportuj_na_usb()
+                };
+                println!("TV nastavenia: šetrič – {r}");
+                crate::setric_fotky_commons::ohlas_vysledok(r);
+                obnov_udaje!();
             }
             // H174, H201: vzhľad podľa obdobia – uloží sa a platí hneď (nová téma – rámik, ozdoby; Nastavenia celé)
             PrikazSystemu::VzhladObdobia(volba) => {
@@ -6100,6 +6116,43 @@ fn spusti_filmy(odosli: &mpsc::Sender<Vstup>) -> Option<crate::setric_album::Slu
     crate::setric_filmy::spusti_so_zdrojom(Box::new(katalog_filmov), odosli.clone(), Vstup::Album)
 }
 
+/// **H240:** vlákno šetriča s fotkami balíka `balik` (pri prvom použití) – obrázky len z karty.
+fn spusti_fotky(odosli: &mpsc::Sender<Vstup>, balik: &str) -> Option<crate::setric_album::SluzbaAlbumu> {
+    crate::setric_fotky_commons::spusti_so_zdrojom(balik, jazyk_karty().kod(), odosli.clone(), Vstup::Album)
+}
+
+/// **H240:** balíky, ktoré treba sťahovať pre zvolený šetrič (fotky, aj v striedaní).
+fn baliky_setrica(n: &NastaveniaSetrica) -> Vec<String> {
+    let druhy = if n.druh == DruhSetrica::Striedat { n.striedat.druhy() } else { vec![n.druh] };
+    druhy.into_iter().filter_map(|d| d.balik().map(str::to_string)).collect()
+}
+
+/// **H240:** pokoj na sťahovanie fotiek – ako originály pozadí H225 (film nehrá, 2 min bez klávesu, pod stropom
+/// strážcu).
+fn pokoj_na_stahovanie(pokoj: Option<Duration>, film: bool, teplota: Option<f64>, ciel: f64) -> bool {
+    !film
+        && pokoj.is_some_and(|p| p >= POKOJ_ORIGINALOV)
+        && teplota.is_some_and(|t| t < ciel + crate::setric_album::STROP_NAD_CIELOM)
+}
+
+/// **H240:** minúta v Domove (obraz svieti, šetrič nie) – v pokoji jeden krok sťahovania fotiek zvoleného šetriča.
+fn fotky_v_pokoji(sluzba: &mut Option<crate::setric_fotky_commons::SluzbaFotiek>) {
+    let baliky = baliky_setrica(&nt::setric());
+    if baliky.is_empty() {
+        return;
+    }
+    let t = crate::plagaty::Teplo::krabicky();
+    if !pokoj_na_stahovanie(crate::plagaty::pokoj(), hra_film(), (t.citaj)(), t.ciel) {
+        return;
+    }
+    if sluzba.is_none() {
+        *sluzba = crate::setric_fotky_commons::SluzbaFotiek::spusti();
+    }
+    if let Some(s) = sluzba {
+        s.dopln(baliky);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // H94 (A, 8. 12. 2026): šetrič „Nočná orchidea“ (obrazovka C `kreslenie::setric`) a spoločné pravidlá šetriča
 // (album aj Nočná orchidea – kedy začne, kedy sa obraz vypne, kláves ho ukončí)
@@ -6345,16 +6398,23 @@ enum SpustenieSetrica {
 /// H191, H216: druh (pri striedaní už vybraný – [`druh_striedania`]) a či beží jeho služba → čo sa spustí.
 fn spustenie_setrica(druh: DruhSetrica, sluzba: bool) -> SpustenieSetrica {
     match druh {
-        DruhSetrica::Album | DruhSetrica::FilmyS3 if sluzba => SpustenieSetrica::Obrazky(druh),
-        DruhSetrica::Album | DruhSetrica::FilmyS3 => {
-            SpustenieSetrica::NocnaOrchidea { nedostupny: Some(druh) }
-        }
+        d if je_obrazkovy(d) && sluzba => SpustenieSetrica::Obrazky(druh),
+        d if je_obrazkovy(d) => SpustenieSetrica::NocnaOrchidea { nedostupny: Some(druh) },
         // Striedať vyberie druh skôr ([`spusti_setric`]); keby predsa prišlo sem – Nočná orchidea
         DruhSetrica::NocnaOrchidea | DruhSetrica::Striedat => {
             SpustenieSetrica::NocnaOrchidea { nedostupny: None }
         }
         DruhSetrica::Cierna => SpustenieSetrica::Cierna,
+        // obrázkový šetrič (album, filmy S3, H240 fotky) bez služby – zachytí ho už `je_obrazkovy` vyššie
+        DruhSetrica::Album | DruhSetrica::FilmyS3 | DruhSetrica::FotkySlovensko | DruhSetrica::FotkyZem => {
+            SpustenieSetrica::NocnaOrchidea { nedostupny: Some(druh) }
+        }
     }
+}
+
+/// **H240:** obrázkový šetrič so službou (album, filmy S3, fotky z voľných zdrojov).
+fn je_obrazkovy(d: DruhSetrica) -> bool {
+    matches!(d, DruhSetrica::Album | DruhSetrica::FilmyS3) || d.balik().is_some()
 }
 
 /// H216: meno obrázkového šetriča do denníka.
@@ -6365,6 +6425,8 @@ fn meno_setrica(d: DruhSetrica) -> &'static str {
         DruhSetrica::NocnaOrchidea => "nočná orchidea",
         DruhSetrica::Striedat => "striedanie",
         DruhSetrica::Cierna => "čierna obrazovka",
+        DruhSetrica::FotkySlovensko => "fotky Slovensko",
+        DruhSetrica::FotkyZem => "fotky Zem z vesmíru",
     }
 }
 
@@ -6386,6 +6448,8 @@ struct Striedanie {
 struct SluzbySetrica {
     album: Option<crate::setric_album::SluzbaAlbumu>,
     filmy: Option<crate::setric_album::SluzbaAlbumu>,
+    /// **H240:** šetriče s fotkami z voľných zdrojov – podľa balíka (`DruhSetrica::balik`)
+    fotky: std::collections::HashMap<&'static str, crate::setric_album::SluzbaAlbumu>,
     beziaci: Option<DruhSetrica>,
     striedanie: Option<Striedanie>,
 }
@@ -6396,12 +6460,21 @@ impl SluzbySetrica {
         match self.beziaci? {
             DruhSetrica::Album => self.album.as_ref(),
             DruhSetrica::FilmyS3 => self.filmy.as_ref(),
-            _ => None,
+            d => d.balik().and_then(|b| self.fotky.get(b)),
         }
     }
 
     /// Služba druhu – pri prvom použití sa spustí (bez karty či vlákna `None`).
     fn sluzba(&mut self, druh: DruhSetrica) -> Option<&crate::setric_album::SluzbaAlbumu> {
+        // H240: fotky z voľných zdrojov – služba balíka
+        if let Some(b) = druh.balik() {
+            if !self.fotky.contains_key(b)
+                && let Some(s) = ODOSLI_DOMOVA.with(|t| t.borrow().as_ref().and_then(|o| spusti_fotky(o, b)))
+            {
+                self.fotky.insert(b, s);
+            }
+            return self.fotky.get(b);
+        }
         let s = match druh {
             DruhSetrica::Album => &mut self.album,
             DruhSetrica::FilmyS3 => &mut self.filmy,
@@ -6521,7 +6594,7 @@ fn spusti_setric(
     let mut s = Striedanie { n, k, obdobie, vynechane: Vec::new() };
     let druh = loop {
         let druh = druh_striedania(&n, k, &s.vynechane);
-        if matches!(druh, DruhSetrica::Album | DruhSetrica::FilmyS3) && sluzby.sluzba(druh).is_none() {
+        if je_obrazkovy(druh) && sluzby.sluzba(druh).is_none() {
             s.vynechane.push(druh);
             continue;
         }
@@ -6565,7 +6638,8 @@ fn spusti_druh(
             // H145: buffer šetriča (menšia rovina) najprv – obrázky sa zmenšia na jeho plátno; H225: Filmy v plnom
             // rozlíšení obrazovky (pozadie filmu bodom na bod, nie 960 × 540 zväčšené obvodom obrazu); A 11. 12.
             // (vlastník: „aby sme sa nehanbili pred používateľmi“): aj Album – fotka sa dekóduje raz za interval
-            o.zacni_setric_s(matches!(druh, DruhSetrica::FilmyS3 | DruhSetrica::Album));
+            // H240: aj fotky z voľných zdrojov (uložené 1920 × 1080)
+            o.zacni_setric_s(je_obrazkovy(druh));
             let (w, h) = o.rozmer_setrica();
             let obdobie = obdobie_obrazka(&n, teraz_unix_ms());
             if let Some(sl) = sluzby.sluzba(druh) {
@@ -7042,6 +7116,8 @@ fn beh(
     let mut nocna: Option<NocnaOrchideaDomova> = None;
     // H225: originály pozadí pre šetrič Filmy (vlákno sa spustí pri prvej žiadosti v pokoji)
     let mut originaly: Option<crate::setric_filmy::SluzbaOriginalov> = None;
+    // H240: sťahovanie fotiek šetriča (vlákno sa spustí pri prvej žiadosti v pokoji)
+    let mut fotky: Option<crate::setric_fotky_commons::SluzbaFotiek> = None;
     loop {
         // H89, H94: správca systému zhasína podľa šetriča (album aj Nočná orchidea po „Zapnúť po“, inak `zhasni=`
         // alebo predvolené – `setric_po_min`) – riadok pri štarte a pri zmene; H173: na každej obrazovke (aj nad S3
@@ -7088,6 +7164,8 @@ fn beh(
                 };
                 // H225: v pokoji jeden originál pozadia pre šetrič Filmy (najviac raz za minútu)
                 originaly_v_pokoji(&mut originaly);
+                // H240: v pokoji jeden krok sťahovania fotiek šetriča (otázka alebo obrázok, najviac raz za minútu)
+                fotky_v_pokoji(&mut fotky);
                 let zmena = d.udalost(Udalost::Minuta(cas, datum));
                 let zmena = match nova_tema {
                     Some(r) => {
@@ -11242,11 +11320,22 @@ mod skusky {
             };
             assert_eq!(z, Some(cakane), "{druh:?}");
             for sluzba in [false, true] {
+                // H240: aj fotky z voľných zdrojov
                 let c = match (druh, sluzba) {
-                    (DruhSetrica::Album | DruhSetrica::FilmyS3, true) => S::Obrazky(druh),
-                    (DruhSetrica::Album | DruhSetrica::FilmyS3, false) => {
-                        S::NocnaOrchidea { nedostupny: Some(druh) }
-                    }
+                    (
+                        DruhSetrica::Album
+                        | DruhSetrica::FilmyS3
+                        | DruhSetrica::FotkySlovensko
+                        | DruhSetrica::FotkyZem,
+                        true,
+                    ) => S::Obrazky(druh),
+                    (
+                        DruhSetrica::Album
+                        | DruhSetrica::FilmyS3
+                        | DruhSetrica::FotkySlovensko
+                        | DruhSetrica::FotkyZem,
+                        false,
+                    ) => S::NocnaOrchidea { nedostupny: Some(druh) },
                     (DruhSetrica::NocnaOrchidea | DruhSetrica::Striedat, _) => {
                         S::NocnaOrchidea { nedostupny: None }
                     }
@@ -11271,9 +11360,14 @@ mod skusky {
                 .expect("funkcia")
         };
         let mut volania: Vec<(String, String)> = Vec::new();
-        for vzor in
-            ["AlbumDomova::novy(", "PrikazAlbumu::Zacni", "spusti_album(", "spusti_filmy(", "zacni_nocnu("]
-        {
+        for vzor in [
+            "AlbumDomova::novy(",
+            "PrikazAlbumu::Zacni",
+            "spusti_album(",
+            "spusti_filmy(",
+            "spusti_fotky(",
+            "zacni_nocnu(",
+        ] {
             for (i, _) in kod.match_indices(vzor) {
                 if kod[..i].ends_with("fn ") {
                     continue;
@@ -11284,7 +11378,7 @@ mod skusky {
         for (vzor, f) in &volania {
             let smie: &[&str] = match vzor.as_str() {
                 "zacni_nocnu(" => &["spusti_druh", "sprava_albumu"],
-                "spusti_album(" | "spusti_filmy(" => &["sluzba"],
+                "spusti_album(" | "spusti_filmy(" | "spusti_fotky(" => &["sluzba"],
                 _ => &["spusti_druh"],
             };
             assert!(smie.contains(&f.as_str()), "{vzor} v {f} – šetrič sa spúšťa len v spusti_druh");
@@ -11386,6 +11480,31 @@ mod skusky {
         assert_ne!(st(&umely), st(&tv), "umelý monitor a televízor – iná stupnica");
     }
 
+    /// **H240:** balíky na sťahovanie podľa šetriča (aj v striedaní) a pokoj – ako originály pozadí H225.
+    #[test]
+    fn h240_baliky_a_pokoj_na_stahovanie() {
+        use orchidea_tv::nastavenia::SadaSetricov;
+        let n = |druh, striedat| NastaveniaSetrica { druh, striedat, ..NastaveniaSetrica::default() };
+        assert_eq!(baliky_setrica(&n(DruhSetrica::FotkySlovensko, SadaSetricov::VSETKY)), ["slovensko"]);
+        assert_eq!(
+            baliky_setrica(&n(DruhSetrica::Striedat, SadaSetricov::VSETKY)),
+            ["slovensko", "zem-z-vesmiru"],
+            "striedanie – obe fotky"
+        );
+        assert!(baliky_setrica(&n(DruhSetrica::Striedat, SadaSetricov(7))).is_empty(), "sada bez fotiek");
+        assert!(baliky_setrica(&n(DruhSetrica::Album, SadaSetricov::VSETKY)).is_empty());
+        let dve = Some(Duration::from_secs(150));
+        assert!(pokoj_na_stahovanie(dve, false, Some(62.0), 55.0));
+        assert!(!pokoj_na_stahovanie(dve, false, Some(65.0), 55.0), "nad stropom (cieľ + 10 °C)");
+        assert!(!pokoj_na_stahovanie(dve, true, Some(50.0), 55.0), "film");
+        assert!(
+            !pokoj_na_stahovanie(Some(Duration::from_secs(60)), false, Some(50.0), 55.0),
+            "kláves pred 1 min"
+        );
+        assert!(!pokoj_na_stahovanie(dve, false, None, 55.0), "teplota neznáma");
+        assert_eq!(meno_setrica(DruhSetrica::FotkyZem), "fotky Zem z vesmíru");
+    }
+
     /// **H225:** originál pozadia pre šetrič Filmy len v pokoji: Filmy zvolené (aj v striedaní), film nehrá, 2 min
     /// bez klávesu, pod stropom strážcu (X96: cieľ 55 °C, strop 65 °C – v Domove 61–70 °C).
     #[test]
@@ -11433,10 +11552,12 @@ mod skusky {
         // striedanie
         let n = NastaveniaSetrica { druh: DruhSetrica::Striedat, ..NastaveniaSetrica::default() };
         let po_rade: Vec<DruhSetrica> = (0..6).map(|k| druh_striedania(&n, k, &[])).collect();
-        use DruhSetrica::{Album, FilmyS3, NocnaOrchidea};
-        assert_eq!(po_rade, [NocnaOrchidea, Album, FilmyS3, NocnaOrchidea, Album, FilmyS3]);
+        // H240: predvolená sada aj s fotkami (Slovensko, Zem z vesmíru)
+        use DruhSetrica::{Album, FilmyS3, FotkySlovensko, FotkyZem, NocnaOrchidea};
+        assert_eq!(po_rade, [NocnaOrchidea, Album, FilmyS3, FotkySlovensko, FotkyZem, NocnaOrchidea]);
         assert_eq!(druh_striedania(&n, 1, &[Album]), FilmyS3, "album bez fotiek – ďalší");
-        assert_eq!(druh_striedania(&n, 2, &[FilmyS3]), NocnaOrchidea, "po kruhu");
+        assert_eq!(druh_striedania(&n, 3, &[FotkySlovensko]), FotkyZem, "fotky bez obrázkov – ďalší");
+        assert_eq!(druh_striedania(&n, 4, &[FotkyZem]), NocnaOrchidea, "po kruhu");
         let bez_nocnej = NastaveniaSetrica { striedat: SadaSetricov(6), ..n };
         assert_eq!(druh_striedania(&bez_nocnej, 0, &[Album, FilmyS3]), NocnaOrchidea, "všetko vynechané");
         assert_eq!(druh_striedania(&bez_nocnej, 3, &[]), FilmyS3);
