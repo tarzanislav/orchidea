@@ -16,15 +16,23 @@
 //!   kreslí sa len s obrázkom (nová fotka, hodiny raz za minútu), nikdy každý snímok navyše. Rodinný album popis
 //!   nemá (súkromné fotky) – prázdny popis = nič.
 //!
+//! - **H238 – šetrič Filmy** (vlastník 11. 12. na 02: „presuň hodiny doprava hore a pridaj aj dátum pod hodiny
+//!   a hodiny zmenši o polovicu, dátum bude ešte trošku menší ako hodiny + názov filmu premiestni vľavo dole a názov
+//!   nech je podľa jazyka“): obrázok s [`FotkaAlbumu::film`] má **hodiny vpravo hore** (polovičné oproti albumu)
+//!   a pod nimi **dnešný dátum** (o pätinu menší), **názov vľavo dole** podľa jazyka rozhrania ([`NazovFilmu::pre`]).
+//!   Hodiny aj dátum sa prekresľujú len raz za minútu (s hodinami), nikdy častejšie.
+//!
 //! Fotky sú súkromné – obrazovka nič nezapisuje ani nikam neposiela.
 
 use crate::kreslenie::Vzhlad;
 use crate::nastavenia::NastaveniaSetrica;
 use crate::s3::Plagat;
 use crate::s3::detail::skrat;
+use crate::texty::{self, Jazyk};
+use crate::udalosti::Datum;
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::StupnicaTv;
+use orchidea_vzhlad::miery::{Rez, StupnicaTv};
 use orchidea_vzhlad::prvky_tv::{rez_hodin, rozstup_riadkov};
 
 const W: f32 = 1920.0;
@@ -47,6 +55,47 @@ pub const DIEL_SIRKY_POPISU: f32 = 0.5;
 /// **H191:** obdĺžnik na obrazovke (x, y, šírka, výška) v bodoch 1920 × 1080.
 pub type Obdlznik = (f32, f32, f32, f32);
 
+/// **H238:** násobok rezu hodín šetriča Filmy – polovica hodín albumu (1,4).
+pub const HODINY_FILMOV: f32 = 0.7;
+/// **H238:** dátum pod hodinami šetriča Filmy – „ešte trošku menší ako hodiny“ (× veľkosť hodín).
+pub const DATUM_FILMOV: f32 = 0.8;
+
+/// **H238:** názov filmu či seriálu na šetriči Filmy – názov zo servera (`title`), pôvodný názov
+/// (`original_title`) a rok. [F, kód] Klient S3 jazyk v požiadavke neposiela (ani `Accept-Language`, ani parameter);
+/// server dáva `title` v jazyku svojich metadát a vedľa neho `original_title`. **Súkromie:** `Debug` bez názvov.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct NazovFilmu {
+    pub nazov: String,
+    pub povodny: Option<String>,
+    pub rok: Option<u32>,
+}
+
+impl std::fmt::Debug for NazovFilmu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "NazovFilmu(rok {:?}, pôvodný {})", self.rok, self.povodny.is_some())
+    }
+}
+
+impl NazovFilmu {
+    /// Názov na obrazovku v jazyku `j` (vlastník 11. 12.: „pri CZ aj SK nech je IBA český názov a pri EN jazyku nech
+    /// je EN názov filmu/seriálu“): cs a sk – názov servera (český), bez neho pôvodný; en – pôvodný (anglický film
+    /// ho má po anglicky), bez neho názov servera. S rokom „Názov (rok)“.
+    pub fn pre(&self, j: Jazyk) -> String {
+        let cisty = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let nazov = Some(cisty(&self.nazov)).filter(|t| !t.is_empty());
+        let povodny = self.povodny.as_deref().map(cisty).filter(|t| !t.is_empty());
+        let n = match j {
+            Jazyk::En => povodny.or(nazov),
+            Jazyk::Cs | Jazyk::Sk => nazov.or(povodny),
+        }
+        .unwrap_or_default();
+        match self.rok {
+            Some(r) if (1870..=2200).contains(&r) && !n.is_empty() => format!("{n} ({r})"),
+            _ => n,
+        }
+    }
+}
+
 /// Fotka albumu pripravená hostiteľom.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FotkaAlbumu {
@@ -58,6 +107,9 @@ pub struct FotkaAlbumu {
     /// (tematické obrázky: miesto, autor a licencia; filmy: „Názov (rok)“), dlhší riadok sa skráti výpustkou;
     /// prázdny = nič (rodinný album – súkromné fotky bez popisu)
     pub popis: Vec<String>,
+    /// **H238:** šetrič Filmy – názov filmu (vľavo dole podľa jazyka), hodiny a dnešný dátum vpravo hore; `None` =
+    /// album a tematické obrázky (hodiny a dátum fotky vľavo dole, popis vpravo dole)
+    pub film: Option<NazovFilmu>,
 }
 
 /// Udalosť od hostiteľa.
@@ -67,6 +119,8 @@ pub enum UdalostAlbumu {
     Fotka(Box<FotkaAlbumu>),
     /// raz za minútu – hodiny
     Cas { hodina: u8, minuta: u8 },
+    /// **H238:** dnešný dátum (šetrič Filmy – pod hodinami); hostiteľ ho posiela s hodinami, prekreslí sa s nimi
+    Den(Datum),
     /// ďalší snímok prelínania ([`SetricAlbum::potrebny_snimok`])
     Snimok,
 }
@@ -97,6 +151,8 @@ pub struct SetricAlbum {
     /// krok prelínania (0 … `KROKOV_PRELINANIA`; na konci len nová fotka)
     krok: u8,
     cas: Option<(u8, u8)>,
+    /// H238: dnešný dátum (šetrič Filmy)
+    dnes: Option<Datum>,
     poradie: u32,
 }
 
@@ -109,6 +165,7 @@ impl SetricAlbum {
             predosla: None,
             krok: KROKOV_PRELINANIA,
             cas: None,
+            dnes: None,
             poradie: 0,
         }
     }
@@ -141,6 +198,11 @@ impl SetricAlbum {
                 self.cas = novy;
                 zmena
             }
+            UdalostAlbumu::Den(d) => {
+                let zmena = self.dnes != Some(d) && self.nastavenia.hodiny && self.je_film();
+                self.dnes = Some(d);
+                zmena
+            }
             UdalostAlbumu::Snimok => {
                 if self.potrebny_snimok().is_none() {
                     return false;
@@ -152,6 +214,11 @@ impl SetricAlbum {
                 true
             }
         }
+    }
+
+    /// **H238:** na obrazovke je obrázok šetriča Filmy (hodiny vpravo hore, názov vľavo dole).
+    pub fn je_film(&self) -> bool {
+        self.fotka.as_ref().is_some_and(|f| f.fotka.film.is_some())
     }
 
     /// Nakreslí šetrič v mierke `mierka` (1 = 1920 × 1080).
@@ -171,23 +238,26 @@ impl SetricAlbum {
         if self.nastavenia.hodiny {
             self.kresli_hodiny(&mut k, v, f);
         }
-        // H191: popis len novej fotky (pri prelínaní nie dva popisy cez seba)
-        self.kresli_popis(&mut k);
+        // H191: popis len novej fotky (pri prelínaní nie dva popisy cez seba); H238: pri filme názov vľavo dole
+        self.kresli_popis(&mut k, v);
         k
     }
 
     /// **H191:** obdĺžnik popisu (x, y, šírka, výška – s podložkou) a jeho riadky skrátené na najviac
     /// [`DIEL_SIRKY_POPISU`] bezpečnej plochy; `None` = popis nie je. Vpravo dole v bezpečnej ploche grafiky
     /// (text od okraja podložky o jej vnútorný okraj) s posunom proti vypáleniu ako hodiny.
-    pub fn obdlznik_popisu(&self, k: &Kreslic) -> Option<(Obdlznik, Vec<String>)> {
+    /// **H238:** pri filme ([`FotkaAlbumu::film`]) je to názov v jazyku `v` **vľavo dole** (jeden riadok).
+    pub fn obdlznik_popisu(&self, k: &Kreslic, v: &Vzhlad) -> Option<(Obdlznik, Vec<String>)> {
         let f = self.fotka.as_ref()?;
         let st = &self.stupnica;
         let rez = st.popis;
         let p = st.rozmer(24.0);
         let najviac = DIEL_SIRKY_POPISU * (W - 2.0 * st.okraj_x()) - 2.0 * p;
-        let riadky: Vec<String> = f
-            .fotka
-            .popis
+        let zdroj: Vec<String> = match &f.fotka.film {
+            Some(n) => vec![n.pre(v.jazyk)],
+            None => f.fotka.popis.clone(),
+        };
+        let riadky: Vec<String> = zdroj
             .iter()
             .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|t| !t.is_empty())
@@ -201,13 +271,14 @@ impl SetricAlbum {
         let h = (HORE - DOLE) * rez.velkost + (riadky.len() - 1) as f32 * rozstup_riadkov(rez);
         let (dx, dy) = posun(f.poradie);
         let (bw, bh) = (w + 2.0 * p, h + 2.0 * p);
-        Some(((W - st.okraj_x() - bw + dx, H - st.okraj_y() - bh + dy, bw, bh), riadky))
+        let x = if f.fotka.film.is_some() { st.okraj_x() + dx } else { W - st.okraj_x() - bw + dx };
+        Some(((x, H - st.okraj_y() - bh + dy, bw, bh), riadky))
     }
 
     /// **H191:** popis vpravo dole na clone dopočítanej z obrázka (biely text ≥ 4,5 : 1) – malé písmo, žiadna
     /// animácia; počíta sa len pri kreslení obrázka (nová fotka, hodiny raz za minútu).
-    fn kresli_popis(&self, k: &mut Kreslic) {
-        let Some(((x, y, w, h), riadky)) = self.obdlznik_popisu(k) else { return };
+    fn kresli_popis(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let Some(((x, y, w, h), riadky)) = self.obdlznik_popisu(k, v) else { return };
         let st = &self.stupnica;
         let (rez, p) = (st.popis, st.rozmer(24.0));
         let biela = orchidea_vzhlad::tema::TEXT_NA_OBRAZE;
@@ -233,13 +304,19 @@ impl SetricAlbum {
     fn rozlozenie_hodin(&self, k: &Kreslic, v: &Vzhlad, f: &Pripravena) -> Option<RozlozenieHodin> {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
-        let rez = rez_hodin(st, 1.4);
+        let film = f.fotka.film.is_some();
+        let (rez, rez_datumu) = self.rezy_hodin(film);
         let (dx, dy) = posun(f.poradie);
         // tvar času ako Domov a Nočná orchidea – „09:05“ (orchidea_lokalizacia::datum::cas, kontrola šetriča H164)
         let hodiny = self.cas.map(|(h, m)| orchidea_lokalizacia::datum::cas(h, m));
-        let datum = f.fotka.datum.map(|(rok, mesiac, den)| {
-            orchidea_lokalizacia::datum_cislami(i32::from(rok), mesiac, den, v.jazyk)
-        });
+        // H238: pri filme dnešný dátum (ako Nočná orchidea – „12. decembra“), pri fotke dátum snímania
+        let datum = if film {
+            self.dnes.filter(|_| hodiny.is_some()).map(|d| texty::datum(v.jazyk, d))
+        } else {
+            f.fotka.datum.map(|(rok, mesiac, den)| {
+                orchidea_lokalizacia::datum_cislami(i32::from(rok), mesiac, den, v.jazyk)
+            })
+        };
         if hodiny.is_none() && datum.is_none() {
             return None;
         }
@@ -250,19 +327,39 @@ impl SetricAlbum {
             h += (HORE - DOLE) * rez.velkost;
         }
         if let Some(d) = &datum {
-            w = w.max(k.sirka(d, st.text));
-            h += r(12.0) + (HORE - DOLE) * st.text.velkost;
+            w = w.max(k.sirka(d, rez_datumu));
+            h += r(12.0) + (HORE - DOLE) * rez_datumu.velkost;
         }
         let p = r(24.0);
-        let (x, y) = (st.okraj_x() + dx, H - st.okraj_y() - h - 2.0 * p + dy);
-        Some(RozlozenieHodin { obdlznik: (x, y, w + 2.0 * p, h + 2.0 * p), hodiny, datum })
+        let (bw, bh) = (w + 2.0 * p, h + 2.0 * p);
+        // H238: film – vpravo hore; fotka – vľavo dole
+        let (x, y) = if film {
+            (W - st.okraj_x() - bw + dx, st.okraj_y() + dy)
+        } else {
+            (st.okraj_x() + dx, H - st.okraj_y() - bh + dy)
+        };
+        Some(RozlozenieHodin { obdlznik: (x, y, bw, bh), hodiny, datum })
+    }
+
+    /// Rez hodín a rez dátumu: album – hodiny × 1,4 a text stupnice; **H238** film – hodiny × [`HODINY_FILMOV`]
+    /// (polovica) a dátum × [`DATUM_FILMOV`] veľkosti hodín (aspoň popis stupnice).
+    fn rezy_hodin(&self, film: bool) -> (Rez, Rez) {
+        let st = &self.stupnica;
+        if !film {
+            return (rez_hodin(st, 1.4), st.text);
+        }
+        let hodiny = rez_hodin(st, HODINY_FILMOV);
+        let velkost = ((hodiny.velkost * DATUM_FILMOV / 2.0).round() * 2.0).max(st.popis.velkost);
+        let datum = Rez { meno: "dátum", velkost, hrubka: st.text.hrubka * velkost / st.text.velkost };
+        (hodiny, datum)
     }
 
     /// Hodiny a dátum fotky vľavo dole na clone dopočítanej z fotky (biely text ≥ 4,5 : 1).
     fn kresli_hodiny(&self, k: &mut Kreslic, v: &Vzhlad, f: &Pripravena) {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
-        let rez = rez_hodin(st, 1.4);
+        let film = f.fotka.film.is_some();
+        let (rez, rez_datumu) = self.rezy_hodin(film);
         let Some(RozlozenieHodin { obdlznik: (x, y, w, h), hodiny, datum }) = self.rozlozenie_hodin(k, v, f)
         else {
             return;
@@ -272,14 +369,16 @@ impl SetricAlbum {
         let a = k.potrebna_clona(x, y, w, h, biela, 0x000000, 4.5);
         k.obdlznik_a(x, y, w, h, r(16.0), 0x000000, f32::from(a));
         let mut z = y + p;
+        // H238: film – zarovnané vpravo (hodiny aj dátum pri pravom okraji podložky)
+        let x_textu = |sirka: f32| if film { x + w - p - sirka } else { x + p };
         if let Some(t) = &hodiny {
             z += HORE * rez.velkost;
-            k.cisla(t, x + p, z, rez, biela);
+            k.cisla(t, x_textu(k.sirka_cisel(t, rez)), z, rez, biela);
             z -= DOLE * rez.velkost;
         }
         if let Some(d) = &datum {
-            z += r(12.0) + HORE * st.text.velkost;
-            k.text(d, x + p, z, st.text, biela);
+            z += r(12.0) + HORE * rez_datumu.velkost;
+            k.text(d, x_textu(k.sirka(d, rez_datumu)), z, rez_datumu, biela);
         }
     }
 }

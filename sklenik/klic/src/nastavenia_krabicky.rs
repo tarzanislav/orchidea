@@ -1827,12 +1827,12 @@ pub(crate) mod skusky {
         use orchidea_tv::nastavenia::{DruhSetrica, NastaveniaSetrica};
         let d = docasny("setric");
         let mut n = dalsie(&d, Arc::new(Mutex::new(Vec::new())));
-        // predvolené: maska Nočná orchidea, nezadané
+        // predvolené: maska Filmy zo servera médií (H238 – do H238 Nočná orchidea), nezadané
         let s = n.sekcie(Jazyk::Sk);
         let sekcia = s.iter().find(|x| x.id == "setric").expect("sekcia šetriča");
         assert_eq!(sekcia.polia.iter().map(|p| p.id).collect::<Vec<_>>(), POLIA_SETRICA);
         assert!(sekcia.polia.iter().all(|p| !p.zadane && p.druh == DruhPola::Text));
-        assert_eq!(sekcia.polia[0].maska.as_deref(), Some("nocna"));
+        assert_eq!(sekcia.polia[0].maska.as_deref(), Some("s3"));
         // jazyk Domova uložený z TV ostane
         let tv = crate::nastavenia_tv::UlozeneNastavenia { jazyk: Some(Jazyk::Cs), ..Default::default() };
         crate::nastavenia_tv::uloz(&n.miesta.domov, &tv).unwrap();
