@@ -335,7 +335,8 @@ pub fn text_z_html(h: &str, najviac: usize) -> String {
     while let Some(i) = zvysok.find('&') {
         s.push_str(&zvysok[..i]);
         let za = &zvysok[i + 1..];
-        let koniec = za.find(';').filter(|&k| k <= 10);
+        // H246: `;` len v najbližších 11 bajtoch – veľa `&` bez `;` nesmie byť kvadratické (CPU krabičky)
+        let koniec = za.bytes().take(11).position(|b| b == b';');
         let znak = koniec.and_then(|k| match &za[..k] {
             "amp" => Some('&'),
             "lt" => Some('<'),
@@ -406,10 +407,20 @@ impl Zaznam {
 
     fn z_riadku(r: &str) -> Option<Zaznam> {
         let p: Vec<&str> = r.split('|').map(str::trim).collect();
-        if p.len() != 10 || !je_meno_obrazka(p[0]) || p[1].is_empty() || !p[3].starts_with("b3:") {
+        if p.len() != 10
+            || !je_meno_obrazka(p[0])
+            || p[1].is_empty()
+            || p[1].len() > 600
+            || !p[3].starts_with("b3:")
+            || p[3].len() > 40
+        {
             return None;
         }
         let licencia = Some(Licencia::z_textu(p[5])?);
+        // H246: zoznam môže prísť z cudzieho zipu – polia na obrazovku obmedzené (pamäť, kreslenie popisu); limity
+        // sú nad tým, čo zapíše sťahovanie (autor 60, názov z mena súboru do 255 znakov), aby sa vlastný zoznam pri
+        // prepise nezmenil
+        let k = |t: &str, n: usize| t.chars().take(n).collect::<String>();
         Some(Zaznam {
             subor: p[0].into(),
             bajtov: p[2].parse().ok()?,
@@ -417,12 +428,12 @@ impl Zaznam {
             polozka: Polozka {
                 id: p[1].into(),
                 adresa: String::new(),
-                autor: p[4].into(),
-                nazov: p[6].into(),
-                rok: p[7].into(),
+                autor: k(p[4], 200),
+                nazov: k(p[6], 300),
+                rok: k(p[7], 40),
                 licencia,
-                zdroj: p[8].into(),
-                odkaz: p[9].into(),
+                zdroj: k(p[8], 100),
+                odkaz: k(p[9], 1000),
             },
         })
     }
@@ -439,6 +450,10 @@ impl Zoznam {
     pub fn z_textu(t: &str) -> Zoznam {
         let mut z = Zoznam::default();
         for r in t.lines().map(str::trim).filter(|r| !r.is_empty() && !r.starts_with('#')) {
+            // H246: najviac toľko záznamov, koľko má server (hľadanie duplikátov je lineárne – CPU krabičky)
+            if z.zaznamy.len() >= NAJVIAC_POLOZIEK_SERVERA {
+                break;
+            }
             if let Some(x) = Zaznam::z_riadku(r)
                 && z.podla_id(&x.polozka.id).is_none()
                 && z.podla_suboru(&x.subor).is_none()
@@ -1007,19 +1022,21 @@ pub fn zapis_zip<W: Write>(koren: &Path, mena: &[&str], von: W, unix_s: i64) -> 
         let Some(b) = balik(m) else { continue };
         let dir = koren.join(m);
         let mut celych = Zoznam::default();
-        let mut subory = Vec::new();
+        // H246: obrázok po obrázku – celý balík sa nedrží v pamäti (server zberača: až 5000 obrázkov balíka)
         for x in Zoznam::citaj(&dir).zaznamy {
-            let d = std::fs::read(dir.join(&x.subor)).unwrap_or_default();
+            let p = dir.join(&x.subor);
+            if !std::fs::metadata(&p).is_ok_and(|v| v.len() == x.bajtov && v.len() <= NAJVIAC_OBRAZOK) {
+                continue;
+            }
+            let d = std::fs::read(&p).unwrap_or_default();
             if d.len() as u64 == x.bajtov && odtlacok(&d) == x.odtlacok {
-                subory.push((x.subor.clone(), d));
+                z.pridaj(&format!("{m}/{}", x.subor), &d, unix_s)?;
+                obrazkov += 1;
                 celych.zaznamy.push(x);
             }
         }
+        // ZOZNAM.TXT za obrázkami (import ho hľadá podľa mena v ústrednom adresári)
         z.pridaj(&format!("{m}/{ZOZNAM}"), celych.text(b.nadpis("sk")).as_bytes(), unix_s)?;
-        for (s, d) in subory {
-            z.pridaj(&format!("{m}/{s}"), &d, unix_s)?;
-            obrazkov += 1;
-        }
     }
     let (_, n) = z.dokonci()?;
     Ok((obrazkov, n))
@@ -1073,6 +1090,7 @@ pub fn importuj<R: Read + Seek>(zip: R, koren: &Path, limit_bajtov: u64) -> Resu
         let dir = koren.join(&m);
         let mut zoznam = Zoznam::citaj(&dir);
         let mut zmena = false;
+        let mut chyba = None;
         for x in zoznam_zipu.zaznamy {
             if let Some(y) = zoznam.podla_id(&x.polozka.id) {
                 if y.odtlacok == x.odtlacok && je_cely(&dir, y) {
@@ -1108,8 +1126,11 @@ pub fn importuj<R: Read + Seek>(zip: R, koren: &Path, limit_bajtov: u64) -> Resu
                     continue;
                 }
             };
-            zapis_obrazok(&dir, &x.subor, &d)
-                .map_err(|e| format!("obrázok sa nezapísal ({:?})", e.kind()))?;
+            // H246: chyba zápisu (plná karta) – zoznam sa zapíše aj tak (zapísané obrázky nie sú „siroty“)
+            if let Err(e) = zapis_obrazok(&dir, &x.subor, &d) {
+                chyba = Some(format!("obrázok sa nezapísal ({:?})", e.kind()));
+                break;
+            }
             bajtov += x.bajtov;
             zoznam.zaznamy.push(x);
             suhrn.novych += 1;
@@ -1119,6 +1140,9 @@ pub fn importuj<R: Read + Seek>(zip: R, koren: &Path, limit_bajtov: u64) -> Resu
             zoznam
                 .zapis(&dir, b.nadpis("sk"))
                 .map_err(|e| format!("zoznam sa nezapísal ({:?})", e.kind()))?;
+        }
+        if let Some(e) = chyba {
+            return Err(e);
         }
     }
     Ok(suhrn)
@@ -1238,6 +1262,19 @@ mod skusky {
           "width":4000,"height":2500,"mime":"image/jpeg","extmetadata":{"Artist":{"value":"X"},"LicenseShortName":{"value":"CC BY 4.0"},
           "Restrictions":{"value":"personality"}}}]}
       ]}}"#;
+
+    /// **H246:** cudzí vstup – veľa `&` bez `;` (rýchlo), dlhé polia ZOZNAM.TXT orezané, najviac 5000 záznamov.
+    #[test]
+    fn h246_cudzi_vstup_obmedzeny() {
+        assert_eq!(text_z_html(&"&".repeat(400_000), 5), "&&&&…");
+        let r = |i: usize, autor: &str| {
+            format!("{} | x:{i} | 1 | b3:00 | {autor} | CC0 | n | | z | o", meno_suboru(&i.to_string()))
+        };
+        let z = Zoznam::z_textu(&r(1, &"a".repeat(100_000)));
+        assert_eq!(z.zaznamy[0].polozka.autor.chars().count(), 200);
+        let t: String = (0..NAJVIAC_POLOZIEK_SERVERA + 10).map(|i| r(i, "a") + "\n").collect();
+        assert_eq!(Zoznam::z_textu(&t).zaznamy.len(), NAJVIAC_POLOZIEK_SERVERA);
+    }
 
     /// **H240 – rozbor odpovede API Commons** (vymyslená vzorka): položky s autorom z HTML (entity), licenciou,
     /// názvom, rokom a odkazom; pokračovanie; `maxlag` → počkať; iná chyba; adresa otázky (kategória, zmenšenina,
