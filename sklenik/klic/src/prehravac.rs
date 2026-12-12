@@ -2217,6 +2217,20 @@ fn slucka(
                 }
                 UdalostDekodera::Snimka { index, id } => {
                     v.dekodovanych += 1;
+                    if v.start_dekodovana_ms.is_none()
+                        && let Some(s) = d.snimky()
+                    {
+                        // H252: pole prvej snímky (prekladané SD stanice) a rozloženie rovín ešte raz pri nej
+                        println!(
+                            "FILM_DEKODER prva_snimka pole={} {}x{} riadok={}/{} posun_uv={}",
+                            s.pole_slovom(),
+                            s.sirka,
+                            s.vyska,
+                            s.riadok[0],
+                            s.riadok[1],
+                            s.posun_uv
+                        );
+                    }
                     v.start_dekodovana_ms.get_or_insert(start.elapsed().as_millis() as u64);
                     posledna_snimka = Instant::now();
                     snimka_od = posledna_snimka;

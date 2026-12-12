@@ -41,7 +41,10 @@ mod dekoder;
 mod skuska;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use dekoder::{Dekoder, FormatDekodera, PrudDekodera, SnimkyDekodera, UdalostDekodera, najdi};
+pub use dekoder::{
+    Dekoder, FormatDekodera, PrudDekodera, RozlozenieNv12, SnimkyDekodera, UdalostDekodera, najdi,
+    rozlozenie_nv12,
+};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use skuska::{Cakane, Porovnanie, Vysledok, skus_s};
 

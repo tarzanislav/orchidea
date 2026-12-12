@@ -187,8 +187,8 @@ fn s_volanim(volanie: std::fmt::Arguments<'_>, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{volanie}: {e}"))
 }
 
-/// Vybraný buffer: (index, príznaky, použité bajty rovín, časová značka v µs).
-pub(crate) type Vybrany = (u32, u32, [u32; 4], i64);
+/// Vybraný buffer: (index, príznaky, použité bajty rovín, časová značka v µs, pole `v4l2_field`).
+pub(crate) type Vybrany = (u32, u32, [u32; 4], i64, u32);
 
 /// Vyberie hotový buffer; `None`, keď ešte nie je.
 pub(crate) fn vyber(fd: i32, typ: u32, rovin: usize) -> io::Result<Option<Vybrany>> {
@@ -206,7 +206,7 @@ pub(crate) fn vyber(fd: i32, typ: u32, rovin: usize) -> io::Result<Option<Vybran
             for (i, r) in roviny.iter().enumerate().take(rovin) {
                 p[i] = r.pouzite;
             }
-            Ok(Some((b.index, b.priznaky, p, b.cas_s * 1_000_000 + b.cas_us)))
+            Ok(Some((b.index, b.priznaky, p, b.cas_s * 1_000_000 + b.cas_us, b.pole)))
         }
         Err(e) if e.raw_os_error() == Some(11) => Ok(None),
         // EPIPE: po poslednom buffri (dekodér zastavený)
@@ -281,6 +281,14 @@ pub struct SnimkyDekodera {
     pub rovin: usize,
     /// Dĺžka riadku jasu a farby v bajtoch.
     pub riadok: [u32; 2],
+    /// H252: posun roviny farby (UV) v bajtoch – NV12M 0 (vlastný buffer), NV12 za jasom (`riadok` × výška buffra).
+    pub posun_uv: u32,
+    /// H252: veľkosť rovín podľa formátu (`sizeimage`) – NV12 jedna (druhá 0).
+    pub velkost: [u32; 2],
+    /// H252: pole (`v4l2_field`) prvej dekódovanej snímky – 1 = progresívna, 4/8/9 = prekladané (rozbor SD staníc).
+    pub pole: Option<u32>,
+    /// H252: formát nesedí s rozmerom (rovina menšia ako riadok × výška) – popis pre denník.
+    pub nesulad: Option<String>,
     dlzky: Vec<Vec<u32>>,
     dmabuf: Vec<Vec<OwnedFd>>,
     /// H47: buffer snímky je v dekodéri (zaradený `QBUF`, ešte nevybraný `DQBUF`) – druhé zaradenie toho istého
@@ -295,9 +303,11 @@ pub struct SnimkyDekodera {
 
 impl SnimkyDekodera {
     /// Popis pre záznam (A6 – rozbor dekodéra bez TV): formát, rozmer, roviny, riadok, počet a veľkosť buffrov.
+    /// H252: aj riadok a posun roviny farby a veľkosti rovín (formát / skutočné buffre).
     pub fn popis(&self) -> String {
         format!(
-            "snimky={} {}x{} rovin={} riadok={} buffrov={} min={} velkost={}",
+            "snimky={} {}x{} rovin={} riadok={} buffrov={} min={} velkost={} riadok_uv={} posun_uv={} \
+             velkost_rovin={}/{} buffer_rovin={} rozlozenie={}",
             nazov(self.fourcc),
             self.sirka,
             self.vyska,
@@ -305,8 +315,35 @@ impl SnimkyDekodera {
             self.riadok[0],
             self.dlzky.len(),
             self.min_buffrov,
-            self.dlzky.first().map_or(0, |d| d.iter().sum::<u32>())
+            self.dlzky.first().map_or(0, |d| d.iter().sum::<u32>()),
+            self.riadok[1],
+            self.posun_uv,
+            self.velkost[0],
+            self.velkost[1],
+            self.dlzky.first().map_or_else(
+                || "-".to_string(),
+                |d| d.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("/")
+            ),
+            self.nesulad.as_deref().map_or("ok".to_string(), |n| n.replace(' ', "_"))
         )
+    }
+
+    /// H252: pole prvej snímky slovom (`FILM_DEKODER pole=`) – prekladané SD stanice sa takto odlíšia.
+    pub fn pole_slovom(&self) -> &'static str {
+        match self.pole {
+            None => "-",
+            Some(0) => "lubovolne",
+            Some(1) => "progresivne",
+            Some(2) => "horne",
+            Some(3) => "dolne",
+            Some(4) => "prekladane",
+            Some(5) => "sekv_hd",
+            Some(6) => "sekv_dh",
+            Some(7) => "striedave",
+            Some(8) => "prekladane_hd",
+            Some(9) => "prekladane_dh",
+            Some(_) => "ine",
+        }
     }
 
     pub fn pocet(&self) -> usize {
@@ -319,11 +356,109 @@ impl SnimkyDekodera {
     pub fn roviny_kms(&self, i: usize) -> Option<[(i32, u32, u32); 2]> {
         let d = self.dmabuf.get(i)?;
         Some(if self.rovin >= 2 && d.len() >= 2 {
-            [(d[0].as_raw_fd(), 0, self.riadok[0]), (d[1].as_raw_fd(), 0, self.riadok[1])]
+            [(d[0].as_raw_fd(), 0, self.riadok[0]), (d[1].as_raw_fd(), self.posun_uv, self.riadok[1])]
         } else {
             let y = d.first()?.as_raw_fd();
-            [(y, 0, self.riadok[0]), (y, self.riadok[0] * self.vyska, self.riadok[1])]
+            [(y, 0, self.riadok[0]), (y, self.posun_uv, self.riadok[1])]
         })
+    }
+}
+
+/// H252 – rozloženie snímky NV12 podľa formátu z dekodéra (`VIDIOC_G_FMT` CAPTURE): riadok jasu a farby, posun
+/// roviny farby, veľkosti rovín. Všeobecne pre ľubovoľnú šírku a výšku (720 × 576 so `bytesperline` 736 aj
+/// 1920 × 1088): riadok = `bytesperline` (aspoň šírka); **NV12 s jednou rovinou má farbu s tým istým riadkom ako
+/// jas** (V4L2: `bytesperline` platí pre všetky roviny v jednom buffri – predtým sa pri jednej rovine bral riadok
+/// neexistujúcej druhej roviny = šírka 720 namiesto 736 → farba šikmo posunutá, farebný šum); farba začína za
+/// jasom buffra `riadok × výška`. Chyba, keď rovina podľa `sizeimage` nestačí na rozmer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RozlozenieNv12 {
+    pub riadok: [u32; 2],
+    pub posun_uv: u32,
+    pub velkost: [u32; 2],
+}
+
+/// Rozloženie z formátu: `rovin` 1 (NV12) alebo 2 (NV12M), `roviny` = (`sizeimage`, `bytesperline`) rovín.
+pub fn rozlozenie_nv12(
+    sirka: u32,
+    vyska: u32,
+    rovin: usize,
+    roviny: [(u32, u32); 2],
+) -> io::Result<RozlozenieNv12> {
+    let vyska_uv = vyska.div_ceil(2);
+    let zle = |co: &str| {
+        io::Error::other(format!(
+            "rozloženie NV12 {sirka}x{vyska}: {co} (rovín {rovin}, veľkosť {}/{}, riadok {}/{})",
+            roviny[0].0, roviny[1].0, roviny[0].1, roviny[1].1
+        ))
+    };
+    if rovin < 2 && roviny[0].1.max(sirka).checked_mul(vyska).is_none() {
+        return Err(zle("pretečenie"));
+    }
+    let r = rozlozenie_bez_kontroly(sirka, vyska, rovin, roviny);
+    let jas = u64::from(r.riadok[0]) * u64::from(vyska);
+    let farba = u64::from(r.riadok[1]) * u64::from(vyska_uv);
+    // sizeimage 0 = ovládač ju neudal – stráži ju potom dĺžka dmabuf
+    if rovin >= 2 {
+        if r.velkost[0] != 0 && u64::from(r.velkost[0]) < jas {
+            return Err(zle("rovina jasu je menšia ako riadok × výška"));
+        }
+        if r.velkost[1] != 0 && u64::from(r.velkost[1]) < farba {
+            return Err(zle("rovina farby je menšia ako riadok × výška/2"));
+        }
+    } else if r.velkost[0] != 0 && u64::from(r.velkost[0]) < u64::from(r.posun_uv) + farba {
+        return Err(zle("buffer je menší ako jas + farba"));
+    }
+    Ok(r)
+}
+
+/// Rozloženie bez kontroly veľkostí (pri nesúlade sa film neprerušuje).
+pub(crate) fn rozlozenie_bez_kontroly(
+    sirka: u32,
+    vyska: u32,
+    rovin: usize,
+    roviny: [(u32, u32); 2],
+) -> RozlozenieNv12 {
+    let riadok_y = roviny[0].1.max(sirka);
+    if rovin >= 2 {
+        // NV12M: farba vo vlastnom buffri; riadok farby 0 (niektoré ovládače ho nevyplnia) = riadok jasu
+        let riadok_uv = if roviny[1].1 == 0 { riadok_y } else { roviny[1].1.max(sirka.next_multiple_of(2)) };
+        RozlozenieNv12 { riadok: [riadok_y, riadok_uv], posun_uv: 0, velkost: [roviny[0].0, roviny[1].0] }
+    } else {
+        RozlozenieNv12 {
+            riadok: [riadok_y, riadok_y],
+            posun_uv: riadok_y.saturating_mul(vyska),
+            velkost: [roviny[0].0, 0],
+        }
+    }
+}
+
+impl SnimkyDekodera {
+    /// H252: umelé snímky bez dekodéra (skúšky rozloženia) – `dmabuf[i]` = deskriptory rovín snímky `i`.
+    #[cfg(test)]
+    fn umele(
+        sirka: u32,
+        vyska: u32,
+        rozlozenie: RozlozenieNv12,
+        dmabuf: Vec<Vec<OwnedFd>>,
+    ) -> SnimkyDekodera {
+        let n = dmabuf.len();
+        let rovin = dmabuf.first().map_or(1, |d| d.len());
+        SnimkyDekodera {
+            sirka,
+            vyska,
+            fourcc: if rovin >= 2 { NV12M } else { NV12 },
+            rovin,
+            riadok: rozlozenie.riadok,
+            posun_uv: rozlozenie.posun_uv,
+            velkost: rozlozenie.velkost,
+            pole: None,
+            nesulad: None,
+            dlzky: vec![vec![0; rovin]; n],
+            dmabuf,
+            vo_fronte: vec![false; n],
+            u_volajuceho: vec![false; n],
+            min_buffrov: 1,
+        }
     }
 }
 
@@ -468,7 +603,7 @@ impl PrudDekodera {
         // alebo po `vyprazdni` pri posune, keď zo siete ešte nič neprišlo) jadro odmietne `EINVAL` („streaming off,
         // will not wait for buffers“, videobuf2) a prehrávanie skončilo chybou; po `STREAMOFF` sú aj tak všetky voľné
         while self.prud_vstupu
-            && let Some((i, _, _, _)) =
+            && let Some((i, _, _, _, _)) =
                 vyber(fd, VSTUP, 1).map_err(|e| s_volanim(format_args!("VIDIOC_DQBUF OUTPUT"), e))?
         {
             if !self.volne.contains(&i) {
@@ -477,9 +612,12 @@ impl PrudDekodera {
         }
         // H74: zastavená fronta snímok (po posune) – `DQBUF` by jadro odmietlo („streaming off“)
         if let Some(s) = self.snimky.as_mut().filter(|_| !self.snimky_stoja) {
-            while let Some((i, priznaky, pouzite, cas)) =
+            while let Some((i, priznaky, pouzite, cas, pole)) =
                 vyber(fd, VYSTUP, s.rovin).map_err(|e| s_volanim(format_args!("VIDIOC_DQBUF CAPTURE"), e))?
             {
+                if pouzite[0] > 0 && s.pole.is_none() {
+                    s.pole = Some(pole);
+                }
                 if let Some(q) = s.vo_fronte.get_mut(i as usize) {
                     *q = false;
                 }
@@ -538,6 +676,18 @@ impl PrudDekodera {
         let pocet = ziadaj(fd, VYSTUP, (min + 3).clamp(4, 12))
             .map_err(|e| s_volanim(format_args!("VIDIOC_REQBUFS CAPTURE"), e))?;
         let rovin = (f.mp.pocet_rovin as usize).clamp(1, 2);
+        // H252: riadky, posun farby a veľkosti podľa formátu (všeobecne, nie len 1920 × 1080); nesúlad veľkostí film
+        // nezastaví (stráži ho dĺžka dmabuf), len sa zapíše do `FILM_DEKODER … rozlozenie=`
+        let roviny_fmt = [
+            (f.mp.roviny[0].velkost, f.mp.roviny[0].riadok),
+            (f.mp.roviny[1].velkost, f.mp.roviny[1].riadok),
+        ];
+        let (rozlozenie, nesulad) = match rozlozenie_nv12(f.mp.sirka, f.mp.vyska, rovin, roviny_fmt) {
+            Ok(r) => (r, None),
+            Err(e) => {
+                (rozlozenie_bez_kontroly(f.mp.sirka, f.mp.vyska, rovin, roviny_fmt), Some(e.to_string()))
+            }
+        };
         let mut dlzky = Vec::new();
         let mut dmabuf = Vec::new();
         for index in 0..pocet {
@@ -574,7 +724,11 @@ impl PrudDekodera {
             vyska: f.mp.vyska,
             fourcc: f.mp.fourcc,
             rovin,
-            riadok: [f.mp.roviny[0].riadok.max(f.mp.sirka), f.mp.roviny[1].riadok.max(f.mp.sirka)],
+            riadok: rozlozenie.riadok,
+            posun_uv: rozlozenie.posun_uv,
+            velkost: rozlozenie.velkost,
+            pole: None,
+            nesulad,
             dlzky,
             dmabuf,
             vo_fronte,
@@ -712,6 +866,67 @@ impl Drop for PrudDekodera {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H252: rozloženie NV12 podľa formátu – SD 720 × 576 s riadkom 736 (meson-vdec: `ALIGN(šírka, 32)`,
+    /// `sizeimage` = `ALIGN(šírka × výška, 64 KiB)` a polovica), jedna rovina (riadok farby = riadok jasu, nie šírka),
+    /// HD 1920 × 1088 a chyby veľkosti.
+    #[test]
+    fn rozlozenie_nv12_vseobecne() {
+        // X96 12. 12.: „snimky=NM12 720x576 rovin=2 riadok=736 … velkost=688128“ = 458752 + 229376
+        let m = rozlozenie_nv12(720, 576, 2, [(458_752, 736), (229_376, 736)]).unwrap();
+        assert_eq!(m, RozlozenieNv12 { riadok: [736, 736], posun_uv: 0, velkost: [458_752, 229_376] });
+        // NV12 jedna rovina: farba s riadkom jasu (736), za jasom výšky buffra
+        let j = rozlozenie_nv12(720, 576, 1, [(736 * 576 * 3 / 2, 736), (0, 0)]).unwrap();
+        assert_eq!(j.riadok, [736, 736], "farba jednej roviny má riadok jasu, nie šírku 720");
+        assert_eq!(j.posun_uv, 736 * 576);
+        // RPi 3 B+: NV12 1920x1088 rovin=1 riadok=1920 velkost=3133440
+        let h = rozlozenie_nv12(1920, 1088, 1, [(3_133_440, 1920), (0, 0)]).unwrap();
+        assert_eq!((h.riadok, h.posun_uv), ([1920, 1920], 1920 * 1088));
+        // riadok 0 (ovládač ho neudal) = šírka; riadok farby 0 pri dvoch rovinách = riadok jasu
+        let n = rozlozenie_nv12(720, 576, 2, [(0, 0), (0, 0)]).unwrap();
+        assert_eq!(n.riadok, [720, 720]);
+        let n = rozlozenie_nv12(720, 576, 2, [(0, 768), (0, 0)]).unwrap();
+        assert_eq!(n.riadok, [768, 768]);
+        // malé roviny → chyba (film sa neprerušuje – bez kontroly vráti to isté rozloženie)
+        assert!(rozlozenie_nv12(720, 576, 2, [(736 * 575, 736), (229_376, 736)]).is_err());
+        assert!(rozlozenie_nv12(720, 576, 2, [(458_752, 736), (736 * 287, 736)]).is_err());
+        assert!(rozlozenie_nv12(720, 576, 1, [(736 * 576, 736), (0, 0)]).is_err());
+        assert_eq!(
+            rozlozenie_bez_kontroly(720, 576, 1, [(736 * 576, 736), (0, 0)]),
+            RozlozenieNv12 { riadok: [736, 736], posun_uv: 736 * 576, velkost: [736 * 576, 0] }
+        );
+    }
+
+    #[test]
+    fn roviny_kms_z_rozlozenia_a_popis() {
+        let subor = |meno: &str| -> OwnedFd {
+            let c = std::env::temp_dir().join(format!("h252-{}-{meno}", std::process::id()));
+            let f = File::create(&c).unwrap();
+            let _ = std::fs::remove_file(&c);
+            OwnedFd::from(f)
+        };
+        // NV12M 720 × 576: dva buffre, riadok 736 pre jas aj farbu, posun farby 0
+        let r = rozlozenie_nv12(720, 576, 2, [(458_752, 736), (229_376, 736)]).unwrap();
+        let s = SnimkyDekodera::umele(720, 576, r, vec![vec![subor("y"), subor("uv")]]);
+        let [(fy, py, ry), (fuv, puv, ruv)] = s.roviny_kms(0).unwrap();
+        assert!(fy != fuv);
+        assert_eq!((py, ry, puv, ruv), (0, 736, 0, 736));
+        let p = s.popis();
+        assert!(p.contains("720x576 rovin=2 riadok=736"), "{p}");
+        assert!(p.contains("riadok_uv=736 posun_uv=0 velkost_rovin=458752/229376"), "{p}");
+        assert!(p.ends_with("rozlozenie=ok"), "{p}");
+        assert_eq!(s.pole_slovom(), "-");
+        // NV12 jeden buffer: farba za jasom s rovnakým riadkom
+        let r = rozlozenie_nv12(720, 576, 1, [(736 * 864, 736), (0, 0)]).unwrap();
+        let mut s = SnimkyDekodera::umele(720, 576, r, vec![vec![subor("nv12")]]);
+        let [(fy, py, ry), (fuv, puv, ruv)] = s.roviny_kms(0).unwrap();
+        assert_eq!(fy, fuv);
+        assert_eq!((py, ry, puv, ruv), (0, 736, 736 * 576, 736));
+        s.pole = Some(9);
+        assert_eq!(s.pole_slovom(), "prekladane_dh");
+        s.nesulad = Some("rovina farby je menšia".into());
+        assert!(s.popis().ends_with("rozlozenie=rovina_farby_je_menšia"));
+    }
 
     #[test]
     fn popis_dekodera() {

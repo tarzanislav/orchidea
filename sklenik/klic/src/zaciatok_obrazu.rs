@@ -958,6 +958,44 @@ mod skusky {
         assert!(citaj_snimku([(kratky.fd(), 0, 1280), (kratky.fd(), 0, 1280)], w, h).is_err());
     }
 
+    /// H252: umelá snímka SD 720 × 576 so riadkom 736 (meson-vdec) – jas aj farba (NV12M dva buffre, NV12 jeden
+    /// s posunom podľa `v4l2::rozlozenie_nv12`); okraj 720–735 je 255 a farba 0, nesmie sa čítať. Zlý riadok farby
+    /// (šírka 720 namiesto 736 – chyba jednej roviny pred H252) dá inú vzorku.
+    #[test]
+    fn citanie_sd_720x576_s_riadkom_736() {
+        let (w, h) = (720u32, 576u32);
+        let r2 = sklenik_v4l2::rozlozenie_nv12(w, h, 2, [(458_752, 736), (229_376, 736)]).unwrap();
+        let riadok = r2.riadok[0] as usize;
+        assert_eq!((riadok, r2.riadok[1] as usize), (736, 736));
+        let (mut y, mut uv) = snimka(w, h, riadok, |x, r| (16 + (x + r) % 200) as u8, 90, 170);
+        for r in 0..h as usize {
+            y[r * riadok + 720..(r + 1) * riadok].fill(255);
+        }
+        for r in 0..h as usize / 2 {
+            uv[r * riadok + 720..(r + 1) * riadok].fill(0);
+        }
+        // presný obraz bez zarovnania (riadok = šírka) ako vzor
+        let (y0, uv0) = snimka(w, h, 720, |x, r| (16 + (x + r) % 200) as u8, 90, 170);
+        let (vy, vuv) = (Subor::novy("sd-y0", &y0), Subor::novy("sd-uv0", &uv0));
+        let vzor = citaj_snimku([(vy.fd(), 0, 720), (vuv.fd(), 0, 720)], w, h).unwrap();
+        let (sy, suv) = (Subor::novy("sd-y", &y), Subor::novy("sd-uv", &uv));
+        let dva =
+            citaj_snimku([(sy.fd(), 0, r2.riadok[0]), (suv.fd(), r2.posun_uv, r2.riadok[1])], w, h).unwrap();
+        assert_eq!(dva, vzor);
+        // jeden buffer: farba za jasom (posun 736 × 576), riadok farby 736
+        let r1 = sklenik_v4l2::rozlozenie_nv12(w, h, 1, [(736 * 864, 736), (0, 0)]).unwrap();
+        assert_eq!(r1.posun_uv as usize, y.len());
+        let mut spolu = y.clone();
+        spolu.extend_from_slice(&uv);
+        let s = Subor::novy("sd-nv12", &spolu);
+        let jeden =
+            citaj_snimku([(s.fd(), 0, r1.riadok[0]), (s.fd(), r1.posun_uv, r1.riadok[1])], w, h).unwrap();
+        assert_eq!(jeden, vzor);
+        // farba čítaná so šírkou 720 (stará chyba jednej roviny) – okraj s farbou 0 sa dostane do vzorky
+        let zle = citaj_snimku([(s.fd(), 0, 736), (s.fd(), r1.posun_uv, 720)], w, h).unwrap();
+        assert_ne!(zle, vzor, "zlý riadok farby sa musí prejaviť");
+    }
+
     #[test]
     fn cislo_volania_sync_dmabuf() {
         // _IOW('b', 0, struct dma_buf_sync { __u64 flags; }) = 0x40086200
