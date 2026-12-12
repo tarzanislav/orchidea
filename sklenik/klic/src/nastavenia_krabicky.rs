@@ -1425,9 +1425,9 @@ fn sekcia_setrica(j: Jazyk, ulozene: Option<orchidea_tv::nastavenia::NastaveniaS
                 t3(j, "Spořič", "Šetrič", "Screen saver"),
                 t3(
                     j,
-                    "nocna, album, s3 (filmy ze serveru médií), slovensko, zem (fotky – Slovensko, Země z vesmíru), striedat nebo cierna",
-                    "nocna, album, s3 (filmy zo servera médií), slovensko, zem (fotky – Slovensko, Zem z vesmíru), striedat alebo cierna",
-                    "nocna (night orchid), album, s3 (media server films), slovensko, zem (photos – Slovakia, Earth from space), striedat (rotate) or cierna (black)",
+                    "nocna, album, s3 (filmy ze serveru médií), slovensko, zem (fotky – Slovensko, Země z vesmíru), maliarstvo, umenie (Světové malířství, Slovenské umění), striedat nebo cierna",
+                    "nocna, album, s3 (filmy zo servera médií), slovensko, zem (fotky – Slovensko, Zem z vesmíru), maliarstvo, umenie (Svetové maliarstvo, Slovenské umenie), striedat alebo cierna",
+                    "nocna (night orchid), album, s3 (media server films), slovensko, zem (photos – Slovakia, Earth from space), maliarstvo, umenie (World painting, Slovak art), striedat (rotate) or cierna (black)",
                 ),
                 kod_druhu_setrica(s.druh).into(),
             ),
@@ -1819,7 +1819,10 @@ pub(crate) mod skusky {
         let sekcia = n.sekcie(Jazyk::En).into_iter().find(|x| x.id == "setric").unwrap();
         assert!(sekcia.polia.iter().all(|p| p.zadane));
         let masky: Vec<_> = sekcia.polia.iter().map(|p| p.maska.clone().unwrap_or_default()).collect();
-        assert_eq!(masky, ["album", "10", "300", "ano", "ano", "nocna,album,s3,slovensko,zem"]);
+        assert_eq!(
+            masky,
+            ["album", "10", "300", "ano", "ano", "nocna,album,s3,slovensko,zem,maliarstvo,umenie"]
+        );
         assert_eq!(nazov_pola(Jazyk::Sk, "setric").as_deref(), Some("Šetrič obrazovky"));
         let _ = std::fs::remove_dir_all(&d);
     }

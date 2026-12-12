@@ -36,9 +36,14 @@ pub fn uprav(d: &[u8], z: st::Zobrazenie) -> Result<Vec<u8>, String> {
 }
 
 /// **Popis obrázka** na obrazovku (2 riadky – C `album::RIADKOV_POPISU`): „Názov (rok)“ a pri fotkách
-/// „Foto: autor · licencia · zdroj“, pri umení „autor · licencia · zdroj“ (autor je umelec).
+/// „Foto: autor · licencia · zdroj“; **H241** pri umení (celé dielo) „Autor – Názov (rok)“ a „Galéria · Voľné
+/// dielo“, fotka sochy či stavby z Commons „Názov“ a „Foto: autor · licencia · Wikimedia Commons“
+/// (`setrice_umenie::popis_riadky`).
 pub fn popis(z: &st::Zaznam, zobrazenie: st::Zobrazenie, jazyk: &str) -> Vec<String> {
     let p = &z.polozka;
+    if zobrazenie == st::Zobrazenie::Cele {
+        return sklenik_korene::setrice_umenie::popis_riadky(p, jazyk);
+    }
     let nazov = if p.rok.is_empty() { p.nazov.clone() } else { format!("{} ({})", p.nazov, p.rok) };
     let licencia = p.licencia.as_ref().map(|l| l.text(jazyk)).unwrap_or_default();
     let mut casti: Vec<&str> = Vec::new();
@@ -329,7 +334,7 @@ impl SluzbaFotiek {
 // ------------------------------------------------------------------------------------------ import a export
 
 /// Kam sa pripojí USB kľúč pri importe a exporte balíkov.
-const USB_SETRICE: &str = "/run/tv-usb-setrice";
+pub(crate) const USB_SETRICE: &str = "/run/tv-usb-setrice";
 
 /// Spúšťací disk (`mmcblk0`, `sda`) – ten sa ako USB kľúč nikdy nepripojí (X96 môže štartovať z kľúča).
 fn spustaci_disk() -> Option<String> {
@@ -362,7 +367,7 @@ fn oddiely_usb() -> Vec<String> {
 }
 
 /// Pripojený USB kľúč (odpojí sa, keď zanikne).
-struct UsbKluc;
+pub(crate) struct UsbKluc;
 
 impl Drop for UsbKluc {
     fn drop(&mut self) {
@@ -371,7 +376,7 @@ impl Drop for UsbKluc {
 }
 
 /// Pripojí prvý USB kľúč (okrem spúšťacieho disku), na ktorom `vyhovuje` – FAT, exFAT, NTFS, ext4.
-fn pripoj_usb(zapis: bool, vyhovuje: &dyn Fn(&Path) -> bool) -> Option<UsbKluc> {
+pub(crate) fn pripoj_usb(zapis: bool, vyhovuje: &dyn Fn(&Path) -> bool) -> Option<UsbKluc> {
     use crate::sys;
     let _ = sys::odpoj(USB_SETRICE);
     let _ = std::fs::create_dir_all(USB_SETRICE);
@@ -668,7 +673,16 @@ mod skusky {
         z.polozka.rok = "1896".into();
         z.polozka.licencia = Some(st::Licencia::Cc0);
         z.polozka.zdroj = "The Met".into();
-        assert_eq!(popis(&z, st::Zobrazenie::Cele, "cs"), ["Dunaj (1896)", "Alfons Mucha · CC0 · The Met"]);
+        // H241: umenie – autor je umelec; fotka z Commons aj v balíku umenia „Foto: …“ (fotograf)
+        assert_eq!(
+            popis(&z, st::Zobrazenie::Cele, "cs"),
+            ["Dunaj", "Foto: Alfons Mucha · CC0 · Wikimedia Commons"]
+        );
+        z.polozka.id = "met:1".into();
+        assert_eq!(
+            popis(&z, st::Zobrazenie::Cele, "cs"),
+            ["Alfons Mucha – Dunaj (1896)", "The Met · Volné dílo"]
+        );
     }
 
     /// **H240 – export a import cez priečinky (ako USB a karta):** export len balíkov s obrázkami → `<balík>.zip`;

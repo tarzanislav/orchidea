@@ -4903,6 +4903,8 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
             .druh
             .balik()
             .and_then(|_| crate::setric_fotky_commons::stav_alebo_vysledok(volby.jazyk().kod())),
+        // H241: výsledok importu súkromného balíka do Albumu (len počty; karta sa nepripája)
+        stav_albumu: crate::album_sukromne::posledny_vysledok(),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -5244,6 +5246,13 @@ fn relacia_nastaveni(
                 };
                 println!("TV nastavenia: šetrič – {r}");
                 crate::setric_fotky_commons::ohlas_vysledok(r);
+                obnov_udaje!();
+            }
+            // H241: súkromný balík zip do Albumu (ten istý výber USB) – do denníka len počty a čas
+            PrikazSystemu::AlbumImport => {
+                let r = crate::album_sukromne::importuj_z_usb();
+                println!("TV nastavenia: {r}");
+                crate::album_sukromne::ohlas_vysledok(r);
                 obnov_udaje!();
             }
             // H174, H201: vzhľad podľa obdobia – uloží sa a platí hneď (nová téma – rámik, ozdoby; Nastavenia celé)
@@ -6406,9 +6415,12 @@ fn spustenie_setrica(druh: DruhSetrica, sluzba: bool) -> SpustenieSetrica {
         }
         DruhSetrica::Cierna => SpustenieSetrica::Cierna,
         // obrázkový šetrič (album, filmy S3, H240 fotky) bez služby – zachytí ho už `je_obrazkovy` vyššie
-        DruhSetrica::Album | DruhSetrica::FilmyS3 | DruhSetrica::FotkySlovensko | DruhSetrica::FotkyZem => {
-            SpustenieSetrica::NocnaOrchidea { nedostupny: Some(druh) }
-        }
+        DruhSetrica::Album
+        | DruhSetrica::FilmyS3
+        | DruhSetrica::FotkySlovensko
+        | DruhSetrica::FotkyZem
+        | DruhSetrica::SvetoveMaliarstvo
+        | DruhSetrica::SlovenskeUmenie => SpustenieSetrica::NocnaOrchidea { nedostupny: Some(druh) },
     }
 }
 
@@ -6427,6 +6439,8 @@ fn meno_setrica(d: DruhSetrica) -> &'static str {
         DruhSetrica::Cierna => "čierna obrazovka",
         DruhSetrica::FotkySlovensko => "fotky Slovensko",
         DruhSetrica::FotkyZem => "fotky Zem z vesmíru",
+        DruhSetrica::SvetoveMaliarstvo => "svetové maliarstvo",
+        DruhSetrica::SlovenskeUmenie => "slovenské umenie",
     }
 }
 
@@ -11326,14 +11340,18 @@ mod skusky {
                         DruhSetrica::Album
                         | DruhSetrica::FilmyS3
                         | DruhSetrica::FotkySlovensko
-                        | DruhSetrica::FotkyZem,
+                        | DruhSetrica::FotkyZem
+                        | DruhSetrica::SvetoveMaliarstvo
+                        | DruhSetrica::SlovenskeUmenie,
                         true,
                     ) => S::Obrazky(druh),
                     (
                         DruhSetrica::Album
                         | DruhSetrica::FilmyS3
                         | DruhSetrica::FotkySlovensko
-                        | DruhSetrica::FotkyZem,
+                        | DruhSetrica::FotkyZem
+                        | DruhSetrica::SvetoveMaliarstvo
+                        | DruhSetrica::SlovenskeUmenie,
                         false,
                     ) => S::NocnaOrchidea { nedostupny: Some(druh) },
                     (DruhSetrica::NocnaOrchidea | DruhSetrica::Striedat, _) => {
@@ -11488,8 +11506,16 @@ mod skusky {
         assert_eq!(baliky_setrica(&n(DruhSetrica::FotkySlovensko, SadaSetricov::VSETKY)), ["slovensko"]);
         assert_eq!(
             baliky_setrica(&n(DruhSetrica::Striedat, SadaSetricov::VSETKY)),
-            ["slovensko", "zem-z-vesmiru"],
-            "striedanie – obe fotky"
+            ["slovensko", "zem-z-vesmiru", "svetove-maliarstvo", "slovenske-umenie"],
+            "striedanie – obe fotky a H241 obe umenia"
+        );
+        assert_eq!(
+            baliky_setrica(&n(DruhSetrica::SvetoveMaliarstvo, SadaSetricov(7))),
+            ["svetove-maliarstvo"]
+        );
+        assert_eq!(
+            baliky_setrica(&n(DruhSetrica::Striedat, SadaSetricov(96))),
+            ["svetove-maliarstvo", "slovenske-umenie"]
         );
         assert!(baliky_setrica(&n(DruhSetrica::Striedat, SadaSetricov(7))).is_empty(), "sada bez fotiek");
         assert!(baliky_setrica(&n(DruhSetrica::Album, SadaSetricov::VSETKY)).is_empty());
@@ -11503,6 +11529,7 @@ mod skusky {
         );
         assert!(!pokoj_na_stahovanie(dve, false, None, 55.0), "teplota neznáma");
         assert_eq!(meno_setrica(DruhSetrica::FotkyZem), "fotky Zem z vesmíru");
+        assert_eq!(meno_setrica(DruhSetrica::SlovenskeUmenie), "slovenské umenie");
     }
 
     /// **H225:** originál pozadia pre šetrič Filmy len v pokoji: Filmy zvolené (aj v striedaní), film nehrá, 2 min
@@ -11552,12 +11579,14 @@ mod skusky {
         // striedanie
         let n = NastaveniaSetrica { druh: DruhSetrica::Striedat, ..NastaveniaSetrica::default() };
         let po_rade: Vec<DruhSetrica> = (0..6).map(|k| druh_striedania(&n, k, &[])).collect();
-        // H240: predvolená sada aj s fotkami (Slovensko, Zem z vesmíru)
-        use DruhSetrica::{Album, FilmyS3, FotkySlovensko, FotkyZem, NocnaOrchidea};
-        assert_eq!(po_rade, [NocnaOrchidea, Album, FilmyS3, FotkySlovensko, FotkyZem, NocnaOrchidea]);
+        // H240: predvolená sada aj s fotkami (Slovensko, Zem z vesmíru); H241 aj umenie
+        use DruhSetrica::{
+            Album, FilmyS3, FotkySlovensko, FotkyZem, NocnaOrchidea, SlovenskeUmenie, SvetoveMaliarstvo,
+        };
+        assert_eq!(po_rade, [NocnaOrchidea, Album, FilmyS3, FotkySlovensko, FotkyZem, SvetoveMaliarstvo]);
         assert_eq!(druh_striedania(&n, 1, &[Album]), FilmyS3, "album bez fotiek – ďalší");
         assert_eq!(druh_striedania(&n, 3, &[FotkySlovensko]), FotkyZem, "fotky bez obrázkov – ďalší");
-        assert_eq!(druh_striedania(&n, 4, &[FotkyZem]), NocnaOrchidea, "po kruhu");
+        assert_eq!(druh_striedania(&n, 6, &[SlovenskeUmenie]), NocnaOrchidea, "po kruhu");
         let bez_nocnej = NastaveniaSetrica { striedat: SadaSetricov(6), ..n };
         assert_eq!(druh_striedania(&bez_nocnej, 0, &[Album, FilmyS3]), NocnaOrchidea, "všetko vynechané");
         assert_eq!(druh_striedania(&bez_nocnej, 3, &[]), FilmyS3);

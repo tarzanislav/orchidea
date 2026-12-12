@@ -28,7 +28,10 @@
 //!   Z. z. § 41 – nie je voľné dielo, preto nie „voľné dielo“).
 
 use crate::pocasie::Json;
-use crate::setrice::{ChybaZdroja, Commons, Licencia, OdpovedZdroja, Polozka, Zdroj, do_adresy, text_z_html};
+use crate::setrice::{
+    ChybaZdroja, Commons, Licencia, OdpovedZdroja, Polozka, Zdroj, Zobrazenie, do_adresy, rozober_commons,
+    text_z_html,
+};
 
 /// Najviac diel z jedného parametra (pestrosť – potom ďalší parameter).
 pub const NA_PARAMETER: usize = 10;
@@ -105,7 +108,7 @@ pub fn rozober(telo: &[u8]) -> Result<OdpovedZdroja, ChybaZdroja> {
     }
     let j = crate::pocasie::json(t).ok_or_else(|| ChybaZdroja::Ina("odpoveď nie je platný JSON".into()))?;
     if let Some(Json::Objekt(_)) = j.kluc("error") {
-        return Commons.rozober(telo);
+        return rozober_commons(telo, Zobrazenie::Cele);
     }
     if j.kluc("objectIDs").is_some() || (j.kluc("total").is_some() && j.kluc("data").is_none()) {
         return Ok(met_hladanie(&j, t));
@@ -127,7 +130,7 @@ pub fn rozober(telo: &[u8]) -> Result<OdpovedZdroja, ChybaZdroja> {
     if j.kluc("data").is_some() {
         return Ok(cma(&j));
     }
-    Commons.rozober(telo)
+    rozober_commons(telo, Zobrazenie::Cele)
 }
 
 // ------------------------------------------------------------------------------------------------- pomôcky
@@ -760,6 +763,40 @@ mod skusky {
         assert_eq!(datovanie_webumenia("grafika, datovanie: 1936, miery: x"), "1936");
         assert_eq!(datovanie_webumenia("kresba, datovanie: 19. storočie"), "19. storočie");
         assert_eq!(galeria_webumenia("", "SVK:GMB.A_1"), "Galéria mesta Bratislavy");
+    }
+
+    /// **H241 – Commons pri umení:** socha na výšku (1500 × 3000) sa pri celom diele vezme (fotky šetriča H240 ju
+    /// odmietnu – orez 16 : 9), malá alebo príliš úzka nie; licencia a autor fotografie ako pri H240.
+    #[test]
+    fn h241_commons_na_vysku() {
+        let stranka = |titul: &str, w: u32, h: u32, tw: u32| {
+            format!(
+                r#"{{"title":"File:{titul}.jpg","imageinfo":[{{"width":{w},"height":{h},"mime":"image/jpeg",
+                "thumburl":"https://upload.wikimedia.org/x/{tw}px-{titul}.jpg","thumbwidth":{tw},
+                "descriptionurl":"https://commons.wikimedia.org/wiki/File:{titul}.jpg",
+                "extmetadata":{{"Artist":{{"value":"<a href=\"/wiki/User:J\">Ján</a>"}},
+                "LicenseShortName":{{"value":"CC BY-SA 4.0"}},"ObjectName":{{"value":"{titul}"}}}}}}]}}"#
+            )
+        };
+        let telo = format!(
+            r#"{{"batchcomplete":true,"query":{{"pages":[{},{},{},{}]}}}}"#,
+            stranka("Socha", 1500, 3000, 1500),
+            stranka("Hrad", 4000, 2250, 1920),
+            stranka("Mala", 800, 600, 800),
+            stranka("Uzka", 500, 3000, 500)
+        );
+        let o = rozober(telo.as_bytes()).unwrap();
+        let mena: Vec<&str> = o.polozky.iter().map(|p| p.nazov.as_str()).collect();
+        assert_eq!(mena, ["Socha", "Hrad"]);
+        assert_eq!(o.preskocene, 2);
+        assert_eq!(o.polozky[0].autor, "Ján");
+        assert_eq!(o.polozky[0].licencia, Some(Licencia::CcBySa("4.0".into())));
+        let fotky = Commons.rozober(telo.as_bytes()).unwrap();
+        assert_eq!(
+            fotky.polozky.iter().map(|p| p.nazov.as_str()).collect::<Vec<_>>(),
+            ["Hrad"],
+            "orez 16 : 9"
+        );
     }
 
     /// **H241 – Commons cez zdroj umenie** (H240) a popis na obrazovke.

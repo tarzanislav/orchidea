@@ -786,6 +786,19 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("nastavenia.setric.kratko.slovensko", "Slovensko", "Slovensko", "Slovakia"),
     ("nastavenia.setric.kratko.zem", "Země", "Zem", "Earth"),
+    // H241: šetriče s umením (voľné diela z múzeí a Webu umenia) a súkromný balík do Albumu
+    ("nastavenia.setric.maliarstvo", "Světové malířství", "Svetové maliarstvo", "World painting"),
+    ("nastavenia.setric.slovenske_umenie", "Slovenské umění", "Slovenské umenie", "Slovak art"),
+    ("nastavenia.setric.kratko.maliarstvo", "Malířství", "Maliarstvo", "Painting"),
+    ("nastavenia.setric.kratko.umenie", "Slovenské umění", "Slovenské umenie", "Slovak art"),
+    ("nastavenia.setric.kratko.vsetky", "Všechny spořiče", "Všetky šetriče", "All screen savers"),
+    ("nastavenia.album.sukromne", "Soukromé fotky", "Súkromné fotky", "Private photos"),
+    (
+        "nastavenia.album.sukromne.import",
+        "Importovat soukromý balíček do Alba",
+        "Import súkromného balíka do Albumu",
+        "Import private package into Album",
+    ),
     ("nastavenia.setric.baliky", "Balíčky spořiče", "Balíky šetriča", "Screen saver packages"),
     (
         "nastavenia.setric.baliky.import",

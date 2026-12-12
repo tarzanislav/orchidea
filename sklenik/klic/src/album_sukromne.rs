@@ -37,7 +37,6 @@ pub const PODPRIECINOK: &str = "sukromne";
 #[cfg_attr(not(test), allow(dead_code))]
 pub const PRIECINOK: &str = "ORCHIDEA/ALBUM/sukromne";
 /// Pauza po každej zapísanej fotke (chladná krabička – import nebeží naplno).
-#[allow(dead_code)]
 pub const PAUZA: Duration = Duration::from_millis(40);
 /// Priečinok na USB kľúči so súkromnými zipmi (popri koreni a `SETRICE/` ako H240).
 pub const PRIECINOK_USB: &str = "ALBUM";
@@ -271,7 +270,6 @@ pub fn importuj_zipy(zdroj: &Path, album: &Path, pauza: Duration) -> SuhrnAlbumu
 /// **Nastavenia → Šetrič → Import súkromného balíka do Albumu:** USB kľúč `usb` (pripojený len na čítanie – drží
 /// volajúci), inak 2. oddiel karty; fotky do `ORCHIDEA/ALBUM/sukromne/` na karte. Vráti text na obrazovku (a do
 /// denníka) – len počty a čas.
-#[allow(dead_code)] // H241: riadok Nastavení pribudne po H240 (ten istý výber USB)
 pub fn importuj(usb: Option<&Path>) -> String {
     let start = Instant::now();
     let Some(karta) = crate::pocasie_domova::karta() else { return "Album: karta nejde".into() };
@@ -288,6 +286,28 @@ pub fn importuj(usb: Option<&Path>) -> String {
         Ok(s) => s.text(start.elapsed().as_millis()),
         Err(e) => format!("Album: karta nejde ({:?})", e.kind()),
     }
+}
+
+/// **Import z USB** – ten istý výber kľúča ako import balíkov šetriča (H240 `pripoj_usb`, len na čítanie): prvý
+/// kľúč so súkromným zipom ([`zipy_v`]), inak 2. oddiel karty.
+pub fn importuj_z_usb() -> String {
+    let usb = crate::setric_fotky_commons::pripoj_usb(false, &|p| !zipy_v(p).is_empty());
+    let r = importuj(usb.as_ref().map(|_| Path::new(crate::setric_fotky_commons::USB_SETRICE)));
+    drop(usb);
+    r
+}
+
+/// Posledný výsledok importu (hodnota riadku „Súkromné fotky“ – platí 10 min).
+static VYSLEDOK: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
+
+pub fn ohlas_vysledok(r: String) {
+    *VYSLEDOK.lock().unwrap_or_else(|e| e.into_inner()) = Some((r, Instant::now()));
+}
+
+/// Výsledok posledného importu, ak je čerstvý (10 min) – len počty, nikdy mená.
+pub fn posledny_vysledok() -> Option<String> {
+    let v = VYSLEDOK.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    v.filter(|(_, t)| t.elapsed() < Duration::from_secs(600)).map(|(r, _)| r)
 }
 
 #[cfg(test)]

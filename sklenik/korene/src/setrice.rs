@@ -629,39 +629,44 @@ impl Zdroj for Commons {
     }
 
     fn rozober(&self, telo: &[u8]) -> Result<OdpovedZdroja, ChybaZdroja> {
-        use crate::pocasie::Json;
-        let t = std::str::from_utf8(telo).map_err(|_| ChybaZdroja::Ina("odpoveď nie je UTF-8".into()))?;
-        let j =
-            crate::pocasie::json(t).ok_or_else(|| ChybaZdroja::Ina("odpoveď nie je platný JSON".into()))?;
-        if let Some(e) = j.kluc("error") {
-            let kod = e.kluc("code").and_then(Json::text).unwrap_or("?");
-            return Err(if kod == "maxlag" {
-                ChybaZdroja::Pockaj(5)
-            } else {
-                ChybaZdroja::Ina(format!("Commons: chyba {}", pole(kod).chars().take(40).collect::<String>()))
-            });
-        }
-        let mut o = OdpovedZdroja {
-            pokracovanie: j
-                .kluc("continue")
-                .and_then(|c| c.kluc("gcmcontinue"))
-                .and_then(Json::text)
-                .map(str::to_string),
-            ..Default::default()
-        };
-        let stranky = j.kluc("query").and_then(|q| q.kluc("pages")).map(Json::pole).unwrap_or(&[]);
-        for s in stranky {
-            match commons_polozka(s) {
-                Some(p) => o.polozky.push(p),
-                None => o.preskocene += 1,
-            }
-        }
-        Ok(o)
+        rozober_commons(telo, Zobrazenie::Vyplnit)
     }
 }
 
+/// Rozbor odpovede Commons pre spôsob zobrazenia: fotky ([`Zobrazenie::Vyplnit`]) len na šírku (orez 16 : 9);
+/// **H241** umenie ([`Zobrazenie::Cele`] – zdroj `umenie`) aj na výšku – socha či veža celá bez orezu.
+pub(crate) fn rozober_commons(telo: &[u8], zobrazenie: Zobrazenie) -> Result<OdpovedZdroja, ChybaZdroja> {
+    use crate::pocasie::Json;
+    let t = std::str::from_utf8(telo).map_err(|_| ChybaZdroja::Ina("odpoveď nie je UTF-8".into()))?;
+    let j = crate::pocasie::json(t).ok_or_else(|| ChybaZdroja::Ina("odpoveď nie je platný JSON".into()))?;
+    if let Some(e) = j.kluc("error") {
+        let kod = e.kluc("code").and_then(Json::text).unwrap_or("?");
+        return Err(if kod == "maxlag" {
+            ChybaZdroja::Pockaj(5)
+        } else {
+            ChybaZdroja::Ina(format!("Commons: chyba {}", pole(kod).chars().take(40).collect::<String>()))
+        });
+    }
+    let mut o = OdpovedZdroja {
+        pokracovanie: j
+            .kluc("continue")
+            .and_then(|c| c.kluc("gcmcontinue"))
+            .and_then(Json::text)
+            .map(str::to_string),
+        ..Default::default()
+    };
+    let stranky = j.kluc("query").and_then(|q| q.kluc("pages")).map(Json::pole).unwrap_or(&[]);
+    for s in stranky {
+        match commons_polozka(s, zobrazenie) {
+            Some(p) => o.polozky.push(p),
+            None => o.preskocene += 1,
+        }
+    }
+    Ok(o)
+}
+
 /// Položka zo stránky odpovede Commons (`None` = nevyhovuje).
-fn commons_polozka(s: &crate::pocasie::Json) -> Option<Polozka> {
+fn commons_polozka(s: &crate::pocasie::Json, zobrazenie: Zobrazenie) -> Option<Polozka> {
     use crate::pocasie::Json;
     let titul = s.kluc("title").and_then(Json::text)?;
     let ii = s.kluc("imageinfo").map(Json::pole)?.first()?;
@@ -678,11 +683,17 @@ fn commons_polozka(s: &crate::pocasie::Json) -> Option<Polozka> {
         return None;
     }
     let (w, h) = (cislo("width"), cislo("height"));
-    if w < SIRKA as f64 || h < VYSKA as f64 || !(1.25..=2.1).contains(&(w / h)) {
-        return None;
-    }
+    // H241: celé dielo – aj na výšku (výška aspoň obrazovky), zmenšenina široká ako originál, ak je užší
+    let sirka_nahladu = match zobrazenie {
+        Zobrazenie::Vyplnit if w < SIRKA as f64 || h < VYSKA as f64 || !(1.25..=2.1).contains(&(w / h)) => {
+            return None;
+        }
+        Zobrazenie::Vyplnit => SIRKA as f64,
+        Zobrazenie::Cele if h < VYSKA as f64 || w < 600.0 || !(0.4..=2.5).contains(&(w / h)) => return None,
+        Zobrazenie::Cele => w.min(SIRKA as f64),
+    };
     let adresa = text("thumburl");
-    if !adresa.starts_with("https://") || cislo("thumbwidth") < SIRKA as f64 {
+    if !adresa.starts_with("https://") || cislo("thumbwidth") < sirka_nahladu {
         return None;
     }
     if meta("Restrictions").to_ascii_lowercase().contains("personality") {

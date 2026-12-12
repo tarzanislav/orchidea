@@ -291,6 +291,9 @@ pub fn kod_druhu_setrica(d: DruhSetrica) -> &'static str {
         // H240: fotky z voľných zdrojov (balíky `slovensko`, `zem-z-vesmiru`)
         DruhSetrica::FotkySlovensko => "slovensko",
         DruhSetrica::FotkyZem => "zem",
+        // H241: umenie (balíky `svetove-maliarstvo`, `slovenske-umenie`)
+        DruhSetrica::SvetoveMaliarstvo => "maliarstvo",
+        DruhSetrica::SlovenskeUmenie => "umenie",
     }
 }
 
@@ -362,6 +365,12 @@ pub fn druh_setrica_z_textu(t: &str) -> Option<DruhSetrica> {
     } else if ["zem", "earth", "vesmir", "space", "satelit"].iter().any(|z| t.contains(z)) {
         // H240: „Fotky – Zem z vesmíru“ (pred Slovenskom – „Zem“ nie je v ňom)
         Some(DruhSetrica::FotkyZem)
+    } else if ["maliar", "malir", "painting"].iter().any(|z| t.contains(z)) {
+        // H241: „Svetové maliarstvo“, „Světové malířství“, „World painting“
+        Some(DruhSetrica::SvetoveMaliarstvo)
+    } else if ["umeni", "art"].iter().any(|z| t.contains(z)) {
+        // H241: „Slovenské umenie“, „Slovak art“ (pred Slovenskom; „Earth“ zachytí Zem vyššie)
+        Some(DruhSetrica::SlovenskeUmenie)
     } else if ["slovensk", "slovak"].iter().any(|z| t.contains(z)) {
         Some(DruhSetrica::FotkySlovensko)
     } else if t.contains("album") {
@@ -468,7 +477,11 @@ pub fn popis_setrica(s: &NastaveniaSetrica) -> String {
             kod_ano_nie(s.hodiny)
         ),
         // H240: fotky z voľných zdrojov
-        DruhSetrica::FotkySlovensko | DruhSetrica::FotkyZem => format!(
+        // H241: aj umenie
+        DruhSetrica::FotkySlovensko
+        | DruhSetrica::FotkyZem
+        | DruhSetrica::SvetoveMaliarstvo
+        | DruhSetrica::SlovenskeUmenie => format!(
             "šetrič fotky {} po {} min, obrázok každých {} s, prelínanie {}, hodiny {}",
             kod_druhu_setrica(s.druh),
             s.po_min,
@@ -1198,6 +1211,14 @@ mod skusky {
             ("zem", DruhSetrica::FotkyZem),
             ("Fotky – Země z vesmíru", DruhSetrica::FotkyZem),
             ("Earth from space", DruhSetrica::FotkyZem),
+            // H241: umenie
+            ("maliarstvo", DruhSetrica::SvetoveMaliarstvo),
+            ("Světové malířství", DruhSetrica::SvetoveMaliarstvo),
+            ("World painting", DruhSetrica::SvetoveMaliarstvo),
+            ("umenie", DruhSetrica::SlovenskeUmenie),
+            ("Slovenské umenie", DruhSetrica::SlovenskeUmenie),
+            ("Slovenské umění", DruhSetrica::SlovenskeUmenie),
+            ("Slovak art", DruhSetrica::SlovenskeUmenie),
         ] {
             assert_eq!(druh_setrica_z_textu(t), Some(d), "{t}");
         }
@@ -1220,7 +1241,7 @@ mod skusky {
             assert_eq!(sada_setricov_z_textu(&kod_sady_setricov(s)), Some(s));
         }
         // H240: predvolená sada aj s fotkami
-        assert_eq!(kod_sady_setricov(SadaSetricov::VSETKY), "nocna,album,s3,slovensko,zem");
+        assert_eq!(kod_sady_setricov(SadaSetricov::VSETKY), "nocna,album,s3,slovensko,zem,maliarstvo,umenie");
         assert_eq!(sada_setricov_z_textu("slovensko, zem"), Some(SadaSetricov(24)));
         assert_eq!(sada_setricov_z_textu("Orchidea · Filmy"), Some(SadaSetricov(5)));
         assert_eq!(sada_setricov_z_textu("album, s3"), Some(SadaSetricov(6)));
