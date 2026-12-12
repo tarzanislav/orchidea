@@ -249,6 +249,8 @@ pub struct Zdielanie {
 
 /// **H252:** výmena spoločnej pamäte bez nových výsledkov (ťahať výsledky ostatných krabičiek).
 pub const ZDIELANIE_KAZDYCH: Duration = Duration::from_secs(10 * 60);
+/// **H254:** doplnenie hotové a nič nečaká – výmena (ťahanie výsledkov iných krabičiek) len raz za toľko.
+pub const ZDIELANIE_HOTOVE: Duration = Duration::from_secs(45 * 60);
 /// **H252:** s novými výsledkami najskôr po tomto čase od poslednej výmeny…
 pub const ZDIELANIE_PO_NOVYCH: Duration = Duration::from_secs(60);
 /// **H252:** …alebo hneď pri toľkých nových výsledkoch.
@@ -870,6 +872,7 @@ impl Parovanie {
     /// **H252:** treba teraz výmenu spoločnej pamäte (kľúč `kluc` = server S3)? Iný server → posun od začiatku.
     pub fn ziadost_zdielania(&mut self, kluc: &str, teraz: std::time::Instant) -> Option<Vec<u8>> {
         use sklenik_korene::oznacenia_s3 as ko;
+        let interval = self.interval_bez_novych();
         let z = &mut self.zdielanie;
         if z.kluc.as_deref() != Some(kluc) {
             z.kluc = Some(kluc.to_string());
@@ -882,7 +885,7 @@ impl Parovanie {
             Some(_) if z.dalsia_hned => true,
             Some(d) if z.na_poslanie.len() >= ZDIELANIE_DAVKA => d >= Duration::from_secs(5),
             Some(d) if !z.na_poslanie.is_empty() => d >= ZDIELANIE_PO_NOVYCH,
-            Some(d) => d >= ZDIELANIE_KAZDYCH,
+            Some(d) => d >= interval,
         };
         if !treba {
             return None;
@@ -892,6 +895,12 @@ impl Parovanie {
         let n = z.na_poslanie.len().min(ko::NAJVIAC_NOVYCH);
         let nove: Vec<ko::OznacenieS3> = z.na_poslanie.drain(..n).collect();
         Some(ko::ziadost_do_bajtov(&ko::Ziadost { kluc: kluc.to_string(), od: z.od, nove }))
+    }
+
+    /// **H254:** výmena bez vlastných nových výsledkov – počas doplnenia [`ZDIELANIE_KAZDYCH`], inak
+    /// [`ZDIELANIE_HOTOVE`] (chlad – výmena budí sieť).
+    fn interval_bez_novych(&self) -> Duration {
+        if self.bezi() { ZDIELANIE_KAZDYCH } else { ZDIELANIE_HOTOVE }
     }
 
     /// **H252:** o koľko zobudiť vlákno na výmenu (`None` = netreba, napr. bez kľúča).
@@ -906,7 +915,7 @@ impl Parovanie {
         } else if !z.na_poslanie.is_empty() {
             ZDIELANIE_PO_NOVYCH
         } else {
-            ZDIELANIE_KAZDYCH
+            self.interval_bez_novych()
         };
         Some(po.saturating_sub(teraz.saturating_duration_since(t)))
     }
@@ -1377,7 +1386,9 @@ mod skusky {
         assert_eq!(z.nove.len(), a.pamat.values().filter(|x| x.den == den.dni()).count());
         assert!(!z.nove.is_empty());
         assert!(a.ziadost_zdielania(&kluc, t0 + Duration::from_secs(30)).is_none(), "odstup");
-        assert!(a.ziadost_zdielania(&kluc, t0 + ZDIELANIE_KAZDYCH).is_some(), "ťahanie po 10 min");
+        // H254: doplnenie hotové, nič nečaká – ťahanie až po 45 min
+        assert!(a.ziadost_zdielania(&kluc, t0 + ZDIELANIE_KAZDYCH).is_none(), "hotové – nie po 10 min");
+        assert!(a.ziadost_zdielania(&kluc, t0 + ZDIELANIE_HOTOVE).is_some(), "ťahanie po 45 min");
         // zberač: súbor a odpoveď pre B od začiatku
         let subor: String = z.nove.iter().map(|o| ko::riadok_suboru(&kluc, o, "2026-12-12")).collect();
         let (dalej, v) = ko::odpoved_zo_suboru(subor.as_bytes(), &kluc, 0);
