@@ -79,13 +79,15 @@ pub fn udaje(j: Jazyk, s_pocasim: bool, mierka: f32) -> UdajeDomova {
             .map_or(orchidea_tv::PocasieDomova::Bez, orchidea_tv::PocasieDomova::Udaje),
         pokracovanie,
         zdroje: DruhZdroja::VSETKY.iter().map(|d| (*d, *d != DruhZdroja::Karta)).collect(),
+        // H253: ako na krabičke (vlastník 12. 12.: LÝRA → S3 → Živá TV → S2 → …, Stav krabičky namiesto Filmov
+        // a seriálov)
         aplikacie: vec![
             Aplikacia::Lyra,
-            Aplikacia::ZivaTv,
-            Aplikacia::Fotografie,
             Aplikacia::MedialnyServer,
-            Aplikacia::WebovyPrehliadac,
-            Aplikacia::Subory,
+            Aplikacia::ZivaTv,
+            Aplikacia::Doplnok,
+            Aplikacia::StavKrabicky,
+            Aplikacia::Nastavenia,
         ],
     }
 }

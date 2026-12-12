@@ -682,7 +682,13 @@ pub fn panely_mozaiky(st: &StupnicaTv) -> [(f32, f32, f32, f32); 6] {
 }
 
 /// **H238:** násobok rezu hodín panela Dnes (`prvky_tv::rez_hodin`) – ~1/3 doterajších 1,4 (vlastník 12. 12.).
-pub const HODINY_DNES: f32 = 0.48;
+/// **H253** (vlastník 12. 12. večer: „texty v ňom trochu väčšie“): 0,48 → 0,56.
+pub const HODINY_DNES: f32 = 0.56;
+
+/// **H253:** rez dátumu a menín v paneli Dnes – text stupnice (do H253 popis).
+pub fn rez_dnes(st: &StupnicaTv) -> Rez {
+    st.text
+}
 /// **H238:** výška panelov Zdroje a Systém (do H238 polovica spodnej časti pravého stĺpca – 228 pri okraji 0):
 /// nadpis a dva rady položiek (76 + 60 + 44 bodov) a 16 bodov pod nimi.
 pub const VYSKA_ZDROJOV: f32 = 196.0;
@@ -691,7 +697,7 @@ pub const VYSKA_ZDROJOV: f32 = 196.0;
 pub fn vyska_dnes(st: &StupnicaTv) -> f32 {
     let hodiny = (st.titul.velkost * HODINY_DNES / 2.0).round() * 2.0;
     // 16 nad hodinami, 14 pod menínami, 6 medzi nimi; výška riadku = (HORE − DOLE) × veľkosť
-    let riadky = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * (hodiny + st.popis.velkost);
+    let riadky = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * (hodiny + rez_dnes(st).velkost);
     ((36.0 + riadky) / MRIEZKA).ceil() * MRIEZKA
 }
 

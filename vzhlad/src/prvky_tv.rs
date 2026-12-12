@@ -495,10 +495,12 @@ fn pocasie_s(k: &mut Kreslic, p: StavPocasia, x: f32, y: f32, s: f32, f: FarbyPo
             oblak_tvar(k, 4.0);
         }
         StavPocasia::Zamracene => oblak_tvar(k, 0.0),
+        // **H253 (vlastník 12. 12.: „3 vodorovné nerovnako dlhé čiary“ nie sú zrozumiteľné):** hmla ako zvyčajný
+        // symbol – oblak a pod ním dva pásy hmly (posunuté proti sebe), nie samé čiary
         StavPocasia::Hmla => {
-            for (i, dx) in [0.0, 10.0, 4.0].iter().enumerate() {
-                let yy = y + (40.0 + i as f32 * 16.0) * q;
-                k.ciara((x + (18.0 + dx) * q, yy), (x + (82.0 - dx) * q, yy), 7.0 * q, hmla);
+            oblak_tvar(k, -14.0);
+            for (yy, x1, x2) in [(78.0, 16.0, 76.0), (91.0, 26.0, 86.0)] {
+                k.ciara((x + x1 * q, y + yy * q), (x + x2 * q, y + yy * q), 7.0 * q, hmla);
             }
         }
         StavPocasia::Dazd => {
