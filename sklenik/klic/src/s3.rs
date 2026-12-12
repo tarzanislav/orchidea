@@ -2150,14 +2150,20 @@ impl std::fmt::Debug for PamatDomovaS3 {
 }
 
 /// H71: predohrev zo servera smie? Teplota neznáma alebo pod cieľom strážcu o [`PREDOHREV_POD_CIELOM`] °C.
+/// **H252:** vlákno S3 už bránu pod cieľom nepoužíva ([`je_teplo_krabicky`] = strop strážcu); ostáva pre skúšky.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn chladne_na_predohrev(teplota: Option<f64>, ciel: f64) -> bool {
     teplota.is_none_or(|t| t < ciel - PREDOHREV_POD_CIELOM)
 }
 
 /// H71: krabička je teplá – predohrev nepôjde na server (čidlo jadra a cieľ strážcu ako služba plagátov).
+/// **H252 (vlastník a A 12. 12. 17:50; denník 02 X96 Max Plus 17:45:38 „výťah čaká, krabička je teplá“ – X96 pri TV
+/// v pokoji 63–66 °C, pod cieľ 55 °C nikdy):** jedna brána pre **všetky práce S3 na pozadí** (výťah verejných zoznamov,
+/// zber Náhodného výberu, predohrev, detail vopred, párovanie a krajiny) – **strop strážcu** ([`chladne_na_parovanie`],
+/// TV krabička 65 °C), nie cieľ. Sú to len malé JSON zo siete po jednom s odstupom (tempo, pokoj bez klávesu, nehrá
+/// film) – teplo nepridajú; pod cieľom by na X96 nebežali nikdy.
 fn je_teplo_krabicky() -> bool {
-    let t = crate::plagaty::Teplo::krabicky();
-    !chladne_na_predohrev((t.citaj)(), t.ciel)
+    nad_stropom_krabicky()
 }
 
 /// **H237:** dopĺňanie označení knižnice (párovanie H214/H224 – len malý JSON zo siete, žiadne dekódovanie) smie?
@@ -6071,7 +6077,8 @@ struct VlaknoS3<M> {
     adresa_klienta: Option<String>,
     priecinok_s3: Option<PathBuf>,
     generacia_adresy: u64,
-    /// H71: krabička je teplá (predohrev nejde na server; H154 – ani detail vopred; H181 – ani zber na pozadí)
+    /// H71: krabička je teplá (predohrev nejde na server; H154 – ani detail vopred; H181 – ani zber na pozadí;
+    /// H212 – ani výťah). **H252:** nad stropom strážcu ([`je_teplo_krabicky`]), nie nad cieľom.
     teplo: fn() -> bool,
     /// **H237:** krabička nad stropom strážcu – párovanie a označenia knižnice (len JSON zo siete) čakajú
     /// ([`nad_stropom_krabicky`])
