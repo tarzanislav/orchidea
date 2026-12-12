@@ -463,3 +463,69 @@ fn h225_kategoria_vod_bez_ok() {
     k(&mut o, Kluc::Vpravo);
     assert_eq!(o.zameranie().0, ZonaZivej::Mriezka);
 }
+
+/// Hostiteľ (KLÍČ `ziadosti_vod`): položky VOD sa pýtajú, len keď zameranie nie je v ľavom menu (H237: alebo po
+/// druhom pokoji na Filmoch či Seriáloch v menu).
+fn ziadost_hostitela(o: &mut ZivaTv) -> Option<ZiadostVod> {
+    if o.menu().v_menu() && !o.polozky_vod_v_menu() {
+        return None;
+    }
+    o.vod_mut()?.potrebne_polozky()
+}
+
+/// **H237** (vlastník 12. 12.: „Všetky sa načíta nesmierne dlho – kým sa kurzorom nepresuniem na inú položku a potom
+/// nevrátim, tak ich ani nenačíta“; denník 02: Seriály 09:06:08 náhľad, prvý pohyb v stĺpci až 09:06:54): Filmy
+/// (Všetky, kategória, späť), potom Seriály – po vstupe do stĺpca hostiteľ hneď vypýta Všetky seriálov; po príchode
+/// sú na obrazovke bez pohybu. Príčina: v náhľade z menu sa položky nepýtali vôbec (H131) – mriežka ukazovala
+/// „Načítavam…“, kým zameranie neprešlo do stĺpca; teraz ich po ďalšom pokoji v menu hostiteľ vypýta.
+#[test]
+fn h237_vsetky_serialov_po_filmoch() {
+    let mut o = ZivaTv::nova(stupnica(), udaje(60));
+    o.nastav_vod_udaje(udaje_vod());
+    do_menu_na(&mut o, CastIptv::Filmy);
+    if o.potrebny_pokoj().is_some() {
+        o.udalost(UdalostStanic::Pokoj);
+    }
+    assert_eq!(ziadost_hostitela(&mut o), None, "náhľad v menu nič");
+    k(&mut o, Kluc::Vpravo);
+    let vsetky_f = ZiadostVod { druh: DruhVod::Filmy, kategoria: None };
+    assert_eq!(ziadost_hostitela(&mut o), Some(vsetky_f.clone()));
+    o.vod_udalost(UdalostVod::Polozky { ziadost: vsetky_f, polozky: polozky(40) });
+    k(&mut o, Kluc::Dole);
+    o.udalost(UdalostStanic::Pokoj);
+    let f0 = ziadost_hostitela(&mut o).expect("F0");
+    o.vod_udalost(UdalostVod::Polozky { ziadost: f0, polozky: polozky(7) });
+    k(&mut o, Kluc::Hore);
+    o.udalost(UdalostStanic::Pokoj);
+    assert_eq!(ziadost_hostitela(&mut o), None, "Všetky filmov z pamäte");
+    // Seriály: späť do menu, ▼, náhľad, ▶ (aj OK) – hneď žiadosť o Všetky seriálov
+    for vstup in [Kluc::Vpravo, Kluc::Ok] {
+        let mut o = o.clone();
+        do_menu_na(&mut o, CastIptv::Serialy);
+        if o.potrebny_pokoj().is_some() {
+            o.udalost(UdalostStanic::Pokoj);
+        }
+        assert_eq!(ziadost_hostitela(&mut o), None, "náhľad Seriálov v menu nič");
+        k(&mut o, vstup);
+        assert_ne!(o.zameranie().0, ZonaZivej::Menu, "{vstup:?}");
+        let vsetky_s = ZiadostVod { druh: DruhVod::Serialy, kategoria: None };
+        assert_eq!(o.vod().unwrap().aktivna_kategoria(), PolozkaKategorii::Vsetky, "{vstup:?}");
+        assert_eq!(ziadost_hostitela(&mut o), Some(vsetky_s.clone()), "{vstup:?}: Všetky seriálov hneď");
+        assert_eq!(o.potrebny_pokoj(), None, "{vstup:?}: v stĺpci na Všetkých nič ďalšie");
+        let r = o.vod_udalost(UdalostVod::Polozky { ziadost: vsetky_s, polozky: polozky(30) });
+        assert!(r.prekresli.is_some(), "{vstup:?}: po príchode prekresliť");
+        assert_eq!(o.vod().unwrap().polozky().map(<[PolozkaVod]>::len), Some(30), "{vstup:?}");
+    }
+    // zameranie ostáva v menu na Seriáloch: po ďalšom pokoji Všetky seriálov (bez ▶); po príchode na obrazovke
+    do_menu_na(&mut o, CastIptv::Serialy);
+    o.udalost(UdalostStanic::Pokoj);
+    assert_eq!(o.potrebny_pokoj(), Some(orchidea_tv::iptv::ziva::POKOJ_POLOZIEK_V_MENU_MS));
+    o.udalost(UdalostStanic::Pokoj);
+    assert_eq!(o.zameranie().0, ZonaZivej::Menu);
+    let vsetky_s = ZiadostVod { druh: DruhVod::Serialy, kategoria: None };
+    assert_eq!(ziadost_hostitela(&mut o), Some(vsetky_s.clone()));
+    assert_eq!(o.potrebny_pokoj(), None);
+    let r = o.vod_udalost(UdalostVod::Polozky { ziadost: vsetky_s, polozky: polozky(12) });
+    assert!(r.prekresli.is_some());
+    assert_eq!(o.vod().unwrap().polozky().map(<[PolozkaVod]>::len), Some(12));
+}

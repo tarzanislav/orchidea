@@ -364,6 +364,13 @@ impl KniznicaVod {
         self.polozky().map_or(0, <[PolozkaVod]>::len)
     }
 
+    /// **H237:** položky aktívnej kategórie ešte nie sú ani vypýtané ([`Self::potrebne_polozky`] by ich dal) – nič
+    /// nemení.
+    pub fn caka_na_polozky(&self) -> bool {
+        self.ziadost(self.aktivna_kategoria())
+            .is_some_and(|z| !self.nacitane.contains_key(&z) && !self.ziadane.contains(&z))
+    }
+
     /// Položky, ktoré treba načítať (aktívna kategória) – každá raz.
     pub fn potrebne_polozky(&mut self) -> Option<ZiadostVod> {
         self.verzia = crate::domov::nova_verzia();

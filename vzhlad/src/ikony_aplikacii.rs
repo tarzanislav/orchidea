@@ -101,10 +101,14 @@ impl Aplikacia {
     }
 
     /// Farby dlaždice (ľavý horný a pravý dolný roh) – tlmené, rovnako tmavé, aby biely symbol mal ≥ 3 : 1.
+    /// **H237 (vlastník 12. 12.: „zmeň farbu ikony IPTV – na krajšiu, výraznejšiu“):** Živá TV karmínová (zvyk
+    /// „naživo“ = červená) namiesto tlmenej modrozelenej – sýta, odtieň ďaleko od fialovej LÝRY, indigovej servera
+    /// médií, modrého Webu, zeleného doplnku aj modrozelenej Domácej siete a od fialovej žiary pozadia Domova; biely
+    /// symbol ≥ 4,5 : 1.
     pub fn farby(self) -> (Farba, Farba) {
         match self {
             Aplikacia::Lyra => (0x5A32C2, 0x8156E1),
-            Aplikacia::ZivaTv => (0x0B5A63, 0x128085),
+            Aplikacia::ZivaTv => (0xA3103F, 0xD8325A),
             Aplikacia::Fotografie => (0x9C3A24, 0xB65826),
             Aplikacia::Subory => (0x2C4775, 0x46669F),
             Aplikacia::WebovyPrehliadac => (0x1C4AC9, 0x3372D9),
@@ -507,6 +511,44 @@ mod skusky {
                 );
             }
         }
+    }
+
+    /// Odtieň (stupne 0–360) a sýtosť (chroma 0–1: rozdiel najsilnejšej a najslabšej zložky) farby.
+    fn odtien_a_sytost(f: Farba) -> (f32, f32) {
+        let (r, g, b) = (((f >> 16) & 0xFF) as f32, ((f >> 8) & 0xFF) as f32, (f & 0xFF) as f32);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let d = max - min;
+        let h = if d == 0.0 {
+            0.0
+        } else if max == r {
+            60.0 * ((g - b) / d).rem_euclid(6.0)
+        } else if max == g {
+            60.0 * ((b - r) / d + 2.0)
+        } else {
+            60.0 * ((r - g) / d + 4.0)
+        };
+        (h, d / 255.0)
+    }
+
+    /// **H237:** Živá TV na Domove výraznejšia – sýtejšia ako predtým (tlmená modrozelená) a odtieňom aspoň 40° od
+    /// dlaždíc Domova ([`PORADIE_DOMOVA`]) a Domácej siete; od fialového akcentu témy Noc (žiara pozadia Domova)
+    /// tiež; voči tmavému okoliu Domova svetlejší roh ≥ 3 : 1 (predtým 3,9 : 1 tiež len svetlejší roh).
+    #[test]
+    fn h237_ziva_tv_vyrazna_a_odlisna() {
+        let (t, s) = Aplikacia::ZivaTv.farby();
+        let (h, sat) = odtien_a_sytost(s);
+        let (_, stara) = odtien_a_sytost(0x128085);
+        assert!(sat >= stara + 0.15, "sýtosť {sat:.2} (predtým {stara:.2})");
+        let rozdiel = |a: f32, b: f32| (a - b).abs().min(360.0 - (a - b).abs());
+        for a in
+            PORADIE_DOMOVA.iter().copied().chain([Aplikacia::DomacaSiet]).filter(|&a| a != Aplikacia::ZivaTv)
+        {
+            let (ha, _) = odtien_a_sytost(a.farby().1);
+            assert!(rozdiel(h, ha) >= 40.0, "{a:?}: odtieň {ha:.0}° pri Živej TV {h:.0}°");
+        }
+        let (akcent, _) = odtien_a_sytost(crate::tema::NOC.akcent);
+        assert!(rozdiel(h, akcent) >= 40.0, "akcent témy {akcent:.0}°");
+        assert!(pomer(s, crate::tema::NOC.okolie) >= 3.0 && pomer(t, crate::tema::NOC.okolie) >= 2.0);
     }
 
     /// H161: poradie Domova (vlastník 9. 12. 14:42) – LÝRA, server médií, Živá TV, doplnok, Web, potom ostatné
