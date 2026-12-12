@@ -57,7 +57,8 @@ fn slovo_stavu(s: StavObrazu) -> &'static str {
     }
 }
 
-/// Zápis do sériovej linky, na obrazovku (konzola jadra) aj do denníka jadra.
+/// Zápis na štandardný výstup (konzola jadra; H236: pri konzole len na sériovej linke tty1, nekreslí sa), do denníka
+/// jadra (`/dev/kmsg` – samomeranie, hlásenia) a do záznamníka pádov. Zberaču idú riadky zvlášť (`zber::hlasenie`).
 pub(crate) fn hlas(sprava: &str) {
     println!("KLÍČ: {sprava}");
     // jeden zápis = jeden záznam denníka jadra
@@ -558,7 +559,7 @@ fn konzola_obrazovky(meno: &str) -> bool {
 }
 
 /// **H236:** konzola jadra (`/dev/console` = posledné `console=`) je len sériová linka – parametre jadra bez
-/// `console=tty<číslo>` na konci (karta zapísaná po H236: `quiet loglevel=0 … logo.nologo`, konzola len sériová).
+/// `console=tty<číslo>` na konci (karta zapísaná po H236: `quiet loglevel=1 … logo.nologo`, konzola len sériová).
 /// Bez `console=` je konzolou tty0 (obrazovka).
 fn konzola_len_seriova(cmdline: &str) -> bool {
     let Some(posledna) = cmdline.split_whitespace().filter_map(|x| x.strip_prefix("console=")).next_back()
@@ -6272,8 +6273,9 @@ fn dolezite_hlasenie(zaznam: &str, najvyssia_uroven: u32) -> Option<String> {
 mod skusky {
     /// **H236** (vlastník 12. 12.: „pri štarte čierna obrazovka namiesto textu Linuxu“): zavádzacie súbory karty
     /// (RPi `cmdline.txt`, Odroid a X96 `extlinux.conf`, X96 `x96.conf`, Tanix `allwinner/extlinux.conf`) – jadro
-    /// tiché (`quiet loglevel=0`), bez kurzora a loga, konzola len sériová linka; KLÍČ to pozná (výpisy na tty1).
-    /// Konzola obrazovky je fbcon, nie „dummy“.
+    /// tiché (`quiet loglevel=1`), bez kurzora a loga, konzola len sériová linka; KLÍČ to pozná (výpisy na tty1).
+    /// Konzola obrazovky je fbcon, nie „dummy“. **H245:** `loglevel=1`, nie 0 – pri 0 jadro neukáže na sériovej linke
+    /// ani paniku (`console_verbose` zvýši úroveň len z nenulovej); obrazovka konzolou jadra nie je (bez `console=tty`).
     #[test]
     fn h236_cierna_konzola_pri_starte() {
         use super::{konzola_len_seriova, konzola_obrazovky};
@@ -6289,7 +6291,7 @@ mod skusky {
                 .find_map(|r| r.strip_prefix("APPEND ").or((meno == "cmdline.txt").then_some(r)))
                 .expect("parametre jadra");
             let p: Vec<&str> = riadok.split_whitespace().collect();
-            for x in ["quiet", "loglevel=0", "vt.global_cursor_default=0", "logo.nologo", "rdinit=/init"] {
+            for x in ["quiet", "loglevel=1", "vt.global_cursor_default=0", "logo.nologo", "rdinit=/init"] {
                 assert!(p.contains(&x), "{meno}: chýba {x}");
             }
             assert!(
@@ -6298,6 +6300,8 @@ mod skusky {
             );
             assert!(konzola_len_seriova(riadok), "{meno}: konzola len sériová");
         }
+        // H245: firmvér RPi číta z cmdline.txt len prvý riadok
+        assert_eq!(include_str!("../../boot/cmdline.txt").lines().count(), 1, "cmdline.txt – jeden riadok");
         assert!(!konzola_len_seriova("console=ttyAML0,115200 console=tty1 quiet"), "karta pred H236");
         assert!(konzola_len_seriova("console=tty1 console=ttyAML0,115200"));
         assert!(!konzola_len_seriova("quiet rdinit=/init"), "bez console= je konzolou obrazovka");

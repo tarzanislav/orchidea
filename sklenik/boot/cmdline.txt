@@ -1,1 +1,1 @@
-console=serial0,115200 quiet loglevel=0 vt.global_cursor_default=0 logo.nologo panic=5 cgroup_enable=memory rdinit=/init
+console=serial0,115200 quiet loglevel=1 vt.global_cursor_default=0 logo.nologo panic=5 cgroup_enable=memory rdinit=/init
