@@ -1,2 +1,283 @@
-# Vianoce – odporúčania ORCHIDEA
+# Vianoce – odporúčania ORCHIDEA (výťah 12. 12. 2026, titulov 281, bez id 0)
 # druh (film|serial) | tmdb:<id> | imdb:<id> | názov | rok
+film | tmdb:362886 | imdb:tt5056034 | Vánoční vyznání | 2015
+film | tmdb:363483 | imdb:tt5133810 | 12 vánočních dárků | 2015
+film | tmdb:42556 | imdb:tt1446201 | Kluci z kalendáře | 2009
+film | tmdb:490410 | imdb:tt7422638 | Ztracená vánoční přání | 2017
+film | tmdb:898869 | imdb:tt11927670 | Ace a vánoční zázrak | 2021
+film | tmdb:144097 | imdb:tt1112097 | Vánoční přání | 2007
+film | tmdb:627466 | imdb:tt10921256 | Nekonečné Vánoce | 2019
+film | tmdb:162599 | imdb:tt0119771 | Nejasná zpráva o konci světa | 1997
+film | tmdb:752455 | imdb:tt13260836 | Andělino vánoční přání | 2020
+film | tmdb:57210 | imdb:tt1833888 | Když andělé zpívají | 2013
+film | tmdb:51052 | imdb:tt1430607 | Velká vánoční jízda | 2011
+film | tmdb:8978 | imdb:tt0398712 | Přepadení 13. okrsku | 2005
+film | tmdb:313945 | imdb:tt3915160 | Vánoce podruhé | 2014
+film | tmdb:431530 | imdb:tt6359956 | Matky na tahu o Vánocích | 2017
+film | tmdb:886365 | imdb:tt13582386 | Vánoční dobrodružství | 2022
+film | tmdb:14402 | imdb:tt1196329 | Válka krásek | 2009
+film | tmdb:881246 | imdb:tt14444182 | Velké rodinné Vánoce | 2021
+film | tmdb:630898 | imdb:tt10936658 | Vánoční nevěsta | 2019
+film | tmdb:619 | imdb:tt0103855 | Osobní strážce | 1992
+film | tmdb:26463 | imdb:tt0385567 | Přítel pod stromečkem | 2004
+film | tmdb:9801 | imdb:tt0317198 | Bridget Jonesová: S rozumem v koncích | 2004
+film | tmdb:95610 | imdb:tt1473832 | Dítě Bridget Jonesové | 2016
+film | tmdb:634 | imdb:tt0243155 | Deník Bridget Jonesové | 2001
+film | tmdb:421759 | imdb:tt6167116 | Vánoce v přímém přenosu | 2016
+film | tmdb:17007 | imdb:tt0272018 | Veselé Vánoce, Santa Clausi | 2001
+film | tmdb:481848 | imdb:tt7504726 | Volání divočiny | 2020
+film | tmdb:72853 | imdb:tt0381942 | Vánoční návštěva | 2003
+film | tmdb:521727 | imdb:tt7717620 | Zmatkářky: Lži od srdce | 2018
+film | tmdb:118 | imdb:tt0367594 | Karlík a továrna na čokoládu | 2005
+film | tmdb:627471 | imdb:tt10964186 | Vánoce na plný úvazek | 2019
+film | tmdb:626299 | imdb:tt10210182 | Láska s chutí zmrzliny | 2019
+film | tmdb:626309 | imdb:tt10627564 | Sen o Vánocích | 2019
+film | tmdb:550024 | imdb:tt9028784 | Vánoce v Grand Valley | 2018
+film | tmdb:549301 | imdb:tt8498184 | Vánoce s panem Darcym | 2018
+film | tmdb:550023 | imdb:tt9033632 | Vánoce v paláci | 2018
+film | tmdb:97878 | imdb:tt1155051 | Vánoce v hotelu Riviera | 2007
+film | tmdb:734274 | imdb:tt11667022 | Vánoční bál | 2020
+film | tmdb:746045 | imdb:tt13206476 | Vánoce pod hvězdami | 2020
+film | tmdb:563730 | imdb:tt8354006 | Vánoční přeměna | 2018
+film | tmdb:46526 | imdb:tt0783494 | Vánoční pohlednice | 2006
+film | tmdb:17979 | imdb:tt1067106 | Vánoční koleda | 2009
+film | tmdb:16716 | imdb:tt0216621 | Vánoční koleda | 1999
+film | tmdb:13189 | imdb:tt0087056 | Duch Vánoc | 1984
+serial | tmdb:321777 | imdb:tt7686464 | A Christmas Carol | 2019
+film | tmdb:28769 | imdb:tt0406649 | Vánoční koleda | 2004
+film | tmdb:562242 | imdb:tt4387314 | Vánoční koleda | 2018
+film | tmdb:746061 | imdb:tt13273744 | Kolotoč vánočních přání | 2020
+film | tmdb:563737 | imdb:tt8322908 | Vánoční rande | 2018
+film | tmdb:643195 | imdb:tt10383902 | Vánoční chata | 2019
+film | tmdb:527435 | imdb:tt2990140 | Vánoční kronika | 2018
+film | tmdb:654028 | imdb:tt11057644 | Vánoční kronika: druhá část | 2020
+film | tmdb:13610 | imdb:tt0999872 | Vánoční chaloupka | 2008
+film | tmdb:465501 | imdb:tt7123974 | Vánoce jsou lék | 2017
+film | tmdb:832128 | imdb:tt14681620 | Vánoční tanec | 2021
+film | tmdb:746040 | imdb:tt13341408 | The Christmas Doctor | 2020
+film | tmdb:744937 | imdb:tt13121702 | Magické Vánoce na Aljašce | 2020
+film | tmdb:475833 | imdb:tt7714138 | Vánoční představení | 2017
+film | tmdb:744957 | imdb:tt12932550 | Vysněné rande | 2020
+film | tmdb:480623 | imdb:tt7688990 | Vánoce pod jednou střechou | 2017
+film | tmdb:149229 | imdb:tt2415468 | Vánoční srdce | 2012
+film | tmdb:311539 | imdb:tt3688406 | Vánoční horor | 2015
+film | tmdb:7088 | imdb:tt0497025 | Vánoce v Bostonu | 2005
+film | tmdb:144253 | imdb:tt1410013 | Vánoce v Canaanu | 2009
+film | tmdb:421620 | imdb:tt6273004 | Vánoce v Homesteadu | 2016
+film | tmdb:874152 | imdb:tt15655480 | Christmas in My Heart | 2021
+film | tmdb:643198 | imdb:tt9347106 | Vánoce v Paříži | 2019
+film | tmdb:626315 | imdb:tt10344956 | Vánoce v Římě | 2019
+film | tmdb:565926 | imdb:tt9217732 | Vánoce v královských šatech | 2018
+film | tmdb:899382 | imdb:tt15186426 | Zrušené Vánoce | 2021
+film | tmdb:81332 | imdb:tt1790621 | Vánoční polibek | 2011
+film | tmdb:416251 | imdb:tt5902138 | Vánoční polibek pod jmelím | 2016
+film | tmdb:550035 | imdb:tt9028880 | Vánoce na objednávku | 2018
+film | tmdb:76706 | imdb:tt1663628 | Vánoční zásilka | 2010
+film | tmdb:366018 | imdb:tt4587740 | Vánoční melodie | 2015
+film | tmdb:882968 | imdb:tt15010346 | Vánoce na páté avenue | 2021
+film | tmdb:744925 | imdb:tt11738870 | Vánoce na ledě | 2020
+film | tmdb:238018 | imdb:tt3289944 | Vánoční ozdoba | 2013
+film | tmdb:550648 | imdb:tt8942494 | Vánoční milostný dopis | 2018
+film | tmdb:483104 | imdb:tt7608418 | Vánoční princ | 2017
+film | tmdb:587693 | imdb:tt10006006 | Vánoční princ: Královské dítě | 2019
+film | tmdb:492335 | imdb:tt7207076 | Vánoční princezna | 2017
+film | tmdb:643193 | imdb:tt11060704 | A Christmas Recipe for Romance | 2019
+film | tmdb:51592 | imdb:tt0109425 | Vánoční romance | 1994
+film | tmdb:746048 | imdb:tt13097858 | Vánoční vzplanutí | 2020
+film | tmdb:299583 | imdb:tt4222522 | Vánoční posel lásky | 2014
+film | tmdb:30768 | imdb:tt0330152 | The Christmas Shoes | 2002
+film | tmdb:124601 | imdb:tt1606191 | Vánoční sníh | 2010
+film | tmdb:489755 | imdb:tt6658510 | Píseň k Vánocům | 2017
+film | tmdb:627479 | imdb:tt11290298 | Vánoční hvězdy | 2019
+film | tmdb:850 | imdb:tt0085334 | Vánoční příběh | 1983
+film | tmdb:559337 | imdb:tt9154566 | Vánoční výměna | 2018
+film | tmdb:890787 | imdb:tt15012044 | Ohrožené Vánoce | 2021
+film | tmdb:8892 | imdb:tt0993789 | Vánoční příběh | 2008
+film | tmdb:876103 | imdb:tt15420960 | Vánoce s tebou | 2021
+film | tmdb:626318 | imdb:tt10344986 | S otevřeným srdcem | 2019
+film | tmdb:474982 | imdb:tt7370936 | Vánoční expres | 2017
+film | tmdb:299584 | imdb:tt4180032 | Překvapení na konci světa | 2014
+film | tmdb:627477 | imdb:tt10964214 | Christmas Unleashed | 2019
+film | tmdb:558815 | imdb:tt9047392 | Vánoční vesnička | 2018
+film | tmdb:26934 | imdb:tt0343531 | Vánoční návštěvník | 2002
+film | tmdb:733032 | imdb:tt11585200 | Vánoční valčík | 2020
+film | tmdb:80254 | imdb:tt1640116 | Vánoce s velkým V | 2011
+film | tmdb:566039 | imdb:tt8667202 | Vánoce s princem | 2018
+film | tmdb:642964 | imdb:tt10481792 | Vánoce s princem: Královská svatba | 2019
+film | tmdb:149786 | imdb:tt2355762 | Vánoce s Holly | 2012
+film | tmdb:746032 | imdb:tt13381368 | Christmas with the Darlings | 2020
+film | tmdb:13673 | imdb:tt0388419 | Vánoce naruby | 2004
+film | tmdb:411 | imdb:tt0363771 | Letopisy Narnie: Lev, čarodějnice a skříň | 2005
+film | tmdb:150689 | imdb:tt1661199 | Popelka | 2015
+film | tmdb:426808 | imdb:tt6185074 | Popelka | 2016
+film | tmdb:9350 | imdb:tt0106582 | Cliffhanger | 1993
+film | tmdb:1012608 | imdb:tt18278400 | Zataženo, místy Vánoce | 2022
+film | tmdb:438650 | imdb:tt5719748 | Mrazivá pomsta | 2019
+film | tmdb:565402 | imdb:tt9296692 | V rytmu Vánoc | 2018
+film | tmdb:737795 | imdb:tt13356044 | Brusinkové Vánoce | 2020
+film | tmdb:737780 | imdb:tt13040330 | Vánoce na cestách | 2020
+film | tmdb:360603 | imdb:tt5133572 | Koruna k Vánocům | 2015
+film | tmdb:7211 | imdb:tt0480242 | Život podle Dana | 2007
+film | tmdb:62213 | imdb:tt1077368 | Temné stíny | 2012
+film | tmdb:748896 | imdb:tt12965420 | Útěk domů na Vánoce | 2020
+film | tmdb:525657 | imdb:tt7615052 | Mrazivý lov | 2019
+film | tmdb:744941 | imdb:tt12997976 | Naladěni na Vánoce | 2020
+film | tmdb:369052 | imdb:tt5070196 | Vánoční princ | 2015
+film | tmdb:877828 | imdb:tt15235708 | Dickensovské Vánoce | 2021
+film | tmdb:1573 | imdb:tt0099423 | Smrtonosná past 2 | 1990
+film | tmdb:163109 | imdb:tt1611830 | Láska přichází o Vánocích | 2010
+film | tmdb:9421 | imdb:tt0119038 | Blbec k večeři | 1998
+film | tmdb:421761 | imdb:tt6279602 | Vánoční sen | 2016
+film | tmdb:162 | imdb:tt0099487 | Střihoruký Edward | 1990
+film | tmdb:14442 | imdb:tt0327679 | Zakletá Ella | 2004
+film | tmdb:4523 | imdb:tt0461770 | Kouzelná romance | 2007
+film | tmdb:474978 | imdb:tt7030416 | Vánoční show | 2017
+film | tmdb:881853 | imdb:tt15091462 | Kouzelný vánoční dort | 2021
+film | tmdb:479607 | imdb:tt6958760 | Rodinné Vánoce | 2017
+film | tmdb:415959 | imdb:tt6215212 | Tajemství Vánoc | 2016
+film | tmdb:348393 | imdb:tt4766018 | Vánoční překvapení | 2015
+film | tmdb:20932 | imdb:tt0058374 | Mrazík | 1965
+film | tmdb:10543 | imdb:tt0116287 | Milenec nebo vrah | 1996
+film | tmdb:249057 | imdb:tt2964654 | Zázraky se dějí na Vánoce | 2013
+film | tmdb:746060 | imdb:tt13320784 | Nejzábavnější Vánoce | 2020
+film | tmdb:733277 | imdb:tt13085592 | Obchod na vršku | 2020
+film | tmdb:579299 | imdb:tt9316574 | Zapomenuté Vánoce | 2019
+film | tmdb:12193 | imdb:tt0369436 | Čtvery Vánoce | 2008
+film | tmdb:786560 | imdb:tt8079790 | Vánoce, jak mají být | 2021
+film | tmdb:5375 | imdb:tt0486583 | Santa má bráchu | 2007
+film | tmdb:109445 | imdb:tt2294629 | Ledové království | 2013
+film | tmdb:888506 | imdb:tt16047114 | A Godwink Christmas: Miracle of Love | 2021
+film | tmdb:51848 | imdb:tt1489248 | Zlaté Vánoce | 2009
+film | tmdb:72140 | imdb:tt0950740 | Dědeček pod stromečkem | 2007
+film | tmdb:2428 | imdb:tt0059245 | Největší příběh všech dob | 1965
+film | tmdb:627478 | imdb:tt10964346 | Vánoce na zemi | 2019
+film | tmdb:244027 | imdb:tt3169000 | Vánoční zázrak | 2013
+film | tmdb:656851 | imdb:tt11439618 | Láska zasypaná vločkami | 2020
+film | tmdb:421760 | imdb:tt6263260 | Andělské Vánoce | 2016
+film | tmdb:145840 | imdb:tt2256703 | Vánoce na inzerát | 2012
+film | tmdb:615665 | imdb:tt9866072 | Sváteční rande | 2020
+film | tmdb:1581 | imdb:tt0457939 | Prázdniny | 2006
+film | tmdb:881245 | imdb:tt15245738 | Romance v Bell Harbor | 2021
+film | tmdb:428845 | imdb:tt5990458 | Vánoční přání | 2016
+film | tmdb:771 | imdb:tt0099785 | Sám doma | 1990
+serial | tmdb:95612 | imdb:tt10069398 | Vánoce u našich | 2019
+film | tmdb:630919 | imdb:tt11193190 | Na Vánoce s rodinou | 2019
+film | tmdb:550030 | imdb:tt9032562 | Doma pečené Vánoce | 2018
+film | tmdb:9919 | imdb:tt0251127 | Jak ztratit kluka v 10 dnech | 2003
+film | tmdb:425 | imdb:tt0268380 | Doba ledová | 2002
+film | tmdb:79218 | imdb:tt2100546 | Doba ledová: Mamutí Vánoce | 2011
+film | tmdb:950 | imdb:tt0438097 | Doba ledová 2: Obleva | 2006
+film | tmdb:33570 | imdb:tt1411276 | Ledové sny | 2010
+film | tmdb:151071 | imdb:tt2181853 | Vánoční koleda | 2012
+film | tmdb:535807 | imdb:tt8300786 | Vánoce podle Eve | 2018
+film | tmdb:737763 | imdb:tt12877642 | Vánoční nevěsta | 2020
+film | tmdb:480632 | imdb:tt7714136 | Vánoční zázrak | 2017
+film | tmdb:9477 | imdb:tt0349683 | Král Artuš | 2004
+film | tmdb:508965 | imdb:tt4729430 | Klaus | 2019
+film | tmdb:9476 | imdb:tt0183790 | Příběh rytíře | 2001
+film | tmdb:239347 | imdb:tt3043594 | Mé potrhlé já | 2013
+film | tmdb:917163 | imdb:tt15771862 | Vánoce zas a znovu | 2021
+film | tmdb:2044 | imdb:tt0410297 | Dům u jezera | 2006
+film | tmdb:555183 | imdb:tt8420670 | Nejkrásnější dárek | 2018
+film | tmdb:81182 | imdb:tt1806954 | Ztracené Vánoce | 2011
+film | tmdb:230731 | imdb:tt2769896 | Sluník a Ludvík a sněhový stroj | 2013
+film | tmdb:508 | imdb:tt0314331 | Láska nebeská | 2003
+film | tmdb:911826 | imdb:tt14187584 | Láska s vůní Vánoc | 2022
+film | tmdb:746062 | imdb:tt13342190 | Láska, svíčky, chanuka! | 2020
+film | tmdb:826451 | imdb:tt14587370 | Zamilované Vánoce | 2022
+film | tmdb:594436 | imdb:tt9208214 | Vlčí parta | 2020
+film | tmdb:483554 | imdb:tt7642542 | Vánoční okouzlení | 2017
+film | tmdb:874140 | imdb:tt15102772 | Světlo do duše | 2021
+film | tmdb:102651 | imdb:tt1587310 | Zloba: Královna černé magie | 2014
+film | tmdb:420809 | imdb:tt4777008 | Zloba: Královna všeho zlého | 2019
+film | tmdb:405931 | imdb:tt5852632 | Putování tučňáků: Volání oceánu | 2017
+film | tmdb:144785 | imdb:tt2400685 | Vánoční přání | 2012
+film | tmdb:1104171 | imdb:tt20502488 | Po roce na Vánoce | 2024
+film | tmdb:880545 | imdb:tt15783694 | Vánoce v očekávání | 2021
+film | tmdb:363479 | imdb:tt5210048 | Vánoční šance na lásku | 2015
+film | tmdb:696616 | imdb:tt10920660 | Nejkrásnější vánoční polibek | 2020
+film | tmdb:1012679 | imdb:tt18180242 | Ranč jmelí | 2022
+film | tmdb:631420 | imdb:tt10768348 | Tajemství vánočního jmelí | 2019
+film | tmdb:1036168 | imdb:tt22003250 | Jmelí jako druhá šance | 2022
+film | tmdb:299585 | imdb:tt3946792 | Vánoční přeměna | 2014
+film | tmdb:4516 | imdb:tt0778784 | Můj nejlepší přítel | 2006
+film | tmdb:874194 | imdb:tt15508150 | Rodina pod stromeček | 2021
+film | tmdb:754053 | imdb:tt11457736 | Vánoční rande mého táty | 2020
+film | tmdb:426950 | imdb:tt5042340 | Tajemství Sněhové královny | 2015
+film | tmdb:192 | imdb:tt0091605 | Jméno růže | 1986
+film | tmdb:874122 | imdb:tt15691228 | Vánoční maják | 2021
+film | tmdb:5825 | imdb:tt0097958 | Vánoční prázdniny | 1989
+film | tmdb:34426 | imdb:tt1420568 | Národní Vánoční strom | 2009
+film | tmdb:746034 | imdb:tt13192538 | Nelíbej muže ve vánočním svetru | 2020
+film | tmdb:9479 | imdb:tt0107688 | Ukradené Vánoce | 1993
+film | tmdb:299579 | imdb:tt3595848 | Vánoce v ohrožení | 2014
+film | tmdb:509 | imdb:tt0125439 | Notting Hill | 1999
+film | tmdb:384682 | imdb:tt1711525 | Pařba o Vánocích | 2016
+film | tmdb:74424 | imdb:tt1730762 | Letos nepeču | 2010
+film | tmdb:737778 | imdb:tt12822926 | Dvanáct vánočních zastavení | 2020
+film | tmdb:300187 | imdb:tt3725224 | Jeden Štědrý den | 2014
+film | tmdb:480638 | imdb:tt6398464 | The Perfect Christmas Present | 2017
+film | tmdb:26990 | imdb:tt0841032 | Dokonalé Vánoce | 2007
+film | tmdb:626323 | imdb:tt10553910 | Dokonalé Vánoce s chůvou | 2019
+film | tmdb:879229 | imdb:tt15127022 | Svátky jako z obrázku | 2021
+film | tmdb:988428 | imdb:tt20876930 | Letadla, vlaky a vánoční stromky | 2022
+film | tmdb:114 | imdb:tt0100405 | Pretty Woman | 1990
+film | tmdb:11137 | imdb:tt0337697 | Princ a já | 2004
+film | tmdb:15590 | imdb:tt0477072 | Princ a já 2 | 2006
+film | tmdb:2493 | imdb:tt0093779 | Princezna nevěsta | 1987
+film | tmdb:79113 | imdb:tt1083448 | Vánoce na zámku | 2011
+film | tmdb:18240 | imdb:tt1041829 | Návrh | 2009
+film | tmdb:256913 | imdb:tt2760634 | Osudová láska | 2014
+film | tmdb:554279 | imdb:tt9103028 | Návrat do Vánoční zátoky | 2018
+film | tmdb:474979 | imdb:tt7654082 | Šaty pro princeznu | 2017
+film | tmdb:422791 | imdb:tt5531536 | Vánoční výměna | 2016
+film | tmdb:975288 | imdb:tt20220954 | Světlo Vánoc | 2022
+film | tmdb:41118 | imdb:tt0026972 | Vánoční koleda | 1935
+film | tmdb:430026 | imdb:tt6264244 | Najkrajšie želanie | 2016
+film | tmdb:627491 | imdb:tt10650610 | Rozum, cit a sněhuláci | 2019
+film | tmdb:345938 | imdb:tt2872518 | Chatrč | 2017
+film | tmdb:641364 | imdb:tt11454948 | Soví příběh | 2019
+film | tmdb:576920 | imdb:tt10525672 | Stříbrné brusle | 2020
+film | tmdb:457 | imdb:tt0048624 | Sissi | 1955
+film | tmdb:458 | imdb:tt0049762 | Sissi, mladá císařovna | 1956
+film | tmdb:555277 | imdb:tt9168416 | Small Town Christmas | 2018
+film | tmdb:16174 | imdb:tt0210294 | Sněhová královna | 2002
+film | tmdb:586801 | imdb:tt9858594 | Sněhurka a kouzelní trpaslíci | 2019
+film | tmdb:565918 | imdb:tt9274824 | Moderní Sněhurka | 2018
+film | tmdb:643199 | imdb:tt10642244 | Pětihvězdičkové Vánoce | 2019
+film | tmdb:570190 | imdb:tt9323966 | Splněné přání | 2019
+film | tmdb:492141 | imdb:tt7421814 | Zasněžené Vánoce | 2017
+film | tmdb:818857 | imdb:tt14641148 | Zasněžené Vánoce | 2021
+film | tmdb:367544 | imdb:tt4434688 | Kouzlo Vánoc | 2015
+film | tmdb:487055 | imdb:tt6764496 | Sňatek pod stromečkem | 2017
+film | tmdb:241999 | imdb:tt2566858 | A Star for Christmas | 2013
+film | tmdb:15566 | imdb:tt0252028 | Přežít Vánoce | 2004
+film | tmdb:627467 | imdb:tt10887870 | Tajemství vánočního cukroví | 2019
+film | tmdb:627465 | imdb:tt10963938 | Vánoce se superstar | 2019
+film | tmdb:15250 | imdb:tt0937375 | Společné Vánoce | 2007
+film | tmdb:82579 | imdb:tt0304821 | Tři Tenoři – Vánoční koncert | 1999
+film | tmdb:660262 | imdb:tt10147580 | Tři přání pro Popelku | 2021
+film | tmdb:554282 | imdb:tt9093130 | Vánoční setkání s láskou | 2018
+film | tmdb:874230 | imdb:tt16047670 | Na Vánoce doma | 2021
+film | tmdb:746039 | imdb:tt13341414 | Kouzelný čas Vánoc | 2020
+film | tmdb:483863 | imdb:tt6727816 | Vánoce minilidí | 2017
+film | tmdb:764104 | imdb:tt13273702 | Vánoční setkání | 2020
+film | tmdb:878384 | imdb:tt15187842 | Vánoční expres | 2021
+film | tmdb:120055 | imdb:tt2008491 | Vánoční výměna | 2011
+film | tmdb:9044 | imdb:tt0375154 | Tristan a Isolda | 2006
+film | tmdb:550650 | imdb:tt8796786 | Vyměněné dárky | 2018
+film | tmdb:874124 | imdb:tt15766640 | Nečekané Vánoce | 2021
+film | tmdb:912035 | imdb:tt5757556 | Jednorožec k Vánocům | 2022
+film | tmdb:486982 | imdb:tt7001906 | Vánoce s novou láskou | 2017
+film | tmdb:748890 | imdb:tt12389030 | Doma na Vánoce | 2020
+film | tmdb:123318 | imdb:tt0173630 | Má vlastní sestra | 1988
+film | tmdb:55787 | imdb:tt1067583 | Voda pro slony | 2011
+film | tmdb:564637 | imdb:tt9217772 | Rande o Vánocích | 2018
+film | tmdb:1029354 | imdb:tt22740828 | Vánoční výhra | 2022
+film | tmdb:141476 | imdb:tt1794725 | Als der Weihnachtsmann vom Himmel fiel | 2011
+film | tmdb:13368 | imdb:tt0047673 | Bílé Vánoce | 1954
+film | tmdb:570186 | imdb:tt9287492 | Zimní zámek | 2019
+film | tmdb:626319 | imdb:tt10345008 | Pět přání k Vánocům | 2019
+film | tmdb:150015 | imdb:tt2460976 | Zásnuby pod vánočním stromečkem | 2012
+film | tmdb:218267 | imdb:tt2389456 | Příběh Vánoční noci | 2013
+film | tmdb:9021 | imdb:tt0304669 | Santa Claus 2 | 2002

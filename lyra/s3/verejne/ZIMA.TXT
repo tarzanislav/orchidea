@@ -1,2 +1,94 @@
-# Zima – odporúčania ORCHIDEA
+# Zima – odporúčania ORCHIDEA (výťah 12. 12. 2026, titulov 92, bez id 0)
 # druh (film|serial) | tmdb:<id> | imdb:<id> | názov | rok
+film | tmdb:535292 | imdb:tt8688634 | 21 Mostů | 2019
+film | tmdb:423087 | imdb:tt5503688 | V zajetí sněhu | 2017
+film | tmdb:898869 | imdb:tt11927670 | Ace a vánoční zázrak | 2021
+film | tmdb:7305 | imdb:tt0106246 | Přežít | 1993
+film | tmdb:86819 | imdb:tt1374985 | Alois Nebel | 2011
+film | tmdb:383866 | imdb:tt5091796 | Až odejdu | 2016
+film | tmdb:453755 | imdb:tt6820256 | Arctic: Ledové peklo | 2018
+film | tmdb:587996 | imdb:tt9845564 | Pod bodem mrazu | 2021
+film | tmdb:663260 | imdb:tt10341034 | Pád letu A800 | 2021
+film | tmdb:359790 | imdb:tt4061010 | Pojď se mnou | 2015
+film | tmdb:55846 | imdb:tt1297919 | Blesk | 2011
+film | tmdb:309886 | imdb:tt3647498 | Ve jménu krve | 2016
+film | tmdb:241251 | imdb:tt3181822 | Kluk od vedle | 2015
+film | tmdb:459910 | imdb:tt5001754 | Sněžná past | 2018
+film | tmdb:11198 | imdb:tt0103950 | Soukromé očko | 1993
+film | tmdb:595985 | imdb:tt9082020 | Chladnokrevný odkaz | 2019
+film | tmdb:564140 | imdb:tt7883774 | Studené nohy | 2018
+film | tmdb:2289 | imdb:tt0159365 | Návrat do Cold Mountain | 2003
+film | tmdb:1710 | imdb:tt0112722 | Vraždy podle předlohy | 1995
+film | tmdb:10375 | imdb:tt0160184 | D-Tox | 2002
+film | tmdb:435 | imdb:tt0319262 | Den poté | 2004
+film | tmdb:73419 | imdb:tt1641415 | Ďáblova slza | 2010
+film | tmdb:6171 | imdb:tt0285531 | Pavučina snů | 2003
+film | tmdb:9433 | imdb:tt0119051 | Na ostří nože | 1997
+film | tmdb:9036 | imdb:tt0397313 | Osm statečných | 2006
+film | tmdb:421313 | imdb:tt4587366 | Likvidátoři | 2016
+film | tmdb:338676 | imdb:tt3467412 | Zánik | 2015
+film | tmdb:400710 | imdb:tt2039338 | Hráči se smrtí | 2017
+film | tmdb:44363 | imdb:tt1323045 | Frozen | 2010
+film | tmdb:109445 | imdb:tt2294629 | Ledové království | 2013
+film | tmdb:146227 | imdb:tt2167202 | Závod s časem | 2013
+film | tmdb:210577 | imdb:tt2267998 | Zmizelá | 2014
+film | tmdb:75174 | imdb:tt1601913 | Mezi vlky | 2012
+film | tmdb:273248 | imdb:tt3460252 | Osm hrozných | 2015
+film | tmdb:682258 | imdb:tt11949860 | Jizva na duši | 2020
+film | tmdb:553604 | imdb:tt1838556 | Pro balík prachů | 2020
+film | tmdb:406761 | imdb:tt5834262 | Hotel Artemis | 2018
+film | tmdb:133458 | imdb:tt1556243 | Hypnotizér | 2012
+film | tmdb:448095 | imdb:tt2160105 | Stíny mezi námi | 2018
+film | tmdb:539549 | imdb:tt7962932 | I'll Take Your Dead | 2018
+film | tmdb:646207 | imdb:tt3758814 | Mrazivá past | 2021
+film | tmdb:320 | imdb:tt0278504 | Insomnie | 2002
+film | tmdb:622596 | imdb:tt8130252 | Nekonečná romance | 2019
+film | tmdb:488023 | imdb:tt6357086 | Mateřské pouto | 2017
+film | tmdb:649348 | imdb:tt8908332 | Můj budoucí tchán | 2019
+film | tmdb:24053 | imdb:tt0967945 | Vánoční vrah | 2008
+serial | tmdb:31757 | imdb:tt1260995 | Asteroid Kassandra | 2009
+film | tmdb:1700 | imdb:tt0100157 | Misery nechce zemřít | 1990
+film | tmdb:290512 | imdb:tt2226597 | Hora mezi námi | 2017
+film | tmdb:23513 | imdb:tt1239449 | Lila, Lila | 2009
+film | tmdb:454630 | imdb:tt6237306 | Skrytá pravda | 2017
+film | tmdb:136835 | imdb:tt2011159 | Pro dobrotu na žebrotu | 2014
+film | tmdb:256347 | imdb:tt2226495 | Smrtící důkazy | 2014
+film | tmdb:784876 | imdb:tt13807318 | Zlověstné tajemství | 2021
+film | tmdb:21208 | imdb:tt1148204 | Sirotek | 2009
+film | tmdb:164457 | imdb:tt1206543 | Pryč od pece | 2013
+film | tmdb:458594 | imdb:tt6850820 | Peppermint: Anděl pomsty | 2018
+film | tmdb:423 | imdb:tt0253474 | Pianista | 2002
+film | tmdb:11460 | imdb:tt0421239 | Noční let | 2005
+film | tmdb:281957 | imdb:tt1663202 | REVENANT Zmrtvýchvstání | 2015
+film | tmdb:92998 | imdb:tt2229109 | Pomsta hříšnice | 2012
+film | tmdb:395442 | imdb:tt5518902 | Posedlost rudou | 2016
+film | tmdb:27989 | imdb:tt1133993 | Past na lásku | 2009
+film | tmdb:11324 | imdb:tt1130884 | Prokletý ostrov | 2010
+film | tmdb:516532 | imdb:tt6932318 | Utajený seznam | 2018
+film | tmdb:882598 | imdb:tt15474916 | Úsměv | 2022
+film | tmdb:65897 | imdb:tt0406227 | Snowboarďáci | 2004
+film | tmdb:372343 | imdb:tt1758810 | Sněhulák | 2017
+film | tmdb:110415 | imdb:tt1706620 | Ledová archa | 2013
+film | tmdb:75948 | imdb:tt1857913 | Čaroděj a bílý had | 2011
+film | tmdb:5551 | imdb:tt0186566 | Vesmírní kovbojové | 2000
+film | tmdb:11169 | imdb:tt0360009 | Pravidla boje | 2004
+film | tmdb:579245 | imdb:tt8655470 | Výjimeční | 2019
+film | tmdb:939091 | imdb:tt14947744 | Na scestí | 2022
+film | tmdb:579828 | imdb:tt11815960 | Kolskaja sverchglubokaja | 2020
+film | tmdb:401898 | imdb:tt6304046 | Thelma | 2017
+film | tmdb:1091 | imdb:tt0084787 | Věc | 1982
+film | tmdb:60935 | imdb:tt0905372 | Věc: Počátek | 2011
+film | tmdb:660262 | imdb:tt10147580 | Tři přání pro Popelku | 2021
+film | tmdb:150229 | imdb:tt1838475 | Zítra zemřeš | 2012
+film | tmdb:253279 | imdb:tt1323973 | Pravda je jen slovo | 2013
+film | tmdb:32588 | imdb:tt0327210 | Strýček Nino | 2003
+film | tmdb:650264 | imdb:tt8648880 | Valan | 2019
+film | tmdb:11678 | imdb:tt0190865 | Vertical Limit | 2000
+film | tmdb:428446 | imdb:tt5420886 | Cesta divočinou | 2017
+film | tmdb:53456 | imdb:tt1440146 | I pro lásku se zabíjí | 2010
+film | tmdb:14223 | imdb:tt0486051 | Závan smrti | 2007
+film | tmdb:395834 | imdb:tt5362988 | Wind River | 2017
+film | tmdb:25994 | imdb:tt0120521 | Zimní host | 1997
+film | tmdb:137321 | imdb:tt1837709 | Zimní příběh | 2014
+film | tmdb:184314 | imdb:tt2752200 | Jen 17 | 2013
+film | tmdb:1594914 | imdb:tt19035928 | Lucky Strike | 2026
