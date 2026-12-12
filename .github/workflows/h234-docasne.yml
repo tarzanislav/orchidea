@@ -23,8 +23,9 @@ jobs:
           } || true
           ls -l "$d"
           sha256sum "$d"/*
-      - uses: actions/upload-artifact@v4
-        with:
-          name: h234-fate-eac3
-          path: ${{ runner.temp }}/eac3-fate/
-          retention-days: 1
+      - name: Výpis base64 (stiahnutie artefaktov nie je dostupné)
+        shell: bash
+        run: |
+          for f in "$RUNNER_TEMP"/eac3-fate/*; do
+            echo "=== ZACIATOK $(basename "$f")"; base64 -w 60000 "$f"; echo "=== KONIEC $(basename "$f")"
+          done
