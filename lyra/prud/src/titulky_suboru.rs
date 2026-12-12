@@ -475,6 +475,7 @@ mod skusky {
 
     /// **H223:** MP4 – vzorky titulkovej stopy (`tx3g`) z tabuliek, čas a trvanie vzorky.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
     fn mp4_tx3g_z_tabuliek() {
         use super::mkv_skusobny::mp4::{StopaMp4, avc1, subor};
         let tx3g = |t: &str| {
