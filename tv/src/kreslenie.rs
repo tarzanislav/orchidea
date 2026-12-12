@@ -333,7 +333,8 @@ fn kluc_kusu(d: &Domov, kus: Kus) -> KlucKusu {
     match kus {
         Kus::Dnes => (kus, cas, 0, 0),
         Kus::Hlavicka { .. } => (kus, cas, posun, pocasie),
-        Kus::Prvok { i, .. } if d.prvky()[i].0 == PrvokDomova::Pocasie => (kus, 0, 0, pocasie),
+        // H247: Počasie s hodinou (H238 – najbližšie hodiny od terajšej), bez minúty
+        Kus::Prvok { i, .. } if d.prvky()[i].0 == PrvokDomova::Pocasie => (kus, cas >> 8, 0, pocasie),
         Kus::Prvok { .. } | Kus::Zdroj { .. } => (kus, 0, 0, 0),
         _ => (kus, 0, posun, 0),
     }

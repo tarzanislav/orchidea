@@ -612,10 +612,17 @@ impl Domov {
                 if cas == self.udaje.cas && datum == self.udaje.datum {
                     return Akcia::Nic;
                 }
+                // H247: nová hodina – Počasie (H238) ukazuje najbližšie hodiny od terajšej, prekreslí sa s Dnes
+                let nova_hodina = (cas.hodina, datum) != (self.udaje.cas.hodina, self.udaje.datum);
                 self.udaje.cas = cas;
                 self.udaje.datum = datum;
+                let hodiny = self.udaje.pocasie.udaje().is_some_and(|p| !p.hodiny.is_empty());
+                let pocasie = self.prvky.iter().position(|(p, _)| *p == PrvokDomova::Pocasie);
                 match &self.riadky {
-                    None => Akcia::Prekresli(panely(&self.stupnica)[1]),
+                    None => match pocasie.filter(|_| nova_hodina && hodiny) {
+                        Some(i) => Akcia::Prekresli(panely(&self.stupnica)[1].spoj(&self.rozsah(i))),
+                        None => Akcia::Prekresli(panely(&self.stupnica)[1]),
+                    },
                     // po radoch: hlavička, len keď je na obrazovke
                     Some(r) if self.posun == 0.0 => {
                         Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, r.riadky[0].1))

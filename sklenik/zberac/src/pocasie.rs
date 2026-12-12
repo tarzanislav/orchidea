@@ -55,7 +55,7 @@ pub fn poloha(text: &str) -> Option<Poloha> {
     })
 }
 
-/// Adresa otázky na Open-Meteo: teraz a 4 dni (dnes + 3), časové pásmo Bratislavy.
+/// Adresa otázky na Open-Meteo: teraz, hodiny a 7 dní (dnes + 6 – H238), časové pásmo Bratislavy.
 pub fn adresa(p: &Poloha) -> String {
     sklenik_korene::pocasie::adresa(p.sirka, p.dlzka)
 }

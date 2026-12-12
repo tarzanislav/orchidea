@@ -1434,3 +1434,20 @@ fn h208_kazde_orezanie_a_pismo() {
     chyby.truncate(40);
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
+
+/// **H247 (kontrola H238):** Počasie ukazuje najbližšie hodiny od terajšej – nová hodina prekreslí aj panel Počasie
+/// (raz za hodinu), ďalšia minúta tej istej hodiny len Dnes.
+#[test]
+fn h247_pocasie_s_novou_hodinou() {
+    use orchidea_tv::Udalost;
+    use orchidea_tv::udalosti::Cas;
+    let mut d = Domov::novy(ukazka::udaje(Jazyk::Sk, true, 1.0));
+    let (dt, dnes) = (d.udaje().datum, panely(d.stupnica())[1]);
+    let a = d.udalost(Udalost::Minuta(Cas { hodina: 20, minuta: 46 }, dt));
+    assert_eq!(a, orchidea_tv::Akcia::Prekresli(dnes), "tá istá hodina");
+    let orchidea_tv::Akcia::Prekresli(o) = d.udalost(Udalost::Minuta(Cas { hodina: 21, minuta: 0 }, dt))
+    else {
+        panic!("nová hodina")
+    };
+    assert!(o.h > dnes.h + 100.0 && o.y <= dnes.y, "{o:?}");
+}
