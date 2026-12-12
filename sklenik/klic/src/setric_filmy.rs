@@ -28,6 +28,13 @@
 //!   ([`dopln_jedno`]) a uloží **bez prekódovania** (žiadna práca procesora navyše) do `ORCHIDEA/PAMAT/POZADIA/`
 //!   na 2. oddiele karty – najviac [`NAJVIAC_POZADI`] súborov a [`NAJVIAC_BAJTOV_POZADI`] (najstaršie preč);
 //!   šetrič berie originál pred náhľadom. Do denníka len počty a rozmery, nikdy názov ani adresa.
+//!
+//! **H238 – názov podľa jazyka** (vlastník 11. 12.: „pri CZ aj SK nech je IBA český názov a pri EN jazyku nech je
+//! EN názov filmu/seriálu“): kandidát nesie názov servera (`title`) aj pôvodný (`original_title`) a obrazovka vyberie
+//! podľa jazyka rozhrania (C [`orchidea_tv::album::NazovFilmu::pre`]: cs, sk – názov servera, bez neho pôvodný; en –
+//! pôvodný, bez neho názov servera). [F, kód] Klient S3 jazyk v požiadavke neposiela (žiadne `Accept-Language` ani
+//! parameter jazyka – `lyra-s3`); server dáva `title` v jazyku svojich metadát (`GET /setup` → `language`) a vedľa
+//! neho `original_title`. Rozloženie (hodiny a dátum vpravo hore, názov vľavo dole) kreslí C `album.rs`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -56,6 +63,8 @@ pub const NAJVIAC_BAJTOV_ORIGINALU: usize = 16 << 20;
 #[derive(Clone)]
 pub struct Kandidat {
     pub nazov: String,
+    /// **H238:** pôvodný názov (`original_title`) – na obrazovke pri angličtine
+    pub povodny_nazov: Option<String>,
     pub rok: Option<u32>,
     pub ziadost: Ziadost,
 }
@@ -67,13 +76,16 @@ impl std::fmt::Debug for Kandidat {
     }
 }
 
-/// Popis na obrazovku: „Názov (rok)“ (bez roku len názov).
-pub fn popis_filmu(nazov: &str, rok: Option<u32>) -> String {
-    let n: String =
-        nazov.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAJVIAC_ZNAKOV).collect();
-    match rok {
-        Some(r) if (1870..=2200).contains(&r) => format!("{n} ({r})"),
-        _ => n,
+/// **H238:** názov kandidáta na obrazovku – názov servera a pôvodný (každý najviac [`NAJVIAC_ZNAKOV`] znakov)
+/// a rok; jazyk vyberie obrazovka ([`orchidea_tv::album::NazovFilmu::pre`] – „Názov (rok)“).
+pub fn nazov_filmu(k: &Kandidat) -> orchidea_tv::album::NazovFilmu {
+    let kratky = |t: &str| {
+        t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAJVIAC_ZNAKOV).collect::<String>()
+    };
+    orchidea_tv::album::NazovFilmu {
+        nazov: kratky(&k.nazov),
+        povodny: k.povodny_nazov.as_deref().map(kratky).filter(|t| !t.is_empty()),
+        rok: k.rok,
     }
 }
 
@@ -100,6 +112,7 @@ pub fn kandidati(
         }
         v.push(Kandidat {
             nazov: p.nazov.clone(),
+            povodny_nazov: p.povodny_nazov.clone(),
             rok: p.rok,
             ziadost: Ziadost {
                 kluc: p.id.clone(),
@@ -266,8 +279,9 @@ impl ZdrojAlbumu for ZdrojFilmov {
         (self.citaj)(&k.ziadost).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
 
-    fn popis(&self, cesta: &Path) -> Vec<String> {
-        self.kandidat(cesta).map(|k| vec![popis_filmu(&k.nazov, k.rok)]).unwrap_or_default()
+    /// H238: názov ide ako [`ZdrojAlbumu::film`] (jazyk vyberie obrazovka) – popis nie.
+    fn film(&self, cesta: &Path) -> Option<orchidea_tv::album::NazovFilmu> {
+        self.kandidat(cesta).map(|k| nazov_filmu(&k))
     }
 
     fn vyplnit(&self) -> bool {
@@ -504,6 +518,7 @@ pub fn spusti_so_zdrojom<V: Send + 'static>(
 mod skusky {
     use super::*;
     use crate::setric_album::{PrikazAlbumu, SluzbaAlbumu, SpravaAlbumu};
+    use orchidea_tv::texty::Jazyk;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -563,12 +578,34 @@ mod skusky {
         ];
         let zaklad = |o: &str| Some(format!("https://server.example{o}"));
         let k = kandidati(p.clone(), zaklad);
-        let mena: Vec<String> = k.iter().map(|x| popis_filmu(&x.nazov, x.rok)).collect();
+        let mena: Vec<String> = k.iter().map(|x| nazov_filmu(x).pre(Jazyk::Sk)).collect();
         assert_eq!(mena, ["Film Jeden (2021)", "Seriál"]);
         assert!(k.iter().all(|x| x.ziadost.sirka == SIRKA_POZADIA && x.ziadost.titul.is_none()));
         assert!(kandidati(p, |_| None).is_empty(), "bez klienta S3 nič");
-        assert_eq!(popis_filmu("Názov", Some(99)), "Názov", "nezmyselný rok sa neukáže");
+        let mut x = k[1].clone();
+        x.rok = Some(99);
+        assert_eq!(nazov_filmu(&x).pre(Jazyk::Sk), "Seriál", "nezmyselný rok sa neukáže");
         assert!(!format!("{:?}", k[0]).contains("Jeden"), "súkromie: názov nie do Debug");
+    }
+
+    /// **H238 (vlastník 11. 12.):** názov na šetriči podľa jazyka rozhrania – cs a sk názov servera (český), en
+    /// pôvodný; bez pôvodného aj pri en názov servera, bez názvu servera pôvodný. Rok ostáva, súkromie v `Debug`.
+    #[test]
+    fn h238_nazov_podla_jazyka() {
+        let mut p = polozka("f1", "movie", "Pelíšky", Some(1999), Some("/i/b1"));
+        p.povodny_nazov = Some("Cosy Dens".into());
+        let mut q = polozka("f2", "movie", "Vánoční příběh", Some(2022), Some("/i/b2"));
+        q.povodny_nazov = None;
+        let k = kandidati(vec![p, q], |o| Some(format!("https://server.example{o}")));
+        let n = nazov_filmu(&k[0]);
+        assert_eq!(n.pre(Jazyk::Cs), "Pelíšky (1999)");
+        assert_eq!(n.pre(Jazyk::Sk), "Pelíšky (1999)", "pri SK len český názov");
+        assert_eq!(n.pre(Jazyk::En), "Cosy Dens (1999)");
+        assert_eq!(nazov_filmu(&k[1]).pre(Jazyk::En), "Vánoční příběh (2022)", "bez pôvodného názov servera");
+        let mut x = k[0].clone();
+        x.nazov = " ".into();
+        assert_eq!(nazov_filmu(&x).pre(Jazyk::Cs), "Cosy Dens (1999)", "bez českého pôvodný");
+        assert!(!format!("{n:?}").contains("Cosy") && !format!("{n:?}").contains("Pel"), "súkromie");
     }
 
     /// **H216 (povinná skúška návrhu H185 §7, krok 2):** šetrič Filmy – **0 otázok na sieť** (obrázky len cez
@@ -618,7 +655,9 @@ mod skusky {
             match (rx.recv_timeout(Duration::from_secs(20)), cakane) {
                 (Ok(SpravaAlbumu::Fotka(f)), Some(popis)) => {
                     assert_eq!((f.obraz.w, f.obraz.h), (960, 540), "na celú plochu");
-                    assert_eq!(f.popis, [popis]);
+                    // H238: názov ako film (jazyk vyberie obrazovka), popis nie
+                    assert!(f.popis.is_empty());
+                    assert_eq!(f.film.as_ref().map(|n| n.pre(Jazyk::Sk)).as_deref(), Some(popis));
                 }
                 (Ok(SpravaAlbumu::Ziadna), None) => {}
                 (x, c) => panic!("{:?} / {c:?}", x.map(|m| matches!(m, SpravaAlbumu::Ziadna))),

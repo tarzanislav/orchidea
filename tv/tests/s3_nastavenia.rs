@@ -67,7 +67,7 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Ok);
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::VelkostTitulkov(VelkostTitulkov::Velke)));
-    // H215: verzia filmu a seriály (prepínajú sa priamo)
+    // H215: verzia filmu a seriály (H238: rozbaľovacia ponuka)
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(RiadokNastaveni::VerziaFilmu));
     k(&mut n, Kluc::Dole);
@@ -80,6 +80,9 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(RiadokNastaveni::Sluzba(2)), "služba 1 len na webe – nie je");
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::Prepoj("s2".into())));
+    // H238: Moje zoznamy (stĺpce) v skupine Server médií
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(RiadokNastaveni::MojeZoznamy));
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(RiadokNastaveni::Adresa));
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::Adresa));
@@ -406,10 +409,10 @@ fn s_domovom(u: UdajeNastaveni) -> UdajeNastaveni {
     }
 }
 
-/// **H215 (vlastník 10. 12. 18:59, 11. 12. 09:10):** tri nové riadky – Verzia filmu (OK, ▶ ďalej, ◀ späť v kruhu
-/// Inteligentná → FHD → HD → 4K, bez podokna), Seriály (OK prepína Inteligentne ↔ Vypnuté) a Domov S3 (jediné
-/// podokno: OK zapne či vypne, posledný zapnutý ostáva, ▶ vezme riadok, ▲ ▼ ho presúvajú, OK pustí – celé poradie
-/// hostiteľovi). Popis pod riadkom sa mení s hodnotou.
+/// **H215 (vlastník 10. 12. 18:59, 11. 12. 09:10):** tri nové riadky – Verzia filmu, Seriály (**H238:** obe ako
+/// rozbaľovacia ponuka ako Jazyk zvuku – OK alebo ▶ otvorí, šípky, OK vyberie, Späť zavrie bez zmeny) a Domov S3
+/// (H238: „S3 – menu“; jediné podokno: OK zapne či vypne, posledný zapnutý ostáva, ▶ vezme riadok, ▲ ▼ ho
+/// presúvajú, OK pustí – celé poradie hostiteľovi). Popis pod riadkom sa mení s hodnotou.
 #[test]
 fn h215_verzia_serialy_a_domov_s3() {
     let mut n = NastaveniaS3::nove(StupnicaTv::REFERENCNA, s_domovom(udaje(1)));
@@ -421,7 +424,8 @@ fn h215_verzia_serialy_a_domov_s3() {
         kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>()
     };
     let t = texty(&n);
-    for s in ["Verzia filmu", "Inteligentná", "Seriály", "Inteligentne", "Domov S3", "4 z 5"] {
+    for s in ["Verzia filmu", "Inteligentná", "Seriály", "Inteligentne", "S3 – menu", "4 z 5", "3 stĺpce"]
+    {
         assert!(t.iter().any(|x| x == s), "{s}: {t:?}");
     }
     assert!(t.iter().any(|x| x.starts_with("Dabing CZ, SK")), "popis verzie: {t:?}");
@@ -430,23 +434,42 @@ fn h215_verzia_serialy_a_domov_s3() {
         k(&mut n, Kluc::Dole);
     }
     assert_eq!(n.zameranie(), Some(RiadokNastaveni::VerziaFilmu));
+    // H238: rozbaľovacia ponuka (kurzor na zvolenej), šípky, OK vyberie
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoNastaveni::Vyber(RiadokNastaveni::VerziaFilmu, 0));
+    k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::VerziaFilmu(VolbaVerzie::Fhd)));
-    assert_eq!(n.okno(), OknoNastaveni::Ziadne, "bez podokna");
-    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::VerziaFilmu(VolbaVerzie::Hd)));
-    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::VerziaFilmu(VolbaVerzie::Uhd)));
-    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::VerziaFilmu(VolbaVerzie::Inteligentna)));
-    assert_eq!(k(&mut n, Kluc::Vlavo), Some(PrikazNastaveni::VerziaFilmu(VolbaVerzie::Uhd)));
+    assert_eq!(n.okno(), OknoNastaveni::Ziadne);
+    assert_eq!(k(&mut n, Kluc::Vpravo), None, "▶ otvorí ponuku");
+    assert_eq!(n.okno(), OknoNastaveni::Vyber(RiadokNastaveni::VerziaFilmu, 1));
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Dole), None, "na konci ponuky");
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::VerziaFilmu(VolbaVerzie::Uhd)));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(k(&mut n, Kluc::Spat), None, "Späť bez zmeny");
+    assert_eq!(n.okno(), OknoNastaveni::Ziadne);
     assert_eq!(n.zameranie(), Some(RiadokNastaveni::VerziaFilmu), "zameranie ostáva");
     assert!(
         texty(&n).iter().any(|x| x == "4K") && texty(&n).iter().any(|x| x.starts_with("Zvolené rozlíšenie"))
     );
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(RiadokNastaveni::Serialy), "popis sa preskočí");
-    // H222: tri hodnoty – Inteligentne → Bez prestávky → Vypnuté
-    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::Serialy(VolbaSerialov::BezPrestavky)));
+    // H222: tri hodnoty – Inteligentne, Bez prestávky, Vypnuté (H238: v rozbaľovacej ponuke)
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoNastaveni::Vyber(RiadokNastaveni::Serialy, 0));
+    let t = texty(&n);
+    for s in ["Inteligentne", "Bez prestávky", "Vypnuté"] {
+        assert!(t.iter().any(|x| x == s), "ponuka: {s} {t:?}");
+    }
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::Serialy(VolbaSerialov::Vypnute)));
     assert!(texty(&n).iter().any(|x| x == "Vypnuté"));
-    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::Serialy(VolbaSerialov::Inteligentne)));
+    k(&mut n, Kluc::Vpravo);
+    k(&mut n, Kluc::Hore);
+    k(&mut n, Kluc::Hore);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::Serialy(VolbaSerialov::Inteligentne)));
     // služba, potom Domov S3 (skupina Server médií)
     k(&mut n, Kluc::Dole);
     k(&mut n, Kluc::Dole);
@@ -569,8 +592,8 @@ fn h215_na_02_bez_posuvania() {
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
 
-/// **H222 (vlastník 11. 12. 14:41):** Seriály – ten istý jeden riadok, OK a ▶ prepínajú Inteligentne → Bez prestávky
-/// → Vypnuté → Inteligentne, ◀ späť; popis jeden riadok podľa hodnoty. Na 02 bez posúvania pri každej hodnote,
+/// **H222 (vlastník 11. 12. 14:41):** Seriály – ten istý jeden riadok, hodnoty Inteligentne, Bez prestávky, Vypnuté
+/// (H238: z rozbaľovacej ponuky – OK alebo ▶); popis jeden riadok podľa hodnoty. Na 02 bez posúvania pri každej hodnote,
 /// písme, jazyku a 0–2 službách (ako H215): riadky aj Odhlásiť celé, pri bežnom písme aj celý popis seriálov.
 #[test]
 fn h222_serialy_tri_hodnoty_na_02() {
@@ -586,15 +609,23 @@ fn h222_serialy_tri_hodnoty_na_02() {
         kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>()
     };
     assert!(texty(&n).iter().any(|x| x == "Ďalší diel sám po 10 s, po 5 dieloch otázka"), "{:?}", texty(&n));
-    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::Serialy(VolbaSerialov::BezPrestavky)));
+    let vyber = |n: &mut NastaveniaS3, i: usize| {
+        assert_eq!(k(n, Kluc::Vpravo), None, "▶ otvorí ponuku");
+        while let OknoNastaveni::Vyber(_, c) = n.okno()
+            && c != i
+        {
+            k(n, if c < i { Kluc::Dole } else { Kluc::Hore });
+        }
+        k(n, Kluc::Ok)
+    };
+    assert_eq!(vyber(&mut n, 1), Some(PrikazNastaveni::Serialy(VolbaSerialov::BezPrestavky)));
     let t = texty(&n);
     assert!(t.iter().any(|x| x == "Bez prestávky"), "{t:?}");
     assert!(t.iter().any(|x| x == "Ďalší diel sám po 10 s aj celú noc"), "{t:?}");
     assert_eq!(n.zameranie(), Some(RiadokNastaveni::Serialy), "zameranie ostáva");
-    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::Serialy(VolbaSerialov::Vypnute)));
-    assert_eq!(k(&mut n, Kluc::Vpravo), Some(PrikazNastaveni::Serialy(VolbaSerialov::Inteligentne)));
-    assert_eq!(k(&mut n, Kluc::Vlavo), Some(PrikazNastaveni::Serialy(VolbaSerialov::Vypnute)));
-    assert_eq!(k(&mut n, Kluc::Vlavo), Some(PrikazNastaveni::Serialy(VolbaSerialov::BezPrestavky)));
+    assert_eq!(vyber(&mut n, 2), Some(PrikazNastaveni::Serialy(VolbaSerialov::Vypnute)));
+    assert_eq!(vyber(&mut n, 0), Some(PrikazNastaveni::Serialy(VolbaSerialov::Inteligentne)));
+    assert_eq!(vyber(&mut n, 1), Some(PrikazNastaveni::Serialy(VolbaSerialov::BezPrestavky)));
     // 02 bez posúvania
     let hodnota = |v: VolbaSerialov| match v {
         VolbaSerialov::Inteligentne => ("s3.nastavenia.serialy_inteligentne", "s3.nastavenia.serialy_popis"),
@@ -649,4 +680,29 @@ fn h222_serialy_tri_hodnoty_na_02() {
         }
     }
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// **H238 (vlastník 11. 12.):** riadok **Moje zoznamy** (3 stĺpce / 4 stĺpce, predvolené 3) – rozbaľovacia ponuka ako
+/// Jazyk zvuku; riadok Domova S3 má meno „<meno S3 z dlaždice> – menu“ (bez mena „S3 – menu“), počet riadkov ostáva.
+#[test]
+fn h238_moje_zoznamy_a_meno_menu() {
+    use orchidea_tv::s3::{StlpceZoznamov, nadpis_menu};
+    let mut n = NastaveniaS3::nove(StupnicaTv::REFERENCNA, s_domovom(udaje(1)));
+    while n.zameranie() != Some(RiadokNastaveni::MojeZoznamy) {
+        assert!(k(&mut n, Kluc::Dole).is_none());
+    }
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoNastaveni::Vyber(RiadokNastaveni::MojeZoznamy, 0), "predvolené 3 stĺpce");
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazNastaveni::StlpceZoznamov(StlpceZoznamov::Styri)));
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Cs };
+    merat_kontrast(true);
+    let mut kr = n.kresli(&v, 1.0);
+    merat_kontrast(false);
+    let t: Vec<String> = kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+    assert!(t.iter().any(|x| x == "Moje seznamy") && t.iter().any(|x| x == "4 sloupce"), "{t:?}");
+    assert!(t.iter().any(|x| x == "S3 – menu") && t.iter().any(|x| x == "4 z 5"), "{t:?}");
+    assert_eq!(nadpis_menu(Jazyk::Sk, Some("  Kino\u{7}  doma ")), "Kino doma – menu");
+    assert_eq!(nadpis_menu(Jazyk::En, None), "S3 – menu");
+    assert_eq!(nadpis_menu(Jazyk::Cs, Some("   ")), "S3 – menu");
 }

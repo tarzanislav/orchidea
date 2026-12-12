@@ -53,7 +53,28 @@ pub fn udaje(j: Jazyk, s_pocasim: bool, mierka: f32) -> UdajeDomova {
                     den(2, StavPocasia::Jasno, 4, 1),
                     den(3, StavPocasia::Polojasno, 6, 2),
                     den(4, StavPocasia::Dazd, 5, 3),
+                    // H238: 6 dní (dnes + 6 z tej istej otázky), aj mráz a búrka
+                    den(5, StavPocasia::Sneh, -1, -6),
+                    den(6, StavPocasia::Hmla, 3, -2),
+                    den(7, StavPocasia::Burka, 9, 4),
                 ],
+                pocitova_c: Some(-1),
+                vietor_kmh: Some(14),
+                zrazky_mm: Some(0.2),
+                // H238: hodiny od polnoci 30. 11. (vymyslené)
+                hodiny: (0..48u8)
+                    .map(|i| orchidea_tv::udalosti::HodinaPredpovede {
+                        datum: if i < 24 { (2026, 11, 30) } else { (2026, 12, 1) },
+                        hodina: i % 24,
+                        stav: [
+                            StavPocasia::Zamracene,
+                            StavPocasia::Dazd,
+                            StavPocasia::Hmla,
+                            StavPocasia::Polojasno,
+                        ][usize::from(i / 3) % 4],
+                        teplota_c: [1, 0, -1, -2, -1, 1, 3, 4][usize::from(i / 3) % 8],
+                    })
+                    .collect(),
             })
             .map_or(orchidea_tv::PocasieDomova::Bez, orchidea_tv::PocasieDomova::Udaje),
         pokracovanie,

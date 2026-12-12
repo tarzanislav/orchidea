@@ -736,7 +736,12 @@ fn h170_husta_stupnica_a_dva_stlpce() {
     // bežné písmo na 43″ ako na 02 (šetrič Nočná orchidea, televízor bez 4K): všetky riadky na jednej obrazovke
     // (bez posunu) – aj posledný bez posunu
     let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
-    let u02 = UdajeSystemu { setric: Default::default(), ostrost_4k: None, ..udaje(true) };
+    // H238: predvolený šetrič sú Filmy – tu výslovne Nočná orchidea (bez riadkov obrázkového šetriča)
+    let nocna = orchidea_tv::nastavenia::NastaveniaSetrica {
+        druh: orchidea_tv::nastavenia::DruhSetrica::NocnaOrchidea,
+        ..Default::default()
+    };
+    let u02 = UdajeSystemu { setric: nocna, ostrost_4k: None, ..udaje(true) };
     let mut n = NastaveniaSystemu::nove(st, u02.clone());
     assert_eq!(n.stlpcov(), 2, "02: dva stĺpce");
     let jazyk = n.obdlznik_riadku(R::Jazyk).unwrap();
@@ -841,11 +846,13 @@ fn h173_cierna_obrazovka_zapnut_po_a_vyskusat() {
     let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(false));
     na(&mut n, R::SetricDruh);
     k(&mut n, Kluc::Ok);
-    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricDruh, 0));
+    // H238: výber začína na predvolenom šetriči – Filmy zo servera médií
+    let filmy = DruhSetrica::VSETKY.iter().position(|d| *d == DruhSetrica::FilmyS3).unwrap();
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::SetricDruh, filmy));
     // H216: Čierna obrazovka ostáva posledná (pred ňou Filmy a Striedať)
     let cierna = DruhSetrica::VSETKY.iter().position(|d| *d == DruhSetrica::Cierna).unwrap();
     assert_eq!(cierna, DruhSetrica::VSETKY.len() - 1);
-    for _ in 0..cierna {
+    for _ in filmy..cierna {
         k(&mut n, Kluc::Dole);
     }
     let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };

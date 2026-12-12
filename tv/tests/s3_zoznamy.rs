@@ -256,6 +256,9 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, ZoznamyS3)> {
     }
     let mut novy = zoznamy.clone();
     k(&mut novy, Kluc::Hore);
+    // H238: 4 stĺpce z Nastavení S3 (dlhé meno v treťom stĺpci)
+    let mut styri = dlhy.clone();
+    styri.nastav_stlpce(orchidea_tv::s3::StlpceZoznamov::Styri);
     vec![
         ("načítava", nacitava),
         ("chyba", chyba),
@@ -264,6 +267,7 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, ZoznamyS3)> {
         ("dlhé meno", dlhy),
         ("posun", posun),
         ("Nový zoznam", novy),
+        ("4 stĺpce", styri),
     ]
 }
 
@@ -314,10 +318,10 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                                 m.h
                             );
                             // H194 (vlastník 10. 12. 18:18): písmo kariet o polovicu – najmenší je rez roku karty
-                            // (ako pod plagátom v knižnici)
+                            // (ako pod plagátom v knižnici); H238: počet titulov jemne menší (× 0,85)
                             assert!(
-                                m.velkost + 1e-3 >= st.rok_karty().velkost,
-                                "{meno}: „{}“ menší ako rok karty",
+                                m.velkost + 1e-3 >= o.rezy_karty().1.velkost,
+                                "{meno}: „{}“ menší ako počet titulov",
                                 m.co
                             );
                         }
@@ -505,6 +509,43 @@ fn h194_viac_zoznamov_na_obrazovke() {
     assert!(a.y == b.y && b.y == c.y, "tri stĺpce: {a:?} {b:?} {c:?}");
     let na_obrazovke = (0..30).filter(|&i| o.karta(i).y + o.karta(i).h <= 1080.0 - 54.0).count();
     assert!(na_obrazovke >= 15, "zoznamov na obrazovke {na_obrazovke}");
+    // H238: stĺpce z Nastavení S3 aj pri najväčšom písme (písmo karty sa prispôsobí)
     let v = s_udajmi(stupnica(VelkostPisma::Najvacsie), 30);
-    assert!(v.karta(2).y > v.karta(0).y, "najväčšie písmo – menej stĺpcov");
+    println!("H238|najväčšie|stĺpcov {}|meno {:?}", v.stlpcov(), v.rezy_karty());
+}
+
+/// **H238 (vlastník 11. 12.: „veľkosť písma perfektné; ešte jemne zmenši text k počtu titulov … a hlavný nadpis
+/// každého zoznamu daj tučne … vošli by aj 4 stĺpce“):** predvolené 3 stĺpce, voľba 4 stĺpce – karty v jednom rade,
+/// meno tučne rezom názvu karty (pri bežnom písme bez zmenšenia aj pri 4 stĺpcoch), počet titulov menší ako rok
+/// karty; prepnutie späť na 3 a zameraný zoznam ostane na obrazovke.
+#[test]
+fn h238_stlpce_tucne_meno_mensi_pocet() {
+    use orchidea_tv::s3::StlpceZoznamov;
+    let st = stupnica(VelkostPisma::Bezne);
+    let mut o = s_udajmi(st, 30);
+    assert_eq!(o.stlpcov(), 3, "predvolené 3 stĺpce");
+    let (meno, pocet) = o.rezy_karty();
+    assert_eq!(meno.velkost, st.nazov_karty().velkost, "veľkosť písma ostáva");
+    assert!(meno.hrubka > st.nazov_karty().hrubka * 1.3, "meno tučne");
+    assert!(pocet.velkost < st.rok_karty().velkost, "počet titulov menší ako rok karty");
+    assert!(o.nastav_stlpce(StlpceZoznamov::Styri));
+    assert!(!o.nastav_stlpce(StlpceZoznamov::Styri), "bez zmeny nič");
+    assert_eq!(o.stlpcov(), 4);
+    let (a, d) = (o.karta(0), o.karta(3));
+    assert!(a.y == d.y && d.x > a.x, "štyri v rade: {a:?} {d:?}");
+    assert_eq!(
+        o.rezy_karty().0.velkost,
+        st.nazov_karty().velkost,
+        "4 stĺpce pri bežnom písme – písmo ostáva"
+    );
+    for _ in 0..9 {
+        k(&mut o, Kluc::Dole);
+    }
+    assert!(o.nastav_stlpce(StlpceZoznamov::Tri));
+    let ZameranieZoznamov::Karta(i) = o.zameranie() else { panic!("karta") };
+    let z = o.karta(i);
+    assert!(z.y >= 0.0 && z.y + z.h <= 1080.0 - 40.0, "zameraný zoznam na obrazovke: {z:?}");
+    assert_eq!(StlpceZoznamov::z_kodu("4 sloupce"), Some(StlpceZoznamov::Styri));
+    assert_eq!(StlpceZoznamov::z_kodu(" 3 "), Some(StlpceZoznamov::Tri));
+    assert_eq!(StlpceZoznamov::z_kodu("5"), None);
 }

@@ -238,10 +238,13 @@ pub struct NastaveniaSetrica {
     pub striedat: SadaSetricov,
 }
 
+/// **H238** (vlastník 11. 12.: „Filmy funguje perfektne – nechaj ho ako defaultný a defaultne nech sú tam aj hodiny,
+/// dátum a názov“): predvolený druh **Filmy zo servera médií** s hodinami (pri filme aj dnešný dátum a názov) – nová
+/// karta aj stará bez nastavení šetriča; uložená voľba vlastníka sa nemení. Bez pozadí v pamäti Nočná orchidea.
 impl Default for NastaveniaSetrica {
     fn default() -> Self {
         NastaveniaSetrica {
-            druh: DruhSetrica::NocnaOrchidea,
+            druh: DruhSetrica::FilmyS3,
             po_min: 10,
             interval_s: 30,
             prelinanie: false,

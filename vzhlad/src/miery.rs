@@ -653,6 +653,10 @@ pub fn na_mriezke(x: f32) -> bool {
 /// Zdroje, Systém ako (x, y, šírka, výška) v bodoch 1920 × 1080 pri bežnej veľkosti písma. Jeden zdroj pre návrh
 /// (`examples/navrh/domov.rs`) aj program obrazovky (balík `tv`). **H208:** panely (sklenené podložky) ležia na
 /// hranici plochy akcie stupnice `st` (orezanie televízora) – do H208 na hranici plochy grafiky 5 %.
+///
+/// **H238 (vlastník 12. 12. 11:14):** pravý stĺpec inak – **Dnes** nízky (hodiny na ~1/3, [`vyska_dnes`]), **Zdroje**
+/// a **Systém** nižšie ([`VYSKA_ZDROJOV`] – dva rady položiek bez prázdneho miesta pod nimi), uvoľnené miesto dostane
+/// **Počasie** (teraz, najbližšie hodiny, dni). Ľavý stĺpec (Aplikácie, Pokračovať) bez zmeny.
 pub fn panely_mozaiky(st: &StupnicaTv) -> [(f32, f32, f32, f32); 6] {
     let (ax, ay) = (st.akcia_x(), st.akcia_y());
     let (xl, xp, yh, yd) = (ax, 1920.0 - ax, ay, 1080.0 - ay);
@@ -660,18 +664,35 @@ pub fn panely_mozaiky(st: &StupnicaTv) -> [(f32, f32, f32, f32); 6] {
     let pravy_w = 640.0;
     let lavy_w = xp - xl - g - pravy_w;
     let px = xl + lavy_w + g;
-    let (ah, dh) = (528.0, 248.0);
+    let ah = 528.0;
     let ky = yh + ah + g;
     let kh = yd - ky;
-    let zh = (kh - g) / 2.0;
+    let (dh, zh) = (vyska_dnes(st), VYSKA_ZDROJOV);
+    let sy = yd - zh;
+    let zy = sy - g - zh;
+    let py = yh + dh + g;
     [
         (xl, yh, lavy_w, ah),
         (px, yh, pravy_w, dh),
-        (px, yh + dh + g, pravy_w, ah - dh - g),
+        (px, py, pravy_w, zy - g - py),
         (xl, ky, lavy_w, kh),
-        (px, ky, pravy_w, zh),
-        (px, ky + zh + g, pravy_w, zh),
+        (px, zy, pravy_w, zh),
+        (px, sy, pravy_w, zh),
     ]
+}
+
+/// **H238:** násobok rezu hodín panela Dnes (`prvky_tv::rez_hodin`) – ~1/3 doterajších 1,4 (vlastník 12. 12.).
+pub const HODINY_DNES: f32 = 0.48;
+/// **H238:** výška panelov Zdroje a Systém (do H238 polovica spodnej časti pravého stĺpca – 228 pri okraji 0):
+/// nadpis a dva rady položiek (76 + 60 + 44 bodov) a 16 bodov pod nimi.
+pub const VYSKA_ZDROJOV: f32 = 196.0;
+
+/// **H238:** výška panela Dnes – hodiny s dátumom v jednom riadku a meniny pod nimi (do H238 248 bodov).
+pub fn vyska_dnes(st: &StupnicaTv) -> f32 {
+    let hodiny = (st.titul.velkost * HODINY_DNES / 2.0).round() * 2.0;
+    // 16 nad hodinami, 14 pod menínami, 6 medzi nimi; výška riadku = (HORE − DOLE) × veľkosť
+    let riadky = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * (hodiny + st.popis.velkost);
+    ((36.0 + riadky) / MRIEZKA).ceil() * MRIEZKA
 }
 
 #[cfg(test)]

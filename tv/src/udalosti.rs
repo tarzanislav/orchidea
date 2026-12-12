@@ -82,6 +82,16 @@ pub struct DenPredpovede {
     pub min_c: i16,
 }
 
+/// **H238:** jedna hodina predpovede (miestny čas) – najbližšie hodiny na Domove vyberie obrazovka podľa času.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HodinaPredpovede {
+    /// miestny dátum (rok, mesiac, deň) a hodina (0–23) – porovnáva sa ako n-tica
+    pub datum: (u16, u8, u8),
+    pub hodina: u8,
+    pub stav: StavPocasia,
+    pub teplota_c: i16,
+}
+
 /// Počasie pre zvolenú obec (len ak používateľ zadal miesto – inak sa nič neposiela).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pocasie {
@@ -89,6 +99,12 @@ pub struct Pocasie {
     pub teplota_c: i16,
     pub stav: StavPocasia,
     pub predpoved: Vec<DenPredpovede>,
+    /// **H238:** pocitová teplota, vietor (km/h) a zrážky teraz (mm) – `None`, keď ich služba neposlala
+    pub pocitova_c: Option<i16>,
+    pub vietor_kmh: Option<u16>,
+    pub zrazky_mm: Option<f32>,
+    /// **H238:** hodiny predpovede od polnoci dňa otázky (najviac 48)
+    pub hodiny: Vec<HodinaPredpovede>,
 }
 
 /// Rozpozeraný film alebo diel – karta „Pokračovať v pozeraní“.

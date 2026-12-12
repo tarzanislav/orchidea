@@ -80,6 +80,8 @@ pub const POLIA: [&str; 26] = [
     "s3_verzia",
     "s3_serialy",
     "s3_domov_riadky",
+    // H238: stĺpce Moje zoznamy (3 alebo 4)
+    "s3_zoznamy_stlpce",
     "iptv_adresa",
     "iptv_meno",
     "iptv_heslo",
@@ -511,6 +513,8 @@ pub struct VolbyS3 {
     pub serialy: Option<orchidea_tv::s3::VolbaSerialov>,
     /// poradie riadkov Domova S3 (id bloku, zapnutý)
     pub domov_riadky: Option<Vec<(String, bool)>>,
+    /// **H238:** stĺpce Moje zoznamy (3 alebo 4)
+    pub stlpce_zoznamov: Option<orchidea_tv::s3::StlpceZoznamov>,
 }
 
 impl VolbyS3 {
@@ -529,6 +533,11 @@ impl VolbyS3 {
         self.domov_riadky.clone().unwrap_or_default()
     }
 
+    /// **H238:** stĺpce Moje zoznamy (neuložené = 3).
+    pub fn stlpce_zoznamov(&self) -> orchidea_tv::s3::StlpceZoznamov {
+        self.stlpce_zoznamov.unwrap_or_default()
+    }
+
     fn text(&self) -> String {
         let mut t = String::from("# ORCHIDEA – voľby S3 (H215)\n");
         if let Some(v) = self.verzia {
@@ -540,6 +549,9 @@ impl VolbyS3 {
         if let Some(r) = &self.domov_riadky {
             t += &format!("s3_domov_riadky={}\n", text_riadkov_domova(r));
         }
+        if let Some(x) = self.stlpce_zoznamov {
+            t += &format!("s3_zoznamy_stlpce={}\n", x.kod());
+        }
         t
     }
 
@@ -550,6 +562,9 @@ impl VolbyS3 {
                 Some(("s3_verzia", x)) => v.verzia = orchidea_tv::s3::VolbaVerzie::z_kodu(x),
                 Some(("s3_serialy", x)) => v.serialy = orchidea_tv::s3::VolbaSerialov::z_kodu(x),
                 Some(("s3_domov_riadky", x)) => v.domov_riadky = rozober_riadky_domova(x),
+                Some(("s3_zoznamy_stlpce", x)) => {
+                    v.stlpce_zoznamov = orchidea_tv::s3::StlpceZoznamov::z_kodu(x)
+                }
                 _ => {}
             }
         }
@@ -914,6 +929,17 @@ impl DalsieNastavenia {
                             volby_s3.domov_riadky.is_some(),
                         )
                     },
+                    // H238: stĺpce Moje zoznamy
+                    PoleApi {
+                        maska: Some(volby_s3.stlpce_zoznamov().kod().to_string()),
+                        ..pole(
+                            "s3_zoznamy_stlpce",
+                            t3(j, "Moje seznamy – sloupce", "Moje zoznamy – stĺpce", "My lists – columns"),
+                            t3(j, "3 (výchozí) nebo 4.", "3 (predvolené) alebo 4.", "3 (default) or 4."),
+                            DruhPola::Text,
+                            volby_s3.stlpce_zoznamov.is_some(),
+                        )
+                    },
                 ],
             },
             SekciaApi {
@@ -1209,7 +1235,10 @@ impl DalsieNastavenia {
             p.jazyky = Some(Some(j));
         }
         // H215: voľby S3 – verzia filmu, seriály, riadky Domova S3
-        if ["s3_verzia", "s3_serialy", "s3_domov_riadky"].iter().any(|id| z.hodnota(id).is_some()) {
+        if ["s3_verzia", "s3_serialy", "s3_domov_riadky", "s3_zoznamy_stlpce"]
+            .iter()
+            .any(|id| z.hodnota(id).is_some())
+        {
             let mut v = volby_s3(&m.domov);
             if let Some(t) = z.hodnota("s3_verzia") {
                 match orchidea_tv::s3::VolbaVerzie::z_kodu(t) {
@@ -1227,6 +1256,13 @@ impl DalsieNastavenia {
                 match rozober_riadky_domova(t) {
                     Some(x) => v.domov_riadky = Some(x),
                     None => e.push(chyba("s3_domov_riadky", StavPola::ZlyTvar)),
+                }
+            }
+            // H238: stĺpce Moje zoznamy
+            if let Some(t) = z.hodnota("s3_zoznamy_stlpce") {
+                match orchidea_tv::s3::StlpceZoznamov::z_kodu(t) {
+                    Some(x) => v.stlpce_zoznamov = Some(x),
+                    None => e.push(chyba("s3_zoznamy_stlpce", StavPola::ZlyTvar)),
                 }
             }
             p.volby_s3 = Some(v);
@@ -1897,12 +1933,12 @@ pub(crate) mod skusky {
         use orchidea_tv::nastavenia::{DruhSetrica, NastaveniaSetrica};
         let d = docasny("setric");
         let mut n = dalsie(&d, Arc::new(Mutex::new(Vec::new())));
-        // predvolené: maska Nočná orchidea, nezadané
+        // predvolené: maska Filmy zo servera médií (H238 – do H238 Nočná orchidea), nezadané
         let s = n.sekcie(Jazyk::Sk);
         let sekcia = s.iter().find(|x| x.id == "setric").expect("sekcia šetriča");
         assert_eq!(sekcia.polia.iter().map(|p| p.id).collect::<Vec<_>>(), POLIA_SETRICA);
         assert!(sekcia.polia.iter().all(|p| !p.zadane && p.druh == DruhPola::Text));
-        assert_eq!(sekcia.polia[0].maska.as_deref(), Some("nocna"));
+        assert_eq!(sekcia.polia[0].maska.as_deref(), Some("s3"));
         // jazyk Domova uložený z TV ostane
         let tv = crate::nastavenia_tv::UlozeneNastavenia { jazyk: Some(Jazyk::Cs), ..Default::default() };
         crate::nastavenia_tv::uloz(&n.miesta.domov, &tv).unwrap();
@@ -2167,6 +2203,18 @@ pub(crate) mod skusky {
         r.unwrap();
         assert_eq!((v.verzia, v.serialy), (Some(VolbaVerzie::Uhd), Some(VolbaSerialov::Vypnute)));
         assert_eq!(volby_s3(&m), v);
+        // H238: stĺpce Moje zoznamy – predvolené 3, z API 4, zlý tvar odmietnutý; na karte a späť
+        let polia: Vec<PoleApi> = n.sekcie(Jazyk::Sk).into_iter().flat_map(|s| s.polia).collect();
+        let maska = |id: &str| polia.iter().find(|p| p.id == id).and_then(|p| p.maska.clone());
+        assert_eq!(maska("s3_zoznamy_stlpce").as_deref(), Some("3"));
+        let e = n.uloz(&ziadost(&[("s3_zoznamy_stlpce", "5")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("s3_zoznamy_stlpce", StavPola::ZlyTvar)]);
+        n.uloz(&ziadost(&[("s3_zoznamy_stlpce", "4 stĺpce")], &[])).unwrap();
+        let v4 = volby_s3(&m);
+        assert_eq!(v4.stlpce_zoznamov(), orchidea_tv::s3::StlpceZoznamov::Styri);
+        assert_eq!(v4.serialy, Some(VolbaSerialov::Vypnute), "ostatné voľby ostávajú");
+        assert!(v4.text().contains("s3_zoznamy_stlpce=4\n"));
+        assert_eq!(VolbyS3::z_textu(&v4.text()), v4);
         zabudni_volby_s3();
         let _ = std::fs::remove_dir_all(&d);
     }

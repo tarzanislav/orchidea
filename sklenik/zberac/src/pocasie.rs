@@ -127,6 +127,7 @@ pub fn rozober_riadok(r: &str) -> Option<Predpoved> {
             vlhkost: n(&t, "vlhkost"),
             kod: n(&t, "kod").map(|x| x as u8),
             vietor_kmh: n(&t, "vietor_kmh"),
+            ..Default::default()
         },
         dni: Vec::new(),
     };

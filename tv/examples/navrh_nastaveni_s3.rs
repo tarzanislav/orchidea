@@ -2,7 +2,8 @@
 //! programu obrazovky (ten istý kód, ktorý pobeží na krabičke): Nastavenia S3 s tromi novými riadkami (Verzia filmu,
 //! Seriály, Domov S3 – každý predvolene inteligentný s jedným riadkom popisu) na 02 (95 × 54 cm) pri bežnom
 //! a najväčšom písme, podokno Domov S3 (zapnúť či vypnúť riadky, presun) a OSD dielu s odpočtom ďalšieho dielu;
-//! H222: otázka „Pozeráš ešte?“ po 5 dieloch bez klávesu.
+//! H222: otázka „Pozeráš ešte?“ po 5 dieloch bez klávesu. **H238:** Verzia filmu a Seriály ako rozbaľovacia
+//! ponuka, riadok Moje zoznamy (3 / 4 stĺpce) a „<meno S3> – menu“ (vymyslené meno „Kino“).
 //!
 //! `cargo run -p orchidea-tv --example navrh_nastaveni_s3 [priečinok]` (predvolený `vzhlad/navrh/varianty`).
 
@@ -70,6 +71,21 @@ fn main() {
         let mut n = NastaveniaS3::nove(st, udaje());
         na(&mut n, RiadokNastaveni::VerziaFilmu);
         uloz(&n.kresli(&v, 1.0).p, var, &format!("s3_nastavenia_h215{pripona}.png"));
+        // H238: rozbaľovacia ponuka Verzia filmu a Seriály, Moje zoznamy, meno S3 z dlaždice (vymyslené)
+        orchidea_tv::s3::nastav_meno_s3(Some("Kino"));
+        let mut m = NastaveniaS3::nove(st, udaje());
+        na(&mut m, RiadokNastaveni::VerziaFilmu);
+        m.udalost(UdalostNastaveni::Kluc(Kluc::Ok));
+        uloz(&m.kresli(&v, 1.0).p, var, &format!("s3_nastavenia_h238_verzia{pripona}.png"));
+        m.udalost(UdalostNastaveni::Kluc(Kluc::Spat));
+        na(&mut m, RiadokNastaveni::Serialy);
+        m.udalost(UdalostNastaveni::Kluc(Kluc::Ok));
+        uloz(&m.kresli(&v, 1.0).p, var, &format!("s3_nastavenia_h238_serialy{pripona}.png"));
+        m.udalost(UdalostNastaveni::Kluc(Kluc::Spat));
+        na(&mut m, RiadokNastaveni::MojeZoznamy);
+        m.udalost(UdalostNastaveni::Kluc(Kluc::Ok));
+        uloz(&m.kresli(&v, 1.0).p, var, &format!("s3_nastavenia_h238_zoznamy{pripona}.png"));
+        orchidea_tv::s3::nastav_meno_s3(None);
         na(&mut n, RiadokNastaveni::DomovS3);
         n.udalost(UdalostNastaveni::Kluc(Kluc::Ok));
         n.udalost(UdalostNastaveni::Kluc(Kluc::Dole));

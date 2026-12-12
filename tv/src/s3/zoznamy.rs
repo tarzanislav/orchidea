@@ -4,8 +4,13 @@
 //! Hore nadpis, pod ním vysvetlenie a vpravo tlačidlo **+ Nový zoznam**; pod tým **mriežka kariet** – sklenený
 //! panel s tieňom a svetlým lemom ako na Domove (hĺbka tieňovaním), vľavo dlaždica s ikonou podľa druhu (hviezda –
 //! Obľúbené, záložka – Chcem vidieť, zoznam – ostatné), meno zoznamu, počet titulov a vpravo hore štítok
-//! „prevzatý“ / „zdieľaný“. Zameraná karta je o 5 % väčšia, s akcentovou výplňou a rámikom. Počet stĺpcov podľa
-//! stupnice TV (1–4), pri dlhom zozname posuvník.
+//! „prevzatý“ / „zdieľaný“. Zameraná karta je o 5 % väčšia, s akcentovou výplňou a rámikom. Počet stĺpcov z Nastavení
+//! S3 (H238: 3 alebo 4, do H238 podľa stupnice TV 1–5), pri dlhom zozname posuvník.
+//!
+//! **H238 (vlastník 11. 12.: „veľkosť písma perfektné; ešte jemne zmenši text k počtu titulov … a hlavný nadpis
+//! každého zoznamu daj tučne … vošli by aj 4 stĺpce“):** meno zoznamu **tučne**, počet titulov o stupeň menší ako rok
+//! pod plagátom ([`POCET_TITULOV`]); stĺpce z Nastavení S3 – **3** (predvolené) alebo **4**
+//! ([`ZoznamyS3::nastav_stlpce`]); písmo sa šírke karty prispôsobí samo ([`ZoznamyS3::rezy_karty`]).
 //!
 //! Ovládač: šípky, OK = otvoriť zoznam (titulov – hostiteľ otvorí knižnicu zoznamu), Späť. **Myš** (KLÍČ, H39):
 //! kurzor nad kartou = zameranie, klik = otvoriť, koliesko = posun po radoch, ťahanie posuvníka. Údaje dodá
@@ -19,7 +24,7 @@ use crate::udalosti::{Kluc, Mys};
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_ZAMERANE_ZVACSENIE};
+use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_ZAMERANE_ZVACSENIE, tucny};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const H: f32 = 1080.0;
@@ -31,6 +36,17 @@ const KARTA_ZOZNAMU: f32 = 400.0;
 const DLAZDICA: f32 = 48.0;
 /// **H194:** vnútorný okraj karty zoznamu (bodov × mierka; do H194 20).
 const OKRAJ_KARTY: f32 = 14.0;
+/// **H238:** počet titulov („18 titulov“) – × rez roku karty (jemne menší; 14 → 12 bodov pri referencii).
+pub const POCET_TITULOV: f32 = 0.85;
+/// **H238:** písmo karty sa zmenšuje s užšou kartou (4 stĺpce, veľké písmo) najviac na tento diel – meno ostane
+/// aspoň také veľké ako rok pod plagátom (`TV_ROK_KARTY` / `TV_NAZOV_KARTY` = 14 / 16).
+const NAJMENSIE_PISMO_KARTY: f32 = 0.875;
+
+/// **H238:** najmenšie písmo obrazovky Moje zoznamy v stupnici `st` – počet titulov na najužšej karte (rok karty ×
+/// [`POCET_TITULOV`] × najviac zmenšené písmo karty); skúšky čitateľnosti namiesto roku karty.
+pub fn najmensie_pismo(st: &StupnicaTv) -> f32 {
+    (st.rok_karty().velkost * NAJMENSIE_PISMO_KARTY * POCET_TITULOV).round()
+}
 
 /// Druh zoznamu (ikona na karte).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -159,6 +175,8 @@ pub struct ZoznamyS3 {
     aktivny: bool,
     /// H57: časti poslednej oblasti `prekresli` (prázdne = celá oblasť) – [`ZoznamyS3::casti_prekreslenia`]
     casti: Vec<Obdlznik>,
+    /// **H238:** stĺpce z Nastavení S3 (3 alebo 4)
+    stlpce: super::nastavenia::StlpceZoznamov,
 }
 
 /// Text bez riadiacich znakov (meno zoznamu od servera).
@@ -199,11 +217,31 @@ impl ZoznamyS3 {
             zameranie: ZameranieZoznamov::Novy,
             prvy_rad: 0,
             tahanie: false,
-            roz: Self::rozloz(&st, st.okraj_x()),
+            roz: Self::rozloz(&st, st.okraj_x(), Default::default()),
             lavy: st.okraj_x(),
             aktivny: true,
             casti: Vec::new(),
+            stlpce: Default::default(),
         }
+    }
+
+    /// **H238:** stĺpce mriežky z Nastavení S3 (3 alebo 4) – rozloženie sa prepočíta, zameraný zoznam ostane
+    /// viditeľný. Vracia, či sa zmenili (vtedy prekresliť celú obrazovku).
+    pub fn nastav_stlpce(&mut self, s: super::nastavenia::StlpceZoznamov) -> bool {
+        if s == self.stlpce {
+            return false;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.stlpce = s;
+        self.roz = Self::rozloz(&self.stupnica, self.lavy, s);
+        self.prvy_rad = self.prvy_rad.min(self.radov().saturating_sub(1));
+        self.posun();
+        true
+    }
+
+    /// **H238:** počet stĺpcov mriežky (skúšky).
+    pub fn stlpcov(&self) -> usize {
+        self.roz.stlpcov
     }
 
     /// Zameranie je v obsahu. Hostiteľ dá `false`, keď je zamerané ľavé menu – obsah sa potom kreslí bez rámika
@@ -238,11 +276,11 @@ impl ZoznamyS3 {
         }
         self.verzia = crate::domov::nova_verzia();
         self.lavy = x;
-        self.roz = Self::rozloz(&self.stupnica, self.lavy);
+        self.roz = Self::rozloz(&self.stupnica, self.lavy, self.stlpce);
         self.prvy_rad = self.prvy_rad.min(self.radov().saturating_sub(1));
     }
 
-    fn rozloz(st: &StupnicaTv, lavy: f32) -> Rozlozenie {
+    fn rozloz(st: &StupnicaTv, lavy: f32, volba: super::nastavenia::StlpceZoznamov) -> Rozlozenie {
         let r = |b: f32| st.rozmer(b);
         let nadpis_y = st.akcia_y();
         let nadpis_h = st.nadpis.velkost * (HORE - DOLE);
@@ -260,19 +298,33 @@ impl ZoznamyS3 {
         let sirka = crate::s3::kniznica::pravy(st) - lavy - pw - r(16.0);
         // kompaktné karty (zásada vlastníka 6. 12. 16:46): nižšie (dlaždica 72), medzera 18
         let g = r(18.0);
-        let stlpcov = (((sirka + g) / (r(KARTA_ZOZNAMU) + g)).floor() as usize).clamp(1, 5);
+        // H238: stĺpce z Nastavení S3 (do H238 podľa šírky karty 400 bodov × mierka: 1–5)
+        let stlpcov = volba.pocet();
         let karta_w = ((sirka - (stlpcov - 1) as f32 * g) / stlpcov as f32).floor();
         // H194: meno rezom názvu karty a počet rezom roku karty (ako pod plagátom v knižnici – o polovicu menšie
-        // ako text a popis do H194)
+        // ako text a popis do H194); H238: meno tučne, počet menší, oba podľa šírky karty
+        let (rez_mena, rez_poctu) = Self::rezy_pre(st, karta_w);
         let karta_h = (r(DLAZDICA) + 2.0 * r(OKRAJ_KARTY)).max(
-            st.nazov_karty().velkost * (HORE - DOLE)
-                + r(6.0)
-                + rozstup_riadkov(st.rok_karty())
-                + 2.0 * r(OKRAJ_KARTY),
+            rez_mena.velkost * (HORE - DOLE) + r(6.0) + rozstup_riadkov(rez_poctu) + 2.0 * r(OKRAJ_KARTY),
         );
         let mriezka = Obdlznik::novy(lavy, y0, sirka, H - st.akcia_y() - y0);
         let posuvnik = Obdlznik::novy(crate::s3::kniznica::pravy(st) - pw, y0, pw, mriezka.h);
         Rozlozenie { mriezka, stlpcov, karta_w, karta_h, g, tlacidlo, posuvnik }
+    }
+
+    /// **H238:** rezy karty šírky `karta_w`: meno – názov karty **tučne**, počet – rok karty × [`POCET_TITULOV`];
+    /// karta užšia ako [`KARTA_ZOZNAMU`] (4 stĺpce, veľké písmo) ich zmenší v pomere šírok, najviac na
+    /// [`NAJMENSIE_PISMO_KARTY`] (veľkosť na celé body).
+    fn rezy_pre(st: &StupnicaTv, karta_w: f32) -> (Rez, Rez) {
+        let q = (karta_w / st.rozmer(KARTA_ZOZNAMU)).clamp(NAJMENSIE_PISMO_KARTY, 1.0);
+        let v = |r: Rez, k: f32| Rez { meno: r.meno, velkost: (r.velkost * k).round(), hrubka: r.hrubka * k };
+        let rok = st.rok_karty();
+        (tucny(v(st.nazov_karty(), q)), v(rok, q * POCET_TITULOV))
+    }
+
+    /// **H238:** rezy kariet v terajšom rozložení (meno tučne, počet) – skúšky a kreslenie.
+    pub fn rezy_karty(&self) -> (Rez, Rez) {
+        Self::rezy_pre(&self.stupnica, self.roz.karta_w)
     }
 
     pub fn stupnica(&self) -> &StupnicaTv {
@@ -720,8 +772,9 @@ impl ZoznamyS3 {
         let q = if zamerana { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
         let (w, h) = (o.w * q, o.h * q);
         let (x, y) = (o.x - (w - o.w) / 2.0, o.y - (h - o.h) / 2.0);
-        // H194: písmo kariet o polovicu – meno rezom názvu karty, počet a štítok rezom roku karty
-        let (rez_mena, rez_poctu) = (st.nazov_karty(), st.rok_karty());
+        // H194: písmo kariet o polovicu – meno rezom názvu karty, počet a štítok rezom roku karty; H238: meno tučne,
+        // počet jemne menší, podľa šírky karty
+        let (rez_mena, rez_poctu) = self.rezy_karty();
         // sklenený panel s tieňom pod sebou (hĺbka ako na Domove); zameraný vyššie, s akcentom
         let rk = r(16.0);
         k.tien_mimo(

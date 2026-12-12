@@ -1117,6 +1117,20 @@ mod skusky {
         assert_eq!(UlozeneNastavenia::z_textu("setric_po_min=7\n").setric, None, "nič platné = neuložené");
     }
 
+    /// **H238 (vlastník 11. 12.: „Filmy … nechaj ho ako defaultný a defaultne nech sú tam aj hodiny, dátum
+    /// a názov“):** nová karta aj stará bez nastavení šetriča – Filmy s hodinami (pri filme aj dátum a názov); voľba
+    /// uložená na karte (aj Nočná orchidea) ostáva, chýbajúci druh pri iných voľbách šetriča = Filmy.
+    #[test]
+    fn h238_predvoleny_setric_filmy() {
+        let n = UlozeneNastavenia::z_textu("# ORCHIDEA nastavenia TV\njazyk=cs\n");
+        let s = n.setric.unwrap_or_default();
+        assert_eq!((s.druh, s.hodiny), (DruhSetrica::FilmyS3, true));
+        let n = UlozeneNastavenia::z_textu("setric_druh=nocna\nsetric_hodiny=nie\n").setric.unwrap();
+        assert_eq!((n.druh, n.hodiny), (DruhSetrica::NocnaOrchidea, false), "voľba vlastníka ostáva");
+        let n = UlozeneNastavenia::z_textu("setric_po_min=5\n").setric.unwrap();
+        assert_eq!((n.druh, n.po_min, n.hodiny), (DruhSetrica::FilmyS3, 5, true));
+    }
+
     /// **H191 (krok 1 návrhu H185):** riadok „Na obrázku“ na TV (hodiny a prelínanie v jednom riadku) **bez
     /// prevodu**: slot napísaný staršou verziou (dva kľúče `setric_prelinanie`, `setric_hodiny`) sa prečíta ako jedna
     /// zo štyroch volieb a nová verzia píše tie isté dva kľúče (žiadny nový) – staršia verzia po návrate späť, telefón,

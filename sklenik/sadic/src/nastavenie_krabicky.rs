@@ -256,6 +256,15 @@ pub const POLIA: [Pole; 29] = [
             "row ids, comma; ! = off",
         ],
     },
+    // H238: stĺpce Moje zoznamy (3 – predvolené, alebo 4)
+    Pole {
+        id: "s3_zoznamy_stlpce",
+        sekcia: 1,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Moje seznamy – sloupce", "Moje zoznamy – stĺpce", "My lists – columns"],
+        napoveda: ["3 nebo 4", "3 alebo 4", "3 or 4"],
+    },
     Pole {
         id: "iptv_adresa",
         sekcia: 2,

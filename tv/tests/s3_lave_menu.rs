@@ -124,11 +124,13 @@ fn obsah_vpravo_od_menu_a_citatelny() {
                             "{meno}: „{}“ mimo",
                             t.co
                         );
-                        assert!(
-                            t.velkost + 1e-3 >= st.rok_karty().velkost,
-                            "{meno}: „{}“ menší ako rok karty",
-                            t.co
-                        );
+                        // H238: Moje zoznamy – počet titulov jemne menší ako rok karty (vlastník 11. 12.)
+                        let najmensi = if meno_obr == "zoznamy" {
+                            orchidea_tv::s3::zoznamy::najmensie_pismo(&st)
+                        } else {
+                            st.rok_karty().velkost
+                        };
+                        assert!(t.velkost + 1e-3 >= najmensi, "{meno}: „{}“ menší ako rok karty", t.co);
                     }
                     for (i, a) in texty.iter().enumerate() {
                         for b in &texty[i + 1..] {

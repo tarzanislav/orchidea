@@ -189,6 +189,10 @@ pub trait ZdrojAlbumu: Send {
     fn popis(&self, _cesta: &Path) -> Vec<String> {
         Vec::new()
     }
+    /// **H238:** názov filmu (šetrič Filmy – hodiny vpravo hore, názov vľavo dole podľa jazyka); predvolene nič.
+    fn film(&self, _cesta: &Path) -> Option<orchidea_tv::album::NazovFilmu> {
+        None
+    }
     /// **H216 (vlastník 11. 12.: „orezať a prispôsobiť TV, nech zaberajú celú plochu“):** obrázok na celú obrazovku –
     /// stred sa oreže na pomer strán obrazovky (filmy zo servera médií); predvolene nie – rodinný album celý.
     fn vyplnit(&self) -> bool {
@@ -507,7 +511,7 @@ fn dekoduj_fotku(
         zmensi_na_obrazovku(&p, sw, sh)
     };
     // H191: popis dá zdroj ([`ZdrojAlbumu::popis`]) – súbor sám nie (album: súkromné fotky bez popisu)
-    Some((FotkaAlbumu { obraz: p, datum, popis: Vec::new() }, dekodovanie, t.elapsed()))
+    Some((FotkaAlbumu { obraz: p, datum, popis: Vec::new(), film: None }, dekodovanie, t.elapsed()))
 }
 
 /// **H216 (vlastník 9. 12., bod 41c – zmena po 2 h … týždni):** obrázok obdobia – index z čísla obdobia a odtlačku
@@ -636,6 +640,7 @@ impl Vlakno {
                     self.stat.zdroj = zdroj;
                     // H191: popis od zdroja (album nič)
                     f.popis = self.zdroj.popis(&self.zoznam.fotky[i]);
+                    f.film = self.zdroj.film(&self.zoznam.fotky[i]);
                     return Some((f, Casy { citanie, dekodovanie, zmensenie }));
                 }
                 Err(Preskok::Chybna) => self.stat.chybnych += 1,

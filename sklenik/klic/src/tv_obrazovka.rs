@@ -728,6 +728,8 @@ fn nastav_dlazdicu_s3(d: &mut Domov) -> Akcia {
     let k = KARTA_S3.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     let (meno, ikona) =
         crate::domov_zberaca::zluc(z.as_ref().map(|z| &z.s3), k.meno.as_deref(), k.ikona.as_deref());
+    // H238: Nastavenia S3 – riadok „<meno S3> – menu“ s menom z dlaždice (len na obrazovku)
+    orchidea_tv::s3::nastav_meno_s3(meno.as_deref());
     d.nastav_dlazdicu(Aplikacia::MedialnyServer, meno.as_deref(), ikona.as_deref())
 }
 
@@ -6121,10 +6123,12 @@ impl AlbumDomova {
                 self.setric.potrebny_snimok().map(|ms| teraz + Duration::from_millis(u64::from(ms)));
         }
         // H164: hodiny až s časom zo siete (pred SNTP 1. 1. 1970 – bez hodín, dátum fotky z Exif ostáva)
-        if let Some((_, cas)) = cas_setrica(teraz_unix_ms(), zostavene_s())
+        if let Some((datum, cas)) = cas_setrica(teraz_unix_ms(), zostavene_s())
             && self.minuta != Some(cas)
         {
             self.minuta = Some(cas);
+            // H238: dnešný dátum pod hodinami šetriča Filmy – s hodinami (jedno kreslenie za minútu)
+            kresli |= self.setric.udalost(UdalostAlbumu::Den(datum));
             kresli |= self.setric.udalost(UdalostAlbumu::Cas { hodina: cas.hodina, minuta: cas.minuta });
         }
         if kresli {
@@ -10675,6 +10679,11 @@ mod skusky {
                     min_c: -5,
                 })
                 .collect(),
+            // H238: bohatšie počasie (pocitová, vietor, zrážky, hodiny)
+            pocitova_c: Some(-7),
+            vietor_kmh: Some(20),
+            zrazky_mm: Some(0.0),
+            hodiny: Vec::new(),
         });
         for mierka in mierky_h62() {
             for vp in VelkostPisma::VSETKY {
@@ -11324,7 +11333,8 @@ mod skusky {
     /// nikdy); bez šetriča (`zhasni=0`, nič uložené) ako doteraz.
     #[test]
     fn h94_setric_po_case_a_zhasni() {
-        assert_eq!(NastaveniaSetrica::default().druh, DruhSetrica::NocnaOrchidea);
+        // H238: predvolený druh Filmy (bez pozadí Nočná orchidea) – časy „Zapnúť po“ od druhu nezávisia
+        assert_eq!(NastaveniaSetrica::default().druh, DruhSetrica::FilmyS3);
         let pripady: [Pripad; 9] = [
             // nič uložené, nič v SKLENIK.TXT: predvolené – Nočná orchidea po 10 min, vypnutý po 40 min (predtým
             // čierny po 3 a vypnutý po 10 min)
@@ -11701,8 +11711,10 @@ mod skusky {
             "kláves"
         );
         assert!(!pokoj_pre_originaly(&filmy, dve, false, None, 55.0), "teplota neznáma");
-        let nocna = NastaveniaSetrica::default();
+        let nocna = NastaveniaSetrica { druh: DruhSetrica::NocnaOrchidea, ..NastaveniaSetrica::default() };
         assert!(!pokoj_pre_originaly(&nocna, dve, false, Some(50.0), 55.0), "Filmy nie sú zvolené");
+        // H238: predvolený šetrič sú Filmy – originály pozadí sa sťahujú aj bez nastavenia
+        assert!(pokoj_pre_originaly(&NastaveniaSetrica::default(), dve, false, Some(50.0), 55.0));
         let striedat = NastaveniaSetrica { druh: DruhSetrica::Striedat, ..NastaveniaSetrica::default() };
         assert!(pokoj_pre_originaly(&striedat, dve, false, Some(50.0), 55.0), "striedanie so sadou všetkých");
         let sada = SadaSetricov::z_druhov(&[DruhSetrica::NocnaOrchidea, DruhSetrica::Album]);

@@ -194,9 +194,7 @@ fn film_tvorcovia_herci_verzie_a_stopy() {
     assert!(!z.iter().any(|z| z.id == "m2#herec#3"), "herec bez fotky");
     assert!(d.potrebne_obrazky().is_empty(), "každý obrázok raz");
     obsluz(&mut d);
-    // dole: druhý riadok tlačidiel, tvorcovia, herci, verzie
-    kluc(&mut d, Kluc::Dole);
-    assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, 2)));
+    // dole: tvorcovia (H238: tlačidlá v jednom riadku, tvorcovia v stĺpci pod nimi), herci, verzie
     kluc(&mut d, Kluc::Dole);
     assert_eq!(d.zameranie(), Some((ZonaDetailu::Tvorcovia, 0)));
     kluc(&mut d, Kluc::Vpravo);
@@ -240,7 +238,7 @@ fn film_tvorcovia_herci_verzie_a_stopy() {
     assert_eq!(kluc(&mut d, Kluc::Dole), AkciaS3::Nic, "posledná verzia");
     // Prehrať hore použije zvolené stopy preferovanej verzie
     kluc(&mut d, Kluc::Spat);
-    assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, 2)));
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, 0)));
     na_tlacidlo(&mut d, 0);
     assert!(matches!(kluc(&mut d, Kluc::Ok), AkciaS3::PrehrajVolbu { zvuk: Some(2), .. }));
 }
@@ -481,7 +479,9 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                             "{meno}: „{}“ mimo bezpečnej plochy",
                             m.co
                         );
-                        assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
+                        // H238: polovičné písmo detailu – najmenší rez je popis stupnice detailu
+                        let popis = d.stupnica().popis.velkost;
+                        assert!(m.velkost + 1e-3 >= popis, "{meno}: „{}“ menší ako popis", m.co);
                     }
                     for (i, a) in texty.iter().enumerate() {
                         for b in &texty[i + 1..] {
@@ -849,8 +849,10 @@ fn h207_okno_zoznamov_mys_posun_a_obraz() {
                         assert!(m.najmensi + 1e-6 >= min, "{meno}: „{}“ kontrast {:.2}", m.co, m.najmensi);
                     }
                 }
+                // H238: písmo detailu (aj okna) je polovičné – najmenší rez je popis stupnice detailu
                 for m in &texty {
-                    assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
+                    let popis = d.stupnica().popis.velkost;
+                    assert!(m.velkost + 1e-3 >= popis, "{meno}: „{}“ menší ako popis", m.co);
                 }
                 for (i, a) in texty.iter().enumerate() {
                     for b in &texty[i + 1..] {
@@ -1027,4 +1029,70 @@ fn a247_diel_bez_obrazka_ukaze_obrazok_serialu() {
     let akcia =
         d.udalost(UdalostDetailuS3::Obrazok("s1#diel-bez-obrazka".into(), ukazka::obrazok_s3(1, 320, 180)));
     assert!(matches!(akcia, AkciaS3::Prekresli(_)), "{akcia:?}");
+}
+
+/// **H238 (vlastník 11. 12.: „vo vnútri filmu musí byť vidieť na jednej obrazovke všetko, aby som nemusel rolovať
+/// dole“):** detail filmu aj seriálu na 1080p **bez posúvania** pri bežnom písme – na referenčnom 50″ aj na 43″ (02)
+/// vrátane radu verzií; každý prvok dosiahnuteľný ovládačom bez posunu stránky. Písmo detailu je polovičné, plagát
+/// vľavo ostáva veľký, fotky hercov majú veľkosť plagátu Domova S3.
+#[test]
+fn h238_detail_na_jednu_obrazovku() {
+    let dno = 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y;
+    for (meno, st) in [("50″", StupnicaTv::REFERENCNA), ("43″ (02)", stupnica(VelkostPisma::Bezne))] {
+        for (druh, d0) in [("film", film(st)), ("seriál", serial(st))] {
+            println!(
+                "H238|{meno}|{druh}|spodok {:.0}|text {}|popis {}|titul {}",
+                d0.spodok_stranky(),
+                d0.stupnica().text.velkost,
+                d0.stupnica().popis.velkost,
+                d0.stupnica().titul.velkost
+            );
+            assert!(
+                d0.spodok_stranky() <= dno + 0.5,
+                "{meno} {druh}: spodok {} > {dno}",
+                d0.spodok_stranky()
+            );
+            assert_eq!(d0.posun_stranky(), 0.0);
+            // polovičné písmo (na celé 2 body)
+            assert!(d0.stupnica().text.velkost <= (st.text.velkost / 2.0 / 2.0).round() * 2.0 + 1e-3);
+            assert!(d0.stupnica().titul.velkost <= (st.titul.velkost / 2.0 / 2.0).round() * 2.0 + 1e-3);
+            let mut videne = BTreeSet::new();
+            let mut front = vec![d0];
+            while let Some(d) = front.pop() {
+                let Some(z) = d.zameranie() else { continue };
+                if !videne.insert(format!("{z:?} {}", d.vybrana_sezona().unwrap_or_default())) {
+                    continue;
+                }
+                assert_eq!(d.posun_stranky(), 0.0, "{meno} {druh} {z:?}: stránka sa posunula");
+                let o = d.zamerany_prvok().unwrap();
+                assert!(v_bezpecnej_ploche(o.x, o.y, o.w, o.h), "{meno} {druh} {z:?}: {o:?}");
+                for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+                    let mut d2 = d.clone();
+                    kluc(&mut d2, k);
+                    front.push(d2);
+                }
+            }
+            if druh == "film" {
+                assert!(videne.iter().any(|z| z.contains("Verzie")), "{meno}: rad verzií");
+            }
+        }
+    }
+}
+
+/// **H238:** pri najväčšom písme sa vynechá najmenej dôležité – opis sa skráti (aj celý), stránka sa posunie len
+/// vtedy, keď sa nezmestí ani bez opisu; tlačidlá sú vždy na prvej obrazovke.
+#[test]
+fn h238_najvacsie_pismo_skrati_opis() {
+    let st = stupnica(VelkostPisma::Najvacsie);
+    for d in [film(st), serial(st)] {
+        println!(
+            "H238|najväčšie|spodok {:.0}|{:?}|{:?}",
+            d.spodok_stranky(),
+            d.zameranie(),
+            d.zamerany_prvok()
+        );
+        assert_eq!(d.posun_stranky(), 0.0);
+        let o = d.zamerany_prvok().unwrap();
+        assert!(v_bezpecnej_ploche(o.x, o.y, o.w, o.h));
+    }
 }
