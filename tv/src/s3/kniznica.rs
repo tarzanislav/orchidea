@@ -356,11 +356,12 @@ pub enum UdalostKniznice {
     KrajinyPozerane(Vec<String>),
 }
 
-/// **H207 (vlastník 10. 12. 18:40):** krajiny vždy hore v zozname Krajina pôvodu (za najčastejšie pozeranými): Česko,
-/// Slovensko, Francúzsko, Španielsko, Taliansko, Nemecko, Spojené kráľovstvo, USA, severské (Švédsko, Dánsko,
-/// Nórsko, Fínsko, Island) a východné (Kórea, Japonsko, Čína, India); potom všetky ostatné podľa abecedy.
+/// **H207 (vlastník 10. 12. 18:40):** krajiny vždy hore v zozname Krajina pôvodu (za najčastejšie pozeranými);
+/// potom všetky ostatné podľa abecedy. **H237 (vlastník 12. 12., výklad A):** „… Slovensko, Južná Kórea, Spojené
+/// štáty, Čína …“ – Česko, Slovensko, Južná Kórea, Spojené štáty, Čína, potom Francúzsko, Španielsko, Taliansko,
+/// Nemecko, Spojené kráľovstvo, severské (Švédsko, Dánsko, Nórsko, Fínsko, Island), Japonsko a India.
 pub const PEVNE_KRAJINY: [&str; 17] =
-    ["CZ", "SK", "FR", "ES", "IT", "DE", "GB", "US", "SE", "DK", "NO", "FI", "IS", "KR", "JP", "CN", "IN"];
+    ["CZ", "SK", "KR", "US", "CN", "FR", "ES", "IT", "DE", "GB", "SE", "DK", "NO", "FI", "IS", "JP", "IN"];
 /// **H207:** najviac najčastejšie pozeraných krajín úplne hore.
 pub const NAJVIAC_POZERANYCH_KRAJIN: usize = 5;
 

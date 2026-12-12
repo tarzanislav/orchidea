@@ -13,6 +13,9 @@
 //! - **H224:** súhrny zo zoznamu knižnice S3 čísla TMDB ani IMDb nemajú – vlákno S3 ich doplní z pamäte označení
 //!   párovania (H214, detaily celej knižnice v pokoji) podľa id položky ([`Stav::pridaj_oznacenia`]); filter Krajina
 //!   berie kódy z pamäte krajín podľa toho ([`Stav::krajiny_titulu`]), nie len zo súhrnu.
+//! - **H237 – žiadosti po dávkach** (denník 02 X96 Max Plus 12. 12.: žiadosti po 1 titule – dopĺňanie označení dáva
+//!   tituly po jednom): žiadosť ide, keď čaká aspoň [`DAVKA`] titulov, alebo keď rad [`TICHO_RADU`] nepribudol
+//!   (prehliadanie knižnice, koniec dopĺňania) – zberač tak nedostáva desiatky žiadostí po jednom titule.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -36,6 +39,13 @@ pub const ZNOVA_NEZISTENE: Duration = Duration::from_secs(10 * 60);
 pub const CAKAT_NA_ODPOVED: Duration = Duration::from_secs(10 * 60);
 /// Budenie vlákna, kým čaká na odpoveď.
 pub const BUDIT_PRI_CAKANI: Duration = Duration::from_secs(15);
+
+/// **H237:** žiadosť zberaču hneď, keď čaká aspoň toľko titulov (inak po [`TICHO_RADU`]).
+pub const DAVKA: usize = 200;
+/// **H237:** rad bez nového titulu aspoň takto dlho → žiadosť aj s menej ako [`DAVKA`] titulmi.
+pub const TICHO_RADU: Duration = Duration::from_secs(10);
+/// Budenie vlákna, keď je žiadosť hotová na odoslanie.
+const BUDIT_HNED: Duration = Duration::from_millis(500);
 
 /// **H224:** najviac titulov v rade na opýtanie (žiadosti po [`kk::NAJVIAC_V_ZIADOSTI`]).
 pub const NAJVIAC_CHYBAJUCICH: usize = kk::NAJVIAC_V_ZIADOSTI * 20;
@@ -72,6 +82,8 @@ pub struct Stav {
     pub cakam_od: Option<Instant>,
     /// **H224:** označenia položiek S3 z párovania (id → druh, ak je známy, a čísla TMDB a IMDb)
     pub oznacenia: HashMap<String, (Option<Druh>, lyra_s3::Oznacenia)>,
+    /// **H237:** kedy do radu naposledy pribudol titul (dávky – [`TICHO_RADU`])
+    pub pribudlo: Option<Instant>,
 }
 
 impl std::fmt::Debug for Stav {
@@ -106,8 +118,8 @@ impl Stav {
     fn na_opytanie(&mut self, t: Titul, teraz: Instant) {
         let nedavno =
             self.opytane.get(&t).is_some_and(|&o| teraz.saturating_duration_since(o) < ZNOVA_NEZISTENE);
-        if !nedavno && self.chybajuce.len() < NAJVIAC_CHYBAJUCICH {
-            self.chybajuce.insert(t);
+        if !nedavno && self.chybajuce.len() < NAJVIAC_CHYBAJUCICH && self.chybajuce.insert(t) {
+            self.pribudlo = Some(teraz);
         }
     }
 
@@ -189,15 +201,25 @@ impl Stav {
         self.chybajuce.retain(|t| pamat.vysledok(t, dnes).is_none());
     }
 
+    /// **H237:** o koľko je dávka hotová – hneď pri [`DAVKA`] tituloch, inak po [`TICHO_RADU`] od posledného
+    /// pribudnutia (`ZERO` = hneď).
+    fn do_davky(&self, teraz: Instant) -> Duration {
+        if self.chybajuce.len() >= DAVKA {
+            return Duration::ZERO;
+        }
+        self.pribudlo.map_or(Duration::ZERO, |t| (t + TICHO_RADU).saturating_duration_since(teraz))
+    }
+
     /// **Žiadosť pre zberač:** najviac [`kk::NAJVIAC_V_ZIADOSTI`] chýbajúcich titulov (označia sa ako opýtané);
-    /// nič na opýtanie alebo žiadosť už čaká → `None`.
+    /// nič na opýtanie, žiadosť už čaká alebo **H237** dávka ešte nie je hotová ([`DAVKA`], [`TICHO_RADU`]) → `None`.
     pub fn ziadost(&mut self, teraz: Instant) -> Option<Vec<u8>> {
-        if self.cakam_od.is_some() || self.chybajuce.is_empty() {
+        if self.cakam_od.is_some() || self.chybajuce.is_empty() || !self.do_davky(teraz).is_zero() {
             return None;
         }
-        let v: Vec<Titul> =
-            std::mem::take(&mut self.chybajuce).into_iter().take(kk::NAJVIAC_V_ZIADOSTI).collect();
+        // H237: najviac jedna žiadosť titulov; ostatné ostávajú v rade na ďalšiu (predtým sa zahodili)
+        let v: Vec<Titul> = self.chybajuce.iter().take(kk::NAJVIAC_V_ZIADOSTI).cloned().collect();
         for t in &v {
+            self.chybajuce.remove(t);
             self.opytane.insert(t.clone(), teraz);
         }
         // opýtané staršie ako dvojnásobok čakania preč (pamäť nerastie)
@@ -244,12 +266,12 @@ impl Stav {
     }
 
     /// O koľko zobudiť vlákno S3 (`None` = nebudiť): odpoveď sa čaká → každých [`BUDIT_PRI_CAKANI`] (najviac
-    /// [`CAKAT_NA_ODPOVED`]); tituly na opýtanie a nehrá film → hneď.
+    /// [`CAKAT_NA_ODPOVED`]); tituly na opýtanie a nehrá film → keď je dávka hotová (H237), najskôr o 500 ms.
     pub fn budenie(&self, teraz: Instant, hra_film: bool) -> Option<Duration> {
         match self.cakam_od {
             Some(o) if teraz.saturating_duration_since(o) < CAKAT_NA_ODPOVED => Some(BUDIT_PRI_CAKANI),
             Some(_) => None,
-            None if !self.chybajuce.is_empty() && !hra_film => Some(Duration::from_millis(500)),
+            None if !self.chybajuce.is_empty() && !hra_film => Some(self.do_davky(teraz).max(BUDIT_HNED)),
             None => None,
         }
     }
@@ -346,6 +368,10 @@ mod skusky {
         assert!(b.krajiny.is_empty() && bez.krajiny.is_empty());
         assert_eq!(s.chybajuce.len(), 2, "bez čísel a diely sa nepýtajú");
         assert_eq!(s.budenie(t0, true), None, "počas filmu nič");
+        // H237: dávka – 2 tituly počkajú na ticho radu
+        assert_eq!(s.budenie(t0, false), Some(TICHO_RADU));
+        assert_eq!(s.ziadost(t0), None);
+        let t0 = t0 + TICHO_RADU;
         assert_eq!(s.budenie(t0, false), Some(Duration::from_millis(500)));
         let z = s.ziadost(t0).unwrap();
         assert_eq!(z, b"film|tt0167331|-\nserial|tt0944947|1399\n");
@@ -407,7 +433,7 @@ mod skusky {
         s.pridaj_oznacenia("x", Some(Druh::Film), oz(None, None), d, t0);
         assert_eq!(s.chybajuce.len(), 2, "bez čísel nič");
         assert!(s.doplna(t0));
-        let z = s.ziadost(t0).unwrap();
+        let z = s.ziadost(t0 + TICHO_RADU).unwrap();
         assert_eq!(z, b"film|tt0167331|-\nserial|-|1399\n");
         // rad plný → ďalšie po odpovedi z pamäte označení
         s.pridaj_oznacenia("e", Some(Druh::Film), oz(Some(5), None), d, t0);
@@ -417,6 +443,41 @@ mod skusky {
         assert_eq!(s.krajiny_titulu(&b, d), ["US", "GB"]);
         assert_eq!(s.chybajuce.len(), 1, "e z pamäte označení");
         assert!(!format!("{s:?}").contains("1399"));
+    }
+
+    /// **H237** (denník 02 12. 12.: žiadosti krajín po 1 titule): tituly z dopĺňania po jednom – žiadosť až pri
+    /// [`DAVKA`] tituloch (hneď), menej po [`TICHO_RADU`] bez nového titulu (každý nový ho posunie); najviac
+    /// [`kk::NAJVIAC_V_ZIADOSTI`] v žiadosti, zvyšok ostáva na ďalšiu.
+    #[test]
+    fn h237_ziadosti_po_davkach() {
+        let d = kk::den_z_datumu("2026-12-12").unwrap();
+        let t0 = Instant::now();
+        let mut s = Stav::default();
+        s.nacitaj(None);
+        let oz = |n: u64| lyra_s3::Oznacenia { tmdb: Some(n), imdb: None };
+        // dopĺňanie: titul za sekundu – nikdy ticho 10 s, žiadosť až pri 200
+        for i in 0..DAVKA as u64 - 1 {
+            let t = t0 + Duration::from_secs(i);
+            s.pridaj_oznacenia(&format!("m{i}"), Some(Druh::Film), oz(i + 1), d, t);
+            assert_eq!(s.ziadost(t), None, "{i}: dávka ešte nie je");
+            assert_eq!(s.budenie(t, false), Some(TICHO_RADU), "{i}");
+        }
+        let t = t0 + Duration::from_secs(DAVKA as u64);
+        s.pridaj_oznacenia("m-posledny", Some(Druh::Film), oz(9_999), d, t);
+        assert_eq!(s.budenie(t, false), Some(Duration::from_millis(500)));
+        let z = s.ziadost(t).unwrap();
+        assert_eq!(z.iter().filter(|&&b| b == b'\n').count(), DAVKA);
+        // nad najviac v žiadosti: zvyšok ostáva v rade (po odpovedi ďalšia žiadosť)
+        let mut s = Stav::default();
+        s.nacitaj(None);
+        for i in 0..kk::NAJVIAC_V_ZIADOSTI as u64 + 50 {
+            s.pridaj_oznacenia(&format!("x{i}"), Some(Druh::Film), oz(i + 1), d, t0);
+        }
+        let z = s.ziadost(t0).unwrap();
+        assert_eq!(z.iter().filter(|&&b| b == b'\n').count(), kk::NAJVIAC_V_ZIADOSTI);
+        assert_eq!(s.chybajuce.len(), 50);
+        s.prijmi(b"", d, t0 + Duration::from_secs(20));
+        assert!(s.ziadost(t0 + Duration::from_secs(20)).is_some(), "zvyšok po odpovedi (ticho už bolo)");
     }
 
     #[test]

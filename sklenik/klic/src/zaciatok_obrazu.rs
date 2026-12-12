@@ -142,6 +142,9 @@ pub struct CistyZaciatok {
     posun: bool,
     prva: Option<Instant>,
     vzorky: Vec<Vzorka>,
+    /// **H236:** film S3 – pod skrytou snímkou je čierna hlavná rovina prehrávača (`Kms::nastav_pre_video`); sivá
+    /// snímka sa skryje aj bez držanej snímky predošlej stanice (vlastník 12. 12.: radšej čierna ako sivá)
+    cierna_pod: bool,
 }
 
 impl CistyZaciatok {
@@ -161,7 +164,23 @@ impl CistyZaciatok {
             posun: false,
             prva: None,
             vzorky: Vec::new(),
+            cierna_pod: false,
         }
+    }
+
+    /// **H236 – čistý začiatok filmu S3** (skúška 12. 12. na 02 X96 Max Plus: „sivá obrazovka 1,5–2 s na začiatku“,
+    /// `FILM_START … obraz_ms=2076 sive=0` – brána bola len pre IPTV; 9. 12. S3 aj `85/114/114/0` [F]): sivé
+    /// a nedokončené snímky dekodéra sa nezobrazia, kým je na hlavnej rovine čierna prehrávača – rovnaké lehoty ako
+    /// stanica ([`NAJDLHSIE_SIVE`] od začiatku filmu, [`NAJDLHSIE_NEDOKONCENE`] od prvej snímky). Držaná snímka
+    /// predošlého prehrávača (zmena stopy – `PONECHAJ_OBRAZ`) ostáva ako pri stanici.
+    pub fn film(start: Instant) -> CistyZaciatok {
+        CistyZaciatok { cierna_pod: true, ..CistyZaciatok::novy(true, start) }
+    }
+
+    /// **H176 d5, H236:** na obrazovke nie je nenahradená snímka predošlej stanice – otvoriť bránu bez čítania
+    /// (stanica: skrytá snímka by dala čiernu namiesto sivej)? Film S3 nie – čierna je lepšia ako sivá.
+    pub fn bez_drzania_otvori(&self) -> bool {
+        !self.cierna_pod
     }
 
     /// **H195 – čistý obraz po posune:** kým je na rovine kópia poslednej snímky (posun počas hrania), každá snímka
@@ -664,6 +683,37 @@ mod skusky {
         // S3 / súbor – vypnutý
         let mut c = CistyZaciatok::novy(false, t0);
         assert!(!c.treba() && c.riadok(prva, true).is_none());
+    }
+
+    /// **H236 – čistý začiatok filmu S3** (skúška 12. 12. na 02 X96 Max Plus: „sivá obrazovka 1,5–2 s na začiatku
+    /// filmu“, `FILM_START … obraz_ms=2076 sive=0`): bez držanej snímky sa sivé snímky dekodéra **skryjú** (pod nimi je
+    /// čierna hlavná rovina prehrávača) – stanica ich bez držanej snímky ukáže (H176 d5); prvá čistá snímka bránu
+    /// otvorí, lehoty ako pri stanici (sivá najviac 5 s od začiatku filmu).
+    #[test]
+    fn h236_cisty_zaciatok_filmu_s3() {
+        let siva = Ok(Vzorka { y5: 85, y50: 114, y95: 114, sytost: 0, hore: 114 });
+        let dobra = Ok(Vzorka { y5: 16, y50: 61, y95: 180, sytost: 22, hore: 30 });
+        let us = Duration::from_micros(800);
+        let t0 = Instant::now();
+        let prva = t0 + Duration::from_millis(2076);
+        // stanica bez držanej snímky – bránu otvorí bez čítania (ako doteraz); film S3 nie
+        assert!(CistyZaciatok::novy(true, t0).bez_drzania_otvori());
+        let mut c = CistyZaciatok::film(t0);
+        assert!(c.treba() && !c.bez_drzania_otvori());
+        // sivé ~1,5 s (37 snímok po 40 ms) – skryté, potom prvá čistá
+        for i in 0..37u64 {
+            assert!(!c.posud(prva + Duration::from_millis(40 * i), &siva, us), "snímka {i}");
+        }
+        assert!(c.posud(prva + Duration::from_millis(1480), &dobra, us));
+        assert_eq!(c.skrytych(), 37);
+        assert!(
+            c.riadok(prva, false)
+                .is_some_and(|r| r.starts_with("FILM_CISTY_ZACIATOK skrytych=37 ms=3556 dovod=cista"))
+        );
+        // sivá dlhšie – ukáže sa najneskôr 5 s od začiatku filmu
+        let mut c = CistyZaciatok::film(t0);
+        assert!(!c.posud(prva, &siva, us));
+        assert!(c.posud(t0 + NAJDLHSIE_SIVE, &siva, us));
     }
 
     /// **H195:** po posune – sivá aj s trochou farby (časť snímky dekódovaná, `sytost` ≤ 2) sa skryje, lehota

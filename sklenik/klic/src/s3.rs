@@ -2158,6 +2158,20 @@ fn je_teplo_krabicky() -> bool {
     !chladne_na_predohrev((t.citaj)(), t.ciel)
 }
 
+/// **H237:** dopĺňanie označení knižnice (párovanie H214/H224 – len malý JSON zo siete, žiadne dekódovanie) smie?
+/// Teplota neznáma alebo pod **stropom** strážcu (cieľ + [`crate::setric_album::STROP_NAD_CIELOM`] – TV krabička
+/// 65 °C) ako sťahovanie pozadí H225. Pod cieľom (55 °C) X96 v Domove nie je nikdy (denník 02 12. 12.: Domov
+/// 56–63 °C, „párovanie s knižnicou čaká, krabička je teplá“ celé dopoludnie).
+pub fn chladne_na_parovanie(teplota: Option<f64>, ciel: f64) -> bool {
+    teplota.is_none_or(|t| t < ciel + crate::setric_album::STROP_NAD_CIELOM)
+}
+
+/// **H237:** krabička nad stropom strážcu – párovanie a označenia knižnice počkajú ([`chladne_na_parovanie`]).
+fn nad_stropom_krabicky() -> bool {
+    let t = crate::plagaty::Teplo::krabicky();
+    !chladne_na_parovanie((t.citaj)(), t.ciel)
+}
+
 /// H71: meranie jednej požiadavky S3 – druh cesty, stav a časy; nikdy adresa ani identifikátor.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct MeranieZiadosti {
@@ -5079,9 +5093,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     }
 
     /// **H214:** smie teraz krok párovania? Zapnuté, čas zo siete, zoznamy v období s titulmi, dnes ešte nebolo (alebo
-    /// beží), nehrá film, krabička nie je teplá, uplynulo tempo či odklad, a pokoj od posledného príkazu relácie aj
-    /// klávesu – strany knižnice [`crate::s3_parovanie::POKOJ_KNIZNICE`], detaily [`crate::s3_verejne::POKOJ`] (a nie
-    /// je otvorený detail). `Err(None)` = nebudiť, `Err(Some(d))` = znova o `d` (`teplo` = čaká pre teplo).
+    /// beží), nehrá film, krabička je pod stropom strážcu (H237), uplynulo tempo či odklad, a pokoj od posledného
+    /// príkazu relácie aj klávesu – strany knižnice [`crate::s3_parovanie::POKOJ_KNIZNICE`], detaily
+    /// [`crate::s3_verejne::POKOJ`] (a nie je otvorený detail). `Err(None)` = nebudiť, `Err(Some(d))` = znova o `d` (`teplo` = čaká pre teplo).
     #[allow(clippy::type_complexity)]
     fn podmienky_parovania(
         &self,
@@ -5111,7 +5125,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if self.film.is_some() || (self.hra_film)() {
             return Err((Some(sv::ZNOVA_O), false));
         }
-        if (self.teplo)() {
+        // H237: strop strážcu (65 °C), nie cieľ – len JSON zo siete
+        if (self.teplo_parovania)() {
             return Err((Some(sv::ZNOVA_O), true));
         }
         let teraz = Instant::now();
@@ -5161,7 +5176,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 if teplo && !self.parovanie_v_teple {
                     self.parovanie_v_teple = true;
                     (self.posli)(SpravaS3::Zaznam(
-                        "S3: verejné zoznamy – párovanie s knižnicou čaká, krabička je teplá".into(),
+                        "S3: verejné zoznamy – párovanie s knižnicou čaká, krabička je nad stropom strážcu"
+                            .into(),
                     ));
                 }
                 return false;
@@ -6041,6 +6057,9 @@ struct VlaknoS3<M> {
     generacia_adresy: u64,
     /// H71: krabička je teplá (predohrev nejde na server; H154 – ani detail vopred; H181 – ani zber na pozadí)
     teplo: fn() -> bool,
+    /// **H237:** krabička nad stropom strážcu – párovanie a označenia knižnice (len JSON zo siete) čakajú
+    /// ([`nad_stropom_krabicky`])
+    teplo_parovania: fn() -> bool,
     /// **H181 D1:** hrá film – akýkoľvek (S3, IPTV, LÝRA): Domov nemá obrazovku ([`crate::tv_obrazovka::hra_film`])
     hra_film: fn() -> bool,
     /// **H181 D1:** pokoj od posledného klávesu ovládača ([`crate::plagaty::pokoj`]; `None` = nevedno)
@@ -6205,6 +6224,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             profil_overeny: None,
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
+            teplo_parovania: if cfg!(test) { || false } else { nad_stropom_krabicky },
             hra_film: if cfg!(test) { || false } else { crate::tv_obrazovka::hra_film },
             pokoj_klaves: if cfg!(test) { || None } else { crate::plagaty::pokoj },
             detail_otvoreny: if cfg!(test) { || false } else { detail_na_obrazovke },
@@ -20335,7 +20355,13 @@ mod skusky {
         assert_eq!(navrhy(&mut v, "FR"), ["t2"]);
         // H220: zásobník „DE“ spred odpovede (t4 ešte bez krajiny) – po odpovedi sa už nepoužije (platí 30 min)
         assert!(navrhy(&mut v, "DE").is_empty());
-        // neznáme tituly: žiadosť pre proces 1 len s druhom a číslami (bez názvov a id S3)
+        // neznáme tituly: žiadosť pre proces 1 len s druhom a číslami (bez názvov a id S3); H237: po dávkach –
+        // menej ako 200 titulov počká na ticho radu (10 s bez nového titulu)
+        let b = v.budenie_krajin().unwrap();
+        assert!(b > Duration::from_secs(8) && b <= crate::s3_krajiny::TICHO_RADU, "{b:?}");
+        assert!(!v.krajiny_na_pozadi());
+        assert!(!run.join(crate::s3_krajiny::SUBOR_ZIADOSTI).exists(), "dávka ešte nie je hotová");
+        v.krajiny.lock().unwrap().pribudlo = None;
         assert_eq!(v.budenie_krajin(), Some(Duration::from_millis(500)));
         assert!(!v.krajiny_na_pozadi());
         let z = fs::read_to_string(run.join(crate::s3_krajiny::SUBOR_ZIADOSTI)).unwrap();
@@ -22991,6 +23017,16 @@ mod skusky {
         .collect()
     }
 
+    /// **H237:** teplotná brána párovania a označení knižnice – strop strážcu (TV krabička: cieľ 55 °C, strop 65 °C),
+    /// nie cieľ: Domov na X96 56–63 °C smie, 65 °C nie; neznáma teplota smie (ako predtým).
+    #[test]
+    fn h237_parovanie_pod_stropom() {
+        assert!(chladne_na_parovanie(Some(63.0), 55.0) && chladne_na_parovanie(Some(56.0), 55.0));
+        assert!(!chladne_na_parovanie(Some(65.0), 55.0) && !chladne_na_parovanie(Some(70.0), 55.0));
+        assert!(chladne_na_parovanie(None, 55.0));
+        assert!(!chladne_na_predohrev(Some(56.0), 55.0), "predohrev ostáva pod cieľom");
+    }
+
     /// **H214:** párovanie verejných zoznamov vo vlákne – vypnuté nič a nebudí; bez zoznamov v období nič; v teple
     /// čaká (riadok raz), bez pokoja čaká; potom strany knižnice → detaily (najprv… rok ±1) → výsledok relácii
     /// (`VerejneSparovane`) a pamäť na kartu; tituly verejného zoznamu z pamäte (bez žiadosti); nové vlákno – výsledok
@@ -23042,12 +23078,16 @@ mod skusky {
         assert!(!v.parovanie_na_pozadi());
         assert_eq!(v.budenie_parovania(), Some(crate::s3_verejne::BEZ_CASU_ZNOVA));
         v.parovanie_volby = None;
-        v.teplo = || true;
+        // H237: nad stropom strážcu čaká (riadok raz); nad cieľom (Domov na X96 56–63 °C) nie
+        v.teplo_parovania = || true;
         assert!(!v.parovanie_na_pozadi() && !v.parovanie_na_pozadi());
         assert_eq!(
             zaznamy_h181(&spravy).iter().filter(|z| z.contains("párovanie s knižnicou čaká")).count(),
             1
         );
+        v.teplo_parovania = || false;
+        v.teplo = || true;
+        assert_eq!(v.budenie_parovania(), Some(Duration::from_millis(50)), "nad cieľom, pod stropom – krok");
         v.teplo = || false;
         v.posledny_prikaz = Some(Instant::now());
         assert!(!v.parovanie_na_pozadi());

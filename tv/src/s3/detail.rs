@@ -1796,7 +1796,37 @@ impl DetailS3 {
         true
     }
 
+    /// **A247 (vlastník 12. 12. 11:41: prázdne náhľady dielov seriálu):** kľúč spoločného záložného obrázka dielov
+    /// bez vlastného záberu aj pozadia – obrázok seriálu sa stiahne a dekóduje raz, nie pre každý diel (chlad).
+    fn kluc_zalohy_dielov(&self) -> String {
+        format!("{}#diel-bez-obrazka", self.detail.suhrn.id)
+    }
+
+    /// **A247:** adresy obrázka seriálu pre kartu dielu v poradí skúšania – pozadie na šírku (karta dielu je na
+    /// šírku), potom plagát; prázdne a opakované vynechané.
+    fn odkazy_serialu(&self) -> Vec<String> {
+        let o = &self.detail.suhrn.obrazky;
+        let mut v: Vec<String> = Vec::new();
+        for a in [o.pozadie.as_ref(), o.zaber.as_ref(), o.plagat.as_ref()].into_iter().flatten() {
+            if !a.trim().is_empty() && !v.contains(a) {
+                v.push(a.clone());
+            }
+        }
+        v
+    }
+
+    /// **A247:** diel nemá vlastný obrázok (záber ani pozadie) – karta ukáže spoločný obrázok seriálu.
+    fn diel_bez_obrazka(d: &SuhrnPolozky) -> bool {
+        let prazdne = |a: &Option<String>| a.as_deref().is_none_or(|a| a.trim().is_empty());
+        prazdne(&d.obrazky.zaber) && prazdne(&d.obrazky.pozadie)
+    }
+
     fn obrazok(&mut self, id: String, p: Plagat) -> AkciaS3 {
+        if id == self.kluc_zalohy_dielov() {
+            let p = if self.detail.suhrn.zamknute { rozmaz(&p) } else { p };
+            self.obrazky.insert(id, p);
+            return AkciaS3::Prekresli(self.pas(Zona::Diely));
+        }
         let s = &self.detail.suhrn;
         let zamknute = s.zamknute;
         if id == s.id {
@@ -2456,17 +2486,33 @@ impl DetailS3 {
         if krok > 0.0 {
             let od = (self.posun_dielov / krok).floor() as usize;
             let kariet = ((W - 2.0 * self.stupnica.okraj_x()) / krok).ceil() as usize + 2;
+            // A247: diel bez vlastného obrázka → spoločný obrázok seriálu (raz); diel s vlastným → obrázok seriálu ako
+            // záloha, keď sa vlastný nestiahne či nedekóduje (služba skúša adresy v poradí – H224)
+            let serial = if self.je_serial() { self.odkazy_serialu() } else { Vec::new() };
+            let kluc_zalohy = self.kluc_zalohy_dielov();
+            let sirka = self.roz.karta_w.ceil() as u32;
             for d in self.diely_sezony().iter().skip(od).take(kariet) {
+                if Self::diel_bez_obrazka(d) {
+                    if !serial.is_empty()
+                        && !self.obrazky.contains_key(&kluc_zalohy)
+                        && !self.ziadane.contains(&kluc_zalohy)
+                        && !v.iter().any(|z: &ZiadostObrazka| z.id == kluc_zalohy)
+                    {
+                        v.push(ZiadostObrazka {
+                            id: kluc_zalohy.clone(),
+                            odkaz: serial[0].clone(),
+                            zalohy: serial[1..].to_vec(),
+                            sirka,
+                        });
+                    }
+                    continue;
+                }
                 if self.obrazky.contains_key(&d.id) || self.ziadane.contains(&d.id) {
                     continue;
                 }
                 if let Some(odkaz) = d.obrazky.zaber.clone().or_else(|| d.obrazky.pozadie.clone()) {
-                    v.push(ZiadostObrazka {
-                        id: d.id.clone(),
-                        odkaz,
-                        zalohy: Vec::new(),
-                        sirka: self.roz.karta_w.ceil() as u32,
-                    });
+                    let zalohy = serial.iter().filter(|a| **a != odkaz).cloned().collect();
+                    v.push(ZiadostObrazka { id: d.id.clone(), odkaz, zalohy, sirka });
                 }
             }
         }
@@ -2959,7 +3005,16 @@ impl DetailS3 {
             };
             let nazov = format!("{cislo}{}", d.nazov);
             let karta = KartaPlagatu {
-                obraz: self.obrazky.get(&d.id).map(|p| p.obrazok()),
+                // A247: diel bez vlastného obrázka – spoločný obrázok seriálu
+                obraz: self
+                    .obrazky
+                    .get(&d.id)
+                    .or_else(|| {
+                        Self::diel_bez_obrazka(d)
+                            .then(|| self.obrazky.get(&self.kluc_zalohy_dielov()))
+                            .flatten()
+                    })
+                    .map(|p| p.obrazok()),
                 nazov: &nazov,
                 podnazov: d.pouzivatel.pozrete.then(|| texty::text(j, "s3.polozka.pozrete")),
                 priebeh: if d.pouzivatel.pozrete { None } else { d.pouzivatel.priebeh.map(|p| p as f32) },

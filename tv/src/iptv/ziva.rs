@@ -187,6 +187,9 @@ pub struct ZivaTv {
     vod: Option<Box<KniznicaVod>>,
     /// H120: knižnica z minulého náhľadu – načítané položky a plagáty ostanú (návrat bez siete)
     vod_odlozena: Option<Box<KniznicaVod>>,
+    /// **H237:** po druhom pokoji v ľavom menu na Filmoch či Seriáloch smie hostiteľ vypýtať položky aktívnej
+    /// kategórie aj so zameraním v menu ([`POKOJ_POLOZIEK_V_MENU_MS`]); kláves to zruší
+    vod_polozky_v_menu: bool,
     /// H120: položky stĺpca kategórií pri VOD
     vod_kategorie: Vec<PolozkaKategorii>,
     /// **H202:** obľúbené filmy a seriály (druh, id) – pre knižnicu VOD, aj keď ešte nie je
@@ -244,6 +247,7 @@ impl ZivaTv {
             vod_udaje: None,
             vod: None,
             vod_odlozena: None,
+            vod_polozky_v_menu: false,
             vod_kategorie: Vec::new(),
             oblubene_vod,
         };
@@ -409,6 +413,12 @@ impl ZivaTv {
     /// **H202:** logo stanice `i` (index v zozname hostiteľa), ak je načítané – panel stanice po prepnutí.
     pub fn logo_stanice(&self, i: usize) -> Option<&Plagat> {
         self.loga.get(&i)
+    }
+
+    /// **H237:** stanica `i` má adresu loga, ale logo obrazovka ešte nemá (panel stanice po prepnutí CH± na stanicu
+    /// mimo viditeľnej časti zoznamu) – hostiteľ si ho vypýta.
+    pub fn chyba_logo(&self, i: usize) -> bool {
+        self.u.stanice.get(i).is_some_and(|s| s.logo) && !self.loga.contains_key(&i)
     }
 
     /// **H202:** relácia stanice `i`, ktorá beží v čase `teraz` (sekundy od 1970, UTC) – z programu, ktorý obrazovka
@@ -725,6 +735,11 @@ impl ZivaTv {
                 if let Some(p) = self.kategoria_vod_na_nahlad() {
                     return self.nahlad_kategorie_vod(p);
                 }
+                // H237: druhý pokoj na Filmoch či Seriáloch v menu – položky (Všetky) smie hostiteľ vypýtať
+                if self.caka_polozky_v_menu() && self.menu.potrebny_pokoj().is_none() {
+                    self.vod_polozky_v_menu = true;
+                    return nic;
+                }
                 let o = self.menu.udalost(UdalostMenu::Pokoj);
                 match o.prikaz {
                     Some(p) => self.prikaz_menu(p, o.prekresli),
@@ -932,7 +947,32 @@ impl ZivaTv {
             return None;
         }
         // H120 (bod 20 – „pôsobí pomaly“): časti sú v pamäti (stanice, kategórie VOD) – kratší pokoj
-        self.menu.potrebny_pokoj().map(|ms| ms.min(POKOJ_NAHLADU_MS))
+        match self.menu.potrebny_pokoj() {
+            Some(ms) => Some(ms.min(POKOJ_NAHLADU_MS)),
+            // H237: náhľad Filmov či Seriálov už je, položky nie – po ďalšom pokoji ich hostiteľ vypýta
+            None => self.caka_polozky_v_menu().then_some(POKOJ_POLOZIEK_V_MENU_MS),
+        }
+    }
+
+    /// **H237 (vlastník 12. 12.: „Všetky sa načíta nesmierne dlho – kým sa kurzorom nepresuniem na inú položku a
+    /// potom nevrátim, tak ich ani nenačíta“):** zameranie v ľavom menu stojí na Filmoch či Seriáloch, ktorých náhľad
+    /// je na obrazovke, a položky aktívnej kategórie (Všetky = celý katalóg) ešte nie sú ani vypýtané – mriežka
+    /// ukazuje „Načítavam…“, ale hostiteľ ich v menu nepýta (H129/H131: kto len prechádza menu, nič nesťahuje).
+    fn caka_polozky_v_menu(&self) -> bool {
+        if self.zona != ZonaZivej::Menu || self.hladanie.is_some() || self.vod_polozky_v_menu {
+            return false;
+        }
+        let Some(kn) = self.vod.as_ref() else { return false };
+        kn.hladanie().is_none()
+            && self.menu.zamerana() == Some(self.cast_obsahu())
+            && kn.polozky().is_none()
+            && kn.caka_na_polozky()
+    }
+
+    /// **H237:** hostiteľ smie vypýtať položky Filmov či Seriálov aj so zameraním v ľavom menu (po druhom pokoji na
+    /// nich – [`POKOJ_POLOZIEK_V_MENU_MS`]).
+    pub fn polozky_vod_v_menu(&self) -> bool {
+        self.vod_polozky_v_menu
     }
 
     /// **H225:** kategória Filmov a Seriálov, na ktorej stojí zameranie v stĺpci a ktorej obsah ešte nie je ukázaný
@@ -985,6 +1025,8 @@ impl ZivaTv {
     }
 
     fn kluc(&mut self, k: Kluc) -> OdozvaStanic {
+        // H237: každý kláves – položky v menu až po ďalšom pokoji
+        self.vod_polozky_v_menu = false;
         // H120: hľadanie vo Filmoch a Seriáloch – klávesnica knižnice
         if self.vod.as_ref().is_some_and(|kn| kn.hladanie().is_some()) {
             return self.kluc_hladania_vod(k);
@@ -1702,6 +1744,10 @@ pub const POKOJ_NAHLADU_MS: u32 = 200;
 /// **H225:** pokoj po pohybe v stĺpci kategórií Filmov a Seriálov, kým sa ukáže obsah zameranej kategórie (rýchle
 /// prechádzanie šípkou nežiada každú kategóriu).
 pub const POKOJ_KATEGORIE_VOD_MS: u32 = 300;
+/// **H237:** ďalší pokoj po náhľade Filmov či Seriálov v ľavom menu (spolu ~1,4 s od zastavenia na nich), kým hostiteľ
+/// vypýta položky aktívnej kategórie (Všetky – celý katalóg poskytovateľa). Prechádzanie menu nič nesťahuje (H131),
+/// zastavenie a pozeranie áno – bez ▶ a bez pohybu v stĺpci.
+pub const POKOJ_POLOZIEK_V_MENU_MS: u32 = 1200;
 
 /// **H120 (vlastník 8. 12., bod 20): Filmy a Seriály bez OK a bez prechodu do inej obrazovky.** Náhľad (alebo OK)
 /// Filmov či Seriálov v ľavom menu nechá tú istú obrazovku: stĺpec kategórií sa hneď zmení na kategórie VOD (z

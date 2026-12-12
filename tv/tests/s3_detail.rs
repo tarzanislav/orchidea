@@ -998,3 +998,33 @@ fn h215_verzia_podla_volby() {
     assert_eq!(S::z_kodu("inteligentne"), Some(S::Inteligentne));
     assert_eq!(S::z_kodu("možno"), None);
 }
+
+/// **A247 (vlastník 12. 12. 11:41):** diel bez vlastného záberu aj pozadia ukáže obrázok celého seriálu – jedna
+/// spoločná žiadosť (pozadie seriálu, záloha plagát), nie žiadosť za každý diel; diel s vlastným záberom má obrázok
+/// seriálu ako zálohu, keď sa jeho záber nestiahne.
+#[test]
+fn a247_diel_bez_obrazka_ukaze_obrazok_serialu() {
+    let mut d = DetailS3::novy(ukazka::detail_serialu_s3(), StupnicaTv::REFERENCNA);
+    d.udalost(UdalostDetailuS3::Deti("s1".into(), ukazka::sezony_s3()));
+    let json = r#"[{"id":"x1","kind":"episode","title":"Bez obrázka","series_id":"s1","season_number":2,
+        "episode_number":1},{"id":"x2","kind":"episode","title":"Prázdny","series_id":"s1","season_number":2,
+        "episode_number":2,"images":{"still":" "}},{"id":"x3","kind":"episode","title":"Vlastný","series_id":"s1",
+        "season_number":2,"episode_number":3,"images":{"still":"/s/x3"}}]"#;
+    let diely = lyra_s3::typy::rozober_deti(json.as_bytes()).expect("diely");
+    assert_eq!(d.potrebne_deti(), vec!["s1x2".to_string()]);
+    d.udalost(UdalostDetailuS3::Deti("s1x2".into(), diely));
+    let z = d.potrebne_obrazky();
+    let spolocne: Vec<_> = z.iter().filter(|z| z.id == "s1#diel-bez-obrazka").collect();
+    assert_eq!(spolocne.len(), 1, "jedna spoločná žiadosť pre oba diely bez obrázka: {z:?}");
+    assert_eq!(spolocne[0].odkaz, "/b/s1", "najprv pozadie seriálu (karta dielu je na šírku)");
+    assert_eq!(spolocne[0].zalohy, vec!["/p/s1".to_string()], "potom plagát seriálu");
+    assert!(!z.iter().any(|z| z.id == "x1" || z.id == "x2"), "diel bez obrázka sa sám nepýta");
+    let x3 = z.iter().find(|z| z.id == "x3").expect("diel s vlastným záberom");
+    assert_eq!(x3.odkaz, "/s/x3");
+    assert_eq!(x3.zalohy, vec!["/b/s1".to_string(), "/p/s1".to_string()], "záloha – obrázok seriálu");
+    assert!(d.potrebne_obrazky().is_empty(), "každý obrázok raz");
+    // obrázok seriálu prišiel → diely bez obrázka sa prekreslia (karty ho ukážu)
+    let akcia =
+        d.udalost(UdalostDetailuS3::Obrazok("s1#diel-bez-obrazka".into(), ukazka::obrazok_s3(1, 320, 180)));
+    assert!(matches!(akcia, AkciaS3::Prekresli(_)), "{akcia:?}");
+}

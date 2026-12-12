@@ -11,6 +11,10 @@
 //! vľavo logo stanice (ak ho hostiteľ má), vedľa „61 · Meno stanice“ tučne a pod tým tlmene práve vysielaná relácia
 //! (EPG). Plná vyššia plocha témy s rámom a tieňom – čitateľná nad každým obrazom a v každej téme (aj vianočnej).
 //! Kým sa píše číslo, má prednosť rozpísané číslo. Skrytie po ~3 s rieši hostiteľ (prehrávač – len výrez panela).
+//!
+//! **H237 (vlastník 12. 12.: „program jemne zmenši, nech je meno stanice výraznejšie; logo pri každej stanici“):**
+//! relácia pod menom o 1/6 menším rezom ([`rez_relacie`] – TV 24 → 20 bodov); logo každej stanice si hostiteľ
+//! vypýta, keď ho zoznam staníc ešte nemá (prepnutie CH± na stanicu mimo viditeľnej časti zoznamu).
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -18,7 +22,7 @@ use crate::s3::Plagat;
 use crate::texty;
 use orchidea_pismo::{DOLE, HORE};
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{StupnicaTv, tucny};
+use orchidea_vzhlad::miery::{Rez, StupnicaTv, tucny};
 
 const W: f32 = 1920.0;
 
@@ -115,6 +119,17 @@ impl PanelStanice {
     }
 }
 
+/// **H237:** rez relácie v paneli stanice – popis o 1/6 menší (TV 24 → 20 bodov), meno stanice (tučný text) tak
+/// vynikne; tlmená farba ostáva.
+pub fn rez_relacie(st: &StupnicaTv) -> Rez {
+    const POMER: f32 = 5.0 / 6.0;
+    Rez {
+        meno: "TV relácia panela",
+        velkost: (st.popis.velkost * POMER).round(),
+        hrubka: st.popis.hrubka * POMER,
+    }
+}
+
 /// Rozmery panela stanice: (panel, plocha loga, účarie hlavného riadku, účarie relácie, hlavný riadok, relácia).
 fn rozloz_stanicu(
     st: &StupnicaTv,
@@ -122,7 +137,7 @@ fn rozloz_stanicu(
     p: &PanelStanice,
 ) -> (Obdlznik, Option<Obdlznik>, f32, f32, String, Option<String>) {
     let r = |b: f32| st.rozmer(b);
-    let (rh, rr) = (tucny(st.text), st.popis);
+    let (rh, rr) = (tucny(st.text), rez_relacie(st));
     let pad = r(16.0);
     // výška textu: hlavný riadok a (ak je) relácia pod ním
     let z1 = st.okraj_y() + pad + HORE * rh.velkost;
@@ -181,7 +196,7 @@ pub fn kresli_stanicu(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, p: &PanelSta
     }
     k.text(&hlavny, tx, z1, tucny(st.text), t.text);
     if let Some(rel) = &relacia {
-        k.text(rel, tx, z2, st.popis, t.text_druhy);
+        k.text(rel, tx, z2, rez_relacie(st), t.text_druhy);
     }
 }
 

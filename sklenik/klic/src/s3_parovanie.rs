@@ -25,6 +25,14 @@
 //!   a seriálov knižnice bez známych označení – spolu s párovaním najviac [`NAJVIAC_DETAILOV_ZA_DEN`] za deň; pamäť
 //!   je tá istá (slot [`SLOT`]), deň dokončenia riadok `dopln=`. Označenia (aj zapamätané) idú vláknu
 //!   ([`PoKroku::oznacenia`]) – žiadosť krajín pôvodu zberaču (H217, `s3_krajiny`).
+//! - **H237 (vlastník 12. 12.: „krajinu má zatiaľ 16 z 3199 titulov“; denník 02 X96 Max Plus):** po chybe siete sa
+//!   párovanie ani doplnenie **nevzdáva na celý deň** – ďalší pokus o [`ODKLAD_PO_VYPADKU`] (najviac 6× za hodinu);
+//!   teplotná brána vlákna je **strop strážcu** (65 °C na TV krabičke – len JSON zo siete, žiadne dekódovanie), nie
+//!   cieľ (Domov na X96 má 56–63 °C, pod cieľom by sa nepýtalo nikdy). **Server S3 označenia v zozname knižnice
+//!   neposiela** a parameter polí zoznam nemá (`GET /items`: kind, q, genre, person, year, resolution, hdr, atmos,
+//!   audio_lang, subtitle_lang, sort, order, limit, cursor – \[F kód S3, H172\]; denník 02 12. 12. 01:30:52:
+//!   „položiek 10200, s označeniami v súhrne 0“) – ostáva detail (`GET /items/{id}`); keby ich novší server
+//!   v súhrne poslal, detail sa pre takú položku nepýta (súhrn má prednosť).
 //!
 //! Táto časť je čistá (bez siete, karty a hodín) – vlákno S3 ju volá z `s3.rs` cez [`ZdrojKniznice`].
 
@@ -45,18 +53,27 @@ pub const POKOJ_KNIZNICE: Duration = Duration::from_secs(15);
 pub const STRANA: u32 = 200;
 /// Najviac položiek knižnice (filmy a seriály spolu).
 pub const NAJVIAC_POLOZIEK: usize = 10_000;
-/// Najviac detailov (otázok na označenia) za deň.
-pub const NAJVIAC_DETAILOV_ZA_DEN: usize = 1500;
-/// Prvý odklad po chybe servera (zdvojuje sa); po [`NAJVIAC_CHYB`] chybách za sebou sa dnešné párovanie vzdá.
+/// Najviac detailov (otázok na označenia) za deň. **H237:** 1500 → 12 000 – server S3 čísla TMDB a IMDb v zozname
+/// neposiela (denník 02 12. 12.: knižnica 10 200 položiek, v súhrne 0 s označeniami), pri 1500 za deň by krajiny
+/// pôvodu celej knižnice trvali 7 dní; tempo ostáva 1 žiadosť za sekundu len v pokoji (2 min bez klávesu), pod stropom
+/// strážcu a bez filmu – celá knižnica za ~3 h nečinnosti, ďalšie dni len nové položky.
+pub const NAJVIAC_DETAILOV_ZA_DEN: usize = 12_000;
+/// Odklad po prvej chybe servera (krátky výpadok – napr. jedna odpoveď po čase).
 pub const ODKLAD_PO_CHYBE: Duration = Duration::from_secs(60);
-pub const NAJVIAC_CHYB: u32 = 5;
+/// **H237 (denník 02 X96 Max Plus 12. 12. 01:54 – „párovanie vzdané po 5 chybách servera (sieť nedostupná), znova
+/// zajtra“):** po druhej a ďalšej chybe za sebou sa párovanie a dopĺňanie označení **nevzdáva na celý deň** – ďalší
+/// pokus o 10 min, teda najviac 6 pokusov za hodinu (odklad servera `Retry-After` dlhší platí).
+pub const ODKLAD_PO_VYPADKU: Duration = Duration::from_secs(600);
+/// **H237:** pokusov za hodinu pri výpadku (riadok do denníka pri 1. a 2. chybe, potom raz za hodinu).
+pub const POKUSOV_ZA_HODINU: u32 = 6;
 /// Slot v pamäti S3 na karte: deň a kľúč posledného párovania, výsledok (id položiek) a pamäť označení.
 pub const SLOT: &str = "verejne-parovanie";
 pub const NAJVIAC_BAJTOV_SLOTU: usize = 1 << 20;
 /// Najviac položiek v pamäti označení.
 pub const NAJVIAC_V_PAMATI: usize = 20_000;
-/// **H224:** pri doplnení označení celej knižnice sa pamäť zapíše na kartu po každých toľkých detailoch.
-pub const ZAPIS_DOPLNENIA_PO: usize = 100;
+/// **H224:** pri doplnení označení celej knižnice sa pamäť zapíše na kartu po každých toľkých detailoch. **H237:**
+/// 100 → 500 pri vyššom dennom limite (menej zápisov na kartu; reštart stratí najviac 500 detailov).
+pub const ZAPIS_DOPLNENIA_PO: usize = 500;
 
 /// Server S3 pre párovanie (v prevádzke `lyra_s3::Klient`; chyba = krátky druh bez adresy a odklad servera).
 pub trait ZdrojKniznice {
@@ -397,7 +414,14 @@ impl Parovanie {
                             self.faza = Faza::Detaily(j + 1);
                             Ok(())
                         }
-                        Err(e) => Err(e),
+                        // H237: párovanie sa už nevzdáva – stále chybná položka (osamotená chyba) sa preskočí ako pri
+                        // doplnení (H226), inak by zastavila párovanie natrvalo; pri výpadku siete ostáva
+                        Err(e) => {
+                            if self.chyb == 0 {
+                                self.faza = Faza::Detaily(j + 1);
+                            }
+                            Err(e)
+                        }
                     }
                 }
                 ostava => {
@@ -425,10 +449,13 @@ impl Parovanie {
                             self.faza = Faza::Doplnenie(j + 1);
                             Ok(())
                         }
-                        // H226: chyba (odklad, po NAJVIAC_CHYB za sebou koniec dňa) – položku preskočiť (zajtra
-                        // znova), inak by jedna stále chybná položka zastavila doplnenie každý deň na tom istom mieste
+                        // H226: chyba – položku preskočiť (zajtra znova), inak by jedna stále chybná položka zastavila
+                        // doplnenie každý deň na tom istom mieste. H237: len prvá chyba za sebou (osamotená chyba =
+                        // chyba položky); pri výpadku siete sa ďalšie položky nepreskakujú (pokus o 10 min tou istou)
                         Err(e) => {
-                            self.faza = Faza::Doplnenie(j + 1);
+                            if self.chyb == 0 {
+                                self.faza = Faza::Doplnenie(j + 1);
+                            }
                             Err(e)
                         }
                     }
@@ -442,32 +469,18 @@ impl Parovanie {
         };
         match r {
             Ok(()) => self.chyb = 0,
+            // H237: nevzdáva sa – po prvej chybe o minútu, po ďalších za sebou o 10 min (najviac 6× za hodinu);
+            // fáza ostáva (strana knižnice či detail sa skúsi znova), denný limit detailov platí ďalej
             Err(e) => {
-                self.chyb += 1;
-                if self.chyb >= NAJVIAC_CHYB {
+                self.chyb = self.chyb.saturating_add(1);
+                let zaklad = if self.chyb == 1 { ODKLAD_PO_CHYBE } else { ODKLAD_PO_VYPADKU };
+                let d = zaklad.max(e.opakovat_po.unwrap_or_default());
+                self.odklad = Some(d);
+                if self.chyb <= 2 || (self.chyb - 2).is_multiple_of(POKUSOV_ZA_HODINU) {
                     po.riadky.push(format!(
-                        "S3: verejné zoznamy – párovanie vzdané po {} chybách servera ({}), znova zajtra",
-                        self.chyb, e.druh
-                    ));
-                    // výsledok z toho, čo je (z karty alebo nič) – dnes sa už nepýta
-                    let mut v = self.vysledok.clone().unwrap_or_default();
-                    v.den = dnes.dni();
-                    v.kluc = self.kluc;
-                    self.vysledok = Some(v);
-                    // H224: ani doplnenie označení dnes už nie
-                    self.doplnene_den = Some(dnes.dni());
-                    self.faza = Faza::Necinny;
-                    self.chyb = 0;
-                    self.kniznica.clear();
-                    self.rad.clear();
-                    self.rad_doplnenia.clear();
-                    po.pamat = Some(self.pamat_na_text());
-                } else {
-                    let d = e.opakovat_po.unwrap_or(ODKLAD_PO_CHYBE * (1 << (self.chyb - 1)));
-                    self.odklad = Some(d);
-                    po.riadky.push(format!(
-                        "S3: verejné zoznamy – párovanie: chyba servera ({}), ďalší pokus o {} s",
+                        "S3: verejné zoznamy – párovanie: chyba servera ({}), chýb za sebou {}, ďalší pokus o {} s",
                         e.druh,
+                        self.chyb,
                         d.as_secs()
                     ));
                 }
@@ -792,6 +805,10 @@ mod skusky {
         detaily: HashMap<String, String>,
         ziadosti: Vec<String>,
         chyb: u32,
+        /// **H237:** chyby siete pri detailoch (výpadok počas doplnenia)
+        chyb_detailu: u32,
+        /// **H237:** odklad servera pri chybe (`Retry-After`)
+        retry_po: Option<Duration>,
     }
 
     impl ZdrojKniznice for Server {
@@ -803,7 +820,7 @@ mod skusky {
             self.ziadosti.push(format!("strana {druh} {}", f.kurzor.as_deref().unwrap_or("-")));
             if self.chyb > 0 {
                 self.chyb -= 1;
-                return Err(ChybaZdroja { druh: "sieť".into(), opakovat_po: None });
+                return Err(ChybaZdroja { druh: "sieť".into(), opakovat_po: self.retry_po });
             }
             let polozky = if druh == "series" { &self.serialy } else { &self.filmy };
             // dve položky na stranu – skúška kurzora
@@ -821,6 +838,10 @@ mod skusky {
         }
         fn detail(&mut self, id: &str) -> Result<(SuhrnPolozky, Oznacenia), ChybaZdroja> {
             self.ziadosti.push(format!("detail {id}"));
+            if self.chyb_detailu > 0 {
+                self.chyb_detailu -= 1;
+                return Err(ChybaZdroja { druh: "sieť".into(), opakovat_po: None });
+            }
             match self.detaily.get(id) {
                 Some(t) => lyra_s3::typy::rozober_oznacenia_detailu(t.as_bytes())
                     .map(|(s, o, _)| (s, o))
@@ -1085,10 +1106,12 @@ mod skusky {
         assert!(p2.vysledok().is_none() && p2.nacitane);
     }
 
-    /// Chyby servera: odklad rastie, po piatich za sebou sa dnešné párovanie vzdá (starý výsledok ostáva); bez
-    /// zoznamov na spárovanie hotové bez žiadosti o detail.
+    /// **H237** (denník 02 X96 Max Plus 12. 12. 01:54 – „párovanie vzdané po 5 chybách servera (sieť nedostupná),
+    /// znova zajtra“): po prvej chybe pokus o minútu, po ďalších za sebou o 10 min (najviac 6× za hodinu), dlhší
+    /// odklad servera platí; párovanie sa **nevzdáva** – po návrate siete pokračuje v ten istý deň; do denníka 1. a 2.
+    /// chyba, potom raz za hodinu.
     #[test]
-    fn h214_chyby_a_vzdanie() {
+    fn h237_chyba_siete_nevzdava() {
         let c = ciele();
         let den = Den::novy(2026, 12, 11);
         let mut s = server();
@@ -1096,25 +1119,68 @@ mod skusky {
         let mut p = Parovanie::default();
         let po = p.krok(&mut s, &c, den);
         assert_eq!(p.odklad, Some(ODKLAD_PO_CHYBE));
-        assert!(po.riadky.iter().any(|r| r.contains("chyba servera (sieť), ďalší pokus o 60 s")), "{po:?}");
-        p.krok(&mut s, &c, den);
-        assert_eq!(p.odklad, Some(ODKLAD_PO_CHYBE * 2));
+        assert!(
+            po.riadky.iter().any(|r| r.contains("chyba servera (sieť), chýb za sebou 1, ďalší pokus o 60 s")),
+            "{po:?}"
+        );
+        let po = p.krok(&mut s, &c, den);
+        assert_eq!(p.odklad, Some(ODKLAD_PO_VYPADKU));
+        assert!(po.riadky.iter().any(|r| r.contains("chýb za sebou 2, ďalší pokus o 600 s")), "{po:?}");
         p.krok(&mut s, &c, den);
         assert_eq!((p.odklad, p.chyb), (None, 0));
+        // dlhý výpadok (8 h = 48 pokusov): nevzdá sa, fáza ostáva, riadky len 1., 2. a raz za hodinu
         let mut s = server();
-        s.chyb = 10;
+        s.chyb = 48;
         let mut p = Parovanie::default();
-        let mut posledny = PoKroku::default();
-        for _ in 0..NAJVIAC_CHYB {
-            posledny = p.krok(&mut s, &c, den);
+        let mut riadkov = 0;
+        for _ in 0..48 {
+            let po = p.krok(&mut s, &c, den);
+            riadkov += po.riadky.iter().filter(|r| r.contains("chyba servera")).count();
+            assert!(po.pamat.is_none() && po.vysledok.is_none(), "{po:?}");
+            assert!(p.odklad.is_some_and(|d| d <= ODKLAD_PO_VYPADKU));
         }
-        assert!(posledny.riadky.iter().any(|r| r.contains("vzdané po 5 chybách")), "{posledny:?}");
-        assert!(
-            posledny.pamat.is_some()
-                && !p.treba(den, kluc_cielov(&c))
-                && p.treba(den.posun(1), kluc_cielov(&c))
-        );
-        assert_eq!(p.vysledok().unwrap().pocet("ZIMA"), None);
+        assert!(p.bezi() && p.treba(den, kluc_cielov(&c)));
+        assert_eq!(riadkov, 2 + 46 / POKUSOV_ZA_HODINU as usize, "1., 2. a potom raz za hodinu");
+        assert!(ODKLAD_PO_VYPADKU * POKUSOV_ZA_HODINU <= Duration::from_secs(3600), "najviac 6× za hodinu");
+        // odklad servera (Retry-After) dlhší ako 10 min platí
+        let mut sr = server();
+        sr.retry_po = Some(Duration::from_secs(1800));
+        sr.chyb = 1;
+        let mut p2 = Parovanie::default();
+        p2.krok(&mut sr, &c, den);
+        assert_eq!(p2.odklad, Some(Duration::from_secs(1800)));
+        // sieť späť – párovanie dokončí ešte v ten istý deň
+        let kroky = cele(&mut p, &mut s, &c, den);
+        let v = kroky.last().unwrap().vysledok.clone().expect("výsledok v ten istý deň");
+        assert_eq!(v.polozky("ZIMA").unwrap(), ["m1", "s1", "m2", "m4"]);
+        assert!(!kroky.iter().flat_map(|k| &k.riadky).any(|r| r.contains("vzdané")));
+    }
+
+    /// **H237:** výpadok siete počas doplnenia označení: osamotená chyba preskočí položku (H226 – stále chybná
+    /// položka nezastaví doplnenie), ďalšie chyby za sebou nie – tá istá položka sa skúsi znova po odklade.
+    #[test]
+    fn h237_vypadok_pri_doplneni_nepreskakuje() {
+        let den = Den::novy(2026, 12, 11);
+        let mut s = Server {
+            filmy: vec![
+                polozka("m1", "movie", "A", 1990, ""),
+                polozka("m2", "movie", "B", 1991, ""),
+                polozka("m3", "movie", "C", 1992, ""),
+            ],
+            ..Default::default()
+        };
+        for (id, n) in [("m1", 1), ("m2", 2), ("m3", 3)] {
+            s.detaily
+                .insert(id.into(), format!(r#"{{"id":"{id}","kind":"movie","title":"X","tmdb_id":{n}}}"#));
+        }
+        s.chyb_detailu = 3;
+        let mut p = Parovanie::default();
+        p.nacitaj(None);
+        let _ = do_konca(&mut p, &mut s, &[], den);
+        let detaily: Vec<&String> = s.ziadosti.iter().filter(|z| z.starts_with("detail")).collect();
+        assert_eq!(detaily, ["detail m1", "detail m2", "detail m2", "detail m2", "detail m3"]);
+        assert_eq!(p.zapamatane().filter(|(_, o)| !o.ziadne()).count(), 2, "m1 zajtra");
+        assert!(!p.bezi() && p.treba(den.posun(1), kluc_cielov(&[])));
     }
 
     #[test]

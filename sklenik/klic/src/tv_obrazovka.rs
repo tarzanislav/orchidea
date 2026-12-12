@@ -735,6 +735,14 @@ fn nastav_dlazdicu_s3(d: &mut Domov) -> Akcia {
     d.nastav_dlazdicu(Aplikacia::MedialnyServer, meno.as_deref(), ikona.as_deref())
 }
 
+/// **H236** (vlastník 12. 12.: „pri návrate z akéhokoľvek podokna kurzor na S3“): zameranie na dlaždicu servera médií
+/// S3 – pri štarte Domova a pred návratom z podokna (Nastavenia, S3, Živá TV, Filmy a seriály, šetrič a prebudenie,
+/// film z USB, okno Počasia), teda pred kreslením Domova. Bez dlaždice S3 ostáva doterajšie zameranie
+/// (`Domov::zamer` → `Akcia::Nic`). Po aplikácii hybridu ostáva H37 (jej dlaždica).
+fn zamer_s3(d: &mut Domov) -> Akcia {
+    d.zamer(orchidea_tv::PrvokDomova::Aplikacia(Aplikacia::MedialnyServer))
+}
+
 /// H37: koniec Domova – čítanie balíka zastaviť a počkať naň (oddiel karty sa odpojí, nič neostane pripojené).
 fn zastav_citanie_balika() {
     ZRUSIT_BALIK.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -949,6 +957,66 @@ fn krok_hdmi(stary: &[u8], pripojeny: bool, novy: Option<&[u8]>) -> KrokHdmi {
         (true, Some(e)) if e != stary => KrokHdmi::Znova,
         (true, None) if !stary.is_empty() => KrokHdmi::Znova,
         (true, _) => KrokHdmi::TenIsty,
+    }
+}
+
+/// **H236:** pripojený výstup bez EDID hneď po udalosti (televízor ho cez DDC ešte nedal) – výstup sa zistí znova
+/// najviac `POKUSY_EDID`-krát po `ODSTUP_EDID` (inak by obrazovka vzala záložné režimy jadra bez EDID).
+const POKUSY_EDID: u32 = 3;
+const ODSTUP_EDID: Duration = Duration::from_millis(300);
+
+/// **H236 – výstup HDMI v Domove** (skúška 12. 12. na 02 X96 Max Plus: po „výstup odpojený“ pripojenie televízora
+/// Domov nespracoval – ikony ostali v stupnici umelého monitora, pomohol až reštart). Po odpojení Domov čaká na
+/// pripojenie: zistí ho udalosť jadra (KLÍČ ju už nezahodí – `sys::dobehni_davku`), a keby sa predsa stratila, pri
+/// klávese alebo prebudení sa výstup zistí znova (jedno volanie jadra – nič sa samo nebudí, chladný systém).
+#[derive(Debug, Default)]
+struct SledovanieHdmi {
+    odpojeny: bool,
+}
+
+impl SledovanieHdmi {
+    /// Čaká sa na pripojenie výstupu (posledné zistenie: odpojený)?
+    fn caka(&self) -> bool {
+        self.odpojeny
+    }
+
+    /// Krok po udalosti (alebo pri klávese počas čakania): `sonda` zistí výstup (pripojený, EDID), `cakaj` počká pred
+    /// ďalším pokusom, keď je výstup pripojený, ale EDID ešte nie je. Vráti krok a počet zistení.
+    fn zisti(
+        &mut self,
+        stary: &[u8],
+        mut sonda: impl FnMut() -> (bool, Option<Vec<u8>>),
+        mut cakaj: impl FnMut(Duration),
+    ) -> (KrokHdmi, u32) {
+        let (mut pripojeny, mut novy) = sonda();
+        let mut pokusov = 1;
+        while pripojeny && novy.is_none() && !stary.is_empty() && pokusov < POKUSY_EDID {
+            cakaj(ODSTUP_EDID);
+            (pripojeny, novy) = sonda();
+            pokusov += 1;
+        }
+        let krok = krok_hdmi(stary, pripojeny, novy.as_deref());
+        self.odpojeny = krok == KrokHdmi::Odpojeny;
+        (krok, pokusov)
+    }
+}
+
+/// **H236:** riadok denníka k zisteniu výstupu – pri klávese (alebo `OBRAZ zapnuty`) počas čakania na pripojenie
+/// (okrem „stále odpojený“ – nie pri každom klávese bez televízora) a pri EDID až na ďalší pokus.
+fn riadok_hdmi_znova(krok: KrokHdmi, pokusov: u32, z_klavesu: bool) -> Option<String> {
+    let edid = if pokusov > 1 { format!(" · EDID na {pokusov}. pokus") } else { String::new() };
+    match (z_klavesu, krok) {
+        (true, KrokHdmi::Odpojeny) => None,
+        (true, k) => Some(format!(
+            "TV obrazovka: HDMI – výstup zistený znova pri klávese po odpojení ({}){edid}",
+            if k == KrokHdmi::Znova {
+                "iný televízor – udalosť pripojenia neprišla, kláves len prebudil"
+            } else {
+                "ten istý televízor"
+            }
+        )),
+        (false, _) if pokusov > 1 => Some(format!("TV obrazovka: HDMI – pripojený{edid}")),
+        (false, _) => None,
     }
 }
 
@@ -1204,10 +1272,10 @@ impl Obrazovka {
         Ok(o)
     }
 
-    /// **H225:** po udalosti HDMI – zistí monitor znova ([`krok_hdmi`]).
-    fn krok_hdmi(&self) -> KrokHdmi {
-        let (pripojeny, novy) = self.kms.zisti_vystup();
-        krok_hdmi(&self.edid, pripojeny, novy.as_deref())
+    /// **H225:** po udalosti HDMI – zistí monitor znova ([`krok_hdmi`]); **H236:** cez [`SledovanieHdmi`] (čakanie na
+    /// pripojenie, EDID po pripojení ešte raz).
+    fn krok_hdmi(&self, s: &mut SledovanieHdmi) -> (KrokHdmi, u32) {
+        s.zisti(&self.edid, || self.kms.zisti_vystup(), std::thread::sleep)
     }
 
     /// R8: stupnica písma podľa veľkosti televízora z EDID (bajty 21, 22 základného bloku) a veľkosti písma
@@ -3086,6 +3154,8 @@ fn relacia_iptv(
     let mut kluc_bol = false;
     let mut po_casovaci = false;
     let mut nahlad: Option<(std::time::Instant, u64)> = None;
+    // H237: po náhľade ešte jeden pokoj (položky Filmov a Seriálov v menu), najviac raz po klávese
+    let mut druhy_pokoj = false;
     loop {
         let teraz_s = teraz_unix_ms().div_euclid(1000);
         let mut kroky = Vec::new();
@@ -3098,6 +3168,7 @@ fn relacia_iptv(
         // H96: po klávese termín náhľadu z relácie (ďalší kláves ho posunie alebo zruší); po pokoji náhľad časti
         if std::mem::take(&mut kluc_bol) {
             pokoj.po_klavese(std::time::Instant::now(), r.potrebny_pokoj());
+            druhy_pokoj = true;
         }
         if kroky.is_empty()
             && o.obraz() == StavObrazu::Zapnuty
@@ -3106,6 +3177,10 @@ fn relacia_iptv(
         {
             nahlad = Some((t, o.prenosov));
             kroky.push(r.pokoj());
+            // H237: relácia chce ďalší pokoj (náhľad Filmov či Seriálov je, položky nie) – termín znova, raz
+            if std::mem::take(&mut druhy_pokoj) {
+                pokoj.po_klavese(std::time::Instant::now(), r.potrebny_pokoj());
+            }
         }
         if kroky.is_empty() {
             // čaká do ďalšej minúty, alebo kým sa nevyberie rozpísané číslo stanice
@@ -3655,6 +3730,21 @@ fn posli_panel_stanice(w: &mut RuraPrehravaca<std::process::ChildStdin>, r: &cra
     posli_panel_stanice_s(w, r, None);
 }
 
+/// **H237 (vlastník 12. 12.: „logo stanice zobraz pri každej stanici“):** panel stanice bez loga – logo prehrávanej
+/// stanice si vypýta (vlákno IPTV → služba log, z karty, inak zo siete); vráti stanicu a čas, aby sa po príchode loga
+/// panel poslal znova (do [`LOGO_PANELA_DO`]).
+fn vypytaj_logo_panela(
+    vlakno: &mpsc::Sender<crate::iptv::PrikazIptv>,
+    r: &mut crate::iptv::RelaciaIptv,
+) -> Option<(usize, std::time::Instant)> {
+    let p = r.ziadost_loga_panela()?;
+    let _ = vlakno.send(p);
+    Some((r.prehravana?, std::time::Instant::now()))
+}
+
+/// **H237:** logo, ktoré príde do tohto času od panela stanice, panel doplní (neskôr by ho znova ukázalo).
+const LOGO_PANELA_DO: Duration = Duration::from_millis(2500);
+
 /// H202: ako [`posli_panel_stanice`], s textom `oznam` namiesto relácie (☰ – pridaná do Obľúbených staníc).
 fn posli_panel_stanice_s(
     w: &mut RuraPrehravaca<std::process::ChildStdin>,
@@ -3740,8 +3830,9 @@ fn prehraj_prud(
         return (false, obraz_radia);
     }
     println!("TV IPTV: prehrávač spustený ({uloha:?})");
-    // H202: číslo, meno, logo a relácia stanice na chvíľu nad obrazom
+    // H202: číslo, meno, logo a relácia stanice na chvíľu nad obrazom; H237: logo, ktoré zoznam ešte nemá, sa vypýta
     posli_panel_stanice(&mut vstup_prehravaca, r);
+    let mut logo_panela = vypytaj_logo_panela(vlakno, r);
     // H196 D1: čítanie s príznakom opustenia – oneskorený koniec opusteného prehrávača neukončí ďalšiu stanicu
     let Ok(citanie_opustene) = citaj_vystup_prehravaca(vystup, odosli.clone(), "prehravac-prud") else {
         let _ = dieta.kill();
@@ -3909,6 +4000,8 @@ fn prehraj_prud(
                 vstup_prehravaca.odosli("úloha prepnutia");
                 // H202: panel stanice po prepnutí (CH±, číslo); zoznam na obrazovke (rádio) – „Spúšťa sa…“
                 posli_panel_stanice(&mut vstup_prehravaca, r);
+                // H237: logo stanice mimo viditeľnej časti zoznamu – vypýtať, po príchode panel znova
+                logo_panela = vypytaj_logo_panela(vlakno, r);
                 if obraz_radia.is_some() {
                     otvara = true;
                     ukaz_otvaranie(&mut obraz_radia, r, v);
@@ -3917,7 +4010,20 @@ fn prehraj_prud(
             }
             // program, logá a ostatné správy vlákna – do relácie (zoznam sa prekreslí po prehrávaní)
             Ok(Vstup::Iptv(sprava)) => {
+                let logo = match &sprava {
+                    crate::iptv::SpravaIptv::Logo(i, _) => Some(*i),
+                    _ => None,
+                };
                 let k = r.sprava(sprava);
+                // H237: prišlo logo stanice, ktorej panel ho nemal – panel znova (s logom), kým je na obrazovke
+                if let (Some(i), Some((j, od))) = (logo, logo_panela)
+                    && i == j
+                {
+                    logo_panela = None;
+                    if od.elapsed() <= LOGO_PANELA_DO && r.prehravana == Some(i) {
+                        posli_panel_stanice(&mut vstup_prehravaca, r);
+                    }
+                }
                 for z in k.zaznam {
                     println!("TV {z}");
                 }
@@ -4734,6 +4840,8 @@ fn prebud(
     d.udalost(Udalost::Udaje(Box::new(u)));
     if po_vypnuti {
         d.udalost(Udalost::Kluc(Kluc::Domov));
+        // H236: po tlačidle Vypnúť zameranie na dlaždicu S3 (nie predvolený prvok)
+        zamer_s3(d);
     }
     if let Some(r) = s3.as_mut() {
         // R434: odpočet kódu párovania počas zhasnutého obrazu stál
@@ -6926,6 +7034,9 @@ fn beh(
     // H37: po návrate z aplikácie hybridu zameranie na jej dlaždicu
     if po_hybride {
         d.zamer(orchidea_tv::PrvokDomova::Aplikacia(Aplikacia::Doplnok));
+    } else {
+        // H236: pri štarte Domova zameranie na dlaždicu S3
+        zamer_s3(&mut d);
     }
     // S3-6 (d, F – R434): server médií S3 – vlákno siete (raz za beh procesu) a relácia obrazoviek
     let mut s3_vlakno: Option<mpsc::Sender<crate::s3::PrikazS3>> = None;
@@ -7047,6 +7158,11 @@ fn beh(
     let mut nocna: Option<NocnaOrchideaDomova> = None;
     // H225: originály pozadí pre šetrič Filmy (vlákno sa spustí pri prvej žiadosti v pokoji)
     let mut originaly: Option<crate::setric_filmy::SluzbaOriginalov> = None;
+    // H236: výstup HDMI – čakanie na pripojenie po odpojení; vstup `Hdmi` vznikol z klávesu (kláves je v `navyse`)
+    let mut hdmi = SledovanieHdmi::default();
+    let mut hdmi_z_klavesu = false;
+    // H236: kláves vrátený do `navyse` po zistení výstupu – už sa znova nezisťuje (inak dokola bez televízora)
+    let mut kluc_po_hdmi = false;
     loop {
         // H89, H94: správca systému zhasína podľa šetriča (album aj Nočná orchidea po „Zapnúť po“, inak `zhasni=`
         // alebo predvolené – `setric_po_min`) – riadok pri štarte a pri zmene; H173: na každej obrazovke (aj nad S3
@@ -7158,6 +7274,19 @@ fn beh(
             prijmi(vstup).map_err(|_| mpsc::RecvTimeoutError::Disconnected)
         };
         po_casovaci = matches!(prijate, Err(mpsc::RecvTimeoutError::Timeout));
+        // H236: Domov čaká na pripojenie HDMI (po „výstup odpojený“) – kláves alebo `OBRAZ zapnuty` najprv zistí výstup
+        // znova (keby sa udalosť pri pripojení stratila); samotný kláves sa spracuje hneď potom (`navyse`)
+        let po_hdmi = std::mem::take(&mut kluc_po_hdmi);
+        let prijate = match prijate {
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_) | Vstup::Obraz(StavObrazu::Zapnuty)))
+                if hdmi.caka() && navyse.is_none() && !po_hdmi =>
+            {
+                navyse = Some(x);
+                hdmi_z_klavesu = true;
+                Ok(Vstup::Hdmi)
+            }
+            x => x,
+        };
         // A8: tlačidlo pri zhasnutom obraze Domov len prebudí – nevykoná sa (OK na „Vypnúť“ by inak vyplo znova);
         // H70: akýkoľvek kláves, aj nad S3 a v okne Počasia; `OBRAZ zapnuty` od správcu systému rovnako
         match o.krok_obrazu(&prijate) {
@@ -7179,6 +7308,9 @@ fn beh(
                 if let Some(r) = prepni_temu(&mut v, volby.vzhlad()) {
                     println!("{r}");
                 }
+                // H236: po šetriči a zhasnutom obraze zameranie na dlaždicu S3 (aj pod S3 a oknom Počasia – platí po
+                // ich zatvorení)
+                zamer_s3(&mut d);
                 minuta = prebud(
                     &mut o,
                     &mut d,
@@ -7340,7 +7472,20 @@ fn beh(
             // až reštart): iný televízor – obrazovka znova (EDID, režim, stupnica a okraje H208), Domov alebo S3
             // a okno Počasia prekreslené; šetrič končí; bez reštartu a bez časovača (len udalosť jadra)
             Ok(Vstup::Hdmi) => {
-                let krok = o.krok_hdmi();
+                let (krok, pokusov) = o.krok_hdmi(&mut hdmi);
+                // H236: kláves počas čakania na pripojenie najprv zistil výstup – pri novom televízore len prebudí
+                // (obrazovka je nová a zapnutá – OK by inak spustil, čo je zamerané), inak sa spracuje
+                let z_klavesu = std::mem::take(&mut hdmi_z_klavesu);
+                if z_klavesu
+                    && krok == KrokHdmi::Znova
+                    && matches!(navyse, Some(Vstup::Tlacidlo(_) | Vstup::Klaves(_)))
+                {
+                    navyse = None;
+                }
+                kluc_po_hdmi = z_klavesu && navyse.is_some();
+                if let Some(r) = riadok_hdmi_znova(krok, pokusov, z_klavesu) {
+                    println!("{r}");
+                }
                 if krok == KrokHdmi::Znova {
                     skonci_setric(&mut album, &mut nocna, &mut sluzby_setrica, &mut o, "zmena HDMI");
                     pokoj_s3.zrus();
@@ -7369,6 +7514,8 @@ fn beh(
                         "TV obrazovka: HDMI – nová stupnica (okraje TV {}×{} bodov) bez reštartu",
                         st.okraje.x, st.okraje.y
                     );
+                } else if z_klavesu {
+                    // H236: riadok už bol (`riadok_hdmi_znova`) – pri každom klávese bez televízora nie znova
                 } else if krok == KrokHdmi::Odpojeny {
                     println!("TV obrazovka: HDMI – výstup odpojený (čaká sa na pripojenie)");
                 } else {
@@ -7568,6 +7715,8 @@ fn beh(
                     println!("TV počasie: okno zatvorené (Domov)");
                     okno = None;
                     o.zavri_pocasie();
+                    // H236: návrat z okna Počasia – zameranie na dlaždicu S3
+                    zamer_s3(&mut d);
                     kresli_domov_s_temou(&mut o, &d, &mut v);
                     continue;
                 }
@@ -7616,6 +7765,8 @@ fn beh(
                             }
                             okno = None;
                             o.zavri_pocasie();
+                            // H236: návrat z okna Počasia – zameranie na dlaždicu S3
+                            zamer_s3(&mut d);
                             kresli_domov_s_temou(&mut o, &d, &mut v);
                         }
                         VysledokOkna::BezPocasia => {
@@ -7628,6 +7779,8 @@ fn beh(
                             d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
                             okno = None;
                             o.zavri_pocasie();
+                            // H236: návrat z okna Počasia – zameranie na dlaždicu S3
+                            zamer_s3(&mut d);
                             kresli_domov_s_temou(&mut o, &d, &mut v);
                         }
                     }
@@ -7690,6 +7843,8 @@ fn beh(
                             Err(e) => println!("TV USB kľúč: {e}"),
                         }
                         d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
+                        // H236: návrat z filmu – zameranie na dlaždicu S3
+                        zamer_s3(&mut d);
                         kresli_domov_s_temou(&mut o, &d, &mut v);
                     }
                     // I4 (F): Živá TV = IPTV – vlastná slučka obrazoviek C a prehrávača D, potom Domov späť
@@ -7706,6 +7861,8 @@ fn beh(
                                 let _ = odosli.send(x);
                             }
                         }
+                        // H236: návrat z podokna – zameranie na dlaždicu S3
+                        zamer_s3(&mut d);
                         kresli_domov_s_temou(&mut o, &d, &mut v);
                     }
                     // H34 (A): Filmy a seriály = doplnky LÝRY (prehľad, pri prázdnej zbierke správa), potom Domov späť
@@ -7731,6 +7888,8 @@ fn beh(
                                 let _ = odosli.send(x);
                             }
                         }
+                        // H236: návrat z podokna – zameranie na dlaždicu S3
+                        zamer_s3(&mut d);
                         kresli_domov_s_temou(&mut o, &d, &mut v);
                     }
                     // R434: server médií S3 – dlaždica na Domove (vlastník 6. 12.; prvé spustenie = zadanie adresy) aj
@@ -7740,6 +7899,9 @@ fn beh(
                         if matches!(a, Akcia::OtvorZdroj(_)) {
                             println!("TV S3: otvárané zo Zdrojov (Domáca sieť)");
                         }
+                        // H236: Domov pod S3 so zameraním na dlaždicu S3 – po zatvorení S3 (aj tlačidlom Domov počas
+                        // filmu) je zameraná ona, aj keď sa S3 otvorilo zo Zdrojov
+                        zamer_s3(&mut d);
                         otvor_s3(false, odosli, &mut s3_vlakno, &mut s3, &mut o, &d, &v, st);
                     }
                     // A8 (4. 12. 2026): obraz hneď vypnúť; správca systému potom ako po nečinnosti – televízor do
@@ -7848,6 +8010,8 @@ fn beh(
                         // jazyk (cez `v`), kalendár (meniny) a veľkosť písma platia hneď aj na Domove
                         d.udalost(Udalost::Obrazovka(st));
                         d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
+                        // H236: návrat z podokna – zameranie na dlaždicu S3
+                        zamer_s3(&mut d);
                         kresli_domov_s_temou(&mut o, &d, &mut v);
                         for x in ine {
                             let _ = odosli.send(x);
@@ -11416,6 +11580,109 @@ mod skusky {
         assert_eq!(krok_hdmi(&[], true, None), KrokHdmi::TenIsty);
         let st = |e: &[u8]| StupnicaTv::pre(&MeraniaObrazovky::z_edid_bloku(e, VelkostPisma::Bezne));
         assert_ne!(st(&umely), st(&tv), "umelý monitor a televízor – iná stupnica");
+    }
+
+    /// **H236 – odpojenie → čakanie → pripojenie iného EDID** (skúška 12. 12. na 02 X96 Max Plus: „výstup odpojený“
+    /// 08:00:46, po zapojení do TV žiadny riadok, ikony v stupnici umelého monitora): po odpojení Domov čaká;
+    /// pripojenie (udalosť alebo kláves) zistí výstup znova – televízor s iným EDID = obrazovka a stupnica znova;
+    /// EDID hneď po pripojení ešte nie je → ďalší pokus po 300 ms (nie záložné režimy jadra bez EDID).
+    #[test]
+    fn h236_hdmi_odpojenie_cakanie_pripojenie() {
+        let edid = |b21: u8, b22: u8| {
+            let mut e = vec![0u8; 128];
+            e[..8].copy_from_slice(&[0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]);
+            e[18] = 1;
+            e[19] = 4;
+            e[21] = b21;
+            e[22] = b22;
+            let sucet = e[..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+            e[127] = 0u8.wrapping_sub(sucet);
+            e
+        };
+        let (umely, tv) = (edid(79, 0), edid(95, 54));
+        // jadro: odpojený, potom pripojený bez EDID (DDC ešte nie), potom televízor
+        let mut vystup = vec![(false, None), (true, None), (true, Some(tv.clone()))].into_iter();
+        let mut cakania = Vec::new();
+        let mut s = SledovanieHdmi::default();
+        let mut zisti = |s: &mut SledovanieHdmi, stary: &[u8]| {
+            s.zisti(stary, || vystup.next().unwrap_or((false, None)), |d| cakania.push(d))
+        };
+        assert!(!s.caka());
+        assert_eq!(zisti(&mut s, &umely), (KrokHdmi::Odpojeny, 1), "odpojenie");
+        assert!(s.caka(), "čaká sa na pripojenie");
+        assert_eq!(zisti(&mut s, &umely), (KrokHdmi::Znova, 2), "pripojenie – EDID na 2. pokus");
+        assert!(!s.caka());
+        assert_eq!(cakania, [ODSTUP_EDID]);
+        // monitor bez EDID ani po 3 pokusoch – obrazovka znova (záložné režimy), nečaká sa donekonečna
+        let mut s = SledovanieHdmi::default();
+        let mut n = 0;
+        let r = s.zisti(
+            &tv,
+            || {
+                n += 1;
+                (true, None)
+            },
+            |_| {},
+        );
+        assert_eq!((r, n), ((KrokHdmi::Znova, POKUSY_EDID), POKUSY_EDID));
+        // ten istý televízor po odpojení – nič (jadro obnoví režim samo), čakanie končí
+        let mut s = SledovanieHdmi { odpojeny: true };
+        assert_eq!(s.zisti(&tv, || (true, Some(tv.clone())), |_| {}), (KrokHdmi::TenIsty, 1));
+        assert!(!s.caka());
+        // riadky denníka: kláves bez televízora nič, kláves s novým televízorom áno, EDID na 2. pokus áno
+        assert_eq!(riadok_hdmi_znova(KrokHdmi::Odpojeny, 1, true), None);
+        assert!(
+            riadok_hdmi_znova(KrokHdmi::Znova, 1, true).is_some_and(|r| r.contains("kláves len prebudil"))
+        );
+        assert!(riadok_hdmi_znova(KrokHdmi::Znova, 2, false).is_some_and(|r| r.contains("EDID na 2. pokus")));
+        assert_eq!(riadok_hdmi_znova(KrokHdmi::TenIsty, 1, false), None);
+        // iný EDID = iná stupnica (umelý monitor „79 × 0 cm“ → televízor 95 × 54 cm)
+        let st = |e: &[u8]| StupnicaTv::pre(&MeraniaObrazovky::z_edid_bloku(e, VelkostPisma::Bezne));
+        assert_ne!(st(&umely), st(&tv));
+    }
+
+    /// **H236** (vlastník 12. 12.: „pri návrate z akéhokoľvek podokna kurzor na S3“): zameranie na dlaždicu S3 – zo
+    /// zamerania inde (Počasie, Nastavenia, zdroj); bez dlaždice S3 ostáva doterajšie. Zdroj: slučka Domova volá
+    /// `zamer_s3` pri štarte a pred každým návratom (Nastavenia, Živá TV, Filmy a seriály, film z USB, otvorenie S3,
+    /// prebudenie po šetriči, tri zatvorenia okna Počasia) a prebudenie po tlačidle Vypnúť po predvolenom prvku.
+    #[test]
+    fn h236_zameranie_na_s3_po_navrate() {
+        use orchidea_tv::PrvokDomova as P;
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+        let s3 = P::Aplikacia(Aplikacia::MedialnyServer);
+        let u = udaje(PocasieDomova::Bez);
+        assert!(u.aplikacie.contains(&Aplikacia::MedialnyServer), "S3 je medzi aplikáciami Domova");
+        let mut d = Domov::so_stupnicou(u.clone(), st);
+        for ine in [P::Pocasie, P::System(Aplikacia::Nastavenia), P::Aplikacia(Aplikacia::ZivaTv)] {
+            d.zamer(ine);
+            zamer_s3(&mut d);
+            assert_eq!(d.zamerany(), s3, "z {ine:?}");
+        }
+        assert_eq!(zamer_s3(&mut d), Akcia::Nic, "už zameraná – bez prekreslenia");
+        // po Vypnúť: kláves Domov (predvolený prvok), potom S3
+        d.udalost(Udalost::Kluc(Kluc::Domov));
+        zamer_s3(&mut d);
+        assert_eq!(d.zamerany(), s3);
+        // bez dlaždice S3 – doterajšie zameranie
+        let mut bez = u;
+        bez.aplikacie.retain(|a| *a != Aplikacia::MedialnyServer);
+        let mut d = Domov::so_stupnicou(bez, st);
+        let pred = d.zamerany();
+        assert_eq!(zamer_s3(&mut d), Akcia::Nic);
+        assert_eq!(d.zamerany(), pred);
+        // zdroj slučky Domova: štart a všetky návraty
+        let zdroj = include_str!("tv_obrazovka.rs");
+        let kod = &zdroj[..zdroj.find("#[cfg(test)]\nmod skusky {").expect("skúšky")];
+        let telo = |f: &str| {
+            let z = kod.find(&format!("\nfn {f}(")).expect("funkcia");
+            let k = kod[z + 1..].find("\nfn ").map_or(kod.len(), |k| z + 1 + k);
+            &kod[z..k]
+        };
+        assert_eq!(telo("beh").matches("zamer_s3(&mut d);").count(), 10, "štart a návraty v slučke Domova");
+        assert!(
+            telo("prebud").contains("Kluc::Domov));\n        // H236"),
+            "po Vypnúť S3 po predvolenom prvku"
+        );
     }
 
     /// **H225:** originál pozadia pre šetrič Filmy len v pokoji: Filmy zvolené (aj v striedaní), film nehrá, 2 min

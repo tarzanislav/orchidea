@@ -11,7 +11,7 @@ pub mod zdroj;
 pub mod ziva;
 
 pub use chyba::{ChybaIptv, DruhChybyIptv, OdozvaChybyIptv, PrikazChybyIptv};
-pub use cislo::{CisloStanice, LOGO_PANELA, PanelStanice, RozpisaneCislo};
+pub use cislo::{CisloStanice, LOGO_PANELA, PanelStanice, RozpisaneCislo, rez_relacie};
 pub use detail::{
     DetailVod, DielVod, OdozvaDetailuVod, PrikazDetailuVod, UdajeDetailuVod, UdalostDetailuVod,
     ZonaDetailuVod,

@@ -1635,6 +1635,9 @@ fn h207_krajina_povodu() {
     let z = kn.zoznam_krajin(Jazyk::Sk);
     assert_eq!(z.len(), orchidea_lokalizacia::krajiny::KRAJINY.len());
     assert_eq!(&z[..4], ["Japonsko", "Francúzsko", "Česko", "Slovensko"]);
+    // H237 (vlastník 12. 12., výklad A): za Slovenskom Južná Kórea, Spojené štáty, Čína, potom Španielsko (FR je hore)
+    let meno = |k: &str| orchidea_lokalizacia::krajiny::meno(k, Jazyk::Sk).unwrap().to_string();
+    assert_eq!(&z[4..8], [meno("KR"), meno("US"), meno("CN"), meno("ES")]);
     // pevné bez tých, čo sú medzi pozeranými (FR, JP): 15, posledná India; H217: potom Krajina neznáma; potom abeceda
     assert_eq!(z[16], "India");
     assert_eq!(z[17], "Krajina neznáma");

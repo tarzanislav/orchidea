@@ -299,6 +299,16 @@ fn panel_stanice_po_prepnuti() {
                 tema.meno
             );
             assert_eq!(m.iter().any(|x| x.co == "Večerné správy a počasie"), relacia);
+            // H237: relácia jemne menšia ako meno stanice (TV 20 a 28 bodov)
+            if let Some(r) = m.iter().find(|x| x.co == "Večerné správy a počasie") {
+                assert!(
+                    r.velkost < hlavny.velkost && r.velkost >= hlavny.velkost * 0.6,
+                    "{} {}",
+                    r.velkost,
+                    hlavny.velkost
+                );
+                assert_eq!(r.velkost, orchidea_tv::iptv::rez_relacie(&st).velkost);
+            }
             for x in m.iter().filter(|x| !x.co.trim().is_empty()) {
                 if let Some(min) = pozadovany_kontrast(tema, x, true) {
                     assert!(x.najmensi + 1e-6 >= min, "{}: „{}“ kontrast {:.2}", tema.meno, x.co, x.najmensi);
