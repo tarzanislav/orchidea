@@ -343,6 +343,12 @@ impl<R: Read + Seek> CitanieZip<R> {
         if s.dlzka > s.komprimovana.saturating_mul(POMER_DEFLATE).saturating_add(1024) {
             return Err(chyba("zip: nemožný pomer rozbalenia"));
         }
+        // H249: ani opačne – kodér DEFLATE pri nestlačiteľných údajoch volí uložené bloky (5 B na 64 KiB), teda
+        // komprimovaná ≤ dĺžka × 9/8 + 1 KiB; inak by mnoho položiek s malou deklarovanou dĺžkou, ktoré ukazujú na tie
+        // isté veľké údaje, čítalo z USB stovky GB (strop rozbalených bajtov zipu by nestrážil nič)
+        if s.komprimovana > s.dlzka.saturating_add(s.dlzka / 8).saturating_add(1024) {
+            return Err(chyba("zip: nemožný pomer rozbalenia"));
+        }
         self.zdroj.seek(SeekFrom::Start(s.posun))?;
         let mut h = [0u8; 30];
         self.zdroj.read_exact(&mut h)?;
@@ -468,6 +474,12 @@ mod skusky {
         bomba[ustredna + 24..ustredna + 28].copy_from_slice(&600_000u32.to_le_bytes());
         let mut cb = CitanieZip::otvor(Cursor::new(bomba)).unwrap();
         let e = cb.citaj_rozbal(0, 1 << 30, &|_: &[u8], _| panic!("nesmie rozbaľovať")).unwrap_err();
+        assert!(e.to_string().contains("pomer"), "{e}");
+        // H249: opačne – komprimovaná dĺžka ďaleko nad deklarovanou (položky ukazujúce na cudzie veľké údaje)
+        let mut citanie = d.clone();
+        citanie[ustredna + 20..ustredna + 24].copy_from_slice(&100_000u32.to_le_bytes());
+        let mut cc = CitanieZip::otvor(Cursor::new(citanie)).unwrap();
+        let e = cc.citaj_rozbal(0, 1 << 30, &|_: &[u8], _| panic!("nesmie rozbaľovať")).unwrap_err();
         assert!(e.to_string().contains("pomer"), "{e}");
         // meno „album/\x9f.jpg“ (OEM) – náhradný znak, nie chyba
         let mut oem = d.clone();

@@ -44,6 +44,8 @@ pub const PRIECINOK_USB: &str = "ALBUM";
 /// súbory zipu preskočia. Spolu s pomerom rozbalenia (`zip::POMER_DEFLATE`), deklarovanou aj skutočnou dĺžkou
 /// a [`NAJVIAC_BAJTOV`] na súbor – žiadna „zip bomba“.
 pub const NAJVIAC_ZO_ZIPU: u64 = 2 << 30;
+/// **H249:** voľné miesto, ktoré import na karte vždy nechá (plná karta = nastavenia ani merania sa nezapíšu).
+pub const REZERVA_KARTY: u64 = 512 << 20;
 
 /// Limity hlavičky (ako Album – 50 Mpx).
 fn limity() -> Limity {
@@ -215,6 +217,15 @@ pub fn importuj_zip<R: Read + Seek>(
             continue;
         }
         if *fotiek >= NAJVIAC_FOTIEK {
+            s.preskocenych += 1;
+            continue;
+        }
+        // H249: rezerva na karte – Album nesmie zaplniť 2. oddiel (nastavenia, merania, pamäť plagátov)
+        let volne = ciel
+            .ancestors()
+            .find(|p| p.exists())
+            .and_then(|p| crate::sys::volne_bajty(&p.to_string_lossy()).ok());
+        if volne.is_some_and(|v| v < REZERVA_KARTY.saturating_add(d.len() as u64)) {
             s.preskocenych += 1;
             continue;
         }

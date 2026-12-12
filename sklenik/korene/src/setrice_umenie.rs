@@ -408,6 +408,10 @@ pub fn diela_v_html(html: &str) -> Vec<String> {
         if matches!(dalsi, Some('"' | '\'' | '?' | '#')) && je_id_webumenia(id) && !v.iter().any(|x| x == id)
         {
             v.push(id.to_string());
+            // H249: strop (zmenená stránka s desaťtisícmi odkazov nesmie byť kvadratická – CPU krabičky)
+            if v.len() >= 100 {
+                break;
+            }
         }
     }
     v
@@ -426,8 +430,10 @@ pub fn datovanie_webumenia(popis: &str) -> String {
 pub fn galeria_webumenia(html: &str, id: &str) -> String {
     if let Some(i) = html.find("gallery=") {
         let za = &html[i + 8..];
-        let k = za.find(['"', '\'', '&']).unwrap_or(za.len()).min(200);
-        let g = dekoduj_adresu(&za[..k]);
+        // H249: koniec hodnoty najviac 200 bajtov ďalej – inak sa galéria neberie (rez na 200 bajtoch mohol padnúť
+        // uprostred viacbajtového znaku UTF-8 → pád vlákna)
+        let k = za.find(['"', '\'', '&']).unwrap_or(za.len());
+        let g = if k <= 200 { dekoduj_adresu(&za[..k]) } else { String::new() };
         let g = g.split(", ").next().unwrap_or(&g).trim().to_string();
         if !g.is_empty() && g.chars().any(char::is_alphabetic) {
             return kratko(&g, 60);
@@ -497,13 +503,18 @@ pub fn webumenia_dielo(html: &str) -> Option<Polozka> {
     if !obraz.starts_with("https://") || !obraz.contains("/images/diela/") {
         return None;
     }
-    // ID z adresy stránky (og:url) alebo z odkazu na stiahnutie
+    // ID z odkazu na stiahnutie – H249: len odkaz **toho istého diela** ako `og:image` (`…/SVK_SNG.O_614/…`);
+    // odkaz na stiahnutie iného (voľného) diela na stránke chráneného diela sa nesmie počítať
     let id = html
         .match_indices("/dielo/")
         .filter_map(|(i, _)| {
             let za = &html[i + 7..];
             let k = za.find('/')?;
-            (za[k..].starts_with("/stiahnut") && je_id_webumenia(&za[..k])).then(|| za[..k].to_string())
+            let id = &za[..k];
+            (za[k..].starts_with("/stiahnut")
+                && je_id_webumenia(id)
+                && obraz.contains(&format!("/{}/", id.replace(':', "_"))))
+            .then(|| id.to_string())
         })
         .next()?;
     let male = html.to_lowercase();
@@ -763,6 +774,15 @@ mod skusky {
         assert_eq!(datovanie_webumenia("grafika, datovanie: 1936, miery: x"), "1936");
         assert_eq!(datovanie_webumenia("kresba, datovanie: 19. storočie"), "19. storočie");
         assert_eq!(galeria_webumenia("", "SVK:GMB.A_1"), "Galéria mesta Bratislavy");
+        // H249: chránené dielo s odznakom a odkazom na stiahnutie **iného** (voľného) diela – nevezme sa
+        let cudzi = dielo(true).replace("SVK:SNG.O_614/stiahnut", "SVK:SNG.O_999/stiahnut");
+        let o = rozober(cudzi.as_bytes()).unwrap();
+        assert!(o.polozky.is_empty() && o.preskocene == 1, "odkaz na stiahnutie iného diela");
+        // H249: dlhá hodnota `gallery=` s diakritikou (rez na 200 bajtoch uprostred znaku) – bez pádu
+        let dlha = format!("gallery=x{}", "á".repeat(150));
+        assert_eq!(galeria_webumenia(&dlha, "SVK:SNG.O_1"), "Slovenská národná galéria");
+        let mnoho: String = (0..5000).map(|i| format!("<a href=\"/dielo/SVK:SNG.O_{i}\">")).collect();
+        assert_eq!(diela_v_html(&mnoho).len(), 100);
     }
 
     /// **H241 – Commons pri umení:** socha na výšku (1500 × 3000) sa pri celom diele vezme (fotky šetriča H240 ju

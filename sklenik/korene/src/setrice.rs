@@ -557,9 +557,12 @@ fn zapis_obrazok(dir: &Path, subor: &str, d: &[u8]) -> io::Result<()> {
 /// **H241 (H246 S7):** čakanie po výpadku siete (s) – potom ten istý parameter znova.
 pub const PO_VYPADKU_SIETE: u64 = 3600;
 
-/// Chyba je odpoveď servera (`HTTP 404` …, telo), nie výpadok spojenia – texty [`Siet`] krabičky aj zberača.
-fn je_odpoved_servera(e: &str) -> bool {
-    e.starts_with("HTTP ") || e.starts_with("telo")
+/// Chyba je výpadok siete (spojenie, preklad mena, TLS) – texty [`Siet`] krabičky aj zberača. **H249:** výpočet
+/// výpadkov, nie odpovedí: všetko ostatné (`HTTP 404`, telo, zlá adresa – KLÍČ „HTTP“, zberač „odpoveď HTTP sa
+/// nedá prečítať“, priveľa presmerovaní) je trvalá chyba – parameter sa preskočí, inak by sa ten istý zlý parameter
+/// (napr. prázdna adresa neznámej predpony) skúšal každú hodinu navždy.
+fn je_vypadok_siete(e: &str) -> bool {
+    ["spojenie", "preklad mena", "TLS", "šifrované spojenie"].iter().any(|z| e.starts_with(z))
 }
 
 /// Najviac verzií jedného obrázka na serveri (oprava poškodeného = nový súbor `id#n`).
@@ -1001,7 +1004,7 @@ impl Stahovanie {
                 return Krok::Pockaj(s);
             }
             // H241 (H246 S7): výpadok siete – obrázok sa nestratí, znova o hodinu
-            Err(ChybaZdroja::Ina(e)) if !je_odpoved_servera(&e) => {
+            Err(ChybaZdroja::Ina(e)) if je_vypadok_siete(&e) => {
                 self.polozky.push_front(p);
                 return Krok::Pockaj(PO_VYPADKU_SIETE);
             }
@@ -1071,7 +1074,7 @@ impl Stahovanie {
             }
             // H241 (H246 S7): výpadok siete (spojenie, DNS, TLS – napr. krabička bez času po štarte) – parameter ani
             // podrobnosti sa nepreskočia, znova o hodinu (nie všetky kategórie preč a 24 h nič)
-            Err(ChybaZdroja::Ina(e)) if !je_odpoved_servera(&e) => {
+            Err(ChybaZdroja::Ina(e)) if je_vypadok_siete(&e) => {
                 if !zoznamova {
                     self.podrobnosti.push_front((String::new(), adresa.to_string()));
                 }
@@ -1482,6 +1485,19 @@ mod skusky {
         s.odpovede.push(("Kat%20A".into(), Err(ChybaZdroja::Ina("spojenie (TimedOut)".into()))));
         let mut st = Stahovanie::default();
         assert_eq!(st.krok(&koren, &b, &mut s, &uprav, Limity::KRABICKA), Krok::Pockaj(PO_VYPADKU_SIETE));
+        // H249: hodinu čaká len výpadok siete; zlá adresa (KLÍČ „HTTP“, zberač „odpoveď HTTP …“) je trvalá chyba
+        for e in [
+            "spojenie TimedOut",
+            "preklad mena",
+            "TLS",
+            "šifrované spojenie (TLS) zlyhalo",
+            "preklad mena servera zlyhal",
+        ] {
+            assert!(je_vypadok_siete(e), "{e}");
+        }
+        for e in ["HTTP", "HTTP 404", "telo InvalidData", "odpoveď HTTP sa nedá prečítať"] {
+            assert!(!je_vypadok_siete(e), "{e}");
+        }
         s.odpovede[0].1 = Err(ChybaZdroja::Ina("HTTP 404".into()));
         assert!(matches!(st.krok(&koren, &b, &mut s, &uprav, Limity::KRABICKA), Krok::Chyba(_)));
         assert!(s.ziadosti[1].contains("Kat%20A"), "po výpadku tá istá kategória");
