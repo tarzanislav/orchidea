@@ -537,6 +537,7 @@ impl Kreslic {
         // pri úzkom (dlaždice, ikony) by hľadanie koncov úsekov stálo viac ako výpočet každého bodu
         let rastuce = w >= 1024.0 && stlpce.windows(2).all(|d| d[0] <= d[1]);
         let mut dlzka = 1i32;
+        let mut indexy: Vec<u8> = Vec::with_capacity(stlpce.len());
         for py in (y.floor() as i32 - 1).max(oy0)..((y + h).ceil() as i32 + 1).min(sh) {
             let by = py as f32 + 0.5;
             let riadok = &mut self.p.body[py as usize * sirka..(py as usize + 1) * sirka];
@@ -561,8 +562,15 @@ impl Kreslic {
             };
             let (vl, vp) = plny_usek(xa, xb, &mut okraj);
             if !rastuce {
-                for px in vl..vp {
-                    riadok[px as usize] = farba(px);
+                // indexy farieb najprv v súvislom poli (počítanie v plávajúcej čiarke ide vektorovo), potom tabuľka
+                indexy.clear();
+                indexy.extend(
+                    stlpce[(vl - xa) as usize..(vp - xa) as usize]
+                        .iter()
+                        .map(|&s| bajt(((s + podiel_riadka) / 2.0).clamp(0.0, 1.0) * 255.0)),
+                );
+                for (b, &i) in riadok[vl as usize..vp as usize].iter_mut().zip(&indexy) {
+                    *b = farby[i as usize];
                 }
                 continue;
             }
@@ -1022,15 +1030,55 @@ impl Kreslic {
             *t = v as u8;
         }
         let (ox0, oy0, sw, sh) = self.hranice();
+        // vnútro v riadku `by` medzi `a` a `b` (vrátane – kríž je v riadku jeden súvislý úsek, `vnutri` je prah na
+        // |dx|): bod najbližšie stredu, odtiaľ delením intervalu k okrajom – bod po bode to isté ako `vnutri` v
+        // každom bode
+        let usek_vnutra = |a: i32, b: i32, by: f32| -> (i32, i32) {
+            if a >= b {
+                return (a, a);
+            }
+            let v = |px: i32| vnutri(px as f32 + 0.5, by);
+            let m0 = (icx - 0.5).floor() as i32;
+            let m = if v(m0) {
+                m0
+            } else if v(m0 + 1) {
+                m0 + 1
+            } else {
+                return (a, a);
+            };
+            // prvý bod s `v` v [lo, hi) pri neklesajúcom `v` (false … true)
+            let prvy_true = |mut lo: i32, mut hi: i32| {
+                while lo < hi {
+                    let s = lo + (hi - lo) / 2;
+                    if v(s) { hi = s } else { lo = s + 1 }
+                }
+                lo
+            };
+            // prvý bod bez `v` v [lo, hi) pri nerastúcom `v` (true … false)
+            let prvy_false = |mut lo: i32, mut hi: i32| {
+                while lo < hi {
+                    let s = lo + (hi - lo) / 2;
+                    if v(s) { lo = s + 1 } else { hi = s }
+                }
+                lo
+            };
+            if m < a {
+                (a, prvy_false(a, b))
+            } else if m >= b {
+                (prvy_true(a, b), b)
+            } else {
+                (prvy_true(a, m), prvy_false(m + 1, b))
+            }
+        };
         if ihx >= 1.0 && ihy >= 1.0 {
+            let (sa, sb) = (((icx - ihx).floor() as i32).max(ox0), ((icx + ihx).ceil() as i32).min(sw));
             for py in ((icy - ihy).floor() as i32).max(oy0)..((icy + ihy).ceil() as i32).min(sh) {
-                for px in ((icx - ihx).floor() as i32).max(ox0)..((icx + ihx).ceil() as i32).min(sw) {
-                    if vnutri(px as f32 + 0.5, py as f32 + 0.5) {
-                        let i = py as usize * self.p.sirka + px as usize;
-                        let b = self.p.body[i];
-                        let t = |s: u32| (tabulka[((b >> s) & 0xFF) as usize] as Farba) << s;
-                        self.p.body[i] = t(16) | t(8) | t(0);
-                    }
+                let (l, p) = usek_vnutra(sa, sb, py as f32 + 0.5);
+                let i = py as usize * self.p.sirka;
+                for b in &mut self.p.body[i + l as usize..i + p as usize] {
+                    let c = *b;
+                    let t = |s: u32| (tabulka[((c >> s) & 0xFF) as usize] as Farba) << s;
+                    *b = t(16) | t(8) | t(0);
                 }
             }
         }
@@ -1110,11 +1158,10 @@ impl Kreslic {
         for py in py_od..py_do {
             let by = py as f32 + 0.5;
             let mut riadok_hotovy = false;
-            for px in px_od..px_do {
+            // vnútro (`vnutri`) sa preskočí naraz – súvislý úsek v riadku
+            let (vl, vp) = usek_vnutra(px_od, px_do, by);
+            for px in (px_od..vl).chain(vp..px_do) {
                 let bx = px as f32 + 0.5;
-                if vnutri(bx, by) {
-                    continue;
-                }
                 let i = py as usize * self.p.sirka + px as usize;
                 let b = self.p.body[i];
                 self.p.body[i] = if px >= rl && px <= rp {
@@ -2707,6 +2754,53 @@ mod skusky {
                     nove.p.body == stare.p.body,
                     "mierka {m}, pokus {i}, {x} {y} {w} {h} {r}, orez {orez:?}"
                 );
+            }
+        }
+    }
+
+    /// Tieň s orezaním (aj cez stred, len naľavo či napravo od stredu, len pás) je vnútri orezania bod po bode ako
+    /// pôvodný výpočet celého tieňa a mimo neho sa nemení – vnútro sa preskakuje po úsekoch.
+    #[test]
+    fn tien_s_orezanim_ako_povodny() {
+        for &m in &[1.0f32, 1.5, 2.0 / 3.0] {
+            for &(x, y, w, h, r, rozsah, sila) in &[
+                (40.0f32, 30.0f32, 240.0f32, 200.0f32, 12.0f32, 24.0f32, 6u8),
+                (40.3, 30.7, 241.6, 159.2, 30.0, 24.0, 5),
+                (10.25, 5.5, 60.0, 20.0, 10.0, 8.0, 40),
+                (100.5, 100.5, 3.0, 3.0, 1.5, 6.0, 30),
+            ] {
+                let podklad = || {
+                    let mut k = Kreslic::novy(380.0, 300.0, m, 0x8090A0);
+                    k.obdlznik(0.0, 0.0, 190.0, 300.0, 0.0, 0xF0E0D0);
+                    k
+                };
+                let mut cely = podklad();
+                tien_povodny(&mut cely, x, y, w, h, r, rozsah, sila);
+                let (sw, sh) = (cely.p.sirka, cely.p.vyska);
+                let stred = (((x + w / 2.0) * m) as usize).min(sw - 1);
+                for orez in [
+                    (0, 0, sw, sh),
+                    (stred.saturating_sub(7), 0, (stred + 9).min(sw), sh),
+                    (0, 40, stred / 2, sh),
+                    ((stred + 30).min(sw - 1), 0, sw, sh),
+                    (13, 57, stred, 58),
+                ] {
+                    let mut a = podklad();
+                    a.nastav_orez(Some(orez));
+                    a.tien(x, y, w, h, r, rozsah, sila);
+                    let zaklad = podklad();
+                    for py in 0..sh {
+                        for px in 0..sw {
+                            let i = py * sw + px;
+                            let dnu = px >= orez.0 && px < orez.2 && py >= orez.1 && py < orez.3;
+                            let ocak = if dnu { cely.p.body[i] } else { zaklad.p.body[i] };
+                            assert_eq!(
+                                a.p.body[i], ocak,
+                                "mierka {m}, {x} {y} {w} {h} {r}, orez {orez:?}, bod {px} {py}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }
