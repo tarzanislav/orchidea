@@ -44,6 +44,11 @@ pub const NAJVIAC_CHYB: u32 = 5;
 pub const NAJVIAC_DETAILOV_ZA_DEN: usize = 3000;
 /// Titul, ktorý v detaile označenia nemal, sa skúsi znova najskôr po toľkých dňoch.
 pub const ZNOVA_BEZ_ID_DNI: i64 = 7;
+/// **H254 N1:** chyba siete (nie servera) – sieť nedostupná, čas vypršal; nepočíta sa do vzdania.
+pub fn je_chyba_siete(druh: &str) -> bool {
+    druh.contains("sieť") || druh.contains("čas vypršal") || druh.contains("neodpovedá")
+}
+
 /// Balík pre proces 1 (v pamäti, len root).
 pub const PRIECINOK_BALIKA: &str = "/run/sklenik/verejne-zoznamy";
 pub const SUBOR_BALIKA: &str = "balik";
@@ -288,6 +293,8 @@ pub struct VytahVerejnych {
     vynechanych: usize,
     detailov: usize,
     chyb: u32,
+    /// **H254 N1:** chyby siete za sebou (nepočítajú sa do vzdania, do záznamu len prvá)
+    chyb_siete: u32,
     /// odklad po chybe (sekundy) – vlákno ho premení na čas
     pub(crate) odklad: Option<Duration>,
     /// zo zoznamov servera, pravidiel
@@ -324,6 +331,7 @@ impl Default for VytahVerejnych {
             vynechanych: 0,
             detailov: 0,
             chyb: 0,
+            chyb_siete: 0,
             odklad: None,
             zoznamov_servera: 0,
             pravidiel: 0,
@@ -420,7 +428,23 @@ impl VytahVerejnych {
             },
         };
         match r {
-            Ok(()) => self.chyb = 0,
+            Ok(()) => {
+                self.chyb = 0;
+                self.chyb_siete = 0;
+            }
+            // H254 N1 (denník 02 12. 12. 18:36–18:40): sieť nedostupná (čip siete v pokoji spal) – výťah sa nevzdá,
+            // pokus o minútu, do záznamu len prvá chyba za sebou
+            Err(e) if je_chyba_siete(&e.druh) => {
+                self.chyb_siete += 1;
+                self.odklad = Some(e.opakovat_po.unwrap_or(ODKLAD_PO_CHYBE));
+                if self.chyb_siete == 1 {
+                    po.riadky.push(format!(
+                        "S3: verejné zoznamy – sieť nedostupná ({}), ďalší pokus o {} s",
+                        e.druh,
+                        ODKLAD_PO_CHYBE.as_secs()
+                    ));
+                }
+            }
             Err(e) => {
                 self.chyb += 1;
                 if self.chyb >= NAJVIAC_CHYB {
@@ -567,6 +591,8 @@ mod skusky {
         detaily: HashMap<String, String>,
         ziadosti: Vec<String>,
         chyb: u32,
+        /// H254: chyby siete (inak chyby servera)
+        siet: bool,
     }
 
     impl ZdrojS3 for Server {
@@ -574,7 +600,8 @@ mod skusky {
             self.ziadosti.push("zoznamy".into());
             if self.chyb > 0 {
                 self.chyb -= 1;
-                return Err(ChybaZdroja { druh: "sieť".into(), opakovat_po: None });
+                let druh = if self.siet { "sieť nedostupná" } else { "stav 503" };
+                return Err(ChybaZdroja { druh: druh.into(), opakovat_po: None });
             }
             Ok(self.zoznamy.clone())
         }
@@ -734,6 +761,30 @@ mod skusky {
 
     /// Chyby servera: odklad rastie (60, 120 … s), po piatich za sebou sa dnešný výťah vzdá (pamäť na kartu, znova
     /// zajtra); úspech chyby vynuluje. Bez tematických zoznamov – hotové bez balíka.
+    /// **H254 N1:** chyby siete výťah nevzdajú (ani po 10), do záznamu len prvá.
+    #[test]
+    fn h254_chyba_siete_nevzda() {
+        assert!(je_chyba_siete("sieť nedostupná") && je_chyba_siete("čas vypršal (server neodpovedá)"));
+        assert!(!je_chyba_siete("server") && !je_chyba_siete("nečakaná odpoveď"));
+        let den = Den::novy(2026, 12, 12);
+        let mut s = server();
+        s.chyb = 10;
+        s.siet = true;
+        let mut v = VytahVerejnych::default();
+        let p = tz::predvolene();
+        let mut riadkov = 0;
+        for _ in 0..10 {
+            let po = v.krok(&mut s, &p, den);
+            riadkov += po.riadky.len();
+            assert!(!po.riadky.iter().any(|r| r.contains("vzdaný")), "{po:?}");
+            assert_eq!(v.odklad, Some(ODKLAD_PO_CHYBE));
+        }
+        assert_eq!(riadkov, 1, "do záznamu len prvá chyba siete");
+        assert!(v.treba(den), "výťah sa nevzdal");
+        let po = v.krok(&mut s, &p, den);
+        assert!(v.odklad.is_none() && v.chyb_siete == 0, "{po:?}");
+    }
+
     #[test]
     fn h212_chyby_odklad_a_vzdanie() {
         let den = Den::novy(2026, 12, 11);
@@ -743,7 +794,7 @@ mod skusky {
         let p = tz::predvolene();
         let po = v.krok(&mut s, &p, den);
         assert_eq!(v.odklad, Some(ODKLAD_PO_CHYBE));
-        assert!(po.riadky[0].contains("chyba servera (sieť), ďalší pokus o 60 s"), "{po:?}");
+        assert!(po.riadky[0].contains("chyba servera (stav 503), ďalší pokus o 60 s"), "{po:?}");
         v.krok(&mut s, &p, den);
         assert_eq!(v.odklad, Some(ODKLAD_PO_CHYBE * 2));
         v.krok(&mut s, &p, den);

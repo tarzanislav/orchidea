@@ -50,6 +50,53 @@ pub fn siet_treba_domovu(film: bool, domov_bezi: bool, od_cinnosti: Duration) ->
     film || (domov_bezi && od_cinnosti < SIET_PO_CINNOSTI)
 }
 
+/// **H252/H254 N1 – sieť pre prácu Domova na pozadí** (denník 02 X96 Max Plus 12. 12. 18:36–18:40 a 01:22–01:54 „sieť
+/// nedostupná“: čip siete zaspal [`SIET_PO_CINNOSTI`] po klávese uprostred výťahu a párovania S3 – R191): proces
+/// Domova (vlákno S3) zapíše súbor v pamäti RAM, kým jeho práca na pozadí beží; KLÍČ drží sieť hore, kým je súbor
+/// čerstvejší ako [`SIET_DOMOVA_PLATI`] ([`siet_ziadana_domovom`]). Chlad: sieť bdie len kým práca naozaj beží.
+pub const SUBOR_SIETE_DOMOVA: &str = "/run/sklenik/siet-domova";
+/// Súbor platí (sieť bdie) toľko od posledného zápisu.
+pub const SIET_DOMOVA_PLATI: Duration = Duration::from_secs(120);
+/// Žiadosť čerstvejšia ako toto = sieť je už hore (KLÍČ ju zobudil); staršia = sieť mohla spať – práca počká.
+pub const SIET_DOMOVA_CERSTVA: Duration = Duration::from_secs(60);
+/// Po novej žiadosti práca počká toľko (čip siete sa zobudí a má cestu za 3–7 s – H117).
+pub const SIET_DOMOVA_POCKAT: Duration = Duration::from_secs(10);
+
+/// Vek súboru žiadosti (`None` = nie je).
+fn vek_suboru(cesta: &std::path::Path) -> Option<Duration> {
+    let m = std::fs::metadata(cesta).ok()?.modified().ok()?;
+    Some(std::time::SystemTime::now().duration_since(m).unwrap_or_default())
+}
+
+/// **Domov:** žiada sieť pre prácu na pozadí (obnoví súbor `cesta`). `true` = sieť už bola žiadaná pred menej ako
+/// [`SIET_DOMOVA_CERSTVA`] (KLÍČ ju drží hore) – práca môže ísť; `false` = práca počká [`SIET_DOMOVA_POCKAT`].
+pub fn ziadaj_siet_v(cesta: &std::path::Path) -> bool {
+    let cerstva = vek_suboru(cesta).is_some_and(|v| v < SIET_DOMOVA_CERSTVA);
+    if let Some(d) = cesta.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    // obsah = čas (zmena obsahu obnoví čas súboru aj na tmpfs)
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let zapisane = std::fs::write(cesta, t.to_string()).is_ok();
+    cerstva || !zapisane
+}
+
+/// Prevádzka ([`SUBOR_SIETE_DOMOVA`]).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn ziadaj_siet() -> bool {
+    ziadaj_siet_v(std::path::Path::new(SUBOR_SIETE_DOMOVA))
+}
+
+/// **KLÍČ:** žiada Domov sieť (súbor mladší ako [`SIET_DOMOVA_PLATI`])? Jeden `stat`.
+pub fn siet_ziadana_domovom_v(cesta: &std::path::Path) -> bool {
+    vek_suboru(cesta).is_some_and(|v| v < SIET_DOMOVA_PLATI)
+}
+
+/// Prevádzka ([`SUBOR_SIETE_DOMOVA`]).
+pub fn siet_ziadana_domovom() -> bool {
+    siet_ziadana_domovom_v(std::path::Path::new(SUBOR_SIETE_DOMOVA))
+}
+
 /// **H137:** strážca v Domove na dne – Domov beží bez filmu (`domov_bezi`), najnižšia úroveň (`index` 0 – 1 jadro,
 /// najnižší takt), mimo núdze pod stropom, procesor nečinný (`vytazenie` pod [`crate::strazca::NECINNOST`]) a
 /// [`DNO_PO`] bez stlačenia: regulátor už nemá kam znížiť – krok po 4 s namiesto 1 s (menej prebudení). Pri neznámom
@@ -632,5 +679,19 @@ connector[37]: HDMI-A-1
         assert!(d.zberacu(), "prvý riadok – sieť ešte beží");
         assert!(d.uzavri(t0 + 2 * POKOJ_PO, Pocitadla::default(), &Okamih::default()).is_some());
         assert!(!d.zberacu(), "druhý len do denníka");
+    }
+
+    /// **H252/H254 N1:** žiadosť o sieť – prvá žiada a čaká, ďalšia do 60 s ide; KLÍČ drží sieť 120 s od zápisu.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h254_siet_pre_pracu_na_pozadi() {
+        let d = std::env::temp_dir().join(format!("h254-siet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let c = d.join("siet-domova");
+        assert!(!siet_ziadana_domovom_v(&c), "bez súboru sieť nežiada");
+        assert!(!ziadaj_siet_v(&c), "prvá žiadosť – sieť mohla spať, práca počká");
+        assert!(siet_ziadana_domovom_v(&c));
+        assert!(ziadaj_siet_v(&c), "hneď potom sieť je žiadaná – práca ide");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

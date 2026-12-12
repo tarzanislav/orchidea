@@ -4824,6 +4824,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         };
         match pokoj {
             Some(p) if p < self.nahodne.pokoj => Err(BrzdaZberu::Cakaj(self.nahodne.pokoj - p)),
+            // H254 N1: sieť pre prácu na pozadí
+            _ if !(self.siet_pozadia)() => Err(BrzdaZberu::Cakaj(crate::domov_pokoj::SIET_DOMOVA_POCKAT)),
             _ => Ok(()),
         }
     }
@@ -4982,6 +4984,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         };
         match pokoj {
             Some(p) if p < sv::POKOJ => Err((Some(sv::POKOJ - p), false)),
+            // H254 N1: sieť pre prácu na pozadí (KLÍČ ju v pokoji uspí) – prvá žiadosť počká, kým sa zobudí
+            _ if !(self.siet_pozadia)() => Err((Some(crate::domov_pokoj::SIET_DOMOVA_POCKAT), false)),
             _ => Ok(dnes),
         }
     }
@@ -5170,6 +5174,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let treba = if detaily { sv::POKOJ } else { sp::POKOJ_KNIZNICE };
         match pokoj {
             Some(p) if p < treba => Err((Some(treba - p), false)),
+            // H254 N1: sieť pre prácu na pozadí
+            _ if !(self.siet_pozadia)() => Err((Some(crate::domov_pokoj::SIET_DOMOVA_POCKAT), false)),
             _ => Ok((dnes, ciele)),
         }
     }
@@ -6149,6 +6155,9 @@ struct VlaknoS3<M> {
     /// **H237:** krabička nad stropom strážcu – párovanie a označenia knižnice (len JSON zo siete) čakajú
     /// ([`nad_stropom_krabicky`])
     teplo_parovania: fn() -> bool,
+    /// **H254 N1:** žiada sieť pre prácu na pozadí ([`crate::domov_pokoj::ziadaj_siet`]); `false` = sieť mohla
+    /// spať – práca počká [`crate::domov_pokoj::SIET_DOMOVA_POCKAT`]
+    siet_pozadia: fn() -> bool,
     /// **H181 D1:** hrá film – akýkoľvek (S3, IPTV, LÝRA): Domov nemá obrazovku ([`crate::tv_obrazovka::hra_film`])
     hra_film: fn() -> bool,
     /// **H181 D1:** pokoj od posledného klávesu ovládača ([`crate::plagaty::pokoj`]; `None` = nevedno)
@@ -6334,6 +6343,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
             teplo_parovania: if cfg!(test) { || false } else { nad_stropom_krabicky },
+            siet_pozadia: if cfg!(test) { || true } else { crate::domov_pokoj::ziadaj_siet },
             hra_film: if cfg!(test) { || false } else { crate::tv_obrazovka::hra_film },
             pokoj_klaves: if cfg!(test) { || None } else { crate::plagaty::pokoj },
             detail_otvoreny: if cfg!(test) { || false } else { detail_na_obrazovke },
@@ -7457,6 +7467,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     // H163 (nález H159 D1): adresa zmenená počas spánku (telefón, PC) – klient starého servera preč,
                     // skôr ako obnoví token a novú dvojicu uloží na kartu k novej adrese
                     self.over_zmenu_adresy();
+                    // H254 N1 (denník 02 16:21, 17:59 „obnova tokenu vopred zlyhala (sieť nedostupná)“): najprv sieť –
+                    // spala → obnova o 10 s, bez chyby
+                    if !(self.siet_pozadia)() {
+                        self.obnova_tokenu_neskor =
+                            Some(Instant::now() + crate::domov_pokoj::SIET_DOMOVA_POCKAT);
+                        continue;
+                    }
                     let r = self.klient.as_mut().map(|k| k.obnov_ak_treba());
                     // obnovené → ďalšie budenie podľa novej platnosti; inak (chyba, netreba, bez klienta) s odkladom
                     // – H126: aj keď je obnovený token hneď zase na obnovu
