@@ -17,6 +17,13 @@ Postup ako pri AC-3 (`over_ac3.py`), toky z kodéra `eac3` FFmpeg (ATSC A/52:201
    ľubovoľného generátora) bit po bite porovnať nejde: pásmo pod fs/16 (3 kHz pri 48 kHz – pod najnižším začiatkom
    SPX, kôš 49 = 0,096·fs, s odstupom 17 košov proti presakovaniu okna) s presnosťou bodu 1 (dolná priepust FFT na
    celom súbore) a energia v tretinooktávových pásmach nad ním ±1,5 dB.
+   **AHT (H234) – dve zmerané odchýlky rozhodcu od normy** (pri porovnaní sa neutralizujú, výstup dekodéra ostáva
+   podľa normy): (a) hebap 4 rozhodca dekóduje riadkom i + 1 tabuľky E4.4 a index 31 nulovým vektorom (norma aj PDF
+   strana 218: 32 riadkov, žiadny nulový) – náš dekodér na porovnanie s voľbou `--rozhodca-vq4`; (b) do košov AHT
+   bez bitov (hebap 0) rozhodca pridáva šum aj pri dithflag = 0, hoci §7.3.4 vyžaduje nulu – tieto koše sa
+   v porovnaní vynechajú: náš dekodér s `--oznac-aht0` dá do nich značku, rozdiel s bežným výstupom v MDCT
+   (okno KBD α = 5 ako §7.9.4, dokonalá rekonštrukcia) určí masku, koše masky sa vynulujú v oboch výstupoch
+   a porovnajú sa signály späť z inverznej MDCT. Energia pásiem SPX sa počíta bez masky.
    Rámce s ECPL (§3.5 – FFmpeg ho tiež nevie) náš dekodér odmieta – počíta sa ako „odmietnuté“. Súbory so
    závislými podtokmi (7.1) sa porovnajú bez dynrng na oboch stranách (`--bez-dynrng`, `-drc_scale 0`): náš dekodér
    pri úplnom zmiešaní použije dynrng posledného závislého podtoku pre všetky kanály (§3.8.5), rozhodca to môže robiť
@@ -228,6 +235,43 @@ def energia_pasiem(x, fs, od):
     return [(a, 10 * np.log10(X[(f >= a) & (f < b)].sum() + 1e-20)) for a, b in zip(hranice, hranice[1:])]
 
 
+N_MDCT = 256
+_KBD = np.sqrt(np.cumsum(np.kaiser(N_MDCT + 1, 5 * np.pi)[:N_MDCT]) / np.kaiser(N_MDCT + 1, 5 * np.pi).sum())
+OKNO = np.concatenate([_KBD, _KBD[::-1]])
+_n, _k = np.arange(2 * N_MDCT), np.arange(N_MDCT)
+KOS = np.cos(np.pi / N_MDCT * (_n[None, :] + 0.5 + N_MDCT / 2) * (_k[:, None] + 0.5))
+
+
+def mdct(x):
+    """MDCT dlhých blokov (A/52 §7.9.4 – okno KBD α = 5) celého signálu po kanáloch: (bloky, 256, kanály);
+    signál sa doplní 256 nulami na oboch koncoch, takže `imdct(mdct(x))` vráti x presne (TDAC)."""
+    n = x.shape[0]
+    p = np.zeros(((n + N_MDCT - 1) // N_MDCT * N_MDCT + 2 * N_MDCT, x.shape[1]))
+    p[N_MDCT:N_MDCT + n] = x
+    bloky = p.shape[0] // N_MDCT - 1
+    seg = np.stack([p[b * N_MDCT:b * N_MDCT + 2 * N_MDCT] for b in range(bloky)])  # (bloky, 512, kanály)
+    return np.einsum("kn,bnc->bkc", KOS, seg * OKNO[None, :, None])
+
+
+def imdct(X, n):
+    bloky = X.shape[0]
+    y = np.zeros(((bloky + 1) * N_MDCT, X.shape[2]))
+    seg = np.einsum("kn,bkc->bnc", KOS, X) * (2.0 / N_MDCT) * OKNO[None, :, None]
+    for b in range(bloky):
+        y[b * N_MDCT:b * N_MDCT + 2 * N_MDCT] += seg[b]
+    return y[N_MDCT:N_MDCT + n]
+
+
+def bez_masky(nas, ref, oznaceny):
+    """H234: koše AHT bez bitov (značka `--oznac-aht0`) vynulované v oboch výstupoch; vráti (náš, rozhodca, podiel
+    vynechaných koeficientov)."""
+    Xn, Xr, Xo = mdct(nas), mdct(ref), mdct(oznaceny)
+    maska = np.abs(Xo - Xn) > 1e-2
+    Xn[maska] = 0
+    Xr[maska] = 0
+    return imdct(Xn, nas.shape[0]), imdct(Xr, ref.shape[0]), float(maska.mean())
+
+
 def fate():
     subory = sorted(s for s in os.listdir(FATE) if s.endswith((".eac3", ".ec3"))) \
         if FATE and os.path.isdir(FATE) else []
@@ -235,8 +279,9 @@ def fate():
         print("\n⏭ skúšobné súbory FATE E-AC-3 nie sú k dispozícii")
         return
     print("\n| súbor FATE (bez ditheru) | rámcov | kanálov | SPX / AHT / závislé / ECPL | celé (RMS / max) | "
-          "pod fs/16 (RMS / max) | pásma nad fs/16 (najväčší rozdiel dB) | výsledok |")
-    print("|---|---|---|---|---|---|---|---|")
+          "pod fs/16 (RMS / max) | pásma nad fs/16 (najväčší rozdiel dB) | AHT: vynechané koše / podľa normy "
+          "(RMS / max) | výsledok |")
+    print("|---|---|---|---|---|---|---|---|---|")
     for s in subory:
         cesta = os.path.join(FATE, s)
         bez = os.path.join(PRAC, "fate_" + s + ".bez.eac3")
@@ -244,14 +289,14 @@ def fate():
             uprav(cesta, bez, "--dither", "0")
         except RuntimeError as e:
             CHYBY.append(f"FATE {s}: {e}")
-            print(f"| {s} | – | – | – | – | – | – | ❌ {str(e)[:80]} |")
+            print(f"| {s} | – | – | – | – | – | – | – | ❌ {str(e)[:80]} |")
             continue
         try:
             ref = ffmpeg_dekoduj(bez, bez + ".ff.f32")
         except subprocess.CalledProcessError:
             # A 12. 12.: úprava toku bez ditheru (media_ac3 --uprav) pri súbore so závislými podtokmi (7.1) dá tok,
             # ktorý rozhodca neotvorí – chyba nástroja úpravy, nie dekodéra; súbor sa preskočí a zapíše (otvorené)
-            print(f"| {s} | – | – | – | – | – | – | ⚠ upravený tok rozhodca neotvorí – preskočené |")
+            print(f"| {s} | – | – | – | – | – | – | – | ⚠ upravený tok rozhodca neotvorí – preskočené |")
             continue
         _, _, predbezne, _ = nas_dekoduj(bez, bez + ".nas.f32", 0, "--kanalov", str(ref.shape[1]))
         bez_dynrng = predbezne.get("eac3_zavisle", 0) > 0
@@ -261,19 +306,31 @@ def fate():
                                  "stream=sample_rate", "-of", "default=nk=1:nw=1", bez], capture_output=True,
                                 text=True, check=True).stdout.split()[0])
         k = ref.shape[1]
-        ok, nas, stat, chyba = nas_dekoduj(bez, bez + ".nas.f32", k, "--kanalov", str(k),
-                                           *(["--bez-dynrng"] if bez_dynrng else []))
+        volby = ["--kanalov", str(k)] + (["--bez-dynrng"] if bez_dynrng else [])
+        aht = predbezne.get("eac3_aht", 0) > 0
+        ok, nas, stat, chyba = nas_dekoduj(bez, bez + ".nas.f32", k, *volby, *(["--rozhodca-vq4"] if aht else []))
         nastroje = (f"{stat.get('eac3_spx', 0)} / {stat.get('eac3_aht', 0)} / {stat.get('eac3_zavisle', 0)} / "
                     f"{stat.get('eac3_ecpl', 0)}")
         if stat.get("eac3_ecpl", 0) > 0:
-            print(f"| {s} | {stat.get('eac3_ramcov', 0)} | {k} | {nastroje} | – | – | – | ⏭ ECPL odmietnuté |")
+            print(f"| {s} | {stat.get('eac3_ramcov', 0)} | {k} | {nastroje} | – | – | – | – | ⏭ ECPL odmietnuté |")
             continue
         n = min(len(nas), len(ref))
         dlzka_ok = len(nas) == len(ref) or (len(ref) - len(nas)) in (256, 512, 768, 1536)
-        rms, mx = presnost(nas[:n], ref[:n])
+        nas_p, ref_p, aht_stlpec = nas[:n], ref[:n], "–"
+        if aht:
+            # H234: odchýlky rozhodcu pri AHT – VQ4 ako rozhodca (vyššie) a koše bez bitov vynechané (maska)
+            ok_o, oznaceny, _, chyba_o = nas_dekoduj(bez, bez + ".oznac.f32", k, *volby, "--rozhodca-vq4",
+                                                    "--oznac-aht0")
+            _, podla_normy, _, _ = nas_dekoduj(bez, bez + ".norma.f32", k, *volby)
+            if ok_o and oznaceny.shape == nas.shape:
+                nas_p, ref_p, podiel = bez_masky(nas[:n], ref[:n], oznaceny[:n])
+                aht_stlpec = f"{100 * podiel:.1f} % / {stlpec(*presnost(podla_normy[:n], ref[:n]))}"
+            else:
+                ok, chyba = False, chyba + " " + chyba_o
+        rms, mx = presnost(nas_p, ref_p)
         if stat.get("eac3_spx", 0) > 0:
             hranica = fs / 16
-            rms_d, mx_d = presnost(dolna_priepust(nas[:n], fs, hranica), dolna_priepust(ref[:n], fs, hranica))
+            rms_d, mx_d = presnost(dolna_priepust(nas_p, fs, hranica), dolna_priepust(ref_p, fs, hranica))
             p_nas, p_ref = energia_pasiem(nas[:n], fs, hranica), energia_pasiem(ref[:n], fs, hranica)
             rozdiel = max((abs(a[1] - b[1]) for a, b in zip(p_nas, p_ref) if b[1] > -60), default=0.0)
             dobre = ok and dlzka_ok and rms_d < HRANICA_RMS and mx_d <= 4 * HRANICA_MAX and rozdiel <= 1.5
@@ -285,7 +342,7 @@ def fate():
             CHYBY.append(f"FATE {s}: celé {stlpec(rms, mx)}, pod fs/16 {dolne}, pásma {pasma} dB, "
                          f"{len(nas)} / {len(ref)} vzoriek {chyba}")
         print(f"| {s} | {stat.get('eac3_ramcov', 0)} | {k} | {nastroje} | {stlpec(rms, mx)} | {dolne} | {pasma} | "
-              f"{'✅' if dobre else '❌'} |")
+              f"{aht_stlpec} | {'✅' if dobre else '❌'} |")
 
 
 def main():
