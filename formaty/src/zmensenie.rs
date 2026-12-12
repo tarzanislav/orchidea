@@ -226,7 +226,9 @@ pub fn vmesti(o: &Obraz, sirka: usize, vyska: usize) -> Vysledok<Obraz> {
 /// celú plochu ([`vypln`], `vyplnit`) alebo celý zmenšený do rozmeru bez orezu ([`vmesti`]); kvalita 88, baseline
 /// (krabička dekóduje s malou pamäťou). Krabička aj server zberača volajú tú istú funkciu.
 pub fn jpeg_na_obrazovku(data: &[u8], sirka: usize, vyska: usize, vyplnit: bool) -> Vysledok<Vec<u8>> {
-    let o = crate::citaj(data, &crate::obraz::Limity::default())?;
+    // H246: zmenšenina zo zdroja má šírku obrazovky – prísnejšie limity ako predvolené (2 GiB), krabička aj server
+    let limity = crate::obraz::Limity { pixelov: 1 << 25, bajtov: 256 << 20, metadat: 8 << 20 };
+    let o = crate::citaj(data, &limity)?;
     let o = if vyplnit { vypln(&o, sirka, vyska)? } else { vmesti(&o, sirka, vyska)? };
     crate::jpeg::zapis(&o, &crate::jpeg::NastavenieJpeg { kvalita: 88, ..Default::default() })
 }
