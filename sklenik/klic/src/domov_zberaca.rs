@@ -25,7 +25,9 @@
 //!   reštartu. Odtlačok karty dá do `/run`, aby sa proces 1 po štarte pýtal s ním (balík sa nesťahuje znova).
 //! - **Prednosť po poliach** ([`zluc`]) – meno a ikona zvlášť: zdieľaný priečinok `_domov` (zberač) > karta `S3/…`
 //!   (len S3) > automaticky z balíka .deb (len S2) > meno a ikona z katalógu („Server médií“, „Doplnok“). Prázdny
-//!   balík („nič“) = platí karta a balík .deb. Dlaždica S2 je ako doteraz len s hybridom a balíkom na karte.
+//!   balík („nič“) = platí karta a balík .deb. **H242:** dlaždica S2 je na Domove s hybridom a balíkom na karte, ale aj
+//!   keď je S2 len nastavené v `_domov/S2` (meno alebo ikona) – bez aplikácie na karte OK ukáže oznam, čo treba
+//!   urobiť (`tv_obrazovka/dlazdica_s2.rs`).
 //! - **Súkromie:** meno ani ikona nikdy do záznamu ani zberaču – riadky len „domov zo zberača: S3 meno áno, ikona
 //!   256×256 · S2 nič · odtlačok 1a2b3c4d“, „odmietnuté – ikona > 1 MiB“; `Debug` typov bez obsahu.
 //! - **Chladný systém:** jedna krátka správa najviac raz za 2 min pri spojení, ktoré už beží; ikona sa dekóduje raz
