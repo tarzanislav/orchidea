@@ -33,6 +33,18 @@ const ODSTUP: Duration = Duration::from_secs(60);
 const ZNOVA_PO: Duration = Duration::from_secs(7 * 86_400);
 /// Balíky zip najskôr raz za 24 h.
 const ZIP_NAJSKOR_PO: Duration = Duration::from_secs(86_400);
+/// H246: text chyby balíka zip v denníku (po chybe ďalší pokus o 24 h).
+const NEZAPISANY: &str = "sa nezapísal";
+
+/// H246: bajty súborov priamo v priečinku (balík `_setrice\<balík>\`).
+fn velkost_priamo(d: &Path) -> u64 {
+    std::fs::read_dir(d)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| m.len()))
+        .sum()
+}
 
 /// Vlastné HTTPS zberača (overenie autorít Mozilla), `User-Agent` podľa pravidiel Wikimedia.
 struct Https {
@@ -198,6 +210,12 @@ pub fn zostav_balicky(dir: &Path, teraz: std::time::SystemTime) -> Vec<String> {
         if !treba_zip(&zip, &zoznamy, teraz) {
             continue;
         }
+        // H246: bez ZIP64 najviac 4 GiB – väčší balík sa ani nezačne (inak gigabajty čítania a zápisu nadarmo)
+        let bajtov: u64 = baliky.iter().map(|b| velkost_priamo(&dir.join(b))).sum();
+        if bajtov >= u64::from(u32::MAX) - (64 << 20) {
+            riadky.push(format!("šetriče s fotkami: balík {meno} {NEZAPISANY} (nad 4 GiB – ZIP64 nie)"));
+            continue;
+        }
         let docasny = ciel.join(format!("{meno}.tmp"));
         let r = std::fs::create_dir_all(&ciel)
             .and_then(|_| std::fs::File::create(&docasny))
@@ -210,7 +228,7 @@ pub fn zostav_balicky(dir: &Path, teraz: std::time::SystemTime) -> Vec<String> {
             )),
             Err(e) => {
                 let _ = std::fs::remove_file(&docasny);
-                riadky.push(format!("šetriče s fotkami: balík {meno} sa nezapísal ({:?})", e.kind()));
+                riadky.push(format!("šetriče s fotkami: balík {meno} {NEZAPISANY} ({:?})", e.kind()));
             }
         }
     }
@@ -223,10 +241,13 @@ pub fn spusti_balicky(koren: PathBuf, hlas: Arc<dyn Fn(&str) + Send + Sync>) {
         // po štarte počkať – zberač najprv vybaví krabičky a synchronizáciu
         std::thread::sleep(Duration::from_secs(300));
         loop {
-            for r in zostav_balicky(&priecinok(&koren), std::time::SystemTime::now()) {
-                hlas(&r);
+            let riadky = zostav_balicky(&priecinok(&koren), std::time::SystemTime::now());
+            for r in &riadky {
+                hlas(r);
             }
-            std::thread::sleep(Duration::from_secs(3600));
+            // H246: po chybe (plný disk, nad 4 GiB) znova až o 24 h – nie každú hodinu gigabajty nadarmo
+            let chyba = riadky.iter().any(|r| r.contains(NEZAPISANY));
+            std::thread::sleep(if chyba { ZIP_NAJSKOR_PO } else { Duration::from_secs(3600) });
         }
     });
 }
