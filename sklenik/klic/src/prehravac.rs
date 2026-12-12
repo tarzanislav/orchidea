@@ -1312,8 +1312,13 @@ fn prehraj_vnutro(
     let mut straz = StrazObrazu::nova(Instant::now());
     // H127: vzorky prvých snímok a stav rovín (sivý nádych na začiatku – body 13, 22 testu 8. 12.)
     let mut zaciatok = ZaciatokObrazu::nove(zaciatok_obrazu::popis_farby(&par.farba));
-    // H171 (body 33, 34 skúšky 9. 12.): živá stanica – sivé snímky dekodéra na začiatku sa neukážu
-    let mut cisty = zaciatok_obrazu::CistyZaciatok::novy(nazov == "prud", start);
+    // H171 (body 33, 34 skúšky 9. 12.): živá stanica – sivé snímky dekodéra na začiatku sa neukážu; H236 (skúška
+    // 12. 12.: „sivá obrazovka 1,5–2 s na začiatku filmu“): aj film S3 – pod nimi je čierna (`nastav_pre_video`)
+    let mut cisty = if nazov == "s3" {
+        zaciatok_obrazu::CistyZaciatok::film(start)
+    } else {
+        zaciatok_obrazu::CistyZaciatok::novy(nazov == "prud", start)
+    };
     let r = slucka(
         &mut p,
         &mut d,
@@ -2214,8 +2219,11 @@ fn slucka(
                 .map(|s| s.fb);
             // H171: čistý začiatok stanice – sivá snímka dekodéra sa nezobrazí (ostáva snímka predošlej stanice)
             let skryt = match (vyber.zobraz, fb) {
-                (Some(_), Some(_)) if cisty.treba() && !obrazovka.drzi_predoslu() => {
+                (Some(_), Some(_))
+                    if cisty.treba() && !obrazovka.drzi_predoslu() && cisty.bez_drzania_otvori() =>
+                {
                     // H176 d5: nič sa nedrží (prvá stanica po Domove, držanie vypršalo) – skrytá snímka by dala čiernu
+                    // (H236: film S3 sem nejde – čierna je lepšia ako sivá)
                     cisty.bez_drzania(Instant::now());
                     false
                 }
