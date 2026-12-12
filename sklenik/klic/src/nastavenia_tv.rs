@@ -1261,7 +1261,7 @@ mod skusky {
         let n = UlozeneNastavenia::z_textu("setric_druh=s3\nsetric_striedat=album\n");
         assert_eq!(
             n.setric.map(|s| (s.druh, s.striedat)),
-            Some((DruhSetrica::FilmyS3, SadaSetricov::VSETKY))
+            Some((DruhSetrica::FilmyS3, SadaSetricov::PREDVOLENA))
         );
     }
 

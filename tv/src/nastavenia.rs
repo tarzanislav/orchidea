@@ -238,8 +238,11 @@ impl DruhSetrica {
 pub struct SadaSetricov(pub u8);
 
 impl SadaSetricov {
-    /// Všetky striedateľné druhy (predvolené; H240 aj fotky, H241 aj umenie).
+    /// Všetky striedateľné druhy (H240 aj fotky, H241 aj umenie) – len voľba v [`SETRIC_STRIEDAT`].
     pub const VSETKY: SadaSetricov = SadaSetricov(127);
+    /// **Predvolená sada** (H246 S6, A 12. 12. 12:40): Orchidea · Album · Filmy ako pred H240 – fotky a umenie
+    /// spúšťajú sťahovanie z internetu a zápis na kartu, preto len keď ich vlastník zvolí.
+    pub const PREDVOLENA: SadaSetricov = SadaSetricov(7);
 
     /// Sada z druhov (iné ako striedateľné sa nezaradia).
     pub fn z_druhov(d: &[DruhSetrica]) -> SadaSetricov {
@@ -258,7 +261,7 @@ impl SadaSetricov {
 
 impl Default for SadaSetricov {
     fn default() -> Self {
-        SadaSetricov::VSETKY
+        SadaSetricov::PREDVOLENA
     }
 }
 
@@ -309,7 +312,7 @@ impl Default for NastaveniaSetrica {
             interval_s: 30,
             prelinanie: false,
             hodiny: true,
-            striedat: SadaSetricov::VSETKY,
+            striedat: SadaSetricov::PREDVOLENA,
         }
     }
 }

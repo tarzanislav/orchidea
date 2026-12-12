@@ -40,6 +40,10 @@ pub const PRIECINOK: &str = "ORCHIDEA/ALBUM/sukromne";
 pub const PAUZA: Duration = Duration::from_millis(40);
 /// Priečinok na USB kľúči so súkromnými zipmi (popri koreni a `SETRICE/` ako H240).
 pub const PRIECINOK_USB: &str = "ALBUM";
+/// **Celkový strop rozbalených bajtov z jedného zipu** (A 12:40 – zip z Windows, metóda 8): 2 GiB; potom sa ďalšie
+/// súbory zipu preskočia. Spolu s pomerom rozbalenia (`zip::POMER_DEFLATE`), deklarovanou aj skutočnou dĺžkou
+/// a [`NAJVIAC_BAJTOV`] na súbor – žiadna „zip bomba“.
+pub const NAJVIAC_ZO_ZIPU: u64 = 2 << 30;
 
 /// Limity hlavičky (ako Album – 50 Mpx).
 fn limity() -> Limity {
@@ -175,14 +179,17 @@ pub fn importuj_zip<R: Read + Seek>(
         return Err("zip obsahuje nebezpečnú cestu – nerozbalí sa nič".into());
     }
     let mut s = SuhrnAlbumu { zipov: 1, ..Default::default() };
+    let mut rozbalene: u64 = 0;
     for i in 0..c.subory.len() {
         if je_vedlajsi(&c.subory[i].meno) || c.je_priecinok(i) {
             continue;
         }
-        if c.subory[i].dlzka > NAJVIAC_BAJTOV {
+        if c.subory[i].dlzka > NAJVIAC_BAJTOV || rozbalene.saturating_add(c.subory[i].dlzka) > NAJVIAC_ZO_ZIPU
+        {
             s.preskocenych += 1;
             continue;
         }
+        rozbalene += c.subory[i].dlzka;
         let d = match c.citaj_rozbal(i, NAJVIAC_BAJTOV, &rozbal) {
             Ok(d) => d,
             Err(_) => {

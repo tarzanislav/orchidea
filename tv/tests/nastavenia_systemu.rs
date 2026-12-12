@@ -995,7 +995,10 @@ fn h216_filmy_striedanie_a_dlhe_intervaly() {
     assert_eq!(text_sady(Jazyk::Cs, SadaSetricov(5)), "Orchidej · Filmy");
     assert_eq!(text_sady(Jazyk::En, SadaSetricov(6)), "Album · Films");
     assert!(SETRIC_STRIEDAT.iter().all(|s| s.druhy().len() >= 2), "striedanie = aspoň dva druhy");
-    assert_eq!(SadaSetricov::default(), SadaSetricov::VSETKY);
+    // H246 S6: predvolené striedanie ako pred H240 (Orchidea · Album · Filmy) – fotky a umenie len po voľbe
+    assert_eq!(SadaSetricov::default(), SadaSetricov::PREDVOLENA);
+    assert_eq!(SadaSetricov::PREDVOLENA, SadaSetricov(7));
+    assert!(SETRIC_STRIEDAT.contains(&SadaSetricov::PREDVOLENA));
     assert!(
         !SadaSetricov::VSETKY.obsahuje(DruhSetrica::Cierna)
             && !SadaSetricov::VSETKY.obsahuje(DruhSetrica::Striedat)

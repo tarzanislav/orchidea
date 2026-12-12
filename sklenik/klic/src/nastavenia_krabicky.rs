@@ -1819,10 +1819,7 @@ pub(crate) mod skusky {
         let sekcia = n.sekcie(Jazyk::En).into_iter().find(|x| x.id == "setric").unwrap();
         assert!(sekcia.polia.iter().all(|p| p.zadane));
         let masky: Vec<_> = sekcia.polia.iter().map(|p| p.maska.clone().unwrap_or_default()).collect();
-        assert_eq!(
-            masky,
-            ["album", "10", "300", "ano", "ano", "nocna,album,s3,slovensko,zem,maliarstvo,umenie"]
-        );
+        assert_eq!(masky, ["album", "10", "300", "ano", "ano", "nocna,album,s3"]);
         assert_eq!(nazov_pola(Jazyk::Sk, "setric").as_deref(), Some("Šetrič obrazovky"));
         let _ = std::fs::remove_dir_all(&d);
     }

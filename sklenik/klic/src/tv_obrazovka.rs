@@ -6570,7 +6570,8 @@ fn obdobie_obrazka(n: &NastaveniaSetrica, unix_ms: i64) -> Option<i64> {
 fn druh_striedania(n: &NastaveniaSetrica, k: u64, vynechane: &[DruhSetrica]) -> DruhSetrica {
     let mut druhy = n.striedat.druhy();
     if druhy.len() < 2 {
-        druhy = orchidea_tv::nastavenia::SadaSetricov::VSETKY.druhy();
+        // H246 S6: predvolená sada (bez fotiek a umenia – tie spúšťajú sťahovanie)
+        druhy = orchidea_tv::nastavenia::SadaSetricov::PREDVOLENA.druhy();
     }
     let i = (k % druhy.len() as u64) as usize;
     (0..druhy.len())
@@ -11577,7 +11578,18 @@ mod skusky {
         assert_eq!(obdobie_setrica(pondelok - 1, t).0 + 1, obdobie_setrica(pondelok, t).0);
         assert_eq!(obdobie_setrica(pondelok + 6 * 86_400 + 86_399, t).0, obdobie_setrica(pondelok, t).0);
         // striedanie
-        let n = NastaveniaSetrica { druh: DruhSetrica::Striedat, ..NastaveniaSetrica::default() };
+        // H246 S6: predvolená sada je Orchidea · Album · Filmy; tu sada všetkých (aj fotky a umenie)
+        let predvolene = NastaveniaSetrica { druh: DruhSetrica::Striedat, ..NastaveniaSetrica::default() };
+        assert_eq!(
+            (0..4).map(|k| druh_striedania(&predvolene, k, &[])).collect::<Vec<_>>(),
+            [
+                DruhSetrica::NocnaOrchidea,
+                DruhSetrica::Album,
+                DruhSetrica::FilmyS3,
+                DruhSetrica::NocnaOrchidea
+            ]
+        );
+        let n = NastaveniaSetrica { striedat: SadaSetricov::VSETKY, ..predvolene };
         let po_rade: Vec<DruhSetrica> = (0..6).map(|k| druh_striedania(&n, k, &[])).collect();
         // H240: predvolená sada aj s fotkami (Slovensko, Zem z vesmíru); H241 aj umenie
         use DruhSetrica::{
