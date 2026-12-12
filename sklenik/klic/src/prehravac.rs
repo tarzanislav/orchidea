@@ -504,7 +504,21 @@ fn otvor_zvuk(
     vy: &VystupZvuku,
     z: &orchidea_media::prehravanie::InfoZvuku,
 ) -> Result<PrudZvuku, (&'static str, String)> {
+    // H239: bit „nie PCM“ pri priechode cez I2S (Amlogic – stav kanála dáva ovládač HDMI z prvku „IEC958 Playback
+    // Default“) pred otvorením PCM; pri PCM sa zvyšok predošlého priechodu vráti na PCM
+    let karta = crate::zvuk_cesta::karta_zariadenia(&vy.zariadenie);
+    let i2s_priechod = z.nastavenie.priechod.is_some()
+        && z.nastavenie.format != orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe;
+    if let Some(k) = karta.as_deref()
+        && let Some(r) =
+            crate::zvuk_cesta::stav_kanala_hdmi(k, i2s_priechod.then_some(&z.nastavenie.stav_kanala))
+    {
+        println!("FILM_ZVUK_STAV {r}");
+    }
     let mut pz = PrudZvuku::otvor(&vy.zariadenie, &z.nastavenie).map_err(|e| ("alsa", e))?;
+    if i2s_priechod {
+        pz.obnov_stav_karty = karta;
+    }
     if crate::cesta_zvuku::s_poistkou(z) {
         pz.over_pohyb(|| std::thread::sleep(Duration::from_millis(60))).map_err(|e| ("hodiny", e))?;
     }

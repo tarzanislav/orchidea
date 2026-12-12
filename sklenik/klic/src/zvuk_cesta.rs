@@ -85,10 +85,120 @@ const _: () = assert!(size_of::<ElemList>() == 72 && size_of::<ElemValue>() == 7
 const ELEM_LIST: c_ulong = io_u(3, 0x10, size_of::<ElemList>());
 const ELEM_INFO: c_ulong = io_u(3, 0x11, size_of::<ElemInfo>());
 const ELEM_WRITE: c_ulong = io_u(3, 0x13, size_of::<ElemValue>());
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H239: len prehrávač (64-bit)
+const ELEM_READ: c_ulong = io_u(3, 0x12, size_of::<ElemValue>());
 
 const TYP_BOOL: i32 = 1;
 const TYP_CELE: i32 = 2;
 const TYP_VYCET: i32 = 3;
+/// `SNDRV_CTL_ELEM_TYPE_IEC958` – hodnota je `struct snd_aes_iec958` (stav kanála 24 bajtov na začiatku)
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H239: len prehrávač (64-bit)
+const TYP_IEC958: i32 = 4;
+
+/// **H239:** prvok stavu kanála IEC 60958 ovládača HDMI (`hdmi-codec`, Linux 5.13+ – „IEC958 Playback Default“).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H239: len prehrávač (64-bit)
+pub const PRVOK_STAVU_KANALA: &str = "IEC958 Playback Default";
+/// IEC 60958-3, bajt 0 bit 1: údaje nie sú lineárne PCM (priechod IEC 61937).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H239: len prehrávač (64-bit)
+pub const AES0_NIE_PCM: u8 = 0x02;
+
+/// **H239:** predvolený stav kanála spotrebiteľský PCM (ako `snd_pcm_create_iec958_consumer_default` v jadre):
+/// bez ochrany kopírovania, frekvencia a dĺžka slova „neuvedené“ – doplní ich jadro pri `hw_params` podľa prúdu.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H239: len prehrávač (64-bit)
+pub fn stav_pcm_predvoleny() -> [u8; 24] {
+    let mut s = [0u8; 24];
+    s[0] = 0x04;
+    s[3] = 0x01;
+    s
+}
+
+/// **H239:** karta ALSA zo zariadenia PCM (`pcmC0D0p` → `0`).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H239: len prehrávač (64-bit)
+pub fn karta_zariadenia(zariadenie: &str) -> Option<String> {
+    let z = zariadenie.strip_prefix("pcmC")?;
+    let (k, _) = z.split_once('D')?;
+    (!k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())).then(|| k.to_string())
+}
+
+/// **H239 – bit „nie PCM“ pri priechode cez I2S (Amlogic TOHDMITX):** ovládač HDMI dáva televízoru stav kanála
+/// z prvku [`PRVOK_STAVU_KANALA`] (nie zo vzoriek ako vc4). `stav` = `Some` (priechod – stav z jadra prehrávania
+/// s bitom „nie PCM“ a frekvenciou linky) sa zapíše pred otvorením PCM; `None` (PCM) – ak prvok ostal „nie PCM“
+/// (predošlý priechod, pád prehrávača), vráti sa [`stav_pcm_predvoleny`]. Vráti popis do denníka; `None` = nič sa
+/// nemenilo (PCM bez zvyšku priechodu). Karta bez prvku: `Some("… chýba")` len pri priechode.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H239: len prehrávač (64-bit)
+pub fn stav_kanala_hdmi(karta: &str, stav: Option<&[u8; 24]>) -> Option<String> {
+    let f = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(0o2000000)
+        .open(format!("/dev/snd/controlC{karta}"))
+    {
+        Ok(f) => f,
+        Err(e) => return stav.map(|_| format!("stav kanála: ovládanie karty sa nedá otvoriť ({e})")),
+    };
+    let fd = f.as_raw_fd();
+    let mut l =
+        ElemList { offset: 0, space: 0, used: 0, count: 0, pids: std::ptr::null_mut(), _vyhradene: [0; 50] };
+    if sys::ioctl_raz(fd, ELEM_LIST, &mut l).is_err() {
+        return stav.map(|_| "stav kanála: zoznam prvkov zlyhal".to_string());
+    }
+    let mut idy = vec![prazdne_id(); l.count as usize];
+    l.space = l.count;
+    l.pids = idy.as_mut_ptr();
+    if sys::ioctl_raz(fd, ELEM_LIST, &mut l).is_err() {
+        return stav.map(|_| "stav kanála: zoznam prvkov zlyhal".to_string());
+    }
+    idy.truncate(l.used as usize);
+    let prvky: Vec<ElemId> = idy.into_iter().filter(|i| meno(i) == PRVOK_STAVU_KANALA).collect();
+    if prvky.is_empty() {
+        return stav.map(|_| {
+            format!("stav kanála: prvok „{PRVOK_STAVU_KANALA}“ karta {karta} nemá (bit nie PCM dá ovládač?)")
+        });
+    }
+    let mut casti = Vec::new();
+    for id in &prvky {
+        let mut v =
+            ElemValue { id: *id, indirect: 0, hodnota: UniaHodnoty([0; HODNOTA_B]), _vyhradene: [0; 128] };
+        let mut info = ElemInfo {
+            id: *id,
+            typ: 0,
+            access: 0,
+            count: 0,
+            owner: 0,
+            hodnota: Unia128([0; 128]),
+            _vyhradene: [0; 64],
+        };
+        if sys::ioctl_raz(fd, ELEM_INFO, &mut info).is_err() || info.typ != TYP_IEC958 {
+            casti.push(format!("zariadenie {}: nečakaný typ {}", id.device, info.typ));
+            continue;
+        }
+        let novy = match stav {
+            Some(s) => *s,
+            None => {
+                // PCM: len keď prvok ostal „nie PCM“ (inak nič – stav nastavuje jadro ako doteraz)
+                if sys::ioctl_raz(fd, ELEM_READ, &mut v).is_err() || v.hodnota.0[0] & AES0_NIE_PCM == 0 {
+                    continue;
+                }
+                stav_pcm_predvoleny()
+            }
+        };
+        v.hodnota.0[..24].copy_from_slice(&novy);
+        casti.push(match sys::ioctl_raz(fd, ELEM_WRITE, &mut v) {
+            Ok(_) => format!(
+                "zariadenie {} = {} ({:02x} {:02x} {:02x} {:02x} {:02x})",
+                id.device,
+                if novy[0] & AES0_NIE_PCM != 0 { "nie PCM" } else { "PCM" },
+                novy[0],
+                novy[1],
+                novy[2],
+                novy[3],
+                novy[4]
+            ),
+            Err(e) => format!("zariadenie {}: zápis zlyhal ({e})", id.device),
+        });
+    }
+    (!casti.is_empty()).then(|| format!("stav kanála HDMI (H239): {}", casti.join(" · ")))
+}
 
 fn prazdne_id() -> ElemId {
     ElemId { numid: 0, iface: 0, device: 0, subdevice: 0, meno: [0; 44], index: 0 }
@@ -252,6 +362,18 @@ fn nastav(fd: i32, id: &ElemId, chcem: &Hodnota) -> Result<String, String> {
 #[cfg(test)]
 mod testy {
     use super::*;
+
+    /// **H239:** karta zo zariadenia PCM a predvolený stav kanála PCM (bez bitu „nie PCM“, frekvencia neuvedená).
+    #[test]
+    fn h239_karta_a_stav_pcm() {
+        assert_eq!(karta_zariadenia("pcmC0D0p").as_deref(), Some("0"));
+        assert_eq!(karta_zariadenia("pcmC12D3p").as_deref(), Some("12"));
+        assert_eq!(karta_zariadenia("controlC0"), None);
+        assert_eq!(karta_zariadenia("pcmCxD0p"), None);
+        let s = stav_pcm_predvoleny();
+        assert_eq!((s[0] & AES0_NIE_PCM, s[0], s[3] & 0x0F), (0, 0x04, 0x01));
+        assert_eq!(size_of::<ElemValue>() % 8, 0);
+    }
 
     #[test]
     fn cesta_odroid_c4() {

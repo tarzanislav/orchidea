@@ -897,6 +897,8 @@ pub mod film {
         znacka: bool,
         /// H239: stlačenia hlasitosti počas priechodu, ktoré Domov zapísal do značky (naposledy videné)
         pokusov_hlasitosti: u32,
+        /// **H239:** karta, ktorej stav kanála HDMI priechod prepol na „nie PCM“ (I2S) – pri konci sa vráti na PCM
+        pub obnov_stav_karty: Option<String>,
     }
 
     impl PrudZvuku {
@@ -1014,6 +1016,7 @@ pub mod film {
                 posunov: 0,
                 znacka: false,
                 pokusov_hlasitosti: 0,
+                obnov_stav_karty: None,
             }
         }
 
@@ -1387,9 +1390,14 @@ pub mod film {
     impl<Z: Alsa> Drop for PrudZvuku<Z> {
         fn drop(&mut self) {
             self.zariadenie.zastav();
-            // H239: priechod skončil – Domov znova mení softvérovú hlasitosť
+            // H239: priechod skončil – Domov znova mení softvérovú hlasitosť; stav kanála HDMI späť na PCM
             if self.znacka {
                 let _ = std::fs::remove_file(crate::hlasitost::SUBOR_PRIECHODU);
+            }
+            if let Some(k) = self.obnov_stav_karty.take()
+                && let Some(r) = crate::zvuk_cesta::stav_kanala_hdmi(&k, None)
+            {
+                println!("FILM_ZVUK_STAV {r}");
             }
         }
     }

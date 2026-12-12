@@ -25,6 +25,10 @@
 //!   (`dovod=…,priechod_zlyhal_predtym`), kým používateľ nezmení voľbu ([`zabudni_zlyhania`]),
 //! - **d)** televízor tok prijme a hrá ticho – to krabička nezistí: voľba **Len stereo** v Nastaveniach.
 //!
+//! **Bit „nie PCM“ cez I2S (X96, Amlogic TOHDMITX):** stav kanála IEC 60958 z jadra prehrávania sa pred otvorením PCM
+//! zapíše do prvku ovládača HDMI „IEC958 Playback Default“ (`zvuk_cesta::stav_kanala_hdmi`, denník `FILM_ZVUK_STAV`);
+//! pri konci priechodu a pri ďalšom PCM sa vráti na PCM. Či ho ovládač HDMI televízoru naozaj pošle, je [H].
+//!
 //! Denník pri štarte filmu: `FILM_ZVUK cesta=priechod format=eac3|ac3 rychlost_hz=192000|48000 dovod=edid:… volba=…`,
 //! inak `FILM_ZVUK cesta=lpcm6|stereo dovod=edid:lpcm2+ac3+eac3[,príčina]|priechod_odmietnuty:… volba=…`.
 
