@@ -829,6 +829,18 @@ fn h224_diel_bez_obrazka_obrazok_serialu() {
     assert_eq!((m1.odkaz.as_str(), m1.zalohy.len()), ("/p/m1", 0), "film bez záloh");
     assert!(!s.karty_na_obrazovke().iter().any(|(id, _)| id == "s1"), "seriál len v items{{}} – bez karty");
     // obrázok seriálu prišiel pod id dielu – karta dielu sa prekreslí
-    let p = orchidea_tv::s3::Plagat { body: vec![0x336699; 32 * 18], w: 32, h: 18 };
+    let body = (0..32 * 18).map(|i| if i % 2 == 0 { 0x336699 } else { 0x6699CC }).collect();
+    let p = orchidea_tv::s3::Plagat { body, w: 32, h: 18 };
     assert!(matches!(s.udalost(UdalostDomovaS3::Obrazok("e1".into(), p)), AkciaS3::Prekresli(_)));
+    // H253: vlastný záber dielu prišiel prázdny (jednofarebný sivý) – karta ho neukáže, obrazovka si raz vypýta len
+    // obrázky seriálu; druhý prázdny sa už prijme (bez opakovania dookola)
+    let sivy = || orchidea_tv::s3::Plagat { body: vec![0x808080; 32 * 18], w: 32, h: 18 };
+    assert_eq!(s.udalost(UdalostDomovaS3::Obrazok("e2".into(), sivy())), AkciaS3::Nic);
+    assert!(s.znova_ziadosti() && !s.znova_ziadosti(), "raz");
+    s.zabudni_ziadosti();
+    let z = s.potrebne_obrazky();
+    let e2 = z.iter().find(|x| x.id == "e2").expect("e2 znova");
+    assert_eq!((e2.odkaz.as_str(), e2.zalohy.clone()), ("/b/s1", vec!["/p/s1".to_string()]), "len seriál");
+    assert!(matches!(s.udalost(UdalostDomovaS3::Obrazok("e2".into(), sivy())), AkciaS3::Prekresli(_)));
+    assert!(!s.znova_ziadosti());
 }

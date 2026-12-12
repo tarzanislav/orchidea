@@ -4653,6 +4653,14 @@ fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
                 _ => Chyba::Docasna,
             };
         }
+        // H253 (vlastník 12. 12.: diely seriálu stále bez obrázka): prázdny (jednofarebný) obrázok, za ktorým je
+        // ešte iná adresa (originál, obrázok seriálu) – skúsi sa ďalšia; posledný sa prijme
+        let r = match r {
+            Ok(p) if !u.druh.je_logo() && poradie + 1 < adresy.len() && orchidea_tv::s3::je_prazdny(&p) => {
+                Err(("prázdny obrázok".to_string(), false))
+            }
+            r => r,
+        };
         match r {
             Ok(p) => {
                 // H147: náhľad servera S3 (`w=`) – pole `nahlad=` riadku `PLAGATY`

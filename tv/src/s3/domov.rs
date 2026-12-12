@@ -96,6 +96,11 @@ pub struct DomovS3 {
     /// [`BANNEROV_V_PAMATI`], najstarší vypadne
     pripravene_bannery: RefCell<Vec<(String, Plagat)>>,
     ziadane: BTreeSet<String>,
+    /// **H253 (vlastník 12. 12.: Pokračovať – diel bez obrázka):** diely, ktorých vlastný obrázok prišiel prázdny
+    /// (jednofarebný – [`super::je_prazdny`]); ďalšia žiadosť karty len obrázky seriálu
+    prazdne_diely: BTreeSet<String>,
+    /// **H253:** prišiel prázdny obrázok dielu – hostiteľ si má vypýtať obrázky znova
+    znova_ziadosti: bool,
     /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
     lavy: f32,
     /// zameranie v obsahu (nie v ľavom menu) – [`Self::nastav_aktivny`]
@@ -248,6 +253,8 @@ impl DomovS3 {
             pripravene: RefCell::new(BTreeMap::new()),
             pripravene_bannery: RefCell::new(Vec::new()),
             ziadane: BTreeSet::new(),
+            prazdne_diely: BTreeSet::new(),
+            znova_ziadosti: false,
             lavy: st.okraj_x(),
             aktivny: true,
             casti: Vec::new(),
@@ -644,6 +651,19 @@ impl DomovS3 {
                 self.cela()
             }
             UdalostDomovaS3::Obrazok(id, p) => {
+                // H253: diel, ktorého vlastný obrázok prišiel prázdny (sivý zástupný) – raz znova len s obrázkami
+                // seriálu (druhý prázdny sa už prijme – žiadne opakovanie dookola)
+                if !self.prazdne_diely.contains(&id)
+                    && let Some(s) = self.domov.polozky.get(&id)
+                    && s.druh == DruhPolozky::Diel
+                    && super::je_prazdny(&p)
+                    && !self.odkazy_serialu(s, false).is_empty()
+                {
+                    self.prazdne_diely.insert(id.clone());
+                    self.ziadane.remove(&id);
+                    self.znova_ziadosti = true;
+                    return AkciaS3::Nic;
+                }
                 let p = if self.polozka(&id).is_some_and(|s| s.zamknute) { rozmaz(&p) } else { p };
                 self.pripravene.borrow_mut().remove(&id);
                 self.pripravene_bannery.borrow_mut().retain(|(i, _)| *i != id);
@@ -879,29 +899,41 @@ impl DomovS3 {
     /// seriálu (obraz sa do karty natiahne – plagát sedí tvarom). Nič z toho → náhradná karta.
     fn odkazy_obrazka(&self, druh: &DruhRadu, p: &SuhrnPolozky) -> Vec<String> {
         let o = &p.obrazky;
+        // H253: vlastný obrázok dielu prišiel prázdny – len obrázky seriálu
         let mut v: Vec<Option<&String>> = match druh {
+            _ if self.prazdne_diely.contains(&p.id) => Vec::new(),
             DruhRadu::Banner => vec![o.pozadie.as_ref(), o.plagat.as_ref()],
             DruhRadu::Karty { na_sirku: true } => vec![o.zaber.as_ref(), o.pozadie.as_ref()],
             _ => vec![o.plagat.as_ref()],
         };
-        if p.druh == DruhPolozky::Diel
-            && let Some(s) =
-                p.serial_id.as_deref().filter(|s| *s != p.id).and_then(|s| self.domov.polozky.get(s))
-        {
-            let so = &s.obrazky;
-            if matches!(druh, DruhRadu::Karty { na_sirku: false }) {
-                v.extend([so.plagat.as_ref(), so.pozadie.as_ref()]);
-            } else {
-                v.extend([so.pozadie.as_ref(), so.plagat.as_ref()]);
-            }
-        }
+        let serial = self.odkazy_serialu(p, matches!(druh, DruhRadu::Karty { na_sirku: false }));
         let mut odkazy: Vec<String> = Vec::new();
-        for a in v.into_iter().flatten() {
+        for a in v.drain(..).flatten().chain(serial.iter()) {
             if !a.trim().is_empty() && !odkazy.contains(a) {
                 odkazy.push(a.clone());
             }
         }
         odkazy
+    }
+
+    /// **H224, H253:** obrázky seriálu dielu `p` (súhrn seriálu v údajoch domova) – na výšku plagát, potom pozadie,
+    /// inak pozadie, potom plagát; nie diel alebo seriál v údajoch nie je → prázdne.
+    fn odkazy_serialu(&self, p: &SuhrnPolozky, na_vysku: bool) -> Vec<String> {
+        if p.druh != DruhPolozky::Diel {
+            return Vec::new();
+        }
+        let Some(s) = p.serial_id.as_deref().filter(|s| *s != p.id).and_then(|s| self.domov.polozky.get(s))
+        else {
+            return Vec::new();
+        };
+        let so = &s.obrazky;
+        let v = if na_vysku { [&so.plagat, &so.pozadie] } else { [&so.pozadie, &so.plagat] };
+        v.into_iter().flatten().filter(|a| !a.trim().is_empty()).cloned().collect()
+    }
+
+    /// **H253:** prišiel prázdny obrázok dielu – obrázky treba vypýtať znova (obrázok seriálu); raz po každom takom.
+    pub fn znova_ziadosti(&mut self) -> bool {
+        std::mem::take(&mut self.znova_ziadosti)
     }
 
     /// **H224:** žiadosť o obrázok karty `id` v rade `rad` – prvá adresa a zálohy ([`Self::odkazy_obrazka`]);
@@ -1309,18 +1341,15 @@ fn karta_vsetko(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, o: Obdlznik, zamer
 
 pub(crate) fn nazov_a_podnazov(
     k: &Kreslic,
-    j: Jazyk,
+    _j: Jazyk,
     p: &SuhrnPolozky,
     w: f32,
     rez: Rez,
 ) -> (String, Option<String>) {
     match (p.cislo_sezony, p.cislo_dielu) {
         (Some(s), Some(d)) => {
-            let d = match p.cislo_dielu_do {
-                Some(e) if e > d => format!("{d}–{e}"),
-                _ => d.to_string(),
-            };
-            let diel = texty::text_s(j, "s3.polozka.diel", &[("sezona", &s.to_string()), ("diel", &d)]);
+            // H253: „S01E01“ – [`super::kod_dielu`]
+            let diel = super::kod_dielu(s, d, p.cislo_dielu_do);
             match &p.serial_nazov {
                 Some(serial) => {
                     let s_nazvom = format!("{diel} · {}", p.nazov);
