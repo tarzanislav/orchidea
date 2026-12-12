@@ -443,21 +443,22 @@ pub fn pocasie_farebne(k: &mut Kreslic, t: &Tema, p: StavPocasia, x: f32, y: f32
 }
 
 /// **H238 (vlastník 12. 12.: „teploty jemne podľa hodnoty – pod 0 °C studený tón, nad 25 °C teplý, inak biele“):**
-/// farba teploty `c` – vmiešaný tón do farby textu témy, len keď má voči ploche `plocha` aspoň 4,5 : 1 (inak text).
+/// farba teploty `c` – studený alebo teplý tón, len keď má voči ploche `plocha` aspoň 4,5 : 1 (inak text); vo svetlej
+/// téme tmavé tóny (sklenený panel na svetlom pozadí je svetlejší ako plocha témy – skúška kontrastu výzdob).
 pub fn farba_teploty(t: &Tema, c: i16, plocha: Farba) -> Farba {
     let ton = match c {
         ..0 => {
             if t.tmava {
                 0x9FD0FF
             } else {
-                0x1F5FA8
+                0x15437A
             }
         }
         26.. => {
             if t.tmava {
                 0xFFC07A
             } else {
-                0xA34A00
+                0x6E3000
             }
         }
         _ => return t.text,
