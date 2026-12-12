@@ -151,6 +151,38 @@ enum PrvokHlavicky {
     Pole,
     /// **H207:** Hľadať – tlačidlo Hľadať v hlavičke
     Hladaj,
+    /// **H248 (vlastník 12. 12. 11:43):** Obľúbené – „Vymazať všetko“ vpravo v hornom riadku
+    VymazatVsetko,
+}
+
+/// **H248 (vlastník 12. 12. 11:43):** okno nad Obľúbenými po „Vymazať všetko“ – potvrdenie (nedá sa vrátiť) a priebeh
+/// mazania na serveri.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OknoMazania {
+    /// „Vymazať všetky obľúbené? (N titulov)“ – tlačidlá **Nie** (predvolené zameranie, `ano = false`) a **Áno**
+    Otazka { pocet: usize, ano: bool },
+    /// „Mažem 12 z 40…“ – hostiteľ posiela priebeh; `zastavujem` = Späť stlačené, čaká sa na hostiteľa
+    Priebeh { hotovo: usize, spolu: usize, chyby: usize, zastavujem: bool },
+}
+
+/// **H248:** priebeh mazania Obľúbených od hostiteľa ([`UdalostKniznice::Mazanie`]): spracované tituly (zmazané aj
+/// chybné), z koľkých, chyby; `koniec` – hotovo, zastavené (`zastavene`) alebo zoznam sa nedal načítať
+/// (`nenacitane`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PriebehMazania {
+    pub hotovo: usize,
+    pub spolu: usize,
+    pub chyby: usize,
+    pub koniec: bool,
+    pub zastavene: bool,
+    pub nenacitane: bool,
+}
+
+impl PriebehMazania {
+    /// Zmazané tituly (spracované bez chýb).
+    pub fn zmazane(&self) -> usize {
+        self.hotovo.saturating_sub(self.chyby)
+    }
 }
 
 /// Filter knižnice a náhodného výberu (H121: len tieto, v tomto poradí). Žáner a jazyky filtruje server, krajinu
@@ -354,6 +386,11 @@ pub enum UdalostKniznice {
     /// **H207 (vlastník 10. 12. 18:40):** najčastejšie pozerané krajiny pôvodu na krabičke (kódy ISO 3166-1, od
     /// najčastejšej; štatistika dopozeraných titulov na karte) – úplne hore v zozname Krajina pôvodu
     KrajinyPozerane(Vec<String>),
+    /// **H248:** priebeh mazania Obľúbených (po [`AkciaS3::VymazOblubene`]); koniec okno zavrie, ukáže výsledok
+    /// v hlavičke a tituly načíta znova
+    Mazanie(PriebehMazania),
+    /// **H248:** titulov zoznamu na serveri spolu (aj pozreté, ktoré Obľúbené skrývajú) – počet v potvrdení
+    VsetkychVZozname(usize),
 }
 
 /// **H207 (vlastník 10. 12. 18:40):** krajiny vždy hore v zozname Krajina pôvodu (za najčastejšie pozeranými);
@@ -373,6 +410,11 @@ pub fn kod_krajiny(h: &str) -> String {
 /// **H207:** meno krajiny na obrazovke – kód z tabuľky ISO 3166-1 v jazyku `j`, inak hodnota, ako je.
 pub fn meno_krajiny(j: texty::Jazyk, h: &str) -> String {
     orchidea_lokalizacia::krajiny::meno(h, j).map_or_else(|| h.trim().to_string(), str::to_string)
+}
+
+/// **H248:** celé číslo v jazyku `j` (oddeľovač tisícov).
+fn cislo(j: texty::Jazyk, n: usize) -> String {
+    orchidea_lokalizacia::cislo(n as f64, 0, j)
 }
 
 /// Kláves klávesnice hľadania.
@@ -502,6 +544,11 @@ pub struct KniznicaS3 {
     jazyk: texty::Jazyk,
     /// **H207:** najčastejšie pozerané krajiny (kódy) od hostiteľa
     krajiny_pozerane: Vec<String>,
+    /// **H248:** okno Vymazať všetko (potvrdenie, priebeh), výsledok v hlavičke do ďalšieho klávesu a titulov
+    /// zoznamu na serveri (aj skryté pozreté)
+    okno_mazania: Option<OknoMazania>,
+    vysledok_mazania: Option<PriebehMazania>,
+    vsetkych_v_zozname: Option<usize>,
     /// **H207:** klávesnica hľadania na obrazovke (po vstupe do poľa; po vyhľadaní zmizne)
     klavesnica: bool,
     /// **H207:** text sa zmenil od posledného vyhľadania (Enter na poli po písaní z USB klávesnice = vyhľadať)
@@ -725,6 +772,9 @@ impl KniznicaS3 {
             z_klavesnice: false,
             jazyk: texty::Jazyk::Sk,
             krajiny_pozerane: Vec::new(),
+            okno_mazania: None,
+            vysledok_mazania: None,
+            vsetkych_v_zozname: None,
         };
         // H207: Hľadať – zameranie na poli v hlavičke, klávesnica až po vstupe do poľa
         k.zona = ZonaKniznice::Hlavicka(0);
@@ -986,6 +1036,178 @@ impl KniznicaS3 {
         self.zoznam_oblubenych
     }
 
+    /// **H248:** otvorené okno Vymazať všetko (potvrdenie alebo priebeh) – klávesy patria jemu (hostiteľ vtedy
+    /// neotvára ľavé menu ani nemení Obľúbené Ponukou).
+    pub fn okno_mazania(&self) -> Option<OknoMazania> {
+        self.okno_mazania
+    }
+
+    /// **H248:** výsledok posledného mazania v hlavičke (do ďalšieho klávesu).
+    pub fn vysledok_mazania(&self) -> Option<PriebehMazania> {
+        self.vysledok_mazania
+    }
+
+    /// **H248:** počet v potvrdení – všetky Obľúbené na serveri (aj pozreté, ktoré obrazovka skrýva), aspoň tie na
+    /// obrazovke.
+    fn pocet_na_mazanie(&self) -> usize {
+        self.vsetkych_v_zozname.unwrap_or(0).max(self.polozky.len())
+    }
+
+    /// **H248:** text výsledku mazania v jazyku `j` („Vymazané z Obľúbených: 37 · 3 sa nepodarilo“).
+    pub fn text_vysledku_mazania(j: texty::Jazyk, p: &PriebehMazania) -> String {
+        if p.nenacitane {
+            return texty::text(j, "s3.oblubene.vymazat_nenacitane").into();
+        }
+        let mut t = texty::text_s(j, "s3.oblubene.vymazane", &[("n", &cislo(j, p.zmazane()))]);
+        if p.chyby > 0 {
+            t.push_str(" · ");
+            t.push_str(&texty::text_s(j, "s3.oblubene.nepodarilo", &[("n", &cislo(j, p.chyby))]));
+        }
+        if p.zastavene {
+            t = format!("{} · {t}", texty::text(j, "s3.oblubene.zastavene"));
+        }
+        t
+    }
+
+    /// **H248:** okno Vymazať všetko v strede obrazovky (body) – pevná výška na dva riadky otázky a dva riadky
+    /// popisu, takže priebeh prekreslí len okno ([`Self::rozsah_okna`]).
+    fn oblast_okna(&self) -> Obdlznik {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let w = r(960.0).min(st.sirka_plochy - 2.0 * st.okraj_x());
+        let p = r(48.0);
+        let (rn, rt) = (prvky_tv::rozstup_riadkov(st.nadpis), prvky_tv::rozstup_riadkov(st.text));
+        let h = 2.0 * p + 2.0 * rn + r(16.0) + 2.0 * rt + r(32.0) + self.vyska_tlacidla_okna();
+        Obdlznik::novy((st.sirka_plochy - w) / 2.0, ((H - h) / 2.0).max(st.okraj_y()), w, h)
+    }
+
+    fn vyska_tlacidla_okna(&self) -> f32 {
+        let st = &self.stupnica;
+        st.rozmer(72.0).max((HORE - DOLE) * st.text.velkost + st.rozmer(16.0))
+    }
+
+    /// **H248:** okno s rámikom zamerania tlačidla (prekreslenie pri priebehu a pohybe Nie / Áno).
+    pub fn rozsah_okna(&self) -> Obdlznik {
+        let o = self.oblast_okna();
+        Obdlznik::novy(o.x - 16.0, o.y - 16.0, o.w + 32.0, o.h + 32.0)
+    }
+
+    /// **H248:** klávesy okna Vymazať všetko: ◀ ▶ Nie / Áno, OK, Späť (zavrie; počas mazania zastaví – vymazané
+    /// ostanú vymazané). Ostatné klávesy nič.
+    fn kluc_okna(&mut self, o: OknoMazania, k: Kluc) -> AkciaS3 {
+        match (o, k) {
+            (OknoMazania::Otazka { pocet, ano }, Kluc::Vlavo | Kluc::Vpravo) => {
+                // Nie vľavo, Áno vpravo
+                let nove = k == Kluc::Vpravo;
+                if nove == ano {
+                    return AkciaS3::Nic;
+                }
+                self.okno_mazania = Some(OknoMazania::Otazka { pocet, ano: nove });
+                AkciaS3::Prekresli(self.rozsah_okna())
+            }
+            (OknoMazania::Otazka { pocet, ano: true }, Kluc::Ok) => {
+                self.okno_mazania =
+                    Some(OknoMazania::Priebeh { hotovo: 0, spolu: pocet, chyby: 0, zastavujem: false });
+                AkciaS3::VymazOblubene(self.zoznam().unwrap_or_default().to_string())
+            }
+            (OknoMazania::Otazka { .. }, Kluc::Ok | Kluc::Spat) => {
+                self.okno_mazania = None;
+                self.cela()
+            }
+            (OknoMazania::Priebeh { hotovo, spolu, chyby, zastavujem: false }, Kluc::Spat) => {
+                self.okno_mazania = Some(OknoMazania::Priebeh { hotovo, spolu, chyby, zastavujem: true });
+                AkciaS3::ZastavMazanie
+            }
+            _ => AkciaS3::Nic,
+        }
+    }
+
+    /// **H248:** okno Vymazať všetko – otázka s tlačidlami Nie a Áno, alebo priebeh s pásom (ako potvrdenie
+    /// vypnutia na Domove: nepriehľadný panel nad stmaveným obrazom).
+    fn kresli_okno_mazania(&self, k: &mut Kreslic, v: &Vzhlad, o: OknoMazania) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let ok = self.oblast_okna();
+        let p = r(48.0);
+        let (rn, rt) = (prvky_tv::rozstup_riadkov(st.nadpis), prvky_tv::rozstup_riadkov(st.text));
+        k.obdlznik(ok.x, ok.y, ok.w, ok.h, R_VELKE, t.plocha);
+        k.ram_dnu(ok.x, ok.y, ok.w, ok.h, R_VELKE, 2.0, t.okraj_silny);
+        let (nadpis, popis) = match o {
+            OknoMazania::Otazka { pocet, .. } => (
+                texty::text_s(
+                    j,
+                    "s3.oblubene.vymazat_otazka",
+                    &[("n", &super::zoznamy::text_poctu(j, u32::try_from(pocet).unwrap_or(u32::MAX)))],
+                ),
+                texty::text(j, "s3.oblubene.vymazat_navod").to_string(),
+            ),
+            OknoMazania::Priebeh { hotovo, spolu, chyby, zastavujem } => {
+                let kl = if zastavujem { "s3.oblubene.zastavujem" } else { "s3.oblubene.mazem" };
+                let n = texty::text_s(j, kl, &[("i", &cislo(j, hotovo)), ("n", &cislo(j, spolu))]);
+                let spat = texty::text(j, "s3.oblubene.mazem_spat");
+                let popis = if chyby > 0 {
+                    let c = texty::text_s(j, "s3.oblubene.nepodarilo", &[("n", &cislo(j, chyby))]);
+                    format!("{c} · {spat}")
+                } else {
+                    spat.to_string()
+                };
+                (n, popis)
+            }
+        };
+        let otazka = prvky_tv::zalom(k, &nadpis, ok.w - 2.0 * p, st.nadpis);
+        let mut z = ok.y + p + HORE * st.nadpis.velkost;
+        for riadok in otazka.iter().take(2) {
+            k.text(riadok, ok.x + p, z, st.nadpis, t.text);
+            z += rn;
+        }
+        let z0 = ok.y + p + 2.0 * rn + r(16.0) + HORE * st.text.velkost;
+        for (i, riadok) in prvky_tv::zalom(k, &popis, ok.w - 2.0 * p, st.text).iter().take(2).enumerate() {
+            k.text(riadok, ok.x + p, z0 + i as f32 * rt, st.text, t.text_druhy);
+        }
+        let th = self.vyska_tlacidla_okna();
+        let ty = ok.y + ok.h - p - th;
+        match o {
+            OknoMazania::Otazka { ano, .. } => {
+                // Nie (predvolené) vľavo, Áno vpravo
+                let mut tx = ok.x + p;
+                for (i, kl) in ["s3.oblubene.nie", "s3.oblubene.ano"].iter().enumerate() {
+                    let s = texty::text(j, kl);
+                    let tw = k.sirka(s, st.text) + r(64.0);
+                    let zamerany = (i == 1) == ano;
+                    let fill =
+                        if zamerany { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+                    k.obdlznik(tx, ty, tw, th, th / 2.0, fill);
+                    k.text_v_strede(s, tx, tw, zakladna_v_strede(ty, th, st.text), st.text, t.text);
+                    if zamerany {
+                        prvky_tv::zameranie(k, t, tx, ty, tw, th, th / 2.0);
+                    }
+                    tx += tw + r(24.0);
+                }
+            }
+            OknoMazania::Priebeh { hotovo, spolu, .. } => {
+                // pás priebehu na výšku tlačidiel (stred)
+                let ph = r(12.0);
+                let (px, py, pw) = (ok.x + p, ty + (th - ph) / 2.0, ok.w - 2.0 * p);
+                k.obdlznik(px, py, pw, ph, ph / 2.0, t.plocha_vyssia);
+                let podiel = if spolu == 0 { 0.0 } else { (hotovo as f32 / spolu as f32).clamp(0.0, 1.0) };
+                if podiel > 0.0 {
+                    k.obdlznik(px, py, (pw * podiel).max(ph), ph, ph / 2.0, t.akcent);
+                }
+            }
+        }
+    }
+
+    /// **H248:** „Vymazať všetko“ vpravo v hornom riadku Obľúbených (šírka podľa textu v jazyku `j`).
+    fn tlacidlo_vymazat(&self, k: &Kreslic, j: texty::Jazyk) -> Obdlznik {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let ro = &self.roz;
+        let ik = (st.text.velkost * 0.8).round();
+        let w =
+            r(24.0) + ik + r(12.0) + k.sirka(texty::text(j, "s3.oblubene.vymazat_vsetko"), st.text) + r(24.0);
+        Obdlznik::novy(pravy(st) - w, ro.hlavicka_y, w, ro.hlavicka_h)
+    }
+
     /// **H190 D1, D4:** stav Obľúbených titulu `id` sa zmenil (potvrdil server – Ponuka na karte, detail, iná
     /// obrazovka): karta dostane alebo stratí ★; v zozname Obľúbených odobratý titul zmizne a zameranie ostane na
     /// susednej karte (pri poslednej na predošlej) bez nového načítania. Titul tu nie je = nič.
@@ -1059,6 +1281,10 @@ impl KniznicaS3 {
             ];
         }
         if self.zoznam.is_some() {
+            // H248: Obľúbené s titulmi – „Vymazať všetko“ vpravo
+            if self.zoznam_oblubenych && !self.polozky.is_empty() {
+                return vec![PrvokHlavicky::VymazatVsetko];
+            }
             return Vec::new();
         }
         // H207: Hľadať – pole a tlačidlo Hľadať
@@ -1737,7 +1963,9 @@ impl KniznicaS3 {
                 }
             }
             UdalostKniznice::Kluc(k) => {
-                let hlasenie = std::mem::take(&mut self.nahodne_nic) | self.hlasenie.take().is_some();
+                let hlasenie = std::mem::take(&mut self.nahodne_nic)
+                    | self.hlasenie.take().is_some()
+                    | self.vysledok_mazania.take().is_some();
                 match self.kluc(k) {
                     AkciaS3::Nic if hlasenie => AkciaS3::Prekresli(self.pas_hlavicky()),
                     AkciaS3::Prekresli(o) if hlasenie => {
@@ -1847,6 +2075,33 @@ impl KniznicaS3 {
                     AkciaS3::Nic => AkciaS3::Prekresli(self.pas_hlavicky()),
                     a => a,
                 }
+            }
+            // H248: priebeh mazania Obľúbených – len okno; koniec: výsledok v hlavičke a tituly znova zo servera
+            UdalostKniznice::Mazanie(p) => {
+                if p.koniec {
+                    self.okno_mazania = None;
+                    self.vysledok_mazania = Some(p);
+                    self.vsetkych_v_zozname = None;
+                    self.zona = ZonaKniznice::Hlavicka(0);
+                    self.obnov_zoznam();
+                    return self.cela();
+                }
+                match self.okno_mazania {
+                    Some(OknoMazania::Priebeh { zastavujem, .. }) => {
+                        self.okno_mazania = Some(OknoMazania::Priebeh {
+                            hotovo: p.hotovo,
+                            spolu: p.spolu,
+                            chyby: p.chyby,
+                            zastavujem,
+                        });
+                        AkciaS3::Prekresli(self.rozsah_okna())
+                    }
+                    _ => AkciaS3::Nic,
+                }
+            }
+            UdalostKniznice::VsetkychVZozname(n) => {
+                self.vsetkych_v_zozname = Some(n);
+                AkciaS3::Nic
             }
             UdalostKniznice::StavNahodneho(stav) => {
                 if !self.rezim_nahodny || self.stav_nahodneho == stav {
@@ -2160,6 +2415,10 @@ impl KniznicaS3 {
 
     fn mys(&mut self, m: crate::udalosti::Mys) -> AkciaS3 {
         use crate::udalosti::Mys;
+        // H248: okno Vymazať všetko – len ovládačom (myš pod oknom nič nezameria)
+        if self.okno_mazania.is_some() {
+            return AkciaS3::Nic;
+        }
         let (stara, prvy) = (self.zona, self.prvy_rad);
         // H207: Hľadať – pole, tlačidlo Hľadať a klávesy aj myšou (kurzor = zameranie, klik = OK)
         if self.zalozka == Zalozka::Hladat && self.panel.is_none() {
@@ -2355,18 +2614,33 @@ impl KniznicaS3 {
     fn kluc(&mut self, k: Kluc) -> AkciaS3 {
         // H194: kláves v obsahu – čakanie na tituly po ▶ z menu sa ruší (zameranie si človek zvolil sám)
         self.do_mriezky = false;
+        // H248: okno Vymazať všetko – klávesy len jemu
+        if let Some(o) = self.okno_mazania {
+            return self.kluc_okna(o, k);
+        }
         if let Some(p) = self.panel {
             return self.kluc_panela(p, k);
         }
         let (stara, prvy) = (self.zona, self.prvy_rad);
         let n = self.roz.stlpcov;
         match (self.zona, k) {
-            // tituly zoznamu: hlavička je len meno zoznamu – Späť zavrie, Dole do mriežky, Hore z prvého radu nič
+            // tituly zoznamu: hlavička je len meno zoznamu – Späť zavrie, Dole do mriežky, Hore z prvého radu nič;
+            // H248: v Obľúbených vpravo „Vymazať všetko“ (Hore z prvého radu naň, OK = okno s potvrdením)
             (ZonaKniznice::Hlavicka(_), k) if self.zoznam.is_some() => match k {
                 Kluc::Dole if !self.polozky.is_empty() => self.zameraj_kartu(self.prvy_rad * n),
+                Kluc::Ok if self.prvky_hlavicky().contains(&PrvokHlavicky::VymazatVsetko) => {
+                    self.okno_mazania =
+                        Some(OknoMazania::Otazka { pocet: self.pocet_na_mazanie(), ano: false });
+                    return self.cela();
+                }
                 Kluc::Spat => return AkciaS3::Zavriet,
                 _ => return AkciaS3::Nic,
             },
+            (ZonaKniznice::Mriezka(i), Kluc::Hore)
+                if self.zoznam.is_some() && i < n && !self.prvky_hlavicky().is_empty() =>
+            {
+                self.zona = ZonaKniznice::Hlavicka(0);
+            }
             (ZonaKniznice::Mriezka(i), Kluc::Hore | Kluc::Spat) if self.zoznam.is_some() && i < n => {
                 return if k == Kluc::Spat { AkciaS3::Zavriet } else { AkciaS3::Nic };
             }
@@ -2454,7 +2728,8 @@ impl KniznicaS3 {
                             self.panel = Some(Panel::Volby(z));
                             return self.cela();
                         }
-                        None => return AkciaS3::Nic,
+                        // H248: v zozname rieši vetva zoznamu vyššie (sem nepríde)
+                        Some(PrvokHlavicky::VymazatVsetko) | None => return AkciaS3::Nic,
                     },
                     Kluc::Spat => return AkciaS3::Zavriet,
                     _ => return AkciaS3::Nic,
@@ -2628,6 +2903,15 @@ impl KniznicaS3 {
         }
         if self.zalozka == Zalozka::Hladat && self.klavesnica && dnu(self.oblast_klavesnice()) {
             self.kresli_klavesnicu(k, v, &dnu);
+        }
+        // H248: okno Vymazať všetko nad stmavenou hlavičkou – mriežka sa pod ním nekreslí (texty okna by sa s názvami
+        // kariet prekrývali; priebeh tak prekreslí len okno nad pozadím)
+        if let Some(o) = self.okno_mazania {
+            k.clona(0.0, 0.0, self.stupnica.sirka_plochy, H, 0x000000, 150);
+            if dnu(self.rozsah_okna()) {
+                self.kresli_okno_mazania(k, v, o);
+            }
+            return;
         }
         // mriežka; pri otvorenom paneli len karty vľavo od neho (panel je nepriehľadný – texty pod ním by sa
         // prekrývali s jeho textami)
@@ -3005,14 +3289,43 @@ impl KniznicaS3 {
         let h = ro.hlavicka_h;
         let y = ro.hlavicka_y;
         if let Some((_, meno)) = &self.zoznam {
-            // H172: hlásenie (Pridané do Obľúbených …) nahradí nadpis do ďalšieho klávesu
-            if let Some(hl) = self.hlasenie {
-                let txt = skrat(k, texty::text(j, hl), pravy(&self.stupnica) - self.lavy, st.text);
+            // H248: Obľúbené – „Vymazať všetko“ vpravo (pilulka ako Filtre: ikona a text)
+            let mut koniec = pravy(&self.stupnica);
+            if self.prvky_hlavicky().contains(&PrvokHlavicky::VymazatVsetko) {
+                let tl = self.tlacidlo_vymazat(k, j);
+                let zamerany = self.aktivny
+                    && self.panel.is_none()
+                    && self.okno_mazania.is_none()
+                    && self.zona == ZonaKniznice::Hlavicka(0);
+                let fill = if zamerany {
+                    zmiesaj(t.plocha_vyssia, t.akcent, 70)
+                } else {
+                    zmiesaj(t.plocha_vyssia, t.okolie, 128)
+                };
+                k.obdlznik(tl.x, tl.y, tl.w, tl.h, tl.h / 2.0, fill);
+                let ik = (st.text.velkost * 0.8).round();
+                k.ikona(Ikona::Odstranit, tl.x + r(24.0), tl.y + (tl.h - ik) / 2.0, ik, t.text);
+                let zt = zakladna_v_strede(tl.y, tl.h, st.text);
+                let txt = texty::text(j, "s3.oblubene.vymazat_vsetko");
+                k.text(txt, tl.x + r(24.0) + ik + r(12.0), zt, st.text, t.text);
+                if zamerany {
+                    prvky_tv::zameranie(k, t, tl.x, tl.y, tl.w, tl.h, tl.h / 2.0);
+                }
+                koniec = tl.x - r(24.0);
+            }
+            // H172: hlásenie (Pridané do Obľúbených …), H248: výsledok mazania – nahradí nadpis do ďalšieho klávesu
+            let hlasenie = match (self.hlasenie, &self.vysledok_mazania) {
+                (Some(hl), _) => Some(texty::text(j, hl).to_string()),
+                (None, Some(p)) => Some(Self::text_vysledku_mazania(j, p)),
+                (None, None) => None,
+            };
+            if let Some(hl) = hlasenie {
+                let txt = skrat(k, &hl, koniec - self.lavy, st.text);
                 k.text(&txt, self.lavy, zakladna_v_strede(y, h, st.text), st.text, t.text);
                 return;
             }
             // tituly zoznamu: meno zoznamu ako nadpis (H116: názov zameranej karty je pod plagátom – celá šírka)
-            let meno = skrat(k, meno, pravy(&self.stupnica) - self.lavy, st.nadpis);
+            let meno = skrat(k, meno, koniec - self.lavy, st.nadpis);
             k.text(&meno, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
             return;
         }

@@ -190,7 +190,7 @@ fn ocisti(t: &str) -> String {
 }
 
 /// „N titulov“ so správnym tvarom (sk, cs: 1 · 2–4 · 5+; en: 1 · iné).
-fn text_poctu(j: Jazyk, n: u32) -> String {
+pub(crate) fn text_poctu(j: Jazyk, n: u32) -> String {
     let kl = match (j, n) {
         (_, 1) => "s3.zoznamy.titul_1",
         (Jazyk::En, _) => "s3.zoznamy.titul_5",

@@ -32,8 +32,9 @@ pub use detail::{
 };
 pub use domov::{DomovS3, UdalostDomovaS3, kluc_radu_domova, poradie_blokov, riadky_domova};
 pub use kniznica::{
-    Filter, FiltreKniznice, KniznicaS3, NAJVIAC_POZERANYCH_KRAJIN, PEVNE_KRAJINY, Triedenie, UdalostKniznice,
-    VOLBY, VolbaKniznice, Zalozka, ZonaKniznice, kod_krajiny, meno_krajiny,
+    Filter, FiltreKniznice, KniznicaS3, NAJVIAC_POZERANYCH_KRAJIN, OknoMazania, PEVNE_KRAJINY,
+    PriebehMazania, Triedenie, UdalostKniznice, VOLBY, VolbaKniznice, Zalozka, ZonaKniznice, kod_krajiny,
+    meno_krajiny,
 };
 pub use nahodny::{
     DruhNahodneho, FiltreNahodneho, NAJDLHSIE_MENO_SABLONY, NAJVIAC_SABLON, RiadokNahodneho, SablonaFiltrov,
@@ -132,6 +133,12 @@ pub enum AkciaS3 {
     /// **H200:** Upraviť šablóny → Načítať zo súboru `MOJE-FILTRE.TXT` – pridá a zmení šablóny konta (rovnaké meno
     /// = nové filtre), nič nezmaže; hostiteľ pošle nové šablóny a hlásenie
     NacitajSablonyZoSuboru,
+    /// **H248 (vlastník 12. 12. 11:43):** Obľúbené → Vymazať všetko → Áno: hostiteľ zruší obľúbené zoznamu (id
+    /// zoznamu na obrazovke) na serveri postupne (najviac ~2 žiadosti za sekundu) a posiela priebeh
+    /// ([`UdalostKniznice::Mazanie`])
+    VymazOblubene(String),
+    /// **H248:** Späť počas mazania – hostiteľ zastaví (vymazané ostanú vymazané) a pošle koniec
+    ZastavMazanie,
 }
 
 /// Čo sa na položke označuje (detail – okrúhle tlačidlá).
