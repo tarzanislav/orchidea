@@ -1197,6 +1197,15 @@ impl Kms {
         self.rezimy.iter().position(|r| rovnake_casovanie(r, &m))
     }
 
+    /// **H253:** index režimu ([`Kms::rezimy`]), v ktorom CRTC práve beží (nastavil ho iný proces – Domov, zoznam
+    /// staníc); `None` = CRTC vypnutý, bez režimu alebo režim mimo zoznamu konektora.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn rezim_crtc(&self) -> Option<usize> {
+        let s = self.aktivny_stav().ok().filter(|s| s.aktivny)?;
+        let m = s.rezim?;
+        self.rezimy.iter().position(|r| rovnake_casovanie(r, &m))
+    }
+
     /// H66: posledné nastavenie obrazu (`nastav`) – modeset áno/nie, dôvod a čas; `None` = ešte nebolo.
     pub fn posledne_nastavenie(&self) -> Option<NastavenieObrazu> {
         self.posledne

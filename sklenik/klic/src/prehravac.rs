@@ -1165,6 +1165,14 @@ fn prehraj_vnutro(
     v: &mut Vysledok,
     obrazovka: &mut Option<Kms>,
 ) -> Result<(), String> {
+    // **H253 (vlastník 12. 12.: film S3 3–4 s čierna):** karta (KMS) sa otvára súbežne s kontajnerom (sieť S3:
+    // 750–1500 ms) – predtým až po ňom (denník 12. 12.: `karta_ms=327–460`); len keď obrazovku nedrží hostiteľ
+    // (zoznam staníc si ju odovzdáva sám – H202) a nie je otvorená z predošlej stanice
+    let karta_vopred =
+        (obrazovka.is_none() && !crate::prehravac_prud::obrazovku_drzi_hostitel()).then(|| {
+            let t = Instant::now();
+            std::thread::spawn(move || (Kms::otvor(), t.elapsed()))
+        });
     // H131 (nález H129 D3): počas otvárania ďalšej stanice drží rovina videa poslednú snímku predošlej najviac
     // `kms::LEHOTA_DRZANIA` – potom čierna (otvorenie môže trvať až 30 s alebo zlyhať)
     let k = {
@@ -1180,6 +1188,8 @@ fn prehraj_vnutro(
     };
     // H171: rozpis štartu – kontajner otvorený
     v.start_otvorene_ms = Some(start.elapsed().as_millis() as u64);
+    // H253: karta otvorená súbežne – (výsledok, čas otvárania); vlákno, ktoré spadlo, = otvoriť ako doteraz
+    let mut karta_vopred = karta_vopred.and_then(|h| h.join().ok());
     // prúd len so zvukom (rádio, I2): obrazovku drží hostiteľ – KMS sa neotvorí (otvorenú z predošlej stanice
     // prehrávač pustí), schopnosti zvuku z EDID v sysfs
     if !k.stopy().iter().any(|s| s.druh == DruhStopy::Video)
@@ -1190,7 +1200,7 @@ fn prehraj_vnutro(
         // H202: obrazovku drží hostiteľ (zoznam staníc) – cudzia snímka nie je a KMS sa neotvára
         if obrazovka.is_none()
             && !crate::prehravac_prud::obrazovku_drzi_hostitel()
-            && let Ok(mut kms) = Kms::otvor()
+            && let Ok(mut kms) = karta_vopred.take().map_or_else(Kms::otvor, |(r, _)| r)
             && kms.vypni_cudziu_snimku()
         {
             hlas("FILM_DRZANIE cudzia_snimka vypnute=ano dovod=len_zvuk");
@@ -1225,9 +1235,20 @@ fn prehraj_vnutro(
     let karta = if obrazovka.is_none() {
         // H202: zoznam staníc IPTV drží obrazovku, kým stanica nie je otvorená – teraz si ju vypýtať; H205 D1:
         // Stop a ďalšia stanica čakanie prerušia, bez odpovede sa karta naslepo neotvára
-        crate::prehravac_prud::vypytaj_obrazovku(hlas, &mut || matches!(prikazy(), Some(Prikaz::Stop)))?;
-        *obrazovka = Some(Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?);
-        Some(zaciatok_karty.elapsed())
+        match karta_vopred.take() {
+            // H253: otvorená súbežne s kontajnerom – čas otvárania karty (nie čakania na ňu)
+            Some((Ok(kms), trvanie)) => {
+                *obrazovka = Some(kms);
+                Some(trvanie)
+            }
+            _ => {
+                crate::prehravac_prud::vypytaj_obrazovku(hlas, &mut || {
+                    matches!(prikazy(), Some(Prikaz::Stop))
+                })?;
+                *obrazovka = Some(Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?);
+                Some(zaciatok_karty.elapsed())
+            }
+        }
     } else {
         None
     };
@@ -1251,6 +1272,26 @@ fn prehraj_vnutro(
         {
             hlas(&format!(
                 "FILM_REZIM ostava={}x{}@{:.3} namiesto={:.3} dovod=fps_neznama",
+                rezimy[j].sirka, rezimy[j].vyska, rezimy[j].obnova, rezimy[ri].obnova
+            ));
+            j
+        }
+        _ => ri,
+    };
+    // **H253 (vlastník 12. 12.: film S3 3–4 s čierna, prvá stanica po otvorení Živej TV 3–4 s):** nový proces
+    // prehrávača – televízor už beží v režime (Domov, zoznam staníc) s rovnakými rozmermi a obnovou, ktorá je celým
+    // násobkom snímkovej frekvencie (25p na 50 Hz, 30p na 60 Hz – každá snímka dve obnovenia, ako H122 pri staniciach
+    // v tom istom procese) → režim ostáva, bez modesetu: televízor sa nesynchronizuje odznova [H: 1–2 s čiernej na
+    // TV] a odpadne commit so zmenou režimu (denník 12. 12.: `FILM_OBRAZOVKA modeset=ano dovod=iny_rezim
+    // commit_ms=180–200`). 23,976p a 24p na 50 Hz nie sú násobok – tie zmenu režimu majú ako doteraz.
+    let ri = match obrazovka.nastaveny_rezim().is_none().then(|| obrazovka.rezim_crtc()).flatten() {
+        Some(j)
+            if (nazov == "s3" || nazov == "prud")
+                && j != ri
+                && kms::rezim_ostava(&rezimy[j], &rezimy[ri], fps) =>
+        {
+            hlas(&format!(
+                "FILM_REZIM ostava={}x{}@{:.3} namiesto={:.3} dovod=nasobok_fps",
                 rezimy[j].sirka, rezimy[j].vyska, rezimy[j].obnova, rezimy[ri].obnova
             ));
             j
