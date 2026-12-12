@@ -476,7 +476,7 @@ impl Parovanie {
                 let zaklad = if self.chyb == 1 { ODKLAD_PO_CHYBE } else { ODKLAD_PO_VYPADKU };
                 let d = zaklad.max(e.opakovat_po.unwrap_or_default());
                 self.odklad = Some(d);
-                if self.chyb <= 2 || (self.chyb - 2) % POKUSOV_ZA_HODINU == 0 {
+                if self.chyb <= 2 || (self.chyb - 2).is_multiple_of(POKUSOV_ZA_HODINU) {
                     po.riadky.push(format!(
                         "S3: verejné zoznamy – párovanie: chyba servera ({}), chýb za sebou {}, ďalší pokus o {} s",
                         e.druh,
