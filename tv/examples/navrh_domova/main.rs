@@ -734,6 +734,10 @@ fn main() {
         o.udalost(UdalostZoznamov::Zoznamy(v_z));
         o.udalost(UdalostZoznamov::Kluc(Kluc::Vpravo));
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_zoznamy{pripona}.png"));
+        // H238: 4 stĺpce z Nastavení S3 (meno tučne, počet titulov menší)
+        let mut o4 = o.clone();
+        o4.nastav_stlpce(orchidea_tv::s3::StlpceZoznamov::Styri);
+        uloz(&o4.kresli(&v, 1.0).p, &var, &format!("s3_zoznamy_4_stlpce{pripona}.png"));
         // bočný panel servera médií nad Moje zoznamy (Ponuka)
         use orchidea_tv::s3::{NavigaciaS3, PolozkaNavigacie, UdalostNavigacie};
         let mut n = NavigaciaS3::nova(st, PolozkaNavigacie::MojeZoznamy);
@@ -1197,6 +1201,7 @@ fn main() {
             obraz: obraz.clone(),
             datum: Some((2025, 12, 24)),
             popis: Vec::new(),
+            film: None,
         })));
         s.udalost(UdalostAlbumu::Cas { hodina: 21, minuta: 5 });
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("setric_album{pripona}.png"));
@@ -1210,20 +1215,39 @@ fn main() {
                 "Hrad na skale nad riekou".into(),
                 "Foto: Autor ukážky · CC BY-SA 4.0 · Wikimedia Commons".into(),
             ],
+            film: None,
         })));
         s.udalost(UdalostAlbumu::Cas { hodina: 21, minuta: 5 });
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("setric_popis{pripona}.png"));
         // H216: šetrič Filmy zo servera médií (pozadie na celú plochu – KLÍČ ho oreže na pomer obrazovky, vymyslený
         // názov) a Nastavenia pri Filmoch a pri striedaní šetričov
         let filmy = NastaveniaSetrica { druh: DruhSetrica::FilmyS3, ..NastaveniaSetrica::default() };
+        // H238: hodiny a dnešný dátum vpravo hore, názov vľavo dole podľa jazyka (cs a sk názov servera, en pôvodný)
         let mut s = SetricAlbum::novy(st, filmy);
         s.udalost(UdalostAlbumu::Fotka(Box::new(FotkaAlbumu {
             obraz: ukazka::obrazok_s3(7, 1920, 1080),
             datum: None,
-            popis: vec!["Vymyslený film (2024)".into()],
+            popis: Vec::new(),
+            film: Some(orchidea_tv::album::NazovFilmu {
+                nazov: "Vymyšlený film".into(),
+                povodny: Some("Imaginary Film".into()),
+                rok: Some(2024),
+            }),
         })));
+        s.udalost(UdalostAlbumu::Den(orchidea_tv::udalosti::Datum {
+            rok: 2026,
+            mesiac: 12,
+            den: 12,
+            den_v_tyzdni: 5,
+        }));
         s.udalost(UdalostAlbumu::Cas { hodina: 21, minuta: 5 });
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("setric_filmy{pripona}.png"));
+        if pripona.is_empty() {
+            for j in [Jazyk::Cs, Jazyk::En] {
+                let vj = Vzhlad { jazyk: j, ..v };
+                uloz(&s.kresli(&vj, 1.0).p, &var, &format!("setric_filmy_{}.png", j.kod()));
+            }
+        }
         for (druh, meno, riadok) in [
             (DruhSetrica::FilmyS3, "filmy", RiadokSystemu::SetricInterval),
             (DruhSetrica::Striedat, "striedat", RiadokSystemu::SetricStriedat),

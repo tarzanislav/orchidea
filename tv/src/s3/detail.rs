@@ -11,6 +11,12 @@
 //! fotiek 2 : 3 s menom a postavou) a **verzie** (panely s rozlíšením, dĺžkou, veľkosťou, kontajnerom, zvukom
 //! a titulkami, vpravo Prehrať a Stopy). Okno **Stopy** vyberie zvukovú stopu a titulky pred prehraním.
 //!
+//! **H238 (vlastník 11. 12.):** detail na **jednu obrazovku** – písmo a rozmery stránky polovičné
+//! ([`stupnica_detailu`]), hlavný plagát vľavo veľký, **tvorcovia v stĺpci pod tlačidlami** (vedľa plagátu), fotky
+//! hercov vo veľkosti plagátov Domova S3, karty dielov ako diely na Domove S3. Keď sa stránka nezmestí, skráti sa opis
+//! (najmenej dôležitý); až keď nestačí ani to (najväčšie písmo), stránka sa posúva. Okná (Verzia, Stopy, Pridať do
+//! zoznamu) ostávajú v plnej stupnici.
+//!
 //! Rozloženie nezávisí od jazyka (šírka tlačidla = najširší text zo všetkých jazykov), takže prepnutie jazyka
 //! nič neposunie. Pozadie s obrázkom sa skladá raz a pamätá (chladný systém).
 //!
@@ -43,6 +49,33 @@ const STLPCOV_TVORCOV: usize = 4;
 /// Viditeľnosť pozadia pod textom a vpravo (zvyšok je téma – kontrast textu nezávisí od obrázka).
 const POZADIE_VLAVO: f32 = 0.15;
 const POZADIE_VPRAVO: f32 = 0.45;
+/// **H238** (vlastník 11. 12.: „keď vojdem do filmu, je tam obrovský text – text zmenši minimálne o polovicu …
+/// vo vnútri filmu musí byť vidieť na jednej obrazovke všetko, aby som nemusel rolovať dole“): písmo a rozmery
+/// rozloženia detailu sú polovičné oproti stupnici ostatných obrazoviek ([`stupnica_detailu`]). Hlavný plagát
+/// vľavo ostáva veľký, karty hercov majú veľkosť plagátov Domova S3 (knižnica Filmy, Seriály) a karty dielov veľkosť
+/// dielov na Domove S3 – podľa plnej stupnice.
+pub const PISMO_DETAILU: f32 = 0.5;
+/// **H238:** najmenšia výška tlačidla detailu (body 1080p) – pri menšom písme aj s polovičnou stupnicou tlačidlo
+/// s rámikom zamerania ostane zreteľné (aj pri 720p).
+pub const NAJMENSIE_TLACIDLO: f32 = 36.0;
+
+/// **H238:** stupnica detailu – rezy (popis, text, nadpis, titul) a mierka rozloženia × [`PISMO_DETAILU`] (veľkosť
+/// na celé 2 body); šírka plochy a okraje televízora (H208) ostávajú.
+pub fn stupnica_detailu(st: &StupnicaTv) -> StupnicaTv {
+    let pol = |r: Rez| Rez {
+        meno: r.meno,
+        velkost: (r.velkost * PISMO_DETAILU / 2.0).round() * 2.0,
+        hrubka: r.hrubka * PISMO_DETAILU,
+    };
+    StupnicaTv {
+        mierka: st.mierka * PISMO_DETAILU,
+        popis: pol(st.popis),
+        text: pol(st.text),
+        nadpis: pol(st.nadpis),
+        titul: pol(st.titul),
+        ..*st
+    }
+}
 
 /// Udalosť od hostiteľa.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,8 +146,9 @@ pub enum Zona {
     Verzie,
 }
 
+/// H238: tvorcovia sú v stĺpci pod tlačidlami – hneď za nimi.
 const PORADIE_ZON: [Zona; 6] =
-    [Zona::Tlacidla, Zona::Sezony, Zona::Diely, Zona::Tvorcovia, Zona::Herci, Zona::Verzie];
+    [Zona::Tlacidla, Zona::Tvorcovia, Zona::Sezony, Zona::Diely, Zona::Herci, Zona::Verzie];
 
 /// Druh tlačidla hlavnej časti.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,14 +222,14 @@ struct Rozlozenie {
     /// účarie mena zameraného okrúhleho tlačidla
     napoveda: Option<f32>,
     hero_dole: f32,
-    /// celý opis pod hlavnou časťou (veľké písmo – v hlavnej časti sa skrátil): riadky a účaria
-    dej: Vec<(String, f32)>,
     sezony_y: f32,
     sezony_h: f32,
     karty_y: f32,
     karta_w: f32,
     karta_h: f32,
     diely_dole: f32,
+    /// H238: ľavý okraj tvorcov (stĺpec vedľa plagátu)
+    tvorcovia_x: f32,
     tvorcovia_nadpis: f32,
     tvorcovia_y: f32,
     tvorcovia_h: f32,
@@ -232,7 +266,10 @@ pub struct DetailS3 {
     /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`DetailS3::verzia_obrazu`])
     verzia: u64,
     detail: Box<DetailPolozky>,
+    /// H238: stupnica detailu ([`stupnica_detailu`] – polovičné písmo a rozmery)
     stupnica: StupnicaTv,
+    /// H238: stupnica ostatných obrazoviek – hlavný plagát, karty hercov a dielov
+    plna: StupnicaTv,
     roz: Rozlozenie,
     druhy: Vec<DruhTlacidla>,
     tvorcovia: Vec<Tvorca>,
@@ -717,7 +754,8 @@ impl DetailS3 {
         let mut d = DetailS3 {
             verzia: crate::domov::nova_verzia(),
             detail: Box::new(detail),
-            stupnica: st,
+            stupnica: stupnica_detailu(&st),
+            plna: st,
             roz: Rozlozenie::default(),
             druhy: Vec::new(),
             tvorcovia: Vec::new(),
@@ -767,8 +805,19 @@ impl DetailS3 {
         &self.detail.suhrn.id
     }
 
+    /// H238: stupnica, ktorou sa detail kreslí ([`stupnica_detailu`] stupnice z [`DetailS3::novy`]).
     pub fn stupnica(&self) -> &StupnicaTv {
         &self.stupnica
+    }
+
+    /// **H238:** posun stránky nadol (body) – 0 = celý detail na jednej obrazovke.
+    pub fn posun_stranky(&self) -> f32 {
+        self.posun_y
+    }
+
+    /// **H238:** dolný okraj obsahu stránky (body pred posunom) – skúšky „na jednu obrazovku“.
+    pub fn spodok_stranky(&self) -> f32 {
+        self.roz.dole - self.stupnica.rozmer(24.0)
     }
 
     /// Otvorené okno (výber verzie, stopy).
@@ -1026,9 +1075,10 @@ impl DetailS3 {
         z
     }
 
-    /// Výška riadka v okne volieb – s druhým riadkom (popis) vyšší.
+    /// Výška riadka v okne volieb – s druhým riadkom (popis) vyšší. **H238:** okná (Verzia, Stopy, Pridať do
+    /// zoznamu) sú v plnej stupnici – polovičné je len písmo stránky detailu.
     fn vyska_volby(&self, s_popisom: bool) -> f32 {
-        let st = &self.stupnica;
+        let st = &self.plna;
         if s_popisom {
             (orchidea_pismo::HORE - orchidea_pismo::DOLE) * (st.text.velkost + st.popis.velkost)
                 + st.rozmer(8.0)
@@ -1227,26 +1277,27 @@ impl DetailS3 {
         self.druhy = self.zostav_druhy();
         self.tvorcovia = self.zostav_tvorcov();
         let r = |b: f32| self.stupnica.rozmer(b);
-        let pw = Self::sirka_plagatu(&self.stupnica);
+        let pw = Self::sirka_plagatu(&self.plna);
         let s_plagatom = W - 2.0 * self.stupnica.okraj_x() - pw - r(48.0) >= r(900.0);
         let mut riadkov = if self.je_serial() { RIADKOV_POPISU_SERIALU } else { RIADKOV_POPISU };
-        let plny = riadkov;
-        let mut ro = self.rozloz_s(s_plagatom, riadkov, false);
         let dno = H - self.stupnica.okraj_y();
-        while riadkov > 0 && ro.napoveda.map_or(ro.tlacidla_dole, |n| spodok(n, self.stupnica.popis)) > dno {
+        // H238: obsah stránky (bez dolného okraja rozloženia) – celý na jednej obrazovke bez posúvania
+        let koniec = |ro: &Rozlozenie| ro.dole - r(24.0);
+        let tlacidla =
+            |ro: &Rozlozenie| ro.napoveda.map_or(ro.tlacidla_dole, |n| spodok(n, self.stupnica.popis));
+        let mut ro = self.rozloz_s(s_plagatom, riadkov);
+        // H238: najmenej dôležitý je opis – skráti sa, kým stránka nie je na jednej obrazovke; keď sa nezmestí ani
+        // bez neho (najväčšie písmo), ostane z neho prvý riadok a stránka sa posúva (do H238 celý opis ešte raz pod
+        // hlavnou časťou). Tlačidlá sú vždy na prvej obrazovke.
+        let zmesti = koniec(&self.rozloz_s(s_plagatom, 0)) <= dno;
+        let najmenej = if zmesti { 0 } else { 1 };
+        while riadkov > najmenej && koniec(&ro) > dno {
             riadkov -= 1;
-            ro = self.rozloz_s(s_plagatom, riadkov, false);
+            ro = self.rozloz_s(s_plagatom, riadkov);
         }
-        // opis sa skrátil (alebo vypadol): celý pod hlavnou časťou
-        let skrateny = {
-            let m = Kreslic::novy(1.0, 1.0, 1.0, 0);
-            self.detail.suhrn.popis.as_deref().is_some_and(|p| {
-                !p.trim().is_empty()
-                    && prvky_tv::zalom(&m, p, ro.stlpec_w, self.stupnica.text).len() > riadkov
-            })
-        };
-        if riadkov < plny && skrateny {
-            ro = self.rozloz_s(s_plagatom, riadkov, true);
+        while riadkov > 0 && tlacidla(&ro) > dno {
+            riadkov -= 1;
+            ro = self.rozloz_s(s_plagatom, riadkov);
         }
         self.roz = ro;
         self.posun_y = self.posun_y_pre(self.zona);
@@ -1257,16 +1308,24 @@ impl DetailS3 {
         st.rozmer(300.0).min((H - 2.0 * st.okraj_y()) * 0.62 / 1.5).min(W * 0.24)
     }
 
-    fn rozloz_s(&self, s_plagatom: bool, riadkov: usize, dej_pod: bool) -> Rozlozenie {
+    /// **H238** (vlastník 11. 12.: „stačila by veľkosť posterov na úvodnej obrazovke Domov, Film, Seriál“): šírka
+    /// karty herca = plagát Domova S3 a knižnice (mriežka pri ľavom menu S3 bez názvov) v stupnici `st`.
+    fn sirka_karty_domova(st: &StupnicaTv) -> f32 {
+        let lavy = super::navigacia::menu_s3(*st, super::navigacia::PolozkaNavigacie::Domov, false).sirka();
+        super::kniznica::mriezka_kniznice(st, lavy).karta_w
+    }
+
+    fn rozloz_s(&self, s_plagatom: bool, riadkov: usize) -> Rozlozenie {
         let st = self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let m = Kreslic::novy(1.0, 1.0, 1.0, 0);
         let s = self.detail.suhrn.clone();
         let mut ro = Rozlozenie::default();
-        let pw = if s_plagatom { Self::sirka_plagatu(&st) } else { 0.0 };
+        // H238: plagát vľavo ostáva veľký (plná stupnica)
+        let pw = if s_plagatom { Self::sirka_plagatu(&self.plna) } else { 0.0 };
         ro.plagat = Obdlznik::novy(st.okraj_x(), st.okraj_y() + r(8.0), pw, pw * 1.5);
         ro.stlpec_x = if s_plagatom { st.okraj_x() + pw + r(48.0) } else { st.okraj_x() };
-        ro.stlpec_w = (W - st.okraj_x() - ro.stlpec_x).min(r(1180.0));
+        ro.stlpec_w = (W - st.okraj_x() - ro.stlpec_x).min(self.plna.rozmer(1180.0));
         let sw = ro.stlpec_w;
         // štítok druhu
         ro.druh_y = st.okraj_y() + r(8.0);
@@ -1328,7 +1387,7 @@ impl DetailS3 {
             dole = spodok(y - rozstup_riadkov(st.text), st.text);
         }
         // tlačidlá: s textom (šírka = najširší text zo všetkých jazykov), okrúhle; zalomenie do riadkov
-        let h = st.text.velkost + r(40.0);
+        let h = (st.text.velkost + r(40.0)).max(NAJMENSIE_TLACIDLO);
         let s_ikony = st.text.velkost * 1.25;
         ro.tlacidla_y = dole + r(32.0);
         let (mut x, mut y) = (ro.stlpec_x, ro.tlacidla_y);
@@ -1354,43 +1413,14 @@ impl DetailS3 {
             ro.napoveda = Some(z);
             dole = spodok(z, st.popis);
         }
-        ro.hero_dole = dole.max(ro.plagat.y + ro.plagat.h) + r(24.0);
-        let mut dole = ro.hero_dole;
-        if dej_pod && let Some(p) = s.popis.as_deref() {
-            let sirka = W - 2.0 * st.okraj_x();
-            let mut riadky = prvky_tv::zalom(&m, p, sirka, st.text);
-            if riadky.len() > 6 {
-                riadky.truncate(6);
-                let posledny = riadky[5].clone() + "…";
-                riadky[5] = skrat(&m, &posledny, sirka, st.text);
-            }
-            let mut z = prvy_pod(dole, r(8.0), st.text);
-            for t in riadky {
-                ro.dej.push((t, z));
-                z += rozstup_riadkov(st.text);
-            }
-            dole = spodok(z - rozstup_riadkov(st.text), st.text) + r(12.0);
-        }
-        let pod_kartou =
-            |kh: f32| 28.0 + kh * 0.03 + 1.35 * st.popis.velkost + 2.0 * rozstup_riadkov(st.popis) + 4.0;
-        // seriál: sezóny a diely
-        if self.je_serial() {
-            ro.sezony_y = dole + r(12.0);
-            ro.sezony_h = st.popis.velkost + r(28.0);
-            ro.karta_w = r(320.0);
-            ro.karta_h = r(180.0);
-            ro.karty_y = ro.sezony_y + ro.sezony_h + r(20.0) + ro.karta_h * 0.025 + 12.0;
-            ro.diely_dole = ro.karty_y + ro.karta_h + pod_kartou(ro.karta_h);
-            dole = ro.diely_dole;
-        }
-        // nadpis časti: účarie a prvý riadok obsahu pod ním
-        let nadpis = |dole: f32| prvy_pod(dole, r(36.0), st.text);
+        // H238: tvorcovia v stĺpci pod tlačidlami (vedľa veľkého plagátu je miesto) – úloha a dve mená v stĺpcoch
         if !self.tvorcovia.is_empty() {
-            ro.tvorcovia_nadpis = nadpis(dole);
-            ro.tvorcovia_y = spodok(ro.tvorcovia_nadpis, st.text) + r(20.0);
-            let n = self.tvorcovia.len() as f32;
+            ro.tvorcovia_x = ro.stlpec_x;
+            ro.tvorcovia_nadpis = prvy_pod(dole, r(28.0), st.text);
+            ro.tvorcovia_y = spodok(ro.tvorcovia_nadpis, st.text) + r(16.0);
+            let g = self.medzera();
             ro.tvorca_w =
-                ((W - 2.0 * st.okraj_x() - (n - 1.0) * r(24.0)) / STLPCOV_TVORCOV as f32).max(r(200.0));
+                ((sw - (STLPCOV_TVORCOV - 1) as f32 * g) / STLPCOV_TVORCOV as f32).floor().max(r(200.0));
             // úloha + dve mená
             ro.tvorcovia_h = r(16.0) + orchidea_pismo::HORE * st.popis.velkost
                 - orchidea_pismo::DOLE * st.popis.velkost
@@ -1401,10 +1431,29 @@ impl DetailS3 {
                 + r(16.0);
             dole = ro.tvorcovia_y + ro.tvorcovia_h;
         }
+        ro.hero_dole = dole.max(ro.plagat.y + ro.plagat.h) + r(24.0);
+        let mut dole = ro.hero_dole;
+        let pod_kartou =
+            |kh: f32| 28.0 + kh * 0.03 + 1.35 * st.popis.velkost + 2.0 * rozstup_riadkov(st.popis) + 4.0;
+        // seriál: sezóny a diely
+        if self.je_serial() {
+            ro.sezony_y = dole + r(12.0);
+            // H238: záložka sezóny vysoká ako tlačidlo (polovičné písmo – nižšia by sa ovládačom ťažko trafila okom)
+            ro.sezony_h = (st.text.velkost + r(40.0)).max(NAJMENSIE_TLACIDLO);
+            // H238: karta dielu ako diel na Domove S3 (plná stupnica)
+            ro.karta_w = self.plna.rozmer(240.0);
+            ro.karta_h = self.plna.rozmer(135.0);
+            ro.karty_y = ro.sezony_y + ro.sezony_h + r(20.0) + ro.karta_h * 0.025 + 12.0;
+            ro.diely_dole = ro.karty_y + ro.karta_h + pod_kartou(ro.karta_h);
+            dole = ro.diely_dole;
+        }
+        // nadpis časti: účarie a prvý riadok obsahu pod ním
+        let nadpis = |dole: f32| prvy_pod(dole, r(36.0), st.text);
         if !self.detail.herci.is_empty() {
             ro.herci_nadpis = nadpis(dole);
-            ro.herec_w = r(180.0);
-            ro.herec_h = r(270.0);
+            // H238: fotka herca ako plagát Domova S3
+            ro.herec_w = Self::sirka_karty_domova(&self.plna);
+            ro.herec_h = (ro.herec_w * 1.5).floor();
             ro.herci_y = spodok(ro.herci_nadpis, st.text) + r(20.0) + ro.herec_h * 0.025 + 12.0;
             ro.herci_dole = ro.herci_y + ro.herec_h + pod_kartou(ro.herec_h);
             dole = ro.herci_dole;
@@ -1436,6 +1485,10 @@ impl DetailS3 {
     /// zóny nikdy nezmizne nad obrazovkou.
     fn posun_y_pre(&self, z: Zona) -> f32 {
         let dno = H - self.stupnica.okraj_y();
+        // H238: celá stránka na jednej obrazovke – nikdy sa neposúva (ani o okraj zamerania)
+        if self.spodok_stranky() <= dno {
+            return 0.0;
+        }
         let ro = &self.roz;
         let nad = self.stupnica.text.velkost * orchidea_pismo::HORE + 8.0;
         let (hore, dole) = match z {
@@ -1453,8 +1506,12 @@ impl DetailS3 {
                 (hore, y + ro.verzia_h + 12.0)
             }
         };
-        let posledna = PORADIE_ZON.iter().rev().find(|&&q| self.pocet(q) > 0) == Some(&z);
-        let dole = if posledna { dole.max(ro.dole - 12.0) } else { dole };
+        // H238: sezóny a diely seriálu majú miesto na stránke aj kým nie sú načítané – tlačidlá nie sú posledné
+        let je = |q: Zona| self.pocet(q) > 0 || (self.je_serial() && matches!(q, Zona::Sezony | Zona::Diely));
+        let posledna = PORADIE_ZON.iter().rev().find(|&&q| je(q)) == Some(&z);
+        // H238: posledná zóna ukáže koniec obsahu (bez dolného okraja rozloženia – stránka na jednu obrazovku sa
+        // neposunie o pár bodov)
+        let dole = if posledna { dole.max(self.spodok_stranky()) } else { dole };
         (dole - dno).max(0.0).min((hore - self.stupnica.okraj_y()).max(0.0))
     }
 
@@ -1503,7 +1560,7 @@ impl DetailS3 {
     /// Stĺpec tvorcu `i` na obrazovke.
     fn tvorca_obd(&self, i: usize) -> Obdlznik {
         let ro = &self.roz;
-        let x = self.stupnica.okraj_x() + i as f32 * (ro.tvorca_w + self.medzera());
+        let x = ro.tvorcovia_x + i as f32 * (ro.tvorca_w + self.medzera());
         Obdlznik::novy(x, ro.tvorcovia_y - self.posun_y, ro.tvorca_w, ro.tvorcovia_h)
     }
 
@@ -1525,7 +1582,7 @@ impl DetailS3 {
     fn tlacidlo_verzie(&self, i: usize, b: usize) -> Obdlznik {
         let p = self.panel_verzie(i);
         let r = |v: f32| self.stupnica.rozmer(v);
-        let h = self.stupnica.text.velkost + r(32.0);
+        let h = (self.stupnica.text.velkost + r(32.0)).max(NAJMENSIE_TLACIDLO);
         let [w0, w1] = self.roz.verzia_tl;
         let x1 = p.x + p.w - r(20.0) - w1;
         let x0 = x1 - r(16.0) - w0;
@@ -1629,7 +1686,7 @@ impl DetailS3 {
                     return AkciaS3::Nic;
                 }
                 if d.suhrn.id != self.detail.suhrn.id {
-                    *self = DetailS3::novy(*d, self.stupnica);
+                    *self = DetailS3::novy(*d, self.plna);
                 } else {
                     let zamerany = self.druhy.get(self.tlacidlo).copied();
                     self.detail = d;
@@ -2167,7 +2224,7 @@ impl DetailS3 {
     /// **H207:** okno Pridať do zoznamu: (okno, horný okraj prvého riadku, výška riadku s medzerou, riadkov na
     /// obrazovke). Šírka pevná, výška podľa počtu riadkov (najviac po okraje obrazovky).
     fn geometria_okna(&self) -> (Obdlznik, f32, f32, usize) {
-        let st = &self.stupnica;
+        let st = &self.plna;
         let r = |b: f32| st.rozmer(b);
         let p = r(32.0);
         let w = r(760.0).min(W - 2.0 * st.okraj_x());
@@ -2188,7 +2245,7 @@ impl DetailS3 {
     /// **H207:** riadok okna pod bodom (myš).
     fn riadok_okna_na(&self, x: f32, y: f32) -> Option<usize> {
         let (o, y0, rh, vidno) = self.geometria_okna();
-        let p = self.stupnica.rozmer(32.0);
+        let p = self.plna.rozmer(32.0);
         if x < o.x + p || x >= o.x + o.w - p || y < y0 {
             return None;
         }
@@ -2580,7 +2637,7 @@ impl DetailS3 {
         prvky_tv::pozadie_domova(k, v.tema, v.pozadie, None, self.stupnica.okraje);
         if let Some(p) = &self.pozadie {
             let x0 = self.roz.stlpec_x + self.roz.stlpec_w * 0.4;
-            pozadie_s_maskou(k, p.obrazok(), x0, W, yb, self.stupnica.rozmer(320.0));
+            pozadie_s_maskou(k, p.obrazok(), x0, W, yb, self.plna.rozmer(320.0));
         }
         *self.zlozene.borrow_mut() = Some((kluc, k.p.body.clone()));
     }
@@ -2688,11 +2745,6 @@ impl DetailS3 {
                 k.text(txt, x, z - py, st.text, t.text);
             }
         }
-        for (txt, z) in &ro.dej {
-            if vidno(*z, st.text) {
-                k.text(txt, st.okraj_x(), z - py, st.text, t.text);
-            }
-        }
         self.tlacidla(&mut k, v);
         if self.je_serial() {
             self.sezony_a_diely(&mut k, v);
@@ -2720,7 +2772,7 @@ impl DetailS3 {
     /// **H207:** okno Pridať do zoznamu – nadpis, návod (alebo hlásenie), riadky s ✓ pri zoznamoch, v ktorých titul
     /// je, a na konci „+ Nový zoznam“; kým zoznamy neprišli „Načítavam…“.
     fn okno_zoznamov(&self, k: &mut Kreslic, v: &Vzhlad, c: usize) {
-        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let (t, st, j) = (v.tema, &self.plna, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let (o, y0, rh, vidno) = self.geometria_okna();
         let p = r(32.0);
@@ -2786,11 +2838,11 @@ impl DetailS3 {
     }
 
     /// Nadpis časti (Tvorcovia, Herci, Verzie) s účarím `z` na stránke.
-    fn nadpis_casti(&self, k: &mut Kreslic, v: &Vzhlad, kluc: &str, z: f32) {
+    fn nadpis_casti(&self, k: &mut Kreslic, v: &Vzhlad, kluc: &str, x: f32, z: f32) {
         let st = &self.stupnica;
         let z = z - self.posun_y;
         if z - st.text.velkost >= st.okraj_y() - 0.5 && spodok(z, st.text) <= H - st.okraj_y() + 0.5 {
-            k.text(texty::text(v.jazyk, kluc), st.okraj_x(), z, st.text, v.tema.text);
+            k.text(texty::text(v.jazyk, kluc), x, z, st.text, v.tema.text);
         }
     }
 
@@ -3045,7 +3097,7 @@ impl DetailS3 {
         }
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
-        self.nadpis_casti(k, v, "s3.detail.tvorcovia", self.roz.tvorcovia_nadpis);
+        self.nadpis_casti(k, v, "s3.detail.tvorcovia", self.roz.tvorcovia_x, self.roz.tvorcovia_nadpis);
         let zam = self.zameranie();
         for (i, tv) in self.tvorcovia.iter().enumerate() {
             let o = self.tvorca_obd(i);
@@ -3093,7 +3145,7 @@ impl DetailS3 {
         }
         let (t, st) = (v.tema, &self.stupnica);
         let ro = &self.roz;
-        self.nadpis_casti(k, v, "s3.detail.herci", ro.herci_nadpis);
+        self.nadpis_casti(k, v, "s3.detail.herci", st.okraj_x(), ro.herci_nadpis);
         let (yh, yd) = (st.okraj_y() - 0.5, H - st.okraj_y() + 0.5);
         let (xl, xp) = (st.okraj_x() - 0.5, W - st.okraj_x() + 0.5);
         let (dh, dd) = (ro.herci_y - self.posun_y, ro.herci_dole - self.posun_y);
@@ -3140,7 +3192,7 @@ impl DetailS3 {
         }
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
-        self.nadpis_casti(k, v, "s3.detail.verzie", self.roz.verzie_nadpis);
+        self.nadpis_casti(k, v, "s3.detail.verzie", st.okraj_x(), self.roz.verzie_nadpis);
         let zam = self.zameranie();
         let s_ikony = st.text.velkost * 1.25;
         for (i, ver) in self.detail.verzie.iter().enumerate() {
@@ -3242,7 +3294,7 @@ impl DetailS3 {
         zvolena: Option<usize>,
         kurzor: Option<usize>,
     ) -> f32 {
-        let (t, st) = (v.tema, &self.stupnica);
+        let (t, st) = (v.tema, &self.plna);
         let r = |b: f32| st.rozmer(b);
         let si = st.text.velkost * 1.1;
         let mut yy = y;
@@ -3289,7 +3341,7 @@ impl DetailS3 {
     }
 
     fn okno_verzie(&self, k: &mut Kreslic, v: &Vzhlad, c: usize) {
-        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let (t, st, j) = (v.tema, &self.plna, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let polozky = self.volby_verzie(j);
         let si = st.text.velkost * 1.1;
@@ -3320,7 +3372,7 @@ impl DetailS3 {
     }
 
     fn okno_stop(&self, k: &mut Kreslic, v: &Vzhlad, verzia: usize, stlpec: usize, kurzor: usize) {
-        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let (t, st, j) = (v.tema, &self.plna, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let stopy = self.stopy_verzie(j, verzia);
         let (zv, ti) = self.stopy.get(&verzia).copied().unwrap_or((None, None));

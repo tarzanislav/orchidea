@@ -75,6 +75,11 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "set up by choosing a place",
     ),
     ("pocasie.caka", "Čekám na údaje…", "Čakám na údaje…", "Waiting for data…"),
+    // H238 (vlastník 12. 12. 11:14): bohatšie počasie na Domove – pocitová teplota, vietor, zrážky
+    ("pocasie.pocitovo", "pocitově {t}", "pocitovo {t}", "feels like {t}"),
+    ("pocasie.vietor", "vítr {v} km/h", "vietor {v} km/h", "wind {v} km/h"),
+    // zrážky za modrou kvapkou (H238 – bez slova, riadok sa zmestí aj na 43″)
+    ("pocasie.zrazky", "{mm} mm", "{mm} mm", "{mm} mm"),
     (
         "pocasie.zdroj_kratko",
         "Open-Meteo.com · CC BY 4.0",
@@ -652,6 +657,28 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.pismo.najvacsie", "Největší", "Najväčšie", "Largest"),
     ("nastavenia.televizor", "Televizor", "Televízor", "TV"),
     ("nastavenia.vystup_zvuku", "Výstup zvuku", "Výstup zvuku", "Sound output"),
+    // H239: priestorový zvuk do TV – priechod AC-3 a E-AC-3 (IEC 61937) alebo len stereo; poznámka jeden riadok na 02
+    // (riadok sa ukáže len pri televízore, ktorý priechod podľa EDID vie)
+    (
+        "nastavenia.priestorovy_zvuk",
+        "Prostorový zvuk do TV",
+        "Priestorový zvuk do TV",
+        "Surround sound to TV",
+    ),
+    ("nastavenia.priestorovy_zvuk.automaticky", "Automaticky", "Automaticky", "Automatic"),
+    ("nastavenia.priestorovy_zvuk.stereo", "Jen stereo", "Len stereo", "Stereo only"),
+    (
+        "nastavenia.priestorovy_zvuk.poznamka",
+        "Automaticky pošle AC-3 a E-AC-3 do TV.",
+        "Automaticky pošle AC-3 a E-AC-3 do TV.",
+        "Automatic: AC-3 and E-AC-3 go to TV.",
+    ),
+    (
+        "s3.osd.hlasitost_tv",
+        "Hlasitost nastavíte ovladačem TV",
+        "Hlasitosť nastavíte ovládačom TV",
+        "Set the volume with the TV remote",
+    ),
     ("nastavenia.zvuk.hdmi", "HDMI", "HDMI", "HDMI"),
     ("nastavenia.zvuk.analogovy", "Analogový (jack)", "Analógový (jack)", "Analogue (jack)"),
     ("nastavenia.zvuk.opticky", "Optický (S/PDIF)", "Optický (S/PDIF)", "Optical (S/PDIF)"),
@@ -1135,7 +1162,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Ďalší diel len tlačidlom, stopy podľa výberu vyššie",
         "Next episode by button, tracks as chosen above",
     ),
-    ("s3.nastavenia.domov", "Domů S3", "Domov S3", "S3 Home"),
+    // H238 (vlastník 11. 12.): „Domov S3“ → „<meno S3 z dlaždice> – menu“, bez mena „S3 – menu“
+    ("s3.nastavenia.domov", "S3 – menu", "S3 – menu", "S3 – menu"),
+    ("s3.nastavenia.domov_menu", "{meno} – menu", "{meno} – menu", "{meno} – menu"),
+    // H238: stĺpce Moje zoznamy
+    ("s3.nastavenia.zoznamy", "Moje seznamy", "Moje zoznamy", "My lists"),
+    ("s3.nastavenia.zoznamy_3", "3 sloupce", "3 stĺpce", "3 columns"),
+    ("s3.nastavenia.zoznamy_4", "4 sloupce", "4 stĺpce", "4 columns"),
     ("s3.nastavenia.domov_hodnota", "{zap} z {vsetky}", "{zap} z {vsetky}", "{zap} of {vsetky}"),
     (
         "s3.nastavenia.domov_popis",
@@ -1615,6 +1648,11 @@ fn so_znamienkom(c: i16) -> String {
 /// Teplota „2 °C“, „−3 °C“ (medzi číslom a °C nedeliteľná medzera, riadok sa tam nezalomí).
 pub fn teplota(c: i16) -> String {
     format!("{}\u{a0}°C", so_znamienkom(c))
+}
+
+/// **H238:** stupne bez jednotky „4°“, „−3°“ (hodiny a dni predpovede na Domove).
+pub fn stupne(c: i16) -> String {
+    format!("{}°", so_znamienkom(c))
 }
 
 /// Predpoveď „4°/−1°“.

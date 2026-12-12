@@ -732,6 +732,8 @@ fn nastav_dlazdicu_s3(d: &mut Domov) -> Akcia {
     let k = KARTA_S3.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     let (meno, ikona) =
         crate::domov_zberaca::zluc(z.as_ref().map(|z| &z.s3), k.meno.as_deref(), k.ikona.as_deref());
+    // H238: Nastavenia S3 – riadok „<meno S3> – menu“ s menom z dlaždice (len na obrazovku)
+    orchidea_tv::s3::nastav_meno_s3(meno.as_deref());
     d.nastav_dlazdicu(Aplikacia::MedialnyServer, meno.as_deref(), ikona.as_deref())
 }
 
@@ -4746,11 +4748,19 @@ pub(crate) fn vytah_verejnych_zapnuty() -> bool {
 }
 
 /// Nastavenie zariadenia z karty (SKLENIK.TXT); karta nedostupná = predvolené nastavenie.
-/// **H229:** voľba cesty zvuku `zvuk_vystup=` v SKLENIK.TXT (predvolené `automaticky`; bez riadku v Nastaveniach TV).
-/// Číta ju aj proces prehrávača (`cesta_zvuku::volba`).
+/// **H229:** voľba cesty zvuku `zvuk_vystup=` v SKLENIK.TXT (predvolené `automaticky`; H239: riadok Nastavení TV
+/// „Priestorový zvuk do TV“). Číta ju aj proces prehrávača (`cesta_zvuku::volba`); voľba zmenená v tomto procese
+/// platí hneď ([`ZVUK_VYSTUP_ZMENENY`]).
 pub(crate) fn volba_zvuku_karty() -> sklenik_karta::ZvukVystup {
+    if let Some(v) = *ZVUK_VYSTUP_ZMENENY.lock().unwrap_or_else(|e| e.into_inner()) {
+        return v;
+    }
     nastavenie_karty().zvuk_vystup.unwrap_or_default()
 }
+
+/// **H239:** voľba `zvuk_vystup` zmenená v Nastaveniach tohto procesu (zápis na kartu je hotový; ďalšie čítanie
+/// karty by ju vrátilo tiež – toto je len skratka bez čítania karty).
+static ZVUK_VYSTUP_ZMENENY: Mutex<Option<sklenik_karta::ZvukVystup>> = Mutex::new(None);
 
 /// **H229:** EDID, pre ktorý tento proces naposledy zapísal riadok `TV zvuk EDID`.
 static ZVUK_EDID: Mutex<Option<Vec<u8>>> = Mutex::new(None);
@@ -5011,6 +5021,11 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         vzhlad_obdobia: volby.vzhlad(),
         okraje_tv: o.okraje(),
         okraje_vlastne: nt::okraje_ulozene().is_some(),
+        // H239: riadok „Priestorový zvuk do TV“ len keď televízor priechod AC-3 alebo E-AC-3 podľa EDID vie
+        priestorovy_zvuk: crate::cesta_zvuku::tv_vie_priechod(
+            crate::zvuk::film::zvuk_z_edid(&o.edid).as_ref(),
+        )
+        .then(|| crate::cesta_zvuku::priestorovy_zvuk(volba_zvuku_karty())),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -5280,6 +5295,26 @@ fn relacia_nastaveni(
                     println!("TV nastavenia: výstup zvuku {karta} (pri ďalšom prehrávaní)");
                     volby.uloz();
                     volby.uplatni();
+                }
+                obnov_udaje!();
+            }
+            // H239: priestorový zvuk do TV – `zvuk_vystup=` v SKLENIK.TXT, zapamätané zlyhania priechodu preč (platí
+            // od ďalšieho filmu)
+            PrikazSystemu::PriestorovyZvuk(auto) => {
+                let volba = crate::cesta_zvuku::volba_z_riadku(auto);
+                match crate::nastavenia_krabicky::MiestaNastaveni::karty()
+                    .ok_or_else(|| std::io::Error::other("karta nie je"))
+                    .and_then(|m| crate::nastavenia_krabicky::uloz_zvuk_vystup(&m, volba))
+                {
+                    Ok(()) => {
+                        *ZVUK_VYSTUP_ZMENENY.lock().unwrap_or_else(|e| e.into_inner()) = Some(volba);
+                        println!(
+                            "TV nastavenia: priestorový zvuk do TV zvuk_vystup={} (od ďalšieho filmu; zapamätané \
+                             zlyhania priechodu zabudnuté)",
+                            volba.kod()
+                        );
+                    }
+                    Err(e) => println!("TV nastavenia: priestorový zvuk do TV sa neuložil ({e})"),
                 }
                 obnov_udaje!();
             }
@@ -6093,10 +6128,12 @@ impl AlbumDomova {
                 self.setric.potrebny_snimok().map(|ms| teraz + Duration::from_millis(u64::from(ms)));
         }
         // H164: hodiny až s časom zo siete (pred SNTP 1. 1. 1970 – bez hodín, dátum fotky z Exif ostáva)
-        if let Some((_, cas)) = cas_setrica(teraz_unix_ms(), zostavene_s())
+        if let Some((datum, cas)) = cas_setrica(teraz_unix_ms(), zostavene_s())
             && self.minuta != Some(cas)
         {
             self.minuta = Some(cas);
+            // H238: dnešný dátum pod hodinami šetriča Filmy – s hodinami (jedno kreslenie za minútu)
+            kresli |= self.setric.udalost(UdalostAlbumu::Den(datum));
             kresli |= self.setric.udalost(UdalostAlbumu::Cas { hodina: cas.hodina, minuta: cas.minuta });
         }
         if kresli {
@@ -10674,6 +10711,11 @@ mod skusky {
                     min_c: -5,
                 })
                 .collect(),
+            // H238: bohatšie počasie (pocitová, vietor, zrážky, hodiny)
+            pocitova_c: Some(-7),
+            vietor_kmh: Some(20),
+            zrazky_mm: Some(0.0),
+            hodiny: Vec::new(),
         });
         for mierka in mierky_h62() {
             for vp in VelkostPisma::VSETKY {
@@ -11323,7 +11365,8 @@ mod skusky {
     /// nikdy); bez šetriča (`zhasni=0`, nič uložené) ako doteraz.
     #[test]
     fn h94_setric_po_case_a_zhasni() {
-        assert_eq!(NastaveniaSetrica::default().druh, DruhSetrica::NocnaOrchidea);
+        // H238: predvolený druh Filmy (bez pozadí Nočná orchidea) – časy „Zapnúť po“ od druhu nezávisia
+        assert_eq!(NastaveniaSetrica::default().druh, DruhSetrica::FilmyS3);
         let pripady: [Pripad; 9] = [
             // nič uložené, nič v SKLENIK.TXT: predvolené – Nočná orchidea po 10 min, vypnutý po 40 min (predtým
             // čierny po 3 a vypnutý po 10 min)
@@ -11700,8 +11743,10 @@ mod skusky {
             "kláves"
         );
         assert!(!pokoj_pre_originaly(&filmy, dve, false, None, 55.0), "teplota neznáma");
-        let nocna = NastaveniaSetrica::default();
+        let nocna = NastaveniaSetrica { druh: DruhSetrica::NocnaOrchidea, ..NastaveniaSetrica::default() };
         assert!(!pokoj_pre_originaly(&nocna, dve, false, Some(50.0), 55.0), "Filmy nie sú zvolené");
+        // H238: predvolený šetrič sú Filmy – originály pozadí sa sťahujú aj bez nastavenia
+        assert!(pokoj_pre_originaly(&NastaveniaSetrica::default(), dve, false, Some(50.0), 55.0));
         let striedat = NastaveniaSetrica { druh: DruhSetrica::Striedat, ..NastaveniaSetrica::default() };
         assert!(pokoj_pre_originaly(&striedat, dve, false, Some(50.0), 55.0), "striedanie so sadou všetkých");
         let sada = SadaSetricov::z_druhov(&[DruhSetrica::NocnaOrchidea, DruhSetrica::Album]);

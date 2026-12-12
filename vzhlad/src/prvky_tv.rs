@@ -386,6 +386,89 @@ impl StavPocasia {
 /// Symbol počasia veľkosti `s` (ľavý horný roh); `oblak` – farba oblaku a zrážok, `slnko` – farba slnka a blesku.
 #[allow(clippy::too_many_arguments)]
 pub fn pocasie(k: &mut Kreslic, p: StavPocasia, x: f32, y: f32, s: f32, oblak: Farba, slnko: Farba) {
+    let f = FarbyPocasia { oblak, slnko, dazd: oblak, sneh: oblak, blesk: slnko, hmla: oblak };
+    pocasie_s(k, p, x, y, s, f);
+}
+
+/// **H238:** farby častí symbolu počasia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FarbyPocasia {
+    pub oblak: Farba,
+    pub slnko: Farba,
+    pub dazd: Farba,
+    pub sneh: Farba,
+    pub blesk: Farba,
+    pub hmla: Farba,
+}
+
+/// **H238 (vlastník 12. 12. 11:11 – „farebné symboly počasia“):** jasno teplá žltá a oranžová, oblak svetlosivý, dážď
+/// modré kvapky, sneh bledomodrý, búrka žltý blesk, hmla sivá. Na tmavej ploche každá farba ≥ 3 : 1 (WCAG 1.4.11 –
+/// skúška `h238_farby_pocasia_kontrast`); svetlá téma tmavšie odtiene, téma s vysokým kontrastom farby textu
+/// a hviezdy témy.
+pub fn farby_pocasia(t: &Tema) -> FarbyPocasia {
+    if t.vysoky_kontrast {
+        return FarbyPocasia {
+            oblak: t.text,
+            slnko: t.hviezda,
+            dazd: t.text,
+            sneh: t.text,
+            blesk: t.hviezda,
+            hmla: t.text_druhy,
+        };
+    }
+    if t.tmava {
+        FarbyPocasia {
+            oblak: 0xD3D9E2,
+            slnko: 0xFFB830,
+            dazd: 0x5AA9FF,
+            sneh: 0xCFE8FF,
+            blesk: 0xFFD84A,
+            hmla: 0xA3ABB6,
+        }
+    } else {
+        FarbyPocasia {
+            oblak: 0x4A5260,
+            slnko: 0x8F4A00,
+            dazd: 0x1A5FB0,
+            sneh: 0x2F5F8C,
+            blesk: 0x7A5500,
+            hmla: 0x5A626D,
+        }
+    }
+}
+
+/// **H238:** farebný symbol počasia v téme `t` ([`farby_pocasia`]).
+pub fn pocasie_farebne(k: &mut Kreslic, t: &Tema, p: StavPocasia, x: f32, y: f32, s: f32) {
+    pocasie_s(k, p, x, y, s, farby_pocasia(t));
+}
+
+/// **H238 (vlastník 12. 12.: „teploty jemne podľa hodnoty – pod 0 °C studený tón, nad 25 °C teplý, inak biele“):**
+/// farba teploty `c` – studený alebo teplý tón, len keď má voči ploche `plocha` aspoň 4,5 : 1 (inak text); vo svetlej
+/// téme tmavé tóny (sklenený panel na svetlom pozadí je svetlejší ako plocha témy – skúška kontrastu výzdob).
+pub fn farba_teploty(t: &Tema, c: i16, plocha: Farba) -> Farba {
+    let ton = match c {
+        ..0 => {
+            if t.tmava {
+                0x9FD0FF
+            } else {
+                0x15437A
+            }
+        }
+        26.. => {
+            if t.tmava {
+                0xFFC07A
+            } else {
+                0x6E3000
+            }
+        }
+        _ => return t.text,
+    };
+    if t.vysoky_kontrast || crate::kontrast::pomer(ton, plocha) < 4.5 { t.text } else { ton }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pocasie_s(k: &mut Kreslic, p: StavPocasia, x: f32, y: f32, s: f32, f: FarbyPocasia) {
+    let FarbyPocasia { oblak, slnko, dazd, sneh, blesk, hmla } = f;
     let q = s / 100.0;
     let oblak_tvar = |k: &mut Kreslic, dy: f32| {
         k.kruh(x + 34.0 * q, y + (58.0 + dy) * q, 18.0 * q, oblak);
@@ -415,19 +498,19 @@ pub fn pocasie(k: &mut Kreslic, p: StavPocasia, x: f32, y: f32, s: f32, oblak: F
         StavPocasia::Hmla => {
             for (i, dx) in [0.0, 10.0, 4.0].iter().enumerate() {
                 let yy = y + (40.0 + i as f32 * 16.0) * q;
-                k.ciara((x + (18.0 + dx) * q, yy), (x + (82.0 - dx) * q, yy), 7.0 * q, oblak);
+                k.ciara((x + (18.0 + dx) * q, yy), (x + (82.0 - dx) * q, yy), 7.0 * q, hmla);
             }
         }
         StavPocasia::Dazd => {
             oblak_tvar(k, -8.0);
             for dx in [32.0, 50.0, 68.0] {
-                k.ciara((x + dx * q, y + 80.0 * q), (x + (dx - 5.0) * q, y + 92.0 * q), 5.0 * q, oblak);
+                k.ciara((x + dx * q, y + 80.0 * q), (x + (dx - 5.0) * q, y + 92.0 * q), 5.0 * q, dazd);
             }
         }
         StavPocasia::Sneh => {
             oblak_tvar(k, -8.0);
             for dx in [32.0, 50.0, 68.0] {
-                k.kruh(x + dx * q, y + 86.0 * q, 4.5 * q, oblak);
+                k.kruh(x + dx * q, y + 86.0 * q, 4.5 * q, sneh);
             }
         }
         StavPocasia::Burka => {
@@ -435,7 +518,7 @@ pub fn pocasie(k: &mut Kreslic, p: StavPocasia, x: f32, y: f32, s: f32, oblak: F
             let b = |px: f32, py: f32| (x + px * q, y + py * q);
             k.mnohouholnik(
                 &[b(56.0, 68.0), b(42.0, 86.0), b(52.0, 86.0), b(46.0, 98.0), b(64.0, 80.0), b(54.0, 80.0)],
-                slnko,
+                blesk,
             );
         }
     }
@@ -1058,6 +1141,35 @@ pub fn banner(
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H238:** farebné symboly počasia – každá farba ≥ 3 : 1 voči ploche a okoliu témy (WCAG 1.4.11) vo všetkých
+    /// témach; farba teploty (studená, teplá) len s ≥ 4,5 : 1, inak text témy; 0–25 °C vždy text.
+    #[test]
+    fn h238_farby_pocasia_kontrast() {
+        for t in crate::tema::TEMY {
+            let f = farby_pocasia(t);
+            for (meno, c) in [
+                ("oblak", f.oblak),
+                ("slnko", f.slnko),
+                ("dážď", f.dazd),
+                ("sneh", f.sneh),
+                ("blesk", f.blesk),
+                ("hmla", f.hmla),
+            ] {
+                for pod in [t.plocha, t.okolie, t.plocha_vyssia] {
+                    let k = crate::kontrast::pomer(c, pod);
+                    assert!(k >= 3.0, "{} {meno}: {k:.2} : 1 voči {pod:06X}", t.meno);
+                }
+            }
+            for c in [-12i16, -1, 0, 12, 25, 26, 35] {
+                let fc = farba_teploty(t, c, t.plocha);
+                assert!(crate::kontrast::pomer(fc, t.plocha) >= 4.5, "{} {c} °C", t.meno);
+                if (0..=25).contains(&c) {
+                    assert_eq!(fc, t.text, "{} {c} °C", t.meno);
+                }
+            }
+        }
+    }
     use crate::tema::TEMY;
 
     /// Pôvodná karta (prvé kreslenie celé) – vzor pre skúšku.

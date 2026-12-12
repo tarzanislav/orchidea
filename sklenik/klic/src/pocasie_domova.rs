@@ -36,7 +36,10 @@ const SLOT: &str = "pocasie";
 /// Najdlhší názov kraja alebo obce (zoznam má najviac desiatky znakov).
 const NAJDLHSI_NAZOV: usize = 100;
 /// Dní predpovede na Domove (za dneškom – dnešok ukazuje „teraz“; ako návrh C, `tv/examples/navrh_domova`).
-pub const DNI_PREDPOVEDE: usize = 3;
+/// **H238** (vlastník 12. 12. 11:14 – „viac dní (5–7)“ z tej istej otázky): 6 (do H238 3).
+pub const DNI_PREDPOVEDE: usize = 6;
+/// **H238:** najviac hodín predpovede pre Domov (od polnoci dňa otázky – najbližšie vyberie obrazovka podľa času).
+pub const HODIN_PREDPOVEDE: usize = 48;
 /// Prvé čakanie na čas zo siete (potom dvojnásobné, najviac [`om::PO_CHYBE_S`]).
 const CAKANIE_NA_CAS: Duration = Duration::from_secs(15);
 
@@ -244,11 +247,35 @@ pub fn pocasie_z_odpovede(o: &om::Odpoved, obec: &str, dnes: &str) -> Option<Poc
         })
         .take(DNI_PREDPOVEDE)
         .collect();
+    // H238: hodiny od dnešnej polnoci („RRRR-MM-DDTHH:MM“), bez teploty alebo kódu sa preskočia
+    let hodiny = o
+        .hodiny
+        .iter()
+        .filter(|h| h.cas.get(..10).is_some_and(|d| d >= dnes))
+        .filter_map(|h| {
+            let (d, c) = h.cas.split_once('T')?;
+            let mut x = d.split('-').map(|p| p.parse::<u16>().ok());
+            let (r, m, den) = (x.next()??, x.next()??, x.next()??);
+            let hodina = c.get(..2)?.parse::<u8>().ok().filter(|h| *h < 24)?;
+            Some(orchidea_tv::udalosti::HodinaPredpovede {
+                datum: (r, u8::try_from(m).ok()?, u8::try_from(den).ok()?),
+                hodina,
+                stav: stav_z_kodu(h.kod?),
+                teplota_c: stupne(h.teplota?),
+            })
+        })
+        .take(HODIN_PREDPOVEDE)
+        .collect();
+    let t = &o.teraz;
     Some(Pocasie {
         obec: obec.into(),
-        teplota_c: stupne(o.teraz.teplota?),
-        stav: stav_z_kodu(o.teraz.kod?),
+        teplota_c: stupne(t.teplota?),
+        stav: stav_z_kodu(t.kod?),
         predpoved,
+        pocitova_c: t.pocitova.map(stupne),
+        vietor_kmh: t.vietor_kmh.filter(|v| v.is_finite() && *v >= 0.0).map(|v| v.round().min(999.0) as u16),
+        zrazky_mm: t.zrazky_mm.filter(|z| z.is_finite() && *z >= 0.0).map(|z| z as f32),
+        hodiny,
     })
 }
 
@@ -572,7 +599,9 @@ mod skusky {
         "timezone":"Europe/Bratislava","timezone_abbreviation":"GMT+1","elevation":100.0,
         "current_units":{"time":"iso8601","interval":"seconds","temperature_2m":"°C","weather_code":"wmo code"},
         "current":{"time":"2026-12-04T10:45","interval":900,"temperature_2m":-0.4,"relative_humidity_2m":91,
-        "weather_code":45,"wind_speed_10m":3.2},
+        "weather_code":45,"wind_speed_10m":3.2,"apparent_temperature":-3.6,"precipitation":0.0},
+        "hourly":{"time":["2026-12-03T23:00","2026-12-04T00:00","2026-12-04T01:00","2026-12-05T13:00"],
+        "temperature_2m":[0.1,-0.6,-1.4,4.4],"weather_code":[45,45,null,3]},
         "daily_units":{"time":"iso8601","weather_code":"wmo code","temperature_2m_max":"°C"},
         "daily":{"time":["2026-12-04","2026-12-05","2026-12-06","2026-12-07"],"weather_code":[45,3,61,71],
         "temperature_2m_max":[2.6,4.5,5.5,1.4],"temperature_2m_min":[-3.4,-1.5,2.5,-2.6],
@@ -595,6 +624,10 @@ mod skusky {
                 den(1, StavPocasia::Sneh, 1, -3),
             ]
         );
+        // H238: pocitová, vietor, zrážky a hodiny od dnešnej polnoci (bez kódu sa preskočí)
+        assert_eq!((p.pocitova_c, p.vietor_kmh, p.zrazky_mm), (Some(-4), Some(3), Some(0.0)));
+        let h: Vec<_> = p.hodiny.iter().map(|h| (h.datum, h.hodina, h.teplota_c)).collect();
+        assert_eq!(h, vec![((2026, 12, 4), 0, -1), ((2026, 12, 5), 13, 4)]);
         // večer pred polnocou miestneho dňa: dnešok sa nepočíta ani keď je prvý v odpovedi
         let p = pocasie_z_odpovede(&o, "Obec", "2026-12-05").unwrap();
         assert_eq!(p.predpoved.len(), 2);

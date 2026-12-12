@@ -29,7 +29,7 @@ fn fotka(w: usize, h: usize, jas: u32) -> FotkaAlbumu {
             (r << 16) | (g << 8) | jas
         })
         .collect();
-    FotkaAlbumu { obraz: Plagat { body, w, h }, datum: Some((2025, 12, 24)), popis: Vec::new() }
+    FotkaAlbumu { obraz: Plagat { body, w, h }, datum: Some((2025, 12, 24)), popis: Vec::new(), film: None }
 }
 
 fn v(j: Jazyk) -> Vzhlad<'static> {
@@ -245,7 +245,7 @@ fn h191_popis_citatelny_v_rohu_nekryje_hodiny() {
                         j.kod(),
                         okraje.kod()
                     );
-                    let (o, riadky) = s.obdlznik_popisu(&k).expect("popis");
+                    let (o, riadky) = s.obdlznik_popisu(&k, &v(j)).expect("popis");
                     assert_eq!(riadky.len(), RIADKOV_POPISU, "{meno}");
                     let hodiny = s.obdlznik_hodin(&k, &v(j)).expect("hodiny");
                     if prekryv(o, hodiny) {
@@ -304,7 +304,7 @@ fn h191_bez_popisu_nic_navyse_a_pri_prelinani_jeden() {
     s.udalost(UdalostAlbumu::Fotka(Box::new(fotka(1920, 1080, 200))));
     s.udalost(UdalostAlbumu::Cas { hodina: 9, minuta: 5 });
     let bez = s.kresli(&vz, 0.5).p.body;
-    assert!(s.obdlznik_popisu(&s.kresli(&vz, 0.5)).is_none());
+    assert!(s.obdlznik_popisu(&s.kresli(&vz, 0.5), &vz).is_none());
     let mut t = SetricAlbum::novy(StupnicaTv::REFERENCNA, nastavenia(false));
     let mut f = fotka(1920, 1080, 200);
     f.popis = vec![String::new(), "   ".into()];
@@ -318,7 +318,7 @@ fn h191_bez_popisu_nic_navyse_a_pri_prelinani_jeden() {
     u.udalost(UdalostAlbumu::Fotka(Box::new(f)));
     u.udalost(UdalostAlbumu::Cas { hodina: 9, minuta: 5 });
     let s_popisom = u.kresli(&vz, 0.5).p.body;
-    let (o, _) = u.obdlznik_popisu(&u.kresli(&vz, 0.5)).unwrap();
+    let (o, _) = u.obdlznik_popisu(&u.kresli(&vz, 0.5), &vz).unwrap();
     for (i, (a, b)) in bez.iter().zip(&s_popisom).enumerate() {
         let (x, y) = ((i % 960) as f32 * 2.0, (i / 960) as f32 * 2.0);
         if a != b {
@@ -378,4 +378,110 @@ fn h191_meranie_kreslenia_albumu() {
             );
         }
     }
+}
+
+/// **H238 (vlastník 11. 12.):** šetrič Filmy – hodiny vpravo hore (polovičné oproti albumu), pod nimi dnešný dátum
+/// (o trochu menší ako hodiny), názov vľavo dole podľa jazyka (cs a sk názov servera, en pôvodný). Pri každom písme,
+/// jazyku a posune proti vypáleniu: v bezpečnej ploche, čitateľné (≥ 4,5 : 1), bez prekrytia. Dátum sa prekreslí len
+/// s hodinami (pri filme a zapnutých hodinách), album ostáva ako doteraz (hodiny vľavo dole).
+#[test]
+fn h238_setric_filmy_hodiny_vpravo_hore_nazov_vlavo_dole() {
+    use orchidea_tv::album::NazovFilmu;
+    use orchidea_tv::udalosti::Datum;
+    let film = |jas: u32| FotkaAlbumu {
+        film: Some(NazovFilmu {
+            nazov: "Vymyšlený film".into(),
+            povodny: Some("Imaginary Film".into()),
+            rok: Some(2024),
+        }),
+        datum: None,
+        ..fotka(1920, 1080, jas)
+    };
+    let dnes = Datum { rok: 2026, mesiac: 12, den: 12, den_v_tyzdni: 5 };
+    let filmy = NastaveniaSetrica { druh: DruhSetrica::FilmyS3, ..Default::default() };
+    let mut chyby = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+        for j in Jazyk::VSETKY {
+            let mut s = SetricAlbum::novy(st, filmy);
+            assert!(!s.udalost(UdalostAlbumu::Den(dnes)), "bez obrázka nič");
+            s.udalost(UdalostAlbumu::Cas { hodina: 21, minuta: 5 });
+            for jas in [240, 20, 128, 200] {
+                s.udalost(UdalostAlbumu::Fotka(Box::new(film(jas))));
+                assert!(s.je_film());
+                merat_kontrast(true);
+                let mut k = s.kresli(&v(j), 1.0);
+                merat_kontrast(false);
+                let m: Vec<Meranie> = k.merania.take().unwrap_or_default();
+                let meno = format!("{} {} jas {jas}", vp.text(), j.kod());
+                let nazov = if j == Jazyk::En { "Imaginary Film (2024)" } else { "Vymyšlený film (2024)" };
+                let (Some(h), Some(n)) =
+                    (m.iter().find(|x| x.co == "21:05"), m.iter().find(|x| x.co == nazov))
+                else {
+                    chyby.push(format!(
+                        "{meno}: hodiny alebo názov chýbajú: {:?}",
+                        m.iter().map(|x| &x.co).collect::<Vec<_>>()
+                    ));
+                    continue;
+                };
+                let Some(d) = m.iter().find(|x| x.co != "21:05" && x.co != nazov && x.co.contains("12"))
+                else {
+                    chyby.push(format!("{meno}: dátum chýba"));
+                    continue;
+                };
+                if h.x + h.w < 1920.0 * 0.6 || h.y > 1080.0 * 0.3 {
+                    chyby.push(format!("{meno}: hodiny nie vpravo hore ({:.0}, {:.0})", h.x, h.y));
+                }
+                if d.y < h.y + h.h || d.velkost >= h.velkost || d.velkost < h.velkost * 0.7 {
+                    chyby.push(format!(
+                        "{meno}: dátum pod hodinami, trochu menší ({} / {})",
+                        d.velkost, h.velkost
+                    ));
+                }
+                if n.x > 1920.0 * 0.3 || n.y < 1080.0 * 0.7 {
+                    chyby.push(format!("{meno}: názov nie vľavo dole ({:.0}, {:.0})", n.x, n.y));
+                }
+                let album = orchidea_vzhlad::prvky_tv::rez_hodin(&st, 1.4).velkost;
+                if (h.velkost - album / 2.0).abs() > 2.0 {
+                    chyby.push(format!("{meno}: hodiny {} – polovica albumu {album}", h.velkost));
+                }
+                for x in &m {
+                    let v_ploche = x.x >= TV_OKRAJ_BEZ_OREZANIA_X
+                        && x.x + x.w <= 1920.0 - TV_OKRAJ_BEZ_OREZANIA_X
+                        && x.y >= TV_OKRAJ_BEZ_OREZANIA_Y
+                        && x.y + x.h <= 1080.0 - TV_OKRAJ_BEZ_OREZANIA_Y;
+                    if !v_ploche {
+                        chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", x.co));
+                    }
+                    if !x.ikona && x.najmensi + 1e-6 < 4.5 {
+                        chyby.push(format!("{meno}: „{}“ kontrast {:.2}", x.co, x.najmensi));
+                    }
+                }
+                for (i, a) in m.iter().enumerate() {
+                    for b in &m[i + 1..] {
+                        if a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y {
+                            chyby.push(format!("{meno}: „{}“ cez „{}“", a.co, b.co));
+                        }
+                    }
+                }
+            }
+            // dátum: nový deň prekreslí (s hodinami), ten istý nie
+            assert!(!s.udalost(UdalostAlbumu::Den(dnes)));
+            assert!(s.udalost(UdalostAlbumu::Den(Datum { den: 13, den_v_tyzdni: 6, ..dnes })));
+        }
+    }
+    // bez hodín: ani dátum, len názov
+    let mut s = SetricAlbum::novy(StupnicaTv::REFERENCNA, NastaveniaSetrica { hodiny: false, ..filmy });
+    s.udalost(UdalostAlbumu::Fotka(Box::new(film(128))));
+    assert!(!s.udalost(UdalostAlbumu::Den(dnes)));
+    assert!(s.obdlznik_hodin(&s.kresli(&v(Jazyk::Sk), 0.5), &v(Jazyk::Sk)).is_none());
+    // album: hodiny ostávajú vľavo dole
+    let mut a = SetricAlbum::novy(StupnicaTv::REFERENCNA, nastavenia(false));
+    a.udalost(UdalostAlbumu::Fotka(Box::new(fotka(1920, 1080, 128))));
+    a.udalost(UdalostAlbumu::Cas { hodina: 21, minuta: 5 });
+    assert!(!a.udalost(UdalostAlbumu::Den(dnes)), "album dnešný dátum neukazuje");
+    let k = a.kresli(&v(Jazyk::Sk), 0.5);
+    let (x, y, _, _) = a.obdlznik_hodin(&k, &v(Jazyk::Sk)).unwrap();
+    assert!(x < 300.0 && y > 700.0, "album: hodiny vľavo dole ({x}, {y})");
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }

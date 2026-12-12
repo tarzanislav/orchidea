@@ -182,6 +182,8 @@ pub fn vzor_suboru() -> String {
      s3_verzia=\r\n\
      s3_serialy=\r\n\
      s3_domov_riadky=\r\n\
+     # S3 – Moje zoznamy: 3 (predvolené) alebo 4 stĺpce\r\n\
+     s3_zoznamy_stlpce=\r\n\
      # IPTV – Xtream: server, používateľ a heslo; M3U: len adresa zoznamu (a program XMLTV)\r\n\
      iptv_adresa=\r\n\
      iptv_meno=\r\n\
@@ -2072,6 +2074,7 @@ mod skusky {
             "s3_verzia",
             "s3_serialy",
             "s3_domov_riadky",
+            "s3_zoznamy_stlpce",
         ]) {
             assert!(vzor.contains(&format!("\r\n{id}=\r\n")), "vzor: {id}");
         }

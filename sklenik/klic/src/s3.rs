@@ -1362,6 +1362,8 @@ pub enum ZmenaVolbyS3 {
     Verzia(orchidea_tv::s3::VolbaVerzie),
     Serialy(orchidea_tv::s3::VolbaSerialov),
     RiadkyDomova(Vec<(String, bool)>),
+    /// **H238:** stĺpce Moje zoznamy
+    StlpceZoznamov(orchidea_tv::s3::StlpceZoznamov),
 }
 
 /// **H215:** voľby S3 procesu Domova (karta, pamäť procesu); v skúškach predvolené (inteligentné) – skúšky sa
@@ -8455,6 +8457,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             ZmenaVolbyS3::RiadkyDomova(r) => {
                 format!("riadky Domova {} z {}", r.iter().filter(|x| x.1).count(), r.len())
             }
+            ZmenaVolbyS3::StlpceZoznamov(x) => format!("Moje zoznamy {} stĺpce", x.kod()),
         };
         let r = if cfg!(test) {
             Err("skúška")
@@ -8464,6 +8467,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 ZmenaVolbyS3::Verzia(x) => v.verzia = Some(x),
                 ZmenaVolbyS3::Serialy(x) => v.serialy = Some(x),
                 ZmenaVolbyS3::RiadkyDomova(x) => v.domov_riadky = Some(x),
+                ZmenaVolbyS3::StlpceZoznamov(x) => v.stlpce_zoznamov = Some(x),
             })
             .1
             .map_err(|_| "karta")
@@ -8542,6 +8546,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H215: verzia filmu a seriály (riadky Domova doplní relácia z obrazovky domova)
         let volby = volby_s3_procesu();
         (u.verzia, u.serialy) = (volby.verzia(), volby.serialy());
+        // H238: stĺpce Moje zoznamy
+        u.stlpce_zoznamov = volby.stlpce_zoznamov();
         let Some(k) = self.klient() else { return self.chyba("nastavenia", "bez servera") };
         let mut zaznam = Vec::new();
         match k.preferencie_stop() {
@@ -9642,6 +9648,8 @@ pub struct RelaciaS3 {
     mena_sluzieb: Vec<(String, String)>,
     /// **H215 (bod 6):** riadky Domova S3 z Nastavení S3 (poradie, vypnuté) – pre každú obrazovku domova
     riadky_domova: Vec<(String, bool)>,
+    /// **H238:** stĺpce Moje zoznamy z Nastavení S3 (3 alebo 4) – pre každú obrazovku Moje zoznamy
+    stlpce_zoznamov: orchidea_tv::s3::StlpceZoznamov,
     /// H42: posledný zoznam obrázkov poslaný vláknu (nový sa pošle len pri zmene)
     poslane_obrazky: Vec<orchidea_tv::s3::ZiadostObrazka>,
     /// H58: posledný zoznam predčítania poslaný vláknu
@@ -9810,6 +9818,7 @@ impl RelaciaS3 {
                 domov_zastaraly: false,
                 mena_sluzieb: Vec::new(),
                 riadky_domova: volby_s3.riadky(),
+                stlpce_zoznamov: volby_s3.stlpce_zoznamov(),
                 poslane_obrazky: Vec::new(),
                 poslane_predcitanie: Vec::new(),
                 na_nastavenia: false,
@@ -10851,6 +10860,16 @@ impl RelaciaS3 {
                 self.uplatni_riadky_domova();
                 v.prikazy.push(PrikazS3::VolbaS3(ZmenaVolbyS3::RiadkyDomova(r)));
             }
+            // H238: stĺpce Moje zoznamy – obrazovke v zásobníku hneď (nakreslí sa znova), na kartu
+            P::StlpceZoznamov(x) => {
+                self.stlpce_zoznamov = x;
+                for o in self.spat.iter_mut() {
+                    if let ObrazovkaS3::Zoznamy(z) = o {
+                        z.nastav_stlpce(x);
+                    }
+                }
+                v.prikazy.push(PrikazS3::VolbaS3(ZmenaVolbyS3::StlpceZoznamov(x)));
+            }
             // H206: tematické zoznamy – voľby na kartu, menu podľa nich
             P::TematickyBlok(zapnut) => {
                 let volby = self.tematicke.zmen_blok(zapnut);
@@ -11786,7 +11805,9 @@ impl RelaciaS3 {
                     self.spat.truncate(i);
                     self.okraj_obrazovky();
                 } else if !matches!(self.obrazovka, ObrazovkaS3::Zoznamy(_)) {
-                    let z = orchidea_tv::s3::ZoznamyS3::nova(self.stupnica);
+                    let mut z = orchidea_tv::s3::ZoznamyS3::nova(self.stupnica);
+                    // H238: stĺpce z Nastavení S3
+                    z.nastav_stlpce(self.stlpce_zoznamov);
                     self.otvor(ObrazovkaS3::Zoznamy(Box::new(z)), v);
                 }
                 // H99: zoznamy z pamäte (aj z minulého otvorenia S3), kým platia – náhľad ani OK nesťahujú znova

@@ -10,6 +10,11 @@
 //! v pásme z otázky) a pri chybe `{"error": true, "reason": "…"}`. Rozbor JSON (RFC 8259) je vlastný a malý – len
 //! to, čo treba; hĺbka vnorenia je obmedzená (ochrana zásobníka).
 //!
+//! **H238 (vlastník 12. 12. 11:14 – bohatšie počasie na Domove z tej istej jedinej otázky):** `current` aj
+//! s `apparent_temperature` (pocitová) a `precipitation` (zrážky teraz), `hourly` (`temperature_2m`,
+//! `weather_code` – najbližšie hodiny) a 7 dní (`forecast_days=7` – dnes + 6). Stále jedna otázka v tých istých
+//! časoch [`CASY`]; odpoveď ~10 kB.
+//!
 //! Časy otázok [`CASY`] (vlastník 30. 11. 2026 10:52 „netreba toľkokrát“): ráno, naobed, poobede, večer, v noci;
 //! po chybe ďalší pokus najskôr o [`PO_CHYBE_S`]. Miestny čas SEČ/SELČ – [`crate::cas`].
 
@@ -68,13 +73,16 @@ pub fn zaokruhli(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
-/// Adresa otázky na Open-Meteo: teraz a 4 dni (dnes + 3), časové pásmo Bratislavy; súradnice sa zaokrúhlia na 0,1°.
+/// Adresa otázky na Open-Meteo: teraz, hodiny a 7 dní (dnes + 6 – H238; do H238 4), časové pásmo Bratislavy;
+/// súradnice sa zaokrúhlia na 0,1°.
 pub fn adresa(sirka: f64, dlzka: f64) -> String {
     format!(
         "https://api.open-meteo.com/v1/forecast?latitude={:.1}&longitude={:.1}\
-         &current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m\
+         &current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,\
+         wind_speed_10m\
+         &hourly=temperature_2m,weather_code\
          &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,sunrise,sunset\
-         &timezone=Europe%2FBratislava&forecast_days=4",
+         &timezone=Europe%2FBratislava&forecast_days=7",
         zaokruhli(sirka),
         zaokruhli(dlzka)
     )
@@ -90,6 +98,19 @@ pub struct Teraz {
     /// kód počasia WMO (tabuľka 4677)
     pub kod: Option<u8>,
     pub vietor_kmh: Option<f64>,
+    /// **H238:** pocitová teplota (`apparent_temperature`)
+    pub pocitova: Option<f64>,
+    /// **H238:** zrážky teraz (mm, `precipitation`)
+    pub zrazky_mm: Option<f64>,
+}
+
+/// **H238:** jedna hodina predpovede (`hourly`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Hodina {
+    /// „2026-11-30T15:00“ (miestny čas)
+    pub cas: String,
+    pub teplota: Option<f64>,
+    pub kod: Option<u8>,
 }
 
 /// Jeden deň predpovede.
@@ -111,6 +132,8 @@ pub struct Den {
 pub struct Odpoved {
     pub teraz: Teraz,
     pub dni: Vec<Den>,
+    /// **H238:** hodiny predpovede v poradí služby (prázdne, ak `hourly` chýba)
+    pub hodiny: Vec<Hodina>,
 }
 
 /// Odpoveď Open-Meteo → neutrálne údaje. Chyba je text pre človeka (môže obsahovať text služby – programy, ktorých
@@ -128,7 +151,26 @@ pub fn rozober_odpoved(text: &str) -> Result<Odpoved, String> {
         vlhkost: n(c, "relative_humidity_2m"),
         kod: n(c, "weather_code").and_then(kod),
         vietor_kmh: n(c, "wind_speed_10m"),
+        pocitova: n(c, "apparent_temperature"),
+        zrazky_mm: n(c, "precipitation"),
     };
+    // H238: hodiny – nepovinné (starší tvar otázky ich nemá)
+    let po_hodinach = j.kluc("hourly").map_or_else(Vec::new, |h| {
+        let stlpec = |k: &str, i: usize| h.kluc(k).and_then(|p| p.pole().get(i));
+        h.kluc("time")
+            .map(Json::pole)
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                Some(Hodina {
+                    cas: t.text()?.to_string(),
+                    teplota: stlpec("temperature_2m", i).and_then(Json::cislo),
+                    kod: stlpec("weather_code", i).and_then(Json::cislo).and_then(kod),
+                })
+            })
+            .collect()
+    });
     let d = j.kluc("daily").ok_or("v odpovedi chýba „daily“")?;
     let stlpec = |k: &str, i: usize| d.kluc(k).and_then(|p| p.pole().get(i));
     let cislo = |k: &str, i: usize| stlpec(k, i).and_then(Json::cislo);
@@ -157,7 +199,7 @@ pub fn rozober_odpoved(text: &str) -> Result<Odpoved, String> {
             })
         })
         .collect();
-    Ok(Odpoved { teraz, dni })
+    Ok(Odpoved { teraz, dni, hodiny: po_hodinach })
 }
 
 // ---------------------------------------------------------------- rozbor JSON (RFC 8259) – len pre odpoveď
@@ -350,7 +392,8 @@ mod skusky {
         "timezone":"Europe/Bratislava","timezone_abbreviation":"GMT+1","elevation":100.0,
         "current_units":{"time":"iso8601","interval":"seconds","temperature_2m":"°C"},
         "current":{"time":"2026-11-30T10:45","interval":900,"temperature_2m":1.2,"relative_humidity_2m":85,
-        "weather_code":3,"wind_speed_10m":8.1},
+        "weather_code":3,"wind_speed_10m":8.1,"apparent_temperature":-2.4,"precipitation":0.3},
+        "hourly":{"time":["2026-11-30T10:00","2026-11-30T11:00"],"temperature_2m":[1.0,1.6],"weather_code":[3,61]},
         "daily":{"time":["2026-11-30","2026-12-01"],"weather_code":[3,71],"temperature_2m_max":[3.1,0.0],
         "temperature_2m_min":[-2.0,-4.6],"precipitation_sum":[0.4,2.0],
         "sunrise":["2026-11-30T07:00","2026-12-01T07:01"],"sunset":["2026-11-30T16:00","2026-12-01T15:59"]}}"#;
@@ -360,9 +403,18 @@ mod skusky {
         let o = rozober_odpoved(ODPOVED).unwrap();
         assert_eq!(
             o.teraz,
-            Teraz { teplota: Some(1.2), vlhkost: Some(85.0), kod: Some(3), vietor_kmh: Some(8.1) }
+            Teraz {
+                teplota: Some(1.2),
+                vlhkost: Some(85.0),
+                kod: Some(3),
+                vietor_kmh: Some(8.1),
+                pocitova: Some(-2.4),
+                zrazky_mm: Some(0.3)
+            }
         );
         assert_eq!(o.dni.len(), 2);
+        // H238: hodiny predpovede
+        assert_eq!(o.hodiny[1], Hodina { cas: "2026-11-30T11:00".into(), teplota: Some(1.6), kod: Some(61) });
         assert_eq!(
             o.dni[1],
             Den {
@@ -379,6 +431,7 @@ mod skusky {
         let o = rozober_odpoved(r#"{"current":{},"daily":{"time":["2026-12-04",7],"weather_code":[2]}}"#)
             .unwrap();
         assert_eq!(o.teraz, Teraz::default());
+        assert!(o.hodiny.is_empty(), "bez „hourly“ prázdne");
         assert_eq!(o.dni.len(), 1);
         assert_eq!((o.dni[0].kod, o.dni[0].max, o.dni[0].vychod.as_str()), (Some(2), None, ""));
     }
@@ -414,7 +467,10 @@ mod skusky {
         assert!(a.starts_with("https://api.open-meteo.com/v1/forecast?"));
         assert!(a.contains("latitude=12.3&longitude=-45.7&"), "{a}");
         assert!(!a.contains("12.34") && !a.contains("45.67"));
-        assert!(a.contains("forecast_days=4"));
+        // H238: 7 dní, hodiny, pocitová a zrážky – stále jedna otázka
+        assert!(a.contains("forecast_days=7") && a.contains("&hourly=temperature_2m,weather_code&"), "{a}");
+        assert!(a.contains("apparent_temperature,precipitation,"), "{a}");
+        assert!(!a.contains(' '), "{a}");
     }
 
     #[test]

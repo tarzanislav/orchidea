@@ -12,6 +12,7 @@
 //! | Jazyky | `jazyky_zvuku`, `jazyky_titulkov` | slot `jazyky` v nastaveniach Domova | tvar |
 //! | Wi-Fi | `wifi`, `wifi_heslo` | `SKLENIK.TXT` (1. oddiel) – `wifi=`, `wifi_psk=` (heslo nie, len kľúč WPA) | tvar |
 //! | Šetrič (H89) | `setric_druh`, `setric_po_min`, `setric_interval_s`, `setric_prelinanie`, `setric_hodiny` | slot `nastavenia` Domova ([`crate::nastavenia_tv::uloz_setric`]) | voľby obrazovky |
+//! | Zvuk (H239) | `zvuk_vystup` (automaticky, stereo, priechod_vypnuty) – Priestorový zvuk do TV | `SKLENIK.TXT` (1. oddiel) – `zvuk_vystup=`; zapamätané zlyhania priechodu zabudnuté ([`uloz_zvuk_vystup`]) | voľby |
 //! | Vzhľad (H174, H201) | `vzhlad_obdobia` (automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc, bezny; staré `vianocny_vzhlad` = automaticky, vzdy, nikdy) | slot `nastavenia` Domova ([`crate::nastavenia_tv::uloz_vzhlad`]) | voľby obrazovky |
 //!
 //! - **Párovanie S3 ostáva na TV** – adresa ho len predvyplní (S3 potom rovno ukáže kód párovania).
@@ -74,11 +75,13 @@ const NAJDLHSIA_SKUPINA: usize = 100;
 const NAJVIAC_NASTAVENIE: u64 = 64 << 10;
 
 /// Ids polí, ktoré patria týmto sekciám (nie API tokenom).
-pub const POLIA: [&str; 25] = [
+pub const POLIA: [&str; 26] = [
     "s3_adresa",
     "s3_verzia",
     "s3_serialy",
     "s3_domov_riadky",
+    // H238: stĺpce Moje zoznamy (3 alebo 4)
+    "s3_zoznamy_stlpce",
     "iptv_adresa",
     "iptv_meno",
     "iptv_heslo",
@@ -100,6 +103,8 @@ pub const POLIA: [&str; 25] = [
     "setric_striedat",
     "vzhlad_obdobia",
     "okraje_tv",
+    // H239: priestorový zvuk do TV (`zvuk_vystup=` v SKLENIK.TXT)
+    "zvuk_vystup",
 ];
 /// **H201:** staré pole H174 (`vianocny_vzhlad` = automaticky, vzdy, nikdy) – prijme sa a prevedie na
 /// `vzhlad_obdobia` (vždy = vianoce, nikdy = bezny).
@@ -508,6 +513,8 @@ pub struct VolbyS3 {
     pub serialy: Option<orchidea_tv::s3::VolbaSerialov>,
     /// poradie riadkov Domova S3 (id bloku, zapnutý)
     pub domov_riadky: Option<Vec<(String, bool)>>,
+    /// **H238:** stĺpce Moje zoznamy (3 alebo 4)
+    pub stlpce_zoznamov: Option<orchidea_tv::s3::StlpceZoznamov>,
 }
 
 impl VolbyS3 {
@@ -526,6 +533,11 @@ impl VolbyS3 {
         self.domov_riadky.clone().unwrap_or_default()
     }
 
+    /// **H238:** stĺpce Moje zoznamy (neuložené = 3).
+    pub fn stlpce_zoznamov(&self) -> orchidea_tv::s3::StlpceZoznamov {
+        self.stlpce_zoznamov.unwrap_or_default()
+    }
+
     fn text(&self) -> String {
         let mut t = String::from("# ORCHIDEA – voľby S3 (H215)\n");
         if let Some(v) = self.verzia {
@@ -537,6 +549,9 @@ impl VolbyS3 {
         if let Some(r) = &self.domov_riadky {
             t += &format!("s3_domov_riadky={}\n", text_riadkov_domova(r));
         }
+        if let Some(x) = self.stlpce_zoznamov {
+            t += &format!("s3_zoznamy_stlpce={}\n", x.kod());
+        }
         t
     }
 
@@ -547,6 +562,9 @@ impl VolbyS3 {
                 Some(("s3_verzia", x)) => v.verzia = orchidea_tv::s3::VolbaVerzie::z_kodu(x),
                 Some(("s3_serialy", x)) => v.serialy = orchidea_tv::s3::VolbaSerialov::z_kodu(x),
                 Some(("s3_domov_riadky", x)) => v.domov_riadky = rozober_riadky_domova(x),
+                Some(("s3_zoznamy_stlpce", x)) => {
+                    v.stlpce_zoznamov = orchidea_tv::s3::StlpceZoznamov::z_kodu(x)
+                }
                 _ => {}
             }
         }
@@ -695,6 +713,44 @@ pub fn text_s_wifi(povodny: &str, siet: &str, psk: &[u8; 32]) -> String {
     o
 }
 
+/// **H239:** text `SKLENIK.TXT` s riadkom `kluc=hodnota` (prvý výskyt nahradený na svojom mieste – komentár nad ním
+/// ostane, ďalšie výskyty preč, chýbajúci sa pridá na koniec).
+pub fn text_s_klucom(povodny: &str, kluc: &str, hodnota: &str) -> String {
+    let mut o = String::with_capacity(povodny.len() + 40);
+    let mut zapisany = false;
+    for r in povodny.lines() {
+        if r.trim().split_once('=').is_some_and(|(k, _)| k.trim() == kluc) {
+            if !zapisany {
+                o += &format!("{kluc}={hodnota}\n");
+                zapisany = true;
+            }
+        } else {
+            o += r;
+            o.push('\n');
+        }
+    }
+    if !zapisany {
+        o += &format!("{kluc}={hodnota}\n");
+    }
+    o
+}
+
+/// **H239 – Priestorový zvuk do TV:** voľba `zvuk_vystup=` do `SKLENIK.TXT` na 1. oddiele a zabudnutie zapamätaných
+/// zlyhaní priechodu (`DOMOV/priechod` – „kým používateľ nezmení voľbu“). Nastavenia na TV, telefón alebo PC
+/// a súbor na karte – rovnako.
+pub fn uloz_zvuk_vystup(m: &MiestaNastaveni, volba: sklenik_karta::ZvukVystup) -> io::Result<()> {
+    let t = citaj_nastavenie(&m.koren)?;
+    {
+        let o = m.koren.otvor()?;
+        crate::nastavenia_oddiel::zapis_atomicky(
+            o.priecinok(),
+            SUBOR_NASTAVENIA,
+            text_s_klucom(&t, "zvuk_vystup", volba.kod()).as_bytes(),
+        )?;
+    }
+    crate::cesta_zvuku::zabudni_zlyhania(&m.domov)
+}
+
 /// Maska tajnej hodnoty: „…abcd“ (posledné 4 znaky; kratšia len „…“).
 fn maska(t: &str) -> String {
     let n = t.chars().count();
@@ -742,6 +798,8 @@ pub(crate) struct Plan {
     vzhlad: Option<orchidea_tv::vzhlad_obdobia::VolbaVzhladu>,
     /// **H208:** okraje TV – `Some(None)` = automaticky podľa EDID, `Some(Some(o))` = orezanie v bodoch
     okraje: Option<Option<orchidea_vzhlad::miery::OkrajeTv>>,
+    /// **H239:** priestorový zvuk do TV (`zvuk_vystup=`)
+    zvuk_vystup: Option<sklenik_karta::ZvukVystup>,
 }
 
 fn chyba(id: &'static str, stav: StavPola) -> VysledokPola {
@@ -869,6 +927,17 @@ impl DalsieNastavenia {
                             ),
                             DruhPola::Text,
                             volby_s3.domov_riadky.is_some(),
+                        )
+                    },
+                    // H238: stĺpce Moje zoznamy
+                    PoleApi {
+                        maska: Some(volby_s3.stlpce_zoznamov().kod().to_string()),
+                        ..pole(
+                            "s3_zoznamy_stlpce",
+                            t3(j, "Moje seznamy – sloupce", "Moje zoznamy – stĺpce", "My lists – columns"),
+                            t3(j, "3 (výchozí) nebo 4.", "3 (predvolené) alebo 4.", "3 (default) or 4."),
+                            DruhPola::Text,
+                            volby_s3.stlpce_zoznamov.is_some(),
                         )
                     },
                 ],
@@ -1081,6 +1150,7 @@ impl DalsieNastavenia {
             },
             sekcia_setrica(j, setric),
             sekcia_vzhladu(j, vzhlad, okraje),
+            sekcia_zvuku(j, nastavenie.zvuk_vystup),
         ]
     }
 
@@ -1165,7 +1235,10 @@ impl DalsieNastavenia {
             p.jazyky = Some(Some(j));
         }
         // H215: voľby S3 – verzia filmu, seriály, riadky Domova S3
-        if ["s3_verzia", "s3_serialy", "s3_domov_riadky"].iter().any(|id| z.hodnota(id).is_some()) {
+        if ["s3_verzia", "s3_serialy", "s3_domov_riadky", "s3_zoznamy_stlpce"]
+            .iter()
+            .any(|id| z.hodnota(id).is_some())
+        {
             let mut v = volby_s3(&m.domov);
             if let Some(t) = z.hodnota("s3_verzia") {
                 match orchidea_tv::s3::VolbaVerzie::z_kodu(t) {
@@ -1183,6 +1256,13 @@ impl DalsieNastavenia {
                 match rozober_riadky_domova(t) {
                     Some(x) => v.domov_riadky = Some(x),
                     None => e.push(chyba("s3_domov_riadky", StavPola::ZlyTvar)),
+                }
+            }
+            // H238: stĺpce Moje zoznamy
+            if let Some(t) = z.hodnota("s3_zoznamy_stlpce") {
+                match orchidea_tv::s3::StlpceZoznamov::z_kodu(t) {
+                    Some(x) => v.stlpce_zoznamov = Some(x),
+                    None => e.push(chyba("s3_zoznamy_stlpce", StavPola::ZlyTvar)),
                 }
             }
             p.volby_s3 = Some(v);
@@ -1234,6 +1314,13 @@ impl DalsieNastavenia {
             match crate::nastavenia_tv::okraje_z_textu(h) {
                 Some(o) => p.okraje = Some(o),
                 None => e.push(chyba("okraje_tv", StavPola::ZlyTvar)),
+            }
+        }
+        // H239: priestorový zvuk do TV (automaticky, stereo, priechod_vypnuty; aj „len stereo“)
+        if let Some(h) = z.hodnota("zvuk_vystup") {
+            match zvuk_vystup_z_textu(h) {
+                Some(v) => p.zvuk_vystup = Some(v),
+                None => e.push(chyba("zvuk_vystup", StavPola::ZlyTvar)),
             }
         }
         if e.is_empty() { Ok(p) } else { Err(e) }
@@ -1374,6 +1461,16 @@ impl DalsieNastavenia {
                 println!("TV nastavenia: vzhľad {} (z telefónu alebo PC)", x.kod());
             }
             v.push(chyba("vzhlad_obdobia", vysledok(r, StavPola::UlozeneBezOverenia)));
+        }
+        if let Some(x) = p.zvuk_vystup {
+            let r = uloz_zvuk_vystup(m, x);
+            if r.is_ok() {
+                println!(
+                    "TV nastavenia: priestorový zvuk do TV zvuk_vystup={} (z telefónu alebo PC)",
+                    x.kod()
+                );
+            }
+            v.push(chyba("zvuk_vystup", vysledok(r, StavPola::UlozeneBezOverenia)));
         }
         if let Some(o) = p.okraje {
             let r = crate::nastavenia_tv::uloz_okraje(&m.domov, o);
@@ -1527,6 +1624,48 @@ fn sekcia_vzhladu(
     }
 }
 
+/// **H239:** hodnota poľa `zvuk_vystup` – kódy SKLENIK.TXT (`automaticky`, `stereo`, `priechod_vypnuty`) a slová
+/// z obrazovky („Len stereo“, „Jen stereo“, „Stereo only“, „Automatic“; veľkosť písmen a diakritika nevadia).
+pub fn zvuk_vystup_z_textu(t: &str) -> Option<sklenik_karta::ZvukVystup> {
+    use sklenik_karta::ZvukVystup;
+    ZvukVystup::z_textu(t).or_else(|| match t.trim().to_lowercase().replace(['_', '-'], " ").as_str() {
+        "len stereo" | "jen stereo" | "stereo only" => Some(ZvukVystup::Stereo),
+        "auto" | "automatic" | "automatický" | "automaticky priestorovy" => Some(ZvukVystup::Automaticky),
+        _ => None,
+    })
+}
+
+/// **H239:** sekcia Zvuk – priestorový zvuk do TV (priechod AC-3 a E-AC-3 alebo len stereo); maska = terajšia voľba.
+fn sekcia_zvuku(j: Jazyk, ulozene: Option<sklenik_karta::ZvukVystup>) -> SekciaApi {
+    SekciaApi {
+        id: "zvuk",
+        nazov: t3(j, "Zvuk", "Zvuk", "Sound"),
+        popis: t3(
+            j,
+            "Prostorový zvuk do TV: automaticky pošle AC-3 a E-AC-3 do TV, pokud ho TV podporuje; jen stereo, když TV \
+             hraje ticho. Prázdné = ponechat.",
+            "Priestorový zvuk do TV: automaticky pošle AC-3 a E-AC-3 do TV, ak ho TV podporuje; len stereo, keď TV \
+             hrá ticho. Prázdne = ponechať.",
+            "Surround sound to the TV: automatic sends AC-3 and E-AC-3 to the TV if it supports it; stereo only when \
+             the TV stays silent. Empty = keep.",
+        ),
+        polia: vec![PoleApi {
+            id: "zvuk_vystup",
+            nazov: t3(j, "Prostorový zvuk do TV", "Priestorový zvuk do TV", "Surround sound to TV"),
+            popis: t3(
+                j,
+                "automaticky nebo stereo (jen stereo)",
+                "automaticky alebo stereo (len stereo)",
+                "automaticky (automatic) or stereo (stereo only)",
+            ),
+            druh: DruhPola::Text,
+            zadane: ulozene.is_some(),
+            maska: Some(ulozene.unwrap_or_default().kod().to_string()),
+            odobrat: None,
+        }],
+    }
+}
+
 /// Zdroj IPTV zo žiadosti: Xtream (meno alebo heslo zadané – chýbajúce z uloženého zdroja Xtream), M3U (len adresa;
 /// adresa `get.php?username=…` = Xtream) alebo len XMLTV k jedinému zdroju M3U. Ten istý server (Xtream: server
 /// a meno, M3U: adresa) = zmena zdroja (obľúbené ostanú), iný = nový zdroj.
@@ -1640,6 +1779,9 @@ pub fn nazov_pola(j: Jazyk, id: &str) -> Option<String> {
             t3(j, "Vzhled podle období", "Vzhľad podľa obdobia", "Seasonal look")
         }
         "okraje_tv" => t3(j, "Okraje TV", "Okraje TV", "TV edges"),
+        "zvuk" | "zvuk_vystup" => {
+            t3(j, "Prostorový zvuk do TV", "Priestorový zvuk do TV", "Surround sound to TV")
+        }
         _ => return None,
     })
 }
@@ -1791,12 +1933,12 @@ pub(crate) mod skusky {
         use orchidea_tv::nastavenia::{DruhSetrica, NastaveniaSetrica};
         let d = docasny("setric");
         let mut n = dalsie(&d, Arc::new(Mutex::new(Vec::new())));
-        // predvolené: maska Nočná orchidea, nezadané
+        // predvolené: maska Filmy zo servera médií (H238 – do H238 Nočná orchidea), nezadané
         let s = n.sekcie(Jazyk::Sk);
         let sekcia = s.iter().find(|x| x.id == "setric").expect("sekcia šetriča");
         assert_eq!(sekcia.polia.iter().map(|p| p.id).collect::<Vec<_>>(), POLIA_SETRICA);
         assert!(sekcia.polia.iter().all(|p| !p.zadane && p.druh == DruhPola::Text));
-        assert_eq!(sekcia.polia[0].maska.as_deref(), Some("nocna"));
+        assert_eq!(sekcia.polia[0].maska.as_deref(), Some("s3"));
         // jazyk Domova uložený z TV ostane
         let tv = crate::nastavenia_tv::UlozeneNastavenia { jazyk: Some(Jazyk::Cs), ..Default::default() };
         crate::nastavenia_tv::uloz(&n.miesta.domov, &tv).unwrap();
@@ -1821,6 +1963,68 @@ pub(crate) mod skusky {
         let masky: Vec<_> = sekcia.polia.iter().map(|p| p.maska.clone().unwrap_or_default()).collect();
         assert_eq!(masky, ["album", "10", "300", "ano", "ano", "nocna,album,s3"]);
         assert_eq!(nazov_pola(Jazyk::Sk, "setric").as_deref(), Some("Šetrič obrazovky"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H239 – Priestorový zvuk do TV z telefónu alebo PC (a súboru na karte):** pole `zvuk_vystup` v sekcii Zvuk
+    /// (maska = terajšia voľba), uloženie do `SKLENIK.TXT` na mieste riadka (komentár a ostatné riadky ostanú),
+    /// zapamätané zlyhania priechodu sa zabudnú; neplatná hodnota = nič sa neuloží.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h239_zvuk_vystup_v_api() {
+        use sklenik_karta::ZvukVystup;
+        let d = docasny("zvuk");
+        let mut n = dalsie(&d, Arc::new(Mutex::new(Vec::new())));
+        std::fs::create_dir_all(d.join("koren")).unwrap();
+        let povodny = "meno=obyvacka\n# zvuk filmu do TV: automaticky (podľa TV), stereo, priechod_vypnuty (H229)\n\
+                       zvuk_vystup=automaticky\njazyk=sk\n";
+        std::fs::write(d.join("koren").join(SUBOR_NASTAVENIA), povodny).unwrap();
+        let s = n.sekcie(Jazyk::Sk);
+        let sekcia = s.iter().find(|x| x.id == "zvuk").expect("sekcia Zvuk");
+        assert_eq!(sekcia.polia.iter().map(|p| p.id).collect::<Vec<_>>(), ["zvuk_vystup"]);
+        assert_eq!((sekcia.polia[0].zadane, sekcia.polia[0].maska.as_deref()), (true, Some("automaticky")));
+        assert!(DalsieNastavenia::tyka_sa(&ziadost(&[("zvuk_vystup", "stereo")], &[])));
+        // zapamätané zlyhanie priechodu na nejakom televízore
+        let odtlacok = crate::cesta_zvuku::odtlacok_edid(b"edid");
+        crate::cesta_zvuku::zapamataj_zlyhanie(&n.miesta.domov, &odtlacok, &orchidea_media::Kodek::Eac3)
+            .unwrap();
+        // neplatná hodnota – nič sa neuloží
+        let e = n.uloz(&ziadost(&[("zvuk_vystup", "nahlas")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("zvuk_vystup", StavPola::ZlyTvar)]);
+        assert_eq!(std::fs::read_to_string(d.join("koren").join(SUBOR_NASTAVENIA)).unwrap(), povodny);
+        // Len stereo (slovami z obrazovky)
+        let v = n.uloz(&ziadost(&[("zvuk_vystup", "Len stereo")], &[])).unwrap();
+        assert_eq!(stavy(&v), [("zvuk_vystup", StavPola::UlozeneBezOverenia)]);
+        let t = std::fs::read_to_string(d.join("koren").join(SUBOR_NASTAVENIA)).unwrap();
+        assert_eq!(t, povodny.replace("zvuk_vystup=automaticky", "zvuk_vystup=stereo"));
+        assert_eq!(sklenik_karta::NastavenieZariadenia::z_textu(&t).0.zvuk_vystup, Some(ZvukVystup::Stereo));
+        let z = crate::cesta_zvuku::citaj_zlyhania(&n.miesta.domov, &odtlacok).unwrap();
+        assert_eq!(z, crate::cesta_zvuku::Zlyhania::default(), "nová voľba – zlyhania zabudnuté");
+        let s = n.sekcie(Jazyk::En);
+        let p = s.iter().flat_map(|x| x.polia.iter()).find(|p| p.id == "zvuk_vystup").unwrap();
+        assert_eq!(p.maska.as_deref(), Some("stereo"));
+        assert_eq!(nazov_pola(Jazyk::Sk, "zvuk_vystup").as_deref(), Some("Priestorový zvuk do TV"));
+        // späť Automaticky; súbor bez riadka – riadok sa pridá
+        std::fs::write(d.join("koren").join(SUBOR_NASTAVENIA), "meno=x\n").unwrap();
+        n.uloz(&ziadost(&[("zvuk_vystup", "automaticky")], &[])).unwrap();
+        let t = std::fs::read_to_string(d.join("koren").join(SUBOR_NASTAVENIA)).unwrap();
+        assert_eq!(t, "meno=x\nzvuk_vystup=automaticky\n");
+        // hodnoty poľa
+        for (h, v) in [
+            ("automaticky", Some(ZvukVystup::Automaticky)),
+            ("Stereo", Some(ZvukVystup::Stereo)),
+            ("priechod_vypnuty", Some(ZvukVystup::PriechodVypnuty)),
+            ("Jen stereo", Some(ZvukVystup::Stereo)),
+            ("Stereo only", Some(ZvukVystup::Stereo)),
+            ("Automatic", Some(ZvukVystup::Automaticky)),
+            ("hlasno", None),
+        ] {
+            assert_eq!(zvuk_vystup_z_textu(h), v, "{h}");
+        }
+        assert_eq!(
+            text_s_klucom("a=1\nzvuk_vystup=x\nzvuk_vystup=y\n", "zvuk_vystup", "stereo"),
+            "a=1\nzvuk_vystup=stereo\n"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1999,6 +2203,18 @@ pub(crate) mod skusky {
         r.unwrap();
         assert_eq!((v.verzia, v.serialy), (Some(VolbaVerzie::Uhd), Some(VolbaSerialov::Vypnute)));
         assert_eq!(volby_s3(&m), v);
+        // H238: stĺpce Moje zoznamy – predvolené 3, z API 4, zlý tvar odmietnutý; na karte a späť
+        let polia: Vec<PoleApi> = n.sekcie(Jazyk::Sk).into_iter().flat_map(|s| s.polia).collect();
+        let maska = |id: &str| polia.iter().find(|p| p.id == id).and_then(|p| p.maska.clone());
+        assert_eq!(maska("s3_zoznamy_stlpce").as_deref(), Some("3"));
+        let e = n.uloz(&ziadost(&[("s3_zoznamy_stlpce", "5")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("s3_zoznamy_stlpce", StavPola::ZlyTvar)]);
+        n.uloz(&ziadost(&[("s3_zoznamy_stlpce", "4 stĺpce")], &[])).unwrap();
+        let v4 = volby_s3(&m);
+        assert_eq!(v4.stlpce_zoznamov(), orchidea_tv::s3::StlpceZoznamov::Styri);
+        assert_eq!(v4.serialy, Some(VolbaSerialov::Vypnute), "ostatné voľby ostávajú");
+        assert!(v4.text().contains("s3_zoznamy_stlpce=4\n"));
+        assert_eq!(VolbyS3::z_textu(&v4.text()), v4);
         zabudni_volby_s3();
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2184,6 +2400,8 @@ pub(crate) mod skusky {
                         && !id.starts_with("setric_")
                         && **id != "vzhlad_obdobia"
                         && **id != "okraje_tv"
+                        // H239: priestorový zvuk do TV sa tu nezadáva (h239_zvuk_vystup_v_api)
+                        && **id != "zvuk_vystup"
                         // H215: voľby S3 sa tu nezadávajú (h215_volby_s3_v_slote_a_api)
                         && (!id.starts_with("s3_") || **id == "s3_adresa")
                 })
