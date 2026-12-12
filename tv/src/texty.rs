@@ -72,6 +72,11 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "set up by choosing a place",
     ),
     ("pocasie.caka", "Čekám na údaje…", "Čakám na údaje…", "Waiting for data…"),
+    // H238 (vlastník 12. 12. 11:14): bohatšie počasie na Domove – pocitová teplota, vietor, zrážky
+    ("pocasie.pocitovo", "pocitově {t}", "pocitovo {t}", "feels like {t}"),
+    ("pocasie.vietor", "vítr {v} km/h", "vietor {v} km/h", "wind {v} km/h"),
+    // zrážky za modrou kvapkou (H238 – bez slova, riadok sa zmestí aj na 43″)
+    ("pocasie.zrazky", "{mm} mm", "{mm} mm", "{mm} mm"),
     (
         "pocasie.zdroj_kratko",
         "Open-Meteo.com · CC BY 4.0",
@@ -1561,6 +1566,11 @@ fn so_znamienkom(c: i16) -> String {
 /// Teplota „2 °C“, „−3 °C“ (medzi číslom a °C nedeliteľná medzera, riadok sa tam nezalomí).
 pub fn teplota(c: i16) -> String {
     format!("{}\u{a0}°C", so_znamienkom(c))
+}
+
+/// **H238:** stupne bez jednotky „4°“, „−3°“ (hodiny a dni predpovede na Domove).
+pub fn stupne(c: i16) -> String {
+    format!("{}°", so_znamienkom(c))
 }
 
 /// Predpoveď „4°/−1°“.

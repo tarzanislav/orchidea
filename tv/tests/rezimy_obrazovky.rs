@@ -277,7 +277,12 @@ fn obrazovky_pri_720p_1080p_a_4k() {
                     if !v_bezpecnej_ploche(mm) {
                         chyby.push(format!("{n}: „{}“ mimo bezpečnej plochy", mm.co));
                     }
-                    if mm.velkost + 1e-3 < popis {
+                    // H238: zdokumentovaná výnimka – riadok zdroja Open-Meteo najmenším rezom (rok pod plagátom; CC BY 4.0)
+                    let zdroj = Jazyk::VSETKY
+                        .iter()
+                        .any(|j| mm.co == orchidea_tv::texty::text(*j, "pocasie.zdroj_kratko"));
+                    let najmenej = if zdroj { stupnica(vp).rok_karty().velkost } else { popis };
+                    if mm.velkost + 1e-3 < najmenej {
                         chyby.push(format!("{n}: „{}“ menší ako popis", mm.co));
                     }
                 }

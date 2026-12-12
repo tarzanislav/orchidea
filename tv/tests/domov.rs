@@ -110,6 +110,14 @@ fn kontrast_na_domove_v_kazdej_tmavej_teme_a_jazyku() {
     assert!(chyby.is_empty(), "{} z {pocet} meraní nesplní kontrast:\n{}", chyby.len(), chyby.join("\n"));
 }
 
+/// **H238 – zdokumentovaná výnimka** (vlastník 12. 12. 11:14: riadok zdroja „Open-Meteo.com“ v paneli Počasie „úplne
+/// malý – najmenší rez písma v systéme“; licencia CC BY 4.0 vyžaduje uvedenie): tento jediný riadok smie mať rez roku
+/// pod plagátom (`StupnicaTv::rok_karty`) namiesto popisu.
+fn najmensi_rez(co: &str, st: &StupnicaTv) -> f32 {
+    let zdroj = Jazyk::VSETKY.iter().any(|j| co == orchidea_tv::texty::text(*j, "pocasie.zdroj_kratko"));
+    if zdroj { st.rok_karty().velkost } else { st.popis.velkost }
+}
+
 fn prekryva(a: (f32, f32, f32, f32), b: &Obdlznik) -> bool {
     a.0 < b.x + b.w && a.0 + a.2 > b.x && a.1 < b.y + b.h && a.1 + a.3 > b.y
 }
@@ -146,7 +154,7 @@ fn text_je_citatelny_v_bezpecnej_ploche_a_nic_nepresahuje() {
                     "{meno}: „{}“ mimo bezpečnej plochy {r:?}",
                     m.co
                 );
-                assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
+                assert!(m.velkost + 1e-3 >= najmensi_rez(&m.co, &st), "{meno}: „{}“ menší ako popis", m.co);
                 for p in panely(d.stupnica()).into_iter().filter(|_| mozaika) {
                     if prekryva(r, &p) {
                         let o = 12.0;
@@ -658,7 +666,7 @@ fn pocasie_caka_a_okno_vypnutia_pri_kazdej_velkosti_pisma() {
                     if !v_ploche {
                         chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", t.co));
                     }
-                    if t.velkost + 1e-3 < st.popis.velkost {
+                    if t.velkost + 1e-3 < najmensi_rez(&t.co, &st) {
                         chyby.push(format!("{meno}: „{}“ menší ako popis", t.co));
                     }
                 }
