@@ -29,6 +29,10 @@ pub mod oprava_fat;
 /// Počasie Open-Meteo bez siete – adresa, rozbor odpovede, časy otázok; zberač (R276) aj Domov TV (A14, 4. 12. 2026).
 pub mod pocasie;
 mod pole;
+/// H240: šetriče s obrázkami z voľných zdrojov – balíky, zdroje (Commons), sťahovanie, ZOZNAM.TXT, zip a import.
+pub mod setrice;
+/// H241: zdroj „umenie“ šetričov Svetové maliarstvo a Slovenské umenie – The Met, AIC, CMA, Web umenia, Commons.
+pub mod setrice_umenie;
 /// Služba sledovania pozretého – prenos nastavenia PC → server zberača → krabičky (H17, 5. 12. 2026).
 pub mod sledovanie;
 /// H206: pravidlá tematických zoznamov S3 (`_domov\TEMATICKE-ZOZNAMY.TXT`) – samostatná cesta PC → server → krabička
@@ -36,6 +40,8 @@ pub mod tematicke;
 /// H212: verejné tematické zoznamy – výťah z krabičky vlastníka (balík krabička → zberač, `_verejne-zoznamy`)
 pub mod verejne;
 pub mod zber;
+/// H240: balík ZIP vlastným kódom (PKWARE APPNOTE – uložené, CRC-32), ochrana proti „zip slip“.
+pub mod zip;
 
 pub use pole::x25519;
 

@@ -542,6 +542,70 @@
       "kde": "nikde – text ani nároky patentu sa nečítali; media/src/ac3/imdct.rs (Imdct::blok) má vlastnú triviálnu kontrolu tichého bloku",
       "ucel": "H228: preskočenie IMDCT a okna pri bloku so všetkými koeficientmi nulovými (zostane len prekrytie 2·oneskorenie) – vlastný návrh podľa linearity transformácie; patent zapísaný len preto, že podobnú myšlienku opisuje (rešerš koordinátora A)",
       "posudenie_charty": "nič z patentu sa neprevzalo; patent je vypršaný"
+    },
+    {
+      "meno": "Wikimedia Commons – MediaWiki Action API (api.php: generator=categorymembers, prop=imageinfo s iiurlwidth a extmetadata, maxlag) a obrázky z upload.wikimedia.org",
+      "trieda": "B",
+      "licencia": "obrázky len s voľnou licenciou – CC0, voľné dielo (public domain, napr. NASA, USGS), CC BY a CC BY-SA (aj 3.0 IGO – ESA); ostatné sa preskočia; uvedenie autora a licencie na obrazovke („Foto: autor · licencia · Wikimedia Commons“) a v ZOZNAM.TXT s odkazom na stránku súboru; rozhranie bez kľúča",
+      "kde": "sklenik/korene/src/setrice.rs (adresa otázky, rozbor JSON, filter licencií – vlastný kód), setrice/BALIKY.TXT (kategórie), sklenik/klic/src/setric_fotky_commons.rs (krabička – v pokoji, jeden krok za minútu), sklenik/zberac/src/setrice.rs (server zberača); User-Agent „ORCHIDEA-klic|zberac/<verzia> (+https://github.com/tarzanislav/orchidea)“ bez e-mailu, pri 429 a 5xx Retry-After; podľa stránok API:Imageinfo, API:Etiquette, Manual:Maxlag parameter, User-Agent policy (meta.wikimedia.org); v skúškach ani v CI sa služba nevolá (vymyslené vzorky odpovedí)",
+      "ucel": "H240: šetriče „Fotky – Slovensko“ a „Fotky – Zem z vesmíru“ (vlastník 11. 12. 22:35–22:37 a 12. 12. 09:09 – súhlas so zabudovaným zoznamom, sťahovaním na každej krabičke a odkazom na repozitár v User-Agent); von ide len otázka na kategóriu a stiahnutie zmenšeniny, nič o krabičke ani vlastníkovi; na GitHube je len zoznam kategórií, nie obrázky",
+      "posudenie_charty": "verejný archív voľných médií bez vojenského účelu; satelitné snímky len verejné (NASA, ESA, Copernicus) – Google nie (nie sú voľné); žiadny cudzí kód – dotaz HTTPS, vlastný rozbor JSON a vlastný dekodér a kodér JPEG"
+    },
+    {
+      "meno": "PKWARE APPNOTE.TXT – .ZIP File Format Specification (verzia 6.3.x): miestna hlavička §4.3.7, ústredný adresár §4.3.12, koniec adresára §4.3.16, čas MS-DOS §4.4.6, CRC-32 §4.4.7, príznak UTF-8 (príloha D)",
+      "trieda": "B",
+      "licencia": "verejne dostupná špecifikácia formátu (PKWARE Inc.) – formát ZIP s metódou „uložené“ je voľne použiteľný",
+      "kde": "sklenik/korene/src/zip.rs (vlastný zápis a čítanie, CRC-32 vlastnou tabuľkou, ochrana proti „zip slip“); balíky šetričov _setrice\\balicky\\*.zip a export na USB",
+      "ucel": "H240: balíky šetričov v zip (vlastník 12. 12. 09:09 – „keď pošlem zip jedného šetriča alebo zip všetkých, aby si to kamarát vedel naimportovať“); kontrolná hodnota CRC-32 „123456789“ = 0xCBF43926 (katalóg CRC, ISO 3309)",
+      "posudenie_charty": "špecifikácia formátu bez vojenského účelu; žiadny cudzí kód"
+    },
+    {
+      "meno": "Creative Commons – licencie CC0 1.0, CC BY a CC BY-SA (2.0–4.0, 3.0 IGO) a „Reusing content outside Wikimedia“ (uvedenie autora, licencie a zmien)",
+      "trieda": "B",
+      "licencia": "texty licencií CC BY 4.0; samotné licencie určujú podmienky použitia obrázkov",
+      "kde": "sklenik/korene/src/setrice.rs (Licencia – povolený zoznam), popis obrázka šetriča na TV (sklenik/klic/src/setric_fotky_commons.rs – „Foto: autor · licencia · Wikimedia Commons“), ZOZNAM.TXT pri každom obrázku (autor, licencia, odkaz)",
+      "ucel": "H240: len obrázky, ktoré sa smú voľne použiť a upraviť (orez na 16 : 9 je úprava – CC BY a BY-SA to dovoľujú s uvedením autora a licencie); NC a ND sa nepoužijú",
+      "posudenie_charty": "licencie voľného obsahu; žiadny cudzí kód"
+    },
+    {
+      "meno": "The Metropolitan Museum of Art – Collection API (collectionapi.metmuseum.org: v1.1/search, v1/objects/{id}) a obrázky Open Access (images.metmuseum.org, primaryImageSmall)",
+      "trieda": "B",
+      "licencia": "údaje CC0 1.0; obrázky voľných diel (isPublicDomain) Open Access CC0 – uvedenie zdroja sa nevyžaduje, ale uvádzame „The Metropolitan Museum of Art“ a odkaz na dielo; nenaznačovať podporu múzea, nepoužívať jeho ochranné známky; bez kľúča, limit 80 požiadaviek/s",
+      "kde": "sklenik/korene/src/setrice_umenie.rs (adresa otázky, rozbor JSON, len isPublicDomain – vlastný kód), setrice/BALIKY.TXT (oddelenia), sťahovanie a úprava obrázka ako pri H240 (krabička v pokoji, server zberača); v skúškach ani v CI sa služba nevolá (ručne napísané malé vzorky)",
+      "ucel": "H241: šetrič „Svetové maliarstvo“ (vlastník 12. 12. 2026) – voľné diela zo zbierky The Met; na GitHube len zoznam oddelení, nie obrázky; von ide len otázka a stiahnutie obrázka",
+      "posudenie_charty": "verejné múzeum, otvorené dáta bez vojenského účelu; žiadny cudzí kód – dotaz HTTPS a vlastný rozbor JSON"
+    },
+    {
+      "meno": "Art Institute of Chicago – Public API (api.artic.edu/api/v1/artworks/search, is_public_domain) a obrázky IIIF (www.artic.edu/iiif/2/{image_id}/full/1686,/0/default.jpg)",
+      "trieda": "B",
+      "licencia": "údaje CC0 1.0 (okrem poľa description – CC BY 4.0, nepoužívame); obrázky len voľných diel (is_public_domain); odporúčaný kredit „Digital image courtesy of the Art Institute of Chicago“ – na obrazovke „Art Institute of Chicago · Voľné dielo“; bez kľúča, 60 požiadaviek/min z IP, obrázky po jednom",
+      "kde": "sklenik/korene/src/setrice_umenie.rs (adresa otázky, rozbor JSON, adresa IIIF – vlastný kód), setrice/BALIKY.TXT (hľadané výrazy); v skúškach ani v CI sa služba nevolá",
+      "ucel": "H241: šetrič „Svetové maliarstvo“ – voľné diela AIC (šírka 1686 len pre public domain podľa dokumentácie api.artic.edu/docs)",
+      "posudenie_charty": "verejné múzeum, otvorené dáta bez vojenského účelu; žiadny cudzí kód"
+    },
+    {
+      "meno": "Cleveland Museum of Art – Open Access API (openaccess-api.clevelandart.org/api/artworks/ s cc0 a has_image) a obrázky openaccess-cdn.clevelandart.org (print 3400 bodov, web)",
+      "trieda": "B",
+      "licencia": "údaje CC0 1.0; obrázky len diel so share_license_status „CC0“ – „unrestricted commercial and noncommercial use“; uvedenie zdroja sa nežiada, uvádzame „Cleveland Museum of Art“; bez kľúča",
+      "kde": "sklenik/korene/src/setrice_umenie.rs (adresa otázky, rozbor JSON, len CC0 – vlastný kód), setrice/BALIKY.TXT; v skúškach ani v CI sa služba nevolá",
+      "ucel": "H241: šetrič „Svetové maliarstvo“ – voľné diela CMA (aj Čína, Japonsko, India)",
+      "posudenie_charty": "verejné múzeum, otvorené dáta bez vojenského účelu; žiadny cudzí kód"
+    },
+    {
+      "meno": "Web umenia (webumenia.sk – Slovenská národná galéria a slovenské galérie): verejné stránky autora (/autor/{číslo}) a diela (/dielo/{ID}: og:title, og:image, og:description, „voľné dielo“, odkaz na stiahnutie)",
+      "trieda": "B",
+      "licencia": "voľné diela ako verejné vlastníctvo (Public Domain Mark 1.0) – „Pri ďalšom šírení prosíme uviesť meno autora, názov, inštitúciu a zdroj“ (webumenia.sk); pri komerčnom použití oznámiť vopred (naše použitie je nekomerčné); chránené diela sa neberú nikdy (krabička overí na stránke diela text „voľné dielo“ a odkaz na stiahnutie); rozhranie Elasticsearch vyžaduje meno a heslo – nepoužívame",
+      "kde": "sklenik/korene/src/setrice_umenie.rs (rozbor HTML – meta značky, odkazy /dielo/, vlastný kód), setrice/BALIKY.TXT (čísla autorov, ktorí zomreli najneskôr 1955); /dielo/{ID}/zoom nie (robots.txt); v skúškach ani v CI sa služba nevolá",
+      "ucel": "H241: šetrič „Slovenské umenie“ (vlastník 12. 12. 2026) – maliari, grafici, sochári; popis „Autor – Názov (rok) · Galéria – webumenia.sk · Voľné dielo“",
+      "posudenie_charty": "verejná galéria, voľné diela bez vojenského účelu; žiadny cudzí kód"
+    },
+    {
+      "meno": "Zákon č. 185/2015 Z. z. (Autorský zákon) – § 9 voľné dielo, § 32 ods. 1 doba trvania (70 rokov po smrti autora), § 41 dielo trvalo umiestnené na verejnom priestranstve (sloboda panorámy)",
+      "trieda": "B",
+      "licencia": "právny predpis SR (Slov-Lex) – verejne dostupný",
+      "kde": "rozhodnutie, ktoré diela šetriče berú: len diela, ktoré zdroj sám označí ako voľné; fotky sôch a stavieb z Wikimedia Commons (šablóna FoP-Slovakia) s voľnou licenciou fotografie – popis „Foto: autor · licencia · Wikimedia Commons“, nie „voľné dielo“",
+      "ucel": "H241: posúdenie autorských práv šetričov umenia",
+      "posudenie_charty": "zákon, žiadny kód"
     }
   ],
   "triedy": {

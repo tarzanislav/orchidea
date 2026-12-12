@@ -63,6 +63,8 @@ mod tematicke;
 mod krajiny;
 // H212: verejné tematické zoznamy – výťah z krabičky vlastníka do `_verejne-zoznamy` (krabička → zberač)
 mod verejne;
+// H240: šetriče s fotkami z voľných zdrojov – sťahovanie na serveri do `_setrice`, balíky zip (server aj PC)
+mod setrice;
 mod zoznam;
 
 use std::io::{BufRead, Write};
@@ -818,8 +820,13 @@ fn main() {
         // titulov; zberač na PC von nič neposiela
         if server && !cfg!(windows) {
             krajiny::spusti(priecinok.clone(), z.sledovanie.clone(), hlas_sieti.clone());
+            // H240: fotky šetričov z Wikimedia Commons – sťahuje len server (zdieľaný priečinok vlastníka ich
+            // dostane synchronizáciou; nič sa nemaže)
+            setrice::spusti_stahovanie(priecinok.clone(), hlas_sieti.clone());
         }
     }
+    // H240: balíky zip šetričov – každý zberač zo svojich obrázkov (na PC v zdieľanom priečinku `_setrice\balicky\`)
+    setrice::spusti_balicky(priecinok.clone(), hlas_sieti.clone());
     match aktualizacia::vlastny_cas() {
         0 => {}
         c => println!(

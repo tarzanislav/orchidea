@@ -198,6 +198,23 @@ pub trait ZdrojAlbumu: Send {
     fn vyplnit(&self) -> bool {
         false
     }
+    /// **H240 (doplnok A 12. 12. 09:30 – umenie, H241):** celé dielo bez orezu na **tmavom pozadí** (nie rozmazané
+    /// okraje z obrázka); predvolene nie.
+    fn tmave_pozadie(&self) -> bool {
+        false
+    }
+}
+
+/// **H240:** obrázok v strede plátna `sw × sh` s tmavým pozadím (celé dielo – [`ZdrojAlbumu::tmave_pozadie`]).
+pub fn na_tmave_pozadie(p: &orchidea_tv::s3::Plagat, sw: usize, sh: usize) -> orchidea_tv::s3::Plagat {
+    const TMAVA: u32 = 0x00_10_10_10;
+    let mut body = vec![TMAVA; sw * sh];
+    let (w, h) = (p.w.min(sw), p.h.min(sh));
+    let (x0, y0) = ((sw - w) / 2, (sh - h) / 2);
+    for y in 0..h {
+        body[(y0 + y) * sw + x0..(y0 + y) * sw + x0 + w].copy_from_slice(&p.body[y * p.w..y * p.w + w]);
+    }
+    orchidea_tv::s3::Plagat { body, w: sw, h: sh }
 }
 
 /// Súbor najviac [`NAJVIAC_BAJTOV`].
@@ -641,6 +658,10 @@ impl Vlakno {
                     // H191: popis od zdroja (album nič)
                     f.popis = self.zdroj.popis(&self.zoznam.fotky[i]);
                     f.film = self.zdroj.film(&self.zoznam.fotky[i]);
+                    // H240: celé dielo na tmavom pozadí (umenie)
+                    if self.zdroj.tmave_pozadie() {
+                        f.obraz = na_tmave_pozadie(&f.obraz, self.rozmer.0, self.rozmer.1);
+                    }
                     return Some((f, Casy { citanie, dekodovanie, zmensenie }));
                 }
                 Err(Preskok::Chybna) => self.stat.chybnych += 1,

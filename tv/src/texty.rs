@@ -803,6 +803,42 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.setric.kratko.nocna", "Orchidej", "Orchidea", "Orchid"),
     ("nastavenia.setric.kratko.album", "Album", "Album", "Album"),
     ("nastavenia.setric.kratko.filmy", "Filmy", "Filmy", "Films"),
+    // H240: šetriče s fotkami z voľných zdrojov (Wikimedia Commons) – balíky zip
+    ("nastavenia.setric.fotky_slovensko", "Fotky – Slovensko", "Fotky – Slovensko", "Photos – Slovakia"),
+    (
+        "nastavenia.setric.fotky_zem",
+        "Fotky – Země z vesmíru",
+        "Fotky – Zem z vesmíru",
+        "Photos – Earth from space",
+    ),
+    ("nastavenia.setric.kratko.slovensko", "Slovensko", "Slovensko", "Slovakia"),
+    ("nastavenia.setric.kratko.zem", "Země", "Zem", "Earth"),
+    // H241: šetriče s umením (voľné diela z múzeí a Webu umenia) a súkromný balík do Albumu
+    ("nastavenia.setric.maliarstvo", "Světové malířství", "Svetové maliarstvo", "World painting"),
+    ("nastavenia.setric.slovenske_umenie", "Slovenské umění", "Slovenské umenie", "Slovak art"),
+    ("nastavenia.setric.kratko.maliarstvo", "Malířství", "Maliarstvo", "Painting"),
+    ("nastavenia.setric.kratko.umenie", "Slovenské umění", "Slovenské umenie", "Slovak art"),
+    ("nastavenia.setric.kratko.vsetky", "Všechny spořiče", "Všetky šetriče", "All screen savers"),
+    ("nastavenia.album.sukromne", "Soukromé fotky", "Súkromné fotky", "Private photos"),
+    (
+        "nastavenia.album.sukromne.import",
+        "Importovat soukromý balíček do Alba",
+        "Import súkromného balíka do Albumu",
+        "Import private package into Album",
+    ),
+    ("nastavenia.setric.baliky", "Balíčky spořiče", "Balíky šetriča", "Screen saver packages"),
+    (
+        "nastavenia.setric.baliky.import",
+        "Importovat balíček z USB",
+        "Importovať balík z USB",
+        "Import package from USB",
+    ),
+    (
+        "nastavenia.setric.baliky.export",
+        "Exportovat spořiče na USB",
+        "Exportovať šetriče na USB",
+        "Export screen savers to USB",
+    ),
     (
         "nastavenia.setric.filmy.poznamka",
         "Pozadí filmů, které krabička už má v paměti (otevřené v Serveru médií) – spořič nic nestahuje.",

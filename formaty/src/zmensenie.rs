@@ -170,6 +170,69 @@ pub fn zmensi(o: &Obraz, sirka: usize, vyska: usize) -> Vysledok<Obraz> {
     Ok(n)
 }
 
+/// **H240:** výrez obdĺžnika `w × h` od bodu (`x`, `y`) – vzorky sa len skopírujú (bez prevzorkovania).
+pub fn orez(o: &Obraz, x: usize, y: usize, w: usize, h: usize) -> Vysledok<Obraz> {
+    if w == 0 || h == 0 || x + w > o.sirka || y + h > o.vyska {
+        return Err(Chyba::MimoRozsahu(format!("výrez {w} × {h} od ({x}, {y})")));
+    }
+    let k = o.kanaly();
+    fn rez<T: Copy>(d: &[T], sirka: usize, k: usize, x: usize, y: usize, w: usize, h: usize) -> Vec<T> {
+        (y..y + h).flat_map(|r| d[(r * sirka + x) * k..(r * sirka + x + w) * k].iter().copied()).collect()
+    }
+    let vzorky = match &o.vzorky {
+        Vzorky::U8(d) => Vzorky::U8(rez(d, o.sirka, k, x, y, w, h)),
+        Vzorky::U16(d) => Vzorky::U16(rez(d, o.sirka, k, x, y, w, h)),
+        Vzorky::F32(d) => Vzorky::F32(rez(d, o.sirka, k, x, y, w, h)),
+    };
+    let mut n = Obraz::novy(w, h, o.model, o.alfa, vzorky)?;
+    n.mena_kanalov = o.mena_kanalov.clone();
+    n.bitov = o.bitov;
+    n.farba = o.farba.clone();
+    n.metadata = o.metadata.clone();
+    Ok(n)
+}
+
+/// **H240 – na celú plochu (*cover*):** stred obrazu orezaný na pomer strán `sirka × vyska`, potom presne na ten
+/// rozmer ([`zmensi`]; ak výrez už má rozmer cieľa, len výrez – bez prevzorkovania).
+pub fn vypln(o: &Obraz, sirka: usize, vyska: usize) -> Vysledok<Obraz> {
+    if sirka == 0 || vyska == 0 {
+        return Err(Chyba::MimoRozsahu(format!("výplň {sirka} × {vyska}")));
+    }
+    let (w, h) = (o.sirka as u64, o.vyska as u64);
+    let (sw, sh) = (sirka as u64, vyska as u64);
+    let (cw, ch) =
+        if w * sh > h * sw { ((h * sw).div_ceil(sh).min(w), h) } else { (w, (w * sh).div_ceil(sw).min(h)) };
+    let (cw, ch) = (cw.max(1) as usize, ch.max(1) as usize);
+    let v = orez(o, (o.sirka - cw) / 2, (o.vyska - ch) / 2, cw, ch)?;
+    zmensi(&v, sirka, vyska)
+}
+
+/// **H240 – celé dielo (*contain*):** obraz zmenšený tak, aby sa celý zmestil do `sirka × vyska` (pomer strán
+/// zachovaný, nezväčšuje sa); okraje dokreslí zobrazenie.
+pub fn vmesti(o: &Obraz, sirka: usize, vyska: usize) -> Vysledok<Obraz> {
+    let (w, h) = (o.sirka as u64, o.vyska as u64);
+    if w <= sirka as u64 && h <= vyska as u64 {
+        return Ok(o.clone());
+    }
+    let (nw, nh) = if w * vyska as u64 > h * sirka as u64 {
+        (sirka as u64, ((h * sirka as u64) / w).max(1))
+    } else {
+        (((w * vyska as u64) / h).max(1), vyska as u64)
+    };
+    zmensi(o, nw as usize, nh as usize)
+}
+
+/// **H240 – obrázok šetriča:** obrázok (JPEG, PNG, TIFF … – vlastné dekodéry) → JPEG presne `sirka × vyska` na
+/// celú plochu ([`vypln`], `vyplnit`) alebo celý zmenšený do rozmeru bez orezu ([`vmesti`]); kvalita 88, baseline
+/// (krabička dekóduje s malou pamäťou). Krabička aj server zberača volajú tú istú funkciu.
+pub fn jpeg_na_obrazovku(data: &[u8], sirka: usize, vyska: usize, vyplnit: bool) -> Vysledok<Vec<u8>> {
+    // H246: zmenšenina zo zdroja má šírku obrazovky – prísnejšie limity ako predvolené (2 GiB), krabička aj server
+    let limity = crate::obraz::Limity { pixelov: 1 << 25, bajtov: 256 << 20, metadat: 8 << 20 };
+    let o = crate::citaj(data, &limity)?;
+    let o = if vyplnit { vypln(&o, sirka, vyska)? } else { vmesti(&o, sirka, vyska)? };
+    crate::jpeg::zapis(&o, &crate::jpeg::NastavenieJpeg { kvalita: 88, ..Default::default() })
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -191,5 +254,47 @@ mod skusky {
         let z = zmensi(&o, 80, 50).unwrap();
         let Vzorky::U8(v) = &z.vzorky else { panic!() };
         assert!(v.chunks_exact(4).all(|p| p == [200, 100, 30, 255]));
+    }
+    /// **H240:** výrez, výplň na 16 : 9 (3 : 2 – orez hore a dole; širší – orez po bokoch; presný rozmer bez
+    /// prevzorkovania) a vmestenie bez orezu.
+    #[test]
+    fn h240_orez_vypln_vmesti() {
+        let w = 30;
+        let h = 20;
+        let d: Vec<u8> = (0..w * h).flat_map(|i| [(i % w) as u8, (i / w) as u8, 7]).collect();
+        let o = Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(d)).unwrap();
+        let v = orez(&o, 2, 3, 4, 5).unwrap();
+        assert_eq!((v.sirka, v.vyska), (4, 5));
+        let Vzorky::U8(x) = &v.vzorky else { panic!() };
+        assert_eq!(&x[..3], &[2, 3, 7]);
+        assert!(orez(&o, 28, 0, 4, 1).is_err());
+        // 30 × 20 (3 : 2) → 16 : 9: výrez 30 × 17 v strede (riadky 1–17), potom presne 16 × 9
+        let f = vypln(&o, 16, 9).unwrap();
+        assert_eq!((f.sirka, f.vyska), (16, 9));
+        // výrez s rozmerom cieľa – len výrez (stred, žiadne prevzorkovanie)
+        let f = vypln(&o, 30, 17).unwrap();
+        let Vzorky::U8(x) = &f.vzorky else { panic!() };
+        assert_eq!((f.sirka, f.vyska, x[1]), (30, 17, 1), "prvý riadok výrezu je riadok 1");
+        // širší ako cieľ – orez po bokoch
+        let f = vypln(&o, 10, 10).unwrap();
+        assert_eq!((f.sirka, f.vyska), (10, 10));
+        let c = vmesti(&o, 16, 9).unwrap();
+        assert_eq!((c.sirka, c.vyska), (13, 9), "celé dielo, pomer strán zachovaný");
+        assert_eq!(vmesti(&o, 100, 100).unwrap(), o, "nezväčšuje sa");
+    }
+    /// **H240:** JPEG 3 : 2 → JPEG 1920 × 1080 na celú plochu (orez stredu); celé dielo 3 : 2 → 1620 × 1080.
+    #[test]
+    fn h240_jpeg_na_obrazovku() {
+        let (w, h) = (2400, 1600);
+        let d: Vec<u8> = (0..w * h).flat_map(|i| [(i % w / 10) as u8, (i / w / 7) as u8, 90]).collect();
+        let o = Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(d)).unwrap();
+        let j = crate::jpeg::zapis(&o, &Default::default()).unwrap();
+        let v = jpeg_na_obrazovku(&j, 1920, 1080, true).unwrap();
+        let p = crate::citaj_popis(&v, &Default::default()).unwrap();
+        assert_eq!((p.sirka, p.vyska), (1920, 1080));
+        let c = jpeg_na_obrazovku(&j, 1920, 1080, false).unwrap();
+        let p = crate::citaj_popis(&c, &Default::default()).unwrap();
+        assert_eq!((p.sirka, p.vyska), (1620, 1080));
+        assert!(jpeg_na_obrazovku(b"<html>", 1920, 1080, true).is_err());
     }
 }

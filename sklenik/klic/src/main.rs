@@ -266,9 +266,16 @@ mod nastavenia_krabicky;
 // `ORCHIDEA/ALBUM/` na pozadí v chlade, zmenšené na rozmer obrazovky, poradie náhodne bez opakovania
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod setric_album;
+// H241 (A, 12. 12. 2026): import súkromného balíka zip do Albumu (`ORCHIDEA/ALBUM/sukromne/`) – nikdy von
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod album_sukromne;
 // H216 (A, 11. 12. 2026): šetrič „Filmy zo servera médií“ – pozadia filmov S3 z pamäte plagátov na karte (bez siete)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod setric_filmy;
+// H240 (A, 12. 12. 2026): šetriče s fotkami z voľných zdrojov (Wikimedia Commons) – sťahovanie v pokoji na kartu,
+// balíky zip, import a export na USB
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod setric_fotky_commons;
 // H145 (A, 9. 12. 2026): šetrič Domova na menšej rovine (960 × 540 RGB565 zväčšený obvodom obrazu, rozptýlenie 4 × 4)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod setric_rovina;

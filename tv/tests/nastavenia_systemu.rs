@@ -77,6 +77,11 @@ fn udaje(plne: bool) -> UdajeSystemu {
         } else {
             Default::default()
         },
+        // H240: stav balíkov šetriča s fotkami
+        stav_balikov: plne.then(|| "Slovensko 120 · Zem z vesmíru 87".to_string()),
+        // H241: výsledok importu súkromného balíka do Albumu
+        stav_albumu: plne
+            .then(|| "Album: zip 1, pridané 12, rovnaké 0, preskočené 0, chyby 0 (950 ms)".to_string()),
         // H174, H201: vzhľad podľa obdobia – predvolene Automaticky
         vzhlad_obdobia: Default::default(),
         okraje_tv: Default::default(),
@@ -184,6 +189,7 @@ fn pohyb_vyber_a_prikazy() {
             // H191: hodiny a prelínanie v jednom riadku
             R::SetricNaObrazku,
             // H173: „Vyskúšať šetrič“
+            R::AlbumSukromne,
             R::SetricUkazka,
             R::Pripojenie,
             R::ServerMedii,
@@ -993,11 +999,17 @@ fn h216_filmy_striedanie_a_dlhe_intervaly() {
     );
     assert_eq!(text_intervalu(Jazyk::Cs, 604_800), "1 týden");
     assert_eq!(text_intervalu(Jazyk::En, 86_400), "1 day");
-    assert_eq!(text_sady(Jazyk::Sk, SadaSetricov::VSETKY), "Orchidea · Album · Filmy");
+    // H240: predvolené striedanie aj s fotkami (Slovensko, Zem z vesmíru); H241: všetky (aj umenie) krátko
+    assert_eq!(text_sady(Jazyk::Sk, SadaSetricov(31)), "Orchidea · Album · Filmy · Slovensko · Zem");
+    assert_eq!(text_sady(Jazyk::Sk, SadaSetricov::VSETKY), "Všetky šetriče");
+    assert_eq!(text_sady(Jazyk::Sk, SadaSetricov(7)), "Orchidea · Album · Filmy");
     assert_eq!(text_sady(Jazyk::Cs, SadaSetricov(5)), "Orchidej · Filmy");
     assert_eq!(text_sady(Jazyk::En, SadaSetricov(6)), "Album · Films");
     assert!(SETRIC_STRIEDAT.iter().all(|s| s.druhy().len() >= 2), "striedanie = aspoň dva druhy");
-    assert_eq!(SadaSetricov::default(), SadaSetricov::VSETKY);
+    // H246 S6: predvolené striedanie ako pred H240 (Orchidea · Album · Filmy) – fotky a umenie len po voľbe
+    assert_eq!(SadaSetricov::default(), SadaSetricov::PREDVOLENA);
+    assert_eq!(SadaSetricov::PREDVOLENA, SadaSetricov(7));
+    assert!(SETRIC_STRIEDAT.contains(&SadaSetricov::PREDVOLENA));
     assert!(
         !SadaSetricov::VSETKY.obsahuje(DruhSetrica::Cierna)
             && !SadaSetricov::VSETKY.obsahuje(DruhSetrica::Striedat)
@@ -1170,4 +1182,114 @@ fn h239_priestorovy_zvuk_do_tv() {
         }
     }
     assert!(zle.is_empty(), "Nastavenia na 02 sa posúvajú:\n{}", zle.join("\n"));
+}
+
+/// **H240 (vlastník 12. 12. 09:09):** šetriče s fotkami – „Fotky – Slovensko“ a „Fotky – Zem z vesmíru“ v riadku
+/// Šetrič; pri nich 6 riadkov (aj „Balíky šetriča“ – nikdy viac ako [`orchidea_tv::nastavenia::NAJVIAC_RIADKOV_SETRICA`]);
+/// výber v riadku Balíky dá hostiteľovi import alebo export; hodnota riadku = stav od hostiteľa; balík druhu.
+#[test]
+fn h240_fotky_a_baliky_setrica() {
+    use RiadokSystemu as R;
+    use orchidea_tv::nastavenia::{DruhSetrica, NAJVIAC_RIADKOV_SETRICA, NastaveniaSetrica};
+    for druh in [DruhSetrica::FotkySlovensko, DruhSetrica::FotkyZem] {
+        let ulozene = NastaveniaSetrica { druh, ..NastaveniaSetrica::default() };
+        let u = UdajeSystemu { setric: ulozene, ..udaje(true) };
+        let riadky: Vec<R> = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u.clone())
+            .riadky()
+            .into_iter()
+            .filter(|r| r.je_setric())
+            .collect();
+        assert_eq!(
+            riadky,
+            [
+                R::SetricDruh,
+                R::SetricPo,
+                R::SetricInterval,
+                R::SetricNaObrazku,
+                R::SetricBaliky,
+                R::SetricUkazka
+            ]
+        );
+        assert!(riadky.len() <= NAJVIAC_RIADKOV_SETRICA);
+        for (i, cakany) in [PrikazSystemu::SetricImport, PrikazSystemu::SetricExport].into_iter().enumerate()
+        {
+            let mut m = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u.clone());
+            na(&mut m, R::SetricBaliky);
+            k(&mut m, Kluc::Ok);
+            assert!(matches!(m.okno(), OknoSystemu::Vyber(R::SetricBaliky, 0)), "úkony – zameraný prvý");
+            for _ in 0..i {
+                k(&mut m, Kluc::Dole);
+            }
+            assert_eq!(k(&mut m, Kluc::Ok), Some(cakany));
+        }
+    }
+    assert_eq!(DruhSetrica::FotkySlovensko.balik(), Some("slovensko"));
+    assert_eq!(DruhSetrica::z_balika("zem-z-vesmiru"), Some(DruhSetrica::FotkyZem));
+    assert_eq!(DruhSetrica::Album.balik(), None);
+    // ostatné druhy riadok Balíky nemajú
+    for druh in [DruhSetrica::NocnaOrchidea, DruhSetrica::Album, DruhSetrica::FilmyS3, DruhSetrica::Striedat]
+    {
+        let u = UdajeSystemu { setric: NastaveniaSetrica { druh, ..Default::default() }, ..udaje(true) };
+        assert!(
+            !NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u).riadky().contains(&R::SetricBaliky),
+            "{druh:?}"
+        );
+    }
+}
+
+/// **H241 (vlastník 12. 12.):** šetriče s umením – „Svetové maliarstvo“ a „Slovenské umenie“ v riadku Šetrič
+/// (balíky `svetove-maliarstvo`, `slovenske-umenie`), riadky ako pri fotkách (aj Balíky šetriča); pri Albume riadok
+/// „Súkromné fotky“ s úkonom importu súkromného balíka (hodnota = výsledok od hostiteľa, len počty); sada „všetky“
+/// má krátky text.
+#[test]
+fn h241_umenie_a_sukromny_album() {
+    use RiadokSystemu as R;
+    use orchidea_tv::nastavenia::{
+        DruhSetrica, NAJVIAC_RIADKOV_SETRICA, NastaveniaSetrica, SETRIC_STRIEDAT, SadaSetricov, text_sady,
+    };
+    assert_eq!(DruhSetrica::SvetoveMaliarstvo.balik(), Some("svetove-maliarstvo"));
+    assert_eq!(DruhSetrica::z_balika("slovenske-umenie"), Some(DruhSetrica::SlovenskeUmenie));
+    assert!(DruhSetrica::STRIEDATELNE.contains(&DruhSetrica::SlovenskeUmenie));
+    assert_eq!(SadaSetricov::VSETKY.druhy().len(), 7);
+    assert_eq!(SETRIC_STRIEDAT[0], SadaSetricov::VSETKY);
+    assert!(SETRIC_STRIEDAT.contains(&SadaSetricov(31)), "voľba spred H241 ostáva platná");
+    assert_eq!(text_sady(Jazyk::Sk, SadaSetricov::VSETKY), "Všetky šetriče");
+    assert_eq!(text_sady(Jazyk::En, SadaSetricov(96)), "Painting · Slovak art");
+    for druh in [DruhSetrica::SvetoveMaliarstvo, DruhSetrica::SlovenskeUmenie] {
+        let u = UdajeSystemu { setric: NastaveniaSetrica { druh, ..Default::default() }, ..udaje(true) };
+        let riadky: Vec<R> = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u)
+            .riadky()
+            .into_iter()
+            .filter(|r| r.je_setric())
+            .collect();
+        assert_eq!(
+            riadky,
+            [
+                R::SetricDruh,
+                R::SetricPo,
+                R::SetricInterval,
+                R::SetricNaObrazku,
+                R::SetricBaliky,
+                R::SetricUkazka
+            ]
+        );
+    }
+    // Album: riadok Súkromné fotky – úkon importu; hodnota od hostiteľa
+    let mut u = UdajeSystemu {
+        setric: NastaveniaSetrica { druh: DruhSetrica::Album, ..Default::default() },
+        ..udaje(true)
+    };
+    u.stav_albumu = Some("Album: zip 1, pridané 12, rovnaké 0, preskočené 0, chyby 0 (950 ms)".into());
+    let mut m = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u.clone());
+    let riadky: Vec<R> = m.riadky().into_iter().filter(|r| r.je_setric()).collect();
+    assert!(riadky.contains(&R::AlbumSukromne) && riadky.len() <= NAJVIAC_RIADKOV_SETRICA, "{riadky:?}");
+    na(&mut m, R::AlbumSukromne);
+    k(&mut m, Kluc::Ok);
+    assert!(matches!(m.okno(), OknoSystemu::Vyber(R::AlbumSukromne, 0)));
+    assert_eq!(k(&mut m, Kluc::Ok), Some(PrikazSystemu::AlbumImport));
+    // ostatné druhy riadok Súkromné fotky nemajú
+    for druh in [DruhSetrica::NocnaOrchidea, DruhSetrica::FotkySlovensko, DruhSetrica::SvetoveMaliarstvo] {
+        let u = UdajeSystemu { setric: NastaveniaSetrica { druh, ..Default::default() }, ..udaje(true) };
+        assert!(!NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u).riadky().contains(&R::AlbumSukromne));
+    }
 }

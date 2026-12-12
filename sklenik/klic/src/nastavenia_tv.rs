@@ -288,6 +288,12 @@ pub fn kod_druhu_setrica(d: DruhSetrica) -> &'static str {
         DruhSetrica::Cierna => "cierna",
         DruhSetrica::FilmyS3 => "s3",
         DruhSetrica::Striedat => "striedat",
+        // H240: fotky z voľných zdrojov (balíky `slovensko`, `zem-z-vesmiru`)
+        DruhSetrica::FotkySlovensko => "slovensko",
+        DruhSetrica::FotkyZem => "zem",
+        // H241: umenie (balíky `svetove-maliarstvo`, `slovenske-umenie`)
+        DruhSetrica::SvetoveMaliarstvo => "maliarstvo",
+        DruhSetrica::SlovenskeUmenie => "umenie",
     }
 }
 
@@ -356,6 +362,17 @@ pub fn druh_setrica_z_textu(t: &str) -> Option<DruhSetrica> {
         Some(DruhSetrica::Striedat)
     } else if t == "s3" || ["film", "movie", "server med", "media server"].iter().any(|z| t.contains(z)) {
         Some(DruhSetrica::FilmyS3)
+    } else if ["zem", "earth", "vesmir", "space", "satelit"].iter().any(|z| t.contains(z)) {
+        // H240: „Fotky – Zem z vesmíru“ (pred Slovenskom – „Zem“ nie je v ňom)
+        Some(DruhSetrica::FotkyZem)
+    } else if ["maliar", "malir", "painting"].iter().any(|z| t.contains(z)) {
+        // H241: „Svetové maliarstvo“, „Světové malířství“, „World painting“
+        Some(DruhSetrica::SvetoveMaliarstvo)
+    } else if ["umeni", "art"].iter().any(|z| t.contains(z)) {
+        // H241: „Slovenské umenie“, „Slovak art“ (pred Slovenskom; „Earth“ zachytí Zem vyššie)
+        Some(DruhSetrica::SlovenskeUmenie)
+    } else if ["slovensk", "slovak"].iter().any(|z| t.contains(z)) {
+        Some(DruhSetrica::FotkySlovensko)
     } else if t.contains("album") {
         Some(DruhSetrica::Album)
     } else if ["nocn", "orchid", "night"].iter().any(|z| t.contains(z)) {
@@ -454,6 +471,19 @@ pub fn popis_setrica(s: &NastaveniaSetrica) -> String {
         DruhSetrica::Striedat => format!(
             "šetrič striedať {} po {} min, obrázok každých {} s, prelínanie {}, hodiny {}",
             kod_sady_setricov(s.striedat),
+            s.po_min,
+            kod_intervalu(s.interval_s),
+            kod_ano_nie(s.prelinanie),
+            kod_ano_nie(s.hodiny)
+        ),
+        // H240: fotky z voľných zdrojov
+        // H241: aj umenie
+        DruhSetrica::FotkySlovensko
+        | DruhSetrica::FotkyZem
+        | DruhSetrica::SvetoveMaliarstvo
+        | DruhSetrica::SlovenskeUmenie => format!(
+            "šetrič fotky {} po {} min, obrázok každých {} s, prelínanie {}, hodiny {}",
+            kod_druhu_setrica(s.druh),
             s.po_min,
             kod_intervalu(s.interval_s),
             kod_ano_nie(s.prelinanie),
@@ -1188,6 +1218,21 @@ mod skusky {
             ("rotate", DruhSetrica::Striedat),
             ("album", DruhSetrica::Album),
             ("cierna", DruhSetrica::Cierna),
+            // H240: fotky z voľných zdrojov
+            ("slovensko", DruhSetrica::FotkySlovensko),
+            ("Fotky – Slovensko", DruhSetrica::FotkySlovensko),
+            ("Photos – Slovakia", DruhSetrica::FotkySlovensko),
+            ("zem", DruhSetrica::FotkyZem),
+            ("Fotky – Země z vesmíru", DruhSetrica::FotkyZem),
+            ("Earth from space", DruhSetrica::FotkyZem),
+            // H241: umenie
+            ("maliarstvo", DruhSetrica::SvetoveMaliarstvo),
+            ("Světové malířství", DruhSetrica::SvetoveMaliarstvo),
+            ("World painting", DruhSetrica::SvetoveMaliarstvo),
+            ("umenie", DruhSetrica::SlovenskeUmenie),
+            ("Slovenské umenie", DruhSetrica::SlovenskeUmenie),
+            ("Slovenské umění", DruhSetrica::SlovenskeUmenie),
+            ("Slovak art", DruhSetrica::SlovenskeUmenie),
         ] {
             assert_eq!(druh_setrica_z_textu(t), Some(d), "{t}");
         }
@@ -1209,7 +1254,9 @@ mod skusky {
         for s in SETRIC_STRIEDAT {
             assert_eq!(sada_setricov_z_textu(&kod_sady_setricov(s)), Some(s));
         }
-        assert_eq!(kod_sady_setricov(SadaSetricov::VSETKY), "nocna,album,s3");
+        // H240: predvolená sada aj s fotkami
+        assert_eq!(kod_sady_setricov(SadaSetricov::VSETKY), "nocna,album,s3,slovensko,zem,maliarstvo,umenie");
+        assert_eq!(sada_setricov_z_textu("slovensko, zem"), Some(SadaSetricov(24)));
         assert_eq!(sada_setricov_z_textu("Orchidea · Filmy"), Some(SadaSetricov(5)));
         assert_eq!(sada_setricov_z_textu("album, s3"), Some(SadaSetricov(6)));
         for zle in ["album", "album,cierna", "nocna,striedat", "", "nocna,nieco"] {
@@ -1228,7 +1275,7 @@ mod skusky {
         let n = UlozeneNastavenia::z_textu("setric_druh=s3\nsetric_striedat=album\n");
         assert_eq!(
             n.setric.map(|s| (s.druh, s.striedat)),
-            Some((DruhSetrica::FilmyS3, SadaSetricov::VSETKY))
+            Some((DruhSetrica::FilmyS3, SadaSetricov::PREDVOLENA))
         );
     }
 

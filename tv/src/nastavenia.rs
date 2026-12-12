@@ -137,22 +137,64 @@ pub enum DruhSetrica {
     FilmyS3,
     /// **H216 (bod 41d):** striedanie šetričov zo sady [`NastaveniaSetrica::striedat`] – album len ak sú fotky
     Striedat,
+    /// **H240 (vlastník 12. 12. 09:09):** fotky Slovenska z Wikimedia Commons (voľné licencie) – krabička si ich
+    /// stiahne sama v pokoji na kartu (balík `slovensko`), orez na celú obrazovku, popis „Foto: autor · licencia“
+    FotkySlovensko,
+    /// **H240:** satelitné snímky krajín – Zem z vesmíru (NASA, ESA, Copernicus Sentinel na Commons; balík
+    /// `zem-z-vesmiru`)
+    FotkyZem,
+    /// **H241 (vlastník 12. 12.):** svetové maliarstvo – voľné diela (public domain) z otvorených múzeí bez kľúča
+    /// (The Met, Art Institute of Chicago, Cleveland Museum of Art; balík `svetove-maliarstvo`), celé dielo bez
+    /// orezu na tmavom pozadí, popis „Autor – Názov (rok) · Galéria · Voľné dielo“
+    SvetoveMaliarstvo,
+    /// **H241:** slovenské umenie – voľné diela z Webu umenia (SNG a slovenské galérie) a fotky sôch a architektúry
+    /// z Wikimedia Commons s voľnou licenciou (balík `slovenske-umenie`)
+    SlovenskeUmenie,
 }
 
 impl DruhSetrica {
     /// H173: druhy v poradí výberu na obrazovke (H216: aj Filmy a Striedať – Čierna obrazovka ostáva posledná).
-    pub const VSETKY: [DruhSetrica; 5] = [
+    pub const VSETKY: [DruhSetrica; 9] = [
         DruhSetrica::NocnaOrchidea,
         DruhSetrica::Album,
         DruhSetrica::FilmyS3,
+        DruhSetrica::FotkySlovensko,
+        DruhSetrica::FotkyZem,
+        DruhSetrica::SvetoveMaliarstvo,
+        DruhSetrica::SlovenskeUmenie,
         DruhSetrica::Striedat,
         DruhSetrica::Cierna,
     ];
 
     /// **H216:** druhy, ktoré sa dajú striedať (v poradí striedania) – Čierna obrazovka nie (nemá zmysel ju
     /// striedať), Striedať samo nie.
-    pub const STRIEDATELNE: [DruhSetrica; 3] =
-        [DruhSetrica::NocnaOrchidea, DruhSetrica::Album, DruhSetrica::FilmyS3];
+    /// H240: aj fotky (Slovensko, Zem z vesmíru). H241: aj umenie (Svetové maliarstvo, Slovenské umenie).
+    pub const STRIEDATELNE: [DruhSetrica; 7] = [
+        DruhSetrica::NocnaOrchidea,
+        DruhSetrica::Album,
+        DruhSetrica::FilmyS3,
+        DruhSetrica::FotkySlovensko,
+        DruhSetrica::FotkyZem,
+        DruhSetrica::SvetoveMaliarstvo,
+        DruhSetrica::SlovenskeUmenie,
+    ];
+
+    /// **H240:** balík obrázkov šetriča (meno v `setrice/BALIKY.TXT` – priečinok `ORCHIDEA/PAMAT/SETRICE/<balík>/`);
+    /// `None` = šetrič bez balíka. Nový šetrič s obrázkami z voľných zdrojov (H241) = nový druh a riadok tu.
+    pub fn balik(self) -> Option<&'static str> {
+        match self {
+            DruhSetrica::FotkySlovensko => Some("slovensko"),
+            DruhSetrica::FotkyZem => Some("zem-z-vesmiru"),
+            DruhSetrica::SvetoveMaliarstvo => Some("svetove-maliarstvo"),
+            DruhSetrica::SlovenskeUmenie => Some("slovenske-umenie"),
+            _ => None,
+        }
+    }
+
+    /// **H240:** druh šetriča podľa balíka ([`DruhSetrica::balik`]).
+    pub fn z_balika(b: &str) -> Option<DruhSetrica> {
+        DruhSetrica::VSETKY.into_iter().find(|d| d.balik() == Some(b))
+    }
 
     fn kluc(self) -> &'static str {
         match self {
@@ -161,6 +203,10 @@ impl DruhSetrica {
             DruhSetrica::Cierna => "nastavenia.setric.cierna",
             DruhSetrica::FilmyS3 => "nastavenia.setric.filmy",
             DruhSetrica::Striedat => "nastavenia.setric.striedat",
+            DruhSetrica::FotkySlovensko => "nastavenia.setric.fotky_slovensko",
+            DruhSetrica::FotkyZem => "nastavenia.setric.fotky_zem",
+            DruhSetrica::SvetoveMaliarstvo => "nastavenia.setric.maliarstvo",
+            DruhSetrica::SlovenskeUmenie => "nastavenia.setric.slovenske_umenie",
         }
     }
 
@@ -169,6 +215,10 @@ impl DruhSetrica {
         match self {
             DruhSetrica::Album => "nastavenia.setric.kratko.album",
             DruhSetrica::FilmyS3 => "nastavenia.setric.kratko.filmy",
+            DruhSetrica::FotkySlovensko => "nastavenia.setric.kratko.slovensko",
+            DruhSetrica::FotkyZem => "nastavenia.setric.kratko.zem",
+            DruhSetrica::SvetoveMaliarstvo => "nastavenia.setric.kratko.maliarstvo",
+            DruhSetrica::SlovenskeUmenie => "nastavenia.setric.kratko.umenie",
             _ => "nastavenia.setric.kratko.nocna",
         }
     }
@@ -179,6 +229,10 @@ impl DruhSetrica {
             DruhSetrica::NocnaOrchidea => 1,
             DruhSetrica::Album => 2,
             DruhSetrica::FilmyS3 => 4,
+            DruhSetrica::FotkySlovensko => 8,
+            DruhSetrica::FotkyZem => 16,
+            DruhSetrica::SvetoveMaliarstvo => 32,
+            DruhSetrica::SlovenskeUmenie => 64,
             DruhSetrica::Striedat | DruhSetrica::Cierna => 0,
         }
     }
@@ -190,8 +244,11 @@ impl DruhSetrica {
 pub struct SadaSetricov(pub u8);
 
 impl SadaSetricov {
-    /// Všetky striedateľné druhy (predvolené).
-    pub const VSETKY: SadaSetricov = SadaSetricov(7);
+    /// Všetky striedateľné druhy (H240 aj fotky, H241 aj umenie) – len voľba v [`SETRIC_STRIEDAT`].
+    pub const VSETKY: SadaSetricov = SadaSetricov(127);
+    /// **Predvolená sada** (H246 S6, A 12. 12. 12:40): Orchidea · Album · Filmy ako pred H240 – fotky a umenie
+    /// spúšťajú sťahovanie z internetu a zápis na kartu, preto len keď ich vlastník zvolí.
+    pub const PREDVOLENA: SadaSetricov = SadaSetricov(7);
 
     /// Sada z druhov (iné ako striedateľné sa nezaradia).
     pub fn z_druhov(d: &[DruhSetrica]) -> SadaSetricov {
@@ -210,13 +267,28 @@ impl SadaSetricov {
 
 impl Default for SadaSetricov {
     fn default() -> Self {
-        SadaSetricov::VSETKY
+        SadaSetricov::PREDVOLENA
     }
 }
 
-/// **H216:** voľby riadku „Striedajú sa“ – každá dvojica a všetky tri (jeden druh = nie striedanie).
-pub const SETRIC_STRIEDAT: [SadaSetricov; 4] =
-    [SadaSetricov(7), SadaSetricov(3), SadaSetricov(5), SadaSetricov(6)];
+/// **H216:** voľby riadku „Striedajú sa“ – každá dvojica a všetky tri (jeden druh = nie striedanie). **H240:**
+/// všetko, pôvodné tri (Orchidea · Album · Filmy), obe fotky, Orchidea a fotky, Album a fotky. **H241:** všetko
+/// (aj umenie), obe umenia, fotky a umenie, Orchidea a umenie; 31 (všetko pred H241) ostáva platná voľba.
+pub const SETRIC_STRIEDAT: [SadaSetricov; 13] = [
+    SadaSetricov(127),
+    SadaSetricov(96),
+    SadaSetricov(120),
+    SadaSetricov(97),
+    SadaSetricov(31),
+    SadaSetricov(7),
+    SadaSetricov(24),
+    SadaSetricov(25),
+    SadaSetricov(26),
+    SadaSetricov(3),
+    SadaSetricov(5),
+    SadaSetricov(6),
+    SadaSetricov(28),
+];
 
 /// **H216:** najviac riadkov skupiny Šetrič pri hocijakom druhu (návrh H185 §4.4 – nikdy viac ako pred H191: 6).
 pub const NAJVIAC_RIADKOV_SETRICA: usize = 6;
@@ -249,7 +321,7 @@ impl Default for NastaveniaSetrica {
             interval_s: 30,
             prelinanie: false,
             hodiny: true,
-            striedat: SadaSetricov::VSETKY,
+            striedat: SadaSetricov::PREDVOLENA,
         }
     }
 }
@@ -297,8 +369,11 @@ pub fn text_intervalu(j: Jazyk, sek: u32) -> String {
     }
 }
 
-/// **H216:** text sady šetričov („Orchidea · Album · Filmy“).
+/// **H216:** text sady šetričov („Orchidea · Album · Filmy“); H241: všetky druhy = „Všetky“ (7 mien sa nezmestí).
 pub fn text_sady(j: Jazyk, s: SadaSetricov) -> String {
+    if s == SadaSetricov::VSETKY {
+        return texty::text(j, "nastavenia.setric.kratko.vsetky").to_string();
+    }
     s.druhy().iter().map(|d| texty::text(j, d.kluc_kratky())).collect::<Vec<_>>().join(" · ")
 }
 
@@ -313,6 +388,8 @@ impl RiadokSystemu {
                 | RiadokSystemu::SetricNaObrazku
                 | RiadokSystemu::SetricUkazka
                 | RiadokSystemu::SetricStriedat
+                | RiadokSystemu::SetricBaliky
+                | RiadokSystemu::AlbumSukromne
         )
     }
 }
@@ -359,6 +436,12 @@ pub struct UdajeSystemu {
     pub meno_sledovania: Option<String>,
     /// šetrič obrazovky (vlastník 7. 12. – rodinný album)
     pub setric: NastaveniaSetrica,
+    /// **H240:** stav balíkov šetriča s fotkami na karte (napr. „Slovensko 45 · Zem z vesmíru 12“) alebo výsledok
+    /// posledného importu či exportu – hodnota riadku „Balíky šetriča“; `None` = nič
+    pub stav_balikov: Option<String>,
+    /// **H241:** výsledok posledného importu súkromného balíka do Albumu (len počty) – hodnota riadku „Súkromné
+    /// fotky“; `None` = nič
+    pub stav_albumu: Option<String>,
     /// H174, H201: vzhľad podľa ročného obdobia (Automaticky / pevne zvolený / Bežný)
     pub vzhlad_obdobia: VolbaVzhladu,
     /// **H208:** orezanie obrazu televízorom, ktoré platí (`miery::OkrajeTv` – kalibrácia alebo EDID)
@@ -389,6 +472,8 @@ impl Default for UdajeSystemu {
             api_sledovanie: None,
             meno_sledovania: None,
             setric: NastaveniaSetrica::default(),
+            stav_balikov: None,
+            stav_albumu: None,
             vzhlad_obdobia: VolbaVzhladu::default(),
             okraje_tv: OkrajeTv::ZIADNE,
             okraje_vlastne: false,
@@ -431,6 +516,13 @@ pub enum PrikazSystemu {
     Setric(NastaveniaSetrica),
     /// **H173:** šetrič hneď (riadok „Vyskúšať šetrič“) – kláves ho ukončí a vráti Nastavenia
     SetricUkazka,
+    /// **H240:** importovať balíky šetriča (`.zip` na USB kľúči alebo karte – koreň alebo priečinok `SETRICE`)
+    SetricImport,
+    /// **H240:** exportovať balíky šetriča na USB kľúč (`SETRICE/<balík>.zip`)
+    SetricExport,
+    /// **H241 (vlastník 12. 12. 09:33):** import súkromného balíka zip do Albumu (`ORCHIDEA/ALBUM/sukromne/`) – len
+    /// na kartu, nikdy do exportu ani na server zberača
+    AlbumImport,
     /// H174, H201: vzhľad podľa obdobia – hostiteľ uloží voľbu a hneď vymení tému (rámik, ozdoby)
     VzhladObdobia(VolbaVzhladu),
     /// **H208:** okraje TV z kalibrácie (`Some`) alebo automaticky podľa EDID (`None`) – hostiteľ uloží voľbu
@@ -499,6 +591,10 @@ pub enum RiadokSystemu {
     SetricUkazka,
     /// **H216:** šetriče, ktoré sa striedajú ([`SETRIC_STRIEDAT`]) – len pri druhu Striedať
     SetricStriedat,
+    /// **H240:** „Balíky šetriča“ – import z USB a export na USB (úkony vo výbere); len pri fotkách
+    SetricBaliky,
+    /// **H241:** „Súkromné fotky“ – import súkromného balíka zip do Albumu (úkon vo výbere); len pri Albume
+    AlbumSukromne,
 }
 
 impl RiadokSystemu {
@@ -531,6 +627,8 @@ impl RiadokSystemu {
             RiadokSystemu::SetricNaObrazku => "nastavenia.setric.na_obrazku",
             RiadokSystemu::SetricUkazka => "nastavenia.setric.ukazka",
             RiadokSystemu::SetricStriedat => "nastavenia.setric.striedaju_sa",
+            RiadokSystemu::SetricBaliky => "nastavenia.setric.baliky",
+            RiadokSystemu::AlbumSukromne => "nastavenia.album.sukromne",
         }
     }
 }
@@ -749,6 +847,9 @@ impl NastaveniaSystemu {
                 Prvok::Riadok(R::SetricNaObrazku),
                 // H164 (A, kontrola šetriča): kam dať fotky – bez nich sa ukáže Nočná orchidea
                 Prvok::Poznamka("nastavenia.setric.album.poznamka"),
+                // H241: súkromný balík zip do Albumu (len na kartu, nikdy von) – pod poznámkou, aby poznámka pri
+                // zameraní „Na obrázku“ ostala celá na obrazovke (H164)
+                Prvok::Riadok(R::AlbumSukromne),
             ]),
             DruhSetrica::FilmyS3 => p.extend([
                 Prvok::Riadok(R::SetricInterval),
@@ -759,6 +860,17 @@ impl NastaveniaSystemu {
                 Prvok::Riadok(R::SetricStriedat),
                 Prvok::Riadok(R::SetricInterval),
                 Prvok::Riadok(R::SetricNaObrazku),
+            ]),
+            // H240: fotky z voľných zdrojov – aj „Balíky šetriča“ (import a export zip); spolu 6 riadkov
+            // (NAJVIAC_RIADKOV_SETRICA), bez poznámky – na 02 sa nič neposúva
+            // H241: aj umenie (Svetové maliarstvo, Slovenské umenie)
+            DruhSetrica::FotkySlovensko
+            | DruhSetrica::FotkyZem
+            | DruhSetrica::SvetoveMaliarstvo
+            | DruhSetrica::SlovenskeUmenie => p.extend([
+                Prvok::Riadok(R::SetricInterval),
+                Prvok::Riadok(R::SetricNaObrazku),
+                Prvok::Riadok(R::SetricBaliky),
             ]),
             DruhSetrica::NocnaOrchidea | DruhSetrica::Cierna => {}
         }
@@ -1118,6 +1230,18 @@ impl NastaveniaSystemu {
                     .collect(),
                 u.setric.na_obrazku(),
             ),
+            // H241: úkon súkromného balíka – žiadna vybraná
+            RiadokSystemu::AlbumSukromne => {
+                (vec![texty::text(j, "nastavenia.album.sukromne.import").to_string()], usize::MAX)
+            }
+            // H240: úkony balíkov šetriča – žiadna vybraná
+            RiadokSystemu::SetricBaliky => (
+                vec![
+                    texty::text(j, "nastavenia.setric.baliky.import").to_string(),
+                    texty::text(j, "nastavenia.setric.baliky.export").to_string(),
+                ],
+                usize::MAX,
+            ),
             // H68: úkony (nie voľby) – žiadna vybraná (`usize::MAX`), Odobrať len pri zadanom
             RiadokSystemu::ApiTmdb | RiadokSystemu::ApiSledovanie => {
                 let zadany = if r == RiadokSystemu::ApiTmdb { &u.api_tmdb } else { &u.api_sledovanie };
@@ -1174,6 +1298,10 @@ impl NastaveniaSystemu {
             RiadokSystemu::ApiSledovanie => {
                 Some(crate::api_tokeny::text_stavu(j, u.api_sledovanie.as_deref()))
             }
+            // H240: počet fotiek na karte alebo výsledok importu / exportu
+            RiadokSystemu::SetricBaliky => u.stav_balikov.clone(),
+            // H241: výsledok importu súkromného balíka (len počty)
+            RiadokSystemu::AlbumSukromne => u.stav_albumu.clone(),
             _ => None,
         }
     }
@@ -1401,6 +1529,16 @@ impl NastaveniaSystemu {
             RiadokSystemu::PriestorovyZvuk => {
                 u.priestorovy_zvuk = Some(i == 0);
                 PrikazSystemu::PriestorovyZvuk(i == 0)
+            }
+            // H241: import súkromného balíka do Albumu
+            RiadokSystemu::AlbumSukromne => PrikazSystemu::AlbumImport,
+            // H240: import / export balíkov šetriča
+            RiadokSystemu::SetricBaliky => {
+                if i == 0 {
+                    PrikazSystemu::SetricImport
+                } else {
+                    PrikazSystemu::SetricExport
+                }
             }
             // H68: Zadať (Zmeniť) ovládačom / Odobrať
             RiadokSystemu::ApiTmdb | RiadokSystemu::ApiSledovanie => {

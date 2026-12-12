@@ -1,0 +1,37 @@
+# ORCHIDEA – balíky šetriča obrazovky s obrázkami z voľných zdrojov (H240, 12. 12. 2026)
+#
+# Tento zoznam je zabudovaný v systéme (KLÍČ aj server zberača – sklenik/korene/src/setrice.rs). Na GitHube je len
+# zoznam, nie obrázky: každá krabička si obrázky stiahne sama (v pokoji, zmenšené na šírku obrazovky) a uloží na
+# kartu do ORCHIDEA/PAMAT/SETRICE/<meno>/ so ZOZNAM.TXT (autor, licencia, odkaz).
+#
+# Riadok:  meno | nadpis cs | nadpis sk | nadpis en | zdroj | zobrazenie | najviac | parameter; parameter; …
+#   meno        – [a-z0-9-], priečinok na karte a meno balíka zip (<meno>.zip)
+#   zdroj       – commons (Wikimedia Commons); ďalšie zdroje pribudnú v kóde (H241: múzeá)
+#   zobrazenie  – vyplnit = orez na celú obrazovku 16 : 9 (fotky), cele = celé dielo bez orezu (umenie)
+#   najviac     – najviac obrázkov balíka na krabičke (server zberača ukladá všetky)
+#   parameter   – pri zdroji commons mená kategórií bez „Category:“ (súbory priamo v kategórii, nie v podkategóriách)
+#
+# Licencie: len CC0, voľné dielo (public domain), CC BY a CC BY-SA (aj 3.0 IGO – ESA); ostatné sa preskočia.
+# Satelitné obrázky Google sa nepoužívajú (nie sú voľné).
+#
+# Kategórie overené 12. 12. 2026 (zrkadlá Commons a vyhľadávanie – priamy prístup na commons.wikimedia.org
+# z prostredia vlákien nie je):
+#   [F] Featured pictures of Earth from space, Photos of Czechia by Sentinel-2, Photos of Germany by Sentinel-2,
+#       Photos of Sweden by Sentinel-2, Photos of Greenland by Sentinel-2, Satellite pictures of the Czech Republic,
+#       Quality images of churches in Slovakia, Quality images of railway stations in Slovakia
+#   [H] ostatné (podľa zvyklostí mien Commons) – neexistujúca kategória vráti prázdny zoznam, nič sa nepokazí
+slovensko | Slovensko | Slovensko | Slovakia | commons | vyplnit | 120 | Featured pictures of Slovakia; Quality images of Slovakia; Valued images of Slovakia; Quality images of churches in Slovakia; Quality images of castles in Slovakia; Quality images of the High Tatras; Quality images of railway stations in Slovakia
+zem-z-vesmiru | Země z vesmíru | Zem z vesmíru | Earth from space | commons | vyplnit | 120 | Featured pictures of Earth from space; Photos of Slovakia by Sentinel-2; Photos of Czechia by Sentinel-2; Satellite pictures of Slovakia; Satellite pictures of the Czech Republic; Photos of Germany by Sentinel-2; Photos of Sweden by Sentinel-2; Photos of Greenland by Sentinel-2; Quality images of Earth from space
+#
+# H241 (12. 12. 2026): umenie – zdroj „umenie“ (sklenik/korene/src/setrice_umenie.rs), celé dielo bez orezu.
+# Parameter = predpona zdroja + otázka; z každého parametra najviac 10 diel (pestrosť), potom ďalší parameter:
+#   met:<parametre v1.1/search>      The Met – len isPublicDomain (overí sa pri každom diele)
+#   aic:<parametre artworks/search>  Art Institute of Chicago – len is_public_domain
+#   cma:<parametre api/artworks>     Cleveland Museum of Art – len CC0
+#   webumenia:autor:<číslo>          Web umenia – 10 diel zo stránky autora, len „voľné dielo“ s odkazom na stiahnutie
+#   commons:<kategória>              Wikimedia Commons (H240) – sochy a architektúra, len CC0, PD, CC BY, CC BY-SA
+# Autori Webu umenia (zomreli najneskôr 1955): Mednyánszky 6478, Galanda 2951, Weisz-Kubínčan 11709, Rigele 8521,
+# Koniarek 5115 [F – stránky /autori 12. 12.]; čísla oddelení The Met, mená oddelení CMA a kategórie Commons [H] –
+# neexistujúce oddelenie alebo kategória vráti prázdny zoznam, nič sa nepokazí.
+svetove-maliarstvo | Světové malířství | Svetové maliarstvo | World painting | umenie | cele | 120 | met:departmentId=11&q=painting; aic:q=impressionism; cma:type=Painting&department=European%20Painting%20and%20Sculpture; met:departmentId=6&q=painting; aic:q=ukiyo-e; cma:type=Painting&department=Chinese%20Art; met:departmentId=1&q=painting; aic:q=landscape; cma:type=Painting&department=Indian%20and%20Southeast%20Asian%20Art; met:departmentId=14&q=painting; aic:q=portrait; cma:type=Painting&department=Japanese%20Art; met:departmentId=9&q=woodblock; aic:q=still%20life; cma:type=Painting&department=American%20Painting%20and%20Sculpture; met:departmentId=11&q=landscape
+slovenske-umenie | Slovenské umění | Slovenské umenie | Slovak art | umenie | cele | 120 | webumenia:autor:6478; webumenia:autor:2951; webumenia:autor:11709; webumenia:autor:8521; webumenia:autor:5115; commons:Structures by Dušan Jurkovič; commons:Sculptures by Ján Koniarek; commons:Sculptures by Alojz Rigele; commons:Statues in Bratislava; commons:Sculptures in Slovakia

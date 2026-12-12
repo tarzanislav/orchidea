@@ -159,9 +159,9 @@ pub const SEKCIE: [Sekcia; 11] = [
         id: "setric_striedanie",
         nazov: ["Spořič – střídání", "Šetrič – striedanie", "Screen saver – rotation"],
         popis: [
-            "Které spořiče se střídají, když je spořič „striedat“ (aspoň dva z nocna, album, s3).",
-            "Ktoré šetriče sa striedajú, keď je šetrič „striedat“ (aspoň dva z nocna, album, s3).",
-            "Which screen savers take turns when the screen saver is “striedat” (at least two of nocna, album, s3).",
+            "Které spořiče se střídají, když je spořič „striedat“ (aspoň dva z nocna, album, s3, slovensko, zem, maliarstvo, umenie).",
+            "Ktoré šetriče sa striedajú, keď je šetrič „striedat“ (aspoň dva z nocna, album, s3, slovensko, zem, maliarstvo, umenie).",
+            "Which screen savers take turns when the screen saver is “striedat” (at least two of nocna, album, s3, slovensko, zem, maliarstvo, umenie).",
         ],
     },
     // H239: zvuk – priestorový zvuk do TV (krabička `nastavenia_krabicky::sekcia_zvuku`, `zvuk_vystup=` v SKLENIK.TXT)
@@ -383,9 +383,9 @@ pub const POLIA: [Pole; 30] = [
         // H173 (S8 kontroly H180): aj „Čierna obrazovka“ (KLÍČ ju prijme)
         // H216: aj filmy zo servera médií (`s3`) a striedanie
         napoveda: [
-            "nocna, album, s3 (filmy ze serveru médií), striedat nebo cierna",
-            "nocna, album, s3 (filmy zo servera médií), striedat alebo cierna",
-            "nocna (night orchid), album, s3 (media server films), striedat (rotate) or cierna (black)",
+            "nocna, album, s3 (filmy ze serveru médií), slovensko, zem (fotky – Slovensko, Země z vesmíru), maliarstvo, umenie (Světové malířství, Slovenské umění), striedat nebo cierna",
+            "nocna, album, s3 (filmy zo servera médií), slovensko, zem (fotky – Slovensko, Zem z vesmíru), maliarstvo, umenie (Svetové maliarstvo, Slovenské umenie), striedat alebo cierna",
+            "nocna (night orchid), album, s3 (media server films), slovensko, zem (photos – Slovakia, Earth from space), maliarstvo, umenie (World painting, Slovak art), striedat (rotate) or cierna (black)",
         ],
     },
     Pole {
@@ -464,9 +464,9 @@ pub const POLIA: [Pole; 30] = [
         na_kartu: true,
         nazov: ["Střídají se", "Striedajú sa", "Rotating"],
         napoveda: [
-            "aspoň dva z nocna, album, s3 (čárkou)",
-            "aspoň dva z nocna, album, s3 (čiarkou)",
-            "at least two of nocna, album, s3 (comma separated)",
+            "aspoň dva z nocna, album, s3, slovensko, zem, maliarstvo, umenie (čárkou)",
+            "aspoň dva z nocna, album, s3, slovensko, zem, maliarstvo, umenie (čiarkou)",
+            "at least two of nocna, album, s3, slovensko, zem, maliarstvo, umenie (comma separated)",
         ],
     },
     // H239: priestorový zvuk do TV – Automaticky / Len stereo (krabička: Nastavenia → Zvuk)

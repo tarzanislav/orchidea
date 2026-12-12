@@ -1522,9 +1522,9 @@ fn sekcia_setrica(j: Jazyk, ulozene: Option<orchidea_tv::nastavenia::NastaveniaS
                 t3(j, "Spořič", "Šetrič", "Screen saver"),
                 t3(
                     j,
-                    "nocna, album, s3 (filmy ze serveru médií), striedat nebo cierna",
-                    "nocna, album, s3 (filmy zo servera médií), striedat alebo cierna",
-                    "nocna (night orchid), album, s3 (media server films), striedat (rotate) or cierna (black)",
+                    "nocna, album, s3 (filmy ze serveru médií), slovensko, zem (fotky – Slovensko, Země z vesmíru), maliarstvo, umenie (Světové malířství, Slovenské umění), striedat nebo cierna",
+                    "nocna, album, s3 (filmy zo servera médií), slovensko, zem (fotky – Slovensko, Zem z vesmíru), maliarstvo, umenie (Svetové maliarstvo, Slovenské umenie), striedat alebo cierna",
+                    "nocna (night orchid), album, s3 (media server films), slovensko, zem (photos – Slovakia, Earth from space), maliarstvo, umenie (World painting, Slovak art), striedat (rotate) or cierna (black)",
                 ),
                 kod_druhu_setrica(s.druh).into(),
             ),
