@@ -53,8 +53,11 @@ pub const POKOJ_KNIZNICE: Duration = Duration::from_secs(15);
 pub const STRANA: u32 = 200;
 /// Najviac položiek knižnice (filmy a seriály spolu).
 pub const NAJVIAC_POLOZIEK: usize = 10_000;
-/// Najviac detailov (otázok na označenia) za deň.
-pub const NAJVIAC_DETAILOV_ZA_DEN: usize = 1500;
+/// Najviac detailov (otázok na označenia) za deň. **H237:** 1500 → 12 000 – server S3 čísla TMDB a IMDb v zozname
+/// neposiela (denník 02 12. 12.: knižnica 10 200 položiek, v súhrne 0 s označeniami), pri 1500 za deň by krajiny
+/// pôvodu celej knižnice trvali 7 dní; tempo ostáva 1 žiadosť za sekundu len v pokoji (2 min bez klávesu), pod stropom
+/// strážcu a bez filmu – celá knižnica za ~3 h nečinnosti, ďalšie dni len nové položky.
+pub const NAJVIAC_DETAILOV_ZA_DEN: usize = 12_000;
 /// Odklad po prvej chybe servera (krátky výpadok – napr. jedna odpoveď po čase).
 pub const ODKLAD_PO_CHYBE: Duration = Duration::from_secs(60);
 /// **H237 (denník 02 X96 Max Plus 12. 12. 01:54 – „párovanie vzdané po 5 chybách servera (sieť nedostupná), znova
@@ -68,8 +71,9 @@ pub const SLOT: &str = "verejne-parovanie";
 pub const NAJVIAC_BAJTOV_SLOTU: usize = 1 << 20;
 /// Najviac položiek v pamäti označení.
 pub const NAJVIAC_V_PAMATI: usize = 20_000;
-/// **H224:** pri doplnení označení celej knižnice sa pamäť zapíše na kartu po každých toľkých detailoch.
-pub const ZAPIS_DOPLNENIA_PO: usize = 100;
+/// **H224:** pri doplnení označení celej knižnice sa pamäť zapíše na kartu po každých toľkých detailoch. **H237:**
+/// 100 → 500 pri vyššom dennom limite (menej zápisov na kartu; reštart stratí najviac 500 detailov).
+pub const ZAPIS_DOPLNENIA_PO: usize = 500;
 
 /// Server S3 pre párovanie (v prevádzke `lyra_s3::Klient`; chyba = krátky druh bez adresy a odklad servera).
 pub trait ZdrojKniznice {
