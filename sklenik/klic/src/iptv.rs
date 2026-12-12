@@ -1226,6 +1226,21 @@ enum KrokObnovy {
         stanice_ms: u64,
         spojenia: (usize, usize),
     },
+    /// **H248 (nález H243 S1):** katalóg VOD „Všetky“ druhu zo siete (vlákno `iptv-vod`) – zdroj (id), čas,
+    /// pokusov; iný zdroj medzitým = zahodiť
+    Vod {
+        zdroj: String,
+        druh: orchidea_tv::iptv::DruhVod,
+        vysledok: Result<KatalogVod, Chyba>,
+        ms: u128,
+        pokusov: u32,
+    },
+}
+
+/// **H248:** celý katalóg druhu („Všetky“) zo siete.
+enum KatalogVod {
+    Filmy(Vec<lyra_iptv::FilmXtream>),
+    Serialy(Vec<lyra_iptv::SerialXtream>),
 }
 
 /// H82: stanice zdroja zo siete s časmi (kategórie, stanice) – Xtream po krokoch, kategórie sa pošlú hneď.
@@ -1304,6 +1319,9 @@ struct VlaknoIptv {
     pamat: Option<Box<dyn PamatStanic>>,
     /// H82: príkazy sebe (výsledok obnovy zo siete z vlákna `iptv-obnova`)
     ja: Option<Sender<PrikazIptv>>,
+    /// **H248 (nález H243 S1):** katalóg „Všetky“ druhu sa sťahuje vo vlákne `iptv-vod` – žiadosti obrazovky, ktoré
+    /// naň čakajú (vlákno IPTV medzitým vybavuje ďalšie príkazy – stanica má prednosť)
+    vod_na_pozadi: Vec<(orchidea_tv::iptv::DruhVod, Vec<orchidea_tv::iptv::ZiadostVod>)>,
     /// H82: generácia zoznamu staníc (indexy programu) a obnovy zo siete (starší výsledok sa zahodí)
     generacia: u64,
     obnova_gen: u64,
@@ -1455,6 +1473,7 @@ impl VlaknoIptv {
             epg,
             pamat: None,
             ja: None,
+            vod_na_pozadi: Vec::new(),
             generacia: 0,
             obnova_gen: 0,
             obnovuje: false,
@@ -1623,6 +1642,9 @@ impl VlaknoIptv {
             PrikazIptv::Loga { stanice, sirka, .. } => self.loga(&stanice, sirka),
             PrikazIptv::VodOtvor => self.vod_otvor(true),
             PrikazIptv::VodPredcitaj => self.vod_otvor(false),
+            // H248 (nález H243 S1): katalóg „Všetky“ (aj pre obľúbené), ktorý nie je v pamäti, sťahuje vlákno
+            // `iptv-vod` – vlákno IPTV na neho nečaká (Prehraj stanice a iné príkazy idú hneď)
+            PrikazIptv::VodPolozky(z) if self.vsetky_na_pozadi(&z) => {}
             PrikazIptv::VodPolozky(z) => {
                 // H202: obľúbené tituly – z celého zoznamu druhu (pamäť RAM, inak sieť), v poradí od posledného
                 let p = if z.kategoria.as_deref() == Some(orchidea_tv::iptv::KATEGORIA_OBLUBENYCH) {
@@ -1830,6 +1852,124 @@ impl VlaknoIptv {
                     && m.zapis(&kluc_pamate_vod(&id), vod_na_text(&u).as_bytes()).is_err()
                 {
                     self.zaznam("IPTV: VOD kategórie – pamäť karty sa nezapísala".into());
+                }
+            }
+        }
+    }
+
+    /// **H248 (nález H243 S1 – vlastník 12. 12.: „Všetky sa načíta nesmierne dlho“, medzitým nešla spustiť
+    /// stanica):** žiadosť `z` potrebuje celý katalóg druhu (Všetky alebo neprázdne obľúbené), ktorý nie je v pamäti
+    /// → stiahne ho vlákno `iptv-vod` (jedna žiadosť ako doteraz, pri chybe siete ešte jeden pokus) a výsledok príde
+    /// ako [`PrikazIptv::Obnova`]; ďalšie žiadosti toho istého druhu počkajú naň. `false` = vybaviť hneď (v pamäti,
+    /// kategória, bez Xtream či kanála sebe – po starom).
+    fn vsetky_na_pozadi(&mut self, z: &orchidea_tv::iptv::ZiadostVod) -> bool {
+        use orchidea_tv::iptv::DruhVod;
+        let oblubene = z.kategoria.as_deref() == Some(orchidea_tv::iptv::KATEGORIA_OBLUBENYCH);
+        if z.kategoria.is_some() && !oblubene {
+            return false;
+        }
+        if oblubene && !self.oblubene_vod_zdroja().iter().any(|x| x.0 == z.druh) {
+            return false;
+        }
+        let v_pamati = match z.druh {
+            DruhVod::Filmy => self.vod.filmy.contains_key(&None),
+            DruhVod::Serialy => self.vod.serialy.contains_key(&None),
+        };
+        if v_pamati {
+            return false;
+        }
+        if let Some((_, cakajuce)) = self.vod_na_pozadi.iter_mut().find(|x| x.0 == z.druh) {
+            if !cakajuce.contains(z) {
+                cakajuce.push(z.clone());
+            }
+            return true;
+        }
+        let (Some(ja), Some(p), Some(zdroj)) =
+            (self.ja.clone(), self.prihlasenie(), self.zdroj.as_ref().map(|d| d.id.clone()))
+        else {
+            return false;
+        };
+        let vytvor = std::sync::Arc::clone(&self.vytvor);
+        let druh = z.druh;
+        let spustene = std::thread::Builder::new().name("iptv-vod".into()).spawn(move || {
+            let t0 = std::time::Instant::now();
+            let mut pokusov = 0;
+            let vysledok = loop {
+                pokusov += 1;
+                let mut k = vytvor();
+                let r = match druh {
+                    DruhVod::Filmy => k.xtream_filmy(&p, None).map(KatalogVod::Filmy),
+                    DruhVod::Serialy => k.xtream_serialy(&p, None).map(KatalogVod::Serialy),
+                };
+                match r {
+                    // chyba siete – ešte raz (staré spojenie, ako doteraz)
+                    Err(e)
+                        if pokusov == 1 && druh_chyby_iptv(&e) == orchidea_tv::iptv::DruhChybyIptv::Siet => {}
+                    r => break r,
+                }
+            };
+            let krok = KrokObnovy::Vod { zdroj, druh, vysledok, ms: t0.elapsed().as_millis(), pokusov };
+            let _ = ja.send(PrikazIptv::Obnova(Obnova::nova(krok)));
+        });
+        if spustene.is_err() {
+            self.zaznam("IPTV: VOD položky – vlákno sťahovania sa nespustilo".into());
+            return false;
+        }
+        self.vod_na_pozadi.push((druh, vec![z.clone()]));
+        true
+    }
+
+    /// **H248:** katalóg „Všetky“ z vlákna `iptv-vod` – do pamäte (len zdroj, ktorý je stále otvorený), riadok do
+    /// denníka (počet a čas) a odpovede čakajúcim žiadostiam; chyba = „chyba“ na obrazovke; iný zdroj medzitým =
+    /// žiadosti znova (pre otvorený zdroj).
+    fn po_vsetkych(
+        &mut self,
+        zdroj: String,
+        druh: orchidea_tv::iptv::DruhVod,
+        vysledok: Result<KatalogVod, Chyba>,
+        (ms, pokusov): (u128, u32),
+    ) {
+        let cakajuce = match self.vod_na_pozadi.iter().position(|x| x.0 == druh) {
+            Some(i) => self.vod_na_pozadi.remove(i).1,
+            None => Vec::new(),
+        };
+        let co = if druh == orchidea_tv::iptv::DruhVod::Filmy { "filmy" } else { "seriály" };
+        let pokus = if pokusov > 1 { ", 2. pokus" } else { "" };
+        if self.zdroj.as_ref().is_none_or(|d| d.id != zdroj) {
+            self.zaznam(format!("IPTV: VOD položky – {co} Všetky: iný zdroj medzitým, zahodené"));
+            for z in cakajuce {
+                self.prikaz(PrikazIptv::VodPolozky(z));
+            }
+            return;
+        }
+        match vysledok {
+            Ok(k) => {
+                let n = match k {
+                    KatalogVod::Filmy(v) => {
+                        let n = v.len();
+                        self.vod.filmy.insert(None, v);
+                        n
+                    }
+                    KatalogVod::Serialy(v) => {
+                        let n = v.len();
+                        self.vod.serialy.insert(None, v);
+                        n
+                    }
+                };
+                self.zaznam(format!(
+                    "IPTV: VOD položky – {co} Všetky: {n} titulov zo siete za {ms} ms (na pozadí{pokus})"
+                ));
+                for z in cakajuce {
+                    self.prikaz(PrikazIptv::VodPolozky(z));
+                }
+            }
+            Err(e) => {
+                self.zaznam(format!(
+                    "IPTV: VOD položky – {co} Všetky: chyba ({}) po {ms} ms (na pozadí{pokus})",
+                    druh_chyby(&e)
+                ));
+                for z in cakajuce {
+                    (self.posli)(SpravaIptv::VodPolozky(z, None));
                 }
             }
         }
@@ -2381,6 +2521,9 @@ impl VlaknoIptv {
     fn po_obnove(&mut self, k: KrokObnovy) {
         match k {
             KrokObnovy::Koniec => {}
+            KrokObnovy::Vod { zdroj, druh, vysledok, ms, pokusov } => {
+                self.po_vsetkych(zdroj, druh, vysledok, (ms, pokusov))
+            }
             KrokObnovy::Kategorie { generacia, skupiny } => {
                 // kategórie najprv – len keď obrazovka ešte nič nemá
                 if generacia != self.obnova_gen || self.zoznam.is_some() || skupiny.is_empty() {
@@ -4297,6 +4440,91 @@ mod testy {
             z.iter().any(|t| t == "IPTV: VOD – 1 kategórií filmov, 1 seriálov, spojenia nové 0, znova 2"),
             "{z:?}"
         );
+        drop(tx);
+        let _ = std::fs::remove_dir_all(&p.0);
+    }
+
+    /// **H248 (nález H243 S1 – vlastník 12. 12.: „Všetky sa načíta nesmierne dlho“):** katalóg VOD „Všetky“ sťahuje
+    /// vlákno `iptv-vod` – stanica (Prehraj) počas neho nečaká; obľúbené toho istého druhu počkajú na to isté
+    /// sťahovanie (jedna žiadosť na sieť), potom už z pamäte bez siete.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá vlákna ani dočasný priečinok")]
+    fn h248_vsetky_na_pozadi_stanica_ma_prednost() {
+        use orchidea_tv::iptv::{DruhVod, ZiadostVod, ziadost_oblubenych};
+        struct Pomaly(PrenosXtream);
+        impl lyra_iptv::Prenos for Pomaly {
+            fn posli(
+                &mut self,
+                url: &orchidea_siet::http::Url,
+                polia: &[(&str, &str)],
+            ) -> Result<lyra_iptv::Odpoved, Chyba> {
+                if url.cesta.contains("action=get_vod_streams") && !url.cesta.contains("category_id") {
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+                self.0.posli(url, polia)
+            }
+        }
+        let p = priecinok("h248-vsetky");
+        let cesty = Arc::new(Mutex::new(Vec::new()));
+        let c = cesty.clone();
+        let vytvor: VytvorKlientaIptv =
+            Box::new(move || lyra_iptv::Klient::novy(Box::new(Pomaly(PrenosXtream(c.clone())))));
+        let (stx, srx) = std::sync::mpsc::channel();
+        let tx = spusti_vlakno(
+            Box::new(UlozenieIptv(p.clone())),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || loop {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna IPTV") {
+                SpravaIptv::Zaznam(z) => assert!(!z.contains("password") && !z.contains("tajne"), "{z}"),
+                s => break s,
+            }
+        };
+        tx.send(PrikazIptv::Pridaj(ZadanyZdroj::Xtream {
+            server: "http://tv.test".into(),
+            meno: "ja".into(),
+            heslo: "tajne".into(),
+            nazov: "Doma".into(),
+        }))
+        .unwrap();
+        assert!(matches!(dalsia(), SpravaIptv::Stanice(_)));
+        tx.send(PrikazIptv::VodOblubeny(DruhVod::Filmy, 101, true)).unwrap();
+        let vsetky = ZiadostVod { druh: DruhVod::Filmy, kategoria: None };
+        let t0 = std::time::Instant::now();
+        tx.send(PrikazIptv::VodPolozky(vsetky.clone())).unwrap();
+        tx.send(PrikazIptv::VodPolozky(ziadost_oblubenych(DruhVod::Filmy))).unwrap();
+        tx.send(PrikazIptv::Prehraj(0)).unwrap();
+        assert!(matches!(dalsia(), SpravaIptv::Uloha(_)), "stanica prvá");
+        assert!(
+            t0.elapsed() < Duration::from_millis(1200),
+            "stanica nečakala na katalóg: {:?}",
+            t0.elapsed()
+        );
+        match dalsia() {
+            SpravaIptv::VodPolozky(z, Some(v)) => assert!(z == vsetky && v.len() == 2, "{z:?} {v:?}"),
+            x => panic!("{x:?}"),
+        }
+        match dalsia() {
+            SpravaIptv::VodPolozky(z, Some(v)) => {
+                assert!(z == ziadost_oblubenych(DruhVod::Filmy) && v.len() == 1 && v[0].id == 101)
+            }
+            x => panic!("{x:?}"),
+        }
+        // znova – z pamäte (bez siete a bez čakania)
+        tx.send(PrikazIptv::VodPolozky(vsetky.clone())).unwrap();
+        assert!(matches!(dalsia(), SpravaIptv::VodPolozky(z, Some(_)) if z == vsetky));
+        let katalog = cesty
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.contains("action=get_vod_streams") && !c.contains("category_id"))
+            .count();
+        assert_eq!(katalog, 1, "jedna žiadosť na katalóg");
+        tx.send(PrikazIptv::Odchod).unwrap();
         drop(tx);
         let _ = std::fs::remove_dir_all(&p.0);
     }

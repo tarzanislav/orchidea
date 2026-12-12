@@ -32,7 +32,9 @@ pub const SUBOR_ZIADOSTI: &str = "ziadost";
 pub const SUBOR_ODPOVEDE: &str = "odpoved";
 /// Slot v pamäti S3 na karte.
 pub const SLOT: &str = "krajiny";
-pub const NAJVIAC_BAJTOV_SLOTU: usize = 1 << 20;
+/// **H251:** 1 MiB → 3 MiB – riadok pamäte ~50 B, pri 40 000 tituloch (H248) ~2 MB; nad 1 MiB by zápis zlyhal vždy
+/// („priveľa údajov pre slot“) a nové krajiny by sa na kartu už neuložili.
+pub const NAJVIAC_BAJTOV_SLOTU: usize = 3 << 20;
 /// „Zatiaľ nezistené“ (server ešte hľadá) – znova najskôr o.
 pub const ZNOVA_NEZISTENE: Duration = Duration::from_secs(10 * 60);
 /// Bez odpovede na žiadosť (zberač nebeží, starý zberač) – vlákno sa prestane budiť po.
@@ -49,8 +51,9 @@ const BUDIT_HNED: Duration = Duration::from_millis(500);
 
 /// **H224:** najviac titulov v rade na opýtanie (žiadosti po [`kk::NAJVIAC_V_ZIADOSTI`]).
 pub const NAJVIAC_CHYBAJUCICH: usize = kk::NAJVIAC_V_ZIADOSTI * 20;
-/// **H224:** najviac označení položiek v pamäti (ako pamäť párovania H214).
-pub const NAJVIAC_OZNACENI: usize = 20_000;
+/// **H224:** najviac označení položiek v pamäti (ako pamäť párovania H214; **H248:** 40 000 – filmy a seriály po
+/// 20 000).
+pub const NAJVIAC_OZNACENI: usize = crate::s3_parovanie::NAJVIAC_V_PAMATI;
 
 /// Druh titulu S3 pre zberač: film a seriál (diely a sezóny nie).
 pub fn druh(d: &lyra_s3::DruhPolozky) -> Option<Druh> {

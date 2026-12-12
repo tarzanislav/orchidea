@@ -1259,6 +1259,39 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.nahodny.zobrazit", "Zobrazit návrhy", "Zobraziť návrhy", "Show suggestions"),
     ("s3.oblubene.pridane", "Přidáno do Oblíbených", "Pridané do Obľúbených", "Added to Favourites"),
     ("s3.oblubene.odobrate", "Odebráno z Oblíbených", "Odobraté z Obľúbených", "Removed from Favourites"),
+    // H248 (vlastník 12. 12. 11:43): Obľúbené – Vymazať všetko (potvrdenie, priebeh, výsledok)
+    ("s3.oblubene.vymazat_vsetko", "Smazat vše", "Vymazať všetko", "Clear all"),
+    (
+        "s3.oblubene.vymazat_otazka",
+        "Smazat všechny oblíbené? ({n})",
+        "Vymazať všetky obľúbené? ({n})",
+        "Clear all favourites? ({n})",
+    ),
+    ("s3.oblubene.vymazat_navod", "Nelze vrátit zpět.", "Nedá sa to vrátiť.", "This cannot be undone."),
+    ("s3.oblubene.nie", "Ne", "Nie", "No"),
+    ("s3.oblubene.ano", "Ano", "Áno", "Yes"),
+    ("s3.oblubene.mazem", "Mažu {i} z {n}…", "Mažem {i} z {n}…", "Removing {i} of {n}…"),
+    ("s3.oblubene.zastavujem", "Zastavuji… ({i} z {n})", "Zastavujem… ({i} z {n})", "Stopping… ({i} of {n})"),
+    (
+        "s3.oblubene.mazem_spat",
+        "Zpět – zastavit (smazané zůstanou smazané)",
+        "Späť – zastaviť (vymazané ostanú vymazané)",
+        "Back – stop (removed titles stay removed)",
+    ),
+    (
+        "s3.oblubene.vymazane",
+        "Smazáno z Oblíbených: {n}",
+        "Vymazané z Obľúbených: {n}",
+        "Removed from Favourites: {n}",
+    ),
+    ("s3.oblubene.nepodarilo", "{n} se nepodařilo", "{n} sa nepodarilo", "{n} failed"),
+    ("s3.oblubene.zastavene", "Zastaveno", "Zastavené", "Stopped"),
+    (
+        "s3.oblubene.vymazat_nenacitane",
+        "Oblíbené se nepodařilo načíst ze serveru",
+        "Obľúbené sa nepodarilo načítať zo servera",
+        "Could not load favourites from the server",
+    ),
     // H194: označenie ukázané hneď server odmietol – stav späť
     (
         "s3.oznacenie.chyba",

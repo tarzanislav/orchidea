@@ -1054,7 +1054,17 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
     nahodne.udalost(UdalostKniznice::StavNahodneho(orchidea_tv::s3::StavNahodneho::Nic));
     let mut hladam = KniznicaS3::nahodneho(st, Default::default());
     k(&mut hladam, Kluc::Ok);
+    // H248: Obľúbené – „Vymazať všetko“ zamerané a okno s otázkou (zameranie na Nie)
+    let mut oblubene = KniznicaS3::zoznamu(st, "s3-zoznam:obľúbené", "Obľúbené");
+    oblubene.nastav_zoznam_oblubenych();
+    odpovedz(&mut oblubene, 30, None);
+    k(&mut oblubene, Kluc::Hore);
+    let mut okno = oblubene.clone();
+    okno.udalost(UdalostKniznice::VsetkychVZozname(1234));
+    k(&mut okno, Kluc::Ok);
     vec![
+        ("Obľúbené – Vymazať všetko", oblubene),
+        ("Obľúbené – okno Vymazať všetko", okno),
         ("mriežka", mriezka),
         ("hlavička", hlavicka),
         ("panel Filtre", zoradenie),
@@ -1748,4 +1758,125 @@ fn h209_usb_enter_a_poznamka_krajiny() {
     }
     kn.udalost(UdalostKniznice::Krajiny(vec!["CZ".into()]));
     assert_eq!(kn.poznamka_zoznamu(), None, "zdroj krajiny dodal");
+}
+
+/// **H248 (vlastník 12. 12. 11:43):** Obľúbené – „Vymazať všetko“ v hornom riadku: ▲ z prvého radu naň, OK = okno
+/// s otázkou (počet všetkých na serveri, zameranie na **Nie**), Nie / Späť zavrie, Áno = akcia pre hostiteľa;
+/// priebeh mení len okno, Späť počas mazania zastaví (raz), koniec ukáže výsledok a tituly načíta znova. Iné zoznamy
+/// a prázdne Obľúbené tlačidlo nemajú.
+#[test]
+fn h248_oblubene_vymazat_vsetko() {
+    use orchidea_tv::s3::{OknoMazania, PriebehMazania};
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let id = "s3-zoznam:obľúbené";
+    let mut s = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, id, "Obľúbené");
+    s.nastav_zoznam_oblubenych();
+    s.udalost(UdalostKniznice::VsetkychVZozname(15));
+    odpovedz(&mut s, 12, None);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0), "tituly – zameranie na prvom");
+    assert!(matches!(k(&mut s, Kluc::Hore), AkciaS3::Prekresli(_)), "▲ z prvého radu na Vymazať všetko");
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
+    assert!(matches!(k(&mut s, Kluc::Ok), AkciaS3::Prekresli(_)));
+    assert_eq!(s.okno_mazania(), Some(OknoMazania::Otazka { pocet: 15, ano: false }), "Nie predvolené");
+    let _ = s.kresli(&v, 1.0);
+    // Nie (OK) zavrie, nič sa nemaže
+    assert!(matches!(k(&mut s, Kluc::Ok), AkciaS3::Prekresli(_)));
+    assert_eq!(s.okno_mazania(), None);
+    // Späť zavrie
+    k(&mut s, Kluc::Ok);
+    assert!(matches!(k(&mut s, Kluc::Spat), AkciaS3::Prekresli(_)));
+    assert_eq!(s.okno_mazania(), None);
+    assert_eq!(s.pocet(), 12, "Nie a Späť nič nezmenili");
+    // ◀ ▶ Nie / Áno; ◀ na Nie nič (hostiteľ neotvorí menu – okno má klávesy)
+    k(&mut s, Kluc::Ok);
+    assert_eq!(k(&mut s, Kluc::Vlavo), AkciaS3::Nic);
+    assert!(matches!(k(&mut s, Kluc::Vpravo), AkciaS3::Prekresli(_)));
+    assert_eq!(s.okno_mazania(), Some(OknoMazania::Otazka { pocet: 15, ano: true }));
+    assert_eq!(k(&mut s, Kluc::Dole), AkciaS3::Nic);
+    assert_eq!(s.udalost(UdalostKniznice::Mys(Mys::Stlacenie { x: 300.0, y: 500.0 })), AkciaS3::Nic);
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::VymazOblubene(id.into()));
+    assert_eq!(
+        s.okno_mazania(),
+        Some(OknoMazania::Priebeh { hotovo: 0, spolu: 15, chyby: 0, zastavujem: false })
+    );
+    // počas mazania ostatné klávesy nič
+    for kl in [Kluc::Ok, Kluc::Dole, Kluc::Hore, Kluc::Vlavo, Kluc::Vpravo, Kluc::Ponuka] {
+        assert_eq!(k(&mut s, kl), AkciaS3::Nic, "{kl:?}");
+    }
+    // priebeh prekreslí len okno (body mimo neho sa nezmenia)
+    for jazyk in Jazyk::VSETKY {
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk };
+        let mut t = s.clone();
+        let pred = t.kresli(&v, 1.0).p;
+        let p = PriebehMazania { hotovo: 7, spolu: 15, chyby: 2, ..Default::default() };
+        let AkciaS3::Prekresli(o) = t.udalost(UdalostKniznice::Mazanie(p)) else {
+            panic!("prekresliť okno")
+        };
+        assert_eq!(o, t.rozsah_okna());
+        let po = t.kresli(&v, 1.0).p;
+        let zmenenych = pred.body.iter().zip(&po.body).filter(|(a, b)| a != b).count();
+        assert!(zmenenych > 0, "{jazyk:?}: priebeh je vidno");
+        for (i, (a, b)) in pred.body.iter().zip(&po.body).enumerate() {
+            if a != b {
+                let (x, y) = ((i % 1920) as f32 + 0.5, (i / 1920) as f32 + 0.5);
+                assert!(x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h, "{jazyk:?}: bod {x},{y}");
+            }
+        }
+    }
+    s.udalost(UdalostKniznice::Mazanie(PriebehMazania {
+        hotovo: 5,
+        spolu: 15,
+        chyby: 1,
+        ..Default::default()
+    }));
+    // Späť zastaví raz (vymazané ostanú vymazané – rozhodne hostiteľ)
+    assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::ZastavMazanie);
+    assert_eq!(
+        s.okno_mazania(),
+        Some(OknoMazania::Priebeh { hotovo: 5, spolu: 15, chyby: 1, zastavujem: true })
+    );
+    assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::Nic, "druhé Späť nič");
+    // koniec: okno preč, výsledok v hlavičke, tituly znova zo servera
+    let koniec = PriebehMazania {
+        hotovo: 6,
+        spolu: 15,
+        chyby: 1,
+        koniec: true,
+        zastavene: true,
+        ..Default::default()
+    };
+    assert!(matches!(s.udalost(UdalostKniznice::Mazanie(koniec)), AkciaS3::Prekresli(_)));
+    assert_eq!(s.okno_mazania(), None);
+    assert_eq!(s.vysledok_mazania(), Some(koniec));
+    assert_eq!(s.pocet(), 0, "tituly sa načítajú znova");
+    assert!(s.potrebna_strana().is_some(), "žiadosť o tituly");
+    assert_eq!(
+        KniznicaS3::text_vysledku_mazania(Jazyk::Sk, &koniec),
+        "Zastavené · Vymazané z Obľúbených: 5 · 1 sa nepodarilo"
+    );
+    let _ = s.kresli(&v, 1.0);
+    // neskoršia správa o priebehu (bez okna) nič
+    assert_eq!(
+        s.udalost(UdalostKniznice::Mazanie(PriebehMazania { hotovo: 6, spolu: 15, ..Default::default() })),
+        AkciaS3::Nic
+    );
+    // ďalší kláves výsledok zruší
+    k(&mut s, Kluc::Dole);
+    assert_eq!(s.vysledok_mazania(), None);
+    // zoznam sa nedal načítať
+    let nenacitane = PriebehMazania { koniec: true, nenacitane: true, ..Default::default() };
+    assert_eq!(
+        KniznicaS3::text_vysledku_mazania(Jazyk::En, &nenacitane),
+        "Could not load favourites from the server"
+    );
+    // prázdne Obľúbené a iný zoznam – tlačidlo nie je
+    let mut prazdne = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, id, "Obľúbené");
+    prazdne.nastav_zoznam_oblubenych();
+    odpovedz(&mut prazdne, 0, None);
+    assert_eq!(k(&mut prazdne, Kluc::Ok), AkciaS3::Nic);
+    assert_eq!(prazdne.okno_mazania(), None);
+    let mut iny = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, "z7", "Zoznam");
+    odpovedz(&mut iny, 12, None);
+    assert_eq!(k(&mut iny, Kluc::Hore), AkciaS3::Nic, "iný zoznam – ▲ z prvého radu nič");
+    assert_eq!(iny.zameranie(), ZonaKniznice::Mriezka(0));
 }
