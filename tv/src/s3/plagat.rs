@@ -65,6 +65,34 @@ fn na_body(o: &Obraz) -> Option<Plagat> {
     Some(Plagat { body, w: o.sirka, h: o.vyska })
 }
 
+/// **H253 (vlastník 12. 12.: diely seriálu stále bez obrázka):** obrázok je prázdny – jednofarebný (sivý či čierny
+/// zástupný obrázok servera namiesto záberu dielu) alebo celý priehľadný. Vzorky na mriežke najviac 64 × 64 bodov
+/// (chladne – nie celý obrázok); rozdiel najsvetlejšej a najtmavšej vzorky v každej zložke ≤ 10 z 255 = prázdny.
+pub fn je_prazdny(p: &Plagat) -> bool {
+    if p.w == 0 || p.h == 0 || p.body.len() < p.w * p.h {
+        return true;
+    }
+    let (kx, ky) = ((p.w / 64).max(1), (p.h / 64).max(1));
+    let (mut min, mut max) = ([255u32; 3], [0u32; 3]);
+    let mut nepriehladnych = 0usize;
+    for y in (0..p.h).step_by(ky) {
+        for x in (0..p.w).step_by(kx) {
+            let b = p.body[y * p.w + x];
+            // horný bajt = priehľadnosť (0 = nepriehľadný bod – `ma_priehladnost`)
+            if b >> 24 == 0xFF {
+                continue;
+            }
+            nepriehladnych += 1;
+            for (i, s) in [16u32, 8, 0].into_iter().enumerate() {
+                let c = (b >> s) & 0xFF;
+                min[i] = min[i].min(c);
+                max[i] = max[i].max(c);
+            }
+        }
+    }
+    nepriehladnych == 0 || (0..3).all(|i| max[i] - min[i] <= 10)
+}
+
 /// H45 (A): obrázok má priehľadné body. Logá staníc zo služby plagátov KLÍČA nesú priehľadnosť v **hornom bajte**
 /// bodu (`(255 − α) << 24`, farba zložená na čiernu v lineárnom svetle); plagát bez alfy má horný bajt 0.
 pub fn ma_priehladnost(p: &Plagat) -> bool {

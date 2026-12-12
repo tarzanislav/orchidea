@@ -57,7 +57,7 @@ pub use osd::{
     text_rozlisenia,
 };
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
-pub use plagat::{Plagat, ma_priehladnost, na_podklad, na_rozmer, plagat_z_bajtov, rozmaz};
+pub use plagat::{Plagat, je_prazdny, ma_priehladnost, na_podklad, na_rozmer, plagat_z_bajtov, rozmaz};
 pub use prepojenie::{ObrazovkaPrepojenia, StavObrazovkyPrepojenia, UdalostPrepojenia};
 pub use titulky::{TitulkyS3, UdalostTitulkov};
 pub use titulky_pgs::TitulkyPgs;
@@ -67,6 +67,16 @@ pub use zoznamy::{
 };
 
 use crate::navigacia::Obdlznik;
+
+/// **H253 (vlastník 12. 12. skúška 16:22–17:40):** označenie dielu všade rovnako ako na obaloch a v zoznamoch dielov –
+/// „S01E01“ (sezóna a diel vždy aspoň dve číslice, E = epizóda, bez medzery a bodky); dvojdiel „S01E05–E06“.
+/// Nahrádza „S1 · D1“ (texty `s3.polozka.diel`) – rovnaké v každom jazyku.
+pub fn kod_dielu(sezona: u32, diel: u32, diel_do: Option<u32>) -> String {
+    match diel_do {
+        Some(e) if e > diel => format!("S{sezona:02}E{diel:02}\u{2013}E{e:02}"),
+        _ => format!("S{sezona:02}E{diel:02}"),
+    }
+}
 
 /// Čo má hostiteľ urobiť po udalosti na obrazovke S3.
 #[derive(Debug, Clone, PartialEq)]

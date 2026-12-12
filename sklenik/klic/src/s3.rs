@@ -96,7 +96,7 @@
 //!   (`SpravaS3::Film`, `pokracovat_ms` = poloha) – proces TV starý prehrávač zastaví a spustí nový (ako ďalší diel).
 //!   Názov pre OSD si film pamätá. Klávesy idú prehrávaču surové (`CEC`/`KLAVES`, tv_obrazovka).
 //! - **R442 názov pre OSD** (prosba D #27 7409207781): po `UlohaS3::z_planu` vlákno doplní `popis.nazov`
-//!   a `popis.podnazov` z detailu položky (`GET /items/{id}`) – film: názov a rok; diel: seriál a „S1 E3 · Názov
+//!   a `popis.podnazov` z detailu položky (`GET /items/{id}`) – film: názov a rok; diel: seriál a „S01E03 · Názov
 //!   dielu“. Bez detailu (chyba siete) sa film pustí aj tak, len bez názvu.
 //! - **R441 nastavenia S3** (C `NastaveniaS3`, c0aaf13): v knižnici tlačidlo **Ponuka** otvorí nastavenia; vlákno
 //!   načíta služby (`GET /me/integrations`) a predvoľby stôp (`GET /me/track-preferences` – do záznamu len **mená
@@ -2477,10 +2477,13 @@ const KLUCE_JAZYKA_ZVUKU: &[&str] = &["audio_language", "preferred_audio_languag
 const KLUCE_JAZYKA_TITULKOV: &[&str] =
     &["subtitle_language", "preferred_subtitle_language", "subtitle_lang", "subtitles", "subtitle"];
 
+/// **H253:** najstarší detail z pamäte detailov, ktorý plán prehrávania použije bez novej žiadosti.
+const DETAIL_PRE_PLAN: Duration = Duration::from_secs(300);
+
 /// R442: najviac znakov názvu a podnázvu v úlohe prehrávača.
 const NAJVIAC_ZNAKOV_NAZVU: usize = 120;
 
-/// R442: názov a podnázov pre OSD – film: názov a rok; diel: seriál a „S1 E3 · Názov dielu“ (aj „E3–4“).
+/// R442: názov a podnázov pre OSD – film: názov a rok; diel: seriál a „S01E03 · Názov dielu“ (aj „E03–E04“; H253).
 fn nazov_pre_osd(s: &lyra_s3::SuhrnPolozky) -> (Option<String>, Option<String>) {
     let skrat = |t: &str| -> Option<String> {
         let t = t.trim();
@@ -2490,19 +2493,16 @@ fn nazov_pre_osd(s: &lyra_s3::SuhrnPolozky) -> (Option<String>, Option<String>) 
     if s.serial_nazov.is_none() && s.cislo_dielu.is_none() {
         return (nazov, s.rok.map(|r| r.to_string()));
     }
-    let mut oznacenie = String::new();
-    if let Some(sez) = s.cislo_sezony {
-        oznacenie.push_str(&format!("S{sez}"));
-    }
-    if let Some(d) = s.cislo_dielu {
-        if !oznacenie.is_empty() {
-            oznacenie.push(' ');
-        }
-        oznacenie.push_str(&format!("E{d}"));
-        if let Some(do_) = s.cislo_dielu_do.filter(|&x| x > d) {
-            oznacenie.push_str(&format!("–{do_}"));
-        }
-    }
+    // H253: „S01E03“ ako všade inde (`orchidea_tv::s3::kod_dielu`); bez sezóny len „E03“
+    let oznacenie = match (s.cislo_sezony, s.cislo_dielu) {
+        (Some(sez), Some(d)) => orchidea_tv::s3::kod_dielu(sez, d, s.cislo_dielu_do),
+        (Some(sez), None) => format!("S{sez:02}"),
+        (None, Some(d)) => match s.cislo_dielu_do.filter(|&x| x > d) {
+            Some(e) => format!("E{d:02}\u{2013}E{e:02}"),
+            None => format!("E{d:02}"),
+        },
+        (None, None) => String::new(),
+    };
     let podnazov = match (oznacenie.is_empty(), &nazov) {
         (true, n) => n.clone(),
         (false, Some(n)) => skrat(&format!("{oznacenie} · {n}")),
@@ -9000,7 +9000,22 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // kontrola H178 D2: najprv verzie, ktoré krabička prehrá (10-bitová FHD za HD 8 b), pri `unsupported` ďalšia
         // H194 (rozhodnutie vlastníka 10. 12. 17:35): najprv verzia s dabingom CZ, potom SK – v poradí jazykov
         // zvuku krabičky (bez nastavenia cs → sk); ručne zvolená verzia (`volby.subor`) platí
-        let detail = self.klient().and_then(|k| k.polozka(&polozka).ok());
+        // **H253 (vlastník 12. 12.: film S3 3–4 s čierna – denník: „žiadam plán“ → plán 1–2 s):** detail, ktorý
+        // relácia práve ukazuje (pamäť detailov procesu, mladší ako [`DETAIL_PRE_PLAN`], s verziami – nie len zo
+        // súhrnu karty), sa pred plánom nežiada zo servera znova – o jednu žiadosť menej pred prvou snímkou
+        let z_pamate = if cfg!(test) {
+            None
+        } else {
+            crate::s3_detail::zamkni(&crate::s3_detail::spolocna())
+                .detaily
+                .najdi(&polozka)
+                .filter(|(vek, d)| *vek < DETAIL_PRE_PLAN && !d.verzie.is_empty())
+                .map(|x| x.1)
+        };
+        if z_pamate.is_some() {
+            (self.posli)(SpravaS3::Zaznam("S3: prehrať – detail z pamäte (bez žiadosti)".into()));
+        }
+        let detail = z_pamate.or_else(|| self.klient().and_then(|k| k.polozka(&polozka).ok()));
         let mut volby = volby;
         let mut dalsie_verzie: Vec<usize> = Vec::new();
         let dabing = jazyky_dabingu((self.poradie)().as_ref());
@@ -11503,6 +11518,15 @@ impl RelaciaS3 {
                     self.menu.nastav_aktivnu(p);
                     v.krok = KrokS3::Kresli;
                 }
+                // **H253 (vlastník 12. 12. skúška 16:22–17:40):** Nastavenia (a Odhlásiť) – zameranie ostáva v ľavom
+                // menu na Nastaveniach: kým vlákno načíta údaje, kurzor neskočí do obsahu (Moje filtre knižnice)
+                // a po odchode z Nastavení (Späť) je zameraná znova položka Nastavenia v menu
+                Some(PrikazMenu::Otvor(
+                    p @ (orchidea_tv::s3::PolozkaNavigacie::Nastavenia
+                    | orchidea_tv::s3::PolozkaNavigacie::Odhlasit),
+                )) => {
+                    self.otvor_z_panela(p, &mut v);
+                }
                 Some(PrikazMenu::Otvor(p)) => {
                     self.menu.zameraj(false);
                     self.obsah_aktivny(true);
@@ -12761,6 +12785,16 @@ impl RelaciaS3 {
                         }
                     }
                     a => self.akcia(a, &mut v),
+                }
+                // H253: prázdny (sivý) obrázok dielu – obrazovka chce obrázok seriálu namiesto neho
+                let znova = match &mut self.obrazovka {
+                    ObrazovkaS3::Domov(dm) => dm.znova_ziadosti(),
+                    ObrazovkaS3::Detail(detail) => detail.znova_ziadosti(),
+                    _ => false,
+                };
+                if znova {
+                    v.zaznam.push("S3: obrázok dielu prázdny – obrázok seriálu namiesto neho (H253)".into());
+                    self.ziadosti(&mut v, false);
                 }
                 // H71: obrázok bez kreslenia (karta mimo obrazovky, položka mimo radov) – obraz platí ďalej
                 // ([`RelaciaS3::sprava`])
@@ -16049,7 +16083,7 @@ mod skusky {
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("ďalší diel – žiadam plán")));
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("plán direct")));
         assert!(matches!(dalsia(), SpravaS3::Film(u) if !u.hls
-            && u.popis.nazov.as_deref() == Some("Seriál") && u.popis.podnazov.as_deref() == Some("S1 E2 · Druhý")));
+            && u.popis.nazov.as_deref() == Some("Seriál") && u.popis.podnazov.as_deref() == Some("S01E02 · Druhý")));
         tx.send(PrikazS3::KoniecFilmu).unwrap();
         poradie(&tx);
         // nepodporovaný súbor → dôvod servera do záznamu, chyba
@@ -17048,12 +17082,12 @@ mod skusky {
             cislo_dielu: Some(3),
             ..suhrn("Pilot")
         };
-        assert_eq!(nazov_pre_osd(&s), (Some("Seriál".into()), Some("S1 E3 · Pilot".into())));
+        assert_eq!(nazov_pre_osd(&s), (Some("Seriál".into()), Some("S01E03 · Pilot".into())));
         s.cislo_dielu_do = Some(4);
-        assert_eq!(nazov_pre_osd(&s).1.as_deref(), Some("S1 E3–4 · Pilot"));
+        assert_eq!(nazov_pre_osd(&s).1.as_deref(), Some("S01E03–E04 · Pilot"));
         s.serial_nazov = None;
         s.nazov = " ".into();
-        assert_eq!(nazov_pre_osd(&s), (Some("S1 E3–4".into()), None));
+        assert_eq!(nazov_pre_osd(&s), (Some("S01E03–E04".into()), None));
         s.nazov = "x".repeat(300);
         assert_eq!(nazov_pre_osd(&s).0.unwrap().chars().count(), NAJVIAC_ZNAKOV_NAZVU);
     }
@@ -17110,6 +17144,34 @@ mod skusky {
         let (mut r, _) = RelaciaS3::nova(st, 1.0);
         let v = r.sprava(SpravaS3::Stav { server: true, sparovane: true });
         assert_eq!(v.prikazy, vec![PrikazS3::Profil, PrikazS3::Domov]);
+    }
+
+    /// **H253 (vlastník 12. 12.):** Nastavenia z ľavého menu – kým prídu údaje, zameranie ostáva v menu na
+    /// Nastaveniach (nie skok do obsahu – Moje filtre); po Späť z Nastavení knižnica so zameraným menu na Nastaveniach.
+    #[test]
+    fn h253_nastavenia_z_menu_bez_skoku() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{PolozkaNavigacie as P, Zalozka};
+        let st = stupnica();
+        let (mut r, _) = RelaciaS3::nova(st, 1.0);
+        r.otvor(
+            ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(st, Zalozka::Filmy))),
+            &mut VysledokS3::nic(),
+        );
+        r.kluc(Kluc::Ponuka);
+        while r.menu.zamerana() != Some(P::Nastavenia) {
+            r.kluc(Kluc::Dole);
+        }
+        assert_eq!(r.kluc(Kluc::Ok).prikazy, vec![PrikazS3::Nastavenia]);
+        assert!(r.menu.v_menu() && r.menu.zamerana() == Some(P::Nastavenia), "čaká na údaje – menu");
+        r.sprava(SpravaS3::Nastavenia(Box::default()));
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Nastavenia(_)));
+        r.kluc(Kluc::Spat);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Kniznica(_)));
+        assert!(
+            r.menu.v_menu() && r.menu.zamerana() == Some(P::Nastavenia),
+            "po Späť – menu na Nastaveniach"
+        );
     }
 
     #[test]

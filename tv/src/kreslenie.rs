@@ -584,19 +584,34 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
         }
         // Dnes (prekreslí sa raz za minútu). H238 (vlastník 12. 12. 11:14): hodiny na ~1/3, dátum v tom istom riadku,
         // meniny pod nimi; orchidea vpravo vo výške hodín – panel je nízky (`miery::vyska_dnes`)
+        // H253 (vlastník 12. 12. skúška 16:22–17:40: „texty v ňom trochu väčšie“): hodiny × `HODINY_DNES` (0,48 →
+        // 0,56), dátum a meniny rezom textu namiesto popisu (`miery::rez_dnes`)
         Kus::Dnes => {
             let hodiny = rez_hodin(st, orchidea_vzhlad::miery::HODINY_DNES);
+            let rd = orchidea_vzhlad::miery::rez_dnes(st);
             let zb = dn.y + 16.0 + HORE * hodiny.velkost;
-            let zm = dn.y + dn.h - 14.0 + DOLE * st.popis.velkost;
+            let zm = dn.y + dn.h - 14.0 + DOLE * rd.velkost;
             let s = (hodiny.velkost * 1.4).round();
             let xo = dn.x + dn.w - 32.0 - s;
             znak::kresli(k, Znak::Orchidea, t, xo, zb - hodiny.velkost / 2.0 - s / 2.0, s);
             let x1 = k.cisla(&cas(u.cas), dn.x + 32.0, zb, hodiny, t.text) + 20.0;
             let datum = texty::datum(j, u.datum);
-            let datum = crate::s3::detail::skrat(k, &datum, xo - 16.0 - x1, st.popis);
-            k.text(&datum, x1, zb, st.popis, t.text);
-            let riadok = riadok_pozdravu_a_menin(k, j, t, u.datum, &u.meniny, dn.w - 32.0 - 20.0, st.popis);
-            kresli_pozdrav_a_meniny(k, &riadok, dn.x + 32.0, zm, st.popis, farba_pozdravu(t), t.text_druhy);
+            // dlhý dátum (napr. „pondelok 30. novembra“), ktorý sa rezom textu nezmestí – rezom popisu ako do H253
+            let wd = xo - 16.0 - x1;
+            let rdat = if k.sirka(&datum, rd) <= wd { rd } else { st.popis };
+            let datum = crate::s3::detail::skrat(k, &datum, wd, rdat);
+            k.text(&datum, x1, zb, rdat, t.text);
+            // pozdrav sviatku, ktorý sa rezom textu do panela nezmestí (en „Merry Christmas“ s meninami) – riadok
+            // rezom popisu ako do H253 (pozdrav má prednosť pred väčším písmom)
+            let sirka = dn.w - 32.0 - 20.0;
+            let mut rm = rd;
+            let mut riadok = riadok_pozdravu_a_menin(k, j, t, u.datum, &u.meniny, sirka, rm);
+            if riadok.0.is_none() && crate::vianoce::pozdrav_v_teme(t, u.datum).is_some() {
+                rm = st.popis;
+                riadok = riadok_pozdravu_a_menin(k, j, t, u.datum, &u.meniny, sirka, rm);
+            }
+            let zm = zm - DOLE * rd.velkost + DOLE * rm.velkost;
+            kresli_pozdrav_a_meniny(k, &riadok, dn.x + 32.0, zm, rm, farba_pozdravu(t), t.text_druhy);
         }
         // Zdroje – nepripojené tlmene (nedajú sa zamerať)
         Kus::Zdroj { i, z } => {

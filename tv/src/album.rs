@@ -57,8 +57,10 @@ pub type Obdlznik = (f32, f32, f32, f32);
 
 /// **H238:** násobok rezu hodín šetriča Filmy – polovica hodín albumu (1,4).
 pub const HODINY_FILMOV: f32 = 0.7;
-/// **H238:** dátum pod hodinami šetriča Filmy – „ešte trošku menší ako hodiny“ (× veľkosť hodín).
-pub const DATUM_FILMOV: f32 = 0.8;
+/// **H238:** dátum pod hodinami šetriča Filmy (× veľkosť hodín). **H253** (vlastník 12. 12. skúška 16:22–17:40:
+/// „dátum na polovicu, hodiny ostávajú“): 0,8 → 0,4 – najmenej však popis stupnice (najmenší povolený rez TV;
+/// pri bežnom písme 1080p tak dátum 32 → 24 bodov, pri väčšom písme a 4K naozaj polovica).
+pub const DATUM_FILMOV: f32 = 0.4;
 
 /// **H238:** názov filmu či seriálu na šetriči Filmy – názov zo servera (`title`), pôvodný názov
 /// (`original_title`) a rok. [F, kód] Klient S3 jazyk v požiadavke neposiela (ani `Accept-Language`, ani parameter);

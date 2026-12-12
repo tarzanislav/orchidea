@@ -951,7 +951,7 @@ fn main() {
             let mut o = OsdS3::nove(
                 st,
                 "Hory nad mestom".into(),
-                Some("S2 · D3 · Prvý sneh".into()),
+                Some("S02E03 · Prvý sneh".into()),
                 &ukazka::plan_s3(),
             );
             o.nastav_obraz(Some((1920, 1080)));
@@ -977,7 +977,7 @@ fn main() {
         // kapitoly: značky na osi a zoznam (zameraná aktuálna kapitola)
         let mut u = orchidea_tv::s3::UdajeOsd::z_planu(
             "Hory nad mestom".into(),
-            Some("S2 · D3 · Prvý sneh".into()),
+            Some("S02E03 · Prvý sneh".into()),
             &ukazka::plan_s3(),
         );
         let kap =
@@ -1012,7 +1012,7 @@ fn main() {
         t.kresli_do(&mut k, &v);
         uloz(&k.p, &var, &format!("s3_titulky{pripona}.png"));
         let mut o =
-            OsdS3::nove(st, "Hory nad mestom".into(), Some("S2 · D3 · Prvý sneh".into()), &ukazka::plan_s3());
+            OsdS3::nove(st, "Hory nad mestom".into(), Some("S02E03 · Prvý sneh".into()), &ukazka::plan_s3());
         o.udalost(UdalostOsd::Stav { poloha_ms: 1_234_000, dlzka_ms: 2_820_000, pauza: true });
         o.udalost(UdalostOsd::Kluc(Kluc::Dole));
         t.udalost(UdalostTitulkov::Osd(o.horny_okraj()));

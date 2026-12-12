@@ -381,7 +381,7 @@ fn h191_meranie_kreslenia_albumu() {
 }
 
 /// **H238 (vlastník 11. 12.):** šetrič Filmy – hodiny vpravo hore (polovičné oproti albumu), pod nimi dnešný dátum
-/// (o trochu menší ako hodiny), názov vľavo dole podľa jazyka (cs a sk názov servera, en pôvodný). Pri každom písme,
+/// (H253: polovičný oproti hodinám, najmenej popis), názov vľavo dole podľa jazyka (cs a sk názov servera, en pôvodný). Pri každom písme,
 /// jazyku a posune proti vypáleniu: v bezpečnej ploche, čitateľné (≥ 4,5 : 1), bez prekrytia. Dátum sa prekreslí len
 /// s hodinami (pri filme a zapnutých hodinách), album ostáva ako doteraz (hodiny vľavo dole).
 #[test]
@@ -432,9 +432,11 @@ fn h238_setric_filmy_hodiny_vpravo_hore_nazov_vlavo_dole() {
                 if h.x + h.w < 1920.0 * 0.6 || h.y > 1080.0 * 0.3 {
                     chyby.push(format!("{meno}: hodiny nie vpravo hore ({:.0}, {:.0})", h.x, h.y));
                 }
-                if d.y < h.y + h.h || d.velkost >= h.velkost || d.velkost < h.velkost * 0.7 {
+                // H253 (vlastník 12. 12.: „dátum na polovicu“): polovica hodín – pri bežnom písme ho drží najmenší
+                // povolený rez (popis), preto najviac 0,72 a najmenej 0,35 veľkosti hodín
+                if d.y < h.y + h.h || d.velkost > h.velkost * 0.72 || d.velkost < h.velkost * 0.35 {
                     chyby.push(format!(
-                        "{meno}: dátum pod hodinami, trochu menší ({} / {})",
+                        "{meno}: dátum pod hodinami, polovičný ({} / {})",
                         d.velkost, h.velkost
                     ));
                 }

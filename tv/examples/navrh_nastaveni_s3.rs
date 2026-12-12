@@ -99,7 +99,7 @@ fn main() {
             st,
             UdajeOsd {
                 nazov: "Horská stanica".into(),
-                podnazov: Some("S2 · D3 · Prvý sneh".into()),
+                podnazov: Some("S02E03 · Prvý sneh".into()),
                 dlzka_ms: 2_820_000,
                 useky: vec![Usek { druh: DruhUseku::Zaver, od_ms: 2_700_000, do_ms: None }],
                 dalsi_diel: true,
@@ -115,7 +115,7 @@ fn main() {
                 st,
                 UdajeOsd {
                     nazov: "Horská stanica".into(),
-                    podnazov: Some("S2 · D7 · Lavína".into()),
+                    podnazov: Some("S02E07 · Lavína".into()),
                     dlzka_ms: 2_820_000,
                     useky: vec![Usek { druh: DruhUseku::Zaver, od_ms: 2_700_000, do_ms: None }],
                     dalsi_diel: true,

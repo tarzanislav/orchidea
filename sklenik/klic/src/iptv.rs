@@ -1234,6 +1234,8 @@ enum KrokObnovy {
         vysledok: Result<KatalogVod, Chyba>,
         ms: u128,
         pokusov: u32,
+        /// **H253:** posledný pokus – čas siete (ms, celá odpoveď) a veľkosť odpovede (bajty); zvyšok `ms` = rozbor
+        siet: Option<(u128, usize)>,
     },
 }
 
@@ -1894,13 +1896,18 @@ impl VlaknoIptv {
         let spustene = std::thread::Builder::new().name("iptv-vod".into()).spawn(move || {
             let t0 = std::time::Instant::now();
             let mut pokusov = 0;
+            let mut siet = None;
             let vysledok = loop {
                 pokusov += 1;
                 let mut k = vytvor();
-                let r = match druh {
-                    DruhVod::Filmy => k.xtream_filmy(&p, None).map(KatalogVod::Filmy),
-                    DruhVod::Serialy => k.xtream_serialy(&p, None).map(KatalogVod::Serialy),
-                };
+                // H253 (vlastník 12. 12.: Filmy → Všetky 9–10 s): čas siete a veľkosť odpovede zvlášť od rozboru
+                let r = k.xtream_katalog_s_casom(&p, druh == DruhVod::Filmy).map(|(k, ms, bajtov)| {
+                    siet = Some((ms, bajtov));
+                    match k {
+                        lyra_iptv::Katalog::Filmy(v) => KatalogVod::Filmy(v),
+                        lyra_iptv::Katalog::Serialy(v) => KatalogVod::Serialy(v),
+                    }
+                });
                 match r {
                     // chyba siete – ešte raz (staré spojenie, ako doteraz)
                     Err(e)
@@ -1908,7 +1915,7 @@ impl VlaknoIptv {
                     r => break r,
                 }
             };
-            let krok = KrokObnovy::Vod { zdroj, druh, vysledok, ms: t0.elapsed().as_millis(), pokusov };
+            let krok = KrokObnovy::Vod { zdroj, druh, vysledok, ms: t0.elapsed().as_millis(), pokusov, siet };
             let _ = ja.send(PrikazIptv::Obnova(Obnova::nova(krok)));
         });
         if spustene.is_err() {
@@ -1927,7 +1934,7 @@ impl VlaknoIptv {
         zdroj: String,
         druh: orchidea_tv::iptv::DruhVod,
         vysledok: Result<KatalogVod, Chyba>,
-        (ms, pokusov): (u128, u32),
+        (ms, pokusov, siet): (u128, u32, Option<(u128, usize)>),
     ) {
         let cakajuce = match self.vod_na_pozadi.iter().position(|x| x.0 == druh) {
             Some(i) => self.vod_na_pozadi.remove(i).1,
@@ -1935,6 +1942,15 @@ impl VlaknoIptv {
         };
         let co = if druh == orchidea_tv::iptv::DruhVod::Filmy { "filmy" } else { "seriály" };
         let pokus = if pokusov > 1 { ", 2. pokus" } else { "" };
+        // H253: rozpis – sieť (celá odpoveď), rozbor JSON a veľkosť odpovede
+        let pokus = match siet {
+            Some((s, b)) => format!(
+                "{pokus}; sieť {s} ms, rozbor {} ms, odpoveď {:.1} MB",
+                ms.saturating_sub(s),
+                b as f64 / 1_048_576.0
+            ),
+            None => pokus.to_string(),
+        };
         if self.zdroj.as_ref().is_none_or(|d| d.id != zdroj) {
             self.zaznam(format!("IPTV: VOD položky – {co} Všetky: iný zdroj medzitým, zahodené"));
             for z in cakajuce {
@@ -2521,8 +2537,8 @@ impl VlaknoIptv {
     fn po_obnove(&mut self, k: KrokObnovy) {
         match k {
             KrokObnovy::Koniec => {}
-            KrokObnovy::Vod { zdroj, druh, vysledok, ms, pokusov } => {
-                self.po_vsetkych(zdroj, druh, vysledok, (ms, pokusov))
+            KrokObnovy::Vod { zdroj, druh, vysledok, ms, pokusov, siet } => {
+                self.po_vsetkych(zdroj, druh, vysledok, (ms, pokusov, siet))
             }
             KrokObnovy::Kategorie { generacia, skupiny } => {
                 // kategórie najprv – len keď obrazovka ešte nič nemá
@@ -2762,11 +2778,23 @@ impl VlaknoIptv {
         if text.is_some() {
             self.pamat_text = text;
         }
+        // **H253 (vlastník 12. 12.: VOD Filmy → Všetky 9–10 s):** obnova staníc toho istého zdroja (zo siete po
+        // pamäti karty, každé otvorenie Živej TV) už nezahodí VOD v pamäti – katalóg „Všetky“ (41 247 titulov,
+        // denník 12. 12. 17:10: 8540 ms) sa v behu stiahne raz a platí [`PLATNOST_VOD`] ako kategórie; iný zdroj
+        // alebo staršia pamäť = preč ako doteraz
+        let ten_isty = self.zdroj.as_ref().is_some_and(|d| d.id == zdroj.id)
+            && self
+                .vod
+                .kategorie
+                .as_ref()
+                .is_none_or(|(z, _, _, t)| *z == zdroj.id && t.elapsed() < PLATNOST_VOD);
         self.zdroj = Some(zdroj);
         self.zoznam = Some(z);
         self.z_pamate = z_pamate;
         self.len_kategorie = false;
-        self.vod = Vod::default();
+        if !ten_isty {
+            self.vod = Vod::default();
+        }
         (self.posli)(SpravaIptv::Stanice(Box::new(u)));
     }
 
@@ -2954,9 +2982,17 @@ pub struct RelaciaIptv {
     iny_zdroj: bool,
     /// H131: id aktívneho zdroja zo zoznamu zdrojov (odobratie aktívneho = iný zdroj)
     aktivny_zdroj: Option<String>,
+    /// **H253 (vlastník 12. 12.: voľba IPTV „Spustiť stanicu automaticky“):** prvý zoznam staníc tejto relácie
+    /// hneď spustí stanicu – poslednú pozeranú, inak prvú v poradí (najnižšie číslo); raz za otvorenie Živej TV
+    spustit_automaticky: bool,
 }
 
 impl RelaciaIptv {
+    /// **H253:** voľba „Spustiť stanicu automaticky“ pre túto reláciu (otvorenie Živej TV z Domova).
+    pub fn nastav_automaticky(&mut self, zapnute: bool) {
+        self.spustit_automaticky = zapnute;
+    }
+
     /// Nová relácia – vlákno načíta zdroje a stanice.
     pub fn nova(st: orchidea_vzhlad::miery::StupnicaTv, mierka: f32) -> (RelaciaIptv, Vec<PrikazIptv>) {
         let r = RelaciaIptv {
@@ -2994,6 +3030,7 @@ impl RelaciaIptv {
             cakajuci_meta: None,
             obrazy: Vec::new(),
             navrat: None,
+            spustit_automaticky: false,
         };
         (r, vec![PrikazIptv::Otvor])
     }
@@ -4022,6 +4059,8 @@ impl RelaciaIptv {
                 let iny_zdroj = std::mem::take(&mut self.iny_zdroj)
                     || self.zdroj_stanic.as_ref().is_some_and(|z| *z != u.zdroj);
                 self.zdroj_stanic = Some(u.zdroj.clone());
+                // H253: posledná pozeraná stanica (pre automatické spustenie)
+                let posledna = u.posledna.filter(|&i| i < u.stanice.len());
                 // H131 (nález H129 D2): kategórie VOD predošlého zdroja preč
                 if iny_zdroj {
                     self.zabudni_vod();
@@ -4092,6 +4131,22 @@ impl RelaciaIptv {
                 self.obrazovka = ObrazovkaIptv::Stanice(Box::new(z));
                 v.krok = KrokIptv::Kresli;
                 self.ziadosti(&mut v);
+                // H253: Spustiť stanicu automaticky – posledná pozeraná, pri prvom spustení po nastavení IPTV prvá
+                // v poradí (najnižšie číslo); zvuk podľa poradia jazykov ako pri OK na stanici (úloha vlákna).
+                // Raz za otvorenie Živej TV a nie pri pridávaní zdroja
+                if std::mem::take(&mut self.spustit_automaticky)
+                    && !pridanie
+                    && let Some(i) =
+                        posledna.or_else(|| (0..self.cisla.len()).min_by_key(|&i| (self.cisla[i], i)))
+                {
+                    v.zaznam.push(format!(
+                        "IPTV: spustiť stanicu automaticky – stanica {} ({})",
+                        self.cisla[i],
+                        if posledna.is_some() { "posledná pozeraná" } else { "prvá v poradí" }
+                    ));
+                    self.prehravana = Some(i);
+                    v.prikazy.push(PrikazIptv::Prehraj(i));
+                }
             }
             SpravaIptv::ChybaStanic { druh, zdroj } => {
                 v.zaznam.push(format!("IPTV: stanice sa nenačítali ({druh:?}) – obrazovka chyby"));
@@ -4805,6 +4860,30 @@ mod testy {
 
     /// **H202:** panel stanice po prepnutí – číslo a meno zo zoznamu, relácia, ktorá práve beží (aj keď je to už
     /// „ďalej“), logo zmenšené na `LOGO_PANELA` (pomer strán ostane); bez programu a loga len číslo a meno.
+    /// **H253:** Spustiť stanicu automaticky – prvý zoznam staníc spustí poslednú pozeranú, bez nej prvú v poradí;
+    /// raz za otvorenie (obnova zoznamu nespúšťa znova); vypnutá voľba = len zoznam.
+    #[test]
+    fn h253_spustit_stanicu_automaticky() {
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        r.nastav_automaticky(true);
+        let mut u = udaje(5);
+        u.stanice.reverse();
+        let v = r.sprava(SpravaIptv::Stanice(Box::new(u.clone())));
+        assert_eq!(v.prikazy.iter().filter(|p| matches!(p, PrikazIptv::Prehraj(_))).count(), 1);
+        assert!(v.prikazy.contains(&PrikazIptv::Prehraj(4)), "prvá v poradí = číslo 1: {:?}", v.prikazy);
+        assert_eq!(r.prehravana, Some(4));
+        let v = r.sprava(SpravaIptv::Stanice(Box::new(u.clone())));
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazIptv::Prehraj(_))), "raz za otvorenie");
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        r.nastav_automaticky(true);
+        u.posledna = Some(2);
+        let v = r.sprava(SpravaIptv::Stanice(Box::new(u.clone())));
+        assert!(v.prikazy.contains(&PrikazIptv::Prehraj(2)), "posledná pozeraná");
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        let v = r.sprava(SpravaIptv::Stanice(Box::new(u)));
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazIptv::Prehraj(_))), "vypnuté – zoznam");
+    }
+
     #[test]
     fn h202_panel_stanice_z_relacie() {
         use orchidea_tv::iptv::{RelaciaZoznamu, UdalostStanic};

@@ -37,7 +37,7 @@ pub mod xtream;
 pub mod zdroje;
 
 pub use chyba::Chyba;
-pub use klient::{BezSiete, Klient, Limity, Odpoved, Prekladac, Prenos, PrenosSiete};
+pub use klient::{BezSiete, Katalog, Klient, Limity, Odpoved, Prekladac, Prenos, PrenosSiete};
 pub use model::{KlucStanice, Skupina, StanicaIptv, TajnaAdresa, ZoznamIptv, bez_diakritiky};
 pub use xmltv::{
     CitacProgramu, FiltrProgramu, KanalProgramu, LimityProgramu, Program, Relacia, cas_xmltv, rozober_program,
