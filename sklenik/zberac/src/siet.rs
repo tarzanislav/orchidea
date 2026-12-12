@@ -410,6 +410,39 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     ),
                 }
             }
+            // H252: krabička v LAN berie hotové obrázky šetriča zo `_setrice\<balík>\` (jeden na žiadosť); do okna nič
+            // (každú minútu – len chyby)
+            Some(sklenik_korene::setrice::ZIADOST_OBRAZOK) => {
+                match sklenik_korene::setrice::odpoved_obrazka(
+                    &crate::setrice::priecinok(&z.sklad.koren),
+                    &sprava.obsah,
+                ) {
+                    Ok(d) => (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), None),
+                    Err(e) => {
+                        let kto = z.sklad.kto(&sprava);
+                        (
+                            zber::odpoved_bajty(&kluc, &nonce, Err(&e)),
+                            Some(format!("{kto}: šetrič – obrázok ({e})")),
+                        )
+                    }
+                }
+            }
+            // H252: krabička posiela výsledky detailov S3 (id → TMDB, IMDb; kľúč servera bez adresy) a dostane
+            // výsledky ostatných krabičiek – do okna len počty, raz na krabičku a počty
+            Some(sklenik_korene::oznacenia_s3::ZIADOST) => {
+                let kto = z.sklad.kto(&sprava);
+                match crate::oznacenia_s3::odpoved_krabicke(&z.sklad.koren, &sprava.obsah, z.server) {
+                    Ok((d, p)) => {
+                        let popis = Some(format!("{kto}: označenia S3 – {}", p.popis()))
+                            .filter(|t| p.zapisane > 0 && z.ponuky.prvy_raz(&kto, t));
+                        (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), popis)
+                    }
+                    Err(e) => (
+                        zber::odpoved_bajty(&kluc, &nonce, Err(&e)),
+                        Some(format!("{kto}: označenia S3 – žiadosť odmietnutá ({e})")),
+                    ),
+                }
+            }
             // H217: PC sa pýta na odtlačok nastavenia krajín servera a posiela iné (len server ho prijme); token sa
             // nikde nevypíše
             Some(crate::krajiny::ZIADOST_ODTLACOK) if z.server => (

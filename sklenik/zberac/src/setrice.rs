@@ -56,7 +56,8 @@ impl st::Siet for Https {
     fn ziskaj(&mut self, adresa: &str, najviac: usize) -> Result<Vec<u8>, st::ChybaZdroja> {
         use orchidea_siet::http::Chyba;
         let o = self.overenie.get_or_insert_with(crate::stahovanie::overenie);
-        let polia = [("User-Agent", self.ua.as_str())];
+        // H252: aj `Accept` (403 rozhrania múzea bez nej)
+        let polia = [("User-Agent", self.ua.as_str()), ("Accept", st::ACCEPT)];
         let mut odp = orchidea_siet::http::stiahni_s(
             adresa,
             &polia,
@@ -74,6 +75,8 @@ impl st::Siet for Https {
         match odp.hlavicka.stav {
             200 => odp.telo.cele(najviac).map_err(|e| st::ChybaZdroja::Ina(format!("telo ({:?})", e.kind()))),
             429 | 500..=599 => Err(st::ChybaZdroja::Pockaj(st::cakanie_po(odp.hlavicka.pole("retry-after")))),
+            // H252: 403 (ochrana pred robotmi, dočasný limit) – neskôr znova, nie chyba balíka
+            403 => Err(st::ChybaZdroja::Pockaj(st::CAKANIE_PO_403_S)),
             s => Err(st::ChybaZdroja::Ina(format!("HTTP {s}"))),
         }
     }

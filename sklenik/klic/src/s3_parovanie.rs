@@ -23,7 +23,7 @@
 //!   neposiela, krajinu zo zberača tak dostali len tituly s otvoreným detailom): po párovaní (aj bez zoznamov
 //!   v období) sa tým istým tempom, v pokoji a mimo tepla a filmu krabička pýta na detail **všetkých** filmov
 //!   a seriálov knižnice bez známych označení – spolu s párovaním najviac [`NAJVIAC_DETAILOV_ZA_DEN`] za deň; pamäť
-//!   je tá istá (slot [`SLOT`]), deň dokončenia riadok `dopln=`. Označenia (aj zapamätané) idú vláknu
+//!   je tá istá (slot [`SLOT`]), deň dokončenia riadok `hotovo=` (H252; denný limit `limit=`). Označenia (aj zapamätané) idú vláknu
 //!   ([`PoKroku::oznacenia`]) – žiadosť krajín pôvodu zberaču (H217, `s3_krajiny`).
 //! - **H237 (vlastník 12. 12.: „krajinu má zatiaľ 16 z 3199 titulov“; denník 02 X96 Max Plus):** po chybe siete sa
 //!   párovanie ani doplnenie **nevzdáva na celý deň** – ďalší pokus o [`ODKLAD_PO_VYPADKU`] (najviac 6× za hodinu);
@@ -207,8 +207,13 @@ pub struct Parovanie {
     rad: Vec<usize>,
     /// **H224:** položky knižnice bez známych označení na doplnenie (indexy do `kniznica`)
     rad_doplnenia: Vec<usize>,
-    /// **H224:** deň (dni od 1970), keď sa dokončilo doplnenie označení celej knižnice (alebo minul denný limit)
+    /// **H224:** deň (dni od 1970), keď sa dokončilo doplnenie označení celej knižnice. **H252:** len naozaj
+    /// dokončené (na karte riadok `hotovo=`); starý riadok `dopln=` sa nečíta – staršie verzie ho zapísali aj pri
+    /// dennom limite 1500 a pri vzdaní po chybách siete (denník 02 X96 Max Plus 12. 12. 01:54 „párovanie vzdané …
+    /// znova zajtra“) → po aktualizácii na 748545d o 15:22 sa celý deň na nič nepýtalo (0 žiadostí do 15:55).
     doplnene_den: Option<i64>,
+    /// **H252:** deň, keď doplnenie zastavil denný limit [`NAJVIAC_DETAILOV_ZA_DEN`] (na karte `limit=`) – znova zajtra.
+    limit_den: Option<i64>,
     pamat: HashMap<String, Zapamatane>,
     /// pamäť z karty už načítaná
     pub(crate) nacitane: bool,
@@ -221,7 +226,33 @@ pub struct Parovanie {
     chyb: u32,
     /// odklad po chybe – vlákno ho premení na čas
     pub(crate) odklad: Option<Duration>,
+    /// **H252:** spoločná pamäť označení cez zberač (výsledky detailov ostatných krabičiek)
+    pub(crate) zdielanie: Zdielanie,
+    /// **H252:** rozdelenie práce – poradie doplnenia podľa odtlačku id s týmto semienkom (každá krabička iné poradie;
+    /// 0 = poradie knižnice – skúšky)
+    pub(crate) semienko: u64,
 }
+
+/// **H252 – spoločná pamäť označení S3 cez zberač** ([`sklenik_korene::oznacenia_s3`]): výsledky vlastných detailov
+/// na odoslanie, posun v spoločnom súbore a čas poslednej výmeny. Výmena s odstupom ([`ZDIELANIE_KAZDYCH`], pri
+/// nových výsledkoch [`ZDIELANIE_PO_NOVYCH`] alebo dávke [`ZDIELANIE_DAVKA`]); súbor pre proces 1 je vždy najviac jeden.
+#[derive(Default)]
+pub struct Zdielanie {
+    /// kľúč servera S3 (odtlačok adresy), ku ktorému patrí `od`
+    pub kluc: Option<String>,
+    pub od: u64,
+    pub na_poslanie: Vec<sklenik_korene::oznacenia_s3::OznacenieS3>,
+    pub posledna: Option<std::time::Instant>,
+    /// posledná odpoveď bola plná (pokračovať hneď ďalšou výmenou)
+    pub dalsia_hned: bool,
+}
+
+/// **H252:** výmena spoločnej pamäte bez nových výsledkov (ťahať výsledky ostatných krabičiek).
+pub const ZDIELANIE_KAZDYCH: Duration = Duration::from_secs(10 * 60);
+/// **H252:** s novými výsledkami najskôr po tomto čase od poslednej výmeny…
+pub const ZDIELANIE_PO_NOVYCH: Duration = Duration::from_secs(60);
+/// **H252:** …alebo hneď pri toľkých nových výsledkoch.
+pub const ZDIELANIE_DAVKA: usize = 200;
 
 impl std::fmt::Debug for Parovanie {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -247,6 +278,7 @@ impl Default for Parovanie {
             rad: Vec::new(),
             rad_doplnenia: Vec::new(),
             doplnene_den: None,
+            limit_den: None,
             pamat: HashMap::new(),
             nacitane: false,
             vysledok: None,
@@ -255,6 +287,8 @@ impl Default for Parovanie {
             s_oznaceniami: 0,
             chyb: 0,
             odklad: None,
+            zdielanie: Zdielanie::default(),
+            semienko: 0,
         }
     }
 }
@@ -289,7 +323,19 @@ impl Parovanie {
             }
             self.pamat = p;
             if self.doplnene_den.is_none() {
-                self.doplnene_den = den_doplnenia(t);
+                self.doplnene_den = den_riadku(t, "hotovo=");
+            }
+            if self.limit_den.is_none() {
+                self.limit_den = den_riadku(t, "limit=");
+            }
+            // H252: posun v spoločnej pamäti označení (`zdiel=<kľúč>:<od>`)
+            if self.zdielanie.kluc.is_none()
+                && let Some((k, od)) =
+                    t.lines().find_map(|r| r.strip_prefix("zdiel=")).and_then(|z| z.split_once(':'))
+                && sklenik_korene::oznacenia_s3::platny_kluc(k)
+            {
+                self.zdielanie.kluc = Some(k.to_string());
+                self.zdielanie.od = od.trim().parse().unwrap_or(0);
             }
         }
         self.nacitane = true;
@@ -330,7 +376,7 @@ impl Parovanie {
 
     /// **H224:** dnes ešte nebolo doplnenie označení celej knižnice.
     pub fn treba_doplnit(&self, dnes: Den) -> bool {
-        self.doplnene_den != Some(dnes.dni())
+        self.doplnene_den != Some(dnes.dni()) && self.limit_den != Some(dnes.dni())
     }
 
     /// **H224:** beží doplnenie označení celej knižnice (strany knižnice alebo detaily)?
@@ -450,41 +496,54 @@ impl Parovanie {
                 }
             },
             // H224: označenia celej knižnice – detail ďalšej položky bez nich
-            Faza::Doplnenie(j) => match self.rad_doplnenia.get(j).copied() {
-                Some(i) if self.detailov < NAJVIAC_DETAILOV_ZA_DEN => {
-                    let id = self.kniznica[i].suhrn.id.clone();
-                    match zdroj.detail(&id) {
-                        Ok((_, o)) => {
-                            self.detailov += 1;
-                            self.zapamataj(i, id, o, dnes, &mut po);
-                            self.faza = Faza::Doplnenie(j + 1);
-                            // priebežne na kartu (reštart uprostred neprepíše, čo sa už zistilo)
-                            if (j + 1) % ZAPIS_DOPLNENIA_PO == 0 {
-                                po.pamat = Some(self.pamat_na_text());
-                            }
-                            Ok(())
-                        }
-                        Err(e) if e.druh == "nenájdené" => {
-                            self.faza = Faza::Doplnenie(j + 1);
-                            Ok(())
-                        }
-                        // H226: chyba – položku preskočiť (zajtra znova), inak by jedna stále chybná položka zastavila
-                        // doplnenie každý deň na tom istom mieste. H237: len prvá chyba za sebou (osamotená chyba =
-                        // chyba položky); pri výpadku siete sa ďalšie položky nepreskakujú (pokus o 10 min tou istou)
-                        Err(e) => {
-                            if self.chyb == 0 {
+            // H252: položky, ktoré medzitým priniesla spoločná pamäť (iná krabička sa už spýtala), sa preskočia bez
+            // žiadosti
+            Faza::Doplnenie(j0) => {
+                let mut j = j0;
+                while self
+                    .rad_doplnenia
+                    .get(j)
+                    .is_some_and(|&i| self.pamat.contains_key(&self.kniznica[i].suhrn.id))
+                {
+                    j += 1;
+                }
+                self.faza = Faza::Doplnenie(j);
+                match self.rad_doplnenia.get(j).copied() {
+                    Some(i) if self.detailov < NAJVIAC_DETAILOV_ZA_DEN => {
+                        let id = self.kniznica[i].suhrn.id.clone();
+                        match zdroj.detail(&id) {
+                            Ok((_, o)) => {
+                                self.detailov += 1;
+                                self.zapamataj(i, id, o, dnes, &mut po);
                                 self.faza = Faza::Doplnenie(j + 1);
+                                // priebežne na kartu (reštart uprostred neprepíše, čo sa už zistilo)
+                                if (j + 1) % ZAPIS_DOPLNENIA_PO == 0 {
+                                    po.pamat = Some(self.pamat_na_text());
+                                }
+                                Ok(())
                             }
-                            Err(e)
+                            Err(e) if e.druh == "nenájdené" => {
+                                self.faza = Faza::Doplnenie(j + 1);
+                                Ok(())
+                            }
+                            // H226: chyba – položku preskočiť (zajtra znova), inak by jedna stále chybná položka zastavila
+                            // doplnenie každý deň na tom istom mieste. H237: len prvá chyba za sebou (osamotená chyba =
+                            // chyba položky); pri výpadku siete sa ďalšie položky nepreskakujú (pokus o 10 min tou istou)
+                            Err(e) => {
+                                if self.chyb == 0 {
+                                    self.faza = Faza::Doplnenie(j + 1);
+                                }
+                                Err(e)
+                            }
                         }
                     }
+                    ostava => {
+                        let zvysok = if ostava.is_some() { self.rad_doplnenia.len() - j } else { 0 };
+                        self.dokonci_doplnenie(dnes, zvysok, &mut po);
+                        Ok(())
+                    }
                 }
-                ostava => {
-                    let zvysok = if ostava.is_some() { self.rad_doplnenia.len() - j } else { 0 };
-                    self.dokonci_doplnenie(dnes, zvysok, &mut po);
-                    Ok(())
-                }
-            },
+            }
         };
         match r {
             Ok(()) => self.chyb = 0,
@@ -680,6 +739,13 @@ impl Parovanie {
         if self.treba_doplnit(dnes) {
             self.rad_doplnenia =
                 (0..self.kniznica.len()).filter(|&i| self.zname(&self.kniznica[i]).is_none()).collect();
+            // H252: rozdelenie práce – každá krabička ide knižnicou v inom poradí (odtlačok id so semienkom), spoločná
+            // pamäť jej potom preskočí, čo už zistili iné
+            if self.semienko != 0 {
+                let s = self.semienko;
+                let kn = &self.kniznica;
+                self.rad_doplnenia.sort_by_cached_key(|&i| odtlacok_id(&kn[i].suhrn.id, s));
+            }
             po.riadky.push(format!(
                 "S3: knižnica – označenia TMDB a IMDb: známe {}, na doplnenie {} (najviac {} detailov za deň, v pokoji)",
                 self.kniznica.len() - self.rad_doplnenia.len(),
@@ -700,6 +766,19 @@ impl Parovanie {
 
     /// **H224:** zapamätá označenia z detailu položky `kniznica[i]` (id `id`) a dá ich vláknu (krajiny pôvodu).
     fn zapamataj(&mut self, i: usize, id: String, o: Oznacenia, dnes: Den, po: &mut PoKroku) {
+        // H252: výsledok (aj „server S3 čísla nemá“) ostatným krabičkám cez zberač
+        if self.zdielanie.na_poslanie.len() < sklenik_korene::oznacenia_s3::NAJVIAC_NOVYCH * 4 {
+            self.zdielanie.na_poslanie.push(sklenik_korene::oznacenia_s3::OznacenieS3 {
+                id: id.clone(),
+                druh: if self.kniznica[i].serial {
+                    sklenik_korene::krajiny::Druh::Serial
+                } else {
+                    sklenik_korene::krajiny::Druh::Film
+                },
+                tmdb: o.tmdb,
+                imdb: o.imdb.clone(),
+            });
+        }
         if !o.ziadne() {
             po.oznacenia.push((id.clone(), self.kniznica[i].serial, o.clone()));
         }
@@ -721,7 +800,12 @@ impl Parovanie {
                 String::new()
             }
         ));
-        self.doplnene_den = Some(dnes.dni());
+        // H252: dokončené len bez zvyšku; denný limit zvlášť (zajtra pokračuje s tými, čo ostali)
+        if zvysok == 0 {
+            self.doplnene_den = Some(dnes.dni());
+        } else {
+            self.limit_den = Some(dnes.dni());
+        }
         self.faza = Faza::Necinny;
         self.kniznica = Vec::new();
         self.rad_doplnenia.clear();
@@ -734,7 +818,13 @@ impl Parovanie {
         let mut s = String::from("v1\n");
         // H224: deň dokončenia doplnenia označení celej knižnice (staršia verzia riadok preskočí)
         if let Some(d) = self.doplnene_den {
-            s += &format!("dopln={d}\n");
+            s += &format!("hotovo={d}\n");
+        }
+        if let Some(d) = self.limit_den {
+            s += &format!("limit={d}\n");
+        }
+        if let Some(k) = &self.zdielanie.kluc {
+            s += &format!("zdiel={k}:{}\n", self.zdielanie.od);
         }
         if let Some(v) = &self.vysledok {
             s += &format!("den={}\nkluc={:016x}\n", v.den, v.kluc);
@@ -766,13 +856,105 @@ impl Parovanie {
     }
 }
 
-/// **H224:** deň dokončenia doplnenia označení z textu slotu (riadok `dopln=`); iná verzia alebo nič → `None`.
-fn den_doplnenia(t: &str) -> Option<i64> {
+/// **H252:** odtlačok id položky so semienkom krabičky (FNV-1a) – poradie doplnenia.
+fn odtlacok_id(id: &str, semienko: u64) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ semienko;
+    for b in id.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+impl Parovanie {
+    /// **H252:** treba teraz výmenu spoločnej pamäte (kľúč `kluc` = server S3)? Iný server → posun od začiatku.
+    pub fn ziadost_zdielania(&mut self, kluc: &str, teraz: std::time::Instant) -> Option<Vec<u8>> {
+        use sklenik_korene::oznacenia_s3 as ko;
+        let z = &mut self.zdielanie;
+        if z.kluc.as_deref() != Some(kluc) {
+            z.kluc = Some(kluc.to_string());
+            z.od = 0;
+            z.posledna = None;
+        }
+        let od_poslednej = z.posledna.map(|t| teraz.saturating_duration_since(t));
+        let treba = match od_poslednej {
+            None => true,
+            Some(_) if z.dalsia_hned => true,
+            Some(d) if z.na_poslanie.len() >= ZDIELANIE_DAVKA => d >= Duration::from_secs(5),
+            Some(d) if !z.na_poslanie.is_empty() => d >= ZDIELANIE_PO_NOVYCH,
+            Some(d) => d >= ZDIELANIE_KAZDYCH,
+        };
+        if !treba {
+            return None;
+        }
+        z.posledna = Some(teraz);
+        z.dalsia_hned = false;
+        let n = z.na_poslanie.len().min(ko::NAJVIAC_NOVYCH);
+        let nove: Vec<ko::OznacenieS3> = z.na_poslanie.drain(..n).collect();
+        Some(ko::ziadost_do_bajtov(&ko::Ziadost { kluc: kluc.to_string(), od: z.od, nove }))
+    }
+
+    /// **H252:** o koľko zobudiť vlákno na výmenu (`None` = netreba, napr. bez kľúča).
+    pub fn budenie_zdielania(&self, teraz: std::time::Instant) -> Option<Duration> {
+        let z = &self.zdielanie;
+        z.kluc.as_ref()?;
+        let Some(t) = z.posledna else { return Some(Duration::ZERO) };
+        let po = if z.dalsia_hned {
+            Duration::ZERO
+        } else if z.na_poslanie.len() >= ZDIELANIE_DAVKA {
+            Duration::from_secs(5)
+        } else if !z.na_poslanie.is_empty() {
+            ZDIELANIE_PO_NOVYCH
+        } else {
+            ZDIELANIE_KAZDYCH
+        };
+        Some(po.saturating_sub(teraz.saturating_duration_since(t)))
+    }
+
+    /// **H252:** odpoveď zberača – výsledky ostatných krabičiek do pamäte (nie do denného limitu: deň 0). Vráti
+    /// (nových položiek, označenia pre krajiny pôvodu); `None` = neplatná odpoveď.
+    #[allow(clippy::type_complexity)]
+    pub fn prijmi_zdielane(&mut self, d: &[u8]) -> Option<(usize, Vec<(String, bool, Oznacenia)>)> {
+        use sklenik_korene::oznacenia_s3 as ko;
+        let (dalej, v) = ko::odpoved_z_bajtov(d)?;
+        let plna = dalej > self.zdielanie.od && !v.is_empty();
+        self.zdielanie.od = dalej;
+        self.zdielanie.dalsia_hned = plna && d.len() > ko::NAJVIAC_BAJTOV / 2;
+        let mut nove = 0;
+        let mut pre_krajiny = Vec::new();
+        for o in v {
+            let oz = Oznacenia { tmdb: o.tmdb, imdb: o.imdb };
+            let serial = o.druh == sklenik_korene::krajiny::Druh::Serial;
+            let plna = self.pamat.len() >= NAJVIAC_V_PAMATI;
+            match self.pamat.get_mut(&o.id) {
+                Some(z) => z.oznacenia.doplni(oz.clone()),
+                None if !plna => {
+                    nove += 1;
+                    self.pamat.insert(o.id.clone(), Zapamatane { oznacenia: oz.clone(), den: 0 });
+                }
+                None => continue,
+            }
+            if !oz.ziadne() {
+                pre_krajiny.push((o.id, serial, oz));
+            }
+        }
+        Some((nove, pre_krajiny))
+    }
+
+    /// **H252:** pamäť na kartu (po výmene so zberačom).
+    pub fn text_pamate(&self) -> String {
+        self.pamat_na_text()
+    }
+}
+
+/// **H224/H252:** deň z riadku `kluc` slotu (`hotovo=` dokončenie doplnenia, `limit=` denný limit); iná verzia alebo
+/// nič → `None`. Starý riadok `dopln=` sa nečíta (H252 – nerozlišoval dokončenie od limitu a vzdania).
+fn den_riadku(t: &str, kluc: &str) -> Option<i64> {
     let mut riadky = t.lines();
     if riadky.next() != Some("v1") {
         return None;
     }
-    riadky.find_map(|r| r.strip_prefix("dopln=")).and_then(|d| d.trim().parse::<i64>().ok())
+    riadky.find_map(|r| r.strip_prefix(kluc)).and_then(|d| d.trim().parse::<i64>().ok())
 }
 
 /// Platné id na karte: neprázdne, bez riadiacich znakov.
@@ -1037,7 +1219,7 @@ mod skusky {
         }
         assert!(!p.treba(den, kluc_cielov(&[])) && !p.bezi());
         let pamat = kroky.iter().rev().find_map(|k| k.pamat.clone()).unwrap();
-        assert!(pamat.contains(&format!("dopln={}\n", den.dni())), "{pamat}");
+        assert!(pamat.contains(&format!("hotovo={}\n", den.dni())), "{pamat}");
         // nový proces v ten istý deň – nič; zapamätané označenia pre krajiny
         let mut p2 = Parovanie::default();
         p2.nacitaj(Some(&pamat));
@@ -1159,7 +1341,7 @@ mod skusky {
         assert!(s.ziadosti.is_empty() && !p.treba(den, kluc_cielov(&c)));
         // pamäť na karte → nový proces: výsledok hneď, ďalší deň len strany (detaily z pamäte)
         let pamat = kroky.last().unwrap().pamat.clone().unwrap();
-        assert!(!pamat.contains("Sám") && pamat.starts_with("v1\ndopln="), "{pamat}");
+        assert!(!pamat.contains("Sám") && pamat.starts_with("v1\nhotovo="), "{pamat}");
         let mut p2 = Parovanie::default();
         p2.nacitaj(Some(&pamat));
         assert_eq!(p2.vysledok(), Some(&v));
@@ -1174,6 +1356,69 @@ mod skusky {
         // iný server – všetko preč
         p2.zabudni();
         assert!(p2.vysledok().is_none() && p2.nacitane);
+    }
+
+    /// **H252 – dve krabičky s tým istým serverom S3:** A doplní označenia a pošle výsledky (aj „bez čísel“), zberač
+    /// ich dá B – B sa na tie položky detailom nepýta; posun `zdiel=` na karte; semienko mení poradie doplnenia.
+    #[test]
+    fn h252_spolocna_pamat_nic_dvakrat() {
+        use sklenik_korene::oznacenia_s3 as ko;
+        let den = Den::novy(2026, 12, 12);
+        let kluc = ko::kluc_servera("https://s3.doma");
+        let mut a = Parovanie::default();
+        let mut sa = server();
+        do_konca(&mut a, &mut sa, &[], den);
+        let detaily_a: Vec<String> =
+            sa.ziadosti.iter().filter(|z| z.starts_with("detail")).cloned().collect();
+        assert!(!detaily_a.is_empty());
+        let t0 = std::time::Instant::now();
+        let z = ko::ziadost_z_bajtov(&a.ziadost_zdielania(&kluc, t0).unwrap()).unwrap();
+        // každý zodpovedaný detail ide ostatným (položka, ktorú server S3 už nepozná, nie)
+        assert_eq!(z.nove.len(), a.pamat.values().filter(|x| x.den == den.dni()).count());
+        assert!(!z.nove.is_empty());
+        assert!(a.ziadost_zdielania(&kluc, t0 + Duration::from_secs(30)).is_none(), "odstup");
+        assert!(a.ziadost_zdielania(&kluc, t0 + ZDIELANIE_KAZDYCH).is_some(), "ťahanie po 10 min");
+        // zberač: súbor a odpoveď pre B od začiatku
+        let subor: String = z.nove.iter().map(|o| ko::riadok_suboru(&kluc, o, "2026-12-12")).collect();
+        let (dalej, v) = ko::odpoved_zo_suboru(subor.as_bytes(), &kluc, 0);
+        let mut b = Parovanie { semienko: 12345, ..Default::default() };
+        assert!(b.ziadost_zdielania(&kluc, t0).is_some(), "prvá výmena hneď");
+        let (nove, _) = b.prijmi_zdielane(&ko::odpoved_do_bajtov(dalej, &v)).unwrap();
+        assert_eq!(nove, z.nove.len());
+        let mut sb = server();
+        do_konca(&mut b, &mut sb, &[], den);
+        let detaily_b = sb.ziadosti.iter().filter(|x| x.starts_with("detail")).count();
+        assert_eq!(
+            detaily_b,
+            detaily_a.len() - z.nove.len(),
+            "B sa pýta len na to, čo A nezistila: {:?}",
+            sb.ziadosti
+        );
+        assert!(b.text_pamate().contains(&format!("zdiel={kluc}:{dalej}")));
+        // prijaté označenia sa nepočítajú do denného limitu (deň 0)
+        assert_eq!(b.pamat.values().filter(|z| z.den == den.dni()).count(), 0);
+    }
+
+    /// **H252:** starý riadok `dopln=` (staršia verzia ho písala aj pri limite a vzdaní) doplnenie dnes nezastaví;
+    /// `hotovo=` áno, `limit=` tiež (len v ten deň).
+    #[test]
+    fn h252_stary_riadok_dopln_nezastavi() {
+        let den = Den::novy(2026, 12, 12);
+        let mut p = Parovanie::default();
+        p.nacitaj(Some(&format!("v1\ndopln={}\n", den.dni())));
+        assert!(p.treba_doplnit(den), "starý dopln= sa nečíta");
+        let mut p = Parovanie::default();
+        p.nacitaj(Some(&format!("v1\nhotovo={}\n", den.dni())));
+        assert!(!p.treba_doplnit(den));
+        let mut p = Parovanie::default();
+        p.nacitaj(Some(&format!("v1\nlimit={}\n", den.dni())));
+        assert!(!p.treba_doplnit(den) && p.treba_doplnit(Den::novy(2026, 12, 13)));
+        // denný limit sa zapíše ako limit=, nie hotovo=
+        let mut p = Parovanie::default();
+        let mut po = PoKroku::default();
+        p.dokonci_doplnenie(den, 5, &mut po);
+        let t = po.pamat.unwrap();
+        assert!(t.contains(&format!("limit={}", den.dni())) && !t.contains("hotovo="), "{t}");
     }
 
     /// **H237** (denník 02 X96 Max Plus 12. 12. 01:54 – „párovanie vzdané po 5 chybách servera (sieť nedostupná),

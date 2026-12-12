@@ -30,6 +30,9 @@ pub const PRIECINOK_RUN: &str = "/run/sklenik/krajiny";
 pub const SUBOR_ZIADOSTI: &str = "ziadost";
 /// Odpoveď zberača od procesu 1.
 pub const SUBOR_ODPOVEDE: &str = "odpoved";
+/// **H252:** výmena spoločnej pamäte označení S3 – žiadosť vlákna S3 a odpoveď zberača od procesu 1.
+pub const SUBOR_OZNACENI: &str = "oznacenia";
+pub const SUBOR_ODPOVEDE_OZNACENI: &str = "oznacenia-odpoved";
 /// Slot v pamäti S3 na karte.
 pub const SLOT: &str = "krajiny";
 /// **H251:** 1 MiB → 3 MiB – riadok pamäte ~50 B, pri 40 000 tituloch (H248) ~2 MB; nad 1 MiB by zápis zlyhal vždy
@@ -332,6 +335,20 @@ pub fn vezmi_odpoved(priecinok: &Path) -> Option<Vec<u8>> {
     let p = priecinok.join(SUBOR_ODPOVEDE);
     let mut d = Vec::new();
     std::fs::File::open(&p).ok()?.take(kk::NAJVIAC_BAJTOV as u64).read_to_end(&mut d).ok()?;
+    let _ = std::fs::remove_file(&p);
+    Some(d)
+}
+
+/// **H252:** odpoveď zberača na výmenu označení (od procesu 1) – prečíta a zmaže.
+pub fn vezmi_odpoved_oznaceni(priecinok: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let p = priecinok.join(SUBOR_ODPOVEDE_OZNACENI);
+    let mut d = Vec::new();
+    std::fs::File::open(&p)
+        .ok()?
+        .take(sklenik_korene::oznacenia_s3::NAJVIAC_BAJTOV as u64)
+        .read_to_end(&mut d)
+        .ok()?;
     let _ = std::fs::remove_file(&p);
     Some(d)
 }

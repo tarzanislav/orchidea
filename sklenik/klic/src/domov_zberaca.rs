@@ -205,6 +205,12 @@ static POSLEDNY_RIADOK_VEREJNYCH: Mutex<String> = Mutex::new(String::new());
 /// H217: čas ďalšej žiadosti o krajiny pôvodu a posledný riadok záznamu.
 static DALSIE_KRAJINY: Mutex<Option<Instant>> = Mutex::new(None);
 static POSLEDNY_RIADOK_KRAJIN: Mutex<String> = Mutex::new(String::new());
+/// **H252:** čas ďalšej výmeny spoločnej pamäte označení S3 a posledný riadok záznamu.
+static DALSIE_OZNACENIA: Mutex<Option<Instant>> = Mutex::new(None);
+static POSLEDNY_RIADOK_OZNACENI: Mutex<String> = Mutex::new(String::new());
+/// **H252:** čas ďalšej žiadosti o obrázok šetriča zo servera zberača a posledný riadok záznamu.
+static DALSI_OBRAZOK: Mutex<Option<Instant>> = Mutex::new(None);
+static POSLEDNY_RIADOK_OBRAZKA: Mutex<String> = Mutex::new(String::new());
 static OTAZKA_BEZI: AtomicBool = AtomicBool::new(false);
 static NOVY_BALIK: AtomicBool = AtomicBool::new(false);
 static POSLEDNY_RIADOK: Mutex<String> = Mutex::new(String::new());
@@ -222,7 +228,17 @@ pub fn po_odpovedi_zberaca() {
     // H217: žiadosť o krajiny pôvodu od vlákna S3 (len čísla titulov) – jeden `stat` v pamäti
     let krajiny = je_cas(&DALSIE_KRAJINY)
         && Path::new(crate::s3_krajiny::PRIECINOK_RUN).join(crate::s3_krajiny::SUBOR_ZIADOSTI).exists();
-    if !(domov || tematicke || verejne || krajiny) || OTAZKA_BEZI.swap(true, Ordering::SeqCst) {
+    // H252: výmena spoločnej pamäte označení S3 (výsledky detailov krabičiek s tým istým serverom S3)
+    let oznacenia = je_cas(&DALSIE_OZNACENIA)
+        && Path::new(crate::s3_krajiny::PRIECINOK_RUN).join(crate::s3_krajiny::SUBOR_OZNACENI).exists();
+    // H252: obrázok šetriča zo servera zberača pre službu fotiek procesu TV
+    let obrazok = je_cas(&DALSI_OBRAZOK)
+        && Path::new(crate::setric_fotky_commons::PRIECINOK_RUN)
+            .join(crate::setric_fotky_commons::SUBOR_ZIADOSTI)
+            .exists();
+    if !(domov || tematicke || verejne || krajiny || oznacenia || obrazok)
+        || OTAZKA_BEZI.swap(true, Ordering::SeqCst)
+    {
         return;
     }
     let vlakno = std::thread::Builder::new().name("domov-zberac".into()).spawn(move || {
@@ -273,6 +289,22 @@ pub fn po_odpovedi_zberaca() {
                 Path::new(crate::s3_krajiny::PRIECINOK_RUN),
             );
             vybav(o, &DALSIE_KRAJINY, &POSLEDNY_RIADOK_KRAJIN);
+        }
+        if oznacenia {
+            let o = posli_oznacenia(
+                &mut crate::zber::poziadaj,
+                crate::zber::identita_spravy(),
+                Path::new(crate::s3_krajiny::PRIECINOK_RUN),
+            );
+            vybav(o, &DALSIE_OZNACENIA, &POSLEDNY_RIADOK_OZNACENI);
+        }
+        if obrazok {
+            let o = posli_setric(
+                &mut crate::zber::poziadaj,
+                crate::zber::identita_spravy(),
+                Path::new(crate::setric_fotky_commons::PRIECINOK_RUN),
+            );
+            vybav(o, &DALSI_OBRAZOK, &POSLEDNY_RIADOK_OBRAZKA);
         }
         OTAZKA_BEZI.store(false, Ordering::SeqCst);
     });
@@ -566,6 +598,108 @@ pub fn posli_krajiny(
         Err(e) => {
             let e: String = e.chars().take(80).collect();
             otazka(OTAZKA_PO_CHYBE, Some(format!("krajiny pôvodu: zberač neodpovedal ({e})")))
+        }
+    }
+}
+
+/// **Proces 1 (H252):** žiadosť služby fotiek (proces TV) o ďalší obrázok šetriča zo servera zberača – odpoveď
+/// (riadok zoznamu a JPEG, alebo len počty) do `priecinok/odpoved`; žiadosť preč. Starý zberač → odpoveď „-“ (služba
+/// potom sťahuje zo zdroja sama) a pokus o hodinu; chyba → o 5 min. Do záznamu len chyby.
+pub fn posli_setric(
+    poziadaj: &mut dyn FnMut(Sprava) -> Result<Vec<u8>, String>,
+    identita: Sprava,
+    priecinok: &Path,
+) -> Otazka {
+    use crate::setric_fotky_commons as sf;
+    let subor = priecinok.join(sf::SUBOR_ZIADOSTI);
+    let otazka = |dalej, riadok: Option<String>| Otazka { dalej, riadok, novy: false };
+    let d = match std::fs::read(&subor) {
+        Ok(d) if d.len() <= 1 << 20 => d,
+        Ok(_) => {
+            let _ = std::fs::remove_file(&subor);
+            return otazka(KRAJINY_KAZDYCH, None);
+        }
+        Err(_) => return otazka(KRAJINY_KAZDYCH, None),
+    };
+    let _ = std::fs::remove_file(&subor);
+    match poziadaj(identita.s("ziadost", sklenik_korene::setrice::ZIADOST_OBRAZOK).s_obsahom(d)) {
+        Ok(b) => {
+            if let Err(e) = crate::s3_krajiny::zapis_run(priecinok, sf::SUBOR_ODPOVEDE, &b) {
+                return otazka(
+                    OTAZKA_PO_CHYBE,
+                    Some(format!("šetrič: odpoveď zberača sa nedá odovzdať službe fotiek ({:?})", e.kind())),
+                );
+            }
+            otazka(sf::ZO_ZBERACA_KAZDYCH, None)
+        }
+        Err(e) if e.contains(sklenik_korene::zber::BEZ_ZNACKY) || e.contains("neznáma žiadosť") => {
+            let _ = crate::s3_krajiny::zapis_run(priecinok, sf::SUBOR_ODPOVEDE, b"-");
+            otazka(
+                KRAJINY_STARY_ZBERAC,
+                Some("šetrič: zberač obrázky nedáva (starší zberač) – sťahovanie zo zdroja".into()),
+            )
+        }
+        Err(e) => {
+            let e: String = e.chars().take(80).collect();
+            otazka(OTAZKA_PO_CHYBE, Some(format!("šetrič: zberač obrázok nedal ({e})")))
+        }
+    }
+}
+
+/// **Proces 1 (H252):** výmena spoločnej pamäte označení S3 – žiadosť vlákna S3 (`priecinok/oznacenia`: kľúč servera
+/// bez adresy, posun a nové výsledky detailov) zberaču, odpoveď do `priecinok/oznacenia-odpoved`. Prijatá → žiadosť
+/// preč (ak ju vlákno medzitým neprepísalo); neplatná → preč; starý zberač → o hodinu; iná chyba → o 5 min.
+pub fn posli_oznacenia(
+    poziadaj: &mut dyn FnMut(Sprava) -> Result<Vec<u8>, String>,
+    identita: Sprava,
+    priecinok: &Path,
+) -> Otazka {
+    use sklenik_korene::oznacenia_s3 as ko;
+    let subor = priecinok.join(crate::s3_krajiny::SUBOR_OZNACENI);
+    let citaj = || {
+        let mut d = Vec::new();
+        use std::io::Read;
+        std::fs::File::open(&subor)?.take(ko::NAJVIAC_BAJTOV as u64 + 1).read_to_end(&mut d)?;
+        io::Result::Ok(d)
+    };
+    let otazka = |dalej, riadok: Option<String>| Otazka { dalej, riadok, novy: false };
+    let Ok(d) = citaj() else { return otazka(KRAJINY_KAZDYCH, None) };
+    let z = match ko::ziadost_z_bajtov(&d) {
+        Ok(z) => z,
+        Err(e) => {
+            let _ = std::fs::remove_file(&subor);
+            return otazka(
+                KRAJINY_KAZDYCH,
+                Some(format!("označenia S3: žiadosť vlákna S3 odmietnutá – {e}")),
+            );
+        }
+    };
+    match poziadaj(identita.s("ziadost", ko::ZIADOST).s_obsahom(ko::ziadost_do_bajtov(&z))) {
+        Ok(b) => {
+            if let Err(e) =
+                crate::s3_krajiny::zapis_run(priecinok, crate::s3_krajiny::SUBOR_ODPOVEDE_OZNACENI, &b)
+            {
+                return otazka(
+                    OTAZKA_PO_CHYBE,
+                    Some(format!("označenia S3: odpoveď sa nedá odovzdať vláknu S3 ({:?})", e.kind())),
+                );
+            }
+            if citaj().is_ok_and(|x| x == d) {
+                let _ = std::fs::remove_file(&subor);
+            }
+            let prijate = ko::odpoved_z_bajtov(&b).map_or(0, |(_, v)| v.len());
+            otazka(
+                KRAJINY_KAZDYCH,
+                Some(format!("označenia S3 so zberačom: poslané {}, prijaté {prijate}", z.nove.len())),
+            )
+        }
+        Err(e) if e.contains(sklenik_korene::zber::BEZ_ZNACKY) || e.contains("neznáma žiadosť") => otazka(
+            KRAJINY_STARY_ZBERAC,
+            Some("označenia S3: zberač žiadosť nepozná (starší zberač) – ďalší pokus o hodinu".into()),
+        ),
+        Err(e) => {
+            let e: String = e.chars().take(80).collect();
+            otazka(OTAZKA_PO_CHYBE, Some(format!("označenia S3: zberač neodpovedal ({e})")))
         }
     }
 }

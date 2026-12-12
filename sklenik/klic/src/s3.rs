@@ -5317,7 +5317,70 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             return None;
         }
         let hra = self.film.is_some() || (self.hra_film)();
-        self.krajiny.lock().ok()?.budenie(Instant::now(), hra)
+        let teraz = Instant::now();
+        let k = self.krajiny.lock().ok()?.budenie(teraz, hra);
+        // H252: výmena spoločnej pamäte označení (najviac raz za 5 s – súbor pre proces 1 čaká aj 30 s)
+        let z = self
+            .adresa_klienta
+            .as_ref()
+            .and_then(|_| self.parovanie.budenie_zdielania(teraz))
+            .map(|d| d.max(Duration::from_secs(5)));
+        [k, z].into_iter().flatten().min()
+    }
+
+    /// **H252 – spoločná pamäť označení S3 (rozdelenie práce krabičiek v LAN):** odpoveď zberača (výsledky detailov
+    /// iných krabičiek s tým istým serverom S3) do pamäte párovania – doplnenie ich preskočí – a do krajín pôvodu;
+    /// potom žiadosť pre proces 1 s vlastnými novými výsledkami (najviac jedna čaká). Kľúč servera je odtlačok
+    /// adresy – adresa nejde nikam. Do záznamu len počty.
+    fn zdielanie_oznaceni(&mut self, teraz: Instant) {
+        use crate::s3_krajiny as sk;
+        let Some(adresa) = self.adresa_klienta.clone() else { return };
+        if !self.parovanie.nacitane {
+            self.nacitaj_parovanie();
+        }
+        if let Some(d) = sk::vezmi_odpoved_oznaceni(&self.krajiny_priecinok)
+            && let Some((nove, pre_krajiny)) = self.parovanie.prijmi_zdielane(&d)
+        {
+            if !pre_krajiny.is_empty()
+                && let Ok(mut g) = self.krajiny.lock()
+            {
+                let (den, t) = (sklenik_korene::krajiny::dnes(), Instant::now());
+                for (id, serial, o) in pre_krajiny {
+                    let druh = if serial {
+                        sklenik_korene::krajiny::Druh::Serial
+                    } else {
+                        sklenik_korene::krajiny::Druh::Film
+                    };
+                    g.pridaj_oznacenia(&id, Some(druh), o, den, t);
+                }
+            }
+            if nove > 0 {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: označenia knižnice od iných krabičiek (zberač) – nových {nove}"
+                )));
+            }
+            let t = self.parovanie.text_pamate();
+            let _ = self.m.otvor_pamat().and_then(|o| {
+                zapis_slot_najviac(
+                    o.priecinok(),
+                    crate::s3_parovanie::SLOT,
+                    t.as_bytes(),
+                    crate::s3_parovanie::NAJVIAC_BAJTOV_SLOTU,
+                )
+            });
+        }
+        if self.krajiny_priecinok.join(sk::SUBOR_OZNACENI).exists() {
+            return;
+        }
+        let kluc = sklenik_korene::oznacenia_s3::kluc_servera(&adresa);
+        if let Some(z) = self.parovanie.ziadost_zdielania(&kluc, teraz)
+            && let Err(e) = sk::zapis_run(&self.krajiny_priecinok, sk::SUBOR_OZNACENI, &z)
+        {
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: označenia knižnice – výmena sa nedá odovzdať procesu 1 ({:?})",
+                e.kind()
+            )));
+        }
     }
 
     /// **H217:** krok krajín bez siete – pamäť z karty (raz), odpoveď zberača od procesu 1 do pamäte a na kartu,
@@ -5374,6 +5437,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
             }
         }
+        // H252: spoločná pamäť označení S3 cez zberač (len súbory pre proces 1, bez siete S3)
+        self.zdielanie_oznaceni(teraz);
         // žiadosť len v pokoji (nehrá film) a len jedna naraz
         if self.film.is_some() || (self.hra_film)() {
             return false;
@@ -6291,7 +6356,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             verejne_priecinok: PathBuf::from(crate::s3_verejne::PRIECINOK_BALIKA),
             verejne_v_teple: false,
             parovanie_zapnute: !cfg!(test),
-            parovanie: Default::default(),
+            // H252: rozdelenie práce krabičiek – iné poradie doplnenia na každej (semienko z času štartu vlákna)
+            parovanie: {
+                let mut p = crate::s3_parovanie::Parovanie::default();
+                p.semienko = if cfg!(test) {
+                    0
+                } else {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(1, |d| d.as_nanos() as u64 | 1)
+                };
+                p
+            },
             parovanie_dalsi: None,
             parovanie_volby: None,
             parovanie_ciele: crate::s3_tematicke::ciele,
@@ -23659,14 +23735,15 @@ mod skusky {
             v.parovanie_ciele = ciele_h214;
             v
         };
-        // H224: označenia celej knižnice sú dnes hotové (riadok `dopln=` na karte) – skúška len párovania zoznamov
+        // H224: označenia celej knižnice sú dnes hotové (riadok `hotovo=` na karte – H252) – skúška len párovania
+        // zoznamov
         let dnes = orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 11).dni();
         m.otvor_pamat()
             .and_then(|o| {
                 zapis_slot_najviac(
                     o.priecinok(),
                     crate::s3_parovanie::SLOT,
-                    format!("v1\ndopln={dnes}\n").as_bytes(),
+                    format!("v1\nhotovo={dnes}\n").as_bytes(),
                     crate::s3_parovanie::NAJVIAC_BAJTOV_SLOTU,
                 )
             })
