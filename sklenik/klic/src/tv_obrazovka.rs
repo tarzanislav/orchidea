@@ -7569,7 +7569,8 @@ fn beh(
             Ok(Vstup::DomovZberaca(n)) => {
                 let nove = n.dlazdice;
                 // H242: dlaždica S2 aj bez hybridu na karte, keď je S2 nastavené v `_domov/S2`
-                if dlazdica_s2::nastav(dlazdica_s2::nastavene(nove.as_ref())) {
+                let zmena_s2 = dlazdica_s2::nastav(dlazdica_s2::nastavene(nove.as_ref()));
+                if zmena_s2 {
                     let _ = d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
                 }
                 let zmena = {
@@ -7583,9 +7584,11 @@ fn beh(
                     if dlazdica_s2::je_dlazdica() {
                         let _ = nastav_dlazdicu_hybridu(&mut d);
                     }
-                    if o.obraz() == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
-                        kresli_domov_s_temou(&mut o, &d, &mut v);
-                    }
+                }
+                // H250: aj keď sa zmenila len dlaždica S2 (Domov po hybride so starým `/run/sklenik/domov-s2` a prázdny
+                // balík – dlaždice zberača bez zmeny), inak by obraz ostal so starým rozložením
+                if (zmena || zmena_s2) && o.obraz() == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
+                    kresli_domov_s_temou(&mut o, &d, &mut v);
                 }
             }
             Ok(Vstup::S3(sprava)) => {
