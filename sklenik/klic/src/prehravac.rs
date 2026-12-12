@@ -23,7 +23,7 @@
 //! ```text
 //! FILM_OBRAZOVKA karta_ms=<n|-> modeset=ano|nie [dovod=<slovo>] commit_ms=<n|->   (H66: pred riadkom FILM)
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis> zmiesanie=pred_bankou|po_banke|- zvuk_kodek=<eac3|ac3|aac …|-> kanaly=<n|-> dekoder_zvuku=vlastny|priechod|vonkajsi|-   (H146, H229)
-//! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n od posledného posunu> podteceni=<n> oneskorenie_ms=<najviac> ramcov_spolu=<n> pauza_zariadenia=ano|nie pauz_zariadenim=<n> pauz_programom=<n> chyb_pauzy=<n> zaseknuti=<n> obmedzenych=<n> zmiesanie=pred_bankou|po_banke|- dekoder=<kodek|priechod|vonkajsi> ms_na_s=<ms na 1 s zvuku> budeni_s=<dávok za 1 s>   (H118, H146, H229)
+//! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n od posledného posunu> podteceni=<n> oneskorenie_ms=<najviac> ramcov_spolu=<n> pauza_zariadenia=ano|nie pauz_zariadenim=<n> pauz_programom=<n> chyb_pauzy=<n> zaseknuti=<n> obmedzenych=<n> zmiesanie=pred_bankou|po_banke|- dekoder=<kodek|priechod|vonkajsi> ms_na_s=<ms na 1 s zvuku> budeni_s=<dávok za 1 s> odmietnutych=<paketov zvuku>   (H118, H146, H229, H233)
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
 //! FILM_CHYBA <text>              (prehrávanie skončilo – hostiteľ zastaví a vráti obrazovku)
 //! FILM_UPOZORNENIE <text>        (H51b: prehrávanie pokračuje – len do záznamu: OSD, titulky, riadok od hostiteľa)
@@ -1462,13 +1462,15 @@ fn cena_zvuku(p: &Prehravanie, ramcov_spolu: u64, takt: u32, budeni: u64) -> Str
         None => "-".into(),
     };
     let praca = p.praca();
-    riadok_ceny_zvuku(
+    let cena = riadok_ceny_zvuku(
         &dekoder,
         praca.dekodovanie_zvuku_ns + praca.prevod_zvuku_ns,
         ramcov_spolu,
         takt,
         budeni,
-    )
+    );
+    // H233: pakety zvuku, ktoré dekodér odmietol (AC-3/E-AC-3 – napr. ECPL – hrali ako ticho svojej dĺžky)
+    format!("{cena} odmietnutych={}", p.stav(sys::monotonny_ns()).chybnych_paketov_zvuku)
 }
 
 /// H229: text polí [`cena_zvuku`] (bez zvuku `ms_na_s=- budeni_s=-`).
