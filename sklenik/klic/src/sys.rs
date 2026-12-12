@@ -598,9 +598,18 @@ impl Udalosti {
         Ok(u)
     }
 
-    /// Čaká najviac `ms` milisekúnd. Vráti `true`, ak prišla aspoň jedna udalosť (všetky sa vyberú).
-    pub fn cakaj(&self, ms: u64) -> bool {
-        self.cakaj_so_vstupmi(ms, &mut [], &[]).0
+    /// **H236:** dávka udalostí jadra dobehne (najviac `najviac`, koniec po `krok_ms` bez udalosti) – vráti, či v nej
+    /// bola zmena výstupu obrazu ([`je_hotplug_drm`]). Skúška 12. 12. na 02 X96 Max Plus [F]: odpojenie HDMI Domov
+    /// dostal (08:00:46), pripojenie televízora už nie – udalosti počas utíchania dávky sa predtým zahodili aj
+    /// s `HOTPLUG=1` (pri pripojení ich jadro pošle niekoľko za sebou).
+    pub fn dobehni(&self, krok_ms: u64, najviac: std::time::Duration) -> bool {
+        dobehni_davku(
+            || {
+                let (bola, _, d) = self.cakaj_so_vstupmi(krok_ms, &mut [], &[]);
+                (bola, d.hdmi)
+            },
+            najviac,
+        )
     }
 
     /// Čaká na udalosti jadra aj na vstupné zariadenia (`/dev/input/event*` – klávesnica, myš, diaľkový
@@ -749,6 +758,21 @@ pub fn je_hotplug_drm(sprava: &[u8]) -> bool {
         hotplug |= pole == b"HOTPLUG=1";
     }
     drm && hotplug
+}
+
+/// **H236:** dávka udalostí dobehne – `cakaj` vráti (prišla udalosť, bola v nej zmena výstupu obrazu); koniec po
+/// prvom čakaní bez udalosti alebo po `najviac`. Vráti, či v dávke bola zmena výstupu obrazu (nezahodí sa).
+pub fn dobehni_davku(mut cakaj: impl FnMut() -> (bool, bool), najviac: std::time::Duration) -> bool {
+    let zaciatok = std::time::Instant::now();
+    let mut hdmi = false;
+    while zaciatok.elapsed() < najviac {
+        let (bola, h) = cakaj();
+        hdmi |= h;
+        if !bola {
+            break;
+        }
+    }
+    hdmi
 }
 
 impl DavkaVstupu {
@@ -1603,6 +1627,37 @@ mod skusky {
 
     use super::*;
     use std::time::Duration;
+
+    /// **H236** (skúška 12. 12. na 02 X96 Max Plus: odpojenie HDMI zachytené, pripojenie nie): zmena výstupu obrazu
+    /// počas utíchania dávky udalostí jadra sa nezahodí – pripojenie televízora (`HOTPLUG=1` za inou udalosťou
+    /// v dávke) Domov dostane; dávka končí prvým čakaním bez udalosti alebo po lehote.
+    #[test]
+    fn h236_hotplug_pocas_utichania_davky() {
+        let davka = |kola: Vec<(bool, bool)>| {
+            let mut i = 0;
+            let mut kol = 0;
+            let h = dobehni_davku(
+                || {
+                    kol += 1;
+                    let x = kola.get(i).copied().unwrap_or((false, false));
+                    i += 1;
+                    x
+                },
+                Duration::from_secs(1),
+            );
+            (h, kol)
+        };
+        // odpojenie: HDMI hneď v prvej dávke (to volajúci má), utíchanie bez ďalšej zmeny
+        assert_eq!(davka(vec![(true, false)]), (false, 2));
+        // pripojenie: najprv iná udalosť (CEC, USB), HOTPLUG až v utíchaní – predtým sa stratil
+        assert_eq!(davka(vec![(true, false), (true, true), (true, false)]), (true, 4));
+        // ticho – jedno čakanie
+        assert_eq!(davka(vec![]), (false, 1));
+        // nekončiaca dávka – najviac lehota (nie nekonečná slučka)
+        let t = std::time::Instant::now();
+        assert!(dobehni_davku(|| (true, true), Duration::from_millis(20)));
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
 
     /// H27: čakanie udalosti vstupu v jadre z času v `struct input_event`.
     #[test]

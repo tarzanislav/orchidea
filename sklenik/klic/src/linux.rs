@@ -5321,12 +5321,6 @@ pub fn spusti() {
                     &ine,
                 );
                 let sys::DavkaVstupu { cinnost: vstup, stlacene, klavesy, cakanie, zlucene, hdmi } = davka;
-                // H225 (skúška 11. 12. na 02 – kábel HDMI prepnutý z umelého monitora na televízor počas behu): zmena
-                // výstupu obrazu – bežiaci Domov znova prečíta EDID a prepočíta stupnicu (bez reštartu)
-                if hdmi && tv_domov.bezi() {
-                    tv_domov.hdmi_hotplug();
-                    hlas("TV (A8): HDMI – zmena výstupu obrazu (udalosť jadra) → Domov");
-                }
                 // H70: stlačenie, ktoré jadro (rc-core, NEC) zlúčilo s držaním – ide ďalej ako stlačenie (je
                 // v `klavesy`); opakovanie toho klávesu pri držaní chvíľu nie (krok by bol dvakrát)
                 for k in &zlucene {
@@ -5481,10 +5475,15 @@ pub fn spusti() {
                         hlas(&r);
                     }
                 }
-                if bola {
-                    // pripojenie zariadenia je dávka udalostí – počká sa, kým utíchne (najviac 1 s)
-                    let t = Instant::now();
-                    while t.elapsed() < Duration::from_secs(1) && u.cakaj(200) {}
+                // pripojenie zariadenia je dávka udalostí – počká sa, kým utíchne (najviac 1 s); H236: zmena výstupu
+                // obrazu z celej dávky ostáva (predtým sa počas utíchania zahodila – pripojenie TV Domov nedostal)
+                let hdmi = hdmi | (bola && u.dobehni(200, Duration::from_secs(1)));
+                // H225 (skúška 11. 12. na 02 – kábel HDMI prepnutý z umelého monitora na televízor počas behu): zmena
+                // výstupu obrazu – bežiaci Domov znova prečíta EDID a prepočíta stupnicu (bez reštartu); H236: až po
+                // utíchnutí dávky (stav konektora je ustálený), jedna správa za dávku
+                if hdmi && tv_domov.bezi() {
+                    tv_domov.hdmi_hotplug();
+                    hlas("TV (A8): HDMI – zmena výstupu obrazu (udalosť jadra) → Domov");
                 }
                 bola
             }
