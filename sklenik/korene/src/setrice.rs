@@ -60,6 +60,13 @@ pub const REPOZITAR: &str = "https://github.com/tarzanislav/orchidea";
 pub const BALIKY_TXT: &str = include_str!("../../../setrice/BALIKY.TXT");
 
 /// Hlavička `User-Agent` podľa pravidiel Wikimedia (meno programu, verzia, kontakt = verejný repozitár).
+/// **H252 (server 12. 12. 17:06 „svetove-maliarstvo – otázka zlyhala (HTTP 403)“, o 26 min tá istá otázka prešla):**
+/// hlavička `Accept` ku každej žiadosti – rozhrania múzeí (The Met za ochranou CDN) odmietajú žiadosti bez nej
+/// častejšie; odpoveď JSON, HTML (Web umenia) aj obrázok.
+pub const ACCEPT: &str = "application/json, text/html;q=0.9, image/*;q=0.8, */*;q=0.5";
+/// **H252:** HTTP 403 zo zdroja (ochrana pred robotmi, dočasný limit) – nie trvalá chyba: znova o toľko sekúnd.
+pub const CAKANIE_PO_403_S: u64 = 1800;
+
 pub fn user_agent(program: &str, verzia: &str) -> String {
     format!("ORCHIDEA-{program}/{verzia} (+{REPOZITAR})")
 }
@@ -1292,6 +1299,129 @@ pub fn zipy_v(koren: &Path) -> Vec<PathBuf> {
     v
 }
 
+// ------------------------------------------------------------------------- H252: obrázky zo servera zberača
+
+/// **H252 (vlastník 12. 12. 17:40 – „Fotky – Slovensko ukázal len Orchideu“; server zberača už mal 12 obrázkov
+/// balíka slovensko, krabička 0):** krabička v LAN berie **hotové obrázky zo servera zberača** (`_setrice\<balík>\`) –
+/// žiadosť `ziadost=setric-obrazok` s menom balíka a odtlačkami obrázkov, ktoré už má; zberač vráti jeden ďalší
+/// obrázok (riadok ZOZNAM.TXT a súbor JPEG – už upravený, bez nového kódovania) a koľko ich má. Zvonka (Commons,
+/// múzeá) krabička sťahuje len vtedy, keď zberač neodpovedá (mimo domácej siete).
+pub const ZIADOST_OBRAZOK: &str = "setric-obrazok";
+
+/// Žiadosť krabičky: meno balíka a odtlačky obrázkov, ktoré už má (`b3:…`).
+pub fn ziadost_obrazka(balik: &str, mam: &[String]) -> Vec<u8> {
+    let mut t = format!("balik={balik}\n");
+    for o in mam.iter().take(NAJVIAC_POLOZIEK_SERVERA) {
+        t += o;
+        t.push('\n');
+    }
+    t.into_bytes()
+}
+
+/// Žiadosť → (balík, odtlačky). Neznámy balík → chyba (pevný text).
+pub fn ziadost_obrazka_z_bajtov(
+    d: &[u8],
+) -> Result<(String, std::collections::HashSet<String>), &'static str> {
+    if d.len() > 1 << 20 {
+        return Err("žiadosť je priveľká");
+    }
+    let t = std::str::from_utf8(d).map_err(|_| "žiadosť nie je v kódovaní UTF-8")?;
+    let mut r = t.lines();
+    let balik = r.next().and_then(|x| x.strip_prefix("balik=")).map(str::trim).unwrap_or_default();
+    if !platne_meno_balika(balik) || self::balik(balik).is_none() {
+        return Err("neznámy balík šetriča");
+    }
+    let mam =
+        r.map(str::trim).filter(|o| o.starts_with("b3:") && o.len() <= 40).map(str::to_string).collect();
+    Ok((balik.to_string(), mam))
+}
+
+/// Odpoveď zberača: koľko celých obrázkov balíka má, koľko z nich krabička ešte nemá a jeden z nich.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OdpovedObrazka {
+    pub na_serveri: usize,
+    pub zostava: usize,
+    pub obrazok: Option<(Zaznam, Vec<u8>)>,
+}
+
+/// **Server:** odpoveď z priečinka balíkov `koren` (`_setrice`) – prvý celý obrázok, ktorý krabička nemá.
+pub fn odpoved_obrazka(koren: &Path, d: &[u8]) -> Result<Vec<u8>, String> {
+    let (balik, mam) = ziadost_obrazka_z_bajtov(d).map_err(str::to_string)?;
+    let dir = koren.join(&balik);
+    let zoznam = Zoznam::citaj(&dir);
+    let cele: Vec<&Zaznam> = zoznam.zaznamy.iter().filter(|z| je_cely(&dir, z)).collect();
+    let nove: Vec<&&Zaznam> = cele.iter().filter(|z| !mam.contains(&z.odtlacok)).collect();
+    let mut t = format!("na_serveri={} zostava={}\n", cele.len(), nove.len()).into_bytes();
+    if let Some(z) = nove.first() {
+        let data = std::fs::read(dir.join(&z.subor))
+            .map_err(|e| format!("obrázok sa nedá čítať ({:?})", e.kind()))?;
+        t.extend_from_slice(z.riadok().as_bytes());
+        t.push(b'\n');
+        t.extend_from_slice(&data);
+    }
+    Ok(t)
+}
+
+/// Odpoveď → [`OdpovedObrazka`]; neplatná → `None` (obrázok sa overí až pri zápise – [`pridaj_zo_zberaca`]).
+pub fn odpoved_obrazka_z_bajtov(d: &[u8]) -> Option<OdpovedObrazka> {
+    let k1 = d.iter().position(|&b| b == b'\n')?;
+    let hlavicka = std::str::from_utf8(&d[..k1]).ok()?;
+    let mut na_serveri = None;
+    let mut zostava = None;
+    for c in hlavicka.split_whitespace() {
+        if let Some(n) = c.strip_prefix("na_serveri=") {
+            na_serveri = n.parse().ok();
+        } else if let Some(n) = c.strip_prefix("zostava=") {
+            zostava = n.parse().ok();
+        }
+    }
+    let zvysok = &d[k1 + 1..];
+    let obrazok = match zvysok.iter().position(|&b| b == b'\n') {
+        Some(k2) => {
+            let z = Zaznam::z_riadku(std::str::from_utf8(&zvysok[..k2]).ok()?.trim())?;
+            Some((z, zvysok[k2 + 1..].to_vec()))
+        }
+        None => None,
+    };
+    Some(OdpovedObrazka { na_serveri: na_serveri?, zostava: zostava?, obrazok })
+}
+
+/// **Krabička:** obrázok zo zberača do balíka na karte (`koren` = `ORCHIDEA/PAMAT/SETRICE`) – ako import: overí
+/// veľkosť, odtlačok a JPEG, rovnaké id ani súbor neprepíše, dodrží najviac obrázkov balíka a `limit_bajtov`.
+/// `Ok(true)` = pribudol.
+pub fn pridaj_zo_zberaca(
+    koren: &Path,
+    balik_meno: &str,
+    z: Zaznam,
+    d: &[u8],
+    limit_bajtov: u64,
+) -> Result<bool, String> {
+    let Some(b) = balik(balik_meno) else { return Err("neznámy balík šetriča".into()) };
+    // H254: aj strop jedného obrázka ako import zo zipu ([`NAJVIAC_OBRAZOK`])
+    if d.len() as u64 != z.bajtov
+        || z.bajtov > NAJVIAC_OBRAZOK
+        || odtlacok(d) != z.odtlacok
+        || !d.starts_with(&[0xFF, 0xD8, 0xFF])
+    {
+        return Err("obrázok zo zberača nesedí (veľkosť, odtlačok alebo JPEG)".into());
+    }
+    let dir = koren.join(balik_meno);
+    let mut zoznam = Zoznam::citaj(&dir);
+    if zoznam.podla_id(&z.polozka.id).is_some()
+        || zoznam.podla_suboru(&z.subor).is_some()
+        || dir.join(&z.subor).exists()
+    {
+        return Ok(false);
+    }
+    if zoznam.zaznamy.len() >= b.najviac || bajtov_spolu(koren).saturating_add(z.bajtov) > limit_bajtov {
+        return Ok(false);
+    }
+    zapis_obrazok(&dir, &z.subor, d).map_err(|e| format!("obrázok sa nezapísal ({:?})", e.kind()))?;
+    zoznam.zaznamy.push(z);
+    zoznam.zapis(&dir, b.nadpis("sk")).map_err(|e| format!("zoznam sa nezapísal ({:?})", e.kind()))?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -1769,5 +1899,50 @@ mod skusky {
             zipy_v(&k).iter().map(|p| p.strip_prefix(&k).unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(v.len(), 2, "{v:?}");
         let _ = std::fs::remove_dir_all(&k);
+    }
+
+    /// **H252:** server dá krabičke obrázky, ktoré nemá, po jednom; krabička ich zapíše ako import (nič dvakrát).
+    #[cfg_attr(target_family = "wasm", ignore = "dočasný priečinok")]
+    #[test]
+    fn h252_obrazky_zo_zberaca() {
+        let t = std::env::temp_dir().join(format!("h252-setrice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (server, karta) = (t.join("server"), t.join("karta"));
+        let b = balik("slovensko").unwrap();
+        let mut zoznam = Zoznam::default();
+        for i in 0..3u8 {
+            let d = vec![0xFF, 0xD8, 0xFF, i, 1, 2, 3];
+            let subor = format!("{i:016x}.jpg");
+            zapis_obrazok(&server.join("slovensko"), &subor, &d).unwrap();
+            let p = Polozka {
+                id: format!("commons:File:{i}.jpg"),
+                licencia: Some(Licencia::Cc0),
+                ..Default::default()
+            };
+            zoznam.zaznamy.push(Zaznam { subor, bajtov: d.len() as u64, odtlacok: odtlacok(&d), polozka: p });
+        }
+        zoznam.zapis(&server.join("slovensko"), b.nadpis("sk")).unwrap();
+        let mut pribudlo = 0;
+        for _ in 0..5 {
+            let mam: Vec<String> =
+                Zoznam::citaj(&karta.join("slovensko")).zaznamy.iter().map(|z| z.odtlacok.clone()).collect();
+            let odp = odpoved_obrazka(&server, &ziadost_obrazka("slovensko", &mam)).unwrap();
+            let o = odpoved_obrazka_z_bajtov(&odp).unwrap();
+            assert_eq!(o.na_serveri, 3);
+            assert_eq!(o.zostava, 3 - mam.len());
+            match o.obrazok {
+                Some((z, d)) => {
+                    // poškodený obrázok sa nezapíše
+                    assert!(pridaj_zo_zberaca(&karta, "slovensko", z.clone(), &d[1..], u64::MAX).is_err());
+                    assert!(pridaj_zo_zberaca(&karta, "slovensko", z.clone(), &d, u64::MAX).unwrap());
+                    assert!(!pridaj_zo_zberaca(&karta, "slovensko", z, &d, u64::MAX).unwrap(), "dvakrát nie");
+                    pribudlo += 1;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(pribudlo, 3);
+        assert!(ziadost_obrazka_z_bajtov(b"balik=../x\n").is_err());
+        let _ = std::fs::remove_dir_all(&t);
     }
 }

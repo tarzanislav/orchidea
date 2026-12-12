@@ -61,6 +61,8 @@ mod synchronizacia;
 mod tematicke;
 // H217: krajina pôvodu titulov – pamäť `_krajiny`, hľadanie vo Wikidata a TMDB (len server zberača)
 mod krajiny;
+// H252: spoločná pamäť označení S3 krabičiek (id položky → TMDB, IMDb)
+mod oznacenia_s3;
 // H212: verejné tematické zoznamy – výťah z krabičky vlastníka do `_verejne-zoznamy` (krabička → zberač)
 mod verejne;
 // H240: šetriče s fotkami z voľných zdrojov – sťahovanie na serveri do `_setrice`, balíky zip (server aj PC)

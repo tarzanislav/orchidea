@@ -6620,6 +6620,8 @@ struct SluzbySetrica {
     fotky: std::collections::HashMap<&'static str, crate::setric_album::SluzbaAlbumu>,
     beziaci: Option<DruhSetrica>,
     striedanie: Option<Striedanie>,
+    /// **H252:** nastavenia posledného obrázkového šetriča – fotky bez obrázkov prejdú na Filmy S3 (nie Orchideu)
+    posledne_n: Option<NastaveniaSetrica>,
 }
 
 impl SluzbySetrica {
@@ -6815,6 +6817,7 @@ fn spusti_druh(
                 sl.posli(crate::setric_album::PrikazAlbumu::Zacni { sirka: w, vyska: h, obdobie });
             }
             sluzby.beziaci = Some(druh);
+            sluzby.posledne_n = Some(n);
             println!("TV obraz: šetrič – {} ({}; {preco})", meno_setrica(druh), nt::popis_setrica(&n));
             (Some(AlbumDomova::novy(st, n)), None)
         }
@@ -6857,6 +6860,19 @@ fn sprava_albumu(
                 Some((druh, n)) => {
                     let preco = format!("striedanie – {} bez obrázkov", bez.map_or("?", meno_setrica));
                     (*album, *nocna) = spusti_druh(druh, n, o, st, d, v, pocasie, sluzby, &preco);
+                }
+                // H252 (vlastník 12. 12. 17:40 – „Fotky – Slovensko ukázal len Orchideu“): balík fotiek, ktorý ešte
+                // nemá obrázky (sťahuje sa – zo servera zberača alebo zo zdroja), dovtedy dá Filmy S3; bez pozadí
+                // filmov (Filmy pošlú tiež Žiadna) až potom Nočná orchidea
+                None if bez.is_some_and(|b| b.balik().is_some())
+                    && sluzby.sluzba(DruhSetrica::FilmyS3).is_some()
+                    && sluzby.posledne_n.is_some() =>
+                {
+                    let n = sluzby.posledne_n.expect("overené vyššie");
+                    let preco =
+                        format!("{} sa pripravuje – zatiaľ filmy S3", bez.map_or("fotky", meno_setrica));
+                    (*album, *nocna) =
+                        spusti_druh(DruhSetrica::FilmyS3, n, o, st, d, v, pocasie, sluzby, &preco);
                 }
                 None => {
                     let preco = format!("{} bez obrázkov", bez.map_or("album", meno_setrica));

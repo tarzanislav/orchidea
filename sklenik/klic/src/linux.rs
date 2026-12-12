@@ -2907,11 +2907,13 @@ pub fn spusti() {
                 // filmu a [`crate::domov_pokoj::SIET_PO_CINNOSTI`] po poslednom stlačení čip siete nespí (02 X96 8. 12.
                 // 20:29 po Stop filmu 3× „S3: priebeh – chyba (sieť nedostupná)“, o 7 s v poriadku; 7. 12. IPTV „výpadok
                 // siete“ 4× – [H] rozhranie vypnuté R191); v hlbokom pokoji Domova (šetrič, vypnutý obraz) spí ako doteraz
+                // H252/H254 N1: aj keď proces Domova žiada sieť pre prácu na pozadí (výťah, párovanie S3, token) – súbor
+                // v pamäti RAM čerstvejší ako 120 s (jeden `stat` za krok)
                 let domov_treba = crate::domov_pokoj::siet_treba_domovu(
                     tv_domov.prehrava() || film.bezi(),
                     tv_domov.bezi(),
                     posledna_aktivita.elapsed(),
-                );
+                ) || crate::domov_pokoj::siet_ziadana_domovom();
                 let zber_treba = crate::zber::treba_siet()
                     || crate::internet::treba_siet()
                     || hybrid.bezi()

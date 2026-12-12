@@ -70,6 +70,8 @@ struct Vystupy {
     vyska: u32,
     riadok_y: u32,
     riadok_uv: u32,
+    /// H252: posun farby v jednom buffri (NV12) – riadok jasu × výška buffra
+    posun_uv: u32,
 }
 
 fn priprav_vystupy(fd: i32) -> io::Result<Vystupy> {
@@ -83,12 +85,20 @@ fn priprav_vystupy(fd: i32) -> io::Result<Vystupy> {
         zarad(fd, VYSTUP, i as u32, b, &[], 0)?;
     }
     prud(fd, VYSTUP, true)?;
+    // H252: NV12 s jednou rovinou má farbu s riadkom jasu (predtým šírka – RPi 400 720×576: „UV 720 B“ pri 736)
+    let r = crate::dekoder::rozlozenie_bez_kontroly(
+        f.mp.sirka,
+        f.mp.vyska,
+        rovin,
+        [(f.mp.roviny[0].velkost, f.mp.roviny[0].riadok), (f.mp.roviny[1].velkost, f.mp.roviny[1].riadok)],
+    );
     Ok(Vystupy {
         bufy,
         sirka: f.mp.sirka,
         vyska: f.mp.vyska,
-        riadok_y: f.mp.roviny[0].riadok.max(f.mp.sirka),
-        riadok_uv: f.mp.roviny[1].riadok.max(f.mp.sirka),
+        riadok_y: r.riadok[0],
+        riadok_uv: r.riadok[1],
+        posun_uv: r.posun_uv,
     })
 }
 
@@ -257,13 +267,13 @@ pub fn skus_s<C: Cakane + ?Sized>(
             }
         }
         // vrátené buffre toku
-        while let Ok(Some((i, _, _, _))) = vyber(fd, VSTUP, 1) {
+        while let Ok(Some((i, _, _, _, _))) = vyber(fd, VSTUP, 1) {
             volne.push(i);
         }
         // hotové snímky
         if let Some(vy) = vystupy.as_mut() {
             loop {
-                let (i, priznaky, _, cas) = match vyber(fd, VYSTUP, vy.bufy[0].mapy.len()) {
+                let (i, priznaky, _, cas, _) = match vyber(fd, VYSTUP, vy.bufy[0].mapy.len()) {
                     Ok(Some(x)) => x,
                     Ok(None) => break,
                     Err(e) => {
@@ -277,7 +287,12 @@ pub fn skus_s<C: Cakane + ?Sized>(
                 if obsah && v.snimok < cakane.pocet() {
                     v.rozmer = (vy.sirka, vy.vyska);
                     let (cs, cv) = cakane.rozmer();
-                    let (y, cb, cr) = rozbal_nv12(buf, cs, cv, vy.riadok_y as usize, vy.riadok_uv as usize);
+                    let (y, cb, cr) = rozbal_nv12(
+                        buf,
+                        cs,
+                        cv,
+                        (vy.riadok_y as usize, vy.riadok_uv as usize, vy.posun_uv as usize),
+                    );
                     let p = cakane.porovnaj(v.snimok, &y, &cb, &cr, v.prva_chyba.is_none());
                     if v.poradie.len() < 16 {
                         v.poradie.push((p.najblizsi.0, p.najblizsi.1, cas));
@@ -310,13 +325,13 @@ pub fn skus_s<C: Cakane + ?Sized>(
     }
 }
 
-/// NV12 (Y a striedavé Cb/Cr) s dĺžkou riadkov `riadok_*` → tri roviny bez zarovnania.
+/// NV12 (Y a striedavé Cb/Cr) s dĺžkou riadkov `riadok_*` → tri roviny bez zarovnania. H252: farba v jednom
+/// buffri začína na `posun_uv` (za jasom výšky buffra, nie viditeľnej výšky).
 fn rozbal_nv12(
     buf: &mut Buf,
     sirka: usize,
     vyska: usize,
-    riadok_y: usize,
-    riadok_uv: usize,
+    (riadok_y, riadok_uv, posun_uv): (usize, usize, usize),
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut y = Vec::with_capacity(sirka * vyska);
     let mut cb = Vec::with_capacity(sirka * vyska / 4);
@@ -324,7 +339,7 @@ fn rozbal_nv12(
     let jedna_rovina = buf.mapy.len() == 1;
     let (rov_y, rov_uv) = if jedna_rovina {
         let vsetko = buf.mapy[0].bajty();
-        let (a, b) = vsetko.split_at(riadok_y * vyska);
+        let (a, b) = vsetko.split_at(posun_uv.max(riadok_y * vyska).min(vsetko.len()));
         (a.to_vec(), b.to_vec())
     } else {
         (buf.mapy[0].bajty().to_vec(), buf.mapy[1].bajty().to_vec())

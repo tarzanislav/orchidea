@@ -126,6 +126,12 @@ pub fn poziadaj(sprava: Sprava) -> Result<Vec<u8>, String> {
     zber::poziadaj(adresa, &kluc, &n, &sprava, Duration::from_secs(30))
 }
 
+/// **H254:** kľúč domácnosti (proces 1 – soľ odtlačku servera S3 v spoločnej pamäti označení); `None` = ešte nie je.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn kluc_domacnosti() -> Option<[u8; 32]> {
+    STAV.lock().ok()?.kluc
+}
+
 /// Zapne odosielanie (raz, keď je známe nastavenie s kľúčom domácnosti).
 pub fn zapni(kluc: [u8; 32], identita: Identita) {
     let Ok(mut s) = STAV.lock() else { return };

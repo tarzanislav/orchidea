@@ -2150,14 +2150,20 @@ impl std::fmt::Debug for PamatDomovaS3 {
 }
 
 /// H71: predohrev zo servera smie? Teplota neznáma alebo pod cieľom strážcu o [`PREDOHREV_POD_CIELOM`] °C.
+/// **H252:** vlákno S3 už bránu pod cieľom nepoužíva ([`je_teplo_krabicky`] = strop strážcu); ostáva pre skúšky.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn chladne_na_predohrev(teplota: Option<f64>, ciel: f64) -> bool {
     teplota.is_none_or(|t| t < ciel - PREDOHREV_POD_CIELOM)
 }
 
 /// H71: krabička je teplá – predohrev nepôjde na server (čidlo jadra a cieľ strážcu ako služba plagátov).
+/// **H252 (vlastník a A 12. 12. 17:50; denník 02 X96 Max Plus 17:45:38 „výťah čaká, krabička je teplá“ – X96 pri TV
+/// v pokoji 63–66 °C, pod cieľ 55 °C nikdy):** jedna brána pre **všetky práce S3 na pozadí** (výťah verejných zoznamov,
+/// zber Náhodného výberu, predohrev, detail vopred, párovanie a krajiny) – **strop strážcu** ([`chladne_na_parovanie`],
+/// TV krabička 65 °C), nie cieľ. Sú to len malé JSON zo siete po jednom s odstupom (tempo, pokoj bez klávesu, nehrá
+/// film) – teplo nepridajú; pod cieľom by na X96 nebežali nikdy.
 fn je_teplo_krabicky() -> bool {
-    let t = crate::plagaty::Teplo::krabicky();
-    !chladne_na_predohrev((t.citaj)(), t.ciel)
+    nad_stropom_krabicky()
 }
 
 /// **H237:** dopĺňanie označení knižnice (párovanie H214/H224 – len malý JSON zo siete, žiadne dekódovanie) smie?
@@ -4818,6 +4824,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         };
         match pokoj {
             Some(p) if p < self.nahodne.pokoj => Err(BrzdaZberu::Cakaj(self.nahodne.pokoj - p)),
+            // H254 N1: sieť pre prácu na pozadí
+            _ if !(self.siet_pozadia)() => Err(BrzdaZberu::Cakaj(crate::domov_pokoj::SIET_DOMOVA_POCKAT)),
             _ => Ok(()),
         }
     }
@@ -4976,6 +4984,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         };
         match pokoj {
             Some(p) if p < sv::POKOJ => Err((Some(sv::POKOJ - p), false)),
+            // H254 N1: sieť pre prácu na pozadí (KLÍČ ju v pokoji uspí) – prvá žiadosť počká, kým sa zobudí
+            _ if !(self.siet_pozadia)() => Err((Some(crate::domov_pokoj::SIET_DOMOVA_POCKAT), false)),
             _ => Ok(dnes),
         }
     }
@@ -5164,6 +5174,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let treba = if detaily { sv::POKOJ } else { sp::POKOJ_KNIZNICE };
         match pokoj {
             Some(p) if p < treba => Err((Some(treba - p), false)),
+            // H254 N1: sieť pre prácu na pozadí
+            _ if !(self.siet_pozadia)() => Err((Some(crate::domov_pokoj::SIET_DOMOVA_POCKAT), false)),
             _ => Ok((dnes, ciele)),
         }
     }
@@ -5311,7 +5323,71 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             return None;
         }
         let hra = self.film.is_some() || (self.hra_film)();
-        self.krajiny.lock().ok()?.budenie(Instant::now(), hra)
+        let teraz = Instant::now();
+        let k = self.krajiny.lock().ok()?.budenie(teraz, hra);
+        // H252: výmena spoločnej pamäte označení (najviac raz za 5 s – súbor pre proces 1 čaká aj 30 s)
+        let z = self.adresa_klienta.as_ref().and_then(|_| self.parovanie.budenie_zdielania(teraz)).map(|d| {
+            // H254: žiadosť ešte čaká na proces 1 (zberač neodpovedá, starší zberač, krabička mimo domu – súbor
+            // ostáva) – vlákno sa nebudí každých 5 s, len raz za minútu pozrie odpoveď
+            let caka = self.krajiny_priecinok.join(crate::s3_krajiny::SUBOR_OZNACENI).exists();
+            d.max(if caka { crate::s3_parovanie::ZDIELANIE_PO_NOVYCH } else { Duration::from_secs(5) })
+        });
+        [k, z].into_iter().flatten().min()
+    }
+
+    /// **H252 – spoločná pamäť označení S3 (rozdelenie práce krabičiek v LAN):** odpoveď zberača (výsledky detailov
+    /// iných krabičiek s tým istým serverom S3) do pamäte párovania – doplnenie ich preskočí – a do krajín pôvodu;
+    /// potom žiadosť pre proces 1 s vlastnými novými výsledkami (najviac jedna čaká). Kľúč servera je odtlačok
+    /// adresy – adresa nejde nikam. Do záznamu len počty.
+    fn zdielanie_oznaceni(&mut self, teraz: Instant) {
+        use crate::s3_krajiny as sk;
+        let Some(adresa) = self.adresa_klienta.clone() else { return };
+        if !self.parovanie.nacitane {
+            self.nacitaj_parovanie();
+        }
+        if let Some(d) = sk::vezmi_odpoved_oznaceni(&self.krajiny_priecinok)
+            && let Some((nove, pre_krajiny)) = self.parovanie.prijmi_zdielane(&d)
+        {
+            if !pre_krajiny.is_empty()
+                && let Ok(mut g) = self.krajiny.lock()
+            {
+                let (den, t) = (sklenik_korene::krajiny::dnes(), Instant::now());
+                for (id, serial, o) in pre_krajiny {
+                    let druh = if serial {
+                        sklenik_korene::krajiny::Druh::Serial
+                    } else {
+                        sklenik_korene::krajiny::Druh::Film
+                    };
+                    g.pridaj_oznacenia(&id, Some(druh), o, den, t);
+                }
+            }
+            if nove > 0 {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: označenia knižnice od iných krabičiek (zberač) – nových {nove}"
+                )));
+            }
+            let t = self.parovanie.text_pamate();
+            let _ = self.m.otvor_pamat().and_then(|o| {
+                zapis_slot_najviac(
+                    o.priecinok(),
+                    crate::s3_parovanie::SLOT,
+                    t.as_bytes(),
+                    crate::s3_parovanie::NAJVIAC_BAJTOV_SLOTU,
+                )
+            });
+        }
+        if self.krajiny_priecinok.join(sk::SUBOR_OZNACENI).exists() {
+            return;
+        }
+        let kluc = sklenik_korene::oznacenia_s3::kluc_servera(&adresa);
+        if let Some(z) = self.parovanie.ziadost_zdielania(&kluc, teraz)
+            && let Err(e) = sk::zapis_run(&self.krajiny_priecinok, sk::SUBOR_OZNACENI, &z)
+        {
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: označenia knižnice – výmena sa nedá odovzdať procesu 1 ({:?})",
+                e.kind()
+            )));
+        }
     }
 
     /// **H217:** krok krajín bez siete – pamäť z karty (raz), odpoveď zberača od procesu 1 do pamäte a na kartu,
@@ -5368,6 +5444,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
             }
         }
+        // H252: spoločná pamäť označení S3 cez zberač (len súbory pre proces 1, bez siete S3)
+        self.zdielanie_oznaceni(teraz);
         // žiadosť len v pokoji (nehrá film) a len jedna naraz
         if self.film.is_some() || (self.hra_film)() {
             return false;
@@ -6071,11 +6149,15 @@ struct VlaknoS3<M> {
     adresa_klienta: Option<String>,
     priecinok_s3: Option<PathBuf>,
     generacia_adresy: u64,
-    /// H71: krabička je teplá (predohrev nejde na server; H154 – ani detail vopred; H181 – ani zber na pozadí)
+    /// H71: krabička je teplá (predohrev nejde na server; H154 – ani detail vopred; H181 – ani zber na pozadí;
+    /// H212 – ani výťah). **H252:** nad stropom strážcu ([`je_teplo_krabicky`]), nie nad cieľom.
     teplo: fn() -> bool,
     /// **H237:** krabička nad stropom strážcu – párovanie a označenia knižnice (len JSON zo siete) čakajú
     /// ([`nad_stropom_krabicky`])
     teplo_parovania: fn() -> bool,
+    /// **H254 N1:** žiada sieť pre prácu na pozadí ([`crate::domov_pokoj::ziadaj_siet`]); `false` = sieť mohla
+    /// spať – práca počká [`crate::domov_pokoj::SIET_DOMOVA_POCKAT`]
+    siet_pozadia: fn() -> bool,
     /// **H181 D1:** hrá film – akýkoľvek (S3, IPTV, LÝRA): Domov nemá obrazovku ([`crate::tv_obrazovka::hra_film`])
     hra_film: fn() -> bool,
     /// **H181 D1:** pokoj od posledného klávesu ovládača ([`crate::plagaty::pokoj`]; `None` = nevedno)
@@ -6261,6 +6343,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
             teplo_parovania: if cfg!(test) { || false } else { nad_stropom_krabicky },
+            siet_pozadia: if cfg!(test) { || true } else { crate::domov_pokoj::ziadaj_siet },
             hra_film: if cfg!(test) { || false } else { crate::tv_obrazovka::hra_film },
             pokoj_klaves: if cfg!(test) { || None } else { crate::plagaty::pokoj },
             detail_otvoreny: if cfg!(test) { || false } else { detail_na_obrazovke },
@@ -6284,7 +6367,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             verejne_priecinok: PathBuf::from(crate::s3_verejne::PRIECINOK_BALIKA),
             verejne_v_teple: false,
             parovanie_zapnute: !cfg!(test),
-            parovanie: Default::default(),
+            // H252: rozdelenie práce krabičiek – iné poradie doplnenia na každej (semienko z času štartu vlákna)
+            parovanie: {
+                let mut p = crate::s3_parovanie::Parovanie::default();
+                p.semienko = if cfg!(test) {
+                    0
+                } else {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(1, |d| d.as_nanos() as u64 | 1)
+                };
+                p
+            },
             parovanie_dalsi: None,
             parovanie_volby: None,
             parovanie_ciele: crate::s3_tematicke::ciele,
@@ -7373,6 +7467,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     // H163 (nález H159 D1): adresa zmenená počas spánku (telefón, PC) – klient starého servera preč,
                     // skôr ako obnoví token a novú dvojicu uloží na kartu k novej adrese
                     self.over_zmenu_adresy();
+                    // H254 N1 (denník 02 16:21, 17:59 „obnova tokenu vopred zlyhala (sieť nedostupná)“): najprv sieť –
+                    // spala → obnova o 10 s, bez chyby
+                    if !(self.siet_pozadia)() {
+                        self.obnova_tokenu_neskor =
+                            Some(Instant::now() + crate::domov_pokoj::SIET_DOMOVA_POCKAT);
+                        continue;
+                    }
                     let r = self.klient.as_mut().map(|k| k.obnov_ak_treba());
                     // obnovené → ďalšie budenie podľa novej platnosti; inak (chyba, netreba, bez klienta) s odkladom
                     // – H126: aj keď je obnovený token hneď zase na obnovu
@@ -23652,14 +23753,15 @@ mod skusky {
             v.parovanie_ciele = ciele_h214;
             v
         };
-        // H224: označenia celej knižnice sú dnes hotové (riadok `dopln=` na karte) – skúška len párovania zoznamov
+        // H224: označenia celej knižnice sú dnes hotové (riadok `hotovo=` na karte – H252) – skúška len párovania
+        // zoznamov
         let dnes = orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 11).dni();
         m.otvor_pamat()
             .and_then(|o| {
                 zapis_slot_najviac(
                     o.priecinok(),
                     crate::s3_parovanie::SLOT,
-                    format!("v1\ndopln={dnes}\n").as_bytes(),
+                    format!("v1\nhotovo={dnes}\n").as_bytes(),
                     crate::s3_parovanie::NAJVIAC_BAJTOV_SLOTU,
                 )
             })
