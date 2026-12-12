@@ -67,6 +67,17 @@ pub fn kluc_servera(adresa: &str) -> String {
     format!("{h:016x}")
 }
 
+/// **H254 (kontrola súkromia):** FNV-1a z adresy v LAN sa dá preskúšať (~2^16 adries) – proces 1 pred odoslaním
+/// kľúč osolí **kľúčom domácnosti** (majú ho len krabičky domácnosti, do súboru zberača sa nedostane):
+/// prvých 8 bajtov BLAKE3(kľúč domácnosti ‖ „oznacenia-s3“ ‖ kľúč) šestnástkovo – stále 16 znakov.
+pub fn osolene(kluc_domacnosti: &[u8; 32], kluc: &str) -> String {
+    let mut d = Vec::with_capacity(32 + 12 + kluc.len());
+    d.extend_from_slice(kluc_domacnosti);
+    d.extend_from_slice(ZIADOST.as_bytes());
+    d.extend_from_slice(kluc.as_bytes());
+    crate::aktualizacia::odtlacok(&d)[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 impl OznacenieS3 {
     /// Riadok `id|druh|tmdb|imdb`.
     pub fn riadok(&self) -> String {
@@ -214,6 +225,15 @@ mod skusky {
 
     fn o(id: &str, tmdb: Option<u64>, imdb: Option<&str>) -> OznacenieS3 {
         OznacenieS3 { id: id.into(), druh: Druh::Film, tmdb, imdb: imdb.map(str::to_string) }
+    }
+
+    #[test]
+    fn osolenie_kluca_domacnostou() {
+        let k = kluc_servera("http://192.168.1.10:8080");
+        let a = osolene(&[1; 32], &k);
+        assert!(platny_kluc(&a) && a != k);
+        assert_eq!(a, osolene(&[1; 32], &k), "tá istá domácnosť – ten istý kľúč");
+        assert_ne!(a, osolene(&[2; 32], &k), "iná domácnosť – iný kľúč");
     }
 
     #[test]

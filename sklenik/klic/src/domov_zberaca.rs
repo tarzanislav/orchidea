@@ -211,6 +211,8 @@ static POSLEDNY_RIADOK_OZNACENI: Mutex<String> = Mutex::new(String::new());
 /// **H252:** čas ďalšej žiadosti o obrázok šetriča zo servera zberača a posledný riadok záznamu.
 static DALSI_OBRAZOK: Mutex<Option<Instant>> = Mutex::new(None);
 static POSLEDNY_RIADOK_OBRAZKA: Mutex<String> = Mutex::new(String::new());
+/// **H254:** súhrn výmen označení od posledného riadku (čas riadku, poslané, prijaté).
+static SUHRN_OZNACENI: Mutex<(Option<Instant>, usize, usize)> = Mutex::new((None, 0, 0));
 static OTAZKA_BEZI: AtomicBool = AtomicBool::new(false);
 static NOVY_BALIK: AtomicBool = AtomicBool::new(false);
 static POSLEDNY_RIADOK: Mutex<String> = Mutex::new(String::new());
@@ -294,6 +296,7 @@ pub fn po_odpovedi_zberaca() {
             let o = posli_oznacenia(
                 &mut crate::zber::poziadaj,
                 crate::zber::identita_spravy(),
+                crate::zber::kluc_domacnosti(),
                 Path::new(crate::s3_krajiny::PRIECINOK_RUN),
             );
             vybav(o, &DALSIE_OZNACENIA, &POSLEDNY_RIADOK_OZNACENI);
@@ -649,9 +652,12 @@ pub fn posli_setric(
 /// **Proces 1 (H252):** výmena spoločnej pamäte označení S3 – žiadosť vlákna S3 (`priecinok/oznacenia`: kľúč servera
 /// bez adresy, posun a nové výsledky detailov) zberaču, odpoveď do `priecinok/oznacenia-odpoved`. Prijatá → žiadosť
 /// preč (ak ju vlákno medzitým neprepísalo); neplatná → preč; starý zberač → o hodinu; iná chyba → o 5 min.
+/// **H254:** `sol` = kľúč domácnosti – kľúč servera S3 sa pred odoslaním osolí ([`ko::osolene`]); bez neho sa
+/// nič neposiela (o chvíľu znova).
 pub fn posli_oznacenia(
     poziadaj: &mut dyn FnMut(Sprava) -> Result<Vec<u8>, String>,
     identita: Sprava,
+    sol: Option<[u8; 32]>,
     priecinok: &Path,
 ) -> Otazka {
     use sklenik_korene::oznacenia_s3 as ko;
@@ -664,8 +670,12 @@ pub fn posli_oznacenia(
     };
     let otazka = |dalej, riadok: Option<String>| Otazka { dalej, riadok, novy: false };
     let Ok(d) = citaj() else { return otazka(KRAJINY_KAZDYCH, None) };
+    let Some(sol) = sol else { return otazka(KRAJINY_KAZDYCH, None) };
     let z = match ko::ziadost_z_bajtov(&d) {
-        Ok(z) => z,
+        Ok(mut z) => {
+            z.kluc = ko::osolene(&sol, &z.kluc);
+            z
+        }
         Err(e) => {
             let _ = std::fs::remove_file(&subor);
             return otazka(
@@ -688,10 +698,18 @@ pub fn posli_oznacenia(
                 let _ = std::fs::remove_file(&subor);
             }
             let prijate = ko::odpoved_z_bajtov(&b).map_or(0, |(_, v)| v.len());
-            otazka(
-                KRAJINY_KAZDYCH,
-                Some(format!("označenia S3 so zberačom: poslané {}, prijaté {prijate}", z.nove.len())),
-            )
+            // H254: do denníka (aj zberaču – budí sieť) len keď prišli výsledky iných krabičiek, inak súhrn raz za hodinu
+            let riadok = SUHRN_OZNACENI.lock().ok().and_then(|mut g| {
+                g.1 += z.nove.len();
+                g.2 += prijate;
+                let hodina = g.0.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600));
+                (prijate > 0 || hodina).then(|| {
+                    let r = format!("označenia S3 so zberačom: poslané {}, prijaté {}", g.1, g.2);
+                    *g = (Some(Instant::now()), 0, 0);
+                    r
+                })
+            });
+            otazka(KRAJINY_KAZDYCH, riadok)
         }
         Err(e) if e.contains(sklenik_korene::zber::BEZ_ZNACKY) || e.contains("neznáma žiadosť") => otazka(
             KRAJINY_STARY_ZBERAC,
@@ -986,6 +1004,37 @@ mod skusky {
 
     /// **H217:** proces 1 pošle žiadosť o krajiny zberaču (len druh a čísla) a odpoveď odovzdá vláknu S3; starý
     /// zberač → pokus o hodinu (žiadosť ostáva); chyba → o 5 min; neplatná žiadosť preč; bez žiadosti nič.
+    /// **H254:** výmena označení – bez kľúča domácnosti nič; kľúč servera ide zberaču osolený; riadok do denníka
+    /// len pri prijatých výsledkoch (inak raz za hodinu).
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h254_posli_oznacenia_osoleny_kluc() {
+        use sklenik_korene::oznacenia_s3 as ko;
+        let run = docasny("run-oznacenia");
+        let k = ko::kluc_servera("http://192.168.1.10:8080");
+        let z = ko::Ziadost { kluc: k.clone(), od: 0, nove: vec![] };
+        crate::s3_krajiny::zapis_run(&run, crate::s3_krajiny::SUBOR_OZNACENI, &ko::ziadost_do_bajtov(&z))
+            .unwrap();
+        let o = posli_oznacenia(&mut |_| panic!("bez kľúča domácnosti nič"), Sprava::nova(), None, &run);
+        assert_eq!(o.dalej, KRAJINY_KAZDYCH);
+        let mut poslane = Vec::new();
+        let mut zberac = |s: Sprava| {
+            poslane = s.obsah.clone();
+            Ok(ko::odpoved_do_bajtov(10, &[]))
+        };
+        let _ = posli_oznacenia(&mut zberac, Sprava::nova(), Some([7; 32]), &run);
+        let p = ko::ziadost_z_bajtov(&poslane).unwrap();
+        assert_eq!(p.kluc, ko::osolene(&[7; 32], &k));
+        assert_ne!(p.kluc, k, "adresa sa nedá preskúšať bez kľúča domácnosti");
+        // druhá výmena bez prijatých – bez riadku (súhrn raz za hodinu)
+        crate::s3_krajiny::zapis_run(&run, crate::s3_krajiny::SUBOR_OZNACENI, &ko::ziadost_do_bajtov(&z))
+            .unwrap();
+        let o =
+            posli_oznacenia(&mut |_| Ok(ko::odpoved_do_bajtov(10, &[])), Sprava::nova(), Some([7; 32]), &run);
+        assert_eq!(o.riadok, None);
+        let _ = std::fs::remove_dir_all(&run);
+    }
+
     #[test]
     fn h217_posli_krajiny_zberacu() {
         use sklenik_korene::krajiny as kk;
