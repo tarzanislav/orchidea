@@ -129,6 +129,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
+// H242 (vlastník 12. 12. 11:07): dlaždica S2 podľa `_domov/S2` a oznam bez aplikácie na karte; obrazovka Stav krabičky
+mod dlazdica_s2;
+mod stav_krabicky;
+
 /// Vstup hlavnej slučky Domova: tlačidlo od správcu systému alebo správa vlákna S3 (R434) – jeden kanál.
 /// Kanál drží otvorený aj vlákno S3, preto koniec vstupu od správcu systému je vlastná správa `Koniec`.
 enum Vstup {
@@ -485,9 +489,13 @@ fn filmy_na_usb() -> Result<Vec<PathBuf>, String> {
     let _ = std::fs::create_dir_all(USB);
     let mut chyby = Vec::new();
     for o in oddiely_usb() {
-        for typ in ["vfat", "exfat", "ntfs3", "ext4"] {
-            match sys::pripoj(&o, USB, typ, sys::MS_RDONLY | sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC)
-            {
+        // H250: mená súborov v UTF-8 (č, š, ž …) – bez voľby by ntfs3 (CONFIG_NLS_DEFAULT) a vfat
+        // (CONFIG_FAT_DEFAULT_IOCHARSET), predvolene iso8859-1, znaky mimo neho nahradili („_“, „?“) → súbor sa nedá
+        // otvoriť; ext4 voľbu nemá
+        let utf8 = [("vfat", "utf8"), ("exfat", "iocharset=utf8"), ("ntfs3", "iocharset=utf8"), ("ext4", "")];
+        for (typ, volby) in utf8 {
+            let priznaky = sys::MS_RDONLY | sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC;
+            match sys::pripoj_s_volbami(&o, USB, typ, priznaky, volby) {
                 Ok(()) => {
                     let mut f = filmy(Path::new(USB));
                     f.extend(filmy(&Path::new(USB).join("Filmy")));
@@ -778,9 +786,10 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
         Aplikacia::Nastavenia,
         Aplikacia::StavKrabicky,
     ];
-    // H37: dlaždica aplikácie hybridu (S2); H161: poradie z jediného miesta `ikony_aplikacii::PORADIE_DOMOVA`
-    // (vlastník 9. 12. 14:42: LÝRA → S3 → Živá TV → S2 → Web → ostatné) – Domov ho zaistí aj sám (C)
-    if je_aplikacia_hybridu() {
+    // H37: dlaždica aplikácie hybridu (S2); H242: aj keď je S2 len nastavené v `_domov/S2` (bez hybridu na karte);
+    // poradie z jediného miesta `ikony_aplikacii::PORADIE_DOMOVA` (vlastník 12. 12. 11:07: LÝRA → S3 → S2 → Živá TV
+    // → Web → ostatné) – Domov ho zaistí aj sám (C)
+    if dlazdica_s2::je_dlazdica() {
         crate::aplikacia_hybridu::zarad_dlazdicu(&mut aplikacie);
     }
     orchidea_vzhlad::ikony_aplikacii::zorad_pre_domov(&mut aplikacie);
@@ -7149,7 +7158,7 @@ fn beh(
     // H162: meno a ikona dlaždíc S2 a S3 zo zberača – z karty (a novší z `/run`) vo vlákne
     domov_zberaca_vo_vlakne(true, odosli.clone());
     let mut d = Domov::so_stupnicou(udaje(pocasie.clone()), st);
-    if je_aplikacia_hybridu() {
+    if dlazdica_s2::je_dlazdica() {
         let _ = nastav_dlazdicu_hybridu(&mut d);
     }
     // H37: po návrate z aplikácie hybridu zameranie na jej dlaždicu
@@ -7648,9 +7657,15 @@ fn beh(
                 }
             }
             // H162: meno a ikona dlaždíc S2 a S3 zo zberača – pri zmene počas behu sa dlaždice prekreslia bez reštartu
-            // (ikona sa dekóduje raz v `nastav_dlazdicu`); S2 len keď je jej dlaždica (hybrid a balík na karte)
+            // (ikona sa dekóduje raz v `nastav_dlazdicu`); S2 len keď je jej dlaždica (hybrid a balík na karte, H242 aj
+            // S2 nastavené v `_domov/S2`)
             Ok(Vstup::DomovZberaca(n)) => {
                 let nove = n.dlazdice;
+                // H242: dlaždica S2 aj bez hybridu na karte, keď je S2 nastavené v `_domov/S2`
+                let zmena_s2 = dlazdica_s2::nastav(dlazdica_s2::nastavene(nove.as_ref()));
+                if zmena_s2 {
+                    let _ = d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
+                }
                 let zmena = {
                     let mut z = DLAZDICE_ZBERACA.lock().unwrap_or_else(|e| e.into_inner());
                     let zmena = *z != nove;
@@ -7659,12 +7674,14 @@ fn beh(
                 };
                 if zmena {
                     let _ = nastav_dlazdicu_s3(&mut d);
-                    if je_aplikacia_hybridu() {
+                    if dlazdica_s2::je_dlazdica() {
                         let _ = nastav_dlazdicu_hybridu(&mut d);
                     }
-                    if o.obraz() == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
-                        kresli_domov_s_temou(&mut o, &d, &mut v);
-                    }
+                }
+                // H250: aj keď sa zmenila len dlaždica S2 (Domov po hybride so starým `/run/sklenik/domov-s2` a prázdny
+                // balík – dlaždice zberača bez zmeny), inak by obraz ostal so starým rozložením
+                if (zmena || zmena_s2) && o.obraz() == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
+                    kresli_domov_s_temou(&mut o, &d, &mut v);
                 }
             }
             Ok(Vstup::S3(sprava)) => {
@@ -8157,6 +8174,28 @@ fn beh(
                         o.uloz_pre_hybrid(&d, &v, "aplikácia hybridu");
                         println!("{RIADOK_HYBRID} {}", volby.jazyk().kod());
                         return Ok(());
+                    }
+                    // H242: dlaždica S2 (nastavená v `_domov/S2`) bez aplikácie na karte – oznam, čo treba urobiť
+                    Akcia::Spusti(Aplikacia::Doplnok) => {
+                        let mut ine = Vec::new();
+                        if dlazdica_s2::relacia_oznamu(&mut o, st, vstup, &v, &mut ine) {
+                            return Ok(());
+                        }
+                        kresli_domov_s_temou(&mut o, &d, &mut v);
+                        for x in ine {
+                            let _ = odosli.send(x);
+                        }
+                    }
+                    // H242: Domov → Systém → Stav krabičky (štatistiky a graf teploty)
+                    Akcia::Spusti(Aplikacia::StavKrabicky) => {
+                        let mut ine = Vec::new();
+                        if stav_krabicky::relacia_stavu(&mut o, st, vstup, &v, &volby, &mut ine) {
+                            return Ok(());
+                        }
+                        kresli_domov_s_temou(&mut o, &d, &mut v);
+                        for x in ine {
+                            let _ = odosli.send(x);
+                        }
                     }
                     a => {
                         println!("TV akcia {a:?} – zatiaľ nie je (A8 ďalej)");

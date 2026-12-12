@@ -603,8 +603,19 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
             let dz = DruhZdroja::VSETKY[i];
             let o = polozka_zdroja(d.stupnica(), i);
             let pripojeny = u.zdroje.iter().any(|(q, p)| *q == dz && *p);
-            let popis = texty::aplikacia(j, dz.ikona());
-            prvky_tv::polozka_vedla(k, t, dz.ikona(), popis, o.x, o.y, o.h, st.popis, z, !pripojeny);
+            // H242: „USB zariadenie“ je dlhšie ako „USB kľúč“ – popis najviac po koniec rozsahu položky (rámik
+            // zameranej siaha 18 bodov za popis; nesmie prečnievať mimo prekreslenej oblasti ani k susednej ikone);
+            // keď sa nezmestí (veľké písmo, malý televízor), len „USB“ (ikona hovorí zvyšok)
+            let najviac = SIRKA_POLOZKY_VEDLA - 16.0 - o.h - 14.0 - 20.0;
+            let cely = texty::aplikacia(j, dz.ikona());
+            let popis = if k.sirka(cely, st.popis) <= najviac {
+                cely.to_string()
+            } else if dz == DruhZdroja::UsbKluc {
+                prvky_tv::skrat_na(k, texty::text(j, "aplikacia.usb_kluc_kratko"), najviac, st.popis)
+            } else {
+                prvky_tv::skrat_na(k, cely, najviac, st.popis)
+            };
+            prvky_tv::polozka_vedla(k, t, dz.ikona(), &popis, o.x, o.y, o.h, st.popis, z, !pripojeny);
         }
         _ => {}
     }

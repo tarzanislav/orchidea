@@ -47,6 +47,7 @@ pub enum Ikona {
     Dopredu10,
     ZvukovaStopa,
     Stlmit,
+    /// USB zariadenie – kľúč alebo pevný disk (H242: text „USB zariadenie“, meno typu ostáva)
     UsbKluc,
     Priblizit,
     Oddialit,
@@ -237,7 +238,7 @@ impl Ikona {
             Ikona::Dopredu10 => "O 10 s dopredu",
             Ikona::ZvukovaStopa => "Zvuková stopa",
             Ikona::Stlmit => "Stlmiť",
-            Ikona::UsbKluc => "USB kľúč",
+            Ikona::UsbKluc => "USB zariadenie",
             Ikona::Priblizit => "Priblížiť",
             Ikona::Oddialit => "Oddialiť",
             Ikona::Odstranit => "Odstrániť",

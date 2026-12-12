@@ -88,7 +88,7 @@ fn polozka_v_paneli(panel: Obdlznik, i: usize, stlpec: f32) -> Obdlznik {
 /// Šírka rozsahu položky s popisom vpravo (Zdroje, Systém): ikona, popis a rámik pri zameraní – po susednú bunku.
 pub const SIRKA_POLOZKY_VEDLA: f32 = 340.0;
 
-/// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje (USB kľúč, Karta / Stiahnuté). Druhý stĺpec je ďalej
+/// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje (USB zariadenie, Karta / Stiahnuté). Druhý stĺpec je ďalej
 /// vpravo, aby sa rámik zameranej položky nedotkol susednej ikony (vlastník 6. 12. na 02).
 pub fn polozka_zdroja(st: &StupnicaTv, i: usize) -> Obdlznik {
     polozka_v_paneli(panely(st)[4], i, 340.0)
@@ -337,9 +337,9 @@ struct VlastnaDlazdica {
     stvorec: Option<(usize, Vec<u32>)>,
 }
 
-/// Poradie aplikácií na Domove: **LÝRA → server médií → Živá TV → doplnok vlastníka → Web** na začiatku, ostatné
-/// v poradí od hostiteľa – jediné miesto je `vzhlad::ikony_aplikacii::PORADIE_DOMOVA` (vlastník 9. 12. 14:42, H161;
-/// skôr LÝRA → server médií → doplnok, 6. 12., A 7455405194).
+/// Poradie aplikácií na Domove: **LÝRA → server médií → doplnok vlastníka (S2) → Živá TV → Web** na začiatku,
+/// ostatné v poradí od hostiteľa – jediné miesto je `vzhlad::ikony_aplikacii::PORADIE_DOMOVA` (vlastník 12. 12.
+/// 11:07, H242 – nahrádza 9. 12. 14:42 H161; skôr LÝRA → server médií → doplnok, 6. 12., A 7455405194).
 fn poradie_aplikacii(v: &mut Vec<Aplikacia>) {
     orchidea_vzhlad::ikony_aplikacii::zorad_pre_domov(v);
 }

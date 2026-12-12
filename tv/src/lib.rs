@@ -23,9 +23,13 @@ pub mod kreslenie;
 pub mod lave_menu;
 pub mod nastavenia;
 pub mod navigacia;
+/// H242: krátky oznam s tlačidlom OK (dlaždica S2 bez aplikácie na karte).
+pub mod oznam;
 pub mod pocasie;
 pub mod s3;
 pub mod skladanie;
+/// H242: obrazovka Stav krabičky (štatistiky, graf teploty a vyťaženia).
+pub mod stav_krabicky;
 pub mod stlpec_kategorii;
 pub mod texty;
 pub mod udalosti;

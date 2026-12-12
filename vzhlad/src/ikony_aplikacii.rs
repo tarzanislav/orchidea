@@ -26,6 +26,7 @@ pub enum Aplikacia {
     Nastavenia,
     StavKrabicky,
     Aktualizacie,
+    /// USB zariadenie – kľúč alebo pevný disk (H242: text „USB zariadenie“, meno typu ostáva)
     UsbKluc,
     Karta,
     DomacaSiet,
@@ -57,14 +58,15 @@ pub const VSETKY: [Aplikacia; 17] = [
 ];
 
 /// Poradie aplikácií na domovskej obrazovke TV (Domov) – **jediné miesto**, podľa ktorého radí Domov (C) aj KLÍČ
-/// (A, dlaždica aplikácie hybridu): LÝRA → server médií (S3) → Živá TV → doplnok vlastníka (aplikácia hybridu S2)
-/// → Web (budúci prehliadač internetu); ostatné za nimi v poradí od hostiteľa (vlastník 9. 12. 2026 14:42 – skôr
-/// LÝRA → server médií → doplnok, 6. 12.).
+/// (A, dlaždica aplikácie hybridu): LÝRA → server médií (S3) → doplnok vlastníka (aplikácia hybridu S2) → Živá TV
+/// (IPTV) → Web (budúci prehliadač internetu); ostatné za nimi v poradí od hostiteľa (vlastník 12. 12. 2026 11:07,
+/// H242: S2 vľavo od Živej TV – nahrádza poradie z 9. 12. 14:42 LÝRA → S3 → Živá TV → S2 → Web; skôr LÝRA → server
+/// médií → doplnok, 6. 12.).
 pub const PORADIE_DOMOVA: [Aplikacia; 5] = [
     Aplikacia::Lyra,
     Aplikacia::MedialnyServer,
-    Aplikacia::ZivaTv,
     Aplikacia::Doplnok,
+    Aplikacia::ZivaTv,
     Aplikacia::WebovyPrehliadac,
 ];
 
@@ -91,7 +93,7 @@ impl Aplikacia {
             Aplikacia::Nastavenia => "Nastavenia",
             Aplikacia::StavKrabicky => "Stav krabičky",
             Aplikacia::Aktualizacie => "Aktualizácie",
-            Aplikacia::UsbKluc => "USB kľúč",
+            Aplikacia::UsbKluc => "USB zariadenie",
             Aplikacia::Karta => "Karta",
             Aplikacia::DomacaSiet => "Domáca sieť",
             Aplikacia::Stiahnute => "Stiahnuté",
@@ -551,10 +553,10 @@ mod skusky {
         assert!(pomer(s, crate::tema::NOC.okolie) >= 3.0 && pomer(t, crate::tema::NOC.okolie) >= 2.0);
     }
 
-    /// H161: poradie Domova (vlastník 9. 12. 14:42) – LÝRA, server médií, Živá TV, doplnok, Web, potom ostatné
-    /// v doterajšom poradí; chýbajúce sa preskočia, dvakrát zoradené = raz zoradené.
+    /// H242: poradie Domova (vlastník 12. 12. 11:07, nahrádza 9. 12. 14:42) – LÝRA, server médií, doplnok (S2),
+    /// Živá TV, Web, potom ostatné v doterajšom poradí; chýbajúce sa preskočia, dvakrát zoradené = raz zoradené.
     #[test]
-    fn poradie_domova_h161() {
+    fn poradie_domova_h242() {
         use Aplikacia as A;
         let mut v = vec![A::Nastavenia, A::WebovyPrehliadac, A::ZivaTv, A::FilmySerialy, A::Doplnok, A::Lyra];
         v.push(A::MedialnyServer);
@@ -562,8 +564,8 @@ mod skusky {
         let cakane = [
             A::Lyra,
             A::MedialnyServer,
-            A::ZivaTv,
             A::Doplnok,
+            A::ZivaTv,
             A::WebovyPrehliadac,
             A::Nastavenia,
             A::FilmySerialy,

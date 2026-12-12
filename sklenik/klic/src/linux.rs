@@ -2725,6 +2725,9 @@ pub fn spusti() {
     let mut hlasitost = crate::hlasitost::RiadenieHlasitosti::new(novinka(&nastavenie, "hlasitost_cec"));
     // H137: Domov v pokoji – riadok DOMOV_POKOJ (teplota, takt, jadrá, prebudenia, roviny) raz za 60 s
     let mut domov_pokoj = crate::domov_pokoj::DomovPokoj::nove();
+    // H242: minútová história teploty a vyťaženia (obrazovka Stav krabičky) – plní ju krok strážcu nižšie, žiadny
+    // časovač navyše; pri novej vzorke (raz za minútu) zápis do `/run` (tmpfs, ~6 KiB)
+    let mut historia = crate::historia_stavu::HistoriaStavu::nova();
     loop {
         // H137: prebudenia hlavnej slučky (riadok DOMOV_POKOJ `slucka_s`)
         domov_pokoj.prebudenie();
@@ -2736,6 +2739,9 @@ pub fn spusti() {
             teplota = hw.teplota();
             let v = vytazenie.krok();
             vytazenie_teraz = v;
+            if historia.krok(posledny_krok, teplota, v) {
+                let _ = historia.zapis(Path::new(crate::historia_stavu::SUBOR));
+            }
             // R123: odhad okolia z minútových priemerov; R125: predpoveď ustálenej teploty pre strážcu
             if let Some(t) = teplota {
                 okolie.krok(uptime().unwrap_or(0.0), t, v);

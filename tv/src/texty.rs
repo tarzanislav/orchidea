@@ -57,7 +57,10 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("aplikacia.nastavenia", "Nastavení", "Nastavenia", "Settings"),
     ("aplikacia.stav_krabicky", "Stav krabičky", "Stav krabičky", "Box status"),
     ("aplikacia.aktualizacie", "Aktualizace", "Aktualizácie", "Updates"),
-    ("aplikacia.usb_kluc", "USB klíč", "USB kľúč", "USB stick"),
+    // H242 (vlastník 12. 12. 11:07): „USB zariadenie“ – cez USB aj pevný disk, nielen kľúč (kľúč textu ostáva)
+    ("aplikacia.usb_kluc", "USB zařízení", "USB zariadenie", "USB device"),
+    // H242: keď sa celý popis v paneli Zdroje nezmestí (veľké písmo, malý televízor)
+    ("aplikacia.usb_kluc_kratko", "USB", "USB", "USB"),
     ("aplikacia.karta", "Karta", "Karta", "SD card"),
     ("aplikacia.domaca_siet", "Domácí síť", "Domáca sieť", "Network"),
     ("aplikacia.stiahnute", "Staženo", "Stiahnuté", "Downloads"),
@@ -1514,6 +1517,63 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Odobratá z Obľúbených staníc",
         "Removed from favourite channels",
     ),
+    // H242 (vlastník 12. 12. 11:07): obrazovka Stav krabičky – štatistiky a graf teploty a vyťaženia
+    ("stav.nadpis", "Stav krabičky", "Stav krabičky", "Box status"),
+    ("stav.krabicka", "Krabička", "Krabička", "Box"),
+    ("stav.doska", "Deska", "Doska", "Board"),
+    ("stav.verzia", "Verze systému", "Verzia systému", "System version"),
+    ("stav.od_startu", "Od spuštění", "Od štartu", "Uptime"),
+    ("stav.teplota", "Teplota", "Teplota", "Temperature"),
+    ("stav.teplota_ciel", "{t} · cíl {c}", "{t} · cieľ {c}", "{t} · target {c}"),
+    ("stav.procesor", "Procesor", "Procesor", "Processor"),
+    ("stav.pamat", "Paměť RAM", "Pamäť RAM", "Memory (RAM)"),
+    ("stav.karta", "Karta", "Karta", "Card"),
+    ("stav.usb", "USB zařízení", "USB zariadenie", "USB device"),
+    ("stav.volne", "volno {v}", "voľné {v}", "{v} free"),
+    ("stav.z", "{a} z {b}", "{a} z {b}", "{a} of {b}"),
+    ("stav.siet", "Síť", "Sieť", "Network"),
+    ("stav.siet.kabel", "kabel", "kábel", "cable"),
+    ("stav.siet.wifi", "Wi-Fi", "Wi-Fi", "Wi-Fi"),
+    ("stav.siet.pripojene", "připojeno", "pripojené", "connected"),
+    ("stav.siet.nepripojene", "nepřipojeno", "nepripojené", "not connected"),
+    ("stav.obraz", "Obraz HDMI", "Obraz HDMI", "HDMI picture"),
+    ("stav.obraz.tv", "TV {palcov} palců", "TV {palcov} palcov", "{palcov}-inch TV"),
+    ("stav.zvuk", "Zvuk", "Zvuk", "Sound"),
+    (
+        "stav.zvuk.auto",
+        "automaticky (i přímý přenos)",
+        "automaticky (aj priechod)",
+        "automatic (incl. passthrough)",
+    ),
+    ("stav.zvuk.stereo", "stereo", "stereo", "stereo"),
+    ("stav.zvuk.bez_priechodu", "bez přímého přenosu", "bez priechodu", "no passthrough"),
+    ("stav.aktualizacia", "Poslední aktualizace", "Posledná aktualizácia", "Last update"),
+    (
+        "stav.aktualizacia.ziadna",
+        "zatím žádná (systém z karty)",
+        "zatiaľ žiadna (systém z karty)",
+        "none yet (system from card)",
+    ),
+    ("stav.aktualizacia.potvrdena", "{v} (potvrzená)", "{v} (potvrdená)", "{v} (confirmed)"),
+    ("stav.aktualizacia.skuska", "{v} (na zkoušku)", "{v} (na skúške)", "{v} (on trial)"),
+    ("stav.graf.teplota", "Teplota procesoru", "Teplota procesora", "Processor temperature"),
+    ("stav.graf.vytazenie", "Vytížení procesoru", "Vyťaženie procesora", "Processor load"),
+    ("stav.graf.teraz", "teď", "teraz", "now"),
+    ("stav.graf.pred_h", "před {h} h", "pred {h} h", "{h} h ago"),
+    ("stav.graf.pred_min", "před {min} min", "pred {min} min", "{min} min ago"),
+    ("stav.graf.bez_udajov", "Zatím bez údajů", "Zatiaľ bez údajov", "No data yet"),
+    // H242: dlaždica S2 bez aplikácie na karte – čo treba urobiť (meno aplikácie nikdy)
+    ("oznam.s2.nadpis", "Aplikace není na kartě", "Aplikácia nie je na karte", "App is not on the card"),
+    (
+        "oznam.s2.text",
+        "Aplikace z této dlaždice ještě není na kartě krabičky. Při zápisu karty zvolte v Zapisovači Připravit \
+         hybrid – po novém spuštění krabičky ji dlaždice otevře.",
+        "Aplikácia z tejto dlaždice ešte nie je na karte krabičky. Pri zápise karty zvoľte v Zapisovači Pripraviť \
+         hybrid – po novom štarte krabičky ju dlaždica otvorí.",
+        "The app on this tile is not on the box's card yet. When writing the card, choose Prepare hybrid in the \
+         Writer – after the box restarts, the tile will open it.",
+    ),
+    ("oznam.ok", "OK", "OK", "OK"),
 ];
 
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
@@ -1721,6 +1781,8 @@ mod skusky {
             include_str!("doplnky/prudy.rs"),
             include_str!("doplnky/prehlad.rs"),
             include_str!("doplnky/detail.rs"),
+            include_str!("stav_krabicky.rs"),
+            include_str!("oznam.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {
@@ -1736,6 +1798,8 @@ mod skusky {
                         "iptv.",
                         "doplnky.",
                         "nastavenia.",
+                        "stav.",
+                        "oznam.",
                     ]
                     .iter()
                     .any(|p| cast.starts_with(p));
