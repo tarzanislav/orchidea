@@ -21,6 +21,7 @@ unsafe extern "C" {
     fn socket(domena: c_int, typ: c_int, protokol: c_int) -> c_int;
     fn ioctl(fd: c_int, poziadavka: c_ulong, ...) -> c_int;
     fn close(fd: c_int) -> c_int;
+    fn dup2(stary: c_int, novy: c_int) -> c_int;
     fn sethostname(meno: *const u8, dlzka: usize) -> c_int;
     fn swapon(cesta: *const c_char, priznaky: c_int) -> c_int;
     fn sched_setaffinity(pid: c_int, velkost: usize, maska: *const u64) -> c_int;
@@ -286,6 +287,17 @@ pub fn graficka_konzola(tty: &std::fs::File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     // SAFETY: KDSETMODE berie celé číslo hodnotou; deskriptor je platný.
     if unsafe { ioctl(tty.as_raw_fd(), KDSETMODE, KD_GRAPHICS) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// **H236:** štandardný výstup procesu (deskriptor 1) do súboru `f` – výpisy KLÍČA na tty1, keď je konzola jadra
+/// len sériová linka.
+pub fn presmeruj_vystup(f: &std::fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: oba deskriptory sú platné; dup2 len zdvojí deskriptor `f` na číslo 1 (starý výstup sa zatvorí).
+    if unsafe { dup2(f.as_raw_fd(), 1) } < 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
