@@ -260,7 +260,9 @@ impl<R: Read + Seek> CitanieZip<R> {
             let (ml, dl, kl) =
                 (usize::from(u16_(&a, i + 28)), usize::from(u16_(&a, i + 30)), usize::from(u16_(&a, i + 32)));
             let meno_b = a.get(i + 46..i + 46 + ml).ok_or_else(|| chyba("zip: poškodené meno"))?;
-            let meno = String::from_utf8(meno_b.to_vec()).map_err(|_| chyba("zip: meno nie je UTF-8"))?;
+            // H241: meno mimo UTF-8 (bez bitu 11 – Windows zapisuje mená v kódovej stránke OEM) sa číta s náhradnými
+            // znakmi; balíky šetriča také meno aj tak odmietnu (`je_meno_obrazka`), súkromný Album mená nepoužíva
+            let meno = String::from_utf8_lossy(meno_b).into_owned();
             subory.push(SuborZip {
                 meno,
                 priznaky: u16_(&a, i + 8),
@@ -298,6 +300,54 @@ impl<R: Read + Seek> CitanieZip<R> {
         let mut d = vec![0u8; s.dlzka as usize];
         self.zdroj.read_exact(&mut d)?;
         if crc32(&d) != s.crc {
+            return Err(chyba("zip: kontrolný súčet CRC-32 nesedí"));
+        }
+        Ok(d)
+    }
+}
+
+/// **H241 – súkromný balík do Albumu** (vlastník 12. 12. 09:33): zip z PC alebo telefónu býva komprimovaný –
+/// metóda 8 „deflate“ (APPNOTE §4.4.5, RFC 1951). Rozbaľuje volajúci (`rozbal(údaje, dĺžka)` – KLÍČ vlastným
+/// dekodérom `orchidea_formaty::deflate`; KORENE dekodér nemá); dĺžka a CRC-32 sa overia tu.
+impl<R: Read + Seek> CitanieZip<R> {
+    /// Súbor `i` je adresár (meno končí `/`).
+    pub fn je_priecinok(&self, i: usize) -> bool {
+        self.subory.get(i).is_some_and(|s| s.meno.ends_with('/'))
+    }
+
+    /// Obsah súboru `i` – „uložené“ alebo „deflate“ (cez `rozbal`), najviac `najviac` bajtov, s overením dĺžky
+    /// a CRC-32. Iná metóda, šifrovanie alebo priveľký súbor = chyba.
+    pub fn citaj_rozbal(
+        &mut self,
+        i: usize,
+        najviac: u64,
+        rozbal: &dyn Fn(&[u8], usize) -> Option<Vec<u8>>,
+    ) -> io::Result<Vec<u8>> {
+        let s = self.subory.get(i).ok_or_else(|| chyba("zip: súbor nie je"))?.clone();
+        if s.metoda == 0 {
+            return self.citaj(i, najviac);
+        }
+        if s.metoda != 8 {
+            return Err(chyba("zip: neznáma metóda kompresie"));
+        }
+        if s.priznaky & 1 != 0 {
+            return Err(chyba("zip: šifrovaný súbor"));
+        }
+        if s.dlzka > najviac || s.komprimovana > najviac.saturating_add(1 << 16) {
+            return Err(chyba("zip: súbor je priveľký"));
+        }
+        self.zdroj.seek(SeekFrom::Start(s.posun))?;
+        let mut h = [0u8; 30];
+        self.zdroj.read_exact(&mut h)?;
+        if u32_(&h, 0) != MIESTNA || u16_(&h, 8) != 8 {
+            return Err(chyba("zip: poškodená miestna hlavička"));
+        }
+        let (ml, dl) = (i64::from(u16_(&h, 26)), i64::from(u16_(&h, 28)));
+        self.zdroj.seek(SeekFrom::Current(ml + dl))?;
+        let mut k = vec![0u8; s.komprimovana as usize];
+        self.zdroj.read_exact(&mut k)?;
+        let d = rozbal(&k, s.dlzka as usize).ok_or_else(|| chyba("zip: poškodené komprimované údaje"))?;
+        if d.len() as u64 != s.dlzka || crc32(&d) != s.crc {
             return Err(chyba("zip: kontrolný súčet CRC-32 nesedí"));
         }
         Ok(d)
@@ -376,5 +426,41 @@ mod skusky {
         ] {
             assert!(bezpecna_cesta(zle).is_none(), "{zle:?}");
         }
+    }
+
+    /// **H241 – metóda 8 a mená mimo UTF-8:** rozbalenie cez volajúceho (tu skúšobné „rozbalenie“ = obrátenie
+    /// bajtov), overenie dĺžky a CRC-32; neznáma metóda a zlé rozbalenie = chyba; meno v kódovej stránke OEM sa
+    /// prečíta s náhradným znakom (celý balík sa kvôli nemu neodmietne).
+    #[test]
+    fn h241_deflate_cez_volajuceho_a_meno_oem() {
+        let a: Vec<u8> = (0..500u32).map(|i| (i * 13) as u8).collect();
+        let mut z = ZapisZip::novy(Vec::new());
+        z.pridaj("album/a.jpg", &a, 0).unwrap();
+        let (mut d, _) = z.dokonci().unwrap();
+        // „komprimované“ = obrátené bajty; metóda 8 v miestnej hlavičke aj v ústrednom adresári
+        let mut c = CitanieZip::otvor(Cursor::new(d.clone())).unwrap();
+        let (posun, ml) = (c.subory[0].posun as usize, "album/a.jpg".len());
+        let ustredna = d.windows(4).position(|w| w == USTREDNA.to_le_bytes()).unwrap();
+        d[posun + 30 + ml..posun + 30 + ml + a.len()].reverse();
+        d[posun + 8] = 8;
+        d[ustredna + 10] = 8;
+        let obrat = |k: &[u8], n: usize| (k.len() == n).then(|| k.iter().rev().copied().collect::<Vec<u8>>());
+        let mut c8 = CitanieZip::otvor(Cursor::new(d.clone())).unwrap();
+        assert_eq!(c8.citaj_rozbal(0, 1 << 20, &obrat).unwrap(), a);
+        assert!(c8.citaj(0, 1 << 20).is_err(), "citaj() komprimované nevie");
+        assert!(c8.citaj_rozbal(0, 100, &obrat).is_err(), "limit");
+        assert!(c8.citaj_rozbal(0, 1 << 20, &|_: &[u8], _| Some(vec![0u8; 500])).is_err(), "CRC-32");
+        assert!(c8.citaj_rozbal(0, 1 << 20, &|_: &[u8], _| None).is_err());
+        assert_eq!(c.citaj_rozbal(0, 1 << 20, &|_: &[u8], _| None).unwrap(), a, "uložené bez rozbaľovania");
+        assert!(!c.je_priecinok(0));
+        let mut d9 = d.clone();
+        d9[ustredna + 10] = 9;
+        assert!(CitanieZip::otvor(Cursor::new(d9)).unwrap().citaj_rozbal(0, 1 << 20, &obrat).is_err());
+        // meno „album/\x9f.jpg“ (OEM) – náhradný znak, nie chyba
+        let mut oem = d.clone();
+        let i = ustredna + 46 + "album/".len();
+        oem[i] = 0x9F;
+        let c = CitanieZip::otvor(Cursor::new(oem)).unwrap();
+        assert!(c.subory[0].meno.contains('\u{FFFD}'), "{}", c.subory[0].meno);
     }
 }
