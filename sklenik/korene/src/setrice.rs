@@ -455,10 +455,14 @@ impl Zoznam {
                 break;
             }
             if let Some(x) = Zaznam::z_riadku(r)
-                && z.podla_id(&x.polozka.id).is_none()
                 && z.podla_suboru(&x.subor).is_none()
             {
-                z.zaznamy.push(x);
+                match z.zaznamy.iter_mut().find(|y| y.polozka.id == x.polozka.id) {
+                    // H241 (H246 S1): server zberača len pripisuje – oprava poškodeného obrázka je nový riadok
+                    // s novým súborom na konci; platí posledný riadok id (krabička má každé id raz)
+                    Some(y) => *y = x,
+                    None => z.zaznamy.push(x),
+                }
             }
         }
         z
@@ -548,6 +552,65 @@ fn zapis_obrazok(dir: &Path, subor: &str, d: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&docasny);
     }
     r
+}
+
+/// Najviac verzií jedného obrázka na serveri (oprava poškodeného = nový súbor `id#n`).
+const NAJVIAC_VERZII: usize = 20;
+
+/// **H241 (H246 S1) – server zberača, len pribúda:** obrázok `id` do `dir` bez prepísania čohokoľvek – meno podľa id;
+/// ak súbor s tým menom už je (sirota alebo poškodený) a má **ten istý obsah**, nič sa nepíše (vráti jeho meno – len
+/// pribudne riadok zoznamu); **iný obsah** sa nikdy neprepíše – skúsi sa meno `id#2`, `id#3` … Dočasný súbor sa píše
+/// do `koren/balicky/` (tam sa smie prepisovať, synchronizácia ho neprenáša) a do priečinka balíka sa len premenuje.
+fn zapis_len_pribuda(koren: &Path, dir: &Path, id: &str, d: &[u8]) -> io::Result<String> {
+    let od = odtlacok(d);
+    for n in 0..NAJVIAC_VERZII {
+        let subor = if n == 0 { meno_suboru(id) } else { meno_suboru(&format!("{id}#{}", n + 1)) };
+        let cesta = dir.join(&subor);
+        match std::fs::metadata(&cesta) {
+            Ok(m) if m.len() == d.len() as u64 && std::fs::read(&cesta).is_ok_and(|x| odtlacok(&x) == od) => {
+                return Ok(subor);
+            }
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let docasne = koren.join(PRIECINOK_BALICKOV);
+                std::fs::create_dir_all(&docasne)?;
+                std::fs::create_dir_all(dir)?;
+                let docasny = docasne.join(format!("{subor}.tmp"));
+                let r = std::fs::write(&docasny, d).and_then(|_| std::fs::rename(&docasny, &cesta));
+                if r.is_err() {
+                    // vlastný dočasný súbor v balicky/ (mimo obrázkov a zoznamov)
+                    let _ = std::fs::remove_file(&docasny);
+                }
+                return r.map(|_| subor);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("priveľa verzií obrázka"))
+}
+
+/// **H241 (H246 S1):** riadok záznamu na koniec ZOZNAM.TXT (nový súbor s hlavičkou); nič sa neprepisuje – ak
+/// posledný riadok nie je ukončený (výpadok počas zápisu), najprv sa doplní koniec riadku (neúplný riadok rozbor
+/// preskočí).
+fn pripis_do_zoznamu(dir: &Path, nadpis: &str, z: &Zaznam) -> io::Result<()> {
+    let p = dir.join(ZOZNAM);
+    let mut s = String::new();
+    match std::fs::metadata(&p) {
+        Ok(m) if m.len() > 0 => {
+            let mut f = std::fs::File::open(&p)?;
+            f.seek(io::SeekFrom::End(-1))?;
+            let mut b = [0u8; 1];
+            f.read_exact(&mut b)?;
+            if b[0] != b'\n' {
+                s.push('\n');
+            }
+        }
+        _ => s = Zoznam::default().text(nadpis),
+    }
+    s += &z.riadok();
+    s.push('\n');
+    std::fs::create_dir_all(dir)?;
+    std::fs::OpenOptions::new().create(true).append(true).open(&p)?.write_all(s.as_bytes())
 }
 
 // ---------------------------------------------------------------------------------------------------- zdroje
@@ -777,13 +840,18 @@ pub struct Limity {
     pub poloziek: Option<usize>,
     /// najviac bajtov všetkých balíkov pod koreňom
     pub bajtov: u64,
+    /// **H241 (H246 S1 – pravidlo projektu: v ZBER_MERANI sa nič nemaže ani neprepisuje):** server zberača – len
+    /// pribúda: ZOZNAM.TXT sa len dopĺňa na konci, existujúci obrázok sa nikdy neprepíše (oprava = nový súbor pod
+    /// novým menom), dočasný súbor v `balicky/` ([`zapis_len_pribuda`])
+    pub len_pribuda: bool,
 }
 
 impl Limity {
     /// Krabička: podľa balíka a [`NAJVIAC_BAJTOV_KARTY`].
-    pub const KRABICKA: Limity = Limity { poloziek: None, bajtov: NAJVIAC_BAJTOV_KARTY };
+    pub const KRABICKA: Limity = Limity { poloziek: None, bajtov: NAJVIAC_BAJTOV_KARTY, len_pribuda: false };
     /// Server zberača: „všetky“ (poistka [`NAJVIAC_POLOZIEK_SERVERA`]), bez stropu bajtov.
-    pub const SERVER: Limity = Limity { poloziek: Some(NAJVIAC_POLOZIEK_SERVERA), bajtov: u64::MAX };
+    pub const SERVER: Limity =
+        Limity { poloziek: Some(NAJVIAC_POLOZIEK_SERVERA), bajtov: u64::MAX, len_pribuda: true };
 }
 
 /// Výsledok jedného kroku sťahovania.
@@ -902,7 +970,7 @@ impl Stahovanie {
             praca
         };
         match praca {
-            Some(Praca::Obrazok(p)) => self.obrazok(otvor, b, p, siet, uprav),
+            Some(Praca::Obrazok(p)) => self.obrazok(otvor, b, p, siet, uprav, limity.len_pribuda),
             Some(Praca::Otazka(a, zoznamova)) => self.otazka(otvor, b, zdroj, &a, zoznamova, siet),
             None => Krok::Vycerpane,
         }
@@ -916,6 +984,7 @@ impl Stahovanie {
         p: Polozka,
         siet: &mut dyn Siet,
         uprav: Uprava<'_>,
+        len_pribuda: bool,
     ) -> Krok {
         let d = match siet.ziskaj(&p.adresa, NAJVIAC_STIAHNUT) {
             Ok(d) => d,
@@ -936,10 +1005,18 @@ impl Stahovanie {
             return Krok::Chyba("karta nejde".into());
         };
         let dir = (*k).as_ref().join(&b.meno);
-        let subor = meno_suboru(&p.id);
-        if let Err(e) = zapis_obrazok(&dir, &subor, &j) {
-            return Krok::Chyba(format!("obrázok sa nezapísal ({:?})", e.kind()));
-        }
+        let subor = if len_pribuda {
+            match zapis_len_pribuda((*k).as_ref(), &dir, &p.id, &j) {
+                Ok(s) => s,
+                Err(e) => return Krok::Chyba(format!("obrázok sa nezapísal ({:?})", e.kind())),
+            }
+        } else {
+            let subor = meno_suboru(&p.id);
+            if let Err(e) = zapis_obrazok(&dir, &subor, &j) {
+                return Krok::Chyba(format!("obrázok sa nezapísal ({:?})", e.kind()));
+            }
+            subor
+        };
         let z = Zaznam {
             subor,
             bajtov: j.len() as u64,
@@ -947,9 +1024,14 @@ impl Stahovanie {
             polozka: Polozka { adresa: String::new(), ..p },
         };
         self.overene.insert(z.polozka.id.clone());
-        let mut zoznam = Zoznam::citaj(&dir);
-        zoznam.vloz(z);
-        if let Err(e) = zoznam.zapis(&dir, b.nadpis("sk")) {
+        let r = if len_pribuda {
+            pripis_do_zoznamu(&dir, b.nadpis("sk"), &z)
+        } else {
+            let mut zoznam = Zoznam::citaj(&dir);
+            zoznam.vloz(z);
+            zoznam.zapis(&dir, b.nadpis("sk"))
+        };
+        if let Err(e) = r {
             return Krok::Chyba(format!("zoznam sa nezapísal ({:?})", e.kind()));
         }
         Krok::Obrazok { bajtov: j.len() as u64 }
@@ -1367,6 +1449,75 @@ mod skusky {
     /// **H240 – sťahovanie a limity:** otázka → 2 položky → 2 obrázky (ZOZNAM.TXT s veľkosťou a odtlačkom) →
     /// ďalšia kategória; limit balíka (3) a bajtov = Plny; 429 = počkať a ten istý obrázok znova; po
     /// [`Stahovanie::znova`] sa nič nestiahne druhýkrát (žiadna žiadosť na tie isté obrázky).
+    /// **H241 (H246 S1) – server zberača, len pribúda:** ZOZNAM.TXT sa len predlžuje (starý obsah je vždy
+    /// začiatkom nového), poškodený obrázok sa neprepíše – nový súbor `id#2` a nový riadok na konci (platí posledný),
+    /// sirota s tým istým obsahom sa len zapíše do zoznamu; v priečinku balíka nikdy dočasný súbor.
+    #[cfg_attr(target_family = "wasm", ignore = "dočasný priečinok")]
+    #[test]
+    fn h241_server_len_pribuda() {
+        let koren = priecinok("len-pribuda");
+        let dir = koren.join("slovensko");
+        let b = balik_skusky();
+        let mut s = Skusobna::default();
+        s.odpovede.push(("Kat%20A".into(), Ok(ODPOVED.as_bytes().to_vec())));
+        s.odpovede.push(("1920px-Bojnice".into(), Ok(b"bojnice".to_vec())));
+        s.odpovede.push(("1920px-Danube".into(), Ok(b"dunaj".to_vec())));
+        let lim = Limity::SERVER;
+        let mut st = Stahovanie::default();
+        assert!(matches!(st.krok(&koren, &b, &mut s, &uprav, lim), Krok::Otazka { novych: 2, .. }));
+        assert_eq!(st.krok(&koren, &b, &mut s, &uprav, lim), Krok::Obrazok { bajtov: 10 });
+        let prvy = std::fs::read(dir.join(ZOZNAM)).unwrap();
+        assert!(String::from_utf8_lossy(&prvy).starts_with("# ORCHIDEA"), "hlavička");
+        assert_eq!(st.krok(&koren, &b, &mut s, &uprav, lim), Krok::Obrazok { bajtov: 8 });
+        let druhy = std::fs::read(dir.join(ZOZNAM)).unwrap();
+        assert!(druhy.starts_with(&prvy) && druhy.len() > prvy.len(), "len pripísané na koniec");
+        // poškodený obrázok: neprepíše sa, nový súbor id#2 a nový riadok
+        let bojnice = Zoznam::citaj(&dir).zaznamy[0].clone();
+        std::fs::write(dir.join(&bojnice.subor), b"poskodeny").unwrap();
+        let mut st2 = Stahovanie::default();
+        assert!(matches!(st2.krok(&koren, &b, &mut s, &uprav, lim), Krok::Otazka { novych: 1, .. }));
+        assert_eq!(st2.krok(&koren, &b, &mut s, &uprav, lim), Krok::Obrazok { bajtov: 10 });
+        assert_eq!(std::fs::read(dir.join(&bojnice.subor)).unwrap(), b"poskodeny", "starý ostal");
+        let treti = std::fs::read(dir.join(ZOZNAM)).unwrap();
+        assert!(treti.starts_with(&druhy));
+        let z = Zoznam::citaj(&dir);
+        let novy = z.podla_id(&bojnice.polozka.id).unwrap();
+        assert_eq!(novy.subor, meno_suboru(&format!("{}#2", bojnice.polozka.id)));
+        assert!(je_cely(&dir, novy) && z.zaznamy.len() == 2);
+        // sirota s tým istým obsahom (obrázok zapísaný, zoznam nie) – súbor sa nepíše, riadok pribudne
+        let sirota = Zaznam { subor: meno_suboru("commons:File:X.jpg"), ..novy.clone() };
+        std::fs::write(dir.join(&sirota.subor), [0xFF, 0xD8, 0xFF, b'x']).unwrap();
+        assert_eq!(
+            zapis_len_pribuda(&koren, &dir, "commons:File:X.jpg", &[0xFF, 0xD8, 0xFF, b'x']).unwrap(),
+            sirota.subor
+        );
+        // neukončený posledný riadok (výpadok) – nový riadok začne na novom riadku
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(ZOZNAM))
+            .unwrap()
+            .write_all(b"neuplny | riadok")
+            .unwrap();
+        pripis_do_zoznamu(
+            &dir,
+            "Slovensko",
+            &Zaznam {
+                polozka: Polozka { id: "commons:File:X.jpg".into(), ..novy.polozka.clone() },
+                ..sirota
+            },
+        )
+        .unwrap();
+        assert_eq!(Zoznam::citaj(&dir).zaznamy.len(), 3);
+        // v priečinku balíka žiadny dočasný súbor; dočasné len v balicky/
+        assert!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp"))
+        );
+        let _ = std::fs::remove_dir_all(&koren);
+    }
+
     #[cfg_attr(target_family = "wasm", ignore = "dočasný priečinok")]
     #[test]
     fn h240_stahovanie_bez_duplikatov_a_limity() {
@@ -1402,11 +1553,17 @@ mod skusky {
             assert!(s.ziadosti[pred..].iter().all(|a| !a.contains("1920px")), "{:?}", &s.ziadosti[pred..]);
         }
         // limit bajtov – plný
-        let plny = Limity { poloziek: None, bajtov: 100 };
+        let plny = Limity { poloziek: None, bajtov: 100, len_pribuda: false };
         assert_eq!(st.krok(&koren, &b, &mut s, &uprav, plny), Krok::Plny);
         // limit položiek balíka (2 → plný)
         assert_eq!(
-            st.krok(&koren, &b, &mut s, &uprav, Limity { poloziek: Some(2), bajtov: u64::MAX }),
+            st.krok(
+                &koren,
+                &b,
+                &mut s,
+                &uprav,
+                Limity { poloziek: Some(2), bajtov: u64::MAX, len_pribuda: false }
+            ),
             Krok::Plny
         );
         // poškodený súbor sa stiahne znova (nie je celý)
