@@ -24,6 +24,7 @@ use orchidea_tv::stav_krabicky::{
 };
 use orchidea_vzhlad::miery::StupnicaTv;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,8 @@ use std::time::{Duration, Instant};
 pub(super) const OBNOVA: Duration = Duration::from_secs(10);
 /// Bod pripojenia USB zariadenia pre `statvfs` (len na čítanie, hneď sa odpojí).
 const BOD_USB: &str = "/run/tv-stav-usb";
+/// H250: vlákno voľného miesta beží – najviac jedno naraz (opakované otváranie obrazovky ich nehromadí).
+static MIESTO_BEZI: AtomicBool = AtomicBool::new(false);
 
 /// Údaje, ktoré sa počas otvorenej obrazovky nemenia (zistia sa raz pri otvorení).
 #[derive(Debug, Clone)]
@@ -275,10 +278,20 @@ pub(super) fn relacia_stavu(
     // voľné miesto vo vlákne (pripojenie karty a USB môže trvať – roztáčanie disku); hlavná slučka nečaká dlhšie
     // ako CAKANIE_NA_MIESTO, inak ho vezme pri najbližšej obnove (jedno vlákno na otvorenie, skončí samo)
     let (tx, miesto) = mpsc::channel();
-    let _ = std::thread::Builder::new().name("stav-miesto".into()).spawn(move || {
-        let _ = sys::nizka_priorita();
-        let _ = tx.send(uloziska());
-    });
+    // H250: predošlé vlákno ešte beží (napr. zaseknuté pripojenie USB disku) – nové sa nespustí, obrazovka bez úložísk
+    if MIESTO_BEZI.swap(true, Ordering::AcqRel) {
+        drop(tx);
+    } else if std::thread::Builder::new()
+        .name("stav-miesto".into())
+        .spawn(move || {
+            let _ = sys::nizka_priorita();
+            let _ = tx.send(uloziska());
+            MIESTO_BEZI.store(false, Ordering::Release);
+        })
+        .is_err()
+    {
+        MIESTO_BEZI.store(false, Ordering::Release);
+    }
     let mut pevne = Pevne::zisti(o);
     let mut caka_miesto = match miesto.recv_timeout(CAKANIE_NA_MIESTO) {
         Ok(u) => {
