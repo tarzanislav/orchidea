@@ -99,7 +99,7 @@ fn vypln_okraj(orez: &mut [u8], strana: usize) {
         for x in 0..strana {
             let i = (y * strana + x) * 4;
             let a = orez[i + 3];
-            if a >= 255 {
+            if a == 255 {
                 continue;
             }
             let (vx, vy) = (x.min(strana - 1 - x), y.min(strana - 1 - y));

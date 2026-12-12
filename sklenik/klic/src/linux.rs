@@ -561,7 +561,8 @@ fn konzola_obrazovky(meno: &str) -> bool {
 /// `console=tty<číslo>` na konci (karta zapísaná po H236: `quiet loglevel=0 … logo.nologo`, konzola len sériová).
 /// Bez `console=` je konzolou tty0 (obrazovka).
 fn konzola_len_seriova(cmdline: &str) -> bool {
-    let Some(posledna) = cmdline.split_whitespace().filter_map(|x| x.strip_prefix("console=")).last() else {
+    let Some(posledna) = cmdline.split_whitespace().filter_map(|x| x.strip_prefix("console=")).next_back()
+    else {
         return false;
     };
     let meno = posledna.split(',').next().unwrap_or("");
