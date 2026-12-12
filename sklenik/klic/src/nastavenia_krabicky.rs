@@ -75,7 +75,7 @@ const NAJDLHSIA_SKUPINA: usize = 100;
 const NAJVIAC_NASTAVENIE: u64 = 64 << 10;
 
 /// Ids polí, ktoré patria týmto sekciám (nie API tokenom).
-pub const POLIA: [&str; 26] = [
+pub const POLIA: [&str; 27] = [
     "s3_adresa",
     "s3_verzia",
     "s3_serialy",

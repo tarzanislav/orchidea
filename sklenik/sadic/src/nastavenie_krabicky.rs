@@ -177,7 +177,7 @@ pub const SEKCIE: [Sekcia; 11] = [
 ];
 
 /// Všetky polia karty Setup v poradí.
-pub const POLIA: [Pole; 29] = [
+pub const POLIA: [Pole; 30] = [
     Pole {
         id: "tmdb",
         sekcia: 0,
