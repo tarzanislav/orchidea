@@ -518,7 +518,8 @@ impl Parovanie {
         self.faza = Faza::Kniznica(false, None);
         self.ciele = ciele.iter().map(|z| (z.meno.clone(), z.tituly.clone())).collect();
         self.kluc = kluc;
-        self.kniznica.clear();
+        // H251: aj kapacita preč (pri 40 000 položkách desiatky MB, `clear` by ju držal)
+        self.kniznica = Vec::new();
         self.rad.clear();
         self.rad_doplnenia.clear();
         self.detailov = 0;
@@ -693,7 +694,7 @@ impl Parovanie {
             let zvysok = self.rad_doplnenia.len();
             return self.dokonci_doplnenie(dnes, zvysok, po);
         }
-        self.kniznica.clear();
+        self.kniznica = Vec::new();
         po.pamat = Some(self.pamat_na_text());
     }
 
@@ -722,7 +723,7 @@ impl Parovanie {
         ));
         self.doplnene_den = Some(dnes.dni());
         self.faza = Faza::Necinny;
-        self.kniznica.clear();
+        self.kniznica = Vec::new();
         self.rad_doplnenia.clear();
         po.pamat = Some(self.pamat_na_text());
     }

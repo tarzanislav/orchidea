@@ -6156,6 +6156,8 @@ struct MazanieOblubenych {
     spolu: usize,
     hotovo: usize,
     chyby: usize,
+    /// **H251:** chýb za sebou (3 → koniec)
+    po_sebe: usize,
     prva_chyba: Option<&'static str>,
     dalsi: Instant,
     od: Instant,
@@ -6979,11 +6981,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let zaciatok = Instant::now();
         let tituly: Result<Vec<String>, String> = match id {
             Ok(None) => Ok(Vec::new()),
+            // H251: len zoznam druhu Obľúbené (iný zoznam servera – nič sa nemaže)
             Ok(Some(id)) => match self.klient() {
-                Some(k) => k
-                    .zoznam(&id)
-                    .map(|t| t.polozky.into_iter().map(|p| p.id).collect())
-                    .map_err(|e| druh_chyby(&e).to_string()),
+                Some(k) => match k.zoznam(&id) {
+                    Ok(t) if t.zoznam.druh == lyra_s3::DruhZoznamuServera::Oblubene => {
+                        Ok(t.polozky.into_iter().map(|p| p.id).collect())
+                    }
+                    Ok(_) => Err("nie je zoznam obľúbených".into()),
+                    Err(e) => Err(druh_chyby(&e).to_string()),
+                },
                 None => Err("bez spojenia".into()),
             },
             Err(d) => Err(d),
@@ -7009,6 +7015,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             spolu,
             hotovo: 0,
             chyby: 0,
+            po_sebe: 0,
             prva_chyba: None,
             dalsi: zaciatok + TEMPO_MAZANIA,
             od,
@@ -7052,12 +7059,16 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         };
         let Some(m) = self.mazanie.as_mut() else { return true };
         m.hotovo += 1;
+        m.po_sebe = if ok { 0 } else { m.po_sebe + 1 };
         if !ok {
             m.chyby += 1;
             if m.prva_chyba.is_none() {
                 m.prva_chyba = r.as_ref().err().map(druh_chyby);
             }
         }
+        // H251: chyba siete, odhlásenie, preťaženie servera (nie chyba servera k jednému titulu) alebo 3 chyby za
+        // sebou → zastaviť (počty ostanú v okne a v denníku), nie skúšať ďalšie tituly naprázdno
+        let zastav = !ok && (m.po_sebe >= 3 || !matches!(r, Err(lyra_s3::Chyba::Server(_))));
         m.dalsi = zaciatok + TEMPO_MAZANIA;
         let priebeh = orchidea_tv::s3::PriebehMazania {
             hotovo: m.hotovo,
@@ -7067,8 +7078,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         };
         let posledny = m.zostava.is_empty();
         (self.posli)(SpravaS3::MazanieOblubenych { priebeh, zmazany: ok.then_some(id) });
-        if posledny {
-            self.skonci_mazanie(false);
+        if posledny || zastav {
+            self.skonci_mazanie(zastav && !posledny);
         }
         true
     }
@@ -23201,6 +23212,11 @@ mod skusky {
                 "/api/v1/lists/zle" => odpoved(500, "{}".into()),
                 "/api/v1/items/m3/favorite" if mazanie => odpoved(500, "{}".into()),
                 "/api/v1/items/m4/favorite" if mazanie => odpoved(404, "{}".into()),
+                // H251: výpadok siete pri m7
+                "/api/v1/items/m7/favorite" if mazanie => Err(lyra_s3::Chyba::Siet {
+                    chyba: orchidea_siet::http::Chyba::Spojenie(io::ErrorKind::ConnectionReset.into()),
+                    odoslane: false,
+                }),
                 c if mazanie && c.ends_with("/favorite") => odpoved(204, String::new()),
                 _ => odpoved(200, "{}".into()),
             }
@@ -23353,6 +23369,27 @@ mod skusky {
         tx.send(PrikazS3::VymazOblubene(ID_OBLUBENE_SERVERA.into())).unwrap();
         let (_, _, koniec) = mazanie_h248(&srx, Duration::from_secs(10), |_, _| {});
         assert_eq!(koniec, orchidea_tv::s3::PriebehMazania { koniec: true, ..Default::default() });
+        // H251: výpadok siete uprostred (m7) – zastaví sa s počtami, ďalšie tituly sa nemažú
+        let log10: ZaznamH248 = Default::default();
+        let (stx, srx) = std::sync::mpsc::channel();
+        let tx = spusti_vlakno(
+            sparuj_h181("h251-siet").0,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor_h248(&log10, 10),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        tx.send(PrikazS3::VymazOblubene(ID_OBLUBENE_SERVERA.into())).unwrap();
+        let (zmazane, _, koniec) = mazanie_h248(&srx, Duration::from_secs(60), |_, _| {});
+        assert!(koniec.zastavene && koniec.hotovo == 8 && koniec.chyby == 2, "{koniec:?}");
+        assert_eq!(zmazane, ["m0", "m1", "m2", "m4", "m5", "m6"]);
+        let log10 = log10.lock().unwrap();
+        assert!(
+            !log10.iter().any(|x| x.1 && (x.2.contains("/m8/") || x.2.contains("/m9/"))),
+            "po výpadku nič"
+        );
     }
 
     /// **H248:** relácia – Obľúbené z ľavého menu, ▲ na Vymazať všetko, OK = okno (počet všetkých na serveri);

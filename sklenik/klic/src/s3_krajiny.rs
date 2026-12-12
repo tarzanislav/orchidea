@@ -32,7 +32,9 @@ pub const SUBOR_ZIADOSTI: &str = "ziadost";
 pub const SUBOR_ODPOVEDE: &str = "odpoved";
 /// Slot v pamäti S3 na karte.
 pub const SLOT: &str = "krajiny";
-pub const NAJVIAC_BAJTOV_SLOTU: usize = 1 << 20;
+/// **H251:** 1 MiB → 3 MiB – riadok pamäte ~50 B, pri 40 000 tituloch (H248) ~2 MB; nad 1 MiB by zápis zlyhal vždy
+/// („priveľa údajov pre slot“) a nové krajiny by sa na kartu už neuložili.
+pub const NAJVIAC_BAJTOV_SLOTU: usize = 3 << 20;
 /// „Zatiaľ nezistené“ (server ešte hľadá) – znova najskôr o.
 pub const ZNOVA_NEZISTENE: Duration = Duration::from_secs(10 * 60);
 /// Bez odpovede na žiadosť (zberač nebeží, starý zberač) – vlákno sa prestane budiť po.
