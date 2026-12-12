@@ -554,6 +554,14 @@ fn zapis_obrazok(dir: &Path, subor: &str, d: &[u8]) -> io::Result<()> {
     r
 }
 
+/// **H241 (H246 S7):** čakanie po výpadku siete (s) – potom ten istý parameter znova.
+pub const PO_VYPADKU_SIETE: u64 = 3600;
+
+/// Chyba je odpoveď servera (`HTTP 404` …, telo), nie výpadok spojenia – texty [`Siet`] krabičky aj zberača.
+fn je_odpoved_servera(e: &str) -> bool {
+    e.starts_with("HTTP ") || e.starts_with("telo")
+}
+
 /// Najviac verzií jedného obrázka na serveri (oprava poškodeného = nový súbor `id#n`).
 const NAJVIAC_VERZII: usize = 20;
 
@@ -992,6 +1000,11 @@ impl Stahovanie {
                 self.polozky.push_front(p);
                 return Krok::Pockaj(s);
             }
+            // H241 (H246 S7): výpadok siete – obrázok sa nestratí, znova o hodinu
+            Err(ChybaZdroja::Ina(e)) if !je_odpoved_servera(&e) => {
+                self.polozky.push_front(p);
+                return Krok::Pockaj(PO_VYPADKU_SIETE);
+            }
             Err(ChybaZdroja::Ina(e)) => return Krok::Chyba(format!("obrázok sa nestiahol ({e})")),
         };
         let j = match uprav(&d, b.zobrazenie) {
@@ -1056,9 +1069,17 @@ impl Stahovanie {
                 }
                 return Krok::Pockaj(s);
             }
+            // H241 (H246 S7): výpadok siete (spojenie, DNS, TLS – napr. krabička bez času po štarte) – parameter ani
+            // podrobnosti sa nepreskočia, znova o hodinu (nie všetky kategórie preč a 24 h nič)
+            Err(ChybaZdroja::Ina(e)) if !je_odpoved_servera(&e) => {
+                if !zoznamova {
+                    self.podrobnosti.push_front((String::new(), adresa.to_string()));
+                }
+                return Krok::Pockaj(PO_VYPADKU_SIETE);
+            }
             Err(ChybaZdroja::Ina(e)) => {
                 if zoznamova {
-                    // tento parameter sa preskočí (inak by sa pýtal stále to isté)
+                    // odpoveď servera (napr. 404 – kategória nie je): tento parameter sa preskočí
                     self.dalsi_parameter();
                 }
                 return Krok::Chyba(format!("otázka zlyhala ({e})"));
@@ -1203,7 +1224,8 @@ pub fn importuj<R: Read + Seek>(zip: R, koren: &Path, limit_bajtov: u64) -> Resu
                 suhrn.preskocenych += 1;
                 continue;
             };
-            if bajtov.saturating_add(x.bajtov) > limit_bajtov {
+            // H241 (H246 D2): aj import dodrží najviac obrázkov balíka na krabičke (BALIKY.TXT – 120)
+            if bajtov.saturating_add(x.bajtov) > limit_bajtov || zoznam.zaznamy.len() >= b.najviac {
                 suhrn.preskocenych += 1;
                 continue;
             }
@@ -1449,6 +1471,53 @@ mod skusky {
     /// **H240 – sťahovanie a limity:** otázka → 2 položky → 2 obrázky (ZOZNAM.TXT s veľkosťou a odtlačkom) →
     /// ďalšia kategória; limit balíka (3) a bajtov = Plny; 429 = počkať a ten istý obrázok znova; po
     /// [`Stahovanie::znova`] sa nič nestiahne druhýkrát (žiadna žiadosť na tie isté obrázky).
+    /// **H241 (H246 S7, D2):** výpadok siete pri otázke na zoznam – parameter sa nepreskočí, čakanie hodinu, potom tá
+    /// istá kategória; odpoveď servera (HTTP 404) – kategória sa preskočí; import dodrží najviac obrázkov balíka.
+    #[cfg_attr(target_family = "wasm", ignore = "dočasný priečinok")]
+    #[test]
+    fn h241_vypadok_siete_a_limit_importu() {
+        let koren = priecinok("vypadok");
+        let b = balik_skusky();
+        let mut s = Skusobna::default();
+        s.odpovede.push(("Kat%20A".into(), Err(ChybaZdroja::Ina("spojenie (TimedOut)".into()))));
+        let mut st = Stahovanie::default();
+        assert_eq!(st.krok(&koren, &b, &mut s, &uprav, Limity::KRABICKA), Krok::Pockaj(PO_VYPADKU_SIETE));
+        s.odpovede[0].1 = Err(ChybaZdroja::Ina("HTTP 404".into()));
+        assert!(matches!(st.krok(&koren, &b, &mut s, &uprav, Limity::KRABICKA), Krok::Chyba(_)));
+        assert!(s.ziadosti[1].contains("Kat%20A"), "po výpadku tá istá kategória");
+        st.krok(&koren, &b, &mut s, &uprav, Limity::KRABICKA);
+        assert!(s.ziadosti[2].contains("Kat%20B"), "po 404 ďalšia: {:?}", s.ziadosti);
+        // import: karta má už 119 obrázkov balíka slovensko (najviac 120) – z dvoch sa vezme jeden
+        let zdroj_dir = priecinok("vypadok-zdroj");
+        s.odpovede[0].1 = Ok(ODPOVED.as_bytes().to_vec());
+        s.odpovede.push(("1920px-Bojnice".into(), Ok(b"bojnice".to_vec())));
+        s.odpovede.push(("1920px-Danube".into(), Ok(b"dunaj".to_vec())));
+        let mut st = Stahovanie::default();
+        for _ in 0..3 {
+            st.krok(&zdroj_dir, &b, &mut s, &uprav, Limity::KRABICKA);
+        }
+        let mut zip = Vec::new();
+        zapis_zip(&zdroj_dir, &["slovensko"], &mut zip, 0).unwrap();
+        let karta = priecinok("vypadok-karta");
+        let dir = karta.join("slovensko");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut z = Zoznam::default();
+        for i in 0..balik("slovensko").unwrap().najviac - 1 {
+            let d = [0xFF, 0xD8, 0xFF, i as u8];
+            let id = format!("commons:File:{i}.jpg");
+            let subor = meno_suboru(&id);
+            std::fs::write(dir.join(&subor), d).unwrap();
+            let polozka = Polozka { id, licencia: Some(Licencia::Cc0), ..Default::default() };
+            z.zaznamy.push(Zaznam { subor, bajtov: 4, odtlacok: odtlacok(&d), polozka });
+        }
+        z.zapis(&dir, "Slovensko").unwrap();
+        let r = importuj(Cursor::new(zip), &karta, NAJVIAC_BAJTOV_KARTY).unwrap();
+        assert_eq!((r.novych, r.preskocenych), (1, 1), "{r:?}");
+        for d in [koren, zdroj_dir, karta] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
     /// **H241 (H246 S1) – server zberača, len pribúda:** ZOZNAM.TXT sa len predlžuje (starý obsah je vždy
     /// začiatkom nového), poškodený obrázok sa neprepíše – nový súbor `id#2` a nový riadok na konci (platí posledný),
     /// sirota s tým istým obsahom sa len zapíše do zoznamu; v priečinku balíka nikdy dočasný súbor.

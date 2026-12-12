@@ -312,6 +312,10 @@ impl<R: Read + Seek> CitanieZip<R> {
 /// Rozbaľovač DEFLATE volajúceho: (komprimované údaje, očakávaná dĺžka) → údaje.
 pub type Rozbal<'a> = &'a dyn Fn(&[u8], usize) -> Option<Vec<u8>>;
 
+/// **H241:** najväčší možný pomer rozbalenia DEFLATE 1032 : 1 – zhoda dĺžky 258 kódovaná najmenej 2 bitmi
+/// (RFC 1951 §3.2.5).
+pub const POMER_DEFLATE: u64 = 1032;
+
 impl<R: Read + Seek> CitanieZip<R> {
     /// Súbor `i` je adresár (meno končí `/`).
     pub fn je_priecinok(&self, i: usize) -> bool {
@@ -333,6 +337,11 @@ impl<R: Read + Seek> CitanieZip<R> {
         }
         if s.dlzka > najviac || s.komprimovana > najviac.saturating_add(1 << 16) {
             return Err(chyba("zip: súbor je priveľký"));
+        }
+        // ochrana proti „zip bombe“: DEFLATE (RFC 1951) rozbalí najviac ≈ 1032 : 1 (dĺžka 258 za 2 bity) – deklarovaná
+        // dĺžka nad tým je klamstvo; skutočnú dĺžku stráži `rozbal` (limit = deklarovaná dĺžka) a kontrola nižšie
+        if s.dlzka > s.komprimovana.saturating_mul(POMER_DEFLATE).saturating_add(1024) {
+            return Err(chyba("zip: nemožný pomer rozbalenia"));
         }
         self.zdroj.seek(SeekFrom::Start(s.posun))?;
         let mut h = [0u8; 30];
@@ -454,6 +463,12 @@ mod skusky {
         let mut d9 = d.clone();
         d9[ustredna + 10] = 9;
         assert!(CitanieZip::otvor(Cursor::new(d9)).unwrap().citaj_rozbal(0, 1 << 20, &obrat).is_err());
+        // „zip bomba“: deklarovaná dĺžka nad 1032 × komprimovaná = chyba skôr, ako sa niečo rozbalí
+        let mut bomba = d.clone();
+        bomba[ustredna + 24..ustredna + 28].copy_from_slice(&600_000u32.to_le_bytes());
+        let mut cb = CitanieZip::otvor(Cursor::new(bomba)).unwrap();
+        let e = cb.citaj_rozbal(0, 1 << 30, &|_: &[u8], _| panic!("nesmie rozbaľovať")).unwrap_err();
+        assert!(e.to_string().contains("pomer"), "{e}");
         // meno „album/\x9f.jpg“ (OEM) – náhradný znak, nie chyba
         let mut oem = d.clone();
         let i = ustredna + 46 + "album/".len();
