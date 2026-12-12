@@ -816,7 +816,7 @@ pub fn cinnost_krabicky() {
 }
 
 /// Koľko ešte čakať na pokoj (0 = pokoj).
-fn do_pokoja() -> Duration {
+pub(crate) fn do_pokoja() -> Duration {
     let start = *START.get_or_init(Instant::now);
     let posledna = POSLEDNA_CINNOST.load(Ordering::Relaxed);
     if posledna == 0 {
@@ -826,7 +826,7 @@ fn do_pokoja() -> Duration {
 }
 
 /// Teplota procesora servera (tisíciny °C) – Linux; inde `None`.
-fn teplota() -> Option<i64> {
+pub(crate) fn teplota() -> Option<i64> {
     std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp").ok()?.trim().parse().ok()
 }
 

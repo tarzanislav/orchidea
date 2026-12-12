@@ -474,7 +474,7 @@ impl Zoznam {
 
     /// Zapíše celý zoznam (dočasný súbor a premenovanie – nikdy polovičný).
     pub fn zapis(&self, dir: &Path, nadpis: &str) -> io::Result<()> {
-        let docasny = dir.join("ZOZNAM.TMP");
+        let docasny = dir.join("ZOZNAM.TXT.tmp");
         std::fs::write(&docasny, self.text(nadpis))?;
         std::fs::rename(&docasny, dir.join(ZOZNAM))
     }
@@ -811,9 +811,8 @@ impl Stahovanie {
         }
     }
 
-    /// **Jeden krok** sťahovania balíka `b` do `koren/<b.meno>/`: najprv čakajúci obrázok (stiahnuť, upraviť,
-    /// zapísať, pripísať do zoznamu), potom čakajúce podrobnosti, inak ďalšia otázka na zoznam. Obrázok, ktorý
-    /// v zozname je a jeho súbor je celý, sa **nesťahuje** (ani podrobnosti k nemu).
+    /// **Jeden krok** sťahovania balíka `b` do `koren/<b.meno>/` (server zberača, skúšky) – [`Stahovanie::krok_s`]
+    /// s priečinkom, ktorý je otvorený stále.
     pub fn krok(
         &mut self,
         koren: &Path,
@@ -822,62 +821,132 @@ impl Stahovanie {
         uprav: Uprava<'_>,
         limity: Limity,
     ) -> Krok {
+        let k = koren.to_path_buf();
+        self.krok_s(&mut || Some(Box::new(k.clone()) as Box<dyn AsRef<Path>>), b, siet, uprav, limity)
+    }
+
+    /// **Jeden krok** sťahovania balíka `b`: najprv čakajúci obrázok (stiahnuť, upraviť, zapísať, pripísať do
+    /// zoznamu), potom čakajúce podrobnosti, inak ďalšia otázka na zoznam. Obrázok, ktorý v zozname je a jeho súbor
+    /// je celý, sa **nesťahuje** (ani podrobnosti k nemu). `otvor` dá koreň balíkov (krabička: 2. oddiel karty,
+    /// zamknutý) – **karta je otvorená len na čítanie zoznamu a na zápis, nikdy počas siete** (album a plagáty ju
+    /// medzitým majú).
+    pub fn krok_s(
+        &mut self,
+        otvor: &mut dyn FnMut() -> Option<Box<dyn AsRef<Path>>>,
+        b: &Balik,
+        siet: &mut dyn Siet,
+        uprav: Uprava<'_>,
+        limity: Limity,
+    ) -> Krok {
         let Some(zdroj) = zdroj(&b.zdroj) else { return Krok::Chyba("neznámy zdroj balíka".into()) };
-        let dir = koren.join(&b.meno);
-        let mut zoznam = Zoznam::citaj(&dir);
-        let najviac = limity.poloziek.unwrap_or(b.najviac);
-        if zoznam.zaznamy.len() >= najviac
-            || (limity.bajtov != u64::MAX && bajtov_spolu(koren) + NAJVIAC_OBRAZOK > limity.bajtov)
-        {
-            return Krok::Plny;
+        enum Praca {
+            Obrazok(Polozka),
+            Otazka(String, bool),
         }
-        while let Some(p) = self.polozky.pop_front() {
-            if self.uz_je(&dir, &zoznam, &p.id) {
-                continue;
+        // 1. karta: zoznam, limity, výber práce
+        let praca = {
+            let Some(k) = otvor() else { return Krok::Chyba("karta nejde".into()) };
+            let koren: &Path = (*k).as_ref();
+            let dir = koren.join(&b.meno);
+            let zoznam = Zoznam::citaj(&dir);
+            if zoznam.zaznamy.len() >= limity.poloziek.unwrap_or(b.najviac)
+                || (limity.bajtov != u64::MAX && bajtov_spolu(koren) + NAJVIAC_OBRAZOK > limity.bajtov)
+            {
+                return Krok::Plny;
             }
-            let d = match siet.ziskaj(&p.adresa, NAJVIAC_STIAHNUT) {
-                Ok(d) => d,
-                Err(ChybaZdroja::Pockaj(s)) => {
-                    self.polozky.push_front(p);
-                    return Krok::Pockaj(s);
-                }
-                Err(ChybaZdroja::Ina(e)) => return Krok::Chyba(format!("obrázok sa nestiahol ({e})")),
-            };
-            let j = match uprav(&d, b.zobrazenie) {
-                Ok(j) if (j.len() as u64) <= NAJVIAC_OBRAZOK => j,
-                Ok(_) => return Krok::Chyba("upravený obrázok je priveľký".into()),
-                Err(e) => return Krok::Chyba(format!("obrázok sa nedá upraviť ({e})")),
-            };
-            let subor = meno_suboru(&p.id);
-            if let Err(e) = zapis_obrazok(&dir, &subor, &j) {
-                return Krok::Chyba(format!("obrázok sa nezapísal ({:?})", e.kind()));
-            }
-            let z = Zaznam {
-                subor,
-                bajtov: j.len() as u64,
-                odtlacok: odtlacok(&j),
-                polozka: Polozka { adresa: String::new(), ..p },
-            };
-            self.overene.insert(z.polozka.id.clone());
-            zoznam.vloz(z);
-            if let Err(e) = zoznam.zapis(&dir, b.nadpis("sk")) {
-                return Krok::Chyba(format!("zoznam sa nezapísal ({:?})", e.kind()));
-            }
-            return Krok::Obrazok { bajtov: j.len() as u64 };
-        }
-        let (adresa, zoznamova) = loop {
-            match self.podrobnosti.pop_front() {
-                Some((id, _)) if self.uz_je(&dir, &zoznam, &id) => continue,
-                Some((_, a)) => break (a, false),
-                None => {
-                    let Some(par) = b.parametre.get(self.parameter) else { return Krok::Vycerpane };
-                    break (zdroj.otazka(par, self.pokracovanie.as_deref(), SIRKA), true);
+            let mut praca = None;
+            while let Some(p) = self.polozky.pop_front() {
+                if !self.uz_je(&dir, &zoznam, &p.id) {
+                    praca = Some(Praca::Obrazok(p));
+                    break;
                 }
             }
+            while praca.is_none() {
+                match self.podrobnosti.pop_front() {
+                    Some((id, _)) if self.uz_je(&dir, &zoznam, &id) => {}
+                    Some((_, a)) => praca = Some(Praca::Otazka(a, false)),
+                    None => {
+                        let Some(par) = b.parametre.get(self.parameter) else { return Krok::Vycerpane };
+                        praca =
+                            Some(Praca::Otazka(zdroj.otazka(par, self.pokracovanie.as_deref(), SIRKA), true));
+                    }
+                }
+            }
+            praca
         };
-        let telo = match siet.ziskaj(&adresa, NAJVIAC_ODPOVED) {
+        match praca {
+            Some(Praca::Obrazok(p)) => self.obrazok(otvor, b, p, siet, uprav),
+            Some(Praca::Otazka(a, zoznamova)) => self.otazka(otvor, b, zdroj, &a, zoznamova, siet),
+            None => Krok::Vycerpane,
+        }
+    }
+
+    /// Obrázok: sieť a úprava bez karty, potom zápis a zoznam.
+    fn obrazok(
+        &mut self,
+        otvor: &mut dyn FnMut() -> Option<Box<dyn AsRef<Path>>>,
+        b: &Balik,
+        p: Polozka,
+        siet: &mut dyn Siet,
+        uprav: Uprava<'_>,
+    ) -> Krok {
+        let d = match siet.ziskaj(&p.adresa, NAJVIAC_STIAHNUT) {
+            Ok(d) => d,
+            Err(ChybaZdroja::Pockaj(s)) => {
+                self.polozky.push_front(p);
+                return Krok::Pockaj(s);
+            }
+            Err(ChybaZdroja::Ina(e)) => return Krok::Chyba(format!("obrázok sa nestiahol ({e})")),
+        };
+        let j = match uprav(&d, b.zobrazenie) {
+            Ok(j) if (j.len() as u64) <= NAJVIAC_OBRAZOK => j,
+            Ok(_) => return Krok::Chyba("upravený obrázok je priveľký".into()),
+            Err(e) => return Krok::Chyba(format!("obrázok sa nedá upraviť ({e})")),
+        };
+        drop(d);
+        let Some(k) = otvor() else {
+            self.polozky.push_front(p);
+            return Krok::Chyba("karta nejde".into());
+        };
+        let dir = (*k).as_ref().join(&b.meno);
+        let subor = meno_suboru(&p.id);
+        if let Err(e) = zapis_obrazok(&dir, &subor, &j) {
+            return Krok::Chyba(format!("obrázok sa nezapísal ({:?})", e.kind()));
+        }
+        let z = Zaznam {
+            subor,
+            bajtov: j.len() as u64,
+            odtlacok: odtlacok(&j),
+            polozka: Polozka { adresa: String::new(), ..p },
+        };
+        self.overene.insert(z.polozka.id.clone());
+        let mut zoznam = Zoznam::citaj(&dir);
+        zoznam.vloz(z);
+        if let Err(e) = zoznam.zapis(&dir, b.nadpis("sk")) {
+            return Krok::Chyba(format!("zoznam sa nezapísal ({:?})", e.kind()));
+        }
+        Krok::Obrazok { bajtov: j.len() as u64 }
+    }
+
+    /// Otázka na zoznam alebo podrobnosti: sieť bez karty, potom nové položky (karta – zoznam).
+    fn otazka(
+        &mut self,
+        otvor: &mut dyn FnMut() -> Option<Box<dyn AsRef<Path>>>,
+        b: &Balik,
+        zdroj: &dyn Zdroj,
+        adresa: &str,
+        zoznamova: bool,
+        siet: &mut dyn Siet,
+    ) -> Krok {
+        let telo = match siet.ziskaj(adresa, NAJVIAC_ODPOVED) {
             Ok(t) => t,
-            Err(ChybaZdroja::Pockaj(s)) => return Krok::Pockaj(s),
+            Err(ChybaZdroja::Pockaj(s)) => {
+                if !zoznamova {
+                    // podrobnosti sa nestratia
+                    self.podrobnosti.push_front((String::new(), adresa.to_string()));
+                }
+                return Krok::Pockaj(s);
+            }
             Err(ChybaZdroja::Ina(e)) => {
                 if zoznamova {
                     // tento parameter sa preskočí (inak by sa pýtal stále to isté)
@@ -902,6 +971,9 @@ impl Stahovanie {
                 None => self.dalsi_parameter(),
             }
         }
+        let Some(k) = otvor() else { return Krok::Chyba("karta nejde".into()) };
+        let dir = (*k).as_ref().join(&b.meno);
+        let zoznam = Zoznam::citaj(&dir);
         let mut novych = 0;
         for p in o.polozky {
             if !self.uz_je(&dir, &zoznam, &p.id) && !self.polozky.iter().any(|x| x.id == p.id) {
