@@ -57,7 +57,8 @@ fn slovo_stavu(s: StavObrazu) -> &'static str {
     }
 }
 
-/// Zápis do sériovej linky, na obrazovku (konzola jadra) aj do denníka jadra.
+/// Zápis na štandardný výstup (konzola jadra; H236: pri konzole len na sériovej linke tty1, nekreslí sa), do denníka
+/// jadra (`/dev/kmsg` – samomeranie, hlásenia) a do záznamníka pádov. Zberaču idú riadky zvlášť (`zber::hlasenie`).
 pub(crate) fn hlas(sprava: &str) {
     println!("KLÍČ: {sprava}");
     // jeden zápis = jeden záznam denníka jadra
@@ -516,8 +517,83 @@ fn vymaz_fb_konzoly() {
     }
 }
 
+/// **H236:** čierna konzola zapnutá (PID 1 na zariadení, nie skúška v emulátore) – opakuje sa pri otvorení obrazu.
+static CIERNA_KONZOLA: AtomicBool = AtomicBool::new(false);
+
+/// **H236** (vlastník 12. 12.: „predtým, ako nabehne Domov, vidieť na obrazovke linuxový kód … nech tam je čierna
+/// obrazovka“): výpisy jadra na konzolu len núdzové (ako `dmesg -n 1`: `/proc/sys/kernel/printk`), textová konzola
+/// odpojená od obrazovky (fbcon: `/sys/class/vtconsole/vtcon*/bind` = 0 – text na tty1 už nikto nekreslí), kurzor
+/// vypnutý (aj blikanie) a obraz načierno. Pár zápisov do /proc a /sys a jeden prechod pamäte obrazu – štart
+/// nespomalí; opakovať sa smie (nová konzola fbdev po ovládači grafiky sa odpojí tiež). Vráti, koľko konzol fbcon
+/// odpojilo.
+fn cierna_konzola() -> usize {
+    let _ = zapis("/proc/sys/kernel/printk", "1");
+    // kurzor preč a obrazovka zmazaná, kým konzolu ešte kreslí fbcon (potom už nie je čo kresliť)
+    if let Ok(mut t) = fs::OpenOptions::new().write(true).open("/dev/tty1") {
+        let _ = t.write_all(b"\x1b[?25l\x1b[2J\x1b[H");
+    }
+    let _ = zapis("/sys/class/graphics/fbcon/cursor_blink", "0");
+    let (mut odpojene, mut viazana) = (0, false);
+    for z in fs::read_dir("/sys/class/vtconsole").into_iter().flatten().flatten() {
+        let p = z.path();
+        if konzola_obrazovky(citaj(p.join("name")).as_deref().unwrap_or(""))
+            && citaj(p.join("bind")).as_deref() == Some("1")
+        {
+            if zapis(p.join("bind"), "0") {
+                odpojene += 1;
+            } else {
+                viazana = true;
+            }
+        }
+    }
+    // pamäť obrazu načierno, len keď do nej konzola už nekreslí (inak to urobí otvorenie obrazu v grafickom režime)
+    if !viazana {
+        vymaz_fb_konzoly();
+    }
+    odpojene
+}
+
+/// **H236:** konzola, ktorá kreslí text do obrazovky (fbcon – meno „(M) frame buffer device“); nie „dummy device“.
+fn konzola_obrazovky(meno: &str) -> bool {
+    meno.contains("frame buffer")
+}
+
+/// **H236:** konzola jadra (`/dev/console` = posledné `console=`) je len sériová linka – parametre jadra bez
+/// `console=tty<číslo>` na konci (karta zapísaná po H236: `quiet loglevel=1 … logo.nologo`, konzola len sériová).
+/// Bez `console=` je konzolou tty0 (obrazovka).
+fn konzola_len_seriova(cmdline: &str) -> bool {
+    let Some(posledna) = cmdline.split_whitespace().filter_map(|x| x.strip_prefix("console=")).next_back()
+    else {
+        return false;
+    };
+    let meno = posledna.split(',').next().unwrap_or("");
+    let vt = meno.strip_prefix("tty").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    !vt
+}
+
+/// **H236:** hneď po štarte PID 1 – čierna konzola ([`cierna_konzola`]); pri konzole len na sériovej linke (karta po
+/// H236) idú výpisy KLÍČA na tty1 (neviditeľné, rýchle), nie na sériovú linku – 115 200 b/s by pri dávke riadkov
+/// (štart, Domov) zápis zdržali. Jadro píše na sériovú linku ďalej; riadky KLÍČA sú aj v denníku jadra (`hlas`).
+fn cierna_konzola_pri_starte(cmdline: &str) {
+    CIERNA_KONZOLA.store(true, Ordering::Relaxed);
+    let odpojene = cierna_konzola();
+    let presmerovane = konzola_len_seriova(cmdline)
+        && fs::OpenOptions::new().write(true).open("/dev/tty1").is_ok_and(|t| {
+            let _ = std::io::stdout().flush();
+            sys::presmeruj_vystup(&t).is_ok()
+        });
+    hlas(&format!(
+        "konzola (H236): čierna – výpisy jadra len núdzové, odpojené konzoly obrazovky {odpojene}, kurzor vypnutý{}",
+        if presmerovane { ", výpisy KLÍČA na tty1 (konzola jadra je len sériová)" } else { "" }
+    ));
+}
+
 /// Konzola v grafickom režime: jadro do obrazovky nepíše.
 fn graficka_konzola() -> Option<fs::File> {
+    // H236: konzola fbdev, ktorá vznikla až s ovládačom grafiky (po štarte), sa odpojí tiež
+    if CIERNA_KONZOLA.load(Ordering::Relaxed) {
+        cierna_konzola();
+    }
     let tty = fs::OpenOptions::new().read(true).write(true).open("/dev/tty1").ok();
     if let Some(t) = &tty
         && let Err(e) = sys::graficka_konzola(t)
@@ -1996,6 +2072,11 @@ pub fn spusti() {
         let nova_verzia = crate::aktualizacia::spusteny_starterom();
         if !nova_verzia {
             pripoj_systemove();
+        }
+        // H236: čierna obrazovka namiesto textu Linuxu hneď po štarte (nie pri skúške v emulátore – CI číta konzolu)
+        let cmdline = citaj("/proc/cmdline").unwrap_or_default();
+        if !cmdline.split_whitespace().any(|x| x == "sklenik.skuska=1") {
+            cierna_konzola_pri_starte(&cmdline);
         }
         // R264: štartér – overená aktualizácia z karty sa spustí hneď (exec); nová verzia prevezme strážny časovač
         if nova_verzia {
@@ -5321,12 +5402,6 @@ pub fn spusti() {
                     &ine,
                 );
                 let sys::DavkaVstupu { cinnost: vstup, stlacene, klavesy, cakanie, zlucene, hdmi } = davka;
-                // H225 (skúška 11. 12. na 02 – kábel HDMI prepnutý z umelého monitora na televízor počas behu): zmena
-                // výstupu obrazu – bežiaci Domov znova prečíta EDID a prepočíta stupnicu (bez reštartu)
-                if hdmi && tv_domov.bezi() {
-                    tv_domov.hdmi_hotplug();
-                    hlas("TV (A8): HDMI – zmena výstupu obrazu (udalosť jadra) → Domov");
-                }
                 // H70: stlačenie, ktoré jadro (rc-core, NEC) zlúčilo s držaním – ide ďalej ako stlačenie (je
                 // v `klavesy`); opakovanie toho klávesu pri držaní chvíľu nie (krok by bol dvakrát)
                 for k in &zlucene {
@@ -5481,10 +5556,15 @@ pub fn spusti() {
                         hlas(&r);
                     }
                 }
-                if bola {
-                    // pripojenie zariadenia je dávka udalostí – počká sa, kým utíchne (najviac 1 s)
-                    let t = Instant::now();
-                    while t.elapsed() < Duration::from_secs(1) && u.cakaj(200) {}
+                // pripojenie zariadenia je dávka udalostí – počká sa, kým utíchne (najviac 1 s); H236: zmena výstupu
+                // obrazu z celej dávky ostáva (predtým sa počas utíchania zahodila – pripojenie TV Domov nedostal)
+                let hdmi = hdmi | (bola && u.dobehni(200, Duration::from_secs(1)));
+                // H225 (skúška 11. 12. na 02 – kábel HDMI prepnutý z umelého monitora na televízor počas behu): zmena
+                // výstupu obrazu – bežiaci Domov znova prečíta EDID a prepočíta stupnicu (bez reštartu); H236: až po
+                // utíchnutí dávky (stav konektora je ustálený), jedna správa za dávku
+                if hdmi && tv_domov.bezi() {
+                    tv_domov.hdmi_hotplug();
+                    hlas("TV (A8): HDMI – zmena výstupu obrazu (udalosť jadra) → Domov");
                 }
                 bola
             }
@@ -6191,6 +6271,45 @@ fn dolezite_hlasenie(zaznam: &str, najvyssia_uroven: u32) -> Option<String> {
 
 #[cfg(test)]
 mod skusky {
+    /// **H236** (vlastník 12. 12.: „pri štarte čierna obrazovka namiesto textu Linuxu“): zavádzacie súbory karty
+    /// (RPi `cmdline.txt`, Odroid a X96 `extlinux.conf`, X96 `x96.conf`, Tanix `allwinner/extlinux.conf`) – jadro
+    /// tiché (`quiet loglevel=1`), bez kurzora a loga, konzola len sériová linka; KLÍČ to pozná (výpisy na tty1).
+    /// Konzola obrazovky je fbcon, nie „dummy“. **H245:** `loglevel=1`, nie 0 – pri 0 jadro neukáže na sériovej linke
+    /// ani paniku (`console_verbose` zvýši úroveň len z nenulovej); obrazovka konzolou jadra nie je (bez `console=tty`).
+    #[test]
+    fn h236_cierna_konzola_pri_starte() {
+        use super::{konzola_len_seriova, konzola_obrazovky};
+        for (meno, subor) in [
+            ("cmdline.txt", include_str!("../../boot/cmdline.txt")),
+            ("extlinux.conf", include_str!("../../boot/extlinux/extlinux.conf")),
+            ("x96.conf", include_str!("../../boot/extlinux/x96.conf")),
+            ("allwinner/extlinux.conf", include_str!("../../boot/allwinner/extlinux.conf")),
+        ] {
+            let riadok = subor
+                .lines()
+                .map(str::trim)
+                .find_map(|r| r.strip_prefix("APPEND ").or((meno == "cmdline.txt").then_some(r)))
+                .expect("parametre jadra");
+            let p: Vec<&str> = riadok.split_whitespace().collect();
+            for x in ["quiet", "loglevel=1", "vt.global_cursor_default=0", "logo.nologo", "rdinit=/init"] {
+                assert!(p.contains(&x), "{meno}: chýba {x}");
+            }
+            assert!(
+                !p.iter()
+                    .any(|x| x.starts_with("console=tty") && x[11..].bytes().all(|b| b.is_ascii_digit()))
+            );
+            assert!(konzola_len_seriova(riadok), "{meno}: konzola len sériová");
+        }
+        // H245: firmvér RPi číta z cmdline.txt len prvý riadok
+        assert_eq!(include_str!("../../boot/cmdline.txt").lines().count(), 1, "cmdline.txt – jeden riadok");
+        assert!(!konzola_len_seriova("console=ttyAML0,115200 console=tty1 quiet"), "karta pred H236");
+        assert!(konzola_len_seriova("console=tty1 console=ttyAML0,115200"));
+        assert!(!konzola_len_seriova("quiet rdinit=/init"), "bez console= je konzolou obrazovka");
+        assert!(konzola_len_seriova("console=serial0,115200 quiet"));
+        assert!(konzola_obrazovky("(M) frame buffer device"));
+        assert!(!konzola_obrazovky("(S) dummy device"));
+    }
+
     #[test]
     fn h38_velkost_pamate_konzoly_fbdev() {
         // fb_var_screeninfo: [0] xres, [1] yres, [2] xres_virtual, [3] yres_virtual, [6] bits_per_pixel

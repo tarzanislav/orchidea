@@ -1275,6 +1275,90 @@ fn h170_logo_priehladnej_ikony_ma_kontrast() {
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
 
+/// **H236** (skúška 12. 12. na 02 X96 Max Plus: „ikona S3 je vo všetkých rohoch s takými bielymi pásikmi, asi preto,
+/// že ikona pod tým je zaoblená – opraviť, aby nepresvitala biela farba zdola“): ikona **so zaoblenými rohmi**
+/// (512 × 512 ako ikona S3; tu vygenerovaná – tmavomodrý podklad, svetlý kruh, priehľadné rohy s bielou pod nulovým
+/// krytím, zaoblenie 40 % – väčšie ako zaoblenie našej dlaždice 24 %) je dlaždica: rohy štvorca sú nepriehľadné vo
+/// farbe podkladu ikony a na Domove v každej téme je roh dlaždice (vnútri nášho zaoblenia, mimo zaoblenia ikony)
+/// farbou ikony – nie podložkou pod logo (svetlou) ani pozadím. Logo kruh ostáva priehľadné (H170). Obrázok návrhu
+/// na posúdenie očami: `H236_SNIMKY=/tmp/snimky cargo test -p orchidea-tv --test domov h236`.
+#[test]
+fn h236_ikona_so_zaoblenymi_rohmi_bez_bielej() {
+    use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
+    use orchidea_vzhlad::ikony_aplikacii::Aplikacia as A;
+    const PODKLAD: [u8; 3] = [0x14, 0x28, 0x50];
+    let strana = 512usize;
+    let ikona = |polomer: f32| {
+        let (s, r) = (strana as f32, polomer * strana as f32);
+        let mut v = Vec::with_capacity(strana * strana * 4);
+        for y in 0..strana {
+            for x in 0..strana {
+                let (bx, by) = (x as f32 + 0.5, y as f32 + 0.5);
+                // vzdialenosť za zaoblením rohu (vyhladený okraj 1 bod)
+                let (dx, dy) = ((r - bx).max(bx - (s - r)).max(0.0), (r - by).max(by - (s - r)).max(0.0));
+                let von = (dx * dx + dy * dy).sqrt() - r;
+                let a = ((0.5 - von).clamp(0.0, 1.0) * 255.0).round() as u8;
+                let logo = ((bx - s / 2.0).powi(2) + (by - s / 2.0).powi(2)).sqrt() < s * 0.25;
+                match (a, logo) {
+                    (0, _) => v.extend_from_slice(&[255, 255, 255, 0]),
+                    (_, true) => v.extend_from_slice(&[0xF0, 0xF0, 0xF0, a]),
+                    _ => v.extend_from_slice(&[PODKLAD[0], PODKLAD[1], PODKLAD[2], a]),
+                }
+            }
+        }
+        let o = Obraz::novy(strana, strana, Model::Rgb, true, Vzorky::U8(v)).unwrap();
+        orchidea_formaty::png::zapis(&o, &Default::default()).unwrap()
+    };
+    let blizko =
+        |b: u32| (0..3).all(|k| ((b >> (16 - 8 * k)) & 0xFF).abs_diff(PODKLAD[k as usize] as u32) <= 24);
+    let mut u = ukazka::udaje(Jazyk::Sk, false, 1.0);
+    u.aplikacie = vec![A::Lyra, A::MedialnyServer, A::ZivaTv, A::Nastavenia];
+    let mut d = Domov::so_stupnicou(u, stupnica(VelkostPisma::Bezne));
+    d.nastav_dlazdicu(A::MedialnyServer, Some("S3"), Some(&ikona(0.40)));
+    let i = d.ikona_aplikacie(A::MedialnyServer).expect("ikona");
+    let (w, h) = (i.w, i.h);
+    for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1), (w / 10, 2), (2, h / 10)] {
+        let b = i.body[y * w + x];
+        assert!(b >> 24 == 0 && blizko(b), "roh ({x}, {y}) {b:08x} – nepriehľadný vo farbe podkladu ikony");
+    }
+    let o = d
+        .prvky()
+        .iter()
+        .find(|(p, _)| *p == PrvokDomova::Aplikacia(A::MedialnyServer))
+        .map(|(_, o)| *o)
+        .expect("dlaždica");
+    assert_ne!(d.zamerany(), PrvokDomova::Aplikacia(A::MedialnyServer));
+    let mut chyby = Vec::new();
+    for t in TEMY {
+        let p = kreslenie::domov(&d, &vzhlad(t, PozadieDomova::Farebne, Jazyk::Sk), 1.0).p;
+        let bod = |x: f32, y: f32| p.body[y as usize * p.sirka + x as usize];
+        // uhlopriečka 10,5 % strany: za zaoblením našej dlaždice (7 %), pred zaoblením ikony (11,7 %) – každý roh
+        let q = 0.105 * o.w;
+        for (x, y) in [
+            (o.x + q, o.y + q),
+            (o.x + o.w - q, o.y + q),
+            (o.x + q, o.y + o.w - q),
+            (o.x + o.w - q, o.y + o.w - q),
+        ] {
+            let b = bod(x, y) & 0xFF_FFFF;
+            if !blizko(b) {
+                chyby.push(format!("{}: roh ({x:.0}, {y:.0}) {b:06x} – nie farba ikony", t.meno));
+            }
+        }
+        if let Some(dir) = std::env::var_os("H236_SNIMKY") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("priečinok");
+            std::fs::write(dir.join(format!("h236-dlazdica-{}.png", t.meno.replace(' ', "-"))), p.png())
+                .expect("zápis");
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+    // logo (kruh) ostáva logom – rohy priehľadné (H170)
+    d.nastav_dlazdicu(A::MedialnyServer, Some("S3"), Some(&skusobna_ikona(300, true)));
+    let i = d.ikona_aplikacie(A::MedialnyServer).expect("ikona");
+    assert_eq!(i.body[0] >> 24, 255, "kruh – roh priehľadný");
+}
+
 /// **H208 (D1 kontroly H211):** Domov pri každom orezaní televízora – zvisle 0 … 108 a vodorovne 0 … 192 bodov
 /// (krok 4) a každej veľkosti písma (43″): žiadny text mimo plochy akcie stupnice; v Mozaike je každý prvok vo svojom
 /// paneli a panely vo viditeľnom obraze. Nad zvislým orezaním `OREZANIE_MOZAIKY` (32) je Domov po radoch – Mozaika
