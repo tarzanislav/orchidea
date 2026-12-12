@@ -116,6 +116,7 @@ mod skusky {
     /// Nový súbor sa pridá, rovnaké telo s iným dátumom sa neprepíše, iné telo sa prepíše; iné súbory v priečinku
     /// ostanú (nič sa nemaže); zlý balík sa odmietne bez zápisu.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI v CI nemá dočasný priečinok (temp_dir)")]
     fn h212_prijmi_prida_prepise_nic_nemaze() {
         let k = docasny("prijmi");
         let d = k.join(kv::PRIECINOK);

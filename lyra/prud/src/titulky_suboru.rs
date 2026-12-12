@@ -411,6 +411,7 @@ mod skusky {
     /// čítania celého súboru (hlavička a index raz – okno čítačky 4 MiB, potom len malé požiadavky na pakety);
     /// trvanie z `BlockDuration`; posun späť pošle načítané znova bez siete, nové dočíta.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
     fn mkv_od_polohy_po_davkach_a_posun() {
         let data = film(160, true);
         let dlzka = data.len() as u64;
@@ -449,6 +450,7 @@ mod skusky {
     /// **H223:** index bez `CueRelativePosition` (nie mkvmerge) – chyba s dôvodom (záloha od servera), nie čítanie
     /// celého súboru; server bez rozsahov a vypršaná adresa tiež chyba.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
     fn bez_indexu_a_chyba_siete() {
         let s = PametovyServer::novy(film(20, false), None);
         let c = CitanieTitulkov::spusti(Arc::new(OtvaracServera(s)), 1, 0, rychle());

@@ -984,7 +984,16 @@ fn ac3_ramce() {
         };
         assert_eq!(bity(&v), bity(&bez_pamate.dekoduj_ramec(&d)), "pokus {i}: pamäť rozdelenia bitov");
         if let Ok(k) = v {
-            assert!(k.iter().all(|kanal| kanal.len() == 1536 && kanal.iter().all(|v| v.is_finite())));
+            // H228: zmutovaný rámec môže byť E-AC-3 (bsid 11–16) s 1, 2, 3 alebo 6 blokmi po 256 vzoriek
+            // (CI 12. 12.: pokus 770730, semienko 2 – bsid 12, 1 blok); všetky kanály rovnako dlhé, konečné hodnoty
+            let dlzka = k.first().map_or(1536, Vec::len);
+            assert!(
+                [256, 512, 768, 1536].contains(&dlzka)
+                    && k.iter().all(|kanal| kanal.len() == dlzka && kanal.iter().all(|v| v.is_finite())),
+                "pokus {i}: dĺžky {:?}, nekonečné {}",
+                k.iter().map(Vec::len).collect::<Vec<_>>(),
+                k.iter().flatten().filter(|v| !v.is_finite()).count()
+            );
             uspesnych += 1;
             tichych += ticho as usize;
         }

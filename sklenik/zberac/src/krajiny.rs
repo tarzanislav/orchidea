@@ -1148,6 +1148,7 @@ mod skusky {
     /// Dávkovanie (najviac 50 v VALUES), tempo 1 dotaz za 5 s, poradie IMDb → Wikidata TMDB → API TMDB, pamäť len
     /// pridávaním, token len v poli Authorization.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI v CI nemá dočasný priečinok (temp_dir)")]
     fn h217_davky_tempo_poradie_a_pamat_len_pridavanim() {
         let k0 = docasny("davky");
         let d = kk::den_z_datumu("2026-12-11").unwrap();
@@ -1234,6 +1235,7 @@ mod skusky {
     /// 429 a 5xx: Retry-After, titul ostáva vo fronte; 401 TMDB: TMDB sa nepoužije, kým nepríde iný token; bez
     /// Wikidata a bez tokenu sa nič nehľadá; chyba siete: odklad.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI v CI nemá dočasný priečinok (temp_dir)")]
     fn h217_retry_after_401_a_vypnute() {
         let k0 = docasny("chyby");
         let d = kk::den_z_datumu("2026-12-11").unwrap();
@@ -1298,6 +1300,7 @@ mod skusky {
 
     /// PC → server: nastavenie zo súboru len pri inom odtlačku; server ho prijme (bez tokenu v popise).
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI v CI nemá dočasný priečinok (temp_dir)")]
     fn h217_nastavenie_pc_server() {
         struct Server {
             odtlacok: String,

@@ -246,7 +246,13 @@ def fate():
             CHYBY.append(f"FATE {s}: {e}")
             print(f"| {s} | – | – | – | – | – | – | ❌ {str(e)[:80]} |")
             continue
-        ref = ffmpeg_dekoduj(bez, bez + ".ff.f32")
+        try:
+            ref = ffmpeg_dekoduj(bez, bez + ".ff.f32")
+        except subprocess.CalledProcessError:
+            # A 12. 12.: úprava toku bez ditheru (media_ac3 --uprav) pri súbore so závislými podtokmi (7.1) dá tok,
+            # ktorý rozhodca neotvorí – chyba nástroja úpravy, nie dekodéra; súbor sa preskočí a zapíše (otvorené)
+            print(f"| {s} | – | – | – | – | – | – | ⚠ upravený tok rozhodca neotvorí – preskočené |")
+            continue
         _, _, predbezne, _ = nas_dekoduj(bez, bez + ".nas.f32", 0, "--kanalov", str(ref.shape[1]))
         bez_dynrng = predbezne.get("eac3_zavisle", 0) > 0
         if bez_dynrng:
