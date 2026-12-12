@@ -41,7 +41,7 @@ use crate::r5::{
     MeranieZvuku, NastavenieHdmi, Obnova, PaketVidea, PrevodnikVidea, SchopnostiHdmi, TokVidea, ZvukHdmi,
 };
 use crate::stopa::{DruhStopy, Kodek, ParametreVidea, Stopa};
-use crate::zvuk::{BlokZvuku, DekoderZvuku, dekoder_zvuku, orez};
+use crate::zvuk::{BlokZvuku, DekoderZvuku, VzorkyZvuku, dekoder_zvuku, orez};
 use orchidea_jadro::{Chyba, Vysledok};
 use std::collections::VecDeque;
 
@@ -86,6 +86,28 @@ impl PartialEq for VonkajsiDekoderZvuku {
 impl Eq for VonkajsiDekoderZvuku {}
 
 /// Dekodér zvuku stopy: vlastný, a ak kodek ešte nepozná, vonkajší z volieb (ak ho má).
+/// **H233:** rámcov (vzoriek na kanál) paketu AC-3 / E-AC-3 – nezávislé rámce programu 0 (závislé podtoky a iné
+/// programy nie); `None` pri inom kodeku, nečitateľnej hlavičke alebo nad 512 rámcov či 8 × 1536 vzoriek (ako limit
+/// dekodéra – paket z poškodeného súboru nevyhradí veľa pamäte).
+fn ramcov_ac3(kodek: &Kodek, data: &[u8]) -> Option<usize> {
+    if !matches!(kodek, Kodek::Ac3 | Kodek::Eac3) {
+        return None;
+    }
+    let (mut o, mut ramcov, mut n) = (0, 0, 0usize);
+    while o < data.len() {
+        let h = crate::ramce::ac3(&data[o..])?;
+        if !crate::ramce::pokracovanie_eac3(&h, &data[o..]) {
+            n += h.vzoriek as usize;
+        }
+        ramcov += 1;
+        if ramcov > 512 || n > 8 * 1536 {
+            return None;
+        }
+        o += h.dlzka.max(2);
+    }
+    (n > 0).then_some(n)
+}
+
 fn dekoder_stopy(
     s: &crate::stopa::Stopa,
     vonkajsi: Option<&VonkajsiDekoderZvuku>,
@@ -929,7 +951,23 @@ impl Prehravanie {
                     self.praca.dekodovanie_zvuku_ns += ns_od(od);
                     if dekodovane.is_err() {
                         self.stav.chybnych_paketov_zvuku += 1;
-                        continue;
+                        // H233: odmietnutý rámec AC-3/E-AC-3 (napr. ECPL) – ticho jeho dĺžky namiesto vynechania:
+                        // hodiny zo zvuku idú ďalej, obraz neodbehne od zvuku a film so samými odmietnutými rámcami
+                        // nestojí na prvej snímke (iné kodeky ako doteraz – paket sa vynechá)
+                        let Some(n) = ramcov_ac3(&z.stopa.kodek, &p.data) else { continue };
+                        let par = *d.parametre();
+                        let mut v = match std::mem::replace(&mut z.blok.vzorky, VzorkyZvuku::F32(Vec::new()))
+                        {
+                            VzorkyZvuku::F32(v) => v,
+                            VzorkyZvuku::Cele { .. } => Vec::new(),
+                        };
+                        v.clear();
+                        v.resize(par.kanalov as usize * n, 0.0);
+                        z.blok.frekvencia = par.frekvencia;
+                        z.blok.rozlozenie = par.rozlozenie;
+                        z.blok.ramcov = n;
+                        z.blok.vzorky = VzorkyZvuku::F32(v);
+                        orez(&mut z.blok, p.orezat_zaciatok as usize, p.orezat_koniec as usize);
                     }
                     // čas prvej vzorky po orezaní začiatku (dekodér orezanie už uplatnil)
                     let f = z.blok.frekvencia.max(1) as i64;
@@ -2342,5 +2380,87 @@ mod skusky {
         assert_eq!(jazyk_kod("sk-SK"), "slk");
         assert_eq!(jazyk_kod("CZE"), "ces");
         assert_eq!(jazyk_kod("tlh"), "tlh");
+    }
+
+    /// **H233:** falošný dekodér E-AC-3, ktorý odmietne každý `n`-tý paket (0 = všetky – napr. film so samými
+    /// rámcami ECPL, ktoré dekodér H228 bezpečne odmietne); ostatné pakety dajú 1536 rámcov ticha.
+    #[derive(Debug)]
+    struct OdmietajuciEac3 {
+        parametre: ParametreZvuku,
+        n: u64,
+        i: u64,
+    }
+
+    impl DekoderZvuku for OdmietajuciEac3 {
+        fn parametre(&self) -> &ParametreZvuku {
+            &self.parametre
+        }
+        fn dekoduj(&mut self, _paket: &Paket, vystup: &mut BlokZvuku) -> Vysledok<()> {
+            self.i += 1;
+            if self.n == 0 || self.i.is_multiple_of(self.n) {
+                return Err(Chyba::PoskodeneData("E-AC-3: rozšírená väzba (ECPL) nie je podporovaná".into()));
+            }
+            vystup.frekvencia = 48_000;
+            vystup.rozlozenie = RozlozenieKanalov::STEREO;
+            vystup.ramcov = 1536;
+            vystup.vzorky = crate::zvuk::VzorkyZvuku::F32(vec![0.0; 2 * 1536]);
+            Ok(())
+        }
+        fn predbeh_ns(&self) -> i64 {
+            0
+        }
+        fn reset(&mut self) {}
+    }
+
+    /// **H233 – odmietnutý rámec E-AC-3 = ticho jeho dĺžky:** pri odmietnutí každého 10. paketu aj všetkých (film so
+    /// samými rámcami ECPL) sa každá snímka zobrazí raz v poradí, hodiny zo zvuku idú (všetky rámce odovzdané – ticho
+    /// za odmietnuté) a obraz je od zvuku najviac 40 ms. Doteraz sa odmietnutý paket vynechal: obraz odbiehal od zvuku
+    /// až o 100 ms (prah diery H111) a pri všetkých odmietnutých stál obraz na prvej snímke (hodiny sa nespustili).
+    #[test]
+    fn h233_odmietnuty_ramec_eac3_je_ticho() {
+        for n in [0u64, 10] {
+            let mut u = Umely::novy(true, true);
+            u.stopy[1].kodek = Kodek::Eac3;
+            let koniec = ns_snimky(SNIMOK) * 48_000 / 1_000_000_000;
+            let (mut zvuk, mut t) = (Vec::new(), 0i64);
+            while t < koniec {
+                zvuk.push(paket(1, ramec_eac3(3, false, 64), t, true));
+                t += 1536;
+            }
+            let paketov = zvuk.len() as u64;
+            let mut pakety: Vec<Paket> = u.pakety.drain(..).filter(|p| p.stopa == 0).chain(zvuk).collect();
+            pakety.sort_by_key(|p| u.ns_paketu(p));
+            u.pakety = pakety;
+            let vyroba = move |s: &Stopa| -> Option<Vysledok<Box<dyn DekoderZvuku>>> {
+                Some(Ok(Box::new(OdmietajuciEac3 { parametre: s.zvuk.unwrap(), n, i: 0 })
+                    as Box<dyn DekoderZvuku>))
+            };
+            let volby = VolbyPrehravania {
+                vonkajsi_dekoder_zvuku: Some(VonkajsiDekoderZvuku(std::sync::Arc::new(vyroba))),
+                ..VolbyPrehravania::default()
+            };
+            crate::zvuk::nastav_eac3_v_skuske(Some(false));
+            let p = Prehravanie::otvor(Box::new(u), &hdmi(), &volby).unwrap();
+            crate::zvuk::nastav_eac3_v_skuske(None);
+            let mut s = Simulacia::nova(p);
+            s.bez(11.0, None);
+            assert_eq!(
+                s.poradove(),
+                (0..SNIMOK as u32).collect::<Vec<_>>(),
+                "n={n}: každá snímka raz, v poradí"
+            );
+            assert_eq!(s.odovzdanych, paketov * 1536, "n={n}: ticho za odmietnuté rámce");
+            let chybnych = s.p.stav(s.t).chybnych_paketov_zvuku;
+            assert_eq!(chybnych, paketov.checked_div(n).unwrap_or(paketov), "n={n}");
+            let najviac =
+                s.av.iter().filter(|(t, _)| *t > 2_000_000_000).map(|(_, d)| d.abs()).max().unwrap();
+            assert!(najviac < 40_000_000, "n={n}: obraz od zvuku {najviac} ns");
+        }
+        // iný kodek ako AC-3/E-AC-3 a nečitateľný paket – dĺžka nie je známa (paket sa vynechá ako doteraz)
+        assert_eq!(ramcov_ac3(&Kodek::Aac, &ramec_eac3(3, false, 64)), None);
+        assert_eq!(ramcov_ac3(&Kodek::Eac3, &[0, 1, 2, 3, 4, 5, 6, 7]), None);
+        let celok = [ramec_eac3(2, false, 64), ramec_eac3(2, true, 64), ramec_eac3(2, false, 64)].concat();
+        assert_eq!(ramcov_ac3(&Kodek::Eac3, &celok), Some(1536), "2 × 3 bloky, závislý podtok sa neráta");
+        assert_eq!(ramcov_ac3(&Kodek::Eac3, &ramec_eac3(3, false, 8).repeat(600)), None, "nad 512 rámcov");
     }
 }
