@@ -163,7 +163,7 @@ pub fn rozober_odpoved(text: &str) -> Result<Odpoved, String> {
 // ---------------------------------------------------------------- rozbor JSON (RFC 8259) – len pre odpoveď
 
 #[derive(Debug, Clone, PartialEq)]
-enum Json {
+pub(crate) enum Json {
     Nic,
     Bool(bool),
     Cislo(f64),
@@ -173,19 +173,19 @@ enum Json {
 }
 
 impl Json {
-    fn kluc(&self, k: &str) -> Option<&Json> {
+    pub(crate) fn kluc(&self, k: &str) -> Option<&Json> {
         match self {
             Json::Objekt(v) => v.iter().find(|(m, _)| m == k).map(|(_, h)| h),
             _ => None,
         }
     }
-    fn cislo(&self) -> Option<f64> {
+    pub(crate) fn cislo(&self) -> Option<f64> {
         if let Json::Cislo(x) = self { Some(*x) } else { None }
     }
-    fn text(&self) -> Option<&str> {
+    pub(crate) fn text(&self) -> Option<&str> {
         if let Json::Text(t) = self { Some(t) } else { None }
     }
-    fn pole(&self) -> &[Json] {
+    pub(crate) fn pole(&self) -> &[Json] {
         if let Json::Pole(v) = self { v } else { &[] }
     }
 }
@@ -333,7 +333,7 @@ impl Rozbor<'_> {
     }
 }
 
-fn json(text: &str) -> Option<Json> {
+pub(crate) fn json(text: &str) -> Option<Json> {
     let mut r = Rozbor { b: text.as_bytes(), i: 0, hlbka: 0 };
     let v = r.hodnota()?;
     r.medzery();
