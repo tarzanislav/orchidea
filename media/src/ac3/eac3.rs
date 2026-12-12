@@ -683,7 +683,7 @@ impl DekoderAc3 {
         let mut s = StavRamca::novy();
         // tabuľka E2.12 – predvolená štruktúra pásiem väzby pre prvý blok s väzbou
         s.cplbndstrc = PREDVOLENE_PASMA_VAZBY;
-        let mut bloky = Vec::with_capacity(e.blokov);
+        let mut bloky = std::mem::take(&mut self.pamat_blokov);
         let mut vysledok = Ok(());
         for blk in 0..e.blokov {
             if let Some(p) = polohy.as_mut() {
@@ -1075,7 +1075,9 @@ impl DekoderAc3 {
         }
         // koeficienty: mantisa (AHT po inverznej DCT) · 2^−exp, väzba, dither
         let idct = self.idct6;
-        let mut koef = vec![[0f32; 256]; h.kanalov()];
+        let mut koef = self.pamat_koef.pop().unwrap_or_default();
+        koef.clear();
+        koef.resize(h.kanalov(), [0f32; 256]);
         for ch in 0..nfchans {
             let end = if s.chincpl[ch] { cpl_zac } else { s.endmant[ch] };
             for k in 0..end {
