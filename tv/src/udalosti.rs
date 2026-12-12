@@ -106,6 +106,7 @@ pub struct Pokracovanie {
 /// Zdroj médií.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DruhZdroja {
+    /// USB zariadenie – kľúč alebo pevný disk (H242: text „USB zariadenie“)
     UsbKluc,
     Karta,
     DomacaSiet,

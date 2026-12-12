@@ -57,7 +57,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("aplikacia.nastavenia", "Nastavení", "Nastavenia", "Settings"),
     ("aplikacia.stav_krabicky", "Stav krabičky", "Stav krabičky", "Box status"),
     ("aplikacia.aktualizacie", "Aktualizace", "Aktualizácie", "Updates"),
-    ("aplikacia.usb_kluc", "USB klíč", "USB kľúč", "USB stick"),
+    // H242 (vlastník 12. 12. 11:07): „USB zariadenie“ – cez USB aj pevný disk, nielen kľúč (kľúč textu ostáva)
+    ("aplikacia.usb_kluc", "USB zařízení", "USB zariadenie", "USB device"),
     ("aplikacia.karta", "Karta", "Karta", "SD card"),
     ("aplikacia.domaca_siet", "Domácí síť", "Domáca sieť", "Network"),
     ("aplikacia.stiahnute", "Staženo", "Stiahnuté", "Downloads"),

@@ -781,10 +781,11 @@ fn skusobna_ikona(strana: usize, priehladna: bool) -> Vec<u8> {
     orchidea_formaty::png::zapis(&o, &Default::default()).unwrap()
 }
 
-/// Poradie aplikácií: LÝRA → server médií → Živá TV → doplnok vlastníka → Web na začiatku, ostatné v poradí
-/// hostiteľa (vlastník 9. 12. 14:42, H161 – jediné miesto `ikony_aplikacii::PORADIE_DOMOVA`; skôr 6. 12.).
+/// Poradie aplikácií: LÝRA → server médií → doplnok vlastníka (S2) → Živá TV → Web na začiatku, ostatné v poradí
+/// hostiteľa (vlastník 12. 12. 11:07, H242 – nahrádza 9. 12. 14:42 H161; jediné miesto
+/// `ikony_aplikacii::PORADIE_DOMOVA`; skôr 6. 12.).
 #[test]
-fn poradie_lyra_server_medii_ziva_tv_doplnok_web() {
+fn poradie_lyra_server_medii_doplnok_ziva_tv_web() {
     use orchidea_vzhlad::ikony_aplikacii::Aplikacia as A;
     let mut u = ukazka::udaje(Jazyk::Sk, false, 1.0);
     u.aplikacie = vec![
@@ -800,8 +801,8 @@ fn poradie_lyra_server_medii_ziva_tv_doplnok_web() {
     let cakane = vec![
         A::Lyra,
         A::MedialnyServer,
-        A::ZivaTv,
         A::Doplnok,
+        A::ZivaTv,
         A::WebovyPrehliadac,
         A::Nastavenia,
         A::StavKrabicky,
@@ -1020,7 +1021,7 @@ fn podnazov_iptv_pod_zivou_tv_h161() {
         for &(m, _) in rozlisenia {
             let mut u = ukazka::udaje(j, true, m);
             u.aplikacie =
-                vec![A::Lyra, A::MedialnyServer, A::ZivaTv, A::Doplnok, A::FilmySerialy, A::Nastavenia];
+                vec![A::Lyra, A::MedialnyServer, A::Doplnok, A::ZivaTv, A::FilmySerialy, A::Nastavenia];
             udaje.push(((j, m), u));
         }
     }

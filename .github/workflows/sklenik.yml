@@ -136,6 +136,10 @@ jobs:
           for riadok in CONFIG_VFAT_FS=y CONFIG_NLS_CODEPAGE_437=y CONFIG_NLS_ISO8859_1=y; do
             grep -qxF "$riadok" "jadro-vystup/jadro-${{ matrix.id }}.config" || { echo "❌ $riadok chýba v jadre (samomeranie R122)"; exit 1; }
           done
+          # H242: Zdroje → USB zariadenie – exFAT a NTFS (pevný disk z Windows) priamo v jadre (moduly sa nenahrávajú)
+          for riadok in CONFIG_EXFAT_FS=y CONFIG_NTFS3_FS=y CONFIG_NLS_UTF8=y; do
+            grep -qxF "$riadok" "jadro-vystup/jadro-${{ matrix.id }}.config" || { echo "❌ $riadok chýba v jadre (USB zariadenie H242)"; exit 1; }
+          done
           # R251: RPi 4 a 5 – zbernica DDC HDMI (i2c-brcmstb) priamo v jadre, inak vc4 nedokončí (bez obrazu KMS a zvuku)
           case "${{ matrix.defconfig }}" in bcm2711*|bcm2712*)
             grep -qxF CONFIG_I2C_BRCMSTB=y "jadro-vystup/jadro-${{ matrix.id }}.config" || { echo "❌ CONFIG_I2C_BRCMSTB=y chýba v jadre (obraz RPi 4/5, R251)"; exit 1; } ;;
