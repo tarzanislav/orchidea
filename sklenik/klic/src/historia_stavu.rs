@@ -149,9 +149,12 @@ impl HistoriaStavu {
     }
 }
 
+/// Minútové vzorky teploty (°C) a vyťaženia (0–1) od najstaršej; `None` = vzorka chýba.
+pub type Vzorky = (Vec<Option<f32>>, Vec<Option<f32>>);
+
 /// Minútové vzorky teploty a vyťaženia od najstaršej (Domov); poškodený súbor = `None`.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
-pub fn z_bajtov(b: &[u8]) -> Option<(Vec<Option<f32>>, Vec<Option<f32>>)> {
+pub fn z_bajtov(b: &[u8]) -> Option<Vzorky> {
     if b.len() < 6 || &b[..4] != ZNACKA {
         return None;
     }

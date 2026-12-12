@@ -378,7 +378,7 @@ mod skusky {
         let (pouzita, celkom) = ram(m).unwrap();
         assert_eq!(celkom, 3_884_432 * 1024);
         assert_eq!(pouzita % 10_000_000, 0);
-        assert!(pouzita >= 1_000_000 * 1024 && pouzita < 1_000_000 * 1024 + 10_000_000);
+        assert!((1_000_000 * 1024..1_000_000 * 1024 + 10_000_000).contains(&pouzita));
         assert_eq!(ram("nič"), None);
     }
 }

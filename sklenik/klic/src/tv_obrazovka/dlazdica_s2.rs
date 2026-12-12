@@ -60,6 +60,17 @@ pub(super) fn relacia_oznamu(
     v: &Vzhlad,
     ine: &mut Vec<Vstup>,
 ) -> bool {
+    // balík na karte sa ešte číta (prvý štart po zmene karty – vlákno H37): o chvíľu bude dlaždica spúšťať aplikáciu,
+    // oznam „nie je na karte“ by klamal
+    if super::VLAKNO_BALIKA
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|v| !v.is_finished())
+    {
+        println!("TV aplikácia hybridu: balík na karte sa ešte číta – OK bez oznamu");
+        return false;
+    }
     o.meno = "Oznam S2";
     let mut z = Oznam::novy(st, DruhOznamu::S2NieJeNaKarte);
     o.prenes(&z.kresli(v, o.mierka));

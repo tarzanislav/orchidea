@@ -121,7 +121,7 @@ fn graf_prazdny_jeden_bod_plny_a_mimo_rozsahu() {
     let (x, y) = u[0][0];
     assert!((x - 900.0).abs() < 0.01 && (y - 350.0).abs() < 0.01, "{x} {y}");
     // krátky beh (10 min) začína vpravo – úsek je najmenej 60 min
-    let u = body_grafu(&vec![Some(40.0); 10], (30.0, 60.0), o);
+    let u = body_grafu(&[Some(40.0); 10], (30.0, 60.0), o);
     let x0 = u[0][0].0;
     assert!(x0 > 100.0 + 800.0 * (NAJKRATSI_USEK_MIN - 12) as f32 / NAJKRATSI_USEK_MIN as f32, "{x0}");
     // plný (24 h aj viac) – najviac w/2 bodov, celá šírka, všetko v obdĺžniku

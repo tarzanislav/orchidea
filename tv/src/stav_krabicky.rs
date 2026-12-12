@@ -611,7 +611,7 @@ impl StavKrabicky {
             k.text_v_strede(texty::text(j, "stav.graf.bez_udajov"), plocha.x, plocha.w, z, st.popis, t.text);
         }
         // popis času: dĺžka úseku vľavo, „teraz“ vpravo
-        let n = hodnoty.len().min(NAJVIAC_VZORIEK).max(NAJKRATSI_USEK_MIN);
+        let n = hodnoty.len().clamp(NAJKRATSI_USEK_MIN, NAJVIAC_VZORIEK);
         let usek = if n >= 120 {
             texty::text_s(j, "stav.graf.pred_h", &[("h", &cislo(n as f64 / 60.0, 0, j))])
         } else {
