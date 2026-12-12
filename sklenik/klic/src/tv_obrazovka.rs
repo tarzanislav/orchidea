@@ -4741,11 +4741,19 @@ pub(crate) fn vytah_verejnych_zapnuty() -> bool {
 }
 
 /// Nastavenie zariadenia z karty (SKLENIK.TXT); karta nedostupná = predvolené nastavenie.
-/// **H229:** voľba cesty zvuku `zvuk_vystup=` v SKLENIK.TXT (predvolené `automaticky`; bez riadku v Nastaveniach TV).
-/// Číta ju aj proces prehrávača (`cesta_zvuku::volba`).
+/// **H229:** voľba cesty zvuku `zvuk_vystup=` v SKLENIK.TXT (predvolené `automaticky`; H239: riadok Nastavení TV
+/// „Priestorový zvuk do TV“). Číta ju aj proces prehrávača (`cesta_zvuku::volba`); voľba zmenená v tomto procese
+/// platí hneď ([`ZVUK_VYSTUP_ZMENENY`]).
 pub(crate) fn volba_zvuku_karty() -> sklenik_karta::ZvukVystup {
+    if let Some(v) = *ZVUK_VYSTUP_ZMENENY.lock().unwrap_or_else(|e| e.into_inner()) {
+        return v;
+    }
     nastavenie_karty().zvuk_vystup.unwrap_or_default()
 }
+
+/// **H239:** voľba `zvuk_vystup` zmenená v Nastaveniach tohto procesu (zápis na kartu je hotový; ďalšie čítanie
+/// karty by ju vrátilo tiež – toto je len skratka bez čítania karty).
+static ZVUK_VYSTUP_ZMENENY: Mutex<Option<sklenik_karta::ZvukVystup>> = Mutex::new(None);
 
 /// **H229:** EDID, pre ktorý tento proces naposledy zapísal riadok `TV zvuk EDID`.
 static ZVUK_EDID: Mutex<Option<Vec<u8>>> = Mutex::new(None);
@@ -5006,6 +5014,11 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         vzhlad_obdobia: volby.vzhlad(),
         okraje_tv: o.okraje(),
         okraje_vlastne: nt::okraje_ulozene().is_some(),
+        // H239: riadok „Priestorový zvuk do TV“ len keď televízor priechod AC-3 alebo E-AC-3 podľa EDID vie
+        priestorovy_zvuk: crate::cesta_zvuku::tv_vie_priechod(
+            crate::zvuk::film::zvuk_z_edid(&o.edid).as_ref(),
+        )
+        .then(|| crate::cesta_zvuku::priestorovy_zvuk(volba_zvuku_karty())),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -5275,6 +5288,26 @@ fn relacia_nastaveni(
                     println!("TV nastavenia: výstup zvuku {karta} (pri ďalšom prehrávaní)");
                     volby.uloz();
                     volby.uplatni();
+                }
+                obnov_udaje!();
+            }
+            // H239: priestorový zvuk do TV – `zvuk_vystup=` v SKLENIK.TXT, zapamätané zlyhania priechodu preč (platí
+            // od ďalšieho filmu)
+            PrikazSystemu::PriestorovyZvuk(auto) => {
+                let volba = crate::cesta_zvuku::volba_z_riadku(auto);
+                match crate::nastavenia_krabicky::MiestaNastaveni::karty()
+                    .ok_or_else(|| std::io::Error::other("karta nie je"))
+                    .and_then(|m| crate::nastavenia_krabicky::uloz_zvuk_vystup(&m, volba))
+                {
+                    Ok(()) => {
+                        *ZVUK_VYSTUP_ZMENENY.lock().unwrap_or_else(|e| e.into_inner()) = Some(volba);
+                        println!(
+                            "TV nastavenia: priestorový zvuk do TV zvuk_vystup={} (od ďalšieho filmu; zapamätané \
+                             zlyhania priechodu zabudnuté)",
+                            volba.kod()
+                        );
+                    }
+                    Err(e) => println!("TV nastavenia: priestorový zvuk do TV sa neuložil ({e})"),
                 }
                 obnov_udaje!();
             }

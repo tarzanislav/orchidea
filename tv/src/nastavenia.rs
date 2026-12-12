@@ -32,6 +32,12 @@
 //! na začiatok druhého), ◀ ▶ prejdú do susedného stĺpca na najbližší riadok. Výber hodnoty sa otvorí **na mieste
 //! druhého stĺpca** (ten sa medzitým nekreslí); pri jednom stĺpci vpravo ako doteraz.
 //!
+//! **Priestorový zvuk do TV** (H239, skupina Zvuk): **Automaticky** – AC-3 a E-AC-3 idú do televízora priechodom
+//! (IEC 61937), keď ho televízor podľa EDID vie, inak náš dekodér a stereo; **Len stereo** – vždy náš dekodér
+//! a stereo (televízor, ktorý tok prijme a hrá ticho – krabička to nezistí). Riadok s jednoriadkovou poznámkou len
+//! keď ho hostiteľ ponúkne ([`UdajeSystemu::priestorovy_zvuk`] – televízor priechod podľa EDID vie); hostiteľ voľbu
+//! uloží ako `zvuk_vystup=` v SKLENIK.TXT ([`PrikazSystemu::PriestorovyZvuk`]).
+//!
 //! **Ostrosť rozhrania pri 4K** (H49, vlastník 6. 12. 16:47 – rozhranie dynamické pre FHD aj 4K): riadok v skupine
 //! Obraz, len keď ho hostiteľ ponúkne ([`UdajeSystemu::ostrost_4k`] – doska zvládne 4K a televízor ho ponúka).
 //! **Úsporná (1080p)** – rozhranie sa kreslí v 1920 × 1080 a na 3840 × 2160 ho zväčší obvod obrazu (4× menej bodov
@@ -331,6 +337,9 @@ pub struct UdajeSystemu {
     pub televizor: Option<String>,
     pub vystupy_zvuku: Vec<VystupZvuku>,
     pub vystup_zvuku: usize,
+    /// **H239:** priestorový zvuk do TV – `Some(true)` Automaticky, `Some(false)` Len stereo; `None` = riadok sa
+    /// neukáže (televízor priechod AC-3 ani E-AC-3 podľa EDID nevie)
+    pub priestorovy_zvuk: Option<bool>,
     pub pripojenie: Pripojenie,
     /// adresa krabičky v domácej sieti (len na obrazovke, nezapisuje sa)
     pub adresa_ip: Option<String>,
@@ -367,6 +376,7 @@ impl Default for UdajeSystemu {
             televizor: None,
             vystupy_zvuku: Vec::new(),
             vystup_zvuku: 0,
+            priestorovy_zvuk: None,
             pripojenie: Pripojenie::Ziadne,
             adresa_ip: None,
             verzia: String::new(),
@@ -395,6 +405,9 @@ pub enum PrikazSystemu {
     Ostrost4k(OstrostRozhrania),
     /// poradie výstupu v `UdajeSystemu::vystupy_zvuku`
     VystupZvuku(usize),
+    /// **H239:** priestorový zvuk do TV – `true` Automaticky (`zvuk_vystup=automaticky`), `false` Len stereo
+    /// (`zvuk_vystup=stereo`); hostiteľ voľbu uloží a zabudne zapamätané zlyhania priechodu
+    PriestorovyZvuk(bool),
     /// otvoriť správu doplnkov LÝRY
     Doplnky,
     /// otvoriť zdroje IPTV
@@ -453,6 +466,8 @@ pub enum RiadokSystemu {
     VelkostPisma,
     Televizor,
     VystupZvuku,
+    /// H239: priestorový zvuk do TV (Automaticky / Len stereo)
+    PriestorovyZvuk,
     /// pripojenie a adresa IP v jednom riadku (H174 po kontrole H183, D2 – skupina Sieť má jeden riadok)
     Pripojenie,
     Doplnky,
@@ -494,6 +509,7 @@ impl RiadokSystemu {
             RiadokSystemu::VelkostPisma => "nastavenia.velkost_pisma",
             RiadokSystemu::Televizor => "nastavenia.televizor",
             RiadokSystemu::VystupZvuku => "nastavenia.vystup_zvuku",
+            RiadokSystemu::PriestorovyZvuk => "nastavenia.priestorovy_zvuk",
             RiadokSystemu::Pripojenie => "nastavenia.pripojenie",
             RiadokSystemu::Doplnky => "nastavenia.doplnky",
             RiadokSystemu::ZdrojeIptv => "nastavenia.zdroje_iptv",
@@ -707,9 +723,16 @@ impl NastaveniaSystemu {
         // H174, H201: vzhľad podľa obdobia (Automaticky / pevne zvolený / Bežný) – v skupine Obraz, bez vlastného
         // nadpisu: všetky nastavenia ostanú na jednej obrazovke (H170, 02 pri bežnom písme)
         p.push(Prvok::Riadok(R::VzhladObdobia));
-        if !u.vystupy_zvuku.is_empty() {
+        if !u.vystupy_zvuku.is_empty() || u.priestorovy_zvuk.is_some() {
             p.push(Prvok::Nadpis("nastavenia.skupina.zvuk"));
+        }
+        if !u.vystupy_zvuku.is_empty() {
             p.push(Prvok::Riadok(R::VystupZvuku));
+        }
+        // H239: priestorový zvuk do TV – len keď televízor priechod vie; jeden riadok popisu
+        if u.priestorovy_zvuk.is_some() {
+            p.push(Prvok::Riadok(R::PriestorovyZvuk));
+            p.push(Prvok::Poznamka("nastavenia.priestorovy_zvuk.poznamka"));
         }
         // šetrič obrazovky (vlastník 7. 12. – rodinný album): pri albume aj interval a H191 „Na obrázku“ (hodiny
         // a prelínanie v jednom riadku – návrh H185 §4.4)
@@ -1044,6 +1067,16 @@ impl NastaveniaSystemu {
                 ),
                 None => (Vec::new(), 0),
             },
+            RiadokSystemu::PriestorovyZvuk => match u.priestorovy_zvuk {
+                Some(a) => (
+                    ["nastavenia.priestorovy_zvuk.automaticky", "nastavenia.priestorovy_zvuk.stereo"]
+                        .iter()
+                        .map(|k| texty::text(j, k).to_string())
+                        .collect(),
+                    usize::from(!a),
+                ),
+                None => (Vec::new(), 0),
+            },
             RiadokSystemu::VystupZvuku if u.vystupy_zvuku.len() > 1 => (
                 u.vystupy_zvuku.iter().map(|v| text_vystupu(j, v)).collect(),
                 u.vystup_zvuku.min(u.vystupy_zvuku.len() - 1),
@@ -1360,6 +1393,11 @@ impl NastaveniaSystemu {
                     self.zostav(Some(r));
                 }
                 PrikazSystemu::Setric(nove)
+            }
+            // H239: Automaticky (0) / Len stereo (1)
+            RiadokSystemu::PriestorovyZvuk => {
+                u.priestorovy_zvuk = Some(i == 0);
+                PrikazSystemu::PriestorovyZvuk(i == 0)
             }
             // H68: Zadať (Zmeniť) ovládačom / Odobrať
             RiadokSystemu::ApiTmdb | RiadokSystemu::ApiSledovanie => {

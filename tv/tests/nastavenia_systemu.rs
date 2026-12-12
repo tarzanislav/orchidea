@@ -51,6 +51,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
             vec![VystupZvuku { druh: DruhVystupu::Hdmi, meno: String::new() }]
         },
         vystup_zvuku: 0,
+        // H239: riadok „Priestorový zvuk do TV“ – v skúške H239 a rozloženia na 02
+        priestorovy_zvuk: None,
         pripojenie: if plne {
             Pripojenie::Wifi { siet: "Domáca sieť na poschodí".into(), signal: Some(72) }
         } else {
@@ -592,6 +594,8 @@ fn h174_vsetky_riadky_nad_spodkom_na_02() {
                     let mut u = UdajeSystemu { jazyk, ..udaje(true) };
                     u.setric.druh = druh;
                     u.ostrost_4k = ostrost;
+                    // H239: aj s riadkom „Priestorový zvuk do TV“ a jeho poznámkou (televízor vlastníka)
+                    u.priestorovy_zvuk = Some(true);
                     let mut n = NastaveniaSystemu::nove(st, u);
                     let mut najnizsi: f32 = 0.0;
                     for r in n.riadky() {
@@ -1033,4 +1037,130 @@ fn h216_filmy_striedanie_a_dlhe_intervaly() {
         let Some(PrikazSystemu::Setric(s)) = k(&mut m, Kluc::Ok) else { panic!("{d:?}") };
         assert_eq!(s.druh, *d);
     }
+}
+
+/// Riadky Nastavení na 02 (43″, `z_edid(95, 54)`), ktoré sú pod spodkom plochy, alebo ktoré Koniec posunie.
+fn pod_spodkom_na_02(u: &UdajeSystemu, vp: VelkostPisma, okraje: OkrajeTv) -> Vec<String> {
+    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp)).s_okrajmi(okraje);
+    let mut n = NastaveniaSystemu::nove(st, u.clone());
+    let mut zle = Vec::new();
+    for r in n.riadky() {
+        let o = n.obdlznik_riadku(r).unwrap();
+        if o.y + o.h > 1080.0 - st.okraj_y() + 0.01 {
+            zle.push(format!("{r:?} končí na {:.1}", o.y + o.h));
+        }
+    }
+    let prvy = n.obdlznik_riadku(RiadokSystemu::Jazyk);
+    k(&mut n, Kluc::Koniec);
+    if n.obdlznik_riadku(RiadokSystemu::Jazyk) != prvy {
+        zle.push("Koniec posunie obrazovku".into());
+    }
+    zle
+}
+
+/// **H239 – Priestorový zvuk do TV** (skupina Zvuk): riadok len keď hostiteľ ponúkne (televízor priechod podľa EDID
+/// vie), Automaticky / Len stereo → príkaz pre hostiteľa (`zvuk_vystup=`), hodnota v riadku, jednoriadková
+/// poznámka pod ním. **Na 02 sa Nastavenia s týmto riadkom neposúvajú pri menšom ani bežnom písme** – každý jazyk,
+/// okraje TV, každý druh šetriča, s voľbou ostrosti 4K aj bez nej. [F, H239 12. 12.] Pri väčšom a najväčšom písme
+/// sa Nastavenia na 02 posúvajú **už bez riadka H239** (Zvuk, Šetrič, Sieť, O systéme pod spodkom) – skúška to
+/// overí (posun nespôsobil tento riadok) a vypíše; rozloženie pre veľké písmo je samostatná úloha.
+#[test]
+fn h239_priestorovy_zvuk_do_tv() {
+    use RiadokSystemu as R;
+    use orchidea_tv::nastavenia::DruhSetrica;
+    // televízor bez AC-3 a E-AC-3: riadok ani poznámka nie sú
+    let n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
+    assert!(!n.riadky().contains(&R::PriestorovyZvuk));
+    let vz = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    merat_kontrast(true);
+    let mut kr = n.kresli(&vz, 1.0);
+    merat_kontrast(false);
+    let m = kr.merania.take().unwrap_or_default();
+    assert!(!m.iter().any(|x| x.co.contains("AC-3")), "bez priechodu bez poznámky");
+    // televízor s priechodom: riadok hneď za výstupom zvuku, hodnota Automaticky, poznámka pod ním
+    let u = UdajeSystemu { priestorovy_zvuk: Some(true), ..udaje(true) };
+    let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u.clone());
+    let r = n.riadky();
+    let i = r.iter().position(|x| *x == R::VystupZvuku).unwrap();
+    assert_eq!(r[i + 1], R::PriestorovyZvuk);
+    merat_kontrast(true);
+    let mut kr = n.kresli(&vz, 1.0);
+    merat_kontrast(false);
+    let m = kr.merania.take().unwrap_or_default();
+    let vsetko = m.iter().map(|x| x.co.as_str()).collect::<Vec<_>>().join(" ");
+    for t in ["Priestorový zvuk do TV", "Automaticky pošle AC-3 a E-AC-3 do TV."] {
+        assert!(vsetko.contains(t), "{t}: {vsetko}");
+    }
+    // na 02 (43″, bežné písmo) je poznámka jeden riadok v každom jazyku
+    let st02 = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+    for j in Jazyk::VSETKY {
+        let n =
+            NastaveniaSystemu::nove(st02, UdajeSystemu { jazyk: j, setric: Default::default(), ..u.clone() });
+        let vz = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        merat_kontrast(true);
+        let mut kr = n.kresli(&vz, 1.0);
+        merat_kontrast(false);
+        let m = kr.merania.take().unwrap_or_default();
+        let t = orchidea_tv::texty::text(j, "nastavenia.priestorovy_zvuk.poznamka");
+        assert!(
+            m.iter().any(|x| x.co == t),
+            "{j:?}: poznámka nie je jeden riadok na 02 – {:?}",
+            m.iter().map(|x| &x.co).collect::<Vec<_>>()
+        );
+    }
+    // Automaticky → Len stereo → Automaticky
+    na(&mut n, R::PriestorovyZvuk);
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::PriestorovyZvuk, 0));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PriestorovyZvuk(false)));
+    assert_eq!(n.udaje().priestorovy_zvuk, Some(false));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::PriestorovyZvuk, 1), "výber začína na Len stereo");
+    k(&mut n, Kluc::Hore);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PriestorovyZvuk(true)));
+    // Len stereo v riadku – každý jazyk
+    for (j, t) in [(Jazyk::Sk, "Len stereo"), (Jazyk::Cs, "Jen stereo"), (Jazyk::En, "Stereo only")] {
+        let n = NastaveniaSystemu::nove(
+            StupnicaTv::REFERENCNA,
+            UdajeSystemu { jazyk: j, priestorovy_zvuk: Some(false), ..udaje(false) },
+        );
+        let vz = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        merat_kontrast(true);
+        let mut kr = n.kresli(&vz, 1.0);
+        merat_kontrast(false);
+        let m = kr.merania.take().unwrap_or_default();
+        assert!(m.iter().any(|x| x.co == t), "{j:?}: {t}");
+    }
+    // 02: bez posunu pri každom písme (aj bez riadka H239 – porovnanie, ak by sa nezmestilo už predtým)
+    let mut zle = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0)] {
+            for druh in DruhSetrica::VSETKY {
+                for jazyk in Jazyk::VSETKY {
+                    for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
+                        let mut u = UdajeSystemu { jazyk, priestorovy_zvuk: Some(true), ..udaje(true) };
+                        u.setric.druh = druh;
+                        u.ostrost_4k = ostrost;
+                        let s = pod_spodkom_na_02(&u, vp, okraje);
+                        if s.is_empty() {
+                            continue;
+                        }
+                        let bez =
+                            pod_spodkom_na_02(&UdajeSystemu { priestorovy_zvuk: None, ..u }, vp, okraje);
+                        let popis = format!(
+                            "{vp:?} okraje {} {druh:?} {jazyk:?} ostrosť {ostrost:?}: {s:?} (bez riadka H239: {bez:?})",
+                            okraje.kod()
+                        );
+                        if matches!(vp, VelkostPisma::Mensie | VelkostPisma::Bezne) || bez.is_empty() {
+                            zle.push(popis);
+                        } else {
+                            eprintln!("H239 – posun už pred H239: {popis}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(zle.is_empty(), "Nastavenia na 02 sa posúvajú:\n{}", zle.join("\n"));
 }
