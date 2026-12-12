@@ -532,46 +532,46 @@ pub fn webumenia_dielo(html: &str) -> Option<Polozka> {
 
 // ------------------------------------------------------------------------------------------------------ popis
 
-/// **Popis diela na obrazovku** (malým písmom dole): „Autor – Názov (rok) · Galéria · Voľné dielo“; Commons:
-/// „Názov · Foto: autor · licencia · Wikimedia Commons“. Jazyk `cs`, `sk`, `en` (iný → sk).
-pub fn popis(p: &Polozka, jazyk: &str) -> String {
+/// **Popis diela na obrazovku** (malým písmom dole, 2 riadky – C `album::RIADKOV_POPISU`): dielo
+/// „Autor – Názov (rok)“ a kredit „Galéria · Voľné dielo“; Commons „Názov“ a „Foto: autor · licencia · Wikimedia
+/// Commons“ (autor je fotograf, dielo na fotke nie je voľné dielo). Jazyk `cs`, `sk`, `en` (iný → sk).
+pub fn popis_riadky(p: &Polozka, jazyk: &str) -> Vec<String> {
     let lic = p.licencia.as_ref();
-    if p.id.starts_with("commons:") {
-        let foto = match jazyk {
-            "en" => "Photo",
-            _ => "Foto",
-        };
-        let mut s = p.nazov.clone();
+    let mut kredit: Vec<String> = Vec::new();
+    let dielo = if p.id.starts_with("commons:") {
         if !p.autor.is_empty() {
-            s += &format!(" · {foto}: {}", p.autor);
+            kredit.push(format!("{}: {}", if jazyk == "en" { "Photo" } else { "Foto" }, p.autor));
         }
-        if let Some(l) = lic {
-            s += &format!(" · {}", l.text(jazyk));
+        kredit.extend(lic.map(|l| l.text(jazyk)));
+        kredit.push("Wikimedia Commons".into());
+        p.nazov.clone()
+    } else {
+        kredit.push(p.zdroj.clone());
+        kredit.extend(lic.map(|l| match l {
+            Licencia::VolneDielo | Licencia::Cc0 => match jazyk {
+                "cs" => "Volné dílo".to_string(),
+                "en" => "Public domain".to_string(),
+                _ => "Voľné dielo".to_string(),
+            },
+            l => l.text(jazyk),
+        }));
+        let mut d = String::new();
+        if !p.autor.is_empty() {
+            d = format!("{} – ", p.autor);
         }
-        return s + " · Wikimedia Commons";
-    }
-    let mut s = String::new();
-    if !p.autor.is_empty() {
-        s += &p.autor;
-        s += " – ";
-    }
-    s += &p.nazov;
-    if !p.rok.is_empty() {
-        s += &format!(" ({})", p.rok);
-    }
-    if !p.zdroj.is_empty() {
-        s += &format!(" · {}", p.zdroj);
-    }
-    let volne = match jazyk {
-        "cs" => "Volné dílo",
-        "en" => "Public domain",
-        _ => "Voľné dielo",
+        d += &p.nazov;
+        if !p.rok.is_empty() {
+            d += &format!(" ({})", p.rok);
+        }
+        d
     };
-    match lic {
-        Some(Licencia::VolneDielo | Licencia::Cc0) => s + " · " + volne,
-        Some(l) => s + " · " + &l.text(jazyk),
-        None => s,
-    }
+    let kredit = kredit.into_iter().filter(|x| !x.trim().is_empty()).collect::<Vec<_>>().join(" · ");
+    [dielo, kredit].into_iter().filter(|x| !x.trim().is_empty()).collect()
+}
+
+/// Popis v jednom riadku („Autor – Názov (rok) · Galéria · Voľné dielo“) – [`popis_riadky`] spojené ` · `.
+pub fn popis(p: &Polozka, jazyk: &str) -> String {
+    popis_riadky(p, jazyk).join(" · ")
 }
 
 #[cfg(test)]
@@ -794,6 +794,15 @@ mod skusky {
             ..Default::default()
         };
         assert_eq!(popis(&c, "sk"), "Socha · Foto: Ján Novák · CC BY-SA 4.0 · Wikimedia Commons");
+        assert_eq!(popis_riadky(&c, "en"), ["Socha", "Photo: Ján Novák · CC BY-SA 4.0 · Wikimedia Commons"]);
+        p.licencia = Some(Licencia::VolneDielo);
+        assert_eq!(
+            popis_riadky(&p, "cs"),
+            [
+                "Ladislav Mednyánszky – Večer na pastve (1880–1885)",
+                "Slovenská národná galéria – webumenia.sk · Volné dílo"
+            ]
+        );
         assert_eq!(rozlozene(5, 10, 7), vec![0, 1, 2, 3, 4]);
         assert_eq!(rozlozene(100, 10, 13), (0..10).map(|i| i * 10 + 3).collect::<Vec<_>>());
     }

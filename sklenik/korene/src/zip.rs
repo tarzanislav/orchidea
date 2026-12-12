@@ -309,6 +309,9 @@ impl<R: Read + Seek> CitanieZip<R> {
 /// **H241 – súkromný balík do Albumu** (vlastník 12. 12. 09:33): zip z PC alebo telefónu býva komprimovaný –
 /// metóda 8 „deflate“ (APPNOTE §4.4.5, RFC 1951). Rozbaľuje volajúci (`rozbal(údaje, dĺžka)` – KLÍČ vlastným
 /// dekodérom `orchidea_formaty::deflate`; KORENE dekodér nemá); dĺžka a CRC-32 sa overia tu.
+/// Rozbaľovač DEFLATE volajúceho: (komprimované údaje, očakávaná dĺžka) → údaje.
+pub type Rozbal<'a> = &'a dyn Fn(&[u8], usize) -> Option<Vec<u8>>;
+
 impl<R: Read + Seek> CitanieZip<R> {
     /// Súbor `i` je adresár (meno končí `/`).
     pub fn je_priecinok(&self, i: usize) -> bool {
@@ -317,12 +320,7 @@ impl<R: Read + Seek> CitanieZip<R> {
 
     /// Obsah súboru `i` – „uložené“ alebo „deflate“ (cez `rozbal`), najviac `najviac` bajtov, s overením dĺžky
     /// a CRC-32. Iná metóda, šifrovanie alebo priveľký súbor = chyba.
-    pub fn citaj_rozbal(
-        &mut self,
-        i: usize,
-        najviac: u64,
-        rozbal: &dyn Fn(&[u8], usize) -> Option<Vec<u8>>,
-    ) -> io::Result<Vec<u8>> {
+    pub fn citaj_rozbal(&mut self, i: usize, najviac: u64, rozbal: Rozbal<'_>) -> io::Result<Vec<u8>> {
         let s = self.subory.get(i).ok_or_else(|| chyba("zip: súbor nie je"))?.clone();
         if s.metoda == 0 {
             return self.citaj(i, najviac);
