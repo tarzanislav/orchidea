@@ -58,8 +58,10 @@ pub const SUBOR_SIETE_DOMOVA: &str = "/run/sklenik/siet-domova";
 /// Súbor platí (sieť bdie) toľko od posledného zápisu.
 pub const SIET_DOMOVA_PLATI: Duration = Duration::from_secs(120);
 /// Žiadosť čerstvejšia ako toto = sieť je už hore (KLÍČ ju zobudil); staršia = sieť mohla spať – práca počká.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub const SIET_DOMOVA_CERSTVA: Duration = Duration::from_secs(60);
 /// Po novej žiadosti práca počká toľko (čip siete sa zobudí a má cestu za 3–7 s – H117).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub const SIET_DOMOVA_POCKAT: Duration = Duration::from_secs(10);
 
 /// Vek súboru žiadosti (`None` = nie je).
@@ -70,6 +72,7 @@ fn vek_suboru(cesta: &std::path::Path) -> Option<Duration> {
 
 /// **Domov:** žiada sieť pre prácu na pozadí (obnoví súbor `cesta`). `true` = sieť už bola žiadaná pred menej ako
 /// [`SIET_DOMOVA_CERSTVA`] (KLÍČ ju drží hore) – práca môže ísť; `false` = práca počká [`SIET_DOMOVA_POCKAT`].
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn ziadaj_siet_v(cesta: &std::path::Path) -> bool {
     let cerstva = vek_suboru(cesta).is_some_and(|v| v < SIET_DOMOVA_CERSTVA);
     if let Some(d) = cesta.parent() {
