@@ -49,8 +49,9 @@ const BUDIT_HNED: Duration = Duration::from_millis(500);
 
 /// **H224:** najviac titulov v rade na opýtanie (žiadosti po [`kk::NAJVIAC_V_ZIADOSTI`]).
 pub const NAJVIAC_CHYBAJUCICH: usize = kk::NAJVIAC_V_ZIADOSTI * 20;
-/// **H224:** najviac označení položiek v pamäti (ako pamäť párovania H214).
-pub const NAJVIAC_OZNACENI: usize = 20_000;
+/// **H224:** najviac označení položiek v pamäti (ako pamäť párovania H214; **H248:** 40 000 – filmy a seriály po
+/// 20 000).
+pub const NAJVIAC_OZNACENI: usize = crate::s3_parovanie::NAJVIAC_V_PAMATI;
 
 /// Druh titulu S3 pre zberač: film a seriál (diely a sezóny nie).
 pub fn druh(d: &lyra_s3::DruhPolozky) -> Option<Druh> {

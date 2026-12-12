@@ -51,8 +51,13 @@ pub const TEMPO: Duration = Duration::from_secs(1);
 pub const POKOJ_KNIZNICE: Duration = Duration::from_secs(15);
 /// Strana knižnice.
 pub const STRANA: u32 = 200;
-/// Najviac položiek knižnice (filmy a seriály spolu).
-pub const NAJVIAC_POLOZIEK: usize = 10_000;
+/// **H248 (nález H243 S2):** najviac filmov knižnice – strop **zvlášť** pre filmy a pre seriály. Do H248 bol jeden
+/// strop 10 000 pre filmy a seriály spolu: filmy ho naplnili (50 strán po 200) a zo seriálov sa načítala len prvá
+/// strana (denník 02 12. 12.: „položiek 10200“) – seriály nad 200 a filmy nad 10 000 sa nikdy nepárovali ani
+/// nedopĺňali (krajiny pôvodu).
+pub const NAJVIAC_FILMOV: usize = 20_000;
+/// **H248:** najviac seriálov knižnice (seriály sa načítajú celé až do tohto stropu).
+pub const NAJVIAC_SERIALOV: usize = 20_000;
 /// Najviac detailov (otázok na označenia) za deň. **H237:** 1500 → 12 000 – server S3 čísla TMDB a IMDb v zozname
 /// neposiela (denník 02 12. 12.: knižnica 10 200 položiek, v súhrne 0 s označeniami), pri 1500 za deň by krajiny
 /// pôvodu celej knižnice trvali 7 dní; tempo ostáva 1 žiadosť za sekundu len v pokoji (2 min bez klávesu), pod stropom
@@ -68,9 +73,12 @@ pub const ODKLAD_PO_VYPADKU: Duration = Duration::from_secs(600);
 pub const POKUSOV_ZA_HODINU: u32 = 6;
 /// Slot v pamäti S3 na karte: deň a kľúč posledného párovania, výsledok (id položiek) a pamäť označení.
 pub const SLOT: &str = "verejne-parovanie";
-pub const NAJVIAC_BAJTOV_SLOTU: usize = 1 << 20;
-/// Najviac položiek v pamäti označení.
-pub const NAJVIAC_V_PAMATI: usize = 20_000;
+/// **H248:** 1 MiB → 3 MiB (riadok pamäte ~64 B – 40 000 položiek ~2,6 MB; do H248 sa do slotu zmestilo ~16 000,
+/// najstaršie sa orezali – H226).
+pub const NAJVIAC_BAJTOV_SLOTU: usize = 3 << 20;
+/// Najviac položiek v pamäti označení. **H248:** 20 000 → 40 000 (filmy a seriály po 20 000 – inak by sa označenia
+/// položiek nad 20 000 nikdy nezapamätali a detail by sa pýtal každý deň znova).
+pub const NAJVIAC_V_PAMATI: usize = 40_000;
 /// **H224:** pri doplnení označení celej knižnice sa pamäť zapíše na kartu po každých toľkých detailoch. **H237:**
 /// 100 → 500 pri vyššom dennom limite (menej zápisov na kartu; reštart stratí najviac 500 detailov).
 pub const ZAPIS_DOPLNENIA_PO: usize = 500;
@@ -372,11 +380,17 @@ impl Parovanie {
                     ..Default::default()
                 };
                 zdroj.strana(&f).map(|(s, o)| {
-                    for (p, o) in s.polozky.into_iter().zip(o.into_iter().chain(std::iter::repeat_with(Default::default))) {
+                    for (p, o) in s
+                        .polozky
+                        .into_iter()
+                        .zip(o.into_iter().chain(std::iter::repeat_with(Default::default)))
+                    {
                         self.pridaj(p, o);
                     }
+                    // H248: strop zvlášť pre filmy a pre seriály (do H248 spolu – seriály len prvá strana)
+                    let (pocet, strop) = self.pocet_druhu(serial);
                     self.faza = match s.dalsi_kurzor {
-                        Some(k) if self.kniznica.len() < NAJVIAC_POLOZIEK => Faza::Kniznica(serial, Some(k)),
+                        Some(k) if pocet < strop => Faza::Kniznica(serial, Some(k)),
                         _ if !serial => Faza::Kniznica(true, None),
                         _ => {
                             self.rad = self.rad_detailov();
@@ -387,10 +401,15 @@ impl Parovanie {
                                 .filter_map(|p| Some((p.suhrn.id.clone(), p.serial, self.zname(p)?)))
                                 .filter(|(_, _, o)| !o.ziadne())
                                 .collect();
+                            let (filmov, strop_filmov) = self.pocet_druhu(false);
+                            let (serialov, strop_serialov) = self.pocet_druhu(true);
+                            let strop = |n: usize, s: usize| if n >= s { " – strop" } else { "" };
                             po.riadky.push(format!(
-                                "S3: verejné zoznamy – knižnica: položiek {}, s označeniami v súhrne {}, detailov \
-                                 na otázku {}",
+                                "S3: verejné zoznamy – knižnica: položiek {} (filmov {filmov}{}, seriálov \
+                                 {serialov}{}), s označeniami v súhrne {}, detailov na otázku {}",
                                 self.kniznica.len(),
+                                strop(filmov, strop_filmov),
+                                strop(serialov, strop_serialov),
                                 self.s_oznaceniami,
                                 self.rad.len()
                             ));
@@ -487,6 +506,12 @@ impl Parovanie {
             }
         }
         po
+    }
+
+    /// **H248:** načítaných položiek druhu (seriály / filmy) a jeho strop.
+    fn pocet_druhu(&self, serial: bool) -> (usize, usize) {
+        let n = self.kniznica.iter().filter(|p| p.serial == serial).count();
+        (n, if serial { NAJVIAC_SERIALOV } else { NAJVIAC_FILMOV })
     }
 
     fn zacni(&mut self, ciele: &[tz::VerejnyZoznam], kluc: u64) {
@@ -809,6 +834,8 @@ mod skusky {
         chyb_detailu: u32,
         /// **H237:** odklad servera pri chybe (`Retry-After`)
         retry_po: Option<Duration>,
+        /// **H248:** položiek na stranu (0 = dve – skúška kurzora)
+        na_stranu: usize,
     }
 
     impl ZdrojKniznice for Server {
@@ -825,8 +852,9 @@ mod skusky {
             let polozky = if druh == "series" { &self.serialy } else { &self.filmy };
             // dve položky na stranu – skúška kurzora
             let od: usize = f.kurzor.as_deref().map_or(0, |k| k.parse().unwrap());
-            let cast: Vec<&String> = polozky.iter().skip(od).take(2).collect();
-            let dalsi = (od + 2 < polozky.len()).then(|| (od + 2).to_string());
+            let n = if self.na_stranu == 0 { 2 } else { self.na_stranu };
+            let cast: Vec<&String> = polozky.iter().skip(od).take(n).collect();
+            let dalsi = (od + n < polozky.len()).then(|| (od + n).to_string());
             let telo = format!(
                 r#"{{"items":[{}]{}}}"#,
                 cast.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(","),
@@ -907,6 +935,47 @@ mod skusky {
             }
         }
         kroky
+    }
+
+    /// **H248 (nález H243 S2 – denník 02 „položiek 10200“):** strop knižnice zvlášť pre filmy a pre seriály – filmy
+    /// nad strop sa ďalej nepýtajú, seriály sa potom načítajú **celé** (do H248 spoločný strop: po filmoch len prvá
+    /// strana seriálov); riadok denníka s počtom filmov a seriálov a so stropom, bez id a názvov.
+    #[test]
+    fn h248_strop_zvlast_filmy_a_serialy() {
+        let den = Den::novy(2026, 12, 12);
+        let filmy: Vec<String> = (0..NAJVIAC_FILMOV + 1000)
+            .map(|i| polozka(&format!("f{i}"), "movie", "Film", 2000, ""))
+            .collect();
+        let serialy: Vec<String> =
+            (0..1500).map(|i| polozka(&format!("s{i}"), "series", "Serial", 2001, "")).collect();
+        let mut s = Server { filmy, serialy, na_stranu: 1000, ..Default::default() };
+        let mut p = Parovanie::default();
+        p.nacitaj(None);
+        let mut riadky = Vec::new();
+        for _ in 0..100 {
+            riadky.extend(p.krok(&mut s, &[], den).riadky);
+            if !matches!(p.faza, Faza::Kniznica(..)) {
+                break;
+            }
+        }
+        let strany: Vec<&String> = s.ziadosti.iter().filter(|z| z.starts_with("strana")).collect();
+        assert_eq!(strany.iter().filter(|z| z.starts_with("strana movie")).count(), 20, "filmy po strop");
+        assert_eq!(strany.iter().filter(|z| z.starts_with("strana series")).count(), 2, "seriály celé");
+        assert_eq!(p.pocet_druhu(false), (NAJVIAC_FILMOV, NAJVIAC_FILMOV));
+        assert_eq!(p.pocet_druhu(true), (1500, NAJVIAC_SERIALOV));
+        let r = riadky.iter().find(|r| r.contains("knižnica: položiek")).expect("riadok knižnice");
+        assert!(r.contains("položiek 21500 (filmov 20000 – strop, seriálov 1500)"), "{r}");
+        assert!(!r.contains("f1") && !r.contains("Film"), "{r}");
+        // pamäť označení a slot: 40 000 položiek sa zmestí (id ~36 znakov)
+        let mut t = String::from("v1\n");
+        for i in 0..NAJVIAC_V_PAMATI {
+            t += &format!("o={i:036}\t{}\ttt{i:07}\t{}\n", i + 1, den.dni());
+        }
+        let mut p = Parovanie::default();
+        p.nacitaj(Some(&t));
+        let text = p.pamat_na_text();
+        assert!(text.len() <= NAJVIAC_BAJTOV_SLOTU, "{}", text.len());
+        assert_eq!(text.lines().filter(|r| r.starts_with("o=")).count(), NAJVIAC_V_PAMATI);
     }
 
     /// **H224:** označenia celej knižnice aj bez zoznamov v období: detaily len položiek bez označení (súhrn ani
