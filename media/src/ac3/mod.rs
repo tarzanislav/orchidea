@@ -432,6 +432,10 @@ pub struct DekoderAc3 {
     /// H228 (príloha E §3.8.5): pri úplnom zmiešaní 7.1 sa dynrng podtoku 0 ignoruje – použijú sa kódy posledného
     /// závislého podtoku (po blokoch); `None` = vlastné kódy rámca.
     pub(crate) dynrng_prepis: Option<[[u8; 2]; 6]>,
+    /// H232: pamäť koeficientov blokov (vektory kanálov a zoznam blokov rámca) – používa sa znova, bez alokácie
+    /// v každom bloku a rámci.
+    pamat_koef: Vec<Vec<[f32; 256]>>,
+    pamat_blokov: Vec<BlokKoeficientov>,
 }
 
 impl Default for DekoderAc3 {
@@ -464,6 +468,8 @@ impl DekoderAc3 {
             polohy_eac3: None,
             dynrng_ramca: [[0; 2]; 6],
             dynrng_prepis: None,
+            pamat_koef: Vec::new(),
+            pamat_blokov: Vec::new(),
         }
     }
 
@@ -532,8 +538,17 @@ impl DekoderAc3 {
     /// H228: ako [`DekoderAc3::dekoduj_ramec`], ale kanály v **poradí toku** (kanály plnej šírky podľa acmod, potom
     /// LFE) – pre závislé podtoky E-AC-3 s vlastnou mapou kanálov (`chanmap`).
     pub fn dekoduj_ramec_toku(&mut self, ramec: &[u8]) -> Vysledok<Vec<Vec<f32>>> {
+        let mut vystup = Vec::new();
+        self.dekoduj_ramec_do(ramec, &mut vystup)?;
+        Ok(vystup)
+    }
+
+    /// H232: ako [`DekoderAc3::dekoduj_ramec_toku`] do `vystup` (pamäť sa použije znova, každá vzorka sa prepíše);
+    /// vráti hlavičku rámca.
+    pub fn dekoduj_ramec_do(&mut self, ramec: &[u8], vystup: &mut Vec<Vec<f32>>) -> Vysledok<Hlavicka> {
         let (h, bloky) = self.koeficienty_ramca(ramec, false)?;
-        let mut vystup: Vec<Vec<f32>> = vec![vec![0.0; h.vzoriek()]; h.kanalov()];
+        vystup.resize_with(h.kanalov(), Vec::new);
+        vystup.iter_mut().for_each(|v| v.resize(h.vzoriek(), 0.0));
         for (blk, (koef, blksw)) in bloky.iter().enumerate() {
             for (ch, k) in koef.iter().enumerate() {
                 let kratke = ch < h.nfchans() && blksw[ch];
@@ -545,7 +560,14 @@ impl DekoderAc3 {
                 );
             }
         }
-        Ok(vystup)
+        self.vrat_bloky(bloky);
+        Ok(h)
+    }
+
+    /// H232: vektory koeficientov a zoznam blokov sa vrátia do pamäte pre ďalší rámec.
+    fn vrat_bloky(&mut self, mut bloky: Vec<BlokKoeficientov>) {
+        self.pamat_koef.extend(bloky.drain(..).map(|(k, _)| k));
+        self.pamat_blokov = bloky;
     }
 
     /// Koeficienty všetkých blokov rámca (AC-3 alebo E-AC-3): pre každý blok koeficienty kanálov v poradí toku
@@ -560,7 +582,7 @@ impl DekoderAc3 {
         }
         let (h, mut b) = self.zaciatok_ramca(ramec, stereo)?;
         let mut stav = StavRamca::novy();
-        let mut bloky = Vec::with_capacity(6);
+        let mut bloky = std::mem::take(&mut self.pamat_blokov);
         for blk in 0..6 {
             let koef = self.blok_ramca(&mut b, &h, &mut stav, blk)?;
             bloky.push((koef, stav.blksw));
@@ -614,6 +636,7 @@ impl DekoderAc3 {
                 &mut pravy[blk * 256..(blk + 1) * 256],
             );
         }
+        self.vrat_bloky(bloky);
         Ok(())
     }
 
@@ -951,8 +974,10 @@ impl DekoderAc3 {
         if h.lfeon {
             citaj_mantisy(b, &bap[LFE], 0, 7, &mut skupiny, &mut mantisy[LFE])?;
         }
-        // koeficienty: mantisa · 2^−exp, väzba, dither
-        let mut koef = vec![[0f32; 256]; h.kanalov()];
+        // koeficienty: mantisa · 2^−exp, väzba, dither (H232: vektor z pamäte, vynulovaný)
+        let mut koef = self.pamat_koef.pop().unwrap_or_default();
+        koef.clear();
+        koef.resize(h.kanalov(), [0f32; 256]);
         for ch in 0..nfchans {
             let end = if s.chincpl[ch] { s.cplstrtmant() } else { s.endmant[ch] };
             for k in 0..end {

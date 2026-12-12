@@ -62,6 +62,8 @@ pub struct Ac3Dekoder {
     zmiesane: Vec<f32>,
     /// H228: dekodéry závislých podtokov E-AC-3 (substreamid 0–7) – vlastné prekrytie kanálov.
     zavisle: Vec<DekoderAc3>,
+    /// H232: kanály rámca AC-3 v poradí toku – pamäť sa používa znova.
+    kanaly: Vec<Vec<f32>>,
 }
 
 impl Ac3Dekoder {
@@ -101,6 +103,7 @@ impl Ac3Dekoder {
             stereo: None,
             zmiesane: Vec::new(),
             zavisle: Vec::new(),
+            kanaly: Vec::new(),
         })
     }
 
@@ -298,12 +301,22 @@ impl DekoderZvuku for Ac3Dekoder {
                 (data, RozlozenieKanalov::STEREO)
             }
             None => {
-                let kanaly = self.dekoder.dekoduj_ramec(&paket.data)?;
+                // H232: kanály v poradí toku do pamäte dekodéra, výstup do pamäte bloku (bez alokácie v rámci)
+                self.dekoder.dekoduj_ramec_do(&paket.data, &mut self.kanaly)?;
+                let poradie = h.poradie_vystupu();
+                let kanal = |c: usize| poradie.get(c).and_then(|&ch| self.kanaly.get(ch));
                 let (zdroj, ciel) = (h.rozlozenie(), self.parametre.rozlozenie);
-                let mut data = vec![0f32; ramcov * kanalov];
+                let mut data = match std::mem::replace(&mut vystup.vzorky, VzorkyZvuku::F32(Vec::new())) {
+                    VzorkyZvuku::F32(d) => d,
+                    VzorkyZvuku::Cele { .. } => Vec::new(),
+                };
+                data.clear();
+                data.resize(ramcov * kanalov, 0.0);
                 if zdroj == ciel {
-                    for (k, kanal) in kanaly.iter().enumerate().take(kanalov) {
-                        data[k * ramcov..(k + 1) * ramcov].copy_from_slice(kanal);
+                    for k in 0..kanalov {
+                        if let Some(x) = kanal(k) {
+                            data[k * ramcov..(k + 1) * ramcov].copy_from_slice(x);
+                        }
                     }
                 } else {
                     // H158 (nález H157 d3): rámec v inom rozložení ako výstup – zmiešanie do rozloženia výstupu
@@ -312,8 +325,7 @@ impl DekoderZvuku for Ac3Dekoder {
                     }
                     let clenov = self.premapovanie.as_ref().map_or(&[][..], |(_, c)| c.as_slice());
                     for &(z, c, k) in clenov {
-                        let (Some(vstup), Some(von)) =
-                            (kanaly.get(z), data.get_mut(c * ramcov..(c + 1) * ramcov))
+                        let (Some(vstup), Some(von)) = (kanal(z), data.get_mut(c * ramcov..(c + 1) * ramcov))
                         else {
                             continue;
                         };
