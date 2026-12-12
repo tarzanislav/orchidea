@@ -294,10 +294,14 @@ impl SluzbaFotiek {
                 let mut stavy: std::collections::HashMap<String, StavBalika> = Default::default();
                 let mut kolo = 0usize;
                 let mut vsetky_do: Option<Instant> = None;
+                // H246: začiatok posledného kroku – najviac jeden krok za minútu aj pri nahromadených žiadostiach
+                let mut posledny: Option<Instant> = None;
                 let otvor = na_karte(true);
                 while let Ok(mena) = rx.recv() {
                     let teraz = Instant::now();
-                    if vsetky_do.is_some_and(|t| teraz < t) {
+                    if vsetky_do.is_some_and(|t| teraz < t)
+                        || posledny.is_some_and(|t| teraz < t + Duration::from_secs(50))
+                    {
                         continue;
                     }
                     let Some(meno) = (0..mena.len())
@@ -311,7 +315,10 @@ impl SluzbaFotiek {
                     let s = stavy.entry(meno.clone()).or_default();
                     s.pokoj_do = None;
                     let mut o = || otvor();
+                    posledny = Some(teraz);
                     let k = s.stahovanie.krok_s(&mut o, &b, &mut siet, &uprav, st::Limity::KRABICKA);
+                    // žiadosti z času kroku sa zahodia – ďalší krok až po novej (pokoj a teplota overené znova)
+                    while rx.try_recv().is_ok() {}
                     let (riadok, odklad) = vyhodnot(meno, &k, s, Instant::now());
                     vsetky_do = odklad.map(|d| Instant::now() + d);
                     if let Some(r) = riadok {
