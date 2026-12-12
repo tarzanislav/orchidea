@@ -2471,6 +2471,9 @@ const KLUCE_JAZYKA_ZVUKU: &[&str] = &["audio_language", "preferred_audio_languag
 const KLUCE_JAZYKA_TITULKOV: &[&str] =
     &["subtitle_language", "preferred_subtitle_language", "subtitle_lang", "subtitles", "subtitle"];
 
+/// **H253:** najstarší detail z pamäte detailov, ktorý plán prehrávania použije bez novej žiadosti.
+const DETAIL_PRE_PLAN: Duration = Duration::from_secs(300);
+
 /// R442: najviac znakov názvu a podnázvu v úlohe prehrávača.
 const NAJVIAC_ZNAKOV_NAZVU: usize = 120;
 
@@ -8896,7 +8899,22 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // kontrola H178 D2: najprv verzie, ktoré krabička prehrá (10-bitová FHD za HD 8 b), pri `unsupported` ďalšia
         // H194 (rozhodnutie vlastníka 10. 12. 17:35): najprv verzia s dabingom CZ, potom SK – v poradí jazykov
         // zvuku krabičky (bez nastavenia cs → sk); ručne zvolená verzia (`volby.subor`) platí
-        let detail = self.klient().and_then(|k| k.polozka(&polozka).ok());
+        // **H253 (vlastník 12. 12.: film S3 3–4 s čierna – denník: „žiadam plán“ → plán 1–2 s):** detail, ktorý
+        // relácia práve ukazuje (pamäť detailov procesu, mladší ako [`DETAIL_PRE_PLAN`], s verziami – nie len zo
+        // súhrnu karty), sa pred plánom nežiada zo servera znova – o jednu žiadosť menej pred prvou snímkou
+        let z_pamate = if cfg!(test) {
+            None
+        } else {
+            crate::s3_detail::zamkni(&crate::s3_detail::spolocna())
+                .detaily
+                .najdi(&polozka)
+                .filter(|(vek, d)| *vek < DETAIL_PRE_PLAN && !d.verzie.is_empty())
+                .map(|x| x.1)
+        };
+        if z_pamate.is_some() {
+            (self.posli)(SpravaS3::Zaznam("S3: prehrať – detail z pamäte (bez žiadosti)".into()));
+        }
+        let detail = z_pamate.or_else(|| self.klient().and_then(|k| k.polozka(&polozka).ok()));
         let mut volby = volby;
         let mut dalsie_verzie: Vec<usize> = Vec::new();
         let dabing = jazyky_dabingu((self.poradie)().as_ref());
