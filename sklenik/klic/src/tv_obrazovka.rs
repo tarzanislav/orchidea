@@ -10482,6 +10482,11 @@ mod skusky {
                     min_c: -5,
                 })
                 .collect(),
+            // H238: bohatšie počasie (pocitová, vietor, zrážky, hodiny)
+            pocitova_c: Some(-7),
+            vietor_kmh: Some(20),
+            zrazky_mm: Some(0.0),
+            hodiny: Vec::new(),
         });
         for mierka in mierky_h62() {
             for vp in VelkostPisma::VSETKY {
