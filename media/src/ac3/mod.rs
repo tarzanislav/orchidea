@@ -432,6 +432,14 @@ pub struct DekoderAc3 {
     /// H228 (príloha E §3.8.5): pri úplnom zmiešaní 7.1 sa dynrng podtoku 0 ignoruje – použijú sa kódy posledného
     /// závislého podtoku (po blokoch); `None` = vlastné kódy rámca.
     pub(crate) dynrng_prepis: Option<[[u8; 2]; 6]>,
+    /// H234, len porovnanie s rozhodcom (`media_ac3 --rozhodca-vq4`): AHT hebap 4 sa dekóduje ako u rozhodcu
+    /// FFmpeg – index i riadkom i + 1 tabuľky E4.4, index 31 nulovým vektorom ([F] zmerané na súboroch FATE;
+    /// tabuľka normy a PDF majú 32 riadkov, žiadny nulový). Predvolene vypnuté – výstup je podľa normy.
+    pub odchylka_vq4_rozhodcu: bool,
+    /// H234, len rozbor rozhodcu (`media_ac3 --oznac-aht0`): koeficient koša AHT bez bitov (hebap 0) dostane
+    /// značku 1 + 0,25 · kanál namiesto ditheru alebo nuly – rozhodca tam pridáva šum aj pri dithflag = 0 (§7.3.4
+    /// vyžaduje nulu), porovnanie tieto koše vynechá. Predvolene vypnuté.
+    pub oznac_aht_bez_bitov: bool,
     /// H232: pamäť koeficientov blokov (vektory kanálov a zoznam blokov rámca) – používa sa znova, bez alokácie
     /// v každom bloku a rámci.
     pamat_koef: Vec<Vec<[f32; 256]>>,
@@ -468,6 +476,8 @@ impl DekoderAc3 {
             polohy_eac3: None,
             dynrng_ramca: [[0; 2]; 6],
             dynrng_prepis: None,
+            odchylka_vq4_rozhodcu: false,
+            oznac_aht_bez_bitov: false,
             pamat_koef: Vec::new(),
             pamat_blokov: Vec::new(),
         }

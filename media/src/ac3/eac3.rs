@@ -19,7 +19,11 @@
 //! - **TPNP** (§3.7) – syntax sa prečíta, časové spracovanie pred prechodom sa nerobí (zvuk je platný, len bez
 //!   potlačenia šumu pred prechodom);
 //! - **pgmscl, extpgmscl, mixdata** (§3.10) patria miešaniu s iným programom – prečítajú sa, neuplatnia;
-//! - **AHT pri hebap 0** – text dither neurčuje; mantisa je nula (aj pri dithflag);
+//! - **AHT pri hebap 0** (H234): mantisa bez bitov (tabuľka E3.2) – §7.3.4 platí pre každú mantisu s 0 bitmi:
+//!   pri dithflag = 1 náhodná hodnota, pri dithflag = 0 nula. Dither sa priradí mantise C(k, m) **po** inverznej
+//!   DCT (§3.4.5 – exponent sa uplatní až na C(k, m)), v každom bloku podľa dithflag toho bloku; pri väzbovom kanáli
+//!   po vybratí kanála z väzby (§7.3.4). Druhé čítanie (náhodné X(k, j) pred inverznou DCT bez ohľadu na dithflag)
+//!   zodpovedá rozhodcovi FFmpeg, ale odporuje vete „pri dithflag = 0 sa použije nula“ (§7.3.4);
 //! - **šum SPX** (§3.6.4.2.4): ľubovoľný generátor s nulovou strednou hodnotou a jednotkovým rozptylom – vlastný
 //!   (xorshift, rovnomerne ±√3);
 //! - **poradie rematrix → SPX**: text ho neurčuje; preklad SPX kopíruje koeficienty kanálov (ľavý, pravý), preto
@@ -551,13 +555,17 @@ fn zlomok(kod: u32, n: u32) -> f32 {
 const VQ: [&[[i16; 6]]; 8] = [&[], &VQ1, &VQ2, &VQ3, &VQ4, &VQ5, &VQ6, &VQ7];
 
 /// Mantisy AHT jedného kanála pre celý rámec (tabuľka E1.4, §3.4.2–3.4.4): gaqmod, zisky GAQ, potom pre každý
-/// kôš 6 mantís (skalárne, GAQ) alebo index VQ. `von[kôš][j]` = X(k, j) pred inverznou DCT.
+/// kôš 6 mantís (skalárne, GAQ) alebo index VQ. `von[kôš][j]` = X(k, j) pred inverznou DCT; kôš s hebap 0 (bez
+/// bitov) má NaN – dither alebo nula sa rozhodne až pri C(k, m) podľa dithflag bloku (§7.3.4).
+///
+/// `vq4_rozhodcu` je len pre porovnanie s rozhodcom (H234, [`DekoderAc3::odchylka_vq4_rozhodcu`]).
 fn citaj_aht(
     b: &mut Bity,
     hebap: &[u8; 256],
     zac: usize,
     kon: usize,
     von: &mut [[f32; 6]; 256],
+    vq4_rozhodcu: bool,
 ) -> Vysledok<()> {
     let gaqmod = b.citaj(2) as u8;
     let endbap: u8 = if gaqmod < 2 { 12 } else { 17 };
@@ -594,10 +602,16 @@ fn citaj_aht(
     for k in zac..kon {
         let hb = hebap[k] as usize;
         von[k] = match hb {
-            0 => [0.0; 6],
+            0 => [f32::NAN; 6],
             1..=7 => {
                 let index = b.citaj(BITY_VQ[hb] as u32) as usize;
-                let v = VQ[hb].get(index).copied().unwrap_or_default();
+                let v = if vq4_rozhodcu && hb == 4 {
+                    // H234 [F]: rozhodca dekóduje index i hodnotou riadku i + 1 tabuľky E4.4 a index 31 nulovým
+                    // vektorom – len pre porovnanie, výstup dekodéra je podľa normy
+                    VQ4.get(index + 1).copied().unwrap_or_default()
+                } else {
+                    VQ[hb].get(index).copied().unwrap_or_default()
+                };
                 v.map(|x| x as f32 * (1.0 / 32768.0))
             }
             _ => {
@@ -1036,7 +1050,7 @@ impl DekoderAc3 {
             match f.chahtinu[ch] {
                 0 => citaj_mantisy(b, &bap[ch], 0, end, &mut skupiny, &mut mantisy[ch])?,
                 1 => {
-                    citaj_aht(b, &bap[ch], 0, end, &mut self.aht[ch])?;
+                    citaj_aht(b, &bap[ch], 0, end, &mut self.aht[ch], self.odchylka_vq4_rozhodcu)?;
                     f.chahtinu[ch] = -1;
                     self.statistika.aht += 1;
                 }
@@ -1053,7 +1067,8 @@ impl DekoderAc3 {
                         &mut mantisy[VAZBOVY],
                     )?,
                     1 => {
-                        citaj_aht(b, &bap[VAZBOVY], cpl_zac, cpl_kon, &mut self.aht[VAZBOVY])?;
+                        let vq4 = self.odchylka_vq4_rozhodcu;
+                        citaj_aht(b, &bap[VAZBOVY], cpl_zac, cpl_kon, &mut self.aht[VAZBOVY], vq4)?;
                         f.cplahtinu = -1;
                         self.statistika.aht += 1;
                     }
@@ -1066,7 +1081,7 @@ impl DekoderAc3 {
             match f.lfeahtinu {
                 0 => citaj_mantisy(b, &bap[LFE], 0, 7, &mut skupiny, &mut mantisy[LFE])?,
                 1 => {
-                    citaj_aht(b, &bap[LFE], 0, 7, &mut self.aht[LFE])?;
+                    citaj_aht(b, &bap[LFE], 0, 7, &mut self.aht[LFE], self.odchylka_vq4_rozhodcu)?;
                     f.lfeahtinu = -1;
                     self.statistika.aht += 1;
                 }
@@ -1074,7 +1089,6 @@ impl DekoderAc3 {
             }
         }
         // koeficienty: mantisa (AHT po inverznej DCT) · 2^−exp, väzba, dither
-        let idct = self.idct6;
         let mut koef = self.pamat_koef.pop().unwrap_or_default();
         koef.clear();
         koef.resize(h.kanalov(), [0f32; 256]);
@@ -1082,7 +1096,12 @@ impl DekoderAc3 {
             let end = if s.chincpl[ch] { cpl_zac } else { s.endmant[ch] };
             for k in 0..end {
                 let m = if f.chahtinu[ch] != 0 {
-                    idct6(&idct, &self.aht[ch][k], blk)
+                    let x = self.aht[ch][k];
+                    if let Some(z) = self.znacka_aht(&x, ch) {
+                        koef[ch][k] = z;
+                        continue;
+                    }
+                    self.mantisa_aht(&x, blk, s.dithflag[ch])
                 } else {
                     self.hodnota(mantisy[ch][k], s.dithflag[ch])
                 };
@@ -1092,7 +1111,13 @@ impl DekoderAc3 {
                 for k in cpl_zac..cpl_kon {
                     let sb = (k - 37) / 12;
                     let m = if f.cplahtinu != 0 {
-                        idct6(&idct, &self.aht[VAZBOVY][k], blk)
+                        let x = self.aht[VAZBOVY][k];
+                        if let Some(z) = self.znacka_aht(&x, ch) {
+                            koef[ch][k] = z;
+                            continue;
+                        }
+                        // §7.3.4: dither až po vybratí kanála z väzby (nekorelovaný medzi kanálmi)
+                        self.mantisa_aht(&x, blk, s.dithflag[ch])
                     } else {
                         self.hodnota(mantisy[VAZBOVY][k], s.dithflag[ch])
                     };
@@ -1107,7 +1132,13 @@ impl DekoderAc3 {
         if h.lfeon {
             for k in 0..7 {
                 let m = if f.lfeahtinu != 0 {
-                    idct6(&idct, &self.aht[LFE][k], blk)
+                    let x = self.aht[LFE][k];
+                    if let Some(z) = self.znacka_aht(&x, nfchans) {
+                        koef[nfchans][k] = z;
+                        continue;
+                    }
+                    // LFE bez ditheru: dithflag majú len kanály plnej šírky (ako cesta AC-3)
+                    self.mantisa_aht(&x, blk, false)
                 } else {
                     self.hodnota(mantisy[LFE][k], false)
                 };
@@ -1157,6 +1188,18 @@ impl DekoderAc3 {
         self.dynrng_ramca[blk.min(5)] = s.dynrng;
         self.dynrng_kanalov(s, h, &mut koef, blk);
         Ok(koef)
+    }
+
+    /// Mantisa C(k, m) koša AHT v bloku `blk` (§3.4.5): inverzná DCT z X(k, j); kôš bez bitov (hebap 0 – NaN z
+    /// [`citaj_aht`]) dostane podľa §7.3.4 dither pri dithflag = 1, inak nulu (H234).
+    fn mantisa_aht(&mut self, x: &[f32; 6], blk: usize, dithflag: bool) -> f32 {
+        if x[0].is_nan() { self.hodnota(f32::NAN, dithflag) } else { idct6(&self.idct6, x, blk) }
+    }
+
+    /// H234, len rozbor rozhodcu ([`DekoderAc3::oznac_aht_bez_bitov`]): hotový koeficient koša AHT bez bitov –
+    /// značka 1 + 0,25 · kanál (iná pre každý kanál, aby sa pri rematrixe ani zmiešaní nezrušila).
+    fn znacka_aht(&self, x: &[f32; 6], ch: usize) -> Option<f32> {
+        (self.oznac_aht_bez_bitov && x[0].is_nan()).then_some(1.0 + 0.25 * ch as f32)
     }
 
     /// Syntéza vysokých koeficientov SPX jedného kanála (§3.6.4): preklad (§3.6.4.1), efektívna hodnota pásiem
@@ -1347,7 +1390,7 @@ mod skusky {
         hebap[..6].copy_from_slice(&[1, 8, 8, 8, 18, 0]);
         let mut von = [[9f32; 6]; 256];
         let mut b = Bity { data: &d, poloha: 0 };
-        citaj_aht(&mut b, &hebap, 0, 6, &mut von).expect("AHT");
+        citaj_aht(&mut b, &hebap, 0, 6, &mut von, false).expect("AHT");
         assert_eq!(b.poloha, n, "spotrebované bity");
         assert_eq!(von[0], VQ1[2].map(|x| x as f32 / 32768.0));
         let blizko = |a: f32, b: f32| (a - b).abs() < 2e-4;
@@ -1359,7 +1402,54 @@ mod skusky {
             von[3]
         );
         assert!(von[4].iter().all(|&v| v == 0.5 + 0.5 * 2.0 / 32768.0), "{:?}", von[4]);
-        assert_eq!(von[5], [0.0; 6]);
+        assert!(von[5].iter().all(|v| v.is_nan()), "hebap 0 – bez bitov (NaN): {:?}", von[5]);
+    }
+
+    /// H234: tabuľka E4.4 (hebap 4) – riadky 0, 1, 30 a 31 presne podľa PDF A/52:2018 (strana 218): 32 riadkov,
+    /// riadok 0 nie je nulový. Odchýlka rozhodcu (`vq4_rozhodcu`): index i → riadok i + 1, index 31 → nuly.
+    #[test]
+    fn h234_vq4_podla_normy_a_odchylka_rozhodcu() {
+        let r = |v: [u16; 6]| v.map(|x| x as i16);
+        assert_eq!(VQ4.len(), 32);
+        assert_eq!(VQ4[0], r([0x5903, 0x15c0, 0xe9e6, 0xff64, 0xfe06, 0xffdf]));
+        assert_eq!(VQ4[1], r([0x19ec, 0xee0f, 0x375d, 0xbc6f, 0xbf75, 0x0360]));
+        assert_eq!(VQ4[30], r([0xffad, 0x0116, 0x0143, 0x0037, 0xff66, 0x00e8]));
+        assert_eq!(VQ4[31], r([0x1e6c, 0x05b6, 0x47db, 0x3bc0, 0xc26d, 0xfb95]));
+        // tok: gaqmod 0, potom indexy VQ4 (5 bitov) 0 a 31 v dvoch košoch s hebap 4
+        let d = [0b0000_0001, 0b1111_0000, 0, 0, 0, 0, 0, 0];
+        let mut hebap = [0u8; 256];
+        hebap[..2].copy_from_slice(&[4, 4]);
+        for (rozhodca, ocakavane) in [(false, [VQ4[0], VQ4[31]]), (true, [VQ4[1], [0; 6]])] {
+            let mut von = [[9f32; 6]; 256];
+            let mut b = Bity { data: &d, poloha: 0 };
+            citaj_aht(&mut b, &hebap, 0, 2, &mut von, rozhodca).expect("AHT");
+            assert_eq!(b.poloha, 2 + 5 + 5);
+            for k in 0..2 {
+                assert_eq!(von[k], ocakavane[k].map(|x| x as f32 / 32768.0), "rozhodca={rozhodca} kôš {k}");
+            }
+        }
+    }
+
+    /// H234: mantisa koša AHT – z X(k, j) inverzná DCT; kôš bez bitov (NaN) podľa §7.3.4: dithflag = 1 → dither
+    /// (nenulový, |v| ≤ 0,707, rôzny v blokoch), dithflag = 0 alebo `bez_ditheru` → nula; značka len pri rozbore.
+    #[test]
+    fn h234_aht_kos_bez_bitov_dither_podla_dithflag() {
+        let mut d = DekoderAc3::novy();
+        let x = [0.5f32, 0.25, -0.125, 0.0, 0.0625, 0.0];
+        for blk in 0..6 {
+            assert_eq!(d.mantisa_aht(&x, blk, true), idct6(&d.idct6, &x, blk));
+        }
+        let nic = [f32::NAN; 6];
+        let v: Vec<f32> = (0..6).map(|blk| d.mantisa_aht(&nic, blk, true)).collect();
+        assert!(v.iter().all(|m| m.abs() <= 0.707 && *m != 0.0), "{v:?}");
+        assert!(v.windows(2).any(|w| w[0] != w[1]), "dither v blokoch rovnaký: {v:?}");
+        assert!((0..6).all(|blk| d.mantisa_aht(&nic, blk, false) == 0.0));
+        d.bez_ditheru = true;
+        assert!((0..6).all(|blk| d.mantisa_aht(&nic, blk, true) == 0.0));
+        assert_eq!(d.znacka_aht(&nic, 1), None);
+        d.oznac_aht_bez_bitov = true;
+        assert_eq!(d.znacka_aht(&nic, 1), Some(1.25));
+        assert_eq!(d.znacka_aht(&x, 1), None);
     }
 
     /// Umiestnenia kanálov závislého podtoku: príklady z §2.3.1.8 (chanmap bity 0, 3, 4 pri acmod 3 → L, Ls, Rs;

@@ -19,6 +19,9 @@
 //!   podtokmi, inak len podtok 0 – A/52 príloha E §3.8.2). `--uprav` pri E-AC-3 **vloží** bity: `--dither 0|1`
 //!   zapne dithflage a vloží dithflag každému kanálu v každom bloku, `--blksw-kazdy N [--blksw-spolu]` zapne
 //!   blkswe a vloží blksw; rámec sa predĺži na celé slová (výplň pred auxdata), frmsiz a CRC sa prepočítajú.
+//! - **H234 – len rozbor rozhodcu pri AHT** (nikdy nie výstup prehrávača): `--rozhodca-vq4` dekóduje AHT hebap 4
+//!   ako rozhodca FFmpeg (riadok tabuľky E4.4 posunutý o jeden – odchýlka rozhodcu od normy), `--oznac-aht0` dá do
+//!   košov AHT bez bitov značku (rozhodca tam pridáva šum aj pri dithflag = 0) – `over_eac3.py` tie koše vynechá.
 use orchidea_media::ac3::dekoder::Ac3Dekoder;
 use orchidea_media::ac3::{DekoderAc3, Hlavicka, crc16};
 use orchidea_media::paket::Paket;
@@ -57,6 +60,7 @@ fn main() {
     let mut bloky = false;
     let mut stereo = false;
     let mut kanalov_vystupu = 0usize;
+    let mut rozbor = Rozbor::default();
     while let Some(p) = a.first().filter(|p| p.starts_with("--")).cloned() {
         match p.as_str() {
             "--kanalov" => {
@@ -67,6 +71,8 @@ fn main() {
             "--bez-ditheru" => bez_ditheru = true,
             "--bez-dynrng" => bez_dynrng = true,
             "--bloky" => bloky = true,
+            "--rozhodca-vq4" => rozbor.vq4 = true,
+            "--oznac-aht0" => rozbor.aht0 = true,
             x => panic!("neznámy prepínač {x}"),
         }
         a.remove(0);
@@ -74,7 +80,7 @@ fn main() {
     let d = std::fs::read(&a[0]).expect("súbor");
     let mut von = a.get(1).map(|c| std::io::BufWriter::new(std::fs::File::create(c).expect("výstup")));
     if ramce(&d).first().is_some_and(|(_, h)| h.eac3.is_some()) {
-        eac3(&d, von.as_mut(), bez_ditheru, bez_dynrng, bloky, stereo, kanalov_vystupu);
+        eac3(&d, von.as_mut(), bez_ditheru, bez_dynrng, bloky, stereo, kanalov_vystupu, rozbor);
         return;
     }
     let mut dek = DekoderAc3::novy();
@@ -180,7 +186,17 @@ fn pakety_eac3(d: &[u8]) -> Vec<(usize, usize, Hlavicka)> {
     v
 }
 
+/// H234: voľby len pre rozbor rozhodcu (`over_eac3.py`) – výstup prehrávača ich nikdy nepoužíva.
+#[derive(Clone, Copy, Default)]
+struct Rozbor {
+    /// `--rozhodca-vq4`: AHT hebap 4 ako u rozhodcu ([`DekoderAc3::odchylka_vq4_rozhodcu`]).
+    vq4: bool,
+    /// `--oznac-aht0`: značka v košoch AHT bez bitov ([`DekoderAc3::oznac_aht_bez_bitov`]).
+    aht0: bool,
+}
+
 /// H228: dekódovanie E-AC-3 cez `Ac3Dekoder` (prehrávač) – výstup prekladané f32 LE v spoločnom poradí.
+#[allow(clippy::too_many_arguments)]
 fn eac3(
     d: &[u8],
     von: Option<&mut std::io::BufWriter<std::fs::File>>,
@@ -189,6 +205,7 @@ fn eac3(
     bloky: bool,
     stereo: bool,
     kanalov_vystupu: usize,
+    rozbor: Rozbor,
 ) {
     let pakety = pakety_eac3(d);
     let Some(&(_, _, h0)) = pakety.first() else {
@@ -208,6 +225,8 @@ fn eac3(
     };
     let mut dek = Ac3Dekoder::novy(parametre).expect("dekodér");
     dek.volby(bez_ditheru, !bez_dynrng);
+    dek.dekoder_ac3().odchylka_vq4_rozhodcu = rozbor.vq4;
+    dek.dekoder_ac3().oznac_aht_bez_bitov = rozbor.aht0;
     if bloky {
         dek.dekoder_ac3().zaznam = Some(Vec::new());
     }
