@@ -40,6 +40,8 @@ pub const BEZ_CASU_ZNOVA: Duration = Duration::from_secs(600);
 /// Prvý odklad po chybe servera (zdvojuje sa); po [`NAJVIAC_CHYB`] chybách za sebou sa dnešný výťah vzdá.
 pub const ODKLAD_PO_CHYBE: Duration = Duration::from_secs(60);
 pub const NAJVIAC_CHYB: u32 = 5;
+/// **A256:** po [`NAJVIAC_CHYB`] chybách servera za sebou ďalší pokus o 2 h (nie až zajtra – denník 02 12. 12. 19:59).
+pub const ODKLAD_PO_VZDANI: Duration = Duration::from_secs(2 * 3600);
 /// Najviac detailov (otázok na označenia) za deň.
 pub const NAJVIAC_DETAILOV_ZA_DEN: usize = 3000;
 /// Titul, ktorý v detaile označenia nemal, sa skúsi znova najskôr po toľkých dňoch.
@@ -210,14 +212,18 @@ struct Zapamatane {
     den: i64,
 }
 
-/// Pamäť označení na karte: prvý riadok `den=<dni od 1970 posledného hotového výťahu>`, potom
+/// Pamäť označení na karte: prvý riadok `hotovo=<dni od 1970 posledného hotového výťahu>`, potom
 /// `id<TAB>tmdb|-<TAB>imdb|-<TAB>dni`. Poškodené riadky sa vynechajú.
 fn pamat_z_textu(t: &str) -> (Option<i64>, HashMap<String, Zapamatane>) {
     let mut hotovy = None;
     let mut m = HashMap::new();
     for r in t.lines() {
-        if let Some(d) = r.strip_prefix("den=") {
+        if let Some(d) = r.strip_prefix("hotovo=") {
             hotovy = d.trim().parse().ok();
+            continue;
+        }
+        // **A256:** starý riadok `den=` zapisovalo aj vzdanie po chybách – nečíta sa (výťah sa dnes zopakuje)
+        if r.starts_with("den=") {
             continue;
         }
         let p: Vec<&str> = r.split('\t').collect();
@@ -236,7 +242,7 @@ fn pamat_z_textu(t: &str) -> (Option<i64>, HashMap<String, Zapamatane>) {
 }
 
 fn pamat_na_text(hotovy: Option<i64>, m: &HashMap<String, Zapamatane>) -> String {
-    let mut s = hotovy.map_or(String::new(), |d| format!("den={d}\n"));
+    let mut s = hotovy.map_or(String::new(), |d| format!("hotovo={d}\n"));
     let mut v: Vec<(&String, &Zapamatane)> = m.iter().collect();
     v.sort_by(|a, b| b.1.den.cmp(&a.1.den).then(a.0.cmp(b.0)));
     for (id, z) in v.into_iter().take(NAJVIAC_V_PAMATI) {
@@ -449,11 +455,13 @@ impl VytahVerejnych {
                 self.chyb += 1;
                 if self.chyb >= NAJVIAC_CHYB {
                     po.riadky.push(format!(
-                        "S3: verejné zoznamy – výťah vzdaný po {} chybách servera ({}), znova zajtra",
-                        self.chyb, e.druh
+                        "S3: verejné zoznamy – výťah prerušený po {} chybách servera ({}), znova o {} h",
+                        self.chyb,
+                        e.druh,
+                        ODKLAD_PO_VZDANI.as_secs() / 3600
                     ));
-                    self.hotovy = Some(dnes.dni());
-                    self.faza = Faza::Necinny;
+                    // A256: rozpracovaná fáza ostáva, deň sa neoznačí ako hotový
+                    self.odklad = Some(ODKLAD_PO_VZDANI);
                     self.chyb = 0;
                     po.pamat = Some(pamat_na_text(self.hotovy, &self.pamat));
                 } else {
@@ -742,7 +750,7 @@ mod skusky {
         assert!(s.ziadosti.is_empty());
         // pamäť na karte → nový proces, ďalší deň: detaily už nie (titul bez id až po týždni)
         let pamat = po.pamat.clone().unwrap();
-        assert!(pamat.starts_with(&format!("den={}\n", den.dni())) && !pamat.contains("Sám"), "{pamat}");
+        assert!(pamat.starts_with(&format!("hotovo={}\n", den.dni())) && !pamat.contains("Sám"), "{pamat}");
         let mut v2 = VytahVerejnych::default();
         v2.nacitaj(Some(&pamat));
         assert!(!v2.treba(den) && v2.treba(den.posun(1)));
@@ -776,7 +784,7 @@ mod skusky {
         for _ in 0..10 {
             let po = v.krok(&mut s, &p, den);
             riadkov += po.riadky.len();
-            assert!(!po.riadky.iter().any(|r| r.contains("vzdaný")), "{po:?}");
+            assert!(!po.riadky.iter().any(|r| r.contains("prerušený")), "{po:?}");
             assert_eq!(v.odklad, Some(ODKLAD_PO_CHYBE));
         }
         assert_eq!(riadkov, 1, "do záznamu len prvá chyba siete");
@@ -806,8 +814,8 @@ mod skusky {
         for _ in 0..NAJVIAC_CHYB {
             posledny = v.krok(&mut s, &p, den);
         }
-        assert!(posledny.riadky[0].contains("vzdaný po 5 chybách"), "{posledny:?}");
-        assert!(posledny.pamat.is_some() && !v.treba(den) && v.treba(den.posun(1)));
+        assert!(posledny.riadky[0].contains("prerušený po 5 chybách"), "{posledny:?}");
+        assert!(posledny.pamat.is_some() && v.treba(den) && v.odklad == Some(ODKLAD_PO_VZDANI));
         // bez tematických zoznamov
         let mut s = Server { zoznamy: vec![zoznam("x1", "Moje akčné", true)], ..Default::default() };
         let mut v = VytahVerejnych::default();
@@ -819,13 +827,16 @@ mod skusky {
 
     #[test]
     fn h212_pamat_oznaceni_a_riadok() {
-        let (h, m) =
-            pamat_z_textu("den=20433\nm1\t771\ttt0099785\t20433\nzly\triadok\ns1\t-\t-\t20400\n\tx\ty\t1\n");
+        let (h, m) = pamat_z_textu(
+            "hotovo=20433\nm1\t771\ttt0099785\t20433\nzly\triadok\ns1\t-\t-\t20400\n\tx\ty\t1\n",
+        );
         assert_eq!((h, m.len()), (Some(20433), 2));
         assert_eq!(m["m1"].oznacenia.tmdb, Some(771));
         assert!(m["s1"].oznacenia.ziadne());
         let t = pamat_na_text(h, &m);
         assert_eq!(pamat_z_textu(&t), (h, m));
+        // A256: starý `den=` (aj po vzdaní) sa nečíta
+        assert_eq!(pamat_z_textu("den=20433\n").0, None);
         let t = Titul {
             id: "x".into(),
             druh: Druh::Serial,
