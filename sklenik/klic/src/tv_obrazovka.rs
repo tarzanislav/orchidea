@@ -776,19 +776,20 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
     let usb = !oddiely_usb().is_empty();
     let kalendar =
         KALENDAR_MIEN.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(KalendarMien::CeskePrednostne);
-    // I4 (F, návrh C #27 7433416118): Živá TV = IPTV (zdroje M3U a Xtream na karte); H34 (A): Filmy a seriály
-    // = doplnky LÝRY; vlastník 6. 12.: server médií ako aplikácia hneď za LÝROU
+    // I4 (F, návrh C #27 7433416118): Živá TV = IPTV (zdroje M3U a Xtream na karte); vlastník 6. 12.: server médií
+    // ako aplikácia hneď za LÝROU. **H253 (vlastník 12. 12. skúška 16:22–17:40):** dlaždica „Filmy a seriály“
+    // (doplnky LÝRY – pozostatok vývoja, to isté čo S3) z hlavných aplikácií preč, na jej miesto Stav krabičky;
+    // v paneli Systém ostáva aj on (ako Nastavenia – hlavné aplikácie sú rýchla cesta, Systém celý zoznam)
     let mut aplikacie = vec![
         Aplikacia::Lyra,
         Aplikacia::MedialnyServer,
         Aplikacia::ZivaTv,
-        Aplikacia::FilmySerialy,
-        Aplikacia::Nastavenia,
         Aplikacia::StavKrabicky,
+        Aplikacia::Nastavenia,
     ];
     // H37: dlaždica aplikácie hybridu (S2); H242: aj keď je S2 len nastavené v `_domov/S2` (bez hybridu na karte);
-    // poradie z jediného miesta `ikony_aplikacii::PORADIE_DOMOVA` (vlastník 12. 12. 11:07: LÝRA → S3 → S2 → Živá TV
-    // → Web → ostatné) – Domov ho zaistí aj sám (C)
+    // poradie z jediného miesta `ikony_aplikacii::PORADIE_DOMOVA` (H253: LÝRA → S3 → Živá TV → S2 → Web → ostatné)
+    // – Domov ho zaistí aj sám (C)
     if dlazdica_s2::je_dlazdica() {
         crate::aplikacia_hybridu::zarad_dlazdicu(&mut aplikacie);
     }
@@ -3129,11 +3130,14 @@ fn relacia_iptv(
         println!("TV IPTV: otvorené (Nastavenia → Zdroje IPTV)");
         r
     } else {
-        let (r, prikazy) = crate::iptv::RelaciaIptv::nova(st, o.mierka);
+        let (mut r, prikazy) = crate::iptv::RelaciaIptv::nova(st, o.mierka);
         for p in prikazy {
             let _ = vlakno.send(p);
         }
-        println!("TV IPTV: otvorené (Živá TV)");
+        // H253: voľba IPTV „Spustiť stanicu automaticky“ (karta – predvolené áno)
+        let auto = crate::nastavenia_krabicky::iptv_automaticky_domova();
+        r.nastav_automaticky(auto);
+        println!("TV IPTV: otvorené (Živá TV{})", if auto { ", stanica automaticky" } else { "" });
         r
     };
     let mut minuta = i64::MIN;

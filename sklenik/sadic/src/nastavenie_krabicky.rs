@@ -66,7 +66,7 @@ pub struct Pole {
 }
 
 /// Sekcie v poradí karty Setup.
-pub const SEKCIE: [Sekcia; 11] = [
+pub const SEKCIE: [Sekcia; 12] = [
     Sekcia {
         id: "api_tokeny",
         nazov: [
@@ -174,10 +174,20 @@ pub const SEKCIE: [Sekcia; 11] = [
             "Surround sound to the TV: automatic sends AC-3 and E-AC-3 to the TV if it supports it; stereo only when the TV stays silent.",
         ],
     },
+    // H253: voľby IPTV (sekcia IPTV má už 5 polí – okno ukáže najviac 5 riadkov)
+    Sekcia {
+        id: "iptv_volby",
+        nazov: ["IPTV – volby", "IPTV – voľby", "IPTV – options"],
+        popis: [
+            "Spustit stanici automaticky: po otevření Živé TV hned poslední sledovaná stanice (poprvé první); ne = seznam stanic.",
+            "Spustiť stanicu automaticky: po otvorení Živej TV hneď posledná pozeraná stanica (prvýkrát prvá); nie = zoznam staníc.",
+            "Start channel automatically: Live TV starts the last watched channel at once (the first one the first time); no = channel list.",
+        ],
+    },
 ];
 
 /// Všetky polia karty Setup v poradí.
-pub const POLIA: [Pole; 30] = [
+pub const POLIA: [Pole; 31] = [
     Pole {
         id: "tmdb",
         sekcia: 0,
@@ -308,6 +318,15 @@ pub const POLIA: [Pole; 30] = [
         na_kartu: true,
         nazov: ["Skryté skupiny", "Skryté skupiny", "Hidden groups"],
         napoveda: ["skupiny oddělené čárkou", "skupiny oddelené čiarkou", "groups separated by commas"],
+    },
+    // H253: spustiť stanicu automaticky po otvorení Živej TV (áno – predvolené, nie – zoznam staníc)
+    Pole {
+        id: "iptv_auto",
+        sekcia: 11,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Spustit stanici automaticky", "Spustiť stanicu automaticky", "Start channel automatically"],
+        napoveda: ["ano (výchozí) nebo ne", "ano (predvolené) alebo nie", "yes (default) or no"],
     },
     Pole {
         id: "pocasie_obec",

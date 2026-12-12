@@ -55,6 +55,8 @@ use crate::s3::{MiestoS3, OddielKarty, Otvorene, citaj_slot, zapis_slot, zmaz_sl
 pub const SUBOR_NASTAVENIA: &str = "SKLENIK.TXT";
 /// Slot skrytých skupín IPTV (`IPTV/skryte-1`, `-2`).
 const SLOT_SKRYTE: &str = "skryte";
+/// **H253:** slot voľby „Spustiť stanicu automaticky“ (`IPTV/auto-1`, `-2`): `ano` alebo `nie`; bez slotu áno.
+const SLOT_AUTO_IPTV: &str = "auto";
 /// Slot poradia jazykov v nastaveniach Domova (`DOMOV/jazyky-1`, `-2`).
 const SLOT_JAZYKY: &str = "jazyky";
 /// **H215:** slot volieb S3 v nastaveniach Domova (`DOMOV/s3volby-1`, `-2`).
@@ -75,7 +77,7 @@ const NAJDLHSIA_SKUPINA: usize = 100;
 const NAJVIAC_NASTAVENIE: u64 = 64 << 10;
 
 /// Ids polí, ktoré patria týmto sekciám (nie API tokenom).
-pub const POLIA: [&str; 27] = [
+pub const POLIA: [&str; 28] = [
     "s3_adresa",
     "s3_verzia",
     "s3_serialy",
@@ -87,6 +89,8 @@ pub const POLIA: [&str; 27] = [
     "iptv_heslo",
     "iptv_xmltv",
     "iptv_skryte",
+    // H253: spustiť stanicu automaticky po otvorení Živej TV (áno – predvolené, nie)
+    "iptv_auto",
     "pocasie_obec",
     "doplnok_adresa",
     "jazyky_zvuku",
@@ -659,6 +663,33 @@ pub fn rozober_skupiny(t: &str) -> Option<Vec<String>> {
     (!v.is_empty() && v.len() <= NAJVIAC_SKUPIN).then_some(v)
 }
 
+/// **H253 (vlastník 12. 12.):** voľba IPTV „Spustiť stanicu automaticky“ uložená na karte – po otvorení Živej TV
+/// hneď stanica (prvá v poradí, potom posledná pozeraná); neuložená = **zapnutá** (predvolené).
+pub fn iptv_automaticky<M: MiestoS3>(m: &M) -> bool {
+    m.otvor()
+        .and_then(|o| citaj_slot(o.priecinok(), SLOT_AUTO_IPTV))
+        .ok()
+        .flatten()
+        .and_then(|b| rozober_ano_nie(&String::from_utf8_lossy(&b)))
+        .unwrap_or(true)
+}
+
+/// **H253:** áno/nie z textu (API, Zapisovač, karta): `ano`, `áno`, `zapnuté`, `1`, `yes` … / `nie`, `ne`,
+/// `vypnuté`, `0`, `no` …; inak `None`.
+pub fn rozober_ano_nie(t: &str) -> Option<bool> {
+    match zjednot(t).trim() {
+        "ano" | "zapnute" | "zapnuto" | "zap" | "yes" | "on" | "1" | "true" => Some(true),
+        "nie" | "ne" | "vypnute" | "vypnuto" | "vyp" | "no" | "off" | "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// **H253:** voľba „Spustiť stanicu automaticky“ procesu Domova – z karty pri každom otvorení Živej TV (jeden
+/// malý slot, nie v slučke); bez karty predvolená (áno).
+pub fn iptv_automaticky_domova() -> bool {
+    crate::pocasie_domova::karta().map(|k| iptv_automaticky(&crate::iptv::MiestoIptv(k.0))).unwrap_or(true)
+}
+
 /// Skryté skupiny IPTV uložené na karte (prázdne = žiadne).
 pub fn skryte_skupiny<M: MiestoS3>(m: &M) -> Vec<String> {
     m.otvor()
@@ -783,6 +814,8 @@ pub(crate) struct Plan {
     iptv: Option<(ZoznamZdrojov, ZmenaZdroja)>,
     /// `Some(None)` = odobrať
     skryte: Option<Option<Vec<String>>>,
+    /// **H253:** spustiť stanicu automaticky
+    iptv_auto: Option<bool>,
     pocasie: Option<MiestoPocasia>,
     /// adresa doplnku; po overení zbierka s ním (`None` = už v zbierke)
     doplnok: Option<String>,
@@ -836,6 +869,10 @@ impl DalsieNastavenia {
         });
         let epg = zdroje.zdroje.iter().any(|z| matches!(&z.zdroj, Zdroj::M3u { epg: Some(_), .. }));
         let skryte = skryte_skupiny(&m.iptv);
+        // H253: spustiť stanicu automaticky
+        let auto = iptv_automaticky(&m.iptv);
+        let auto_ulozene =
+            m.iptv.otvor().and_then(|o| citaj_slot(o.priecinok(), SLOT_AUTO_IPTV)).ok().flatten().is_some();
         // počasie, doplnky, jazyky, Wi-Fi
         let pocasie = crate::pocasie_domova::citaj(&m.domov).ok().flatten();
         let doplnkov = Zbierka::nacitaj(&mut crate::doplnky::SuborDoplnkov::nove(m.doplnky.clone()))
@@ -1012,6 +1049,30 @@ impl DalsieNastavenia {
                             !skryte.is_empty(),
                         )
                     },
+                    // H253: spustiť stanicu automaticky (predvolené áno)
+                    PoleApi {
+                        maska: Some(if auto { "ano" } else { "nie" }.to_string()),
+                        ..pole(
+                            "iptv_auto",
+                            t3(
+                                j,
+                                "Spustit stanici automaticky",
+                                "Spustiť stanicu automaticky",
+                                "Start channel automatically",
+                            ),
+                            t3(
+                                j,
+                                "ano (výchozí) – Živá TV hned pustí poslední sledovanou stanici (poprvé první); ne – \
+                                 otevře se seznam stanic.",
+                                "áno (predvolené) – Živá TV hneď pustí poslednú pozeranú stanicu (prvýkrát prvú); \
+                                 nie – otvorí sa zoznam staníc.",
+                                "yes (default) – Live TV starts the last watched channel at once (the first one the \
+                                 first time); no – the channel list opens.",
+                            ),
+                            DruhPola::Text,
+                            auto_ulozene,
+                        )
+                    },
                 ],
             },
             SekciaApi {
@@ -1174,6 +1235,13 @@ impl DalsieNastavenia {
                     Err(v) => e.push(v),
                 },
                 Err(_) => e.push(chyba("iptv", StavPola::ChybaUlozenia)),
+            }
+        }
+        // H253: spustiť stanicu automaticky
+        if let Some(t) = z.hodnota("iptv_auto") {
+            match rozober_ano_nie(t) {
+                Some(b) => p.iptv_auto = Some(b),
+                None => e.push(chyba("iptv_auto", StavPola::ZlyTvar)),
             }
         }
         if z.odobrat("iptv_skryte") {
@@ -1400,6 +1468,14 @@ impl DalsieNastavenia {
             });
             let ok = if s.is_some() { StavPola::UlozeneBezOverenia } else { StavPola::Odobrate };
             v.push(chyba("iptv_skryte", vysledok(r, ok)));
+        }
+        if let Some(b) = p.iptv_auto {
+            let r = m
+                .iptv
+                .otvor()
+                .and_then(|o| zapis_slot(o.priecinok(), SLOT_AUTO_IPTV, if b { b"ano" } else { b"nie" }))
+                .map(|_| ());
+            v.push(chyba("iptv_auto", vysledok(r, StavPola::Ulozene)));
         }
         if let Some(mp) = p.pocasie {
             let r = crate::pocasie_domova::uloz(&m.domov, &VolbaPocasia::Miesto(mp));
@@ -1755,6 +1831,12 @@ pub fn nazov_pola(j: Jazyk, id: &str) -> Option<String> {
         "iptv_heslo" => t3(j, "IPTV – heslo", "IPTV – heslo", "IPTV – password"),
         "iptv_xmltv" => t3(j, "IPTV – program XMLTV", "IPTV – program XMLTV", "IPTV – XMLTV guide"),
         "iptv_skryte" => t3(j, "IPTV – skryté skupiny", "IPTV – skryté skupiny", "IPTV – hidden groups"),
+        "iptv_auto" => t3(
+            j,
+            "IPTV – spustit stanici automaticky",
+            "IPTV – spustiť stanicu automaticky",
+            "IPTV – start channel automatically",
+        ),
         "pocasie_obec" => t3(j, "Počasí – obec", "Počasie – obec", "Weather – town"),
         "doplnok_adresa" => t3(j, "Doplněk", "Doplnok", "Add-on"),
         "jazyky" => t3(j, "Pořadí jazyků", "Poradie jazykov", "Language order"),
@@ -2215,6 +2297,15 @@ pub(crate) mod skusky {
         assert_eq!(v4.serialy, Some(VolbaSerialov::Vypnute), "ostatné voľby ostávajú");
         assert!(v4.text().contains("s3_zoznamy_stlpce=4\n"));
         assert_eq!(VolbyS3::z_textu(&v4.text()), v4);
+        // H253: spustiť stanicu automaticky – predvolené áno (neuložené), z API nie, zlý tvar odmietnutý
+        assert_eq!(maska("iptv_auto").as_deref(), Some("ano"));
+        assert!(iptv_automaticky(&n.miesta.iptv));
+        let e = n.uloz(&ziadost(&[("iptv_auto", "možno")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("iptv_auto", StavPola::ZlyTvar)]);
+        n.uloz(&ziadost(&[("iptv_auto", "Nie")], &[])).unwrap();
+        assert!(!iptv_automaticky(&n.miesta.iptv));
+        n.uloz(&ziadost(&[("iptv_auto", "áno")], &[])).unwrap();
+        assert!(iptv_automaticky(&n.miesta.iptv));
         zabudni_volby_s3();
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2404,6 +2495,8 @@ pub(crate) mod skusky {
                         && **id != "zvuk_vystup"
                         // H215: voľby S3 sa tu nezadávajú (h215_volby_s3_v_slote_a_api)
                         && (!id.starts_with("s3_") || **id == "s3_adresa")
+                        // H253: spustiť stanicu automaticky – tamtiež
+                        && **id != "iptv_auto"
                 })
                 .all(|id| pole(id).zadane),
             "všetko zadané"

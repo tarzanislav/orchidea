@@ -265,6 +265,13 @@ impl Default for Limity {
     }
 }
 
+/// **H253:** celý katalóg VOD druhu ([`Klient::xtream_katalog_s_casom`]).
+#[derive(Debug, Clone)]
+pub enum Katalog {
+    Filmy(Vec<FilmXtream>),
+    Serialy(Vec<SerialXtream>),
+}
+
 /// Klient IPTV – jeden pre všetky zdroje; prihlasovacie údaje dáva volajúci pri každom volaní (zo
 /// [`crate::ZoznamZdrojov`]). `Debug` nič tajné nevypíše.
 pub struct Klient {
@@ -457,6 +464,21 @@ impl Klient {
     ) -> Result<Vec<FilmXtream>, Chyba> {
         let par: Vec<(&str, &str)> = kategoria.map(|k| ("category_id", k)).into_iter().collect();
         rozober_filmy(&self.api(p, Some("get_vod_streams"), &par)?)
+    }
+
+    /// **H253:** ako [`Self::xtream_filmy`] a [`Self::xtream_serialy`] celého druhu – navyše čas siete (ms, po celú
+    /// odpoveď) a jej veľkosť (bajty) do denníka: koľko trvá sieť a koľko rozbor JSON.
+    pub fn xtream_katalog_s_casom(
+        &mut self,
+        p: &PrihlasenieXtream,
+        filmy: bool,
+    ) -> Result<(Katalog, u128, usize), Chyba> {
+        let t = std::time::Instant::now();
+        let b = self.api(p, Some(if filmy { "get_vod_streams" } else { "get_series" }), &[])?;
+        let siet = t.elapsed().as_millis();
+        let k =
+            if filmy { Katalog::Filmy(rozober_filmy(&b)?) } else { Katalog::Serialy(rozober_serialy(&b)?) };
+        Ok((k, siet, b.len()))
     }
 
     /// Podrobnosti filmu (`get_vod_info`).
