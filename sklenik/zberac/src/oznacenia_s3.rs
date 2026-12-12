@@ -131,6 +131,7 @@ mod skusky {
     use super::*;
     use sklenik_korene::krajiny::Druh;
 
+    #[cfg_attr(target_family = "wasm", ignore = "WASI v CI nemá dočasný priečinok (temp_dir)")]
     #[test]
     fn h252_dve_krabicky_si_delia_vysledky() {
         let koren = std::env::temp_dir().join(format!("h252-oznacenia-{}", std::process::id()));

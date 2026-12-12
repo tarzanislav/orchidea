@@ -1397,7 +1397,12 @@ pub fn pridaj_zo_zberaca(
     limit_bajtov: u64,
 ) -> Result<bool, String> {
     let Some(b) = balik(balik_meno) else { return Err("neznámy balík šetriča".into()) };
-    if d.len() as u64 != z.bajtov || odtlacok(d) != z.odtlacok || !d.starts_with(&[0xFF, 0xD8, 0xFF]) {
+    // H254: aj strop jedného obrázka ako import zo zipu ([`NAJVIAC_OBRAZOK`])
+    if d.len() as u64 != z.bajtov
+        || z.bajtov > NAJVIAC_OBRAZOK
+        || odtlacok(d) != z.odtlacok
+        || !d.starts_with(&[0xFF, 0xD8, 0xFF])
+    {
         return Err("obrázok zo zberača nesedí (veľkosť, odtlačok alebo JPEG)".into());
     }
     let dir = koren.join(balik_meno);
@@ -1897,6 +1902,7 @@ mod skusky {
     }
 
     /// **H252:** server dá krabičke obrázky, ktoré nemá, po jednom; krabička ich zapíše ako import (nič dvakrát).
+    #[cfg_attr(target_family = "wasm", ignore = "dočasný priečinok")]
     #[test]
     fn h252_obrazky_zo_zberaca() {
         let t = std::env::temp_dir().join(format!("h252-setrice-{}", std::process::id()));
