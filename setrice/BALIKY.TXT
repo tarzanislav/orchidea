@@ -1,0 +1,24 @@
+# ORCHIDEA – balíky šetriča obrazovky s obrázkami z voľných zdrojov (H240, 12. 12. 2026)
+#
+# Tento zoznam je zabudovaný v systéme (KLÍČ aj server zberača – sklenik/korene/src/setrice.rs). Na GitHube je len
+# zoznam, nie obrázky: každá krabička si obrázky stiahne sama (v pokoji, zmenšené na šírku obrazovky) a uloží na
+# kartu do ORCHIDEA/PAMAT/SETRICE/<meno>/ so ZOZNAM.TXT (autor, licencia, odkaz).
+#
+# Riadok:  meno | nadpis cs | nadpis sk | nadpis en | zdroj | zobrazenie | najviac | parameter; parameter; …
+#   meno        – [a-z0-9-], priečinok na karte a meno balíka zip (<meno>.zip)
+#   zdroj       – commons (Wikimedia Commons); ďalšie zdroje pribudnú v kóde (H241: múzeá)
+#   zobrazenie  – vyplnit = orez na celú obrazovku 16 : 9 (fotky), cele = celé dielo bez orezu (umenie)
+#   najviac     – najviac obrázkov balíka na krabičke (server zberača ukladá všetky)
+#   parameter   – pri zdroji commons mená kategórií bez „Category:“ (súbory priamo v kategórii, nie v podkategóriách)
+#
+# Licencie: len CC0, voľné dielo (public domain), CC BY a CC BY-SA (aj 3.0 IGO – ESA); ostatné sa preskočia.
+# Satelitné obrázky Google sa nepoužívajú (nie sú voľné).
+#
+# Kategórie overené 12. 12. 2026 (zrkadlá Commons a vyhľadávanie – priamy prístup na commons.wikimedia.org
+# z prostredia vlákien nie je):
+#   [F] Featured pictures of Earth from space, Photos of Czechia by Sentinel-2, Photos of Germany by Sentinel-2,
+#       Photos of Sweden by Sentinel-2, Photos of Greenland by Sentinel-2, Satellite pictures of the Czech Republic,
+#       Quality images of churches in Slovakia, Quality images of railway stations in Slovakia
+#   [H] ostatné (podľa zvyklostí mien Commons) – neexistujúca kategória vráti prázdny zoznam, nič sa nepokazí
+slovensko | Slovensko | Slovensko | Slovakia | commons | vyplnit | 120 | Featured pictures of Slovakia; Quality images of Slovakia; Valued images of Slovakia; Quality images of churches in Slovakia; Quality images of castles in Slovakia; Quality images of the High Tatras; Quality images of railway stations in Slovakia
+zem-z-vesmiru | Země z vesmíru | Zem z vesmíru | Earth from space | commons | vyplnit | 120 | Featured pictures of Earth from space; Photos of Slovakia by Sentinel-2; Photos of Czechia by Sentinel-2; Satellite pictures of Slovakia; Satellite pictures of the Czech Republic; Photos of Germany by Sentinel-2; Photos of Sweden by Sentinel-2; Photos of Greenland by Sentinel-2; Quality images of Earth from space
