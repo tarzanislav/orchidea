@@ -1184,7 +1184,19 @@ fn prehraj_vnutro(
             {
                 hlas(&r);
             }
-        })?
+        })
+    };
+    // H255: kontajner sa neotvoril – kartu otváranú súbežne počkať a zavrieť ešte tu (nie odpojené vlákno): ďalší
+    // pokus v tom istom procese by inak mohol otvoriť kartu, kým ju toto vlákno drží (vlastník obrazu = prvé
+    // otvorenie, ATOMIC len vlastník) [H]
+    let k = match k {
+        Ok(k) => k,
+        Err(e) => {
+            if let Some(h) = karta_vopred {
+                let _ = h.join();
+            }
+            return Err(e);
+        }
     };
     // H171: rozpis štartu – kontajner otvorený
     v.start_otvorene_ms = Some(start.elapsed().as_millis() as u64);
