@@ -649,6 +649,28 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.pismo.najvacsie", "Největší", "Najväčšie", "Largest"),
     ("nastavenia.televizor", "Televizor", "Televízor", "TV"),
     ("nastavenia.vystup_zvuku", "Výstup zvuku", "Výstup zvuku", "Sound output"),
+    // H239: priestorový zvuk do TV – priechod AC-3 a E-AC-3 (IEC 61937) alebo len stereo; poznámka jeden riadok na 02
+    // (riadok sa ukáže len pri televízore, ktorý priechod podľa EDID vie)
+    (
+        "nastavenia.priestorovy_zvuk",
+        "Prostorový zvuk do TV",
+        "Priestorový zvuk do TV",
+        "Surround sound to TV",
+    ),
+    ("nastavenia.priestorovy_zvuk.automaticky", "Automaticky", "Automaticky", "Automatic"),
+    ("nastavenia.priestorovy_zvuk.stereo", "Jen stereo", "Len stereo", "Stereo only"),
+    (
+        "nastavenia.priestorovy_zvuk.poznamka",
+        "Automaticky pošle AC-3 a E-AC-3 do TV.",
+        "Automaticky pošle AC-3 a E-AC-3 do TV.",
+        "Automatic: AC-3 and E-AC-3 go to TV.",
+    ),
+    (
+        "s3.osd.hlasitost_tv",
+        "Hlasitost nastavíte ovladačem TV",
+        "Hlasitosť nastavíte ovládačom TV",
+        "Set the volume with the TV remote",
+    ),
     ("nastavenia.zvuk.hdmi", "HDMI", "HDMI", "HDMI"),
     ("nastavenia.zvuk.analogovy", "Analogový (jack)", "Analógový (jack)", "Analogue (jack)"),
     ("nastavenia.zvuk.opticky", "Optický (S/PDIF)", "Optický (S/PDIF)", "Optical (S/PDIF)"),

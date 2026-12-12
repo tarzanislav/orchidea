@@ -387,14 +387,26 @@ fn schopnosti_zvuku_z_edid(
     let analog = crate::zvuk::film::prednostny_vystup().filter(|m| !m.to_lowercase().contains("hdmi"));
     // H229: voľba `zvuk_vystup` z karty – raz za proces
     let volba = crate::cesta_zvuku::volba();
-    let mut podklad = crate::cesta_zvuku::Podklad { tv: tv.clone(), analog: false, volba };
+    // H239 (poistka c): priechod, ktorý na tomto televízore už zlyhal – karta sa číta len pri automatike
+    // a televízore s AC-3 alebo E-AC-3
+    let odtlacok = edid.as_deref().map(crate::cesta_zvuku::odtlacok_edid);
+    let zlyhania = match (&odtlacok, volba) {
+        (Some(o), sklenik_karta::ZvukVystup::Automaticky)
+            if crate::cesta_zvuku::tv_vie_priechod(tv.as_ref()) =>
+        {
+            zlyhania_priechodu(o)
+        }
+        _ => crate::cesta_zvuku::Zlyhania::default(),
+    };
+    let mut podklad =
+        crate::cesta_zvuku::Podklad { tv: tv.clone(), analog: false, volba, odtlacok, zlyhania };
     if tv.is_none() && analog.is_none() {
         return (bez_zvuku(), None, "nie(televízor nemá zvuk v EDID)".into(), podklad);
     }
     match crate::zvuk::film::najdi_vystup() {
         Ok(vy) => {
             podklad.analog = analog.as_deref() == Some(vy.meno.as_str());
-            let povolenia = crate::cesta_zvuku::Povolenia::pre(volba);
+            let povolenia = crate::cesta_zvuku::Povolenia::pre(volba, zlyhania);
             match schopnosti_vystupu(tv.as_ref(), &vy, analog.as_deref(), povolenia) {
                 Some(s) => {
                     let popis = format!("{}({})", vy.zariadenie, vy.meno);
@@ -404,6 +416,59 @@ fn schopnosti_zvuku_z_edid(
             }
         }
         Err(e) => (bez_zvuku(), None, format!("nie({e})"), podklad),
+    }
+}
+
+/// **H239 (poistka c):** priechod, ktorý na televízore s odtlačkom EDID `odtlacok` zlyhal (karta – `DOMOV/priechod`);
+/// karta nejde = nič zapamätané (automatika skúsi priechod, poistky a, b ostávajú). Karta sa číta raz za proces
+/// a televízor – stanice IPTV sa prepínajú v tom istom procese bez ďalšieho čítania ([`ZLYHANIA_PROCESU`]).
+fn zlyhania_priechodu(odtlacok: &str) -> crate::cesta_zvuku::Zlyhania {
+    let mut z = ZLYHANIA_PROCESU.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((o, x)) = z.as_ref()
+        && o == odtlacok
+    {
+        return *x;
+    }
+    let x = crate::pocasie_domova::karta()
+        .and_then(|k| crate::cesta_zvuku::citaj_zlyhania(&k, odtlacok).ok())
+        .unwrap_or_default();
+    *z = Some((odtlacok.to_string(), x));
+    x
+}
+
+/// **H239:** zlyhania priechodu televízora (odtlačok EDID) v tomto procese – prečítané z karty a nové.
+static ZLYHANIA_PROCESU: std::sync::Mutex<Option<(String, crate::cesta_zvuku::Zlyhania)>> =
+    std::sync::Mutex::new(None);
+
+/// **H239 (poistka c):** zapamätá zlyhanie priechodu `kodek` na tomto televízore – `vo_vlakne`: film sa spúšťa ďalej
+/// (karta sa pripojí len na zápis slotu); inak hneď (prehrávač potom končí).
+fn zapamataj_zlyhanie_priechodu(odtlacok: Option<&str>, kodek: &orchidea_media::Kodek, vo_vlakne: bool) {
+    let (Some(o), k) = (odtlacok.map(str::to_string), kodek.clone()) else { return };
+    // ďalšia stanica v tom istom procese už bez priechodu tohto formátu (bez čítania karty)
+    {
+        let mut z = ZLYHANIA_PROCESU.lock().unwrap_or_else(|e| e.into_inner());
+        let mut x = z.as_ref().filter(|(p, _)| *p == o).map(|(_, x)| *x).unwrap_or_default();
+        match k {
+            orchidea_media::Kodek::Ac3 => x.ac3 = true,
+            orchidea_media::Kodek::Eac3 => x.eac3 = true,
+            _ => {}
+        }
+        *z = Some((o.clone(), x));
+    }
+    let zapis = move || {
+        let Some(karta) = crate::pocasie_domova::karta() else { return };
+        match crate::cesta_zvuku::zapamataj_zlyhanie(&karta, &o, &k) {
+            Ok(true) => {
+                println!("FILM_ZVUK_PAMAT priechod {} na tomto TV zlyhal – nabudúce stereo", k.meno())
+            }
+            Ok(false) => {}
+            Err(e) => println!("FILM_UPOZORNENIE zvuk: zlyhanie priechodu sa nezapamätalo ({e})"),
+        }
+    };
+    if vo_vlakne {
+        let _ = std::thread::Builder::new().name("priechod-pamat".into()).spawn(zapis);
+    } else {
+        zapis();
     }
 }
 
@@ -481,7 +546,9 @@ fn riadok_cesty_zvuku(
         Some(d) => d.to_string(),
         None => crate::cesta_zvuku::dovod(podklad, vystup, &z.kodek, kanaly, &cesta),
     };
-    Some(crate::cesta_zvuku::riadok(&cesta, &dovod, podklad.volba))
+    // H239: pri priechode formát a rýchlosť linky HDMI (E-AC-3 192 kHz, AC-3 48 kHz)
+    let priechod = Some((&z.kodek, z.nastavenie.frekvencia));
+    Some(crate::cesta_zvuku::riadok(&cesta, priechod, &dovod, podklad.volba))
 }
 
 /// **H229 (overenie na 02: server už neprekóduje):** polia riadku `FILM` o zvuku –
@@ -922,6 +989,11 @@ fn prehraj_stanice(
                         if let Some(t) = st.osd_zvuku(osd_cisla.jazyk()) {
                             osd_cisla.zvuk(t);
                         }
+                        // H239: hlasitosť počas priechodu – softvérová nejde, riadi ju televízor
+                        if crate::zvuk::film::vezmi_hlasitost_tv() {
+                            let j = osd_cisla.jazyk();
+                            osd_cisla.zvuk(orchidea_tv::texty::text(j, "s3.osd.hlasitost_tv").into());
+                        }
                         let mut kms = kms;
                         // H122: prvá snímka po prepnutí stanice nahradila držanú snímku predošlej
                         if let Some(d) = kms.as_deref_mut().and_then(Kms::drzana_nahradena) {
@@ -1192,11 +1264,15 @@ fn prehraj_vnutro(
             if let Err((druh, e)) = &pokus
                 && crate::cesta_zvuku::s_poistkou(&z)
             {
+                let cesta = crate::cesta_zvuku::cesta(&z);
                 hlas(&format!(
-                    "FILM_UPOZORNENIE zvuk: {} nejde ({druh}: {e}) – náš dekodér a stereo (H229)",
-                    crate::cesta_zvuku::cesta(&z)
+                    "FILM_UPOZORNENIE zvuk: {cesta} nejde ({druh}: {e}) – náš dekodér a stereo (H229)"
                 ));
-                poistka = Some(format!("{druh}:{e}"));
+                // H239: poistka a, b – `priechod_odmietnuty:alsa|hodiny:…`; poistka c – zapamätať na tento televízor
+                poistka = Some(crate::cesta_zvuku::dovod_poistky(&cesta, druh, e));
+                if cesta == "priechod" {
+                    zapamataj_zlyhanie_priechodu(podklad.odtlacok.as_deref(), &z.kodek, true);
+                }
                 let stereo = crate::cesta_zvuku::stereo(&schopnosti);
                 p = Prehravanie::otvor(otvor_kontajner(&|| {})?, &stereo, &volby)
                     .map_err(|e| e.to_string())?;
@@ -1448,6 +1524,22 @@ fn riadok_zvuku(
             if stat.zmiesanie.is_empty() { "-" } else { stat.zmiesanie },
             cena_zvuku(p, z.ramcov_spolu, z.takt(), stat.budeni)
         ));
+        riadok_konca_priechodu(p, z, hlas);
+    }
+}
+
+/// **H239:** koniec filmu s priechodom – `FILM_ZVUK_PRIECHOD format=… rychlost_hz=… podteceni=… chyb=… pauz=…
+/// posunov=…`.
+fn riadok_konca_priechodu(p: &Prehravanie, z: &PrudZvuku, hlas: &dyn Fn(&str)) {
+    if let Some(info) = p.info().zvuk.as_ref().filter(|_| z.priechod()) {
+        hlas(&crate::cesta_zvuku::riadok_konca(
+            &info.kodek,
+            z.takt(),
+            z.podteceni,
+            z.chyb(),
+            z.pauz_zariadenim + z.pauz_programom,
+            z.posunov,
+        ));
     }
 }
 
@@ -1518,8 +1610,14 @@ fn prehraj_len_zvuk(
     let z = p.info().zvuk.clone().ok_or_else(|| {
         format!("zvuk: {}", p.info().chyba_zvuku.clone().unwrap_or_else(|| "prúd bez zvuku".into()))
     })?;
-    // H229: aj tu poistka (priechod, LPCM nad 2 kanály) – prúd sa nedá otvoriť znova, preto len chyba do denníka
-    let mut zvuk = otvor_zvuk(&vystup, &z).map_err(|(druh, e)| format!("zvuk: {druh}: {e}"))?;
+    // H229: aj tu poistka (priechod, LPCM nad 2 kanály) – prúd sa nedá otvoriť znova, preto len chyba do denníka;
+    // H239: zlyhaný priechod sa zapamätá (ďalší prúd na tomto televízore pôjde stereo)
+    let mut zvuk = otvor_zvuk(&vystup, &z).map_err(|(druh, e)| {
+        if crate::cesta_zvuku::cesta(&z) == "priechod" {
+            zapamataj_zlyhanie_priechodu(podklad.odtlacok.as_deref(), &z.kodek, false);
+        }
+        format!("zvuk: {druh}: {e}")
+    })?;
     popis_zvuku = format!("{popis_zvuku}:{:?}:{}", z.cesta, zvuk.popis());
     if let Some(r) = riadok_cesty_zvuku(&p, &podklad, Some(&vystup), None) {
         hlas(&r);
@@ -1548,6 +1646,7 @@ fn prehraj_len_zvuk(
         zmiesanie_zvuku(&p),
         cena_zvuku(&p, zvuk.ramcov_spolu, zvuk.takt(), stat.budeni)
     ));
+    riadok_konca_priechodu(&p, &zvuk, hlas);
     r
 }
 
@@ -3133,11 +3232,19 @@ mod skusky {
 
     /// H229: povolenia automatiky v skúškach – všetko (priechod aj LPCM nad 2 kanály) alebo nič (stereo).
     fn vsetko() -> crate::cesta_zvuku::Povolenia {
-        crate::cesta_zvuku::Povolenia { priechod: true, viac_kanalov: true }
+        crate::cesta_zvuku::Povolenia {
+            priechod: true,
+            viac_kanalov: true,
+            zlyhania: crate::cesta_zvuku::Zlyhania::default(),
+        }
     }
 
     fn nic() -> crate::cesta_zvuku::Povolenia {
-        crate::cesta_zvuku::Povolenia { priechod: false, viac_kanalov: false }
+        crate::cesta_zvuku::Povolenia {
+            priechod: false,
+            viac_kanalov: false,
+            zlyhania: crate::cesta_zvuku::Zlyhania::default(),
+        }
     }
 
     /// **H229:** priechod AC-3 / E-AC-3 do televízora len s povolením automatiky **a** formátom v EDID;

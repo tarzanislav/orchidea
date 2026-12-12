@@ -723,6 +723,35 @@ pub mod film {
     /// H118: zariadenie, ktoré má čo hrať (aspoň periódu) a mimo pauzy toľko času nezahralo ani rámec, sa vyprázdni
     /// a pripraví znova – zvuk nesmie mlčať až do ďalšej pauzy.
     pub const ZASEKNUTIE_NS: i64 = 2_000_000_000;
+    /// **H239 – poistka b:** koľkokrát poistka priechodu počká (na krabičke 60 ms) – zvukové hodiny sa musia pohnúť
+    /// do 1 s od štartu, inak prehrávač prejde na náš dekodér a stereo.
+    pub const KROKOV_OVERENIA: u32 = 16;
+    /// **H239:** stlačenie hlasitosti počas priechodu (softvérová hlasitosť nejde – Domov úroveň nezmení) – OSD
+    /// prehrávača ukáže „Hlasitosť nastavíte ovládačom TV“ ([`vezmi_hlasitost_tv`]).
+    static HLASITOST_TV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// **H239:** od posledného volania stlačil používateľ počas priechodu hlasitosť (OSD ukáže krátku správu).
+    pub fn vezmi_hlasitost_tv() -> bool {
+        HLASITOST_TV.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// **H239:** začiatok dávky IEC 61937 (Pa = 0xF872, Pb = 0x4E1F – IEC 61937-1, 6.1.7) v rámcoch `data`
+    /// (S16LE: slovo v 16 bitoch, S32LE: v horných 16 bitoch – I2S na Amlogic); bajtový posun rámca, `None` = dávka
+    /// sa nezačína (alebo podrámce IEC 60958 – tie sa neprehľadávajú).
+    fn zaciatok_davky(data: &[u8], format: Format, na_ramec: usize) -> Option<usize> {
+        let (slovo, krok) = match format {
+            Format::S16Le => (0, 2),
+            Format::S32Le => (2, 4),
+            _ => return None,
+        };
+        if na_ramec < 2 * krok {
+            return None;
+        }
+        (0..data.len() / na_ramec).map(|i| i * na_ramec).find(|&o| {
+            let w = |k: usize| u16::from_le_bytes([data[o + k + slovo], data[o + k + slovo + 1]]);
+            w(0) == 0xF872 && w(krok) == 0x4E1F
+        })
+    }
     /// **H126 (nález H125 bod 7):** po toľkých zaseknutiach za sebou (bez jediného zahraného rámca medzi nimi) sa
     /// odstup strážcu predlžuje a riadky denníka riedia.
     const ZASEKNUTI_BEZ_ODKLADU: u32 = 3;
@@ -862,6 +891,12 @@ pub mod film {
         pub zaseknuti: u32,
         /// H126: zaseknutia za sebou bez zahraného rámca (odstup strážcu – [`lehota_zaseknutia`])
         zaseknuti_za_sebou: u32,
+        /// **H239:** posuny (zahodené nezahraté rámce) – `FILM_ZVUK_PRIECHOD posunov=`
+        pub posunov: u32,
+        /// H239: tento prúd zapísal značku priechodu pre Domov (`hlasitost::SUBOR_PRIECHODU`) – pri konci ju zmaže
+        znacka: bool,
+        /// H239: stlačenia hlasitosti počas priechodu, ktoré Domov zapísal do značky (naposledy videné)
+        pokusov_hlasitosti: u32,
     }
 
     impl PrudZvuku {
@@ -918,7 +953,7 @@ pub mod film {
             sys::ioctl_raz(fd, PREPARE, &mut nic).map_err(|e| format!("príprava zvuku zlyhala ({e})"))?;
             // H118: `info` (0 na vstupe) vyplní jadro schopnosťami ovládača (`fixup_unreferenced_params`)
             let vie_pauzu = p.info & INFO_PAUZA != 0;
-            Ok(PrudZvuku::nad(
+            let mut z = PrudZvuku::nad(
                 AlsaSubor(subor),
                 format,
                 kanalov as usize,
@@ -926,7 +961,13 @@ pub mod film {
                 (buffer, perioda),
                 n,
                 vie_pauzu,
-            ))
+            );
+            // H239: priechod – Domov softvérovú hlasitosť nemení (nemá vplyv na tok), prehrávač o stlačení povie
+            if z.priechod {
+                let cesta = std::path::Path::new(crate::hlasitost::SUBOR_PRIECHODU);
+                z.znacka = crate::hlasitost::znacka_priechodu(cesta, std::process::id()).is_ok();
+            }
+            Ok(z)
         }
     }
 
@@ -960,7 +1001,8 @@ pub mod film {
                 priechod_hlaseny: false,
                 vie_pauzu,
                 pauza: PauzaZvuku::Nie,
-                historia: (!vie_pauzu).then(std::collections::VecDeque::new),
+                // H239: pri priechode aj so zariadením, ktoré pauzu vie – pauza ide programom (buffer sa zahodí)
+                historia: (!vie_pauzu || n.priechod.is_some()).then(std::collections::VecDeque::new),
                 odlozene: Vec::new(),
                 odlozene_od: 0,
                 hrane: (0, t),
@@ -969,15 +1011,30 @@ pub mod film {
                 chyb_pauzy: 0,
                 zaseknuti: 0,
                 zaseknuti_za_sebou: 0,
+                posunov: 0,
+                znacka: false,
+                pokusov_hlasitosti: 0,
             }
         }
 
         /// H73: zisk softvérovej hlasitosti pre tento zápis (Q16); `None` = bez zmeny. Pri priechode nič – raz
         /// hlásenie, keď je softvérová hlasitosť nastavená.
         fn zisk_hlasitosti(&mut self) -> Option<u32> {
-            let zisk = self.hlasitost.zisk(std::time::Instant::now());
+            let teraz = std::time::Instant::now();
+            let zisk = self.hlasitost.zisk(teraz);
             if !self.priechod {
                 return zisk;
+            }
+            // H239: Domov počas priechodu úroveň nemení, len zapíše stlačenie do značky – OSD to povie
+            if self.znacka
+                && let Some(n) = self.hlasitost.pokusov_priechodu(teraz)
+                && n != self.pokusov_hlasitosti
+            {
+                self.pokusov_hlasitosti = n;
+                HLASITOST_TV.store(true, std::sync::atomic::Ordering::Relaxed);
+                println!(
+                    "FILM_UPOZORNENIE hlasitosť: priechod do TV – hlasitosť nastavíte ovládačom TV (H239)"
+                );
             }
             if zisk.is_some() && !self.priechod_hlaseny {
                 self.priechod_hlaseny = true;
@@ -995,6 +1052,16 @@ pub mod film {
 
         pub fn takt(&self) -> u32 {
             self.takt
+        }
+
+        /// **H239:** prúd ide priechodom (IEC 61937 – AC-3, E-AC-3).
+        pub fn priechod(&self) -> bool {
+            self.priechod
+        }
+
+        /// **H239:** chyby zariadenia počas filmu, ktoré prehrávanie prežilo (zaseknutie, zlyhaná pauza).
+        pub fn chyb(&self) -> u32 {
+            self.zaseknuti + self.chyb_pauzy
         }
 
         /// Bajty jedného rámca na vstupe (od jadra prehrávania: S16Le 2 B, S32Le aj pre IEC 60958 4 B na kanál).
@@ -1130,7 +1197,9 @@ pub mod film {
                 if self.pauza != PauzaZvuku::Nie {
                     return true;
                 }
-                if self.vie_pauzu {
+                // H239: priechod – pauza programom (vyrovnávacia pamäť zariadenia sa zahodí, televízor nedostane
+                // zastavené slovo dávky IEC 61937)
+                if self.vie_pauzu && !self.priechod {
                     match self.zariadenie.pauza(true) {
                         Ok(()) => {
                             self.pauza = PauzaZvuku::Zariadenie;
@@ -1174,6 +1243,13 @@ pub mod film {
                 // pred rámcami, ktoré čakali od predošlej pauzy (ešte neboli v zariadení)
                 nove.extend_from_slice(&self.odlozene[self.odlozene_od.min(self.odlozene.len())..]);
                 h.truncate(h.len() - k);
+                // H239: priechod – rozbitá dávka pred prvou celou sa nahradí tichom IEC 61937 (nuly) – po pokračovaní
+                // televízor dostane ticho a celé dávky, nie úlomok (praskanie)
+                if self.priechod {
+                    let od = zaciatok_davky(&nove, self.format, na_ramec)
+                        .unwrap_or(nove.len() / na_ramec * na_ramec);
+                    nove[..od].fill(0);
+                }
                 self.odlozene = nove;
                 self.odlozene_od = 0;
                 self.zapisanych -= (k / na_ramec) as u64;
@@ -1186,6 +1262,12 @@ pub mod film {
         /// H118: posun počas pauzy – zariadenie je prázdne a zápis počká na pokračovanie (doteraz DROP zrušil pauzu
         /// zariadenia a zvuk spred cieľa hral počas pauzy).
         pub fn zahod(&mut self) {
+            self.posunov += 1;
+            self.vyprazdni();
+        }
+
+        /// Zahodí nezahraté rámce (posun, koniec poistky) – bez počítania posunu.
+        fn vyprazdni(&mut self) {
             self.zariadenie.zastav();
             let _ = self.zariadenie.priprav();
             self.zapisanych = 0;
@@ -1218,14 +1300,23 @@ pub mod film {
         /// televízor nič neprehrá), `pockaj` (na krabičke 60 ms spánku, raz pri štarte filmu) a overí, že zariadenie
         /// hrá – rámcov v ňom ubudlo (alebo dohralo všetko). Potom ho vyprázdni ako po posune. `Err` = zvukové
         /// hodiny sa nehýbu (ovládač nastavenie prijal, ale nehrá) – prehrávač prejde na náš dekodér a stereo.
-        pub fn over_pohyb(&mut self, pockaj: impl FnOnce()) -> Result<(), String> {
+        ///
+        /// **H239 – poistka b:** hodiny sa musia pohnúť do 1 s – `pockaj` sa zopakuje najviac [`KROKOV_OVERENIA`]×
+        /// (16 × 60 ms), kým v zariadení rámcov neubudne; zariadenie, ktoré hrá, prejde hneď po prvom čakaní.
+        pub fn over_pohyb(&mut self, mut pockaj: impl FnMut()) -> Result<(), String> {
             let ramcov = (self.takt as usize / 10).max(self.perioda as usize);
             let ticho = vec![0u8; ramcov * self.bajtov_na_ramec()];
             let zapisane = self.zapis(&ticho).map_err(|e| format!("zápis ticha: {e}"))?;
             let pred = self.oneskorenie();
-            pockaj();
-            let po = self.oneskorenie();
-            self.zahod();
+            let mut po = pred;
+            for _ in 0..KROKOV_OVERENIA {
+                pockaj();
+                po = self.oneskorenie();
+                if !matches!((pred, po), (Some(a), Some(b)) if b >= a && a > 0) {
+                    break;
+                }
+            }
+            self.vyprazdni();
             match (zapisane, pred, po) {
                 (0, _, _) => Err("zariadenie neprijalo ani rámec".into()),
                 (_, Some(a), Some(b)) if b >= a && a > 0 => {
@@ -1296,6 +1387,10 @@ pub mod film {
     impl<Z: Alsa> Drop for PrudZvuku<Z> {
         fn drop(&mut self) {
             self.zariadenie.zastav();
+            // H239: priechod skončil – Domov znova mení softvérovú hlasitosť
+            if self.znacka {
+                let _ = std::fs::remove_file(crate::hlasitost::SUBOR_PRIECHODU);
+            }
         }
     }
 
@@ -1780,6 +1875,103 @@ pub mod film {
             let mut z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, true);
             let e = z.over_pohyb(|| f.uplynie(60)).unwrap_err();
             assert!(e.contains("nehrá"), "{e}");
+        }
+
+        /// **H239 – poistka b:** zvukové hodiny sa musia pohnúť do 1 s – zariadenie, ktoré sa rozbehne po 240 ms,
+        /// prejde (5. čakanie); zariadenie, ktoré nehrá ani po [`KROKOV_OVERENIA`] × 60 ms ≈ 1 s, nie.
+        #[test]
+        fn h239_over_pohyb_do_1_s() {
+            let n = NastavenieHdmi {
+                format: FormatVzoriekHdmi::S32Le,
+                frekvencia: 48_000,
+                kanalov: 2,
+                pridelenie_cta: 0,
+                stav_kanala: [0; 24],
+                priechod: None,
+            };
+            let f = Falosne::nove(true);
+            f.0.borrow_mut().dma = false;
+            let mut z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, true);
+            let mut krokov = 0;
+            let r = z.over_pohyb(|| {
+                krokov += 1;
+                if krokov == 5 {
+                    f.0.borrow_mut().dma = true;
+                }
+                f.uplynie(60);
+            });
+            assert_eq!((r, krokov), (Ok(()), 5));
+            assert!(
+                f.0.borrow().fronta.is_empty() && z.zapisanych == 0 && z.posunov == 0,
+                "skúška nie je posun"
+            );
+            let f = Falosne::nove(true);
+            f.0.borrow_mut().dma = false;
+            let mut z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, true);
+            let mut krokov = 0;
+            let r = z.over_pohyb(|| {
+                krokov += 1;
+                f.uplynie(60);
+            });
+            assert!(r.is_err() && krokov == KROKOV_OVERENIA, "{r:?} {krokov}");
+            assert!(KROKOV_OVERENIA as i64 * 60 <= 1_000, "do 1 s");
+        }
+
+        /// **H239 – pauza a posun pri priechode:** pauza ide programom aj na zariadení, ktoré pauzu vie (vyrovnávacia
+        /// pamäť zariadenia sa zahodí – PAUSE sa nevolá); nezahraté rámce sa po pokračovaní zapíšu, úlomok dávky
+        /// IEC 61937 pred prvou celou dávkou (Pa 0xF872, Pb 0x4E1F v horných 16 bitoch – I2S S32) je ticho (nuly).
+        /// Posun zahodí všetko a ráta sa (`FILM_ZVUK_PRIECHOD posunov=`).
+        #[test]
+        fn h239_priechod_pauza_a_posun() {
+            use orchidea_media::r5::DruhPriechodu;
+            let n = NastavenieHdmi {
+                format: FormatVzoriekHdmi::S32Le,
+                frekvencia: 192_000,
+                kanalov: 2,
+                pridelenie_cta: 0,
+                stav_kanala: [0; 24],
+                priechod: Some(DruhPriechodu::Eac3),
+            };
+            let f = Falosne::nove(true);
+            let mut z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 192_000, (48_000, 960), &n, true);
+            assert!(z.priechod());
+            let mut data = Vec::new();
+            for i in 0..4800i32 {
+                let (l, r) = if i == 3000 { (0xF872_0000u32 as i32, 0x4E1F_0000u32 as i32) } else { (i, 0) };
+                data.extend_from_slice(&l.to_le_bytes());
+                data.extend_from_slice(&r.to_le_bytes());
+            }
+            assert_eq!(z.zapis(&data).unwrap(), 4800);
+            f.uplynie(10);
+            assert!(z.pauza(true));
+            assert_eq!(z.stav_pauzy(), PauzaZvuku::Program, "priechod – pauza programom");
+            assert!(f.0.borrow().argumenty_pauzy.is_empty(), "PAUSE sa pri priechode nevolá");
+            assert!(f.0.borrow().fronta.is_empty(), "vyrovnávacia pamäť zariadenia zahodená");
+            z.pauza(false);
+            assert_eq!(z.zapis(&[]).unwrap(), 0);
+            let fr: Vec<i32> = f.0.borrow().fronta.iter().copied().collect();
+            assert_eq!(fr.len(), 4320, "nezahraté rámce po pokračovaní");
+            assert!(fr[..2520].iter().all(|&x| x == 0), "úlomok dávky → ticho IEC 61937");
+            assert_eq!((fr[2520], fr[2521]), (0xF872_0000u32 as i32, 3001), "celá dávka od Pa");
+            z.zahod();
+            assert!(f.0.borrow().fronta.is_empty());
+            assert_eq!((z.posunov, z.chyb(), z.podteceni), (1, 0, 0));
+            // bez celej dávky v nezahratých rámcoch – všetko ticho
+            let mut d2 = Vec::new();
+            for i in 1..=2000i32 {
+                d2.extend_from_slice(&i.to_le_bytes());
+                d2.extend_from_slice(&0i32.to_le_bytes());
+            }
+            assert_eq!(z.zapis(&d2).unwrap(), 2000);
+            z.pauza(true);
+            z.pauza(false);
+            z.zapis(&[]).unwrap();
+            assert!(f.0.borrow().fronta.iter().all(|&x| x == 0));
+            // zaciatok_davky: S16 (slovo v celých 16 bitoch) aj S32; podrámce IEC 60958 sa neprehľadávajú
+            let s16 = [1u8, 2, 3, 4, 0x72, 0xF8, 0x1F, 0x4E];
+            assert_eq!(zaciatok_davky(&s16, Format::S16Le, 4), Some(4));
+            assert_eq!(zaciatok_davky(&s16, Format::Iec958, 4), None);
+            assert_eq!(zaciatok_davky(&s16[..4], Format::S16Le, 4), None);
         }
 
         /// **H229 – priechod E-AC-3 na RPi (vc4-hdmi prijíma len `IEC958_SUBFRAME_LE`):** dávka IEC 61937 z prevodníka

@@ -20,8 +20,9 @@
 //!   alebo televízor hlasitosť odmietol (`<Feature Abort>` [0x44], NACK). KLÍČ pošle Domovu `HLASITOST hore|dole|
 //!   ticho`; Domov ([`riadok_domova`]) zmení úroveň v spoločnom súbore [`SUBOR`] (tmpfs) a každý prehrávač
 //!   (`klic --prehraj`) zoslabí PCM pred zápisom do ALSA ([`ZiskPrehravaca`], `zvuk::film::PrudZvuku::zapis`).
-//!   Krok ≈ 2 dB (2^(−1/3)), tri kroky presne polovica (−6,02 dB). Pri priechode (IEC 61937: AC-3, E-AC-3 – KLÍČ
-//!   ho zatiaľ nepoužíva) zoslabiť nejde – len hlásenie. Úroveň sa pamätá na karte (`DOMOV/hlasitost-1`, `-2`,
+//!   Krok ≈ 2 dB (2^(−1/3)), tri kroky presne polovica (−6,02 dB). Pri priechode (IEC 61937: AC-3, E-AC-3 – H239)
+//!   zoslabiť nejde: prehrávač zapíše značku `SUBOR_PRIECHODU`, Domov vtedy úroveň nemení (film s PCM po ňom hrá
+//!   ako predtým) a prehrávač ukáže „Hlasitosť nastavíte ovládačom TV“ (hlasitosť riadi televízor). Úroveň sa pamätá na karte (`DOMOV/hlasitost-1`, `-2`,
 //!   [`spusti_domov`]) – zapíše sa 5 s po poslednej zmene, nie pri každom kroku.
 //! - **Denník:** `TV hlasitosť: CEC→0|5 ACK ano|nie · záloha softvér|CEC→0` (KLÍČ – prvý výsledok a každá
 //!   zmena, najviac [`NAJVIAC_RIADKOV`]× za beh) a `TV hlasitosť: záloha softvér N % (…)` (Domov, 5 s po poslednej
@@ -517,6 +518,48 @@ mod domov {
     /// Prehrávač číta spoločný súbor najviac raz za toľko (zápis zvuku je ≈ 4× za sekundu).
     const OBNOVA_ZISKU: Duration = Duration::from_millis(200);
 
+    /// **H239 – značka priechodu** (tmpfs): prehrávač, ktorý posiela AC-3 alebo E-AC-3 do televízora (IEC 61937),
+    /// tu zapíše svoje PID (`<pid> <stlačení>`). Kým proces žije, Domov softvérovú hlasitosť nemení (vzorky toku
+    /// sa zoslabiť nedajú – hlasitosť riadi televízor), len pripočíta stlačenie – prehrávač ukáže „Hlasitosť
+    /// nastavíte ovládačom TV“. Pri konci prehrávač značku zmaže; po páde ju PID mŕtveho procesu zneplatní.
+    pub const SUBOR_PRIECHODU: &str = "/run/sklenik/priechod";
+
+    /// Značka priechodu: (PID prehrávača, stlačení hlasitosti počas priechodu).
+    fn citaj_znacku(cesta: &Path) -> Option<(u32, u32)> {
+        let t = std::fs::read_to_string(cesta).ok()?;
+        let mut c = t.split_whitespace().map(|x| x.parse::<u32>().ok());
+        Some((c.next()??, c.next().flatten().unwrap_or(0)))
+    }
+
+    /// Zapíše značku (nový súbor vedľa a premenovanie – čitateľ nevidí polovičný zápis).
+    fn zapis_znacku(cesta: &Path, pid: u32, pokusov: u32) -> io::Result<()> {
+        if let Some(p) = cesta.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let novy = cesta.with_extension("novy");
+        std::fs::write(&novy, format!("{pid} {pokusov}\n"))?;
+        std::fs::rename(&novy, cesta)
+    }
+
+    /// **H239:** prehrávač s priechodom zapíše značku (stlačení 0).
+    pub fn znacka_priechodu(cesta: &Path, pid: u32) -> io::Result<()> {
+        zapis_znacku(cesta, pid, 0)
+    }
+
+    /// **H239:** Domov – stlačenie hlasitosti počas priechodu: značka živého procesu → pripočíta stlačenie a vráti
+    /// ich počet (úroveň sa nemení); priechod nebeží = `None`.
+    pub fn pokus_pri_priechode(cesta: &Path, zije: impl Fn(u32) -> bool) -> Option<u32> {
+        let (pid, n) = citaj_znacku(cesta).filter(|&(pid, _)| zije(pid))?;
+        let n = n.saturating_add(1);
+        zapis_znacku(cesta, pid, n).ok()?;
+        Some(n)
+    }
+
+    /// Proces s PID ešte žije (`/proc/<pid>`).
+    fn proces_zije(pid: u32) -> bool {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+
     /// Spoločná úroveň zo súboru; súbor nie je alebo nečitateľný = `None`.
     pub fn citaj_spolocnu(cesta: &Path) -> Option<Hlasitost> {
         std::fs::read_to_string(cesta).ok().and_then(|t| Hlasitost::z_textu(&t))
@@ -562,6 +605,16 @@ mod domov {
     /// (prehrávač ju použije do 0,2 s, počuť ju po dohraní buffra ALSA) a na uloženie. `false` = iný riadok.
     pub fn riadok_domova(r: &str) -> bool {
         let Some(k) = krok_z_riadku(r) else { return false };
+        // H239: priechod do TV – softvérová hlasitosť na tok nemá vplyv, úroveň ostáva (film s PCM po ňom by inak
+        // hral inak hlasno); prehrávač ukáže „Hlasitosť nastavíte ovládačom TV“
+        if let Some(n) = pokus_pri_priechode(Path::new(SUBOR_PRIECHODU), proces_zije) {
+            if n == 1 {
+                println!(
+                    "TV hlasitosť: zvuk ide priechodom do TV – softvérová hlasitosť vypnutá (ovládač TV)"
+                );
+            }
+            return true;
+        }
         let h = {
             let mut s = STAV_DOMOVA.lock().unwrap_or_else(|e| e.into_inner());
             let h = s.or_else(|| citaj_spolocnu(Path::new(SUBOR))).unwrap_or_default().krok(k);
@@ -646,6 +699,8 @@ mod domov {
     pub struct ZiskPrehravaca {
         precitane: Option<Instant>,
         zisk: Option<u32>,
+        /// H239: značka priechodu prečítaná naposledy (stlačenia hlasitosti počas priechodu)
+        priechod: (Option<Instant>, Option<u32>),
     }
 
     impl ZiskPrehravaca {
@@ -655,6 +710,14 @@ mod domov {
                 self.zisk = zisk_zo_suboru(Path::new(SUBOR));
             }
             self.zisk
+        }
+
+        /// **H239:** stlačenia hlasitosti počas priechodu zo značky (najviac raz za 0,2 s); značka nie je = `None`.
+        pub fn pokusov_priechodu(&mut self, teraz: Instant) -> Option<u32> {
+            if self.priechod.0.is_none_or(|t| teraz.saturating_duration_since(t) >= OBNOVA_ZISKU) {
+                self.priechod = (Some(teraz), citaj_znacku(Path::new(SUBOR_PRIECHODU)).map(|z| z.1));
+            }
+            self.priechod.1
         }
     }
 
@@ -1140,6 +1203,24 @@ mod skusky {
         zapis_spolocnu(&s, Hlasitost::default()).unwrap();
         assert_eq!(zisk_zo_suboru(&s), None);
         assert!(!s.with_extension("novy").exists());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    /// **H239 – hlasitosť pri priechode:** značka živého prehrávača → Domov úroveň nemení, len počíta stlačenia
+    /// (prehrávač ukáže „Hlasitosť nastavíte ovládačom TV“); bez značky alebo s mŕtvym procesom normálne.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn h239_hlasitost_pri_priechode() {
+        let p = std::env::temp_dir().join(format!("orchidea-h239-hlasitost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let z = p.join("run").join("priechod");
+        assert_eq!(pokus_pri_priechode(&z, |_| true), None, "priechod nebeží");
+        znacka_priechodu(&z, 4321).unwrap();
+        assert_eq!(pokus_pri_priechode(&z, |pid| pid == 4321), Some(1));
+        assert_eq!(pokus_pri_priechode(&z, |pid| pid == 4321), Some(2));
+        assert_eq!(std::fs::read_to_string(&z).unwrap(), "4321 2\n");
+        assert_eq!(pokus_pri_priechode(&z, |_| false), None, "prehrávač spadol – značka neplatí");
+        assert!(!z.with_extension("novy").exists());
         let _ = std::fs::remove_dir_all(&p);
     }
 }

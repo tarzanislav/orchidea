@@ -66,7 +66,7 @@ pub struct Pole {
 }
 
 /// Sekcie v poradí karty Setup.
-pub const SEKCIE: [Sekcia; 10] = [
+pub const SEKCIE: [Sekcia; 11] = [
     Sekcia {
         id: "api_tokeny",
         nazov: [
@@ -164,10 +164,20 @@ pub const SEKCIE: [Sekcia; 10] = [
             "Which screen savers take turns when the screen saver is “striedat” (at least two of nocna, album, s3).",
         ],
     },
+    // H239: zvuk – priestorový zvuk do TV (krabička `nastavenia_krabicky::sekcia_zvuku`, `zvuk_vystup=` v SKLENIK.TXT)
+    Sekcia {
+        id: "zvuk",
+        nazov: ["Zvuk", "Zvuk", "Sound"],
+        popis: [
+            "Prostorový zvuk do TV: automaticky pošle AC-3 a E-AC-3 do TV, pokud ho TV podporuje; jen stereo, když TV hraje ticho.",
+            "Priestorový zvuk do TV: automaticky pošle AC-3 a E-AC-3 do TV, ak ho TV podporuje; len stereo, keď TV hrá ticho.",
+            "Surround sound to the TV: automatic sends AC-3 and E-AC-3 to the TV if it supports it; stereo only when the TV stays silent.",
+        ],
+    },
 ];
 
 /// Všetky polia karty Setup v poradí.
-pub const POLIA: [Pole; 28] = [
+pub const POLIA: [Pole; 29] = [
     Pole {
         id: "tmdb",
         sekcia: 0,
@@ -448,6 +458,19 @@ pub const POLIA: [Pole; 28] = [
             "aspoň dva z nocna, album, s3 (čárkou)",
             "aspoň dva z nocna, album, s3 (čiarkou)",
             "at least two of nocna, album, s3 (comma separated)",
+        ],
+    },
+    // H239: priestorový zvuk do TV – Automaticky / Len stereo (krabička: Nastavenia → Zvuk)
+    Pole {
+        id: "zvuk_vystup",
+        sekcia: 10,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Prostorový zvuk do TV", "Priestorový zvuk do TV", "Surround sound to TV"],
+        napoveda: [
+            "automaticky nebo stereo (jen stereo)",
+            "automaticky alebo stereo (len stereo)",
+            "automaticky (automatic) or stereo (stereo only)",
         ],
     },
 ];
@@ -1319,6 +1342,21 @@ mod skusky {
         h.nastav("okraje_tv", "36,16");
         let t = text_tokenov(&h).unwrap().unwrap();
         assert!(t.contains("okraje_tv=36,16\r\n"), "{t}");
+    }
+
+    /// **H239:** priestorový zvuk do TV – sekcia Zvuk s jedným poľom s id krabičky (`zvuk_vystup`), na kartu aj
+    /// cez sieť.
+    #[test]
+    fn h239_priestorovy_zvuk_v_setupe() {
+        let s = SEKCIE.iter().position(|x| x.id == "zvuk").expect("sekcia Zvuk");
+        let ids: Vec<&str> = polia_sekcie(s).into_iter().map(|i| POLIA[i].id).collect();
+        assert_eq!(ids, ["zvuk_vystup"]);
+        assert!(polia_sekcie(s).into_iter().all(|i| POLIA[i].na_kartu && !POLIA[i].tajne));
+        let mut h = Hodnoty::default();
+        h.nastav("zvuk_vystup", "stereo");
+        let t = text_tokenov(&h).unwrap().unwrap();
+        assert!(t.contains("zvuk_vystup=stereo\r\n"), "{t}");
+        assert_eq!(popis_karty(Jazyk::Sk, &h), vec!["Zvuk"]);
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! | Jazyky | `jazyky_zvuku`, `jazyky_titulkov` | slot `jazyky` v nastaveniach Domova | tvar |
 //! | Wi-Fi | `wifi`, `wifi_heslo` | `SKLENIK.TXT` (1. oddiel) – `wifi=`, `wifi_psk=` (heslo nie, len kľúč WPA) | tvar |
 //! | Šetrič (H89) | `setric_druh`, `setric_po_min`, `setric_interval_s`, `setric_prelinanie`, `setric_hodiny` | slot `nastavenia` Domova ([`crate::nastavenia_tv::uloz_setric`]) | voľby obrazovky |
+//! | Zvuk (H239) | `zvuk_vystup` (automaticky, stereo, priechod_vypnuty) – Priestorový zvuk do TV | `SKLENIK.TXT` (1. oddiel) – `zvuk_vystup=`; zapamätané zlyhania priechodu zabudnuté ([`uloz_zvuk_vystup`]) | voľby |
 //! | Vzhľad (H174, H201) | `vzhlad_obdobia` (automaticky, zima, jar, leto, jesen, vianoce, valentin, mdz, velka_noc, bezny; staré `vianocny_vzhlad` = automaticky, vzdy, nikdy) | slot `nastavenia` Domova ([`crate::nastavenia_tv::uloz_vzhlad`]) | voľby obrazovky |
 //!
 //! - **Párovanie S3 ostáva na TV** – adresa ho len predvyplní (S3 potom rovno ukáže kód párovania).
@@ -74,7 +75,7 @@ const NAJDLHSIA_SKUPINA: usize = 100;
 const NAJVIAC_NASTAVENIE: u64 = 64 << 10;
 
 /// Ids polí, ktoré patria týmto sekciám (nie API tokenom).
-pub const POLIA: [&str; 25] = [
+pub const POLIA: [&str; 26] = [
     "s3_adresa",
     "s3_verzia",
     "s3_serialy",
@@ -100,6 +101,8 @@ pub const POLIA: [&str; 25] = [
     "setric_striedat",
     "vzhlad_obdobia",
     "okraje_tv",
+    // H239: priestorový zvuk do TV (`zvuk_vystup=` v SKLENIK.TXT)
+    "zvuk_vystup",
 ];
 /// **H201:** staré pole H174 (`vianocny_vzhlad` = automaticky, vzdy, nikdy) – prijme sa a prevedie na
 /// `vzhlad_obdobia` (vždy = vianoce, nikdy = bezny).
@@ -695,6 +698,44 @@ pub fn text_s_wifi(povodny: &str, siet: &str, psk: &[u8; 32]) -> String {
     o
 }
 
+/// **H239:** text `SKLENIK.TXT` s riadkom `kluc=hodnota` (prvý výskyt nahradený na svojom mieste – komentár nad ním
+/// ostane, ďalšie výskyty preč, chýbajúci sa pridá na koniec).
+pub fn text_s_klucom(povodny: &str, kluc: &str, hodnota: &str) -> String {
+    let mut o = String::with_capacity(povodny.len() + 40);
+    let mut zapisany = false;
+    for r in povodny.lines() {
+        if r.trim().split_once('=').is_some_and(|(k, _)| k.trim() == kluc) {
+            if !zapisany {
+                o += &format!("{kluc}={hodnota}\n");
+                zapisany = true;
+            }
+        } else {
+            o += r;
+            o.push('\n');
+        }
+    }
+    if !zapisany {
+        o += &format!("{kluc}={hodnota}\n");
+    }
+    o
+}
+
+/// **H239 – Priestorový zvuk do TV:** voľba `zvuk_vystup=` do `SKLENIK.TXT` na 1. oddiele a zabudnutie zapamätaných
+/// zlyhaní priechodu (`DOMOV/priechod` – „kým používateľ nezmení voľbu“). Nastavenia na TV, telefón alebo PC
+/// a súbor na karte – rovnako.
+pub fn uloz_zvuk_vystup(m: &MiestaNastaveni, volba: sklenik_karta::ZvukVystup) -> io::Result<()> {
+    let t = citaj_nastavenie(&m.koren)?;
+    {
+        let o = m.koren.otvor()?;
+        crate::nastavenia_oddiel::zapis_atomicky(
+            o.priecinok(),
+            SUBOR_NASTAVENIA,
+            text_s_klucom(&t, "zvuk_vystup", volba.kod()).as_bytes(),
+        )?;
+    }
+    crate::cesta_zvuku::zabudni_zlyhania(&m.domov)
+}
+
 /// Maska tajnej hodnoty: „…abcd“ (posledné 4 znaky; kratšia len „…“).
 fn maska(t: &str) -> String {
     let n = t.chars().count();
@@ -742,6 +783,8 @@ pub(crate) struct Plan {
     vzhlad: Option<orchidea_tv::vzhlad_obdobia::VolbaVzhladu>,
     /// **H208:** okraje TV – `Some(None)` = automaticky podľa EDID, `Some(Some(o))` = orezanie v bodoch
     okraje: Option<Option<orchidea_vzhlad::miery::OkrajeTv>>,
+    /// **H239:** priestorový zvuk do TV (`zvuk_vystup=`)
+    zvuk_vystup: Option<sklenik_karta::ZvukVystup>,
 }
 
 fn chyba(id: &'static str, stav: StavPola) -> VysledokPola {
@@ -1081,6 +1124,7 @@ impl DalsieNastavenia {
             },
             sekcia_setrica(j, setric),
             sekcia_vzhladu(j, vzhlad, okraje),
+            sekcia_zvuku(j, nastavenie.zvuk_vystup),
         ]
     }
 
@@ -1236,6 +1280,13 @@ impl DalsieNastavenia {
                 None => e.push(chyba("okraje_tv", StavPola::ZlyTvar)),
             }
         }
+        // H239: priestorový zvuk do TV (automaticky, stereo, priechod_vypnuty; aj „len stereo“)
+        if let Some(h) = z.hodnota("zvuk_vystup") {
+            match zvuk_vystup_z_textu(h) {
+                Some(v) => p.zvuk_vystup = Some(v),
+                None => e.push(chyba("zvuk_vystup", StavPola::ZlyTvar)),
+            }
+        }
         if e.is_empty() { Ok(p) } else { Err(e) }
     }
 
@@ -1374,6 +1425,16 @@ impl DalsieNastavenia {
                 println!("TV nastavenia: vzhľad {} (z telefónu alebo PC)", x.kod());
             }
             v.push(chyba("vzhlad_obdobia", vysledok(r, StavPola::UlozeneBezOverenia)));
+        }
+        if let Some(x) = p.zvuk_vystup {
+            let r = uloz_zvuk_vystup(m, x);
+            if r.is_ok() {
+                println!(
+                    "TV nastavenia: priestorový zvuk do TV zvuk_vystup={} (z telefónu alebo PC)",
+                    x.kod()
+                );
+            }
+            v.push(chyba("zvuk_vystup", vysledok(r, StavPola::UlozeneBezOverenia)));
         }
         if let Some(o) = p.okraje {
             let r = crate::nastavenia_tv::uloz_okraje(&m.domov, o);
@@ -1527,6 +1588,48 @@ fn sekcia_vzhladu(
     }
 }
 
+/// **H239:** hodnota poľa `zvuk_vystup` – kódy SKLENIK.TXT (`automaticky`, `stereo`, `priechod_vypnuty`) a slová
+/// z obrazovky („Len stereo“, „Jen stereo“, „Stereo only“, „Automatic“; veľkosť písmen a diakritika nevadia).
+pub fn zvuk_vystup_z_textu(t: &str) -> Option<sklenik_karta::ZvukVystup> {
+    use sklenik_karta::ZvukVystup;
+    ZvukVystup::z_textu(t).or_else(|| match t.trim().to_lowercase().replace(['_', '-'], " ").as_str() {
+        "len stereo" | "jen stereo" | "stereo only" => Some(ZvukVystup::Stereo),
+        "auto" | "automatic" | "automatický" | "automaticky priestorovy" => Some(ZvukVystup::Automaticky),
+        _ => None,
+    })
+}
+
+/// **H239:** sekcia Zvuk – priestorový zvuk do TV (priechod AC-3 a E-AC-3 alebo len stereo); maska = terajšia voľba.
+fn sekcia_zvuku(j: Jazyk, ulozene: Option<sklenik_karta::ZvukVystup>) -> SekciaApi {
+    SekciaApi {
+        id: "zvuk",
+        nazov: t3(j, "Zvuk", "Zvuk", "Sound"),
+        popis: t3(
+            j,
+            "Prostorový zvuk do TV: automaticky pošle AC-3 a E-AC-3 do TV, pokud ho TV podporuje; jen stereo, když TV \
+             hraje ticho. Prázdné = ponechat.",
+            "Priestorový zvuk do TV: automaticky pošle AC-3 a E-AC-3 do TV, ak ho TV podporuje; len stereo, keď TV \
+             hrá ticho. Prázdne = ponechať.",
+            "Surround sound to the TV: automatic sends AC-3 and E-AC-3 to the TV if it supports it; stereo only when \
+             the TV stays silent. Empty = keep.",
+        ),
+        polia: vec![PoleApi {
+            id: "zvuk_vystup",
+            nazov: t3(j, "Prostorový zvuk do TV", "Priestorový zvuk do TV", "Surround sound to TV"),
+            popis: t3(
+                j,
+                "automaticky nebo stereo (jen stereo)",
+                "automaticky alebo stereo (len stereo)",
+                "automaticky (automatic) or stereo (stereo only)",
+            ),
+            druh: DruhPola::Text,
+            zadane: ulozene.is_some(),
+            maska: Some(ulozene.unwrap_or_default().kod().to_string()),
+            odobrat: None,
+        }],
+    }
+}
+
 /// Zdroj IPTV zo žiadosti: Xtream (meno alebo heslo zadané – chýbajúce z uloženého zdroja Xtream), M3U (len adresa;
 /// adresa `get.php?username=…` = Xtream) alebo len XMLTV k jedinému zdroju M3U. Ten istý server (Xtream: server
 /// a meno, M3U: adresa) = zmena zdroja (obľúbené ostanú), iný = nový zdroj.
@@ -1640,6 +1743,9 @@ pub fn nazov_pola(j: Jazyk, id: &str) -> Option<String> {
             t3(j, "Vzhled podle období", "Vzhľad podľa obdobia", "Seasonal look")
         }
         "okraje_tv" => t3(j, "Okraje TV", "Okraje TV", "TV edges"),
+        "zvuk" | "zvuk_vystup" => {
+            t3(j, "Prostorový zvuk do TV", "Priestorový zvuk do TV", "Surround sound to TV")
+        }
         _ => return None,
     })
 }
@@ -1826,6 +1932,68 @@ pub(crate) mod skusky {
 
     /// **H174, H201:** vzhľad z telefónu alebo PC – sekcia Vzhľad (maska = voľba, predvolene automaticky),
     /// neplatný kód = nič sa neuloží, platný sa uloží do slotu `nastavenia` (ostatné voľby ostanú); staré pole
+    /// **H239 – Priestorový zvuk do TV z telefónu alebo PC (a súboru na karte):** pole `zvuk_vystup` v sekcii Zvuk
+    /// (maska = terajšia voľba), uloženie do `SKLENIK.TXT` na mieste riadka (komentár a ostatné riadky ostanú),
+    /// zapamätané zlyhania priechodu sa zabudnú; neplatná hodnota = nič sa neuloží.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h239_zvuk_vystup_v_api() {
+        use sklenik_karta::ZvukVystup;
+        let d = docasny("zvuk");
+        let mut n = dalsie(&d, Arc::new(Mutex::new(Vec::new())));
+        std::fs::create_dir_all(d.join("koren")).unwrap();
+        let povodny = "meno=obyvacka\n# zvuk filmu do TV: automaticky (podľa TV), stereo, priechod_vypnuty (H229)\n\
+                       zvuk_vystup=automaticky\njazyk=sk\n";
+        std::fs::write(d.join("koren").join(SUBOR_NASTAVENIA), povodny).unwrap();
+        let s = n.sekcie(Jazyk::Sk);
+        let sekcia = s.iter().find(|x| x.id == "zvuk").expect("sekcia Zvuk");
+        assert_eq!(sekcia.polia.iter().map(|p| p.id).collect::<Vec<_>>(), ["zvuk_vystup"]);
+        assert_eq!((sekcia.polia[0].zadane, sekcia.polia[0].maska.as_deref()), (true, Some("automaticky")));
+        assert!(DalsieNastavenia::tyka_sa(&ziadost(&[("zvuk_vystup", "stereo")], &[])));
+        // zapamätané zlyhanie priechodu na nejakom televízore
+        let odtlacok = crate::cesta_zvuku::odtlacok_edid(b"edid");
+        crate::cesta_zvuku::zapamataj_zlyhanie(&n.miesta.domov, &odtlacok, &orchidea_media::Kodek::Eac3)
+            .unwrap();
+        // neplatná hodnota – nič sa neuloží
+        let e = n.uloz(&ziadost(&[("zvuk_vystup", "nahlas")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("zvuk_vystup", StavPola::ZlyTvar)]);
+        assert_eq!(std::fs::read_to_string(d.join("koren").join(SUBOR_NASTAVENIA)).unwrap(), povodny);
+        // Len stereo (slovami z obrazovky)
+        let v = n.uloz(&ziadost(&[("zvuk_vystup", "Len stereo")], &[])).unwrap();
+        assert_eq!(stavy(&v), [("zvuk_vystup", StavPola::UlozeneBezOverenia)]);
+        let t = std::fs::read_to_string(d.join("koren").join(SUBOR_NASTAVENIA)).unwrap();
+        assert_eq!(t, povodny.replace("zvuk_vystup=automaticky", "zvuk_vystup=stereo"));
+        assert_eq!(sklenik_karta::NastavenieZariadenia::z_textu(&t).0.zvuk_vystup, Some(ZvukVystup::Stereo));
+        let z = crate::cesta_zvuku::citaj_zlyhania(&n.miesta.domov, &odtlacok).unwrap();
+        assert_eq!(z, crate::cesta_zvuku::Zlyhania::default(), "nová voľba – zlyhania zabudnuté");
+        let s = n.sekcie(Jazyk::En);
+        let p = s.iter().flat_map(|x| x.polia.iter()).find(|p| p.id == "zvuk_vystup").unwrap();
+        assert_eq!(p.maska.as_deref(), Some("stereo"));
+        assert_eq!(nazov_pola(Jazyk::Sk, "zvuk_vystup").as_deref(), Some("Priestorový zvuk do TV"));
+        // späť Automaticky; súbor bez riadka – riadok sa pridá
+        std::fs::write(d.join("koren").join(SUBOR_NASTAVENIA), "meno=x\n").unwrap();
+        n.uloz(&ziadost(&[("zvuk_vystup", "automaticky")], &[])).unwrap();
+        let t = std::fs::read_to_string(d.join("koren").join(SUBOR_NASTAVENIA)).unwrap();
+        assert_eq!(t, "meno=x\nzvuk_vystup=automaticky\n");
+        // hodnoty poľa
+        for (h, v) in [
+            ("automaticky", Some(ZvukVystup::Automaticky)),
+            ("Stereo", Some(ZvukVystup::Stereo)),
+            ("priechod_vypnuty", Some(ZvukVystup::PriechodVypnuty)),
+            ("Jen stereo", Some(ZvukVystup::Stereo)),
+            ("Stereo only", Some(ZvukVystup::Stereo)),
+            ("Automatic", Some(ZvukVystup::Automaticky)),
+            ("hlasno", None),
+        ] {
+            assert_eq!(zvuk_vystup_z_textu(h), v, "{h}");
+        }
+        assert_eq!(
+            text_s_klucom("a=1\nzvuk_vystup=x\nzvuk_vystup=y\n", "zvuk_vystup", "stereo"),
+            "a=1\nzvuk_vystup=stereo\n"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// H174 (`vianocny_vzhlad=vzdy`) sa prevedie na Vianoce.
     #[test]
     #[cfg_attr(target_family = "wasm", ignore)]
@@ -2184,6 +2352,8 @@ pub(crate) mod skusky {
                         && !id.starts_with("setric_")
                         && **id != "vzhlad_obdobia"
                         && **id != "okraje_tv"
+                        // H239: priestorový zvuk do TV sa tu nezadáva (h239_zvuk_vystup_v_api)
+                        && **id != "zvuk_vystup"
                         // H215: voľby S3 sa tu nezadávajú (h215_volby_s3_v_slote_a_api)
                         && (!id.starts_with("s3_") || **id == "s3_adresa")
                 })
