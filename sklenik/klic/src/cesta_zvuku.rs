@@ -43,6 +43,18 @@ use sklenik_karta::ZvukVystup;
 /// Priechod AC-3 / E-AC-3 do televízora v automatike – **H239 zapnutý** (poistky a, b, c a voľba Len stereo).
 pub const PRIECHOD_OVERENY: bool = true;
 
+/// **A (nález H244 Z2, 12. 12.):** priechod cez I2S (S905X3 – X96 Max Plus, Odroid C4) overený. Zatiaľ **nie**:
+/// ovládač jadra dw-hdmi pri I2S zapíše zo stavu kanála len bajty 3 a 4 (frekvencia, dĺžka slova) a bit NLPCM
+/// nenastaví [F, zdroj jadra Linux] → televízor by dostal IEC 61937 ako PCM = hlasný šum. Kým úpravu jadra
+/// neoverí meranie, priechod len cez výstup s podrámcami IEC 60958 (RPi vc4-hdmi – bit „nie PCM“ nesie podrámec).
+pub const PRIECHOD_I2S_OVERENY: bool = false;
+
+/// Výstup vie priechod: podrámce IEC 60958 (bit stavu kanála v dátach), I2S len po overení
+/// ([`PRIECHOD_I2S_OVERENY`]).
+pub fn vystup_vie_priechod(vy: &VystupZvuku) -> bool {
+    PRIECHOD_I2S_OVERENY || vy.formaty.contains(&orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe)
+}
+
 /// LPCM s viac ako 2 kanálmi (5.1, 7.1) overené na skutočnom zariadení (A) – dovtedy automatika zvolí stereo.
 pub const LPCM_VIAC_KANALOV_OVERENE: bool = false;
 
@@ -207,7 +219,8 @@ pub fn volba() -> ZvukVystup {
 /// ide linkou 48 kHz, E-AC-3 linkou 4 × 48 = 192 kHz (IEC 61937-3) – len keď ovládač tú frekvenciu prijal
 /// (`VystupZvuku::frekvencie` – skúška HW_REFINE). Bez povolenia viac kanálov najviac 2 (stereo).
 pub fn schopnosti_hdmi(tv: &ZvukEdid, vy: &VystupZvuku, p: Povolenia) -> SchopnostiHdmi {
-    let linka = |f: u32| vy.frekvencie.contains(&f);
+    // A (H244 Z2): bez podrámcov IEC 60958 (I2S) priechod zatiaľ nie – inak šum v televízore
+    let linka = |f: u32| vystup_vie_priechod(vy) && vy.frekvencie.contains(&f);
     let kanalov = tv.lpcm_kanalov.min(vy.max_kanalov);
     SchopnostiHdmi {
         formaty: vy.formaty.clone(),
@@ -306,6 +319,9 @@ fn dovod_s(
             ZvukVystup::Stereo => "volba_stereo",
             ZvukVystup::PriechodVypnuty => "priechod_vypnuty",
             ZvukVystup::Automaticky if !p.priechod => "priechod_neovereny",
+            ZvukVystup::Automaticky if vy.is_some_and(|v| !vystup_vie_priechod(v)) => {
+                "priechod_i2s_neovereny"
+            }
             ZvukVystup::Automaticky if !p.priechod_pre(kodek) => "priechod_zlyhal_predtym",
             ZvukVystup::Automaticky if *kodek == Kodek::Eac3 && !linka(192_000) => "ovladac_bez_192khz",
             ZvukVystup::Automaticky if !linka(48_000) => "ovladac_bez_48khz",
@@ -430,10 +446,41 @@ mod skusky {
         VystupZvuku {
             zariadenie: "pcmC0D0p".into(),
             meno: "hdmi".into(),
-            formaty: vec![FormatVzoriekHdmi::S32Le, FormatVzoriekHdmi::S16Le],
+            formaty: vec![
+                FormatVzoriekHdmi::S32Le,
+                FormatVzoriekHdmi::S16Le,
+                FormatVzoriekHdmi::Iec958PodramecLe,
+            ],
             frekvencie: frekvencie.to_vec(),
             max_kanalov,
         }
+    }
+
+    /// **A (H244 Z2):** výstup len I2S (S905X3 – X96, Odroid) – priechod zatiaľ nie, ani pri TV s AC-3/E-AC-3;
+    /// dôvod v denníku `priechod_i2s_neovereny`. Výstup s podrámcami IEC 60958 (RPi) priechod má.
+    #[test]
+    fn a_priechod_cez_i2s_zatial_nie() {
+        let i2s = VystupZvuku {
+            formaty: vec![FormatVzoriekHdmi::S32Le, FormatVzoriekHdmi::S16Le],
+            ..vy(&VSETKY, 8)
+        };
+        assert_eq!(vystup_vie_priechod(&i2s), PRIECHOD_I2S_OVERENY, "I2S len po overení úpravy jadra");
+        assert!(vystup_vie_priechod(&vy(&VSETKY, 8)));
+        let auto = Povolenia::pre(ZvukVystup::Automaticky, Zlyhania::default());
+        let s = schopnosti_hdmi(&tv(2, true, true), &i2s, auto);
+        let i2s_ok = PRIECHOD_I2S_OVERENY;
+        assert_eq!((s.priechod_ac3, s.priechod_eac3), (i2s_ok, i2s_ok), "I2S – stereo, kým nie je overené");
+        let s = schopnosti_hdmi(&tv(2, true, true), &vy(&VSETKY, 8), auto);
+        assert_eq!((s.priechod_ac3, s.priechod_eac3), (true, true), "podrámce IEC 60958 – priechod");
+        let pod = Podklad {
+            tv: Some(tv(2, true, true)),
+            analog: false,
+            volba: ZvukVystup::Automaticky,
+            odtlacok: None,
+            zlyhania: Zlyhania::default(),
+        };
+        let d = dovod(&pod, Some(&i2s), &Kodek::Eac3, 6, "stereo");
+        assert_eq!(d.ends_with(",priechod_i2s_neovereny"), !i2s_ok, "{d}");
     }
 
     const VSETKY: [u32; 7] = [32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
