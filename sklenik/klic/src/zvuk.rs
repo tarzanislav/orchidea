@@ -736,21 +736,23 @@ pub mod film {
     }
 
     /// **H239:** začiatok dávky IEC 61937 (Pa = 0xF872, Pb = 0x4E1F – IEC 61937-1, 6.1.7) v rámcoch `data`
-    /// (S16LE: slovo v 16 bitoch, S32LE: v horných 16 bitoch – I2S na Amlogic); bajtový posun rámca, `None` = dávka
-    /// sa nezačína (alebo podrámce IEC 60958 – tie sa neprehľadávajú).
+    /// (S16LE: slovo v 16 bitoch, S32LE: v horných 16 bitoch – I2S na Amlogic; H244: podrámce IEC 60958 – RPi –
+    /// v bitoch 12–27); bajtový posun rámca, `None` = dávka sa nezačína.
     fn zaciatok_davky(data: &[u8], format: Format, na_ramec: usize) -> Option<usize> {
-        let (slovo, krok) = match format {
-            Format::S16Le => (0, 2),
-            Format::S32Le => (2, 4),
-            _ => return None,
+        let (krok, posun) = match format {
+            Format::S16Le => (2, 0),
+            Format::S32Le => (4, 16),
+            Format::Iec958 => (4, 12),
         };
         if na_ramec < 2 * krok {
             return None;
         }
-        (0..data.len() / na_ramec).map(|i| i * na_ramec).find(|&o| {
-            let w = |k: usize| u16::from_le_bytes([data[o + k + slovo], data[o + k + slovo + 1]]);
-            w(0) == 0xF872 && w(krok) == 0x4E1F
-        })
+        let w = |o: usize| {
+            let mut b = [0u8; 4];
+            b[..krok].copy_from_slice(&data[o..o + krok]);
+            (u32::from_le_bytes(b) >> posun) as u16
+        };
+        (0..data.len() / na_ramec).map(|i| i * na_ramec).find(|&o| w(o) == 0xF872 && w(o + krok) == 0x4E1F)
     }
     /// **H126 (nález H125 bod 7):** po toľkých zaseknutiach za sebou (bez jediného zahraného rámca medzi nimi) sa
     /// odstup strážcu predlžuje a riadky denníka riedia.
@@ -1251,7 +1253,17 @@ pub mod film {
                 if self.priechod {
                     let od = zaciatok_davky(&nove, self.format, na_ramec)
                         .unwrap_or(nove.len() / na_ramec * na_ramec);
-                    nove[..od].fill(0);
+                    // H244: podrámce IEC 60958 – len údaje nula; preambula a bit stavu kanála („nie PCM“) ostanú,
+                    // parita znova (nulový podrámec by televízoru dal stav kanála PCM)
+                    if self.format == Format::Iec958 {
+                        for p in nove[..od].chunks_exact_mut(4) {
+                            let s = u32::from_le_bytes([p[0], p[1], p[2], p[3]]) & 0x7000_000F;
+                            let s = s | (((s >> 4).count_ones() & 1) << 31);
+                            p.copy_from_slice(&s.to_le_bytes());
+                        }
+                    } else {
+                        nove[..od].fill(0);
+                    }
                 }
                 self.odlozene = nove;
                 self.odlozene_od = 0;
@@ -1395,7 +1407,7 @@ pub mod film {
                 let _ = std::fs::remove_file(crate::hlasitost::SUBOR_PRIECHODU);
             }
             if let Some(k) = self.obnov_stav_karty.take()
-                && let Some(r) = crate::zvuk_cesta::stav_kanala_hdmi(&k, None)
+                && let Some(r) = crate::zvuk_cesta::stav_kanala_hdmi(&k, None).0
             {
                 println!("FILM_ZVUK_STAV {r}");
             }
@@ -1980,6 +1992,58 @@ pub mod film {
             assert_eq!(zaciatok_davky(&s16, Format::S16Le, 4), Some(4));
             assert_eq!(zaciatok_davky(&s16, Format::Iec958, 4), None);
             assert_eq!(zaciatok_davky(&s16[..4], Format::S16Le, 4), None);
+        }
+
+        /// **H244 – pauza pri priechode na RPi (podrámce IEC 60958):** úlomok dávky pred prvou celou dávkou je ticho,
+        /// ale podrámce si nechajú preambulu a bit stavu kanála „nie PCM“ (nulový podrámec by televízoru dal stav PCM);
+        /// parita sedí, celá dávka od Pa ostane.
+        #[test]
+        fn h244_priechod_pauza_podramce_iec958() {
+            use orchidea_media::r5::DruhPriechodu;
+            let mut stav = [0u8; 24];
+            (stav[0], stav[3]) = (0x06, 0x0E);
+            let n = NastavenieHdmi {
+                format: FormatVzoriekHdmi::Iec958PodramecLe,
+                frekvencia: 192_000,
+                kanalov: 2,
+                pridelenie_cta: 0,
+                stav_kanala: stav,
+                priechod: Some(DruhPriechodu::Eac3),
+            };
+            let f = Falosne::nove(true);
+            let mut z = PrudZvuku::nad(f.clone(), Format::Iec958, 2, 192_000, (48_000, 960), &n, true);
+            let mut data = Vec::new();
+            for i in 0..4800i32 {
+                let (l, r) =
+                    if i == 3000 { (0xF872_0000u32 as i32, 0x4E1F_0000u32 as i32) } else { (i << 16, 0) };
+                data.extend_from_slice(&l.to_le_bytes());
+                data.extend_from_slice(&r.to_le_bytes());
+            }
+            assert_eq!(z.zapis(&data).unwrap(), 4800);
+            f.uplynie(10);
+            assert!(z.pauza(true));
+            z.pauza(false);
+            assert_eq!(z.zapis(&[]).unwrap(), 0);
+            let fr: Vec<u32> = f.0.borrow().fronta.iter().map(|&x| x as u32).collect();
+            assert_eq!(fr.len(), 4320, "nezahraté rámce po pokračovaní");
+            assert!(fr.iter().all(|x| (x >> 4).count_ones() % 2 == 0), "parita");
+            assert!(fr[..2520].iter().all(|x| x & 0x0FFF_FFF0 == 0), "úlomok dávky → ticho");
+            assert!(fr[..2520].iter().all(|x| x & 0xF != 0), "preambula ostala");
+            // prvý nezahratý rámec je 480: rámec 576 = začiatok bloku (B, bit 0), 577 = bit 1 „nie PCM“ – ostal v tichu
+            assert_eq!(
+                ((fr[96] >> 30) & 1, fr[96] & 0xF, (fr[97] >> 30) & 1),
+                (0, 0x8, 1),
+                "stav kanála v tichu"
+            );
+            assert_eq!(
+                ((fr[2520] >> 12) & 0xFFFF, (fr[2521] >> 12) & 0xFFFF),
+                (0xF872, 3001),
+                "celá dávka od Pa"
+            );
+            let d: Vec<u8> =
+                [0u32, 0, 0xF872, 0x4E1F].iter().flat_map(|&w| (w << 12).to_le_bytes()).collect();
+            assert_eq!(zaciatok_davky(&d, Format::Iec958, 8), Some(8));
+            assert_eq!(zaciatok_davky(&d[..12], Format::Iec958, 8), None, "neúplný rámec");
         }
 
         /// **H229 – priechod E-AC-3 na RPi (vc4-hdmi prijíma len `IEC958_SUBFRAME_LE`):** dávka IEC 61937 z prevodníka

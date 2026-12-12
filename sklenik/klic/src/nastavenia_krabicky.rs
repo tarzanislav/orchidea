@@ -1930,8 +1930,6 @@ pub(crate) mod skusky {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// **H174, H201:** vzhľad z telefónu alebo PC – sekcia Vzhľad (maska = voľba, predvolene automaticky),
-    /// neplatný kód = nič sa neuloží, platný sa uloží do slotu `nastavenia` (ostatné voľby ostanú); staré pole
     /// **H239 – Priestorový zvuk do TV z telefónu alebo PC (a súboru na karte):** pole `zvuk_vystup` v sekcii Zvuk
     /// (maska = terajšia voľba), uloženie do `SKLENIK.TXT` na mieste riadka (komentár a ostatné riadky ostanú),
     /// zapamätané zlyhania priechodu sa zabudnú; neplatná hodnota = nič sa neuloží.
@@ -1994,6 +1992,8 @@ pub(crate) mod skusky {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// **H174, H201:** vzhľad z telefónu alebo PC – sekcia Vzhľad (maska = voľba, predvolene automaticky),
+    /// neplatný kód = nič sa neuloží, platný sa uloží do slotu `nastavenia` (ostatné voľby ostanú); staré pole
     /// H174 (`vianocny_vzhlad=vzdy`) sa prevedie na Vianoce.
     #[test]
     #[cfg_attr(target_family = "wasm", ignore)]

@@ -124,9 +124,10 @@ pub fn karta_zariadenia(zariadenie: &str) -> Option<String> {
 /// z prvku [`PRVOK_STAVU_KANALA`] (nie zo vzoriek ako vc4). `stav` = `Some` (priechod – stav z jadra prehrávania
 /// s bitom „nie PCM“ a frekvenciou linky) sa zapíše pred otvorením PCM; `None` (PCM) – ak prvok ostal „nie PCM“
 /// (predošlý priechod, pád prehrávača), vráti sa [`stav_pcm_predvoleny`]. Vráti popis do denníka; `None` = nič sa
-/// nemenilo (PCM bez zvyšku priechodu). Karta bez prvku: `Some("… chýba")` len pri priechode.
+/// nemenilo (PCM bez zvyšku priechodu). Karta bez prvku: `Some("… chýba")` len pri priechode. **H244:** druhá
+/// hodnota `true` = stav sa zapísal do každého prvku (priechod sa smie spustiť len vtedy).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H239: len prehrávač (64-bit)
-pub fn stav_kanala_hdmi(karta: &str, stav: Option<&[u8; 24]>) -> Option<String> {
+pub fn stav_kanala_hdmi(karta: &str, stav: Option<&[u8; 24]>) -> (Option<String>, bool) {
     let f = match OpenOptions::new()
         .read(true)
         .write(true)
@@ -134,28 +135,29 @@ pub fn stav_kanala_hdmi(karta: &str, stav: Option<&[u8; 24]>) -> Option<String> 
         .open(format!("/dev/snd/controlC{karta}"))
     {
         Ok(f) => f,
-        Err(e) => return stav.map(|_| format!("stav kanála: ovládanie karty sa nedá otvoriť ({e})")),
+        Err(e) => {
+            return (stav.map(|_| format!("stav kanála: ovládanie karty sa nedá otvoriť ({e})")), false);
+        }
     };
     let fd = f.as_raw_fd();
     let mut l =
         ElemList { offset: 0, space: 0, used: 0, count: 0, pids: std::ptr::null_mut(), _vyhradene: [0; 50] };
     if sys::ioctl_raz(fd, ELEM_LIST, &mut l).is_err() {
-        return stav.map(|_| "stav kanála: zoznam prvkov zlyhal".to_string());
+        return (stav.map(|_| "stav kanála: zoznam prvkov zlyhal".to_string()), false);
     }
     let mut idy = vec![prazdne_id(); l.count as usize];
     l.space = l.count;
     l.pids = idy.as_mut_ptr();
     if sys::ioctl_raz(fd, ELEM_LIST, &mut l).is_err() {
-        return stav.map(|_| "stav kanála: zoznam prvkov zlyhal".to_string());
+        return (stav.map(|_| "stav kanála: zoznam prvkov zlyhal".to_string()), false);
     }
     idy.truncate(l.used as usize);
     let prvky: Vec<ElemId> = idy.into_iter().filter(|i| meno(i) == PRVOK_STAVU_KANALA).collect();
     if prvky.is_empty() {
-        return stav.map(|_| {
-            format!("stav kanála: prvok „{PRVOK_STAVU_KANALA}“ karta {karta} nemá (bit nie PCM dá ovládač?)")
-        });
+        let t = format!("stav kanála: prvok „{PRVOK_STAVU_KANALA}“ karta {karta} nemá – priechod nie (H244)");
+        return (stav.map(|_| t), false);
     }
-    let mut casti = Vec::new();
+    let (mut casti, mut zlyhalo) = (Vec::new(), false);
     for id in &prvky {
         let mut v =
             ElemValue { id: *id, indirect: 0, hodnota: UniaHodnoty([0; HODNOTA_B]), _vyhradene: [0; 128] };
@@ -170,6 +172,7 @@ pub fn stav_kanala_hdmi(karta: &str, stav: Option<&[u8; 24]>) -> Option<String> 
         };
         if sys::ioctl_raz(fd, ELEM_INFO, &mut info).is_err() || info.typ != TYP_IEC958 {
             casti.push(format!("zariadenie {}: nečakaný typ {}", id.device, info.typ));
+            zlyhalo = true;
             continue;
         }
         let novy = match stav {
@@ -194,10 +197,13 @@ pub fn stav_kanala_hdmi(karta: &str, stav: Option<&[u8; 24]>) -> Option<String> 
                 novy[3],
                 novy[4]
             ),
-            Err(e) => format!("zariadenie {}: zápis zlyhal ({e})", id.device),
+            Err(e) => {
+                zlyhalo = true;
+                format!("zariadenie {}: zápis zlyhal ({e})", id.device)
+            }
         });
     }
-    (!casti.is_empty()).then(|| format!("stav kanála HDMI (H239): {}", casti.join(" · ")))
+    ((!casti.is_empty()).then(|| format!("stav kanála HDMI (H239): {}", casti.join(" · "))), !zlyhalo)
 }
 
 fn prazdne_id() -> ElemId {

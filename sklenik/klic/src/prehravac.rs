@@ -509,11 +509,19 @@ fn otvor_zvuk(
     let karta = crate::zvuk_cesta::karta_zariadenia(&vy.zariadenie);
     let i2s_priechod = z.nastavenie.priechod.is_some()
         && z.nastavenie.format != orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe;
-    if let Some(k) = karta.as_deref()
-        && let Some(r) =
-            crate::zvuk_cesta::stav_kanala_hdmi(k, i2s_priechod.then_some(&z.nastavenie.stav_kanala))
-    {
-        println!("FILM_ZVUK_STAV {r}");
+    let mut stav_ok = !i2s_priechod;
+    if let Some(k) = karta.as_deref() {
+        let (r, ok) =
+            crate::zvuk_cesta::stav_kanala_hdmi(k, i2s_priechod.then_some(&z.nastavenie.stav_kanala));
+        if let Some(r) = r {
+            println!("FILM_ZVUK_STAV {r}");
+        }
+        stav_ok |= ok;
+    }
+    // H244: bez bitu „nie PCM“ by televízor dostal dávky IEC 61937 ako PCM (hlasný šum) – priechod sa nespustí,
+    // poistka a) → náš dekodér a stereo
+    if !stav_ok {
+        return Err(("alsa", "stav kanála „nie PCM“ sa nezapísal – priechod cez I2S nie (H244)".into()));
     }
     let mut pz = PrudZvuku::otvor(&vy.zariadenie, &z.nastavenie).map_err(|e| ("alsa", e))?;
     if i2s_priechod {
