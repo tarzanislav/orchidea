@@ -489,9 +489,13 @@ fn filmy_na_usb() -> Result<Vec<PathBuf>, String> {
     let _ = std::fs::create_dir_all(USB);
     let mut chyby = Vec::new();
     for o in oddiely_usb() {
-        for typ in ["vfat", "exfat", "ntfs3", "ext4"] {
-            match sys::pripoj(&o, USB, typ, sys::MS_RDONLY | sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC)
-            {
+        // H250: mená súborov v UTF-8 (č, š, ž …) – bez voľby by ntfs3 (CONFIG_NLS_DEFAULT) a vfat
+        // (CONFIG_FAT_DEFAULT_IOCHARSET), predvolene iso8859-1, znaky mimo neho nahradili („_“, „?“) → súbor sa nedá
+        // otvoriť; ext4 voľbu nemá
+        let utf8 = [("vfat", "utf8"), ("exfat", "iocharset=utf8"), ("ntfs3", "iocharset=utf8"), ("ext4", "")];
+        for (typ, volby) in utf8 {
+            let priznaky = sys::MS_RDONLY | sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC;
+            match sys::pripoj_s_volbami(&o, USB, typ, priznaky, volby) {
                 Ok(()) => {
                     let mut f = filmy(Path::new(USB));
                     f.extend(filmy(&Path::new(USB).join("Filmy")));
