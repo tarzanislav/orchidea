@@ -1029,6 +1029,17 @@ fn a247_diel_bez_obrazka_ukaze_obrazok_serialu() {
     let akcia =
         d.udalost(UdalostDetailuS3::Obrazok("s1#diel-bez-obrazka".into(), ukazka::obrazok_s3(1, 320, 180)));
     assert!(matches!(akcia, AkciaS3::Prekresli(_)), "{akcia:?}");
+    // H253: záber x3 prišiel prázdny (jednofarebný sivý) – karta ukáže spoločný obrázok seriálu, hostiteľ si
+    // obrázky vypýta znova (raz)
+    let sivy = orchidea_tv::s3::Plagat { body: vec![0x7F7F7F; 320 * 180], w: 320, h: 180 };
+    assert!(
+        orchidea_tv::s3::je_prazdny(&sivy) && !orchidea_tv::s3::je_prazdny(&ukazka::obrazok_s3(1, 320, 180))
+    );
+    let akcia = d.udalost(UdalostDetailuS3::Obrazok("x3".into(), sivy));
+    assert!(matches!(akcia, AkciaS3::Prekresli(_)), "{akcia:?}");
+    assert!(d.znova_ziadosti() && !d.znova_ziadosti(), "raz");
+    d.zabudni_ziadosti();
+    assert!(!d.potrebne_obrazky().iter().any(|z| z.id == "x3"), "prázdny záber sa nepýta znova");
 }
 
 /// **H238 (vlastník 11. 12.: „vo vnútri filmu musí byť vidieť na jednej obrazovke všetko, aby som nemusel rolovať
