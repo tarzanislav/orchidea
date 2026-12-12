@@ -255,4 +255,16 @@ mod skusky {
         let t = j.kluc("subtitles").unwrap();
         assert_eq!(t.kluc("render_image").unwrap().prvky()[0].text().as_deref(), Some("pgs"));
     }
+
+    /// **H229:** E-AC-3 dekódovaný krabičkou (nie priechod) – v `audio` do 8 kanálov, `audio_passthrough` prázdny;
+    /// server potom pošle súbor s E-AC-3 priamo (bez `audio_transcode`).
+    #[test]
+    fn h229_eac3_v_profile() {
+        let s = Schopnosti::nove().zvuk("aac", 8).zvuk("ac3", 6).zvuk("EAC3", 8);
+        assert!(s.zvuk.contains(&ZvukSchopnost { kodek: "eac3".into(), max_kanalov: 8 }));
+        assert!(s.priechod_zvuku.is_empty());
+        assert!(s.json().zapis().contains(
+            r#""audio":[{"codec":"aac","max_channels":8},{"codec":"ac3","max_channels":6},{"codec":"eac3","max_channels":8}],"audio_passthrough":[]"#
+        ));
+    }
 }

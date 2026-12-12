@@ -204,12 +204,17 @@ impl PrudZvuku {
         let fd = subor.as_raw_fd();
         let format = format_alsa(n.format);
         let (kanalov, takt) = (n.kanalov as u32, n.frekvencia);
-        // buffer 0,4–1 s, perióda 20–250 ms; inak nech rozhodne ovládač
-        let mut p = hw_params_s(format, kanalov, takt, Some(((20_000, 250_000), (400_000, 1_000_000))));
+        // buffer 0,4–1 s; H231 (H229): perióda 100–250 ms (jadro berie najkratšiu povolenú – 20 ms = 50 prerušení za
+        // sekundu), inak 20–250 ms ako doteraz, inak nech rozhodne ovládač
+        let mut p = hw_params_s(format, kanalov, takt, Some(((100_000, 250_000), (400_000, 1_000_000))));
         if sys::ioctl_raz(fd, HW_PARAMS, &mut p).is_err() {
-            p = hw_params_s(format, kanalov, takt, None);
-            sys::ioctl_raz(fd, HW_PARAMS, &mut p)
-                .map_err(|e| format!("{} {takt} Hz {kanalov} k.: ovládač neprijal ({e})", format.popis()))?;
+            p = hw_params_s(format, kanalov, takt, Some(((20_000, 250_000), (400_000, 1_000_000))));
+            if sys::ioctl_raz(fd, HW_PARAMS, &mut p).is_err() {
+                p = hw_params_s(format, kanalov, takt, None);
+                sys::ioctl_raz(fd, HW_PARAMS, &mut p).map_err(|e| {
+                    format!("{} {takt} Hz {kanalov} k.: ovládač neprijal ({e})", format.popis())
+                })?;
+            }
         }
         let iv = |i: usize| p.intervaly[i - P_PRVY_INTERVAL].min;
         let (buffer, perioda) = (iv(P_BUFFER), iv(P_PERIODA).max(1));

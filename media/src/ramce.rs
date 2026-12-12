@@ -238,6 +238,22 @@ pub fn ac3(b: &[u8]) -> Option<HlavickaRamca> {
     })
 }
 
+/// **H229:** substreamid rámca E-AC-3 (A/52 príloha E §2.3.1.2: 3 bity za strmtyp); AC-3 a krátky rámec 0.
+pub fn podtok_eac3(b: &[u8]) -> u8 {
+    match b.get(..6) {
+        Some(h) if (11..=16).contains(&(h[5] >> 3)) => (h[2] >> 3) & 7,
+        _ => 0,
+    }
+}
+
+/// **H229:** rámec E-AC-3 patrí do toho istého prístupového celku ako predošlý – závislý podtok alebo nezávislý
+/// podtok iného programu (substreamid ≠ 0). Prístupový celok = nezávislý rámec programu 0 a všetko za ním až po
+/// ďalší taký rámec (A/52 príloha E §3.8.2 – dekodér s výstupom do 5.1 dekóduje len program 0, ostatné preskočí
+/// sám; príloha G §3.3 – PES nesie celý celok). `b` = bajty rámca od synchronizačného slova.
+pub fn pokracovanie_eac3(h: &HlavickaRamca, b: &[u8]) -> bool {
+    h.zavisly || podtok_eac3(b) != 0
+}
+
 /// Hlavička rámca LOAS (AAC v LATM, MPEG-TS `stream_type` 0x11): z `StreamMuxConfig` v rámci, inak z
 /// `predosla` (rámce bez konfigurácie). Neúplný rámec s konfiguráciou vráti aspoň dĺžku (čaká sa na zvyšok).
 pub fn loas(b: &[u8], predosla: Option<&HlavickaRamca>) -> Option<HlavickaRamca> {
@@ -388,6 +404,13 @@ mod skusky {
         let h = ac3(&[0x0B, 0x77, 0x01, 0x7F, 0x34, 0x80, 0, 0]).unwrap();
         assert_eq!((h.dlzka, h.vzoriek, h.frekvencia, h.kanalov, h.zavisly), (768, 1536, 48000, 2, false));
         assert!(ac3(&[0x0B, 0x77, 0x41, 0x7F, 0x34, 0x80, 0, 0]).unwrap().zavisly);
+        // H229: nezávislý podtok programu 1 (substreamid 1) patrí do celku programu 0, AC-3 má podtok 0
+        let p1 = [0x0B, 0x77, 0x08 | 0x01, 0x7F, 0x34, 0x80, 0, 0];
+        let h = ac3(&p1).unwrap();
+        assert!(!h.zavisly && podtok_eac3(&p1) == 1 && pokracovanie_eac3(&h, &p1));
+        let p0 = [0x0B, 0x77, 0x01, 0x7F, 0x34, 0x80, 0, 0];
+        assert!(!pokracovanie_eac3(&ac3(&p0).unwrap(), &p0));
+        assert_eq!(podtok_eac3(&[0x0B, 0x77, 0xFF, 0xFF, 0x14, 0x40, 0, 0]), 0, "AC-3 (bsid 8)");
     }
 
     #[test]

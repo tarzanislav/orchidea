@@ -218,6 +218,28 @@ fn ac3_eac3_mp2_a_opus() {
     assert_eq!(z[3][1].data.len(), 41);
 }
 
+/// **H229:** E-AC-3 s dvoma programami (substreamid 0 a 1) a závislým podtokom v jednom PES – jeden paket na
+/// prístupový celok (dekodér H228 dekóduje program 0 a ostatné preskočí sám, A/52 príloha E §3.8.2), čas len podľa
+/// programu 0 (6 blokov = 1536 vzoriek = 2880 tikov 90 kHz).
+#[test]
+fn eac3_podtoky_programov_v_jednom_pakete() {
+    let mut z = Zapisovac::novy(188);
+    z.pat(&[(1, 0x1000)]);
+    z.pmt(0x1000, 1, &[], &[(0x06, 0x102, vec![0x7A, 1, 0])]);
+    for k in 0..6u64 {
+        let mut program1 = eac3(300, false, 3);
+        program1[2] |= 1 << 3;
+        let e = [eac3(400, false, 1), eac3(200, true, 2), program1].concat();
+        z.pes(0x102, 0xBD, Some(90_000 + k * 2880), None, false, &e, true);
+    }
+    let mut m = otvor_ts(z.data);
+    assert_eq!(m.stopy()[0].kodek, Kodek::Eac3);
+    let p = vsetky(&mut m);
+    assert_eq!(p.len(), 6, "jeden paket na celok");
+    assert!(p.iter().all(|p| p.data.len() == 900 && p.data[400 + 200 + 2] & 0x38 == 0x08));
+    assert_eq!((p[1].pts, p[0].trvanie), (Some(90_000 + 2880), Some(2880)));
+}
+
 #[test]
 fn otvorenie_podla_obsahu_a_poskodenie() {
     let (d, _) = typicky(192, 2, START);

@@ -548,6 +548,45 @@ pub struct NastavenieZariadenia {
     /// **H212** – krabička vlastníka robí raz za deň výťah verejných tematických zoznamov zo servera S3 pre zberač
     /// (`vytah_verejnych_zoznamov=ano`); predvolené (chýba) aj `nie` = nie.
     pub vytah_verejnych: Option<bool>,
+    /// **H229** – cesta zvuku filmu do televízora (`zvuk_vystup=`): `automaticky` (predvolené, aj keď chýba) –
+    /// podľa EDID televízora priechod, LPCM s viac kanálmi alebo stereo; `stereo` – vždy náš dekodér a stereo;
+    /// `priechod_vypnuty` – automaticky, ale bez priechodu. Bez riadku v Nastaveniach TV (vlastník: jednoduché
+    /// nastavenia).
+    pub zvuk_vystup: Option<ZvukVystup>,
+}
+
+/// **H229 (vlastník 12. 12. 00:22: „ide o všetky TV – zistí sa, či TV podporuje priechod, a použije sa; ak
+/// nepodporuje, treba niečo dobré“):** voľba cesty zvuku `zvuk_vystup=` v SKLENIK.TXT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ZvukVystup {
+    /// podľa EDID: priechod, inak LPCM s viac kanálmi, inak stereo
+    #[default]
+    Automaticky,
+    /// vždy náš dekodér a stereo LPCM
+    Stereo,
+    /// podľa EDID, ale nikdy priechod
+    PriechodVypnuty,
+}
+
+impl ZvukVystup {
+    /// Hodnota z SKLENIK.TXT (`automaticky`, `stereo`, `priechod_vypnuty`; veľké písmená nevadia).
+    pub fn z_textu(t: &str) -> Option<ZvukVystup> {
+        match t.trim().to_ascii_lowercase().as_str() {
+            "automaticky" => Some(ZvukVystup::Automaticky),
+            "stereo" => Some(ZvukVystup::Stereo),
+            "priechod_vypnuty" => Some(ZvukVystup::PriechodVypnuty),
+            _ => None,
+        }
+    }
+
+    /// Hodnota pre SKLENIK.TXT a denník.
+    pub fn kod(self) -> &'static str {
+        match self {
+            ZvukVystup::Automaticky => "automaticky",
+            ZvukVystup::Stereo => "stereo",
+            ZvukVystup::PriechodVypnuty => "priechod_vypnuty",
+        }
+    }
 }
 
 /// R183 – blok prepínačov do SKLENIK.TXT (píše ho SADIČ a doplní ho aj KLÍČ, ak chýba): všetko zapnuté,
@@ -573,7 +612,9 @@ pub fn blok_prepinacov() -> String {
          # spúšťací USB kľúč spí medzi zápismi: nie = bdie (H187), ano = spí ako predtým (R159)\n\
          usb_kluc_spi=nie\n\
          # výťah verejných tematických zoznamov zo servera S3 pre zberač raz za deň (len krabička vlastníka – H212)\n\
-         vytah_verejnych_zoznamov=nie\n",
+         vytah_verejnych_zoznamov=nie\n\
+         # zvuk filmu do TV: automaticky (podľa TV), stereo, priechod_vypnuty (H229)\n\
+         zvuk_vystup=automaticky\n",
     );
     for (k, popis) in NOVINKY {
         t += &format!("# {popis}\n{k}=ano\n");
@@ -725,6 +766,13 @@ impl NastavenieZariadenia {
                     Some(m) => n.vytah_verejnych = Some(m),
                     None => upozornenia
                         .push(format!("riadok {}: vytah_verejnych_zoznamov má byť ano alebo nie", i + 1)),
+                },
+                "zvuk_vystup" => match ZvukVystup::z_textu(v) {
+                    Some(m) => n.zvuk_vystup = Some(m),
+                    None => upozornenia.push(format!(
+                        "riadok {}: zvuk_vystup má byť automaticky, stereo alebo priechod_vypnuty",
+                        i + 1
+                    )),
                 },
                 k if NOVINKY.iter().any(|(kluc, _)| *kluc == k) => match ano_nie(v) {
                     Some(true) => n.vypnute.retain(|x| x != k),
@@ -1255,6 +1303,21 @@ mod skusky {
         assert_eq!((z.vytah_verejnych, u.len()), (Some(true), 0));
         let (z, u) = NastavenieZariadenia::z_textu("vytah_verejnych_zoznamov=x\n");
         assert_eq!((z.vytah_verejnych, u.len()), (None, 1));
+        // H229: cesta zvuku predvolene automaticky (podľa EDID televízora)
+        let z = NastavenieZariadenia::z_textu(&blok_prepinacov()).0;
+        assert_eq!(z.zvuk_vystup, Some(ZvukVystup::Automaticky));
+        assert_eq!(
+            NastavenieZariadenia::z_textu("meno=x\n").0.zvuk_vystup.unwrap_or_default(),
+            ZvukVystup::Automaticky
+        );
+        for v in [ZvukVystup::Automaticky, ZvukVystup::Stereo, ZvukVystup::PriechodVypnuty] {
+            let (z, u) = NastavenieZariadenia::z_textu(&format!("zvuk_vystup={}\n", v.kod()));
+            assert_eq!((z.zvuk_vystup, u.len()), (Some(v), 0));
+        }
+        let (z, u) = NastavenieZariadenia::z_textu("zvuk_vystup=Stereo\n");
+        assert_eq!((z.zvuk_vystup, u.len()), (Some(ZvukVystup::Stereo), 0));
+        let (z, u) = NastavenieZariadenia::z_textu("zvuk_vystup=ano\n");
+        assert_eq!((z.zvuk_vystup, u.len()), (None, 1));
         assert!(NOVINKY.iter().all(|(k, _)| z.novinka(k)));
         let (z, u) = NastavenieZariadenia::z_textu("novinky=ano\ntakt_obrazu=nie\nsiet=nie\n");
         assert!(u.is_empty() && !z.novinka("takt_obrazu") && !z.novinka("siet") && z.novinka("dekoder"));

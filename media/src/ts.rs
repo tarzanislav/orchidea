@@ -1030,13 +1030,15 @@ impl<Z: ZdrojBajtov> Ts<Z> {
             if dlzka > s.tok.len() {
                 break;
             }
-            // E-AC-3: závislé podtoky patria do paketu nezávislého rámca
+            // E-AC-3: závislé podtoky (H229: aj nezávislé podtoky iných programov) patria do paketu nezávislého
+            // rámca programu 0 – dekodér dostane celý prístupový celok a čas ide len podľa programu 0
             let mut cakaj = false;
             let skladat = matches!(kodek, Kodek::Ac3 | Kodek::Eac3) && !h.zavisly;
             if skladat {
                 loop {
-                    match s.tok.get(dlzka..).and_then(ramce::ac3) {
-                        Some(z) if z.zavisly => {
+                    let zvysok = s.tok.get(dlzka..).unwrap_or(&[]);
+                    match ramce::ac3(zvysok) {
+                        Some(z) if ramce::pokracovanie_eac3(&z, zvysok) => {
                             if dlzka + z.dlzka > s.tok.len() {
                                 cakaj = !koniec;
                                 break;

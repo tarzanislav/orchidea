@@ -19,13 +19,23 @@
 //! - floortab[7] = 0xf800 je 16-bitové −2048 (§7.2.1: doplnkový kód);
 //! - dither (§7.3.4): ľubovoľná „dostatočne náhodná“ postupnosť, rovnomerne ±0,707 – vlastný generátor (xorshift),
 //!   pri väzbe sa generuje pre každý kanál zvlášť a násobí koordinátom väzby kanála.
+//!
+//! **H228 – E-AC-3** (príloha E) je nadstavba v module [`eac3`]: [`Hlavicka::z_bajtov`] rozpozná aj bsid 11–16,
+//! [`DekoderAc3::dekoduj_ramec`] a [`DekoderAc3::dekoduj_ramec_stereo`] dekódujú rámec ktoréhokoľvek druhu (E-AC-3:
+//! 256 · 1, 2, 3 alebo 6 vzoriek), [`dekoder::Ac3Dekoder`] skladá pakety s podtokmi. Spoločné časti: čítanie bitov,
+//! exponenty, rozdelenie bitov (s hebaptab pre AHT a pamäťou H128), mantisy, koordináty väzby, delta, rematrix,
+//! dynrng, IMDCT (tichý blok bez transformácie) a zmiešanie na stereo pred IMDCT (H124 – len kanály s rovnakým
+//! blksw spolu, rôzne druhy transformácie sa sčítajú až po IMDCT).
 
 #![allow(clippy::needless_range_loop)]
 
 pub mod dekoder;
+pub mod eac3;
 mod imdct;
 #[allow(clippy::unreadable_literal, clippy::excessive_precision)]
 mod tabulky;
+#[allow(clippy::unreadable_literal, clippy::excessive_precision)]
+mod tabulky_eac3;
 
 use crate::zvuk::RozlozenieKanalov;
 use orchidea_jadro::{Chyba, Vysledok};
@@ -120,13 +130,19 @@ pub struct Hlavicka {
     pub bsmod: u8,
     pub acmod: u8,
     pub lfeon: bool,
+    /// **H228:** rámec E-AC-3 (bsid 11–16, príloha E) – polia syncinfo a bsi; `None` = AC-3.
+    pub eac3: Option<eac3::HlavickaEac3>,
 }
 
 impl Hlavicka {
-    /// Rozpozná hlavičku AC-3 (bsid ≤ 8; E-AC-3 s bsid 11–16 nie je AC-3).
+    /// Rozpozná hlavičku AC-3 (bsid ≤ 8) alebo **E-AC-3** (bsid 11–16, príloha E §2.3.1.6 – H228). Pri E-AC-3
+    /// je `fscod` stĺpec tabuľky prahu počutia (pri polovičných vzorkovaniach `fscod2`), `frmsizecod` 0.
     pub fn z_bajtov(b: &[u8]) -> Option<Hlavicka> {
         if b.len() < 7 || b[0] != 0x0B || b[1] != 0x77 {
             return None;
+        }
+        if (11..=16).contains(&(b[5] >> 3)) {
+            return eac3::HlavickaEac3::z_bajtov(b).map(|e| e.hlavicka());
         }
         let fscod = b[4] >> 6;
         let frmsizecod = b[4] & 0x3F;
@@ -159,7 +175,18 @@ impl Hlavicka {
             bsmod: b[5] & 7,
             acmod,
             lfeon,
+            eac3: None,
         })
+    }
+
+    /// Počet blokov po 256 vzoriek v rámci (AC-3 6, E-AC-3 1, 2, 3 alebo 6).
+    pub fn blokov(&self) -> usize {
+        self.eac3.map_or(6, |e| e.blokov)
+    }
+
+    /// Vzoriek každého kanála v rámci.
+    pub fn vzoriek(&self) -> usize {
+        256 * self.blokov()
     }
 
     /// Počet kanálov plnej šírky (tabuľka 5.8).
@@ -260,7 +287,16 @@ pub struct StatistikaAc3 {
     pub lfe: u64,
     pub nulove_rozdelenie: u64,
     pub chyby_crc: u64,
+    /// H228: rámce E-AC-3, z toho závislé podtoky, bloky s SPX, kanály s AHT (za rámec), odmietnuté ECPL.
+    pub eac3: u64,
+    pub zavisle: u64,
+    pub spx: u64,
+    pub aht: u64,
+    pub ecpl: u64,
 }
+
+/// Koeficienty jedného bloku: kanály v poradí toku (kanály plnej šírky, potom LFE) a blksw.
+type BlokKoeficientov = (Vec<[f32; 256]>, [bool; 5]);
 
 /// Stav kanála plnej šírky (index 0–4), väzbového kanála (5) a LFE (6) v rámci rámca.
 const VAZBOVY: usize = 5;
@@ -275,7 +311,8 @@ struct StavRamca {
     chincpl: [bool; 5],
     phsflginu: bool,
     cplbegf: usize,
-    cplendf: usize,
+    /// Pri E-AC-3 so SPX môže byť záporné (−2 … 7, príloha E §3.3.1).
+    cplendf: i32,
     cplbndstrc: [bool; 18],
     /// Koordináty väzby po podpásmach (už rozšírené podľa cplbndstrc).
     cplco: [[f32; 18]; 5],
@@ -308,6 +345,8 @@ struct KlucRozdelenia {
     fgaincod: u8,
     unik: (u8, u8),
     zapisy: u32,
+    /// H228: hebaptab (AHT) namiesto baptab.
+    hebap: bool,
 }
 
 impl StavRamca {
@@ -343,7 +382,11 @@ impl StavRamca {
         37 + 12 * self.cplbegf
     }
     fn cplendmant(&self) -> usize {
-        37 + 12 * (self.cplendf + 3)
+        (37 + 12 * (self.cplendf + 3).max(0)) as usize
+    }
+    /// Koniec väzby v podpásmach (`cplendf + 3`).
+    fn cplkoniec(&self) -> usize {
+        (self.cplendf + 3).max(0) as usize
     }
 }
 
@@ -376,6 +419,19 @@ pub struct DekoderAc3 {
     /// H128: `bap` kanálov z predošlého bloku rámca a ich kľúče (na začiatku rámca prázdne).
     bap: Box<[[u8; 256]; 7]>,
     bap_kluc: [Option<KlucRozdelenia>; 7],
+    /// H228: mantisy AHT celého rámca X(k, j) pred inverznou DCT (kanály, väzbový, LFE).
+    aht: Box<[[[f32; 6]; 256]; 7]>,
+    /// H228: tabuľka inverznej DCT-II AHT (§E.3.4.5) – počíta sa raz.
+    idct6: [[f32; 6]; 6],
+    /// H228: chanmap posledného rámca E-AC-3 (závislý podtok, tabuľka E2.5).
+    chanmap: Option<u16>,
+    /// H228: pri zázname bitové polohy príznakov E-AC-3 (nástroj rozhodcu `media_ac3 --uprav`).
+    polohy_eac3: Option<eac3::PolohyEac3>,
+    /// H228: kódy dynrng (dynrng, dynrng2) každého bloku posledného rámca E-AC-3.
+    dynrng_ramca: [[u8; 2]; 6],
+    /// H228 (príloha E §3.8.5): pri úplnom zmiešaní 7.1 sa dynrng podtoku 0 ignoruje – použijú sa kódy posledného
+    /// závislého podtoku (po blokoch); `None` = vlastné kódy rámca.
+    pub(crate) dynrng_prepis: Option<[[u8; 2]; 6]>,
 }
 
 impl Default for DekoderAc3 {
@@ -402,7 +458,31 @@ impl DekoderAc3 {
             pamat_rozdelenia: true,
             bap: Box::new([[0; 256]; 7]),
             bap_kluc: [None; 7],
+            aht: Box::new([[[0.0; 6]; 256]; 7]),
+            idct6: eac3::tabulka_idct6(),
+            chanmap: None,
+            polohy_eac3: None,
+            dynrng_ramca: [[0; 2]; 6],
+            dynrng_prepis: None,
         }
+    }
+
+    /// H228: kódy dynrng (dynrng, dynrng2) každého bloku posledného rámca E-AC-3.
+    pub fn dynrng_ramca(&self) -> [[u8; 2]; 6] {
+        self.dynrng_ramca
+    }
+
+    /// H228: chanmap posledného dekódovaného rámca E-AC-3 (len závislý podtok s vlastnou mapou kanálov).
+    pub fn chanmap(&self) -> Option<u16> {
+        self.chanmap
+    }
+
+    /// H228: bitové polohy príznakov blkswe, dithflage a začiatkov blokov rámca E-AC-3 – rámec sa pritom dekóduje.
+    pub fn polohy_eac3(&mut self, ramec: &[u8]) -> Vysledok<eac3::PolohyEac3> {
+        self.polohy_eac3 = Some(eac3::PolohyEac3::default());
+        let v = self.koeficienty_eac3(ramec, false);
+        let p = self.polohy_eac3.take().unwrap_or_default();
+        v.map(|_| p)
     }
 
     pub fn reset(&mut self) {
@@ -437,24 +517,55 @@ impl DekoderAc3 {
         ((x >> 16) as i32 - 32768) as f32 * (0.707 / 32768.0)
     }
 
-    /// Dekóduje jeden synchronizačný rámec: kanály v spoločnom poradí (`Hlavicka::rozlozenie`), po 1536 vzoriek.
+    /// Dekóduje jeden synchronizačný rámec: kanály v spoločnom poradí (`Hlavicka::rozlozenie`), po 256 vzoriek
+    /// na blok (AC-3 1536; E-AC-3 256 · počet blokov – H228).
     pub fn dekoduj_ramec(&mut self, ramec: &[u8]) -> Vysledok<Vec<Vec<f32>>> {
-        let (h, mut b) = self.zaciatok_ramca(ramec, false)?;
-        let nfchans = h.nfchans();
-        let mut stav = StavRamca::novy();
-        let poradie = h.poradie_vystupu();
-        let mut vystup: Vec<Vec<f32>> = vec![vec![0.0; 1536]; h.kanalov()];
-        let mut pcm = [0f32; 256];
-        for blk in 0..6 {
-            let koef = self.blok_ramca(&mut b, &h, &mut stav, blk)?;
-            for ch in 0..h.kanalov() {
-                let kratke = ch < nfchans && stav.blksw[ch];
-                self.imdct.blok(&koef[ch], kratke, &mut self.oneskorenie[ch], &mut pcm);
-                let ciel = poradie.iter().position(|&p| p == ch).unwrap_or(ch);
-                vystup[ciel][blk * 256..(blk + 1) * 256].copy_from_slice(&pcm);
+        let mut kanaly = self.dekoduj_ramec_toku(ramec)?;
+        let h = self.hlavicka.ok_or_else(|| chyba("hlavička"))?;
+        let mut vystup = Vec::with_capacity(kanaly.len());
+        for &ch in &h.poradie_vystupu() {
+            vystup.push(std::mem::take(&mut kanaly[ch]));
+        }
+        Ok(vystup)
+    }
+
+    /// H228: ako [`DekoderAc3::dekoduj_ramec`], ale kanály v **poradí toku** (kanály plnej šírky podľa acmod, potom
+    /// LFE) – pre závislé podtoky E-AC-3 s vlastnou mapou kanálov (`chanmap`).
+    pub fn dekoduj_ramec_toku(&mut self, ramec: &[u8]) -> Vysledok<Vec<Vec<f32>>> {
+        let (h, bloky) = self.koeficienty_ramca(ramec, false)?;
+        let mut vystup: Vec<Vec<f32>> = vec![vec![0.0; h.vzoriek()]; h.kanalov()];
+        for (blk, (koef, blksw)) in bloky.iter().enumerate() {
+            for (ch, k) in koef.iter().enumerate() {
+                let kratke = ch < h.nfchans() && blksw[ch];
+                self.imdct.blok(
+                    k,
+                    kratke,
+                    &mut self.oneskorenie[ch],
+                    &mut vystup[ch][blk * 256..(blk + 1) * 256],
+                );
             }
         }
         Ok(vystup)
+    }
+
+    /// Koeficienty všetkých blokov rámca (AC-3 alebo E-AC-3): pre každý blok koeficienty kanálov v poradí toku
+    /// a blksw. Stav prekrytia sa tu nemení (chybný rámec ho nepokazí).
+    fn koeficienty_ramca(
+        &mut self,
+        ramec: &[u8],
+        stereo: bool,
+    ) -> Vysledok<(Hlavicka, Vec<BlokKoeficientov>)> {
+        if ramec.len() > 5 && (11..=16).contains(&(ramec[5] >> 3)) {
+            return self.koeficienty_eac3(ramec, stereo);
+        }
+        let (h, mut b) = self.zaciatok_ramca(ramec, stereo)?;
+        let mut stav = StavRamca::novy();
+        let mut bloky = Vec::with_capacity(6);
+        for blk in 0..6 {
+            let koef = self.blok_ramca(&mut b, &h, &mut stav, blk)?;
+            bloky.push((koef, stav.blksw));
+        }
+        Ok((h, bloky))
     }
 
     /// **H124:** dekóduje rámec a zmieša ho na stereo **vo frekvenčnej oblasti pred IMDCT** (A/52 §7.8: zmiešanie
@@ -477,10 +588,11 @@ impl DekoderAc3 {
         koeficienty: &[[f32; 2]],
         von: &mut [f32],
     ) -> Vysledok<()> {
-        if von.len() != 2 * 1536 {
-            return Err(chyba("výstup zmiešania nie je 2 × 1536 vzoriek"));
+        let vzoriek = Hlavicka::z_bajtov(ramec).map_or(1536, |h| h.vzoriek());
+        if von.len() != 2 * vzoriek {
+            return Err(chyba("výstup zmiešania nie je 2 × vzoriek rámca"));
         }
-        let (h, mut b) = self.zaciatok_ramca(ramec, true)?;
+        let (h, bloky) = self.koeficienty_ramca(ramec, true)?;
         let nfchans = h.nfchans();
         // koeficienty v poradí toku (kanály plnej šírky, potom LFE)
         let mut k = [[0f32; 2]; 6];
@@ -489,14 +601,12 @@ impl DekoderAc3 {
                 k[ch] = kc;
             }
         }
-        let mut stav = StavRamca::novy();
-        for blk in 0..6 {
-            let koef = self.blok_ramca(&mut b, &h, &mut stav, blk)?;
+        for (blk, (koef, blksw)) in bloky.iter().enumerate() {
             let mut kratke = [false; 6];
-            kratke[..nfchans].copy_from_slice(&stav.blksw[..nfchans]);
-            let (lavy, pravy) = von.split_at_mut(1536);
+            kratke[..nfchans].copy_from_slice(&blksw[..nfchans]);
+            let (lavy, pravy) = von.split_at_mut(vzoriek);
             self.imdct.stereo_blok(
-                &koef,
+                koef,
                 &k[..h.kanalov()],
                 &kratke[..h.kanalov()],
                 &mut self.oneskorenie_stereo,
@@ -528,14 +638,7 @@ impl DekoderAc3 {
             self.statistika.chyby_crc += 1;
             return Err(chyba("CRC"));
         }
-        let zmena_kanalov = self.hlavicka.is_some_and(|p| p.acmod != h.acmod || p.lfeon != h.lfeon);
-        if zmena_kanalov || stereo != self.rezim_stereo {
-            // zmena kanálov alebo režimu: oneskorenie patrí iným kanálom
-            self.oneskorenie = [[0.0; 256]; 6];
-            self.oneskorenie_stereo = [[0.0; 256]; 2];
-        }
-        self.rezim_stereo = stereo;
-        self.hlavicka = Some(h);
+        self.zmena_rezimu(&h, stereo);
         self.statistika.ramcov += 1;
         let mut b = Bity { data: ramec, poloha: 40 };
         // BSI (tabuľka 5.2)
@@ -575,6 +678,47 @@ impl DekoderAc3 {
             b.preskoc((addbsil + 1) * 8);
         }
         Ok((h, b))
+    }
+
+    /// Zmena kanálov alebo režimu (stereo pred IMDCT): oneskorenie patrí iným kanálom – vynuluje sa.
+    fn zmena_rezimu(&mut self, h: &Hlavicka, stereo: bool) {
+        let zmena_kanalov = self.hlavicka.is_some_and(|p| p.acmod != h.acmod || p.lfeon != h.lfeon);
+        if zmena_kanalov || stereo != self.rezim_stereo {
+            self.oneskorenie = [[0.0; 256]; 6];
+            self.oneskorenie_stereo = [[0.0; 256]; 2];
+        }
+        self.rezim_stereo = stereo;
+        self.hlavicka = Some(*h);
+    }
+
+    /// Počty stratégií exponentov použitých kanálov (pokrytie pre rozhodcu).
+    fn pocitaj_strategie(&mut self, s: &StavRamca, h: &Hlavicka) {
+        let nfchans = h.nfchans();
+        for (i, &st) in s.strategia.iter().enumerate() {
+            let pouzity = (i < nfchans) || (i == VAZBOVY && s.cplinu) || (i == LFE && h.lfeon);
+            if pouzity {
+                match st {
+                    0 => self.statistika.opakovane_exponenty += 1,
+                    1 => self.statistika.d15 += 1,
+                    2 => self.statistika.d25 += 1,
+                    _ => self.statistika.d45 += 1,
+                }
+            }
+        }
+    }
+
+    /// Dynamický rozsah (§7.7.1): Ch2 v režime 1+1 má dynrng2, inak všetky kanály (aj LFE) dynrng.
+    fn dynrng_kanalov(&self, s: &StavRamca, h: &Hlavicka, koef: &mut [[f32; 256]], blk: usize) {
+        let kody = self.dynrng_prepis.map_or(s.dynrng, |p| p[blk.min(5)]);
+        for (ch, k) in koef.iter_mut().enumerate() {
+            let kod = kody[if h.acmod == 0 && ch == 1 { 1 } else { 0 }];
+            if kod != 0 && self.dynrng {
+                let zisk = dynrng_zisk(kod);
+                for v in k.iter_mut() {
+                    *v *= zisk;
+                }
+            }
+        }
     }
 
     /// Jeden blok rámca: rozbor a koeficienty ([`DekoderAc3::blok`]) a kontrola konca rámca.
@@ -637,11 +781,11 @@ impl DekoderAc3 {
                 }
                 s.phsflginu = acmod == 2 && b.priznak();
                 s.cplbegf = b.citaj(4) as usize;
-                s.cplendf = b.citaj(4) as usize;
-                if s.cplbegf > s.cplendf + 2 {
+                s.cplendf = b.citaj(4) as i32;
+                if s.cplbegf > s.cplkoniec() - 1 {
                     return Err(chyba("cplbegf > cplendf + 2")); // bod 3
                 }
-                let ncplsubnd = 3 + s.cplendf - s.cplbegf;
+                let ncplsubnd = s.cplkoniec() - s.cplbegf;
                 s.cplbndstrc = [false; 18];
                 for bnd in 1..ncplsubnd {
                     s.cplbndstrc[s.cplbegf + bnd] = b.priznak();
@@ -659,15 +803,8 @@ impl DekoderAc3 {
         if s.cplinu {
             self.statistika.vazba += 1;
             // koordináty väzby (§5.4.3.14–18, §7.4.3)
-            let ncplsubnd = 3 + s.cplendf - s.cplbegf;
-            let mut pasma: Vec<(usize, usize)> = Vec::new(); // (prvé podpásmo, počet)
-            for sb in s.cplbegf..s.cplbegf + ncplsubnd {
-                if sb > s.cplbegf && s.cplbndstrc[sb] {
-                    pasma.last_mut().expect("prvé pásmo").1 += 1;
-                } else {
-                    pasma.push((sb, 1));
-                }
-            }
+            let (pasma, npasiem) = pasma_vazby(s);
+            let pasma = &pasma[..npasiem];
             let mut cplcoe_niektory = false;
             for ch in 0..nfchans {
                 if !s.chincpl[ch] {
@@ -679,20 +816,11 @@ impl DekoderAc3 {
                 }
                 if cplcoe {
                     cplcoe_niektory |= ch < 2;
-                    let mstrcplco = b.citaj(2) as i32;
-                    for &(sb, n) in &pasma {
-                        let e = b.citaj(4) as i32;
-                        let m = b.citaj(4) as f32;
-                        let docasne = if e == 15 { m / 16.0 } else { (m + 16.0) / 32.0 };
-                        let co = docasne * mocnina2(-(e + 3 * mstrcplco));
-                        for k in sb..sb + n {
-                            s.cplco[ch][k] = co;
-                        }
-                    }
+                    citaj_koordinaty(b, pasma, &mut s.cplco[ch]);
                 }
             }
             if acmod == 2 && s.phsflginu && cplcoe_niektory {
-                for &(sb, n) in &pasma {
+                for &(sb, n) in pasma {
                     let f = b.priznak();
                     for k in sb..sb + n {
                         s.phsflg[k] = f;
@@ -747,53 +875,8 @@ impl DekoderAc3 {
                 }
             }
         }
-        // exponenty (§7.1.3)
-        if s.cplinu && s.strategia[VAZBOVY] != 0 {
-            let absexp = (b.citaj(4) as i32) << 1;
-            let n = s.cplendmant() - s.cplstrtmant();
-            let skupina = velkost_skupiny(s.strategia[VAZBOVY]);
-            let ngrps = n / (3 * skupina);
-            let mut docasne = [0u8; 256];
-            dekoduj_exponenty(b, absexp, ngrps, skupina, &mut docasne)?;
-            let zac = s.cplstrtmant();
-            s.exp[VAZBOVY][zac..zac + n].copy_from_slice(&docasne[1..1 + n]);
-            s.zapisy[VAZBOVY] += 1;
-        }
-        for ch in 0..nfchans {
-            if s.strategia[ch] != 0 {
-                let absexp = b.citaj(4) as i32;
-                let skupina = velkost_skupiny(s.strategia[ch]);
-                let endmant = s.endmant[ch];
-                let ngrps = match skupina {
-                    1 => (endmant - 1) / 3,
-                    2 => (endmant - 1 + 3) / 6,
-                    _ => (endmant - 1 + 9) / 12,
-                };
-                let mut docasne = [0u8; 256];
-                dekoduj_exponenty(b, absexp, ngrps, skupina, &mut docasne)?;
-                s.exp[ch] = docasne;
-                s.zapisy[ch] += 1;
-                b.preskoc(2); // gainrng (§7.9.5 – len pre pevnú čiarku)
-            }
-        }
-        if h.lfeon && s.strategia[LFE] != 0 {
-            let absexp = b.citaj(4) as i32;
-            let mut docasne = [0u8; 256];
-            dekoduj_exponenty(b, absexp, 2, 1, &mut docasne)?;
-            s.exp[LFE] = docasne;
-            s.zapisy[LFE] += 1;
-        }
-        for (i, &st) in s.strategia.iter().enumerate() {
-            let pouzity = (i < nfchans) || (i == VAZBOVY && s.cplinu) || (i == LFE && h.lfeon);
-            if pouzity {
-                match st {
-                    0 => self.statistika.opakovane_exponenty += 1,
-                    1 => self.statistika.d15 += 1,
-                    2 => self.statistika.d25 += 1,
-                    _ => self.statistika.d45 += 1,
-                }
-            }
-        }
+        citaj_exponenty(b, s, h)?;
+        self.pocitaj_strategie(s, h);
         // parametre rozdelenia bitov (§5.4.3.30–46)
         if b.priznak() {
             s.rozdelenie.sdcycod = b.citaj(2) as u8;
@@ -831,38 +914,7 @@ impl DekoderAc3 {
         }
         // delta rozdelenia bitov (§5.4.3.47–57): kód 0 opakovať, 1 nové, 2 žiadna, 3 vyhradené
         if b.priznak() {
-            let mut kody = [2u8; 6];
-            if s.cplinu {
-                kody[VAZBOVY] = b.citaj(2) as u8;
-            }
-            for ch in 0..nfchans {
-                kody[ch] = b.citaj(2) as u8;
-            }
-            for i in [VAZBOVY, 0, 1, 2, 3, 4] {
-                if (i == VAZBOVY && !s.cplinu) || (i < 5 && i >= nfchans) {
-                    continue;
-                }
-                match kody[i] {
-                    0 => {}
-                    1 => {
-                        let nseg = b.citaj(3) as usize + 1;
-                        let mut d = Delta::default();
-                        for _ in 0..nseg {
-                            let offst = b.citaj(5) as u8;
-                            let len = b.citaj(4) as u8;
-                            let ba = b.citaj(3) as u8;
-                            d.segmenty.push((offst, len, ba));
-                        }
-                        s.delta[i] = Some(d);
-                        s.zapisy[i] += 1;
-                    }
-                    2 => {
-                        s.delta[i] = None;
-                        s.zapisy[i] += 1;
-                    }
-                    _ => return Err(chyba("vyhradený kód deltbae")),
-                }
-            }
+            citaj_deltu(b, s, nfchans)?;
         } else if blk == 0 {
             s.delta = Default::default();
             s.zapisy.iter_mut().for_each(|z| *z += 1);
@@ -877,47 +929,8 @@ impl DekoderAc3 {
         if blk == 0 {
             self.bap_kluc = [None; 7];
         }
-        let nulove = s.rozdelenie.csnroffst == 0
-            && (0..nfchans).all(|ch| s.fsnroffst[ch] == 0)
-            && (!s.cplinu || s.fsnroffst[VAZBOVY] == 0)
-            && (!h.lfeon || s.fsnroffst[LFE] == 0);
+        let nulove = self.rozdel_blok(s, h, [false; 7])?;
         const NULY: [[u8; 256]; 7] = [[0; 256]; 7];
-        if nulove {
-            self.statistika.nulove_rozdelenie += 1;
-        } else {
-            // H128: kanál sa počíta znova len pri zmene niektorého vstupu (inak `bap` z predošlého bloku)
-            let mut kanaly = [(0usize, 0usize, 0usize); 7];
-            let mut n = 0;
-            for ch in 0..nfchans {
-                kanaly[n] = (ch, 0, s.endmant[ch]);
-                n += 1;
-            }
-            if s.cplinu {
-                kanaly[n] = (VAZBOVY, s.cplstrtmant(), s.cplendmant());
-                n += 1;
-            }
-            if h.lfeon {
-                kanaly[n] = (LFE, 0, 7);
-                n += 1;
-            }
-            for &(i, start, end) in &kanaly[..n] {
-                let kluc = KlucRozdelenia {
-                    start,
-                    end,
-                    rozdelenie: s.rozdelenie,
-                    fsnroffst: s.fsnroffst[i],
-                    fgaincod: s.fgaincod[i],
-                    unik: (s.cplfleak, s.cplsleak),
-                    zapisy: s.zapisy[i],
-                };
-                if !self.pamat_rozdelenia || self.bap_kluc[i] != Some(kluc) {
-                    self.bap_kluc[i] = None;
-                    self.bap[i] = [0; 256];
-                    rozdel_bity(s, h, i, start, end, &mut self.bap[i])?;
-                    self.bap_kluc[i] = Some(kluc);
-                }
-            }
-        }
         let bap: &[[u8; 256]; 7] = if nulove { &NULY } else { &self.bap };
         for i in 0..6 {
             self.statistika.delta += s.delta[i].is_some() as u64;
@@ -996,16 +1009,57 @@ impl DekoderAc3 {
                 s.delta.iter().filter(|d| d.is_some()).count()
             ));
         }
-        for ch in 0..h.kanalov() {
-            let kod = s.dynrng[if acmod == 0 && ch == 1 { 1 } else { 0 }];
-            if kod != 0 && self.dynrng {
-                let zisk = dynrng_zisk(kod);
-                for v in koef[ch].iter_mut() {
-                    *v *= zisk;
-                }
+        self.dynrng_kanalov(s, h, &mut koef, blk);
+        Ok(koef)
+    }
+
+    /// Rozdelenie bitov všetkých kanálov bloku (§7.2.2) do `self.bap`; vráti `true`, ak sú všetky SNR posuny nulové
+    /// (všetky bap = 0, `self.bap` sa nemení). `hebap[i]` = kanál `i` s AHT (príloha E §3.4.3.1: hebaptab namiesto
+    /// baptab). H128: kanál sa počíta znova len pri zmene niektorého vstupu (inak `bap` z predošlého bloku).
+    fn rozdel_blok(&mut self, s: &StavRamca, h: &Hlavicka, hebap: [bool; 7]) -> Vysledok<bool> {
+        let nfchans = h.nfchans();
+        let nulove = s.rozdelenie.csnroffst == 0
+            && (0..nfchans).all(|ch| s.fsnroffst[ch] == 0)
+            && (!s.cplinu || s.fsnroffst[VAZBOVY] == 0)
+            && (!h.lfeon || s.fsnroffst[LFE] == 0);
+        if nulove {
+            self.statistika.nulove_rozdelenie += 1;
+            return Ok(true);
+        }
+        let mut kanaly = [(0usize, 0usize, 0usize); 7];
+        let mut n = 0;
+        for ch in 0..nfchans {
+            kanaly[n] = (ch, 0, s.endmant[ch]);
+            n += 1;
+        }
+        if s.cplinu {
+            kanaly[n] = (VAZBOVY, s.cplstrtmant(), s.cplendmant());
+            n += 1;
+        }
+        if h.lfeon {
+            kanaly[n] = (LFE, 0, 7);
+            n += 1;
+        }
+        for &(i, start, end) in &kanaly[..n] {
+            let kluc = KlucRozdelenia {
+                start,
+                end,
+                rozdelenie: s.rozdelenie,
+                fsnroffst: s.fsnroffst[i],
+                fgaincod: s.fgaincod[i],
+                unik: (s.cplfleak, s.cplsleak),
+                zapisy: s.zapisy[i],
+                hebap: hebap[i],
+            };
+            if !self.pamat_rozdelenia || self.bap_kluc[i] != Some(kluc) {
+                self.bap_kluc[i] = None;
+                self.bap[i] = [0; 256];
+                let tab = if hebap[i] { &tabulky_eac3::HEBAPTAB } else { &BAPTAB };
+                rozdel_bity(s, h, i, start, end, tab, &mut self.bap[i])?;
+                self.bap_kluc[i] = Some(kluc);
             }
         }
-        Ok(koef)
+        Ok(false)
     }
 
     /// Hodnota mantisy; NaN označuje bap = 0 – dither pri dithflag (§7.3.4), inak nula.
@@ -1042,6 +1096,48 @@ fn rematrix_pasiem(s: &StavRamca) -> usize {
     } else {
         2
     }
+}
+
+/// Exponenty bloku (§7.1.3; príloha E tabuľka E1.4 – rovnaká syntax): väzbový kanál, kanály plnej šírky (s gainrng),
+/// LFE – pre každý kanál, ktorého stratégia nie je „opakovať“.
+fn citaj_exponenty(b: &mut Bity, s: &mut StavRamca, h: &Hlavicka) -> Vysledok<()> {
+    let nfchans = h.nfchans();
+    if s.cplinu && s.strategia[VAZBOVY] != 0 {
+        let absexp = (b.citaj(4) as i32) << 1;
+        let n = s.cplendmant() - s.cplstrtmant();
+        let skupina = velkost_skupiny(s.strategia[VAZBOVY]);
+        let ngrps = n / (3 * skupina);
+        let mut docasne = [0u8; 256];
+        dekoduj_exponenty(b, absexp, ngrps, skupina, &mut docasne)?;
+        let zac = s.cplstrtmant();
+        s.exp[VAZBOVY][zac..zac + n].copy_from_slice(&docasne[1..1 + n]);
+        s.zapisy[VAZBOVY] += 1;
+    }
+    for ch in 0..nfchans {
+        if s.strategia[ch] != 0 {
+            let absexp = b.citaj(4) as i32;
+            let skupina = velkost_skupiny(s.strategia[ch]);
+            let endmant = s.endmant[ch];
+            let ngrps = match skupina {
+                1 => (endmant - 1) / 3,
+                2 => (endmant - 1 + 3) / 6,
+                _ => (endmant - 1 + 9) / 12,
+            };
+            let mut docasne = [0u8; 256];
+            dekoduj_exponenty(b, absexp, ngrps, skupina, &mut docasne)?;
+            s.exp[ch] = docasne;
+            s.zapisy[ch] += 1;
+            b.preskoc(2); // gainrng (§7.9.5 – len pre pevnú čiarku)
+        }
+    }
+    if h.lfeon && s.strategia[LFE] != 0 {
+        let absexp = b.citaj(4) as i32;
+        let mut docasne = [0u8; 256];
+        dekoduj_exponenty(b, absexp, 2, 1, &mut docasne)?;
+        s.exp[LFE] = docasne;
+        s.zapisy[LFE] += 1;
+    }
+    Ok(())
 }
 
 /// Dekódovanie skupín exponentov (§7.1.3, pseudokód): `exp[0]` = absolútny exponent, ďalej každý absolútny
@@ -1158,6 +1254,7 @@ fn rozdel_bity(
     i: usize,
     start: usize,
     end: usize,
+    tab: &[u8; 64],
     bap: &mut [u8; 256],
 ) -> Vysledok<()> {
     if start >= end {
@@ -1252,7 +1349,7 @@ fn rozdel_bity(
         if bndpsd[bin] < dbknee {
             excite[bin] += (dbknee - bndpsd[bin]) >> 2;
         }
-        mask[bin] = excite[bin].max(HTH[h.fscod as usize][bin]);
+        mask[bin] = excite[bin].max(prah_pocutia(h, bin));
     }
     // §7.2.2.6 – delta rozdelenia bitov
     if i < 6
@@ -1284,12 +1381,91 @@ fn rozdel_bity(
         m += floor;
         while i_bin < lastbin {
             let adresa = ((psd[i_bin] - m) >> 5).clamp(0, 63);
-            bap[i_bin] = BAPTAB[adresa as usize];
+            bap[i_bin] = tab[adresa as usize];
             i_bin += 1;
         }
         j += 1;
         if end <= lastbin {
             break;
+        }
+    }
+    Ok(())
+}
+
+/// Prah počutia `hth[pásmo][fscod]` (tabuľka 7.16). **H228:** pri polovičných vzorkovaniach E-AC-3 (fscod 3,
+/// `fscod2`, príloha E tabuľka E2.3) text normy tabuľku neurčuje – použije sa stĺpec `fscod2` (24 / 22,05 / 16 kHz
+/// ako 48 / 44,1 / 32 kHz) s pásmom `pásmo >> 1` (pásmo pri polovičnom vzorkovaní pokrýva polovičné frekvencie);
+/// hypotéza bez rozhodcu (kodér FFmpeg tieto vzorkovania nevie).
+fn prah_pocutia(h: &Hlavicka, pasmo: usize) -> i32 {
+    match h.eac3 {
+        Some(e) if e.fscod == 3 => HTH[e.fscod2 as usize % 3][pasmo >> 1],
+        _ => HTH[h.fscod as usize % 3][pasmo],
+    }
+}
+
+/// Podpásma väzby zoskupené do pásiem podľa `cplbndstrc` (§7.4.2): (prvé podpásmo, počet), počet pásiem.
+fn pasma_vazby(s: &StavRamca) -> ([(usize, usize); 18], usize) {
+    let mut pasma = [(0usize, 0usize); 18];
+    let mut n = 0;
+    for sb in s.cplbegf..s.cplkoniec().min(18) {
+        if sb > s.cplbegf && s.cplbndstrc[sb] && n > 0 {
+            pasma[n - 1].1 += 1;
+        } else {
+            pasma[n] = (sb, 1);
+            n += 1;
+        }
+    }
+    (pasma, n)
+}
+
+/// Koordináty väzby jedného kanála (§5.4.3.15–18, §7.4.3): mstrcplco a pre každé pásmo exponent a mantisa;
+/// hodnota sa rozpíše do podpásiem pásma.
+fn citaj_koordinaty(b: &mut Bity, pasma: &[(usize, usize)], cplco: &mut [f32; 18]) {
+    let mstrcplco = b.citaj(2) as i32;
+    for &(sb, n) in pasma {
+        let e = b.citaj(4) as i32;
+        let m = b.citaj(4) as f32;
+        let docasne = if e == 15 { m / 16.0 } else { (m + 16.0) / 32.0 };
+        let co = docasne * mocnina2(-(e + 3 * mstrcplco));
+        for k in sb..sb + n {
+            cplco[k] = co;
+        }
+    }
+}
+
+/// Delta rozdelenia bitov (§5.4.3.47–57, príloha E tabuľka E1.4 – rovnaké poradie): kódy väzbového kanála
+/// a kanálov, potom segmenty; kód 0 opakovať, 1 nové, 2 žiadna, 3 vyhradené.
+fn citaj_deltu(b: &mut Bity, s: &mut StavRamca, nfchans: usize) -> Vysledok<()> {
+    let mut kody = [2u8; 6];
+    if s.cplinu {
+        kody[VAZBOVY] = b.citaj(2) as u8;
+    }
+    for ch in 0..nfchans {
+        kody[ch] = b.citaj(2) as u8;
+    }
+    for i in [VAZBOVY, 0, 1, 2, 3, 4] {
+        if (i == VAZBOVY && !s.cplinu) || (i < 5 && i >= nfchans) {
+            continue;
+        }
+        match kody[i] {
+            0 => {}
+            1 => {
+                let nseg = b.citaj(3) as usize + 1;
+                let mut d = Delta::default();
+                for _ in 0..nseg {
+                    let offst = b.citaj(5) as u8;
+                    let len = b.citaj(4) as u8;
+                    let ba = b.citaj(3) as u8;
+                    d.segmenty.push((offst, len, ba));
+                }
+                s.delta[i] = Some(d);
+                s.zapisy[i] += 1;
+            }
+            2 => {
+                s.delta[i] = None;
+                s.zapisy[i] += 1;
+            }
+            _ => return Err(chyba("vyhradený kód deltbae")),
         }
     }
     Ok(())
@@ -1324,3 +1500,10 @@ fn calc_lowcomp(mut a: i32, b0: i32, b1: i32, bin: usize) -> i32 {
 
 #[cfg(test)]
 mod skusky;
+
+/// **H228:** dekodér vie E-AC-3 (ATSC A/52:2018 príloha E) – pre zapojenie do prehrávača (`Kodek::Eac3` →
+/// [`dekoder::Ac3Dekoder`], ten istý dekodér zvuku ako AC-3). Rozšírená väzba (ECPL) sa bezpečne odmietne (chyba
+/// rámca), objekty Dolby Atmos (JOC) sa nedekódujú (tok sa dekóduje ako E-AC-3 bez objektov).
+pub fn podporuje_eac3() -> bool {
+    true
+}

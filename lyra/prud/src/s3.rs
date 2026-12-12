@@ -1086,6 +1086,11 @@ mod skusky {
         assert_eq!(zalozny_zvuk(&stopy, Some("truehd")), Some(2));
         // len nedekódovateľné – predvolená stopa súboru (ako jadro pred H168)
         assert_eq!(zalozny_zvuk(&stopy[..2], Some("eac3")), Some(1));
+        // H229: E-AC-3 je dekódovateľné, keď ho vie dekodér AC-3 (H228) – potom ho záloha vyberie pred DTS
+        let eac3 = orchidea_media::ac3::podporuje_eac3();
+        assert_eq!(crate::volba_zvuku::dekodovatelny_zvuk(&Kodek::Eac3), eac3);
+        let stopy = [stopy[0].clone(), stopy[1].clone(), zvuk(Kodek::Eac3, &[], false)];
+        assert_eq!(zalozny_zvuk(&stopy, None), Some(if eac3 { 2 } else { 1 }));
     }
 
     fn plan(hls: bool) -> Plan {

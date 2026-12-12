@@ -282,6 +282,8 @@ class Film:
         self.celok = None
         self.siet = None
         self.zvuk = None
+        # H229: riadok `FILM_ZVUK cesta=… dovod=… volba=…` pri štarte filmu (cesta zvuku podľa EDID)
+        self.cesta_zvuku = None
         self.useky = []  # (ts, polia FILM_TEPLO cast=usek)
         self.cpu = []  # (ts, polia FILM_CPU)
         self.chlad = []  # (ts, polia FILM_CHLAD)
@@ -645,7 +647,9 @@ class Rozbor:
         elif tag == "FILM_SIET":
             f.siet = p
         elif tag == "FILM_ZVUK":
-            if f:
+            if f and "cesta" in p:
+                f.cesta_zvuku = p
+            elif f:
                 f.zvuk = p
         elif tag == "FILM_ZVUK_HLADUJE":
             if f:

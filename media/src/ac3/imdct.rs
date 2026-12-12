@@ -78,6 +78,16 @@ impl Imdct {
         oneskorenie: &mut [f32; 256],
         pcm: &mut [f32],
     ) {
+        // H228: tichý blok (všetky koeficienty nulové) – IMDCT aj okno dajú nuly, ostáva len prekrytie
+        // `pcm = 2·oneskorenie` a nové oneskorenie je nula (vlastná triviálna kontrola; výsledok rovnaký, až na
+        // znamienko nuly)
+        if koef.iter().all(|&v| v == 0.0) {
+            for (p, d) in pcm.iter_mut().zip(oneskorenie.iter_mut()) {
+                *p = 2.0 * *d;
+                *d = 0.0;
+            }
+            return;
+        }
         let mut x = [0f32; N];
         self.okno(koef, kratke, &mut x);
         Self::prekrytie(&x, oneskorenie, pcm);
