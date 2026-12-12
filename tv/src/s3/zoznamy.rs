@@ -38,8 +38,15 @@ const DLAZDICA: f32 = 48.0;
 const OKRAJ_KARTY: f32 = 14.0;
 /// **H238:** počet titulov („18 titulov“) – × rez roku karty (jemne menší; 14 → 12 bodov pri referencii).
 pub const POCET_TITULOV: f32 = 0.85;
-/// **H238:** písmo karty sa zmenšuje s užšou kartou (4 stĺpce, veľké písmo) najviac na tento diel.
-const NAJMENSIE_PISMO_KARTY: f32 = 0.8;
+/// **H238:** písmo karty sa zmenšuje s užšou kartou (4 stĺpce, veľké písmo) najviac na tento diel – meno ostane
+/// aspoň také veľké ako rok pod plagátom (`TV_ROK_KARTY` / `TV_NAZOV_KARTY` = 14 / 16).
+const NAJMENSIE_PISMO_KARTY: f32 = 0.875;
+
+/// **H238:** najmenšie písmo obrazovky Moje zoznamy v stupnici `st` – počet titulov na najužšej karte (rok karty ×
+/// [`POCET_TITULOV`] × najviac zmenšené písmo karty); skúšky čitateľnosti namiesto roku karty.
+pub fn najmensie_pismo(st: &StupnicaTv) -> f32 {
+    (st.rok_karty().velkost * NAJMENSIE_PISMO_KARTY * POCET_TITULOV).round()
+}
 
 /// Druh zoznamu (ikona na karte).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

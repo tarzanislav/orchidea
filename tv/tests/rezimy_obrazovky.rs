@@ -91,7 +91,9 @@ fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
         let w = z.sirka as usize;
         de.udalost(UdalostDetailuS3::Obrazok(z.id, ukazka::obrazok_s3(i + 3, w, w * 9 / 16)));
     }
-    v.push(("detail S3", p, Box::new(move |m| de.kresli(&vzhlad(), m))));
+    // H238: písmo detailu je polovičné – najmenší rez je popis stupnice detailu
+    let pd = de.stupnica().popis.velkost;
+    v.push(("detail S3", pd, Box::new(move |m| de.kresli(&vzhlad(), m))));
     // Živá TV
     let stanice: Vec<StanicaZoznamu> = (0..60)
         .map(|i| StanicaZoznamu {
@@ -121,7 +123,9 @@ fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
             .collect(),
     ));
     zo.udalost(UdalostZoznamov::Kluc(Kluc::Vpravo));
-    v.push(("Moje zoznamy", pk, Box::new(move |m| zo.kresli(&vzhlad(), m))));
+    // H238: počet titulov jemne menší ako rok karty
+    let pz = orchidea_tv::s3::zoznamy::najmensie_pismo(&st);
+    v.push(("Moje zoznamy", pz, Box::new(move |m| zo.kresli(&vzhlad(), m))));
     // knižnica VOD (IPTV)
     let mut vod = KniznicaVod::nova(
         st,

@@ -55,6 +55,9 @@ const POZADIE_VPRAVO: f32 = 0.45;
 /// vľavo ostáva veľký, karty hercov majú veľkosť plagátov Domova S3 (knižnica Filmy, Seriály) a karty dielov veľkosť
 /// dielov na Domove S3 – podľa plnej stupnice.
 pub const PISMO_DETAILU: f32 = 0.5;
+/// **H238:** najmenšia výška tlačidla detailu (body 1080p) – pri menšom písme aj s polovičnou stupnicou tlačidlo
+/// s rámikom zamerania ostane zreteľné (aj pri 720p).
+pub const NAJMENSIE_TLACIDLO: f32 = 36.0;
 
 /// **H238:** stupnica detailu – rezy (popis, text, nadpis, titul) a mierka rozloženia × [`PISMO_DETAILU`] (veľkosť
 /// na celé 2 body); šírka plochy a okraje televízora (H208) ostávajú.
@@ -1384,7 +1387,7 @@ impl DetailS3 {
             dole = spodok(y - rozstup_riadkov(st.text), st.text);
         }
         // tlačidlá: s textom (šírka = najširší text zo všetkých jazykov), okrúhle; zalomenie do riadkov
-        let h = st.text.velkost + r(40.0);
+        let h = (st.text.velkost + r(40.0)).max(NAJMENSIE_TLACIDLO);
         let s_ikony = st.text.velkost * 1.25;
         ro.tlacidla_y = dole + r(32.0);
         let (mut x, mut y) = (ro.stlpec_x, ro.tlacidla_y);
@@ -1436,7 +1439,7 @@ impl DetailS3 {
         if self.je_serial() {
             ro.sezony_y = dole + r(12.0);
             // H238: záložka sezóny vysoká ako tlačidlo (polovičné písmo – nižšia by sa ovládačom ťažko trafila okom)
-            ro.sezony_h = st.text.velkost + r(40.0);
+            ro.sezony_h = (st.text.velkost + r(40.0)).max(NAJMENSIE_TLACIDLO);
             // H238: karta dielu ako diel na Domove S3 (plná stupnica)
             ro.karta_w = self.plna.rozmer(240.0);
             ro.karta_h = self.plna.rozmer(135.0);
@@ -1579,7 +1582,7 @@ impl DetailS3 {
     fn tlacidlo_verzie(&self, i: usize, b: usize) -> Obdlznik {
         let p = self.panel_verzie(i);
         let r = |v: f32| self.stupnica.rozmer(v);
-        let h = self.stupnica.text.velkost + r(32.0);
+        let h = (self.stupnica.text.velkost + r(32.0)).max(NAJMENSIE_TLACIDLO);
         let [w0, w1] = self.roz.verzia_tl;
         let x1 = p.x + p.w - r(20.0) - w1;
         let x0 = x1 - r(16.0) - w0;
