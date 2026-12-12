@@ -734,6 +734,10 @@ fn main() {
         o.udalost(UdalostZoznamov::Zoznamy(v_z));
         o.udalost(UdalostZoznamov::Kluc(Kluc::Vpravo));
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_zoznamy{pripona}.png"));
+        // H238: 4 stĺpce z Nastavení S3 (meno tučne, počet titulov menší)
+        let mut o4 = o.clone();
+        o4.nastav_stlpce(orchidea_tv::s3::StlpceZoznamov::Styri);
+        uloz(&o4.kresli(&v, 1.0).p, &var, &format!("s3_zoznamy_4_stlpce{pripona}.png"));
         // bočný panel servera médií nad Moje zoznamy (Ponuka)
         use orchidea_tv::s3::{NavigaciaS3, PolozkaNavigacie, UdalostNavigacie};
         let mut n = NavigaciaS3::nova(st, PolozkaNavigacie::MojeZoznamy);

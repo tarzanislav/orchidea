@@ -728,6 +728,8 @@ fn nastav_dlazdicu_s3(d: &mut Domov) -> Akcia {
     let k = KARTA_S3.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     let (meno, ikona) =
         crate::domov_zberaca::zluc(z.as_ref().map(|z| &z.s3), k.meno.as_deref(), k.ikona.as_deref());
+    // H238: Nastavenia S3 – riadok „<meno S3> – menu“ s menom z dlaždice (len na obrazovku)
+    orchidea_tv::s3::nastav_meno_s3(meno.as_deref());
     d.nastav_dlazdicu(Aplikacia::MedialnyServer, meno.as_deref(), ikona.as_deref())
 }
 

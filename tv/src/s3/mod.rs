@@ -42,8 +42,9 @@ pub use nahodny::{
 pub use nastavenia::{DIELOV_DO_OTAZKY, PocitadloDielov};
 pub use nastavenia::{
     NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokDomova, RiadokNastaveni,
-    SluzbaNastaveni, TematickeNastavenia, TematickyRiadok, UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
-    VolbaSerialov, VolbaVerzie, nastav_volbu_verzie, volba_verzie,
+    SluzbaNastaveni, StlpceZoznamov, TematickeNastavenia, TematickyRiadok, UdajeNastaveni, UdalostNastaveni,
+    VelkostTitulkov, VolbaSerialov, VolbaVerzie, nadpis_menu, nadpis_menu_s3, nastav_meno_s3,
+    nastav_volbu_verzie, volba_verzie,
 };
 pub use navigacia::{
     NavigaciaS3, OdozvaNavigacie, POLOZKY_MENU, PolozkaNavigacie, PrikazNavigacie, UdalostNavigacie, menu_s3,

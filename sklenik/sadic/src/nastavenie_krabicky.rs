@@ -167,7 +167,7 @@ pub const SEKCIE: [Sekcia; 10] = [
 ];
 
 /// Všetky polia karty Setup v poradí.
-pub const POLIA: [Pole; 28] = [
+pub const POLIA: [Pole; 29] = [
     Pole {
         id: "tmdb",
         sekcia: 0,
@@ -245,6 +245,15 @@ pub const POLIA: [Pole; 28] = [
             "id riadkov čiarkou, ! = vypnutý",
             "row ids, comma; ! = off",
         ],
+    },
+    // H238: stĺpce Moje zoznamy (3 – predvolené, alebo 4)
+    Pole {
+        id: "s3_zoznamy_stlpce",
+        sekcia: 1,
+        tajne: false,
+        na_kartu: true,
+        nazov: ["Moje seznamy – sloupce", "Moje zoznamy – stĺpce", "My lists – columns"],
+        napoveda: ["3 nebo 4", "3 alebo 4", "3 or 4"],
     },
     Pole {
         id: "iptv_adresa",

@@ -1132,7 +1132,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Ďalší diel len tlačidlom, stopy podľa výberu vyššie",
         "Next episode by button, tracks as chosen above",
     ),
-    ("s3.nastavenia.domov", "Domů S3", "Domov S3", "S3 Home"),
+    // H238 (vlastník 11. 12.): „Domov S3“ → „<meno S3 z dlaždice> – menu“, bez mena „S3 – menu“
+    ("s3.nastavenia.domov", "S3 – menu", "S3 – menu", "S3 – menu"),
+    ("s3.nastavenia.domov_menu", "{meno} – menu", "{meno} – menu", "{meno} – menu"),
+    // H238: stĺpce Moje zoznamy
+    ("s3.nastavenia.zoznamy", "Moje seznamy", "Moje zoznamy", "My lists"),
+    ("s3.nastavenia.zoznamy_3", "3 sloupce", "3 stĺpce", "3 columns"),
+    ("s3.nastavenia.zoznamy_4", "4 sloupce", "4 stĺpce", "4 columns"),
     ("s3.nastavenia.domov_hodnota", "{zap} z {vsetky}", "{zap} z {vsetky}", "{zap} of {vsetky}"),
     (
         "s3.nastavenia.domov_popis",

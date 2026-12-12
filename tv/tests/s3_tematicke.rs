@@ -295,6 +295,9 @@ fn h206_nastavenia_riadok_a_panel() {
     for _ in 0..6 {
         kl(&mut bez, Kluc::Dole);
     }
+    // H238: riadok Moje zoznamy (stĺpce) pred adresou servera
+    assert_eq!(bez.zameranie(), Some(RiadokNastaveni::MojeZoznamy));
+    kl(&mut bez, Kluc::Dole);
     assert_eq!(bez.zameranie(), Some(RiadokNastaveni::Adresa));
 }
 
