@@ -5,9 +5,12 @@
 //! Kreslí sa vyhladene: každý bod obrazu dostane krytie podľa vzdialenosti od najbližšieho ťahu (okrúhle
 //! konce a spoje vzniknú samy). Nakreslený znak sa uloží do pamäte, opakovaný text sa už len skopíruje.
 //!
-//! Znaky: veľké a malé písmená A–Z, slovenské a české písmená s diakritikou (dĺžeň, mäkčeň, vokáň,
-//! dve bodky, krúžok), číslice, interpunkcia a niekoľko značiek (°, ×, ✓, …). Diakritika sa skladá
-//! zo základného písmena a znamienka – rovnaký tvar znamienka na všetkých písmenách.
+//! Znaky: veľké a malé písmená A–Z, celá latinka Latin-1 a Latin Extended-A (slovenčina, čeština, poľština,
+//! maďarčina, nemčina, francúzština, škandinávske, pobaltské a ďalšie jazyky; aj rumunské ș ț – 13. 12. 2026),
+//! číslice, interpunkcia, typografické úvodzovky a pomlčky a niekoľko značiek (°, ×, ✓, €, ©, …). Diakritika
+//! sa skladá zo základného písmena a znamienka – rovnaký tvar znamienka na všetkých písmenách (nad písmenom
+//! dĺžeň, mäkčeň, vokáň, dve bodky, krúžok, gravis, tilda, makrón, breve, bodka, dvojitý akút; pod ním cédila,
+//! čiarka a ogonek). Neznámy znak (napr. azbuka) sa nakreslí ako „?“.
 //!
 //! Súradnice: základná čiara 0, výška malého písmena 0,7, výška veľkého písmena 1, spodný dotiahnutý ťah
 //! −0,3; os y smeruje nahor. Celé písmo je pôvodný kód projektu, nevychádza zo žiadneho cudzieho písma.
@@ -166,6 +169,73 @@ const ZNAKY: &[(char, f32, &str)] = &[
     ('τ', 0.46, "M 0 0.7 L 0.46 0.7 M 0.2 0.7 L 0.2 0.12 L 0.26 0.02 L 0.36 0"),
     // krížik (zápis sa nepodaril) – mierne nepravidelný, aby sa nepoplietol so znamienkom ×
     ('✗', 0.56, "M 0.04 0.66 L 0.54 0.04 M 0.06 0.06 L 0.5 0.70"),
+    // celá latinka (vlastník 13. 12.) – písmená bez skladania
+    ('ȷ', 0.12, "M 0.12 0.7 L 0.12 -0.1 O -0.06 -0.1 0.18 0.2 0 -125"),
+    ('ł', 0.26, "M 0.13 1 L 0.13 0 M 0 0.4 L 0.26 0.6"),
+    ('Ł', 0.62, "M 0.12 1 L 0.12 0 L 0.62 0 M 0 0.42 L 0.3 0.62"),
+    ('Đ', 0.82, "M 0.37 0 L 0.12 0 L 0.12 1 L 0.37 1 O 0.37 0.5 0.45 0.5 90 -90 M 0 0.5 L 0.32 0.5"),
+    ('Ð', 0.82, "M 0.37 0 L 0.12 0 L 0.12 1 L 0.37 1 O 0.37 0.5 0.45 0.5 90 -90 M 0 0.5 L 0.32 0.5"),
+    ('ð', 0.56, "O 0.28 0.35 0.28 0.35 0 360 M 0.53 0.5 L 0.44 0.8 L 0.24 1 M 0.16 0.8 L 0.48 0.96"),
+    ('ħ', 0.64, "M 0.1 1 L 0.1 0 O 0.37 0.43 0.27 0.27 180 0 M 0.64 0.43 L 0.64 0 M 0 0.84 L 0.3 0.84"),
+    ('Ħ', 0.82, "M 0.08 0 L 0.08 1 M 0.74 0 L 0.74 1 M 0.08 0.52 L 0.74 0.52 M 0 0.78 L 0.82 0.78"),
+    (
+        'ß',
+        0.52,
+        "M 0 0 L 0 0.78 O 0.23 0.78 0.23 0.22 180 0 M 0.46 0.78 L 0.24 0.58 O 0.24 0.29 0.28 0.29 90 -120",
+    ),
+    (
+        'æ',
+        1.0,
+        "O 0.26 0.35 0.26 0.35 0 360 M 0.52 0.7 L 0.52 0 M 0.52 0.36 L 1 0.36 O 0.76 0.35 0.24 0.35 0 318",
+    ),
+    (
+        'Æ',
+        1.0,
+        "M 0 0 L 0.45 1 L 1 1 M 0.45 1 L 0.45 0 L 1 0 M 0.45 0.52 L 0.92 0.52 M 0.16 0.34 L 0.45 0.34",
+    ),
+    ('œ', 1.06, "O 0.3 0.35 0.3 0.35 0 360 M 0.6 0.36 L 1.06 0.36 O 0.83 0.35 0.23 0.35 0 318"),
+    ('Œ', 1.06, "O 0.5 0.5 0.5 0.5 90 270 M 1.06 1 L 0.5 1 L 0.5 0 L 1.06 0 M 0.5 0.52 L 0.98 0.52"),
+    ('þ', 0.56, "M 0 1 L 0 -0.3 O 0.28 0.35 0.28 0.35 0 360"),
+    ('Þ', 0.58, "M 0 0 L 0 1 M 0 0.82 L 0.32 0.82 O 0.32 0.55 0.26 0.27 90 -90 L 0 0.28"),
+    ('ĸ', 0.54, "M 0 0.7 L 0 0 M 0.5 0.7 L 0 0.26 M 0.17 0.41 L 0.54 0"),
+    (
+        'ŋ',
+        0.54,
+        "M 0 0.7 L 0 0 O 0.27 0.43 0.27 0.27 180 0 M 0.54 0.43 L 0.54 -0.1 O 0.36 -0.1 0.18 0.2 0 -125",
+    ),
+    ('Ŋ', 0.68, "M 0 0 L 0 1 L 0.68 0 M 0.68 1 L 0.68 -0.05 O 0.48 -0.05 0.2 0.2 0 -125"),
+    (
+        'ĳ',
+        0.3,
+        "M 0 0 L 0 0.7 M 0 0.93 L 0 0.935 M 0.3 0.7 L 0.3 -0.1 O 0.12 -0.1 0.18 0.2 0 -125 M 0.3 0.93 L 0.3 0.935",
+    ),
+    ('Ĳ', 0.68, "M 0 0 L 0 1 M 0.68 1 L 0.68 0.3 O 0.43 0.3 0.25 0.3 0 -180"),
+    ('ſ', 0.43, "M 0.12 0 L 0.12 0.8 O 0.31 0.8 0.19 0.2 180 50"),
+    ('ŉ', 0.72, "M 0.04 1 L 0 0.78 M 0.18 0.7 L 0.18 0 O 0.45 0.43 0.27 0.27 180 0 M 0.72 0.43 L 0.72 0"),
+    // typografia: úvodzovky, pomlčka, lomené úvodzovky, obrátené ! ?, mena a značky
+    ('÷', 0.5, "M 0 0.4 L 0.5 0.4 M 0.25 0.62 L 0.25 0.625 M 0.25 0.18 L 0.25 0.185"),
+    ('„', 0.24, "M 0.06 0.03 L 0 -0.16 M 0.24 0.03 L 0.18 -0.16"),
+    ('‚', 0.06, "M 0.06 0.03 L 0 -0.16"),
+    ('“', 0.24, "M 0 1 L 0.06 0.81 M 0.18 1 L 0.24 0.81"),
+    ('”', 0.24, "M 0.06 1 L 0 0.81 M 0.24 1 L 0.18 0.81"),
+    ('‘', 0.06, "M 0 1 L 0.06 0.81"),
+    ('’', 0.06, "M 0.06 1 L 0 0.81"),
+    ('—', 1.0, "M 0 0.4 L 1 0.4"),
+    ('«', 0.4, "M 0.18 0.62 L 0 0.4 L 0.18 0.18 M 0.4 0.62 L 0.22 0.4 L 0.4 0.18"),
+    ('»', 0.4, "M 0 0.62 L 0.18 0.4 L 0 0.18 M 0.22 0.62 L 0.4 0.4 L 0.22 0.18"),
+    ('‹', 0.18, "M 0.18 0.62 L 0 0.4 L 0.18 0.18"),
+    ('›', 0.18, "M 0 0.62 L 0.18 0.4 L 0 0.18"),
+    ('¡', 0.0, "M 0 0.7 L 0 0.695 M 0 0.4 L 0 -0.3"),
+    ('¿', 0.5, "O 0.25 -0.04 0.25 0.26 340 110 M 0.164 0.204 L 0.25 0.3 L 0.25 0.43 M 0.25 0.7 L 0.25 0.695"),
+    ('€', 0.8, "O 0.46 0.5 0.4 0.5 40 320 M 0 0.6 L 0.5 0.6 M 0 0.4 L 0.46 0.4"),
+    ('£', 0.56, "M 0.54 0 L 0.02 0 L 0.12 0.18 L 0.14 0.7 O 0.34 0.72 0.2 0.25 180 20 M 0 0.46 L 0.4 0.46"),
+    ('©', 1.0, "O 0.5 0.5 0.5 0.5 0 360 O 0.52 0.5 0.2 0.24 45 315"),
+    (
+        '®',
+        1.0,
+        "O 0.5 0.5 0.5 0.5 0 360 M 0.36 0.24 L 0.36 0.76 L 0.52 0.76 O 0.52 0.65 0.12 0.11 90 -90 L 0.36 0.54 M 0.5 0.54 L 0.66 0.24",
+    ),
+    ('™', 0.78, "M 0 1 L 0.36 1 M 0.18 1 L 0.18 0.6 M 0.46 0.6 L 0.46 1 L 0.62 0.76 L 0.78 1 L 0.78 0.6"),
 ];
 
 /// Znamienka diakritiky (súradnice voči kotve znamienka).
@@ -175,6 +245,22 @@ const VOKAN: &str = "M -0.14 0.03 L 0 0.16 L 0.14 0.03";
 const BODKY: &str = "M -0.13 0.08 L -0.13 0.085 M 0.13 0.08 L 0.13 0.085";
 const KRUZOK: &str = "O 0 0.09 0.08 0.08 0 360";
 const APOSTROF: &str = "M 0.03 0.2 L -0.02 0";
+// celá latinka (vlastník 13. 12.: poľské mená v Tvorcoch – „nesmie sa to diať nikde“)
+const GRAVIS: &str = "M 0.06 0 L -0.1 0.17";
+const TILDA: &str = "M -0.15 0.04 L -0.1 0.11 L -0.04 0.12 L 0.04 0.06 L 0.1 0.05 L 0.15 0.12";
+const MAKRON: &str = "M -0.14 0.08 L 0.14 0.08";
+const BREVE: &str = "O 0 0.15 0.13 0.11 180 360";
+const BODKA: &str = "M 0 0.08 L 0 0.085";
+const DVOJITY_AKUT: &str = "M -0.15 0 L -0.03 0.17 M 0.03 0 L 0.15 0.17";
+/// Znamienka pod písmenom (kotva na základnej čiare): cédila, čiarka dole, ogonek (kotva na päte písmena).
+const CEDILA: &str = "M 0 0 L 0 -0.07 L 0.07 -0.1 L 0.07 -0.17 L -0.05 -0.21";
+const CIARKA_DOLE: &str = "M 0.02 -0.07 L -0.03 -0.22";
+const OGONEK: &str = "M 0 0 L -0.07 -0.08 L -0.06 -0.17 L 0.05 -0.21";
+/// Preškrtnutie (ø, Ø; kotva na základnej čiare v strede písmena).
+const SIKMO_MALE: &str = "M -0.3 -0.04 L 0.3 0.74";
+const SIKMO_VELKE: &str = "M -0.42 -0.04 L 0.42 1.04";
+/// Vodorovná priečka (đ, ŧ, Ŧ).
+const PRIECKA: &str = "M -0.13 0 L 0.13 0";
 
 /// Kotva znamienka nad malým písmenom, nad vysokým písmenom (b, d, l …) a nad veľkým písmenom.
 const NAD_MALYM: f32 = 0.84;
@@ -228,6 +314,134 @@ const SKLADANE: &[Skladane] = &[
     ('Ü', 'U', BODKY, None, NAD_VYSOKYM, 0.0),
     ('Ý', 'Y', AKUT, None, NAD_VYSOKYM, 0.0),
     ('Ž', 'Z', MAKCEN, None, NAD_VYSOKYM, 0.0),
+    ('à', 'a', GRAVIS, None, NAD_MALYM, 0.0),
+    ('è', 'e', GRAVIS, None, NAD_MALYM, 0.0),
+    ('ò', 'o', GRAVIS, None, NAD_MALYM, 0.0),
+    ('ù', 'u', GRAVIS, None, NAD_MALYM, 0.0),
+    ('ì', 'ı', GRAVIS, Some(0.0), NAD_MALYM, 0.0),
+    ('À', 'A', GRAVIS, None, NAD_VYSOKYM, 0.0),
+    ('È', 'E', GRAVIS, None, NAD_VYSOKYM, 0.0),
+    ('Ò', 'O', GRAVIS, None, NAD_VYSOKYM, 0.0),
+    ('Ù', 'U', GRAVIS, None, NAD_VYSOKYM, 0.0),
+    ('Ì', 'I', GRAVIS, Some(0.0), NAD_VYSOKYM, 0.0),
+    ('â', 'a', VOKAN, None, NAD_MALYM, 0.0),
+    ('ê', 'e', VOKAN, None, NAD_MALYM, 0.0),
+    ('û', 'u', VOKAN, None, NAD_MALYM, 0.0),
+    ('ĉ', 'c', VOKAN, None, NAD_MALYM, 0.0),
+    ('ĝ', 'g', VOKAN, None, NAD_MALYM, 0.0),
+    ('ŝ', 's', VOKAN, None, NAD_MALYM, 0.0),
+    ('ŵ', 'w', VOKAN, None, NAD_MALYM, 0.0),
+    ('ŷ', 'y', VOKAN, None, NAD_MALYM, 0.0),
+    ('î', 'ı', VOKAN, Some(0.0), NAD_MALYM, 0.0),
+    ('ĵ', 'ȷ', VOKAN, Some(0.12), NAD_MALYM, 0.0),
+    ('ĥ', 'h', VOKAN, Some(0.14), NAD_VYSOKYM, 0.0),
+    ('Â', 'A', VOKAN, None, NAD_VYSOKYM, 0.0),
+    ('Ê', 'E', VOKAN, None, NAD_VYSOKYM, 0.0),
+    ('Û', 'U', VOKAN, None, NAD_VYSOKYM, 0.0),
+    ('Ĉ', 'C', VOKAN, None, NAD_VYSOKYM, 0.0),
+    ('Ĝ', 'G', VOKAN, None, NAD_VYSOKYM, 0.0),
+    ('Ĥ', 'H', VOKAN, None, NAD_VYSOKYM, 0.0),
+    ('Ŝ', 'S', VOKAN, None, NAD_VYSOKYM, 0.0),
+    ('Ŵ', 'W', VOKAN, None, NAD_VYSOKYM, 0.0),
+    ('Ŷ', 'Y', VOKAN, None, NAD_VYSOKYM, 0.0),
+    ('Î', 'I', VOKAN, Some(0.0), NAD_VYSOKYM, 0.0),
+    ('Ĵ', 'J', VOKAN, Some(0.5), NAD_VYSOKYM, 0.0),
+    ('ã', 'a', TILDA, None, NAD_MALYM, 0.0),
+    ('ñ', 'n', TILDA, None, NAD_MALYM, 0.0),
+    ('õ', 'o', TILDA, None, NAD_MALYM, 0.0),
+    ('ũ', 'u', TILDA, None, NAD_MALYM, 0.0),
+    ('ĩ', 'ı', TILDA, Some(0.0), NAD_MALYM, 0.0),
+    ('Ã', 'A', TILDA, None, NAD_VYSOKYM, 0.0),
+    ('Ñ', 'N', TILDA, None, NAD_VYSOKYM, 0.0),
+    ('Õ', 'O', TILDA, None, NAD_VYSOKYM, 0.0),
+    ('Ũ', 'U', TILDA, None, NAD_VYSOKYM, 0.0),
+    ('Ĩ', 'I', TILDA, Some(0.0), NAD_VYSOKYM, 0.0),
+    ('ë', 'e', BODKY, None, NAD_MALYM, 0.0),
+    ('ÿ', 'y', BODKY, None, NAD_MALYM, 0.0),
+    ('ï', 'ı', BODKY, Some(0.0), NAD_MALYM, 0.0),
+    ('Ë', 'E', BODKY, None, NAD_VYSOKYM, 0.0),
+    ('Ÿ', 'Y', BODKY, None, NAD_VYSOKYM, 0.0),
+    ('Ï', 'I', BODKY, Some(0.0), NAD_VYSOKYM, 0.0),
+    ('å', 'a', KRUZOK, None, NAD_MALYM, 0.0),
+    ('Å', 'A', KRUZOK, None, NAD_VYSOKYM, 0.0),
+    ('ć', 'c', AKUT, None, NAD_MALYM, 0.0),
+    ('ń', 'n', AKUT, None, NAD_MALYM, 0.0),
+    ('ś', 's', AKUT, None, NAD_MALYM, 0.0),
+    ('ź', 'z', AKUT, None, NAD_MALYM, 0.0),
+    ('Ć', 'C', AKUT, None, NAD_VYSOKYM, 0.0),
+    ('Ń', 'N', AKUT, None, NAD_VYSOKYM, 0.0),
+    ('Ś', 'S', AKUT, None, NAD_VYSOKYM, 0.0),
+    ('Ź', 'Z', AKUT, None, NAD_VYSOKYM, 0.0),
+    ('ā', 'a', MAKRON, None, NAD_MALYM, 0.0),
+    ('ē', 'e', MAKRON, None, NAD_MALYM, 0.0),
+    ('ō', 'o', MAKRON, None, NAD_MALYM, 0.0),
+    ('ū', 'u', MAKRON, None, NAD_MALYM, 0.0),
+    ('ī', 'ı', MAKRON, Some(0.0), NAD_MALYM, 0.0),
+    ('Ā', 'A', MAKRON, None, NAD_VYSOKYM, 0.0),
+    ('Ē', 'E', MAKRON, None, NAD_VYSOKYM, 0.0),
+    ('Ō', 'O', MAKRON, None, NAD_VYSOKYM, 0.0),
+    ('Ū', 'U', MAKRON, None, NAD_VYSOKYM, 0.0),
+    ('Ī', 'I', MAKRON, Some(0.0), NAD_VYSOKYM, 0.0),
+    ('ă', 'a', BREVE, None, NAD_MALYM, 0.0),
+    ('ĕ', 'e', BREVE, None, NAD_MALYM, 0.0),
+    ('ğ', 'g', BREVE, None, NAD_MALYM, 0.0),
+    ('ŏ', 'o', BREVE, None, NAD_MALYM, 0.0),
+    ('ŭ', 'u', BREVE, None, NAD_MALYM, 0.0),
+    ('ĭ', 'ı', BREVE, Some(0.0), NAD_MALYM, 0.0),
+    ('Ă', 'A', BREVE, None, NAD_VYSOKYM, 0.0),
+    ('Ĕ', 'E', BREVE, None, NAD_VYSOKYM, 0.0),
+    ('Ğ', 'G', BREVE, None, NAD_VYSOKYM, 0.0),
+    ('Ŏ', 'O', BREVE, None, NAD_VYSOKYM, 0.0),
+    ('Ŭ', 'U', BREVE, None, NAD_VYSOKYM, 0.0),
+    ('Ĭ', 'I', BREVE, Some(0.0), NAD_VYSOKYM, 0.0),
+    ('ċ', 'c', BODKA, None, NAD_MALYM, 0.0),
+    ('ė', 'e', BODKA, None, NAD_MALYM, 0.0),
+    ('ġ', 'g', BODKA, None, NAD_MALYM, 0.0),
+    ('ż', 'z', BODKA, None, NAD_MALYM, 0.0),
+    ('Ċ', 'C', BODKA, None, NAD_VYSOKYM, 0.0),
+    ('Ė', 'E', BODKA, None, NAD_VYSOKYM, 0.0),
+    ('Ġ', 'G', BODKA, None, NAD_VYSOKYM, 0.0),
+    ('Ż', 'Z', BODKA, None, NAD_VYSOKYM, 0.0),
+    ('İ', 'I', BODKA, Some(0.0), NAD_VYSOKYM, 0.0),
+    ('ő', 'o', DVOJITY_AKUT, None, NAD_MALYM, 0.0),
+    ('ű', 'u', DVOJITY_AKUT, None, NAD_MALYM, 0.0),
+    ('Ő', 'O', DVOJITY_AKUT, None, NAD_VYSOKYM, 0.0),
+    ('Ű', 'U', DVOJITY_AKUT, None, NAD_VYSOKYM, 0.0),
+    ('ç', 'c', CEDILA, Some(0.3), 0.0, 0.0),
+    ('Ç', 'C', CEDILA, Some(0.42), 0.0, 0.0),
+    ('ş', 's', CEDILA, Some(0.23), 0.0, 0.0),
+    ('Ş', 'S', CEDILA, Some(0.3), 0.0, 0.0),
+    ('ţ', 't', CEDILA, Some(0.22), 0.0, 0.0),
+    ('Ţ', 'T', CEDILA, Some(0.33), 0.0, 0.0),
+    ('ș', 's', CIARKA_DOLE, Some(0.23), 0.0, 0.0),
+    ('Ș', 'S', CIARKA_DOLE, Some(0.3), 0.0, 0.0),
+    ('ț', 't', CIARKA_DOLE, Some(0.22), 0.0, 0.0),
+    ('Ț', 'T', CIARKA_DOLE, Some(0.33), 0.0, 0.0),
+    ('ķ', 'k', CIARKA_DOLE, Some(0.27), 0.0, 0.0),
+    ('Ķ', 'K', CIARKA_DOLE, Some(0.32), 0.0, 0.0),
+    ('ļ', 'l', CIARKA_DOLE, Some(0.0), 0.0, 0.0),
+    ('Ļ', 'L', CIARKA_DOLE, Some(0.26), 0.0, 0.0),
+    ('ņ', 'n', CIARKA_DOLE, Some(0.27), 0.0, 0.0),
+    ('Ņ', 'N', CIARKA_DOLE, Some(0.34), 0.0, 0.0),
+    ('ŗ', 'r', CIARKA_DOLE, Some(0.0), 0.0, 0.0),
+    ('Ŗ', 'R', CIARKA_DOLE, Some(0.0), 0.0, 0.0),
+    ('Ģ', 'G', CIARKA_DOLE, Some(0.42), 0.0, 0.0),
+    ('ģ', 'g', APOSTROF, Some(0.3), 0.78, 0.0),
+    ('ą', 'a', OGONEK, Some(0.54), 0.0, 0.0),
+    ('Ą', 'A', OGONEK, Some(0.68), 0.0, 0.0),
+    ('ę', 'e', OGONEK, Some(0.38), 0.0, 0.0),
+    ('Ę', 'E', OGONEK, Some(0.46), 0.0, 0.0),
+    ('į', 'i', OGONEK, Some(0.0), 0.0, 0.0),
+    ('Į', 'I', OGONEK, Some(0.0), 0.0, 0.0),
+    ('ų', 'u', OGONEK, Some(0.52), 0.0, 0.0),
+    ('Ų', 'U', OGONEK, Some(0.44), 0.0, 0.0),
+    ('ø', 'o', SIKMO_MALE, None, 0.0, 0.0),
+    ('Ø', 'O', SIKMO_VELKE, None, 0.0, 0.0),
+    ('đ', 'd', PRIECKA, Some(0.56), 0.86, 0.1),
+    ('ŧ', 't', PRIECKA, Some(0.12), 0.42, 0.0),
+    ('Ŧ', 'T', PRIECKA, Some(0.33), 0.5, 0.0),
+    ('ŀ', 'l', BODKA, Some(0.18), 0.42, 0.18),
+    ('Ŀ', 'L', BODKA, Some(0.3), 0.42, 0.0),
 ];
 
 type Bod = [f32; 2];
@@ -663,6 +877,11 @@ mod skusky {
 
     const ABECEDA: &str = "AÁÄBCČDĎEÉĚFGHIÍJKLĹĽMNŇOÓÔÖPQRŔŘSŠTŤUÚŮÜVWXYÝZŽ\
         aáäbcčdďeéěfghiíjklĺľmnňoóôöpqrŕřsštťuúůüvwxyýzž0123456789.,:;-–+=/()[]<>%°!?\"'_×·•*#…✓✗≈τ";
+    /// Celá latinka: Latin-1 a Latin Extended-A (U+00C0–U+017F okrem ×), rumunské ș ț, úvodzovky, pomlčky, značky.
+    const CELA_LATINKA: &str = "ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûü\
+        ýþÿĀāĂăĄąĆćĈĉĊċČčĎďĐđĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĦħĨĩĪīĬĭĮįİıĲĳĴĵĶķĸ\
+        ĹĺĻļĽľĿŀŁłŃńŅņŇňŉŊŋŌōŎŏŐőŒœŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŦŧŨũŪūŬŭŮůŰűŲųŴ\
+        ŵŶŷŸŹźŻżŽžſȘșȚț„“”‚‘’—«»‹›¡¿€£©®™÷";
 
     fn plocha(p: &Platno, pozadie: Farba) -> usize {
         p.body.iter().filter(|&&b| b != pozadie).count()
@@ -743,7 +962,35 @@ mod skusky {
             p.text(&pismo, &c.to_string(), 10.0, 40.0, 24.0, 3.0, 0xFFFFFF);
             assert!(plocha(&p, 0) > 10, "znak {c} je prázdny");
         }
-        assert!(!pismo.ma('€'));
+        assert!(!pismo.ma('中'));
+    }
+
+    /// **Celá latinka (vlastník 13. 12. – poľské mená v Tvorcoch kreslil „?“; nesmie sa to diať nikde):** každé
+    /// písmeno Latin-1 a Latin Extended-A (aj rumunské ș ț) a typografické znaky sú v písme, nie sú prázdne,
+    /// ostávajú v rámčeku znakov a podobné páry sa líšia.
+    #[test]
+    fn cela_latinka_a_typografia() {
+        let pismo = Pismo::stonka();
+        let obraz = |c: char| {
+            let mut p = Platno::nove(140, 120, 0);
+            p.text(&pismo, &c.to_string(), 30.0, 80.0, 40.0, 3.0, 0xFFFFFF);
+            p
+        };
+        for c in CELA_LATINKA.chars() {
+            assert!(pismo.ma(c), "chýba znak {c} (U+{:04X})", c as u32);
+            let p = obraz(c);
+            assert!(plocha(&p, 0) > 10, "znak {c} je prázdny");
+            let riadky: Vec<usize> =
+                (0..120).filter(|&y| (0..140).any(|x| p.body[y * 140 + x] != 0)).collect();
+            let (hore, dole) = (80.0 - riadky[0] as f32, riadky[riadky.len() - 1] as f32 - 80.0);
+            assert!(hore <= HORE * 40.0 + 3.0 && dole <= -DOLE * 40.0 + 3.0, "{c}: hore {hore}, dole {dole}");
+        }
+        for (a, b) in
+            [('ş', 'ș'), ('ţ', 'ț'), ('a', 'ą'), ('l', 'ł'), ('z', 'ż'), ('o', 'ő'), ('o', 'ø'), ('“', '”')]
+        {
+            assert!(obraz(a) != obraz(b), "{a} a {b} sú rovnaké");
+        }
+        assert!(pismo.sirka("Łukasz Żółć", 20.0, 2.0) > 0.0);
     }
 
     #[test]
@@ -796,7 +1043,7 @@ mod skusky {
     #[test]
     fn vektorove_kusy_su_rovnake_ako_tahy() {
         let pismo = Pismo::stonka();
-        for c in ABECEDA.chars().chain(['€']) {
+        for c in ABECEDA.chars().chain(CELA_LATINKA.chars()).chain(['中']) {
             let (sirka, kusy) = pismo.kusy(c);
             let z = pismo.znak(c);
             assert_eq!(sirka, z.sirka, "šírka {c}");
