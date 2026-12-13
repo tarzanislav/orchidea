@@ -872,17 +872,25 @@ impl TaktVpu {
         Some(TaktVpu { cesta, teraz })
     }
 
-    /// Nastaví takt; vráti `true`, ak sa zmenil.
-    fn nastav(&mut self, mhz: u32) -> bool {
+    /// **H260:** prehrávač zvýšil takt na plný sám (pred filmom) – pamätaný takt podľa skutočného.
+    fn zosuladi(&mut self) {
+        let skutocny: Option<u32> = citaj(&self.cesta).and_then(|v| v.parse().ok());
+        if skutocny.is_some_and(|s| s >= chlad::VPU_PLNY) && self.teraz.is_some_and(|t| t < chlad::VPU_PLNY) {
+            self.teraz = Some(chlad::VPU_PLNY);
+        }
+    }
+
+    /// Nastaví takt; vráti `true`, ak sa zmenil. H260: riadok `TAKT_VPU mhz=… pred=… dovod=…` (aj zberaču).
+    fn nastav(&mut self, mhz: u32, dovod: &str) -> bool {
         if self.teraz == Some(mhz) {
             return false;
         }
         match fs::write(&self.cesta, mhz.to_string()) {
             Ok(()) => {
                 let skutocny = citaj(&self.cesta).and_then(|v| v.parse().ok());
-                hlas(&format!(
-                    "takt VPU: {} → {} MHz (vlastný ovládač, prepnutie bez zákmitu)",
-                    self.teraz.map_or("?".into(), |t| t.to_string()),
+                hlas_aj_zberacu(&format!(
+                    "{} skutocny={}",
+                    crate::takt_obrazu::riadok(mhz, self.teraz, dovod),
                     skutocny.map_or("?".into(), |t: u32| t.to_string())
                 ));
                 // pamätá sa želaný takt (skutočný sa líši zaokrúhlením deliteľa)
@@ -893,6 +901,31 @@ impl TaktVpu {
                 hlas(&format!("takt VPU: {mhz} MHz sa nepodaril: {e}"));
                 self.teraz = Some(mhz);
                 false
+            }
+        }
+    }
+}
+
+/// **H260:** stav rovín z `debugfs` pre takt VPU – číta sa najviac raz za [`StavRovinVpu::PLATI`], pri zmene
+/// (stav obrazu, šetrič, film) hneď (návrat zo šetriča nesmie znížiť takt podľa stavu spred šetriča).
+#[derive(Default)]
+struct StavRovinVpu {
+    posledne: Option<(Instant, KlucRovinVpu, Option<crate::takt_obrazu::StavObrazovky>)>,
+}
+
+/// H260: kedy treba stav rovín prečítať hneď – (stav obrazu, šetrič, film).
+type KlucRovinVpu = (StavObrazu, bool, bool);
+
+impl StavRovinVpu {
+    const PLATI: Duration = Duration::from_secs(5);
+
+    fn citaj(&mut self, kluc: KlucRovinVpu) -> Option<crate::takt_obrazu::StavObrazovky> {
+        match &self.posledne {
+            Some((kedy, k, s)) if *k == kluc && kedy.elapsed() < Self::PLATI => s.clone(),
+            _ => {
+                let s = crate::takt_obrazu::citaj();
+                self.posledne = Some((Instant::now(), kluc, s.clone()));
+                s
             }
         }
     }
@@ -2356,6 +2389,27 @@ pub fn spusti() {
     // H86: chladné prehrávanie – počas filmu s hardvérovým dekodérom nižší strop taktu a najviac 2 jadrá (TV krabičky,
     // Odroid C4 a RPi s chladnou sadou; SKLENIK.TXT `chladne_prehravanie=nie` vypne)
     let chladne_zapnute = ma_chladnu_sadu(&model) && novinka(&nastavenie, "chladne_prehravanie");
+    // H260: takt dekodéra VDEC_1 podľa filmu (prehrávač) – pri štarte 666 MHz ako hlavné jadro; SKLENIK.TXT
+    // `takt_dekodera=nie` vypne (prehrávač nájde súbor v /run)
+    #[cfg(target_pointer_width = "64")]
+    if crate::takt_dekodera::parameter_je() {
+        let _ = crate::takt_dekodera::zapis_parameter(0);
+        let zapnute = novinka(&nastavenie, "takt_dekodera");
+        if zapnute {
+            let _ = fs::remove_file(crate::takt_dekodera::VYPNUTE);
+        } else {
+            let _ = fs::create_dir_all("/run/sklenik");
+            let _ = fs::write(crate::takt_dekodera::VYPNUTE, "nie\n");
+        }
+        hlas(&format!(
+            "takt dekodéra VDEC_1: {} (H260, parameter jadra H136)",
+            if zapnute {
+                "podľa filmu – IPTV SD 250 MHz, 1080p25/30 333 MHz"
+            } else {
+                "vypnuté – 666 MHz"
+            }
+        ));
+    }
     let mut chladne = if chladne_zapnute {
         ChladnePrehravanie::nove(&hw.takty(), hw.jadier(), parkovat_mozno)
     } else {
@@ -2665,6 +2719,8 @@ pub fn spusti() {
     let mut vypnute_z_domova: Option<Instant> = None;
     // R166: takt obvodu obrazu podľa potreby (vlastný ovládač jadra)
     let mut takt_vpu = if tv && novinka(&nastavenie, "takt_obrazu") { TaktVpu::otvor() } else { None };
+    // H260: stav rovín z debugfs pre takt VPU pri zapnutom obraze (najviac raz za 5 s, pri zmene obrazu hneď)
+    let mut stav_rovin = StavRovinVpu::default();
     if let Some(t) = &takt_vpu {
         hlas(&format!("takt VPU: {} MHz – riadi ho KLÍČ (R166)", t.teraz.unwrap_or(0)));
     }
@@ -3848,11 +3904,27 @@ pub fn spusti() {
                 }
             }
             // R166: takt VPU – zvýšiť pred zapnutím/zmenou obrazu, znížiť až po nej (R182: mimo pokusu len
-            // pri vypnutom obraze)
-            let ciel_vpu = r.vpu_mhz.unwrap_or_else(|| chlad::takt_vpu(r.stav));
+            // pri vypnutom obraze). H260: aj pri zapnutom obraze podľa stavu rovín – Domov Full HD bez zväčšovania
+            // 333 MHz, šetrič a zväčšovaná rovina 500 MHz, film, video a 4K 666 MHz (`takt_obrazu`); šetrič ide na
+            // 500 ešte pred príkazom `OBRAZ setric`
+            let (ciel_vpu, dovod_vpu) = match (r.vpu_mhz, takt_vpu.as_mut()) {
+                (Some(m), _) => (m, "pokus"),
+                (None, Some(t)) if novinka(&nastavenie, "takt_obrazu_pri_obraze") => {
+                    // prehrávač si pred filmom VPU zvýši sám (`takt_dekodera::vpu_pre_film`) – pamätaný takt podľa
+                    // skutočného, inak by po krátkom filme ostal 666
+                    t.zosuladi();
+                    let film_teraz = film.bezi() || hybrid.bezi() || tv_domov.prehrava();
+                    let setric = chlad::cierny_je_setric(&r, &zh, necinnost, ochrana_pamate, tv_spi);
+                    let obrazovka = (r.stav != StavObrazu::Vypnuty && !film_teraz)
+                        .then(|| stav_rovin.citaj((r.stav, setric, film_teraz)))
+                        .flatten();
+                    crate::takt_obrazu::takt_vpu(r.stav, film_teraz, setric, obrazovka.as_ref())
+                }
+                (None, _) => (chlad::takt_vpu(r.stav), "r182"),
+            };
             if let Some(t) = takt_vpu.as_mut()
                 && t.teraz.is_none_or(|x| ciel_vpu > x)
-                && t.nastav(ciel_vpu)
+                && t.nastav(ciel_vpu, dovod_vpu)
             {
                 okolie.prekalibruj();
             }
@@ -4039,7 +4111,7 @@ pub fn spusti() {
             }
             if let Some(t) = takt_vpu.as_mut()
                 && t.teraz.is_some_and(|x| ciel_vpu < x)
-                && t.nastav(ciel_vpu)
+                && t.nastav(ciel_vpu, dovod_vpu)
             {
                 okolie.prekalibruj();
             }

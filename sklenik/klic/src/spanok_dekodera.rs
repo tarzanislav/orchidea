@@ -157,12 +157,11 @@ pub const TAKTY_VDEC1_MHZ: [u32; 4] = [250, 333, 400, 500];
 /// makroblokov/s na MHz. Treba overiť meraním (FILM_VYSLEDOK vynechaných snímok pri nižšom takte).
 pub const MAKROBLOKOV_NA_MHZ: u64 = 1568;
 
-/// **H136 – takt VDEC_1 podľa obsahu (pripravené, vypnuté):** najnižší povolený takt (MHz), pri ktorom dekodér
-/// zvládne video `sirka` × `vyska` pri `fps` s rezervou 2× (makroblokov 16 × 16 za sekundu); `0` = bez zmeny
+/// **H136 – takt VDEC_1 podľa obsahu (H260: zapnuté, `takt_dekodera`):** najnižší povolený takt (MHz), pri ktorom
+/// dekodér zvládne video `sirka` × `vyska` pri `fps` s rezervou 2× (makroblokov 16 × 16 za sekundu); `0` = bez zmeny
 /// (666 MHz ako hlavné jadro – nároky nad 500 MHz alebo neznáma frekvencia). 1080p25 → 333, 1080p50 → 0, 720p50
-/// → 250. KLÍČ by ho zapísal do `/sys/module/meson_vdec/parameters/sklenik_takt_vdec1_mhz` pred otvorením
-/// dekodéra – zapojí A po meraní na 02 X96 (parameter jadra je predvolene 0).
-#[allow(dead_code)] // H136: zapojí A po overení rezervy meraním
+/// → 250. Prehrávač ho zapíše do `/sys/module/meson_vdec/parameters/sklenik_takt_vdec1_mhz` pred otvorením
+/// dekodéra; keď dekodér nestíha, vráti 666 a druh obsahu si zapamätá (`takt_dekodera::Strazca`).
 pub fn takt_vdec1_mhz(sirka: u32, vyska: u32, fps: Option<f64>) -> u32 {
     let Some(fps) = fps.filter(|f| f.is_finite() && *f > 0.0 && *f <= 120.0) else { return 0 };
     let mb = u64::from(sirka.div_ceil(16)) * u64::from(vyska.div_ceil(16));

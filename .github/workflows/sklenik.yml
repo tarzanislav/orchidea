@@ -689,6 +689,10 @@ jobs:
           # /sys/module/meson_vdec/parameters/sklenik_zapisy, KLÍČ ho nastavuje len počas skúšky videa
           patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-vdec1.patch
           grep -q sklenik_zapisy drivers/staging/media/meson/vdec/vdec_1.c || { echo "úprava R237 sa neuplatnila"; exit 1; }
+          # H136/H260: takt VDEC_1 podľa filmu – /sys/module/meson_vdec/parameters/sklenik_takt_vdec1_mhz (zapisuje
+          # prehrávač pred otvorením dekodéra H.264, po filme 0 = späť na 666 MHz)
+          grep -q sklenik_takt_vdec1_mhz drivers/staging/media/meson/vdec/vdec_1.c || { echo "úprava H136 sa neuplatnila"; exit 1; }
+          grep -q "H260: 0 = späť na 666 MHz" drivers/staging/media/meson/vdec/vdec_1.c || { echo "úprava H260 sa neuplatnila"; exit 1; }
           grep -q sklenik_sd_max_khz drivers/mmc/core/sd.c || { echo "úprava R189 sa neuplatnila"; exit 1; }
           grep -q sklenik_bez_kodovania drivers/gpu/drm/bridge/synopsys/dw-hdmi.c || { echo "úprava R187 sa neuplatnila"; exit 1; }
           # R167: vlastný ovládač hlbokého spánku jadier (cpuidle cez PSCI) – pri štarte vypnutý, zapína ho KLÍČ

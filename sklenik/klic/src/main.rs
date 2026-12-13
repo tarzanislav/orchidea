@@ -35,6 +35,9 @@ mod samomeranie;
 // správca chladu TV krabičiek (R158–R161) – obraz, USB, sieť, tepelný pokus; skúša sa na každom systéme
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod chlad;
+// H260 (A, 13. 12. 2026): takt obvodu obrazu VPU aj pri zapnutom obraze podľa stavu rovín (Domov 333, šetrič 500 MHz)
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod takt_obrazu;
 
 // merač pamäte a budení (R162, R163)
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -226,6 +229,10 @@ mod zaciatok_obrazu;
 // dekodéra meson-vdec (STREAMOFF → vypnuté napájanie a takt obvodu), posledná snímka ako kópia na rovine videa
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod spanok_dekodera;
+// H260 (A, 13. 12. 2026): chladný dekodér – takt VDEC_1 podľa filmu (zapnutie H136) s ochranou a pamäťou zlyhaní,
+// VPU na plný takt pred filmom
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod takt_dekodera;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;
