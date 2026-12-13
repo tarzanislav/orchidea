@@ -472,6 +472,83 @@ fn zapamataj_zlyhanie_priechodu(odtlacok: Option<&str>, kodek: &orchidea_media::
     }
 }
 
+/// **H260 – takt VDEC_1 počas filmu:** druh obsahu a ochrana nižšieho taktu ([`crate::takt_dekodera::Strazca`]).
+pub(crate) struct TaktFilmu {
+    druh: String,
+    strazca: crate::takt_dekodera::Strazca,
+}
+
+impl TaktFilmu {
+    /// Ochrana zasiahla: parameter jadra späť na 666 MHz, druh do pamäte (proces hneď, karta vo vlákne), riadok
+    /// denníka. Vráti `true` – dekodér treba spustiť odznova.
+    fn vrat_plny(&mut self, n: &crate::takt_dekodera::Nestiha) -> bool {
+        use crate::takt_dekodera as td;
+        let zapis = td::zapis_parameter(0);
+        let mhz = self.strazca.mhz();
+        PAMAT_TAKTU.lock().unwrap_or_else(|e| e.into_inner()).push(self.druh.clone());
+        let karta = crate::pocasie_domova::karta();
+        println!(
+            "{}{}",
+            td::riadok_nestiha(&self.druh, n, if karta.is_some() { "karta" } else { "proces" }),
+            if zapis.is_err() { " chyba=zapis" } else { "" }
+        );
+        if let Some(k) = karta {
+            let druh = self.druh.clone();
+            let _ = std::thread::Builder::new().name("takt-pamat".into()).spawn(move || {
+                if let Err(e) = td::zapamataj(&k, &druh, mhz) {
+                    println!("FILM_UPOZORNENIE takt dekodéra: zlyhanie sa nezapamätalo na karte ({e})");
+                }
+            });
+        }
+        true
+    }
+}
+
+/// **H260:** druhy obsahu, pri ktorých nižší takt VDEC_1 v tomto procese nestíhal, a text pamäte z karty (prečítaný
+/// raz za proces – stanice IPTV sa prepínajú v tom istom procese).
+static PAMAT_TAKTU: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static PAMAT_TAKTU_KARTA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// **H260 (zapnutie H136):** pred otvorením dekodéra meson-vdec pre H.264 (VDEC_1) zapíše takt podľa obsahu do
+/// parametra jadra; iný dekodér alebo HEVC (vlastný obvod HEVC) nič. Vráti ochranu (len pri nižšom takte) a strážcu,
+/// ktorý po filme vráti 666 MHz. Riadok `FILM_CHLAD vdec1_mhz=…` vždy pri meson-vdec H.264.
+fn takt_vdec1_pred_dekoderom(
+    ovladac: &str,
+    tok: TokVidea,
+    (sirka, vyska): (u32, u32),
+    fps: Option<f64>,
+    hlas: &dyn Fn(&str),
+) -> (Option<TaktFilmu>, crate::takt_dekodera::PoFilme) {
+    use crate::takt_dekodera as td;
+    let mut po = td::PoFilme { zapisane: false };
+    if ovladac != "meson-vdec" || tok != TokVidea::H264 {
+        return (None, po);
+    }
+    let druh = td::druh("h264", sirka, vyska, fps);
+    let zapnute = !std::path::Path::new(td::VYPNUTE).exists();
+    let parameter = td::parameter_je();
+    let zlyhalo = zapnute
+        && parameter
+        && (PAMAT_TAKTU.lock().unwrap_or_else(|e| e.into_inner()).contains(&druh)
+            || td::zlyhalo_z_textu(
+                PAMAT_TAKTU_KARTA.get_or_init(|| {
+                    crate::pocasie_domova::karta().and_then(|k| td::citaj_pamat(&k).ok()).unwrap_or_default()
+                }),
+                &druh,
+            ));
+    let (mut mhz, mut dovod) = td::rozhodni(zapnute, parameter, zlyhalo, sirka, vyska, fps);
+    if parameter {
+        // aj 0 – predošlý prehrávač mohol skončiť bez upratania (pád, signál)
+        match td::zapis_parameter(mhz) {
+            Ok(()) => po.zapisane = mhz != 0,
+            Err(_) => (mhz, dovod) = (0, "chyba_zapisu"),
+        }
+    }
+    hlas(&td::riadok(mhz, &druh, dovod));
+    let strazca = td::Strazca::novy(mhz, Instant::now());
+    (Some(TaktFilmu { druh, strazca }), po)
+}
+
 /// Schopnosti výstupu: zvolená analógová karta (`analog` = jej meno z Nastavení) len podľa karty – stereo,
 /// frekvencie a formáty, ktoré ovládač prijal (16 bitov, pri S32 24); inak HDMI s televízorom z EDID (`None`, ak
 /// televízor zvuk nemá). **H229:** HDMI podľa automatiky ([`crate::cesta_zvuku::schopnosti_hdmi`] – priechod a LPCM
@@ -706,6 +783,11 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
         .map(Duration::from_secs);
     // R169: KLÍČ zväčšil toleranciu časovačov – prehrávač potrebuje presné budenie (obnovenie displeja)
     sys::tolerancia_casovacov(50_000);
+    // H260: VPU na plný takt ešte pred kartou – v Domove môže byť na 333/500 MHz (rovina videa so zväčšovaním na
+    // nižšom takte overená nie je, R175)
+    if let Some(r) = crate::takt_dekodera::vpu_pre_film() {
+        println!("{r}");
+    }
     // A8: príkazy ovládača od správcu systému – riadky na štandardnom vstupe (`ovladac::riadok`)
     let (tx, rx) = std::sync::mpsc::channel();
     // S3: nová podpísaná adresa po vypršaní (riadok `S3_ADRESA`) ide zvlášť
@@ -1449,6 +1531,9 @@ fn prehraj_vnutro(
             return r;
         }
     };
+    // H260: takt VDEC_1 podľa filmu pred otvorením dekodéra (jadro ho uplatní pri každom spustení VDEC_1); po filme
+    // `_po_filme` vráti 666 MHz
+    let (mut takt_filmu, _po_filme) = takt_vdec1_pred_dekoderom(&dekoder.ovladac, tok, (vw, vh), fps, hlas);
     let mut d = PrudDekodera::otvor(&dekoder.cesta, fourcc, vw, vh).map_err(|e| format!("dekodér: {e}"))?;
     v.start_dekoder_ms = Some(start.elapsed().as_millis() as u64);
     // meson-vdec (S905X3 – X96, Odroid C4): značkám snímok sa neverí od začiatku – 1. 12. 14:26 (65cacd4) vrátil
@@ -1485,7 +1570,14 @@ fn prehraj_vnutro(
         najviac,
         start,
         v,
-        (&mut brana, &mut straz, v4l2::snimky_v_poradi_indexov(&dekoder.ovladac), &mut zaciatok, &mut cisty),
+        (
+            &mut brana,
+            &mut straz,
+            v4l2::snimky_v_poradi_indexov(&dekoder.ovladac),
+            &mut zaciatok,
+            &mut cisty,
+            &mut takt_filmu,
+        ),
         &mut meranie,
         // H141 (nález H140 D3): film zo siete (S3, stanica) – dekodér spí až po dlhšej pauze
         nazov == "s3" || nazov == "prud",
@@ -1901,12 +1993,13 @@ fn slucka(
     najviac: Option<Duration>,
     start: Instant,
     v: &mut Vysledok,
-    (brana, straz, poradie, zaciatok, cisty): (
+    (brana, straz, poradie, zaciatok, cisty, takt_filmu): (
         &mut Brana,
         &mut StrazObrazu,
         bool,
         &mut ZaciatokObrazu,
         &mut zaciatok_obrazu::CistyZaciatok,
+        &mut Option<TaktFilmu>,
     ),
     meranie: &mut crate::meranie_filmu::MeranieFilmu,
     siet: bool,
@@ -2137,9 +2230,28 @@ fn slucka(
         }
         // H74: strážca – po (re)štarte bez obrazu a dekodér 3 s nič nevrátil, hoci pakety čaká → znova od ďalšieho
         // bodu prístupu (IPTV 7. 12. 21:36: 16,5 s čierna obrazovka so zvukom, dekodovanych=8 zobrazenych=0)
-        if straz.treba_restart(Instant::now(), !v_dekoderi.is_empty(), p.stav(sys::monotonny_ns()).pauza) {
+        // H260: ochrana nižšieho taktu VDEC_1 – dekodér nestíha (vynechané snímky dve okná po sebe) → 666 MHz,
+        // zapamätať druh obsahu a dekodér odznova (jadro takt uplatní pri novom spustení VDEC_1)
+        let nestiha = match takt_filmu.as_mut().filter(|t| t.strazca.mhz() != 0) {
+            Some(t) => {
+                let s = p.stav(sys::monotonny_ns());
+                let n = t.strazca.kolo(
+                    Instant::now(),
+                    s.synchronizacia.zobrazenych,
+                    s.synchronizacia.vynechanych,
+                    u64::from(v.posunov),
+                    s.pauza || spanok.is_some(),
+                );
+                n.is_some_and(|n| t.vrat_plny(&n))
+            }
+            None => false,
+        };
+        if nestiha
+            || straz.treba_restart(Instant::now(), !v_dekoderi.is_empty(), p.stav(sys::monotonny_ns()).pauza)
+        {
             println!(
-                "FILM_BRANA dovod=bez_obrazu restart_dekodera=ano dekodovanych={} drzanych={} v_dekoderi={} {}",
+                "FILM_BRANA dovod={} restart_dekodera=ano dekodovanych={} drzanych={} v_dekoderi={} {}",
+                if nestiha { "takt_dekodera" } else { "bez_obrazu" },
                 v.dekodovanych,
                 drzane.len(),
                 v_dekoderi.len(),
@@ -2151,10 +2263,16 @@ fn slucka(
             straz_slucky.etapa(Etapa::DekoderOdznova);
             dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, uvolni, poradie, na_rovine)?;
             // H152 (nález H150 D4): reštart po otvorení na obraze I po lehote – do konca prúdu len skutočný kľúč
-            if brana.zlyhanie_dekodera(true) {
+            if !nestiha && brana.zlyhanie_dekodera(true) {
                 println!("FILM_BRANA_LEHOTA_I vypnuta dovod=restart");
             }
-            straz.zatvorena("bez_obrazu", ZDROJ_PRUD, true, brana, Instant::now());
+            straz.zatvorena(
+                if nestiha { "takt_dekodera" } else { "bez_obrazu" },
+                ZDROJ_PRUD,
+                true,
+                brana,
+                Instant::now(),
+            );
             brana.novy_dekoder();
             v_dekoderi.clear();
             cas_paketu.clear();

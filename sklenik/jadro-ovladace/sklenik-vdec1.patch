@@ -9,7 +9,7 @@
  
  #include "vdec_1.h"
  #include "vdec_helpers.h"
-@@ -22,6 +24,79 @@
+@@ -22,6 +24,83 @@
  
  #define MC_SIZE			(4096 * 4)
  
@@ -70,12 +70,16 @@
 +	int mhz = READ_ONCE(sklenik_takt_vdec1_mhz);
 +	unsigned long hz;
 +
-+	if (mhz != 500 && mhz != 400 && mhz != 333 && mhz != 250)
++	if (mhz == 500 || mhz == 400 || mhz == 333 || mhz == 250)
++		hz = mhz * 1000000UL + 666666;
++	else if (clk_get_rate(core->vdec_1_clk) < 600000000UL)
++		/* H260: 0 = späť na 666 MHz aj vtedy, keby hlavné jadro takt pri štarte nenastavovalo */
++		hz = 666666666UL;
++	else
 +		return;
-+	hz = mhz * 1000000UL + 666666;
 +	clk_disable_unprepare(core->vdec_1_clk);
 +	if (clk_set_rate(core->vdec_1_clk, hz))
-+		dev_warn(core->dev_dec, "sklenik H136: takt VDEC_1 %d MHz sa nenastavil\n", mhz);
++		dev_warn(core->dev_dec, "sklenik H136: takt VDEC_1 %lu Hz sa nenastavil\n", hz);
 +	if (clk_prepare_enable(core->vdec_1_clk)) {
 +		/* poistka: späť na takt hlavného jadra (vdec_1_stop hodiny vypína – musia byť zapnuté) */
 +		clk_set_rate(core->vdec_1_clk, 666666666);
@@ -89,7 +93,7 @@
  static int
  vdec_1_load_firmware(struct amvdec_session *sess, const char *fwname)
  {
-@@ -234,6 +309,13 @@
+@@ -234,6 +313,13 @@
  	else
  		amvdec_clear_dos_bits(core, MDEC_PIC_DC_CTRL, BIT(17));
  

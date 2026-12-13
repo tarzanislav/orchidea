@@ -624,7 +624,7 @@ pub fn blok_prepinacov() -> String {
 
 /// R183 – novinky od karty 4edb1db (posledná overená na televízore), ktoré sa dajú vypnúť v SKLENIK.TXT:
 /// (kľúč, čo robí).
-pub const NOVINKY: [(&str, &str); 22] = [
+pub const NOVINKY: [(&str, &str); 24] = [
     ("merac_pamate", "merač toku pamäte DDR (R162, R176)"),
     ("takt_obrazu", "takt obvodu obrazu VPU (R166, R182)"),
     ("merac_taktov", "merač taktov čipu a debugfs (R166)"),
@@ -671,6 +671,14 @@ pub const NOVINKY: [(&str, &str); 22] = [
         "chladne_prehravanie",
         "chladné prehrávanie – film s hardvérovým dekodérom pri nižšom takte a najviac 2 jadrách, adaptívne; TV \
          krabičky, Odroid C4 a RPi s chladnou sadou (H86)",
+    ),
+    (
+        "takt_dekodera",
+        "takt dekodéra videa VDEC_1 podľa filmu – IPTV SD 250 MHz, 1080p25/30 333 MHz, pri nestíhaní 666 (H260)",
+    ),
+    (
+        "takt_obrazu_pri_obraze",
+        "takt obvodu obrazu VPU aj pri zapnutom obraze – Domov Full HD 333 MHz, šetrič 500 MHz, film 666 (H260)",
     ),
 ];
 
