@@ -961,6 +961,20 @@ impl KniznicaS3 {
         self.panel.is_some()
     }
 
+    /// **13. 12.** (vlastník po skúške: „stlačím Späť a kurzor skočí na Filtre hore – nastaviť, aby som sa presunul
+    /// do hlavného menu na položku, z ktorej som sa dostal do obrazovky, jedným kliknutím“): Späť v tomto stave patrí
+    /// hostiteľovi – zameranie do ľavého menu na časť tejto knižnice. Nie pri otvorenom paneli, okne mazania
+    /// a v Hľadať, kým je zameraná klávesnica alebo výsledky (tam Späť vedie najprv na pole hľadania).
+    pub fn spat_do_menu(&self) -> bool {
+        if self.panel.is_some() || self.okno_mazania.is_some() {
+            return false;
+        }
+        if self.zalozka == Zalozka::Hladat && self.zoznam.is_none() && !self.je_nahodny() {
+            return matches!(self.zona, ZonaKniznice::Hlavicka(_));
+        }
+        true
+    }
+
     /// Žánre servera treba (raz, Filmy a Seriály) – hostiteľ ich zistí (`Klient::zanre`) a pošle
     /// [`UdalostKniznice::Zanre`].
     pub fn potrebne_zanre(&mut self) -> bool {

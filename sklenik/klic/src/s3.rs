@@ -10977,6 +10977,12 @@ impl RelaciaS3 {
                     self.obrazovka = predosla;
                     self.hladanie = None;
                     self.okraj_obrazovky();
+                    // **13. 12.** (vlastník: „dostanem sa do hlavného menu do Filmov, ale už sa v menu nedá pohybovať“):
+                    // obrazovka išla do zásobníka bez zamerania (náhľad z menu) – po návrate má zameranie obsah, ak ho
+                    // nemá menu; inak by sa nedalo pohnúť nikde
+                    if !(self.s_menu() && self.menu.v_menu()) {
+                        self.obsah_aktivny(true);
+                    }
                     v.krok = KrokS3::Kresli;
                     // po filme obnoviť domov servera (riadok „Pokračovať“)
                     if matches!(self.obrazovka, ObrazovkaS3::Domov(_))
@@ -11551,8 +11557,16 @@ impl RelaciaS3 {
                     self.obsah_z_menu();
                     v.krok = KrokS3::Kresli;
                 }
+                // **13. 12.** (vlastník): Späť z časti (Filmy, Seriály …) ide do menu – Späť v menu preto nevracia do tej
+                // istej časti (dookola), ale na Domov S3 so zameraným obsahom (ďalšie Späť von zo S3); na Domove ako
+                // doteraz späť do obsahu
                 Some(PrikazMenu::Spat) => {
+                    use orchidea_tv::s3::PolozkaNavigacie as P;
+                    if self.aktivna_polozka() != P::Domov {
+                        self.otvor_z_panela(P::Domov, &mut v);
+                    }
                     self.menu.zameraj(false);
+                    self.menu.nastav_aktivnu(self.aktivna_polozka());
                     self.obsah_aktivny(true);
                     v.krok = KrokS3::Kresli;
                 }
@@ -11596,6 +11610,19 @@ impl RelaciaS3 {
             return v;
         }
         if s_panelom && k == Kluc::Ponuka {
+            self.otvor_panel(&mut v);
+            return v;
+        }
+        // **13. 12.** (vlastník po skúške 12:11: „stlačím Späť a kurzor skočí na Filtre hore … aby som sa presunul do
+        // hlavného menu na položku, z ktorej som sa dostal do obrazovky – jedným kliknutím“): Späť v časti menu
+        // (Filmy, Seriály, Hľadať z poľa, Náhodný výber, Obľúbené, tematický zoznam) = ľavé menu na tejto časti;
+        // tituly vlastného zoznamu (z Mojich zoznamov) idú Späť na zoznamy ako doteraz
+        if s_panelom
+            && k == Kluc::Spat
+            && let ObrazovkaS3::Kniznica(kn) = &self.obrazovka
+            && kn.spat_do_menu()
+            && self.aktivna_polozka() != orchidea_tv::s3::PolozkaNavigacie::MojeZoznamy
+        {
             self.otvor_panel(&mut v);
             return v;
         }
@@ -17024,7 +17051,7 @@ mod skusky {
         assert_eq!(v.krok, KrokS3::Kresli);
         assert!(v.prikazy.iter().all(|p| matches!(p, PrikazS3::Obrazky { .. })), "{:?}", v.prikazy);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Kniznica(_)));
-        // Späť z mriežky ide najprv na záložky (C), zo záložiek zavrie knižnicu
+        // 13. 12.: Späť z mriežky ide do ľavého menu na časť knižnice, Späť v menu na Domov S3
         for _ in 0..3 {
             if matches!(r.obrazovka, ObrazovkaS3::Domov(_)) {
                 break;
@@ -19014,6 +19041,84 @@ mod skusky {
         assert_eq!(kniznice.len(), 3, "{kniznice:?}");
         assert_eq!(&kniznice[..1], &[0], "hlboko v zásobníku bez plagátov: {kniznice:?}");
         assert!(kniznice[1..].iter().all(|&b| b > 0), "2 posledné odložené s plagátmi: {kniznice:?}");
+    }
+
+    /// **13. 12.** (vlastník po skúške 12:11): Späť vo Filmoch a Seriáloch ide jedným stlačením do ľavého menu na
+    /// túto časť (predtým najprv na Filtre a potom zo zásobníka na Domov S3 bez zamerania – „v menu sa už nedá
+    /// pohybovať“); Späť v menu ide na Domov S3 so zameraným obsahom, ďalšie Späť von zo S3; obrazovka zo zásobníka
+    /// má po návrate zameranie, ak ho nemá menu.
+    #[test]
+    fn spat_z_kniznice_do_menu_jednym_stlacenim() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{PolozkaNavigacie as P, UdalostDomovaS3, Zalozka};
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","item_ids":["m1"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+        let strana = |r: &mut RelaciaS3, v: &VysledokS3| {
+            let f = v
+                .prikazy
+                .iter()
+                .find_map(|p| if let PrikazS3::Polozky(f) = p { Some(f.clone()) } else { None })
+                .expect("strana knižnice");
+            let s = lyra_s3::typy::rozober_stranu(
+                br#"{"items":[{"id":"k1","kind":"movie","title":"A"},{"id":"k2","kind":"movie","title":"B"}],
+                    "next_cursor":null}"#,
+            )
+            .unwrap();
+            r.sprava(SpravaS3::Kniznica(orchidea_tv::s3::UdalostKniznice::Strana(f, Box::new(s))));
+        };
+        let kniznica = |r: &RelaciaS3| match &r.obrazovka {
+            ObrazovkaS3::Kniznica(k) => Some(k.zalozka()),
+            _ => None,
+        };
+        // menu → Filmy (náhľad), ▶ do mriežky
+        r.kluc(Kluc::Vlavo);
+        r.kluc(Kluc::Dole);
+        let v = r.pokoj();
+        strana(&mut r, &v);
+        r.kluc(Kluc::Vpravo);
+        assert!(!r.menu.v_menu() && kniznica(&r) == Some(Zalozka::Filmy));
+        // Späť = menu na Filmoch (jedno stlačenie), knižnica ostáva
+        assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli);
+        assert!(r.menu.v_menu() && r.menu.zamerana() == Some(P::Filmy), "{:?}", r.menu.zamerana());
+        assert_eq!(kniznica(&r), Some(Zalozka::Filmy));
+        // Seriály: ▼, náhľad, ▶, Späť = menu na Seriáloch
+        r.kluc(Kluc::Dole);
+        let v = r.pokoj();
+        strana(&mut r, &v);
+        r.kluc(Kluc::Vpravo);
+        assert!(!r.menu.v_menu() && kniznica(&r) == Some(Zalozka::Serialy));
+        r.kluc(Kluc::Spat);
+        assert!(r.menu.v_menu() && r.menu.zamerana() == Some(P::Serialy), "{:?}", r.menu.zamerana());
+        // menu sa dá ovládať (▼ ▲), potom Späť v menu = Domov S3 so zameraným obsahom; ďalšie Späť von zo S3
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.menu.zamerana(), Some(P::MojeZoznamy), "pohyb v menu");
+        r.kluc(Kluc::Hore);
+        assert_eq!(r.menu.zamerana(), Some(P::Serialy));
+        r.kluc(Kluc::Spat);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Domov(d) if d.je_aktivny()) && r.spat.is_empty());
+        assert!(!r.menu.v_menu() && r.menu.aktivna() == P::Domov);
+        assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Zavriet);
+        // obrazovka zo zásobníka (išla tam bez zamerania – náhľad z menu) má po návrate zameranie
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","item_ids":["m1"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+        r.kluc(Kluc::Vlavo);
+        r.kluc(Kluc::Dole);
+        r.pokoj();
+        r.kluc(Kluc::Vpravo);
+        assert!(matches!(&r.spat[..], [ObrazovkaS3::Domov(d)] if !d.je_aktivny()));
+        let mut v = VysledokS3::nic();
+        r.akcia(orchidea_tv::s3::AkciaS3::Zavriet, &mut v);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Domov(d) if d.je_aktivny()), "domov bez zamerania");
     }
 
     /// **H142:** plagát detailu, ktorý nie je v RAM, sa pýta pred pozadím stránky (služba plagátov ide podľa poradia).
