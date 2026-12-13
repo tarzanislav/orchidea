@@ -1114,3 +1114,53 @@ fn h238_najvacsie_pismo_skrati_opis() {
         assert!(v_bezpecnej_ploche(o.x, o.y, o.w, o.h));
     }
 }
+
+/// Hostiteľ s obrázkom podľa id (nie podľa poradia žiadosti) – rovnaké obrázky aj po opätovnej žiadosti.
+fn obsluz_podla_id(d: &mut DetailS3) {
+    loop {
+        let deti = d.potrebne_deti();
+        let obr = d.potrebne_obrazky();
+        if deti.is_empty() && obr.is_empty() {
+            return;
+        }
+        for id in deti {
+            let v = if id == "s1" { ukazka::sezony_s3() } else { ukazka::diely_s3(&id) };
+            d.udalost(UdalostDetailuS3::Deti(id, v));
+        }
+        for z in obr {
+            let w = z.sirka as usize;
+            let n = z.id.bytes().fold(7usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)) % 97;
+            d.udalost(UdalostDetailuS3::Obrazok(z.id, ukazka::obrazok_s3(n, w, w * 9 / 16)));
+        }
+    }
+}
+
+/// **Pamäť (vlastník 13. 12.):** detail hlboko v zásobníku Späť zahodí obrázky; po návrate si ich vypýta znova a obraz
+/// je bod po bode ako pred uvoľnením (zameranie, sezóna a posuny ostávajú).
+#[test]
+fn uvolni_obrazky_a_po_navrate_rovnaky_obraz() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let st = stupnica(VelkostPisma::Bezne);
+    for (druh, polozka) in [("film", ukazka::detail_filmu_s3()), ("seriál", ukazka::detail_serialu_s3())] {
+        let mut d = DetailS3::novy(polozka, st);
+        obsluz_podla_id(&mut d);
+        // rad dielov / hercov – aj ich obrázky
+        for k in [Kluc::Dole, Kluc::Dole, Kluc::Vpravo] {
+            d.udalost(UdalostDetailuS3::Kluc(k));
+            obsluz_podla_id(&mut d);
+        }
+        let pred = d.kresli(&v, 1.0).p;
+        let bajty = d.bajty_obrazkov();
+        let zameranie = d.zameranie();
+        assert!(bajty > 8 << 20, "{druh}: pozadie a zložené pozadie 1080p ({bajty} B)");
+        d.uvolni_obrazky();
+        assert_eq!(d.bajty_obrazkov(), 0, "{druh}");
+        assert_eq!(d.zameranie(), zameranie, "{druh}: zameranie ostáva");
+        d.uvolni_obrazky();
+        assert_eq!(d.bajty_obrazkov(), 0, "{druh}: druhé uvoľnenie nič nemení");
+        obsluz_podla_id(&mut d);
+        let po = d.kresli(&v, 1.0).p;
+        assert!(pred == po, "{druh}: obraz po opätovnom načítaní iný");
+        assert_eq!(d.bajty_obrazkov(), bajty, "{druh}");
+    }
+}

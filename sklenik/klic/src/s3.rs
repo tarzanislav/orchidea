@@ -10920,6 +10920,15 @@ impl RelaciaS3 {
         if !matches!(stara, ObrazovkaS3::Ziadna) {
             self.spat.push(stara);
         }
+        // pamäť (vlastník 13. 12., C): detail nad detailom zásobník Späť neohraničuje a každý detail drží pozadie
+        // a zložené pozadie cez celú šírku (1080p ≈ 17 MB, 4K ≈ 66 MB) – obrázky ostanú len 2 posledným odloženým
+        // (okamžitý Späť H62 má tiež 2), hlbšie ich zahodia a po návrate si ich vypýtajú znova (`ziadosti`)
+        let hlbsie = self.spat.len().saturating_sub(OBRAZOV_V_ZASOBNIKU);
+        for o in &mut self.spat[..hlbsie] {
+            if let ObrazovkaS3::Detail(d) = o {
+                d.uvolni_obrazky();
+            }
+        }
         self.okraj_obrazovky();
         v.krok = KrokS3::Kresli;
     }
@@ -18922,6 +18931,60 @@ mod skusky {
         assert_eq!((v.len(), v.last().map(String::as_str)), (n + 1, Some("http://10.0.0.7:8096")), "{v:?}");
         drop(tx);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **Pamäť (vlastník 13. 12., C):** detail nad detailom – obrázky držia len 2 posledné odložené obrazovky, hlbšie
+    /// detaily ich zahodia; po návrate (Späť) si ich detail vypýta znova.
+    #[test]
+    fn pamat_detaily_hlboko_v_zasobniku_bez_obrazkov() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{UdalostDetailuS3 as UD, UdalostDomovaS3};
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        r.detail_hned.plagat_z_ram = |_, _| None;
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","layout":"poster","item_ids":["m1","m2","m3","m4"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1","backdrop":"/b/1"}},
+                         "m2":{"id":"m2","kind":"movie","title":"B","images":{"poster":"/i/2","backdrop":"/b/2"}},
+                         "m3":{"id":"m3","kind":"movie","title":"C","images":{"poster":"/i/3","backdrop":"/b/3"}},
+                         "m4":{"id":"m4","kind":"movie","title":"D","images":{"poster":"/i/4","backdrop":"/b/4"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+        let obrazok = || orchidea_tv::s3::Plagat { body: vec![0x203040; 64 * 36], w: 64, h: 36 };
+        for id in ["m1", "m2", "m3", "m4"] {
+            let mut v = VysledokS3::nic();
+            r.otvor_detail(id.into(), &mut v);
+            assert!(matches!(&r.obrazovka, ObrazovkaS3::Detail(d) if d.id() == id), "{id}");
+            r.sprava(SpravaS3::Detail(UD::Obrazok(id.into(), obrazok())));
+            r.sprava(SpravaS3::Detail(UD::Obrazok(format!("{id}#plagat"), obrazok())));
+        }
+        let bajty: Vec<(String, usize)> = r
+            .spat
+            .iter()
+            .filter_map(|o| match o {
+                ObrazovkaS3::Detail(d) => Some((d.id().to_string(), d.bajty_obrazkov())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bajty.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["m1", "m2", "m3"]);
+        assert_eq!(bajty[0].1, 0, "hlboko v zásobníku bez obrázkov: {bajty:?}");
+        assert!(bajty[1].1 > 0 && bajty[2].1 > 0, "2 posledné odložené s obrázkami: {bajty:?}");
+        // Späť až na m1 – vypýta si pozadie aj plagát znova
+        let mut ziadosti = Vec::new();
+        for _ in 0..3 {
+            let v = r.kluc(Kluc::Spat);
+            ziadosti = v
+                .prikazy
+                .iter()
+                .flat_map(|p| match p {
+                    PrikazS3::Obrazky { ziadosti, .. } => ziadosti.iter().map(|z| z.id.clone()).collect(),
+                    _ => Vec::new(),
+                })
+                .collect();
+        }
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Detail(d) if d.id() == "m1"));
+        assert!(ziadosti.contains(&"m1".to_string()), "pozadie znova: {ziadosti:?}");
+        assert!(ziadosti.contains(&"m1#plagat".to_string()), "plagát znova: {ziadosti:?}");
     }
 
     /// **H142:** plagát detailu, ktorý nie je v RAM, sa pýta pred pozadím stránky (služba plagátov ide podľa poradia).

@@ -2593,6 +2593,32 @@ impl DetailS3 {
         std::mem::take(&mut self.znova_ziadosti)
     }
 
+    /// **Pamäť (vlastník 13. 12.):** zahodí obrázky (pozadie, plagát, zábery dielov, fotky hercov) a zložené pozadie
+    /// stránky – hostiteľ to robí pri detaile hlboko v zásobníku Späť (pozadie aj zložené pozadie majú celú šírku
+    /// obrazovky: pri 1080p spolu ≈ 17 MB, pri 4K ≈ 66 MB). Údaje, sezóny, diely, zameranie a posuny ostávajú; po
+    /// návrate si obrazovka obrázky vypýta znova cez [`Self::potrebne_obrazky`]. Bez obrázkov nič nemení.
+    pub fn uvolni_obrazky(&mut self) {
+        if self.bajty_obrazkov() == 0 {
+            return;
+        }
+        self.pozadie = None;
+        self.plagat = None;
+        self.obrazky.clear();
+        *self.zlozene.get_mut() = None;
+        self.ziadane.clear();
+        self.verzia_pozadia += 1;
+        self.verzia = crate::domov::nova_verzia();
+    }
+
+    /// Bajty obrázkov v pamäti obrazovky (obrázky a zložené pozadie) – pre hostiteľa a skúšky.
+    pub fn bajty_obrazkov(&self) -> usize {
+        let p = |p: &Plagat| p.body.len() * 4;
+        self.pozadie.as_ref().map_or(0, p)
+            + self.plagat.as_ref().map_or(0, p)
+            + self.obrazky.values().map(p).sum::<usize>()
+            + self.zlozene.borrow().as_ref().map_or(0, |(_, b)| b.len() * 4)
+    }
+
     /// Obrázky, ktoré ešte chýbajú (pozadie, plagát, zábery viditeľných dielov, fotky hercov); každý raz.
     pub fn potrebne_obrazky(&mut self) -> Vec<ZiadostObrazka> {
         self.verzia = crate::domov::nova_verzia();
