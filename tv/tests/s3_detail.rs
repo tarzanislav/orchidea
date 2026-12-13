@@ -1068,8 +1068,15 @@ fn h238_detail_na_jednu_obrazovku() {
             assert!(d0.stupnica().text.velkost <= (st.text.velkost / 2.0 / 2.0).round() * 2.0 + 1e-3);
             assert!(d0.stupnica().titul.velkost <= (st.titul.velkost / 2.0 / 2.0).round() * 2.0 + 1e-3);
             let mut videne = BTreeSet::new();
-            let mut front = vec![d0];
-            while let Some(d) = front.pop() {
+            // v zásobníku len postupnosti klávesov, nie kópie detailu s obrázkami (pozadie 1920 × 1080, plagát,
+            // fotky hercov) – kópie pre každý stav vzali na x86-64 517 MB a proces na ARMv6 s 512 MB skončil bez
+            // hlásenia (CI 748545d, f47fe1b); stav sa zopakuje z `d0` v rovnakom poradí, skúša sa to isté
+            let mut front: Vec<Vec<Kluc>> = vec![Vec::new()];
+            while let Some(cesta) = front.pop() {
+                let mut d = d0.clone();
+                for &k in &cesta {
+                    kluc(&mut d, k);
+                }
                 let Some(z) = d.zameranie() else { continue };
                 if !videne.insert(format!("{z:?} {}", d.vybrana_sezona().unwrap_or_default())) {
                     continue;
@@ -1078,9 +1085,9 @@ fn h238_detail_na_jednu_obrazovku() {
                 let o = d.zamerany_prvok().unwrap();
                 assert!(v_bezpecnej_ploche(o.x, o.y, o.w, o.h), "{meno} {druh} {z:?}: {o:?}");
                 for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
-                    let mut d2 = d.clone();
-                    kluc(&mut d2, k);
-                    front.push(d2);
+                    let mut c2 = cesta.clone();
+                    c2.push(k);
+                    front.push(c2);
                 }
             }
             if druh == "film" {
