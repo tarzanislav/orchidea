@@ -1846,6 +1846,7 @@ impl KniznicaS3 {
         let n = self.roz.stlpcov;
         let od = self.prvy_rad * n;
         let po = ((self.prvy_rad + self.radov_na_obrazovke() + 1) * n).min(self.polozky.len());
+        self.zahod_obrazky_mimo_okna();
         let mut v = Vec::new();
         for p in self.polozky.get(od..po).unwrap_or(&[]) {
             if self.obrazky.borrow().contains_key(&p.id) || self.ziadane.contains(&p.id) {
@@ -1872,6 +1873,45 @@ impl KniznicaS3 {
     pub fn zabudni_ziadosti(&mut self) {
         self.verzia = crate::domov::nova_verzia();
         self.ziadane.clear();
+    }
+
+    /// **Pamäť (vlastník 13. 12.):** riadky mriežky, ktorých plagáty knižnica drží – obrazovka, predčítanie
+    /// ([`Self::predcitanie_obrazkov`]: 2 obrazovky pod, 2 rady nad) a rezerva rovnakej veľkosti nad aj pod (návrat
+    /// o kúsok bez novej žiadosti). Doteraz ostali plagáty všetkých prezretých titulov – pri 1000 tituloch
+    /// a 1080p ≈ 170 MB.
+    fn okno_obrazkov(&self) -> std::ops::Range<usize> {
+        let (n, radov, p) = (self.roz.stlpcov.max(1), self.radov_na_obrazovke(), self.prvy_rad);
+        p.saturating_sub(2 * radov + 2) * n..((p + 5 * radov + 2) * n).min(self.polozky.len())
+    }
+
+    /// **Pamäť:** plagáty (aj vypýtané) mimo [`Self::okno_obrazkov`] preč – pri návrate na ne sa vypýtajú znova
+    /// (hostiteľ ich má v pamäti obrázkov alebo na karte).
+    fn zahod_obrazky_mimo_okna(&mut self) {
+        let okno = self.okno_obrazkov();
+        let mut obrazky = self.obrazky.borrow_mut();
+        if obrazky.is_empty() && self.ziadane.is_empty() {
+            return;
+        }
+        let v_okne: BTreeSet<&str> =
+            self.polozky.get(okno).unwrap_or(&[]).iter().map(|p| p.id.as_str()).collect();
+        obrazky.retain(|id, _| v_okne.contains(id.as_str()));
+        self.ziadane.retain(|id| v_okne.contains(id.as_str()));
+    }
+
+    /// **Pamäť (vlastník 13. 12.):** zahodí všetky plagáty – hostiteľ to robí pri knižnici hlboko v zásobníku Späť;
+    /// po návrate si ich vypýta znova cez [`Self::potrebne_obrazky`]. Položky, zameranie a posun ostávajú.
+    pub fn uvolni_obrazky(&mut self) {
+        if self.obrazky.get_mut().is_empty() {
+            return;
+        }
+        self.obrazky.get_mut().clear();
+        self.ziadane.clear();
+        self.verzia = crate::domov::nova_verzia();
+    }
+
+    /// Bajty plagátov v pamäti obrazovky – pre hostiteľa a skúšky.
+    pub fn bajty_obrazkov(&self) -> usize {
+        self.obrazky.borrow().values().map(|p| p.body.len() * 4).sum()
     }
 
     /// H58 (A): obrázky na **predčítanie** (nižšia priorita, len do pamäte hostiteľa) – ďalšia obrazovka radov

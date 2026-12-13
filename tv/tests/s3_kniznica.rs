@@ -1880,3 +1880,42 @@ fn h248_oblubene_vymazat_vsetko() {
     assert_eq!(k(&mut iny, Kluc::Hore), AkciaS3::Nic, "iný zoznam – ▲ z prvého radu nič");
     assert_eq!(iny.zameranie(), ZonaKniznice::Mriezka(0));
 }
+
+/// Hostiteľ: dodá plagáty, o ktoré knižnica požiada (obrázok podľa čísla v id – rovnaký aj pri opätovnej žiadosti).
+fn dodaj_plagaty(s: &mut KniznicaS3) {
+    s.zabudni_ziadosti();
+    for z in s.potrebne_obrazky() {
+        let i: usize = z.id.trim_start_matches(char::is_alphabetic).parse().unwrap_or(0);
+        s.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
+    }
+}
+
+/// **Pamäť (vlastník 13. 12.):** knižnica drží plagáty len v okne okolo obrazovky (doteraz všetky prezreté – pri 1000
+/// tituloch ≈ 170 MB); po návrate hore si ich vypýta znova a obraz je bod po bode rovnaký; `uvolni_obrazky` (knižnica
+/// hlboko v zásobníku Späť) zahodí všetky.
+#[test]
+fn pamat_plagaty_len_v_okne_a_uvolnenie() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut s = KniznicaS3::nova(stupnica(VelkostPisma::Bezne), Zalozka::Filmy);
+    odpovedz(&mut s, 600, None);
+    dodaj_plagaty(&mut s);
+    let pred = s.kresli(&v, 1.0).p;
+    let plagat = 210 * 315 * 4;
+    let mut najviac = 0;
+    for _ in 0..80 {
+        k(&mut s, Kluc::Dole);
+        dodaj_plagaty(&mut s);
+        najviac = najviac.max(s.bajty_obrazkov() / plagat);
+    }
+    assert!(najviac >= 20, "plagáty sa dodávali ({najviac})");
+    assert!(najviac <= 200, "najviac {najviac} plagátov z 600 – mimo okna sa nezahadzujú");
+    for _ in 0..80 {
+        k(&mut s, Kluc::Hore);
+        dodaj_plagaty(&mut s);
+    }
+    assert!(pred == s.kresli(&v, 1.0).p, "po návrate hore iný obraz");
+    s.uvolni_obrazky();
+    assert_eq!(s.bajty_obrazkov(), 0);
+    dodaj_plagaty(&mut s);
+    assert!(pred == s.kresli(&v, 1.0).p, "po uvoľnení a dodaní iný obraz");
+}

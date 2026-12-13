@@ -10920,13 +10920,16 @@ impl RelaciaS3 {
         if !matches!(stara, ObrazovkaS3::Ziadna) {
             self.spat.push(stara);
         }
-        // pamäť (vlastník 13. 12., C): detail nad detailom zásobník Späť neohraničuje a každý detail drží pozadie
-        // a zložené pozadie cez celú šírku (1080p ≈ 17 MB, 4K ≈ 66 MB) – obrázky ostanú len 2 posledným odloženým
-        // (okamžitý Späť H62 má tiež 2), hlbšie ich zahodia a po návrate si ich vypýtajú znova (`ziadosti`)
+        // pamäť (vlastník 13. 12., C): zásobník Späť nemá hornú hranicu (detail nad detailom, panel Filmy / Seriály
+        // pridá novú knižnicu) a detail drží pozadie a zložené pozadie cez celú šírku (1080p ≈ 17 MB, 4K ≈ 66 MB),
+        // knižnica plagáty – obrázky ostanú len 2 posledným odloženým (okamžitý Späť H62 má tiež 2), hlbšie ich
+        // zahodia a po návrate si ich vypýtajú znova (`ziadosti`)
         let hlbsie = self.spat.len().saturating_sub(OBRAZOV_V_ZASOBNIKU);
         for o in &mut self.spat[..hlbsie] {
-            if let ObrazovkaS3::Detail(d) = o {
-                d.uvolni_obrazky();
+            match o {
+                ObrazovkaS3::Detail(d) => d.uvolni_obrazky(),
+                ObrazovkaS3::Kniznica(k) => k.uvolni_obrazky(),
+                _ => {}
             }
         }
         self.okraj_obrazovky();
@@ -18985,6 +18988,32 @@ mod skusky {
         assert!(matches!(&r.obrazovka, ObrazovkaS3::Detail(d) if d.id() == "m1"));
         assert!(ziadosti.contains(&"m1".to_string()), "pozadie znova: {ziadosti:?}");
         assert!(ziadosti.contains(&"m1#plagat".to_string()), "plagát znova: {ziadosti:?}");
+        // knižnice (panel Filmy / Seriály pridá vždy novú) – rovnako
+        let strana = lyra_s3::typy::rozober_stranu(
+            br#"{"items":[{"id":"k1","kind":"movie","title":"A","images":{"poster":"/i/1"}}],"next_cursor":null}"#,
+        )
+        .unwrap();
+        for i in 0..4 {
+            let mut k = orchidea_tv::s3::KniznicaS3::zoznamu(stupnica(), &format!("z{i}"), "Z");
+            let f = k.potrebna_strana().expect("žiadosť strany");
+            let _ =
+                k.udalost(orchidea_tv::s3::UdalostKniznice::Strana(Box::new(f), Box::new(strana.clone())));
+            let _ = k.udalost(orchidea_tv::s3::UdalostKniznice::Obrazok("k1".into(), obrazok()));
+            assert!(k.bajty_obrazkov() > 0);
+            let mut v = VysledokS3::nic();
+            r.otvor(ObrazovkaS3::Kniznica(Box::new(k)), &mut v);
+        }
+        let kniznice: Vec<usize> = r
+            .spat
+            .iter()
+            .filter_map(|o| match o {
+                ObrazovkaS3::Kniznica(k) => Some(k.bajty_obrazkov()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kniznice.len(), 3, "{kniznice:?}");
+        assert_eq!(&kniznice[..1], &[0], "hlboko v zásobníku bez plagátov: {kniznice:?}");
+        assert!(kniznice[1..].iter().all(|&b| b > 0), "2 posledné odložené s plagátmi: {kniznice:?}");
     }
 
     /// **H142:** plagát detailu, ktorý nie je v RAM, sa pýta pred pozadím stránky (služba plagátov ide podľa poradia).
