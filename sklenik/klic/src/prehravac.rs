@@ -398,15 +398,17 @@ fn schopnosti_zvuku_z_edid(
         }
         _ => crate::cesta_zvuku::Zlyhania::default(),
     };
+    // H261: úprava jadra NLPCM pre priechod cez I2S (S905X3) – jeden súbor sysfs pri štarte filmu
+    let jadro_nlpcm = crate::cesta_zvuku::jadro_nlpcm();
     let mut podklad =
-        crate::cesta_zvuku::Podklad { tv: tv.clone(), analog: false, volba, odtlacok, zlyhania };
+        crate::cesta_zvuku::Podklad { tv: tv.clone(), analog: false, volba, odtlacok, zlyhania, jadro_nlpcm };
     if tv.is_none() && analog.is_none() {
         return (bez_zvuku(), None, "nie(televízor nemá zvuk v EDID)".into(), podklad);
     }
     match crate::zvuk::film::najdi_vystup() {
         Ok(vy) => {
             podklad.analog = analog.as_deref() == Some(vy.meno.as_str());
-            let povolenia = crate::cesta_zvuku::Povolenia::pre(volba, zlyhania);
+            let povolenia = crate::cesta_zvuku::Povolenia::pre(volba, zlyhania, jadro_nlpcm);
             match schopnosti_vystupu(tv.as_ref(), &vy, analog.as_deref(), povolenia) {
                 Some(s) => {
                     let popis = format!("{}({})", vy.zariadenie, vy.meno);
@@ -1464,18 +1466,18 @@ fn prehraj_vnutro(
     {
         hlas(&r);
     }
-    // H229: priechod cez I2S (Amlogic – S16/S32, nie podrámce IEC 60958 ako vc4): bit „nie PCM“ stavu kanála dáva
-    // ovládač HDMI, nie KLÍČ – na televízore ešte neoverené
+    // H261: štart priechodu – výstup (I2S: bit „nie PCM“ dáva ovládač HDMI s úpravou jadra NLPCM; podrámce IEC 60958:
+    // bit je v dátach), stav úpravy jadra, kodek a takt linky HDMI
     if zvuk.is_some()
-        && p.info().zvuk.as_ref().is_some_and(|z| {
-            z.nastavenie.priechod.is_some()
-                && z.nastavenie.format != orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe
-        })
+        && let Some(z) = p.info().zvuk.as_ref().filter(|z| z.nastavenie.priechod.is_some())
     {
-        hlas(
-            "FILM_UPOZORNENIE zvuk: priechod cez I2S (S16/S32) – stav kanála „nie PCM“ dáva ovládač HDMI, \
-             neoverené (H229)",
-        );
+        let i2s = z.nastavenie.format != orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe;
+        hlas(&crate::cesta_zvuku::riadok_priechodu(
+            i2s,
+            podklad.jadro_nlpcm,
+            &z.kodek,
+            z.nastavenie.frekvencia,
+        ));
     }
     hlas(&format!(
         "FILM verzia=1 subor={} kontajner={} tok={} video={vw}x{vh} fps={} dekoder={} rezim={}x{}@{:.3} \
@@ -3451,6 +3453,7 @@ mod skusky {
             priechod: true,
             viac_kanalov: true,
             zlyhania: crate::cesta_zvuku::Zlyhania::default(),
+            jadro_nlpcm: None,
         }
     }
 
@@ -3459,6 +3462,7 @@ mod skusky {
             priechod: false,
             viac_kanalov: false,
             zlyhania: crate::cesta_zvuku::Zlyhania::default(),
+            jadro_nlpcm: None,
         }
     }
 
@@ -3496,6 +3500,17 @@ mod skusky {
         let analog = VystupZvuku { meno: "Headphones".into(), ..vsetky.clone() };
         let s = schopnosti_vystupu(Some(&tv(true, true)), &analog, Some("Headphones"), vsetko()).unwrap();
         assert!(!s.priechod_ac3 && !s.priechod_eac3);
+        // H261: HDMI cez I2S (X96 – S16/S32, bez podrámcov) – priechod len s úpravou jadra NLPCM zapnutou
+        let i2s = VystupZvuku {
+            meno: "TOHDMITX".into(),
+            formaty: vec![FormatVzoriekHdmi::S16Le, FormatVzoriekHdmi::S32Le],
+            ..vsetky.clone()
+        };
+        for (jadro, ok) in [(None, false), (Some(false), false), (Some(true), true)] {
+            let pov = crate::cesta_zvuku::Povolenia { jadro_nlpcm: jadro, ..vsetko() };
+            let s = schopnosti_vystupu(Some(&tv(true, true)), &i2s, None, pov).unwrap();
+            assert_eq!((s.priechod_ac3, s.priechod_eac3), (ok, ok), "I2S, jadro {jadro:?}");
+        }
     }
 
     /// **H229:** cena zvuku v `FILM_ZVUK` – 30 s zvuku 48 kHz, dekódovanie 450 ms, 60 dávok → 15 ms na 1 s, 2 dávky

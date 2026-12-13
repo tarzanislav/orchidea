@@ -1,0 +1,96 @@
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -184,6 +184,12 @@
+ 	unsigned int audio_cts;
+ 	unsigned int audio_n;
+ 	bool audio_enable;
++	/*
++	 * SKLENÍK (H261): priechod IEC 61937 cez I2S je zapnutý (bit NLPCM a bajty 0–2 stavu kanála zapísané);
++	 * pôvodné hodnoty registrov FC_AUDSCHNLS0–2 sa pri ďalšom PCM vrátia presne
++	 */
++	bool sklenik_nlpcm_zapnute;
++	u8 sklenik_povodne_schnls[3];
+ 
+ 	unsigned int reg_shift;
+ 	struct regmap *regm;
+@@ -622,20 +628,70 @@
+ }
+ 
+ /*
+- * When transmitting IEC60958 linear PCM audio, these registers allow to
+- * configure the channel status information of all the channel status
+- * bits in the IEC60958 frame. For the moment this configuration is only
+- * used when the I2S audio interface, General Purpose Audio (GPA),
+- * or AHB audio DMA (AHBAUDDMA) interface is active
+- * (for S/PDIF interface this information comes from the stream).
++ * SKLENÍK (H261): priamy prúd zvuku (passthrough AC-3, E-AC-3 – IEC 61937) cez rozhranie I2S.
++ *
++ * Pri I2S nemajú vzorky podrámce IEC 60958 – stav kanála (IEC 60958-3) skladá vysielač z registrov FC_AUDSCHNLS0–8
++ * a príznak „údaje nie sú lineárne PCM“ z bitu NLPCM registra AUD_CONF2 (bit 0 HBR, bit 1 NLPCM, bit 2 vkladanie
++ * bitov PCUV – verejný opis registra Synopsys v konferencii dri-devel). Hlavné jadro zapisuje len bajty 3 a 4
++ * stavu kanála a NLPCM nenastaví → televízor berie dávky IEC 61937 ako PCM (šum).
++ *
++ * Táto úprava: keď bajt 0 stavu kanála (z prvku ALSA „IEC958 Playback Default“) má bit 1 = ne-lineárny PCM, nastaví
++ * NLPCM a zapíše aj bajty 0–2 (ochrana kopírovania, kategória, číslo zdroja). Pri lineárnom PCM sa nemení nič – len
++ * keď predtým bežal priechod, vrátia sa pôvodné hodnoty a NLPCM sa zmaže. HBR netreba: E-AC-3 ide ako 2 kanály
++ * 192 kHz (IEC 61937-3), nie ako 8 kanálov 768 kHz. 0 = správanie hlavného jadra (KLÍČ potom priechod cez I2S
++ * nepoužije – číta tento prepínač).
++ */
++static bool sklenik_nlpcm = true;
++module_param(sklenik_nlpcm, bool, 0644);
++MODULE_PARM_DESC(sklenik_nlpcm, "Priechod IEC 61937 cez I2S: bit NLPCM a celý stav kanála (H261)");
++
++/* IEC 60958-3, spotrebiteľský formát, bajt 0 bit 1: údaje nie sú lineárne PCM */
++#define SKLENIK_IEC_B0_NEPCM		0x02
++/* IEC 60958-3, bajt 0 bit 2: kopírovanie povolené (pole „copyright“ registra FC_AUDSCHNLS0) */
++#define SKLENIK_IEC_B0_KOPIROVANIE	0x04
++/* AUD_CONF2 bit 1: rozhranie I2S nesie ne-lineárny PCM */
++#define SKLENIK_AUD_CONF2_NLPCM		0x02
++/* FC_AUDSCHNLS2 bity 3:0: číslo zdroja (bajt 2 bity 0–3 stavu kanála) */
++#define SKLENIK_SCHNLS2_ZDROJ		0x0f
++
++/*
++ * Stav kanála IEC 60958 pre rozhrania I2S, GPA a AHB (pri S/PDIF ho nesie samotný prúd). Bajty 3 (frekvencia,
++ * presnosť taktu) a 4 (dĺžka slova, pôvodná frekvencia) sa zapisujú vždy ako v hlavnom jadre; bajty 0–2 a NLPCM
++ * len pri ne-lineárnom PCM (SKLENÍK H261).
+  */
+ void dw_hdmi_set_channel_status(struct dw_hdmi *hdmi,
+ 				u8 *channel_status)
+ {
+-	/*
+-	 * Set channel status register for frequency and word length.
+-	 * Use default values for other registers.
+-	 */
++	const u8 *s = channel_status;
++	bool nepcm = READ_ONCE(sklenik_nlpcm) && (s[0] & SKLENIK_IEC_B0_NEPCM);
++
++	mutex_lock(&hdmi->audio_mutex);
++	if (nepcm) {
++		if (!hdmi->sklenik_nlpcm_zapnute) {
++			hdmi->sklenik_povodne_schnls[0] = hdmi_readb(hdmi, HDMI_FC_AUDSCHNLS0);
++			hdmi->sklenik_povodne_schnls[1] = hdmi_readb(hdmi, HDMI_FC_AUDSCHNLS1);
++			hdmi->sklenik_povodne_schnls[2] = hdmi_readb(hdmi, HDMI_FC_AUDSCHNLS2);
++			hdmi->sklenik_nlpcm_zapnute = true;
++		}
++		/* bajt 0: ochrana kopírovania (pole CGMS-A ostáva) */
++		hdmi_modb(hdmi, (s[0] & SKLENIK_IEC_B0_KOPIROVANIE) ? 1 : 0,
++			  HDMI_FC_AUDSCHNLS0_COPYRIGHT_MASK, HDMI_FC_AUDSCHNLS0);
++		/* bajt 1: kód kategórie */
++		hdmi_writeb(hdmi, s[1], HDMI_FC_AUDSCHNLS1);
++		/* bajt 2: číslo zdroja (čísla kanálov majú vlastné registre FC_AUDSCHNLS3–6) */
++		hdmi_modb(hdmi, s[2] & SKLENIK_SCHNLS2_ZDROJ, SKLENIK_SCHNLS2_ZDROJ, HDMI_FC_AUDSCHNLS2);
++		/* len bit NLPCM – HBR a vkladanie PCUV ostávajú, ako ich nastavil hardvér alebo jadro */
++		hdmi_modb(hdmi, SKLENIK_AUD_CONF2_NLPCM, SKLENIK_AUD_CONF2_NLPCM, HDMI_AUD_CONF2);
++	} else if (hdmi->sklenik_nlpcm_zapnute) {
++		/* návrat z priechodu na PCM: presne pôvodné hodnoty */
++		hdmi_modb(hdmi, 0, SKLENIK_AUD_CONF2_NLPCM, HDMI_AUD_CONF2);
++		hdmi_writeb(hdmi, hdmi->sklenik_povodne_schnls[0], HDMI_FC_AUDSCHNLS0);
++		hdmi_writeb(hdmi, hdmi->sklenik_povodne_schnls[1], HDMI_FC_AUDSCHNLS1);
++		hdmi_writeb(hdmi, hdmi->sklenik_povodne_schnls[2], HDMI_FC_AUDSCHNLS2);
++		hdmi->sklenik_nlpcm_zapnute = false;
++	}
++	mutex_unlock(&hdmi->audio_mutex);
++
+ 	hdmi_writeb(hdmi, channel_status[3], HDMI_FC_AUDSCHNLS7);
+ 	hdmi_writeb(hdmi, channel_status[4], HDMI_FC_AUDSCHNLS8);
+ }

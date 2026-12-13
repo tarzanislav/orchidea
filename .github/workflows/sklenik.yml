@@ -682,6 +682,9 @@ jobs:
           # R187: Full HD bez kódovania signálu (scrambling) aj pri televízore, ktorý ho podporuje – ako RPi; prepínač
           # /sys/module/dw_hdmi/parameters/sklenik_bez_kodovania (KLÍČ: hdmi_bez_kodovania=nie vráti kódovanie)
           patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-hdmi.patch
+          # H261: priamy prúd zvuku (AC-3, E-AC-3 – IEC 61937) cez I2S – pri ne-PCM bit NLPCM a celý stav kanála;
+          # prepínač /sys/module/dw_hdmi/parameters/sklenik_nlpcm (KLÍČ povolí priechod cez I2S len keď je Y)
+          patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-hdmi-zvuk.patch
           # R189: karta SD, ktorá neprečíta voliteľné rozširujúce registre, sa už nezahodí; strop taktu SD
           # (/sys/module/mmc_core/parameters/sklenik_sd_max_khz) – KLÍČ ho zníži, keď karta opakovane zlyháva
           patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-sd.patch
@@ -695,6 +698,8 @@ jobs:
           grep -q "H260: 0 = späť na 666 MHz" drivers/staging/media/meson/vdec/vdec_1.c || { echo "úprava H260 sa neuplatnila"; exit 1; }
           grep -q sklenik_sd_max_khz drivers/mmc/core/sd.c || { echo "úprava R189 sa neuplatnila"; exit 1; }
           grep -q sklenik_bez_kodovania drivers/gpu/drm/bridge/synopsys/dw-hdmi.c || { echo "úprava R187 sa neuplatnila"; exit 1; }
+          grep -q "module_param(sklenik_nlpcm" drivers/gpu/drm/bridge/synopsys/dw-hdmi.c || { echo "úprava H261 sa neuplatnila"; exit 1; }
+          grep -q SKLENIK_AUD_CONF2_NLPCM drivers/gpu/drm/bridge/synopsys/dw-hdmi.c || { echo "úprava H261 (NLPCM) chýba"; exit 1; }
           # R167: vlastný ovládač hlbokého spánku jadier (cpuidle cez PSCI) – pri štarte vypnutý, zapína ho KLÍČ
           cp ../sklenik/jadro-ovladace/sklenik_jadra.c drivers/cpuidle/
           echo 'obj-$(CONFIG_ARM_PSCI_FW) += sklenik_jadra.o' >> drivers/cpuidle/Makefile
@@ -735,6 +740,7 @@ jobs:
           grep -q " sklenik_hevc_ops$" System.map || { echo "vlastný kodek HEVC chýba v jadre"; exit 1; }
           grep -q " skl_nastav$" System.map || { echo "vlastný ovládač spánku jadier chýba v jadre"; exit 1; }
           grep -q " skl_prerusenie$" System.map || { echo "vlastný spoločný časovač budenia chýba v jadre"; exit 1; }
+          grep -q "__param_sklenik_nlpcm" System.map || { echo "prepínač H261 sklenik_nlpcm chýba v jadre"; exit 1; }
           # firmvér Amlogic nesmie byť v jadre (licencia)
           ! grep -q "^CONFIG_EXTRA_FIRMWARE=\".*meson" .config
           mkdir -p ../jadro-vystup/amlogic/dtb/amlogic

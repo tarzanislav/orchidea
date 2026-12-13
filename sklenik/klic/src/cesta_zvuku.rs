@@ -28,7 +28,11 @@
 //! **Bit „nie PCM“ cez I2S (X96, Amlogic TOHDMITX):** stav kanála IEC 60958 z jadra prehrávania sa pred otvorením PCM
 //! zapíše do prvku ovládača HDMI „IEC958 Playback Default“ (`zvuk_cesta::stav_kanala_hdmi`, denník `FILM_ZVUK_STAV`);
 //! pri konci priechodu a pri ďalšom PCM sa vráti na PCM; prvok nie je alebo zápis zlyhal → priechod sa nespustí
-//! (poistka a, H244). Či ho ovládač HDMI televízoru naozaj pošle, je [H] (dw-hdmi I2S berie len bajty 3 a 4 – H244).
+//! (poistka a, H244). Hlavné jadro dw-hdmi pri I2S berie len bajty 3 a 4 a bit NLPCM nenastaví (H244) – **H261:**
+//! vlastná úprava jadra `sklenik-hdmi-zvuk.patch` pri ne-PCM nastaví NLPCM a zapíše celý stav kanála; KLÍČ povolí
+//! priechod cez I2S len vtedy, keď jadro úpravu má a je zapnutá ([`jadro_nlpcm`] – prepínač [`PREPINAC_NLPCM`]).
+//! Denník pri štarte priechodu: `ZVUK_PRIECHOD vystup=i2s jadro_nlpcm=ano kodek=eac3 rychlost=192000`
+//! ([`riadok_priechodu`]).
 //!
 //! Denník pri štarte filmu: `FILM_ZVUK cesta=priechod format=eac3|ac3 rychlost_hz=192000|48000 dovod=edid:… volba=…`,
 //! inak `FILM_ZVUK cesta=lpcm6|stereo dovod=edid:lpcm2+ac3+eac3[,príčina]|priechod_odmietnuty:… volba=…`.
@@ -43,16 +47,55 @@ use sklenik_karta::ZvukVystup;
 /// Priechod AC-3 / E-AC-3 do televízora v automatike – **H239 zapnutý** (poistky a, b, c a voľba Len stereo).
 pub const PRIECHOD_OVERENY: bool = true;
 
-/// **A (nález H244 Z2, 12. 12.):** priechod cez I2S (S905X3 – X96 Max Plus, Odroid C4) overený. Zatiaľ **nie**:
-/// ovládač jadra dw-hdmi pri I2S zapíše zo stavu kanála len bajty 3 a 4 (frekvencia, dĺžka slova) a bit NLPCM
-/// nenastaví [F, zdroj jadra Linux] → televízor by dostal IEC 61937 ako PCM = hlasný šum. Kým úpravu jadra
-/// neoverí meranie, priechod len cez výstup s podrámcami IEC 60958 (RPi vc4-hdmi – bit „nie PCM“ nesie podrámec).
-pub const PRIECHOD_I2S_OVERENY: bool = false;
+/// **H261 – prepínač úpravy jadra** `sklenik-hdmi-zvuk.patch` (S905X3 – X96 Max Plus, Odroid C4; cesta od koreňa).
+/// Hlavné jadro dw-hdmi pri I2S zapíše zo stavu kanála len bajty 3 a 4 a bit NLPCM nenastaví [F, zdroj Linux
+/// 6.18.64] → televízor by dostal IEC 61937 ako PCM = hlasný šum. Úprava pri ne-PCM nastaví NLPCM (AUD_CONF2 bit 1)
+/// a zapíše bajty 0–4; súbor je len v jadre s úpravou: `Y` = zapnutá, `N` = vypnutá (správanie hlavného jadra).
+pub const PREPINAC_NLPCM: &str = "sys/module/dw_hdmi/parameters/sklenik_nlpcm";
 
-/// Výstup vie priechod: podrámce IEC 60958 (bit stavu kanála v dátach), I2S len po overení
-/// ([`PRIECHOD_I2S_OVERENY`]).
-pub fn vystup_vie_priechod(vy: &VystupZvuku) -> bool {
-    PRIECHOD_I2S_OVERENY || vy.formaty.contains(&orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe)
+/// **H261:** má jadro úpravu NLPCM pre I2S? `None` = jadro bez úpravy (súbor nie je), `Some(true)` = zapnutá,
+/// `Some(false)` = vypnutá (`koren` = `/`, v skúškach dočasný priečinok).
+pub fn jadro_nlpcm_v(koren: &std::path::Path) -> Option<bool> {
+    match std::fs::read_to_string(koren.join(PREPINAC_NLPCM)).ok()?.trim() {
+        "Y" | "1" => Some(true),
+        _ => Some(false),
+    }
+}
+
+/// **H261:** [`jadro_nlpcm_v`] tohto systému – číta sa raz pri štarte filmu (jeden malý súbor sysfs).
+pub fn jadro_nlpcm() -> Option<bool> {
+    jadro_nlpcm_v(std::path::Path::new("/"))
+}
+
+/// Text stavu úpravy jadra do denníka: `ano`, `vypnute`, `nie` (jadro bez úpravy).
+pub fn text_nlpcm(jadro_nlpcm: Option<bool>) -> &'static str {
+    match jadro_nlpcm {
+        Some(true) => "ano",
+        Some(false) => "vypnute",
+        None => "nie",
+    }
+}
+
+/// Výstup nesie podrámce IEC 60958 (RPi vc4-hdmi – bit „nie PCM“ je priamo v dátach); inak I2S.
+pub fn vystup_s_podramcami(vy: &VystupZvuku) -> bool {
+    vy.formaty.contains(&orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe)
+}
+
+/// Výstup vie priechod: podrámce IEC 60958 vždy; **H261:** I2S len s úpravou jadra NLPCM zapnutou
+/// (`jadro_nlpcm` = [`jadro_nlpcm`]) – inak šum v televízore.
+pub fn vystup_vie_priechod(vy: &VystupZvuku, jadro_nlpcm: Option<bool>) -> bool {
+    vystup_s_podramcami(vy) || jadro_nlpcm == Some(true)
+}
+
+/// **H261:** riadok denníka pri štarte filmu s priechodom: `ZVUK_PRIECHOD vystup=i2s|iec958 jadro_nlpcm=ano|nie|vypnute
+/// kodek=eac3|ac3 rychlost=192000|48000` (`i2s` = výstup bez podrámcov IEC 60958, `rychlost` = takt linky HDMI).
+pub fn riadok_priechodu(i2s: bool, jadro_nlpcm: Option<bool>, kodek: &Kodek, rychlost: u32) -> String {
+    format!(
+        "ZVUK_PRIECHOD vystup={} jadro_nlpcm={} kodek={} rychlost={rychlost}",
+        if i2s { "i2s" } else { "iec958" },
+        text_nlpcm(jadro_nlpcm),
+        kod_formatu(kodek).unwrap_or("-")
+    )
 }
 
 /// LPCM s viac ako 2 kanálmi (5.1, 7.1) overené na skutočnom zariadení (A) – dovtedy automatika zvolí stereo.
@@ -72,13 +115,19 @@ pub struct Povolenia {
     pub viac_kanalov: bool,
     /// H239: formáty, ktorých priechod na tomto televízore zlyhal – automatika ich nezvolí
     pub zlyhania: Zlyhania,
+    /// H261: úprava jadra NLPCM pre I2S ([`jadro_nlpcm`]) – bez nej priechod len cez podrámce IEC 60958
+    pub jadro_nlpcm: Option<bool>,
 }
 
 impl Povolenia {
     /// Povolenia pre voľbu na karte a overené cesty ([`PRIECHOD_OVERENY`], [`LPCM_VIAC_KANALOV_OVERENE`]); H239:
-    /// bez formátov, ktorých priechod na tomto televízore zlyhal.
-    pub fn pre(volba: ZvukVystup, zlyhania: Zlyhania) -> Povolenia {
-        Povolenia { zlyhania, ..Povolenia::s(volba, PRIECHOD_OVERENY, LPCM_VIAC_KANALOV_OVERENE) }
+    /// bez formátov, ktorých priechod na tomto televízore zlyhal; H261: priechod cez I2S podľa úpravy jadra.
+    pub fn pre(volba: ZvukVystup, zlyhania: Zlyhania, jadro_nlpcm: Option<bool>) -> Povolenia {
+        Povolenia {
+            zlyhania,
+            jadro_nlpcm,
+            ..Povolenia::s(volba, PRIECHOD_OVERENY, LPCM_VIAC_KANALOV_OVERENE)
+        }
     }
 
     fn s(volba: ZvukVystup, priechod_overeny: bool, lpcm_overene: bool) -> Povolenia {
@@ -87,7 +136,7 @@ impl Povolenia {
             ZvukVystup::PriechodVypnuty => (false, lpcm_overene),
             ZvukVystup::Stereo => (false, false),
         };
-        Povolenia { priechod, viac_kanalov, zlyhania: Zlyhania::default() }
+        Povolenia { priechod, viac_kanalov, zlyhania: Zlyhania::default(), jadro_nlpcm: None }
     }
 
     /// Priechod formátu `kodek` povolený (voľba, overenie, nezlyhal na tomto televízore).
@@ -219,8 +268,8 @@ pub fn volba() -> ZvukVystup {
 /// ide linkou 48 kHz, E-AC-3 linkou 4 × 48 = 192 kHz (IEC 61937-3) – len keď ovládač tú frekvenciu prijal
 /// (`VystupZvuku::frekvencie` – skúška HW_REFINE). Bez povolenia viac kanálov najviac 2 (stereo).
 pub fn schopnosti_hdmi(tv: &ZvukEdid, vy: &VystupZvuku, p: Povolenia) -> SchopnostiHdmi {
-    // A (H244 Z2): bez podrámcov IEC 60958 (I2S) priechod zatiaľ nie – inak šum v televízore
-    let linka = |f: u32| vystup_vie_priechod(vy) && vy.frekvencie.contains(&f);
+    // A (H244 Z2): bez podrámcov IEC 60958 (I2S) priechod len s úpravou jadra NLPCM (H261) – inak šum v televízore
+    let linka = |f: u32| vystup_vie_priechod(vy, p.jadro_nlpcm) && vy.frekvencie.contains(&f);
     let kanalov = tv.lpcm_kanalov.min(vy.max_kanalov);
     SchopnostiHdmi {
         formaty: vy.formaty.clone(),
@@ -284,14 +333,16 @@ pub struct Podklad {
     pub odtlacok: Option<String>,
     /// H239: priechod, ktorý na tomto televízore zlyhal (z karty)
     pub zlyhania: Zlyhania,
+    /// H261: úprava jadra NLPCM pre I2S ([`jadro_nlpcm`])
+    pub jadro_nlpcm: Option<bool>,
 }
 
 /// Dôvod zvolenej cesty `cesta` pre stopu `kodek` s `kanaly` kanálmi: `edid:<čo TV hlási>` a ak sa nezvolilo, čo by
 /// televízor vedel, prečo: `volba_stereo`, `priechod_vypnuty`, `priechod_neovereny`, H239 `priechod_zlyhal_predtym`
-/// (zapamätané zlyhanie na tomto televízore), `ovladac_bez_192khz`, `ovladac_bez_48khz`, `lpcm_neoverene`,
-/// `ovladac_2k`. Analógová karta: `vystup:analog`.
+/// (zapamätané zlyhanie na tomto televízore), H261 `jadro_bez_nlpcm` / `nlpcm_vypnute` (I2S bez úpravy jadra),
+/// `ovladac_bez_192khz`, `ovladac_bez_48khz`, `lpcm_neoverene`, `ovladac_2k`. Analógová karta: `vystup:analog`.
 pub fn dovod(pod: &Podklad, vy: Option<&VystupZvuku>, kodek: &Kodek, kanaly: u8, cesta: &str) -> String {
-    dovod_s(pod, vy, kodek, kanaly, cesta, Povolenia::pre(pod.volba, pod.zlyhania))
+    dovod_s(pod, vy, kodek, kanaly, cesta, Povolenia::pre(pod.volba, pod.zlyhania, pod.jadro_nlpcm))
 }
 
 fn dovod_s(
@@ -319,8 +370,8 @@ fn dovod_s(
             ZvukVystup::Stereo => "volba_stereo",
             ZvukVystup::PriechodVypnuty => "priechod_vypnuty",
             ZvukVystup::Automaticky if !p.priechod => "priechod_neovereny",
-            ZvukVystup::Automaticky if vy.is_some_and(|v| !vystup_vie_priechod(v)) => {
-                "priechod_i2s_neovereny"
+            ZvukVystup::Automaticky if vy.is_some_and(|v| !vystup_vie_priechod(v, p.jadro_nlpcm)) => {
+                if p.jadro_nlpcm.is_none() { "jadro_bez_nlpcm" } else { "nlpcm_vypnute" }
             }
             ZvukVystup::Automaticky if !p.priechod_pre(kodek) => "priechod_zlyhal_predtym",
             ZvukVystup::Automaticky if *kodek == Kodek::Eac3 && !linka(192_000) => "ovladac_bez_192khz",
@@ -386,7 +437,7 @@ pub fn riadok_konca(
 /// Čo automatika s televízorom urobí – do riadku `TV zvuk EDID` (Domov – ovládač ALSA tu nie je známy):
 /// `zvuk_vystup=automaticky → stereo (priechod AC-3, E-AC-3 a LPCM 8 k. zatiaľ neoverené)`.
 pub fn plan_tv(tv: Option<&ZvukEdid>, volba: ZvukVystup) -> String {
-    plan_tv_s(tv, volba, Povolenia::pre(volba, Zlyhania::default()))
+    plan_tv_s(tv, volba, Povolenia::pre(volba, Zlyhania::default(), None))
 }
 
 fn plan_tv_s(tv: Option<&ZvukEdid>, volba: ZvukVystup, p: Povolenia) -> String {
@@ -456,31 +507,96 @@ mod skusky {
         }
     }
 
-    /// **A (H244 Z2):** výstup len I2S (S905X3 – X96, Odroid) – priechod zatiaľ nie, ani pri TV s AC-3/E-AC-3;
-    /// dôvod v denníku `priechod_i2s_neovereny`. Výstup s podrámcami IEC 60958 (RPi) priechod má.
+    /// **H261 – priechod cez I2S podľa úpravy jadra** (S905X3 – X96, Odroid): jadro bez úpravy alebo s vypnutou
+    /// úpravou → stereo, dôvod `jadro_bez_nlpcm` / `nlpcm_vypnute`; s úpravou zapnutou → priechod AC-3 (48 kHz)
+    /// a E-AC-3 (192 kHz). Výstup s podrámcami IEC 60958 (RPi) priechod má vždy. Zapamätané zlyhanie platí ďalej.
     #[test]
-    fn a_priechod_cez_i2s_zatial_nie() {
+    fn h261_priechod_cez_i2s_podla_jadra() {
         let i2s = VystupZvuku {
             formaty: vec![FormatVzoriekHdmi::S32Le, FormatVzoriekHdmi::S16Le],
             ..vy(&VSETKY, 8)
         };
-        assert_eq!(vystup_vie_priechod(&i2s), PRIECHOD_I2S_OVERENY, "I2S len po overení úpravy jadra");
-        assert!(vystup_vie_priechod(&vy(&VSETKY, 8)));
-        let auto = Povolenia::pre(ZvukVystup::Automaticky, Zlyhania::default());
-        let s = schopnosti_hdmi(&tv(2, true, true), &i2s, auto);
-        let i2s_ok = PRIECHOD_I2S_OVERENY;
-        assert_eq!((s.priechod_ac3, s.priechod_eac3), (i2s_ok, i2s_ok), "I2S – stereo, kým nie je overené");
-        let s = schopnosti_hdmi(&tv(2, true, true), &vy(&VSETKY, 8), auto);
-        assert_eq!((s.priechod_ac3, s.priechod_eac3), (true, true), "podrámce IEC 60958 – priechod");
-        let pod = Podklad {
+        for (jadro, ok) in [(None, false), (Some(false), false), (Some(true), true)] {
+            assert_eq!(vystup_vie_priechod(&i2s, jadro), ok, "I2S, jadro {jadro:?}");
+            assert!(vystup_vie_priechod(&vy(&VSETKY, 8), jadro), "podrámce IEC 60958 vždy");
+            let auto = Povolenia::pre(ZvukVystup::Automaticky, Zlyhania::default(), jadro);
+            let s = schopnosti_hdmi(&tv(2, true, true), &i2s, auto);
+            assert_eq!((s.priechod_ac3, s.priechod_eac3), (ok, ok), "I2S, jadro {jadro:?}");
+            let s = schopnosti_hdmi(&tv(2, true, true), &vy(&VSETKY, 8), auto);
+            assert_eq!((s.priechod_ac3, s.priechod_eac3), (true, true), "podrámce IEC 60958 – priechod");
+        }
+        let pod = |jadro_nlpcm| Podklad {
             tv: Some(tv(2, true, true)),
             analog: false,
             volba: ZvukVystup::Automaticky,
             odtlacok: None,
             zlyhania: Zlyhania::default(),
+            jadro_nlpcm,
         };
-        let d = dovod(&pod, Some(&i2s), &Kodek::Eac3, 6, "stereo");
-        assert_eq!(d.ends_with(",priechod_i2s_neovereny"), !i2s_ok, "{d}");
+        assert_eq!(
+            dovod(&pod(None), Some(&i2s), &Kodek::Eac3, 6, "stereo"),
+            "edid:lpcm2+ac3+eac3,jadro_bez_nlpcm"
+        );
+        assert_eq!(
+            dovod(&pod(Some(false)), Some(&i2s), &Kodek::Ac3, 6, "stereo"),
+            "edid:lpcm2+ac3+eac3,nlpcm_vypnute"
+        );
+        assert_eq!(dovod(&pod(Some(true)), Some(&i2s), &Kodek::Eac3, 6, "priechod"), "edid:lpcm2+ac3+eac3");
+        // ovládač bez 192 kHz: E-AC-3 nie, AC-3 áno (aj s úpravou jadra)
+        let i2s48 = VystupZvuku { frekvencie: vec![44_100, 48_000], ..i2s.clone() };
+        let auto = Povolenia::pre(ZvukVystup::Automaticky, Zlyhania::default(), Some(true));
+        let s = schopnosti_hdmi(&tv(2, true, true), &i2s48, auto);
+        assert_eq!((s.priechod_ac3, s.priechod_eac3), (true, false));
+        // pamäť zlyhaní (slot „priechod“) platí aj pre I2S: TV nič nehrala → nabudúce stereo
+        let zly = Povolenia::pre(ZvukVystup::Automaticky, Zlyhania { ac3: false, eac3: true }, Some(true));
+        let s = schopnosti_hdmi(&tv(2, true, true), &i2s, zly);
+        assert_eq!((s.priechod_ac3, s.priechod_eac3), (true, false), "zapamätané zlyhanie E-AC-3");
+        let zp = Podklad { zlyhania: Zlyhania { ac3: false, eac3: true }, ..pod(Some(true)) };
+        assert_eq!(
+            dovod(&zp, Some(&i2s), &Kodek::Eac3, 6, "stereo"),
+            "edid:lpcm2+ac3+eac3,priechod_zlyhal_predtym"
+        );
+        // odmietnutie za behu (poistka a, b) → tie isté schopnosti bez priechodu
+        let st = stereo(&schopnosti_hdmi(&tv(2, true, true), &i2s, auto));
+        assert_eq!((st.priechod_ac3, st.priechod_eac3, st.max_kanalov), (false, false, 2));
+        // voľba Len stereo – ani s úpravou jadra
+        let s = schopnosti_hdmi(
+            &tv(2, true, true),
+            &i2s,
+            Povolenia::pre(ZvukVystup::Stereo, Zlyhania::default(), Some(true)),
+        );
+        assert_eq!((s.priechod_ac3, s.priechod_eac3), (false, false));
+    }
+
+    /// **H261:** prepínač jadra zo sysfs (súbor nie je = jadro bez úpravy) a riadok denníka `ZVUK_PRIECHOD`.
+    #[test]
+    fn h261_prepinac_jadra_a_dennik() {
+        let d = std::env::temp_dir().join(format!("orchidea-h261-nlpcm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(jadro_nlpcm_v(&d), None, "jadro bez úpravy");
+        let s = d.join(PREPINAC_NLPCM);
+        std::fs::create_dir_all(s.parent().unwrap()).unwrap();
+        std::fs::write(&s, "Y\n").unwrap();
+        assert_eq!(jadro_nlpcm_v(&d), Some(true));
+        std::fs::write(&s, "N\n").unwrap();
+        assert_eq!(jadro_nlpcm_v(&d), Some(false));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(
+            riadok_priechodu(true, Some(true), &Kodek::Eac3, 192_000),
+            "ZVUK_PRIECHOD vystup=i2s jadro_nlpcm=ano kodek=eac3 rychlost=192000"
+        );
+        assert_eq!(
+            riadok_priechodu(false, None, &Kodek::Ac3, 48_000),
+            "ZVUK_PRIECHOD vystup=iec958 jadro_nlpcm=nie kodek=ac3 rychlost=48000"
+        );
+        assert_eq!(text_nlpcm(Some(false)), "vypnute");
+        // stav kanála pre prvok „IEC958 Playback Default“ (I2S) aj podrámce (RPi) – ten istý: bajt 0 „nie PCM“,
+        // bajt 3 frekvencia linky (AC-3 48 kHz, E-AC-3 192 kHz – IEC 61937-3), bajt 4 dĺžka slova neuvedená
+        let ac3 = orchidea_media::hdmi::stav_kanala(false, 48_000, 16);
+        let eac3 = orchidea_media::hdmi::stav_kanala(false, 192_000, 16);
+        assert_eq!(&ac3[..5], &[0x06, 0, 0, 0x02, 0]);
+        assert_eq!(&eac3[..5], &[0x06, 0, 0, 0x0E, 0]);
+        assert_ne!(ac3[0] & crate::zvuk_cesta::AES0_NIE_PCM, 0);
     }
 
     const VSETKY: [u32; 7] = [32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
@@ -503,12 +619,15 @@ mod skusky {
         assert_eq!((s.priechod_ac3, s.priechod_eac3, s.max_kanalov), (false, false, 2));
         // H239: priechod zapnutý, LPCM nad 2 kanály ešte nie
         let nic = Zlyhania::default();
-        assert_eq!(Povolenia::pre(ZvukVystup::Automaticky, nic).priechod, PRIECHOD_OVERENY);
-        assert_eq!(Povolenia::pre(ZvukVystup::Automaticky, nic).viac_kanalov, LPCM_VIAC_KANALOV_OVERENE);
+        assert_eq!(Povolenia::pre(ZvukVystup::Automaticky, nic, None).priechod, PRIECHOD_OVERENY);
+        assert_eq!(
+            Povolenia::pre(ZvukVystup::Automaticky, nic, None).viac_kanalov,
+            LPCM_VIAC_KANALOV_OVERENE
+        );
         let s = schopnosti_hdmi(
             &tv(8, true, true),
             &vy(&VSETKY, 8),
-            Povolenia::pre(ZvukVystup::Automaticky, nic),
+            Povolenia::pre(ZvukVystup::Automaticky, nic, None),
         );
         assert_eq!(
             (s.priechod_ac3, s.priechod_eac3, s.max_kanalov),
@@ -552,6 +671,7 @@ mod skusky {
             volba,
             odtlacok: None,
             zlyhania: Zlyhania::default(),
+            jadro_nlpcm: None,
         };
         let v = vy(&VSETKY, 8);
         let auto = Povolenia::s(ZvukVystup::Automaticky, true, true);
@@ -631,25 +751,29 @@ mod skusky {
         let t = tv_vlastnika();
         let v = vy(&VSETKY, 8);
         let nic = Zlyhania::default();
-        let s = schopnosti_hdmi(&t, &v, Povolenia::pre(ZvukVystup::Automaticky, nic));
+        let s = schopnosti_hdmi(&t, &v, Povolenia::pre(ZvukVystup::Automaticky, nic, None));
         assert_eq!((s.priechod_ac3, s.priechod_eac3, s.max_kanalov), (true, true, 2), "EDID s AC-3 a E-AC-3");
         // zapamätané zlyhanie E-AC-3 na tomto televízore → E-AC-3 stereo, AC-3 priechodom
         let zly = Zlyhania { eac3: true, ac3: false };
-        let s = schopnosti_hdmi(&t, &v, Povolenia::pre(ZvukVystup::Automaticky, zly));
+        let s = schopnosti_hdmi(&t, &v, Povolenia::pre(ZvukVystup::Automaticky, zly, None));
         assert_eq!((s.priechod_ac3, s.priechod_eac3), (true, false), "zapamätané zlyhanie E-AC-3");
         let obe = Zlyhania { eac3: true, ac3: true };
-        let s = schopnosti_hdmi(&t, &v, Povolenia::pre(ZvukVystup::Automaticky, obe));
+        let s = schopnosti_hdmi(&t, &v, Povolenia::pre(ZvukVystup::Automaticky, obe, None));
         assert_eq!((s.priechod_ac3, s.priechod_eac3), (false, false), "zapamätané zlyhanie oboch");
         // voľba Len stereo (aj priechod_vypnuty) → stereo, zlyhania nehrajú rolu
         for volba in [ZvukVystup::Stereo, ZvukVystup::PriechodVypnuty] {
-            let s = schopnosti_hdmi(&t, &v, Povolenia::pre(volba, nic));
+            let s = schopnosti_hdmi(&t, &v, Povolenia::pre(volba, nic, None));
             assert_eq!((s.priechod_ac3, s.priechod_eac3, s.max_kanalov), (false, false, 2), "{volba:?}");
         }
         // poistka a): ovládač bez 192 kHz → E-AC-3 náš dekodér, AC-3 priechodom
-        let s = schopnosti_hdmi(&t, &vy(&[44_100, 48_000], 2), Povolenia::pre(ZvukVystup::Automaticky, nic));
+        let s = schopnosti_hdmi(
+            &t,
+            &vy(&[44_100, 48_000], 2),
+            Povolenia::pre(ZvukVystup::Automaticky, nic, None),
+        );
         assert_eq!((s.priechod_ac3, s.priechod_eac3), (true, false));
         // odmietnutie za behu → stereo (tie isté schopnosti bez priechodu)
-        let st = stereo(&schopnosti_hdmi(&t, &v, Povolenia::pre(ZvukVystup::Automaticky, nic)));
+        let st = stereo(&schopnosti_hdmi(&t, &v, Povolenia::pre(ZvukVystup::Automaticky, nic, None)));
         assert_eq!((st.priechod_ac3, st.priechod_eac3, st.max_kanalov), (false, false, 2), "odmietnutie");
         // riadok Nastavení: len keď televízor priechod vie; hodnota podľa voľby
         assert!(tv_vie_priechod(Some(&t)) && tv_vie_priechod(Some(&tv(2, true, false))));
@@ -676,6 +800,7 @@ mod skusky {
             volba: auto,
             odtlacok: Some("0123456789abcdef".into()),
             zlyhania: Zlyhania::default(),
+            jadro_nlpcm: None,
         };
         let v = vy(&VSETKY, 2);
         let d = dovod(&pod, Some(&v), &Kodek::Eac3, 6, "priechod");
