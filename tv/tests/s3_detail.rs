@@ -194,7 +194,8 @@ fn film_tvorcovia_herci_verzie_a_stopy() {
     assert!(!z.iter().any(|z| z.id == "m2#herec#3"), "herec bez fotky");
     assert!(d.potrebne_obrazky().is_empty(), "každý obrázok raz");
     obsluz(&mut d);
-    // dole: tvorcovia (H238: tlačidlá v jednom riadku, tvorcovia v stĺpci pod nimi), herci, verzie
+    // dole: tvorcovia (H238: tlačidlá v jednom riadku, tvorcovia v stĺpci pod nimi), verzie, herci (13. 12.:
+    // vlastník – „pri filmoch presunúť fotografie hercov pod verzie“)
     kluc(&mut d, Kluc::Dole);
     assert_eq!(d.zameranie(), Some((ZonaDetailu::Tvorcovia, 0)));
     kluc(&mut d, Kluc::Vpravo);
@@ -202,13 +203,23 @@ fn film_tvorcovia_herci_verzie_a_stopy() {
     kluc(&mut d, Kluc::Vpravo);
     assert_eq!(kluc(&mut d, Kluc::Vpravo), AkciaS3::Nic, "štyria tvorcovia");
     kluc(&mut d, Kluc::Dole);
-    assert_eq!(d.zameranie(), Some((ZonaDetailu::Herci, 0)));
-    for _ in 0..7 {
-        kluc(&mut d, Kluc::Vpravo);
-    }
-    assert_eq!(d.zameranie(), Some((ZonaDetailu::Herci, 7)));
-    kluc(&mut d, Kluc::Dole);
     assert_eq!(d.zameranie(), Some((ZonaDetailu::Verzie, 0)));
+    // herci až pod verziami
+    let mut h = d.clone();
+    let mut zony = Vec::new();
+    for _ in 0..12 {
+        kluc(&mut h, Kluc::Dole);
+        zony.push(h.zameranie().unwrap().0);
+    }
+    let prvy_herec = zony.iter().position(|z| *z == ZonaDetailu::Herci).expect("herci pod verziami");
+    assert!(zony[..prvy_herec].iter().all(|z| *z == ZonaDetailu::Verzie), "{zony:?}");
+    assert_eq!(h.zameranie(), Some((ZonaDetailu::Herci, 0)));
+    for _ in 0..7 {
+        kluc(&mut h, Kluc::Vpravo);
+    }
+    assert_eq!(h.zameranie(), Some((ZonaDetailu::Herci, 7)));
+    let (verzie, herci) = (d.zamerany_prvok().unwrap(), h.zamerany_prvok().unwrap());
+    assert!(herci.y > verzie.y, "fotky hercov pod verziami: {verzie:?} {herci:?}");
     // Stopy prvej verzie: zvuk 2 (angličtina DTS-HD MA), titulky češtiny (vynútené)
     kluc(&mut d, Kluc::Vpravo);
     kluc(&mut d, Kluc::Ok);
@@ -235,7 +246,9 @@ fn film_tvorcovia_herci_verzie_a_stopy() {
     // druhá verzia
     kluc(&mut d, Kluc::Dole);
     assert_eq!(d.zameranie(), Some((ZonaDetailu::Verzie, 2)));
-    assert_eq!(kluc(&mut d, Kluc::Dole), AkciaS3::Nic, "posledná verzia");
+    // 13. 12.: pod poslednou verziou sú herci
+    kluc(&mut d, Kluc::Dole);
+    assert_eq!(d.zameranie().map(|z| z.0), Some(ZonaDetailu::Herci), "pod poslednou verziou herci");
     // Prehrať hore použije zvolené stopy preferovanej verzie
     kluc(&mut d, Kluc::Spat);
     assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, 0)));
@@ -264,6 +277,13 @@ fn mys_zameria_stlaci_a_posunie() {
     d.udalost(UdalostDetailuS3::Mys(Mys::Koliesko { riadky: 1 }));
     assert_eq!(d.zameranie().map(|z| z.0), Some(ZonaDetailu::Tvorcovia));
     d.udalost(UdalostDetailuS3::Mys(Mys::Koliesko { riadky: 1 }));
+    assert_eq!(d.zameranie().map(|z| z.0), Some(ZonaDetailu::Verzie), "13. 12.: verzie nad hercami");
+    for _ in 0..12 {
+        if d.zameranie().map(|z| z.0) == Some(ZonaDetailu::Herci) {
+            break;
+        }
+        d.udalost(UdalostDetailuS3::Mys(Mys::Koliesko { riadky: 1 }));
+    }
     assert_eq!(d.zameranie().map(|z| z.0), Some(ZonaDetailu::Herci));
     let o = d.zamerany_prvok().unwrap();
     d.udalost(UdalostDetailuS3::Mys(Mys::Pohyb { x: o.x + o.w * 1.5 + 30.0, y: o.y + o.h / 2.0 }));

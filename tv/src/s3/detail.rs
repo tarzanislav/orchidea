@@ -88,14 +88,20 @@ fn tucny(r: Rez) -> Rez {
     Rez { meno: r.meno, velkost: r.velkost, hrubka: r.hrubka * 1.45 }
 }
 
-/// **H253:** zväčšenie riadku štítkov (rozlíšenie, zvuk s jazykom, titulky) – „jemne“.
-const ZVACSENIE_STITKOV: f32 = 1.17;
-/// **H253:** zväčšenie opisu filmu – „trochu“.
-const ZVACSENIE_OPISU: f32 = 1.15;
-/// **H253:** zväčšenie riadku tlačidiel (Pokračovať · Od začiatku · Verzia · okrúhle ikony).
-const ZVACSENIE_TLACIDIEL: f32 = 1.2;
-/// **H253:** zväčšenie textov verzií (jazyky zvuku a titulky ostávajú všetky) – „jemne“.
-const ZVACSENIE_VERZII: f32 = 1.15;
+/// **H253:** zväčšenie riadku štítkov (rozlíšenie, zvuk s jazykom, titulky) – „jemne“; **13. 12.** (vlastník po
+/// skúške 11:46: „názov, riadok s hodnotením, rozlíšením, jazykmi aj titulkami, text o filme, Prehrať a ikonky vedľa
+/// zväčšiť trochu – Filmy aj Seriály“) ešte × 1,15.
+const ZVACSENIE_STITKOV: f32 = 1.35;
+/// **H253:** zväčšenie opisu filmu – „trochu“; 13. 12. ešte × 1,15.
+const ZVACSENIE_OPISU: f32 = 1.32;
+/// **H253:** zväčšenie riadku tlačidiel (Pokračovať · Od začiatku · Verzia · okrúhle ikony); 13. 12. ešte × 1,15.
+const ZVACSENIE_TLACIDIEL: f32 = 1.38;
+/// **H253:** zväčšenie textov verzií (jazyky zvuku a titulky ostávajú všetky) – „jemne“; 13. 12. (vlastník: „texty
+/// vo verziách zväčši“) ešte × 1,15.
+const ZVACSENIE_VERZII: f32 = 1.32;
+/// **13. 12.:** zväčšenie názvu (aj v dvoch riadkoch) a riadku údajov (hodnotenie · trvanie · vek · žánre).
+const ZVACSENIE_TITULU: f32 = 1.15;
+const ZVACSENIE_UDAJOV: f32 = 1.15;
 /// **H253:** fotky hercov o tretinu menšie (2/3 plagátu Domova S3).
 const ZMENSENIE_HERCOV: f32 = 2.0 / 3.0;
 
@@ -171,6 +177,9 @@ pub enum Zona {
 /// H238: tvorcovia sú v stĺpci pod tlačidlami – hneď za nimi.
 const PORADIE_ZON: [Zona; 6] =
     [Zona::Tlacidla, Zona::Tvorcovia, Zona::Sezony, Zona::Diely, Zona::Herci, Zona::Verzie];
+/// **13. 12.** (vlastník: „pri filmoch presunúť fotografie hercov pod verzie“): s verziami sú herci až pod nimi.
+const PORADIE_ZON_VERZIE_HORE: [Zona; 6] =
+    [Zona::Tlacidla, Zona::Tvorcovia, Zona::Sezony, Zona::Diely, Zona::Verzie, Zona::Herci];
 
 /// Druh tlačidla hlavnej časti.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1332,6 +1341,11 @@ impl DetailS3 {
         self.posun_y = self.posun_y_pre(self.zona);
     }
 
+    /// **13. 12.:** rez riadku údajov (hodnotenie · trvanie · vek · žánre · pôvodný názov).
+    fn rez_udajov(&self) -> Rez {
+        zvacseny(self.stupnica.text, ZVACSENIE_UDAJOV)
+    }
+
     /// **H253:** rezy detailu – štítky kvality, opis, tlačidlá, verzie (text, popis) a mená hercov.
     fn rez_stitkov(&self) -> Rez {
         zvacseny(self.stupnica.popis, ZVACSENIE_STITKOV)
@@ -1401,12 +1415,14 @@ impl DetailS3 {
         }
         // H253: film s rokom v zátvorke za názvom
         let nazov = self.nazov_s_rokom();
-        let titul: Vec<(String, Rez)> = if m.sirka(&nazov, st.titul) <= sw {
-            vec![(nazov.clone(), st.titul)]
+        let (r_titul, r_nadpis) =
+            (zvacseny(st.titul, ZVACSENIE_TITULU), zvacseny(st.nadpis, ZVACSENIE_TITULU));
+        let titul: Vec<(String, Rez)> = if m.sirka(&nazov, r_titul) <= sw {
+            vec![(nazov.clone(), r_titul)]
         } else {
-            let mut v = prvky_tv::dva_riadky(&m, &nazov, sw, st.nadpis);
+            let mut v = prvky_tv::dva_riadky(&m, &nazov, sw, r_nadpis);
             v.truncate(2);
-            v.into_iter().map(|t| (skrat(&m, &t, sw, st.nadpis), st.nadpis)).collect()
+            v.into_iter().map(|t| (skrat(&m, &t, sw, r_nadpis), r_nadpis)).collect()
         };
         for (i, (t, rz)) in titul.into_iter().enumerate() {
             z = if i == 0 {
@@ -1417,8 +1433,9 @@ impl DetailS3 {
             rez = rz;
             ro.titul.push((t, z, rz));
         }
-        z = pod(z, rez, r(16.0), st.text);
-        rez = st.text;
+        let ru = self.rez_udajov();
+        z = pod(z, rez, r(16.0), ru);
+        rez = ru;
         ro.udaje = z;
         // H253: žánre a pôvodný názov sú v riadku údajov (vlastník 12. 12.: jeden riadok hodnotenie · trvanie · vek
         // · žánre · pôvodný názov) – samostatný riadok žánrov už nie je
@@ -1454,7 +1471,9 @@ impl DetailS3 {
         let s_ikony = rt.velkost * 1.25;
         ro.tlacidla_y = dole + r(32.0);
         let (mut x, mut y) = (ro.stlpec_x, ro.tlacidla_y);
-        let koniec = ro.stlpec_x + sw;
+        // 13. 12.: väčšie tlačidlá sa zmestia do riadku až po pravý okraj bezpečnej plochy (stĺpec textu je užší
+        // kvôli čitateľnosti, riadok tlačidiel sa číta po kúskoch)
+        let koniec = W - st.okraj_x();
         for d in self.druhy.clone() {
             let w = if d.okruhle() {
                 h
@@ -1512,7 +1531,10 @@ impl DetailS3 {
         }
         // nadpis časti: účarie a prvý riadok obsahu pod ním
         let nadpis = |dole: f32| prvy_pod(dole, r(36.0), st.text);
-        if !self.detail.herci.is_empty() {
+        let herci = |ro: &mut Rozlozenie, dole: f32| -> f32 {
+            if self.detail.herci.is_empty() {
+                return dole;
+            }
             ro.herci_nadpis = nadpis(dole);
             // H238: fotka herca ako plagát Domova S3; H253: o tretinu menšia, mená menším písmom
             ro.herec_w = (Self::sirka_karty_domova(&self.plna) * ZMENSENIE_HERCOV).floor();
@@ -1522,9 +1544,12 @@ impl DetailS3 {
             ro.herci_dole = ro.herci_y
                 + ro.herec_h
                 + (28.0 + ro.herec_h * 0.03 + 1.35 * rh.velkost + 2.0 * rozstup_riadkov(rh) + 4.0);
-            dole = ro.herci_dole;
-        }
-        if self.ma_verzie() {
+            ro.herci_dole
+        };
+        let verzie = |ro: &mut Rozlozenie, dole: f32| -> f32 {
+            if !self.ma_verzie() {
+                return dole;
+            }
             ro.verzie_nadpis = nadpis(dole);
             ro.verzie_y = spodok(ro.verzie_nadpis, st.text) + r(20.0);
             // H253: texty verzií jemne väčšie
@@ -1544,7 +1569,15 @@ impl DetailS3 {
                 r(24.0) + si + r(12.0) + tw("s3.detail.prehrat") + r(28.0),
                 r(24.0) + si + r(12.0) + tw("s3.detail.stopy") + r(28.0),
             ];
-            dole = ro.verzie_dole;
+            ro.verzie_dole
+        };
+        // 13. 12. (vlastník: „pri filmoch presunúť fotografie hercov pod verzie“): s verziami najprv verzie
+        if self.ma_verzie() {
+            dole = verzie(&mut ro, dole);
+            dole = herci(&mut ro, dole);
+        } else {
+            dole = herci(&mut ro, dole);
+            dole = verzie(&mut ro, dole);
         }
         ro.dole = dole + r(24.0);
         ro
@@ -1577,7 +1610,7 @@ impl DetailS3 {
         };
         // H238: sezóny a diely seriálu majú miesto na stránke aj kým nie sú načítané – tlačidlá nie sú posledné
         let je = |q: Zona| self.pocet(q) > 0 || (self.je_serial() && matches!(q, Zona::Sezony | Zona::Diely));
-        let posledna = PORADIE_ZON.iter().rev().find(|&&q| je(q)) == Some(&z);
+        let posledna = self.poradie_zon().iter().rev().find(|&&q| je(q)) == Some(&z);
         // H238: posledná zóna ukáže koniec obsahu (bez dolného okraja rozloženia – stránka na jednu obrazovku sa
         // neposunie o pár bodov)
         let dole = if posledna { dole.max(self.spodok_stranky()) } else { dole };
@@ -2026,12 +2059,18 @@ impl DetailS3 {
 
     /// Ďalšia (`dole`) alebo predošlá zóna s obsahom.
     fn susedna_zona(&self, z: Zona, dole: bool) -> Option<Zona> {
-        let i = PORADIE_ZON.iter().position(|q| *q == z)?;
+        let poradie = self.poradie_zon();
+        let i = poradie.iter().position(|q| *q == z)?;
         if dole {
-            PORADIE_ZON[i + 1..].iter().copied().find(|q| self.pocet(*q) > 0)
+            poradie[i + 1..].iter().copied().find(|q| self.pocet(*q) > 0)
         } else {
-            PORADIE_ZON[..i].iter().rev().copied().find(|q| self.pocet(*q) > 0)
+            poradie[..i].iter().rev().copied().find(|q| self.pocet(*q) > 0)
         }
+    }
+
+    /// Poradie zón zhora nadol – s verziami (film, diel) sú herci pod verziami (13. 12.).
+    fn poradie_zon(&self) -> [Zona; 6] {
+        if self.ma_verzie() { PORADIE_ZON_VERZIE_HORE } else { PORADIE_ZON }
     }
 
     /// Tlačidlo v susednom riadku tlačidiel (zalomené) najbližšie vodorovne.
@@ -2474,7 +2513,7 @@ impl DetailS3 {
     /// Prvok pod bodom (x, y) na obrazovke: zóna a poradie.
     fn prvok_na(&self, x: f32, y: f32) -> Option<(Zona, usize)> {
         let v = |o: Obdlznik| x >= o.x && x < o.x + o.w && y >= o.y && y < o.y + o.h;
-        for z in PORADIE_ZON {
+        for z in self.poradie_zon() {
             for i in 0..self.pocet(z) {
                 let o = match z {
                     Zona::Tlacidla => self.tlacidlo_obd(i),
@@ -2828,7 +2867,7 @@ impl DetailS3 {
                 k.text(txt, x, z - py, *rez, t.text);
             }
         }
-        if vidno(ro.udaje, st.text) {
+        if vidno(ro.udaje, self.rez_udajov()) {
             self.udaje(&mut k, v, ro.udaje - py);
         }
         if let Some(z) = ro.zanre
@@ -2985,7 +3024,8 @@ impl DetailS3 {
                     // zapnuté aj tvarom: vnútorný krúžok
                     k.ram_dnu(o.x + 4.0, o.y + 4.0, o.w - 8.0, o.h - 8.0, (o.h - 8.0) / 2.0, 2.0, t.text);
                 }
-                let si = o.h * 0.5;
+                // 13. 12. (vlastník: „ikonky vedľa Prehrať zväčšiť trochu“): ikona 0,5 → 0,6 tlačidla
+                let si = o.h * 0.6;
                 k.ikona(self.ikona_tlacidla(*d), o.x + (o.w - si) / 2.0, o.y + (o.h - si) / 2.0, si, t.text);
             } else {
                 let hlavne = *d == DruhTlacidla::Prehrat;
@@ -3037,6 +3077,8 @@ impl DetailS3 {
     /// čo sa zmestí do stĺpca; H253).
     fn udaje(&self, k: &mut Kreslic, v: &Vzhlad, z: f32) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        // 13. 12.: riadok údajov väčší
+        let ru = self.rez_udajov();
         let d = &self.detail;
         let koniec = self.roz.stlpec_x + self.roz.stlpec_w;
         let mut x = self.roz.stlpec_x;
@@ -3045,11 +3087,11 @@ impl DetailS3 {
         if let Some(h) = d.suhrn.hodnotenie.filter(|h| *h > 0.0) {
             let cislo = format!("{h:.1}");
             let cislo = if j == Jazyk::En { cislo } else { cislo.replace('.', ",") };
-            let s_ikony = st.text.velkost * 1.2;
+            let s_ikony = ru.velkost * 1.2;
             let medzera = st.rozmer(8.0);
-            k.ikona(Ikona::Hviezda, x, z - st.text.velkost / 2.0 - s_ikony / 2.0, s_ikony, t.hviezda);
-            let w = k.sirka(&cislo, st.text);
-            k.text(&cislo, x + s_ikony + medzera, z, st.text, t.text);
+            k.ikona(Ikona::Hviezda, x, z - ru.velkost / 2.0 - s_ikony / 2.0, s_ikony, t.hviezda);
+            let w = k.sirka(&cislo, ru);
+            k.text(&cislo, x + s_ikony + medzera, z, ru, t.text);
             // + 1 obrazový bod: pri 720p presahuje vyhladený posledný ťah šírku textu a ďalší kus by ležal na ňom
             x += s_ikony + medzera + w + 1.0 / k.mierka;
             prve = false;
@@ -3071,20 +3113,20 @@ impl DetailS3 {
         let mut txt = String::new();
         for c in casti {
             let dalsi = if prve && txt.is_empty() { c } else { format!("{txt}{bodka}{c}") };
-            if x + k.sirka(&dalsi, st.text) > koniec {
+            if x + k.sirka(&dalsi, ru) > koniec {
                 break;
             }
             txt = dalsi;
         }
         if !txt.is_empty() {
-            k.text(&txt, x, z, st.text, t.text_druhy);
+            k.text(&txt, x, z, ru, t.text_druhy);
             // + 1 obrazový bod ako za hodnotením (vyhladený posledný ťah pri 720p)
-            x += k.sirka(&txt, st.text) + 1.0 / k.mierka;
+            x += k.sirka(&txt, ru) + 1.0 / k.mierka;
             prve = false;
         }
         // H253 (vlastník 12. 12.: jeden riadok hodnotenie · trvanie · vek · žánre · pôvodný názov): žánre a pôvodný
         // názov tučne za bodkou; čo sa do stĺpca nezmestí celé, skráti sa (žánre) alebo vynechá (pôvodný názov)
-        let tucne = tucny(st.text);
+        let tucne = tucny(ru);
         let mut dalsie: Vec<String> = Vec::new();
         if !d.zanre.is_empty() {
             dalsie.push(d.zanre.join(", "));
@@ -3095,17 +3137,17 @@ impl DetailS3 {
         }
         for (i, c) in dalsie.into_iter().enumerate() {
             let pred = if prve { "" } else { bodka };
-            let wb = k.sirka(pred, st.text);
+            let wb = k.sirka(pred, ru);
             let zvysok = koniec - x - wb;
             let c = if k.sirka(&c, tucne) <= zvysok {
                 c
-            } else if i == 0 && zvysok > st.text.velkost * 4.0 {
+            } else if i == 0 && zvysok > ru.velkost * 4.0 {
                 skrat(k, &c, zvysok, tucne)
             } else {
                 break;
             };
             if !pred.is_empty() {
-                k.text(pred, x, z, st.text, t.text_druhy);
+                k.text(pred, x, z, ru, t.text_druhy);
             }
             k.text(&c, x + wb, z, tucne, t.text);
             x += wb + k.sirka(&c, tucne) + 1.0 / k.mierka;
