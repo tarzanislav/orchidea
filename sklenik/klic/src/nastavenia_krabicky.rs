@@ -2068,8 +2068,13 @@ pub(crate) mod skusky {
         assert!(DalsieNastavenia::tyka_sa(&ziadost(&[("zvuk_vystup", "stereo")], &[])));
         // zapamätané zlyhanie priechodu na nejakom televízore
         let odtlacok = crate::cesta_zvuku::odtlacok_edid(b"edid");
-        crate::cesta_zvuku::zapamataj_zlyhanie(&n.miesta.domov, &odtlacok, &orchidea_media::Kodek::Eac3)
-            .unwrap();
+        crate::cesta_zvuku::zapamataj_zlyhanie(
+            &n.miesta.domov,
+            &odtlacok,
+            &orchidea_media::Kodek::Eac3,
+            "hodiny",
+        )
+        .unwrap();
         // neplatná hodnota – nič sa neuloží
         let e = n.uloz(&ziadost(&[("zvuk_vystup", "nahlas")], &[])).unwrap_err();
         assert_eq!(stavy(&e), [("zvuk_vystup", StavPola::ZlyTvar)]);

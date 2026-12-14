@@ -443,8 +443,14 @@ static ZLYHANIA_PROCESU: std::sync::Mutex<Option<(String, crate::cesta_zvuku::Zl
     std::sync::Mutex::new(None);
 
 /// **H239 (poistka c):** zapamätá zlyhanie priechodu `kodek` na tomto televízore – `vo_vlakne`: film sa spúšťa ďalej
-/// (karta sa pripojí len na zápis slotu); inak hneď (prehrávač potom končí).
-fn zapamataj_zlyhanie_priechodu(odtlacok: Option<&str>, kodek: &orchidea_media::Kodek, vo_vlakne: bool) {
+/// (karta sa pripojí len na zápis slotu); inak hneď (prehrávač potom končí). **14. 12.:** dôvod `druh` = `alsa`
+/// (nastavenie odmietol ovládač krabičky) sa televízoru nepripisuje – len do konca behu prehrávača, karta nie.
+fn zapamataj_zlyhanie_priechodu(
+    odtlacok: Option<&str>,
+    kodek: &orchidea_media::Kodek,
+    druh: &'static str,
+    vo_vlakne: bool,
+) {
     let (Some(o), k) = (odtlacok.map(str::to_string), kodek.clone()) else { return };
     // ďalšia stanica v tom istom procese už bez priechodu tohto formátu (bez čítania karty)
     {
@@ -457,9 +463,17 @@ fn zapamataj_zlyhanie_priechodu(odtlacok: Option<&str>, kodek: &orchidea_media::
         }
         *z = Some((o.clone(), x));
     }
+    if !crate::cesta_zvuku::pripisat_televizoru(druh) {
+        println!(
+            "FILM_ZVUK_PAMAT priechod {} odmietol ovládač krabičky ({druh}) – do konca behu stereo, televízoru sa \
+             nepripisuje",
+            k.meno()
+        );
+        return;
+    }
     let zapis = move || {
         let Some(karta) = crate::pocasie_domova::karta() else { return };
-        match crate::cesta_zvuku::zapamataj_zlyhanie(&karta, &o, &k) {
+        match crate::cesta_zvuku::zapamataj_zlyhanie(&karta, &o, &k, druh) {
             Ok(true) => {
                 println!("FILM_ZVUK_PAMAT priechod {} na tomto TV zlyhal – nabudúce stereo", k.meno())
             }
@@ -1430,7 +1444,7 @@ fn prehraj_vnutro(
                 // H239: poistka a, b – `priechod_odmietnuty:alsa|hodiny:…`; poistka c – zapamätať na tento televízor
                 poistka = Some(crate::cesta_zvuku::dovod_poistky(&cesta, druh, e));
                 if cesta == "priechod" {
-                    zapamataj_zlyhanie_priechodu(podklad.odtlacok.as_deref(), &z.kodek, true);
+                    zapamataj_zlyhanie_priechodu(podklad.odtlacok.as_deref(), &z.kodek, druh, true);
                 }
                 let stereo = crate::cesta_zvuku::stereo(&schopnosti);
                 p = Prehravanie::otvor(otvor_kontajner(&|| {})?, &stereo, &volby)
@@ -1788,7 +1802,7 @@ fn prehraj_len_zvuk(
     // H239: zlyhaný priechod sa zapamätá (ďalší prúd na tomto televízore pôjde stereo)
     let mut zvuk = otvor_zvuk(&vystup, &z).map_err(|(druh, e)| {
         if crate::cesta_zvuku::cesta(&z) == "priechod" {
-            zapamataj_zlyhanie_priechodu(podklad.odtlacok.as_deref(), &z.kodek, false);
+            zapamataj_zlyhanie_priechodu(podklad.odtlacok.as_deref(), &z.kodek, druh, false);
         }
         format!("zvuk: {druh}: {e}")
     })?;

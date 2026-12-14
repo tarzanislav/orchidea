@@ -91,9 +91,11 @@ const ELEM_READ: c_ulong = io_u(3, 0x12, size_of::<ElemValue>());
 const TYP_BOOL: i32 = 1;
 const TYP_CELE: i32 = 2;
 const TYP_VYCET: i32 = 3;
-/// `SNDRV_CTL_ELEM_TYPE_IEC958` – hodnota je `struct snd_aes_iec958` (stav kanála 24 bajtov na začiatku)
+/// `SNDRV_CTL_ELEM_TYPE_IEC958` – hodnota je `struct snd_aes_iec958` (stav kanála 24 bajtov na začiatku).
+/// **14. 12.:** hodnota 5 podľa `include/uapi/sound/asound.h` (Linux 6.18.64); do 13. 12. tu chybne bolo 4
+/// (`SNDRV_CTL_ELEM_TYPE_BYTES`) – na 02 X96 Max Plus preto „nečakaný typ 5“ a priechod cez I2S sa nespustil.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H239: len prehrávač (64-bit)
-const TYP_IEC958: i32 = 4;
+const TYP_IEC958: i32 = 5;
 
 /// **H239:** prvok stavu kanála IEC 60958 ovládača HDMI (`hdmi-codec`, Linux 5.13+ – „IEC958 Playback Default“).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H239: len prehrávač (64-bit)
@@ -379,6 +381,13 @@ mod testy {
         let s = stav_pcm_predvoleny();
         assert_eq!((s[0] & AES0_NIE_PCM, s[0], s[3] & 0x0F), (0, 0x04, 0x01));
         assert_eq!(size_of::<ElemValue>() % 8, 0);
+    }
+
+    /// **14. 12.:** typy prvkov podľa `include/uapi/sound/asound.h` (SNDRV_CTL_ELEM_TYPE_BOOLEAN 1, INTEGER 2,
+    /// ENUMERATED 3, BYTES 4, IEC958 5) – prvok „IEC958 Playback Default“ ovládača `hdmi-codec` má typ 5.
+    #[test]
+    fn typy_prvkov_podla_asound_h() {
+        assert_eq!((TYP_BOOL, TYP_CELE, TYP_VYCET, TYP_IEC958), (1, 2, 3, 5));
     }
 
     #[test]

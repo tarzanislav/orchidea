@@ -20,9 +20,11 @@
 //!   a stereo ([`stereo`]); denník `FILM_ZVUK cesta=stereo dovod=priechod_odmietnuty:alsa:…`,
 //! - **b)** zvukové hodiny sa po štarte do 1 s nehýbu (`PrudZvuku::over_pohyb`) → stereo,
 //!   `dovod=priechod_odmietnuty:hodiny:…`,
-//! - **c)** zlyhanie a) alebo b) sa zapamätá na karte podľa **odtlačku EDID** televízora ([`odtlacok_edid`], slot
+//! - **c)** zlyhanie b) sa zapamätá na karte podľa **odtlačku EDID** televízora ([`odtlacok_edid`], slot
 //!   [`SLOT_ZLYHANI`] v `DOMOV/`) a nabudúce automatika na tomto televízore rovno zvolí stereo
-//!   (`dovod=…,priechod_zlyhal_predtym`), kým používateľ nezmení voľbu ([`zabudni_zlyhania`]),
+//!   (`dovod=…,priechod_zlyhal_predtym`), kým používateľ nezmení voľbu ([`zabudni_zlyhania`]). **14. 12.:**
+//!   zlyhanie a) (`alsa` – nastavenie odmietol ovládač krabičky) sa televízoru nepripisuje
+//!   ([`pripisat_televizoru`]) – platí len do konca behu prehrávača; záznamy bez dôvodu (pred 14. 12.) sa ignorujú,
 //! - **d)** televízor tok prijme a hrá ticho – to krabička nezistí: voľba **Len stereo** v Nastaveniach.
 //!
 //! **Bit „nie PCM“ cez I2S (X96, Amlogic TOHDMITX):** stav kanála IEC 60958 z jadra prehrávania sa pred otvorením PCM
@@ -193,35 +195,53 @@ fn kod_formatu(kodek: &Kodek) -> Option<&'static str> {
     }
 }
 
-/// Zlyhania televízora s odtlačkom `odtlacok` z textu pamäte (riadky `<odtlačok> ac3|eac3`).
+/// **14. 12.:** zlyhanie priechodu s dôvodom `druh` ([`dovod_poistky`]: `alsa`, `hodiny`) sa smie pripísať
+/// televízoru (zapamätať na karte). `alsa` nie – nastavenie odmietol ovládač krabičky (KLÍČ alebo jadro), nie
+/// televízor; taký formát sa vynechá len do konca behu prehrávača. [F] 13. 12. chyba KLÍČa (typ prvku stavu
+/// kanála) zapísala na 02 X96 Max Plus „priechod E-AC-3 na tomto TV zlyhal“.
+pub fn pripisat_televizoru(druh: &str) -> bool {
+    druh != "alsa"
+}
+
+/// Riadok pamäte rozdelený na (odtlačok, formát, dôvod); riadok bez dôvodu (zápis pred 14. 12., mohol byť aj
+/// chybou krabičky) alebo s dôvodom, ktorý sa televízoru nepripisuje, je `None`.
+fn riadok_zlyhania(r: &str) -> Option<(&str, &str, &str)> {
+    let mut c = r.split_whitespace();
+    let (o, f, d) = (c.next()?, c.next()?, c.next()?);
+    pripisat_televizoru(d).then_some((o, f, d))
+}
+
+/// Zlyhania televízora s odtlačkom `odtlacok` z textu pamäte (riadky `<odtlačok> ac3|eac3 <dôvod>`).
 pub fn zlyhania_z_textu(t: &str, odtlacok: &str) -> Zlyhania {
     let mut z = Zlyhania::default();
-    for r in t.lines() {
-        let mut c = r.split_whitespace();
-        if c.next() != Some(odtlacok) {
+    for (o, f, _) in t.lines().filter_map(riadok_zlyhania) {
+        if o != odtlacok {
             continue;
         }
-        match c.next() {
-            Some("ac3") => z.ac3 = true,
-            Some("eac3") => z.eac3 = true,
+        match f {
+            "ac3" => z.ac3 = true,
+            "eac3" => z.eac3 = true,
             _ => {}
         }
     }
     z
 }
 
-/// Text pamäte s novým zlyhaním (`None` = už tam je alebo kodek priechod nemá); najviac [`NAJVIAC_ZLYHANI`]
-/// riadkov – najstaršie vypadnú.
-pub fn text_so_zlyhanim(t: &str, odtlacok: &str, kodek: &Kodek) -> Option<String> {
+/// Text pamäte s novým zlyhaním (`None` = už tam je, kodek priechod nemá alebo dôvod `druh` sa televízoru
+/// nepripisuje); najviac [`NAJVIAC_ZLYHANI`] riadkov – najstaršie vypadnú; riadky bez dôvodu (pred 14. 12.)
+/// sa pri zápise vynechajú.
+pub fn text_so_zlyhanim(t: &str, odtlacok: &str, kodek: &Kodek, druh: &str) -> Option<String> {
     let f = kod_formatu(kodek)?;
-    let novy = format!("{odtlacok} {f}");
-    let mut riadky: Vec<&str> = t.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
-    if riadky.contains(&novy.as_str()) {
+    if !pripisat_televizoru(druh) {
         return None;
     }
-    riadky.push(&novy);
+    let mut riadky: Vec<(&str, &str, &str)> = t.lines().filter_map(riadok_zlyhania).collect();
+    if riadky.iter().any(|&(o, x, _)| o == odtlacok && x == f) {
+        return None;
+    }
+    riadky.push((odtlacok, f, druh));
     let od = riadky.len().saturating_sub(NAJVIAC_ZLYHANI);
-    Some(riadky[od..].iter().map(|r| format!("{r}\n")).collect())
+    Some(riadky[od..].iter().map(|(o, f, d)| format!("{o} {f} {d}\n")).collect())
 }
 
 /// Zlyhania televízora z karty (nič zapamätané alebo karta nejde = žiadne).
@@ -231,17 +251,22 @@ pub fn citaj_zlyhania<M: crate::s3::MiestoS3>(m: &M, odtlacok: &str) -> std::io:
     Ok(t.map(|b| zlyhania_z_textu(&String::from_utf8_lossy(&b), odtlacok)).unwrap_or_default())
 }
 
-/// Zapamätá zlyhanie priechodu `kodek` na televízore `odtlacok` (`Ok(false)` = už bolo zapamätané).
+/// Zapamätá zlyhanie priechodu `kodek` s dôvodom `druh` na televízore `odtlacok` (`Ok(false)` = už bolo
+/// zapamätané alebo sa televízoru nepripisuje – [`pripisat_televizoru`]).
 pub fn zapamataj_zlyhanie<M: crate::s3::MiestoS3>(
     m: &M,
     odtlacok: &str,
     kodek: &Kodek,
+    druh: &str,
 ) -> std::io::Result<bool> {
+    if !pripisat_televizoru(druh) {
+        return Ok(false);
+    }
     let o = m.otvor()?;
     let t = crate::s3::citaj_slot(o.priecinok(), SLOT_ZLYHANI)?
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
-    match text_so_zlyhanim(&t, odtlacok, kodek) {
+    match text_so_zlyhanim(&t, odtlacok, kodek, druh) {
         Some(n) => crate::s3::zapis_slot(o.priecinok(), SLOT_ZLYHANI, n.as_bytes()).map(|_| true),
         None => Ok(false),
     }
@@ -849,15 +874,25 @@ mod skusky {
         assert_eq!((a.len(), a.chars().all(|c| c.is_ascii_hexdigit())), (16, true));
         assert_ne!(a, b, "iný EDID – iný odtlačok");
         assert_eq!(odtlacok_edid(b"abc"), "ba7816bf8f01cfea", "SHA-256(\"abc\") – FIPS 180-4 príklad");
-        let t = text_so_zlyhanim("", &a, &Kodek::Eac3).unwrap();
-        assert_eq!(t, format!("{a} eac3\n"));
-        assert_eq!(text_so_zlyhanim(&t, &a, &Kodek::Eac3), None, "už zapamätané");
-        assert_eq!(text_so_zlyhanim(&t, &a, &Kodek::Aac), None, "AAC priechod nemá");
+        let t = text_so_zlyhanim("", &a, &Kodek::Eac3, "hodiny").unwrap();
+        assert_eq!(t, format!("{a} eac3 hodiny\n"));
+        assert_eq!(text_so_zlyhanim(&t, &a, &Kodek::Eac3, "hodiny"), None, "už zapamätané");
+        assert_eq!(text_so_zlyhanim(&t, &a, &Kodek::Aac, "hodiny"), None, "AAC priechod nemá");
+        assert_eq!(
+            text_so_zlyhanim("", &a, &Kodek::Eac3, "alsa"),
+            None,
+            "14. 12.: ovládač krabičky – nie TV"
+        );
         assert_eq!(zlyhania_z_textu(&t, &a), Zlyhania { eac3: true, ac3: false });
         assert_eq!(zlyhania_z_textu(&t, &b), Zlyhania::default(), "iný televízor");
+        // 14. 12.: záznam bez dôvodu (13. 12. na 02 – chyba KLÍČa) sa ignoruje a pri ďalšom zápise vypadne
+        let stary = format!("{a} eac3\n");
+        assert_eq!(zlyhania_z_textu(&stary, &a), Zlyhania::default(), "starý záznam bez dôvodu");
+        assert_eq!(zlyhania_z_textu(&format!("{a} eac3 alsa\n"), &a), Zlyhania::default());
+        assert_eq!(text_so_zlyhanim(&stary, &b, &Kodek::Ac3, "hodiny").unwrap(), format!("{b} ac3 hodiny\n"));
         let mut t = t;
         for i in 0..NAJVIAC_ZLYHANI + 5 {
-            t = text_so_zlyhanim(&t, &format!("{i:016x}"), &Kodek::Ac3).unwrap();
+            t = text_so_zlyhanim(&t, &format!("{i:016x}"), &Kodek::Ac3, "hodiny").unwrap();
         }
         assert_eq!(t.lines().count(), NAJVIAC_ZLYHANI);
         assert_eq!(zlyhania_z_textu(&t, &a), Zlyhania::default(), "najstaršie vypadlo");
@@ -867,9 +902,11 @@ mod skusky {
         let m = crate::s3::Priecinok(d.clone());
         assert_eq!(citaj_zlyhania(&m, &a).unwrap(), Zlyhania::default(), "nič zapamätané");
         zabudni_zlyhania(&m).unwrap();
-        assert!(zapamataj_zlyhanie(&m, &a, &Kodek::Eac3).unwrap());
-        assert!(!zapamataj_zlyhanie(&m, &a, &Kodek::Eac3).unwrap(), "druhýkrát sa nezapisuje");
-        assert!(zapamataj_zlyhanie(&m, &a, &Kodek::Ac3).unwrap());
+        assert!(!zapamataj_zlyhanie(&m, &a, &Kodek::Eac3, "alsa").unwrap(), "ovládač krabičky sa nezapisuje");
+        assert_eq!(citaj_zlyhania(&m, &a).unwrap(), Zlyhania::default());
+        assert!(zapamataj_zlyhanie(&m, &a, &Kodek::Eac3, "hodiny").unwrap());
+        assert!(!zapamataj_zlyhanie(&m, &a, &Kodek::Eac3, "hodiny").unwrap(), "druhýkrát sa nezapisuje");
+        assert!(zapamataj_zlyhanie(&m, &a, &Kodek::Ac3, "hodiny").unwrap());
         assert_eq!(citaj_zlyhania(&m, &a).unwrap(), Zlyhania { eac3: true, ac3: true });
         assert_eq!(citaj_zlyhania(&m, &b).unwrap(), Zlyhania::default());
         zabudni_zlyhania(&m).unwrap();
