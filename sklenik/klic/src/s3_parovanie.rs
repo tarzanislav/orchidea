@@ -76,6 +76,12 @@ pub const SLOT: &str = "verejne-parovanie";
 /// **H248:** 1 MiB → 3 MiB (riadok pamäte ~64 B – 40 000 položiek ~2,6 MB; do H248 sa do slotu zmestilo ~16 000,
 /// najstaršie sa orezali – H226).
 pub const NAJVIAC_BAJTOV_SLOTU: usize = 3 << 20;
+/// **H268 (vlastník 14. 12.: „všeobecné zoznamy sa načítavajú dlhšie ako Filmy a Seriály“, prvé otvorenie 6–7 s):**
+/// súhrny titulov verejných zoznamov (názov, rok, plagát, popis) na karte – po reštarte procesu sa zoznam ukáže
+/// hneď z karty, nie po jednom detaile zo servera (až [`crate::s3`] `NAJVIAC_DOPLNENYCH_SUHRNOV` žiadostí).
+pub const SLOT_SUHRNOV: &str = "verejne-suhrny";
+/// Najviac bajtov slotu súhrnov (stovky titulov s popisom deja ≈ stovky kB).
+pub const NAJVIAC_BAJTOV_SUHRNOV: usize = 2 << 20;
 /// Najviac položiek v pamäti označení. **H248:** 20 000 → 40 000 (filmy a seriály po 20 000 – inak by sa označenia
 /// položiek nad 20 000 nikdy nezapamätali a detail by sa pýtal každý deň znova).
 pub const NAJVIAC_V_PAMATI: usize = 40_000;
@@ -219,8 +225,10 @@ pub struct Parovanie {
     pub(crate) nacitane: bool,
     /// posledný výsledok (z karty alebo dnešný)
     vysledok: Option<Sparovane>,
-    /// súhrny spárovaných položiek (na obrazovku – pamäť procesu)
+    /// súhrny spárovaných položiek (na obrazovku – pamäť procesu; **H268** aj na karte, slot [`SLOT_SUHRNOV`])
     suhrny: HashMap<String, SuhrnPolozky>,
+    /// **H268:** odtlačok súhrnov na karte (zapisuje sa len pri zmene)
+    pub(crate) suhrny_na_karte: Option<u64>,
     detailov: usize,
     s_oznaceniami: usize,
     chyb: u32,
@@ -285,6 +293,7 @@ impl Default for Parovanie {
             nacitane: false,
             vysledok: None,
             suhrny: HashMap::new(),
+            suhrny_na_karte: None,
             detailov: 0,
             s_oznaceniami: 0,
             chyb: 0,
@@ -356,6 +365,17 @@ impl Parovanie {
     /// Súhrn položky dodatočne (detail na žiadosť obrazovky).
     pub fn pridaj_suhrn(&mut self, s: SuhrnPolozky) {
         self.suhrny.insert(s.id.clone(), s);
+    }
+
+    /// **H268:** súhrny titulov posledného výsledku (každá položka raz, v poradí zoznamov) – na kartu.
+    pub fn suhrny_vysledku(&self) -> Vec<SuhrnPolozky> {
+        let mut videne = HashSet::new();
+        self.vysledok
+            .iter()
+            .flat_map(|v| v.zoznamy.iter().flat_map(|(_, ids)| ids.iter()))
+            .filter(|id| videne.insert(id.as_str()))
+            .filter_map(|id| self.suhrny.get(id).cloned())
+            .collect()
     }
 
     /// Bežiace párovanie (nie je hotové)?

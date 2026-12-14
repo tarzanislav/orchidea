@@ -5098,6 +5098,21 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             .and_then(|o| citaj_slot_najviac(o.priecinok(), sp::SLOT, sp::NAJVIAC_BAJTOV_SLOTU));
         let t = b.ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
         self.parovanie.nacitaj(t.as_deref());
+        // H268: súhrny titulov verejných zoznamov z karty – prvé otvorenie zoznamu po reštarte bez otázok na server
+        let b = self
+            .m
+            .otvor_pamat()
+            .and_then(|o| citaj_slot_najviac(o.priecinok(), sp::SLOT_SUHRNOV, sp::NAJVIAC_BAJTOV_SUHRNOV));
+        if let Some((suhrny, h)) = b.ok().flatten().and_then(|b| crate::s3_pamat::suhrny_z_ulozenia(&b)) {
+            let n = suhrny.len();
+            for s in suhrny {
+                if self.parovanie.suhrn(&s.id).is_none() {
+                    self.parovanie.pridaj_suhrn(s);
+                }
+            }
+            self.parovanie.suhrny_na_karte = Some(h);
+            (self.posli)(SpravaS3::Zaznam(format!("S3: verejné zoznamy – súhrny titulov z karty ({n})")));
+        }
         // H224: zapamätané označenia (id → TMDB, IMDb) aj krajinám pôvodu – súhrny zo zoznamu knižnice ich nemajú
         let dnes = sklenik_korene::krajiny::dnes();
         let teraz = Instant::now();
@@ -5249,6 +5264,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         if let Some(v) = po.vysledok {
             (self.posli)(SpravaS3::VerejneSparovane(v));
+            self.uloz_suhrny_verejnych();
         }
         if let Some(t) = po.pamat {
             let r = self.m.otvor_pamat().and_then(|o| {
@@ -5311,6 +5327,38 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             Box::new(lyra_s3::StranaPoloziek { polozky, dalsi_kurzor: None }),
         );
         (self.posli)(SpravaS3::TitulyZoznamu { zoznam: zoznam.to_string(), udalost: u });
+        // H268: doplnené súhrny na kartu až po odoslaní obrazovke (zápis nezdrží zoznam)
+        if doplnenych > 0 {
+            self.uloz_suhrny_verejnych();
+        }
+    }
+
+    /// **H268:** súhrny titulov posledného párovania na kartu (slot [`crate::s3_parovanie::SLOT_SUHRNOV`]) – len pri
+    /// zmene obsahu. Do záznamu len počty.
+    fn uloz_suhrny_verejnych(&mut self) {
+        use crate::s3_parovanie as sp;
+        let suhrny = self.parovanie.suhrny_vysledku();
+        if suhrny.is_empty() {
+            return;
+        }
+        let (riadok, h) = crate::s3_pamat::suhrny_na_ulozenie(&suhrny);
+        if self.parovanie.suhrny_na_karte == Some(h) {
+            return;
+        }
+        let r = self.m.otvor_pamat().and_then(|o| {
+            zapis_slot_najviac(o.priecinok(), sp::SLOT_SUHRNOV, riadok.as_bytes(), sp::NAJVIAC_BAJTOV_SUHRNOV)
+        });
+        (self.posli)(SpravaS3::Zaznam(match r {
+            Ok(_) => {
+                self.parovanie.suhrny_na_karte = Some(h);
+                format!(
+                    "S3: verejné zoznamy – súhrny titulov na kartu ({}, {} kB)",
+                    suhrny.len(),
+                    riadok.len() / 1024
+                )
+            }
+            Err(e) => format!("S3: verejné zoznamy – súhrny titulov sa neuložili ({:?})", e.kind()),
+        }));
     }
 }
 
@@ -24103,10 +24151,24 @@ mod skusky {
                 .any(|s| matches!(s, SpravaS3::VerejneSparovane(x) if *x == sparovane))
         );
         assert!(!v2.parovanie_na_pozadi());
-        // tituly po reštarte: súhrn z detailu (z karty je len id)
+        // H268: tituly po reštarte – súhrn z karty (vlastník 14. 12.: prvé otvorenie 6–7 s), bez žiadosti na server
         v2.polozky_zoznamu("verejny:ZIMA", Box::default());
+        assert_eq!(log.lock().unwrap().len(), 4, "po reštarte bez žiadosti – súhrn z karty");
+        assert!(spravy.lock().unwrap().iter().any(|s| matches!(s,
+            SpravaS3::TitulyZoznamu { zoznam, udalost: orchidea_tv::s3::UdalostKniznice::Strana(_, st) }
+                if zoznam == "verejny:ZIMA" && st.polozky.len() == 1 && st.polozky[0].id == "m1")));
+        let z = zaznamy_h181(&spravy);
+        assert!(z.iter().any(|r| r.contains("súhrny titulov z karty (1)")), "{z:?}");
+        // H268: karta bez súhrnov (staršia verzia) – ako doteraz doplnenie z detailu
+        let _ = v2.m.otvor_pamat().map(|o| fs::remove_file(o.priecinok().join("verejne-suhrny-1")));
+        let _ = v2.m.otvor_pamat().map(|o| fs::remove_file(o.priecinok().join("verejne-suhrny-2")));
+        let mut v3 = vlakno(v2.m.clone());
+        v3.parovanie_zapnute = true;
+        v3.prikaz(PrikazS3::TematickeVolby);
+        v3.polozky_zoznamu("verejny:ZIMA", Box::default());
         let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| x.1.clone()).collect();
         assert_eq!(cesty[4..], ["/api/v1/items/m1"], "len doplnenie súhrnu");
+        assert!(zaznamy_h181(&spravy).iter().any(|r| r.contains("súhrny titulov na kartu (1,")));
         let _ = fs::remove_dir_all(d);
     }
 

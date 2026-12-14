@@ -108,6 +108,23 @@ fn z_ulozenia(r: &[u8]) -> Option<(String, lyra_s3::StranaPoloziek, u64, u64)> {
     Some((kluc, s, h, cas))
 }
 
+/// Kľúč zápisu súhrnov verejných zoznamov (H268) – iný ako kľúč strany knižnice, nikdy sa nezamení.
+const KLUC_VEREJNYCH: &str = "#verejne-zoznamy";
+
+/// **H268:** súhrny titulov verejných zoznamov na kartu – ten istý tvar ako strana knižnice (adresy obrázkov bez
+/// podpisu, bez tokenov). Vráti riadok a odtlačok obsahu ([`obsah`]).
+pub(crate) fn suhrny_na_ulozenie(polozky: &[lyra_s3::typy::SuhrnPolozky]) -> (String, u64) {
+    let s = lyra_s3::StranaPoloziek { polozky: polozky.to_vec(), dalsi_kurzor: None };
+    na_ulozenie(KLUC_VEREJNYCH, &s, teraz_s())
+}
+
+/// **H268:** súhrny z karty a odtlačok ich obsahu; iný kľúč, iná značka či poškodený zápis → `None`.
+pub(crate) fn suhrny_z_ulozenia(b: &[u8]) -> Option<(Vec<lyra_s3::typy::SuhrnPolozky>, u64)> {
+    let r = b.split(|&c| c == b'\n').find(|r| !r.is_empty())?;
+    let (kluc, s, h, _) = z_ulozenia(r)?;
+    (kluc == KLUC_VEREJNYCH).then_some((s.polozky, h))
+}
+
 /// Sekundy UNIX z hodín systému (0 = neznáme).
 fn teraz_s() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
