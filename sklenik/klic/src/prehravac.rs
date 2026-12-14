@@ -1495,7 +1495,7 @@ fn prehraj_vnutro(
     }
     hlas(&format!(
         "FILM verzia=1 subor={} kontajner={} tok={} video={vw}x{vh} fps={} dekoder={} rezim={}x{}@{:.3} \
-         ciel={},{},{}x{} monotonne={} zvuk={} zmiesanie={} {}",
+         ciel={},{},{}x{} monotonne={} zvuk={} zmiesanie={} {} prekladane={}",
         nazov,
         p.info().format.meno(),
         v4l2::nazov(fourcc),
@@ -1512,6 +1512,8 @@ fn prehraj_vnutro(
         popis_zvuku.replace(' ', "_"),
         zmiesanie_zvuku(&p),
         polia_kodeku_zvuku(&p),
+        // 14. 12.: prekladané video zo sady parametrov (H.264 PAFF/MBAFF) – pruhy na 02 pri filme „fps=?“
+        par.prekladane.map_or("?", |p| if p { "ano" } else { "nie" }),
     ));
 
     // H81: takt jadier, zásah strážcu, čas procesora a práca jadra prehrávania – `FILM_TEPLO` každých 30 s (slučka

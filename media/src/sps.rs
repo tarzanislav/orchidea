@@ -111,6 +111,61 @@ pub fn z_annex_b(kodek: &Kodek, d: &[u8]) -> Option<ParametreVidea> {
     }
 }
 
+/// **14. 12.:** rozmery, frekvencia a prekladanie zo sady parametrov v konfigurácii kodeku kontajnera – Matroska
+/// `CodecPrivate`, MP4 `avcC` / `hvcC`: AVCDecoderConfigurationRecord (ISO/IEC 14496-15 §5.3.3.1.2 – po 5 bajtoch
+/// počet SPS v dolných 5 bitoch, každá s dĺžkou 16 bitov) a HEVCDecoderConfigurationRecord (§8.3.3.1.2 – po 22
+/// bajtoch polia jednotiek NAL podľa typu, SPS = typ 33); konfigurácia v tvare Annex B ide cez [`z_annex_b`].
+/// Pre kontajner bez snímkovej frekvencie (Matroska bez `DefaultDuration` – na 02 film S3 „fps=?“ 13. 12.).
+pub fn z_konfiguracie(kodek: &Kodek, k: &[u8]) -> Option<ParametreVidea> {
+    if k.starts_with(&[0, 0, 1]) || k.starts_with(&[0, 0, 0, 1]) {
+        return z_annex_b(kodek, k);
+    }
+    let nal = |d: &[u8], i: usize| -> Option<(usize, std::ops::Range<usize>)> {
+        let n = u16::from_be_bytes([*d.get(i)?, *d.get(i + 1)?]) as usize;
+        (i + 2 + n <= d.len()).then_some((i + 2 + n, i + 2..i + 2 + n))
+    };
+    match kodek {
+        Kodek::H264 => {
+            if *k.first()? != 1 {
+                return None;
+            }
+            let mut i = 6;
+            for _ in 0..(*k.get(5)? & 0x1F) {
+                let (dalsi, r) = nal(k, i)?;
+                if k.get(r.start).is_some_and(|b| b & 0x1F == 7)
+                    && let Some(v) = h264(&k[r])
+                {
+                    return Some(v);
+                }
+                i = dalsi;
+            }
+            None
+        }
+        Kodek::Hevc => {
+            if *k.first()? != 1 {
+                return None;
+            }
+            let mut i = 23;
+            for _ in 0..*k.get(22)? {
+                let typ = *k.get(i)? & 0x3F;
+                let pocet = u16::from_be_bytes([*k.get(i + 1)?, *k.get(i + 2)?]);
+                i += 3;
+                for _ in 0..pocet {
+                    let (dalsi, r) = nal(k, i)?;
+                    if typ == 33
+                        && let Some(v) = hevc(&k[r])
+                    {
+                        return Some(v);
+                    }
+                    i = dalsi;
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn frekvencia(cas: u32, tikov: u64) -> Option<Zlomok> {
     if cas == 0 || tikov == 0 {
         return None;
@@ -245,7 +300,13 @@ pub fn h264(nal: &[u8]) -> Option<ParametreVidea> {
     let polia = if len_snimky { 1 } else { 2 };
     let (sirka, vyska) =
         rozmery(sirka_mb * 16 - sw * (vl + vp), polia * vyska_map * 16 - sh * polia * (vh + vd))?;
-    let mut v = ParametreVidea { sirka, vyska, bitov: Some(bitov as u8), ..ParametreVidea::default() };
+    let mut v = ParametreVidea {
+        sirka,
+        vyska,
+        bitov: Some(bitov as u8),
+        prekladane: Some(!len_snimky),
+        ..ParametreVidea::default()
+    };
     // VUI – ak sa nedá prečítať, rozmery ostanú
     let vui = (|| -> Option<Vui> {
         if !r.bit()? {
@@ -542,10 +603,28 @@ mod skusky {
         z.ue(0).ue(0).ue(2).ue(4).u(0, 1).ue(119).ue(67).u(1, 1).u(1, 1);
         z.u(1, 1).ue(0).ue(0).ue(0).ue(4); // orezanie dole 4 × 2 = 8
         z.u(1, 1).u(1, 1).u(1, 8).u(0, 1).u(0, 1).u(0, 1).u(1, 1).u(1, 32).u(50, 32);
-        let v = h264(&z.bajty(&[0x67])).unwrap();
+        let sps = z.bajty(&[0x67]);
+        let v = h264(&sps).unwrap();
         assert_eq!((v.sirka, v.vyska, v.bitov), (1920, 1080, Some(8)));
         assert_eq!(v.snimkova_frekvencia, Zlomok::novy(25, 1).ok());
         assert_eq!(v.zobrazena_sirka, None, "SAR 1:1");
+        assert_eq!(v.prekladane, Some(false), "frame_mbs_only_flag = 1");
+        // 14. 12.: AVCDecoderConfigurationRecord (Matroska CodecPrivate, MP4 avcC) – 1 SPS, 1 PPS
+        let mut avcc = vec![1, 100, 0, 40, 0xFF, 0xE1];
+        avcc.extend((sps.len() as u16).to_be_bytes());
+        avcc.extend(&sps);
+        avcc.extend([1, 0, 4, 0x68, 0xEE, 0x3C, 0x80]);
+        let k = z_konfiguracie(&Kodek::H264, &avcc).unwrap();
+        assert_eq!((k.sirka, k.vyska, k.snimkova_frekvencia), (1920, 1080, Zlomok::novy(25, 1).ok()));
+        let mut annex_b = vec![0, 0, 0, 1];
+        annex_b.extend(&sps);
+        assert_eq!(z_konfiguracie(&Kodek::H264, &annex_b).map(|v| v.vyska), Some(1080), "Annex B");
+        for n in 0..8 + sps.len() {
+            assert!(z_konfiguracie(&Kodek::H264, &avcc[..n]).is_none(), "skrátená konfigurácia {n} B");
+        }
+        assert!(z_konfiguracie(&Kodek::H264, &avcc[..8 + sps.len()]).is_some(), "celá SPS, PPS chýba");
+        assert!(z_konfiguracie(&Kodek::H264, &[1, 100, 0, 40, 0xFF, 0xE0]).is_none(), "bez SPS");
+        assert!(z_konfiguracie(&Kodek::Aac, &avcc).is_none());
         // Main (77) prekladaný 720×576 (polia), SAR 12:11 (idc 2), bez časovania
         let mut z = Zapis::default();
         z.u(77, 8)
@@ -566,6 +645,7 @@ mod skusky {
         let v = h264(&z.bajty(&[0x67])).unwrap();
         assert_eq!((v.sirka, v.vyska), (720, 576));
         assert_eq!((v.zobrazena_sirka, v.snimkova_frekvencia), (Some(785), None));
+        assert_eq!(v.prekladane, Some(true), "frame_mbs_only_flag = 0 – polia");
     }
 
     #[test]
@@ -598,6 +678,19 @@ mod skusky {
         au.extend([0, 0, 0, 1, 0x26, 0x01, 0xAF]);
         assert_eq!(z_annex_b(&Kodek::Hevc, &au).map(|v| v.sirka), Some(3840));
         assert!(z_annex_b(&Kodek::H264, &au).is_none());
+        // 14. 12.: HEVCDecoderConfigurationRecord (hvcC) – pole VPS (typ 32) a pole SPS (typ 33)
+        let mut hvcc = vec![1u8];
+        hvcc.extend([0u8; 21]);
+        hvcc.push(2);
+        hvcc.extend([0x80 | 32, 0, 1, 0, 3, 0x40, 0x01, 0x0C]);
+        hvcc.extend([0x80 | 33, 0, 1]);
+        hvcc.extend((sps.len() as u16).to_be_bytes());
+        hvcc.extend(&sps);
+        let k = z_konfiguracie(&Kodek::Hevc, &hvcc).unwrap();
+        assert_eq!((k.sirka, k.snimkova_frekvencia), (3840, Zlomok::novy(60000, 1001).ok()));
+        for n in 0..hvcc.len() {
+            assert!(z_konfiguracie(&Kodek::Hevc, &hvcc[..n]).is_none(), "skrátená konfigurácia {n} B");
+        }
         // MPEG-2: 720 × 576, 25 snímok/s
         let v = z_annex_b(&Kodek::Mpeg2Video, &[0, 0, 1, 0xB3, 0x2D, 0x02, 0x40, 0x33, 0xFF]).unwrap();
         assert_eq!((v.sirka, v.vyska, v.snimkova_frekvencia), (720, 576, Zlomok::novy(25, 1).ok()));

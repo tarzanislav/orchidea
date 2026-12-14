@@ -187,6 +187,9 @@ pub struct ParametreVidea {
     /// Bitová hĺbka jasu (8, 10, 12), ak je známa.
     pub bitov: Option<u8>,
     pub farba: FarbaVidea,
+    /// **14. 12.:** prekladané video (polia) podľa sady parametrov – H.264 `frame_mbs_only_flag` = 0
+    /// (§7.4.2.1.1: PAFF alebo MBAFF); `None` = neznáme.
+    pub prekladane: Option<bool>,
 }
 
 /// Stopa kontajnera.

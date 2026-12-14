@@ -854,6 +854,12 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             v.snimkova_frekvencia = crate::cas::typicka_frekvencia(ns)
                 .or_else(|| orchidea_jadro::Zlomok::novy(mierka as i64, trvanie as u64).ok());
         }
+        // 14. 12.: prekladanie (polia) zo sady parametrov v `avcC` / `hvcC`
+        let prekladane =
+            crate::sps::z_konfiguracie(&stopa.kodek, &stopa.konfiguracia).and_then(|s| s.prekladane);
+        if let Some(v) = stopa.video.as_mut() {
+            v.prekladane = prekladane;
+        }
         Ok(Some((stopa, stav)))
     }
 

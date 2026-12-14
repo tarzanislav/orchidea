@@ -872,6 +872,12 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
         stopa.predbeh_posunu_ns = i64::try_from(predbeh).unwrap_or(0);
         if let Some(mut v) = video {
             v.snimkova_frekvencia = trvanie_ns.and_then(|t| crate::cas::typicka_frekvencia(t as i64));
+            // 14. 12.: bez `DefaultDuration` frekvencia z časovania VUI v sade parametrov (`CodecPrivate`);
+            // prekladanie (polia) vždy zo sady parametrov
+            if let Some(s) = crate::sps::z_konfiguracie(&stopa.kodek, &stopa.konfiguracia) {
+                v.snimkova_frekvencia = v.snimkova_frekvencia.or(s.snimkova_frekvencia);
+                v.prekladane = s.prekladane;
+            }
             stopa.video = Some(v);
         }
         if je_zvuk || stopa.druh == DruhStopy::Zvuk {
