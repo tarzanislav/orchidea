@@ -53,8 +53,10 @@ const NAJDLHSIA_MENOVKA: usize = 40;
 const NAJVIAC_BAJTOV_LOGA: usize = 1 << 20;
 /// Stanice zdroja v pamäti vlákna platia pri opätovnom otvorení Živej TV (chladne – zoznam M3U môže mať MB).
 const PLATNOST_STANIC: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-/// Číslo stanice z ovládača: po tejto pauze bez ďalšej číslice sa stanica vyberie.
-const PAUZA_CISLA: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Číslo stanice z ovládača: po tejto pauze bez ďalšej číslice sa stanica vyberie. **14. 12.:** 2,5 s (vlastník
+/// 13. 12.: pri dvojmiestnom čísle 1,5 s nestačí – 19:32 dvakrát „15“ → stanica 1, potom 5); jednoznačné číslo
+/// sa vyberie hneď ako doteraz (H171).
+const PAUZA_CISLA: std::time::Duration = std::time::Duration::from_millis(2500);
 /// H120 (bod 23): ako dlho ostane hlásenie „číslo nie je v zozname“ (v zozname staníc aj nad obrazom).
 const HLASENIE_CISLA: std::time::Duration = std::time::Duration::from_millis(2000);
 /// **H171:** ako dlho ostane hlásenie „stanica nedostupná (server odmietol)“ v zozname staníc.
@@ -5793,7 +5795,12 @@ mod testy {
         assert!(r.kluc(Kluc::Cislica(2)).prikazy.is_empty());
         assert!(r.termin().is_some());
         assert!(r.cas_vyprsal(t0).prikazy.is_empty(), "pred pauzou nič");
-        let v = r.cas_vyprsal(t0 + std::time::Duration::from_secs(2));
+        assert!(
+            r.cas_vyprsal(t0 + std::time::Duration::from_secs(2)).prikazy.is_empty(),
+            "14. 12.: pauza 2,5 s"
+        );
+        // kláves berie čas `Instant::now()` (o chvíľu po t0) – rezerva 0,5 s
+        let v = r.cas_vyprsal(t0 + PAUZA_CISLA + std::time::Duration::from_millis(500));
         assert_eq!((v.prikazy, r.prehravana), (vec![PrikazIptv::Prehraj(1)], Some(1)));
         for c in [0, 0] {
             r.cislica(c, t0);
@@ -5806,7 +5813,7 @@ mod testy {
         r.cislica(1, t0);
         assert_eq!(r.rozpisane_cislo(), Some((1, 1, Some("S0"))));
         r.cislica(9, t0);
-        let v = r.cas_vyprsal(t0 + std::time::Duration::from_secs(2));
+        let v = r.cas_vyprsal(t0 + PAUZA_CISLA);
         // H120 (bod 23): číslo, ktoré nie je v zozname – hlásenie ostane 2 s, potom sa skryje
         assert_eq!(r.rozpisane_cislo(), Some((19, 2, None)));
         assert!(v.prikazy.is_empty() && v.zaznam[0].contains("číslo 19 → stanica nie je v zozname"), "{v:?}");

@@ -863,13 +863,19 @@ impl Displej {
 struct TaktVpu {
     cesta: PathBuf,
     teraz: Option<u32>,
+    /// **14. 12.:** kedy hlavná slučka zistila, že takt zvýšil prehrávač sám ([`TaktVpu::zosuladi`]).
+    zvyseny_prehravacom: Option<Instant>,
 }
 
 impl TaktVpu {
+    /// **14. 12.:** po zvýšení prehrávačom sa takt toľko času neznižuje – film sa ešte len spúšťa a Domov o ňom
+    /// nevie (13. 12. 20:00:09 na 02: prehrávač 666 → hlavná slučka 333 → o sekundu znova 666).
+    const OCHRANA_PO_ZVYSENI: Duration = Duration::from_secs(10);
+
     fn otvor() -> Option<TaktVpu> {
         let cesta = PathBuf::from("/sys/bus/platform/devices/sklenik-vpu/takt_mhz");
         let teraz = citaj(&cesta)?.parse().ok();
-        Some(TaktVpu { cesta, teraz })
+        Some(TaktVpu { cesta, teraz, zvyseny_prehravacom: None })
     }
 
     /// **H260:** prehrávač zvýšil takt na plný sám (pred filmom) – pamätaný takt podľa skutočného.
@@ -877,7 +883,18 @@ impl TaktVpu {
         let skutocny: Option<u32> = citaj(&self.cesta).and_then(|v| v.parse().ok());
         if skutocny.is_some_and(|s| s >= chlad::VPU_PLNY) && self.teraz.is_some_and(|t| t < chlad::VPU_PLNY) {
             self.teraz = Some(chlad::VPU_PLNY);
+            self.zvyseny_prehravacom = Some(Instant::now());
         }
+    }
+
+    /// **14. 12.:** smie hlavná slučka takt znížiť? Nie počas [`TaktVpu::OCHRANA_PO_ZVYSENI`] po zvýšení
+    /// prehrávačom.
+    fn smie_znizit(&self) -> bool {
+        Self::smie_znizit_po(self.zvyseny_prehravacom.map(|t| t.elapsed()))
+    }
+
+    fn smie_znizit_po(od_zvysenia: Option<Duration>) -> bool {
+        od_zvysenia.is_none_or(|d| d >= Self::OCHRANA_PO_ZVYSENI)
     }
 
     /// Nastaví takt; vráti `true`, ak sa zmenil. H260: riadok `TAKT_VPU mhz=… pred=… dovod=…` (aj zberaču).
@@ -4111,6 +4128,7 @@ pub fn spusti() {
             }
             if let Some(t) = takt_vpu.as_mut()
                 && t.teraz.is_some_and(|x| ciel_vpu < x)
+                && (t.smie_znizit() || dovod_vpu == "pokus")
                 && t.nastav(ciel_vpu, dovod_vpu)
             {
                 okolie.prekalibruj();
@@ -6588,6 +6606,22 @@ fn riadok_strazcu_hybridu(
         vytazenie.map_or("–".into(), |v| format!("{:.0} %", v * 100.0)),
         if zaparkovane { " · ZAPARKOVANÉ" } else { "" }
     )
+}
+
+#[cfg(test)]
+mod skusky_taktu_vpu {
+    use super::TaktVpu;
+    use std::time::Duration;
+
+    /// **14. 12.:** po zvýšení taktu VPU prehrávačom hlavná slučka takt 10 s neznižuje (závod pri štarte filmu
+    /// 13. 12. 20:00:09 na 02).
+    #[test]
+    fn takt_vpu_neznizi_hned_po_zvyseni_prehravacom() {
+        assert!(TaktVpu::smie_znizit_po(None), "prehrávač takt nezvýšil");
+        assert!(!TaktVpu::smie_znizit_po(Some(Duration::from_secs(1))));
+        assert!(!TaktVpu::smie_znizit_po(Some(Duration::from_millis(9_999))));
+        assert!(TaktVpu::smie_znizit_po(Some(TaktVpu::OCHRANA_PO_ZVYSENI)));
+    }
 }
 
 #[cfg(test)]

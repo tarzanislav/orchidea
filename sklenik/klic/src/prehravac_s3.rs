@@ -34,7 +34,7 @@
 //!   všetkých stôp v jadre), po posune sa obnovia. Hostiteľ sa to dozvie z `S3_ZMENA … titulky_zdroj=subor` (nič
 //!   nesťahuje); stopu bez dekodéra (VobSub, DVB) prehrávač vypýta súborom servera (`titulky_zdroj=server`). HLS
 //!   (server prekladá, súbor prehrávač nemá) ako doteraz. Externé titulky súborom od hostiteľa – kým neprídu,
-//!   „Titulky sa pripravujú…“ (najviac 45 s, voľba ostáva). Po zmene zvuku automatika ([`titulky_k_zvuku`]):
+//!   nič (14. 12.: hlásenie „Titulky sa pripravujú…“ zrušené na pokyn vlastníka; voľba ostáva). Po zmene zvuku automatika ([`titulky_k_zvuku`]):
 //!   cudzí zvuk → plné CZ → SK → EN → jazyk zvuku, zvuk CZ/SK → len vynútené; ručná voľba platí do ďalšej zmeny
 //!   zvuku. Denník: `FILM_TITULKY_VOLBA udalost=start|volba|auto zdroj=subor|server …` a `udalost=prvy_titulok
 //!   po_ms=…` (čas do prvého titulku na obrazovke).
@@ -429,34 +429,8 @@ fn titulky_k_zvuku(
     Some(t.map(|t| t.id.clone()))
 }
 
-/// **H193:** ako dlho najviac ukazovať „Titulky sa pripravujú…“ (voľba ostáva zapnutá aj potom – súbor sa ukáže,
-/// keď príde).
-const HLASENIE_TITULKOV: Duration = Duration::from_secs(45);
 /// **H193:** udalosti textovej stopy kontajnera, ktoré skončili skôr ako toľko pred polohou, sa zahodia.
 const PAMAT_TEXTU_MS: u64 = 30_000;
-
-/// **H193:** hlásenie „Titulky sa pripravujú…“ ako udalosť titulkov od `poloha_ms` na `trvanie` (kreslí ho
-/// `TitulkyS3` – žiadne kreslenie navyše).
-fn hlasenie_titulkov(
-    jazyk: orchidea_tv::texty::Jazyk,
-    poloha_ms: u64,
-    trvanie: Duration,
-) -> orchidea_media::titulky::Titulky {
-    use orchidea_media::titulky::{Format, FormatTitulkov, Poloha, Titulky, Titulok, Usek};
-    let mut t = Titulky::prazdne(FormatTitulkov::Srt, None);
-    let od_ns = poloha_ms as i64 * 1_000_000;
-    t.vloz(Titulok {
-        od_ns,
-        do_ns: od_ns + trvanie.as_nanos().min(i64::MAX as u128) as i64,
-        riadky: vec![vec![Usek {
-            text: orchidea_tv::texty::text(jazyk, "s3.titulky.pripravuju").into(),
-            format: Format { kurziva: true, ..Format::default() },
-        }]],
-        poloha: Poloha::Predvolena,
-        id: None,
-    });
-    t
-}
 
 /// **H193:** riadok `S3_ZMENA` s pôvodom titulkov pre hostiteľa: `titulky_zdroj=subor` (prehrávač ich číta
 /// z kontajnera – nič nesťahovať), `server` (súbor od hostiteľa).
@@ -1767,12 +1741,9 @@ impl FilmS3 {
                     udalosti.push(UdalostTitulkov::ObrazoveTitulky(true));
                 }
                 None => {
-                    // H193: súbor od hostiteľa ešte neprišiel – „Titulky sa pripravujú…“ (najviac 45 s)
-                    let caka = s.titulky.as_ref().and(self.cakanie_suboru.get()).map(|t| t.elapsed());
-                    let hlasenie = caka.filter(|c| *c < HLASENIE_TITULKOV).map(|c| {
-                        Box::new(hlasenie_titulkov(s.vzhlad.jazyk, poloha_ms, HLASENIE_TITULKOV - c))
-                    });
-                    udalosti.push(UdalostTitulkov::Nove(hlasenie));
+                    // 14. 12. (vlastník 13. 12.: hlásenie „Titulky sa pripravujú…“ preč): súbor od hostiteľa ešte
+                    // neprišiel – nič sa nekreslí, titulky sa ukážu, keď súbor príde (voľba ostáva zapnutá)
+                    udalosti.push(UdalostTitulkov::Nove(None));
                     udalosti.push(UdalostTitulkov::ObrazoveTitulky(false));
                 }
             }
@@ -3508,7 +3479,7 @@ mod skusky {
         assert_eq!(*film.zlyhane_subory.borrow(), [1]);
         assert_eq!(film.zdroj_titulkov(&s), Some("server"), "záloha od servera");
         assert!(film.cakanie_suboru.get().is_some());
-        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 20_100), ["Titulky sa pripravujú…"]);
+        assert!(titulky_v(&film, &mut p, &mut s, 0, 20_100).is_empty(), "14. 12.: bez hlásenia");
         assert_eq!(film.stopa_suboru(Some("emb_f_1")), None, "ďalšia voľba rovno od servera");
         // hostiteľ pošle súbor servera
         tx.send(SuborTitulkov {
@@ -3688,7 +3659,8 @@ mod skusky {
         assert_eq!(s.titulky.as_deref(), Some("ext_9"));
         assert_eq!(film.zdroj_titulkov(&s), Some("server"));
         assert!(film.cakanie_suboru.get().is_some());
-        assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 1500), ["Titulky sa pripravujú…"]);
+        // 14. 12.: bez hlásenia „Titulky sa pripravujú…“ (vlastník 13. 12.)
+        assert!(titulky_v(&film, &mut p, &mut s, 0, 1500).is_empty());
         assert_eq!(s.titulky.as_deref(), Some("ext_9"), "voľba ostáva zapnutá");
         // súbor prišiel neskôr (server meškal) – hlásenie preč, titulky zo súboru
         let srt = b"1\n00:00:01,000 --> 00:00:03,000\nVynutene\n";
@@ -3696,9 +3668,8 @@ mod skusky {
         film.prijmi_subory_titulkov(Some(&mut s));
         assert!(film.cakanie_suboru.get().is_none());
         assert_eq!(titulky_v(&film, &mut p, &mut s, 0, 1600), ["Vynutene"]);
-        // hlásenie najviac 45 s – potom zmizne, voľba ostáva
+        // iná voľba bez súboru – nič sa nekreslí, voľba ostáva
         film.zvol_titulky(&mut p, &mut s, Some("ext_8".into()), "volba");
-        film.cakanie_suboru.set(Instant::now().checked_sub(HLASENIE_TITULKOV));
         assert!(titulky_v(&film, &mut p, &mut s, 0, 1700).is_empty());
         assert_eq!(s.titulky.as_deref(), Some("ext_8"));
     }
