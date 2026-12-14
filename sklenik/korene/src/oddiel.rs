@@ -1,7 +1,7 @@
 //! R271/R274: **druhý oddiel karty ORCHIDEA** cez zvyšok karty (vlastník 29. 11. 2026, 12:12: „karta má 64 GB,
 //! treba, aby sa údaje ukladali do druhej časti karty … Sadič treba pripraviť, aby na karte urobil ďalší oddiel“).
 //!
-//! Obraz karty má jeden oddiel FAT32 od 4 MiB (256 MiB, od A19 1 GiB – pozri nižšie). Na serveri zberača
+//! Obraz karty má jeden oddiel FAT32 od 4 MiB (256 MiB, od A19 1 GiB, od H263 4 GiB – pozri nižšie). Na serveri zberača
 //! nestačí na merania a balíky aktualizácie (29. 11. od 08:01 „No space left on device“), na krabičkách na
 //! hybridný obraz (~1,4 GB). Druhý oddiel FAT32 za prvým vytvorí **Zapisovač pri zápise karty** (menovka
 //! `ORCHIDEA`, R274) a server zberača, ak ho ešte nemá, aj **sám** (menovka `MERANIA`, R271). Rovnaký postup
@@ -18,24 +18,34 @@
 //! Oddiel sa dá prečítať aj vo Windows (FAT32). Tu je len čistá logika nad diskom `Read + Write + Seek`; ohlásenie
 //! jadru (BLKPG) robí správca systému, Windows Zapisovač.
 //!
-//! ## A19 – dve generácie prvého oddielu (rozhodnutie 4. 12. 2026)
+//! ## A19, H263 – generácie prvého oddielu (rozhodnutia 4. 12. a 14. 12. 2026) – [`GENERACIE`]
 //!
 //! | generácia | prvý oddiel FAT32 od 4 MiB (sektor 8192) | druhý oddiel od | karty |
 //! |---|---|---|---|
 //! | pôvodná | 256 MiB (524 288 sektorov), klaster 512 B | sektora 532 480 (260 MiB) | do 3. 12. 2026 |
-//! | A19 | 1 GiB (2 097 152 sektorov), klaster 4 KiB | sektora 2 105 344 (1028 MiB) | nové od 4. 12. 2026 |
+//! | A19 | 1 GiB (2 097 152 sektorov), klaster 4 KiB | sektora 2 105 344 (1028 MiB) | 4. až 13. 12. 2026 |
+//! | H263 | 4 GiB (8 388 608 sektorov), klaster 4 KiB | sektora 8 396 800 (4100 MiB) | nové od 14. 12. 2026 |
 //!
 //! Prečo: prvý oddiel nesie firmvér, jadrá, systém v pamäti a aktualizácie R264 (bežná verzia a potvrdená
-//! záloha, každá ~37 MB) – 3. 12. mala krabička 07 voľných len 32 MB a 03 56 MB (zmerané). Bežiace karty sa
-//! **nemenia**: posun oddielov na bežiacej karte sa neodporúča (rozbor 3. 12.) – nič tu oddiely nepresúva ani
-//! nezväčšuje; 1 GiB dostane len karta, ktorú Zapisovač zapíše z nového obrazu.
+//! záloha, každá ~37 MB) – 3. 12. mala krabička 07 voľných len 32 MB a 03 56 MB (zmerané); 14. 12. sa aktualizácia
+//! R264 (≈ 37 MB) na kartu 02 nezmestila (zmerané). Vlastník 14. 12. 11:10: prvý oddiel nových kariet 4 GiB. Bežiace
+//! karty sa **nemenia**: posun oddielov na bežiacej karte sa neodporúča (rozbor 3. 12.) – nič tu oddiely nepresúva ani
+//! nezväčšuje; 4 GiB dostane len karta, ktorú Zapisovač zapíše z nového obrazu (H263: pri prepísaní starej karty
+//! Zapisovač predtým zálohuje 2. oddiel na PC a po zápise ho vráti – „Zachovať nastavenia“).
+//!
+//! FAT32 prvého oddielu 4 GiB s klastrom 4 KiB podľa fatgen103 (tabuľka veľkostí klastra: do 16 777 216 sektorov
+//! – 8 GB – 8 sektorov na klaster; vzorec veľkosti FAT): 32 vyhradených sektorov, 2 × 8184 sektorov FAT, 1 046 526
+//! klastrov (≥ 65 525 – FAT32), tabuľka pokryje všetky klastre (1 046 528 záznamov × 4 B = 8176 sektorov ≤ 8184) –
+//! overuje skúška `h263_prvy_oddiel_4_gib_podla_fatgen103`. Karta s obrazom H263 musí mať aspoň 4100 MiB a druhý
+//! oddiel (aspoň 2 GiB) vznikne na karte od 6148 MiB – **najmenšia karta je „8 GB“** (skutočná ≈ 7,4 GiB, napr.
+//! 15 523 840 sektorov = 7580 MiB) – [`najmensia_karta`].
 //!
 //! Nič tu nepredpokladá veľkosť prvého oddielu: druhý oddiel sa vždy počíta z tabuľky MBR – koniec prvého
 //! oddielu zarovnaný nahor na 4 MiB ([`novy_oddiel`]), rovnako na starých aj nových kartách (Zapisovač R274
 //! aj server R271). Prvé 4 MiB karty (sektor 0 so zavádzačom Odroidu, medzera so zavádzačom do 4 MiB) majú
-//! obe generácie rovnaké; líši sa len záznam prvého oddielu v sektore 0 (dĺžka a koncová adresa CHS). Obraz z
+//! všetky generácie rovnaké; líši sa len záznam prvého oddielu v sektore 0 (dĺžka a koncová adresa CHS). Obraz z
 //! CI je skrátený za posledným použitým klastrom (`sklenik_karta::Rozmery`) – Zapisovač na kartu nezapisuje
-//! ~0,8 GiB voľných klastrov (ich obsah súborový systém FAT nečíta).
+//! voľné klastre (pri 4 GiB ~3,8 GiB; ich obsah súborový systém FAT nečíta).
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
@@ -49,6 +59,53 @@ pub const NAJMENEJ_SEKTOROV: u64 = 4 * 1024 * 1024;
 pub const MENOVKA: &[u8; 11] = b"MERANIA    ";
 /// Menovka zväzku od Zapisovača (R274).
 pub const MENOVKA_KARTY: &[u8; 11] = b"ORCHIDEA   ";
+
+/// Sektor, od ktorého začína prvý oddiel karty ORCHIDEA vo všetkých generáciách (4 MiB).
+pub const PRVY_OD: u32 = 8192;
+
+/// A19, H263: generácia prvého oddielu karty ORCHIDEA (tabuľka v opise modulu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Generacia {
+    /// Rozhodnutie, ktoré generáciu zaviedlo („pôvodná“, „A19“, „H263“).
+    pub nazov: &'static str,
+    /// Sektorov prvého oddielu (od [`PRVY_OD`]).
+    pub prvy_sektorov: u32,
+    /// Sektorov na klaster FAT32 prvého oddielu.
+    pub na_klaster: u8,
+}
+
+impl Generacia {
+    /// Prvý sektor za prvým oddielom zarovnaný na 4 MiB – tam začína druhý oddiel ([`novy_oddiel`]).
+    pub const fn druhy_od(&self) -> u32 {
+        (PRVY_OD + self.prvy_sektorov).div_ceil(ZAROVNANIE as u32) * ZAROVNANIE as u32
+    }
+}
+
+/// Generácie prvého oddielu od najstaršej; staré karty sa nemenia a všetko tu pracuje s každou z nich (druhý oddiel
+/// sa vždy počíta z tabuľky MBR).
+pub const GENERACIE: [Generacia; 3] = [
+    Generacia { nazov: "pôvodná", prvy_sektorov: 524_288, na_klaster: 1 },
+    Generacia { nazov: "A19", prvy_sektorov: 2_097_152, na_klaster: 8 },
+    Generacia { nazov: "H263", prvy_sektorov: 8_388_608, na_klaster: 8 },
+];
+
+/// Generácia nových kariet (obraz z CI): H263 – prvý oddiel 4 GiB.
+pub const NOVA: Generacia = GENERACIE[2];
+
+/// Generácia podľa dĺžky prvého oddielu (sektory zo záznamu MBR); `None` = iný obraz alebo karta.
+pub fn generacia(prvy_sektorov: u32) -> Option<Generacia> {
+    GENERACIE.iter().copied().find(|g| g.prvy_sektorov == prvy_sektorov)
+}
+
+/// H263: najmenšia karta (bajty) pre generáciu `g` – bez druhého oddielu koniec prvého, s ním ešte aspoň
+/// [`NAJMENEJ_SEKTOROV`] (2 GiB) za ním. Nová generácia: 4100 MiB, s druhým oddielom 6148 MiB – obe karta „8 GB“.
+pub const fn najmensia_karta(g: &Generacia, s_druhym: bool) -> u64 {
+    if s_druhym {
+        (g.druhy_od() as u64 + NAJMENEJ_SEKTOROV) * SEKTOR
+    } else {
+        (PRVY_OD as u64 + g.prvy_sektorov as u64) * SEKTOR
+    }
+}
 
 /// Je zavádzací sektor zväzok FAT32 s niektorou z našich meniek?
 pub fn je_nas_zvazok(s: &[u8; 512]) -> bool {
@@ -334,7 +391,12 @@ pub fn meno_oddielu(disk: &str, cislo: u32) -> String {
 pub struct SuborNaOddiel {
     pub cesta: String,
     pub dlzka: u64,
+    /// H263: dátum a čas zmeny vo formáte FAT (dátum, čas) – napr. zo zálohy starej karty; `None` = čas zápisu.
+    pub cas: Option<(u16, u16)>,
 }
+
+/// FAT32: najviac 65 536 záznamov (32 B) v jednom priečinku (fatgen103 – „FAT Directory Structure“).
+const NAJVIAC_ZAZNAMOV_PRIECINKA: u64 = 65_536;
 
 /// Zápis po celých sektoroch od posunu `poz` (Zapisovač vo Windows zapisuje disk len po sektoroch): zbiera do
 /// vyrovnávacej pamäte 1 MiB, na konci doplní posledný sektor nulami.
@@ -486,11 +548,37 @@ fn dos_cas(unix_s: i64) -> (u16, u16) {
     (datum, ((h as u16) << 11) | ((mi as u16) << 5))
 }
 
+/// Zapíše `b` od posunu `kde` po kusoch najviac 1 MiB (Zapisovač vo Windows zapisuje disk najviac 4 MiB naraz).
+fn zapis_po_kusoch<D: Write + Seek>(disk: &mut D, kde: u64, b: &[u8]) -> io::Result<()> {
+    for (i, kus) in b.chunks(1 << 20).enumerate() {
+        disk.seek(SeekFrom::Start(kde + ((i as u64) << 20)))?;
+        disk.write_all(kus)?;
+    }
+    Ok(())
+}
+
+/// Prečíta `n` bajtov od posunu `kde` po kusoch najviac 1 MiB.
+fn citaj_po_kusoch<D: Read + Seek>(disk: &mut D, kde: u64, n: usize) -> io::Result<Vec<u8>> {
+    let mut b = vec![0u8; n];
+    for (i, kus) in b.chunks_mut(1 << 20).enumerate() {
+        disk.seek(SeekFrom::Start(kde + ((i as u64) << 20)))?;
+        disk.read_exact(kus)?;
+    }
+    Ok(b)
+}
+
+/// Počet 32-bajtových záznamov položky `meno` v priečinku (dlhé meno VFAT po 13 znakoch + krátky záznam).
+fn zaznamov_polozky(meno: &str) -> u64 {
+    if je_kratke(meno) { 1 } else { meno.encode_utf16().count().div_ceil(13) as u64 + 1 }
+}
+
 /// R278: zapíše `subory` na **čerstvo vytvorený** druhý oddiel ([`vytvor`] – koreňový priečinok len s menovkou):
-/// priečinky (jeden klaster), súbory súvislo za sebou od klastra 3, reťaze v oboch FAT, dlhé mená VFAT, FSInfo.
-/// Obsah `i`-teho súboru zapíše `obsah(i, zapisovac)` (presne `dlzka` bajtov). Disk sa zapisuje po celých
-/// sektoroch. Priečinky, obe FAT a FSInfo sa po zápise prečítajú späť a porovnajú. Vráti posun začiatku každého
-/// súboru na disku v bajtoch (súvislé údaje; prázdny súbor 0).
+/// priečinky (H263: aj viac klastrov – zo zálohy karty ich môže byť veľa), súbory súvislo za sebou, reťaze v oboch
+/// FAT, dlhé mená VFAT, FSInfo. Priečinky sa porovnávajú bez ohľadu na veľkosť písmen (FAT ich nerozlišuje – platí
+/// prvý zápis mena); súbor dvakrát v zozname je chyba. Obsah `i`-teho súboru zapíše `obsah(i, zapisovac)` (presne
+/// `dlzka` bajtov). Disk sa zapisuje po celých sektoroch a kusoch najviac 4 MiB. Priečinky, obe FAT a FSInfo sa po
+/// zápise prečítajú späť a porovnajú. Vráti posun začiatku každého súboru na disku v bajtoch (súvislé údaje; prázdny
+/// súbor 0).
 pub fn zapis_subory<D: Read + Write + Seek>(
     disk: &mut D,
     z: &Zaznam,
@@ -498,38 +586,97 @@ pub fn zapis_subory<D: Read + Write + Seek>(
     subory: &[SuborNaOddiel],
     obsah: &mut dyn FnMut(usize, &mut dyn Write) -> io::Result<()>,
 ) -> Result<Vec<u64>, String> {
+    use std::collections::{HashMap, HashSet};
     let f = rozvrh(u64::from(z.dlzka), z.zaciatok)?;
     let zaklad = u64::from(z.zaciatok) * SEKTOR;
     let klaster_b = u64::from(f.na_klaster) * SEKTOR;
     let data = zaklad + u64::from(f.data()) * SEKTOR;
     let posun = |k: u32| data + u64::from(k - 2) * klaster_b;
-    // priečinky (všetky predpony ciest), poradie podľa mena
+    // priečinky (všetky predpony ciest, bez ohľadu na veľkosť písmen) a cesty súborov s menami priečinkov z nich
+    let mut kanon: HashMap<String, String> = HashMap::new();
     let mut priecinky: Vec<String> = Vec::new();
+    let mut cesty: Vec<String> = Vec::with_capacity(subory.len());
+    let mut videne: HashSet<String> = HashSet::new();
     for s in subory {
         let casti: Vec<&str> = s.cesta.split('/').collect();
         if casti.iter().any(|c| c.is_empty() || *c == "." || *c == "..") {
             return Err(format!("nebezpečná cesta: {}", s.cesta));
         }
-        for n in 1..casti.len() {
-            let p = casti[..n].join("/");
-            if !priecinky.contains(&p) {
-                priecinky.push(p);
+        let mut cesta = String::new();
+        for (n, c) in casti.iter().enumerate() {
+            let kandidat = if cesta.is_empty() { (*c).to_string() } else { format!("{cesta}/{c}") };
+            if n + 1 == casti.len() {
+                cesta = kandidat;
+            } else {
+                cesta = kanon
+                    .entry(kandidat.to_lowercase())
+                    .or_insert_with(|| {
+                        priecinky.push(kandidat.clone());
+                        kandidat
+                    })
+                    .clone();
             }
         }
+        if !videne.insert(cesta.to_lowercase()) {
+            return Err(format!("súbor je v zozname dvakrát: {}", s.cesta));
+        }
+        cesty.push(cesta);
+    }
+    if let Some(c) = cesty.iter().find(|c| kanon.contains_key(&c.to_lowercase())) {
+        return Err(format!("súbor a priečinok s tým istým menom: {c}"));
     }
     priecinky.sort();
-    // pridelenie klastrov: priečinky po jednom, súbory súvislo
-    let mut dalsi: u32 = 3;
-    let klaster_priecinka: Vec<u32> = priecinky.iter().map(|_| (dalsi, dalsi += 1).0).collect();
-    let mut klaster_suboru = Vec::new();
+    let rodic = |cesta: &str| cesta.rsplit_once('/').map_or(String::new(), |(r, _)| r.to_string());
+    let meno = |cesta: &str| cesta.rsplit('/').next().unwrap_or(cesta).to_string();
+    // deti každého priečinka ("" = koreň): (meno, priečinok?, index)
+    let mut deti: HashMap<String, Vec<(String, bool, usize)>> = HashMap::new();
+    for (i, p) in priecinky.iter().enumerate() {
+        deti.entry(rodic(p)).or_default().push((meno(p), true, i));
+    }
+    for (i, c) in cesty.iter().enumerate() {
+        deti.entry(rodic(c)).or_default().push((meno(c), false, i));
+    }
+    // klastrov priečinka podľa počtu záznamov (koreň: menovka; podpriečinok: „.“ a „..“)
+    let klastrov_priecinka = |kde: &str| -> Result<u32, String> {
+        let n = if kde.is_empty() { 1 } else { 2 }
+            + deti.get(kde).map_or(0, |v| v.iter().map(|(m, _, _)| zaznamov_polozky(m)).sum::<u64>());
+        if n > NAJVIAC_ZAZNAMOV_PRIECINKA {
+            return Err(format!(
+                "priečinok „{kde}“ má priveľa položiek ({n} záznamov, FAT32 najviac 65 536)"
+            ));
+        }
+        Ok((n * 32).div_ceil(klaster_b).max(1) as u32)
+    };
+    // pridelenie klastrov: koreň (klaster 2 a ďalšie), priečinky, súbory – každé súvislo
+    let mut dalsi: u64 = 3;
+    let nezmestia = || "súbory sa na druhý oddiel nezmestia".to_string();
+    let pridel = |dalsi: &mut u64, n: u64| -> Result<u32, String> {
+        let k0 = *dalsi;
+        *dalsi += n;
+        if *dalsi - 2 > u64::from(f.klastrov()) {
+            return Err(nezmestia());
+        }
+        Ok(k0 as u32)
+    };
+    let mut klastre_korena = vec![2u32];
+    let n = klastrov_priecinka("")? - 1;
+    let k0 = pridel(&mut dalsi, u64::from(n))?;
+    klastre_korena.extend(k0..k0 + n);
+    let mut klastre_priecinkov: Vec<Vec<u32>> = Vec::with_capacity(priecinky.len());
+    for p in &priecinky {
+        let n = klastrov_priecinka(p)?;
+        let k0 = pridel(&mut dalsi, u64::from(n))?;
+        klastre_priecinkov.push((k0..k0 + n).collect());
+    }
+    let mut klaster_suboru = Vec::with_capacity(subory.len());
     for s in subory {
-        let n = s.dlzka.div_ceil(klaster_b) as u32;
-        klaster_suboru.push(if n == 0 { 0 } else { dalsi });
-        dalsi += n;
+        if s.dlzka > u64::from(u32::MAX) {
+            return Err(format!("{}: súbor nad 4 GiB sa na FAT32 nezmestí", s.cesta));
+        }
+        let n = s.dlzka.div_ceil(klaster_b);
+        klaster_suboru.push(if n == 0 { 0 } else { pridel(&mut dalsi, n)? });
     }
-    if u64::from(dalsi - 2) > u64::from(f.klastrov()) {
-        return Err("súbory sa na druhý oddiel nezmestia".into());
-    }
+    let dalsi = dalsi as u32;
     // obsah súborov
     let mut posuny = vec![0u64; subory.len()];
     let mut na_kontrolu: Vec<(u64, Vec<u8>)> = Vec::new();
@@ -546,13 +693,18 @@ pub fn zapis_subory<D: Read + Write + Seek>(
         w.vyprazdni(true).map_err(|e| format!("{}: {e}", s.cesta))?;
         posuny[i] = posun(klaster_suboru[i]);
     }
-    // tabuľky FAT: 0 médium, 1 a 2 (koreň) koniec, priečinky koniec, súbory reťaz
+    // tabuľky FAT: 0 médium, 1 koniec, priečinky (aj koreň) a súbory reťaze
     let mut fat = vec![0u32; dalsi as usize];
     fat[0] = 0x0FFF_FFF8;
     fat[1] = 0x0FFF_FFFF;
-    fat[2] = 0x0FFF_FFFF;
-    for &k in &klaster_priecinka {
-        fat[k as usize] = 0x0FFF_FFFF;
+    let retaz = |fat: &mut Vec<u32>, k: &[u32]| {
+        for (j, &x) in k.iter().enumerate() {
+            fat[x as usize] = k.get(j + 1).copied().unwrap_or(0x0FFF_FFFF);
+        }
+    };
+    retaz(&mut fat, &klastre_korena);
+    for k in &klastre_priecinkov {
+        retaz(&mut fat, k);
     }
     for (i, s) in subory.iter().enumerate() {
         let (k0, n) = (klaster_suboru[i], s.dlzka.div_ceil(klaster_b) as u32);
@@ -564,55 +716,54 @@ pub fn zapis_subory<D: Read + Write + Seek>(
     fat_b.resize(fat_b.len().div_ceil(SEKTOR as usize) * SEKTOR as usize, 0);
     let fat1 = zaklad + u64::from(VYHRADENE) * SEKTOR;
     for t in [fat1, fat1 + u64::from(f.fat_sektorov) * SEKTOR] {
-        disk.seek(SeekFrom::Start(t))
-            .and_then(|_| disk.write_all(&fat_b))
-            .map_err(|e| format!("FAT: {e}"))?;
+        zapis_po_kusoch(disk, t, &fat_b).map_err(|e| format!("FAT: {e}"))?;
         na_kontrolu.push((t, fat_b.clone()));
     }
-    // priečinky: koreň (klaster 2, menovka) a podpriečinky
+    // priečinky: koreň (menovka) a podpriečinky
     let cas = dos_cas(unix_s);
-    let rodic = |cesta: &str| cesta.rsplit_once('/').map_or(String::new(), |(r, _)| r.to_string());
-    let meno = |cesta: &str| cesta.rsplit('/').next().unwrap_or(cesta).to_string();
-    for (kde, klaster) in std::iter::once((String::new(), 2u32))
-        .chain(priecinky.iter().cloned().zip(klaster_priecinka.iter().copied()))
+    let menovka = f_menovka(disk, zaklad)?;
+    let prvy_klaster = |kde: &str| -> u32 {
+        if kde.is_empty() {
+            0 // „..“ do koreňa má podľa fatgen103 klaster 0
+        } else {
+            priecinky.binary_search(&kde.to_string()).map_or(0, |i| klastre_priecinkov[i][0])
+        }
+    };
+    for (kde, klastre) in std::iter::once((String::new(), &klastre_korena))
+        .chain(priecinky.iter().cloned().zip(klastre_priecinkov.iter()))
     {
         let mut zaznamy: Vec<[u8; 32]> = Vec::new();
         let mut pouzite: Vec<[u8; 11]> = Vec::new();
         if kde.is_empty() {
             let mut e = [0u8; 32];
-            e[..11].copy_from_slice(&f_menovka(disk, zaklad)?);
+            e[..11].copy_from_slice(&menovka);
             e[11] = 0x08;
             zaznamy.push(e);
         } else {
-            let r = rodic(&kde);
-            let k_rodica = priecinky.iter().position(|p| *p == r).map_or(0, |i| klaster_priecinka[i]);
-            for (m, k) in [(*b".          ", klaster), (*b"..         ", k_rodica)] {
+            for (m, k) in [(*b".          ", klastre[0]), (*b"..         ", prvy_klaster(&rodic(&kde)))] {
                 let mut e = zaznamy_polozky(".", m, true, k, 0, cas).pop().unwrap_or([0; 32]);
                 e[..11].copy_from_slice(&m);
                 zaznamy.push(e);
             }
         }
-        let deti_p = priecinky.iter().enumerate().filter(|(_, p)| rodic(p) == kde);
-        let deti_s = subory.iter().enumerate().filter(|(_, s)| rodic(&s.cesta) == kde);
-        let mut polozky: Vec<(String, bool, u32, u32)> =
-            deti_p.map(|(i, p)| (meno(p), true, klaster_priecinka[i], 0)).collect();
-        polozky.extend(deti_s.map(|(i, s)| {
-            (meno(&s.cesta), false, klaster_suboru[i], s.dlzka.min(u64::from(u32::MAX)) as u32)
-        }));
-        for (m, je_p, k, d) in polozky {
+        let mut polozky: Vec<(String, bool, usize)> = deti.get(&kde).cloned().unwrap_or_default();
+        // priečinky pred súbormi, v rámci nich poradie zoznamu (stále rovnaké krátke mená)
+        polozky.sort_by_key(|(_, p, i)| (!*p, *i));
+        for (m, je_p, i) in polozky {
             let kratke = kratke_meno(&m, &pouzite);
             pouzite.push(kratke);
-            zaznamy.extend(zaznamy_polozky(&m, kratke, je_p, k, d, cas));
+            let (k, d, c) = if je_p {
+                (klastre_priecinkov[i][0], 0, cas)
+            } else {
+                (klaster_suboru[i], subory[i].dlzka as u32, subory[i].cas.unwrap_or(cas))
+            };
+            zaznamy.extend(zaznamy_polozky(&m, kratke, je_p, k, d, c));
         }
         let mut b: Vec<u8> = zaznamy.iter().flatten().copied().collect();
-        if b.len() as u64 > klaster_b {
-            return Err(format!("priečinok „{kde}“ má priveľa položiek"));
-        }
-        b.resize(klaster_b as usize, 0);
-        disk.seek(SeekFrom::Start(posun(klaster)))
-            .and_then(|_| disk.write_all(&b))
-            .map_err(|e| format!("priečinok: {e}"))?;
-        na_kontrolu.push((posun(klaster), b));
+        b.resize(klastre.len() * klaster_b as usize, 0);
+        // klastre priečinka sú súvislé
+        zapis_po_kusoch(disk, posun(klastre[0]), &b).map_err(|e| format!("priečinok: {e}"))?;
+        na_kontrolu.push((posun(klastre[0]), b));
     }
     // FSInfo: voľné klastre a ďalší voľný
     let mut fi = fsinfo(&f);
@@ -627,10 +778,7 @@ pub fn zapis_subory<D: Read + Write + Seek>(
     disk.flush().map_err(|e| e.to_string())?;
     // kontrola čítaním: tabuľky FAT, priečinky a FSInfo musia byť na disku presne tak, ako sa zapísali
     for (kde, ocakavane) in &na_kontrolu {
-        let mut b = vec![0u8; ocakavane.len()];
-        disk.seek(SeekFrom::Start(*kde))
-            .and_then(|_| disk.read_exact(&mut b))
-            .map_err(|e| format!("kontrola čítaním: {e}"))?;
+        let b = citaj_po_kusoch(disk, *kde, ocakavane.len()).map_err(|e| format!("kontrola čítaním: {e}"))?;
         if b != *ocakavane {
             return Err(format!("kontrola čítaním: na {} MiB je iný obsah, než sa zapísal", kde >> 20));
         }
@@ -640,16 +788,15 @@ pub fn zapis_subory<D: Read + Write + Seek>(
 
 // ---------------------------------------------------------------- H182: súbor v koreni existujúceho oddielu FAT32
 
-/// Čítanie po celých sektoroch od posunu `kde` (Zapisovač vo Windows číta disk len po sektoroch).
+/// Čítanie po celých sektoroch od posunu `kde` (Zapisovač vo Windows číta disk len po sektoroch, najviac 4 MiB naraz –
+/// H263: tabuľka FAT prvého oddielu 4 GiB má ~4 MiB, preto po kusoch 1 MiB).
 fn citaj_b<D: Read + Seek>(disk: &mut D, kde: u64, n: u64) -> Result<Vec<u8>, String> {
-    let mut b = vec![0u8; n as usize];
-    disk.seek(SeekFrom::Start(kde)).and_then(|_| disk.read_exact(&mut b)).map_err(|e| e.to_string())?;
-    Ok(b)
+    citaj_po_kusoch(disk, kde, n as usize).map_err(|e| e.to_string())
 }
 
-/// Zápis po celých sektoroch od posunu `kde`.
+/// Zápis po celých sektoroch od posunu `kde` (po kusoch 1 MiB).
 fn zapis_b<D: Write + Seek>(disk: &mut D, kde: u64, b: &[u8]) -> Result<(), String> {
-    disk.seek(SeekFrom::Start(kde)).and_then(|_| disk.write_all(b)).map_err(|e| e.to_string())
+    zapis_po_kusoch(disk, kde, b).map_err(|e| e.to_string())
 }
 
 /// Položka koreňového priečinka nájdená podľa mena: rozsah záznamov (dlhé meno + krátky) a prvý klaster.
@@ -987,6 +1134,57 @@ mod tests {
         assert!((0..512).filter(|i| !(462..478).contains(i)).all(|i| m[i] == n[i]));
     }
 
+    /// H263: tabuľka generácií – druhý oddiel hneď za prvým (4 MiB + prvý oddiel, zarovnané na 4 MiB).
+    #[test]
+    fn h263_generacie_a_druhy_oddiel_za_4_gib() {
+        let od: Vec<u32> = GENERACIE.iter().map(Generacia::druhy_od).collect();
+        assert_eq!(od, [532_480, 2_105_344, 8_396_800]);
+        assert_eq!(NOVA.prvy_sektorov, 8_388_608, "4 GiB");
+        assert_eq!(u64::from(NOVA.druhy_od()) * SEKTOR, 4100 << 20, "druhý oddiel od 4100 MiB");
+        assert_eq!(generacia(PRVY_1_GIB).map(|g| g.nazov), Some("A19"));
+        assert_eq!(generacia(PRVY_256_MIB).map(|g| g.nazov), Some("pôvodná"));
+        assert_eq!(generacia(12345), None);
+        // Kingston 64 GB: druhý oddiel od 4100 MiB, klaster 32 KiB
+        let z = novy_oddiel(&mbr_karty_s(NOVA.prvy_sektorov), 124_735_488).unwrap();
+        assert_eq!(z.zaciatok, 8_396_800);
+        assert_eq!(rozvrh(u64::from(z.dlzka), z.zaciatok).unwrap().na_klaster, 64);
+        // najmenšia karta „8 GB“ (skutočne 7,4 GiB = 15 523 840 sektorov): druhý oddiel ~3,4 GiB
+        let osem_gb: u64 = 15_523_840;
+        assert_eq!(najmensia_karta(&NOVA, false), 4100 << 20);
+        assert_eq!(najmensia_karta(&NOVA, true), 6148 << 20);
+        assert!(osem_gb * SEKTOR >= najmensia_karta(&NOVA, true));
+        let z = novy_oddiel(&mbr_karty_s(NOVA.prvy_sektorov), osem_gb).unwrap();
+        assert_eq!(u64::from(z.dlzka), osem_gb / 8192 * 8192 - 8_396_800);
+        assert!(u64::from(z.dlzka) >= NAJMENEJ_SEKTOROV);
+        assert_eq!(rozvrh(u64::from(z.dlzka), z.zaciatok).unwrap().na_klaster, 8, "do 8 GB klaster 4 KiB");
+        // karta „4 GB“ (3,7 GiB) obraz 4 GiB neunesie; karta 6 GiB unesie, ale druhý oddiel nevznikne (< 2 GiB)
+        assert!(7_744_512 * SEKTOR < najmensia_karta(&NOVA, false));
+        assert!(novy_oddiel(&mbr_karty_s(NOVA.prvy_sektorov), 12_582_912).unwrap_err().contains("2044 MiB"));
+    }
+
+    /// H263: FAT32 prvého oddielu 4 GiB s klastrom 4 KiB podľa fatgen103 – rovnaký rozvrh ako `mkfs.vfat -F 32 -s 8`
+    /// v CI (počet klastrov, veľkosť FAT pokryje všetky klastre).
+    #[test]
+    fn h263_prvy_oddiel_4_gib_podla_fatgen103() {
+        let f = rozvrh(u64::from(NOVA.prvy_sektorov), PRVY_OD).unwrap();
+        assert_eq!(
+            f.na_klaster, NOVA.na_klaster,
+            "fatgen103: do 16 777 216 sektorov (8 GB) 8 sektorov na klaster"
+        );
+        assert_eq!(f.fat_sektorov, 8184);
+        assert_eq!(f.data(), 32 + 2 * 8184);
+        assert_eq!(f.klastrov(), 1_046_526);
+        assert!(f.klastrov() >= 65_525, "FAT32 (nie FAT16)");
+        assert!(
+            (u64::from(f.klastrov()) + 2) * 4 <= u64::from(f.fat_sektorov) * SEKTOR,
+            "FAT pokryje klastre"
+        );
+        assert_eq!((u64::from(f.klastrov()) + 2) * 4, 8176 * 512, "8176 sektorov tabuľky využitých z 8184");
+        // A19 pre porovnanie: 1 GiB – 2044 sektorov FAT, 261 628 klastrov (mkfs.vfat dá 2048, karta ho číta)
+        let a19 = rozvrh(u64::from(PRVY_1_GIB), PRVY_OD).unwrap();
+        assert_eq!((a19.na_klaster, a19.klastrov() > 65_525), (8, true));
+    }
+
     #[test]
     fn druhy_oddiel_na_64_gb_karte() {
         // Kingston 64 GB ≈ 124 735 488 sektorov (59,5 GiB)
@@ -1103,10 +1301,14 @@ mod tests {
         let fz = rozvrh(u64::from(z.dlzka), z.zaciatok).unwrap();
         let kb = u64::from(fz.na_klaster) * 512;
         let subory = vec![
-            SuborNaOddiel { cesta: "HYBRID/debian13-arm64.sqfs".into(), dlzka: 3 * 1024 * 1024 + 123 },
-            SuborNaOddiel { cesta: "HYBRID/prazdny.txt".into(), dlzka: 0 },
-            SuborNaOddiel { cesta: "HYBRID/doplnky/presne-klaster.bin".into(), dlzka: kb },
-            SuborNaOddiel { cesta: "Čítaj ma – ORCHIDEA.txt".into(), dlzka: 20 },
+            SuborNaOddiel {
+                cesta: "HYBRID/debian13-arm64.sqfs".into(),
+                dlzka: 3 * 1024 * 1024 + 123,
+                cas: None,
+            },
+            SuborNaOddiel { cesta: "HYBRID/prazdny.txt".into(), dlzka: 0, cas: None },
+            SuborNaOddiel { cesta: "HYBRID/doplnky/presne-klaster.bin".into(), dlzka: kb, cas: None },
+            SuborNaOddiel { cesta: "Čítaj ma – ORCHIDEA.txt".into(), dlzka: 20, cas: None },
         ];
         let obsah =
             |i: usize, n: u64| -> Vec<u8> { (0..n).map(|j| ((j * 7 + i as u64 * 13) % 251) as u8).collect() };
@@ -1237,8 +1439,8 @@ mod tests {
         disk.zapis(0, &mbr_karty());
         let z = vytvor(&mut disk, sektorov, 7, MENOVKA_KARTY, &mut |_| Ok(())).unwrap();
         let subory = vec![
-            SuborNaOddiel { cesta: "HYBRID/debian13-arm64.sqfs".into(), dlzka: 10_000 },
-            SuborNaOddiel { cesta: "HYBRID/prazdny.txt".into(), dlzka: 0 },
+            SuborNaOddiel { cesta: "HYBRID/debian13-arm64.sqfs".into(), dlzka: 10_000, cas: None },
+            SuborNaOddiel { cesta: "HYBRID/prazdny.txt".into(), dlzka: 0, cas: None },
         ];
         let posuny = zapis_subory(&mut disk, &z, 0, &subory, &mut |i, w| {
             w.write_all(&vec![i as u8 + 1; subory[i].dlzka as usize])
@@ -1261,7 +1463,7 @@ mod tests {
                 &mut disk,
                 &z,
                 0,
-                &[SuborNaOddiel { cesta: "a/../b".into(), dlzka: 1 }],
+                &[SuborNaOddiel { cesta: "a/../b".into(), dlzka: 1, cas: None }],
                 &mut |_, _| Ok(())
             )
             .is_err()

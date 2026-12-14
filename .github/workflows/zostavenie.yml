@@ -927,6 +927,70 @@ jobs:
           "select vdisk file=`"$vhd`"`r`ndetach vdisk" | Out-File -Encoding ascii "$t\dp2.txt"
           diskpart /s "$t\dp2.txt" | Out-Null
           Write-Output "✅ H182: obraz bez S2, nastavenia z PC (DPAPI, zlúčenie, zmazanie) a zápis na virtuálny disk"
+      # H263: „Zachovať nastavenia“ – stará karta s 2. oddielom → prepísanie → údaje krabičky späť (odtlačky súborov
+      # z Windows, chkdsk); continue-on-error: prvá skúška vo Windows nesmie zastaviť vydanie Zapisovača
+      - name: H263 – prepísanie karty so zachovaním nastavení na virtuálnom disku
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $s = "target\release\sadic.exe"
+          $t = "$env:RUNNER_TEMP\h263"
+          New-Item -ItemType Directory -Force $t | Out-Null
+          & $s skusobny-obraz "$t\skuska.img" 64; if ($LASTEXITCODE) { throw "skúšobný obraz" }
+          $vhd = "$t\h263.vhd"
+          "create vdisk file=`"$vhd`" maximum=2600 type=expandable`r`nattach vdisk" | Out-File -Encoding ascii "$t\dp1.txt"
+          diskpart /s "$t\dp1.txt" | Out-Null
+          $n = (Get-DiskImage -ImagePath $vhd | Get-Disk).Number
+          function Oddiely($n) {
+            Update-Disk -Number $n
+            Start-Sleep -Seconds 3
+            foreach ($p in @(Get-Partition -DiskNumber $n)) {
+              if (-not $p.DriveLetter -or $p.DriveLetter -eq [char]0) { $p | Add-PartitionAccessPath -AssignDriveLetter }
+            }
+            return @(Get-Partition -DiskNumber $n | Sort-Object Offset | ForEach-Object { "$($_.DriveLetter):" })
+          }
+          # 1. stará karta (bez zachovania) a na jej 2. oddiele údaje krabičky
+          & $s zapis "$t\skuska.img" $n --potvrdzujem $n --dovol-virtualny meno=h263 zachovat=nie
+          if ($LASTEXITCODE) { throw "zápis starej karty" }
+          $o = Oddiely $n
+          if ($o.Count -ne 2) { throw "stará karta nemá 2 oddiely ($($o.Count))" }
+          $p2 = $o[1]
+          New-Item -ItemType Directory -Force "$p2\ORCHIDEA\NASTAVENIA\S3", "$p2\ORCHIDEA\ALBUM\sukromne", "$p2\HYBRID", "$p2\ORCHIDEA\PAMAT\PLAGATY" | Out-Null
+          "token=skuska-h263" | Out-File -Encoding ascii "$p2\ORCHIDEA\NASTAVENIA\S3\prihlasenie-1"
+          $r = [System.Random]::new(263)
+          foreach ($f in @(@("ORCHIDEA\ALBUM\sukromne\Fotka leto.jpg", 3MB), @("HYBRID\data.img", 40MB), @("ORCHIDEA\PAMAT\PLAGATY\p.jpg", 100KB))) {
+            $b = [byte[]]::new($f[1]); $r.NextBytes($b); [System.IO.File]::WriteAllBytes("$p2\$($f[0])", $b)
+          }
+          $hash = @{}
+          foreach ($f in "ORCHIDEA\NASTAVENIA\S3\prihlasenie-1", "ORCHIDEA\ALBUM\sukromne\Fotka leto.jpg", "HYBRID\data.img") {
+            $hash[$f] = (Get-FileHash -LiteralPath "$p2\$f").Hash
+          }
+          # 2. prepísanie so zachovaním (predvolené), bez mena – SKLENIK.TXT zo starej karty
+          $vystup = & $s zapis "$t\skuska.img" $n --potvrdzujem $n --dovol-virtualny 2>&1 | Out-String
+          $kod = $LASTEXITCODE
+          Write-Output $vystup
+          if ($kod -or $vystup -notmatch 'starej karty: s.{1,3}borov 3 ') { throw "zápis so zachovaním zlyhal (kód $kod)" }
+          $o = Oddiely $n
+          $p1 = $o[0]; $p2 = $o[1]
+          foreach ($f in $hash.Keys) {
+            if ((Get-FileHash -LiteralPath "$p2\$f").Hash -ne $hash[$f]) { throw "H263: $f na novej karte nesedí" }
+          }
+          if (Test-Path "$p2\ORCHIDEA\PAMAT\PLAGATY\p.jpg") { throw "plagáty sa nemali zachovať" }
+          if ((Get-Content "$p1\SKLENIK.TXT" -Raw) -notmatch 'meno=h263') { throw "SKLENIK.TXT zo starej karty chýba" }
+          $z = Get-ChildItem "$env:APPDATA\ORCHIDEA\ZALOHA-KARIET\h263-*\*\HOTOVO.TXT" | Select-Object -First 1
+          if (-not $z) { throw "záloha na PC bez HOTOVO.TXT" }
+          $kontrola = chkdsk $p2 2>&1 | Out-String
+          Write-Output $kontrola
+          if ($kontrola -notmatch 'found no problems') { throw "chkdsk našiel chyby na 2. oddiele so zachovanými údajmi" }
+          # 3. bez zachovania – 2. oddiel nanovo, údaje krabičky na ňom nie sú
+          & $s zapis "$t\skuska.img" $n --potvrdzujem $n --dovol-virtualny zachovat=nie meno=h263b
+          if ($LASTEXITCODE) { throw "zápis bez zachovania" }
+          $o = Oddiely $n
+          if (Test-Path "$($o[1])\HYBRID\data.img") { throw "zachovat=nie – údaje ostali" }
+          "select vdisk file=`"$vhd`"`r`ndetach vdisk" | Out-File -Encoding ascii "$t\dp2.txt"
+          diskpart /s "$t\dp2.txt" | Out-Null
+          Write-Output "✅ H263: prepísanie karty so zachovaním nastavení (3 súbory po odtlačkoch, SKLENIK.TXT, chkdsk), bez zachovania údaje preč"
       - uses: actions/upload-artifact@v4
         with:
           name: sadic-windows-x64

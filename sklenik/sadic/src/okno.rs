@@ -402,6 +402,10 @@ const ID_ZBERAC: i32 = 129;
 const ID_HYBRID: i32 = 130;
 /// H182: Zostaviť obrazy „so S2“ a „bez S2“ s 2. oddielom do priečinka OBRAZY (vlastník 9. 12. 20:07).
 const ID_OBRAZY: i32 = 131;
+/// H263: „Zachovať nastavenia“ – údaje 2. oddielu starej karty na PC a späť (predvolene zaškrtnuté).
+const ID_ZACHOVAT: i32 = 132;
+/// H263: záložné rozloženie – prvý oddiel 1 GiB (A19) namiesto 4 GiB z toho istého obrazu.
+const ID_PRVY_1GIB: i32 = 133;
 
 /// H69: záložky „Zápis karty“ | „Nastavenie krabičky (Setup)“ pod hlavičkou.
 const ID_ZALOZKY: i32 = 140;
@@ -459,6 +463,8 @@ const VSETKY: &[i32] = &[
     ID_HESLO,
     ID_JAZYK,
     ID_ZBERAC,
+    ID_ZACHOVAT,
+    ID_PRVY_1GIB,
     ID_ZAPIS,
     ID_HYBRID,
     ID_OBRAZY,
@@ -502,9 +508,11 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (214, 24, 394, 120, 24),
     (ID_JAZYK, 150, 390, 220, 200),
     (ID_ZBERAC, 386, 392, 190, 24),
-    (ID_ZAPIS, 24, 438, 300, 46),
-    (ID_HYBRID, 332, 438, 120, 46),
-    (ID_OBRAZY, 460, 438, 116, 46),
+    (ID_ZACHOVAT, 150, 420, 230, 22),
+    (ID_PRVY_1GIB, 386, 420, 190, 22),
+    (ID_ZAPIS, 24, 448, 300, 40),
+    (ID_HYBRID, 332, 448, 120, 40),
+    (ID_OBRAZY, 460, 448, 116, 40),
     (ID_PRIEBEH, 24, 496, 552, 12),
     (ID_STAV, 24, 516, 552, 44),
     (ID_PATA, 24, 568, 430, 22),
@@ -1026,6 +1034,8 @@ fn zamkni(s: &Stav, pracuje: bool) {
         ID_HESLO,
         ID_JAZYK,
         ID_ZBERAC,
+        ID_ZACHOVAT,
+        ID_PRVY_1GIB,
         ID_ROZSIRENE,
         ID_ULOHA,
         ID_ISO_VYBER,
@@ -1186,6 +1196,8 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         (ID_VYBER, "okno.vybrat"),
         (ID_OBNOV, "okno.obnovit"),
         (ID_ZBERAC, "okno.zberac"),
+        (ID_ZACHOVAT, "okno.zachovat"),
+        (ID_PRVY_1GIB, "okno.prvy_1gib"),
         (ID_HYBRID, "okno.hybrid"),
         (ID_OBRAZY, "okno.obrazy"),
         (ID_PATA, "okno.pata"),
@@ -1341,6 +1353,9 @@ struct Priprava {
     disk: InfoDisku,
     nastavenie: Nastavenie,
     zhrnutie: String,
+    /// H263: zachovať údaje karty, záložné rozloženie 1 GiB
+    zachovat: bool,
+    prvy_1gib: bool,
 }
 
 fn priprav(s: &Stav) -> Result<Priprava, String> {
@@ -1404,8 +1419,15 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
     if !tokeny.is_empty() {
         zhrnutie += &format!("\n{}", txs(j, "okno.potvrd.setup", &[("polia", &tokeny.join(", "))]));
     }
+    // H263: zachovanie údajov karty a záložné rozloženie
+    let (zachovat, prvy_1gib) = (zaskrtnute(s, ID_ZACHOVAT), zaskrtnute(s, ID_PRVY_1GIB));
+    zhrnutie +=
+        &format!("\n\n{}", tx(j, if zachovat { "okno.potvrd.zachovat" } else { "okno.potvrd.nezachovat" }));
+    if prvy_1gib {
+        zhrnutie += &format!("\n{}", tx(j, "okno.potvrd.prvy_1gib"));
+    }
     zhrnutie += &format!("\n\n{}", tx(j, "okno.potvrd.pokracovat"));
-    Ok(Priprava { obraz: obraz.display().to_string(), disk, nastavenie, zhrnutie })
+    Ok(Priprava { obraz: obraz.display().to_string(), disk, nastavenie, zhrnutie, zachovat, prvy_1gib })
 }
 
 fn cas(sekundy: f64) -> String {
@@ -1426,6 +1448,7 @@ fn text_fazy(j: nk::Jazyk, f: Faza) -> &'static str {
             Faza::SkuskaZapis => "okno.faza.skuska_zapis",
             Faza::SkuskaCitanie => "okno.faza.skuska_citanie",
             Faza::Kopirovanie => "okno.faza.kopirovanie",
+            Faza::Zalohovanie => "okno.faza.zalohovanie",
         },
     )
 }
@@ -1488,6 +1511,12 @@ fn spusti_pracu(hwnd: Hwnd, praca: Praca, dovol_virtualny: bool, zrus: Arc<Atomi
                     nastavenie: &p.nastavenie,
                     dovol_virtualny,
                     zapisovat: true,
+                    zachovat: if p.zachovat {
+                        crate::zachovaj::Zachovat::Ano
+                    } else {
+                        crate::zachovaj::Zachovat::Nie
+                    },
+                    prvy_sektorov: p.prvy_1gib.then_some(sklenik_karta::PRVY_1_GIB),
                 };
                 platforma::vykonaj(&u, &mut potvrd, &mut priebeh, &zrus)
             }
@@ -1904,7 +1933,16 @@ fn zapni_tmavy_rezim(hwnd: Hwnd) {
             DwmSetWindowAttribute(hwnd, 19, &ano as *const i32 as *const c_void, 4);
         }
         let (explorer, cfd, prazdne) = (w("DarkMode_Explorer"), w("DarkMode_CFD"), w(""));
-        let zaskrtavacie = [ID_ZBERAC, ID_UPLNE, ID_S_KARTA, ID_S_SIET, ID_S_UKAZ, ID_S_ZAPAMATAJ];
+        let zaskrtavacie = [
+            ID_ZBERAC,
+            ID_ZACHOVAT,
+            ID_PRVY_1GIB,
+            ID_UPLNE,
+            ID_S_KARTA,
+            ID_S_SIET,
+            ID_S_UKAZ,
+            ID_S_ZAPAMATAJ,
+        ];
         let zoznamy =
             [ID_KARTA, ID_JAZYK, ID_ULOHA, ID_SYSTEM, ID_SCHEMA, ID_S_KRABICKY, ID_S_SEKCIA, ID_JAZYK_OKNA];
         let tlacidla = [
@@ -2534,13 +2572,20 @@ fn hotovo(hwnd: Hwnd) {
             // H165: riadok o mene a ikone S2/S3 z priečinka meraní
             let domov =
                 platforma::DOMOV_KARTY.lock().ok().and_then(|g| g.clone()).map(|d| format!("\n\n{d}"));
+            // H263: zachované údaje starej karty a kde je záloha na PC
+            let zachovanie = platforma::ZACHOVANIE
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .map(|t| format!("\n\n{}", texty::preloz(j, &t)));
             sprava(
                 hwnd,
                 &format!(
-                    "{}\n{}\n\n{}{}",
+                    "{}\n{}\n\n{}{}{}",
                     tx(j, "okno.hotovo.sprava"),
                     tx(j, if tokeny { "okno.hotovo.pockat_na_setup" } else { "okno.hotovo.vybrat" }),
                     tx(j, "okno.rada_umiestnenie"),
+                    zachovanie.unwrap_or_default(),
                     domov.unwrap_or_default()
                 ),
                 MB_ICONINFORMATION,
@@ -3061,6 +3106,10 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         // jazyk ORCHIDEA OS na karte: predvolený podľa jazyka okna
         SendMessageW(jazyk, CB_SETCURSEL, jazyk_karty(j), 0);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZBERAC);
+        // H263: zachovať nastavenia – predvolene áno; záložné rozloženie 1 GiB – predvolene nie
+        let zachovat = prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZACHOVAT);
+        SendMessageW(zachovat, BM_SETCHECK, 1, 0);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_PRVY_1GIB);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, ID_ZAPIS);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_HYBRID);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_OBRAZY);

@@ -463,6 +463,7 @@ fn obraz_zapisovaca(r: &mut Nahoda) -> Disk {
                 3 => nahodne(r, 20_000) + 1,
                 _ => 40_000 + nahodne(r, 9000),
             },
+            cas: None,
         })
         .collect();
     let semienko = r.dalsie();

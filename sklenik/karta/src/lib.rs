@@ -276,10 +276,11 @@ pub const ZAROVNANIE_OBRAZU: u64 = 4 << 20;
 
 /// A19: rozmery obrazu karty podľa tabuľky oddielov MBR a tabuliek FAT prvého oddielu FAT32.
 ///
-/// Prvý oddiel nových kariet má od 4. 12. 2026 **1 GiB** (staršie karty 256 MiB – tie sa nemenia). Väčšinu z
+/// Prvý oddiel nových kariet má od 4. 12. 2026 **1 GiB**, od 14. 12. 2026 (H263) **4 GiB** (staršie karty 256 MiB
+/// a 1 GiB – tie sa nemenia; tabuľka generácií `sklenik_korene::oddiel::GENERACIE`). Väčšinu z
 /// neho tvoria **voľné klastre**: klaster je voľný, keď má v tabuľke FAT hodnotu 0 (fatgen103), a jeho obsah
 /// súborový systém nečíta – kto klaster pridelí, zapíše ho (súbor) alebo vynuluje (priečinok). Obraz z CI
-/// preto končí za posledným použitým klastrom a Zapisovač na kartu zapíše len túto časť (nie ~0,8 GiB núl);
+/// preto končí za posledným použitým klastrom a Zapisovač na kartu zapíše len túto časť (nie ~3,9 GiB núl);
 /// vo voľnej časti oddielu ostane, čo na karte bolo predtým (v CI overené na obraze s náhodnými bajtmi:
 /// fsck.fat, ovládač vfat).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,6 +360,84 @@ pub fn rozmery(z: &mut (impl Read + Seek)) -> Result<Rozmery, String> {
     }
     let koniec_fat = f.oddiel + f.data() * f.bps;
     Ok(Rozmery { koniec_oddielov, koniec_udajov: f.klaster(posledny + 1).max(koniec_fat) })
+}
+
+// ---- H263: prvý oddiel nových kariet 4 GiB; záložné rozloženie 1 GiB (A19) z toho istého obrazu ----
+
+/// H263: prvý oddiel kariet A19 (1 GiB, sektory) – záložné rozloženie Zapisovača, keby zavádzač Androidu na X96
+/// (s905_autoscript, u-boot.ext z 1. oddielu) prvý oddiel 4 GiB nečítal (neoverené).
+pub const PRVY_1_GIB: u64 = 2_097_152;
+
+/// Adresa CHS konca oddielu (geometria 255 hláv × 63 sektorov) – mimo rozsahu FE FF FF (platí LBA).
+fn chs(lba: u64) -> [u8; 3] {
+    let c = lba / (255 * 63);
+    if c > 1023 {
+        return [0xFE, 0xFF, 0xFF];
+    }
+    let (h, s) = ((lba / 63) % 255, lba % 63 + 1);
+    [h as u8, (s as u8 & 0x3F) | ((c >> 2) as u8 & 0xC0), c as u8]
+}
+
+/// **H263 – záložné rozloženie:** záplaty, ktoré z obrazu s prvým oddielom 4 GiB urobia kartu s prvým oddielom
+/// `sektorov` (napr. [`PRVY_1_GIB`]) – **len sa skráti** oddiel a súborový systém FAT32, nič sa nepresúva: záznam č. 1
+/// v MBR (dĺžka, koniec CHS), BPB_TotSec32 v zavádzacom sektore a jeho zálohe a počet voľných klastrov v FSInfo
+/// (aj zálohe). Tabuľky FAT ostanú dlhšie, než treba (fatgen103 to dovoľuje – FAT musí pokryť aspoň všetky klastre),
+/// dátová oblasť začína tam, kde bola, takže všetky súbory ostávajú na svojom mieste. Chyba, keď by použitá časť
+/// oddielu nebola v kratšom oddiele alebo by ostalo menej ako 65 525 klastrov (už nie FAT32).
+pub fn zaplaty_prveho_oddielu(z: &mut (impl Read + Seek), sektorov: u64) -> Result<Vec<Zaplata>, String> {
+    let mbr = citaj_na(z, 0, 512).map_err(|e| format!("obraz sa nedá prečítať: {e}"))?;
+    if mbr[510..512] != [0x55, 0xAA] || !matches!(mbr[450], 0x0B | 0x0C) {
+        return Err("obraz nemá prvý oddiel FAT32 v MBR".into());
+    }
+    let (zac, dlzka) = (u32_na(&mbr, 454), u32_na(&mbr, 458));
+    if sektorov == dlzka {
+        return Ok(Vec::new());
+    }
+    let f = Fat32::na(z, zac * SEKTOR)?;
+    if sektorov > dlzka || f.bps != SEKTOR || f.sektorov != dlzka {
+        return Err(format!("prvý oddiel obrazu ({dlzka} sektorov) sa na {sektorov} sektorov skrátiť nedá"));
+    }
+    let novy = Fat32 { sektorov, ..f };
+    if novy.klastrov() < 65_525 {
+        return Err("skrátený prvý oddiel by už nebol FAT32".into());
+    }
+    let r = rozmery(z)?;
+    if r.koniec_udajov > (zac + sektorov) * SEKTOR {
+        return Err(format!(
+            "údaje prvého oddielu obrazu siahajú po {} MiB – kratší prvý oddiel ich neunesie",
+            r.koniec_udajov.div_ceil(1 << 20)
+        ));
+    }
+    // použité klastre v kratšom oddiele (prvá kópia FAT; rozmery() overili, že za ním nie je nič použité)
+    let mut pouzite = 0u64;
+    let tabulka = f.oddiel + f.rezervovane * f.bps;
+    let mut i = 2u64;
+    while i < novy.klastrov() + 2 {
+        let n = (novy.klastrov() + 2 - i).min(1 << 18);
+        let b = citaj_na(z, tabulka + i * 4, (n * 4) as usize).map_err(|e| format!("tabuľka FAT: {e}"))?;
+        pouzite += b.chunks_exact(4).filter(|e| u32_na(e, 0) & 0x0FFF_FFFF != 0).count() as u64;
+        i += n;
+    }
+    let vbr = citaj_na(z, f.oddiel, 512).map_err(|e| format!("zavádzací sektor: {e}"))?;
+    let (zaloha, fsinfo) = (u16_na(&vbr, 50), u16_na(&vbr, 48));
+    let mut zaplaty = vec![
+        Zaplata { posun: 451, data: chs(zac + sektorov - 1).to_vec() },
+        Zaplata { posun: 458, data: (sektorov as u32).to_le_bytes().to_vec() },
+    ];
+    let volne = ((novy.klastrov() - pouzite) as u32).to_le_bytes().to_vec();
+    for sektor in [0, zaloha].into_iter().filter(|&s| s < f.rezervovane) {
+        zaplaty.push(Zaplata {
+            posun: f.oddiel + sektor * SEKTOR + 32,
+            data: (sektorov as u32).to_le_bytes().to_vec(),
+        });
+    }
+    for sektor in [fsinfo, zaloha + fsinfo].into_iter().filter(|&s| s > 0 && s < f.rezervovane) {
+        let s = citaj_na(z, f.oddiel + sektor * SEKTOR, 512).map_err(|e| format!("FSInfo: {e}"))?;
+        if u32_na(&s, 0) == 0x4161_5252 && u32_na(&s, 484) == 0x6141_7272 {
+            zaplaty.push(Zaplata { posun: f.oddiel + sektor * SEKTOR + 488, data: volne.clone() });
+        }
+    }
+    Ok(zaplaty)
 }
 
 /// R131: rada, kam zariadenie postaviť, aby zostalo chladné (SADIČ ju ukáže po zápise, KLÍČ pri zdroji
@@ -1132,6 +1211,52 @@ mod skusky {
         let mut s = nova.clone();
         uplatni(&z, 0, &mut s);
         assert!(citaj_nastavenie(&mut Cursor::new(&s)).unwrap().starts_with("meno=a19"));
+    }
+
+    /// H263: obraz s prvým oddielom 4 GiB (skrátený) a záložné rozloženie 1 GiB z toho istého obrazu.
+    #[test]
+    fn h263_prvy_oddiel_4_gib_a_zalozne_1_gib() {
+        let o = skusobny_obraz_skrateny(8192, 8_388_608, 8);
+        assert!(o.len() <= 16 << 20, "v súbore len použitá časť (MBR, 2 × FAT 4 MiB): {} MiB", o.len() >> 20);
+        let f = Fat32::najdi(&mut Cursor::new(&o)).unwrap();
+        assert_eq!((f.spc, f.klastrov() >= 1_046_000), (8, true));
+        let r = rozmery(&mut Cursor::new(&o)).unwrap();
+        assert_eq!(r.koniec_oddielov, 4100 << 20, "4 MiB + 4 GiB");
+        assert!(
+            r.over_disk(4100 << 20).is_ok() && r.over_disk(4 << 30).unwrap_err().contains("väčšiu kartu")
+        );
+        assert!(r.over_disk(7_948_206_080).is_ok(), "karta „8 GB“");
+        // 4 GiB → 1 GiB: len záznam v MBR, BPB_TotSec32 (aj záloha) a FSInfo (aj záloha, ak je)
+        let z = zaplaty_prveho_oddielu(&mut Cursor::new(&o), PRVY_1_GIB).unwrap();
+        assert!(zaplaty_prveho_oddielu(&mut Cursor::new(&o), 8_388_608).unwrap().is_empty(), "bez zmeny");
+        assert!(zaplaty_prveho_oddielu(&mut Cursor::new(&o), 9_000_000).is_err(), "predĺžiť sa nedá");
+        assert!(zaplaty_prveho_oddielu(&mut Cursor::new(&o), 100_000).unwrap_err().contains("FAT32"));
+        let mut s = o.clone();
+        uplatni(&z, 0, &mut s);
+        let zmenene: Vec<usize> = (0..o.len()).filter(|&i| o[i] != s[i]).collect();
+        assert!(
+            zmenene.iter().all(|&i| i < 512 || (8192 * 512..8192 * 512 + 7 * 512).contains(&i)),
+            "{zmenene:?}"
+        );
+        let g = Fat32::najdi(&mut Cursor::new(&s)).unwrap();
+        assert_eq!(
+            (g.sektorov, g.fat_sektorov, g.data()),
+            (PRVY_1_GIB, f.fat_sektorov, f.data()),
+            "dáta na mieste"
+        );
+        let r1 = rozmery(&mut Cursor::new(&s)).unwrap();
+        assert_eq!((r1.koniec_oddielov, r1.koniec_udajov), (1028 << 20, r.koniec_udajov));
+        assert_eq!(u32_na(&s, 458), PRVY_1_GIB);
+        assert_eq!(&s[451..454], &chs(8192 + PRVY_1_GIB - 1));
+        assert_eq!(
+            s[8192 * 512 + 6 * 512 + 32..8192 * 512 + 6 * 512 + 36],
+            (PRVY_1_GIB as u32).to_le_bytes()
+        );
+        let fsinfo = 8192 * 512 + 512 + 488;
+        assert_eq!(u32_na(&s, fsinfo), g.klastrov() - 2, "voľné = všetky okrem koreňa a SKLENIK.TXT");
+        assert!(citaj_nastavenie(&mut Cursor::new(&s)).unwrap().contains("prazdne"));
+        assert_eq!(chs(2_105_343), [0x0D, 0x0A, 0x83], "cylinder 131, hlava 13, sektor 10");
+        assert_eq!(chs(20_000_000), [0xFE, 0xFF, 0xFF], "nad 8 GB – mimo CHS, platí LBA");
     }
 
     #[test]
