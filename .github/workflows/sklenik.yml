@@ -815,7 +815,10 @@ jobs:
           # H262: zápis FAT (počítadlo štartov), strážny časovač meson len príkazom wdt (bez AUTOSTART) a háčik
           # amlogic/jadro.scr PRED pôvodným štartom (pôvodný CONFIG_BOOTCOMMAND ostáva celý za ním)
           povodny=$(sed -n 's/^CONFIG_BOOTCOMMAND="\(.*\)"$/\1/p' .config)
-          test -n "$povodny" || { echo "odroid-c4_defconfig nemá CONFIG_BOOTCOMMAND"; exit 1; }
+          if [ -z "$povodny" ]; then
+            echo "::warning::odroid-c4_defconfig bez CONFIG_BOOTCOMMAND – za háčikom run distro_bootcmd; bootflow scan -lb"
+            povodny='run distro_bootcmd; bootflow scan -lb'
+          fi
           hacik='for d in 0 1; do if fatload mmc ${d}:1 ${pxefile_addr_r} amlogic/jadro.scr; then setenv skl_if mmc; setenv skl_cis ${d}; source ${pxefile_addr_r}; fi; done'
           grep -v '^#' ../sklenik/boot/amlogic/c4-uboot.config >> .config
           printf 'CONFIG_BOOTCOMMAND="%s; %s"\n' "$hacik" "$povodny" >> .config

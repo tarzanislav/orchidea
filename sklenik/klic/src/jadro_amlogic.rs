@@ -6,11 +6,12 @@
 //! X96 sa nezapisuje nič – všetko je na karte / USB kľúči.
 //!
 //! **Kde čo je** (1. oddiel na 02 má len 36,4 MB voľných, jadro má 37 MB → nové jadro ide na 2. oddiel):
-//! - 1. oddiel (len čítanie): `amlogic/Image`, `dtb/amlogic/*.dtb`, `extlinux/*.conf` zo Zapisovača – **trvalá
+//! - prvý oddiel (len čítanie): `amlogic/Image`, `dtb/amlogic/*.dtb`, `extlinux/*.conf` zo Zapisovača – **trvalá
 //!   poistka, H262 ich nikdy nemení**; `amlogic/jadro.scr` = zavádzač má háčik H262 (inak modul nerobí nič);
-//! - 2. oddiel (FAT32 ORCHIDEA): `jadro/a|b/Image`, `jadro/a|b/dtb/amlogic/*.dtb`, `jadro/a|b/popis.txt` (odtlačky
-//!   BLAKE3), `jadro/stav.txt` (zapisuje len KLÍČ, U-Boot z neho číta premenné `skl_*`), `jadro/pokus.txt`
-//!   (**počítadlo štartov**: KLÍČ ho nuluje, U-Boot ho zvyšuje zápisom na miesto – presne [`DLZKA_POKUSU`] B).
+//! - druhý oddiel (FAT32 ORCHIDEA): `jadro/a|b/Image`, `jadro/a|b/dtb/amlogic/*.dtb`, `jadro/a|b/popis.txt`
+//!   (odtlačky BLAKE3), `jadro/stav.txt` (zapisuje len KLÍČ, U-Boot z neho číta premenné `skl_*`),
+//!   `jadro/pokus.txt` (**počítadlo štartov**: KLÍČ ho nuluje, U-Boot ho zvyšuje zápisom na miesto – presne
+//!   [`DLZKA_POKUSU`] B).
 //!
 //! **Postup:** balík `zavadzanie-aarch64` tej istej verzie ako KLÍČ (H33, CI doň dáva aj Image, DTB a extlinux
 //! Amlogic) → porovnanie s aktívnou sadou (jadro, popis hardvéru tejto dosky, riadok APPEND) → pri rozdiele zápis do
@@ -307,7 +308,8 @@ fn zapis_stav(k: &mut dyn Karta, s: &Stav) -> Result<(), String> {
 // ---------------------------------------------------------------- model skriptu U-Boot
 
 /// Čo urobí U-Boot (`jadro.cmd`) pri štarte – **model skriptu v Ruste** na skúšky celého cyklu (skript a tento
-/// model musia zodpovedať; [`skusky`] kontrolujú aj text skriptu).
+/// model musia zodpovedať; skúšky kontrolujú aj text skriptu). Len pre skúšky – na krabičke rozhoduje U-Boot.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VolbaUBootu {
     /// Nový obsah `jadro/pokus.txt` (zapísaný pred skúšobným štartom).
@@ -319,6 +321,7 @@ pub struct VolbaUBootu {
 
 /// Rozhodnutie skriptu podľa obsahu `stav.txt` a `pokus.txt` (`None` – súbor chýba). `nacita` – dá sa sada spustiť
 /// (súbory sú na karte a `booti` neskončí chybou).
+#[cfg(test)]
 pub fn uboot(stav: Option<&[u8]>, pokus: Option<&[u8]>, nacita: &dyn Fn(Sada) -> bool) -> VolbaUBootu {
     let s = stav.map(|d| Stav::z_textu(&String::from_utf8_lossy(d))).unwrap_or_default();
     // U-Boot číta skl_skusane bez verzie – stačí písmeno (verziu potrebuje len KLÍČ)
