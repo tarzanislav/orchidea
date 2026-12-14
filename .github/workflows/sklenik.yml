@@ -812,6 +812,22 @@ jobs:
           cp -r "u-boot-${UBOOT_TAG#v}" u-boot-x96
           cd "u-boot-${UBOOT_TAG#v}"
           make -s CROSS_COMPILE=aarch64-linux-gnu- odroid-c4_defconfig
+          # H262: zápis FAT (počítadlo štartov), strážny časovač meson len príkazom wdt (bez AUTOSTART) a háčik
+          # amlogic/jadro.scr PRED pôvodným štartom (pôvodný CONFIG_BOOTCOMMAND ostáva celý za ním)
+          povodny=$(sed -n 's/^CONFIG_BOOTCOMMAND="\(.*\)"$/\1/p' .config)
+          test -n "$povodny" || { echo "odroid-c4_defconfig nemá CONFIG_BOOTCOMMAND"; exit 1; }
+          hacik='for d in 0 1; do if fatload mmc ${d}:1 ${pxefile_addr_r} amlogic/jadro.scr; then setenv skl_if mmc; setenv skl_cis ${d}; source ${pxefile_addr_r}; fi; done'
+          grep -v '^#' ../sklenik/boot/amlogic/c4-uboot.config >> .config
+          printf 'CONFIG_BOOTCOMMAND="%s; %s"\n' "$hacik" "$povodny" >> .config
+          scripts/config --disable WATCHDOG_AUTOSTART
+          make -s CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          grep -E '^CONFIG_(BOOTCOMMAND|WDT|WDT_MESON_GXBB|CMD_WDT|WATCHDOG|FAT_WRITE)=|WATCHDOG_AUTOSTART' .config
+          for k in WDT WDT_MESON_GXBB CMD_WDT WATCHDOG FAT_WRITE CMD_FAT CMD_IMPORTENV CMD_EXPORTENV CMD_SOURCE \
+                   CMD_BOOTI HUSH_PARSER LEGACY_IMAGE_FORMAT; do
+            grep -qx "CONFIG_$k=y" .config || { echo "U-Boot pre Odroid C4 nemá CONFIG_$k (H262)"; exit 1; }
+          done
+          grep -qx '# CONFIG_WATCHDOG_AUTOSTART is not set' .config || { echo "strážny časovač by štartoval vždy"; exit 1; }
+          grep -qF "amlogic/jadro.scr" .config && grep -qF "$povodny\"" .config || { echo "háčik H262 chýba"; exit 1; }
           make -s -j"$(nproc)" CROSS_COMPILE=aarch64-linux-gnu-
           cd "../amlogic-boot-fip-${FIP_COMMIT}"
           mkdir -p ../uboot-vystup ../fip-vystup
@@ -834,11 +850,16 @@ jobs:
             --set-val BOOTDELAY 1
           # USB kľúče, USB ako prvé, nápis na obrazovke (sklenik/boot/amlogic/x96-uboot.config)
           grep -v '^#' ../sklenik/boot/amlogic/x96-uboot.config >> .config
+          # H262: strážny časovač len príkazom wdt pri skúške nového jadra (riadok „is not set“ grep vyššie vynechá)
+          scripts/config --disable WATCHDOG_AUTOSTART
           make -s CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           grep -E '^CONFIG_(DEFAULT_DEVICE_TREE|ENV_IS_NOWHERE|TEXT_BASE|BOOTDELAY|USB_STORAGE|BOOTCOMMAND|VIDEO_MESON)=' .config
-          for k in USB_STORAGE CMD_USB FS_FAT USB_XHCI_DWC3 USB_DWC3_MESON_G12A; do
+          for k in USB_STORAGE CMD_USB FS_FAT USB_XHCI_DWC3 USB_DWC3_MESON_G12A \
+                   WDT WDT_MESON_GXBB CMD_WDT WATCHDOG FAT_WRITE CMD_FAT CMD_IMPORTENV CMD_EXPORTENV CMD_SOURCE \
+                   CMD_BOOTI HUSH_PARSER LEGACY_IMAGE_FORMAT; do
             grep -qx "CONFIG_$k=y" .config || { echo "U-Boot pre X96 nemá CONFIG_$k"; exit 1; }
           done
+          grep -qx '# CONFIG_WATCHDOG_AUTOSTART is not set' .config || { echo "strážny časovač by štartoval vždy"; exit 1; }
           if grep -E '^CONFIG_ENV_IS_IN_[A-Z0-9_]+=y' .config; then echo "U-Boot by zapisoval nastavenie"; exit 1; fi
           make -s -j"$(nproc)" CROSS_COMPILE=aarch64-linux-gnu-
           mkdir -p ../uboot-vystup/x96
@@ -847,7 +868,10 @@ jobs:
             grep -v '^#' "../sklenik/boot/amlogic/$s.cmd" > "/tmp/$s.txt"
             tools/mkimage -C none -A arm -T script -n "SKLENIK $s" -d "/tmp/$s.txt" "../uboot-vystup/x96/$s"
           done
-          ls -l ../uboot-vystup/x96
+          # H262: skript jadra po sieti s poistkou (oba zavádzače ho hľadajú na 1. oddiele ako amlogic/jadro.scr)
+          grep -v '^#' ../sklenik/boot/amlogic/jadro.cmd > /tmp/jadro.txt
+          tools/mkimage -C none -A arm64 -T script -n "SKLENIK H262 jadro A/B" -d /tmp/jadro.txt ../uboot-vystup/jadro.scr
+          ls -l ../uboot-vystup/x96 ../uboot-vystup/jadro.scr
       - name: Uloženie zostavených zavádzačov do pamäte
         if: steps.pamat.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -865,6 +889,11 @@ jobs:
           grep -aq "amlogic/meson-sm1-x96-air-gbit.dtb" "$x"
           grep -aq "SKLENIK: hladam system na USB" "$x"
           grep -aq "extlinux/x96.conf" "$x"
+          # H262: háčik skriptu jadra A/B v u-boot.ext (C4 – kontrola .config pri zostavení) a skript sám
+          grep -aq "amlogic/jadro.scr" "$x"
+          j=uboot-vystup/jadro.scr
+          test -s "$j" && grep -aq "skl_skusane" "$j" && grep -aq "jadro/pokus.txt 0x20" "$j" && grep -aq "wdt start 60000" "$j"
+          echo "### H262 – skript jadro.scr $(stat -c %s $j) B, sha256 $(sha256sum $j | cut -c1-16)…; háčik v u-boot.ext ✅" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: uboot-c4
@@ -1233,6 +1262,9 @@ jobs:
           echo "$f: reset MDIO $(fdtget -t x "$f" "$m" reset-gpios), čip bez adresy: $(fdtget "$f" "$c" reg 2>&1 | head -1)"
           # pôvodný zavádzač krabičky hľadá skripty a u-boot.ext v koreni karty
           cp uboot/x96/aml_autoscript uboot/x96/s905_autoscript uboot/x96/u-boot.ext boot/
+          # H262: skript jadra po sieti s poistkou – háčik oboch zavádzačov Amlogic ho spustí pred extlinux; bez neho
+          # (staré karty) štart ako doteraz
+          cp uboot/jadro.scr boot/amlogic/jadro.scr
           printf 'ORCHIDEA OS %s – univerzálna karta pre Raspberry Pi 1, 2, 3, 4, 5, Zero, Zero W, Zero 2 W, Odroid C4 a X96 Max Plus\njadro: https://github.com/raspberrypi/linux/tree/%s + sklenik/jadro.config (úplné nastavenie v jadro-*.config)\nfirmvér: https://github.com/raspberrypi/firmware/tree/%s/boot (LICENCE.broadcom)\nAmlogic S905X3 (Odroid C4, X96 Max Plus) – jadro: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-%s.tar.xz + sklenik/jadro.config + sklenik/jadro-odroid.config (amlogic/jadro-s905x3.config)\nfirmvér dekodéra videa (amlogic/vdec/, samostatne – nie v jadre): https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/meson/vdec (licencia amlogic/vdec/licencia.txt)\nOdroid C4 – zavádzač (prvé 4 MiB karty): https://github.com/u-boot/u-boot/tree/%s (GPL-2.0+) a podpísané časti Amlogic https://github.com/LibreELEC/amlogic-boot-fip/tree/%s/odroid-c4\nX96 Max Plus – u-boot.ext: https://github.com/u-boot/u-boot/tree/%s (GPL-2.0+, bananapi-m5_defconfig + popis X96 Air), skripty sklenik/boot/amlogic/\nKLÍČ a ORCHIDEA: https://github.com/tarzanislav/orchidea\n' \
             "$GITHUB_SHA" "$JADRO_TAG" "$FIRMVER_TAG" "$ODROID_JADRO" "$UBOOT_TAG" "$FIP_COMMIT" "$UBOOT_TAG" > boot/ZDROJE.txt
           ls -l boot
@@ -1253,6 +1285,13 @@ jobs:
           cp boot/kernel8.img boot/kernel_2712.img boot/bcm2710-*.dtb boot/bcm2711-*.dtb boot/bcm2712*.dtb "$z/"
           cp boot/overlays/*.dtbo "$z/overlays/"
           cp boot/config.txt boot/cmdline.txt "$z/"
+          # H262: jadro Amlogic S905X3 (Odroid C4, X96 Max Plus) – presne súbory karty (popisy hardvéru už upravené
+          # ako na karte) a nastavenie extlinux (riadok APPEND); krabička ich zapíše do sady A/B na 2. oddiel
+          # (jadro_amlogic.rs, skript amlogic/jadro.scr). Pre RPi sú to súbory iného modelu – H33 ich nesťahuje.
+          mkdir -p "$z/amlogic" "$z/dtb/amlogic" "$z/extlinux"
+          cp boot/amlogic/Image "$z/amlogic/"
+          cp boot/dtb/amlogic/*.dtb "$z/dtb/amlogic/"
+          cp boot/extlinux/extlinux.conf boot/extlinux/x96.conf "$z/extlinux/"
           # zdroj jadra (GPL-2.0) a jeho nastavenie – ako na karte; krabička ich na kartu nezapisuje
           cp boot/ZDROJE.txt boot/jadro-v8.config boot/jadro-v8-2712.config "$z/"
           cp boot/bootcode.bin boot/start.elf boot/fixup.dat boot/start4.elf boot/fixup4.dat "$f/"
@@ -1264,8 +1303,12 @@ jobs:
           "$zb" --balik "$z" zavadzanie aarch64 "${GITHUB_SHA::7}" "$cas" > /tmp/popis-zavadzanie.txt
           grep -q '^subor=kernel8.img ' /tmp/popis-zavadzanie.txt
           grep -q '^subor=kernel_2712.img ' /tmp/popis-zavadzanie.txt
+          grep -q '^subor=amlogic/Image ' /tmp/popis-zavadzanie.txt
+          grep -q '^subor=dtb/amlogic/meson-sm1-x96-air-gbit.dtb ' /tmp/popis-zavadzanie.txt
+          grep -q '^subor=dtb/amlogic/meson-sm1-odroid-c4.dtb ' /tmp/popis-zavadzanie.txt
+          grep -q '^subor=extlinux/x96.conf ' /tmp/popis-zavadzanie.txt
           { echo "### H33 – balík zavadzanie-aarch64 ($(du -sh "$z" | cut -f1), $(grep -c '^subor=' /tmp/popis-zavadzanie.txt) súborov) – ${GITHUB_SHA::7}"
-            echo '```'; grep -E '^(druh|arch|verzia)=|^subor=(kernel|config|cmdline|firmver)' /tmp/popis-zavadzanie.txt; echo '```'; } \
+            echo '```'; grep -E '^(druh|arch|verzia)=|^subor=(kernel|config|cmdline|firmver|amlogic/)' /tmp/popis-zavadzanie.txt; echo '```'; } \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: steps.zavadzanie.outcome == 'success'
