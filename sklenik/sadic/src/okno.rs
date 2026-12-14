@@ -670,6 +670,9 @@ struct Stav {
     obraz: Option<PathBuf>,
     disky: Vec<InfoDisku>,
     pracuje: bool,
+    /// Na obrazovke je výsledok práce – zápis, overenie, zostavenie (vlastník 14. 12.). Po opätovnom
+    /// rozpoznaní karty Windowsom sa zoznam kariet obnoví, ale text výsledku ostane.
+    vysledok: bool,
     zrus: Arc<AtomicBool>,
     zavriet: bool,
     dovol_virtualny: bool,
@@ -1707,6 +1710,7 @@ fn klik_obrazy(hwnd: Hwnd) {
     }
     s_stavom(|s| {
         s.pracuje = true;
+        s.vysledok = false;
         s.druh_prace = DRUH_OBRAZY;
         zamkni(s, true);
         // SAFETY: náš ukazovateľ priebehu.
@@ -1789,6 +1793,7 @@ fn obrazy_hotovo(hwnd: Hwnd) {
     }
     let Some(j) = s_stavom(|s| {
         s.pracuje = false;
+        s.vysledok = true;
         zamkni(s, false);
         // SAFETY: náš ukazovateľ priebehu.
         unsafe {
@@ -2459,6 +2464,7 @@ fn klik_zapis(hwnd: Hwnd) {
     }
     let Some((dovol, zrus)) = s_stavom(|s| {
         s.pracuje = true;
+        s.vysledok = false;
         s.druh_prace = druh;
         zamkni(s, true);
         // SAFETY: náš ukazovateľ priebehu.
@@ -2487,6 +2493,7 @@ fn hotovo(hwnd: Hwnd) {
     let r = VYSLEDOK.lock().ok().and_then(|mut g| g.take());
     let Some((skuska, zavriet, druh, j)) = s_stavom(|s| {
         s.pracuje = false;
+        s.vysledok = true;
         zamkni(s, false);
         let ok = matches!(r, Some(Ok(_)));
         // SAFETY: náš ukazovateľ priebehu.
@@ -2864,7 +2871,16 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
             unsafe { KillTimer(hwnd, wp) };
             s_stavom(|s| {
                 if !s.pracuje {
-                    nacitaj_disky(s)
+                    // 14. 12.: po zápise Windows kartu znova rozpozná – výsledok (aj chyba) musí ostať čitateľný
+                    let (stav, farba) = (
+                        s.vysledok.then(|| text(prvok(s.hwnd, ID_STAV))),
+                        FARBA_STAVU.load(Ordering::Relaxed),
+                    );
+                    nacitaj_disky(s);
+                    if let Some(t) = stav {
+                        FARBA_STAVU.store(farba, Ordering::Relaxed);
+                        nastav_text(prvok(s.hwnd, ID_STAV), &t);
+                    }
                 }
             });
             0
@@ -3213,6 +3229,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 obraz: None,
                 disky: Vec::new(),
                 pracuje: false,
+                vysledok: false,
                 zrus: Arc::new(AtomicBool::new(false)),
                 zavriet: false,
                 dovol_virtualny,
