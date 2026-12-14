@@ -496,8 +496,8 @@ pub(crate) struct TaktFilmu {
 
 impl TaktFilmu {
     /// Ochrana zasiahla: parameter jadra späť na 666 MHz, druh do pamäte (proces hneď, karta vo vlákne), riadok
-    /// denníka. Vráti `true` – dekodér treba spustiť odznova.
-    fn vrat_plny(&mut self, n: &crate::takt_dekodera::Nestiha) -> bool {
+    /// denníka. H270: dekodér sa kvôli tomu počas filmu nereštartuje – takt platí od ďalšieho spustenia VDEC_1.
+    fn vrat_plny(&mut self, n: &crate::takt_dekodera::Nestiha) {
         use crate::takt_dekodera as td;
         let zapis = td::zapis_parameter(0);
         let mhz = self.strazca.mhz();
@@ -516,7 +516,6 @@ impl TaktFilmu {
                 }
             });
         }
-        true
     }
 }
 
@@ -2248,28 +2247,25 @@ fn slucka(
         }
         // H74: strážca – po (re)štarte bez obrazu a dekodér 3 s nič nevrátil, hoci pakety čaká → znova od ďalšieho
         // bodu prístupu (IPTV 7. 12. 21:36: 16,5 s čierna obrazovka so zvukom, dekodovanych=8 zobrazenych=0)
-        // H260: ochrana nižšieho taktu VDEC_1 – dekodér nestíha (vynechané snímky dve okná po sebe) → 666 MHz,
-        // zapamätať druh obsahu a dekodér odznova (jadro takt uplatní pri novom spustení VDEC_1)
-        let nestiha = match takt_filmu.as_mut().filter(|t| t.strazca.mhz() != 0) {
-            Some(t) => {
-                let s = p.stav(sys::monotonny_ns());
-                let n = t.strazca.kolo(
-                    Instant::now(),
-                    s.synchronizacia.zobrazenych,
-                    s.synchronizacia.vynechanych,
-                    u64::from(v.posunov),
-                    s.pauza || spanok.is_some(),
-                );
-                n.is_some_and(|n| t.vrat_plny(&n))
+        // H260: ochrana nižšieho taktu VDEC_1 – dekodér nestíha (vynechané snímky dve okná po sebe) → 666 MHz a
+        // zapamätať druh obsahu. H270 (02 X96 Max Plus 14. 12. [F]: po reštarte dekodéra pri zmene taktu 250 → 666 MHz
+        // už nevrátil ani snímku – 3 reštarty „bez_obrazu“, čierna obrazovka): dekodér sa počas filmu **nereštartuje**;
+        // jadro nový takt uplatní pri ďalšom spustení VDEC_1 (posun, prebudenie z pauzy, ďalší film)
+        if let Some(t) = takt_filmu.as_mut().filter(|t| t.strazca.mhz() != 0) {
+            let s = p.stav(sys::monotonny_ns());
+            if let Some(n) = t.strazca.kolo(
+                Instant::now(),
+                s.synchronizacia.zobrazenych,
+                s.synchronizacia.vynechanych,
+                u64::from(v.posunov),
+                s.pauza || spanok.is_some(),
+            ) {
+                t.vrat_plny(&n);
             }
-            None => false,
-        };
-        if nestiha
-            || straz.treba_restart(Instant::now(), !v_dekoderi.is_empty(), p.stav(sys::monotonny_ns()).pauza)
-        {
+        }
+        if straz.treba_restart(Instant::now(), !v_dekoderi.is_empty(), p.stav(sys::monotonny_ns()).pauza) {
             println!(
-                "FILM_BRANA dovod={} restart_dekodera=ano dekodovanych={} drzanych={} v_dekoderi={} {}",
-                if nestiha { "takt_dekodera" } else { "bez_obrazu" },
+                "FILM_BRANA dovod=bez_obrazu restart_dekodera=ano dekodovanych={} drzanych={} v_dekoderi={} {}",
                 v.dekodovanych,
                 drzane.len(),
                 v_dekoderi.len(),
@@ -2281,16 +2277,10 @@ fn slucka(
             straz_slucky.etapa(Etapa::DekoderOdznova);
             dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, uvolni, poradie, na_rovine)?;
             // H152 (nález H150 D4): reštart po otvorení na obraze I po lehote – do konca prúdu len skutočný kľúč
-            if !nestiha && brana.zlyhanie_dekodera(true) {
+            if brana.zlyhanie_dekodera(true) {
                 println!("FILM_BRANA_LEHOTA_I vypnuta dovod=restart");
             }
-            straz.zatvorena(
-                if nestiha { "takt_dekodera" } else { "bez_obrazu" },
-                ZDROJ_PRUD,
-                true,
-                brana,
-                Instant::now(),
-            );
+            straz.zatvorena("bez_obrazu", ZDROJ_PRUD, true, brana, Instant::now());
             brana.novy_dekoder();
             v_dekoderi.clear();
             cas_paketu.clear();

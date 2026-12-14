@@ -8,8 +8,9 @@
 //! po spánku v pauze). Po filme (stanici) vráti `0` = 666 MHz ako hlavné jadro.
 //!
 //! **Ochrana** ([`Strazca`]): keď pri nižšom takte jadro prehrávania vynecháva snímky (prišli neskoro –
-//! `vynechanych` z `FILM_VYSLEDOK`) dve okná po sebe, prehrávač vráti 666 MHz (dekodér sa spustí odznova od
-//! ďalšieho bodu prístupu, ako strážca obrazu H74) a druh obsahu (kodek, rozmer, snímky/s) si zapamätá – v procese
+//! `vynechanych` z `FILM_VYSLEDOK`) dve okná po sebe, prehrávač vráti 666 MHz (H270: dekodér sa počas filmu
+//! **nereštartuje** – po reštarte pri zmene taktu 02 X96 Max Plus 14. 12. už nevrátil obraz; takt platí od ďalšieho
+//! spustenia VDEC_1: posun, prebudenie z pauzy, ďalší film) a druh obsahu (kodek, rozmer, snímky/s) si zapamätá – v procese
 //! (ďalšie stanice) aj na karte (`DOMOV/takt-dekodera`, ako pamäť zlyhaní priechodu H239). Nabudúce ten druh ide
 //! hneď na 666 MHz.
 //!
@@ -283,18 +284,18 @@ mod skusky {
     }
 
     /// H260: takt podľa výpočtu H136 – IPTV SD a 720p50 250 MHz, 1080p25/30 333 MHz, 1080p50 a 4K 666 (0);
-    /// neznáma frekvencia ako 60 snímok/s (SD ostáva 250, 720p 333, 1080p 666).
+    /// neznáma frekvencia ako 60 snímok/s (SD ostáva 250, 720p 500, 1080p 666) – H270 rezerva 3×.
     #[test]
     fn h260_takt_podla_obsahu() {
         assert_eq!(takt_pre(720, 576, Some(25.0)), 250);
         assert_eq!(takt_pre(720, 576, Some(50.0)), 250);
-        assert_eq!(takt_pre(1280, 720, Some(50.0)), 250);
-        assert_eq!(takt_pre(1920, 1080, Some(25.0)), 333);
-        assert_eq!(takt_pre(1920, 1080, Some(30.0)), 333);
+        assert_eq!(takt_pre(1280, 720, Some(50.0)), 400);
+        assert_eq!(takt_pre(1920, 1080, Some(25.0)), 400);
+        assert_eq!(takt_pre(1920, 1080, Some(30.0)), 500);
         assert_eq!(takt_pre(1920, 1080, Some(50.0)), 0);
         assert_eq!(takt_pre(3840, 2160, Some(25.0)), 0);
         assert_eq!(takt_pre(720, 576, None), 250);
-        assert_eq!(takt_pre(1280, 720, None), 333);
+        assert_eq!(takt_pre(1280, 720, None), 500);
         assert_eq!(takt_pre(1920, 1080, None), 0);
     }
 

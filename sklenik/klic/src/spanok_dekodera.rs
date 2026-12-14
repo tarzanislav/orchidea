@@ -156,6 +156,8 @@ pub const TAKTY_VDEC1_MHZ: [u32; 4] = [250, 333, 400, 500];
 /// Predpoklad [H]: VDEC_1 pri 666 MHz dekóduje H.264 4K30 (4096 × 2176, 1 044 480 makroblokov/s) → ~1568
 /// makroblokov/s na MHz. Treba overiť meraním (FILM_VYSLEDOK vynechaných snímok pri nižšom takte).
 pub const MAKROBLOKOV_NA_MHZ: u64 = 1568;
+/// **H270:** rezerva taktu VDEC_1 nad odhad potreby (1080p24/25 → 400 MHz, 1080p30 → 500, 1080p50 → 666).
+pub const REZERVA_TAKTU: f64 = 3.0;
 
 /// **H136 – takt VDEC_1 podľa obsahu (H260: zapnuté, `takt_dekodera`):** najnižší povolený takt (MHz), pri ktorom
 /// dekodér zvládne video `sirka` × `vyska` pri `fps` s rezervou 2× (makroblokov 16 × 16 za sekundu); `0` = bez zmeny
@@ -165,7 +167,9 @@ pub const MAKROBLOKOV_NA_MHZ: u64 = 1568;
 pub fn takt_vdec1_mhz(sirka: u32, vyska: u32, fps: Option<f64>) -> u32 {
     let Some(fps) = fps.filter(|f| f.is_finite() && *f > 0.0 && *f <= 120.0) else { return 0 };
     let mb = u64::from(sirka.div_ceil(16)) * u64::from(vyska.div_ceil(16));
-    let treba = (mb as f64 * fps * 2.0 / MAKROBLOKOV_NA_MHZ as f64).ceil() as u64;
+    // H270: rezerva 3× (bola 2×) – 02 X96 Max Plus 14. 12. [F]: 1080p24 pri 250 MHz vynechával snímky a v obraze
+    // boli vodorovné pruhy; odhad MAKROBLOKOV_NA_MHZ je hypotéza a náročný tok potrebuje viac
+    let treba = (mb as f64 * fps * REZERVA_TAKTU / MAKROBLOKOV_NA_MHZ as f64).ceil() as u64;
     TAKTY_VDEC1_MHZ.iter().copied().find(|&t| u64::from(t) >= treba).unwrap_or(0)
 }
 
@@ -390,19 +394,20 @@ mod skusky {
         assert_eq!(riadok_obnovy(ms(412)), "FILM_SPANOK obnova_ms=412");
     }
 
-    /// H136: takt VDEC_1 podľa makroblokov za sekundu s rezervou 2× – 1080p25/30 333 MHz, 1080p50/60 a 4K bez zmeny
-    /// (666), 720p50 a SD 250, neznáma frekvencia bez zmeny.
+    /// H136, H270: takt VDEC_1 podľa makroblokov za sekundu s rezervou 3× – 1080p24/25 400 MHz, 1080p30 500,
+    /// 1080p50/60 a 4K bez zmeny (666), 720p50 400, SD 250, neznáma frekvencia bez zmeny.
     #[test]
     fn h136_takt_vdec1_podla_obsahu() {
-        assert_eq!(takt_vdec1_mhz(1920, 1080, Some(25.0)), 333);
-        assert_eq!(takt_vdec1_mhz(1920, 1080, Some(30000.0 / 1001.0)), 333);
+        assert_eq!(takt_vdec1_mhz(1920, 1080, Some(24.0)), 400, "H270: 1080p24 nie 250 (02 14. 12. pruhy)");
+        assert_eq!(takt_vdec1_mhz(1920, 1080, Some(25.0)), 400);
+        assert_eq!(takt_vdec1_mhz(1920, 1080, Some(30000.0 / 1001.0)), 500);
         assert_eq!(
             takt_vdec1_mhz(1920, 1080, Some(50.0)),
             0,
             "1080p50 potrebuje viac ako 500 MHz s rezervou"
         );
         assert_eq!(takt_vdec1_mhz(3840, 2160, Some(24.0)), 0);
-        assert_eq!(takt_vdec1_mhz(1280, 720, Some(50.0)), 250);
+        assert_eq!(takt_vdec1_mhz(1280, 720, Some(50.0)), 400);
         assert_eq!(takt_vdec1_mhz(720, 576, Some(25.0)), 250);
         assert_eq!(takt_vdec1_mhz(1920, 1080, None), 0);
         assert_eq!(takt_vdec1_mhz(1920, 1080, Some(f64::NAN)), 0);
