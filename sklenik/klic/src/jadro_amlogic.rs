@@ -8,7 +8,7 @@
 //! **Kde čo je** (1. oddiel na 02 má len 36,4 MB voľných, jadro má 37 MB → nové jadro ide na 2. oddiel):
 //! - prvý oddiel (len čítanie): `amlogic/Image`, `dtb/amlogic/*.dtb`, `extlinux/*.conf` zo Zapisovača – **trvalá
 //!   poistka, H262 ich nikdy nemení**; `amlogic/jadro.scr` = zavádzač má háčik H262 (inak modul nerobí nič);
-//! - druhý oddiel (FAT32 ORCHIDEA): `jadro/a|b/Image`, `jadro/a|b/dtb/amlogic/*.dtb`, `jadro/a|b/popis.txt`
+//! - druhý oddiel (FAT32 ORCHIDEA): `jadro/a|b/amlogic/Image`, `jadro/a|b/dtb/amlogic/*.dtb`, `jadro/a|b/popis.txt`
 //!   (odtlačky BLAKE3), `jadro/stav.txt` (zapisuje len KLÍČ, U-Boot z neho číta premenné `skl_*`),
 //!   `jadro/pokus.txt` (**počítadlo štartov**: KLÍČ ho nuluje, U-Boot ho zvyšuje zápisom na miesto – presne
 //!   [`DLZKA_POKUSU`] B).
@@ -1435,7 +1435,7 @@ mod skusky {
             "env export -t -s 0x20",
             "env import -t ${scriptaddr} ${filesize} skl_aktivne skl_skusane skl_args_a skl_args_b",
             "env import -t ${scriptaddr} ${filesize} skl_pokus",
-            "jadro/${skl_s}/Image",
+            "jadro/${skl_s}/amlogic/Image",
             "jadro/${skl_s}/dtb/${fdtfile}",
             "initramfs8.cpio.gz",
             "sklenik.jadro=${skl_s}",
@@ -1450,6 +1450,8 @@ mod skusky {
         assert_eq!(NAJVIAC_POKUSOV, 2);
         assert_eq!(DLZKA_POKUSU, 0x20);
         assert!(t.contains(&format!("{}${{skl_s}}", ZNACKA)));
+        // U-Boot číta jadro presne tam, kam ho zapisuje priprav_sadu ({sada}/{cesta v balíku})
+        assert!(t.contains(&format!("jadro/${{skl_s}}/{JADRO};")), "cesta jadra v skripte ≠ KLÍČ");
         assert_eq!(JADRO, "amlogic/Image");
         assert!(SKRIPT.ends_with("jadro.scr"));
         // háčik v oboch zavádzačoch a vypnutý AUTOSTART (CI ho vynúti)

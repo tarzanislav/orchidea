@@ -6,7 +6,7 @@
 #                     skl_args_a, skl_args_b (riadok jadra sady); U-Boot ho len cita
 #   jadro/pokus.txt - pocitadlo startov skusanej sady, presne 32 B (skl_pokus=N a nuly); KLIC ho nuluje,
 #                     U-Boot ho zvysuje (zapis na miesto - subor ostava rovnako velky, tabulka FAT sa nemeni)
-#   jadro/a|b/Image, jadro/a|b/dtb/<fdtfile>; system v pamati vzdy z 1. oddielu (initramfs8.cpio.gz)
+#   jadro/a|b/amlogic/Image, jadro/a|b/dtb/<fdtfile>; system v pamati vzdy z 1. oddielu (initramfs8.cpio.gz)
 # Kazda chyba = navrat zo skriptu = start ako doteraz: amlogic/Image z 1. oddielu (poistka zo Zapisovaca, nemeni sa).
 # Skusana sada najviac 2-krat. Pri skuske bezi strazny casovac 60 s (spusteny tu, prevezme ho jadro Linux a KLIC):
 # zaseknutie = restart = dalsi pokus, po 2 pokusoch aktivna sada alebo jadro z 1. oddielu.
@@ -20,7 +20,7 @@ setenv skl_novy
 setenv skl_wd
 setenv skl_s
 if test -z "${skl_wdt}"; then setenv skl_wdt watchdog@f0d0; fi
-setenv skl_spusti 'setenv skl_args; if test "${skl_s}" = a; then setenv skl_args "${skl_args_a}"; fi; if test "${skl_s}" = b; then setenv skl_args "${skl_args_b}"; fi; if test -n "${skl_args}"; then if fatload ${skl_if} ${skl_p2} ${kernel_addr_r} jadro/${skl_s}/Image; then if fatload ${skl_if} ${skl_p2} ${fdt_addr_r} jadro/${skl_s}/dtb/${fdtfile}; then if fatload ${skl_if} ${skl_p1} ${ramdisk_addr_r} initramfs8.cpio.gz; then setenv bootargs "${skl_args} sklenik.jadro=${skl_s} ${skl_wd}"; echo "SKLENIK: spustam jadro zo sady ${skl_s} (2. oddiel)"; booti ${kernel_addr_r} ${ramdisk_addr_r}:${filesize} ${fdt_addr_r}; fi; fi; fi; fi'
+setenv skl_spusti 'setenv skl_args; if test "${skl_s}" = a; then setenv skl_args "${skl_args_a}"; fi; if test "${skl_s}" = b; then setenv skl_args "${skl_args_b}"; fi; if test -n "${skl_args}"; then if fatload ${skl_if} ${skl_p2} ${kernel_addr_r} jadro/${skl_s}/amlogic/Image; then if fatload ${skl_if} ${skl_p2} ${fdt_addr_r} jadro/${skl_s}/dtb/${fdtfile}; then if fatload ${skl_if} ${skl_p1} ${ramdisk_addr_r} initramfs8.cpio.gz; then setenv bootargs "${skl_args} sklenik.jadro=${skl_s} ${skl_wd}"; echo "SKLENIK: spustam jadro zo sady ${skl_s} (2. oddiel)"; booti ${kernel_addr_r} ${ramdisk_addr_r}:${filesize} ${fdt_addr_r}; fi; fi; fi; fi'
 if fatload ${skl_if} ${skl_p2} ${scriptaddr} jadro/stav.txt; then
   env import -t ${scriptaddr} ${filesize} skl_aktivne skl_skusane skl_args_a skl_args_b
 fi

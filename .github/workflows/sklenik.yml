@@ -895,7 +895,8 @@ jobs:
           # H262: háčik skriptu jadra A/B v u-boot.ext (C4 – kontrola .config pri zostavení) a skript sám
           grep -aq "amlogic/jadro.scr" "$x"
           j=uboot-vystup/jadro.scr
-          test -s "$j" && grep -aq "skl_skusane" "$j" && grep -aq "jadro/pokus.txt 0x20" "$j" && grep -aq "wdt start 60000" "$j"
+          test -s "$j" && grep -aq "skl_skusane" "$j" && grep -aq "jadro/pokus.txt 0x20" "$j" && grep -aq "wdt start 60000" "$j" \
+            && grep -aqF 'jadro/${skl_s}/amlogic/Image' "$j" || { echo "jadro.scr (H262) chýba alebo je neúplný"; exit 1; }
           echo "### H262 – skript jadro.scr $(stat -c %s $j) B, sha256 $(sha256sum $j | cut -c1-16)…; háčik v u-boot.ext ✅" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
