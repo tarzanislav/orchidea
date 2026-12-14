@@ -1201,13 +1201,17 @@ jobs:
               fdtput -t i "$f" "/thermal-zones/$z" polling-delay 5000
             done
             echo "$f: teplota každých $(fdtget "$f" /thermal-zones/cpu-thermal polling-delay) ms (CPU) a $(fdtget "$f" /thermal-zones/ddr-thermal polling-delay) ms (DDR), pri ohreve $(fdtget "$f" /thermal-zones/cpu-thermal polling-delay-passive) ms"
-            # R216: záznamník pádov – 1 MiB pamäte na 1008 MiB (nad jadrom 0x08080000 a systémom v pamäti od
-            # 0x13000000, pod zavádzačom na konci pamäte; dosky majú 2 až 4 GiB): hlásenia jadra pri páde 128 KiB,
-            # konzola jadra 256 KiB, riadky KLÍČA (/dev/pmsg0) 256 KiB
-            r=/reserved-memory/ramoops@3f000000
+            # R216: záznamník pádov – 1 MiB pamäte: hlásenia jadra pri páde 128 KiB, konzola jadra 256 KiB, riadky
+            # KLÍČA (/dev/pmsg0) 256 KiB. H266 (14. 12. 2026): na 512 MiB (0x20000000), predtým 1008 MiB (0x3f000000).
+            # Zavádzač U-Boot systém v pamäti a popis hardvéru NENECHÁ na 0x13000000, ale presunie ich tesne pod
+            # koniec prvého GiB pamäte (X96 14. 12.: „Loading Ramdisk to 3ed30000, end 3ffff160“). Systém v pamäti
+            # väčší ako ~15 MiB tak prekryl záznamník pádov („ERROR: reserving fdt memory region failed … -17“) a
+            # jadro padlo skôr, ako ukázalo obraz – X96 sa dookola reštartovala. 0x20000000 je mimo oboch miest
+            # (0x13000000 + systém v pamäti aj posledných 256 MiB pod 1 GiB); stráži to nastroje/kontrola_odroid.py.
+            r=/reserved-memory/ramoops@20000000
             fdtput -c "$f" "$r"
             fdtput -t s "$f" "$r" compatible ramoops
-            fdtput -t x "$f" "$r" reg 0 3f000000 0 100000
+            fdtput -t x "$f" "$r" reg 0 20000000 0 100000
             fdtput -t x "$f" "$r" record-size 20000
             fdtput -t x "$f" "$r" console-size 40000
             fdtput -t x "$f" "$r" pmsg-size 40000

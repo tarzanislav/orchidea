@@ -9,7 +9,9 @@ Ani jedna doska sa v emulátore spustiť nedá, preto táto kontrola overí vše
   - extlinux.conf ukazuje na súbory, ktoré na karte sú (popis hardvéru podľa fdtfile každého zavádzača),
   - jadro je 64-bitové (Image pre ARM64) a popisy hardvéru sú naozaj pre Odroid C4 a krabičku X96,
   - X96 Max Plus: skripty pôvodného zavádzača krabičky sú platné obrazy U-Boot (typ skript, kontrolné
-    súčty sedia) a spúšťajú náš u-boot.ext; ten nikdy nezapisuje nastavenie a hľadá správny popis hardvéru.
+    súčty sedia) a spúšťajú náš u-boot.ext; ten nikdy nezapisuje nastavenie a hľadá správny popis hardvéru,
+  - H266: vyhradené oblasti pamäte (záznamník pádov) sa neprekrývajú s jadrom ani so systémom v pamäti – ani na
+    0x13000000, ani v posledných 256 MiB pod 1 GiB, kam ho zavádzač pred štartom jadra presunie.
 
 Použitie: python3 nastroje/kontrola_odroid.py <obraz karty> <u-boot.bin.sd.bin> <priečinok zavádzacieho oddielu>
 Len štandardná knižnica Pythonu.
@@ -148,6 +150,50 @@ def uzol_vlastnost(dtb: bytes, meno_uzla: str, vlastnost: str) -> bytes | None:
     return None
 
 
+def rezervovane_oblasti(dtb: bytes) -> list[tuple[str, int, int]]:
+    """H266: vyhradené oblasti pamäte z popisu hardvéru – (meno, začiatok, veľkosť) pre /memreserve/ a pre uzly
+    /reserved-memory/* s vlastnosťou reg (dve bunky adresy, dve bunky veľkosti)."""
+    _, _, struct_od, retazce_od, rezervy_od = struct.unpack_from(">IIIII", dtb, 0)
+    oblasti = []
+    i = rezervy_od
+    while True:
+        zac, vel = struct.unpack_from(">QQ", dtb, i)
+        i += 16
+        if zac == 0 and vel == 0:
+            break
+        oblasti.append(("/memreserve/", zac, vel))
+    i, cesta = struct_od, []
+    while i < len(dtb):
+        (token,) = struct.unpack_from(">I", dtb, i)
+        i += 4
+        if token == 1:
+            koniec = dtb.index(b"\0", i)
+            cesta.append(dtb[i:koniec].decode())
+            i = (koniec + 4) & ~3
+        elif token == 2:
+            cesta.pop()
+        elif token == 3:
+            dlzka, meno_od = struct.unpack_from(">II", dtb, i)
+            hodnota = dtb[i + 8 : i + 8 + dlzka]
+            i = (i + 8 + dlzka + 3) & ~3
+            m = dtb[retazce_od + meno_od : dtb.index(b"\0", retazce_od + meno_od)].decode()
+            if len(cesta) == 3 and cesta[1] == "reserved-memory" and m == "reg" and dlzka % 16 == 0:
+                for k in range(0, dlzka, 16):
+                    zac, vel = struct.unpack_from(">QQ", hodnota, k)
+                    oblasti.append((cesta[2], zac, vel))
+        elif token == 9:
+            break
+    return oblasti
+
+
+# H266: kam zavádzač U-Boot dá jadro a systém v pamäti (adresy z našich zavádzačov – x96-uboot.config a Odroid C4)
+JADRO_OD = 0x08000000  # popis hardvéru 0x08008000, jadro 0x08080000, po presune (zarovnanie 2 MiB) 0x08200000
+JADRO_PO_PRESUNE = 0x08200000
+SYSTEM_OD = 0x13000000  # ramdisk_addr_r – sem ho zavádzač načíta
+KONIEC_1_GIB = 0x40000000  # systém v pamäti a popis hardvéru zavádzač presunie tesne pod túto hranicu (X96 14. 12.)
+ZONA_PRESUNU = 256 << 20  # posledných 256 MiB pod 1 GiB musí ostať voľných
+
+
 def main() -> int:
     obraz = Path(sys.argv[1]).read_bytes()[: (ODDIEL_OD + 1) * 512]
     zavadzac = Path(sys.argv[2]).read_bytes()
@@ -248,6 +294,57 @@ def main() -> int:
                 f"{subor}: Wi-Fi bez napájania (R112)",
                 f"{subor}: Wi-Fi nie je vypnutá ({stav!r})",
             )
+
+    # H266: X96 Max Plus číta vlastné nastavenie štartu x96.conf (náš u-boot.ext ho hľadá pred extlinux.conf)
+    x96 = nacitaj_extlinux(boot / "extlinux" / "x96.conf") if (boot / "extlinux" / "x96.conf").is_file() else {}
+    for kluc in ("LINUX", "INITRD"):
+        subor = x96.get(kluc, "")
+        over(
+            bool(subor) and (boot / subor.lstrip("/")).is_file(),
+            f"x96.conf {kluc} {subor} – súbor na karte je",
+            f"x96.conf {kluc} {subor or '(chýba)'} – súbor na karte nie je",
+        )
+
+    # H266: vyhradené oblasti pamäte (záznamník pádov R216 a iné) sa nesmú prekryť s jadrom ani so systémom
+    # v pamäti – ani tam, kam ho zavádzač načíta (0x13000000), ani tam, kam ho pred štartom jadra presunie (tesne
+    # pod 1 GiB). 14. 12. 2026 sa X96 s kartou s väčším systémom v pamäti preto dookola reštartovala.
+    systemy = [boot / c.lstrip("/") for c in (e.get("INITRD", ""), x96.get("INITRD", "")) if c]
+    najvacsi = max((s.stat().st_size for s in systemy if s.is_file()), default=0)
+    velkost_jadra = 0
+    if jadro_cesta.is_file():
+        velkost_jadra = struct.unpack_from("<Q", jadro_cesta.read_bytes()[:64], 16)[0]
+    over(
+        0 < najvacsi and najvacsi + (2 << 20) < ZONA_PRESUNU,
+        f"systém v pamäti {najvacsi / 2**20:.1f} MiB – s popisom hardvéru sa zmestí do posledných "
+        f"{ZONA_PRESUNU >> 20} MiB pod 1 GiB",
+        f"systém v pamäti {najvacsi / 2**20:.1f} MiB – nezmestí sa do posledných {ZONA_PRESUNU >> 20} MiB pod 1 GiB",
+    )
+    zakazane = [
+        ("jadro", JADRO_OD, JADRO_PO_PRESUNE + velkost_jadra - JADRO_OD),
+        ("systém v pamäti na 0x13000000", SYSTEM_OD, najvacsi),
+        (f"posledných {ZONA_PRESUNU >> 20} MiB pod 1 GiB (presunutý systém v pamäti)", KONIEC_1_GIB - ZONA_PRESUNU, ZONA_PRESUNU),
+    ]
+
+    def pamat(subor: str) -> None:
+        cesta = boot / fdtdir.lstrip("/") / subor
+        if not cesta.is_file():
+            return
+        oblasti = rezervovane_oblasti(cesta.read_bytes())
+        over(
+            any(m.startswith("ramoops@") for m, _, _ in oblasti),
+            f"{subor}: záznamník pádov (R216) je v popise",
+            f"{subor}: chýba záznamník pádov (R216)",
+        )
+        for meno, zac, vel in oblasti:
+            stret = [z for z, od, d in zakazane if zac < od + d and od < zac + vel]
+            over(
+                not stret,
+                f"{subor}: {meno} {zac:#x}+{vel:#x} sa neprekrýva s jadrom ani so systémom v pamäti",
+                f"{subor}: {meno} {zac:#x}+{vel:#x} sa prekrýva: {', '.join(stret)}",
+            )
+
+    for d in ("meson-sm1-odroid-c4.dtb", "meson-sm1-x96-air-gbit.dtb", "meson-sm1-x96-air.dtb"):
+        pamat("amlogic/" + d)
 
     # Odroid C4: fdtfile podľa dosky = amlogic/meson-sm1-odroid-c4.dtb
     popis("amlogic/meson-sm1-odroid-c4.dtb", b"hardkernel,odroid-c4", "ODROID-C4", True, False)
