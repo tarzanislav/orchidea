@@ -686,12 +686,12 @@ pub fn blok_prepinacov() -> String {
          novinky=ano\n\
          # teplota v izbe pri štarte z teplomera (°C), napr. izba=24,5 – presné okolie; prázdne = odhad KLÍČA\n\
          izba=\n\
-         # domovská obrazovka TV (Domov) s ovládačom namiesto stavovej obrazovky – skúšobne (A8)\n\
-         domov=nie\n\
+         # domovská obrazovka TV (Domov) s ovládačom – po štarte rovno Domov; nie = stavová obrazovka (A8, H267)\n\
+         domov=ano\n\
          # spúšťací USB kľúč spí medzi zápismi: nie = bdie (H187), ano = spí ako predtým (R159)\n\
          usb_kluc_spi=nie\n\
-         # výťah verejných tematických zoznamov zo servera S3 pre zberač raz za deň (len krabička vlastníka – H212)\n\
-         vytah_verejnych_zoznamov=nie\n\
+         # výťah verejných tematických zoznamov zo servera S3 pre zberač raz za deň (H212; vlastník 14. 12.: zapnutý)\n\
+         vytah_verejnych_zoznamov=ano\n\
          # zvuk filmu do TV: automaticky (podľa TV), stereo, priechod_vypnuty (H229)\n\
          zvuk_vystup=automaticky\n",
     );
@@ -1429,8 +1429,9 @@ mod skusky {
         assert_eq!((z.usb_kluc_spi, u.len()), (Some(true), 0));
         let (z, u) = NastavenieZariadenia::z_textu("usb_kluc_spi=mozno\n");
         assert_eq!((z.usb_kluc_spi, u.len()), (None, 1));
-        // H212: výťah verejných zoznamov predvolene nie, zapína sa len na krabičke vlastníka
-        assert_eq!(NastavenieZariadenia::z_textu(&blok_prepinacov()).0.vytah_verejnych, Some(false));
+        // H212, H267 (vlastník 14. 12.): nové karty majú výťah verejných zoznamov zapnutý a štartujú rovno do Domova
+        assert_eq!(NastavenieZariadenia::z_textu(&blok_prepinacov()).0.vytah_verejnych, Some(true));
+        assert_eq!(NastavenieZariadenia::z_textu(&blok_prepinacov()).0.domov, Some(true));
         assert_eq!(NastavenieZariadenia::z_textu("meno=x\n").0.vytah_verejnych, None);
         let (z, u) = NastavenieZariadenia::z_textu("vytah_verejnych_zoznamov=ano\n");
         assert_eq!((z.vytah_verejnych, u.len()), (Some(true), 0));
