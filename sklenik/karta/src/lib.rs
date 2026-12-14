@@ -627,7 +627,7 @@ pub struct NastavenieZariadenia {
     /// **H212** – krabička vlastníka robí raz za deň výťah verejných tematických zoznamov zo servera S3 pre zberač
     /// (`vytah_verejnych_zoznamov=ano`); predvolené (chýba) aj `nie` = nie.
     pub vytah_verejnych: Option<bool>,
-    /// **H229** – cesta zvuku filmu do televízora (`zvuk_vystup=`): `automaticky` (predvolené, aj keď chýba) –
+    /// **H229** – cesta zvuku filmu do televízora (`zvuk_vystup=`): `automaticky` (H269: už nie predvolené) –
     /// podľa EDID televízora priechod, LPCM s viac kanálmi alebo stereo; `stereo` – vždy náš dekodér a stereo;
     /// `priechod_vypnuty` – automaticky, ale bez priechodu. Bez riadku v Nastaveniach TV (vlastník: jednoduché
     /// nastavenia).
@@ -639,9 +639,10 @@ pub struct NastavenieZariadenia {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ZvukVystup {
     /// podľa EDID: priechod, inak LPCM s viac kanálmi, inak stereo
-    #[default]
     Automaticky,
-    /// vždy náš dekodér a stereo LPCM
+    /// vždy náš dekodér a stereo LPCM – **H269:** predvolené (aj keď riadok chýba), kým priechod do TV nie je overený
+    /// (02 X96 Max Plus 14. 12.: AC-3 aj E-AC-3 priechodom bez chyby odoslané, televízor ticho)
+    #[default]
     Stereo,
     /// podľa EDID, ale nikdy priechod
     PriechodVypnuty,
@@ -692,8 +693,8 @@ pub fn blok_prepinacov() -> String {
          usb_kluc_spi=nie\n\
          # výťah verejných tematických zoznamov zo servera S3 pre zberač raz za deň (H212; vlastník 14. 12.: zapnutý)\n\
          vytah_verejnych_zoznamov=ano\n\
-         # zvuk filmu do TV: automaticky (podľa TV), stereo, priechod_vypnuty (H229)\n\
-         zvuk_vystup=automaticky\n",
+         # zvuk filmu do TV: stereo (predvolené – H269), automaticky (priechod podľa TV, skúšobne), priechod_vypnuty (H229)\n\
+         zvuk_vystup=stereo\n",
     );
     for (k, popis) in NOVINKY {
         t += &format!("# {popis}\n{k}=ano\n");
@@ -1437,12 +1438,13 @@ mod skusky {
         assert_eq!((z.vytah_verejnych, u.len()), (Some(true), 0));
         let (z, u) = NastavenieZariadenia::z_textu("vytah_verejnych_zoznamov=x\n");
         assert_eq!((z.vytah_verejnych, u.len()), (None, 1));
-        // H229: cesta zvuku predvolene automaticky (podľa EDID televízora)
+        // H229, H269: cesta zvuku predvolene stereo (priechod podľa EDID televízora len pri `automaticky`)
         let z = NastavenieZariadenia::z_textu(&blok_prepinacov()).0;
-        assert_eq!(z.zvuk_vystup, Some(ZvukVystup::Automaticky));
+        assert_eq!(z.zvuk_vystup, Some(ZvukVystup::Stereo), "H269: vzor nových kariet – stereo");
+        assert_eq!(ZvukVystup::default(), ZvukVystup::Stereo, "H269: riadok chýba – stereo");
         assert_eq!(
             NastavenieZariadenia::z_textu("meno=x\n").0.zvuk_vystup.unwrap_or_default(),
-            ZvukVystup::Automaticky
+            ZvukVystup::Stereo
         );
         for v in [ZvukVystup::Automaticky, ZvukVystup::Stereo, ZvukVystup::PriechodVypnuty] {
             let (z, u) = NastavenieZariadenia::z_textu(&format!("zvuk_vystup={}\n", v.kod()));
