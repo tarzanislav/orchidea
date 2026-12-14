@@ -374,8 +374,26 @@ def main() -> int:
             "u-boot.ext nie je náš U-Boot pre X96",
         )
         over(len(u) < 2 << 20, "u-boot.ext má menej ako 2 MB (nahrá sa na 0x01000000, skripty sú na 0x09000000)", "u-boot.ext je príliš veľký")
+        over(b"amlogic/jadro.scr" in u, "u-boot.ext: háčik H262 (amlogic/jadro.scr pred extlinux)", "u-boot.ext nemá háčik H262")
     else:
         over(False, "", "u-boot.ext na karte nie je")
+
+    # H262: jadro po sieti s poistkou – skript oboch zavádzačov Amlogic: číta stav z 2. oddielu, zapisuje len
+    # počítadlo jadro/pokus.txt (na miesto, 32 B), pri skúške strážny časovač; nikdy saveenv ani zápis mimo FAT
+    cesta = boot / "amlogic" / "jadro.scr"
+    if cesta.is_file():
+        chyba, text = skript_ubootu(cesta.read_bytes())
+        musi = ["jadro/stav.txt", "jadro/pokus.txt 0x20", "env export -t -s 0x20", "wdt start 60000", "wdt stop",
+                "booti ${kernel_addr_r}", "sklenik.jadro=", "watchdog.open_timeout="]
+        nesmie = ["saveenv", "env save", "store ", "mmc write", "usb write", "fatrm", "rm "]
+        chyba = chyba or next((f"chýba „{m}“" for m in musi if m not in text), None)
+        chyba = chyba or next((f"obsahuje zakázané „{n}“" for n in nesmie if n in text), None)
+        zapisy = [r for r in text.splitlines() if "fatwrite" in r]
+        chyba = chyba or next((f"zapisuje inam ako jadro/pokus.txt: {r.strip()}" for r in zapisy if "jadro/pokus.txt" not in r), None)
+        over(chyba is None, f"amlogic/jadro.scr: platný skript U-Boot H262 ({len(text)} znakov, zápis len počítadla)",
+             f"amlogic/jadro.scr: {chyba}")
+    else:
+        over(False, "", "amlogic/jadro.scr (H262) na karte nie je")
 
     if chyby:
         print(f"❌ chýb: {len(chyby)}")

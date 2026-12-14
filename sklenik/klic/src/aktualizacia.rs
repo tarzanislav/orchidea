@@ -17,7 +17,8 @@
 //!    Zlyhaná verzia sa už nikdy znova nenainštaluje.
 //!
 //! KLÍČ z karty sa nikdy neprepíše – je to vždy poistka. Jadro, popis hardvéru a firmvér táto fáza nemení – tie
-//! (okrem firmvéru) mení po sieti H33 so skúšobným štartom firmvéru, predvolene vypnuté ([`crate::zavadzanie`]).
+//! (okrem firmvéru) mení po sieti H33 so skúšobným štartom firmvéru, predvolene vypnuté ([`crate::zavadzanie`]),
+//! a na Amlogic (X96, C4) H262 cez náš U-Boot – sada A/B na 2. oddiele ([`crate::jadro_amlogic`]).
 
 use crate::linux::hlas;
 use crate::{sys, zaznam};
@@ -572,6 +573,8 @@ pub fn po_odpovedi(odpoved: &str) {
     crate::media::po_odpovedi_zberaca();
     // H33: zavádzacie súbory RPi po sieti (tryboot) – potvrdenie skúšanej sady, kontrola balíka, reštart do sady
     crate::zavadzanie::po_odpovedi();
+    // H262: jadro Amlogic po sieti (X96, C4) – potvrdenie nového jadra, kontrola balíka, reštart do skúšky
+    crate::jadro_amlogic::po_odpovedi();
 }
 
 /// A18: smie krabička práve teraz sťahovať skúšobné médiá? Len nečinná (meranie dobehlo), s potvrdenou verziou

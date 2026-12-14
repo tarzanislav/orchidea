@@ -3521,6 +3521,11 @@ pub fn spusti() {
                         n.meno.clone(),
                         crate::server_zberaca::je_server(n),
                     );
+                    // H262: jadro Amlogic po sieti (X96, C4) – stav skúšky nového jadra, zavádzač s háčikom
+                    crate::jadro_amlogic::pri_starte(
+                        nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+                        crate::server_zberaca::je_server(n),
+                    );
                     hlas("zberač meraní (R247): zapnutý – záznamy pôjdu aj do počítača v miestnej sieti");
                 }
                 None => hlas("zberač meraní (R247): karta nemá kľúč domácnosti – výsledky len na karte"),

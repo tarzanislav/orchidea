@@ -33,7 +33,8 @@
 //! 5. Značka nesedí (firmvér sa vrátil sám, pád, strážny časovač, vypnutie) → ďalší pokus; po
 //!    [`NAJVIAC_POKUSOV`] zlyhaná verzia („aktualizácia jadra zlyhala – návrat“), sada a `tryboot.txt` preč.
 //!
-//! X96 (S905X3), Odroid C4 a Allwinner sa ho netýkajú (iný zavádzač; do vnútornej pamäte X96 sa nezapisuje nič) –
+//! X96 (S905X3), Odroid C4 a Allwinner sa ho netýkajú (iný zavádzač; do vnútornej pamäte X96 sa nezapisuje nič; Amlogic
+//! rieši H262 cez náš U-Boot – [`crate::jadro_amlogic`]) –
 //! pracuje len na modeloch Raspberry Pi so 64-bitovým systémom ([`Model`]).
 
 use sklenik_korene::aktualizacia::{self as balik, Balik, Subor};
@@ -466,7 +467,7 @@ fn citaj_stav(k: &dyn Karta) -> Stav {
 }
 
 /// Zapíše súbor a overí ho čítaním z karty.
-fn zapis_overene(k: &mut dyn Karta, cesta: &str, data: &[u8]) -> Result<(), String> {
+pub(crate) fn zapis_overene(k: &mut dyn Karta, cesta: &str, data: &[u8]) -> Result<(), String> {
     k.zapis(cesta, data).map_err(|e| format!("zápis {cesta}: {e}"))?;
     match k.citaj(cesta) {
         Some(d) if balik::odtlacok(&d) == balik::odtlacok(data) => Ok(()),
@@ -476,7 +477,7 @@ fn zapis_overene(k: &mut dyn Karta, cesta: &str, data: &[u8]) -> Result<(), Stri
 
 /// Zapíše súbor celý nanovo pod dočasným menom, overí ho a premenuje na `cesta` (súbor je vždy celý starý alebo
 /// celý nový – FAT pri premenovaní na existujúce meno prepíše jeho položku v priečinku).
-fn zapis_atomicky(k: &mut dyn Karta, cesta: &str, data: &[u8]) -> Result<(), String> {
+pub(crate) fn zapis_atomicky(k: &mut dyn Karta, cesta: &str, data: &[u8]) -> Result<(), String> {
     let novy = format!("{cesta}.novy");
     zapis_overene(k, &novy, data)?;
     k.premenuj(&novy, cesta).map_err(|e| format!("premenovanie {novy}: {e}"))?;

@@ -111,6 +111,10 @@ mod aktualizacia;
 // čisté časti (porovnanie, zápis sady, potvrdenie) sa skúšajú na každom systéme na falošnej karte
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod zavadzanie;
+// H262: jadro Amlogic (X96 Max Plus, ODROID-C4) po sieti s poistkou – sada A/B na 2. oddiele, počítadlo štartov
+// a strážny časovač v našom U-Boote (amlogic/jadro.scr); čisté časti sa skúšajú na falošnej karte
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod jadro_amlogic;
 // R268 (A9): internet – adresa z routera (DHCP), preklad mien (DNS), čas zo siete (SNTP)
 #[cfg(target_os = "linux")]
 mod internet;
