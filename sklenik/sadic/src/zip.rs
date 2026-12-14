@@ -541,27 +541,67 @@ fn subory_zdroja(obraz: &Path) -> Result<(Vec<ZdrojDruheho>, bool), String> {
     }
 }
 
+/// H263: súbory zdroja pre 2. oddiel – cesta a dĺžka (zachovanie údajov: kontrola miesta na novej karte, súbory,
+/// ktoré zdroj prinesie nové, sa zo starej karty nezálohujú).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn subory_zdroja_druheho(obraz: &Path) -> Vec<(String, u64)> {
+    subory_zdroja(obraz)
+        .map(|(v, _)| v.iter().map(|p| (p.cesta().to_string(), p.dlzka())).collect())
+        .unwrap_or_default()
+}
+
 /// R278: súbory `HYBRID/` zo ZIP-u (`vybrane`) a H165 súbory z pamäte (`dalsie`) na naformátovaný druhý oddiel `z`
 /// jedným zápisom (KORENE – dlhé mená, súvislo, obe FAT); potom **každý súbor prečíta z disku späť**: `HYBRID/`
 /// porovná CRC-32 so ZIP-om, súbory z pamäte bajt po bajte. Priebeh (hotové, spolu) zahŕňa zápis aj kontrolu
 /// čítaním súborov `HYBRID/`.
+#[allow(clippy::too_many_arguments)]
 fn zapis_na_druhy<D: Read + Write + Seek>(
     disk: &mut D,
     z: &sklenik_korene::oddiel::Zaznam,
     obraz: &Path,
     vybrane: &[ZdrojDruheho],
+    vratit: &[crate::zachovaj::NaVratenie],
     dalsie: &[SuborZPamate],
     unix_s: i64,
     priebeh: &mut dyn FnMut(u64, u64),
 ) -> Result<(), String> {
     use sklenik_korene::oddiel::{SuborNaOddiel, zapis_subory};
     let mut f = if vybrane.is_empty() { None } else { Some(File::open(obraz).map_err(|e| e.to_string())?) };
-    let mut subory: Vec<SuborNaOddiel> =
-        vybrane.iter().map(|p| SuborNaOddiel { cesta: p.cesta().to_string(), dlzka: p.dlzka() }).collect();
-    subory.extend(dalsie.iter().map(|(c, d)| SuborNaOddiel { cesta: c.clone(), dlzka: d.len() as u64 }));
-    let spolu: u64 = vybrane.iter().map(ZdrojDruheho::dlzka).sum();
+    let mut subory: Vec<SuborNaOddiel> = vybrane
+        .iter()
+        .map(|p| SuborNaOddiel { cesta: p.cesta().to_string(), dlzka: p.dlzka(), cas: None })
+        .collect();
+    // H263: údaje starej karty zo zálohy na PC (s pôvodným časom zmeny)
+    subory.extend(vratit.iter().map(|v| SuborNaOddiel {
+        cesta: v.s.cesta.clone(),
+        dlzka: v.s.dlzka,
+        cas: Some(v.s.cas),
+    }));
+    subory.extend(dalsie.iter().map(|(c, d)| SuborNaOddiel {
+        cesta: c.clone(),
+        dlzka: d.len() as u64,
+        cas: None,
+    }));
+    let (nv, nr) = (vybrane.len(), vratit.len());
+    let spolu: u64 =
+        vybrane.iter().map(ZdrojDruheho::dlzka).sum::<u64>() + vratit.iter().map(|v| v.s.dlzka).sum::<u64>();
     let mut hotovo = 0u64;
     let posuny = zapis_subory(disk, z, unix_s, &subory, &mut |i, w| match (vybrane.get(i), f.as_mut()) {
+        // H263: súbor zo zálohy na PC
+        _ if (nv..nv + nr).contains(&i) => {
+            let v = &vratit[i - nv];
+            let mut s = SPriebehom { w, hotovo, spolu: 2 * spolu, priebeh: &mut *priebeh };
+            let r = File::open(&v.na_pc).and_then(|p| {
+                let n = io::copy(&mut p.take(v.s.dlzka), &mut s)?;
+                if n == v.s.dlzka {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("súbor je kratší než v zozname"))
+                }
+            });
+            hotovo = s.hotovo;
+            r.map_err(|e| io::Error::other(format!("záloha na PC {}: {e}", v.na_pc.display())))
+        }
         (Some(p), Some(f)) => {
             let mut s = SPriebehom { w, hotovo, spolu: 2 * spolu, priebeh: &mut *priebeh };
             let r = match p {
@@ -582,7 +622,7 @@ fn zapis_na_druhy<D: Read + Write + Seek>(
             hotovo = s.hotovo;
             r
         }
-        _ => w.write_all(&dalsie[i - vybrane.len()].1),
+        _ => w.write_all(&dalsie[i - nv - nr].1),
     })
     .map_err(|e| bez_mien_balikov(&e, vybrane.iter().map(ZdrojDruheho::cesta)))?;
     // kontrola čítaním: obsah každého súboru z disku musí mať CRC-32 ako v ZIP-e (H182: ako v zozname obrazu a navyše
@@ -626,10 +666,31 @@ fn zapis_na_druhy<D: Read + Write + Seek>(
             ));
         }
     }
+    // H263: súbory zo zálohy – odtlačok BLAKE3 z karty musí byť ten istý ako pri zálohe zo starej karty
+    for (j, v) in vratit.iter().enumerate() {
+        let mut h = orchidea_jadro::Hasovac::novy();
+        let mut zostava = v.s.dlzka;
+        disk.seek(SeekFrom::Start(posuny[nv + j])).map_err(|e| e.to_string())?;
+        while zostava > 0 {
+            let n = zostava.min(kus.len() as u64) as usize;
+            disk.read_exact(&mut kus[..n])
+                .map_err(|e| format!("údaje starej karty: kontrola čítaním: {e}"))?;
+            h.pridaj(&kus[..n]);
+            zostava -= n as u64;
+            hotovo += n as u64;
+            priebeh(hotovo, 2 * spolu);
+        }
+        if h.dokonci().to_string() != v.s.odtlacok {
+            return Err(
+                "údaje starej karty: na novej karte je iný obsah (odtlačok) – karta môže byť poškodená"
+                    .into(),
+            );
+        }
+    }
     // H165: súbory z pamäte bajt po bajte
     for (j, (cesta, d)) in dalsie.iter().enumerate().filter(|(_, (_, d))| !d.is_empty()) {
         let mut b = vec![0u8; d.len()];
-        disk.seek(SeekFrom::Start(posuny[vybrane.len() + j]))
+        disk.seek(SeekFrom::Start(posuny[nv + nr + j]))
             .and_then(|_| disk.read_exact(&mut b))
             .map_err(|e| format!("{cesta}: kontrola čítaním: {e}"))?;
         if b != *d {
@@ -648,6 +709,7 @@ pub fn kopiruj_na_druhy<D: Read + Write + Seek>(
     z: &sklenik_korene::oddiel::Zaznam,
     obraz: &Path,
     dalsie: &[SuborZPamate],
+    zaloha: Option<&crate::zachovaj::Zaloha>,
     unix_s: i64,
     priebeh: &mut dyn FnMut(u64, u64),
 ) -> NaDruhom {
@@ -660,10 +722,15 @@ pub fn kopiruj_na_druhy<D: Read + Write + Seek>(
     let priecinok = |c: &str| c.rsplit_once('/').map_or(String::new(), |(p, _)| p.to_ascii_lowercase());
     let z_pc: Vec<String> = dalsie.iter().map(|(c, _)| priecinok(c)).collect();
     vybrane.retain(|p| !z_pc.contains(&priecinok(p.cesta())));
-    if vybrane.is_empty() && dalsie.is_empty() {
-        return NaDruhom { hybrid: chyba_zip.map(Err), dalsie: None, z_obrazu };
+    // H263: údaje starej karty – súbor nového zdroja (hybrid zo ZIP-u, pamäť `_domov`) má prednosť
+    let nove: Vec<&str> =
+        vybrane.iter().map(ZdrojDruheho::cesta).chain(dalsie.iter().map(|(c, _)| c.as_str())).collect();
+    let vratit = zaloha.map(|z| crate::zachovaj::na_vratenie(z, &nove)).unwrap_or_default();
+    if vybrane.is_empty() && dalsie.is_empty() && vratit.is_empty() {
+        let zachovane = zaloha.map(|_| Ok(0)); // záloha bez súborov na 2. oddiel: 0, nie None (SKLENIK.TXT)
+        return NaDruhom { hybrid: chyba_zip.map(Err), dalsie: None, z_obrazu, zachovane };
     }
-    let r = zapis_na_druhy(disk, z, obraz, &vybrane, dalsie, unix_s, priebeh)
+    let r = zapis_na_druhy(disk, z, obraz, &vybrane, &vratit, dalsie, unix_s, priebeh)
         .map_err(|e| bez_mien_balikov(&e, vybrane.iter().map(ZdrojDruheho::cesta)));
     let spolu: u64 = vybrane.iter().map(ZdrojDruheho::dlzka).sum();
     NaDruhom {
@@ -671,8 +738,9 @@ pub fn kopiruj_na_druhy<D: Read + Write + Seek>(
             Some(e) => Some(Err(e)),
             None => (!vybrane.is_empty()).then(|| r.clone().map(|()| (vybrane.len(), spolu))),
         },
-        dalsie: (!dalsie.is_empty()).then(|| r.map(|()| dalsie.len())),
+        dalsie: (!dalsie.is_empty()).then(|| r.clone().map(|()| dalsie.len())),
         z_obrazu,
+        zachovane: zaloha.map(|_| r.map(|()| vratit.len())),
     }
 }
 
@@ -685,6 +753,8 @@ pub struct NaDruhom {
     pub dalsie: Option<Result<usize, String>>,
     /// H182: súbory sú zo zoznamu obrazu s druhým oddielom (nie zo ZIP-u)
     pub z_obrazu: bool,
+    /// H263: údaje starej karty zo zálohy na PC – počet vrátených súborov (`None` = bez zálohy)
+    pub zachovane: Option<Result<usize, String>>,
 }
 
 /// Výsledok druhého oddielu karty ORCHIDEA OS: oddiel (alebo chyba), kopírovanie `HYBRID/` (`None` = nebolo čo) a H165
@@ -699,12 +769,18 @@ pub struct DruhyOddiel {
     pub z_obrazu: bool,
     pub zo_zdroja: usize,
     pub s2: bool,
+    /// H263: údaje starej karty vrátené zo zálohy na PC (počet súborov); `None` = bez zálohy
+    pub zachovane: Option<Result<usize, String>>,
 }
 
 impl DruhyOddiel {
     /// **H182 (H188 D3):** chyba, pre ktorú karta nie je hotová – zdroj mal súbory na 2. oddiel a oddiel sa nevytvoril
     /// alebo sa súbory nezapísali (záznam oddielu sa vtedy do tabuľky nezapíše). `None` = v poriadku.
+    /// H263: aj keď sa údaje starej karty (záloha na PC) nevrátili.
     pub fn chyba(&self) -> Option<String> {
+        if let Some(Err(e)) = &self.zachovane {
+            return Some(e.clone());
+        }
         // pamäť `_domov` sa zapisovala a nezapísala – oddiel sa do tabuľky nezapísal (aj pri obyčajnom obraze)
         if let Some(Err(e)) = &self.dalsie {
             return Some(e.clone());
@@ -737,6 +813,7 @@ pub fn druhy_oddiel_s_hybridom<D: Read + Write + Seek>(
     cislo: u32,
     obraz: &Path,
     dalsie: &[SuborZPamate],
+    zaloha: Option<&crate::zachovaj::Zaloha>,
     unix_s: i64,
     priebeh: &mut dyn FnMut(u64, u64),
     synchronizuj: &mut dyn FnMut(&mut D) -> io::Result<()>,
@@ -751,9 +828,9 @@ pub fn druhy_oddiel_s_hybridom<D: Read + Write + Seek>(
         cislo,
         oddiel::MENOVKA_KARTY,
         &mut |d, z| {
-            na_druhom = kopiruj_na_druhy(d, z, obraz, dalsie, unix_s, &mut *priebeh);
-            match (&na_druhom.hybrid, &na_druhom.dalsie) {
-                (Some(Err(e)), _) | (_, Some(Err(e))) => Err(e.clone()),
+            na_druhom = kopiruj_na_druhy(d, z, obraz, dalsie, zaloha, unix_s, &mut *priebeh);
+            match (&na_druhom.hybrid, &na_druhom.dalsie, &na_druhom.zachovane) {
+                (Some(Err(e)), _, _) | (_, Some(Err(e)), _) | (_, _, Some(Err(e))) => Err(e.clone()),
                 _ => Ok(()),
             }
         },
@@ -764,6 +841,11 @@ pub fn druhy_oddiel_s_hybridom<D: Read + Write + Seek>(
         (Err(e), Some(_)) => Some(Err(e.clone())),
         (_, d) => d,
     };
+    // H263: záloha bola, ale oddiel nevznikol (napr. malá karta) → údaje starej karty na novej nie sú
+    let zachovane = match (&vysledok, na_druhom.zachovane, zaloha) {
+        (Err(e), _, Some(_)) => Some(Err(e.clone())),
+        (_, z, _) => z,
+    };
     DruhyOddiel {
         oddiel: vysledok,
         hybrid: na_druhom.hybrid,
@@ -771,6 +853,7 @@ pub fn druhy_oddiel_s_hybridom<D: Read + Write + Seek>(
         z_obrazu: na_druhom.z_obrazu,
         zo_zdroja,
         s2: s2 && zo_zdroja > 0,
+        zachovane,
     }
 }
 
@@ -814,6 +897,7 @@ mod skusky {
             0x2780_0001,
             Path::new(&z),
             &[],
+            None,
             1_795_966_920,
             &mut |h, n| posledny = (h, n),
             &mut |d| d.sync_all(),
@@ -837,6 +921,7 @@ mod skusky {
             z_obrazu: true,
             zo_zdroja,
             s2: false,
+            zachovane: None,
         };
         assert_eq!(v(Ok(z), Some(Ok((3, 9))), Some(Ok(1)), 3).chyba(), None);
         assert_eq!(v(Err("malá".into()), None, None, 0).chyba(), None, "obyčajný obraz na malej karte");

@@ -556,9 +556,11 @@ pub fn zostav(
     let cislo = (z.unix_s as u32) ^ 0x1820_0000;
     oddiel::naformatuj(&mut out, zaciatok * oddiel::SEKTOR, &f2, cislo, oddiel::MENOVKA_KARTY)
         .map_err(|e| format!("druhý oddiel: {e}"))?;
-    let mut na_oddiel: Vec<oddiel::SuborNaOddiel> =
-        subory.iter().map(|(c, n, _)| oddiel::SuborNaOddiel { cesta: c.clone(), dlzka: *n }).collect();
-    na_oddiel.push(oddiel::SuborNaOddiel { cesta: OBSAH.into(), dlzka: dlzka_obsahu });
+    let mut na_oddiel: Vec<oddiel::SuborNaOddiel> = subory
+        .iter()
+        .map(|(c, n, _)| oddiel::SuborNaOddiel { cesta: c.clone(), dlzka: *n, cas: None })
+        .collect();
+    na_oddiel.push(oddiel::SuborNaOddiel { cesta: OBSAH.into(), dlzka: dlzka_obsahu, cas: None });
     let mut zip_f = if subory.iter().any(|(_, _, s)| matches!(s, Zdroj::Zip(_))) {
         Some(File::open(zip_hybridu).map_err(|e| e.to_string())?)
     } else {
@@ -661,7 +663,7 @@ pub fn zostav(
 }
 
 #[cfg(test)]
-mod skusky {
+pub(crate) mod skusky {
     use super::*;
 
     #[test]
@@ -676,7 +678,7 @@ mod skusky {
     }
 
     /// ZIP „uložený“ (metóda 0) – len pre skúšky (syntetický ZIP karty s hybridom, APPNOTE 4.3.7 a 4.3.12).
-    fn zip_ulozeny(subory: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn zip_ulozeny(subory: &[(&str, &[u8])]) -> Vec<u8> {
         let (mut z, mut adresar) = (Vec::new(), Vec::new());
         for (meno, data) in subory {
             let mut c = crate::zip::Crc32::novy();
@@ -764,7 +766,7 @@ mod skusky {
     }
 
     /// Oddiel `i` (0 = prvý) bez chýb súborového systému (fatgen103 – úplná kontrola KORENÍ).
-    fn bez_chyb(f: &mut File, i: usize) -> u64 {
+    pub(crate) fn bez_chyb(f: &mut File, i: usize) -> u64 {
         let z = oddiel::zaznamy(&oddiel::citaj_sektor(f, 0).unwrap()).unwrap();
         let zaklad = u64::from(z[i].zaciatok) * 512;
         let a = sklenik_korene::oprava_fat::analyzuj(&mut Oddiel { f, zaklad }).unwrap();
@@ -952,6 +954,7 @@ mod skusky {
             0x1820_0001,
             &so.cesta,
             &[],
+            None,
             t,
             &mut |_, _| {},
             &mut |d| d.sync_all(),
@@ -1017,6 +1020,7 @@ mod skusky {
             0x1820_0002,
             &so.cesta,
             &dalsie,
+            None,
             t,
             &mut |_, _| {},
             &mut |d| d.sync_all(),
@@ -1049,6 +1053,7 @@ mod skusky {
             0x1820_0003,
             &so.cesta,
             &[],
+            None,
             t,
             &mut |_, _| {},
             &mut |d| d.sync_all(),
@@ -1077,6 +1082,7 @@ mod skusky {
             0x1820_0004,
             &so.cesta,
             &[],
+            None,
             t,
             &mut |_, _| {},
             &mut |d| d.f.sync_all(),

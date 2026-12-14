@@ -42,6 +42,21 @@ unsafe extern "system" {
     fn FindNextVolumeW(h: Handle, meno: *mut u16, dlzka: u32) -> i32;
     fn FindVolumeClose(h: Handle) -> i32;
     fn GetSystemWindowsDirectoryW(buf: *mut u16, dlzka: u32) -> u32;
+    fn GetDiskFreeSpaceExW(
+        cesta: *const u16,
+        volne: *mut u64,
+        spolu: *mut u64,
+        vsetky_volne: *mut u64,
+    ) -> i32;
+}
+
+/// H263: voľné bajty pre tohto používateľa na disku s priečinkom `p` (záloha údajov karty); `None` = nedá sa zistiť.
+pub fn volne_miesto(p: &std::path::Path) -> Option<u64> {
+    let cesta = siroky(&p.display().to_string());
+    let (mut volne, mut spolu, mut vsetky) = (0u64, 0u64, 0u64);
+    // SAFETY: cesta je reťazec UTF-16 zakončený nulou, výstupy sú platné ukazovatele na u64.
+    let ok = unsafe { GetDiskFreeSpaceExW(cesta.as_ptr(), &mut volne, &mut spolu, &mut vsetky) };
+    (ok != 0).then_some(volne)
 }
 
 #[link(name = "bcrypt")]

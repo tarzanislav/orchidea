@@ -204,6 +204,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "network password – not stored on the card",
     ),
     ("okno.zberac", "Server sběrače měření", "Server zberača meraní", "Measurement server"),
+    // H263: zachovať nastavenia pri prepísaní karty; záložné rozloženie prvého oddielu 1 GiB
+    ("okno.zachovat", "Zachovat nastavení karty", "Zachovať nastavenia karty", "Keep the card's settings"),
+    ("okno.prvy_1gib", "1. oddíl jen 1 GiB", "1. oddiel len 1 GiB", "1st partition 1 GiB only"),
     ("okno.zapisat", "Zapsat", "Zapísať", "Write"),
     ("okno.hybrid", "Připravit hybrid", "Pripraviť hybrid", "Prepare hybrid"),
     (
@@ -434,6 +437,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("okno.faza.skuska_zapis", "Zkušební zápis…", "Skúšobný zápis…", "Test write…"),
     ("okno.faza.skuska_citanie", "Kontrola čtením…", "Kontrola čítaním…", "Read check…"),
     (
+        "okno.faza.zalohovanie",
+        "Zálohuji data karty na PC…",
+        "Zálohujem údaje karty na PC…",
+        "Backing up the card's data to the PC…",
+    ),
+    (
         "okno.faza.kopirovanie",
         "Kopíruji hybridní obraz na druhý oddíl…",
         "Kopírujem hybridný obraz na druhý oddiel…",
@@ -518,6 +527,27 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Box settings (Setup): {polia} – after writing, into the file API-TOKENY.TXT",
     ),
     ("okno.potvrd.pokracovat", "Pokračovat?", "Pokračovať?", "Continue?"),
+    (
+        "okno.potvrd.zachovat",
+        "Nastavení a data krabičky z karty (2. oddíl, SKLENIK.TXT, API-TOKENY.TXT) se zachovají: Zapisovač je \
+         nejprve zálohuje na PC a po zápisu vrátí na kartu.",
+        "Nastavenia a údaje krabičky z karty (2. oddiel, SKLENIK.TXT, API-TOKENY.TXT) sa zachovajú: Zapisovač ich \
+         najprv zálohuje na PC a po zápise vráti na kartu.",
+        "The box's settings and data on the card (2nd partition, SKLENIK.TXT, API-TOKENY.TXT) are kept: the Writer \
+         first backs them up to the PC and puts them back on the card after writing.",
+    ),
+    (
+        "okno.potvrd.nezachovat",
+        "Nastavení a data krabičky z karty se NEZACHOVAJÍ.",
+        "Nastavenia a údaje krabičky z karty sa NEZACHOVAJÚ.",
+        "The box's settings and data on the card are NOT kept.",
+    ),
+    (
+        "okno.potvrd.prvy_1gib",
+        "Záložní rozložení: 1. oddíl 1 GiB (jako karty od 4. 12.) místo 4 GiB.",
+        "Záložné rozloženie: 1. oddiel 1 GiB (ako karty od 4. 12.) namiesto 4 GiB.",
+        "Fallback layout: 1st partition 1 GiB (like the cards from 4 Dec) instead of 4 GiB.",
+    ),
     (
         "okno.potvrd.napal",
         "Na disk „{disk}“ se vypálí:",
@@ -1033,6 +1063,73 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "oddiely obrazu siahajú po {obraz} MiB, disk má len {disk} MiB – treba väčšiu kartu",
         "the image partitions reach {obraz} MiB, the drive has only {disk} MiB – a larger card is needed",
     ),
+    // H263: zachovanie údajov starej karty
+    (
+        "jadro.zachovane",
+        "zachována data staré karty: souborů {n} ({velkost}), na 1. oddíl {prvy} – zkontrolováno otiskem; záloha na \
+         PC: {kde}",
+        "zachované údaje starej karty: súborov {n} ({velkost}), na 1. oddiel {prvy} – skontrolované odtlačkom; záloha \
+         na PC: {kde}",
+        "old card data kept: {n} files ({velkost}), to the 1st partition {prvy} – checked by fingerprint; backup on \
+         the PC: {kde}",
+    ),
+    (
+        "jadro.zachovat.ostala",
+        "Záloha dat staré karty zůstala na PC: {kde} – kartu zapište znovu (Zapisovač zálohu použije sám; příkaz: \
+         sadic zapis <obraz> <disk> zachovat-z={kde2})",
+        "Záloha údajov starej karty ostala na PC: {kde} – kartu zapíšte znova (Zapisovač zálohu použije sám; príkaz: \
+         sadic zapis <obraz> <disk> zachovat-z={kde2})",
+        "The old card's data backup stayed on the PC: {kde} – write the card again (the Writer uses the backup by \
+         itself; command: sadic zapis <image> <drive> zachovat-z={kde2})",
+    ),
+    (
+        "jadro.zachovat.appdata",
+        "chybí proměnná APPDATA – zálohu dat karty nelze udělat; nic se nezapsalo",
+        "chýba premenná APPDATA – záloha údajov karty sa nedá urobiť; nič sa nezapísalo",
+        "the APPDATA variable is missing – the card data backup cannot be made; nothing was written",
+    ),
+    (
+        "jadro.zachovat.miesto_pc",
+        "na disku PC není místo na zálohu dat karty: je potřeba {treba} MB, volných je {volne} MB ({kde}) – uvolněte \
+         místo nebo vypněte „Zachovat nastavení“ – nic se nezapsalo",
+        "na disku PC nie je miesto na zálohu údajov karty: treba {treba} MB, voľných je {volne} MB ({kde}) – \
+         uvoľnite miesto alebo vypnite „Zachovať nastavenia“ – nič sa nezapísalo",
+        "there is no room on the PC disk for the card data backup: {treba} MB needed, {volne} MB free ({kde}) – free \
+         up space or turn off “Keep the card's settings” – nothing was written",
+    ),
+    (
+        "jadro.zachovat.bez_druheho",
+        "na nové kartě nebude 2. oddíl (karta {karta}, první oddíl obrazu po {prvy}) – data staré karty ({udaje}) by \
+         se neměla kam vrátit; použijte kartu aspoň 8 GB – nic se nezapsalo",
+        "na novej karte nebude 2. oddiel (karta {karta}, prvý oddiel obrazu po {prvy}) – údaje starej karty \
+         ({udaje}) by sa nemali kam vrátiť; použite kartu aspoň 8 GB – nič sa nezapísalo",
+        "the new card will have no 2nd partition (card {karta}, the image's first partition up to {prvy}) – the old \
+         card's data ({udaje}) would have nowhere to go back; use a card of at least 8 GB – nothing was written",
+    ),
+    (
+        "jadro.zachovat.nezmestia",
+        "data staré karty ({udaje}) a nového obrazu se na 2. oddíl nové karty ({oddiel}) nevejdou – použijte větší \
+         kartu nebo vypněte „Zachovat nastavení“ – nic se nezapsalo",
+        "údaje starej karty ({udaje}) a nového obrazu sa na 2. oddiel novej karty ({oddiel}) nezmestia – použite \
+         väčšiu kartu alebo vypnite „Zachovať nastavenia“ – nič sa nezapísalo",
+        "the old card's data ({udaje}) and the new image do not fit on the new card's 2nd partition ({oddiel}) – use \
+         a larger card or turn off “Keep the card's settings” – nothing was written",
+    ),
+    (
+        "jadro.zachovat.zaloha_zlyhala",
+        "záloha dat karty na PC selhala: {chyba} – nic se nezapsalo",
+        "záloha údajov karty na PC zlyhala: {chyba} – nič sa nezapísalo",
+        "backing up the card's data to the PC failed: {chyba} – nothing was written",
+    ),
+    (
+        "jadro.zachovat.necitatelne",
+        "data 2. oddílu staré karty nelze přečíst: {chyba} – nic se nezapsalo (kartu lze zapsat bez zachování: \
+         zrušte „Zachovat nastavení“)",
+        "údaje 2. oddielu starej karty sa nedajú prečítať: {chyba} – nič sa nezapísalo (kartu možno zapísať bez \
+         zachovania: zrušte „Zachovať nastavenia“)",
+        "the old card's 2nd partition data cannot be read: {chyba} – nothing was written (the card can be written \
+         without keeping: untick “Keep the card's settings”)",
+    ),
     (
         "jadro.neuplny_obraz",
         "obraz je neúplný: má {ma} MiB, data prvního oddílu sahají po {po} MiB – stáhněte ho znovu",
@@ -1350,6 +1447,7 @@ mod skusky {
             include_str!("rozbal.rs"),
             include_str!("kontrola.rs"),
             include_str!("formatuj.rs"),
+            include_str!("zachovaj.rs"),
         ];
         for (k, _, sk, _) in KATALOG.iter().filter(|(k, ..)| k.starts_with("jadro.")) {
             if !sk.contains('{') {

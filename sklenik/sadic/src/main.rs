@@ -67,6 +67,9 @@ mod udf;
 mod windows;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod xfs;
+/// H263: „Zachovať nastavenia“ – údaje 2. oddielu starej karty na PC a späť na novú kartu
+#[cfg_attr(not(windows), allow(dead_code))]
+mod zachovaj;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod zip;
 
@@ -107,6 +110,9 @@ const POMOC: &str = "ORCHIDEA Zapisovač (SADIČ) – zápis kariet ORCHIDEA OS,
   sadic skontroluj <disk> [uplne]                falošná kapacita, chybné miesta, rýchlosť; potom naformátuje
 
   nastavenie: meno=… wifi=… wifi_heslo=… jazyk=… meranie=ano/nie rola=zberac   (heslo sa neukladá, len kľúč WPA)
+  zápis karty: údaje starej karty sa predvolene zachovajú (záloha v %APPDATA%\\ORCHIDEA\\ZALOHA-KARIET a späť);
+               zachovat=nie  bez zachovania · zachovat-z=<priečinok zálohy>  údaje z tejto zálohy
+               prvy-oddiel=1gib  záložné rozloženie: prvý oddiel 1 GiB namiesto 4 GiB (ten istý obraz)
   voľby formátovania: auto|fat32|exfat  mbr|gpt  menovka=…  klaster=32K  uplne (vynuluje celý disk)
   sucet=…   kontrolný súčet SHA-256 zo stránky distribúcie – pred napálením sa overí
   --potvrdzujem <disk>   potvrdenie bez otázky (napr. v skriptoch)";
@@ -143,6 +149,9 @@ const POMOC_EN: &str = "ORCHIDEA Writer (Zapisovač, SADIČ) – writes ORCHIDEA
   sadic skontroluj <drive> [uplne]               fake capacity, bad spots, speed; then formats
 
   settings: meno=… wifi=… wifi_heslo=… jazyk=cs|sk|en meranie=ano/nie rola=zberac   (password not stored, only the WPA key)
+  card writing: the old card's data are kept by default (backup in %APPDATA%\\ORCHIDEA\\ZALOHA-KARIET and back);
+               zachovat=nie  do not keep · zachovat-z=<backup folder>  data from this backup
+               prvy-oddiel=1gib  fallback layout: 1st partition 1 GiB instead of 4 GiB (the same image)
   format options: auto|fat32|exfat  mbr|gpt  menovka=… (label)  klaster=32K  uplne (zeroes the whole drive)
   sucet=…   SHA-256 checksum from the distribution's website – verified before burning
   --potvrdzujem <drive>   confirmation without a question (e.g. in scripts)
@@ -246,10 +255,11 @@ fn spusti() -> Vysledok<()> {
         ["zapis", cesta, d, ..] => {
             // H182: `nastavenia-pc` = nastavenia krabičky zapamätané na tomto PC na kartu (Wi-Fi do SKLENIK.TXT)
             let s_pc = a.volne[3..].iter().any(|x| x == "nastavenia-pc");
-            let mut volby: Vec<String> =
-                a.volne[3..].iter().filter(|x| *x != "nastavenia-pc").cloned().collect();
+            let volby: Vec<String> = a.volne[3..].iter().filter(|x| *x != "nastavenia-pc").cloned().collect();
+            // H263: zachovat=ano|nie, zachovat-z=<priečinok zálohy>, prvy-oddiel=4gib|1gib
+            let (vz, mut volby) = zachovaj::VolbyZapisu::z_volieb(&volby).map_err(|e| Chyba(1, e))?;
             let tokeny = if s_pc { nastavenia_z_pc(&mut volby)? } else { None };
-            platforma::zapis_s(cesta, cislo_disku(d)?, &nastavenie(&volby)?, &a, true, tokeny)
+            platforma::zapis_s(cesta, cislo_disku(d)?, &nastavenie(&volby)?, &a, true, tokeny, vz)
         }
         ["obnov", cesta, d] => platforma::zapis(cesta, cislo_disku(d)?, &Nastavenie::default(), &a, true),
         ["over", cesta, d, ..] => {
@@ -601,7 +611,7 @@ fn priprav(cesta: &str, n: &Nastavenie) -> Vysledok<()> {
 }
 
 /// A19: skráti obraz ORCHIDEA OS za posledný použitý klaster prvého oddielu (zaokrúhlené na 4 MiB). Prvý
-/// oddiel nových kariet má 1 GiB, väčšinou voľných klastrov – tie netreba nosiť v obraze ani zapisovať na
+/// oddiel nových kariet má 1 GiB (H263: 4 GiB), väčšinou voľných klastrov – tie netreba nosiť v obraze ani zapisovať na
 /// kartu (obsah voľného klastra súborový systém FAT nečíta). Robí to CI hneď po zostavení obrazu; funguje na
 /// každom systéme.
 fn skrat_obraz(cesta: &str) -> Vysledok<()> {
@@ -651,6 +661,8 @@ pub enum Faza {
     SkuskaCitanie,
     /// R278: súbory zo ZIP-u karty (napr. hybridný obraz) na druhý oddiel.
     Kopirovanie,
+    /// H263: údaje starej karty na PC („Zachovať nastavenia“).
+    Zalohovanie,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -667,6 +679,7 @@ impl Faza {
             Faza::SkuskaZapis => "skúšobný zápis",
             Faza::SkuskaCitanie => "kontrola čítaním",
             Faza::Kopirovanie => "kopírovanie na druhý oddiel",
+            Faza::Zalohovanie => "záloha údajov karty na PC",
         }
     }
 }
@@ -680,6 +693,39 @@ pub struct Uloha<'a> {
     pub nastavenie: &'a Nastavenie,
     pub dovol_virtualny: bool,
     pub zapisovat: bool,
+    /// H263: „Zachovať nastavenia“ (predvolene áno) – údaje 2. oddielu starej karty na PC a späť.
+    pub zachovat: crate::zachovaj::Zachovat,
+    /// H263: záložné rozloženie – prvý oddiel s týmto počtom sektorov (1 GiB, A19) namiesto 4 GiB z obrazu.
+    pub prvy_sektorov: Option<u64>,
+}
+
+/// H263: obraz so záplatami ako `Read + Seek` (rozmery a tabuľka oddielov tak, ako sa zapíšu na kartu).
+#[cfg_attr(not(windows), allow(dead_code))]
+struct SoZaplatami<'a> {
+    f: &'a mut File,
+    zaplaty: &'a [obraz::Zaplata],
+    poz: u64,
+}
+
+impl Read for SoZaplatami<'_> {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.f.seek(SeekFrom::Start(self.poz))?;
+        let n = self.f.read(b)?;
+        obraz::uplatni(self.zaplaty, self.poz, &mut b[..n]);
+        self.poz += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for SoZaplatami<'_> {
+    fn seek(&mut self, p: SeekFrom) -> std::io::Result<u64> {
+        self.poz = match p {
+            SeekFrom::Start(n) => n,
+            SeekFrom::Current(d) => self.poz.saturating_add_signed(d),
+            SeekFrom::End(d) => self.f.seek(SeekFrom::End(d))?,
+        };
+        Ok(self.poz)
+    }
 }
 
 /// Načíta kus obrazu so záplatami.
@@ -859,6 +905,13 @@ mod platforma {
         if let Some(o) = &s_druhym {
             zaplaty.push(o.zaplata_mbr.clone());
         }
+        // H263: záložné rozloženie – prvý oddiel 1 GiB z obrazu 4 GiB (kratší oddiel a FAT32, nič sa nepresúva)
+        if let Some(n) = u.prvy_sektorov.filter(|_| orchidea) {
+            zaplaty.extend(
+                obraz::zaplaty_prveho_oddielu(&mut f, n)
+                    .map_err(|e| Chyba(1, format!("{}: {e}", u.obraz)))?,
+            );
+        }
         let d = povolene(u.disk, u.dovol_virtualny)?;
         if dlzka > d.velkost {
             return Err(Chyba(
@@ -868,13 +921,16 @@ mod platforma {
         }
         // A19: obraz karty s prvým oddielom 1 GiB je skrátený (voľné klastre sa nezapisujú) – súbor musí byť
         // úplný a karta musí uniesť celý oddiel; zapíše sa a overí presne súbor obrazu ako doteraz
+        // H263: rozmery obrazu so záplatami (záložné rozloženie 1 GiB)
         if orchidea {
-            over_rozmery(&mut f, dlzka, d.velkost)?;
+            over_rozmery(&mut SoZaplatami { f: &mut f, zaplaty: &zaplaty, poz: 0 }, dlzka, d.velkost)?;
         }
+        let koniec_prveho =
+            crate::obraz_s2::koniec_prveho(&mut SoZaplatami { f: &mut f, zaplaty: &zaplaty, poz: 0 })
+                .unwrap_or(0);
         // H182 (H188 D3a): zdroj má súbory na 2. oddiel (S2, pamäť Domova) – karta ho musí uniesť, inak sa nič nezapíše
         if u.zapisovat && orchidea && zip::zdroj_druheho(&zdroj_druheho).0 > 0 {
-            let koniec = crate::obraz_s2::koniec_prveho(&mut f).unwrap_or(0);
-            crate::obraz_s2::over_miesto_karty(koniec, d.velkost).map_err(|e| Chyba(2, e))?;
+            crate::obraz_s2::over_miesto_karty(koniec_prveho, d.velkost).map_err(|e| Chyba(2, e))?;
         }
         if u.zapisovat && !potvrd(&d) {
             return Err(Chyba(2, "nepotvrdené – nič sa nezapísalo".into()));
@@ -884,109 +940,263 @@ mod platforma {
         if zariadenie.info != d {
             return Err(Chyba(2, "disk sa medzitým zmenil (vymenená karta?) – nič sa nezapísalo".into()));
         }
+        if let Ok(mut g) = ZACHOVANIE.lock() {
+            *g = None;
+        }
+        // H263: Zachovať nastavenia – údaje 2. oddielu starej karty na PC skôr, než sa čokoľvek zmení (aj pred
+        // zrušením tabuľky oddielov); nestačí miesto alebo sa nedajú prečítať → nič sa nezačne
+        let zaloha = if u.zapisovat && orchidea {
+            zachovaj_pred_zapisom(
+                u,
+                &d,
+                &mut zariadenie,
+                &mut f,
+                &zaplaty,
+                koniec_prveho,
+                &zdroj_druheho,
+                priebeh,
+            )?
+        } else {
+            None
+        };
         if u.zapisovat {
             zariadenie.uvolni_oddiely();
         }
-        let zrusene = || Chyba(1, "zrušené – karta nie je úplná, zapíšte ju znova".into());
-        let mut kus = vec![0u8; KUS];
-        // odtlačok každého kusu – pri chybe povie, kde na karte je problém
-        let mut kusy = Vec::new();
-        let mut h = Hasovac::novy();
-        let faza = if u.zapisovat { Faza::Zapis } else { Faza::Citanie };
-        let mut posun = 0;
-        while posun < dlzka {
-            if zrus.load(Ordering::Relaxed) {
-                return Err(zrusene());
+        let mut zvysok = || -> Vysledok<String> {
+            let zrusene = || Chyba(1, "zrušené – karta nie je úplná, zapíšte ju znova".into());
+            let mut kus = vec![0u8; KUS];
+            // odtlačok každého kusu – pri chybe povie, kde na karte je problém
+            let mut kusy = Vec::new();
+            let mut h = Hasovac::novy();
+            let faza = if u.zapisovat { Faza::Zapis } else { Faza::Citanie };
+            let mut posun = 0;
+            while posun < dlzka {
+                if zrus.load(Ordering::Relaxed) {
+                    return Err(zrusene());
+                }
+                let n = KUS.min((dlzka - posun) as usize);
+                kus_obrazu(&mut f, &zaplaty, posun, &mut kus[..n])?;
+                h.pridaj(&kus[..n]);
+                kusy.push(Hasovac::novy().pridaj(&kus[..n]).dokonci());
+                if u.zapisovat {
+                    zariadenie.zapis(posun, &kus[..n])?;
+                }
+                posun += n as u64;
+                priebeh(faza, posun, dlzka);
             }
-            let n = KUS.min((dlzka - posun) as usize);
-            kus_obrazu(&mut f, &zaplaty, posun, &mut kus[..n])?;
-            h.pridaj(&kus[..n]);
-            kusy.push(Hasovac::novy().pridaj(&kus[..n]).dokonci());
             if u.zapisovat {
-                zariadenie.zapis(posun, &kus[..n])?;
+                zariadenie.dokonci()?;
             }
-            posun += n as u64;
-            priebeh(faza, posun, dlzka);
-        }
-        if u.zapisovat {
-            zariadenie.dokonci()?;
-        }
-        let ocakavany = h.dokonci();
-        let mut h2 = Hasovac::novy();
-        let mut posun = 0;
-        let mut prva_chyba = None;
-        for ocakavany_kus in &kusy {
-            if zrus.load(Ordering::Relaxed) {
-                return Err(zrusene());
+            let ocakavany = h.dokonci();
+            let mut h2 = Hasovac::novy();
+            let mut posun = 0;
+            let mut prva_chyba = None;
+            for ocakavany_kus in &kusy {
+                if zrus.load(Ordering::Relaxed) {
+                    return Err(zrusene());
+                }
+                let n = KUS.min((dlzka - posun) as usize);
+                zariadenie.citaj(posun, &mut kus[..n])?;
+                h2.pridaj(&kus[..n]);
+                if prva_chyba.is_none() && Hasovac::novy().pridaj(&kus[..n]).dokonci() != *ocakavany_kus {
+                    prva_chyba = Some(posun);
+                }
+                posun += n as u64;
+                priebeh(Faza::Overenie, posun, dlzka);
             }
-            let n = KUS.min((dlzka - posun) as usize);
-            zariadenie.citaj(posun, &mut kus[..n])?;
-            h2.pridaj(&kus[..n]);
-            if prva_chyba.is_none() && Hasovac::novy().pridaj(&kus[..n]).dokonci() != *ocakavany_kus {
-                prva_chyba = Some(posun);
+            let skutocny = h2.dokonci();
+            // R274: na karte ORCHIDEA OS druhý oddiel FAT32 „ORCHIDEA“ cez zvyšok karty (hybridný obraz, merania servera)
+            // – až po úspešnom overení obrazu a pred tým, ako Windows znovu prečíta tabuľku oddielov
+            // R278: ZIP karty môže niesť aj súbory pre druhý oddiel (priečinok HYBRID/ – hybridný obraz); zapíšu sa a
+            // skontrolujú ešte pred záznamom oddielu v tabuľke – kartu s hybridom vlastník zapíše jedným zápisom
+            // H263: tým istým zápisom aj údaje starej karty zo zálohy na PC
+            let (druhy, domov_riadok, chyba_druheho, vratenych) =
+                match (u.zapisovat && orchidea && skutocny == ocakavany).then(|| {
+                    druhy_oddiel(
+                        &mut zariadenie,
+                        &d,
+                        &zdroj_druheho,
+                        domov.as_ref(),
+                        zaloha.as_ref().map(|z| &z.0),
+                        priebeh,
+                    )
+                }) {
+                    Some((t, r, c, n)) => (Some(t), Some(r), c, n),
+                    None => (None, None, None, None),
+                };
+            if let Ok(mut g) = DRUHY_ODDIEL.lock() {
+                *g = druhy.clone();
             }
-            posun += n as u64;
-            priebeh(Faza::Overenie, posun, dlzka);
-        }
-        let skutocny = h2.dokonci();
-        // R274: na karte ORCHIDEA OS druhý oddiel FAT32 „ORCHIDEA“ cez zvyšok karty (hybridný obraz, merania servera)
-        // – až po úspešnom overení obrazu a pred tým, ako Windows znovu prečíta tabuľku oddielov
-        // R278: ZIP karty môže niesť aj súbory pre druhý oddiel (priečinok HYBRID/ – hybridný obraz); zapíšu sa a
-        // skontrolujú ešte pred záznamom oddielu v tabuľke – kartu s hybridom vlastník zapíše jedným zápisom
-        let (druhy, domov_riadok, chyba_druheho) = match (u.zapisovat && orchidea && skutocny == ocakavany)
-            .then(|| druhy_oddiel(&mut zariadenie, &d, &zdroj_druheho, domov.as_ref(), priebeh))
-        {
-            Some((t, r, c)) => (Some(t), Some(r), c),
-            None => (None, None, None),
-        };
-        if let Ok(mut g) = DRUHY_ODDIEL.lock() {
-            *g = druhy.clone();
-        }
-        if let Ok(mut g) = DOMOV_KARTY.lock() {
-            *g = domov_riadok.clone();
-        }
-        // H182: nastavenia z PC (API-TOKENY.TXT) na 1. oddiel – len na overený obraz, pred ohlásením oddielov
-        let riadok_tokenov = match tokeny {
-            Some(t) if u.zapisovat && orchidea && skutocny == ocakavany && chyba_druheho.is_none() => {
-                Some(tokeny_na_kartu(&mut zariadenie, t))
+            if let Ok(mut g) = DOMOV_KARTY.lock() {
+                *g = domov_riadok.clone();
             }
-            _ => None,
-        };
-        if let Ok(mut g) = NASTAVENIA_KARTY.lock() {
-            *g = riadok_tokenov;
-        }
-        if u.zapisovat {
-            zariadenie.ohlas_nove_oddiely();
-        }
-        if skutocny != ocakavany {
-            let kde = prva_chyba
-                .map_or(String::new(), |o| format!(" – prvý rozdiel v oblasti {} MB", o / 1_000_000));
-            return Err(Chyba(
-                1,
-                format!("OVERENIE ZLYHALO: na disku je iný obsah{kde} (karta môže byť poškodená)"),
-            ));
-        }
-        // H182 (H188 D3b): súbory na 2. oddiel (S2, pamäť Domova) sa nezapísali – záznam oddielu sa nezapísal, karta
-        // nie je hotová (chyba, nie „Hotovo“)
-        if let Some(e) = chyba_druheho {
-            let znova = if e.contains("zapíšte znova") {
-                String::new()
-            } else {
-                " – kartu zapíšte znova".into()
+            // H182: nastavenia z PC (API-TOKENY.TXT) na 1. oddiel – len na overený obraz, pred ohlásením oddielov
+            let riadok_tokenov = match tokeny {
+                Some(t) if u.zapisovat && orchidea && skutocny == ocakavany && chyba_druheho.is_none() => {
+                    Some(tokeny_na_kartu(&mut zariadenie, t))
+                }
+                _ => None,
             };
-            return Err(Chyba(1, format!("KARTA NIE JE HOTOVÁ: 2. oddiel sa nezapísal – {e}{znova}")));
+            if let Ok(mut g) = NASTAVENIA_KARTY.lock() {
+                *g = riadok_tokenov;
+            }
+            // H263: krok 4 – SKLENIK.TXT (v okne nie je meno ani Wi-Fi) a API-TOKENY.TXT (nie nové z PC) zo starej karty
+            let mut chyba_prveho = None;
+            if let (Some((z, koren)), Some(n)) = (&zaloha, vratenych)
+                && skutocny == ocakavany
+                && chyba_druheho.is_none()
+            {
+                let aj_sklenik = u.nastavenie.meno.is_none() && u.nastavenie.wifi.is_none();
+                let mut p = DiskPrudom { d: &mut zariadenie, poz: 0 };
+                let r = crate::zachovaj::vrat_prvy(
+                    &mut p,
+                    z,
+                    aj_sklenik,
+                    tokeny.is_none(),
+                    oddiely::teraz() as i64,
+                );
+                let _ = p.d.dokonci();
+                match r {
+                    Ok(v) => {
+                        let t = crate::zachovaj::popis(z, n, &v);
+                        crate::zachovaj::oznac_hotovo(koren, z, &t);
+                        if let Ok(mut g) = ZACHOVANIE.lock() {
+                            *g = Some(t);
+                        }
+                    }
+                    Err(e) => chyba_prveho = Some(e),
+                }
+            }
+            if u.zapisovat {
+                zariadenie.ohlas_nove_oddiely();
+            }
+            if skutocny != ocakavany {
+                let kde = prva_chyba
+                    .map_or(String::new(), |o| format!(" – prvý rozdiel v oblasti {} MB", o / 1_000_000));
+                return Err(Chyba(
+                    1,
+                    format!("OVERENIE ZLYHALO: na disku je iný obsah{kde} (karta môže byť poškodená)"),
+                ));
+            }
+            // H182 (H188 D3b): súbory na 2. oddiel (S2, pamäť Domova) sa nezapísali – záznam oddielu sa nezapísal, karta
+            // nie je hotová (chyba, nie „Hotovo“)
+            if let Some(e) = chyba_druheho {
+                let znova = if e.contains("zapíšte znova") {
+                    String::new()
+                } else {
+                    " – kartu zapíšte znova".into()
+                };
+                return Err(Chyba(1, format!("KARTA NIE JE HOTOVÁ: 2. oddiel sa nezapísal – {e}{znova}")));
+            }
+            if let Some(e) = chyba_prveho {
+                return Err(Chyba(1, format!("KARTA NIE JE HOTOVÁ: údaje starej karty na 1. oddiel – {e}")));
+            }
+            if u.zapisovat && orchidea {
+                zapis_do_zoznamu(
+                    u,
+                    &d,
+                    &nastavenie,
+                    &ocakavany.to_string(),
+                    druhy.as_deref(),
+                    domov_riadok.as_deref(),
+                );
+            }
+            Ok(ocakavany.to_string())
+        };
+        let r = zvysok();
+        // H263: zlyhanie po zálohe – záloha ostáva na PC a Zapisovač povie presne kde
+        match (r, &zaloha) {
+            (Err(Chyba(k, e)), Some((z, _))) => {
+                Err(Chyba(k, format!("{e}\n{}", crate::zachovaj::text_ostala(&z.priecinok))))
+            }
+            (r, _) => r,
         }
-        if u.zapisovat && orchidea {
-            zapis_do_zoznamu(
-                u,
-                &d,
-                &nastavenie,
-                &ocakavany.to_string(),
-                druhy.as_deref(),
-                domov_riadok.as_deref(),
-            );
+    }
+
+    /// H263: posledné zachovanie údajov karty (riadok pre okno a výstup; bez mien súborov).
+    pub static ZACHOVANIE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+    /// **H263 – kroky 1 a 2 „Zachovať nastavenia“:** na karte je náš 2. oddiel → zoznam, kontrola miesta na PC a na
+    /// novej karte, záloha na PC (overená odtlačkom). Karta bez 2. oddielu → nedokončená záloha toho istého disku
+    /// (predošlý zápis zlyhal), inak nič. Vráti zálohu a priečinok záloh; chyba = nič sa nezapísalo.
+    #[allow(clippy::too_many_arguments)]
+    fn zachovaj_pred_zapisom(
+        u: &Uloha,
+        d: &InfoDisku,
+        zariadenie: &mut Disk,
+        f: &mut File,
+        zaplaty: &[obraz::Zaplata],
+        koniec_prveho: u64,
+        zdroj_druheho: &std::path::Path,
+        priebeh: &mut dyn FnMut(Faza, u64, u64),
+    ) -> Vysledok<Option<(crate::zachovaj::Zaloha, std::path::PathBuf)>> {
+        use crate::zachovaj::{self as zch, Zachovat};
+        if u.zachovat == Zachovat::Nie {
+            return Ok(None);
         }
-        Ok(ocakavany.to_string())
+        // obraz s vlastným 2. oddielom v tabuľke (napr. celá záloha disku) – druhý oddiel nevytvára Zapisovač
+        if oddiel_obrazu_2(f, zaplaty) {
+            return Ok(None);
+        }
+        let koren = zch::priecinok_zaloh().ok_or(Chyba(
+            1,
+            "chýba premenná APPDATA – záloha údajov karty sa nedá urobiť; nič sa nezapísalo".into(),
+        ))?;
+        let zo_zdroja = zip::subory_zdroja_druheho(zdroj_druheho);
+        let zdroj: Vec<u64> = zo_zdroja.iter().map(|s| s.1).collect();
+        let nacitaj = |dir: &std::path::Path| {
+            let z = zch::nacitaj(dir)
+                .map_err(|e| Chyba(1, format!("záloha údajov karty: {e} – nič sa nezapísalo")))?;
+            let dlzky: Vec<u64> = z.subory.iter().map(|s| s.dlzka).collect();
+            zch::over_miesto_karty(&dlzky, &zdroj, koniec_prveho, d.velkost).map_err(|e| Chyba(2, e))?;
+            Ok::<_, Chyba>(Some((z, koren.clone())))
+        };
+        let mut p = DiskPrudom { d: zariadenie, poz: 0 };
+        let plan = match &u.zachovat {
+            Zachovat::Zo(dir) => return nacitaj(dir),
+            Zachovat::Nie => return Ok(None),
+            Zachovat::Ano => zch::zisti(&mut p).map_err(|e| {
+                Chyba(
+                    1,
+                    format!(
+                        concat!(
+                            "údaje 2. oddielu starej karty sa nedajú prečítať: ",
+                            "{} – nič sa nezapísalo (kartu možno zapísať bez zachovania: zrušte „Zachovať nastavenia“)"
+                        ),
+                        e
+                    ),
+                )
+            })?,
+        };
+        let Some(mut plan) = plan else {
+            // karta bez 2. oddielu: nedokončená záloha toho istého disku (predošlý zápis zlyhal)?
+            return match zch::nedokoncena(&koren, &d.model, d.velkost) {
+                Some(dir) => nacitaj(&dir),
+                None => Ok(None),
+            };
+        };
+        // súbory, ktoré prinesie nový zdroj (hybrid zo ZIP-u), sa nezálohujú
+        plan.bez_novych(&zo_zdroja.iter().map(|s| s.0.as_str()).collect::<Vec<_>>());
+        std::fs::create_dir_all(&koren)
+            .map_err(|e| Chyba(1, format!("{}: {e} – nič sa nezapísalo", koren.display())))?;
+        zch::over_miesto_pc(&plan, windows::volne_miesto(&koren), &koren).map_err(|e| Chyba(2, e))?;
+        let dlzky: Vec<u64> = plan.zachovat.iter().map(|s| s.dlzka).collect();
+        zch::over_miesto_karty(&dlzky, &zdroj, koniec_prveho, d.velkost).map_err(|e| Chyba(2, e))?;
+        let z = zch::zalohuj(&mut p, &plan, &koren, oddiely::teraz(), &mut |h, n| {
+            priebeh(Faza::Zalohovanie, h, n)
+        })
+        .map_err(|e| Chyba(1, format!("záloha údajov karty na PC zlyhala: {e} – nič sa nezapísalo")))?;
+        let _ = zch::zapamataj_nedokoncenu(&koren, &z, &d.model, d.velkost);
+        Ok(Some((z, koren)))
+    }
+
+    /// Má obraz (so záplatami) v tabuľke oddielov aj 2. oddiel (celá záloha disku a pod.)?
+    fn oddiel_obrazu_2(f: &mut File, zaplaty: &[obraz::Zaplata]) -> bool {
+        use sklenik_korene::oddiel;
+        oddiel::citaj_sektor(&mut SoZaplatami { f, zaplaty, poz: 0 }, 0)
+            .ok()
+            .and_then(|m| oddiel::zaznamy(&m))
+            .is_some_and(|z| z[1].dlzka != 0)
     }
 
     /// R278: výsledok druhého oddielu posledného zápisu (pre okno Zapisovača).
@@ -1073,15 +1283,16 @@ mod platforma {
         d: &InfoDisku,
         obraz: &std::path::Path,
         domov: Option<&crate::domov_karta::DomovZPc>,
+        zaloha: Option<&crate::zachovaj::Zaloha>,
         priebeh: &mut dyn FnMut(Faza, u64, u64),
-    ) -> (String, String, Option<String>) {
+    ) -> (String, String, Option<String>, Option<usize>) {
         use crate::domov_karta as dk;
         use sklenik_korene::oddiel;
         if zariadenie.sektor != 512 {
             let t = format!("druhý oddiel nie – sektor {} B", zariadenie.sektor);
             let r = dk::riadok_zapisu_obrazu(domov, Err(t.as_str()), None);
-            let c = (zip::zdroj_druheho(obraz).0 > 0).then(|| t.clone());
-            return (t, r, c);
+            let c = (zip::zdroj_druheho(obraz).0 > 0 || zaloha.is_some()).then(|| t.clone());
+            return (t, r, c, None);
         }
         let (dalsie, chyba_domova) = match dk::subory_pre_obraz(domov) {
             Ok(v) => (v, None),
@@ -1095,12 +1306,14 @@ mod platforma {
             cislo,
             obraz,
             &dalsie,
+            zaloha,
             oddiely::teraz() as i64,
             &mut |h, n| priebeh(Faza::Kopirovanie, h, n),
             &mut |p| p.d.dokonci(),
         );
         // H182 (H188 D3): chyba, pre ktorú karta nie je hotová, a či je S2 na karte – pred rozobratím výsledku
         let (chyba, z_obrazu, s2) = (v.chyba(), v.z_obrazu, v.s2);
+        let vratenych = v.zachovane.as_ref().and_then(|r| r.as_ref().ok().copied());
         let vysledok_domova = chyba_domova.map(Err).or(v.dalsie);
         let domov_riadok = dk::riadok_zapisu_obrazu(
             domov,
@@ -1133,7 +1346,12 @@ mod platforma {
                 " · S2 na karte: nie (obraz bez S2)"
             };
         }
-        (t, domov_riadok, chyba)
+        // H263: údaje starej karty (len počet a veľkosť)
+        if let (Some(z), Some(n)) = (zaloha, vratenych) {
+            t += &format!(" · údaje starej karty: {n} súborov zo zálohy, skontrolované odtlačkom");
+            let _ = z;
+        }
+        (t, domov_riadok, chyba, vratenych)
     }
 
     /// R247: kľúč domácnosti (zberač meraní) – uložený, alebo pri zápise nový zo systémového generátora.
@@ -1186,11 +1404,15 @@ mod platforma {
     }
 
     /// Príkaz `zapis` / `over` / `obnov` v príkazovom riadku.
+    /// H263: `obnov` (celá záloha disku) a `over` – bez zachovania údajov karty.
     pub fn zapis(cesta: &str, cislo: u32, n: &Nastavenie, a: &Argumenty, zapisovat: bool) -> Vysledok<()> {
-        zapis_s(cesta, cislo, n, a, zapisovat, None)
+        let volby =
+            crate::zachovaj::VolbyZapisu { zachovat: crate::zachovaj::Zachovat::Nie, prvy_sektorov: None };
+        zapis_s(cesta, cislo, n, a, zapisovat, None, volby)
     }
 
-    /// Ako [`zapis`]; H182: `tokeny` = nastavenia z PC (`API-TOKENY.TXT`) na 1. oddiel.
+    /// Ako [`zapis`]; H182: `tokeny` = nastavenia z PC (`API-TOKENY.TXT`) na 1. oddiel. H263: `volby` – zachovať
+    /// údaje karty, záložné rozloženie 1 GiB.
     pub fn zapis_s(
         cesta: &str,
         cislo: u32,
@@ -1198,9 +1420,17 @@ mod platforma {
         a: &Argumenty,
         zapisovat: bool,
         tokeny: Option<String>,
+        volby: crate::zachovaj::VolbyZapisu,
     ) -> Vysledok<()> {
-        let u =
-            Uloha { obraz: cesta, disk: cislo, nastavenie: n, dovol_virtualny: a.dovol_virtualny, zapisovat };
+        let u = Uloha {
+            obraz: cesta,
+            disk: cislo,
+            nastavenie: n,
+            dovol_virtualny: a.dovol_virtualny,
+            zapisovat,
+            zachovat: volby.zachovat,
+            prvy_sektorov: volby.prvy_sektorov,
+        };
         let mut chyba_potvrdenia = None;
         let mut potvrdenie = |d: &InfoDisku| match potvrd(d, a) {
             Ok(()) => true,
@@ -1235,6 +1465,9 @@ mod platforma {
             println!("{t}");
         }
         if let Some(t) = DRUHY_ODDIEL.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat) {
+            println!("{t}");
+        }
+        if let Some(t) = ZACHOVANIE.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat) {
             println!("{t}");
         }
         let nastavenia = NASTAVENIA_KARTY.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat);
@@ -1434,6 +1667,8 @@ mod platforma {
                     nastavenie: &Nastavenie::default(),
                     dovol_virtualny,
                     zapisovat: true,
+                    zachovat: crate::zachovaj::Zachovat::Ano,
+                    prvy_sektorov: None,
                 };
                 let h = vykonaj(&u, potvrd, priebeh, zrus)?;
                 Ok(format!("napálené bit po bite a overené – odtlačok BLAKE3 {h}"))
@@ -1545,6 +1780,7 @@ mod platforma {
         _: &Argumenty,
         _: bool,
         _: Option<String>,
+        _: crate::zachovaj::VolbyZapisu,
     ) -> Vysledok<()> {
         Err(zatial())
     }

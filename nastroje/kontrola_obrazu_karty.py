@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A19: kontrola obrazu karty ORCHIDEA OS (sklenik-rpi.img) po zostavení a skrátení v CI.
 
-Prvý oddiel nových kariet má od 4. 12. 2026 1 GiB (staršie karty 256 MiB sa nemenia). Obraz končí za posledným
+Prvý oddiel nových kariet má od 4. 12. 2026 1 GiB, od 14. 12. 2026 (H263) 4 GiB (staršie karty sa nemenia). Obraz končí za posledným
 použitým klastrom – voľné klastre netreba nosiť v obraze ani zapisovať na kartu (ich obsah súborový systém FAT
 nečíta). Kontrola len čítaním overí:
   - tabuľku oddielov MBR: podpis, prvý oddiel FAT32 (typ 0x0C, zavádzací) od sektora 8192 (4 MiB) s očakávanou

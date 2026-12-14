@@ -470,11 +470,12 @@ jobs:
           # KLÍČ zapíše FAT32 a záznam MBR do riedkeho obrazu karty (4 GiB a 64 GB); sfdisk, fsck.fat a mtools sú
           # nezávislí rozhodcovia (cudzie programy len v CI), oddiel sa pripojí jadrom behúňa a zapíše sa doň súbor
           sudo apt-get install -y -q mtools > /dev/null
-          # A19: obe generácie prvého oddielu – 256 MiB (karty do 3. 12. 2026, druhý oddiel od sektora 532480) a 1 GiB
-          # (nové karty, druhý oddiel od sektora 2105344); druhý oddiel vždy hneď za prvým, zarovnaný na 4 MiB
-          for g in 524288:532480 2097152:2105344; do
-          prvy=${g%:*} && p2=${g#*:}
-          for s in 8388608 124735488; do
+          # A19, H263: všetky generácie prvého oddielu – 256 MiB (karty do 3. 12. 2026, druhý oddiel od sektora 532480),
+          # 1 GiB (4. až 13. 12., od 2105344) a 4 GiB (nové karty od 14. 12., od 8396800); druhý oddiel vždy hneď za
+          # prvým, zarovnaný na 4 MiB; najmenšia karta 4 GiB, pri prvom oddiele 4 GiB „8 GB“ (15523840 sektorov)
+          for g in 524288:532480:8388608 2097152:2105344:8388608 8388608:8396800:15523840; do
+          prvy=${g%%:*} && p2=${g#*:} && p2=${p2%:*} && mala=${g##*:}
+          for s in $mala 124735488; do
             o="$PWD/oddiel-$s.img"
             # R278: test zapíše aj súbory (dlhé mená, diakritika, prázdny súbor, presne klaster) – vzory na porovnanie
             rm -rf "$PWD/vzory" && mkdir "$PWD/vzory"
@@ -1304,14 +1305,15 @@ jobs:
       - name: Obraz karty
         run: |
           mkdir -p obraz
-          # A19 (4. 12. 2026): prvý oddiel nových kariet 1 GiB (2 097 152 sektorov; karty zapísané do 3. 12. majú
-          # 256 MiB a nemenia sa) – miesto na aktualizácie R264 a merania. Klaster 4 KiB, geometria 64/32 ako pri
-          # 256 MiB – súborový systém pokryje celý oddiel (BPB_TotSec32 = dĺžka oddielu).
-          mkfs.vfat -F 32 -n SKLENIK -s 8 -g 64/32 -C obraz/boot.img 1048576 > /dev/null
+          # H263 (14. 12. 2026): prvý oddiel nových kariet 4 GiB (8 388 608 sektorov; A19 – karty zapísané 4. až 13. 12.
+          # – 1 GiB, staršie 256 MiB, tie sa nemenia) – aktualizácia R264 sa 14. 12. na kartu 1 GiB nezmestila. Klaster
+          # 4 KiB (fatgen103: do 8 GB), geometria 64/32 – súborový systém pokryje celý oddiel (BPB_TotSec32 = dĺžka
+          # oddielu). Zapisovač vie z tohto obrazu zapísať aj záložné rozloženie 1 GiB (skráti oddiel a FAT32).
+          mkfs.vfat -F 32 -n SKLENIK -s 8 -g 64/32 -C obraz/boot.img 4194304 > /dev/null
           mcopy -s -i obraz/boot.img boot/* ::
           # oddiel začína na 4 MiB – miesto pred ním zostane voľné (zavádzače iných dosiek, napr. Odroid)
-          truncate -s 1028M obraz/sklenik-rpi.img
-          printf 'label: dos\nstart=8192, size=2097152, type=c, bootable\n' | sfdisk -q obraz/sklenik-rpi.img
+          truncate -s 4100M obraz/sklenik-rpi.img
+          printf 'label: dos\nstart=8192, size=8388608, type=c, bootable\n' | sfdisk -q obraz/sklenik-rpi.img
           dd if=obraz/boot.img of=obraz/sklenik-rpi.img bs=4M seek=1 conv=notrunc,sparse status=none
           rm obraz/boot.img
           # zavádzač Odroidu C4 do voľného miesta pred oddielom: od 2. sektora a začiatok 1. sektora
@@ -1320,28 +1322,42 @@ jobs:
           dd if="$z" of=obraz/sklenik-rpi.img conv=notrunc bs=512 skip=1 seek=1 status=none
           dd if="$z" of=obraz/sklenik-rpi.img conv=notrunc bs=1 count=440 status=none
           sfdisk -l obraz/sklenik-rpi.img
-      - name: A19 – obraz skrátený za posledný použitý klaster, kontrola a karta so starým obsahom (fsck.fat, jadro vfat)
+      - name: A19, H263 – obraz skrátený za posledný použitý klaster, kontrola a karta so starým obsahom (fsck.fat, jadro vfat)
         run: |
           set -o pipefail
           rustup toolchain install
           cargo build --locked --release -p sklenik-sadic
-          # voľné klastre prvého oddielu (~0,8 GiB) sa nenosia v obraze ani nezapisujú na kartu – ORCHIDEA Zapisovač
+          # voľné klastre prvého oddielu (~3,9 GiB) sa nenosia v obraze ani nezapisujú na kartu – ORCHIDEA Zapisovač
           # zapíše a overí presne súbor obrazu; ich obsah súborový systém FAT nečíta
-          echo "### A19 – obraz karty s prvým oddielom 1 GiB" >> "$GITHUB_STEP_SUMMARY"
+          echo "### A19, H263 – obraz karty s prvým oddielom 4 GiB" >> "$GITHUB_STEP_SUMMARY"
           target/release/sadic skrat-obraz obraz/sklenik-rpi.img | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 nastroje/kontrola_obrazu_karty.py obraz/sklenik-rpi.img 2097152 > kontrola-obrazu.txt \
+          python3 nastroje/kontrola_obrazu_karty.py obraz/sklenik-rpi.img 8388608 > kontrola-obrazu.txt \
             || { cat kontrola-obrazu.txt; exit 1; }
           tee -a "$GITHUB_STEP_SUMMARY" < kontrola-obrazu.txt
           # nezávislý rozhodca fsck.fat na celom prvom oddiele (voľná časť sú nuly)
           dd if=obraz/sklenik-rpi.img of=oddiel1.img bs=4M skip=1 conv=sparse status=none
-          truncate -s 1G oddiel1.img
+          truncate -s 4G oddiel1.img
           fsck.fat -n oddiel1.img | tail -1 | sed 's/^/- fsck.fat: /' | tee -a "$GITHUB_STEP_SUMMARY"
           rm oddiel1.img
+          # H263: záložné rozloženie 1 GiB z toho istého obrazu (Zapisovač: kratší oddiel a FAT32, nič sa nepresúva) –
+          # fsck.fat a mtools ako nezávislí rozhodcovia (skúška sadic h263_ ukladá obraz so záplatami)
+          SADIC_H263_OBRAZ="$PWD/obraz/sklenik-rpi.img" SADIC_H263_VYSTUP="$PWD/zalozne-1gib.img" \
+            cargo test --locked --release -p sklenik-sadic -- --ignored --nocapture h263_zalozne_rozlozenie_z_obrazu \
+            | grep -E "^H263|test result: ok. 1"
+          truncate -s 1028M zalozne-1gib.img
+          sfdisk -d zalozne-1gib.img | grep -q "start= *8192, size= *2097152, type=c" || { sfdisk -d zalozne-1gib.img; exit 1; }
+          dd if=zalozne-1gib.img of=oddiel1.img bs=4M skip=1 conv=sparse status=none
+          truncate -s 1G oddiel1.img
+          fsck.fat -n oddiel1.img | tail -1 | sed 's/^/- záložné rozloženie 1 GiB – fsck.fat: /' | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -rf von1 && mkdir von1 && mcopy -s -i oddiel1.img '::*' von1/ && diff -r boot von1
+          rm -rf oddiel1.img zalozne-1gib.img von1
           # karta so starým obsahom: náhodné bajty a navrch skrátený obraz – vo voľnej časti oddielu ostanú „smeti“
+          # (H263: náhodných je prvých 1100 MiB – tam jadro vfat pridelí nové klastre; zvyšok do 4100 MiB riedky)
           k="$PWD/stara-karta.img"
           head -c 1100M /dev/urandom > "$k"
+          truncate -s 4100M "$k"
           dd if=obraz/sklenik-rpi.img of="$k" bs=4M conv=notrunc status=none
-          l=$(sudo losetup -o $((8192 * 512)) --sizelimit $((2097152 * 512)) -f --show "$k")
+          l=$(sudo losetup -o $((8192 * 512)) --sizelimit $((8388608 * 512)) -f --show "$k")
           sudo fsck.fat -n "$l" | tail -1
           rm -rf von
           mkdir von
@@ -1379,8 +1395,8 @@ jobs:
           k="$PWD/h33-karta.img"
           o=$((8192 * 512))
           cp obraz/sklenik-rpi.img "$k"
-          truncate -s 1028M "$k"
-          l=$(sudo losetup -o "$o" --sizelimit $((2097152 * 512)) -f --show "$k")
+          truncate -s 4100M "$k"
+          l=$(sudo losetup -o "$o" --sizelimit $((8388608 * 512)) -f --show "$k")
           sudo mkdir -p /mnt/h33
           sudo mount -t vfat -o "uid=$(id -u),gid=$(id -g),flush,utf8" "$l" /mnt/h33
           ORCHIDEA_H33_KARTA=/mnt/h33 ORCHIDEA_H33_BALIK="$PWD/zavadzanie-vystup/zavadzanie-aarch64" \
@@ -1414,9 +1430,10 @@ jobs:
           # ORCHIDEA Zapisovač (sadic) zostavil krok A19
           cp obraz/sklenik-rpi.img karta.img
           target/release/sadic priprav karta.img meno=skuska-qemu jazyk=sk
-          # QEMU chce kartu s veľkosťou mocniny dvoch; A19: prvý oddiel siaha po 1028 MiB, skrátený obraz sa doplní
-          # nulami (voľné klastre) – 4 GiB (SDHC ako skutočné karty, riedky súbor)
-          truncate -s 4G karta.img
+          # QEMU chce kartu s veľkosťou mocniny dvoch; H263: prvý oddiel siaha po 4100 MiB, skrátený obraz sa doplní
+          # nulami (voľné klastre) – 8 GiB (SDHC ako skutočné karty „8 GB“, riedky súbor; KLÍČ za prvým oddielom
+          # vytvorí druhý ~4 GiB)
+          truncate -s 8G karta.img
       - name: Skúšky štartu v emulovaných Raspberry Pi (QEMU)
         run: |
           skusaj() {
