@@ -727,7 +727,8 @@ pub fn kopiruj_na_druhy<D: Read + Write + Seek>(
         vybrane.iter().map(ZdrojDruheho::cesta).chain(dalsie.iter().map(|(c, _)| c.as_str())).collect();
     let vratit = zaloha.map(|z| crate::zachovaj::na_vratenie(z, &nove)).unwrap_or_default();
     if vybrane.is_empty() && dalsie.is_empty() && vratit.is_empty() {
-        return NaDruhom { hybrid: chyba_zip.map(Err), dalsie: None, z_obrazu, zachovane: None };
+        let zachovane = zaloha.map(|_| Ok(0)); // záloha bez súborov na 2. oddiel: 0, nie None (SKLENIK.TXT)
+        return NaDruhom { hybrid: chyba_zip.map(Err), dalsie: None, z_obrazu, zachovane };
     }
     let r = zapis_na_druhy(disk, z, obraz, &vybrane, &vratit, dalsie, unix_s, priebeh)
         .map_err(|e| bez_mien_balikov(&e, vybrane.iter().map(ZdrojDruheho::cesta)));

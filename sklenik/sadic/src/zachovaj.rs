@@ -809,6 +809,24 @@ mod skusky {
         }
     }
 
+    /// Záloha bez súborov na 2. oddiel (napr. len merania): 0 vrátených, nie `None` – inak sa SKLENIK.TXT nevráti.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h263_zaloha_bez_suborov_druheho() {
+        let k = docasny("prazdna");
+        let (o, c) = (k.join("obraz.img"), k.join("karta.img"));
+        std::fs::write(&o, sklenik_karta::skusobny_obraz_skrateny(8192, 8_388_608, 8)).unwrap();
+        std::fs::copy(&o, &c).unwrap();
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&c).unwrap();
+        f.set_len(KARTA * 512).unwrap();
+        let zal = Zaloha { priecinok: k.clone(), subory: vec![], prvy: vec![] };
+        let s = &mut |f: &mut File| f.sync_all();
+        let v =
+            crate::zip::druhy_oddiel_s_hybridom(&mut f, KARTA, 1, &o, &[], Some(&zal), 0, &mut |_, _| {}, s);
+        assert_eq!((v.chyba(), v.zachovane), (None, Some(Ok(0))));
+        let _ = std::fs::remove_dir_all(&k);
+    }
+
     #[test]
     fn mena_vo_windows_a_sloty() {
         assert!(platne_vo_windows("prihlasenie-1") && platne_vo_windows("Čítaj ma.txt"));
