@@ -969,6 +969,12 @@ mod platforma {
             let mut kusy = Vec::new();
             let mut h = Hasovac::novy();
             let faza = if u.zapisovat { Faza::Zapis } else { Faza::Citanie };
+            // 14. 12. (02 X96 Max Plus, USB kľúč): prvý sektor (tabuľka oddielov) sa zapíše až po overení
+            // zvyšku obrazu – dovtedy je na karte prázdny sektor a Windows na nej nevidí žiaden oddiel, nič
+            // nepripojí a nič do nej nezapíše (System Volume Information na konci obrazu → „OVERENIE ZLYHALO …
+            // 184 MB“). Pri overení sa namiesto neho počíta pôvodný; potom sa zapíše a overí samostatne.
+            let sektor = (zariadenie.sektor as usize).clamp(512, KUS);
+            let mut prvy_sektor: Option<Vec<u8>> = None;
             let mut posun = 0;
             while posun < dlzka {
                 if zrus.load(Ordering::Relaxed) {
@@ -979,7 +985,13 @@ mod platforma {
                 h.pridaj(&kus[..n]);
                 kusy.push(Hasovac::novy().pridaj(&kus[..n]).dokonci());
                 if u.zapisovat {
-                    zariadenie.zapis(posun, &kus[..n])?;
+                    if posun == 0 && n >= sektor {
+                        prvy_sektor = Some(kus[..sektor].to_vec());
+                        kus[..sektor].fill(0);
+                        zariadenie.zapis(0, &kus[..n])?;
+                    } else {
+                        zariadenie.zapis(posun, &kus[..n])?;
+                    }
                 }
                 posun += n as u64;
                 priebeh(faza, posun, dlzka);
@@ -997,6 +1009,15 @@ mod platforma {
                 }
                 let n = KUS.min((dlzka - posun) as usize);
                 zariadenie.citaj(posun, &mut kus[..n])?;
+                if posun == 0
+                    && let Some(p) = &prvy_sektor
+                {
+                    // na karte je zatiaľ prázdny sektor – musí byť prázdny, overuje sa voči pôvodnému
+                    if kus[..sektor].iter().any(|&b| b != 0) && prva_chyba.is_none() {
+                        prva_chyba = Some(0);
+                    }
+                    kus[..sektor].copy_from_slice(p);
+                }
                 h2.pridaj(&kus[..n]);
                 if prva_chyba.is_none() && Hasovac::novy().pridaj(&kus[..n]).dokonci() != *ocakavany_kus {
                     prva_chyba = Some(posun);
@@ -1004,7 +1025,20 @@ mod platforma {
                 posun += n as u64;
                 priebeh(Faza::Overenie, posun, dlzka);
             }
-            let skutocny = h2.dokonci();
+            let mut skutocny = h2.dokonci();
+            // prvý sektor až teraz – a len keď zvyšok sedí (inak ostane karta bez tabuľky oddielov)
+            if let Some(p) = &prvy_sektor
+                && skutocny == ocakavany
+            {
+                zariadenie.zapis(0, p)?;
+                zariadenie.dokonci()?;
+                let mut spat = vec![0u8; sektor];
+                zariadenie.citaj(0, &mut spat)?;
+                if spat != *p {
+                    prva_chyba = Some(0);
+                    skutocny = Hasovac::novy().pridaj(&spat).dokonci();
+                }
+            }
             // R274: na karte ORCHIDEA OS druhý oddiel FAT32 „ORCHIDEA“ cez zvyšok karty (hybridný obraz, merania servera)
             // – až po úspešnom overení obrazu a pred tým, ako Windows znovu prečíta tabuľku oddielov
             // R278: ZIP karty môže niesť aj súbory pre druhý oddiel (priečinok HYBRID/ – hybridný obraz); zapíšu sa a
