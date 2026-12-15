@@ -369,6 +369,7 @@ fn nastav(fd: i32, id: &ElemId, chcem: &Hodnota) -> Result<String, String> {
 
 /// **H271 – registre vysielača HDMI pre zvuk (dw-hdmi, Amlogic):** meno a adresa v mape registrov jadra
 /// (`drivers/gpu/drm/bridge/synopsys/dw-hdmi.h`, Linux 6.18.64; Amlogic `meson_dw_hdmi` – posun 0).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
 pub const REGISTRE_ZVUKU_HDMI: [(&str, u32); 25] = [
     ("AUD_CONF0", 0x3100),
     ("AUD_CONF1", 0x3101),
@@ -399,6 +400,7 @@ pub const REGISTRE_ZVUKU_HDMI: [(&str, u32); 25] = [
 
 /// **H271:** priečinok mapy registrov vysielača HDMI v debugfs (`…/regmap/<zariadenie>hdmi-tx…`); `None` – jadro
 /// ho nemá (iná doska, debugfs nie je pripojený).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
 pub fn priecinok_registrov_hdmi(koren: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut d: Vec<_> = std::fs::read_dir(koren.join("sys/kernel/debug/regmap"))
         .ok()?
@@ -414,6 +416,7 @@ pub fn priecinok_registrov_hdmi(koren: &std::path::Path) -> Option<std::path::Pa
 /// **H271:** prečíta len vybrané registre z debugfs `registers` (riadky pevnej dĺžky „adresa: hodnota“). Jadro pri
 /// posune v súbore prečíta z hardvéru iba požadovaný register (`regmap_read_debugfs` – začiatok podľa pozície),
 /// ostatné registre (napr. FIFO zbernice DDC) sa nečítajú. Vráti „MENO=hh …“ alebo `None`.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
 pub fn registre_zvuku_hdmi(priecinok: &std::path::Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(priecinok.join("registers")).ok()?;
@@ -440,17 +443,20 @@ pub fn registre_zvuku_hdmi(priecinok: &std::path::Path) -> Option<String> {
 /// priechodu (počítadlo v tmpfs `subor`, platí do reštartu). [F] 14. 12. 2026 na 02 X96 Max Plus: priechod v 16
 /// bitoch odoslaný bez chyby, televízor ticho; každý počutý film išiel v 32 bitoch. Vráti `true` = tento film
 /// 32 bitov (počítadlo sa nemení – posunie ho [`skuska_priechodu_dalsia`], až keď priechod naozaj začne).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
 pub fn skuska_priechodu_32_bitov(subor: &std::path::Path) -> bool {
     std::fs::read_to_string(subor).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0) % 2 == 1
 }
 
 /// **H271:** priechod začal – ďalší film s priechodom dostane druhý tvar.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
 pub fn skuska_priechodu_dalsia(subor: &std::path::Path) {
     let n: u64 = std::fs::read_to_string(subor).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
     let _ = std::fs::write(subor, format!("{}\n", n + 1));
 }
 
 /// **H271:** počítadlo skúšky priechodu (tmpfs).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
 pub const SUBOR_SKUSKY_PRIECHODU: &str = "/run/sklenik/priechod-skuska";
 
 #[cfg(test)]
