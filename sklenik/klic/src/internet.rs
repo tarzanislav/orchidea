@@ -50,6 +50,11 @@ pub fn treba_siet() -> bool {
     STAV.lock().is_ok_and(|s| s.ziada_siet)
 }
 
+/// **H275:** brána z platného prenájmu DHCP (sonda strážcu siete); `None` – adresa ani brána nie je.
+pub fn brana() -> Option<Ipv4Addr> {
+    STAV.lock().ok()?.prenajom.as_ref()?.brany.first().copied()
+}
+
 /// Jeden riadok pre záznam merania.
 pub fn popis() -> String {
     let Ok(s) = STAV.lock() else { return "?".into() };
@@ -105,8 +110,8 @@ fn nahoda32() -> u32 {
     u32::from_ne_bytes(nahoda_bajty())
 }
 
-/// Káblové rozhranie (nie Wi-Fi, nie lo): (meno, číslo rozhrania, adresa MAC).
-fn kablove_rozhranie() -> Option<(String, u32, [u8; 6])> {
+/// Káblové rozhranie (nie Wi-Fi, nie lo): (meno, číslo rozhrania, adresa MAC). H275: aj strážca siete.
+pub(crate) fn kablove_rozhranie() -> Option<(String, u32, [u8; 6])> {
     let mut mena: Vec<String> = std::fs::read_dir("/sys/class/net")
         .ok()?
         .flatten()

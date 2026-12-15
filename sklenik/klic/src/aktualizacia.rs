@@ -1159,6 +1159,16 @@ pub fn dovod_restartu_po_starte() {
     });
 }
 
+/// **H275:** obsah `MERANIA/RESTARTY.TXT` spúšťacieho disku – strážca siete z neho zistí svoj posledný reštart
+/// (najviac raz za 6 h). So zámkami karty ako [`dovod_restartu_po_starte`]; `None` – karta alebo súbor nie je.
+pub fn restarty_na_karte() -> Option<String> {
+    let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+    let spustaci = SPUSTACI.lock().ok().and_then(|s| s.clone());
+    let n = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next()?;
+    zaznam::subor_merani(&n, SUBOR_RESTARTOV, None).ok().flatten()
+}
+
 /// H51: prečo reštart do pripravenej verzie prišiel práve teraz (riadok zberaču).
 const DOVOD_RESTARTU: &str = "krabička nečinná (meranie dobehlo, nebeží hybrid, film ani človek pri Domove)";
 

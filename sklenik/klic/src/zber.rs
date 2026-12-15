@@ -65,6 +65,36 @@ static PRENOS_AKTUALIZACIE: AtomicBool = AtomicBool::new(false);
 static PRENOS_MEDII: AtomicBool = AtomicBool::new(false);
 /// R253: koniec merania už išiel spolu s posledným záznamom – samostatná správa HOTOVÉ netreba.
 static KONIEC_POSLANY: AtomicBool = AtomicBool::new(false);
+/// **H275:** posledná odpoveď zberača a prvé zlyhanie po nej (strážca siete – [`spojenie`]).
+static SPOJENIE: Mutex<(Option<Instant>, Option<Instant>)> = Mutex::new((None, None));
+/// **H275:** strážca siete opravil rozhranie – rad sa pošle hneď, nie až po pauze po neúspechu (až 10 min).
+static HNED: AtomicBool = AtomicBool::new(false);
+
+/// **H275:** (posledná odpoveď zberača, od kedy zberač neodpovedá) – `None`, ak v tomto štarte ešte neodpovedal,
+/// resp. ak práve nezlyháva.
+pub fn spojenie() -> (Option<Instant>, Option<Instant>) {
+    SPOJENIE.lock().map(|s| *s).unwrap_or((None, None))
+}
+
+/// **H275:** po oprave siete poslať rad hneď (zobudí vlákno zberača aj počas pauzy po neúspechu).
+pub fn skus_hned() {
+    HNED.store(true, Ordering::Relaxed);
+    NOVE.notify_all();
+}
+
+fn odpovedal() {
+    if let Ok(mut s) = SPOJENIE.lock() {
+        *s = (Some(Instant::now()), None);
+    }
+}
+
+fn neodpovedal() {
+    if let Ok(mut s) = SPOJENIE.lock()
+        && s.1.is_none()
+    {
+        s.1 = Some(Instant::now());
+    }
+}
 
 /// Potrebuje zberač práve teraz sieť? (správca chladu podľa toho nechá čip siete zapnutý / zobudí ho)
 pub fn treba_siet() -> bool {
@@ -123,7 +153,12 @@ pub fn poziadaj(sprava: Sprava) -> Result<Vec<u8>, String> {
         doplni_mac(&mut sprava, &mac);
     }
     let n = nonce().ok_or("bez náhodných čísel (/dev/urandom)")?;
-    zber::poziadaj(adresa, &kluc, &n, &sprava, Duration::from_secs(30))
+    let vysledok = zber::poziadaj(adresa, &kluc, &n, &sprava, Duration::from_secs(30));
+    // H275: zašifrovaná odpoveď zberača = sieť funguje
+    if vysledok.is_ok() {
+        odpovedal();
+    }
+    vysledok
 }
 
 /// **H254:** kľúč domácnosti (proces 1 – soľ odtlačku servera S3 v spoločnej pamäti označení); `None` = ešte nie je.
@@ -279,6 +314,10 @@ fn vlakno() {
             let Ok(mut s) = STAV.lock() else { return };
             let od = Instant::now();
             while s.rad.is_empty() || od.elapsed() < pauza {
+                // H275: strážca siete práve opravil rozhranie – pauza po neúspechu sa skráti
+                if !s.rad.is_empty() && HNED.swap(false, Ordering::Relaxed) {
+                    break;
+                }
                 let pytat = crate::aktualizacia::pytat_sa();
                 if s.rad.is_empty() && pytat && Instant::now() >= dalsia_otazka {
                     let i = s.identita.clone();
@@ -312,6 +351,9 @@ fn vlakno() {
             }
             Ok(()) => pauza = Duration::ZERO,
             Err(e) => {
+                if !e.starts_with("zberač: ") {
+                    neodpovedal();
+                }
                 if let Ok(mut s) = STAV.lock() {
                     s.posledna_chyba = Some(e);
                 }
@@ -353,6 +395,7 @@ fn posli_rad() -> Result<(), String> {
             }
         }
         let a = adresa.ok_or_else(|| format!("zberač sa v sieti ({meno}) neozval"))?;
+        odpovedal();
         if let Ok(mut s) = STAV.lock() {
             s.zberac = Some(a);
         }
@@ -380,6 +423,7 @@ fn posli_rad() -> Result<(), String> {
         match zber::posli(a, &kluc, &n, &sprava, Duration::from_secs(15)) {
             // R264: novší zberač môže za „ok“ pridať ponuku aktualizácie („ok nova=<verzia>“)
             Ok(o) if o == "ok" || o.starts_with("ok ") => {
+                odpovedal();
                 if let Ok(mut s) = STAV.lock() {
                     s.rad.pop_front();
                     s.odoslanych += 1;
@@ -393,7 +437,11 @@ fn posli_rad() -> Result<(), String> {
                 #[cfg(target_pointer_width = "64")]
                 crate::domov_zberaca::po_odpovedi_zberaca();
             }
-            Ok(o) => return Err(format!("zberač: {o}")),
+            Ok(o) => {
+                // H275: zberač odpovedal (hoci odmietol) – sieť funguje; chyba ostane v popise
+                odpovedal();
+                return Err(format!("zberač: {o}"));
+            }
             Err(e) => {
                 // nabudúce znova hľadať (počítač mohol dostať inú adresu)
                 if let Ok(mut s) = STAV.lock() {

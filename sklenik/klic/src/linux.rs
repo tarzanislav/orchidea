@@ -174,8 +174,18 @@ pub(crate) fn vyklad_predosleho(riadky: &[String]) -> Option<String> {
         .filter(|r| r.starts_with("pmsg"))
         .map(|r| r.split_once(": ").map_or(r.as_str(), |(_, t)| t))
         .find(|t| t.contains("] tep: "));
+    // H275: reštart urobil strážca siete (sieť stála, KLÍČ žil) – dôkaz je v bloku STRAZCA_SIETE vyššie
+    let strazca_siete = riadky.iter().filter(|r| r.starts_with("pmsg")).find_map(|r| {
+        let t = crate::strazca_siete::obsah_pmsg(r.split_once(": ").map_or(r.as_str(), |(_, t)| t));
+        t.strip_prefix(crate::strazca_siete::ZNACKA_PRED_RESTARTOM)
+            .map(|d| d.trim_start_matches(": ").to_string())
+    });
     let mut t = if let Some(z) = &zaseknutie {
         format!("pred reštartom jadro zachytilo zaseknutie: {z}")
+    } else if let Some(d) = &strazca_siete {
+        format!(
+            "pred reštartom strážca siete (H275) reštartoval krabičku – sieť stála ({d}); dôkaz v bloku STRAZCA_SIETE"
+        )
     } else if panika {
         "pred reštartom panika jadra (výpis zásobníka vyššie)".to_string()
     } else {
@@ -194,25 +204,31 @@ pub(crate) fn vyklad_predosleho(riadky: &[String]) -> Option<String> {
 }
 
 /// R238: posledných `kolko` riadkov – tep (raz za minútu) ich nevytlačí: z tepu len posledných 5, ostatné
-/// riadky KLÍČA a jadra v plnom počte, všetko v pôvodnom poradí.
-fn posledne_riadky<'a>(vsetky: &[&'a str], kolko: usize) -> Vec<&'a str> {
+/// riadky KLÍČA a jadra v plnom počte, všetko v pôvodnom poradí. **H275:** navyše celé bloky dôkazu strážcu siete
+/// (`STRAZCA_SIETE zaciatok … koniec`, najviac `v_blokoch` riadkov, novšie bloky prednostne) – blok sa nerozseká ani
+/// nevytlačí posledných `kolko` riadkov mimo neho.
+fn posledne_riadky_s_blokmi<'a>(vsetky: &[&'a str], kolko: usize, v_blokoch: usize) -> Vec<&'a str> {
+    let bloky = crate::strazca_siete::riadky_blokov(vsetky, v_blokoch);
     let je_tep = |r: &str| r.contains("] tep: ");
     let mut tepy = 0;
     let mut ostatne = 0;
-    let mut vybrane: Vec<&str> = Vec::new();
-    for r in vsetky.iter().rev() {
+    let mut vybrane: Vec<usize> = bloky.clone();
+    for (i, r) in vsetky.iter().enumerate().rev() {
+        if bloky.binary_search(&i).is_ok() {
+            continue;
+        }
         if je_tep(r) {
             if tepy < 5 {
                 tepy += 1;
-                vybrane.push(r);
+                vybrane.push(i);
             }
         } else if ostatne < kolko {
             ostatne += 1;
-            vybrane.push(r);
+            vybrane.push(i);
         }
     }
-    vybrane.reverse();
-    vybrane
+    vybrane.sort_unstable();
+    vybrane.into_iter().map(|i| vsetky[i]).collect()
 }
 
 /// R216: posledné riadky predošlého štartu zo záznamníka pádov (pstore) – po nečakanom reštarte
@@ -237,7 +253,9 @@ fn predosly_start() -> Vec<String> {
             15
         };
         let vsetky: Vec<&str> = text.lines().filter(|r| !r.trim().is_empty()).collect();
-        for r in posledne_riadky(&vsetky, kolko) {
+        // H275: z KLÍČA aj celé bloky dôkazu strážcu siete (najviac 300 riadkov) – výpis jadra v nich je dlhší ako 25
+        let v_blokoch = if meno.starts_with("pmsg") { 300 } else { 0 };
+        for r in posledne_riadky_s_blokmi(&vsetky, kolko, v_blokoch) {
             riadky.push(format!("{meno}: {}", r.chars().take(200).collect::<String>()));
         }
         let _ = fs::remove_file(&cesta);
@@ -2149,6 +2167,8 @@ pub fn spusti() {
         } else {
             hlas(&format!("záznamník pádov (R216): PREDOŠLÝ ŠTART – posledných {} riadkov:", predosly.len()));
             let vyklad = vyklad_predosleho(&predosly);
+            // H275: blok dôkazu strážcu siete pôjde aj zberaču, keď sa zapne
+            crate::strazca_siete::zapamataj_predosly(&predosly);
             for r in predosly {
                 hlas(&format!("  predošlý štart: {r}"));
             }
@@ -3044,6 +3064,12 @@ pub fn spusti() {
                         }
                     }
                 }
+                // H275: strážca siete – film alebo hybrid (reštart počká) a čip siete uspaný správcom (R170/R191 – nie
+                // porucha)
+                crate::strazca_siete::nastav_stav(
+                    film.bezi() || tv_domov.prehrava() || hybrid.bezi(),
+                    kable.values().any(|k| k.riadeny()),
+                );
                 if let Some(t) = teplota {
                     // R129: v horúcom okolí sa ventilátor zapína o 5 °C skôr
                     hw.ventiluj(if stav_okolia.prostredie.horuce() { t + 5.0 } else { t }, profil);
@@ -3483,6 +3509,12 @@ pub fn spusti() {
                     crate::zber::zapni(k, identita_zberaca(&model, n));
                     // H198: dôvod riadeného reštartu z karty zberaču (raz)
                     crate::aktualizacia::dovod_restartu_po_starte();
+                    // H275: dôkaz strážcu siete z predošlého štartu zberaču a strážca siete (nie na serveri zberača –
+                    // ten je zberačom sám)
+                    crate::strazca_siete::posli_predosly_zberacu();
+                    if !crate::server_zberaca::je_server(n) {
+                        crate::strazca_siete::spusti();
+                    }
                     // H33: zavádzacie súbory RPi po sieti – stav skúšobného štartu (tryboot), prepínač
                     crate::zavadzanie::pri_starte(
                         nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
@@ -6267,7 +6299,7 @@ fn dlzka_riadka_jadra(text: &str) -> usize {
 }
 
 /// `/dev/kmsg` zapisuje bajty mimo ASCII ako `\xNN` – späť na UTF-8 (diakritika v hláseniach KLÍČA).
-fn bez_escape(t: &str) -> String {
+pub(crate) fn bez_escape(t: &str) -> String {
     let b = t.as_bytes();
     let mut v = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -6463,11 +6495,38 @@ mod skusky {
         }
         v.push("[2:15:21] hlboký spánok jadier: zapnutý".into());
         let r: Vec<&str> = v.iter().map(|s| s.as_str()).collect();
-        let vyber = posledne_riadky(&r, 5);
+        let vyber = posledne_riadky_s_blokmi(&r, 5, 0);
         assert_eq!(vyber.len(), 10);
         assert_eq!(vyber.iter().filter(|r| r.contains("] tep: ")).count(), 5);
         assert_eq!(vyber.last(), Some(&"[2:15:21] hlboký spánok jadier: zapnutý"));
         assert!(vyber.contains(&"[0:09:00] riadok 9"));
+    }
+
+    /// **H275:** blok dôkazu strážcu siete z pmsg prejde celý (aj 90 riadkov), posledných 25 riadkov mimo neho tiež
+    /// (tep najviac 5); výklad predošlého štartu povie, že reštartoval strážca siete, nie strážny časovač.
+    #[test]
+    fn h275_blok_strazcu_v_predoslom_starte() {
+        let mut v: Vec<String> = (0..40).map(|i| format!("[0:{:02}:00] riadok {i}", i % 60)).collect();
+        let telo: Vec<String> = (0..90).map(|i| format!("jadro [ {i}.000] <6> riadok jadra {i}")).collect();
+        v.extend(crate::strazca_siete::blok("0:42:10", "faza=restart", &telo).lines().map(String::from));
+        for i in 0..20 {
+            v.push(format!("[0:43:{i:02}] tep: {i}"));
+        }
+        v.push("[0:43:30] STRAZCA_SIETE restart: zberač bez odozvy 10 min · príjem stojí 600 s".into());
+        v.push("[0:43:31] riadený reštart krabičky (H196): strážca siete (H275): …".into());
+        let r: Vec<&str> = v.iter().map(|s| s.as_str()).collect();
+        let vyber = posledne_riadky_s_blokmi(&r, 25, 300);
+        assert_eq!(vyber.iter().filter(|x| x.contains("SIET| ")).count(), 90, "celý blok");
+        assert!(
+            vyber.iter().any(|x| x.contains("STRAZCA_SIETE zaciatok"))
+                && vyber.iter().any(|x| x.contains("koniec"))
+        );
+        assert_eq!(vyber.iter().filter(|x| x.contains("] tep: ")).count(), 5);
+        assert!(vyber.contains(&"[0:39:00] riadok 39") && !vyber.contains(&"[0:00:00] riadok 0"));
+        let predosly: Vec<String> = vyber.iter().map(|x| format!("pmsg-ramoops-0: {x}")).collect();
+        let t = vyklad_predosleho(&predosly).expect("výklad");
+        assert!(t.contains("strážca siete (H275) reštartoval") && t.contains("príjem stojí 600 s"), "{t}");
+        assert!(!t.contains("strážny časovač"), "{t}");
     }
 
     use super::*;

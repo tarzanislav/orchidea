@@ -454,6 +454,78 @@ pub fn vypni_eee(meno: &str) -> io::Result<bool> {
     vysledok
 }
 
+/// **H275:** počítadlá ovládača siete ako `ethtool -S` (uapi `linux/ethtool.h`: ETHTOOL_GDRVINFO – meno ovládača
+/// a počet počítadiel, ETHTOOL_GSTRINGS s množinou ETH_SS_STATS – mená po 32 bajtoch, ETHTOOL_GSTATS – hodnoty u64).
+/// Pri stmmac ukážu, či karta rámce prijíma (`mmc_rx_framecount_gb`), či ich ovládač spracúva (`rx_pkt_n`) a či chýbali
+/// buffre (`rx_buf_unav_irq`). Vráti (ovládač, [(meno, hodnota)]).
+pub fn ethtool_statistiky(meno: &str) -> io::Result<(String, Vec<(String, u64)>)> {
+    const ETHTOOL_GDRVINFO: u32 = 0x03;
+    const ETHTOOL_GSTRINGS: u32 = 0x1b;
+    const ETHTOOL_GSTATS: u32 = 0x1d;
+    const ETH_SS_STATS: u32 = 1;
+    const DLZKA_MENA: usize = 32;
+    /// Rezerva navyše: jadro zapíše toľko položiek, koľko má samo (nie koľko sme pýtali).
+    const REZERVA: usize = 64;
+    if meno.is_empty() || meno.len() >= 16 || meno.contains('\0') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "neplatné meno rozhrania"));
+    }
+    // SAFETY: obyčajné volanie jadra s konštantami; výsledok sa kontroluje.
+    let fd = unsafe { socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut ifr = [0u8; IFREQ];
+    ifr[..meno.len()].copy_from_slice(meno.as_bytes());
+    let vysledok = (|| {
+        let mut volaj = |data: *mut u8| {
+            ifr[16..16 + size_of::<usize>()].copy_from_slice(&(data as usize).to_ne_bytes());
+            // SAFETY: ifr obsahuje meno a ukazovateľ na vyrovnávaciu pamäť volajúceho, ktorá žije počas volania a je
+            // dosť veľká pre odpoveď jadra (počet položiek + rezerva).
+            if unsafe { ioctl(fd, SIOCETHTOOL, ifr.as_mut_ptr()) } < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+        // struct ethtool_drvinfo (196 B): cmd, driver[32] … reserved2[12], n_priv_flags (176), n_stats (180) …
+        let mut info = [0u8; 196];
+        info[..4].copy_from_slice(&ETHTOOL_GDRVINFO.to_ne_bytes());
+        volaj(info.as_mut_ptr())?;
+        let ovladac = String::from_utf8_lossy(&info[4..36]).trim_end_matches('\0').to_string();
+        let n = u32::from_ne_bytes([info[180], info[181], info[182], info[183]]) as usize;
+        if n == 0 || n > 4096 {
+            return Ok((ovladac, Vec::new()));
+        }
+        // struct ethtool_gstrings: cmd, string_set, len, data[len × 32]
+        let mut mena = vec![0u8; 12 + (n + REZERVA) * DLZKA_MENA];
+        mena[..4].copy_from_slice(&ETHTOOL_GSTRINGS.to_ne_bytes());
+        mena[4..8].copy_from_slice(&ETH_SS_STATS.to_ne_bytes());
+        mena[8..12].copy_from_slice(&(n as u32).to_ne_bytes());
+        volaj(mena.as_mut_ptr())?;
+        let n_mien = (u32::from_ne_bytes([mena[8], mena[9], mena[10], mena[11]]) as usize).min(n + REZERVA);
+        // struct ethtool_stats: cmd, n_stats, data[n_stats] (u64 – pole u64 kvôli zarovnaniu)
+        let mut hodnoty = vec![0u64; 1 + n + REZERVA];
+        let h = ETHTOOL_GSTATS.to_ne_bytes();
+        let p = (n as u32).to_ne_bytes();
+        hodnoty[0] = u64::from_ne_bytes([h[0], h[1], h[2], h[3], p[0], p[1], p[2], p[3]]);
+        volaj(hodnoty.as_mut_ptr() as *mut u8)?;
+        let b = hodnoty[0].to_ne_bytes();
+        let n_hodnot = (u32::from_ne_bytes([b[4], b[5], b[6], b[7]]) as usize).min(n + REZERVA);
+        let pocet = n_mien.min(n_hodnot);
+        let v = (0..pocet)
+            .map(|i| {
+                let m = &mena[12 + i * DLZKA_MENA..12 + (i + 1) * DLZKA_MENA];
+                let koniec = m.iter().position(|&b| b == 0).unwrap_or(DLZKA_MENA);
+                (String::from_utf8_lossy(&m[..koniec]).to_string(), hodnoty[1 + i])
+            })
+            .collect();
+        Ok((ovladac, v))
+    })();
+    // SAFETY: fd je náš otvorený deskriptor, zatvára sa raz.
+    unsafe { close(fd) };
+    vysledok
+}
+
 /// Pripne aktuálne vlákno na jedno jadro procesora.
 pub fn pripni_na_jadro(jadro: usize) -> io::Result<()> {
     let mut maska = [0u64; 16];

@@ -100,6 +100,10 @@ mod usb_kluc;
 // R247: záznamy merania pre zberač meraní (LOVEC ZBERAČ) v miestnej sieti
 #[cfg(target_os = "linux")]
 mod zber;
+// H275 (A, 15. 12. 2026): strážca siete – zaseknutá sieť (zberač aj Domov bez siete, KLÍČ žije) sa pozná, opraví
+// rozhraním dole a hore a až potom riadený reštart s dôkazom v záznamníku pádov; čistý automat sa skúša všade
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod strazca_siete;
 // R264: aktualizácia systému v pamäti po sieti (štartér, skúška, návrat)
 #[cfg(target_os = "linux")]
 mod aktualizacia;
