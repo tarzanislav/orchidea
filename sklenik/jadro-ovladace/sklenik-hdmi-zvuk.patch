@@ -13,7 +13,7 @@
  
  	unsigned int reg_shift;
  	struct regmap *regm;
-@@ -622,20 +628,70 @@
+@@ -622,25 +628,102 @@
  }
  
  /*
@@ -94,3 +94,81 @@
  	hdmi_writeb(hdmi, channel_status[3], HDMI_FC_AUDSCHNLS7);
  	hdmi_writeb(hdmi, channel_status[4], HDMI_FC_AUDSCHNLS8);
  }
+ EXPORT_SYMBOL_GPL(dw_hdmi_set_channel_status);
+ 
++/*
++ * SKLENÍK (H274): šírka vzorkovača I2S pri priechode IEC 61937 (NLPCM).
++ *
++ * Pri NLPCM (a HBR) vysielač neberie stav kanála z registrov FC_AUDSCHNLS – každé slovo I2S nesie bity B (začiatok
++ * bloku 192 rámcov), P, C, U, V a za nimi 16 bitov údajov IEC 61937, spolu 21 bitov (ovládače Rockchip pri NLPCM
++ * nastavujú šírku 21; vkladanie PCUV vysielačom – AUD_CONF2 bit 2, od verzie 2.10a – je len pre lineárne PCM).
++ * Hlavné jadro nastaví šírku podľa vzorky (32 bitov → 24). Tento prepínač ju pri zapnutom NLPCM nahradí: 0 = nemeniť
++ * (predvolené, správanie ako doteraz), 16–24 = šírka v bitoch (21 = slovo BPCUV; KLÍČ potom posiela tvar
++ * „bpcuv_hore“: B v bite 31, P C U V v 30–27, údaje v 26–11 slotu). Lineárne PCM sa nemení nikdy.
++ */
++static unsigned int sklenik_nlpcm_sirka;
++module_param(sklenik_nlpcm_sirka, uint, 0644);
++MODULE_PARM_DESC(sklenik_nlpcm_sirka, "Šírka I2S pri NLPCM: 0 = podľa vzorky, 21 = slovo BPCUV (H274)");
++
++unsigned int dw_hdmi_sklenik_sirka_i2s(struct dw_hdmi *hdmi)
++{
++	unsigned int sirka = READ_ONCE(sklenik_nlpcm_sirka);
++	bool nlpcm;
++
++	mutex_lock(&hdmi->audio_mutex);
++	nlpcm = hdmi->sklenik_nlpcm_zapnute;
++	mutex_unlock(&hdmi->audio_mutex);
++
++	return (nlpcm && sirka >= 16 && sirka <= 24) ? sirka : 0;
++}
++EXPORT_SYMBOL_GPL(dw_hdmi_sklenik_sirka_i2s);
++
+ static void hdmi_set_clk_regenerator(struct dw_hdmi *hdmi,
+ 	unsigned long pixel_clk, unsigned int sample_rate)
+ {
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-i2s-audio.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-i2s-audio.c
+@@ -19,6 +19,9 @@
+ 
+ #define DRIVER_NAME "dw-hdmi-i2s-audio"
+ 
++/* SKLENÍK (H274): AUD_CONF1 bity 4:0 – šírka dát I2S v bitoch */
++#define SKLENIK_AUD_CONF1_SIRKA	0x1f
++
+ static inline void hdmi_write(struct dw_hdmi_i2s_audio_data *audio,
+ 			      u8 val, int offset)
+ {
+@@ -43,6 +46,7 @@
+ 	u8 conf0 = 0;
+ 	u8 conf1 = 0;
+ 	u8 inputclkfs = 0;
++	unsigned int sirka;
+ 
+ 	/* it cares I2S only */
+ 	if (fmt->bit_clk_provider | fmt->frame_clk_provider) {
+@@ -106,6 +110,14 @@
+ 	dw_hdmi_set_channel_count(hdmi, hparms->channels);
+ 	dw_hdmi_set_channel_allocation(hdmi, hparms->cea.channel_allocation);
+ 
++	/*
++	 * SKLENÍK (H274): pri priechode IEC 61937 (NLPCM – nastavil ho dw_hdmi_set_channel_status vyššie) šírka podľa
++	 * prepínača sklenik_nlpcm_sirka (21 = slovo B, P, C, U, V + 16 bitov údajov); 0 = šírka podľa vzorky
++	 */
++	sirka = dw_hdmi_sklenik_sirka_i2s(hdmi);
++	if (sirka)
++		conf1 = (conf1 & ~SKLENIK_AUD_CONF1_SIRKA) | sirka;
++
+ 	hdmi_write(audio, inputclkfs, HDMI_AUD_INPUTCLKFS);
+ 	hdmi_write(audio, conf0, HDMI_AUD_CONF0);
+ 	hdmi_write(audio, conf1, HDMI_AUD_CONF1);
+--- a/include/drm/bridge/dw_hdmi.h
++++ b/include/drm/bridge/dw_hdmi.h
+@@ -183,6 +183,8 @@
+ void dw_hdmi_set_sample_rate(struct dw_hdmi *hdmi, unsigned int rate);
+ void dw_hdmi_set_channel_count(struct dw_hdmi *hdmi, unsigned int cnt);
+ void dw_hdmi_set_channel_status(struct dw_hdmi *hdmi, u8 *channel_status);
++/* SKLENÍK (H274): šírka I2S pri priechode (NLPCM) alebo 0 */
++unsigned int dw_hdmi_sklenik_sirka_i2s(struct dw_hdmi *hdmi);
+ void dw_hdmi_set_channel_allocation(struct dw_hdmi *hdmi, unsigned int ca);
+ void dw_hdmi_audio_enable(struct dw_hdmi *hdmi);
+ void dw_hdmi_audio_disable(struct dw_hdmi *hdmi);
