@@ -2012,6 +2012,15 @@ pub const PREDOHREV_PO: Duration = Duration::from_secs(5 * 60);
 pub const PLATNOST_SERIALU_DOMOVA: Duration = Duration::from_secs(3600);
 /// **H224:** najviac nových súhrnov seriálov zo servera za jednu obnovu domova (ďalšie pri ďalšej obnove).
 pub const NAJVIAC_SERIALOV_DOMOVA: usize = 8;
+
+/// **H273 (vlastník 15. 12. 2026 21:49: diely bez obrázka – „mali sa zobraziť hlavné obrázky seriálu“):** súhrny
+/// všetkých seriálov knižnice po stranách (`GET /items?kind=series`, strana [`STRANA_SERIALOV_DOMOVA`]) namiesto
+/// detailu po jednom. [F] denník 02 15. 12. 21:30: „z pamäte 8, zo servera 8, odložené 189“ – pri 8 detailoch za
+/// obnovu domova 189 seriálov čakalo (≈ 24 obnov), karty dielov ďalej v riadku ostali bez obrázka. Najviac
+/// [`NAJVIAC_STRAN_SERIALOV`] strán; raz za [`PLATNOST_SERIALU_DOMOVA`].
+pub const STRANA_SERIALOV_DOMOVA: u32 = 200;
+/// **H273:** najviac strán súhrnov seriálov za obnovu (2000 seriálov).
+pub const NAJVIAC_STRAN_SERIALOV: usize = 10;
 /// H71: predohrev zo servera len pod cieľom strážcu o toľko °C (ako predčítanie plagátov – H58).
 const PREDOHREV_POD_CIELOM: f64 = 3.0;
 
@@ -6253,6 +6262,8 @@ struct VlaknoS3<M> {
     /// nález H226 N1: seriály, ktorých detail server odmietol (404, iný druh) – znova až po
     /// [`PLATNOST_SERIALU_DOMOVA`], aby jeden chybný neblokoval obrázky ostatných
     serialy_domova_chybne: std::collections::HashMap<String, Instant>,
+    /// **H273:** kedy sa naposledy čítali súhrny všetkých seriálov (strany `kind=series`)
+    serialy_vsetky: Option<Instant>,
     krajiny_zapnute: bool,
     /// H117: obnova tokenu vopred zlyhala – ďalší pokus najskôr vtedy
     obnova_tokenu_neskor: Option<Instant>,
@@ -6435,6 +6446,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             krajiny_priecinok: crate::s3_krajiny::priecinok_run(),
             serialy_domova: std::collections::HashMap::new(),
             serialy_domova_chybne: std::collections::HashMap::new(),
+            serialy_vsetky: None,
             krajiny_zapnute: !cfg!(test),
             obnova_tokenu_neskor: None,
             odlozene_priebehy: OdlozenePriebehy::default(),
@@ -8128,6 +8140,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         self.serialy_domova.retain(|_, (t, _)| t.elapsed() < PLATNOST_SERIALU_DOMOVA);
         self.serialy_domova_chybne.retain(|_, t| t.elapsed() < PLATNOST_SERIALU_DOMOVA);
+        // H273: chýba viac seriálov, než dá detail po jednom za obnovu → súhrny všetkých seriálov po stranách
+        let strany = self.serialy_vsetkych(&chybajuce);
         let (mut z_pamate, mut zo_servera, mut chyb, mut odlozene) = (0usize, 0usize, 0usize, 0usize);
         let (mut siet, mut chybne_z_pamate) = (false, 0usize);
         for id in chybajuce {
@@ -8164,8 +8178,66 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         (self.posli)(SpravaS3::Zaznam(format!(
             "S3: domov – seriály dielov (obrázok seriálu ako záloha): z pamäte {z_pamate}, zo servera {zo_servera}, \
-             chyby {chyb} (+{chybne_z_pamate} známych), odložené {odlozene}"
+             chyby {chyb} (+{chybne_z_pamate} známych), odložené {odlozene}{strany}"
         )));
+    }
+
+    /// **H273:** súhrny všetkých seriálov knižnice do pamäte vlákna ([`Self::serialy_domova`]) po stranách
+    /// `GET /items?kind=series` – len keď pamäť nemá viac ako [`NAJVIAC_SERIALOV_DOMOVA`] z `chybajuce` a od
+    /// posledného čítania prešla [`PLATNOST_SERIALU_DOMOVA`]. Vráti doplnok riadku denníka (počty strán a seriálov).
+    fn serialy_vsetkych(&mut self, chybajuce: &std::collections::BTreeSet<String>) -> String {
+        let nove = chybajuce
+            .iter()
+            .filter(|id| {
+                !self.serialy_domova.contains_key(*id) && !self.serialy_domova_chybne.contains_key(*id)
+            })
+            .count();
+        if nove <= NAJVIAC_SERIALOV_DOMOVA
+            || self.serialy_vsetky.is_some_and(|t| t.elapsed() < PLATNOST_SERIALU_DOMOVA)
+        {
+            return String::new();
+        }
+        let Some(k) = self.klient() else { return String::new() };
+        let zaciatok = Instant::now();
+        let (mut stran, mut serialov, mut chyba) = (0usize, 0usize, None);
+        let mut kurzor: Option<String> = None;
+        let mut nacitane = Vec::new();
+        while stran < NAJVIAC_STRAN_SERIALOV {
+            let f = lyra_s3::FilterPoloziek {
+                druh: Some("series".into()),
+                limit: Some(STRANA_SERIALOV_DOMOVA),
+                kurzor: kurzor.take(),
+                ..Default::default()
+            };
+            match k.polozky(&f) {
+                Ok(st) => {
+                    stran += 1;
+                    nacitane
+                        .extend(st.polozky.into_iter().filter(|p| p.druh == lyra_s3::DruhPolozky::Serial));
+                    match st.dalsi_kurzor {
+                        Some(c) if !c.is_empty() => kurzor = Some(c),
+                        _ => break,
+                    }
+                }
+                Err(e) => {
+                    chyba = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        let teraz = Instant::now();
+        for p in nacitane {
+            serialov += 1;
+            self.serialy_domova.insert(p.id.clone(), (teraz, p));
+        }
+        // aj po chybe – ďalší pokus až po platnosti (detail po jednom ostáva ako doteraz)
+        self.serialy_vsetky = Some(teraz);
+        let chyba =
+            chyba.map(|e| format!(", chyba: {}", e.chars().take(80).collect::<String>())).unwrap_or_default();
+        format!(
+            " · súhrny všetkých seriálov (H273): strán {stran}, seriálov {serialov}, {} ms{chyba}",
+            zaciatok.elapsed().as_millis()
+        )
     }
 
     /// **H71:** predohrev – domov S3 do pamäte pred kliknutím: karta → RAM (bez siete), keď RAM nemá nič; potom
@@ -23882,6 +23954,114 @@ mod skusky {
         assert!(r.mazanie_oblubenych);
         let v = r.kluc(Kluc::Domov);
         assert!(v.prikazy.contains(&PrikazS3::ZastavMazanieOblubenych), "{:?}", v.prikazy);
+    }
+
+    /// **H273:** skúšobný server – súhrny seriálov `s0` … `s11` po 2 stranách (`kind=series`, kurzor), detail
+    /// seriálu by bol chybou skúšky (zaznamená sa a odpovie prázdnym objektom).
+    #[derive(Clone)]
+    struct ServerH273 {
+        log: ZaznamH181,
+    }
+
+    impl lyra_s3::Prenos for ServerH273 {
+        fn posli(
+            &mut self,
+            _: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            _: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            self.log.lock().unwrap().push((Instant::now(), url.cesta.clone()));
+            let serial =
+                |i: usize| format!(r#"{{"id":"s{i}","kind":"series","title":"Seriál {i}","year":2011}}"#);
+            let telo = if url.cesta.starts_with("/api/v1/items?") && url.cesta.contains("kind=series") {
+                if url.cesta.contains("cursor=k2") {
+                    format!(r#"{{"items":[{}]}}"#, (6..12).map(serial).collect::<Vec<_>>().join(","))
+                } else {
+                    format!(
+                        r#"{{"items":[{}],"next_cursor":"k2"}}"#,
+                        (0..6).map(serial).collect::<Vec<_>>().join(",")
+                    )
+                }
+            } else {
+                "{}".to_string()
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav: 200,
+                    dovod: "OK".into(),
+                    polia: vec![("content-type".into(), "application/json".into())],
+                },
+                telo: Box::new(io::Cursor::new(telo.into_bytes())),
+            })
+        }
+    }
+
+    /// **H273 (vlastník 15. 12. 21:49):** diely 12 seriálov v domove bez súhrnu seriálu → súhrny všetkých seriálov
+    /// po stranách (2 strany s kurzorom), žiadny detail po jednom, nič odložené; ďalšia obnova v platnosti nepýta
+    /// nič. Pri nanajvýš 8 chýbajúcich ostáva detail po jednom (strany sa nečítajú).
+    #[test]
+    fn h273_serialy_domova_po_stranach() {
+        let (m, d) = sparuj_h181("h273-serialy");
+        let (log, spravy): (ZaznamH181, SpravyH181) = Default::default();
+        let (l, s2) = (log.clone(), spravy.clone());
+        let vytvor: VytvorKlienta = Box::new(move |a, _, ulozenie| {
+            lyra_s3::Klient::novy(a, Box::new(ServerH273 { log: l.clone() }), ulozenie)
+        });
+        let mut v = VlaknoS3::novy(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            Box::new(move |s| s2.lock().unwrap().push(s)),
+            std::sync::Arc::new(|_: &str, _| {}),
+            std::sync::Arc::new(|_| {}),
+            Box::new(|| None),
+            PamatDomovaS3::default(),
+            PORADIE_JAZYKOV,
+            crate::s3_pamat::PamatKniznicS3::default(),
+        );
+        let domov = |n: usize| {
+            let diely: Vec<String> = (0..n)
+                .map(|i| format!(r#"{{"id":"e{i}","kind":"episode","title":"Diel {i}","series_id":"s{i}"}}"#))
+                .collect();
+            let st =
+                lyra_s3::typy::rozober_stranu(format!(r#"{{"items":[{}]}}"#, diely.join(",")).as_bytes())
+                    .unwrap();
+            let mut d = lyra_s3::Domov::default();
+            for p in st.polozky {
+                d.polozky.insert(p.id.clone(), p);
+            }
+            d
+        };
+        let mut dom = domov(12);
+        v.dopln_serialy_domova(&mut dom);
+        let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| x.1.clone()).collect();
+        assert_eq!(cesty.iter().filter(|c| c.contains("kind=series")).count(), 2, "{cesty:?}");
+        assert!(
+            !cesty.iter().any(|c| c.starts_with("/api/v1/items/s")),
+            "žiadny detail po jednom: {cesty:?}"
+        );
+        assert!((0..12).all(|i| dom.polozky.contains_key(&format!("s{i}"))), "všetky seriály v domove");
+        let z = zaznamy_h181(&spravy);
+        let r = z.iter().find(|r| r.contains("seriály dielov")).expect("riadok");
+        assert!(r.contains("z pamäte 12, zo servera 0, chyby 0 (+0 známych), odložené 0"), "{r}");
+        assert!(r.contains("strán 2, seriálov 12"), "{r}");
+        // ďalšia obnova v platnosti – z pamäte, server nič
+        let pred = log.lock().unwrap().len();
+        let mut dom = domov(12);
+        v.dopln_serialy_domova(&mut dom);
+        assert_eq!(log.lock().unwrap().len(), pred, "v platnosti nič zo servera");
+        assert!((0..12).all(|i| dom.polozky.contains_key(&format!("s{i}"))));
+        // nanajvýš 8 chýbajúcich (nové vlákno) – strany sa nečítajú, detail po jednom ako doteraz
+        v.serialy_domova.clear();
+        v.serialy_vsetky = None;
+        let pred = log.lock().unwrap().len();
+        let mut dom = domov(3);
+        v.dopln_serialy_domova(&mut dom);
+        let nove: Vec<String> = log.lock().unwrap()[pred..].iter().map(|x| x.1.clone()).collect();
+        assert!(!nove.iter().any(|c| c.contains("kind=series")), "{nove:?}");
+        assert_eq!(nove.iter().filter(|c| c.starts_with("/api/v1/items/s")).count(), 3, "{nove:?}");
+        let _ = fs::remove_dir_all(&d);
     }
 
     fn vlakno_h212(m: Priecinok, log: &ZaznamH181, spravy: &SpravyH181) -> VlaknoS3<Priecinok> {
