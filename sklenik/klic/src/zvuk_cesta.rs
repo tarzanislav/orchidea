@@ -439,25 +439,26 @@ pub fn registre_zvuku_hdmi(priecinok: &std::path::Path) -> Option<String> {
     Some(casti.join(" "))
 }
 
-/// **H271 – skúška priechodu cez I2S:** striedanie 16- a 32-bitového tvaru dávok IEC 61937 pri každom spustení
-/// priechodu (počítadlo v tmpfs `subor`, platí do reštartu). [F] 14. 12. 2026 na 02 X96 Max Plus: priechod v 16
-/// bitoch odoslaný bez chyby, televízor ticho; každý počutý film išiel v 32 bitoch. Vráti `true` = tento film
-/// 32 bitov (počítadlo sa nemení – posunie ho [`skuska_priechodu_dalsia`], až keď priechod naozaj začne).
-#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
-pub fn skuska_priechodu_32_bitov(subor: &std::path::Path) -> bool {
-    std::fs::read_to_string(subor).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0) % 2 == 1
+/// **H272 – výstup HDMI cez I2S len v 32 bitoch** (Amlogic S905X3 – 02 X96 Max Plus, 01 ODROID C4; vysielač
+/// dw-hdmi, vstup I2S): z formátov ovládača sa vyhodí S16Le, ak je S32Le a nejde o podrámce IEC 60958 (Raspberry Pi
+/// – vc4). Platí pre priechod aj PCM (aj 16-bitový zdroj ide v 32-bitovom kontajneri bez zmeny hodnôt).
+///
+/// [F] skúška H271 na 02, 15. 12. 2026 21:32–21:33 (film 1080p23,976 – linka 74,176 MHz, zvuk 48 kHz, N 11648):
+/// CTS vo vysielači HDMI pri 32 bitoch 140626 – norma HDMI (tab. 7-3, 74,25/1,001 MHz, 48 kHz) 140625; pri
+/// 16 bitoch 389040 a 424333 – hodiny zvuku zlé a nestále (16-bitový tvar je na tejto ceste chybný). Každý film,
+/// ktorý vlastník na 02 počul, hral v 32 bitoch. Priechod bol ticho v 16 aj v 32 bitoch (vlastník 21:52) – zlé CTS
+/// teda nie je jediná príčina ticha priechodu. Pri treťom otvorení (16 bitov po 32) 02 stratila spojenie – bez
+/// 16-bitového tvaru sa tento prechod už nestane.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H272: len prehrávač (64-bit)
+pub fn len_32_bitov_i2s(formaty: &mut Vec<orchidea_media::r5::FormatVzoriekHdmi>) -> bool {
+    use orchidea_media::r5::FormatVzoriekHdmi as F;
+    let i2s = formaty.contains(&F::S32Le) && !formaty.contains(&F::Iec958PodramecLe);
+    let pred = formaty.len();
+    if i2s {
+        formaty.retain(|f| *f != F::S16Le);
+    }
+    formaty.len() != pred
 }
-
-/// **H271:** priechod začal – ďalší film s priechodom dostane druhý tvar.
-#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
-pub fn skuska_priechodu_dalsia(subor: &std::path::Path) {
-    let n: u64 = std::fs::read_to_string(subor).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
-    let _ = std::fs::write(subor, format!("{}\n", n + 1));
-}
-
-/// **H271:** počítadlo skúšky priechodu (tmpfs).
-#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
-pub const SUBOR_SKUSKY_PRIECHODU: &str = "/run/sklenik/priechod-skuska";
 
 #[cfg(test)]
 mod testy {
@@ -549,17 +550,18 @@ mod testy {
         let _ = std::fs::remove_dir_all(&k);
     }
 
-    /// H271: striedanie 16 / 32 bitov pri skúške priechodu – prvé spustenie 16, druhé 32, tretie 16.
+    /// H272: I2S (S16Le + S32Le) → len S32Le; Raspberry Pi (podrámce IEC 60958) a ovládač len s S16Le bez zmeny.
     #[test]
-    fn h271_skuska_priechodu_strieda() {
-        let s = std::env::temp_dir().join(format!("h271-pocitadlo-{}", std::process::id()));
-        let _ = std::fs::remove_file(&s);
-        assert!(!skuska_priechodu_32_bitov(&s));
-        assert!(!skuska_priechodu_32_bitov(&s), "bez priechodu sa nestrieda");
-        skuska_priechodu_dalsia(&s);
-        assert!(skuska_priechodu_32_bitov(&s));
-        skuska_priechodu_dalsia(&s);
-        assert!(!skuska_priechodu_32_bitov(&s));
-        let _ = std::fs::remove_file(&s);
+    fn h272_len_32_bitov_i2s() {
+        use orchidea_media::r5::FormatVzoriekHdmi as F;
+        let mut f = vec![F::S16Le, F::S32Le];
+        assert!(len_32_bitov_i2s(&mut f));
+        assert_eq!(f, vec![F::S32Le]);
+        let mut f = vec![F::S16Le, F::Iec958PodramecLe];
+        assert!(!len_32_bitov_i2s(&mut f));
+        assert_eq!(f, vec![F::S16Le, F::Iec958PodramecLe]);
+        let mut f = vec![F::S16Le];
+        assert!(!len_32_bitov_i2s(&mut f));
+        assert_eq!(f, vec![F::S16Le]);
     }
 }
