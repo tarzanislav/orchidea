@@ -221,6 +221,9 @@ fn meno(id: &ElemId) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hodnota {
     Zapnute,
+    /// H274: prepínač vypnutý (zosilnenie TDMOUT pri priechode)
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    Vypnute,
     Polozka(String),
 }
 
@@ -316,6 +319,90 @@ pub fn nastav_cestu(karta: &str, zariadenie: u32) -> Option<String> {
     Some(t)
 }
 
+/// **H274 – prvky cesty zvuku do HDMI (Amlogic):** hodnoty prvkov karty, ktorých meno začína niektorou z `predpony`
+/// (napr. „TDMOUT_B“, „TOHDMITX“) – „meno=hodnota“ (prepínač 0/1, číslo, položka zoznamu). Formátovač TDMOUT na
+/// SM1 má zosilnenie („Gain Enable Switch“, „Lane N Volume“) – zapnuté by zmenilo každé slovo IEC 61937; pri
+/// `vypni_zisk` sa zapnutý prepínač zosilnenia vypne (priechod musí byť bitovo presný). `None` = karta sa nedá otvoriť.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H274: len prehrávač (64-bit)
+pub fn hodnoty_prvkov(karta: &str, predpony: &[&str], vypni_zisk: bool) -> Option<String> {
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(0o2000000)
+        .open(format!("/dev/snd/controlC{karta}"))
+        .ok()?;
+    let fd = f.as_raw_fd();
+    let mut l =
+        ElemList { offset: 0, space: 0, used: 0, count: 0, pids: std::ptr::null_mut(), _vyhradene: [0; 50] };
+    sys::ioctl_raz(fd, ELEM_LIST, &mut l).ok()?;
+    let mut idy = vec![prazdne_id(); l.count as usize];
+    l.space = l.count;
+    l.pids = idy.as_mut_ptr();
+    sys::ioctl_raz(fd, ELEM_LIST, &mut l).ok()?;
+    idy.truncate(l.used as usize);
+    let mut casti = Vec::new();
+    for id in idy.iter().filter(|i| predpony.iter().any(|p| meno(i).starts_with(p))) {
+        let m = meno(id).replace(' ', "_");
+        let hodnota = match citaj(fd, id) {
+            Ok(h) => h,
+            Err(e) => {
+                casti.push(format!("{m}=?({e})"));
+                continue;
+            }
+        };
+        let zisk = meno(id).ends_with("Gain Enable Switch");
+        if vypni_zisk && zisk && hodnota != "0" {
+            let vysledok = nastav(fd, id, &Hodnota::Vypnute).map_or_else(|e| e, |_| "vypnute".into());
+            casti.push(format!("{m}={hodnota}→{vysledok}"));
+        } else {
+            casti.push(format!("{m}={hodnota}"));
+        }
+    }
+    Some(casti.join(" "))
+}
+
+/// H274: hodnota prvku ako text (prepínač a číslo – hodnoty oddelené „/“, zoznam – meno položky).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H274: len prehrávač (64-bit)
+fn citaj(fd: i32, id: &ElemId) -> Result<String, String> {
+    let mut info = ElemInfo {
+        id: *id,
+        typ: 0,
+        access: 0,
+        count: 0,
+        owner: 0,
+        hodnota: Unia128([0; 128]),
+        _vyhradene: [0; 64],
+    };
+    sys::ioctl_raz(fd, ELEM_INFO, &mut info).map_err(|e| format!("info {e}"))?;
+    let mut v =
+        ElemValue { id: *id, indirect: 0, hodnota: UniaHodnoty([0; HODNOTA_B]), _vyhradene: [0; 128] };
+    sys::ioctl_raz(fd, ELEM_READ, &mut v).map_err(|e| format!("čítanie {e}"))?;
+    let pocet = (info.count as usize).clamp(1, 8);
+    match info.typ {
+        TYP_BOOL | TYP_CELE => {
+            let l = size_of::<c_long>();
+            let h: Vec<String> = (0..pocet)
+                .map(|i| {
+                    let mut b = [0u8; 8];
+                    b[..l].copy_from_slice(&v.hodnota.0[i * l..(i + 1) * l]);
+                    c_long::from_ne_bytes(b[..l].try_into().unwrap_or([0; size_of::<c_long>()])).to_string()
+                })
+                .collect();
+            Ok(h.join("/"))
+        }
+        TYP_VYCET => {
+            let k = u32::from_ne_bytes(v.hodnota.0[0..4].try_into().unwrap_or([0; 4]));
+            let mut i2 = info;
+            i2.hodnota.0[4..8].copy_from_slice(&k.to_ne_bytes());
+            sys::ioctl_raz(fd, ELEM_INFO, &mut i2).map_err(|e| format!("položka {e}"))?;
+            let n = &i2.hodnota.0[8..72];
+            let d = n.iter().position(|&b| b == 0).unwrap_or(64);
+            Ok(String::from_utf8_lossy(&n[..d]).replace(' ', "_"))
+        }
+        t => Err(format!("typ {t}")),
+    }
+}
+
 fn nastav(fd: i32, id: &ElemId, chcem: &Hodnota) -> Result<String, String> {
     let mut info = ElemInfo {
         id: *id,
@@ -338,6 +425,7 @@ fn nastav(fd: i32, id: &ElemId, chcem: &Hodnota) -> Result<String, String> {
             }
             "zapnuté".to_string()
         }
+        (TYP_BOOL | TYP_CELE, Hodnota::Vypnute) => "vypnuté".to_string(),
         (TYP_VYCET, Hodnota::Polozka(text)) => {
             let poloziek = u32::from_ne_bytes(info.hodnota.0[0..4].try_into().unwrap_or([0; 4]));
             let mut najdena = None;
@@ -370,7 +458,20 @@ fn nastav(fd: i32, id: &ElemId, chcem: &Hodnota) -> Result<String, String> {
 /// **H271 – registre vysielača HDMI pre zvuk (dw-hdmi, Amlogic):** meno a adresa v mape registrov jadra
 /// (`drivers/gpu/drm/bridge/synopsys/dw-hdmi.h`, Linux 6.18.64; Amlogic `meson_dw_hdmi` – posun 0).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
-pub const REGISTRE_ZVUKU_HDMI: [(&str, u32); 25] = [
+pub const REGISTRE_ZVUKU_HDMI: [(&str, u32); 36] = [
+    // H274: verzia a výbava vysielača (DESIGN_ID 0x21 = 2.10a – od nej vkladanie PCUV; CONFIG0 bit 4 = I2S)
+    ("DESIGN_ID", 0x0000),
+    ("REVISION_ID", 0x0001),
+    ("PRODUCT_ID0", 0x0002),
+    ("PRODUCT_ID1", 0x0003),
+    ("CONFIG0_ID", 0x0004),
+    ("CONFIG1_ID", 0x0005),
+    ("CONFIG2_ID", 0x0006),
+    ("CONFIG3_ID", 0x0007),
+    // H274: stav vzorkovača zvuku (prerušenia FIFO – čítanie ich nemaže) a takt zvuku vo vysielači
+    ("IH_AS_STAT0", 0x0103),
+    ("AUD_INT", 0x3102),
+    ("MC_CLKDIS", 0x4001),
     ("AUD_CONF0", 0x3100),
     ("AUD_CONF1", 0x3101),
     ("AUD_CONF2", 0x3103),
@@ -526,7 +627,7 @@ mod testy {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::create_dir_all(k.join("sys/kernel/debug/regmap/ff800000.i2c")).unwrap();
         let mut t = String::new();
-        for a in 0..=0x3206u32 {
+        for a in 0..=0x4001u32 {
             let v = match a {
                 0x3103 => 0x02,
                 0x1067 => 0x01,
@@ -538,7 +639,15 @@ mod testy {
         std::fs::write(d.join("registers"), &t).unwrap();
         assert_eq!(priecinok_registrov_hdmi(&k), Some(d.clone()));
         let r = registre_zvuku_hdmi(&d).unwrap();
-        assert!(r.starts_with("AUD_CONF0=00 AUD_CONF1=01 AUD_CONF2=02 "), "{r}");
+        // H274: najprv verzia a výbava vysielača, stav vzorkovača a takt zvuku
+        assert!(
+            r.starts_with("DESIGN_ID=00 REVISION_ID=01 PRODUCT_ID0=02 PRODUCT_ID1=03 CONFIG0_ID=04 "),
+            "{r}"
+        );
+        assert!(
+            r.contains(" IH_AS_STAT0=03 AUD_INT=02 MC_CLKDIS=01 AUD_CONF0=00 AUD_CONF1=01 AUD_CONF2=02 "),
+            "{r}"
+        );
         assert!(
             r.contains("FC_AUDICONF0=10") && r.contains("FC_AUDSCHNLS0=01") && r.contains("FC_DATAUTO3=b7"),
             "{r}"

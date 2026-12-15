@@ -738,10 +738,22 @@ pub mod film {
     /// **H239:** začiatok dávky IEC 61937 (Pa = 0xF872, Pb = 0x4E1F – IEC 61937-1, 6.1.7) v rámcoch `data`
     /// (S16LE: slovo v 16 bitoch, S32LE: v horných 16 bitoch – I2S na Amlogic; H244: podrámce IEC 60958 – RPi –
     /// v bitoch 12–27); bajtový posun rámca, `None` = dávka sa nezačína.
+    #[cfg(test)]
     fn zaciatok_davky(data: &[u8], format: Format, na_ramec: usize) -> Option<usize> {
+        zaciatok_davky_tvaru(data, format, na_ramec, None)
+    }
+
+    /// [`zaciatok_davky`] – **H274:** pri S32 so slovom v tvare pokusu ([`crate::pokus_priechodu::TvarI2s`]) sa slovo
+    /// hľadá na jeho mieste (bity 26–11 alebo 23–8), nie v 31–16.
+    fn zaciatok_davky_tvaru(
+        data: &[u8],
+        format: Format,
+        na_ramec: usize,
+        tvar: Option<crate::pokus_priechodu::TvarI2s>,
+    ) -> Option<usize> {
         let (krok, posun) = match format {
             Format::S16Le => (2, 0),
-            Format::S32Le => (4, 16),
+            Format::S32Le => (4, tvar.map_or(16, |t| t.posun_udajov())),
             Format::Iec958 => (4, 12),
         };
         if na_ramec < 2 * krok {
@@ -901,6 +913,9 @@ pub mod film {
         pokusov_hlasitosti: u32,
         /// **H239:** karta, ktorej stav kanála HDMI priechod prepol na „nie PCM“ (I2S) – pri konci sa vráti na PCM
         pub obnov_stav_karty: Option<String>,
+        /// **H274:** variant pokusu priechodu cez I2S – vzorky S32 (slovo IEC 61937 v bitoch 31–16) sa pri zápise
+        /// prevedú na tvar variantu (B a bit C podľa poradia rámca v zariadení, ako podrámce IEC 60958)
+        pub pokus: Option<crate::pokus_priechodu::Variant>,
     }
 
     impl PrudZvuku {
@@ -1019,6 +1034,7 @@ pub mod film {
                 znacka: false,
                 pokusov_hlasitosti: 0,
                 obnov_stav_karty: None,
+                pokus: None,
             }
         }
 
@@ -1138,6 +1154,21 @@ pub mod film {
                     }
                 }
                 Some((prevod, false))
+            } else if let Some(var) =
+                self.pokus.filter(|v| v.tvar.ma_riadenie() && self.format == Format::S32Le)
+            {
+                // H274: slovo IEC 61937 do tvaru variantu (B, P, C, U, V nad údajmi) – od prvého nezapísaného rámca
+                let mut prevod = std::mem::take(&mut self.prevod);
+                prevod.clear();
+                crate::pokus_priechodu::preved(
+                    &data[..ramcov * na_ramec],
+                    self.kanalov,
+                    self.zapisanych,
+                    &self.stav_kanala,
+                    var,
+                    &mut prevod,
+                );
+                Some((prevod, false))
             } else if let Some(g) = zisk {
                 let s16 = self.format == Format::S16Le;
                 let mut zoslabene = std::mem::take(&mut self.zoslabene);
@@ -1251,7 +1282,8 @@ pub mod film {
                 // H239: priechod – rozbitá dávka pred prvou celou sa nahradí tichom IEC 61937 (nuly) – po pokračovaní
                 // televízor dostane ticho a celé dávky, nie úlomok (praskanie)
                 if self.priechod {
-                    let od = zaciatok_davky(&nove, self.format, na_ramec)
+                    let tvar = self.pokus.map(|v| v.tvar);
+                    let od = zaciatok_davky_tvaru(&nove, self.format, na_ramec, tvar)
                         .unwrap_or(nove.len() / na_ramec * na_ramec);
                     // H244: podrámce IEC 60958 – len údaje nula; preambula a bit stavu kanála („nie PCM“) ostanú,
                     // parita znova (nulový podrámec by televízoru dal stav kanála PCM)
@@ -1260,6 +1292,12 @@ pub mod film {
                             let s = u32::from_le_bytes([p[0], p[1], p[2], p[3]]) & 0x7000_000F;
                             let s = s | (((s >> 4).count_ones() & 1) << 31);
                             p.copy_from_slice(&s.to_le_bytes());
+                        }
+                    } else if let Some(t) = tvar.filter(|t| t.ma_riadenie() && self.format == Format::S32Le) {
+                        // H274: tvar s B/P/C/U/V – len údaje nula, blok stavu kanála pokračuje
+                        for p in nove[..od].chunks_exact_mut(4) {
+                            let w = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+                            p.copy_from_slice(&crate::pokus_priechodu::ticho_slova(t, w).to_le_bytes());
                         }
                     } else {
                         nove[..od].fill(0);
@@ -1992,6 +2030,64 @@ pub mod film {
             assert_eq!(zaciatok_davky(&s16, Format::S16Le, 4), Some(4));
             assert_eq!(zaciatok_davky(&s16, Format::Iec958, 4), None);
             assert_eq!(zaciatok_davky(&s16[..4], Format::S16Le, 4), None);
+        }
+
+        /// **H274 – priechod cez I2S v tvare pokusu (B, P, C, U, V nad 16 bitmi údajov):** prevod pri zápise podľa
+        /// poradia rámca v zariadení (B len v ľavom podráme rámca 0 bloku, bit C zo stavu kanála); pri pauze je úlomok
+        /// dávky ticho, ale B a C ostanú (blok stavu kanála pokračuje), parita sedí, dávka od Pa sa nájde na mieste
+        /// údajov tvaru (bity 26–11).
+        #[test]
+        fn h274_priechod_tvar_pokusu() {
+            use crate::pokus_priechodu::{TvarI2s, Variant};
+            use orchidea_media::r5::DruhPriechodu;
+            let mut stav = [0u8; 24];
+            (stav[0], stav[3]) = (0x06, 0x02);
+            let n = NastavenieHdmi {
+                format: FormatVzoriekHdmi::S32Le,
+                frekvencia: 48_000,
+                kanalov: 2,
+                pridelenie_cta: 0,
+                stav_kanala: stav,
+                priechod: Some(DruhPriechodu::Ac3),
+            };
+            let f = Falosne::nove(true);
+            let mut z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, true);
+            z.pokus = Some(Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false });
+            let mut data = Vec::new();
+            for i in 0..4800i32 {
+                let (l, r) =
+                    if i == 3000 { (0xF872_0000u32 as i32, 0x4E1F_0000u32 as i32) } else { (i << 16, 0) };
+                data.extend_from_slice(&l.to_le_bytes());
+                data.extend_from_slice(&r.to_le_bytes());
+            }
+            assert_eq!(z.zapis(&data).unwrap(), 4800);
+            {
+                let fr: Vec<u32> = f.0.borrow().fronta.iter().map(|&x| x as u32).collect();
+                // rámec 0: B, C = 0 (bit 0 stavu); rámec 1: C = 1; údaje na bitoch 26–11
+                assert_eq!(
+                    (fr[0] >> 31, (fr[0] >> 29) & 1, (fr[1] >> 31, (fr[1] >> 29) & 1)),
+                    (1, 0, (0, 1))
+                );
+                assert_eq!(((fr[5] >> 11) & 0xFFFF, (fr[192] >> 31), (fr[193] >> 31)), (5, 1, 0));
+            }
+            f.uplynie(10);
+            assert!(z.pauza(true));
+            z.pauza(false);
+            assert_eq!(z.zapis(&[]).unwrap(), 0);
+            let fr: Vec<u32> = f.0.borrow().fronta.iter().map(|&x| x as u32).collect();
+            assert_eq!(fr.len(), 4320, "nezahraté rámce po pokračovaní");
+            assert!(fr.iter().all(|x| (x & 0x7FFF_FFFF).count_ones() % 2 == 0), "parita (bez B)");
+            assert!(fr[..2520].iter().all(|x| (x >> 11) & 0xFFFF == 0), "úlomok dávky → ticho");
+            // prvý nezahratý rámec je 480: rámec 576 = začiatok bloku (B), 577 = bit 1 „nie PCM“ – ostali v tichu
+            assert_eq!((fr[96] >> 31, (fr[96] >> 29) & 1, fr[97] >> 31, (fr[97] >> 29) & 1), (1, 0, 0, 1));
+            assert_eq!(
+                ((fr[2520] >> 11) & 0xFFFF, (fr[2521] >> 11) & 0xFFFF),
+                (0xF872, 3001),
+                "celá dávka od Pa"
+            );
+            let d: Vec<u8> = [0u32, 0, 0xF872, 0x4E1F].iter().flat_map(|&w| (w << 8).to_le_bytes()).collect();
+            assert_eq!(zaciatok_davky_tvaru(&d, Format::S32Le, 8, Some(TvarI2s::BpcuvDole)), Some(8));
+            assert_eq!(zaciatok_davky_tvaru(&d, Format::S32Le, 8, None), None);
         }
 
         /// **H244 – pauza pri priechode na RPi (podrámce IEC 60958):** úlomok dávky pred prvou celou dávkou je ticho,
