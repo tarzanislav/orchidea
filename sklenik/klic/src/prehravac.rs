@@ -398,6 +398,11 @@ fn schopnosti_zvuku_z_edid(
         }
         _ => crate::cesta_zvuku::Zlyhania::default(),
     };
+    // H274: variant pokusu bez NLPCM vypol prepínač jadra – pri štarte ďalšieho filmu späť, inak by automatika
+    // priechod cez I2S nepovolila
+    if let Some(r) = crate::pokus_priechodu::obnov_nlpcm(Path::new("/")) {
+        println!("{r}");
+    }
     // H261: úprava jadra NLPCM pre priechod cez I2S (S905X3) – jeden súbor sysfs pri štarte filmu
     let jadro_nlpcm = crate::cesta_zvuku::jadro_nlpcm();
     let mut podklad =
@@ -610,6 +615,28 @@ fn otvor_zvuk(
     let karta = crate::zvuk_cesta::karta_zariadenia(&vy.zariadenie);
     let i2s_priechod = z.nastavenie.priechod.is_some()
         && z.nastavenie.format != orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe;
+    // H274: pokus – každý štart priechodu cez I2S (jadro s úpravou NLPCM) vezme ďalší variant tvaru slova a bitu
+    // NLPCM; prepínač jadra sa zapíše pred otvorením PCM (jadro ho číta pri hw_params)
+    let pokus = (i2s_priechod && crate::cesta_zvuku::jadro_nlpcm().is_some()).then(|| {
+        let koren = Path::new("/");
+        let (start, var) = crate::pokus_priechodu::dalsi_variant(koren);
+        let zapis = match crate::pokus_priechodu::nastav_nlpcm(koren, var.nlpcm) {
+            Ok(()) => "ok".to_string(),
+            Err(e) => format!("chyba({e})").replace(' ', "_"),
+        };
+        println!(
+            "{}",
+            crate::pokus_priechodu::riadok(
+                start,
+                var,
+                &meno_kodeku_zvuku(&z.kodek),
+                z.nastavenie.frekvencia,
+                &z.nastavenie.stav_kanala,
+                &zapis
+            )
+        );
+        var
+    });
     let mut stav_ok = !i2s_priechod;
     if let Some(k) = karta.as_deref() {
         let (r, ok) =
@@ -625,7 +652,15 @@ fn otvor_zvuk(
         return Err(("alsa", "stav kanála „nie PCM“ sa nezapísal – priechod cez I2S nie (H244)".into()));
     }
     let mut pz = PrudZvuku::otvor(&vy.zariadenie, &z.nastavenie).map_err(|e| ("alsa", e))?;
+    pz.pokus = pokus;
     if i2s_priechod {
+        // H274: prvky cesty TDMOUT_B → TOHDMITX (zosilnenie formátovača musí byť vypnuté – bitovo presný priechod)
+        if let Some(r) = karta
+            .as_deref()
+            .and_then(|k| crate::zvuk_cesta::hodnoty_prvkov(k, &["TDMOUT_", "TOHDMITX"], true))
+        {
+            println!("ZVUK_CESTA_PRVKY {r}");
+        }
         pz.obnov_stav_karty = karta;
     }
     // H271: registre zvuku vysielača HDMI (Amlogic dw-hdmi, debugfs) po nastavení PCM – stav kanála, NLPCM,
@@ -1736,6 +1771,13 @@ fn riadok_zvuku(
 /// **H239:** koniec filmu s priechodom – `FILM_ZVUK_PRIECHOD format=… rychlost_hz=… podteceni=… chyb=… pauz=…
 /// posunov=…`.
 fn riadok_konca_priechodu(p: &Prehravanie, z: &PrudZvuku, hlas: &dyn Fn(&str)) {
+    // H274: registre vysielača HDMI aj na konci filmu s pokusom – stav vzorkovača (IH_AS_STAT0) po prehrávaní
+    if z.pokus.is_some()
+        && let Some(r) = crate::zvuk_cesta::priecinok_registrov_hdmi(Path::new("/"))
+            .and_then(|d| crate::zvuk_cesta::registre_zvuku_hdmi(&d))
+    {
+        hlas(&format!("ZVUK_HDMI_REGISTRE cesta=priechod_koniec {r}"));
+    }
     if let Some(info) = p.info().zvuk.as_ref().filter(|_| z.priechod()) {
         hlas(&crate::cesta_zvuku::riadok_konca(
             &info.kodek,
