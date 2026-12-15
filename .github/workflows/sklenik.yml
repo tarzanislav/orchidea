@@ -1674,6 +1674,82 @@ jobs:
             qemu-*.log
           if-no-files-found: warn
 
+  # A272 (vlastník 15. 12. 2026 20:21 – „obrazy na disku a na GitHube“, `claude/obrazy-ulozisko-plan.md`): obraz
+  # karty A (oficiálny: S3, bez S2) ako predbežné vydanie „obraz-skusobny“ – posledný zelený beh na main, prepisuje
+  # sa. Artefakty CI sa bez prihlásenia stiahnuť nedajú a po 90 dňoch zmiznú; vydanie áno. Zip má tú istú stavbu
+  # ako artefakt (obraz/sklenik-rpi.img) – Zapisovač ho otvorí rovnako. Stabilné vydanie urobí pracovný postup
+  # „Stabilný obraz“ (stabilny-obraz.yml) po overení na krabičkách.
+  vydanie-obrazu:
+    name: A272 – vydanie skúšobného obrazu (obraz-skusobny)
+    needs: [obraz]
+    if: ${{ !cancelled() && needs.obraz.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sklenik-rpi
+          path: artefakt
+      - name: Predbežné vydanie obrazu (nahradí predošlé)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test -f artefakt/obraz/sklenik-rpi.img
+          # A272 – vlastník 15. 12. 2026 20:23: „do imagesu nedávaj moje osobné údaje – API kľúče“. Verejný obraz
+          # nesmie mať nič osobné: len jeden oddiel (druhý s pamäťou krabičky vzniká až na karte), žiadny
+          # API-TOKENY.TXT, SKLENIK.TXT len s komentármi (Wi-Fi, meno a pod. pridá až Zapisovač na PC vlastníka).
+          sudo apt-get install -y -qq mtools > /dev/null
+          o=artefakt/obraz/sklenik-rpi.img
+          [ "$(sfdisk -d "$o" | grep -c 'start=')" = 1 ] || { echo "❌ obraz nemá práve jeden oddiel"; sfdisk -d "$o"; exit 1; }
+          zac=$(sfdisk -d "$o" | grep -o 'start= *[0-9]*' | grep -o '[0-9]*')
+          mdir -/ -b -i "$o@@$((zac * 512))" :: > subory.txt
+          if grep -iE 'API-TOKENY|KLUCE|ZALOHA|PRIHLAS' subory.txt; then echo "❌ osobný súbor v obraze"; exit 1; fi
+          mtype -i "$o@@$((zac * 512))" ::/SKLENIK.TXT | tr -d '\r' | grep -vE '^[[:space:]]*(#|$)' && {
+            echo "❌ SKLENIK.TXT v obraze má nastavenia (nie len komentáre)"; exit 1; } || true
+          if grep -aqE 'wifi_psk=[0-9a-f]{64}' "$o"; then echo "❌ kľúč Wi-Fi v obraze"; exit 1; fi
+          echo "✅ obraz bez osobných údajov: 1 oddiel, $(wc -l < subory.txt) súborov, SKLENIK.TXT len komentáre" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p balik/obraz && mv artefakt/obraz/sklenik-rpi.img balik/obraz/
+          (cd balik && zip -q -9 ../sklenik-rpi.zip obraz/sklenik-rpi.img)
+          cas=$(git -c safe.directory='*' log -1 --format=%cI "$GITHUB_SHA" 2>/dev/null || date -u +%FT%TZ)
+          cas=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .commit.committer.date 2>/dev/null || echo "$cas")
+          {
+            echo "druh=A-OFICIALNY-S3"
+            echo "kanal=skusobny"
+            echo "verzia=${GITHUB_SHA::7}"
+            echo "commit=$GITHUB_SHA"
+            echo "cas_commitu=$cas"
+            echo "beh=$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+            echo "subor=sklenik-rpi.zip $(stat -c %s sklenik-rpi.zip) sha256:$(sha256sum sklenik-rpi.zip | cut -d' ' -f1)"
+            echo "obraz=obraz/sklenik-rpi.img $(stat -c %s balik/obraz/sklenik-rpi.img) sha256:$(sha256sum balik/obraz/sklenik-rpi.img | cut -d' ' -f1)"
+          } > popis-obrazu.txt
+          cat popis-obrazu.txt
+          # tie isté poistky ako R264: novšie CI na main → vydá novší beh; terajšie vydanie novšie → nič
+          zmenene=$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...main" \
+            --jq '[.files[]?.filename | select(startswith(".github/workflows/"))] | length') || zmenene=0
+          if [ "$zmenene" != "0" ]; then
+            echo "### ⏭ Vydanie obraz-skusobny preskočené: main má novšie CI – vydá ho novší beh" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          stary=$(gh api "repos/$GH_REPO/releases/tags/obraz-skusobny" --jq .target_commitish 2>/dev/null) || stary=""
+          if [ -n "$stary" ] && [ "$stary" != "$GITHUB_SHA" ]; then
+            stav=$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...$stary" --jq .status 2>/dev/null) || stav=""
+            if [ "$stav" = "ahead" ]; then
+              echo "### ⏭ Vydanie obraz-skusobny preskočené: terajšie ${stary::7} je novšie" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          gh release delete obraz-skusobny --yes --cleanup-tag || true
+          for pokus in 1 2 3 4; do
+            [ "$pokus" -gt 1 ] && { echo "pokus $pokus o vydanie obraz-skusobny"; sleep $(( (pokus - 1) * 20 )); }
+            gh release create obraz-skusobny sklenik-rpi.zip popis-obrazu.txt --prerelease --target "$GITHUB_SHA" \
+              --title "Obraz ORCHIDEA OS – skúšobný ${GITHUB_SHA::7}" \
+              --notes "Obraz karty ORCHIDEA OS (Raspberry Pi, Odroid C4, X96 Max Plus) z posledného zeleného behu na main – skúšobný, prepisuje sa. Zapisuje sa Zapisovačom (sadic.exe): Vybrať → sklenik-rpi.zip. Stabilné obrazy sú vo vydaniach obraz-RRRR-MM-DD-*. popis-obrazu.txt: verzia, čas, veľkosti a odtlačky SHA-256." && break
+            [ "$pokus" -eq 4 ] && exit 1
+          done
+          echo "### ✅ Vydanie obraz-skusobny: ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
+
   # R264: predbežné vydanie „aktualizacia-klic“ – balík systému v pamäti z behu, ktorý prešiel všetkými skúškami
   # karty (štart v QEMU). Relácia A ho odtiaľ dá do priečinka MERANIA\_aktualizacia (artefakty CI sa bez
   # prihlásenia stiahnuť nedajú); nahradí sa pri každom úspešnom behu na main.
