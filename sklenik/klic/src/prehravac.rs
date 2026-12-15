@@ -410,7 +410,19 @@ fn schopnosti_zvuku_z_edid(
             podklad.analog = analog.as_deref() == Some(vy.meno.as_str());
             let povolenia = crate::cesta_zvuku::Povolenia::pre(volba, zlyhania, jadro_nlpcm);
             match schopnosti_vystupu(tv.as_ref(), &vy, analog.as_deref(), povolenia) {
-                Some(s) => {
+                Some(mut s) => {
+                    // H271: skúška priechodu cez I2S – každý druhý film s priechodom v 32 bitoch (bez 16-bitového
+                    // formátu si jadro prehrávania zvolí S32)
+                    use orchidea_media::r5::FormatVzoriekHdmi as F;
+                    if (s.priechod_ac3 || s.priechod_eac3)
+                        && s.formaty.contains(&F::S16Le)
+                        && s.formaty.contains(&F::S32Le)
+                        && crate::zvuk_cesta::skuska_priechodu_32_bitov(std::path::Path::new(
+                            crate::zvuk_cesta::SUBOR_SKUSKY_PRIECHODU,
+                        ))
+                    {
+                        s.formaty.retain(|f| *f != F::S16Le);
+                    }
                     let popis = format!("{}({})", vy.zariadenie, vy.meno);
                     (s, Some(vy), popis, podklad)
                 }
@@ -542,15 +554,22 @@ fn takt_vdec1_pred_dekoderom(
     let druh = td::druh("h264", sirka, vyska, fps);
     let zapnute = !std::path::Path::new(td::VYPNUTE).exists();
     let parameter = td::parameter_je();
+    // H271: pamäť karty blokuje len takt, pri ktorom (alebo nad ktorým) druh nestíhal – zlyhanie pri 250 MHz (H260)
+    // neblokuje 400 MHz (H270)
+    let vypocet = td::takt_pre(sirka, vyska, fps);
     let zlyhalo = zapnute
         && parameter
         && (PAMAT_TAKTU.lock().unwrap_or_else(|e| e.into_inner()).contains(&druh)
-            || td::zlyhalo_z_textu(
-                PAMAT_TAKTU_KARTA.get_or_init(|| {
-                    crate::pocasie_domova::karta().and_then(|k| td::citaj_pamat(&k).ok()).unwrap_or_default()
-                }),
-                &druh,
-            ));
+            || (vypocet != 0
+                && td::zlyhalo_pri_takte(
+                    PAMAT_TAKTU_KARTA.get_or_init(|| {
+                        crate::pocasie_domova::karta()
+                            .and_then(|k| td::citaj_pamat(&k).ok())
+                            .unwrap_or_default()
+                    }),
+                    &druh,
+                    vypocet,
+                )));
     let (mut mhz, mut dovod) = td::rozhodni(zapnute, parameter, zlyhalo, sirka, vyska, fps);
     if parameter {
         // aj 0 – predošlý prehrávač mohol skončiť bez upratania (pád, signál)
@@ -618,6 +637,19 @@ fn otvor_zvuk(
     let mut pz = PrudZvuku::otvor(&vy.zariadenie, &z.nastavenie).map_err(|e| ("alsa", e))?;
     if i2s_priechod {
         pz.obnov_stav_karty = karta;
+        // H271: skúška – tvar dávok tohto filmu a ďalší film s priechodom dostane druhý
+        println!(
+            "ZVUK_PRIECHOD_SKUSKA bitov={} (H271)",
+            if z.nastavenie.format == orchidea_media::r5::FormatVzoriekHdmi::S16Le { 16 } else { 32 }
+        );
+        crate::zvuk_cesta::skuska_priechodu_dalsia(Path::new(crate::zvuk_cesta::SUBOR_SKUSKY_PRIECHODU));
+    }
+    // H271: registre zvuku vysielača HDMI (Amlogic dw-hdmi, debugfs) po nastavení PCM – stav kanála, NLPCM,
+    // hlavička zvuku, N/CTS; porovnanie priechodu s PCM
+    if let Some(r) = crate::zvuk_cesta::priecinok_registrov_hdmi(Path::new("/"))
+        .and_then(|d| crate::zvuk_cesta::registre_zvuku_hdmi(&d))
+    {
+        println!("ZVUK_HDMI_REGISTRE cesta={} {r}", if i2s_priechod { "priechod" } else { "pcm" });
     }
     if crate::cesta_zvuku::s_poistkou(z) {
         pz.over_pohyb(|| std::thread::sleep(Duration::from_millis(60))).map_err(|e| ("hodiny", e))?;

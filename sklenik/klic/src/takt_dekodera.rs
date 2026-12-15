@@ -105,6 +105,15 @@ pub fn zlyhalo_z_textu(t: &str, druh: &str) -> bool {
     t.lines().any(|r| r.split_whitespace().next() == Some(druh))
 }
 
+/// **H271:** zlyhal druh pri takte aspoň `mhz`? Zlyhanie pri nižšom takte (H260 s rezervou 2× – napr. 1080p24 pri
+/// 250 MHz 14. 12.) nový vyšší takt (H270: 400 MHz) neblokuje; riadok bez čísla = zlyhanie pri akomkoľvek takte.
+pub fn zlyhalo_pri_takte(t: &str, druh: &str, mhz: u32) -> bool {
+    t.lines().any(|r| {
+        let mut c = r.split_whitespace();
+        c.next() == Some(druh) && c.next().and_then(|m| m.parse::<u32>().ok()).is_none_or(|m| m >= mhz)
+    })
+}
+
 /// Text pamäte s novým zlyhaním druhu pri takte `mhz` (`None` = už tam je); najviac [`NAJVIAC_DRUHOV`] riadkov –
 /// najstaršie vypadnú.
 pub fn text_so_zlyhanim(t: &str, druh: &str, mhz: u32) -> Option<String> {
@@ -343,6 +352,13 @@ mod skusky {
         assert!(zapamataj(&m, "h264_1920x1080@25", 333).unwrap());
         assert!(!zapamataj(&m, "h264_1920x1080@25", 333).unwrap(), "druhýkrát sa nezapisuje");
         assert!(zlyhalo_z_textu(&citaj_pamat(&m).unwrap(), "h264_1920x1080@25"));
+        // H271: zlyhanie pri 333 blokuje 333 a nižšie, nie vyšší takt; riadok bez čísla blokuje všetko
+        let t = citaj_pamat(&m).unwrap();
+        assert!(zlyhalo_pri_takte(&t, "h264_1920x1080@25", 333));
+        assert!(zlyhalo_pri_takte(&t, "h264_1920x1080@25", 250));
+        assert!(!zlyhalo_pri_takte(&t, "h264_1920x1080@25", 400));
+        assert!(!zlyhalo_pri_takte(&t, "h264_1920x1080@24", 250), "iný druh");
+        assert!(zlyhalo_pri_takte("h264_1920x1080@24\n", "h264_1920x1080@24", 400));
         let _ = std::fs::remove_dir_all(&d);
     }
 

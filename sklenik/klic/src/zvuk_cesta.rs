@@ -367,6 +367,92 @@ fn nastav(fd: i32, id: &ElemId, chcem: &Hodnota) -> Result<String, String> {
     Ok(popis)
 }
 
+/// **H271 – registre vysielača HDMI pre zvuk (dw-hdmi, Amlogic):** meno a adresa v mape registrov jadra
+/// (`drivers/gpu/drm/bridge/synopsys/dw-hdmi.h`, Linux 6.18.64; Amlogic `meson_dw_hdmi` – posun 0).
+pub const REGISTRE_ZVUKU_HDMI: [(&str, u32); 25] = [
+    ("AUD_CONF0", 0x3100),
+    ("AUD_CONF1", 0x3101),
+    ("AUD_CONF2", 0x3103),
+    ("AUD_INPUTCLKFS", 0x3206),
+    ("AUD_N1", 0x3200),
+    ("AUD_N2", 0x3201),
+    ("AUD_N3", 0x3202),
+    ("AUD_CTS1", 0x3203),
+    ("AUD_CTS2", 0x3204),
+    ("AUD_CTS3", 0x3205),
+    ("FC_AUDICONF0", 0x1025),
+    ("FC_AUDICONF1", 0x1026),
+    ("FC_AUDICONF2", 0x1027),
+    ("FC_AUDICONF3", 0x1028),
+    ("FC_AUDSCONF", 0x1063),
+    ("FC_AUDSV", 0x1065),
+    ("FC_AUDSU", 0x1066),
+    ("FC_AUDSCHNLS0", 0x1067),
+    ("FC_AUDSCHNLS1", 0x1068),
+    ("FC_AUDSCHNLS2", 0x1069),
+    ("FC_AUDSCHNLS3", 0x106A),
+    ("FC_AUDSCHNLS4", 0x106B),
+    ("FC_AUDSCHNLS7", 0x106E),
+    ("FC_AUDSCHNLS8", 0x106F),
+    ("FC_DATAUTO3", 0x10B7),
+];
+
+/// **H271:** priečinok mapy registrov vysielača HDMI v debugfs (`…/regmap/<zariadenie>hdmi-tx…`); `None` – jadro
+/// ho nemá (iná doska, debugfs nie je pripojený).
+pub fn priecinok_registrov_hdmi(koren: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut d: Vec<_> = std::fs::read_dir(koren.join("sys/kernel/debug/regmap"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains("hdmi-tx")))
+        .filter(|p| p.join("registers").is_file())
+        .collect();
+    d.sort();
+    d.into_iter().next()
+}
+
+/// **H271:** prečíta len vybrané registre z debugfs `registers` (riadky pevnej dĺžky „adresa: hodnota“). Jadro pri
+/// posune v súbore prečíta z hardvéru iba požadovaný register (`regmap_read_debugfs` – začiatok podľa pozície),
+/// ostatné registre (napr. FIFO zbernice DDC) sa nečítajú. Vráti „MENO=hh …“ alebo `None`.
+pub fn registre_zvuku_hdmi(priecinok: &std::path::Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(priecinok.join("registers")).ok()?;
+    // dĺžka riadku z prvého riadku (adresa 0)
+    let mut prvy = [0u8; 32];
+    let n = f.read(&mut prvy).ok()?;
+    let dlzka = prvy[..n].iter().position(|&b| b == b'\n')? as u64 + 1;
+    let mut casti = Vec::new();
+    for (meno, adresa) in REGISTRE_ZVUKU_HDMI {
+        f.seek(SeekFrom::Start(u64::from(adresa) * dlzka)).ok()?;
+        let mut r = vec![0u8; dlzka as usize];
+        f.read_exact(&mut r).ok()?;
+        let t = std::str::from_utf8(&r).ok()?.trim_end();
+        let (a, v) = t.split_once(": ")?;
+        if u32::from_str_radix(a, 16).ok()? != adresa {
+            return None;
+        }
+        casti.push(format!("{meno}={v}"));
+    }
+    Some(casti.join(" "))
+}
+
+/// **H271 – skúška priechodu cez I2S:** striedanie 16- a 32-bitového tvaru dávok IEC 61937 pri každom spustení
+/// priechodu (počítadlo v tmpfs `subor`, platí do reštartu). [F] 14. 12. 2026 na 02 X96 Max Plus: priechod v 16
+/// bitoch odoslaný bez chyby, televízor ticho; každý počutý film išiel v 32 bitoch. Vráti `true` = tento film
+/// 32 bitov (počítadlo sa nemení – posunie ho [`skuska_priechodu_dalsia`], až keď priechod naozaj začne).
+pub fn skuska_priechodu_32_bitov(subor: &std::path::Path) -> bool {
+    std::fs::read_to_string(subor).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0) % 2 == 1
+}
+
+/// **H271:** priechod začal – ďalší film s priechodom dostane druhý tvar.
+pub fn skuska_priechodu_dalsia(subor: &std::path::Path) {
+    let n: u64 = std::fs::read_to_string(subor).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    let _ = std::fs::write(subor, format!("{}\n", n + 1));
+}
+
+/// **H271:** počítadlo skúšky priechodu (tmpfs).
+pub const SUBOR_SKUSKY_PRIECHODU: &str = "/run/sklenik/priechod-skuska";
+
 #[cfg(test)]
 mod testy {
     use super::*;
@@ -423,5 +509,51 @@ mod testy {
         let p = pravidla(&c, "FRDDR_C");
         assert_eq!(p[2].1, Hodnota::Polozka("IN 2".into()));
         assert!(pravidla(&c, "FRDDR_D").is_empty());
+    }
+
+    /// H271: registre zvuku HDMI z debugfs – len vybrané riadky podľa pozície, kontrola adresy, chýbajúci priečinok.
+    #[test]
+    fn h271_registre_zvuku_hdmi_z_debugfs() {
+        let k = std::env::temp_dir().join(format!("h271-{}", std::process::id()));
+        let d = k.join("sys/kernel/debug/regmap/ff600000.hdmi-tx");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::create_dir_all(k.join("sys/kernel/debug/regmap/ff800000.i2c")).unwrap();
+        let mut t = String::new();
+        for a in 0..=0x3206u32 {
+            let v = match a {
+                0x3103 => 0x02,
+                0x1067 => 0x01,
+                0x1025 => 0x10,
+                _ => (a & 0xff) as u8,
+            };
+            t.push_str(&format!("{a:05x}: {v:02x}\n"));
+        }
+        std::fs::write(d.join("registers"), &t).unwrap();
+        assert_eq!(priecinok_registrov_hdmi(&k), Some(d.clone()));
+        let r = registre_zvuku_hdmi(&d).unwrap();
+        assert!(r.starts_with("AUD_CONF0=00 AUD_CONF1=01 AUD_CONF2=02 "), "{r}");
+        assert!(
+            r.contains("FC_AUDICONF0=10") && r.contains("FC_AUDSCHNLS0=01") && r.contains("FC_DATAUTO3=b7"),
+            "{r}"
+        );
+        // posunutý súbor (iná dĺžka riadku alebo chýbajúce registre) → nič, nie zlé hodnoty
+        std::fs::write(d.join("registers"), "0: 00\n1: 01\n").unwrap();
+        assert_eq!(registre_zvuku_hdmi(&d), None);
+        assert_eq!(priecinok_registrov_hdmi(&k.join("nie")), None);
+        let _ = std::fs::remove_dir_all(&k);
+    }
+
+    /// H271: striedanie 16 / 32 bitov pri skúške priechodu – prvé spustenie 16, druhé 32, tretie 16.
+    #[test]
+    fn h271_skuska_priechodu_strieda() {
+        let s = std::env::temp_dir().join(format!("h271-pocitadlo-{}", std::process::id()));
+        let _ = std::fs::remove_file(&s);
+        assert!(!skuska_priechodu_32_bitov(&s));
+        assert!(!skuska_priechodu_32_bitov(&s), "bez priechodu sa nestrieda");
+        skuska_priechodu_dalsia(&s);
+        assert!(skuska_priechodu_32_bitov(&s));
+        skuska_priechodu_dalsia(&s);
+        assert!(!skuska_priechodu_32_bitov(&s));
+        let _ = std::fs::remove_file(&s);
     }
 }
