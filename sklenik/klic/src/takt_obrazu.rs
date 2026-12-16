@@ -229,6 +229,12 @@ pub fn citaj() -> Option<StavObrazovky> {
         .find(|s| s.rezim.is_some())
 }
 
+/// **A H295 (16. 12. 2026):** VPU 500 MHz pri filme do 30 Hz (H276) dal na TV vlastníka **vodorovné pruhy celý čas
+/// a narastajúce kockatenie** (02 X96 Max Plus, H.264 1080p24, 19:21 a 19:46 – riadok `TAKT_VPU mhz=500
+/// dovod=film_do_30hz`). Hypotéza H276 sa nepotvrdila → predvolene vypnuté (film ostáva na 666 MHz); prepínač
+/// `takt_vpu_film` sa uplatní, len keď je toto `true`.
+pub const TAKT_VPU_FILM_POVOLENY: bool = false;
+
 #[cfg(test)]
 mod skusky {
     use super::*;

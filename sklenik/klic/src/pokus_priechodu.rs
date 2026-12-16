@@ -113,8 +113,14 @@ pub fn dalsi_variant(koren: &Path) -> (u64, Variant) {
         let _ = std::fs::create_dir_all(d);
     }
     let _ = std::fs::write(&cesta, format!("{}\n", n + 1));
-    (n, variant_pre(n))
+    (n, PEVNY_VARIANT.unwrap_or_else(|| variant_pre(n)))
 }
+
+/// **A H295 (16. 12. 2026, skúška vlastníka 19:11):** DD 5.1 (AC-3) hral na TV správne pri variante 1
+/// (NLPCM, `bpcuv_hore`, V = 0) – prvý štart po zapnutí; varianty 2 a 4 dali šum s tónom, 3 ticho, 5 šum. Pri 6. a 11.
+/// štarte (variant 1 hneď po variante 5 bez NLPCM) ticho – návrat z variantu 5 nie je úplný [H]. Preto už žiadne
+/// striedanie: každý štart priechodu cez I2S berie variant 1; počítadlo a riadok denníka ostávajú.
+pub const PEVNY_VARIANT: Option<Variant> = Some(VARIANTY[0]);
 
 /// Jedno slovo I2S: `slovo` = 16 bitov IEC 61937, `b` = začiatok bloku (len ľavý podrámec rámca 0 z 192), `c` = bit
 /// stavu kanála tohto rámca, `v` = bit platnosti; U = 0. P = párna parita časových úsekov 4–31 podrámca IEC 60958
@@ -291,9 +297,11 @@ mod skusky {
         for _ in 0..VARIANTY.len() + 1 {
             videne.push(dalsi_variant(&d));
         }
+        // A H295: pevný variant 1 pri každom štarte (počítadlo ide ďalej)
         assert_eq!(videne[0], (0, VARIANTY[0]));
-        assert_eq!(videne[4], (4, VARIANTY[4]));
+        assert_eq!(videne[4], (4, VARIANTY[0]));
         assert_eq!(videne[5], (5, VARIANTY[0]));
+        assert_eq!(variant_pre(4), VARIANTY[4]);
         std::fs::write(d.join(POCITADLO), "nezmysel").unwrap();
         assert_eq!(dalsi_variant(&d).0, 0);
         let mut stav = [0u8; 24];

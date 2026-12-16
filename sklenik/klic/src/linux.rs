@@ -4244,6 +4244,7 @@ pub fn spusti() {
                         (_, "film")
                             if !hybrid.bezi()
                                 && (film.bezi() || tv_domov.prehrava())
+                                && crate::takt_obrazu::TAKT_VPU_FILM_POVOLENY
                                 && novinka(&nastavenie, "takt_vpu_film") =>
                         {
                             crate::takt_obrazu::takt_vpu_pri_filme(

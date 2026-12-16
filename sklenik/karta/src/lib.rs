@@ -766,7 +766,7 @@ pub const NOVINKY: [(&str, &str); 25] = [
     ),
     (
         "takt_vpu_film",
-        "takt obvodu obrazu VPU pri filme v režime do 30 Hz (1080p24/25/30) 500 MHz namiesto 666 – chladnejšie (H276)",
+        "takt VPU pri filme do 30 Hz 500 MHz (H276) – od 16. 12. vypnuté v kóde, pruhy na TV (A H295)",
     ),
 ];
 
