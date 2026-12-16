@@ -1544,6 +1544,38 @@ impl ChladnePrehravanie {
     }
 }
 
+/// **H281 (návrh dvojice H282+H283 #1, A 16. 12. 2026) – strop na energeticky najúčinnejšom takte.** Napätie
+/// procesora S905X3 (`meson-sm1.dtsi`, tabuľka OPP) rastie nad 1608 MHz prudko: 1000–1608 MHz 770–810 mV, 1704 MHz
+/// 850 mV, 1800 MHz 900 mV, 1908 MHz 950 mV [F]. Energeticky najúčinnejší takt (najlepší pomer výkonu a spotreby –
+/// nad ním treba neúmerne vyššie napätie) je teda 1608 MHz: operácia stojí (810/950)² ≈ 0,73 energie pri 1908 MHz
+/// a príkon pri plnom vyťažení ~0,61 (1608/1908 · 0,73) za cenu ~19 % dlhšieho času [H – dynamická zložka, únik bez
+/// zmeny]. Domov medzi filmami (plagáty, obnovy S3) bežal na 4 jadrách až do 1908 MHz a krabičku zohrieval pred
+/// ďalším filmom (H276 [F]: 58,1 → 61,2 °C za 29 s v menu).
+///
+/// Preto TV krabička nad [`NAJUCINNEJSI_TAKT_KHZ`] nejde, **okrem odozvy na kláves**: [`ODOZVA_PLNY_TAKT_S`] po
+/// stlačení smie strážca plný takt (Domov reaguje rýchlo ako doteraz). Strop len **znižuje** – keď regulátor
+/// (teplota) chce menej, platí jeho úroveň. Počet jadier sa nemení. Prepínač SKLENIK.TXT `najucinnejsi_takt=nie`.
+pub const NAJUCINNEJSI_TAKT_KHZ: u32 = 1_608_000;
+/// Ako dlho po stlačení klávesu smie procesor nad energeticky najúčinnejší takt (s) – vykreslenie odozvy Domova
+/// trvá desatiny sekundy.
+pub const ODOZVA_PLNY_TAKT_S: f64 = 2.0;
+
+/// Úroveň obmedzená na energeticky najúčinnejší takt: najvyšší takt z `takty_khz` ≤ [`NAJUCINNEJSI_TAKT_KHZ`]; príkon a výkon ako v
+/// [`urovne`]. `od_klavesu_s` = čas od posledného stlačenia; `takt_khz == 0` (doska bez DVFS) sa nemení.
+pub fn strop_najucinnejsieho_taktu(u: Uroven, takty_khz: &[u32], jadier: u32, od_klavesu_s: f64) -> Uroven {
+    if u.takt_khz <= NAJUCINNEJSI_TAKT_KHZ || od_klavesu_s < ODOZVA_PLNY_TAKT_S || jadier == 0 {
+        return u;
+    }
+    let Some(strop) = takty_khz.iter().copied().filter(|&t| t > 0 && t <= NAJUCINNEJSI_TAKT_KHZ).max() else {
+        return u;
+    };
+    let fmax = takty_khz.iter().copied().max().unwrap_or(strop).max(1);
+    let f_ = strop as f64 / fmax as f64;
+    let v = 0.8 + 0.2 * f_;
+    let podiel = u.jadra as f64 / jadier as f64;
+    Uroven { jadra: u.jadra, takt_khz: strop, prikon: podiel * f_ * v * v, vykon: podiel * f_ }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -3597,5 +3629,43 @@ mod skusky_h276 {
         assert!(r.is_some_and(|r| !r.contains("zvuk dekóduje procesor")));
         let u = c.obmedz(urovne(&[600_000, 1_400_000], 4)[0], true);
         assert_eq!(u.jadra, 1, "núdza na doske bez vypínania: regulátor rozhoduje sám");
+    }
+}
+
+/// H281: strop na energeticky najúčinnejšom takte.
+#[cfg(test)]
+mod skusky_najucinnejsieho_taktu {
+    use super::*;
+
+    const S905X3: [u32; 8] =
+        [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+
+    fn u(jadra: u32, takt_khz: u32) -> Uroven {
+        Uroven { jadra, takt_khz, prikon: 1.0, vykon: 1.0 }
+    }
+
+    #[test]
+    fn h281_najucinnejsi_takt_1608_mimo_odozvy() {
+        // Domov na pozadí (plagáty): 4 jadrá 1908 MHz → 1608 MHz, jadrá ostávajú
+        let k = strop_najucinnejsieho_taktu(u(4, 1_908_000), &S905X3, 4, 30.0);
+        assert_eq!((k.jadra, k.takt_khz), (4, 1_608_000));
+        // príkon podľa modelu úrovní (napätie 0,8 + 0,2 · f) – nižší ako na 1908 MHz
+        assert!(k.prikon < 0.8 && k.prikon > 0.75, "{}", k.prikon);
+        assert!((k.vykon - 1_608_000.0 / 1_908_000.0).abs() < 1e-9);
+        // odozva na kláves: 2 s plný takt
+        assert_eq!(strop_najucinnejsieho_taktu(u(4, 1_908_000), &S905X3, 4, 0.5).takt_khz, 1_908_000);
+        assert_eq!(strop_najucinnejsieho_taktu(u(4, 1_908_000), &S905X3, 4, 2.0).takt_khz, 1_608_000);
+        // regulátor chce menej → jeho úroveň platí
+        assert_eq!(strop_najucinnejsieho_taktu(u(2, 1_200_000), &S905X3, 4, 99.0), u(2, 1_200_000));
+        assert_eq!(strop_najucinnejsieho_taktu(u(1, 1_608_000), &S905X3, 4, 99.0), u(1, 1_608_000));
+        // doska bez DVFS, neznáme takty
+        assert_eq!(strop_najucinnejsieho_taktu(u(4, 0), &S905X3, 4, 99.0), u(4, 0));
+        assert_eq!(strop_najucinnejsieho_taktu(u(4, 1_908_000), &[], 4, 99.0), u(4, 1_908_000));
+        assert_eq!(
+            strop_najucinnejsieho_taktu(u(4, 1_908_000), &[1_800_000, 1_908_000], 4, 99.0),
+            u(4, 1_908_000)
+        );
+        // 1704 a 1800 MHz tiež na 1608 MHz
+        assert_eq!(strop_najucinnejsieho_taktu(u(3, 1_800_000), &S905X3, 4, 10.0).takt_khz, 1_608_000);
     }
 }
