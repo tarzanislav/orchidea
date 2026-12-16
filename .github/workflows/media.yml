@@ -22,13 +22,24 @@ on:
       - "hevc/src/odtlacok.rs"
       - "Cargo.lock"
       - ".github/workflows/media.yml"
+      # A H286: prepínač 32-bit (zmrazene/zapnute)
+      - ".github/orchidea-32bit.txt"
   pull_request:
     paths:
       - "media/**"
   workflow_dispatch:
+    inputs:
+      kanarik32:
+        description: "A H286: pri zmrazenom 32-bite merať aj na ARMv7/ARMv6 ako kanárik"
+        type: boolean
+        default: false
+  # A H286: týždenný kanárik 32-bitu pri zmrazenom stave – nedeľa 02:37 UTC (03:37 SEČ)
+  schedule:
+    - cron: "37 2 * * 0"
 
+# A H286: týždenný kanárik 32-bitu (plán) má vlastnú skupinu – beh z push ho nezruší a on nezruší beh z push
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-kanarik32' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -39,6 +50,28 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # A H286 (vlastník 16. 12. 2026 11:18: „súhlasím s vypnutím 32 bit“): prepínač .github/orchidea-32bit.txt – úloha
+  # meranie meria na ARMv7/ARMv6 len podľa výstupu tejto malej úlohy
+  nastavenie:
+    name: Nastavenie – 32-bit (ARMv6, ARMv7) zmrazený alebo zapnutý
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      bit32: ${{ steps.prepinac.outputs.bit32 }}
+      kanarik: ${{ steps.prepinac.outputs.kanarik }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github/orchidea-32bit.txt
+            nastroje/prepinac_32bit.sh
+          sparse-checkout-cone-mode: false
+      - name: Prepínač 32-bit
+        id: prepinac
+        env:
+          KANARIK_RUCNE: ${{ inputs.kanarik32 == true }}
+        run: sh nastroje/prepinac_32bit.sh
+
   rozhodca:
     name: Médiá – kontajnery proti rozhodcovi (FFmpeg, ffprobe, mkvmerge)
     runs-on: ubuntu-latest
@@ -177,32 +210,47 @@ jobs:
 
   meranie:
     name: Médiá – samomeranie media_meranie (R6) a rovnaký výstup na x86-64, AArch64, ARMv7, ARMv6 (R307)
+    # A H286: ARMv7 a ARMv6 len pri „zapnute“ v .github/orchidea-32bit.txt alebo ako kanárik (vtedy nič neblokuje);
+    # x86-64 a AArch64 vždy. Úloha nezávisí od výsledku nastavenia – bez neho meria len 64-bit.
+    needs: [nastavenie]
+    if: ${{ !cancelled() }}
+    continue-on-error: ${{ needs.nastavenie.outputs.kanarik == 'ano' }}
     runs-on: ubuntu-latest
+    env:
+      BIT32: ${{ needs.nastavenie.outputs.bit32 }}
     steps:
       - uses: actions/checkout@v5
       - name: Nástroje (FFmpeg len zapisuje skúšobné súbory a je rozhodcom dĺžky)
         run: |
-          sh nastroje/balicky.sh ffmpeg qemu-user gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
-          rustup toolchain install && rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf arm-unknown-linux-musleabihf
+          sh nastroje/balicky.sh ffmpeg qemu-user gcc-aarch64-linux-gnu $([ "$BIT32" = ano ] && echo gcc-arm-linux-gnueabihf)
+          rustup toolchain install && rustup target add aarch64-unknown-linux-musl
+          if [ "$BIT32" = ano ]; then rustup target add armv7-unknown-linux-musleabihf arm-unknown-linux-musleabihf; fi
       - name: Zostavenie – staticky pre procesory kariet KLÍČA
         run: |
           cargo build --locked --release -p orchidea-media --example media_meranie
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc \
             cargo build --locked --release -p orchidea-media --example media_meranie --target aarch64-unknown-linux-musl
-          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-gnueabihf-gcc \
-            cargo build --locked --release -p orchidea-media --example media_meranie --target armv7-unknown-linux-musleabihf
-          CARGO_TARGET_ARM_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-gnueabihf-gcc \
-            cargo build --locked --release -p orchidea-media --example media_meranie --target arm-unknown-linux-musleabihf
+          if [ "$BIT32" = ano ]; then
+            CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-gnueabihf-gcc \
+              cargo build --locked --release -p orchidea-media --example media_meranie --target armv7-unknown-linux-musleabihf
+            CARGO_TARGET_ARM_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-gnueabihf-gcc \
+              cargo build --locked --release -p orchidea-media --example media_meranie --target arm-unknown-linux-musleabihf
+          fi
           file target/*/release/examples/media_meranie
       - name: Skúšobné súbory, meranie a odtlačok na všetkých procesoroch
         shell: bash
         run: |
           echo "### Médiá – samomeranie dekódovania (media_meranie, R6)" >> "$GITHUB_STEP_SUMMARY"
           r=target; e=release/examples/media_meranie
-          python3 media/nastroje/over_meranie.py "$RUNNER_TEMP/meranie" "$r/$e" \
-            "aarch64=qemu-aarch64 -cpu cortex-a53 $r/aarch64-unknown-linux-musl/$e" \
-            "armv7=qemu-arm -cpu cortex-a7 $r/armv7-unknown-linux-musleabihf/$e" \
-            "armv6=qemu-arm -cpu arm1176 $r/arm-unknown-linux-musleabihf/$e" | tee -a "$GITHUB_STEP_SUMMARY"
+          platformy=("aarch64=qemu-aarch64 -cpu cortex-a53 $r/aarch64-unknown-linux-musl/$e")
+          if [ "$BIT32" = ano ]; then
+            platformy+=("armv7=qemu-arm -cpu cortex-a7 $r/armv7-unknown-linux-musleabihf/$e"
+                        "armv6=qemu-arm -cpu arm1176 $r/arm-unknown-linux-musleabihf/$e")
+          else
+            echo "- ⏸ ARMv7 a ARMv6: 32-bit zmrazený (.github/orchidea-32bit.txt, A H286) – meria sa len x86-64 a AArch64" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          python3 media/nastroje/over_meranie.py "$RUNNER_TEMP/meranie" "$r/$e" "${platformy[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   fuzzer:
     name: Médiá – dlhý fuzzer čítačiek (R211)

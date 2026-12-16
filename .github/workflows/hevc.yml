@@ -12,6 +12,8 @@ on:
       - "jadro/**"
       - "Cargo.lock"
       - ".github/workflows/hevc.yml"
+      # A H286: prepínač 32-bit (zmrazene/zapnute)
+      - ".github/orchidea-32bit.txt"
   pull_request:
     paths:
       - "hevc/**"
@@ -26,9 +28,17 @@ on:
         description: "Porovnanie A/B: počty vlákien oddelené medzerou (behúň má 4 jadrá)"
         required: false
         default: "1"
+      kanarik32:
+        description: "A H286: pri zmrazenom 32-bite spustiť aj HEVC ARMv7 ako kanárik"
+        type: boolean
+        default: false
+  # A H286: týždenný kanárik 32-bitu pri zmrazenom stave – nedeľa 02:17 UTC (03:17 SEČ)
+  schedule:
+    - cron: "17 2 * * 0"
 
+# A H286: týždenný kanárik 32-bitu (plán) má vlastnú skupinu – beh z push ho nezruší a on nezruší beh z push
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-kanarik32' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -39,6 +49,28 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # A H286 (vlastník 16. 12. 2026 11:18: „súhlasím s vypnutím 32 bit“): prepínač .github/orchidea-32bit.txt – úloha
+  # rpi32 sa riadi výstupom tejto malej úlohy (podmienka úlohy nevie čítať súbory ani env)
+  nastavenie:
+    name: Nastavenie – 32-bit (ARMv6, ARMv7) zmrazený alebo zapnutý
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      bit32: ${{ steps.prepinac.outputs.bit32 }}
+      kanarik: ${{ steps.prepinac.outputs.kanarik }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github/orchidea-32bit.txt
+            nastroje/prepinac_32bit.sh
+          sparse-checkout-cone-mode: false
+      - name: Prepínač 32-bit
+        id: prepinac
+        env:
+          KANARIK_RUCNE: ${{ inputs.kanarik32 == true }}
+        run: sh nastroje/prepinac_32bit.sh
+
   toky:
     name: HEVC – ${{ matrix.meno }}
     strategy:
@@ -271,7 +303,10 @@ jobs:
   rpi32:
     # 32-bitový systém na RPi 2/3/4 (Raspberry Pi OS 32-bit): ARMv7 s NEON (Cortex-A7/A53/A72 ho majú), skúška v QEMU
     name: HEVC – Raspberry Pi 32-bit (ARMv7 s NEON, QEMU)
-    needs: toky
+    # A H286: len pri „zapnute“ v .github/orchidea-32bit.txt alebo ako kanárik (vtedy nič neblokuje)
+    needs: [toky, nastavenie]
+    if: needs.nastavenie.outputs.bit32 == 'ano'
+    continue-on-error: ${{ needs.nastavenie.outputs.kanarik == 'ano' }}
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: -D warnings -C target-feature=+neon

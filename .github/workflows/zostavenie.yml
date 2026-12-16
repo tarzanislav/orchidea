@@ -6,12 +6,23 @@ on:
     paths-ignore:
       - "**.md"
   pull_request:
+  # A H286: 32-bit zmrazený (.github/orchidea-32bit.txt) – kanárik ARMv6/ARMv7 ručne alebo raz za týždeň
+  workflow_dispatch:
+    inputs:
+      kanarik32:
+        description: "A H286: pri zmrazenom 32-bite spustiť aj skúšky ARMv6/ARMv7 ako kanárik"
+        type: boolean
+        default: false
+  # nedeľa 01:47 UTC (02:47 SEČ) – 30 min po kanárikovi karty (sklenik.yml)
+  schedule:
+    - cron: "47 1 * * 0"
 
 # viac relácií posiela zmeny súbežne: bežiaci beh dobehne (inak by sa ORCHIDEA Zapisovač pre Windows pri
 # štyroch reláciách takmer nikdy nedostavil – 27. 11. zrušené 4 behy za sebou); čakať smie len najnovší,
 # starší čakajúci ho nahradí (obsahuje aj jeho zmeny) – R250, rovnako ako karta (R228)
+# A H286: týždenný kanárik 32-bitu (plán) má vlastnú skupinu – beh z push nezdrží
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-kanarik32' || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -22,6 +33,28 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # A H286 (vlastník 16. 12. 2026 11:18: „súhlasím s vypnutím 32 bit“): prepínač .github/orchidea-32bit.txt – úlohy
+  # rpi32 a rpi1 sa riadia výstupom tejto malej úlohy (podmienka úlohy nevie čítať súbory ani env)
+  nastavenie:
+    name: Nastavenie – 32-bit (ARMv6, ARMv7) zmrazený alebo zapnutý
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      bit32: ${{ steps.prepinac.outputs.bit32 }}
+      kanarik: ${{ steps.prepinac.outputs.kanarik }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github/orchidea-32bit.txt
+            nastroje/prepinac_32bit.sh
+          sparse-checkout-cone-mode: false
+      - name: Prepínač 32-bit
+        id: prepinac
+        env:
+          KANARIK_RUCNE: ${{ inputs.kanarik32 == true }}
+        run: sh nastroje/prepinac_32bit.sh
+
   kontrola:
     name: Formát a kontrola kódu
     runs-on: ubuntu-latest
@@ -269,6 +302,10 @@ jobs:
 
   rpi32:
     name: Skúšky – Raspberry Pi 32-bit (ARMv7, QEMU)
+    # A H286: len pri „zapnute“ v .github/orchidea-32bit.txt alebo ako kanárik (vtedy nič neblokuje)
+    needs: [nastavenie]
+    if: needs.nastavenie.outputs.bit32 == 'ano'
+    continue-on-error: ${{ needs.nastavenie.outputs.kanarik == 'ano' }}
     runs-on: ubuntu-latest
     env:
       ORCHIDEA_BEZ_GPU: "1"
@@ -300,6 +337,10 @@ jobs:
 
   rpi1:
     name: Skúšky – Raspberry Pi 1 a Zero (ARMv6 – procesor ARM1176, 1 jadro, 512 MB, QEMU)
+    # A H286: len pri „zapnute“ v .github/orchidea-32bit.txt alebo ako kanárik (vtedy nič neblokuje)
+    needs: [nastavenie]
+    if: needs.nastavenie.outputs.bit32 == 'ano'
+    continue-on-error: ${{ needs.nastavenie.outputs.kanarik == 'ano' }}
     runs-on: ubuntu-latest
     env:
       # statický program s knižnicou musl pre ARMv6: knižnice a štartovací kód Ubuntu sú pre ARMv7
