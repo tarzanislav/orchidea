@@ -452,6 +452,7 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI v CI nemá dočasný priečinok (temp_dir)")]
     fn a272_bez_pokynu_ziadna_siet_s_pokynom_stiahne_a_prepise() {
         let d = docasny("pokyn");
         let obrazy = d.join("OBRAZY");
@@ -489,6 +490,7 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI v CI nemá dočasný priečinok (temp_dir)")]
     fn a272_stabilny_do_vlastneho_priecinka_a_zly_odtlacok() {
         let d = docasny("stabilny");
         let obrazy = d.join("OBRAZY");
