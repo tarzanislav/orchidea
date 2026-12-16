@@ -308,6 +308,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn h281_cip_a_subor_regmap() {
         assert!(je_sm1(b"amediatech,x96-air-gbit\0amlogic,sm1\0"));
         assert!(!je_sm1(b"raspberrypi,4-model-b\0brcm,bcm2711\0"));

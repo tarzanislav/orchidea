@@ -1285,6 +1285,7 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn h281_rychlost_linky_z_sys() {
         let k = std::env::temp_dir().join(format!("h281-net-{}", std::process::id()));
         let _ = fs::remove_dir_all(&k);
