@@ -8630,7 +8630,13 @@ pub struct RiadenieTv {
     setric: Option<u16>,
     /// **H173:** šetrič „Čierna obrazovka“ (`SETRIC N C`) – po N min čierny obraz (`OBRAZ cierny`, nič sa nekreslí)
     setric_cierna: bool,
+    /// **H287:** udalosti predchladenia z Domova (detail filmu, odložená práca) – vyberie ich hlavná slučka
+    /// ([`RiadenieTv::vezmi_predchladenie`]); bez obmedzenia rastu nie – najviac [`NAJVIAC_UDALOSTI_PREDCHLADENIA`]
+    predchladenie: Vec<crate::predchladenie::Udalost>,
 }
+
+/// **H287:** najviac toľko nevybratých udalostí predchladenia (Domov ich posiela raz za epizódu a druh).
+const NAJVIAC_UDALOSTI_PREDCHLADENIA: usize = 64;
 
 /// H37: riadok Domova „spusti aplikáciu hybridu“ (`HYBRID <kód jazyka Domova>`) – Domov potom sám skončí.
 const RIADOK_HYBRID: &str = "HYBRID";
@@ -8663,6 +8669,9 @@ enum RiadokDomova<'a> {
     Setric(u16, bool),
     /// **H198 N1:** Domov opustil prehrávač (`OPUSTENY_PREHRAVAC pid=<n>`) – stav D po SIGKILL
     Opusteny(i32),
+    /// **H287:** predchladenie – otvorený detail filmu alebo odložená práca (nejde priamo do záznamu, súhrn píše
+    /// správca v riadkoch `PREDCHLADENIE`)
+    Predchladenie(crate::predchladenie::Udalost),
     /// ostatné – do záznamu
     Zaznam(&'a str),
 }
@@ -8697,6 +8706,7 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
         "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
         "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
         t if t.starts_with("TV FILM_OTVARA ") => RiadokDomova::LenPoistke,
+        t if let Some(u) = crate::predchladenie::udalost_z_riadku(t) => RiadokDomova::Predchladenie(u),
         t if let Some((n, cierna)) = setric_z_riadku(t) => RiadokDomova::Setric(n, cierna),
         t if let Some(pid) = t
             .strip_prefix(RIADOK_OPUSTENY)
@@ -8829,6 +8839,11 @@ impl RiadenieTv {
                                         LEHOTA_OPUSTENEHO.as_secs()
                                     ));
                                     self.opustene.push((pid, teraz));
+                                }
+                                RiadokDomova::Predchladenie(u) => {
+                                    if self.predchladenie.len() < NAJVIAC_UDALOSTI_PREDCHLADENIA {
+                                        self.predchladenie.push(u);
+                                    }
                                 }
                                 RiadokDomova::Zaznam(r) => h.push(format!("TV (A8): {r}")),
                             }
@@ -9124,6 +9139,11 @@ impl RiadenieTv {
     /// A8 (4. 12. 2026): Domov poslal `VYPNUT` od posledného volania.
     pub fn vezmi_vypnut(&mut self) -> bool {
         std::mem::take(&mut self.vypnut)
+    }
+
+    /// **H287:** udalosti predchladenia z Domova od posledného výberu (detail filmu, odložená práca na pozadí).
+    pub fn vezmi_predchladenie(&mut self) -> Vec<crate::predchladenie::Udalost> {
+        std::mem::take(&mut self.predchladenie)
     }
 
     /// **H198 N1:** treba riadený reštart pre opustený prehrávač? Hlavná slučka volá každé kolo (`zije` – stav
@@ -10213,6 +10233,14 @@ mod skusky {
         assert_eq!(riadok_domova("VYPNUT"), RiadokDomova::Vypnut);
         assert_eq!(riadok_domova("PREHRAVANIE 1\r"), RiadokDomova::Prehravanie(true));
         assert_eq!(riadok_domova("PREHRAVANIE 0"), RiadokDomova::Prehravanie(false));
+        // H287: predchladenie – udalosť pre správcu, nie riadok záznamu
+        use crate::predchladenie::{Druh, Udalost};
+        assert_eq!(riadok_domova("PREDCHLADENIE detail"), RiadokDomova::Predchladenie(Udalost::Detail));
+        assert_eq!(
+            riadok_domova("PREDCHLADENIE odklad vytah"),
+            RiadokDomova::Predchladenie(Udalost::Odklad(Druh::Vytah))
+        );
+        assert!(matches!(riadok_domova("PREDCHLADENIE koniec dovod=film"), RiadokDomova::Zaznam(_)));
         // H89, H94: šetrič (album aj Nočná orchidea) – nejde do záznamu
         assert_eq!(riadok_domova("SETRIC 10\r"), RiadokDomova::Setric(10, false));
         assert_eq!(riadok_domova("SETRIC 0"), RiadokDomova::Setric(0, false));

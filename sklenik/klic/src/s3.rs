@@ -4833,6 +4833,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         };
         match pokoj {
             Some(p) if p < self.nahodne.pokoj => Err(BrzdaZberu::Cakaj(self.nahodne.pokoj - p)),
+            // H287: predchladenie – po filme / pri detaile filmu práca počká (sieť sa kvôli nej nebudí)
+            _ if self.odlozit(crate::predchladenie::Druh::Zber) => {
+                Err(BrzdaZberu::Cakaj(crate::predchladenie::ZNOVA_O))
+            }
             // H254 N1: sieť pre prácu na pozadí
             _ if !(self.siet_pozadia)() => Err(BrzdaZberu::Cakaj(crate::domov_pokoj::SIET_DOMOVA_POCKAT)),
             _ => Ok(()),
@@ -4840,6 +4844,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     }
 
     /// **H181 D1:** o koľko zobudiť čakajúce vlákno na krok zberu (`None` = nebudiť – čaká sa na príkaz).
+    /// **H287:** predchladenie drží prácu na pozadí – `true` = odložiť (Domov ohlási správcovi raz za epizódu a druh).
+    fn odlozit(&self, druh: crate::predchladenie::Druh) -> bool {
+        let drz = (self.predchladenie)();
+        if drz {
+            crate::predchladenie::nahlas_odklad(druh);
+        }
+        drz
+    }
+
     fn budenie_zberu(&self) -> Option<Duration> {
         const NAJMENEJ: Duration = Duration::from_millis(50);
         match self.podmienky_zberu() {
@@ -4993,6 +5006,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         };
         match pokoj {
             Some(p) if p < sv::POKOJ => Err((Some(sv::POKOJ - p), false)),
+            // H287: predchladenie – po filme / pri detaile filmu výťah počká (sieť sa kvôli nemu nebudí)
+            _ if self.odlozit(crate::predchladenie::Druh::Vytah) => {
+                Err((Some(crate::predchladenie::ZNOVA_O), false))
+            }
             // H254 N1: sieť pre prácu na pozadí (KLÍČ ju v pokoji uspí) – prvá žiadosť počká, kým sa zobudí
             _ if !(self.siet_pozadia)() => Err((Some(crate::domov_pokoj::SIET_DOMOVA_POCKAT), false)),
             _ => Ok(dnes),
@@ -5198,6 +5215,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let treba = if detaily { sv::POKOJ } else { sp::POKOJ_KNIZNICE };
         match pokoj {
             Some(p) if p < treba => Err((Some(treba - p), false)),
+            // H287: predchladenie – po filme / pri detaile filmu párovanie počká (sieť sa kvôli nemu nebudí)
+            _ if self.odlozit(crate::predchladenie::Druh::Parovanie) => {
+                Err((Some(crate::predchladenie::ZNOVA_O), false))
+            }
             // H254 N1: sieť pre prácu na pozadí
             _ if !(self.siet_pozadia)() => Err((Some(crate::domov_pokoj::SIET_DOMOVA_POCKAT), false)),
             _ => Ok((dnes, ciele)),
@@ -6221,6 +6242,9 @@ struct VlaknoS3<M> {
     pokoj_klaves: fn() -> Option<Duration>,
     /// **H190 D6:** relácia má na obrazovke detail ([`DETAIL_NA_OBRAZOVKE`]) – zber na pozadí čaká
     detail_otvoreny: fn() -> bool,
+    /// **H287:** predchladenie – správca systému drží prácu na pozadí (po filme, pri detaile filmu;
+    /// [`crate::predchladenie::drzi`]) – zber, výťah a párovanie počkajú (pred žiadosťou o sieť)
+    predchladenie: fn() -> bool,
     /// **H154:** detail vopred sa v teple vynechal – riadok do záznamu raz, kým krabička nevychladne
     detail_vopred_v_teple: bool,
     /// H71: posledný predohrev bez domova v pamäti a bez klienta (S3 nenastavené) – karta sa potom skúša najviac
@@ -6406,6 +6430,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             hra_film: if cfg!(test) { || false } else { crate::tv_obrazovka::hra_film },
             pokoj_klaves: if cfg!(test) { || None } else { crate::plagaty::pokoj },
             detail_otvoreny: if cfg!(test) { || false } else { detail_na_obrazovke },
+            predchladenie: if cfg!(test) { || false } else { crate::predchladenie::drzi },
             detail_vopred_v_teple: false,
             hdmi: if cfg!(test) { || 0 } else { generacia_hdmi },
             poradie,
@@ -12373,9 +12398,13 @@ impl RelaciaS3 {
     /// Správa z vlákna S3.
     /// **H190 D6:** vláknu S3 (zber Náhodného výberu na pozadí), či je na obrazovke detail – vtedy sa nezbiera
     /// (Prehrať nikdy nečaká na stranu zberu).
+    /// **H287:** otvorenie detailu (prechod z inej obrazovky) ohlási správcovi – predchladenie pred filmom.
     fn oznam_detail(&self) {
-        DETAIL_NA_OBRAZOVKE
-            .store(matches!(self.obrazovka, ObrazovkaS3::Detail(_)), std::sync::atomic::Ordering::Relaxed);
+        let detail = matches!(self.obrazovka, ObrazovkaS3::Detail(_));
+        let pred = DETAIL_NA_OBRAZOVKE.swap(detail, std::sync::atomic::Ordering::Relaxed);
+        if detail && !pred {
+            crate::predchladenie::nahlas_detail();
+        }
     }
 
     pub fn sprava(&mut self, s: SpravaS3) -> VysledokS3 {

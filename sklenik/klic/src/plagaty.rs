@@ -2213,6 +2213,15 @@ impl Teplo {
     }
 }
 
+impl Teplo {
+    /// **H287:** predchladenie – správca systému drží prácu na pozadí (po filme, pri detaile filmu). Platí len pre
+    /// prácu, ktorú nikto nečaká (z karty do RAM vopred, rozohriatie); viditeľné plagáty a predčítanie zo siete
+    /// (slúži prehliadaniu) nie. Skúšky bez súboru správcu.
+    fn predchladenie(&self) -> bool {
+        !cfg!(test) && crate::predchladenie::drzi()
+    }
+}
+
 impl std::fmt::Debug for Teplo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Teplo(cieľ {} °C)", self.ciel)
@@ -3561,6 +3570,12 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
         }
         let povolenych = v.vlakien;
         let teplo = teplota.is_some_and(|t| t >= v.teplo.ciel - PREDCITANIE_POD_CIELOM);
+        // H287: predchladenie – z karty do RAM vopred počká (nezahodí sa – pôjde pri ďalšej práci po uvoľnení)
+        let drz_vopred =
+            !teplo && (!s.vopred.is_empty() || s.rozohriatie.is_some()) && v.teplo.predchladenie();
+        if drz_vopred {
+            crate::predchladenie::nahlas_odklad(crate::predchladenie::Druh::Plagaty);
+        }
         // H72: zahodené v teple v tomto kroku (predčítanie, vopred)
         let mut zahodene = 0;
         if teplo {
@@ -3633,7 +3648,7 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
         // H65: z karty do RAM vopred – posledné (nič iné nebeží ani nečaká); H72: v teple nie (rozohriatie čaká bez
         // časovača – skúsi sa pri ďalšej práci, keď vychladne)
         let mut budik = None;
-        if s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() && !teplo {
+        if s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() && !teplo && !drz_vopred {
             match vopred_praca(v, &mut s) {
                 Ok(p) => {
                     s.pracuje += 1;
@@ -5031,11 +5046,13 @@ fn vopred_z_karty(v: &Vnutro, otvorene: Option<&OtvorenaKarta>) {
             if teplota.is_some_and(|t| t >= v.teplo.ciel - PREDCITANIE_POD_CIELOM) {
                 zahod_vopred(v, &mut s, teplota);
             }
+            // H287: predchladenie (po filme, detail filmu) – vopred skončí, pokračuje pri ďalšej práci
             if s.koniec
                 || !s.fronta.is_empty()
                 || v.znacka_klavesu() != znacka
                 || s.karta.vypnuta
                 || s.bez_obrazovky
+                || v.teplo.predchladenie()
             {
                 break;
             }

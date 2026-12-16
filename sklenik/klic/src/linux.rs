@@ -2880,6 +2880,14 @@ pub fn spusti() {
     let mut nocny_obraz_tmavy = false;
     let mut nocny_nova_teplota = false;
     let nocny_od = Instant::now();
+    // H287: plánovanie práce podľa tepla (predchladenie) – po filme a pri detaile filmu práca Domova na pozadí čaká
+    // (súbor v `/run`), potom ide v dávkach; riadky PREDCHLADENIE (aj teplota štartu každého filmu); SKLENIK.TXT
+    // `predchladenie=nie` vypne držanie (riadok štartu filmu ostáva – porovnanie A/B)
+    let mut predchladenie = crate::predchladenie::Predchladenie::nove(profil.ciel);
+    let mut predchladenie_drzi: Option<u32> = None;
+    if tv {
+        let _ = crate::predchladenie::zapis_v(Path::new(crate::predchladenie::SUBOR), None);
+    }
     loop {
         // H137: prebudenia hlavnej slučky (riadok DOMOV_POKOJ `slucka_s`)
         domov_pokoj.prebudenie();
@@ -2889,6 +2897,25 @@ pub fn spusti() {
             let dt = posledny_krok.elapsed().as_secs_f64().max(0.001);
             posledny_krok = Instant::now();
             teplota = hw.teplota();
+            // H287: predchladenie – krok automatu (film z Domova, z USB kľúča aj hybrid; teplota strážcu)
+            if tv {
+                let k = predchladenie.krok(
+                    posledny_krok,
+                    teplota,
+                    film.bezi() || hybrid.bezi() || tv_domov.prehrava(),
+                    novinka(&nastavenie, "predchladenie"),
+                );
+                for r in &k.riadky {
+                    hlas_aj_zberacu(r);
+                }
+                if k.drzat != predchladenie_drzi {
+                    let cesta = Path::new(crate::predchladenie::SUBOR);
+                    if let Err(e) = crate::predchladenie::zapis_v(cesta, k.drzat) {
+                        hlas(&format!("PREDCHLADENIE chyba_zapisu={e}"));
+                    }
+                    predchladenie_drzi = k.drzat;
+                }
+            }
             let v = vytazenie.krok();
             vytazenie_teraz = v;
             if historia.krok(posledny_krok, teplota, v) {
@@ -4995,6 +5022,10 @@ pub fn spusti() {
                     tv_domov.restart_po_opusteni(Instant::now(), crate::tv_obrazovka::proces_zije)
                 {
                     crate::aktualizacia::riadeny_restart(&d);
+                }
+                // H287: predchladenie – detail filmu a odložená práca z Domova
+                for u in tv_domov.vezmi_predchladenie() {
+                    predchladenie.udalost(u, Instant::now());
                 }
                 if tv_domov.vezmi_vypnut() {
                     vypnute_z_domova = Some(Instant::now());
