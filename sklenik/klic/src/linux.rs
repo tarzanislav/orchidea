@@ -2824,6 +2824,10 @@ pub fn spusti() {
     let mut druhy_oddiel_skuseny = false;
     // R244: vlákna skúšok (video, zvuk, HEVC) – záverečný záznam rýchlej skúšky počká, kým dobehnú; H67: pri odklade
     // ich kláves preruší a zopakujú sa pri ďalšej nečinnosti
+    // H281: strop na energeticky najúčinnejšom takte (TV krabičky; prepínač najucinnejsi_takt)
+    let ucinny_tv = je_tv_krabicka(&model);
+    let takty_ucinne = hw.takty();
+    let mut ucinny_hlaseny = false;
     let mut skuska_videa = crate::odklad_merania::Skuska::default();
     let mut skuska_zvuku = crate::odklad_merania::Skuska::default();
     let mut skuska_hevc = crate::odklad_merania::Skuska::default();
@@ -2936,6 +2940,31 @@ pub fn spusti() {
                 zapis_chladne(c);
             }
             let uroven = chladne.as_ref().map_or(uroven, |c| c.obmedz(uroven, regulator.nudza()));
+            // H281 (návrh H283 #1): strop na energeticky najúčinnejšom takte 1608 MHz – TV krabička, mimo odozvy klávesu (2 s), nie
+            // počas skúšok (R248 naplno) ani záťaže dlhého testu (porovnateľnosť meraní)
+            let uroven = if ucinny_tv
+                && novinka(&nastavenie, "najucinnejsi_takt")
+                && zataznik.is_none()
+                && !(skuska_videa.bezi() | skuska_zvuku.bezi() | skuska_hevc.bezi())
+            {
+                let k = crate::strazca::strop_najucinnejsieho_taktu(
+                    uroven,
+                    &takty_ucinne,
+                    hw.jadier(),
+                    posledna_aktivita.elapsed().as_secs_f64(),
+                );
+                if k.takt_khz != uroven.takt_khz && !ucinny_hlaseny {
+                    ucinny_hlaseny = true;
+                    hlas(&format!(
+                        "strážca: energeticky najúčinnejší takt – mimo odozvy klávesu najviac {} MHz namiesto {} MHz (H281)",
+                        k.takt_khz / 1000,
+                        uroven.takt_khz / 1000
+                    ));
+                }
+                k
+            } else {
+                uroven
+            };
             // H133: teplota pre predpoveď filmu (sklon krivky) a riadok rozhodnutí `FILM_CHLAD` raz za 60 s počas filmu
             if let Some(c) = chladne.as_mut() {
                 let teraz = Instant::now();

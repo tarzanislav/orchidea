@@ -768,8 +768,12 @@ pub const NOVINKY: [(&str, &str); 25] = [
 
 /// **H281:** novinky, ktoré sa do šablóny SKLENIK.TXT **nepíšu** (miesto pre SKLENIK.TXT v obraze je 4 KB a blok
 /// prepínačov ho už takmer zaplnil), ale riadok `kluc=nie` ich vypne rovnako ako [`NOVINKY`]. Predvolene zapnuté.
-pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 2] = [
+pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 3] = [
     ("siet_film", "sieť pri filme na gigabit len pri trvalej potrebe (H281)"),
+    (
+        "najucinnejsi_takt",
+        "TV krabička: procesor na energeticky najúčinnejšom takte 1608 MHz okrem 2 s po klávese (H281)",
+    ),
     ("prehlad_cipu", "S905X3: prehľad úsporných stavov čipu pri štarte, len čítanie (H281)"),
 ];
 
@@ -1476,8 +1480,14 @@ mod skusky {
                 .iter()
                 .all(|(k, _)| z.novinka(k) && !blok_prepinacov().contains(&format!("{k}=")))
         );
-        let (z, u) = NastavenieZariadenia::z_textu("siet_film=nie\nprehlad_cipu=ano\n");
-        assert!(u.is_empty() && !z.novinka("siet_film") && z.novinka("prehlad_cipu"));
+        let (z, u) =
+            NastavenieZariadenia::z_textu("siet_film=nie\nprehlad_cipu=ano\nnajucinnejsi_takt=nie\n");
+        assert!(
+            u.is_empty()
+                && !z.novinka("siet_film")
+                && z.novinka("prehlad_cipu")
+                && !z.novinka("najucinnejsi_takt")
+        );
         let (z, _) = NastavenieZariadenia::z_textu("novinky=nie\ndekoder=ano\n");
         assert!(!z.novinka("dekoder"), "novinky=nie vypne všetky");
         let (z, u) = NastavenieZariadenia::z_textu("cec=zapni\n");
