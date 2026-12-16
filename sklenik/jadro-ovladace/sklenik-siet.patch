@@ -1,0 +1,185 @@
+# SKLENÍK H278 – príjem siete (Ethernet stmmac, Amlogic S905X3 – dwmac 3.70a) sa po nedostatku pamäte sám obnoví.
+#
+# Problém (Linux 6.18.64): stmmac_rx_refill() pri zlyhaní page_pool_alloc_pages(GFP_ATOMIC) prestane dopĺňať kruh
+# RX a deskriptory bez buffera ostanú procesoru. Keď DMA minie posledné svoje deskriptory, karta už nedá prerušenie
+# príjmu, NAPI spí a doplnenie už nikto nezavolá – príjem stojí navždy, odosielanie ide (žiadny TX timeout, žiadny
+# reset). Pád na NULL (prechod cez deskriptor bez buffera) už 6.18.64 nemá – stmmac_rx() zastaví pred dirty_rx.
+#
+# Táto úprava (vlastný kód, len jadrá Amlogic – úloha CI jadro-odroid):
+#  1. stmmac_main.c: po každom doplnení – ak ostali deskriptory bez buffera, krátky časovač (10 ms) znova spustí
+#     NAPI príjmu (tak ako prerušenie) a doplnenie sa skúsi znova, kým kruh nie je plný. Časovač, nie „vráť celý
+#     rozpočet“ – žiadne točenie procesora pri nedostatku pamäte (chladný systém). Časovač sa zastaví vždy, keď sa
+#     vypína NAPI (dole, uspanie, XDP, tc).
+#  2. dwmac_lib.c: stav RU (buffer príjmu nedostupný) sa číta pri každom prerušení (nie je zapnutý ako zdroj
+#     prerušenia, preto ho jadro doteraz videlo len náhodou); keď NAPI príjmu spí, spustí ho.
+#  3. Dôkaz: počítadlo ethtool -S „sklenik_rx_refill_fail“ (neúplné doplnenia) a riadky jadra „SKLENIK H278: …“
+#     (začiatok a koniec epizódy, obmedzené net_ratelimit). rx_buf_unav_irq teraz počíta každý videný stav RU.
+#
+# Zdroje (len na pochopenie, kód nie je prevzatý): Sam Edwards, „stmmac crash/stall fixes when under memory pressure“
+# (netdev, marec–apríl 2026) a „[PATCH net v6] net: stmmac: Prevent NULL deref when RX memory exhausted“ – časovač,
+# ktorý žiadal Jakub Kicinski, upstream (7.4-rc7) zatiaľ nie je; databook Synopsys GMAC (register 5, bity RU a AIS).
+--- a/drivers/net/ethernet/stmicro/stmmac/common.h
++++ b/drivers/net/ethernet/stmicro/stmmac/common.h
+@@ -149,6 +149,7 @@
+ 	unsigned long tx_jabber_irq;
+ 	unsigned long rx_overflow_irq;
+ 	unsigned long rx_buf_unav_irq;
++	unsigned long sklenik_rx_refill_fail;	/* SKLENIK H278 */
+ 	unsigned long rx_process_stopped_irq;
+ 	unsigned long rx_watchdog_irq;
+ 	unsigned long tx_early_irq;
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac_lib.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac_lib.c
+@@ -173,6 +173,20 @@
+ 	else if (dir == DMA_DIR_TX)
+ 		intr_status &= DMA_STATUS_MSK_TX;
+ 
++	/* SKLENIK H278: RU (receive buffer unavailable: the RX DMA found no
++	 * descriptor it owns and suspended) is not an enabled interrupt
++	 * source (no RUE in DMA_INTR_DEFAULT_MASK), so on its own it does not
++	 * set AIS and was counted only by chance. Look at the raw bit on every
++	 * interrupt instead (TX completions keep coming while RX starves) and,
++	 * if the RX NAPI is idle (RIE enabled), run it so that the ring gets
++	 * refilled. A hard error below still takes precedence (ret = ...).
++	 */
++	if (unlikely(intr_status & DMA_STATUS_RU)) {
++		x->rx_buf_unav_irq++;
++		if (readl(ioaddr + DMA_CHAN_INTR_ENA(chan)) & DMA_INTR_ENA_RIE)
++			ret |= handle_rx;
++	}
++
+ 	/* ABNORMAL interrupts */
+ 	if (unlikely(intr_status & DMA_STATUS_AIS)) {
+ 		if (unlikely(intr_status & DMA_STATUS_UNF)) {
+@@ -185,8 +199,6 @@
+ 		if (unlikely(intr_status & DMA_STATUS_OVF))
+ 			x->rx_overflow_irq++;
+ 
+-		if (unlikely(intr_status & DMA_STATUS_RU))
+-			x->rx_buf_unav_irq++;
+ 		if (unlikely(intr_status & DMA_STATUS_RPS))
+ 			x->rx_process_stopped_irq++;
+ 		if (unlikely(intr_status & DMA_STATUS_RWT))
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac.h
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac.h
+@@ -145,6 +145,9 @@
+ 	struct stmmac_priv *priv_data;
+ 	spinlock_t lock;
+ 	u32 index;
++	/* SKLENIK H278: retry of an incomplete RX refill (stmmac_main.c) */
++	struct timer_list sklenik_rx_retry;
++	u32 sklenik_rx_fails;
+ };
+ 
+ struct stmmac_fpe_cfg {
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_ethtool.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_ethtool.c
+@@ -83,6 +83,7 @@
+ 	STMMAC_STAT(tx_jabber_irq),
+ 	STMMAC_STAT(rx_overflow_irq),
+ 	STMMAC_STAT(rx_buf_unav_irq),
++	STMMAC_STAT(sklenik_rx_refill_fail),
+ 	STMMAC_STAT(rx_process_stopped_irq),
+ 	STMMAC_STAT(rx_watchdog_irq),
+ 	STMMAC_STAT(tx_early_irq),
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -218,6 +218,12 @@
+ 		if (queue < tx_queues_cnt)
+ 			napi_disable(&ch->tx_napi);
+ 	}
++
++	/* SKLENIK H278: NAPIs are off now, nothing re-arms the RX retry */
++	for (queue = 0; queue < rx_queues_cnt; queue++) {
++		timer_delete_sync(&priv->channel[queue].sklenik_rx_retry);
++		priv->channel[queue].sklenik_rx_fails = 0;
++	}
+ }
+ 
+ /**
+@@ -4907,6 +4913,69 @@
+ 	stmmac_set_rx_tail_ptr(priv, priv->ioaddr, rx_q->rx_tail_addr, queue);
+ }
+ 
++/* SKLENIK H278: delay between two attempts to refill an incomplete RX ring */
++#define STMMAC_SKLENIK_RX_RETRY_MS	10
++
++static void stmmac_sklenik_rx_retry(struct timer_list *t)
++{
++	struct stmmac_channel *ch = timer_container_of(ch, t, sklenik_rx_retry);
++	struct stmmac_priv *priv = ch->priv_data;
++	unsigned long flags;
++
++	/* Run the RX NAPI the same way an RX interrupt does
++	 * (stmmac_napi_check()); its stmmac_rx() calls stmmac_rx_refill()
++	 * again. A disabled NAPI (interface down, suspend) refuses
++	 * napi_schedule_prep(), so then this does nothing.
++	 */
++	if (napi_schedule_prep(&ch->rx_napi)) {
++		spin_lock_irqsave(&ch->lock, flags);
++		stmmac_disable_dma_irq(priv, priv->ioaddr, ch->index, 1, 0);
++		spin_unlock_irqrestore(&ch->lock, flags);
++		__napi_schedule(&ch->rx_napi);
++	}
++}
++
++/* SKLENIK H278: called after every stmmac_rx_refill() in stmmac_rx().
++ *
++ * stmmac_rx_refill() stops at the first failed GFP_ATOMIC page allocation
++ * and leaves the remaining descriptors without a buffer, owned by the CPU
++ * (stmmac_rx() never walks onto them: it stops at dirty_rx). Once the DMA
++ * has used up the descriptors it still owns, no RX interrupt comes any
++ * more, the NAPI stays idle and nothing calls the refill again: reception
++ * stops for good while TX keeps working (no TX timeout, no reset).
++ *
++ * So while descriptors are missing a buffer, arm a short timer that runs
++ * the RX NAPI again. A timer rather than returning the whole budget: no
++ * busy polling while the system is short of memory.
++ */
++static void stmmac_sklenik_rx_check(struct stmmac_priv *priv, u32 queue)
++{
++	struct stmmac_channel *ch = &priv->channel[queue];
++	u32 missing = stmmac_rx_dirty(priv, queue);
++
++	if (likely(!missing)) {
++		if (unlikely(ch->sklenik_rx_fails)) {
++			if (net_ratelimit())
++				netdev_info(priv->dev,
++					    "SKLENIK H278: RX queue %u refilled again after %u incomplete refills\n",
++					    queue, ch->sklenik_rx_fails);
++			ch->sklenik_rx_fails = 0;
++		}
++		return;
++	}
++
++	if (!ch->sklenik_rx_fails && net_ratelimit())
++		netdev_warn(priv->dev,
++			    "SKLENIK H278: RX queue %u: %u descriptors without buffer (no memory), retry every %d ms\n",
++			    queue, missing, STMMAC_SKLENIK_RX_RETRY_MS);
++	ch->sklenik_rx_fails++;
++	priv->xstats.sklenik_rx_refill_fail++;
++
++	if (!timer_pending(&ch->sklenik_rx_retry))
++		mod_timer(&ch->sklenik_rx_retry,
++			  jiffies + msecs_to_jiffies(STMMAC_SKLENIK_RX_RETRY_MS));
++}
++
+ static unsigned int stmmac_rx_buf1_len(struct stmmac_priv *priv,
+ 				       struct dma_desc *p,
+ 				       int status, unsigned int len)
+@@ -5787,6 +5856,7 @@
+ 	stmmac_finalize_xdp_rx(priv, xdp_status);
+ 
+ 	stmmac_rx_refill(priv, queue);
++	stmmac_sklenik_rx_check(priv, queue);
+ 
+ 	u64_stats_update_begin(&rxq_stats->napi_syncp);
+ 	u64_stats_add(&rxq_stats->napi.rx_packets, rx_packets);
+@@ -7403,6 +7473,7 @@
+ 		ch->priv_data = priv;
+ 		ch->index = queue;
+ 		spin_lock_init(&ch->lock);
++		timer_setup(&ch->sklenik_rx_retry, stmmac_sklenik_rx_retry, 0);
+ 
+ 		if (queue < priv->plat->rx_queues_to_use) {
+ 			netif_napi_add(dev, &ch->rx_napi, stmmac_napi_poll_rx);

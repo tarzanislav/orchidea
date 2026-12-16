@@ -693,6 +693,11 @@ jobs:
           # /sys/module/meson_vdec/parameters/sklenik_zapisy, KLÍČ ho nastavuje len počas skúšky videa
           patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-vdec1.patch
           grep -q sklenik_zapisy drivers/staging/media/meson/vdec/vdec_1.c || { echo "úprava R237 sa neuplatnila"; exit 1; }
+          # H278: príjem siete (stmmac) sa po nedostatku pamäte sám obnoví – neúplné doplnenie kruhu RX sa opakuje
+          # časovačom (10 ms), stav RU spustí príjem; dôkaz: ethtool -S sklenik_rx_refill_fail, riadky „SKLENIK H278“
+          patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-siet.patch
+          grep -q sklenik_rx_retry drivers/net/ethernet/stmicro/stmmac/stmmac_main.c || { echo "úprava H278 sa neuplatnila"; exit 1; }
+          grep -q "SKLENIK H278" drivers/net/ethernet/stmicro/stmmac/dwmac_lib.c || { echo "úprava H278 (RU) sa neuplatnila"; exit 1; }
           # H136/H260: takt VDEC_1 podľa filmu – /sys/module/meson_vdec/parameters/sklenik_takt_vdec1_mhz (zapisuje
           # prehrávač pred otvorením dekodéra H.264, po filme 0 = späť na 666 MHz)
           grep -q sklenik_takt_vdec1_mhz drivers/staging/media/meson/vdec/vdec_1.c || { echo "úprava H136 sa neuplatnila"; exit 1; }
@@ -742,6 +747,7 @@ jobs:
           grep -q " skl_nastav$" System.map || { echo "vlastný ovládač spánku jadier chýba v jadre"; exit 1; }
           grep -q " skl_prerusenie$" System.map || { echo "vlastný spoločný časovač budenia chýba v jadre"; exit 1; }
           grep -q "__param_sklenik_nlpcm" System.map || { echo "prepínač H261 sklenik_nlpcm chýba v jadre"; exit 1; }
+          grep -q " stmmac_sklenik_rx_retry$" System.map || { echo "opakované doplnenie príjmu siete H278 chýba v jadre"; exit 1; }
           # firmvér Amlogic nesmie byť v jadre (licencia)
           ! grep -q "^CONFIG_EXTRA_FIRMWARE=\".*meson" .config
           mkdir -p ../jadro-vystup/amlogic/dtb/amlogic
