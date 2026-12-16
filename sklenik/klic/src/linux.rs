@@ -1533,6 +1533,8 @@ const OBRAZ_FIRMVER: &str = "# ORCHIDEA OS (R190) – obrazovka od firmvéru (pr
 
 /// R199: zariadenia, na ktorých už táto verzia karty urobila tepelný pokus (riadok „sériové číslo verzia model“).
 const POKUSY: &str = "POKUSY.TXT";
+/// H284: výsledky nočného tepelného pokusu (riadok `dátum čas NOCNY_POKUS_VYSLEDOK …`) v priečinku `MERANIA`.
+const NOCNE_POKUSY: &str = "NOCNE_POKUSY.TXT";
 /// R215: po koľkých sekundách sa úloha s úložiskom ohlási ako zaseknutá.
 const ZASEKNUTE_ULOZISKO: Duration = Duration::from_secs(30);
 
@@ -2869,6 +2871,13 @@ pub fn spusti() {
     // H242: minútová história teploty a vyťaženia (obrazovka Stav krabičky) – plní ju krok strážcu nižšie, žiadny
     // časovač navyše; pri novej vzorke (raz za minútu) zápis do `/run` (tmpfs, ~6 KiB)
     let mut historia = crate::historia_stavu::HistoriaStavu::nova();
+    // H284: nočný tepelný pokus (návrh H281) – voľba, automat, zásah do hardvéru, stav obrazu a nový bod strážcu
+    let mut nocny: Option<crate::nocny_pokus::NocnyPokus> = None;
+    let mut nocny_zasah: Option<crate::nocny_zasah::Zasah> = None;
+    let mut nocny_volba: Option<crate::nocny_pokus::Volba> = None;
+    let mut nocny_obraz_tmavy = false;
+    let mut nocny_nova_teplota = false;
+    let nocny_od = Instant::now();
     loop {
         // H137: prebudenia hlavnej slučky (riadok DOMOV_POKOJ `slucka_s`)
         domov_pokoj.prebudenie();
@@ -2891,7 +2900,9 @@ pub fn spusti() {
             regulator.nastav_predpoved(stav_okolia.ustalena);
             // R126: horúce okolie – šetrí sa aj nečinnosť (raz za beh; nečinný príkon sa zmení → prepočet)
             // počas tepelného pokusu sa nemení nič okrem fáz (R160 – porovnanie musí byť čisté)
-            let pokus_bezi = pokus && faza_teraz.is_some();
+            // H284: ani počas nočného tepelného pokusu
+            let pokus_bezi =
+                (pokus && faza_teraz.is_some()) || nocny_zasah.as_ref().is_some_and(|z| z.aktivny());
             if pid1 && !skuska && !uspora && !pokus_bezi && stav_okolia.prostredie.horuce() {
                 uspora = true;
                 regulator.nastav_usporu(true);
@@ -2987,6 +2998,10 @@ pub fn spusti() {
                     hlas_aj_zberacu(&format!("{r} siet_mbs={linka}"));
                 }
             }
+            // H284: nočný tepelný pokus – pevná úroveň pri jeho záťaži (takt_cpu: 2 jadrá a strop A/B, ddr: 1 jadro na
+            // najnižšom takte); teplotu stráži pokus sám (cieľ + 3 °C → koniec), núdza strážcu ho tiež ukončí
+            let uroven = nocny_zasah.as_ref().map_or(uroven, |z| z.uroven(uroven, hw.jadier()));
+            nocny_nova_teplota = true;
             // KLÍČ žije – nakŕmiť strážny časovač
             if let Some(f) = strazny.as_mut() {
                 let _ = f.write_all(b"\0");
@@ -3031,6 +3046,12 @@ pub fn spusti() {
                 if !smie_merat {
                     tok_pamate = None;
                 }
+                // H284: nočný pokus drží sieť (čip siete bdie, rýchlosť riadi zásah) – sieť podľa potreby stojí a po pokuse
+                // začne s novou vzorkou prenosu
+                let nocny_drzi_siet = nocny_zasah.as_ref().is_some_and(|z| z.drzi_siet());
+                if nocny_drzi_siet {
+                    alr_vzorka = None;
+                }
                 // R159: sieť podľa potreby – prenos za posledný krok rozhodne o gigabite
                 // A11: server zberača nie – plná rýchlosť stále (RPi č. 7 28. 11. 2026: 10 Mb/s po 5 min pokoja;
                 // každá zmena rýchlosti preruší linku na 1–3 s, server má byť rýchly a stále dostupný)
@@ -3039,6 +3060,7 @@ pub fn spusti() {
                     && novinka(&nastavenie, "siet")
                     && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n))
                     && !hybrid.bezi()
+                    && !nocny_drzi_siet
                     && let Some(r) = supis.siet.iter().find(|r| !r.bezdrotove && r.spojenie == Some(true))
                 {
                     let cesta = format!("/sys/class/net/{}/statistics", r.meno);
@@ -3090,6 +3112,7 @@ pub fn spusti() {
                 let zber_treba = crate::zber::treba_siet()
                     || crate::internet::treba_siet()
                     || hybrid.bezi()
+                    || nocny_drzi_siet
                     || domov_treba
                     || nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
                 let siet_potrebna = !(novinka(&nastavenie, "siet_spi") && siet_spi_faza) || zber_treba;
@@ -3863,6 +3886,112 @@ pub fn spusti() {
             && (!hevc_treba || skuska_hevc.hotova());
         let skusky_bezia = skuska_videa.bezi() | skuska_zvuku.bezi() | skuska_hevc.bezi();
 
+        // H284 (návrh H281 kap. 7): nočný tepelný pokus – jedno opatrenie za noc (SKLENIK.TXT `nocny_pokus=`, na X96
+        // predvolene `siet`), fázy A B B A A B B A po 30 min v okne 01:30–05:30 miestneho času. Kláves, CEC, film,
+        // prebudený obraz, iné meranie, núdza strážcu, porucha zásahu alebo cieľ + 3 °C → hneď pôvodný stav a koniec
+        // (ešte pred obrazom nižšie). Riadky každú minútu a výsledok zberaču, výsledok aj na kartu (NOCNE_POKUSY.TXT).
+        if tv {
+            let volba = crate::nocny_pokus::volba(
+                nastavenie.as_ref().and_then(|(_, n)| n.nocny_pokus.as_deref()),
+                model.contains("X96"),
+            );
+            if nocny_volba.as_ref() != Some(&volba) && nocny.as_ref().is_none_or(|p| !p.bezi()) {
+                hlas(&crate::nocny_pokus::riadok_volby(&volba));
+                nocny_zasah = None;
+                nocny = match volba {
+                    crate::nocny_pokus::Volba::Opatrenie(o, _) => {
+                        Some(crate::nocny_pokus::NocnyPokus::novy(o))
+                    }
+                    _ => None,
+                };
+                nocny_volba = Some(volba);
+            }
+            // miestny čas len s hodinami zo siete (SNTP) – nie skorší než zostavenie KLÍČA
+            let unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            let miestne = (unix
+                >= (crate::aktualizacia::cas() as i64).max(crate::nocny_pokus::NAJSKORSI_CAS_S))
+            .then(|| unix + orchidea_lokalizacia::kalendar::posun_miestneho_casu(unix));
+            if let Some(p) = nocny.as_mut().filter(|p| p.treba_krok(miestne)) {
+                let zasah = nocny_zasah.get_or_insert_with(|| {
+                    crate::nocny_zasah::Zasah::novy(p.opatrenie, Path::new("/"), hw.takty())
+                });
+                let eth = supis.siet.iter().find(|r| !r.bezdrotove && !siet_chyby.contains(&r.meno));
+                let spojenie = eth.is_some_and(|r| {
+                    citaj(format!("/sys/class/net/{}/carrier", r.meno)).as_deref() == Some("1")
+                });
+                let kontext = crate::nocny_zasah::Kontext {
+                    rozhranie: eth.map(|r| (r.meno.as_str(), spojenie)),
+                    kabel_znamy: spojenie || eth.is_some_and(|r| kabel_zapojeny.get(&r.meno) == Some(&true)),
+                    alr_mbs: alr.mbs,
+                };
+                let nova = std::mem::take(&mut nocny_nova_teplota);
+                let vstup = crate::nocny_pokus::Vstup {
+                    miestne_s: miestne,
+                    mono_s: nocny_od.elapsed().as_secs_f64(),
+                    teplota,
+                    nova_teplota: nova,
+                    necinnost_s: posledna_aktivita.elapsed().as_secs(),
+                    film: film.bezi() || hybrid.bezi() || tv_domov.prehrava(),
+                    obraz_tmavy: nocny_obraz_tmavy,
+                    domov_praca: nova && crate::domov_pokoj::siet_ziadana_domovom(),
+                    ine_meranie: odklad.bezi()
+                        || skusky_bezia
+                        || (pokus && faza_teraz.is_some())
+                        || zataznik.is_some(),
+                    nudza: regulator.nudza(),
+                    ciel_c: profil.ciel,
+                    pripravene: if p.bezi() {
+                        zasah.porucha().map_or(Ok(()), Err)
+                    } else {
+                        zasah.pred_zaciatkom(&kontext)
+                    },
+                    metrika: if nova { zasah.metrika() } else { None },
+                };
+                let k = p.krok(&vstup);
+                for r in &k.riadky {
+                    hlas_aj_zberacu(r);
+                }
+                let zmena = zasah.uplatni(k.stav, &kontext);
+                for r in &zmena.riadky {
+                    hlas(r);
+                }
+                if zmena.zmena_siete {
+                    zmena_siete = Some(Instant::now());
+                }
+                if let Some(m) = k.minuta {
+                    let okamih = crate::nocny_pokus::Okamih {
+                        takt_mhz: citaj(format!("{CPU}/cpufreq/policy0/scaling_cur_freq"))
+                            .and_then(|t| t.parse::<u32>().ok())
+                            .map(|khz| khz / 1000),
+                        jadra: citaj(format!("{CPU}/online"))
+                            .and_then(|t| crate::domov_pokoj::pocet_jadier(&t)),
+                        vpu_mhz: takt_vpu.as_ref().and_then(|t| t.teraz),
+                        siet_mbs: eth
+                            .and_then(|r| crate::nocny_zasah::rychlost_linky(Path::new("/"), &r.meno)),
+                    };
+                    hlas_aj_zberacu(&crate::nocny_pokus::riadok_minuty(p.opatrenie, &m, &okamih));
+                }
+                // výsledok aj na spúšťací nosič (USB kľúč / karta – nikdy vnútorná pamäť), keď zberač v noci nebeží
+                if let Some(r) = k.vysledok
+                    && let Some(spustaci) =
+                        nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string())
+                {
+                    let (d, h, m) = orchidea_lokalizacia::kalendar::miestny_cas(unix);
+                    let riadok = format!("{}-{:02}-{:02} {h:02}:{m:02} {r}", d.rok, d.mesiac, d.den);
+                    pozadie.push(uloziska::na_pozadi("nocny_pokus", move || {
+                        if let Some(n) = zaznam::najdi_nosice(Some(&spustaci)).into_iter().next()
+                            && let Err(e) = zaznam::subor_merani(&n, NOCNE_POKUSY, Some(&riadok))
+                        {
+                            hlas(&format!(
+                                "nočný pokus (H284): výsledok sa nepodarilo zapísať na kartu ({e})"
+                            ))
+                        }
+                    }));
+                }
+            }
+        }
         // R158–R161: správca chladu – obraz, periférie a fázy tepelného pokusu
         // bezpečnosť: pokus nesmie krabičku prehriať – pôvodný stav (fázy 1 a 6) v teplej izbe hreje nad
         // strop a strážca procesorom neochladí, čo hreje obraz a periférie (meranie 23. 11.: 71,5 °C)
@@ -4121,6 +4250,10 @@ pub fn spusti() {
             strop_setrica_ohlaseny = po_strope;
             // H67: vypnutý obraz TV (nečinnosť, Vypnúť, televízor zaspal) – meranie smie začať skôr
             stav_obrazu_tv = Some(r.stav);
+            // H284: nočný pokus – obraz vypnutý alebo čierny bez šetriča (nič sa nekreslí)
+            nocny_obraz_tmavy = r.stav == StavObrazu::Vypnuty
+                || (r.stav == StavObrazu::Cierny
+                    && !chlad::cierny_je_setric(&r, &zh, necinnost, ochrana_pamate, tv_spi));
             // R181: televízor ide s obrazom krabičky – zapne sa s ním a zaspí s ním
             if let Some(c) = cec.as_mut()
                 && cec_obraz != Some(r.stav)

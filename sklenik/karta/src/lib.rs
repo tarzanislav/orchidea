@@ -632,6 +632,10 @@ pub struct NastavenieZariadenia {
     /// `priechod_vypnuty` – automaticky, ale bez priechodu. Bez riadku v Nastaveniach TV (vlastník: jednoduché
     /// nastavenia).
     pub zvuk_vystup: Option<ZvukVystup>,
+    /// **H284** – nočný tepelný pokus (`nocny_pokus=`): `nie`, `ano` alebo kód opatrenia (`siet`, `takt_cpu`, `ddr`,
+    /// `pamat_vpu`); chýba alebo prázdne = predvolené podľa zariadenia (rozhodne KLÍČ – `nocny_pokus.rs`). Karta
+    /// overí len tvar (malé písmená, číslice, `_`), význam kódu určí KLÍČ. Do šablóny SKLENIK.TXT sa nepíše (4 KB).
+    pub nocny_pokus: Option<String>,
 }
 
 /// **H229 (vlastník 12. 12. 00:22: „ide o všetky TV – zistí sa, či TV podporuje priechod, a použije sa; ak
@@ -900,6 +904,16 @@ impl NastavenieZariadenia {
                     Ok(t) if (-10.0..=60.0).contains(&t) => n.izba = Some((t * 10.0).round() as i32),
                     _ => upozornenia.push(format!("riadok {}: izba má byť teplota v °C, napr. 24,5", i + 1)),
                 },
+                "nocny_pokus" if v.is_empty() => n.nocny_pokus = None,
+                "nocny_pokus"
+                    if v.len() <= 16 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') =>
+                {
+                    n.nocny_pokus = Some(v.to_ascii_lowercase())
+                }
+                "nocny_pokus" => upozornenia.push(format!(
+                    "riadok {}: nocny_pokus má byť nie, ano, siet, takt_cpu, ddr alebo pamat_vpu",
+                    i + 1
+                )),
                 "zhasni" | "vypni" => match v.parse::<u32>() {
                     Ok(m) if m <= 24 * 60 => {
                         if k == "zhasni" {
@@ -1525,5 +1539,18 @@ mod skusky {
             let m = navrhni_meno(t);
             assert!(m.is_empty() || platne_meno(&m), "{t} → {m}");
         }
+    }
+
+    /// **H284:** `nocny_pokus=` – karta overí len tvar, význam kódu určí KLÍČ; do šablóny sa nepíše.
+    #[test]
+    fn h284_nocny_pokus() {
+        assert_eq!(NastavenieZariadenia::z_textu("meno=x\n").0.nocny_pokus, None);
+        let (z, u) = NastavenieZariadenia::z_textu("nocny_pokus=Takt_CPU\n");
+        assert_eq!((z.nocny_pokus.as_deref(), u.len()), (Some("takt_cpu"), 0));
+        let (z, u) = NastavenieZariadenia::z_textu("nocny_pokus=siet\nnocny_pokus=\n");
+        assert_eq!((z.nocny_pokus, u.len()), (None, 0));
+        let (z, u) = NastavenieZariadenia::z_textu("nocny_pokus=/sys/x\n");
+        assert_eq!((z.nocny_pokus, u.len()), (None, 1));
+        assert!(!blok_prepinacov().contains("nocny_pokus"));
     }
 }

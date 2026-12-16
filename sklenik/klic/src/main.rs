@@ -35,6 +35,12 @@ mod samomeranie;
 // správca chladu TV krabičiek (R158–R161) – obraz, USB, sieť, tepelný pokus; skúša sa na každom systéme
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod chlad;
+// H284 (A, 16. 12. 2026): nočný tepelný pokus (návrh H281) – fázy podľa času dňa, bezpečnosť, výsledok B − A; čistá
+// logika sa skúša na každom systéme, zásahy do hardvéru (len pevný zoznam, vždy s návratom) len na Linuxe
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod nocny_pokus;
+#[cfg(target_os = "linux")]
+mod nocny_zasah;
 // H260 (A, 13. 12. 2026): takt obvodu obrazu VPU aj pri zapnutom obraze podľa stavu rovín (Domov 333, šetrič 500 MHz)
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod takt_obrazu;
