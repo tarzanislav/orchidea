@@ -768,13 +768,21 @@ pub const NOVINKY: [(&str, &str); 25] = [
 
 /// **H281:** novinky, ktoré sa do šablóny SKLENIK.TXT **nepíšu** (miesto pre SKLENIK.TXT v obraze je 4 KB a blok
 /// prepínačov ho už takmer zaplnil), ale riadok `kluc=nie` ich vypne rovnako ako [`NOVINKY`]. Predvolene zapnuté.
-pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 3] = [
+pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 5] = [
     ("siet_film", "sieť pri filme na gigabit len pri trvalej potrebe (H281)"),
     (
         "najucinnejsi_takt",
         "TV krabička: procesor na energeticky najúčinnejšom takte 1608 MHz okrem 2 s po klávese (H281)",
     ),
     ("prehlad_cipu", "S905X3: prehľad úsporných stavov čipu pri štarte, len čítanie (H281)"),
+    (
+        "siet_meranie",
+        "sieť: úsporný režim EEE a meranie siete počas filmu – riadky SIET_USPORA a FILM_SIET_TEPLO (H285)",
+    ),
+    (
+        "siet_lpi",
+        "sieť: úsporný režim EEE nastúpi po 50 ms ticha namiesto 1 s – len keď ho vie aj router, nie počas filmu (H285)",
+    ),
 ];
 
 impl NastavenieZariadenia {
