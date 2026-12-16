@@ -766,6 +766,13 @@ pub const NOVINKY: [(&str, &str); 25] = [
     ),
 ];
 
+/// **H281:** novinky, ktoré sa do šablóny SKLENIK.TXT **nepíšu** (miesto pre SKLENIK.TXT v obraze je 4 KB a blok
+/// prepínačov ho už takmer zaplnil), ale riadok `kluc=nie` ich vypne rovnako ako [`NOVINKY`]. Predvolene zapnuté.
+pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 2] = [
+    ("siet_film", "sieť pri filme na gigabit len pri trvalej potrebe (H281)"),
+    ("prehlad_cipu", "S905X3: prehľad úsporných stavov čipu pri štarte, len čítanie (H281)"),
+];
+
 impl NastavenieZariadenia {
     /// Je novinka zapnutá? (R183)
     pub fn novinka(&self, kluc: &str) -> bool {
@@ -866,15 +873,17 @@ impl NastavenieZariadenia {
                         i + 1
                     )),
                 },
-                k if NOVINKY.iter().any(|(kluc, _)| *kluc == k) => match ano_nie(v) {
-                    Some(true) => n.vypnute.retain(|x| x != k),
-                    Some(false) => {
-                        if !n.vypnute.iter().any(|x| x == k) {
-                            n.vypnute.push(k.to_string())
+                k if NOVINKY.iter().chain(NOVINKY_BEZ_SABLONY.iter()).any(|(kluc, _)| *kluc == k) => {
+                    match ano_nie(v) {
+                        Some(true) => n.vypnute.retain(|x| x != k),
+                        Some(false) => {
+                            if !n.vypnute.iter().any(|x| x == k) {
+                                n.vypnute.push(k.to_string())
+                            }
                         }
+                        None => upozornenia.push(format!("riadok {}: {k} má byť ano alebo nie", i + 1)),
                     }
-                    None => upozornenia.push(format!("riadok {}: {k} má byť ano alebo nie", i + 1)),
-                },
+                }
                 "obraz" => match v.to_lowercase().as_str() {
                     "chladny" | "chladný" => n.obraz = Some("chladny".into()),
                     "ostry" | "ostrý" => n.obraz = Some("ostry".into()),
@@ -1461,6 +1470,14 @@ mod skusky {
         assert!(NOVINKY.iter().all(|(k, _)| z.novinka(k)));
         let (z, u) = NastavenieZariadenia::z_textu("novinky=ano\ntakt_obrazu=nie\nsiet=nie\n");
         assert!(u.is_empty() && !z.novinka("takt_obrazu") && !z.novinka("siet") && z.novinka("dekoder"));
+        // H281: novinky bez šablóny – predvolene zapnuté, `=nie` ich vypne, do šablóny sa nepíšu
+        assert!(
+            NOVINKY_BEZ_SABLONY
+                .iter()
+                .all(|(k, _)| z.novinka(k) && !blok_prepinacov().contains(&format!("{k}=")))
+        );
+        let (z, u) = NastavenieZariadenia::z_textu("siet_film=nie\nprehlad_cipu=ano\n");
+        assert!(u.is_empty() && !z.novinka("siet_film") && z.novinka("prehlad_cipu"));
         let (z, _) = NastavenieZariadenia::z_textu("novinky=nie\ndekoder=ano\n");
         assert!(!z.novinka("dekoder"), "novinky=nie vypne všetky");
         let (z, u) = NastavenieZariadenia::z_textu("cec=zapni\n");

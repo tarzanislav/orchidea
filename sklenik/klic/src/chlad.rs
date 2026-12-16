@@ -169,6 +169,57 @@ impl SietPodlaPotreby {
         *self = SietPodlaPotreby { mbs: novy, nad_s: 0.0, pod_s: 0.0 };
         Some(novy)
     }
+
+    /// **H281 (A, 16. 12. 2026) – sieť počas filmu nekmitá na gigabit.** Prehrávač si na začiatku filmu (a po
+    /// posune) naplní zásobník tak rýchlo, ako linka dovolí: pri 100 Mb/s je to ~94 Mb/s, teda nad prahom
+    /// [`ALR_HORE_MBS`] – po 3 s by sa linka prepla na gigabit (výpadok spojenia 1–3 s práve pri štarte filmu)
+    /// a o 2 min späť (ďalší výpadok uprostred filmu). Film pritom potrebuje 5–40 Mb/s; gigabitová linka hreje
+    /// čip siete aj dosku celý film ([H] – čip siete je v tej istej plastovej krabičke).
+    ///
+    /// Počas filmu preto ide 100 → 1000 Mb/s len pri **trvalej** potrebe: prenos aspoň [`ALR_FILM_HORE_MBS`]
+    /// [`ALR_FILM_HORE_S`] sekúnd za sebou (napr. 4K remux nad 80 Mb/s) – krátke naplnenie zásobníka nie. Ostatné
+    /// prechody (10 → 100 hneď, 1000 → 100 po 2 min malého prenosu, 100 → 10 po 5 min ticha v pauze) ostávajú
+    /// ako mimo filmu. Mimo filmu sa nemení nič ([`SietPodlaPotreby::krok`]).
+    pub fn krok_pri_filme(&mut self, dt_s: f64, mbit_s: f64, film: bool) -> Option<u32> {
+        if !film || self.mbs != 100 {
+            return self.krok(dt_s, mbit_s);
+        }
+        self.nad_s = if mbit_s >= ALR_FILM_HORE_MBS { self.nad_s + dt_s } else { 0.0 };
+        self.pod_s = if mbit_s < ALR_POKOJ_MBS { self.pod_s + dt_s } else { 0.0 };
+        let novy = if self.nad_s >= ALR_FILM_HORE_S {
+            1000
+        } else if self.pod_s >= 300.0 {
+            10
+        } else {
+            return None;
+        };
+        *self = SietPodlaPotreby { mbs: novy, nad_s: 0.0, pod_s: 0.0 };
+        Some(novy)
+    }
+}
+
+/// H281: prenos (Mb/s), pri ktorom film naozaj potrebuje gigabit (100 Mb/s linka prenesie ~94 Mb/s).
+pub const ALR_FILM_HORE_MBS: f64 = 85.0;
+/// H281: ako dlho (s) musí film potrebovať viac ako 85 Mb/s, kým sa linka prepne na gigabit – naplnenie zásobníka
+/// prehrávača (desiatky MB) trvá pri 100 Mb/s len niekoľko sekúnd.
+pub const ALR_FILM_HORE_S: f64 = 20.0;
+
+/// H281: rýchlosť drôtovej linky z `/sys/class/net/<rozhranie>/{carrier,speed}` (Mb/s) – pre riadok `FILM_CHLAD
+/// siet_mbs=`. Rozhranie bez spojenia, bezdrôtové (`wireless/`) a `lo` sa vynechajú; neznáma rýchlosť (-1) = `None`.
+pub fn rychlost_linky(koren_net: &Path) -> Option<u32> {
+    let mut mena: Vec<_> = std::fs::read_dir(koren_net).ok()?.flatten().map(|z| z.path()).collect();
+    mena.sort();
+    mena.into_iter().find_map(|r| {
+        let meno = r.file_name()?.to_string_lossy().to_string();
+        if meno == "lo" || r.join("wireless").exists() {
+            return None;
+        }
+        let citaj = |f: &str| std::fs::read_to_string(r.join(f)).ok().map(|s| s.trim().to_string());
+        if citaj("carrier").as_deref() != Some("1") {
+            return None;
+        }
+        citaj("speed")?.parse::<i64>().ok().filter(|&s| s > 0).map(|s| s as u32)
+    })
 }
 
 /// R170: čip siete bez kábla spí. Rozhranie bez spojenia sa po minúte vypne (PHY do úsporného stavu, takty
@@ -1189,6 +1240,73 @@ mod skusky {
         // prenos 2 s nad 2 Mb/s → hneď 100
         assert_eq!(s.krok(1.0, 5.0), None);
         assert_eq!(s.krok(1.0, 5.0), Some(100));
+    }
+
+    #[test]
+    fn h281_siet_pri_filme_bez_gigabitu_pri_plneni_zasobnika() {
+        // naplnenie zásobníka pri štarte filmu: 15 s plnou rýchlosťou 100 Mb/s linky → ostáva 100 Mb/s
+        let mut s = SietPodlaPotreby::nova();
+        for _ in 0..15 {
+            assert_eq!(s.krok_pri_filme(1.0, 94.0, true), None);
+        }
+        for _ in 0..600 {
+            assert_eq!(s.krok_pri_filme(1.0, 12.0, true), None);
+        }
+        assert_eq!(s.mbs, 100);
+        // ten istý priebeh mimo filmu by prepol na gigabit po 3 s (pôvodné správanie)
+        let mut m = SietPodlaPotreby::nova();
+        assert_eq!((0..3).filter_map(|_| m.krok_pri_filme(1.0, 94.0, false)).next(), Some(1000));
+        // trvalá potreba (4K remux): 20 s nad 85 Mb/s → gigabit
+        for _ in 0..19 {
+            assert_eq!(s.krok_pri_filme(1.0, 90.0, true), None);
+        }
+        assert_eq!(s.krok_pri_filme(1.0, 90.0, true), Some(1000));
+        // na gigabite pravidlá ako doteraz: 2 min pod 15 Mb/s → 100
+        for _ in 0..119 {
+            assert_eq!(s.krok_pri_filme(1.0, 8.0, true), None);
+        }
+        assert_eq!(s.krok_pri_filme(1.0, 8.0, true), Some(100));
+        // prerušená potreba sa počíta odznova
+        for _ in 0..10 {
+            assert_eq!(s.krok_pri_filme(1.0, 90.0, true), None);
+        }
+        assert_eq!(s.krok_pri_filme(1.0, 40.0, true), None);
+        for _ in 0..19 {
+            assert_eq!(s.krok_pri_filme(1.0, 90.0, true), None);
+        }
+        assert_eq!(s.mbs, 100);
+        // dlhá pauza bez prenosu → 10 Mb/s ako doteraz, pokračovanie → hneď 100
+        for _ in 0..299 {
+            assert_eq!(s.krok_pri_filme(1.0, 0.0, true), None);
+        }
+        assert_eq!(s.krok_pri_filme(1.0, 0.0, true), Some(10));
+        assert_eq!(s.krok_pri_filme(1.0, 5.0, true), None);
+        assert_eq!(s.krok_pri_filme(1.0, 5.0, true), Some(100));
+    }
+
+    #[test]
+    fn h281_rychlost_linky_z_sys() {
+        let k = std::env::temp_dir().join(format!("h281-net-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&k);
+        let rozhranie = |meno: &str, carrier: &str, speed: &str, wifi: bool| {
+            let d = k.join(meno);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("carrier"), carrier).unwrap();
+            fs::write(d.join("speed"), speed).unwrap();
+            if wifi {
+                fs::create_dir_all(d.join("wireless")).unwrap();
+            }
+        };
+        rozhranie("lo", "1\n", "-1\n", false);
+        rozhranie("wlan0", "1\n", "72\n", true);
+        assert_eq!(rychlost_linky(&k), None);
+        rozhranie("eth0", "0\n", "-1\n", false);
+        assert_eq!(rychlost_linky(&k), None);
+        rozhranie("eth0", "1\n", "100\n", false);
+        assert_eq!(rychlost_linky(&k), Some(100));
+        rozhranie("eth0", "1\n", "1000\n", false);
+        assert_eq!(rychlost_linky(&k), Some(1000));
+        let _ = fs::remove_dir_all(&k);
     }
 
     #[test]

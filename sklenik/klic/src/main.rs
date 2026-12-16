@@ -146,6 +146,9 @@ mod pokoj;
 // (správca systému ho skladá bez ohľadu na dosku, Domov je len na 64-bitových)
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod domov_pokoj;
+// H281 (A, 16. 12. 2026): prehľad úsporných stavov čipu S905X3 pri štarte (len čítanie) – riadok CHLAD_CIP
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod prehlad_cipu;
 // H242 (A, 12. 12. 2026): minútová história teploty a vyťaženia pre obrazovku Stav krabičky – plní ju krok strážcu
 // (proces 1), Domov ju číta z `/run` len pri otvorenej obrazovke
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
