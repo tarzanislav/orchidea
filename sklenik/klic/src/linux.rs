@@ -270,7 +270,12 @@ fn novinka(n: &Option<(String, NastavenieZariadenia)>, kluc: &str) -> bool {
 
 /// R183: vypnuté novinky pre záznam.
 fn vypnute_novinky(n: &Option<(String, NastavenieZariadenia)>) -> String {
-    let v: Vec<&str> = sklenik_karta::NOVINKY.iter().map(|(k, _)| *k).filter(|k| !novinka(n, k)).collect();
+    let v: Vec<&str> = sklenik_karta::NOVINKY
+        .iter()
+        .chain(sklenik_karta::NOVINKY_BEZ_SABLONY.iter())
+        .map(|(k, _)| *k)
+        .filter(|k| !novinka(n, k))
+        .collect();
     if v.is_empty() { "všetky zapnuté".into() } else { format!("vypnuté: {}", v.join(", ")) }
 }
 
@@ -2331,6 +2336,14 @@ pub fn spusti() {
     if tv && novinka(&nastavenie, "casovace") {
         sys::tolerancia_casovacov(50_000_000);
     }
+    // H281: prehľad úsporných stavov čipu S905X3 – nepoužité pamäte VPU, brány taktov, analógový výstup (len čítanie,
+    // ešte pred prípadným odpojením debugfs)
+    if pid1 && !skuska && novinka(&nastavenie, "prehlad_cipu") {
+        let compatible = fs::read("/proc/device-tree/compatible").unwrap_or_default();
+        if let Some(r) = crate::prehlad_cipu::zisti(&compatible, Path::new("/sys/kernel/debug/regmap")) {
+            hlas_aj_zberacu(&r);
+        }
+    }
     // R183: vypnuté novinky, ktoré pôsobia už pri štarte
     if pid1 && !skuska {
         if !novinka(&nastavenie, "merac_taktov") && sys::odpoj("/sys/kernel/debug").is_ok() {
@@ -2939,7 +2952,10 @@ pub fn spusti() {
                     takty_filmu,
                 );
                 if let Some(r) = r {
-                    hlas_aj_zberacu(&r);
+                    // H281: rýchlosť linky počas filmu – či film nebeží zbytočne na gigabite
+                    let linka = chlad::rychlost_linky(Path::new("/sys/class/net"))
+                        .map_or_else(|| "-".to_string(), |m| m.to_string());
+                    hlas_aj_zberacu(&format!("{r} siet_mbs={linka}"));
                 }
             }
             // KLÍČ žije – nakŕmiť strážny časovač
@@ -3002,14 +3018,18 @@ pub fn spusti() {
                         if let Some((_, rx0, tx0)) = alr_vzorka.as_ref().filter(|v| v.0 == r.meno) {
                             let bajtov = rx.saturating_sub(*rx0).max(tx.saturating_sub(*tx0));
                             let mbit = bajtov as f64 * 8.0 / dt / 1e6;
-                            if let Some(g) = alr.krok(dt, mbit) {
+                            // H281: počas filmu gigabit len pri trvalej potrebe (nie pri plnení zásobníka)
+                            let film_siet =
+                                novinka(&nastavenie, "siet_film") && (tv_domov.prehrava() || film.bezi());
+                            if let Some(g) = alr.krok_pri_filme(dt, mbit, film_siet) {
                                 match sys::ethernet_rychlost(&r.meno, g) {
                                     Ok(_) => {
                                         alr_prepnuti += 1;
                                         zmena_siete = Some(Instant::now());
                                         hlas(&format!(
-                                            "sieť {}: najviac {g} Mb/s (prenos {mbit:.1} Mb/s) – sieť podľa potreby",
-                                            r.meno
+                                            "sieť {}: najviac {g} Mb/s (prenos {mbit:.1} Mb/s) – sieť podľa potreby{}",
+                                            r.meno,
+                                            if film_siet { " pri filme (H281)" } else { "" }
                                         ));
                                     }
                                     Err(e) => {
