@@ -1,0 +1,15 @@
+# Prepínač 32-bit (ARMv6 – RPi 1, Zero, Zero W; ARMv7 – RPi 2) pre CI – A H286, 16. 12. 2026
+#
+# Platný je prvý riadok, ktorý nie je komentár:
+#   zmrazene – 32-bitové úlohy sa pri bežnom behu preskočia (karta a aktualizácia len pre 64-bit);
+#              raz za týždeň (nedeľa v noci, plán „schedule“) a pri ručnom spustení s voľbou „kanarik32“
+#              bežia ako kanárik – nič neblokujú a nič nevydávajú, len ukážu, či 32-bit ešte prechádza
+#   zapnute  – 32-bit beží pri každom behu ako predtým (chyba 32-bitu ani vtedy nezastaví 64-bitovú kartu
+#              ani aktualizáciu krabičiek – úlohy „… 32-bit“ v sklenik.yml majú continue-on-error)
+# Iná hodnota alebo chýbajúci súbor = zmrazene (s varovaním v behu).
+#
+# Rozhodnutie vlastníka 16. 12. 2026 11:18: „súhlasím s vypnutím 32 bit“ – zmraziť do Vianoc, kód nemazať,
+# potom vrátiť (rozbor dvojice H282 + H283). Žiadna krabička vlastníka (01–07) 32-bitový kód nespúšťa.
+# Zmrazený bod – posledný commit so zelenými 32-bitovými kartami: d3dfc9fb (beh sklenik.yml 49750698410,
+# 16. 12. 2026). Návrat: tu „zapnute“ (jeden commit) – postup v nastroje/prepinac_32bit.sh.
+zmrazene

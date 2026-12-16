@@ -55,6 +55,9 @@ cargo run --release -p orchidea-dlazdice --example dlazdice # dlaždice, histór
 Heslo: **Chladný systém.** Oficiálne jadro Raspberry Pi s vlastným nastavením a nad ním všetko vlastné.
 **Jedna univerzálna karta** štartuje na RPi 1, 2, 3, 4, 5, Zero, Zero W a Zero 2 W – firmvér každého modelu si
 nájde svoje jadro a svoj systém; klávesnica, myš, USB a Ethernet fungujú hneď po štarte.
+*Od 16. 12. 2026 do Vianoc je 32-bit (ARMv6 – RPi 1, Zero, Zero W; ARMv7 – RPi 2) v CI zmrazený: kód ostáva,
+karta je len pre 64-bitové modely, 32-bit sa skúša raz za týždeň. Prepínač `.github/orchidea-32bit.txt`; posledný
+stav so zelenou 32-bitovou kartou je commit `d3dfc9fb`.*
 
 | Balík | Obsah |
 |---|---|

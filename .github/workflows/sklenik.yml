@@ -38,12 +38,24 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/sklenik.yml"
+      # A H286: prepínač 32-bit (zmrazene/zapnute) – jeho zmena musí dať nový beh karty
+      - ".github/orchidea-32bit.txt"
+      - "nastroje/prepinac_32bit.sh"
   workflow_dispatch:
+    inputs:
+      kanarik32:
+        description: "A H286: pri zmrazenom 32-bite spustiť aj úlohy ARMv6/ARMv7 ako kanárik (nič nevydá)"
+        type: boolean
+        default: false
+  # A H286: týždenný kanárik 32-bitu pri zmrazenom stave – nedeľa 01:17 UTC (02:17 SEČ); vydania bežia len pri push
+  schedule:
+    - cron: "17 1 * * 0"
 
 # R228: beh, ktorý už beží, dobehne (inak by ho každý push iného prúdu zrušil a jadro S905X3 sa nedostavalo do
 # pamäte); čaká najviac jeden – najnovší – a karta sa potom zostaví z najnovšieho stavu
+# A H286: týždenný kanárik 32-bitu (plán) má vlastnú skupinu – nikdy nečaká na beh z push ani ho nezdrží
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-kanarik32' || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -72,25 +84,46 @@ env:
   HYBRID_ZACIATOK: "hybrid – jadro: squashfs ✓ overlay ✓ ext4 ✓ loop ✓ uinput ✓ pamäť cgroup ✓"
 
 jobs:
+  # A H286 (vlastník 16. 12. 2026 11:18: „súhlasím s vypnutím 32 bit“): prepínač .github/orchidea-32bit.txt –
+  # podmienka úlohy (if) nevie čítať súbory ani env, preto ho prečíta táto malá úloha a 32-bitové úlohy sa riadia
+  # jej výstupom. 64-bitové úlohy od nej nezávisia (ani jej chyba kartu nezastaví – 32-bit sa vtedy len preskočí).
+  nastavenie:
+    name: Nastavenie – 32-bit (ARMv6, ARMv7) zmrazený alebo zapnutý
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      bit32: ${{ steps.prepinac.outputs.bit32 }}
+      kanarik: ${{ steps.prepinac.outputs.kanarik }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github/orchidea-32bit.txt
+            nastroje/prepinac_32bit.sh
+          sparse-checkout-cone-mode: false
+      - name: Prepínač 32-bit
+        id: prepinac
+        env:
+          KANARIK_RUCNE: ${{ inputs.kanarik32 == true }}
+        run: sh nastroje/prepinac_32bit.sh
+
+  # A H286: len 64-bitové jadrá – na nich závisí karta aj aktualizácia; 32-bitové sú v úlohe jadro-32bit (tie isté
+  # kroky cez kotvu YAML &jadro-kroky, takže sa nerozídu)
   jadro:
     name: Jadro – ${{ matrix.meno }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { id: v6, meno: "ARMv6 (RPi 1, Zero, Zero W)", os: ubuntu-latest, arch: arm, cross: arm-linux-gnueabihf-,
-              defconfig: bcmrpi_defconfig, ciel: zImage, subor: kernel.img, dtb: "bcm2708-*" }
-          - { id: v7, meno: "ARMv7 (RPi 2)", os: ubuntu-latest, arch: arm, cross: arm-linux-gnueabihf-,
-              defconfig: bcm2709_defconfig, ciel: zImage, subor: kernel7.img, dtb: "bcm2709-* bcm2710-rpi-2-b" }
           - { id: v8, meno: "64-bit (RPi 3, Zero 2 W, 4)", os: ubuntu-24.04-arm, arch: arm64, cross: "",
               defconfig: bcm2711_defconfig, ciel: Image.gz, subor: kernel8.img, dtb: "bcm2710-* bcm2711-* bcm2712*" }
           - { id: v8-2712, meno: "RPi 5 (BCM2712, stránky 16 kB)", os: ubuntu-24.04-arm, arch: arm64, cross: "",
               defconfig: bcm2712_defconfig, ciel: Image.gz, subor: kernel_2712.img, dtb: "" }
     runs-on: ${{ matrix.os }}
-    env:
+    env: &jadro-env
       ARCH: ${{ matrix.arch }}
       CROSS_COMPILE: ${{ matrix.cross }}
-    steps:
+    steps: &jadro-kroky
       - uses: actions/checkout@v5
       - name: Pamäť zostaveného jadra
         id: pamat
@@ -161,6 +194,26 @@ jobs:
         with:
           name: jadro-${{ matrix.id }}
           path: jadro-vystup
+
+  # A H286: 32-bitové jadrá Raspberry Pi – bežia len pri „zapnute“ v .github/orchidea-32bit.txt alebo ako týždenný
+  # kanárik. Natrvalo (aj po návrate): chyba tu nezastaví 64-bitovú kartu ani aktualizáciu (continue-on-error,
+  # úloha obraz čaká len na 64-bitové výsledky a 32-bitový variant dá na kartu len celý – jadro aj KLÍČ).
+  jadro-32bit:
+    name: Jadro 32-bit – ${{ matrix.meno }}
+    needs: [nastavenie]
+    if: needs.nastavenie.outputs.bit32 == 'ano'
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: v6, meno: "ARMv6 (RPi 1, Zero, Zero W)", os: ubuntu-latest, arch: arm, cross: arm-linux-gnueabihf-,
+              defconfig: bcmrpi_defconfig, ciel: zImage, subor: kernel.img, dtb: "bcm2708-*" }
+          - { id: v7, meno: "ARMv7 (RPi 2)", os: ubuntu-latest, arch: arm, cross: arm-linux-gnueabihf-,
+              defconfig: bcm2709_defconfig, ciel: zImage, subor: kernel7.img, dtb: "bcm2709-* bcm2710-rpi-2-b" }
+    runs-on: ${{ matrix.os }}
+    env: *jadro-env
+    steps: *jadro-kroky
 
   # H30 (6. 12. 2026, vlákno A): moduly jadra pre hybridný obraz – grafický procesor V3D (RPi 4, 400, 5). V jadre karty
   # ostáva modulom (sklenik/jadro.config) – KLÍČ ho nahrá len tesne pred hybridom a po ňom uvoľní (chladný systém).
@@ -291,18 +344,16 @@ jobs:
     # zostaví aj tak – hybrid na RPi 4/400/5 potom kreslí softvérovo
     needs: [moduly-rpi]
     if: ${{ !cancelled() }}
+    # A H286: len AArch64 – 32-bitové KLÍČE sú v úlohe klic-32bit (tie isté kroky cez kotvu YAML &klic-kroky;
+    # kroky „if: matrix.id == 'v8'“ sa tam preskočia)
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { id: v6, meno: "ARMv6 (procesor ARM1176 – RPi 1, Zero)", os: ubuntu-latest,
-              ciel: arm-unknown-linux-musleabihf, qemu: qemu-arm, cpu: arm1176, linker: arm-linux-gnueabihf-gcc }
-          - { id: v7, meno: "ARMv7 (procesor Cortex-A7 – RPi 2)", os: ubuntu-latest,
-              ciel: armv7-unknown-linux-musleabihf, qemu: qemu-arm, cpu: cortex-a7, linker: arm-linux-gnueabihf-gcc }
           - { id: v8, meno: "AArch64 (procesor Cortex-A53 – RPi 3, Zero 2 W, 4, 5)", os: ubuntu-24.04-arm,
               ciel: aarch64-unknown-linux-musl, qemu: qemu-aarch64, cpu: cortex-a53, linker: "" }
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &klic-kroky
       - uses: actions/checkout@v5
       - name: Nástroje
         run: |
@@ -656,6 +707,24 @@ jobs:
         with:
           name: klic-${{ matrix.id }}
           path: klic-vystup
+
+  # A H286: 32-bitový KLÍČ (systém v pamäti pre RPi 1, Zero, Zero W a RPi 2) – len pri „zapnute“ alebo ako kanárik;
+  # natrvalo nezastaví 64-bitovú kartu ani aktualizáciu (continue-on-error, obraz na tento výsledok nečaká)
+  klic-32bit:
+    name: KLÍČ 32-bit – ${{ matrix.meno }}
+    needs: [nastavenie]
+    if: needs.nastavenie.outputs.bit32 == 'ano'
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: v6, meno: "ARMv6 (procesor ARM1176 – RPi 1, Zero)", os: ubuntu-latest,
+              ciel: arm-unknown-linux-musleabihf, qemu: qemu-arm, cpu: arm1176, linker: arm-linux-gnueabihf-gcc }
+          - { id: v7, meno: "ARMv7 (procesor Cortex-A7 – RPi 2)", os: ubuntu-latest,
+              ciel: armv7-unknown-linux-musleabihf, qemu: qemu-arm, cpu: cortex-a7, linker: arm-linux-gnueabihf-gcc }
+    runs-on: ${{ matrix.os }}
+    steps: *klic-kroky
 
   jadro-odroid:
     name: Jadro – Amlogic S905X3 (Odroid C4, X96 Max Plus; hlavné jadro Linux)
@@ -1101,7 +1170,9 @@ jobs:
 
   obraz:
     name: Univerzálna karta a skúšky štartu v QEMU
-    needs: [jadro, jadro-odroid, uboot-odroid, klic]
+    # A H286: na 32-bitové úlohy obraz len počká (aby vzal ich súbory, ak sú) – o behu karty rozhodujú len 64-bitové
+    # výsledky; preskočený alebo chybný 32-bit (zmrazený, kanárik) kartu ani aktualizáciu R264 nezastaví
+    needs: [jadro, jadro-odroid, uboot-odroid, klic, jadro-32bit, klic-32bit]
     # H30: chyba úlohy modulov hybridu (predchodca úlohy klic) kartu nezastaví – rozhodujú len priame závislosti
     if: ${{ !cancelled() && needs.jadro.result == 'success' && needs.jadro-odroid.result == 'success' && needs.uboot-odroid.result == 'success' && needs.klic.result == 'success' }}
     runs-on: ubuntu-24.04-arm
@@ -1142,11 +1213,35 @@ jobs:
             curl -sSfL -o "prekrytia/$f.dtbo" "https://raw.githubusercontent.com/raspberrypi/firmware/${FIRMVER_TAG}/boot/overlays/$f.dtbo"
           done
           ls -l prekrytia
+      # A H286: 32-bitový variant (ARMv6: kernel.img + initramfs6, ARMv7: kernel7.img + initramfs7) ide na kartu len
+      # celý – jadro aj KLÍČ z tohto behu. Pri zmrazenom 32-bite (alebo jeho chybe) na karte nie je nič z neho, len
+      # firmvér RPi (bootcode.bin, start.elf, fixup.dat – potrebuje ich aj RPi 3 B+) a časti [pi0]/[pi1]/[pi2]
+      # v config.txt, ktoré bez jadra nič nerobia. ≈ 70 MB menej na 1. oddiele.
+      - name: A H286 – 32-bit (ARMv6, ARMv7) na karte len celý
+        id: b32
+        run: |
+          verzie="" bez=""
+          for p in "6 kernel.img bcm2708-" "7 kernel7.img bcm2709-"; do
+            set -- $p
+            if [ -f "jadra/$2" ] && [ -f "klic/klic-v$1/klic" ]; then
+              verzie="$verzie $1"
+              echo "- A H286: ARMv$1 – jadro $2 aj KLÍČ z tohto behu → na karte" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              # polovičný variant (napr. jadro z pamäte bez KLÍČA) by firmvér naštartoval bez systému – preč celý
+              rm -f "jadra/$2" "jadra/jadro-v$1.config" jadra/$3*.dtb
+              rm -rf "klic/klic-v$1"
+              bez="$bez armv$1"
+              echo "- ⏸ A H286: ARMv$1 – na karte nie je (32-bit zmrazený alebo jeho úloha neprešla)" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          echo "verzie=$verzie 8" >> "$GITHUB_OUTPUT"
+          echo "bez=$bez" >> "$GITHUB_OUTPUT"
       - name: Zavádzací oddiel – jadrá, systémy v pamäti, nastavenie
         run: |
           mkdir -p boot
           # R223: v systéme v pamäti aj program merania HEVC a skúšobné toky (z úlohy v8)
-          for v in 6 7 8; do
+          # A H286: 32-bitové systémy (6, 7) len ak je ich variant celý (krok b32)
+          for v in ${{ steps.b32.outputs.verzie }}; do
             dalsie="usr/bin/hevc_meranie=klic/klic-v$v/hevc_meranie"
             for t in klic/klic-v8/hevc/*.hevc; do dalsie="$dalsie usr/share/orchidea/hevc/$(basename "$t")=$t"; done
             # A13, R6: samomeranie dekódovania zvuku (prúd D) – program pre procesor karty, súbory a odtlačky z úlohy v8
@@ -1275,8 +1370,13 @@ jobs:
           # H262: skript jadra po sieti s poistkou – háčik oboch zavádzačov Amlogic ho spustí pred extlinux; bez neho
           # (staré karty) štart ako doteraz
           cp uboot/jadro.scr boot/amlogic/jadro.scr
-          printf 'ORCHIDEA OS %s – univerzálna karta pre Raspberry Pi 1, 2, 3, 4, 5, Zero, Zero W, Zero 2 W, Odroid C4 a X96 Max Plus\njadro: https://github.com/raspberrypi/linux/tree/%s + sklenik/jadro.config (úplné nastavenie v jadro-*.config)\nfirmvér: https://github.com/raspberrypi/firmware/tree/%s/boot (LICENCE.broadcom)\nAmlogic S905X3 (Odroid C4, X96 Max Plus) – jadro: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-%s.tar.xz + sklenik/jadro.config + sklenik/jadro-odroid.config (amlogic/jadro-s905x3.config)\nfirmvér dekodéra videa (amlogic/vdec/, samostatne – nie v jadre): https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/meson/vdec (licencia amlogic/vdec/licencia.txt)\nOdroid C4 – zavádzač (prvé 4 MiB karty): https://github.com/u-boot/u-boot/tree/%s (GPL-2.0+) a podpísané časti Amlogic https://github.com/LibreELEC/amlogic-boot-fip/tree/%s/odroid-c4\nX96 Max Plus – u-boot.ext: https://github.com/u-boot/u-boot/tree/%s (GPL-2.0+, bananapi-m5_defconfig + popis X96 Air), skripty sklenik/boot/amlogic/\nKLÍČ a ORCHIDEA: https://github.com/tarzanislav/orchidea\n' \
-            "$GITHUB_SHA" "$JADRO_TAG" "$FIRMVER_TAG" "$ODROID_JADRO" "$UBOOT_TAG" "$FIP_COMMIT" "$UBOOT_TAG" > boot/ZDROJE.txt
+          # A H286: zoznam modelov podľa toho, či je na karte 32-bit (ARMv6: RPi 1, Zero, Zero W; ARMv7: RPi 2)
+          v6="" v7=""
+          case " ${{ steps.b32.outputs.verzie }} " in *" 6 "*) v6=1 ;; esac
+          case " ${{ steps.b32.outputs.verzie }} " in *" 7 "*) v7=1 ;; esac
+          modely="Raspberry Pi ${v6:+1, }${v7:+2, }3, 4, 5, ${v6:+Zero, Zero W, }Zero 2 W"
+          printf 'ORCHIDEA OS %s – univerzálna karta pre %s, Odroid C4 a X96 Max Plus\njadro: https://github.com/raspberrypi/linux/tree/%s + sklenik/jadro.config (úplné nastavenie v jadro-*.config)\nfirmvér: https://github.com/raspberrypi/firmware/tree/%s/boot (LICENCE.broadcom)\nAmlogic S905X3 (Odroid C4, X96 Max Plus) – jadro: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-%s.tar.xz + sklenik/jadro.config + sklenik/jadro-odroid.config (amlogic/jadro-s905x3.config)\nfirmvér dekodéra videa (amlogic/vdec/, samostatne – nie v jadre): https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/meson/vdec (licencia amlogic/vdec/licencia.txt)\nOdroid C4 – zavádzač (prvé 4 MiB karty): https://github.com/u-boot/u-boot/tree/%s (GPL-2.0+) a podpísané časti Amlogic https://github.com/LibreELEC/amlogic-boot-fip/tree/%s/odroid-c4\nX96 Max Plus – u-boot.ext: https://github.com/u-boot/u-boot/tree/%s (GPL-2.0+, bananapi-m5_defconfig + popis X96 Air), skripty sklenik/boot/amlogic/\nKLÍČ a ORCHIDEA: https://github.com/tarzanislav/orchidea\n' \
+            "$GITHUB_SHA" "$modely" "$JADRO_TAG" "$FIRMVER_TAG" "$ODROID_JADRO" "$UBOOT_TAG" "$FIP_COMMIT" "$UBOOT_TAG" > boot/ZDROJE.txt
           ls -l boot
           du -sh boot
       # H33: chyba tejto časti nezastaví kartu ani vydanie aktualizácie (continue-on-error; vydanie berie balík, len ak je)
@@ -1358,7 +1458,10 @@ jobs:
         run: |
           set -o pipefail
           echo "### Univerzálna karta – výber podľa modelu" >> "$GITHUB_STEP_SUMMARY"
-          python3 nastroje/kontrola_karty.py boot | tee -a "$GITHUB_STEP_SUMMARY"
+          # A H286: modely bez 32-bitového variantu na karte – kontrola overí, že z neho naozaj nič nie je (nie polovica)
+          bez=""
+          for a in ${{ steps.b32.outputs.bez }}; do bez="$bez --bez $a"; done
+          python3 nastroje/kontrola_karty.py boot $bez | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Obraz karty
         run: |
           mkdir -p obraz
@@ -1619,17 +1722,29 @@ jobs:
             echo "❌ jadro kernel8.img nemá všetko pre hybrid: $(grep -o 'hybrid – jadro: .*' qemu-rpi3.log | head -1)" \
               | tee -a "$GITHUB_STEP_SUMMARY"; chyby=$((chyby+1))
           fi
-          skusaj "Raspberry Pi 2 (ARMv7)" qemu-rpi2.log qm-rpi2.sock qemu-system-arm -M raspi2b -m 1G \
-            -kernel boot/kernel7.img -dtb boot/bcm2709-rpi-2-b.dtb -initrd boot/initramfs7.cpio.gz \
-            -append "earlycon=pl011,mmio32,0x3f201000 console=ttyAMA0,115200 $spolocne" || chyby=$((chyby+1))
-          # QEMU nenapodobňuje blok správy napájania BCM2835 (jeho ovládač by v emulátore spadol) – len pre
-          # emulátor sa v popise hardvéru vypne; na karte zostáva popis bez zmeny
-          cp boot/bcm2708-rpi-zero.dtb qemu-zero.dtb
-          pm=$(fdtget -l qemu-zero.dtb /soc | grep -m1 '^watchdog@' || true)
-          if [ -n "$pm" ]; then fdtput -t s qemu-zero.dtb "/soc/$pm" status disabled; echo "emulátor: /soc/$pm vypnutý"; fi
-          skusaj "Raspberry Pi Zero (ARMv6)" qemu-rpi0.log qm-rpi0.sock qemu-system-arm -M raspi0 -m 512M \
-            -kernel boot/kernel.img -dtb qemu-zero.dtb -initrd boot/initramfs6.cpio.gz \
-            -append "earlycon=pl011,mmio32,0x20201000 console=ttyAMA0,115200 $spolocne" || chyby=$((chyby+1))
+          # A H286: RPi 2 a Zero (32-bit) len keď je ich variant na karte (zmrazený 32-bit → preskočené); ich zlyhanie
+          # natrvalo len hlási (varovanie) – 64-bitovú kartu ani aktualizáciu krabičiek nezastaví
+          if [ -f boot/kernel7.img ]; then
+            skusaj "Raspberry Pi 2 (ARMv7)" qemu-rpi2.log qm-rpi2.sock qemu-system-arm -M raspi2b -m 1G \
+              -kernel boot/kernel7.img -dtb boot/bcm2709-rpi-2-b.dtb -initrd boot/initramfs7.cpio.gz \
+              -append "earlycon=pl011,mmio32,0x3f201000 console=ttyAMA0,115200 $spolocne" \
+              || echo "::warning::A H286: Raspberry Pi 2 (ARMv7) v QEMU nenaštartoval – 32-bit kartu nezastaví"
+          else
+            echo "#### ⏸ Raspberry Pi 2 (ARMv7) – 32-bit zmrazený, skúška preskočená (A H286)" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f boot/kernel.img ]; then
+            # QEMU nenapodobňuje blok správy napájania BCM2835 (jeho ovládač by v emulátore spadol) – len pre
+            # emulátor sa v popise hardvéru vypne; na karte zostáva popis bez zmeny
+            cp boot/bcm2708-rpi-zero.dtb qemu-zero.dtb
+            pm=$(fdtget -l qemu-zero.dtb /soc | grep -m1 '^watchdog@' || true)
+            if [ -n "$pm" ]; then fdtput -t s qemu-zero.dtb "/soc/$pm" status disabled; echo "emulátor: /soc/$pm vypnutý"; fi
+            skusaj "Raspberry Pi Zero (ARMv6)" qemu-rpi0.log qm-rpi0.sock qemu-system-arm -M raspi0 -m 512M \
+              -kernel boot/kernel.img -dtb qemu-zero.dtb -initrd boot/initramfs6.cpio.gz \
+              -append "earlycon=pl011,mmio32,0x20201000 console=ttyAMA0,115200 $spolocne" \
+              || echo "::warning::A H286: Raspberry Pi Zero (ARMv6) v QEMU nenaštartoval – 32-bit kartu nezastaví"
+          else
+            echo "#### ⏸ Raspberry Pi Zero (ARMv6) – 32-bit zmrazený, skúška preskočená (A H286)" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           # RPi 5 QEMU nemá – jadro pre RPi 5 sa skúša aspoň na všeobecnom stroji s procesorom Cortex-A76
           # (všeobecný stroj nemá obrazovku – kontroluje sa len štart jadra a KLÍČA)
           skusaj_bez_obrazovky() {

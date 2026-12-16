@@ -9,7 +9,10 @@ za každý model rovnako ako firmvér (časti [pi…], neskoršie prepíše skor
     a na RPi 5 má úseky zarovnané aspoň na 16 kB,
   - na karte je popis hardvéru (.dtb) modelu.
 
-Použitie: python3 nastroje/kontrola_karty.py <priečinok so súbormi zavádzacieho oddielu>
+Použitie: python3 nastroje/kontrola_karty.py <priečinok so súbormi zavádzacieho oddielu> [--bez armv6] [--bez armv7]
+  --bez <procesor> – A H286: 32-bitový variant je zmrazený (alebo jeho úloha v CI neprešla) a na karte nemá byť;
+  pre jeho modely sa overí, že jadro ani systém v pamäti na karte NIE SÚ (žiadny polovičný variant), časti
+  [pi0]/[pi1]/[pi2] v config.txt ostávajú (bez jadra firmvér nič nenaštartuje).
 Len štandardná knižnica Pythonu.
 """
 
@@ -189,10 +192,19 @@ def zodpoveda(program: str, ocakavany: str) -> bool:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
+    argumenty = sys.argv[1:]
+    bez = set()
+    while "--bez" in argumenty:
+        i = argumenty.index("--bez")
+        if i + 1 >= len(argumenty) or argumenty[i + 1] not in ("armv6", "armv7"):
+            print(__doc__)
+            return 1
+        bez.add(argumenty[i + 1])
+        del argumenty[i:i + 2]
+    if len(argumenty) != 1:
         print(__doc__)
         return 1
-    koren = Path(sys.argv[1])
+    koren = Path(argumenty[0])
     config = (koren / "config.txt").read_text()
     chyby = 0
     pamat = {}
@@ -202,6 +214,15 @@ def main() -> int:
         n = nastavenie(config, filtre)
         jadro, initramfs = n.get("kernel"), n.get("initramfs")
         problemy = []
+        if procesor in bez:
+            # A H286: zmrazený 32-bitový variant – na karte nesmie byť ani jeho jadro, ani systém v pamäti
+            for subor in (jadro, initramfs):
+                if subor and (koren / subor).is_file():
+                    problemy.append(f"{subor} je na karte, hoci {procesor} je vypnutý")
+            vysledok = "⏸ 32-bit zmrazený – na karte nie je" if not problemy else "❌ " + "; ".join(problemy)
+            chyby += bool(problemy)
+            print(f"| {model} | {jadro} (–) | {initramfs} (–) | {vysledok} |")
+            continue
         if not jadro or not (koren / jadro).is_file():
             problemy.append(f"chýba jadro {jadro}")
         if not initramfs or not (koren / initramfs).is_file():
@@ -240,7 +261,10 @@ def main() -> int:
         chyby += bool(problemy)
         print(f"| {model} | {jadro} ({dj}) | {initramfs} ({dp}) | {vysledok} |")
     print()
-    print("✅ každý model dostane svoje jadro a svoj systém" if not chyby else f"❌ chybných modelov: {chyby}")
+    if bez and not chyby:
+        print(f"✅ každý model dostane svoje jadro a svoj systém (okrem zmrazených: {', '.join(sorted(bez))} – A H286)")
+    else:
+        print("✅ každý model dostane svoje jadro a svoj systém" if not chyby else f"❌ chybných modelov: {chyby}")
     return 1 if chyby else 0
 
 
