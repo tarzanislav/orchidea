@@ -4003,7 +4003,20 @@ pub fn spusti() {
                     let obrazovka = (r.stav != StavObrazu::Vypnuty && !film_teraz)
                         .then(|| stav_rovin.citaj((r.stav, setric, film_teraz)))
                         .flatten();
-                    crate::takt_obrazu::takt_vpu(r.stav, film_teraz, setric, obrazovka.as_ref())
+                    match crate::takt_obrazu::takt_vpu(r.stav, film_teraz, setric, obrazovka.as_ref()) {
+                        // H276: film v režime do 30 Hz (1080p23,976/24/25/30) – 500 MHz podľa riadku `FILM rezim=`
+                        // (hybrid nie); prehrávač pred kartou zvýši na 666 sám, zníženie až po 10 s ochrany
+                        (_, "film")
+                            if !hybrid.bezi()
+                                && (film.bezi() || tv_domov.prehrava())
+                                && novinka(&nastavenie, "takt_vpu_film") =>
+                        {
+                            crate::takt_obrazu::takt_vpu_pri_filme(
+                                chladne.as_ref().and_then(ChladnePrehravanie::rezim_filmu),
+                            )
+                        }
+                        v => v,
+                    }
                 }
                 (None, _) => (chlad::takt_vpu(r.stav), "r182"),
             };

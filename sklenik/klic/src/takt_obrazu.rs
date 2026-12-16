@@ -189,6 +189,29 @@ pub fn takt_vpu(
     (VPU_NIZKY, "bez_zvacsenia")
 }
 
+/// **H276:** najvyššia obnova režimu filmu (Hz), pri ktorej stačí stredný takt VPU – filmové režimy 23,976/24/25/
+/// 29,97/30 Hz (rezerva na zápis `29.970`).
+pub const FILM_STREDNY_DO_HZ: f64 = 30.5;
+
+/// **H276 – takt VPU počas filmu podľa režimu obrazovky** (riadok `FILM … rezim=<š>x<v>@<hz>`): Full HD a menej pri
+/// obnove do [`FILM_STREDNY_DO_HZ`] → **500 MHz** (`film_do_30hz`), inak (50/60 Hz, 4K, neznámy režim) **666 MHz**
+/// (`film`) ako doteraz.
+///
+/// Prečo to stačí [F – normy a meranie, H – rovina videa]: R175 (X96 Max Plus 23. 11.) overil 500 MHz na
+/// **zväčšovanej** rovine OSD pri 1080p60 (takt bodu 148,5 MHz – 3,4 taktu VPU na bod); filmový režim 1080p24/25/30
+/// má takt bodu 74,25 MHz (CTA-861, formáty 32, 33, 34) – 6,7 taktu VPU na bod, a riadok trvá 2,5× dlhšie
+/// (1080p24: 2750 bodov / 74,25 MHz = 37 µs, 1080p60: 2200 / 148,5 MHz = 14,8 µs), čiže rovina videa (aj
+/// zväčšovaná) má aspoň dvojnásobnú rezervu oproti overenému prípadu. Úspora R175: −0,7 °C (666 → 500 MHz). Prepínač
+/// SKLENIK.TXT `takt_vpu_film=nie` vráti 666 MHz.
+pub fn takt_vpu_pri_filme(rezim: Option<(u32, u32, f64)>) -> (u32, &'static str) {
+    match rezim {
+        Some((w, h, hz)) if w <= 1920 && h <= 1080 && hz > 0.0 && hz <= FILM_STREDNY_DO_HZ => {
+            (VPU_STREDNY, "film_do_30hz")
+        }
+        _ => (VPU_PLNY, "film"),
+    }
+}
+
 /// Riadok denníka pri zmene taktu.
 pub fn riadok(mhz: u32, pred: Option<u32>, dovod: &str) -> String {
     format!("TAKT_VPU mhz={mhz} pred={} dovod={dovod}", pred.map_or("-".into(), |p| p.to_string()))
@@ -304,5 +327,21 @@ connector[37]: HDMI-A-1
         assert_eq!(takt_vpu(StavObrazu::Vypnuty, true, false, None), (VPU_PARKOVANY, "vypnuty"));
         assert_eq!(riadok(333, Some(666), "bez_zvacsenia"), "TAKT_VPU mhz=333 pred=666 dovod=bez_zvacsenia");
         assert_eq!(riadok(666, None, "film"), "TAKT_VPU mhz=666 pred=- dovod=film");
+    }
+
+    /// **H276:** film v režime do 30 Hz (02 X96 14. 12.: 1080p23.976 a 1080p24 – 4 z 5 filmov) 500 MHz, 1080p50
+    /// (film 25 snímok/s na násobku – 20:09:38), 60 Hz, 4K a neznámy režim 666 MHz.
+    #[test]
+    fn h276_takt_vpu_pri_filme_podla_rezimu() {
+        assert_eq!(takt_vpu_pri_filme(Some((1920, 1080, 23.976))), (500, "film_do_30hz"));
+        assert_eq!(takt_vpu_pri_filme(Some((1920, 1080, 24.0))), (500, "film_do_30hz"));
+        assert_eq!(takt_vpu_pri_filme(Some((1920, 1080, 25.0))), (500, "film_do_30hz"));
+        assert_eq!(takt_vpu_pri_filme(Some((1920, 1080, 29.970))), (500, "film_do_30hz"));
+        assert_eq!(takt_vpu_pri_filme(Some((1280, 720, 30.0))), (500, "film_do_30hz"));
+        assert_eq!(takt_vpu_pri_filme(Some((1920, 1080, 50.0))), (666, "film"));
+        assert_eq!(takt_vpu_pri_filme(Some((1920, 1080, 59.94))), (666, "film"));
+        assert_eq!(takt_vpu_pri_filme(Some((3840, 2160, 24.0))), (666, "film"));
+        assert_eq!(takt_vpu_pri_filme(Some((1920, 1080, 0.0))), (666, "film"));
+        assert_eq!(takt_vpu_pri_filme(None), (666, "film"));
     }
 }

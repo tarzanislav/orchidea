@@ -627,10 +627,31 @@ struct DruhFilmu {
     tok: String,
     video: String,
     fps: Option<f64>,
+    /// **H276:** zvuk dekóduje procesor (`dekoder_zvuku=vlastny|vonkajsi` – E-AC-3, AC-3, AAC, FLAC so zmiešaním do
+    /// sterea); nie je súčasť druhu ([`DruhFilmu::rovnaky`]) – mení sa s každým riadkom `FILM` (zmena stopy)
+    zvuk_softverom: bool,
+    /// **H276:** režim obrazovky filmu (`rezim=<š>x<v>@<hz>`) – takt VPU pri filme ([`ChladnePrehravanie::rezim_filmu`]);
+    /// nie je súčasť druhu
+    rezim: Option<(u32, u32, f64)>,
+}
+
+/// **H276:** zvuk filmu dekóduje procesor – pole `dekoder_zvuku=` riadku `FILM` (H229): `vlastny` (vlastný dekodér
+/// LÝRY) alebo `vonkajsi`; `priechod` (zvuk ide do TV nedotknutý) a `-` (bez zvuku) nie.
+fn zvuk_softverom(film: &str) -> bool {
+    matches!(pole_riadku(film, "dekoder_zvuku"), Some("vlastny" | "vonkajsi"))
+}
+
+/// **H276:** režim obrazovky z poľa `rezim=1920x1080@23.976` riadku `FILM` – (šírka, výška, obnova Hz).
+fn rezim_z_riadku(film: &str) -> Option<(u32, u32, f64)> {
+    let (wh, hz) = pole_riadku(film, "rezim")?.split_once('@')?;
+    let (w, h) = wh.split_once('x')?;
+    let hz = hz.parse::<f64>().ok().filter(|f| f.is_finite() && *f > 0.0)?;
+    Some((w.parse().ok()?, h.parse().ok()?, hz))
 }
 
 impl DruhFilmu {
-    /// Z riadku `FILM verzia=…` (polia `dekoder`, `tok`, `video`, `fps`; chýbajúce = `-`).
+    /// Z riadku `FILM verzia=…` (polia `dekoder`, `tok`, `video`, `fps`; chýbajúce = `-`; H276: `dekoder_zvuku`,
+    /// `rezim`).
     fn z_riadku(film: &str) -> DruhFilmu {
         let pole = |k: &str| pole_riadku(film, k).unwrap_or("-").to_string();
         DruhFilmu {
@@ -638,6 +659,8 @@ impl DruhFilmu {
             tok: pole("tok"),
             video: pole("video"),
             fps: pole_riadku(film, "fps").and_then(|f| f.parse::<f64>().ok()).filter(|f| f.is_finite()),
+            zvuk_softverom: zvuk_softverom(film),
+            rezim: rezim_z_riadku(film),
         }
     }
 
@@ -794,6 +817,8 @@ pub struct ChladnePrehravanie {
     jadier_chlad: u32,
     /// H133: jadrá na dne (najnižší stupeň)
     jadier_dno: u32,
+    /// **H276:** platforma vie vypnúť jadrá (R194) – len vtedy drží zvuk dekódovaný procesorom 2 jadrá
+    vypinatelne: bool,
     film: Option<FilmChladu>,
     /// **H141:** naučený stav skončeného filmu (`FILM_VYSLEDOK`, `FILM_CHYBA`) a kedy skončil – pre ďalší film
     /// rovnakého druhu v tom istom prehrávaní; zahodí ho koniec prehrávania u hostiteľa ([`ChladnePrehravanie::poistka`])
@@ -830,6 +855,7 @@ impl ChladnePrehravanie {
             jadier,
             jadier_chlad,
             jadier_dno,
+            vypinatelne,
             film: None,
             naucene: None,
             tau_s: TAU_DOSKY_S,
@@ -880,9 +906,26 @@ impl ChladnePrehravanie {
     }
 
     /// H139 (D1): jadrá na dne teraz – počas rozbehu teplého štartu (a po hladovaní s vynechanými snímkami na jednom
-    /// jadre) jadrá chladného prehrávania, inak [`ChladnePrehravanie::jadier_dno`].
+    /// jadre) jadrá chladného prehrávania, inak [`ChladnePrehravanie::jadier_dno`]. **H276:** keď zvuk dekóduje
+    /// procesor, vždy jadrá chladného prehrávania (2) – aj na dne a v núdzi ([`ChladnePrehravanie::obmedz`]).
     fn jadra_dna(&self) -> u32 {
-        if self.film.as_ref().is_some_and(|f| f.dno_dve_jadra) { self.jadier_chlad } else { self.jadier_dno }
+        if self.film.as_ref().is_some_and(|f| f.dno_dve_jadra || self.zvuk_drzi_jadra(f)) {
+            self.jadier_chlad
+        } else {
+            self.jadier_dno
+        }
+    }
+
+    /// **H276:** zvuk filmu dekóduje procesor a platforma vie vypnúť jadrá – dno aj núdza ostávajú na jadrách
+    /// chladného prehrávania (2).
+    fn zvuk_drzi_jadra(&self, f: &FilmChladu) -> bool {
+        self.vypinatelne && f.druh.zvuk_softverom
+    }
+
+    /// **H276:** režim obrazovky bežiaceho filmu (šírka, výška, obnova Hz) z riadku `FILM` – pre takt VPU pri filme
+    /// (`takt_obrazu::takt_vpu`); `None` bez filmu alebo bez poľa `rezim`.
+    pub fn rezim_filmu(&self) -> Option<(u32, u32, f64)> {
+        self.film.as_ref()?.druh.rezim
     }
 
     /// Úroveň regulátora počas filmu: **strop** chladného prehrávania a pod ním **dno** – na chladnom stupni presne
@@ -900,7 +943,11 @@ impl ChladnePrehravanie {
         let (jadra_dno, takt_dno) = if nudza {
             // H139: rozbeh v núdzi (prvý úsek, štart pod stropom) – jadrá rozbehu, takt regulátora; únik jadra ~35 mW
             // na ~30 s je pri τ dosky ~840 s tepelne zanedbateľný (< 0,1 °C)
-            (if f.rozbeh_v_nudzi { self.jadra_dna() } else { 1 }, 0)
+            // H276 (02 X96 14. 12. 20:13–20:14 [F]: film E-AC-3 → stereo vlastným dekodérom v núdzi na 1 jadre
+            // 1000 MHz – 66 vynechaných snímok, odchýlka obrazu a zvuku až 204 ms, teplota aj tak 65,7–67,9 °C): keď
+            // zvuk dekóduje procesor, v núdzi ostávajú 2 jadrá a takt regulátora (najnižší) – teplo filmu je mimo
+            // procesora (model H133), druhé jadro je ~40 mW (≈ +0,6 °C ustálene), plynulosť je istá
+            (if f.rozbeh_v_nudzi || self.zvuk_drzi_jadra(f) { self.jadra_dna() } else { 1 }, 0)
         } else {
             self.strop_urovne(f.uroven.min(self.normal().saturating_sub(1)))
         };
@@ -930,7 +977,14 @@ impl ChladnePrehravanie {
     /// Začiatok filmu s dekodérom `dekoder` (ovládač z riadku `FILM`) a snímkovou frekvenciou. Vráti riadok denníka.
     #[cfg(test)]
     pub fn zacni(&mut self, dekoder: &str, fps: Option<f64>, teraz: Instant) -> Option<String> {
-        let druh = DruhFilmu { dekoder: dekoder.to_string(), tok: "-".into(), video: "-".into(), fps };
+        let druh = DruhFilmu {
+            dekoder: dekoder.to_string(),
+            tok: "-".into(),
+            video: "-".into(),
+            fps,
+            zvuk_softverom: false,
+            rezim: None,
+        };
         self.zacni_druh(druh, None, None, teraz)
     }
 
@@ -974,6 +1028,7 @@ impl ChladnePrehravanie {
         // snímok – 8. 12. rozbeh na 1 jadre a 1000 MHz 7 a 12 vynechaných snímok, kolo 380 a 283 ms
         let dno_dve_jadra = start == 0 && self.jadier_dno < self.jadier_chlad;
         let dekoder = druh.dekoder.clone();
+        let zvuk_sw = druh.zvuk_softverom && self.vypinatelne && self.jadier_chlad > 1;
         self.film = Some(FilmChladu {
             druh,
             uroven: start,
@@ -1001,7 +1056,10 @@ impl ChladnePrehravanie {
                 Some(t) if teply => format!(", teplá krabička {t:.1} °C"),
                 _ => String::new(),
             };
-            let rozbeh = if dno_dve_jadra {
+            let rozbeh = if zvuk_sw {
+                // H276: zvuk dekóduje procesor – dno 1 jadro sa nepoužije
+                format!(", zvuk dekóduje procesor – najmenej {} jadrá aj v núdzi (H276)", self.jadier_chlad)
+            } else if dno_dve_jadra {
                 format!(", na dne {} jadro až po úseku bez vynechaných snímok", self.jadier_dno)
             } else {
                 String::new()
@@ -1063,6 +1121,10 @@ impl ChladnePrehravanie {
         let rozbeh_dve_jadra = self.jadier_dno < self.jadier_chlad;
         let jadier_chlad = self.jadier_chlad;
         let f = self.film.as_mut()?;
+        // H276: zvuk a režim patria riadku `FILM` (zmena stopy E-AC-3 priechod → vlastný dekodér), nie druhu
+        f.druh.zvuk_softverom = druh.zvuk_softverom;
+        f.druh.rezim = druh.rezim;
+        let zvuk_sw = druh.zvuk_softverom && self.vypinatelne && jadier_chlad > 1;
         f.zivot = teraz;
         f.usekov = 0;
         f.dno_dve_jadra = rozbeh_dve_jadra;
@@ -1078,8 +1140,13 @@ impl ChladnePrehravanie {
             f.vyhlad.vzorka(teraz, t);
         }
         let (uroven, dno) = (f.uroven, f.dno);
-        let rozbeh =
-            if rozbeh_dve_jadra { format!(", rozbeh na {jadier_chlad} jadrách") } else { String::new() };
+        let rozbeh = if zvuk_sw {
+            format!(", zvuk dekóduje procesor – najmenej {jadier_chlad} jadrá aj v núdzi (H276)")
+        } else if rozbeh_dve_jadra {
+            format!(", rozbeh na {jadier_chlad} jadrách")
+        } else {
+            String::new()
+        };
         Some(self.riadok_zmeny(&format!(
             "ďalší film rovnakého druhu {ako}, {} – naučené ostáva, úroveň {uroven}/{normal}, dno {dno}{rozbeh}",
             druh.dekoder
@@ -1309,7 +1376,12 @@ impl ChladnePrehravanie {
         } else {
             "drzi"
         };
-        if f.uroven == 0 && self.jadier_dno < self.jadier_chlad {
+        // H276: keď zvuk dekóduje procesor, dno ostáva na 2 jadrách ([`ChladnePrehravanie::jadra_dna`]) – prechod na
+        // 1 jadro (H139 D1) ani druhé jadro pre hladovanie sa nerieši
+        if f.uroven == 0
+            && self.jadier_dno < self.jadier_chlad
+            && !(self.vypinatelne && f.druh.zvuk_softverom)
+        {
             if hladovanie && vynechane && !f.dno_dve_jadra {
                 // H139 (D2): na 1 jadre súperí sieťové vlákno (TLS, HTTP, HLS) so slučkou – druhé jadro, takt ostáva
                 // (únik jadra ~35 mW – model H133)
@@ -1412,7 +1484,7 @@ impl ChladnePrehravanie {
     /// ```text
     /// FILM_CHLAD teplota=66.3 sklon=+0.42 ustali=72.1 o10min=69.0 tau_s=840 uroven=0/3 dno=0 strop_mhz=1000 jadra=1
     ///   regulator=0/23 nudza=ano rozhodnutie=predpoved dno_jadier=1 rozbeh_vyn=0 hladovanie_vyn=0 osd_vyn=0
-    ///   strop_ucinku=-
+    ///   strop_ucinku=- zvuk_sw=nie
     ///   merane_mhz=cpu:1000,vdec:667,hevcf:0,vpu:666
     /// ```
     #[allow(clippy::too_many_arguments)]
@@ -1445,7 +1517,7 @@ impl ChladnePrehravanie {
         let mut r = format!(
             "FILM_CHLAD teplota={} sklon={} ustali={} o10min={} tau_s={tau:.0} uroven={}/{normal} dno={} strop_mhz={} \
              jadra={} regulator={}/{} nudza={} rozhodnutie={} dno_jadier={jadra_dna} rozbeh_vyn={} hladovanie_vyn={} \
-             osd_vyn={} strop_ucinku={}",
+             osd_vyn={} strop_ucinku={} zvuk_sw={}",
             c(teplota),
             p.map_or("-".to_string(), |p| format!("{:+.2}", p.sklon * 60.0)),
             c(p.map(|p| p.ustalena)),
@@ -1461,7 +1533,9 @@ impl ChladnePrehravanie {
             f.rozbeh_vynechanych,
             f.hladovanie_vynechanych,
             f.osd_vynechanych,
-            f.strop_ucinku.map_or("-".to_string(), |m| m.to_string())
+            f.strop_ucinku.map_or("-".to_string(), |m| m.to_string()),
+            // H276: zvuk dekóduje procesor – dno a núdza na 2 jadrách
+            if self.vypinatelne && f.druh.zvuk_softverom { "ano" } else { "nie" }
         );
         if let Some(m) = merane() {
             r += &format!(" merane_mhz={m}");
@@ -2593,7 +2667,7 @@ mod skusky_prehravania {
             .unwrap();
         assert!(r.starts_with("FILM_CHLAD teplota=60.3 sklon=+"), "{r}");
         assert!(
-            r.contains(" tau_s=600 uroven=0/3 dno=0 strop_mhz=1000 jadra=1 regulator=0/23 nudza=ano rozhodnutie=zaciatok_teply dno_jadier=2 rozbeh_vyn=0 hladovanie_vyn=0 osd_vyn=0 strop_ucinku=- merane_mhz=cpu:1000,vdec:667"),
+            r.contains(" tau_s=600 uroven=0/3 dno=0 strop_mhz=1000 jadra=1 regulator=0/23 nudza=ano rozhodnutie=zaciatok_teply dno_jadier=2 rozbeh_vyn=0 hladovanie_vyn=0 osd_vyn=0 strop_ucinku=- zvuk_sw=nie merane_mhz=cpu:1000,vdec:667"),
             "{r}"
         );
         assert_eq!(merane, 1);
@@ -2680,6 +2754,16 @@ mod simulacia_02 {
     /// 2 h filmu od Domova ustáleného pri 57,5 °C; `volby` = politika, `teplo_filmu` = násobok tepla filmu mimo
     /// procesora (1 = 8. 12.).
     fn simuluj(volby: VolbyChladu, teplo_filmu: f64) -> Vysledok {
+        simuluj_film(
+            volby,
+            teplo_filmu,
+            "TV (A8): TV FILM verzia=1 subor=s3 kontajner=MP4 tok=H264 video=1920x800 fps=25.000 \
+             dekoder=meson-vdec rezim=1920x1080@50.000",
+        )
+    }
+
+    /// Ako [`simuluj`], s riadkom `FILM` (H276: `dekoder_zvuku=vlastny` – zvuk dekóduje procesor).
+    fn simuluj_film(volby: VolbyChladu, teplo_filmu: f64, film_hw: &str) -> Vysledok {
         let mut regulator = Regulator::novy(urovne(&TAKTY_02, 4), X96);
         let mut c = ChladnePrehravanie::s_volbami(&TAKTY_02, 4, true, volby).unwrap();
         c.nastav_tau(TAU_TV_KRABICKY_S, None);
@@ -2691,8 +2775,6 @@ mod simulacia_02 {
         let mut u_apl = regulator.uroven();
         let mut teplota = doska;
         let sekund = 2 * 3600;
-        let film_hw = "TV (A8): TV FILM verzia=1 subor=s3 kontajner=MP4 tok=H264 video=1920x800 fps=25.000 \
-                       dekoder=meson-vdec rezim=1920x1080@50.000";
         c.riadok(film_hw, Some(teplota), X96, z);
         for s in 0..sekund {
             let teraz = z + Duration::from_secs(s);
@@ -2789,6 +2871,31 @@ mod simulacia_02 {
         // [F z modelu]: samotný procesor na dne strop 65 °C neudrží – teplo filmu je mimo procesora
         assert!(po.maximum > 65.0, "model 8. 12.: film pri 1000 MHz a 1 jadre sa ustáli nad 65 °C – {po:?}");
         assert!(nasobok < 0.7 && ciel.maximum <= 64.5, "{nasobok} {ciel:?}");
+    }
+
+    /// **H276:** cena druhého jadra pri zvuku dekódovanom procesorom – 2 h filmu, model 8. 12.: dno a núdza na 2
+    /// jadrách (takt najnižší) proti 1 jadru pri priechode. [H – model]: únik jadra ~35–45 mW pri 60–66 °C → ustálene
+    /// ≈ +0,6 °C; samotný procesor strop 65 °C neudrží ani s 1 jadrom (teplo filmu je mimo procesora).
+    #[test]
+    fn h276_druhe_jadro_pri_zvuku_procesorom_stoji_menej_ako_1_stupen() {
+        let priechod = "TV (A8): TV FILM verzia=1 subor=s3 kontajner=Matroska tok=H264 video=1920x1080 fps=24.000 \
+            dekoder=meson-vdec rezim=1920x1080@24.000 zvuk_kodek=eac3 kanaly=6 dekoder_zvuku=priechod";
+        let vlastny = priechod.replace("dekoder_zvuku=priechod", "dekoder_zvuku=vlastny");
+        let p = simuluj_film(VolbyChladu::default(), 1.0, priechod);
+        let v = simuluj_film(VolbyChladu::default(), 1.0, &vlastny);
+        eprintln!(
+            "H276 2 h filmu, 02 X96: priechod max {:.2} °C, jadier priemer {:.2} · zvuk procesorom max {:.2} °C, \
+             jadier priemer {:.2} · rozdiel {:+.2} °C",
+            p.maximum,
+            p.jadier_priemer,
+            v.maximum,
+            v.jadier_priemer,
+            v.maximum - p.maximum
+        );
+        assert!(p.jadier_priemer < 1.2, "priechod: dno 1 jadro – {p:?}");
+        assert!(v.jadier_priemer > 1.95, "zvuk procesorom: 2 jadrá celý film – {v:?}");
+        let rozdiel = v.maximum - p.maximum;
+        assert!((0.0..1.0).contains(&rozdiel), "druhé jadro stojí {rozdiel:.2} °C");
     }
 
     #[test]
@@ -3332,5 +3439,163 @@ mod skusky_h141 {
             (d.dekoder.as_str(), d.tok.as_str(), d.video.as_str(), d.fps),
             ("meson-vdec", "H264", "1920x1080", Some(25.0))
         );
+    }
+}
+
+/// **H276 – zvuk dekódovaný procesorom nikdy na 1 jadre** (02 X96 Max Plus 14. 12. 20:13:07 [F]: film E-AC-3 5.1 →
+/// stereo vlastným dekodérom začal pri 68,5 °C – núdza regulátora (strop − 3 °C), 1 jadro, 1000 MHz; úseky
+/// `vynechanych=22` a `37`, `FILM_VYSLEDOK vynechanych=66 odchylka_ms=0.5/204.1`, teplota aj tak 65,7–67,9 °C).
+#[cfg(test)]
+mod skusky_h276 {
+    use super::*;
+    const TAKTY_02: [u32; 8] =
+        [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+    const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
+    /// Riadok `FILM` 02 X96 14. 12. 20:13:07 (skrátený o pole `zvuk=`).
+    const FILM_EAC3_VLASTNY: &str = "TV (A8): TV FILM verzia=1 subor=s3 kontajner=Matroska tok=H264 video=1920x1080 \
+        fps=24.000 dekoder=meson-vdec rezim=1920x1080@24.000 ciel=0,0,1920x1080 monotonne=ano zmiesanie=pred_bankou \
+        zvuk_kodek=eac3 kanaly=6 dekoder_zvuku=vlastny prekladane=nie";
+
+    fn priechod() -> String {
+        FILM_EAC3_VLASTNY
+            .replace("dekoder_zvuku=vlastny", "dekoder_zvuku=priechod")
+            .replace("pred_bankou", "-")
+    }
+
+    fn usek(vynechanych: u64, cpu: f64) -> UsekFilmu {
+        UsekFilmu {
+            cas_s: 30.0,
+            posunov: 0,
+            zobrazenych: 720 - vynechanych,
+            vynechanych,
+            bez_snimky: 0,
+            kolo_najviac_ms: Some(30),
+            cpu_pct: Some(cpu),
+            hlavne_pct: Some(4.0),
+            bez_obrazu: false,
+            osd_najviac_ms: Some(0),
+            takt_najviac_mhz: Some(1000),
+            bez_udajov: 0,
+            pauza: false,
+        }
+    }
+
+    /// Úroveň regulátora v núdzi (najnižšia: 1 jadro, 1000 MHz) a mimo nej (plná) po obmedzení filmom.
+    fn jadra_takt(c: &ChladnePrehravanie, nudza: bool) -> (u32, u32) {
+        let u = urovne(&TAKTY_02, 4);
+        let u = c.obmedz(if nudza { u[0] } else { *u.last().unwrap() }, nudza);
+        (u.jadra, u.takt_khz)
+    }
+
+    #[test]
+    fn h276_zvuk_procesorom_v_nudzi_dve_jadra_najnizsi_takt() {
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        let t0 = Instant::now();
+        // štart nad stropom (68,5 °C) – predtým rozbeh v núdzi nie (len pod stropom) → 1 jadro
+        let r = c.riadok(FILM_EAC3_VLASTNY, Some(68.5), X96, t0).unwrap();
+        assert!(
+            r.contains("strop 1000 MHz, jadrá 2") && r.contains("zvuk dekóduje procesor – najmenej 2 jadrá"),
+            "{r}"
+        );
+        assert_eq!(jadra_takt(&c, true), (2, 1_000_000), "núdza: 2 jadrá, takt regulátora najnižší (DVFS)");
+        assert_eq!(jadra_takt(&c, false), (2, 1_000_000));
+        // úseky na dne bez vynechaných snímok a s malým vyťažením – H139 by prešiel na 1 jadro, H276 nie
+        for i in 1..=6u64 {
+            let r = c.usek(&usek(0, 5.0), Some(66.5), X96, t0 + Duration::from_secs(30 * i));
+            assert!(r.as_ref().is_none_or(|r| !r.contains("jadrá 1")), "{r:?}");
+            assert_eq!(jadra_takt(&c, true), (2, 1_000_000), "úsek {i}");
+        }
+        let s = c.riadok_stavu(
+            t0 + Duration::from_secs(200),
+            Some(66.5),
+            &urovne(&TAKTY_02, 4)[0],
+            (0, 22),
+            true,
+            || None,
+        );
+        assert!(s.is_some_and(|s| s.contains(" dno_jadier=2 ") && s.contains(" zvuk_sw=ano")));
+        // koniec filmu – normál (4 jadrá, plný takt)
+        assert!(
+            c.riadok("TV (A8): TV FILM_VYSLEDOK cas_s=69.3", Some(66.0), X96, t0 + Duration::from_secs(210))
+                .is_some()
+        );
+        assert_eq!(jadra_takt(&c, false), (4, 1_908_000));
+    }
+
+    #[test]
+    fn h276_priechod_bez_zmeny_dno_1_jadro() {
+        // zvuk ide do TV nedotknutý (02 X96 14. 12. 20:09:38 – 20:10:38 „na dne 1 jadro“, plynulo 0 vynechaných)
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        let t0 = Instant::now();
+        let r = c.riadok(&priechod(), Some(63.8), X96, t0).unwrap();
+        assert!(r.contains("na dne 1 jadro až po úseku"), "{r}");
+        // v núdzi a pod stropom: rozbeh na 2 jadrách len v 1. úseku (H139)
+        assert_eq!(jadra_takt(&c, true), (2, 1_000_000));
+        let r = c.usek(&usek(0, 3.0), Some(64.9), X96, t0 + Duration::from_secs(30)).unwrap();
+        assert!(r.contains("jadrá 1 (úsek na dne bez vynechaných snímok, procesor 3 %"), "{r}");
+        assert_eq!(jadra_takt(&c, true), (1, 1_000_000));
+    }
+
+    #[test]
+    fn h276_zmena_stopy_priechod_a_vlastny_dekoder() {
+        // S3: zmena stopy = nový prehrávač, ten istý druh filmu (H141 – naučené ostáva); zvuk patrí riadku FILM
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        let t0 = Instant::now();
+        c.riadok(&priechod(), Some(63.0), X96, t0);
+        c.usek(&usek(0, 3.0), Some(63.5), X96, t0 + Duration::from_secs(30));
+        assert_eq!(jadra_takt(&c, true), (1, 1_000_000));
+        c.riadok("TV (A8): TV FILM_VYSLEDOK cas_s=40", Some(63.5), X96, t0 + Duration::from_secs(40));
+        let r = c.riadok(FILM_EAC3_VLASTNY, Some(63.6), X96, t0 + Duration::from_secs(41)).unwrap();
+        assert!(r.contains("ďalší film rovnakého druhu") && r.contains("zvuk dekóduje procesor"), "{r}");
+        assert_eq!(jadra_takt(&c, true), (2, 1_000_000));
+        c.usek(&usek(0, 6.0), Some(63.8), X96, t0 + Duration::from_secs(71));
+        c.usek(&usek(0, 6.0), Some(63.9), X96, t0 + Duration::from_secs(101));
+        assert_eq!(jadra_takt(&c, true), (2, 1_000_000));
+        // späť na priechod – po rozbehu znova 1 jadro na dne
+        c.riadok("TV (A8): TV FILM_VYSLEDOK cas_s=70", Some(64.0), X96, t0 + Duration::from_secs(110));
+        c.riadok(&priechod(), Some(64.0), X96, t0 + Duration::from_secs(111));
+        c.usek(&usek(0, 3.0), Some(64.0), X96, t0 + Duration::from_secs(141));
+        assert_eq!(jadra_takt(&c, true), (1, 1_000_000));
+    }
+
+    #[test]
+    fn h276_zvuk_a_rezim_z_riadku_film() {
+        assert!(zvuk_softverom(FILM_EAC3_VLASTNY));
+        assert!(zvuk_softverom("FILM verzia=1 dekoder_zvuku=vonkajsi"));
+        assert!(!zvuk_softverom(&priechod()));
+        assert!(!zvuk_softverom("FILM verzia=1 zvuk_kodek=- kanaly=- dekoder_zvuku=-"));
+        assert!(!zvuk_softverom("FILM verzia=1 dekoder=meson-vdec"));
+        assert_eq!(rezim_z_riadku(FILM_EAC3_VLASTNY), Some((1920, 1080, 24.0)));
+        assert_eq!(rezim_z_riadku("FILM rezim=1920x1080@23.976"), Some((1920, 1080, 23.976)));
+        assert_eq!(rezim_z_riadku("FILM rezim=1920x1080@50.000"), Some((1920, 1080, 50.0)));
+        assert_eq!(rezim_z_riadku("FILM rezim=-"), None);
+        assert_eq!(rezim_z_riadku("FILM rezim=1920x1080@x"), None);
+        assert_eq!(rezim_z_riadku("FILM dekoder=meson-vdec"), None);
+        // režim bežiaceho filmu pre takt VPU; po konci filmu nie
+        let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
+        let t0 = Instant::now();
+        assert_eq!(c.rezim_filmu(), None);
+        c.riadok(FILM_EAC3_VLASTNY, Some(55.0), X96, t0);
+        assert_eq!(c.rezim_filmu(), Some((1920, 1080, 24.0)));
+        let film_50 = priechod().replace("rezim=1920x1080@24.000", "rezim=1920x1080@50.000");
+        c.riadok(&film_50, Some(55.0), X96, t0 + Duration::from_secs(5));
+        assert_eq!(c.rezim_filmu(), Some((1920, 1080, 50.0)));
+        c.riadok("film (A6): FILM_VYSLEDOK cas_s=30", Some(55.0), X96, t0 + Duration::from_secs(30));
+        assert_eq!(c.rezim_filmu(), None);
+    }
+
+    #[test]
+    fn h276_doska_bez_vypinania_jadier_bez_zmeny() {
+        // RPi 3 (jadrá sa vypnúť nedajú – R194): chladné prehrávanie má všetky jadrá, zvuk procesorom nič nemení
+        let mut c = ChladnePrehravanie::nove(&[600_000, 1_400_000], 4, false).unwrap();
+        let r = c.riadok(
+            FILM_EAC3_VLASTNY.replace("meson-vdec", "bcm2835-codec").as_str(),
+            Some(58.0),
+            X96,
+            Instant::now(),
+        );
+        assert!(r.is_some_and(|r| !r.contains("zvuk dekóduje procesor")));
+        let u = c.obmedz(urovne(&[600_000, 1_400_000], 4)[0], true);
+        assert_eq!(u.jadra, 1, "núdza na doske bez vypínania: regulátor rozhoduje sám");
     }
 }
