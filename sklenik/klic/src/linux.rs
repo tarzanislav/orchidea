@@ -2009,6 +2009,34 @@ fn zobud_usb_kluc(disk: &str) -> Option<u128> {
 /// Stlačená pamäť zram na zariadeniach s ≤ 1 GB RAM (R94): stránky, ktoré sa práve nepoužívajú, sa stlačia
 /// v pamäti (lz4 – rýchly a nenáročný, procesor sa nezohreje) – použiteľnej pamäte je zhruba o tretinu viac.
 /// Na kartu sa nič nezapisuje. Vráti veľkosť v MB.
+/// **H277 (A, 16. 12. 2026): rezerva voľnej pamäte jadra** (`vm.min_free_kbytes`) podľa veľkosti RAM.
+///
+/// [H, H275 – `claude/h275-siet.md`] 02 X96 Max Plus 15. 12. 21:33:38 stratila sieť pri štarte filmu: ovládač
+/// Ethernetu stmmac v 6.18.64 pri zlyhaní pridelenia stránky `GFP_ATOMIC` kruh príjmu nedoplní a už sa o to nepokúsi
+/// (oprava jadra Linux 4/2026 v ňom nie je). Väčšia rezerva voľných stránok znižuje šancu, že pridelenie v prerušení
+/// zlyhá, keď sa pri štarte filmu naraz berie veľa pamäte (dekodér, zvuk, vyrovnávacia pamäť S3). Jadro má predvolene
+/// ~ odmocninu z RAM (pri 3,6 GiB asi 7,6 MB); tu 1/128 RAM, najmenej 8 MB, najviac 32 MB – nikdy nie menej, ako
+/// jadro samo nastavilo. Platí pre všetky dosky (aj RPi so sieťou na USB).
+pub(crate) fn rezerva_pamate_kb(pamat_kb: u64, jadro_kb: u64) -> u64 {
+    (pamat_kb / 128).clamp(8 * 1024, 32 * 1024).max(jadro_kb)
+}
+
+fn nastav_rezervu_pamate(pamat_kb: u64) {
+    const SUBOR: &str = "/proc/sys/vm/min_free_kbytes";
+    let Some(jadro_kb) = citaj(SUBOR).and_then(|t| t.trim().parse::<u64>().ok()) else { return };
+    let ciel = rezerva_pamate_kb(pamat_kb, jadro_kb);
+    if ciel == jadro_kb {
+        return;
+    }
+    match fs::write(SUBOR, ciel.to_string()) {
+        Ok(()) => hlas(&format!(
+            "pamäť (H277): rezerva jadra min_free_kbytes {jadro_kb} → {ciel} kB (RAM {} MB) – sieť pri štarte filmu",
+            pamat_kb >> 10
+        )),
+        Err(e) => hlas(&format!("pamäť (H277): rezervu jadra min_free_kbytes sa nepodarilo nastaviť: {e}")),
+    }
+}
+
 fn zapni_zram(poda: &ProfilHardveru) -> Option<u64> {
     if !poda.mala_pamat() {
         return None;
@@ -2511,6 +2539,9 @@ pub fn spusti() {
     });
     let pripravene = uptime();
     let zram_mb = if pid1 { zapni_zram(&poda) } else { None };
+    if pid1 {
+        nastav_rezervu_pamate(poda.pamat_kb);
+    }
     // meranie rýchlosti karty na pozadí (pár sekúnd po štarte, aby nebrzdilo štart)
     // meranie rýchlosti karty na pozadí – spustí sa, keď je karta v systéme (na RPi 3 sa karta objaví
     // až chvíľu po štarte KLÍČA, preto sa to skúša pri každej zmene periférií)
@@ -6691,6 +6722,15 @@ mod skusky_taktu_vpu {
 #[cfg(test)]
 mod skusky_strazcu_hybridu {
     use super::*;
+
+    /// H277: rezerva voľnej pamäte jadra – 1/128 RAM v medziach 8–32 MB, nikdy menej, ako má jadro.
+    #[test]
+    fn h277_rezerva_pamate() {
+        assert_eq!(rezerva_pamate_kb(3_800_000, 7_600), 29_687); // X96 Max Plus / C4 ~3,6 GiB
+        assert_eq!(rezerva_pamate_kb(8_000_000, 11_000), 32 * 1024); // RPi 5 8 GB – strop
+        assert_eq!(rezerva_pamate_kb(948_000, 3_800), 8 * 1024); // RPi 3 B+ 1 GB – spodok
+        assert_eq!(rezerva_pamate_kb(948_000, 45_056), 45_056); // jadro má viac – bez zmeny
+    }
 
     #[test]
     fn riadok_strazcu_pocas_hybridu() {
