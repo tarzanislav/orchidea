@@ -63,6 +63,8 @@ mod tematicke;
 mod krajiny;
 // H252: spoločná pamäť označení S3 krabičiek (id položky → TMDB, IMDb)
 mod oznacenia_s3;
+// A272: obrazy kariet z vydaní GitHub do OBRAZY\ (len zberač na PC – vlastník 16. 12. 2026 07:54)
+mod obrazy;
 // H212: verejné tematické zoznamy – výťah z krabičky vlastníka do `_verejne-zoznamy` (krabička → zberač)
 mod verejne;
 // H240: šetriče s fotkami z voľných zdrojov – sťahovanie na serveri do `_setrice`, balíky zip (server aj PC)
@@ -811,6 +813,11 @@ fn main() {
         });
     }
     // A11: nové vydania z GitHubu si zberač stiahne sám (len sťahuje, nič neodosiela – vlastník 28. 11. 2026)
+    // A272: obrazy kariet (oficiálny S3) z vydaní GitHub do OBRAZY\ vedľa priečinka meraní – len PC (Windows),
+    // server 07 má málo miesta; vlastník 16. 12. 2026 07:54 „Začneme najprv 1“
+    if cfg!(windows) && std::env::var_os("ORCHIDEA_BEZ_GITHUBU").is_none() {
+        obrazy::spusti(priecinok.clone(), hlas_sieti.clone());
+    }
     if std::env::var_os("ORCHIDEA_BEZ_GITHUBU").is_none() && !stahovanie::vydania().is_empty() {
         stahovanie::spusti(priecinok.clone(), hlas_sieti.clone());
         // R276: počasie pre Prehľad okna – pýta sa len server zberača (jediný bod do internetu), PC ho dostane
