@@ -108,6 +108,9 @@ mod usb_kluc;
 mod zber;
 // H275 (A, 15. 12. 2026): strážca siete – zaseknutá sieť (zberač aj Domov bez siete, KLÍČ žije) sa pozná, opraví
 // rozhraním dole a hore a až potom riadený reštart s dôkazom v záznamníku pádov; čistý automat sa skúša všade
+/// H285: úsporný režim Ethernetu (EEE) – zistenie, skrátenie časovača LPI, meranie siete počas filmu.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod siet_teplo;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod strazca_siete;
 // R264: aktualizácia systému v pamäti po sieti (štartér, skúška, návrat)

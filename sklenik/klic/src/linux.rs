@@ -2650,6 +2650,8 @@ pub fn spusti() {
     }
     let mut slepy_hlaseny = false;
     let mut eee = SledovanieEee::nove(&supis);
+    // H285: úsporný režim Ethernetu (stav zberaču, kratší časovač LPI) a meranie siete počas filmu
+    let mut siet_teplo = crate::siet_teplo::SietTeplo::nove();
     let mut vstupy = Vstupy::otvor();
     // H70: prijímač IR rozpoznaný (domček ovládača = Domov, zlúčené rýchle stlačenia NEC)
     if vstupy.prijimacov_ir() > 0 {
@@ -2976,6 +2978,26 @@ pub fn spusti() {
             } else {
                 uroven
             };
+            // H285: sieť počas filmu – riadok `FILM_SIET_TEPLO` raz za minútu (bajty, zhluky, prerušenia, vstupy do LPI)
+            if pid1 && novinka(&nastavenie, "siet_meranie") {
+                let teraz = Instant::now();
+                let rozhranie = supis.siet.iter().find(|r| !r.bezdrotove && r.spojenie == Some(true));
+                match rozhranie {
+                    Some(r) if tv_domov.prehrava() || film.bezi() => {
+                        if siet_teplo.treba_zaciatok() {
+                            if let Some(v) = crate::siet_teplo::vzorka(&r.meno) {
+                                siet_teplo.zaciatok_filmu(v, teraz);
+                            }
+                        } else if siet_teplo.cas_riadku(teraz)
+                            && let Some(v) = crate::siet_teplo::vzorka(&r.meno)
+                            && let Some(riadok) = siet_teplo.riadok_filmu(v, teraz)
+                        {
+                            hlas_aj_zberacu(&riadok);
+                        }
+                    }
+                    _ => siet_teplo.koniec_filmu(),
+                }
+            }
             // H133: teplota pre predpoveď filmu (sklon krivky) a riadok rozhodnutí `FILM_CHLAD` raz za 60 s počas filmu
             if let Some(c) = chladne.as_mut() {
                 let teraz = Instant::now();
@@ -3069,6 +3091,8 @@ pub fn spusti() {
                         if let Some((_, rx0, tx0)) = alr_vzorka.as_ref().filter(|v| v.0 == r.meno) {
                             let bajtov = rx.saturating_sub(*rx0).max(tx.saturating_sub(*tx0));
                             let mbit = bajtov as f64 * 8.0 / dt / 1e6;
+                            // H285: zhluky prenosu počas filmu (aktívne sekundy, najvyššia rýchlosť)
+                            siet_teplo.prenos(dt, mbit);
                             // H281: počas filmu gigabit len pri trvalej potrebe (nie pri plnení zásobníka)
                             let film_siet =
                                 novinka(&nastavenie, "siet_film") && (tv_domov.prehrava() || film.bezi());
@@ -3214,6 +3238,39 @@ pub fn spusti() {
                             && novinka(&nastavenie, "siet_spi")
                             && siet_spi_faza),
                 );
+                // H285: úsporný režim Ethernetu – stav zberaču pri zmene (vie ho MAC, router, časovač LPI) a kratší
+                // časovač LPI (1 s → 50 ms), len keď je EEE aktívne na oboch stranách, nie počas filmu, hybridu ani
+                // na serveri zberača; jadro pri tom linku len softvérovo vypne a zapne (minútu to nie sú výpadky)
+                if novinka(&nastavenie, "siet_meranie")
+                    && let Some(r) = supis.siet.iter().find(|r| !r.bezdrotove && r.spojenie == Some(true))
+                    && siet_teplo.cas_kontroly(Instant::now())
+                {
+                    let stav = crate::siet_teplo::zisti(&r.meno, r.cip.clone());
+                    let smie = novinka(&nastavenie, "siet_lpi")
+                        && !(tv_domov.prehrava() || film.bezi())
+                        && !hybrid.bezi()
+                        && eee.stav() != Some(Eee::VypnutyPreVypadky)
+                        && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
+                    if stav.rychlost_mbs.is_some() {
+                        match siet_teplo.rozhodni(&stav, smie, Instant::now()) {
+                            crate::siet_teplo::Rozhodnutie::Nic => {}
+                            crate::siet_teplo::Rozhodnutie::Ohlas => hlas_aj_zberacu(&stav.riadok("-")),
+                            crate::siet_teplo::Rozhodnutie::Skrat(us) => {
+                                match sys::nastav_lpi_casovac(&r.meno, us) {
+                                    Ok(true) => {
+                                        zmena_siete = Some(Instant::now());
+                                        hlas_aj_zberacu(&stav.riadok(&format!("skracuje_na_{us}")));
+                                    }
+                                    Ok(false) => {}
+                                    Err(e) => hlas(&format!(
+                                        "sieť {}: časovač LPI sa nepodarilo skrátiť: {e} (H285)",
+                                        r.meno
+                                    )),
+                                }
+                            }
+                        }
+                    }
+                }
             }
             // R215: výsledky práce s úložiskami na pozadí; zaseknuté úložisko sa len ohlási
             if let Some(c) = hladanie_nastavenia.as_mut() {

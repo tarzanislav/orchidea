@@ -653,6 +653,78 @@ pub fn eee_stav(meno: &str) -> io::Result<Option<(bool, bool)>> {
     Ok(Some((eee[5] != 0, eee[4] != 0)))
 }
 
+/// **H285:** jedno volanie ethtool (SIOCETHTOOL) so štruktúrou zo slov u32 (`buf[0]` = príkaz).
+fn ethtool_slova(meno: &str, buf: &mut [u32]) -> io::Result<()> {
+    if meno.is_empty() || meno.len() >= 16 || meno.contains('\0') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "neplatné meno rozhrania"));
+    }
+    // SAFETY: obyčajné volanie jadra s konštantami; výsledok sa kontroluje.
+    let fd = unsafe { socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut ifr = [0u8; IFREQ];
+    ifr[..meno.len()].copy_from_slice(meno.as_bytes());
+    let ukazovatel = buf.as_mut_ptr() as usize;
+    ifr[16..16 + size_of::<usize>()].copy_from_slice(&ukazovatel.to_ne_bytes());
+    // SAFETY: ifr obsahuje meno a ukazovateľ na buf (celá štruktúra príkazu); obe žijú počas volania.
+    let r = unsafe { ioctl(fd, SIOCETHTOOL, ifr.as_mut_ptr()) };
+    let chyba = io::Error::last_os_error();
+    // SAFETY: fd je náš otvorený deskriptor, zatvára sa raz.
+    unsafe { close(fd) };
+    if r < 0 { Err(chyba) } else { Ok(()) }
+}
+
+/// **H285:** úplný stav úsporného režimu Ethernetu (EEE) – aj režimy druhej strany kábla a časovač LPI.
+/// `Ok(None)`, ak ho ovládač nepozná (EOPNOTSUPP – napr. stmmac s MAC bez EEE pod phylink) alebo čip nemá režimy EEE.
+pub fn eee_podrobne(meno: &str) -> io::Result<Option<crate::siet_teplo::StavEee>> {
+    // struct ethtool_eee: 10 slov (cmd, supported, advertised, lp_advertised, eee_active, eee_enabled,
+    // tx_lpi_enabled, tx_lpi_timer, reserved[2])
+    let mut eee = [0u32; 10];
+    eee[0] = ETHTOOL_GEEE;
+    match ethtool_slova(meno, &mut eee) {
+        Err(e) if e.raw_os_error() == Some(95) => Ok(None),
+        Err(e) => Err(e),
+        Ok(()) if eee[1] == 0 => Ok(None),
+        Ok(()) => Ok(crate::siet_teplo::StavEee::zo_slov(&eee)),
+    }
+}
+
+/// **H285:** časovač vstupu vysielača do LPI (µs) – ostatné nastavenia EEE ostávajú (najprv GEEE, potom SEEE).
+/// Jadro 6.18 pri zmene len časovača linku softvérovo vypne a zapne (`phy_ethtool_set_eee_noneg`), nové dohodnutie
+/// rýchlosti nie je. Vráti `Ok(false)`, ak EEE nie je aktívne alebo časovač už má túto hodnotu.
+pub fn nastav_lpi_casovac(meno: &str, us: u32) -> io::Result<bool> {
+    let mut eee = [0u32; 10];
+    eee[0] = ETHTOOL_GEEE;
+    ethtool_slova(meno, &mut eee)?;
+    if eee[4] == 0 || eee[5] == 0 || eee[7] == us {
+        return Ok(false);
+    }
+    eee[0] = ETHTOOL_SEEE;
+    eee[7] = us;
+    ethtool_slova(meno, &mut eee)?;
+    Ok(true)
+}
+
+/// **H285:** zlučovanie prerušení (`ethtool -c`): príjem µs a rámce, odosielanie µs a rámce. Len čítanie.
+pub fn zlucovanie(meno: &str) -> io::Result<Option<crate::siet_teplo::Zlucovanie>> {
+    const ETHTOOL_GCOALESCE: u32 = 0x0e;
+    // struct ethtool_coalesce: 23 slov – cmd, rx_coalesce_usecs, rx_max_coalesced_frames, … tx_coalesce_usecs (5),
+    // tx_max_coalesced_frames (6) …
+    let mut c = [0u32; 23];
+    c[0] = ETHTOOL_GCOALESCE;
+    match ethtool_slova(meno, &mut c) {
+        Err(e) if e.raw_os_error() == Some(95) => Ok(None),
+        Err(e) => Err(e),
+        Ok(()) => Ok(Some(crate::siet_teplo::Zlucovanie {
+            rx_us: c[1],
+            rx_ramce: c[2],
+            tx_us: c[5],
+            tx_ramce: c[6],
+        })),
+    }
+}
+
 /// Udalosti jadra (R113): pripojené a odpojené zariadenia (uevent) a zmeny sieťových rozhraní (kábel).
 /// KLÍČ na ne čaká v spánku – nemusí sa sám prebúdzať a prehľadávať `/sys`.
 pub struct Udalosti {
