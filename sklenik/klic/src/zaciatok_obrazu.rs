@@ -170,8 +170,9 @@ impl CistyZaciatok {
 
     /// **H236 – čistý začiatok filmu S3** (skúška 12. 12. na 02 X96 Max Plus: „sivá obrazovka 1,5–2 s na začiatku“,
     /// `FILM_START … obraz_ms=2076 sive=0` – brána bola len pre IPTV; 9. 12. S3 aj `85/114/114/0` [F]): sivé
-    /// a nedokončené snímky dekodéra sa nezobrazia, kým je na hlavnej rovine čierna prehrávača – rovnaké lehoty ako
-    /// stanica ([`NAJDLHSIE_SIVE`] od začiatku filmu, [`NAJDLHSIE_NEDOKONCENE`] od prvej snímky). Držaná snímka
+    /// a nedokončené snímky dekodéra sa nezobrazia, kým je na hlavnej rovine čierna prehrávača – lehoty
+    /// [`NAJDLHSIE_SIVE`] (**H276:** od prvej snímky dekodéra, nie od začiatku filmu – pomalé otvorenie prúdu S3 by ju
+    /// minulo) a [`NAJDLHSIE_NEDOKONCENE`] od prvej snímky. Držaná snímka
     /// predošlého prehrávača (zmena stopy – `PONECHAJ_OBRAZ`) ostáva ako pri stanici.
     pub fn film(start: Instant) -> CistyZaciatok {
         CistyZaciatok { cierna_pod: true, ..CistyZaciatok::novy(true, start) }
@@ -230,12 +231,20 @@ impl CistyZaciatok {
         // H195: po posune lehota od prvej snímky a mierne prísnejšia sivá (časť už dekódovaná); doplnok 19:59: aj
         // nedokončená (zdvihnutá čierna, nízky kontrast) – po posune aj na začiatku stanice
         let posun = self.posun;
+        // H276 (02 X96 15. 12. 21:32 [F]: film S3 od začiatku – prúd sa otváral 5255 ms, prvá snímka 5865 ms po
+        // žiadosti, lehota 5 s od žiadosti už uplynula → sivé snímky `120/122/123/0` (0–3 s) sa ukázali, `skrytych=0
+        // dovod=lehota`): pri filme (čierna pod videom) sa lehota sivých snímok počíta od **prvej snímky dekodéra** –
+        // čakanie na server do nej nepatrí; stanica IPTV ostáva od začiatku stanice (H176 D2 – držaná snímka predošlej
+        // stanice so zvukom novej)
+        let t_sive = if self.cierna_pod { od_prvej } else { t };
         let skryt = |v: &Vzorka| {
             if posun {
                 (siva_po_posune(v) || nedokoncena_dekodera(v)) && od_prvej < NAJDLHSIE_SIVE_PO_POSUNE
             } else {
-                (siva_dekodera(v) && t < NAJDLHSIE_SIVE)
-                    || (nedokoncena_dekodera(v) && t < NAJDLHSIE_SIVE && od_prvej < NAJDLHSIE_NEDOKONCENE)
+                (siva_dekodera(v) && t_sive < NAJDLHSIE_SIVE)
+                    || (nedokoncena_dekodera(v)
+                        && t_sive < NAJDLHSIE_SIVE
+                        && od_prvej < NAJDLHSIE_NEDOKONCENE)
             }
         };
         let dovod = match vzorka {
@@ -710,10 +719,39 @@ mod skusky {
             c.riadok(prva, false)
                 .is_some_and(|r| r.starts_with("FILM_CISTY_ZACIATOK skrytych=37 ms=3556 dovod=cista"))
         );
-        // sivá dlhšie – ukáže sa najneskôr 5 s od začiatku filmu
+        // sivá dlhšie – ukáže sa najneskôr 5 s od prvej snímky dekodéra (H276; predtým od začiatku filmu)
         let mut c = CistyZaciatok::film(t0);
         assert!(!c.posud(prva, &siva, us));
-        assert!(c.posud(t0 + NAJDLHSIE_SIVE, &siva, us));
+        assert!(!c.posud(t0 + NAJDLHSIE_SIVE, &siva, us));
+        assert!(c.posud(prva + NAJDLHSIE_SIVE, &siva, us));
+    }
+
+    /// **H276 – pomalé otvorenie prúdu S3** (02 X96 15. 12. 21:32:09 [F]: `FILM_START otvorene_ms=5255 … obraz_ms=5931
+    /// sive=0`, `FILM_CISTY_ZACIATOK skrytych=0 ms=5865 dovod=lehota prva_ms=5865 vzorky=120/122/123/0`,
+    /// `FILM_ZACIATOK_OBRAZU vzorky=0:120/122/123/0,…,3037:120/122/123/0,…`): sivé snímky filmu sa skryjú aj vtedy,
+    /// keď prvá prišla po viac ako 5 s od žiadosti – lehota od prvej snímky; stanica IPTV od začiatku stanice ako
+    /// doteraz (H176 D2).
+    #[test]
+    fn h276_film_pomale_otvorenie_siva_skryta() {
+        let siva = Ok(Vzorka { y5: 120, y50: 122, y95: 123, sytost: 0, hore: 122 });
+        let dobra = Ok(Vzorka { y5: 16, y50: 16, y95: 49, sytost: 4, hore: 16 });
+        let us = Duration::from_micros(900);
+        let t0 = Instant::now();
+        let prva = t0 + Duration::from_millis(5865);
+        let mut c = CistyZaciatok::film(t0);
+        // sivé 0–3 s po prvej snímke (vzorky 0, 0,5, 1, 2, 3 s) – skryté, pod nimi čierna prehrávača
+        for ms in [0u64, 500, 1000, 2000, 3037] {
+            assert!(!c.posud(prva + Duration::from_millis(ms), &siva, us), "{ms} ms");
+        }
+        assert!(c.posud(prva + Duration::from_millis(3100), &dobra, us));
+        assert_eq!(c.skrytych(), 5);
+        let r = c.riadok(prva, false).unwrap();
+        assert!(r.starts_with("FILM_CISTY_ZACIATOK skrytych=5 ms=8965 dovod=cista"), "{r}");
+        assert!(r.contains(" prva_ms=5865 "), "{r}");
+        // stanica IPTV: lehota od začiatku stanice (ako doteraz) – sivá po 5,9 s sa ukáže
+        let mut s = CistyZaciatok::novy(true, t0);
+        assert!(s.posud(prva, &siva, us));
+        assert!(s.riadok(prva, false).is_some_and(|r| r.contains(" dovod=lehota ")));
     }
 
     /// **H195:** po posune – sivá aj s trochou farby (časť snímky dekódovaná, `sytost` ≤ 2) sa skryje, lehota
