@@ -27,8 +27,9 @@ pub mod zoznamy;
 
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
 pub use detail::{
-    DetailS3, JAZYKY_DABINGU, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu, ZoznamOkna, poradie_verzii,
-    poradie_verzii_jazykov, poradie_verzii_volby, verzia_automaticky, verzia_hratelna,
+    DetailS3, JAZYKY_DABINGU, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu, ZoznamOkna,
+    dovod_nehratelnej, poradie_verzii, poradie_verzii_jazykov, poradie_verzii_volby, verzia_automaticky,
+    verzia_hratelna,
 };
 pub use domov::{DomovS3, UdalostDomovaS3, kluc_radu_domova, poradie_blokov, riadky_domova};
 pub use kniznica::{

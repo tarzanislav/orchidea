@@ -123,6 +123,13 @@ pub enum UdalostDetailuS3 {
         titul: String,
         zoznamy: Option<Vec<ZoznamOkna>>,
     },
+    /// **H309 (vlastník 17. 12.: „tlačidlo pri 4K nerobí nič“):** Prehrať verzie titulu `titul` nešlo – okno
+    /// s dôvodom (`dovod` = kľúč textu `s3.nehratelne.*`) a ponukou verzie `nahrada` (id verzie, napr. FHD), ak je.
+    Nehratelne {
+        titul: String,
+        dovod: &'static str,
+        nahrada: Option<String>,
+    },
     /// **H207:** výsledok pridania (`pridane`) či odobratia titulu `titul` v zozname `zoznam` – `ok = false` =
     /// server odmietol: ✓ späť a hlásenie v okne; `ok = true` aj pre titul pridaný do práve vytvoreného zoznamu
     VZozname {
@@ -219,6 +226,8 @@ pub enum OknoDetailu {
     },
     /// **H207:** Pridať do zoznamu – kurzor (riadok)
     Zoznamy(usize),
+    /// **H309:** verzia sa nedá prehrať – kurzor na voľbe (Pustiť verziu FHD, Zavrieť)
+    Nehratelne(usize),
 }
 
 /// Stĺpec tvorcov: meno úlohy (kľúč textu alebo text zo servera) a mená.
@@ -347,6 +356,8 @@ pub struct DetailS3 {
     /// **H207 (nález H209 D1):** stav zoznamu potvrdený serverom pred prvou čakajúcou zmenou (id zoznamu, titul
     /// v ňom) – chyba poslednej čakajúcej zmeny vráti tento stav (rýchle OK, OK – ako ★ v H199 D2)
     potvrdene_zoznamy: Vec<(String, bool)>,
+    /// **H309:** okno „Túto verziu zatiaľ neprehráme“ – kľúč textu dôvodu a index náhradnej verzie
+    nehratelne: Option<(&'static str, Option<usize>)>,
 }
 
 fn hladko(v: f32) -> f32 {
@@ -566,19 +577,41 @@ pub fn poradie_verzii_volby(
 /// S3): kodek videa, ktorý dekóduje, bitová hĺbka a rozmery najviac jej, HDR len keď ho zobrazí. Verzia bez údajov
 /// o videu = áno (rozhodne server). Denník 02 9. 12. 21:26: `metóda unsupported, dôvody: bit_depth:10`.
 pub fn verzia_hratelna(v: &Verzia, s: &lyra_s3::Schopnosti) -> bool {
-    let Some(p) = v.prudy.iter().find(|p| p.druh == DruhPrudu::Video) else { return true };
-    let Some(kodek) = p.kodek.as_deref().map(|k| k.trim().to_ascii_lowercase()) else { return true };
+    dovod_nehratelnej(v, s).is_none()
+}
+
+/// **H309:** prečo sa verzia na krabičke nedá prehrať (kľúč textu `s3.nehratelne.*` pre okno detailu), `None` =
+/// dá sa (aj verzia bez údajov o videu – rozhodne server). **Dolby Vision** (`dv_profile`): profil, ktorý krabička
+/// hlási natívne, áno; **profil 5** nemá základnú vrstvu (IPTPQc2) – nie; ostatné (7, 8.x) majú základnú vrstvu
+/// HDR10 / HLG / SDR – áno, keď krabička hlási HDR (server ju pošle ako HDR10, `dv_bl_compat`). HDR10, HDR10+, HLG
+/// – áno, keď krabička hlási HDR.
+pub fn dovod_nehratelnej(v: &Verzia, s: &lyra_s3::Schopnosti) -> Option<&'static str> {
+    let p = v.prudy.iter().find(|p| p.druh == DruhPrudu::Video)?;
+    let kodek = p.kodek.as_deref().map(|k| k.trim().to_ascii_lowercase())?;
     let kodek = match kodek.as_str() {
         "avc" | "avc1" | "h.264" => "h264".to_string(),
         "h265" | "h.265" | "hvc1" | "hev1" => "hevc".to_string(),
         _ => kodek,
     };
-    let Some(x) = s.video.iter().find(|x| x.kodek.eq_ignore_ascii_case(&kodek)) else { return false };
-    let hdr_verzie = !v.hdr.is_empty() || !p.hdr.is_empty() || p.dv_profil.is_some();
-    p.bitova_hlbka.unwrap_or(8) <= x.max_bitova_hlbka
-        && p.sirka.is_none_or(|w| w <= x.max_sirka.max(1))
-        && p.vyska.is_none_or(|h| h <= x.max_vyska.max(1))
-        && (!hdr_verzie || !x.hdr.is_empty())
+    let Some(x) = s.video.iter().find(|x| x.kodek.eq_ignore_ascii_case(&kodek)) else {
+        return Some("s3.nehratelne.kodek");
+    };
+    if p.bitova_hlbka.unwrap_or(8) > x.max_bitova_hlbka {
+        return Some("s3.nehratelne.hlbka");
+    }
+    if p.sirka.is_some_and(|w| w > x.max_sirka.max(1)) || p.vyska.is_some_and(|h| h > x.max_vyska.max(1)) {
+        return Some("s3.nehratelne.rozlisenie");
+    }
+    let formaty = || v.hdr.iter().chain(p.hdr.iter()).map(|h| h.trim().to_ascii_lowercase());
+    let dv = p.dv_profil.is_some() || formaty().any(|h| matches!(h.as_str(), "dv" | "dovi" | "dolby vision"));
+    if p.dv_profil.is_some_and(|d| x.dv_profily.contains(&d)) {
+        return None;
+    }
+    if p.dv_profil == Some(5) {
+        return Some("s3.nehratelne.dv5");
+    }
+    let hdr = dv || formaty().any(|h| h != "sdr");
+    (hdr && x.hdr.is_empty()).then_some(if dv { "s3.nehratelne.dv" } else { "s3.nehratelne.hdr" })
 }
 
 /// **H194:** predvolené jazyky dabingu pre „Verzia: automaticky“ – čeština, potom slovenčina (poradie jazykov
@@ -826,6 +859,7 @@ impl DetailS3 {
             hlasenie_okna: None,
             cakajuce_zoznamy: Vec::new(),
             potvrdene_zoznamy: Vec::new(),
+            nehratelne: None,
         };
         d.rozloz();
         d
@@ -1820,6 +1854,16 @@ impl DetailS3 {
                 }
             }
             UdalostDetailuS3::Mys(m) => self.mys(m),
+            // H309: tlačidlo Prehrať vždy zareaguje – okno s dôvodom a ponukou inej verzie (FHD)
+            UdalostDetailuS3::Nehratelne { titul, dovod, nahrada } => {
+                if titul != self.detail.suhrn.id {
+                    return AkciaS3::Nic;
+                }
+                let n = nahrada.and_then(|id| self.detail.verzie.iter().position(|v| v.id == id));
+                self.nehratelne = Some((dovod, n));
+                self.okno = OknoDetailu::Nehratelne(0);
+                Self::cela()
+            }
             UdalostDetailuS3::Zoznamy { titul, zoznamy } => {
                 if titul != self.detail.suhrn.id {
                     return AkciaS3::Nic;
@@ -2407,10 +2451,50 @@ impl DetailS3 {
         Some(AkciaS3::Prekresli(self.pas(stara).spoj(&self.pas(z))))
     }
 
+    /// **H309:** voľby okna Nehrateľné: (text, náhradná verzia) – „Pustiť verziu FHD“ (alebo inú), potom Zavrieť.
+    fn volby_nehratelne(&self, j: Jazyk) -> Vec<(String, Option<usize>)> {
+        let mut z = Vec::new();
+        if let Some((_, Some(i))) = self.nehratelne
+            && let Some(v) = self.detail.verzie.get(i)
+        {
+            let kluc = if rad_rozlisenia(v) == Some(2) { "s3.nehratelne.fhd" } else { "s3.nehratelne.inu" };
+            z.push((format!("{} – {}", texty::text(j, kluc), self.meno_verzie(j, i, v)), Some(i)));
+        }
+        z.push((texty::text(j, "s3.nehratelne.zavriet").to_string(), None));
+        z
+    }
+
+    /// **H309:** dôvod v okne Nehrateľné (kľúč textu), ak je okno otvorené – pre skúšky a hostiteľa.
+    pub fn nehratelne(&self) -> Option<&'static str> {
+        matches!(self.okno, OknoDetailu::Nehratelne(_)).then_some(self.nehratelne.map(|x| x.0)).flatten()
+    }
+
     /// Kláves v otvorenom okne.
     fn kluc_okna(&mut self, k: Kluc) -> AkciaS3 {
         match self.okno {
             OknoDetailu::Ziadne => AkciaS3::Nic,
+            OknoDetailu::Nehratelne(c) => {
+                let volby = self.volby_nehratelne(Jazyk::Sk);
+                match k {
+                    Kluc::Hore if c > 0 => self.okno = OknoDetailu::Nehratelne(c - 1),
+                    Kluc::Dole if c + 1 < volby.len() => self.okno = OknoDetailu::Nehratelne(c + 1),
+                    Kluc::Ok => {
+                        self.okno = OknoDetailu::Ziadne;
+                        if let Some(Some(i)) = volby.get(c).map(|x| x.1) {
+                            self.nehratelne = None;
+                            let id = self.detail.suhrn.id.clone();
+                            return self.prehraj(&id, false, Some(i));
+                        }
+                        self.nehratelne = None;
+                    }
+                    Kluc::Spat => {
+                        self.okno = OknoDetailu::Ziadne;
+                        self.nehratelne = None;
+                    }
+                    _ => return AkciaS3::Nic,
+                }
+                Self::cela()
+            }
             OknoDetailu::Verzia(c) => {
                 let n = self.detail.verzie.len() + 1;
                 match k {
@@ -2914,8 +2998,52 @@ impl DetailS3 {
                 self.okno_stop(&mut k, v, verzia, stlpec, kurzor)
             }
             OknoDetailu::Zoznamy(c) => self.okno_zoznamov(&mut k, v, c),
+            OknoDetailu::Nehratelne(c) => self.okno_nehratelne(&mut k, v, c),
         }
         k
+    }
+
+    /// **H309:** okno „Túto verziu zatiaľ neprehráme“ – nadpis, dôvod (najviac dva riadky) a voľby.
+    fn okno_nehratelne(&self, k: &mut Kreslic, v: &Vzhlad, c: usize) {
+        let (t, st, j) = (v.tema, &self.plna, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let Some((dovod, _)) = self.nehratelne else { return };
+        let volby: Vec<(String, Option<String>)> =
+            self.volby_nehratelne(j).into_iter().map(|(t, _)| (t, None)).collect();
+        let nadpis = texty::text(j, "s3.nehratelne.nadpis");
+        let text = texty::text(j, dovod);
+        let p = r(32.0);
+        let w = (W * 0.5).max(k.sirka(nadpis, st.nadpis) + 2.0 * p).min(W - 2.0 * st.okraj_x());
+        // dôvod po slovách do riadkov šírky okna (najviac dva)
+        let mut riadky: Vec<String> = Vec::new();
+        for slovo in text.split(' ') {
+            match riadky.last_mut() {
+                Some(r0) if k.sirka(&format!("{r0} {slovo}"), st.text) <= w - 2.0 * p => {
+                    r0.push(' ');
+                    r0.push_str(slovo);
+                }
+                _ => riadky.push(slovo.to_string()),
+            }
+        }
+        riadky.truncate(2);
+        let vyska_textu = riadky.len() as f32 * (st.text.velkost * 1.3);
+        let h_volieb = volby.len() as f32 * (self.vyska_volby(false) + r(6.0));
+        let h = 2.0 * p + st.nadpis.velkost * 1.4 + r(16.0) + vyska_textu + r(24.0) + h_volieb;
+        let x = (W - w) / 2.0;
+        let y = ((H - h) / 2.0).max(st.okraj_y());
+        k.clona(0.0, 0.0, W, H, 0x000000, 150);
+        k.tien(x, y, w, h, R_VELKE, 32.0, t.tien.max(6));
+        k.obdlznik(x, y, w, h, R_VELKE, t.plocha_vyssia);
+        k.lem_svetla(x, y, w, h, R_VELKE, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });
+        let z = prvy_pod(y, p, st.nadpis) - (orchidea_pismo::HORE - 1.0) * st.nadpis.velkost;
+        k.text(&skrat(k, nadpis, w - 2.0 * p, st.nadpis), x + p, z, st.nadpis, t.text);
+        let mut zr = pod(z, st.nadpis, r(16.0), st.text);
+        for riadok in &riadky {
+            k.text(&skrat(k, riadok, w - 2.0 * p, st.text), x + p, zr, st.text, t.text_druhy);
+            zr += st.text.velkost * 1.3;
+        }
+        let yy = spodok(zr - st.text.velkost * 1.3, st.text) + r(24.0);
+        self.zoznam_volieb(k, v, x + p, yy, w - 2.0 * p, &volby, None, Some(c));
     }
 
     /// **H207:** okno Pridať do zoznamu – nadpis, návod (alebo hlásenie), riadky s ✓ pri zoznamoch, v ktorých titul

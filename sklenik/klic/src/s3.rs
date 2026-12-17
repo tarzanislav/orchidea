@@ -1738,15 +1738,26 @@ pub const BEZ_VIDEA: &str =
 /// `dekoder` = hardvérový dekodér V4L2 (`sklenik_v4l2::najdi()`), `max_bitrate` z merania siete.
 /// **H304:** `hevc_main10` = jadro má kodek HEVC s Main 10 ([`jadro_vie_hevc_main10`]) a prepínač `hevc_10bit` nie je
 /// vypnutý – hardvér meson-vdec potom hlási HEVC do 1080p **10 bitov**.
+/// **H309:** `hdr` = prepínač `hdr` v SKLENIK.TXT (predvolene áno) – HEVC z hardvéru s Main 10 alebo 4K hlási
+/// [`HDR_PROFILU`].
 pub fn profil(
     t: TriedaDosky,
     dekoder: Option<&sklenik_v4l2::Dekoder>,
     hevc_main10: bool,
     hevc_4k: bool,
+    hdr: bool,
     max_bitrate: Option<u64>,
 ) -> (lyra_s3::Schopnosti, String) {
-    profil_v(t, dekoder, Softver::PREHRAVAC, hevc_main10, hevc_4k, max_bitrate)
+    profil_v(t, dekoder, Softver::PREHRAVAC, hevc_main10, hevc_4k, hdr, max_bitrate)
 }
+
+/// **H309 (vlastník 17. 12. 20:19 – knižnica: 4K HEVC takmer vždy HDR10, často HDR10+, veľmi často Dolby Vision):**
+/// rozsahy HDR, ktoré krabička prehrá (`video[].hdr` profilu servera S3). HDR10+ = HDR10 (dynamické metadáta
+/// ST 2094-40 zatiaľ nie, statické áno). Dolby Vision sa nehlási (`dv_profiles` prázdne – licencované, nerobíme):
+/// server potom profil 7 a 8.1 pošle ako HDR10 a 8.4 ako HLG zo základnej vrstvy (`dv_bl_compat`), profil 5 (bez
+/// základnej vrstvy) odmietne (`hdr_format:dv`). Do TV ide HDR10 / HLG podľa EDID, inak obraz ako SDR (H309,
+/// `hdr_vystup`).
+pub const HDR_PROFILU: [&str; 3] = ["hdr10", "hdr10plus", "hlg"];
 
 #[cfg(test)]
 fn profil_s(
@@ -1755,7 +1766,7 @@ fn profil_s(
     sw: Softver,
     max_bitrate: Option<u64>,
 ) -> (lyra_s3::Schopnosti, String) {
-    profil_v(t, dekoder, sw, false, false, max_bitrate)
+    profil_v(t, dekoder, sw, false, false, false, max_bitrate)
 }
 
 /// **H304:** parameter jadra, ktorý má len jadro s HEVC Main 10 (`sklenik_hevc.c`, vlákno B) – `Y`.
@@ -1782,6 +1793,7 @@ fn profil_v(
     sw: Softver,
     hevc_main10: bool,
     hevc_4k: bool,
+    hdr: bool,
     max_bitrate: Option<u64>,
 ) -> (lyra_s3::Schopnosti, String) {
     let mut s =
@@ -1806,13 +1818,24 @@ fn profil_v(
         riadky.push((softver_h264(t), "náš softvér".to_string()));
     }
     let mut suhrn = Vec::new();
+    // H309: HDR len vlastný kodek HEVC v jadre (meson-vdec) s Main 10 alebo 4K – tam sú filmy HDR
+    let hdr_hevc = hdr
+        && (hevc_main10 || hevc_4k)
+        && dekoder.is_some_and(|d| d.ovladac == "meson-vdec")
+        && riadky.iter().any(|(k, c)| k.kodek == "hevc" && c.starts_with("hardvér"));
     for (k, cesta) in &riadky {
         s = s.video(k.kodek, k.sirka, k.vyska, k.bitov);
         let zdroj = match k.zdroj {
             Zdroj::Zmerane(z) => format!("zmerané – {z}"),
             Zdroj::Hypoteza(z) => format!("hypotéza – {z}"),
         };
-        suhrn.push(format!("{} {}×{} {} b ({cesta}; {zdroj})", k.kodek, k.sirka, k.vyska, k.bitov));
+        let hdr_text = if hdr_hevc && k.kodek == "hevc" {
+            s = s.hdr("hevc", &HDR_PROFILU);
+            format!(" {}", HDR_PROFILU.join("+"))
+        } else {
+            String::new()
+        };
+        suhrn.push(format!("{} {}×{} {} b{hdr_text} ({cesta}; {zdroj})", k.kodek, k.sirka, k.vyska, k.bitov));
     }
     if suhrn.is_empty() {
         suhrn.push(format!("žiadne – {BEZ_VIDEA}"));
@@ -1854,6 +1877,7 @@ pub fn profil_krabicky(
     hevc_10bit: bool,
     hevc_4k: bool,
     siet_4k: bool,
+    hdr: bool,
 ) -> (lyra_s3::Schopnosti, String, String) {
     let hw = orchidea_zariadenie::nacitaj(Path::new("/"));
     let t = trieda_dosky(hw.cip.as_deref());
@@ -1872,7 +1896,7 @@ pub fn profil_krabicky(
     let merania = merania(m).unwrap_or_default();
     let strop = strop_profilu(&merania, strop_toku(t), linka.is_some());
     let riadok = riadok_stropu(strop, &merania, linka, uhd, siet_4k);
-    let (s, text) = profil(t, dekoder.as_ref(), main10, uhd, strop.bps);
+    let (s, text) = profil(t, dekoder.as_ref(), main10, uhd, hdr, strop.bps);
     (s, text, riadok)
 }
 
@@ -3463,6 +3487,64 @@ pub fn popis_chyby(e: &lyra_s3::Chyba) -> String {
 /// nie je chyba siete ani servera, krabička taký diel zatiaľ neprehrá.
 fn chyba_planu(z: &str) -> &'static str {
     if z.contains("bit_depth") { "10-bitový obraz – krabička ho zatiaľ neprehrá" } else { "plán" }
+}
+
+/// **H309:** detail, ktorý zlyhal na chybe siete, sa vypýta ešte raz po tomto čase (prepnutie rýchlosti linky trvá
+/// 2–3 s – `siet_4k::VYPADOK_LINKY_MS`).
+const OPAKOVANIE_DETAILU: Duration = Duration::from_secs(4);
+
+/// **H309 (vlastník 17. 12. 19:45–20:05 na 02: Prehrať pri 4K filme „nerobí nič“):** chyba plánu → kľúč textu okna
+/// detailu `s3.nehratelne.*` (dôvody servera `reasons[]`: `hdr_format:…`, `resolution:…`, `bit_depth:…`,
+/// `video_codec:…`, `audio_codec:…`); `dv5` = verzia je Dolby Vision profil 5.
+fn dovod_planu(z: &str, dv5: bool) -> &'static str {
+    if z.contains("hdr_format:dv") {
+        if dv5 { "s3.nehratelne.dv5" } else { "s3.nehratelne.dv" }
+    } else if z.contains("hdr_format") {
+        "s3.nehratelne.hdr"
+    } else if z.contains("resolution:") {
+        "s3.nehratelne.rozlisenie"
+    } else if z.contains("bit_depth") {
+        "s3.nehratelne.hlbka"
+    } else if z.contains("video_codec") {
+        "s3.nehratelne.kodek"
+    } else if z.contains("audio_codec") {
+        "s3.nehratelne.zvuk"
+    } else if z.contains("unsupported") || z.contains("nedal adresu") || z.starts_with("plán – chyba (server")
+    {
+        "s3.nehratelne.server"
+    } else if z.starts_with("plán – chyba (") || z.starts_with("adresa prúdu") || z == "bez servera" {
+        "s3.nehratelne.siet"
+    } else {
+        "s3.nehratelne.ina"
+    }
+}
+
+/// **H309:** druh chyby `SpravaS3::Chyba { operacia: "prehrať" }` → kľúč textu okna detailu (nič nezlyhá potichu).
+fn dovod_chyby_prehratia(druh: &str) -> &'static str {
+    match druh {
+        "bez dekodéra videa" => "s3.nehratelne.kodek",
+        "nepodporované" => "s3.nehratelne.server",
+        d if d.starts_with("10-bit") => "s3.nehratelne.hlbka",
+        "plán" | "seriál bez dielu" => "s3.nehratelne.ina",
+        _ => "s3.nehratelne.siet",
+    }
+}
+
+/// **H309:** náhradná verzia za verziu `zla`, ktorú krabička neprehrá – prvá hrateľná v poradí „FHD“ (H215: FHD,
+/// potom HD, nižšia; dabing CZ → SK), nie 4K, nie tá istá. `None` = iná hrateľná verzia nie je.
+fn nahradna_verzia(
+    d: &lyra_s3::DetailPolozky,
+    s: &lyra_s3::Schopnosti,
+    dabing: &[&str],
+    zla: Option<&str>,
+) -> Option<usize> {
+    orchidea_tv::s3::poradie_verzii_volby(d, Some(s), dabing, orchidea_tv::s3::VolbaVerzie::Fhd)
+        .into_iter()
+        .filter(|&i| Some(d.verzie[i].id.as_str()) != zla)
+        .find(|&i| {
+            orchidea_tv::s3::verzia_hratelna(&d.verzie[i], s)
+                && !d.verzie[i].prudy.iter().any(|p| p.sirka.is_some_and(|w| w >= 3000))
+        })
 }
 
 /// **H169:** ktorý diel seriálu sa prehrá na „Prehrať“ seriálu (bod 24 vlastníka 9. 12.).
@@ -8620,6 +8702,31 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                         }
                         (self.posli)(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Udaje(Box::new(d))))
                     }
+                    // H309 (17. 12. 19:45 na 02: prvé otvorenie detailu 4K filmu ostalo len so súhrnom): chyba siete –
+                    // [H] linka práve mení rýchlosť (sieť podľa potreby 10 → 100 Mb/s pri prvom prenose po tichu,
+                    // dohodnutie 2–3 s); po [`OPAKOVANIE_DETAILU`] ešte raz
+                    Err(lyra_s3::Chyba::Siet { .. }) if !cfg!(test) => {
+                        (self.posli)(SpravaS3::Zaznam(format!(
+                            "S3: detail – chyba siete, znova o {} s (H309)",
+                            OPAKOVANIE_DETAILU.as_secs()
+                        )));
+                        std::thread::sleep(OPAKOVANIE_DETAILU);
+                        match self.klient().map(|k| k.polozka(&id)) {
+                            Some(Ok(d)) => {
+                                (self.posli)(SpravaS3::Zaznam(
+                                    "S3: detail – druhý pokus v poriadku (H309)".into(),
+                                ));
+                                (self.posli)(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Udaje(
+                                    Box::new(d),
+                                )))
+                            }
+                            Some(Err(e)) => {
+                                let d = druh_chyby(&e);
+                                self.chyba("detail", d)
+                            }
+                            None => self.chyba("detail", "bez servera"),
+                        }
+                    }
                     Err(e) => {
                         let d = druh_chyby(&e);
                         self.chyba("detail", d)
@@ -9354,6 +9461,16 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             volby.subor = Some(d.verzie[i].id.clone());
             dalsie_verzie = zvysok.iter().copied().take(NAJVIAC_DALSICH_VERZII).collect();
         }
+        // H309: ručne zvolená verzia Dolby Vision profil 5 (bez základnej vrstvy) – server ju odmietne vždy; hneď
+        // okno s dôvodom a ponukou FHD (bez žiadosti o plán)
+        if let Some(d) = &detail
+            && let Some(id) = volby.subor.as_deref()
+            && let Some(ver) = d.verzie.iter().find(|v| v.id == id)
+            && orchidea_tv::s3::dovod_nehratelnej(ver, &schopnosti) == Some("s3.nehratelne.dv5")
+        {
+            let zla = volby.subor.clone();
+            return self.nehratelne(&polozka, d, &schopnosti, &dabing, ("s3.nehratelne.dv5", "klient"), zla);
+        }
         let (mut plan, mut url) = loop {
             let z = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &volby) {
                 Ok(x) => break x,
@@ -9382,6 +9499,30 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 {
                     (self.posli)(SpravaS3::Zaznam("S3: prehrať – položka je seriál, vyberám diel".into()));
                     return self.plan_serialu(&polozka);
+                }
+                // H309: server verziu odmietol (unsupported, bez adresy) – okno detailu s dôvodom a ponukou FHD;
+                // tlačidlo Prehrať vždy zareaguje (predtým len riadok denníka, na TV nič)
+                if (z.contains("unsupported") || z.contains("nedal adresu"))
+                    && let Some(d) = &detail
+                {
+                    let dv5 = volby
+                        .subor
+                        .as_deref()
+                        .and_then(|id| d.verzie.iter().find(|v| v.id == id))
+                        .is_some_and(|v| {
+                            v.prudy
+                                .iter()
+                                .any(|p| p.druh == lyra_s3::DruhPrudu::Video && p.dv_profil == Some(5))
+                        });
+                    let zla = volby.subor.clone();
+                    return self.nehratelne(
+                        &polozka,
+                        d,
+                        &schopnosti,
+                        &dabing,
+                        (dovod_planu(&z, dv5), "server"),
+                        zla,
+                    );
                 }
                 return self.chyba("prehrať", chyba_planu(&z));
             }
@@ -9568,6 +9709,32 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 self.chyba("prehrať", "nepodporované");
             }
         }
+    }
+
+    /// **H309:** verzia sa nedá prehrať – riadok `S3_PREHRAT_NEHRATELNE dovod=… zdroj=klient|server verzia=…
+    /// nahrada=…` a okno detailu (dôvod, „Pustiť verziu FHD“), nikdy potichu.
+    fn nehratelne(
+        &mut self,
+        polozka: &str,
+        d: &lyra_s3::DetailPolozky,
+        s: &lyra_s3::Schopnosti,
+        dabing: &[&str],
+        (dovod, zdroj): (&'static str, &str),
+        zla: Option<String>,
+    ) {
+        let n = nahradna_verzia(d, s, dabing, zla.as_deref());
+        let zla_i = zla.as_deref().and_then(|id| d.verzie.iter().position(|v| v.id == id));
+        (self.posli)(SpravaS3::Zaznam(format!(
+            "S3_PREHRAT_NEHRATELNE dovod={} zdroj={zdroj} verzia={} nahrada={} (H309)",
+            dovod.trim_start_matches("s3.nehratelne."),
+            zla_i.map_or("-".into(), |i| popis_verzie(d, i)),
+            n.map_or("ziadna".into(), |i| popis_verzie(d, i))
+        )));
+        (self.posli)(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Nehratelne {
+            titul: polozka.to_string(),
+            dovod,
+            nahrada: n.map(|i| d.verzie[i].id.clone()),
+        }));
     }
 
     /// **H169 (bod 24 vlastníka 9. 12.):** „Prehrať“ seriálu – diel podľa [`vyber_dielu`], potom plán dielu. Celé
@@ -12787,6 +12954,17 @@ impl RelaciaS3 {
                         self.otvor(ObrazovkaS3::Detail(detail), &mut v);
                     }
                     u => {
+                        // H309: verzia sa nedá prehrať – film sa nespustí (okno ukáže detail, ak je otvorený)
+                        if let orchidea_tv::s3::UdalostDetailuS3::Nehratelne { titul, .. } = &u {
+                            if self.film.as_deref() == Some(titul.as_str()) {
+                                self.film = None;
+                            }
+                            if !matches!(&self.obrazovka, ObrazovkaS3::Detail(d) if d.id() == titul) {
+                                v.zaznam.push(
+                                    "S3: prehrať – nehrateľné, detail titulu nie je otvorený (H309)".into(),
+                                );
+                            }
+                        }
                         // H207: server zmenu zoznamu odmietol – detail v pamäti späť
                         // H209 D1: stav potvrdený serverom pozná detail – pamäť ho neodhaduje (`!pridane`
                         // pri rýchlom OK, OK nesedí), titul sa pri ďalšom otvorení načíta zo servera
@@ -13230,6 +13408,16 @@ impl RelaciaS3 {
                 }
                 if operacia == "prehrať" {
                     self.film = None;
+                    // H309: na detaile okno s dôvodom – tlačidlo Prehrať nikdy nezlyhá potichu
+                    if let ObrazovkaS3::Detail(d) = &mut self.obrazovka {
+                        let titul = d.id().to_string();
+                        let a = d.udalost(orchidea_tv::s3::UdalostDetailuS3::Nehratelne {
+                            titul,
+                            dovod: dovod_chyby_prehratia(druh),
+                            nahrada: None,
+                        });
+                        self.akcia(a, &mut v);
+                    }
                 }
                 if operacia == "detail" {
                     self.novy_detail = false;
@@ -14257,20 +14445,20 @@ mod skusky {
         let meson =
             dekoder("meson-vdec", &[(sklenik_v4l2::H264, None), (sklenik_v4l2::HEVC, Some((3840, 2160)))]);
         for sw in [Softver::ZIADNY, Softver::OBA] {
-            let (s, t) = profil_v(TriedaDosky::S905x3, Some(&meson), sw, true, false, None);
+            let (s, t) = profil_v(TriedaDosky::S905x3, Some(&meson), sw, true, false, false, None);
             assert_eq!(v(&s), [("h264".into(), 1920, 1080, 8), ("hevc".into(), 1920, 1080, 10)]);
             assert!(t.contains("hevc 1920×1080 10 b (hardvér meson-vdec; hypotéza"), "{t}");
             assert!(t.contains("Main 10 (B, H304)"), "{t}");
         }
         // bez jadra s Main 10 (alebo hevc_10bit=nie) ostáva 8 bitov
-        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, false, false, None);
+        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, false, false, false, None);
         assert_eq!(v(&s)[1], ("hevc".into(), 1920, 1080, 8));
         // RPi (bcm2835-codec): HEVC softvérom podľa dosky, nezmenené
         let rpi = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, None)]);
         for tr in [TriedaDosky::Rpi3, TriedaDosky::Rpi4] {
             assert_eq!(
-                v(&profil_v(tr, Some(&rpi), Softver::OBA, true, true, None).0),
-                v(&profil_v(tr, Some(&rpi), Softver::OBA, false, false, None).0)
+                v(&profil_v(tr, Some(&rpi), Softver::OBA, true, true, false, None).0),
+                v(&profil_v(tr, Some(&rpi), Softver::OBA, false, false, false, None).0)
             );
         }
     }
@@ -14288,17 +14476,52 @@ mod skusky {
             "meson-vdec",
             &[(sklenik_v4l2::H264, Some((3840, 2160))), (sklenik_v4l2::HEVC, Some((3840, 2160)))],
         );
-        let (s, t) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, true, true, None);
+        let (s, t) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, true, true, false, None);
         assert_eq!(v(&s), [("h264".into(), 1920, 1080, 8), ("hevc".into(), 3840, 2160, 10)]);
         assert!(t.contains("hevc 3840×2160 10 b (hardvér meson-vdec; hypotéza"), "{t}");
-        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, false, true, None);
+        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, false, true, false, None);
         assert_eq!(v(&s)[1], ("hevc".into(), 3840, 2160, 8));
         // bez jadra s 4K (alebo hevc_4k=nie) 1080p; dekodér hlási menej → menej
-        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, true, false, None);
+        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, true, false, false, None);
         assert_eq!(v(&s)[1], ("hevc".into(), 1920, 1080, 10));
         let maly = dekoder("meson-vdec", &[(sklenik_v4l2::HEVC, Some((1920, 1080)))]);
-        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&maly), Softver::ZIADNY, false, true, None);
+        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&maly), Softver::ZIADNY, false, true, false, None);
         assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 8)]);
+    }
+
+    /// **H309:** HDR10, HDR10+ a HLG pri HEVC z meson-vdec s Main 10 alebo 4K (prepínač `hdr`); Dolby Vision nie
+    /// (`dv_profiles` prázdne – server pošle základnú vrstvu 7/8 ako HDR10); bez Main 10 a 4K, iný dekodér, H.264
+    /// alebo `hdr=nie` – bez HDR. JSON pre server: `"hdr":["hdr10","hdr10plus","hlg"]`.
+    #[test]
+    fn h309_profil_hdr() {
+        let meson = dekoder(
+            "meson-vdec",
+            &[(sklenik_v4l2::H264, Some((3840, 2160))), (sklenik_v4l2::HEVC, Some((3840, 2160)))],
+        );
+        let hdr = |s: &lyra_s3::Schopnosti, k: &str| {
+            s.video.iter().find(|x| x.kodek == k).map(|x| (x.hdr.clone(), x.dv_profily.clone()))
+        };
+        let (s, t) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, true, true, true, None);
+        assert_eq!(hdr(&s, "hevc"), Some((vec!["hdr10".into(), "hdr10plus".into(), "hlg".into()], vec![])));
+        assert_eq!(hdr(&s, "h264").map(|x| x.0.len()), Some(0));
+        assert!(t.contains("hevc 3840×2160 10 b hdr10+hdr10plus+hlg (hardvér meson-vdec"), "{t}");
+        let j = s.json().zapis();
+        assert!(
+            j.contains(r#""hdr":["hdr10","hdr10plus","hlg"]"#) && j.contains(r#""dv_profiles":[]"#),
+            "{j}"
+        );
+        // len Main 10 (1080p) – HDR áno; bez Main 10 aj 4K – nie; hdr=nie – nie
+        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, true, false, true, None);
+        assert_eq!(hdr(&s, "hevc").map(|x| x.0.len()), Some(3));
+        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, false, false, true, None);
+        assert_eq!(hdr(&s, "hevc").map(|x| x.0.len()), Some(0));
+        let (s, t) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, true, true, false, None);
+        assert_eq!(hdr(&s, "hevc").map(|x| x.0.len()), Some(0));
+        assert!(!t.contains("hdr10"), "{t}");
+        // RPi (softvérový HEVC) – nie
+        let rpi = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, None)]);
+        let (s, _) = profil_v(TriedaDosky::Rpi4, Some(&rpi), Softver::OBA, true, true, true, None);
+        assert_eq!(hdr(&s, "hevc").map(|x| x.0.len()), Some(0));
     }
 
     /// H305: parameter jadra `sklenik_hevc_4k` – `Y` áno; `N` alebo chýba nie.
@@ -14614,7 +14837,7 @@ mod skusky {
              siet_4k=1 (H307)"
         );
         // profil nesie strop do JSON pre server
-        let (p, text) = profil(TriedaDosky::S905x3, None, false, true, s.bps);
+        let (p, text) = profil(TriedaDosky::S905x3, None, false, true, true, s.bps);
         assert_eq!(p.max_bitrate, Some(STROP_GIGABIT_4K));
         assert!(text.contains("tok 120.0 Mb/s"), "{text}");
     }
@@ -15016,8 +15239,14 @@ mod skusky {
     fn profil_len_pri_zmene() {
         let d = docasny("profil");
         let m = Priecinok(d.clone());
-        let (s, _) =
-            profil(TriedaDosky::Rpi3, None, false, false, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
+        let (s, _) = profil(
+            TriedaDosky::Rpi3,
+            None,
+            false,
+            false,
+            true,
+            max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)),
+        );
         assert_eq!(s.max_bitrate, Some(20_000_000), "bez merania strop dosky");
         let (mut k, z) = klient_s3("zar-1", Vec::new());
         assert_eq!(posli_profil(&mut k, &m, &s), Ok(true));
@@ -15030,8 +15259,14 @@ mod skusky {
         }
         // nové meranie siete → iný max_bitrate → odoslať
         uloz_meranie(&m, &MeranieSiete { bajtov: 2_000_000, trvanie: Duration::from_secs(1) }).unwrap();
-        let (s2, _) =
-            profil(TriedaDosky::Rpi3, None, false, false, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
+        let (s2, _) = profil(
+            TriedaDosky::Rpi3,
+            None,
+            false,
+            false,
+            true,
+            max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)),
+        );
         assert_eq!(s2.max_bitrate, Some(11_200_000));
         assert_eq!(posli_profil(&mut k, &m, &s2), Ok(true));
         // nové párovanie (iné zariadenie) → odoslať aj ten istý profil
@@ -15204,6 +15439,20 @@ mod skusky {
                     "application/json",
                     br#"{"id":"film1","kind":"movie","title":"Film jeden","year":2019}"#.to_vec(),
                 ),
+                // H309: 4K HDR10 (server ho bez HDR v profile odmietne), 4K Dolby Vision 5 a FHD
+                "/api/v1/items/uhd1" => (
+                    "application/json",
+                    br#"{"id":"uhd1","kind":"movie","title":"4K","versions":[
+                      {"id":"vhdr10","resolution_class":"4k","hdr_formats":["hdr10"],"streams":[{"index":0,
+                        "kind":"video","codec":"hevc","width":3840,"height":1600,"bit_depth":10,
+                        "hdr_formats":["hdr10"]}]},
+                      {"id":"vdv5","resolution_class":"4k","hdr_formats":["dv"],"streams":[{"index":0,
+                        "kind":"video","codec":"hevc","width":3840,"height":2160,"bit_depth":10,
+                        "hdr_formats":["dv"],"dv_profile":5}]},
+                      {"id":"vfhd","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"hevc",
+                        "width":1920,"height":1080,"bit_depth":10}]}]}"#
+                        .to_vec(),
+                ),
                 "/api/v1/items/e2" => (
                     "application/json",
                     r#"{"id":"e2","kind":"episode","title":"Druhý","series_title":"Seriál","season_number":1,
@@ -15256,6 +15505,11 @@ mod skusky {
                 c if c.starts_with("/api/v1/subtitles/e3.srt") => {
                     ("text/plain", b"1\n00:00:01,000 --> 00:00:02,000\nAhoj\n".to_vec())
                 }
+                "/api/v1/playback/plan" if t.contains("\"uhd1\"") => (
+                    "application/json",
+                    br#"{"method":"unsupported","url":null,"reasons":["hdr_format:hdr10","audio_codec_unsupported:truehd"]}"#
+                        .to_vec(),
+                ),
                 "/api/v1/playback/plan" if t.contains("\"ver1\"") && t.contains("\"vfhd8\"") => (
                     "application/json",
                     br#"{"method":"unsupported","url":null,"reasons":["container"]}"#.to_vec(),
@@ -15985,6 +16239,97 @@ mod skusky {
         assert_eq!(plany.len(), 2, "{plany:?}");
         assert!(plany[0].contains("\"vfhd8\"") && plany[1].contains("\"vhd\""), "{plany:?}");
         tx.send(PrikazS3::KoniecFilmu).unwrap();
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **H309 (vlastník 17. 12. 19:45–20:05 na 02 – Prehrať pri 4K „nerobí nič“):** zvolená verzia 4K HDR10, ktorú
+    /// server odmietne (`unsupported`, `hdr_format:hdr10`) → riadok `S3_PREHRAT_NEHRATELNE` a okno detailu s dôvodom
+    /// „hdr“ a náhradou FHD (predtým len `SpravaS3::Chyba`, ktorú obrazovka detailu nezobrazila); Dolby Vision 5 →
+    /// hneď okno „dv5“ bez žiadosti o plán.
+    #[test]
+    fn h309_prehrat_4k_nikdy_potichu() {
+        let d = docasny("h309neh");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("zar-7".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+                generacia: 0,
+            })
+            .unwrap();
+        let log: Ziadosti = Default::default();
+        let l = log.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            lyra_s3::Klient::novy(adresa, Box::new(ServerVlakna { otazok, log: l.clone() }), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m,
+            Box::new(|_: &Priecinok| {
+                lyra_s3::Schopnosti::nove().video("hevc", 3840, 2160, 10).hdr("hevc", &HDR_PROFILU)
+            }),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let okno = || {
+            let mut zaznam = Vec::new();
+            for _ in 0..20 {
+                match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3") {
+                    SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Nehratelne {
+                        titul,
+                        dovod,
+                        nahrada,
+                    }) => {
+                        return (titul, dovod, nahrada, zaznam);
+                    }
+                    SpravaS3::Zaznam(z) => zaznam.push(z),
+                    x => panic!("{x:?}"),
+                }
+            }
+            panic!("okno neprišlo: {zaznam:?}");
+        };
+        let plan = |subor: &str| PrikazS3::PlanVolby {
+            polozka: "uhd1".into(),
+            od_zaciatku: false,
+            subor: Some(subor.into()),
+            zvuk: None,
+            titulky: None,
+        };
+        tx.send(plan("vhdr10")).unwrap();
+        let (titul, dovod, nahrada, z) = okno();
+        assert_eq!((titul.as_str(), dovod, nahrada.as_deref()), ("uhd1", "s3.nehratelne.hdr", Some("vfhd")));
+        assert!(z.iter().any(|z| z.starts_with("S3_PREHRAT_NEHRATELNE dovod=hdr zdroj=server")), "{z:?}");
+        tx.send(plan("vdv5")).unwrap();
+        let (_, dovod, nahrada, z) = okno();
+        assert_eq!((dovod, nahrada.as_deref()), ("s3.nehratelne.dv5", Some("vfhd")));
+        assert!(z.iter().any(|z| z.starts_with("S3_PREHRAT_NEHRATELNE dovod=dv5 zdroj=klient")), "{z:?}");
+        let plany: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| x.1 == "/api/v1/playback/plan")
+            .map(|x| x.2.clone())
+            .collect();
+        assert_eq!(plany.len(), 1, "DV 5 bez žiadosti o plán: {plany:?}");
+        assert_eq!(dovod_planu("plán – chyba (sieť nedostupná)", false), "s3.nehratelne.siet");
+        assert_eq!(
+            dovod_planu("server nedal adresu prúdu (metóda unsupported, dôvody: hdr_format:dv)", true),
+            "s3.nehratelne.dv5"
+        );
+        assert_eq!(
+            dovod_planu("server nedal adresu prúdu (metóda unsupported, dôvody: container:avi)", false),
+            "s3.nehratelne.server"
+        );
+        assert_eq!(dovod_chyby_prehratia("bez dekodéra videa"), "s3.nehratelne.kodek");
         let _ = fs::remove_dir_all(&d);
     }
 
