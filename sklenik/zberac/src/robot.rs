@@ -106,7 +106,8 @@ impl SuhrnKrabicky {
             let d = pole(t, "dovod").unwrap_or("?").to_string();
             *self.chyby.entry(d).or_default() += 1;
         } else if t.starts_with("ROBOT scenar=")
-            && let Some(v) = pole(t, "vysledok").filter(|v| *v != "ok" && *v != "prepnute")
+            // `prepnute` a `jedna_stopa` (film má len jeden zvuk) nie sú chyby
+            && let Some(v) = pole(t, "vysledok").filter(|v| !["ok", "prepnute", "jedna_stopa"].contains(v))
         {
             let k = format!("{}:{v}", pole(t, "krok").unwrap_or("?"));
             *self.chyby.entry(k).or_default() += 1;
@@ -241,7 +242,8 @@ mod skusky {
             "10:05:00  X: ROBOT film vysledok=ok volba=r1s2 plan_min=30 min=30.0 t_min=48.0 t_avg=52.0 t_max=55.0",
             "11:00:00  X: ROBOT film vysledok=koniec_sam volba=r2s1 plan_min=40 min=10.0 t_min=47.5 t_avg=50.0 t_max=53.0",
             "11:30:00  X: ROBOT chyba krok=otvor_s3 dovod=bez_odozvy za_sebou=1",
-            "11:31:00  X: ROBOT scenar=s3_film krok=zvuk vysledok=jedna_stopa t=50.0",
+            "11:31:00  X: ROBOT scenar=s3_film krok=zvuk vysledok=bez_odozvy t=50.0",
+            "11:32:00  X: ROBOT scenar=s3_film krok=zvuk vysledok=jedna_stopa t=50.0",
             "12:00:00  X: ROBOT s3_nedostupne od=12:00 do=- – čakám v Domove",
             "12:20:00  X: ROBOT s3_nedostupne od=12:00 do=12:20 pokusov=3",
             "13:00:00  X: ROBOT ustupil dovod=clovek",
