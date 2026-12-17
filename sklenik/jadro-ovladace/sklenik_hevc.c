@@ -287,6 +287,7 @@ struct skl_hevc {
 	/* takt podľa potreby */
 	int takt_index;
 	int takt_ziadany;
+	bool hodiny_vypnute;	/* H302: zapnutie hodín zlyhalo – nedržíme ich, nevypínať znova */
 	ktime_t dekod_od;
 	bool meranie_platne;	/* ďalšia snímka už bola v toku – čas je čisté dekódovanie bez čakania */
 	u64 dekod_ns;
@@ -939,19 +940,54 @@ static void nastav_vystup_a_filtre(struct skl_hevc *h)
 
 /* ---------- takt podľa potreby ---------- */
 
+/*
+ * H302: zapne obe hodiny jadra HEVC. Ak druhé zapnutie zlyhá, prvé sa vráti späť (vzor „vráť späť pri chybe“) –
+ * buď sú zapnuté obe, alebo žiadne. Predtým ostalo prvé zapnuté a neskoršie vypínanie bolo nevyvážené.
+ */
+static int zapni_hodiny(struct amvdec_core *core, int index)
+{
+	unsigned long hz = skl_takty[index] * 1000000UL + 666666;
+	int chyba;
+
+	clk_set_rate(core->vdec_hevcf_clk, hz);
+	clk_set_rate(core->vdec_hevc_clk, hz);
+	chyba = clk_prepare_enable(core->vdec_hevcf_clk);
+	if (chyba)
+		return chyba;
+	chyba = clk_prepare_enable(core->vdec_hevc_clk);
+	if (chyba)
+		clk_disable_unprepare(core->vdec_hevcf_clk);
+	return chyba;
+}
+
+/*
+ * Zmena taktu. Jadro meson-vdec drží obe hodiny zapnuté počas relácie a po zastavení ich vypne – po tejto funkcii
+ * musia byť znova zapnuté obe (počty zapnutí a vypnutí vyvážené). H302: pri chybe skúsi pôvodný takt (index 0);
+ * keď ani ten nejde, zapamätá si, že hodiny nedrží (`hodiny_vypnute`), a ďalšie volanie ich už nevypína.
+ */
 static void nastav_takt(struct skl_hevc *h, int index)
 {
 	struct amvdec_core *core = jadro(h);
-	unsigned long hz = skl_takty[index] * 1000000UL + 666666;
 
 	/* zmena len pri zastavených hodinách – jadro HEVC teraz čaká na odpoveď */
-	clk_disable_unprepare(core->vdec_hevc_clk);
-	clk_disable_unprepare(core->vdec_hevcf_clk);
-	clk_set_rate(core->vdec_hevcf_clk, hz);
-	clk_set_rate(core->vdec_hevc_clk, hz);
-	if (clk_prepare_enable(core->vdec_hevcf_clk) || clk_prepare_enable(core->vdec_hevc_clk))
-		dev_err(core->dev, "sklenik-hevc: hodiny sa nezapli\n");
-	h->takt_index = index;
+	if (!h->hodiny_vypnute) {
+		clk_disable_unprepare(core->vdec_hevc_clk);
+		clk_disable_unprepare(core->vdec_hevcf_clk);
+		h->hodiny_vypnute = true;
+	}
+	if (!zapni_hodiny(core, index)) {
+		h->hodiny_vypnute = false;
+		h->takt_index = index;
+		return;
+	}
+	dev_err(core->dev, "sklenik-hevc: hodiny sa nezapli (%u MHz)\n", skl_takty[index]);
+	if (index && !zapni_hodiny(core, 0)) {
+		h->hodiny_vypnute = false;
+		h->takt_index = 0;
+		h->takt_ziadany = 0;
+		return;
+	}
+	dev_err(core->dev, "sklenik-hevc: hodiny HEVC vypnuté – dekódovanie stojí\n");
 }
 
 /* po okne snímok: vyťaženie = priemerný čas dekódovania / perióda snímok */
@@ -1301,8 +1337,8 @@ static int skl_stop(struct amvdec_session *sess)
 			v4l2_m2m_buf_done(s->vbuf, VB2_BUF_STATE_ERROR);
 		s->vbuf = NULL;
 	}
-	/* jadro meson-vdec po zastavení vypína hodiny – takt späť na pôvodný, aby sedeli počty */
-	if (h->takt_index)
+	/* jadro meson-vdec po zastavení vypína hodiny – takt späť na pôvodný a hodiny zapnuté (H302), aby sedeli počty */
+	if (h->takt_index || h->hodiny_vypnute)
 		nastav_takt(h, 0);
 	mutex_unlock(&h->zamok);
 	uvolni_mv(h);
