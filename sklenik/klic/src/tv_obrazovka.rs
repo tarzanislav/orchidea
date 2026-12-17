@@ -8368,7 +8368,8 @@ impl HlaseniePozreteho {
 // štarte (po HYBRID.TXT), meranie až pri nečinnosti (`odklad_merania`); KLÍČ uvoľní obrazovku a spustí `klic --tv`;
 // tlačidlá CEC a IR mu posiela riadkami. Film A6 a tepelný pokus pri nečinnosti: Domov dostane koniec vstupu, uloží
 // obraz do `/run` a skončí; po meraní (alebo po klávese) znova s obrazom z pamäte (`--z-pamate`).
-// Pri páde ho spustí znova o 10 s (najviac 5×), potom ostane stavová obrazovka.
+// Pri páde ho spustí znova po pauze z pamäte pádov ([`PametPadov`], H302): 10 s, pri ďalších pádoch do 10 min
+// dvojnásobok až 5 min; Domov sa nevzdá navždy.
 // A8 (4. 12. 2026): Domov dostáva aj stav obrazu (`OBRAZ …` – zhasínanie ako stavová obrazovka) a hlási `VYPNUT`
 // (tlačidlo Vypnúť) a `PREHRAVANIE 1|0` (film = činnosť); tieto riadky nejdú do záznamu.
 // ---------------------------------------------------------------------------------------------------------------
@@ -8376,7 +8377,59 @@ impl HlaseniePozreteho {
 use crate::prehravac::Krok;
 use std::time::Instant;
 
-const NAJVIAC_POKUSOV: u32 = 5;
+/// **H302 (K1 H292b):** pády Domova sa počítajú v okne 10 min (Erlang OTP `period`; staršie sa zabudnú).
+const OKNO_PADOV: Duration = Duration::from_secs(600);
+/// **H302:** prvá pauza po páde (ako doteraz 10 s) – ďalší pád do [`OKNO_PADOV`] ju zdvojnásobí.
+const PAUZA_PO_PADE_MIN: Duration = Duration::from_secs(10);
+/// **H302:** najdlhšia pauza po páde (Kubernetes CrashLoopBackOff) – krabička v slučke pádov nehreje
+/// (najviac 1 štart Domova za 5 min), ale Domov sa nikdy nevzdá navždy.
+const PAUZA_PO_PADE_MAX: Duration = Duration::from_secs(300);
+
+/// **H302 (K1 H292b):** pamäť pádov Domova s časovým oknom. Predtým 5 pádov za celý beh = Domov ostal vypnutý až
+/// do tlačidla Domov (aj keď boli pády dni od seba). Teraz: pauza 10 s, každý ďalší pád do 10 min od
+/// predošlého ju zdvojnásobí (20, 40, 80, 160 s, najviac 5 min); 10 min bez pádu = znova 10 s.
+#[derive(Debug, Default)]
+struct PametPadov {
+    /// časy pádov v posledných [`OKNO_PADOV`]
+    pady: std::collections::VecDeque<Instant>,
+    /// pauza po poslednom páde (`None` = ešte nespadol, alebo pamäť vymazaná)
+    pauza: Option<Duration>,
+    /// pádov od štartu krabičky (len do denníka)
+    spolu: u32,
+}
+
+impl PametPadov {
+    /// Pád v čase `teraz` – vráti pauzu pred ďalším štartom a počet pádov v okne.
+    fn pad(&mut self, teraz: Instant) -> (Duration, usize) {
+        let predosly = self.pady.back().copied();
+        self.pady.retain(|t| teraz.saturating_duration_since(*t) < OKNO_PADOV);
+        let pauza = match (predosly, self.pauza) {
+            // predošlý pád do 10 min – pauza dvojnásobná (najviac 5 min)
+            (Some(t), Some(p)) if teraz.saturating_duration_since(t) < OKNO_PADOV => {
+                (p * 2).min(PAUZA_PO_PADE_MAX)
+            }
+            _ => PAUZA_PO_PADE_MIN,
+        };
+        self.pady.push_back(teraz);
+        self.pauza = Some(pauza);
+        self.spolu = self.spolu.saturating_add(1);
+        (pauza, self.pady.len())
+    }
+
+    /// Tlačidlo Domov po pádoch – vlastník chce Domov hneď, pamäť sa vymaže (počet od štartu ostáva).
+    fn zabudni(&mut self) {
+        self.pady.clear();
+        self.pauza = None;
+    }
+}
+
+/// **H302:** riadok denníka o páde Domova – `n` od štartu, `v_okne` za 10 min, pauza pred ďalším štartom.
+fn riadok_padu(n: u32, v_okne: usize, pauza: Duration) -> String {
+    format!(
+        "TV (A8): Domov skončil n={n} v_okne={v_okne} pauza_s={} – znova po pauze (H302)",
+        pauza.as_secs()
+    )
+}
 
 /// H43: lehota odpovede `ZIJEM` po tlačidle Domov (alebo podržanom Späť), keď Domov nehrá film.
 const LEHOTA_TLACIDLA: Duration = Duration::from_secs(3);
@@ -8602,7 +8655,8 @@ fn signal_skupine(skupina: i32, signal: i32) {
 #[derive(Default)]
 pub struct RiadenieTv {
     faza: FazaTv,
-    pokusov: u32,
+    /// H302: pamäť pádov s oknom 10 min (predtým počet pokusov za celý beh)
+    pady: PametPadov,
     dalsi_pokus: Option<Instant>,
     /// A8 (4. 12. 2026): stav obrazu, ktorý bežiaci Domov naposledy dostal – posiela sa len zmena; H101: slovo
     /// riadku `OBRAZ` ([`slovo_pokynu`] – aj `setric`)
@@ -8756,7 +8810,7 @@ impl RiadenieTv {
         )
     }
 
-    /// H67: Domov sa po 5 pádoch vzdal – ostáva stavová obrazovka KLÍČA.
+    /// H67: Domov sa vzdal – ostáva stavová obrazovka KLÍČA (H302: len keď sa nedá spustiť, po pádoch nie).
     pub fn vzdany(&self) -> bool {
         matches!(self.faza, FazaTv::Vzdane)
     }
@@ -8988,18 +9042,11 @@ impl RiadenieTv {
                     // H67: Domov skončil kvôli meraniu – nie pád (počet pokusov sa nemení)
                     (FazaTv::Caka, krok)
                 } else {
-                    self.pokusov += 1;
-                    if self.pokusov >= NAJVIAC_POKUSOV {
-                        h.push(format!(
-                            "TV (A8): Domov skončil {}× – ostáva stavová obrazovka",
-                            self.pokusov
-                        ));
-                        (FazaTv::Vzdane, Krok::ObnovObrazovku)
-                    } else {
-                        h.push("TV (A8): Domov skončil – znova o 10 s".into());
-                        self.dalsi_pokus = Some(Instant::now() + Duration::from_secs(10));
-                        (FazaTv::Caka, Krok::ObnovObrazovku)
-                    }
+                    // H302: pád – pauza z pamäte pádov (10 s … 5 min), Domov sa nevzdá navždy
+                    let (pauza, v_okne) = self.pady.pad(Instant::now());
+                    h.push(riadok_padu(self.pady.spolu, v_okne, pauza));
+                    self.dalsi_pokus = Some(Instant::now() + pauza);
+                    (FazaTv::Caka, Krok::ObnovObrazovku)
                 }
             }
             FazaTv::Vzdane => (FazaTv::Vzdane, Krok::Nic),
@@ -9010,7 +9057,7 @@ impl RiadenieTv {
     }
 
     /// **H109 (nález kontroly H108 3):** šetrič (`SETRIC N`) platí len pre bežiaci Domov – keď Domov nebeží (skončil,
-    /// ukončuje sa, odovzdáva obrazovku meraniu, čaká na nový pokus alebo sa po 5 pádoch vzdal), šetrič nikto
+    /// ukončuje sa, odovzdáva obrazovku meraniu, čaká na nový pokus alebo sa vzdal), šetrič nikto
     /// nekreslí, tak zhasínanie ide podľa `zhasni=` a `vypni=` (chladný systém; predtým čierny až po „Zapnúť po“
     /// a vypnutý najskôr 30 min po ňom aj nad stavovou obrazovkou KLÍČA). Nový Domov šetrič ohlási znova
     /// (`riadok_setrica` – prvý riadok po štarte).
@@ -9022,7 +9069,8 @@ impl RiadenieTv {
     }
 
     /// H43: tlačidlo ovládača pre poistku (ide aj do KLÍČA, nielen Domovu) – Domov (nie opakovanie pri podržaní)
-    /// alebo podržané Späť (opakovanie). Bežiaci Domov dostane `ZIJES`; vzdaný Domov (po 5 pádoch) sa spustí znova.
+    /// alebo podržané Späť (opakovanie). Bežiaci Domov dostane `ZIJES`; vzdaný Domov sa spustí znova;
+    /// H302: Domov čakajúci po páde (pauza až 5 min) sa spustí hneď.
     pub fn tlacidlo_poistky(&mut self, t: Option<Tlacidlo>, opakovanie: bool) {
         if !matches!((t, opakovanie), (Some(Tlacidlo::Domov), false) | (Some(Tlacidlo::Spat), true)) {
             return;
@@ -9037,10 +9085,17 @@ impl RiadenieTv {
                 }
             }
             FazaTv::Vzdane => {
-                self.pokusov = 0;
+                self.pady.zabudni();
                 self.dalsi_pokus = None;
                 self.faza = FazaTv::Caka;
                 self.hlasenia.push("TV (A8): tlačidlo Domov – Domov sa spúšťa znova".into());
+            }
+            // H302: Domov čaká po páde (pauza až 5 min) – tlačidlo Domov ho spustí hneď
+            FazaTv::Caka if self.dalsi_pokus.is_some_and(|t| t > Instant::now()) => {
+                self.pady.zabudni();
+                self.dalsi_pokus = None;
+                self.hlasenia
+                    .push("TV (A8): tlačidlo Domov – Domov sa spúšťa hneď (bez pauzy po páde)".into());
             }
             _ => {}
         }
@@ -10326,7 +10381,7 @@ mod skusky {
         let (k, h) = r.krok(true);
         assert_eq!(k, Krok::ObnovObrazovku);
         assert_eq!(h, ["TV (A8): Domov odovzdal obrazovku aplikácii hybridu (H37)"]);
-        assert_eq!((r.pokusov, r.dalsi_pokus), (0, None), "nie pád Domova");
+        assert_eq!((r.pady.spolu, r.dalsi_pokus), (0, None), "nie pád Domova");
         assert!(!r.bezi() && r.po_hybride);
         assert_eq!(r.vezmi_hybrid().as_deref(), Some("sk"));
         assert_eq!(r.vezmi_hybrid(), None);
@@ -10354,7 +10409,7 @@ mod skusky {
         let (k, h) = r.krok(true);
         assert_eq!(k, Krok::ObnovObrazovku);
         assert!(h.iter().any(|t| t.contains("aplikácii hybridu")), "{h:?}");
-        assert_eq!((r.pokusov, r.dalsi_pokus), (0, None));
+        assert_eq!((r.pady.spolu, r.dalsi_pokus), (0, None));
         assert_eq!(r.vezmi_hybrid().as_deref(), Some("cs"));
         drop(tx);
     }
@@ -10385,7 +10440,7 @@ mod skusky {
         let (k, h) = r.krok(false);
         assert_eq!(k, Krok::Nic, "obrazovku vezme prehrávač skúšky – KLÍČ ju neotvára");
         assert!(h.iter().any(|t| t.contains("obrazovka pre meranie")), "{h:?}");
-        assert_eq!((r.pokusov, r.dalsi_pokus), (0, None), "nie pád Domova");
+        assert_eq!((r.pady.spolu, r.dalsi_pokus), (0, None), "nie pád Domova");
         assert!(!r.bezi() && r.po_merani && r.meranie.is_none());
         assert_eq!(r.krok(false), (Krok::Nic, Vec::new()), "skúška beží – Domov čaká");
         assert_eq!(r.krok(true).0, Krok::UvolniObrazovku, "po skúške (alebo klávese) Domov hneď");
@@ -10409,7 +10464,7 @@ mod skusky {
         let (k, h) = r.krok(true);
         assert_eq!(k, Krok::ObnovObrazovku, "tepelný pokus – obrazovku otvorí KLÍČ");
         assert!(h.iter().any(|t| t.contains("obrazovka pre meranie")), "{h:?}");
-        assert_eq!((r.pokusov, r.dalsi_pokus), (0, None));
+        assert_eq!((r.pady.spolu, r.dalsi_pokus), (0, None));
         assert!(r.po_merani);
         drop(tx);
     }
@@ -10592,24 +10647,64 @@ mod skusky {
         assert_eq!(riadok_domova(ODPOVED_ZIJEM), RiadokDomova::Zijem);
     }
 
+    /// **H302 (K1):** pamäť pádov – pauza 10 → 20 → 40 … najviac 5 min, 10 min bez pádu = znova 10 s; 5 pádov
+    /// za 1 min Domov nevypne natrvalo, 5 pádov po 3 h má vždy 10 s.
+    #[test]
+    fn h302_pamat_padov_s_oknom() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut p = PametPadov::default();
+        let pauzy: Vec<u64> = (0..8).map(|i| p.pad(t0 + s(i * 12)).0.as_secs()).collect();
+        assert_eq!(pauzy, [10, 20, 40, 80, 160, 300, 300, 300]);
+        assert_eq!((p.spolu, p.pady.len()), (8, 8));
+        // 10 min bez pádu – pauza znova 10 s, staré pády zabudnuté
+        let (pauza, v_okne) = p.pad(t0 + s(7 * 12 + 600));
+        assert_eq!((pauza.as_secs(), v_okne, p.spolu), (10, 1, 9));
+        // 5 pádov po 3 h – vždy 10 s
+        let mut p = PametPadov::default();
+        for i in 0..5 {
+            assert_eq!(p.pad(t0 + s(i * 3 * 3600)), (s(10), 1));
+        }
+        // tlačidlo Domov vymaže pamäť (počet od štartu ostáva)
+        p.pad(t0 + s(4 * 3 * 3600 + 5));
+        p.zabudni();
+        assert_eq!((p.pad(t0 + s(4 * 3 * 3600 + 9)).0, p.spolu), (s(10), 7));
+        assert_eq!(
+            riadok_padu(3, 2, s(40)),
+            "TV (A8): Domov skončil n=3 v_okne=2 pauza_s=40 – znova po pauze (H302)"
+        );
+    }
+
+    /// **H302:** Domov čaká po páde (pauza) – tlačidlo Domov ho spustí hneď; bez pauzy nič.
+    #[test]
+    fn h302_tlacidlo_pocas_pauzy() {
+        let mut r = RiadenieTv::nove();
+        r.pady.pad(Instant::now());
+        r.dalsi_pokus = Some(Instant::now() + Duration::from_secs(300));
+        r.tlacidlo_poistky(Some(Tlacidlo::Ok), false);
+        assert!(r.dalsi_pokus.is_some(), "OK nie");
+        r.tlacidlo_poistky(Some(Tlacidlo::Domov), false);
+        assert!(matches!(r.faza, FazaTv::Caka) && r.dalsi_pokus.is_none() && r.pady.pauza.is_none());
+        assert_eq!(r.hlasenia.len(), 1);
+    }
+
     #[test]
     fn tlacidla_poistky_h43() {
         let mut r = RiadenieTv::nove();
         r.tlacidlo_poistky(Some(Tlacidlo::Domov), false);
         assert!(matches!(r.faza, FazaTv::Caka) && r.hlasenia.is_empty(), "Domov nebeží – nič");
         r.faza = FazaTv::Vzdane;
-        r.pokusov = NAJVIAC_POKUSOV;
         r.tlacidlo_poistky(Some(Tlacidlo::Spat), false);
         r.tlacidlo_poistky(Some(Tlacidlo::Domov), true);
         r.tlacidlo_poistky(Some(Tlacidlo::Ok), false);
         assert!(matches!(r.faza, FazaTv::Vzdane), "krátke Späť, podržaný Domov ani OK nie");
         r.tlacidlo_poistky(Some(Tlacidlo::Spat), true);
-        assert!(matches!(r.faza, FazaTv::Caka) && r.pokusov == 0 && r.hlasenia.len() == 1);
+        assert!(matches!(r.faza, FazaTv::Caka) && r.hlasenia.len() == 1);
         assert_eq!(r.termin(), None);
     }
 
-    /// **H109 (nález kontroly H108 3):** `SETRIC N` platí len kým Domov beží. Domov skončil (pád) a po 5 pádoch sa
-    /// vzdal – šetrič nikto nekreslí, správca zhasína podľa `zhasni=`, `vypni=` (predvolené čierny po 3 min, vypnutý
+    /// **H109 (nález kontroly H108 3):** `SETRIC N` platí len kým Domov beží. Domov skončil (pád) a čaká na nový
+    /// pokus – šetrič nikto nekreslí, správca zhasína podľa `zhasni=`, `vypni=` (predvolené čierny po 3 min, vypnutý
     /// po 10 min; predtým ostali 10 a 40 min z posledného `SETRIC`). Rovnako pri odovzdaní obrazovky meraniu.
     #[test]
     fn h109_setric_len_pri_beziacom_domove() {
@@ -10630,13 +10725,15 @@ mod skusky {
         r.krok(true);
         assert!(matches!(r.faza, FazaTv::Konci { .. }));
         assert_eq!(casy(&r), bez_setrica, "Domov skončil – šetrič nikto nekreslí");
-        r.pokusov = NAJVIAC_POKUSOV - 1;
         if let FazaTv::Konci { od, .. } = &mut r.faza {
             *od -= Duration::from_secs(1);
         }
-        assert_eq!(r.krok(true).0, Krok::ObnovObrazovku);
-        assert!(r.vzdany());
-        assert_eq!(casy(&r), bez_setrica, "vzdaný Domov – zhasínanie ako bez šetriča");
+        let (krok, h) = r.krok(true);
+        assert_eq!(krok, Krok::ObnovObrazovku);
+        // H302: po páde čaká na nový pokus (pamäť pádov), nevzdá sa
+        assert!(!r.vzdany() && matches!(r.faza, FazaTv::Caka) && r.dalsi_pokus.is_some());
+        assert_eq!(h, ["TV (A8): Domov skončil n=1 v_okne=1 pauza_s=10 – znova po pauze (H302)"]);
+        assert_eq!(casy(&r), bez_setrica, "Domov čaká po páde – zhasínanie ako bez šetriča");
         // odovzdanie obrazovky meraniu pri nečinnosti
         let (mut dieta, mut r, tx) = falosny_domov();
         tx.send(format!("{RIADOK_SETRIC} 15")).unwrap();
