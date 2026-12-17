@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * SKLENÍK – vlastný kodek H.264 (AVC) pre jadro VDEC_1 čipu Amlogic SM1 (S905X3), H310 (17. 12. 2026).
+ *
+ * Prečo: na 02 X96 Max Plus film H.264 1920 × 1080 ukazoval vodorovné pruhy a kocky, ktoré rastú a cyklicky
+ * miznú (16. a 17. 12.), hoci denník hlásil chybnych=0. Kodek hlavného jadra (codec_h264.c) chyby mikrokódu
+ * neodovzdá – príznak chyby snímky len vypíše ladiacim hlásením. Zmerané na SM1: bloky PCM s vypnutým odblokovaním
+ * majú zlé spodné 4 riadky každého radu makroblokov (R242, 26.–27. 11.) a toky x264 High nie sú bitovo presné ani
+ * v prvej snímke IDR (samomeranie 17. 12.). Vlastník rozhodol (22:14): riešiť vlastným kódom, ako HEVC
+ * (sklenik_hevc.c).
+ *
+ * Krok 1 (tento súbor): vlastný kodek s tým istým mikrokódom g12a_h264.bin (linux-firmware; iný mikrokód H.264
+ * pre VDEC_1 verejne nie je). Prepínač sklenik_h264 (predvolene vypnutý – kodek hlavného jadra ostáva) platí od
+ * ďalšieho spustenia dekodéra, KLÍČ ho môže zapnúť len na skúšku. Navyše proti hlavnému jadru:
+ *   - **počty chýb** – snímky s príznakom chyby mikrokódu a súčet chýb dekodéra za reláciu ako parametre modulu
+ *     (sklenik_h264_snimok, sklenik_h264_chybnych, sklenik_h264_chyb_dekodera) a súhrn pri zastavení,
+ *   - **pokus bez opravy chýb** mikrokódu (sklenik_h264_oprava = 0) – či kocky vznikajú ukrývaním chýb,
+ *   - **pamäť pohybových vektorov** sa pri ďalšej zmene zdroja uvoľní (hlavné jadro ju alokuje znova bez
+ *     uvoľnenia).
+ *
+ * Rozhranie mikrokódu (poštové registre AV_SCRATCH_x – z mapy registrov DOS a verejného ovládača, napísané nanovo):
+ *   pred štartom  AV_SCRATCH_1 = adresa pracovnej pamäte − 0x1000000 (mikrokód posun pripočíta),
+ *                 AV_SCRATCH_G = rozšírený mikrokód (20 KiB za hlavným), AV_SCRATCH_I = pamäť SEI,
+ *                 AV_SCRATCH_F bity 4 a 7 = oprava chýb, MDEC_PIC_DC_THRESH = prahy výstupu
+ *   prerušenie    AV_SCRATCH_0 bity 0–7 príkaz: 1 zmena zdroja, 2 snímky hotové (počet v bitoch 8–15),
+ *                 6 vážna chyba, 7/8 nepodporovaná šírka/výška; AV_SCRATCH_D počet chýb dekodéra
+ *   zmena zdroja  AV_SCRATCH_1: bity 0–7 šírka v MB, 8–23 počet MB, 24–30 počet referencií − 1;
+ *                 AV_SCRATCH_6 orezanie (dole bity 0–7, vpravo 16–23); AV_SCRATCH_2/3 pomer strán
+ *   pokračovanie  AV_SCRATCH_1/4 začiatok a koniec pamäte vektorov, AV_SCRATCH_0 = referencie << 24 |
+ *                 buffrov << 16 | (referencie − 1) << 8; plátna snímok od ANC0_CANVAS_ADDR
+ *   snímka        AV_SCRATCH_1 + 4·i: index buffra (bity 0–4), štruktúra (5–7), chyba (bit 9), posun v toku
+ *                 (16–31, horná polovica v AV_SCRATCH_A + 4·(i/2)); vrátenie buffra AV_SCRATCH_7 alebo 8 = index + 1
+ *
+ * Ďalšie kroky (návrh, H310): vlastný rozbor toku pred mikrokódom (disable_deblocking_filter_idc, rezy) a pri
+ * idc ≠ 0 na SM1 obchádzka; takt VDEC_1 podľa náročnosti filmu (tok, rozlíšenie, fps) s meraním tepla ako pri
+ * HEVC; vlastná postupnosť konca toku (zatiaľ z kodeku hlavného jadra).
+ */
+
+#include <linux/ktime.h>
+#include <linux/moduleparam.h>
+#include <linux/sizes.h>
+#include <linux/slab.h>
+#include <media/v4l2-mem2mem.h>
+#include <media/videobuf2-dma-contig.h>
+
+#include "vdec_helpers.h"
+#include "dos_regs.h"
+#include "codec_h264.h"
+#include "sklenik_h264.h"
+
+static bool sklenik_h264;
+module_param(sklenik_h264, bool, 0644);
+MODULE_PARM_DESC(sklenik_h264, "H310: vlastný kodek H.264 od ďalšieho spustenia dekodéra (0 = kodek hlavného jadra)");
+
+static int sklenik_h264_oprava = 1;
+module_param(sklenik_h264_oprava, int, 0644);
+MODULE_PARM_DESC(sklenik_h264_oprava, "H310: oprava chýb mikrokódu (1 = ako hlavné jadro, 0 = bez opravy – pokus)");
+
+/* počty poslednej relácie vlastného kodeku (len čítanie) */
+static unsigned int sklenik_h264_snimok;
+module_param(sklenik_h264_snimok, uint, 0444);
+MODULE_PARM_DESC(sklenik_h264_snimok, "H310: snímok vydaných v poslednej relácii vlastného kodeku");
+static unsigned int sklenik_h264_chybnych;
+module_param(sklenik_h264_chybnych, uint, 0444);
+MODULE_PARM_DESC(sklenik_h264_chybnych, "H310: snímok s príznakom chyby mikrokódu v poslednej relácii");
+static unsigned int sklenik_h264_chyb_dekodera;
+module_param(sklenik_h264_chyb_dekodera, uint, 0444);
+MODULE_PARM_DESC(sklenik_h264_chyb_dekodera, "H310: súčet chýb dekodéra (AV_SCRATCH_D) v poslednej relácii");
+
+#define SKL_EXT_MIKROKOD	(20 * SZ_1K)
+#define SKL_PRACOVNA		0x1ee000
+#define SKL_SEI			(8 * SZ_1K)
+#define SKL_POSUN_PRACOVNEJ	0x1000000
+#define SKL_MV_NA_MB		96
+
+/* príkazy mikrokódu (AV_SCRATCH_0 bity 0–7) */
+#define PR_MASKA		GENMASK(7, 0)
+#define PR_ZMENA_ZDROJA		1
+#define PR_SNIMKY		2
+#define PR_VAZNA_CHYBA		6
+#define PR_SIRKA		7
+#define PR_VYSKA		8
+
+/* stav vydanej snímky */
+#define SN_INDEX		GENMASK(4, 0)
+#define SN_STRUKTURA_BIT	5
+#define SN_STRUKTURA		GENMASK(2, 0)
+#define SN_CHYBA		BIT(9)
+#define SN_POSUN_BIT		16
+#define SN_POSUN		GENMASK(15, 0)
+#define STRUKTURA_HORNE_DOLNE	5
+#define STRUKTURA_DOLNE_HORNE	6
+
+#define OPRAVA_CHYB		(BIT(4) | BIT(7))
+#define OPRAVA_MASKA		GENMASK(5, 2)
+#define SEI_PRIPRAVENE		BIT(15)
+
+struct skl_h264 {
+	void *ext_vaddr;
+	dma_addr_t ext_paddr;
+	void *prac_vaddr;
+	dma_addr_t prac_paddr;
+	void *sei_vaddr;
+	dma_addr_t sei_paddr;
+	void *mv_vaddr;
+	dma_addr_t mv_paddr;
+	u32 mv_velkost;
+	u32 mb_sirka;
+	u32 mb_vyska;
+	u32 referencii;
+	u32 snimok;
+	u32 chybnych;
+	u32 chyb;
+	ktime_t start;
+};
+
+/*
+ * Kodek tejto relácie: jadro VDEC_1 má naraz jednu reláciu (core->cur_sess), prepínač sa prečíta pri nahratí
+ * mikrokódu (prvý krok každého spustenia) a platí pre všetky ďalšie volania až do ďalšieho spustenia.
+ */
+static bool skl_vlastny;
+
+/* Pomer strán vzorky z aspect_ratio_idc (ITU-T H.264, tabuľka E-1). */
+static const struct v4l2_fract skl_pomery[] = {
+	{ 1, 1 }, { 1, 1 }, { 12, 11 }, { 10, 11 }, { 16, 11 }, { 40, 33 }, { 24, 11 }, { 20, 11 }, { 32, 11 },
+	{ 80, 33 }, { 18, 11 }, { 15, 11 }, { 64, 33 }, { 160, 99 }, { 4, 3 }, { 3, 2 }, { 2, 1 },
+};
+
+static void skl_uvolni(struct amvdec_core *core, void **vaddr, dma_addr_t paddr, size_t velkost)
+{
+	if (*vaddr)
+		dma_free_coherent(core->dev, velkost, *vaddr, paddr);
+	*vaddr = NULL;
+}
+
+static int skl_nahraj_mikrokod(struct amvdec_session *sess, const u8 *data, u32 len)
+{
+	struct amvdec_core *core = sess->core;
+	struct skl_h264 *h;
+
+	if (len < SKL_EXT_MIKROKOD)
+		return -EINVAL;
+	h = kzalloc(sizeof(*h), GFP_KERNEL);
+	if (!h)
+		return -ENOMEM;
+	h->ext_vaddr = dma_alloc_coherent(core->dev, SKL_EXT_MIKROKOD, &h->ext_paddr, GFP_KERNEL);
+	if (!h->ext_vaddr) {
+		kfree(h);
+		return -ENOMEM;
+	}
+	memcpy(h->ext_vaddr, data, SKL_EXT_MIKROKOD);
+	sess->priv = h;
+	return 0;
+}
+
+static int skl_start(struct amvdec_session *sess)
+{
+	struct amvdec_core *core = sess->core;
+	struct skl_h264 *h = sess->priv;
+	u32 posun, oprava;
+
+	h->prac_vaddr = dma_alloc_coherent(core->dev, SKL_PRACOVNA, &h->prac_paddr, GFP_KERNEL);
+	if (!h->prac_vaddr)
+		return -ENOMEM;
+	h->sei_vaddr = dma_alloc_coherent(core->dev, SKL_SEI, &h->sei_paddr, GFP_KERNEL);
+	if (!h->sei_vaddr)
+		return -ENOMEM;
+
+	amvdec_write_dos_bits(core, POWER_CTL_VLD, BIT(9) | BIT(6));
+	posun = h->prac_paddr - SKL_POSUN_PRACOVNEJ;
+	amvdec_write_dos(core, AV_SCRATCH_1, posun);
+	amvdec_write_dos(core, AV_SCRATCH_G, h->ext_paddr);
+	amvdec_write_dos(core, AV_SCRATCH_I, h->sei_paddr - posun);
+	oprava = READ_ONCE(sklenik_h264_oprava) ? OPRAVA_CHYB : 0;
+	amvdec_write_dos(core, AV_SCRATCH_F, (amvdec_read_dos(core, AV_SCRATCH_F) & ~OPRAVA_MASKA) | oprava);
+	amvdec_write_dos(core, MDEC_PIC_DC_THRESH, 0x404038aa);
+
+	h->start = ktime_get();
+	WRITE_ONCE(sklenik_h264_snimok, 0);
+	WRITE_ONCE(sklenik_h264_chybnych, 0);
+	WRITE_ONCE(sklenik_h264_chyb_dekodera, 0);
+	dev_info(core->dev, "sklenik-h264: vlastný kodek H.264 (H310), oprava chýb %s\n", oprava ? "áno" : "nie");
+	return 0;
+}
+
+static int skl_stop(struct amvdec_session *sess)
+{
+	struct amvdec_core *core = sess->core;
+	struct skl_h264 *h = sess->priv;
+
+	if (!h)
+		return 0;
+	dev_info(core->dev,
+		 "sklenik-h264: %u snímok, s chybou %u, chýb dekodéra %u, %lld ms, %ux%u MB, referencií %u\n",
+		 h->snimok, h->chybnych, h->chyb, ktime_ms_delta(ktime_get(), h->start), h->mb_sirka, h->mb_vyska,
+		 h->referencii);
+	skl_uvolni(core, &h->ext_vaddr, h->ext_paddr, SKL_EXT_MIKROKOD);
+	skl_uvolni(core, &h->prac_vaddr, h->prac_paddr, SKL_PRACOVNA);
+	skl_uvolni(core, &h->mv_vaddr, h->mv_paddr, h->mv_velkost);
+	skl_uvolni(core, &h->sei_vaddr, h->sei_paddr, SKL_SEI);
+	return 0;
+}
+
+static void skl_pomer_stran(struct amvdec_session *sess)
+{
+	struct amvdec_core *core = sess->core;
+	u32 info = amvdec_read_dos(core, AV_SCRATCH_2);
+	u32 idc = (info >> 16) & 0xff;
+
+	if (!(info & BIT(0)))
+		return;
+	if (idc == 255) {
+		/* Extended_SAR: sar_width v dolných, sar_height v horných 16 bitoch */
+		u32 sar = amvdec_read_dos(core, AV_SCRATCH_3);
+
+		sess->pixelaspect.numerator = sar & 0xffff;
+		sess->pixelaspect.denominator = sar >> 16;
+		return;
+	}
+	if (idc < ARRAY_SIZE(skl_pomery))
+		sess->pixelaspect = skl_pomery[idc];
+}
+
+static void skl_zmena_zdroja(struct amvdec_session *sess)
+{
+	struct amvdec_core *core = sess->core;
+	struct skl_h264 *h = sess->priv;
+	u32 info = amvdec_read_dos(core, AV_SCRATCH_1);
+	u32 orezanie = amvdec_read_dos(core, AV_SCRATCH_6);
+	u32 mb_spolu = (info >> 8) & 0xffff;
+
+	h->mb_sirka = info & 0xff;
+	if (!h->mb_sirka || !mb_spolu) {
+		dev_err(core->dev, "sklenik-h264: mikrokód hlási nulové rozmery (%08x)\n", info);
+		amvdec_abort(sess);
+		return;
+	}
+	h->mb_vyska = mb_spolu / h->mb_sirka;
+	h->referencii = ((info >> 24) & 0x7f) + 1;
+	sess->keyframe_found = 1;
+	skl_pomer_stran(sess);
+	/* dekodér drží referencie a ešte 5 snímok (poradie zobrazenia, výstup) */
+	amvdec_src_change(sess, h->mb_sirka * 16 - ((orezanie >> 16) & 0xff), h->mb_vyska * 16 - (orezanie & 0xff),
+			  h->referencii + 5);
+}
+
+static void skl_pokracuj(struct amvdec_session *sess)
+{
+	struct amvdec_core *core = sess->core;
+	struct skl_h264 *h = sess->priv;
+	u32 mb = ALIGN(h->mb_sirka, 4) * ALIGN(h->mb_vyska, 4);
+
+	amvdec_set_canvases(sess, (u32[]){ ANC0_CANVAS_ADDR, 0 }, (u32[]){ 24, 0 });
+	/* ďalšia zmena zdroja v tej istej relácii: stará pamäť vektorov preč */
+	skl_uvolni(core, &h->mv_vaddr, h->mv_paddr, h->mv_velkost);
+	h->mv_velkost = mb * SKL_MV_NA_MB * h->referencii;
+	h->mv_vaddr = dma_alloc_coherent(core->dev, h->mv_velkost, &h->mv_paddr, GFP_KERNEL);
+	if (!h->mv_vaddr) {
+		amvdec_abort(sess);
+		return;
+	}
+	amvdec_write_dos(core, AV_SCRATCH_1, h->mv_paddr);
+	amvdec_write_dos(core, AV_SCRATCH_4, h->mv_paddr + h->mv_velkost);
+	amvdec_write_dos(core, AV_SCRATCH_0,
+			 (h->referencii << 24) | (sess->num_dst_bufs << 16) | ((h->referencii - 1) << 8));
+}
+
+static void skl_snimky(struct amvdec_session *sess, u32 stav)
+{
+	struct amvdec_core *core = sess->core;
+	struct skl_h264 *h = sess->priv;
+	u32 chyb = amvdec_read_dos(core, AV_SCRATCH_D);
+	u32 pocet = (stav >> 8) & 0xff;
+	u32 i;
+
+	if (chyb) {
+		h->chyb += chyb;
+		WRITE_ONCE(sklenik_h264_chyb_dekodera, h->chyb);
+		/* rovnaké slová ako hlavné jadro – KLÍČ ich počíta vo FILM_JADRO_VDEC */
+		dev_warn_ratelimited(core->dev, "sklenik-h264: decoder error(s) happened, count %u\n", chyb);
+		amvdec_write_dos(core, AV_SCRATCH_D, 0);
+	}
+	for (i = 0; i < pocet; i++) {
+		u32 s = amvdec_read_dos(core, AV_SCRATCH_1 + i * 4);
+		u32 struktura = (s >> SN_STRUKTURA_BIT) & SN_STRUKTURA;
+		u32 vyssi = amvdec_read_dos(core, AV_SCRATCH_A + (i / 2) * 4);
+		u32 posun = (s >> SN_POSUN_BIT) & SN_POSUN;
+		u32 pole = V4L2_FIELD_NONE;
+
+		/* horná polovica posunu v toku: nepárna snímka v horných, párna v dolných 16 bitoch */
+		posun |= (i & 1) ? (vyssi & 0xffff0000) : ((vyssi & 0xffff) << 16);
+		if (s & SN_CHYBA) {
+			h->chybnych++;
+			WRITE_ONCE(sklenik_h264_chybnych, h->chybnych);
+		}
+		if (struktura == STRUKTURA_HORNE_DOLNE)
+			pole = V4L2_FIELD_INTERLACED_TB;
+		else if (struktura == STRUKTURA_DOLNE_HORNE)
+			pole = V4L2_FIELD_INTERLACED_BT;
+		h->snimok++;
+		WRITE_ONCE(sklenik_h264_snimok, h->snimok);
+		amvdec_dst_buf_done_idx(sess, s & SN_INDEX, posun, pole);
+	}
+}
+
+static irqreturn_t skl_isr_vlakno(struct amvdec_session *sess)
+{
+	struct amvdec_core *core = sess->core;
+	u32 stav = amvdec_read_dos(core, AV_SCRATCH_0);
+	u32 prikaz = stav & PR_MASKA;
+
+	switch (prikaz) {
+	case PR_ZMENA_ZDROJA:
+		skl_zmena_zdroja(sess);
+		break;
+	case PR_SNIMKY:
+		skl_snimky(sess, stav);
+		break;
+	case PR_VAZNA_CHYBA:
+		dev_err(core->dev, "sklenik-h264: vážna chyba mikrokódu\n");
+		amvdec_abort(sess);
+		return IRQ_HANDLED;
+	case PR_SIRKA:
+	case PR_VYSKA:
+		dev_err(core->dev, "sklenik-h264: nepodporovaná %s %u\n", prikaz == PR_SIRKA ? "šírka" : "výška",
+			(amvdec_read_dos(core, AV_SCRATCH_1) + 1) * 16);
+		amvdec_abort(sess);
+		return IRQ_HANDLED;
+	default:
+		break;
+	}
+	/* príkaz vybavený (zmena zdroja sa potvrdí až zápisom v skl_pokracuj) */
+	if (prikaz && prikaz != PR_ZMENA_ZDROJA)
+		amvdec_write_dos(core, AV_SCRATCH_0, 0);
+	/* údaje SEI sa nepoužívajú – mikrokód môže pokračovať */
+	if (amvdec_read_dos(core, AV_SCRATCH_J) & SEI_PRIPRAVENE)
+		amvdec_write_dos(core, AV_SCRATCH_J, 0);
+	return IRQ_HANDLED;
+}
+
+/* ---------- prepínanie medzi vlastným kodekom a kodekom hlavného jadra ---------- */
+
+static int skl_h264_nahraj(struct amvdec_session *sess, const u8 *data, u32 len)
+{
+	skl_vlastny = READ_ONCE(sklenik_h264);
+	return skl_vlastny ? skl_nahraj_mikrokod(sess, data, len) :
+			     codec_h264_ops.load_extended_firmware(sess, data, len);
+}
+
+static int skl_h264_start(struct amvdec_session *sess)
+{
+	return skl_vlastny ? skl_start(sess) : codec_h264_ops.start(sess);
+}
+
+static int skl_h264_stop(struct amvdec_session *sess)
+{
+	return skl_vlastny ? skl_stop(sess) : codec_h264_ops.stop(sess);
+}
+
+static int skl_h264_moze_vratit(struct amvdec_core *core)
+{
+	/* mikrokód prijme vrátený buffer, keď je voľný aspoň jeden z poštových registrov 7 a 8 */
+	if (!skl_vlastny)
+		return codec_h264_ops.can_recycle(core);
+	return !amvdec_read_dos(core, AV_SCRATCH_7) || !amvdec_read_dos(core, AV_SCRATCH_8);
+}
+
+static void skl_h264_vrat(struct amvdec_core *core, u32 index)
+{
+	if (!skl_vlastny) {
+		codec_h264_ops.recycle(core, index);
+		return;
+	}
+	if (!amvdec_read_dos(core, AV_SCRATCH_7))
+		amvdec_write_dos(core, AV_SCRATCH_7, index + 1);
+	else
+		amvdec_write_dos(core, AV_SCRATCH_8, index + 1);
+}
+
+static void skl_h264_pokracuj(struct amvdec_session *sess)
+{
+	if (skl_vlastny)
+		skl_pokracuj(sess);
+	else
+		codec_h264_ops.resume(sess);
+}
+
+static const u8 *skl_h264_koniec(u32 *len)
+{
+	/* krok 1: postupnosť konca toku z kodeku hlavného jadra (vlastná – ďalší krok) */
+	return codec_h264_ops.eos_sequence(len);
+}
+
+static irqreturn_t skl_h264_isr(struct amvdec_session *sess)
+{
+	if (!skl_vlastny)
+		return codec_h264_ops.isr(sess);
+	amvdec_write_dos(sess->core, ASSIST_MBOX1_CLR_REG, 1);
+	return IRQ_WAKE_THREAD;
+}
+
+static irqreturn_t skl_h264_isr_vlakno(struct amvdec_session *sess)
+{
+	return skl_vlastny ? skl_isr_vlakno(sess) : codec_h264_ops.threaded_isr(sess);
+}
+
+struct amvdec_codec_ops sklenik_h264_ops = {
+	.start = skl_h264_start,
+	.stop = skl_h264_stop,
+	.load_extended_firmware = skl_h264_nahraj,
+	.isr = skl_h264_isr,
+	.threaded_isr = skl_h264_isr_vlakno,
+	.can_recycle = skl_h264_moze_vratit,
+	.recycle = skl_h264_vrat,
+	.eos_sequence = skl_h264_koniec,
+	.resume = skl_h264_pokracuj,
+};

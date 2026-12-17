@@ -1,0 +1,28 @@
+--- a/drivers/staging/media/meson/vdec/Makefile	2026-12-17 22:22:04.168375202 +0100
++++ b/drivers/staging/media/meson/vdec/Makefile	2026-12-17 22:24:53.240962316 +0100
+@@ -5,5 +5,6 @@
+ meson-vdec-objs += vdec_1.o vdec_hevc.o
+ meson-vdec-objs += codec_mpeg12.o codec_h264.o codec_hevc_common.o codec_vp9.o
+ meson-vdec-objs += sklenik_hevc.o
++meson-vdec-objs += sklenik_h264.o
+ 
+ obj-$(CONFIG_VIDEO_MESON_VDEC) += meson-vdec.o
+--- a/drivers/staging/media/meson/vdec/vdec_platform.c	2026-12-17 22:22:04.168699790 +0100
++++ b/drivers/staging/media/meson/vdec/vdec_platform.c	2026-12-17 22:24:53.241483096 +0100
+@@ -13,6 +13,7 @@
+ #include "codec_h264.h"
+ #include "codec_vp9.h"
+ #include "sklenik_hevc.h"
++#include "sklenik_h264.h"
+ 
+ static const struct amvdec_format vdec_formats_gxbb[] = {
+ 	{
+@@ -260,7 +261,7 @@
+ 		.max_width = 3840,
+ 		.max_height = 2160,
+ 		.vdec_ops = &vdec_1_ops,
+-		.codec_ops = &codec_h264_ops,
++		.codec_ops = &sklenik_h264_ops,	/* SKLENÍK (H310): vlastný kodek H.264 s prepínačom */
+ 		.firmware_path = "meson/vdec/g12a_h264.bin",
+ 		.pixfmts_cap = { V4L2_PIX_FMT_NV12M, 0 },
+ 		.flags = V4L2_FMT_FLAG_COMPRESSED |

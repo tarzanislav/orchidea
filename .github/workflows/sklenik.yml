@@ -816,6 +816,11 @@ jobs:
           # R237: pokusné zápisy do registrov dekodéra VDEC_1 (chyba H.264 na SM1) –
           # /sys/module/meson_vdec/parameters/sklenik_zapisy, KLÍČ ho nastavuje len počas skúšky videa
           patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-vdec1.patch
+          # H310: vlastný kodek H.264 pre VDEC_1 na SM1 (sklenik_h264.c) s prepínačom
+          # /sys/module/meson_vdec/parameters/sklenik_h264 (predvolene 0 = kodek hlavného jadra)
+          cp ../sklenik/jadro-ovladace/sklenik_h264.c ../sklenik/jadro-ovladace/sklenik_h264.h drivers/staging/media/meson/vdec/
+          patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-h264.patch
+          awk '/^static const struct amvdec_format vdec_formats_/{t=$5} /&sklenik_h264_ops/{n[t]++} END{for(k in n)c++; exit (n["vdec_formats_sm1[]"]==1 && c==1)?0:1}' drivers/staging/media/meson/vdec/vdec_platform.c || { echo "H310: sklenik_h264_ops má byť len v tabuľke SM1"; exit 1; }
           grep -q sklenik_zapisy drivers/staging/media/meson/vdec/vdec_1.c || { echo "úprava R237 sa neuplatnila"; exit 1; }
           # H278: príjem siete (stmmac) sa po nedostatku pamäte sám obnoví – neúplné doplnenie kruhu RX sa opakuje
           # časovačom (10 ms), stav RU spustí príjem; dôkaz: ethtool -S sklenik_rx_refill_fail, riadky „SKLENIK H278“
